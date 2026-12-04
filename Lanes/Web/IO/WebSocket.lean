@@ -110,20 +110,24 @@ private def drainInbox (place : Cores.Place)
   for id in lostIds do place.lost id
   return false
 
-private def checkUpgrade {S Q A : Type} (handler : Handler S Q A) (r : Request) :
+private def checkUpgrade (policy : OriginPolicy) (r : Request) :
     Except Response Unit := do
   match check r with
   | .error e => throw e.response
   | .ok _ =>
-    if let some orig := handler.origin then
-      unless r.header? "origin" == some orig do
+    match policy with
+    | .allowAny => pure ()
+    | .exact orig =>
+      unless r.singleHeader? "origin" == some orig do
         throw (.text "forbidden\n" 403)
+    | .inherit =>
+      throw (.text "forbidden\n" 403)
 
 private def wsDispatch {S Q A : Type} (handler : Handler S Q A)
     (http : Request → Response) : Cores.Dispatch (ReqId × Request) where
   decode id r :=
     if handler.wants r && (msg? r).isNone then
-      match checkUpgrade handler r with
+      match checkUpgrade handler.origin r with
       | .error resp => .error resp
       | .ok () => .ok (id, r)
     else if (msg? r).isSome then
@@ -167,7 +171,7 @@ private def routerWsDispatch {U S Q A : Type} (handler : Handler S Q A) (router 
     (hasLive : Bool) : Cores.Dispatch ((ReqId × Request) ⊕ (ReqId × Request)) where
   decode id r :=
     if handler.wants r && (msg? r).isNone then
-      match checkUpgrade handler r with
+      match checkUpgrade (handler.origin.resolve router.auth.origin) r with
       | .error resp => .error resp
       | .ok () => .ok (.inr (id, r))
     else if (msg? r).isSome then

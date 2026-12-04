@@ -126,16 +126,18 @@ def routerDispatch {U Q A : Type} (router : Router U Q A) (hasLive : Bool) :
     if hasLive && request.method == .get && request.path == Live.streamPath
         && (Stream.msg? request).isNone then
       .error (Response.events [])
+    else if let some resp := router.cors.bind (·.preflight? request) then
+      .error resp
     else
       match router.findEndpoint request with
       | some (ep, run) =>
         if ep.bypassContext && ep.policy.auth == .any && !ep.policy.csrf
             && ep.policy.maxBodyBytes.isNone then
           match run { request, arrived_ms := request.arrived_ms, auth := none } none with
-          | .respond resp => .error resp
+          | .respond resp => .error (Cors.applyOpt router.cors request resp)
           | .query .. | .txn .. | .liveQuery .. => .ok (id, request)
         else .ok (id, request)
-      | none => .error (router.notFound request)
+      | none => .error (Cors.applyOpt router.cors request (router.notFound request))
 
 /-- Execute a pre-decided `Action` on a core's store driver. -/
 def forwardRouterAction {Q A : Type} (place : Cores.Place) (driver : Cores.Driver Q)
@@ -247,15 +249,18 @@ private def behindRouter {U Q A : Type} (isLiveQuery : Q → Bool) (router : Rou
 private def runEdge {U Q A : Type} {p : Db.Program Q A} (router : Router U Q A)
     (edges : List (EdgeRoute U Q A)) (calls : Db.Calls p) (request : Request) :
     IO (Except Response Request) := do
+  if let some resp := router.cors.bind (·.preflight? request) then
+    return .error resp
   match edges.find? (·.accepts request) with
   | none => return .ok request
   | some ep =>
+    let finish := Cors.applyOpt router.cors request
     let ctx := router.auth.context request
     match checkPolicy router.auth ep.policy ctx with
-    | .error resp => return .error resp
+    | .error resp => return .error (finish resp)
     | .ok auth =>
       let action ← ep.run ctx auth
-      let action := action.mapResponse (finalizeResponse router.auth ep.policy ctx)
+      let action := action.mapResponse fun r => finish (finalizeResponse router.auth ep.policy ctx r)
       match action with
       | .respond final => return .error final
       | .query q render =>

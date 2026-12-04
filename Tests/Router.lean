@@ -238,6 +238,17 @@ def tests : List (String × Bool) :=
   let corsAnyRouter : Router String Req Ans := { appRouter with cors := some { origins := .any } }
   let (_, corsAnyRes) := (RouterLoopback.start corsAnyRouter handler (Db.empty schema) (now_ms := 200_000)).send {
     method := .get, path := [], headers := [("origin", "https://any.example")] }
+  let (_, corsDupOrigin) := lbCors.send {
+    method := .post, path := ["api", "items"]
+    headers := [("origin", "https://app.example"), ("origin", "https://evil.example"),
+      ("authorization", "Bearer bot-secret")]
+    body := "dup-origin".toUTF8 }
+  let (_, preDupOrigin) := lbCors.send {
+    method := .options, path := ["api", "items"]
+    headers := [("origin", "https://app.example"), ("origin", "https://evil.example"),
+      ("access-control-request-method", "POST")] }
+  let (_, bearerMixedCsrf) := lb1.postForm Routes.create () [("body", "via-bearer")]
+    [("authorization", "Bearer bot-secret"), ("origin", "https://other.example")]
   let goodTp := "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
   let ctxWithTrace : Http.Ctx String := {
     request := { method := .get, path := []
@@ -247,9 +258,10 @@ def tests : List (String × Bool) :=
     request := { method := .get, path := []
                  headers := [("x-request-id", "bad space"), ("traceparent", "ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")] }
     arrived_ms := 0, auth := none }
-  [ ("router: full-SSR home page has doctype and default security headers",
+  [ ("router: full-SSR home page has doctype, Vary: HX-Request, and default security headers",
       homeRes.status == 200
         && (bodyText homeRes).startsWith "<!DOCTYPE html>"
+        && homeRes.header? "vary" == some "HX-Request"
         && homeRes.header? "x-content-type-options" == some "nosniff"
         && homeRes.header? "referrer-policy" == some "same-origin"
         && homeRes.header? "content-security-policy" == some "frame-ancestors 'none'"),
@@ -259,8 +271,9 @@ def tests : List (String × Bool) :=
         && (lb1.db.rows notes.table.name).isEmpty),
     ("router: mutating browser route refuses missing CSRF token and cross-origin requests with 403",
       noCsrfRes.status == 403 && badOriginRes.status == 403),
-    ("router: CSRF fails closed when origin or keys are unset, and matches CSRF header case-insensitively",
-      noOriginRes.status == 403 && noKeysRes.status == 403 && upperCsrfRes.status == 303),
+    ("router: CSRF fails closed when origin or keys are unset, matches header case-insensitively, and allows cross-origin Bearer",
+      noOriginRes.status == 403 && noKeysRes.status == 403 && upperCsrfRes.status == 303
+        && bearerMixedCsrf.status == 303),
     ("router: per-route maxBodyBytes refuses oversized body with 413 before handler runs",
       tooBigRes.status == 413),
     ("router: Form.run collects field errors and preserves submitted values",
@@ -270,7 +283,8 @@ def tests : List (String × Bool) :=
         && (bodyText homeAfter).contains "ada: hello"
         && (bodyText homeAfter).startsWith "<!DOCTYPE html>"
         && (bodyText fragAfter).contains "ada: hello"
-        && !(bodyText fragAfter).startsWith "<!DOCTYPE html>"),
+        && !(bodyText fragAfter).startsWith "<!DOCTYPE html>"
+        && fragAfter.header? "vary" == some "HX-Request"),
     ("router: Bearer API route skips cookie CSRF and omits HTML security headers",
       apiRes.status == 201 && (bodyText apiRes).contains "\"author\":\"bot\""
         && (apiRes.header? "content-security-policy").isNone),
@@ -291,7 +305,7 @@ def tests : List (String × Bool) :=
         && !(bodyText expiredFlash).contains "Saved!"
         && (resetFlash.headers.filter fun (k, v) => k.toLower == "set-cookie" && v.contains "Max-Age=0").isEmpty
         && (apiWithFlash.header? "set-cookie").isNone),
-    ("router cors: preflight allows listed origin/method/headers with 204 and refuses unlisted ones with 403",
+    ("router cors: preflight allows listed origin/method/headers with 204 and refuses unlisted or duplicate Origin with 403",
       preOk.status == 204
         && preOk.header? "access-control-allow-origin" == some "https://app.example"
         && preOk.header? "access-control-allow-credentials" == some "true"
@@ -299,15 +313,20 @@ def tests : List (String × Bool) :=
         && preOk.header? "access-control-max-age" == some "600"
         && preOk.header? "vary" == some "Origin"
         && preBadOrigin.status == 403 && (preBadOrigin.header? "access-control-allow-origin").isNone
+        && preBadOrigin.header? "vary" == some "Origin"
+        && preDupOrigin.status == 403 && (preDupOrigin.header? "access-control-allow-origin").isNone
         && preBadMethod.status == 403 && (preBadMethod.header? "access-control-allow-origin").isNone
         && preBadHdr.status == 403 && (preBadHdr.header? "access-control-allow-origin").isNone),
-    ("router cors: actual responses attach allow-list/credentials/expose/Vary or wildcard without credentials, and omit for disallowed origins",
+    ("router cors: actual responses attach allow-list/credentials/expose/Vary, keep Vary: Origin on disallowed/duplicate origins, and wildcard omits credentials",
       corsApiOk.status == 201
         && corsApiOk.header? "access-control-allow-origin" == some "https://app.example"
         && corsApiOk.header? "access-control-allow-credentials" == some "true"
         && corsApiOk.header? "access-control-expose-headers" == some "x-request-id"
         && corsApiOk.header? "vary" == some "Origin"
         && (corsApiDisallowed.header? "access-control-allow-origin").isNone
+        && corsApiDisallowed.header? "vary" == some "Origin"
+        && (corsDupOrigin.header? "access-control-allow-origin").isNone
+        && corsDupOrigin.header? "vary" == some "Origin"
         && corsAnyRes.header? "access-control-allow-origin" == some "*"
         && (corsAnyRes.header? "access-control-allow-credentials").isNone),
     ("router ctx: requestId? and traceparent? return validated values and reject malformed headers",
@@ -408,6 +427,36 @@ def liveTests : IO (List (String × Bool)) := Lanes.block do
             && (res.bind (·.header? "set-cookie")).any (fun c => c.contains "lanes-sign-in=" && c.contains "Max-Age=0"))]
       finally provider.stop
     else Lanes.Testing.skip "router live: OAuth.SignIn.routes" .openssl
+  let corsLiveRouter : Router String Req Ans := {
+    appRouter with
+    cors := some {
+      origins := .allowList ["https://app.example"] (credentials := true)
+      allowMethods := [.get, .post]
+      allowHeaders := ["content-type", "authorization"] }
+  }
+  let corsServer ← Http.serve
+    (App.router started corsLiveRouter [edgeRoute, secretRoute] { live := { keys := [testKeys.current] } })
+    { port := 0, cores := 1 }
+  let cPort := corsServer.port
+  let livePreOk ← Client.fetch cPort {
+    method := .options, path := ["api", "items"]
+    headers := [("origin", "https://app.example"), ("access-control-request-method", "POST")] }
+  let livePreBad ← Client.fetch cPort {
+    method := .options, path := ["api", "items"]
+    headers := [("origin", "https://evil.example"), ("access-control-request-method", "POST")] }
+  let liveCors404 ← Client.fetch cPort {
+    method := .get, path := ["no-such-route"]
+    headers := [("origin", "https://app.example")] }
+  let liveCorsStatic ← Client.fetch cPort {
+    method := .get, path := ["static", "app.css"]
+    headers := [("origin", "https://app.example")] }
+  let liveCorsEdge ← Client.fetch cPort {
+    method := .post, path := ["edge-add"]
+    headers := [("origin", "https://app.example")] }
+  let liveCorsEdgeDeny ← Client.fetch cPort {
+    method := .get, path := ["edge-secret"]
+    headers := [("origin", "https://app.example")] }
+  corsServer.stop
   return [
     ("router live: full-SSR liveQuery returns hydrated HTML with live token/version headers and attrs",
       homeResp.status == 200 && homeLive),
@@ -424,6 +473,18 @@ def liveTests : IO (List (String × Bool)) := Lanes.block do
       secretResp.status == 303 && secretResp.header? "location" == some "/"),
     ("router live: static asset serves 200 and 304 over live HTTP",
       cssResp.status == 200 && css304.status == 304),
+    ("router live: CORS preflight (204/403) and CORS headers on 404, static, and EdgeRoute work on live server",
+      livePreOk.status == 204
+        && livePreOk.header? "access-control-allow-origin" == some "https://app.example"
+        && livePreBad.status == 403 && (livePreBad.header? "access-control-allow-origin").isNone
+        && liveCors404.status == 404
+        && liveCors404.header? "access-control-allow-origin" == some "https://app.example"
+        && liveCorsStatic.status == 200
+        && liveCorsStatic.header? "access-control-allow-origin" == some "https://app.example"
+        && liveCorsEdge.status == 201
+        && liveCorsEdge.header? "access-control-allow-origin" == some "https://app.example"
+        && liveCorsEdgeDeny.status == 303
+        && liveCorsEdgeDeny.header? "access-control-allow-origin" == some "https://app.example"),
     ("cores: Bridge.prepare runs exactly once per request (#698)",
       prepBody == "prep=1") ] ++ oauthTests
 

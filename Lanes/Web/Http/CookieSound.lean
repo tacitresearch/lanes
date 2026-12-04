@@ -153,7 +153,7 @@ private theorem attributes_bare (c : Cookie) (hpath : c.path.toList.all cookieOc
 theorem readSetCookie_header {c : Cookie} (h : c.valid) :
     readSetCookie c.header = some (c.name, c.value, c.attributes) := by
   simp only [Cookie.valid, token, Bool.and_eq_true, bne_iff_ne, ne_eq] at h
-  obtain ⟨⟨⟨⟨⟨hname, hnameChars⟩, hvalue⟩, hpath⟩, hdomain⟩, -⟩ := h
+  obtain ⟨⟨⟨⟨⟨⟨⟨hname, hnameChars⟩, hvalue⟩, hpath⟩, hdomain⟩, -⟩, -⟩, -⟩ := h
   have hn : ∀ d ∈ c.name.toList, bare d ∧ d ≠ '=' :=
     fun d hd => bare_of_token (List.all_eq_true.mp hnameChars d hd)
   have hv : ∀ d ∈ c.value.toList, bare d := fun d hd => bare_of_octet (List.all_eq_true.mp hvalue d hd)
@@ -258,9 +258,23 @@ theorem parseCookies_cookieHeader {pairs : List (String × String)}
 
 theorem Request.sameOrigin_iff (r : Request) (origin : String) :
     r.sameOrigin origin = true
-      ↔ (∀ o, r.header? "origin" = some o → o = origin)
-        ∧ ∀ site, r.header? "sec-fetch-site" = some site → site = "same-origin" ∨ site = "none" := by
-  simp [Request.sameOrigin, Option.all_eq_true]
+      ↔ (r.headerValues "origin" = [] ∨ r.headerValues "origin" = [origin])
+        ∧ (r.headerValues "sec-fetch-site" = []
+          ∨ r.headerValues "sec-fetch-site" = ["same-origin"]
+          ∨ r.headerValues "sec-fetch-site" = ["none"]) := by
+  unfold Request.sameOrigin
+  cases h1 : r.headerValues "origin" with
+  | nil =>
+    cases h2 : r.headerValues "sec-fetch-site" with
+    | nil => simp
+    | cons s ss => cases ss <;> simp
+  | cons o os =>
+    cases os with
+    | nil =>
+      cases h2 : r.headerValues "sec-fetch-site" with
+      | nil => simp
+      | cons s ss => cases ss <;> simp
+    | cons _ _ => simp
 
 theorem Request.bodyWithin_iff (r : Request) (limit : Nat) :
     r.bodyWithin limit = true ↔ r.body.size ≤ limit := by

@@ -114,24 +114,32 @@ def context {U : Type} (scheme : AuthScheme U) (request : Request) : Ctx U :=
     | _, _ => none
   { request, arrived_ms := request.arrived_ms, auth, flash }
 
-/-- Check same-origin and (for cookie-authenticated requests) the CSRF token. Fails closed when
-`origin` is unset or when a cookie-authenticated request has no signing `keys`. -/
+/-- Check same-origin and (for cookie-authenticated requests) the CSRF token. Non-cookie
+credentials (such as `Authorization: Bearer`, `viaCookie = false`) are not ambient browser
+credentials and bypass browser CSRF checks; cookie-authenticated and anonymous requests fail
+closed when `origin` is unset or when cookie signing `keys` are missing. -/
 def checkCsrf {U : Type} (scheme : AuthScheme U) (ctx : Ctx U) : Bool :=
-  let originOk := match scheme.origin with
+  match ctx.auth with
+  | some a =>
+    if !a.viaCookie then
+      true
+    else
+      let originOk := match scheme.origin with
+        | some origin => ctx.request.sameOrigin origin
+        | none => false
+      let tokenOk := match scheme.keys with
+        | some keys =>
+          let supplied :=
+            (ctx.request.header? scheme.csrfHeader.toLower).orElse (fun _ => ctx.request.field? scheme.csrfField)
+          match supplied with
+          | some tok => Auth.checkForm keys a.sessionKey tok
+          | none => false
+        | none => false
+      originOk && tokenOk
+  | none =>
+    match scheme.origin with
     | some origin => ctx.request.sameOrigin origin
     | none => false
-  let tokenOk := match ctx.auth, scheme.keys with
-    | some a, some keys =>
-      if a.viaCookie then
-        let supplied :=
-          (ctx.request.header? scheme.csrfHeader.toLower).orElse (fun _ => ctx.request.field? scheme.csrfField)
-        match supplied with
-        | some tok => Auth.checkForm keys a.sessionKey tok
-        | none => false
-      else true
-    | some a, none => !a.viaCookie
-    | none, _ => true
-  originOk && tokenOk
 
 end AuthScheme
 
