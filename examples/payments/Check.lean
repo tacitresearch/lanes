@@ -264,11 +264,13 @@ def webTests : List (String × Bool) :=
   let (lb, other) := lb.postForm Web.Routes.placeOrder () [("order", "1"), ("amount", "500")] (key "k2")
   let (lb, keyless) := lb.postForm Web.Routes.placeOrder () [("order", "3"), ("amount", "500")]
   let (lb, free) := lb.postForm Web.Routes.placeOrder () [("order", "3"), ("amount", "0")] (key "k3")
+  let (lb, negOrder) := lb.postForm Web.Routes.placeOrder () [("order", "-1"), ("amount", "500")] (key "kneg")
   let (lb, _) := lb.postForm Web.Routes.placeOrder () [("order", "2"), ("amount", "700")] (key "k4")
   let (lb, before) := lb.get Web.Routes.orderStatus 1
   let (lb, missing) := lb.get Web.Routes.orderStatus 3
   let (lb, forged) := lb.send (hook (payment 1 500 .succeeded) (secret := ⟨"whsec_other"⟩))
   let (lb, late) := lb.send (hook (payment 1 500 .succeeded) 1301)
+  let (lb, future) := lb.send (hook (payment 1 500 .succeeded) 699)
   let (lb, theirs) := lb.send (hook (payment 1 500 .succeeded otherShop))
   let (lb, _) := lb.send (hook (payment 1 501 .succeeded))
   let (lb, unpaid) := lb.get Web.Routes.orderStatus 1
@@ -284,11 +286,11 @@ def webTests : List (String × Bool) :=
   [ ("payments web: an order is placed under its key, once, and refused under another",
       said placed == (200, "placed\n") && said again == (200, "placed\n")
         && other.status == 409),
-    ("payments web: an order without a key, or for nothing, is refused",
-      keyless.status == 400 && free.status == 400 && missing.status == 404),
-    ("payments web: a webhook with another secret or too late pays nothing",
-      forged.status == 400 && late.status == 400 && said before == (200, "placed\n")
-        && said unpaid == (200, "placed\n")),
+    ("payments web: an order without a key, negative order id, or for nothing is refused",
+      keyless.status == 400 && free.status == 400 && negOrder.status == 400 && missing.status == 404),
+    ("payments web: a webhook with another secret, too late, or too far in the future pays nothing",
+      forged.status == 400 && late.status == 400 && future.status == 400
+        && said before == (200, "placed\n") && said unpaid == (200, "placed\n")),
     ("payments web: another shop's payment for an order of the same number, and a payment of another amount, pay nothing",
       said theirs == (200, "ignored\n") && said unpaid == (200, "placed\n")),
     ("payments web: Stripe's webhook that the payment succeeded pays the order, for good",
@@ -373,7 +375,7 @@ def flow (pg : Postgres.Client.Config) (migrations : List (String × String)) (s
     Lanes.Testing.waitFor 8000 (every_ms := 20) do return (← charged order amount) == 1
   let tell (id : String) (to : Payments.Status) : Async (Nat × String) := do
     let some body ← stripe.move id to | return (0, "the fake does not move the payment so")
-    ask (webhook settings.webhookSecret (← Serve.nowSeconds) ["stripe", "webhook"] body)
+    ask (webhook settings.webhookSecret ((← Lanes.Log.wallMs) / 1000) ["stripe", "webhook"] body)
   let placed ← place "k1" 1 500
   let again ← place "k1" 1 500
   let charged1 ← once 1 500

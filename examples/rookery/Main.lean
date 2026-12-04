@@ -45,13 +45,21 @@ def loadSecrets (path : System.FilePath) : IO ByteArray := do
     return bytes
   let bytes ← Lanes.randomBytes 64
   IO.FS.writeBinFile path bytes
+  IO.setAccessRights path { user := { read := true, write := true } }
   return bytes
 
 /-- The sequence the ids of posts and sessions are drawn from, which a migration creates. -/
 def ids : Postgres.Sql.Sequence := {}
 
 def main (args : List String) : IO UInt32 := do
-  let port := (args[0]? >>= String.toNat?).getD 8080
+  let port ← match args[0]? with
+    | none => pure 8080
+    | some raw =>
+      match raw.toNat? with
+      | some p =>
+        if p < 65536 then pure p
+        else IO.eprintln s!"rookery: invalid port '{raw}' (must be 0..65535)"; return 2
+      | none => IO.eprintln s!"rookery: invalid port '{raw}' (must be 0..65535)"; return 2
   let e ← Environment.load (setup port) "rookery"
   let secrets ← loadSecrets ((args[1]?.map System.FilePath.mk).getD "rookery.secrets")
   let mem_kib := ((args[2]? >>= String.toNat?).getD 19456).toUInt32

@@ -23,8 +23,7 @@ def CounterView (response : Response) : Html :=
   <div id="counter">
     <p>{s!"Count: {response.value}"}</p>
     {if response.applied then Html.empty else <p class="error">"The counter is at its limit."</p>}
-    <form method="post" action={Routes.increment.link ()}
-        {Hx.request Routes.increment ()} {Hx.target "#counter"} {Hx.swap .outerHTML}>
+    <form method="post" action={Routes.increment.link ()}>
       <button type="submit">"Add one"</button>
     </form>
   </div>

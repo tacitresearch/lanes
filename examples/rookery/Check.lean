@@ -393,7 +393,15 @@ def tests : List (String × Bool) := gate ++
         && replyOn (liveAt (ends_s * 1000)) == some .noSession),
     ("router: a post too long is refused before it reaches the system",
       status (asked (webPost "post" [("body", String.ofList (List.replicate 281 'a')),
-        ("csrf", csrf)] (some (cookieOf ann 7)))) == 200) ]
+        ("csrf", csrf)] (some (cookieOf ann 7)))) == 200),
+    ("router: GET /login includes a CSRF token for logged-in users so /login and /signup do not 403",
+      let (_, loginLoggedIn) := lb1.send
+        { request .get ["login"] [("cookie", s!"{sessionCookie}={cookieOf ann 7}")] "" with arrived_ms := 1500 * 1000 }
+      loginLoggedIn.status == 200 && contains loginLoggedIn.body s!"name=\"csrf\" value=\"{csrf}\""),
+    ("router: delete refuses post ids >= 2^63 on both web and API",
+      let big := toString (2 ^ 63)
+      (deleteOp (webPost "delete" [("id", big), ("csrf", csrf)] (some (cookieOf ann 7)))).toOption.isNone
+        && status (asked (apiPost "delete" s!"\{\"id\": {big}, \"seq\": 5}" (apiToken settings bob 2 0))) == 400) ]
 
 end RouterTests
 

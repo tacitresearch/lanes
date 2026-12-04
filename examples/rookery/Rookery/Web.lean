@@ -147,19 +147,24 @@ def Layout (title : String) (children : List Html) : Html :=
 def Error (text : String) : Html :=
   <span class="error">{text}</span>
 
-def LoginPage (notice : Option Html := none) : Html :=
+def csrfInput (token : String) : Html :=
+  <input type="hidden" name="csrf" value={token}/>
+
+def LoginPage (notice : Option Html := none) (csrf : Option String := none) : Html :=
   Layout "Log in" [
     <main>
       <h1>"rookery"</h1>
       <p>"Short posts, by people and their bots."</p>
       <p id="notice">{notice}</p>
       <form method="post" action={Routes.logIn.link ()}>
+        {csrf.map csrfInput}
         <h2>"Log in"</h2>
         <label>"Name " <input name="name" autocomplete="username" required/></label>
         <label>" Password " <input name="password" type="password" autocomplete="current-password" required/></label>
         <button type="submit">"Log in"</button>
       </form>
       <form method="post" action={Routes.signUp.link ()}>
+        {csrf.map csrfInput}
         <h2>"Sign up"</h2>
         <label>"Name " <input name="name" autocomplete="username" required/></label>
         <label>" Password " <input name="password" type="password" autocomplete="new-password" required/></label>
@@ -170,9 +175,6 @@ def LoginPage (notice : Option Html := none) : Html :=
 
 def profileLink (n : String) : String :=
   ((Slug.ofString? n).map Routes.profile.link).getD (Routes.home.link ())
-
-def csrfInput (token : String) : Html :=
-  <input type="hidden" name="csrf" value={token}/>
 
 def Nav (csrf : String) (name : Name) : Html :=
   <nav>
@@ -200,7 +202,7 @@ def HomePage (csrf : String) (name : Name) (posts : List Post)
   Layout "Home" [
     <Nav csrf={csrf} name={name}/>,
     <main>
-      <form method="post" action={Routes.post.link ()} {Hx.request Routes.post ()} {Hx.target "#posted"}>
+      <form method="post" action={Routes.post.link ()}>
         {csrfInput csrf}
         <textarea name="body" rows="3" maxlength="280" required placeholder="What is happening?"></textarea>
         <button type="submit">"Post"</button>
@@ -211,18 +213,18 @@ def HomePage (csrf : String) (name : Name) (posts : List Post)
         {Feed posts}
       </div>
       <h2>"Accounts"</h2>
-      <form method="post" action={Routes.follow.link ()} {Hx.request Routes.follow ()} {Hx.target "#followed"}>
+      <form method="post" action={Routes.follow.link ()}>
         {csrfInput csrf}
         <input name="name" required placeholder="name"/>
         <button type="submit">"Follow"</button>
         <span id="followed" role="status"></span>
       </form>
-      <form method="post" action={Routes.unfollow.link ()} {Hx.request Routes.unfollow ()} {Hx.target "#followed"}>
+      <form method="post" action={Routes.unfollow.link ()}>
         {csrfInput csrf}
         <input name="name" required placeholder="name"/>
         <button type="submit">"Unfollow"</button>
       </form>
-      <form method="post" action={Routes.delete.link ()} {Hx.request Routes.delete ()} {Hx.target "#deleted"}>
+      <form method="post" action={Routes.delete.link ()}>
         {csrfInput csrf}
         <input name="id" type="number" min="0" required placeholder="post number"/>
         <button type="submit">"Delete my post"</button>
@@ -230,7 +232,7 @@ def HomePage (csrf : String) (name : Name) (posts : List Post)
       </form>
       <h2>"API token"</h2>
       <p>"A bot posts with a token. A new one ends every earlier one."</p>
-      <form method="post" action={Routes.token.link ()} {Hx.request Routes.token ()} {Hx.target "#token"}>
+      <form method="post" action={Routes.token.link ()}>
         {csrfInput csrf}
         <button type="submit">"New token"</button>
       </form>
@@ -265,33 +267,41 @@ def check (s : Settings) (salt : ByteArray) (h : salt.size = 16) (name password 
   | _, _ => .wrong stored
 
 /-- Parse and validate a sign-up or log-in form's name and password. -/
-def parseCredentials (s : Settings) (r : Http.Request) : Except Http.Response (Name × String) :=
+def parseCredentials (s : Settings) (r : Http.Request) (csrf : Option String := none) :
+    Except Http.Response (Name × String) :=
   match r.field? "name" >>= Name.ofString?, r.field? "password" with
   | some name, some password =>
     if password.length < s.minPassword then
       .error (page (LoginPage (some (Error
-        s!"A password has at least {s.minPassword} characters."))) 400)
+        s!"A password has at least {s.minPassword} characters.")) csrf) 400)
     else .ok (name, password)
   | _, _ =>
     .error (page (LoginPage (some (Error
-      "A name is one to twenty lowercase letters, digits and underscores."))) 400)
+      "A name is one to twenty lowercase letters, digits and underscores.")) csrf) 400)
 
 /-- Pure sign-up password hashing: produces `.signUp name hash bot` without ever putting passwords
 in `Request` or headers. -/
-def hashSignUp (s : Settings) (salt : ByteArray) (h : salt.size = 16) (r : Http.Request) :
-    Except Http.Response Request := do
-  let (name, password) ← parseCredentials s r
+def hashSignUp (s : Settings) (salt : ByteArray) (h : salt.size = 16) (r : Http.Request)
+    (csrf : Option String := none) : Except Http.Response Request := do
+  let (name, password) ← parseCredentials s r csrf
   let hash := (s.password.hash salt h password).encode
   return .signUp name hash (r.field? "bot" == some "yes")
 
-/-- Pure log-in password check against the stored hash read by the edge route. -/
-def checkLogIn (s : Settings) (salt : ByteArray) (h : salt.size = 16)
-    (read : Db.Result (Option String)) (r : Http.Request) : Except Http.Response Request := do
-  let (name, password) ← parseCredentials s r
+/-- Pure log-in password check using already-parsed credentials and the stored hash read by the edge route. -/
+def checkLogInCredentials (s : Settings) (salt : ByteArray) (h : salt.size = 16)
+    (name : Name) (password : String) (read : Db.Result (Option String)) :
+    Except Http.Response Request :=
   match read with
-  | .committed stored => return .logIn name (check s salt h name.val password stored)
+  | .committed stored => .ok (.logIn name (check s salt h name.val password stored))
   | .failed _ | .unknown =>
     .error (Http.Response.text "rookery is not available; try again.\n" 503)
+
+/-- Pure log-in password check against the stored hash read by the edge route. -/
+def checkLogIn (s : Settings) (salt : ByteArray) (h : salt.size = 16)
+    (read : Db.Result (Option String)) (r : Http.Request) (csrf : Option String := none) :
+    Except Http.Response Request := do
+  let (name, password) ← parseCredentials s r csrf
+  checkLogInCredentials s salt h name password read
 
 /-! ## Request parsing & response rendering -/
 
@@ -302,7 +312,9 @@ def bodyOp (r : Http.Request) : Except Http.Response Action :=
 
 def deleteOp (r : Http.Request) : Except Http.Response Action :=
   match r.field? "id" >>= String.toNat? with
-  | some id => .ok (.delete (Int64.ofNat id))
+  | some id =>
+    if id < 2 ^ 63 then .ok (.delete (Int64.ofNat id))
+    else .error (fragment (Error "A post's number is out of range."))
   | none => .error (fragment (Error "A post's number is a whole number."))
 
 def nameOp (make : Name → Action) (r : Http.Request) : Except Http.Response Action :=
@@ -439,7 +451,7 @@ def router (s : Settings) : Router Identity Ask Response where
             | other => encodeHtml s resp.name other)
         | .bot .. => .error (page LoginPage)
       | none => .error (page LoginPage)) (publicPolicy s) (watchRoute := some Routes.timelineLive.link),
-    Endpoint.pure Routes.login (fun () _ => page LoginPage) (publicPolicy s),
+    Endpoint.pure Routes.login (fun () ctx => page (LoginPage none (ctx.auth.map (·.csrfToken)))) (publicPolicy s),
     browserTxn s Routes.logOut (fun () _ name sid => .ok (.logOut name sid)),
     browserTxn s Routes.token (fun () _ name sid => .ok (.newToken name sid)),
     browserTxn s Routes.timeline (fun () _ name sid => .ok (.web name sid .timeline)) (browserRead s),
@@ -470,7 +482,8 @@ def router (s : Settings) : Router Identity Ask Response where
         .ok (askAt ctx (.api name gen 0 .timeline), fun r => encodeJson r.reply)
       | .browser .. => .error (jsonError "a token is missing or does not verify" 401)) (apiAuth s),
     botTxn s Routes.apiPost (fun c => c.text.map .post),
-    botTxn s Routes.apiDelete (fun c => c.id.map (.delete ∘ Int64.ofNat)),
+    botTxn s Routes.apiDelete (fun c => c.id.bind fun id =>
+      if id < 2 ^ 63 then some (.delete (Int64.ofNat id)) else none),
     botTxn s Routes.apiFollow (fun c => c.name.map .follow),
     botTxn s Routes.apiUnfollow (fun c => c.name.map .unfollow),
     Endpoint.queryRaw Routes.apiProfile (fun whom ctx =>

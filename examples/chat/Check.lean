@@ -51,7 +51,7 @@ def front : List (String × Bool) :=
     ("chat: POST /say accepts raw text (204) and HTML form posts (303 redirect)",
       rawOk.status == 204 && formOk.status == 303 && formOk.header? "location" == some "/"),
     ("chat: a line that is empty, longer than line_max or on two lines is refused",
-      emptyBad.status == 400 && longBad.status == 413 && multiBad.status == 413
+      emptyBad.status == 400 && longBad.status == 413 && multiBad.status == 400
         && missing.status == 404),
     ("chat: LinesView renders keyed <li> items and escapes HTML",
       rendered == "<li id=\"line-1\">a</li><li id=\"line-2\">&lt;b&gt;</li>") ]

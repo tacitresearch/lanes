@@ -30,8 +30,24 @@ structure Running where
   /-- Serve until SIGTERM or SIGINT, wait `drain_ms` for the requests in flight, and stop. -/
   stopOnSignal : (drain_ms : Nat) → Async Unit
 
-def nowSeconds : IO Nat :=
-  return (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.toInt.toNat / 1000
+/-- Makes the payment `c` under `key`: what Stripe answered, or `none` when there is no answer
+by the deadline, and the payment may have been made. -/
+def stripeExchange (a : Stripe.Account) (key : String) (c : Stripe.Create)
+    (config : Client.Config := {}) : Async (Option Stripe.Answer) := do
+  return (← Client.exchange (Stripe.call a key c) config).map Stripe.interpret
+
+/-- An attempt of a job of the outbox: sends the payment under the run's idempotency key while the
+key is within `key_ms` of `made_ms`, and fails fast with a terminal rejection once expired. -/
+def stripePerform {W : Type} (render : W → Stripe.Create) (made_ms : W → Nat) (a : Stripe.Account)
+    (name : Stripe.Name) (key_ms : Fin Stripe.keyLifetime_ms) (config : Client.Config := {}) :
+    Db.Jobs.Run → Nat → W → Async (Option Stripe.Answer) :=
+  fun run deadline_ms work => do
+    let now ← Std.Time.Timestamp.now
+    if Stripe.sendable key_ms (made_ms work) now.toMillisecondsSinceUnixEpoch.toInt.toNat then
+      stripeExchange a (Stripe.jobKey name run) (render work)
+        { config with timeout_ms := min config.timeout_ms deadline_ms }
+    else
+      return some (.rejected 400 "idempotency_key_expired")
 
 /-- Start the shop's HTTP router and decoupled worker on `store`; or the problems that stop it. -/
 def start {S : Type} [WebStore S] (store : S) (d : Deployment) :
@@ -40,7 +56,7 @@ def start {S : Type} [WebStore S] (store : S) (d : Deployment) :
     | .ok started => pure started
     | .error problems => return .error problems
   let worker ← match ← Db.Worker.startOnStore store d.config.worker charges
-      (Stripe.perform d.config.create (·.placed_ms.toNatClampNeg) d.stripe d.config.name d.config.key_ms
+      (stripePerform d.config.create (·.placed_ms.toNatClampNeg) d.stripe d.config.name d.config.key_ms
         d.http) d.poll_ms with
     | .ok worker => pure worker
     | .error problems => return .error problems
