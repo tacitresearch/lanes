@@ -177,5 +177,5 @@ def main (args : List String) : IO UInt32 := do
     ([.check "the counter beside the store's model, with a limit of 2 and three increments" report
         report.renderSystem]
     ++ searches.map (·.result)
-    ++ [← Testing.build "the proofs and their axiom gate" ["Counter.Proofs.Axioms"]]
+    ++ [← Testing.build "the proofs and their axiom gate" ["Proofs.Axioms"]]
     ++ Testing.Result.tests (loopback ++ (← inMemory) ++ (← live)))

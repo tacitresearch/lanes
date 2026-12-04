@@ -1,4 +1,5 @@
-import Rookery.Proofs
+import Proofs.Domain
+import Proofs.Web
 
 /-!
 The axiom gate (Lanes rule 5.5): each headline theorem depends only on Lean's three standard

@@ -3,13 +3,13 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
-import Shop.Stripe
+import Shop.Services.Stripe
 
 /-!
 # A shop that charges each order once
 
 The shop keeps its orders in PostgreSQL through the typed store (`Lanes/Db/`), and charges each
-through a payment service (`Shop/Stripe.lean`) from an outbox (`Lanes/Db/Jobs.lean`):
+through a payment service (`Shop/Services/Stripe.lean`) from an outbox (`Lanes/Db/Jobs.lean`):
 
 - **Placing an order** is one transaction under the customer's idempotency key
   (`Keys.once`): it adds the order and, in the same transaction, a charge to the outbox: the
@@ -37,7 +37,7 @@ through a payment service (`Shop/Stripe.lean`) from an outbox (`Lanes/Db/Jobs.le
 
 `Shop/Web.lean` is the shop over HTTP and `Shop/Serve.lean` runs it on PostgreSQL and Stripe.
 
-`Shop/Proofs.lean` proves that the service makes at most one payment for each order, in every
+`Proofs/Domain.lean` proves that the service makes at most one payment for each order, in every
 run, with restarts (`Shop.charged_at_most_once`).
 -/
 

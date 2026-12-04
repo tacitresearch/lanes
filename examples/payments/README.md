@@ -3,7 +3,7 @@
 A shop that charges each order once. An order is a row, placed under the customer's
 idempotency key. Its charge is a job of the order's id, written in the same transaction, and the
 worker beside the application (`Lanes/Db/Worker.lean`) makes it at Stripe
-(`examples/payments/Shop/Stripe.lean`) under the job's run as the idempotency key. An order is paid when
+(`examples/payments/Shop/Services/Stripe.lean`) under the job's run as the idempotency key. An order is paid when
 Stripe's webhook says its payment succeeded.
 
 ```bash
@@ -61,10 +61,12 @@ not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER
 
 ## How it works
 
-- `Shop.lean`: the tables, one transaction per request, and what the worker makes of an answer.
+- `Shop/Domain.lean`: the tables, one transaction per request, and what the worker makes of an answer.
   `Config.create` is the PaymentIntent of a charge, with the shop's name, the order and when
   it was placed in its metadata. `Config.hook?` reads the charge back from a webhook's event,
   and reads nothing from a payment without the shop's name.
+- `Shop/Services/Stripe.lean`: example-local Stripe PaymentIntents client, webhook verifier, and
+  payment lifecycle model.
 - `Shop/Web.lean`: the shop over HTTP, in pure functions. A webhook is verified
   (`Stripe.verified`) against the time the server stamped on the request.
 - `Shop/Serve.lean` runs the requests on PostgreSQL through the typed store's driver and starts
@@ -73,7 +75,7 @@ not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER
 
 ## The claims
 
-- Proved (`Shop/Proofs.lean`): the service makes at most one payment for each order, in every
+- Proved (`Proofs/Domain.lean`, `Proofs/Stripe.lean`): the service makes at most one payment for each order, in every
   run the payment model allows, with retries, lost commits and restarts
   (`Shop.charged_at_most_once`). A webhook about the payment the shop made for a charge names
   that charge, another shop's says nothing, and a webhook changes only an order of its
@@ -81,12 +83,12 @@ not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER
   `Shop.settle_amount`). A charge is failed at once when Stripe rejected it with a status
   other than `429`, and only then, and its job's note is the status and Stripe's error code
   (`Shop.classify_rejected`, `Shop.classify_fatal`).
-- Proved (`Shop/Proofs/Charged.lean`): an order in every database
+- Proved (`Proofs/Charged.lean`): an order in every database
   the store may hold has its charge attempted at Stripe under the order's id, or given up
   (`Shop.charged_at_least_once`), from the proved contract of jobs
   (`Lanes/Semantics/JobContract.lean`, `Lanes.Db.Jobs.Contract.worker_atLeastOnce`). An order is
   placed with the charge of its id or not at all (`Shop.charged_preserves`).
-- Checked (`Check.lean`): beside the store's model and the payment model, no order is charged
+- Checked (`Test/Main.lean`, with fake Stripe in `Test/Fakes/Stripe.lean`): beside the store's model and the payment model, no order is charged
   twice, an order paid has a payment that succeeded, and an order is paid. A charge is failed
   by a rejection, and one so failed has its order paid. An order paid in every database the
   store may hold stays paid. `lake test` checks it four times: with a restart only, where a

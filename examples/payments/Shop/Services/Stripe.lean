@@ -69,8 +69,6 @@ def wire : Status → String
 
 def ofWire? (s : String) : Option Status := (Enum.all (α := Status)).find? (wire · == s)
 
-theorem ofWire?_wire (st : Status) : ofWire? (wire st) = some st := by cases st <;> decide
-
 end Status
 
 /-- A payment just made may be in any status but `canceled`: declined (`requiresPaymentMethod`),
@@ -80,15 +78,6 @@ def lifecycle : Lifecycle Status where
   next := Status.next
   phase := Status.phase
   reported st := (Status.event st).isSome
-
-theorem final : lifecycle.Final := by
-  intro a b h
-  cases a <;> cases b <;> simp_all [lifecycle, Status.next, Status.phase, Phase.final]
-
-/-- A payment that succeeded stays so. -/
-theorem succeeded_terminal : lifecycle.Terminal .succeeded := by
-  intro x
-  cases x <;> rfl
 
 abbrev Answer (R : Type) : Type := Effects.Answer R Status
 

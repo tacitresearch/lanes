@@ -1,9 +1,9 @@
 import Lanes
-import Counter.Counter
+import Counter.Domain
 
 /-!
 The edge of the application: HTTP in, HTML out, and the store `main` chose. Everything here is
-an action or a view; the logic it calls is in `Counter.Counter`.
+an action or a view; the logic it calls is in `Counter.Domain`.
 -/
 
 namespace Counter.Web

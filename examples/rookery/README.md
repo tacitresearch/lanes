@@ -37,20 +37,21 @@ acted on is refused (`409`).
 
 ## How it works
 
-- `Rookery/App.lean`: the tables (`lanes_data … table …`) and one transaction per request
-  (`handler`). The system is the library's relay (`Db.Relay`, `Lanes/Db/Relay.lean`), an actor
-  that keeps nothing: it sends each request to the store under its own id and answers with what
-  the store answered. The tables are `members`, `posts`
-  (keyed by author and id), `follows`, `windows` (each member's rate-limit window), `counters`
-  (the members so far), `api_keys` (the API changes acted on, `Lanes.Db.Keys`), the failed
-  log-ins and open sessions of `Lanes/Web/Auth/Rows.lean`. A post's id and a session's are the
-  call's fresh id (`Handler.Ctx.id`), which the store draws from the sequence `lanes_ids`, 1024
-  at a time. A profile, a bot's timeline and the browser's live timeline only read: each is a
-  query (`Query`), named in `queries`, which the store runs read only. The live timeline checks
+- `Rookery/Schema.lean` and `Rookery/Domain.lean`: the tables (`lanes_data … table …`), domain
+  subtypes, queries, and one transaction per request (`handler`). The system is the library's
+  relay (`Db.Relay`, `Lanes/Db/Relay.lean`), which keeps nothing: it sends each request to the
+  store under its own id and answers with what the store answered. The tables are `members`,
+  `posts` (keyed by author and id), `follows`, `windows` (each member's rate-limit window),
+  `counters` (the members so far), `api_keys` (the API changes acted on, `Lanes.Db.Keys`), the
+  failed log-ins and open sessions of `Lanes/Web/Auth/Rows.lean`. A post's id and a session's are
+  the call's fresh id (`Handler.Ctx.id`), which the store draws from the sequence `lanes_ids`,
+  1024 at a time. A profile, a bot's timeline and the browser's live timeline only read: each is
+  a query (`Query`), named in `queries`, which the store runs read only. The live timeline checks
   its session with `Auth.Rows.Sessions.holder`, which marks nothing used.
-- `Rookery/Web.lean`: the pages, the JSON API, the typed `Http.Router` (`Web.router`), and the
-  pure Argon2id helpers (`hashSignUp`, `checkLogInCredentials`) that hash a sign-up's password with
-  a random salt (`Auth.Password.hash`) and verify a log-in against the stored hash
+- `Rookery/Web/{Auth,Views,Router}.lean` (re-exported by `Rookery/Web.lean`): auth tokens and
+  `authScheme`, HTML views, the JSON API, the typed `Http.Router` (`Web.router`), and the pure
+  Argon2id helpers (`hashSignUp`, `checkLogInCredentials`) that hash a sign-up's password with a
+  random salt (`Auth.Password.hash`) and verify a log-in against the stored hash
   (`Auth.Password.verify`).
 - `Rookery/Serve.lean`: serves `Web.router` on the store `Main.lean` chose (`Http.start`,
   `Http.App.router`), with per-route `EdgeRoute`s for `POST /signup` and `POST /login` (reading the
@@ -66,8 +67,8 @@ that meets it.
 
 ## The claims
 
-Each is a theorem in `Rookery/Proofs.lean`, for every configuration, gated in
-`Rookery/Proofs/Axioms.lean`. They are proved per transaction, and the store runs
+Each is a theorem in `Proofs/Domain.lean` or `Proofs/Web.lean`, for every configuration, gated in
+`Proofs/Axioms.lean`. They are proved per transaction, and the store runs
 transactions at `SERIALIZABLE`, so they hold in every database the store's model allows after
 every run: with lost `COMMIT`s, failures, retries, calls taking effect late, and restarts
 (`Db.invariant`, `Txn.All.others`).
@@ -149,7 +150,7 @@ hash is read for a log-in only, and a log-in whose hash was not read is answered
 enters holds no password, no cookie and no token; a header the server writes that a client sends
 is dropped.
 
-And over HTTP on PostgreSQL (`Rookery/Live.lean`, run by `lake test` when `LANES_POSTGRES` names
+And over HTTP on PostgreSQL (`Test/Live.lean`, run by `lake test` when `LANES_POSTGRES` names
 one, and by CI through `scripts/with-postgres`): sign-up of a person and a bot, posts, follows,
 timelines newest first and on a live route that a post tells, text escaped, a bot posting with a token, a
 retry posted once, a delete gone from every read, another account's delete refused, the rate

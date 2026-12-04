@@ -1,4 +1,4 @@
-import Chat.Proofs
+import Proofs.Domain
 
 /-!
 The axiom gate (rule 5.5): each headline theorem depends only on Lean's three standard axioms.

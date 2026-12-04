@@ -1,4 +1,4 @@
-import Chat.Chat
+import Chat.Domain
 
 /-! The room's front: typed routes, HTML templates with full-SSR live hydration, and the form a line is said with -/
 

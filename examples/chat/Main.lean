@@ -1,5 +1,4 @@
 import Chat.Serve
-import Chat.Store
 
 /-!
 `chat [--memory] [port]`: a chat room whose page stays current on a live route. Open

@@ -446,9 +446,18 @@ def hardeningTests (root : System.FilePath) : IO (List (String × Bool)) := do
       ++ "- Code quotes ok. trusts: `text COLLATE \"C\"` orders bytes\n"
       ++ "- Stale trusted. trusted: \"Missing Heading\"\n"
       ++ "- Stale trusts. trusts: \"Gone\"\n")
+  write root "App/Domain.lean"
+    "import Lanes\nimport App.Web\nimport Lanes.Services.Postgres\n"
+  write root "App/Web.lean"
+    "import App.Domain\nimport Test.Fakes.Stripe\nimport Lanes.Testing\n"
+  write root "Test/Web.lean"
+    "import App.Web\nimport Lanes.Testing\n"
   let found := (← lint root).findings.map fun f => (f.file.toString, f.line, f.rule, f.message)
   let rawFindings := found.filter (·.1 == "App/Raw.lean")
   let impFindings := found.filter (·.1 == "App/Imports.lean")
+  let domFindings := found.filter (·.1 == "App/Domain.lean")
+  let webFindings := found.filter (·.1 == "App/Web.lean")
+  let tstFindings := found.filter (·.1 == "Test/Web.lean")
   let hdrFindings := found.filter (·.1.endsWith ".h")
   let claimFindings := found.filter (·.1 == "docs/CLAIMS.md")
   return [
@@ -456,6 +465,10 @@ def hardeningTests (root : System.FilePath) : IO (List (String × Bool)) := do
       rawFindings.map (fun x => (x.2.1, x.2.2.1)) == [(2, "no-sorry")]),
     ("lint layering: `import all Mathlib.*`, `public import Mathlib.*`, and `public meta import all Cslib.*` are caught",
       impFindings.map (fun x => (x.2.1, x.2.2.1)) == [(1, "layering"), (2, "layering"), (3, "layering")]),
+    ("lint app layering: Domain cannot import Web or DB drivers; production code cannot import Tests or Lanes.Testing; Tests can",
+      domFindings.map (fun x => (x.2.1, x.2.2.1)) == [(2, "layering"), (3, "layering")]
+        && webFindings.map (fun x => (x.2.1, x.2.2.1)) == [(2, "layering"), (3, "layering")]
+        && tstFindings.isEmpty),
     ("lint trusted-listed: unlisted `.h` is reported; counted and third-party `.h` pass",
       hdrFindings.map (fun x => (x.1, x.2.2.1)) == [("native/unlisted.h", "trusted-listed")]),
     ("lint claims: quoted `TRUSTED.md` refs after `trusts:`/`trusted:` must exist; code-span quotes are ignored",

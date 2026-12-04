@@ -3,16 +3,16 @@ import Lanes
 /-!
 # A counter, kept in PostgreSQL
 
-The logic: the table, one transaction per request, which requests only read, and the invariant. This file has
-no IO (Lanes rule 2.4) and no theorems, so that `Check.lean` and `Main.lean`, which import it,
-build while a proof is broken. The theorems are in `{{Name}}/Proofs.lean`.
+The domain: the table, one transaction per request, which requests only read, and the invariant.
+This file has no IO (Lanes rule 2.4), no HTTP/HTML, and no theorems, so `Test/Main.lean` and
+`Main.lean` build while a proof is broken. The theorems live in `Proofs/Domain.lean`.
 
 The process keeps nothing: the count is a row of the table `counts`. The system is the library's
 relay (`Db.Relay.system Request Response`), which sends each request to the store and answers
 with what the store answered.
 -/
 
-namespace {{Name}}
+namespace Counter
 
 open Lanes Lanes.Db
 
@@ -90,4 +90,4 @@ def Request.kind : Request → String
 def program (config : Config) : Program Request Response :=
   { schema, handler := handler config, queries := queries config, kind := Request.kind }
 
-end {{Name}}
+end Counter
