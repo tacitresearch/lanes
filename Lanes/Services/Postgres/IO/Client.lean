@@ -103,10 +103,9 @@ def Client.Config.ofSettings (s : Settings) : Client.Config :=
 /-- `st_mode` as `stat` prints it: GNU's `%f` in hex, else BSD's `%p` in octal. -/
 def statMode (path : String) : IO (Option UInt32) := do
   let run (args : Array String) : IO (Option String) := do
-    try
-      let out ← IO.Process.output { cmd := "stat", args := args.push path }
-      return if out.exitCode == 0 then some out.stdout.trimAscii.toString else none
-    catch _ => return none
+    match ← (IO.Process.output { cmd := "stat", args := args.push path }).toBaseIO with
+    | .ok out => return if out.exitCode == 0 then some out.stdout.trimAscii.toString else none
+    | .error _ => return none
   let parse (base : Nat) (text : String) : Option UInt32 :=
     if text.isEmpty then none
     else (Digits.values? base text.toList).map fun ds => (Digits.join base ds).toUInt32
@@ -117,9 +116,15 @@ def statMode (path : String) : IO (Option UInt32) := do
 give has every permission bit, so a password file is refused rather than read unchecked. -/
 def Env.io : Env IO where
   var name := IO.getEnv name
-  file path := do try return some (← IO.FS.readFile path) catch _ => return none
+  file path := do
+    match ← (IO.FS.readFile path).toBaseIO with
+    | .ok s => return some s
+    | .error _ => return none
   mode path := do
-    let some info ← (try some <$> System.FilePath.metadata path catch _ => pure none) | return none
+    let info? ← match ← (System.FilePath.metadata path).toBaseIO with
+      | .ok i => pure (some i)
+      | .error _ => pure none
+    let some info := info? | return none
     if System.Platform.isWindows then return some (if info.type == .file then 0o100600 else 0o777)
     if let some m ← statMode path then return some m
     return some (if info.type == .file then 0o100777 else 0o777)
@@ -197,7 +202,7 @@ def transmit (s : Session) (bytes : ByteArray) : IO (Option WriteEnd) := do
 /-- The TLS handshake on the socket, and what it gave: the hash of the server's certificate for
 channel binding and the ALPN protocol chosen, or why it failed. -/
 def handshake (s : Session) : Async Conn.Event := do
-  try
+  let res ← observing do
     let t ← s.startTls
     repeat
       let done ← t.handshake
@@ -208,7 +213,9 @@ def handshake (s : Session) : Async Conn.Event := do
       t.feed bytes
     s.tls.set (some t)
     return .secured (Certificate.endPoint (← t.peer)) (← t.alpn)
-  catch e => return .insecure (toString e)
+  match res with
+  | .ok ev => return ev
+  | .error e => return .insecure (toString e)
 
 /-- Close the socket once the send in progress has ended. -/
 def closeAfter (s : Session) (sending : Option WriteEnd) : BaseIO Unit :=
@@ -232,7 +239,7 @@ partial def perform (s : Session) (actions : List Conn.Action) (sending : Option
         | .ok w => sending := w <|> sending
         | .error _ => failed := true
     | .close _ => s.closeAfter sending
-    | _ => pure ()
+    | .startTls | .opened | .reply .. | .notified .. => pure ()
   if failed then
     let (more, last) ← s.tell .broken sending
     return (actions ++ more, last)
@@ -304,7 +311,7 @@ def exec (s : Session) (r : Request) : Async Reply := do
   let into ← IO.Promise.new
   let pick := fun (actions : List Conn.Action) => actions.findSome? fun
     | .reply i reply => if i == id then some reply else none
-    | _ => none
+    | .send _ | .query .. | .startTls | .opened | .notified .. | .close _ => none
   s.pump pick (actions := first) (sending := sending) fun reply => do
     if (← s.watch.modifyGet fun w => let (w, late) := w.finish; (late, w)) then
       discard <| s.tell .broken
@@ -345,7 +352,7 @@ def connectTo (cfg : Client.Config) (t : Target) : Async (Except (Option Closing
   let opened := fun (actions : List Conn.Action) => actions.findSome? fun
     | .opened => some (Except.ok ())
     | .close why => some (.error why)
-    | _ => none
+    | .send _ | .query .. | .startTls | .reply .. | .notified .. => none
   let attempt : Async (Option (Except Closing Unit)) := do
     let some addr ← resolve t.host t.port | return none
     socket.connect addr
@@ -353,8 +360,10 @@ def connectTo (cfg : Client.Config) (t : Target) : Async (Except (Option Closing
     s.conn.set c
     let (actions, sending) ← s.perform actions
     s.await opened actions sending
-  match ← (try Option.join <$> Async.within (cfg.connectTimeout_ms.getD cfg.timeout_ms) attempt
-      catch _ => pure none) with
+  let done ← match ← observing (Async.within (cfg.connectTimeout_ms.getD cfg.timeout_ms) attempt) with
+    | .ok res => pure res.join
+    | .error _ => pure none
+  match done with
   | some (.ok ()) => return .ok s
   | some (.error why) => socket.close; return .error (some why)
   | none => socket.close; return .error none
@@ -362,7 +371,9 @@ def connectTo (cfg : Client.Config) (t : Target) : Async (Except (Option Closing
 /-- Whether the session's server is of the kind `want` asks for: asked only when it matters. -/
 def Session.suits (s : Session) (want : TargetSessionAttrs) : Async Bool := do
   if want == .any then return true
-  let reply ← try s.exec (.statement { sql := ServerState.query }) catch _ => pure .unknown
+  let reply ← match ← observing (s.exec (.statement { sql := ServerState.query })) with
+    | .ok r => pure r
+    | .error _ => pure .unknown
   return (ServerState.ofReply reply).any want.accepts
 
 /-- Connect to the first host, of `host` then `moreHosts`, that opens a session and is of the
@@ -377,7 +388,8 @@ def connect (cfg : Client.Config) : Async (Except (Option Closing) Session) := d
       match ← connectTo cfg t with
       | .ok s =>
         if ← s.suits want then return .ok s
-        try s.close catch _ => pure ()
+        match ← observing s.close with
+        | .ok () | .error _ => pure ()
         last := .error none
       | .error why => last := .error why
   return last

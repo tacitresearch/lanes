@@ -194,7 +194,10 @@ def Driver.attemptsFrom {Q A B : Type} (st : Driver Q A) (q : Q) (start : Unit �
 whose context could not be made fails with no attempt, and did not take effect. -/
 def Driver.call {Q A : Type} (st : Driver Q A) (q : Q) : Async (Result A) := do
   st.count q (·.called)
-  let result ← match ← (try st.context q catch _ => pure none) with
+  let ctx ← match ← observing (st.context q) with
+    | .ok c => pure c
+    | .error _ => pure none
+  let result ← match ctx with
     | some c => st.attemptsFrom q fun () => st.begin q (st.handler.txnAt c q)
     | none => pure (.failed .unavailable)
   st.count q (·.ended result)

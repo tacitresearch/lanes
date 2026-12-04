@@ -269,7 +269,14 @@ def run (core : Core Q A) (id : Nat) (line : Line Q A) (actions : List Conn.Acti
                 core.supply.modify (·.refill core.policy.max first q.block used)
                 core.push (.start call first)
               | none => core.push (.undrawn call n)
-            | _, _ => core.push (.undrawn call n)
+            | none, _
+            | some _, .error _
+            | some _, .committed
+            | some _, .rolledBack
+            | some _, .tooLarge
+            | some _, .refused _
+            | some _, .stale _
+            | some _, .unknown => core.push (.undrawn call n)
         | .attempt job stage awaited =>
           if replied == awaited then
             match stage.next reply with

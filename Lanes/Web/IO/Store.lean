@@ -66,7 +66,9 @@ def Calls.handler {Q A : Type} {p : Program Q A} (calls : Calls p) {σ : Signatu
     Async Unit := do
   if let some c := port.call out then
     background do
-      let result ← try calls.call c.request catch _ => pure .unknown
+      let result ← match ← observing (calls.call c.request) with
+        | .ok r => pure r
+        | .error _ => pure .unknown
       discard <| input (port.reply { id := c.id, result })
 
 end Lanes.Db
