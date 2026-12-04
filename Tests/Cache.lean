@@ -73,7 +73,7 @@ instance : sig.Inspect where
 def ask (id : Nat) (request : Request) : Effect sig i := .emit (.cache ⟨id, 1000, request⟩)
 
 /-- `lease` off seeds the bug: on a miss the reader sets the key to what it read. -/
-def reader (lease : Bool) (i : Fin 2) : sig.Actor (.reader i) (Option Nat) where
+def reader (lease : Bool) (i : Fin 2) : sig.Machine (.reader i) (Option Nat) where
   init := none
   step token
     | .start => (token, [ask (10 * i.val) (if lease then .lease () else .get ())])
@@ -86,7 +86,7 @@ def reader (lease : Bool) (i : Fin 2) : sig.Actor (.reader i) (Option Nat) where
         else [ask (10 * i.val + 1) (.set () v)])
   recover token := (token, [])
 
-def writer : sig.Actor .writer Unit where
+def writer : sig.Machine .writer Unit where
   init := ()
   step _
     | .start => ((), [.send .db (.write 1)])
@@ -95,7 +95,7 @@ def writer : sig.Actor .writer Unit where
     | .cache _ => ((), [])
   recover _ := ((), [])
 
-def db : sig.Actor .db Nat where
+def db : sig.Machine .db Nat where
   init := 0
   step value
     | .read who => (value, [.send (.reader who) (.value value)])
@@ -107,7 +107,7 @@ abbrev system (lease : Bool) : System sig where
     | .reader _ => Option Nat
     | .writer => Unit
     | .db => Nat
-  actor
+  machine
     | .reader i => reader lease i
     | .writer => writer
     | .db => db

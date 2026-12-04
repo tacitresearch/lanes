@@ -57,12 +57,12 @@ namespace SysState
 @[simp] theorem handle_state (env : EnvModel σ) (c : SysState sys) (i : σ.Id) (msg : σ.Msg i)
     (src : Sender σ.Id) :
     (c.handle env i msg src).state
-      = update c.state i ((sys.actor i).stepAt { toMoment := c.clock, src } (c.state i) msg).1 := by
+      = update c.state i ((sys.machine i).stepAt { toMoment := c.clock, src } (c.state i) msg).1 := by
   simp [handle]
 
-@[simp] theorem startActor_state (env : EnvModel σ) (c : SysState sys) (i : σ.Id) :
-    (c.startActor env i).state = update c.state i ((sys.actor i).recoverAt c.clock (c.state i)).1 := by
-  simp [startActor]
+@[simp] theorem startMachine_state (env : EnvModel σ) (c : SysState sys) (i : σ.Id) :
+    (c.startMachine env i).state = update c.state i ((sys.machine i).recoverAt c.clock (c.state i)).1 := by
+  simp [startMachine]
 
 /--
 How one event changes actor states: not at all, or one actor `i` moves by its own `step` on some
@@ -72,8 +72,8 @@ puts every actor back in its state at `SysState.init`.
 theorem step_state {env : EnvModel σ} {c c' : SysState sys} {ev : Event σ}
     (h : c.step env ev = some c') :
     c'.state = c.state ∨
-    (∃ i ctx msg, c'.state = update c.state i ((sys.actor i).stepAt ctx (c.state i) msg).1) ∨
-    (∃ i t, c'.state = update c.state i ((sys.actor i).recoverAt t (c.state i)).1) ∨
+    (∃ i ctx msg, c'.state = update c.state i ((sys.machine i).stepAt ctx (c.state i) msg).1) ∨
+    (∃ i t, c'.state = update c.state i ((sys.machine i).recoverAt t (c.state i)).1) ∨
     (ev = .restart ∧ c'.state = (init sys env).state) := by
   cases ev with
   | input x =>
@@ -145,23 +145,23 @@ theorem step_state {env : EnvModel σ} {c c' : SysState sys} {ev : Event σ}
 theorem step_state_of_ne_restart {env : EnvModel σ} {c c' : SysState sys} {ev : Event σ}
     (h : c.step env ev = some c') (hev : ev ≠ .restart) :
     c'.state = c.state ∨
-    (∃ i ctx msg, c'.state = update c.state i ((sys.actor i).stepAt ctx (c.state i) msg).1) ∨
-    (∃ i t, c'.state = update c.state i ((sys.actor i).recoverAt t (c.state i)).1) :=
+    (∃ i ctx msg, c'.state = update c.state i ((sys.machine i).stepAt ctx (c.state i) msg).1) ∨
+    (∃ i t, c'.state = update c.state i ((sys.machine i).recoverAt t (c.state i)).1) :=
   (step_state h).imp_right fun h => h.imp_right fun h => h.resolve_right fun h' => hev h'.1
 
 /-- `step_state` where the environment never restarts the process. -/
 theorem step_state_of_noRestarts {env : EnvModel σ} {c c' : SysState sys} {ev : Event σ}
     (h : c.step env ev = some c') (hrestart : env.mayRestart = false) :
     c'.state = c.state ∨
-    (∃ i ctx msg, c'.state = update c.state i ((sys.actor i).stepAt ctx (c.state i) msg).1) ∨
-    (∃ i t, c'.state = update c.state i ((sys.actor i).recoverAt t (c.state i)).1) :=
+    (∃ i ctx msg, c'.state = update c.state i ((sys.machine i).stepAt ctx (c.state i) msg).1) ∨
+    (∃ i t, c'.state = update c.state i ((sys.machine i).recoverAt t (c.state i)).1) :=
   step_state_of_ne_restart h (by rintro rfl; simp [step, hrestart] at h)
 
-theorem startActor_reachable {env : EnvModel σ} {c : SysState sys}
-    (h : ∀ j, (sys.actor j).Reachable (c.state j)) (i : σ.Id) :
-    ∀ j, (sys.actor j).Reachable ((c.startActor env i).state j) := by
+theorem startMachine_reachable {env : EnvModel σ} {c : SysState sys}
+    (h : ∀ j, (sys.machine j).Reachable (c.state j)) (i : σ.Id) :
+    ∀ j, (sys.machine j).Reachable ((c.startMachine env i).state j) := by
   intro j
-  rw [SysState.startActor_state]
+  rw [SysState.startMachine_state]
   by_cases hj : j = i
   · subst hj
     rw [update_self]
@@ -172,22 +172,22 @@ theorem startActor_reachable {env : EnvModel σ} {c : SysState sys}
 /-- At the start, and so after every restart, each actor is in a state it can reach on its
 own. -/
 theorem init_reachable (env : EnvModel σ) (i : σ.Id) :
-    (sys.actor i).Reachable ((init sys env).state i) := by
+    (sys.machine i).Reachable ((init sys env).state i) := by
   unfold SysState.init
   suffices h : ∀ (l : List σ.Id) (c : SysState sys),
-      (∀ j, (sys.actor j).Reachable (c.state j)) →
-      ∀ j, (sys.actor j).Reachable ((l.foldl (fun c i => c.startActor env i) c).state j) from
+      (∀ j, (sys.machine j).Reachable (c.state j)) →
+      ∀ j, (sys.machine j).Reachable ((l.foldl (fun c i => c.startMachine env i) c).state j) from
     h sys.boot (SysState.blank sys) (fun _ => .init) i
   intro l
   induction l with
   | nil => exact fun _ h => h
-  | cons k l ih => exact fun c h => ih _ (startActor_reachable h k)
+  | cons k l ih => exact fun c h => ih _ (startMachine_reachable h k)
 
 /-- A property of each actor that its own steps and recoveries keep, and that its initial state
 has, holds along every run, from whatever state the run starts in, under every environment
 model, restarts included. -/
 theorem run_inductive {env : EnvModel σ} {P : ∀ i, sys.State i → Prop}
-    (hP : ∀ i, (sys.actor i).Inductive (P i)) {c c' : SysState sys} {evs : List (Event σ)}
+    (hP : ∀ i, (sys.machine i).Inductive (P i)) {c c' : SysState sys} {evs : List (Event σ)}
     (hrun : c.run env evs = some c') (hc : ∀ i, P i (c.state i)) : ∀ i, P i (c'.state i) := by
   induction evs generalizing c with
   | nil =>
@@ -223,8 +223,8 @@ namespace System
 In a reachable system state, every actor is in a state it can reach on its own. No other actor,
 no message order and no fault takes an actor outside its own reachable states.
 -/
-theorem Reachable.actor {env : EnvModel σ} {c : SysState sys} (hc : sys.Reachable env c)
-    (i : σ.Id) : (sys.actor i).Reachable (c.state i) := by
+theorem Reachable.machine {env : EnvModel σ} {c : SysState sys} (hc : sys.Reachable env c)
+    (i : σ.Id) : (sys.machine i).Reachable (c.state i) := by
   induction hc generalizing i with
   | init => exact SysState.init_reachable env i
   | step ev _ hstep ih =>
@@ -253,19 +253,19 @@ A per-actor invariant is a system invariant: if `P` holds in every state actor `
 its own, it holds for actor `i` in every reachable state of the system, under every environment
 model, restarts included (`System.invariant_of_inductive`).
 -/
-theorem invariant_of_actor (sys : System σ) (i : σ.Id) {P : sys.State i → Prop}
-    (h : (sys.actor i).Invariant P) (env : EnvModel σ) :
+theorem invariant_of_machine (sys : System σ) (i : σ.Id) {P : sys.State i → Prop}
+    (h : (sys.machine i).Invariant P) (env : EnvModel σ) :
     sys.Invariant env (fun c => P (c.state i)) :=
-  fun _ hc => h _ (hc.actor i)
+  fun _ hc => h _ (hc.machine i)
 
 /-- A per-actor invariant that `init` has and that every step and every recovery keep holds in
 every reachable state of every system the actor is part of, under every environment model, and
 so across process restarts: a restart puts each actor back in its state at `SysState.init`,
 which it reaches from `init` by recovering. -/
 theorem invariant_of_inductive (sys : System σ) (i : σ.Id) {P : sys.State i → Prop}
-    (h : (sys.actor i).Inductive P) (env : EnvModel σ) :
+    (h : (sys.machine i).Inductive P) (env : EnvModel σ) :
     sys.Invariant env (fun c => P (c.state i)) :=
-  invariant_of_actor sys i h.invariant env
+  invariant_of_machine sys i h.invariant env
 
 end System
 

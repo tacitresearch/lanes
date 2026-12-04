@@ -7,8 +7,8 @@ Released under Apache 2.0 license as described in the file LICENSE.
 # The layers of Lanes
 
 Lanes is built in layers, each of which works without the ones above it:
-the semantics and the checker (`model`); actors
-(`actors`), with the standard library beside them (`std`); a runtime; the web; the umbrella
+the semantics and the checker (`model`); pure transition systems and typed database layer
+(`systems`), with the standard library beside them (`std`); a runtime; the web; the umbrella
 `Lanes`, which imports them all and is the core; and the services (`Lanes/Services/`),
 which may import the core, which never imports them. Each module of `Lanes/` belongs to
 one of these packages, read from `homes` by the longest prefix of its path, and may import only
@@ -25,15 +25,15 @@ files, lines and imports.
 namespace Lanes.Cli.Layers
 
 inductive Package where
-  | model | actors | std | runtime | web | umbrella | services
+  | model | systems | std | runtime | web | umbrella | services
   deriving DecidableEq, Repr, Inhabited
 
 def Package.all : List Package :=
-  [.model, .actors, .std, .runtime, .web, .umbrella, .services]
+  [.model, .systems, .std, .runtime, .web, .umbrella, .services]
 
 def Package.name : Package → String
   | .model => "model"
-  | .actors => "actors"
+  | .systems => "systems"
   | .std => "std"
   | .runtime => "runtime"
   | .web => "web"
@@ -43,9 +43,9 @@ def Package.name : Package → String
 /-- The packages each package requires directly. -/
 def Package.requires : Package → List Package
   | .model => []
-  | .actors => [.model]
+  | .systems => [.model]
   | .std => [.model]
-  | .runtime => [.actors]
+  | .runtime => [.systems]
   | .web => [.runtime, .std]
   | .umbrella => [.web]
   | .services => [.umbrella]
@@ -89,13 +89,13 @@ def homes : List (String × Package) := [
   ("Lanes/Semantics/Refinement.lean", .model),
   ("Lanes/Semantics/Lts.lean", .model),
   ("Lanes/Semantics/Seq.lean", .model),
-  ("Lanes/Core/", .actors),
-  ("Lanes/Proof/", .actors),
-  ("Lanes/Check/", .actors),
-  ("Lanes/Outside/", .actors),
+  ("Lanes/Core/", .systems),
+  ("Lanes/Proof/", .systems),
+  ("Lanes/Check/", .systems),
+  ("Lanes/Outside/", .systems),
   ("Lanes/Outside/Environment.lean", .std),
-  ("Lanes/Db/", .actors),
-  ("Lanes/Semantics/", .actors),
+  ("Lanes/Db/", .systems),
+  ("Lanes/Semantics/", .systems),
   ("Lanes/Lib/", .std),
   ("Lanes/Outside/IO/Environment.lean", .std),
   ("Lanes/Runtime/", .runtime),

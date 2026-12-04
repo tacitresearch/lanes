@@ -164,8 +164,8 @@ theorem eq_of_mem_timeouts {e : Event σ} (h : e ∈ timeouts i effs) : ∃ msg,
 end Effect
 
 /-- An event arms timers of the actor that takes the step, and of no other. -/
-theorem SysState.actor?_of_mem_arms {sys : System σ} {c : SysState sys} {ev e : Event σ}
-    (h : e ∈ c.arms ev) : ∃ i msg, e = .timeout i msg ∧ ev.actor? = some i := by
+theorem SysState.machine?_of_mem_arms {sys : System σ} {c : SysState sys} {ev e : Event σ}
+    (h : e ∈ c.arms ev) : ∃ i msg, e = .timeout i msg ∧ ev.machine? = some i := by
   cases ev with
   | deliver _ | duplicate _ | timeout _ _ | start _ =>
     obtain ⟨msg, rfl⟩ := Effect.eq_of_mem_timeouts h
@@ -179,7 +179,7 @@ theorem Obligation.restarted_iff_mem_arms {sys : System σ} {c : SysState sys} {
   | timeout i msg => rfl
   | deliver _ | start _ | output _ =>
     refine iff_of_false id fun h => ?_
-    obtain ⟨_, _, h, -⟩ := SysState.actor?_of_mem_arms h
+    obtain ⟨_, _, h, -⟩ := SysState.machine?_of_mem_arms h
     cases h
 
 /-- Fills in the premise `quiet` of the leads-to rule for an obligation that is not a timer:
@@ -401,8 +401,8 @@ up. -/
 theorem Fair.handled (hfair : r.Fair) {e : Envelope σ}
     (hlossless : (env.link e.src e.dst).lossy = false) (hcrash : env.mayCrash e.dst = false)
     (hrestart : env.mayRestart = false)
-    (hruns : ∀ ctx s msg, ((sys.actor e.dst).stepAt ctx s msg).2.any Effect.isStop = false)
-    (hrecovers : ∀ t s, ((sys.actor e.dst).recoverAt t s).2.any Effect.isStop = false)
+    (hruns : ∀ ctx s msg, ((sys.machine e.dst).stepAt ctx s msg).2.any Effect.isStop = false)
+    (hrecovers : ∀ t s, ((sys.machine e.dst).recoverAt t s).2.any Effect.isStop = false)
     (he : e ∈ (r.state n).net) :
     ∃ m, n ≤ m ∧ (r.event m = some (.deliver e) ∨ r.event m = some (.duplicate e)) := by
   refine Classical.byContradiction fun hnever => ?_
@@ -437,7 +437,7 @@ theorem Fair.handled (hfair : r.Fair) {e : Envelope σ}
       (fun _ _ ⟨_, _, h⟩ => h)
     obtain ⟨-, -, hc'⟩ := SysState.step_start.mp (step_some hev)
     have hup' : (r.state (m + 1)).up e.dst = true := by
-      rw [hc', SysState.startActor, SysState.settle_up_of_running (hrecovers _ _)]
+      rw [hc', SysState.startMachine, SysState.settle_up_of_running (hrecovers _ _)]
       simp
     simp [hdown (m + 1) (by omega)] at hup'
 

@@ -37,7 +37,7 @@ deriving instance DecidableEq for Event
 
 /-- The actor that takes the step, where the event is a step of one actor. No event but a
 restart changes whether another actor is up, or another actor's timers. -/
-def Event.actor? : Event σ → Option σ.Id
+def Event.machine? : Event σ → Option σ.Id
   | .deliver e | .duplicate e => some e.dst
   | .timeout i _ | .crash i | .start i => some i
   | .input _ | .drop _ | .output _ | .restart | .tick _ => none
@@ -57,10 +57,10 @@ a pending timer among them a new deadline, where the semantics leaves it as it i
 def arms (c : SysState sys) : Event σ → List (Event σ)
   | .deliver e | .duplicate e =>
     Effect.timeouts e.dst
-      ((sys.actor e.dst).stepAt { toMoment := c.clock, src := .ofSrc e.src } (c.state e.dst) e.msg).2
+      ((sys.machine e.dst).stepAt { toMoment := c.clock, src := .ofSrc e.src } (c.state e.dst) e.msg).2
   | .timeout i msg =>
-    Effect.timeouts i ((sys.actor i).stepAt { toMoment := c.clock, src := .timer } (c.state i) msg).2
-  | .start i => Effect.timeouts i ((sys.actor i).recoverAt c.clock (c.state i)).2
+    Effect.timeouts i ((sys.machine i).stepAt { toMoment := c.clock, src := .timer } (c.state i) msg).2
+  | .start i => Effect.timeouts i ((sys.machine i).recoverAt c.clock (c.state i)).2
   | .input _ | .drop _ | .output _ | .crash _ | .restart | .tick _ => []
 
 /-- The environment's events (inputs, duplicates, drops, crashes, restarts) are never owed, and
@@ -103,7 +103,7 @@ def init (sys : System σ) (env : EnvModel σ) : FairScheduler sys :=
 actors, the only ones with timers in `SysState.init`. -/
 def touched (sys : System σ) : Event σ → List σ.Id
   | .restart => sys.boot
-  | ev => ev.actor?.toList
+  | ev => ev.machine?.toList
 
 /-- Take `ev`, which goes to the back of the queue, as do the timers it arms again. An event
 that is not enabled changes nothing. -/

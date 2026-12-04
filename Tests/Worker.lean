@@ -683,7 +683,7 @@ def stepTests : List (String × Bool) :=
       let stale := (storeCalls (stepAll c {} [.tick 0 1]).2).map (·.id)
       let (after, _) := stepAll c {} [.tick 0 2]
       let (s, _) := stepAll c after (stale.map fun id => answer id (.due [5]))
-      let crashed := ((Worker.actor (Q := String) (A := Queue.Enqueued) (W := String) c).recover
+      let crashed := ((Worker.machine (Q := String) (A := Queue.Enqueued) (W := String) c).recover
         { salt := some 3, nextCall := 2 }).1
       stale == [Worker.callNumber 1 0] && s.listing.isSome && s.claims.isEmpty
         && crashed.callId == Worker.callNumber 3 2),
@@ -809,7 +809,7 @@ abbrev askSig : Signature where
 
 abbrev asker : System askSig where
   State _ := Unit
-  actor _ :=
+  machine _ :=
     { init := ()
       step := fun s msg =>
         match msg with

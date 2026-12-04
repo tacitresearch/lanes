@@ -802,12 +802,12 @@ private theorem settle_inr {c : SysState (a.join b w)} (hc : Seen env w R t c.le
   exact hc.inputs _
 
 private theorem start_inr {c : SysState (a.join b w)} (hc : Seen env w R t c.left) (j : τ.Id) :
-    Seen env w R t (c.startActor env (.inr j)).left := by
+    Seen env w R t (c.startMachine env (.inr j)).left := by
   have hleft : ({ c with up := update c.up (.inr j) true } : SysState (a.join b w)).left
       = c.left :=
     SysState.ext' rfl (funext fun k => update_inr_inl c.up j true k) rfl rfl rfl
   exact settle_inr (c := { c with up := update c.up (.inr j) true }) (hleft ▸ hc) j
-    ((b.actor j).recoverAt c.clock (c.state (.inr j)))
+    ((b.machine j).recoverAt c.clock (c.state (.inr j)))
 
 private theorem step_input {c c' : SysState (a.join b w)} {x : σ.In ⊕ τ.In}
     (hc : Seen env w R t c.left) (hstep : c.step env (.input x) = some c') :
@@ -832,11 +832,11 @@ private theorem step_deliver {c c' : SysState (a.join b w)} {e : Envelope (joinS
   obtain ⟨hup, hdel, rfl⟩ := SysState.step_deliver.mp hstep
   obtain ⟨src, i | j, msg⟩ := e
   · refine settle (c := { c with net := c.net.erase ⟨src, .inl i, msg⟩ }) hc.closed hc.tidy i
-      ((a.actor i).stepAt { toMoment := c.clock, src := Sender.left (.ofSrc src) } (c.state (.inl i)) msg) fun n hn => ?_
+      ((a.machine i).stepAt { toMoment := c.clock, src := Sender.left (.ofSrc src) } (c.state (.inl i)) msg) fun n hn => ?_
     have hmem := SysState.mem_of_deliverable hdel
     have outside : src.bind Sum.getLeft? = none →
         R (t ++ [.handle i msg]) (({ c.left with net := n } : SysState a).settle env.left i
-          ((a.actor i).stepAt { toMoment := c.clock, src := Sender.left (.ofSrc src) } (c.state (.inl i)) msg)) := fun hsrc => by
+          ((a.machine i).stepAt { toMoment := c.clock, src := Sender.left (.ofSrc src) } (c.state (.inl i)) msg)) := fun hsrc => by
       rw [Sender.left_ofSrc]
       exact hc.handle_outside (u := ⟨src.bind Sum.getLeft?, i, msg⟩)
         (List.mem_filterMap.mpr ⟨_, hmem, rfl⟩) hsrc hup
@@ -858,18 +858,18 @@ private theorem step_deliver {c c' : SysState (a.join b w)} {e : Envelope (joinS
         SysState (a.join b w)).left = c.left :=
       SysState.ext' rfl rfl (filterMap_erase_of_none rfl c.net) rfl rfl
     exact (settle_inr (c := { c with net := c.net.erase ⟨src, .inr j, msg⟩ }) (hleft ▸ hc) j
-      ((b.actor j).stepAt { toMoment := c.clock, src := Sender.right (.ofSrc src) } (c.state (.inr j)) msg)).still
+      ((b.machine j).stepAt { toMoment := c.clock, src := Sender.right (.ofSrc src) } (c.state (.inr j)) msg)).still
 
 private theorem step_duplicate {c c' : SysState (a.join b w)} {e : Envelope (joinSig σ τ)}
     (hc : Seen env w R t c.left) (hstep : c.step env (.duplicate e) = some c') :
     Seen env w R (t ++ (Event.duplicate e).leftDeed.toList) c'.left := by
   obtain ⟨hup, hdup, hdel, rfl⟩ := SysState.step_duplicate.mp hstep
   obtain ⟨src, i | j, msg⟩ := e
-  · refine settle (c := c) hc.closed hc.tidy i ((a.actor i).stepAt { toMoment := c.clock, src := Sender.left (.ofSrc src) } (c.state (.inl i)) msg)
+  · refine settle (c := c) hc.closed hc.tidy i ((a.machine i).stepAt { toMoment := c.clock, src := Sender.left (.ofSrc src) } (c.state (.inl i)) msg)
       fun n hn => ?_
     have outside : src.bind Sum.getLeft? = none →
         R (t ++ [.handle i msg]) (({ c.left with net := n } : SysState a).settle env.left i
-          ((a.actor i).stepAt { toMoment := c.clock, src := Sender.left (.ofSrc src) } (c.state (.inl i)) msg)) := fun hsrc => by
+          ((a.machine i).stepAt { toMoment := c.clock, src := Sender.left (.ofSrc src) } (c.state (.inl i)) msg)) := fun hsrc => by
       rw [Sender.left_ofSrc]
       exact hc.handle_outside (u := ⟨src.bind Sum.getLeft?, i, msg⟩)
         (List.mem_filterMap.mpr ⟨_, SysState.mem_of_deliverable hdel, rfl⟩) hsrc hup hn
@@ -878,7 +878,7 @@ private theorem step_duplicate {c c' : SysState (a.join b w)} {e : Envelope (joi
     · exact hc.closed (.duplicate ⟨some s, i, msg⟩) (hc.reach n hn) (SysState.step_duplicate.mpr
         ⟨hup, hdup, SysState.deliverable_left hn hdel, rfl⟩)
     · exact outside rfl
-  · exact (settle_inr hc j ((b.actor j).stepAt { toMoment := c.clock, src := Sender.right (.ofSrc src) } (c.state (.inr j)) msg)).still
+  · exact (settle_inr hc j ((b.machine j).stepAt { toMoment := c.clock, src := Sender.right (.ofSrc src) } (c.state (.inr j)) msg)).still
 
 private theorem step_drop {c c' : SysState (a.join b w)} {e : Envelope (joinSig σ τ)}
     (hc : Seen env w R t c.left) (hstep : c.step env (.drop e) = some c') :
@@ -921,7 +921,7 @@ private theorem step_timeout {c c' : SysState (a.join b w)} {i : σ.Id ⊕ τ.Id
       SysState.ext' rfl rfl rfl (update_inl c.timers i _) rfl
     refine settle
       (c := { c with timers := update c.timers (.inl i) ((c.timers (.inl i)).erase msg) })
-      hc.closed hc.tidy i ((a.actor i).stepAt { toMoment := c.clock, src := .timer } (c.state (.inl i)) msg) fun n hn => ?_
+      hc.closed hc.tidy i ((a.machine i).stepAt { toMoment := c.clock, src := .timer } (c.state (.inl i)) msg) fun n hn => ?_
     rw [hleft]
     exact hc.closed (.timeout i msg) (hc.reach n hn) (SysState.step_timeout.mpr ⟨hup, hmem, rfl⟩)
   | inr j =>
@@ -931,7 +931,7 @@ private theorem step_timeout {c c' : SysState (a.join b w)} {i : σ.Id ⊕ τ.Id
         (funext fun k => update_inr_inl c.timers j ((c.timers (.inr j)).erase msg) k) rfl
     exact (settle_inr
       (c := { c with timers := update c.timers (.inr j) ((c.timers (.inr j)).erase msg) })
-      (hleft ▸ hc) j ((b.actor j).stepAt { toMoment := c.clock, src := .timer } (c.state (.inr j)) msg)).still
+      (hleft ▸ hc) j ((b.machine j).stepAt { toMoment := c.clock, src := .timer } (c.state (.inr j)) msg)).still
 
 private theorem step_output {c c' : SysState (a.join b w)} {out : σ.Out ⊕ τ.Out}
     (hc : Seen env w R t c.left) (hstep : c.step env (.output out) = some c') :
@@ -991,7 +991,7 @@ private theorem step_start {c c' : SysState (a.join b w)} {i : σ.Id ⊕ τ.Id}
         = { c.left with up := update c.left.up i true } :=
       SysState.ext' rfl (update_inl c.up i true) rfl rfl rfl
     refine settle (c := { c with up := update c.up (.inl i) true }) hc.closed hc.tidy i
-      ((a.actor i).recoverAt c.clock (c.state (.inl i))) fun n hn => ?_
+      ((a.machine i).recoverAt c.clock (c.state (.inl i))) fun n hn => ?_
     rw [hleft]
     by_cases hmail' : ({ c.left with net := n } : SysState a).hasMail i = true
         ∨ env.left.restarts i = true
@@ -1014,7 +1014,7 @@ private theorem step_start {c c' : SysState (a.join b w)} {i : σ.Id ⊕ τ.Id}
           rfl
         obtain ⟨hkept, heq⟩ := SysState.settle_erase (env := env.left)
           ({ c.left with net := m, up := update c.left.up k true } : SysState a) k
-          ((a.actor k).recoverAt c.clock (c.state (.inl k))) hmm hlossy
+          ((a.machine k).recoverAt c.clock (c.state (.inl k))) hmm hlossy
         have hstart := hc.quiet (.start k) rfl (hc.reach m hm) (SysState.step_start.mpr
           ⟨hup, .inl (by simpa [SysState.hasMail] using ⟨_, hmm, rfl⟩), rfl⟩)
         exact heq ▸ hc.quiet (.drop _) rfl hstart (SysState.step_drop.mpr ⟨hlossy, hkept, rfl⟩)
@@ -1025,37 +1025,37 @@ private theorem step_start {c c' : SysState (a.join b w)} {i : σ.Id ⊕ τ.Id}
 still waiting. -/
 private theorem boot (l : List σ.Id) :
     ∀ (c : SysState (a.join b w)) {n' : List (Envelope σ)},
-      Thin n' (l.foldl (fun c i => c.startActor env (.inl i)) c).left.net →
+      Thin n' (l.foldl (fun c i => c.startMachine env (.inl i)) c).left.net →
       ∃ n, Thin n c.left.net ∧ ∀ outbox,
         outbox.filter (fun out => (w.toRight out).isNone) = c.left.outbox →
         ∃ outbox', outbox'.filter (fun out => (w.toRight out).isNone)
-            = (l.foldl (fun c i => c.startActor env (.inl i)) c).left.outbox ∧
-          l.foldl (fun c i => c.startActor env.left i)
+            = (l.foldl (fun c i => c.startMachine env (.inl i)) c).left.outbox ∧
+          l.foldl (fun c i => c.startMachine env.left i)
               ({ c.left with net := n, outbox := outbox } : SysState a)
-            = { (l.foldl (fun c i => c.startActor env (.inl i)) c).left with
+            = { (l.foldl (fun c i => c.startMachine env (.inl i)) c).left with
                 net := n', outbox := outbox' } := by
   induction l with
   | nil => exact fun c n' h => ⟨n', h, fun outbox ho => ⟨outbox, ho, rfl⟩⟩
   | cons i l ih =>
     intro c n' h
-    obtain ⟨n₁, hn₁, h₁⟩ := ih (c.startActor env (.inl i)) h
+    obtain ⟨n₁, hn₁, h₁⟩ := ih (c.startMachine env (.inl i)) h
     obtain ⟨n, hn, h₀⟩ := SysState.settle_left (env := env)
-      ({ c with up := update c.up (.inl i) true }) i ((a.actor i).recoverAt c.clock (c.state (.inl i))) hn₁
+      ({ c with up := update c.up (.inl i) true }) i ((a.machine i).recoverAt c.clock (c.state (.inl i))) hn₁
     have hleft : ({ c with up := update c.up (.inl i) true } : SysState (a.join b w)).left
         = { c.left with up := update c.left.up i true } :=
       SysState.ext' rfl (update_inl c.up i true) rfl rfl rfl
-    have houtbox : (c.startActor env (.inl i)).left.outbox
-        = c.left.outbox ++ (Effect.emits ((a.actor i).recoverAt c.clock (c.state (.inl i))).2).filter
+    have houtbox : (c.startMachine env (.inl i)).left.outbox
+        = c.left.outbox ++ (Effect.emits ((a.machine i).recoverAt c.clock (c.state (.inl i))).2).filter
           fun out => (w.toRight out).isNone := by
       show (SysState.settle env ({ c with up := update c.up (.inl i) true }) (.inl i)
-        (((a.actor i).recoverAt c.clock (c.state (.inl i))).1,
-          ((a.actor i).recoverAt c.clock (c.state (.inl i))).2.flatMap fun eff => [w.left b eff])).left.outbox
+        (((a.machine i).recoverAt c.clock (c.state (.inl i))).1,
+          ((a.machine i).recoverAt c.clock (c.state (.inl i))).2.flatMap fun eff => [w.left b eff])).left.outbox
         = _
       rw [SysState.left_settle]
       split <;> rfl
     refine ⟨n, hn, fun outbox ho => ?_⟩
     obtain ⟨outbox', ho', h'⟩ :=
-      h₁ (outbox ++ Effect.emits ((a.actor i).recoverAt c.clock (c.state (.inl i))).2)
+      h₁ (outbox ++ Effect.emits ((a.machine i).recoverAt c.clock (c.state (.inl i))).2)
         (by rw [List.filter_append, ho, houtbox])
     refine ⟨outbox', ho', ?_⟩
     rw [List.foldl_cons, List.foldl_cons, ← h']
@@ -1071,11 +1071,11 @@ private theorem init_from
       x.step env.left ev = some x' → R (t ++ (w.shown ev).toList) x')
     (hinit : R t (SysState.init a env.left))
     (c₀ : SysState (a.join b w)) (hc₀ : c₀.left = SysState.blank a) :
-    Seen env w R t (a.boot.foldl (fun c i => c.startActor env (.inl i)) c₀).left := by
-  have hboot : ∀ n', Thin n' (a.boot.foldl (fun c i => c.startActor env (.inl i)) c₀).left.net →
+    Seen env w R t (a.boot.foldl (fun c i => c.startMachine env (.inl i)) c₀).left := by
+  have hboot : ∀ n', Thin n' (a.boot.foldl (fun c i => c.startMachine env (.inl i)) c₀).left.net →
       ∃ outbox', outbox'.filter (fun out => (w.toRight out).isNone)
-          = (a.boot.foldl (fun c i => c.startActor env (.inl i)) c₀).left.outbox ∧
-        SysState.init a env.left = { (a.boot.foldl (fun c i => c.startActor env (.inl i)) c₀).left
+          = (a.boot.foldl (fun c i => c.startMachine env (.inl i)) c₀).left.outbox ∧
+        SysState.init a env.left = { (a.boot.foldl (fun c i => c.startMachine env (.inl i)) c₀).left
           with net := n', outbox := outbox' } := by
     intro n' hn'
     obtain ⟨n, hn, h⟩ := boot a.boot c₀ hn'
@@ -1087,7 +1087,7 @@ private theorem init_from
   refine ⟨closed, fun n' hn' => ?_, fun out hout => ?_⟩
   · obtain ⟨outbox', ho', heq⟩ := hboot n' hn'
     have hrun := SysState.run_outputs_filter env.left
-      ({ (a.boot.foldl (fun c i => c.startActor env (.inl i)) c₀).left with net := n' } :
+      ({ (a.boot.foldl (fun c i => c.startMachine env (.inl i)) c₀).left with net := n' } :
         SysState a)
       (fun out => (w.toRight out).isNone) [] outbox' (by simp)
     simp only [List.nil_append, ho'] at hrun
@@ -1102,11 +1102,11 @@ private theorem init_with
     (hinit : R t (SysState.init a env.left)) :
     Seen env w R t (SysState.init (a.join b w) env).left := by
   have hfold : SysState.init (a.join b w) env
-      = b.boot.foldl (fun c j => c.startActor env (.inr j))
-        (a.boot.foldl (fun c i => c.startActor env (.inl i)) (SysState.blank (a.join b w))) := by
+      = b.boot.foldl (fun c j => c.startMachine env (.inr j))
+        (a.boot.foldl (fun c i => c.startMachine env (.inl i)) (SysState.blank (a.join b w))) := by
     simp [SysState.init, List.foldl_append, List.foldl_map]
   have hright : ∀ (l : List τ.Id) (c : SysState (a.join b w)), Seen env w R t c.left →
-      Seen env w R t (l.foldl (fun c j => c.startActor env (.inr j)) c).left := by
+      Seen env w R t (l.foldl (fun c j => c.startMachine env (.inr j)) c).left := by
     intro l
     induction l with
     | nil => exact fun _ h => h
@@ -1457,12 +1457,12 @@ private theorem handle_swap_inl (c : SysState (a.join b w)) (i : σ.Id) (msg : �
     {src : Sender (σ.Id ⊕ τ.Id)} {src' : Sender (τ.Id ⊕ σ.Id)}
     (hsrc : Sender.right src' = Sender.left src) :
     (c.handle env (.inl i) msg src).swap = c.swap.handle env.swap (.inr i) msg src' := by
-  have h := (settle_swap c (.inl i) (((a.join b w).actor (.inl i)).stepAt
+  have h := (settle_swap c (.inl i) (((a.join b w).machine (.inl i)).stepAt
       { toMoment := c.clock, src := src } (c.state (.inl i)) msg)).trans
     (congrArg (fun effs => c.swap.settle env.swap (.inr i)
-        (((a.actor i).stepAt { toMoment := c.clock, src := Sender.left src }
+        (((a.machine i).stepAt { toMoment := c.clock, src := Sender.left src }
           (c.state (.inl i)) msg).1, effs))
-      (Wiring.left_swap (w := w) (b := b) ((a.actor i).stepAt
+      (Wiring.left_swap (w := w) (b := b) ((a.machine i).stepAt
         { toMoment := c.clock, src := Sender.left src } (c.state (.inl i)) msg).2))
   rw [← hsrc] at h
   exact h
@@ -1471,36 +1471,36 @@ private theorem handle_swap_inr (c : SysState (a.join b w)) (j : τ.Id) (msg : �
     {src : Sender (σ.Id ⊕ τ.Id)} {src' : Sender (τ.Id ⊕ σ.Id)}
     (hsrc : Sender.left src' = Sender.right src) :
     (c.handle env (.inr j) msg src).swap = c.swap.handle env.swap (.inl j) msg src' := by
-  have h := (settle_swap c (.inr j) (((a.join b w).actor (.inr j)).stepAt
+  have h := (settle_swap c (.inr j) (((a.join b w).machine (.inr j)).stepAt
       { toMoment := c.clock, src := src } (c.state (.inr j)) msg)).trans
     (congrArg (fun effs => c.swap.settle env.swap (.inl j)
-        (((b.actor j).stepAt { toMoment := c.clock, src := Sender.right src }
+        (((b.machine j).stepAt { toMoment := c.clock, src := Sender.right src }
           (c.state (.inr j)) msg).1, effs))
-      (Wiring.right_swap (w := w) (a := a) ((b.actor j).stepAt
+      (Wiring.right_swap (w := w) (a := a) ((b.machine j).stepAt
         { toMoment := c.clock, src := Sender.right src } (c.state (.inr j)) msg).2))
   rw [← hsrc] at h
   exact h
 
-private theorem startActor_swap (c : SysState (a.join b w)) (x : σ.Id ⊕ τ.Id) :
-    (c.startActor env x).swap = c.swap.startActor env.swap x.swap := by
+private theorem startMachine_swap (c : SysState (a.join b w)) (x : σ.Id ⊕ τ.Id) :
+    (c.startMachine env x).swap = c.swap.startMachine env.swap x.swap := by
   have hup : ({ c with up := update c.up x true } : SysState (a.join b w)).swap
       = { c.swap with up := update c.swap.up x.swap true } :=
     SysState.ext' rfl (swap_update_up c.up x true) rfl rfl rfl
   rcases x with i | j
   · refine (settle_swap _ (.inl i)
-      (((a.join b w).actor (.inl i)).recoverAt c.clock (c.state (.inl i)))).trans ?_
+      (((a.join b w).machine (.inl i)).recoverAt c.clock (c.state (.inl i)))).trans ?_
     rw [hup]
     exact congrArg (fun effs => SysState.settle env.swap
         ({ c.swap with up := update c.swap.up (.inr i) true } : SysState (b.join a w.swap)) (.inr i)
-        (((a.actor i).recoverAt c.clock (c.state (.inl i))).1, effs))
-      (Wiring.left_swap (w := w) (b := b) ((a.actor i).recoverAt c.clock (c.state (.inl i))).2)
+        (((a.machine i).recoverAt c.clock (c.state (.inl i))).1, effs))
+      (Wiring.left_swap (w := w) (b := b) ((a.machine i).recoverAt c.clock (c.state (.inl i))).2)
   · refine (settle_swap _ (.inr j)
-      (((a.join b w).actor (.inr j)).recoverAt c.clock (c.state (.inr j)))).trans ?_
+      (((a.join b w).machine (.inr j)).recoverAt c.clock (c.state (.inr j)))).trans ?_
     rw [hup]
     exact congrArg (fun effs => SysState.settle env.swap
         ({ c.swap with up := update c.swap.up (.inl j) true } : SysState (b.join a w.swap)) (.inl j)
-        (((b.actor j).recoverAt c.clock (c.state (.inr j))).1, effs))
-      (Wiring.right_swap (w := w) (a := a) ((b.actor j).recoverAt c.clock (c.state (.inr j))).2)
+        (((b.machine j).recoverAt c.clock (c.state (.inr j))).1, effs))
+      (Wiring.right_swap (w := w) (a := a) ((b.machine j).recoverAt c.clock (c.state (.inr j))).2)
 
 private theorem deliverable_swap (c : SysState (a.join b w)) (e : Envelope (joinSig σ τ)) :
     c.swap.deliverable env.swap e.swap = c.deliverable env e := by
@@ -1583,7 +1583,7 @@ private theorem step_swap {c c' : SysState (a.join b w)} {ev : Event (joinSig σ
     obtain ⟨hup, hmail, rfl⟩ := step_start.mp h
     exact step_start.mpr ⟨by simpa [swap] using hup,
       hmail.imp (fun h => (hasMail_swap c x).trans h) (fun h => by simpa [EnvModel.swap] using h),
-      startActor_swap c x⟩
+      startMachine_swap c x⟩
   | restart => exact absurd rfl hev
   | tick m =>
     obtain rfl := step_tick.mp h
@@ -1596,14 +1596,14 @@ private theorem blank_swap :
 
 private theorem init_swap (env : EnvModel (joinSig σ τ)) :
     (SysState.init (a.join b w) env).swap
-      = b.boot.foldl (fun c j => c.startActor env.swap (.inl j))
-        (a.boot.foldl (fun c i => c.startActor env.swap (.inr i))
+      = b.boot.foldl (fun c j => c.startMachine env.swap (.inl j))
+        (a.boot.foldl (fun c i => c.startMachine env.swap (.inr i))
           (SysState.blank (b.join a w.swap))) := by
   have hfold : ∀ (l : List (σ.Id ⊕ τ.Id)) (c : SysState (a.join b w)),
-      (l.foldl (fun c x => c.startActor env x) c).swap
-        = l.foldl (fun c x => c.startActor env.swap x.swap) c.swap := fun l c =>
-    (List.foldl_hom swap fun c x => (startActor_swap c x).symm).symm
-  show (List.foldl (fun c x => c.startActor env x) (SysState.blank (a.join b w))
+      (l.foldl (fun c x => c.startMachine env x) c).swap
+        = l.foldl (fun c x => c.startMachine env.swap x.swap) c.swap := fun l c =>
+    (List.foldl_hom swap fun c x => (startMachine_swap c x).symm).symm
+  show (List.foldl (fun c x => c.startMachine env x) (SysState.blank (a.join b w))
     (a.boot.map .inl ++ b.boot.map .inr)).swap = _
   rw [hfold, blank_swap, List.foldl_append, List.foldl_map, List.foldl_map]
   rfl
@@ -1640,13 +1640,13 @@ namespace SysState
 variable {σ : Signature} {sys : System σ} {env : EnvModel σ}
 
 /-- An actor's start does not look at the messages in flight. -/
-private theorem startActor_prefix (c : SysState sys) (i : σ.Id) {pre : List (Envelope σ)}
+private theorem startMachine_prefix (c : SysState sys) (i : σ.Id) {pre : List (Envelope σ)}
     (hpre : ∀ e ∈ pre, (env.link e.src e.dst).lossy = true) :
-    ({ c with net := pre ++ c.net } : SysState sys).startActor env i
-      = { c.startActor env i with net := pre ++ (c.startActor env i).net } := by
+    ({ c with net := pre ++ c.net } : SysState sys).startMachine env i
+      = { c.startMachine env i with net := pre ++ (c.startMachine env i).net } := by
   have hkept : pre.filter (fun e => decide (e.dst ≠ i) || (env.link e.src e.dst).lossy) = pre :=
     List.filter_eq_self.mpr fun e he => by simp [hpre e he]
-  simp only [startActor, settle_eq]
+  simp only [startMachine, settle_eq]
   split
   · simp only [down, List.append_assoc, List.filter_append, hkept]
   · simp only [List.append_assoc]
@@ -1654,15 +1654,15 @@ private theorem startActor_prefix (c : SysState sys) (i : σ.Id) {pre : List (En
 private theorem boot_prefix (l : List σ.Id) {pre : List (Envelope σ)}
     (hpre : ∀ e ∈ pre, (env.link e.src e.dst).lossy = true) :
     ∀ c : SysState sys,
-      l.foldl (fun c i => c.startActor env i) ({ c with net := pre ++ c.net } : SysState sys)
-        = { l.foldl (fun c i => c.startActor env i) c with
-            net := pre ++ (l.foldl (fun c i => c.startActor env i) c).net } := by
+      l.foldl (fun c i => c.startMachine env i) ({ c with net := pre ++ c.net } : SysState sys)
+        = { l.foldl (fun c i => c.startMachine env i) c with
+            net := pre ++ (l.foldl (fun c i => c.startMachine env i) c).net } := by
   induction l with
   | nil => exact fun _ => rfl
   | cons i l ih =>
     intro c
-    rw [List.foldl_cons, startActor_prefix c i hpre]
-    exact ih (c.startActor env i)
+    rw [List.foldl_cons, startMachine_prefix c i hpre]
+    exact ih (c.startMachine env i)
 
 /-- Messages from outside on an unordered link sit as well before the others as after them. -/
 private theorem equiv_rotate (c : SysState sys) {pre : List (Envelope σ)}
@@ -1689,7 +1689,7 @@ namespace Seen
 
 private theorem boot_inr (l : List τ.Id) :
     ∀ c : SysState (a.join b w), ∃ xs : List σ.In,
-      (l.foldl (fun c j => c.startActor env (.inr j)) c).left
+      (l.foldl (fun c j => c.startMachine env (.inr j)) c).left
         = { c.left with
             net := c.left.net ++ xs.map fun x => ⟨none, (a.accept x).1, (a.accept x).2⟩ } := by
   induction l with
@@ -1700,11 +1700,11 @@ private theorem boot_inr (l : List τ.Id) :
         = c.left :=
       SysState.ext' rfl (funext fun k => update_inr_inl c.up j true k) rfl rfl rfl
     have hstart := SysState.left_settle_inr (env := env)
-      ({ c with up := update c.up (.inr j) true }) j ((b.actor j).recoverAt c.clock (c.state (.inr j)))
+      ({ c with up := update c.up (.inr j) true }) j ((b.machine j).recoverAt c.clock (c.state (.inr j)))
     rw [hleft] at hstart
-    have hstart : (c.startActor env (.inr j)).left = _ := hstart
-    obtain ⟨xs, hxs⟩ := ih (c.startActor env (.inr j))
-    refine ⟨(Effect.emits ((b.actor j).recoverAt c.clock (c.state (.inr j))).2).filterMap w.toLeft ++ xs, ?_⟩
+    have hstart : (c.startMachine env (.inr j)).left = _ := hstart
+    obtain ⟨xs, hxs⟩ := ih (c.startMachine env (.inr j))
+    refine ⟨(Effect.emits ((b.machine j).recoverAt c.clock (c.state (.inr j))).2).filterMap w.toLeft ++ xs, ?_⟩
     rw [List.foldl_cons, hxs, hstart]
     simp [List.append_assoc]
 
@@ -1712,19 +1712,19 @@ private theorem boot_inr (l : List τ.Id) :
 can only receive after its own boot. Its messages then sit in another order. -/
 private theorem init_late (env : EnvModel (joinSig σ τ)) :
     Seen env w (fun _ => System.Near a env.left) []
-      (a.boot.foldl (fun c i => c.startActor env (.inl i))
-        (b.boot.foldl (fun c j => c.startActor env (.inr j))
+      (a.boot.foldl (fun c i => c.startMachine env (.inl i))
+        (b.boot.foldl (fun c j => c.startMachine env (.inr j))
           (SysState.blank (a.join b w)))).left := by
   obtain ⟨xs, hxs⟩ := boot_inr (env := env) b.boot (SysState.blank (a.join b w))
-  have hnear : ∀ n', Thin n' (a.boot.foldl (fun c i => c.startActor env (.inl i))
-      (b.boot.foldl (fun c j => c.startActor env (.inr j))
+  have hnear : ∀ n', Thin n' (a.boot.foldl (fun c i => c.startMachine env (.inl i))
+      (b.boot.foldl (fun c j => c.startMachine env (.inr j))
         (SysState.blank (a.join b w)))).left.net →
       ∃ outbox', outbox'.filter (fun out => (w.toRight out).isNone)
-          = (a.boot.foldl (fun c i => c.startActor env (.inl i))
-            (b.boot.foldl (fun c j => c.startActor env (.inr j))
+          = (a.boot.foldl (fun c i => c.startMachine env (.inl i))
+            (b.boot.foldl (fun c j => c.startMachine env (.inr j))
               (SysState.blank (a.join b w)))).left.outbox ∧
-        System.Near a env.left { (a.boot.foldl (fun c i => c.startActor env (.inl i))
-          (b.boot.foldl (fun c j => c.startActor env (.inr j))
+        System.Near a env.left { (a.boot.foldl (fun c i => c.startMachine env (.inl i))
+          (b.boot.foldl (fun c j => c.startMachine env (.inr j))
             (SysState.blank (a.join b w)))).left with net := n', outbox := outbox' } := by
     intro n' hn'
     obtain ⟨n, hn, h⟩ := boot a.boot _ hn'
@@ -1749,13 +1749,13 @@ private theorem init_late (env : EnvModel (joinSig σ τ)) :
         = { SysState.blank a with net := (ys.map fun x =>
           (⟨none, (a.accept x).1, (a.accept x).2⟩ : Envelope σ)) ++ (SysState.blank a).net } :=
       SysState.ext' rfl rfl (List.append_nil _).symm rfl rfl
-    have hfold : a.boot.foldl (fun c i => c.startActor env.left i)
+    have hfold : a.boot.foldl (fun c i => c.startMachine env.left i)
         ({ SysState.blank a with net := ys.map fun x =>
           (⟨none, (a.accept x).1, (a.accept x).2⟩ : Envelope σ) } : SysState a)
         = { SysState.init a env.left with
             net := (ys.map fun x => (⟨none, (a.accept x).1, (a.accept x).2⟩ : Envelope σ))
               ++ (SysState.init a env.left).net } :=
-      (congrArg (fun c : SysState a => a.boot.foldl (fun c i => c.startActor env.left i) c)
+      (congrArg (fun c : SysState a => a.boot.foldl (fun c i => c.startMachine env.left i) c)
         hnil).trans hboot
     refine ⟨_, System.Reachable.init.run (SysState.run_inputs env.left _ ys), ?_⟩
     exact (congrArg (SysState.Equiv env.left _) hfold).mpr
@@ -1763,8 +1763,8 @@ private theorem init_late (env : EnvModel (joinSig σ τ)) :
   refine ⟨fun ev h hstep => System.Near.step ev h hstep, fun n' hn' => ?_, fun out hout => ?_⟩
   · obtain ⟨outbox', ho', hnear'⟩ := hnear n' hn'
     have hrun := SysState.run_outputs_filter env.left
-      ({ (a.boot.foldl (fun c i => c.startActor env (.inl i))
-        (b.boot.foldl (fun c j => c.startActor env (.inr j))
+      ({ (a.boot.foldl (fun c i => c.startMachine env (.inl i))
+        (b.boot.foldl (fun c j => c.startMachine env (.inr j))
           (SysState.blank (a.join b w)))).left with net := n' } : SysState a)
       (fun out => (w.toRight out).isNone) [] outbox' (by simp)
     simp only [List.nil_append, ho'] at hrun
@@ -1812,11 +1812,11 @@ theorem System.Reachable.right_unwired (h : (a.join b w).Reachable env c) :
 /-- The right system is seen exactly as it is alone when the boot of the left system sends it
 nothing. -/
 theorem System.Reachable.right_of_quiet_boot
-    (hquiet : ∀ i ∈ a.boot, ∀ t s out, .emit out ∈ ((a.actor i).recoverAt t s).2 →
+    (hquiet : ∀ i ∈ a.boot, ∀ t s out, .emit out ∈ ((a.machine i).recoverAt t s).2 →
       w.toRight out = none)
     (h : (a.join b w).Reachable env c) : b.Reachable env.right c.right := by
   have hblank : ∀ (l : List σ.Id) (c₀ : SysState (b.join a w.swap)), (∀ i ∈ l, i ∈ a.boot) →
-      (l.foldl (fun c i => c.startActor env.swap (.inr i)) c₀).left = c₀.left := by
+      (l.foldl (fun c i => c.startMachine env.swap (.inr i)) c₀).left = c₀.left := by
     intro l
     induction l with
     | nil => exact fun _ _ => rfl
@@ -1825,10 +1825,10 @@ theorem System.Reachable.right_of_quiet_boot
       have hleft : ({ c₀ with up := update c₀.up (.inr i) true } :
           SysState (b.join a w.swap)).left = c₀.left :=
         SysState.ext' rfl (funext fun k => update_inr_inl c₀.up i true k) rfl rfl rfl
-      have hstart : (c₀.startActor env.swap (.inr i)).left = _ :=
+      have hstart : (c₀.startMachine env.swap (.inr i)).left = _ :=
         SysState.left_settle_inr (env := env.swap) ({ c₀ with up := update c₀.up (.inr i) true }) i
-          ((a.actor i).recoverAt c₀.clock (c₀.state (.inr i)))
-      have hnone : (Effect.emits ((a.actor i).recoverAt c₀.clock (c₀.state (.inr i))).2).filterMap
+          ((a.machine i).recoverAt c₀.clock (c₀.state (.inr i)))
+      have hnone : (Effect.emits ((a.machine i).recoverAt c₀.clock (c₀.state (.inr i))).2).filterMap
           w.swap.toLeft = [] := by
         rw [List.filterMap_eq_nil_iff]
         intro out hout
@@ -2026,12 +2026,12 @@ private theorem thinLeft_settle_inr (c : SysState (a.join b w)) (j : τ.Id)
   simp
 
 private theorem thinLeft_start_inr (c : SysState (a.join b w)) (j : τ.Id) :
-    (c.startActor env (.inr j)).thinLeft = c.thinLeft := by
+    (c.startMachine env (.inr j)).thinLeft = c.thinLeft := by
   have hleft : ({ c with up := update c.up (.inr j) true } : SysState (a.join b w)).thinLeft
       = c.thinLeft :=
     SysState.ext' rfl (funext fun k => update_inr_inl c.up j true k) rfl rfl rfl
   exact (thinLeft_settle_inr (c := { c with up := update c.up (.inr j) true }) j
-    ((b.actor j).recoverAt c.clock (c.state (.inr j)))).trans hleft
+    ((b.machine j).recoverAt c.clock (c.state (.inr j)))).trans hleft
 
 /-- A message between actors of `a` that is deliverable without the messages from outside is
 deliverable in the join. -/
@@ -2248,8 +2248,8 @@ private theorem outside_main {c₁ : SysState (a.join b w)} {i : σ.Id} {msg : �
     (hu : (⟨none, i, msg⟩ : Envelope σ) ∈ c.left.net) (hup : c.up (.inl i) = true)
     (hs : s = .outside) (hc₁ : c₁.thinLeft = c.thinLeft)
     (hc' : c' = c₁.settle env (.inl i)
-      (((a.actor i).stepAt { toMoment := c.clock, src := s } (c.state (.inl i)) msg).1,
-      ((a.actor i).stepAt { toMoment := c.clock, src := s } (c.state (.inl i)) msg).2.flatMap
+      (((a.machine i).stepAt { toMoment := c.clock, src := s } (c.state (.inl i)) msg).1,
+      ((a.machine i).stepAt { toMoment := c.clock, src := s } (c.state (.inl i)) msg).2.flatMap
         fun eff => [w.left b eff]))
     (houtbox : c₁.outbox = c.outbox) (hshown : ev.leftDeed = some (.handle i msg))
     (htaken : ∀ e, ev.left? = some e → e = .deliver ⟨none, i, msg⟩)
@@ -2262,12 +2262,12 @@ private theorem outside_main {c₁ : SysState (a.join b w)} {i : σ.Id} {msg : �
   have hdeliver : ({ c.thinLeft with net := c.thinLeft.net ++ [⟨none, i, msg⟩] } : SysState a).step
       env.left (.deliver ⟨none, i, msg⟩)
         = some (c₁.thinLeft.settle env.left i
-          ((a.actor i).stepAt { toMoment := c.clock } (c.state (.inl i)) msg)) := by
+          ((a.machine i).stepAt { toMoment := c.clock } (c.state (.inl i)) msg)) := by
     refine step_deliver.mpr ⟨hup, by simp [deliverable, hlink, Link.network], ?_⟩
     rw [hc₁, List.erase_append_right _ hnot, List.erase_cons_head, List.append_nil]
     rfl
   exact ⟨_, Wiring.Block.handle (c₁ := c₁)
-    (r := (a.actor i).stepAt { toMoment := c.clock } (c.state (.inl i)) msg)
+    (r := (a.machine i).stepAt { toMoment := c.clock } (c.state (.inl i)) msg)
     (pre := [.input x]) (mid := []) hx (by simp [Event.quiet]) (by simpa [run] using hdeliver)
     (by simp) hc'
     (fun out hout => hc.unwired out (by simpa [SysState.left, houtbox] using hout))
@@ -2280,7 +2280,7 @@ private theorem block_deliver (hc : Tidy w c) {e : Envelope (joinSig σ τ)}
   have hmem := mem_of_deliverable hdel
   obtain ⟨src, i | j, msg⟩ := e
   · have harms (x : SysState a) (hx : x.state = c.left.state) (e : Event σ)
-        (he : x.arms e = Effect.timeouts i ((a.actor i).stepAt
+        (he : x.arms e = Effect.timeouts i ((a.machine i).stepAt
           { toMoment := c.clock, src := Sender.left (.ofSrc src) } (x.state i) msg).2) (i' : σ.Id)
         (m : σ.Msg i') (h : Event.timeout (σ := joinSig σ τ) (.inl i') m ∈
           c.arms (.deliver ⟨src, .inl i, msg⟩)) :
@@ -2308,7 +2308,7 @@ private theorem block_deliver (hc : Tidy w c) {e : Envelope (joinSig σ τ)}
         fun i' m h => harms c.thinLeft rfl (.deliver ⟨some s, i, msg⟩) rfl i' m h
     · exact outside rfl
   · refine ⟨[], .nil ?_ rfl rfl fun i' m => not_mem_timeouts_inr _⟩
-    exact (thinLeft_settle_inr _ j ((b.actor j).stepAt
+    exact (thinLeft_settle_inr _ j ((b.machine j).stepAt
       { toMoment := c.clock, src := Sender.right (.ofSrc src) } (c.state (.inr j)) msg)).trans
       (thinLeft_erase_outside _ (by simp [Envelope.left?]))
 
@@ -2319,7 +2319,7 @@ private theorem block_duplicate (hc : Tidy w c) {e : Envelope (joinSig σ τ)}
   have hmem := mem_of_deliverable hdel
   obtain ⟨src, i | j, msg⟩ := e
   · have harms (x : SysState a) (hx : x.state = c.left.state) (e : Event σ)
-        (he : x.arms e = Effect.timeouts i ((a.actor i).stepAt
+        (he : x.arms e = Effect.timeouts i ((a.machine i).stepAt
           { toMoment := c.clock, src := Sender.left (.ofSrc src) } (x.state i) msg).2) (i' : σ.Id)
         (m : σ.Msg i') (h : Event.timeout (σ := joinSig σ τ) (.inl i') m ∈
           c.arms (.duplicate ⟨src, .inl i, msg⟩)) :
@@ -2344,7 +2344,7 @@ private theorem block_duplicate (hc : Tidy w c) {e : Envelope (joinSig σ τ)}
         rfl rfl rfl (fun e h => by simp [Event.left?] at h)
         fun i' m h => harms c.thinLeft rfl (.duplicate ⟨some s, i, msg⟩) rfl i' m h
     · exact outside rfl
-  · exact ⟨[], .nil (thinLeft_settle_inr _ j ((b.actor j).stepAt
+  · exact ⟨[], .nil (thinLeft_settle_inr _ j ((b.machine j).stepAt
       { toMoment := c.clock, src := Sender.right (.ofSrc src) } (c.state (.inr j)) msg)) rfl rfl
       fun i' m => not_mem_timeouts_inr _⟩
 
@@ -2389,7 +2389,7 @@ private theorem block_timeout (hc : Tidy w c) {i : σ.Id ⊕ τ.Id}
       SysState.ext' rfl rfl rfl
         (funext fun k => update_inr_inl c.timers j ((c.timers (.inr j)).erase msg) k) rfl
     exact ⟨[], .nil
-      ((thinLeft_settle_inr _ j ((b.actor j).stepAt { toMoment := c.clock, src := .timer }
+      ((thinLeft_settle_inr _ j ((b.machine j).stepAt { toMoment := c.clock, src := .timer }
         (c.state (.inr j)) msg)).trans hthin)
       rfl rfl
       fun i' m => not_mem_timeouts_inr _⟩
@@ -2467,7 +2467,7 @@ private theorem block_start (hc : Tidy w c) {i : σ.Id ⊕ τ.Id}
             net := c.thinLeft.net ++ [⟨none, k, msg⟩]
             up := update c.thinLeft.up k true }
         obtain ⟨hkept, heq⟩ := SysState.settle_erase (env := env.left) x' k
-          ((a.actor k).recoverAt c.clock (c.state (.inl k))) (e := ⟨none, k, msg⟩) (by simp [x']) hlossy
+          ((a.machine k).recoverAt c.clock (c.state (.inl k))) (e := ⟨none, k, msg⟩) (by simp [x']) hlossy
         have hx' : ({ x' with net := x'.net.erase ⟨none, k, msg⟩ } : SysState a)
             = ({ c with up := update c.up (.inl k) true } : SysState (a.join b w)).thinLeft := by
           rw [hthin]
@@ -2476,10 +2476,10 @@ private theorem block_start (hc : Tidy w c) {i : σ.Id ⊕ τ.Id}
             SysState a).run env.left [.start k, .drop ⟨none, k, msg⟩]
             = some (({ c with up := update c.up (.inl k) true } :
               SysState (a.join b w)).thinLeft.settle env.left k
-                ((a.actor k).recoverAt c.clock (c.state (.inl k)))) := by
+                ((a.machine k).recoverAt c.clock (c.state (.inl k)))) := by
           have hstart : ({ c.thinLeft with net := c.thinLeft.net ++ [⟨none, k, msg⟩] } :
               SysState a).step env.left (.start k) = some (x'.settle env.left k
-                ((a.actor k).recoverAt c.clock (c.state (.inl k)))) :=
+                ((a.machine k).recoverAt c.clock (c.state (.inl k)))) :=
             step_start.mpr ⟨hdown, .inl (by simp [hasMail]), rfl⟩
           rw [← hx', heq]
           simp only [run, hstart, Option.bind_some, step_drop.mpr ⟨hlossy, hkept, rfl⟩]
@@ -2498,22 +2498,22 @@ theorem init_thinLeft (env : EnvModel (joinSig σ τ)) :
         = some (SysState.init (a.join b w) env).thinLeft
       ∧ ∀ ev ∈ evs, ev.quiet = true ∧ w.shown ev = none := by
   have hfold : SysState.init (a.join b w) env
-      = b.boot.foldl (fun c j => c.startActor env (.inr j))
-        (a.boot.foldl (fun c i => c.startActor env (.inl i)) (SysState.blank (a.join b w))) := by
+      = b.boot.foldl (fun c j => c.startMachine env (.inr j))
+        (a.boot.foldl (fun c i => c.startMachine env (.inl i)) (SysState.blank (a.join b w))) := by
     simp [SysState.init, List.foldl_append, List.foldl_map]
   obtain ⟨xs, hxs⟩ := Seen.boot_inr (env := env) b.boot
-    (a.boot.foldl (fun c i => c.startActor env (.inl i)) (SysState.blank (a.join b w)))
+    (a.boot.foldl (fun c i => c.startMachine env (.inl i)) (SysState.blank (a.join b w)))
   obtain ⟨n, hn, h⟩ := Seen.boot (env := env) a.boot (SysState.blank (a.join b w))
     (Thin.inside _)
   obtain rfl : n = [] := by
     cases hn
     rfl
   obtain ⟨outbox', ho', heq⟩ := h [] rfl
-  have hinit : SysState.init a env.left = { (a.boot.foldl (fun c i => c.startActor env (.inl i))
+  have hinit : SysState.init a env.left = { (a.boot.foldl (fun c i => c.startMachine env (.inl i))
       (SysState.blank (a.join b w))).thinLeft with outbox := [] ++ outbox' } := heq
-  have hB : (b.boot.foldl (fun c j => c.startActor env (.inr j))
-      (a.boot.foldl (fun c i => c.startActor env (.inl i)) (SysState.blank (a.join b w)))).thinLeft
-      = (a.boot.foldl (fun c i => c.startActor env (.inl i))
+  have hB : (b.boot.foldl (fun c j => c.startMachine env (.inr j))
+      (a.boot.foldl (fun c i => c.startMachine env (.inl i)) (SysState.blank (a.join b w)))).thinLeft
+      = (a.boot.foldl (fun c i => c.startMachine env (.inl i))
         (SysState.blank (a.join b w))).thinLeft := by
     unfold thinLeft
     rw [hxs]
@@ -2708,7 +2708,7 @@ routes to `b`. -/
 private theorem boot_thinLeft (env : EnvModel (joinSig σ τ)) (c₀ : SysState (a.join b w))
     (hc₀ : c₀.thinLeft = SysState.blank a) :
     ∃ evs, (SysState.init a env.left).run env.left evs
-        = some (a.boot.foldl (fun c i => c.startActor env (.inl i)) c₀).thinLeft
+        = some (a.boot.foldl (fun c i => c.startMachine env (.inl i)) c₀).thinLeft
       ∧ ∀ ev ∈ evs, ev.quiet = true ∧ w.shown ev = none := by
   obtain ⟨n, hn, h⟩ := Seen.boot (env := env) a.boot c₀ (Thin.inside _)
   obtain ⟨outbox', ho', heq⟩ := h [] (congrArg SysState.outbox hc₀).symm
@@ -2735,14 +2735,14 @@ private theorem boot_thinLeft (env : EnvModel (joinSig σ τ)) (c₀ : SysState 
     | cons e n =>
       have h1 := congrArg SysState.net heq
       simp only [List.cons_append] at h1
-      have hmem : e ∈ (a.boot.foldl (fun c i => c.startActor env (.inl i)) c₀).left.net.filter
+      have hmem : e ∈ (a.boot.foldl (fun c i => c.startMachine env (.inl i)) c₀).left.net.filter
           fun e => e.src.isSome := by
         rw [← h1]
         exact List.mem_cons_self
       have := (List.mem_filter.mp hmem).2
       rw [hsrc e List.mem_cons_self] at this
       cases this
-  have hinit : SysState.init a env.left = { (a.boot.foldl (fun c i => c.startActor env (.inl i))
+  have hinit : SysState.init a env.left = { (a.boot.foldl (fun c i => c.startMachine env (.inl i))
       c₀).thinLeft with outbox := [] ++ outbox' } :=
     (SysState.ext' rfl rfl (List.nil_append _).symm rfl rfl).trans heq
   refine ⟨(outbox'.filter fun out => !(w.toRight out).isNone).map .output, ?_, fun ev hev => ?_⟩
@@ -2758,7 +2758,7 @@ theorem init_thinRight (env : EnvModel (joinSig σ τ)) :
     ∃ evs, (SysState.init b env.right).run env.right evs
         = some (SysState.init (a.join b w) env).thinRight
       ∧ ∀ ev ∈ evs, ev.quiet = true ∧ w.shownRight ev = none := by
-  have h₀ : (a.boot.foldl (fun c i => c.startActor env.swap (.inr i))
+  have h₀ : (a.boot.foldl (fun c i => c.startMachine env.swap (.inr i))
       (SysState.blank (b.join a w.swap))).thinLeft = SysState.blank b := by
     obtain ⟨xs, hxs⟩ := Seen.boot_inr (env := env.swap) a.boot (SysState.blank (b.join a w.swap))
     unfold thinLeft

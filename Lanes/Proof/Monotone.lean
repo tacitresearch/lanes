@@ -173,12 +173,12 @@ theorem Below.settle {c₀ c : SysState sys} (h : c₀.Below c) (env : EnvModel 
 theorem Below.handle {c₀ c : SysState sys} (h : c₀.Below c) (env : EnvModel σ) (i : σ.Id)
     (msg : σ.Msg i) (src : Sender σ.Id) :
     (c₀.handle env i msg src).Below
-      (c.grow i ((sys.actor i).stepAt { toMoment := c₀.clock, src } (c.state i) msg)) := by
+      (c.grow i ((sys.machine i).stepAt { toMoment := c₀.clock, src } (c.state i) msg)) := by
   rw [← congrFun h.state i]
   exact Below.settle h env i _
 
-theorem Below.startActor (c : SysState sys) (env : EnvModel σ) (i : σ.Id) :
-    (c.startActor env i).Below (c.grow i ((sys.actor i).recoverAt c.clock (c.state i))) :=
+theorem Below.startMachine (c : SysState sys) (env : EnvModel σ) (i : σ.Id) :
+    (c.startMachine env i).Below (c.grow i ((sys.machine i).recoverAt c.clock (c.state i))) :=
   Below.settle (c₀ := { c with up := update c.up i true }) (c := c)
     ⟨rfl, fun _ h => h, fun _ _ h => h, fun _ h => h⟩ env i _
 
@@ -201,11 +201,11 @@ theorem Inductive.of_monotone {P : SysState sys → Prop} (env : EnvModel σ)
     (input : ∀ c x, P c →
       P { c with net := c.net ++ [⟨none, (sys.accept x).1, (sys.accept x).2⟩] })
     (step : ∀ c i msg, P c → ((∃ src, ⟨src, i, msg⟩ ∈ c.net) ∨ msg ∈ c.timers i) →
-      ∀ ctx, P (c.grow i ((sys.actor i).stepAt ctx (c.state i) msg)))
-    (recover : ∀ c i, P c → ∀ t, P (c.grow i ((sys.actor i).recoverAt t (c.state i)))) :
+      ∀ ctx, P (c.grow i ((sys.machine i).stepAt ctx (c.state i) msg)))
+    (recover : ∀ c i, P c → ∀ t, P (c.grow i ((sys.machine i).recoverAt t (c.state i)))) :
     sys.Inductive env P where
   init := init_induction blank fun c i hc =>
-    below _ _ (recover c i hc _) (Below.startActor c env i)
+    below _ _ (recover c i hc _) (Below.startMachine c env i)
   step c ev c' hc hstep := by
     cases ev with
     | input x => obtain rfl := step_input.mp hstep; exact input c x hc
@@ -246,11 +246,11 @@ theorem Inductive.of_monotone {P : SysState sys → Prop} (env : EnvModel σ)
       · simpa [down, hj] using hm
     | start i =>
       obtain ⟨_, _, rfl⟩ := step_start.mp hstep
-      exact below _ _ (recover c i hc _) (Below.startActor c env i)
+      exact below _ _ (recover c i hc _) (Below.startMachine c env i)
     | restart =>
       obtain ⟨_, rfl⟩ := step_restart.mp hstep
       exact init_induction blank fun c i hc =>
-        below _ _ (recover c i hc _) (Below.startActor c env i)
+        below _ _ (recover c i hc _) (Below.startMachine c env i)
     | tick m =>
       obtain rfl := step_tick.mp hstep
       exact below _ _ hc ⟨rfl, fun _ h => h, fun _ _ h => h, fun _ h => h⟩
@@ -263,8 +263,8 @@ structure Monotone (sys : System σ) (P : SysState sys → Prop) : Prop where
   input : ∀ c x, P c →
     P { c with net := c.net ++ [⟨none, (sys.accept x).1, (sys.accept x).2⟩] }
   step : ∀ c i msg, P c → ((∃ src, ⟨src, i, msg⟩ ∈ c.net) ∨ msg ∈ c.timers i) →
-    ∀ ctx, P (c.grow i ((sys.actor i).stepAt ctx (c.state i) msg))
-  recover : ∀ c i, P c → ∀ t, P (c.grow i ((sys.actor i).recoverAt t (c.state i)))
+    ∀ ctx, P (c.grow i ((sys.machine i).stepAt ctx (c.state i) msg))
+  recover : ∀ c i, P c → ∀ t, P (c.grow i ((sys.machine i).recoverAt t (c.state i)))
 
 namespace Monotone
 
@@ -282,11 +282,11 @@ theorem and (hP : sys.Monotone P) (blank : Q (SysState.blank sys))
     (below : ∀ c c', P c → Q c → c'.Below c → Q c')
     (input : ∀ c x, P c → Q c →
       Q { c with net := c.net ++ [⟨none, (sys.accept x).1, (sys.accept x).2⟩] })
-    (step : ∀ c i msg ctx, P c → P (c.grow i ((sys.actor i).stepAt ctx (c.state i) msg)) → Q c →
+    (step : ∀ c i msg ctx, P c → P (c.grow i ((sys.machine i).stepAt ctx (c.state i) msg)) → Q c →
       ((∃ src, ⟨src, i, msg⟩ ∈ c.net) ∨ msg ∈ c.timers i) →
-        Q (c.grow i ((sys.actor i).stepAt ctx (c.state i) msg)))
-    (recover : ∀ c i t, P c → P (c.grow i ((sys.actor i).recoverAt t (c.state i))) → Q c →
-      Q (c.grow i ((sys.actor i).recoverAt t (c.state i)))) :
+        Q (c.grow i ((sys.machine i).stepAt ctx (c.state i) msg)))
+    (recover : ∀ c i t, P c → P (c.grow i ((sys.machine i).recoverAt t (c.state i))) → Q c →
+      Q (c.grow i ((sys.machine i).recoverAt t (c.state i)))) :
     sys.Monotone fun c => P c ∧ Q c where
   blank := ⟨hP.blank, blank⟩
   below c c' h hbelow := ⟨hP.below c c' h.1 hbelow, below c c' h.1 h.2 hbelow⟩
@@ -304,11 +304,11 @@ theorem and_net (hP : sys.Monotone P) (blank : Q (SysState.blank sys))
     (net : ∀ c up net timers outbox clock, Q c →
       (∀ e ∈ net, e ∈ c.net ∨ ∃ x, e = ⟨none, (sys.accept x).1, (sys.accept x).2⟩) →
         Q { c with up, net, timers, outbox, clock })
-    (step : ∀ c i msg ctx, P c → P (c.grow i ((sys.actor i).stepAt ctx (c.state i) msg)) → Q c →
+    (step : ∀ c i msg ctx, P c → P (c.grow i ((sys.machine i).stepAt ctx (c.state i) msg)) → Q c →
       ((∃ src, ⟨src, i, msg⟩ ∈ c.net) ∨ msg ∈ c.timers i) →
-        Q (c.grow i ((sys.actor i).stepAt ctx (c.state i) msg)))
-    (recover : ∀ c i t, P c → P (c.grow i ((sys.actor i).recoverAt t (c.state i))) → Q c →
-      Q (c.grow i ((sys.actor i).recoverAt t (c.state i)))) :
+        Q (c.grow i ((sys.machine i).stepAt ctx (c.state i) msg)))
+    (recover : ∀ c i t, P c → P (c.grow i ((sys.machine i).recoverAt t (c.state i))) → Q c →
+      Q (c.grow i ((sys.machine i).recoverAt t (c.state i)))) :
     sys.Monotone fun c => P c ∧ Q c :=
   hP.and blank
     (fun c c' _ hq hbelow =>
@@ -322,11 +322,11 @@ theorem and_net (hP : sys.Monotone P) (blank : Q (SysState.blank sys))
 /-- `Monotone.and` for a layer that reads only the actors' states, which is what `state` says. -/
 theorem and_state (hP : sys.Monotone P) (blank : Q (SysState.blank sys))
     (state : ∀ c up net timers outbox clock, Q c → Q { c with up, net, timers, outbox, clock })
-    (step : ∀ c i msg ctx, P c → P (c.grow i ((sys.actor i).stepAt ctx (c.state i) msg)) → Q c →
+    (step : ∀ c i msg ctx, P c → P (c.grow i ((sys.machine i).stepAt ctx (c.state i) msg)) → Q c →
       ((∃ src, ⟨src, i, msg⟩ ∈ c.net) ∨ msg ∈ c.timers i) →
-        Q (c.grow i ((sys.actor i).stepAt ctx (c.state i) msg)))
-    (recover : ∀ c i t, P c → P (c.grow i ((sys.actor i).recoverAt t (c.state i))) → Q c →
-      Q (c.grow i ((sys.actor i).recoverAt t (c.state i)))) :
+        Q (c.grow i ((sys.machine i).stepAt ctx (c.state i) msg)))
+    (recover : ∀ c i t, P c → P (c.grow i ((sys.machine i).recoverAt t (c.state i))) → Q c →
+      Q (c.grow i ((sys.machine i).recoverAt t (c.state i)))) :
     sys.Monotone fun c => P c ∧ Q c :=
   hP.and_net blank (fun c up net timers outbox clock hq _ => state c up net timers outbox clock hq) step
     recover
@@ -343,9 +343,9 @@ theorem of_iff (hP : sys.Monotone P) (h : ∀ c, Q c ↔ P c) : sys.Monotone Q w
 
 /-- Timers carry only what actors arm: a message no actor arms never arrives as a timer. -/
 theorem timers (sys : System σ) {T : (i : σ.Id) → σ.Msg i → Prop}
-    (step : ∀ i ctx s msg delay m, Effect.after delay m ∈ ((sys.actor i).stepAt ctx s msg).2 →
+    (step : ∀ i ctx s msg delay m, Effect.after delay m ∈ ((sys.machine i).stepAt ctx s msg).2 →
       T i m)
-    (recover : ∀ i t s delay m, Effect.after delay m ∈ ((sys.actor i).recoverAt t s).2 → T i m) :
+    (recover : ∀ i t s delay m, Effect.after delay m ∈ ((sys.machine i).recoverAt t s).2 → T i m) :
     sys.Monotone fun c => ∀ i m, m ∈ c.timers i → T i m where
   blank := fun _ _ h => nomatch h
   below _ _ h hbelow := fun i m hm => h i m (hbelow.timers i m hm)

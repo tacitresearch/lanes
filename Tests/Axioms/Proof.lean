@@ -61,11 +61,11 @@ import Lanes.Semantics
 /-- info: 'Lanes.SysState.run_inductive' depends on axioms: [propext, Classical.choice] -/
 #guard_msgs in #print axioms Lanes.SysState.run_inductive
 
-/-- info: 'Lanes.System.Reachable.actor' depends on axioms: [propext, Classical.choice] -/
-#guard_msgs in #print axioms Lanes.System.Reachable.actor
+/-- info: 'Lanes.System.Reachable.machine' depends on axioms: [propext, Classical.choice] -/
+#guard_msgs in #print axioms Lanes.System.Reachable.machine
 
-/-- info: 'Lanes.System.invariant_of_actor' depends on axioms: [propext, Classical.choice] -/
-#guard_msgs in #print axioms Lanes.System.invariant_of_actor
+/-- info: 'Lanes.System.invariant_of_machine' depends on axioms: [propext, Classical.choice] -/
+#guard_msgs in #print axioms Lanes.System.invariant_of_machine
 
 /-- info: 'Lanes.SysState.init_reachable' depends on axioms: [propext, Classical.choice] -/
 #guard_msgs in #print axioms Lanes.SysState.init_reachable

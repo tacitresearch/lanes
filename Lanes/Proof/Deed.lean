@@ -63,8 +63,8 @@ def Effect.Avoids (p : Kind σ) {i : σ.Id} (effs : List (Effect σ i)) : Prop :
 
 /-- No actor of `sys` ever sends or arms a message of the kind `p`. -/
 structure System.OnlyPut (sys : System σ) (p : Kind σ) : Prop where
-  step : ∀ i ctx s msg, Effect.Avoids p ((sys.actor i).stepAt ctx s msg).2
-  recover : ∀ i t s, Effect.Avoids p ((sys.actor i).recoverAt t s).2
+  step : ∀ i ctx s msg, Effect.Avoids p ((sys.machine i).stepAt ctx s msg).2
+  recover : ∀ i t s, Effect.Avoids p ((sys.machine i).recoverAt t s).2
 
 end Lanes
 
@@ -144,7 +144,7 @@ private theorem settle (h : Unsent p n c) (i : σ.Id) {r : sys.State i × List (
     (fun _ _ heff hc => hc.perform havoids heff) fun _ hc => hc.down i
 
 private theorem start (h : Unsent p n c) (honly : sys.OnlyPut p) (i : σ.Id) :
-    Unsent p n (c.startActor env i) :=
+    Unsent p n (c.startMachine env i) :=
   settle (c := { c with up := update c.up i true })
     (h.of_le (List.Sublist.refl _) fun _ _ hm => hm) i (honly.recover i _ _)
 

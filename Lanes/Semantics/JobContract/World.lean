@@ -244,7 +244,7 @@ theorem worker_handle_eq (c : SysState (Worker.system (Q := Q) (A := A) (W := W)
     intro e he
     obtain ⟨o, rfl⟩ := heffs e he
     simp [Effect.isStop]
-  simp only [SysState.handle, SysState.settle, Worker.system, Worker.actor, hnostop,
+  simp only [SysState.handle, SysState.settle, Worker.system, Worker.machine, hnostop,
     Bool.false_eq_true, ↓reduceIte]
   exact worker_performAll_emits _ heffs
 
@@ -254,8 +254,8 @@ theorem worker_timers_nil {r : Run cfg env} (m : Nat) :
   induction m with
   | zero =>
     rw [r.init]
-    simp [SysState.init, SysState.startActor, SysState.settle, SysState.performAll,
-      SysState.blank, Worker.system, Worker.actor]
+    simp [SysState.init, SysState.startMachine, SysState.settle, SysState.performAll,
+      SysState.blank, Worker.system, Worker.machine]
   | succ m ih =>
     cases hev : r.event m with
     | none => rw [System.Run.step_none hev]; exact ih
@@ -268,8 +268,8 @@ theorem worker_timers_nil {r : Run cfg env} (m : Nat) :
       | tick _ => rw [SysState.step_tick.mp hst]; exact ih
       | restart =>
         rw [(SysState.step_restart.mp hst).2]
-        simp [SysState.init, SysState.startActor, SysState.settle, SysState.performAll,
-          SysState.blank, Worker.system, Worker.actor]
+        simp [SysState.init, SysState.startMachine, SysState.settle, SysState.performAll,
+          SysState.blank, Worker.system, Worker.machine]
       | timeout i msg =>
         obtain ⟨-, hm, -⟩ := SysState.step_timeout.mp hst
         cases i; rw [ih] at hm; cases hm
@@ -282,8 +282,8 @@ theorem worker_timers_nil {r : Run cfg env} (m : Nat) :
         cases i
         obtain ⟨-, -, hc'⟩ := SysState.step_start.mp hst
         rw [hc']
-        simp [SysState.startActor, SysState.settle, SysState.performAll,
-          Worker.system, Worker.actor, ih]
+        simp [SysState.startMachine, SysState.settle, SysState.performAll,
+          Worker.system, Worker.machine, ih]
       | deliver e =>
         obtain ⟨-, -, hc'⟩ := SysState.step_deliver.mp hst
         rcases e with ⟨src, dst, msg⟩
@@ -351,8 +351,8 @@ theorem worker_start_state {r : Run cfg env} {m : Nat}
   have hst := System.Run.step_some hev
   obtain ⟨-, -, hc'⟩ := SysState.step_start.mp hst
   rw [hc']
-  simp [SysState.startActor, SysState.settle, SysState.performAll,
-    Worker.system, Worker.actor, update]
+  simp [SysState.startMachine, SysState.settle, SysState.performAll,
+    Worker.system, Worker.machine, update]
 
 /-- What `r.state (m + 1)` looks like on `.restart`. -/
 theorem worker_restart_state {r : Run cfg env} {m : Nat}
@@ -362,8 +362,8 @@ theorem worker_restart_state {r : Run cfg env} {m : Nat}
     (r.state (m + 1)).outbox = [] := by
   have hst := System.Run.step_some hev
   rw [(SysState.step_restart.mp hst).2]
-  simp [SysState.init, SysState.startActor, SysState.settle, SysState.performAll,
-    SysState.blank, Worker.system, Worker.actor]
+  simp [SysState.init, SysState.startMachine, SysState.settle, SysState.performAll,
+    SysState.blank, Worker.system, Worker.machine]
 
 /-! ### No `.ran` for `k` without an attempt -/
 
@@ -695,10 +695,10 @@ theorem no_ran_of_no_attempt {horizon : Int64} (hready : StartReady q horizon st
     subst hseen
     rw [r.init]
     refine ⟨by simp [Worker.world, Outside.both, Rpc.outside],
-      by simp [SysState.init, SysState.startActor, SysState.settle, SysState.performAll, SysState.blank, Worker.system, Worker.actor],
-      by simp [SysState.init, SysState.startActor, SysState.settle, SysState.performAll, SysState.blank, Worker.system, Worker.actor],
-      by simp [SysState.init, SysState.startActor, SysState.settle, SysState.performAll, SysState.blank, Worker.system, Worker.actor],
-      by simp [SysState.init, SysState.startActor, SysState.settle, SysState.performAll, SysState.blank, Worker.system, Worker.actor], ?_⟩
+      by simp [SysState.init, SysState.startMachine, SysState.settle, SysState.performAll, SysState.blank, Worker.system, Worker.machine],
+      by simp [SysState.init, SysState.startMachine, SysState.settle, SysState.performAll, SysState.blank, Worker.system, Worker.machine],
+      by simp [SysState.init, SysState.startMachine, SysState.settle, SysState.performAll, SysState.blank, Worker.system, Worker.machine],
+      by simp [SysState.init, SysState.startMachine, SysState.settle, SysState.performAll, SysState.blank, Worker.system, Worker.machine], ?_⟩
     intro w hw w' hw'
     simp only [Worker.world, Outside.both, Db.outside, List.mem_singleton] at hw
     subst hw

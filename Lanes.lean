@@ -8,7 +8,7 @@ public import Lanes.Check.Lasso
 public import Lanes.Check.Search
 public import Lanes.Check.System
 public import Lanes.Check.WorldEquiv
-public import Lanes.Core.Actor
+public import Lanes.Core.Machine
 public import Lanes.Core.FairScheduler
 public import Lanes.Core.Inspect
 public import Lanes.Core.Join

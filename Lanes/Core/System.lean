@@ -4,7 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Lanes.Core.Actor
+public import Lanes.Core.Machine
 
 /-!
 # Systems of actors
@@ -55,7 +55,7 @@ inductive Effect (σ : Signature) (self : σ.Id) : Type where
   | cancel (msg : σ.Msg self)
   /--
   Stop this actor once the current step's effects are performed (rule 3.1). Its volatile state,
-  timers and mailbox are lost; it starts again through `Actor.recover`.
+  timers and mailbox are lost; it starts again through `Machine.recover`.
   -/
   | stop
 
@@ -93,8 +93,8 @@ end Effect
 
 /-- An actor that can be identity `i` of a system: it handles `σ.Msg i` and returns
 `Effect σ i`, so it can only send a message its receiver accepts. -/
-abbrev Signature.Actor (σ : Signature) (i : σ.Id) (S : Type) : Type :=
-  Lanes.Actor S (σ.Msg i) (Effect σ i) σ.Id
+abbrev Signature.Machine (σ : Signature) (i : σ.Id) (S : Type) : Type :=
+  Lanes.Machine S (σ.Msg i) (Effect σ i) σ.Id
 
 /-- A message in flight, with the link it travels on. -/
 structure Envelope (σ : Signature) where
@@ -128,7 +128,7 @@ the events of the semantics.
 -/
 structure System (σ : Signature) where
   State : σ.Id → Type
-  actor : (i : σ.Id) → σ.Actor i (State i)
+  machine : (i : σ.Id) → σ.Machine i (State i)
   /-- Where an external input goes: the receiving actor and the message it sees. Raw input has
   already been parsed by an adapter at this point (rule 2.2). -/
   accept : σ.In → (i : σ.Id) × σ.Msg i

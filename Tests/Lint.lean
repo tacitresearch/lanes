@@ -177,7 +177,7 @@ def layerTests (root : System.FilePath) : IO (List (String × Bool)) := do
       found == [("Lanes/Runtime/A.lean", 5), ("Lanes/Stray.lean", 1), ("Lanes/Web/F.lean", 3)]),
     ("Layers: what each package requires, below too",
       Layers.Package.runtime.mayImport .model && Layers.Package.web.mayImport .std
-        && !Layers.Package.std.mayImport .actors && !Layers.Package.runtime.mayImport .web
+        && !Layers.Package.std.mayImport .systems && !Layers.Package.runtime.mayImport .web
         && Layers.Package.services.mayImport .web
         && Layers.Package.all.all (fun p => p == .services || !p.mayImport .services)
         && Layers.Package.all.all fun p => p.mayImport p),

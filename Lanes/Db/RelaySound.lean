@@ -100,7 +100,7 @@ private theorem told (env : EnvModel (sig Q A)) :
   recover c d i h t := h.grow (outs := []) (by simp)
   restart _ _ d _ _ :=
     SysState.init_induction (P := (Told · d)) (by simp [Told, SysState.blank]) fun c i hc =>
-      (hc.grow (outs := []) (by simp)).below (SysState.Below.startActor c env i)
+      (hc.grow (outs := []) (by simp)).below (SysState.Below.startMachine c env i)
 
 variable {env : EnvModel (sig Q A)} {before rest : List (Event (sig Q A))}
   {c : SysState (system Q A)}

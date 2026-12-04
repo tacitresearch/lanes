@@ -185,13 +185,13 @@ def step (s : State) : In → State × List (Effect sig .app)
     | some p => replied cfg s p reply.result
     | none => (s, [])
 
-def app : sig.Actor .app State where
+def app : sig.Machine .app State where
   init := {}
   step := step cfg
 
 abbrev system : System sig where
   State _ := State
-  actor
+  machine
     | .app => app cfg
   accept x := ⟨.app, x⟩
 

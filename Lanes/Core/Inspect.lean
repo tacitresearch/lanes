@@ -60,7 +60,7 @@ variable [σ.Inspect]
 instance : Hashable (Envelope σ) where
   hash e := mixHash (hash e.src) (mixHash (hash e.dst) (hash e.msg))
 
-/-- Effects are state of an actor that remembers what it did (`Once.actor`). -/
+/-- Structural hash of a machine effect. -/
 instance {i : σ.Id} : Hashable (Effect σ i) where
   hash
     | .send to msg => mixHash 1 (mixHash (hash to) (hash msg))

@@ -216,7 +216,7 @@ def fstep (s : FState) : FIn → FState × List (Effect flowSig ())
 
 abbrev flowSystem : System flowSig where
   State _ := FState
-  actor _ := { init := {}, step := fstep, recover := fun s => emit s }
+  machine _ := { init := {}, step := fstep, recover := fun s => emit s }
   accept x := ⟨(), x⟩
   boot := [()]
 
@@ -469,7 +469,7 @@ def bstep (s : BState) : BIn → BState × List (Effect bSig ())
 
 abbrev browser : System bSig where
   State _ := BState
-  actor _ := { init := {}, step := bstep, recover := fun s => bsend s [.create ()] }
+  machine _ := { init := {}, step := bstep, recover := fun s => bsend s [.create ()] }
   accept x := ⟨(), x⟩
   boot := [()]
 

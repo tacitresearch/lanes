@@ -28,8 +28,8 @@ variable {σ : Signature} {sys : System σ}
 
 /-- Every output an actor's step or start emits is one `good` admits, whatever it is told. -/
 def Emits (sys : System σ) (good : σ.Out → Prop) : Prop :=
-  (∀ i ctx s msg out, Effect.emit out ∈ ((sys.actor i).stepAt ctx s msg).2 → good out) ∧
-    ∀ i t s out, Effect.emit out ∈ ((sys.actor i).recoverAt t s).2 → good out
+  (∀ i ctx s msg out, Effect.emit out ∈ ((sys.machine i).stepAt ctx s msg).2 → good out) ∧
+    ∀ i t s out, Effect.emit out ∈ ((sys.machine i).recoverAt t s).2 → good out
 
 theorem Emits.outbox {good : σ.Out → Prop} (h : sys.Emits good) :
     sys.Monotone fun c => ∀ out ∈ c.outbox, good out where
@@ -81,8 +81,8 @@ structure Outside.Beside {D : Type} (outside : Outside σ D) (sys : System σ) (
     P { c with outbox := c.outbox.erase out } (outside.observe d out)
   step : ∀ c d i msg, sys.Reachable env c → P c d →
     ((∃ src, ⟨src, i, msg⟩ ∈ c.net) ∨ msg ∈ c.timers i) →
-      ∀ ctx, P (c.grow i ((sys.actor i).stepAt ctx (c.state i) msg)) d
-  recover : ∀ c d i, P c d → ∀ t, P (c.grow i ((sys.actor i).recoverAt t (c.state i))) d
+      ∀ ctx, P (c.grow i ((sys.machine i).stepAt ctx (c.state i) msg)) d
+  recover : ∀ c d i, P c d → ∀ t, P (c.grow i ((sys.machine i).recoverAt t (c.state i))) d
   restart : env.mayRestart = true → ∀ c d, sys.Reachable env c → P c d →
     P (SysState.init sys env) d
 
@@ -99,7 +99,7 @@ variable {D : Type} {outside : Outside σ D} {env : EnvModel σ} {P : SysState s
 
 theorem init (h : outside.Beside sys env P) : P (SysState.init sys env) outside.init :=
   init_induction h.blank fun c i hc =>
-    h.below _ _ _ (h.recover c _ i hc _) (Below.startActor c env i)
+    h.below _ _ _ (h.recover c _ i hc _) (Below.startMachine c env i)
 
 /-- Each event that the system and the outside both allow keeps the property. -/
 theorem keeps (h : outside.Beside sys env P) {c c' : SysState sys} {d d' : D} {ev : Event σ}
@@ -155,7 +155,7 @@ theorem keeps (h : outside.Beside sys env P) {c c' : SysState sys} {d d' : D} {e
   | start i =>
     obtain ⟨_, _, rfl⟩ := step_start.mp hstep
     obtain rfl := Option.some.inj hsee
-    exact h.below _ _ _ (h.recover c d i hP _) (Below.startActor c env i)
+    exact h.below _ _ _ (h.recover c d i hP _) (Below.startMachine c env i)
   | restart =>
     obtain ⟨hmay, rfl⟩ := step_restart.mp hstep
     obtain rfl := Option.some.inj hsee

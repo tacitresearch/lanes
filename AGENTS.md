@@ -140,9 +140,9 @@ says how each is run and recorded.
 
 ### Tests of a front end, and proof work
 
-- Drive an application's front end with `Http.RouterLoopback` (for `Http.Router`) or
-  `Http.Loopback` (pure, no socket), and a live process with `Http.Client.fetch`
-  (`examples/README.md`, "Testing a front end"). Write no HTTP by hand.
+- Drive an application's front end with `Http.RouterLoopback` (pure, no socket), and a live
+  process with `Http.Client.fetch` (`examples/README.md`, "Testing a front end"). Write no HTTP
+  by hand.
 - `scripts/lean-goals` asks a language server it keeps open for a file's errors and the goals
   at some lines (`LINE` from 1, `COL` from 0), without rebuilding the file:
 
@@ -491,9 +491,9 @@ Conventions:
     the test kit in `docs/CLAIMS.md` say which. The proof is still the evidence (rule 5.8).
   - A bound hit, or a run at bounds below the declared ones, is bounded, not a pass ("Build and
     checks" gives its exit code). A bound raised above the declared one may pass.
-- Prove an invariant of a `Core.Actor` state machine (such as `Db.Worker`) with
-  `actor_invariant [myMachine]`; it leaves the cases it cannot close as goals and lifts to every
-  system under every fault model (`System.invariant_of_actor`).
+- Prove an invariant of a `Core.Machine` state machine (such as `Db.Worker`) with
+  `machine_invariant [myMachine]`; it leaves the cases it cannot close as goals and lifts to every
+  system under every fault model (`System.invariant_of_machine`).
 - Prove that a handler keeps an invariant of the database (`Preserves`) with `Preserves.of_wp`.
   Split on the request, then `txn_wp [handler]` rewrites each transaction's postcondition to a
   goal about rows, which `grind` closes given the invariant's definitions. A `match` on what a

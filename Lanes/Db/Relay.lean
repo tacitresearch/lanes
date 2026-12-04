@@ -56,13 +56,13 @@ def relay : In Q A → Out Q A
 
 variable (Q A)
 
-def front : (sig Q A).Actor () Unit where
+def front : (sig Q A).Machine () Unit where
   init := ()
   step _ x := ((), [.emit (relay x)])
 
 abbrev system : System (sig Q A) where
   State _ := Unit
-  actor _ := front Q A
+  machine _ := front Q A
   accept x := ⟨(), x⟩
 
 /-- How the store sees the relay: its calls, and the inputs that answer them. -/

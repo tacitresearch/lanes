@@ -169,8 +169,8 @@ theorem salt_time_inv {r : Run cfg env} {n₀ salt₀ : Nat} {horizon : Int64}
   induction m with
   | zero =>
     rw [r.init]
-    simp [SysState.init, SysState.startActor, SysState.settle, SysState.performAll,
-      SysState.blank, Worker.system, Worker.actor]
+    simp [SysState.init, SysState.startMachine, SysState.settle, SysState.performAll,
+      SysState.blank, Worker.system, Worker.machine]
   | succ m ih =>
     obtain ⟨hnone, hsome⟩ := ih
     have hnet_t := (state_time_inv hclock hsalt_post m).1
@@ -381,8 +381,8 @@ theorem origin_inv {r : Run cfg env} {store : Nat → Db.State (Q ⊕ Req) (A �
   induction m with
   | zero =>
     rw [r.init]
-    simp [SysState.init, SysState.startActor, SysState.settle, SysState.performAll,
-      SysState.blank, Worker.system, Worker.actor]
+    simp [SysState.init, SysState.startMachine, SysState.settle, SysState.performAll,
+      SysState.blank, Worker.system, Worker.machine]
   | succ m ih =>
     obtain ⟨ih_cl, ih_li, ih_fn, ih_ru⟩ := ih
     have hstep_old_post : ∀ {id : Nat} {t : Int64},
@@ -2215,8 +2215,8 @@ theorem highClaims_gone_at_due {r : Run cfg env}
     intro cid M hno_rep m hm
     induction m with
     | zero =>
-      rw [r.init]; simp [SysState.init, SysState.startActor, SysState.settle, SysState.performAll,
-        SysState.blank, Worker.system, Worker.actor]
+      rw [r.init]; simp [SysState.init, SysState.startMachine, SysState.settle, SysState.performAll,
+        SysState.blank, Worker.system, Worker.machine]
     | succ m ih =>
       have ih' := ih (by omega)
       cases hev : r.event m with

@@ -33,7 +33,7 @@ abbrev stampSig : Signature where
 /-- The state is the latest stamp given. `ahead` seeds a bug: a stamp the clock never gave. -/
 abbrev stamper (ahead : Bool := false) : System stampSig where
   State _ := Nat
-  actor _ :=
+  machine _ :=
     { init := 0
       step := fun latest msg =>
         match msg with

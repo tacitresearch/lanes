@@ -195,13 +195,13 @@ theorem handle (h : Equiv env a b) (i : σ.Id) (msg : σ.Msg i) (src : Sender σ
   rw [hi, h.clock]
   exact h.settle i _
 
-theorem startActor (h : Equiv env a b) (i : σ.Id) :
-    Equiv env (a.startActor env i) (b.startActor env i) := by
+theorem startMachine (h : Equiv env a b) (i : σ.Id) :
+    Equiv env (a.startMachine env i) (b.startMachine env i) := by
   have hup : Equiv env { a with up := update a.up i true } { b with up := update b.up i true } :=
     ⟨h.state, by simp only [h.up], h.timers, h.net, h.outbox, h.clock⟩
-  have hi : (sys.actor i).recoverAt b.clock (b.state i)
-      = (sys.actor i).recoverAt a.clock (a.state i) := by rw [h.state, h.clock]
-  unfold SysState.startActor
+  have hi : (sys.machine i).recoverAt b.clock (b.state i)
+      = (sys.machine i).recoverAt a.clock (a.state i) := by rw [h.state, h.clock]
+  unfold SysState.startMachine
   rw [hi]
   exact hup.settle i _
 
@@ -262,7 +262,7 @@ theorem step (h : Equiv env a b) {ev : Event σ} {a' : SysState sys}
     exact ⟨_, step_crash.mpr ⟨h.up ▸ hup, hcrash, rfl⟩, h.down i⟩
   | start i =>
     obtain ⟨hup, hmail, rfl⟩ := step_start.mp hstep
-    exact ⟨_, step_start.mpr ⟨h.up ▸ hup, h.hasMail i ▸ hmail, rfl⟩, h.startActor i⟩
+    exact ⟨_, step_start.mpr ⟨h.up ▸ hup, h.hasMail i ▸ hmail, rfl⟩, h.startMachine i⟩
   | restart =>
     obtain ⟨hmay, rfl⟩ := step_restart.mp hstep
     exact ⟨_, step_restart.mpr ⟨hmay, rfl⟩, refl env _⟩

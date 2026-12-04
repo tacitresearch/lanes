@@ -78,14 +78,14 @@ end Wiring
 /-- The sender as one side of a join sees it: an actor of that side, or, for an actor of the
 other side, whose messages the wiring hands over as inputs, the outside. -/
 def Sender.left {α β : Type} : Sender (α ⊕ β) → Sender α
-  | .actor (.inl i) => .actor i
-  | .actor (.inr _) => .outside
+  | .machine (.inl i) => .machine i
+  | .machine (.inr _) => .outside
   | .outside => .outside
   | .timer => .timer
 
 def Sender.right {α β : Type} : Sender (α ⊕ β) → Sender β
-  | .actor (.inr j) => .actor j
-  | .actor (.inl _) => .outside
+  | .machine (.inr j) => .machine j
+  | .machine (.inl _) => .outside
   | .outside => .outside
   | .timer => .timer
 
@@ -96,9 +96,9 @@ message to the actor that side's `accept` names; what a join preserves is proved
 abbrev System.join (a : System σ) (b : System τ) (w : Wiring σ τ := {}) :
     System (joinSig σ τ) where
   State := JoinState a b
-  actor
-    | .inl i => ((a.actor i).mapSrc Sender.left).mapEff fun eff => [w.left b eff]
-    | .inr j => ((b.actor j).mapSrc Sender.right).mapEff fun eff => [w.right a eff]
+  machine
+    | .inl i => ((a.machine i).mapSrc Sender.left).mapEff fun eff => [w.left b eff]
+    | .inr j => ((b.machine j).mapSrc Sender.right).mapEff fun eff => [w.right a eff]
   accept
     | .inl x => ⟨.inl (a.accept x).1, (a.accept x).2⟩
     | .inr y => ⟨.inr (b.accept y).1, (b.accept y).2⟩
@@ -134,7 +134,7 @@ how they leave it. -/
 abbrev System.filterMapIO (sys : System σ) (input : In → σ.In) (output : σ.Out → Option Out) :
     System (σ.withIO In Out) where
   State := sys.State
-  actor i := (sys.actor i).mapEff (Effect.filterMapOut output)
+  machine i := (sys.machine i).mapEff (Effect.filterMapOut output)
   accept x := sys.accept (input x)
   boot := sys.boot
 

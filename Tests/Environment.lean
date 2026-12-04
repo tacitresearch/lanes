@@ -55,7 +55,7 @@ abbrev countSig : Signature where
 
 abbrev counter (cfg : Config) : System countSig where
   State _ := Nat
-  actor _ :=
+  machine _ :=
     { init := 0
       step := fun n () => if n < cfg.limit then (n + 1, [.emit (n + 1)]) else (n, []) }
   accept x := ⟨(), x⟩

@@ -176,18 +176,18 @@ theorem pre_n0_no_salt0 {r : Run cfg env}
       simp [seen, taken, Outside.after, Worker.world, Outside.both, Db.outside] at hseen
       subst hseen; rfl
     refine ⟨?_, ?_, ?_, ?_, ?_⟩
-    · rw [r.init]; simp [SysState.init, SysState.startActor, SysState.settle, SysState.performAll,
-        SysState.blank, Worker.system, Worker.actor]
-    · rw [r.init]; simp [SysState.init, SysState.startActor, SysState.settle, SysState.performAll,
-        SysState.blank, Worker.system, Worker.actor]
-    · rw [r.init]; simp [SysState.init, SysState.startActor, SysState.settle, SysState.performAll,
-        SysState.blank, Worker.system, Worker.actor]
+    · rw [r.init]; simp [SysState.init, SysState.startMachine, SysState.settle, SysState.performAll,
+        SysState.blank, Worker.system, Worker.machine]
+    · rw [r.init]; simp [SysState.init, SysState.startMachine, SysState.settle, SysState.performAll,
+        SysState.blank, Worker.system, Worker.machine]
+    · rw [r.init]; simp [SysState.init, SysState.startMachine, SysState.settle, SysState.performAll,
+        SysState.blank, Worker.system, Worker.machine]
     · intro w hw nc _
       rw [← hd, h0] at hw
       simp only [List.mem_singleton] at hw; subst hw
       exact ⟨by simp, by simp, by simp, by simp⟩
-    · rw [r.init]; simp [SysState.init, SysState.startActor, SysState.settle, SysState.performAll,
-        SysState.blank, Worker.system, Worker.actor]
+    · rw [r.init]; simp [SysState.init, SysState.startMachine, SysState.settle, SysState.performAll,
+        SysState.blank, Worker.system, Worker.machine]
   | succ m ih =>
     obtain ⟨hsalt, hntick, hout, hgone, hnstore⟩ := ih (Nat.le_of_succ_le hm)
     obtain ⟨d, h1, hd⟩ := Option.map_eq_some_iff.mp (hstore m)
@@ -1364,10 +1364,10 @@ theorem state_time_inv {r : Run cfg env} {n₀ salt₀ : Nat} {horizon : Int64}
   induction m with
   | zero =>
     rw [r.init]
-    refine ⟨by simp [SysState.init, SysState.startActor, SysState.settle, SysState.performAll,
-      SysState.blank, Worker.system, Worker.actor], .inl ?_⟩
-    simp [SysState.init, SysState.startActor, SysState.settle, SysState.performAll,
-      SysState.blank, Worker.system, Worker.actor]
+    refine ⟨by simp [SysState.init, SysState.startMachine, SysState.settle, SysState.performAll,
+      SysState.blank, Worker.system, Worker.machine], .inl ?_⟩
+    simp [SysState.init, SysState.startMachine, SysState.settle, SysState.performAll,
+      SysState.blank, Worker.system, Worker.machine]
   | succ m ih =>
     obtain ⟨hnet_t, hst_t⟩ := ih
     cases hev : r.event m with
@@ -1754,8 +1754,8 @@ private theorem highClaim_emitted_only_deliver {r : Run cfg env}
       simp [seen, taken, Outside.after, Worker.world, Outside.both, Db.outside] at hseen
       subst hseen; rfl
     refine ⟨?_, ?_, ?_⟩
-    · rw [r.init]; simp [SysState.init, SysState.startActor, SysState.settle, SysState.performAll,
-        SysState.blank, Worker.system, Worker.actor]
+    · rw [r.init]; simp [SysState.init, SysState.startMachine, SysState.settle, SysState.performAll,
+        SysState.blank, Worker.system, Worker.machine]
     · intro w hw c hc; rw [← hd, h0] at hw; simp only [List.mem_singleton] at hw; subst hw; cases hc
     · intro w hw c hc; rw [← hd, h0] at hw; simp only [List.mem_singleton] at hw; subst hw; cases hc
   | succ m ih =>

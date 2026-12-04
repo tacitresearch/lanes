@@ -93,7 +93,7 @@ and verification); every other route runs directly on the multi-core event loops
 
 ### What is checked, not proved
 
-The state lives in PostgreSQL, and the spec is the transactions. No actor keeps state, so there
+The state lives in PostgreSQL, and the spec is the transactions. Process memory keeps no state, so there
 is no spec of one to refine: the store's model is what makes concurrent requests a serial order.
 These claims are checked by the model checks below, beside the store's model, not proved:
 
@@ -141,7 +141,7 @@ database the store may hold, and every `always` has `sometimes` witnesses beside
 | a lock and its lifting, a session closed by another log-in, a session of another account, a log-out | the above; a locked account refused even the right password; the oldest session closed past `maxSessions`; a session no key to another account; a closed session closed |
 | a post retried with its `seq`, answers lost and the process restarting | a change twice with one `seq` posted once, in every database the store may hold |
 
-Also tested, without a socket (`Check.lean`, `Bridge`): a session cookie makes a request of its
+Also tested, without a socket (`Test/Web.lean`, `Http.RouterLoopback`): a session cookie makes a request of its
 account whatever the form says; a cookie or a token whose payload is changed does not verify; a
 form token of another session is refused; a session cookie is no API token; an API change
 without `seq` is refused; a sign-up's password enters only as its hash; a log-in's is checked
@@ -210,8 +210,6 @@ package.
 2. **A row written from one read must restate its key.** `{ m with name := n, … }`: the proof
    that a write is under the account's key is per operation, and cannot know that `m` was read
    under `n`.
-3. **The bridge's `encode` sees only the output.** The answer to a bot is JSON and to a browser
-   HTML, so `Response` carries `json`; a timeline cannot render a delete button per post, so the
-   page has one delete form that takes a number.
-4. **`<style>` is refused in a template**, so the style sheet is a route the bridge answers.
-5. **The origin of the pages** must be configured (`ROOKERY_ORIGIN`).
+3. **`<style>` is refused in a template**, so the style sheet is served as a static asset
+   (`Endpoint.static`).
+4. **The origin of the pages** must be configured (`ROOKERY_ORIGIN`).

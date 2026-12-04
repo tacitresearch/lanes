@@ -134,7 +134,7 @@ section SteadyFair
 
 private theorem worker_no_stop :
     ∀ ctx (s : Worker.State) (msg : Worker.In Q A W R),
-      ((Worker.actor (Q := Q) (A := A) (W := W) cfg).stepAt ctx s msg).2.any Effect.isStop = false := by
+      ((Worker.machine (Q := Q) (A := A) (W := W) cfg).stepAt ctx s msg).2.any Effect.isStop = false := by
   intro ctx s msg
   have heff : ∀ e ∈ (Worker.step (Q := Q) (A := A) (W := W) cfg s msg).2, Effect.isStop e = false := by
     intro e he
@@ -159,7 +159,7 @@ private theorem worker_no_stop :
 
 private theorem worker_recover_no_stop :
     ∀ t (s : Worker.State),
-      ((Worker.actor (Q := Q) (A := A) (W := W) cfg).recoverAt t s).2.any Effect.isStop = false :=
+      ((Worker.machine (Q := Q) (A := A) (W := W) cfg).recoverAt t s).2.any Effect.isStop = false :=
   fun _ _ => rfl
 
 private theorem mem_outbox_of_steady {r : Run cfg env} {n₀ m : Nat} {out : Worker.Out Q W}
@@ -391,7 +391,7 @@ theorem handled_steady {r : Run cfg env} {n₀ n : Nat}
       (fun _ _ ⟨_, _, h⟩ => h)
     obtain ⟨-, -, hc'⟩ := SysState.step_start.mp (System.Run.step_some hev)
     have hup' : (r.state (m + 1)).up () = true := by
-      rw [hc', SysState.startActor,
+      rw [hc', SysState.startMachine,
         SysState.settle_up_of_running (worker_recover_no_stop (cfg := cfg) _ _)]
       simp
     simp [hdown (m + 1) (by omega)] at hup'
