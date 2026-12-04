@@ -19,22 +19,31 @@ def liveKey : IO Auth.Signer := do
   | some k => return ⟨0, Hmac.Key.of k.toUTF8⟩
   | none =>
     IO.eprintln "chat: CHAT_LIVE_KEY is not set: a key drawn now signs the live tokens, which only this process verifies"
-    return ⟨0, Hmac.Key.of (← IO.getRandomBytes 32)⟩
+    return ⟨0, Hmac.Key.of (← Lanes.randomBytes 32)⟩
 
 def run {S : Type} [Http.WebStore S] (store : S) (args : List String) (wait : Nat → Async Bool)
     (after : Async Unit := pure ()) : IO UInt32 := do
-  let port := (args.head? >>= String.toNat?).getD 8080
-  match ← (serve store [← liveKey] wait { port := port.toUInt16 }).block with
-  | .error problems =>
-    IO.eprintln "chat: not started: the store is not ready, or its tables are not as declared:"
-    for p in problems do IO.eprintln s!"  {p}"
-    return 1
-  | .ok server =>
-    IO.println s!"chat listening on http://127.0.0.1:{server.port}"
-    (← IO.getStdout).flush
-    Lanes.block (server.stopOnSignal 10000)
+  try
+    let port ← match args.head? with
+      | none => pure 8080
+      | some raw =>
+        match raw.toNat? with
+        | some p =>
+          if p < 65536 then pure p
+          else IO.eprintln s!"chat: invalid port '{raw}' (must be 0..65535)"; return 2
+        | none => IO.eprintln s!"chat: invalid port '{raw}' (must be 0..65535)"; return 2
+    match ← (serve store [← liveKey] wait { port := port.toUInt16 }).block with
+    | .error problems =>
+      IO.eprintln "chat: not started: the store is not ready, or its tables are not as declared:"
+      for p in problems do IO.eprintln s!"  {p}"
+      return 1
+    | .ok server =>
+      IO.println s!"chat listening on http://127.0.0.1:{server.port}"
+      (← IO.getStdout).flush
+      Lanes.block (server.stopOnSignal 10000)
+      return 0
+  finally
     Lanes.block after
-    return 0
 
 def main (args : List String) : IO UInt32 := do
   let conninfo := (← IO.getEnv "DATABASE_URL").getD ""

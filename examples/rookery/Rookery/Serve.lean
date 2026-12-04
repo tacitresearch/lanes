@@ -35,7 +35,7 @@ private def signUpEdge (s : Web.Settings) : EdgeRoute Web.Identity Ask Response 
     (fun () ctx => do
       let salt ← Lanes.randomBytes 16
       if h : salt.size = 16 then
-        return Web.hashSignUp s salt h ctx.request
+        return Web.hashSignUp s salt h ctx.request (ctx.auth.map (·.csrfToken))
       else
         return .error (Http.Response.text "random bytes unavailable\n" 500))
     (fun () ctx req =>
@@ -46,13 +46,13 @@ private def logInEdge (s : Web.Settings) (read : Calls hashes) :
     EdgeRoute Web.Identity Ask Response :=
   EdgeRoute.txn Web.Routes.logIn
     (fun () ctx => do
-      let (name, _) ← match Web.parseCredentials s ctx.request with
+      let (name, password) ← match Web.parseCredentials s ctx.request (ctx.auth.map (·.csrfToken)) with
         | .ok creds => pure creds
         | .error resp => return .error resp
       let salt ← Lanes.randomBytes 16
       let stored ← (read.call name.val).block
       if h : salt.size = 16 then
-        return Web.checkLogIn s salt h stored ctx.request
+        return Web.checkLogInCredentials s salt h name password stored
       else
         return .error (Http.Response.text "random bytes unavailable\n" 500))
     (fun () ctx req =>

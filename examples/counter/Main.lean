@@ -6,7 +6,7 @@ import Lanes.Services.Postgres
 when the process ends. Else it is in PostgreSQL, so the process can be stopped, replaced or run
 as several instances behind a load balancer at any moment. Given neither `--memory` nor a
 database, it refuses to start and says both (`Db.Choice.of`). A `sqlite:` URL is refused: the
-app does not link SQLite (`Lanes/Services/Sqlite/README.md`).
+app does not link SQLite (`Lanes/Services/README.md`).
 
 Everything else comes from the environment, so that a deployment sets it without a change here.
 `setup` reads it once, at the start, and the app refuses to start with a list of every
@@ -43,7 +43,14 @@ def setup : Environment.Reader Setup := do
 
 def serve {S : Type} [Http.WebStore S] (c : Setup) (args : List String) (store : S) :
     IO UInt32 := do
-  let port := (args.head? >>= String.toNat?).getD 8080
+  let port ← match args.head? with
+    | none => pure 8080
+    | some raw =>
+      match raw.toNat? with
+      | some p =>
+        if p < 65536 then pure p
+        else IO.eprintln s!"counter: invalid port '{raw}' (must be 0..65535)"; return 2
+      | none => IO.eprintln s!"counter: invalid port '{raw}' (must be 0..65535)"; return 2
   let server : Http.ServerConfig :=
     { host := c.host, port := port.toUInt16, idle_ms := c.idle_ms
       ops := { readinessPath := some "/readyz", livenessPath := some "/healthz",

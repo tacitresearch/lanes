@@ -48,15 +48,15 @@ acted on is refused (`409`).
   at a time. A profile, a bot's timeline and the browser's live timeline only read: each is a
   query (`Query`), named in `queries`, which the store runs read only. The live timeline checks
   its session with `Auth.Rows.Sessions.holder`, which marks nothing used.
-- `Rookery/Web.lean`: the pages, the API and the bridge, and what is done where a request
-  arrives, before it enters: a sign-up's password hashed with a random salt
-  (`Auth.Password.hash`), a log-in's checked against the stored hash (`Auth.Password.verify`).
-- `Rookery/Serve.lean`: the gate, and behind it each request's transaction run on the store
-  `Main.lean` chose (`Http.start`, `Http.App.store`), and `arrive`, which reads a log-in's stored hash in a transaction of
-  its own. It decides nothing: whose hash is read is `Web.hashToRead`, and what a request whose
-  hash was not read is answered is `Web.entered`. The log-in's transaction aborts when the hash
-  stored by then is another than the one its password was checked against, and the log-in is
-  answered `503`.
+- `Rookery/Web.lean`: the pages, the JSON API, the typed `Http.Router` (`Web.router`), and the
+  pure Argon2id helpers (`hashSignUp`, `checkLogInCredentials`) that hash a sign-up's password with
+  a random salt (`Auth.Password.hash`) and verify a log-in against the stored hash
+  (`Auth.Password.verify`).
+- `Rookery/Serve.lean`: serves `Web.router` on the store `Main.lean` chose (`Http.start`,
+  `Http.App.router`), with per-route `EdgeRoute`s for `POST /signup` and `POST /login` (reading the
+  stored hash and running Argon2id in the offload pool). This file only performs (rule 3.9). The
+  log-in's transaction aborts when the hash stored by then is another than the one its password was
+  checked against, and the log-in is answered `503`.
 - `migrations/`: the tables, in SQL.
 
 Time is the request's, in seconds. A window lasts `window_s` from its first post; a lock lifts at

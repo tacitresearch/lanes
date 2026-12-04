@@ -31,7 +31,7 @@ def setup : Environment.Reader Setup := do
   let webhookSecret ← secret "STRIPE_WEBHOOK_SECRET"
     (doc := "The secret of the webhook's endpoint at Stripe, whsec_…, for POST /stripe/webhook.")
   let url : Environment.Var :=
-    { name := "STRIPE_URL", doc := "Stripe's origin: another only for a test, as stripe-mock's."
+    { name := "STRIPE_URL", doc := "Stripe's origin: override only for tests."
       default := some "https://api.stripe.com" }
   let at_ ← field url fun url =>
     (Http.Client.Call.at url { method := .post, path := Stripe.path }).elim
@@ -56,7 +56,14 @@ def setup : Environment.Reader Setup := do
            migrations }
 
 def main (args : List String) : IO UInt32 := do
-  let port := (args.head? >>= String.toNat?).getD 8080
+  let port ← match args.head? with
+    | none => pure 8080
+    | some raw =>
+      match raw.toNat? with
+      | some p =>
+        if p < 65536 then pure p
+        else IO.eprintln s!"shop: invalid port '{raw}' (must be 0..65535)"; return 2
+      | none => IO.eprintln s!"shop: invalid port '{raw}' (must be 0..65535)"; return 2
   let s ← Environment.load setup "shop"
   let d : Serve.Deployment :=
     { config := { name := s.name, currency := s.currency, method := s.method, customer := s.customer }

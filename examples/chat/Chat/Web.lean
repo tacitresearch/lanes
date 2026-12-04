@@ -52,9 +52,12 @@ def line? (request : Http.Request) : Except Http.Response Line := do
       match String.fromUTF8? request.body with
       | some s => .ok s
       | none => .error (.text "a line is text\n" 400)
-  if h : text.utf8ByteSize ≤ line_max ∧ '\n' ∉ text.toList then
-    if text.isEmpty then .error (.text "a line is not empty\n" 400) else .ok ⟨text, h⟩
-  else .error (.text s!"a line is at most {line_max} bytes, on one line\n" 413)
+  if hlen : text.utf8ByteSize ≤ line_max then
+    if hnl : '\n' ∉ text.toList then
+      if text.isEmpty then .error (.text "a line is not empty\n" 400)
+      else .ok ⟨text, ⟨hlen, hnl⟩⟩
+    else .error (.text "a line must be on one line\n" 400)
+  else .error (.text s!"a line is at most {line_max} bytes\n" 413)
 
 def router : Router Unit Request Answer where
   endpoints := [

@@ -53,7 +53,8 @@ def placeAction (r : Request) : Except Response Action :=
   match r.header? "idempotency-key", (r.field? "order").bind Payload.int64.decode,
     (r.field? "amount").bind Payload.int64.decode with
   | some key, some order, some amount =>
-    if 0 < amount then .ok (.place key order amount) else .error (.text "an amount above zero\n" 400)
+    if 0 ≤ order && 0 < amount then .ok (.place key order amount)
+    else .error (.text "a non-negative order and an amount above zero\n" 400)
   | _, _, _ => .error (.text "an Idempotency-Key, an order and an amount\n" 400)
 
 def webhookAction (config : Config) (s : Settings) (ctx : Http.Ctx Unit) : Except Response Action :=

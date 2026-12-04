@@ -265,12 +265,12 @@ def signedBytes (t : Nat) (body : ByteArray) : ByteArray := (toString t ++ ".").
 def signature (secret : Secret) (t : Nat) (body : ByteArray) : String :=
   Bytes.hex (hmac secret.reveal.toUTF8 (signedBytes t body))
 
-/-- Whether `header` signs `body` with the endpoint's `secret`, at a time no more than
-`tolerance_s` before `now_s`. -/
+/-- Whether `header` signs `body` with the endpoint's `secret`, at a time within `tolerance_s` of
+`now_s` (neither too old nor in the future). -/
 def verified (secret : Secret) (tolerance_s now_s : Nat) (header : String) (body : ByteArray) : Bool :=
   match signatures? header with
   | some (t, signatures) =>
-    decide (now_s ≤ t + tolerance_s)
+    decide (now_s ≤ t + tolerance_s ∧ t ≤ now_s + tolerance_s)
       && signatures.any fun s => Bytes.same (signature secret t body).toUTF8 s.toUTF8
   | none => false
 
@@ -302,32 +302,5 @@ failed, though its PaymentIntent is in `requires_payment_method` too. -/
 def event? (body : ByteArray) : Option Event :=
   (((String.fromUTF8? body).bind fun s => (Json.parse s).toOption).bind typed?).bind fun (type, e) =>
     if Status.event e.status = some type then some e else none
-
-end Shop.Stripe
-
-namespace Shop.Stripe
-
-open Lanes Lanes.Http Std.Async
-
-/-- Makes the payment `c` under `key`: what Stripe answered, or `none` when there is no answer
-by the deadline, and the payment may have been made. -/
-def exchange (a : Account) (key : String) (c : Create) (config : Client.Config := {}) :
-    Async (Option Answer) := do
-  return (← Client.exchange (call a key c) config).map interpret
-
-/-- An attempt of a job of an outbox (`Db.Worker.start`'s `perform`): the payment
-`render` makes of the job's work, under the run's key (`jobKey`), the same at every attempt of it,
-waiting for the attempt's deadline or the client's timeout, whichever is shorter. Nothing is
-sent, and the answer is `none`, once the wall clock is `key_ms` past `made_ms` of the work
-(`sendable`). -/
-def perform {W : Type} (render : W → Create) (made_ms : W → Nat) (a : Account) (name : Name)
-    (key_ms : Fin keyLifetime_ms) (config : Client.Config := {}) :
-    Db.Jobs.Run → Nat → W → Async (Option Answer) :=
-  fun run deadline_ms work => do
-    let now ← Std.Time.Timestamp.now
-    if sendable key_ms (made_ms work) now.toMillisecondsSinceUnixEpoch.toInt.toNat then
-      exchange a (jobKey name run) (render work)
-        { config with timeout_ms := min config.timeout_ms deadline_ms }
-    else return none
 
 end Shop.Stripe
