@@ -242,7 +242,23 @@ def pooled : IO (List (String × Bool)) := do
         runs && bothTaken && drained && says running 503 "the system is busy\n" && says waiting 503 "the system is busy\n"
           && (← started.get) == 1) ]
 
+/-- `Cores.JobQueue` caps concurrent worker spawns at `maxWorkers` and rejects past `cap`. -/
+def jobQueueBounds : IO (List (String × Bool)) := do
+  let q ← Cores.JobQueue.new 3 2
+  let spawned ← IO.mkRef 0
+  let spawn : BaseIO Unit := spawned.modify (· + 1)
+  let dummy : Cores.Job := { due_ms := 0, run := pure (), skip := pure () }
+  let a1 ← q.trySend dummy spawn
+  let a2 ← q.trySend dummy spawn
+  let a3 ← q.trySend dummy spawn
+  let a4 ← q.trySend dummy spawn
+  let s ← spawned.get
+  q.close
+  return [
+    ("offload: JobQueue enforces maxWorkers spawn cap and queue capacity bound",
+      q.cap == 3 && q.maxWorkers == 2 && a1 && a2 && a3 && !a4 && s == 2) ]
+
 def live : IO (List (String × Bool)) :=
-  return (← blocking) ++ (← stopping) ++ (← woken) ++ (← overdue) ++ (← across) ++ (← pooled)
+  return (← jobQueueBounds) ++ (← blocking) ++ (← stopping) ++ (← woken) ++ (← overdue) ++ (← across) ++ (← pooled)
 
 end Tests.CoresOffload

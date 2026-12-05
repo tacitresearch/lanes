@@ -422,7 +422,7 @@ def haltedCore : IO (List (String × Bool)) := do
   let (a, reading, port) ← alone 9 9
   let shared : Cores.Shared :=
     { phase := a.phase, feeds := a.feeds.toArray, inflight := #[← IO.mkRef 0]
-      offloaded := ← IO.mkRef 0, jobs := ← Std.CloseableChannel.new (some 1) }
+      offloaded := ← IO.mkRef 0, jobs := ← Cores.JobQueue.new 1 1 }
   let root ← Ops.new {}
   let wake ← Loop.pipe
   let make : Cores.Place → IO (Cores.Behind Empty) := fun _ =>
@@ -457,6 +457,31 @@ def haltedCore : IO (List (String × Bool)) := do
   return [
     ("cores: a core that has seen the stop closes a connection it finds in its pipe",
       result.toOption == some (true, true)) ]
+
+/-- When a request times out at the gate (`504`), `Behind.onExpire` is invoked immediately so
+per-request closures are released without waiting for a late backend reply. -/
+def expiredCleanup : IO (List (String × Bool)) := do
+  let expiredIds ← IO.mkRef (#[] : Array ReqId)
+  let forwardedIds ← IO.mkRef (#[] : Array ReqId)
+  let server ← Http.serveDispatch (α := ReqId) { decode := fun id _ => .ok id }
+      (fun _ => return fun _ => return {
+        forward := fun id => do forwardedIds.modify (·.push id); return true
+        ready := fun _ _ => pure ()
+        turn := pure false
+        tick := pure ()
+        wakeAt := pure none
+        stop := pure ()
+        onExpire := fun id => expiredIds.modify (·.push id) })
+      { port := 0, cores := 1, tick_ms := 20, gate := { requestTimeout_ms := 120 } }
+  let port := server.port
+  stopOnThrow server do
+    let resp ← get port "slow"
+    server.stop.block
+    let fwd ← forwardedIds.get
+    let exp ← expiredIds.get
+    return [
+      ("cores: gate expiry answers 504 and invokes Behind.onExpire with the expired ReqId",
+        resp.status == 504 && fwd.size == 1 && exp == fwd) ]
 
 def loopEventBounds : List (String × Bool) :=
   [ ("loop: Loop.event returns 0 when index is out of bounds and reads valid 8-byte slots",
@@ -505,6 +530,6 @@ def loopEdgeCases : IO (List (String × Bool)) := do
     ("loop: Loop.read with max = 0 returns empty bytes without false EOF", zeroOk) ]
 
 def live : IO (List (String × Bool)) :=
-  return loopEventBounds ++ (← loopEdgeCases) ++ (← gated) ++ (← spread) ++ (← arrival) ++ (← fullPipe) ++ (← stopPiped) ++ (← unaccepted) ++ (← haltedCore) ++ (← placed) ++ (← unstarted)
+  return loopEventBounds ++ (← loopEdgeCases) ++ (← gated) ++ (← spread) ++ (← arrival) ++ (← fullPipe) ++ (← stopPiped) ++ (← unaccepted) ++ (← haltedCore) ++ (← expiredCleanup) ++ (← placed) ++ (← unstarted)
 
 end Tests.CoresLive

@@ -255,10 +255,16 @@ private def serveWithRouter {U S Q A : Type} [DecidableEq Q] [DecidableEq A] {p 
           turn := drainInbox place mine mineLost
           tick := driver.tick
           wakeAt := driver.wakeAt
-          stop := driver.stop
+          stop := do
+            pending.set {}
+            waits.set {}
+            driver.stop
           read := fun request =>
             if handler.wants request || (msg? request).isSome then none
             else readRouterLive p.live router place driver pending waits liveRunner request
+          onExpire := fun id => do
+            pending.modify (·.erase id)
+            waits.modify (·.erase id)
         }
   let startCores : IO Running := do
     let count ← Cores.count config

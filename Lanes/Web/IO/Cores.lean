@@ -16,6 +16,7 @@ public import Lanes.Web.Http.Shutdown
 public import Lanes.Web.Auth.OAuth
 public import Lanes.Db.Store
 public import Lanes.Db.Version
+public import Std.Sync.Mutex
 
 /-!
 The HTTP server on a loop a core (issue #415), with no task between a request's bytes and its
@@ -188,6 +189,8 @@ structure Behind (α : Type) where
   /-- For a request that is a read (such as a live query): what asks for it under its id,
   whose response comes back to the core as an answer to that id. `false`: nothing was asked. -/
   read : Request → Option (ReqId → BaseIO Bool) := fun _ => none
+  /-- A request waiting at the gate timed out (`504`): release any per-request state held for it. -/
+  onExpire : ReqId → BaseIO Unit := fun _ => pure ()
 
 /-- How the acceptor gives one core its connections, and what the two count. -/
 structure Feed where
@@ -210,6 +213,69 @@ structure Job where
   run : BaseIO Unit
   skip : BaseIO Unit
 
+private structure JobQueueState where
+  front : List Job := []
+  back : List Job := []
+  size : Nat := 0
+  closed : Bool := false
+  spawned : Nat := 0
+  idle : Nat := 0
+
+/-- Bounded FIFO offload queue backed by `Std.Mutex` + `Std.Condvar` (`notifyOne`), growing worker
+threads on demand up to `maxWorkers` so idle threads do not contend on cheap work (issue #565). -/
+structure JobQueue where
+  cap : Nat
+  maxWorkers : Nat
+  private mu : Std.Mutex JobQueueState
+  private cv : Std.Condvar
+
+namespace JobQueue
+
+def new (cap maxWorkers : Nat) : BaseIO JobQueue :=
+  return { cap := max 1 cap, maxWorkers := max 1 maxWorkers
+           mu := ← Std.Mutex.new {}, cv := ← Std.Condvar.new }
+
+def trySend (q : JobQueue) (job : Job) (spawn : BaseIO Unit) : BaseIO Bool := do
+  let (accepted, needSpawn, notify) ← q.mu.atomically do
+    let st ← get
+    if st.closed || st.size ≥ q.cap then
+      return (false, false, false)
+    let needSpawn := st.size + 1 > st.idle && st.spawned < q.maxWorkers
+    let spawned := if needSpawn then st.spawned + 1 else st.spawned
+    set { st with back := job :: st.back, size := st.size + 1, spawned }
+    return (true, needSpawn, !needSpawn && st.idle > 0)
+  if accepted then
+    if needSpawn then spawn
+    else if notify then q.cv.notifyOne
+  return accepted
+
+def recv (q : JobQueue) : BaseIO (Option Job) :=
+  q.mu.atomically do
+    let st ← get
+    if st.size == 0 && !st.closed then
+      set { st with idle := st.idle + 1 }
+      q.cv.waitUntil q.mu.mutex do
+        let st ← get
+        return st.size > 0 || st.closed
+      modify fun st => { st with idle := st.idle - 1 }
+    let st ← get
+    match st.front with
+    | j :: rest =>
+      set { st with front := rest, size := st.size - 1 }
+      return some j
+    | [] =>
+      match st.back.reverse with
+      | j :: rest =>
+        set { st with front := rest, back := [], size := st.size - 1 }
+        return some j
+      | [] => return none
+
+def close (q : JobQueue) : BaseIO Unit := do
+  q.mu.atomically (modify fun st => { st with closed := true })
+  q.cv.notifyAll
+
+end JobQueue
+
 /-- What the cores of one server share. -/
 structure Shared where
   /-- 0 while serving, 1 once the server stops. -/
@@ -222,7 +288,15 @@ structure Shared where
   and the offload threads. -/
   offloaded : IO.Ref Nat
   /-- The calls' work, which the offload threads take in turn. -/
-  jobs : Std.CloseableChannel Job
+  jobs : JobQueue
+
+/-- An offload thread: it takes each job in turn and runs its work, or skips it after the stop
+or past its deadline, as `Offload.runs` says, until the jobs are closed. -/
+def worker (shared : Shared) : BaseIO Unit := do
+  repeat
+    let some job ← shared.jobs.recv | break
+    let waits := (← IO.monoMsNow) < job.due_ms
+    if Offload.runs ((← shared.phase.get) != 0) waits then job.run else job.skip
 
 def Shared.sum (refs : Array (IO.Ref Nat)) : BaseIO Nat :=
   refs.foldlM (fun n r => return n + (← r.get)) 0
@@ -355,7 +429,10 @@ structure Core (α : Type) (up : Upgrade) where
 /-- Write `bytes` after what waits. What the socket does not take waits; `none` if it is broken. -/
 def push (socket : UInt32) (out : ByteArray) (sent : Nat) (bytes : ByteArray) :
     BaseIO (Option (ByteArray × Nat)) := do
-  if sent < out.size then return some (out ++ bytes, sent)
+  if sent < out.size then
+    if sent > 0 && sent * 2 ≥ out.size then
+      return some (out.extract sent out.size ++ bytes, 0)
+    return some (out ++ bytes, sent)
   let n ← Loop.write socket bytes 0
   if n == Loop.broken then return none
   return if n.toNat == bytes.size then some (.empty, 0) else some (bytes, n.toNat)
@@ -365,7 +442,9 @@ def flush (socket : UInt32) (out : ByteArray) (sent : Nat) : BaseIO (Option (Byt
   let n ← Loop.write socket out sent.toUSize
   if n == Loop.broken then return none
   let sent := sent + n.toNat
-  return if sent == out.size then some (.empty, 0) else some (out, sent)
+  if sent ≥ out.size then return some (.empty, 0)
+  if sent * 2 ≥ out.size then return some (out.extract sent out.size, 0)
+  return some (out, sent)
 
 def take (slots : IO.Ref (Array Slot)) (socket : UInt32) : BaseIO Slot :=
   slots.modifyGet fun slots =>
@@ -503,7 +582,9 @@ def protoOnce (core : Core α up) (socket : UInt32) (line : Line) (event : Upgra
   let line := { line with closing }
   if bytes.isEmpty then return line
   let some sealed ← Channel.encrypt line.tls bytes | return ← core.protoBroken line
-  match ← push socket line.out line.sent sealed with
+  let out := line.out
+  let line := { line with out := .empty }
+  match ← push socket out line.sent sealed with
   | some (out, sent) =>
     let waiting_ms := if out.size ≤ sent then 0 else if line.waiting_ms == 0 then now else line.waiting_ms
     return { line with out, sent, waiting_ms }
@@ -616,7 +697,9 @@ def react (core : Core α up) (socket : UInt32) (line : Line) (event : Conn.Even
 /-- Write what the session has to send of its own: its handshake, an alert, its end. -/
 def emit (core : Core α up) (socket : UInt32) (line : Line) (bytes : ByteArray) : BaseIO Line := do
   if bytes.isEmpty then return line
-  match ← push socket line.out line.sent bytes with
+  let out := line.out
+  let line := { line with out := .empty }
+  match ← push socket out line.sent bytes with
   | some (out, sent) =>
     let now ← core.now_ms.get
     let waiting_ms := if out.size ≤ sent then 0 else if line.waiting_ms == 0 then now else line.waiting_ms
@@ -704,7 +787,9 @@ def settle (core : Core α up) (socket : UInt32) (line : Line) : BaseIO Unit := 
 def httpReady (core : Core α up) (socket : UInt32) (line : Line) (flags : UInt64) : BaseIO Unit := do
   let mut line := line
   if flags &&& 2 != 0 && line.sent < line.out.size then
-    match ← flush socket line.out line.sent with
+    let out := line.out
+    line := { line with out := .empty }
+    match ← flush socket out line.sent with
     | some (out, sent) =>
       line := { line with out, sent, waiting_ms := if out.size ≤ sent then 0 else line.waiting_ms }
     | none => line ← core.broke line
@@ -796,7 +881,7 @@ def offloadWith {β : Type} (shared : Shared) (max timeout_ms : Nat) (stopped : 
     skip := do
       offloaded.modify (· - 1)
       release holders wake waker }
-  unless ← shared.jobs.trySend job do
+  unless ← shared.jobs.trySend job (discard <| BaseIO.asTask (prio := .dedicated) (worker shared)) do
     job.skip
     let (_, pool) := Offload.finish id (← calls.get)
     calls.set pool
@@ -874,6 +959,7 @@ def received (core : Core α up) (answer : ReqId × Response) : BaseIO Unit := d
   discard <| core.perform acts
 
 def expire (core : Core α up) (id : ReqId) : BaseIO Unit := do
+  core.behind.onExpire id
   if (← core.reads.get).contains id then
     let acts ← core.reads.modifyGet fun reads =>
       let (reads, acts) := Gate.Pending.expire (α := ReqId) Gate.acts reads id
@@ -1105,18 +1191,10 @@ def thread {α : Type} [DecidableEq α] (index cores : Nat) (config : ServerConf
   Core.release holders wake waker
   Loop.close feed
 
-/-- An offload thread: it takes each job in turn and runs its work, or skips it after the stop
-or past its deadline, as `Offload.runs` says, until the jobs are closed. -/
-def worker (shared : Shared) : BaseIO Unit := do
-  repeat
-    let some job ← shared.jobs.sync.recv | break
-    let waits := (← IO.monoMsNow) < job.due_ms
-    if Offload.runs ((← shared.phase.get) != 0) waits then job.run else job.skip
-
 /-- Close the jobs once every core has ended: each offload thread skips what is left, as the
 server has stopped, and ends once the work it runs ends, which the stop does not wait for. -/
 def close (shared : Shared) : BaseIO Unit :=
-  discard <| shared.jobs.close.toBaseIO
+  shared.jobs.close
 
 end Cores
 
@@ -1246,13 +1324,12 @@ def serveDispatch {α : Type} [DecidableEq α] (dispatch : Cores.Dispatch α)
     return ({ pipe := (pipe >>> 32).toUInt32, dealt := ← IO.mkRef 0, left := ← IO.mkRef 0 },
       pipe.toUInt32)
   let feeds := ends.map (·.1)
+  let maxWorkers := if config.offloadThreads == 0 then cores else config.offloadThreads
   let shared : Cores.Shared := {
     phase := ← IO.mkRef 0
     feeds := feeds.toArray, identity
     inflight := ← (Array.range cores).mapM fun _ => IO.mkRef 0, offloaded := ← IO.mkRef 0
-    jobs := ← Std.CloseableChannel.new (some (max 1 config.offload_max)) }
-  for _ in [0:if config.offloadThreads == 0 then cores else config.offloadThreads] do
-    discard <| BaseIO.asTask (prio := .dedicated) (Cores.worker shared)
+    jobs := ← Cores.JobQueue.new config.offload_max maxWorkers }
   let mut threads := #[]
   let mut failure := none
   let mut starts := #[]

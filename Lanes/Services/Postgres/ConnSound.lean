@@ -115,7 +115,7 @@ theorem same_fifo (c c' : Conn) (h : ids c' = ids c) (actions : List Action)
 
 theorem onReply_fifo (c : Conn) (p : Pending) (rest : List Pending) (hq : c.queue = p :: rest)
     (m : Backend) : Fifo c (onReply cfg c p rest m) := by
-  cases m <;> simp only [onReply] <;> (try split) <;> (try split) <;>
+  cases m <;> simp only [onReply] <;> (repeat' split) <;>
     first
     | exact fail_fifo c _
     | exact same_fifo c _ (by simp [ids, hq]) [] rfl rfl
@@ -291,7 +291,7 @@ theorem onReply_committed {c : Conn} {p : Pending} {rest : List Pending} {m : Ba
     (h : .reply id .committed ∈ (onReply cfg c p rest m).2) :
     m = .readyForQuery .idle ∧ c.status = .inTx ∧ p.id = id ∧ p.kind = .commit
       ∧ p.tag = some "COMMIT" ∧ p.error = none := by
-  cases m <;> (try simp only [onReply] at h) <;> (try split at h) <;> (try split at h) <;>
+  cases m <;> (try simp only [onReply] at h) <;> (repeat' split at h) <;>
     first
     | exact absurd h not_mem_fail_committed
     | simp at h
@@ -500,7 +500,12 @@ theorem statement_ends (s : Statement) (u : Use) :
     ∀ m ∈ Statement.messages s u, Frontend.ends m = false := by
   intro m hm
   simp only [Statement.messages, List.mem_append, List.mem_cons, List.not_mem_nil, or_false] at hm
-  rcases hm with hm | h | h | h
+  rcases hm with (hm | hm) | h | h | h
+  · split at hm
+    · simp only [List.mem_singleton] at hm
+      subst hm
+      rfl
+    · simp at hm
   · split at hm
     · simp only [List.mem_singleton] at hm
       subst hm
@@ -560,8 +565,16 @@ theorem use_prepared {c : Conn} {r : Request} {name : String} (h : use cfg c r =
     · cases h
     · split at h
       · rename_i n hn
-        exact ⟨s, hs, mem_of_lookup (Use.prepared.inj h ▸ hn)⟩
-      · split at h <;> nomatch h
+        split at h
+        · cases h
+        · exact ⟨s, hs, mem_of_lookup (Use.prepared.inj h ▸ hn)⟩
+      · split at h
+        · split at h
+          · nomatch h
+          · split at h
+            · split at h <;> nomatch h
+            · nomatch h
+        · nomatch h
   · cases h
 
 /-- A statement is parsed under a name only with no request in flight, with room for it, under
@@ -575,33 +588,175 @@ theorem use_prepare {c : Conn} {r : Request} {name : String} (h : use cfg c r = 
     split at h
     · cases h
     · split at h
-      · nomatch h
+      · split at h <;> nomatch h
       · split at h
-        · rename_i hroom
-          exact ⟨by simpa using hroom.1, hroom.2, s, hs, (Use.prepare.inj h).symm⟩
-        · cases h
+        · rename_i hq
+          split at h
+          · rename_i hroom
+            exact ⟨by simpa using hq, hroom, s, hs, (Use.prepare.inj h).symm⟩
+          · split at h
+            · split at h <;> nomatch h
+            · nomatch h
+        · nomatch h
   · cases h
 
-theorem preparing_prepare {r : Request} {u : Use} (h : (Request.preparing r u).isSome = true) :
-    ∃ name, u = .prepare name := by
+/-- A statement evicts the oldest prepared entry only with no request in flight, a positive bound,
+and the evicted name at the head of `prepared`. -/
+theorem use_replace {c : Conn} {r : Request} {evict name : String}
+    (h : use cfg c r = .replace evict name) :
+    c.queue = [] ∧ 0 < cfg.prepared_max ∧ (∃ sql tail, c.prepared = (sql, evict) :: tail)
+      ∧ ∃ s, Request.statement? r = some s ∧ name = statementName s.sql := by
+  unfold use at h
+  split at h
+  · rename_i s hs
+    split at h
+    · cases h
+    · split at h
+      · split at h <;> nomatch h
+      · split at h
+        · rename_i hq
+          split at h
+          · nomatch h
+          · split at h
+            · rename_i sql old tail hprep
+              split at h
+              · rename_i hpos
+                injection h with he hn
+                exact ⟨by simpa using hq, hpos, ⟨sql, tail, he ▸ hprep⟩, s, hs, hn.symm⟩
+              · nomatch h
+            · nomatch h
+        · nomatch h
+  · cases h
+
+theorem preparing_use {r : Request} {u : Use} (h : (Request.preparing r u).isSome = true) :
+    (∃ name, u = .prepare name) ∨ ∃ evict name, u = .replace evict name := by
   cases u with
-  | prepare name => exact ⟨name, rfl⟩
+  | prepare name => exact .inl ⟨name, rfl⟩
+  | replace evict name => exact .inr ⟨evict, name, rfl⟩
   | once =>
     cases r <;>
       simp [Request.preparing, Request.messages, Statement.messages, beginMessages, parses,
-        Use.parses, Use.name, List.findIdx?_cons] at h
+        Use.evict?, Use.parses, Use.name, List.findIdx?_cons] at h
   | prepared name =>
     cases r <;>
       simp [Request.preparing, Request.messages, Statement.messages, beginMessages, parses,
-        Use.parses, Use.name, List.findIdx?_cons] at h
+        Use.evict?, Use.parses, Use.name, List.findIdx?_cons] at h
 
-/-- The statements held and those being parsed under a name are within `prepared_max`. -/
+theorem closing_replace {r : Request} {u : Use} {name : String}
+    (h : Request.closing r u = some name) :
+    ∃ newName, u = .replace name newName := by
+  cases u with
+  | replace evict newName =>
+    cases r <;> simp [Request.closing, Request.statement?, Use.evict?] at h
+    all_goals exact ⟨newName, by rw [h]⟩
+  | once | prepare _ | prepared _ =>
+    cases r <;> simp [Request.closing, Request.statement?, Use.evict?] at h
+
+/-- The statements held and those being parsed without a pending eviction are within `prepared_max`;
+any in-flight eviction is at the head of the queue and names the head of `prepared`. -/
 def Room (c : Conn) : Prop :=
-  c.prepared.length + c.queue.countP (·.preparing.isSome) ≤ cfg.prepared_max
+  c.prepared.length + c.queue.countP (fun p => p.preparing.isSome && p.closing.isNone) ≤ cfg.prepared_max
+    ∧ (∀ p ∈ c.queue, ∀ name, p.closing = some name → ∃ sql tail, c.prepared = (sql, name) :: tail)
+    ∧ ∀ p ∈ c.queue.tail, p.closing = none
 
 theorem fail_room (c : Conn) (why : Closing) (h : Room cfg c) : Room cfg (fail c why).1 := by
-  simp only [Room, fail, List.countP_nil] at h ⊢
+  obtain ⟨h1, -, -⟩ := h
+  refine ⟨?_, fun _ hp => by simp [fail] at hp, fun _ hp => by simp [fail] at hp⟩
+  simp only [fail, List.countP_nil]
   omega
+
+theorem onReply_room (c : Conn) (p : Pending) (rest : List Pending) (hq : c.queue = p :: rest)
+    (m : Backend) (h : Room cfg c) : Room cfg (onReply cfg c p rest m).1 := by
+  obtain ⟨h1, h2, h3⟩ := h
+  rw [hq] at h1 h2 h3
+  simp only [List.tail_cons] at h3
+  have hnone_rest : ∀ q ∈ rest, ∀ name, q.closing = some name → False := fun q hq' _ hc => by
+    rw [h3 q hq'] at hc; cases hc
+  have keep (p' : Pending) (hprep : p'.preparing = p.preparing) (hcl : p'.closing = p.closing) :
+      Room cfg { c with queue := p' :: rest } := by
+    refine ⟨?_, ?_, h3⟩
+    · simp only [List.countP_cons, hprep, hcl] at h1 ⊢; exact h1
+    · intro q hq' name hcn
+      rcases List.mem_cons.mp hq' with rfl | hmem
+      · exact h2 p List.mem_cons_self name (hcl ▸ hcn)
+      · exact absurd hcn (hnone_rest q hmem name)
+  cases m with
+  | parseComplete =>
+    simp only [onReply]
+    cases hp : p.preparing with
+    | none => exact ⟨by rw [hq]; exact h1, by rw [hq]; exact h2, by rw [hq]; exact h3⟩
+    | some pr =>
+      cases pr with
+      | mk sql n =>
+        cases n with
+        | zero =>
+          cases hcl : p.closing with
+          | some name =>
+            simp only [Option.isSome_some, ↓reduceIte]
+            exact fail_room cfg c .protocol ⟨by rw [hq]; exact h1, by rw [hq]; exact h2, by rw [hq]; exact h3⟩
+          | none =>
+            simp only [Option.isSome_none, Bool.false_eq_true, ↓reduceIte]
+            refine ⟨?_, ?_, h3⟩
+            · simp only [List.length_append, List.length_singleton, List.countP_cons, hp, hcl,
+                Option.isSome_some, Option.isNone_none, Option.isSome_none, Bool.and_self,
+                Bool.false_and, ↓reduceIte, Bool.false_eq_true] at h1 ⊢
+              omega
+            · intro q hq' name hcn
+              rcases List.mem_cons.mp hq' with rfl | hmem
+              · simp at hcn
+              · exact absurd hcn (hnone_rest q hmem name)
+        | succ n =>
+          refine ⟨?_, ?_, h3⟩
+          · simp only [List.countP_cons, hp, Option.isSome_some, Bool.true_and] at h1 ⊢
+            exact h1
+          · intro q hq' name hcn
+            rcases List.mem_cons.mp hq' with rfl | hmem
+            · exact h2 p List.mem_cons_self name hcn
+            · exact absurd hcn (hnone_rest q hmem name)
+  | closeComplete =>
+    simp only [onReply]
+    cases hcl : p.closing with
+    | none => exact ⟨by rw [hq]; exact h1, by rw [hq]; exact h2, by rw [hq]; exact h3⟩
+    | some name =>
+      obtain ⟨sql, tail, hprep⟩ := h2 p List.mem_cons_self name hcl
+      refine ⟨?_, ?_, h3⟩
+      · simp only [hprep, beq_self_eq_true, ↓reduceIte, List.length_cons, List.countP_cons,
+          hcl, Option.isNone_some, Option.isNone_none, Bool.and_false, Bool.and_true,
+          Bool.false_eq_true, ↓reduceIte] at h1 ⊢
+        cases p.preparing <;> simp <;> omega
+      · intro q hq' nm hcn
+        rcases List.mem_cons.mp hq' with rfl | hmem
+        · simp at hcn
+        · exact absurd hcn (hnone_rest q hmem nm)
+  | rowDescription _ => exact keep _ rfl rfl
+  | dataRow values =>
+    simp only [onReply]
+    split
+    · exact keep _ rfl rfl
+    · split
+      · exact keep _ rfl rfl
+      · exact fail_room cfg c .protocol ⟨by rw [hq]; exact h1, by rw [hq]; exact h2, by rw [hq]; exact h3⟩
+  | commandComplete _ => exact keep _ rfl rfl
+  | errorResponse _ => exact keep _ rfl rfl
+  | readyForQuery status =>
+    simp only [onReply]
+    split
+    · simp only [Room, List.countP_nil, List.tail_nil, List.not_mem_nil, false_implies,
+        implies_true, and_true]
+      omega
+    · simp only [Room]
+      refine ⟨?_, ?_, ?_⟩
+      · simp only [List.countP_cons] at h1
+        split at h1 <;> omega
+      · intro q hq' nm hcn
+        exact absurd hcn (hnone_rest q hq' nm)
+      · intro q hq'
+        exact h3 q (List.mem_of_mem_tail hq')
+  | _ =>
+    simp only [onReply]
+    first
+    | exact fail_room cfg c .protocol ⟨by rw [hq]; exact h1, by rw [hq]; exact h2, by rw [hq]; exact h3⟩
+    | exact ⟨by rw [hq]; exact h1, by rw [hq]; exact h2, by rw [hq]; exact h3⟩
 
 theorem onMessage_room (c : Conn) (m : Backend) (h : Room cfg c) : Room cfg (onMessage cfg c m).1 := by
   unfold onMessage
@@ -609,12 +764,7 @@ theorem onMessage_room (c : Conn) (m : Backend) (h : Room cfg c) : Room cfg (onM
   case h_7 =>
     split
     · rename_i p rest hq
-      unfold onReply
-      cases m <;> (try simp only) <;> (repeat' split) <;>
-        first
-        | exact fail_room cfg c _ h
-        | (simp_all [Room, List.countP_cons]; done)
-        | (simp_all [Room, List.countP_cons]; omega)
+      exact onReply_room cfg c p rest hq m h
     · cases m <;> (try simp only) <;> first | exact fail_room cfg c _ h | exact h
   all_goals
     (try unfold onAuth) <;> (try unfold onSasl) <;> (try unfold onSaslFinal) <;>
@@ -641,14 +791,47 @@ theorem step_room (c : Conn) (e : Event) (h : Room cfg c) : Room cfg (step cfg c
     simp only [step, submit]
     repeat' split
     all_goals try exact h
-    simp only [Room, List.countP_append, List.countP_cons, List.countP_nil] at h ⊢
-    split
-    · rename_i hp
-      obtain ⟨name, hu⟩ := preparing_prepare hp
-      obtain ⟨hq, hroom, -⟩ := use_prepare cfg hu
-      simp [hq]
-      omega
-    · omega
+    obtain ⟨h1, h2, h3⟩ := h
+    let u := use cfg c r
+    let p : Pending := { id := i, kind := Request.kind r, preparing := Request.preparing r u,
+                         closing := Request.closing r u, named := u != .once }
+    have hp_cl : ∀ name, p.closing = some name →
+        c.queue = [] ∧ ∃ sql tail, c.prepared = (sql, name) :: tail := by
+      intro name hcl
+      obtain ⟨newName, hu⟩ := closing_replace hcl
+      obtain ⟨hq, -, hprep, -⟩ := use_replace cfg hu
+      exact ⟨hq, hprep⟩
+    refine ⟨?_, ?_, ?_⟩
+    · simp only [List.countP_append, List.countP_cons, List.countP_nil]
+      split
+      · rename_i hpc
+        simp only [Bool.and_eq_true, Option.isNone_iff_eq_none] at hpc
+        rcases preparing_use hpc.1 with ⟨name, hu⟩ | ⟨evict, name, hu⟩
+        · obtain ⟨hq, hroom, -⟩ := use_prepare cfg hu
+          simp [hq]; omega
+        · obtain ⟨-, -, -, s, hs, -⟩ := use_replace cfg hu
+          have : Request.closing r (use cfg c r) = some evict := by
+            simp [Request.closing, hs, hu, Use.evict?]
+          rw [hpc.2] at this; cases this
+      · omega
+    · intro q hq' name hcn
+      rcases List.mem_append.mp hq' with hm | hm
+      · exact h2 q hm name hcn
+      · simp only [List.mem_singleton] at hm
+        subst hm
+        exact (hp_cl name hcn).2
+    · intro q hq'
+      cases hc : c.queue with
+      | nil => simp [hc] at hq'
+      | cons head tail =>
+        simp only [hc, List.cons_append, List.tail_cons, List.mem_append, List.mem_singleton] at hq'
+        rcases hq' with hm | rfl
+        · exact h3 q (by simpa [hc] using hm)
+        · cases hcl : p.closing with
+          | none => rfl
+          | some name =>
+            have hnil := (hp_cl name hcl).1
+            rw [hc] at hnil; cases hnil
   | received bytes =>
     simp only [step]
     split
@@ -690,19 +873,30 @@ theorem run_prepared (events : List Event) :
     split
     · simp
     · split <;> simp)
-  exact Nat.le_trans (Nat.le_add_right _ _) h
+  exact Nat.le_trans (Nat.le_add_right _ _) h.1
 
-/-- `c'` holds what `c` holds, then more texts, each under the digest of its text. -/
+/-- `c'` holds what `c` holds (possibly after evicting the oldest entries), then more texts, each
+under the digest of its text. -/
 def Grows (c c' : Conn) : Prop :=
-  ∃ more : List String, c'.prepared = c.prepared ++ more.map fun sql => (sql, statementName sql)
+  ∃ drop : Nat, ∃ more : List String,
+    c'.prepared = c.prepared.drop drop ++ more.map fun sql => (sql, statementName sql)
 
 theorem Grows.same {c c' : Conn} (h : c'.prepared = c.prepared) : Grows c c' :=
-  ⟨[], by simp [h]⟩
+  ⟨0, [], by simp [h]⟩
 
 theorem Grows.trans {a b d : Conn} (h : Grows a b) (h' : Grows b d) : Grows a d := by
-  obtain ⟨m, hm⟩ := h
-  obtain ⟨m', hm'⟩ := h'
-  exact ⟨m ++ m', by simp [hm', hm]⟩
+  obtain ⟨d1, m1, h1⟩ := h
+  obtain ⟨d2, m2, h2⟩ := h'
+  rw [h1, List.drop_append, List.drop_drop, ← List.map_drop] at h2
+  by_cases hle : d2 ≤ (a.prepared.drop d1).length
+  · have hz : d2 - (a.prepared.drop d1).length = 0 := Nat.sub_eq_zero_of_le hle
+    rw [hz, List.drop_zero, List.append_assoc, ← List.map_append] at h2
+    exact ⟨d1 + d2, m1 ++ m2, h2⟩
+  · have hnil : a.prepared.drop (d1 + d2) = [] := by
+      rw [List.drop_eq_nil_iff, List.length_drop] at *
+      omega
+    rw [hnil, List.nil_append, ← List.map_append] at h2
+    exact ⟨a.prepared.length, m1.drop (d2 - (a.prepared.drop d1).length) ++ m2, by simpa using h2⟩
 
 theorem onMessage_grows (c : Conn) (m : Backend) : Grows c (onMessage cfg c m).1 := by
   unfold onMessage
@@ -711,7 +905,7 @@ theorem onMessage_grows (c : Conn) (m : Backend) : Grows c (onMessage cfg c m).1
     split
     · unfold onReply
       cases m <;> (try simp only) <;> (repeat' split) <;>
-        first | exact .same rfl | exact ⟨[_], rfl⟩
+        first | exact .same rfl | exact ⟨0, [_], rfl⟩ | (exact ⟨1, [], by simp [*]⟩)
     · cases m <;> (try simp only) <;> exact .same rfl
   all_goals
     (try unfold onAuth) <;> (try unfold onSasl) <;> (try unfold onSaslFinal) <;>
@@ -732,8 +926,8 @@ theorem drain_grows (fuel : Nat) (c : Conn) : Grows c (drain cfg fuel c).1 := by
         · rename_i next _ _ m _
           exact Grows.trans (a := c) (onMessage_grows cfg { c with pos := next } m) (ih _)
 
-/-- A step leaves what the connection holds as it is, and adds only at its end, each text under
-the digest of that text. -/
+/-- A step keeps the surviving entries of `prepared` in FIFO order (evicting only from the front)
+and adds only at the end, each text under the digest of that text. -/
 theorem step_grows (c : Conn) (e : Event) : Grows c (step cfg c e).1 := by
   cases e with
   | submit i r =>
@@ -773,14 +967,14 @@ theorem run_grows (c : Conn) (events : List Event) : Grows c (run cfg c events).
 /-- Every text a connection holds, it holds under the digest of that text. -/
 theorem run_named (events : List Event) :
     ∀ p ∈ (run cfg (start cfg).1 events).1.prepared, p.2 = statementName p.1 := by
-  obtain ⟨more, h⟩ := run_grows cfg (start cfg).1 events
+  obtain ⟨drop, more, h⟩ := run_grows cfg (start cfg).1 events
   have empty : (start cfg).1.prepared = [] := by
     dsimp only [start]
     split
     · rfl
     · split <;> rfl
   intro p hp
-  rw [h, empty, List.nil_append, List.mem_map] at hp
+  rw [h, empty, List.drop_nil, List.nil_append, List.mem_map] at hp
   obtain ⟨sql, -, rfl⟩ := hp
   rfl
 

@@ -349,6 +349,11 @@ theorem Frontend.decode_encode (m : Frontend) (h : m.Ok) (hbound : m.body.length
     rw [Frontend.decode_frame _ (by decide) _ _ hbound]
     cases portal <;>
       simp [Frontend.decodeBody, Frontend.tag, Frontend.body, whole_append inverse_str (show Plain name from h)]
+  | close portal name =>
+    simp only [Frontend.expect, Frontend.encode, Frontend.wire]
+    rw [Frontend.decode_frame _ (by decide) _ _ hbound]
+    cases portal <;>
+      simp [Frontend.decodeBody, Frontend.tag, Frontend.body, whole_append inverse_str (show Plain name from h)]
   | execute portal rows =>
     obtain ⟨h1, h2⟩ := h
     simp only [Frontend.expect, Frontend.encode, Frontend.wire]

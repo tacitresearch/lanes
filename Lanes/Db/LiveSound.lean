@@ -65,11 +65,14 @@ theorem recheck_length (ws : List (Watch C Q R)) : (recheck cfg ws).length = ws.
 
 omit [DecidableEq Q] in
 theorem tick_bound [Hashable C] {s : State C Q K V W R} (h : Bounded cfg s) : Bounded cfg (tick s).1 := by
-  refine ⟨?_, fun c => ?_, h.2.2⟩
-  · simp only [tick]; rw [length_split]; exact h.1
-  · simp only [held, tick]
-    rw [count_split _ _ (fun w => { w with dirty := false }) (fun _ => rfl)]
-    exact h.2.1 c
+  dsimp only [tick]
+  split
+  · exact h
+  · refine ⟨?_, fun c => ?_, h.2.2⟩
+    · rw [length_split]; exact h.1
+    · simp only [held]
+      rw [count_split _ _ (fun w => { w with dirty := false }) (fun _ => rfl)]
+      exact h.2.1 c
 
 theorem watch_bound {s : State C Q K V W R} (h : Bounded cfg s) (c : C) (q : Q) (reads : R) (v : V) :
     Bounded cfg (watch cfg fp s c q reads v).1 := by
@@ -288,6 +291,16 @@ omit [DecidableEq C] [DecidableEq Q] in
 private theorem told_watches_irrel (s : State C Q K V W R) (ws' : List (Watch C Q R)) :
     told { s with watches := ws' } = told s := rfl
 
+omit [DecidableEq C] [DecidableEq Q] in
+private theorem recheck_any_dirty {ws : List (Watch C Q R)} (hne : ws ≠ []) :
+    (recheck cfg ws).any (·.dirty) = true := by
+  cases ws with
+  | nil => exact absurd rfl hne
+  | cons w rest =>
+    have hr : 0 < cfg.recheck := by unfold Config.recheck; omega
+    obtain ⟨k, hk⟩ := Nat.exists_eq_succ_of_ne_zero (Nat.ne_of_gt hr)
+    simp [recheck, hk]
+
 /-- In one `(recheck; tick)` cycle, a watch at index `i` is either notified immediately, or
 strictly advances toward the front by at least `cfg.recheck` positions. -/
 theorem recheckTick_advances [Hashable C] [LawfulHashable C] (s : State C Q K V W R)
@@ -297,7 +310,10 @@ theorem recheckTick_advances [Hashable C] [LawfulHashable C] (s : State C Q K V 
     Notified w.conn w.query outs ∨
       (cfg.recheck ≤ i ∧ ∃ j, ∃ hj : j < s'.watches.length,
         j ≤ i - cfg.recheck ∧ s'.watches[j].conn = w.conn ∧ s'.watches[j].query = w.query) := by
+  have hdirty : (recheck cfg s.watches).any (·.dirty) = true :=
+    recheck_any_dirty cfg (List.ne_nil_of_length_pos (by omega))
   dsimp only [recheckTick, step, tick]
+  simp only [hdirty, Bool.not_true, Bool.and_false, Bool.false_eq_true, ↓reduceIte]
   rw [told_watches_irrel]
   have hrecheck : recheck cfg s.watches =
       (s.watches.take cfg.recheck).map ({ · with dirty := true }) ++ s.watches.drop cfg.recheck := rfl

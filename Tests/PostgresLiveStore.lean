@@ -295,7 +295,16 @@ def tests : List (String × Bool) :=
         && !v.atLeast { xmin := 10, xmax := 17, xip := [11, 13, 15] }),
     ("postgres live: an announcement is made only of changes to live tables",
       Live.announcement ["u"] [{ table := "t", cells := [] }] == none
-        && (Live.announcement ["t"] [{ table := "t", cells := [] }]).isSome)] ++ reader
+        && (Live.announcement ["t"] [{ table := "t", cells := [] }]).isSome),
+    ("postgres live: excess-row pruning bounds lanes_announced periodically when no listener runs",
+      let rCfg : Live.Reader.Config := { announced_max := 500 }
+      let st := Live.pruneExcess rCfg.announced_max
+      let driverBoundCheck : Typed.Driver Unit Unit → Bool := fun d => d.announced_max == Live.announced_max
+      let _ := driverBoundCheck
+      st.prepare && st.params == [some "500"] && (st.sql.splitOn "OFFSET $1::bigint LIMIT 1").length == 2
+        && ({} : Live.Reader.Config).announced_max == Live.announced_max
+        && !Live.shouldPrune 0 && !Live.shouldPrune 1
+        && Live.shouldPrune Live.pruneInterval && Live.shouldPrune (2 * Live.pruneInterval))] ++ reader
 
 def serveMigration : String × String :=
   ("0001_lanes_live_notes.sql",

@@ -248,6 +248,9 @@ def serve (s : Server) (m : Frontend) : Server × ByteArray :=
                     bound := if name != "" && !s.namedNow then s.bound ++ [s.answered] else s.bound },
             frame .bindComplete)
   | .ready, .describe .. => (s, .empty)
+  | .ready, .close false name =>
+    if s.skipping then (s, .empty)
+    else ({ s with named := s.named.filter (·.1 != name) }, frame .closeComplete)
   | .ready, .execute .. => if s.skipping then (s, .empty) else execute s
   | _, .terminate => (s, .empty)
   | _, _ => (s, errorWith "08P01")
@@ -443,9 +446,10 @@ def properties (method : Method) : List (Property World) :=
       w.conn.pos ≤ w.conn.buffer.size && w.conn.buffer.size - w.conn.pos ≤ cfg.message_max + 1,
     .always "no more requests are in flight than the bound" fun w =>
       w.conn.queue.length ≤ cfg.inflight_max,
-    .always "the server has parsed every text the connection holds, under the digest of the text" fun w =>
-      w.server.meddled || w.conn.prepared.all fun (sql, name) =>
-        name == statementName sql && w.server.named.lookup name == some sql,
+    .always "the server has parsed every text an open connection holds (unless its Close is in flight), under the digest of the text" fun w =>
+      w.conn.phase == .closed || w.server.meddled || w.conn.prepared.all fun (sql, name) =>
+        name == statementName sql
+          && (w.server.named.lookup name == some sql || w.conn.queue.any (·.closing == some name)),
     .always "the server holds every name bound and no name parsed, unless its statements were changed under the connection" fun w =>
       !w.server.misnamed || w.server.meddled,
     .always "a connection that answered stale is closed, and no error of a stale name is answered as another error" fun w =>
@@ -514,8 +518,8 @@ def sometimesPrepared : List (Property World) :=
     .sometimes "a statement whose Bind fails after its Parse is held" fun w =>
       w.conn.prepared.map (·.1) == ["rows", "ok"]
         && w.replies.any fun (_, r) => r matches .error [_, { code := 67, value := "22P02" }],
-    .sometimes "with the bound held, another text is parsed at its use and answered" fun w =>
-      w.conn.prepared.length == cfg.prepared_max
+    .sometimes "with the bound held, another text evicts the oldest via Close and is held" fun w =>
+      w.conn.prepared.map (·.1) == ["ok", "more"]
         && w.replies.any fun | (id, .rows r) => id == 6 && r.tag == "OK" | _ => false,
     .sometimes "a statement submitted with a request in flight and room left is parsed at its use"
       (·.keptOnce) ]
@@ -563,6 +567,24 @@ def preparing : List Request := [.beginThen .serializable (kept "rows"), .commit
 @[never_extract] def reportPrepared (method : Method) :=
   search (model method preparing) (properties method ++ sometimesPrepared) {} id
 
+/-- Evict the oldest prepared statement (`rows`) with `more`, then bind `more` directly (no Parse)
+and re-run the evicted `rows` safely without stale errors. -/
+def evicting : List Request :=
+  [.statement (kept "rows"), .statement (kept "ok"), .statement (kept "more"),
+   .statement (kept "more"), .statement (kept "rows")]
+
+def sometimesEvict : List (Property World) :=
+  [ .sometimes "after evicting the oldest prepared statement, the replacement binds by name without Parse" fun w =>
+      w.replies.any fun
+        | (id, .rows r) => id == 3 && r.tag == "OK" && (served w id).any (w.server.bound.contains ·)
+        | _ => false,
+    .sometimes "after eviction, re-running the evicted text evicts the next oldest and succeeds" fun w =>
+      w.conn.prepared.map (·.1) == ["more", "rows"]
+        && w.replies.any fun | (id, .rows r) => id == 4 && r.rows.length == 2 | _ => false ]
+
+@[never_extract] def reportEvict :=
+  search (model .trust evicting) (properties .trust ++ sometimesEvict) {} id
+
 /-- A statement to keep sent in a failed transaction, then one held and bound again after the
 session's statements may have changed. -/
 def staling : List Request := [.beginThen .serializable { sql := "boom" }, .statement (kept "ok"),
@@ -604,17 +626,25 @@ def checks : IO (List (String × Bool)) := do
   let prepared :=
     ("postgres conn: trust, statements kept parsed: every promise holds against a server that may do anything",
       (reportPrepared .trust).ok)
+  let evict :=
+    ("postgres conn: trust, prepared statement cache evicts oldest via Close and caches replacements",
+      reportEvict.ok)
   let stale :=
     ("postgres conn: trust, the session's statements change under the connection: every promise holds against a server that may do anything",
       reportStale.ok)
   let unprepared :=
-    ("postgres conn: with prepared_max 0 a statement to keep is parsed at its use, and with room under the digest of its text",
+    ("postgres conn: with prepared_max 0 a statement to keep is parsed at its use, with room under its digest, and when full replaces oldest",
       Conn.use { cfg with prepared_max := 0 } { phase := .ready } (.statement (kept "rows")) == .once
         && Conn.use cfg { phase := .ready } (.statement (kept "rows")) == .prepare (statementName "rows")
         && Conn.use cfg { phase := .ready, prepared := [("rows", "n")] } (.beginThen .serializable (kept "rows"))
           == .prepared "n"
+        && Conn.use cfg { phase := .ready, prepared := [("rows", "n1"), ("ok", "n2")] } (.statement (kept "more"))
+          == .replace "n1" (statementName "more")
+        && Conn.use cfg { phase := .ready, prepared := [("rows", "n1"), ("ok", "n2")],
+                          queue := [{ id := 0, kind := .statement, closing := some "n1" }] }
+            (.statement (kept "rows")) == .once
         && (statementName "rows").length == 54 && statementName "rows" != statementName "rowt")
-  return batched :: prepared :: stale :: unprepared :: cases.map fun (name, method, script, fails) =>
+  return batched :: prepared :: evict :: stale :: unprepared :: cases.map fun (name, method, script, fails) =>
     let r := report method script fails
     (s!"postgres conn: {name}: every promise holds against a server that may do anything", r.ok)
 

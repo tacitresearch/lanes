@@ -69,10 +69,12 @@ def address (cfg : Client.Config) : Except String Typed.Target :=
 
 /-- The driver of `p`'s calls on the database. -/
 def driver (db : Database) {Q A : Type} (p : Program Q A)
-    (fits : p.handler.ids ≤ Source.block db.source) : Typed.Driver Q A :=
+    (fits : p.handler.ids ≤ Source.block db.source)
+    (announcedWrites : Option (IO.Ref Nat) := none) : Typed.Driver Q A :=
   { pool := db.pool, handler := p.handler, source := db.source, fits, queries := p.queries
     kind := p.kind, liveTables := p.liveTables, live := p.live, ordered := p.ordered, counts := db.counts, attempts_max := db.attempts_max
-    checkout_ms := db.checkout_ms, backoff_ms := db.backoff_ms, backoffMax_ms := db.backoffMax_ms }
+    checkout_ms := db.checkout_ms, backoff_ms := db.backoff_ms, backoffMax_ms := db.backoffMax_ms
+    announced_max := db.live.announced_max, announcedWrites }
 
 def tooManyIds (db : Database) {Q A : Type} (p : Program Q A) : String :=
   s!"a call takes {p.handler.ids} ids, more than a block of the store's source gives: \
@@ -82,19 +84,23 @@ def start (db : Database) {Q A : Type} (p : Program Q A) : Async (Except (List S
   if h : p.handler.ids ≤ Source.block db.source then
     let problems ← prepare db.pool.cfg p.schema db.migrations (db.source.map (·.sequence)).toList
     unless problems.isEmpty do return .error problems
-    unless p.liveTables.isEmpty do
-      let created ← db.pool.withSession db.checkout_ms fun s => do
-        let began ← s.exec (.begin .readCommitted)
-        unless (Sql.rowsOf began).isSome do return false
-        let locked ← s.exec (.statement { sql := s!"SELECT pg_advisory_xact_lock({migrationsLock})" })
-        unless (Sql.rowsOf locked).isSome do
-          discard <| s.exec .rollback
-          return false
-        let made ← s.exec (.statement Live.create)
-        let ended ← s.exec .commit
-        return (Sql.rowsOf made).isSome && ended == .committed
-      unless created matches .ok true do return .error [s!"cannot create {Live.table}"]
-    return .ok { call := (db.driver p h).call, watch := some (db.driver p h).watch }
+    let announcedWrites ←
+      if p.liveTables.isEmpty then pure none
+      else
+        let created ← db.pool.withSession db.checkout_ms fun s => do
+          let began ← s.exec (.begin .readCommitted)
+          unless (Sql.rowsOf began).isSome do return false
+          let locked ← s.exec (.statement { sql := s!"SELECT pg_advisory_xact_lock({migrationsLock})" })
+          unless (Sql.rowsOf locked).isSome do
+            discard <| s.exec .rollback
+            return false
+          let made ← s.exec (.statement Live.create)
+          let ended ← s.exec .commit
+          return (Sql.rowsOf made).isSome && ended == .committed
+        unless created matches .ok true do return .error [s!"cannot create {Live.table}"]
+        pure (some (← IO.mkRef 0))
+    let drv := db.driver p h announcedWrites
+    return .ok { call := drv.call, watch := some drv.watch }
   else return .error [db.tooManyIds p]
 
 /-- A statement's rows, on a session of the pool; none if it did not run. -/

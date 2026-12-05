@@ -120,6 +120,10 @@ structure Driver (Q A : Type) where
   (`Retry.backoff_ms`). -/
   backoff_ms : Nat := 10
   backoffMax_ms : Nat := 200
+  /-- Maximum rows retained in `lanes_announced` by periodic pruning when no listener runs. -/
+  announced_max : Nat := Live.announced_max
+  /-- Committed live-table writes counted for periodic `Live.pruneExcess` pruning. -/
+  announcedWrites : Option (IO.Ref Nat) := none
 
 /-- Classify an IO error during an attempt by its stage: once `COMMIT` has been sent, the outcome
 is `unknown` so the retry loop never re-executes a committed transaction. -/
@@ -201,6 +205,13 @@ def Driver.call {Q A : Type} (st : Driver Q A) (q : Q) : Async (Result A) := do
     | some c => st.attemptsFrom q fun () => st.begin q (st.handler.txnAt c q)
     | none => pure (.failed .unavailable)
   st.count q (·.ended result)
+  if !st.liveTables.isEmpty && (st.queries q).isNone then
+    if result matches .committed _ then
+      if let some writes := st.announcedWrites then
+        let n ← writes.modifyGet fun k => (k + 1, k + 1)
+        if Live.shouldPrune n then
+          discard <| observing (st.pool.withSession st.checkout_ms fun s =>
+            s.exec (.statement (Live.pruneExcess st.announced_max)))
   return result
 
 /-- A live query's transaction, from the snapshot its attempt reads with `BEGIN`; or why `q` is

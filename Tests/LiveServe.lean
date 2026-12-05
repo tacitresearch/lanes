@@ -131,6 +131,30 @@ def serving {S : Type} [WebStore S] (label : String) (store : S) (settle_ms : Na
       capFull.set (named "full" second)
   let capGot ← capFull.get
   capped.stop.block
+  -- SSE token expiry re-check on subsequent pulls: token valid for 2 s stops stream once expired.
+  let expSrv ← Http.serve (.router started router
+      (opts := { live := { keys := [⟨0, Hmac.Key.of key⟩], token_s := 2, recheck_ms := 600000 } }))
+    { port := 0, poll_ms := 50 }
+  let expPort := expSrv.port
+  IO.sleep settle_ms.toUInt32
+  let expTok := ((← get expPort ["notes", "1"]).header? Live.tokenHeader).getD ""
+  let expEvents ← stream expPort [expTok] (fun es => !(named "denied" es).isEmpty) (timeout_ms := 4500)
+  expSrv.stop.block
+  -- SSE session re-check on subsequent pulls: a session that ends mid-stream triggers denied.
+  let sessEnd := (← Log.wallMs) / 1000 + (settle_ms + 999) / 1000 + 2
+  let sessSrv ← Http.serve (.router started router
+      (opts := { live := { keys := [⟨0, Hmac.Key.of key⟩], recheck_ms := 600000
+                           sessionOf := fun req => if req.arrived_ms / 1000 < sessEnd then "sess-1" else "" } }))
+    { port := 0, poll_ms := 50 }
+  let sessPort := sessSrv.port
+  IO.sleep settle_ms.toUInt32
+  let sessTok := ((← get sessPort ["notes", "1"]).header? Live.tokenHeader).getD ""
+  let sessEvents ← stream sessPort [sessTok] (fun es => !(named "denied" es).isEmpty) (timeout_ms := 4500)
+  sessSrv.stop.block
+  -- Runner.start cleans up background threads cleanly when announcements.listen throws.
+  let failedStart ← (Live.Runner.start { keys := [⟨0, Hmac.Key.of key⟩], tick_ms := 20, jitter_ms := 5 }
+    { current := ⟨0, Hmac.Key.of key⟩ }
+    { listen := fun _ => throw (.userError "boom") }).toBaseIO
   return [
     (s!"{label}: a program with live routes and no key is refused at start",
       match noKey with | .error e => (toString e).startsWith "live routes need a key" | .ok _ => false),
@@ -151,6 +175,12 @@ def serving {S : Type} [WebStore S] (label : String) (store : S) (settle_ms : Na
       named "changed" rechecked == ["0"]),
     (s!"{label}: a stream past conns_max receives full",
       capGot == ["conns_max"]),
+    (s!"{label}: a stream whose watch token expires stops with denied on subsequent pulls",
+      named "watching" expEvents == ["1"] && !(named "denied" expEvents).isEmpty),
+    (s!"{label}: a stream whose session expires mid-stream stops with denied on subsequent pulls",
+      named "watching" sessEvents == ["1"] && !(named "denied" sessEvents).isEmpty),
+    (s!"{label}: Runner.start cleans up background threads when announcements.listen throws",
+      match failedStart with | .error e => toString e == "boom" | .ok _ => false),
     (s!"{label}: a token the server's key did not sign is denied",
       named "denied" forged == ["a token does not verify"]),
     (s!"{label}: a stream naming more than tokens_max routes is denied, not cut short",

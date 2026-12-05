@@ -103,7 +103,7 @@ def missed (s : State C Q K V W R) (reads : R) (v : V) : Bool :=
 def opened (s : State C Q K V W R) (c : C) : State C Q K V W R × List (Out C Q) :=
   if s.conns.contains c then (s, [])
   else if cfg.conns_max ≤ s.conns.length then (s, [.full c])
-  else ({ s with conns := s.conns ++ [c] }, [])
+  else ({ s with conns := c :: s.conns }, [])
 
 def watch (s : State C Q K V W R) (c : C) (q : Q) (reads : R) (v : V) :
     State C Q K V W R × List (Out C Q) :=
@@ -147,9 +147,11 @@ def tell [Hashable C] (s : State C Q K V W R) (ws : List (Watch C Q R)) : List (
 
 def tick [Hashable C] (s : State C Q K V W R) : State C Q K V W R × List (Out C Q) :=
   let ws := s.watches
-  let out := ws.filter (told s)
-  ({ s with watches := ws.filter (!told s ·) ++ out.map ({ · with dirty := false }), lost := false },
-    tell s out)
+  if !s.lost && !ws.any (·.dirty) then (s, [])
+  else
+    let out := ws.filter (told s)
+    ({ s with watches := ws.filter (!told s ·) ++ out.map ({ · with dirty := false }), lost := false },
+      tell s out)
 
 def step [Hashable C] (s : State C Q K V W R) : In C Q K V W R → State C Q K V W R × List (Out C Q)
   | .opened c => opened cfg s c

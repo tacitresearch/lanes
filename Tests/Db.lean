@@ -107,8 +107,12 @@ def sqlTests : List (String × Bool) :=
           Lanes.Postgres.Sql.answer (.upsert kv (row 1 "a")) (r n), Lanes.Postgres.Sql.answer (.delete kv [.int 1]) (r n)]
       get 0 == some none && (get 1).any Option.isSome && (get 2).isNone
         && (wrote 0).all (· == some false) && (wrote 1).all (· == some true) && (wrote 2).all Option.isNone),
-    ("typed store sql: a scan", scan.sql ==
-      "SELECT \"k\", \"v\", \"n\" FROM \"kv\" WHERE \"k\" = $1::bigint ORDER BY \"k\" DESC, \"k\" DESC LIMIT 3"),
+    ("typed store sql: a scan parameterizes LIMIT so varying limits share prepared statements",
+      let scan50 := Lanes.Postgres.Sql.statement (.scan { table := kv, eq := [.int 1], order := .desc, limit := 50 })
+      scan.sql ==
+        "SELECT \"k\", \"v\", \"n\" FROM \"kv\" WHERE \"k\" = $1::bigint ORDER BY \"k\" DESC, \"k\" DESC LIMIT $2::bigint"
+        && scan.params == [some "1", some "3"]
+        && scan50.sql == scan.sql && scan50.params == [some "1", some "50"]),
     ("typed store sql: the table and its index", (Lanes.Postgres.Sql.create kv).map (·.sql) ==
       ["CREATE TABLE \"kv\" (\"k\" bigint NOT NULL, \"v\" text COLLATE \"C\" NOT NULL, \"n\" bigint, PRIMARY KEY (\"k\"))",
        "CREATE UNIQUE INDEX \"kv_by_v\" ON \"kv\" (\"v\")"]),
