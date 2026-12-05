@@ -458,7 +458,7 @@ meta def table (T : Ident) (p : Params) (fields : Array (Ident × TSyntax `term)
   let mut cmds := #[]
   let mut idents := #[]
   let mut typedIdxCmds := #[]
-  let mut seenLeanDefs : Array Name := #[`key, `col]
+  let mut seenLeanDefs : Array Name := #[`key, `col, `table_name, `table_keyOf_toRow]
   let mut seenIdxSql : Array String := #[]
   for i in indexes do
     let (u, idx, isql, on) ← match i with
@@ -485,6 +485,9 @@ meta def table (T : Ident) (p : Params) (fields : Array (Ident × TSyntax `term)
     let unique ← if u then `(true) else `(false)
     cmds := cmds.push (← `(def $ident : Lanes.Db.Index :=
       { name := $(Syntax.mkStrLit isql), columns := [$[$positions],*], unique := $unique }))
+    let idxNameIdent := mkIdentFrom idx (name.getId ++ idx.getId ++ `name_eq)
+    cmds := cmds.push (← `(@[simp, grind =] theorem $idxNameIdent :
+      ($ident).name = $(Syntax.mkStrLit isql) := rfl))
     idents := idents.push ident
     let idxCols := onElems.filterMap (fun k => fields.find? (·.1.getId == k.getId))
     let idxKeyType ← productType (idxCols.map (·.2))
@@ -492,6 +495,9 @@ meta def table (T : Ident) (p : Params) (fields : Array (Ident × TSyntax `term)
     let idxKeyIdent := mkIdentFrom idx (name.getId ++ idxKeyName)
     typedIdxCmds := typedIdxCmds.push (← `(def $idxKeyIdent : Lanes.Db.IndexOf $name $idxKeyType $leadType :=
       Lanes.Db.Columns.indexOf $leadType $name $ident $(← columnsOf idxCols)))
+    let idxKeyIndexIdent := mkIdentFrom idx (name.getId ++ idxKeyName ++ `index_eq)
+    typedIdxCmds := typedIdxCmds.push (← `(@[simp, grind =] theorem $idxKeyIndexIdent :
+      ($idxKeyIdent).index = $ident := rfl))
   let product ← columnsOf columns
   let r := mkIdent (← Macro.addMacroScope `r)
   let x := mkIdent (← Macro.addMacroScope `x)
@@ -503,6 +509,14 @@ meta def table (T : Ident) (p : Params) (fields : Array (Ident × TSyntax `term)
       (Lanes.Db.Columns.map $product (fun $r => $(← tuple projections))
         (fun $x => { $[$names:ident := $values],* }) (fun _ => rfl) (fun _ => rfl))
       $(Syntax.mkStrLit sqlName) $(Syntax.mkNumLit (toString keys.size)) [$[$indexTerms],*]))
+  let tableNameIdent := mkIdentFrom name (name.getId ++ `table_name)
+  cmds := cmds.push (← `(@[simp, grind =] theorem $tableNameIdent :
+    ($name).table.name = $(Syntax.mkStrLit sqlName) := rfl))
+  let rt := mkIdent (← Macro.addMacroScope `r)
+  let keyRowVals ← (keyCols.map (·.1)).mapM fun f => `(Lanes.Db.ColumnOf.toValue $rt.$f:ident)
+  let tableKeyOfIdent := mkIdentFrom name (name.getId ++ `table_keyOf_toRow)
+  cmds := cmds.push (← `(@[simp, grind =] theorem $tableKeyOfIdent ($rt : $T) :
+    ($name).table.keyOf (($name).toRow $rt) = [$[$keyRowVals],*] := rfl))
   let keyType ← productType (keyCols.map (·.2))
   let keyIdent := mkIdentFrom name (name.getId ++ `key)
   let rk := mkIdent (← Macro.addMacroScope `r)
@@ -510,11 +524,25 @@ meta def table (T : Ident) (p : Params) (fields : Array (Ident × TSyntax `term)
   cmds := cmds.push (← `(def $keyIdent : Lanes.Db.KeyOf $name $keyType :=
     Lanes.Db.Columns.keyOf $name $(← columnsOf keyCols) (fun $rk => $(← tuple keyProjs))
       (fun _ => rfl)))
+  let rk2 := mkIdent (← Macro.addMacroScope `r)
+  let keyProjs2 ← (keyCols.map (·.1)).mapM fun f => `($rk2.$f:ident)
+  let keyKeyOfIdent := mkIdentFrom name (name.getId ++ `key ++ `keyOf_eq)
+  cmds := cmds.push (← `(@[simp, grind =] theorem $keyKeyOfIdent ($rk2 : $T) :
+    ($keyIdent).keyOf $rk2 = $(← tuple keyProjs2) := rfl))
+  let kv := mkIdent (← Macro.addMacroScope `k)
+  let kvParts ← parts kv keyCols.size
+  let keyEncVals ← kvParts.mapM fun p => `(Lanes.Db.ColumnOf.toValue $p)
+  let keyEncodeIdent := mkIdentFrom name (name.getId ++ `key ++ `encode_eq)
+  cmds := cmds.push (← `(@[simp, grind =] theorem $keyEncodeIdent ($kv : $keyType) :
+    ($keyIdent).encode $kv = [$[$keyEncVals],*] := rfl))
   for h : k in [0:columns.size] do
     let (f, ty) := columns[k]
     let colIdent := mkIdentFrom f (name.getId ++ `col ++ f.getId)
+    let colIndexIdent := mkIdentFrom f (name.getId ++ `col ++ f.getId ++ `index_eq)
     cmds := cmds.push (← `(def $colIdent : Lanes.Db.ColOf $name $ty :=
       Lanes.Db.ColOf.of $name $(Syntax.mkNumLit (toString k)) (by decide)))
+    cmds := cmds.push (← `(@[simp, grind =] theorem $colIndexIdent :
+      ($colIdent).index = $(Syntax.mkNumLit (toString k)) := rfl))
   cmds := cmds ++ typedIdxCmds
   return cmds
 

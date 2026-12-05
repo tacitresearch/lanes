@@ -47,37 +47,22 @@ def Added (j : Job Charge) : Prop := Keyed j ∧ j.status = .pending
 
 theorem add_adds (now_ms order amount : Int64) :
     (add now_ms order amount).All (charges.Adds Added) := by
-  refine Txn.All.bind (Queue.get_other orders orders_name _ _) fun r => ?_
-  cases r with
-  | some _ => exact .pure _
-  | none =>
-    refine Txn.All.bind (Queue.insert_other orders orders_name _ _) fun b => ?_
-    cases b
-    · exact .pure _
-    · exact Txn.All.bind (Queue.enqueue_adds _ _ _ _ _ fun _ => ⟨⟨rfl, rfl⟩, rfl⟩) fun e => by
-        cases e
-        · exact .pure _
-        · exact .abort _
+  txn_all [add] using [Queue.get_other orders orders_name, Queue.insert_other orders orders_name,
+    Queue.enqueue_adds]
+  intro _
+  exact ⟨⟨rfl, rfl⟩, rfl⟩
 
 theorem webhook_adds (w : Webhook) : (webhook w).All (charges.Adds Added) := by
-  refine Txn.All.bind (Queue.get_other orders orders_name _ _) fun r => ?_
-  cases r with
-  | none => exact .pure _
-  | some o =>
-    simp only
-    split
-    · exact Txn.All.bind (Txn.All.map _ (Queue.update_other orders orders_name _ _)) fun _ => .pure _
-    · exact Txn.All.bind (.pure _) fun _ => .pure _
+  txn_all [webhook] using [Queue.get_other orders orders_name, Queue.update_other orders orders_name]
 
 /-- The shop's transactions only add charges, each pending, under its order's key. -/
 theorem shop_adds (c : Handler.Ctx 0) : ∀ x, (handler.txnAt c x).All (charges.Adds Added)
-  | .place key order amount =>
-    Txn.All.bind (Keys.once_all placed (fun o ho => .inl (by rw [ho]; decide)) key (add_adds _ order amount))
-      fun b => by cases b <;> exact .pure _
+  | .place key order amount => by
+    txn_all [handler, place] using
+      [Keys.once_all placed (fun o ho => .inl (by rw [ho]; decide)) key (add_adds _ order amount)]
   | .webhook w => webhook_adds w
   | .status order => by
-    rw [show handler.txnAt c (.status order) = _ from Query.txn_bind _ _, KeyOf.txn_queryGet]
-    exact Txn.All.bind (Queue.get_other orders orders_name _ _) fun _ => .pure _
+    txn_all [handler, status] using [Queue.get_other orders orders_name]
 
 /-- Every job of the outbox is under its order's key, in every database the store may hold. -/
 theorem keyed_preserves (config : Config) : Preserves (store config) (charges.Fixed Keyed) := by

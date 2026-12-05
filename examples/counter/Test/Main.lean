@@ -65,19 +65,28 @@ def fetch (port : UInt16) (method : Http.Method) (path : List String) : IO Strin
   return text (← Http.Client.fetch port { method, path })
 
 /-- Pure front-end tests through `Http.RouterLoopback`, with no socket: server-rendered home page,
-default security headers, incrementing to the limit, htmx fragments, and 404s. -/
+default security headers, same-origin CSRF enforcement, incrementing to the limit, htmx fragments,
+and 404s. -/
 def loopback : List (String × Bool) :=
-  let lb0 := Http.RouterLoopback.start Web.router (handler config) (Db.Db.empty schema)
+  let origin := "http://127.0.0.1:8080"
+  let lb0 := Http.RouterLoopback.start (Web.router origin) (handler config) (Db.Db.empty schema)
   let (lb1, home) := lb0.get Web.Routes.home ()
-  let (lb2, r1) := lb1.postForm Web.Routes.increment () [] [("hx-request", "true")]
-  let (lb3, r2) := lb2.postForm Web.Routes.increment () []
-  let (lb4, r3) := lb3.postForm Web.Routes.increment () []
-  let (lb5, frag) := lb4.get Web.Routes.count ()
-  let (_, missing) := lb5.send { method := .get, path := ["missing"] }
+  let (lb2, r1) := lb1.postForm Web.Routes.increment () []
+    [("hx-request", "true"), ("origin", origin)]
+  let (lb3, crossOrigin) := lb2.postForm Web.Routes.increment () []
+    [("origin", "https://evil.example")]
+  let (lb4, crossSite) := lb3.postForm Web.Routes.increment () []
+    [("sec-fetch-site", "cross-site")]
+  let (lb5, r2) := lb4.postForm Web.Routes.increment () [] [("origin", origin)]
+  let (lb6, r3) := lb5.postForm Web.Routes.increment () [] [("origin", origin)]
+  let (lb7, frag) := lb6.get Web.Routes.count ()
+  let (_, missing) := lb7.send { method := .get, path := ["missing"] }
   [ ("counter: GET / server-renders Count: 0 with default security headers",
       home.status == 200 && shows (text home) "Count: 0"
         && home.header? "x-content-type-options" == some "nosniff"
         && home.header? "content-security-policy" == some "frame-ancestors 'none'"),
+    ("counter: cross-site POST /increment is refused with 403",
+      crossOrigin.status == 403 && crossSite.status == 403),
     ("counter: POST /increment renders an htmx fragment and a full page for form posts",
       r1.status == 200 && shows (text r1) "Count: 1" && !shows (text r1) "<!DOCTYPE html>"
         && r2.status == 200 && shows (text r2) "Count: 2" && shows (text r2) "<!DOCTYPE html>"),
@@ -91,16 +100,31 @@ def database (pg : Postgres.Client.Config) (migrations : List (String × String)
     IO Postgres.Database := do
   return { pool := ← Postgres.Pool.new pg, migrations, counts := some (← Db.Counts.new) }
 
+/-- Read the test PostgreSQL connection from `LANES_POSTGRES` (`host:port`, `postgresql://` URI, or
+libpq `keyword=value` pairs) and `Postgres.Client.fromEnv` (`DATABASE_URL`, `PGUSER`, `PGDATABASE`,
+`PGPASSWORD`, …). -/
+def postgresConfig (spec : String) : IO (Except String Postgres.Client.Config) := do
+  let conninfo ←
+    if (spec.splitOn "://").length > 1 || (spec.splitOn "=").length > 1 then
+      pure spec
+    else match spec.splitOn ":" with
+      | [host, portText] => pure s!"host={host} port={portText}"
+      | _ =>
+        match ← IO.getEnv "DATABASE_URL" with
+        | some url =>
+          if !url.isEmpty then pure url
+          else return .error "LANES_POSTGRES is host:port, a postgresql:// URI, or libpq keyword=value pairs"
+        | none => return .error "LANES_POSTGRES is host:port, a postgresql:// URI, or libpq keyword=value pairs"
+  return .ok (← Postgres.Client.fromEnv conninfo)
+
 /-- The application on PostgreSQL, from tables that hold nothing: it counts, its metrics page
 shows the store's calls, it refuses to start on a table that differs from the declared one, and a
 restart keeps the count. -/
 def live : IO (List (String × Bool)) := do
   let some spec ← IO.getEnv "LANES_POSTGRES"
     | return ← Lanes.Testing.skip "counter on PostgreSQL" .postgres
-  let [host, portText] := spec.splitOn ":" | return [("LANES_POSTGRES is host:port", false)]
-  let pg : Postgres.Client.Config :=
-    { host, port := (portText.toNat?.getD 5432).toUInt16, sslmode := .disable,
-      conn := { user := "lanes_trust", database := "lanes_test" } }
+  if spec.isEmpty then return ← Lanes.Testing.skip "counter on PostgreSQL" .postgres
+  let .ok pg ← postgresConfig spec | return [("LANES_POSTGRES is host:port, URI, or conninfo", false)]
   let migrations ← Postgres.Typed.readMigrations "migrations"
   let errors ← (Postgres.Typed.reset pg schema (migrations.map (·.1))).block
   unless errors.isEmpty do return [(s!"counter: the tables are dropped: {errors}", false)]

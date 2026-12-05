@@ -37,7 +37,7 @@ none, so every count is within the limit. -/
 theorem first_keeps : first.Keeps (fun db => db.rows counts.table.name = []) (Within config) := by
   intro db h x hx
   simp only [Migration.rows_apply, first] at hx
-  split at hx <;> simp [Db.rows_create, h] at hx
+  split at hx <;> simp_all [Db.rows_create]
 
 theorem within_empty : Within config (Db.empty schema) :=
   counts.every_empty _ schema

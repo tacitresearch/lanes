@@ -21,6 +21,7 @@ open Lanes Counter
 
 structure Setup where
   host : String
+  origin : Option String
   idle_ms : Nat
   drain_ms : Nat
   database : Option Secret
@@ -30,6 +31,8 @@ open Environment in
 def setup : Environment.Reader Setup := do
   let host ← get "LANES_HOST" "127.0.0.1"
     (doc := "The address to listen on: 0.0.0.0 behind a load balancer.")
+  let origin ← opt "LANES_ORIGIN"
+    (doc := "The public origin for same-origin CSRF checks (e.g. https://example.com). Defaults to http://<host>:<port>.")
   let idle_ms ← get "LANES_IDLE_MS" 10000 (doc := "How long an idle connection is kept.")
   let drain_ms ← get "LANES_DRAIN_MS" 10000
     (doc := "How long SIGTERM or SIGINT waits for the requests in flight.")
@@ -39,7 +42,7 @@ def setup : Environment.Reader Setup := do
       LANES_DB_PASSWORD_FILE, …): Postgres.Client.fromEnv.")
   let migrations ← get "LANES_MIGRATIONS" "migrations"
     (doc := "The directory of the .sql files each run once, in the order of their names, at the start.")
-  return { host, idle_ms, drain_ms, database, migrations }
+  return { host, origin, idle_ms, drain_ms, database, migrations }
 
 def serve {S : Type} [Http.WebStore S] (c : Setup) (args : List String) (store : S) :
     IO UInt32 := do
@@ -55,7 +58,7 @@ def serve {S : Type} [Http.WebStore S] (c : Setup) (args : List String) (store :
     { host := c.host, port := port.toUInt16, idle_ms := c.idle_ms
       ops := { readinessPath := some "/readyz", livenessPath := some "/healthz",
                metricsPath := some "/metrics", requestIds := true, accessLog := .stderr } }
-  match ← (Web.start store server).block with
+  match ← (Web.start store server (origin := c.origin)).block with
   | .error problems =>
     IO.eprintln "counter: not started: the store is not ready, or its tables are not as declared:"
     for p in problems do IO.eprintln s!"  {p}"
