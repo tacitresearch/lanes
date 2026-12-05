@@ -34,6 +34,22 @@ def badge (count limit : Nat) : Html :=
 def Box (title : String := "box") (children : List Html := []) : Html :=
   <section class="box"><h3>{title}</h3>{children}</section>
 
+def Btn (label : String) (attrs : List Html.Attr := []) (children : List Html := []) : Html :=
+  <button class="btn" {attrs}>{label}{children}</button>
+
+/-- Refined positive quantity with no `Inhabited` instance, verifying `Form.parse` works directly
+on proof-carrying domain types. -/
+structure PosQty where
+  val : Nat
+  pos : val > 0
+  deriving DecidableEq
+
+def PosQty.parse (s : String) : Except String PosQty :=
+  match s.toNat? with
+  | some n =>
+    if h : n > 0 then .ok ⟨n, h⟩ else .error "must be positive"
+  | none => .error "must be a whole number"
+
 /-- error: invalid HTML tag name <Foo.bar>: dotted names are only allowed for uppercase components -/
 #guard_msgs in
 example : Html := <Foo.bar/>
@@ -61,6 +77,18 @@ example : Html := <button hx-on:click="evil()"/>
 /-- error: attribute `hx-on-click` is blocked because browsers or htmx execute it as HTML or script -/
 #guard_msgs in
 example : Html := <button hx-on-click="evil()"/>
+
+/-- error: attribute `hx-vals` is blocked because browsers or htmx execute it as HTML or script -/
+#guard_msgs in
+example : Html := <div hx-vals="js:{a:alert(1)}"/>
+
+/-- error: attribute `hx-headers` is blocked because browsers or htmx execute it as HTML or script -/
+#guard_msgs in
+example : Html := <div hx-headers="js:{x:alert(1)}"/>
+
+/-- error: attribute `hx-trigger` is blocked in templates because htmx evaluates `[expr]` filters as script; use `{Hx.trigger [...]}` instead -/
+#guard_msgs in
+example : Html := <div hx-trigger="load[alert(1)]"/>
 
 def tests : List (String × Bool) :=
   [ ("html: elements, components, spliced lists and attributes render",
@@ -260,6 +288,157 @@ def tests : List (String × Bool) :=
         && (Html.sanitize Html.Policy.basic "<svg><svg a=\"1\" /></svg><p>after</p>").render == "<p>after</p>"
         && (Html.sanitize Html.Policy.basic "<svg/><p>after</p>").render == "<p>after</p>"
         && (Html.sanitize Html.Policy.basic "<math><math/>secret</math><p>after</p>").render == "<p>after</p>"
-        && (Html.sanitize Html.Policy.basic "<script/>alert(1)</script><p>after</p>").render == "<p>after</p>") ]
+        && (Html.sanitize Html.Policy.basic "<script/>alert(1)</script><p>after</p>").render == "<p>after</p>"),
+    ("html: 20,000-tag Html.sanitize and Html.render run in linear time",
+      let n := 20000
+      let big := String.join (List.replicate n "<p>a</p>")
+      let sanitized := (Html.sanitize Html.Policy.basic big).render
+      let rendered := (Html.fragment (List.replicate n (<span class="x">"ok"</span> : Html))).render
+      sanitized == big && rendered.length == n * "<span class=\"x\">ok</span>".length),
+    ("html: srcset, imagesrcset, ping, and extra URL attrs block javascript:, data:, and //",
+      let goodSrcset := "https://cdn.example/w_100,h_200/a.png 1x, /img-2x.png 2x"
+      (<img srcset={goodSrcset}/> : Html).render == s!"<img srcset=\"{goodSrcset}\">"
+        && (<img srcset={"https://ok.example/a.png 1x, javascript:alert(1) 2x"}/> : Html).render
+          == "<img srcset=\"about:invalid#blocked\">"
+        && (<img srcset={"data:image/svg+xml,<svg>"}/> : Html).render
+          == "<img srcset=\"about:invalid#blocked\">"
+        && (<img srcset={"//evil.example/a.png 1x"}/> : Html).render
+          == "<img srcset=\"about:invalid#blocked\">"
+        && (Html.element "link" [⟨"imagesrcset", some "a.png, javascript:alert(1)"⟩] []).render
+          == "<link imagesrcset=\"about:invalid#blocked\">"
+        && (Html.element "a" [⟨"ping", some "https://a.example https://b.example"⟩] []).render
+          == "<a ping=\"https://a.example https://b.example\"></a>"
+        && (Html.element "a" [⟨"ping", some "https://a.example javascript:alert(1)"⟩] []).render
+          == "<a ping=\"about:invalid#blocked\"></a>"
+        && (Html.element "td" [⟨"background", some "javascript:alert(1)"⟩] []).render
+          == "<td background=\"about:invalid#blocked\"></td>"
+        && (Html.element "img" [⟨"longdesc", some "//evil.example/d"⟩, ⟨"lowsrc", some "data:text/html,x"⟩] []).render
+          == "<img longdesc=\"about:invalid#blocked\" lowsrc=\"about:invalid#blocked\">"),
+    ("sanitize: srcset, imagesrcset, ping, is, style, and hx-* / data-hx-* are stripped even if listed in policy",
+      let permissive : Html.Policy := {
+        tags := [("img", ["src", "srcset", "imagesrcset", "style", "is", "hx-get", "data-hx-post"]),
+          ("a", ["href", "ping", "hx-vals", "hx-trigger"])] }
+      (Html.sanitize permissive
+        "<img src=\"/a.png\" srcset=\"/a.png 1x\" imagesrcset=\"/a.png 1x\" style=\"x\" is=\"evil-img\" hx-get=\"/x\" data-hx-post=\"/y\"><a href=\"/ok\" ping=\"https://t.example\" hx-vals=\"js:{a:1}\" hx-trigger=\"load\">go</a>").render
+        == "<img src=\"/a.png\"><a href=\"/ok\">go</a>"),
+    ("html: safe raw-text nodes escape closing tags for script, JSON, JSON-LD, style, and noscript",
+      (Html.rawScript "if (a < b) { const s = \"</script></SCRIPT>\"; }").render
+          == "<script>if (a < b) { const s = \"<\\/script><\\/SCRIPT>\"; }</script>"
+        && (Html.scriptNonce "abc123" "console.log('</ScRiPt>')" [⟨"onclick", some "evil()"⟩]).render
+          == "<script nonce=\"abc123\">console.log('<\\/ScRiPt>')</script>"
+        && (Html.scriptJson "{\"a\":\"</script><!--<script>&>\"}" [⟨"id", some "data"⟩]).render
+          == "<script type=\"application/json\" id=\"data\">{\"a\":\"\\u003c/script\\u003e\\u003c!--\\u003cscript\\u003e\\u0026\\u003e\"}</script>"
+        && (Html.jsonLd "{\"@type\":\"Thing\",\"name\":\"A</script>B\"}").render
+          == "<script type=\"application/ld+json\">{\"@type\":\"Thing\",\"name\":\"A\\u003c/script\\u003eB\"}</script>"
+        && (Html.rawStyle "body { color: #111; } /* </style></STYLE> */").render
+          == "<style>body { color: #111; } /* <\\/style><\\/STYLE> */</style>"
+        && (Html.styleNonce "s1" "p{margin:0}").render
+          == "<style nonce=\"s1\">p{margin:0}</style>"
+        && (Html.noscript [<p>"Enable JS: "{"<b>no</b>"}</p>]).render
+          == "<noscript><p>Enable JS: &lt;b&gt;no&lt;/b&gt;</p></noscript>"
+        && (Html.rawNoscript "x</noscript><script>evil()</script>").render
+          == "<noscript>x<\\/noscript><script>evil()</script></noscript>"
+        && (Html.Sanitize.prune Html.Policy.basic (Html.rawScript "alert(1)")).render == ""),
+    ("html: uppercase components support {attrs} spreading",
+      let single : Html := <Btn label="Go" {Hx.target "#out"}/>
+      let multi : Html := <Btn label="Save" {Hx.target "#out"} {Hx.swap .outerHTML}><span>"!"</span></Btn>
+      single.render == "<button class=\"btn\" hx-target=\"#out\">Go</button>"
+        && multi.render == "<button class=\"btn\" hx-target=\"#out\" hx-swap=\"outerHTML\">Save<span>!</span></button>"),
+    ("form: Form.parse handles refined non-Inhabited domain types and accumulates all errors via <*>",
+      let slugParse (s : String) : Except String Http.Slug :=
+        match Http.Slug.ofString? s with | some sl => .ok sl | none => .error "invalid slug"
+      let orderParser : Form.Parser (Http.Slug × PosQty) :=
+        Prod.mk <$> Form.parse "slug" slugParse <*> Form.parse "qty" PosQty.parse
+      let okRes := Form.runData orderParser (Form.Data.ofFields [("slug", "widget-1"), ("qty", "3")])
+      let badRes := Form.runData orderParser (Form.Data.ofFields [("slug", "../etc"), ("qty", "0")])
+      let optParser := Form.parseOptional "qty" PosQty.parse
+      let optNone := Form.runData optParser (Form.Data.ofFields [("qty", "   ")])
+      let optSome := Form.runData optParser (Form.Data.ofFields [("qty", "5")])
+      let attemptParser : Form.Parser (Http.Slug × PosQty) := do
+        let s? ← Form.attempt (Form.parse "slug" slugParse)
+        let q? ← Form.attempt (Form.parse "qty" PosQty.parse)
+        match s?, q? with
+        | some s, some q => return (s, q)
+        | _, _ => Form.fail
+      let attemptBad := Form.runData attemptParser (Form.Data.ofFields [("slug", ""), ("qty", "nope")])
+      (match okRes with
+        | .ok (sl, q) => sl.text == "widget-1" && q.val == 3
+        | .error _ => false)
+        && (match badRes with
+          | .error d => d.error? "slug" == some "invalid slug" && d.error? "qty" == some "must be positive"
+          | .ok _ => false)
+        && optNone.toOption == some none
+        && (match optSome with | .ok (some q) => q.val == 5 | _ => false)
+        && (match attemptBad with
+          | .error d => d.error? "slug" == some "is required" && d.error? "qty" == some "must be a whole number"
+          | .ok _ => false)),
+    ("form: multi-valued fields (Data.all, Form.all, Form.parseAll, checkbox fallback)",
+      let d := Form.Data.ofFields [("tag", "lean"), ("tag", " "), ("tag", "web"), ("qty", "2"), ("qty", "0"), ("qty", "bad")]
+      let allTags := Form.runData (Form.all "tag") d
+      let allRawTags := Form.runData (Form.allRaw "tag") d
+      let reqEmpty := Form.runData (Form.requiredAll "missing" "pick one") d
+      let goodQtys := Form.runData (Form.parseAll "qty" PosQty.parse)
+        (Form.Data.ofFields [("qty", "1"), ("qty", "4")])
+      let badQtys := Form.runData (Form.parseAll "qty" PosQty.parse) d
+      let cbFallbackOn := Form.runData (Form.checkbox "agree")
+        (Form.Data.ofFields [("agree", "0"), ("agree", "1")])
+      let cbFallbackOff := Form.runData (Form.checkbox "agree")
+        (Form.Data.ofFields [("agree", "0")])
+      d.all "tag" == ["lean", " ", "web"]
+        && d.hasValue "tag" "web" && !d.hasValue "tag" "rust"
+        && allTags.toOption == some ["lean", "web"]
+        && allRawTags.toOption == some ["lean", " ", "web"]
+        && (match reqEmpty with | .error e => e.error? "missing" == some "pick one" | .ok _ => false)
+        && (match goodQtys with | .ok qs => qs.map (·.val) == [1, 4] | .error _ => false)
+        && (match badQtys with
+          | .error e => e.errorsFor "qty" == ["must be positive", "must be a whole number"]
+          | .ok _ => false)
+        && cbFallbackOn.toOption == some true
+        && cbFallbackOff.toOption == some false),
+    ("form: plain HTML PUT/PATCH/DELETE forms emit _method and overrideMethod only overrides POST",
+      let putR : Http.Route Nat := .put ("items" /> .nat)
+      let patchR : Http.Route Nat := .patch ("items" /> .nat)
+      let delR : Http.Route Nat := .delete ("items" /> .nat)
+      let postR : Http.Route Unit := .post (.seg "items")
+      let postDelReq : Http.Request :=
+        { method := .post, path := ["items", "1"], body := "_method=delete".toUTF8 }
+      let postPutReq : Http.Request :=
+        { method := .post, path := ["items", "1"], body := "_method=PUT".toUTF8 }
+      let postPatchReq : Http.Request :=
+        { method := .post, path := ["items", "1"], body := "_method=patch".toUTF8 }
+      let getAttackReq : Http.Request :=
+        { method := .get, path := ["items", "1"], body := "_method=DELETE".toUTF8 }
+      let postBadReq : Http.Request :=
+        { method := .post, path := ["items", "1"], body := "_method=GET".toUTF8 }
+      (Form.form putR 3).render
+          == "<form method=\"post\" action=\"/items/3\"><input type=\"hidden\" name=\"_method\" value=\"PUT\"></form>"
+        && (Form.form patchR 3 (methodField := "m")).render
+          == "<form method=\"post\" action=\"/items/3\"><input type=\"hidden\" name=\"m\" value=\"PATCH\"></form>"
+        && (Form.form delR 3 (htmx := true)).render == "<form hx-delete=\"/items/3\"></form>"
+        && (Form.form postR ()).render == "<form method=\"post\" action=\"/items\"></form>"
+        && Form.overrideMethod postDelReq == .delete
+        && Form.overrideMethod postPutReq == .put
+        && Form.overrideMethod postPatchReq == .patch
+        && Form.overrideMethod getAttackReq == .get
+        && Form.overrideMethod postBadReq == .post),
+    ("html: hx-vals, hx-headers, and hx-trigger with [expr] filters are blocked at render time",
+      ["hx-vals", "data-hx-vals", "HX-VALS", "hx-headers", "data-hx-headers", "HX-HEADERS"].all (fun name =>
+          (Html.element "div" [⟨name, some "js:{a:alert(1)}"⟩] []).render == "<div></div>")
+        && (Html.element "div" [⟨"hx-trigger", some "click[alert(1)]"⟩] []).render == "<div></div>"
+        && (Html.element "div" [⟨"data-hx-trigger", some "load[evil()]"⟩] []).render == "<div></div>"
+        && (Html.element "div" [⟨"HX-TRIGGER", some "revealed[1]"⟩] []).render == "<div></div>"
+        && (<div {Hx.trigger [.click, .every 5]}/> : Html).render
+          == "<div hx-trigger=\"click, every 5s\"></div>"),
+    ("form: Form.form never injects CSRF hidden input on GET routes (plain or htmx)",
+      let getR : Http.Route Unit := .get (.seg "search")
+      let postR : Http.Route Unit := .post (.seg "search")
+      let getPlain := Form.form getR () (csrf := some "secret-tok") (htmx := false)
+      let getHtmx := Form.form getR () (csrf := some "secret-tok") (htmx := true)
+      let postPlain := Form.form postR () (csrf := some "secret-tok") (htmx := false)
+      getPlain.render == "<form method=\"get\" action=\"/search\"></form>"
+        && getHtmx.render == "<form hx-get=\"/search\"></form>"
+        && !getPlain.render.contains "secret-tok"
+        && !getHtmx.render.contains "secret-tok"
+        && postPlain.render == "<form method=\"post\" action=\"/search\"><input type=\"hidden\" name=\"csrf\" value=\"secret-tok\"></form>") ]
 
 end LanesTests.Html

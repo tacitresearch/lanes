@@ -44,7 +44,7 @@ theorem safeName_of_nameOk {n : String} (h : nameOk n) : safeName n = n := by
       exact .inr ⟨h1, h2⟩
     · left; left; left; right; simpa using h3
     · left; right; simpa using h4
-  rw [safeName, this, String.ofList_toList]
+  rw [safeName_eq, this, String.ofList_toList]
 
 theorem nameOk_ne_empty {n : String} (h : nameOk n) : n ≠ "" := by
   rintro rfl
@@ -63,15 +63,22 @@ theorem token_of_keepsAttr {p : Policy} {tag : String} {a : Attr} (h : p.keepsAt
   have hs := safeName_of_nameOk hn
   have hne : a.name.isEmpty = false := by
     simp [nameOk_ne_empty hn]
-  have hnb : blockedAttr a.name = false := by
-    simp only [forbiddenAttr, Bool.or_eq_false_iff] at hforb
-    exact hforb.1.1
-  simp only [Attr.token, hs, hne, hnb, Bool.or_false, Bool.false_eq_true, ↓reduceIte]
+  simp only [forbiddenAttr, Bool.or_eq_false_iff] at hforb
+  have hnb : blockedAttr a.name = false := hforb.1.1.1.1.1.1.1.1.1
+  have hnosrc : (a.name.toLower == "srcset") = false := hforb.1.1.1.1.1.1.1.2
+  have hnoimg : (a.name.toLower == "imagesrcset") = false := hforb.1.1.1.1.1.1.2
+  have hnoping : (a.name.toLower == "ping") = false := hforb.1.1.1.1.1.2
+  have hnotrig : (a.name.toLower == "hx-trigger") = false := hforb.1.1.1.2
+  have hnodtrig : (a.name.toLower == "data-hx-trigger") = false := hforb.1.1.2
+  have hnbv : blockedAttrVal a.name a.value = false := by
+    simp [blockedAttrVal, hnotrig, hnodtrig]
+  simp only [Attr.token, hs, hne, hnb, hnbv, Bool.or_false, Bool.false_eq_true, ↓reduceIte]
   congr
   cases hv : a.value with
   | none => rfl
   | some v =>
-    simp only [Option.map_some, Option.some.injEq, Attr.shown]
+    simp only [Option.map_some, Option.some.injEq, Attr.shown, hnosrc, hnoimg, hnoping,
+      Bool.or_false, Bool.false_eq_true, ↓reduceIte]
     split
     · rename_i hc
       have hurl : isUrlAttr a.name = true := by
@@ -104,6 +111,7 @@ private theorem tokensText_safe (p : Policy) : ∀ (h : Html), ∀ t ∈ tokensT
     obtain ⟨_, _, rfl⟩ := ht
     trivial
   | .element .. => by intro t ht; simp [tokensText] at ht
+  | .raw .. => by intro t ht; simp [tokensText] at ht
   | .fragment children => tokensTextAll_safe p children
 
 private theorem tokensTextAll_safe (p : Policy) : ∀ (hs : List Html), ∀ t ∈ tokensTextAll hs, Safe p t
@@ -117,6 +125,24 @@ private theorem tokensTextAll_safe (p : Policy) : ∀ (hs : List Html), ∀ t �
 
 end
 
+private theorem tokensAll_append (xs ys : List Html) :
+    tokensAll (xs ++ ys) = tokensAll xs ++ tokensAll ys := by
+  induction xs with
+  | nil => simp [tokensAll]
+  | cons x xs ih => simp [tokensAll, ih]
+
+private theorem tokensAll_reverse_safe {p : Policy} {xs : List Html}
+    (h : ∀ x ∈ xs, ∀ t ∈ x.tokens, Safe p t) : ∀ t ∈ tokensAll xs.reverse, Safe p t := by
+  induction xs with
+  | nil => intro t ht; simp [tokensAll] at ht
+  | cons x xs ih =>
+    intro t ht
+    rw [List.reverse_cons, tokensAll_append, List.mem_append] at ht
+    rcases ht with ht | ht
+    · exact ih (fun y hy => h y (List.mem_cons_of_mem x hy)) t ht
+    · simp only [tokensAll, List.append_nil] at ht
+      exact h x (by simp) t ht
+
 mutual
 
 theorem prune_safe (p : Policy) : ∀ (h : Html), ∀ t ∈ (prune p h).tokens, Safe p t
@@ -127,7 +153,7 @@ theorem prune_safe (p : Policy) : ∀ (h : Html), ∀ t ∈ (prune p h).tokens, 
     trivial
   | .element tag as children => by
     intro t ht
-    have hc := pruneAll_safe p children
+    have hc := pruneAll_safe p children [] (by simp)
     unfold prune at ht
     split at ht
     · rename_i hk
@@ -158,19 +184,24 @@ theorem prune_safe (p : Policy) : ∀ (h : Html), ∀ t ∈ (prune p h).tokens, 
         · trivial
     · simp only [tokens] at ht
       exact hc t ht
+  | .raw .. => by
+    intro t ht
+    simp [prune, empty, tokens, tokensAll] at ht
   | .fragment children => by
     intro t ht
     simp only [prune, tokens] at ht
-    exact pruneAll_safe p children t ht
+    exact pruneAll_safe p children [] (by simp) t ht
 
-theorem pruneAll_safe (p : Policy) : ∀ (hs : List Html), ∀ t ∈ tokensAll (prune.pruneAll p hs), Safe p t
-  | [] => by intro t ht; simp [prune.pruneAll, tokensAll] at ht
-  | h :: hs => by
-    intro t ht
-    simp only [prune.pruneAll, tokensAll, List.mem_append] at ht
-    rcases ht with ht | ht
-    · exact prune_safe p h t ht
-    · exact pruneAll_safe p hs t ht
+theorem pruneAll_safe (p : Policy) :
+    ∀ (hs acc : List Html), (∀ a ∈ acc, ∀ t ∈ a.tokens, Safe p t) →
+      ∀ t ∈ tokensAll (prune.pruneAll p hs acc), Safe p t
+  | [], acc, hacc => tokensAll_reverse_safe hacc
+  | h :: hs, acc, hacc =>
+    pruneAll_safe p hs (prune p h :: acc) fun a ha => by
+      simp only [List.mem_cons] at ha
+      rcases ha with rfl | ha
+      · exact prune_safe p h
+      · exact hacc a ha
 
 end
 
