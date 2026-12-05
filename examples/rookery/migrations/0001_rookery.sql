@@ -41,6 +41,7 @@ CREATE TABLE api_keys (
   answer text COLLATE "C" NOT NULL,
   created_at_ms bigint NOT NULL
 );
+CREATE INDEX api_keys_by_created ON api_keys (created_at_ms);
 -- Failed log-ins and open sessions (`Lanes/Web/Auth/Rows.lean`).
 CREATE TABLE login_attempts (
   account text COLLATE "C" NOT NULL PRIMARY KEY,

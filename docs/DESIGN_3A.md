@@ -1,6 +1,6 @@
 # Track 3A Design Spec (`P2-0` Locked API Decisions)
 
-This document locks the v0.1 API and proof architecture for Track 3A (`P2-A`..`P2-D`), validated by the executable prototype and proofs in `LanesTests/Prototype3A/Db.lean`, `LanesTests/Prototype3A/Router.lean`, and `LanesTests/Prototype3A/RookerySlice.lean`.
+This document locks the v0.1 API and proof architecture for Track 3A (`P2-A`..`P2-D`), promoted from the initial Track 3A prototype into production `Lanes/Db/TableMap.lean`, `Lanes/Db/DbM.lean`, and `Lanes/Web/Http/EffectRouter.lean`.
 
 ## 1. Typed Database Model (`P2-A`)
 
@@ -43,7 +43,7 @@ This document locks the v0.1 API and proof architecture for Track 3A (`P2-A`..`P
 
 ## 4. Proof Ergonomics Gate Results (`P2-0`)
 
-Measured on `LanesTests/Prototype3A/RookerySlice.lean` (compiled with `lake build --wfail`, zero `sorry`, all gated to `[propext, Classical.choice, Quot.sound]`):
+Measured on the initial `P2-0` Rookery slice prototype prior to promoting the API into production `Lanes/Db/` and `Lanes/Web/Http/` (compiled with `lake build --wfail`, zero `sorry`, all gated to `[propext, Classical.choice, Quot.sound]`):
 
 | Theorem | Proof Size | Baseline Comparison |
 | :--- | :--- | :--- |

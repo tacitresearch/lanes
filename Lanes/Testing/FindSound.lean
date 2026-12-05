@@ -20,37 +20,13 @@ theorem Counterexample.refutes {Q A : Type} {h : Handler Q A} {cs : List (Clause
     (e : Counterexample h cs) : ¬ Preserves h (All cs) :=
   fun hp => e.breaks (hp e.ctx e.request e.before e.answer e.after e.holds e.runs)
 
-namespace Group
-
-/-- Each row not decided is kept when `keep` takes it. -/
-def complete (keep : String → Row → Bool) (g : Group) : Group :=
-  { g with cells := g.cells.map fun c => { c with kept := some (c.kept.getD (keep g.table.name c.row)) } }
-
-end Group
-
 namespace Node
-
-def complete (keep : String → Row → Bool) (n : Node) : Node := n.map (·.complete keep)
 
 /-- No two rows of a table have one primary key, or one value of a unique index. -/
 def Keyed (n : Node) : Prop :=
   ∀ g ∈ n, ∀ r ∈ g.rows, ∀ r' ∈ g.rows, r = r' ∨ Group.clash g.table r r' = false
 
 end Node
-
-theorem rows_sublist (keep : String → Row → Bool) (g : Group) :
-    g.rows.Sublist (g.complete keep).rows := by
-  obtain ⟨t, cells⟩ := g
-  simp only [Group.rows, Group.complete]
-  induction cells with
-  | nil => simp
-  | cons c cs ih =>
-    obtain ⟨r, k⟩ := c
-    cases k with
-    | none =>
-      simp only [List.map_cons, List.filterMap_cons]
-      cases keep t.name r <;> simp_all [List.Sublist.cons]
-    | some b => cases b <;> simp_all
 
 theorem size_le (keep : String → Row → Bool) (n : Node) : n.size ≤ (n.complete keep).size := by
   induction n with
@@ -318,6 +294,12 @@ theorem explore_keeps (keep : String → Row → Bool) (q : Q) (c : Handler.Ctx 
     have ht := over_of_explore p h
     simp only [explore, ht, Bool.false_eq_true, ↓reduceIte] at h
     split at h
+    · next hprune =>
+      intro hall _ _ _
+      simp only [Bool.not_eq_true', List.all_eq_false] at hprune
+      obtain ⟨pr, _, hfalse⟩ := hprune
+      exact absurd (pr.sound n keep hall) (by simp [hfalse])
+    split at h
     · next hs => rw [hs] at h; cases h
     split at h
     · next hs =>
@@ -366,5 +348,11 @@ theorem search_none (hfound : p.search.found = none) (hstop : p.search.stopped =
   exact p.explore_keeps keep q c _ _ _ _ _ rfl hk ht
 
 end Problem
+
+/-- **A typed counterexample is a real one**: the `DbM` handler does not preserve the invariant. -/
+theorem Typed.Counterexample.refutes {S Q A : Type} {h : Moment → Q → DbM .write S A}
+    {cs : List (Clause S)} (e : Typed.Counterexample h cs) :
+    ¬ ∀ m q db ids i a db' i', All cs db → (h m q).run m ids i db = .ok (a, db', i') → All cs db' :=
+  fun hp => e.breaks (hp e.moment e.request e.before (Typed.idStream e.ids) 0 e.answer e.after e.nextId e.holds e.runs)
 
 end Lanes.Find

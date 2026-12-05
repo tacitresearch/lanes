@@ -238,7 +238,7 @@ def valid : Bool :=
     && (t.columns.map (·.name)).eraseDups.length == t.columns.length
     && 0 < t.key && t.key ≤ t.columns.length && (List.range t.key).all t.required
     && t.indexes.all (fun i => identifier i.name && t.name.length + 1 + i.name.length ≤ 63
-        && !i.columns.isEmpty && i.columns.all t.required)
+        && !i.columns.isEmpty && i.columns.all (fun n => if i.unique then t.required n else n < t.columns.length))
     && (t.indexes.map (·.name)).eraseDups.length == t.indexes.length
     && t.foreignKeys.all t.foreignKeyValid
 

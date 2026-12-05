@@ -609,3 +609,103 @@ import Lanes.Web.JobsJson
 
 /-- info: 'Lanes.Db.Jobs.Contract.decided_attempted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Jobs.Contract.decided_attempted
+
+-- Lanes.Db.TableMap
+/-- info: 'Lanes.Db.TableMap.get_upsert' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableMap.get_upsert
+
+/-- info: 'Lanes.Db.TableMap.get_delete' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableMap.get_delete
+
+/-- info: 'Lanes.Db.TableMap.get_updateWhere_snd' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableMap.get_updateWhere_snd
+
+/-- info: 'Lanes.Db.TableMap.existsWhere_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableMap.existsWhere_iff
+
+-- Lanes.Db.DbM
+/-- info: 'Lanes.Db.DbM.wp_sound' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Db.DbM.wp_sound
+
+/-- info: 'Lanes.Db.DbM.wpTotal_sound' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Db.DbM.wpTotal_sound
+
+/-- info: 'Lanes.Db.DbM.commits_sound' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Db.DbM.commits_sound
+
+/-- info: 'Lanes.Db.DbM.QueryM.preserves_all' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.Db.DbM.QueryM.preserves_all
+
+/-- info: 'Lanes.Db.DbM.runMemo_eq_run' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.DbM.runMemo_eq_run
+
+/-- info: 'Lanes.Db.TableRef.get_sql_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableRef.get_sql_sound
+
+/-- info: 'Lanes.Db.TableRef.contains_sql_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableRef.contains_sql_sound
+
+/-- info: 'Lanes.Db.TableRef.countWhere_sql_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableRef.countWhere_sql_sound
+
+/-- info: 'Lanes.Db.TableRef.existsWhere_sql_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableRef.existsWhere_sql_sound
+
+/-- info: 'Lanes.Db.TableRef.scanWhere_sql_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableRef.scanWhere_sql_sound
+
+/-- info: 'Lanes.Db.TableRef.insert_sql_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableRef.insert_sql_sound
+
+/-- info: 'Lanes.Db.TableRef.upsert_sql_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableRef.upsert_sql_sound
+
+/-- info: 'Lanes.Db.TableRef.replace_sql_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableRef.replace_sql_sound
+
+/-- info: 'Lanes.Db.TableRef.patch_sql_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableRef.patch_sql_sound
+
+/-- info: 'Lanes.Db.TableRef.delete_sql_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableRef.delete_sql_sound
+
+/-- info: 'Lanes.Db.TableRef.updateWhere_sql_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableRef.updateWhere_sql_sound
+
+/-- info: 'Lanes.Db.TableRef.deleteWhere_sql_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableRef.deleteWhere_sql_sound
+
+-- Lanes.Db.JobsSound
+/-- info: 'Lanes.Db.Jobs.Queue.addMsSat_ge' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.addMsSat_ge
+
+/-- info: 'Lanes.Db.Jobs.Queue.spent_zero_attempts_false' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.spent_zero_attempts_false
+
+/-- info: 'Lanes.Db.Jobs.Queue.claimedSafe_no_wrap' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.claimedSafe_no_wrap
+
+/-- info: 'Lanes.Db.Jobs.Queue.finishedSafe_no_wrap' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.finishedSafe_no_wrap
+
+/-- info: 'Lanes.Db.Jobs.Queue.enqueue_headroom' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.enqueue_headroom
+
+/-- info: 'Lanes.Db.Jobs.Queue.claimSafe_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.claimSafe_keeps
+
+/-- info: 'Lanes.Db.Jobs.Queue.claimSafe_deadLetters_poison' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.claimSafe_deadLetters_poison
+
+/-- info: 'Lanes.Db.Jobs.Queue.finishAllSafe_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.finishAllSafe_keeps
+
+/-- info: 'Lanes.Db.Jobs.Queue.finishAllSafe_isolates' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.finishAllSafe_isolates
+
+/-- info: 'Lanes.Db.Jobs.Queue.pruneTerminalBefore_preserves_pending' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.pruneTerminalBefore_preserves_pending
+
+-- Lanes.Db.OnceSound
+/-- info: 'Lanes.Db.Keys.pruneBefore_preserves_recent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Keys.pruneBefore_preserves_recent

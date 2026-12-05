@@ -318,9 +318,37 @@ namespace Config
 
 variable (cfg : Config)
 
+/-- Clamp a `Nat` millisecond duration into `[0, Int64.maxValue]` so `Int64.ofNat` never wraps
+negative on large `lease_ms`, `claim_ms`, or `backoff_max_ms`. -/
+def clampMs (n : Nat) : Int64 :=
+  Int64.ofNat (min n Int64.maxValue.toInt.toNat)
+
+/-- Saturating signed 64-bit millisecond addition: when `delta_ms > 0` would overflow
+`Int64.maxValue`, clamps to `Int64.maxValue` instead of wrapping negative into an infinite tight
+loop. -/
+def addMsSat (now_ms delta_ms : Int64) : Int64 :=
+  if 0 < delta_ms.toInt && Int64.maxValue.toInt - delta_ms.toInt < now_ms.toInt then
+    Int64.maxValue
+  else
+    now_ms + delta_ms
+
+/-- Remaining attempt budget after subtracting `claim` duration from `attempt_ms`. -/
+def attemptBudgetMs (attempt_ms claim_elapsed_ms : Nat) : Nat :=
+  attempt_ms - claim_elapsed_ms
+
+/-- Effective attempt limit, normalized to at least `1` so `attempts_max := 0` never dead-letters a
+job before its first attempt. -/
+def attemptsMax : Nat :=
+  max 1 cfg.attempts_max
+
 def backoff (attempts : Int64) : Int64 :=
   let shift := min (attempts.toInt.toNat - 1) 30
   Int64.ofNat (min cfg.backoff_max_ms (cfg.backoff_ms * 2 ^ shift))
+
+/-- Backoff clamped to `[0, Int64.maxValue]`. -/
+def backoffClamped (attempts : Int64) : Int64 :=
+  let shift := min (attempts.toInt.toNat - 1) 30
+  clampMs (min cfg.backoff_max_ms (cfg.backoff_ms * 2 ^ shift))
 
 /-- A note, without `NUL` (which text may not hold) and within `note_max`. -/
 def clean (why : String) : String :=
@@ -328,13 +356,19 @@ def clean (why : String) : String :=
 
 /-- Whether the job's attempts of this run are all used. -/
 def spent {W : Type} (j : Job W) : Bool :=
-  decide (j.attempts.toInt < 0 ∨ cfg.attempts_max ≤ j.attempts.toInt.toNat)
+  decide (j.attempts.toInt < 0 ∨ cfg.attemptsMax ≤ j.attempts.toInt.toNat)
 
 /-- A due job, as a claim at `now_ms` leaves it: leased for another attempt, or failed if its
 attempts are spent (the last one's lease ran out with no answer recorded). -/
 def claimed {W : Type} (now_ms : Int64) (j : Job W) : Job W :=
   if cfg.spent j then { j with status := .failed, lease := j.lease + 1, note := "no answer to the last attempt" }
   else { j with attempts := j.attempts + 1, lease := j.lease + 1, due_ms := now_ms + Int64.ofNat cfg.lease_ms }
+
+/-- Overflow-safe version of `claimed`: clamps `lease_ms` and saturates `now_ms + lease_ms` at
+`Int64.maxValue` so signed wraparound can never make a leased job immediately due again. -/
+def claimedSafe {W : Type} (now_ms : Int64) (j : Job W) : Job W :=
+  if cfg.spent j then { j with status := .failed, lease := j.lease + 1, note := "no answer to the last attempt" }
+  else { j with attempts := j.attempts + 1, lease := j.lease + 1, due_ms := addMsSat now_ms (clampMs cfg.lease_ms) }
 
 /-- A leased job, as the answer to its attempt leaves it. A periodic job whose `runs` reached
 `Int64.maxValue` is failed instead of wrapping `runs` around. -/
@@ -349,6 +383,20 @@ def finished {W : Type} (now_ms : Int64) (j : Job W) : Verdict → Job W
   | .retry why =>
     if cfg.spent j then { j with lease := j.lease + 1, status := .failed, note := cfg.clean why }
     else { j with lease := j.lease + 1, due_ms := now_ms + cfg.backoff j.attempts, note := cfg.clean why }
+
+/-- Overflow-safe version of `finished`: saturates `now_ms + j.every_ms` and backoff addition at
+`Int64.maxValue` instead of wrapping negative into an infinite tight loop. -/
+def finishedSafe {W : Type} (now_ms : Int64) (j : Job W) : Verdict → Job W
+  | .ok =>
+    if 0 < j.every_ms then
+      if j.runs < Int64.maxValue then
+        { j with lease := j.lease + 1, due_ms := addMsSat now_ms j.every_ms, attempts := 0, note := "", runs := j.runs + 1 }
+      else { j with lease := j.lease + 1, status := .failed, note := "the job's runs reached the limit" }
+    else { j with lease := j.lease + 1, status := .done, note := "" }
+  | .fatal why => { j with lease := j.lease + 1, status := .failed, note := cfg.clean why }
+  | .retry why =>
+    if cfg.spent j then { j with lease := j.lease + 1, status := .failed, note := cfg.clean why }
+    else { j with lease := j.lease + 1, due_ms := addMsSat now_ms (cfg.backoffClamped j.attempts), note := cfg.clean why }
 
 end Config
 
@@ -423,18 +471,34 @@ inductive Enqueued where
   | already (id : Int64)
   deriving DecidableEq, Repr, Hashable
 
+/-- Headroom reserved below `Table.rowBytes_max` on `enqueue` so a near-1MB job can still fit a
+diagnostic failure `note` (up to `200` 4-byte UTF-8 characters = `800` bytes) when transitioning
+to `.failed`. -/
+def noteHeadroom_bytes : Nat := 800
+
+/-- Maximum row size accepted by `enqueue`, leaving `noteHeadroom_bytes` below `Table.rowBytes_max`. -/
+def maxEnqueuedRowBytes : Nat := Table.rowBytes_max - noteHeadroom_bytes
+
+/-- Whether `j`'s row leaves `noteHeadroom_bytes` below `Table.rowBytes_max`. -/
+@[irreducible] def fitsHeadroom (j : Job W) : Bool :=
+  decide (q.table.rowBytes (q.toRow j) ≤ maxEnqueuedRowBytes)
+
 /-- Add the job `id` under `key`, due at `due_ms`, unless a job holds the key. It aborts if
-another job holds the id. -/
+another job holds the id or if the row leaves less than `noteHeadroom_bytes` below
+`Table.rowBytes_max`. -/
 def enqueue (id : Int64) (key : String) (work : W) (due_ms : Int64) (every_ms : Int64 := 0)
     (created_at_ms : Int64 := 0) :
     Txn Enqueued := do
   let job : Job W :=
     { id, key, work, due_ms, status := .pending, attempts := 0, lease := 0, every_ms, created_at_ms }
-  -- A lookup first would hold PostgreSQL's lock on the key's index page across a round trip.
-  if ← q.rows.insert job then pure (.added id)
-  else match ← q.rows.lookup byKey [.text key] 1 with
-    | j :: _ => pure (.already j.id)
-    | [] => .abort "the job's id is taken"
+  if q.fitsHeadroom job then
+    -- A lookup first would hold PostgreSQL's lock on the key's index page across a round trip.
+    if ← q.rows.insert job then pure (.added id)
+    else match ← q.rows.lookup byKey [.text key] 1 with
+      | j :: _ => pure (.already j.id)
+      | [] => .abort "the job's id is taken"
+  else
+    .abort "the job row leaves no headroom for a failure note"
 
 /-- The id of a row of the jobs table, without decoding its payload. -/
 def rowId : Row → Option Int64
@@ -458,6 +522,52 @@ def claim (cfg : Config) (id now_ms : Int64) : Txn (Option (Job W)) := do
     else pure none
   | none => pure none
 
+/-- Rewrite a raw pending/due jobs row whose payload cannot decode into a `.failed` dead-letter row
+with diagnostic `note`, preserving `id`, `key`, `work`, and `created_at_ms`. -/
+def deadLetterRow (cfg : Config) (now_ms : Int64) (why : String) : Row → Option Row
+  | [.int id, .text key, .text work, .int due_ms, .int status, .int attempts, .int lease,
+     .int every_ms, .text _, .int created_at_ms, .int runs] =>
+    if status = Status.pending.code ∧ due_ms ≤ now_ms then
+      let withNote : Row :=
+        [.int id, .text key, .text work, .int due_ms, .int Status.failed.code, .int attempts,
+         .int (lease + 1), .int every_ms, .text (cfg.clean why), .int created_at_ms, .int runs]
+      if q.table.admits withNote then some withNote
+      else
+        let bare : Row :=
+          [.int id, .text key, .text work, .int due_ms, .int Status.failed.code, .int attempts,
+           .int (lease + 1), .int every_ms, .text "", .int created_at_ms, .int runs]
+        if q.table.admits bare then some bare else none
+    else none
+  | _ => none
+
+/-- Poison-pill-safe and overflow-safe claim: reads the raw row without aborting on unreadable
+payloads, dead-lettering poison-pill rows as `.failed` instead of starving the queue, and using
+`claimedSafe` (saturating `Int64` lease arithmetic) for valid jobs. -/
+def claimSafe (cfg : Config) (id now_ms : Int64) : Txn (Option (Job W)) := do
+  match ← Txn.get q.table [.int id] with
+  | none => pure none
+  | some raw =>
+    match q.ofRow raw with
+    | some j =>
+      if j.status = .pending ∧ j.due_ms ≤ now_ms then
+        let j' := cfg.claimedSafe now_ms j
+        if q.table.admits (q.toRow j') then
+          let _ ← q.rows.update j'
+          pure (if j'.status = .pending then some j' else none)
+        else
+          let j'' := { j' with note := "" }
+          if q.table.admits (q.toRow j'') then
+            let _ ← q.rows.update j''
+            pure (if j''.status = .pending then some j'' else none)
+          else pure none
+      else pure none
+    | none =>
+      match q.deadLetterRow cfg now_ms "unreadable job payload" raw with
+      | some dl =>
+        let _ ← Txn.update q.table dl
+        pure none
+      | none => pure none
+
 /-- Record the answer to the attempt `lease` of job `id`: whether it was that job's current
 attempt, and so counted. -/
 def finish (cfg : Config) (id lease now_ms : Int64) (v : Verdict) : Txn Bool := do
@@ -473,6 +583,63 @@ def finishAll (cfg : Config) (now_ms : Int64) : List Outcome → Txn (List Bool)
   | o :: os => do
     let counted ← q.finish cfg o.id o.lease now_ms o.verdict
     return counted :: (← finishAll cfg now_ms os)
+
+/-- Isolated, overflow-safe finish: never aborts on corrupt/unreadable rows or legacy near-1MB rows
+whose failure note would exceed `Table.rowBytes_max` (falling back to an empty note or returning
+`false`), so one bad job never rolls back other completed outcomes in `finishAllSafe`. -/
+def finishSafe (cfg : Config) (id lease now_ms : Int64) (v : Verdict) : Txn Bool := do
+  match ← Txn.get q.table [.int id] with
+  | none => pure false
+  | some raw =>
+    match q.ofRow raw with
+    | none => pure false
+    | some j =>
+      if j.status = .pending ∧ j.lease = lease then
+        let j' := cfg.finishedSafe now_ms j v
+        if q.table.admits (q.toRow j') then q.rows.update j'
+        else
+          let j'' := { j' with note := "" }
+          if q.table.admits (q.toRow j'') then q.rows.update j''
+          else pure false
+      else pure false
+
+/-- Batch finish with per-job abort isolation: records every valid outcome even if another row in
+the batch is corrupt or oversize. -/
+def finishAllSafe (cfg : Config) (now_ms : Int64) : List Outcome → Txn (List Bool)
+  | [] => pure []
+  | o :: os => do
+    let counted ← q.finishSafe cfg o.id o.lease now_ms o.verdict
+    return counted :: (← finishAllSafe cfg now_ms os)
+
+/-- Delete rows whose ids are listed, counting those removed. -/
+def deleteIds : List Row → Txn Nat
+  | [] => pure 0
+  | r :: rs => do
+    let n ← match rowId r with
+      | some id => do if ← Txn.delete q.table [.int id] then pure 1 else pure 0
+      | none => pure 0
+    return n + (← deleteIds rs)
+
+/-- Delete up to `limit` rows of one status `st` with `due_ms < cutoff_ms`, scanning only column 0
+so unreadable dead-letter rows are still pruned. -/
+def pruneStatusBefore (st : Status) (cutoff_ms : Int64) (limit : Nat) : Txn Nat := do
+  if limit == 0 then pure 0
+  else
+    let scan : Scan :=
+      { table := q.table, index := some byDue,
+        eq := [.int st.code],
+        upper := some { value := .int cutoff_ms, inclusive := false },
+        limit := min limit Scan.limit_max }
+    let ids ← Txn.scanCols scan [0]
+    q.deleteIds ids
+
+/-- Prune up to `limit` terminal jobs (`.done`, `.failed`, `.cancelled`) strictly before
+`cutoff_ms` (`due_ms < cutoff_ms`), leaving every `.pending` job untouched. -/
+def pruneTerminalBefore (cutoff_ms : Int64) (limit : Nat) : Txn Nat := do
+  let n1 ← q.pruneStatusBefore .done cutoff_ms limit
+  let n2 ← q.pruneStatusBefore .failed cutoff_ms (limit - n1)
+  let n3 ← q.pruneStatusBefore .cancelled cutoff_ms (limit - n1 - n2)
+  return n1 + n2 + n3
 
 /-- Stop the job under `key` if it has not ended: whether there was one. An attempt out when it
 is cancelled may still take effect; its answer is not counted. -/
@@ -510,12 +677,24 @@ def Queue.handler {W : Type} (q : Queue W) (cfg : Config) : Req → Txn (Ans W)
   | .claim id now_ms => .claimed <$> q.claim cfg id now_ms
   | .finish now_ms outcomes => .finished <$> q.finishAll cfg now_ms outcomes
 
+/-- Hardened worker handler using `claimSafe` (poison-pill dead-lettering + saturating lease) and
+`finishAllSafe` (per-job abort isolation + saturating periodic/backoff arithmetic). -/
+def Queue.safeHandler {W : Type} (q : Queue W) (cfg : Config) : Req → Txn (Ans W)
+  | .due now_ms limit => (Ans.due <$> q.listDue now_ms limit).txn
+  | .claim id now_ms => .claimed <$> q.claimSafe cfg id now_ms
+  | .finish now_ms outcomes => .finished <$> q.finishAllSafe cfg now_ms outcomes
+
 /-- The requests of a worker that are queries, each with the query its transaction embeds. -/
 abbrev WorkerQueries {R B : Type} (worker : R → Txn B) : Type :=
   (r : R) → Option { x : Query B // worker r = x.txn }
 
 /-- The worker's listing is a query. -/
 def Queue.queries {W : Type} (q : Queue W) (cfg : Config) : WorkerQueries (q.handler cfg)
+  | .due now_ms limit => some ⟨Ans.due <$> q.listDue now_ms limit, rfl⟩
+  | _ => none
+
+/-- The hardened worker's listing is a query. -/
+def Queue.safeQueries {W : Type} (q : Queue W) (cfg : Config) : WorkerQueries (q.safeHandler cfg)
   | .due now_ms limit => some ⟨Ans.due <$> q.listDue now_ms limit, rfl⟩
   | _ => none
 
