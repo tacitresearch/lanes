@@ -183,6 +183,37 @@ def offline : Async (List (String × Bool)) := do
     let missing ← fetch "localhost" goodPort (.file (dir / "none.pem"))
     let relayed ← fetch "localhost" (← startRelay goodPort false) trust
     let truncated ← fetch "localhost" (← startRelay goodPort true) trust
+    let nulHost ← Tests.Live.throws (Tls.Session.start trust "localhost\x00.evil.com")
+    let nulChain ← Tests.Live.throws (Tls.Session.startChain trust "localhost\x00.evil.com")
+    let nulIp ← Tests.Live.throws (Tls.Session.start trust "127.0.0.1\x00.evil.com")
+    let nulTrust ← Tests.Live.throws (Tls.Trusted.load (.file ((dir / "ca.pem").toString ++ "\x00.pem")))
+    let nulId ← Tests.Live.throws (Tls.Identity.load ((dir / "good.pem").toString ++ "\x00") (dir / "good.key"))
+    let t1 ← Tls.Trusted.load trust
+    let t2 ← Tls.Trusted.load trust
+    let tRogue ← Tls.Trusted.load (.file (dir / "rogue.pem"))
+    let sameCtx ← Tls.Trusted.same t1 t2
+    let diffCtx := !(← Tls.Trusted.same t1 tRogue)
+    let tasks ← (List.range 4).mapM fun _ => IO.asTask (prio := .dedicated) (Tls.Trusted.load trust)
+    let mut concurrentSame := true
+    for task in tasks do
+      match ← await task with
+      | .ok tk => if !(← Tls.Trusted.same t1 tk) then concurrentSame := false
+      | .error _ => concurrentSame := false
+    let mut repeatedOk := true
+    for _ in [0:3] do
+      if !says (← fetch "localhost" goodPort trust) "hello over tls\n" then repeatedOk := false
+    let rotPath := dir / "rot.pem"
+    let rotTrust := Tls.Trust.file rotPath
+    IO.FS.writeFile rotPath (← IO.FS.readFile (dir / "ca.pem"))
+    let rot1 ← Tls.Trusted.load rotTrust
+    let rotBeforeGood ← fetch "localhost" goodPort rotTrust
+    let rotBeforeForged ← fetch "localhost" forgedPort rotTrust
+    IO.FS.writeFile (dir / "rot.tmp") (← IO.FS.readFile (dir / "rogue.pem"))
+    IO.FS.rename (dir / "rot.tmp") rotPath
+    let rot2 ← Tls.Trusted.load rotTrust
+    let rotChanged := !(← Tls.Trusted.same rot1 rot2)
+    let rotAfterGood ← fetch "localhost" goodPort rotTrust
+    let rotAfterForged ← fetch "localhost" forgedPort rotTrust
     return [
       ("tls: a server whose certificate is for its name is answered, over TLS",
         says byName "hello over tls\n"),
@@ -198,7 +229,14 @@ def offline : Async (List (String × Bool)) := do
       ("tls: an answer framed by the end of the connection is taken once the server says it closes",
         says relayed "hello over tls\n"),
       ("tls: an answer framed by the end of the connection, cut before the server says it closes, \
-        is no answer", truncated.isNone) ]
+        is no answer", truncated.isNone),
+      ("tls: embedded NUL bytes in host names, addresses, or PEM paths are rejected",
+        nulHost && nulChain && nulIp && nulTrust && nulId),
+      ("tls: client SSL_CTX is shared per trust store across sequential and concurrent loads and repeated handshakes",
+        sameCtx && diffCtx && concurrentSame && repeatedOk),
+      ("tls: replacing a trust store file invalidates the cached SSL_CTX",
+        says rotBeforeGood "hello over tls\n" && rotBeforeForged.isNone && rotChanged
+          && rotAfterGood.isNone && says rotAfterForged "hello over tls\n") ]
   finally
     for server in ← relays.get do server.close
     for child in ← children.get do

@@ -83,6 +83,24 @@ def hasTy : Value → Ty → Bool
   | .text s, .text => !s.toList.contains '\x00'
   | _, _ => false
 
+/-- Bytes a value takes as a PostgreSQL text parameter, counting its four-byte length:
+bytes are sent as `\x` and hex, and an integer takes at most 20 bytes. -/
+def wireBytes : Value → Nat
+  | .null => 4
+  | .int _ => 24
+  | .bytes b => 6 + 2 * b.size
+  | .text s => 4 + s.utf8ByteSize
+  | .bool _ => 5
+
+/-- Upper bound on the uncompressed bytes a value takes in a PostgreSQL B-tree index entry,
+counting its varlena header and 8-byte alignment padding. -/
+def indexBytes : Value → Nat
+  | .null => 0
+  | .int _ => 8
+  | .bytes b => ((b.size + 4 + 7) / 8) * 8
+  | .text s => ((s.utf8ByteSize + 4 + 7) / 8) * 8
+  | .bool _ => 8
+
 /-- The order of kinds, for values of different types, which no valid query compares. -/
 def rank : Value → Nat
   | .null => 0
@@ -133,14 +151,43 @@ def identifier (s : String) : Bool :=
   !s.isEmpty && s.length ≤ 63 && (s.toList.all fun c => c.isLower || c.isDigit || c == '_')
     && s.toList.head?.any (fun c => !c.isDigit)
 
+def Index.project (i : Index) (r : Row) : Row := i.columns.map fun n => r.getD n .null
+
 namespace Table
+
+/-- The most uncompressed bytes a primary key or index entry may take in a PostgreSQL B-tree
+page (1/3 of an 8 KiB page, `BTMaxItemSize`). -/
+def indexBytes_max : Nat := 2704
+
+/-- The most wire bytes a row and its key and unique-index parameters may take in one PostgreSQL
+`Bind` message, below `Conn.Config.message_max` (1 MiB). -/
+def rowBytes_max : Nat := 1000000
+
+/-- Upper bound on the uncompressed bytes of a B-tree index tuple holding `vals`. -/
+def indexBytes (vals : Row) : Nat :=
+  8 + (vals.map Value.indexBytes).sum
 
 variable (t : Table)
 
 def keyOf (r : Row) : Row := r.take t.key
 
+/-- Upper bound on the parameter wire bytes of writing `r` to `t` (the row, its key, and each
+unique index's guard parameters). -/
+def rowBytes (r : Row) : Nat :=
+  let base := (r.map Value.wireBytes).sum
+  let key := ((t.keyOf r).map Value.wireBytes).sum
+  let uniques := (t.indexes.filter (·.unique)).map fun i =>
+    key + 2 * ((i.project r).map Value.wireBytes).sum
+  base + key + uniques.sum
+
+def fitsBounds (r : Row) : Bool :=
+  t.rowBytes r ≤ rowBytes_max
+    && indexBytes (t.keyOf r) ≤ indexBytes_max
+    && t.indexes.all fun i => indexBytes (i.project r) ≤ indexBytes_max
+
 def admits (r : Row) : Bool :=
-  r.length == t.columns.length && (t.columns.zip r).all fun (c, v) => c.admits v
+  r.length == t.columns.length && (t.columns.zip r).all (fun (c, v) => c.admits v)
+    && t.fitsBounds r
 
 /-- Whether the column at position `n` is there and never `NULL`. -/
 def required (n : Nat) : Bool := t.columns[n]?.any (!·.nullable)
@@ -155,13 +202,12 @@ def valid : Bool :=
     && t.indexes.all (fun i => identifier i.name && !i.columns.isEmpty && i.columns.all t.required)
     && (t.indexes.map (·.name)).eraseDups.length == t.indexes.length
 
-/-- Whether key values have the key columns' types. -/
+/-- Whether key values have the key columns' types and fit one wire message. -/
 def admitsKey (key : Row) : Bool :=
-  key.length == t.key && ((t.columns.take t.key).zip key).all fun (c, v) => c.admits v
+  key.length == t.key && ((t.columns.take t.key).zip key).all (fun (c, v) => c.admits v)
+    && (key.map Value.wireBytes).sum ≤ rowBytes_max
 
 end Table
-
-def Index.project (i : Index) (r : Row) : Row := i.columns.map fun n => r.getD n .null
 
 /-- A database: the rows of each table, by its name, sorted by primary key, one per key. -/
 structure Db where
