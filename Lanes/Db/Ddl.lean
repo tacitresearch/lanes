@@ -196,7 +196,8 @@ def jobs (name : String := "jobs") : Table :=
 def onceKeys (name : String := "once_keys") : Table :=
   { name, key := 1,
     columns := [{ name := "key", ty := .text }, { name := "answer", ty := .text },
-                { name := "created_at_ms", ty := .int }] }
+                { name := "created_at_ms", ty := .int }],
+    indexes := [{ name := "by_created", columns := [2] }] }
 
 /-- Built-in SQLite sequence table matching `Sqlite.Store.idsTable`. -/
 def sqliteIds : Table :=

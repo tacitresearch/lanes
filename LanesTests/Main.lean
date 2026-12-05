@@ -83,6 +83,7 @@ import LanesTests.Contract
 import LanesTests.Memory
 import LanesTests.MemoryStore
 import LanesTests.Db
+import LanesTests.DbM
 import LanesTests.PostgresTls
 import LanesTests.SigV4
 import LanesTests.S3
@@ -203,7 +204,8 @@ def pure (_ : Unit) : List (String × Bool) :=
       ++ LanesTests.HttpConn.tests ++ LanesTests.WebSocket.tests
       ++ LanesTests.Postgres.vectorTests ++ LanesTests.Postgres.downgradeTests ++ LanesTests.Postgres.tlsTests
       ++ LanesTests.Postgres.endPointTests ++ LanesTests.Postgres.replyTests
-      ++ LanesTests.PostgresSettings.tests ++ LanesTests.Db.tests ++ LanesTests.PostgresMigrations.tests
+      ++ LanesTests.PostgresSettings.tests ++ LanesTests.Db.tests ++ LanesTests.DbM.tests
+      ++ LanesTests.PostgresMigrations.tests
       ++ LanesTests.Memory.tests ++ LanesTests.MemoryStore.tests
       ++ LanesTests.PostgresCores.paths ++ LanesTests.Find.tests ++ LanesTests.Migration.tests ++ LanesTests.ReadOnly.tests
       ++ LanesTests.Ops.tests ++ LanesTests.SigV4.tests ++ LanesTests.S3.tests ++ LanesTests.MultipartModel.tests

@@ -24,5 +24,6 @@ CREATE TABLE placed (
   answer text COLLATE "C" NOT NULL,
   created_at_ms bigint NOT NULL
 );
+CREATE INDEX placed_by_created ON placed (created_at_ms);
 -- The charges' ids (`Shop.Serve.ids`). Each instance takes 1024 at a time.
 CREATE SEQUENCE lanes_ids AS bigint INCREMENT BY 1024 MINVALUE 1 NO CYCLE;

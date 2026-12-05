@@ -576,7 +576,7 @@ def found (rows_max work_max : Nat) : Find.Report :=
   let works := [0, 1].map fun order => Value.text (chargePayload.encode { order, amount := 1, placed_ms := 0 })
   Find.Problem.run { Find.Problem.of (store config)
       [{ name := "every job is under its order's key", holds := charges.rows.Every Keyed }]
-      schema (pools := pools) (now_ms := [0])
+      schema (pools := pools) (now_ms := [0]) (seeds := [0]) (orders := [0])
       (only := [("charges", [("key", []), ("work", works), ("status", [.int 0, .int 2]), ("lease", [.int 0]),
         ("attempts", [.int 0]), ("every_ms", [.int 0]), ("due_ms", [.int 0]), ("note", [.text ""]),
         ("created_at_ms", [.int 0])]),

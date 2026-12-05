@@ -9,6 +9,7 @@ public import Lanes.Db.Basic
 public import Lanes.Db.Call
 public import Lanes.Db.Columns
 public import Lanes.Db.Counts
+public import Lanes.Db.DbM
 public import Lanes.Db.Ddl
 public import Lanes.Db.Footprint
 public import Lanes.Db.Ids
@@ -24,6 +25,7 @@ public import Lanes.Db.ReadOnly
 public import Lanes.Db.Retry
 public import Lanes.Db.Sequenced
 public import Lanes.Db.Store
+public import Lanes.Db.TableMap
 public import Lanes.Db.Txn
 public import Lanes.Db.Version
 public import Lanes.Db.Worker

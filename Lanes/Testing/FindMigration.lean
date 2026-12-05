@@ -40,10 +40,12 @@ def keyedRows (t : Table) : List Row → Bool
   | [] => true
   | r :: rs => rs.all (!Group.clash t r ·) && keyedRows t rs
 
-/-- Every row of each table is one the table admits, and no two have one primary key or one
-value of a unique index. -/
+/-- Every table in `schema` is held by `db`, every row of each table is one the table admits,
+no two rows share a primary key or unique index value, and `db` holds no stray table absent from
+`schema`. -/
 def fits (schema : Schema) (db : Db) : Bool :=
-  schema.all fun t => (db.rows t.name).all t.admits && keyedRows t (db.rows t.name)
+  schema.all (fun t => db.holds t.name && (db.rows t.name).all t.admits && keyedRows t (db.rows t.name)) &&
+    db.tables.all (fun entry => schema.any (·.name == entry.1))
 
 def fitsClause (schema : Schema) : Clause Db where
   name := "the rows fit the tables after the migration"
@@ -53,13 +55,12 @@ def fitsClause (schema : Schema) : Clause Db where
 def binomial (n k : Nat) : Nat := (List.range k).foldl (fun acc i => acc * (n - i) / (i + 1)) 1
 
 /-- How many sublists of at most `k` rows in all, one of each list, lists of these lengths
-have: databases whose keys are taken twice included, so a bound on it may stop a search of few
-keyed databases. -/
+have: databases whose keys are taken twice included. -/
 def count : List Nat → Nat → Nat
   | [], _ => 1
   | n :: rest, k => ((List.range (min n k + 1)).map fun c => binomial n c * count rest (k - c)).sum
 
-/-- A search for a counterexample to a migration's obligation, among the databases made of the
+/-- A search for a migration's obligation, among the databases made of the
 candidate rows of the tables before it. -/
 structure Problem where
   migration : Db.Migration
@@ -119,11 +120,34 @@ def leaf (t : p.Found) (sel : List (List Row)) : p.Found :=
 def start : p.Found :=
   { kinds := { kind := p.migration.name, reads := !p.rewrites } :: p.reaches.map fun c => { kind := reachKind c } }
 
-/-- Every selection is tried, unless there are more than `work_max`: then none is made, and the
-search stops at its bound. -/
+/-- Lazily enumerate keyed row subsets for one table `g`, passing each completed table selection
+to `cont` and stopping as soon as `t.over` becomes `true`. -/
+def exploreTable (g : Group) (cont : List Row → Nat → p.Found → p.Found) :
+    List Cell → List Row → Nat → p.Found → p.Found
+  | _, chosen, 0, t =>
+    if t.over then t else cont chosen.reverse 0 t
+  | [], chosen, rem + 1, t =>
+    if t.over then t else cont chosen.reverse (rem + 1) t
+  | c :: cs, chosen, rem + 1, t =>
+    if t.over then t
+    else
+      let t := exploreTable g cont cs chosen (rem + 1) t
+      if t.over then t
+      else if !p.keyed || chosen.all (!Group.clash g.table · c.row) then
+        exploreTable g cont cs (c.row :: chosen) rem t
+      else t
+
+/-- Lazily enumerate keyed selections across `gs`, checking combinations up to `work_max` without
+materializing the unkeyed Cartesian product or bailing at 0 states when unkeyed `count > work_max`. -/
+def exploreTables : List Group → List (List Row) → Nat → p.Found → p.Found
+  | [], acc, _, t => p.leaf t acc.reverse
+  | g :: gs, acc, rem, t =>
+    if t.over then t
+    else p.exploreTable g (fun chosen rem' t' => exploreTables gs (chosen :: acc) rem' t') g.cells [] rem t
+
+/-- Lazily check every keyed selection of at most `rows_max` rows up to `work_max`. -/
 def search : p.Found :=
-  if p.work_max < count (p.candidates.map (·.length)) p.rows_max then { kinds := [], stopped := true }
-  else (selections p.candidates p.rows_max).foldl p.leaf p.start
+  p.exploreTables p.tables [] p.rows_max p.start
 
 /-- The tables after the migration, holding no candidate row: how a database after it is shown. -/
 def afterTables : List Group :=

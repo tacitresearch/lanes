@@ -577,7 +577,7 @@ theorem delete_all {P : Op → Prop} (key : κ) (h : P (.delete t.table (k.encod
   t.delete_all (k.encode key) h
 
 theorem getMany_all [Scalar κ] {P : Op → Prop} (keys : List κ)
-    (limit : Nat := min keys.length Scan.limit_max) (order : Order := .asc)
+    (limit : Nat := min keys.length Scan.in_max) (order : Order := .asc)
     (h : ∀ vs, k.singleValues keys = some vs →
       P (.scan { table := t.table, mem := some (0, vs), order, limit })) :
     (k.getMany keys limit order).All P := by
@@ -595,7 +595,7 @@ theorem wp_getForUpdate (key : κ) (post : Option α → Db → Prop) (db : Db) 
 theorem wp_delete (key : κ) (post : Bool → Db → Prop) (db : Db) :
     (k.delete key).wp post db ↔ (t.delete (k.encode key)).wp post db := .rfl
 
-theorem wp_getMany [Scalar κ] (keys : List κ) (limit : Nat := min keys.length Scan.limit_max)
+theorem wp_getMany [Scalar κ] (keys : List κ) (limit : Nat := min keys.length Scan.in_max)
     (order : Order := .asc) (post : List α → Db → Prop) (db : Db) :
     (k.getMany keys limit order).wp post db ↔
       ∀ vs, k.singleValues keys = some vs →

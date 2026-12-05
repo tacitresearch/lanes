@@ -34,10 +34,14 @@ namespace Keys
 
 variable {A : Type} (k : Keys A)
 
+/-- Secondary index on `created_at_ms` for bounded TTL pruning (`pruneBefore`). -/
+def byCreated : Index := { name := "by_created", columns := [2] }
+
 def table : Table :=
   { name := k.name, key := 1,
     columns := [{ name := "key", ty := .text }, { name := "answer", ty := .text },
-                { name := "created_at_ms", ty := .int }] }
+                { name := "created_at_ms", ty := .int }],
+    indexes := [byCreated] }
 
 def ofRow : Row → Option (String × A × Int64)
   | [.text key, .text answer, .int created_at_ms] => (k.payload.decode answer).map (key, ·, created_at_ms)
@@ -58,6 +62,28 @@ def once (key : String) (body : Txn A) (now_ms : Int64 := 0) : Txn A := do
     let a ← body
     if ← k.rows.insert (key, a, now_ms) then pure a
     else .abort s!"the key {key} was taken in its own transaction"
+
+/-- Delete rows whose keys are listed, returning how many were removed. -/
+def deleteKeys : List Row → Txn Nat
+  | [] => pure 0
+  | r :: rs => do
+    let n ← match r with
+      | [.text key] => do if ← Txn.delete k.table [.text key] then pure 1 else pure 0
+      | _ => pure 0
+    return n + (← deleteKeys rs)
+
+/-- Delete up to `limit` idempotency keys strictly older than `cutoff_ms` (`created_at_ms < cutoff_ms`),
+returning how many rows were removed. Scans only the key column so unreadable answers cannot block
+pruning. -/
+def pruneBefore (cutoff_ms : Int64) (limit : Nat) : Txn Nat := do
+  if limit == 0 then pure 0
+  else
+    let scan : Scan :=
+      { table := k.table, index := some byCreated,
+        upper := some { value := .int cutoff_ms, inclusive := false },
+        limit := min limit Scan.limit_max }
+    let keys ← Txn.scanCols scan [0]
+    k.deleteKeys keys
 
 end Keys
 
