@@ -75,9 +75,37 @@ import Lanes.Web.JobsJson
 /-- info: 'Lanes.Db.Memory.Held.call_tabled' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Memory.Held.call_tabled
 
+-- Lanes.Db.Ddl
+/-- info: 'Lanes.Db.Ddl.postgresTableStmts_length' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Ddl.postgresTableStmts_length
+
+/-- info: 'Lanes.Db.Ddl.sqliteTableStmts_length' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Ddl.sqliteTableStmts_length
+
+/-- info: 'Lanes.Db.Ddl.postgresCreateTable_mem_schemaStmts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Ddl.postgresCreateTable_mem_schemaStmts
+
+/-- info: 'Lanes.Db.Ddl.postgresCreateIndex_mem_schemaStmts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Ddl.postgresCreateIndex_mem_schemaStmts
+
+/-- info: 'Lanes.Db.Ddl.sqliteCreateTable_mem_schemaStmts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Ddl.sqliteCreateTable_mem_schemaStmts
+
+/-- info: 'Lanes.Db.Ddl.sqliteCreateIndex_mem_schemaStmts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Ddl.sqliteCreateIndex_mem_schemaStmts
+
+/-- info: 'Lanes.Db.Ddl.postgresSchemaDdl_nonempty' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Ddl.postgresSchemaDdl_nonempty
+
+/-- info: 'Lanes.Db.Ddl.sqliteSchemaDdl_nonempty' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Ddl.sqliteSchemaDdl_nonempty
+
 -- Lanes.Db.Migration
 /-- info: 'Lanes.Db.Migration.holds_apply' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Migration.holds_apply
+
+/-- info: 'Lanes.Db.MigrationOp.holds_applyAll' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.MigrationOp.holds_applyAll
 
 -- Lanes.Db.MigrationSound
 /-- info: 'Lanes.Db.Migration.rows_apply' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -85,6 +113,9 @@ import Lanes.Web.JobsJson
 
 /-- info: 'Lanes.Db.Db.holds_create' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Db.holds_create
+
+/-- info: 'Lanes.Db.MigrationOp.tabled_applyLayoutAll' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.MigrationOp.tabled_applyLayoutAll
 
 /-- info: 'Lanes.Db.Memory.Held.migrate_tabled' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Memory.Held.migrate_tabled

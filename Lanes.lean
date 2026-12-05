@@ -26,6 +26,7 @@ public import Lanes.Db.Check
 public import Lanes.Db.Columns
 public import Lanes.Db.Contract
 public import Lanes.Db.Counts
+public import Lanes.Db.Ddl
 public import Lanes.Db.Ids
 public import Lanes.Db.Jobs
 public import Lanes.Db.Live

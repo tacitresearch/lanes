@@ -232,29 +232,28 @@ def statement (o : Op) : Statement :=
   let (sql, params) := (opSql o).run []
   { sql, params, prepare := !o.hasMem }
 
-/-- A table's `CREATE TABLE`, then a `CREATE INDEX` for each of its indexes. -/
+/-- A table's `CREATE TABLE` (with any foreign keys), then a `CREATE INDEX` for each of its
+indexes. -/
 def create (t : Table) : List Statement :=
-  let cols := t.columns.map fun c => s!"{quote c.name} {tySql c.ty}{if c.nullable then "" else " NOT NULL"}"
-  let key := s!"PRIMARY KEY ({", ".intercalate ((keyCols t).map (colName t))})"
-  { sql := s!"CREATE TABLE {quote t.name} ({", ".intercalate (cols ++ [key])})" } ::
-    t.indexes.map fun i =>
-      { sql := s!"CREATE {if i.unique then "UNIQUE " else ""}INDEX {quote (t.name ++ "_" ++ i.name)} ON {quote t.name} ({", ".intercalate (i.columns.map (colName t))})" }
+  (Db.Ddl.postgresTableStmts t).map fun sql => { sql }
 
 /-! ## Migrations, checked against the schema -/
 
 /-- The columns of the tables of the current schema, from the catalog, in order; for a text
-column, its collation and the database's encoding, which together give its order. -/
+column, its collation and the database's encoding, which together give its order; plus the
+column's default expression for rolling-deploy compatibility checks (`allowExtraColumns`). -/
 def columnsQuery : Statement :=
-  { sql := "SELECT table_name::text, column_name::text, data_type::text, is_nullable::text, collation_name::text, CASE WHEN data_type = 'text' THEN current_setting('server_encoding') END FROM information_schema.columns WHERE table_schema = current_schema() ORDER BY table_name, ordinal_position" }
+  { sql := "SELECT table_name::text, column_name::text, data_type::text, is_nullable::text, collation_name::text, CASE WHEN data_type = 'text' THEN current_setting('server_encoding') END, column_default::text FROM information_schema.columns WHERE table_schema = current_schema() ORDER BY table_name, ordinal_position" }
 
 /-- The primary keys' columns, in order. -/
 def keysQuery : Statement :=
   { sql := "SELECT tc.table_name::text, kcu.column_name::text FROM information_schema.table_constraints tc JOIN information_schema.key_column_usage kcu ON kcu.constraint_schema = tc.constraint_schema AND kcu.constraint_name = tc.constraint_name WHERE tc.constraint_type = 'PRIMARY KEY' AND tc.table_schema = current_schema() ORDER BY tc.table_name, kcu.ordinal_position" }
 
 /-- The secondary and unique indexes of the current schema, with their key column names in order
-(excluding partial indexes, expression indexes, and `INCLUDE` non-key columns). -/
+(excluding `INCLUDE` non-key columns) and a 5th boolean flag indicating whether the index is plain
+(neither partial nor an expression index). -/
 def indexesQuery : Statement :=
-  { sql := "SELECT t.relname::text, i.relname::text, ix.indisunique::text, COALESCE(string_agg(a.attname, ',' ORDER BY k.ord), '')::text FROM pg_index ix JOIN pg_class t ON t.oid = ix.indrelid JOIN pg_class i ON i.oid = ix.indexrelid JOIN pg_namespace n ON n.oid = t.relnamespace JOIN LATERAL unnest(ix.indkey) WITH ORDINALITY AS k(attnum, ord) ON k.ord <= ix.indnkeyatts JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum WHERE n.nspname = current_schema() AND NOT ix.indisprimary AND ix.indisvalid AND ix.indpred IS NULL AND ix.indexprs IS NULL AND NOT (0 = ANY(ix.indkey::int2[])) GROUP BY t.relname, i.relname, ix.indisunique ORDER BY t.relname, i.relname" }
+  { sql := "SELECT t.relname::text, i.relname::text, ix.indisunique::text, COALESCE(string_agg(a.attname, ',' ORDER BY k.ord), '')::text, (ix.indpred IS NULL AND ix.indexprs IS NULL AND NOT (0 = ANY(ix.indkey::int2[])))::text FROM pg_index ix JOIN pg_class t ON t.oid = ix.indrelid JOIN pg_class i ON i.oid = ix.indexrelid JOIN pg_namespace n ON n.oid = t.relnamespace LEFT JOIN LATERAL unnest(ix.indkey) WITH ORDINALITY AS k(attnum, ord) ON k.ord <= ix.indnkeyatts AND k.attnum > 0 LEFT JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum WHERE n.nspname = current_schema() AND NOT ix.indisprimary AND ix.indisvalid GROUP BY t.relname, i.relname, ix.indisunique, (ix.indpred IS NULL), (ix.indexprs IS NULL), (0 = ANY(ix.indkey::int2[])) ORDER BY t.relname, i.relname" }
 
 def catalogType : Ty → String
   | .int => "bigint"
@@ -322,30 +321,109 @@ def Plan.steps (hashColumn : Bool) (fill pending : List (String × String)) :
         ++ [(name, s!"INSERT INTO {migrationsTable} (name, sha256) VALUES ($1, $2)",
           [some name, some (Sha256.hexOf text)])]
 
-/-- Every declared secondary and unique index of `schema` must exist in the catalog with the same
-column order and (when declared unique) uniqueness. -/
+/-- One unit of migration execution: either atomic inside a single transaction or
+non-transactional (autocommit, e.g. for `-- lanes: no-transaction` / `CREATE INDEX CONCURRENTLY`). -/
+inductive Plan.Unit where
+  | transactional (steps : List (String × String × List (Option String)))
+  | nonTransactional (name : String) (statements : List (String × String))
+      (record : String × String × List (Option String))
+  deriving DecidableEq, Repr
+
+/-- Partition a migration run into transactional batches and individual non-transactional
+migrations (marked with `-- lanes: no-transaction`), preserving migration order. -/
+def Plan.units (hashColumn : Bool) (fill pending : List (String × String)) : List Plan.Unit :=
+  let setup : List (String × String × List (Option String)) :=
+    (if hashColumn then [] else
+      [("the hash column", s!"ALTER TABLE {migrationsTable} ADD COLUMN sha256 text COLLATE \"C\"", [])])
+      ++ fill.map (fun (name, hash) =>
+        (name, s!"UPDATE {migrationsTable} SET sha256 = $2 WHERE name = $1", [some name, some hash]))
+  let rec go (curTx : List (String × String × List (Option String))) (acc : List Plan.Unit) :
+      List (String × String) → List Plan.Unit
+    | [] =>
+      let final := if curTx.isEmpty then acc else acc ++ [.transactional curTx]
+      final
+    | (name, text) :: rest =>
+      let record := (name, s!"INSERT INTO {migrationsTable} (name, sha256) VALUES ($1, $2)",
+        [some name, some (Sha256.hexOf text)])
+      if MigrationText.noTransaction text then
+        let acc := if curTx.isEmpty then acc else acc ++ [.transactional curTx]
+        let stmts := (MigrationText.statements text).map fun sql => (s!"{name}: {sql}", sql)
+        go [] (acc ++ [.nonTransactional name stmts record]) rest
+      else
+        let txStmts := (MigrationText.statements text).map (fun sql => (s!"{name}: {sql}", sql, []))
+          ++ [record]
+        go (curTx ++ txStmts) acc rest
+  go setup [] pending
+
+def isPgTrue (s : String) : Bool := s == "true" || s == "t"
+
+structure ParsedIndex where
+  table : String
+  name : String
+  unique : Bool
+  cols : String
+  plain : Bool
+
+def parseIndexRow : List (Option String) → Option ParsedIndex
+  | [some tbl, some idxName, some uniq, some gotCols] =>
+    some { table := tbl, name := idxName, unique := isPgTrue uniq, cols := gotCols, plain := true }
+  | [some tbl, some idxName, some uniq, some gotCols, some plain] =>
+    some { table := tbl, name := idxName, unique := isPgTrue uniq, cols := gotCols, plain := isPgTrue plain }
+  | _ => none
+
+/-- Every declared secondary and unique index of `schema` must exist in the catalog as a plain
+index with the exact same column order and uniqueness (a `UNIQUE` index does not satisfy a
+declared non-unique index), and no undeclared (including partial or expression) `UNIQUE` index
+may exist on any declared table. -/
 def indexesDiff (schema : Schema) (rows : List (List (Option String))) : List String :=
+  let parsed := rows.filterMap parseIndexRow
   schema.flatMap fun t =>
-    t.indexes.filterMap fun idx =>
-      let cols := ",".intercalate (idx.columns.map fun n => (t.columns[n]?.map (·.name)).getD "")
-      let found := rows.any fun
-        | [some tbl, some _, some uniq, some gotCols] =>
-          tbl == t.name && gotCols == cols && (!idx.unique || uniq == "true")
-        | _ => false
+    let ours := parsed.filter (·.table == t.name)
+    let colStr (idx : Index) : String :=
+      ",".intercalate (idx.columns.map fun n => (t.columns[n]?.map (·.name)).getD "")
+    let missing := t.indexes.filterMap fun idx =>
+      let cols := colStr idx
+      let found := ours.any fun r => r.plain && r.cols == cols && r.unique == idx.unique
       if found then none
       else some s!"index missing: {t.name}, {idx.name} ({cols}){if idx.unique then ", UNIQUE" else ""}"
+    let declaredUniques := (t.indexes.filter (·.unique)).map colStr
+    let extraUniques := ours.filterMap fun r =>
+      if !r.unique then none
+      else if r.plain && declaredUniques.contains r.cols then none
+      else
+        let detail := if r.plain then "" else " (partial or expression)"
+        some s!"unique index not declared: {t.name}, {r.name} ({r.cols}){detail}"
+    missing ++ extraUniques
 
 /-- How the catalog's answers differ from the schema's: rows the schema has and the database
 not, and rows the database has and the schema not, including primary-key column order. Empty when
-they agree. The internal tables (`migrationsTable`, `announcedTable`) are left out. -/
+they agree. The internal tables (`migrationsTable`, `announcedTable`) are left out. When
+`allowExtraColumns` is true (opt-in for rolling deploys), extra nullable or defaulted columns on
+declared tables are accepted while missing declared columns, type/nullability mismatches, key
+mismatches, and index mismatches are still refused. -/
 def catalogDiff (schema : Schema) (columns keys : List (List (Option String)))
-    (indexes : Option (List (List (Option String))) := none) : List String :=
+    (indexes : Option (List (List (Option String))) := none)
+    (allowExtraColumns : Bool := false) : List String :=
   let render := fun (r : List (Option String)) => ", ".intercalate (r.map fun v => v.getD "NULL")
   let ours := fun (rows : List (List (Option String))) =>
     rows.filter fun r => r.head? != some (some migrationsTable) && r.head? != some (some announcedTable)
-  let diff := fun (what : String) (want got : List (List (Option String))) =>
-    (want.filter (!got.contains ·)).map (s!"{what} missing: " ++ render ·)
-      ++ (got.filter (!want.contains ·)).map (s!"{what} not declared: " ++ render ·)
+  let normCols := (ours columns).map fun r =>
+    if r.length == 7 then (r.take 6, (r[6]?).join.isSome) else (r, false)
+  let wantCols := expectedColumns schema
+  let gotBaseCols := normCols.map (·.1)
+  let missingCols := (wantCols.filter (!gotBaseCols.contains ·)).map (s!"column missing: " ++ render ·)
+  let extraCols := normCols.filterMap fun (base, hasDefault) =>
+    if wantCols.contains base then none
+    else if !allowExtraColumns then some ("column not declared: " ++ render base)
+    else
+      match base with
+      | [some tbl, some colName, _, some nullable, _, _] =>
+        match schema.find? (·.name == tbl) with
+        | some t =>
+          if !t.columns.any (·.name == colName) && (nullable == "YES" || hasDefault) then none
+          else some ("column not declared: " ++ render base)
+        | none => some ("column not declared: " ++ render base)
+      | _ => some ("column not declared: " ++ render base)
   let gotKeys := ours keys
   let keyOrderDiffs := schema.filterMap fun t =>
     let want := (t.columns.take t.key).map (·.name)
@@ -358,17 +436,18 @@ def catalogDiff (schema : Schema) (columns keys : List (List (Option String)))
     match r with
     | [some tbl, some _] => !schema.any (·.name == tbl)
     | _ => true).map (s!"key not declared: " ++ render ·)
-  diff "column" (expectedColumns schema) (ours columns)
+  missingCols ++ extraCols
     ++ keyOrderDiffs ++ extraKeys
     ++ (indexes.map (indexesDiff schema) |>.getD [])
 
 /-- `catalogDiff` of the schema's own tables: a table of the database that the schema does not
 name is left out, as another application's may share the database. -/
 def tablesDiff (schema : Schema) (columns keys : List (List (Option String)))
-    (indexes : Option (List (List (Option String))) := none) : List String :=
+    (indexes : Option (List (List (Option String))) := none)
+    (allowExtraColumns : Bool := false) : List String :=
   let declared := fun (rows : List (List (Option String))) =>
     rows.filter fun r => schema.any fun t => r.head? == some (some t.name)
-  catalogDiff schema (declared columns) (declared keys) (indexes.map declared)
+  catalogDiff schema (declared columns) (declared keys) (indexes.map declared) allowExtraColumns
 
 /-! ## The sequence ids are drawn from -/
 

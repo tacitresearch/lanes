@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import LanesCli.Args
 import LanesCli.Lint
 import LanesCli.New
+import LanesCli.Schema
 
 /-! The `lanes` command. -/
 
@@ -29,6 +30,9 @@ Usage:
       build's failure when the driver did not build.
   lanes stats
       Print the total no committed file holds: trusted lines.
+  lanes schema <ddl|diff|check|help> [args...]
+      Generate canonical DDL for built-in framework tables, diff SQL files, or validate
+      migrations (including `-- lanes: no-transaction` directives for CONCURRENTLY).
 "
 
 /-- The total no committed file holds, since it would change with every item. -/
@@ -82,3 +86,4 @@ def main (args : List String) : IO UInt32 := do
     let child ← IO.Process.spawn { cmd := "lake", args := #["test"] }
     return (← child.wait)
   | .ok (.check true) => checkJson
+  | .ok (.schema cmd) => Schema.run cmd

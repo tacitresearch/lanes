@@ -65,12 +65,37 @@ structure Index where
   unique : Bool := false
   deriving DecidableEq, Repr, Hashable
 
+/-- Action taken on child rows when a referenced parent row is deleted. -/
+inductive OnDelete where
+  | restrict
+  | cascade
+  | setNull
+  | noAction
+  deriving DecidableEq, Repr, Hashable
+
+/-- A foreign key constraint referencing another table's columns. -/
+structure ForeignKey where
+  /-- Positions in this table's `columns`. -/
+  columns : List Nat
+  /-- Referenced table name. -/
+  refTable : String
+  /-- Referenced column names in `refTable`, matching `columns` in order. -/
+  refColumns : List String
+  /-- Action taken when a referenced row is deleted. -/
+  onDelete : OnDelete := .restrict
+  /-- Optional explicit constraint name. -/
+  name : Option String := none
+  deriving DecidableEq, Repr, Hashable
+
 structure Table where
   name : String
   columns : List Column
   /-- The primary key is the first `key` columns. -/
   key : Nat
   indexes : List Index := []
+  foreignKeys : List ForeignKey := []
+  /-- Whether writes to this table should be announced for live queries. -/
+  live : Bool := false
   deriving DecidableEq, Repr, Hashable
 
 /-- The tables of a database. -/
@@ -151,6 +176,9 @@ def identifier (s : String) : Bool :=
   !s.isEmpty && s.length ≤ 63 && (s.toList.all fun c => c.isLower || c.isDigit || c == '_')
     && s.toList.head?.any (fun c => !c.isDigit)
 
+/-- Column names reserved by PostgreSQL system columns on every table. -/
+def reservedColumns : List String := ["xmin", "xmax", "ctid", "cmin", "cmax", "tableoid"]
+
 def Index.project (i : Index) (r : Row) : Row := i.columns.map fun n => r.getD n .null
 
 namespace Table
@@ -195,12 +223,24 @@ def required (n : Nat) : Bool := t.columns[n]?.any (!·.nullable)
 /-- The cells a scan or a key read may name: the key's and every index's columns. -/
 def named (n : Nat) : Bool := n < t.key || t.indexes.any (·.columns.contains n)
 
+/-- Whether a foreign key constraint is well-formed against `t`. -/
+def foreignKeyValid (fk : ForeignKey) : Bool :=
+  !fk.columns.isEmpty && fk.columns.length == fk.refColumns.length
+    && fk.columns.eraseDups.length == fk.columns.length
+    && fk.refColumns.eraseDups.length == fk.refColumns.length
+    && fk.columns.all (fun n => n < t.columns.length
+        && (fk.onDelete != .setNull || t.columns[n]?.any (·.nullable)))
+    && identifier fk.refTable && fk.refColumns.all identifier
+    && fk.name.all identifier
+
 def valid : Bool :=
-  identifier t.name && t.columns.all (identifier ·.name)
+  identifier t.name && t.columns.all (fun c => identifier c.name && !reservedColumns.contains c.name)
     && (t.columns.map (·.name)).eraseDups.length == t.columns.length
     && 0 < t.key && t.key ≤ t.columns.length && (List.range t.key).all t.required
-    && t.indexes.all (fun i => identifier i.name && !i.columns.isEmpty && i.columns.all t.required)
+    && t.indexes.all (fun i => identifier i.name && t.name.length + 1 + i.name.length ≤ 63
+        && !i.columns.isEmpty && i.columns.all t.required)
     && (t.indexes.map (·.name)).eraseDups.length == t.indexes.length
+    && t.foreignKeys.all t.foreignKeyValid
 
 /-- Whether key values have the key columns' types and fit one wire message. -/
 def admitsKey (key : Row) : Bool :=
@@ -208,6 +248,20 @@ def admitsKey (key : Row) : Bool :=
     && (key.map Value.wireBytes).sum ≤ rowBytes_max
 
 end Table
+
+/-- Whether every table in `schema` is valid, table names are distinct, and every foreign key
+references declared columns of matching types in `schema`. -/
+def Schema.valid (schema : Schema) : Bool :=
+  schema.all (·.valid)
+    && (schema.map (·.name)).eraseDups.length == schema.length
+    && schema.all fun t => t.foreignKeys.all fun fk =>
+      match schema.find? (·.name == fk.refTable) with
+      | none => false
+      | some ref =>
+        (fk.columns.zip fk.refColumns).all fun (colIdx, refName) =>
+          match t.columns[colIdx]?, ref.columns.find? (·.name == refName) with
+          | some c, some rc => c.ty == rc.ty
+          | _, _ => false
 
 /-- A database: the rows of each table, by its name, sorted by primary key, one per key. -/
 structure Db where
@@ -225,6 +279,18 @@ def holds (db : Db) (name : String) : Bool := db.tables.any (·.1 == name)
 /-- The rows of the table `name`, replaced; a database that does not hold it is left as it was. -/
 def setRows (db : Db) (name : String) (rows : List Row) : Db :=
   { tables := db.tables.map fun (n, rs) => if n == name then (n, rows) else (n, rs) }
+
+/-- The database without table `name`. -/
+def drop (db : Db) (name : String) : Db :=
+  { tables := db.tables.filter (·.1 != name) }
+
+/-- The database with table `oldName` renamed to `newName`. If `oldName` is not held or equals
+`newName`, the database is left as it was. -/
+def rename (db : Db) (oldName newName : String) : Db :=
+  if oldName == newName || !db.holds oldName then db
+  else
+    { tables := (db.tables.filter (·.1 != newName)).map fun (n, rs) =>
+        if n == oldName then (newName, rs) else (n, rs) }
 
 end Db
 

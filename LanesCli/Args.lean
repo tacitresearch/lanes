@@ -25,12 +25,33 @@ structure LintArgs where
   json : Bool := false
   deriving DecidableEq, Repr
 
+inductive SchemaDialect where
+  | postgres
+  | sqlite
+  deriving DecidableEq, Repr
+
+inductive SchemaBuiltin where
+  | auth
+  | jobs
+  | once
+  | announced
+  | all
+  deriving DecidableEq, Repr
+
+inductive SchemaCommand where
+  | help
+  | ddl (dialect : SchemaDialect) (builtin : SchemaBuiltin) (ifAbsent : Bool)
+  | diff (beforePath afterPath : String)
+  | check (dirPath : String)
+  deriving DecidableEq, Repr
+
 inductive Command where
   | help
   | new (args : NewArgs)
   | lint (args : LintArgs)
   | check (json : Bool)
   | stats
+  | schema (cmd : SchemaCommand)
   deriving DecidableEq, Repr
 
 private def parseNewFlags (name : String) :
@@ -98,12 +119,53 @@ def parseStats : List String → Except String Unit
     if arg.startsWith "-" then throw s!"lanes stats: unknown flag '{arg}'"
     else throw s!"lanes stats: unexpected argument '{arg}'"
 
+private def parseSchemaDdlFlags :
+    List String → SchemaDialect → SchemaBuiltin → Bool → Except String SchemaCommand
+  | [], dialect, builtin, ifAbsent => .ok (.ddl dialect builtin ifAbsent)
+  | ["--dialect"], _, _, _ => throw "lanes schema ddl: --dialect requires postgres or sqlite"
+  | "--dialect" :: "postgres" :: rest, _, builtin, ifAbsent =>
+    parseSchemaDdlFlags rest .postgres builtin ifAbsent
+  | "--dialect" :: "sqlite" :: rest, _, builtin, ifAbsent =>
+    parseSchemaDdlFlags rest .sqlite builtin ifAbsent
+  | "--dialect" :: v :: _, _, _, _ =>
+    throw s!"lanes schema ddl: unknown dialect '{v}' (expected postgres or sqlite)"
+  | ["--builtin"], _, _, _ => throw "lanes schema ddl: --builtin requires auth, jobs, once, announced, or all"
+  | "--builtin" :: "auth" :: rest, dialect, _, ifAbsent =>
+    parseSchemaDdlFlags rest dialect .auth ifAbsent
+  | "--builtin" :: "jobs" :: rest, dialect, _, ifAbsent =>
+    parseSchemaDdlFlags rest dialect .jobs ifAbsent
+  | "--builtin" :: "once" :: rest, dialect, _, ifAbsent =>
+    parseSchemaDdlFlags rest dialect .once ifAbsent
+  | "--builtin" :: "announced" :: rest, dialect, _, ifAbsent =>
+    parseSchemaDdlFlags rest dialect .announced ifAbsent
+  | "--builtin" :: "all" :: rest, dialect, _, ifAbsent =>
+    parseSchemaDdlFlags rest dialect .all ifAbsent
+  | "--builtin" :: v :: _, _, _, _ =>
+    throw s!"lanes schema ddl: unknown builtin '{v}' (expected auth, jobs, once, announced, or all)"
+  | "--if-not-exists" :: rest, dialect, builtin, _ =>
+    parseSchemaDdlFlags rest dialect builtin true
+  | arg :: _, _, _, _ =>
+    if arg.startsWith "-" then throw s!"lanes schema ddl: unknown flag '{arg}'"
+    else throw s!"lanes schema ddl: unexpected argument '{arg}'"
+
+def parseSchema : List String → Except String SchemaCommand
+  | [] | ["help"] | ["--help"] | ["-h"] => .ok .help
+  | "ddl" :: rest => parseSchemaDdlFlags rest .postgres .all false
+  | "diff" :: [a, b] => .ok (.diff a b)
+  | "diff" :: _ => throw "lanes schema diff: expected <before.sql> <after.sql>"
+  | "check" :: [dir] => .ok (.check dir)
+  | "check" :: _ => throw "lanes schema check: expected <migrations-dir>"
+  | arg :: _ =>
+    if arg.startsWith "-" then throw s!"lanes schema: unknown flag '{arg}'"
+    else throw s!"lanes schema: unknown subcommand '{arg}'"
+
 def parseArgs : List String → Except String Command
   | [] | ["--help"] | ["-h"] | ["help"] => .ok .help
   | "new" :: rest => .new <$> parseNew rest
   | "lint" :: rest => .lint <$> parseLint rest
   | "check" :: rest => .check <$> parseCheck rest
   | "stats" :: rest => do parseStats rest; return .stats
+  | "schema" :: rest => .schema <$> parseSchema rest
   | arg :: _ =>
     if arg.startsWith "-" then throw s!"lanes: unknown flag '{arg}'"
     else throw s!"lanes: unknown command '{arg}'"
