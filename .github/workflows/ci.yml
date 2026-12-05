@@ -335,7 +335,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true' && github.event_name != 'merge_group'
     runs-on: macos-latest
-    timeout-minutes: 120
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: lean
@@ -346,9 +346,25 @@ jobs:
         with:
           path: .lake/build
           key: ${{ steps.lean.outputs.build-key }}
+
+  # Two groups (not three, as on Linux) so concurrent PRs stay under GitHub's 5-macOS-job limit.
+  macos-test:
+    needs: [changes, macos]
+    if: needs.changes.outputs.code == 'true' && github.event_name != 'merge_group'
+    runs-on: macos-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [fast, live]
+    name: macos-test (${{ matrix.group }})
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/lean
       - name: Test
-        run: lake test
+        run: lake test -- ${{ matrix.group }}
       - name: Generated app builds and passes its checks
+        if: matrix.group == 'live'
         run: |
           lake exe lanes new demo-app --dir "$RUNNER_TEMP/demo-app" --lanes-path "$GITHUB_WORKSPACE"
           cd "$RUNNER_TEMP/demo-app"
@@ -390,7 +406,7 @@ jobs:
   # succeeded or was skipped: skipped because only documentation changed, since a job whose
   # needs failed is skipped too, but then a job it needs has failed.
   build:
-    needs: [runner, changes, compile, check, oracle, test, app, examples, rookery, macos, windows]
+    needs: [runner, changes, compile, check, oracle, test, app, examples, rookery, macos, macos-test, windows]
     if: always()
     runs-on: ubuntu-latest
     steps:

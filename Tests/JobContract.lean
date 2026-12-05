@@ -114,11 +114,15 @@ def large (_ : Unit) : List (String × Bool) :=
   [report "jobs: a job committed is attempted at least once, or given up, with a crash and answers lost" ⟨true, true, false⟩]
 
 set_option compiler.extract_closed false in
+def pureTasks : List (Unit → List (String × Bool)) :=
+  [ fun _ => [report "jobs: a job committed is attempted at least once, with a crash until the last tick" ⟨true, false, false⟩],
+    fun _ => [report "jobs: a job committed is attempted at least once, or given up, with answers lost until the last tick"
+      ⟨false, true, false⟩],
+    fun _ => [report "jobs: a job committed is attempted at least once, with a restart of the process until the last tick"
+      ⟨false, false, true⟩] ]
+
+set_option compiler.extract_closed false in
 def tests (_ : Unit) : List (String × Bool) :=
-  [ report "jobs: a job committed is attempted at least once, with a crash until the last tick" ⟨true, false, false⟩,
-    report "jobs: a job committed is attempted at least once, or given up, with answers lost until the last tick"
-      ⟨false, true, false⟩,
-    report "jobs: a job committed is attempted at least once, with a restart of the process until the last tick"
-      ⟨false, false, true⟩ ]
+  (pureTasks.map Task.spawn).flatMap Task.get
 
 end Tests.JobContract

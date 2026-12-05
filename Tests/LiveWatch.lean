@@ -510,7 +510,13 @@ def report (label : String) (results : List (String × Result)) : List (String �
       ++ "refused, two commits told once, a late and an evicted notification, and a watch waiting "
       ++ "interval - 1 re-checks, and a response whose reads its watch covered not watched again", seen.all)]
 
+/-- Spawn each scenario in its own task so callers can join them without nested waits. -/
+def spawnChecks (scenarios : List (String × Bounds)) : List (String × Task Result) :=
+  scenarios.map fun (name, bd) => (name, Task.spawn fun _ => explore bd)
+
 set_option compiler.extract_closed false in
-def tests (_ : Unit) : List (String × Bool) := unitTests ++ report "" (check scenarios)
+def tests (_ : Unit) : List (String × Bool) :=
+  let tasks := spawnChecks scenarios
+  unitTests ++ report "" (tasks.map fun (name, t) => (name, t.get))
 
 end Tests.LiveWatch

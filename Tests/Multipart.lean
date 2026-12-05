@@ -490,7 +490,8 @@ def bSamples (d : Rpc.State Store) : List BIn :=
 
 abbrev BW := World browser (Rpc.State Store)
 
-@[never_extract] def browserCheck :=
+set_option compiler.extract_closed false in
+def browserCheck (_ : Unit) :=
   Check.system browser { driver := (Rpc.outside bPort (Multipart.server tag)).driver bSamples }
     [ .always "every listing answered completed is the parts in order" fun w =>
         w.driver.server.completed.all fun (_, l) => l == bParts.map fun (n, r) => (n, tag r),
@@ -505,8 +506,10 @@ abbrev BW := World browser (Rpc.State Store)
 
 set_option compiler.extract_closed false in
 def checks : IO (List (String × Bool)) := do
-  let f := flowCheck ()
-  let b := browserCheck
+  let fTask := Task.spawn flowCheck
+  let bTask := Task.spawn browserCheck
+  let f := fTask.get
+  let b := bTask.get
   return [
     ("multipart flow: against the model, every Complete lists the plan's parts in order, done and failed only when true",
       f.ok && f.witnesses.length == 17),

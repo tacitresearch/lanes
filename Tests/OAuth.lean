@@ -597,9 +597,11 @@ def provider (_ : Unit) :=
 end Model
 
 set_option compiler.extract_closed false in
-def modelTests (_ : Unit) : List (String × Bool) :=
-  let browsers := Model.browsers ()
-  let provider := Model.provider ()
+def spawnModelChecks (_ : Unit) :=
+  (Task.spawn Model.browsers, Task.spawn Model.provider)
+
+def reportModelChecks {S L : Type} (browsers provider : Check.Report S L) :
+    List (String × Bool) :=
   [ ("oauth model: no replay and no state from another browser, under every order and a restart",
       browsers.ok),
     ("oauth model: no state twice whatever the provider answers two callbacks at once, and a restart",
@@ -608,8 +610,16 @@ def modelTests (_ : Unit) : List (String × Bool) :=
       browsers.witnesses.length == 4 && provider.witnesses.length == 4) ]
 
 set_option compiler.extract_closed false in
+def modelTests (_ : Unit) : List (String × Bool) :=
+  let (b, p) := spawnModelChecks ()
+  reportModelChecks b.get p.get
+
+def unitTests : List (String × Bool) :=
+  flowTests ++ callbackTests ++ keysTests ++ claimTests ++ edgeTests
+
+set_option compiler.extract_closed false in
 def tests (_ : Unit) : List (String × Bool) :=
-  flowTests ++ callbackTests ++ keysTests ++ claimTests ++ edgeTests ++ modelTests ()
+  unitTests ++ modelTests ()
 
 /-! ## End to end, against the test kit's provider (`Lanes/Testing/OAuth.lean`) -/
 
