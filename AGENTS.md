@@ -141,12 +141,15 @@ Lint is text-based (checks requiring the elaborator—`no-io-in-step`, `bounded`
   endpoints (request ids, idempotency keys, the spec's operation); transport retries are only an
   optimisation.
 - **Layers run one way** (enforced by lint `layering`, `LanesCli/Layers.lean`):
-  - Runtime modules import `Std` only.
+  - Runtime modules (package `runtime` in `LanesCli/Layers.lean`) import `Std` and lower
+    `model`/`systems` modules only (e.g., `Lanes.Lib.Log`, `Lanes.Outside.Clock`)—never `web`,
+    `umbrella`, or `services`.
   - Proof modules (`Lanes.Semantics`, `…Proofs`) are imported only by proof files.
   - The library uses no Mathlib or CSLib (an application may use them in its proof files only).
-  - Package order inside `Lanes/`: semantics & checker → core transition model & stdlib → runtime →
-    web → umbrella `Lanes` (core) → services (`Lanes/Services/`). Services may import core; core
-    never imports a service. Move shared definitions down or parameterise over them.
+  - Package order inside `Lanes/`: semantics & checker (`model`) → core transition model (`systems`)
+    & stdlib (`std`) → `runtime` → `web` → umbrella `Lanes` (core) → services (`Lanes/Services/`).
+    Services may import core; core never imports a service. Move shared definitions down or
+    parameterise over them.
 - **One concept, one name.** Use consistent names across code, specs, and docs, and encode units
   and bounds in names (`timeout_ms`, `maxBatch`).
 - **Weigh reach against total cost.** Judge any library feature by what it enables for Lean users
