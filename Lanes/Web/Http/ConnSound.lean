@@ -489,9 +489,7 @@ theorem pump_frame (now : Nat) (c : Conn) :
             intro a ha
             split at ha <;> simp_all [Action.wrote, Action.submitted]
           | refuse why =>
-            refine ⟨rfl, rfl, by simp, by simp, id, ?_⟩
-            intro a ha
-            split at ha <;> simp_all [Action.wrote, Action.submitted]
+            exact ⟨rfl, rfl, by simp, by simp, id, by simp⟩
           | piece data stop framing last =>
             simp only [settle]
             refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
@@ -1709,9 +1707,17 @@ theorem dated_kept (date : Option String) (r : Response) : (dated date r).all Re
   · split <;> simp [List.all_filter]
   · rfl
 
+theorem dated_wireKept (date : Option String) (r : Response) :
+    (dated date r).all Response.wireKept = true := by
+  have h := List.all_eq_true.mp (dated_kept date r)
+  refine List.all_eq_true.mpr fun f hf => ?_
+  have hk := h f hf
+  simp only [Response.kept, Bool.and_eq_true] at hk
+  exact hk.1
+
 theorem streamed_writable (close : Bool) (r : Response) (date : Option String) :
     (streamed close r date).writable = (streamed close r).writable := by
-  simp only [Response.writable, streamed, List.all_append, dated_kept]
+  simp only [Response.writable, streamed, List.all_append, dated_wireKept]
   rfl
 
 /-- The bytes of a streamed response, its head, the chunk of each part and the last chunk, are
@@ -1732,12 +1738,14 @@ theorem read_streamed {close : Bool} {r : Response} (hs : streamable close r = t
       = Response.wireChunked { streamed close r date with body := parts.foldl (· ++ ·) ByteArray.empty }
           parts :=
     rfl
-  simp only [streamable, Bool.and_eq_true, bne_iff_ne, ne_eq] at hs
-  obtain ⟨⟨hwr, h204⟩, h304⟩ := hs
+  simp only [streamable, Response.noBodyStatus, Bool.and_eq_true, Bool.not_eq_true',
+    Bool.or_eq_false_iff, beq_eq_false_iff_ne, ne_eq] at hs
+  obtain ⟨⟨-, hwr⟩, ⟨h204, h304⟩⟩ := hs
   rw [← streamed_writable close r date] at hwr
   have hr : Response.writable
       { streamed close r date with body := parts.foldl (· ++ ·) ByteArray.empty } := by
-    simp only [Response.writable, streamed, Bool.and_eq_true, decide_eq_true_eq] at hwr ⊢
+    simp only [Response.writable, Response.noBodyStatus, streamed, Bool.and_eq_true,
+      decide_eq_true_eq] at hwr ⊢
     obtain ⟨⟨⟨⟨h1, h2⟩, -⟩, -⟩, h5⟩ := hwr
     refine ⟨⟨⟨⟨h1, h2⟩, ?_⟩, hbody⟩, h5⟩
     simp [h204, h304]
@@ -2136,7 +2144,7 @@ theorem pump_piece {c : Conn} {s k : Nat} {request : Request}
           dsimp only at h ⊢
           split at h
           · split at h <;> simp at h
-          · split at h <;> simp at h
+          · simp at h
           · rename_i data stop framing last hg
             simp only [List.mem_append, List.mem_ite_nil_right, List.mem_singleton,
               Action.piece.injEq] at h
@@ -2149,13 +2157,32 @@ theorem pump_piece {c : Conn} {s k : Nat} {request : Request}
 
 /-! What is written -/
 
+private theorem fallback_writable (date : Option String := none) :
+    (fallback date).writable = true := by
+  have h1 : "X-Content-Type-Options".toLower = "x-content-type-options" := by
+    rw [← String.toList_inj, String.toLower, String.toList_map]; decide
+  have h2 : "Connection".toLower = "connection" := by
+    rw [← String.toList_inj, String.toLower, String.toList_map]; decide
+  have hns : (nosniff {}).all Response.wireKept = true := by
+    simp only [nosniff, Response.header?, headerValue?, List.find?_nil, Option.map_none,
+      Option.isSome_none, Bool.false_eq_true, ↓reduceIte, List.all_cons, List.all_nil,
+      Response.wireKept, h1, Bool.and_true]
+    decide
+  have hcl : [("Connection", "close")].all Response.wireKept = true := by
+    simp only [List.all_cons, List.all_nil, Response.wireKept, h2, Bool.and_true]
+    decide
+  have hdt := dated_wireKept date {}
+  simp [fallback, Response.writable, Response.noBodyStatus, hns, hcl, hdt]
+
 theorem sendable_writable (close : Bool) (r : Response) (date : Option String := none) :
     (sendable close r date).writable = true := by
   unfold sendable
-  dsimp only
   split
-  · assumption
-  · cases date <;> simp [Response.writable, dated, Response.header?, headerValue?, List.all_filter]
+  · exact fallback_writable date
+  · dsimp only
+    split
+    · assumption
+    · exact fallback_writable date
 
 /-- What a connection writes for a response to a request other than `HEAD` is read back by the
 client's reader as that response, as soon as its last byte is there, whatever follows. -/
@@ -2163,8 +2190,8 @@ theorem read_encode (close : Bool) (r : Response) {limit : Nat} (date : Option S
     (hlimit : (encode false close r date).size ≤ limit) (tail : ByteArray) (ended : Bool) :
     Response.read limit (encode false close r date ++ tail) ended
       = .done (some { sendable close r date with
-          headers := ("content-length", toString (sendable close r date).body.size)
-            :: Response.lowered (sendable close r date).headers }) :=
+          headers := (sendable close r date).wireOwnLowered
+            ++ Response.lowered (sendable close r date).headers }) :=
   Response.read_wire (sendable_writable close r date) hlimit tail ended
 
 /-- What is written for a response carries the date it is given, once, unless the response
@@ -2173,10 +2200,12 @@ theorem sendable_date (close : Bool) (r : Response) {date : String} (hr : r.head
     (hd : Response.kept ("Date", date) = true) :
     ("Date", date) ∈ (sendable close r (some date)).headers := by
   unfold sendable
-  dsimp only
   split
-  · simp [dated, hr, hd]
-  · simp [dated, Response.header?, headerValue?, hd]
+  · simp [fallback, dated, Response.header?, headerValue?, hd]
+  · dsimp only
+    split
+    · simp [dated, hr, hd]
+    · simp [fallback, dated, Response.header?, headerValue?, hd]
 
 /-! Connections -/
 

@@ -88,7 +88,7 @@ private theorem dedupFields_of_pairwise_ne :
   | a :: b :: rest, h => by
     obtain ⟨hab, hrest⟩ := List.pairwise_cons.mp h
     have hne : a.1 ≠ b.1 := hab b (by simp)
-    simp [Json.dedupFields, hne, dedupFields_of_pairwise_ne hrest]
+    rw [Json.dedupFields_cons_cons, ite_eq_right hne, dedupFields_of_pairwise_ne hrest]
 
 private theorem sortFields_perm (l : List (String × Json)) :
     (Json.sortFields l).Perm l :=

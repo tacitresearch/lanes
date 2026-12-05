@@ -141,75 +141,122 @@ written out as total functions.
 
 mutual
 
-protected def decEq : (a b : Json) → Decidable (a = b)
-  | .null, .null => isTrue rfl
-  | .bool a, .bool b =>
-    if h : a = b then isTrue (h ▸ rfl) else isFalse fun e => h (Json.bool.inj e)
-  | .num a, .num b =>
-    if h : a = b then isTrue (h ▸ rfl) else isFalse fun e => h (Json.num.inj e)
-  | .str a, .str b =>
-    if h : a = b then isTrue (h ▸ rfl) else isFalse fun e => h (Json.str.inj e)
-  | .arr a, .arr b =>
-    match Json.decEqArray a b with
-    | isTrue h => isTrue (h ▸ rfl)
-    | isFalse h => isFalse fun e => h (Json.arr.inj e)
-  | .obj a, .obj b =>
-    match Json.decEqFields a b with
-    | isTrue h => isTrue (h ▸ rfl)
-    | isFalse h => isFalse fun e => h (Json.obj.inj e)
+protected def beq : Json → Json → Bool
+  | .null, .null => true
+  | .bool a, .bool b => a == b
+  | .num a, .num b => a == b
+  | .str a, .str b => a == b
+  | .arr a, .arr b => Json.beqList a.toList b.toList
+  | .obj a, .obj b => Json.beqFieldList a.toList b.toList
+  | _, _ => false
+termination_by structural a => a
+
+protected def beqList : List Json → List Json → Bool
+  | [], [] => true
+  | a :: as, b :: bs => if Json.beq a b then Json.beqList as bs else false
+  | _, _ => false
+termination_by structural a => a
+
+protected def beqFieldList : List (String × Json) → List (String × Json) → Bool
+  | [], [] => true
+  | (ka, va) :: as, (kb, vb) :: bs =>
+    if ka == kb && Json.beq va vb then Json.beqFieldList as bs else false
+  | _, _ => false
+termination_by structural a => a
+
+end
+
+mutual
+
+theorem beq_iff : ∀ (a b : Json), Json.beq a b = true ↔ a = b
+  | .null, .null => by simp [Json.beq]
+  | .bool a, .bool b => by simp [Json.beq]
+  | .num a, .num b => by simp [Json.beq]
+  | .str a, .str b => by simp [Json.beq]
+  | .arr ⟨a⟩, .arr ⟨b⟩ => by
+    simp only [Json.beq, Json.arr.injEq, Array.mk.injEq]
+    exact beqList_iff a b
+  | .obj ⟨a⟩, .obj ⟨b⟩ => by
+    simp only [Json.beq, Json.obj.injEq, Array.mk.injEq]
+    exact beqFieldList_iff a b
   | .null, .bool _ | .null, .num _ | .null, .str _ | .null, .arr _ | .null, .obj _
   | .bool _, .null | .bool _, .num _ | .bool _, .str _ | .bool _, .arr _ | .bool _, .obj _
   | .num _, .null | .num _, .bool _ | .num _, .str _ | .num _, .arr _ | .num _, .obj _
   | .str _, .null | .str _, .bool _ | .str _, .num _ | .str _, .arr _ | .str _, .obj _
   | .arr _, .null | .arr _, .bool _ | .arr _, .num _ | .arr _, .str _ | .arr _, .obj _
   | .obj _, .null | .obj _, .bool _ | .obj _, .num _ | .obj _, .str _ | .obj _, .arr _ =>
-    isFalse nofun
+    by simp [Json.beq]
 termination_by structural a => a
 
-protected def decEqArray : (a b : Array Json) → Decidable (a = b)
+theorem beqList_iff : ∀ (a b : List Json), Json.beqList a b = true ↔ a = b
+  | [], [] => by simp [Json.beqList]
+  | a :: as, b :: bs => by
+    simp only [Json.beqList, List.cons.injEq]
+    cases h : Json.beq a b with
+    | true =>
+      simp only [↓reduceIte, (beq_iff a b).mp h, true_and]
+      exact beqList_iff as bs
+    | false =>
+      simp only [Bool.false_eq_true, ↓reduceIte, false_iff, not_and]
+      intro ha
+      exact absurd ((beq_iff a b).mpr ha) (by simp [h])
+  | [], _ :: _ | _ :: _, [] => by simp [Json.beqList]
+termination_by structural a => a
+
+theorem beqFieldList_iff :
+    ∀ (a b : List (String × Json)), Json.beqFieldList a b = true ↔ a = b
+  | [], [] => by simp [Json.beqFieldList]
+  | (ka, va) :: as, (kb, vb) :: bs => by
+    simp only [Json.beqFieldList, List.cons.injEq, Prod.mk.injEq]
+    cases h : (ka == kb && Json.beq va vb) with
+    | true =>
+      simp only [Bool.and_eq_true, beq_iff_eq] at h
+      simp only [↓reduceIte, h.1, (beq_iff va vb).mp h.2, and_self, true_and]
+      exact beqFieldList_iff as bs
+    | false =>
+      simp only [Bool.false_eq_true, ↓reduceIte, false_iff, not_and]
+      rintro ⟨rfl, rfl⟩
+      have hv := (beq_iff va va).mpr rfl
+      simp [hv] at h
+  | [], _ :: _ | _ :: _, [] => by simp [Json.beqFieldList]
+termination_by structural a => a
+
+end
+
+protected def decEq (a b : Json) : Decidable (a = b) :=
+  if h : Json.beq a b then isTrue ((beq_iff a b).mp h)
+  else isFalse fun e => h ((beq_iff a b).mpr e)
+
+protected def decEqList (a b : List Json) : Decidable (a = b) :=
+  if h : Json.beqList a b then isTrue ((beqList_iff a b).mp h)
+  else isFalse fun e => h ((beqList_iff a b).mpr e)
+
+protected def decEqArray (a b : Array Json) : Decidable (a = b) :=
+  match a, b with
   | ⟨a⟩, ⟨b⟩ =>
     match Json.decEqList a b with
     | isTrue h => isTrue (h ▸ rfl)
     | isFalse h => isFalse fun e => h (Array.mk.inj e)
-termination_by structural a => a
 
-protected def decEqList : (a b : List Json) → Decidable (a = b)
-  | [], [] => isTrue rfl
-  | a :: as, b :: bs =>
-    match Json.decEq a b, Json.decEqList as bs with
-    | isTrue h, isTrue hs => isTrue (h ▸ hs ▸ rfl)
-    | isFalse h, _ => isFalse fun e => h (List.cons.inj e).1
-    | _, isFalse h => isFalse fun e => h (List.cons.inj e).2
-  | [], _ :: _ | _ :: _, [] => isFalse nofun
-termination_by structural a => a
+protected def decEqFieldList (a b : List (String × Json)) : Decidable (a = b) :=
+  if h : Json.beqFieldList a b then isTrue ((beqFieldList_iff a b).mp h)
+  else isFalse fun e => h ((beqFieldList_iff a b).mpr e)
 
-protected def decEqFields : (a b : Array (String × Json)) → Decidable (a = b)
+protected def decEqFields (a b : Array (String × Json)) : Decidable (a = b) :=
+  match a, b with
   | ⟨a⟩, ⟨b⟩ =>
     match Json.decEqFieldList a b with
     | isTrue h => isTrue (h ▸ rfl)
     | isFalse h => isFalse fun e => h (Array.mk.inj e)
-termination_by structural a => a
 
-protected def decEqFieldList : (a b : List (String × Json)) → Decidable (a = b)
-  | [], [] => isTrue rfl
-  | a :: as, b :: bs =>
-    match Json.decEqField a b, Json.decEqFieldList as bs with
-    | isTrue h, isTrue hs => isTrue (h ▸ hs ▸ rfl)
-    | isFalse h, _ => isFalse fun e => h (List.cons.inj e).1
-    | _, isFalse h => isFalse fun e => h (List.cons.inj e).2
-  | [], _ :: _ | _ :: _, [] => isFalse nofun
-termination_by structural a => a
-
-protected def decEqField : (a b : String × Json) → Decidable (a = b)
+protected def decEqField (a b : String × Json) : Decidable (a = b) :=
+  match a, b with
   | (ka, va), (kb, vb) =>
     if hk : ka = kb then
       match Json.decEq va vb with
       | isTrue h => isTrue (hk ▸ h ▸ rfl)
       | isFalse h => isFalse fun e => h (Prod.mk.inj e).2
     else isFalse fun e => hk (Prod.mk.inj e).1
-termination_by structural a => a
-
-end
 
 instance : DecidableEq Json := Json.decEq
 
@@ -276,9 +323,45 @@ instance {n : Nat} : OfNat Json n := ⟨.num (.fromNat n)⟩
 def sortFields (fields : List (String × Json)) : List (String × Json) :=
   fields.mergeSort fun a b => a.1 ≤ b.1
 
-def dedupFields : List (String × Json) → List (String × Json)
-  | a :: b :: rest => if a.1 = b.1 then dedupFields (b :: rest) else a :: dedupFields (b :: rest)
-  | fields => fields
+def dedupFieldsGo (acc : List (String × Json)) : List (String × Json) → List (String × Json)
+  | a :: b :: rest =>
+    if a.1 = b.1 then dedupFieldsGo acc (b :: rest) else dedupFieldsGo (a :: acc) (b :: rest)
+  | [a] => (a :: acc).reverse
+  | [] => acc.reverse
+
+def dedupFields (fields : List (String × Json)) : List (String × Json) :=
+  dedupFieldsGo [] fields
+
+theorem dedupFieldsGo_acc (acc l : List (String × Json)) :
+    dedupFieldsGo acc l = acc.reverse ++ dedupFieldsGo [] l := by
+  induction l generalizing acc with
+  | nil => simp [dedupFieldsGo]
+  | cons a rest ih =>
+    cases rest with
+    | nil => simp [dedupFieldsGo]
+    | cons b tail =>
+      simp only [dedupFieldsGo]
+      split
+      · exact ih acc
+      · rw [ih (a :: acc), ih [a]]
+        simp [List.append_assoc]
+
+@[simp] theorem dedupFieldsGo_nil (acc : List (String × Json)) : dedupFieldsGo acc [] = acc.reverse := rfl
+
+@[simp] theorem dedupFieldsGo_singleton (acc : List (String × Json)) (a : String × Json) :
+    dedupFieldsGo acc [a] = (a :: acc).reverse := rfl
+
+@[simp] theorem dedupFields_nil : dedupFields [] = [] := rfl
+
+@[simp] theorem dedupFields_singleton (a : String × Json) : dedupFields [a] = [a] := rfl
+
+theorem dedupFields_cons_cons (a b : String × Json) (rest : List (String × Json)) :
+    dedupFields (a :: b :: rest) =
+      if a.1 = b.1 then dedupFields (b :: rest) else a :: dedupFields (b :: rest) := by
+  simp only [dedupFields, dedupFieldsGo]
+  split
+  · rfl
+  · rw [dedupFieldsGo_acc]; simp
 
 def duplicateKey? : List (String × Json) → Option String
   | a :: b :: rest => if a.1 = b.1 then some a.1 else duplicateKey? (b :: rest)

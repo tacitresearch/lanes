@@ -104,7 +104,7 @@ def parseRfc3339 (s : String) : Option Timestamp :=
   match s.toList with
   | y1 :: y2 :: y3 :: y4 :: '-' :: m1 :: m2 :: '-' :: e1 :: e2 :: t :: h1 :: h2 :: ':' :: n1 :: n2
       :: ':' :: s1 :: s2 :: rest => do
-    if t ≠ 'T' ∧ t ≠ 't' then none
+    if t ≠ 'T' ∧ t ≠ 't' ∧ t ≠ ' ' then none
     let date ← Date.mk? (← num? [y1, y2, y3, y4]) (← num? [m1, m2]) (← num? [e1, e2])
     let time ← clock? h1 h2 n1 n2 s1 s2
     let (nanos, rest) ← fraction? rest

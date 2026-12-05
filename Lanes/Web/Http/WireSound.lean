@@ -347,21 +347,24 @@ private theorem plain_of_isDigit {c : Char} (h : c.isDigit = true) : plain c := 
     rw [e] at this
     exact absurd this (by decide)
 
-private theorem kept_iff {field : String × String} :
-    Response.kept field = true ↔ token field.1 = true
+private theorem wireKept_iff {field : String × String} :
+    Response.wireKept field = true ↔ token field.1 = true
       ∧ field.1.toLower ≠ "content-length" ∧ field.1.toLower ≠ "transfer-encoding"
       ∧ field.2.toList.all plain = true ∧ field.2.toList.head?.any ows = false
       ∧ field.2.toList.getLast?.any ows = false := by
-  simp only [Response.kept, Bool.and_eq_true, bne_iff_ne, ne_eq, Bool.not_eq_true', and_assoc]
+  simp only [Response.wireKept, Response.wellFormed, Bool.and_eq_true, bne_iff_ne, ne_eq,
+    Bool.not_eq_true']
+  exact ⟨fun ⟨⟨⟨⟨⟨a, b⟩, c⟩, d⟩, e⟩, f⟩ => ⟨a, e, f, b, c, d⟩,
+    fun ⟨a, e, f, b, c, d⟩ => ⟨⟨⟨⟨⟨a, b⟩, c⟩, d⟩, e⟩, f⟩⟩
 
 private theorem token_plain {name : String} (h : token name = true) :
     name ≠ "" ∧ name.toList.all plain = true := by
   simp only [token, Bool.and_eq_true, bne_iff_ne, ne_eq, List.all_eq_true] at h
   exact ⟨h.1, List.all_eq_true.mpr fun c hc => plain_of_visible (visible_of_tokenChar (h.2 c hc))⟩
 
-private theorem fieldLine_plain {field : String × String} (h : Response.kept field = true) :
+private theorem fieldLine_plain {field : String × String} (h : Response.wireKept field = true) :
     field.1 ++ ": " ++ field.2 ≠ "" ∧ (field.1 ++ ": " ++ field.2).toList.all plain = true := by
-  obtain ⟨htoken, -, -, hplain, -, -⟩ := kept_iff.mp h
+  obtain ⟨htoken, -, -, hplain, -, -⟩ := wireKept_iff.mp h
   obtain ⟨-, hname⟩ := token_plain htoken
   refine ⟨fun e => ?_, ?_⟩
   · have := congrArg String.length e
@@ -393,7 +396,7 @@ private theorem size_headWire (r : Response) (own : List String) :
     String.utf8ByteSize_append]
   rfl
 
-private theorem headLines_plain {r : Response} (hr : r.headers.all Response.kept = true)
+private theorem headLines_plain {r : Response} (hr : r.headers.all Response.wireKept = true)
     {own : List String} (hown : ∀ l ∈ own, l ≠ "" ∧ l.toList.all plain = true) :
     ∀ l ∈ headLines r own, l ≠ "" ∧ l.toList.all plain = true := by
   intro l hl
@@ -406,7 +409,7 @@ private theorem headLines_plain {r : Response} (hr : r.headers.all Response.kept
 /-- Where the head of a response written after `pre` ends, and what the reader makes of it: the
 writer's own header lines `own` read as `fields`, then the response's headers. -/
 private theorem head?_headWire {r : Response} (h100 : 100 ≤ r.status) (h1000 : r.status < 1000)
-    (hkept : r.headers.all Response.kept = true) {own : List String}
+    (hkept : r.headers.all Response.wireKept = true) {own : List String}
     {fields : List (String × String)} (hown : ∀ l ∈ own, l ≠ "" ∧ l.toList.all plain = true)
     (hfields : own.mapM (headerLine? ·.toList) = some fields) (pre t : ByteArray) :
     headEnd (pre ++ (r.headWire own ++ t)) pre.size = some (pre.size + (r.headWire own).size)
@@ -430,7 +433,7 @@ private theorem head?_headWire {r : Response} (h100 : 100 ≤ r.status) (h1000 :
       · rfl
       · intro ⟨name, value⟩ hmem
         obtain ⟨htoken, -, -, hvalue, hstart, hend⟩ :=
-          kept_iff.mp (List.all_eq_true.mp hkept _ hmem)
+          wireKept_iff.mp (List.all_eq_true.mp hkept _ hmem)
         exact headerLine?_line htoken hvalue hstart hend
     · intro l hl c hc
       obtain ⟨line, hline, rfl⟩ := List.mem_map.mp hl
@@ -462,30 +465,34 @@ private theorem headerLine?_digits (name : String) (hname : token name = true) (
   decide
 
 private theorem filter_lowered {headers : List (String × String)}
-    (hkept : headers.all Response.kept = true) {name : String}
+    (hkept : headers.all Response.wireKept = true) {name : String}
     (hname : name = "content-length" ∨ name = "transfer-encoding") :
     (Response.lowered headers).filter (·.1 == name) = [] := by
   refine List.filter_eq_nil_iff.mpr fun field hfield => ?_
   obtain ⟨⟨n, v⟩, hmem, rfl⟩ := List.mem_map.mp hfield
-  obtain ⟨-, h1, h2, -⟩ := kept_iff.mp (List.all_eq_true.mp hkept _ hmem)
+  obtain ⟨-, h1, h2, -⟩ := wireKept_iff.mp (List.all_eq_true.mp hkept _ hmem)
   rcases hname with rfl | rfl <;> simp_all
 
-private theorem framing?_length {r : Response} (hr : r.writable = true) :
-    framing? r.status (("content-length", toString r.body.size) :: Response.lowered r.headers)
+private theorem framing?_wireOwn {r : Response} (hr : r.writable = true) :
+    framing? r.status (r.wireOwnLowered ++ Response.lowered r.headers)
       = some (.length r.body.size) := by
   simp only [Response.writable, Bool.and_eq_true, decide_eq_true_eq] at hr
   obtain ⟨⟨⟨⟨-, -⟩, hempty⟩, hsize⟩, hkept⟩ := hr
-  have hne : ("content-length" == "transfer-encoding") = false := by decide
-  simp only [framing?, List.filter_cons, hne, Bool.false_eq_true, ↓reduceIte,
-    filter_lowered hkept (.inl rfl), filter_lowered hkept (.inr rfl), List.map_nil, List.map_cons,
-    beq_self_eq_true, decimal?_toString hsize]
-  split
-  · rename_i hstatus
-    simp only [Bool.or_eq_true, beq_iff_eq] at hempty hstatus
-    rcases hempty with h | h
-    · rw [h]
-    · simp_all
-  · simp
+  cases hnb : Response.noBodyStatus r.status with
+  | true =>
+    have hstatus : (r.status == 204 || r.status == 304) = true := hnb
+    have hzero : r.body.size = 0 := by
+      simp only [hnb, Bool.not_true, Bool.or_false, beq_iff_eq] at hempty
+      exact hempty
+    simp only [framing?, hstatus, hzero, ↓reduceIte]
+  | false =>
+    have hstatus : (r.status == 204 || r.status == 304) = false := hnb
+    have hne : ("content-length" == "transfer-encoding") = false := by decide
+    simp only [Response.wireOwnLowered, hnb, Bool.false_eq_true, ↓reduceIte, List.singleton_append,
+      framing?, List.filter_cons, hne, filter_lowered hkept (.inl rfl),
+      filter_lowered hkept (.inr rfl), List.map_nil, List.map_cons, beq_self_eq_true,
+      decimal?_toString hsize, hstatus]
+    simp
 
 private theorem lengthLine :
     ∀ n : Nat, ∀ l ∈ ["Content-Length: " ++ toString n], l ≠ "" ∧ l.toList.all plain = true := by
@@ -507,8 +514,22 @@ private theorem lengthField (n : Nat) :
   rw [List.mapM_cons, h]
   rfl
 
+private theorem wireOwnLine (r : Response) :
+    ∀ l ∈ r.wireOwn, l ≠ "" ∧ l.toList.all plain = true := by
+  unfold Response.wireOwn
+  split
+  · simp
+  · exact lengthLine r.body.size
+
+private theorem wireOwnField (r : Response) :
+    r.wireOwn.mapM (headerLine? ·.toList) = some r.wireOwnLowered := by
+  unfold Response.wireOwn Response.wireOwnLowered
+  split
+  · rfl
+  · exact lengthField r.body.size
+
 private theorem status_of_writable {r : Response} (hr : r.writable = true) :
-    200 ≤ r.status ∧ r.status < 1000 ∧ r.headers.all Response.kept = true := by
+    200 ≤ r.status ∧ r.status < 1000 ∧ r.headers.all Response.wireKept = true := by
   simp only [Response.writable, Bool.and_eq_true, decide_eq_true_eq] at hr
   obtain ⟨⟨⟨⟨h200, h1000⟩, -⟩, -⟩, hkept⟩ := hr
   exact ⟨h200, h1000, hkept⟩
@@ -517,24 +538,21 @@ theorem readFrom_wire {r : Response} (hr : r.writable = true) (pre tail : ByteAr
     (ended : Bool) (fuel : Nat) :
     readFrom (pre ++ (r.wire ++ tail)) ended (fuel + 1) pre.size
       = .done (some ({ r with
-          headers := ("content-length", toString r.body.size) :: Response.lowered r.headers },
+          headers := r.wireOwnLowered ++ Response.lowered r.headers },
           pre.size + r.wire.size)) := by
   obtain ⟨h200, h1000, hkept⟩ := status_of_writable hr
-  have hwire : pre ++ (r.wire ++ tail)
-      = pre ++ (r.headWire ["Content-Length: " ++ toString r.body.size] ++ (r.body ++ tail)) := by
+  have hwire : pre ++ (r.wire ++ tail) = pre ++ (r.headWire r.wireOwn ++ (r.body ++ tail)) := by
     rw [Response.wire, ByteArray.append_assoc]
-  obtain ⟨hend, hhead⟩ := head?_headWire (by omega) h1000 hkept (lengthLine _) (lengthField _)
+  obtain ⟨hend, hhead⟩ := head?_headWire (by omega) h1000 hkept (wireOwnLine r) (wireOwnField r)
     pre (r.body ++ tail)
   rw [hwire, readFrom, hend]
-  simp only [hhead, show ¬ r.status < 200 by omega, ↓reduceIte, List.singleton_append,
-    framing?_length hr, ByteArray.size_append]
-  have hle : pre.size + (r.headWire ["Content-Length: " ++ toString r.body.size]).size
-      + r.body.size ≤ pre.size + ((r.headWire ["Content-Length: " ++ toString r.body.size]).size
-        + (r.body.size + tail.size)) := by omega
-  have hbody : (pre ++ (r.headWire ["Content-Length: " ++ toString r.body.size]
-      ++ (r.body ++ tail))).extract
-        (pre.size + (r.headWire ["Content-Length: " ++ toString r.body.size]).size)
-        (pre.size + (r.headWire ["Content-Length: " ++ toString r.body.size]).size + r.body.size)
+  simp only [hhead, show ¬ r.status < 200 by omega, ↓reduceIte,
+    framing?_wireOwn hr, ByteArray.size_append]
+  have hle : pre.size + (r.headWire r.wireOwn).size + r.body.size
+      ≤ pre.size + ((r.headWire r.wireOwn).size + (r.body.size + tail.size)) := by omega
+  have hbody : (pre ++ (r.headWire r.wireOwn ++ (r.body ++ tail))).extract
+        (pre.size + (r.headWire r.wireOwn).size)
+        (pre.size + (r.headWire r.wireOwn).size + r.body.size)
       = r.body := by
     rw [← ByteArray.append_assoc, ← ByteArray.size_append]
     exact extract_append_front _ _ _
@@ -1478,7 +1496,7 @@ private theorem chunkedField :
   rfl
 
 private theorem headEnd_zero {r : Response} (h100 : 100 ≤ r.status) (h1000 : r.status < 1000)
-    (hkept : r.headers.all Response.kept = true) {own : List String}
+    (hkept : r.headers.all Response.wireKept = true) {own : List String}
     {fields : List (String × String)} (hown : ∀ l ∈ own, l ≠ "" ∧ l.toList.all plain = true)
     (hfields : own.mapM (headerLine? ·.toList) = some fields) (t : ByteArray) :
     headEnd (r.headWire own ++ t) 0 = some (r.headWire own).size
@@ -1538,7 +1556,7 @@ theorem readFrom_wireToEnd {r : Response} (hr : r.writable = true)
 
 /-- An interim (`1xx`) response is skipped: what follows its head is read as if it were all. -/
 private theorem readFrom_interim {i : Response} (h100 : 100 ≤ i.status) (h200 : i.status < 200)
-    (hkept : i.headers.all Response.kept = true) (pre tail : ByteArray) (ended : Bool)
+    (hkept : i.headers.all Response.wireKept = true) (pre tail : ByteArray) (ended : Bool)
     (fuel : Nat) :
     readFrom (pre ++ (i.headWire [] ++ tail)) ended (fuel + 1) pre.size
       = readFrom (pre ++ (i.headWire [] ++ tail)) ended fuel (pre.size + (i.headWire []).size) := by
@@ -1558,7 +1576,7 @@ private theorem foldl_interims (acc : ByteArray) (is : List Response) :
   | cons i is ih => rw [List.foldl_cons, ih, interimsWire, ByteArray.append_assoc]
 
 private theorem interim_iff {i : Response} :
-    i.interim = true ↔ 100 ≤ i.status ∧ i.status < 200 ∧ i.headers.all Response.kept = true := by
+    i.interim = true ↔ 100 ≤ i.status ∧ i.status < 200 ∧ i.headers.all Response.wireKept = true := by
   simp [Response.interim, and_assoc]
 
 private theorem readFrom_interims : ∀ (is : List Response), (∀ i ∈ is, i.interim = true) →
@@ -1590,7 +1608,7 @@ theorem readFrom_wireAfter {r : Response} (hr : r.writable = true) {interims : L
     (hi : ∀ i ∈ interims, i.interim = true) (tail : ByteArray) (ended : Bool) (fuel : Nat) :
     readFrom (r.wireAfter interims ++ tail) ended (fuel + interims.length + 1) 0
       = .done (some ({ r with
-          headers := ("content-length", toString r.body.size) :: Response.lowered r.headers },
+          headers := r.wireOwnLowered ++ Response.lowered r.headers },
           (r.wireAfter interims).size)) := by
   have e : r.wireAfter interims ++ tail
       = .empty ++ (interimsWire interims ++ (r.wire ++ tail)) := by
@@ -1604,14 +1622,14 @@ theorem readFrom_wireAfter {r : Response} (hr : r.writable = true) {interims : L
 namespace Response
 
 /-- A response written by `wireAfter` its interim responses is read back as written, with its
-`Content-Length` and its names in lowercase, as soon as its last byte is there, whatever follows
-it and whether or not the connection has ended. -/
+`Content-Length` (omitted on `204`/`304`) and its names in lowercase, as soon as its last byte is
+there, whatever follows it and whether or not the connection has ended. -/
 theorem read_wireAfter {r : Response} (hr : r.writable = true) {interims : List Response}
     (hi : ∀ i ∈ interims, i.interim = true) {limit : Nat}
     (hlimit : (r.wireAfter interims).size ≤ limit) (tail : ByteArray) (ended : Bool) :
     read limit (r.wireAfter interims ++ tail) ended
       = .done (some
-          { r with headers := ("content-length", toString r.body.size) :: lowered r.headers }) := by
+          { r with headers := r.wireOwnLowered ++ lowered r.headers }) := by
   have hlen : interims.length ≤ (r.wireAfter interims ++ tail).size := by
     have := length_le_interimsWire interims
     simp only [Response.wireAfter, foldl_interims, ByteArray.empty_append,
@@ -1627,7 +1645,7 @@ theorem read_wire {r : Response} (hr : r.writable = true) {limit : Nat}
     (hlimit : r.wire.size ≤ limit) (tail : ByteArray) (ended : Bool) :
     read limit (r.wire ++ tail) ended
       = .done (some
-          { r with headers := ("content-length", toString r.body.size) :: lowered r.headers }) := by
+          { r with headers := r.wireOwnLowered ++ lowered r.headers }) := by
   have e : r.wireAfter [] = r.wire := by simp [Response.wireAfter]
   rw [← e] at hlimit ⊢
   exact read_wireAfter hr (by simp) hlimit tail ended
@@ -1641,7 +1659,7 @@ theorem read_wireAfter_extract {r : Response} (hr : r.writable = true)
     read limit ((r.wireAfter interims).extract 0 n) ended
       = if ended then .done none else .more := by
   refine read_cut (r := { r with
-    headers := ("content-length", toString r.body.size) :: lowered r.headers })
+    headers := r.wireOwnLowered ++ lowered r.headers })
     (fun ended => ?_) hlimit hn ended
   have hlen : interims.length ≤ (r.wireAfter interims).size := by
     have := length_le_interimsWire interims

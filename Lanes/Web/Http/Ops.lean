@@ -256,6 +256,7 @@ theorem answer_ready (health : Health) (metrics : String) :
 
 def methodName : Method → String
   | .get => "GET"
+  | .head => "HEAD"
   | .post => "POST"
   | .put => "PUT"
   | .patch => "PATCH"

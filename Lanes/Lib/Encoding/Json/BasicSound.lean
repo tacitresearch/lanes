@@ -101,10 +101,10 @@ theorem find?_dedupFields {key : String} : ∀ {l : List (String × Json)},
   | a :: b :: rest, h => by
     have ih := find?_dedupFields (key := key) (l := b :: rest) (List.pairwise_cons.mp h).2
     by_cases hab : a.1 = b.1
-    · simp only [dedupFields, hab, ↓reduceIte]
+    · simp only [dedupFields_cons_cons, hab, ↓reduceIte]
       rw [ih]
       by_cases hk : b.1 = key <;> simp [hab, hk]
-    · simp only [dedupFields, hab, ↓reduceIte, List.find?_cons]
+    · simp only [dedupFields_cons_cons, hab, ↓reduceIte, List.find?_cons]
       by_cases hk : a.1 = key
       · have hnone : (b :: rest).filter (·.1 == key) = [] := by
           rw [List.filter_eq_nil_iff]

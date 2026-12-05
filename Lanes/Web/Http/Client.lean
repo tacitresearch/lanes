@@ -127,7 +127,7 @@ structure PoolConfig where
 /-- Whether a call uses a safe HTTP method that may be retried once on a stale pooled socket. -/
 def isSafeToRetry (call : Call) : Bool :=
   call.headOnly || match call.request.method with
-    | .get | .options => true
+    | .get | .head | .options => true
     | .post | .put | .patch | .delete => false
 
 end Lanes.Http.Client

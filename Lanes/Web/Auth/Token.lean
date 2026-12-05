@@ -73,6 +73,37 @@ theorem find?_rotate {keys : Keys} {next : Signer} {id : Nat} (h : next.id ≠ i
     (keys.rotate next).find? id = keys.find? id := by
   simp [find?, rotate, List.find?_cons, beq_iff_eq, h]
 
+/-- The longest decimal representation of any key id in `keys`. -/
+def maxIdDigits (keys : Keys) : Nat :=
+  (keys.current :: keys.previous).foldl (fun m s => max m (Digits.toChars 10 s.id).length) 0
+
+private theorem foldl_max_ge (l : List Signer) (m : Nat) :
+    m ≤ l.foldl (fun acc s => max acc (Digits.toChars 10 s.id).length) m := by
+  induction l generalizing m with
+  | nil => exact Nat.le_refl _
+  | cons s rest ih =>
+    simp only [List.foldl_cons]
+    exact Nat.le_trans (Nat.le_max_left _ _) (ih _)
+
+private theorem foldl_max_mem {l : List Signer} {s : Signer} (h : s ∈ l) (m : Nat) :
+    (Digits.toChars 10 s.id).length ≤ l.foldl (fun acc s => max acc (Digits.toChars 10 s.id).length) m := by
+  induction l generalizing m with
+  | nil => cases h
+  | cons a rest ih =>
+    simp only [List.foldl_cons]
+    rcases List.mem_cons.mp h with rfl | h
+    · exact Nat.le_trans (Nat.le_max_right _ _) (foldl_max_ge rest _)
+    · exact ih h _
+
+theorem length_le_maxIdDigits {keys : Keys} {id : Nat} {k : Hmac.Key} (h : keys.find? id = some k) :
+    (Digits.toChars 10 id).length ≤ keys.maxIdDigits := by
+  simp only [find?, Option.map_eq_some_iff] at h
+  obtain ⟨s, hs, _⟩ := h
+  have hmem := List.mem_of_find?_eq_some hs
+  have hid : s.id = id := by simpa using List.find?_some hs
+  rw [← hid]
+  exact foldl_max_mem hmem 0
+
 end Keys
 
 /-- What a token is for: a name the application fixes, without a zero byte, so the zero byte
@@ -91,48 +122,81 @@ def tag (key : Hmac.Key) (purpose payload : String) : String :=
 /-- A number in decimal, with no leading zero. -/
 def decimal (n : Nat) : String := String.ofList (Digits.toChars 10 n)
 
+/-- What comes before a token's tag, and is under it, given the expiry text. -/
+def headRaw (id : Nat) (expires : String) : String := "v1." ++ decimal id ++ "." ++ expires
+
 /-- What comes before a token's tag, and is under it: the version, the key's id and the second
 the token expires at. -/
-def head (id expires_s : Nat) : String := "v1." ++ decimal id ++ "." ++ decimal expires_s
+def head (id expires_s : Nat) : String := headRaw id (decimal expires_s)
+
+def signWithRaw (s : Signer) (purpose : Purpose) (expires payload : String) : String :=
+  headRaw s.id expires ++ "." ++ tag s.key purpose.name (headRaw s.id expires ++ "." ++ payload) ++ "."
+    ++ payload
 
 def signWith (s : Signer) (purpose : Purpose) (expires_s : Nat) (payload : String) : String :=
-  head s.id expires_s ++ "." ++ tag s.key purpose.name (head s.id expires_s ++ "." ++ payload) ++ "."
-    ++ payload
+  signWithRaw s purpose (decimal expires_s) payload
 
 /-- A token of `payload` for `purpose`, under the current key, refused from `expires_s`. -/
 def sign (keys : Keys) (purpose : Purpose) (expires_s : Nat) (payload : String) : String :=
   signWith keys.current purpose expires_s payload
 
-/-- The text before the first `.`, and the text after it. -/
-def splitDot : List Char → Option (List Char × List Char)
+/-- Tail-recursive accumulator helper for `splitDot`. -/
+def splitDotGo (acc : List Char) : List Char → Option (List Char × List Char)
   | [] => none
-  | '.' :: b => some ([], b)
-  | c :: rest => (splitDot rest).map fun (a, b) => (c :: a, b)
+  | '.' :: b => some (acc.reverse, b)
+  | c :: rest => splitDotGo (c :: acc) rest
 
-/-- The key id, expiry and payload a token names where `signWith` writes them. -/
-def fields (token : String) : Option (Nat × Nat × String) :=
+/-- The text before the first `.`, and the text after it. -/
+def splitDot (cs : List Char) : Option (List Char × List Char) := splitDotGo [] cs
+
+theorem splitDotGo_append {a b : List Char} (acc : List Char) (h : '.' ∉ a) :
+    splitDotGo acc (a ++ '.' :: b) = some (acc.reverse ++ a, b) := by
+  induction a generalizing acc with
+  | nil => simp [splitDotGo]
+  | cons c a ih =>
+    have hc : c ≠ '.' := fun e => h (e ▸ List.mem_cons_self)
+    rw [List.cons_append, splitDotGo.eq_3 acc c _ hc,
+      ih (c :: acc) (fun m => h (List.mem_cons_of_mem _ m))]
+    simp [List.append_assoc]
+
+/-- Maximum decimal digits accepted by `fields`, `formId`, and `boxedFields` (covers all `UInt64`). -/
+def maxDecimalDigits : Nat := 20
+
+/-- The raw key id digits, expiry digits, and payload a `v1` token names. -/
+def fieldsRaw (token : String) : Option (List Char × List Char × String) :=
   match token.toList with
   | 'v' :: '1' :: '.' :: rest => do
     let (id, rest) ← splitDot rest
     let (expires, rest) ← splitDot rest
-    let id ← Digits.ofChars? 10 id
-    let expires_s ← Digits.ofChars? 10 expires
     match rest.drop 64 with
-    | '.' :: payload => some (id, expires_s, String.ofList payload)
+    | '.' :: payload => some (id, expires, String.ofList payload)
     | _ => none
   | _ => none
 
+/-- The key id, expiry and payload a token names where `signWith` writes them (refusing fields
+longer than `maxDecimalDigits` before bignum conversion). -/
+def fields (token : String) : Option (Nat × Nat × String) := do
+  let (id, expires, payload) ← fieldsRaw token
+  let id ← Digits.ofCharsBounded? 10 maxDecimalDigits id
+  let expires_s ← Digits.ofCharsBounded? 10 maxDecimalDigits expires
+  some (id, expires_s, payload)
+
 /-- The payload of a token, if it is what its key makes of it for `purpose` and has not expired
-at `now_s`. The token is compared whole, in time that depends on its length only. -/
+at `now_s`. The token is compared whole, in time that depends on its length only, without
+constructing unbounded bignums from untrusted digits. -/
 def verify (keys : Keys) (purpose : Purpose) (now_s : Nat) (token : String) : Option String :=
-  match fields token with
-  | some (id, expires_s, payload) =>
-    match keys.find? id with
-    | some key =>
-      if now_s < expires_s
-          && Bytes.same (signWith ⟨id, key⟩ purpose expires_s payload).toUTF8 token.toUTF8 then
-        some payload
-      else none
+  match fieldsRaw token with
+  | some (idChars, expChars, payload) =>
+    match Digits.ofCharsBounded? 10 keys.maxIdDigits idChars with
+    | some id =>
+      match keys.find? id with
+      | some key =>
+        if Digits.canonicalDec expChars && Digits.ltDec now_s expChars
+            && Bytes.same (signWithRaw ⟨id, key⟩ purpose (String.ofList expChars) payload).toUTF8
+              token.toUTF8 then
+          some payload
+        else none
+      | none => none
     | none => none
   | none => none
 
@@ -147,12 +211,7 @@ theorem length_tag (key : Hmac.Key) (purpose payload : String) :
   simp [tag, length_hex, Hmac.size_mac]
 
 theorem splitDot_append {a b : List Char} (h : '.' ∉ a) : splitDot (a ++ '.' :: b) = some (a, b) := by
-  induction a with
-  | nil => rfl
-  | cons c a ih =>
-    have hc : c ≠ '.' := fun e => h (e ▸ List.mem_cons_self ..)
-    rw [List.cons_append, splitDot.eq_3 c _ hc, ih (fun m => h (List.mem_cons_of_mem _ m))]
-    rfl
+  simpa [splitDot] using splitDotGo_append [] h
 
 theorem dot_not_mem_toChars (n : Nat) : '.' ∉ Digits.toChars 10 n := by
   intro h
@@ -164,23 +223,38 @@ theorem toList_signWith (s : Signer) (purpose : Purpose) (expires_s : Nat) (payl
       = 'v' :: '1' :: '.' :: ((decimal s.id).toList ++ '.' :: ((decimal expires_s).toList
         ++ '.' :: ((tag s.key purpose.name (head s.id expires_s ++ "." ++ payload)).toList
           ++ '.' :: payload.toList))) := by
-  simp [signWith, head]
+  simp [signWith, signWithRaw, head, headRaw]
 
-theorem fields_signWith (s : Signer) (purpose : Purpose) (expires_s : Nat) (payload : String) :
-    fields (signWith s purpose expires_s payload) = some (s.id, expires_s, payload) := by
+theorem fieldsRaw_signWith (s : Signer) (purpose : Purpose) (expires_s : Nat) (payload : String) :
+    fieldsRaw (signWith s purpose expires_s payload)
+      = some (Digits.toChars 10 s.id, Digits.toChars 10 expires_s, payload) := by
   have hlen : (tag s.key purpose.name (head s.id expires_s ++ "." ++ payload)).toList.length = 64 := by
     rw [String.length_toList]; exact length_tag ..
-  simp only [fields, toList_signWith, decimal, String.toList_ofList,
-    splitDot_append (dot_not_mem_toChars _), Digits.ofChars?_toChars (b := 10) (by omega) (by omega),
+  simp only [fieldsRaw, toList_signWith, decimal, String.toList_ofList,
+    splitDot_append (dot_not_mem_toChars _),
     List.drop_append_of_le_length (Nat.le_of_eq hlen.symm),
     List.drop_eq_nil_of_le (Nat.le_of_eq hlen), List.nil_append, String.ofList_toList,
     Option.bind_eq_bind, Option.bind_some]
+
+theorem fields_signWith (s : Signer) (purpose : Purpose) (expires_s : Nat) (payload : String)
+    (hid : (Digits.toChars 10 s.id).length ≤ maxDecimalDigits)
+    (hexp : (Digits.toChars 10 expires_s).length ≤ maxDecimalDigits) :
+    fields (signWith s purpose expires_s payload) = some (s.id, expires_s, payload) := by
+  simp only [fields, fieldsRaw_signWith, Option.bind_eq_bind, Option.bind_some,
+    Digits.ofCharsBounded?_toChars (b := 10) (by omega) (by omega) hid,
+    Digits.ofCharsBounded?_toChars (b := 10) (by omega) (by omega) hexp]
 
 /-- A token verifies, until it expires, under keys in which its key's id names its key. -/
 theorem verify_signWith {keys : Keys} {s : Signer} (hk : keys.find? s.id = some s.key)
     (purpose : Purpose) {now_s expires_s : Nat} (h : now_s < expires_s) (payload : String) :
     verify keys purpose now_s (signWith s purpose expires_s payload) = some payload := by
-  simp [verify, fields_signWith, hk, h, (Bytes.same_iff _ _).mpr]
+  have hlen := keys.length_le_maxIdDigits hk
+  simp [verify, fieldsRaw_signWith,
+    Digits.ofCharsBounded?_toChars (b := 10) (by omega) (by omega) hlen,
+    hk, Digits.canonicalDec_toChars, Digits.ltDec_toChars, h,
+    show signWithRaw ⟨s.id, s.key⟩ purpose (String.ofList (Digits.toChars 10 expires_s)) payload
+      = signWith s purpose expires_s payload from rfl,
+    (Bytes.same_iff _ _).mpr]
 
 theorem verify_sign (keys : Keys) (purpose : Purpose) {now_s expires_s : Nat} (h : now_s < expires_s)
     (payload : String) : verify keys purpose now_s (sign keys purpose expires_s payload) = some payload :=
@@ -196,9 +270,12 @@ theorem verify_rotate (keys : Keys) {next : Signer} (hid : next.id ≠ keys.curr
 theorem verify_expired (keys : Keys) (s : Signer) (purpose : Purpose) {now_s expires_s : Nat}
     (h : expires_s ≤ now_s) (payload : String) :
     verify keys purpose now_s (signWith s purpose expires_s payload) = none := by
-  have : ¬ now_s < expires_s := by omega
-  simp only [verify, fields_signWith]
-  split <;> simp [this]
+  have hlt : ¬ now_s < expires_s := by omega
+  simp only [verify, fieldsRaw_signWith, Digits.canonicalDec_toChars, Digits.ltDec_toChars, hlt,
+    decide_false, Bool.and_false, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+  split
+  · split <;> rfl
+  · rfl
 
 /-- The prefix of a form token, under its tag: the version and the key's id. -/
 def formHead (id : Nat) : String := "v1." ++ decimal id
@@ -219,32 +296,47 @@ def formTokenWith (s : Signer) (session : String) : String :=
 
 def formToken (keys : Keys) (session : String) : String := formTokenWith keys.current session
 
-/-- The key id a form token names. -/
-def formId (field : String) : Option Nat :=
+/-- The raw key id digits a form token names. -/
+def formIdRaw (field : String) : Option (List Char) :=
   match field.toList with
-  | 'v' :: '1' :: '.' :: rest => do
-    let (id, _) ← splitDot rest
-    Digits.ofChars? 10 id
+  | 'v' :: '1' :: '.' :: rest => (splitDot rest).map (·.1)
   | _ => none
+
+/-- The key id a form token names, bounded to `maxDigits` before bignum conversion. -/
+def formIdBounded (maxDigits : Nat) (field : String) : Option Nat :=
+  (formIdRaw field).bind (Digits.ofCharsBounded? 10 maxDigits)
+
+/-- The key id a form token names (capped at `maxDecimalDigits` digits to prevent bignum DoS). -/
+def formId (field : String) : Option Nat :=
+  formIdBounded maxDecimalDigits field
 
 /-- Whether `field` is the form token of `session` under the key its id names, compared whole in
 time that depends on its length only. -/
 def checkForm (keys : Keys) (session field : String) : Bool :=
-  match formId field >>= fun id => (keys.find? id).map (id, ·) with
+  match formIdBounded keys.maxIdDigits field >>= fun id => (keys.find? id).map (id, ·) with
   | some (id, key) => Bytes.same (formTokenWith ⟨id, key⟩ session).toUTF8 field.toUTF8
   | none => false
 
-theorem formId_formTokenWith (s : Signer) (session : String) :
-    formId (formTokenWith s session) = some s.id := by
+theorem formIdRaw_formTokenWith (s : Signer) (session : String) :
+    formIdRaw (formTokenWith s session) = some (Digits.toChars 10 s.id) := by
   have : (formTokenWith s session).toList = 'v' :: '1' :: '.' :: ((decimal s.id).toList
       ++ '.' :: (formTag s.key (formHead s.id ++ "." ++ session)).toList) := by
     simp [formTokenWith, formHead]
-  simp only [formId, this, decimal, String.toList_ofList, splitDot_append (dot_not_mem_toChars _),
-    Option.bind_eq_bind, Option.bind_some, Digits.ofChars?_toChars (b := 10) (by omega) (by omega)]
+  simp only [formIdRaw, this, decimal, String.toList_ofList, splitDot_append (dot_not_mem_toChars _),
+    Option.map_some]
+
+theorem formId_formTokenWith (s : Signer) (session : String)
+    (hid : (Digits.toChars 10 s.id).length ≤ maxDecimalDigits) :
+    formId (formTokenWith s session) = some s.id := by
+  simp only [formId, formIdBounded, formIdRaw_formTokenWith, Option.bind_some,
+    Digits.ofCharsBounded?_toChars (b := 10) (by omega) (by omega) hid]
 
 theorem checkForm_formTokenWith {keys : Keys} {s : Signer} (hk : keys.find? s.id = some s.key)
     (session : String) : checkForm keys session (formTokenWith s session) = true := by
-  simp [checkForm, formId_formTokenWith, hk, (Bytes.same_iff _ _).mpr]
+  have hlen := keys.length_le_maxIdDigits hk
+  simp [checkForm, formIdBounded, formIdRaw_formTokenWith,
+    Digits.ofCharsBounded?_toChars (b := 10) (by omega) (by omega) hlen,
+    hk, (Bytes.same_iff _ _).mpr]
 
 theorem checkForm_formToken (keys : Keys) (session : String) :
     checkForm keys session (formToken keys session) = true :=
@@ -262,9 +354,12 @@ def boxKeyInput (purpose : Purpose) : ByteArray :=
 def boxKey (key : Hmac.Key) (purpose : Purpose) : Aead.Key .chaCha20Poly1305 :=
   ⟨key.mac (boxKeyInput purpose), Hmac.size_mac _ _⟩
 
-def boxAd (id expires_s : Nat) (purpose : Purpose) (scope : String) : ByteArray :=
-  "v2\x00".toUTF8 ++ (decimal id).toUTF8 ++ ⟨#[0]⟩ ++ (decimal expires_s).toUTF8 ++ ⟨#[0]⟩
+def boxAdRaw (id : Nat) (expires : String) (purpose : Purpose) (scope : String) : ByteArray :=
+  "v2\x00".toUTF8 ++ (decimal id).toUTF8 ++ ⟨#[0]⟩ ++ expires.toUTF8 ++ ⟨#[0]⟩
     ++ frame purpose.name.toUTF8 ++ frame scope.toUTF8
+
+def boxAd (id expires_s : Nat) (purpose : Purpose) (scope : String) : ByteArray :=
+  boxAdRaw id (decimal expires_s) purpose scope
 
 def boxNonceInput (ad plain : ByteArray) : ByteArray :=
   ⟨#[0xff]⟩ ++ "lanes-aead-nonce\x00".toUTF8 ++ frame ad ++ frame plain
@@ -287,31 +382,39 @@ def box (keys : Keys) (purpose : Purpose) (expires_s : Nat) (plain : ByteArray)
     (scope : String := "") : String :=
   boxWith keys.current purpose expires_s plain scope
 
-def boxedFields (token : String) : Option (Nat × Nat × String) :=
+def boxedFieldsRaw (token : String) : Option (List Char × List Char × String) :=
   match token.toList with
   | 'v' :: '2' :: '.' :: rest => do
     let (id, rest) ← splitDot rest
     let (expires, body) ← splitDot rest
-    let id ← Digits.ofChars? 10 id
-    let expires_s ← Digits.ofChars? 10 expires
-    some (id, expires_s, String.ofList body)
+    some (id, expires, String.ofList body)
   | _ => none
+
+def boxedFields (token : String) : Option (Nat × Nat × String) := do
+  let (id, expires, body) ← boxedFieldsRaw token
+  let id ← Digits.ofCharsBounded? 10 maxDecimalDigits id
+  let expires_s ← Digits.ofCharsBounded? 10 maxDecimalDigits expires
+  some (id, expires_s, body)
 
 /-- Decrypt and authenticate a token created by `box` for `purpose` and `scope` before expiry. -/
 def unbox? (keys : Keys) (purpose : Purpose) (now_s : Nat) (token : String)
     (scope : String := "") : Option ByteArray :=
-  match boxedFields token with
-  | some (id, expires_s, body) =>
-    match keys.find? id with
-    | some key =>
-      if now_s < expires_s then
-        match Base64.decode .rawUrl body with
-        | some raw =>
-          (Aead.Nonce.ofBytes? (raw.extract 0 12)).bind fun nonce =>
-            Aead.decrypt (boxKey key purpose) nonce (boxAd id expires_s purpose scope)
-              (raw.extract 12 raw.size)
-        | none => none
-      else none
+  match boxedFieldsRaw token with
+  | some (idChars, expChars, body) =>
+    match Digits.ofCharsBounded? 10 keys.maxIdDigits idChars with
+    | some id =>
+      match keys.find? id with
+      | some key =>
+        if Digits.canonicalDec expChars && Digits.ltDec now_s expChars then
+          match Base64.decode .rawUrl body with
+          | some raw =>
+            (Aead.Nonce.ofBytes? (raw.extract 0 12)).bind fun nonce =>
+              Aead.decrypt (boxKey key purpose) nonce
+                (boxAdRaw id (String.ofList expChars) purpose scope)
+                (raw.extract 12 raw.size)
+          | none => none
+        else none
+      | none => none
     | none => none
   | none => none
 
@@ -348,10 +451,10 @@ private theorem byteArray_extract_append_right (a b : ByteArray) :
       simp
     exact h1.trans h2
 
-theorem boxedFields_boxWith (s : Signer) (purpose : Purpose) (expires_s : Nat)
+theorem boxedFieldsRaw_boxWith (s : Signer) (purpose : Purpose) (expires_s : Nat)
     (plain : ByteArray) (scope : String) :
-    boxedFields (boxWith s purpose expires_s plain scope) =
-      some (s.id, expires_s, Base64.encode .rawUrl
+    boxedFieldsRaw (boxWith s purpose expires_s plain scope) =
+      some (Digits.toChars 10 s.id, Digits.toChars 10 expires_s, Base64.encode .rawUrl
         ((boxNonce s.key (boxAd s.id expires_s purpose scope) plain).bytes
           ++ Aead.encrypt (boxKey s.key purpose)
               (boxNonce s.key (boxAd s.id expires_s purpose scope) plain)
@@ -365,8 +468,8 @@ theorem boxedFields_boxWith (s : Signer) (purpose : Purpose) (expires_s : Nat)
                   (boxNonce s.key (boxAd s.id expires_s purpose scope) plain)
                   (boxAd s.id expires_s purpose scope) plain)).toList)) := by
     simp [boxWith]
-  simp only [boxedFields, hlist, decimal, String.toList_ofList,
-    splitDot_append (dot_not_mem_toChars _), Digits.ofChars?_toChars (b := 10) (by omega) (by omega),
+  simp only [boxedFieldsRaw, hlist, decimal, String.toList_ofList,
+    splitDot_append (dot_not_mem_toChars _),
     String.ofList_toList, Option.bind_eq_bind, Option.bind_some]
 
 private theorem unbox?_raw (key : Aead.Key .chaCha20Poly1305) (nonce : Aead.Nonce)
@@ -389,7 +492,11 @@ theorem unbox?_boxWith {keys : Keys} {s : Signer} (hk : keys.find? s.id = some s
     (purpose : Purpose) {now_s expires_s : Nat} (h : now_s < expires_s) (plain : ByteArray)
     (scope : String := "") :
     unbox? keys purpose now_s (boxWith s purpose expires_s plain scope) scope = some plain := by
-  simp only [unbox?, boxedFields_boxWith, hk, h, ↓reduceIte, Base64.decode_encode]
+  have hlen := keys.length_le_maxIdDigits hk
+  simp only [unbox?, boxedFieldsRaw_boxWith,
+    Digits.ofCharsBounded?_toChars (b := 10) (by omega) (by omega) hlen,
+    hk, Digits.canonicalDec_toChars, Digits.ltDec_toChars, h, decide_true, Bool.and_true,
+    ↓reduceIte, Base64.decode_encode]
   exact unbox?_raw (boxKey s.key purpose) (boxNonce s.key (boxAd s.id expires_s purpose scope) plain)
     (boxAd s.id expires_s purpose scope) plain
 
@@ -409,9 +516,10 @@ theorem unbox?_box_expired (keys : Keys) (s : Signer) (purpose : Purpose) {now_s
     (h : expires_s ≤ now_s) (plain : ByteArray) (scope : String := "") :
     unbox? keys purpose now_s (boxWith s purpose expires_s plain scope) scope = none := by
   have hlt : ¬ now_s < expires_s := by omega
-  simp only [unbox?, boxedFields_boxWith]
-  cases keys.find? s.id with
-  | none => rfl
-  | some k => simp [hlt]
+  simp only [unbox?, boxedFieldsRaw_boxWith, Digits.canonicalDec_toChars, Digits.ltDec_toChars, hlt,
+    decide_false, Bool.and_false, Bool.false_eq_true, ↓reduceIte]
+  split
+  · split <;> rfl
+  · rfl
 
 end Lanes.Auth

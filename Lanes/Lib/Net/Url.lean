@@ -116,23 +116,94 @@ def chars (u : Url) : List Char :=
 
 def print (u : Url) : String := String.ofList u.chars
 
+/-- Tail-recursive accumulator helper for `cut`. -/
+def cutGo (c : Char) (acc : List Char) : List Char → List Char × Option (List Char)
+  | [] => (acc.reverse, none)
+  | x :: xs => if x = c then (acc.reverse, some xs) else cutGo c (x :: acc) xs
+
 /-- What comes before the first `c`, and what follows it if `c` occurs. -/
-def cut (c : Char) : List Char → List Char × Option (List Char)
-  | [] => ([], none)
-  | x :: xs => if x = c then ([], some xs) else (x :: (cut c xs).1, (cut c xs).2)
+def cut (c : Char) (xs : List Char) : List Char × Option (List Char) := cutGo c [] xs
+
+theorem cutGo_acc (c : Char) (acc xs : List Char) :
+    cutGo c acc xs = (acc.reverse ++ (cutGo c [] xs).1, (cutGo c [] xs).2) := by
+  induction xs generalizing acc with
+  | nil => simp [cutGo]
+  | cons x xs ih =>
+    simp only [cutGo]
+    split
+    · simp
+    · rw [ih (x :: acc), ih [x]]
+      simp [List.append_assoc]
+
+@[simp] theorem cut_nil (c : Char) : cut c [] = ([], none) := rfl
+
+theorem cut_cons (c x : Char) (xs : List Char) :
+    cut c (x :: xs) = if x = c then ([], some xs) else (x :: (cut c xs).1, (cut c xs).2) := by
+  simp only [cut, cutGo]
+  split
+  · rfl
+  · rw [cutGo_acc]; simp
+
+/-- Tail-recursive accumulator helper for `breakSlash`. -/
+def breakSlashGo (acc : List Char) : List Char → List Char × List Char
+  | [] => (acc.reverse, [])
+  | '/' :: rest => (acc.reverse, '/' :: rest)
+  | c :: rest => breakSlashGo (c :: acc) rest
 
 /-- The text before the first `/`, and the rest from it. -/
-def breakSlash : List Char → List Char × List Char
-  | [] => ([], [])
-  | '/' :: rest => ([], '/' :: rest)
-  | c :: rest => (c :: (breakSlash rest).1, (breakSlash rest).2)
+def breakSlash (xs : List Char) : List Char × List Char := breakSlashGo [] xs
+
+theorem breakSlashGo_acc (acc xs : List Char) :
+    breakSlashGo acc xs = (acc.reverse ++ (breakSlashGo [] xs).1, (breakSlashGo [] xs).2) := by
+  induction xs generalizing acc with
+  | nil => simp [breakSlashGo]
+  | cons c rest ih =>
+    by_cases hc : c = '/'
+    · subst hc; simp [breakSlashGo]
+    · simp only [breakSlashGo.eq_3 _ c rest hc]
+      rw [ih (c :: acc), ih [c]]
+      simp [List.append_assoc]
+
+@[simp] theorem breakSlash_nil : breakSlash [] = ([], []) := rfl
+
+@[simp] theorem breakSlash_slash (rest : List Char) : breakSlash ('/' :: rest) = ([], '/' :: rest) := rfl
+
+theorem breakSlash_cons_ne {c : Char} (hc : c ≠ '/') (rest : List Char) :
+    breakSlash (c :: rest) = (c :: (breakSlash rest).1, (breakSlash rest).2) := by
+  simp only [breakSlash, breakSlashGo.eq_3 _ c rest hc]
+  rw [breakSlashGo_acc]; simp
+
+/-- Tail-recursive accumulator helper for `schemeEnd`. -/
+def schemeEndGo (acc : List Char) : List Char → Option (List Char × List Char)
+  | [] => none
+  | ':' :: rest => some (acc.reverse, rest)
+  | '/' :: _ => none
+  | c :: rest => schemeEndGo (c :: acc) rest
 
 /-- The scheme and what follows its colon, if a colon comes before any `/`. -/
-def schemeEnd : List Char → Option (List Char × List Char)
-  | [] => none
-  | ':' :: rest => some ([], rest)
-  | '/' :: _ => none
-  | c :: rest => (schemeEnd rest).map fun (s, r) => (c :: s, r)
+def schemeEnd (xs : List Char) : Option (List Char × List Char) := schemeEndGo [] xs
+
+theorem schemeEndGo_acc (acc xs : List Char) :
+    schemeEndGo acc xs = (schemeEndGo [] xs).map fun (s, r) => (acc.reverse ++ s, r) := by
+  induction xs generalizing acc with
+  | nil => simp [schemeEndGo]
+  | cons c rest ih =>
+    by_cases h1 : c = ':'
+    · subst h1; simp [schemeEndGo]
+    · by_cases h2 : c = '/'
+      · subst h2; simp [schemeEndGo]
+      · simp only [schemeEndGo.eq_4 _ c rest h1 h2]
+        rw [ih (c :: acc), ih [c]]
+        simp [Option.map_map, Function.comp_def, List.append_assoc]
+
+@[simp] theorem schemeEnd_nil : schemeEnd [] = none := rfl
+@[simp] theorem schemeEnd_colon (rest : List Char) : schemeEnd (':' :: rest) = some ([], rest) := rfl
+@[simp] theorem schemeEnd_slash (rest : List Char) : schemeEnd ('/' :: rest) = none := rfl
+
+theorem schemeEnd_cons_ne {c : Char} (h1 : c ≠ ':') (h2 : c ≠ '/') (rest : List Char) :
+    schemeEnd (c :: rest) = (schemeEnd rest).map fun (s, r) => (c :: s, r) := by
+  simp only [schemeEnd, schemeEndGo.eq_4 _ c rest h1 h2]
+  rw [schemeEndGo_acc]; simp
 
 def parseHost : List Char → Option (Host × Option (List Char))
   | '[' :: rest =>
@@ -346,16 +417,15 @@ def encodeQuery (params : List (String × String)) : String :=
   "&".intercalate (params.map fun (k, v) => queryEscape k ++ "=" ++ queryEscape v)
 
 /-- A query as `key=value` pairs separated by `&`, `+` read as a space; `none` if an escape is
-malformed, a key or value is not UTF-8, or a pair has a `;` (which Go and the WHATWG standard
-no longer read as a separator). An empty pair is skipped, a pair without `=` has value `""`. -/
+malformed or a key or value is not UTF-8. Semicolons are kept as literal characters (not
+separators), matching `Url.parse` and the WHATWG URL standard. An empty pair is skipped, and a
+pair without `=` has value `""`. -/
 def decodeQuery (q : String) : Option (List (String × String)) :=
   ((q.toList.splitOn '&').filter (· ≠ [])).mapM fun pair =>
-    if pair.contains ';' then none
-    else
-      let (k, v) := match cut '=' pair with
-        | (k, some v) => (k, v)
-        | (k, none) => (k, [])
-      do return (← Http.percentDecode (String.ofList k) true, ← Http.percentDecode (String.ofList v) true)
+    let (k, v) := match cut '=' pair with
+      | (k, some v) => (k, v)
+      | (k, none) => (k, [])
+    do return (← Http.percentDecode (String.ofList k) true, ← Http.percentDecode (String.ofList v) true)
 
 end Url
 

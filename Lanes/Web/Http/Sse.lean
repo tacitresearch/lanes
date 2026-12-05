@@ -31,12 +31,15 @@ structure Event where
 
 namespace Event
 
+/-- Tail-recursive accumulator helper for `lf`. -/
+def lfGo (acc : List Char) : List Char → List Char
+  | '\r' :: '\n' :: rest => lfGo ('\n' :: acc) rest
+  | '\r' :: rest => lfGo ('\n' :: acc) rest
+  | c :: rest => lfGo (c :: acc) rest
+  | [] => acc.reverse
+
 /-- Line breaks as LF: CRLF and a CR alone become LF, as the client reads them. -/
-def lf : List Char → List Char
-  | '\r' :: '\n' :: rest => '\n' :: lf rest
-  | '\r' :: rest => '\n' :: lf rest
-  | c :: rest => c :: lf rest
-  | [] => []
+def lf (cs : List Char) : List Char := lfGo [] cs
 
 /-- Without CR or LF. -/
 def stripBreaks (s : String) : String :=
@@ -78,7 +81,8 @@ def ofResponse (r : Response) : Event where
   retry := (r.header? "retry").bind fun v => (decimal? v).filter (· < 10 ^ 18)
 
 def response (e : Event) : Response where
-  headers := (e.event.map ("event", ·)).toList ++ (e.id.map ("event-id", ·)).toList
+  headers := ("content-type", "text/event-stream")
+    :: (e.event.map ("event", ·)).toList ++ (e.id.map ("event-id", ·)).toList
     ++ (e.retry.map fun n => ("retry", toString n)).toList
   body := e.data.toUTF8
 
@@ -117,24 +121,35 @@ def Reader.field (r : Reader) (line : List Char) : Reader :=
       | none => r
     | _ => r
 
+/-- Tail-recursive accumulator helper for `Reader.lines`. -/
+def Reader.linesGo (acc : List Event) : Reader → List (List Char) → List Event
+  | _, [] => acc.reverse
+  | r, [] :: rest =>
+    let acc' := if r.hasData then
+      { data := String.ofList r.data, event := r.event, id := r.id, retry := r.retry } :: acc
+    else acc
+    Reader.linesGo acc' {} rest
+  | r, line :: rest => Reader.linesGo acc (r.field line) rest
+
 /-- The events of `lines`, each dispatched at the blank line after it; a block without a data
 line dispatches none. -/
-def Reader.lines : Reader → List (List Char) → List Event
-  | _, [] => []
-  | r, [] :: rest =>
-    (if r.hasData then [{ data := String.ofList r.data, event := r.event, id := r.id, retry := r.retry }]
-      else []) ++ Reader.lines {} rest
-  | r, line :: rest => Reader.lines (r.field line) rest
+def Reader.lines (r : Reader) (ls : List (List Char)) : List Event :=
+  Reader.linesGo [] r ls
+
+/-- Tail-recursive accumulator helper for `splitLf`. -/
+def splitLfGo (acc : List (List Char)) : List Char → List Char → List (List Char)
+  | [], _ => acc.reverse
+  | '\n' :: rest, line => splitLfGo (line.reverse :: acc) rest []
+  | c :: rest, line => splitLfGo acc rest (c :: line)
 
 /-- The lines of `text` that are ended by LF; what follows the last LF is not a line yet. -/
-def splitLf : List Char → List Char → List (List Char)
-  | [], _ => []
-  | '\n' :: rest, line => line.reverse :: splitLf rest []
-  | c :: rest, line => splitLf rest (c :: line)
+def splitLf (text line : List Char) : List (List Char) :=
+  splitLfGo [] text line
 
-/-- The events the client has read once it has received `text`. -/
+/-- The events the client has read once it has received `text` (accepting LF, CRLF, and CR line
+endings per WHATWG HTML §9.2.6). -/
 def parse (text : List Char) : List Event :=
-  Reader.lines {} (splitLf text [])
+  Reader.lines {} (splitLf (Event.lf text) [])
 
 /-- The data of the whole chunks from `pos` on, after `acc`. -/
 def chunksFrom (bytes : ByteArray) : (fuel pos : Nat) → ByteArray → ByteArray

@@ -25,7 +25,7 @@ inductive Origins where
 /-- Cross-Origin Resource Sharing configuration for `Http.Router`. -/
 structure Config where
   origins : Origins
-  allowMethods : List Method := [.get, .post, .put, .patch, .delete, .options]
+  allowMethods : List Method := [.get, .head, .post, .put, .patch, .delete, .options]
   allowHeaders : List String := ["content-type", "authorization"]
   exposeHeaders : List String := []
   /-- Preflight cache lifetime (`Access-Control-Max-Age`), in seconds. -/
@@ -34,6 +34,7 @@ structure Config where
 
 def methodText : Method → String
   | .get => "GET"
+  | .head => "HEAD"
   | .post => "POST"
   | .put => "PUT"
   | .patch => "PATCH"
@@ -43,6 +44,7 @@ def methodText : Method → String
 def parseMethod? (s : String) : Option Method :=
   match s.trimAscii.toString.toUpper with
   | "GET" => some .get
+  | "HEAD" => some .head
   | "POST" => some .post
   | "PUT" => some .put
   | "PATCH" => some .patch

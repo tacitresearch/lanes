@@ -217,7 +217,7 @@ Trusted of every C file (`native/`):
 `Lanes/Web/IO/Cores.lean`, 1430 lines\
 `Lanes/Web/IO/Hub.lean`, 142 lines\
 `Lanes/Web/IO/WebSocket.lean`, 309 lines\
-`Lanes/Web/IO/ServerConfig.lean`, 136 lines\
+`Lanes/Web/IO/ServerConfig.lean`, 141 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 122 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
 `native/loop.c`, 1144 lines
@@ -496,7 +496,7 @@ Trusted of every C file (`native/`):
 
 ### The HTTP client adapter's handler
 
-`Lanes/Web/IO/Client.lean`, 491 lines
+`Lanes/Web/IO/Client.lean`, 493 lines
 
 - **Trusted:**
   - Over `https`, `Net.Transport` ends an answer only on the server's `close_notify`, never on
@@ -878,7 +878,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 ### The HTTP wire format
 
 `Lanes/Web/Http/Wire.lean`, 694 lines\
-`Lanes/Web/Http/Grammar.lean`, 72 lines
+`Lanes/Web/Http/Grammar.lean`, 75 lines
 
 - **Trusted:** This is pure code. These parts of it are tested, not proved, and the rest is
   proved.

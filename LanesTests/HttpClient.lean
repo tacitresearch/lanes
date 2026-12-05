@@ -393,7 +393,7 @@ def interims : List Response :=
 
 def roundTrip (r : Response) : Bool :=
   let framed := { r with
-    headers := ("content-length", toString r.body.size) :: Response.lowered r.headers }
+    headers := r.wireOwnLowered ++ Response.lowered r.headers }
   let toEnd := r.wireToEnd
   wholeOnlyAtEnd r.wire framed && wholeOnlyAtEnd (r.wireAfter interims) framed
     && (r.status == 204 || r.status == 304
