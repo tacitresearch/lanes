@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Web.Html.Basic
+meta import Lanes.Web.Html.Basic
 
 /-!
 # Template syntax
@@ -53,6 +54,7 @@ scoped syntax rawIdent : lanesAttrName
 scoped syntax lanesAttrName "-" lanesNamePart : lanesAttrName
 scoped syntax lanesAttrName ":" lanesNamePart : lanesAttrName
 scoped syntax lanesAttrName "::" lanesNamePart : lanesAttrName
+scoped syntax lanesAttrName "." lanesNamePart : lanesAttrName
 
 scoped syntax lanesAttrName "=" str : lanesAttr
 scoped syntax lanesAttrName "=" "{" term "}" : lanesAttr
@@ -93,13 +95,22 @@ private meta def plainTagIdent? : Syntax → Option Syntax
   | .node _ _ #[a] => some a
   | _ => none
 
+private meta def checkAttrName (name : Syntax) : MacroM String := do
+  let n := attrName name
+  if blockedAttr (safeName n) then
+    Macro.throwErrorAt name s!"attribute `{n}` is blocked because browsers or htmx execute it as HTML or script"
+  return n
+
 private meta def expandAttr : Syntax → MacroM (TSyntax `term)
-  | `(lanesAttr| $name:lanesAttrName = $v:str) =>
-    `(Lanes.ToAttr.toAttr $(quote (attrName name)) ($v : String))
-  | `(lanesAttr| $name:lanesAttrName = { $v }) =>
-    `(Lanes.ToAttr.toAttr $(quote (attrName name)) $v)
-  | `(lanesAttr| $name:lanesAttrName) =>
-    `(Lanes.ToAttr.toAttr $(quote (attrName name)) true)
+  | `(lanesAttr| $name:lanesAttrName = $v:str) => do
+    let n ← checkAttrName name.raw
+    `(Lanes.ToAttr.toAttr $(quote n) ($v : String))
+  | `(lanesAttr| $name:lanesAttrName = { $v }) => do
+    let n ← checkAttrName name.raw
+    `(Lanes.ToAttr.toAttr $(quote n) $v)
+  | `(lanesAttr| $name:lanesAttrName) => do
+    let n ← checkAttrName name.raw
+    `(Lanes.ToAttr.toAttr $(quote n) true)
   | `(lanesAttr| { $attrs }) => `(($attrs : List Lanes.Html.Attr))
   | _ => Macro.throwUnsupported
 
@@ -109,20 +120,20 @@ private meta def applyArg (f : TSyntax `term) : Syntax → MacroM (TSyntax `term
     | .node _ _ #[id] =>
       let idStx : Ident := ⟨id⟩
       `($f ($idStx := $v))
-    | _ => Macro.throwErrorAt name "a component argument needs a plain name, without hyphens or colons"
+    | _ => Macro.throwErrorAt name "a component argument needs a plain name, without hyphens, colons or dots"
   | `(lanesAttr| $name:lanesAttrName = { $v }) =>
     match name.raw with
     | .node _ _ #[id] =>
       let idStx : Ident := ⟨id⟩
       `($f ($idStx := $v))
-    | _ => Macro.throwErrorAt name "a component argument needs a plain name, without hyphens or colons"
+    | _ => Macro.throwErrorAt name "a component argument needs a plain name, without hyphens, colons or dots"
   | `(lanesAttr| $name:lanesAttrName) =>
     match name.raw with
     | .node _ _ #[id] =>
       let idStx : Ident := ⟨id⟩
       `($f ($idStx := true))
-    | _ => Macro.throwErrorAt name "a component argument needs a plain name, without hyphens or colons"
-  | stx => Macro.throwErrorAt stx "a component argument needs a plain name, without hyphens, colons or braces"
+    | _ => Macro.throwErrorAt name "a component argument needs a plain name, without hyphens, colons or dots"
+  | stx => Macro.throwErrorAt stx "a component argument needs a plain name, without hyphens, colons, dots or braces"
 
 private meta def expandChild : Syntax → MacroM (TSyntax `term)
   | `(lanesChild| $s:str) => `(Lanes.Html.text $s)
@@ -146,38 +157,40 @@ private meta def isDottedTag : Syntax → Bool
     | _ => false
   | _ => false
 
+private meta def expandTag (tag : Syntax) (attrs : Array (TSyntax `lanesAttr))
+    (children : Array (TSyntax `lanesChild)) : MacroM (TSyntax `term) := do
+  let openName := tagName tag
+  let comp? := componentIdent? tag
+  if comp?.isNone && isDottedTag tag then
+    Macro.throwErrorAt tag s!"invalid HTML tag name <{openName}>: dotted names are only allowed for uppercase components"
+  if comp?.isNone && voidTags.contains openName.toLower && !children.isEmpty then
+    Macro.throwErrorAt tag s!"<{openName}> is a void element and cannot have children"
+  if comp?.isNone && rawTextTags.contains openName.toLower && !children.isEmpty then
+    Macro.throwErrorAt tag s!"<{openName}> takes no children here: text inside it is not \
+      decoded by browsers, so inline code would arrive broken. Load it from a file instead."
+  let children ← children.mapM (expandChild ·.raw)
+  if let some id := comp? then
+    let f ← attrs.foldlM (fun f a => applyArg f a.raw) (⟨id⟩ : TSyntax `term)
+    if children.isEmpty then
+      `(($f : Lanes.Html))
+    else
+      `(($f (children := [$children,*]) : Lanes.Html))
+  else
+    let attrs ← attrs.mapM (expandAttr ·.raw)
+    `(Lanes.Html.element $(quote openName) (List.flatten [$attrs,*]) [$children,*])
+
 private meta def expandElem : Syntax → MacroM (TSyntax `term)
   | `(lanesElem| <> $children* </>) => do
     let children ← children.mapM (expandChild ·.raw)
     `(Lanes.Html.fragment [$children,*])
-  | `(lanesElem| <$tag:lanesTagName $attrs* />) => do
-    if let some id := componentIdent? tag.raw then
-      let app ← attrs.foldlM (fun f a => applyArg f a.raw) (⟨id⟩ : TSyntax `term)
-      `(($app : Lanes.Html))
-    else
-      let openName := tagName tag.raw
-      if isDottedTag tag.raw then
-        Macro.throwErrorAt tag s!"invalid HTML tag name <{openName}>: dotted names are only allowed for uppercase components"
-      let attrs ← attrs.mapM (expandAttr ·.raw)
-      `(Lanes.Html.element $(quote openName) (List.flatten [$attrs,*]) [])
+  | `(lanesElem| <$tag:lanesTagName $attrs* />) =>
+    expandTag tag.raw attrs #[]
   | `(lanesElem| <$tag:lanesTagName $attrs* > $children* </ $close:lanesTagName >) => do
     let openName := tagName tag.raw
     let closeName := tagName close.raw
     if openName != closeName then
       Macro.throwErrorAt close s!"expected </{openName}> to close <{openName}>"
-    let comp? := componentIdent? tag.raw
-    if comp?.isNone && isDottedTag tag.raw then
-      Macro.throwErrorAt tag s!"invalid HTML tag name <{openName}>: dotted names are only allowed for uppercase components"
-    if comp?.isNone && (openName.toLower == "script" || openName.toLower == "style") && !children.isEmpty then
-      Macro.throwErrorAt tag s!"<{openName}> takes no children here: text inside it is not \
-        decoded by browsers, so inline code would arrive broken. Load it from a file instead."
-    let children ← children.mapM (expandChild ·.raw)
-    if let some id := comp? then
-      let f ← attrs.foldlM (fun f a => applyArg f a.raw) (⟨id⟩ : TSyntax `term)
-      `(($f (children := [$children,*]) : Lanes.Html))
-    else
-      let attrs ← attrs.mapM (expandAttr ·.raw)
-      `(Lanes.Html.element $(quote openName) (List.flatten [$attrs,*]) [$children,*])
+    expandTag tag.raw attrs children
   | _ => Macro.throwUnsupported
 
 macro_rules

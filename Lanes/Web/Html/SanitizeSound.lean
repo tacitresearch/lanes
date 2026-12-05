@@ -97,6 +97,28 @@ theorem start_safe {p : Policy} {tag : String} {as : List Attr} (ht : p.keepsTag
 
 mutual
 
+private theorem tokensText_safe (p : Policy) : ∀ (h : Html), ∀ t ∈ tokensText h, Safe p t
+  | .text s => by
+    intro t ht
+    simp only [tokensText, List.mem_map] at ht
+    obtain ⟨_, _, rfl⟩ := ht
+    trivial
+  | .element .. => by intro t ht; simp [tokensText] at ht
+  | .fragment children => tokensTextAll_safe p children
+
+private theorem tokensTextAll_safe (p : Policy) : ∀ (hs : List Html), ∀ t ∈ tokensTextAll hs, Safe p t
+  | [] => by intro t ht; simp [tokensTextAll] at ht
+  | h :: hs => by
+    intro t ht
+    simp only [tokensTextAll, List.mem_append] at ht
+    rcases ht with ht | ht
+    · exact tokensText_safe p h t ht
+    · exact tokensTextAll_safe p hs t ht
+
+end
+
+mutual
+
 theorem prune_safe (p : Policy) : ∀ (h : Html), ∀ t ∈ (prune p h).tokens, Safe p t
   | .text s => by
     intro t ht
@@ -120,6 +142,13 @@ theorem prune_safe (p : Policy) : ∀ (h : Html), ∀ t ∈ (prune p h).tokens, 
       · simp only [List.mem_cons, List.not_mem_nil, or_false] at ht
         rcases ht with rfl | rfl
         · exact start_safe hk
+        · trivial
+      split at ht
+      · simp only [List.cons_append, List.mem_cons, List.mem_append,
+          List.not_mem_nil, or_false] at ht
+        rcases ht with rfl | ht | rfl
+        · exact start_safe hk
+        · exact tokensTextAll_safe p _ t ht
         · trivial
       · simp only [List.cons_append, List.mem_cons, List.mem_append,
           List.not_mem_nil, or_false] at ht

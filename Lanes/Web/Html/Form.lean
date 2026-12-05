@@ -81,6 +81,19 @@ def required (field : String) (why : String := "is required") : Parser String :=
     modify (·.addError field why)
     return ""
 
+/-- Read a required non-empty text field without trimming whitespace (safe for passwords). -/
+def requiredRaw (field : String) (why : String := "is required") : Parser String := do
+  let d ← get
+  match d.values.lookup field with
+  | some s =>
+    if s.isEmpty then
+      modify (·.addError field why)
+      return ""
+    else return s
+  | none =>
+    modify (·.addError field why)
+    return ""
+
 /-- Parse a required field with `f`, recording `f`'s error message on `field` if it fails. -/
 def parse {α : Type} [Inhabited α] (field : String) (f : String → Except String α)
     (missing : String := "is required") : Parser α := do
@@ -96,9 +109,14 @@ def parse {α : Type} [Inhabited α] (field : String) (f : String → Except Str
 def nat (field : String) (why : String := "must be a whole number") : Parser Nat :=
   parse field fun s => match s.toNat? with | some n => .ok n | none => .error why
 
-/-- Parse a required `Int64` field. -/
+/-- Parse a required `Int64` field, rejecting values outside `[Int64.minValue, Int64.maxValue]`. -/
 def int64 (field : String) (why : String := "must be an integer") : Parser Int64 :=
-  parse field fun s => match s.toInt? with | some n => .ok (Int64.ofInt n) | none => .error why
+  parse field fun s =>
+    match s.toInt? with
+    | some n =>
+      if Int64.minValue.toInt ≤ n && n ≤ Int64.maxValue.toInt then .ok (Int64.ofInt n)
+      else .error why
+    | none => .error why
 
 /-- Parse a checkbox field (`"on"`, `"true"`, `"1"`, `"yes"` → `true`, absent or other → `false`). -/
 def checkbox (field : String) : Parser Bool := do
@@ -136,12 +154,13 @@ def fieldError (d : Data) (field : String) : Html :=
 /-- Build a `<form>` targeting a typed `route`, automatically setting `method`/`action` (or
 `Hx.request` when `htmx := true`) and prepending `csrfField` when `csrf` is provided. -/
 def form {α : Type} (route : Route α) (a : α) (csrf : Option String := none)
-    (htmx : Bool := false) (attrs : List Html.Attr := []) (children : List Html := []) : Html :=
+    (htmx : Bool := false) (attrs : List Html.Attr := []) (children : List Html := [])
+    (csrfField : String := "csrf") : Html :=
   let methodStr := match route.method with | .get => "get" | _ => "post"
   let targetAttrs :=
     if htmx then Hx.request route a
     else [⟨"method", some methodStr⟩, ⟨"action", some (route.link a)⟩]
-  let csrfNodes := (csrf.map fun t => csrfField t).toList
+  let csrfNodes := (csrf.map fun t => Lanes.Form.csrfField t csrfField).toList
   .element "form" (targetAttrs ++ attrs) (csrfNodes ++ children)
 
 /-- `runData` succeeds with `a` only when no validation errors were recorded. -/

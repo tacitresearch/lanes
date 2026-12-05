@@ -830,7 +830,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### The template macro
 
-`Lanes/Web/Html/Syntax.lean`, 186 lines
+`Lanes/Web/Html/Syntax.lean`, 199 lines
 
 - **Trusted:** It produces the `Html` element the template shows. What it produces is
   type-checked, but this is not proved.

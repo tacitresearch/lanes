@@ -85,18 +85,24 @@ def voidTags : List String :=
   ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track",
    "wbr"]
 
-/-- Elements whose content a browser runs as code without decoding it. They render without
-children, as templates write them. -/
+/-- Elements whose content is raw text (HTML5 RAWTEXT): browsers do not decode character
+references inside them, so they render without children. -/
 def rawTextTags : List String :=
-  ["script", "style"]
+  ["script", "style", "iframe", "noscript", "xmp", "noembed", "noframes", "plaintext"]
+
+/-- Elements whose content is escapable raw text (HTML5 RCDATA): browsers decode character
+references inside them but do not parse child elements, so only text children render. -/
+def rcdataTags : List String :=
+  ["textarea", "title"]
 
 def urlAttrs : List String :=
   ["href", "src", "action", "formaction", "xlink:href", "data", "poster", "ping", "cite"]
 
-/-- Attributes whose value a browser executes as HTML or script (`srcdoc` and `on*` handlers). -/
+/-- Attributes whose value a browser or htmx executes as HTML or script (`srcdoc`, `on*`,
+`hx-on:*`, and `hx-on-*` handlers). -/
 def blockedAttr (name : String) : Bool :=
   let lo := name.toLower
-  lo == "srcdoc" || lo.startsWith "on"
+  lo == "srcdoc" || lo.startsWith "on" || lo.startsWith "hx-on:" || lo.startsWith "hx-on-"
 
 def allowedSchemes : List String :=
   ["http", "https", "mailto", "tel"]
@@ -107,24 +113,34 @@ def blockedUrl : String := "about:invalid#blocked"
 def urlBlank (c : Char) : Bool :=
   c.val ≤ 0x20
 
+/-- Whether the visible characters of a URL start with a protocol-relative authority prefix
+(`//`, `/\`, `\/`, or `\\`). -/
+def isProtocolRelative : List Char → Bool
+  | a :: b :: _ => (a == '/' || a == '\\') && (b == '/' || b == '\\')
+  | _ => false
+
 /--
-A URL that is safe to put in a URL attribute: `url` itself if it is relative or its scheme is
-one of `allowedSchemes`, and `blockedUrl` otherwise. This keeps `javascript:` and `data:` URLs
-built from user data out of links and forms.
+A URL that is safe to put in a URL attribute: `url` itself if it is relative (and not
+protocol-relative `//…`) or its scheme is one of `allowedSchemes`, and `blockedUrl` otherwise.
+This keeps `javascript:`, `data:` and protocol-relative URLs built from user data out of links
+and forms.
 -/
 def safeUrl (url : String) : String :=
   let visible := url.toList.filter (!urlBlank ·)
-  let scheme := visible.takeWhile fun c => c != ':' && c != '/' && c != '?' && c != '#'
-  if (visible.drop scheme.length).head? == some ':' then
-    if allowedSchemes.contains (String.ofList (scheme.map Char.toLower)) then url
-    else blockedUrl
-  else url
+  if isProtocolRelative visible then blockedUrl
+  else
+    let scheme := visible.takeWhile fun c => c != ':' && c != '/' && c != '?' && c != '#'
+    if (visible.drop scheme.length).head? == some ':' then
+      if allowedSchemes.contains (String.ofList (scheme.map Char.toLower)) then url
+      else blockedUrl
+    else url
 
 /-- The value an attribute named `name` is given: a URL attribute's goes through `safeUrl`. -/
 def Attr.shown (name value : String) : String :=
   if urlAttrs.contains name.toLower then safeUrl value else value
 
-/-- An attribute whose name keeps no character or is blocked (`srcdoc`, `on*`) is left out. -/
+/-- An attribute whose name keeps no character or is blocked (`srcdoc`, `on*`, `hx-on:*`,
+`hx-on-*`) is left out. -/
 def Attr.render (a : Attr) : String :=
   let name := safeName a.name
   if name.isEmpty || blockedAttr name then ""
@@ -146,6 +162,15 @@ def endTag (tag : String) : String :=
 
 mutual
 
+def renderText : Html → String
+  | .text s => escape s
+  | .element .. => ""
+  | .fragment children => renderTextAll children
+
+def renderTextAll : List Html → String
+  | [] => ""
+  | node :: nodes => renderText node ++ renderTextAll nodes
+
 /-- An element whose name is no tag name renders as its children. -/
 def render : Html → String
   | .text s => escape s
@@ -155,6 +180,7 @@ def render : Html → String
     if !isTagName tag then renderAll children
     else if voidTags.contains tag.toLower then start
     else if rawTextTags.contains tag.toLower then start ++ endTag tag
+    else if rcdataTags.contains tag.toLower then start ++ renderTextAll children ++ endTag tag
     else start ++ renderAll children ++ endTag tag
   | .fragment children => renderAll children
 

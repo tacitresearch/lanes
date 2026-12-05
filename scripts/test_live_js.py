@@ -356,6 +356,123 @@ async function runAll() {
     assert.strictEqual(env.sources.length, 2, 'reopenSoon(0) must preempt longer backoff timer');
   }
 
+  // 12. DOM morph: keyed element tag change removes trailing stale siblings (no DOM leak).
+  {
+    class FakeNode {
+      constructor(nodeType, nodeName, { id = '', text = '' } = {}) {
+        this.nodeType = nodeType;
+        this.nodeName = nodeName;
+        this.tagName = nodeType === 1 ? nodeName : undefined;
+        this.id = id;
+        this.nodeValue = text;
+        this.parentNode = null;
+        this.childNodes = [];
+        this.attributes = [];
+      }
+      get firstChild() { return this.childNodes[0] || null; }
+      get nextSibling() {
+        if (!this.parentNode) return null;
+        const i = this.parentNode.childNodes.indexOf(this);
+        return i >= 0 && i + 1 < this.parentNode.childNodes.length ? this.parentNode.childNodes[i + 1] : null;
+      }
+      getAttribute(n) { const a = this.attributes.find(x => x.name === n); return a ? a.value : null; }
+      setAttribute(n, v) {
+        const a = this.attributes.find(x => x.name === n);
+        if (a) a.value = v; else this.attributes.push({ name: n, value: v });
+        if (n === 'id') this.id = v;
+      }
+      removeAttribute(n) {
+        this.attributes = this.attributes.filter(x => x.name !== n);
+        if (n === 'id') this.id = '';
+      }
+      remove() {
+        if (!this.parentNode) return;
+        const idx = this.parentNode.childNodes.indexOf(this);
+        if (idx >= 0) this.parentNode.childNodes.splice(idx, 1);
+        this.parentNode = null;
+      }
+      insertBefore(node, ref) {
+        if (node.parentNode) node.remove();
+        node.parentNode = this;
+        if (!ref) { this.childNodes.push(node); return node; }
+        const idx = this.childNodes.indexOf(ref);
+        if (idx < 0) this.childNodes.push(node);
+        else this.childNodes.splice(idx, 0, node);
+        return node;
+      }
+      replaceWith(next) {
+        const parent = this.parentNode;
+        if (!parent) return;
+        if (next.parentNode) next.remove();
+        const idx = parent.childNodes.indexOf(this);
+        parent.childNodes[idx] = next;
+        next.parentNode = parent;
+        this.parentNode = null;
+      }
+    }
+    const parseMini = html => {
+      const root = new FakeNode(11, '#document-fragment');
+      const re = /<(\w+)(?:\s+id="([^"]*)")?>([^<]*)<\/\1>/g;
+      let m;
+      while ((m = re.exec(html)) !== null) {
+        const el = new FakeNode(1, m[1].toUpperCase(), { id: m[2] || '' });
+        if (m[2]) el.setAttribute('id', m[2]);
+        if (m[3]) el.insertBefore(new FakeNode(3, '#text', { text: m[3] }), null);
+        root.insertBefore(el, null);
+      }
+      return root;
+    };
+    const doc = {
+      readyState: 'complete',
+      activeElement: null,
+      querySelectorAll() { return []; },
+      addEventListener() {},
+      createElement(tag) {
+        if (tag === 'template') {
+          let content = new FakeNode(11, '#document-fragment');
+          return {
+            set innerHTML(h) { content = parseMini(h); },
+            get content() { return content; },
+          };
+        }
+        return new FakeNode(1, tag.toUpperCase());
+      },
+    };
+    const win = {};
+    vm.runInNewContext(code, {
+      window: win,
+      document: doc,
+      Node: { ELEMENT_NODE: 1, TEXT_NODE: 3, COMMENT_NODE: 8 },
+      EventSource: class {},
+      fetch: async () => mkRes(''),
+      setTimeout,
+      clearTimeout,
+      console,
+      encodeURIComponent,
+      BigInt,
+      Math,
+    });
+    const host = new FakeNode(1, 'SECTION');
+    for (const c of Array.from(parseMini('<div id="x">old</div><p>stale1</p><p>stale2</p>').childNodes)) {
+      host.insertBefore(c, null);
+    }
+    win.lanesLive.morph(host, '<span id="x">new</span>');
+    assert.strictEqual(host.childNodes.length, 1, 'trailing siblings must not leak on keyed tag change');
+    assert.strictEqual(host.childNodes[0].tagName, 'SPAN');
+    assert.strictEqual(host.childNodes[0].id, 'x');
+    assert.strictEqual(host.childNodes[0].childNodes[0].nodeValue, 'new');
+
+    // Also test reordered keyed tag change with trailing siblings.
+    const host2 = new FakeNode(1, 'SECTION');
+    for (const c of Array.from(parseMini('<p>lead</p><div id="x">old</div><p>tail</p>').childNodes)) {
+      host2.insertBefore(c, null);
+    }
+    win.lanesLive.morph(host2, '<span id="x">moved</span>');
+    assert.strictEqual(host2.childNodes.length, 1, 'moved keyed tag change must remove all stale siblings');
+    assert.strictEqual(host2.childNodes[0].tagName, 'SPAN');
+    assert.strictEqual(host2.childNodes[0].id, 'x');
+  }
+
   console.log('ALL_OK');
 }
 

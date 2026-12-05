@@ -3,6 +3,7 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
+import Lanes.Web.Html.Sanitize
 
 /-! Tests of HTML templates, rendering and HTTP request decoding. -/
 
@@ -37,6 +38,30 @@ def Box (title : String := "box") (children : List Html := []) : Html :=
 #guard_msgs in
 example : Html := <Foo.bar/>
 
+/-- error: <br> is a void element and cannot have children -/
+#guard_msgs in
+example : Html := <br>"hi"</br>
+
+/-- error: <iframe> takes no children here: text inside it is not decoded by browsers, so inline code would arrive broken. Load it from a file instead. -/
+#guard_msgs in
+example : Html := <iframe src="/a"><p>"hi"</p></iframe>
+
+/-- error: attribute `onclick` is blocked because browsers or htmx execute it as HTML or script -/
+#guard_msgs in
+example : Html := <div onclick="evil()"/>
+
+/-- error: attribute `srcdoc` is blocked because browsers or htmx execute it as HTML or script -/
+#guard_msgs in
+example : Html := <iframe srcdoc="x"/>
+
+/-- error: attribute `hx-on:click` is blocked because browsers or htmx execute it as HTML or script -/
+#guard_msgs in
+example : Html := <button hx-on:click="evil()"/>
+
+/-- error: attribute `hx-on-click` is blocked because browsers or htmx execute it as HTML or script -/
+#guard_msgs in
+example : Html := <button hx-on-click="evil()"/>
+
 def tests : List (String × Bool) :=
   [ ("html: elements, components, spliced lists and attributes render",
       (cart [("apple", 2)]).render ==
@@ -56,16 +81,20 @@ def tests : List (String × Bool) :=
     ("html: a comparison before a template is still a comparison",
       (badge 1 2).render == "<span class=\"ok\">1</span>"
         && (badge 2 2).render == "<span class=\"full\">full</span>"),
-    ("html: a javascript: URL in a URL attribute is blocked, however it is disguised",
+    ("html: javascript:, data:, and protocol-relative URLs are blocked, however disguised",
       (<a href={"javascript:alert(1)"}>"x"</a> : Html).render
           == "<a href=\"about:invalid#blocked\">x</a>"
         && Html.safeUrl " JaVa\tScRiPt:alert(1)" == Html.blockedUrl
         && Html.safeUrl "data:text/html,<script>" == Html.blockedUrl
+        && Html.safeUrl "//example.org/x" == Html.blockedUrl
+        && Html.safeUrl " //example.org/x" == Html.blockedUrl
+        && Html.safeUrl "/\t/example.org/x" == Html.blockedUrl
+        && Html.safeUrl "/\\example.org/x" == Html.blockedUrl
         && (Html.element "form" [⟨"ACTION", some "javascript:x"⟩] []).render
           == "<form ACTION=\"about:invalid#blocked\"></form>"),
     ("html: ordinary URLs pass through URL attributes unchanged",
       ["/accounts/1?x=a:b", "https://example.org/a", "mailto:a@example.org", "#top", "a/b:c",
-        "//example.org/x"].all fun url => Html.safeUrl url == url),
+        "./rel", "../rel"].all fun url => Html.safeUrl url == url),
     ("html: a script is loaded by src and has no children",
       (<script src="/app.js"></script> : Html).render == "<script src=\"/app.js\"></script>"),
     ("html: document adds the doctype",
@@ -160,30 +189,60 @@ def tests : List (String × Bool) :=
     ("html: colon/dot attributes, hyphenated custom elements, qualified components, and Int64 render",
       let id : Int64 := 42
       let el : Html :=
-        <my-widget hx-on:click="go()" x-on:click.prevent="stop()" xlink:href="/icon.svg" data-id={id}>
+        <my-widget xml:lang="en" x-on:click.prevent="stop()" x-on:click.prevent.stop="s()" x-on:click.1="n()" xlink:href="/icon.svg" data-id={id}>
           <Tests.Html.Row label="ok" count={3}/>{id}
         </my-widget>
       el.render ==
-        "<my-widget hx-on:click=\"go()\" x-on:click.prevent=\"stop()\" xlink:href=\"/icon.svg\" data-id=\"42\">"
+        "<my-widget xml:lang=\"en\" x-on:click.prevent=\"stop()\" x-on:click.prevent.stop=\"s()\" x-on:click.1=\"n()\" xlink:href=\"/icon.svg\" data-id=\"42\">"
           ++ "<li class=\"row\" data-count=\"3\">ok</li>42</my-widget>"),
-    ("html: double-colon htmx 2 attrs, numeric tag/attr segments, and self-closing defaulted components render",
+    ("html: double-colon attrs, numeric tag/attr segments, and unified <Comp/> and <Comp></Comp> render",
       let selfBox := <Box/>
+      let pairedBox := <Box></Box>
+      let pairedRow := <Row label="r" count={1}></Row>
       let el :=
-        <my-2 hx-on::after-request="done()" data-1="a" aria-col-2="b">
+        <my-2 custom::event="done()" data-1="a" aria-col-2="b">
           {selfBox}<Box title="hi"/>
         </my-2>
-      el.render ==
-        "<my-2 hx-on::after-request=\"done()\" data-1=\"a\" aria-col-2=\"b\">"
-          ++ "<section class=\"box\"><h3>box</h3></section>"
-          ++ "<section class=\"box\"><h3>hi</h3></section></my-2>"),
-    ("html: srcdoc and on* event handlers are dropped, and data/poster/ping/cite block javascript: URLs",
+      selfBox.render == pairedBox.render
+        && pairedRow.render == (<Row label="r" count={1}/>).render
+        && el.render ==
+          "<my-2 custom::event=\"done()\" data-1=\"a\" aria-col-2=\"b\">"
+            ++ "<section class=\"box\"><h3>box</h3></section>"
+            ++ "<section class=\"box\"><h3>hi</h3></section></my-2>"),
+    ("html: srcdoc, on*, hx-on:*, and hx-on-* handlers are dropped, and URL attrs block javascript: and //",
       (Html.element "iframe" [⟨"srcdoc", some "<script>x</script>"⟩, ⟨"ONLOAD", some "evil()"⟩,
-          ⟨"onclick", some "evil()"⟩, ⟨"id", some "ok"⟩] []).render == "<iframe id=\"ok\"></iframe>"
+          ⟨"onclick", some "evil()"⟩, ⟨"hx-on:click", some "evil()"⟩,
+          ⟨"HX-ON::after-request", some "evil()"⟩, ⟨"hx-on-click", some "evil()"⟩,
+          ⟨"id", some "ok"⟩] []).render == "<iframe id=\"ok\"></iframe>"
         && (Html.element "object" [⟨"data", some "javascript:alert(1)"⟩] []).render
           == "<object data=\"about:invalid#blocked\"></object>"
         && (Html.element "video" [⟨"poster", some "javascript:alert(1)"⟩] []).render
           == "<video poster=\"about:invalid#blocked\"></video>"
-        && (Html.element "a" [⟨"ping", some "javascript:alert(1)"⟩, ⟨"cite", some "data:text/html,x"⟩] []).render
-          == "<a ping=\"about:invalid#blocked\" cite=\"about:invalid#blocked\"></a>") ]
+        && (Html.element "a" [⟨"ping", some "javascript:alert(1)"⟩, ⟨"cite", some "data:text/html,x"⟩,
+            ⟨"href", some "//evil.example/x"⟩] []).render
+          == "<a ping=\"about:invalid#blocked\" cite=\"about:invalid#blocked\" href=\"about:invalid#blocked\"></a>"),
+    ("html: rawTextTags drop children while rcdataTags (textarea, title) render escaped text only",
+      (Html.element "iframe" [] [.text "raw"]).render == "<iframe></iframe>"
+        && (Html.element "noscript" [] [.element "img" [] []]).render == "<noscript></noscript>"
+        && (Html.element "xmp" [] [.text "<b>x</b>"]).render == "<xmp></xmp>"
+        && (<textarea name="body">{"a < b & </textarea>"}</textarea> : Html).render
+          == "<textarea name=\"body\">a &lt; b &amp; &lt;/textarea&gt;</textarea>"
+        && (<title>{"A & B"}</title> : Html).render == "<title>A &amp; B</title>"
+        && (Html.element "textarea" [] [.text "ok", .element "script" [] [.text "evil"]]).render
+          == "<textarea>ok</textarea>"),
+    ("sanitize: hx-on:* / hx-on-* and protocol-relative URLs are stripped even if listed in policy",
+      let permissive : Html.Policy := {
+        tags := [("a", ["href", "hx-on:click", "hx-on-click", "hx-on::load"])] }
+      (Html.sanitize permissive "<a href=\"//evil.example/a\" hx-on:click=\"x()\" hx-on-click=\"y()\" hx-on::load=\"z()\">ok</a>").render
+          == "<a>ok</a>"
+        && (Html.sanitize Html.Policy.basic "<a href=\" //evil.example/a\">ok</a>").render == "<a>ok</a>"
+        && (Html.sanitize Html.Policy.basic "<a href=\"/\t/evil.example/a\">ok</a>").render == "<a>ok</a>"
+        && (Html.sanitize Html.Policy.basic "<a href=\"/\\evil.example/a\">ok</a>").render == "<a>ok</a>"),
+    ("sanitize: self-closing skipped tags do not corrupt skip depth and preserve following content",
+      (Html.sanitize Html.Policy.basic "<svg><svg/><p>hi</p></svg><p>after</p>").render == "<p>after</p>"
+        && (Html.sanitize Html.Policy.basic "<svg><svg a=\"1\" /></svg><p>after</p>").render == "<p>after</p>"
+        && (Html.sanitize Html.Policy.basic "<svg/><p>after</p>").render == "<p>after</p>"
+        && (Html.sanitize Html.Policy.basic "<math><math/>secret</math><p>after</p>").render == "<p>after</p>"
+        && (Html.sanitize Html.Policy.basic "<script/>alert(1)</script><p>after</p>").render == "<p>after</p>") ]
 
 end Tests.Html
