@@ -173,10 +173,11 @@ def flowTests : List (String × Bool) :=
           | .error (.userApi "status 401") => true | _ => false)
         && (userAnswer (some (.text "not json")) matches .error (.userApi _))
         && (userAnswer none matches .error (.userApi _))),
-    ("oauth: a transient JWKS failure on an empty cache does not poison retries for minRefresh_ms",
+    ("oauth: a failed JWKS fetch on an empty cache still respects minRefresh_ms to avoid retry storms",
       let (_, claimed) := Keys.claim [] settings "id" 1000 none
       let (_, afterFail) := Keys.put claimed "id" 1000 none
-      (Keys.claim afterFail settings "id" 1001 none).1 matches .fetch),
+      !(Keys.claim afterFail settings "id" (1000 + settings.minRefresh_ms - 1) none).1 matches .fetch
+        && (Keys.claim afterFail settings "id" (1000 + settings.minRefresh_ms) none).1 matches .fetch),
     ("oauth: a refusal is answered 403 with its reason, and no value",
       let r := refusedResponse (.denied "access_denied")
       r.status == 403 && String.fromUTF8? r.body == some "sign-in refused: the provider said access_denied\n"
@@ -724,6 +725,27 @@ def live : Async (List (String × Bool)) := do
       let forgedNarrow ← narrowB.get [] (headers := spoofHeaders)
       let forgedStream ← narrowB.get ["stream"] (headers := spoofHeaders)
       narrowApp.stop
+      let sharedKey := Hmac.Key.of "cluster-oauth-key".toUTF8
+      let sharedUsed : IO.Ref (List String) ← IO.mkRef []
+      let claimShared : String → Nat → IO Bool := fun state _ =>
+        sharedUsed.modifyGet fun xs =>
+          if xs.contains state then (false, xs) else (true, state :: xs)
+      let inst1 ← SignIn.start {
+        providers := [(p.oidc "id", p.client origin "id")]
+        key := some sharedKey, claimUsed := some claimShared
+        secure := false, http := { timeout_ms := 5000 } }
+      let inst2 ← SignIn.start {
+        providers := [(p.oidc "id", p.client origin "id")]
+        key := some sharedKey, claimUsed := some claimShared
+        secure := false, http := { timeout_ms := 5000 } }
+      let app1 ← Http.serve (.respond appHandle) { port := 0, arrive := some inst1.arrive }
+      let app2 ← Http.serve (.respond appHandle) { port := 0, arrive := some inst2.arrive }
+      let (clusterGood, clusterQuery, clusterBinding) ← flow app1.port p "id" .good
+      let replayB2 ← Browser.new app2.port origin
+      replayB2.keep { name := "lanes-sign-in", value := clusterBinding }
+      let clusterReplay ← replayB2.get ["sign-in", "id", "callback"] clusterQuery
+      app1.stop
+      app2.stop
       return [
         ("oauth live: a sign-in is begun with a redirect and a cookie, over plain HTTP without __Host-",
           begun.any fun r => r.status == 302
@@ -771,7 +793,9 @@ def live : Async (List (String × Bool)) := do
         ("oauth live: a sign-in whose provider has a URL that cannot be called does not start",
           unparsed matches .error _),
         ("oauth live: over HTTPS the ticket is a __Host- cookie, which the kit's browser carries back",
-          status secureGood == 200 && secureTicket.isSome && plainTicket.isNone) ]
+          status secureGood == 200 && secureTicket.isSome && plainTicket.isNone),
+        ("oauth live: a callback replayed on a second instance sharing a key is refused via claimUsed",
+          status clusterGood == 200 && refused clusterReplay "used already") ]
     finally
       app.stop
   finally

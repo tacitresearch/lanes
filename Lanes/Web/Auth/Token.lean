@@ -203,12 +203,19 @@ theorem verify_expired (keys : Keys) (s : Signer) (purpose : Purpose) {now_s exp
 /-- The prefix of a form token, under its tag: the version and the key's id. -/
 def formHead (id : Nat) : String := "v1." ++ decimal id
 
+/-- Distinct MAC input for form tokens: the leading `0xff` byte never occurs in valid UTF-8 or in
+`message` (`formMessage_ne_message`), so no application `Purpose` can collide with a form token. -/
+def formMessage (payload : String) : ByteArray :=
+  ⟨#[0xff]⟩ ++ "lanes-form\x00".toUTF8 ++ payload.toUTF8
+
+def formTag (key : Hmac.Key) (payload : String) : String :=
+  Bytes.hex (key.mac (formMessage payload))
+
 /-- The token a form carries for a session, so that a page on another site, which cannot read
-the session's cookie, cannot make a request that passes as the user's. Its tag is that of
-`formHead id ++ "." ++ session` for the purpose `form`, which is therefore no purpose for an
-application to sign with. -/
+the session's cookie, cannot make a request that passes as the user's. Its tag uses a
+domain-separated MAC input (`formMessage`) disjoint from every application `Purpose`. -/
 def formTokenWith (s : Signer) (session : String) : String :=
-  formHead s.id ++ "." ++ tag s.key "form" (formHead s.id ++ "." ++ session)
+  formHead s.id ++ "." ++ formTag s.key (formHead s.id ++ "." ++ session)
 
 def formToken (keys : Keys) (session : String) : String := formTokenWith keys.current session
 
@@ -230,7 +237,7 @@ def checkForm (keys : Keys) (session field : String) : Bool :=
 theorem formId_formTokenWith (s : Signer) (session : String) :
     formId (formTokenWith s session) = some s.id := by
   have : (formTokenWith s session).toList = 'v' :: '1' :: '.' :: ((decimal s.id).toList
-      ++ '.' :: (tag s.key "form" (formHead s.id ++ "." ++ session)).toList) := by
+      ++ '.' :: (formTag s.key (formHead s.id ++ "." ++ session)).toList) := by
     simp [formTokenWith, formHead]
   simp only [formId, this, decimal, String.toList_ofList, splitDot_append (dot_not_mem_toChars _),
     Option.bind_eq_bind, Option.bind_some, Digits.ofChars?_toChars (b := 10) (by omega) (by omega)]
@@ -245,14 +252,25 @@ theorem checkForm_formToken (keys : Keys) (session : String) :
 
 /-! ## Encrypted, scope-bound tokens (`v2`) -/
 
+/-- Length-prefixed byte frame: decimal byte count, NUL, then the bytes. -/
+def frame (b : ByteArray) : ByteArray :=
+  (decimal b.size).toUTF8 ++ ⟨#[0]⟩ ++ b
+
+def boxKeyInput (purpose : Purpose) : ByteArray :=
+  ⟨#[0xff]⟩ ++ "lanes-aead-key\x00".toUTF8 ++ purpose.name.toUTF8
+
 def boxKey (key : Hmac.Key) (purpose : Purpose) : Aead.Key .chaCha20Poly1305 :=
-  ⟨key.mac ("lanes-aead-key\x00".toUTF8 ++ purpose.name.toUTF8), Hmac.size_mac _ _⟩
+  ⟨key.mac (boxKeyInput purpose), Hmac.size_mac _ _⟩
 
 def boxAd (id expires_s : Nat) (purpose : Purpose) (scope : String) : ByteArray :=
-  purpose.name.toUTF8 ++ ⟨#[0]⟩ ++ (head id expires_s).toUTF8 ++ ⟨#[0]⟩ ++ scope.toUTF8
+  "v2\x00".toUTF8 ++ (decimal id).toUTF8 ++ ⟨#[0]⟩ ++ (decimal expires_s).toUTF8 ++ ⟨#[0]⟩
+    ++ frame purpose.name.toUTF8 ++ frame scope.toUTF8
+
+def boxNonceInput (ad plain : ByteArray) : ByteArray :=
+  ⟨#[0xff]⟩ ++ "lanes-aead-nonce\x00".toUTF8 ++ frame ad ++ frame plain
 
 def boxNonce (key : Hmac.Key) (ad plain : ByteArray) : Aead.Nonce :=
-  ⟨(key.mac ("lanes-aead-nonce\x00".toUTF8 ++ ad ++ ⟨#[0]⟩ ++ plain)).extract 0 12,
+  ⟨(key.mac (boxNonceInput ad plain)).extract 0 12,
     by simp [ByteArray.size_extract, Hmac.size_mac]⟩
 
 def boxWith (s : Signer) (purpose : Purpose) (expires_s : Nat) (plain : ByteArray)

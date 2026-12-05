@@ -327,12 +327,12 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The sign-in's IO
 
-`Lanes/Web/IO/SignIn.lean`, 157 lines
+`Lanes/Web/IO/SignIn.lean`, 175 lines
 
 - **Trusted:**
-  - It prints nothing.
+  - It prints no secrets (only a startup warning if a shared `key` is set without `claimUsed`).
   - It drops identity headers a client sent.
-  - Its key and the state of each sign-in begun are 32 random bytes.
+  - Its key (unless a shared `key` is configured) and the state of each sign-in begun are 32 random bytes.
   - It calls the URLs of the provider it was configured with.
   - A callback's request enters only through `withIdentity`, without its query.
   - It gives each stage of `Lanes/Web/Auth/Callback.lean` what the stage before gave and the
@@ -340,17 +340,19 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     - `arrived` the provider's name, the states used as the callback arrives, and the time it
       arrived;
     - the token endpoint the form `arrived` gave, and `exchanged` its answer;
-    - `known` the ticket `arrived` gave, the time the callback arrived, the issuers `exchanged`
-      named, and the keys `Keys.claim` and `Keys.put` gave under the provider's name;
+    - `known` the ticket `arrived` gave, a fresh wall-clock time read after the token and key
+      exchanges, the issuers `exchanged` named, and the keys `Keys.claim` and `Keys.put` gave
+      under the provider's name;
     - the user API the URLs `Callback.next` names, in turn, until it names none, and `told`
       their answers;
-    - `done` the ticket `arrived` gave and a time read after the identity was known.
+    - `done` the ticket `arrived` gave and a time read after the identity was known, followed by
+      `claimUsed` when configured so multi-instance deployments share replay protection.
   - The claim of a state and each decision on a provider's keys is one `modifyGet`.
   - A call that fails for a reason other than no answer from the provider is the server's
     `500`.
   - That nobody without the key makes a ticket is HMAC-SHA-256's (`Auth.sign`).
-  - The key and the states used are in memory. A restart refuses the callbacks of sign-ins
-    begun before it.
+  - Without a shared `key` and `claimUsed`, the key and the states used are in memory, and a
+    restart refuses the callbacks of sign-ins begun before it.
 - **Not tested:** Two callbacks of one state at once, which only the `modifyGet` keeps apart; a
   provider that does not answer; a fetch of the keys that fails while keys are held; a restart
   between a sign-in's start and its callback. `Tests/OAuth.lean` runs the flow end to end

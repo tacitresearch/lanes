@@ -133,8 +133,8 @@ theorem verify_sign_other {keys : Keys} {s : Signer} (hk : keys.find? s.id = som
 /-- A key id and the rest of a form token read apart. -/
 private theorem formTokenWith_inj {s s' : Signer} {session session' : String}
     (h : formTokenWith s session = formTokenWith s' session') :
-    s.id = s'.id ∧ tag s.key "form" (formHead s.id ++ "." ++ session)
-      = tag s'.key "form" (formHead s'.id ++ "." ++ session') := by
+    s.id = s'.id ∧ formTag s.key (formHead s.id ++ "." ++ session)
+      = formTag s'.key (formHead s'.id ++ "." ++ session') := by
   have hid : s.id = s'.id := by
     have := congrArg formId h
     rw [formId_formTokenWith, formId_formTokenWith] at this
@@ -145,6 +145,12 @@ private theorem formTokenWith_inj {s s' : Signer} {session session' : String}
     List.append_cancel_left_eq] at hl
   rw [hid]
   exact String.toList_inj.mp hl
+
+theorem formMessage_inj {a b : String} (h : formMessage a = formMessage b) : a = b := by
+  have hdata := congrArg (fun x : ByteArray => x.data.toList) h
+  simp only [formMessage, ByteArray.data_append, Array.toList_append, List.append_assoc,
+    List.append_cancel_left_eq] at hdata
+  exact eq_of_toByteArray (ByteArray.ext (Array.ext' (by simpa [String.toUTF8_eq_toByteArray] using hdata)))
 
 /-- `checkForm` accepts exactly the form tokens of its session under a key the keys name by its
 id. -/
@@ -169,9 +175,9 @@ one tag. -/
 theorem checkForm_other {keys : Keys} {s : Signer} (hk : keys.find? s.id = some s.key)
     {session session' : String} (hne : session ≠ session')
     (h : checkForm keys session (formTokenWith s session') = true) :
-    message "form" (formHead s.id ++ "." ++ session) ≠ message "form" (formHead s.id ++ "." ++ session')
-      ∧ s.key.mac (message "form" (formHead s.id ++ "." ++ session))
-        = s.key.mac (message "form" (formHead s.id ++ "." ++ session')) := by
+    formMessage (formHead s.id ++ "." ++ session) ≠ formMessage (formHead s.id ++ "." ++ session')
+      ∧ s.key.mac (formMessage (formHead s.id ++ "." ++ session))
+        = s.key.mac (formMessage (formHead s.id ++ "." ++ session')) := by
   obtain ⟨id, key, hk', heq⟩ := checkForm_iff.mp h
   obtain ⟨hid, htag⟩ := formTokenWith_inj heq
   have hkey : key = s.key := by
@@ -179,12 +185,170 @@ theorem checkForm_other {keys : Keys} {s : Signer} (hk : keys.find? s.id = some 
     rw [← hid, hk] at hk'
     exact (Option.some.inj hk').symm
   subst hkey
-  simp only [tag] at htag hid
+  simp only [formTag] at htag hid
   rw [← hid] at htag
   refine ⟨fun e => hne ?_, hex_inj htag.symm⟩
-  have := (message_inj (by decide) (by decide) e).2
+  have := formMessage_inj e
   have hl := congrArg String.toList this
   simp only [String.toList_append, List.append_cancel_left_eq] at hl
   exact String.toList_inj.mp hl
+
+private theorem ff_not_mem_utf8EncodeChar (c : Char) :
+    (0xff : UInt8) ∉ String.utf8EncodeChar c := by
+  intro hb
+  have h255 : (0xff : UInt8).toNat = 255 := rfl
+  simp only [String.utf8EncodeChar] at hb
+  split at hb
+  · rename_i hv
+    simp only [List.mem_singleton] at hb
+    have h := congrArg UInt8.toNat hb
+    simp only [UInt8.toNat_ofNat', h255] at h
+    have : c.val.toNat ≤ 0x7f := hv
+    omega
+  · split at hb
+    · simp only [List.mem_cons, List.not_mem_nil, or_false] at hb
+      rcases hb with h | h <;>
+        (have h' := congrArg UInt8.toNat h; simp only [UInt8.toNat_ofNat', h255] at h'; omega)
+    · split at hb
+      · simp only [List.mem_cons, List.not_mem_nil, or_false] at hb
+        rcases hb with h | h | h <;>
+          (have h' := congrArg UInt8.toNat h; simp only [UInt8.toNat_ofNat', h255] at h'; omega)
+      · simp only [List.mem_cons, List.not_mem_nil, or_false] at hb
+        rcases hb with h | h | h | h <;>
+          (have h' := congrArg UInt8.toNat h; simp only [UInt8.toNat_ofNat', h255] at h'; omega)
+
+private theorem ff_not_mem_toUTF8 (s : String) : (0xff : UInt8) ∉ s.toUTF8.data.toList := by
+  rw [String.toUTF8_eq_toByteArray, data_toList_toByteArray, List.mem_flatMap]
+  rintro ⟨c, _, hb⟩
+  exact ff_not_mem_utf8EncodeChar c hb
+
+/-- A form token's MAC input never collides with any application token's MAC input, whatever
+the purpose (even `"form"` or `""`) and payloads. -/
+theorem formMessage_ne_message (formPayload purpose payload : String) :
+    formMessage formPayload ≠ message purpose payload := by
+  intro h
+  have hmem : (0xff : UInt8) ∈ (formMessage formPayload).data.toList := by
+    simp [formMessage]
+  rw [h] at hmem
+  simp only [message, ByteArray.data_append, Array.toList_append, List.mem_append,
+    List.mem_cons, List.not_mem_nil, or_false] at hmem
+  rcases hmem with (h1 | h2) | h3
+  · exact ff_not_mem_toUTF8 purpose h1
+  · cases h2
+  · exact ff_not_mem_toUTF8 payload h3
+
+private theorem zero_not_mem_decimal (n : Nat) : '\x00' ∉ (decimal n).toList := by
+  intro h
+  simp only [decimal, String.toList_ofList] at h
+  have := Digits.mem_toChars (by omega) (by omega) h
+  simp [Digits.lower] at this
+
+private theorem decimal_inj {a b : Nat} (h : decimal a = decimal b) : a = b := by
+  have := congrArg (fun s : String => Digits.ofChars? 10 s.toList) h
+  simp only [decimal, String.toList_ofList, Digits.ofChars?_toChars (b := 10) (by omega) (by omega),
+    Option.some.injEq] at this
+  exact this
+
+private theorem nulSplit_inj {s s' : String} {r r' : ByteArray}
+    (hs : '\x00' ∉ s.toList) (hs' : '\x00' ∉ s'.toList)
+    (h : s.toUTF8 ++ ⟨#[0]⟩ ++ r = s'.toUTF8 ++ ⟨#[0]⟩ ++ r') :
+    s = s' ∧ r = r' := by
+  have hdata := congrArg (fun b : ByteArray => b.data.toList) h
+  simp only [ByteArray.data_append, Array.toList_append, List.append_assoc] at hdata
+  have hstop : ∀ t : String, '\x00' ∉ t.toList → ∀ b ∈ t.toUTF8.data.toList, (b != 0) = true :=
+    fun t ht b hb => bne_iff_ne.mpr fun e => zero_not_mem ht (e ▸ hb)
+  have htake := congrArg (List.takeWhile (· != 0)) hdata
+  have hdrop := congrArg (List.dropWhile (· != 0)) hdata
+  rw [List.takeWhile_append_of_pos (hstop _ hs), List.takeWhile_append_of_pos (hstop _ hs')]
+    at htake
+  rw [List.dropWhile_append_of_pos (hstop _ hs), List.dropWhile_append_of_pos (hstop _ hs')]
+    at hdrop
+  simp only [List.takeWhile_cons, List.dropWhile_cons, bne_self_eq_false, Bool.false_eq_true,
+    ↓reduceIte, List.append_nil, List.cons_append, List.nil_append, List.cons.injEq,
+    true_and] at htake hdrop
+  refine ⟨eq_of_toByteArray ?_, ByteArray.ext (Array.ext' hdrop)⟩
+  exact ByteArray.ext (Array.ext' (by simpa [String.toUTF8_eq_toByteArray] using htake))
+
+/-- Length-prefixed byte frames concatenate unambiguously for arbitrary byte arrays. -/
+theorem frame_append_inj {a a' r r' : ByteArray} (h : frame a ++ r = frame a' ++ r') :
+    a = a' ∧ r = r' := by
+  have h' : (decimal a.size).toUTF8 ++ ⟨#[0]⟩ ++ (a ++ r)
+      = (decimal a'.size).toUTF8 ++ ⟨#[0]⟩ ++ (a' ++ r') := by
+    simpa [frame, ByteArray.append_assoc] using h
+  obtain ⟨hdec, hrest⟩ := nulSplit_inj (zero_not_mem_decimal _) (zero_not_mem_decimal _) h'
+  have hsz : a.size = a'.size := decimal_inj hdec
+  have hlist := congrArg (fun b : ByteArray => b.data.toList) hrest
+  simp only [ByteArray.data_append, Array.toList_append] at hlist
+  have hlen : a.data.toList.length = a'.data.toList.length := by
+    simp only [Array.length_toList]; exact hsz
+  obtain ⟨ha, hr⟩ := List.append_inj hlist hlen
+  exact ⟨ByteArray.ext (Array.ext' ha), ByteArray.ext (Array.ext' hr)⟩
+
+private theorem byteArray_append_cancel_left {p a b : ByteArray} (h : p ++ a = p ++ b) : a = b := by
+  have hlist := congrArg (fun x : ByteArray => x.data.toList) h
+  simp only [ByteArray.data_append, Array.toList_append] at hlist
+  exact ByteArray.ext (Array.ext' (List.append_cancel_left hlist))
+
+/-- Distinct `(id, expires_s, purpose, scope)` tuples produce distinct `v2` AEAD associated data. -/
+theorem boxAd_inj {id id' expires_s expires_s' : Nat} {purpose purpose' : Purpose}
+    {scope scope' : String}
+    (h : boxAd id expires_s purpose scope = boxAd id' expires_s' purpose' scope') :
+    id = id' ∧ expires_s = expires_s' ∧ purpose = purpose' ∧ scope = scope' := by
+  have h0 : "v2\x00".toUTF8 ++ ((decimal id).toUTF8 ++ ⟨#[0]⟩ ++ ((decimal expires_s).toUTF8 ++ ⟨#[0]⟩
+      ++ (frame purpose.name.toUTF8 ++ frame scope.toUTF8)))
+    = "v2\x00".toUTF8 ++ ((decimal id').toUTF8 ++ ⟨#[0]⟩ ++ ((decimal expires_s').toUTF8 ++ ⟨#[0]⟩
+      ++ (frame purpose'.name.toUTF8 ++ frame scope'.toUTF8))) := by
+    simpa [boxAd, ByteArray.append_assoc] using h
+  have h1 := byteArray_append_cancel_left h0
+  obtain ⟨hid, h2⟩ := nulSplit_inj (zero_not_mem_decimal _) (zero_not_mem_decimal _) h1
+  obtain ⟨hexp, h3⟩ := nulSplit_inj (zero_not_mem_decimal _) (zero_not_mem_decimal _) h2
+  obtain ⟨hp, h4⟩ := frame_append_inj h3
+  have h4' : frame scope.toUTF8 ++ .empty = frame scope'.toUTF8 ++ .empty := by
+    simpa using h4
+  obtain ⟨hs, _⟩ := frame_append_inj h4'
+  have hpname : purpose.name = purpose'.name :=
+    eq_of_toByteArray (by simpa [String.toUTF8_eq_toByteArray] using hp)
+  have hpurp : purpose = purpose' := by
+    cases purpose; cases purpose'; simp only at hpname; subst hpname; rfl
+  exact ⟨decimal_inj hid, decimal_inj hexp, hpurp,
+    eq_of_toByteArray (by simpa [String.toUTF8_eq_toByteArray] using hs)⟩
+
+/-- Distinct `(ad, plain)` pairs produce distinct `boxNonce` MAC inputs. -/
+theorem boxNonceInput_inj {ad ad' plain plain' : ByteArray}
+    (h : boxNonceInput ad plain = boxNonceInput ad' plain') :
+    ad = ad' ∧ plain = plain' := by
+  have h0 : (⟨#[0xff]⟩ ++ "lanes-aead-nonce\x00".toUTF8) ++ (frame ad ++ frame plain)
+      = (⟨#[0xff]⟩ ++ "lanes-aead-nonce\x00".toUTF8) ++ (frame ad' ++ frame plain') := by
+    simpa [boxNonceInput, ByteArray.append_assoc] using h
+  have h1 := byteArray_append_cancel_left h0
+  obtain ⟨had, h2⟩ := frame_append_inj h1
+  have h2' : frame plain ++ .empty = frame plain' ++ .empty := by simpa using h2
+  obtain ⟨hpl, _⟩ := frame_append_inj h2'
+  exact ⟨had, hpl⟩
+
+/-- Distinct `(id, expires_s, purpose, scope, plain)` tuples produce distinct `v2` nonce MAC
+inputs, preventing ChaCha20-Poly1305 nonce reuse across scope/plaintext boundaries. -/
+theorem boxNonceInput_boxAd_inj {id id' expires_s expires_s' : Nat}
+    {purpose purpose' : Purpose} {scope scope' : String} {plain plain' : ByteArray}
+    (h : boxNonceInput (boxAd id expires_s purpose scope) plain
+       = boxNonceInput (boxAd id' expires_s' purpose' scope') plain') :
+    id = id' ∧ expires_s = expires_s' ∧ purpose = purpose' ∧ scope = scope' ∧ plain = plain' := by
+  obtain ⟨had, hpl⟩ := boxNonceInput_inj h
+  obtain ⟨hid, hexp, hp, hs⟩ := boxAd_inj had
+  exact ⟨hid, hexp, hp, hs, hpl⟩
+
+/-- A `v2` nonce MAC input never collides with any `v1` application token's MAC input. -/
+theorem boxNonceInput_ne_message (ad plain : ByteArray) (purpose payload : String) :
+    boxNonceInput ad plain ≠ message purpose payload := by
+  intro h
+  have hmem : (0xff : UInt8) ∈ (boxNonceInput ad plain).data.toList := by
+    simp [boxNonceInput]
+  rw [h] at hmem
+  simp only [message, ByteArray.data_append, Array.toList_append, List.mem_append,
+    List.mem_cons, List.not_mem_nil, or_false] at hmem
+  rcases hmem with (h1 | h2) | h3
+  · exact ff_not_mem_toUTF8 purpose h1
+  · cases h2
+  · exact ff_not_mem_toUTF8 payload h3
 
 end Lanes.Auth

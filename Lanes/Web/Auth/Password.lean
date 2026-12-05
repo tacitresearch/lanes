@@ -15,8 +15,9 @@ Password hashes, in two forms.
 A stored hash (`Stored`) is a PHC string, `$argon2id$v=19$m=<KiB>,t=<passes>,p=<lanes>$<salt>$<hash>`
 with the salt and the hash in base64 without padding, as libsodium's `crypto_pwhash_str` and
 Argon2's reference implementation write it (`Phc`). It carries what made it, so
-`Password.verify` reads the cost and the salt from it: raising the cost or changing the pepper
-leaves it readable, and `Verdict.rehash` says when to store it again at the deployment's cost.
+`Password.verify` reads the cost and the salt from it: raising the cost leaves it readable, and
+`Verdict.rehash` says when to store it again at the deployment's cost, while `Password.pepper` is
+mixed via Argon2id's `secret` parameter (empty pepper matches standard unpeppered PHC hashes).
 A new hash has a salt of 16 random bytes (`Password.hash`). Verifying needs the stored hash, so
 it is done where both it and the password are, outside any step: an adapter's handler, or a
 request's own task.
@@ -120,14 +121,14 @@ def parse? (s : String) : Option Phc := do
     else none
   else none
 
-/-- Whether `password` gives this hash under its cost, lanes and salt, compared in time that
-does not depend on where they differ. -/
-def check (p : Phc) (password : ByteArray) : Bool :=
-  Bytes.same (p.cost.derive p.lanes password p.salt .empty .empty p.salt_ok.1 p.lanes_lt) p.hash
+/-- Whether `password` gives this hash under its cost, lanes, salt and optional secret (pepper),
+compared in time that does not depend on where they differ. -/
+def check (p : Phc) (password : ByteArray) (secret : ByteArray := .empty) : Bool :=
+  Bytes.same (p.cost.derive p.lanes password p.salt secret .empty p.salt_ok.1 p.lanes_lt) p.hash
 
-theorem check_iff (p : Phc) (password : ByteArray) :
-    p.check password = true
-      ↔ p.cost.derive p.lanes password p.salt .empty .empty p.salt_ok.1 p.lanes_lt = p.hash :=
+theorem check_iff (p : Phc) (password : ByteArray) (secret : ByteArray := .empty) :
+    p.check password secret = true
+      ↔ p.cost.derive p.lanes password p.salt secret .empty p.salt_ok.1 p.lanes_lt = p.hash :=
   Bytes.same_iff _ _
 
 instance : DecidableEq Phc := fun a b =>
@@ -251,8 +252,8 @@ end Stored
 
 structure Password where
   cost : Argon2id
-  /-- A secret of the deployment, used only to salt legacy digests (`Password.digest` / `Stored.raw`).
-  PHC hashes (`Password.hash`) use a random salt and do not mix `pepper`. -/
+  /-- A secret of the deployment, mixed as Argon2id's `secret` parameter for PHC hashes
+  (`Password.hash` / `Password.verify`) and used to salt legacy digests (`Password.digest`). -/
   pepper : ByteArray := .empty
 
 def Password.salt (config : Password) (user : String) : ByteArray :=
@@ -264,11 +265,12 @@ theorem Password.size_salt (config : Password) (user : String) : (config.salt us
 def Password.digest (config : Password) (user password : String) : Digest :=
   ⟨config.cost.hash password.toUTF8 (config.salt user) (config.size_salt user)⟩
 
-/-- A new hash of `password` at the deployment's cost, in one lane, under `salt`: 16 bytes from
-`randomBytes`, drawn for this hash. -/
+/-- A new hash of `password` at the deployment's cost, in one lane, under `salt` and
+`config.pepper`: 16 bytes from `randomBytes`, drawn for this hash. -/
 def Password.hash (config : Password) (salt : ByteArray) (h : salt.size = 16) (password : String) :
     Phc :=
-  { cost := config.cost, lanes := 1, salt, hash := config.cost.hash password.toUTF8 salt h,
+  { cost := config.cost, lanes := 1, salt,
+    hash := config.cost.derive 1 password.toUTF8 salt config.pepper .empty (by omega) config.cost.oneLane,
     lanes_ok := ⟨by decide, by decide, config.cost.oneLane.2.2⟩, salt_ok := by omega }
 
 /-- What a password is, checked against what is stored of it. -/
@@ -286,26 +288,26 @@ def Password.current (config : Password) (p : Phc) : Bool :=
     && p.salt.size == 16
 
 /-- `password` against what is stored of `user`'s. A PHC string is checked under its own cost
-and salt; a digest under the deployment's, which must be the ones that made it. -/
+and salt and the deployment's pepper; a digest under the deployment's cost and pepper. -/
 def Password.verify (config : Password) (user : String) (password : String) : Stored → Verdict
-  | .phc p => if p.check password.toUTF8 then (if config.current p then .ok else .rehash) else .wrong
+  | .phc p => if p.check password.toUTF8 config.pepper then (if config.current p then .ok else .rehash) else .wrong
   | .raw d => if config.digest user password = d then .rehash else .wrong
 
 theorem Password.verify_hash (config : Password) (user : String) {salt : ByteArray}
     (h : salt.size = 16) (password : String) :
     config.verify user password (.phc (config.hash salt h password)) = .ok := by
-  have hc : (config.hash salt h password).check password.toUTF8 = true :=
-    (Phc.check_iff _ _).mpr rfl
+  have hc : (config.hash salt h password).check password.toUTF8 config.pepper = true :=
+    (Phc.check_iff _ _ _).mpr rfl
   simp only [verify, hc, ite_true]
   simp [current, Password.hash, h]
 
-/-- A password passes only if it gives the stored hash under the stored cost and salt. -/
+/-- A password passes only if it gives the stored hash under the stored cost, salt and pepper. -/
 theorem Password.verify_phc {config : Password} {user password : String} {p : Phc}
     (h : config.verify user password (.phc p) ≠ .wrong) :
-    p.cost.derive p.lanes password.toUTF8 p.salt .empty .empty p.salt_ok.1 p.lanes_lt = p.hash := by
+    p.cost.derive p.lanes password.toUTF8 p.salt config.pepper .empty p.salt_ok.1 p.lanes_lt = p.hash := by
   simp only [verify] at h
   split at h
-  · exact (Phc.check_iff _ _).mp (by assumption)
+  · exact (Phc.check_iff _ _ _).mp (by assumption)
   · exact absurd rfl h
 
 /-- A digest is never as the deployment stores a password now. -/

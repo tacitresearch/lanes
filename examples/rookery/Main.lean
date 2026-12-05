@@ -44,8 +44,17 @@ def loadSecrets (path : System.FilePath) : IO ByteArray := do
     if bytes.size != 64 then throw (IO.userError s!"rookery: {path} does not hold 64 bytes")
     return bytes
   let bytes ← Lanes.randomBytes 64
-  IO.FS.writeBinFile path bytes
-  IO.setAccessRights path { user := { read := true, write := true } }
+  let suffix := Bytes.hex (← Lanes.randomBytes 8)
+  let tmp : System.FilePath := s!"{path}.{suffix}.tmp"
+  -- Lock down permissions on an empty file before writing secret bytes, then move atomically.
+  IO.FS.writeBinFile tmp .empty
+  try
+    IO.setAccessRights tmp { user := { read := true, write := true } }
+    IO.FS.writeBinFile tmp bytes
+    IO.FS.rename tmp path
+  catch e =>
+    let _ ← (IO.FS.removeFile tmp).toBaseIO
+    throw e
   return bytes
 
 /-- The sequence the ids of posts and sessions are drawn from, which a migration creates. -/
