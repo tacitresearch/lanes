@@ -38,12 +38,6 @@ structure Ops where
 
 namespace Ops
 
-/-- What the server reads of itself when an operator asks. -/
-structure Probe where
-  stopping : Bool
-  connections : Nat
-  inflight : Nat
-
 def new (config : OpsConfig) : BaseIO Ops :=
   return { config, stats := ← IO.mkRef {}, draining := ← IO.mkRef false, parts := ← IO.mkRef #[] }
 
@@ -78,8 +72,7 @@ def health (ops : Ops) (probe : Probe) : BaseIO Health :=
 
 /-- The server's counts, then what `OpsConfig.metrics` reads. -/
 def metrics (ops : Ops) (probe : Probe) : BaseIO (List Metrics.Family) := do
-  let ready := (← ops.health probe).ready
-  let gauges := { connections := probe.connections, inflight := probe.inflight, ready }
+  let gauges := probe.gauges (← ops.health probe).ready
   let parts ← ops.parts.get
   let own ← if parts.isEmpty then ops.stats.get else pure {}
   let stats ← parts.foldlM (fun sum part => return sum.add (← part.get)) own
@@ -107,18 +100,13 @@ def observe (ops : Ops) (request : Request) (answer : Response → BaseIO Unit) 
     match (request.header? "x-request-id").bind (RequestId.accept? config.requestIdMax) with
     | some id => pure id
     | none => freshId
-  let traceparent := if config.traceContext then
-    (request.header? "traceparent").bind TraceParent.accept?
-  else none
+  let traceparent := traceParentOf? config request
   return fun response => do
     let duration_us := ((← IO.monoNanosNow) - start) / 1000
     if config.counting then
       ops.stats.modify (·.answered request.method response.status duration_us)
     if config.accessLog.isOn then
-      config.accessLog.write <| Access.line {
-        time_ms := ← Clock.wallMsOrZero, method := request.method, path := request.path
-        status := response.status, duration_us, bytes := response.body.size, requestId := id
-        traceparent }
+      config.accessLog.write (accessLine (← Clock.wallMsOrZero) request response duration_us id traceparent)
     answer (if config.requestIds then RequestId.tag id response else response)
 
 /--

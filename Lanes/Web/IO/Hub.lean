@@ -11,14 +11,8 @@ public import Lanes.Web.IO.Cores.Types
 public import Std.Sync.Channel
 
 /-!
-Per-core sharded IO pub/sub hub (`Lanes/Web/Http/Hub.lean`):
-- Shards subscription tables by owning core (`Cores.coreOf id % shards.size`) so `subscribe`,
-  `unsubscribe`, and `leave` never contend on a single global `IO.Ref`.
-- Delivers typed `Upgrade.Push` payloads directly into bounded per-socket mailboxes
-  (`Hub.Mailboxes`) so one slow consumer never blocks or kills innocent neighbors.
-- Runs an optional cross-instance `Bridge` (PostgreSQL `LISTEN/NOTIFY` or Redis pub/sub) with a
-  single FIFO ordered publish queue (joined on `Hub.stop`), per-topic channel hooks, and explicit
-  `Hub.Event` / `PublishOutcome` surfacing for drops, gaps, and message size limits.
+Per-core sharded IO pub/sub hub (`Lanes/Web/Http/Hub.lean`): thin IO shell holding sharded
+`IO.Ref (Hub.State ReqId)` tables, delivery callback, and optional FIFO cross-instance bridge worker.
 -/
 
 public section
@@ -26,22 +20,6 @@ public section
 namespace Lanes.Http
 
 open Lanes.WebSocket
-
-/-- Cross-instance transport for a `Hub`: publishes local topic messages in FIFO order to peer
-instances and delivers peer messages + gap notices back to local subscribers. -/
-structure Hub.Bridge where
-  /-- Publish `m` on `topic` to peer instances (runs sequentially on the hub's bridge worker).
-  Returns `false` if dropped (e.g. transport error or payload limit exceeded). -/
-  publish : String → Message → BaseIO Bool
-  /-- Start receiving peer messages (`deliver topic m`) and gap notices (`onGap topic?`).
-  Returns a stop action. -/
-  listen : (String → Message → BaseIO Unit) → (Option String → BaseIO Unit) → IO (BaseIO Unit)
-  /-- Optional hook invoked when the first local subscriber joins `topic` (for per-topic channels). -/
-  onSubscribe : String → BaseIO Unit := fun _ => pure ()
-  /-- Optional hook invoked when the last local subscriber leaves `topic`. -/
-  onUnsubscribe : String → BaseIO Unit := fun _ => pure ()
-  /-- Optional transport payload byte limit (e.g. 7999 bytes for PostgreSQL `NOTIFY`). -/
-  payload_max : Option Nat := none
 
 /-- Per-core sharded pub/sub hub shared across all cores of a server, optionally bridged across
 instances with explicit drop/gap/size-limit surfacing. -/
@@ -58,14 +36,6 @@ structure Hub where
   private bridgeWorker : IO.Ref (Option (Task Unit))
 
 namespace Hub
-
-private def messageByteSize : Message → Nat
-  | .text s => s.utf8ByteSize
-  | .binary b => b.size
-
-private def messageToPush : Message → Upgrade.Push
-  | .text s => .text s
-  | .binary b => .binary b
 
 /-- Create a sharded hub with explicit bounds `config`, optional cross-instance `bridge`, and
 explicit event callback `onEvent` surfacing drops, gaps, and size limits. -/
@@ -89,8 +59,7 @@ def new (config : Config := {}) (bridge : Option Bridge := none)
 
 private def shardFor (h : Hub) (id : ReqId) : BaseIO (IO.Ref (Hub.State ReqId)) := do
   let arr ← h.shards.get
-  let idx := Cores.coreOf id % max 1 arr.size
-  match arr[idx]? with
+  match arr[shardIndex (Cores.coreOf id) arr.size]? with
   | some ref => return ref
   | none =>
     match arr[0]? with
@@ -102,14 +71,8 @@ private def ensureShards (h : Hub) (cores : Nat) : BaseIO Unit := do
   let n := max 1 cores
   let cur ← h.shards.get
   if cur.size == n then return
-  let fresh ← (Array.range n).mapM fun _ => IO.mkRef (Hub.State.empty : Hub.State ReqId)
-  for ref in cur do
-    let st ← ref.get
-    for (topic, subs) in st.topics.toList do
-      for id in subs.toList do
-        let idx := Cores.coreOf id % n
-        if let some dst := fresh[idx]? then
-          dst.modify fun s => (s.subscribe h.config topic id).2
+  let states ← cur.mapM (·.get)
+  let fresh ← (reshard h.config Cores.coreOf n states).mapM IO.mkRef
   h.shards.set fresh
 
 /-- Deliver `m` to local subscribers of `topic` across all core shards, optionally skipping `skip`.
@@ -135,10 +98,8 @@ def deliverLocalDetailed (h : Hub) (topic : String) (m : Message) (skip : Option
 /-- Deliver `m` to local subscribers of `topic`, optionally skipping `skip`. Returns `false` if
 the hub is stopped or not attached to a running server. -/
 def deliverLocal (h : Hub) (topic : String) (m : Message) (skip : Option ReqId := none) :
-    BaseIO Bool := do
-  match ← h.deliverLocalDetailed topic m skip with
-  | some _ => return true
-  | none => return false
+    BaseIO Bool :=
+  Option.isSome <$> h.deliverLocalDetailed topic m skip
 
 /-- Attach `h` to a running server's `cores`-sharded bounded-mailbox delivery function and start
 any configured bridge with an ordered FIFO publish worker. -/
@@ -172,17 +133,10 @@ def stop (h : Hub) : BaseIO Unit := do
   stopB
 
 def subscriberCount (h : Hub) (topic : String) : BaseIO Nat := do
-  let mut total := 0
-  for shard in ← h.shards.get do
-    total := total + (← shard.get).subscriberCount topic
-  return total
+  (← h.shards.get).foldlM (fun total s => return total + (← s.get).subscriberCount topic) 0
 
 def topicCount (h : Hub) : BaseIO Nat := do
-  let mut seen : Std.HashSet String := ∅
-  for shard in ← h.shards.get do
-    for (t, _) in (← shard.get).topics.toList do
-      seen := seen.insert t
-  return seen.size
+  return distinctTopicCount (← (← h.shards.get).mapM (·.get))
 
 /-- Subscribe `id` to `topic` in `id`'s core shard subject to `h.config` bounds. -/
 def subscribe (h : Hub) (topic : String) (id : ReqId) : BaseIO Bool := do
@@ -206,9 +160,7 @@ def unsubscribe (h : Hub) (topic : String) (id : ReqId) : BaseIO Unit := do
 def leave (h : Hub) (id : ReqId) : BaseIO Unit := do
   let shard ← h.shardFor id
   let topics ← match h.bridge with
-    | some _ =>
-      let st ← shard.get
-      pure (match st.members[id]? with | some ts => ts.toList | none => [])
+    | some _ => pure ((← shard.get).memberTopics id)
     | none => pure []
   shard.modify fun s => s.leave id
   if let some b := h.bridge then
@@ -238,9 +190,7 @@ private def publishCore (h : Hub) (topic : String) (m : Message) (skip : Option 
   match ← h.deliverLocalDetailed topic m skip with
   | none => return .unattached
   | some (delivered, dropped) =>
-    let bridgeOk ← h.enqueueBridge topic m
-    if dropped == 0 && bridgeOk then return .ok delivered
-    else return .partialDrop delivered dropped (!bridgeOk)
+    return publishOutcome delivered dropped (← h.enqueueBridge topic m)
 
 /-- Publish `m` to every subscriber of `topic` with explicit drop/size-limit outcome. -/
 def publishDetailed (h : Hub) (topic : String) (m : Message) : BaseIO PublishOutcome :=
