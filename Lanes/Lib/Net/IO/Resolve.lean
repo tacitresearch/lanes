@@ -17,22 +17,13 @@ open Std Std.Async
 
 /-- Convert a parsed IP address and port into a `Std.Net.SocketAddress`. -/
 def socketAddress (a : Ip.Addr) (port : UInt16) : Option Std.Net.SocketAddress :=
-  match a with
-  | .v4 n =>
-    match Digits.split 256 4 n.val with
-    | [a, b, c, d] => some (.v4 ⟨.ofParts a.toUInt8 b.toUInt8 c.toUInt8 d.toUInt8, port⟩)
-    | [] | [_] | [_, _] | [_, _, _] | _ :: _ :: _ :: _ :: _ :: _ => none
-  | .v6 n =>
-    match (Digits.split 65536 8 n.val).map Nat.toUInt16 with
-    | [a, b, c, d, e, f, g, h] => some (.v6 ⟨.ofParts a b c d e f g h, port⟩)
-    | [] | [_] | [_, _] | [_, _, _] | [_, _, _, _] | [_, _, _, _, _] | [_, _, _, _, _, _]
-      | [_, _, _, _, _, _, _] | _ :: _ :: _ :: _ :: _ :: _ :: _ :: _ :: _ :: _ => none
+  some (a.toSocketAddress port)
 
 /-- Resolve `host` at each call, parsing IP literals and `localhost` locally and preferring IPv4
 over IPv6 from DNS (`Address.preferred`). -/
 def resolve (host : String) (port : UInt16) : Async (Option Std.Net.SocketAddress) := do
   match Address.of host with
-  | .ip a => return socketAddress a port
+  | .ip a => return some (a.toSocketAddress port)
   | .name name =>
     let found ← DNS.getAddrInfo name ""
     return (Address.preferred (· matches .v4 _) found.toList).map fun
@@ -47,10 +38,8 @@ def resolveBytes (name : String) : BaseIO (Option ByteArray) := do
     match ← IO.wait task with
     | .error _ => return none
     | .ok found =>
-      return (Address.preferred (· matches .v4 _) found.toList).map fun
-        | .v4 a => ⟨a.octets.toArray⟩
-        | .v6 a => ⟨a.segments.toArray.foldl (fun (b : Array UInt8) (s : UInt16) =>
-            (b.push (s >>> 8).toUInt8).push s.toUInt8) #[]⟩
+      return (Address.preferred (· matches .v4 _) found.toList).map fun a =>
+        (Ip.Addr.ofStd a).toBytes
 
 /-- Await a promise's value without allocating an async task when it is already resolved. -/
 def resolved {α : Type} (p : IO.Promise α) : Async (Option α) := do

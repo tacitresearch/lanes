@@ -44,7 +44,7 @@ namespace Lanes.Sqlite.Sql
 
 open Lanes.Db
 
-def quote (name : String) : String := "\"" ++ name ++ "\""
+def quote (name : String) : String := "\"" ++ name.replace "\"" "\"\"" ++ "\""
 
 def tySql : Ty → String
   | .int => "INTEGER"
@@ -132,14 +132,18 @@ def noClash (t : Table) (row : Row) : Build (List String) :=
 def selectSql (t : Table) (conds : List String) (suffix : String) : String :=
   s!"SELECT {columnList t} FROM {quote t.name}{whereClause conds}{suffix}"
 
-def scanOrderSql (s : Scan) : String :=
+def argNat (n : Nat) : Build String :=
+  arg (.int (Int64.ofNat (min n (2 ^ 63 - 1))))
+
+def scanOrderSql (s : Scan) : Build String := do
   let dir := match s.order with | .asc => "ASC" | .desc => "DESC"
   let order := (s.columns ++ keyCols s.table).map fun n => s!"{colName s.table n} {dir}"
-  s!" ORDER BY {", ".intercalate order} LIMIT {s.limit}"
+  let lim ← argNat s.limit
+  return s!" ORDER BY {", ".intercalate order} LIMIT {lim}"
 
 def scanSql (s : Scan) : Build String := do
   let conds ← s.conds.mapM (condSql s.table)
-  return selectSql s.table conds (scanOrderSql s)
+  return selectSql s.table conds (← scanOrderSql s)
 
 def values (row : Row) : Build (List String) := row.mapM arg
 
@@ -152,7 +156,7 @@ def opSql : Op → Build String
   | .scanCols s cols => do
     let conds ← s.conds.mapM (condSql s.table)
     let proj := ", ".intercalate (cols.map (colName s.table))
-    return s!"SELECT {proj} FROM {quote s.table.name}{whereClause conds}{scanOrderSql s}"
+    return s!"SELECT {proj} FROM {quote s.table.name}{whereClause conds}{← scanOrderSql s}"
   | .insert t r => do
     let vals ← values r
     let free := s!"NOT EXISTS (SELECT 1 FROM {quote t.name} WHERE {← eqs t "" (keyCols t) (t.keyOf r)})"

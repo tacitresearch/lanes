@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
+public import Std.Net.Addr
 public import Lanes.Lib.Encoding.Digits
 public import Lanes.Proof.List.Basic
 
@@ -610,6 +611,180 @@ theorem isLoopback_v6 (n : Fin (2 ^ 128)) :
       n.val = 1 ∨ 0xffff7f * 2 ^ 24 ≤ n.val ∧ n.val < 0xffff80 * 2 ^ 24 := by
   simp only [Addr.isLoopback, Bool.or_eq_true, beq_iff_eq]
   omega
+
+/-! ### Canonical conversions (`Std.Net.IPAddr` and big-endian `ByteArray`) -/
+
+def Addr.toBytes : Addr → ByteArray
+  | .v4 n => ⟨((split 256 4 n.val).map Nat.toUInt8).toArray⟩
+  | .v6 n => ⟨((split 256 16 n.val).map Nat.toUInt8).toArray⟩
+
+def Addr.ofBytes? (b : ByteArray) : Option Addr :=
+  if h4 : b.size = 4 then
+    let n := join 256 (b.data.toList.map UInt8.toNat)
+    some (.v4 ⟨n, by
+      have hlt := join_lt (b := 256) (ds := b.data.toList.map UInt8.toNat) (fun d hd => by
+        simp only [List.mem_map] at hd; obtain ⟨x, _, rfl⟩ := hd; exact x.toNat_lt)
+      simp only [List.length_map, Array.length_toList, ByteArray.size_data] at hlt
+      rw [h4] at hlt; exact hlt⟩)
+  else if h16 : b.size = 16 then
+    let n := join 256 (b.data.toList.map UInt8.toNat)
+    some (.v6 ⟨n, by
+      have hlt := join_lt (b := 256) (ds := b.data.toList.map UInt8.toNat) (fun d hd => by
+        simp only [List.mem_map] at hd; obtain ⟨x, _, rfl⟩ := hd; exact x.toNat_lt)
+      simp only [List.length_map, Array.length_toList, ByteArray.size_data] at hlt
+      rw [h16] at hlt; exact hlt⟩)
+  else none
+
+def Addr.toStd : Addr → Std.Net.IPAddr
+  | .v4 n =>
+    .v4 ⟨⟨((split 256 4 n.val).map Nat.toUInt8).toArray, by simp [length_split]⟩⟩
+  | .v6 n =>
+    .v6 ⟨⟨((split 65536 8 n.val).map Nat.toUInt16).toArray, by simp [length_split]⟩⟩
+
+def Addr.ofStd : Std.Net.IPAddr → Addr
+  | .v4 a =>
+    let n := join 256 (a.octets.toArray.toList.map UInt8.toNat)
+    .v4 ⟨n, by
+      have hlt := join_lt (b := 256) (ds := a.octets.toArray.toList.map UInt8.toNat) (fun d hd => by
+        simp only [List.mem_map] at hd; obtain ⟨x, _, rfl⟩ := hd; exact x.toNat_lt)
+      simp only [List.length_map, Array.length_toList, Vector.size_toArray] at hlt
+      exact hlt⟩
+  | .v6 a =>
+    let n := join 65536 (a.segments.toArray.toList.map UInt16.toNat)
+    .v6 ⟨n, by
+      have hlt := join_lt (b := 65536) (ds := a.segments.toArray.toList.map UInt16.toNat) (fun d hd => by
+        simp only [List.mem_map] at hd; obtain ⟨x, _, rfl⟩ := hd; exact x.toNat_lt)
+      simp only [List.length_map, Array.length_toList, Vector.size_toArray] at hlt
+      exact hlt⟩
+
+def Addr.toSocketAddress (a : Addr) (port : UInt16) : Std.Net.SocketAddress :=
+  match a.toStd with
+  | .v4 addr => .v4 ⟨addr, port⟩
+  | .v6 addr => .v6 ⟨addr, port⟩
+
+theorem Addr.size_toBytes (a : Addr) : a.toBytes.size = if a matches .v4 _ then 4 else 16 := by
+  cases a <;> simp [Addr.toBytes, ByteArray.size, length_split]
+
+private theorem map_toNat_toUInt8 {ds : List Nat} (h : ∀ d ∈ ds, d < 256) :
+    (ds.map Nat.toUInt8).map UInt8.toNat = ds := by
+  rw [List.map_map]
+  induction ds with
+  | nil => rfl
+  | cons d ds ih =>
+    simp only [List.map_cons, Function.comp_apply, List.cons.injEq]
+    refine ⟨?_, ih fun x hx => h x (List.mem_cons_of_mem _ hx)⟩
+    have hd := h d List.mem_cons_self
+    simpa [Nat.toUInt8] using Nat.mod_eq_of_lt hd
+
+private theorem map_toNat_toUInt16 {ds : List Nat} (h : ∀ d ∈ ds, d < 65536) :
+    (ds.map Nat.toUInt16).map UInt16.toNat = ds := by
+  rw [List.map_map]
+  induction ds with
+  | nil => rfl
+  | cons d ds ih =>
+    simp only [List.map_cons, Function.comp_apply, List.cons.injEq]
+    refine ⟨?_, ih fun x hx => h x (List.mem_cons_of_mem _ hx)⟩
+    have hd := h d List.mem_cons_self
+    simpa [Nat.toUInt16] using Nat.mod_eq_of_lt hd
+
+private theorem map_toUInt8_toNat (bs : List UInt8) :
+    (bs.map UInt8.toNat).map Nat.toUInt8 = bs := by
+  rw [List.map_map]
+  induction bs with
+  | nil => rfl
+  | cons b bs ih =>
+    simp only [List.map_cons, Function.comp_apply, List.cons.injEq]
+    exact ⟨UInt8.ofNat_toNat, ih⟩
+
+private theorem map_toUInt16_toNat (ws : List UInt16) :
+    (ws.map UInt16.toNat).map Nat.toUInt16 = ws := by
+  rw [List.map_map]
+  induction ws with
+  | nil => rfl
+  | cons w ws ih =>
+    simp only [List.map_cons, Function.comp_apply, List.cons.injEq]
+    exact ⟨UInt16.ofNat_toNat, ih⟩
+
+private theorem pow256_4 : (256 : Nat) ^ 4 = 2 ^ 32 := by
+  rw [show (256 : Nat) = 2 ^ 8 by decide, ← Nat.pow_mul]
+
+private theorem pow256_16 : (256 : Nat) ^ 16 = 2 ^ 128 := by
+  rw [show (256 : Nat) = 2 ^ 8 by decide, ← Nat.pow_mul]
+
+private theorem pow65536_8 : (65536 : Nat) ^ 8 = 2 ^ 128 := by
+  rw [show (65536 : Nat) = 2 ^ 16 by decide, ← Nat.pow_mul]
+
+theorem Addr.ofBytes?_toBytes (a : Addr) : Addr.ofBytes? a.toBytes = some a := by
+  cases a with
+  | v4 n =>
+    have hlt : ∀ d ∈ split 256 4 n.val, d < 256 := fun _ hd => lt_of_mem_split (by omega) hd
+    have hsz : (Addr.v4 n).toBytes.size = 4 := by simp [Addr.size_toBytes]
+    rw [Addr.ofBytes?]
+    simp only [hsz, ↓reduceDIte]
+    simp only [Addr.toBytes, List.toList_toArray, map_toNat_toUInt8 hlt,
+      join_split, Option.some.injEq, Addr.v4.injEq, Fin.ext_iff, pow256_4]
+    exact Nat.mod_eq_of_lt n.isLt
+  | v6 n =>
+    have hlt : ∀ d ∈ split 256 16 n.val, d < 256 := fun _ hd => lt_of_mem_split (by omega) hd
+    have hsz : (Addr.v6 n).toBytes.size = 16 := by simp [Addr.size_toBytes]
+    rw [Addr.ofBytes?]
+    simp only [hsz, show ¬(16 = 4) by decide, ↓reduceDIte]
+    simp only [Addr.toBytes, List.toList_toArray, map_toNat_toUInt8 hlt,
+      join_split, Option.some.injEq, Addr.v6.injEq, Fin.ext_iff, pow256_16]
+    exact Nat.mod_eq_of_lt n.isLt
+
+theorem Addr.toBytes_ofBytes? {b : ByteArray} {a : Addr} (h : Addr.ofBytes? b = some a) :
+    a.toBytes = b := by
+  have hlt : ∀ d ∈ b.data.toList.map UInt8.toNat, d < 256 := fun d hd => by
+    simp only [List.mem_map] at hd; obtain ⟨x, _, rfl⟩ := hd; exact x.toNat_lt
+  unfold Addr.ofBytes? at h
+  split at h
+  · rename_i h4
+    cases h
+    have hlen : (b.data.toList.map UInt8.toNat).length = 4 := by
+      simp only [List.length_map, Array.length_toList, ByteArray.size_data, h4]
+    simp only [Addr.toBytes]
+    rw [← hlen, split_join hlt, map_toUInt8_toNat, Array.toArray_toList]
+  · split at h
+    · rename_i h16
+      cases h
+      have hlen : (b.data.toList.map UInt8.toNat).length = 16 := by
+        simp only [List.length_map, Array.length_toList, ByteArray.size_data, h16]
+      simp only [Addr.toBytes]
+      rw [← hlen, split_join hlt, map_toUInt8_toNat, Array.toArray_toList]
+    · cases h
+
+theorem Addr.ofStd_toStd (a : Addr) : Addr.ofStd a.toStd = a := by
+  cases a with
+  | v4 n =>
+    have hlt : ∀ d ∈ split 256 4 n.val, d < 256 := fun _ hd => lt_of_mem_split (by omega) hd
+    simp only [Addr.toStd, Addr.ofStd, map_toNat_toUInt8 hlt, join_split,
+      Addr.v4.injEq, Fin.ext_iff, pow256_4]
+    exact Nat.mod_eq_of_lt n.isLt
+  | v6 n =>
+    have hlt : ∀ d ∈ split 65536 8 n.val, d < 65536 := fun _ hd => lt_of_mem_split (by omega) hd
+    simp only [Addr.toStd, Addr.ofStd, map_toNat_toUInt16 hlt, join_split,
+      Addr.v6.injEq, Fin.ext_iff, pow65536_8]
+    exact Nat.mod_eq_of_lt n.isLt
+
+theorem Addr.toStd_ofStd (a : Std.Net.IPAddr) : (Addr.ofStd a).toStd = a := by
+  cases a with
+  | v4 addr =>
+    obtain ⟨⟨arr, hsz⟩⟩ := addr
+    have hlt : ∀ d ∈ arr.toList.map UInt8.toNat, d < 256 := fun d hd => by
+      simp only [List.mem_map] at hd; obtain ⟨x, _, rfl⟩ := hd; exact x.toNat_lt
+    have hlen : (arr.toList.map UInt8.toNat).length = 4 := by simpa using hsz
+    simp only [Addr.ofStd, Addr.toStd, Std.Net.IPAddr.v4.injEq, Std.Net.IPv4Addr.mk.injEq,
+      Vector.mk.injEq]
+    rw [← hlen, split_join hlt, map_toUInt8_toNat, Array.toArray_toList]
+  | v6 addr =>
+    obtain ⟨⟨arr, hsz⟩⟩ := addr
+    have hlt : ∀ d ∈ arr.toList.map UInt16.toNat, d < 65536 := fun d hd => by
+      simp only [List.mem_map] at hd; obtain ⟨x, _, rfl⟩ := hd; exact x.toNat_lt
+    have hlen : (arr.toList.map UInt16.toNat).length = 8 := by simpa using hsz
+    simp only [Addr.ofStd, Addr.toStd, Std.Net.IPAddr.v6.injEq, Std.Net.IPv6Addr.mk.injEq,
+      Vector.mk.injEq]
+    rw [← hlen, split_join hlt, map_toUInt16_toNat, Array.toArray_toList]
 
 end Lanes.Ip
 

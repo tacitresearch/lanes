@@ -175,7 +175,8 @@ def onValue (c : Conn) (v : Value) : Conn × List Action :=
 /-- The values whole in `buffer` from `pos`, told one by one; `fuel` is the bytes there are,
 since each value takes three bytes or more. -/
 def drain : Nat → Conn → Nat → List Action → Conn × List Action
-  | 0, c, pos, acc => ({ c with buffer := c.buffer.extract pos c.buffer.size }, acc)
+  | 0, c, pos, acc =>
+    ({ c with buffer := if pos == 0 then c.buffer else c.buffer.extract pos c.buffer.size }, acc)
   | fuel + 1, c, pos, acc =>
     if c.phase = .closed then (c, acc) else
     match Value.read cfg.limits c.buffer pos with
@@ -186,7 +187,8 @@ def drain : Nat → Conn → Nat → List Action → Conn × List Action
       if cfg.buffer_max_bytes < c.buffer.size - pos then
         let (c, actions) := fail c .tooLarge
         (c, acc ++ actions)
-      else ({ c with buffer := c.buffer.extract pos c.buffer.size }, acc)
+      else
+        ({ c with buffer := if pos == 0 then c.buffer else c.buffer.extract pos c.buffer.size }, acc)
     | .refuse why =>
       let (c, actions) := fail c (.protocol why)
       (c, acc ++ actions)

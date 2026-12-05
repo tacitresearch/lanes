@@ -325,12 +325,42 @@ def containerEndpoint : Async (List (String × Bool)) := do
   let got ← Fake.waitFor 2000 do return (← keyOf p).isSome
   let triedBad ← Fake.waitFor 30000 do return (← q.failure).isSome
   let refused ← q.read
-  p.stop; q.stop
+  p.close; q.close
+  -- Token file takes precedence over env var and is re-read on refresh.
+  let tokPath : System.FilePath := s!"/tmp/lanes-s3-tok-{← IO.monoMsNow}.txt"
+  IO.FS.writeFile tokPath "Bearer-ish tok\n"
+  let (fileOrig, filePath) ← Credentials.originFrom (env [
+      ("AWS_CONTAINER_CREDENTIALS_FULL_URI", url),
+      ("AWS_CONTAINER_AUTHORIZATION_TOKEN", "wrong-env-token"),
+      ("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE", tokPath.toString)])
+  let fileWon ← match fileOrig with
+    | .role src =>
+      let foundFile : Credentials.Found := .role (← Credentials.start src quick {} filePath)
+      let ok := (← foundFile.source.read).map (·.accessKeyId) == some "ASIA7"
+      foundFile.close
+      pure ok
+    | _ => pure false
+  try IO.FS.removeFile tokPath catch _ => pure ()
+  -- Static keys do not touch a nonexistent AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE.
+  let (staticOrig, staticTok) ← Credentials.originFrom (env [
+      ("AWS_ACCESS_KEY_ID", "AKIASTATIC"),
+      ("AWS_SECRET_ACCESS_KEY", "secret-static"),
+      ("AWS_CONTAINER_CREDENTIALS_FULL_URI", url),
+      ("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE", "/nonexistent/lanes-token-file")])
+  let staticOk ← match staticOrig with
+    | .keys creds =>
+      let foundStatic : Credentials.Found := .keys creds
+      let ok := (← foundStatic.source.read).map (·.accessKeyId) == some "AKIASTATIC" && staticTok.isNone
+      foundStatic.close
+      pure ok
+    | _ => pure false
   server.close
   return [
     ("imds container: the endpoint's credentials, with its authorization token",
       got && (← keyOf p) == some "ASIA7"),
-    ("imds container: a wrong token gets none", triedBad && refused.isNone) ]
+    ("imds container: a wrong token gets none", triedBad && refused.isNone),
+    ("imds container: token file takes precedence over env token and Found.close stops cleanly", fileWon),
+    ("imds container: static keys skip reading AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE", staticOk) ]
 
 /-- The S3 client signs with the provider's credentials, which the fake S3 checks. -/
 def s3 : Async (List (String × Bool)) := do

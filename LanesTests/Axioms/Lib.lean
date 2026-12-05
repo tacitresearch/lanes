@@ -507,3 +507,39 @@ import Lanes.Lib.Crypto.Hkdf
 /-- info: 'Lanes.TimeFormat.parseHttpDate_print' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.TimeFormat.parseHttpDate_print
 
+-- Lanes.Lib.Net.Ip
+/-- info: 'Lanes.Ip.Addr.ofBytes?_toBytes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Ip.Addr.ofBytes?_toBytes
+
+/-- info: 'Lanes.Ip.Addr.toBytes_ofBytes?' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Ip.Addr.toBytes_ofBytes?
+
+/-- info: 'Lanes.Ip.Addr.ofStd_toStd' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Ip.Addr.ofStd_toStd
+
+/-- info: 'Lanes.Ip.Addr.toStd_ofStd' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Ip.Addr.toStd_ofStd
+
+-- Lanes.Lib.TimerQueue
+/-- info: 'Lanes.TimerQueue.WellFormed.empty' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.TimerQueue.WellFormed.empty
+
+/-- info: 'Lanes.TimerQueue.WellFormed.push' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.TimerQueue.WellFormed.push
+
+/-- info: 'Lanes.TimerQueue.perm_push' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.TimerQueue.perm_push
+
+/-- info: 'Lanes.TimerQueue.WellFormed.pop?' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.TimerQueue.WellFormed.pop?
+
+/-- info: 'Lanes.TimerQueue.perm_pop?' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.TimerQueue.perm_pop?
+
+/-- info: 'Lanes.TimerQueue.pop?_min' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.TimerQueue.pop?_min
+
+/-- info: 'Lanes.TimerQueue.popDue_spec' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.TimerQueue.popDue_spec
+
+

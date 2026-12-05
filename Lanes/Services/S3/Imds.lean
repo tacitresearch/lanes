@@ -153,10 +153,10 @@ def Flow.result : Flow → Option (Except String (Refresh.Held SigV4.Credentials
 
 def ecsHost : String := "169.254.170.2"
 
-/-- Plain HTTP is taken only for these: loopback, ECS's and EKS Pod Identity's addresses. -/
+/-- Plain HTTP is taken only for these: loopback (`127.0.0.0/8`, `::1`, `localhost`), ECS's and
+EKS Pod Identity's link-local addresses. -/
 def plainAllowed (host : String) : Bool :=
-  host == ecsHost || host == "169.254.170.23" || host == "localhost"
-    || (host.startsWith "127." && (Std.Net.IPv4Addr.ofString host).isSome)
+  host == ecsHost || host == "169.254.170.23" || (Net.Address.of host).loopback
 
 def decodePair (pair : String) : Option (String × String) :=
   match pair.splitOn "=" with

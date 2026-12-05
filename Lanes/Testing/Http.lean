@@ -7,6 +7,7 @@ module
 public import Lanes.Web.IO.Client
 public import Std.Async
 public import Lanes.Web.Http.Conn
+public import Lanes.Web.Http.Sse
 public import Lanes.Web.Html.Unescape
 
 /-!
@@ -200,3 +201,45 @@ def queryOf (url : String) : List (String × String) :=
 def segments (path : String) : List String := (path.splitOn "/").filter (· != "")
 
 end Lanes.Testing
+
+namespace Lanes.Http.Client
+
+open Std Std.Async
+
+/-- One request to a server on this machine, for tests: its response, or an error that says why
+there is none. -/
+def fetch (port : UInt16) (request : Request) (config : Config := {}) (host := "127.0.0.1") :
+    IO Response := do
+  match ← (exchangeExplained { host, port, request } config).block with
+  | .ok response => return response
+  | .error why => throw (IO.userError s!"lanes: no response from {host}:{port} to {request.target}: {why}")
+
+/-- A stream of events from a server on this machine, for tests: the events read once `enough`
+holds of them, or when the server ends the stream, or at the deadline. `onEvent` is run on each
+event, in order, as it arrives and while the stream stays open, so that a test can act on what
+the stream said and read what the stream says next; the deadline counts its time too. -/
+def events (port : UInt16) (request : Request) (enough : List Sse.Event → Bool)
+    (timeout_ms : Nat := 5000) (host := "127.0.0.1")
+    (onEvent : Sse.Event → Async Unit := fun _ => pure ()) : IO (List Sse.Event) := do
+  let some bytes := request.wire host | return []
+  let socket ← TCP.Socket.Client.mk
+  let received ← IO.mkRef ByteArray.empty
+  let read : Async Unit := do
+    let some addr ← Net.resolve host port | return
+    socket.connect addr
+    socket.send bytes
+    let mut told := 0
+    repeat
+      let some more ← socket.recv? 65536 | break
+      received.modify (· ++ more)
+      let events := Sse.received (← received.get)
+      for e in events.drop told do onEvent e
+      told := events.length
+      if enough events then break
+  try
+    let reading ← (Async.within timeout_ms (discard (observing read))).asTask
+    discard <| IO.ofExcept (← IO.wait reading)
+  finally discard socket.close.toBaseIO
+  return Sse.received (← received.get)
+
+end Lanes.Http.Client

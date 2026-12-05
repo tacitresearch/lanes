@@ -153,10 +153,14 @@ def parseNoProxyRule (rule : String) : Option NoProxyRule :=
   else if s.startsWith "*:" then
     (parsePort? (String.ofList (s.toList.drop 2))).map fun p => .wildcard (some p)
   else if s.contains '/' then
-    let bare := if s.startsWith "[" && s.endsWith "]" then
-      String.ofList ((s.toList.drop 1).dropLast)
-    else s
-    (Ip.Prefix.parse bare).map .cidr
+    match s.splitOn "/" with
+    | [addrPart, bitsPart] =>
+      let addr :=
+        if addrPart.startsWith "[" && addrPart.endsWith "]" && addrPart.contains ':' then
+          String.ofList ((addrPart.toList.drop 1).dropLast)
+        else addrPart
+      (Ip.Prefix.parse (addr ++ "/" ++ bitsPart)).map .cidr
+    | _ => none
   else if s.startsWith "[" then
     match s.splitOn "]" with
     | [left, right] =>

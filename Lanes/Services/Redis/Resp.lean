@@ -53,6 +53,7 @@ structure Limits where
   depth_max : Nat := 8
   elements_max : Nat := 1048576
   bulk_max_bytes : Nat := 536870912
+  bigNumber_max_digits : Nat := 1024
   deriving Repr
 
 /-! ## Bytes -/
@@ -128,21 +129,24 @@ inductive Read (α : Type) where
 
 def digitValue? (b : UInt8) : Option Nat := if 48 ≤ b ∧ b ≤ 57 then some (b.toNat - 48) else none
 
-/-- Decimal digits with no zero in front, as `natText` writes them. -/
-def readNat? (l : List UInt8) : Option Nat :=
+/-- Decimal digits with no zero in front, as `natText` writes them, capped at `maxDigits` digits
+before `Digits.join 10` bignum conversion. -/
+def readNat? (l : List UInt8) (maxDigits : Nat := 1024) : Option Nat :=
   match l with
   | [] => none
   | d :: rest =>
-    if d = 48 ∧ rest ≠ [] then none else (l.mapM digitValue?).map (Digits.join 10)
+    if maxDigits < l.length || (d = 48 ∧ rest ≠ []) then none
+    else (l.mapM digitValue?).map (Digits.join 10)
 
-/-- An integer as `intText` writes it, and as hiredis's `string2ll` reads one: no `+`, no `-0`. -/
-def readInt? (l : List UInt8) : Option Int :=
+/-- An integer as `intText` writes it, and as hiredis's `string2ll` reads one: no `+`, no `-0`,
+capped at `maxDigits` magnitude digits. -/
+def readInt? (l : List UInt8) (maxDigits : Nat := 1024) : Option Int :=
   match l with
   | 45 :: rest =>
-    match readNat? rest with
+    match readNat? rest maxDigits with
     | some (n + 1) => some (-((n + 1 : Nat) : Int))
     | _ => none
-  | _ => (readNat? l).map Int.ofNat
+  | _ => (readNat? l maxDigits).map Int.ofNat
 
 def Int64Range (n : Int) : Prop := -9223372036854775808 ≤ n ∧ n < 9223372036854775808
 
@@ -185,7 +189,7 @@ def lineText? (l : List UInt8) : Option String :=
   if 13 ∈ l ∨ 10 ∈ l then none else String.fromUTF8? (bytesOf l)
 
 /-- What a line after a type byte that is not a bulk or an aggregate means. -/
-def lineValue (t : UInt8) (l : List UInt8) : Except String Value :=
+def lineValue (t : UInt8) (l : List UInt8) (maxBigDigits : Nat := 1024) : Except String Value :=
   if t = 43 then
     match lineText? l with
     | some s => .ok (.simple s)
@@ -195,7 +199,7 @@ def lineValue (t : UInt8) (l : List UInt8) : Except String Value :=
     | some s => .ok (.error s)
     | none => .error "bad error"
   else if t = 58 then
-    match readInt? l with
+    match readInt? l 19 with
     | some n => if Int64Range n then .ok (.int n) else .error "integer out of range"
     | none => .error "bad integer"
   else if t = 95 then
@@ -212,7 +216,7 @@ def lineValue (t : UInt8) (l : List UInt8) : Except String Value :=
     else if l = [102] ∨ l = [70] then .ok (.bool false)
     else .error "bad boolean"
   else
-    match readInt? l with
+    match readInt? l maxBigDigits with
     | some n => .ok (.bigNumber n)
     | none => .error "bad big number"
 
@@ -237,8 +241,8 @@ def aggregate (t : UInt8) (xs : List Value) : Except String Value :=
 
 /-- The count of a bulk or an aggregate: `-1` for a null, which hiredis also reads after `%`,
 `~`, `>` and `=`. -/
-def readCount (l : List UInt8) : Except String (Option Nat) :=
-  match readInt? l with
+def readCount (l : List UInt8) (maxDigits : Nat := 19) : Except String (Option Nat) :=
+  match readInt? l maxDigits with
   | some (.negSucc 0) => .ok none
   | some (.ofNat n) => .ok (some n)
   | _ => .error "bad length"
@@ -260,14 +264,14 @@ def Value.readAt (lim : Limits) (b : ByteArray) (depth p : Nat) : Read Value :=
       match line b (p + 1) with
       | none => .more
       | some (l, q) =>
-        match lineValue t l with
+        match lineValue t l lim.bigNumber_max_digits with
         | .ok v => .done v q
         | .error e => .refuse e
     else if t = 36 ∨ t = 61 then
       match line b (p + 1) with
       | none => .more
       | some (l, q) =>
-        match readCount l with
+        match readCount l (Digits.digits 10 lim.bulk_max_bytes).length with
         | .error e => .refuse e
         | .ok none => .done .null q
         | .ok (some n) =>
@@ -282,7 +286,7 @@ def Value.readAt (lim : Limits) (b : ByteArray) (depth p : Nat) : Read Value :=
       match line b (p + 1) with
       | none => .more
       | some (l, q) =>
-        match readCount l with
+        match readCount l (Digits.digits 10 lim.elements_max).length with
         | .error e => .refuse e
         | .ok none => .done .null q
         | .ok (some n) =>

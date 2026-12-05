@@ -384,6 +384,14 @@ def tests : List (String × Bool) :=
       readsWhole small (bulk 5) && refuses small (bulk 6) && refuses small (bulk 6 |>.extract 0 5)),
     ("RESP: two values in a row are read one after the other",
       readAll ("+OK\r\n:1\r\n".toUTF8) matches ([.simple "OK", .int 1], .more)),
+    ("RESP: over-length integers, bigNumbers, and counts are refused before bignum parsing",
+      let longDigits := String.ofList (List.replicate 2000 '9')
+      refuses small ((":" ++ longDigits ++ "\r\n").toUTF8)
+        && refuses small (("(" ++ longDigits ++ "\r\n").toUTF8)
+        && refuses small (("$" ++ longDigits ++ "\r\n").toUTF8)
+        && refuses small (("*" ++ longDigits ++ "\r\n").toUTF8)
+        && readsWhole { small with bigNumber_max_digits := 10 } ("(1234567890\r\n".toUTF8)
+        && refuses { small with bigNumber_max_digits := 10 } ("(12345678901\r\n".toUTF8)),
     ("RESP: a command is an array of bulk strings",
       Command.encode ["GET".toUTF8, "k".toUTF8] == "*2\r\n$3\r\nGET\r\n$1\r\nk\r\n".toUTF8)]
 
