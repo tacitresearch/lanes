@@ -182,4 +182,22 @@ names. -/
 def pending (applied : List String) (files : List (String × String)) : List (String × String) :=
   (files.mergeSort fun a b => decide (a.1 ≤ b.1)).filter (!applied.contains ·.1)
 
+/-- Canonical header directive marking a migration file for non-transactional execution
+(e.g. `CREATE INDEX CONCURRENTLY`). -/
+def noTransactionDirective : String := "-- lanes: no-transaction"
+
+/-- Whether a migration file declares the `-- lanes: no-transaction` directive on a comment line. -/
+def noTransaction (file : String) : Bool :=
+  (file.splitOn "\n").any fun line =>
+    let trimmed := line.trimAscii.toString
+    if trimmed.startsWith "--" then
+      let body := (trimmed.drop 2).trimAscii.toString.toLower
+      body == "lanes: no-transaction"
+    else false
+
+/-- Whether a stripped SQL statement uses the `CONCURRENTLY` keyword as an identifier token. -/
+def usesConcurrently (stmt : String) : Bool :=
+  let words := (stmt.toUpper.split fun c => !(c.isAlphanum || c == '_')).toList.map (·.toString)
+  words.contains "CONCURRENTLY"
+
 end Lanes.Db.MigrationText

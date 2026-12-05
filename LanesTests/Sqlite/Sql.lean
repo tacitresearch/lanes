@@ -3,6 +3,7 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes.Services.Sqlite.IO.Session
+import Lanes.Services.Sqlite.IO.Database
 import LanesTests.Oracle.Service.Db
 
 /-!
@@ -177,6 +178,86 @@ def hygiene : List (String × Bool) :=
         && stmt.params == #[Sqlite.Value.int 5]
         && clamped.params == #[Sqlite.Value.int (Int64.ofNat (2 ^ 63 - 1))]) ]
 
-def live : IO (List (String × Bool)) := return hygiene ++ (← generated) ++ (← tied) ++ (← busy)
+def foreignKeysAndMigrations : IO (List (String × Bool)) := do
+  -- 1. PRAGMA foreign_keys = ON enforced on every opened SQLite session, with schema-generated FK DDL
+  let s ← Session.open ":memory:" 0
+  let fkPragma ← s.exec (.statement { sql := "PRAGMA foreign_keys" })
+  let parents : Table :=
+    { name := "parents", key := 1, columns := [{ name := "id", ty := .int }, { name := "name", ty := .text }] }
+  let restrictChildren : Table :=
+    { name := "r_children", key := 1,
+      columns := [{ name := "id", ty := .int }, { name := "parent_id", ty := .int }],
+      foreignKeys := [{ columns := [1], refTable := "parents", refColumns := ["id"], onDelete := .restrict }] }
+  let cascadeChildren : Table :=
+    { name := "c_children", key := 1,
+      columns := [{ name := "id", ty := .int }, { name := "parent_id", ty := .int }],
+      foreignKeys := [{ columns := [1], refTable := "parents", refColumns := ["id"], onDelete := .cascade }] }
+  let mut ddlOk := true
+  for t in [parents, restrictChildren, cascadeChildren] do
+    for sql in Db.Ddl.sqliteTableStmts t do
+      match ← s.exec (.statement { sql }) with
+      | .rows _ => pure ()
+      | .error _ _ => ddlOk := false
+  let orphanInsert ← s.exec (.statement { sql := "INSERT INTO \"r_children\" (\"id\", \"parent_id\") VALUES (1, 999)" })
+  let insParent ← s.exec (.statement { sql := "INSERT INTO \"parents\" (\"id\", \"name\") VALUES (10, 'p1')" })
+  let insRChild ← s.exec (.statement { sql := "INSERT INTO \"r_children\" (\"id\", \"parent_id\") VALUES (1, 10)" })
+  let insCChild ← s.exec (.statement { sql := "INSERT INTO \"c_children\" (\"id\", \"parent_id\") VALUES (2, 10)" })
+  let delRestricted ← s.exec (.statement { sql := "DELETE FROM \"parents\" WHERE \"id\" = 10" })
+  let delRChild ← s.exec (.statement { sql := "DELETE FROM \"r_children\" WHERE \"id\" = 1" })
+  let delCascaded ← s.exec (.statement { sql := "DELETE FROM \"parents\" WHERE \"id\" = 10" })
+  let cChildrenLeft ← s.exec (.statement { sql := "SELECT count(*) FROM \"c_children\"" })
+
+  -- 2. Live SQLite rolling-deploy allowExtraColumns & strict indexesDiff
+  let s2 ← Session.open ":memory:" 0
+  let v1 : Table :=
+    { name := "items", key := 1,
+      columns := [{ name := "id", ty := .int }, { name := "owner", ty := .int }, { name := "tag", ty := .text }],
+      indexes := [{ name := "by_owner", columns := [1], unique := false }] }
+  for sql in Sql.create v1 do discard <| s2.exec (.statement { sql })
+  discard <| s2.exec (.statement { sql := "ALTER TABLE \"items\" ADD COLUMN \"extra_note\" TEXT COLLATE BINARY" })
+  let strictDiff ← Sqlite.Database.checkTables s2 [v1] false
+  let rollingDiff ← Sqlite.Database.checkTables s2 [v1] true
+  -- Adding an undeclared expression unique index must be rejected even with allowExtraColumns := true
+  discard <| s2.exec (.statement { sql := "CREATE UNIQUE INDEX \"items_expr_tag\" ON \"items\" (lower(\"tag\"))" })
+  let exprUniqDiff ← Sqlite.Database.checkTables s2 [v1] true
+
+  -- 3. Live SQLite execution of compiled MigrationOp sequence
+  let s3 ← Session.open ":memory:" 0
+  let baseTbl : Table :=
+    { name := "notes", key := 1, columns := [{ name := "id", ty := .int }, { name := "body", ty := .text }] }
+  let ops : List MigrationOp :=
+    [ .createTable baseTbl,
+      .addColumn "notes" { name := "stars", ty := .int } (.int 3),
+      .addIndex "notes" { name := "by_stars", columns := [2] } (concurrently := true),
+      .dropIndex "notes" "by_stars" (concurrently := true),
+      .renameTable "notes" "articles",
+      .dropColumn "articles" "body",
+      .addIndex "articles" { name := "by_stars", columns := [1] } ]
+  let compiled := MigrationOp.compileSqlite ops
+  let mut opsOk := true
+  for sql in compiled.statements do
+    match ← s3.exec (.statement { sql }) with
+    | .rows _ => pure ()
+    | .error _ _ => opsOk := false
+  let expectedSchema := MigrationOp.applySchemaAll ops []
+  let afterOpsDiff ← Sqlite.Database.checkTables s3 expectedSchema
+
+  return [
+    ("sqlite foreign keys: PRAGMA foreign_keys = ON is enabled automatically on Session.open",
+      match fkPragma with | .rows r => r == #[#[.int 1]] | .error _ _ => false),
+    ("sqlite foreign keys: missing parent insert fails, RESTRICT blocks parent delete, CASCADE deletes children",
+      ddlOk
+        && (match orphanInsert with | .error _ _ => true | .rows _ => false)
+        && ofAnswer insParent && ofAnswer insRChild && ofAnswer insCChild
+        && (match delRestricted with | .error _ _ => true | .rows _ => false)
+        && ofAnswer delRChild && ofAnswer delCascaded
+        && (match cChildrenLeft with | .rows r => r == #[#[.int 0]] | .error _ _ => false)),
+    ("sqlite rolling deploy & strict indexesDiff: allowExtraColumns accepts extra nullable col while still rejecting undeclared expression UNIQUE index",
+      !strictDiff.isEmpty && rollingDiff.isEmpty && exprUniqDiff.any (·.contains "unique index not declared")),
+    ("sqlite migration ops: compiled MigrationOp sequence executes cleanly and matches applySchemaAll",
+      opsOk && afterOpsDiff.isEmpty) ]
+
+def live : IO (List (String × Bool)) :=
+  return hygiene ++ (← foreignKeysAndMigrations) ++ (← generated) ++ (← tied) ++ (← busy)
 
 end LanesTests.Sqlite.Sql

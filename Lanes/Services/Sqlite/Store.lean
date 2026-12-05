@@ -102,7 +102,7 @@ def take (block : Nat) : Txn Nat := do
 /-! ## The tables -/
 
 def catalogQuery : String :=
-  "SELECT m.name, p.name, p.type, p.\"notnull\", p.pk FROM sqlite_schema AS m JOIN pragma_table_info(m.name) AS p WHERE m.type = 'table' ORDER BY m.name, p.cid"
+  "SELECT m.name, p.name, p.type, p.\"notnull\", p.pk, p.dflt_value FROM sqlite_schema AS m JOIN pragma_table_info(m.name) AS p WHERE m.type = 'table' ORDER BY m.name, p.cid"
 
 /-- One column of a table, as the catalog says. -/
 structure Held where
@@ -112,18 +112,25 @@ structure Held where
   nullable : Bool
   /-- Its place in the primary key, from 1; 0 if it is not in the key. -/
   key : Nat
+  /-- Whether the column declares a `DEFAULT` value (`dflt_value IS NOT NULL`). -/
+  hasDefault : Bool := false
   deriving DecidableEq, Repr
 
 def readCatalog (rows : Array (Array Value)) : Option (List Held) :=
   rows.toList.mapM fun row => match row.toList with
     | [.text table, .text column, .text type, .int notnull, .int key] =>
       some { table, column, type := type.toUpper, nullable := notnull == 0, key := key.toInt.toNat }
+    | [.text table, .text column, .text type, .int notnull, .int key, dflt] =>
+      some { table, column, type := type.toUpper, nullable := notnull == 0, key := key.toInt.toNat,
+             hasDefault := dflt != .null }
     | _ => none
 
 /-- How the tables `schema` declares differ from those the catalog holds: a table missing, a
 column missing or not declared, or another key. A table the schema does not name is left out,
-as another application's may share the file. -/
-def tablesDiff (schema : Schema) (held : List Held) : List String :=
+as another application's may share the file. When `allowExtraColumns` is true (opt-in for rolling
+deploys), extra nullable or defaulted columns on declared tables are accepted while missing
+declared columns, type/nullability mismatches, and key mismatches are still refused. -/
+def tablesDiff (schema : Schema) (held : List Held) (allowExtraColumns : Bool := false) : List String :=
   schema.flatMap fun t =>
     let ours := held.filter (·.table == t.name)
     if ours.isEmpty then [s!"table missing: {t.name}"]
@@ -134,8 +141,14 @@ def tablesDiff (schema : Schema) (held : List Held) : List String :=
         s!"{t.name}, {n}, {ty}, {if nullable then "NULL" else "NOT NULL"}"
       let key := (ours.filter (0 < ·.key)).mergeSort (fun a b => decide (a.key ≤ b.key)) |>.map (·.column)
       let declared := (t.columns.take t.key).map (·.name)
-      (want.filter (!got.contains ·)).map (s!"column missing: " ++ render ·)
-        ++ (got.filter (!want.contains ·)).map (s!"column not declared: " ++ render ·)
+      let missing := (want.filter (!got.contains ·)).map (s!"column missing: " ++ render ·)
+      let extra := ours.filterMap fun h =>
+        let tup := (h.column, h.type, h.nullable)
+        if want.contains tup then none
+        else if allowExtraColumns && !t.columns.any (·.name == h.column) && (h.nullable || h.hasDefault) then
+          none
+        else some ("column not declared: " ++ render tup)
+      missing ++ extra
         ++ (if key == declared then []
             else [s!"key of {t.name}: ({", ".intercalate key}), declared ({", ".intercalate declared})"])
 
@@ -154,10 +167,11 @@ def collationsDiff (schema : Schema) (rows : Array (Array Value)) : List String 
       else none
     | _ => none).eraseDups
 
-/-- Secondary and unique indexes of every table in the catalog (excluding primary keys, partial
-indexes, and expression indexes). -/
+/-- Secondary and unique indexes of every table in the catalog (excluding primary keys; non-unique
+partial indexes are filtered with `l.partial = 0` while all unique indexes—including partial and
+expression unique indexes—are returned so `indexesDiff` rejects undeclared uniqueness constraints). -/
 def indexesQuery : String :=
-  "SELECT m.name, l.name, l.\"unique\", l.partial, x.seqno, x.name FROM sqlite_schema AS m JOIN pragma_index_list(m.name) AS l JOIN pragma_index_info(l.name) AS x WHERE m.type = 'table' AND l.origin != 'pk' AND l.partial = 0 AND x.name IS NOT NULL AND NOT EXISTS (SELECT 1 FROM pragma_index_info(l.name) AS e WHERE e.name IS NULL) ORDER BY m.name, l.name, x.seqno"
+  "SELECT m.name, l.name, l.\"unique\", l.partial, x.seqno, x.name FROM sqlite_schema AS m JOIN pragma_index_list(m.name) AS l JOIN pragma_index_info(l.name) AS x WHERE m.type = 'table' AND l.origin != 'pk' AND (l.partial = 0 OR l.\"unique\" != 0) ORDER BY m.name, l.name, x.seqno"
 
 /-- One non-primary index read from SQLite's catalog. -/
 structure HeldIndex where
@@ -166,38 +180,64 @@ structure HeldIndex where
   unique : Bool
   columns : List String
   isPartial : Bool := false
+  isExpression : Bool := false
   deriving DecidableEq, Repr
 
 /-- Group catalog index column rows into one `HeldIndex` per `(table, index)`. -/
 def readIndexes (rows : Array (Array Value)) : Option (List HeldIndex) := do
   let entries ← rows.toList.mapM fun row => match row.toList with
     | [.text table, .text name, .int uniq, .int part, .int _, .text col] =>
-      some (table, name, uniq != 0, part != 0, col)
+      some (table, name, uniq != 0, part != 0, some col)
+    | [.text table, .text name, .int uniq, .int part, .int _, .null] =>
+      some (table, name, uniq != 0, part != 0, none)
     | _ => none
-  let rec group (acc : List HeldIndex) : List (String × String × Bool × Bool × String) → List HeldIndex
+  let rec group (acc : List HeldIndex) : List (String × String × Bool × Bool × Option String) → List HeldIndex
     | [] => acc.reverse
-    | (table, name, unique, part, col) :: rest =>
+    | (table, name, unique, part, colOpt) :: rest =>
+      let (cols, isExpr) := match colOpt with
+        | some col => ([col], false)
+        | none => ([], true)
       match acc with
       | cur :: more =>
         if cur.table == table && cur.name == name then
-          group ({ cur with columns := cur.columns ++ [col] } :: more) rest
+          group ({ cur with columns := cur.columns ++ cols, isExpression := cur.isExpression || isExpr } :: more) rest
         else
-          group ({ table, name, unique, columns := [col], isPartial := part } :: acc) rest
-      | [] => group [{ table, name, unique, columns := [col], isPartial := part }] rest
+          group ({ table, name, unique, columns := cols, isPartial := part, isExpression := isExpr } :: acc) rest
+      | [] => group [{ table, name, unique, columns := cols, isPartial := part, isExpression := isExpr }] rest
   return group [] entries
 
-/-- How the secondary and unique indexes `schema` declares differ from those the catalog holds. -/
+/-- How the secondary and unique indexes `schema` declares differ from those the catalog holds:
+every declared index must exist as a plain (non-partial, non-expression) index with exact column
+order and exact uniqueness (a `UNIQUE` index does not stand in for a declared non-unique index),
+and no undeclared `UNIQUE` index (plain, partial, or expression) may exist on any declared table. -/
 def indexesDiff (schema : Schema) (held : List HeldIndex) : List String :=
   schema.flatMap fun t =>
     let ours := held.filter (·.table == t.name)
-    t.indexes.filterMap fun i =>
-      let wantCols := i.columns.map fun n => (t.columns[n]?.map (·.name)).getD ""
+    let wantColsOf (i : Index) : List String :=
+      i.columns.map fun n => (t.columns[n]?.map (·.name)).getD ""
+    let missing := t.indexes.filterMap fun i =>
+      let wantCols := wantColsOf i
       let matched := ours.any fun h =>
-        !h.isPartial && h.columns == wantCols && (!i.unique || h.unique)
+        !h.isPartial && !h.isExpression && h.columns == wantCols && h.unique == i.unique
       if matched then none
       else
         let kind := if i.unique then "unique index" else "index"
         some s!"{kind} missing: {t.name}.{i.name} ({", ".intercalate wantCols})"
+    let declaredUniques := (t.indexes.filter (·.unique)).map wantColsOf
+    let extraUniques := ours.filterMap fun h =>
+      if !h.unique then none
+      else if !h.isPartial && !h.isExpression && declaredUniques.contains h.columns then none
+      else if h.isPartial && !h.isExpression && declaredUniques.contains h.columns
+          && !(ours.any fun h' => !h'.isPartial && !h'.isExpression && h'.unique && h'.columns == h.columns) then
+        none
+      else
+        let detail :=
+          if h.isPartial && h.isExpression then " (partial, expression)"
+          else if h.isPartial then " (partial)"
+          else if h.isExpression then " (expression)"
+          else ""
+        some s!"unique index not declared: {t.name}.{h.name} ({", ".intercalate h.columns}){detail}"
+    missing ++ extraUniques
 
 /-- Each table's `WITHOUT ROWID` and `STRICT` flags together with its `CREATE TABLE` SQL. -/
 def tableDefsQuery : String :=
@@ -445,12 +485,13 @@ def tableDefsDiff (schema : Schema) (held : List HeldTable) : List String :=
         else none
       optDiffs ++ boolDiffs ++ textDiffs
 
-/-- What a connection to a file is set to before its first call, and the answer each must give:
-write-ahead logging, so that a reader waits for no writer, and every commit on the disk before
-it is answered (`synchronous` 2, `FULL`). -/
+/-- What a connection is set to before its first call, and the answer each must give: foreign-key
+enforcement on every connection (`foreign_keys` 1), plus for files write-ahead logging so readers
+wait for no writer and every commit reaches disk before it is answered (`synchronous` 2, `FULL`). -/
 def pragmas (memory : Bool) : List (String × Option (Array (Array Value))) :=
-  if memory then []
-  else [("PRAGMA journal_mode = WAL", some #[#[.text "wal"]]), ("PRAGMA synchronous = FULL", none),
+  let fk := [("PRAGMA foreign_keys = ON", none), ("PRAGMA foreign_keys", some #[#[.int 1]])]
+  if memory then fk
+  else fk ++ [("PRAGMA journal_mode = WAL", some #[#[.text "wal"]]), ("PRAGMA synchronous = FULL", none),
     ("PRAGMA synchronous", some #[#[.int 2]])]
 
 end Lanes.Sqlite.Store

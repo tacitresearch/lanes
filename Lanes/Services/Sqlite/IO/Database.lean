@@ -61,6 +61,9 @@ structure Config where
   /-- The ids `lanes_ids` gives at a time; no call may take more. -/
   block : Nat := 1024
   statements_max : Nat := 256
+  /-- Accept extra nullable or defaulted columns during startup schema verification for rolling
+  deploys. Defaults to `false` (strict). -/
+  allowExtraColumns : Bool := false
 
 private structure PooledSession where
   session : Session
@@ -277,7 +280,8 @@ def prepareTables (db : Database) (s : Session) (schema : Schema) : IO (List Str
   return errors
 
 /-- How the tables and indexes `schema` declares differ from the file's. -/
-def checkTables (s : Session) (schema : Schema) : IO (List String) := do
+def checkTables (s : Session) (schema : Schema) (allowExtraColumns : Bool := false) :
+    IO (List String) := do
   match ← s.exec (.statement { sql := Store.catalogQuery }) with
   | .rows rows =>
     match Store.readCatalog rows with
@@ -292,7 +296,7 @@ def checkTables (s : Session) (schema : Schema) : IO (List String) := do
             | .rows defRows =>
               match Store.readTables defRows with
               | some defs =>
-                return Store.tablesDiff schema held
+                return Store.tablesDiff schema held allowExtraColumns
                   ++ (Store.collationsDiff schema colls ++ Store.tableDefsDiff schema defs).eraseDups
                   ++ Store.indexesDiff schema idxs
               | none => return ["the catalog's table definitions: an answer not of its shape"]
@@ -313,7 +317,7 @@ def start (db : Database) {Q A : Type} (p : Program Q A) : Async (Except (List S
   let prepared ← db.onConnection fun s => do
     let errors ← db.prepareTables s p.schema
     if !errors.isEmpty then return errors
-    return (← checkTables s p.schema)
+    return (← checkTables s p.schema db.cfg.allowExtraColumns)
   let problems := prepared.getD ["no connection was free to prepare the tables"]
   unless problems.isEmpty do return .error problems
   match ← db.attempts false (Store.seed db.first) with

@@ -52,6 +52,9 @@ structure Database where
   backoffMax_ms : Nat := 200
   /-- How each instance reads the commits' changes (`Live.Reader`). -/
   live : Live.Reader.Config := {}
+  /-- Accept extra nullable or defaulted columns during startup schema verification for rolling
+  deploys. Defaults to `false` (strict). -/
+  allowExtraColumns : Bool := false
 
 namespace Database
 
@@ -83,6 +86,7 @@ def tooManyIds (db : Database) {Q A : Type} (p : Program Q A) : String :=
 def start (db : Database) {Q A : Type} (p : Program Q A) : Async (Except (List String) (Calls p)) := do
   if h : p.handler.ids ≤ Source.block db.source then
     let problems ← prepare db.pool.cfg p.schema db.migrations (db.source.map (·.sequence)).toList
+      db.allowExtraColumns
     unless problems.isEmpty do return .error problems
     let announcedWrites ←
       if p.liveTables.isEmpty then pure none
