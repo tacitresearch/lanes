@@ -4,15 +4,16 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Lanes.Check.FuzzModel
-public import Lanes.Check.System
+public import Lanes.Check.Search
 
 /-!
-# Lightweight deterministic simulation testing (DST)
+# Deterministic simulation testing (DST) and seeded model fuzzing
 
-Seeded simulation over `Check.Model` and `System` with per-event-kind weights, chaos-then-heal
-phases, per-seed swarm fault profiles, and verified trace shrinking (`Check.shrinkTrace`).
-Every reported or shrunk failure is proved to be a real execution of the model (`Lanes/Check/DstSound.lean`).
+Unified seeded simulation over any `Check.Model` with semantic transition roles (`Dst.Role`),
+step- and state-dependent policies (`Dst.Policy`), chaos-then-heal phases, per-seed swarm fault
+profiles, uniform random walks (`Check.fuzzModel`), and verified trace shrinking
+(`Check.shrinkTrace`). Soundness is proved directly over `Model.toSpec` in
+`Lanes/Check/DstSound.lean`.
 -/
 
 @[expose] public section
@@ -21,8 +22,96 @@ namespace Lanes.Check
 
 namespace Dst
 
-/-- Relative selection weight for each event kind. Events with weight `0` are not chosen
-(used in the heal phase to stop injecting faults while letting normal progress drain). -/
+/-- Semantic role of a transition for chaos-to-heal scheduling and swarm profiles. -/
+inductive Role where
+  | progress
+  | input
+  | fault
+  | clock
+  deriving DecidableEq, Repr
+
+/-- Relative selection weights per semantic `Role`. Weight `0` suppresses that role (used in the
+heal phase to stop injecting faults while normal progress drains). -/
+structure RoleWeights where
+  progress : Nat := 10
+  input : Nat := 8
+  fault : Nat := 1
+  clock : Nat := 4
+  deriving DecidableEq, Repr
+
+namespace RoleWeights
+
+def forRole (w : RoleWeights) : Role → Nat
+  | .progress => w.progress
+  | .input => w.input
+  | .fault => w.fault
+  | .clock => w.clock
+
+/-- Default chaos weights: balanced progress, inputs, faults, and clock ticks. -/
+def chaos : RoleWeights := {}
+
+/-- Recovery weights: faults disabled (`fault := 0`) so in-flight work and timers drain. -/
+def heal : RoleWeights where
+  progress := 12
+  input := 6
+  fault := 0
+  clock := 6
+
+/-- Clean deep-run weights: no faults, heavy progress and inputs to reach deep workflows. -/
+def clean : RoleWeights where
+  progress := 10
+  input := 12
+  fault := 0
+  clock := 4
+
+/-- Heavy fault injection during chaos. -/
+def faultStorm : RoleWeights where
+  progress := 8
+  input := 8
+  fault := 4
+  clock := 4
+
+/-- Heavy clock advancement alongside concurrent inputs. -/
+def clockSkew : RoleWeights where
+  progress := 8
+  input := 10
+  fault := 1
+  clock := 12
+
+/-- Uniform weights across all roles. -/
+def uniform : RoleWeights where
+  progress := 1
+  input := 1
+  fault := 1
+  clock := 1
+
+end RoleWeights
+
+/-- Map legacy string event kinds (`Event.kind`) to semantic `Role`s. -/
+def roleOfKind : String → Role
+  | "deliver" | "output" | "start" => .progress
+  | "input" => .input
+  | "drop" | "duplicate" | "crash" | "restart" => .fault
+  | "timeout" | "tick" => .clock
+  | _ => .progress
+
+/-- A step- and state-dependent transition weight policy. -/
+abbrev Policy (S L : Type) := Nat → S → L → Nat
+
+/-- A single run's phased schedule over semantic `Role`s: `chaos` weights for the first
+`chaosSteps` steps, then `heal` weights (`fault := 0`) for the remaining steps. -/
+structure RoleProfile where
+  name : String := "default"
+  chaos : RoleWeights := RoleWeights.chaos
+  heal : RoleWeights := RoleWeights.heal
+  chaosSteps : Nat := 100
+  deriving DecidableEq, Repr
+
+def RoleProfile.policy {S L : Type} (p : RoleProfile) (role : L → Role) : Policy S L :=
+  fun step _ l => (if step < p.chaosSteps then p.chaos else p.heal).forRole (role l)
+
+/-- Relative selection weight for each legacy string event kind. Events with weight `0` are not
+chosen (used in the heal phase to stop injecting faults while letting normal progress drain). -/
 structure Weights where
   deliver : Nat := 10
   input : Nat := 8
@@ -124,8 +213,8 @@ def clockSkew : Weights where
 
 end Weights
 
-/-- A single run's phased schedule: `chaos` weights for the first `chaosSteps` steps, then
-`heal` weights for the remaining steps so the system can recover and converge. -/
+/-- A single run's phased schedule over string event kinds: `chaos` weights for the first
+`chaosSteps` steps, then `heal` weights for the remaining steps. -/
 structure Profile where
   name : String := "default"
   chaos : Weights := {}
@@ -133,22 +222,50 @@ structure Profile where
   chaosSteps : Nat := 100
   deriving DecidableEq, Repr
 
-/-- Configuration for `Check.dst` and `Check.dstSystem`. With `swarm := true`, each seed
-samples a distinct fault regime (clean deep runs, partitions, crash storms, clock skew, and
-combined jittered chaos) instead of using `profile` unchanged. -/
+/-- Configuration for `Check.dstWithRole`, `Check.dstWithPolicy`, `Check.dst`, and
+`Check.dstSystem`. With `swarm := true`, each seed samples a distinct fault regime instead of
+using `roleProfile` / `profile` unchanged. -/
 structure Config where
   runs : Nat := 200
   maxSteps : Nat := 200
   firstSeed : Nat := 0
   profile : Profile := {}
+  roleProfile : RoleProfile := {}
   swarm : Bool := true
   shrink : Bool := true
   shrinkBudget : Nat := 200
   deriving DecidableEq, Repr
 
-/-- Deterministically derive a run's `Profile` from `cfg` and `seed`. Cycles evenly through all
-six swarm regimes (`seed % 6`) so even small run counts cover clean deep runs, partitions,
-crash storms, clock skew, balanced runs, and jittered combined chaos. -/
+/-- Deterministically derive a run's `RoleProfile` from `cfg` and `seed`. Cycles evenly through
+six swarm regimes (`seed % 6`) so even small run counts cover clean deep runs, fault storms,
+crash bursts, clock skew, balanced runs, and jittered chaos. -/
+def roleProfileFor (cfg : Config) (seed : Nat) : RoleProfile :=
+  if !cfg.swarm then cfg.roleProfile
+  else
+    let mixed := (mixHash (UInt64.ofNat seed) 0x9e3779b97f4a7c15).toNat
+    let gen0 := mkStdGen mixed
+    let (frac, gen1) := randNat gen0 1 4
+    let chaosSteps := (cfg.maxSteps * frac) / 5
+    let (jFault, gen2) := randNat gen1 1 5
+    let (jClock, gen3) := randNat gen2 2 10
+    let (jInput, _) := randNat gen3 6 12
+    match seed % 6 with
+    | 0 => { name := "clean", chaos := RoleWeights.clean, heal := cfg.roleProfile.heal, chaosSteps := cfg.maxSteps }
+    | 1 => { name := "fault-storm", chaos := RoleWeights.faultStorm, heal := cfg.roleProfile.heal, chaosSteps }
+    | 2 =>
+      { name := "crash-burst"
+        chaos := { progress := 10, input := 8, fault := 3, clock := 4 }
+        heal := cfg.roleProfile.heal
+        chaosSteps }
+    | 3 => { name := "clock-skew", chaos := RoleWeights.clockSkew, heal := cfg.roleProfile.heal, chaosSteps }
+    | 4 => { name := "balanced", chaos := cfg.roleProfile.chaos, heal := cfg.roleProfile.heal, chaosSteps }
+    | _ =>
+      { name := "jittered"
+        chaos := { cfg.roleProfile.chaos with fault := jFault, clock := jClock, input := jInput }
+        heal := cfg.roleProfile.heal
+        chaosSteps }
+
+/-- Deterministically derive a run's legacy `Profile` from `cfg` and `seed`. -/
 def profileFor (cfg : Config) (seed : Nat) : Profile :=
   if !cfg.swarm then cfg.profile
   else
@@ -260,10 +377,10 @@ def shrinkTrace {S L : Type} [BEq L] (m : Model S L) (p : S → Bool) (t : Trace
     (shrinkChunks m p (t1.steps.length + 2) b1 (max 1 (t1.steps.length / 2)) t1).2
   else t1
 
-/-! ## DST runner -/
+/-! ## Unified DST and fuzzing runner -/
 
-/-- A property violation found by `Check.dst`, with its reproducing seed, regime name, original
-step count, and (optionally shrunk) minimal trace. -/
+/-- A property violation found by DST or `fuzzModel`, with its reproducing seed, regime name,
+original step count, and (optionally shrunk) trace. -/
 structure DstFailure (S L : Type) where
   seed : Nat
   profile : String
@@ -271,12 +388,17 @@ structure DstFailure (S L : Type) where
   rawSteps : Nat
   trace : Trace S L
 
-/-- Result of `Check.dst` or `Check.dstSystem`. -/
+abbrev FuzzFailure := DstFailure
+
+/-- Result of `Check.dstWithRole`, `Check.dstWithPolicy`, `Check.dst`, `Check.fuzzModel`, or
+`Check.dstSystem`. -/
 structure DstReport (S L : Type) where
   runs : Nat
   steps : Nat
   failure : Option (DstFailure S L)
   unreached : List String
+
+abbrev FuzzReport := DstReport
 
 def DstReport.ok {S L : Type} (r : DstReport S L) : Bool :=
   r.failure.isNone && r.unreached.isEmpty
@@ -302,31 +424,33 @@ def DstReport.renderModel {S L : Type} (showState : S → String) (showLabel : L
         [s!"FAIL: never reached: {", ".intercalate (r.unreached.map fun p => s!"\"{p}\"")}"]
   "\n".intercalate (verdict ++ [s!"runs: {r.runs}, steps: {r.steps}"])
 
-def DstReport.renderSystem {σ : Signature} {sys : System σ} {D : Type} [σ.Inspect] [sys.Inspect]
-    (r : DstReport (World sys D) (Event σ)) : String :=
-  r.renderModel (fun w => w.state.render) Event.render
+def fuzzReach {S : Type} (props : List (Property S)) (s : S) (seen : List Bool) : List Bool :=
+  List.zipWith (fun prop was =>
+    was || match prop with
+      | .sometimes _ p => p s
+      | .always .. => true) props seen
+
+/-- Return the first `always` property violated in `s`, with its predicate. -/
+def fuzzViolatedWith {S : Type} (props : List (Property S)) (s : S) :
+    Option (String × (S → Bool)) :=
+  props.findSome? fun
+    | .always n p => if p s then none else some (n, p)
+    | .sometimes .. => none
 
 structure DstWalk (S L : Type) where
   steps : Nat := 0
   seen : List Bool
   failure : Option (DstFailure S L) := none
 
-/-- Return the first `always` property violated in `s`, with its predicate. -/
-def fuzzViolatedWith {S : Type} (props : List (Property S)) (s : S) : Option (String × (S → Bool)) :=
-  props.findSome? fun
-    | .always n p => if p s then none else some (n, p)
-    | .sometimes .. => none
-
-/-- Take up to `fuel` weighted transitions from `s`, switching from `profile.chaos` to
-`profile.heal` once `taken ≥ profile.chaosSteps`. -/
-def dstWalkSteps {S L : Type} [BEq L] (m : Model S L) (props : List (Property S))
-    (labelKind : L → String) (cfg : Dst.Config) (profile : Dst.Profile) (seed : Nat)
-    (init : S) : Nat → Nat → StdGen → S → List (L × S) → Nat → List Bool → DstWalk S L
+/-- Take up to `fuel` policy-weighted transitions from `s`. -/
+def dstWalkSteps {S L : Type} (m : Model S L) (props : List (Property S))
+    (policy : Dst.Policy S L) (shrinker : (S → Bool) → Trace S L → Trace S L)
+    (profileName : String) (seed : Nat) (init : S) :
+    Nat → Nat → StdGen → S → List (L × S) → Nat → List Bool → DstWalk S L
   | 0, _, _, _, revPath, baseSteps, seen =>
     { steps := baseSteps + revPath.length, seen, failure := none }
   | fuel + 1, taken, gen, s, revPath, baseSteps, seen =>
-    let weights := if taken < profile.chaosSteps then profile.chaos else profile.heal
-    let (picked, gen') := pickWeighted (fun l => weights.forKind (labelKind l)) gen (m.next s)
+    let (picked, gen') := pickWeighted (policy taken s) gen (m.next s)
     match picked with
     | none => { steps := baseSteps + revPath.length, seen, failure := none }
     | some (l, next) =>
@@ -335,19 +459,20 @@ def dstWalkSteps {S L : Type} [BEq L] (m : Model S L) (props : List (Property S)
       match fuzzViolatedWith props next with
       | some (property, pred) =>
         let raw : Trace S L := ⟨init, revPath'.reverse⟩
-        let trace := if cfg.shrink then shrinkTrace m pred raw cfg.shrinkBudget else raw
+        let trace := shrinker pred raw
         { steps := baseSteps + revPath'.length, seen := seen'
-          failure := some { seed, profile := profile.name, property,
+          failure := some { seed, profile := profileName, property,
                             rawSteps := revPath'.length, trace } }
       | none =>
-        dstWalkSteps m props labelKind cfg profile seed init fuel (taken + 1) gen' next
+        dstWalkSteps m props policy shrinker profileName seed init fuel (taken + 1) gen' next
           revPath' baseSteps seen'
 
-def dstRunOne {S L : Type} [BEq L] (m : Model S L) (props : List (Property S))
-    (labelKind : L → String) (cfg : Dst.Config) (seed : Nat) (walk : DstWalk S L) : DstWalk S L :=
+def dstRunOne {S L : Type} (m : Model S L) (props : List (Property S))
+    (policyFor : Nat → String × Dst.Policy S L) (shrinker : (S → Bool) → Trace S L → Trace S L)
+    (maxSteps seed : Nat) (walk : DstWalk S L) : DstWalk S L :=
   if m.init.isEmpty then walk
   else
-    let profile := Dst.profileFor cfg seed
+    let (profileName, policy) := policyFor seed
     let (i0, gen') := randNat (mkStdGen seed) 0 (m.init.length - 1)
     match m.init[i0]? with
     | none => walk
@@ -356,39 +481,67 @@ def dstRunOne {S L : Type} [BEq L] (m : Model S L) (props : List (Property S))
       match fuzzViolatedWith props init with
       | some (property, _) =>
         { walk with seen := seen
-                    failure := some { seed, profile := profile.name, property,
+                    failure := some { seed, profile := profileName, property,
                                       rawSteps := 0, trace := ⟨init, []⟩ } }
       | none =>
-        dstWalkSteps m props labelKind cfg profile seed init cfg.maxSteps 0 gen' init []
+        dstWalkSteps m props policy shrinker profileName seed init maxSteps 0 gen' init []
           walk.steps seen
 
-def dstRuns {S L : Type} [BEq L] (m : Model S L) (props : List (Property S))
-    (labelKind : L → String) (cfg : Dst.Config) :
-    Nat → Nat → Nat → DstWalk S L → Nat × DstWalk S L
+def dstRuns {S L : Type} (m : Model S L) (props : List (Property S))
+    (policyFor : Nat → String × Dst.Policy S L) (shrinker : (S → Bool) → Trace S L → Trace S L)
+    (maxSteps : Nat) : Nat → Nat → Nat → DstWalk S L → Nat × DstWalk S L
   | 0, _, done, walk => (done, walk)
   | rem + 1, seed, done, walk =>
-    let walk' := dstRunOne m props labelKind cfg seed walk
+    let walk' := dstRunOne m props policyFor shrinker maxSteps seed walk
     let done' := done + 1
     if walk'.failure.isSome then (done', walk')
-    else dstRuns m props labelKind cfg rem (seed + 1) done' walk'
+    else dstRuns m props policyFor shrinker maxSteps rem (seed + 1) done' walk'
 
-/-- Run deterministic simulation testing on any `Check.Model`: `cfg.runs` seeded weighted runs
-(with per-seed swarm fault regimes when `cfg.swarm := true`), stopping on the first `always`
-violation and optionally shrinking its trace (`Check.dst_failure_valid`). -/
-def dst {S L : Type} [BEq L] (m : Model S L) (props : List (Property S))
-    (labelKind : L → String := fun _ => "step") (cfg : Dst.Config := {}) : DstReport S L :=
+/-- Core simulation engine shared by `dstWithPolicy`, `dstWithRole`, `dst`, and `fuzzModel`. -/
+def dstEngine {S L : Type} (m : Model S L) (props : List (Property S))
+    (policyFor : Nat → String × Dst.Policy S L) (shrinker : (S → Bool) → Trace S L → Trace S L)
+    (runs maxSteps firstSeed : Nat) : DstReport S L :=
   let initWalk : DstWalk S L := { seen := props.map fun _ => false }
-  let (done, walk) := dstRuns m props labelKind cfg cfg.runs cfg.firstSeed 0 initWalk
+  let (done, walk) :=
+    if m.init.isEmpty then (0, initWalk)
+    else dstRuns m props policyFor shrinker maxSteps runs firstSeed 0 initWalk
   let unreached := (props.zip walk.seen).filterMap fun (prop, seen) =>
-    if seen then none else some prop.name
+    match prop with
+    | .sometimes name _ => if seen then none else some name
+    | .always .. => none
   { runs := done, steps := walk.steps, failure := walk.failure, unreached }
 
-/-- Run deterministic simulation testing directly on a `System` and `Scenario` using
-`Event.kind` for per-event-kind fault weighting and chaos/heal phases. Any reported failure
-replays through `SysState.run` (`Check.dstSystem_failure_valid`). -/
-def dstSystem {σ : Signature} [σ.Inspect] (sys : System σ) [sys.Inspect] {D : Type}
-    (sc : Scenario σ D) (props : List (Property (World sys D))) (cfg : Dst.Config := {}) :
-    DstReport (World sys D) (Event σ) :=
-  (dst (model sys sc) (Node.props props) Event.kind cfg).map (·.world)
+/-- Run deterministic simulation testing with a step- and state-dependent transition `policy`. -/
+def dstWithPolicy {S L : Type} [BEq L] (m : Model S L) (props : List (Property S))
+    (policy : Dst.Policy S L) (cfg : Dst.Config := {}) : DstReport S L :=
+  let shrinker := if cfg.shrink then fun p t => shrinkTrace m p t cfg.shrinkBudget else fun _ t => t
+  dstEngine m props (fun _ => (cfg.roleProfile.name, policy)) shrinker
+    cfg.runs cfg.maxSteps cfg.firstSeed
+
+/-- Run deterministic simulation testing using semantic transition `role`s (`progress`, `input`,
+`fault`, `clock`) with chaos-then-heal phases and per-seed swarm fault regimes. -/
+def dstWithRole {S L : Type} [BEq L] (m : Model S L) (props : List (Property S))
+    (role : L → Dst.Role) (cfg : Dst.Config := {}) : DstReport S L :=
+  let shrinker := if cfg.shrink then fun p t => shrinkTrace m p t cfg.shrinkBudget else fun _ t => t
+  let policyFor (seed : Nat) : String × Dst.Policy S L :=
+    let prof := Dst.roleProfileFor cfg seed
+    (prof.name, prof.policy role)
+  dstEngine m props policyFor shrinker cfg.runs cfg.maxSteps cfg.firstSeed
+
+/-- Run deterministic simulation testing on any `Check.Model` using string event kinds (`labelKind`)
+with chaos-then-heal phases and swarm profiles (`Check.dst_failure_valid`). -/
+def dst {S L : Type} [BEq L] (m : Model S L) (props : List (Property S))
+    (labelKind : L → String := fun _ => "step") (cfg : Dst.Config := {}) : DstReport S L :=
+  let shrinker := if cfg.shrink then fun p t => shrinkTrace m p t cfg.shrinkBudget else fun _ t => t
+  let policyFor (seed : Nat) : String × Dst.Policy S L :=
+    let prof := Dst.profileFor cfg seed
+    (prof.name, fun taken _ l => (if taken < prof.chaosSteps then prof.chaos else prof.heal).forKind (labelKind l))
+  dstEngine m props policyFor shrinker cfg.runs cfg.maxSteps cfg.firstSeed
+
+/-- `runs` uniform random walks of `m` of at most `maxSteps` steps each, with seeds from
+`firstSeed` on (`swarm := false`, `shrink := false`). Stops at the first `always` violation. -/
+def fuzzModel {S L : Type} (m : Model S L) (props : List (Property S))
+    (runs : Nat := 1000) (maxSteps : Nat := 1000) (firstSeed : Nat := 0) : FuzzReport S L :=
+  dstEngine m props (fun _ => ("uniform", fun _ _ _ => 1)) (fun _ t => t) runs maxSteps firstSeed
 
 end Lanes.Check

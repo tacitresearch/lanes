@@ -124,16 +124,34 @@ variable (cfg : Config)
 /-- Every user's row is within the limit. -/
 def Bounded (db : Db) : Prop := (table cfg).Every (fun r => Auth.Attempts.Bounded cfg.limit r.attempts) db
 
-theorem attempts_of {user : String} {a : Auth.Attempts} (h : a.failures < 2 ^ 63) :
-    (AttemptsRow.of user a).attempts = a := by
+theorem attempts_of {user : String} {a : Auth.Attempts} {lockedAt_s : Int64} (h : a.failures < 2 ^ 63) :
+    (AttemptsRow.of user a lockedAt_s).attempts = a := by
   simp [AttemptsRow.of, AttemptsRow.attempts, Int64.toInt_ofNat_of_lt h]
+
+theorem failRow_bounded (user : String) (r : AttemptsRow) (now_s : Int64) :
+    Auth.Attempts.Bounded cfg.limit (failRow cfg user r now_s).attempts := by
+  have hb := Auth.Attempts.bounded_fail cfg.limit (if r.locked && !isLocked cfg r now_s then {} else r.attempts)
+  unfold failRow
+  rw [attempts_of (by have := hb.1; have := cfg.limit_lt; omega)]
+  exact hb
+
+theorem succeedRow_bounded (user : String) (r : AttemptsRow) (now_s : Int64) :
+    Auth.Attempts.Bounded cfg.limit (succeedRow cfg user r now_s).attempts := by
+  unfold succeedRow
+  split
+  · have hb := Auth.Attempts.bounded_succeed cfg.limit r.attempts
+    rw [attempts_of (by have := hb.1; have := cfg.limit_lt; omega)]
+    exact hb
+  · rw [attempts_of (by simp [Auth.Attempts.unlock])]
+    simp [Auth.Attempts.Bounded, Auth.Attempts.unlock]
+    exact Eq.symm
 
 /-- An operation of these transactions: on the table, writing only rows within the limit. -/
 def Good (o : Op) : Prop :=
   (o.table.name = (table cfg).table.name → o.table = (table cfg).table) ∧
     ∀ r, o.written = some r → ∀ a, (table cfg).ofRow r = some a → Auth.Attempts.Bounded cfg.limit a.attempts
 
-theorem read_good (user : String) : (read cfg user).All (Good cfg) :=
+theorem readRow_good (user : String) : (readRow cfg user).All (Good cfg) :=
   Txn.All.bind (Txn.All.bind (Txn.All.single ⟨fun _ => rfl, fun _ h => by cases h⟩) fun r => by
     cases r with
     | some x =>
@@ -143,13 +161,21 @@ theorem read_good (user : String) : (read cfg user).All (Good cfg) :=
       · exact .abort _
     | none => exact .pure _) fun _ => .pure _
 
-theorem write_good (user : String) {a : Auth.Attempts}
-    (ha : Auth.Attempts.Bounded cfg.limit a) : (write cfg user a).All (Good cfg) := by
-  refine Txn.All.map _ (Txn.All.single ⟨fun _ => rfl, fun r hr b hb => ?_⟩)
-  simp only [Op.written, Option.some.injEq] at hr
-  subst hr
+theorem read_good (user : String) : (read cfg user).All (Good cfg) :=
+  Txn.All.bind (readRow_good cfg user) fun _ => .pure _
+
+theorem writeRow_good {r : AttemptsRow} (hr : Auth.Attempts.Bounded cfg.limit r.attempts) :
+    (writeRow cfg r).All (Good cfg) := by
+  refine Txn.All.map _ (Txn.All.single ⟨fun _ => rfl, fun row hrow b hb => ?_⟩)
+  simp only [Op.written, Option.some.injEq] at hrow
+  subst hrow
   rw [(table cfg).ofRow_toRow] at hb
   obtain rfl := Option.some.inj hb
+  exact hr
+
+theorem write_good (user : String) {a : Auth.Attempts} (lockedAt_s : Int64 := 0)
+    (ha : Auth.Attempts.Bounded cfg.limit a) : (write cfg user a lockedAt_s).All (Good cfg) := by
+  apply writeRow_good
   rw [attempts_of (by have := ha.1; have := cfg.limit_lt; omega)]
   exact ha
 
@@ -159,144 +185,212 @@ theorem good_bounded {α : Type} {t : Txn α} (ht : t.All (Good cfg)) :
 
 /-- **Failed log-ins stay within their limit.** Every transaction of `Failures` keeps every
 user's row within it. -/
-theorem bounded (user : String) :
-    (∀ db a db', Bounded cfg db → (failed cfg user).run db = .ok (a, db') → Bounded cfg db') ∧
-    (∀ db a db', Bounded cfg db → (succeeded cfg user).run db = .ok (a, db') → Bounded cfg db') ∧
+theorem bounded (user : String) (now_s : Int64) :
+    (∀ db a db', Bounded cfg db → (failed cfg user now_s).run db = .ok (a, db') → Bounded cfg db') ∧
+    (∀ db a db', Bounded cfg db → (succeeded cfg user now_s).run db = .ok (a, db') → Bounded cfg db') ∧
     (∀ db a db', Bounded cfg db → (unlock cfg user).run db = .ok (a, db') → Bounded cfg db') ∧
-    (∀ db a db', Bounded cfg db → (locked cfg user).run db = .ok (a, db') → Bounded cfg db') := by
+    (∀ db a db', Bounded cfg db → (locked cfg user now_s).run db = .ok (a, db') → Bounded cfg db') := by
   refine ⟨good_bounded cfg ?_, good_bounded cfg ?_, good_bounded cfg ?_, good_bounded cfg ?_⟩
-  · exact Txn.All.bind (read_good cfg user) fun x =>
-      Txn.All.bind (write_good cfg user (Auth.Attempts.bounded_fail _ _)) fun _ => .pure _
-  · exact Txn.All.bind (read_good cfg user) fun x => by
-      by_cases hx : x.failures != 0
-      · simp [hx]; exact write_good cfg user (Auth.Attempts.bounded_succeed _ _)
+  · exact Txn.All.bind (readRow_good cfg user) fun r =>
+      Txn.All.bind (writeRow_good cfg (failRow_bounded cfg user r now_s)) fun _ => .pure _
+  · exact Txn.All.bind (readRow_good cfg user) fun r => by
+      by_cases hx : r != succeedRow cfg user r now_s
+      · simp [hx]; exact writeRow_good cfg (succeedRow_bounded cfg user r now_s)
       · simp [hx]; exact .pure ()
-  · exact write_good cfg user (by simp [Auth.Attempts.Bounded, Auth.Attempts.unlock]; omega)
-  · exact Txn.All.bind (read_good cfg user) fun _ => .pure _
+  · exact write_good cfg user 0 (by simp [Auth.Attempts.Bounded, Auth.Attempts.unlock]; omega)
+  · exact Txn.All.bind (readRow_good cfg user) fun _ => .pure _
+
+/-- A user's raw attempt row in `db`: what `readRow` answers. -/
+def rowOf (db : Db) (user : String) : AttemptsRow :=
+  ((((db.rows (table cfg).table.name).find? ((table cfg).table.hasKey [.text user])).bind
+    (table cfg).ofRow).map fun r => { r with user }).getD (AttemptsRow.of user {})
 
 /-- A user's failed log-ins in `db`: what `read` answers. -/
 def attemptsOf (db : Db) (user : String) : Auth.Attempts :=
-  ((((db.rows (table cfg).table.name).find? ((table cfg).table.hasKey [.text user])).bind
-    (table cfg).ofRow).map (·.attempts)).getD {}
+  (rowOf cfg db user).attempts
+
+theorem rowOf_user (db : Db) (user : String) : (rowOf cfg db user).user = user := by
+  unfold rowOf
+  cases ((db.rows (table cfg).table.name).find? ((table cfg).table.hasKey [.text user])).bind (table cfg).ofRow <;> rfl
 
 variable {cfg} {db db' : Db} {user : String}
 
-theorem read_wp : (read cfg user).wp (fun a db' => db' = db ∧ a = attemptsOf cfg db user) db := by
-  txn_wp [read]
+theorem readRow_wp : (readRow cfg user).wp (fun r db' => db' = db ∧ r = rowOf cfg db user) db := by
+  txn_wp [readRow]
   intro _
-  constructor <;> intros <;> simp [attemptsOf, *]
+  constructor <;> intros <;> simp [rowOf, *]
 
-theorem write_wp {a : Auth.Attempts} (ha : a.failures ≤ cfg.limit) :
-    (write cfg user a).wp (fun _ db' => attemptsOf cfg db' user = a) db := by
-  txn_wp [write]
+theorem read_wp : (read cfg user).wp (fun a db' => db' = db ∧ a = attemptsOf cfg db user) db := by
+  simp only [read, Txn.bind_eq, Txn.pure_eq, Txn.wp_bind, Txn.wp_pure]
+  exact Txn.wp_mono readRow_wp (by rintro _ _ ⟨rfl, rfl⟩; exact ⟨rfl, rfl⟩)
+
+theorem writeRow_wp {r : AttemptsRow} (hu : r.user = user) :
+    (writeRow cfg r).wp (fun _ db' => rowOf cfg db' user = r) db := by
+  txn_wp [writeRow]
   intro b db' h
-  change attemptsOf cfg db' user = a
-  have hkey : (table cfg).table.keyOf ((table cfg).toRow (AttemptsRow.of user a)) = [.text user] := rfl
+  change rowOf cfg db' user = r
+  have hkey : (table cfg).table.keyOf ((table cfg).toRow r) = [.text user] := by
+    simp [Table.keyOf, table, hu]
   have hclash : (table cfg).table.clashes (db.rows (table cfg).table.name)
-      ((table cfg).toRow (AttemptsRow.of user a)) = false := rfl
+      ((table cfg).toRow r) = false := rfl
   have hrows := Op.rows_apply _ h (table cfg).table.name
   simp only [Op.writes, Op.table, true_and, ↓reduceIte, Op.onRows, hclash, hkey,
     Bool.false_eq_true] at hrows
   have hfind : (db'.rows (table cfg).table.name).find? ((table cfg).table.hasKey [.text user])
-      = some ((table cfg).toRow (AttemptsRow.of user a)) := by
+      = some ((table cfg).toRow r) := by
     rw [hrows]
     refine Keys.find_only ((Table.mem_insertSorted ..).mpr (.inl rfl)) (by simp [Table.hasKey, hkey])
       fun x hx hp => ((Table.mem_insertSorted ..).mp hx).resolve_right fun hx => ?_
     simp [Table.without, hp] at hx
-  simp [attemptsOf, hfind, (table cfg).ofRow_toRow,
-    attempts_of (user := user) (a := a) (by have := cfg.limit_lt; omega)]
+  cases r
+  simp only at hu
+  subst hu
+  simp [rowOf, hfind, (table cfg).ofRow_toRow]
 
-/-- **A failure is counted in the row.** `failed` answers the count before it, failed once
-more, and leaves it in the row. -/
-theorem failed_run {a : Auth.Attempts} (h : (failed cfg user).run db = .ok (a, db')) :
-    a = (attemptsOf cfg db user).fail cfg.limit ∧ attemptsOf cfg db' user = a := by
-  refine (Txn.wp_iff _ (fun a db' => a = (attemptsOf cfg db user).fail cfg.limit ∧
-    attemptsOf cfg db' user = a) db).mp ?_ _ _ h
+theorem write_wp {a : Auth.Attempts} {lockedAt_s : Int64} (ha : a.failures ≤ cfg.limit) :
+    (write cfg user a lockedAt_s).wp
+      (fun _ db' => rowOf cfg db' user = AttemptsRow.of user a lockedAt_s ∧ attemptsOf cfg db' user = a) db := by
+  refine Txn.wp_mono (writeRow_wp (user := user) (r := AttemptsRow.of user a lockedAt_s) rfl) ?_
+  rintro _ db' hrow
+  refine ⟨hrow, ?_⟩
+  rw [attemptsOf, hrow]
+  exact attempts_of (by have := cfg.limit_lt; omega)
+
+/-- **A failure is counted in the row.** `failed` updates the row via `failRow` and answers its
+resulting `Attempts`. -/
+theorem failed_run {now_s : Int64} {a : Auth.Attempts} (h : (failed cfg user now_s).run db = .ok (a, db')) :
+    rowOf cfg db' user = failRow cfg user (rowOf cfg db user) now_s ∧ a = (rowOf cfg db' user).attempts := by
+  refine (Txn.wp_iff _ (fun a db' =>
+    rowOf cfg db' user = failRow cfg user (rowOf cfg db user) now_s ∧ a = (rowOf cfg db' user).attempts) db).mp ?_ _ _ h
   simp only [failed, Txn.bind_eq, Txn.pure_eq, Txn.wp_bind, Txn.wp_pure]
-  refine Txn.wp_mono read_wp ?_
+  refine Txn.wp_mono readRow_wp ?_
   rintro _ _ ⟨rfl, rfl⟩
-  exact Txn.wp_mono (write_wp (Auth.Attempts.bounded_fail _ _).1) fun _ _ h => ⟨rfl, h⟩
+  exact Txn.wp_mono (writeRow_wp rfl) fun _ _ hr => ⟨hr, hr ▸ rfl⟩
 
-theorem succeeded_run {u : Unit} (h : (succeeded cfg user).run db = .ok (u, db')) :
-    attemptsOf cfg db' user = (attemptsOf cfg db user).succeed := by
-  refine (Txn.wp_iff _ (fun _ db' => attemptsOf cfg db' user = (attemptsOf cfg db user).succeed)
+theorem succeeded_run {now_s : Int64} {u : Unit} (h : (succeeded cfg user now_s).run db = .ok (u, db')) :
+    rowOf cfg db' user = succeedRow cfg user (rowOf cfg db user) now_s := by
+  refine (Txn.wp_iff _ (fun _ db' => rowOf cfg db' user = succeedRow cfg user (rowOf cfg db user) now_s)
     db).mp ?_ _ _ h
   simp only [succeeded, Txn.bind_eq, Txn.wp_bind]
-  refine Txn.wp_mono read_wp ?_
-  rintro a d ⟨rfl, ha⟩
+  refine Txn.wp_mono readRow_wp ?_
+  rintro r d ⟨rfl, rfl⟩
   split
-  · rw [← ha]; exact write_wp (Nat.zero_le _)
-  · next hzero =>
-    have hf : a.failures = 0 := by simpa using hzero
-    simp only [Txn.pure_eq, Txn.wp_pure, ← ha]
-    cases a with
-    | mk f l =>
-      simp only at hf
-      simp [Auth.Attempts.succeed, hf]
+  · exact writeRow_wp (by unfold succeedRow; split <;> rfl)
+  · next heq =>
+    simp only [bne_iff_ne, ne_eq, Decidable.not_not] at heq
+    rw [Txn.pure_eq, Txn.wp_pure]
+    exact heq
 
 theorem unlock_run {u : Unit} (h : (unlock cfg user).run db = .ok (u, db')) :
-    attemptsOf cfg db' user = Auth.Attempts.unlock :=
+    rowOf cfg db' user = AttemptsRow.of user Auth.Attempts.unlock 0 ∧
+      attemptsOf cfg db' user = Auth.Attempts.unlock :=
   (Txn.wp_iff _ _ db).mp (write_wp (Nat.zero_le _)) _ _ h
 
-/-- **Only `unlock` unlocks a row.** A locked account is locked after a failure and after a
-success. -/
-theorem locked_stays (hlocked : (attemptsOf cfg db user).locked) :
-    (∀ a, (failed cfg user).run db = .ok (a, db') → (attemptsOf cfg db' user).locked) ∧
-    (∀ u, (succeeded cfg user).run db = .ok (u, db') → (attemptsOf cfg db' user).locked) := by
-  have := Auth.Attempts.locked_stays hlocked cfg.limit
+theorem locked_run {now_s : Int64} {b : Bool} (h : (locked cfg user now_s).run db = .ok (b, db')) :
+    db' = db ∧ b = isLocked cfg (rowOf cfg db user) now_s := by
+  refine (Txn.wp_iff _ (fun b db' => db' = db ∧ b = isLocked cfg (rowOf cfg db user) now_s) db).mp ?_ _ _ h
+  simp only [locked, Txn.bind_eq, Txn.pure_eq, Txn.wp_bind, Txn.wp_pure]
+  exact Txn.wp_mono readRow_wp (by rintro _ _ ⟨rfl, rfl⟩; exact ⟨rfl, rfl⟩)
+
+/-- **An active lock stays locked and cannot be extended by repeated guesses.** While within
+`lockout_s` of `lockedAt_s`, neither `failed` nor `succeeded` unlocks the account or changes
+`lockedAt_s`. -/
+theorem locked_stays {now_s : Int64} (hlocked : isLocked cfg (rowOf cfg db user) now_s = true) :
+    (∀ a, (failed cfg user now_s).run db = .ok (a, db') →
+      isLocked cfg (rowOf cfg db' user) now_s = true ∧
+        (rowOf cfg db' user).lockedAt_s = (rowOf cfg db user).lockedAt_s) ∧
+    (∀ u, (succeeded cfg user now_s).run db = .ok (u, db') →
+      isLocked cfg (rowOf cfg db' user) now_s = true ∧
+        (rowOf cfg db' user).lockedAt_s = (rowOf cfg db user).lockedAt_s) := by
+  have hl : (rowOf cfg db user).locked = true ∧
+      now_s.toInt < (rowOf cfg db user).lockedAt_s.toInt + cfg.lockout_s := by
+    simpa [isLocked] using hlocked
   refine ⟨fun a h => ?_, fun u h => ?_⟩
-  · obtain ⟨rfl, h⟩ := failed_run h
-    exact h ▸ this.1
-  · exact succeeded_run h ▸ this.2
+  · obtain ⟨hrow, -⟩ := failed_run h
+    rw [hrow]
+    simp [failRow, isLocked, AttemptsRow.of, AttemptsRow.attempts, Auth.Attempts.fail, hl.1, hl.2]
+  · have hrow := succeeded_run h
+    rw [hrow]
+    simp [succeedRow, isLocked, AttemptsRow.of, AttemptsRow.attempts, Auth.Attempts.succeed, hl.1, hl.2]
+
+/-- **Locks expire automatically after `lockout_s` seconds.** Once `lockedAt_s + lockout_s ≤ now_s`,
+`locked` answers `false` and `succeeded` clears the expired lock. -/
+theorem lock_expires {now_s : Int64}
+    (hexp : (rowOf cfg db user).lockedAt_s.toInt + cfg.lockout_s ≤ now_s.toInt) :
+    (∀ b, (locked cfg user now_s).run db = .ok (b, db') → b = false) ∧
+    (∀ u, (succeeded cfg user now_s).run db = .ok (u, db') →
+      rowOf cfg db' user = AttemptsRow.of user Auth.Attempts.unlock 0) := by
+  have hnot : isLocked cfg (rowOf cfg db user) now_s = false := by
+    simp [isLocked]
+    omega
+  refine ⟨fun b h => (locked_run h).2 ▸ hnot, fun u h => ?_⟩
+  rw [succeeded_run h]
+  simp [succeedRow, hnot]
 
 /-- An operation that writes no row of `user`'s failures. -/
 def Apart (cfg : Config) (user : String) : Op → Prop :=
   Op.WritesWithin (table cfg).table (· ≠ [.text user])
 
 /-- **Transactions on other rows and tables keep an account's failures.** -/
-theorem kept (h : Txn.Steps (Apart cfg user) db db') : attemptsOf cfg db' user = attemptsOf cfg db user :=
-  h.keeps (I := fun d => attemptsOf cfg d user = attemptsOf cfg db user)
-    (fun o ho _ _ _ hI ha => by simp only [attemptsOf, Op.find?_apply o ho ha] at hI ⊢; exact hI) rfl
+theorem keptRow (h : Txn.Steps (Apart cfg user) db db') : rowOf cfg db' user = rowOf cfg db user :=
+  h.keeps (I := fun d => rowOf cfg d user = rowOf cfg db user)
+    (fun o ho _ _ _ hI ha => by simp only [rowOf, Op.find?_apply o ho ha] at hI ⊢; exact hI) rfl
 
-theorem apart {other : String} (hne : other ≠ user) :
-    (failed cfg other).All (Apart cfg user) ∧ (succeeded cfg other).All (Apart cfg user) ∧
-    (unlock cfg other).All (Apart cfg user) ∧ (locked cfg other).All (Apart cfg user) := by
-  have hread : (read cfg other).All (Apart cfg user) :=
+theorem kept (h : Txn.Steps (Apart cfg user) db db') : attemptsOf cfg db' user = attemptsOf cfg db user :=
+  congrArg AttemptsRow.attempts (keptRow h)
+
+theorem apart {other : String} (hne : other ≠ user) (now_s : Int64) :
+    (failed cfg other now_s).All (Apart cfg user) ∧ (succeeded cfg other now_s).All (Apart cfg user) ∧
+    (unlock cfg other).All (Apart cfg user) ∧ (locked cfg other now_s).All (Apart cfg user) := by
+  have hread : (readRow cfg other).All (Apart cfg user) :=
     Txn.All.bind (TableOf.get_all _ _ fun _ => ⟨rfl, fun _ h => by cases h⟩) fun _ => .pure _
-  have hwrite : ∀ a, (write cfg other a).All (Apart cfg user) := fun a =>
+  have hwriteRow : ∀ r, r.user = other → (writeRow cfg r).All (Apart cfg user) := fun r hu =>
     Txn.All.map _ (Txn.All.single fun _ => ⟨rfl, fun k hk => by
       cases hk
-      simpa [Table.keyOf, table, AttemptsRow.of] using hne⟩)
-  refine ⟨hread.bind fun _ => (hwrite _).bind fun _ => .pure _,
-    hread.bind fun _ => by
+      simpa [Table.keyOf, table, hu] using hne⟩)
+  refine ⟨hread.bind fun r => (hwriteRow _ rfl).bind fun _ => .pure _,
+    hread.bind fun r => by
+      dsimp only
       split
-      · exact hwrite _
+      · exact hwriteRow _ (by unfold succeedRow; split <;> rfl)
       · exact .pure (),
-    hwrite _, hread.bind fun _ => .pure _⟩
+    hwriteRow _ rfl, hread.bind fun _ => .pure _⟩
 
-/-- `n` failures, each after transactions that write no row of the account's, count as `n` of
-`Auth.Attempts.fail`. -/
-theorem failed_repeat (dbs : Nat → Db) (n : Nat)
+/-- `n` failures before a lock expires, each after transactions that write no row of the account's,
+count as `n` of `Auth.Attempts.fail`. -/
+theorem failed_repeat (dbs : Nat → Db) (ts : Nat → Int64) (n : Nat)
     (h : ∀ i < n, ∃ a mid, Txn.Steps (Apart cfg user) (dbs i) mid ∧
-      (failed cfg user).run mid = .ok (a, dbs (i + 1))) :
+      (failed cfg user (ts i)).run mid = .ok (a, dbs (i + 1)) ∧
+      ((rowOf cfg (dbs i) user).locked = true → isLocked cfg (rowOf cfg (dbs i) user) (ts i) = true)) :
     attemptsOf cfg (dbs n) user = Nat.repeat (·.fail cfg.limit) n (attemptsOf cfg (dbs 0) user) := by
   induction n with
   | zero => rfl
   | succ n ih =>
-    obtain ⟨a, mid, hmid, ha⟩ := h n (Nat.lt_succ_self n)
-    obtain ⟨rfl, ha⟩ := failed_run ha
-    rw [ha, kept hmid, ih fun i hi => h i (Nat.lt_succ_of_lt hi)]
+    obtain ⟨a, mid, hmid, ha, hact⟩ := h n (Nat.lt_succ_self n)
+    obtain ⟨hrow, -⟩ := failed_run ha
+    have hkept := keptRow hmid
+    rw [attemptsOf, hrow, hkept]
+    have hbase : (if (rowOf cfg (dbs n) user).locked && !isLocked cfg (rowOf cfg (dbs n) user) (ts n)
+        then {} else (rowOf cfg (dbs n) user).attempts) = attemptsOf cfg (dbs n) user := by
+      cases hlk : (rowOf cfg (dbs n) user).locked
+      · rfl
+      · simp [hact hlk, attemptsOf]
+    dsimp only [failRow]
+    rw [hbase, attempts_of (by have := (Auth.Attempts.bounded_fail cfg.limit (attemptsOf cfg (dbs n) user)).1
+                               have := cfg.limit_lt; omega)]
+    rw [ih fun i hi => h i (Nat.lt_succ_of_lt hi)]
     rfl
 
-/-- **An account kept as a row locks at its limit.** After `unlock`, and `n` failures with any
-transactions between them that write no row of the account's, the account is locked exactly
-when `n` is its limit or more, and at least one. -/
-theorem locked_unlock_failed {db : Db} {u : Unit} (dbs : Nat → Db) (n : Nat)
+/-- **An account kept as a row locks at its limit.** After `unlock`, and `n` failures (none after
+an expired lock) with any transactions between them that write no row of the account's, the
+account is locked exactly when `n` is its limit or more, and at least one. -/
+theorem locked_unlock_failed {db : Db} {u : Unit} (dbs : Nat → Db) (ts : Nat → Int64) (n : Nat)
     (hunlock : (unlock cfg user).run db = .ok (u, dbs 0))
     (h : ∀ i < n, ∃ a mid, Txn.Steps (Apart cfg user) (dbs i) mid ∧
-      (failed cfg user).run mid = .ok (a, dbs (i + 1))) :
+      (failed cfg user (ts i)).run mid = .ok (a, dbs (i + 1)) ∧
+      ((rowOf cfg (dbs i) user).locked = true → isLocked cfg (rowOf cfg (dbs i) user) (ts i) = true)) :
     (attemptsOf cfg (dbs n) user).locked = (decide (0 < n) && decide (cfg.limit ≤ n)) := by
-  rw [failed_repeat dbs n h, unlock_run hunlock, Auth.Attempts.locked_unlock_repeat]
+  rw [failed_repeat dbs ts n h, (unlock_run hunlock).2, Auth.Attempts.locked_unlock_repeat]
 
 end Failures
 
@@ -553,44 +647,45 @@ namespace Failures
 
 variable (cfg : Config)
 
-theorem wp_failed_bounded (user : String) {db : Db} (h : Bounded cfg db) :
-    (failed cfg user).wp (fun _ db' => Bounded cfg db') db :=
-  (Txn.wp_iff _ _ db).mpr fun _ _ hrun => (bounded cfg user).1 db _ _ h hrun
+theorem wp_failed_bounded (user : String) (now_s : Int64) {db : Db} (h : Bounded cfg db) :
+    (failed cfg user now_s).wp (fun _ db' => Bounded cfg db') db :=
+  (Txn.wp_iff _ _ db).mpr fun _ _ hrun => (bounded cfg user now_s).1 db _ _ h hrun
 
-theorem wp_succeeded_bounded (user : String) {db : Db} (h : Bounded cfg db) :
-    (succeeded cfg user).wp (fun _ db' => Bounded cfg db') db :=
-  (Txn.wp_iff _ _ db).mpr fun _ _ hrun => (bounded cfg user).2.1 db _ _ h hrun
+theorem wp_succeeded_bounded (user : String) (now_s : Int64) {db : Db} (h : Bounded cfg db) :
+    (succeeded cfg user now_s).wp (fun _ db' => Bounded cfg db') db :=
+  (Txn.wp_iff _ _ db).mpr fun _ _ hrun => (bounded cfg user now_s).2.1 db _ _ h hrun
 
 theorem wp_unlock_bounded (user : String) {db : Db} (h : Bounded cfg db) :
     (unlock cfg user).wp (fun _ db' => Bounded cfg db') db :=
-  (Txn.wp_iff _ _ db).mpr fun _ _ hrun => (bounded cfg user).2.2.1 db _ _ h hrun
+  (Txn.wp_iff _ _ db).mpr fun _ _ hrun => (bounded cfg user 0).2.2.1 db _ _ h hrun
 
-theorem wp_locked_bounded (user : String) {db : Db} (h : Bounded cfg db) :
-    (locked cfg user).wp (fun _ db' => Bounded cfg db') db :=
-  (Txn.wp_iff _ _ db).mpr fun _ _ hrun => (bounded cfg user).2.2.2 db _ _ h hrun
+theorem wp_locked_bounded (user : String) (now_s : Int64) {db : Db} (h : Bounded cfg db) :
+    (locked cfg user now_s).wp (fun _ db' => Bounded cfg db') db :=
+  (Txn.wp_iff _ _ db).mpr fun _ _ hrun => (bounded cfg user now_s).2.2.2 db _ _ h hrun
 
-theorem all_table (user : String) {P : Op → Prop}
+theorem all_table (user : String) (now_s : Int64) {P : Op → Prop}
     (h : ∀ o, o.table = (table cfg).table → P o) :
-    (failed cfg user).All P ∧ (succeeded cfg user).All P ∧ (unlock cfg user).All P ∧
-      (locked cfg user).All P := by
-  have hread : (read cfg user).All P :=
+    (failed cfg user now_s).All P ∧ (succeeded cfg user now_s).All P ∧ (unlock cfg user).All P ∧
+      (locked cfg user now_s).All P := by
+  have hread : (readRow cfg user).All P :=
     Txn.All.bind ((table cfg).get_all _ (h _ rfl)) fun _ => .pure _
-  have hwrite : ∀ a, (write cfg user a).All P := fun a =>
+  have hwriteRow : ∀ r, (writeRow cfg r).All P := fun r =>
     Txn.All.map _ ((table cfg).upsert_all _ (h _ rfl))
-  refine ⟨Txn.All.bind hread fun _ => Txn.All.bind (hwrite _) fun _ => .pure _,
+  refine ⟨Txn.All.bind hread fun _ => Txn.All.bind (hwriteRow _) fun _ => .pure _,
     Txn.All.bind hread fun _ => by
+      dsimp only
       split
-      · exact hwrite _
+      · exact hwriteRow _
       · exact .pure (),
-    hwrite _, Txn.All.bind hread fun _ => .pure _⟩
+    hwriteRow _, Txn.All.bind hread fun _ => .pure _⟩
 
-theorem wp_other_table (user : String) {name : String} (hn : (table cfg).table.name ≠ name)
-    (db : Db) :
-    (failed cfg user).wp (fun _ db' => db'.rows name = db.rows name) db ∧
-    (succeeded cfg user).wp (fun _ db' => db'.rows name = db.rows name) db ∧
+theorem wp_other_table (user : String) (now_s : Int64) {name : String}
+    (hn : (table cfg).table.name ≠ name) (db : Db) :
+    (failed cfg user now_s).wp (fun _ db' => db'.rows name = db.rows name) db ∧
+    (succeeded cfg user now_s).wp (fun _ db' => db'.rows name = db.rows name) db ∧
     (unlock cfg user).wp (fun _ db' => db'.rows name = db.rows name) db ∧
-    (locked cfg user).wp (fun _ db' => db'.rows name = db.rows name) db := by
-  obtain ⟨hf, hs, hu, hl⟩ := all_table cfg user
+    (locked cfg user now_s).wp (fun _ db' => db'.rows name = db.rows name) db := by
+  obtain ⟨hf, hs, hu, hl⟩ := all_table cfg user now_s
     (P := fun o => o.writes = true → o.table.name ≠ name) (fun o ho _ => by rw [ho]; exact hn)
   exact ⟨Txn.wp_of_others_table hf db, Txn.wp_of_others_table hs db,
     Txn.wp_of_others_table hu db, Txn.wp_of_others_table hl db⟩

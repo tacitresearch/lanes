@@ -33,7 +33,7 @@ left. -/
 def signing (creds : SigV4.Source) (expiry : SigV4.Expiry) :
     IO (Option (SigV4.Credentials × SigV4.Expiry × Civil.DateTime)) := do
   let some (c, until_ms) ← creds.current | return none
-  let ms ← Log.wallMs
+  let ms ← Clock.wallMs
   let some e := expiryWithin expiry ms until_ms | return none
   return some (c, e, Civil.DateTime.ofUnix (ms / 1000))
 

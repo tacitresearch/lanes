@@ -7,7 +7,6 @@ module
 public import Lanes
 public import Lanes.Check.DstSound
 public import Lanes.Check.FingerprintSound
-public import Lanes.Check.FuzzModelSound
 public import Lanes.Check.LassoSound
 public import Lanes.Check.SearchSound
 public import Lanes.Check.SystemSound

@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
+public import Lanes.Data.Secret
 public import Lanes.Services.Redis.Resp
 
 /-!
@@ -37,7 +38,8 @@ namespace Conn
 
 structure Auth where
   user : String := "default"
-  password : String
+  password : Secret
+  deriving DecidableEq, Repr
 
 structure Config where
   auth : Option Auth := none
@@ -122,7 +124,7 @@ def bytes (s : String) : ByteArray := s.toUTF8
 
 def hello : Command :=
   [bytes "HELLO", bytes "3"] ++ match cfg.auth with
-    | some auth => [bytes "AUTH", bytes auth.user, bytes auth.password]
+    | some auth => [bytes "AUTH", bytes auth.user, bytes auth.password.reveal]
     | none => []
 
 def select : Command := [bytes "SELECT", bytes (toString cfg.database)]

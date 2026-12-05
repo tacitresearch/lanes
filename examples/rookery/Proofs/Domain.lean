@@ -178,40 +178,38 @@ macro "key_good" : tactic => `(tactic| first
   | exact good_counters _ rfl
   | exact good_sessions _ rfl)
 
-theorem failures_read_good : (Auth.Rows.Failures.read config.failures n).All (Good config n) :=
+theorem failures_readRow_good : (Auth.Rows.Failures.readRow config.failures n).All (Good config n) :=
   Txn.All.bind (TableOf.get_all _ _ (by read_good)) fun _ => .pure _
 
-theorem failures_write_good {a : Auth.Attempts}
-    (ha : Auth.Attempts.Bounded config.maxFailures a) :
-    (Auth.Rows.Failures.write config.failures n a).All (Good config n) :=
-  Txn.All.map _ (Txn.All.single (good_failures _ rfl (fun k hk => (Option.some.inj hk).symm)
-    fun r hr b hb => by
-      simp only [Op.written, Option.some.injEq] at hr
-      subst hr
+theorem failures_writeRow_good {r : Auth.Rows.AttemptsRow} (hu : r.user = n)
+    (ha : Auth.Attempts.Bounded config.maxFailures r.attempts) :
+    (Auth.Rows.Failures.writeRow config.failures r).All (Good config n) :=
+  Txn.All.map _ (Txn.All.single (good_failures _ rfl (fun k hk => by
+      cases hk; simp [Table.keyOf, Auth.Rows.Failures.table, hu])
+    fun row hrow b hb => by
+      simp only [Op.written, Option.some.injEq] at hrow
+      subst hrow
       change (failuresT config).ofRow ((failuresT config).toRow _) = some b at hb
       rw [(failuresT config).ofRow_toRow] at hb
       cases hb
-      rw [Auth.Rows.Failures.attempts_of (by have := ha.1; have := config.maxFailures_lt; omega)]
       exact ha))
 
-theorem failed_good :
-    (Auth.Rows.Failures.failed config.failures n).All (Good config n) :=
-  Txn.All.bind failures_read_good fun _ =>
-    Txn.All.bind (failures_write_good (Auth.Attempts.bounded_fail _ _)) fun _ => .pure _
+theorem failed_good (at_s : Int64) :
+    (Auth.Rows.Failures.failed config.failures n at_s).All (Good config n) :=
+  Txn.All.bind failures_readRow_good fun r =>
+    Txn.All.bind (failures_writeRow_good rfl (Auth.Rows.Failures.failRow_bounded config.failures n r at_s)) fun _ => .pure _
 
-theorem succeeded_good :
-    (Auth.Rows.Failures.succeeded config.failures n).All (Good config n) :=
-  Txn.All.bind failures_read_good fun _ => by
+theorem succeeded_good (at_s : Int64) :
+    (Auth.Rows.Failures.succeeded config.failures n at_s).All (Good config n) :=
+  Txn.All.bind failures_readRow_good fun r => by
+    dsimp only
     split
-    · exact failures_write_good (Auth.Attempts.bounded_succeed _ _)
+    · exact failures_writeRow_good (by unfold Auth.Rows.Failures.succeedRow; split <;> rfl)
+        (Auth.Rows.Failures.succeedRow_bounded config.failures n r at_s)
     · exact .pure ()
 
-theorem unlock_good :
-    (Auth.Rows.Failures.unlock config.failures n).All (Good config n) :=
-  failures_write_good (by simp [Auth.Attempts.Bounded, Auth.Attempts.unlock]; omega)
-
-theorem locked_good : (Auth.Rows.Failures.locked config.failures n).All (Good config n) :=
-  Txn.All.bind failures_read_good fun _ => .pure _
+theorem locked_good (at_s : Int64) : (Auth.Rows.Failures.locked config.failures n at_s).All (Good config n) :=
+  Txn.All.bind failures_readRow_good fun _ => .pure _
 
 theorem open_good (id at_s : Int64) (u : String) :
     (Auth.Rows.Sessions.open config.sessions id u at_s).All (Good config n) :=
@@ -242,8 +240,7 @@ theorem memberWith_good (stored : Option String) : (memberWith n stored).All (Go
 
 theorem logIn_good (at_s id : Int64) (checked : Checked) :
     (logIn config at_s id n checked).All (Good config n) := by
-  txn_all [logIn] using [memberWith_good, openSession_good, failed_good, succeeded_good,
-    unlock_good, locked_good]
+  txn_all [logIn] using [memberWith_good, openSession_good, failed_good, succeeded_good, locked_good]
   all_goals key_good
 
 end

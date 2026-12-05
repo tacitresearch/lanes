@@ -140,7 +140,7 @@ structure Config where
   absolute_s : Nat := 2592000
 
 def Config.failures (config : Config) : Auth.Rows.Failures.Config :=
-  { limit := config.maxFailures, limit_lt := config.maxFailures_lt }
+  { limit := config.maxFailures, limit_lt := config.maxFailures_lt, lockout_s := config.lockout_s }
 
 def Config.sessions (config : Config) : Auth.Rows.Sessions.Config :=
   { idle_s := config.idle_s, absolute_s := config.absolute_s }

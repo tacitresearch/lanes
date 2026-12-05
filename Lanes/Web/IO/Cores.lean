@@ -13,7 +13,6 @@ public import Lanes.Web.Http.Upgrade
 public import Lanes.Web.IO.ServerConfig
 public import Lanes.Web.Http.Waiting
 public import Lanes.Web.Http.Shutdown
-public import Lanes.Web.Auth.OAuth
 public import Lanes.Db.Store
 public import Lanes.Db.Version
 public import Std.Sync.Mutex
@@ -619,7 +618,7 @@ def broke (core : Core α up) (line : Line) : BaseIO Line := do
   for action in actions do
     match Streaming.ask heads action with
     | .notify request =>
-      discard <| core.enter { OAuth.strip request with arrived_ms := ← core.wall_ms.get } fun _ => pure ()
+      discard <| core.enter { request with arrived_ms := ← core.wall_ms.get } fun _ => pure ()
     | .front .. | .enter .. | .write _ | .close => pure ()
   return { conn, use, front, tls, farewell, readable := hungUp && !ended, hungUp, ended, closing := true, proto }
 
@@ -649,7 +648,7 @@ def step (core : Core α up) (socket : UInt32) (line : Line) (event : Conn.Event
       front { request with arrived_ms := ← core.wall_ms.get } fun response =>
         core.todo (.answer who response)
     | .enter seq kind request =>
-      let request := { OAuth.strip request with arrived_ms := ← core.wall_ms.get }
+      let request := { request with arrived_ms := ← core.wall_ms.get }
       let who : Who := { socket, use, seq, kind }
       let answered ← match kind, core.config.pulled with
         | .pull _, some ask => ask request
@@ -668,7 +667,7 @@ def step (core : Core α up) (socket : UInt32) (line : Line) (event : Conn.Event
       heads := heads.after conn.written id (.enter seq kind request)
       if wants then proto := some id
     | .notify request =>
-      discard <| core.enter { OAuth.strip request with arrived_ms := ← core.wall_ms.get } fun _ => pure ()
+      discard <| core.enter { request with arrived_ms := ← core.wall_ms.get } fun _ => pure ()
     | .write b => bytes := if bytes.isEmpty then b else bytes ++ b
     | .close => closing := true
   let line : Line ← if bytes.isEmpty then
@@ -895,7 +894,6 @@ def offload {β : Type} (core : Core α up) : IO β → (Offload.Told β → Bas
 says of what its work was told. -/
 def submit (core : Core α up) (request : Request) (answer : Response → BaseIO Unit) :
     BaseIO Unit :=
-  let request := OAuth.strip request
   match core.arriving with
   | none => core.todo (.arrive request answer)
   | some work =>
@@ -1074,8 +1072,15 @@ def tick (core : Core α up) : BaseIO Unit := do
   unless ← core.stopped.get do core.behind.tick
 
 def clock (core : Core α up) : BaseIO Unit := do
-  core.now_ms.set (← IO.monoMsNow)
-  let wall ← Log.wallMs
+  let mono ← IO.monoMsNow
+  let prevMono ← core.now_ms.get
+  core.now_ms.set mono
+  let wall ← match ← Clock.wallMs.toBaseIO with
+    | .ok w => pure w
+    | .error _ =>
+      -- Never fall back to epoch 0; advance from the last valid reading using monotonic elapsed time.
+      let prevWall ← core.wall_ms.get
+      pure (prevWall + (mono - prevMono))
   core.wall_ms.set wall
   if (← core.date.get).1 != wall / 1000 then
     core.date.set (wall / 1000, Conn.httpDate (wall / 1000 * 1000))
@@ -1139,7 +1144,7 @@ def start {α : Type} [DecidableEq α] (index cores : Nat) (config : ServerConfi
     let slots ← IO.mkRef #[]
     let work ← IO.mkRef #[]
     let now_ms ← IO.mkRef (← IO.monoMsNow)
-    let wall_ms ← IO.mkRef (← Log.wallMs)
+    let wall_ms ← IO.mkRef (← Clock.wallMs)
     let stopped ← IO.mkRef false
     let calls ← IO.mkRef {}
     let landed ← IO.mkRef #[]

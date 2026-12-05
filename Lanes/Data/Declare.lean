@@ -155,15 +155,30 @@ meta def snake (s : String) : String :=
       if sep then '_' :: lower :: go (some c) rest else lower :: go (some c) rest
   String.ofList (go none s.toList)
 
+meta def stripRoot : Name → Name
+  | .str .anonymous "_root_" => .anonymous
+  | .str p s => .str (stripRoot p) s
+  | .num p k => .num (stripRoot p) k
+  | .anonymous => .anonymous
+
+meta def classifyDeriving (n : Name) : Option Name :=
+  match stripRoot n.eraseMacroScopes with
+  | `ToJson | `Lanes.ToJson | `Json.ToJson | `Lanes.Json.ToJson => some `ToJson
+  | `FromJson | `Lanes.FromJson | `Json.FromJson | `Lanes.Json.FromJson => some `FromJson
+  | `Enum | `Lanes.Enum => some `Enum
+  | `Sample | `Lanes.Sample => some `Sample
+  | `LawfulBEq => some `LawfulBEq
+  | `Scalar | `Db.Scalar | `Lanes.Db.Scalar => some `Scalar
+  | `TableOf | `Db.TableOf | `Lanes.Db.TableOf => some `TableOf
+  | _ => none
+
 meta def splitDeriving (classes : Array Ident) : MacroM (Array Ident × Array Name) :=
-  classes.foldlM (init := (#[], #[])) fun (lean, ours) c => do
-    match c.getId with
-    | `TableOf => Macro.throwErrorAt c "lanes_data: a table is declared by a line after \
+  classes.foldlM (init := (#[], #[])) fun (lean, ours) (c : Ident) => do
+    match classifyDeriving c.getId with
+    | some `TableOf => Macro.throwErrorAt c "lanes_data: a table is declared by a line after \
         `deriving`: `table todos key id`, then `index byOwner on owner` lines"
-    | n =>
-      if [`ToJson, `FromJson, `Enum, `Sample, `LawfulBEq, `Scalar].contains n then
-        return (lean, ours.push n)
-      else return (lean.push c, ours)
+    | some n => return (lean, ours.push n)
+    | none => return (lean.push c, ours)
 
 meta def leanDeriving (T : Ident) (classes : Array Ident) : MacroM (Array (TSyntax `command)) :=
   if classes.isEmpty then pure #[] else do
@@ -229,10 +244,10 @@ set_option hygiene false in
 /-- An object of the fields `(name, type)`, as `Lanes.Json.Fields`. -/
 meta def fieldsOf (fields : Array (Ident × TSyntax `term)) :
     MacroM (TSyntax `term) := do
-  let field := mkIdent `Lanes.Json.Fields.field
+  let field := mkIdent `_root_.Lanes.Json.Fields.field
   let each ← fields.mapM fun (x, t) =>
     `(($field $(Syntax.mkStrLit (nameString x)) (β := $t)))
-  nest (fun f acc => `(Lanes.Fields.pair $f $acc)) (← `(Lanes.Fields.unit)) each
+  nest (fun f acc => `(_root_.Lanes.Fields.pair $f $acc)) (← `(_root_.Lanes.Fields.unit)) each
 
 set_option hygiene false in
 /-- `T.jsonCodec`, and the instances made from it. A type parameter needs the JSON classes,
@@ -241,14 +256,14 @@ meta def jsonInstances (T : Ident) (p : Params) (types : Array (TSyntax `term))
     (codec : TSyntax `term) : MacroM (Array (TSyntax `command)) := do
   let applied ← p.apply T
   let name := mkIdentFrom T (T.getId ++ `jsonCodec)
-  let cls (n : Name) := mkIdent (`Lanes ++ n)
+  let cls (n : Name) := mkIdent (`_root_.Lanes ++ n)
   let optional := p.types.filter fun x =>
     types.any fun t => directOptionArg x.getId.eraseMacroScopes t.raw
-  let ctx := p.binders ++ (← classBinders `Lanes.ToJson p.types)
-    ++ (← classBinders `Lanes.FromJson p.types) ++ (← p.types.mapM fun x =>
+  let ctx := p.binders ++ (← classBinders `_root_.Lanes.ToJson p.types)
+    ++ (← classBinders `_root_.Lanes.FromJson p.types) ++ (← p.types.mapM fun x =>
       `(bracketedBinder| [$(cls `LawfulJson) $x]))
     ++ (← optional.mapM fun x => `(bracketedBinder| [$(cls `NonNullJson) $x]))
-  let codecType := mkIdent `Lanes.Json.Codec
+  let codecType := mkIdent `_root_.Lanes.Json.Codec
   return #[← `(def $name $ctx:bracketedBinder* : $codecType $applied := $codec),
     ← `(instance $ctx:bracketedBinder* : $(cls `ToJson) $applied := ⟨($name).1⟩),
     ← `(instance $ctx:bracketedBinder* : $(cls `FromJson) $applied := ⟨($name).2⟩),
@@ -263,8 +278,8 @@ meta def structCodec (fields : Array (Ident × TSyntax `term)) :
   let x := mkIdent (← Macro.addMacroScope `x)
   let projections ← names.mapM fun f => `($r.$f:ident)
   let values ← parts x names.size
-  `($(mkIdent `Lanes.Json.Codec.object)
-      (Lanes.Fields.map $(← fieldsOf fields) (fun $r => $(← tuple projections))
+  `($(mkIdent `_root_.Lanes.Json.Codec.object)
+      (_root_.Lanes.Fields.map $(← fieldsOf fields) (fun $r => $(← tuple projections))
         (fun $x => { $[$names:ident := $values],* }) (fun _ => rfl))
       $(← distinct (names.map nameString)))
 
@@ -274,12 +289,12 @@ meta def sumCodec (T : Ident) (ctors : Array Ident)
   let n := ctors.size
   if n == 0 then Macro.throwError "lanes_data: JSON needs at least one constructor"
   let alts ← (ctors.zip fieldss).mapM fun (ctor, fields) => do
-    `($(mkIdent `Lanes.Json.Alts.ctor) $(Syntax.mkStrLit (nameString ctor)) $(← fieldsOf fields)
+    `($(mkIdent `_root_.Lanes.Json.Alts.ctor) $(Syntax.mkStrLit (nameString ctor)) $(← fieldsOf fields)
         $(← distinct (fields.map (nameString ·.1))))
   let tags := ctors.map nameString
   let mut sum := alts[n - 1]!
   for k in (List.range (n - 1)).reverse do
-    sum ← `(Lanes.Alts.sum $(alts[k]!) $sum $(← apart #[tags[k]!] (tags.extract (k + 1) n)))
+    sum ← `(_root_.Lanes.Alts.sum $(alts[k]!) $sum $(← apart #[tags[k]!] (tags.extract (k + 1) n)))
   let mut cases : Array (TSyntax `term) := #[]
   let mut backs : Array (TSyntax `term) := #[]
   let t := mkIdent (← Macro.addMacroScope `t)
@@ -290,11 +305,14 @@ meta def sumCodec (T : Ident) (ctors : Array Ident)
     cases := cases.push (← if vars.isEmpty then pure injected else `(fun $vars* => $injected))
     let values ← parts t vars.size
     backs := backs.push (← `(fun $t => $ctor $values*))
-  let back ← nest (fun f acc => `(Sum.elim $f $acc)) (← `(fun x => nomatch x)) backs
+  let x0 := mkIdent (← Macro.addMacroScope `x)
+  let x1 := mkIdent (← Macro.addMacroScope `x)
+  let x2 := mkIdent (← Macro.addMacroScope `x)
+  let back ← nest (fun f acc => `(Sum.elim $f $acc)) (← `(fun $x0 => nomatch $x0)) backs
   let casesOn := mkIdent (T.getId ++ `casesOn)
-  `($(mkIdent `Lanes.Json.Codec.ofAlts)
-      (Lanes.Alts.map $sum (fun x => $casesOn:ident (motive := fun _ => _) x $cases*) $back
-        (by intro x; cases x <;> rfl)))
+  `($(mkIdent `_root_.Lanes.Json.Codec.ofAlts)
+      (_root_.Lanes.Alts.map $sum (fun $x1 => $casesOn:ident (motive := fun _ => _) $x1 $cases*) $back
+        (by intro $x2:ident; cases $x2:ident <;> rfl)))
 
 meta def conjunction (cs : Array (TSyntax `term)) : MacroM (TSyntax `term) :=
   match cs.toList with
@@ -427,8 +445,8 @@ set_option hygiene false in
 /-- Build a nested `Lanes.Db.Columns` expression for `(name, type)` pairs. -/
 meta def columnsOf (cols : Array (Ident × TSyntax `term)) : MacroM (TSyntax `term) := do
   let each ← cols.mapM fun (x, t) =>
-    `((Lanes.Db.Columns.column $(Syntax.mkStrLit (snake (nameString x))) (β := $t)))
-  nest (fun c acc => `(Lanes.Db.Columns.pair $c $acc)) (← `(Lanes.Db.Columns.unit)) each
+    `((_root_.Lanes.Db.Columns.column $(Syntax.mkStrLit (snake (nameString x))) (β := $t)))
+  nest (fun c acc => `(_root_.Lanes.Db.Columns.pair $c $acc)) (← `(_root_.Lanes.Db.Columns.unit)) each
 
 set_option hygiene false in
 /-- The table a `table` line declares, its indexes (`table.index`), its typed primary key
@@ -483,7 +501,7 @@ meta def table (T : Ident) (p : Params) (fields : Array (Ident × TSyntax `term)
       Macro.throwErrorAt idx s!"lanes_data: duplicate SQL index name `{isql}`"
     seenIdxSql := seenIdxSql.push isql
     let unique ← if u then `(true) else `(false)
-    cmds := cmds.push (← `(def $ident : Lanes.Db.Index :=
+    cmds := cmds.push (← `(def $ident : _root_.Lanes.Db.Index :=
       { name := $(Syntax.mkStrLit isql), columns := [$[$positions],*], unique := $unique }))
     let idxNameIdent := mkIdentFrom idx (name.getId ++ idx.getId ++ `name_eq)
     cmds := cmds.push (← `(@[simp, grind =] theorem $idxNameIdent :
@@ -493,8 +511,8 @@ meta def table (T : Ident) (p : Params) (fields : Array (Ident × TSyntax `term)
     let idxKeyType ← productType (idxCols.map (·.2))
     let leadType := idxCols[0]!.2
     let idxKeyIdent := mkIdentFrom idx (name.getId ++ idxKeyName)
-    typedIdxCmds := typedIdxCmds.push (← `(def $idxKeyIdent : Lanes.Db.IndexOf $name $idxKeyType $leadType :=
-      Lanes.Db.Columns.indexOf $leadType $name $ident $(← columnsOf idxCols)))
+    typedIdxCmds := typedIdxCmds.push (← `(def $idxKeyIdent : _root_.Lanes.Db.IndexOf $name $idxKeyType $leadType :=
+      _root_.Lanes.Db.Columns.indexOf $leadType $name $ident $(← columnsOf idxCols)))
     let idxKeyIndexIdent := mkIdentFrom idx (name.getId ++ idxKeyName ++ `index_eq)
     typedIdxCmds := typedIdxCmds.push (← `(@[simp, grind =] theorem $idxKeyIndexIdent :
       ($idxKeyIdent).index = $ident := rfl))
@@ -504,16 +522,16 @@ meta def table (T : Ident) (p : Params) (fields : Array (Ident × TSyntax `term)
   let projections ← names.mapM fun f => `($r.$f:ident)
   let values ← parts x names.size
   let indexTerms : Array (TSyntax `term) := idents.map (⟨·.raw⟩)
-  cmds := cmds.push (← `(def $name : Lanes.Db.TableOf $T :=
-    Lanes.Db.Columns.table
-      (Lanes.Db.Columns.map $product (fun $r => $(← tuple projections))
+  cmds := cmds.push (← `(def $name : _root_.Lanes.Db.TableOf $T :=
+    _root_.Lanes.Db.Columns.table
+      (_root_.Lanes.Db.Columns.map $product (fun $r => $(← tuple projections))
         (fun $x => { $[$names:ident := $values],* }) (fun _ => rfl) (fun _ => rfl))
       $(Syntax.mkStrLit sqlName) $(Syntax.mkNumLit (toString keys.size)) [$[$indexTerms],*]))
   let tableNameIdent := mkIdentFrom name (name.getId ++ `table_name)
   cmds := cmds.push (← `(@[simp, grind =] theorem $tableNameIdent :
     ($name).table.name = $(Syntax.mkStrLit sqlName) := rfl))
   let rt := mkIdent (← Macro.addMacroScope `r)
-  let keyRowVals ← (keyCols.map (·.1)).mapM fun f => `(Lanes.Db.ColumnOf.toValue $rt.$f:ident)
+  let keyRowVals ← (keyCols.map (·.1)).mapM fun f => `(_root_.Lanes.Db.ColumnOf.toValue $rt.$f:ident)
   let tableKeyOfIdent := mkIdentFrom name (name.getId ++ `table_keyOf_toRow)
   cmds := cmds.push (← `(@[simp, grind =] theorem $tableKeyOfIdent ($rt : $T) :
     ($name).table.keyOf (($name).toRow $rt) = [$[$keyRowVals],*] := rfl))
@@ -521,8 +539,8 @@ meta def table (T : Ident) (p : Params) (fields : Array (Ident × TSyntax `term)
   let keyIdent := mkIdentFrom name (name.getId ++ `key)
   let rk := mkIdent (← Macro.addMacroScope `r)
   let keyProjs ← (keyCols.map (·.1)).mapM fun f => `($rk.$f:ident)
-  cmds := cmds.push (← `(def $keyIdent : Lanes.Db.KeyOf $name $keyType :=
-    Lanes.Db.Columns.keyOf $name $(← columnsOf keyCols) (fun $rk => $(← tuple keyProjs))
+  cmds := cmds.push (← `(def $keyIdent : _root_.Lanes.Db.KeyOf $name $keyType :=
+    _root_.Lanes.Db.Columns.keyOf $name $(← columnsOf keyCols) (fun $rk => $(← tuple keyProjs))
       (fun _ => rfl)))
   let rk2 := mkIdent (← Macro.addMacroScope `r)
   let keyProjs2 ← (keyCols.map (·.1)).mapM fun f => `($rk2.$f:ident)
@@ -531,7 +549,7 @@ meta def table (T : Ident) (p : Params) (fields : Array (Ident × TSyntax `term)
     ($keyIdent).keyOf $rk2 = $(← tuple keyProjs2) := rfl))
   let kv := mkIdent (← Macro.addMacroScope `k)
   let kvParts ← parts kv keyCols.size
-  let keyEncVals ← kvParts.mapM fun p => `(Lanes.Db.ColumnOf.toValue $p)
+  let keyEncVals ← kvParts.mapM fun p => `(_root_.Lanes.Db.ColumnOf.toValue $p)
   let keyEncodeIdent := mkIdentFrom name (name.getId ++ `key ++ `encode_eq)
   cmds := cmds.push (← `(@[simp, grind =] theorem $keyEncodeIdent ($kv : $keyType) :
     ($keyIdent).encode $kv = [$[$keyEncVals],*] := rfl))
@@ -539,8 +557,8 @@ meta def table (T : Ident) (p : Params) (fields : Array (Ident × TSyntax `term)
     let (f, ty) := columns[k]
     let colIdent := mkIdentFrom f (name.getId ++ `col ++ f.getId)
     let colIndexIdent := mkIdentFrom f (name.getId ++ `col ++ f.getId ++ `index_eq)
-    cmds := cmds.push (← `(def $colIdent : Lanes.Db.ColOf $name $ty :=
-      Lanes.Db.ColOf.of $name $(Syntax.mkNumLit (toString k)) (by decide)))
+    cmds := cmds.push (← `(def $colIdent : _root_.Lanes.Db.ColOf $name $ty :=
+      _root_.Lanes.Db.ColOf.of $name $(Syntax.mkNumLit (toString k)) (by decide)))
     cmds := cmds.push (← `(@[simp, grind =] theorem $colIndexIdent :
       ($colIdent).index = $(Syntax.mkNumLit (toString k)) := rfl))
   cmds := cmds ++ typedIdxCmds
@@ -559,27 +577,33 @@ meta def enumScalar (T : Ident) (p : Params) (ctors : Array Ident)
       Macro.throwErrorAt ctors[k]!
         "lanes_data: `Scalar` is derived only for finite enums whose constructors take no arguments"
   let tags := ctors.map nameString
-  let toVals ← tags.mapM fun tag => `(Lanes.Db.Value.text $(Syntax.mkStrLit tag))
+  let toVals ← tags.mapM fun tag => `(_root_.Lanes.Db.Value.text $(Syntax.mkStrLit tag))
+  let s := mkIdent (← Macro.addMacroScope `s)
+  let x := mkIdent (← Macro.addMacroScope `x)
+  let a := mkIdent (← Macro.addMacroScope `a)
+  let v := mkIdent (← Macro.addMacroScope `v)
+  let h := mkIdent (← Macro.addMacroScope `h)
+  let s2 := mkIdent (← Macro.addMacroScope `s)
   let mut ofExpr ← `(none)
   for k in (List.range ctors.size).reverse do
     let ctor := mkIdent (T.getId ++ ctors[k]!.getId)
     let tag := Syntax.mkStrLit tags[k]!
-    ofExpr ← `(if s == $tag then some $ctor else $ofExpr)
+    ofExpr ← `(if $s == $tag then some $ctor else $ofExpr)
   let casesOn := mkIdent (T.getId ++ `casesOn)
-  `(instance : Lanes.Db.Scalar $T where
+  `(instance : _root_.Lanes.Db.Scalar $T where
       ty := .text
-      toValue x := $casesOn:ident (motive := fun _ => Lanes.Db.Value) x $toVals*
+      toValue := fun $x => $casesOn:ident (motive := fun _ => _root_.Lanes.Db.Value) $x $toVals*
       ofValue
-        | .text s => $ofExpr
+        | .text $s => $ofExpr
         | _ => none
-      ofValue_toValue a := by cases a <;> rfl
-      toValue_ofValue {v a} h := by
-        cases v with
-        | text s =>
-          simp only at h
-          repeat (split at h <;> try (cases h; simp_all))
-          cases h
-        | _ => cases h
+      ofValue_toValue := fun $a => by cases $a:ident <;> rfl
+      toValue_ofValue := fun {$v $a} $h => by
+        cases $v:ident with
+        | text $s2 =>
+          simp only at $h:ident
+          repeat (split at $h:ident <;> try (cases $h:ident; simp_all))
+          cases $h:ident
+        | _ => cases $h:ident
       ofValue_null := rfl)
 
 end Declare

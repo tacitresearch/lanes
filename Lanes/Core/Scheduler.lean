@@ -98,7 +98,7 @@ def init (sys : System σ) (sc : Scenario σ D) : World sys D where
 
 /-- Every event enabled in `w`, with the world it leads to: each event the environment model
 allows, a crash or a restart only within its budget, and each input the driver may send. The checker
-explores all of them; `simulate` and `fuzz` pick one. -/
+explores all of them; `Check.dstSystem` samples from them. -/
 def next [Enum σ.Id] (sc : Scenario σ D) (w : World sys D) : List (Event σ × World sys D) :=
   let internal := (w.state.successors sc.env).filterMap fun (ev, c) =>
     match ev with
@@ -123,35 +123,5 @@ def next [Enum σ.Id] (sc : Scenario σ D) (w : World sys D) : List (Event σ ×
   internal ++ inputs ++ ticks
 
 end World
-
-/-- A run of `simulate`: its events, which replay through `SysState.run`, and where it ended. -/
-structure Run (sys : System σ) (D : Type) where
-  events : Array (Event σ)
-  final : World sys D
-  /-- Whether the run ended because no event was enabled, as opposed to hitting the step
-  bound. -/
-  quiescent : Bool
-
-/-- A run of at most `maxSteps` events, each picked from `World.next` by a generator seeded
-with `seed`: the same seed gives the same run. -/
-def simulate [Enum σ.Id] (sys : System σ) {D : Type} (sc : Scenario σ D) (seed : Nat)
-    (maxSteps : Nat := 10000) : Run sys D := Id.run do
-  let mut gen := mkStdGen seed
-  let mut w := World.init sys sc
-  let mut events : Array (Event σ) := #[]
-  let mut quiescent := false
-  for _ in [0:maxSteps] do
-    let choices := w.next sc
-    if choices.isEmpty then
-      quiescent := true
-      break
-    let (k, gen') := randNat gen 0 (choices.length - 1)
-    gen := gen'
-    match choices[k]? with
-    | some (ev, w') =>
-      events := events.push ev
-      w := { w' with state := w'.state.compact }
-    | none => break
-  return { events, final := w, quiescent }
 
 end Lanes

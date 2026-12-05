@@ -57,7 +57,7 @@ def ready (cfg : Conn.Config := {}) : Conn := (stepAll cfg (Conn.start cfg).1 [.
 
 def pureTests : List (String × Bool) :=
   let cfg : Conn.Config := {}
-  let auth : Conn.Config := { auth := some { password := "pw" }, database := 2 }
+  let auth : Conn.Config := { auth := some { password := ⟨"pw"⟩ }, database := 2 }
   let (c, first) := stepAll cfg (Conn.start cfg).1 [.submit 0 [b "PING"], .received helloReply]
   let (_, two) := stepAll cfg (ready cfg)
     [.submit 1 [b "GET", b "k"], .submit 2 [b "PING"],
@@ -73,6 +73,9 @@ def pureTests : List (String × Bool) :=
         && (let (c, a) := stepAll auth (Conn.start auth).1 [.received helloReply]
             sent a == [Command.encode [b "SELECT", b "2"]] && !opened a
               && opened (stepAll auth c [.received (v3 (.simple "OK"))]).2)),
+    ("redis conn: Repr redacts Secret password in Conn.Auth",
+      let rendered := toString (repr ({ user := "app", password := ⟨"redis-top-secret"⟩ } : Conn.Auth))
+      (rendered.splitOn "redis-top-secret").length == 1 && (rendered.splitOn "<secret>").length > 1),
     ("redis conn: an error to HELLO closes it",
       closed (stepAll cfg (Conn.start cfg).1 [.received (v3 (.error "NOAUTH x"))]).2),
     ("redis conn: replies go to commands in the order sent, and a push to neither",
@@ -218,7 +221,7 @@ def exec (s : Session) (r : Request) (timeout_ms : Nat := 2000) : Async (Option 
 
 def commands (server : Server) : Async (List (String × Bool)) := do
   let cfg : Client.Config := { server := { host := "127.0.0.1", port := server.port },
-                               conn := { auth := some { password := "pw" }, database := 3 } }
+                               conn := { auth := some { password := ⟨"pw"⟩ }, database := 3 } }
   let refused ← connect { cfg with conn := {} }
   let some s ← connect cfg | return [("redis live: connect with AUTH and SELECT", false)]
   let k := b "k"
@@ -295,7 +298,7 @@ def refusedSubscription : Async (List (String × Bool)) := do
     "&allowed", "+@all"]
   try
     let cfg : Client.Config := { server := { host := "127.0.0.1", port := server.port },
-                                 conn := { auth := some { user := "app", password := "pw" } } }
+                                 conn := { auth := some { user := "app", password := ⟨"pw"⟩ } } }
     let got ← IO.mkRef ([] : List String)
     let h ← Subscriber.start cfg { channels := [b "denied"], retry_ms := 20, retry_max_ms := 2000 }
       fun d => got.modify (· ++ [match d with | .opening => "opening" | .gap => "gap" | .message _ => "m"])

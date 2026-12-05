@@ -30,7 +30,7 @@ namespace Lanes.S3.Credentials
 open Lanes Lanes.Http Std Std.Async
 
 /-- The wall clock, against which credentials expire. -/
-def nowMs : IO Nat := Log.wallMs
+def nowMs : IO Nat := Clock.wallMs
 
 /-- One fetch, the calls of the flow made in turn, all within `deadline_ms`, each within the
 client's timeout too. The deadline is measured on the monotonic clock: a step of the wall clock

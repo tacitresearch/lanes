@@ -541,7 +541,7 @@ theorem checkLogIn_against_stored (s : Web.Settings) (salt : ByteArray) (h : sal
         | none => rfl
         | some st =>
           dsimp only
-          cases s.password.verify name.val password st <;> simp [Checked.stored]
+          cases s.password.verify password st <;> simp [Checked.stored]
     · intro hash newHash hright
       unfold Web.check at hright
       cases stored with
@@ -552,7 +552,7 @@ theorem checkLogIn_against_stored (s : Web.Settings) (salt : ByteArray) (h : sal
         | none => simp [hread] at hright
         | some st =>
           simp only [hread] at hright
-          cases hv : s.password.verify name.val password st with
+          cases hv : s.password.verify password st with
           | wrong => simp [hv] at hright
           | ok => simp [hv] at hright
           | rehash =>

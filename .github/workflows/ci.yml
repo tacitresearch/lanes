@@ -92,13 +92,8 @@ jobs:
       # and `lake cache put`. There is none yet.
       - name: native/tls.c declares OpenSSL as its headers do
         run: python3 scripts/tls-declarations.py
-      - name: native/*.c compile cleanly with strict warnings and sanitizers
-        run: |
-          LEAN_INC="$(lean --print-prefix)/include"
-          for f in native/lanes.c native/tls.c native/verify.c native/loop.c native/aead.c native/sqlite.c; do
-            cc -c -O1 -g -fPIC -fsanitize=address,undefined -Wall -Wextra -Werror \
-              -I "$LEAN_INC" -I native/sqlite "$f" -o "$RUNNER_TEMP/$(basename "$f").o"
-          done
+      - name: native/*.c pass strict warnings and ASan/UBSan test harness
+        run: python3 scripts/native-asan.py
       - name: The tests of scripts/
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
       - if: steps.lean.outputs.warm != 'true'
@@ -186,9 +181,19 @@ jobs:
           if ! command -v redis-server >/dev/null || ! command -v redis-cli >/dev/null; then
             sudo apt-get update -q && sudo apt-get install -yq redis-server
           fi
+      - name: Python websockets client, for the live tests
+        if: matrix.group == 'live'
+        run: |
+          if [ ! -x .lake/oracles/venv/websockets/bin/python ]; then
+            if ! python3 -m venv --help >/dev/null 2>&1; then
+              sudo apt-get update -q && sudo apt-get install -yq python3-venv
+            fi
+            python3 -m venv .lake/oracles/venv/websockets
+            .lake/oracles/venv/websockets/bin/pip install --quiet -r oracles/websockets/requirements.txt
+          fi
       - name: Test
         env:
-          LANES_REQUIRE: ${{ matrix.group == 'live' && 'openssl,redis' || 'openssl' }}
+          LANES_REQUIRE: ${{ matrix.group == 'live' && 'openssl,redis,python' || 'openssl' }}
         run: lake test -- ${{ matrix.group }}
 
   app:

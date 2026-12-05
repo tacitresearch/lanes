@@ -4,7 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Lanes.Check.FuzzModel
+public import Lanes.Check.Dst
 public import Lanes.Check.System
 public import Lanes.Db.Ids
 public import Lanes.Db.Relay

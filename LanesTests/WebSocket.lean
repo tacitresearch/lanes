@@ -230,6 +230,15 @@ def sessionTests : List (String × Bool) :=
       && (match WebSocket.check { head with headers := head.headers.map fun (n, v) =>
             if n == "sec-websocket-version" then (n, "12") else (n, v) } with
         | .error r => r.response.status == 426 | _ => false)),
+    ("websocket session: handshake headers match case-insensitively",
+      let mixed : Http.Request :=
+        { method := .get, path := ["chat"]
+          headers := [("Host", "x"), ("Upgrade", "WebSocket"), ("Connection", "keep-alive, Upgrade"),
+            ("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ=="), ("Sec-WebSocket-Version", "13"),
+            ("Sec-WebSocket-Protocol", "chat, superchat")] }
+      (match WebSocket.check mixed with
+        | .ok _ => true | .error _ => false)
+        && WebSocket.protocols mixed == ["chat", "superchat"]),
     ("websocket session: 10000 small masked frames in one packet preserve order linearly",
       let one := masked .text "x".toUTF8
       let many := (List.range 10000).foldl (fun acc _ => acc ++ one) ByteArray.empty

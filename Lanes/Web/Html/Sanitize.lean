@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
+public import Std.Data.HashSet.Basic
 public import Lanes.Web.Html.Basic
 public import Lanes.Web.Html.Unescape
 
@@ -18,7 +19,8 @@ whole. Comments, doctypes and processing instructions go.
 What a browser reads from the result has only the policy's elements and attributes, and every
 URL attribute holds a URL `Html.safeUrl` passes and whose scheme the policy allows
 (`Html.sanitize_safe`, in `Lanes/Web/Html/SanitizeSound.lean`). Whatever a policy says, no
-element of `dropped` is kept, nor an event handler (`on…`), `style` or `srcset`.
+element of `dropped` is kept, nor an event handler (`on…`), `style`, `srcset`, `imagesrcset`,
+`ping`, `is`, or `hx-*` / `data-hx-*` attribute.
 
 The elements are nested as the input nests them: an end tag closes the elements opened after
 its own, and one with no element open is ignored. A browser may still move an element (a `p`
@@ -43,7 +45,8 @@ def rawText : List String :=
   ["script", "style", "xmp", "iframe", "noembed", "noframes", "noscript", "textarea", "title"]
 
 /-- Attributes that hold a URL a browser may follow or load. -/
-def urlAttributes : List String := urlAttrs ++ ["cite", "poster", "background", "longdesc"]
+def urlAttributes : List String :=
+  urlAttrs ++ ["codebase", "manifest", "usemap", "archive", "classid"]
 
 def nameChar (c : Char) : Bool := ('a' ≤ c && c ≤ 'z') || ('0' ≤ c && c ≤ '9') || c == '-' || c == ':'
 
@@ -51,7 +54,11 @@ def nameChar (c : Char) : Bool := ('a' ≤ c && c ≤ 'z') || ('0' ≤ c && c �
 def nameOk (n : String) : Bool :=
   n.toList.all nameChar && n.toList.head?.any fun c => 'a' ≤ c && c ≤ 'z'
 
-def forbiddenAttr (n : String) : Bool := blockedAttr n || n == "style" || n == "srcset"
+def forbiddenAttr (n : String) : Bool :=
+  let lo := n.toLower
+  blockedAttr n || lo == "style" || lo == "srcset" || lo == "imagesrcset"
+    || lo == "ping" || lo == "is" || lo == "hx-trigger" || lo == "data-hx-trigger"
+    || lo.startsWith "hx-" || lo.startsWith "data-hx-"
 
 def isUrlAttr (n : String) : Bool := urlAttributes.contains n.toLower
 
@@ -123,9 +130,13 @@ def isWs (c : Char) : Bool := c == ' ' || c == '\t' || c == '\n' || c == '\r' ||
 
 def lowerName (cs : List Char) : String := String.ofList (cs.map Char.toLower)
 
+def spanAux (stop : Char → Bool) : List Char → List Char → List Char × List Char
+  | [], acc => (acc.reverse, [])
+  | c :: rest, acc => if stop c then (acc.reverse, c :: rest) else spanAux stop rest (c :: acc)
+
 /-- What a value or a name runs to, and the rest. -/
 def span (stop : Char → Bool) (cs : List Char) : List Char × List Char :=
-  (cs.takeWhile (!stop ·), cs.dropWhile (!stop ·))
+  spanAux stop cs []
 
 /-- An attribute's value after `=` and blanks, and the rest; `none` at the end of the text. -/
 def value (cs : List Char) : Option (String × List Char) :=
@@ -143,24 +154,29 @@ def value (cs : List Char) : Option (String × List Char) :=
 /-- The attributes of a start tag up to its `>`, whether it ended with `/>`, the first of two of
 one name kept, and the rest; `none` at the end of the text, where a browser drops the tag. Each
 round reads a character. -/
-def attrs : Nat → List Char → List Attr → Option (List Attr × Bool × List Char)
-  | 0, _, _ => none
-  | fuel + 1, cs, acc =>
+def attrs : Nat → List Char → List Attr → Std.HashSet String → Option (List Attr × Bool × List Char)
+  | 0, _, _, _ => none
+  | fuel + 1, cs, acc, seen =>
     match cs.dropWhile isWs with
     | [] => none
     | '>' :: rest => some (acc.reverse, false, rest)
     | '/' :: '>' :: rest => some (acc.reverse, true, rest)
-    | '/' :: rest => attrs fuel rest acc
+    | '/' :: rest => attrs fuel rest acc seen
     | c :: rest =>
       let (n, r) := span (fun c => isWs c || c == '/' || c == '>' || c == '=') rest
       let name := lowerName (c :: n)
-      let add (a : Attr) := if acc.any (·.name == name) then acc else a :: acc
+      let add (a : Attr) :=
+        if seen.contains name then (acc, seen) else (a :: acc, seen.insert name)
       match r.dropWhile isWs with
       | '=' :: r' =>
         match value (r'.dropWhile isWs) with
-        | some (v, r'') => attrs fuel r'' (add ⟨name, some v⟩)
+        | some (v, r'') =>
+          let (acc', seen') := add ⟨name, some v⟩
+          attrs fuel r'' acc' seen'
         | none => none
-      | r' => attrs fuel r' (add ⟨name, none⟩)
+      | r' =>
+        let (acc', seen') := add ⟨name, none⟩
+        attrs fuel r' acc' seen'
 
 /-- The text up to the end tag `</tag` of an element of raw text, and what follows it. -/
 def rawUntil (tag : String) : List Char → List Char → List Char × List Char
@@ -184,7 +200,8 @@ def tagName (cs : List Char) : String × List Char :=
   let (n, r) := span (fun c => isWs c || c == '/' || c == '>') cs
   (lowerName n, r)
 
-/-- The pieces of a text, newest first. Each round reads at least a character. -/
+/-- The pieces of a text, newest first. Each round reads at least a character, so `fuel` always
+exceeds the remaining character count and is passed directly to `attrs` in O(1). -/
 def pieces : Nat → List Char → List Piece → List Piece
   | 0, _, acc => acc
   | _, [], acc => acc
@@ -206,7 +223,7 @@ def pieces : Nat → List Char → List Piece → List Piece
     | '<' :: c :: rest =>
       if c.isAlpha then
         let (name, r) := tagName (c :: rest)
-        match attrs (r.length + 1) r [] with
+        match attrs (fuel + 1) r [] {} with
         | none => acc
         | some (as, selfClosing, r') =>
           let acc := .start name as selfClosing :: acc
@@ -279,20 +296,22 @@ def Builder.piece (p : Policy) (b : Builder) : Piece → Builder
 def prune (p : Policy) : Html → Html
   | .text s => .text s
   | .element tag as children =>
-    if p.keepsTag tag then .element tag (as.filter (p.keepsAttr tag)) (pruneAll p children)
-    else .fragment (pruneAll p children)
-  | .fragment children => .fragment (pruneAll p children)
+    if p.keepsTag tag then .element tag (as.filter (p.keepsAttr tag)) (pruneAll p children [])
+    else .fragment (pruneAll p children [])
+  | .raw .. => .empty
+  | .fragment children => .fragment (pruneAll p children [])
 where
-  pruneAll (p : Policy) : List Html → List Html
-    | [] => []
-    | h :: hs => prune p h :: pruneAll p hs
+  pruneAll (p : Policy) : List Html → List Html → List Html
+    | [], acc => acc.reverse
+    | h :: hs, acc => pruneAll p hs (prune p h :: acc)
 
 end Sanitize
 
 open Sanitize in
 /-- `html`, written by a user, as the elements and attributes of `p`. -/
 def sanitize (p : Policy) (html : String) : Html :=
-  let ps := (pieces (html.length + 1) html.toList []).reverse
+  let cs := html.toList
+  let ps := (pieces (cs.length + 1) cs []).reverse
   let b := ps.foldl (Builder.piece p) {}
   let b := b.closeTo b.stack.length
   prune p (.fragment b.top.reverse)

@@ -28,6 +28,12 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.OAuth.Callback.accepted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.OAuth.Callback.accepted
 
+/-- info: 'Lanes.OAuth.Callback.claim_ok_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.OAuth.Callback.claim_ok_iff
+
+/-- info: 'Lanes.OAuth.Callback.accepted_of_claim' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.OAuth.Callback.accepted_of_claim
+
 -- Lanes.Web.Auth.IdToken
 /-- info: 'Lanes.OAuth.IdToken.Accepted.issuer' does not depend on any axioms -/
 #guard_msgs in #print axioms Lanes.OAuth.IdToken.Accepted.issuer
@@ -91,36 +97,6 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Auth.Attempts.locked_stays' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Lanes.Auth.Attempts.locked_stays
 
-/-- info: 'Lanes.Auth.Sessions.length_start_le' depends on axioms: [propext] -/
-#guard_msgs in #print axioms Lanes.Auth.Sessions.length_start_le
-
-/-- info: 'Lanes.Auth.Sessions.live_open' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Auth.Sessions.live_open
-
-/-- info: 'Lanes.Auth.Sessions.start_kept_closed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Auth.Sessions.start_kept_closed
-
-/-- info: 'Lanes.Auth.Sessions.ids_starts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Auth.Sessions.ids_starts
-
-/-- info: 'Lanes.Auth.Sessions.live_close' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Auth.Sessions.live_close
-
-/-- info: 'Lanes.Auth.Session.expired_mono' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Auth.Session.expired_mono
-
-/-- info: 'Lanes.Auth.Sessions.length_close_le' depends on axioms: [propext] -/
-#guard_msgs in #print axioms Lanes.Auth.Sessions.length_close_le
-
-/-- info: 'Lanes.Auth.Sessions.accepts_iff' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Auth.Sessions.accepts_iff
-
-/-- info: 'Lanes.Auth.Sessions.sweep_ended' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Auth.Sessions.sweep_ended
-
-/-- info: 'Lanes.Auth.Sessions.Ended.run' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Auth.Sessions.Ended.run
-
 -- Lanes.Web.Auth.OAuth
 /-- info: 'Lanes.OAuth.same_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.OAuth.same_iff
@@ -158,12 +134,6 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.OAuth.Keys.claim_once' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.OAuth.Keys.claim_once
 
-/-- info: 'Lanes.OAuth.identity?_strip' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.OAuth.identity?_strip
-
-/-- info: 'Lanes.OAuth.identity?_withIdentity' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.OAuth.identity?_withIdentity
-
 -- Lanes.Web.Auth.Password
 /-- info: 'Lanes.Auth.Phc.parse?_encode' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Auth.Phc.parse?_encode
@@ -176,9 +146,6 @@ import Lanes.Web.Http.WebSocketSessionSound
 
 /-- info: 'Lanes.Auth.Password.verify_phc' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Auth.Password.verify_phc
-
-/-- info: 'Lanes.Auth.Password.verify_raw' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Auth.Password.verify_raw
 
 -- Lanes.Web.Auth.RowsSound
 /-- info: 'Lanes.Auth.Rows.Failures.bounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -195,6 +162,9 @@ import Lanes.Web.Http.WebSocketSessionSound
 
 /-- info: 'Lanes.Auth.Rows.Failures.locked_stays' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Auth.Rows.Failures.locked_stays
+
+/-- info: 'Lanes.Auth.Rows.Failures.lock_expires' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Auth.Rows.Failures.lock_expires
 
 /-- info: 'Lanes.Auth.Rows.Sessions.accepts_run' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Auth.Rows.Sessions.accepts_run
@@ -1132,6 +1102,21 @@ import Lanes.Web.Http.WebSocketSessionSound
 
 /-- info: 'Lanes.Http.Router.checkCsrf_cookie_none_keys' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Router.checkCsrf_cookie_none_keys
+
+/-- info: 'Lanes.Http.Router.checkCsrf_missing_origin_headers' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.checkCsrf_missing_origin_headers
+
+/-- info: 'Lanes.Http.Router.checkCsrf_anon_none_keys' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.checkCsrf_anon_none_keys
+
+/-- info: 'Lanes.Http.Router.checkCsrf_anon_missing_cookie' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.checkCsrf_anon_missing_cookie
+
+/-- info: 'Lanes.Http.Router.anonCsrf_verify_valid' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.anonCsrf_verify_valid
+
+/-- info: 'Lanes.Http.Router.anonCsrf_verify_expired' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.anonCsrf_verify_expired
 
 /-- info: 'Lanes.Http.Router.action_map_readOnly' does not depend on any axioms -/
 #guard_msgs in #print axioms Lanes.Http.Router.action_map_readOnly

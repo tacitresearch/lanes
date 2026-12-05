@@ -80,12 +80,13 @@ def homes : List (String × Package) := [
   ("Lanes/Lib/Time/Civil.lean", .model),
   ("Lanes/Lib/Time/Format.lean", .model),
   ("Lanes/Check/Search.lean", .model),
-  ("Lanes/Check/FuzzModel.lean", .model),
-  ("Lanes/Check/FuzzModelSound.lean", .model),
-  ("Lanes/Check/Lasso.lean", .model),
-  ("Lanes/Check/LassoSound.lean", .model),
   ("Lanes/Check/SearchSound.lean", .model),
   ("Lanes/Check/Fingerprint.lean", .model),
+  ("Lanes/Check/FingerprintSound.lean", .model),
+  ("Lanes/Check/Lasso.lean", .model),
+  ("Lanes/Check/LassoSound.lean", .model),
+  ("Lanes/Check/Dst.lean", .model),
+  ("Lanes/Check/DstSound.lean", .model),
   ("Lanes/Semantics/Refinement.lean", .model),
   ("Lanes/Semantics/Lts.lean", .model),
   ("Lanes/Semantics/Seq.lean", .model),
@@ -101,6 +102,7 @@ def homes : List (String × Package) := [
   ("Lanes/Lib/", .std),
   ("Lanes/Outside/IO/Environment.lean", .std),
   ("Lanes/Runtime/", .runtime),
+  ("Lanes/Lib/Time/IO/Clock.lean", .runtime),
   ("Lanes/Outside/IO/Clock.lean", .runtime),
   ("Lanes/Web/", .web),
   ("Lanes/Testing/", .web),
@@ -123,7 +125,8 @@ def home? (path : String) : Option Package :=
 /-- The module an `import` line names, if the line is one: `public import all Lanes.X` names
 `Lanes.X`. -/
 def imported? (line : String) : Option String :=
-  let words := (line.trimAscii.toString.splitOn " ").filter (· != "")
+  let words := (line.trimAscii.toString.split Char.isWhitespace).toList.map (·.toString)
+    |>.filter (· != "")
   let lead := words.takeWhile fun w => ["public", "private", "meta"].contains w
   match words.drop lead.length with
   | "import" :: rest =>

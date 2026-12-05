@@ -65,6 +65,7 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Lib/Crypto/Native.lean` | | A binding: OpenSSL against the Lean references, and Argon2id against RFC 9106 and the hashes and strings libsodium made (`LanesTests/Crypto.lean`) |
 | `Lanes/Lib/Crypto/Pbkdf2.lean` | | Not a format: through SCRAM, against RFC 7677 and libpq's recorded session (`LanesTests/Postgres.lean`) |
 | `Lanes/Lib/Crypto/PublicKey.lean` | `LanesTests/Signature.lean` | The DER of keys and signatures, written by `Lanes/Lib/Encoding/Der.lean`, against what the `openssl` command writes |
+| `Lanes/Lib/Crypto/Random.lean` | | Not a format: thin wrapper over `IO.getRandomBytes` into `ByteArray`, `Nat`, and `UInt64`, tested in `LanesTests/Clock.lean` |
 | `Lanes/Lib/Crypto/Sha1.lean` | | Not a format: FIPS 180-4's examples, and through RFC 6455's handshake example (`LanesTests/Oracle/WebSocket.lean`) |
 | `Lanes/Lib/Crypto/Sha256.lean` | | Not a format: FIPS 180-4's examples, and OpenSSL on thousands of inputs (`LanesTests/Crypto.lean`) |
 | `Lanes/Lib/Crypto/Sha512.lean` | | Not a format: FIPS 180-4's examples, as `openssl dgst` computes them (`LanesTests/Crypto.lean`) |

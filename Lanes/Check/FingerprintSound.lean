@@ -5,7 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Check.Fingerprint
-public import Lanes.Check.SystemSound
+public import Lanes.Check.SearchSound
 
 /-!
 # What a fingerprinted search reports is real
@@ -17,8 +17,7 @@ the state the replay reaches.
 
 - `fingerprint_violated`, `fingerprint_deadlock`, `fingerprint_witness`: the same statements as
   `search_violated`, `search_deadlock` and `search_witness`, for any hash.
-- `systemFingerprinted_violated`: a violation `Check.systemFingerprinted` reports is a run of the
-  semantics from the initial state, as `system_violated` says of `Check.system`.
+- `fingerprint_ok_spec`: the combined soundness statement directly over `Model.toSpecWith`.
 -/
 
 @[expose] public section
@@ -168,53 +167,7 @@ theorem report_witness {name : String} {t : Trace S L}
         exact ⟨(replay_valid ht').1, (replay_valid ht').2, p, hprop, hp⟩
       · simp at hsome
 
-namespace Search
-
-variable [Hashable S] {labelName : L → String}
-
-theorem foldl_expand (entries : List (S × Nat)) (st : Search S) :
-    entries.foldl (expand m props opts labelName) st =
-      (entries.map fun e => (e, successors m opts e.1)).foldl
-        (fun st (e, succs) => st.expandWith props opts labelName e succs) st := by
-  rw [List.foldl_map]
-  rfl
-
-theorem expandInTasks_eq : ∀ (fuel : Nat) (entries : List (S × Nat)) (st : Search S),
-    expandInTasks m props opts labelName fuel entries st =
-      entries.foldl (expand m props opts labelName) st
-  | 0, _, _ => rfl
-  | fuel + 1, entries, st => by
-    rw [expandInTasks]
-    split
-    · rename_i h
-      rw [List.isEmpty_iff.mp h]
-      rfl
-    · rw [expandInTasks_eq fuel, ← List.foldl_flatMap, Check.Search.flatMap_mapInTasks,
-        ← foldl_expand, ← List.foldl_append, List.take_append_drop]
-
-/-- Computing each level's successors in tasks changes nothing: the parallel run stores the same
-states, in the same order, with the same records, and so gives the same report. -/
-theorem runParallel_eq : ∀ (fuel : Nat) (st : Search S),
-    st.runParallel m props opts labelName fuel = st.run m props opts labelName fuel
-  | 0, _ => rfl
-  | fuel + 1, st => by
-    rw [runParallel, run]
-    split
-    · rfl
-    · rw [expandInTasks_eq, Array.foldl_toList, runParallel_eq fuel]
-
-end Search
-
 end Fingerprint
-
-/-- With `Options.tasks` the fingerprinted search is the same function. -/
-theorem fingerprint_tasks [Hashable S] {props : List (Property S)} {opts : Options S}
-    {labelName : L → String} {actions : List String} :
-    fingerprint m props opts labelName actions =
-      ((Fingerprint.Search.start m props opts actions).run m props opts labelName
-        (opts.maxStates + 1)).report m props opts := by
-  unfold fingerprint
-  split <;> simp only [Fingerprint.Search.runParallel_eq]
 
 variable [Hashable S] {props : List (Property S)} {opts : Options S} {labelName : L → String}
   {actions : List String}
@@ -248,41 +201,55 @@ theorem fingerprint_fingerprinted :
     (fingerprint m props opts labelName actions).fingerprinted = true :=
   rfl
 
-variable {σ : Signature} {sys : System σ} {D : Type}
-
-/--
-A violation `Check.systemFingerprinted` reports is real, whatever the hashes: the events of its
-trace are a run of the semantics from the initial state, and the named property is false in the
-state they reach.
--/
-theorem systemFingerprinted_violated [σ.Inspect] [sys.Inspect] [Hashable D] (sc : Scenario σ D)
-    (props : List (Property (World sys D))) (opts : Options (World sys D)) {name : String}
-    {t : Trace (World sys D) (Event σ)}
-    (h : (systemFingerprinted sys sc props opts).failure = some (.violated name t)) :
-    (SysState.init sys sc.env).run sc.env t.labels = some t.last.state ∧
+/-- A violation reported by `Check.fingerprint` reaches a violating state in
+`m.toSpecWith opts.constraint`. -/
+theorem fingerprint_violated_spec {name : String} {t : Trace S L}
+    (h : (fingerprint m props opts labelName actions).failure = some (.violated name t)) :
+    t.Valid m ∧ (m.toSpecWith opts.constraint).Reachable t.last ∧
       ∃ p, .always name p ∈ props ∧ p t.last = false := by
-  simp only [systemFingerprinted, Report.map, Option.map_eq_some_iff] at h
-  obtain ⟨failure, hsearch, hmap⟩ := h
-  cases failure with
-  | deadlock t₀ => simp at hmap
-  | unreached names => simp at hmap
-  | violated name₀ t₀ =>
-    simp only [Failure.violated.injEq] at hmap
-    obtain ⟨rfl, rfl⟩ := hmap
-    obtain ⟨⟨hinit, hsteps⟩, _, p', hp', hfalse⟩ := fingerprint_violated hsearch
-    obtain ⟨prop, hprop, hprop'⟩ := List.mem_map.mp hp'
-    rw [Trace.last_map, Trace.labels_map]
-    have hstart : t₀.init.world.state = SysState.init sys sc.env := by
-      rw [mem_model_init.mp hinit]
-      rfl
-    refine ⟨?_, ?_⟩
-    · rw [← hstart]
-      exact run_of_steps t₀.init t₀.steps hsteps
-    · cases prop with
-      | sometimes n q => simp at hprop'
-      | always n q =>
-        simp only [Property.always.injEq] at hprop'
-        obtain ⟨rfl, rfl⟩ := hprop'
-        exact ⟨q, hprop, hfalse⟩
+  obtain ⟨hval, hreach, hp⟩ := fingerprint_violated h
+  exact ⟨hval, (m.reachable_iff_toSpecWith opts.constraint t.last).mp hreach, hp⟩
+
+/-- A deadlock reported by `Check.fingerprint` reaches a deadlocked state in
+`m.toSpecWith opts.constraint`. -/
+theorem fingerprint_deadlock_spec {t : Trace S L}
+    (h : (fingerprint m props opts labelName actions).failure = some (.deadlock t)) :
+    t.Valid m ∧ (m.toSpecWith opts.constraint).Reachable t.last ∧
+      (∀ l s, ¬(m.toSpecWith opts.constraint).Tr t.last l s) ∧
+      opts.terminal t.last = false := by
+  obtain ⟨hval, hreach, hstuck, hterm⟩ := fingerprint_deadlock h
+  refine ⟨hval, (m.reachable_iff_toSpecWith opts.constraint t.last).mp hreach, ?_, hterm⟩
+  intro l s htr
+  have := hstuck l s htr.1
+  rw [htr.2] at this
+  cases this
+
+/-- A witness reported by `Check.fingerprint` reaches a witnessing state in
+`m.toSpecWith opts.constraint`. -/
+theorem fingerprint_witness_spec {name : String} {t : Trace S L}
+    (h : (name, t) ∈ (fingerprint m props opts labelName actions).witnesses) :
+    t.Valid m ∧ (m.toSpecWith opts.constraint).Reachable t.last ∧
+      ∃ p, .sometimes name p ∈ props ∧ p t.last = true := by
+  obtain ⟨hval, hreach, hp⟩ := fingerprint_witness h
+  exact ⟨hval, (m.reachable_iff_toSpecWith opts.constraint t.last).mp hreach, hp⟩
+
+/-- Soundness of `Check.fingerprint` directly over `Model.toSpecWith`: the report is always marked
+`fingerprinted = true` (never claiming an exhaustive pass), and every reported violation, deadlock,
+or witness is genuinely reachable in `m.toSpecWith opts.constraint`. -/
+theorem fingerprint_ok_spec :
+    let r := fingerprint m props opts labelName actions
+    r.fingerprinted = true ∧
+    (∀ name t, r.failure = some (.violated name t) →
+      t.Valid m ∧ (m.toSpecWith opts.constraint).Reachable t.last ∧
+        ∃ p, .always name p ∈ props ∧ p t.last = false) ∧
+    (∀ t, r.failure = some (.deadlock t) →
+      t.Valid m ∧ (m.toSpecWith opts.constraint).Reachable t.last ∧
+        (∀ l s, ¬(m.toSpecWith opts.constraint).Tr t.last l s) ∧
+        opts.terminal t.last = false) ∧
+    (∀ name t, (name, t) ∈ r.witnesses →
+      t.Valid m ∧ (m.toSpecWith opts.constraint).Reachable t.last ∧
+        ∃ p, .sometimes name p ∈ props ∧ p t.last = true) :=
+  ⟨fingerprint_fingerprinted, fun _ _ h => fingerprint_violated_spec h,
+   fun _ h => fingerprint_deadlock_spec h, fun _ _ h => fingerprint_witness_spec h⟩
 
 end Lanes.Check

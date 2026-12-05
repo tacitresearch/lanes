@@ -258,7 +258,8 @@ theorem parseCookies_cookieHeader {pairs : List (String × String)}
 
 theorem Request.sameOrigin_iff (r : Request) (origin : String) :
     r.sameOrigin origin = true
-      ↔ (r.headerValues "origin" = [] ∨ r.headerValues "origin" = [origin])
+      ↔ (r.headerValues "origin" ≠ [] ∨ r.headerValues "sec-fetch-site" ≠ [])
+        ∧ (r.headerValues "origin" = [] ∨ r.headerValues "origin" = [origin])
         ∧ (r.headerValues "sec-fetch-site" = []
           ∨ r.headerValues "sec-fetch-site" = ["same-origin"]
           ∨ r.headerValues "sec-fetch-site" = ["none"]) := by
