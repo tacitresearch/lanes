@@ -1,79 +1,27 @@
-# Lanes
+# Lean on Lanes
 
-**Full-stack, formally verified web applications in Lean 4.**
+**Build full-stack, formally verified software in Lean 4.**
 
-Lanes is a web framework, database layer, and verified runtime for Lean 4. You write your
-application's tables, `SERIALIZABLE` transactions, typed HTML views, and routes as pure Lean
-code, and Lanes runs them on a native per-core event-loop server backed by PostgreSQL or SQLite
-— with outbox jobs, live-updating routes, auth, WebSockets, S3, and Redis built in.
+Lean on Lanes is a web framework, typed database layer, and verified runtime for Lean 4. You write
+your tables, `SERIALIZABLE` transactions, routes, and optional HTML views as pure Lean code; Lanes
+runs them on a native per-core event-loop server backed by PostgreSQL, SQLite, or memory — with
+outbox jobs, live-updating routes, auth, WebSockets, S3, and Redis built in.
 
-Because your logic is pure and deterministic, the **exact code you deploy** is checked by a
-counterexample finder (`FindDb`), explored by a model checker (`Check.Search`), and proved
-correct with Lean's kernel (`txn_wp`) — no separate spec language, no runtime ORM magic, and
-no TypeScript build step.
+Because your application logic is pure and zero-IO, the **exact code you deploy** is type-checked,
+tested with a counterexample finder (`FindDb`), explored by a model checker (`Check.Search`), and
+proved correct by Lean's kernel (`txn_wp`). It is built for software that agents write faster than
+people can review: invariants, authorization rules, and schema migrations are machine-checked
+alongside the code that runs.
 
-It is built for software that agents write and people must be able to trust: an agent can write
-code faster than anyone can review it, so business invariants, authorization rules, and schema
-migrations are machine-checked alongside the code that runs.
+> Status: early preview (`0.0.4`, preparing for `0.1`). Open work is tracked in GitHub issues;
+> accepted design limits live in `docs/CLAIMS.md`.
 
-> Status: early preview (`0.0.4`, actively reshaping toward `0.1`). See [Status](#status).
-
-## The architecture
-
-A Lanes application is a **stateless native binary** backed by a database (PostgreSQL in
-production, SQLite for single-node apps, or `--memory` for instant tests):
-
-```
-                       browser / API client
-                        │                 ▲
-              HTTP / WS │                 │ HTML (htmx + live.js) / JSON / SSE
-                        ▼                 │
-           ┌────────────────────────────────────────┐
-           │  Per-core HTTP server (epoll / kqueue) │
-           │  typed routes · cookies · CSRF · TLS   │
-           └───────────────────┬────────────────────┘
-                               │
-                 pure Txn / Query (zero IO)
-                               │
-           ┌───────────────────▼────────────────────┐
-           │      PostgreSQL / SQLite / Memory      │
-           │   SERIALIZABLE · outbox jobs · LIVE    │
-           └───────────────────┬────────────────────┘
-                               │
-               committed jobs  │  commit footprints
-                               ▼
-           ┌──────────────────────┐  ┌────────────────────────┐
-           │  Outbox Job Worker   │  │  Live Routes (SSE)     │
-           │  at-least-once HTTP  │  │  auto-refreshes views  │
-           └──────────────────────┘  └────────────────────────┘
-```
-
-1. **Pure `SERIALIZABLE` transactions (`Lanes/Db/`):** Every write is one pure `Db.Txn` over
-   typed `lanes_data` tables, executed at `SERIALIZABLE` isolation and retried automatically on
-   serialization conflict. Zero hidden ORM callbacks, zero lazy N+1 queries, zero IO in logic.
-2. **Server-rendered typed HTML (`Lanes/Web/Html/`):** Write JSX-style HTML components directly
-   inside `.lean` files (`open scoped Lanes.Html`) — zero codegen, zero second LSP, typed
-   `htmx` attributes from `Http.Route`, and a formally proved XSS escaping theorem
-   (`Lanes/Web/Html/BasicSound.lean`).
-3. **Stateless real-time UI (`docs/LIVE.md`):** Mark a query as a live route. Whenever any
-   server commits a transaction touching what a page read, Lanes notifies watching browsers over
-   SSE so the view refreshes automatically — without holding per-tab stateful processes in RAM.
-4. **Transactional outbox jobs (`Lanes/Db/Jobs.lean`, `Lanes/Db/Worker.lean`):** External side
-   effects (payments, emails, webhooks) are written as job rows inside the same database
-   transaction; a background worker executes them with leases, exponential backoff, and
-   idempotency keys.
-5. **Universal infrastructure protocols built in (`Lanes/Services/`):** Pure-Lean PostgreSQL
-   wire protocol (SCRAM-SHA-256, TLS, `LISTEN/NOTIFY`, schema verification on startup), SQLite,
-   S3 (SigV4), Redis (RESP), OAuth 2.0 / OIDC, Argon2id passwords, and WebSockets (`Http.Hub`).
-
-`docs/ARCHITECTURE.md` maps every package and how the layers fit.
-
-## An app in four pieces
+## What it looks like
 
 From `examples/counter`:
 
 ```lean
--- 1. Declare your table and pure transaction (Counter/Domain.lean)
+-- 1. Table and pure SERIALIZABLE transaction (Counter/Domain.lean)
 lanes_data structure Count where
   name : String
   value : Int64
@@ -91,7 +39,7 @@ def handler (config : Config) : Handler Request Response where
       else return ⟨c.value, false⟩
     | .read => read.txn
 
--- 2. Render typed, XSS-proved HTML with typed routes (Counter/Web.lean)
+-- 2. Typed HTTP edge with XSS-proved HTML or JSON (Counter/Web.lean)
 def CounterView (response : Response) : Html :=
   <div id="counter">
     <p>{s!"Count: {response.value}"}</p>
@@ -101,7 +49,7 @@ def CounterView (response : Response) : Html :=
     </form>
   </div>
 
--- 3. Prove the invariant over every transaction and every store run (Proofs/Domain.lean)
+-- 3. Kernel proof over every transaction and every store run (Proofs/Domain.lean)
 theorem preserves : Preserves (handler config) (Within config) :=
   Preserves.of_queries (queries config) fun _ q hq db hw => by
     cases q with
@@ -111,8 +59,8 @@ theorem preserves : Preserves (handler config) (Within config) :=
       grind [Within, Count.Within, ofNat_within]
 ```
 
-And before you even write a proof, `lake exe check find` searches for counterexamples across
-databases and transactions in seconds. Change `<` to `≤` in `Counter/Domain.lean` and run it:
+Before you write a proof, `lake exe check find` searches for counterexamples across databases and
+transactions in seconds. Change `<` to `≤` in `Counter/Domain.lean` and it prints the exact trace:
 
 ```
 before:
@@ -124,101 +72,112 @@ broken: every count is within the limit
 FAIL (check) every transaction keeps every count within the limit
 ```
 
-## Verification, from fastest to strongest
+## Architecture
 
-- **Type checker:** Refuses IO inside `Txn`/`Query`, catches broken route links and mismatched
-  HTTP methods in `Hx.request`, and enforces exhaustive `match`es at protocol seams.
-- **Pure loopback tests (`Http.RouterLoopback`):** Drive full HTTP/HTML/DB flows
-  in memory with zero sockets and deterministic clocks.
-- **Counterexample finder (`FindDb`) & model checker (`Check.Search`):** Exhaustively test
-  transactions, migrations, and outbox worker interleavings (with lost commits, retries, and
-  restarts) and print concrete failing traces.
-- **Machine-checked proofs (`txn_wp`, `Lanes.Proofs`):** Prove invariants for *all* inputs, *all*
-  database sizes, and *all* concurrent `SERIALIZABLE` runs — checked by Lean's kernel with
-  axiom gates (`Tests/Axioms/`) allowing only Lean's three standard axioms.
+A Lanes application is a **stateless native binary** with a hard boundary between a thin trusted IO
+edge, pure verified application logic, and a durable database:
 
-## What is proved, checked, tested and trusted
+```
+  TRUSTED EDGE (IO / C)          PURE CORE (proved & checked)          DURABLE STATE
+  ─────────────────────          ────────────────────────────          ─────────────
+  HTTP / WS / CLI ──parse──►  Router · Handler · Txn / Query  ──SERIALIZABLE──►  PostgreSQL /
+  (per-core loop,             • auth, CSRF, body limits         (auto-retry      SQLite / Memory
+   TLS, bounded gate)         • zero IO, total functions         on conflict)          │
+                              • proved invariants (txn_wp)                             │ commit
+                                                                   ┌───────────────────┴───────────────────┐
+                                                                   ▼                                       ▼
+                                                            Outbox Job Rows                        Commit Footprints
+                                                                   │                                       │
+                                                          Jobs Worker (leases,                     Live Watches (SSE)
+                                                          idempotency keys)                        (tells clients to refetch)
+                                                                   ▼
+                                                      External Services (HTTP, S3,
+                                                       Redis, webhooks, payments)
+```
 
-Every claim, with its theorem, check, test, and accepted limits, is one line of `docs/CLAIMS.md`.
-In short:
+- **One `SERIALIZABLE` transaction, zero IO in logic:** Every write is one pure `Db.Txn` over typed
+  `lanes_data` tables, retried automatically on serialization conflict. Because the middle column
+  performs no IO and sees serialized database state, `Http.RouterLoopback`, `FindDb`,
+  `Check.Search`, and Lean's kernel (`txn_wp`) all run the exact code that serves traffic.
+- **Post-commit effects and stateless live UI:** External side effects (payments, emails, webhooks)
+  are written as outbox job rows (`Lanes/Db/Jobs.lean`, `Lanes/Db/Worker.lean`) in the same
+  transaction and executed with leases and idempotency keys. Live routes (`docs/LIVE.md`) broadcast
+  commit footprints so watching browsers refetch over SSE without per-tab server state.
+- **Scales cleanly to any app shape:** Works for background workers, JSON APIs, SQLite tools, or
+  full-stack web apps with typed HTML templates (`open scoped Lanes.Html`). Start with one
+  `Domain.lean` and compose features with `Db.Program.combine`, `Db.Preserves.sum`, and
+  `Http.Router.mount` (`docs/APP_LAYOUT.md`).
+- **Opt-in infrastructure protocols:** Pure-Lean PostgreSQL wire protocol (SCRAM-SHA-256, TLS,
+  `LISTEN/NOTIFY`, startup schema & index verification), SQLite, S3 (SigV4), Redis (RESP),
+  OAuth 2.0 / OIDC, Argon2id passwords, and WebSockets (`Http.Hub`) — you only link what you import
+  (`Lanes/Services/README.md`).
 
-- **Proved** (each with an axiom gate in `Tests/Axioms/`):
-  - `Db.Memory` meets the store contract (`Memory.keeps`), and `Db.invariant` lifts any
-    per-transaction invariant to every run of the store model (including retries, restarts, and
-    lost `COMMIT`s).
-  - Outbox jobs satisfy at-least-once delivery under fairness and steady store/clock assumptions
-    (`Jobs.Contract.worker_atLeastOnce`), multi-worker lease mutual exclusion
-    (`Worker.two_workers_mutex`), live-route bounded recheck liveness
-    (`Live.recheck_notifies_within_interval`), and contiguous sequenced tables
-    (`Sequenced.wp_sequence_contiguous`).
-  - `Lanes.Html` escaping and URL scheme sanitization (`Html.lex_render`, `Html.safeUrl_scheme`)
-    prevent markup injection and `javascript:`/`data:` URLs.
-  - Typed routes and `Http.Router` guards round-trip and enforce body limits, auth, and CSRF
-    (`Route.match?_link`, `Router.guard_maxBody`, `Router.guard_requires_auth`,
-    `Router.guard_enforces_csrf`).
-  - HTTP wire parsing, gate admission (`Gate.admit_bounded`, `Gate.receive_bounded`,
-    `Gate.expire_bounded`), offload scheduling, OAuth state single-use (`Used.accepted_once`),
-    signed and encrypted tokens/cookies, WebSocket framing, bounded pub/sub `Http.Hub`, and
-    model-checker safety & liveness completeness (`Check.system_sound`, `Check.live_sound`).
-- **Model-checked:** Example workflows, migrations, and multi-client interleavings on bounded
-  instances (`FindDb`, `FindMigration`, `Check.Search`).
-- **Tested & fuzzed against oracles:** Protocol parsers and service models are tested against
-  reference implementations (Go, Python, real PostgreSQL, Redis, Moto/S3) in `oracles/README.md`,
-  and nightly mutation tests (`scripts/mutants.py`) verify claims catch injected bugs.
-- **Trusted:** The IO adapters, per-core loop, and C bindings — about 12,000 lines as `lake exe lanes stats` prints it —
-  plus PostgreSQL and SQLite matching their store models. `TRUSTED.md` lists every trusted file
-  with why it is trusted and how it is tested.
+`docs/ARCHITECTURE.md` maps every package and how the layers fit.
+
+## What is proved vs. trusted
+
+Verification runs from fastest feedback to strongest guarantee:
+
+1. **Type checker:** Refuses IO inside `Txn`/`Query`, catches broken route links at compile time,
+   and enforces exhaustive `match`es at protocol seams.
+2. **Pure loopback (`Http.RouterLoopback`):** Drives full HTTP/HTML/DB flows in memory with zero
+   sockets and deterministic clocks.
+3. **Counterexample finder & model checker (`FindDb`, `FindMigration`, `Check.Search`, `Lasso`):**
+   Exhaustively tests transactions, migrations, and outbox interleavings (with lost commits,
+   retries, and restarts) and prints failing traces.
+4. **Kernel proofs (`txn_wp`, `Lanes.Proofs`):** Proves invariants for *all* inputs, database
+   sizes, and concurrent `SERIALIZABLE` runs — gated in `Tests/Axioms/` to Lean's three standard
+   axioms with zero `sorry`.
+
+Every framework claim — with its theorem, check, test, and accepted limits — is one line in
+`docs/CLAIMS.md`. In short:
+
+- **Proved in Lanes itself:** Store-contract lifting (`Memory.keeps`, `Db.invariant`), outbox
+  at-least-once delivery under fairness and steady store/clock assumptions
+  (`Jobs.Contract.worker_atLeastOnce`), multi-worker lease mutual exclusion
+  (`Worker.two_workers_mutex`), live-route bounded recheck liveness
+  (`Live.recheck_notifies_within_interval`), contiguous sequenced tables
+  (`Sequenced.wp_sequence_contiguous`), HTML escaping and URL sanitization (`Html.lex_render`,
+  `Html.safeUrl_scheme`), route round-trips and router body/auth/CSRF guards (`Route.match?_link`,
+  `Router.guard_maxBody`, `Router.guard_requires_auth`, `Router.guard_enforces_csrf`), HTTP wire
+  parsing, bounded gate admission (`Gate.admit_bounded`, `Gate.receive_bounded`,
+  `Gate.expire_bounded`), S3 multipart failure safety (`S3.Multipart.Flow.failed_makes_nothing`),
+  OAuth single-use state (`Used.accepted_once`), signed/encrypted tokens, WebSocket framing,
+  bounded `Http.Hub`, and model-checker safety & liveness soundness (`Check.system_sound`,
+  `Check.live_sound`).
+- **Checked against oracles & mutants:** Parsers and service models are fuzzed and replayed against
+  Go, Python, real PostgreSQL, Redis, and Moto/S3 (`oracles/README.md`), and nightly mutation runs
+  (`scripts/mutants.py`) verify claims catch injected bugs.
+- **Trusted computing base:** The IO adapters, per-core event loop, and C bindings — about 12,000 lines as `lake exe lanes stats` prints it —
+  plus PostgreSQL and SQLite matching their store models. Every trusted file, why it is trusted,
+  and how it is tested is listed in `TRUSTED.md`.
 
 ## Performance
 
-On a 64-vCPU Linux machine (32 CPUs pinned to the server, 16 to PostgreSQL 16.15, 16 to the load
-generator, 256 connections, pool of 64), one Lanes process on 32 loops (`lanes-db-read`) served
-**122,933 database reads/s on 11.0 cores** (89.3 µs server CPU/req; 127,164 reads/s at 64
-connections) where Go (`net/http` + `pgxpool`, `go-db-read`) served **130,396 reads/s on 25.1
-cores** (192.3 µs/req, ~2.2× more server CPU per request). On `SERIALIZABLE` writes
-(`lanes-db-write`), Lanes served **32,024 writes/s on 4.2 cores** (132.5 µs/req) against Go's
-**32,552 writes/s on 8.1 cores** (249.9 µs/req), and with no database operations (`lanes-handler`)
-**1,330,566 req/s** at 256 connections (23.8 µs/req) against Go's **418,808 req/s** (50.8 µs/req).
-`bench/README.md` has the methodology, settings, and full numbers.
+Measured on a 64-vCPU Linux machine (32 CPUs for the server, 16 for PostgreSQL 16.15, 16 for the
+load generator, 256 connections, pool of 64; full methodology and tables in `bench/README.md`):
 
-## Examples
-
-`examples/README.md` lists every example. The flagship is `examples/rookery`, a multi-user
-social network for browsers (HTML forms + `live.js` live timeline) and bots (JSON API + bearer tokens) on
-PostgreSQL, with Argon2id passwords, CSRF protection, rate limits, and proved invariants:
-
-```bash
-cd examples/rookery
-lake build && lake test
-../../scripts/with-postgres lake test                          # live HTTP + PostgreSQL tests
-PGHOST=... PGUSER=... lake exe rookery 8080 rookery.secrets    # serves http://127.0.0.1:8080
-```
-
-Other examples show transactional outbox payments (`examples/payments`), live sequenced chat
-(`examples/chat`), and the minimal starter (`examples/counter`).
+| Workload (`SERIALIZABLE`, 256 conns) | Lanes (32 loops) | Go (`net/http` + `pgxpool`) | Server CPU / req |
+| --- | ---: | ---: | --- |
+| DB reads (`lanes-db-read`) | **122,933 req/s** (11.0 cores) | 130,396 req/s (25.1 cores) | **89.3 µs** vs 192.3 µs (~2.2× less) |
+| DB writes (`lanes-db-write`) | **32,024 req/s** (4.2 cores) | 32,552 req/s (8.1 cores) | **132.5 µs** vs 249.9 µs (~1.9× less) |
+| Pure HTTP (`lanes-handler`) | **1,330,566 req/s** | 418,808 req/s | **23.8 µs** vs 50.8 µs (~2.1× less) |
 
 ## Quick start
 
-Scaffold a new verified app and run it in memory:
+Prerequisites: [elan](https://github.com/leanprover/elan) (installs Lean 4 and Lake) and a C
+compiler (`build-essential` on Linux, `xcode-select --install` on macOS). OpenSSL ships with Lean's
+toolchain.
+
+Create a Lean package, pin the matching toolchain from `lean-toolchain`, and require `lanes` in
+`lakefile.toml`:
 
 ```bash
-git clone https://github.com/tacitresearch/lanes
-cd lanes
-lake exe lanes new my-app --dir ../my-app
-cd ../my-app
-lake test                  # builds Lanes and the app, runs checks, finder, and proofs
-lake exe my-app --memory   # serves http://127.0.0.1:8080
+lake init my-app
+cd my-app
 ```
 
-The first build compiles Lanes from source (~10 minutes on 4 cores; incremental builds take
-seconds). Prerequisites: [elan](https://github.com/leanprover/elan) (installs Lean 4 and Lake)
-and a C compiler (`build-essential` on Linux, `xcode-select --install` on macOS). OpenSSL ships
-with Lean's toolchain.
-
-To persist state across restarts, pass PostgreSQL (`PGHOST=localhost PGUSER=postgres lake exe
-my-app`) or SQLite (`DATABASE_URL=sqlite:app.db` in an app linking `Lanes.Services.Sqlite`).
-
-### Using Lanes as a dependency
+Add Lanes to `lakefile.toml`:
 
 ```toml
 [[require]]
@@ -227,30 +186,57 @@ git = "https://github.com/tacitresearch/lanes"
 rev = "v0.0.4"
 ```
 
-What to import:
+Then fetch Lanes and verify:
 
-- `import Lanes`: the web framework, HTML macros, `Http.RouterLoopback`, database layer, and proof
-  helpers (imports `Std` only).
-- `import Lanes.Services.Postgres` (or `Sqlite`, `S3`, `Redis`, `Oidc`): opt-in services
-  (`Lanes/Services/README.md`).
-- `import Lanes.Testing`: test helpers, browser harness, fakes, and counterexample search (tests only).
-- `import Lanes.Proofs` / `import Lanes.Semantics`: framework soundness theorems for proof files.
+```bash
+lake update
+lake exe lanes lint
+```
 
-## Status
+`lake update` fetches the full package — including `docs/APP_LAYOUT.md`, `AGENTS.md`, and
+`examples/` — into `.lake/packages/lanes/`, so both people and coding agents have the layout,
+rules, and `lake exe lanes lint` available immediately. The first build compiles Lanes from source
+(~10 minutes on 4 cores; incremental builds take seconds, and Lake's local artifact cache shares
+outputs across projects on the same machine).
 
-Preview (`0.0.4`), actively moving toward a clean `0.1` API. Open work and known limits are
-tracked as GitHub issues (`known-limit` label); accepted design limits are listed in
-`docs/CLAIMS.md`.
+To scaffold a full starter app with `App` / `Proofs` / `Test` libraries, migrations, and a
+Dockerfile directly from the dependency, run `lake exe lanes new my-app --dir ../my-app`.
 
-- `CONTRIBUTING.md` — how to contribute
-- `AGENTS.md` — engineering rules, conventions, and verification commands
-- `SECURITY.md` — reporting vulnerabilities (a theorem that states less than the docs claim
-  counts as one)
-- `docs/ARCHITECTURE.md`, `docs/APP_LAYOUT.md`, `docs/CLAIMS.md`, `docs/DEPLOY.md`, `TRUSTED.md` — architecture,
-  application layout, evidence, deployment, and trusted computing base
-- `docs/api/README.md` — doc-gen4 API reference
+### What to import
 
-To build and verify Lanes itself:
+- `import Lanes` — web framework, HTML templates, `Http.RouterLoopback`, typed DB layer, and proof
+  helpers (`Std` only).
+- `import Lanes.Services.Postgres` (or `Sqlite`, `S3`, `Redis`, `Oidc`) — opt-in infrastructure
+  drivers (`Lanes/Services/README.md`).
+- `import Lanes.Testing` — fakes, scripted browser, and `FindDb` counterexample search (tests only).
+- `import Lanes.Proofs` / `import Lanes.Semantics` — framework soundness theorems for proof files.
+
+## Examples
+
+Each example in `examples/` is a standalone Lake package (see `examples/README.md` for reading
+order):
+
+| Example | What it shows |
+| --- | --- |
+| `examples/counter` | Minimal starter: `lanes_data` table, `Txn`/`Query`, `FindDb`, `txn_wp` proof, HTML edge |
+| `examples/chat` | Live-updating room on a sequenced table (`Db.Sequenced`, `LISTEN/NOTIFY`, SSE) |
+| `examples/payments` | Transactional outbox charging Stripe at most once, proved against a payment model |
+| `examples/rookery` | Flagship social network: browser HTML + `live.js` timeline, JSON bot API, Argon2id, CSRF, rate limits, and proved invariants on PostgreSQL |
+
+Run any example with `lake build && lake test` (or `../../scripts/with-postgres lake test` from
+inside its directory to run its live PostgreSQL tests).
+
+## Further reading
+
+- `docs/ARCHITECTURE.md` — execution model and package map
+- `docs/APP_LAYOUT.md` — recommended directory layout and modular composition
+- `docs/CLAIMS.md` — every proved claim, check, test, and accepted limit
+- `TRUSTED.md` — every trusted IO, C, and macro file with line counts and gaps
+- `docs/DEPLOY.md`, `docs/LIVE.md`, `docs/RELEASING.md` — deployment, live routes, and releases
+- `docs/api/README.md` — building the doc-gen4 API reference
+- `AGENTS.md`, `CONTRIBUTING.md`, `SECURITY.md` — engineering rules, contributing, and security
+
+### Developing Lanes
 
 ```bash
 lake build --wfail
