@@ -13,7 +13,7 @@ that reads every byte whatever it finds, and hex (`Bytes.hex`, from
 `Lanes/Lib/Encoding/Digits.lean`).
 
 These are the references: programs use OpenSSL's (`hmac`, `Bytes.same`,
-`Lanes/Lib/Crypto/Native.lean`), and `Tests/Crypto.lean` checks they agree. Tested against RFC 4231.
+`Lanes/Lib/Crypto/Native.lean`), and `LanesTests/Crypto.lean` checks they agree. Tested against RFC 4231.
 -/
 
 @[expose] public section

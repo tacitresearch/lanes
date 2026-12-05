@@ -25,12 +25,12 @@ Status: **checked: model plus oracle**.
   `oracles/postgres/`, which
   `lake test` checks again; CI runs it nightly on the distribution's PostgreSQL 16 and on
   16.16, 17.12 and 18.7 built from pinned source (`oracles/postgres/build.sh`). The messages and the connection are also tested
-  against sessions recorded from PostgreSQL 16 and psql 16 (`Tests/Postgres.lean`). The
+  against sessions recorded from PostgreSQL 16 and psql 16 (`LanesTests/Postgres.lean`). The
   connection strings and service files are compared with libpq 18 on generated ones
-  (`oracles/libpq`, `Tests/Oracle/Libpq.lean`).
+  (`oracles/libpq`, `LanesTests/Oracle/Libpq.lean`).
   The client, its TLS, its pool and the jobs worker are tested live against a PostgreSQL 16
-  with TLS that `scripts/with-postgres --tls` makes (`Tests/PostgresLive.lean`,
-  `Tests/PostgresTls.lean`, `Tests/Worker.lean`), nightly in `.github/workflows/services.yml`.
+  with TLS that `scripts/with-postgres --tls` makes (`LanesTests/PostgresLive.lean`,
+  `LanesTests/PostgresTls.lean`, `LanesTests/Worker.lean`), nightly in `.github/workflows/services.yml`.
 
 ## What is assumed of PostgreSQL
 

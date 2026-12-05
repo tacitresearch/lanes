@@ -12,8 +12,8 @@ channel binding sends (`Lanes/Lib/Crypto/Certificate.lean`) when the certificate
 one of them. What is hashed is public, so a timing side channel here gives nothing away. SHA-384
 is SHA-512 from other initial words, cut to 48 bytes.
 
-Tested against the NIST examples and against `openssl dgst` (`Tests/Crypto.lean`,
-`Tests/PostgresTls.lean`). That it is SHA-512 is not proved; that a digest is 64 or 48 bytes is.
+Tested against the NIST examples and against `openssl dgst` (`LanesTests/Crypto.lean`,
+`LanesTests/PostgresTls.lean`). That it is SHA-512 is not proved; that a digest is 64 or 48 bytes is.
 -/
 
 @[expose] public section

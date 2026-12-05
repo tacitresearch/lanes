@@ -178,42 +178,42 @@ the axiom gate that lists its theorems.
 
 - **Specification model and semantics**: pure transition systems, `SysState.step`, and environment
   models for checking handlers beside external service models. `Lanes/Core/`, `Lanes/Proof/`.
-  Gates: `Tests/Axioms/Core.lean`, `Tests/Axioms/Proof.lean`.
+  Gates: `LanesTests/Axioms/Core.lean`, `LanesTests/Axioms/Proof.lean`.
 - **Composition: joins**: `System.join` makes two systems one, routing an output of one to the
   other as a message. `Lanes/Core/Join.lean`, `Lanes/Proof/{JoinSound,MapIOSound}.lean`. Gate:
-  `Tests/Axioms/Proof.lean`.
+  `LanesTests/Axioms/Proof.lean`.
 - **The gate and the HTTP server**: the gate decodes each request into an input, arms its
   deadline, and answers with the store's response or `504`. Connections, streams, WebSockets,
   `Http.Hub`, TLS and the operators' pages are around it. `Lanes/Web/Http/`, `Lanes/Web/IO/`.
-  Gate: `Tests/Axioms/Web.lean`.
+  Gate: `LanesTests/Axioms/Web.lean`.
 - **Pages, sessions and sign-in**: typed routes, forms, HTML with a template macro, cookies,
   signed tokens, password hashes, sessions, and sign-in by OAuth 2.0 and OpenID Connect.
   `Lanes/Web/Http/{Route,Cookie}.lean`, `Lanes/Web/Html/`, `Lanes/Web/Auth/`,
-  `Lanes/Web/IO/SignIn.lean`. Gate: `Tests/Axioms/Web.lean`.
+  `Lanes/Web/IO/SignIn.lean`. Gate: `LanesTests/Axioms/Web.lean`.
 - **Adapters and models of external services**: what a system does not contain reaches it
   through outputs and inputs. An adapter is a model of the outside (`Outside`) and a handler that
   only performs. `Lanes/Outside/`, `Lanes/Web/IO/Client.lean`,
-  `Lanes/Web/Http/Wire.lean`. Gate: `Tests/Axioms/Outside.lean`.
+  `Lanes/Web/Http/Wire.lean`. Gate: `LanesTests/Axioms/Outside.lean`.
 - **The core and the services**: the core is what `import Lanes` gives. A service is a universal
   infrastructure driver, with its model and its oracle when it is checked. `Lanes/Services/`,
   `Lanes/Services/README.md`, `LanesCli/Layers.lean`.
 - **The platform: the environment and signals**: a reader that names its variables reads the
   configuration once, and SIGTERM starts a stop that loses nothing taken.
   `Lanes/Outside/Environment.lean`, `Lanes/Data/Secret.lean`, `Lanes/Web/Http/Shutdown.lean`,
-  `Lanes/Runtime/IO/Signal.lean`. Gate: `Tests/Axioms/Outside.lean`.
+  `Lanes/Runtime/IO/Signal.lean`. Gate: `LanesTests/Axioms/Outside.lean`.
 - **S3 and Signature Version 4**: an S3 client whose calls are pure and signed, with presigned
   links, upload forms under a policy, and multipart uploads; on AWS it signs with static keys or
   the server's role, whose credentials a pure machine keeps fresh. `Lanes/Services/S3/`,
   `Lanes/Web/Http/{SigV4,SigV4Sound}.lean`, `Lanes/Outside/ObjectStore.lean`. Gates:
-  `Tests/Axioms/Services.lean`, `Tests/Axioms/Web.lean`.
+  `LanesTests/Axioms/Services.lean`, `LanesTests/Axioms/Web.lean`.
 - **SQLite**: SQLite 3.52.0, vendored and bound, and the typed store's SQL for it with what
   an attempt sends after each answer. A library of its own, linked only by a program that
   imports it. `Lanes/Services/Sqlite/`, `native/sqlite.c`, `native/sqlite/`. Gate:
-  `Tests/Axioms/Services.lean`.
+  `LanesTests/Axioms/Services.lean`.
 - **PostgreSQL**: the frontend/backend protocol 3.0 in Lean, a connection as
   a pure step, a pool, and the deadline of a connection's request.
   `Lanes/Services/Postgres/`, `Lanes/Lib/Pool.lean`, `Lanes/Lib/Net/Deadline.lean`.
-  Gates: `Tests/Axioms/Services.lean`, `Tests/Axioms/Lib.lean`.
+  Gates: `LanesTests/Axioms/Services.lean`, `LanesTests/Axioms/Lib.lean`.
 - **The typed store**: durable state in PostgreSQL through typed tables and pure transactions,
   a `Handler Q A`, run at `SERIALIZABLE` with retries, its calls counted by kind of request. A
   row's id is an input: a fresh id of the call's context, from a sequence
@@ -221,24 +221,24 @@ the axiom gate that lists its theorems.
   (`Lanes/Db/ReadOnly.lean`), run read only. `Lanes/Db/`,
   `Lanes/Web/Store.lean`, `Lanes/Db/Counts.lean`, `Lanes/Services/Postgres/Sql.lean`,
   `Lanes/Services/Postgres/IO/Db.lean`, `Lanes/Services/Postgres/IO/Database.lean`. Gates:
-  `Tests/Axioms/Db.lean`, `Tests/Axioms/Services.lean`.
+  `LanesTests/Axioms/Db.lean`, `LanesTests/Axioms/Services.lean`.
 - **Jobs, the outbox and acting once**: work that must outlive the process is a row of a jobs
   table, performed by a worker under the row's id. A worker lists the jobs due in a read-only
   transaction and claims each job by its id in a transaction of its own, so workers of several
   instances share one table. Acting once is a key stored in the transaction. `Lanes/Db/{Jobs,Worker,Once}.lean`, `Lanes/Web/IO/Jobs.lean`.
   The contract of jobs, that a job committed is attempted at least once, is
-  `Lanes/Semantics/JobContract.lean`. Gates: `Tests/Axioms/Db.lean`, `Tests/Axioms/Semantics.lean`.
+  `Lanes/Semantics/JobContract.lean`. Gates: `LanesTests/Axioms/Db.lean`, `LanesTests/Axioms/Semantics.lean`.
 - **The checker**: `Check.search` and `Check.system` explore every interleaving of a small
   instance, and `Lanes/Check/Lasso.lean` searches for fair liveness counterexamples. `Lanes/Check/`.
-  Gate: `Tests/Axioms/Check.lean`.
+  Gate: `LanesTests/Axioms/Check.lean`.
 - **The proof layer**: refinement to a spec, liveness over fair runs, and the jobs contract.
-  Nothing executable imports it. `Lanes/Semantics/`. Gate: `Tests/Axioms/Semantics.lean`.
+  Nothing executable imports it. `Lanes/Semantics/`. Gate: `LanesTests/Axioms/Semantics.lean`.
 - **Data and the standard library**: `Enum`, `Sample`, `lanes_data` and the queue, then encodings,
   addresses, URLs, time, metrics, rate limits and logs, all total and `Std`-only.
-  `Lanes/Data/`, `Lanes/Lib/`, `oracles/`. Gate: `Tests/Axioms/Lib.lean`.
+  `Lanes/Data/`, `Lanes/Lib/`, `oracles/`. Gate: `LanesTests/Axioms/Lib.lean`.
 - **Bound C**: what Lean cannot express is bound from OpenSSL and the operating system: hashes,
   signatures, authenticated encryption, TLS, and non-blocking loops. `native/`, `Lanes/Lib/Crypto/`,
-  `Lanes/Lib/Net/IO/Tls.lean`. Gate: `Tests/Axioms/Lib.lean`.
+  `Lanes/Lib/Net/IO/Tls.lean`. Gate: `LanesTests/Axioms/Lib.lean`.
 - **The test kit**: what an application's tests run against: a fake S3, a fake
   identity provider, a scripted browser, and the search for a counterexample to an invariant. No
   binary that serves links it. `Lanes/Testing/`, `Lanes/Services/S3/Testing.lean`.
@@ -248,7 +248,7 @@ the axiom gate that lists its theorems.
     of `Find.Search`. `lake test` runs them, and `lake exe check find` runs them alone
     (`Find.command`, `Lanes/Testing/Find.lean`).
 - **Tooling**: the `lanes` command (`new`, `lint`, `check`, `stats`), CI, and the axiom gates.
-  `LanesCli/`, `.github/`, `scripts/`, `Tests/Axioms.lean`.
+  `LanesCli/`, `.github/`, `scripts/`, `LanesTests/Axioms.lean`.
 
 The applications are in `examples/`, each its own Lake package that requires Lanes as a user
 would (`docs/APP_LAYOUT.md` gives the canonical directory layout, and `examples/README.md` gives

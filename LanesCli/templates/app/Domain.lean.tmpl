@@ -4,7 +4,7 @@ import Lanes
 # A counter, kept in PostgreSQL
 
 The domain: the table, one transaction per request, which requests only read, and the invariant.
-This file has no IO, no HTTP/HTML, and no theorems, so `Test/Main.lean` and
+This file has no IO, no HTTP/HTML, and no theorems, so `Tests/Main.lean` and
 `Main.lean` build while a proof is broken. The theorems live in `Proofs/Domain.lean`.
 
 The process keeps nothing: the count is a row of the table `counts`. The system is the library's

@@ -34,7 +34,7 @@ a fill sent when its token was not the key's lease is never stored (`Cache.fill_
 
 Checked against Redis, and once by hand against Valkey: the gets, sets and deletes of a run recorded from
 `redis-server` with eviction, expiry, lost answers and a restart from a snapshot
-(`oracles/redis/redis.jsonl`, `Tests/Redis/Oracle.lean`) are allowed, and refused without
+(`oracles/redis/redis.jsonl`, `LanesTests/Redis/Oracle.lean`) are allowed, and refused without
 `stale`. No run is recorded from memcached, so leases are not checked.
 -/
 

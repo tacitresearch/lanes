@@ -10,7 +10,7 @@ public import Lanes.Web.Http.Conn
 Requests that stream, served on a core's loop: what a core does with each action of a connection
 (`ask`), which event its answer becomes (`Kind.event`), and when the connection is told that what
 it wrote was sent (`sentDue`), as `Lanes/Web/IO/Cores.lean` performs them.
-`Lanes/Web/Http/StreamingSound.lean` proves them, and `Tests/Streaming.lean` checks them with
+`Lanes/Web/Http/StreamingSound.lean` proves them, and `LanesTests/Streaming.lean` checks them with
 `Conn.step` against a client that takes its bytes when it will.
 -/
 
@@ -89,7 +89,7 @@ def Heads.after (heads : Heads) (written id : Nat) : Ask → Heads
 
 /-- How often a core tells a connection `sent` after a step, while `sentDue` says: after a
 `sent` the connection asks for a part, which writes nothing, or writes a heartbeat, after whose
-`sent` nothing is due at the same moment. `Tests/Streaming.lean` checks that no `sent` is still
+`sent` nothing is due at the same moment. `LanesTests/Streaming.lean` checks that no `sent` is still
 due after them, with a socket that takes every byte as it is written. -/
 def sentRounds : Nat := 1
 

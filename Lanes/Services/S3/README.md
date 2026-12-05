@@ -37,6 +37,6 @@ A role's credentials are fetched at once and again before they expire, by a prov
 (`Refresh.lean`, `Refresh.refresh_in_time`) whose IO only performs (`IO/Credentials.lean`). A
 presigned link or form lasts no longer than the credentials it was signed with
 (`S3.expiryWithin_le`). This part is client only: tested against fakes of the metadata service
-and of a container's endpoint written from AWS's documentation (`Tests/S3Imds.lean`), and
-model-checked against a model of the metadata service (`Tests/S3Refresh.lean`). Profiles, SSO
+and of a container's endpoint written from AWS's documentation (`LanesTests/S3Imds.lean`), and
+model-checked against a model of the metadata service (`LanesTests/S3Refresh.lean`). Profiles, SSO
 and STS's `AssumeRole` are not read.

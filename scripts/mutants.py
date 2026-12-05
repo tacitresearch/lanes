@@ -41,7 +41,7 @@ Mutants against theorems are not listed: they are made from the text.
     python3 scripts/mutants.py --collect-generated --shards 8 g*.json
 
 A file is mutated when a theorem that docs/CLAIMS.md gives as proved is gated under its module
-in Tests/Axioms/, and it is not trusted code. The theorems of `WireSound` rest on `Wire.lean`,
+in LanesTests/Axioms/, and it is not trusted code. The theorems of `WireSound` rest on `Wire.lean`,
 and those of `Db.Sound` on the modules of Lanes that `Db/Sound.lean` imports, outside the proof
 layer. In each `def` or `abbrev` of it whose type does not end in `Prop` (a statement, not code),
 a line that does the work is changed: a record update is dropped (`{ s with a := b }` becomes
@@ -492,10 +492,10 @@ def sources(module):
 
 def claimed_files():
     """The files to mutate, each with the claims that rest on it: those `sources` gives for the
-    modules under which Tests/Axioms/ gates a theorem docs/CLAIMS.md gives as proved, without
+    modules under which LanesTests/Axioms/ gates a theorem docs/CLAIMS.md gives as proved, without
     trusted code."""
     module_of = {}
-    for gate in sorted(pathlib.Path("Tests/Axioms").glob("*.lean")):
+    for gate in sorted(pathlib.Path("LanesTests/Axioms").glob("*.lean")):
         module = None
         for lineno, text in enumerate(gate.read_text().splitlines(), 1):
             if m := re.match(r"-- ([A-Z][\w.]*)$", text):

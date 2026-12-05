@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# A PostgreSQL cluster for the live tests of the PostgreSQL client (`Tests/PostgresLive.lean`):
+# A PostgreSQL cluster for the live tests of the PostgreSQL client (`LanesTests/PostgresLive.lean`):
 #
 #   scripts/postgres-test-server DIR PORT [tls]  # make it in DIR and start it on 127.0.0.1:PORT
 #   LANES_POSTGRES=127.0.0.1:PORT lake test
@@ -14,14 +14,14 @@
 # cleartext), `lanes_md5` (`md5-pw`, stored as MD5) and `lanes_scram` (`scram-pw`, SCRAM-SHA-256).
 # Each user has a schema of its name in `lanes_test`, which PostgreSQL's search path puts first:
 # what a program makes as one user (`lanes_migrations`, `lanes_ids`) is not what another finds.
-# It allows prepared transactions, so that `Tests/PostgresStore.lean` can hold one committing.
+# It allows prepared transactions, so that `LanesTests/PostgresStore.lean` can hold one committing.
 # A second database, `lanes_eucjp`, is encoded in EUC_JP, where text does not sort as its UTF-8
-# bytes do (`Tests/Oracle/Service/Edges.lean`).
+# bytes do (`LanesTests/Oracle/Service/Edges.lean`).
 #
 # With `tls`, the server also takes TLS, with a certificate for localhost and 127.0.0.1 signed with
 # ECDSA and SHA-384 by an authority made here (DIR/ca.pem), logs each connection, and has a user
 # `lanes_tls` (`tls-pw`) that may connect over TLS only. DIR/relay.pem is a second certificate
-# from the same authority for the same names, which `Tests/PostgresTls.lean` gives a relay in the
+# from the same authority for the same names, which `LanesTests/PostgresTls.lean` gives a relay in the
 # middle, so that channel binding is seen to refuse it.
 set -euo pipefail
 dir=$1

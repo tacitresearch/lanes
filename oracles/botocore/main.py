@@ -1,4 +1,4 @@
-"""Signature Version 4 as botocore signs, for `Tests/Oracle/SigV4.lean`.
+"""Signature Version 4 as botocore signs, for `LanesTests/Oracle/SigV4.lean`.
 
 Reads the cases `lanesOracle` writes, one JSON object per line ({"id", "op", "in": hex}), and
 answers one per line ({"id", "ok", "out"}). Ops: sign.

@@ -96,7 +96,7 @@ def trustedSizes (trusted : String) : List (String × Nat) :=
 
 /-- The `` `path`, third-party: what, SHA-256 `hex` `` entries of `TRUSTED.md`, each a path and
 its checksum: C vendored as its authors released it, trusted as theirs and not counted.
-`Tests/Sqlite/Binding.lean` checks each file against its checksum. -/
+`LanesTests/Sqlite/Binding.lean` checks each file against its checksum. -/
 def thirdParty (trusted : String) : List (String × String) :=
   let parts := trusted.splitOn "`"
   ((parts.zip (parts.drop 1)).zip (parts.drop 2)).filterMap fun ((path, after), sum) =>

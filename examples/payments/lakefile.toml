@@ -20,8 +20,8 @@ name = "Proofs"
 globs = ["Proofs.+"]
 
 [[lean_lib]]
-name = "Test"
-globs = ["Test.+"]
+name = "Tests"
+globs = ["Tests.+"]
 
 # The application.
 [[lean_exe]]
@@ -32,4 +32,4 @@ root = "Main"
 # PostgreSQL and a fake Stripe.
 [[lean_exe]]
 name = "check"
-root = "Test.Main"
+root = "Tests.Main"

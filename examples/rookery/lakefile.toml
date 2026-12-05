@@ -26,14 +26,14 @@ name = "Proofs"
 globs = ["Proofs.+"]
 
 [[lean_lib]]
-name = "Test"
-globs = ["Test.+"]
+name = "Tests"
+globs = ["Tests.+"]
 
 # Model checks, the router's tests, and with LANES_POSTGRES the application on PostgreSQL,
 # run by `lake test`.
 [[lean_exe]]
 name = "rookeryCheck"
-root = "Test.Main"
+root = "Tests.Main"
 
 # The web application: `rookery [port] [secrets] [memory_kib] [maxPerWindow] [lockout_s]`.
 [[lean_exe]]

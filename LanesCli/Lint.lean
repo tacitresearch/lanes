@@ -257,7 +257,7 @@ def occurs (line part : String) : Bool :=
   (line.splitOn part).length > 1
 
 def proofDirs : List String :=
-  ["Semantics", "Temporal", "Proofs", "Examples", "Tests", "Test"]
+  ["Semantics", "Temporal", "Proofs", "Examples", "LanesTests", "Tests", "Test"]
 
 def isProofFile (file : System.FilePath) : Bool :=
   file.components.any fun part =>
@@ -292,7 +292,7 @@ def importsProofModule (line : String) : Bool :=
 
 def isTestFile (file : System.FilePath) : Bool :=
   file.components.any fun part =>
-    part == "Test" || part == "Tests" || part == "Testing" || part == "Examples"
+    part == "Test" || part == "Tests" || part == "LanesTests" || part == "Testing" || part == "Examples"
       || part == "Check.lean" || part.endsWith "Testing.lean"
 
 def importsTestModule (line : String) : Bool :=
@@ -300,6 +300,7 @@ def importsTestModule (line : String) : Bool :=
   | some module =>
     module == "Test" || module.startsWith "Test."
       || module == "Tests" || module.startsWith "Tests."
+      || module == "LanesTests" || module.startsWith "LanesTests."
       || module == "Lanes.Testing" || module.startsWith "Lanes.Testing."
   | none => false
 

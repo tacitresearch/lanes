@@ -12,7 +12,7 @@ because Lean's compiler promises nothing about how long code takes: a comparison
 written in Lean may branch on a secret.
 
 A function with a Lean reference has the reference as its body, so its theorems are about the
-reference, and what is trusted is that the C computes the same (`Tests/Crypto.lean` compares
+reference, and what is trusted is that the C computes the same (`LanesTests/Crypto.lean` compares
 them). Argon2id has no reference here: it is tested against RFC 9106 and against hashes
 libsodium made.
 -/

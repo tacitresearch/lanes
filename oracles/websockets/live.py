@@ -1,4 +1,4 @@
-"""A real client against a Lanes server, for `Tests/WebSocket.lean`'s live test.
+"""A real client against a Lanes server, for `LanesTests/WebSocket.lean`'s live test.
 
 Connects to `ws://127.0.0.1:<port>/chat` with websockets' own client, which checks the server's
 handshake, pings and the close handshake as RFC 6455 says, says `py`, reads it back from the

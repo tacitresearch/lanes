@@ -1,0 +1,232 @@
+/-
+Copyright (c) 2026 The Lanes Authors. All rights reserved.
+Released under Apache 2.0 license as described in the file LICENSE.
+-/
+import LanesTests.Live
+import LanesTests.Sqlite.Binding
+import LanesTests.Sqlite.Sql
+import LanesTests.Sqlite.Store
+import LanesTests.Sqlite.Todo
+import LanesTests.Sqlite.Sequenced
+import LanesTests.Oracle.Service.Sqlite
+import LanesTests.Json
+import LanesTests.Html
+import LanesTests.Router
+import LanesTests.GatePending
+import LanesTests.Web
+import LanesTests.WebSocket
+import LanesTests.Clock
+import LanesTests.HttpClient
+import LanesTests.Tls
+import LanesTests.TlsServer
+import LanesTests.Signature
+import LanesTests.OAuth
+import LanesTests.ReadRequest
+import LanesTests.Derive
+import LanesTests.HttpConn
+import LanesTests.Accept
+import LanesTests.Offload
+import LanesTests.LiveWatch
+import LanesTests.LiveStore
+import LanesTests.LiveServe
+import LanesTests.Sequencer
+import LanesTests.PostgresLiveStore
+import LanesTests.Footprint
+import LanesTests.Channel
+import LanesTests.Dial
+import LanesTests.Streaming
+import LanesTests.Crypto
+import LanesTests.Aead
+import LanesTests.Hkdf
+import LanesTests.Wycheproof
+import LanesTests.Environment
+import LanesTests.Signal
+import LanesTests.Auth
+import LanesTests.Lint
+import LanesTests.New
+import LanesTests.CoresLive
+import LanesTests.CoresStream
+import LanesTests.CoresTls
+import LanesTests.CoresOffload
+import LanesTests.PostgresCores
+import LanesTests.Find
+import LanesTests.ReadOnly
+import LanesTests.Shelf
+import LanesTests.Oracle.All
+import LanesTests.Redis.Client
+import LanesTests.Redis.Model
+import LanesTests.Oracle.Service.All
+import LanesTests.Worker
+import LanesTests.JobContract
+import LanesTests.Outside
+import LanesTests.Cache
+import LanesTests.WallClock
+import LanesTests.Ops
+import LanesTests.Log
+import LanesTests.FormData
+import LanesTests.Postgres
+import LanesTests.PostgresConn
+import LanesTests.PostgresPool
+import LanesTests.Deadline
+import LanesTests.ListenProbe
+import LanesTests.PostgresSettings
+import LanesTests.PostgresLive
+import LanesTests.PostgresListen
+import LanesTests.PostgresSequenced
+import LanesTests.Sequenced
+import LanesTests.Migration
+import LanesTests.PostgresMigrations
+import LanesTests.PostgresStore
+import LanesTests.PostgresTodo
+import LanesTests.Todo
+import LanesTests.Contract
+import LanesTests.Memory
+import LanesTests.MemoryStore
+import LanesTests.Db
+import LanesTests.PostgresTls
+import LanesTests.SigV4
+import LanesTests.S3
+import LanesTests.Multipart
+import LanesTests.S3Upload
+import LanesTests.Testing
+import LanesTests.S3Refresh
+import LanesTests.S3Imds
+import LanesTests.Oidc.Google
+import LanesTests.Oidc.GitHub
+import LanesTests.TypedDb
+import LanesTests.DbCheck
+import LanesTests.Lasso
+import LanesTests.Checker
+import LanesTests.Adversarial
+import LanesTests.StoreParity
+
+/-!
+The test driver behind `lake test`: the pure tests and the live runtime tests (`AGENTS.md`,
+"Build and checks", says how long they take). `lanesTest fast` runs all but the live tier, as
+`lanesTest pure` and `lanesTest impure` do between them, and `lanesTest live` only the live
+tier, the one worth repeating. `--json` prints the results as JSON (`lake test -- --json`). The larger
+model checks are a separate binary, `lanesCheck`, because their results are computed when the
+program starts.
+-/
+
+/-- Print the failures of the pure tests before the live ones start, unless the output is JSON. -/
+def failures (json : Bool) (results : List (String × Bool)) : IO Unit := do
+  if json then return
+  for line in (Lanes.Testing.Result.tests results).filterMap (Lanes.Testing.line ·) do
+    IO.println line
+  (← IO.getStdout).flush
+
+/-- `shown` results at the start have had their failures printed already. With `--json` in
+`args`, every result is printed as JSON (`Testing.report`). -/
+def report (args : List String) (results : List (String × Bool)) (shown : Nat := 0) :
+    IO UInt32 := do
+  let code ← Lanes.Testing.report args (Lanes.Testing.Result.tests results)
+    (if Lanes.Testing.wantsJson args then 0 else shown) (passes := false)
+  IO.Process.exit code.toUInt8
+
+open LanesTests.Live (safely) in
+def live : IO (List (String × Bool)) := do
+  let group (name : String) (tests : IO (List (String × Bool))) := safely name (liftM tests)
+  return (← group "web" LanesTests.Web.tests)
+    ++ (← safely "clock" LanesTests.Clock.live)
+    ++ (← safely "http client" LanesTests.HttpClient.live) ++ (← safely "tls" LanesTests.Tls.live)
+    ++ (← safely "tls server" LanesTests.TlsServer.live)
+    ++ (← safely "signature" (liftM LanesTests.Signature.live))
+    ++ (← safely "oauth" LanesTests.OAuth.live)
+    ++ (← safely "jobs worker" LanesTests.Worker.live)
+    ++ (← safely "ops" LanesTests.Ops.live) ++ (← LanesTests.Crypto.live)
+    ++ (← safely "environment" LanesTests.Environment.live)
+    ++ (← safely "signal" LanesTests.Signal.live)
+    ++ (← safely "log" LanesTests.Log.live)
+    ++ (← safely "postgres" LanesTests.PostgresLive.live)
+    ++ (← safely "redis" LanesTests.Redis.Client.live)
+    ++ (← safely "postgres listen" LanesTests.PostgresListen.live)
+    ++ (← safely "postgres sequenced" LanesTests.PostgresSequenced.live)
+    ++ (← safely "postgres tls" LanesTests.PostgresTls.live)
+    ++ (← safely "postgres pool" LanesTests.PostgresPool.live)
+    ++ (← safely "postgres store" LanesTests.PostgresStore.live)
+    ++ (← safely "postgres to-dos" LanesTests.PostgresTodo.live)
+    ++ (← safely "postgres migrations" LanesTests.PostgresMigrations.live)
+    ++ (← safely "s3" LanesTests.S3.live) ++ (← safely "s3 uploads" LanesTests.S3Upload.live)
+    ++ (← safely "websocket" LanesTests.WebSocket.live)
+    ++ (← safely "test kit" LanesTests.Testing.live)
+    ++ (← safely "shelf" LanesTests.Shelf.live)
+    ++ (← safely "memory store" LanesTests.MemoryStore.live) ++ (← safely "live store" LanesTests.LiveStore.live)
+    ++ (← safely "live serve" LanesTests.LiveServe.live) ++ (← safely "sequencer" LanesTests.Sequencer.live)
+    ++ (← safely "postgres live store" LanesTests.PostgresLiveStore.live)
+    ++ (← safely "postgres live reader" LanesTests.PostgresLiveStore.reader_live)
+    ++ (← safely "postgres live serve" LanesTests.PostgresLiveStore.serve)
+    ++ (← safely "sqlite" LanesTests.Sqlite.Binding.live) ++ (← safely "sqlite sql" LanesTests.Sqlite.Sql.live)
+    ++ (← safely "sqlite store" LanesTests.Sqlite.Store.live)
+    ++ (← safely "sqlite to-dos" LanesTests.Sqlite.Todo.live)
+    ++ (← safely "sequenced stores" LanesTests.Sqlite.Sequenced.live)
+    ++ (← safely "sqlite oracle" LanesTests.Oracle.Service.SqliteStore.live)
+    ++ (← safely "cores" LanesTests.CoresLive.live) ++ (← safely "cores stream" LanesTests.CoresStream.live) ++ (← safely "cores tls" LanesTests.CoresTls.live)
+    ++ (← safely "cores offload" LanesTests.CoresOffload.live)
+    ++ (← safely "postgres on a loop" LanesTests.PostgresCores.live)
+    ++ (← safely "postgres over tls on a loop" LanesTests.PostgresCores.overTls)
+    ++ (← safely "postgres on a loop by name: lookups again" LanesTests.PostgresCores.keptAddress)
+    ++ (← safely "database refusals" LanesTests.PostgresCores.refusals)
+    ++ (← safely "credentials" Checks.Imds.live)
+    ++ (← safely "router" LanesTests.Router.liveTests)
+    ++ (← safely "typed-db" LanesTests.TypedDb.live)
+    ++ (← safely "store parity" LanesTests.StoreParity.live)
+
+set_option compiler.extract_closed false in
+-- A function, as are the checks it calls, so that a binary that imports their modules does not run them as it starts.
+def pure (_ : Unit) : List (String × Bool) :=
+  let oauthTasks := LanesTests.OAuth.spawnModelChecks ()
+  let liveWatchTasks := LanesTests.LiveWatch.spawnChecks LanesTests.LiveWatch.scenarios
+  let work : List (Unit → List (String × Bool)) :=
+    [ LanesTests.HttpClient.tests, LanesTests.DbCheck.tests, LanesTests.Accept.tests, LanesTests.Offload.tests,
+      LanesTests.Sequenced.tests, LanesTests.Channel.tests, LanesTests.Crypto.tests, LanesTests.Outside.tests,
+      LanesTests.Contract.tests, LanesTests.WallClock.tests, LanesTests.Lasso.systemTests, LanesTests.Checker.tests ]
+    ++ LanesTests.Worker.pureTasks ++ LanesTests.JobContract.pureTasks
+    ++ LanesTests.Todo.pureTasks ++ Checks.Refresh.pureTasks
+  let spawned := work.map Task.spawn
+  let unit :=
+    LanesTests.Json.tests ++ LanesTests.Html.tests ++ LanesTests.Router.tests
+      ++ LanesTests.GatePending.tests ++ LanesTests.Clock.tests ++ LanesTests.Tls.tests
+      ++ LanesTests.Signature.tests ++ LanesTests.OAuth.unitTests
+      ++ LanesTests.Derive.tests ++ LanesTests.TypedDb.pureTests ++ LanesTests.Lasso.tests
+      ++ LanesTests.Adversarial.tests ++ LanesTests.StoreParity.tests
+      ++ LanesTests.Footprint.tests ++ LanesTests.LiveWatch.unitTests ++ LanesTests.LiveServe.tests
+      ++ LanesTests.PostgresLiveStore.tests ++ LanesTests.Dial.tests
+      ++ LanesTests.Aead.tests ++ LanesTests.Hkdf.tests
+      ++ LanesTests.Wycheproof.tests ++ LanesTests.Environment.tests ++ LanesTests.Signal.tests ++ LanesTests.Auth.tests
+      ++ LanesTests.Log.tests ++ LanesTests.FormData.tests
+      ++ LanesTests.ReadRequest.tests ++ LanesTests.Oracle.unitTests ++ LanesTests.Redis.Resp.tests
+      ++ LanesTests.Redis.Client.tests ++ LanesTests.Redis.Model.tests
+      ++ LanesTests.HttpConn.tests ++ LanesTests.WebSocket.tests
+      ++ LanesTests.Postgres.vectorTests ++ LanesTests.Postgres.downgradeTests ++ LanesTests.Postgres.tlsTests
+      ++ LanesTests.Postgres.endPointTests ++ LanesTests.Postgres.replyTests
+      ++ LanesTests.PostgresSettings.tests ++ LanesTests.Db.tests ++ LanesTests.PostgresMigrations.tests
+      ++ LanesTests.Memory.tests ++ LanesTests.MemoryStore.tests
+      ++ LanesTests.PostgresCores.paths ++ LanesTests.Find.tests ++ LanesTests.Migration.tests ++ LanesTests.ReadOnly.tests
+      ++ LanesTests.Ops.tests ++ LanesTests.SigV4.tests ++ LanesTests.S3.tests ++ LanesTests.MultipartModel.tests
+      ++ LanesTests.S3Upload.tests ++ LanesTests.Testing.tests ++ LanesTests.Cache.tests
+      ++ Checks.Imds.unitTests ++ Checks.Imds.chainTests ++ Checks.Google.tests ++ Checks.GitHub.tests
+  unit
+    ++ LanesTests.OAuth.reportModelChecks oauthTasks.1.get oauthTasks.2.get
+    ++ LanesTests.LiveWatch.report "" (liveWatchTasks.map fun (name, t) => (name, t.get))
+    ++ spawned.flatMap Task.get
+
+def main (args : List String) : IO UInt32 := do
+  let json := Lanes.Testing.wantsJson args
+  let impure : IO (List (String × Bool)) := do
+    return (← LanesTests.ReadRequest.corpusTests) ++ (← LanesTests.Lint.tests)
+      ++ (← LanesTests.New.tests) ++ (← LanesTests.Shelf.tests) ++ (← LanesTests.Oracle.replayAll) ++ (← LanesTests.Oracle.Der.limitTests) ++ (← LanesTests.Oracle.Service.replayAll)
+      ++ (← LanesTests.Json.suite) ++ (← LanesTests.HttpConn.checks) ++ (← LanesTests.Streaming.checks) ++ (← LanesTests.Postgres.psqlTests) ++ (← LanesTests.PostgresConn.checks) ++ (← LanesTests.PostgresPool.checks) ++ (← LanesTests.Deadline.checks) ++ (← LanesTests.ListenProbe.checks)
+      ++ (← LanesTests.MultipartModel.checks) ++ (← LanesTests.Testing.runnerTests)
+  match args.filter (· != "--json") with
+  | [] =>
+    let pure := pure () ++ (← impure)
+    failures json pure
+    report args (pure ++ (← live)) pure.length
+  | ["fast"] => report args (pure () ++ (← impure))
+  | ["pure"] => report args (pure ())
+  | ["impure"] => report args (← impure)
+  | ["live"] => report args (← live)
+  | _ =>
+    IO.eprintln "usage: lanesTest [fast|pure|impure|live] [--json]"
+    return 2

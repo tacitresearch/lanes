@@ -8,7 +8,7 @@ fetch.
 ## The pieces
 
 - `Db.Live` (`Lanes/Db/Live.lean`) is the pure machine of an instance's watches, model-checked
-  in `Tests/LiveWatch.lean`.
+  in `LanesTests/LiveWatch.lean`.
 - A store answers a live query (`Program.live`) with the version it read at and the spans it
   read (`Calls.watch`), and announces each commit's changes to the tables a live query may read
   (`Program.liveTables`, `Store.announcements`).
@@ -120,7 +120,7 @@ it takes, and fetches again when told. `lanesLive.unwatch(url)` stops.
   as text otherwise. A page needs no script of its own. An element added later is watched once
   `lanesLive.bind(element)` is called.
 
-These are the client's actions in `Tests/LiveWatch.lean`, which checks them against the
+These are the client's actions in `LanesTests/LiveWatch.lean`, which checks them against the
 machine.
 
 ## Timing

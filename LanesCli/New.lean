@@ -86,7 +86,7 @@ def files : List (String × String) :=
     ("Proofs/Domain.lean", include_str "templates/app/Proofs.lean.tmpl"),
     ("Proofs/Axioms.lean", include_str "templates/app/Axioms.lean.tmpl"),
     ("migrations/0001_counts.sql", include_str "templates/app/migration.sql.tmpl"),
-    ("Test/Main.lean", include_str "templates/app/Check.lean.tmpl"),
+    ("Tests/Main.lean", include_str "templates/app/Check.lean.tmpl"),
     ("Main.lean", include_str "templates/app/Main.lean.tmpl"),
     ("AGENTS.md", include_str "templates/app/AGENTS.md.tmpl"),
     ("TRUSTED.md", include_str "templates/app/TRUSTED.md.tmpl"),

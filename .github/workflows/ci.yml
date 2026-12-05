@@ -130,7 +130,7 @@ jobs:
       - name: Model checks
         run: lake exe lanesCheck
 
-  # The fixed seed and a new seed each run, each in the shards of `Tests.Oracle.shards`.
+  # The fixed seed and a new seed each run, each in the shards of `LanesTests.Oracle.shards`.
   oracle:
     needs: [runner, changes, compile]
     if: needs.changes.outputs.code == 'true'
@@ -164,7 +164,7 @@ jobs:
           SEED: ${{ matrix.seed == 'new' && github.run_id || 0 }}
         run: lake exe lanesOracle --cases 20000 --seed "$SEED" --shard ${{ matrix.shard }}/4
 
-  # `lake test` in three parts (`Tests/Main.lean`).
+  # `lake test` in three parts (`LanesTests/Main.lean`).
   test:
     needs: [runner, changes, compile]
     if: needs.changes.outputs.code == 'true'

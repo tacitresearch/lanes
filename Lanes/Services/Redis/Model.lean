@@ -32,7 +32,7 @@ alone writes its keys: a second writer, or a `FLUSHALL`, is outside it.
   its write may or may not have taken effect. A reply the command does not give is never
   allowed: it is a defect of the client.
 
-`Tests/Redis/Model.lean` checks the model on runs written by hand, and the runs recorded from
+`LanesTests/Redis/Model.lean` checks the model on runs written by hand, and the runs recorded from
 `redis-server` (`oracles/redis`) against it.
 -/
 

@@ -24,7 +24,7 @@ closes.
   (`Watch.wake_close`), and the connection then takes no other request (`Watch.start_late`).
 - It leaves when it finds no request in flight, so a connection nobody uses keeps no watcher.
 
-`Tests/Deadline.lean` checks it against a clock and a watcher that wakes when its sleep ends: no
+`LanesTests/Deadline.lean` checks it against a clock and a watcher that wakes when its sleep ends: no
 request is in flight past its deadline.
 -/
 

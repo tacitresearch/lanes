@@ -38,7 +38,7 @@ which writes it. Any other answer is written, and the connection closes.
 
 What it promises is proved of it for every configuration and every sequence of events
 (`Lanes/Web/Http/ConnSound.lean`), and the model checker runs it against a client that sends bytes
-in any pieces, pipelines and leaves (`Tests/HttpConn.lean`).
+in any pieces, pipelines and leaves (`LanesTests/HttpConn.lean`).
 -/
 
 @[expose] public section

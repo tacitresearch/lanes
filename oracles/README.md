@@ -5,11 +5,11 @@ There are two kinds, kept apart:
 
 - **Pure oracles** give one input to ours and to a reference implementation and compare the
   outputs, on generated inputs: `lake exe lanesOracle [--cases N] [--seed S] [--shard I/N] [package…]`. Each
-  package is `Tests/Oracle/<Package>.lean`, the
+  package is `LanesTests/Oracle/<Package>.lean`, the
   reference's program is in its folder here, and its answers to the first cases are kept in the
   folder's `answers.jsonl` (or another file, when two packages share a reference), which `lake test` replays
   and `--record` rewrites. Every difference is a `known` predicate with its reason, or a failure.
-  A package is listed in one of the shards of `Tests/Oracle/All.lean`, which CI runs as jobs of
+  A package is listed in one of the shards of `LanesTests/Oracle/All.lean`, which CI runs as jobs of
   their own (`--shard I/N`). The shards take about equal time in CI; put a new package in the
   shard whose CI job is shortest.
 - **Service oracles** run our client against a real or reference implementation of a service and
@@ -38,110 +38,110 @@ every module a row names exists, and so does every path it cites.
 
 | Folder | Reference | Version | Pinned in | The reference for |
 | --- | --- | --- | --- | --- |
-| `oracles/go` | Go's standard library, `golang.org/x/time` and Prometheus's `expfmt` | Go 1.24.7, x/time 0.11.0, prometheus/common 0.67.5 | `oracles/go/go.mod`, `oracles/go/go.sum` | Base32, Base64, DER, CSV, HTML's character references, IP addresses, times, JSON, media types, rate limits, URLs, XML, the metrics page, multipart bodies, cookies; the HTTPS client's refusals of certificates (`oracles/go/tls`, live in `lake test`, `Tests/Tls.lean`); and, with Node and h11 (`oracles/go/requests/requests.py`, by hand), the request reader |
+| `oracles/go` | Go's standard library, `golang.org/x/time` and Prometheus's `expfmt` | Go 1.24.7, x/time 0.11.0, prometheus/common 0.67.5 | `oracles/go/go.mod`, `oracles/go/go.sum` | Base32, Base64, DER, CSV, HTML's character references, IP addresses, times, JSON, media types, rate limits, URLs, XML, the metrics page, multipart bodies, cookies; the HTTPS client's refusals of certificates (`oracles/go/tls`, live in `lake test`, `LanesTests/Tls.lean`); and, with Node and h11 (`oracles/go/requests/requests.py`, by hand), the request reader |
 | `oracles/botocore` | botocore | 1.44.12 | `oracles/botocore/requirements.txt` | Signature Version 4 |
 | `oracles/jwcrypto` | jwcrypto | 1.6.2 | `oracles/jwcrypto/requirements.txt` | JWS in compact form and JWK Sets |
 | `oracles/websockets` | websockets, its Sans-I/O protocol | 15.0.1 | `oracles/websockets/requirements.txt` | A WebSocket server's side of a connection: frames, fragments, control frames and close codes |
 | `oracles/moto` | moto's server, S3 | 5.2.6 | `oracles/moto/requirements.txt` | the recorded runs of the object store and multipart models, and of `POST` forms |
-| `oracles/google` | Google's OpenID Connect provider: its discovery document and JWK Set | Fetched on 2026-11-27 | the files themselves | Google's sign-in preset (`Tests/Oidc/Google.lean`) |
-| `oracles/wycheproof` | Project Wycheproof's test vectors (C2SP/wycheproof, Apache 2.0, `oracles/wycheproof/NOTICE`) | the commit `65ca494727a5` | `scripts/wycheproof.py`, which writes them | AES-256-GCM, ChaCha20-Poly1305 and HKDF-SHA-256 (`Tests/Wycheproof.lean`, in `lake test`) |
+| `oracles/google` | Google's OpenID Connect provider: its discovery document and JWK Set | Fetched on 2026-11-27 | the files themselves | Google's sign-in preset (`LanesTests/Oidc/Google.lean`) |
+| `oracles/wycheproof` | Project Wycheproof's test vectors (C2SP/wycheproof, Apache 2.0, `oracles/wycheproof/NOTICE`) | the commit `65ca494727a5` | `scripts/wycheproof.py`, which writes them | AES-256-GCM, ChaCha20-Poly1305 and HKDF-SHA-256 (`LanesTests/Wycheproof.lean`, in `lake test`) |
 | `oracles/libpq` | libpq, the copy psycopg-binary's wheel ships, loaded with ctypes; the program refuses another major | 18, in psycopg-binary 3.3.9 | `oracles/libpq/requirements.txt` | PostgreSQL's connection strings, URIs and service file |
 | `oracles/postgres` | PostgreSQL | 16.16, 17.12 and 18.7, and the distribution's 16, in CI; recorded on 18.7 | `oracles/postgres/build.sh` | the typed store's answers ("The typed store against PostgreSQL") |
 | `oracles/hiredis` | hiredis's C library, the copy the hiredis wheel ships, loaded with ctypes; the program refuses another wheel | hiredis 1.3.0, in the wheel 3.3.0 | `oracles/hiredis/requirements.txt` | RESP: what Redis's reader reads, and a command's bytes |
-| `oracles/redis` | Redis, and Valkey | the distribution's: recorded on Redis 7.0.15, also run on Valkey 7.2.14 | `oracles/redis/run.sh` (`LANES_REDIS_SERVER`) | the Redis model, the cache model's gets, sets and deletes, and the pub/sub model (`Tests/Redis/Oracle.lean`) |
-| `oracles/sqlite` | SQLite, the one Lanes links | 3.52.0 | `TRUSTED.md`, "SQLite" | the typed store on SQLite (`Tests/Oracle/Service/Sqlite.lean`), its runs checked against the store model |
+| `oracles/redis` | Redis, and Valkey | the distribution's: recorded on Redis 7.0.15, also run on Valkey 7.2.14 | `oracles/redis/run.sh` (`LANES_REDIS_SERVER`) | the Redis model, the cache model's gets, sets and deletes, and the pub/sub model (`LanesTests/Redis/Oracle.lean`) |
+| `oracles/sqlite` | SQLite, the one Lanes links | 3.52.0 | `TRUSTED.md`, "SQLite" | the typed store on SQLite (`LanesTests/Oracle/Service/Sqlite.lean`), its runs checked against the store model |
 
 ## Protocol modules
 
 | Module | Oracle | Or why not |
 | --- | --- | --- |
-| `Lanes/Lib/Crypto/Aead.lean` | `oracles/wycheproof` | A binding. ChaCha20-Poly1305: RFC 8439's vectors, and OpenSSL against the Lean reference on 801 generated inputs (`Tests/Aead.lean`). AES-256-GCM has no Lean reference, which would be AES's tables and a multiplication in GF(2^128): the GCM specification's test cases 13, 14 and 16 and its properties on 801 generated inputs stand in. Wycheproof: every vector with a 256-bit key and a 96-bit nonce, 66 of AES-GCM's 316 and 316 of ChaCha20-Poly1305's 325, of the classes Ktv, Pseudorandom, SpecialCase, ModifiedTag, EdgeCaseCiphertext, EdgeCasePolyKey, EdgeCaseTag and EdgeCasePoly1305; the types refuse the other sizes |
-| `Lanes/Lib/Crypto/Certificate.lean` | `Tests/PostgresTls.lean` | The hash for channel binding of certificates `openssl` made, against `openssl dgst`, and accepted by PostgreSQL 16; the certificate is read by `Lanes/Lib/Encoding/Der.lean` |
-| `Lanes/Lib/Crypto/ChaCha20Poly1305.lean` | `oracles/wycheproof` | Not a format: RFC 8439's vectors for the block, Poly1305 and the whole, Wycheproof's 316 vectors with a 96-bit nonce, and OpenSSL on 801 generated inputs (`Tests/Aead.lean`) |
-| `Lanes/Lib/Crypto/Digest.lean` | | Not a format: SHA-256 (`Lanes/Lib/Crypto/Native.lean`) in hex (`Bytes.hex`), pinned on the empty text (`Tests/PostgresMigrations.lean`) |
-| `Lanes/Lib/Crypto/Hkdf.lean` | `oracles/wycheproof` | Not a format: RFC 5869's test cases 1 to 3, every length to 100 and at the limit against the limit's first bytes, and 8159 and 8160 bytes against the digest of what Python's `hmac` gives (`Tests/Hkdf.lean`). Wycheproof: 83 of 86 vectors, 3 of them of class MaximalOutputSize, 8160 bytes; the type refuses the 3 of class SizeTooLarge, 8161 |
-| `Lanes/Lib/Crypto/Hmac.lean` | | Not a format: RFC 4231's vectors, and OpenSSL on thousands of inputs (`Tests/Crypto.lean`) |
-| `Lanes/Lib/Crypto/Md5.lean` | | Not a format: RFC 1321's examples, and the digests psql sent in the recorded sessions (`Tests/Postgres.lean`) |
-| `Lanes/Lib/Crypto/Native.lean` | | A binding: OpenSSL against the Lean references, and Argon2id against RFC 9106 and the hashes and strings libsodium made (`Tests/Crypto.lean`) |
-| `Lanes/Lib/Crypto/Pbkdf2.lean` | | Not a format: through SCRAM, against RFC 7677 and libpq's recorded session (`Tests/Postgres.lean`) |
-| `Lanes/Lib/Crypto/PublicKey.lean` | `Tests/Signature.lean` | The DER of keys and signatures, written by `Lanes/Lib/Encoding/Der.lean`, against what the `openssl` command writes |
-| `Lanes/Lib/Crypto/Sha1.lean` | | Not a format: FIPS 180-4's examples, and through RFC 6455's handshake example (`Tests/Oracle/WebSocket.lean`) |
-| `Lanes/Lib/Crypto/Sha256.lean` | | Not a format: FIPS 180-4's examples, and OpenSSL on thousands of inputs (`Tests/Crypto.lean`) |
-| `Lanes/Lib/Crypto/Sha512.lean` | | Not a format: FIPS 180-4's examples, as `openssl dgst` computes them (`Tests/Crypto.lean`) |
-| `Lanes/Lib/Crypto/Verify.lean` | `Tests/Signature.lean` | A binding: OpenSSL's check against `Rsa.verifyReference` and keys `openssl` made |
+| `Lanes/Lib/Crypto/Aead.lean` | `oracles/wycheproof` | A binding. ChaCha20-Poly1305: RFC 8439's vectors, and OpenSSL against the Lean reference on 801 generated inputs (`LanesTests/Aead.lean`). AES-256-GCM has no Lean reference, which would be AES's tables and a multiplication in GF(2^128): the GCM specification's test cases 13, 14 and 16 and its properties on 801 generated inputs stand in. Wycheproof: every vector with a 256-bit key and a 96-bit nonce, 66 of AES-GCM's 316 and 316 of ChaCha20-Poly1305's 325, of the classes Ktv, Pseudorandom, SpecialCase, ModifiedTag, EdgeCaseCiphertext, EdgeCasePolyKey, EdgeCaseTag and EdgeCasePoly1305; the types refuse the other sizes |
+| `Lanes/Lib/Crypto/Certificate.lean` | `LanesTests/PostgresTls.lean` | The hash for channel binding of certificates `openssl` made, against `openssl dgst`, and accepted by PostgreSQL 16; the certificate is read by `Lanes/Lib/Encoding/Der.lean` |
+| `Lanes/Lib/Crypto/ChaCha20Poly1305.lean` | `oracles/wycheproof` | Not a format: RFC 8439's vectors for the block, Poly1305 and the whole, Wycheproof's 316 vectors with a 96-bit nonce, and OpenSSL on 801 generated inputs (`LanesTests/Aead.lean`) |
+| `Lanes/Lib/Crypto/Digest.lean` | | Not a format: SHA-256 (`Lanes/Lib/Crypto/Native.lean`) in hex (`Bytes.hex`), pinned on the empty text (`LanesTests/PostgresMigrations.lean`) |
+| `Lanes/Lib/Crypto/Hkdf.lean` | `oracles/wycheproof` | Not a format: RFC 5869's test cases 1 to 3, every length to 100 and at the limit against the limit's first bytes, and 8159 and 8160 bytes against the digest of what Python's `hmac` gives (`LanesTests/Hkdf.lean`). Wycheproof: 83 of 86 vectors, 3 of them of class MaximalOutputSize, 8160 bytes; the type refuses the 3 of class SizeTooLarge, 8161 |
+| `Lanes/Lib/Crypto/Hmac.lean` | | Not a format: RFC 4231's vectors, and OpenSSL on thousands of inputs (`LanesTests/Crypto.lean`) |
+| `Lanes/Lib/Crypto/Md5.lean` | | Not a format: RFC 1321's examples, and the digests psql sent in the recorded sessions (`LanesTests/Postgres.lean`) |
+| `Lanes/Lib/Crypto/Native.lean` | | A binding: OpenSSL against the Lean references, and Argon2id against RFC 9106 and the hashes and strings libsodium made (`LanesTests/Crypto.lean`) |
+| `Lanes/Lib/Crypto/Pbkdf2.lean` | | Not a format: through SCRAM, against RFC 7677 and libpq's recorded session (`LanesTests/Postgres.lean`) |
+| `Lanes/Lib/Crypto/PublicKey.lean` | `LanesTests/Signature.lean` | The DER of keys and signatures, written by `Lanes/Lib/Encoding/Der.lean`, against what the `openssl` command writes |
+| `Lanes/Lib/Crypto/Sha1.lean` | | Not a format: FIPS 180-4's examples, and through RFC 6455's handshake example (`LanesTests/Oracle/WebSocket.lean`) |
+| `Lanes/Lib/Crypto/Sha256.lean` | | Not a format: FIPS 180-4's examples, and OpenSSL on thousands of inputs (`LanesTests/Crypto.lean`) |
+| `Lanes/Lib/Crypto/Sha512.lean` | | Not a format: FIPS 180-4's examples, as `openssl dgst` computes them (`LanesTests/Crypto.lean`) |
+| `Lanes/Lib/Crypto/Verify.lean` | `LanesTests/Signature.lean` | A binding: OpenSSL's check against `Rsa.verifyReference` and keys `openssl` made |
 | `Lanes/Lib/Encoding/Base32.lean` | `oracles/go/base32` | Known: Go skips `\r` and `\n`, does not check the unused bits of the last character, reads nothing after a last group's padding, and reads a last group of one, three or six characters without padding as no bytes; proved to read back as written (`Base32.decode_eq_some_iff`) |
 | `Lanes/Lib/Encoding/Base64.lean` | `oracles/go/base64` | |
 | `Lanes/Lib/Encoding/Csv.lean` | `oracles/go/csv` | Known: Go reads CRLF inside a quoted field as LF, where we keep the field as written |
-| `Lanes/Lib/Encoding/Der.lean` | `oracles/go/der` | Also X.690's examples (`Tests/Oracle/Der.lean`); proved to read exactly what it writes (`Der.read?_eq_some_iff`). Known: Go reads a tag number past 30, any depth where ours stops at `Der.Limits.maxDepth`, a UTCTime without seconds, a time with an offset from UTC and a GeneralizedTime with a fraction of a second, an INTEGER past `Der.maxIntegerBytes` and an OBJECT IDENTIFIER past `Der.maxOidBytes`, and refuses a subidentifier of 2^31 or more |
+| `Lanes/Lib/Encoding/Der.lean` | `oracles/go/der` | Also X.690's examples (`LanesTests/Oracle/Der.lean`); proved to read exactly what it writes (`Der.read?_eq_some_iff`). Known: Go reads a tag number past 30, any depth where ours stops at `Der.Limits.maxDepth`, a UTCTime without seconds, a time with an offset from UTC and a GeneralizedTime with a fraction of a second, an INTEGER past `Der.maxIntegerBytes` and an OBJECT IDENTIFIER past `Der.maxOidBytes`, and refuses a subidentifier of 2^31 or more |
 | `Lanes/Lib/Encoding/Digits.lean` | | Numbers in a base, read back as written (`Lanes/Lib/Encoding/Digits.lean`'s theorems); compared through every format that uses them |
 | `Lanes/Lib/Encoding/Fields.lean` | | Fields and constructors for any format of values, not a format; their laws are proved (`Lanes.Fields.pair`, `Lanes.Alts.sum`) |
 | `Lanes/Lib/Encoding/Json.lean` | | Imports the modules below |
 | `Lanes/Lib/Encoding/Json/Basic.lean` | | Values, not a format |
 | `Lanes/Lib/Encoding/Json/Classes.lean` | | Typed values to and from `Json`, not text |
-| `Lanes/Lib/Encoding/Json/Derive.lean` | | Typed values to and from `Json`, not text; each reads back (`Json.Fields.readObject_object`, `Json.Codec.ofAlts`), and `Tests/Derive.lean` pins the shapes |
-| `Lanes/Lib/Encoding/Json/Grammar.lean` | | RFC 8259's grammar, the spec the parser and printers are proved against; JSONTestSuite (`Tests/Json.lean`) |
+| `Lanes/Lib/Encoding/Json/Derive.lean` | | Typed values to and from `Json`, not text; each reads back (`Json.Fields.readObject_object`, `Json.Codec.ofAlts`), and `LanesTests/Derive.lean` pins the shapes |
+| `Lanes/Lib/Encoding/Json/Grammar.lean` | | RFC 8259's grammar, the spec the parser and printers are proved against; JSONTestSuite (`LanesTests/Json.lean`) |
 | `Lanes/Lib/Encoding/Json/Parser.lean` | `oracles/go/json` | |
 | `Lanes/Lib/Encoding/Json/Printer.lean` | `oracles/go/json` | Go parses what the printer writes in the parser's cases; proved to read back (`Json.parse_compress`) |
-| `Lanes/Lib/Log.lean` | | Proved one line of JSON text that the parser reads back as the record (`Log.render_oneLine`, `Log.parse_render`); its fields in `slog`'s order checked by hand (`Tests/Log.lean`) |
+| `Lanes/Lib/Log.lean` | | Proved one line of JSON text that the parser reads back as the record (`Log.render_oneLine`, `Log.parse_render`); its fields in `slog`'s order checked by hand (`LanesTests/Log.lean`) |
 | `Lanes/Lib/Metrics.lean` | `oracles/go/expfmt` | |
-| `Lanes/Lib/Net/Dial.lean` | | Decisions, not a format: proved (`Dial.Lookups.latest_run`, `Dial.Dialing.sound_run`), model-checked (`Tests/Dial.lean`) and tested against PostgreSQL over TLS (`Tests/PostgresCores.lean`) |
-| `Lanes/Lib/Net/Channel.lean` | | Decisions, not a format: proved (`Channel.Reading.sound_run`, `Channel.Ending.sound_run`), model-checked (`Tests/Channel.lean`) and tested over TLS against OpenSSL's client and `openssl s_client` (`Tests/CoresTls.lean`) |
-| `Lanes/Lib/Net/Deadline.lean` | | Decisions, not a format: proved (`Deadline.Watch.wake_close`, `Deadline.Watch.wake_sleep`), model-checked (`Tests/Deadline.lean`) and tested on PostgreSQL (`Tests/PostgresLive.lean`) |
+| `Lanes/Lib/Net/Dial.lean` | | Decisions, not a format: proved (`Dial.Lookups.latest_run`, `Dial.Dialing.sound_run`), model-checked (`LanesTests/Dial.lean`) and tested against PostgreSQL over TLS (`LanesTests/PostgresCores.lean`) |
+| `Lanes/Lib/Net/Channel.lean` | | Decisions, not a format: proved (`Channel.Reading.sound_run`, `Channel.Ending.sound_run`), model-checked (`LanesTests/Channel.lean`) and tested over TLS against OpenSSL's client and `openssl s_client` (`LanesTests/CoresTls.lean`) |
+| `Lanes/Lib/Net/Deadline.lean` | | Decisions, not a format: proved (`Deadline.Watch.wake_close`, `Deadline.Watch.wake_sleep`), model-checked (`LanesTests/Deadline.lean`) and tested on PostgreSQL (`LanesTests/PostgresLive.lean`) |
 | `Lanes/Lib/Net/Ip.lean` | `oracles/go/netip` | |
-| `Lanes/Lib/Net/Percent.lean` | `oracles/go/url` | Through the URL's cases, which decode and encode with it (`Tests/Oracle/Url.lean`) |
+| `Lanes/Lib/Net/Percent.lean` | `oracles/go/url` | Through the URL's cases, which decode and encode with it (`LanesTests/Oracle/Url.lean`) |
 | `Lanes/Lib/Net/Url.lean` | `oracles/go/url` | |
-| `Lanes/Lib/Pool.lean` | | Decisions, not a format: proved (`Pool.run_size`, `Pool.never_again`) and model-checked (`Tests/PostgresPool.lean`) |
+| `Lanes/Lib/Pool.lean` | | Decisions, not a format: proved (`Pool.run_size`, `Pool.never_again`) and model-checked (`LanesTests/PostgresPool.lean`) |
 | `Lanes/Lib/RateLimit.lean` | `oracles/go/rate` | Known: Go's `x/time/rate` sets `lim.last = t` when `t` moves backward, letting a clock step-back mint tokens on later calls; ours keeps `max b.last_ms t_ms` |
-| `Lanes/Lib/RateLimit/Table.lean` | | Not a format: a bucket per key, each `RateLimit.allow`, whose answers are Go's; the bounds are proved (`RateLimit.Table.size_allow_le`, `RateLimit.Table.allowed_le`) and its dropping and refusing tested (`Tests/Oracle/RateLimit.lean`) |
+| `Lanes/Lib/RateLimit/Table.lean` | | Not a format: a bucket per key, each `RateLimit.allow`, whose answers are Go's; the bounds are proved (`RateLimit.Table.size_allow_le`, `RateLimit.Table.allowed_le`) and its dropping and refusing tested (`LanesTests/Oracle/RateLimit.lean`) |
 | `Lanes/Lib/Time/Civil.lean` | `oracles/go/time` | Through the formats, whose dates it computes |
 | `Lanes/Lib/Time/Format.lean` | `oracles/go/time` | |
-| `Lanes/Web/Auth/Callback.lean` | | Not a format: the order of a callback's decisions, proved (`OAuth.Callback.accepted`) and model-checked (`Tests/OAuth.lean`) |
+| `Lanes/Web/Auth/Callback.lean` | | Not a format: the order of a callback's decisions, proved (`OAuth.Callback.accepted`) and model-checked (`LanesTests/OAuth.lean`) |
 | `Lanes/Web/Auth/IdToken.lean` | | The claims of an ID token, decided and proved (`OAuth.IdToken.verify_accepted`); its JWS is `Jose`'s |
 | `Lanes/Web/Auth/Jose.lean` | `oracles/jwcrypto` | |
 | `Lanes/Web/Auth/Login.lean` | | Not a format: failed attempts and sessions, and their bounds |
-| `Lanes/Web/Auth/OAuth.lean` | | A flow, model-checked against an attacker's browser (`Tests/OAuth.lean`); the providers' documents are recorded (`oracles/google`) |
-| `Lanes/Web/Auth/Password.lean` | | PHC strings of Argon2id: read and written back as libsodium's `crypto_pwhash_str` wrote four (`Tests/Crypto.lean`), and proved to read back as written (`Auth.Phc.parse?_encode`); no reference is run on generated strings, since none is linked in CI's toolchain |
-| `Lanes/Web/Auth/Rows.lean` | | Not a format: rows of the typed store, whose SQL is the driver's (`Tests/Oracle/Service/Db.lean`) |
+| `Lanes/Web/Auth/OAuth.lean` | | A flow, model-checked against an attacker's browser (`LanesTests/OAuth.lean`); the providers' documents are recorded (`oracles/google`) |
+| `Lanes/Web/Auth/Password.lean` | | PHC strings of Argon2id: read and written back as libsodium's `crypto_pwhash_str` wrote four (`LanesTests/Crypto.lean`), and proved to read back as written (`Auth.Phc.parse?_encode`); no reference is run on generated strings, since none is linked in CI's toolchain |
+| `Lanes/Web/Auth/Rows.lean` | | Not a format: rows of the typed store, whose SQL is the driver's (`LanesTests/Oracle/Service/Db.lean`) |
 | `Lanes/Web/Auth/Token.lean` | | Tokens only Lanes writes and reads; proved to accept exactly what it signs, before it expires (`Auth.verify_eq_some`) |
 | `Lanes/Web/Html/Basic.lean` | | Proved against a model of the HTML tokenizer (`Html.lex_render`); not yet compared with html5lib or a browser |
-| `Lanes/Web/Html/Entities.lean` | `oracles/go/html` | The table: every name is asked of Go's `html.UnescapeString` (`Tests/Oracle/Html.lean`, replayed in `lake test`). Known: Go leaves out `&nLt;` and `&nGt;` |
-| `Lanes/Web/Html/Form.lean` | | Pure form validation and `<form>` helper over `Http.Basic`'s parsed fields, not a format of its own; proved (`Form.runData_ok_valid`) and tested (`Tests/Router.lean`) |
+| `Lanes/Web/Html/Entities.lean` | `oracles/go/html` | The table: every name is asked of Go's `html.UnescapeString` (`LanesTests/Oracle/Html.lean`, replayed in `lake test`). Known: Go leaves out `&nLt;` and `&nGt;` |
+| `Lanes/Web/Html/Form.lean` | | Pure form validation and `<form>` helper over `Http.Basic`'s parsed fields, not a format of its own; proved (`Form.runData_ok_valid`) and tested (`LanesTests/Router.lean`) |
 | `Lanes/Web/Html/Htmx.lean` | | Attributes from routes, not a format of its own |
-| `Lanes/Web/Html/Sanitize.lean` | | Its output is proved to hold only what the policy allows (`Html.sanitize_safe`), whatever its reader makes of the input; the reader is tested on attacks written by hand and on generated inputs, whose output it must read back as written (`Tests/Oracle/Html.lean`). A comparison with html5lib's tokenizer is owed |
+| `Lanes/Web/Html/Sanitize.lean` | | Its output is proved to hold only what the policy allows (`Html.sanitize_safe`), whatever its reader makes of the input; the reader is tested on attacks written by hand and on generated inputs, whose output it must read back as written (`LanesTests/Oracle/Html.lean`). A comparison with html5lib's tokenizer is owed |
 | `Lanes/Web/Html/Syntax.lean` | | The template syntax, elaborated to `Html.Basic`'s values |
 | `Lanes/Web/Html/Unescape.lean` | `oracles/go/html` | Known: Go reads `&#x;` as U+FFFD and keeps a decimal reference of one digit without `;`, where the WHATWG standard keeps the first as written and reads the second |
 | `Lanes/Web/Http/Basic.lean` | | HTTP as data, not text |
 | `Lanes/Web/Http/Conn.lean` | | A connection's decisions, proved (`Lanes/Web/Http/ConnSound.lean`); its bytes are `Wire`'s and `ReadRequest`'s |
-| `Lanes/Web/Http/Cookie.lean` | `oracles/go/cookie` | A `Cookie` header against `http.ParseCookie`, and the `Set-Cookie` header it writes as `http.ParseSetCookie` reads it (`Tests/Oracle/Cookie.lean`); also proved to read back what it writes (`Lanes/Web/Http/CookieSound.lean`). Known: Go refuses a whole `Cookie` header for one piece RFC 6265 4.2.1 does not allow (no `=`, an empty piece, a name that is not a token, a value outside cookie-octet), where ours drops a piece with no `=` or no name and keeps the others as written; Go leaves a `Max-Age` past 2^63 - 1 unparsed |
-| `Lanes/Web/Http/Cors.lean` | | Pure CORS policy and preflight decisions over `Http.Basic`, not a format of its own; proved (`Lanes/Web/Http/CorsSound.lean`) and tested (`Tests/Router.lean`) |
-| `Lanes/Web/Http/Flash.lean` | | Signed-cookie flash messages over `Auth.Token` and `Base64`, not a wire protocol of its own; proved (`Flash.decode_encode`, `Flash.decode_encode_expired`) and tested (`Tests/Router.lean`) |
+| `Lanes/Web/Http/Cookie.lean` | `oracles/go/cookie` | A `Cookie` header against `http.ParseCookie`, and the `Set-Cookie` header it writes as `http.ParseSetCookie` reads it (`LanesTests/Oracle/Cookie.lean`); also proved to read back what it writes (`Lanes/Web/Http/CookieSound.lean`). Known: Go refuses a whole `Cookie` header for one piece RFC 6265 4.2.1 does not allow (no `=`, an empty piece, a name that is not a token, a value outside cookie-octet), where ours drops a piece with no `=` or no name and keeps the others as written; Go leaves a `Max-Age` past 2^63 - 1 unparsed |
+| `Lanes/Web/Http/Cors.lean` | | Pure CORS policy and preflight decisions over `Http.Basic`, not a format of its own; proved (`Lanes/Web/Http/CorsSound.lean`) and tested (`LanesTests/Router.lean`) |
+| `Lanes/Web/Http/Flash.lean` | | Signed-cookie flash messages over `Auth.Token` and `Base64`, not a wire protocol of its own; proved (`Flash.decode_encode`, `Flash.decode_encode_expired`) and tested (`LanesTests/Router.lean`) |
 | `Lanes/Web/Http/Gate.lean` | | Decisions, not a format |
 | `Lanes/Web/Http/Grammar.lean` | | RFC 9110's tokens and field values, used by the reader and the writer |
 | `Lanes/Web/Http/Accept.lean` | | Decisions, not a format |
-| `Lanes/Web/Http/LiveWire.lean` | `Tests/LiveServe.lean` | A format of our own between an instance and its clients: values, spans, versions and tokens read back what was written (`Tests/LiveServe.lean`); a version is PostgreSQL's snapshot text, whose oracle is the server (`Lanes/Services/Postgres/Live.lean`'s row) |
+| `Lanes/Web/Http/LiveWire.lean` | `LanesTests/LiveServe.lean` | A format of our own between an instance and its clients: values, spans, versions and tokens read back what was written (`LanesTests/LiveServe.lean`); a version is PostgreSQL's snapshot text, whose oracle is the server (`Lanes/Services/Postgres/Live.lean`'s row) |
 | `Lanes/Web/Http/MediaType.lean` | `oracles/go/mime` | |
-| `Lanes/Web/Http/Multipart.lean` | `oracles/go/multipart` | Go's `Reader` is laxer, each a `known` difference in `Tests/Oracle/Multipart.lean`: it reads a body with no delimiter as no parts, takes a bare line feed for CR LF, a delimiter not on a line of its own as text, header names that are no tokens, folded header lines, headers that are not UTF-8, and a body that ends after a delimiter with no last delimiter; ours refuses them. Proved to read back what it writes (`Multipart.parse_write`) |
-| `Lanes/Web/Http/Streaming.lean` | | Decisions, not a format: proved (`Streaming.sentDue_taken`, `Streaming.Heads.lookup_enter`), model-checked with `Conn.step` (`Tests/Streaming.lean`) and tested on loops (`Tests/CoresStream.lean`) |
-| `Lanes/Web/Http/Offload.lean` | | Decisions, not a format: proved (`Offload.World.sound_run`, `Offload.World.begin_waits`), model-checked (`Tests/Offload.lean`) and tested on loops (`Tests/CoresOffload.lean`), with one thread |
+| `Lanes/Web/Http/Multipart.lean` | `oracles/go/multipart` | Go's `Reader` is laxer, each a `known` difference in `LanesTests/Oracle/Multipart.lean`: it reads a body with no delimiter as no parts, takes a bare line feed for CR LF, a delimiter not on a line of its own as text, header names that are no tokens, folded header lines, headers that are not UTF-8, and a body that ends after a delimiter with no last delimiter; ours refuses them. Proved to read back what it writes (`Multipart.parse_write`) |
+| `Lanes/Web/Http/Streaming.lean` | | Decisions, not a format: proved (`Streaming.sentDue_taken`, `Streaming.Heads.lookup_enter`), model-checked with `Conn.step` (`LanesTests/Streaming.lean`) and tested on loops (`LanesTests/CoresStream.lean`) |
+| `Lanes/Web/Http/Offload.lean` | | Decisions, not a format: proved (`Offload.World.sound_run`, `Offload.World.begin_waits`), model-checked (`LanesTests/Offload.lean`) and tested on loops (`LanesTests/CoresOffload.lean`), with one thread |
 | `Lanes/Web/Http/Ops.lean` | | Routes and access for the operators' endpoints; their page is `Metrics`' |
-| `Lanes/Web/Http/Proxy.lean` | | Pure HTTP `CONNECT` proxy config, `NO_PROXY` matching, request formatting, and bounded response reading over `Url`, `Ip`, `Base64`, and `Wire`: proved (`Proxy.connectAuthority_visible`, `Proxy.connectLines_plain`, `Proxy.readConnectResponse_ended`, `Proxy.readConnectResponse_established_2xx`, `Proxy.readConnectResponse_limit`) and tested end to end against a live `CONNECT` tunnel and TLS server (`Tests/HttpClient.lean`) |
-| `Lanes/Web/Http/ReadRequest.lean` | `oracles/go/requests` | Go's, Node's and h11's servers on `Tests/ReadRequest.corpus`, by hand and not in CI; `lake test` replays the corpus against the reader's own verdicts |
+| `Lanes/Web/Http/Proxy.lean` | | Pure HTTP `CONNECT` proxy config, `NO_PROXY` matching, request formatting, and bounded response reading over `Url`, `Ip`, `Base64`, and `Wire`: proved (`Proxy.connectAuthority_visible`, `Proxy.connectLines_plain`, `Proxy.readConnectResponse_ended`, `Proxy.readConnectResponse_established_2xx`, `Proxy.readConnectResponse_limit`) and tested end to end against a live `CONNECT` tunnel and TLS server (`LanesTests/HttpClient.lean`) |
+| `Lanes/Web/Http/ReadRequest.lean` | `oracles/go/requests` | Go's, Node's and h11's servers on `LanesTests/ReadRequest.corpus`, by hand and not in CI; `lake test` replays the corpus against the reader's own verdicts |
 | `Lanes/Web/Http/Route.lean` | | Routes as values, proved (`Lanes/Web/Http/RouteSound.lean`) |
-| `Lanes/Web/Http/Router.lean` | | Route-centric dispatch and policy enforcement (`Ctx`, `AuthenticatedAs`, CSRF, body limits), not a format: proved (`Lanes/Web/Http/RouterSound.lean`) and tested (`Tests/Router.lean`) |
-| `Lanes/Web/Http/Shutdown.lean` | | When a draining server stops, not a format or a service: proved (`Shutdown.step_stop`), and run with a real SIGTERM in `Tests/Ops.lean` |
+| `Lanes/Web/Http/Router.lean` | | Route-centric dispatch and policy enforcement (`Ctx`, `AuthenticatedAs`, CSRF, body limits), not a format: proved (`Lanes/Web/Http/RouterSound.lean`) and tested (`LanesTests/Router.lean`) |
+| `Lanes/Web/Http/Shutdown.lean` | | When a draining server stops, not a format or a service: proved (`Shutdown.step_stop`), and run with a real SIGTERM in `LanesTests/Ops.lean` |
 | `Lanes/Web/Http/SigV4.lean` | `oracles/botocore` | |
 | `Lanes/Web/Http/Sse.lean` | | Proved to read what it writes against a model of the WHATWG reader (`Lanes/Web/Http/SseSound.lean`); a comparison with another reader, a browser's, is owed |
-| `Lanes/Web/Http/Static.lean` | | Static asset ETag (`304`) and MIME-type responses over `Http.Basic` and `Sha256`, proved (`Static.serve_non_get`, `Static.respond_not_modified`, `Static.respond_ok`) and tested (`Tests/Router.lean`) |
+| `Lanes/Web/Http/Static.lean` | | Static asset ETag (`304`) and MIME-type responses over `Http.Basic` and `Sha256`, proved (`Static.serve_non_get`, `Static.respond_not_modified`, `Static.respond_ok`) and tested (`LanesTests/Router.lean`) |
 | `Lanes/Web/Http/Stream.lean` | | Pieces and parts of a streamed body through the gate, not a format: the bytes are `Conn`'s and `Wire`'s |
 | `Lanes/Web/Http/Upgrade.lean` | | The interface of a protocol a connection switches to, not a format |
 | `Lanes/Web/Http/Waiting.lean` | | Request ids, not a format |
 | `Lanes/Web/Store.lean` | | An interface, not a format |
 | `Lanes/Web/JobsJson.lean` | | JSON job payload wrapper proved round-trip via `Json.parse_compress` (`Lanes/Lib/Encoding/Json/ParserSound.lean`), not a wire format of its own |
 | `Lanes/Web/Http/Hub.lean` | | Bounded pub/sub topic membership, not a format: bounds and membership consistency proved (`Lanes/Web/Http/HubSound.lean`) |
-| `Lanes/Web/Http/WebSocket.lean` | `oracles/websockets` | Its frames proved to read back (`WebSocket.decode_encode`); RFC 6455's examples (`Tests/Oracle/WebSocket.lean`). Known: websockets' Sans-I/O layer leaves a text's UTF-8 to the layer above, fails a close inside a fragmented message, and counts a control frame against a fragmented message's limit |
+| `Lanes/Web/Http/WebSocket.lean` | `oracles/websockets` | Its frames proved to read back (`WebSocket.decode_encode`); RFC 6455's examples (`LanesTests/Oracle/WebSocket.lean`). Known: websockets' Sans-I/O layer leaves a text's UTF-8 to the layer above, fails a close inside a fragmented message, and counts a control frame against a fragmented message's limit |
 | `Lanes/Web/Http/WebSocketHandler.lean` | | WebSocket handler interface and JSON hub bridge envelope, not a format of its own; its frames are `WebSocket`'s and JSON is `Json`'s |
-| `Lanes/Web/Http/WebSocketSession.lean` | `oracles/websockets` | A socket's decisions behind the gate; its frames are `WebSocket`'s, proved to be ones a client reads back (`WebSocket.Session.step_writes`). Live against websockets' client (`oracles/websockets/live.py`, run by `Tests/WebSocket.lean` when the oracle's environment is there) |
-| `Lanes/Web/Http/Wire.lean` | | Owed for `Response.read`: no reference reads generated responses beside it, and `oracles/go/requests` runs the request reader only. The writer is proved against the reader (`Lanes/Web/Http/WireSound.lean`); the responses it reads are those of `openssl s_server` (`Tests/Tls.lean`) and moto (`oracles/moto`) |
+| `Lanes/Web/Http/WebSocketSession.lean` | `oracles/websockets` | A socket's decisions behind the gate; its frames are `WebSocket`'s, proved to be ones a client reads back (`WebSocket.Session.step_writes`). Live against websockets' client (`oracles/websockets/live.py`, run by `LanesTests/WebSocket.lean` when the oracle's environment is there) |
+| `Lanes/Web/Http/Wire.lean` | | Owed for `Response.read`: no reference reads generated responses beside it, and `oracles/go/requests` runs the request reader only. The writer is proved against the reader (`Lanes/Web/Http/WireSound.lean`); the responses it reads are those of `openssl s_server` (`LanesTests/Tls.lean`) and moto (`oracles/moto`) |
 | `Lanes/Web/Http/WireSpec.lean` | | The spec the wire format is proved against |
 
 ## Outside models
@@ -149,14 +149,14 @@ every module a row names exists, and so does every path it cites.
 | Model | Recorded run | Or why not |
 | --- | --- | --- |
 | `Lanes/Outside/Basic.lean` | | What an outside may do, `Outside`, and no service |
-| `Lanes/Outside/Cache.lean` | `oracles/redis/redis.jsonl` | Its gets, sets and deletes, against Redis with eviction, expiry, lost answers and a restart from a snapshot, which it allows only with `stale`; also checked against a seeded bug in `Tests/Cache.lean`. Leases are memcached's, and no run is recorded from memcached |
-| `Lanes/Outside/Clock.lean` | | A clock is not a service to record: its jumps and skew are what NTP and the kernel document; checked against a seeded bug in `Tests/WallClock.lean` |
-| `Lanes/Outside/Effects/Basic.lean` | | The class of services with a lifecycle; tested in `Tests/Outside.lean` |
-| `Lanes/Outside/Environment.lean` | `Tests/Environment.lean` | Not a service: the model is any list of variables, so there is nothing a real environment could do that it does not allow. Run live: a reader on the process's environment reads what `IO.getEnv` reads. Its parsers of values are Lean's `String.toNat?` and `String.toInt?` and a fixed list of words, with no standard to read differently |
-| `Lanes/Outside/Events.lean` | | Owed: runs written by hand (`Tests/Outside.lean`) and in `examples/payments/` |
-| `Lanes/Outside/Idempotent.lean` | | Owed: S3 takes no idempotency key; runs written by hand (`Tests/Outside.lean`) and in `examples/payments/` |
+| `Lanes/Outside/Cache.lean` | `oracles/redis/redis.jsonl` | Its gets, sets and deletes, against Redis with eviction, expiry, lost answers and a restart from a snapshot, which it allows only with `stale`; also checked against a seeded bug in `LanesTests/Cache.lean`. Leases are memcached's, and no run is recorded from memcached |
+| `Lanes/Outside/Clock.lean` | | A clock is not a service to record: its jumps and skew are what NTP and the kernel document; checked against a seeded bug in `LanesTests/WallClock.lean` |
+| `Lanes/Outside/Effects/Basic.lean` | | The class of services with a lifecycle; tested in `LanesTests/Outside.lean` |
+| `Lanes/Outside/Environment.lean` | `LanesTests/Environment.lean` | Not a service: the model is any list of variables, so there is nothing a real environment could do that it does not allow. Run live: a reader on the process's environment reads what `IO.getEnv` reads. Its parsers of values are Lean's `String.toNat?` and `String.toInt?` and a fixed list of words, with no standard to read differently |
+| `Lanes/Outside/Events.lean` | | Owed: runs written by hand (`LanesTests/Outside.lean`) and in `examples/payments/` |
+| `Lanes/Outside/Idempotent.lean` | | Owed: S3 takes no idempotency key; runs written by hand (`LanesTests/Outside.lean`) and in `examples/payments/` |
 | `Lanes/Outside/ObjectStore.lean` | `oracles/moto/s3.jsonl`, `oracles/moto/s3-post.jsonl` | `POST` uploads as writes granted to a browser |
-| `Lanes/Outside/PubSub.lean` | `oracles/redis/redis-pubsub.jsonl` | Through Redis's pub/sub, with the subscriber's connection killed between publishes; runs written by hand (`Tests/Redis/Model.lean`). PostgreSQL's `NOTIFY` is not checked against it |
+| `Lanes/Outside/PubSub.lean` | `oracles/redis/redis-pubsub.jsonl` | Through Redis's pub/sub, with the subscriber's connection killed between publishes; runs written by hand (`LanesTests/Redis/Model.lean`). PostgreSQL's `NOTIFY` is not checked against it |
 | `Lanes/Outside/Rpc.lean` | `oracles/moto/s3.jsonl` | The calls the object store model is made of |
 | `Lanes/Db/Model.lean` | `oracles/postgres/db.jsonl`, `oracles/postgres/histories.jsonl`, `oracles/postgres/faults.jsonl` | "The typed store against PostgreSQL" |
 | `Lanes/Db/Migration.lean` | `oracles/postgres/migrations.jsonl` | It has no SQL: the oracle compares five migrations' SQL, written in the test, with their functions; "The typed store against PostgreSQL" |
@@ -174,14 +174,14 @@ Every proof about an application's data is a proof against the model of the stor
 
 What they run on:
 
-- `db` (`Tests/Oracle/Service/Db.lean`) runs through the driver
+- `db` (`LanesTests/Oracle/Service/Db.lean`) runs through the driver
   (`Lanes/Services/Postgres/IO/Db.lean`): 500 calls one at a time, 240 three at once, migrations
   and ids.
 - `edges`, `histories` and `faults` run on a connection of their own
-  (`Tests/Oracle/Service/Wire.lean`): a socket and the pure connection, `Postgres.Conn.step`.
+  (`LanesTests/Oracle/Service/Wire.lean`): a socket and the pure connection, `Postgres.Conn.step`.
   They follow the same pure functions as the driver (`Sql.start`, `Sql.reply`, `Sql.committed`,
   `Retry.next`) and use nothing of `Lanes/Services/Postgres/IO/`.
-- Their schema (`Tests/Oracle/Service/Pg.lean`) has each column type as a key, as an index
+- Their schema (`LanesTests/Oracle/Service/Pg.lean`) has each column type as a key, as an index
   column and as a nullable column, a key of four columns, a table of key columns only, two
   unique indexes on one table, and a jobs table.
 - Their values are the edges of each type: 19 integers with both extremes, 33 texts (empty,
@@ -189,7 +189,7 @@ What they run on:
   strings (empty, zero bytes, bytes that are not UTF-8, all 256 values). `lake test` checks the
   pools hold them (`Edges.poolsWitnessed`).
 
-`edges` (`Tests/Oracle/Service/Edges.lean`), one call at a time:
+`edges` (`LanesTests/Oracle/Service/Edges.lean`), one call at a time:
 
 - 80,000 calls. Every answer is compared with `Txn.run`. After each 40 calls the rows are read
   by SQL the store does not write, text and bytes as hex, and compared with the model's.
@@ -208,7 +208,7 @@ What they run on:
   with the schema (`Sql.tablesDiff`) refuses it.
 - With `bytea_output` set to `escape` a read of bytes fails.
 
-`histories` (`Tests/Oracle/Service/Histories.lean`), transactions open at once:
+`histories` (`LanesTests/Oracle/Service/Histories.lean`), transactions open at once:
 
 - Two or three connections, advanced a round trip at a time in a chosen order. A connection
   that waits for a lock is passed over.
@@ -235,7 +235,7 @@ What they run on:
   counts down, or has another increment is found; an id a row already holds is given all the
   same, and the insert under it answers `false`.
 
-`faults` (`Tests/Oracle/Service/Faults.lean`), connections lost:
+`faults` (`LanesTests/Oracle/Service/Faults.lean`), connections lost:
 
 - 2,000 calls of one attempt. At a request chosen at random, `COMMIT` included, the client
   closes its socket once the request is sent, or the backend is ended (`pg_terminate_backend`)
@@ -251,7 +251,7 @@ What they run on:
 - The driver's new attempt after a lost connection is not run: the oracle's connection is its
   own.
 
-`migrations` (`Tests/Oracle/Service/Migrations.lean`), a migration's SQL against its function
+`migrations` (`LanesTests/Oracle/Service/Migrations.lean`), a migration's SQL against its function
 (`Db.Migration`):
 
 - Five migrations: a column added with a default, a nullable column added, `runs` added to a
@@ -278,37 +278,37 @@ Each service's protocol modules and models (`Lanes/Services/README.md`).
 | Module | Oracle or recorded run | Or why not |
 | --- | --- | --- |
 | `Lanes/Services/Oidc.lean` | | Imports the modules below |
-| `Lanes/Services/Oidc/GitHub.lean` | | Client only: GitHub's answers in the shapes its REST documentation gives, written by hand (`Tests/Oidc/GitHub.lean`); none is recorded from GitHub |
-| `Lanes/Services/Oidc/Google.lean` | `oracles/google` | The preset's endpoints, issuers and algorithms against Google's discovery document and JWK Set as recorded (`Tests/Oidc/Google.lean`) |
+| `Lanes/Services/Oidc/GitHub.lean` | | Client only: GitHub's answers in the shapes its REST documentation gives, written by hand (`LanesTests/Oidc/GitHub.lean`); none is recorded from GitHub |
+| `Lanes/Services/Oidc/Google.lean` | `oracles/google` | The preset's endpoints, issuers and algorithms against Google's discovery document and JWK Set as recorded (`LanesTests/Oidc/Google.lean`) |
 | `Lanes/Services/Postgres.lean` | | Imports the modules below |
-| `Lanes/Services/Postgres/Attempt.lean` | `oracles/postgres/db.jsonl` | An attempt's requests, not a format: the oracle's transactions run through `Stage.next` against PostgreSQL itself (`Tests/Oracle/Service/Db.lean`); proved (`Postgres.Stage.next_committed`) |
-| `Lanes/Services/Postgres/Bytes.lean` | `Tests/Postgres.lean`, `oracles/postgres` | The fields of the messages, in the sessions recorded from PostgreSQL 16 and psql 16 (`Tests/Postgres/`) |
-| `Lanes/Services/Postgres/ConnInfo.lean` | `oracles/libpq` | Connection strings and URIs against `PQconninfoParse`, and service files against what `PQconnectStartParams` takes from them (`Tests/Oracle/Libpq.lean`). Known: libpq keeps percent-decoded bytes that are not UTF-8, which a Lean string cannot hold |
-| `Lanes/Services/Postgres/Conn.lean` | `Tests/Postgres.lean`, `oracles/postgres` | A state machine, not a format: the recorded sessions, and the live runs |
-| `Lanes/Services/Postgres/Live.lean` | `Tests/PostgresLiveStore.lean` | A snapshot as PostgreSQL 16 writes it, read with `Lanes/Web/Http/LiveWire.lean`, and whether it sees a transaction PostgreSQL notified, against the server; the payload is a format of our own between instances, which reads back what it wrote (`Tests/PostgresLiveStore.lean`) |
-| `Lanes/Services/Postgres/Message.lean` | `Tests/Postgres.lean`, `oracles/postgres`, `Tests/PostgresListen.lean` | The messages, in the recorded sessions; written and read again against a live server; notifications as a live server sends them |
-| `Lanes/Services/Postgres/Scram.lean` | `Tests/Postgres.lean`, `Tests/PostgresTls.lean` | RFC 7677's example and libpq's recorded session; with channel binding, Python's `hashlib` and PostgreSQL 16 with TLS |
-| `Lanes/Services/Postgres/Settings.lean` | `Tests/PostgresLive.lean`, `oracles/libpq` | libpq's variables and password file: `psql` connects with the same, against PostgreSQL 16; its strings and service files through `ConnInfo.lean`'s oracle; which source wins, by hand from libpq's documentation (`Tests/PostgresSettings.lean`) |
+| `Lanes/Services/Postgres/Attempt.lean` | `oracles/postgres/db.jsonl` | An attempt's requests, not a format: the oracle's transactions run through `Stage.next` against PostgreSQL itself (`LanesTests/Oracle/Service/Db.lean`); proved (`Postgres.Stage.next_committed`) |
+| `Lanes/Services/Postgres/Bytes.lean` | `LanesTests/Postgres.lean`, `oracles/postgres` | The fields of the messages, in the sessions recorded from PostgreSQL 16 and psql 16 (`LanesTests/Postgres/`) |
+| `Lanes/Services/Postgres/ConnInfo.lean` | `oracles/libpq` | Connection strings and URIs against `PQconninfoParse`, and service files against what `PQconnectStartParams` takes from them (`LanesTests/Oracle/Libpq.lean`). Known: libpq keeps percent-decoded bytes that are not UTF-8, which a Lean string cannot hold |
+| `Lanes/Services/Postgres/Conn.lean` | `LanesTests/Postgres.lean`, `oracles/postgres` | A state machine, not a format: the recorded sessions, and the live runs |
+| `Lanes/Services/Postgres/Live.lean` | `LanesTests/PostgresLiveStore.lean` | A snapshot as PostgreSQL 16 writes it, read with `Lanes/Web/Http/LiveWire.lean`, and whether it sees a transaction PostgreSQL notified, against the server; the payload is a format of our own between instances, which reads back what it wrote (`LanesTests/PostgresLiveStore.lean`) |
+| `Lanes/Services/Postgres/Message.lean` | `LanesTests/Postgres.lean`, `oracles/postgres`, `LanesTests/PostgresListen.lean` | The messages, in the recorded sessions; written and read again against a live server; notifications as a live server sends them |
+| `Lanes/Services/Postgres/Scram.lean` | `LanesTests/Postgres.lean`, `LanesTests/PostgresTls.lean` | RFC 7677's example and libpq's recorded session; with channel binding, Python's `hashlib` and PostgreSQL 16 with TLS |
+| `Lanes/Services/Postgres/Settings.lean` | `LanesTests/PostgresLive.lean`, `oracles/libpq` | libpq's variables and password file: `psql` connects with the same, against PostgreSQL 16; its strings and service files through `ConnInfo.lean`'s oracle; which source wins, by hand from libpq's documentation (`LanesTests/PostgresSettings.lean`) |
 | `Lanes/Services/Postgres/Sql.lean` | `oracles/postgres/edges.jsonl`, `oracles/postgres/db.jsonl` | "The typed store against PostgreSQL"; a value reads back from its parameter (`Postgres.Sql.decode_param`) |
-| `Lanes/Services/Postgres/Probe.lean` | | Decisions, not a format: proved (`Listen.Probe.wake_dead`, `Listen.Probe.follow_quiet`), model-checked (`Tests/ListenProbe.lean`) and tested on PostgreSQL behind a path that dies (`Tests/PostgresListen.lean`) |
+| `Lanes/Services/Postgres/Probe.lean` | | Decisions, not a format: proved (`Listen.Probe.wake_dead`, `Listen.Probe.follow_quiet`), model-checked (`LanesTests/ListenProbe.lean`) and tested on PostgreSQL behind a path that dies (`LanesTests/PostgresListen.lean`) |
 | `Lanes/Services/Postgres/Migration.lean` | `oracles/postgres/migrations.jsonl` | It is the oracle's comparison: the SQL it builds is the store's own (`Postgres.Sql`), compared under `Lanes/Services/Postgres/Sql.lean` |
 | `Lanes/Services/Postgres/Testing.lean` | `oracles/postgres/migrations.jsonl` | The test kit that runs a migration's SQL for the oracle and an application's checks, not a client |
 | `Lanes/Services/Redis.lean` | | Imports the modules below |
-| `Lanes/Services/Redis/Conn.lean` | | A state machine, not a format: its bytes are `Resp.lean`'s; tested pure, on generated runs and live against `redis-server` (`Tests/Redis/Client.lean`) |
-| `Lanes/Services/Redis/Model.lean` | `oracles/redis/redis.jsonl` | With eviction, a time to live passing, a command held past its deadline by `DEBUG SLEEP`, `CLIENT KILL` and `DEBUG RELOAD NOSAVE`; each fault the run shows is refused with it turned off (`Tests/Redis/Oracle.lean`). Not run against a failover between replicas, which the reload stands in for |
-| `Lanes/Services/Redis/Request.lean` | | Commands and the meaning of their replies, not a format: every command live against `redis-server` (`Tests/Redis/Client.lean`) |
-| `Lanes/Services/Redis/Subscriber.lean` | | Decisions, not a format: tested pure and live across a killed connection (`Tests/Redis/Client.lean`) |
-| `Lanes/Services/Redis/Resp.lean` | `oracles/hiredis` | Every whole value read from the front of generated inputs and how the reader stops, and a command's bytes (`Tests/Redis/Resp.lean`); proved to read back what it writes (`Redis.Value.read_encode`). Known: hiredis reads a double as C's `strtod` does and refuses one `strtod` reads as infinite; takes a simple string, an error or a verbatim string's format that is not UTF-8, a big number with zeros in front, `-0` or no digits, and an attribute; waits for a bulk string or an aggregate past `Limits` |
+| `Lanes/Services/Redis/Conn.lean` | | A state machine, not a format: its bytes are `Resp.lean`'s; tested pure, on generated runs and live against `redis-server` (`LanesTests/Redis/Client.lean`) |
+| `Lanes/Services/Redis/Model.lean` | `oracles/redis/redis.jsonl` | With eviction, a time to live passing, a command held past its deadline by `DEBUG SLEEP`, `CLIENT KILL` and `DEBUG RELOAD NOSAVE`; each fault the run shows is refused with it turned off (`LanesTests/Redis/Oracle.lean`). Not run against a failover between replicas, which the reload stands in for |
+| `Lanes/Services/Redis/Request.lean` | | Commands and the meaning of their replies, not a format: every command live against `redis-server` (`LanesTests/Redis/Client.lean`) |
+| `Lanes/Services/Redis/Subscriber.lean` | | Decisions, not a format: tested pure and live across a killed connection (`LanesTests/Redis/Client.lean`) |
+| `Lanes/Services/Redis/Resp.lean` | `oracles/hiredis` | Every whole value read from the front of generated inputs and how the reader stops, and a command's bytes (`LanesTests/Redis/Resp.lean`); proved to read back what it writes (`Redis.Value.read_encode`). Known: hiredis reads a double as C's `strtod` does and refuses one `strtod` reads as infinite; takes a simple string, an error or a verbatim string's format that is not UTF-8, a big number with zeros in front, `-0` or no digits, and an attribute; waits for a bulk string or an aggregate past `Limits` |
 | `Lanes/Services/S3.lean` | | Imports the modules below |
 | `Lanes/Services/S3/Basic.lean` | `oracles/moto`, `oracles/botocore` | Its calls signed as botocore signs, and run against moto |
-| `Lanes/Services/S3/Imds.lean` | | Client only: tested against fakes of the metadata service (IMDSv2) and of a container's endpoint, written from AWS's documentation, run in `Tests/S3Imds.lean`; no emulator of either runs in CI |
-| `Lanes/Services/S3/Multipart.lean` | `oracles/moto/s3-multipart.jsonl`, `Tests/S3Upload.lean` | The flow and the calls by hand against moto (`Tests/Oracle/Service/S3Multipart.lean`), where a completed object's ETag is the one `etagOf` gives its parts, as on the fake (`Tests/S3Upload.lean`), and its SHA-256 the composite of its parts', live only (moto gives no `-N`); botocore 1.44's presigned `UploadPart` recorded as a vector; the flow model-checked against `Lanes/Services/S3/MultipartModel.lean` (`Tests/Multipart.lean`). Known: moto 5.2.6 answers `500`, not `404 NoSuchUpload`, to a part or a Complete sent after an abort; an abort of an upload aborted or completed it answers `404 NoSuchUpload`, which the model takes as `gone` |
+| `Lanes/Services/S3/Imds.lean` | | Client only: tested against fakes of the metadata service (IMDSv2) and of a container's endpoint, written from AWS's documentation, run in `LanesTests/S3Imds.lean`; no emulator of either runs in CI |
+| `Lanes/Services/S3/Multipart.lean` | `oracles/moto/s3-multipart.jsonl`, `LanesTests/S3Upload.lean` | The flow and the calls by hand against moto (`LanesTests/Oracle/Service/S3Multipart.lean`), where a completed object's ETag is the one `etagOf` gives its parts, as on the fake (`LanesTests/S3Upload.lean`), and its SHA-256 the composite of its parts', live only (moto gives no `-N`); botocore 1.44's presigned `UploadPart` recorded as a vector; the flow model-checked against `Lanes/Services/S3/MultipartModel.lean` (`LanesTests/Multipart.lean`). Known: moto 5.2.6 answers `500`, not `404 NoSuchUpload`, to a part or a Complete sent after an abort; an abort of an upload aborted or completed it answers `404 NoSuchUpload`, which the model takes as `gone` |
 | `Lanes/Services/S3/MultipartModel.lean` | `oracles/moto/s3-multipart.jsonl` | Parts by their size and digests, not their bytes; a part or a Complete refused for its checksum (`BadDigest`) is a `refused` like any other |
-| `Lanes/Services/S3/Post.lean` | `oracles/moto/s3-post.jsonl`, `Tests/S3Upload.lean` | Forms posted to moto (`Tests/Oracle/Service/S3Post.lean`): moto reads the form and stores the file at its key, with its type. Known: moto 5.2.6 reads no policy, so it admits a file over the range, another key and an expired policy, which `Post.check` refuses as S3 documents; that check is AWS's documented example and botocore 1.44's `generate_presigned_post`, recorded as vectors, and the policy is proved to read back (`S3.Post.form_policy`) |
-| `Lanes/Services/S3/Refresh.lean` | | A policy, not a format: proved (`Lanes.S3.Refresh.current_fresh`, `Lanes.S3.Refresh.refresh_in_time`) and model-checked against a model of the metadata service (`Tests/S3Refresh.lean`) |
+| `Lanes/Services/S3/Post.lean` | `oracles/moto/s3-post.jsonl`, `LanesTests/S3Upload.lean` | Forms posted to moto (`LanesTests/Oracle/Service/S3Post.lean`): moto reads the form and stores the file at its key, with its type. Known: moto 5.2.6 reads no policy, so it admits a file over the range, another key and an expired policy, which `Post.check` refuses as S3 documents; that check is AWS's documented example and botocore 1.44's `generate_presigned_post`, recorded as vectors, and the policy is proved to read back (`S3.Post.form_policy`) |
+| `Lanes/Services/S3/Refresh.lean` | | A policy, not a format: proved (`Lanes.S3.Refresh.current_fresh`, `Lanes.S3.Refresh.refresh_in_time`) and model-checked against a model of the metadata service (`LanesTests/S3Refresh.lean`) |
 | `Lanes/Services/S3/Testing.lean` | | A fake for tests, not a client: it checks signatures with the client's own `SigV4`, so the client is compared with moto and botocore, not with it |
 | `Lanes/Services/S3/Xml.lean` | `oracles/go/xml` | |
-| `Lanes/Services/Sqlite/Attempt.lean` | `Tests/Sqlite/Sql.lean` | An attempt's requests, not a format: generated transactions run through `Stage.next` against SQLite itself; proved (`Sqlite.Stage.next_committed`) |
-| `Lanes/Services/Sqlite/Basic.lean` | `Tests/Sqlite/Binding.lean` | SQLite's values and result codes, as the SQLite linked gives them; where a reply stops against its Lean reference (`Answer.bounded`) |
-| `Lanes/Services/Sqlite/Store.lean` | `oracles/sqlite/sqlite.jsonl` | The store's own tables and the catalog's columns, not a format: against SQLite itself (`Tests/Sqlite/Store.lean`) |
-| `Lanes/Services/Sqlite/Sql.lean` | `Tests/Sqlite/Sql.lean` | Every answer of 520 generated calls, and the tables after them, against `Op.apply`, on the SQLite linked; a value reads back from its parameter (`Sqlite.Sql.decode_param`) |
+| `Lanes/Services/Sqlite/Attempt.lean` | `LanesTests/Sqlite/Sql.lean` | An attempt's requests, not a format: generated transactions run through `Stage.next` against SQLite itself; proved (`Sqlite.Stage.next_committed`) |
+| `Lanes/Services/Sqlite/Basic.lean` | `LanesTests/Sqlite/Binding.lean` | SQLite's values and result codes, as the SQLite linked gives them; where a reply stops against its Lean reference (`Answer.bounded`) |
+| `Lanes/Services/Sqlite/Store.lean` | `oracles/sqlite/sqlite.jsonl` | The store's own tables and the catalog's columns, not a format: against SQLite itself (`LanesTests/Sqlite/Store.lean`) |
+| `Lanes/Services/Sqlite/Sql.lean` | `LanesTests/Sqlite/Sql.lean` | Every answer of 520 generated calls, and the tables after them, against `Op.apply`, on the SQLite linked; a value reads back from its parameter (`Sqlite.Sql.decode_param`) |

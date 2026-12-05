@@ -25,7 +25,7 @@ which S3 refused for good and so made nothing (`Flow.failed_unsent`). After one 
 effect, no answer to the abort says that it took none, so it asks the object's `HEAD`: the
 ETag a Complete of its parts gives is `done` (`Flow.done_completed`), and anything else is
 `unknown`. `S3.upload` (`Lanes/Services/S3/IO/Client.lean`) only performs it. It is model-checked
-(`Tests/Multipart.lean`) against `Lanes.Multipart`'s model of the store
+(`LanesTests/Multipart.lean`) against `Lanes.Multipart`'s model of the store
 (`Lanes/Services/S3/MultipartModel.lean`).
 -/
 

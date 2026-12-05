@@ -11,7 +11,7 @@ SQLite's connections and statements, bound in `native/sqlite.c` over the amalgam
 `native/sqlite/`. A statement is run whole (`Stmt.run`): its parameters bound, stepped to its
 end, its rows read, or SQLite's code and message. It decides nothing but where a reply stops:
 past `rows_max` rows or `bytes_max` bytes of values it is `SQLITE_TOOBIG` (`Answer.bounded`
-says which, `Tests/Sqlite/Binding.lean` checks it). A connection is safe to use from any
+says which, `LanesTests/Sqlite/Binding.lean` checks it). A connection is safe to use from any
 thread, one call at a time (`SQLITE_THREADSAFE=1`).
 -/
 
