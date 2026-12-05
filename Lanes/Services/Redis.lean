@@ -13,6 +13,5 @@ public import Lanes.Services.Redis.IO.Client
 public import Lanes.Services.Redis.IO.Pool
 public import Lanes.Services.Redis.IO.Subscriber
 public import Lanes.Services.Redis.IO.Hub
-public import Lanes.Services.Redis.Model
 
 /-! Redis and Valkey (`Lanes/Services/Redis/README.md`). -/

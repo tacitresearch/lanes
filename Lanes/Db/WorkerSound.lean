@@ -5,7 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Db.JobsSound
-public import Lanes.Db.Worker
+public import Lanes.Db.WorkerModel
 
 /-!
 Soundness theorems for `Lanes.Db.Worker` over `Lanes.Model.Process`, `Process.par`, and `Outside`:

@@ -3,6 +3,7 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import LanesTests.Oracle.Service.S3
+import Lanes.Services.S3.MultipartModel
 
 /-!
 Multipart uploads (`S3.Multipart`) against moto's S3 (`oracles/moto`), checked against the

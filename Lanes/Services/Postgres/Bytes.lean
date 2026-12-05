@@ -4,8 +4,6 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Lanes.Proof.Utf8
-
 /-!
 The fields PostgreSQL's messages are made of, each written as a list of bytes and read back by a
 parser, with the law that a parser reads back what its writer wrote whatever follows
@@ -21,6 +19,32 @@ into a list once, when its frame has been read.
 @[expose] public section
 
 namespace Lanes.Postgres
+
+private theorem utf8EncodeChar_ascii {c : Char} {b : UInt8} (hb : b ∈ String.utf8EncodeChar c)
+    (h : b.toNat < 128) : b.toNat = c.toNat := by
+  simp only [String.utf8EncodeChar] at hb
+  split at hb
+  · simp only [List.mem_singleton] at hb
+    subst hb
+    rename_i hv
+    rw [UInt8.toNat_ofNat']
+    show _ = c.val.toNat
+    omega
+  · split at hb
+    · simp only [List.mem_cons, List.not_mem_nil, or_false] at hb
+      rcases hb with rfl | rfl <;> simp [UInt8.toNat_ofNat'] at h <;> omega
+    · split at hb
+      · simp only [List.mem_cons, List.not_mem_nil, or_false] at hb
+        rcases hb with rfl | rfl | rfl <;> simp [UInt8.toNat_ofNat'] at h <;> omega
+      · simp only [List.mem_cons, List.not_mem_nil, or_false] at hb
+        rcases hb with rfl | rfl | rfl | rfl <;> simp [UInt8.toNat_ofNat'] at h <;> omega
+
+private theorem data_toList_toByteArray (s : String) :
+    s.toByteArray.data.toList = s.toList.flatMap String.utf8EncodeChar := by
+  rw [← String.utf8Encode_toList, List.utf8Encode_eq_toByteArray, List.data_toByteArray]
+
+private theorem fromUTF8?_toByteArray (s : String) : String.fromUTF8? s.toByteArray = some s := by
+  simp [String.fromUTF8?, s.isValidUTF8, String.fromUTF8]
 
 /-- What reads a field from the front of some bytes: the field and the bytes after it. -/
 abbrev Parse (α : Type) := List UInt8 → Option (α × List UInt8)

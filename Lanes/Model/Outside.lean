@@ -294,30 +294,6 @@ theorem withOutside_heard [DecidableEq In] [DecidableEq Out]
   rw [Outside.after, heard_after_eq] at ha
   simpa [Outside.heard] using (Option.some.inj ha).symm
 
-/-- Executable `Check.Model` for `p` composed with outside `o` and input sampler `samples`. -/
-def withOutsideModel [DecidableEq In] [DecidableEq Out]
-    (p : Process S In Out) (o : Outside In Out D) (cfg : FaultConfig) (samples : D → List In) :
-    Lanes.Check.Model (World S In Out × D) (Event In Out) where
-  init := [(World.init p, o.init)]
-  next wd :=
-    let (w, d) := wd
-    (enabledEvents cfg (fun _ => samples d) w).filterMap fun ev =>
-      match p.stepWorld cfg w ev, o.seeEvent d ev with
-      | some w', some d' => some (ev, (w', d'))
-      | _, _ => none
-
-theorem withOutsideModel_tr_of_next [DecidableEq In] [DecidableEq Out]
-    {p : Process S In Out} {o : Outside In Out D} {cfg : FaultConfig} {samples : D → List In}
-    {wd wd' : World S In Out × D} {ev : Event In Out}
-    (h : (ev, wd') ∈ (p.withOutsideModel o cfg samples).next wd) :
-    (p.withOutside o cfg).Tr wd ev wd' := by
-  rcases wd with ⟨w, d⟩
-  simp only [withOutsideModel, List.mem_filterMap] at h
-  obtain ⟨ev', _, hstep⟩ := h
-  cases h₁ : p.stepWorld cfg w ev' <;> cases h₂ : o.seeEvent d ev' <;> simp [h₁, h₂] at hstep
-  obtain ⟨rfl, rfl⟩ := hstep
-  exact ⟨h₁, h₂⟩
-
 end Process
 
 end Lanes.Model

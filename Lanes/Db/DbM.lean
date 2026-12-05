@@ -6,7 +6,7 @@ module
 
 public import Std.Async
 public import Lanes.Data.Moment
-public import Lanes.Db.Contract
+public import Lanes.Db.Call
 public import Lanes.Db.Columns
 public import Lanes.Db.TableMap
 

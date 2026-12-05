@@ -170,4 +170,233 @@ def accepts (fp : Footprint K V W R) (had : Option V) (v : V) : Bool :=
   | none => true
   | some h => fp.atLeast v h
 
+/-! ## Indexed watch engine (`HashMap` / `HashSet` implementation, proved equivalent to `State`) -/
+
+/-- Partitioning of reads `R` and writes `W` into index buckets `B` so `commit` only visits
+candidate watches instead of scanning all watches. -/
+structure IndexSpec (K V W R B : Type) where
+  fp : Footprint K V W R
+  readBuckets : R → List B
+  writeBuckets : W → List B
+
+/-- Soundness of an `IndexSpec`: whenever a write touches a read, they share at least one bucket. -/
+def IndexSpec.Sound {K V W R B : Type} (spec : IndexSpec K V W R B) : Prop :=
+  ∀ w r, spec.fp.touches w r = true → ∃ b, b ∈ spec.writeBuckets w ∧ b ∈ spec.readBuckets r
+
+structure WatchEntry (R B : Type) where
+  reads : R
+  dirty : Bool
+  seq : Nat
+  buckets : List B
+  deriving DecidableEq, Repr
+
+/-- Indexed live-watch state using `Std.HashMap` / `Std.HashSet` indexes keyed by connection,
+bucket, and watch ID `(C × Q)`, plus a monotonic `seq` and banker's LRU queue. Proved functionally
+equivalent to the list reference `State` in `Lanes/Db/LiveSound.lean`. -/
+structure IndexedState (C Q K V W R B : Type) [BEq C] [Hashable C] [BEq Q] [Hashable Q]
+    [BEq B] [Hashable B] where
+  conns : Std.HashSet C := ∅
+  watches : Std.HashMap (C × Q) (WatchEntry R B) := {}
+  byConn : Std.HashMap C (Std.HashSet Q) := {}
+  byBucket : Std.HashMap B (Std.HashSet (C × Q)) := {}
+  dirtySet : Std.HashSet (C × Q) := ∅
+  lruFront : List (Nat × C × Q) := []
+  lruBack : List (Nat × C × Q) := []
+  nextSeq : Nat := 0
+  lost : Bool := false
+  log : List (K × W) := []
+  heardSince : Option V := none
+  dropped : Option K := none
+
+namespace Indexed
+
+variable {C Q K V W R B : Type} [DecidableEq C] [Hashable C] [DecidableEq Q] [Hashable Q]
+  [DecidableEq B] [Hashable B]
+
+def held (s : IndexedState C Q K V W R B) (c : C) : Nat :=
+  (s.byConn[c]?.map (·.size)).getD 0
+
+def addConn (byC : Std.HashMap C (Std.HashSet Q)) (c : C) (q : Q) :
+    Std.HashMap C (Std.HashSet Q) :=
+  byC.insert c ((byC[c]?.getD ∅).insert q)
+
+def removeConn (byC : Std.HashMap C (Std.HashSet Q)) (c : C) (q : Q) :
+    Std.HashMap C (Std.HashSet Q) :=
+  match byC[c]? with
+  | none => byC
+  | some s =>
+    let s' := s.erase q
+    if s'.isEmpty then byC.erase c else byC.insert c s'
+
+def addBuckets (byB : Std.HashMap B (Std.HashSet (C × Q))) (k : C × Q) (bs : List B) :
+    Std.HashMap B (Std.HashSet (C × Q)) :=
+  bs.foldl (init := byB) fun m b => m.insert b ((m[b]?.getD ∅).insert k)
+
+def removeBuckets (byB : Std.HashMap B (Std.HashSet (C × Q))) (k : C × Q) (bs : List B) :
+    Std.HashMap B (Std.HashSet (C × Q)) :=
+  bs.foldl (init := byB) fun m b =>
+    match m[b]? with
+    | none => m
+    | some s =>
+      let s' := s.erase k
+      if s'.isEmpty then m.erase b else m.insert b s'
+
+def isLive (watches : Std.HashMap (C × Q) (WatchEntry R B)) (item : Nat × C × Q) : Bool :=
+  match watches[(item.2.1, item.2.2)]? with
+  | some e => e.seq == item.1
+  | none => false
+
+def liveLru (watches : Std.HashMap (C × Q) (WatchEntry R B))
+    (front back : List (Nat × C × Q)) : List (Nat × C × Q) :=
+  (front ++ back.reverse).filter (isLive watches)
+
+/-- Pop up to `n` live `(seq, c, q)` entries from the front of the banker's LRU queue,
+discarding stale entries whose `seq` no longer matches `watches[(c, q)]`. -/
+def popLive (watches : Std.HashMap (C × Q) (WatchEntry R B)) :
+    Nat → List (Nat × C × Q) → List (Nat × C × Q) →
+    List (Nat × C × Q) × List (Nat × C × Q) × List (Nat × C × Q)
+  | 0, front, back => ([], front, back)
+  | _ + 1, [], [] => ([], [], [])
+  | n + 1, [], b :: bs => popLive watches (n + 1) (b :: bs).reverse []
+  | n + 1, (seq, c, q) :: front, back =>
+    match watches[(c, q)]? with
+    | some e =>
+      if e.seq == seq then
+        let (rest, f', b') := popLive watches n front back
+        ((seq, c, q) :: rest, f', b')
+      else popLive watches (n + 1) front back
+    | none => popLive watches (n + 1) front back
+termination_by _ front back => (front.length + back.length, if front.isEmpty then 1 else 0)
+decreasing_by
+  all_goals simp_wf
+  · right; simp
+  · left; omega
+  · left; omega
+  · left; omega
+
+def toWatch (k : C × Q) (e : WatchEntry R B) : Watch C Q R :=
+  { conn := k.1, query := k.2, reads := e.reads, dirty := e.dirty }
+
+def missed (spec : IndexSpec K V W R B) (s : IndexedState C Q K V W R B) (reads : R) (v : V) : Bool :=
+  s.log.any (fun (k, w) => !spec.fp.sees v k && spec.fp.touches w reads)
+    || s.heardSince.all (!spec.fp.atLeast v ·) || s.dropped.any (!spec.fp.sees v ·)
+
+def opened (cfg : Config) (s : IndexedState C Q K V W R B) (c : C) :
+    IndexedState C Q K V W R B × List (Out C Q) :=
+  if s.conns.contains c then (s, [])
+  else if cfg.conns_max ≤ s.conns.size then (s, [.full c])
+  else ({ s with conns := s.conns.insert c }, [])
+
+def watch (cfg : Config) (spec : IndexSpec K V W R B) (s : IndexedState C Q K V W R B)
+    (c : C) (q : Q) (reads : R) (v : V) : IndexedState C Q K V W R B × List (Out C Q) :=
+  let dirty := missed spec s reads v
+  let newBuckets := spec.readBuckets reads
+  match s.watches[(c, q)]? with
+  | some e =>
+    let dirty' := e.dirty || dirty
+    let byB := addBuckets (removeBuckets s.byBucket (c, q) e.buckets) (c, q) newBuckets
+    let ds' := if dirty' then s.dirtySet.insert (c, q) else s.dirtySet
+    ({ s with
+        watches := s.watches.insert (c, q) { e with reads, dirty := dirty', buckets := newBuckets }
+        byBucket := byB
+        dirtySet := ds' }, [])
+  | none =>
+    if !s.conns.contains c || cfg.watches_per_conn_max ≤ held s c || cfg.watches_max ≤ s.watches.size then
+      (s, [.refused c q])
+    else
+      let seq := s.nextSeq
+      let entry : WatchEntry R B := { reads, dirty, seq, buckets := newBuckets }
+      ({ s with
+          watches := s.watches.insert (c, q) entry
+          byConn := addConn s.byConn c q
+          byBucket := addBuckets s.byBucket (c, q) newBuckets
+          dirtySet := if dirty then s.dirtySet.insert (c, q) else s.dirtySet
+          lruBack := (seq, c, q) :: s.lruBack
+          nextSeq := seq + 1 }, [])
+
+def unwatch (s : IndexedState C Q K V W R B) (c : C) (q : Q) : IndexedState C Q K V W R B :=
+  match s.watches[(c, q)]? with
+  | none => s
+  | some e =>
+    { s with
+        watches := s.watches.erase (c, q)
+        byConn := removeConn s.byConn c q
+        byBucket := removeBuckets s.byBucket (c, q) e.buckets
+        dirtySet := s.dirtySet.erase (c, q) }
+
+def gone (s : IndexedState C Q K V W R B) (c : C) : IndexedState C Q K V W R B :=
+  let s1 := match s.byConn[c]? with
+    | none => s
+    | some qs => qs.fold (init := s) fun acc q => unwatch acc c q
+  { s1 with conns := s1.conns.erase c, byConn := s1.byConn.erase c }
+
+def commit (cfg : Config) (spec : IndexSpec K V W R B) (s : IndexedState C Q K V W R B)
+    (k : K) (writes : W) : IndexedState C Q K V W R B :=
+  let log := s.log ++ [(k, writes)]
+  let cut := log.length - cfg.log_max
+  let (watches', dirty') := (spec.writeBuckets writes).foldl (init := (s.watches, s.dirtySet)) fun acc b =>
+    match s.byBucket[b]? with
+    | none => acc
+    | some ks =>
+      ks.fold (init := acc) fun (ws, ds) key =>
+        match ws[key]? with
+        | none => (ws, ds)
+        | some e =>
+          if e.dirty then (ws, ds)
+          else if spec.fp.touches writes e.reads then
+            (ws.insert key { e with dirty := true }, ds.insert key)
+          else (ws, ds)
+  { s with
+      watches := watches'
+      dirtySet := dirty'
+      log := log.drop cut
+      dropped := ((log.take cut).getLast?.map (·.1)).or s.dropped }
+
+def recheck (cfg : Config) (s : IndexedState C Q K V W R B) : IndexedState C Q K V W R B :=
+  let (taken, f', b') := popLive s.watches cfg.recheck s.lruFront s.lruBack
+  let (ws', ds') := taken.foldl (init := (s.watches, s.dirtySet)) fun (ws, ds) (_, c, q) =>
+    match ws[(c, q)]? with
+    | some e => (ws.insert (c, q) { e with dirty := true }, ds.insert (c, q))
+    | none => (ws, ds)
+  { s with watches := ws', dirtySet := ds', lruFront := taken ++ f', lruBack := b' }
+
+def tick (cfg : Config) (s : IndexedState C Q K V W R B) :
+    IndexedState C Q K V W R B × List (Out C Q) :=
+  if !s.lost && s.dirtySet.isEmpty then (s, [])
+  else
+    let raw : List ((C × Q) × WatchEntry R B) :=
+      if s.lost then s.watches.toList
+      else s.dirtySet.toList.filterMap fun k => s.watches[k]?.map (k, ·)
+    let sorted := raw.mergeSort (fun a b => decide (a.2.seq ≤ b.2.seq))
+    let outWatches := sorted.map fun (k, e) => toWatch k e
+    let outs := tell (K := K) (V := V) (W := W) { lost := s.lost } outWatches
+    let (ws', nextSeq', lruBack') := sorted.foldl
+      (init := (s.watches, s.nextSeq, s.lruBack))
+      fun (ws, seq, back) (k, e) =>
+        (ws.insert k { e with dirty := false, seq }, seq + 1, (seq, k.1, k.2) :: back)
+    let (lruFront', lruBack'') :=
+      if lruBack'.length > 2 * cfg.watches_max + 64 then
+        (liveLru ws' s.lruFront lruBack', [])
+      else (s.lruFront, lruBack')
+    ({ s with
+        watches := ws'
+        dirtySet := ∅
+        nextSeq := nextSeq'
+        lruFront := lruFront'
+        lruBack := lruBack''
+        lost := false }, outs)
+
+def step (cfg : Config) (spec : IndexSpec K V W R B) (s : IndexedState C Q K V W R B) :
+    In C Q K V W R → IndexedState C Q K V W R B × List (Out C Q)
+  | .opened c => opened cfg s c
+  | .watch c q reads v => watch cfg spec s c q reads v
+  | .unwatch c q => (unwatch s c q, [])
+  | .gone c => (gone s c, [])
+  | .commit k writes => (commit cfg spec s k writes, [])
+  | .lost v => ({ s with lost := true, heardSince := some v }, [])
+  | .tick => tick cfg s
+  | .recheck => (recheck cfg s, [])
+
+end Indexed
+
 end Lanes.Db.Live

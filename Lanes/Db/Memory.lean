@@ -4,7 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Lanes.Db.Model
+public import Lanes.Db.Call
 public import Lanes.Db.ReadOnly
 public import Lanes.Db.Migration
 public import Lanes.Db.Footprint

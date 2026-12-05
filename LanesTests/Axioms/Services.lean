@@ -496,4 +496,21 @@ import Lanes.Services.Sqlite.Attempt
 /-- info: 'Lanes.Redis.TlsMode.trustFor_disable' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Redis.TlsMode.trustFor_disable
 
+-- Lanes.Services.Postgres.LiveSound
+/-- info: 'Lanes.Postgres.Live.pruneExcessModel_idempotent_within_keep' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Live.pruneExcessModel_idempotent_within_keep
+
+/-- info: 'Lanes.Postgres.Live.pruneExcessModel_no_silent_drop' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Live.pruneExcessModel_no_silent_drop
+
+/-- info: 'Lanes.Postgres.Live.pruneExcessModel_preserves_in_progress' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Live.pruneExcessModel_preserves_in_progress
+
+/-- info: 'Lanes.Postgres.Live.pruneExcessModel_reader_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Live.pruneExcessModel_reader_sound
+
+/-- info: 'Lanes.Postgres.Live.Reader.prune_safe_for_fresh' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Live.Reader.prune_safe_for_fresh
+
+
 

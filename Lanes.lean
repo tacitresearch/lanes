@@ -1,38 +1,33 @@
 module
 
-public import Lanes.Check.Dst
-public import Lanes.Check.Fingerprint
-public import Lanes.Check.Lasso
-public import Lanes.Check.Search
 public import Lanes.Data.Declare
 public import Lanes.Data.Enum
+public import Lanes.Data.Rpc
 public import Lanes.Data.Sample
 public import Lanes.Data.Secret
 public import Lanes.Db.Basic
-public import Lanes.Db.Check
+public import Lanes.Db.Call
 public import Lanes.Db.Columns
-public import Lanes.Db.Contract
 public import Lanes.Db.Counts
 public import Lanes.Db.DbM
 public import Lanes.Db.Ddl
+public import Lanes.Db.Footprint
 public import Lanes.Db.Ids
 public import Lanes.Db.Jobs
 public import Lanes.Db.Live
-public import Lanes.Db.Footprint
-public import Lanes.Db.Version
-public import Lanes.Db.Sequenced
 public import Lanes.Db.Memory
 public import Lanes.Db.Migration
 public import Lanes.Db.MigrationText
-public import Lanes.Db.Model
 public import Lanes.Db.Once
 public import Lanes.Db.Program
 public import Lanes.Db.Query
 public import Lanes.Db.ReadOnly
 public import Lanes.Db.Retry
+public import Lanes.Db.Sequenced
 public import Lanes.Db.Store
 public import Lanes.Db.TableMap
 public import Lanes.Db.Txn
+public import Lanes.Db.Version
 public import Lanes.Db.Worker
 public import Lanes.Lib.Crypto.Certificate
 public import Lanes.Lib.Crypto.Digest
@@ -48,7 +43,7 @@ public import Lanes.Lib.Crypto.Verify
 public import Lanes.Lib.Encoding.Base64
 public import Lanes.Lib.Encoding.Digits
 public import Lanes.Lib.Encoding.Json
-public import Lanes.Lib.Encoding.Json.Safe
+public import Lanes.Lib.Environment
 public import Lanes.Lib.Log
 public import Lanes.Lib.Metrics
 public import Lanes.Lib.Net.Channel
@@ -58,6 +53,7 @@ public import Lanes.Lib.Net.Ip
 public import Lanes.Lib.Net.Tls
 public import Lanes.Lib.Net.IO.Channel
 public import Lanes.Lib.Net.IO.Deadline
+public import Lanes.Lib.Net.IO.Hint
 public import Lanes.Lib.Net.IO.Loop
 public import Lanes.Lib.Net.IO.Tls
 public import Lanes.Lib.Net.IO.Transport
@@ -70,20 +66,8 @@ public import Lanes.Lib.Time.Civil
 public import Lanes.Lib.Time.Format
 public import Lanes.Lib.Time.IO.Clock
 public import Lanes.Lib.TimerQueue
-public import Lanes.Model
-public import Lanes.Outside.Basic
-public import Lanes.Outside.Cache
-public import Lanes.Outside.PubSub
-public import Lanes.Outside.Clock
-public import Lanes.Outside.Effects.Basic
-public import Lanes.Outside.Environment
-public import Lanes.Outside.Events
-public import Lanes.Outside.IO.Clock
-public import Lanes.Outside.IO.Environment
-public import Lanes.Outside.Idempotent
-public import Lanes.Outside.ObjectStore
-public import Lanes.Outside.Rpc
-public import Lanes.Proof.List
+public import Lanes.Runtime.IO.Clock
+public import Lanes.Runtime.IO.Environment
 public import Lanes.Runtime.IO.Log
 public import Lanes.Runtime.IO.Signal
 public import Lanes.Web.Auth.Callback
@@ -131,21 +115,20 @@ public import Lanes.Web.IO.Client
 public import Lanes.Web.IO.Cores
 public import Lanes.Web.IO.Hub
 public import Lanes.Web.IO.Jobs
+public import Lanes.Web.IO.Memory
 public import Lanes.Web.IO.Ops
 public import Lanes.Web.IO.Router
+public import Lanes.Web.IO.Sequencer
 public import Lanes.Web.IO.ServerConfig
-public import Lanes.Web.IO.SignIn
 public import Lanes.Web.IO.SigV4
+public import Lanes.Web.IO.SignIn
 public import Lanes.Web.IO.Store
 public import Lanes.Web.IO.WebSocket
-public import Lanes.Web.IO.Memory
-public import Lanes.Lib.Net.IO.Hint
-public import Lanes.Web.IO.Sequencer
 public import Lanes.Web.Store
 
 /-!
-The Lanes API: everything an application's executable code needs, and the tools its proofs use.
-It imports only `Std`, so binaries stay small. It leaves out the services (`Lanes.Services`): an
-application imports the ones it uses, such as `Lanes.Services.Postgres`. The framework's own
-soundness theorems are `Lanes.Proofs`, and the proof layer is `Lanes.Semantics`.
+The lean production Lanes API (`LanesLib` + `LanesDb` + `LanesWeb`): everything a serving binary
+needs, with zero model-checker (`Lanes.Check`), specification/outside model (`Lanes.Model`,
+`Lanes.Outside`), soundness/proof (`Lanes.Proof`, `Lanes.Proofs`, `Lanes.Semantics`), or test-kit
+(`Lanes.Testing`) code. Services (`Lanes.Services.<Name>`) are imported opt-in.
 -/

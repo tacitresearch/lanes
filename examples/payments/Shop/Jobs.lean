@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Shop.Domain
 import Shop.Services.Stripe
+import Lanes.Db.WorkerModel
 
 /-! The shop's outbox worker, Stripe verdict classification, and store/world wiring. -/
 

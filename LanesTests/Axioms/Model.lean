@@ -60,7 +60,7 @@ import Lanes.Semantics
 /-- info: 'Lanes.Model.Process.withOutside_heard' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Lanes.Model.Process.withOutside_heard
 
--- Lanes.Model.CheckBridge
+-- Lanes.Check.BridgeSound
 /-- info: 'Lanes.Model.Process.model_refines_spec' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Model.Process.model_refines_spec
 

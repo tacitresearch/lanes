@@ -5,9 +5,9 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Check.Dst
-public import Lanes.Model.CheckBridge
+public import Lanes.Check.Bridge
 public import Lanes.Db.Ids
-public import Lanes.Db.Worker
+public import Lanes.Db.WorkerModel
 
 /-! # Model checking and DST wrappers for database handlers and workers -/
 

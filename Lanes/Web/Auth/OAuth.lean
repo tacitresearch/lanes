@@ -6,7 +6,6 @@ module
 
 public import Lanes.Web.Auth.IdToken
 public import Lanes.Web.Auth.Token
-public import Lanes.Proof.List.Fold
 public import Lanes.Web.Http.Cookie
 public import Lanes.Lib.Net.Url
 public import Lanes.Data.Secret
@@ -34,6 +33,22 @@ explicitly, as a discovery document gives them: none is fetched.
 namespace Lanes.OAuth
 
 open Http
+
+private theorem le_foldr_max {α : Type} (f : α → Nat) (init : Nat) (l : List α) :
+    init ≤ l.foldr (fun a m => max (f a) m) init := by
+  induction l with
+  | nil => exact Nat.le_refl _
+  | cons a l ih => simp only [List.foldr_cons]; omega
+
+private theorem le_foldr_max_of_mem {α : Type} (f : α → Nat) (init : Nat) {l : List α} {a : α}
+    (h : a ∈ l) : f a ≤ l.foldr (fun a m => max (f a) m) init := by
+  induction l with
+  | nil => cases h
+  | cons b l ih =>
+    simp only [List.foldr_cons]
+    rcases List.mem_cons.mp h with rfl | h
+    · omega
+    · have := ih h; omega
 
 /-- How a provider says who signed in. -/
 inductive Source where

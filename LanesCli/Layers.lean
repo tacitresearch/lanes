@@ -4,51 +4,61 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 
 /-!
-# The layers of Lanes
+# The layers of Lanes (`Directory == Library == Layer`)
 
-Lanes is built in layers, each of which works without the ones above it:
-the semantics and the checker (`model`); pure transition systems and typed database layer
-(`systems`), with the standard library beside them (`std`); a runtime; the web; the umbrella
-`Lanes`, which imports them all and is the core; and the services (`Lanes/Services/`),
-which may import the core, which never imports them. Each module of `Lanes/` belongs to
-one of these packages, read from `homes` by the longest prefix of its path, and may import only
-the modules of its own package and of the packages it requires, directly or below
-(`Package.requires`). `lanes lint` reports any other import of a module of Lanes (`layering`):
-it would make the lower package fail to build alone.
+Lanes is built in one-way layers matching `lakefile.lean`'s libraries:
 
-A file sits under the directory of its concern, and `homes` names, by its path, each file
-whose package is not its directory's. `scripts/layers.py` reads this file to count each package's
-files, lines and imports.
+- Production layers (linked into serving binaries; zero model, checker, proof, or test imports):
+  - `lib` (`LanesLib`: `Lanes/Data/`, `Lanes/Lib/`)
+  - `db` (`LanesDb`: `Lanes/Db/`)
+  - `web` (`LanesWeb`: `Lanes/Runtime/`, `Lanes/Web/`)
+  - `lanes` (`Lanes`: `Lanes.lean`, the lean production umbrella)
+- Verification layers (never imported by production):
+  - `model` (`LanesModel`: `Lanes/Model/`, `Lanes/Outside/`, plus `*Model.lean` and `Lanes/Db/Contract.lean`)
+  - `check` (`LanesCheck`: `Lanes/Check/`, plus `*Check.lean`)
+  - `proofs` (`LanesProofs`: `Lanes/Proof/`, `Lanes/Proofs.lean`, `Lanes/Semantics.lean`, plus `*Sound.lean`, `Wp`, `JobsContract`, `JobsJson`)
+- Services & Testing:
+  - `services` (`LanesServices` / `LanesSqlite`: `Lanes/Services/`)
+  - `testing` (`LanesTesting`: `Lanes/Testing/`, plus service `*/Testing.lean` fakes)
 
+Each module of `Lanes/` belongs to one of these packages (`home?`) and may import only modules of
+its own package and packages it requires, directly or below (`Package.requires`). `lanes lint`
+enforces both direct imports and that the transitive closure of `productionEntries` contains zero
+verification or test modules (`isVerificationOrTest`). `scripts/layers.py` reads this file to
+summarise each package's files, lines, and cross-package imports.
 -/
 
 namespace Lanes.Cli.Layers
 
 inductive Package where
-  | model | systems | std | runtime | web | umbrella | services
+  | lib | db | web | lanes | model | check | proofs | services | testing
   deriving DecidableEq, Repr, Inhabited
 
 def Package.all : List Package :=
-  [.model, .systems, .std, .runtime, .web, .umbrella, .services]
+  [.lib, .db, .web, .lanes, .model, .check, .proofs, .services, .testing]
 
 def Package.name : Package → String
-  | .model => "model"
-  | .systems => "systems"
-  | .std => "std"
-  | .runtime => "runtime"
+  | .lib => "lib"
+  | .db => "db"
   | .web => "web"
-  | .umbrella => "umbrella"
+  | .lanes => "lanes"
+  | .model => "model"
+  | .check => "check"
+  | .proofs => "proofs"
   | .services => "services"
+  | .testing => "testing"
 
 /-- The packages each package requires directly. -/
 def Package.requires : Package → List Package
-  | .model => []
-  | .systems => [.model]
-  | .std => [.model]
-  | .runtime => [.systems]
-  | .web => [.runtime, .std]
-  | .umbrella => [.web]
-  | .services => [.umbrella]
+  | .lib => []
+  | .db => [.lib]
+  | .web => [.lib, .db]
+  | .lanes => [.web]
+  | .model => [.web]
+  | .check => [.model]
+  | .proofs => [.lanes, .check]
+  | .services => [.lanes, .model, .proofs]
+  | .testing => [.lanes, .check, .proofs, .services]
 
 /-- The packages `p` requires, directly or below. A chain of requirements is shorter than the
 list of packages, so that many rounds reach all of them. -/
@@ -64,56 +74,75 @@ def Package.below (p : Package) : List Package := Id.run do
 def Package.mayImport (p q : Package) : Bool :=
   p == q || p.below.contains q
 
-/-- Where each module of `Lanes/` belongs: a prefix of its path, and its package. The longest
-prefix that a path starts with gives the package. -/
+/-- Directory-to-layer mapping matching `lakefile.lean` (`Directory == Library == Layer`). -/
 def homes : List (String × Package) := [
-  ("Lanes/Data/", .model),
-  ("Lanes/Data/Secret.lean", .std),
-  ("Lanes/Proof/List/", .model),
-  ("Lanes/Proof/List.lean", .model),
-  ("Lanes/Proof/Utf8.lean", .model),
-  ("Lanes/Proof/ByteArray.lean", .model),
-  ("Lanes/Lib/Log.lean", .model),
-  ("Lanes/Lib/Encoding/Json/Basic.lean", .model),
-  ("Lanes/Lib/Encoding/Json/BasicSound.lean", .model),
-  ("Lanes/Lib/Encoding/Json/Printer.lean", .model),
-  ("Lanes/Lib/Encoding/Json/Classes.lean", .model),
-  ("Lanes/Lib/Encoding/Json/Parser.lean", .model),
-  ("Lanes/Lib/Encoding/Json/Grammar.lean", .model),
-  ("Lanes/Lib/Encoding/Json/PrinterSound.lean", .model),
-  ("Lanes/Lib/Encoding/Json/ParserSound.lean", .model),
-  ("Lanes/Lib/Encoding/Json/Safe.lean", .model),
-  ("Lanes/Lib/Encoding/Digits.lean", .model),
-  ("Lanes/Lib/Time/Civil.lean", .model),
-  ("Lanes/Lib/Time/Format.lean", .model),
-  ("Lanes/Check/", .model),
+  ("Lanes/Data/", .lib),
+  ("Lanes/Lib/", .lib),
+  ("Lanes/Db/", .db),
+  ("Lanes/Runtime/", .web),
+  ("Lanes/Web/", .web),
+  ("Lanes.lean", .lanes),
   ("Lanes/Model/", .model),
   ("Lanes/Model.lean", .model),
-  ("Lanes/Outside/", .systems),
-  ("Lanes/Outside/Environment.lean", .std),
-  ("Lanes/Db/", .systems),
-  ("Lanes/Lib/", .std),
-  ("Lanes/Outside/IO/Environment.lean", .std),
-  ("Lanes/Runtime/", .runtime),
-  ("Lanes/Lib/Time/IO/Clock.lean", .runtime),
-  ("Lanes/Outside/IO/Clock.lean", .runtime),
-  ("Lanes/Web/", .web),
-  ("Lanes/Testing/", .web),
-  ("Lanes/Testing.lean", .web),
-  ("Lanes.lean", .umbrella),
-  ("Lanes/Proofs.lean", .umbrella),
-  ("Lanes/Semantics.lean", .umbrella),
+  ("Lanes/Outside/", .model),
+  ("Lanes/Check/", .check),
+  ("Lanes/Check.lean", .check),
+  ("Lanes/Proof/", .proofs),
+  ("Lanes/Proofs.lean", .proofs),
+  ("Lanes/Semantics.lean", .proofs),
   ("Lanes/Services/", .services),
-  ("Lanes/Services.lean", .services)
+  ("Lanes/Services.lean", .services),
+  ("Lanes/Testing/", .testing),
+  ("Lanes/Testing.lean", .testing)
 ]
 
-/-- The package of the module at `path`, relative to the root of Lanes. -/
-def home? (path : String) : Option Package :=
+/-- Base directory package of `path` by longest prefix in `homes`. -/
+def baseHome? (path : String) : Option Package :=
   let found := homes.filter fun (start, _) => path.startsWith start
   (found.foldl (fun best (start, p) =>
     match best with
     | some (b, _) => if start.length > b.length then some (start, p) else best
     | none => some (start, p)) none).map (·.2)
+
+/-- The package of the module at `path`, relative to the root of Lanes. Co-located verification
+siblings (`*Sound.lean`, `*Model.lean`, `*Check.lean`, `*/Testing.lean`, `Wp`, `JobsContract`,
+`Contract`, `JobsJson`) are classified by role without file-level production overrides. -/
+def home? (path : String) : Option Package :=
+  match baseHome? path with
+  | none => none
+  | some base =>
+    if path.endsWith "/Testing.lean" then some .testing
+    else if base == .services || base == .testing then some base
+    else if path.endsWith "Sound.lean"
+        || path == "Lanes/Db/Wp.lean"
+        || path == "Lanes/Db/JobsContract.lean"
+        || path.startsWith "Lanes/Db/JobsContract/"
+        || path == "Lanes/Web/JobsJson.lean" then
+      some .proofs
+    else if path.endsWith "Check.lean" then some .check
+    else if path.endsWith "Model.lean" || path == "Lanes/Db/Contract.lean" then some .model
+    else some base
+
+/-- Production entrypoints whose transitive import closure must contain zero verification or test
+modules (serving binaries import `Lanes` and optionally one or more `Lanes.Services.<Name>`). -/
+def productionEntries : List String := [
+  "Lanes.lean",
+  "Lanes/Services/Postgres.lean",
+  "Lanes/Services/Redis.lean",
+  "Lanes/Services/S3.lean",
+  "Lanes/Services/Oidc.lean",
+  "Lanes/Services/Sqlite/IO/Database.lean"
+]
+
+/-- Whether `path` is a verification (`model`, `check`, `proofs`) or `testing` module that must
+never enter the transitive import closure of a production entrypoint. -/
+def isVerificationOrTest (path : String) : Bool :=
+  match home? path with
+  | some .model | some .check | some .proofs | some .testing => true
+  | some .services =>
+    path.endsWith "Sound.lean" || path.endsWith "Model.lean"
+      || path.endsWith "/Testing.lean" || path == "Lanes/Services.lean"
+  | _ => false
 
 /-- The module an `import` line names, if the line is one: `public import all Lanes.X` names
 `Lanes.X`. -/

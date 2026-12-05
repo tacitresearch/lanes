@@ -8,6 +8,5 @@ public import Lanes.Model.Spec
 public import Lanes.Model.Process
 public import Lanes.Model.Outside
 public import Lanes.Model.Rpc
-public import Lanes.Model.CheckBridge
 
 /-! Umbrella module for the unified Lanes verification kernel (`Spec`, `Process`, `Outside`, `Rpc`). -/

@@ -7,6 +7,7 @@ module
 public import Lanes
 public import Lanes.Proofs
 public import Lanes.Testing
+public import Lanes.Web.JobsJson
 
 /-! Unit tests and `db_wp` proofs for `TableMap`, `DbM`, `lanes_data schema`, rich `SqlOp`,
 `Jobs` hardening, and `Once.Keys.pruneBefore`. -/

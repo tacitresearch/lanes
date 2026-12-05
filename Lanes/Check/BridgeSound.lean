@@ -4,7 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Lanes.Model.Outside
+public import Lanes.Check.Bridge
 public import Lanes.Check.SearchSound
 public import Lanes.Check.FingerprintSound
 public import Lanes.Check.LassoSound
@@ -18,11 +18,25 @@ namespace Lanes.Model.Process
 
 variable {S In Out D : Type}
 
-/-- Semantic DST role of a `Process.Event`, for `Check.dstWithRole`. -/
-def Event.role : Event In Out → Lanes.Check.Dst.Role
-  | .input _ => .input
-  | .deliver _ | .output _ => .progress
-  | .crash | .restart => .fault
+theorem model_tr_of_next [DecidableEq In] [DecidableEq Out]
+    {p : Process S In Out} {cfg : FaultConfig} {inputs : World S In Out → List In}
+    {w w' : World S In Out} {ev : Event In Out}
+    (h : (ev, w') ∈ (p.model cfg inputs).next w) : (p.spec cfg).Tr w ev w' := by
+  simp only [model, List.mem_filterMap, Option.map_eq_some_iff, Prod.mk.injEq] at h
+  obtain ⟨ev', _, w'', hstep, rfl, rfl⟩ := h
+  exact hstep
+
+theorem withOutsideModel_tr_of_next [DecidableEq In] [DecidableEq Out]
+    {p : Process S In Out} {o : Outside In Out D} {cfg : FaultConfig} {samples : D → List In}
+    {wd wd' : World S In Out × D} {ev : Event In Out}
+    (h : (ev, wd') ∈ (p.withOutsideModel o cfg samples).next wd) :
+    (p.withOutside o cfg).Tr wd ev wd' := by
+  rcases wd with ⟨w, d⟩
+  simp only [withOutsideModel, List.mem_filterMap] at h
+  obtain ⟨ev', _, hstep⟩ := h
+  cases h₁ : p.stepWorld cfg w ev' <;> cases h₂ : o.seeEvent d ev' <;> simp [h₁, h₂] at hstep
+  obtain ⟨rfl, rfl⟩ := hstep
+  exact ⟨h₁, h₂⟩
 
 /-- The executable `Check.Model` of a process refines `Process.spec`. -/
 theorem model_refines_spec [DecidableEq In] [DecidableEq Out]

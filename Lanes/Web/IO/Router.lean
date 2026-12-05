@@ -113,8 +113,9 @@ def finishLive {A : Type} (runner : Live.Runner) (request : Request)
     let session := runner.opts.sessionOf request
     let route := watchRoute.getD (Live.Runner.route request)
     let w : Live.Watch := { route, version := v, spans }
-    let old := (request.header? Live.watchingHeader).bind (Live.Watch.ofToken? runner.keys now_s · session)
-    let tok := w.token runner.keys (now_s + runner.opts.token_s) session
+    let old := (request.header? Live.watchingHeader).bind
+      (Live.Watch.ofTokenWithMax? runner.keys now_s · session (max runner.opts.token_max Live.subToken_max))
+    let tok := w.tokenWithMax runner.keys (now_s + runner.opts.token_s) session runner.opts.token_max
     let ver := Live.version v
     let base := render (.committed a) (tok.map (·, ver))
     let added := Live.headers v tok (Live.rewatch old w)
@@ -300,9 +301,15 @@ def prepareRouterConfig {U Q A : Type} [DecidableEq Q] [DecidableEq A] {p : Db.P
           if !custom.isEmpty then custom
           else ((router.auth.authenticate (req.arrived_ms / 1000) req).map (·.sessionKey)).getD "" }
       pure (some (← Live.Runner.start liveOpts keys heard))
+  let count ← Cores.count config
   let config := match liveRunner with
     | none => config
-    | some runner => { config with
+    | some runner =>
+      let prevArrive := config.arrive
+      let prevArrives := config.arrives
+      let threads := if config.offloadThreads ≤ 1 then max 2 count else config.offloadThreads
+      { config with
+        offloadThreads := threads
         streams := some fun (r : Request) =>
           (r.method == Method.get && r.path == Live.streamPath)
             || match config.streams with | some f => f r | none => false
@@ -311,8 +318,15 @@ def prepareRouterConfig {U Q A : Type} [DecidableEq Q] [DecidableEq A] {p : Db.P
           | some response => return some response
           | none => match config.pulled with
             | some ask => ask r
-            | none => return none }
-  let count ← Cores.count config
+            | none => return none
+        arrive := some fun req => do
+          if Live.isSubRequest req then
+            return .error (Cors.applyOpt router.cors req (← runner.handleSub req))
+          else match prevArrive with
+            | some f => f req
+            | none => return .ok req
+        arrives := fun req =>
+          Live.isSubRequest req || (prevArrive.isSome && prevArrives req) }
   let config :=
     if edges.isEmpty then config
     else

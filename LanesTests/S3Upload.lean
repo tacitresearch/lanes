@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
 import Lanes.Testing
+import Lanes.Services.S3.MultipartModel
 import LanesTests.S3
 
 /-!

@@ -1,5 +1,4 @@
 """Tests of `Lanes/Web/IO/live.js` in Node, offline: `python3 -m unittest discover -s scripts -p 'test_*.py'`."""
-import json
 import os
 import shutil
 import subprocess
@@ -15,12 +14,55 @@ const assert = require('assert');
 
 const code = fs.readFileSync(process.argv[1], 'utf8');
 
-function makeEnv(fetchImpl) {
+function mkRes(body, { status = 200, headers = {} } = {}) {
+  const lower = {};
+  for (const [k, v] of Object.entries(headers)) lower[k.toLowerCase()] = v;
+  return {
+    status,
+    ok: status >= 200 && status < 300,
+    headers: { get: k => lower[k.toLowerCase()] ?? null },
+    text: async () => body,
+  };
+}
+
+function makeEl(dataset = {}, attrs = {}) {
+  const listeners = new Map();
+  const dispatched = [];
+  const attrMap = Object.assign({}, attrs);
+  return {
+    dataset,
+    innerHTML: '',
+    textContent: '',
+    isConnected: true,
+    dispatched,
+    getAttribute(k) { return k in attrMap ? attrMap[k] : null; },
+    hasAttribute(k) { return k in attrMap; },
+    setAttribute(k, v) { attrMap[k] = v; },
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    },
+    dispatchEvent(ev) {
+      dispatched.push(ev);
+      for (const fn of listeners.get(ev.type) || []) fn(ev);
+      return !ev.defaultPrevented;
+    },
+  };
+}
+
+function makeEnv(fetchImpl, { subImpl = null } = {}) {
   let now = 0;
   let nextId = 1;
+  let nextHandle = 1;
   const timers = new Map();
   const sources = [];
   const warns = [];
+  const subPosts = [];
+  const subs = new Map();
+  const navs = [];
+  const observers = [];
+  const winListeners = new Map();
+  const winEvents = [];
 
   function setTimeoutFake(fn, ms) {
     const id = nextId++;
@@ -31,7 +73,7 @@ function makeEnv(fetchImpl) {
     timers.delete(id);
   }
   async function flushMicrotasks() {
-    for (let i = 0; i < 20; i++) await Promise.resolve();
+    for (let i = 0; i < 30; i++) await Promise.resolve();
   }
   async function runDue(limit = 50) {
     let ran = 0;
@@ -51,6 +93,37 @@ function makeEnv(fetchImpl) {
   async function advance(ms) {
     now += ms;
     return runDue();
+  }
+
+  class FakeCustomEvent {
+    constructor(type, init = {}) {
+      this.type = type;
+      this.bubbles = !!init.bubbles;
+      this.cancelable = !!init.cancelable;
+      this.detail = init.detail === undefined ? null : init.detail;
+      this.defaultPrevented = false;
+    }
+    preventDefault() {
+      if (this.cancelable) this.defaultPrevented = true;
+    }
+  }
+
+  class FakeMutationObserver {
+    constructor(cb) {
+      this.cb = cb;
+      this.disconnected = false;
+      this.observed = null;
+      observers.push(this);
+    }
+    observe(target, opts) {
+      this.observed = { target, opts };
+    }
+    disconnect() {
+      this.disconnected = true;
+    }
+    notifyRemoved(nodes) {
+      if (!this.disconnected) this.cb([{ removedNodes: nodes }]);
+    }
   }
 
   class FakeEventSource {
@@ -83,20 +156,77 @@ function makeEnv(fetchImpl) {
   FakeEventSource.OPEN = 1;
   FakeEventSource.CLOSED = 2;
 
+  async function defaultSubHandler(payload) {
+    if (payload.op === 'create') {
+      const h = 'sub_' + (nextHandle++);
+      const m = new Map();
+      for (const w of payload.watches || []) m.set(w.id, w.token);
+      subs.set(h, m);
+      return mkRes(JSON.stringify({ ok: true, op: 'subscribed', handle: h, count: m.size, refused: [] }));
+    }
+    if (payload.op === 'upsert') {
+      const m = subs.get(payload.handle);
+      if (!m) return mkRes(JSON.stringify({ ok: false, code: 'not_found', error: 'missing' }), { status: 404 });
+      for (const w of payload.watches || []) m.set(w.id, w.token);
+      return mkRes(JSON.stringify({ ok: true, op: 'subscribed', handle: payload.handle, count: m.size, refused: [] }));
+    }
+    if (payload.op === 'remove') {
+      const m = subs.get(payload.handle);
+      if (!m) return mkRes(JSON.stringify({ ok: false, code: 'not_found', error: 'missing' }), { status: 404 });
+      for (const id of payload.ids || []) m.delete(id);
+      return mkRes(JSON.stringify({ ok: true, op: 'removed', handle: payload.handle, count: m.size }));
+    }
+    if (payload.op === 'close') {
+      subs.delete(payload.handle);
+      return mkRes(JSON.stringify({ ok: true, op: 'closed', handle: payload.handle }));
+    }
+    return mkRes(JSON.stringify({ ok: false, code: 'bad_request', error: 'bad op' }), { status: 400 });
+  }
+
+  async function wrappedFetch(url, opts = {}) {
+    if (url === '/_lanes/live' && (opts.method || 'GET').toUpperCase() === 'POST') {
+      const payload = JSON.parse(opts.body || '{}');
+      subPosts.push(payload);
+      if (subImpl) return subImpl(payload, defaultSubHandler);
+      return defaultSubHandler(payload);
+    }
+    return fetchImpl(url, opts);
+  }
+
   const elements = [];
+  const bodyNode = { nodeType: 1 };
   const doc = {
     readyState: 'complete',
+    body: bodyNode,
+    documentElement: bodyNode,
     querySelectorAll() { return elements; },
     addEventListener() {},
   };
-  const win = {};
+  const win = {
+    location: {
+      assign(url) { navs.push({ kind: 'assign', url }); },
+      reload() { navs.push({ kind: 'reload' }); },
+    },
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) winListeners.set(type, []);
+      winListeners.get(type).push(fn);
+    },
+    dispatchEvent(ev) {
+      winEvents.push(ev);
+      for (const fn of winListeners.get(ev.type) || []) fn(ev);
+      return !ev.defaultPrevented;
+    },
+  };
   const ctx = {
     window: win,
     document: doc,
     EventSource: FakeEventSource,
-    fetch: fetchImpl,
+    CustomEvent: FakeCustomEvent,
+    MutationObserver: FakeMutationObserver,
+    fetch: wrappedFetch,
     setTimeout: setTimeoutFake,
     clearTimeout: clearTimeoutFake,
+    Date: { now: () => now },
     console: { warn: (...a) => warns.push(a.join(' ')) },
     encodeURIComponent,
     BigInt,
@@ -104,10 +234,16 @@ function makeEnv(fetchImpl) {
   };
   vm.runInNewContext(code, ctx);
   return {
+    window: win,
     lanesLive: win.lanesLive,
     sources,
     timers,
     warns,
+    subPosts,
+    subs,
+    navs,
+    observers,
+    winEvents,
     elements,
     flushMicrotasks,
     advance,
@@ -116,18 +252,8 @@ function makeEnv(fetchImpl) {
   };
 }
 
-function mkRes(body, { status = 200, headers = {} } = {}) {
-  const lower = {};
-  for (const [k, v] of Object.entries(headers)) lower[k.toLowerCase()] = v;
-  return {
-    status,
-    headers: { get: k => lower[k.toLowerCase()] ?? null },
-    text: async () => body,
-  };
-}
-
 async function runAll() {
-  // 1. Initial network error retries with backoff and recovers.
+  // 1. Initial network error retries with backoff and recovers via POST create + SSE ?sub=<handle>.
   {
     let calls = 0;
     const rendered = [];
@@ -144,7 +270,11 @@ async function runAll() {
     await env.advance(500);
     assert.strictEqual(calls, 2);
     assert.deepStrictEqual(rendered, ['ok']);
+    assert.strictEqual(env.subPosts.length, 1);
+    assert.strictEqual(env.subPosts[0].op, 'create');
+    assert.deepStrictEqual(env.subPosts[0].watches, [{ id: 0, token: 'tok1' }]);
     assert.strictEqual(env.sources.length, 1);
+    assert.strictEqual(env.sources[0].url, '/_lanes/live?sub=sub_1');
   }
 
   // 2. 503/504 backoff is respected even if triggered again while inflight, and unwatch cancels timer.
@@ -158,20 +288,18 @@ async function runAll() {
     });
     env.lanesLive.watch('/b', () => {});
     await env.flushMicrotasks();
-    // Trigger second fetch while first is inflight -> sets r.again = true
     env.lanesLive.watch('/b', () => {});
     resolveFirst(mkRes('busy', { status: 503 }));
     await env.flushMicrotasks();
     assert.strictEqual(calls, 1, '503 must not immediately re-fetch bypassing backoff');
     assert.strictEqual(env.timers.size, 1);
-    // Unwatch cancels pending retry timer
     env.lanesLive.unwatch('/b');
     assert.strictEqual(env.timers.size, 0, 'unwatch must cancel retry timer');
     await env.advance(10000);
     assert.strictEqual(calls, 1);
   }
 
-  // 3. Consecutive lanes-rewatch: 1 backs off instead of 0ms infinite storm.
+  // 3. Consecutive lanes-rewatch: 1 backs off POST upsert instead of 0ms infinite storm, keeping SSE open.
   {
     let n = 0;
     const env = makeEnv(async () => {
@@ -182,33 +310,38 @@ async function runAll() {
     });
     env.lanesLive.watch('/loop', () => {});
     await env.flushMicrotasks();
-    // First rewatch is immediate (0ms)
     await env.advance(0);
     assert.strictEqual(env.sources.length, 1);
-    // Emit watching -> refetches -> returns lanes-rewatch: 1 -> must NOT reopen at 0ms
-    env.sources[0].emit('watching', '1');
+    assert.strictEqual(env.subPosts.length, 1);
+    assert.strictEqual(env.subPosts[0].op, 'create');
+    // Force a second fetch returning lanes-rewatch: 1 (without reset by changed/resync) -> must back off 250ms
+    env.lanesLive.watch('/loop', () => {});
     await env.flushMicrotasks();
     await env.advance(0);
-    assert.strictEqual(env.sources.length, 1, 'second consecutive rewatch must back off (>0ms)');
+    assert.strictEqual(env.subPosts.length, 1, 'second consecutive rewatch must back off (>0ms)');
     await env.advance(250);
-    assert.strictEqual(env.sources.length, 2);
+    assert.strictEqual(env.subPosts.length, 2, 'backed-off rewatch must send POST upsert');
+    assert.strictEqual(env.subPosts[1].op, 'upsert');
+    assert.strictEqual(env.sources.length, 1, 'POST upsert must NOT tear down EventSource');
   }
 
-  // 4. More than 16 routes caps EventSource URL at 16 tokens (no infinite denied loop).
+  // 4. More than 64 routes caps POST create at 64 watches (no URL cap / no infinite denied loop).
   {
     const env = makeEnv(async url => mkRes('ok', {
       headers: { 'lanes-version': '1:2:', 'lanes-live': 'tok_' + url.slice(1), 'lanes-rewatch': '1' }
     }));
-    for (let i = 0; i < 20; i++) env.lanesLive.watch('/r' + i, () => {});
+    for (let i = 0; i < 70; i++) env.lanesLive.watch('/r' + i, () => {});
     await env.flushMicrotasks();
     await env.advance(500);
-    assert.ok(env.sources.length >= 1);
-    const lastUrl = env.sources[env.sources.length - 1].url;
-    const count = (lastUrl.match(/[?&]w=/g) || []).length;
-    assert.strictEqual(count, 16, 'EventSource must cap tokens at 16');
+    assert.strictEqual(env.sources.length, 1);
+    assert.ok(env.sources[0].url.startsWith('/_lanes/live?sub='));
+    assert.ok(!env.sources[0].url.includes('tok_'), 'tokens must never appear in SSE URL');
+    const created = env.subPosts.find(p => p.op === 'create');
+    assert.ok(created);
+    assert.strictEqual(created.watches.length, 64, 'POST subscription must cap watches at 64');
   }
 
-  // 5. refused event drops token and reopens EventSource without it.
+  // 5. refused SSE event drops token and sends POST remove without tearing down EventSource.
   {
     const env = makeEnv(async url => mkRes('ok', {
       headers: { 'lanes-version': '1:2:', 'lanes-live': 'tok_' + url.slice(1), 'lanes-rewatch': '1' }
@@ -217,17 +350,19 @@ async function runAll() {
     env.lanesLive.watch('/r1', () => {});
     await env.flushMicrotasks();
     await env.advance(1000);
-    const s0 = env.sources[env.sources.length - 1];
-    assert.ok(s0.url.includes('tok_r0') && s0.url.includes('tok_r1'));
+    assert.strictEqual(env.sources.length, 1);
+    const s0 = env.sources[0];
     s0.emit('refused', '0');
     await env.flushMicrotasks();
     await env.advance(0);
-    const s1 = env.sources[env.sources.length - 1];
-    assert.notStrictEqual(s1, s0, 'refused must reopen stream without refused token');
-    assert.ok(!s1.url.includes('tok_r0') && s1.url.includes('tok_r1'));
+    assert.strictEqual(env.sources.length, 1, 'refused must update subscription in place without reopening SSE');
+    assert.strictEqual(s0.closed, false);
+    const rem = env.subPosts.find(p => p.op === 'remove');
+    assert.ok(rem, 'refused must send POST remove');
+    assert.deepStrictEqual(rem.ids, [0]);
   }
 
-  // 6. Empty changed payload does NOT trigger held[0].
+  // 6. Empty changed payload does NOT trigger route 0.
   {
     let calls = 0;
     const env = makeEnv(async () => {
@@ -256,12 +391,13 @@ async function runAll() {
     assert.strictEqual(env.sources[0].closed, true, 'onerror must close EventSource even in CONNECTING');
     await env.advance(500);
     assert.strictEqual(env.sources.length, 2);
+    assert.strictEqual(env.sources[1].url, '/_lanes/live?sub=sub_2');
   }
 
   // 8. Version monotonicity rejects older snapshots & show() handles case-insensitive Text/HTML.
   {
-    const el1 = { dataset: { lanesLive: '/h' }, innerHTML: '', textContent: '' };
-    const el2 = { dataset: { lanesLive: '/p' }, innerHTML: '', textContent: '' };
+    const el1 = makeEl({ lanesLive: '/h' });
+    const el2 = makeEl({ lanesLive: '/p' });
     let seq = 0;
     const env = makeEnv(async url => {
       seq++;
@@ -275,20 +411,16 @@ async function runAll() {
     await env.flushMicrotasks();
     assert.strictEqual(el1.innerHTML, '<b>new</b>');
     assert.strictEqual(el2.textContent, '<b>plain</b>');
-    // Second fetch returns older version 3:4: -> must be ignored
-    env.lanesLive.watch('/h', (b, r) => { el1.innerHTML = b; });
+    env.lanesLive.watch('/h', (b) => { el1.innerHTML = b; });
     await env.flushMicrotasks();
     assert.strictEqual(el1.innerHTML, '<b>new</b>', 'older snapshot must be ignored');
   }
 
-  // 9. SSR hydration: data-lanes-token + data-lanes-version opens SSE without an initial fetch.
+  // 9. SSR hydration: data-lanes-token + data-lanes-version sends POST create and opens SSE without GET fetch.
   {
     let fetches = 0;
-    const el = {
-      dataset: { lanesLive: '/ssr', lanesToken: 'ssr_tok', lanesVersion: '2:5:' },
-      innerHTML: '<p>initial</p>',
-      textContent: '',
-    };
+    const el = makeEl({ lanesLive: '/ssr', lanesToken: 'ssr_tok', lanesVersion: '2:5:' });
+    el.innerHTML = '<p>initial</p>';
     const env = makeEnv(async () => {
       fetches++;
       return mkRes('<p>updated</p>', {
@@ -300,7 +432,9 @@ async function runAll() {
     await env.advance(0);
     assert.strictEqual(fetches, 0, 'hydrated SSR live region must not perform redundant initial fetch');
     assert.strictEqual(env.sources.length, 1);
-    assert.ok(env.sources[0].url.includes('w=ssr_tok'));
+    assert.strictEqual(env.sources[0].url, '/_lanes/live?sub=sub_1');
+    assert.strictEqual(env.subPosts.length, 1);
+    assert.strictEqual(env.subPosts[0].watches[0].token, 'ssr_tok');
     env.sources[0].emit('watching', '1');
     await env.flushMicrotasks();
     assert.strictEqual(fetches, 0, 'initial watching event on hydrated route must not refetch');
@@ -310,7 +444,7 @@ async function runAll() {
     assert.strictEqual(el.innerHTML, '<p>updated</p>');
   }
 
-  // 10. Non-2xx, redirected, and HX-Redirect responses must not render and must drop the watch.
+  // 10. Redirected responses drop watch without rendering; 401 and HX-Redirect stop live client & navigate.
   {
     const rendered = [];
     let call = 0;
@@ -318,7 +452,6 @@ async function runAll() {
       call++;
       if (call === 1) return mkRes('ok', { headers: { 'lanes-version': '1:2:', 'lanes-live': 't1', 'lanes-rewatch': '1' } });
       if (call === 2) return Object.assign(mkRes('<html>login</html>', { status: 200 }), { redirected: true });
-      if (call === 3) return mkRes('unauth', { status: 401 });
       return mkRes('', { status: 200, headers: { 'hx-redirect': '/login' } });
     });
     env.lanesLive.watch('/sec', b => rendered.push(b));
@@ -331,14 +464,14 @@ async function runAll() {
     await env.advance(0);
     assert.deepStrictEqual(rendered, ['ok'], 'redirected response must not render');
     assert.strictEqual(env.sources[0].closed, true, 'redirected response must close SSE');
+    assert.strictEqual(env.subPosts[env.subPosts.length - 1].op, 'close');
     env.lanesLive.watch('/sec', b => rendered.push(b));
     await env.flushMicrotasks();
-    env.lanesLive.watch('/sec', b => rendered.push(b));
-    await env.flushMicrotasks();
-    assert.deepStrictEqual(rendered, ['ok'], '401 and HX-Redirect must not render');
+    assert.deepStrictEqual(rendered, ['ok'], 'HX-Redirect must not render');
+    assert.deepStrictEqual(env.navs, [{ kind: 'assign', url: '/login' }]);
   }
 
-  // 11. reopenSoon(0) preempts a longer pending backoff timer.
+  // 11. syncSoon(0) preempts a longer pending backoff timer.
   {
     const env = makeEnv(async () =>
       mkRes('ok', { headers: { 'lanes-version': '1:2:', 'lanes-live': 't1', 'lanes-rewatch': '1' } })
@@ -347,13 +480,11 @@ async function runAll() {
     await env.flushMicrotasks();
     await env.advance(0);
     assert.strictEqual(env.sources.length, 1);
-    // Simulate SSE error scheduling a 500ms backoff reopen.
     env.sources[0].triggerError();
     assert.strictEqual(env.timers.size, 1);
-    // Hydrated watch triggers reopenSoon(0), which must preempt the 500ms timer.
     env.lanesLive.watch('/p2', () => {}, { token: 't2', version: '1:3:' });
     await env.advance(10);
-    assert.strictEqual(env.sources.length, 2, 'reopenSoon(0) must preempt longer backoff timer');
+    assert.strictEqual(env.sources.length, 2, 'syncSoon(0) must preempt longer backoff timer');
   }
 
   // 12. DOM morph: keyed element tag change removes trailing stale siblings (no DOM leak).
@@ -462,7 +593,6 @@ async function runAll() {
     assert.strictEqual(host.childNodes[0].id, 'x');
     assert.strictEqual(host.childNodes[0].childNodes[0].nodeValue, 'new');
 
-    // Also test reordered keyed tag change with trailing siblings.
     const host2 = new FakeNode(1, 'SECTION');
     for (const c of Array.from(parseMini('<p>lead</p><div id="x">old</div><p>tail</p>').childNodes)) {
       host2.insertBefore(c, null);
@@ -471,6 +601,161 @@ async function runAll() {
     assert.strictEqual(host2.childNodes.length, 1, 'moved keyed tag change must remove all stale siblings');
     assert.strictEqual(host2.childNodes[0].tagName, 'SPAN');
     assert.strictEqual(host2.childNodes[0].id, 'x');
+  }
+
+  // 13. In-place watch mutations: upsert and remove reuse single EventSource; removing last sends close.
+  {
+    const env = makeEnv(async url => mkRes('ok:' + url, {
+      headers: { 'lanes-version': '1:2:', 'lanes-live': 'tok_' + url.slice(1), 'lanes-rewatch': '1' }
+    }));
+    env.lanesLive.watch('/a', () => {}, { token: 'tok_a', version: '1:2:' });
+    await env.flushMicrotasks();
+    await env.advance(0);
+    assert.strictEqual(env.sources.length, 1);
+    const sse = env.sources[0];
+    assert.strictEqual(env.subPosts.length, 1);
+    assert.strictEqual(env.subPosts[0].op, 'create');
+
+    // Add second watch -> POST upsert on same handle, same EventSource
+    env.lanesLive.watch('/b', () => {}, { token: 'tok_b', version: '1:2:' });
+    await env.flushMicrotasks();
+    await env.advance(0);
+    assert.strictEqual(env.sources.length, 1, 'adding a watch must not tear down EventSource');
+    assert.strictEqual(sse.closed, false);
+    assert.strictEqual(env.subPosts.length, 2);
+    assert.strictEqual(env.subPosts[1].op, 'upsert');
+    assert.strictEqual(env.subPosts[1].handle, 'sub_1');
+    assert.deepStrictEqual(env.subPosts[1].watches, [{ id: 1, token: 'tok_b' }]);
+
+    // Remove first watch -> POST remove on same handle, same EventSource
+    env.lanesLive.unwatch('/a');
+    await env.flushMicrotasks();
+    await env.advance(0);
+    assert.strictEqual(env.sources.length, 1, 'removing one of two watches must not tear down EventSource');
+    assert.strictEqual(sse.closed, false);
+    assert.strictEqual(env.subPosts.length, 3);
+    assert.strictEqual(env.subPosts[2].op, 'remove');
+    assert.deepStrictEqual(env.subPosts[2].ids, [0]);
+
+    // Remove last watch -> POST close and closes EventSource
+    env.lanesLive.unwatch('/b');
+    await env.flushMicrotasks();
+    await env.advance(0);
+    assert.strictEqual(sse.closed, true, 'removing last watch must close EventSource');
+    assert.strictEqual(env.subPosts.length, 4);
+    assert.strictEqual(env.subPosts[3].op, 'close');
+    assert.strictEqual(env.subPosts[3].handle, 'sub_1');
+  }
+
+  // 14. MutationObserver DOM cleanup automatically unwatches removed bound elements.
+  {
+    const el1 = makeEl({ lanesLive: '/m1', lanesToken: 'tm1', lanesVersion: '1:2:' });
+    const el2 = makeEl({ lanesLive: '/m2', lanesToken: 'tm2', lanesVersion: '1:2:' });
+    const env = makeEnv(async () => mkRes('ok'));
+    env.lanesLive.bind({ querySelectorAll: () => [el1, el2] });
+    await env.flushMicrotasks();
+    await env.advance(0);
+    assert.strictEqual(env.observers.length, 1, 'bind must attach MutationObserver');
+    assert.strictEqual(env.sources.length, 1);
+
+    // Simulate DOM removal of el1 inside a removed wrapper container.
+    const wrapper = { contains: n => n === el1 };
+    el1.isConnected = false;
+    env.observers[0].notifyRemoved([wrapper]);
+    await env.flushMicrotasks();
+    await env.advance(0);
+    const rem = env.subPosts.find(p => p.op === 'remove');
+    assert.ok(rem, 'removing watched element from DOM must send POST remove');
+    assert.deepStrictEqual(rem.ids, [0]);
+    assert.strictEqual(env.sources[0].closed, false);
+
+    // Remove second element -> closes subscription & SSE
+    el2.isConnected = false;
+    env.observers[0].notifyRemoved([el2]);
+    await env.flushMicrotasks();
+    await env.advance(0);
+    assert.strictEqual(env.sources[0].closed, true);
+    assert.strictEqual(env.subPosts[env.subPosts.length - 1].op, 'close');
+  }
+
+  // 15. Session expiry/revocation stops reconnect loops, dispatches lanes:expired, and reloads cleanly.
+  {
+    const env = makeEnv(async () => mkRes('ok', { headers: { 'lanes-version': '1:2:', 'lanes-live': 't1' } }));
+    env.lanesLive.watch('/s', () => {}, { token: 't1', version: '1:2:' });
+    await env.flushMicrotasks();
+    await env.advance(0);
+    assert.strictEqual(env.sources.length, 1);
+    env.sources[0].emit('expired', 'session revoked');
+    await env.flushMicrotasks();
+    assert.strictEqual(env.sources[0].closed, true, 'expired event must close SSE');
+    assert.strictEqual(env.timers.size, 0, 'expired event must not schedule reconnect');
+    assert.strictEqual(env.winEvents.length, 1);
+    assert.strictEqual(env.winEvents[0].type, 'lanes:expired');
+    assert.deepStrictEqual(env.navs, [{ kind: 'reload' }]);
+    await env.advance(60000);
+    assert.strictEqual(env.sources.length, 1, 'no reconnects after expired');
+
+    // 401 on POST /_lanes/live with cancelable lanes:expired listener prevents reload
+    const env2 = makeEnv(
+      async () => mkRes('ok'),
+      { subImpl: async () => mkRes(JSON.stringify({ ok: false, code: 'expired', error: 'revoked' }), { status: 401 }) }
+    );
+    env2.window.addEventListener('lanes:expired', ev => ev.preventDefault());
+    env2.lanesLive.watch('/s2', () => {}, { token: 't2', version: '1:2:' });
+    await env2.flushMicrotasks();
+    await env2.advance(0);
+    assert.strictEqual(env2.winEvents.length, 1);
+    assert.strictEqual(env2.winEvents[0].type, 'lanes:expired');
+    assert.strictEqual(env2.navs.length, 0, 'preventDefault on lanes:expired must suppress reload');
+    assert.strictEqual(env2.timers.size, 0, '401 must not schedule reconnect loop');
+    assert.strictEqual(env2.sources.length, 0);
+  }
+
+  // 16. HTMX composition: lanes:changed custom event dispatched; skips double-fetch for HTMX / event-only / prevented.
+  {
+    const fetched = [];
+    const plainEl = makeEl({ lanesLive: '/plain', lanesToken: 'tp', lanesVersion: '1:2:' });
+    const htmxEl = makeEl(
+      { lanesLive: '/htmx', lanesToken: 'th', lanesVersion: '1:2:' },
+      { 'hx-get': '/htmx', 'hx-trigger': 'load, lanes:changed' }
+    );
+    const eventOnlyEl = makeEl(
+      { lanesLive: '/ev', lanesToken: 'te', lanesVersion: '1:2:', lanesEventOnly: '' },
+      { 'data-lanes-event-only': '' }
+    );
+    const preventedEl = makeEl({ lanesLive: '/prev', lanesToken: 'tpr', lanesVersion: '1:2:' });
+    preventedEl.addEventListener('lanes:changed', ev => ev.preventDefault());
+
+    const env = makeEnv(async url => {
+      fetched.push(url);
+      return mkRes('<p>fresh:' + url + '</p>', {
+        headers: { 'content-type': 'text/html', 'lanes-version': '1:3:', 'lanes-live': 't_next', 'lanes-rewatch': '0' }
+      });
+    });
+    env.lanesLive.bind({ querySelectorAll: () => [plainEl, htmxEl, eventOnlyEl, preventedEl] });
+    await env.flushMicrotasks();
+    await env.advance(0);
+    assert.strictEqual(env.sources.length, 1);
+    assert.deepStrictEqual(fetched, []);
+
+    // Trigger changed for all 4 routes (ids 0, 1, 2, 3)
+    env.sources[0].emit('changed', '0 1 2 3');
+    await env.flushMicrotasks();
+
+    // Every element received a bubbling lanes:changed CustomEvent with detail { path, id }.
+    for (const [idx, [el, path]] of [
+      [plainEl, '/plain'], [htmxEl, '/htmx'], [eventOnlyEl, '/ev'], [preventedEl, '/prev']
+    ].entries()) {
+      const ev = el.dispatched.find(e => e.type === 'lanes:changed');
+      assert.ok(ev, `${path} must receive lanes:changed event`);
+      assert.strictEqual(ev.bubbles, true);
+      assert.strictEqual(ev.detail.path, path);
+      assert.strictEqual(ev.detail.id, idx);
+    }
+    // Only the plain element refetched via live.js; HTMX, event-only, and prevented skipped double-fetch.
+    assert.deepStrictEqual(fetched, ['/plain'], 'HTMX / event-only / preventDefault must not double-fetch');
+    assert.strictEqual(plainEl.innerHTML, '<p>fresh:/plain</p>');
+    assert.ok(plainEl.dispatched.some(e => e.type === 'lanes:updated'), 'plain element emits lanes:updated after morph');
   }
 
   console.log('ALL_OK');

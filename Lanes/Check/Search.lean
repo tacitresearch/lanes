@@ -12,7 +12,7 @@ public import Lanes.Model.Spec
 # Explicit-state search
 
 The model checker's engine: breadth-first search over a transition system given by an
-executable successor function. It knows nothing about processes; `Lanes.Model.CheckBridge`
+executable successor function. It knows nothing about processes; `Lanes.Check.Bridge`
 instantiates it for `Lanes.Model.Spec`.
 
 The search stores full states and compares them exactly, so a state count is the true number of

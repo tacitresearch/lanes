@@ -12,10 +12,12 @@ public import Lanes.Db.ReadOnly
 
 namespace Lanes.Db
 
-/-- What one read of a query covers: the row of a key, or the rows a scan's conditions admit. -/
+/-- What one read of a query covers: the row of a key, the rows a scan's conditions admit, or a
+conservative whole-table fallback for complex predicates (`LIKE`, `!=`, aggregates, `EXISTS`). -/
 inductive Span where
   | key (table : String) (key : Row)
   | range (table : String) (conds : List (Nat × Cond))
+  | wholeTable (table : String)
   deriving DecidableEq, Repr, Hashable
 
 /-- A row a write may have changed: each column's value, or `none` where it is not known. -/
@@ -36,8 +38,32 @@ def covers (c : Change) (name : String) (row : Row) : Bool :=
 def meets (c : Change) : Span → Bool
   | .key t k => c.table == t && (List.range k.length).all fun n => (c.cell n).all (· == k.getD n .null)
   | .range t conds => c.table == t && conds.all fun (n, cond) => (c.cell n).all cond.holds
+  | .wholeTable t => c.table == t
 
 end Change
+
+/-- Bucket keys for indexed live-watch matching: partitions watches by table and leading key values
+so `commit` visits only candidate watches instead of scanning all watches. -/
+inductive SpanBucket where
+  | key1 (table : String) (v0 : Value)
+  | key2 (table : String) (v0 v1 : Value)
+  | key1Wild (table : String) (v0 : Value)
+  | tableRange (table : String)
+  | tableAll (table : String)
+  deriving DecidableEq, Repr, Hashable
+
+def Span.buckets : Span → List SpanBucket
+  | .key t [] => [.tableRange t, .tableAll t]
+  | .key t [v0] => [.key1 t v0, .tableAll t]
+  | .key t (v0 :: v1 :: _) => [.key2 t v0 v1, .key1Wild t v0, .tableAll t]
+  | .range t _ => [.tableRange t, .tableAll t]
+  | .wholeTable t => [.tableRange t, .tableAll t]
+
+def Change.buckets (c : Change) : List SpanBucket :=
+  match c.cell 0, c.cell 1 with
+  | none, _ => [.tableAll c.table]
+  | some v0, none => [.key1 c.table v0, .key1Wild c.table v0, .tableRange c.table]
+  | some v0, some v1 => [.key1 c.table v0, .key2 c.table v0 v1, .tableRange c.table]
 
 def Change.ofRow (t : Table) (row : Row) : Change :=
   { table := t.name, cells := (List.range row.length).map fun n => if t.named n then some (row.getD n .null) else none }
@@ -68,6 +94,36 @@ def Op.changes (before : Row → Option Change) : (o : Op) → o.Ret → List Ch
   | .update t r, done | .upsert t r, done =>
     if (show Bool from done) then [.ofRow t r, .before t (before (t.keyOf r)) (t.keyOf r)] else []
   | .delete t k, done => if (show Bool from done) then [.before t (before k) k] else []
+
+/-- Rows captured directly by a SQL `RETURNING` clause on a write (`INSERT`, `UPDATE`, `DELETE`). -/
+structure Returning where
+  before : List Row := []
+  after : List Row := []
+  deriving DecidableEq, Repr, Hashable
+
+/-- Exact PK and secondary-index `Change`s computed from SQL `RETURNING` rows without needing
+the client `Seen` cache or blind-write table-wide invalidation. -/
+def Returning.changes (t : Table) (ret : Returning) : List Change :=
+  ret.after.map (Change.ofRow t) ++ ret.before.map (Change.ofRow t)
+
+/-- Exact `Change`s for a typed `Op` when SQL `RETURNING` supplies the old row(s) replaced or
+deleted (`oldRows`), falling back to `before` only when `RETURNING` rows are unavailable. -/
+def Op.changesReturning (oldRows : Option (List Row)) (before : Row → Option Change) :
+    (o : Op) → o.Ret → List Change
+  | .get .., _ | .getForUpdate .., _ | .scan _, _ | .count _, _ | .scanCols .., _ => []
+  | .insert t r, done => if (show Bool from done) then [.ofRow t r] else []
+  | .update t r, done | .upsert t r, done =>
+    if (show Bool from done) then
+      match oldRows with
+      | some olds => .ofRow t r :: olds.map (Change.ofRow t)
+      | none => [.ofRow t r, .before t (before (t.keyOf r)) (t.keyOf r)]
+    else []
+  | .delete t k, done =>
+    if (show Bool from done) then
+      match oldRows with
+      | some olds => olds.map (Change.ofRow t)
+      | none => [.before t (before k) k]
+    else []
 
 /-- Maximum rows remembered during one transaction. -/
 def Seen.seen_max : Nat := 128
