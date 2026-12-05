@@ -128,12 +128,12 @@ def sqlOpSpan : SqlOp → Option Span
     | some _, _, _ | none, none, _ | none, some _, none => some (.wholeTable s.table.name)
   | .exists_ s | .aggregate s _ _ => some (.wholeTable s.table.name)
   | .insert .. | .upsert .. | .update .. | .patch .. | .updateWhere ..
-  | .delete .. | .deleteWhere .. => none
+  | .delete .. | .deleteWhere .. | .rawRead .. => none
 
 /-- Exact `Change`s produced by one `SqlOp` on pre-state `db` (using before/after rows). -/
 def sqlOpChanges (db : Db) (o : SqlOp) (res : SqlResult) : List Change :=
   match o with
-  | .get .. | .getForUpdate .. | .scan _ | .count _ | .exists_ _ | .aggregate .. => []
+  | .get .. | .getForUpdate .. | .scan _ | .count _ | .exists_ _ | .aggregate .. | .rawRead .. => []
   | .insert t r =>
     match res with
     | .bool true => [Change.ofRow t r]

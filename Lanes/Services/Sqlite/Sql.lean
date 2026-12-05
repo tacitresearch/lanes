@@ -518,7 +518,8 @@ def sqlOpHasAnyOf : SqlOp → Bool
     s.conds.any (·.2 matches .anyOf _) || sqlWhereHasAnyOf s.where_
   | .updateWhere _ conds _ _ extra | .deleteWhere _ conds _ extra =>
     conds.any (·.2 matches .anyOf _) || sqlWhereHasAnyOf extra
-  | .get .. | .getForUpdate .. | .insert .. | .upsert .. | .update .. | .patch .. | .delete .. => false
+  | .get .. | .getForUpdate .. | .insert .. | .upsert .. | .update .. | .patch .. | .delete ..
+  | .rawRead .. => false
 
 def sqlOpSql (o : SqlOp) (trackLive : Bool := false) : Build String :=
   match o with
@@ -574,6 +575,9 @@ def sqlOpSql (o : SqlOp) (trackLive : Bool := false) : Build String :=
     let parts ← richWhereParts t "" conds extraWhere
     let retClause := if returning || trackLive then columnList t else "1"
     return s!"DELETE FROM {quote t.name}{whereClause parts} RETURNING {retClause}"
+  | .rawRead sql params => do
+    for v in params do discard <| arg v
+    return sql
 
 /-- Compiled SQLite statement for a valid `SqlOp`. -/
 def sqlOpStatement (o : SqlOp) (trackLive : Bool := false) : Statement :=
@@ -667,6 +671,14 @@ def decodeSqlOp (o : SqlOp) (trackLive : Bool) (rows : Array (Array Sqlite.Value
       (rows.toList.mapM (decodeRow t)).map fun rs => (.count rs.length, sortByPk t rs)
     else
       some (.count rows.size, [])
+  | .rawRead .. =>
+    let decoded := rows.toList.map fun row =>
+      row.toList.map fun
+        | .null => Db.Value.null
+        | .int i => Db.Value.int i
+        | .blob b => Db.Value.bytes b
+        | .text s => Db.Value.text s
+    some (.rows decoded, [])
 
 /-- Classify and decode a SQLite answer for a `SqlOp`. -/
 def replySqlOp {A : Type} (o : SqlOp) (trackLive : Bool) (r : Answer) :
@@ -703,12 +715,12 @@ def seenAfterSqlOp (s : Seen) (o : SqlOp) (res : SqlResult) (retRows : List Row)
     | [] => s
   | .updateWhere t _ _ _ _ =>
     (retRows.map (Seen.entry t) ++ s).take Seen.seen_max
-  | .count _ | .exists_ _ | .aggregate .. | .delete .. | .deleteWhere .. => s
+  | .count _ | .exists_ _ | .aggregate .. | .delete .. | .deleteWhere .. | .rawRead .. => s
 
 /-- Exact live `Change`s produced by one `SqlOp` given `seen` and its decoded `RETURNING` rows. -/
 def sqlOpChanges (seen : Seen) (o : SqlOp) (res : SqlResult) (retRows : List Row) : List Change :=
   match o with
-  | .get .. | .getForUpdate .. | .scan _ | .count _ | .exists_ _ | .aggregate .. => []
+  | .get .. | .getForUpdate .. | .scan _ | .count _ | .exists_ _ | .aggregate .. | .rawRead .. => []
   | .insert t r => if res == .bool true then [Change.ofRow t r] else []
   | .upsert t r =>
     if res == .bool true then [Change.ofRow t r, Change.before t (seen.change t (t.keyOf r)) (t.keyOf r)]
@@ -763,6 +775,6 @@ def sqlOpSpan : SqlOp → Option Span
     | _, _, _ => some (.wholeTable s.table.name)
   | .exists_ s | .aggregate s _ _ => some (.wholeTable s.table.name)
   | .insert .. | .upsert .. | .update .. | .patch .. | .updateWhere ..
-  | .delete .. | .deleteWhere .. => none
+  | .delete .. | .deleteWhere .. | .rawRead .. => none
 
 end Lanes.Sqlite.Sql
