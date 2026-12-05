@@ -17,7 +17,7 @@ every executable.
 Trusted of every C file (`native/`):
 
 - It declares OpenSSL's functions and constants as the linked OpenSSL 4.1.0 does: eight
-  functions in `native/verify.c`, sixteen in `native/lanes.c`, ten and two constants in
+  functions in `native/verify.c`, seventeen in `native/lanes.c`, ten and two constants in
   `native/aead.c`, and those of `native/tls.c`. `scripts/tls-declarations.py` checks them in CI against the system's
   headers only (3.0 on Ubuntu 24.04, which lacks `OSSL_PARAM_clear_free`). So a declaration
   that 4.1 changed and 3.0 did not would pass.
@@ -42,7 +42,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 `Lanes/Web/IO/ServerConfig.lean`, 136 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 118 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
-`native/loop.c`, 860 lines
+`native/loop.c`, 983 lines
 
 - **Does:** `Http.serveDispatch` serves on threads, each on a CPU of its own with a loop over its
   sockets, and one more that accepts, what stands behind each core's gate (`Cores.Behind`):
@@ -249,7 +249,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### TLS
 
-`native/tls.c`, 379 lines\
+`native/tls.c`, 422 lines\
 `Lanes/Lib/Net/IO/Tls.lean`, 206 lines
 
 - **Does:** The C binds OpenSSL's TLS. A session does no IO: it is fed the bytes that arrived
@@ -258,7 +258,8 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   - An identity is the certificate chain and an unencrypted private key, read once from two
     PEM files. OpenSSL checks that the key is the certificate's. An encrypted key is refused.
   - The C asks OpenSSL for these settings. At least TLS 1.2. Of TLS 1.2's suites, only ECDHE
-    with AES-GCM or ChaCha20-Poly1305. TLS 1.3's suites as OpenSSL has them. ALPN `http/1.1`
+    with AES-GCM or ChaCha20-Poly1305. TLS 1.3's suites as OpenSSL has them. No renegotiation
+    (`SSL_OP_NO_RENEGOTIATION`). ALPN `http/1.1`
     when the client offers it, `no_application_protocol` when it offers only others, and
     service when it offers none. One certificate whatever the SNI. No client certificate.
   - It writes a key, or anything else, only into OpenSSL. An error is OpenSSL's reason.
@@ -687,7 +688,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### SQLite's binding
 
-`native/sqlite.c`, 266 lines\
+`native/sqlite.c`, 333 lines\
 `Lanes/Services/Sqlite/IO/Binding.lean`, 69 lines\
 `Lanes/Services/Sqlite/IO/Session.lean`, 62 lines
 
@@ -700,11 +701,10 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
     is opened with SQLite's full mutex, so a statement may be finalized on any thread, and a
     connection closed while statements of it live is closed when the last is finalized.
   - A run binds the parameters in order, steps the statement to its end, and reads each value
-    as SQLite holds it: text through `lean_mk_string_from_bytes`, which replaces UTF-8 that is
-    not valid, so such text another program wrote reads, and is written back, otherwise (Lanes
-    writes none), and a float, which no table Lanes declares holds,
-    as its text. It stops where `Answer.bounded` says, past `rows_max` rows or `bytes_max`
-    bytes.
+    as SQLite holds it: text after validating UTF-8 (invalid UTF-8 is answered `SQLITE_MISMATCH`),
+    and a float, which no table Lanes declares holds,
+    as its text. It checks `bytes_max` before allocating each value and stops where `Answer.bounded`
+    says, past `rows_max` rows or `bytes_max` bytes.
   - One attempt at a time runs on a session.
   - `Session.attempt` is `partial`: each answer moves its stage on, and a transaction has
     finitely many operations.
@@ -810,7 +810,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### The C
 
-`native/lanes.c`, 112 lines\
+`native/lanes.c`, 121 lines\
 `Lanes/Lib/Crypto/Native.lean`, 82 lines
 
 - **Does:** The C binds what Lean cannot express or check: OpenSSL's SHA-256, HMAC-SHA-256,

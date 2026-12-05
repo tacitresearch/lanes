@@ -41,6 +41,7 @@ EVP_KDF_CTX *EVP_KDF_CTX_new(EVP_KDF *kdf);
 void EVP_KDF_CTX_free(EVP_KDF_CTX *ctx);
 int EVP_KDF_derive(EVP_KDF_CTX *ctx, unsigned char *key, size_t keylen,
                    const OSSL_PARAM *params);
+void ERR_clear_error(void);
 
 static lean_obj_res lanes_bytes(size_t size) {
     return lean_alloc_sarray(1, size, size);
@@ -76,6 +77,7 @@ LEAN_EXPORT lean_obj_res lanes_random_bytes(size_t size) {
         return lean_io_result_mk_error(lean_mk_io_user_error(lean_mk_string("lanes: too many random bytes")));
     lean_object *out = lanes_bytes(size);
     if (RAND_bytes(lean_sarray_cptr(out), (int)size) != 1) {
+        ERR_clear_error();
         lean_dec(out);
         return lean_io_result_mk_error(lean_mk_io_user_error(lean_mk_string("lanes: RAND_bytes failed")));
     }
@@ -83,8 +85,9 @@ LEAN_EXPORT lean_obj_res lanes_random_bytes(size_t size) {
 }
 
 static int lanes_push(OSSL_PARAM_BLD *bld, const char *key, b_lean_obj_arg bytes) {
-    return OSSL_PARAM_BLD_push_octet_string(bld, key, lean_sarray_cptr(bytes),
-                                            lean_sarray_size(bytes));
+    size_t size = lean_sarray_size(bytes);
+    if (size > UINT32_MAX) return 0;
+    return OSSL_PARAM_BLD_push_octet_string(bld, key, lean_sarray_cptr(bytes), size);
 }
 
 /* A 32-byte Argon2id tag, version 19, in one thread. */
@@ -98,15 +101,21 @@ LEAN_EXPORT lean_obj_res lanes_argon2id(b_lean_obj_arg password, b_lean_obj_arg 
         && lanes_push(bld, "secret", secret) && lanes_push(bld, "ad", ad)
         && OSSL_PARAM_BLD_push_uint32(bld, "iter", ops)
         && OSSL_PARAM_BLD_push_uint32(bld, "memcost", mem_kib)
-        && OSSL_PARAM_BLD_push_uint32(bld, "lanes", lanes))
+        && OSSL_PARAM_BLD_push_uint32(bld, "lanes", lanes)
+        && OSSL_PARAM_BLD_push_uint32(bld, "threads", 1)
+        && OSSL_PARAM_BLD_push_uint32(bld, "version", 19))
         params = OSSL_PARAM_BLD_to_param(bld);
     OSSL_PARAM_BLD_free(bld);
-    EVP_KDF *kdf = EVP_KDF_fetch(NULL, "ARGON2ID", NULL);
+    EVP_KDF *kdf = params ? EVP_KDF_fetch(NULL, "ARGON2ID", NULL) : NULL;
     EVP_KDF_CTX *ctx = kdf ? EVP_KDF_CTX_new(kdf) : NULL;
     EVP_KDF_free(kdf);
     int ok = params && ctx && EVP_KDF_derive(ctx, lean_sarray_cptr(out), 32, params) == 1;
     EVP_KDF_CTX_free(ctx);
     OSSL_PARAM_clear_free(params);
-    if (!ok) lean_internal_panic("lanes: Argon2id cannot run");
+    if (!ok) {
+        ERR_clear_error();
+        lean_dec(out);
+        lean_internal_panic("lanes: Argon2id cannot run");
+    }
     return out;
 }

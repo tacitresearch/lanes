@@ -465,7 +465,46 @@ def loopEventBounds : List (String × Bool) :=
         && Loop.event (ByteArray.mk (Array.replicate 8 0xff)) 1 == 0
         && Loop.event (ByteArray.mk (Array.replicate 8 0xff)) 0 != 0) ]
 
+def loopEdgeCases : IO (List (String × Bool)) := do
+  -- Writing to a pipe whose read end is closed must return false without raising SIGPIPE.
+  let p ← Loop.pipe
+  let reading := p.toUInt32
+  let writing := (p >>> 32).toUInt32
+  Loop.close reading
+  let gaveClosed ← Loop.give writing 1
+  Loop.close writing
+  -- Reading 0 bytes from a connected socket returns empty bytes, not false EOF, and preserves data.
+  let listener ← Loop.listen 0x7F000001 0 8
+  let port ← Loop.port listener
+  let client ← (connect port).block
+  let mut accepted := Loop.failed
+  for _ in [0:100] do
+    accepted ← Loop.accept listener
+    if accepted != Loop.failed then break
+    IO.sleep 10
+  let zeroOk ← if accepted == Loop.failed then pure false else do
+    client.send "hi".toUTF8 |>.block
+    let zero ← Loop.read accepted 0
+    let zeroIsEmpty := match zero with
+      | .bytes b => b.isEmpty
+      | _ => false
+    let mut got := ByteArray.empty
+    for _ in [0:100] do
+      match ← Loop.read accepted 16 with
+      | .bytes b =>
+        got := got ++ b
+        if got.size >= 2 then break
+      | .again => IO.sleep 10
+      | .ended | .broken => break
+    Loop.close accepted
+    pure (zeroIsEmpty && got == "hi".toUTF8)
+  client.close
+  Loop.close listener
+  return [
+    ("loop: Loop.give on a pipe with closed read end returns false without SIGPIPE", !gaveClosed),
+    ("loop: Loop.read with max = 0 returns empty bytes without false EOF", zeroOk) ]
+
 def live : IO (List (String × Bool)) :=
-  return loopEventBounds ++ (← gated) ++ (← spread) ++ (← arrival) ++ (← fullPipe) ++ (← stopPiped) ++ (← unaccepted) ++ (← haltedCore) ++ (← placed) ++ (← unstarted)
+  return loopEventBounds ++ (← loopEdgeCases) ++ (← gated) ++ (← spread) ++ (← arrival) ++ (← fullPipe) ++ (← stopPiped) ++ (← unaccepted) ++ (← haltedCore) ++ (← placed) ++ (← unstarted)
 
 end Tests.CoresLive

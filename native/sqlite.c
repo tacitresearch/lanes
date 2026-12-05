@@ -75,8 +75,7 @@ static lean_obj_res lanes_sqlite_ok(lean_obj_arg x) {
 
 /* The connection to the file `path`, made if it is not there, or a database in memory for
    `:memory:`; result codes extended, a lock waited for up to `busy_ms`. */
-LEAN_EXPORT lean_obj_res lanes_sqlite_open(b_lean_obj_arg path, uint32_t busy_ms, lean_obj_arg w) {
-    (void)w;
+LEAN_EXPORT lean_obj_res lanes_sqlite_open(b_lean_obj_arg path, uint32_t busy_ms) {
     lanes_sqlite_init_once();
     sqlite3 *db = NULL;
     int rc = sqlite3_open_v2(lean_string_cstr(path), &db,
@@ -93,8 +92,7 @@ LEAN_EXPORT lean_obj_res lanes_sqlite_open(b_lean_obj_arg path, uint32_t busy_ms
 
 /* `Prepared.ok stmt`, or `Prepared.error` with SQLite's code and message. Text past the first
    statement is an error: it would not be run. */
-LEAN_EXPORT lean_obj_res lanes_sqlite_prepare(b_lean_obj_arg conn, b_lean_obj_arg sql, lean_obj_arg w) {
-    (void)w;
+LEAN_EXPORT lean_obj_res lanes_sqlite_prepare(b_lean_obj_arg conn, b_lean_obj_arg sql) {
     sqlite3 *db = lean_get_external_data(conn);
     sqlite3_stmt *stmt = NULL;
     const char *text = lean_string_cstr(sql);
@@ -155,44 +153,116 @@ static int lanes_sqlite_bind(sqlite3_stmt *stmt, int i, b_lean_obj_arg v) {
     }
 }
 
-/* The value of column `i` of the row the statement is at, and its size in bytes. */
-static lean_obj_res lanes_sqlite_column(sqlite3_stmt *stmt, int i, size_t *bytes) {
+static int lanes_utf8_valid(const unsigned char *s, size_t n) {
+    size_t i = 0;
+    while (i < n) {
+        unsigned char c = s[i];
+        if (c <= 0x7F) {
+            i++;
+        } else if (c >= 0xC2 && c <= 0xDF) {
+            if (i + 1 >= n || (s[i + 1] & 0xC0) != 0x80) return 0;
+            i += 2;
+        } else if (c == 0xE0) {
+            if (i + 2 >= n || s[i + 1] < 0xA0 || s[i + 1] > 0xBF || (s[i + 2] & 0xC0) != 0x80) return 0;
+            i += 3;
+        } else if ((c >= 0xE1 && c <= 0xEC) || (c >= 0xEE && c <= 0xEF)) {
+            if (i + 2 >= n || (s[i + 1] & 0xC0) != 0x80 || (s[i + 2] & 0xC0) != 0x80) return 0;
+            i += 3;
+        } else if (c == 0xED) {
+            if (i + 2 >= n || s[i + 1] < 0x80 || s[i + 1] > 0x9F || (s[i + 2] & 0xC0) != 0x80) return 0;
+            i += 3;
+        } else if (c == 0xF0) {
+            if (i + 3 >= n || s[i + 1] < 0x90 || s[i + 1] > 0xBF
+                || (s[i + 2] & 0xC0) != 0x80 || (s[i + 3] & 0xC0) != 0x80) return 0;
+            i += 4;
+        } else if (c >= 0xF1 && c <= 0xF3) {
+            if (i + 3 >= n || (s[i + 1] & 0xC0) != 0x80
+                || (s[i + 2] & 0xC0) != 0x80 || (s[i + 3] & 0xC0) != 0x80) return 0;
+            i += 4;
+        } else if (c == 0xF4) {
+            if (i + 3 >= n || s[i + 1] < 0x80 || s[i + 1] > 0x8F
+                || (s[i + 2] & 0xC0) != 0x80 || (s[i + 3] & 0xC0) != 0x80) return 0;
+            i += 4;
+        } else {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static lean_obj_res lanes_sqlite_text(sqlite3 *db, sqlite3_stmt *stmt, int i, size_t *total,
+                                      size_t bytes_max, lean_object **failure) {
+    const unsigned char *t = sqlite3_column_text(stmt, i);
+    int raw_n = sqlite3_column_bytes(stmt, i);
+    if (!t) {
+        if (sqlite3_errcode(db) == SQLITE_NOMEM) {
+            *failure = lanes_sqlite_failure(SQLITE_NOMEM, sqlite3_errmsg(db));
+            return NULL;
+        }
+        if (raw_n > 0) {
+            *failure = lanes_sqlite_failure(SQLITE_NOMEM, "null text column");
+            return NULL;
+        }
+    }
+    size_t n = raw_n > 0 ? (size_t)raw_n : 0;
+    if (n > bytes_max - *total) {
+        *failure = lanes_sqlite_failure(SQLITE_TOOBIG, "more bytes than bytes_max");
+        return NULL;
+    }
+    if (n && !lanes_utf8_valid(t, n)) {
+        *failure = lanes_sqlite_failure(SQLITE_MISMATCH, "invalid UTF-8 in text column");
+        return NULL;
+    }
+    *total += n;
+    lean_object *r = lean_alloc_ctor(2, 1, 0);
+    lean_ctor_set(r, 0, lean_mk_string_from_bytes((const char *)(n ? t : (const unsigned char *)""), n));
+    return r;
+}
+
+/* The value of column `i` of the row the statement is at, checking `bytes_max` before allocation. */
+static lean_obj_res lanes_sqlite_column(sqlite3 *db, sqlite3_stmt *stmt, int i, size_t *total,
+                                        size_t bytes_max, lean_object **failure) {
     switch (sqlite3_column_type(stmt, i)) {
     case SQLITE_INTEGER: {
+        if (8 > bytes_max - *total) {
+            *failure = lanes_sqlite_failure(SQLITE_TOOBIG, "more bytes than bytes_max");
+            return NULL;
+        }
+        *total += 8;
         lean_object *r = lean_alloc_ctor(1, 0, sizeof(uint64_t));
         lean_ctor_set_uint64(r, 0, (uint64_t)sqlite3_column_int64(stmt, i));
-        *bytes = 8;
         return r;
     }
-    case SQLITE_TEXT: {
-        const unsigned char *t = sqlite3_column_text(stmt, i);
-        size_t n = (size_t)sqlite3_column_bytes(stmt, i);
-        lean_object *r = lean_alloc_ctor(2, 1, 0);
-        lean_ctor_set(r, 0, lean_mk_string_from_bytes((const char *)(t ? t : (const unsigned char *)""), t ? n : 0));
-        *bytes = n;
-        return r;
-    }
+    case SQLITE_TEXT:
+    case SQLITE_FLOAT:
+        /* No column Lanes declares holds a float: one is read as its text. */
+        return lanes_sqlite_text(db, stmt, i, total, bytes_max, failure);
     case SQLITE_BLOB: {
         const void *b = sqlite3_column_blob(stmt, i);
-        size_t n = (size_t)sqlite3_column_bytes(stmt, i);
+        int raw_n = sqlite3_column_bytes(stmt, i);
+        if (!b) {
+            if (sqlite3_errcode(db) == SQLITE_NOMEM) {
+                *failure = lanes_sqlite_failure(SQLITE_NOMEM, sqlite3_errmsg(db));
+                return NULL;
+            }
+            if (raw_n > 0) {
+                *failure = lanes_sqlite_failure(SQLITE_NOMEM, "null blob column");
+                return NULL;
+            }
+        }
+        size_t n = raw_n > 0 ? (size_t)raw_n : 0;
+        if (n > bytes_max - *total) {
+            *failure = lanes_sqlite_failure(SQLITE_TOOBIG, "more bytes than bytes_max");
+            return NULL;
+        }
+        *total += n;
         lean_object *arr = lean_alloc_sarray(1, n, n);
         if (n) memcpy(lean_sarray_cptr(arr), b, n);
         lean_object *r = lean_alloc_ctor(3, 1, 0);
         lean_ctor_set(r, 0, arr);
-        *bytes = n;
-        return r;
-    }
-    case SQLITE_FLOAT: {
-        /* No column Lanes declares holds a float: one is read as its text. */
-        const unsigned char *t = sqlite3_column_text(stmt, i);
-        size_t n = (size_t)sqlite3_column_bytes(stmt, i);
-        lean_object *r = lean_alloc_ctor(2, 1, 0);
-        lean_ctor_set(r, 0, lean_mk_string_from_bytes((const char *)(t ? t : (const unsigned char *)""), t ? n : 0));
-        *bytes = n;
         return r;
     }
     default:
-        *bytes = 0;
         return lean_box(0);
     }
 }
@@ -225,14 +295,13 @@ static lean_obj_res lanes_sqlite_run_held(sqlite3_stmt *stmt, sqlite3 *db, b_lea
         if (count == rows_max) { failure = lanes_sqlite_failure(SQLITE_TOOBIG, "more rows than rows_max"); break; }
         lean_object *row = lean_alloc_array(0, (size_t)columns);
         for (int i = 0; i < columns; i++) {
-            size_t bytes = 0;
-            lean_object *v = lanes_sqlite_column(stmt, i, &bytes);
-            total += bytes;
+            lean_object *v = lanes_sqlite_column(db, stmt, i, &total, bytes_max, &failure);
+            if (!v) break;
             row = lean_array_push(row, v);
         }
+        if (failure) { lean_dec(row); break; }
         rows = lean_array_push(rows, row);
         count++;
-        if (total > bytes_max) { failure = lanes_sqlite_failure(SQLITE_TOOBIG, "more bytes than bytes_max"); break; }
     }
     sqlite3_reset(stmt);
     sqlite3_clear_bindings(stmt);
@@ -244,8 +313,7 @@ static lean_obj_res lanes_sqlite_run_held(sqlite3_stmt *stmt, sqlite3 *db, b_lea
    code and message. The statement is reset first and after, so that it holds no lock between
    runs. */
 LEAN_EXPORT lean_obj_res lanes_sqlite_run(b_lean_obj_arg st, b_lean_obj_arg params, size_t rows_max,
-                                          size_t bytes_max, lean_obj_arg w) {
-    (void)w;
+                                          size_t bytes_max) {
     sqlite3_stmt *stmt = lean_get_external_data(st);
     sqlite3 *db = sqlite3_db_handle(stmt);
     sqlite3_mutex_enter(sqlite3_db_mutex(db));
@@ -255,8 +323,7 @@ LEAN_EXPORT lean_obj_res lanes_sqlite_run(b_lean_obj_arg st, b_lean_obj_arg para
 }
 
 /* Whether no transaction is open on the connection. */
-LEAN_EXPORT lean_obj_res lanes_sqlite_autocommit(b_lean_obj_arg conn, lean_obj_arg w) {
-    (void)w;
+LEAN_EXPORT lean_obj_res lanes_sqlite_autocommit(b_lean_obj_arg conn) {
     return lean_io_result_mk_ok(lean_box(sqlite3_get_autocommit(lean_get_external_data(conn)) != 0));
 }
 

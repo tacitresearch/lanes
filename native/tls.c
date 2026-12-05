@@ -17,10 +17,12 @@ without headers; the functions below are declared as OpenSSL 3 and 4 declare the
 (`scripts/tls-declarations.py` checks it), from the part of its API LibreSSL and AWS-LC share.
 */
 #include <limits.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
+#include <stdlib.h>
 #include <windows.h>
 #include <wincrypt.h>
 #else
@@ -42,6 +44,7 @@ const SSL_METHOD *TLS_server_method(void);
 SSL_CTX *SSL_CTX_new(const SSL_METHOD *method);
 void SSL_CTX_free(SSL_CTX *ctx);
 long SSL_CTX_ctrl(SSL_CTX *ctx, int cmd, long larg, void *parg);
+uint64_t SSL_CTX_set_options(SSL_CTX *ctx, uint64_t op);
 int SSL_CTX_load_verify_locations(SSL_CTX *ctx, const char *file, const char *dir);
 X509_STORE *SSL_CTX_get_cert_store(const SSL_CTX *ctx);
 typedef int pem_password_cb(char *buf, int size, int rwflag, void *userdata);
@@ -97,7 +100,7 @@ enum {
     SSL_RECEIVED_SHUTDOWN = 2, SSL_CTRL_SET_TLSEXT_HOSTNAME = 55, TLSEXT_NAMETYPE_host_name = 0,
     SSL_CTRL_SET_MIN_PROTO_VERSION = 123, TLS1_2_VERSION = 0x0303, X509_V_OK = 0,
     X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS = 0x4, SSL_FILETYPE_PEM = 1, SSL_TLSEXT_ERR_OK = 0,
-    SSL_TLSEXT_ERR_ALERT_FATAL = 2, OPENSSL_NPN_NEGOTIATED = 1
+    SSL_TLSEXT_ERR_ALERT_FATAL = 2, OPENSSL_NPN_NEGOTIATED = 1, SSL_OP_NO_RENEGOTIATION = 0x40000000
 };
 
 static lean_external_class *lanes_tls_class;
@@ -125,6 +128,43 @@ static void lanes_tls_init_once(void) {
     InitOnceExecuteOnce(&lanes_tls_once, lanes_tls_register_win, NULL, NULL);
 }
 
+static int lanes_tls_windows_root_usable(PCCERT_CONTEXT cert) {
+    if (!cert || !cert->pCertInfo || !(cert->dwCertEncodingType & X509_ASN_ENCODING)) return 0;
+    if (CertVerifyTimeValidity(NULL, cert->pCertInfo) != 0) return 0;
+#ifdef CERT_DISALLOWED_FILETIME_PROP_ID
+    DWORD disallowed_cb = 0;
+    if (CertGetCertificateContextProperty(cert, CERT_DISALLOWED_FILETIME_PROP_ID, NULL, &disallowed_cb))
+        return 0;
+#endif
+    DWORD cb = 0;
+    SetLastError(0);
+    if (!CertGetEnhancedKeyUsage(cert, 0, NULL, &cb))
+        return GetLastError() == (DWORD)CRYPT_E_NOT_FOUND;
+    if (cb < sizeof(CERT_ENHKEY_USAGE)) return 0;
+    unsigned char stack_buf[1024];
+    unsigned char *buf = cb <= sizeof stack_buf ? stack_buf : malloc(cb);
+    if (!buf) return 0;
+    PCERT_ENHKEY_USAGE usage = (PCERT_ENHKEY_USAGE)buf;
+    int usable = 0;
+    SetLastError(0);
+    if (CertGetEnhancedKeyUsage(cert, 0, usage, &cb)) {
+        if (usage->cUsageIdentifier == 0) {
+            usable = GetLastError() == (DWORD)CRYPT_E_NOT_FOUND;
+        } else {
+            for (DWORD i = 0; i < usage->cUsageIdentifier; i++) {
+                const char *oid = usage->rgpszUsageIdentifier[i];
+                if (oid && (strcmp(oid, szOID_PKIX_KP_SERVER_AUTH) == 0
+                            || strcmp(oid, "2.5.29.37.0") == 0)) {
+                    usable = 1;
+                    break;
+                }
+            }
+        }
+    }
+    if (buf != stack_buf) free(buf);
+    return usable;
+}
+
 static int lanes_tls_load_windows_roots(SSL_CTX *ctx) {
     X509_STORE *store = SSL_CTX_get_cert_store(ctx);
     if (!store) return 0;
@@ -133,6 +173,7 @@ static int lanes_tls_load_windows_roots(SSL_CTX *ctx) {
     PCCERT_CONTEXT cert = NULL;
     int loaded = 0;
     while ((cert = CertEnumCertificatesInStore(sys, cert)) != NULL) {
+        if (!lanes_tls_windows_root_usable(cert)) continue;
         const unsigned char *p = cert->pbCertEncoded;
         X509 *x = d2i_X509(NULL, &p, (long)cert->cbCertEncoded);
         if (x) {
@@ -260,6 +301,7 @@ LEAN_EXPORT lean_obj_res lanes_tls_identity(b_lean_obj_arg chain, b_lean_obj_arg
         if (ctx) SSL_CTX_free(ctx);
         return lanes_tls_error(NULL, "certificate or key");
     }
+    SSL_CTX_set_options(ctx, SSL_OP_NO_RENEGOTIATION);
     SSL_CTX_set_alpn_select_cb(ctx, lanes_tls_select, NULL);
     return lean_io_result_mk_ok(lean_alloc_external(lanes_tls_identity_class, ctx));
 }
@@ -328,6 +370,7 @@ static _Thread_local unsigned char lanes_tls_buf[65536];
 /* At most `max` bytes of what the peer sent, decrypted: none while it waits for more bytes
    and once the peer has closed. A server's session does its handshake here. */
 LEAN_EXPORT lean_obj_res lanes_tls_read(b_lean_obj_arg tls, uint32_t max) {
+    if (max == 0) return lean_io_result_mk_ok(lean_alloc_sarray(1, 0, 0));
     SSL *ssl = lean_get_external_data(tls);
     int room = max > sizeof lanes_tls_buf ? (int)sizeof lanes_tls_buf : (int)max;
     ERR_clear_error();

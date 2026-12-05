@@ -246,6 +246,15 @@ def requests (dir : System.FilePath) (trust : Tls.Trust) : Async (List (String �
       pure ((← p.session.alpn).isEmpty && got.startsWith "HTTP/1.1 200")
     | .error _ => pure false
   let h2 ← dial port trust (alpn := ["h2"])
+  let zeroRead ← match ← dial port trust with
+    | .ok p => do
+      let z0 ← try some <$> p.session.read 0 catch _ => pure none
+      p.send (get "/" (close := true))
+      let got ← p.until fun _ => false
+      let z1 ← try some <$> p.session.read 0 catch _ => pure none
+      p.socket.close
+      pure (z0 == some .empty && z1 == some .empty && got.startsWith "HTTP/1.1 200")
+    | .error _ => pure false
   let (clear, clearEnded) ← plain port (get "/")
   let (_, silentEnded) ← plain port .empty
   let after ← call port trust
@@ -266,12 +275,32 @@ def requests (dir : System.FilePath) (trust : Tls.Trust) : Async (List (String �
       match h2 with
       | .ok _ => false
       | .error e => (e.splitOn "no application protocol").length > 1),
+    ("tls server: Tls.Session.read with max = 0 returns empty bytes without failing", zeroRead),
     ("tls server: a request in the clear gets no HTTP answer, and the connection is closed",
       clearEnded && !(text clear).startsWith "HTTP"),
     ("tls server: a connection that sends nothing is closed at idle_ms", silentEnded),
     ("tls server: after them it still serves", says after 200 "ok") ]
 
-/-- `openssl s_client`: TLS 1.3 and 1.2 with ALPN; an old protocol and a weak suite refused. -/
+/-- `openssl s_client` with `args`, trying TLS 1.2 client-initiated renegotiation (`R`). -/
+def sClientReneg (dir : System.FilePath) (port : UInt16) : Async (String × String) := do
+  let child ← IO.Process.spawn {
+    cmd := "openssl", cwd := dir, stdin := .piped, stdout := .piped, stderr := .piped
+    args := #["s_client", "-connect", s!"127.0.0.1:{port}", "-servername", "localhost",
+      "-CAfile", "ca.pem", "-verify_return_error", "-tls1_2"] }
+  let (stdin, child) ← child.takeStdin
+  stdin.putStr "R\n"
+  stdin.flush
+  let out ← IO.asTask (prio := .dedicated) child.stdout.readToEnd
+  let err ← IO.asTask (prio := .dedicated) child.stderr.readToEnd
+  let printed ← within 5000 (await out)
+  let errText ← within 5000 (await err)
+  if printed.isNone then child.kill
+  discard <| exitWithin child 5000
+  let sOut := match printed with | some (.ok s) => s | _ => ""
+  let sErr := match errText with | some (.ok s) => s | _ => ""
+  return (sOut, sErr)
+
+/-- `openssl s_client`: TLS 1.3 and 1.2 with ALPN; an old protocol, a weak suite, and renegotiation refused. -/
 def openssl (dir : System.FilePath) : Async (List (String × Bool)) := do
   let server ← echoServer (tlsOf dir "good")
   let port := server.port
@@ -279,8 +308,11 @@ def openssl (dir : System.FilePath) : Async (List (String × Bool)) := do
   let twelve ← sClient dir port #["-tls1_2"]
   let weak ← sClient dir port #["-tls1_2", "-cipher", "ECDHE-ECDSA-AES128-SHA"]
   let old ← sClient dir port #["-tls1_1", "-cipher", "DEFAULT@SECLEVEL=0"]
+  let (renegOut, renegErr) ← sClientReneg dir port
   server.stop
   let answered := fun (s : String) => count s "HTTP/1.1 200" == 1
+  let renegRefused := count (renegOut ++ renegErr) "no renegotiation" > 0
+    || count (renegOut ++ renegErr) "RENEGOTIATING" > 0 && count (renegOut ++ renegErr) "alert" > 0
   return [
     ("tls server: openssl s_client is answered over TLS 1.3, with ALPN http/1.1 and the chain verified",
       answered modern && count modern "ALPN protocol: http/1.1" == 1
@@ -288,7 +320,8 @@ def openssl (dir : System.FilePath) : Async (List (String × Bool)) := do
     ("tls server: openssl s_client is answered over TLS 1.2, with an ECDHE suite",
       answered twelve && count twelve "ECDHE" > 0),
     ("tls server: a TLS 1.2 suite without AEAD is refused", !answered weak),
-    ("tls server: TLS 1.1 is refused", !answered old) ]
+    ("tls server: TLS 1.1 is refused", !answered old),
+    ("tls server: TLS 1.2 client-initiated renegotiation is refused", renegRefused) ]
 
 /-- The client refuses a certificate that has expired or is for another name; the server refuses
 to start with a key that is not the certificate's, one encrypted, or a file missing. -/
