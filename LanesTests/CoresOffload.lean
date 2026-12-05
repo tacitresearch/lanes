@@ -247,7 +247,7 @@ def jobQueueBounds : IO (List (String × Bool)) := do
   let q ← Cores.JobQueue.new 3 2
   let spawned ← IO.mkRef 0
   let spawn : BaseIO Unit := spawned.modify (· + 1)
-  let dummy : Cores.Job := { due_ms := 0, run := pure (), skip := pure () }
+  let dummy : Cores.Job := { due_ms := 0, cancelled := ← IO.mkRef false, run := pure (), skip := pure () }
   let a1 ← q.trySend dummy spawn
   let a2 ← q.trySend dummy spawn
   let a3 ← q.trySend dummy spawn

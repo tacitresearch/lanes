@@ -458,6 +458,21 @@ def claim (cfg : Config) (id now_ms : Int64) : Txn (Option (Job W)) := do
     else pure none
   | none => pure none
 
+/-- Record the answer to the attempt `lease` of job `id` and, when it is the job's current
+attempt, run `onFinish j v` atomically in the **same `SERIALIZABLE` transaction** (e.g. saving
+external payment ids, updating domain rows, or enqueuing the next saga step). If `onFinish`
+aborts, the entire transaction rolls back and the job is NOT marked finished. -/
+def finishWith (cfg : Config) (onFinish : Job W → Verdict → Txn Unit)
+    (id lease now_ms : Int64) (v : Verdict) : Txn Bool := do
+  match ← q.rows.get [.int id] with
+  | some j =>
+    if j.status = .pending ∧ j.lease = lease then
+      let ok ← q.rows.update (cfg.finished now_ms j v)
+      if ok then onFinish j v
+      pure ok
+    else pure false
+  | none => pure false
+
 /-- Record the answer to the attempt `lease` of job `id`: whether it was that job's current
 attempt, and so counted. -/
 def finish (cfg : Config) (id lease now_ms : Int64) (v : Verdict) : Txn Bool := do
@@ -466,6 +481,14 @@ def finish (cfg : Config) (id lease now_ms : Int64) (v : Verdict) : Txn Bool := 
     if j.status = .pending ∧ j.lease = lease then q.rows.update (cfg.finished now_ms j v)
     else pure false
   | none => pure false
+
+/-- Record each outcome with `onFinish` in order, atomically in one transaction. -/
+def finishAllWith (cfg : Config) (onFinish : Job W → Verdict → Txn Unit)
+    (now_ms : Int64) : List Outcome → Txn (List Bool)
+  | [] => pure []
+  | o :: os => do
+    let counted ← q.finishWith cfg onFinish o.id o.lease now_ms o.verdict
+    return counted :: (← finishAllWith cfg onFinish now_ms os)
 
 /-- Record each outcome as `finish` does, in order: whether each counted. -/
 def finishAll (cfg : Config) (now_ms : Int64) : List Outcome → Txn (List Bool)
@@ -510,6 +533,24 @@ def Queue.handler {W : Type} (q : Queue W) (cfg : Config) : Req → Txn (Ans W)
   | .claim id now_ms => .claimed <$> q.claim cfg id now_ms
   | .finish now_ms outcomes => .finished <$> q.finishAll cfg now_ms outcomes
 
+/-- The worker's requests with an atomic `onFinish` transaction hook executed in the same
+`SERIALIZABLE` transaction as each counted job completion. -/
+def Queue.handlerWith {W : Type} (q : Queue W) (cfg : Config)
+    (onFinish : Job W → Verdict → Txn Unit) : Req → Txn (Ans W)
+  | .due now_ms limit => (Ans.due <$> q.listDue now_ms limit).txn
+  | .claim id now_ms => .claimed <$> q.claim cfg id now_ms
+  | .finish now_ms outcomes => .finished <$> q.finishAllWith cfg onFinish now_ms outcomes
+
+/-- The worker's `Handler` with `ids` fresh ids per transaction and an atomic `onFinish` hook
+receiving `Handler.Ctx ids` so sagas can update domain rows and enqueue next steps in one commit. -/
+def Queue.handlerWithCtx {W : Type} (q : Queue W) (cfg : Config) (ids : Nat)
+    (onFinish : Handler.Ctx ids → Job W → Verdict → Txn Unit) : Handler Req (Ans W) where
+  ids := ids
+  txnAt c
+    | .due now_ms limit => (Ans.due <$> q.listDue now_ms limit).txn
+    | .claim id now_ms => .claimed <$> q.claim cfg id now_ms
+    | .finish now_ms outcomes => .finished <$> q.finishAllWith cfg (onFinish c) now_ms outcomes
+
 /-- The requests of a worker that are queries, each with the query its transaction embeds. -/
 abbrev WorkerQueries {R B : Type} (worker : R → Txn B) : Type :=
   (r : R) → Option { x : Query B // worker r = x.txn }
@@ -518,6 +559,38 @@ abbrev WorkerQueries {R B : Type} (worker : R → Txn B) : Type :=
 def Queue.queries {W : Type} (q : Queue W) (cfg : Config) : WorkerQueries (q.handler cfg)
   | .due now_ms limit => some ⟨Ans.due <$> q.listDue now_ms limit, rfl⟩
   | _ => none
+
+/-- The worker's listing is a query when using `handlerWith`. -/
+def Queue.queriesWith {W : Type} (q : Queue W) (cfg : Config)
+    (onFinish : Job W → Verdict → Txn Unit) : WorkerQueries (q.handlerWith cfg onFinish)
+  | .due now_ms limit => some ⟨Ans.due <$> q.listDue now_ms limit, rfl⟩
+  | _ => none
+
+private theorem txn_run_bind {α β : Type} (t : Txn α) (f : α → Txn β) (db : Db) :
+    (t.bind f).run db = match t.run db with
+      | .ok (a, db') => (f a).run db'
+      | .error e => .error e := by
+  induction t generalizing db with
+  | pure a => rfl
+  | abort why => rfl
+  | op o k ih =>
+    simp only [Txn.bind, Txn.run]
+    cases o.apply db with
+    | error e => rfl
+    | ok p => exact ih p.1 p.2
+
+/-- Atomicity of `finishWith`: when `onFinish` aborts on a counted completion, `finishWith` aborts
+the entire `Txn` (so the job row update is rolled back and never committed). -/
+theorem Queue.finishWith_abort {W : Type} (q : Queue W) (cfg : Config)
+    (onFinish : Job W → Verdict → Txn Unit) (id lease now_ms : Int64) (v : Verdict)
+    (d d1 : Db) (j : Job W) (msg : String)
+    (hget : (q.rows.get [.int id]).run d = .ok (some j, d))
+    (hmatch : j.status = .pending ∧ j.lease = lease)
+    (hupd : (q.rows.update (cfg.finished now_ms j v)).run d = .ok (true, d1))
+    (habort : (onFinish j v).run d1 = .error msg) :
+    (q.finishWith cfg onFinish id lease now_ms v).run d = .error msg := by
+  simp only [Queue.finishWith, Bind.bind, txn_run_bind, hget, hmatch, and_self, ↓reduceIte, hupd,
+    habort]
 
 /-- An application's handler and the worker's transactions, on one database. The context is the
 application's. -/

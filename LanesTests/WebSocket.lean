@@ -809,8 +809,98 @@ def routerWsLive : Async (List (String × Bool)) := do
     discard <| within 10000 running.stop
     throw e
 
+/-- Per-core sharded `Http.Hub`: bounded per-socket `Hub.Mailboxes` isolate a slow consumer from
+innocent neighbors on the same topic, `message_bytes_max` and `Hub.Bridge.payload_max` surface
+explicitly, and the ordered bridge queue bounds queued publishes with `bridge_queue_max` and
+surfaces `bridgeDropped` / `bridgeGap` events. -/
+def hubIsolationAndBounds : Async (List (String × Bool)) := do
+  let events ← IO.mkRef (#[] : Array Http.Hub.Event)
+  let bridgeGate ← IO.Promise.new
+  let bridgeStarted ← IO.Promise.new
+  let bridgeDrained ← IO.Promise.new
+  let bridged ← IO.mkRef (#[] : Array (String × Message))
+  let gapTrigger ← IO.mkRef (fun (_ : Option String) => (pure () : BaseIO Unit))
+  let peerTrigger ← IO.mkRef (fun (_ : String) (_ : Message) => (pure () : BaseIO Unit))
+  let firstCall ← IO.mkRef true
+  let bridge : Http.Hub.Bridge := {
+    payload_max := some 24
+    publish := fun topic m => do
+      if ← firstCall.modifyGet fun f => (f, false) then
+        bridgeStarted.resolve ()
+        discard <| IO.wait bridgeGate.result?
+      let n ← bridged.modifyGet fun a => let a' := a.push (topic, m); (a'.size, a')
+      if n ≥ 2 then bridgeDrained.resolve ()
+      return true
+    listen := fun deliver onGap => do
+      peerTrigger.set deliver
+      gapTrigger.set onGap
+      return pure () }
+  let cfg : Http.Hub.Config := {
+    mailbox_max := 2
+    message_bytes_max := 32
+    bridge_queue_max := 2 }
+  let hub ← Http.Hub.new cfg (some bridge) (fun ev => events.modify (·.push ev))
+  -- Two sockets on two different cores (core 0 = slow, core 1 = fast).
+  let slowId : Http.ReqId := 1
+  let fastId : Http.ReqId := Http.Cores.idSpan + 1
+  let slowMb ← IO.mkRef (Http.Hub.Mailboxes.empty : Http.Hub.Mailboxes Http.ReqId Http.Upgrade.Push)
+  let fastReceived ← IO.mkRef (#[] : Array Http.Upgrade.Push)
+  hub.attach 2 fun id payload => do
+    if id == slowId then
+      slowMb.modifyGet fun m => m.push cfg.mailbox_max id payload
+    else
+      fastReceived.modify (·.push payload)
+      return .enqueued
+  let subSlow ← hub.subscribe "room" slowId
+  let subFast ← hub.subscribe "room" fastId
+  -- 1. Slow-consumer isolation + ordered FIFO bridge queue + bridge_queue_max drop surfacing.
+  let o1 ← hub.publishDetailed "room" (.text "m1")
+  discard <| await bridgeStarted.result?
+  let o2 ← hub.publishDetailed "room" (.text "m2")
+  let o3 ← hub.publishDetailed "room" (.text "m3")
+  let o4 ← hub.publishDetailed "room" (.text "m4")
+  let o5 ← hub.publishDetailed "room" (.text "m5")
+  -- 2. Message size limit (`message_bytes_max = 32`).
+  let bigStr := String.ofList (List.replicate 40 'z')
+  let oTooBig ← hub.publishDetailed "room" (.text bigStr)
+  -- 3. Bridge payload_max (24) < message_bytes_max (32): delivers locally, drops bridge with event.
+  let medStr := String.ofList (List.replicate 28 'y')
+  let oBridgeTooBig ← hub.publishDetailed "room" (.text medStr)
+  -- 4. Peer gap notice surfaces as Hub.Event.bridgeGap; peer delivery reaches fast neighbor.
+  (← gapTrigger.get) (some "room")
+  (← peerTrigger.get) "room" (.text "from-peer")
+  bridgeGate.resolve ()
+  discard <| await bridgeDrained.result?
+  hub.stop
+  let evs ← events.get
+  let fastMsgs ← fastReceived.get
+  let (_, slowOverflowed, _) := (← slowMb.get).drain
+  let bridgedMsgs ← bridged.get
+  let hasMailboxFull := evs.any fun e => match e with | .mailboxFull id _ => id == slowId | _ => false
+  let hasTooLarge := evs.any fun e => match e with | .messageTooLarge _ _ _ => true | _ => false
+  let hasBridgeDrop := evs.any fun e => match e with | .bridgeDropped "room" => true | _ => false
+  let hasBridgeGap := evs.any fun e => match e with | .bridgeGap (some "room") => true | _ => false
+  let fastGotAll :=
+    fastMsgs.contains (.text "m1") && fastMsgs.contains (.text "m2")
+      && fastMsgs.contains (.text "m3") && fastMsgs.contains (.text "m4")
+      && fastMsgs.contains (.text "m5") && fastMsgs.contains (.text medStr)
+      && fastMsgs.contains (.text "from-peer")
+  let bridgeOrderOk :=
+    bridgedMsgs.size ≥ 2
+      && (match bridgedMsgs[0]? with | some ("room", Message.text "m1") => true | _ => false)
+      && (match bridgedMsgs[1]? with | some ("room", Message.text "m2") => true | _ => false)
+  let oTooBigOk := match oTooBig with | .messageTooLarge 40 32 => true | _ => false
+  return [
+    ("hub: slow consumer hits mailbox_max and triggers mailboxFull while neighbor receives every message",
+      subSlow && subFast && slowOverflowed == [slowId] && hasMailboxFull && fastGotAll
+        && o1.succeeded && o2.succeeded && o3.succeeded && o4.succeeded && o5.succeeded),
+    ("hub: message_bytes_max, Hub.Bridge.payload_max, bridge_queue_max drops, bridgeGap, and FIFO bridge ordering",
+      oTooBigOk && oBridgeTooBig.succeeded
+        && hasTooLarge && hasBridgeDrop && hasBridgeGap && bridgeOrderOk) ]
+
 def live : Async (List (String × Bool)) := do
   return (← liveOn "on 2 loops" onLoops) ++ (← deaf "on 2 loops" smallOnLoops) ++ (← pushed)
     ++ (← lostPush) ++ (← storeWs) ++ (← hardeningLive) ++ (← routerWsLive)
+    ++ (← hubIsolationAndBounds)
 
 end LanesTests.WebSocket

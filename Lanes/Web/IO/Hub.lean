@@ -186,8 +186,8 @@ def topicCount (h : Hub) : BaseIO Nat := do
 
 /-- Subscribe `id` to `topic` in `id`'s core shard subject to `h.config` bounds. -/
 def subscribe (h : Hub) (topic : String) (id : ReqId) : BaseIO Bool := do
-  let hadBefore ← match h.bridge with
-    | some _ => return (← h.subscriberCount topic) > 0
+  let hadBefore : Bool ← match h.bridge with
+    | some _ => pure (decide ((← h.subscriberCount topic) > 0))
     | none => pure true
   let shard ← h.shardFor id
   let ok ← shard.modifyGet fun s => s.subscribe h.config topic id

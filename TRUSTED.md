@@ -214,13 +214,18 @@ Trusted of every C file (`native/`):
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 1430 lines\
-`Lanes/Web/IO/Hub.lean`, 142 lines\
-`Lanes/Web/IO/WebSocket.lean`, 309 lines\
-`Lanes/Web/IO/ServerConfig.lean`, 141 lines\
-`Lanes/Lib/Net/IO/Loop.lean`, 122 lines\
+`Lanes/Web/IO/Cores.lean`, 253 lines\
+`Lanes/Web/IO/Cores/LogRing.lean`, 98 lines\
+`Lanes/Web/IO/Cores/Offload.lean`, 168 lines\
+`Lanes/Web/IO/Cores/Types.lean`, 268 lines\
+`Lanes/Web/IO/Cores/Acceptor.lean`, 116 lines\
+`Lanes/Web/IO/Cores/Loop.lean`, 1020 lines\
+`Lanes/Web/IO/Hub.lean`, 289 lines\
+`Lanes/Web/IO/WebSocket.lean`, 330 lines\
+`Lanes/Web/IO/ServerConfig.lean`, 153 lines\
+`Lanes/Lib/Net/IO/Loop.lean`, 130 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
-`native/loop.c`, 1144 lines
+`native/loop.c`, 1183 lines
 
 - **Does:** `Http.serveDispatch` serves on threads, each on a CPU of its own with a loop over its
   sockets, and one more that accepts, what stands behind each core's gate (`Cores.Behind`):
@@ -323,8 +328,8 @@ Trusted of every C file (`native/`):
 
 ### Serving with a store
 
-`Lanes/Web/IO/Store.lean`, 122 lines\
-`Lanes/Web/IO/Router.lean`, 453 lines
+`Lanes/Web/IO/Store.lean`, 133 lines\
+`Lanes/Web/IO/Router.lean`, 844 lines
 
 - **Trusted:** `Db.Calls.handler` runs each call the port reads on a task of its own and hands
   its result back as an input, once. A call that throws is answered unknown. `Http.App.router`
@@ -342,7 +347,7 @@ Trusted of every C file (`native/`):
 
 ### Live routes served
 
-`Lanes/Web/IO/Live.lean`, 602 lines\
+`Lanes/Web/IO/Live.lean`, 698 lines\
 `Lanes/Web/IO/live.js`, run by the browser, which `lanes lint` does not count
 
 - **Does:** One thread steps the live machine (`Db.Live.step`) on the inputs that wait in one
@@ -422,7 +427,7 @@ Trusted of every C file (`native/`):
 
 ### The worker of a jobs table
 
-`Lanes/Web/IO/Jobs.lean`, 132 lines
+`Lanes/Web/IO/Jobs.lean`, 234 lines
 
 - **Trusted:**
   - An attempt's answer, or `unknown` when it throws or gives none, is handed back with the
@@ -488,7 +493,7 @@ Trusted of every C file (`native/`):
 
 ### What the server tells its operators
 
-`Lanes/Web/IO/Ops.lean`, 137 lines
+`Lanes/Web/IO/Ops.lean`, 167 lines
 
 - **Trusted:** `front` answers an operator's request without handing it on, and hands every
   other request on unchanged. With nothing configured it returns what it was given, so a
@@ -635,7 +640,7 @@ Trusted of every C file (`native/`):
 ### The PostgreSQL listener
 
 `Lanes/Services/Postgres/IO/Listen.lean`, 155 lines\
-`Lanes/Services/Postgres/IO/Hub.lean`, 58 lines
+`Lanes/Services/Postgres/IO/Hub.lean`, 70 lines
 
 - **Does:** A session of its own, outside the pool, runs `LISTEN` on one channel and wakes a
   waiter at each notification, and once it listens, since what was written while it did not
@@ -668,7 +673,7 @@ Trusted of every C file (`native/`):
 ### The typed store's driver
 
 `Lanes/Services/Postgres/IO/Db.lean`, 373 lines\
-`Lanes/Services/Postgres/IO/Core.lean`, 722 lines\
+`Lanes/Services/Postgres/IO/Core.lean`, 741 lines\
 `Lanes/Services/Postgres/IO/Database.lean`, 161 lines\
 `Lanes/Services/Postgres/IO/Migration.lean`, 52 lines
 
@@ -803,7 +808,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 `Lanes/Services/Redis/IO/Client.lean`, 168 lines\
 `Lanes/Services/Redis/IO/Pool.lean`, 68 lines\
 `Lanes/Services/Redis/IO/Subscriber.lean`, 179 lines\
-`Lanes/Services/Redis/IO/Hub.lean`, 54 lines
+`Lanes/Services/Redis/IO/Hub.lean`, 65 lines
 
 - **Does:** A TCP socket wrapped in `Net.Transport` (TLS through `Tls.Session` when
   `TlsMode.trustFor` returns a trust: plaintext on loopback, system TLS on remote hosts by

@@ -511,6 +511,12 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Http.Conn.run_handed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Conn.run_handed
 
+/-- info: 'Lanes.Http.Conn.wakeStream_bounded' depends on axioms: [propext, Classical.choice] -/
+#guard_msgs in #print axioms Lanes.Http.Conn.wakeStream_bounded
+
+/-- info: 'Lanes.Http.Conn.wakeStream_remembers' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Conn.wakeStream_remembers
+
 /-- info: 'Lanes.Http.Stream.msg?_of_tokens' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Stream.msg?_of_tokens
 
@@ -575,6 +581,18 @@ import Lanes.Web.Http.WebSocketSessionSound
 
 /-- info: 'Lanes.Http.Hub.State.leave_other' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Hub.State.leave_other
+
+/-- info: 'Lanes.Http.Hub.Mailboxes.Bounded.empty' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Hub.Mailboxes.Bounded.empty
+
+/-- info: 'Lanes.Http.Hub.Mailboxes.push_bounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Hub.Mailboxes.push_bounded
+
+/-- info: 'Lanes.Http.Hub.Mailboxes.push_isolates' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Hub.Mailboxes.push_isolates
+
+/-- info: 'Lanes.Http.Hub.Mailboxes.remove_isolates' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Hub.Mailboxes.remove_isolates
 
 -- Lanes.Web.Http.Grammar
 /-- info: 'Lanes.Http.visible_of_tokenChar' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -900,6 +918,9 @@ import Lanes.Web.Http.WebSocketSessionSound
 
 /-- info: 'Lanes.WebSocket.Session.step_write_bounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.WebSocket.Session.step_write_bounded
+
+/-- info: 'Lanes.WebSocket.Session.stepTyped_writes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.WebSocket.Session.stepTyped_writes
 
 -- Lanes.Web.Http.MultipartSound
 /-- info: 'Lanes.Multipart.parse_write' depends on axioms: [propext, Classical.choice, Quot.sound] -/
