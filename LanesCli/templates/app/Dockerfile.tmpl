@@ -28,6 +28,8 @@ COPY --from=builder /app/migrations ./migrations
 
 USER app
 ENV LANES_HOST=0.0.0.0
+ENV LANES_ORIGIN=http://localhost:8080
+ENV LEAN_NUM_THREADS=2
 EXPOSE 8080
 
 HEALTHCHECK --interval=15s --timeout=3s --start-period=5s --retries=3 \

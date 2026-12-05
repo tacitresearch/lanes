@@ -42,6 +42,8 @@ def fixTests (root : System.FilePath) : IO (List (String × Bool)) := do
 
 def totalTests (root : System.FilePath) : IO (List (String × Bool)) := do
   project root
+  write root "Lanes.lean" ""
+  write root "LanesCli/Layers.lean" ""
   let lines := fun (n : Nat) => String.join (List.replicate n "-- a line\n")
   write root "Shell.lean" (lines 2600)
   discard <| lint root { fix := true }
@@ -555,6 +557,59 @@ def parserBlindSpotTests (root : System.FilePath) : IO (List (String × Bool)) :
       seamEdgeLines == [3, 6, 9, 12, 18]
         && ioParenLines == [3, 9, 12, 15])]
 
+def dagAndEdgeTests (root : System.FilePath) : IO (List (String × Bool)) := do
+  write root "TRUSTED.md" "| Shell | `Shell.lean`, 1 lines |\n"
+  write root "Shell.lean" "-- ok\n"
+  write root "README.md" "Run `lake exe lanes stats` to check trusted lines.\n"
+  write root "App/IO/Client.lean" "def f : Nat → Nat\n  | 0 => 0\n  | (x : Nat) => x\n"
+  write root "App/RawZero.lean" "def s := r\"\\\"\ntheorem bad : False := sorry\n"
+  write root "App/SoundImp.lean" "import Lanes.Db.Sound\nimport Lanes.Proof.List\n"
+  write root "App/Schema.lean" "import App.Domain\nimport Lanes.Services.Sqlite\n"
+  write root "App/Domain.lean" "import App.Schema\nimport App.Jobs\n"
+  write root "App/Jobs.lean" "import App.Domain\nimport App.Web\n"
+  write root "App/Web.lean" "import App.Jobs\nimport App.Serve\nimport Lanes.Services.Postgres\n"
+  write root "App/Serve.lean" "import App.Web\nimport Main\nimport Lanes.Services.Postgres\n"
+  write root "App/Tabs.lean" "import\tMathlib.Tactic\n"
+  write root "toml/lakefile.toml" "# [[lean_lib]]\n# globs = [\"Toml.+\"]\n[[lean_lib]]\nname = \"Other\"\n"
+  write root "toml/Toml/Axioms.lean" "/-- info: 'Toml.th' depends on axioms: [propext] -/\n#guard_msgs in #print axioms Toml.th\n"
+  write root "docs/CLAIMS.md" "- Toml commented. proved: `Toml.th`\n"
+  let rep ← lint (root.toString ++ "/")
+  let found := rep.findings.map fun f => (f.file.toString, f.line, f.rule, f.message)
+  let byFile (p : String) := (found.filter (·.1 == p)).map fun x => (x.2.1, x.2.2.1)
+  let seamMsgs := (found.filter fun f => f.1 == "App/IO/Client.lean" && f.2.2.1 == "seams").map (·.2.2.2)
+  return [
+    ("lint relativeTo: handles trailing slashes cleanly",
+      relativeTo "examples/counter/" "examples/counter/Counter/Domain.lean" == "Counter/Domain.lean"
+        && relativeTo "./" "./Main.lean" == "Main.lean"
+        && relativeTo "./" ".//.github/runners/README.md" == ".github/runners/README.md"
+        && relativeTo "/" "/a/b.lean" == "a/b.lean"),
+    ("lint downstream: README mentioning `lake exe lanes stats` has no trusted-total finding, and seams do not leak LanesCli/seams-baseline.txt",
+      (found.filter (·.2.2.1 == "trusted-total")).isEmpty
+        && seamMsgs.length == 1
+        && seamMsgs.all fun m => !occurs m Seams.baselinePath),
+    ("lint raw-strings: 0-hash raw string r\"\\\" does not hide subsequent sorry",
+      byFile "App/RawZero.lean" == [(2, "no-sorry")]),
+    ("lint downstream proof imports: *Sound and Lanes.Proof.* are rejected outside proof files",
+      byFile "App/SoundImp.lean" == [(1, "layering"), (2, "layering")]),
+    ("lint seams: typed catch-all arms are caught while list cons and typed constructors are not",
+      ["| (x : Nat) =>", "| (_ : Nat) =>", "| x : Nat =>", "| (a : Nat), (b : Nat) =>"].all
+          (fun p => Seams.catchAlls s!"match x with\n  | 0 => 0\n  {p} 1" == [3])
+        && ["| x :: _ =>", "| (none : Option Nat) =>", "| some (x : Nat) =>"].all
+          (fun p => Seams.catchAlls s!"match x with\n  {p} 1" == [])),
+    ("lint tabs: tab-separated imports are caught in both Lint and Layers",
+      byFile "App/Tabs.lean" == [(1, "layering")]
+        && Layers.imported? "public\timport\tLanes.Web.B" == some "Lanes.Web.B"),
+    ("lint builds: TOML # comments are stripped in lakefile.toml",
+      !builds "# globs = [\"Toml.+\"]\n" "Toml.Axioms" true
+        && builds "globs = [\"Toml.+\"] # ok\n" "Toml.Axioms" true
+        && byFile "toml/Toml/Axioms.lean" == [(1, "claims")]),
+    ("lint app DAG: enforces Schema -> Domain -> Jobs/Web -> Serve -> Main and keeps Serve store-generic",
+      byFile "App/Schema.lean" == [(1, "layering"), (2, "layering")]
+        && byFile "App/Domain.lean" == [(2, "layering")]
+        && byFile "App/Jobs.lean" == [(2, "layering")]
+        && byFile "App/Web.lean" == [(2, "layering"), (3, "layering")]
+        && byFile "App/Serve.lean" == [(2, "layering"), (3, "layering")]) ]
+
 def tests : IO (List (String × Bool)) := do
   let root ← LanesTests.Live.scratch "lint-1"
   let third ← LanesTests.Live.scratch "lint-2"
@@ -566,11 +621,13 @@ def tests : IO (List (String × Bool)) := do
   let tenth ← LanesTests.Live.scratch "lint-8"
   let eleventh ← LanesTests.Live.scratch "lint-9"
   let twelfth ← LanesTests.Live.scratch "lint-10"
+  let thirteenth ← LanesTests.Live.scratch "lint-11"
   try
     let results := (← fixTests root) ++ (← linkTests third)
       ++ (← oracleTests fourth) ++ (← layerTests sixth) ++ (← claimTests seventh)
       ++ gateTests ++ (← wordTests eighth) ++ (← seamTests ninth) ++ (← totalTests tenth)
-      ++ (← hardeningTests eleventh) ++ (← parserBlindSpotTests twelfth) ++ (← blockTests)
+      ++ (← hardeningTests eleventh) ++ (← parserBlindSpotTests twelfth) ++ (← dagAndEdgeTests thirteenth)
+      ++ (← blockTests)
     return results ++ [
       ("withCommas", Generated.withCommas 1587 == "1,587" && Generated.withCommas 50 == "50"
         && Generated.withCommas 1000000 == "1,000,000"),
@@ -586,7 +643,7 @@ def tests : IO (List (String × Bool)) := do
         (Report.mk [⟨"A.lean", 3, "no-sorry", "no"⟩] [] 2).json
           == "{\"files\":2,\"fixed\":[],\"failed\":1,\"results\":[{\"name\":\"no-sorry\",\"kind\":\"proof\",\"status\":\"failed\",\"path\":\"A.lean\",\"line\":3,\"detail\":\"no\"}]}")]
   finally
-    for dir in [root, third, fourth, sixth, seventh, eighth, ninth, tenth, eleventh, twelfth] do
+    for dir in [root, third, fourth, sixth, seventh, eighth, ninth, tenth, eleventh, twelfth, thirteenth] do
       if ← dir.pathExists then IO.FS.removeDirAll dir
 
 end LanesTests.Lint

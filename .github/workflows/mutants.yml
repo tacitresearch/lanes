@@ -237,8 +237,18 @@ jobs:
         with:
           clean: false
       - uses: ./.github/actions/lean
+      - name: Redis, for the live tests
+        run: |
+          if ! command -v redis-server >/dev/null || ! command -v redis-cli >/dev/null; then
+            if ! sudo -n true 2>/dev/null; then
+              echo "::error::missing Redis on this runner, and no sudo to install it: run .github/runners/ec2-runner.sh on the machine again"
+              exit 1
+            fi
+            sudo apt-get update -q && sudo apt-get install -yq redis-server
+          fi
       - name: Mutants against theorems of shard ${{ matrix.shard }}
         env:
+          LANES_REQUIRE: openssl,redis
           MINUTES: ${{ inputs.generated-minutes || '150' }}
         run: >-
           python3 scripts/mutants.py --generated

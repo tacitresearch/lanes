@@ -100,6 +100,17 @@ def tests : IO (List (String × Bool)) := do
       (warnings "0123abc" true false).isEmpty
         && ((warnings "0123abc" false false).map (·.splitOn "0123abc" |>.length)) == [2]
         && (warnings "0123abc" true true).length == 1
-        && (warnings "0123abc" false true).length == 2) ]
+        && (warnings "0123abc" false true).length == 2),
+    ("lanes new: checkoutOf accepts only <checkout>/.lake/build/bin/<exe> and rejects installed PATH binaries",
+      checkoutOf "/repo/.lake/build/bin/lanes" == some "/repo"
+        && checkoutOf "/usr/local/bin/lanes" == none
+        && checkoutOf "/home/user/.local/bin/lanes" == none
+        && checkoutOf "/repo/build/bin/lanes" == none),
+    ("lanes new: validName rejects reserved Lean/project names and malformed separators",
+      validName "counter" && validName "demo-app" && validName "my_app2"
+        && !validName "lanes" && !validName "main" && !validName "proofs" && !validName "tests"
+        && !validName "std" && !validName "init" && !validName "lean" && !validName "lake"
+        && !validName "type" && !validName "prop" && !validName "sort" && !validName "migrations"
+        && !validName "bad-" && !validName "bad_" && !validName "bad--app") ]
 
 end LanesTests.New

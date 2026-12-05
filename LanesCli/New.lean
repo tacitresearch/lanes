@@ -57,11 +57,24 @@ def warnings (commit : String) (onRemote dirty : Bool) : List String :=
     ["the checkout of Lanes has changes not committed, which the app does not get: it builds \
       against the commit pinned"] else [])
 
+/-- The Lanes checkout directory when `appPath` is `<checkout>/.lake/build/bin/<exe>`, or `none`
+when `lanes` is installed elsewhere (such as `/usr/local/bin/lanes`). -/
+def checkoutOf (appPath : System.FilePath) : Option System.FilePath := do
+  let binDir ← appPath.parent
+  let buildDir ← binDir.parent
+  let lakeDir ← buildDir.parent
+  let dir ← lakeDir.parent
+  guard (binDir.fileName == some "bin" && buildDir.fileName == some "build"
+    && lakeDir.fileName == some ".lake")
+  return dir
+
 /-- What `pinned` gives for the checkout this executable was built in
 (`<checkout>/.lake/build/bin/lanes`), and what to warn of, or `none` if git cannot say. -/
 def ofCheckout : IO (Option (Source × List String)) := do
-  let some dir := (← IO.appPath).parent >>= (·.parent) >>= (·.parent) >>= (·.parent)
-    | return none
+  let some dir := checkoutOf (← IO.appPath) | return none
+  unless (← (dir / "Lanes.lean").pathExists) && (← (dir / "LanesCli" / "New.lean").pathExists)
+      && (← (dir / ".git").pathExists) do
+    return none
   let some commit ← runGit dir ["rev-parse", "HEAD"] | return none
   let tag? ← runGit dir ["describe", "--tags", "--exact-match", "--match", "v*", "HEAD"]
   let released := (← runGit dir ["tag", "--list", "v*"]).isSome
@@ -74,9 +87,22 @@ def moduleName (name : String) : String :=
   String.join ((name.split fun c => c == '-' || c == '_').toList.map fun part =>
     part.toString.capitalize)
 
+/-- Module names reserved by Lean, Lake, Lanes, or the generated application layout. -/
+def reservedModuleNames : List String :=
+  ["Lanes", "Main", "Proofs", "Tests", "Migrations",
+    "Init", "Std", "Lean", "Lake",
+    "Type", "Prop", "Sort"]
+
+def isReservedName (name : String) : Bool :=
+  reservedModuleNames.contains (moduleName name)
+
 def validName (name : String) : Bool :=
   match name.toList with
-  | c :: _ => c.isLower && name.all fun c => c.isLower || c.isDigit || c == '-' || c == '_'
+  | c :: _ =>
+    c.isLower
+      && (name.all fun c => c.isLower || c.isDigit || c == '-' || c == '_')
+      && !((name.split fun c => c == '-' || c == '_').toList.any (·.isEmpty))
+      && !isReservedName name
   | [] => false
 
 def files : List (String × String) :=
@@ -99,6 +125,9 @@ def fill (name : String) (source : Source) (text : String) : String :=
     |>.replace "{{lanes_source}}" source.toToml
 
 def run (name : String) (dir : System.FilePath) (source : Source) : IO UInt32 := do
+  if isReservedName name then
+    IO.eprintln s!"lanes new: '{name}' is reserved (collides with `{moduleName name}`)"
+    return 1
   if !validName name then
     IO.eprintln s!"lanes new: '{name}' is not a valid name; use lowercase letters, digits, - and _"
     return 1
