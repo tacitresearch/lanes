@@ -57,7 +57,7 @@ def ready (cfg : Conn.Config := {}) : Conn := (stepAll cfg (Conn.start cfg).1 [.
 
 def pureTests : List (String × Bool) :=
   let cfg : Conn.Config := {}
-  let auth : Conn.Config := { auth := some { password := "pw" }, database := 2 }
+  let auth : Conn.Config := { auth := some { password := ⟨"pw"⟩ }, database := 2 }
   let (c, first) := stepAll cfg (Conn.start cfg).1 [.submit 0 [b "PING"], .received helloReply]
   let (_, two) := stepAll cfg (ready cfg)
     [.submit 1 [b "GET", b "k"], .submit 2 [b "PING"],
@@ -73,6 +73,9 @@ def pureTests : List (String × Bool) :=
         && (let (c, a) := stepAll auth (Conn.start auth).1 [.received helloReply]
             sent a == [Command.encode [b "SELECT", b "2"]] && !opened a
               && opened (stepAll auth c [.received (v3 (.simple "OK"))]).2)),
+    ("redis conn: Repr redacts Secret password in Conn.Auth",
+      let rendered := toString (repr ({ user := "app", password := ⟨"redis-top-secret"⟩ } : Conn.Auth))
+      (rendered.splitOn "redis-top-secret").length == 1 && (rendered.splitOn "<secret>").length > 1),
     ("redis conn: an error to HELLO closes it",
       closed (stepAll cfg (Conn.start cfg).1 [.received (v3 (.error "NOAUTH x"))]).2),
     ("redis conn: replies go to commands in the order sent, and a push to neither",
@@ -163,7 +166,15 @@ def subscriberTests : List (String × Bool) :=
       let (_, w4) := p3.wake cfg 1300
       let (_, w5) := (p3.heard 1250).wake cfg 1300
       w1 matches .sleep 600 && w2 matches .ask && w3 matches .sleep 100 && w4 matches .dead
-        && w5 matches .sleep 950)]
+        && w5 matches .sleep 950),
+    ("redis tls: default uses plaintext on loopback and system TLS on remote hosts",
+      TlsMode.default.trustFor "127.0.0.1" == none
+        && TlsMode.default.trustFor "::1" == none
+        && TlsMode.default.trustFor "localhost" == none
+        && TlsMode.default.trustFor "redis.example.com" == some .system
+        && TlsMode.default.trustFor "10.0.0.5" == some .system
+        && (TlsMode.require .system).trustFor "127.0.0.1" == some .system
+        && TlsMode.disable.trustFor "redis.example.com" == none)]
 
 /-! ## Generated runs -/
 
@@ -210,7 +221,7 @@ def exec (s : Session) (r : Request) (timeout_ms : Nat := 2000) : Async (Option 
 
 def commands (server : Server) : Async (List (String × Bool)) := do
   let cfg : Client.Config := { server := { host := "127.0.0.1", port := server.port },
-                               conn := { auth := some { password := "pw" }, database := 3 } }
+                               conn := { auth := some { password := ⟨"pw"⟩ }, database := 3 } }
   let refused ← connect { cfg with conn := {} }
   let some s ← connect cfg | return [("redis live: connect with AUTH and SELECT", false)]
   let k := b "k"
@@ -287,7 +298,7 @@ def refusedSubscription : Async (List (String × Bool)) := do
     "&allowed", "+@all"]
   try
     let cfg : Client.Config := { server := { host := "127.0.0.1", port := server.port },
-                                 conn := { auth := some { user := "app", password := "pw" } } }
+                                 conn := { auth := some { user := "app", password := ⟨"pw"⟩ } } }
     let got ← IO.mkRef ([] : List String)
     let h ← Subscriber.start cfg { channels := [b "denied"], retry_ms := 20, retry_max_ms := 2000 }
       fun d => got.modify (· ++ [match d with | .opening => "opening" | .gap => "gap" | .message _ => "m"])
@@ -309,12 +320,12 @@ def tlsTest : Async (List (String × Bool)) := do
       "--tls-key-file", (dir / "good.key").toString, "--tls-auth-clients", "no"]
     try
       let cfg : Client.Config :=
-        { server := { host := "127.0.0.1", port := server.port, tls := some (.file (dir / "ca.pem")) } }
+        { server := { host := "127.0.0.1", port := server.port, tls := .require (.file (dir / "ca.pem")) } }
       let ok ← match ← connect cfg with
         | some s => do let a ← exec s .ping; s.close; pure (a == some .pong)
         | none => pure false
       LanesTests.Tls.authority dir "other"
-      let wrong ← connect { cfg with server := { cfg.server with tls := some (.file (dir / "other.pem")) } }
+      let wrong ← connect { cfg with server := { cfg.server with tls := .require (.file (dir / "other.pem")) } }
       return [("redis live: over TLS, a certificate of the trust is taken and one of another refused",
         ok && wrong.isNone)]
     finally server.stop

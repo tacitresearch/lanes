@@ -178,7 +178,7 @@ private theorem nodup_dedupFields : ∀ {l : List (String × Json)},
   | [], _ => by simp [dedupFields]
   | [_], _ => by simp [dedupFields]
   | a :: b :: bs, hpw => by
-    simp only [dedupFields]
+    rw [dedupFields_cons_cons]
     have hpw_rest := (List.pairwise_cons.mp hpw).2
     split
     · exact nodup_dedupFields hpw_rest
@@ -222,7 +222,7 @@ private theorem dedupFields_of_nodup : ∀ {l : List (String × Json)},
   | a :: b :: bs, hnd => by
     rw [List.map_cons, List.nodup_cons] at hnd
     have hne : a.1 ≠ b.1 := fun heq => hnd.1 (by simp [heq])
-    simp only [dedupFields, hne, ↓reduceIte, dedupFields_of_nodup hnd.2]
+    rw [dedupFields_cons_cons, ite_eq_right hne, dedupFields_of_nodup hnd.2]
 
 theorem normalize_mkObj_of_normalized {fields : List (String × Json)}
     (h : ∀ f ∈ fields, f.2.normalize = f.2) : (mkObj fields).normalize = mkObj fields := by
@@ -247,7 +247,7 @@ theorem normalize_mkObj_of_normalized {fields : List (String × Json)}
       | nil => intro _; simp [dedupFields]
       | cons b bs =>
         intro hpw'
-        simp only [dedupFields]
+        rw [dedupFields_cons_cons]
         have hpw_rest := (List.pairwise_cons.mp hpw').2
         split
         · exact ih hpw_rest

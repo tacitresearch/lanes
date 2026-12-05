@@ -59,12 +59,54 @@ def find (bytes : ByteArray) (pattern : List UInt8) (pos stop : Nat) : Option Na
   else none
 termination_by stop + 1 - pos
 
-/-- The parts of `chars` between the `sep`s. -/
-def pieces (sep : Char) : List Char → List (List Char)
-  | [] => [[]]
+/-- Tail-recursive accumulator helper for `pieces`. -/
+def piecesGo (sep : Char) (cur : List Char) (acc : List (List Char)) : List Char → List (List Char)
+  | [] => (cur.reverse :: acc).reverse
   | c :: rest =>
-    let parts := pieces sep rest
-    if c = sep then [] :: parts else (c :: parts.headD []) :: parts.tail
+    if c = sep then piecesGo sep [] (cur.reverse :: acc) rest
+    else piecesGo sep (c :: cur) acc rest
+
+/-- The parts of `chars` between the `sep`s. -/
+def pieces (sep : Char) (chars : List Char) : List (List Char) :=
+  piecesGo sep [] [] chars
+
+private theorem piecesGo_ne_nil (sep : Char) (cur : List Char) (acc : List (List Char))
+    (cs : List Char) : piecesGo sep cur acc cs ≠ [] := by
+  induction cs generalizing cur acc with
+  | nil => simp [piecesGo]
+  | cons c rest ih =>
+    simp only [piecesGo]
+    split <;> exact ih _ _
+
+private theorem piecesGo_acc (sep : Char) (cur : List Char) (acc : List (List Char))
+    (cs : List Char) :
+    piecesGo sep cur acc cs =
+      acc.reverse ++ ((cur.reverse ++ (piecesGo sep [] [] cs).headD []) :: (piecesGo sep [] [] cs).tail) := by
+  induction cs generalizing cur acc with
+  | nil => simp [piecesGo]
+  | cons c rest ih =>
+    simp only [piecesGo, List.reverse_nil]
+    split
+    · rw [ih [] (cur.reverse :: acc), ih [] [[]]]
+      simp [List.append_assoc]
+    · rw [ih (c :: cur) acc, ih [c] []]
+      simp [List.append_assoc]
+
+@[simp] theorem pieces_nil (sep : Char) : pieces sep [] = [[]] := rfl
+
+theorem pieces_cons_eq (sep c : Char) (rest : List Char) :
+    pieces sep (c :: rest) =
+      let parts := pieces sep rest
+      if c = sep then [] :: parts else (c :: parts.headD []) :: parts.tail := by
+  simp only [pieces, piecesGo]
+  split
+  · rw [piecesGo_acc]
+    have hne := piecesGo_ne_nil sep [] [] rest
+    cases h : piecesGo sep [] [] rest with
+    | nil => exact absurd h hne
+    | cons p ps => simp
+  · rw [piecesGo_acc]
+    simp
 
 namespace Request
 
@@ -131,7 +173,7 @@ def version? : List Char → Except Refusal Version
 def method? (chars : List Char) : Except Refusal (Method × Bool) :=
   match String.ofList chars with
   | "GET" => .ok (.get, false)
-  | "HEAD" => .ok (.get, true)
+  | "HEAD" => .ok (.head, true)
   | "POST" => .ok (.post, false)
   | "PUT" => .ok (.put, false)
   | "PATCH" => .ok (.patch, false)

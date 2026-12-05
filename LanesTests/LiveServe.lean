@@ -3,6 +3,7 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
+import Lanes.Testing
 import LanesTests.HttpPieces
 
 /-! Live routes served over HTTP on the store in memory: a live route's token, version and `lanes-rewatch`, the stream that tells a write to what a route read, the stream refused past its bounds or with a token not signed, the client's script, and a program with live routes refused without a key. -/
@@ -141,7 +142,7 @@ def serving {S : Type} [WebStore S] (label : String) (store : S) (settle_ms : Na
   let expEvents ← stream expPort [expTok] (fun es => !(named "denied" es).isEmpty) (timeout_ms := 4500)
   expSrv.stop.block
   -- SSE session re-check on subsequent pulls: a session that ends mid-stream triggers denied.
-  let sessEnd := (← Log.wallMs) / 1000 + (settle_ms + 999) / 1000 + 2
+  let sessEnd := (← Clock.wallMs) / 1000 + (settle_ms + 999) / 1000 + 2
   let sessSrv ← Http.serve (.router started router
       (opts := { live := { keys := [⟨0, Hmac.Key.of key⟩], recheck_ms := 600000
                            sessionOf := fun req => if req.arrived_ms / 1000 < sessEnd then "sess-1" else "" } }))
@@ -166,7 +167,7 @@ def serving {S : Type} [WebStore S] (label : String) (store : S) (settle_ms : Na
     let keys : Auth.Keys := { current := ⟨0, Hmac.Key.of key⟩ }
     let opts : Live.Options := { keys := [⟨0, Hmac.Key.of key⟩], cfg := { conns_max := 1 }, inbox_max := 1 }
     let r : Live.Runner := { inbox, streams, newConns, nextConn, stopping, stopListening, opts, keys }
-    let now_s := (← Log.wallMs) / 1000
+    let now_s := (← Clock.wallMs) / 1000
     let w : Live.Watch := { route := "/notes/1", version := Version.ofCount 1, spans := [.key "notes" [.int 1]] }
     let tok := (w.token keys (now_s + 60) "").getD ""
     let req : Request := { method := .get, path := Live.streamPath, query := [("w", tok)] }

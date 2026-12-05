@@ -68,13 +68,29 @@ def time (time_ms : Nat) : String :=
 
 def reservedKeys : List String := ["time", "level", "msg", "request_id"]
 
+/-- Keep the last entry for each key, preserving its position. -/
+def dedupAttrs : List (String × Json) → List (String × Json)
+  | [] => []
+  | (k, v) :: rest =>
+    if rest.any (·.1 == k) then dedupAttrs rest else (k, v) :: dedupAttrs rest
+
+/-- The record's fields in `slog`'s order (`time`, `level`, `msg`, non-reserved attributes
+deduplicated keeping the last value, then `request_id` if present), with distinct keys. -/
+def Record.fields (r : Record) : List (String × Json) :=
+  [("time", .str (time r.time_ms)), ("level", .str r.level.name), ("msg", .str r.msg)]
+    ++ dedupAttrs (r.attrs.filter fun (k, _) => !reservedKeys.contains k)
+    ++ (r.requestId.map fun id => ("request_id", Json.str id)).toList
+
+/-- The record's fields as a canonical JSON object (sorted by key, matching `Json.parse`). -/
 def Record.json (r : Record) : Json :=
-  .obj (#[("time", .str (time r.time_ms)), ("level", .str r.level.name), ("msg", .str r.msg)]
-    ++ (r.attrs.filter fun (k, _) => !reservedKeys.contains k).toArray
-    ++ (r.requestId.map fun id => ("request_id", Json.str id)).toList.toArray)
+  Json.mkObj r.fields
+
+/-- The record's fields as a JSON object in `slog`'s field order, as `render` writes it. -/
+def Record.ordered (r : Record) : Json :=
+  .obj r.fields.toArray
 
 def render (r : Record) : String :=
-  r.json.compress
+  r.ordered.compress
 
 /-- Where lines go: nowhere, to standard error, or to a function. -/
 inductive Sink where

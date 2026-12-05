@@ -36,13 +36,15 @@ inductive Token where
 /-- The attribute as a browser reads it from `Attr.render`. -/
 def Attr.token (a : Attr) : List (String × Option String) :=
   let name := safeName a.name
-  if name.isEmpty || blockedAttr name then [] else [(name, a.value.map (Attr.shown name))]
+  if name.isEmpty || blockedAttr name || blockedAttrVal name a.value then []
+  else [(name, a.value.map (Attr.shown name))]
 
 mutual
 
 def tokensText : Html → List Token
   | .text s => s.toList.map .char
   | .element .. => []
+  | .raw .. => []
   | .fragment children => tokensTextAll children
 
 def tokensTextAll : List Html → List Token
@@ -59,6 +61,10 @@ def tokens : Html → List Token
     else if rawTextTags.contains tag.toLower then [start, .finish tag]
     else if rcdataTags.contains tag.toLower then start :: tokensTextAll children ++ [.finish tag]
     else start :: tokensAll children ++ [.finish tag]
+  | .raw kind attrs body =>
+    let tag := kind.name
+    Token.start tag (attrs.flatMap Attr.token)
+      :: (escapeRaw tag body).toList.map .char ++ [.finish tag]
   | .fragment children => tokensAll children
 
 def tokensAll : List Html → List Token
@@ -91,7 +97,15 @@ inductive Lexer.Mode where
   | afterValue (tag : String) (attrs : List (String × Option String))
   | endTagOpen
   | endTagName (name : List Char)
+  | rawText (tag : String)
+  | rawTextLt (tag : String)
+  | rawTextEnd (tag : String) (seen : List Char)
   | broken
+
+/-- Mode entered immediately after a start tag closes: HTML5 RAWTEXT for `rawTextTags`, `.data`
+otherwise. -/
+def Lexer.afterStart (tag : String) : Lexer.Mode :=
+  if rawTextTags.contains tag.toLower then .rawText tag.toLower else .data
 
 structure Lexer where
   mode : Lexer.Mode
@@ -116,17 +130,20 @@ def Lexer.step (l : Lexer) (c : Char) : Lexer :=
   | .tagName name =>
     if nameChar c then ⟨.tagName (name ++ [c]), l.out⟩
     else if c = ' ' then ⟨.beforeAttr (String.ofList name) [], l.out⟩
-    else if c = '>' then ⟨.data, l.out ++ [.start (String.ofList name) []]⟩
+    else if c = '>' then
+      let tag := String.ofList name
+      ⟨afterStart tag, l.out ++ [.start tag []]⟩
     else ⟨.broken, l.out⟩
   | .beforeAttr tag attrs =>
     if nameChar c then ⟨.attrName tag attrs [c], l.out⟩
-    else if c = '>' then ⟨.data, l.out ++ [.start tag attrs]⟩
+    else if c = '>' then ⟨afterStart tag, l.out ++ [.start tag attrs]⟩
     else ⟨.broken, l.out⟩
   | .attrName tag attrs name =>
     if nameChar c then ⟨.attrName tag attrs (name ++ [c]), l.out⟩
     else if c = '=' then ⟨.beforeValue tag attrs (String.ofList name), l.out⟩
     else if c = ' ' then ⟨.beforeAttr tag (attrs ++ [(String.ofList name, none)]), l.out⟩
-    else if c = '>' then ⟨.data, l.out ++ [.start tag (attrs ++ [(String.ofList name, none)])]⟩
+    else if c = '>' then
+      ⟨afterStart tag, l.out ++ [.start tag (attrs ++ [(String.ofList name, none)])]⟩
     else ⟨.broken, l.out⟩
   | .beforeValue tag attrs name =>
     if c = '"' then ⟨.value tag attrs name [], l.out⟩ else ⟨.broken, l.out⟩
@@ -142,7 +159,7 @@ def Lexer.step (l : Lexer) (c : Char) : Lexer :=
     else ⟨.valueRef tag attrs name value (ref ++ [c]), l.out⟩
   | .afterValue tag attrs =>
     if c = ' ' then ⟨.beforeAttr tag attrs, l.out⟩
-    else if c = '>' then ⟨.data, l.out ++ [.start tag attrs]⟩
+    else if c = '>' then ⟨afterStart tag, l.out ++ [.start tag attrs]⟩
     else ⟨.broken, l.out⟩
   | .endTagOpen =>
     if c.isAlpha then ⟨.endTagName [c], l.out⟩ else ⟨.broken, l.out⟩
@@ -150,6 +167,22 @@ def Lexer.step (l : Lexer) (c : Char) : Lexer :=
     if nameChar c then ⟨.endTagName (name ++ [c]), l.out⟩
     else if c = '>' then ⟨.data, l.out ++ [.finish (String.ofList name)]⟩
     else ⟨.broken, l.out⟩
+  | .rawText tag =>
+    if c = '<' then ⟨.rawTextLt tag, l.out⟩
+    else ⟨.rawText tag, l.out ++ [.char c]⟩
+  | .rawTextLt tag =>
+    if c = '/' then ⟨.rawTextEnd tag [], l.out⟩
+    else if c = '<' then ⟨.rawTextLt tag, l.out ++ [.char '<']⟩
+    else ⟨.rawText tag, l.out ++ [.char '<', .char c]⟩
+  | .rawTextEnd tag seen =>
+    if c.isAlpha then ⟨.rawTextEnd tag (seen ++ [c]), l.out⟩
+    else if (String.ofList seen).toLower == tag then
+      if c = '>' then ⟨.data, l.out ++ [.finish (String.ofList seen)]⟩
+      else ⟨.broken, l.out⟩
+    else if c = '<' then
+      ⟨.rawTextLt tag, l.out ++ [.char '<', .char '/'] ++ seen.map .char⟩
+    else
+      ⟨.rawText tag, l.out ++ [.char '<', .char '/'] ++ seen.map .char ++ [.char c]⟩
   | .broken => ⟨.broken, l.out⟩
 
 /-- The tokens a browser reads from `page`, or `none` if `page` leaves the states `Lexer.step`
@@ -172,7 +205,7 @@ private theorem foldl_escapeChar_value (c : Char) {tag attrs name value out} :
 
 private theorem foldl_escape (s : String) (out : List Token) :
     (escape s).toList.foldl Lexer.step ⟨.data, out⟩ = ⟨.data, out ++ s.toList.map .char⟩ := by
-  rw [escape, String.toList_ofList]
+  rw [escape_eq, String.toList_ofList]
   generalize s.toList = cs
   induction cs generalizing out with
   | nil => simp
@@ -181,7 +214,7 @@ private theorem foldl_escape (s : String) (out : List Token) :
 private theorem foldl_escape_value (s : String) {tag attrs name value out} :
     (escape s).toList.foldl Lexer.step ⟨.value tag attrs name value, out⟩
       = ⟨.value tag attrs name (value ++ s.toList), out⟩ := by
-  rw [escape, String.toList_ofList]
+  rw [escape_eq, String.toList_ofList]
   generalize s.toList = cs
   induction cs generalizing value with
   | nil => simp
@@ -194,7 +227,7 @@ theorem nameChar_safe {c : Char} (h : nameChar c) :
 /-- A tag or attribute name holds only letters, digits, `-`, `_` and `:`, so it cannot end a tag,
 start a value or carry markup. -/
 theorem mem_safeName {name : String} {c : Char} (h : c ∈ (safeName name).toList) : nameChar c := by
-  simp only [safeName, String.toList_ofList, List.mem_filter] at h
+  rw [safeName_eq, String.toList_ofList, List.mem_filter] at h
   exact h.2
 
 private theorem foldl_tagName {cs : List Char} (h : ∀ c ∈ cs, nameChar c) {name out} :
@@ -239,7 +272,7 @@ private theorem step_space {m : Lexer.Mode} {tag attrs out} (h : inTag? m = some
   cases m <;> simp_all [inTag?, Lexer.step, nameChar]
 
 private theorem step_close {m : Lexer.Mode} {tag attrs out} (h : inTag? m = some (tag, attrs)) :
-    Lexer.step ⟨m, out⟩ '>' = ⟨.data, out ++ [.start tag attrs]⟩ := by
+    Lexer.step ⟨m, out⟩ '>' = ⟨Lexer.afterStart tag, out ++ [.start tag attrs]⟩ := by
   cases m <;> simp_all [inTag?, Lexer.step, nameChar]
 
 private theorem safeName_cons {name : String} (h : safeName name ≠ "") :
@@ -250,15 +283,40 @@ private theorem safeName_cons {name : String} (h : safeName name ≠ "") :
     have hmem := fun d (hd : d ∈ c :: cs) => mem_safeName (hs ▸ hd)
     exact ⟨c, cs, rfl, hmem c (by simp), fun d hd => hmem d (by simp [hd])⟩
 
+private theorem Attr.render_eq_old (a : Attr) :
+    a.render =
+      let name := safeName a.name
+      if name.isEmpty || blockedAttr name || blockedAttrVal name a.value then ""
+      else
+        match a.value with
+        | some v => " " ++ name ++ "=\"" ++ escape (Attr.shown name v) ++ "\""
+        | none => " " ++ name := by
+  unfold Attr.render Attr.renderTo
+  dsimp only
+  split
+  · rfl
+  · cases a.value with
+    | none =>
+      apply String.ext
+      simp
+    | some v =>
+      dsimp only
+      rw [escapeTo_eq, escape_eq]
+      apply String.ext
+      simp [String.toList_push, List.append_assoc]
+
 private theorem foldl_attr (a : Attr) {m : Lexer.Mode} {tag attrs out}
     (h : inTag? m = some (tag, attrs)) :
     ∃ m', inTag? m' = some (tag, attrs ++ a.token)
       ∧ a.render.toList.foldl Lexer.step ⟨m, out⟩ = ⟨m', out⟩ := by
-  unfold Attr.render Attr.token
+  rw [Attr.render_eq_old]
+  unfold Attr.token
   by_cases hn : safeName a.name = ""
   · exact ⟨m, by simp [hn, h], by simp [hn]⟩
   by_cases hb : blockedAttr (safeName a.name) = true
   · exact ⟨m, by simp [hb, h], by simp [hb]⟩
+  by_cases hbv : blockedAttrVal (safeName a.name) a.value = true
+  · exact ⟨m, by simp [hbv, h], by simp [hbv]⟩
   obtain ⟨c, cs, hcs, hc, hcs'⟩ := safeName_cons hn
   have hname : String.ofList (c :: cs) = safeName a.name := by
     rw [← hcs, String.ofList_toList]
@@ -269,7 +327,8 @@ private theorem foldl_attr (a : Attr) {m : Lexer.Mode} {tag attrs out}
     simp [Lexer.step, hc, foldl_attrName hcs']
   have hn' : (safeName a.name).isEmpty = false := by simpa using hn
   have hb' : blockedAttr (safeName a.name) = false := by simpa using hb
-  simp only [hn', hb', Bool.or_false, Bool.false_eq_true, ↓reduceIte]
+  have hbv' : blockedAttrVal (safeName a.name) a.value = false := by simpa using hbv
+  simp only [hn', hb', hbv', Bool.or_false, Bool.false_eq_true, ↓reduceIte]
   cases a.value with
   | none =>
     refine ⟨.attrName tag attrs (c :: cs), by simp [inTag?, hname], ?_⟩
@@ -305,7 +364,7 @@ private theorem isTagName_cons {name : String} (h : isTagName (safeName name)) :
 private theorem foldl_start {tag : String} (as : List Attr) (h : isTagName (safeName tag)) (out) :
     (startTag (safeName tag) (String.join (as.map Attr.render))).toList.foldl Lexer.step
         ⟨.data, out⟩
-      = ⟨.data, out ++ [.start (safeName tag) (as.flatMap Attr.token)]⟩ := by
+      = ⟨Lexer.afterStart (safeName tag), out ++ [.start (safeName tag) (as.flatMap Attr.token)]⟩ := by
   obtain ⟨c, cs, hcs, hc, hcs'⟩ := isTagName_cons h
   have hname : String.ofList (c :: cs) = safeName tag := by rw [← hcs, String.ofList_toList]
   have hin : inTag? (.tagName (c :: cs)) = some (safeName tag, []) := by simp [inTag?, hname]
@@ -325,57 +384,6 @@ private theorem foldl_finish {tag : String} (h : isTagName (safeName tag)) (out)
   simp only [endTag, String.toList_append, List.foldl_append, hcs]
   simp [Lexer.step, hc, foldl_endTagName hcs', nameChar, hname]
 
-mutual
-
-private theorem foldl_renderText : ∀ (page : Html) (out : List Token),
-    (renderText page).toList.foldl Lexer.step ⟨.data, out⟩ = ⟨.data, out ++ tokensText page⟩
-  | .text s, out => by simp [renderText, tokensText, foldl_escape]
-  | .element .., out => by simp [renderText, tokensText]
-  | .fragment children, out => by simp [renderText, tokensText, foldl_renderTextAll children]
-
-private theorem foldl_renderTextAll : ∀ (pages : List Html) (out : List Token),
-    (renderTextAll pages).toList.foldl Lexer.step ⟨.data, out⟩ = ⟨.data, out ++ tokensTextAll pages⟩
-  | [], out => by simp [renderTextAll, tokensTextAll]
-  | page :: pages, out => by
-    simp [renderTextAll, tokensTextAll, List.foldl_append, foldl_renderText page,
-      foldl_renderTextAll pages]
-
-private theorem foldl_render : ∀ (page : Html) (out : List Token),
-    page.render.toList.foldl Lexer.step ⟨.data, out⟩ = ⟨.data, out ++ page.tokens⟩
-  | .text s, out => by simp [render, tokens, foldl_escape]
-  | .element tag attrs children, out => by
-    by_cases ht : isTagName (safeName tag)
-    · have start := foldl_start attrs ht
-      have finish := foldl_finish ht
-      rw [render, tokens]
-      simp only [ht, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-      split
-      · exact start out
-      split
-      · rw [String.toList_append, List.foldl_append, start, finish]
-        simp
-      split
-      · rw [String.toList_append, List.foldl_append, String.toList_append, List.foldl_append,
-          start, foldl_renderTextAll children, finish]
-        simp
-      · rw [String.toList_append, List.foldl_append, String.toList_append, List.foldl_append,
-          start, foldl_renderAll children, finish]
-        simp
-    · simp [render, tokens, ht, foldl_renderAll children]
-  | .fragment children, out => by simp [render, tokens, foldl_renderAll children]
-
-private theorem foldl_renderAll : ∀ (pages : List Html) (out : List Token),
-    (renderAll pages).toList.foldl Lexer.step ⟨.data, out⟩ = ⟨.data, out ++ tokensAll pages⟩
-  | [], out => by simp [renderAll, tokensAll]
-  | page :: pages, out => by
-    simp [renderAll, tokensAll, List.foldl_append, foldl_render page, foldl_renderAll pages]
-
-end
-
-/-- A browser reads every page `render` writes as the tree it was rendered from. -/
-theorem lex_render (page : Html) : lex page.render = some page.tokens := by
-  simp [lex, foldl_render page []]
-
 private theorem isAlpha_toLower (c : Char) : c.toLower.isAlpha = c.isAlpha := by
   unfold Char.toLower
   split
@@ -392,6 +400,464 @@ private theorem isTagName_toLower (name : String) : isTagName name.toLower = isT
   simp only [isTagName, String.toLower, String.toList_map, List.head?_map]
   cases name.toList.head? <;> simp [isAlpha_toLower]
 
+private theorem foldl_rawTextEnd {cs : List Char} (h : ∀ c ∈ cs, c.isAlpha = true)
+    {tag seen out} :
+    cs.foldl Lexer.step ⟨.rawTextEnd tag seen, out⟩ = ⟨.rawTextEnd tag (seen ++ cs), out⟩ := by
+  induction cs generalizing seen with
+  | nil => simp
+  | cons c cs ih =>
+    simp only [List.foldl_cons]
+    rw [show Lexer.step ⟨.rawTextEnd tag seen, out⟩ c = ⟨.rawTextEnd tag (seen ++ [c]), out⟩ by
+      simp [Lexer.step, h c (by simp)], ih fun d hd => h d (by simp [hd])]
+    simp
+
+private theorem rawTextTags_alpha {t : String} (h : rawTextTags.contains t = true) :
+    ∀ c ∈ t.toList, c.isAlpha = true := by
+  have hall : ∀ s ∈ rawTextTags, ∀ c ∈ s.toList, c.isAlpha = true := by decide
+  exact hall t (List.contains_iff_mem.mp h)
+
+private theorem foldl_finish_raw {tag : String} (hraw : rawTextTags.contains tag.toLower = true)
+    (out : List Token) :
+    (endTag tag).toList.foldl Lexer.step ⟨.rawText tag.toLower, out⟩
+      = ⟨.data, out ++ [.finish tag]⟩ := by
+  have halpha : ∀ c ∈ tag.toList, c.isAlpha = true := by
+    intro c hc
+    have h1 := rawTextTags_alpha hraw c.toLower (by
+      simp only [String.toLower, String.toList_map]
+      exact List.mem_map_of_mem hc)
+    rwa [isAlpha_toLower] at h1
+  simp only [endTag, String.toList_append, List.foldl_append]
+  have h1 : "</".toList.foldl Lexer.step ⟨.rawText tag.toLower, out⟩
+      = ⟨.rawTextEnd tag.toLower [], out⟩ := by
+    simp [Lexer.step]
+  rw [h1, foldl_rawTextEnd halpha]
+  simp [Lexer.step, String.ofList_toList]
+
+private theorem matchesTagPrefix_append {tag pre suf : List Char}
+    (h : matchesTagPrefix tag pre = true) : matchesTagPrefix tag (pre ++ suf) = true := by
+  induction tag generalizing pre with
+  | nil => rfl
+  | cons t ts ih =>
+    cases pre with
+    | nil => simp [matchesTagPrefix] at h
+    | cons c cs =>
+      simp only [matchesTagPrefix, Bool.and_eq_true] at h
+      simp only [List.cons_append, matchesTagPrefix, Bool.and_eq_true]
+      exact ⟨h.1, ih h.2⟩
+
+private theorem matchesTagPrefix_of_toLower_eq {tag : String} {seen : List Char}
+    (h : (String.ofList seen).toLower = tag) : matchesTagPrefix tag.toList seen = true := by
+  have hlist : seen.map Char.toLower = tag.toList := by
+    have := congrArg String.toList h
+    simpa [String.toLower, String.toList_map, String.toList_ofList] using this
+  rw [← hlist]
+  clear h hlist tag
+  induction seen with
+  | nil => rfl
+  | cons c cs ih => simp [matchesTagPrefix, ih]
+
+private theorem escapeRawChars_head? (tag : List Char) :
+    ∀ (c : Char) (rest : List Char), (escapeRawChars tag (c :: rest)).head? = some c := by
+  intro c rest
+  rw [escapeRawChars.eq_def]
+  dsimp only
+  split
+  · rename_i hc
+    have hce : c = '<' := beq_iff_eq.mp hc
+    subst hce
+    cases rest with
+    | nil => rfl
+    | cons d r =>
+      dsimp only
+      split <;> rfl
+  · rfl
+
+private theorem matchesTagPrefix_escapeRawChars (rawTag : List Char) {pat : List Char}
+    (hlt : '<' ∉ pat) :
+    ∀ (cs : List Char), matchesTagPrefix pat (escapeRawChars rawTag cs) = matchesTagPrefix pat cs := by
+  induction pat with
+  | nil => intro cs; rfl
+  | cons t ts ih =>
+    have ht : t ≠ '<' := fun h => hlt (h ▸ List.mem_cons_self)
+    have hts : '<' ∉ ts := fun h => hlt (List.mem_cons_of_mem t h)
+    intro cs
+    cases cs with
+    | nil => rw [escapeRawChars.eq_def]
+    | cons c rest =>
+      by_cases hc : c = '<'
+      · subst hc
+        have hhead := escapeRawChars_head? rawTag '<' rest
+        cases he : escapeRawChars rawTag ('<' :: rest) with
+        | nil => simp [he] at hhead
+        | cons x xs =>
+          simp only [he, List.head?_cons, Option.some.injEq] at hhead
+          subst hhead
+          have hne : ('<' == t) = false := beq_false_of_ne ht.symm
+          simp [matchesTagPrefix, hne]
+      · have hceq : (c == '<') = false := beq_false_of_ne hc
+        rw [escapeRawChars.eq_def]
+        simp only [hceq, Bool.false_eq_true, ↓reduceIte, matchesTagPrefix]
+        rw [ih hts rest]
+
+private def NoCloseTag (tag cs : List Char) : Prop :=
+  ∀ pre suf, cs = pre ++ '<' :: '/' :: suf → matchesTagPrefix tag suf = false
+
+private theorem noCloseTag_tail {tag : List Char} {c : Char} {cs : List Char}
+    (h : NoCloseTag tag (c :: cs)) : NoCloseTag tag cs := fun pre suf heq =>
+  h (c :: pre) suf (by simp [heq])
+
+private theorem noCloseTag_escapeRawChars {tag : List Char} (hlt : '<' ∉ tag) :
+    ∀ cs : List Char, NoCloseTag tag (escapeRawChars tag cs) := by
+  intro cs
+  match cs with
+  | [] =>
+    rw [escapeRawChars.eq_def]
+    intro pre suf h
+    cases pre <;> simp at h
+  | c :: rest =>
+    rw [escapeRawChars.eq_def]
+    dsimp only
+    split
+    · rename_i hc
+      cases rest with
+      | nil =>
+        intro pre suf h
+        cases pre with
+        | nil => simp at h
+        | cons p ps => cases ps <;> simp at h
+      | cons d r =>
+        dsimp only
+        split
+        · rename_i hmatch
+          have ihr := noCloseTag_escapeRawChars hlt r
+          intro pre suf h
+          cases pre with
+          | nil => simp at h
+          | cons p1 pre1 =>
+            cases pre1 with
+            | nil => simp at h
+            | cons p2 pre2 =>
+              cases pre2 with
+              | nil => simp at h
+              | cons p3 pre3 =>
+                simp only [List.cons_append, List.cons.injEq] at h
+                exact ihr pre3 suf h.2.2.2
+        · rename_i hnomatch
+          have ihdr := noCloseTag_escapeRawChars hlt (d :: r)
+          intro pre suf h
+          cases pre with
+          | nil =>
+            simp only [List.nil_append, List.cons.injEq] at h
+            have hhead := escapeRawChars_head? tag d r
+            rw [h.2] at hhead
+            simp only [List.head?_cons, Option.some.injEq] at hhead
+            subst hhead
+            have hdeq : ('/' == '<') = false := by decide
+            rw [escapeRawChars.eq_def] at h
+            simp only [hdeq, Bool.false_eq_true, ↓reduceIte, List.cons.injEq] at h
+            have hm : matchesTagPrefix tag r = false := by
+              simp only [beq_self_eq_true, Bool.true_and, Bool.not_eq_true] at hnomatch
+              exact hnomatch
+            rw [← h.2.2, matchesTagPrefix_escapeRawChars tag hlt]
+            exact hm
+          | cons p ps =>
+            simp only [List.cons_append, List.cons.injEq] at h
+            exact ihdr ps suf h.2
+    · rename_i hnc
+      have hne : c ≠ '<' := fun heq => hnc (beq_iff_eq.mpr heq)
+      have ihr := noCloseTag_escapeRawChars hlt rest
+      intro pre suf h
+      cases pre with
+      | nil =>
+        simp only [List.nil_append, List.cons.injEq] at h
+        exact absurd h.1 hne
+      | cons p ps =>
+        simp only [List.cons_append, List.cons.injEq] at h
+        exact ihr ps suf h.2
+
+private def rawPending (tag : String) : Lexer.Mode → Option (List Char)
+  | .rawText t => if t = tag then some [] else none
+  | .rawTextLt t => if t = tag then some ['<'] else none
+  | .rawTextEnd t seen =>
+    if t = tag ∧ ¬matchesTagPrefix tag.toList seen then some ('<' :: '/' :: seen) else none
+  | _ => none
+
+private theorem foldl_rawBody {tag : String} (hne : tag ≠ "") :
+    ∀ (cs : List Char) {m : Lexer.Mode} {pend : List Char} {out : List Token},
+      rawPending tag m = some pend →
+      NoCloseTag tag.toList (pend ++ cs) →
+      ∃ m' pend' out',
+        cs.foldl Lexer.step ⟨m, out⟩ = ⟨m', out'⟩ ∧
+        rawPending tag m' = some pend' ∧
+        out' ++ pend'.map .char = out ++ (pend ++ cs).map .char
+  | [], m, pend, out, hm, _ => ⟨m, pend, out, rfl, hm, by simp⟩
+  | c :: cs, m, pend, out, hm, hno => by
+    cases m with
+    | rawText t =>
+      simp only [rawPending] at hm
+      split at hm
+      · rename_i ht; subst ht
+        simp only [Option.some.injEq] at hm; subst hm
+        by_cases hc : c = '<'
+        · subst hc
+          have hm' : rawPending t (.rawTextLt t) = some ['<'] := by simp [rawPending]
+          obtain ⟨m', pend', out', hstep, hm'', hout⟩ :=
+            foldl_rawBody hne cs (out := out) hm' (by simpa using hno)
+          exact ⟨m', pend', out', by simp [Lexer.step, hstep], hm'', by simpa using hout⟩
+        · have hm' : rawPending t (.rawText t) = some [] := by simp [rawPending]
+          have hno' : NoCloseTag t.toList ([] ++ cs) := by
+            simpa using noCloseTag_tail (by simpa using hno)
+          obtain ⟨m', pend', out', hstep, hm'', hout⟩ :=
+            foldl_rawBody hne cs (out := out ++ [.char c]) hm' hno'
+          exact ⟨m', pend', out', by simp [Lexer.step, hc, hstep], hm'',
+            by simpa [List.append_assoc] using hout⟩
+      · simp at hm
+    | rawTextLt t =>
+      simp only [rawPending] at hm
+      split at hm
+      · rename_i ht; subst ht
+        simp only [Option.some.injEq] at hm; subst hm
+        by_cases hc1 : c = '/'
+        · subst hc1
+          have hnm : ¬matchesTagPrefix t.toList [] := by
+            cases ht : t.toList with
+            | nil => exact absurd (String.toList_eq_nil_iff.mp ht) hne
+            | cons _ _ => simp [matchesTagPrefix]
+          have hm' : rawPending t (.rawTextEnd t []) = some ['<', '/'] := by
+            simp [rawPending, hnm]
+          obtain ⟨m', pend', out', hstep, hm'', hout⟩ :=
+            foldl_rawBody hne cs (out := out) hm' (by simpa using hno)
+          exact ⟨m', pend', out', by simp [Lexer.step, hstep], hm'', by simpa using hout⟩
+        · by_cases hc2 : c = '<'
+          · subst hc2
+            have hm' : rawPending t (.rawTextLt t) = some ['<'] := by simp [rawPending]
+            have hno' : NoCloseTag t.toList (['<'] ++ cs) := by
+              simpa using noCloseTag_tail (by simpa using hno)
+            obtain ⟨m', pend', out', hstep, hm'', hout⟩ :=
+              foldl_rawBody hne cs (out := out ++ [.char '<']) hm' hno'
+            exact ⟨m', pend', out', by simp [Lexer.step, hc1, hstep], hm'',
+              by simpa [List.append_assoc] using hout⟩
+          · have hm' : rawPending t (.rawText t) = some [] := by simp [rawPending]
+            have hno' : NoCloseTag t.toList ([] ++ cs) := by
+              simpa using noCloseTag_tail (noCloseTag_tail (by simpa using hno))
+            obtain ⟨m', pend', out', hstep, hm'', hout⟩ :=
+              foldl_rawBody hne cs (out := out ++ [.char '<', .char c]) hm' hno'
+            exact ⟨m', pend', out', by simp [Lexer.step, hc1, hc2, hstep], hm'',
+              by simpa [List.append_assoc] using hout⟩
+      · simp at hm
+    | rawTextEnd t seen =>
+      simp only [rawPending] at hm
+      split at hm
+      · rename_i hts
+        obtain ⟨ht, hnm⟩ := hts
+        subst ht
+        simp only [Option.some.injEq] at hm; subst hm
+        by_cases ha : c.isAlpha = true
+        · have hnm' : ¬matchesTagPrefix t.toList (seen ++ [c]) := by
+            intro hm1
+            have hm2 := matchesTagPrefix_append (suf := cs) hm1
+            have hbad := hno [] ((seen ++ [c]) ++ cs) (by simp [List.append_assoc])
+            rw [hm2] at hbad
+            cases hbad
+          have hm' : rawPending t (.rawTextEnd t (seen ++ [c])) = some ('<' :: '/' :: (seen ++ [c])) := by
+            simp [rawPending, hnm']
+          obtain ⟨m', pend', out', hstep, hm'', hout⟩ :=
+            foldl_rawBody hne cs (out := out) hm' (by simpa [List.append_assoc] using hno)
+          exact ⟨m', pend', out', by simp [Lexer.step, ha, hstep], hm'',
+            by simpa [List.append_assoc] using hout⟩
+        · have hneTag : ((String.ofList seen).toLower == t) = false := by
+            apply beq_false_of_ne
+            intro heq
+            exact hnm (matchesTagPrefix_of_toLower_eq heq)
+          have hnoTail : NoCloseTag t.toList (c :: cs) := by
+            intro pre suf heq
+            exact hno ('<' :: '/' :: seen ++ pre) suf (by simp [heq, List.append_assoc])
+          by_cases hc : c = '<'
+          · subst hc
+            have hm' : rawPending t (.rawTextLt t) = some ['<'] := by simp [rawPending]
+            obtain ⟨m', pend', out', hstep, hm'', hout⟩ :=
+              foldl_rawBody hne cs (out := out ++ [.char '<', .char '/'] ++ seen.map .char)
+                hm' (by simpa using hnoTail)
+            exact ⟨m', pend', out',
+              by simpa [Lexer.step, ha, hneTag, List.append_assoc] using hstep,
+              hm'', by simpa [List.append_assoc] using hout⟩
+          · have hm' : rawPending t (.rawText t) = some [] := by simp [rawPending]
+            obtain ⟨m', pend', out', hstep, hm'', hout⟩ :=
+              foldl_rawBody hne cs
+                (out := out ++ [.char '<', .char '/'] ++ seen.map .char ++ [.char c])
+                hm' (by simpa using noCloseTag_tail hnoTail)
+            exact ⟨m', pend', out',
+              by simpa [Lexer.step, ha, hneTag, hc, List.append_assoc] using hstep,
+              hm'', by simpa [List.append_assoc] using hout⟩
+      · simp at hm
+    | _ => simp [rawPending] at hm
+
+private theorem step_lt_of_rawPending {tag : String} {m : Lexer.Mode} {pend : List Char}
+    {out : List Token} (hm : rawPending tag m = some pend) :
+    Lexer.step ⟨m, out⟩ '<' = ⟨.rawTextLt tag, out ++ pend.map .char⟩ := by
+  cases m with
+  | rawText t =>
+    simp only [rawPending] at hm
+    split at hm
+    · rename_i ht; subst ht; simp only [Option.some.injEq] at hm; subst hm
+      simp [Lexer.step]
+    · simp at hm
+  | rawTextLt t =>
+    simp only [rawPending] at hm
+    split at hm
+    · rename_i ht; subst ht; simp only [Option.some.injEq] at hm; subst hm
+      simp [Lexer.step]
+    · simp at hm
+  | rawTextEnd t seen =>
+    simp only [rawPending] at hm
+    split at hm
+    · rename_i hts
+      obtain ⟨ht, hnm⟩ := hts
+      subst ht
+      simp only [Option.some.injEq] at hm; subst hm
+      have hneTag : ((String.ofList seen).toLower == t) = false :=
+        beq_false_of_ne fun heq => hnm (matchesTagPrefix_of_toLower_eq heq)
+      simp [Lexer.step, hneTag]
+    · simp at hm
+  | _ => simp [rawPending] at hm
+
+private theorem foldl_raw_node (kind : RawTag) (attrs : List Attr) (body : String)
+    (out : List Token) :
+    (render (.raw kind attrs body)).toList.foldl Lexer.step ⟨.data, out⟩
+      = ⟨.data, out ++ tokens (.raw kind attrs body)⟩ := by
+  have hsafe : safeName kind.name = kind.name := by
+    rw [safeName_eq]
+    cases kind <;> decide
+  have hlo : kind.name.toLower = kind.name := by
+    apply String.ext
+    rw [String.toLower, String.toList_map]
+    cases kind <;> decide
+  have hkind : isTagName kind.name = true
+      ∧ rawTextTags.contains kind.name = true
+      ∧ kind.name ≠ "" ∧ '<' ∉ kind.name.toList
+      ∧ ∀ c ∈ kind.name.toList, c.isAlpha = true := by
+    cases kind <;> decide
+  obtain ⟨htag, hraw, hne, hlt, halpha⟩ := hkind
+  have hstart : (startTag kind.name (String.join (attrs.map Attr.render))).toList.foldl
+      Lexer.step ⟨.data, out⟩
+      = ⟨.rawText kind.name, out ++ [.start kind.name (attrs.flatMap Attr.token)]⟩ := by
+    have hs := foldl_start (tag := kind.name) attrs (by rwa [hsafe]) out
+    rw [hsafe] at hs
+    simp only [Lexer.afterStart, hlo, hraw, ↓reduceIte] at hs
+    exact hs
+  have hren : render (.raw kind attrs body)
+      = startTag kind.name (String.join (attrs.map Attr.render))
+        ++ escapeRaw kind.name body ++ endTag kind.name := by
+    simp only [render, renderTo, endTagTo_eq, escapeRawTo_eq, escapeRaw_eq, startTagTo_eq]
+    apply String.ext
+    simp [List.append_assoc]
+  rw [hren]
+  simp only [String.toList_append, List.foldl_append, hstart]
+  have hno : NoCloseTag kind.name.toList ([] ++ (escapeRaw kind.name body).toList) := by
+    rw [List.nil_append, escapeRaw_eq, String.toList_ofList]
+    exact noCloseTag_escapeRawChars hlt body.toList
+  have hm0 : rawPending kind.name (.rawText kind.name) = some [] := by simp [rawPending]
+  obtain ⟨m', pend', out', hbody, hm', hout'⟩ := foldl_rawBody hne _ hm0 hno
+  rw [hbody]
+  have hend : (endTag kind.name).toList = '<' :: '/' :: (kind.name.toList ++ ['>']) := by
+    simp [endTag]
+  rw [hend, List.foldl_cons, step_lt_of_rawPending hm', List.foldl_cons]
+  have h2 : Lexer.step ⟨.rawTextLt kind.name, out' ++ pend'.map .char⟩ '/'
+      = ⟨.rawTextEnd kind.name [], out' ++ pend'.map .char⟩ := by
+    simp [Lexer.step]
+  rw [h2, List.foldl_append, foldl_rawTextEnd halpha]
+  simp only [List.nil_append, List.foldl_cons, List.foldl_nil, Lexer.step, String.ofList_toList,
+    hlo, beq_self_eq_true, ↓reduceIte, hout']
+  simp [tokens, List.append_assoc]
+
+mutual
+
+private theorem foldl_renderText : ∀ (page : Html) (out : List Token),
+    (renderText page).toList.foldl Lexer.step ⟨.data, out⟩ = ⟨.data, out ++ tokensText page⟩
+  | .text s, out => by
+    simp only [renderText, renderTextTo, tokensText]
+    exact foldl_escape s out
+  | .element .., out => by simp [renderText, renderTextTo, tokensText]
+  | .raw .., out => by simp [renderText, renderTextTo, tokensText]
+  | .fragment children, out => by
+    simp only [renderText, renderTextTo, tokensText]
+    exact foldl_renderTextAll children out
+
+private theorem foldl_renderTextAll : ∀ (pages : List Html) (out : List Token),
+    (renderTextAll pages).toList.foldl Lexer.step ⟨.data, out⟩ = ⟨.data, out ++ tokensTextAll pages⟩
+  | [], out => by simp [renderTextAll, renderTextAllTo, tokensTextAll]
+  | page :: pages, out => by
+    rw [renderTextAll_cons, String.toList_append, List.foldl_append, foldl_renderText page,
+      foldl_renderTextAll pages]
+    simp [tokensTextAll]
+
+private theorem foldl_render : ∀ (page : Html) (out : List Token),
+    page.render.toList.foldl Lexer.step ⟨.data, out⟩ = ⟨.data, out ++ page.tokens⟩
+  | .text s, out => by
+    simp only [render, renderTo, tokens]
+    exact foldl_escape s out
+  | .element tag attrs children, out => by
+    by_cases ht : isTagName (safeName tag)
+    · have start := foldl_start attrs ht
+      have finish := foldl_finish ht
+      rw [render, renderTo, tokens]
+      simp only [ht, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+      split
+      · rename_i hvoid
+        have hnotraw : rawTextTags.contains (safeName tag).toLower = false := by
+          have hdisj : ∀ t ∈ voidTags, rawTextTags.contains t = false := by decide
+          exact hdisj _ (List.contains_iff_mem.mp hvoid)
+        rw [startTagTo_eq, String.empty_append]
+        have hs := start out
+        simp only [Lexer.afterStart, hnotraw, Bool.false_eq_true, ↓reduceIte] at hs
+        exact hs
+      split
+      · rename_i hraw
+        rw [endTagTo_eq, startTagTo_eq, String.empty_append, String.toList_append, List.foldl_append]
+        have hs := start out
+        simp only [Lexer.afterStart, hraw, ↓reduceIte] at hs
+        rw [hs, foldl_finish_raw hraw]
+        simp
+      split
+      · rename_i hnotraw _
+        have hnotraw' : rawTextTags.contains (safeName tag).toLower = false := by
+          cases hr : rawTextTags.contains (safeName tag).toLower <;> simp_all
+        rw [endTagTo_eq, renderTextAllTo_eq, startTagTo_eq, String.empty_append,
+          String.toList_append, List.foldl_append, String.toList_append, List.foldl_append]
+        have hs := start out
+        simp only [Lexer.afterStart, hnotraw', Bool.false_eq_true, ↓reduceIte] at hs
+        rw [hs, foldl_renderTextAll children, finish]
+        simp
+      · rename_i hnotraw _
+        have hnotraw' : rawTextTags.contains (safeName tag).toLower = false := by
+          cases hr : rawTextTags.contains (safeName tag).toLower <;> simp_all
+        rw [endTagTo_eq, renderAllTo_eq, startTagTo_eq, String.empty_append,
+          String.toList_append, List.foldl_append, String.toList_append, List.foldl_append]
+        have hs := start out
+        simp only [Lexer.afterStart, hnotraw', Bool.false_eq_true, ↓reduceIte] at hs
+        rw [hs, foldl_renderAll children, finish]
+        simp
+    · simp only [render, renderTo, tokens, ht, Bool.not_false, ↓reduceIte]
+      exact foldl_renderAll children out
+  | .raw kind attrs body, out => foldl_raw_node kind attrs body out
+  | .fragment children, out => by
+    simp only [render, renderTo, tokens]
+    exact foldl_renderAll children out
+
+private theorem foldl_renderAll : ∀ (pages : List Html) (out : List Token),
+    (renderAll pages).toList.foldl Lexer.step ⟨.data, out⟩ = ⟨.data, out ++ tokensAll pages⟩
+  | [], out => by simp [renderAll, renderAllTo, tokensAll]
+  | page :: pages, out => by
+    rw [renderAll_cons, String.toList_append, List.foldl_append, foldl_render page,
+      foldl_renderAll pages]
+    simp [tokensAll]
+
+end
+
+/-- A browser reads every page `render` writes as the tree it was rendered from. -/
+theorem lex_render (page : Html) : lex page.render = some page.tokens := by
+  simp [lex, foldl_render page []]
+
 /-- A void element renders as its start tag, whatever children it is given. -/
 theorem render_void {tag : String} (h : voidTags.contains (safeName tag).toLower)
     (attrs : List Attr) (children : List Html) :
@@ -400,7 +866,7 @@ theorem render_void {tag : String} (h : voidTags.contains (safeName tag).toLower
   have ht : isTagName (safeName tag) := by
     rw [← isTagName_toLower]
     exact hvoid _ (List.contains_iff_mem.mp h)
-  simp [render, ht, List.contains_iff_mem.mp h]
+  simp [render, renderTo, ht, List.contains_iff_mem.mp h, startTagTo_eq]
 
 def schemeChar (c : Char) : Bool :=
   c.isAlphanum || c == '+' || c == '-' || c == '.'

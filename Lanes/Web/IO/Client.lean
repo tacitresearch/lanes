@@ -6,25 +6,21 @@ module
 
 public import Std.Async
 public import Lanes.Runtime.IO.Log
-public import Lanes.Outside.Basic
 public import Lanes.Outside.IO.Environment
-public import Lanes.Web.Http.Proxy
-public import Lanes.Web.Http.Sse
+public import Lanes.Web.Http.Client
 public import Lanes.Lib.Net.IO.Deadline
+public import Lanes.Lib.Net.IO.Pool
 public import Lanes.Lib.Net.IO.Resolve
 public import Lanes.Lib.Net.IO.Tls
-public import Lanes.Lib.Net.Url
+public import Lanes.Lib.Net.IO.Transport
 
 /-!
-The HTTP client as an adapter. A system calls another service with an output and gets the
-response, or the news that there is none, as an input. `Client.outside` is what such a service
-may do, which the checker explores; `Client.handler` does it over a socket.
+The HTTP/1.1 client and bounded keep-alive connection pool (`Http.Client` and `Http.Client.Pool`).
 
-HTTP/1.1, or HTTPS through `Tls.Session` (directly or tunneled via HTTP `CONNECT` proxy), over
-IPv4 or IPv6. One-shot calls (`exchange`) use one connection per request; `Client.Pool`
-(`Lanes/Web/IO/ClientPool.lean`) pools keep-alive connections per `(scheme, host, port, proxy)`.
-What is sent and what the bytes received mean are the pure `Request.wire` / `Request.wireKeepAlive`,
-`Proxy.connectRequest` / `Proxy.readConnectResponse`, and `Response.Reader.receive` either way.
+Runs plain TCP, direct TLS, and HTTPS tunneled via HTTP `CONNECT` proxy over IPv4 or IPv6 directly
+on `Std.Async` using `Net.Transport`, cancellable `Deadline.Slot`, and `IO.Ref Response.Reader`
+(no per-request dedicated OS threads). Pure request/response wire framing lives in
+`Lanes/Web/Http/Wire.lean`, `Lanes/Web/Http/Proxy.lean`, and `Lanes/Web/Http/Client.lean`.
 -/
 
 public section
@@ -33,136 +29,27 @@ namespace Lanes.Http.Client
 
 open Std Std.Async
 
-variable {In Out : Type}
-
-structure Call where
-  /-- An IPv4 or IPv6 address literal (unbracketed), or a DNS name resolved via `Net.resolve`. -/
-  host : String
-  port : UInt16
-  request : Request
-  scheme : Scheme := .http
-  /-- Sent as `HEAD`, whatever the request's method, and the answer read without a body. -/
-  headOnly : Bool := false
-  deriving DecidableEq, Hashable
-
-/-- A call prints as where it goes. Its headers, query and body may hold a secret: a bearer
-token, a session token, a signature. -/
-instance : Repr Call where
-  reprPrec call _ :=
-    s!"<call {repr call.request.method} {call.host}:{call.port}/{"/".intercalate call.request.path}>"
-
-/-- What the `Host` header names: the host (bracketed when an IPv6 literal), and the port when it
-is not the scheme's. -/
-def Call.authority (call : Call) : String :=
-  let host := if call.host.contains ':' && !call.host.startsWith "[" then "[" ++ call.host ++ "]" else call.host
-  if call.port == (if call.scheme == .https then 443 else 80) then host
-  else host ++ ":" ++ toString call.port
-
-/-- A call to the origin `url` names, `http://host[:port]` or `https://host[:port]` with at most a
-`/` after it, the port the scheme's when it gives none; the request carries the path. -/
-def Call.at (url : String) (request : Request) : Option Call := do
-  let u ← Url.parse url
-  let scheme ← match u.scheme with
-    | some s =>
-      if s == "http" then some Scheme.http
-      else if s == "https" then some Scheme.https
-      else none
-    | none => none
-  let a ← u.authority
-  unless a.userinfo.isNone && (u.path == "" || u.path == "/") && u.query.isNone
-      && u.fragment.isNone do none
-  let host ← match a.host with
-    | .ip (.v4 n) => some (String.ofList (Ip.print4 n.val))
-    | .ip (.v6 n) => some (String.ofList (Ip.print6 n.val))
-    | .name s => if s.isEmpty || s.contains '%' then none else some s
-  let port ← match a.port.filter (· != "") with
-    | none => some (if scheme == .https then 443 else 80)
-    | some digits => digits.toNat?.filter (fun n => 0 < n && n < 65536) |>.map (·.toUInt16)
-  return { host, port, request, scheme }
-
-/-- Which outputs are calls and which inputs answer them. `none` for a response means there was
-none: the service could not be reached, took too long, or answered what is not HTTP. -/
-structure Port (In Out : Type) where
-  called : Out → Option (Nat × Call)
-  reply : (call : Nat) → Option Response → In
-  replied : In → Option Nat
-
-/-- What a service may do: answer a call that is open, once, with any response or with none. It
-may also never answer, so whoever calls keeps its own deadline. It remembers the open calls. -/
-@[expose] def outside (port : Port In Out) : Outside In Out (List Nat) where
-  init := []
-  allow calls x :=
-    match port.replied x with
-    | some call => if call ∈ calls then some (calls.erase call) else none
-    | none => none
-  observe calls out :=
-    match port.called out with
-    | some (call, _) => call :: calls
-    | none => calls
-
 /-- Read `HTTPS_PROXY` / `https_proxy` and `NO_PROXY` / `no_proxy` from the process environment
 once at startup and pass the result in `Config.proxy`. Returns `.error` if a proxy
 variable is set to a malformed or unsupported URL instead of silently bypassing. -/
 def Proxy.fromEnv : IO (Except String (Option Proxy)) :=
   return Proxy.ofVars (← Environment.vars ["HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy"])
 
-/-- Every limit is explicit. -/
-structure Config where
-  timeout_ms : Nat := 10000
-  maxResponseBytes : Nat := 1048576
-  /-- What an `https` server's certificate must chain to. -/
-  trust : Tls.Trust := .system
-  /-- Optional HTTP `CONNECT` proxy for `https` calls (read once via `Proxy.fromEnv`). -/
-  proxy : Option Proxy := none
-
-private def onThread {α : Type} (work : IO α) : Async α := do
-  -- Lean never updates in place a value held across an `await`, as an `Async` loop's state is.
-  match ← Async.ofIOTask (IO.asTask work (prio := .dedicated)) with
-  | .ok a => return a
-  | .error e => throw e
-
-private def recvNow (socket : TCP.Socket.Client) : IO (Option ByteArray) := do
-  -- An `Async` run by `.block` whose result is discarded may not wait (issue #583).
-  match ← IO.wait (← socket.native.recv? 65536).result? with
-  | some (.ok arrived) => return arrived
-  | some (.error e) => throw e
-  | none => throw (IO.userError "the read was dropped")
-
-private def sendNow (socket : TCP.Socket.Client) (bytes : ByteArray) : IO Unit := do
-  if bytes.isEmpty then return
-  match ← IO.wait (← socket.native.send #[bytes]).result? with
-  | some (.ok ()) => return
-  | some (.error e) => throw e
-  | none => throw (IO.userError "the send was dropped")
-
-private def converse (socket : TCP.Socket.Client) (address : Std.Net.SocketAddress)
-    (request : ByteArray)
-    (read : Response.Reader → ByteArray → Bool → Reading Response × Response.Reader) :
-    Async (Option Response) := do
-  socket.connect address
-  socket.send request
-  onThread do
-    let mut reader : Response.Reader := {}
-    repeat
-      let arrived ← recvNow socket
-      let (reading, now) := read reader (arrived.getD .empty) arrived.isNone
-      reader := now
-      if let .done answer := reading then
-        return answer
-    return none
-
-/-- Send `CONNECT` over a connected TCP socket and read the proxy's response head on the current
-OS thread (inside `onThread`). Returns any bytes received past `\r\n\r\n`. -/
-def establishTunnelIO (socket : TCP.Socket.Client) (connectBytes : ByteArray)
-    (limit : Nat) : IO ByteArray := do
-  sendNow socket connectBytes
-  let mut received := ByteArray.empty
+/-- Send `CONNECT` over a connected TCP socket and read the proxy's response head asynchronously.
+Returns any bytes received past `\r\n\r\n`. -/
+def establishTunnel (socket : TCP.Socket.Client) (connectBytes : ByteArray)
+    (limit : Nat) : Async ByteArray := do
+  socket.send connectBytes
+  let received ← IO.mkRef ByteArray.empty
   repeat
-    let arrived ← recvNow socket
+    let arrived ← socket.recv? 65536
     let ended := arrived.isNone
-    if let some chunk := arrived then
-      received := received ++ chunk
-    match Proxy.readConnectResponse limit received ended with
+    let reading ← received.modifyGet fun buf =>
+      let buf' := match arrived with
+        | some chunk => buf ++ chunk
+        | none => buf
+      (Proxy.readConnectResponse limit buf' ended, buf')
+    match reading with
     | .more => pure ()
     | .done (.established _ rest) => return rest
     | .done (.rejected status) =>
@@ -171,55 +58,80 @@ def establishTunnelIO (socket : TCP.Socket.Client) (connectBytes : ByteArray)
       throw (IO.userError "proxy CONNECT response was malformed")
   throw (IO.userError "proxy CONNECT ended without response")
 
-/-- Over TLS on an already-connected socket: the handshake, the request, then what is decrypted
-until the answer is whole. Only the server's `close_notify` ends the response: a connection that
-ends without it may have been cut by an attacker, so a response framed by its end is then no
-answer. -/
-private def converseTlsConnected (socket : TCP.Socket.Client) (initial : ByteArray)
-    (request : ByteArray) (session : Tls.Session)
-    (read : Response.Reader → ByteArray → Bool → Reading Response × Response.Reader) :
+private def joinChunks (base : ByteArray) (revChunks : List ByteArray) (total : Nat) : ByteArray :=
+  if revChunks.isEmpty then base
+  else
+    let out := ByteArray.emptyWithCapacity total
+    let out := out ++ base
+    revChunks.reverse.foldl (fun acc c => acc ++ c) out
+
+private def canDefer (seen : Response.Seen) (ended : Bool) (total limit : Nat) : Bool :=
+  if ended || limit < total then false
+  else match seen with
+    | .length stop => total < stop
+    | .toEnd => true
+    | .head _ _ | .chunks _ | .trailer _ _ => false
+
+private def readResponse (transport : Net.Transport) (body : Bool) (limit : Nat) :
     Async (Option Response) := do
-  unless initial.isEmpty do session.feed initial
-  let flush : Async Unit := do
-    let out ← session.take
-    unless out.isEmpty do socket.send out
+  let mut reader : Response.Reader := {}
+  let mut pending : List ByteArray := []
+  let mut total : Nat := 0
+  let read := Response.Reader.receive body limit
   repeat
-    let done ← session.handshake
-    flush
-    if done then break
-    let some arrived ← socket.recv? 65536 | return none
-    session.feed arrived
-  session.write request
-  flush
-  onThread do
-    let mut reader : Response.Reader := {}
-    repeat
-      let arrived ← recvNow socket
-      if let some bytes := arrived then session.feed bytes
-      let piece ← session.readAll
-      sendNow socket (← session.take)
-      let (reading, now) := read reader piece (← session.closed)
-      reader := now
-      if let .done answer := reading then
-        match ← (do session.shutdown; sendNow socket (← session.take)).toBaseIO with
-        | .ok () | .error _ => pure ()
-        return answer
-      if arrived.isNone then return none
-    return none
+    let arrived ← transport.recv? 65536
+    let piece := arrived.getD .empty
+    let ended := arrived.isNone || (← transport.isTlsClosed)
+    unless piece.isEmpty do
+      pending := piece :: pending
+      total := total + piece.size
+    if !canDefer reader.seen ended total limit then
+      let received := joinChunks reader.received pending total
+      pending := []
+      let (reading, nextReader) := read ⟨received, reader.seen⟩ .empty ended
+      reader := nextReader
+      match reading with
+      | .done answer => return answer
+      | .more =>
+        if arrived.isNone then return none
+    else if arrived.isNone then
+      return none
+  return none
 
-private def converseTls (socket : TCP.Socket.Client) (address : Std.Net.SocketAddress)
-    (request : ByteArray) (session : Tls.Session)
-    (read : Response.Reader → ByteArray → Bool → Reading Response × Response.Reader) :
-    Async (Option Response) := do
-  socket.connect address
-  converseTlsConnected socket .empty request session read
+private def readResponseKeepAlive (transport : Net.Transport) (body : Bool) (limit : Nat) :
+    Async (Option (Response × Bool) × Bool) := do
+  let mut reader : Response.Reader := {}
+  let mut pending : List ByteArray := []
+  let mut total : Nat := 0
+  let mut gotAny := false
+  let read := Response.Reader.receiveKeepAlive body limit
+  repeat
+    let arrived ← transport.recv? 65536
+    let piece := arrived.getD .empty
+    unless piece.isEmpty do
+      gotAny := true
+      pending := piece :: pending
+      total := total + piece.size
+    let ended := arrived.isNone || (← transport.isTlsClosed)
+    if !canDefer reader.seen ended total limit then
+      let received := joinChunks reader.received pending total
+      pending := []
+      let (reading, nextReader) := read ⟨received, reader.seen⟩ .empty ended
+      reader := nextReader
+      match reading with
+      | .done answer => return (answer, gotAny)
+      | .more =>
+        if arrived.isNone then return (none, gotAny)
+    else if arrived.isNone then
+      return (none, gotAny)
+  return (none, gotAny)
 
-/-- Make one call: its response, or why there is none by the deadline (the address not found, the
-connection, proxy tunnel, or handshake refused, with OpenSSL's reason, no whole answer, or the
-time run out). The socket is closed whoever wins (`Async.within`): that fails what a call given up
-on still waits for, and ends its task. -/
+/-- Make one call on a fresh connection: its response, or why there is none by the deadline (the
+address not found, the connection, proxy tunnel, or handshake refused, with OpenSSL's reason, no
+whole answer, or the time run out). -/
 def exchangeExplained (call : Call) (config : Config) : Async (Except String Response) := do
-  let wire := if call.headOnly then call.request.wireHead else call.request.wire
+  let isHead := call.headOnly || call.request.method == .head
+  let wire := if isHead then call.request.wireHead else call.request.wire
   let some request := wire call.authority | return .error "the request cannot be written"
   let activeProxy := Proxy.route config.proxy call.scheme call.host call.port
   let connectBytes? ← match activeProxy with
@@ -228,80 +140,306 @@ def exchangeExplained (call : Call) (config : Config) : Async (Except String Res
       match Proxy.connectRequest call.host call.port proxy.credentials with
       | some bytes => pure (some (proxy, bytes))
       | none => return .error "the proxy CONNECT request cannot be written"
-  let read := Response.Reader.receive (!call.headOnly) config.maxResponseBytes
   let socket ← TCP.Socket.Client.mk
-  let attempt : Async (Except String Response) := do
-    let res ← observing do
-      let answer ← match connectBytes? with
-        | some (proxy, connectBytes) =>
-          let some address ← Net.resolve proxy.host proxy.port
-            | return .error s!"no address for proxy {proxy.host}"
-          socket.connect address
-          let limit := min config.maxResponseBytes Proxy.connectMaxHeadBytes
-          let leftover ← onThread (establishTunnelIO socket connectBytes limit)
-          converseTlsConnected socket leftover request (← Tls.Session.start config.trust call.host) read
-        | none =>
-          let some address ← Net.resolve call.host call.port
-            | return .error s!"no address for {call.host}"
-          match call.scheme with
-          | .http => converse socket address request read
-          | .https =>
-            converseTls socket address request (← Tls.Session.start config.trust call.host) read
-      return match answer with
-        | none => .error "the connection ended without a whole answer"
-        | some r => .ok r
-    match res with
-    | .ok r => pure r
-    | .error e => pure (.error (toString e))
-  try return (← Async.within config.timeout_ms attempt).getD (.error "no answer by the deadline")
-  finally socket.close
+  let baseTransport ← Net.Transport.ofPlain socket
+  let transportRef ← IO.mkRef baseTransport
+  let timedOut ← IO.mkRef false
+  let deadline ← Deadline.Slot.new
+  let onTimeout : BaseIO Unit := do
+    timedOut.set true
+    baseTransport.closeSocket
+  if !(← deadline.arm config.timeout_ms onTimeout) then
+    baseTransport.closeSocket
+    return .error "no answer by the deadline"
+  let res ← observing do
+    let transport ← match connectBytes? with
+      | some (proxy, connectBytes) =>
+        let some address ← Net.resolve proxy.host proxy.port
+          | throw (IO.userError s!"no address for proxy {proxy.host}")
+        socket.connect address
+        let limit := min config.maxResponseBytes Proxy.connectMaxHeadBytes
+        let leftover ← establishTunnel socket connectBytes limit
+        baseTransport.upgradeTrust config.trust call.host leftover
+      | none =>
+        let some address ← Net.resolve call.host call.port
+          | throw (IO.userError s!"no address for {call.host}")
+        socket.connect address
+        match call.scheme with
+        | .http => pure baseTransport
+        | .https => baseTransport.upgradeTrust config.trust call.host
+    transportRef.set transport
+    transport.send request
+    let answer ← readResponse transport (!isHead) config.maxResponseBytes
+    return answer
+  let late ← deadline.finish
+  let finalTransport ← transportRef.get
+  match res, late || (← timedOut.get) with
+  | _, true =>
+    finalTransport.closeSocket
+    return .error "no answer by the deadline"
+  | .ok (some r), false =>
+    finalTransport.close
+    return .ok r
+  | .ok none, false =>
+    finalTransport.closeSocket
+    return .error "the connection ended without a whole answer"
+  | .error e, false =>
+    finalTransport.closeSocket
+    return .error (toString e)
 
 /-- Make one call: its response, or `none` if there is none by the deadline. -/
 def exchange (call : Call) (config : Config) : Async (Option Response) :=
   (·.toOption) <$> exchangeExplained call config
 
-/-- One request to a server on this machine, for tests: its response, or an error that says why
-there is none. -/
-def fetch (port : UInt16) (request : Request) (config : Config := {}) (host := "127.0.0.1") :
-    IO Response := do
-  match ← (exchangeExplained { host, port, request } config).block with
-  | .ok response => return response
-  | .error why => throw (IO.userError s!"lanes: no response from {host}:{port} to {request.target}: {why}")
+/-! ## Bounded per-origin HTTP/1.1 keep-alive connection pool -/
 
-/-- A stream of events from a server on this machine, for tests: the events read once `enough`
-holds of them, or when the server ends the stream, or at the deadline. `onEvent` is run on each
-event, in order, as it arrives and while the stream stays open, so that a test can act on what
-the stream said and read what the stream says next; the deadline counts its time too. -/
-def events (port : UInt16) (request : Request) (enough : List Sse.Event → Bool)
-    (timeout_ms : Nat := 5000) (host := "127.0.0.1")
-    (onEvent : Sse.Event → Async Unit := fun _ => pure ()) : IO (List Sse.Event) := do
-  let some addr := Std.Net.IPv4Addr.ofString host | return []
-  let some bytes := request.wire host | return []
+private structure PooledConn where
+  transport : Net.Transport
+  reusable : IO.Ref Bool
+  lastUsed_ms : IO.Ref Nat
+  uses : IO.Ref Nat
+
+/-- A closeable, bounded per-origin HTTP/1.1 keep-alive connection pool. -/
+structure Pool where
+  private mk ::
+  config : PoolConfig
+  private runners : IO.Ref (Std.HashMap EndpointKey (Lanes.Pool.Runner PooledConn))
+  private order : IO.Ref (List EndpointKey)
+  private closed : IO.Ref Bool
+  private trusted : IO.Ref (Option Tls.Trusted)
+
+namespace Pool
+
+private def closeConn (c : PooledConn) : Async Unit := do
+  c.reusable.set false
+  c.transport.close
+
+private def isConnReusable (idle_ms : Nat) (c : PooledConn) : BaseIO Bool := do
+  unless ← c.reusable.get do return false
+  let now ← IO.monoMsNow
+  let last ← c.lastUsed_ms.get
+  return now - last ≤ idle_ms
+
+private def loadTrusted (pool : Pool) : Async Tls.Trusted := do
+  if let some t ← pool.trusted.get then return t
+  match ← Async.ofIOTask (IO.asTask (Tls.Trusted.load pool.config.client.trust)) with
+  | .ok t =>
+    pool.trusted.set (some t)
+    return t
+  | .error e => throw e
+
+private def openConn (pool : Pool) (key : EndpointKey) : Async (Option PooledConn) := do
+  let cfg := pool.config.client
   let socket ← TCP.Socket.Client.mk
-  let received ← IO.mkRef ByteArray.empty
-  let read : Async Unit := do
-    socket.connect (.v4 ⟨addr, port⟩)
-    socket.send bytes
-    let mut told := 0
-    repeat
-      let some more ← socket.recv? 65536 | break
-      received.modify (· ++ more)
-      let events := Sse.received (← received.get)
-      for e in events.drop told do onEvent e
-      told := events.length
-      if enough events then break
-  try
-    let reading ← (Async.within timeout_ms (discard (observing read))).asTask
-    discard <| IO.ofExcept (← IO.wait reading)
-  finally discard socket.close.toBaseIO
-  return Sse.received (← received.get)
+  let base ← Net.Transport.ofPlain socket
+  let timedOut ← IO.mkRef false
+  let deadline ← Deadline.Slot.new
+  let onTimeout : BaseIO Unit := do
+    timedOut.set true
+    base.closeSocket
+  if !(← deadline.arm cfg.timeout_ms onTimeout) then
+    base.closeSocket
+    return none
+  let opened ← observing do
+    match key.proxy with
+    | some proxy =>
+      let some connectBytes := Proxy.connectRequest key.host key.port proxy.credentials
+        | throw (IO.userError s!"cannot write proxy CONNECT for {key.host}:{key.port}")
+      let some address ← Net.resolve proxy.host proxy.port
+        | throw (IO.userError s!"no address for proxy {proxy.host}")
+      socket.connect address
+      let limit := min cfg.maxResponseBytes Proxy.connectMaxHeadBytes
+      let leftover ← establishTunnel socket connectBytes limit
+      let trusted ← loadTrusted pool
+      base.upgradeTrusted trusted key.host leftover
+    | none =>
+      let some address ← Net.resolve key.host key.port
+        | throw (IO.userError s!"no address for {key.host}")
+      socket.connect address
+      match key.scheme with
+      | .http => pure base
+      | .https =>
+        let trusted ← loadTrusted pool
+        base.upgradeTrusted trusted key.host
+  let late ← deadline.finish
+  match opened, late || (← timedOut.get) with
+  | .ok transport, false =>
+    let now ← IO.monoMsNow
+    return some {
+      transport
+      reusable := ← IO.mkRef true
+      lastUsed_ms := ← IO.mkRef now
+      uses := ← IO.mkRef 0 }
+  | .ok _, true | .error _, _ =>
+    base.closeSocket
+    return none
 
-/-- The call with `key` in `header`, by default `Idempotency-Key`, the header Stripe reads,
-unless it has one. A key already in the call comes first: the application chose it from its own
-data, and its own retries, and its own calls made outside the adapter, carry it too. -/
-def Call.keyed (key : String) (call : Call) (header := "Idempotency-Key") : Call :=
-  if (headerValue? call.request.headers header).isSome then call
-  else { call with request := { call.request with
-    headers := call.request.headers ++ [(header, key)] } }
+private def runnerFor (pool : Pool) (key : EndpointKey) :
+    Async (Option (Lanes.Pool.Runner PooledConn)) := do
+  if ← pool.closed.get then return none
+  if let some r := (← pool.runners.get)[key]? then
+    return some r
+  let maxHosts := max 1 pool.config.hosts_max
+  let runner ← Lanes.Pool.Runner.new
+    pool.config.perHost
+    (openConn pool key)
+    (isConnReusable pool.config.idle_ms)
+    closeConn
+  let (chosen, inserted) ← pool.runners.modifyGet fun m =>
+    match m[key]? with
+    | some existing => ((existing, false), m)
+    | none => ((runner, true), m.insert key runner)
+  if !inserted then
+    background runner.close
+  else
+    let drop ← pool.order.modifyGet fun ord =>
+      let ord := ord ++ [key]
+      if ord.length > maxHosts then
+        match ord with
+        | oldest :: rest => (some oldest, rest)
+        | [] => (none, [])
+      else (none, ord)
+    if let some oldKey := drop then
+      if let some oldRunner ← pool.runners.modifyGet fun m => (m[oldKey]?, m.erase oldKey) then
+        background oldRunner.close
+  if ← pool.closed.get then
+    pool.runners.modify (·.erase key)
+    background chosen.close
+    return none
+  return some chosen
+
+private inductive ExchangeOutcome where
+  | ok (response : Response)
+  | expiredIdle
+  | stale
+  | err (reason : String)
+
+private def exchangeOn (cfg : Config) (remaining_ms : Nat) (conn : PooledConn)
+    (wireBytes : ByteArray) (body : Bool) : Async ExchangeOutcome := do
+  let reused := (← conn.uses.get) > 0
+  if reused && !(← conn.reusable.get) then
+    return .expiredIdle
+  if remaining_ms == 0 then
+    return .err "no answer by the deadline"
+  let timedOut ← IO.mkRef false
+  let deadline ← Deadline.Slot.new
+  let onTimeout : BaseIO Unit := do
+    timedOut.set true
+    conn.transport.closeSocket
+  if !(← deadline.arm remaining_ms onTimeout) then
+    conn.reusable.set false
+    conn.transport.closeSocket
+    return .err "no answer by the deadline"
+  let res ← observing do
+    conn.transport.send wireBytes
+    readResponseKeepAlive conn.transport body cfg.maxResponseBytes
+  let late ← deadline.finish
+  let expired := late || (← timedOut.get)
+  match res with
+  | .ok (some (resp, keep), _) =>
+    let finished_ms ← IO.monoMsNow
+    conn.lastUsed_ms.set finished_ms
+    conn.uses.modify (· + 1)
+    if !keep || expired then
+      conn.reusable.set false
+    return .ok resp
+  | .ok (none, gotAny) =>
+    conn.reusable.set false
+    if expired then return .err "no answer by the deadline"
+    if reused && !gotAny then return .stale
+    return .err "the connection ended without a whole answer"
+  | .error e =>
+    conn.reusable.set false
+    if expired then return .err "no answer by the deadline"
+    if reused then return .stale
+    return .err (toString e)
+
+/-- Create a new bounded per-origin keep-alive HTTP/1.1 connection pool. -/
+def new (config : PoolConfig := {}) : BaseIO Pool := do
+  return {
+    config
+    runners := ← IO.mkRef {}
+    order := ← IO.mkRef []
+    closed := ← IO.mkRef false
+    trusted := ← IO.mkRef none }
+
+/-- Close all origin pools and their idle connections; in-flight connections close on check-in. -/
+def close (pool : Pool) : Async Unit := do
+  pool.closed.set true
+  let all ← pool.runners.modifyGet fun m => (m.toList, {})
+  pool.order.set []
+  for (_, r) in all do
+    r.close
+
+private def runOnce (pool : Pool) (runner : Lanes.Pool.Runner PooledConn)
+    (remaining : BaseIO Nat) (wireBytes : ByteArray) (body : Bool) : Async ExchangeOutcome := do
+  let left ← remaining
+  if left == 0 then return .err "no answer by the deadline"
+  match ← runner.withSession left fun conn => do
+      let now ← IO.monoMsNow
+      if (← conn.uses.get) > 0 && now - (← conn.lastUsed_ms.get) > pool.config.idle_ms then
+        conn.reusable.set false
+        return ExchangeOutcome.expiredIdle
+      let leftNow ← remaining
+      exchangeOn pool.config.client leftNow conn wireBytes body with
+  | .ok outcome => return outcome
+  | .error .full => return .err "connection pool is full"
+  | .error .timeout => return .err "no answer by the deadline"
+  | .error .unavailable => return .err "could not open connection"
+
+private def runFresh (pool : Pool) (runner : Lanes.Pool.Runner PooledConn)
+    (remaining : BaseIO Nat) (wireBytes : ByteArray) (body : Bool) : Async ExchangeOutcome := do
+  let maxIdleSkips := max 1 pool.config.perHost.max
+  let mut outcome := ExchangeOutcome.expiredIdle
+  for _ in [0:maxIdleSkips + 1] do
+    outcome ← runOnce pool runner remaining wireBytes body
+    match outcome with
+    | .expiredIdle => pure ()
+    | .ok _ | .stale | .err _ => break
+  return outcome
+
+/-- Send one HTTP/1.1 call using a pooled keep-alive connection within one total deadline budget
+(`timeout_ms`, defaulting to `pool.config.client.timeout_ms`). Expired idle connections are
+replaced before sending; a reused connection closed by the peer after send is retried once only
+for safe requests (`GET`, `OPTIONS`, `HEAD`). -/
+def exchangeExplained (pool : Pool) (call : Call) (timeout_ms : Option Nat := none) :
+    Async (Except String Response) := do
+  let budget_ms := timeout_ms.getD pool.config.client.timeout_ms
+  let start_ms ← IO.monoMsNow
+  let remaining : BaseIO Nat := do
+    let elapsed := (← IO.monoMsNow) - start_ms
+    return budget_ms - elapsed
+  let isHead := call.headOnly || call.request.method == .head
+  let wire := if isHead then call.request.wireHeadKeepAlive else call.request.wireKeepAlive
+  let some wireBytes := wire call.authority | return .error "the request cannot be written"
+  let activeProxy := Proxy.route pool.config.client.proxy call.scheme call.host call.port
+  if let some proxy := activeProxy then
+    if (Proxy.connectRequest call.host call.port proxy.credentials).isNone then
+      return .error "the proxy CONNECT request cannot be written"
+  let key : EndpointKey := {
+    scheme := call.scheme
+    host := call.host
+    port := call.port
+    proxy := activeProxy }
+  let some runner ← runnerFor pool key | return .error "connection pool is closed"
+  match ← runFresh pool runner remaining wireBytes (!isHead) with
+  | .ok resp => return .ok resp
+  | .err reason => return .error reason
+  | .expiredIdle => return .error "no fresh connection available"
+  | .stale =>
+    if isSafeToRetry call then
+      match ← runFresh pool runner remaining wireBytes (!isHead) with
+      | .ok resp => return .ok resp
+      | .err reason => return .error reason
+      | .expiredIdle | .stale => return .error "the connection ended without a whole answer"
+    else
+      return .error "the pooled connection closed before answering"
+
+/-- Send one HTTP/1.1 call using a pooled keep-alive connection; `none` on failure or timeout. -/
+def exchange (pool : Pool) (call : Call) (timeout_ms : Option Nat := none) :
+    Async (Option Response) :=
+  (·.toOption) <$> pool.exchangeExplained call timeout_ms
+
+end Pool
 
 end Lanes.Http.Client

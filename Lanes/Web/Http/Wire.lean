@@ -48,7 +48,7 @@ def fields (r : Request) (host : String) : List (String × String) :=
 
 def head (r : Request) (host : String) : List String :=
   let method := match r.method with
-    | .get => "GET" | .post => "POST" | .put => "PUT" | .patch => "PATCH" | .delete => "DELETE" | .options => "OPTIONS"
+    | .get => "GET" | .head => "HEAD" | .post => "POST" | .put => "PUT" | .patch => "PATCH" | .delete => "DELETE" | .options => "OPTIONS"
   (method ++ " " ++ r.target ++ " HTTP/1.1")
     :: (r.fields host).map fun (name, value) => name ++ ": " ++ value
 
@@ -239,7 +239,7 @@ theorem fieldsKeepAlive_framing (r : Request) (host : String) :
 
 def headKeepAlive (r : Request) (host : String) : List String :=
   let method := match r.method with
-    | .get => "GET" | .post => "POST" | .put => "PUT" | .patch => "PATCH" | .delete => "DELETE" | .options => "OPTIONS"
+    | .get => "GET" | .head => "HEAD" | .post => "POST" | .put => "PUT" | .patch => "PATCH" | .delete => "DELETE" | .options => "OPTIONS"
   (method ++ " " ++ r.target ++ " HTTP/1.1")
     :: (r.fieldsKeepAlive host).map fun (name, value) => name ++ ": " ++ value
 
@@ -667,19 +667,21 @@ theorem keepAlive_not_toEnd {ended http11 : Bool} {status : Nat}
 /-- Incremental reader returning `(response, reusable)` once the response is complete. -/
 def Reader.receiveKeepAlive (body : Bool) (limit : Nat) (reader : Reader) (piece : ByteArray)
     (ended : Bool) : Reading (Response × Bool) × Reader :=
-  let (reading, reader') := reader.receive body limit piece ended
-  match reading with
-  | .more => (.more, reader')
-  | .done none => (.done none, reader')
-  | .done (some resp) =>
-    let raw := if body then readFrom reader'.received ended (reader'.received.size + 1) 0
-               else readHeadFrom reader'.received (reader'.received.size + 1) 0
-    let reusable := match raw with
-      | .done (some (_, stop)) =>
-        let http11 := finalHttp11 reader'.received (reader'.received.size + 1) 0
-        keepAlive body ended http11 resp.status resp.headers stop reader'.received.size
-      | .done none | .more => false
-    (.done (some (resp, reusable)), reader')
+  let received := reader.received ++ piece
+  match if ended || limit < received.size then none else look body received reader.seen with
+  | some seen => (.more, ⟨received, seen⟩)
+  | none =>
+    let raw := if body then readFrom received ended (received.size + 1) 0
+               else readHeadFrom received (received.size + 1) 0
+    let reading := match raw with
+      | .done (some (resp, stop)) =>
+        if stop ≤ limit then
+          let http11 := finalHttp11 received (received.size + 1) 0
+          .done (some (resp, keepAlive body ended http11 resp.status resp.headers stop received.size))
+        else .done none
+      | .done none => .done none
+      | .more => if ended || limit < received.size then .done none else .more
+    (reading, ⟨received, reader.seen⟩)
 
 end Response
 

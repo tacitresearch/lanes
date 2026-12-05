@@ -155,6 +155,7 @@ namespace Route
 variable {α : Type}
 
 def get (path : Path α) : Route α := ⟨.get, path⟩
+def head (path : Path α) : Route α := ⟨.head, path⟩
 def post (path : Path α) : Route α := ⟨.post, path⟩
 def put (path : Path α) : Route α := ⟨.put, path⟩
 def patch (path : Path α) : Route α := ⟨.patch, path⟩

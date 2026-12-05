@@ -3,6 +3,7 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
+import Lanes.Testing
 import LanesTests.Live
 import LanesTests.Tls
 
@@ -392,7 +393,7 @@ def interims : List Response :=
 
 def roundTrip (r : Response) : Bool :=
   let framed := { r with
-    headers := ("content-length", toString r.body.size) :: Response.lowered r.headers }
+    headers := r.wireOwnLowered ++ Response.lowered r.headers }
   let toEnd := r.wireToEnd
   wholeOnlyAtEnd r.wire framed && wholeOnlyAtEnd (r.wireAfter interims) framed
     && (r.status == 204 || r.status == 304
@@ -550,7 +551,8 @@ def proxyTests : List (String × Bool) :=
       let p : Client.Proxy := {
         host := "proxy.corp", port := 8080
         noProxy := ["localhost", ".corp.internal", "example.org", "127.0.0.1", "::1",
-          "10.0.0.0/8", "192.168.0.0/16", "fd00::/8", "app.local:8443", "[::1]:9443"] }
+          "10.0.0.0/8", "192.168.0.0/16", "fd00::/8", "[2001:db8::]/32",
+          "[10.1.0.0]/16", "app.local:8443", "[::1]:9443"] }
       let wild : Client.Proxy := { host := "proxy.corp", port := 8080, noProxy := ["*"] }
       let wildPort : Client.Proxy := { host := "proxy.corp", port := 8080, noProxy := ["*:443"] }
       p.bypasses "localhost"
@@ -568,6 +570,8 @@ def proxyTests : List (String × Bool) :=
         && !p.bypasses "127.0.0.2"
         && p.bypasses "::1"
         && p.bypasses "0:0:0:0:0:0:0:1"
+        && p.bypasses "2001:db8::1"
+        && !p.bypasses "2001:db9::1"
         && p.bypasses "10.20.30.40"
         && !p.bypasses "11.0.0.1"
         && p.bypasses "192.168.42.1"

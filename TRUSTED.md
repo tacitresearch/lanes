@@ -26,43 +26,46 @@ every executable.
 
 Trusted of every C file (`native/`):
 
-- It declares OpenSSL's functions and constants as the linked OpenSSL 4.1.0 does: eight
-  functions in `native/verify.c`, seventeen in `native/lanes.c`, ten and two constants in
-  `native/aead.c`, and those of `native/tls.c`. `scripts/tls-declarations.py` checks them in CI against the system's
-  headers only (3.0 on Ubuntu 24.04, which lacks `OSSL_PARAM_clear_free`). So a declaration
-  that 4.1 changed and 3.0 did not would pass.
+- It declares OpenSSL's functions and constants in `native/ossl_abi.h` as the linked OpenSSL
+  4.1.0 does, without OpenSSL 4-removed `ENGINE *` prototypes. `scripts/tls-declarations.py`
+  checks `native/ossl_abi.h` and each C file in CI against the system's headers (3.0 on Ubuntu
+  24.04, which lacks `OSSL_PARAM_clear_free`). So a declaration that 4.1 changed and 3.0 did not
+  would pass.
 - It reads its arguments without taking them over, and frees what it makes.
 
 ### The C
 
-`native/lanes.c`, 123 lines\
-`Lanes/Lib/Crypto/Native.lean`, 84 lines
+`native/ossl_abi.h`, 164 lines\
+`native/lanes.c`, 109 lines\
+`Lanes/Lib/Crypto/Native.lean`, 99 lines\
+`Lanes/Lib/Crypto/Pbkdf2.lean`, 64 lines
 
 - **Does:** The C binds what Lean cannot express or check: OpenSSL's SHA-256, HMAC-SHA-256,
-  `CRYPTO_memcmp`, Argon2id and `RAND_bytes`.
+  PBKDF2-HMAC-SHA-256 (`PKCS5_PBKDF2_HMAC`), `CRYPTO_memcmp`, and Argon2id. `randomBytes` uses
+  Lean's `IO.getRandomBytes`.
 - **Trusted:**
-  - OpenSSL's code for those five. Its generator seeds itself from the operating system and is
-    a CSPRNG by its documentation.
+  - OpenSSL's code for those five.
   - The C computes what its Lean reference does (`Sha256.reference`, `Hmac.reference`,
-    `Bytes.sameReference`). Theorems are about the reference, and hold
-    of the binary only as far as the C computes the same.
+    `Pbkdf2.deriveReference`, `Bytes.sameReference`). Theorems are about the reference, and hold
+    of the binary only as far as the C computes the same. When OpenSSL returns an error (or
+    lengths exceed `INT_MAX`), SHA-256, HMAC-SHA-256, and PBKDF2 return `none` from C and fall
+    back to their pure Lean references.
   - Argon2id has no reference: that it is Argon2id is OpenSSL's. `lanes_argon2id` returns
     `Option ByteArray` (`none` when OpenSSL cannot run it or allocate the requested memory).
-  - `CRYPTO_memcmp`, SHA-256 and HMAC-SHA-256 take a time that depends on the lengths of their
-    inputs only.
-  - `randomBytes` never returns fewer bytes than asked. It throws on a request of more than
-    `INT_MAX` bytes, or when the generator cannot be seeded.
+  - `CRYPTO_memcmp`, SHA-256, HMAC-SHA-256, and PBKDF2 take a time that depends on the lengths of
+    their inputs only.
 
 ### TLS
 
-`native/tls.c`, 573 lines\
-`Lanes/Lib/Net/IO/Tls.lean`, 195 lines
+`native/tls.c`, 417 lines\
+`Lanes/Lib/Net/IO/Tls.lean`, 246 lines
 
-- **Does:** The C binds OpenSSL's TLS. A session does no IO: it is fed the bytes that arrived
-  and gives the bytes to send.
+- **Does:** The C binds OpenSSL's TLS and `stat(2)` helpers (`fileMode` and `fileStamp`). A
+  session does no IO: it is fed the bytes that arrived and gives the bytes to send.
 - **Trusted, server sessions:**
   - An identity is the certificate chain and an unencrypted private key, read once from two
-    PEM files. OpenSSL checks that the key is the certificate's. An encrypted key is refused.
+    PEM files. OpenSSL verifies that the private key matches the certificate at load time
+    (`SSL_CTX_check_private_key`). An encrypted key is refused.
   - The C asks OpenSSL for these settings. At least TLS 1.2. Of TLS 1.2's suites, only ECDHE
     with AES-GCM or ChaCha20-Poly1305. TLS 1.3's suites as OpenSSL has them. No renegotiation
     (`SSL_OP_NO_RENEGOTIATION`). ALPN `http/1.1`
@@ -72,13 +75,14 @@ Trusted of every C file (`native/`):
 - **Trusted, client sessions:**
   - OpenSSL's TLS and X.509 code.
   - The C asks OpenSSL for what it says: peer verification, the name or the address unless the
-    flag of `require` is given, SNI, at least TLS 1.2, the ALPN offer.
+    flag of `require` is given, SNI, at least TLS 1.2, no renegotiation
+    (`SSL_OP_NO_RENEGOTIATION`), the ALPN offer.
   - The server's certificate is verified against the certificates of one file: the one given,
     else the one `SSL_CERT_FILE` names, which is trusted as the environment sets it, else the
-    first of `Tls.systemFiles` there is. `lanes_tls_trusted` caches up to 32 client `SSL_CTX`
-    contexts keyed by path and file stamp (`stat` / `GetFileAttributesExA`) under a mutex
-    (`pthread_mutex_t` / `SRWLOCK`), sharing each via `SSL_CTX_up_ref` on any thread and
-    evicting stale entries when the file changes.
+    first of `Tls.systemFiles` there is. `Tls.Trusted.load` caches up to 32 client `SSL_CTX`
+    contexts in Lean (`Std.Mutex (Std.HashMap ...)`) keyed by path and file stamp
+    (`stat` / `GetFileAttributesExA`), sharing each `Trusted` handle across threads and evicting
+    stale entries when the file changes.
   - Host names, IP addresses, and PEM paths containing embedded NUL bytes are rejected before
     calling OpenSSL.
   - The certificate must be for the name called, without partial wildcards, or for the IPv4 or
@@ -97,7 +101,7 @@ Trusted of every C file (`native/`):
 
 ### The signature check
 
-`native/verify.c`, 51 lines\
+`native/verify.c`, 33 lines\
 `Lanes/Lib/Crypto/Verify.lean`, 34 lines
 
 - **Does:** The C says, with OpenSSL, whether a signature signs a message with SHA-256 under a
@@ -114,22 +118,24 @@ Trusted of every C file (`native/`):
 
 ### Authenticated encryption
 
-`native/aead.c`, 114 lines\
-`Lanes/Lib/Crypto/Aead.lean`, 85 lines
+`native/aead.c`, 120 lines\
+`Lanes/Lib/Crypto/Aead.lean`, 100 lines
 
 - **Does:** The C encrypts and decrypts with OpenSSL's AES-256-GCM and ChaCha20-Poly1305: the
   ciphertext, then a 16-byte tag.
 - **Trusted:**
   - OpenSSL's code for both, and that its time depends on the lengths of its inputs only.
-  - The C reads 32 bytes of a key and 12 of a nonce, which the types of `Aead.Key` and
-    `Aead.Nonce` give it.
+  - The C checks that the key is 32 bytes and the nonce is 12 bytes before calling OpenSSL,
+    matching the types of `Aead.Key` and `Aead.Nonce`.
   - For ChaCha20-Poly1305 the C computes what its Lean reference does
     (`Lanes/Lib/Crypto/ChaCha20Poly1305.lean`). Theorems are about the reference.
   - AES-256-GCM has no reference: that it is AES-256-GCM, that it decrypts what it encrypted
     and that the result is 16 bytes longer are OpenSSL's.
   - Decryption gives a message only when OpenSSL's check of the tag passes. A message
     shorter than a tag is refused before OpenSSL sees it.
-  - It does no IO and chooses nothing. The process ends when OpenSSL cannot encrypt.
+  - It does no IO and chooses nothing. Encryption returns `Option ByteArray` from C (`none` if
+    OpenSSL cannot seal, with `Aead.encrypt` falling back to the reference for ChaCha20-Poly1305
+    and empty for AES-256-GCM; `Aead.encrypt?` exposes the `Option`).
 - **Not tested:**
   - A message over 2^30 bytes, which goes to OpenSSL in pieces.
   - That the plaintext of a message whose tag fails is cleared before its memory is given
@@ -138,18 +144,20 @@ Trusted of every C file (`native/`):
 
 ### SQLite's binding
 
-`native/sqlite.c`, 327 lines\
+`native/sqlite.c`, 360 lines\
 `Lanes/Services/Sqlite/IO/Binding.lean`, 69 lines\
-`Lanes/Services/Sqlite/IO/Session.lean`, 62 lines
+`Lanes/Services/Sqlite/IO/Session.lean`, 66 lines
 
 - **Does:** `native/sqlite.c` binds a connection, a statement prepared on it and a run of the
   statement. `IO/Session.lean` keeps a connection's statements prepared and runs an attempt as
   `Stage.begin` and `Stage.next` say (`Lanes/Services/Sqlite/Attempt.lean`).
 - **Trusted:**
-  - The C reads its arguments without taking them over, and frees what it makes. A prepare and
-    a run hold the connection's mutex until their error is copied. A connection
-    is opened with SQLite's full mutex, so a statement may be finalized on any thread, and a
-    connection closed while statements of it live is closed when the last is finalized.
+  - The C reads its arguments without taking them over, and frees what it makes. Paths with
+    embedded NUL bytes are rejected in `lanes_sqlite_open`. Each prepared statement retains a
+    Lean reference to its owning connection (`lean_inc_ref`/`lean_dec_ref`) so the connection
+    cannot drop into `SQLITE_STATE_ZOMBIE` while a statement is live. A prepare and a run hold
+    the connection's mutex until their error is copied. A connection is opened with SQLite's full
+    mutex, so a statement may be finalized on any thread.
   - A run binds the parameters in order, steps the statement to its end, and reads each value
     as SQLite holds it: text after validating UTF-8 (invalid UTF-8 is answered `SQLITE_MISMATCH`),
     and a float, which no table Lanes declares holds,
@@ -191,24 +199,35 @@ Trusted of every C file (`native/`):
   `sqlite3.h` in it have the checksums above. The files were first taken from the same archive
   in the npm package `sqlite3` 6.0.1.
 
+### wepoll
+
+`native/wepoll/wepoll.c`, third-party: wepoll v1.5.8, SHA-256 `b89a91fa9b3b665c6d6cfaac807ed17831202187738284eb5a08514c2b4eaa3c`\
+`native/wepoll/wepoll.h`, third-party: wepoll v1.5.8, SHA-256 `20aa8653cea63caf6f234f278f5681288cd3c5c27aeab6961151b362bf5e47e1`
+
+- **Does:** `wepoll` (BSD-2-Clause, `native/wepoll/LICENSE`), an IOCP-backed `epoll` drop-in for
+  Windows, vendored as released at tag `v1.5.8` (commit `0598a791bf9cbbf480793d778930fc635b044980`)
+  and not counted in the trusted lines. Compiled and linked only on Windows (`target wepoll` in
+  `lakefile.lean`). `lake test` checks both files against these checksums.
+- **Trusted:** `wepoll` reports socket readiness via Windows IOCP as its `epoll_*` API specifies.
+
 ## Web and runtime IO
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 1425 lines\
+`Lanes/Web/IO/Cores.lean`, 1430 lines\
 `Lanes/Web/IO/Hub.lean`, 142 lines\
 `Lanes/Web/IO/WebSocket.lean`, 309 lines\
-`Lanes/Web/IO/ServerConfig.lean`, 136 lines\
-`Lanes/Lib/Net/IO/Loop.lean`, 118 lines\
+`Lanes/Web/IO/ServerConfig.lean`, 141 lines\
+`Lanes/Lib/Net/IO/Loop.lean`, 122 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
-`native/loop.c`, 992 lines
+`native/loop.c`, 1144 lines
 
 - **Does:** `Http.serveDispatch` serves on threads, each on a CPU of its own with a loop over its
   sockets, and one more that accepts, what stands behind each core's gate (`Cores.Behind`):
   typed routers (`Http.App.router`, `Http.App.routerBackend`), WebSocket connections with
   `Http.Hub` (`Http.App.websocket`, `Http.App.routerWebsocket`), and pure request handlers
   (`Http.App.respond`). The C binds
-  non-blocking TCP sockets, their readiness (epoll, kqueue, or WSAPoll) and a wake pipe. The Lean does what
+  non-blocking TCP sockets, their readiness (epoll, kqueue, or wepoll/IOCP on Windows) and a wake pipe. The Lean does what
   `Acceptor.next`, `Acceptor.decide`, `Acceptor.offered`, `Acceptor.settle`, `Conn.step`,
   `Gate.Pending.admit`, `Gate.Pending.receive`, `Gate.Pending.expire`, `Router.decide`,
   `Ops.front`, `Streaming.ask`, `Streaming.sentDue` and `Offload`'s functions
@@ -305,7 +324,7 @@ Trusted of every C file (`native/`):
 ### Serving with a store
 
 `Lanes/Web/IO/Store.lean`, 122 lines\
-`Lanes/Web/IO/Router.lean`, 437 lines
+`Lanes/Web/IO/Router.lean`, 439 lines
 
 - **Trusted:** `Db.Calls.handler` runs each call the port reads on a task of its own and hands
   its result back as an input, once. A call that throws is answered unknown. `Http.App.router`
@@ -323,7 +342,7 @@ Trusted of every C file (`native/`):
 
 ### Live routes served
 
-`Lanes/Web/IO/Live.lean`, 318 lines\
+`Lanes/Web/IO/Live.lean`, 326 lines\
 `Lanes/Web/IO/live.js`, run by the browser, which `lanes lint` does not count
 
 - **Does:** One thread steps the live machine (`Db.Live.step`) on the inputs that wait in one
@@ -374,7 +393,7 @@ Trusted of every C file (`native/`):
 
 ### The store in memory
 
-`Lanes/Web/IO/Memory.lean`, 191 lines
+`Lanes/Web/IO/Memory.lean`, 190 lines
 
 - **Trusted:**
   - Each call and each start of a program is one `modifyGet` of the one reference, of
@@ -403,7 +422,7 @@ Trusted of every C file (`native/`):
 
 ### The worker of a jobs table
 
-`Lanes/Web/IO/Jobs.lean`, 131 lines
+`Lanes/Web/IO/Jobs.lean`, 132 lines
 
 - **Trusted:**
   - An attempt's answer, or `unknown` when it throws or gives none, is handed back with the
@@ -421,38 +440,41 @@ Trusted of every C file (`native/`):
 
 ### A hint to wake one waiter
 
-`Lanes/Lib/Net/IO/Hint.lean`, 48 lines
+`Lanes/Lib/Net/IO/Hint.lean`, 68 lines
 
-- **Does:** The store in memory's `written` and PostgreSQL's listener give a hint, and one waiter,
-  such as a sequencer (`Lanes/Web/IO/Sequencer.lean`), waits for it or for its time.
-- **Trusted:** `Hint` wakes its one waiter at a hint since its last wait, or after its time; a
-  hint between the waiter's arrival and its wait is not lost, and one after its time is dropped.
+- **Does:** The store in memory's `written`, PostgreSQL's listener, S3 credential refresh, and
+  Redis subscribers give a hint, and a waiter waits for it or for a cancellable timeout.
+- **Trusted:** `Hint` wakes its waiter on a hint given before or during `wait`, or after its
+  timeout; one atomic `IO.Ref` prevents lost hints and concurrent-waiter clobbering, and a
+  cancellable `Std.Internal.UV.Timer` leaves no sleeping timer behind.
 - **Tested:** `LanesTests/Sequencer.lean`: a hint given before the wait is taken, a wait with none
-  ends after its time, and a hint is taken once.
-- **Not tested:** two waiters, which no user of it has.
+  ends after its time, a hint is taken once, and concurrent waiters both wake without clobbering.
 
 ### The sign-in's IO
 
-`Lanes/Web/IO/SignIn.lean`, 175 lines
+`Lanes/Web/IO/SignIn.lean`, 161 lines
 
 - **Trusted:**
   - It prints no secrets (only a startup warning if a shared `key` is set without `claimUsed`).
-  - It drops identity headers a client sent.
+  - When `secure = true`, `SignIn.start` rejects `http://` provider URLs so client secrets and
+    Bearer tokens are never sent in cleartext.
   - Its key (unless a shared `key` is configured) and the state of each sign-in begun are 32 random bytes.
   - It calls the URLs of the provider it was configured with.
-  - A callback's request enters only through `withIdentity`, without its query.
+  - Verified `OAuth.Identity` values are passed directly to `onIdentity` via `SignIn.routes`
+    (`Lanes/Web/IO/Router.lean`); no authorization code, token or client secret enters the system.
   - It gives each stage of `Lanes/Web/Auth/Callback.lean` what the stage before gave and the
     answer of the call it asked for, and decides nothing between them:
-    - `arrived` the provider's name, the states used as the callback arrives, and the time it
-      arrived;
-    - the token endpoint the form `arrived` gave, and `exchanged` its answer;
-    - `known` the ticket `arrived` gave, a fresh wall-clock time read after the token and key
+    - `claim` the provider's name, the states used as the callback arrives, and the wall-clock time
+      it arrived, atomically claiming the state locally (and via `claimUsed` when configured)
+      before contacting the provider's token endpoint;
+    - the token endpoint the form `claim` gave, and `exchanged` its answer;
+    - `known` the ticket `claim` gave, a fresh wall-clock time read after the token and key
       exchanges, the issuers `exchanged` named, and the keys `Keys.claim` and `Keys.put` gave
       under the provider's name;
     - the user API the URLs `Callback.next` names, in turn, until it names none, and `told`
       their answers;
-    - `done` the ticket `arrived` gave and a time read after the identity was known, followed by
-      `claimUsed` when configured so multi-instance deployments share replay protection.
+    - `finish` the ticket `claim` gave and a fresh wall-clock time read after the identity was
+      known.
   - The claim of a state and each decision on a provider's keys is one `modifyGet`.
   - A call that fails for a reason other than no answer from the provider is the server's
     `500`.
@@ -460,13 +482,13 @@ Trusted of every C file (`native/`):
   - Without a shared `key` and `claimUsed`, the key and the states used are in memory, and a
     restart refuses the callbacks of sign-ins begun before it.
 - **Not tested:** Two callbacks of one state at once, which only the `modifyGet` keeps apart; a
-  provider that does not answer; a fetch of the keys that fails while keys are held; a restart
-  between a sign-in's start and its callback. `LanesTests/OAuth.lean` runs the flow end to end
-  against a fake provider, one callback at a time.
+  fetch of the keys that fails while keys are held; a restart between a sign-in's start and its
+  callback. `LanesTests/OAuth.lean` runs the flow end to end against a fake provider, one callback
+  at a time.
 
 ### What the server tells its operators
 
-`Lanes/Web/IO/Ops.lean`, 136 lines
+`Lanes/Web/IO/Ops.lean`, 137 lines
 
 - **Trusted:** `front` answers an operator's request without handing it on, and hands every
   other request on unchanged. With nothing configured it returns what it was given, so a
@@ -474,17 +496,17 @@ Trusted of every C file (`native/`):
 
 ### The HTTP client adapter's handler
 
-`Lanes/Web/IO/Client.lean`, 307 lines\
-`Lanes/Web/IO/ClientPool.lean`, 394 lines
+`Lanes/Web/IO/Client.lean`, 445 lines
 
 - **Trusted:**
-  - Over `https` an answer is ended only by the server's `close_notify`, never by the end of
-    the connection, which an attacker can cause.
-  - A call given up on leaves no socket, task or thread behind. Each call reads its response on
-    a thread of its own, blocked on one read at a time. This rests on `close` failing the read
-    still pending, which is `Std`'s.
-  - `Client.Pool` uses per-call `Deadline.Watch` closing only the underlying socket on timeout
-    (never racing `Tls.Session`), reuses a connection only when `Response.Reader.receiveKeepAlive`
+  - Over `https`, `Net.Transport` ends an answer only on the server's `close_notify`, never on
+    a plain TCP EOF, which an attacker can cause.
+  - A call given up on leaves no socket, timer, or task behind: each call uses a cancellable
+    `Deadline.Slot` that closes only the underlying socket on timeout (never racing `Tls.Session`
+    or spawning a dedicated OS thread). This rests on `close` failing the read still pending,
+    which is `Std`'s.
+  - `Client.Pool` bounds the whole call (checkout, idle checks, exchange, and safe stale retry)
+    by one total `timeout_ms`, reuses a connection only when `Response.Reader.receiveKeepAlive`
     returns `true`, discards connections past `idle_ms`, bounds origin pools by `hosts_max`, and
     retries a peer-closed reused socket at most once and only for safe methods (`GET`, `OPTIONS`,
     `HEAD`).
@@ -498,20 +520,23 @@ Trusted of every C file (`native/`):
 
 ### A deadline, resolver, and connection pool on network work
 
-`Lanes/Lib/Net/IO/Deadline.lean`, 51 lines\
-`Lanes/Lib/Net/IO/Resolve.lean`, 60 lines\
-`Lanes/Lib/Net/IO/Pool.lean`, 155 lines
+`Lanes/Lib/Net/IO/Deadline.lean`, 175 lines\
+`Lanes/Lib/Net/IO/Resolve.lean`, 49 lines\
+`Lanes/Lib/Net/IO/Transport.lean`, 159 lines\
+`Lanes/Lib/Net/IO/Pool.lean`, 175 lines
 
 - **Trusted:**
-  - `Async.within` rests on `Std`'s race and sleep. The loser is left running, so each caller
-    closes what the work holds, whoever wins.
+  - `Async.within` and `Deadline.Slot` use cancellable `Std.Internal.UV.Timer` timers stopped in
+    `finally`, so a finished wait leaves no sleeping timer behind.
   - `Deadline.watch`, the one watcher of a connection's requests, sleeps no shorter than asked.
   - `Net.resolve` and `Net.resolveBytes` delegate IP literals to `Net.Address.of` and hostnames
     to `Std.Async.DNS.getAddrInfo`, picking via `Net.Address.preferred`.
+  - `Net.Transport` wraps a TCP socket with optional OpenSSL `Tls.Session`, checking
+    `session.closed` (`close_notify`) on TLS EOF and failing on truncation.
   - `Pool.Runner` numbers connections and clients from one counter (the premise of
     `Pool.never_again`), reports a connection opened only once it is, and on `close` refuses new
-    and waiting checkouts and closes idle and returned connections.
-    A timer that cannot be had closes the connection.
+    and waiting checkouts, closes idle and returned connections, and joins tracked connect/close
+    tasks. A timer that cannot be had closes the connection.
 
 ### Waiting for a stop signal
 
@@ -520,16 +545,29 @@ Trusted of every C file (`native/`):
 - **Trusted:** `awaitStopSignal` returns at SIGTERM, SIGINT or the end of the action it was
   given. Then it stops both waiters, so a second signal ends the process.
 
+### Wall clock and randomness
+
+`Lanes/Lib/Time/IO/Clock.lean`, 45 lines\
+`Lanes/Lib/Crypto/Random.lean`, 34 lines
+
+- **Does:** `Clock.wallMs` and `Clock.wallS` read the OS wall clock and fail closed (`IO.userError`)
+  when the clock fails or returns a non-positive timestamp; `Clock.wallMsOrZero` is reserved for
+  non-security log timestamps. `Random` wraps `IO.getRandomBytes` into `randomBytes`, `randomNat`,
+  and `randomUInt64`.
+- **Trusted:** `Std.Time.Timestamp.now` reads the OS wall clock and `IO.getRandomBytes` reads the
+  OS CSPRNG.
+- **Tested:** `LanesTests/Clock.lean`.
+
 ### Writing log lines
 
-`Lanes/Runtime/IO/Log.lean`, 77 lines
+`Lanes/Runtime/IO/Log.lean`, 71 lines
 
-- **Trusted:** A line is written whole, with its newline. The clock read is the wall clock. A
-  write that fails is dropped.
+- **Trusted:** A line is written whole, with its newline. The clock read is the wall clock
+  (`Clock.wallMsOrZero`). A write that fails is dropped.
 
 ### The clock adapter's handler
 
-`Lanes/Outside/IO/Clock.lean`, 33 lines
+`Lanes/Outside/IO/Clock.lean`, 34 lines
 
 - **Trusted:** It hands back the wall clock's time, never earlier than one it gave, nor
   earlier than the floor it was started with.
@@ -629,9 +667,9 @@ Trusted of every C file (`native/`):
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/Db.lean`, 358 lines\
+`Lanes/Services/Postgres/IO/Db.lean`, 374 lines\
 `Lanes/Services/Postgres/IO/Core.lean`, 722 lines\
-`Lanes/Services/Postgres/IO/Database.lean`, 157 lines\
+`Lanes/Services/Postgres/IO/Database.lean`, 161 lines\
 `Lanes/Services/Postgres/IO/Migration.lean`, 52 lines
 
 `IO/Db.lean` is the driver on tasks, and `IO/Core.lean` the driver on a core's loop. Both run
@@ -719,24 +757,24 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### SQLite as a store
 
-`Lanes/Services/Sqlite/IO/Database.lean`, 426 lines
+`Lanes/Services/Sqlite/IO/Database.lean`, 444 lines
 
 - **Does:** `Sqlite.Database`, the store an application's `main` gives a server for a `sqlite:`
-  URL (`LanesTests/Sqlite/Todo.lean` chooses it so; what `lanes new` writes refuses it): its connections,
-  each attempt on a free one off the thread that asked, its start, its calls and its ids. On
-  tasks an attempt runs on a thread of its own; on loops on an offload thread of the server
-  (`Cores.Seat.offload`), and the core's driver (`Database.Core`) waits out each backoff.
+  URL (`LanesTests/Sqlite/Todo.lean` chooses it so; what `lanes new` writes refuses it): its connections
+  managed by `Lanes.Pool.Runner` (bounded by `checkoutTimeout_ms`), each attempt on a free one off the
+  thread that asked, its start, its calls and its ids. On tasks an attempt runs on Lean's managed task
+  pool; on loops on an offload thread of the server (`Cores.Seat.offload`), and the core's driver
+  (`Database.Core`) waits out each backoff.
 - **Trusted:**
-  - A connection is given back only once its attempt has ended, so no two attempts share one. A
-    file's connection whose attempt threw is replaced by a new one, as it may hold a
-    transaction open.
+  - A connection is given back in `try/finally` only once its attempt has ended, so no two attempts
+    share one. A file's connection whose attempt threw or left a transaction open is returned as
+    not reusable so `Pool.Runner` closes it and opens a fresh one on demand.
   - On loops the core's driver is used by the core's thread alone. An attempt's job writes what
     it ran to a reference of its own before the core is told, and the core reads it only when
     told `done`: what it is told of the attempt is `Offloaded.classify`'s, and an attempt is
     tried again only as `Retry.next` says of that, so one that may still run is never tried
     again. An attempt still queued for a thread past its deadline is skipped and so `unknown`
-    too, though it never ran. An offload thread waits for a connection while every one is held:
-    the holders are attempts, each of which ends.
+    too, though it never ran. Checkout waits are bounded by `checkoutTimeout_ms`.
   - A file is set to write-ahead logging and `synchronous = FULL`, each answer checked at the
     connection's opening, under which SQLite has a
     commit on the disk before it answers it, so a committed write survives a restart and a
@@ -762,32 +800,34 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### The Redis client's IO
 
-`Lanes/Services/Redis/IO/Client.lean`, 286 lines\
+`Lanes/Services/Redis/IO/Client.lean`, 168 lines\
 `Lanes/Services/Redis/IO/Pool.lean`, 68 lines\
-`Lanes/Services/Redis/IO/Subscriber.lean`, 143 lines\
+`Lanes/Services/Redis/IO/Subscriber.lean`, 179 lines\
 `Lanes/Services/Redis/IO/Hub.lean`, 54 lines
 
-- **Does:** A TCP socket, TLS through `Tls.Session` when the configuration names a trust, and
-  the connection (`Redis.Conn.step`), the pool's policy (`Pool.step`) and the subscriber
-  (`Redis.Subscriber.step`) told what happened and obeyed.
+- **Does:** A TCP socket wrapped in `Net.Transport` (TLS through `Tls.Session` when
+  `TlsMode.trustFor` returns a trust: plaintext on loopback, system TLS on remote hosts by
+  default), and the connection (`Redis.Conn.step`), the pool's policy (`Pool.step`) and the
+  subscriber (`Redis.Subscriber.step`) told what happened and obeyed.
 - **Trusted:**
   - A session is used by one task at a time: `Session.exec` sends a command and reads until its
     reply, and nothing else reads the socket meanwhile.
   - Connecting and authenticating have `timeout_ms`, and each command its deadline, through
-    `Async.within`. When one passes, the connection is told `broken`, the socket is closed, and
-    the reply is `unknown`. A pool's command has its call's deadline in all, waiting for a
-    connection included.
-  - A send that fails is told as a broken socket, and so is a read that fails or gives no bytes.
+    cancellable `Deadline.Slot`. When one passes, the connection is told `broken`, the socket is
+    closed, and the reply is `unknown`. A pool's command has its call's deadline in all, waiting
+    for a connection included.
+  - A send that fails is told as a broken socket, and so is a read that fails, gives no bytes,
+    or hits TLS EOF without `close_notify`.
   - TLS uses `Tls.Session.start`: the server's certificate must chain to the trust and be for
-    `host`. From then on every byte goes through the session.
+    `host`. From then on every byte goes through `Net.Transport`.
   - The pool numbers connections and clients from one counter, so no number is used twice (the
     premise of `Pool.never_again`). A connection is handed back whatever its command does, and
     a command is not sent when checking out took the whole deadline.
   - The subscriber's one task reads its connection, sends on it and tells it, so its TLS and its
     `Conn` have one thread. A read in progress is kept across the probe's sleeps, not started
     again. It hands on what the pure subscriber answers, in order, and opens the connection
-    again after the delay it answers, until it is stopped; a stop while a connection opens
-    closes it.
+    again after the delay it answers (via cancellable `Hint.wait`), until `Handle.stop` closes
+    any connecting or active socket and joins the subscriber task.
   - A connection made by `connect` that cannot have a socket, or whose connecting throws, is
     `none`: the pool is told it failed, and the subscriber tries again.
   - `Session.exec` drops the pushes a pooled connection holds: no command the pool sends
@@ -798,8 +838,10 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### The S3 client's IO
 
-`Lanes/Services/S3/IO/Client.lean`, 88 lines
+`Lanes/Services/S3/IO/Client.lean`, 152 lines
 
+- **Does:** Runs signed S3 calls and multipart uploads over `Http.Client.Pool` (caching each
+  multipart part's slice and SHA-256 across retries).
 - **Trusted:**
   - It formats and logs no secret. `SigV4.Secret` makes that hard (it prints as `<secret>`) but
     does not prevent it.
@@ -809,11 +851,15 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### The AWS credentials' IO
 
-`Lanes/Services/S3/IO/Credentials.lean`, 159 lines
+`Lanes/Services/S3/IO/Credentials.lean`, 204 lines
 
 - **Trusted:**
-  - It ticks `S3.Refresh.step` at least once a second, and holds a fetch to its deadline on
-    the monotonic clock, which does not go back.
+  - `start` runs the initial fetch synchronously before returning and then ticks `S3.Refresh.step`
+    at least once a second via cancellable `Hint`, holding each fetch to its deadline on the
+    monotonic clock, which does not go back. `stop` wakes and joins the refresh task (`join` / `close`).
+  - `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE` takes precedence over `AWS_CONTAINER_AUTHORIZATION_TOKEN`
+    on initial load and every refresh, and is read only when a container URI is configured and static
+    keys are absent.
   - It prints nothing and keeps no value in a failure's reason.
   - It catches nothing: what the client gives or throws is a value (`observing`), classed by
     `Imds.classify`. A token file that cannot be read throws from `origin`.
@@ -823,15 +869,15 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
   - That it ticks at least once a second, and that the fetch's deadline is on the monotonic
     clock. These matter only when the wall clock is stepped, which a test cannot do.
   - The jitter it draws, which no test can tell from another draw.
-  - `origin`'s reading of the environment and the token file. A test could see it only in a
-    process started with its own environment.
+  - `origin`'s reading of the environment. A test could see it only in a process started with its
+    own environment.
 
 ## Trusted Lean
 
 ### The HTTP wire format
 
-`Lanes/Web/Http/Wire.lean`, 692 lines\
-`Lanes/Web/Http/Grammar.lean`, 72 lines
+`Lanes/Web/Http/Wire.lean`, 694 lines\
+`Lanes/Web/Http/Grammar.lean`, 75 lines
 
 - **Trusted:** This is pure code. These parts of it are tested, not proved, and the rest is
   proved.
@@ -846,7 +892,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### The template macro
 
-`Lanes/Web/Html/Syntax.lean`, 199 lines
+`Lanes/Web/Html/Syntax.lean`, 214 lines
 
 - **Trusted:** It produces the `Html` element the template shows. What it produces is
   type-checked, but this is not proved.

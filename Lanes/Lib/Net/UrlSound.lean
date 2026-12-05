@@ -286,14 +286,13 @@ theorem dots_start_seg {s : List Char} (tail : List Char) (out : List (Bool × L
 theorem breakSlash_spec (cs : List Char) :
     cs = (breakSlash cs).1 ++ (breakSlash cs).2 ∧ '/' ∉ (breakSlash cs).1 ∧ Ends (breakSlash cs).2 := by
   induction cs with
-  | nil => simp [breakSlash, Ends]
+  | nil => simp [breakSlash_nil, Ends]
   | cons c cs ih =>
     by_cases hc : c = '/'
-    · subst hc; simp [breakSlash, Ends]
-    · rw [breakSlash]
-      · obtain ⟨h1, h2, h3⟩ := ih
-        exact ⟨by simp [← h1], by simp [Ne.symm hc, h2], h3⟩
-      · exact hc
+    · subst hc; simp [breakSlash_slash, Ends]
+    · rw [breakSlash_cons_ne hc]
+      obtain ⟨h1, h2, h3⟩ := ih
+      exact ⟨by simp [← h1], by simp [Ne.symm hc, h2], h3⟩
 
 theorem join_cons (x : Bool × List Char) (out : List (Bool × List Char)) :
     join (x :: out) = join out ++ piece x := by
@@ -871,17 +870,17 @@ theorem not_mem_encoded {allowed : Char → Bool} {cs : List Char} (h : encoded 
 theorem cut_append {c : Char} {x : List Char} (y : List Char) (h : c ∉ x) :
     cut c (x ++ c :: y) = (x, some y) := by
   induction x with
-  | nil => simp [cut]
+  | nil => simp [cut_cons]
   | cons a x ih =>
     have ha : a ≠ c := fun e => h (e ▸ List.mem_cons_self)
-    simp [cut, ha, ih (fun hm => h (List.mem_cons_of_mem _ hm))]
+    simp [cut_cons, ha, ih (fun hm => h (List.mem_cons_of_mem _ hm))]
 
 theorem cut_none {c : Char} {x : List Char} (h : c ∉ x) : cut c x = (x, none) := by
   induction x with
-  | nil => simp [cut]
+  | nil => simp [cut_nil]
   | cons a x ih =>
     have ha : a ≠ c := fun e => h (e ▸ List.mem_cons_self)
-    simp [cut, ha, ih (fun hm => h (List.mem_cons_of_mem _ hm))]
+    simp [cut_cons, ha, ih (fun hm => h (List.mem_cons_of_mem _ hm))]
 
 theorem cut_opt {c : Char} {x : List Char} (y : Option String) (h : c ∉ x) :
     cut c (x ++ (y.map (c :: ·.toList)).getD []) = (x, y.map String.toList) := by
@@ -892,15 +891,13 @@ theorem cut_opt {c : Char} {x : List Char} (y : Option String) (h : c ∉ x) :
 theorem schemeEnd_append {s : List Char} (r : List Char) (h1 : ':' ∉ s) (h2 : '/' ∉ s) :
     schemeEnd (s ++ ':' :: r) = some (s, r) := by
   induction s with
-  | nil => simp [schemeEnd]
+  | nil => simp [schemeEnd_colon]
   | cons a s ih =>
     have ha1 : a ≠ ':' := fun e => h1 (e ▸ List.mem_cons_self)
     have ha2 : a ≠ '/' := fun e => h2 (e ▸ List.mem_cons_self)
-    rw [List.cons_append, schemeEnd, ih (fun hm => h1 (List.mem_cons_of_mem _ hm))
-      (fun hm => h2 (List.mem_cons_of_mem _ hm))]
-    · rfl
-    · exact ha1
-    · exact ha2
+    rw [List.cons_append, schemeEnd_cons_ne ha1 ha2,
+      ih (fun hm => h1 (List.mem_cons_of_mem _ hm)) (fun hm => h2 (List.mem_cons_of_mem _ hm))]
+    rfl
 
 theorem schemeEnd_none {x : List Char} (h : ':' ∉ (breakSlash x).1) : schemeEnd x = none := by
   induction x with
@@ -909,14 +906,13 @@ theorem schemeEnd_none {x : List Char} (h : ':' ∉ (breakSlash x).1) : schemeEn
     by_cases ha : a = '/'
     · subst ha; rfl
     · by_cases hb : a = ':'
-      · subst hb; simp [breakSlash] at h
-      · rw [schemeEnd, ih]
+      · subst hb
+        rw [breakSlash_cons_ne ha] at h
+        exact absurd List.mem_cons_self h
+      · rw [schemeEnd_cons_ne hb ha, ih]
         · rfl
-        · rw [breakSlash] at h
-          · exact fun hm => h (List.mem_cons_of_mem _ hm)
-          · exact ha
-        · exact hb
-        · exact ha
+        · rw [breakSlash_cons_ne ha] at h
+          exact fun hm => h (List.mem_cons_of_mem _ hm)
 
 theorem breakSlash_append {a p : List Char} (h : '/' ∉ a) (hp : p.head?.all (· == '/')) :
     breakSlash (a ++ p) = (a, p) := by
@@ -930,8 +926,7 @@ theorem breakSlash_append {a p : List Char} (h : '/' ∉ a) (hp : p.head?.all (�
       rfl
   | cons c a ih =>
     have hc : c ≠ '/' := fun e => h (e ▸ List.mem_cons_self)
-    rw [List.cons_append, breakSlash, ih (fun hm => h (List.mem_cons_of_mem _ hm))]
-    exact hc
+    rw [List.cons_append, breakSlash_cons_ne hc, ih (fun hm => h (List.mem_cons_of_mem _ hm))]
 
 /-- The characters that delimit the components after a host: none of them is in a host. -/
 def Delim (c : Char) : Prop := c = '#' ∨ c = '?' ∨ c = '/' ∨ c = '@'
@@ -1141,9 +1136,8 @@ theorem parseRaw_chars {u : Url} (hv : u.valid) : parseRaw u.chars = some u := b
       simp only [Option.all_some] at ha
       simp only [] at hfit
       simp only [Option.map_some, Option.map_none, Option.getD_some, Option.getD_none,
-        List.nil_append, List.cons_append, schemeEnd,
-        breakSlash_append (not_mem_authority ha (by simp)) hfit, parseAuthority_chars ha,
-        Option.map_some]
+        List.nil_append, List.cons_append, schemeEnd, schemeEndGo,
+        breakSlash_append (not_mem_authority ha (by simp)) hfit, parseAuthority_chars ha]
       cases query <;> cases fragment <;> simp
     | none =>
       simp only [Option.isSome_none, Bool.false_or, Bool.and_eq_true, Bool.not_eq_true',

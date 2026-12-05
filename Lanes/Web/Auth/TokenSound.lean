@@ -40,27 +40,44 @@ theorem verify_eq_some {keys : Keys} {purpose : Purpose} {now_s : Nat} {token pa
   · intro h
     unfold verify at h
     split at h
-    · rename_i id expires_s payload' _
+    · rename_i idChars expChars payload' _
       split at h
-      · rename_i key hk
+      · rename_i id _
         split at h
-        · rename_i hc
-          cases h
-          simp only [Bool.and_eq_true, decide_eq_true_eq] at hc
-          exact ⟨id, key, expires_s, hk, hc.1, (eq_of_toByteArray ((Bytes.same_iff _ _).mp hc.2)).symm⟩
+        · rename_i key hk
+          split at h
+          · rename_i hc
+            cases h
+            simp only [Bool.and_eq_true] at hc
+            obtain ⟨expires_s, hexp⟩ := Digits.exists_toChars_of_canonicalDec hc.1.1
+            have hlt : now_s < expires_s := by
+              have hdec := hc.1.2
+              rw [← hexp, Digits.ltDec_toChars, decide_eq_true_eq] at hdec
+              exact hdec
+            have htok : token = signWith ⟨id, key⟩ purpose expires_s payload := by
+              have hsame := (eq_of_toByteArray ((Bytes.same_iff _ _).mp hc.2)).symm
+              rw [hsame]
+              simp [signWith, decimal, hexp]
+            exact ⟨id, key, expires_s, hk, hlt, htok⟩
+          · cases h
         · cases h
       · cases h
     · cases h
   · rintro ⟨id, key, expires_s, hk, hlt, rfl⟩
     exact verify_signWith (s := ⟨id, key⟩) hk purpose hlt payload
 
+private theorem toChars_inj {a b : Nat} (h : Digits.toChars 10 a = Digits.toChars 10 b) : a = b := by
+  have := congrArg (Digits.ofChars? 10) h
+  simp only [Digits.ofChars?_toChars (b := 10) (by omega) (by omega), Option.some.injEq] at this
+  exact this
+
 /-- Two tokens are one only with one key id, expiry and payload. -/
 theorem signWith_inj {s s' : Signer} {purpose purpose' : Purpose} {e e' : Nat} {p p' : String}
     (h : signWith s purpose e p = signWith s' purpose' e' p') : s.id = s'.id ∧ e = e' ∧ p = p' := by
-  have := congrArg fields h
-  rw [fields_signWith, fields_signWith] at this
+  have := congrArg fieldsRaw h
+  rw [fieldsRaw_signWith, fieldsRaw_signWith] at this
   simp only [Option.some.injEq, Prod.mk.injEq] at this
-  exact this
+  exact ⟨toChars_inj this.1, toChars_inj this.2.1, this.2.2⟩
 
 private theorem zero_not_mem {s : String} (h : '\x00' ∉ s.toList) : (0 : UInt8) ∉ s.toUTF8.data.toList := by
   intro hmem
@@ -136,9 +153,9 @@ private theorem formTokenWith_inj {s s' : Signer} {session session' : String}
     s.id = s'.id ∧ formTag s.key (formHead s.id ++ "." ++ session)
       = formTag s'.key (formHead s'.id ++ "." ++ session') := by
   have hid : s.id = s'.id := by
-    have := congrArg formId h
-    rw [formId_formTokenWith, formId_formTokenWith] at this
-    exact Option.some.inj this
+    have := congrArg formIdRaw h
+    rw [formIdRaw_formTokenWith, formIdRaw_formTokenWith] at this
+    exact toChars_inj (Option.some.inj this)
   refine ⟨hid, ?_⟩
   have hl := congrArg String.toList h
   simp only [formTokenWith, String.toList_append, hid, List.append_assoc,
@@ -298,7 +315,7 @@ theorem boxAd_inj {id id' expires_s expires_s' : Nat} {purpose purpose' : Purpos
       ++ (frame purpose.name.toUTF8 ++ frame scope.toUTF8)))
     = "v2\x00".toUTF8 ++ ((decimal id').toUTF8 ++ ⟨#[0]⟩ ++ ((decimal expires_s').toUTF8 ++ ⟨#[0]⟩
       ++ (frame purpose'.name.toUTF8 ++ frame scope'.toUTF8))) := by
-    simpa [boxAd, ByteArray.append_assoc] using h
+    simpa [boxAd, boxAdRaw, ByteArray.append_assoc] using h
   have h1 := byteArray_append_cancel_left h0
   obtain ⟨hid, h2⟩ := nulSplit_inj (zero_not_mem_decimal _) (zero_not_mem_decimal _) h1
   obtain ⟨hexp, h3⟩ := nulSplit_inj (zero_not_mem_decimal _) (zero_not_mem_decimal _) h2

@@ -41,24 +41,39 @@ def Nonce.ofBytes? (bytes : ByteArray) : Option Nonce :=
   if h : bytes.size = 12 then some ⟨bytes, h⟩ else none
 
 @[extern "lanes_aes_256_gcm_seal"]
-private opaque aesEncrypt (key nonce ad msg : @& ByteArray) : ByteArray
+private opaque aesEncryptNative (key nonce ad msg : @& ByteArray) : Option ByteArray
 
 @[extern "lanes_aes_256_gcm_open"]
 private opaque aesDecrypt (key nonce ad sealed : @& ByteArray) : Option ByteArray
 
 @[extern "lanes_chacha20_poly1305_seal"]
-private def chaChaEncrypt (key nonce ad msg : @& ByteArray) : ByteArray :=
+private opaque chaChaEncryptNative (key nonce ad msg : @& ByteArray) : Option ByteArray
+
+private def chaChaEncryptImpl (key nonce ad msg : ByteArray) : ByteArray :=
+  (chaChaEncryptNative key nonce ad msg).getD (ChaCha20Poly1305.encryptReference key nonce ad msg)
+
+@[implemented_by chaChaEncryptImpl]
+private def chaChaEncrypt (key nonce ad msg : ByteArray) : ByteArray :=
   ChaCha20Poly1305.encryptReference key nonce ad msg
 
 @[extern "lanes_chacha20_poly1305_open"]
 private def chaChaDecrypt (key nonce ad sealed : @& ByteArray) : Option ByteArray :=
   ChaCha20Poly1305.decryptReference key nonce ad sealed
 
+/-- The ciphertext of `msg`, as long as it, then the tag over it and `ad`; `none` if OpenSSL
+cannot seal `msg` (never `none` for ChaCha20-Poly1305, which falls back to its Lean reference). -/
+@[no_expose]
+def encrypt? {cipher : Cipher} (key : Key cipher) (nonce : Nonce) (ad msg : ByteArray) :
+    Option ByteArray :=
+  match cipher with
+  | .aes256Gcm => aesEncryptNative key.bytes nonce.bytes ad msg
+  | .chaCha20Poly1305 => some (chaChaEncrypt key.bytes nonce.bytes ad msg)
+
 /-- The ciphertext of `msg`, as long as it, then the tag over it and `ad`. -/
 @[no_expose]
 def encrypt {cipher : Cipher} (key : Key cipher) (nonce : Nonce) (ad msg : ByteArray) : ByteArray :=
   match cipher with
-  | .aes256Gcm => aesEncrypt key.bytes nonce.bytes ad msg
+  | .aes256Gcm => (aesEncryptNative key.bytes nonce.bytes ad msg).getD .empty
   | .chaCha20Poly1305 => chaChaEncrypt key.bytes nonce.bytes ad msg
 
 /-- The message `sealed` holds, if its tag is the one of its ciphertext and `ad` under the key

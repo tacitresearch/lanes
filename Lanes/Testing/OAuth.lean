@@ -145,7 +145,7 @@ def Fake.client (f : Fake) (origin name : String) : Client :=
 def b64s (s : String) : String := b64 s.toUTF8
 
 def nowSeconds : IO Nat :=
-  return (← Log.wallMs) / 1000
+  return (← Clock.wallMs) / 1000
 
 /-- An ID token for the code, signed with the provider's key, or faulty as the code says. -/
 def Fake.mint (f : Fake) (dir : System.FilePath) (c : Code) : IO String := do

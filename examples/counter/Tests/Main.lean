@@ -60,8 +60,9 @@ def text (r : Http.Response) : String := (String.fromUTF8? r.body).getD ""
 
 def shows (page needle : String) : Bool := (page.splitOn needle).length > 1
 
-def fetch (port : UInt16) (method : Http.Method) (path : List String) : IO String := do
-  return text (← Http.Client.fetch port { method, path })
+def fetch (port : UInt16) (method : Http.Method) (path : List String)
+    (headers : List (String × String) := []) : IO String := do
+  return text (← Http.Client.fetch port { method, path, headers })
 
 /-- Pure front-end tests through `Http.RouterLoopback`, with no socket: server-rendered home page,
 default security headers, same-origin CSRF enforcement, incrementing to the limit, htmx fragments,
@@ -76,7 +77,8 @@ def loopback : List (String × Bool) :=
     [("origin", "https://evil.example")]
   let (lb4, crossSite) := lb3.postForm Web.Routes.increment () []
     [("sec-fetch-site", "cross-site")]
-  let (lb5, r2) := lb4.postForm Web.Routes.increment () [] [("origin", origin)]
+  let (lb4b, noOrigin) := lb4.postForm Web.Routes.increment () []
+  let (lb5, r2) := lb4b.postForm Web.Routes.increment () [] [("origin", origin)]
   let (lb6, r3) := lb5.postForm Web.Routes.increment () [] [("origin", origin)]
   let (lb7, frag) := lb6.get Web.Routes.count ()
   let (_, missing) := lb7.send { method := .get, path := ["missing"] }
@@ -84,8 +86,8 @@ def loopback : List (String × Bool) :=
       home.status == 200 && shows (text home) "Count: 0"
         && home.header? "x-content-type-options" == some "nosniff"
         && home.header? "content-security-policy" == some "frame-ancestors 'none'"),
-    ("counter: cross-site POST /increment is refused with 403",
-      crossOrigin.status == 403 && crossSite.status == 403),
+    ("counter: cross-site or originless POST /increment is refused with 403",
+      crossOrigin.status == 403 && crossSite.status == 403 && noOrigin.status == 403),
     ("counter: POST /increment renders an htmx fragment and a full page for form posts",
       r1.status == 200 && shows (text r1) "Count: 1" && !shows (text r1) "<!DOCTYPE html>"
         && r2.status == 200 && shows (text r2) "Count: 2" && shows (text r2) "<!DOCTYPE html>"),
@@ -140,7 +142,7 @@ def live : IO (List (String × Bool)) := do
   let .ok first ← (Web.start db1 server config (origin := some testOrigin)).block
     | do Lanes.block db1.close; return [("counter: the migrations make the declared tables", false)]
   let port := first.port
-  for _ in [0:3] do discard <| fetch port .post ["increment"]
+  for _ in [0:3] do discard <| fetch port .post ["increment"] [("origin", testOrigin)]
   let counted ← fetch port .get ["count"]
   let metrics ← fetch port .get ["metrics"]
   Lanes.block first.stop
@@ -180,7 +182,7 @@ def inMemory : IO (List (String × Bool)) := do
   let .ok running ← (Web.start store server config (origin := some testOrigin)).block
     | return [("counter: it starts on the store in memory", false)]
   let port := running.port
-  for _ in [0:3] do discard <| fetch port .post ["increment"]
+  for _ in [0:3] do discard <| fetch port .post ["increment"] [("origin", testOrigin)]
   let counted ← fetch port .get ["count"]
   let metrics ← fetch port .get ["metrics"]
   Lanes.block running.stop

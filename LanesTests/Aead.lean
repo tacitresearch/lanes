@@ -133,7 +133,12 @@ def generatedTests : List (String × Bool) :=
       (Aead.Key.ofBytes? (cipher := .aes256Gcm) ⟨Array.replicate 16 0⟩).isNone
         && (Aead.Key.ofBytes? (cipher := .chaCha20Poly1305) ⟨Array.replicate 33 0⟩).isNone
         && (Aead.Nonce.ofBytes? ⟨Array.replicate 8 0⟩).isNone
-        && (Aead.Nonce.ofBytes? ⟨Array.replicate 16 0⟩).isNone) ]
+        && (Aead.Nonce.ofBytes? ⟨Array.replicate 16 0⟩).isNone),
+    ("aead: encrypt? matches encrypt for both AES-256-GCM and ChaCha20-Poly1305",
+      (aes.head?.map fun i => Aead.encrypt? i.key i.nonce i.ad i.msg == some (Aead.encrypt i.key i.nonce i.ad i.msg))
+        == some true
+      && (chaCha.head?.map fun i => Aead.encrypt? i.key i.nonce i.ad i.msg == some (Aead.encrypt i.key i.nonce i.ad i.msg))
+        == some true) ]
 
 def tests : List (String × Bool) := chaChaTests ++ gcmTests ++ generatedTests
 

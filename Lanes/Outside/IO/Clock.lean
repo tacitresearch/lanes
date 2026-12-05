@@ -4,7 +4,8 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Lanes.Runtime.IO.Log
+public import Std.Async
+public import Lanes.Lib.Time.IO.Clock
 public import Lanes.Outside.Clock
 
 /-!
@@ -27,7 +28,7 @@ structure Wall where
 
 /-- Milliseconds since the Unix epoch, and never less than was given before. -/
 @[no_expose] def Wall.now (clock : Wall) : IO Nat := do
-  let wall ← Log.wallMs
+  let wall ← Clock.wallMs
   clock.last.modifyGet fun last => (max last wall, max last wall)
 
 end Lanes.Clock

@@ -11,10 +11,10 @@ open scoped Lanes.Html
 
 /-- What a log-in's password checked against the stored hash gives; with a hash not as the
 deployment makes one now, its new hash under `salt`. -/
-def check (s : Settings) (salt : ByteArray) (h : salt.size = 16) (name password : String)
+def check (s : Settings) (salt : ByteArray) (h : salt.size = 16) (_name password : String)
     (stored : Option String) : Checked :=
   match stored, stored >>= Auth.Stored.read? with
-  | some hash, some st => match s.password.verify name password st with
+  | some hash, some st => match s.password.verify password st with
     | .wrong => .wrong stored
     | .ok => .right hash none
     | .rehash => .right hash ((s.password.hash salt h password).map Auth.Phc.encode)

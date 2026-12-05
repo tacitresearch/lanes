@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""Checks the OpenSSL declarations of every C file of `native/` against the system's OpenSSL
-headers and against the symbols exported by Lean's bundled OpenSSL libraries.
+"""Checks the OpenSSL declarations of `native/ossl_abi.h` and every C file of `native/` against
+the system's OpenSSL headers and against the symbols exported by Lean's bundled OpenSSL libraries.
 
 The OpenSSL that these files link is the one Lean's toolchain ships (currently OpenSSL 4.1.0),
-which has no headers, so each file declares what it calls. This script:
+which has no headers, so `native/ossl_abi.h` declares what they call. This script:
 1. Turns every OpenSSL constant across every `enum { ... };` block into a `_Static_assert`
-   (leaving Lanes-internal `LANES_*` enum constants intact) and compiles with the system's
-   OpenSSL headers included first.
-2. Extracts every declared OpenSSL function symbol from each C file and checks that Lean's
-   bundled `libssl` / `libcrypto` in `$(lean --print-prefix)/lib` actually defines it.
+   (leaving Lanes-internal `LANES_*` enum constants intact) and compiles `native/ossl_abi.h` and
+   each OpenSSL-using C file with the system's OpenSSL headers included first.
+2. Extracts every declared OpenSSL function symbol from `native/ossl_abi.h` and each C file and
+   checks that Lean's bundled `libssl` / `libcrypto` in `$(lean --print-prefix)/lib` actually
+   defines it.
 
 Run from the repository root.
 """
@@ -23,8 +24,9 @@ import tempfile
 HEADERS = ("#include <openssl/ssl.h>\n#include <openssl/x509v3.h>\n#include <openssl/err.h>\n"
            "#include <openssl/evp.h>\n#include <openssl/x509.h>\n#include <openssl/pem.h>\n"
            "#include <openssl/sha.h>\n#include <openssl/hmac.h>\n#include <openssl/crypto.h>\n"
-           "#include <openssl/kdf.h>\n#include <openssl/param_build.h>\n#include <openssl/rand.h>\n")
+           "#include <openssl/kdf.h>\n#include <openssl/param_build.h>\n")
 
+ABI_HEADER = "native/ossl_abi.h"
 FILES = ["native/tls.c", "native/verify.c", "native/lanes.c", "native/aead.c"]
 
 ENUM_BLOCK = re.compile(r"\benum\s*\{([^}]*)\}\s*;")
@@ -155,23 +157,42 @@ def main() -> None:
     available = library_symbols(prefix / "lib")
     if not available:
         sys.exit(f"could not read OpenSSL symbols from {prefix / 'lib'}")
-    for name in FILES:
-        source = pathlib.Path(name).read_text()
-        rewritten, pairs = rewrite_enums(source)
-        with tempfile.TemporaryDirectory() as scratch:
-            path = os.path.join(scratch, "check.c")
-            with open(path, "w") as f:
-                f.write(HEADERS + rewritten)
-            result = subprocess.run(["cc", "-fsyntax-only", "-Wall", "-Werror",
-                                     "-I", str(prefix / "include"),
-                                     *flags.stdout.split(), path])
+
+    abi_source = pathlib.Path(ABI_HEADER).read_text()
+    abi_rewritten, abi_pairs = rewrite_enums(abi_source)
+    abi_declared = declared_symbols(abi_source)
+    abi_missing = check_symbols(ABI_HEADER, abi_source, available)
+    if abi_missing:
+        sys.exit(f"{ABI_HEADER} declares OpenSSL symbols missing from {prefix / 'lib'}: {', '.join(abi_missing)}")
+
+    with tempfile.TemporaryDirectory() as scratch:
+        pathlib.Path(scratch, "ossl_abi.h").write_text(abi_rewritten)
+        abi_check = os.path.join(scratch, "check_abi.c")
+        pathlib.Path(abi_check).write_text(HEADERS + '#include "ossl_abi.h"\n')
+        result = subprocess.run(["cc", "-fsyntax-only", "-Wall", "-Wextra", "-Werror",
+                                 "-Wstrict-prototypes", "-I", scratch,
+                                 *flags.stdout.split(), abi_check])
         if result.returncode != 0:
-            sys.exit(f"{name} declares OpenSSL otherwise than its headers do")
-        declared = declared_symbols(source)
-        missing = [sym for sym in declared if sym not in available]
-        if missing:
-            sys.exit(f"{name} declares OpenSSL symbols missing from {prefix / 'lib'}: {', '.join(missing)}")
-        print(f"{name}: {len(declared)} symbols and {len(pairs)} constants agree with OpenSSL headers and Lean's bundled OpenSSL")
+            sys.exit(f"{ABI_HEADER} declares OpenSSL otherwise than its headers do")
+        print(f"{ABI_HEADER}: {len(abi_declared)} symbols and {len(abi_pairs)} constants agree with OpenSSL headers and Lean's bundled OpenSSL")
+
+        for name in FILES:
+            source = pathlib.Path(name).read_text()
+            rewritten, pairs = rewrite_enums(source)
+            path = os.path.join(scratch, "check.c")
+            pathlib.Path(path).write_text(HEADERS + rewritten)
+            result = subprocess.run(["cc", "-fsyntax-only", "-Wall", "-Wextra", "-Werror",
+                                     "-Wstrict-prototypes", "-Wshadow",
+                                     "-I", scratch,
+                                     "-isystem", str(prefix / "include"),
+                                     *flags.stdout.split(), path])
+            if result.returncode != 0:
+                sys.exit(f"{name} declares OpenSSL otherwise than its headers do")
+            declared = declared_symbols(source)
+            missing = check_symbols(name, source, available)
+            if missing:
+                sys.exit(f"{name} declares OpenSSL symbols missing from {prefix / 'lib'}: {', '.join(missing)}")
+            print(f"{name}: {len(declared)} extra symbols and {len(pairs)} constants agree with OpenSSL headers and Lean's bundled OpenSSL")
 
 
 if __name__ == "__main__":

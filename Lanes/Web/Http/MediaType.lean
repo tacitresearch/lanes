@@ -32,9 +32,31 @@ namespace MediaType
 
 open Http (tokenChar ows isQdtext isQuotable quoted)
 
-def token : List Char → List Char × List Char
-  | c :: rest => if tokenChar c then (c :: (token rest).1, (token rest).2) else ([], c :: rest)
-  | [] => ([], [])
+def tokenGo (acc : List Char) : List Char → List Char × List Char
+  | c :: rest => if tokenChar c then tokenGo (c :: acc) rest else (acc.reverse, c :: rest)
+  | [] => (acc.reverse, [])
+
+def token (cs : List Char) : List Char × List Char := tokenGo [] cs
+
+theorem tokenGo_acc (acc : List Char) (cs : List Char) :
+    tokenGo acc cs = (acc.reverse ++ (tokenGo [] cs).1, (tokenGo [] cs).2) := by
+  induction cs generalizing acc with
+  | nil => simp [tokenGo]
+  | cons c rest ih =>
+    simp only [tokenGo]
+    split
+    · rw [ih (c :: acc), ih [c]]
+      simp [List.append_assoc]
+    · simp
+
+theorem token_nil : token [] = ([], []) := rfl
+
+theorem token_cons (c : Char) (rest : List Char) :
+    token (c :: rest) = if tokenChar c then (c :: (token rest).1, (token rest).2) else ([], c :: rest) := by
+  simp only [token, tokenGo]
+  split
+  · rw [tokenGo_acc]; simp
+  · rfl
 
 def skipWs : List Char → List Char
   | c :: rest => if ows c then skipWs rest else c :: rest
@@ -55,34 +77,28 @@ theorem length_skipWs_le (cs : List Char) : (skipWs cs).length ≤ cs.length := 
 
 theorem length_token_le (cs : List Char) : (token cs).2.length ≤ cs.length := by
   induction cs with
-  | nil => simp [token]
+  | nil => simp [token_nil]
   | cons c rest ih =>
-    simp only [token]
+    rw [token_cons]
     split
     · simp; omega
     · simp
 
-theorem length_quoted_le (cs : List Char) : ∀ {v r : List Char}, quoted cs = some (v, r) →
+theorem length_quotedGo_le (acc cs : List Char) : ∀ {v r : List Char}, Http.quotedGo acc cs = some (v, r) →
     r.length < cs.length := by
-  fun_induction quoted cs <;> intro v r h
+  fun_induction Http.quotedGo acc cs <;> intro v r h
   · simp at h; simp [← h.2]
-  · simp only [Option.map_eq_some_iff] at h
-    obtain ⟨⟨v', r'⟩, hq, he⟩ := h
-    simp only [Prod.mk.injEq] at he
-    rw [← he.2]
-    simp only [List.length_cons]
-    have := (by assumption : ∀ {v r : List Char}, quoted _ = some (v, r) → r.length < _) hq
-    omega
+  · have := (by assumption : ∀ {v r : List Char}, Http.quotedGo _ _ = some (v, r) → r.length < _) h
+    simp only [List.length_cons]; omega
   · simp at h
-  · simp only [Option.map_eq_some_iff] at h
-    obtain ⟨⟨v', r'⟩, hq, he⟩ := h
-    simp only [Prod.mk.injEq] at he
-    rw [← he.2]
-    simp only [List.length_cons]
-    have := (by assumption : ∀ {v r : List Char}, quoted _ = some (v, r) → r.length < _) hq
-    omega
+  · have := (by assumption : ∀ {v r : List Char}, Http.quotedGo _ _ = some (v, r) → r.length < _) h
+    simp only [List.length_cons]; omega
   · simp at h
   · simp at h
+
+theorem length_quoted_le (cs : List Char) : ∀ {v r : List Char}, quoted cs = some (v, r) →
+    r.length < cs.length :=
+  length_quotedGo_le [] cs
 
 theorem length_value_le {cs v r : List Char} (h : value cs = some (v, r)) : r.length ≤ cs.length := by
   unfold value at h
@@ -95,17 +111,18 @@ theorem length_value_le {cs v r : List Char} (h : value cs = some (v, r)) : r.le
       rw [h] at this
       exact this
 
-/-- Parameters, each after `;` and optional whitespace; an empty one is skipped (`a/b;;c=d`). -/
-def parseParams (cs : List Char) : Option (List (List Char × List Char)) :=
-  if cs = [] then some []
+/-- Tail-recursive parameter parser after `;` and optional whitespace. -/
+def parseParamsGo (acc : List (List Char × List Char)) (cs : List Char) :
+    Option (List (List Char × List Char)) :=
+  if cs = [] then some acc.reverse
   else
     match _h : skipWs cs with
     | ';' :: r =>
       match _ht : token (skipWs r) with
-      | ([], _) => parseParams (skipWs r)
+      | ([], _) => parseParamsGo acc (skipWs r)
       | (name, '=' :: r') =>
         match _hv : value r' with
-        | some (v, r'') => (parseParams r'').map ((name, v) :: ·)
+        | some (v, r'') => parseParamsGo ((name, v) :: acc) r''
         | none => none
       | _ => none
     | _ => none
@@ -122,6 +139,10 @@ decreasing_by
     have h4 := length_value_le _hv
     simp only [List.length_cons] at h3
     omega
+
+/-- Parameters, each after `;` and optional whitespace; an empty one is skipped (`a/b;;c=d`). -/
+def parseParams (cs : List Char) : Option (List (List Char × List Char)) :=
+  parseParamsGo [] cs
 
 def parseRaw (cs : List Char) : Option MediaType :=
   match token cs with

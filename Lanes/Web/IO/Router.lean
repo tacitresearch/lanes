@@ -107,7 +107,9 @@ def finishLive {A : Type} (runner : Live.Runner) (request : Request)
   | .failed why => return render (.failed why) none
   | .unknown => return render .unknown none
   | .committed (a, v, spans) =>
-    let now_s := (← Log.wallMs) / 1000
+    let now_s ← match ← Clock.wallMs.toBaseIO with
+      | .ok ms => pure (ms / 1000)
+      | .error _ => return Response.text "service unavailable\n" 503
     let session := runner.opts.sessionOf request
     let route := watchRoute.getD (Live.Runner.route request)
     let w : Live.Watch := { route, version := v, spans }
@@ -407,7 +409,7 @@ def routes {U Q A : Type} (signIn : SignIn)
       | .begin name =>
         match provider name with
         | some (p, c) =>
-          let (url, ticket) := begin signIn.config.settings signIn.key p c (← Log.wallMs) (← randomBytes 32)
+          let (url, ticket) := begin signIn.config.settings signIn.key p c (← Clock.wallMs) (← randomBytes 32)
           return .respond (beginResponse signIn.config.cookie signIn.config.secure signIn.config.settings url ticket)
         | none => return .respond (Response.text "not found\n" 404)
       | .callback _ | .other => return .respond (Response.text "not found\n" 404)

@@ -74,6 +74,49 @@ def traceparent? {U : Type} (c : Ctx U) : Option String :=
 
 end Ctx
 
+/-! Pre-login / anonymous CSRF protection using a signed `HttpOnly` cookie bound to a hidden form
+token (`Auth.formToken`). Protects unauthenticated browser forms (`POST /login`, `POST /signup`)
+against login CSRF in addition to strict fail-closed same-origin checks. -/
+namespace AnonCsrf
+
+def purpose : Auth.Purpose := ⟨"lanes-anon-csrf", by decide⟩
+
+structure Config where
+  cookie : String := "csrf"
+  ttl_s : Nat := 3600
+  secure : Bool := true
+  deriving DecidableEq, Repr
+
+def cookieName (cfg : Config) : String :=
+  hostCookie cfg.cookie cfg.secure
+
+/-- Issue a signed anonymous CSRF cookie and its matching form token. Pass a fresh random `nonce`
+(for example `Bytes.hex (← Random.randomBytes 16)`). -/
+def issue (keys : Auth.Keys) (cfg : Config) (now_s : Nat) (nonce : String)
+    (response : Response) : String × Response :=
+  let cookieVal := Auth.sign keys purpose (now_s + cfg.ttl_s) nonce
+  let c : Cookie := {
+    name := cookieName cfg
+    value := cookieVal
+    maxAge_s := some cfg.ttl_s
+    httpOnly := true
+    secure := cfg.secure
+    sameSite := .lax
+  }
+  (Auth.formToken keys nonce, response.setCookie c)
+
+/-- Verify that `request` carries a valid, non-expired anonymous CSRF cookie matching `token`. -/
+def verify (keys : Auth.Keys) (cfg : Config) (now_s : Nat) (request : Request)
+    (token : String) : Bool :=
+  match request.cookie? (cookieName cfg) with
+  | none => false
+  | some cookieVal =>
+    match Auth.verify keys purpose now_s cookieVal with
+    | none => false
+    | some nonce => Auth.checkForm keys nonce token
+
+end AnonCsrf
+
 /-- How a router verifies sessions/tokens, checks CSRF, reads flash cookies, and answers
 unauthenticated or forbidden requests. All pure. -/
 structure AuthScheme (U : Type) where
@@ -85,6 +128,10 @@ structure AuthScheme (U : Type) where
   origin : Option String := none
   /-- Optional signed-cookie flash configuration (uses `keys`). -/
   flash : Option Flash.Config := none
+  /-- Optional pre-login/anonymous CSRF cookie configuration (uses `keys`). When set,
+  unauthenticated mutating browser requests must carry both a valid same-origin header and a
+  matching signed anonymous CSRF cookie + form/header token. -/
+  anonCsrf : Option AnonCsrf.Config := none
   /-- Response when an `.required` route receives an unauthenticated request. -/
   onUnauthenticated : Request → Response := fun _ => Response.text "unauthorized\n" 401
   /-- Response when a same-origin or CSRF token check fails. -/
@@ -114,10 +161,11 @@ def context {U : Type} (scheme : AuthScheme U) (request : Request) : Ctx U :=
     | _, _ => none
   { request, arrived_ms := request.arrived_ms, auth, flash }
 
-/-- Check same-origin and (for cookie-authenticated requests) the CSRF token. Non-cookie
-credentials (such as `Authorization: Bearer`, `viaCookie = false`) are not ambient browser
-credentials and bypass browser CSRF checks; cookie-authenticated and anonymous requests fail
-closed when `origin` is unset or when cookie signing `keys` are missing. -/
+/-- Check same-origin and (for cookie-authenticated requests, or anonymous requests with `anonCsrf`)
+the CSRF token. Non-cookie credentials (such as `Authorization: Bearer`, `viaCookie = false`) are
+not ambient browser credentials and bypass browser CSRF checks; cookie-authenticated and anonymous
+requests fail closed when `origin` is unset, when both `Origin` and `Sec-Fetch-Site` are absent, or
+when signing `keys` are missing. -/
 def checkCsrf {U : Type} (scheme : AuthScheme U) (ctx : Ctx U) : Bool :=
   match ctx.auth with
   | some a =>
@@ -137,9 +185,21 @@ def checkCsrf {U : Type} (scheme : AuthScheme U) (ctx : Ctx U) : Bool :=
         | none => false
       originOk && tokenOk
   | none =>
-    match scheme.origin with
-    | some origin => ctx.request.sameOrigin origin
-    | none => false
+    let originOk := match scheme.origin with
+      | some origin => ctx.request.sameOrigin origin
+      | none => false
+    let anonOk := match scheme.anonCsrf with
+      | none => true
+      | some cfg =>
+        match scheme.keys with
+        | some keys =>
+          let supplied :=
+            (ctx.request.header? scheme.csrfHeader.toLower).orElse (fun _ => ctx.request.field? scheme.csrfField)
+          match supplied with
+          | some tok => AnonCsrf.verify keys cfg ctx.arrived_s ctx.request tok
+          | none => false
+        | none => false
+    originOk && anonOk
 
 end AuthScheme
 
@@ -170,7 +230,7 @@ def RoutePolicy.api (auth : AuthMode := .any) (maxBodyBytes : Option Nat := none
 
 /-- Whether a method may mutate state and is subject to CSRF protection. -/
 def Method.isMutating : Method → Bool
-  | .get | .options => false
+  | .get | .head | .options => false
   | .post | .put | .patch | .delete => true
 
 /-- What a matched route asks the server (or loopback) to perform. -/
@@ -493,10 +553,17 @@ def mount {U Q A : Type} (router : Router U Q A) (segs : List String)
     (eps : List (Endpoint U Q A)) : Router U Q A :=
   router.addEndpoints (eps.map (Endpoint.prefixPath segs))
 
-/-- First endpoint matching `request`, if any. -/
+/-- First endpoint matching `request`, if any. A `HEAD` request matches an explicit `HEAD` route
+first, falling back to a `GET` route so `GET` endpoints answer `HEAD` with identical headers. -/
 def findEndpoint {U Q A : Type} (router : Router U Q A) (request : Request) :
     Option (Endpoint U Q A × (Ctx U → Option (AuthenticatedAs U) → Action Q A)) :=
-  router.endpoints.findSome? fun ep => (ep.match? request).map (ep, ·)
+  match router.endpoints.findSome? fun ep => (ep.match? request).map (ep, ·) with
+  | some hit => some hit
+  | none =>
+    if request.method == .head then
+      let asGet := { request with method := .get }
+      router.endpoints.findSome? fun ep => (ep.match? asGet).map (ep, ·)
+    else none
 
 /-- Decide the `Action` for `request`, enforcing CORS preflight and the matched route's
 `RoutePolicy`. -/

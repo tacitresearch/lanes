@@ -178,19 +178,20 @@ theorem trees?_write_append (t : Der) (d : Nat) (rest : List UInt8) (done : List
     rfl
   | cons tag children =>
     have hc : (writeAll children).length < 2 ^ 32 := by
-      simp only [write, List.length_cons, List.length_append] at hs; omega
-    have hd' : depthAll children ≤ d - 1 ∧ d ≠ 0 := by simp only [depth] at hd; omega
-    rw [write, trees?_of_element? d done (element?_write tag true hc rest),
+      simp only [write, writeAll, List.length_cons, List.length_append] at hs ⊢; omega
+    have hd' : depthAll children ≤ d - 1 ∧ d ≠ 0 := by simp only [depth, depthAll] at hd ⊢; omega
+    rw [write, show writeAllGo [] children = writeAll children from rfl,
+      trees?_of_element? d done (element?_write tag true hc rest),
       trees?_writeAll children (d - 1) [] hd'.1 hc]
     simp [hd'.2]
 theorem trees?_writeAll (ts : List Der) (d : Nat) (done : List Der) (hd : depthAll ts ≤ d)
     (hs : (writeAll ts).length < 2 ^ 32) : trees? d (writeAll ts) done = some (done.reverse ++ ts) := by
   cases ts with
-  | nil => simp [writeAll, trees?_nil]
+  | nil => simp [writeAll_nil, trees?_nil]
   | cons t ts =>
-    simp only [writeAll, List.length_append] at hs
-    simp only [depthAll] at hd
-    rw [writeAll, trees?_write_append t d (writeAll ts) done (by omega) (by omega),
+    simp only [writeAll_cons, List.length_append] at hs
+    simp only [depthAll_cons] at hd
+    rw [writeAll_cons, trees?_write_append t d (writeAll ts) done (by omega) (by omega),
       trees?_writeAll ts d (t :: done) (by omega) (by omega)]
     simp
 end
@@ -207,13 +208,13 @@ theorem writeAll_of_trees? (d : Nat) : ∀ (n : Nat) (bytes : List UInt8) (done 
       have : bytes = [] := List.length_eq_zero_iff.mp (by omega)
       subst this
       rw [trees?_nil] at h; cases h
-      exact ⟨[], by simp [writeAll, depthAll]⟩
+      exact ⟨[], by simp [writeAll_nil, depthAll_nil]⟩
     | succ n ihn =>
       intro bytes done ts hlen h
       cases he : element? bytes with
       | none =>
         by_cases hb : bytes = []
-        · subst hb; rw [trees?_nil] at h; cases h; exact ⟨[], by simp [writeAll, depthAll]⟩
+        · subst hb; rw [trees?_nil] at h; cases h; exact ⟨[], by simp [writeAll_nil, depthAll_nil]⟩
         · rw [trees?_of_none d done he hb] at h; cases h
       | some x =>
         obtain ⟨tag, constructed, content, rest⟩ := x
@@ -224,8 +225,8 @@ theorem writeAll_of_trees? (d : Nat) : ∀ (n : Nat) (bytes : List UInt8) (done 
         | false =>
           simp only [Bool.false_eq_true, ↓reduceIte] at h
           obtain ⟨more, rfl, hw, hdm⟩ := ihn rest _ ts (by omega) h
-          refine ⟨.prim tag content :: more, by simp, ?_, by simp only [depthAll, depth]; omega⟩
-          rw [hb, writeAll, write, hw]
+          refine ⟨.prim tag content :: more, by simp, ?_, by simp only [depthAll_cons, depth]; omega⟩
+          rw [hb, writeAll_cons, write, hw]
         | true =>
           by_cases h0 : d = 0
           · simp [h0] at h
@@ -236,8 +237,12 @@ theorem writeAll_of_trees? (d : Nat) : ∀ (n : Nat) (bytes : List UInt8) (done 
               ihd (d - 1) (by omega) content.length content [] children (Nat.le_refl _) hc
             simp only [List.reverse_nil, List.nil_append] at hk
             subst hk
-            refine ⟨.cons tag children :: more, by simp, ?_, by simp only [depthAll, depth]; omega⟩
-            rw [hb, writeAll, write, hw, hwc]
+            refine ⟨.cons tag children :: more, by simp, ?_,
+              by simp only [depthAll_cons, depth]; change max (depthAll children + 1) _ ≤ d; omega⟩
+            rw [hb, writeAll_cons, write, hw]
+            change tag.byte true :: lengthBytes (writeAll children).length ++ writeAll children ++ rest
+              = tag.byte true :: lengthBytes content.length ++ content ++ rest
+            rw [hwc]
 
 theorem readList?_write (t : Der) (limits : Limits) (hd : t.depth ≤ limits.maxDepth)
     (hb : (write t).length ≤ limits.maxBytes) (hs : (write t).length < 2 ^ 32) :
@@ -259,7 +264,7 @@ theorem write_of_readList? {bytes : List UInt8} {limits : Limits} {t : Der}
         writeAll_of_trees? limits.maxDepth bytes.length bytes [] [t] (Nat.le_refl _) ht
       simp only [List.reverse_nil, List.nil_append] at hm
       subst hm
-      simp only [writeAll, List.append_nil, depthAll] at hw hdm
+      simp only [writeAll_cons, writeAll_nil, List.append_nil, depthAll_cons, depthAll_nil] at hw hdm
       exact ⟨hw, by omega, hb⟩
     · cases h
   · cases h

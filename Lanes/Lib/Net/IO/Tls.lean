@@ -5,7 +5,9 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Std.Async
-public import Lanes.Lib.Net.Ip
+public import Std.Sync.Mutex
+public import Std.Data.HashMap
+public import Lanes.Lib.Net.Tls
 
 /-!
 TLS sessions, from OpenSSL (`native/tls.c`). They do no IO: what arrives from the peer is handed
@@ -20,15 +22,6 @@ certificates read once and cached per trust store, reads no file on cache hit. A
 @[expose] public section
 
 namespace Lanes.Tls
-
-/-- The certificates a server's must chain to. -/
-inductive Trust where
-  /-- The operating system's: the file `SSL_CERT_FILE` names, if it is set, or else the first of
-  `systemFiles` there is. -/
-  | system
-  /-- Those in a PEM file, and no others. -/
-  | file (path : System.FilePath)
-  deriving DecidableEq, Repr, Hashable
 
 /-- Where systems keep their trusted certificates, as Go's `crypto/x509` looks for them: Debian,
 Ubuntu and Alpine; Fedora and RHEL; OpenSUSE; OpenELEC; CentOS and RHEL 7 and Amazon Linux. Then
@@ -53,6 +46,11 @@ def Trust.path : Trust → IO System.FilePath
       if ← path.pathExists then return path
     throw (.userError "tls: no file of trusted certificates in any of the usual places")
 
+/-- POSIX `stat(2)` file mode (`st_mode`, following symlinks); `none` on Windows or when `stat`
+fails or `path` contains an embedded NUL byte. -/
+@[extern "lanes_file_mode"]
+opaque fileMode (path : @& String) : IO (Option UInt32)
+
 opaque SessionImpl : NonemptyType
 
 def Session : Type := SessionImpl.type
@@ -70,32 +68,85 @@ instance : Nonempty Trusted := TrustedImpl.property
 @[extern "lanes_tls_trusted"]
 private opaque trusted (path : @& String) : IO Trusted
 
+@[extern "lanes_tls_file_stamp"]
+private opaque fileStamp (path : @& String) : IO (Option ByteArray)
+
 /-- Whether two `Trusted` handles share the same cached OpenSSL context. -/
 @[extern "lanes_tls_trusted_same"]
 opaque Trusted.same (a b : @& Trusted) : IO Bool
+
+private def trustCacheMax : Nat := 32
+
+private structure TrustEntry where
+  stamp : ByteArray
+  trusted : Trusted
+  used : Nat
+  deriving Nonempty
+
+private structure TrustCache where
+  entries : Std.HashMap String TrustEntry := {}
+  clock : Nat := 0
+  deriving Inhabited
+
+private initialize trustCache : Std.Mutex TrustCache ← Std.Mutex.new {}
+
+private def evictOldest (entries : Std.HashMap String TrustEntry) : Std.HashMap String TrustEntry :=
+  let victim := entries.fold (init := (none : Option (String × Nat))) fun best k e =>
+    match best with
+    | none => some (k, e.used)
+    | some (_, oldest) => if e.used < oldest then some (k, e.used) else best
+  match victim with
+  | none => entries
+  | some (k, _) => entries.erase k
 
 /-- Read the certificates `trust` names, reusing the cached context when the trust store file has
 not changed. It throws, with OpenSSL's reason, when there is no such file or it holds no
 certificate. -/
 @[no_expose]
 def Trusted.load (trust : Trust) : IO Trusted := do
-  trusted (← trust.path).toString
+  let path := (← trust.path).toString
+  let stamp? ← fileStamp path
+  match stamp? with
+  | none =>
+    trustCache.atomically do
+      modify fun c => { c with entries := c.entries.erase path }
+    trusted path
+  | some stamp =>
+    let hit? ← trustCache.atomically do
+      let c ← get
+      match c.entries.get? path with
+      | some e =>
+        if e.stamp == stamp then
+          let next := c.clock + 1
+          set ({ entries := c.entries.insert path { e with used := next }, clock := next } : TrustCache)
+          return some e.trusted
+        else
+          set ({ c with entries := c.entries.erase path } : TrustCache)
+          return none
+      | none => return none
+    match hit? with
+    | some t => return t
+    | none =>
+      let fresh ← trusted path
+      trustCache.atomically do
+        let c ← get
+        let next := c.clock + 1
+        match c.entries.get? path with
+        | some e =>
+          if e.stamp == stamp then
+            set ({ entries := c.entries.insert path { e with used := next }, clock := next } : TrustCache)
+            return e.trusted
+          else
+            set ({ entries := c.entries.insert path { stamp, trusted := fresh, used := next }, clock := next } : TrustCache)
+            return fresh
+        | none =>
+          let entries := if c.entries.size ≥ trustCacheMax then evictOldest c.entries else c.entries
+          set ({ entries := entries.insert path { stamp, trusted := fresh, used := next }, clock := next } : TrustCache)
+          return fresh
 
 @[extern "lanes_tls_new"]
 private opaque new (trusted : @& Trusted) (host : @& String) (ip check : Bool) (alpn : @& ByteArray) :
     IO Session
-
-/-- ALPN protocols as TLS sends them, each after its length in a byte; none if one is empty or
-longer than 255 bytes. -/
-def alpnWire (protocols : List String) : Option ByteArray :=
-  protocols.foldlM (init := ByteArray.empty) fun acc p =>
-    let bytes := p.toUTF8
-    if bytes.size = 0 ∨ 255 < bytes.size then none else some (acc.push bytes.size.toUInt8 ++ bytes)
-
-/-- Whether `host` is an IPv4 or IPv6 address: its certificate is checked for the address, and it
-is sent as no SNI, which RFC 6066 allows only for a name. -/
-def isAddress (host : String) : Bool :=
-  (Ip.parse host).isSome
 
 /-- A session with the server `host` whose certificate must chain to `trusted`, and be for
 `host` unless `chainOnly`, as `Session.start` and `Session.startChain` say. It reads no file. -/

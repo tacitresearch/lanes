@@ -6,16 +6,16 @@ module
 
 public import Lanes.Services.S3.Multipart
 public import Lanes.Services.S3.Post
+public import Lanes.Web.IO.Client
 public import Lanes.Web.IO.SigV4
 
 /-!
 The S3 client's IO: credentials read at each call from a source (`SigV4.Source`), the time to
-sign with (`SigV4.now`), and the call made through the HTTP client. A system calls the store
-with an output and is told the answer, or `unknown`, with an input (`S3.handler`); what the
-answer means and what is signed are the pure `Lanes.Services.S3.Basic`. Links and forms for a browser are
-signed here too, at the time and with the credentials of the moment (`presignNow`,
-`Post.formNow`), for no longer than those credentials last (`S3.expiryWithin`). Secrets are
-never formatted or logged here.
+sign with (`SigV4.now`), and calls made through `Http.Client.Pool` (or one-shot `Http.Client`).
+A system calls the store with an output and is told the answer, or `unknown`, with an input
+(`S3.handler`); what the answer means and what is signed are the pure `Lanes.Services.S3.Basic`.
+Multipart uploads (`S3.upload`) reuse a pooled HTTP connection and extract and SHA-256 hash each
+part at most once (caching across retries).
 -/
 
 public section
@@ -33,7 +33,7 @@ left. -/
 def signing (creds : SigV4.Source) (expiry : SigV4.Expiry) :
     IO (Option (SigV4.Credentials × SigV4.Expiry × Civil.DateTime)) := do
   let some (c, until_ms) ← creds.current | return none
-  let ms ← Log.wallMs
+  let ms ← Clock.wallMs
   let some e := expiryWithin expiry ms until_ms | return none
   return some (c, e, Civil.DateTime.ofUnix (ms / 1000))
 
@@ -50,39 +50,103 @@ def Post.formNow (b : Bucket) (creds : SigV4.Source) (p : Post.Policy) : IO (Opt
   let some (c, e, t) ← signing creds p.expiry | return none
   return some (Post.form b c t { p with expiry := e })
 
-/-- Does `op` on `b`: what it came to (`SigV4.Outcome`). Nothing is sent when the source gives
-no credentials. -/
+/-- Does `op` on `b`: what it came to (`SigV4.Outcome`). Uses `pool` when provided, otherwise a
+one-shot HTTP call. Nothing is sent when the source gives no credentials. -/
 def attempt (b : Bucket) (creds : SigV4.Source) (op : Op) (config : Client.Config := {})
-    (payload : Payload := .signed) : Async (SigV4.Outcome Answer) := do
+    (payload : Payload := .signed) (pool : Option Client.Pool := none)
+    (payloadHashHex : Option String := none) : Async (SigV4.Outcome Answer) := do
   match SigV4.Outcome.ofSource (← observing creds.read) with
   | .error outcome => return outcome
   | .ok creds =>
-    let call := S3.call b creds (← now) op payload
-    return SigV4.Outcome.ofClient (interpret op) (← observing (Client.exchange call config))
+    let call := S3.call b creds (← now) op payload payloadHashHex
+    let resp ← match pool with
+      | some p => observing (p.exchange call (some config.timeout_ms))
+      | none => observing (Client.exchange call config)
+    return SigV4.Outcome.ofClient (interpret op) resp
 
 /-- Does `op` on `b`: the answer, or `none` when there is none, which says nothing about whether
 it took effect (`attempt`). -/
 def exchange (b : Bucket) (creds : SigV4.Source) (op : Op) (config : Client.Config := {})
-    (payload : Payload := .signed) : Async (Option Answer) :=
-  SigV4.Outcome.answer? <$> attempt b creds op config payload
+    (payload : Payload := .signed) (pool : Option Client.Pool := none) : Async (Option Answer) :=
+  SigV4.Outcome.answer? <$> attempt b creds op config payload pool
 
-/-- Uploads `body` to `key` in parts, each with its SHA-256 (`Multipart.Flow.checksummed`), as
-`flow` decides, backing off on retries, and returns where the flow ended: `done` with the
-object's ETag, `failed` when no Complete was sent, or only one, which S3 refused for good, or
-`unknown` when a Complete was sent and no `HEAD` found its object. -/
+/-- Uploads `body` to `key` in parts, reusing a keep-alive `Http.Client.Pool` (creating and closing
+one when none is supplied) and extracting + SHA-256 hashing each part at most once (cached across
+retries). Returns where `flow` ended. -/
 def upload (b : Bucket) (creds : SigV4.Source) (flow : Multipart.Flow) (body : ByteArray)
-    (config : Client.Config := {}) (backoff_ms : Nat := 100) (backoffMax_ms : Nat := 2000) :
-    Async Multipart.Phase := do
+    (config : Client.Config := {}) (backoff_ms : Nat := 100) (backoffMax_ms : Nat := 2000)
+    (pool : Option Client.Pool := none) : Async Multipart.Phase := do
   if body.size != flow.plan.size then
     return .failed s!"upload body size {body.size} does not match plan size {flow.plan.size}"
-  let mut f := flow.checksummed body
-  for _ in [0:flow.bound] do
-    let some step := f.next | break
-    if 0 < f.attempts && 0 < backoff_ms then
-      let shift := min (f.attempts - 1) 10
-      Async.sleep (.ofNat (min backoffMax_ms (backoff_ms * 2 ^ shift)))
-    let answer ← exchange b creds (f.op body step) config
-    f := f.answer answer
-  return f.phase
+  let (activePool, ownedPool) ← match pool with
+    | some p => pure (p, false)
+    | none => pure (← Client.Pool.new { client := config }, true)
+  try
+    let mut f := flow
+    let mut cachedPart : Option (Nat × ByteArray × Option String × String) := none
+    for _ in [0:flow.bound] do
+      let some step := f.next | break
+      if 0 < f.attempts && 0 < backoff_ms then
+        let shift := min (f.attempts - 1) 10
+        Async.sleep (.ofNat (min backoffMax_ms (backoff_ms * 2 ^ shift)))
+      let (op, hashHex?) ← match step with
+        | .create =>
+          cachedPart := none
+          pure (.createUpload f.key f.contentType (f.checksums || !f.digests.isEmpty), none)
+        | .part id n first stop =>
+          let (slice, b64?, hex) ← match cachedPart with
+            | some (cachedN, s, b64, h) =>
+              if cachedN == n.val then pure (s, b64, h)
+              else
+                let s := body.extract first stop
+                let rawHash := Sha256.hash s
+                let h := Bytes.hex rawHash
+                let b64 := if f.checksums then some (Base64.encode .std rawHash) else f.digests[n.val - 1]?
+                pure (s, b64, h)
+            | none =>
+              let s := body.extract first stop
+              let rawHash := Sha256.hash s
+              let h := Bytes.hex rawHash
+              let b64 := if f.checksums then some (Base64.encode .std rawHash) else f.digests[n.val - 1]?
+              pure (s, b64, h)
+          cachedPart := some (n.val, slice, b64?, hex)
+          if f.checksums && f.digests.length < n.val then
+            if let some d := b64? then
+              f := { f with digests := f.digests ++ [d] }
+          pure (.uploadPart f.key id n slice b64?, some hex)
+        | .complete .. | .abort .. | .check =>
+          cachedPart := none
+          pure (f.op .empty step, none)
+      let outcome ← attempt b creds op config (pool := some activePool) (payloadHashHex := hashHex?)
+      f := f.answer outcome.answer?
+    return f.phase
+  finally
+    if ownedPool then activePool.close
 
+/-- A pooled S3 client owning an `Http.Client.Pool` for connection reuse across calls and uploads. -/
+structure Client where
+  bucket : Bucket
+  creds : SigV4.Source
+  pool : Http.Client.Pool
+
+namespace Client
+
+def new (bucket : Bucket) (creds : SigV4.Source) (config : Http.Client.PoolConfig := {}) :
+    BaseIO Client := do
+  return { bucket, creds, pool := ← Http.Client.Pool.new config }
+
+def close (c : Client) : Async Unit :=
+  c.pool.close
+
+def attempt (c : Client) (op : Op) (payload : Payload := .signed) : Async (SigV4.Outcome Answer) :=
+  S3.attempt c.bucket c.creds op c.pool.config.client payload (pool := some c.pool)
+
+def exchange (c : Client) (op : Op) (payload : Payload := .signed) : Async (Option Answer) :=
+  S3.exchange c.bucket c.creds op c.pool.config.client payload (pool := some c.pool)
+
+def upload (c : Client) (flow : Multipart.Flow) (body : ByteArray)
+    (backoff_ms : Nat := 100) (backoffMax_ms : Nat := 2000) : Async Multipart.Phase :=
+  S3.upload c.bucket c.creds flow body c.pool.config.client backoff_ms backoffMax_ms (pool := some c.pool)
+
+end Client
 end Lanes.S3

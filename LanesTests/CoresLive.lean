@@ -3,6 +3,7 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
+import Lanes.Testing
 import LanesTests.Ops
 
 /-!
@@ -265,9 +266,9 @@ def arrival : IO (List (String × Bool)) := do
       { port := 0, cores := 1 }
   let port := server.port
   stopOnThrow server do
-    let before ← Log.wallMs
+    let before ← Clock.wallMs
     let plain ← get port "when"
-    let after ← Log.wallMs
+    let after ← Clock.wallMs
     server.stop.block
     return [
       ("cores: a request carries the time its core read it",
@@ -525,9 +526,30 @@ def loopEdgeCases : IO (List (String × Bool)) := do
     pure (zeroIsEmpty && got == "hi".toUTF8)
   client.close
   Loop.close listener
+  let v6Loopback : ByteArray := ⟨#[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]⟩
+  let v6Listener ← Loop.listenAddr v6Loopback 0 8
+  let v6Ok ← if v6Listener == Loop.failed then
+    pure true
+  else do
+    let v6Port ← Loop.port v6Listener
+    let c ← Loop.connect v6Loopback v6Port
+    let mut v6Accepted := Loop.failed
+    if c != Loop.failed && v6Port != 0 then
+      for _ in [0:100] do
+        v6Accepted ← Loop.accept v6Listener
+        if v6Accepted != Loop.failed then break
+        IO.sleep 10
+    let peerBytes ← if v6Accepted != Loop.failed && v6Accepted != Loop.unaccepted then
+      Loop.peer v6Accepted
+    else pure ByteArray.empty
+    if v6Accepted != Loop.failed && v6Accepted != Loop.unaccepted then Loop.close v6Accepted
+    if c != Loop.failed then Loop.close c
+    Loop.close v6Listener
+    pure (v6Port != 0 && peerBytes == v6Loopback)
   return [
     ("loop: Loop.give on a pipe with closed read end returns false without SIGPIPE", !gaveClosed),
-    ("loop: Loop.read with max = 0 returns empty bytes without false EOF", zeroOk) ]
+    ("loop: Loop.read with max = 0 returns empty bytes without false EOF", zeroOk),
+    ("loop: Loop.listenAddr supports IPv6 and Loop.port reads sockaddr_in6", v6Ok) ]
 
 def live : IO (List (String × Bool)) :=
   return loopEventBounds ++ (← loopEdgeCases) ++ (← gated) ++ (← spread) ++ (← arrival) ++ (← fullPipe) ++ (← stopPiped) ++ (← unaccepted) ++ (← haltedCore) ++ (← expiredCleanup) ++ (← placed) ++ (← unstarted)

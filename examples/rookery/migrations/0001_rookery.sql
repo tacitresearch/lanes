@@ -45,7 +45,8 @@ CREATE TABLE api_keys (
 CREATE TABLE login_attempts (
   account text COLLATE "C" NOT NULL PRIMARY KEY,
   failures bigint NOT NULL,
-  locked boolean NOT NULL
+  locked boolean NOT NULL,
+  locked_at_s bigint NOT NULL
 );
 CREATE TABLE sessions (
   id bigint NOT NULL PRIMARY KEY,

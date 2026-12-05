@@ -197,18 +197,15 @@ def logIn (at_s id : Int64) (n : String) (checked : Checked) : Txn Reply := do
   match ← memberWith n checked.stored with
   | none => return .refused
   | some m =>
-    let lifted := m.lockedAt_s.toInt + config.lockout_s ≤ at_s.toInt
-    if (← Auth.Rows.Failures.locked config.failures n) && lifted then
-      Auth.Rows.Failures.unlock config.failures n
-    if ← Auth.Rows.Failures.locked config.failures n then return .locked
+    if ← Auth.Rows.Failures.locked config.failures n at_s then return .locked
     match checked with
     | .wrong _ =>
-      let a ← Auth.Rows.Failures.failed config.failures n
+      let a ← Auth.Rows.Failures.failed config.failures n at_s
       if a.locked then
         let _ ← members.update { m with name := n, lockedAt_s := at_s }
       return .refused
     | .right _ rehash =>
-      Auth.Rows.Failures.succeeded config.failures n
+      Auth.Rows.Failures.succeeded config.failures n at_s
       if let some hash := rehash then
         let _ ← members.update { m with name := n, hash }
       openSession config at_s id n

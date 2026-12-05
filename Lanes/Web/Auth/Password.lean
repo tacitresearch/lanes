@@ -10,51 +10,20 @@ public import Lanes.Lib.Encoding.Digits
 public import Lanes.Data.Declare
 
 /-!
-Password hashes, in two forms.
-
-A stored hash (`Stored`) is a PHC string, `$argon2id$v=19$m=<KiB>,t=<passes>,p=<lanes>$<salt>$<hash>`
+Password hashes as PHC strings: `$argon2id$v=19$m=<KiB>,t=<passes>,p=<lanes>$<salt>$<hash>`
 with the salt and the hash in base64 without padding, as libsodium's `crypto_pwhash_str` and
-Argon2's reference implementation write it (`Phc`). It carries what made it, so
+Argon2's reference implementation write it (`Phc`). A stored hash carries what made it, so
 `Password.verify` reads the cost and the salt from it: raising the cost leaves it readable, and
 `Verdict.rehash` says when to store it again at the deployment's cost, while `Password.pepper` is
 mixed via Argon2id's `secret` parameter (empty pepper matches standard unpeppered PHC hashes).
 A new hash has a salt of 16 random bytes (`Password.hash`). Verifying needs the stored hash, so
 it is done where both it and the password are, outside any step: an adapter's handler, or a
 request's own task.
-
-A digest (`Digest`, `Password.digest`) is the raw 32 bytes of Argon2id under a salt derived from
-the user's name and a secret of the deployment, for a system that is given the digest of a
-log-in before it has seen the request, and so before it could give a random salt. It is
-compared as it is, and changes with the cost and the pepper. A stored digest of this form reads
-as `Stored.raw`, and verifies only under the cost and pepper that made it, as `rehash`.
 -/
 
 @[expose] public section
 
 namespace Lanes.Auth
-
-/-- A password digest. Two are compared in time that does not depend on where they differ, so
-`if d = stored` in a step function does not leak the stored digest byte by byte. -/
-structure Digest where
-  bytes : ByteArray
-
-instance : DecidableEq Digest := fun a b =>
-  if h : Bytes.same a.bytes b.bytes then
-    isTrue (by cases a; cases b; exact congrArg _ ((Bytes.same_iff _ _).mp h))
-  else isFalse (by intro heq; exact h ((Bytes.same_iff _ _).mpr (heq ▸ rfl)))
-
-instance : Hashable Digest := ⟨fun d => hash d.bytes⟩
-
-instance : Repr Digest := ⟨fun d _ => s!"<digest {(Bytes.hex d.bytes).take 8}>"⟩
-
-/-- A digest as text, so that a request prepared where it arrives can carry it into the bridge
-in place of the password. -/
-def Digest.hex (d : Digest) : String := Bytes.hex d.bytes
-
-def Digest.ofHex? (s : String) : Option Digest := (Bytes.unhex? s).map (⟨·⟩)
-
-theorem Digest.ofHex?_hex (d : Digest) : ofHex? d.hex = some d := by
-  simp [ofHex?, hex, Bytes.unhex?_hex]
 
 /-- Maximum parallelism accepted in a parsed PHC string. -/
 def Phc.maxLanes : UInt32 := 16
@@ -214,61 +183,30 @@ theorem parse?_encode (p : Phc) : parse? p.encode = some p := by
 
 end Phc
 
-/-- What is stored of a password: a PHC string, or a digest Lanes stored before it wrote them. -/
+/-- What is stored of a password: an Argon2id PHC string with a per-hash random salt. -/
 inductive Stored where
   | phc (p : Phc)
-  | raw (d : Digest)
   deriving DecidableEq, Repr
 
 namespace Stored
 
-/-- A PHC string starts with `$`, and a digest is in hex, which never does. -/
 def text : Stored → String
   | .phc p => p.encode
-  | .raw d => d.hex
 
 def read? (s : String) : Option Stored :=
-  match s.toList with
-  | '$' :: _ => (Phc.parse? s).map .phc
-  | _ => (Digest.ofHex? s).map .raw
-
-private theorem char_ne : ∀ d, d < 16 → Digits.char d ≠ '$' := by decide
+  (Phc.parse? s).map .phc
 
 theorem read?_text (s : Stored) : read? s.text = some s := by
   cases s with
-  | phc p =>
-    obtain ⟨rest, hr⟩ : ∃ rest, p.encode.toList = '$' :: rest := ⟨_, by simp [Phc.encode]; rfl⟩
-    simp only [read?, text, hr, Phc.parse?_encode, Option.map_some]
-  | raw d =>
-    have hn : ∀ rest, d.hex.toList ≠ '$' :: rest := by
-      intro rest h
-      obtain ⟨⟨⟨l⟩⟩⟩ := d
-      cases l with
-      | nil => simp [Digest.hex, Bytes.hex] at h
-      | cons b l =>
-        simp [Digest.hex, Bytes.hex] at h
-        exact char_ne _ (by have := b.toNat_lt; omega) h.1
-    unfold read? text
-    split
-    · rename_i rest h; exact absurd h (hn rest)
-    · simp only [Digest.ofHex?_hex, Option.map_some]
+  | phc p => simp [read?, text, Phc.parse?_encode]
 
 end Stored
 
 structure Password where
   cost : Argon2id
   /-- A secret of the deployment, mixed as Argon2id's `secret` parameter for PHC hashes
-  (`Password.hash` / `Password.verify`) and used to salt legacy digests (`Password.digest`). -/
+  (`Password.hash` / `Password.verify`). -/
   pepper : ByteArray := .empty
-
-def Password.salt (config : Password) (user : String) : ByteArray :=
-  (hmac config.pepper ("salt\x00" ++ user).toUTF8).extract 0 16
-
-theorem Password.size_salt (config : Password) (user : String) : (config.salt user).size = 16 := by
-  simp [Password.salt, Hmac.size_hmac]
-
-def Password.digest (config : Password) (user password : String) : Option Digest :=
-  (config.cost.hash password.toUTF8 (config.salt user) (config.size_salt user)).map Digest.mk
 
 /-- A new hash of `password` at the deployment's cost, in one lane, under `salt` and
 `config.pepper`: 16 bytes from `randomBytes`, drawn for this hash. -/
@@ -293,16 +231,15 @@ def Password.current (config : Password) (p : Phc) : Bool :=
   p.cost.ops == config.cost.ops && p.cost.mem_kib == config.cost.mem_kib && p.lanes == 1
     && p.salt.size == 16
 
-/-- `password` against what is stored of `user`'s. A PHC string is checked under its own cost
-and salt and the deployment's pepper; a digest under the deployment's cost and pepper. -/
-def Password.verify (config : Password) (user : String) (password : String) : Stored → Verdict
+/-- Check `password` against a stored PHC hash under its own cost and salt and the deployment's
+pepper. -/
+def Password.verify (config : Password) (password : String) : Stored → Verdict
   | .phc p => if p.check password.toUTF8 config.pepper then (if config.current p then .ok else .rehash) else .wrong
-  | .raw d => if config.digest user password == some d then .rehash else .wrong
 
-theorem Password.verify_hash (config : Password) (user : String) {salt : ByteArray}
+theorem Password.verify_hash (config : Password) {salt : ByteArray}
     (h : salt.size = 16) (password : String) {p : Phc}
     (hp : config.hash salt h password = some p) :
-    config.verify user password (.phc p) = .ok := by
+    config.verify password (.phc p) = .ok := by
   simp only [Password.hash, Option.map_eq_some_iff] at hp
   obtain ⟨hash, hd, rfl⟩ := hp
   have hc : Phc.check
@@ -314,18 +251,12 @@ theorem Password.verify_hash (config : Password) (user : String) {salt : ByteArr
   simp [current, h]
 
 /-- A password passes only if it gives the stored hash under the stored cost, salt and pepper. -/
-theorem Password.verify_phc {config : Password} {user password : String} {p : Phc}
-    (h : config.verify user password (.phc p) ≠ .wrong) :
+theorem Password.verify_phc {config : Password} {password : String} {p : Phc}
+    (h : config.verify password (.phc p) ≠ .wrong) :
     p.cost.derive p.lanes password.toUTF8 p.salt config.pepper .empty p.salt_ok.1 p.lanes_lt = some p.hash := by
   simp only [verify] at h
   split at h
   · exact (Phc.check_iff _ _ _).mp (by assumption)
   · exact absurd rfl h
-
-/-- A digest is never as the deployment stores a password now. -/
-theorem Password.verify_raw (config : Password) (user password : String) (d : Digest) :
-    config.verify user password (.raw d) ≠ .ok := by
-  simp only [verify]
-  split <;> simp
 
 end Lanes.Auth

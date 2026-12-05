@@ -146,6 +146,17 @@ def tests : List (String × Bool) :=
           aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow\"}").isNone
         && (jwk "{\"kty\":\"RSA\",\"e\":\"AQAB\",\"n\":\"AQAB\"}").isNone
         && (jwk (keyA3.replace "\"x\":\"f83O" "\"x\":\"AAf83O")).isNone),
+    ("signature: Jwk.read? enforces RFC 7517 key_ops and rejects non-string use/alg/kid",
+      (jwk (keyA2.replace "{" "{\"use\":123,")).isNone
+        && (jwk (keyA2.replace "{" "{\"use\":null,")).isNone
+        && (jwk (keyA2.replace "{" "{\"alg\":256,")).isNone
+        && (jwk (keyA2.replace "{" "{\"kid\":42,")).isNone
+        && (jwk (keyA2.replace "{" "{\"key_ops\":[\"verify\"],")).isSome
+        && (jwk (keyA2.replace "{" "{\"key_ops\":[\"sign\",\"verify\"],")).isSome
+        && (jwk (keyA2.replace "{" "{\"key_ops\":[\"encrypt\"],")).isNone
+        && (jwk (keyA2.replace "{" "{\"key_ops\":[],")).isNone
+        && (jwk (keyA2.replace "{" "{\"key_ops\":\"verify\",")).isNone
+        && (jwk (keyA2.replace "{" "{\"key_ops\":[\"verify\",1],")).isNone),
     ("signature: an RSA modulus is valid from 2048 bits to 8192 bits, counted in bits, not bytes",
       let rsa (n : Nat) : PublicKey := .rsa (Bytes.ofNat (Bytes.width n) n) ⟨#[1, 0, 1]⟩
       !(rsa (2 ^ 2040 + 1)).valid && !(rsa (2 ^ 2047 - 1)).valid && (rsa (2 ^ 2047 + 1)).valid

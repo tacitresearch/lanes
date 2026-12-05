@@ -197,14 +197,28 @@ private theorem findEndpoint_mem {U Q A : Type} (router : Http.Router U Q A) (re
     {ep : Http.Endpoint U Q A}
     {run : Http.Ctx U → Option (Http.AuthenticatedAs U) → Http.Action Q A}
     (h : router.findEndpoint req = some (ep, run)) :
-    ep ∈ router.endpoints ∧ ep.match? req = some run := by
+    ep ∈ router.endpoints ∧ ∃ req', ep.match? req' = some run := by
+  have ofFind : ∀ (r : Http.Request),
+      (router.endpoints.findSome? fun e => (e.match? r).map (e, ·)) = some (ep, run) →
+      ep ∈ router.endpoints ∧ ∃ req', ep.match? req' = some run := by
+    intro r hf
+    rw [List.findSome?_eq_some_iff] at hf
+    obtain ⟨_, ep', _, hsplit, hmap, _⟩ := hf
+    simp only [Option.map_eq_some_iff] at hmap
+    obtain ⟨run', hmatch, heq⟩ := hmap
+    cases heq
+    exact ⟨hsplit ▸ List.mem_append_right _ List.mem_cons_self, r, hmatch⟩
   unfold Http.Router.findEndpoint at h
-  rw [List.findSome?_eq_some_iff] at h
-  obtain ⟨_, ep', _, hsplit, hmap, _⟩ := h
-  simp only [Option.map_eq_some_iff] at hmap
-  obtain ⟨run', hmatch, heq⟩ := hmap
-  cases heq
-  exact ⟨hsplit ▸ List.mem_append_right _ List.mem_cons_self, hmatch⟩
+  cases hf : router.endpoints.findSome? fun e => (e.match? req).map (e, ·) with
+  | some hit =>
+    simp only [hf, Option.some.injEq] at h
+    subst h
+    exact ofFind req hf
+  | none =>
+    simp only [hf] at h
+    split at h
+    · exact ofFind { req with method := .get } h
+    · cases h
 
 private theorem apiChange_attributed (name : Name) (gen : Int64) (r : Http.Request)
     (op : Web.Change → Option Action) {out : Request}
@@ -221,9 +235,9 @@ private theorem browserTxn_attributed (s : Web.Settings) {α : Type} (route : Ht
     (build : α → Http.Request → Name → Int64 → Except Http.Response Request)
     (policy : Http.RoutePolicy)
     (hbuild : ∀ a r name sid out, build a r name sid = .ok out → out.attributedTo (.browser name sid))
-    {req : Http.Request}
+    {req req' : Http.Request}
     {run : Http.Ctx Web.Identity → Option (Http.AuthenticatedAs Web.Identity) → Http.Action Ask Response}
-    (hm : (Web.browserTxn s route build policy).match? req = some run)
+    (hm : (Web.browserTxn s route build policy).match? req' = some run)
     {ask : Ask}
     (hask : actionAsk? (run ((Web.authScheme s).context req) ((Web.authScheme s).context req).auth) = some ask) :
     ∃ id sk vc,
@@ -250,9 +264,9 @@ private theorem browserTxn_attributed (s : Web.Settings) {α : Type} (route : Ht
 
 private theorem botTxn_attributed (s : Web.Settings) {α : Type} (route : Http.Route α)
     (op : Web.Change → Option Action)
-    {req : Http.Request}
+    {req req' : Http.Request}
     {run : Http.Ctx Web.Identity → Option (Http.AuthenticatedAs Web.Identity) → Http.Action Ask Response}
-    (hm : (Web.botTxn s route op).match? req = some run)
+    (hm : (Web.botTxn s route op).match? req' = some run)
     {ask : Ask}
     (hask : actionAsk? (run ((Web.authScheme s).context req) ((Web.authScheme s).context req).auth) = some ask) :
     ∃ id sk vc,
@@ -302,7 +316,7 @@ private theorem decide_router_unfold (s : Web.Settings) (req : Http.Request)
     obtain ⟨ep, run⟩ := pair
     simp only [hf] at hask
     by_cases hby : ep.bypassContext = true
-    · obtain ⟨hmem, hm⟩ := findEndpoint_mem (Web.router s) req hf
+    · obtain ⟨hmem, _, hm⟩ := findEndpoint_mem (Web.router s) req hf
       simp only [Web.router, List.mem_cons, List.not_mem_nil, or_false] at hmem
       rcases hmem with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
       · simp only [Http.Endpoint.static, Option.map_eq_some_iff] at hm
@@ -325,7 +339,7 @@ private theorem router_decide_classified (s : Web.Settings) (req : Http.Request)
       ask.request.attributedTo id ∧
       ask.at_s = Int64.ofNat (req.arrived_ms / 1000)) := by
   obtain ⟨ep, run, hfind, hby, hrun⟩ := decide_router_unfold s req hask
-  obtain ⟨hmem, hm⟩ := findEndpoint_mem (Web.router s) req hfind
+  obtain ⟨hmem, _, hm⟩ := findEndpoint_mem (Web.router s) req hfind
   have hro : (run ((Web.authScheme s).context req) ((Web.authScheme s).context req).auth).isReadOnly = true →
       ((Web.router s).decide req).isReadOnly = true := by
     intro h
@@ -541,7 +555,7 @@ theorem checkLogIn_against_stored (s : Web.Settings) (salt : ByteArray) (h : sal
         | none => rfl
         | some st =>
           dsimp only
-          cases s.password.verify name.val password st <;> simp [Checked.stored]
+          cases s.password.verify password st <;> simp [Checked.stored]
     · intro hash newHash hright
       unfold Web.check at hright
       cases stored with
@@ -552,7 +566,7 @@ theorem checkLogIn_against_stored (s : Web.Settings) (salt : ByteArray) (h : sal
         | none => simp [hread] at hright
         | some st =>
           simp only [hread] at hright
-          cases hv : s.password.verify name.val password st with
+          cases hv : s.password.verify password st with
           | wrong => simp [hv] at hright
           | ok => simp [hv] at hright
           | rehash =>

@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Services.Sqlite.Basic
+public import Lanes.Db.Ddl
 public import Lanes.Db.Retry
 
 /-!
@@ -44,7 +45,7 @@ namespace Lanes.Sqlite.Sql
 
 open Lanes.Db
 
-def quote (name : String) : String := "\"" ++ name ++ "\""
+def quote (name : String) : String := "\"" ++ name.replace "\"" "\"\"" ++ "\""
 
 def tySql : Ty → String
   | .int => "INTEGER"
@@ -132,14 +133,18 @@ def noClash (t : Table) (row : Row) : Build (List String) :=
 def selectSql (t : Table) (conds : List String) (suffix : String) : String :=
   s!"SELECT {columnList t} FROM {quote t.name}{whereClause conds}{suffix}"
 
-def scanOrderSql (s : Scan) : String :=
+def argNat (n : Nat) : Build String :=
+  arg (.int (Int64.ofNat (min n (2 ^ 63 - 1))))
+
+def scanOrderSql (s : Scan) : Build String := do
   let dir := match s.order with | .asc => "ASC" | .desc => "DESC"
   let order := (s.columns ++ keyCols s.table).map fun n => s!"{colName s.table n} {dir}"
-  s!" ORDER BY {", ".intercalate order} LIMIT {s.limit}"
+  let lim ← argNat s.limit
+  return s!" ORDER BY {", ".intercalate order} LIMIT {lim}"
 
 def scanSql (s : Scan) : Build String := do
   let conds ← s.conds.mapM (condSql s.table)
-  return selectSql s.table conds (scanOrderSql s)
+  return selectSql s.table conds (← scanOrderSql s)
 
 def values (row : Row) : Build (List String) := row.mapM arg
 
@@ -152,7 +157,7 @@ def opSql : Op → Build String
   | .scanCols s cols => do
     let conds ← s.conds.mapM (condSql s.table)
     let proj := ", ".intercalate (cols.map (colName s.table))
-    return s!"SELECT {proj} FROM {quote s.table.name}{whereClause conds}{scanOrderSql s}"
+    return s!"SELECT {proj} FROM {quote s.table.name}{whereClause conds}{← scanOrderSql s}"
   | .insert t r => do
     let vals ← values r
     let free := s!"NOT EXISTS (SELECT 1 FROM {quote t.name} WHERE {← eqs t "" (keyCols t) (t.keyOf r)})"
@@ -185,22 +190,14 @@ def statement (o : Op) : Statement :=
   let (sql, params) := (opSql o).run #[]
   { sql, params, prepare := !o.hasMem }
 
-/-- A table's `CREATE TABLE`, then a `CREATE INDEX` for each of its indexes; with `ifAbsent`, each
-made only if it is not there. -/
+/-- A table's `CREATE TABLE` (with any foreign keys), then a `CREATE INDEX` for each of its
+indexes; with `ifAbsent`, each made only if it is not there. -/
 def create (t : Table) (ifAbsent : Bool := false) : List String :=
-  let absent := if ifAbsent then "IF NOT EXISTS " else ""
-  let cols := t.columns.map fun c =>
-    let check := if c.ty == .bool then s!" CHECK ({quote c.name} IN (0, 1))" else ""
-    s!"{quote c.name} {tySql c.ty}{if c.nullable then "" else " NOT NULL"}{check}"
-  let key := s!"PRIMARY KEY ({", ".intercalate ((keyCols t).map (colName t))})"
-  s!"CREATE TABLE {absent}{quote t.name} ({", ".intercalate (cols ++ [key])}) STRICT, WITHOUT ROWID" ::
-    t.indexes.map fun i =>
-      s!"CREATE {if i.unique then "UNIQUE " else ""}INDEX {absent}{quote (t.name ++ "_" ++ i.name)} ON {quote t.name} ({", ".intercalate (i.columns.map (colName t))})"
+  Db.Ddl.sqliteTableStmts t ifAbsent
 
 /-- Full SQLite DDL for a schema, suitable for writing a migration file. -/
 def ddl (schema : Schema) (ifAbsent : Bool := false) : String :=
-  let stmts := schema.flatMap (create · ifAbsent)
-  if stmts.isEmpty then "" else "\n".intercalate (stmts.map (· ++ ";")) ++ "\n"
+  Db.Ddl.sqliteSchemaDdl schema ifAbsent
 
 /-! ## Answers -/
 

@@ -95,6 +95,13 @@ def xmlTests : List (String × Bool) :=
           == none
         && page? (bytes "<ListBucketResult><Contents><Key>%zz</Key><Size>1</Size></Contents>\
           </ListBucketResult>") == none),
+    ("s3 xml: repeated comments and processing instructions parse linearly and refuse malformed comments",
+      let many := String.join (List.replicate 1000 "<!--c--><?pi x?>")
+      ((Xml.parse ("<a>" ++ many ++ "ok</a>")).map (·.content)) == some "ok"
+        && (Xml.parse "<a><!--a--b--></a>").isNone
+        && (Xml.parse "<a><!--a---></a>").isNone
+        && (Xml.parse "<a><!--unterminated</a>").isNone
+        && (Xml.parse "<a><?unterminated</a>").isNone),
     ("s3 xml: every cut of a page is read or refused, never more",
       let chars := listing.toList
       (List.range chars.length).all fun n =>

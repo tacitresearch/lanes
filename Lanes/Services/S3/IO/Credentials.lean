@@ -5,21 +5,22 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Services.S3.Imds
+public import Lanes.Web.IO.Client
 public import Lanes.Web.IO.SigV4
+public import Lanes.Lib.Net.IO.Hint
 
 /-!
 The credentials' IO: a task that reads the wall clock, ticks `Refresh.step` with it, makes the
 fetch it says through the HTTP client, the calls `Imds.Flow` names in turn within the fetch's
-deadline on the monotonic clock, and tells it the answer with a jitter drawn here; then sleeps
-until the machine's wake, or a second, whichever is sooner. What to fetch and when, what an
-answer means and what may be handed out are pure (`Lanes/Services/S3/Refresh.lean`,
-`Lanes/Services/S3/Imds.lean`). The state is a pure value in a reference, so a reader
-(`Provider.source`, read at each call by `S3.exchange`, and by `S3.presignNow` and
-`S3.Post.formNow` with the expiry) sees one state or the next. Nothing here prints or logs a
+deadline on the monotonic clock, and tells it the answer with a jitter drawn here; then waits on a
+cancellable `Hint` until the machine's wake, a second, or `stop`, whichever is sooner. What to
+fetch and when, what an answer means and what may be handed out are pure
+(`Lanes/Services/S3/Refresh.lean`, `Lanes/Services/S3/Imds.lean`). Nothing here prints or logs a
 secret: why the last fetch failed is kept, and says no value.
 
-`find` reads the environment once and starts what `Imds.chain` says: keys used as they are, or
-a provider of a container's or an instance's role.
+`start` performs the initial fetch before returning so callers do not race an uninitialized
+provider. `find` reads the environment once and starts what `Imds.chain` says without touching
+`AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE` unless a container endpoint is selected.
 -/
 
 public section
@@ -29,7 +30,7 @@ namespace Lanes.S3.Credentials
 open Lanes Lanes.Http Std Std.Async
 
 /-- The wall clock, against which credentials expire. -/
-def nowMs : IO Nat := Log.wallMs
+def nowMs : IO Nat := Clock.wallMs
 
 /-- One fetch, the calls of the flow made in turn, all within `deadline_ms`, each within the
 client's timeout too. The deadline is measured on the monotonic clock: a step of the wall clock
@@ -51,6 +52,8 @@ structure Provider where
   state : IO.Ref (Refresh.State SigV4.Credentials)
   lastError : IO.Ref (Option String)
   stopped : IO.Ref Bool
+  private wake : Hint
+  private done : IO.Promise Unit
 
 /-- The credentials to sign with now, as `Refresh.current` says. -/
 def Provider.read (p : Provider) : IO (Option SigV4.Credentials) := do
@@ -67,7 +70,19 @@ def Provider.source (p : Provider) : SigV4.Source := ⟨p.current⟩
 /-- Why the last fetch failed, if it did. -/
 def Provider.failure (p : Provider) : IO (Option String) := p.lastError.get
 
-def Provider.stop (p : Provider) : IO Unit := p.stopped.set true
+/-- Signal the background refresh loop to exit immediately. -/
+def Provider.stop (p : Provider) : IO Unit := do
+  p.stopped.set true
+  p.wake.give
+
+/-- Wait for the background refresh loop to exit after `stop`. -/
+def Provider.join (p : Provider) : Async Unit :=
+  discard <| Net.resolved p.done
+
+/-- Stop the background refresh loop and wait for it to finish. -/
+def Provider.close (p : Provider) : Async Unit := do
+  p.stop
+  p.join
 
 /-- Re-read a container authorization token file before each refresh so rotated tokens (EKS Pod
 Identity) take effect without restarting the process. -/
@@ -84,33 +99,45 @@ def refreshSource (source : Imds.Source) (tokenFile : Option String) : IO (Excep
         return .ok (.container endpoint (if tok.isEmpty then none else some ⟨tok⟩))
       | .error _ => return .error "cannot read authorization token file"
 
-/-- Starts fetching from `source` at once, and again before each expiry. When `tokenFile` is
+private def runStep (p : Provider) (source : Imds.Source) (tokenFile : Option String)
+    (client : Client.Config) : Async Unit := do
+  let now ← nowMs
+  let call ← p.state.modifyGet fun s =>
+    let (s', call) := Refresh.step p.config s (.tick now)
+    (call, s')
+  if let some call := call then
+    let result ← match ← refreshSource source tokenFile with
+      | .ok src => fetch src call.deadline_ms client
+      | .error e => pure (.error e)
+    p.lastError.set (match result with | .ok _ => none | .error e => some e)
+    let jitter ← IO.rand 0 p.config.jitter_ms
+    let reply : Rpc.Reply _ := match result with
+      | .ok held => .answer held
+      | .error _ => .unknown
+    let now ← nowMs
+    p.state.modify fun s => (Refresh.step p.config s (.reply now call.id reply jitter)).1
+
+/-- Starts fetching from `source` synchronously for the initial credentials (eliminating the
+startup race) and spawns a background task to refresh before each expiry. When `tokenFile` is
 given for a container source, the file is re-read on every fetch. -/
 def start (source : Imds.Source) (config : Refresh.Config := {}) (client : Client.Config := {})
     (tokenFile : Option String := none) : Async Provider := do
+  let wake ← Hint.new
+  let done ← IO.Promise.new
   let p : Provider := { config, state := ← IO.mkRef {}, lastError := ← IO.mkRef none,
-                        stopped := ← IO.mkRef false }
+                        stopped := ← IO.mkRef false, wake, done }
+  runStep p source tokenFile client
   background do
-    repeat
-      if ← p.stopped.get then break
-      let now ← nowMs
-      let call ← p.state.modifyGet fun s =>
-        let (s', call) := Refresh.step config s (.tick now)
-        (call, s')
-      if let some call := call then
-        let result ← match ← refreshSource source tokenFile with
-          | .ok src => fetch src call.deadline_ms client
-          | .error e => pure (.error e)
-        p.lastError.set (match result with | .ok _ => none | .error e => some e)
-        let jitter ← IO.rand 0 config.jitter_ms
-        let reply : Rpc.Reply _ := match result with
-          | .ok held => .answer held
-          | .error _ => .unknown
+    try
+      repeat
+        if ← p.stopped.get then break
+        let wakeAt := (← p.state.get).wake
         let now ← nowMs
-        p.state.modify fun s => (Refresh.step config s (.reply now call.id reply jitter)).1
-      let wake := (← p.state.get).wake
-      let now ← nowMs
-      Async.sleep (.ofNat (max 1 (min 1000 (wake - now))))
+        discard <| p.wake.wait (max 1 (min 1000 (wakeAt - now)))
+        if ← p.stopped.get then break
+        runStep p source tokenFile client
+    finally
+      p.done.resolve ()
   return p
 
 /-- The variables `Imds.chain` reads, and the one that names the token file. -/
@@ -120,18 +147,26 @@ def chainVariables : List String :=
    "AWS_CONTAINER_AUTHORIZATION_TOKEN", "AWS_EC2_METADATA_DISABLED",
    "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE"]
 
-/-- Where this process's credentials come from (`Imds.chain`), from its environment and the
-token file `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE` names; it throws when that file cannot be
-read. AWS's SDKs fail too, on the fetch that reads it. -/
-def originWithTokenFile : IO (Imds.Origin × Option String) := do
-  let vars ← Environment.vars chainVariables
-  let tokenFilePath :=
-    if (vars.get "AWS_CONTAINER_AUTHORIZATION_TOKEN").isSome then none
-    else vars.get "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE"
-  let tokenFile ← match vars.get "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE" with
+/-- Resolve credential origin from `vars`, reading `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE` only
+when static keys are absent and a container URI is configured. Token file takes precedence over
+`AWS_CONTAINER_AUTHORIZATION_TOKEN` on both initial load and every refresh (matching EKS Pod
+Identity). -/
+def originFrom (vars : Environment.Vars) : IO (Imds.Origin × Option String) := do
+  if let some creds := SigV4.credentialsOf? vars then
+    return (.keys creds, none)
+  let hasContainerUri :=
+    (vars.get "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI").isSome
+      || (vars.get "AWS_CONTAINER_CREDENTIALS_FULL_URI").isSome
+  if !hasContainerUri then
+    return (Imds.chain vars none, none)
+  let tokenFilePath := vars.get "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE"
+  let tokenFile ← match tokenFilePath with
     | some path => some <$> IO.FS.readFile path
     | none => pure none
   return (Imds.chain vars tokenFile, tokenFilePath)
+
+def originWithTokenFile : IO (Imds.Origin × Option String) := do
+  originFrom (← Environment.vars chainVariables)
 
 def origin : IO Imds.Origin := do
   return (← originWithTokenFile).1
@@ -145,11 +180,21 @@ def Found.source : Found → SigV4.Source
   | .keys creds => .fixed creds
   | .role p => p.source
 
+/-- Stop any background credential refresh loop owned by `Found`. -/
+def Found.stop : Found → IO Unit
+  | .keys _ => pure ()
+  | .role p => p.stop
+
+/-- Stop and join any background credential refresh loop owned by `Found`. -/
+def Found.close : Found → Async Unit
+  | .keys _ => pure ()
+  | .role p => p.close
+
 /-- The process's credentials, as AWS's SDKs find them: keys in the environment, else a
 provider started on a container's endpoint or the instance's metadata service, which fetches
-them at once and again before they expire (re-reading `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE`
-on each refresh). `none` when there are no keys and the metadata service is turned off. It throws
-when the token file named cannot be read (`origin`). -/
+them synchronously before returning and again before they expire (re-reading
+`AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE` on each refresh). `none` when there are no keys and the
+metadata service is turned off. -/
 def find (config : Refresh.Config := {}) (client : Client.Config := {}) : Async (Option Found) := do
   match ← originWithTokenFile with
   | (.keys creds, _) => return some (.keys creds)

@@ -47,6 +47,8 @@ structure Limits where
   parts_max : Nat := 1000
   /-- Header lines in one part. -/
   headers_max : Nat := 100
+  /-- Bytes of one header line, its CRLF left out. -/
+  headerLine_max : Nat := 8192
 
 inductive Error where
   | tooLarge
@@ -105,38 +107,44 @@ def field? (line : List Char) : Option (String × String) :=
     else none
   | _ => none
 
-/-- The header lines of a part from `pos`, and where its bytes begin, after the empty line.
-Header lines that run to the end of the part, with no empty line, are a part with no body
-(RFC 2046's `body-part := MIME-part-headers [CRLF *OCTET]`). -/
-def headers (data : ByteArray) : (fuel : Nat) → (pos : Nat) →
-    Except Error (List (String × String) × Nat)
-  | fuel, pos =>
+/-- Tail-recursive header reader with per-line byte limit `lineMax`. -/
+def headersGo (lineMax : Nat) (data : ByteArray) : (fuel : Nat) → (pos : Nat) →
+    (acc : List (String × String)) → Except Error (List (String × String) × Nat)
+  | fuel, pos, acc =>
     match find data crlf pos with
-    | none => if pos = data.size then .ok ([], pos) else .error .malformed
+    | none => if pos = data.size then .ok (acc.reverse, pos) else .error .malformed
     | some e =>
-      if e = pos then .ok ([], pos + 2)
+      if e = pos then .ok (acc.reverse, pos + 2)
+      else if lineMax < e - pos then .error .tooLarge
       else
         match fuel with
         | 0 => .error .tooManyHeaders
         | fuel + 1 =>
           match (String.fromUTF8? (data.extract pos e)).bind (field? ·.toList) with
           | none => .error .malformed
-          | some h => (headers data fuel (e + 2)).map fun (hs, start) => (h :: hs, start)
+          | some h => headersGo lineMax data fuel (e + 2) (h :: acc)
+
+/-- The header lines of a part from `pos`, and where its bytes begin, after the empty line.
+Header lines that run to the end of the part, with no empty line, are a part with no body
+(RFC 2046's `body-part := MIME-part-headers [CRLF *OCTET]`). -/
+def headers (data : ByteArray) (fuel pos : Nat) (lineMax : Nat := 8192) :
+    Except Error (List (String × String) × Nat) :=
+  headersGo lineMax data fuel pos []
 
 /-- A part from its bytes. No bytes at all is a part with no header and no body: RFC 2046's
 `body-part` is header lines and, only if there is a body, the empty line and the body. -/
 def part (limits : Limits) (bytes : ByteArray) : Except Error Part :=
   if bytes.size = 0 then .ok {}
   else
-    (headers bytes limits.headers_max 0).map fun (headers, start) =>
+    (headers bytes limits.headers_max 0 limits.headerLine_max).map fun (headers, start) =>
       { headers, body := bytes.extract start bytes.size }
 
-/-- The parts after a delimiter that ends at `pos`, at most `fuel` of them. -/
-def parts (limits : Limits) (delim data : ByteArray) : (fuel : Nat) → (pos : Nat) →
-    Except Error (List Part)
-  | fuel, pos =>
+/-- Tail-recursive part reader after a delimiter ending at `pos`. -/
+def partsGo (limits : Limits) (delim data : ByteArray) : (fuel : Nat) → (pos : Nat) →
+    (acc : List Part) → Except Error (List Part)
+  | fuel, pos, acc =>
     if matchesAt data dashes pos then
-      if ends data (pos + 2) then .ok [] else .error .malformed
+      if ends data (pos + 2) then .ok acc.reverse else .error .malformed
     else
       let start := skipBlanks data pos
       if !matchesAt data crlf start then .error .malformed
@@ -149,7 +157,12 @@ def parts (limits : Limits) (delim data : ByteArray) : (fuel : Nat) → (pos : N
           | fuel + 1 =>
             match part limits (data.extract (start + 2) e) with
             | .error err => .error err
-            | .ok p => (parts limits delim data fuel (e + delim.size)).map (p :: ·)
+            | .ok p => partsGo limits delim data fuel (e + delim.size) (p :: acc)
+
+/-- The parts after a delimiter that ends at `pos`, at most `fuel` of them. -/
+def parts (limits : Limits) (delim data : ByteArray) (fuel pos : Nat) :
+    Except Error (List Part) :=
+  partsGo limits delim data fuel pos []
 
 /-- RFC 2046 §5.1.1 boundary check: 1 to 70 bytes and no CR or LF. -/
 def validBoundary (boundary : String) : Bool :=

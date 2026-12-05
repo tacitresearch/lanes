@@ -163,8 +163,8 @@ def Driver.buildContext {Q A : Type} (st : Driver Q A) (q : Q) (now_ms : Nat) (s
 
 def Driver.context {Q A : Type} (st : Driver Q A) (q : Q) : Async (Option (Handler.Ctx st.handler.ids)) := do
   let some first ← Source.draw st.source st.handler.ids st.pool st.checkout_ms (st.ordered q) | return none
-  let seed := (← IO.getRandomBytes 8).foldl (fun (s : UInt64) b => s <<< 8 ||| b.toUInt64) 0
-  return some (st.buildContext q (← Log.wallMs) seed first)
+  let seed ← Random.randomUInt64
+  return some (st.buildContext q (← Clock.wallMs) seed first)
 
 def Driver.count {Q A : Type} (st : Driver Q A) (q : Q) (f : Tally → Tally) : BaseIO Unit := do
   if let some c := st.counts then c.count (st.kind q) f
@@ -187,10 +187,9 @@ def Driver.attemptsFrom {Q A B : Type} (st : Driver Q A) (q : Q) (start : Unit �
     st.count q (·.attempted a)
     if let some r := Retry.next st.attempts_max n a then return r
     -- Not `IO.rand`: calls that conflicted draw at once, and its generator is not drawn atomically.
-    let jitterBytes := match ← (IO.getRandomBytes 4).toBaseIO with
-      | .ok bs => bs
-      | .error _ => .empty
-    let jitter := jitterBytes.foldl (fun j b => 256 * j + b.toNat) 0
+    let jitter := match ← (Random.randomNat 4).toBaseIO with
+      | .ok j => j
+      | .error _ => 0
     Std.Async.sleep (.ofNat (Retry.backoff_ms st.backoff_ms st.backoffMax_ms n jitter))
   return .failed .unavailable
 
@@ -259,30 +258,44 @@ def migrate (s : Session) (files : List String) : Async (List String) := do
 def migrationsLock : Nat := 7406223
 
 /-- Run the migrations that `lanes_migrations` does not record, or refuse, as `Sql.plan` says,
-in one transaction under an advisory lock, so that instances started at once run each migration
-once and a migration that fails leaves nothing of the run. The errors, if any. -/
+under a session-level advisory lock released in `finally`. Regular migrations run atomically inside
+a transaction (`BEGIN ... COMMIT`); migrations carrying `-- lanes: no-transaction` (such as
+`CREATE INDEX CONCURRENTLY`) run outside any transaction while still serialized by the advisory
+lock. The errors, if any. -/
 def migrateOnce (s : Session) (files : List (String × String)) : Async (List String) := do
   let exec := fun (sql : String) (params : List (Option String)) => s.exec (.statement { sql, params })
-  let fail := fun (what : String) (r : Reply) => do
-    discard <| s.exec .rollback
-    return [s!"{what}: {repr r}"]
-  let begun ← s.exec (.begin .readCommitted)
-  if (Sql.rowsOf begun).isNone then return [s!"BEGIN: {repr begun}"]
-  for sql in [s!"SELECT pg_advisory_xact_lock({migrationsLock})", Sql.migrationsCreate] do
-    let reply ← exec sql []
-    if (Sql.rowsOf reply).isNone then return (← fail sql reply)
-  let recorded ← exec Sql.migrationsRecorded []
-  let some r := Sql.rowsOf recorded | return (← fail "the migrations run" recorded)
-  match Sql.plan r.columns r.rows files with
-  | .refused why =>
-    discard <| s.exec .rollback
-    return why
-  | .run hashColumn fill pending =>
-    for (what, sql, params) in Sql.Plan.steps hashColumn fill pending do
-      let reply ← exec sql params
-      if (Sql.rowsOf reply).isNone then return (← fail what reply)
-  let ended ← s.exec .commit
-  if ended == .committed then return [] else return [s!"COMMIT: {repr ended}"]
+  let locked ← exec s!"SELECT pg_advisory_lock({migrationsLock})" []
+  if (Sql.rowsOf locked).isNone then
+    return [s!"SELECT pg_advisory_lock({migrationsLock}): {repr locked}"]
+  try
+    let created ← exec Sql.migrationsCreate []
+    if (Sql.rowsOf created).isNone then return [s!"{Sql.migrationsCreate}: {repr created}"]
+    let recorded ← exec Sql.migrationsRecorded []
+    let some r := Sql.rowsOf recorded | return [s!"the migrations run: {repr recorded}"]
+    match Sql.plan r.columns r.rows files with
+    | .refused why => return why
+    | .run hashColumn fill pending =>
+      for unit in Sql.Plan.units hashColumn fill pending do
+        match unit with
+        | .transactional steps =>
+          let begun ← s.exec (.begin .readCommitted)
+          if (Sql.rowsOf begun).isNone then return [s!"BEGIN: {repr begun}"]
+          for (what, sql, params) in steps do
+            let reply ← exec sql params
+            if (Sql.rowsOf reply).isNone then
+              discard <| s.exec .rollback
+              return [s!"{what}: {repr reply}"]
+          let ended ← s.exec .commit
+          if ended != .committed then return [s!"COMMIT: {repr ended}"]
+        | .nonTransactional _ stmts (recWhat, recSql, recParams) =>
+          for (what, sql) in stmts do
+            let reply ← exec sql []
+            if (Sql.rowsOf reply).isNone then return [s!"{what}: {repr reply}"]
+          let recReply ← exec recSql recParams
+          if (Sql.rowsOf recReply).isNone then return [s!"{recWhat}: {repr recReply}"]
+      return []
+  finally
+    discard <| exec s!"SELECT pg_advisory_unlock({migrationsLock})" []
 
 /-- The migrations of a directory: each `.sql` file's name and text. -/
 def readMigrations (dir : System.FilePath) : IO (List (String × String)) := do
@@ -292,25 +305,27 @@ def readMigrations (dir : System.FilePath) : IO (List (String × String)) := do
 /-- How the tables of the session's current schema differ from `schema`
 (`Postgres.Sql.catalogDiff`), including declared secondary and unique indexes; empty when they
 agree. -/
-def checkSchema (s : Session) (schema : Schema) : Async (List String) := do
+def checkSchema (s : Session) (schema : Schema) (allowExtraColumns : Bool := false) :
+    Async (List String) := do
   let a ← s.exec (.statement Sql.columnsQuery)
   let b ← s.exec (.statement Sql.keysQuery)
   let c ← s.exec (.statement Sql.indexesQuery)
   let some columns := Sql.rowsOf a | return [s!"the catalog columns: {repr a}"]
   let some keys := Sql.rowsOf b | return [s!"the catalog keys: {repr b}"]
   let some indexes := Sql.rowsOf c | return [s!"the catalog indexes: {repr c}"]
-  return Sql.catalogDiff schema columns.rows keys.rows (some indexes.rows)
+  return Sql.catalogDiff schema columns.rows keys.rows (some indexes.rows) allowExtraColumns
 
 /-- How the tables `schema` names differ from the database's (`Postgres.Sql.tablesDiff`),
 including declared secondary and unique indexes. -/
-def checkTables (s : Session) (schema : Schema) : Async (List String) := do
+def checkTables (s : Session) (schema : Schema) (allowExtraColumns : Bool := false) :
+    Async (List String) := do
   let a ← s.exec (.statement Sql.columnsQuery)
   let b ← s.exec (.statement Sql.keysQuery)
   let c ← s.exec (.statement Sql.indexesQuery)
   let some columns := Sql.rowsOf a | return [s!"the catalog columns: {repr a}"]
   let some keys := Sql.rowsOf b | return [s!"the catalog keys: {repr b}"]
   let some indexes := Sql.rowsOf c | return [s!"the catalog indexes: {repr c}"]
-  return Sql.tablesDiff schema columns.rows keys.rows (some indexes.rows)
+  return Sql.tablesDiff schema columns.rows keys.rows (some indexes.rows) allowExtraColumns
 
 def checkSequences (s : Session) (sequences : List Sql.Sequence) : Async (List String) := do
   if sequences.isEmpty then return []
@@ -319,22 +334,23 @@ def checkSequences (s : Session) (sequences : List Sql.Sequence) : Async (List S
   | some r => return Sql.sequencesDiff sequences r.rows
   | none => return [s!"the catalog: {repr reply}"]
 
-def checkDeclared (s : Session) (schema : Schema) (sequences : List Sql.Sequence) :
-    Async (List String) := do
-  return (← checkTables s schema) ++ (← checkSequences s sequences)
+def checkDeclared (s : Session) (schema : Schema) (sequences : List Sql.Sequence)
+    (allowExtraColumns : Bool := false) : Async (List String) := do
+  return (← checkTables s schema allowExtraColumns) ++ (← checkSequences s sequences)
 
 /-- What an application does before it serves: run the migrations not yet run
 (`migrateOnce`), then compare the tables `schema` declares, and the sequences its ids come
 from, with the database's (`checkDeclared`). The problems, if any. An
 application refuses to start on any, rather than run its transactions on tables they were not
-written for, or draw ids from a sequence of another increment. -/
+written for, or draw ids from a sequence of another increment. Set `allowExtraColumns := true`
+only during rolling deploys where a newer schema has added nullable or defaulted columns. -/
 def prepare (cfg : Client.Config) (schema : Schema) (files : List (String × String))
-    (sequences : List Sql.Sequence := []) : Async (List String) := do
+    (sequences : List Sql.Sequence := []) (allowExtraColumns : Bool := false) : Async (List String) := do
   match ← connect cfg with
   | .error _ => return [s!"cannot connect to PostgreSQL at {cfg.host}:{cfg.port}"]
   | .ok s =>
     let errors ← migrateOnce s files
-    let diff ← if errors.isEmpty then checkDeclared s schema sequences else pure []
+    let diff ← if errors.isEmpty then checkDeclared s schema sequences allowExtraColumns else pure []
     s.close
     return errors ++ diff
 

@@ -36,7 +36,8 @@ structure Table.Config where
 
 structure Table (κ : Type) [BEq κ] [Hashable κ] where
   buckets : Std.HashMap κ Bucket := ∅
-  swept_ms : Nat := 0
+  /-- Earliest time the next full-table sweep may run (`none` until the first sweep). -/
+  nextSweep_ms : Option Nat := none
 
 namespace Table
 
@@ -47,13 +48,36 @@ def get (c : RateLimit.Config) (tab : Table κ) (k : κ) : Bucket := tab.buckets
 def idle (c : RateLimit.Config) (t_ms : Nat) (b : Bucket) : Bool :=
   decide (b.last_ms ≤ t_ms ∧ c.cap ≤ refill c b t_ms)
 
-/-- Drops every bucket full at `t_ms`. -/
-def sweep (c : RateLimit.Config) (tab : Table κ) (t_ms : Nat) : Table κ :=
-  ⟨tab.buckets.filter (fun _ b => !idle c t_ms b), t_ms⟩
+/-- Earliest timestamp at which `b` is `idle` (full again), or `none` if it can never refill. -/
+def idleAt (c : RateLimit.Config) (b : Bucket) : Option Nat :=
+  if c.cap ≤ b.credit then some b.last_ms
+  else if c.count == 0 then none
+  else
+    let debt := (c.cap - b.credit).toNat
+    some (b.last_ms + (debt + c.count - 1) / c.count)
+
+/-- Earliest timestamp at which some bucket in `m` becomes `idle`, if any can refill. -/
+def earliestIdle (c : RateLimit.Config) (m : Std.HashMap κ Bucket) : Option Nat :=
+  m.fold (init := none) fun acc _ b =>
+    match acc, idleAt c b with
+    | some a, some x => some (min a x)
+    | a, x => a <|> x
+
+/-- Drops every bucket full at `t_ms`. When nothing is evicted, schedules the next sweep no later
+than the earliest kept bucket's refill time so expired entries unlock room without lifting flood
+throttling while all entries are still active. -/
+def sweep (c : Config) (tab : Table κ) (t_ms : Nat) : Table κ :=
+  let kept := tab.buckets.filter (fun _ b => !idle c.bucket t_ms b)
+  let next :=
+    if kept.size < tab.buckets.size then t_ms + c.sweep_ms
+    else match earliestIdle c.bucket kept with
+      | some readyAt => min (t_ms + c.sweep_ms) (max (t_ms + 1) readyAt)
+      | none => t_ms + c.sweep_ms
+  ⟨kept, some next⟩
 
 def makeRoom (c : Config) (tab : Table κ) (t_ms : Nat) : Table κ :=
-  if tab.buckets.size < c.maxKeys ∨ t_ms < tab.swept_ms + c.sweep_ms then tab
-  else tab.sweep c.bucket t_ms
+  if tab.buckets.size < c.maxKeys ∨ tab.nextSweep_ms.any (t_ms < ·) then tab
+  else tab.sweep c t_ms
 
 /-- `RateLimit.allow` on `k`'s bucket. A new key when the table is full and no room is made is
 refused. -/
@@ -150,14 +174,14 @@ theorem allow_agree {c : RateLimit.Config} {t t' n : Nat} {b b' : Bucket} (h : A
       exact ⟨rfl, Agree.refl _ _ _⟩
     · exact ⟨rfl, h.mono ht⟩
 
-theorem get_sweep_agree [LawfulBEq κ] (c : RateLimit.Config) (tab : Table κ) (t : Nat) (k : κ) :
-    Agree c t ((sweep c tab t).get c k) (tab.get c k) := by
+theorem get_sweep_agree [LawfulBEq κ] (c : Config) (tab : Table κ) (t : Nat) (k : κ) :
+    Agree c.bucket t ((sweep c tab t).get c.bucket k) (tab.get c.bucket k) := by
   unfold sweep get
   simp only [Std.HashMap.getElem?_filter']
   cases hk : tab.buckets[k]? with
   | none => exact Agree.refl _ _ _
   | some b =>
-    by_cases hi : idle c t b = true
+    by_cases hi : idle c.bucket t b = true
     · simp only [Option.filter_some, hi, Bool.not_true, Bool.false_eq_true, ite_false,
         Option.getD_none, Option.getD_some]
       exact agree_full_of_idle hi

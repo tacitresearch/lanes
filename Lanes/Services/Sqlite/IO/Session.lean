@@ -30,13 +30,6 @@ structure Session where
   rows_max : USize
   bytes_max : USize
 
-/-- A session on the file at `path`, or on a database in memory of its own for `:memory:`. It
-throws when the file cannot be opened. -/
-def Session.open (path : String) (busy_ms : UInt32) (statements_max : Nat := 256)
-    (rows_max : USize := 10000) (bytes_max : USize := 67108864) : IO Session := do
-  return { conn := ← Conn.open path busy_ms, stmts := ← IO.mkRef {}, statements_max, rows_max,
-           bytes_max }
-
 def Session.prepare (s : Session) (sql : String) : IO Prepared := do
   if let some stmt := (← s.stmts.get)[sql]? then return .ok stmt
   let prepared ← s.conn.prepare sql
@@ -49,6 +42,17 @@ def Session.exec (s : Session) (r : Request) : IO Answer := do
   match prepared with
   | .ok stmt => stmt.run r.params s.rows_max s.bytes_max
   | .error message code => return .error message code
+
+/-- A session on the file at `path`, or on a database in memory of its own for `:memory:`, with
+`PRAGMA foreign_keys = ON` enabled. It throws when the file cannot be opened. -/
+def Session.open (path : String) (busy_ms : UInt32) (statements_max : Nat := 256)
+    (rows_max : USize := 10000) (bytes_max : USize := 67108864) : IO Session := do
+  let s : Session :=
+    { conn := ← Conn.open path busy_ms, stmts := ← IO.mkRef {}, statements_max, rows_max,
+      bytes_max }
+  match ← s.exec (.statement { sql := "PRAGMA foreign_keys = ON", prepare := false }) with
+  | .rows _ => return s
+  | .error message _ => throw (IO.userError s!"sqlite: PRAGMA foreign_keys = ON: {message}")
 
 /-- Run an attempt to its end, from what it does first. It throws when a transaction is still
 open once the attempt has ended, as after a `ROLLBACK` that failed; its caller then uses the

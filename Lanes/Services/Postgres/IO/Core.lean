@@ -170,8 +170,8 @@ def count (core : Core Q A) (q : Q) (f : Tally → Tally) : BaseIO Unit := do
   if let some c := core.counts then c.count (core.store.kind q) f
 
 def random (bytes : USize) : BaseIO (Option Nat) := do
-  match ← (randomBytes bytes).toBaseIO with
-  | .ok b => return some (b.foldl (fun n byte => 256 * n + byte.toNat) 0)
+  match ← (Random.randomNat bytes).toBaseIO with
+  | .ok n => return some n
   | .error _ => return none
 
 /-! ## A connection -/
