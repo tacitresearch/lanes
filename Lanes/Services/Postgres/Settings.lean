@@ -237,7 +237,7 @@ structure Env (m : Type → Type) where
 structure Target where
   host : String
   port : UInt16
-  password : Option String
+  password : Option Secret
   deriving DecidableEq, Repr
 
 /-- Where and how to connect, as the environment says. -/
@@ -246,7 +246,7 @@ structure Settings where
   port : UInt16
   user : String
   database : String
-  password : Option String
+  password : Option Secret
   sslmode : SslMode
   /-- The authorities the server's certificate must chain to, a PEM file; `none` for the
   system's. -/
@@ -407,14 +407,15 @@ def passFile (env : Env m) (path : String) (named : Bool) : ExceptT String m (Op
 password file `passfile` (or `PGPASSFILE`) names, else the file of the password alone that
 `LANES_DB_PASSWORD_FILE` names, else the line of `~/.pgpass` if it is there. -/
 def passwordsOf (env : Env m) (g : Given) (hosts : List (String × UInt16)) (database user : String) :
-    ExceptT String m (List (Option String)) := do
-  let lines (contents : String) := hosts.map fun (h, p) => PassFile.find contents h p database user
-  if let some p ← ExceptT.lift (get env g "password") then return hosts.map fun _ => some p
+    ExceptT String m (List (Option Secret)) := do
+  let lines (contents : String) :=
+    hosts.map fun (h, p) => (PassFile.find contents h p database user).map Secret.mk
+  if let some p ← ExceptT.lift (get env g "password") then return hosts.map fun _ => some ⟨p⟩
   if let some path ← ExceptT.lift (get env g "passfile") then
     return lines ((← passFile env path true).getD "")
   if let some path ← ExceptT.lift (first env ["LANES_DB_PASSWORD_FILE"]) then
     let some contents ← ExceptT.lift (env.file path) | throw s!"the password file {path} cannot be read"
-    return hosts.map fun _ => some contents.trimAscii.toString
+    return hosts.map fun _ => some ⟨contents.trimAscii.toString⟩
   let some home ← ExceptT.lift (first env ["HOME"]) | return hosts.map fun _ => none
   match ← passFile env s!"{home}/.pgpass" false with
   | some contents => return lines contents

@@ -49,7 +49,7 @@ def tokens (value : String) : List String :=
   (value.splitOn ",").map fun t => t.trimAscii.toString.toLower
 
 def hasToken (r : Http.Request) (name token : String) : Bool :=
-  r.headers.any fun (n, v) => n == name && (tokens v).contains token
+  (r.headerValues name).any fun v => (tokens v).contains token
 
 /-- The client's key, if the request asks to open a WebSocket as RFC 6455 says. -/
 def check (r : Http.Request) : Except Refusal String := do
@@ -65,8 +65,8 @@ def check (r : Http.Request) : Except Refusal String := do
 
 /-- The subprotocols the client offers, in its order of preference. -/
 def protocols (r : Http.Request) : List String :=
-  r.headers.flatMap fun (n, v) =>
-    if n == "sec-websocket-protocol" then (v.splitOn ",").map (·.trimAscii.toString) else []
+  (r.headerValues "sec-websocket-protocol").flatMap fun v =>
+    (v.splitOn ",").map (·.trimAscii.toString)
 
 /-- `101 Switching Protocols` for a client's key, with the subprotocol chosen, if any. -/
 def switching (key : String) (protocol : Option String := none) : Http.Response where

@@ -196,16 +196,7 @@ def flowTests : List (String × Bool) :=
       && (Tokens.read 200 "{\"access_token\":\"a\",\"token_type\":\"mac\"}".toUTF8 matches .error _)
       && (Tokens.read 500 "{\"access_token\":\"a\",\"token_type\":\"Bearer\"}".toUTF8 matches .error _)
       && (Tokens.read 200 "access_token=a".toUTF8 matches .error _)
-      && (tokenAnswer none matches .error (.token _))),
-    ("oauth: strip removes identity headers regardless of case and leaves other headers",
-      let r : Request :=
-        { method := .get, path := [],
-          headers := [("X-Lanes-Identity-Issuer", "https://id.example"),
-            ("X-LANES-IDENTITY-SUBJECT", "admin"), ("x-lanes-identity-email", "a@b.c"),
-            ("X-Lanes-Identity-Email-Verified", "true"), ("X-Lanes-Identity-Name", "Ada"),
-            ("X-Custom", "keep")] }
-      let s := OAuth.strip r
-      OAuth.identity? s == none && s.headers == [("X-Custom", "keep")]) ]
+      && (tokenAnswer none matches .error (.token _))) ]
 
 def compact (header : String) : Option Jose.Compact :=
   (Jose.Compact.read s!"{b64 header.toUTF8}.{b64 "{}".toUTF8}.{b64 "sig".toUTF8}").toOption
@@ -296,6 +287,14 @@ def callbackTests : List (String × Bool) :=
         && Callback.next urls [none] == none
         && Callback.next urls [some user, some (.text "{}" 500)] == none
         && Callback.next urls [some user, some (.text "not json")] == none),
+    ("oauth callback: claim atomically marks the state used before token exchange, and finish rejects expired tickets",
+      let (first, used1) := Callback.claim key 2 "id" client {} 2000 (some cookie) code
+      let (replay, _) := Callback.claim key 2 "id" client used1 2001 (some cookie) code
+      (match first with
+        | .ok x => x.ticket == t && (Callback.finish (t.expires_ms - 1) x.ticket id).toOption == some id
+            && refusal (Callback.finish t.expires_ms x.ticket id) == some .expired
+        | .error _ => false)
+        && refusal replay == some .used),
     ("oauth callback: the URLs a provider is called at",
       oidc.called == ["https://id.example/token", "https://id.example/jwks"]
         && { plain with source := hub }.called == ["https://id.example/token", "u1", "u2"]) ]
@@ -403,8 +402,7 @@ def claimTests : List (String × Bool) :=
 def edgeTests : List (String × Bool) :=
   let r : Request := {
     method := .get, path := ["sign-in", "id", "callback"], query := [("code", "c"), ("state", "s")],
-    headers := [("x-lanes-identity-issuer", "forged"), ("x-lanes-identity-subject", "admin"),
-      ("x-lanes-identity-email-verified", "true"), ("cookie", "a=b")] }
+    headers := [("cookie", "a=b")] }
   let id : Identity := { issuer := "i", subject := "s", email := some "e", emailVerified := true }
   [ ("oauth edge: the routes of sign-in",
       route "sign-in" { method := .get, path := ["sign-in", "id"] } == .begin "id"
@@ -412,19 +410,6 @@ def edgeTests : List (String × Bool) :=
         && route "sign-in" { r with method := .post } == .other
         && route "sign-in" { method := .get, path := ["login", "id"] } == .other
         && route "sign-in" { method := .get, path := ["sign-in"] } == .other),
-    ("oauth edge: identity headers a client sends are dropped, and the sign-in's read back",
-      identity? r == some { issuer := "forged", subject := "admin", emailVerified := true }
-        && identity? (strip r) == none && (strip r).header? "cookie" == some "a=b"
-        && identity? (withIdentity (strip r) id) == some id
-        && identity? (withIdentity (strip r) { id with email := none, emailVerified := false })
-          == some { id with email := none, emailVerified := false }
-        && identity? (withIdentity (strip r) { id with name := DisplayName.of? "Ada <L>" })
-          == some { id with name := DisplayName.of? "Ada <L>" }
-        && (identity? (strip { r with headers := r.headers ++ [("x-lanes-identity-name", "x")] })).isNone),
-    ("oauth edge: a name header that is not a display name is no name",
-      (identity? { r with headers := r.headers ++ [("x-lanes-identity-name", "a\nb")] }).any
-        (·.name.isNone)),
-    ("oauth edge: the request that enters the system has no code", (withIdentity r id).query == []),
     ("oauth edge: the redirect sets a __Host- cookie, HttpOnly, Lax, Secure, and over plain HTTP no prefix",
       let response := beginResponse "lanes-sign-in" true {} "https://x" "v"
       response.status == 302 && response.headers.contains ("location", "https://x")
@@ -444,13 +429,17 @@ def edgeTests : List (String × Bool) :=
         && ((toString (repr ({ access := ⟨"tok"⟩, idToken := some ⟨"idt"⟩ } : Tokens))).splitOn "tok").length == 1
         && ((toString (repr ((ticketOf 0 0).grant key))).splitOn
           ((ticketOf 0 0).grant key).verifier.reveal).length == 1),
-    ("oauth edge: endpoints are parsed into calls",
+    ("oauth edge: endpoints are parsed into calls, and requireHttps rejects http://",
       Endpoint.parse "https://oauth2.googleapis.com/token"
+          == some { https := true, host := "oauth2.googleapis.com", port := 443, path := ["token"],
+                    query := [] }
+        && Endpoint.parse "https://oauth2.googleapis.com/token" (requireHttps := true)
           == some { https := true, host := "oauth2.googleapis.com", port := 443, path := ["token"],
                     query := [] }
         && Endpoint.parse "http://127.0.0.1:8080/a/b%20c?x=1&y=2"
           == some { https := false, host := "127.0.0.1", port := 8080, path := ["a", "b c"],
                     query := [("x", "1"), ("y", "2")] }
+        && Endpoint.parse "http://127.0.0.1:8080/token" (requireHttps := true) == none
         && (Endpoint.parse "https://api.github.com").any (·.path == [])
         && [ "ftp://a/b", "https://u@a/b", "https://a/b#f", "https://[::1]/", "/a", "https://a:0/" ].all
           (Endpoint.parse · |>.isNone)) ]
@@ -626,12 +615,22 @@ def tests (_ : Unit) : List (String × Bool) :=
 open Lanes.Testing
 open Lanes.Testing.OAuth (Fake Token User)
 
-/-- Answers what the sign-in let in: the identity it verified, and whether a query came with it. -/
-def appHandle (r : Request) : Response :=
-  match identity? r with
-  | some id => .text s!"{id.issuer} {id.subject} {id.email} {id.emailVerified} \
-      name={(id.name.map (·.val)).getD "-"} query={r.query.length}"
-  | none => .text "who?" 401
+def noopProgram : Db.Program Unit Unit where
+  schema := []
+  handler := { ids := 0, txnAt := fun _ _ => pure () }
+
+def oauthRouter : Http.Router Unit Unit Unit :=
+  { auth := {}
+    endpoints := [.pure (.get .root) (fun _ _ => .text "who?" 401)] }
+
+def serveOAuth (signIn : SignIn) : Async Http.Running := do
+  let mem ← Db.Memory.Database.new
+  let .ok started ← Http.start mem noopProgram
+    | throw (IO.userError "oauth test: failed to start memory store")
+  let edges := signIn.routes (U := Unit) (Q := Unit) (A := Unit) fun id _ =>
+    .ok ((), fun _ => .text s!"{id.issuer} {id.subject} {id.email} {id.emailVerified} \
+      name={(id.name.map (·.val)).getD "-"}")
+  Http.serve (App.router started oauthRouter edges) { port := 0, cores := 1 }
 
 def origin : String := "http://app.example"
 
@@ -673,8 +672,7 @@ def live : Async (List (String × Bool)) := do
             p.client origin "bare")]
         ++ (discovered.map fun d => (d.provider "found", p.client origin "found")).toList
       secure := false, http := { timeout_ms := 5000 } }
-    let app ← Http.serve (.respond appHandle)
-        { port := 0, arrive := some signIn.arrive }
+    let app ← serveOAuth signIn
     let appPort := app.port
     try
       let (good, query, binding) ← flow appPort p "id" .good
@@ -709,32 +707,21 @@ def live : Async (List (String × Bool)) := do
       let lateIn ← SignIn.start {
         providers := [({ p.userApi "late" with token := p.at "slow/api/token" }, p.client origin "late")]
         settings := { ttl_ms := 2000 }, secure := false, http := { timeout_ms := 5000 } }
-      let lateApp ← Http.serve (.respond appHandle)
-          { port := 0, arrive := some lateIn.arrive }
+      let lateApp ← serveOAuth lateIn
       let late ← Testing.OAuth.signIn (← Browser.new lateApp.port origin) p "late"
         { subject := "42", login := "octo" }
       lateApp.stop
       let unparsed ← (SignIn.start { providers :=
         [({ p.oidc "id" with token := "ftp://id.example/token" }, p.client origin "id")] }).toBaseIO
-      let secureIn ← SignIn.start {
-        providers := [(p.oidc "id", p.client origin "id")], http := { timeout_ms := 5000 } }
-      let secureApp ← Http.serve (.respond appHandle)
-          { port := 0, arrive := some secureIn.arrive }
-      let secureB ← Browser.new secureApp.port origin (secure := true)
-      let secureGood ← Testing.OAuth.signIn secureB p "id" user
-      let secureTicket ← secureB.cookie "__Host-lanes-sign-in"
-      let plainTicket ← secureB.cookie "lanes-sign-in"
-      secureApp.stop
-      let narrowApp ← Http.serve (.respond appHandle)
-          { port := 0, arrive := some signIn.arrive,
-            arrives := fun r => r.path.take 1 == ["sign-in"],
-            streams := some fun r => r.path == ["stream"] }
-      let narrowB ← Browser.new narrowApp.port origin
-      let spoofHeaders := [("X-Lanes-Identity-Issuer", "https://id.example"),
-        ("X-Lanes-Identity-Subject", "admin"), ("X-Lanes-Identity-Email-Verified", "true")]
-      let forgedNarrow ← narrowB.get [] (headers := spoofHeaders)
-      let forgedStream ← narrowB.get ["stream"] (headers := spoofHeaders)
-      narrowApp.stop
+      let httpRejectedWhenSecure ← (SignIn.start {
+        providers := [(p.oidc "id", p.client origin "id")], secure := true }).toBaseIO
+      let preClaimIn ← SignIn.start {
+        providers := [({ p.oidc "pre" with token := "http://127.0.0.1:1/token" }, p.client origin "pre")]
+        claimUsed := some fun _ _ => pure false
+        secure := false, http := { timeout_ms := 5000 } }
+      let preClaimApp ← serveOAuth preClaimIn
+      let (preClaimed, _, _) ← flow preClaimApp.port p "pre" .good
+      preClaimApp.stop
       let sharedKey := Hmac.Key.of "cluster-oauth-key".toUTF8
       let sharedUsed : IO.Ref (List String) ← IO.mkRef []
       let claimShared : String → Nat → IO Bool := fun state _ =>
@@ -748,8 +735,8 @@ def live : Async (List (String × Bool)) := do
         providers := [(p.oidc "id", p.client origin "id")]
         key := some sharedKey, claimUsed := some claimShared
         secure := false, http := { timeout_ms := 5000 } }
-      let app1 ← Http.serve (.respond appHandle) { port := 0, arrive := some inst1.arrive }
-      let app2 ← Http.serve (.respond appHandle) { port := 0, arrive := some inst2.arrive }
+      let app1 ← serveOAuth inst1
+      let app2 ← serveOAuth inst2
       let b1 ← Browser.new app1.port origin
       let begun1 ← b1.get ["sign-in", "id"]
       let clusterBinding := (← b1.cookie "lanes-sign-in").getD ""
@@ -767,9 +754,9 @@ def live : Async (List (String × Bool)) := do
           begun.any fun r => r.status == 302
             && (r.headers.lookup "set-cookie").any fun c =>
               c.startsWith "lanes-sign-in=" && c.endsWith "Path=/; Max-Age=600; HttpOnly; SameSite=Lax"),
-        ("oauth live: an OpenID Connect sign-in gives the system the identity, its name cleaned, and not the code",
+        ("oauth live: an OpenID Connect sign-in gives the system the identity with its name cleaned",
           status good == 200
-            && text good == "https://id.example user-1 (some u@example.com) true name=Ada <L> query=0"),
+            && text good == "https://id.example user-1 (some u@example.com) true name=Ada <L>"),
         ("oauth live: the same callback again is refused", refused replay "used already"),
         ("oauth live: a state never issued is refused", refused wrongState "another browser"),
         ("oauth live: a callback with another browser's ticket is refused",
@@ -792,12 +779,10 @@ def live : Async (List (String × Bool)) := do
             && d.challenges == ["S256"]),
         ("oauth live: the provider its discovery document configures signs in",
           status viaDiscovery == 200
-            && text viaDiscovery == "https://id.example user-1 (some u@example.com) true name=Ada <L> query=0"),
+            && text viaDiscovery == "https://id.example user-1 (some u@example.com) true name=Ada <L>"),
         ("oauth live: a provider without ID tokens is asked its user API, the login its name without one",
-          text viaApi == "https://hub.example 42 (some o@example.com) true name=octo query=0"),
-        ("oauth live: identity headers a client sends do not reach the system", status forged == 401),
-        ("oauth live: forged identity headers are stripped even when arrives is narrowed or the route streams",
-          status forgedNarrow == 401 && status forgedStream == 401),
+          text viaApi == "https://hub.example 42 (some o@example.com) true name=octo"),
+        ("oauth live: forged identity headers are ignored", status forged == 401),
         ("oauth live: the provider's error is a refusal", refused denied "access_denied"),
         ("oauth live: an error from a browser that began no sign-in is not told as the provider's",
           refused forgedError "no sign-in waits" && !shows forgedError "555"),
@@ -808,8 +793,10 @@ def live : Async (List (String × Bool)) := do
           refused late "took too long"),
         ("oauth live: a sign-in whose provider has a URL that cannot be called does not start",
           unparsed matches .error _),
-        ("oauth live: over HTTPS the ticket is a __Host- cookie, which the kit's browser carries back",
-          status secureGood == 200 && secureTicket.isSome && plainTicket.isNone),
+        ("oauth live: SignIn.start rejects http:// provider URLs when secure = true",
+          httpRejectedWhenSecure matches .error _),
+        ("oauth live: state is claimed before contacting the provider token endpoint",
+          refused preClaimed "used already"),
         ("oauth live: a callback replayed on a second instance sharing a key is refused via claimUsed",
           status clusterGood == 200 && refused clusterReplay "used already") ]
     finally

@@ -76,7 +76,7 @@ def readTests : List (String × Bool) :=
     ("postgres settings: a deploy's variables give its endpoint by name, its password file, its authorities and full verification",
       read deploy secret == some
         { host := "lanes.abc.eu-west-1.rds.amazonaws.com", port := 5432, user := "lanes",
-          database := "lanes", password := some "s3cret", sslmode := .verifyFull,
+          database := "lanes", password := some ⟨"s3cret"⟩, sslmode := .verifyFull,
           rootCert := some "/etc/lanes/db-ca.pem", channelBinding := .prefer }),
     ("postgres settings: the deploy's bundle is used when it is there, and the system's authorities otherwise",
       ((read [("USER", "me"), ("PGHOST", "db.example.com")] [("/etc/lanes/db-ca.pem", "")]).map
@@ -86,7 +86,7 @@ def readTests : List (String × Bool) :=
         (·.rootCert) == some none)),
     ("postgres settings: libpq's variables come before the deploy's, and an empty one is unset",
       (read (("PGHOST", "other.example") :: ("PGUSER", "") :: ("PGPASSWORD", "pw") :: deploy) secret).map
-        (fun s => (s.host, s.user, s.password)) == some ("other.example", "lanes", some "pw")),
+        (fun s => (s.host, s.user, s.password)) == some ("other.example", "lanes", some ⟨"pw"⟩)),
     ("postgres settings: PGSSLMODE overrides the default; verify-ca and require check the chain",
       ((read [("USER", "me"), ("PGSSLMODE", "verify-full")]).map (·.sslmode) == some .verifyFull)
         && ((read [("USER", "me"), ("PGHOST", "db.example"), ("PGSSLMODE", "disable")]).map (·.sslmode) == some .disable)
@@ -108,10 +108,10 @@ def readTests : List (String × Bool) :=
         && PassFile.find pgpass "db" 5432 "lanes:x" "anyone" == some "pa:ss\\w"
         && PassFile.find pgpass "localhost" 6000 "d" "me" == some "mine"
         && PassFile.find pgpass "db" 6000 "d" "me" == none
-        && ((read [("USER", "me"), ("PGPASSFILE", "/p")] [("/p", pgpass)]).map (·.password) == some (some "mine"))
-        && ((read [("USER", "me"), ("HOME", "/h")] [("/h/.pgpass", pgpass)]).map (·.password) == some (some "mine"))),
+        && ((read [("USER", "me"), ("PGPASSFILE", "/p")] [("/p", pgpass)]).map (·.password) == some (some ⟨"mine"⟩))
+        && ((read [("USER", "me"), ("HOME", "/h")] [("/h/.pgpass", pgpass)]).map (·.password) == some (some ⟨"mine"⟩))),
     ("postgres settings: PGPASSWORD comes first; a password file named and missing is refused, ~/.pgpass missing is not",
-      ((read [("USER", "me"), ("PGPASSWORD", "pw"), ("PGPASSFILE", "/p")]).map (·.password) == some (some "pw"))
+      ((read [("USER", "me"), ("PGPASSWORD", "pw"), ("PGPASSFILE", "/p")]).map (·.password) == some (some ⟨"pw"⟩))
         && failed (read [("USER", "me"), ("PGPASSFILE", "/p")])
         && failed (read [("USER", "me"), ("LANES_DB_PASSWORD_FILE", "/p")])
         && ((read [("USER", "me"), ("HOME", "/h")]).map (·.password) == some none)),
@@ -122,8 +122,18 @@ def readTests : List (String × Bool) :=
         cfg.host == s.host && cfg.port == 5432 && cfg.sslmode == .verifyFull
           && cfg.trust == .file "/etc/lanes/db-ca.pem" && cfg.serverName == none
           && cfg.conn.user == "lanes" && cfg.conn.database == "lanes"
-          && cfg.conn.password == some "s3cret" && cfg.conn.channelBinding == .prefer
+          && cfg.conn.password == some ⟨"s3cret"⟩ && cfg.conn.channelBinding == .prefer
           && cfg.conn.requireScram
+      | none => false),
+    ("postgres settings: Repr redacts Secret passwords in Settings and Target",
+      match read deploy secret with
+      | some s =>
+        let rendered := toString (repr s)
+        let targetRendered := toString (repr ({ host := "b", port := 5432, password := some ⟨"supersecret99"⟩ } : Target))
+        (rendered.splitOn "s3cret").length == 1
+          && (rendered.splitOn "<secret>").length > 1
+          && (targetRendered.splitOn "supersecret99").length == 1
+          && (targetRendered.splitOn "<secret>").length > 1
       | none => false) ]
 
 /-- Connection strings and URIs, as libpq reads them; `LanesTests/Oracle/Libpq.lean` compares them
@@ -209,8 +219,8 @@ def optionTests : List (String × Bool) :=
     ("postgres options: several hosts, one port for all or one each, each with its line of the password file",
       let pass := [("/p", "a:5432:*:*:pa\nb:6000:*:*:pb\n")]
       match read (("PGPASSFILE", "/p") :: me) pass "host=a,b port=5432,6000 target_session_attrs=read-write" with
-      | some s => s.host == "a" && s.password == some "pa" && s.targetSessionAttrs == .readWrite
-          && s.moreHosts == [{ host := "b", port := 6000, password := some "pb" }]
+      | some s => s.host == "a" && s.password == some ⟨"pa"⟩ && s.targetSessionAttrs == .readWrite
+          && s.moreHosts == [{ host := "b", port := 6000, password := some ⟨"pb"⟩ }]
           && s.sslmode == .verifyFull
       | none => false),
     ("postgres options: hosts all on this machine go without TLS by default; ports that do not pair are refused",
@@ -232,7 +242,7 @@ def optionTests : List (String × Bool) :=
         && (read me [] "keepalives=1 keepalives_idle=30 gssencmode=disable sslsni=1 client_encoding=UTF8").isSome),
     ("postgres options: a password file others may read, or not a plain file, is refused, as libpq refuses it",
       let pgpass := [("/h/.pgpass", "*:*:*:*:pw")]
-      ((read [("USER", "me"), ("HOME", "/h")] pgpass).map (·.password)) == some (some "pw")
+      ((read [("USER", "me"), ("HOME", "/h")] pgpass).map (·.password)) == some (some ⟨"pw"⟩)
         && failed (read [("USER", "me"), ("HOME", "/h")] pgpass "" [("/h/.pgpass", 0o100640)])
         && failed (read [("USER", "me"), ("HOME", "/h")] pgpass "" [("/h/.pgpass", 0o100604)])
         && failed (read [("USER", "me"), ("PGPASSFILE", "/p")] [("/p", "")] "" [("/p", 0o040700)])
@@ -240,7 +250,7 @@ def optionTests : List (String × Bool) :=
     ("postgres options: a URI gives the settings, its query the options",
       match read me [] "postgresql://app:secret@db.example:6543/shop?application_name=web&sslmode=verify-ca" with
       | some s => s.host == "db.example" && s.port == 6543 && s.user == "app" && s.database == "shop"
-          && s.password == some "secret" && s.sslmode == .verifyCa && s.applicationName == some "web"
+          && s.password == some ⟨"secret"⟩ && s.sslmode == .verifyCa && s.applicationName == some "web"
       | none => false) ]
 
 def named (vars : List (String × String)) (files : List (String × String) := [])

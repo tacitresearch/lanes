@@ -5,6 +5,8 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Std.Async
+public import Std.Sync.Mutex
+public import Std.Data.HashMap
 public import Lanes.Lib.Net.Ip
 
 /-!
@@ -53,6 +55,11 @@ def Trust.path : Trust → IO System.FilePath
       if ← path.pathExists then return path
     throw (.userError "tls: no file of trusted certificates in any of the usual places")
 
+/-- POSIX `stat(2)` file mode (`st_mode`, following symlinks); `none` on Windows or when `stat`
+fails or `path` contains an embedded NUL byte. -/
+@[extern "lanes_file_mode"]
+opaque fileMode (path : @& String) : IO (Option UInt32)
+
 opaque SessionImpl : NonemptyType
 
 def Session : Type := SessionImpl.type
@@ -70,16 +77,81 @@ instance : Nonempty Trusted := TrustedImpl.property
 @[extern "lanes_tls_trusted"]
 private opaque trusted (path : @& String) : IO Trusted
 
+@[extern "lanes_tls_file_stamp"]
+private opaque fileStamp (path : @& String) : IO (Option ByteArray)
+
 /-- Whether two `Trusted` handles share the same cached OpenSSL context. -/
 @[extern "lanes_tls_trusted_same"]
 opaque Trusted.same (a b : @& Trusted) : IO Bool
+
+private def trustCacheMax : Nat := 32
+
+private structure TrustEntry where
+  stamp : ByteArray
+  trusted : Trusted
+  used : Nat
+  deriving Nonempty
+
+private structure TrustCache where
+  entries : Std.HashMap String TrustEntry := {}
+  clock : Nat := 0
+  deriving Inhabited
+
+private initialize trustCache : Std.Mutex TrustCache ← Std.Mutex.new {}
+
+private def evictOldest (entries : Std.HashMap String TrustEntry) : Std.HashMap String TrustEntry :=
+  let victim := entries.fold (init := (none : Option (String × Nat))) fun best k e =>
+    match best with
+    | none => some (k, e.used)
+    | some (_, oldest) => if e.used < oldest then some (k, e.used) else best
+  match victim with
+  | none => entries
+  | some (k, _) => entries.erase k
 
 /-- Read the certificates `trust` names, reusing the cached context when the trust store file has
 not changed. It throws, with OpenSSL's reason, when there is no such file or it holds no
 certificate. -/
 @[no_expose]
 def Trusted.load (trust : Trust) : IO Trusted := do
-  trusted (← trust.path).toString
+  let path := (← trust.path).toString
+  let stamp? ← fileStamp path
+  match stamp? with
+  | none =>
+    trustCache.atomically do
+      modify fun c => { c with entries := c.entries.erase path }
+    trusted path
+  | some stamp =>
+    let hit? ← trustCache.atomically do
+      let c ← get
+      match c.entries.get? path with
+      | some e =>
+        if e.stamp == stamp then
+          let next := c.clock + 1
+          set ({ entries := c.entries.insert path { e with used := next }, clock := next } : TrustCache)
+          return some e.trusted
+        else
+          set ({ c with entries := c.entries.erase path } : TrustCache)
+          return none
+      | none => return none
+    match hit? with
+    | some t => return t
+    | none =>
+      let fresh ← trusted path
+      trustCache.atomically do
+        let c ← get
+        let next := c.clock + 1
+        match c.entries.get? path with
+        | some e =>
+          if e.stamp == stamp then
+            set ({ entries := c.entries.insert path { e with used := next }, clock := next } : TrustCache)
+            return e.trusted
+          else
+            set ({ entries := c.entries.insert path { stamp, trusted := fresh, used := next }, clock := next } : TrustCache)
+            return fresh
+        | none =>
+          let entries := if c.entries.size ≥ trustCacheMax then evictOldest c.entries else c.entries
+          set ({ entries := entries.insert path { stamp, trusted := fresh, used := next }, clock := next } : TrustCache)
+          return fresh
 
 @[extern "lanes_tls_new"]
 private opaque new (trusted : @& Trusted) (host : @& String) (ip check : Bool) (alpn : @& ByteArray) :

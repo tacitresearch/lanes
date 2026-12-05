@@ -188,10 +188,6 @@ def request (s : Settings) (r : Http.Request) : Except Http.Response Request :=
       | some who => .ok (.list who (arrived r))
       | none => .error (page (SignedOut s)),
     Routes.script.handle fun () _ => .error (Http.Response.ofText "text/javascript" script),
-    Routes.callback.handle fun _ r => match OAuth.identity? r with
-      | some who => .error (home.setCookie
-          (cookie s (Auth.sign s.keys { name := "session" } (arrived r + s.session_s) (memberOf who))))
-      | none => .error notFound,
     Routes.begin.handle fun () r => signed s r fun who => .begin who (arrived r),
     Routes.uploaded.handle fun (file, ()) r =>
       signed s r fun who => .seen who (Int64.ofNat file) (stored? r),
@@ -242,17 +238,14 @@ def head (s : Settings) (file : Nat) : IO (Option Nat) := do
   | _ => return none
 
 def nowSeconds : IO Nat :=
-  return (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.toInt.toNat / 1000
+  return (← Clock.wallMs) / 1000
 
-def arrive (s : Settings) (signIn : OAuth.SignIn) (r : Http.Request) :
+def arrive (s : Settings) (r : Http.Request) :
     IO (Except Http.Response Http.Request) := do
-  match ← signIn.arrive r with
-  | .error answer => return .error answer
-  | .ok r =>
-    let r := stamp (← nowSeconds) r
-    match Routes.uploaded.match? r with
-    | some (file, ()) => return .ok (withStored (← head s file) r)
-    | none => return .ok r
+  let r := stamp (← nowSeconds) r
+  match Routes.uploaded.match? r with
+  | some (file, ()) => return .ok (withStored (← head s file) r)
+  | none => return .ok r
 
 structure Deployment where
   settings : Settings
@@ -264,10 +257,14 @@ structure Deployment where
 def start {S : Type} [Http.WebStore S] (store : S) (d : Deployment) :
     Async (Except (List String) Http.Running) := do
   let signIn ← OAuth.SignIn.start d.signIn
+  let oauthEdges := signIn.routes (U := Unit) (Q := Request) (A := Answer) fun who ctx =>
+    .error (home.setCookie
+      (cookie d.settings (Auth.sign d.settings.keys { name := "session" }
+        (ctx.arrived_s + d.settings.session_s) (memberOf who))))
   match ← Http.start store (program d.config) with
   | .error problems => return .error problems
   | .ok started =>
-    return .ok (← Http.serve (.router started (router d.settings))
-      { d.server with arrive := some (arrive d.settings signIn) })
+    return .ok (← Http.serve (.router started (router d.settings) oauthEdges)
+      { d.server with arrive := some (arrive d.settings) })
 
 end Shelf

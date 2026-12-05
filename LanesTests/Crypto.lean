@@ -170,7 +170,14 @@ def argon2idTests (_ : Unit) : List (String × Bool) :=
     ("argon2id: the least cost, and an empty password",
       (hash { ops := 1, mem_kib := 8 } "" 0).map ByteArray.size == some 32),
     ("pbkdf2: zero iterations returns empty instead of silently running 1 iteration",
-      Pbkdf2.derive "pw".toUTF8 "salt".toUTF8 0 32 == .empty) ]
+      Pbkdf2.derive "pw".toUTF8 "salt".toUTF8 0 32 == .empty),
+    ("pbkdf2: OpenSSL PKCS5_PBKDF2_HMAC matches deriveReference across empty, short, and multi-block inputs",
+      [ ("", "", 1, 32), ("password", "salt", 1, 0), ("password", "salt", 1, 20),
+        ("password", "salt", 2, 32), ("passwd", "salt", 1, 64),
+        ("passwordPASSWORDpassword", "saltSALTsaltSALTsaltSALTsaltSALTsalt", 4096, 40) ].all
+        fun (p, s, iters, len) =>
+          Pbkdf2.derive p.toUTF8 s.toUTF8 iters len == Pbkdf2.deriveReference p.toUTF8 s.toUTF8 iters len
+            && (Pbkdf2.derive p.toUTF8 s.toUTF8 iters len).size == len) ]
 
 /-- Hashes made by libsodium 1.0.18's `crypto_pwhash` (Argon2id, version 19, one lane, 32 bytes)
 before Lanes dropped it: password, salt and hash in hex, then passes and KiB. A digest stored
@@ -209,10 +216,6 @@ def libsodiumTests (_ : Unit) : List (String × Bool) :=
           (cost.hash password salt h.1).map Bytes.hex == some digest
         else false
       | _, _ => false))
-  ++ [ ("argon2id: a password digest stored when libsodium made it",
-      ((({ cost := { ops := 2, mem_kib := 64 }, pepper := bytesOf "pepper of the deployment" }
-        : Auth.Password).digest "alice" "longenough").map Auth.Digest.hex)
-        == some "d8da2482ae31637fd29537b3d11e1dd5960a0677b6ca8f3fabc11ea8301296da") ]
 
 /-- Strings libsodium 1.0.18's `crypto_pwhash_str` made, each with its password: the PHC strings
 Lanes stores (`Auth.Phc`). -/
@@ -238,7 +241,7 @@ def libsodiumStringTests (_ : Unit) : List (String × Bool) :=
       !verifiesString "passwore" (libsodiumStrings.head?.map (·.2) |>.getD "")),
     ("argon2id: a stored string verifies under a deployment of another cost, and asks to be hashed again",
       (Auth.Stored.read? (libsodiumStrings.head?.map (·.2) |>.getD "")).map
-        (({ cost := { ops := 1, mem_kib := 64 }, pepper := .empty } : Auth.Password).verify "u" "password")
+        (({ cost := { ops := 1, mem_kib := 64 }, pepper := .empty } : Auth.Password).verify "password")
         == some .rehash) ]
 
 set_option compiler.extract_closed false in

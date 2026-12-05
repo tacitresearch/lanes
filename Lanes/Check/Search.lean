@@ -6,6 +6,7 @@ module
 
 public import Std.Data.HashMap
 public import Std.Data.HashSet
+public import Lanes.Model.Spec
 
 /-!
 # Explicit-state search
@@ -29,11 +30,6 @@ The search is written to be proved, not as a loop: a `Check.Search` value is thr
 `Search.start` (store the initial states), `Search.run` (expand one stored state per unit of
 fuel) and `Search.report`. `Lanes.Check.SearchSound` proves what a report claims.
 
-`Search.run` is the definition. With `Options.tasks`, `Search.runBatches` runs instead: it takes
-the stored states a batch at a time, computes their successors in tasks and stores them in the
-order `run` would, so it is the same function (`Search.runBatches_eq`) and the report does not
-depend on timing.
-
 A state is hashed once, when it is produced: the search keeps it with its hash (`Hashed`), and
 two states with different hashes are different without being compared.
 -/
@@ -47,6 +43,16 @@ transitions out of it with their labels. -/
 structure Model (S L : Type) where
   init : List S
   next : S → List (L × S)
+
+/-- View an executable `Check.Model` as a `Lanes.Model.Spec`. -/
+def Model.toSpec {S L : Type} (m : Model S L) : Lanes.Model.Spec S L where
+  init s := s ∈ m.init
+  Tr s l s' := (l, s') ∈ m.next s
+
+/-- View an executable `Check.Model` restricted to a state constraint as a `Lanes.Model.Spec`. -/
+def Model.toSpecWith {S L : Type} (m : Model S L) (constraint : S → Bool) : Lanes.Model.Spec S L where
+  init s := s ∈ m.init ∧ constraint s = true
+  Tr s l s' := (l, s') ∈ m.next s ∧ constraint s' = true
 
 /-- What a check asks of the states: an `always` property of every reachable state, a
 `sometimes` property of at least one. -/
@@ -83,9 +89,6 @@ structure Options (S : Type) where
   /-- Report a state with no successors as a deadlock, unless `terminal` holds of it. -/
   checkDeadlock : Bool := false
   terminal : S → Bool := fun _ => false
-  /-- Compute successors in tasks, on as many cores as there are. The report is the same
-  either way. Off by default: where it was measured the tasks cost more than they gain. -/
-  tasks : Bool := false
 
 /-- A run of the model: the state it starts in, then each transition's label and the state
 it leads to. -/
@@ -104,6 +107,10 @@ def last (t : Trace S L) : S :=
 
 def labels (t : Trace S L) : List L :=
   t.steps.map (·.1)
+
+def map {S' : Type} (f : S → S') (t : Trace S L) : Trace S' L where
+  init := f t.init
+  steps := t.steps.map fun (l, s) => (l, f s)
 
 def render (showState : S → String) (showLabel : L → String) (t : Trace S L) : String :=
   let steps := t.steps.zipIdx.map fun ((l, _), k) => s!"  {k + 1}. {showLabel l}"
@@ -190,6 +197,14 @@ theorem passed_iff (r : Report S L) : r.passed = true ↔ r.failure = none := by
 theorem exitCode_eq_zero_iff (r : Report S L) : r.verdict.exitCode = 0 ↔ r.ok = true := by
   unfold ok
   cases r.verdict <;> simp [Verdict.exitCode]
+
+def map {S' : Type} (f : S → S') (r : Report S L) : Report S' L :=
+  { r with
+    failure := r.failure.map fun
+      | .violated p t => .violated p (t.map f)
+      | .deadlock t => .deadlock (t.map f)
+      | .unreached ps => .unreached ps
+    witnesses := r.witnesses.map fun (n, t) => (n, t.map f) }
 
 end Report
 
@@ -355,57 +370,6 @@ def run (m : Model S L) (props : List (Property S)) (opts : Options S) (labelNam
       | none => st
       | some v => run m props opts labelName fuel (st.expand m props opts labelName v)
 
-/-- `run`, one unit of fuel for each list, with the successors of each state to expand given
-instead of computed. -/
-def expandAll (props : List (Property S)) (opts : Options S) (labelName : L → String) :
-    List (List (L × Hashed S)) → Search S L → Search S L
-  | [], st => st
-  | succs :: rest, st =>
-    if st.failure.isSome then st
-    else
-      match st.queue[st.head]? with
-      | none => st
-      | some v => expandAll props opts labelName rest (st.expandWith props opts labelName v succs)
-
-/-- `xs.map f` in pieces of `size`, each computed in a task of its own. A list of at most one
-piece is computed here: a task costs more than a few states do. -/
-def mapInTasks {α β : Type} (f : α → β) (size : Nat) : (fuel : Nat) → List α → List (Task (List β))
-  | 0, xs => [.pure (xs.map f)]
-  | fuel + 1, xs =>
-    if xs.length ≤ size then [.pure (xs.map f)]
-    else
-      let piece := xs.take size
-      Task.spawn (fun _ => piece.map f) :: mapInTasks f size fuel (xs.drop size)
-
-/-- States whose successors are computed by one task. -/
-def taskSize : Nat := 64
-
-/-- States taken from the queue at a time. Their successors are all in memory until they are
-stored, and are wasted if a failure is found among them, so this is bounded. -/
-def batchSize : Nat := 4096
-
-/--
-`run`, with the successors of the next stored states computed in tasks while those before them
-are stored. Each round takes up to `batchSize` states that are waiting to be expanded.
--/
-def runBatches (m : Model S L) (props : List (Property S)) (opts : Options S)
-    (labelName : L → String) (fuel : Nat) (st : Search S L) : Search S L :=
-  let count := min fuel (min batchSize (st.queue.size - st.head))
-  if _ : count = 0 ∨ st.failure.isSome then st
-  else
-    let batch := (st.queue.extract st.head (st.head + count)).toList
-    let tasks := mapInTasks (successors m opts) taskSize batch.length batch
-    runBatches m props opts labelName (fuel - count)
-      (tasks.foldl (fun st task => st.expandAll props opts labelName task.get) st)
-termination_by fuel
-decreasing_by omega
-
-/-- `run`, in tasks if the options ask for them. -/
-def explore (m : Model S L) (props : List (Property S)) (opts : Options S)
-    (labelName : L → String) (fuel : Nat) (st : Search S L) : Search S L :=
-  if opts.tasks then st.runBatches m props opts labelName fuel
-  else st.run m props opts labelName fuel
-
 def report (props : List (Property S)) (st : Search S L) : Report S L where
   failure :=
     match st.failure with
@@ -437,7 +401,7 @@ zero count show up in the coverage.
 -/
 def search (m : Model S L) (props : List (Property S)) (opts : Options S := {})
     (labelName : L → String := fun _ => "step") (actions : List String := []) : Report S L :=
-  ((Search.start m props opts actions).explore m props opts labelName opts.maxStates).report
+  ((Search.start m props opts actions).run m props opts labelName opts.maxStates).report
     props
 
 end Lanes.Check

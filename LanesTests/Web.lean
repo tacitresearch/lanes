@@ -63,7 +63,7 @@ def serveTest : Async (List (String × Bool)) := do
   let server ← Http.serve echo { port := 0 }
   let port := server.port
   let ok ← fetch port "/"
-  let now_ms ← Log.wallMs
+  let now_ms ← Clock.wallMs
   let refused ← fetch port "/bad"
   let many ← Async.concurrentlyAll ((List.range 50).toArray.map fun _ => fetch port "/")
   let head ← fetch port "/" (method := "HEAD")
@@ -533,10 +533,10 @@ def arrivalTest : Async (List (String × Bool)) := do
   let server ← Http.serve (.respond timedHandle)
       { port := 0, streams := some (·.path == ["events"]), poll_ms := 20 }
   let port := server.port
-  let before ← Log.wallMs
+  let before ← Clock.wallMs
   let plain ← (Client.fetch port { method := .get, path := ["when"] } : IO Response)
   let events ← (Client.events port { method := .get, path := ["events"] } (·.length ≥ 2) : IO _)
-  let after ← Log.wallMs
+  let after ← Clock.wallMs
   server.stop
   let at_ms := ((String.fromUTF8? plain.body).getD "").toNat?
   let pulls := events.filterMap (·.data.toNat?)

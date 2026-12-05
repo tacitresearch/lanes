@@ -338,4 +338,30 @@ def tests : List (String × Bool) :=
         && tickets.key.encode 1 == [.int 1]
         && tickets.byUserKey.encode (9, .paid) == [.int 9, .text "paid"]) ]
 
+namespace ShadowCheck.Lanes
+
+lanes_data inductive VarCtor where
+  | x (x : Nat)
+  | s
+  deriving DecidableEq, _root_.Lanes.Json.ToJson, _root_.Lanes.Json.FromJson
+
+lanes_data inductive SmallScalar where
+  | s
+  | x
+  | a
+  deriving DecidableEq, _root_.Lanes.ToJson, _root_.Lanes.FromJson, _root_.Lanes.Db.Scalar
+
+lanes_data structure ShadowRow where
+  id : Int64
+  tag : SmallScalar
+  deriving DecidableEq, _root_.Lanes.Json.ToJson, _root_.Lanes.Json.FromJson
+  table shadowRows key id
+
+example (v : VarCtor) : _root_.Lanes.FromJson.fromJson? (_root_.Lanes.ToJson.toJson v) = .ok v :=
+  _root_.Lanes.LawfulJson.fromJson?_toJson v
+example (r : ShadowRow) : shadowRows.ofRow (shadowRows.toRow r) = some r :=
+  shadowRows.ofRow_toRow r
+
+end ShadowCheck.Lanes
+
 end LanesTests.Derive

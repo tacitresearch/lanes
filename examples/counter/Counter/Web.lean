@@ -69,7 +69,8 @@ def defaultOrigin (server : Http.ServerConfig) (origin : Option String) : Except
     if server.port == 0 then
       .error "origin is required when server.port is 0 (set LANES_ORIGIN or pass origin)"
     else
-      .ok s!"http://{server.host}:{server.port}"
+      let host := if server.host == "0.0.0.0" || server.host == "::" then "localhost" else server.host
+      .ok s!"http://{host}:{server.port}"
 
 /-- Serve on `store`, or the problems that stop it: tables other than the ones `schema` declares,
 or what else the store gives. -/

@@ -85,6 +85,32 @@ def told (read : List Json → Except String Identity) (answers : List (Option R
     | .error why => .error (.userApi why)
     | .ok id => .ok id
 
+/-- Validate the callback and atomically claim its state in `used` *before* exchanging the
+authorization code with the provider, preventing concurrent replay races against the IdP. -/
+def claim (key : Hmac.Key) (limit : Nat) (provider : String) (client : Client) (used : Used)
+    (now_ms : Nat) (cookie : Option String) (query : List (String × String)) :
+    Except Refusal Exchange × Used :=
+  match Answer.read query with
+  | .malformed => (.error .malformed, used)
+  | .error _ none => (.error .malformed, used)
+  | .error e (some state) =>
+    match check key now_ms provider cookie state with
+    | .error why => (.error why, used)
+    | .ok _ => (.error (.denied e), used)
+  | .code code state =>
+    match check key now_ms provider cookie state with
+    | .error why => (.error why, used)
+    | .ok t =>
+      match used.claim limit now_ms t with
+      | (used', .error why) => (.error why, used')
+      | (used', .ok ()) =>
+        (.ok { ticket := t, form := tokenForm client code (t.grant key).verifier }, used')
+
+/-- Confirm that a pre-claimed ticket has not expired while exchanging the code and verifying the
+identity. -/
+def finish (later_ms : Nat) (t : Ticket) (id : Identity) : Except Refusal Identity :=
+  if later_ms < t.expires_ms then .ok id else .error .expired
+
 def done (used : Used) (limit later_ms : Nat) (t : Ticket) (id : Identity) :
     Except Refusal Identity × Used :=
   match used.claim limit later_ms t with
@@ -214,5 +240,65 @@ theorem accepted {key : Hmac.Key} {limit : Nat} {provider : String} {client : Cl
   obtain ⟨hclaim, rfl⟩ := done_ok_iff.mp h3
   exact ⟨hcookie, by simp [hq, Answer.state, hstate], hprovider, Used.claim_ok (by rw [hclaim]), hsigned,
     claims, hread, hclaims, rfl⟩
+
+theorem claim_ok_iff {key : Hmac.Key} {limit : Nat} {provider : String} {client : Client}
+    {used after : Used} {now_ms : Nat} {cookie : Option String} {query : List (String × String)}
+    {x : Exchange} :
+    claim key limit provider client used now_ms cookie query = (.ok x, after) ↔
+      ∃ code state, Answer.read query = .code code state
+        ∧ check key now_ms provider cookie state = .ok x.ticket
+        ∧ used.claim limit now_ms x.ticket = (after, .ok ())
+        ∧ x.form = tokenForm client code (x.ticket.grant key).verifier := by
+  unfold claim
+  constructor
+  · intro h
+    split at h
+    · cases h
+    · cases h
+    · split at h <;> cases h
+    · rename_i code state hq
+      split at h
+      · cases h
+      · rename_i t hc
+        split at h
+        · cases h
+        · rename_i used' hu
+          cases h
+          exact ⟨code, state, hq, hc, hu, rfl⟩
+  · rintro ⟨code, state, hq, hc, hu, hf⟩
+    obtain ⟨t, form⟩ := x
+    simp_all
+
+/-- A sign-in whose state is claimed before exchanging the code is accepted only with the ticket
+of its browser's cookie, for the callback's state and provider, claimed once in `used`, before it
+expires at `later_ms`, and with a verified ID token matching the ticket's nonce. -/
+theorem accepted_of_claim {key : Hmac.Key} {limit : Nat} {provider : String} {client : Client}
+    {used after : Used} {now_ms later_ms : Nat} {cookie : Option String}
+    {query : List (String × String)} {x : Exchange} {settings : Settings} {issuers : List String}
+    {keys : List Jose.Jwk} {token : Jose.Compact} {id signedIn : Identity}
+    (h1 : claim key limit provider client used now_ms cookie query = (.ok x, after))
+    (h2 : known settings client key x.ticket now_ms issuers keys token = .ok id)
+    (h3 : finish later_ms x.ticket id = .ok signedIn) :
+    (∃ c, cookie = some c ∧ Ticket.ofCookie key now_ms c = some x.ticket)
+      ∧ (Answer.read query).state = some x.ticket.state ∧ x.ticket.provider = provider
+      ∧ used.claim limit now_ms x.ticket = (after, .ok ())
+      ∧ later_ms < x.ticket.expires_ms ∧ token.verify keys = .ok ()
+      ∧ ∃ claims, IdToken.Claims.read token.payload = some claims
+        ∧ IdToken.Accepted
+            { issuers, clientId := client.id, nonce := (x.ticket.grant key).nonce, now_s := now_ms / 1000,
+              skew_s := settings.skew_s }
+            claims
+        ∧ signedIn = claims.identity.under issuers := by
+  obtain ⟨code, state, hq, hc, hclaim, -⟩ := claim_ok_iff.mp h1
+  obtain ⟨hcookie, hstate, hprovider, -⟩ := check_ok hc
+  obtain ⟨verified, hv, rfl⟩ := known_ok_iff.mp h2
+  obtain ⟨hsigned, claims, hread, hclaims, rfl⟩ := IdToken.accept_ok_iff.mp hv
+  unfold finish at h3
+  split at h3
+  · rename_i hlt
+    cases h3
+    exact ⟨hcookie, by simp [hq, Answer.state, hstate], hprovider, hclaim, hlt, hsigned,
+      claims, hread, hclaims, rfl⟩
+  · cases h3
 
 end Lanes.OAuth.Callback

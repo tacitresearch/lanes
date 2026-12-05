@@ -26,43 +26,46 @@ every executable.
 
 Trusted of every C file (`native/`):
 
-- It declares OpenSSL's functions and constants as the linked OpenSSL 4.1.0 does: eight
-  functions in `native/verify.c`, seventeen in `native/lanes.c`, ten and two constants in
-  `native/aead.c`, and those of `native/tls.c`. `scripts/tls-declarations.py` checks them in CI against the system's
-  headers only (3.0 on Ubuntu 24.04, which lacks `OSSL_PARAM_clear_free`). So a declaration
-  that 4.1 changed and 3.0 did not would pass.
+- It declares OpenSSL's functions and constants in `native/ossl_abi.h` as the linked OpenSSL
+  4.1.0 does, without OpenSSL 4-removed `ENGINE *` prototypes. `scripts/tls-declarations.py`
+  checks `native/ossl_abi.h` and each C file in CI against the system's headers (3.0 on Ubuntu
+  24.04, which lacks `OSSL_PARAM_clear_free`). So a declaration that 4.1 changed and 3.0 did not
+  would pass.
 - It reads its arguments without taking them over, and frees what it makes.
 
 ### The C
 
-`native/lanes.c`, 123 lines\
-`Lanes/Lib/Crypto/Native.lean`, 84 lines
+`native/ossl_abi.h`, 164 lines\
+`native/lanes.c`, 109 lines\
+`Lanes/Lib/Crypto/Native.lean`, 99 lines\
+`Lanes/Lib/Crypto/Pbkdf2.lean`, 64 lines
 
 - **Does:** The C binds what Lean cannot express or check: OpenSSL's SHA-256, HMAC-SHA-256,
-  `CRYPTO_memcmp`, Argon2id and `RAND_bytes`.
+  PBKDF2-HMAC-SHA-256 (`PKCS5_PBKDF2_HMAC`), `CRYPTO_memcmp`, and Argon2id. `randomBytes` uses
+  Lean's `IO.getRandomBytes`.
 - **Trusted:**
-  - OpenSSL's code for those five. Its generator seeds itself from the operating system and is
-    a CSPRNG by its documentation.
+  - OpenSSL's code for those five.
   - The C computes what its Lean reference does (`Sha256.reference`, `Hmac.reference`,
-    `Bytes.sameReference`). Theorems are about the reference, and hold
-    of the binary only as far as the C computes the same.
+    `Pbkdf2.deriveReference`, `Bytes.sameReference`). Theorems are about the reference, and hold
+    of the binary only as far as the C computes the same. When OpenSSL returns an error (or
+    lengths exceed `INT_MAX`), SHA-256, HMAC-SHA-256, and PBKDF2 return `none` from C and fall
+    back to their pure Lean references.
   - Argon2id has no reference: that it is Argon2id is OpenSSL's. `lanes_argon2id` returns
     `Option ByteArray` (`none` when OpenSSL cannot run it or allocate the requested memory).
-  - `CRYPTO_memcmp`, SHA-256 and HMAC-SHA-256 take a time that depends on the lengths of their
-    inputs only.
-  - `randomBytes` never returns fewer bytes than asked. It throws on a request of more than
-    `INT_MAX` bytes, or when the generator cannot be seeded.
+  - `CRYPTO_memcmp`, SHA-256, HMAC-SHA-256, and PBKDF2 take a time that depends on the lengths of
+    their inputs only.
 
 ### TLS
 
-`native/tls.c`, 573 lines\
-`Lanes/Lib/Net/IO/Tls.lean`, 195 lines
+`native/tls.c`, 417 lines\
+`Lanes/Lib/Net/IO/Tls.lean`, 267 lines
 
-- **Does:** The C binds OpenSSL's TLS. A session does no IO: it is fed the bytes that arrived
-  and gives the bytes to send.
+- **Does:** The C binds OpenSSL's TLS and `stat(2)` helpers (`fileMode` and `fileStamp`). A
+  session does no IO: it is fed the bytes that arrived and gives the bytes to send.
 - **Trusted, server sessions:**
   - An identity is the certificate chain and an unencrypted private key, read once from two
-    PEM files. OpenSSL checks that the key is the certificate's. An encrypted key is refused.
+    PEM files. OpenSSL verifies that the private key matches the certificate at load time
+    (`SSL_CTX_check_private_key`). An encrypted key is refused.
   - The C asks OpenSSL for these settings. At least TLS 1.2. Of TLS 1.2's suites, only ECDHE
     with AES-GCM or ChaCha20-Poly1305. TLS 1.3's suites as OpenSSL has them. No renegotiation
     (`SSL_OP_NO_RENEGOTIATION`). ALPN `http/1.1`
@@ -72,13 +75,14 @@ Trusted of every C file (`native/`):
 - **Trusted, client sessions:**
   - OpenSSL's TLS and X.509 code.
   - The C asks OpenSSL for what it says: peer verification, the name or the address unless the
-    flag of `require` is given, SNI, at least TLS 1.2, the ALPN offer.
+    flag of `require` is given, SNI, at least TLS 1.2, no renegotiation
+    (`SSL_OP_NO_RENEGOTIATION`), the ALPN offer.
   - The server's certificate is verified against the certificates of one file: the one given,
     else the one `SSL_CERT_FILE` names, which is trusted as the environment sets it, else the
-    first of `Tls.systemFiles` there is. `lanes_tls_trusted` caches up to 32 client `SSL_CTX`
-    contexts keyed by path and file stamp (`stat` / `GetFileAttributesExA`) under a mutex
-    (`pthread_mutex_t` / `SRWLOCK`), sharing each via `SSL_CTX_up_ref` on any thread and
-    evicting stale entries when the file changes.
+    first of `Tls.systemFiles` there is. `Tls.Trusted.load` caches up to 32 client `SSL_CTX`
+    contexts in Lean (`Std.Mutex (Std.HashMap ...)`) keyed by path and file stamp
+    (`stat` / `GetFileAttributesExA`), sharing each `Trusted` handle across threads and evicting
+    stale entries when the file changes.
   - Host names, IP addresses, and PEM paths containing embedded NUL bytes are rejected before
     calling OpenSSL.
   - The certificate must be for the name called, without partial wildcards, or for the IPv4 or
@@ -97,7 +101,7 @@ Trusted of every C file (`native/`):
 
 ### The signature check
 
-`native/verify.c`, 51 lines\
+`native/verify.c`, 33 lines\
 `Lanes/Lib/Crypto/Verify.lean`, 34 lines
 
 - **Does:** The C says, with OpenSSL, whether a signature signs a message with SHA-256 under a
@@ -114,22 +118,24 @@ Trusted of every C file (`native/`):
 
 ### Authenticated encryption
 
-`native/aead.c`, 114 lines\
-`Lanes/Lib/Crypto/Aead.lean`, 85 lines
+`native/aead.c`, 120 lines\
+`Lanes/Lib/Crypto/Aead.lean`, 100 lines
 
 - **Does:** The C encrypts and decrypts with OpenSSL's AES-256-GCM and ChaCha20-Poly1305: the
   ciphertext, then a 16-byte tag.
 - **Trusted:**
   - OpenSSL's code for both, and that its time depends on the lengths of its inputs only.
-  - The C reads 32 bytes of a key and 12 of a nonce, which the types of `Aead.Key` and
-    `Aead.Nonce` give it.
+  - The C checks that the key is 32 bytes and the nonce is 12 bytes before calling OpenSSL,
+    matching the types of `Aead.Key` and `Aead.Nonce`.
   - For ChaCha20-Poly1305 the C computes what its Lean reference does
     (`Lanes/Lib/Crypto/ChaCha20Poly1305.lean`). Theorems are about the reference.
   - AES-256-GCM has no reference: that it is AES-256-GCM, that it decrypts what it encrypted
     and that the result is 16 bytes longer are OpenSSL's.
   - Decryption gives a message only when OpenSSL's check of the tag passes. A message
     shorter than a tag is refused before OpenSSL sees it.
-  - It does no IO and chooses nothing. The process ends when OpenSSL cannot encrypt.
+  - It does no IO and chooses nothing. Encryption returns `Option ByteArray` from C (`none` if
+    OpenSSL cannot seal, with `Aead.encrypt` falling back to the reference for ChaCha20-Poly1305
+    and empty for AES-256-GCM; `Aead.encrypt?` exposes the `Option`).
 - **Not tested:**
   - A message over 2^30 bytes, which goes to OpenSSL in pieces.
   - That the plaintext of a message whose tag fails is cleared before its memory is given
@@ -138,7 +144,7 @@ Trusted of every C file (`native/`):
 
 ### SQLite's binding
 
-`native/sqlite.c`, 327 lines\
+`native/sqlite.c`, 360 lines\
 `Lanes/Services/Sqlite/IO/Binding.lean`, 69 lines\
 `Lanes/Services/Sqlite/IO/Session.lean`, 62 lines
 
@@ -146,10 +152,12 @@ Trusted of every C file (`native/`):
   statement. `IO/Session.lean` keeps a connection's statements prepared and runs an attempt as
   `Stage.begin` and `Stage.next` say (`Lanes/Services/Sqlite/Attempt.lean`).
 - **Trusted:**
-  - The C reads its arguments without taking them over, and frees what it makes. A prepare and
-    a run hold the connection's mutex until their error is copied. A connection
-    is opened with SQLite's full mutex, so a statement may be finalized on any thread, and a
-    connection closed while statements of it live is closed when the last is finalized.
+  - The C reads its arguments without taking them over, and frees what it makes. Paths with
+    embedded NUL bytes are rejected in `lanes_sqlite_open`. Each prepared statement retains a
+    Lean reference to its owning connection (`lean_inc_ref`/`lean_dec_ref`) so the connection
+    cannot drop into `SQLITE_STATE_ZOMBIE` while a statement is live. A prepare and a run hold
+    the connection's mutex until their error is copied. A connection is opened with SQLite's full
+    mutex, so a statement may be finalized on any thread.
   - A run binds the parameters in order, steps the statement to its end, and reads each value
     as SQLite holds it: text after validating UTF-8 (invalid UTF-8 is answered `SQLITE_MISMATCH`),
     and a float, which no table Lanes declares holds,
@@ -191,24 +199,35 @@ Trusted of every C file (`native/`):
   `sqlite3.h` in it have the checksums above. The files were first taken from the same archive
   in the npm package `sqlite3` 6.0.1.
 
+### wepoll
+
+`native/wepoll/wepoll.c`, third-party: wepoll v1.5.8, SHA-256 `b89a91fa9b3b665c6d6cfaac807ed17831202187738284eb5a08514c2b4eaa3c`\
+`native/wepoll/wepoll.h`, third-party: wepoll v1.5.8, SHA-256 `20aa8653cea63caf6f234f278f5681288cd3c5c27aeab6961151b362bf5e47e1`
+
+- **Does:** `wepoll` (BSD-2-Clause, `native/wepoll/LICENSE`), an IOCP-backed `epoll` drop-in for
+  Windows, vendored as released at tag `v1.5.8` (commit `0598a791bf9cbbf480793d778930fc635b044980`)
+  and not counted in the trusted lines. Compiled and linked only on Windows (`target wepoll` in
+  `lakefile.lean`). `lake test` checks both files against these checksums.
+- **Trusted:** `wepoll` reports socket readiness via Windows IOCP as its `epoll_*` API specifies.
+
 ## Web and runtime IO
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 1425 lines\
+`Lanes/Web/IO/Cores.lean`, 1430 lines\
 `Lanes/Web/IO/Hub.lean`, 142 lines\
 `Lanes/Web/IO/WebSocket.lean`, 309 lines\
 `Lanes/Web/IO/ServerConfig.lean`, 141 lines\
-`Lanes/Lib/Net/IO/Loop.lean`, 118 lines\
+`Lanes/Lib/Net/IO/Loop.lean`, 122 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
-`native/loop.c`, 992 lines
+`native/loop.c`, 1144 lines
 
 - **Does:** `Http.serveDispatch` serves on threads, each on a CPU of its own with a loop over its
   sockets, and one more that accepts, what stands behind each core's gate (`Cores.Behind`):
   typed routers (`Http.App.router`, `Http.App.routerBackend`), WebSocket connections with
   `Http.Hub` (`Http.App.websocket`, `Http.App.routerWebsocket`), and pure request handlers
   (`Http.App.respond`). The C binds
-  non-blocking TCP sockets, their readiness (epoll, kqueue, or WSAPoll) and a wake pipe. The Lean does what
+  non-blocking TCP sockets, their readiness (epoll, kqueue, or wepoll/IOCP on Windows) and a wake pipe. The Lean does what
   `Acceptor.next`, `Acceptor.decide`, `Acceptor.offered`, `Acceptor.settle`, `Conn.step`,
   `Gate.Pending.admit`, `Gate.Pending.receive`, `Gate.Pending.expire`, `Router.decide`,
   `Ops.front`, `Streaming.ask`, `Streaming.sentDue` and `Offload`'s functions
@@ -305,7 +324,7 @@ Trusted of every C file (`native/`):
 ### Serving with a store
 
 `Lanes/Web/IO/Store.lean`, 135 lines\
-`Lanes/Web/IO/Router.lean`, 437 lines
+`Lanes/Web/IO/Router.lean`, 439 lines
 
 - **Trusted:** `Db.Calls.handler` runs each call the port reads on a task of its own and hands
   its result back as an input, once. A call that throws is answered unknown. `Http.App.router`
@@ -323,7 +342,7 @@ Trusted of every C file (`native/`):
 
 ### Live routes served
 
-`Lanes/Web/IO/Live.lean`, 319 lines\
+`Lanes/Web/IO/Live.lean`, 327 lines\
 `Lanes/Web/IO/live.js`, run by the browser, which `lanes lint` does not count
 
 - **Does:** One thread steps the live machine (`Db.Live.step`) on the inputs that wait in one
@@ -374,7 +393,7 @@ Trusted of every C file (`native/`):
 
 ### The store in memory
 
-`Lanes/Web/IO/Memory.lean`, 191 lines
+`Lanes/Web/IO/Memory.lean`, 190 lines
 
 - **Trusted:**
   - Each call and each start of a program is one `modifyGet` of the one reference, of
@@ -403,7 +422,7 @@ Trusted of every C file (`native/`):
 
 ### The worker of a jobs table
 
-`Lanes/Web/IO/Jobs.lean`, 139 lines
+`Lanes/Web/IO/Jobs.lean`, 140 lines
 
 - **Trusted:**
   - An attempt's answer, or `unknown` when it throws or gives none, is handed back with the
@@ -433,26 +452,29 @@ Trusted of every C file (`native/`):
 
 ### The sign-in's IO
 
-`Lanes/Web/IO/SignIn.lean`, 175 lines
+`Lanes/Web/IO/SignIn.lean`, 161 lines
 
 - **Trusted:**
   - It prints no secrets (only a startup warning if a shared `key` is set without `claimUsed`).
-  - It drops identity headers a client sent.
+  - When `secure = true`, `SignIn.start` rejects `http://` provider URLs so client secrets and
+    Bearer tokens are never sent in cleartext.
   - Its key (unless a shared `key` is configured) and the state of each sign-in begun are 32 random bytes.
   - It calls the URLs of the provider it was configured with.
-  - A callback's request enters only through `withIdentity`, without its query.
+  - Verified `OAuth.Identity` values are passed directly to `onIdentity` via `SignIn.routes`
+    (`Lanes/Web/IO/Router.lean`); no authorization code, token or client secret enters the system.
   - It gives each stage of `Lanes/Web/Auth/Callback.lean` what the stage before gave and the
     answer of the call it asked for, and decides nothing between them:
-    - `arrived` the provider's name, the states used as the callback arrives, and the time it
-      arrived;
-    - the token endpoint the form `arrived` gave, and `exchanged` its answer;
-    - `known` the ticket `arrived` gave, a fresh wall-clock time read after the token and key
+    - `claim` the provider's name, the states used as the callback arrives, and the wall-clock time
+      it arrived, atomically claiming the state locally (and via `claimUsed` when configured)
+      before contacting the provider's token endpoint;
+    - the token endpoint the form `claim` gave, and `exchanged` its answer;
+    - `known` the ticket `claim` gave, a fresh wall-clock time read after the token and key
       exchanges, the issuers `exchanged` named, and the keys `Keys.claim` and `Keys.put` gave
       under the provider's name;
     - the user API the URLs `Callback.next` names, in turn, until it names none, and `told`
       their answers;
-    - `done` the ticket `arrived` gave and a time read after the identity was known, followed by
-      `claimUsed` when configured so multi-instance deployments share replay protection.
+    - `finish` the ticket `claim` gave and a fresh wall-clock time read after the identity was
+      known.
   - The claim of a state and each decision on a provider's keys is one `modifyGet`.
   - A call that fails for a reason other than no answer from the provider is the server's
     `500`.
@@ -460,13 +482,13 @@ Trusted of every C file (`native/`):
   - Without a shared `key` and `claimUsed`, the key and the states used are in memory, and a
     restart refuses the callbacks of sign-ins begun before it.
 - **Not tested:** Two callbacks of one state at once, which only the `modifyGet` keeps apart; a
-  provider that does not answer; a fetch of the keys that fails while keys are held; a restart
-  between a sign-in's start and its callback. `LanesTests/OAuth.lean` runs the flow end to end
-  against a fake provider, one callback at a time.
+  fetch of the keys that fails while keys are held; a restart between a sign-in's start and its
+  callback. `LanesTests/OAuth.lean` runs the flow end to end against a fake provider, one callback
+  at a time.
 
 ### What the server tells its operators
 
-`Lanes/Web/IO/Ops.lean`, 136 lines
+`Lanes/Web/IO/Ops.lean`, 137 lines
 
 - **Trusted:** `front` answers an operator's request without handing it on, and hands every
   other request on unchanged. With nothing configured it returns what it was given, so a
@@ -520,12 +542,25 @@ Trusted of every C file (`native/`):
 - **Trusted:** `awaitStopSignal` returns at SIGTERM, SIGINT or the end of the action it was
   given. Then it stops both waiters, so a second signal ends the process.
 
+### Wall clock and randomness
+
+`Lanes/Lib/Time/IO/Clock.lean`, 45 lines\
+`Lanes/Lib/Crypto/Random.lean`, 34 lines
+
+- **Does:** `Clock.wallMs` and `Clock.wallS` read the OS wall clock and fail closed (`IO.userError`)
+  when the clock fails or returns a non-positive timestamp; `Clock.wallMsOrZero` is reserved for
+  non-security log timestamps. `Random` wraps `IO.getRandomBytes` into `randomBytes`, `randomNat`,
+  and `randomUInt64`.
+- **Trusted:** `Std.Time.Timestamp.now` reads the OS wall clock and `IO.getRandomBytes` reads the
+  OS CSPRNG.
+- **Tested:** `LanesTests/Clock.lean`.
+
 ### Writing log lines
 
-`Lanes/Runtime/IO/Log.lean`, 77 lines
+`Lanes/Runtime/IO/Log.lean`, 71 lines
 
-- **Trusted:** A line is written whole, with its newline. The clock read is the wall clock. A
-  write that fails is dropped.
+- **Trusted:** A line is written whole, with its newline. The clock read is the wall clock
+  (`Clock.wallMsOrZero`). A write that fails is dropped.
 
 ### The clock adapter's handler
 
@@ -629,7 +664,7 @@ Trusted of every C file (`native/`):
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/Db.lean`, 358 lines\
+`Lanes/Services/Postgres/IO/Db.lean`, 357 lines\
 `Lanes/Services/Postgres/IO/Core.lean`, 722 lines\
 `Lanes/Services/Postgres/IO/Database.lean`, 157 lines\
 `Lanes/Services/Postgres/IO/Migration.lean`, 52 lines
@@ -719,7 +754,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### SQLite as a store
 
-`Lanes/Services/Sqlite/IO/Database.lean`, 426 lines
+`Lanes/Services/Sqlite/IO/Database.lean`, 424 lines
 
 - **Does:** `Sqlite.Database`, the store an application's `main` gives a server for a `sqlite:`
   URL (`LanesTests/Sqlite/Todo.lean` chooses it so; what `lanes new` writes refuses it): its connections,
@@ -847,7 +882,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### The template macro
 
-`Lanes/Web/Html/Syntax.lean`, 199 lines
+`Lanes/Web/Html/Syntax.lean`, 214 lines
 
 - **Trusted:** It produces the `Html` element the template shows. What it produces is
   type-checked, but this is not proved.

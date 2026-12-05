@@ -33,17 +33,21 @@ namespace Lanes.Auth.Rows
 open Lanes.Db
 
 /-- A user's failed log-ins, as a row. The count fits a 64-bit integer because it never passes
-the limit (`Failures.Config.limit`). -/
+the limit (`Failures.Config.limit`). `lockedAt_s` records when the lock began, so locks expire
+automatically after `Failures.Config.lockout_s` seconds instead of locking out an account
+permanently. -/
 structure AttemptsRow where
   user : String
   failures : Int64
   locked : Bool
+  lockedAt_s : Int64 := 0
   deriving DecidableEq, Repr, Hashable
 
-def AttemptsRow.attempts (r : AttemptsRow) : Attempts := { failures := r.failures.toInt.toNat, locked := r.locked }
+def AttemptsRow.attempts (r : AttemptsRow) : Attempts :=
+  { failures := r.failures.toInt.toNat, locked := r.locked }
 
-def AttemptsRow.of (user : String) (a : Attempts) : AttemptsRow :=
-  { user, failures := Int64.ofNat a.failures, locked := a.locked }
+def AttemptsRow.of (user : String) (a : Attempts) (lockedAt_s : Int64 := 0) : AttemptsRow :=
+  { user, failures := Int64.ofNat a.failures, locked := a.locked, lockedAt_s }
 
 namespace Failures
 
@@ -52,39 +56,74 @@ structure Config where
   /-- Failures that lock an account. -/
   limit : Nat := 5
   limit_lt : limit < 2 ^ 63 := by decide
+  /-- How long a lock lasts, in seconds, before expiring automatically. -/
+  lockout_s : Nat := 900
   name : String := "login_attempts"
 
 variable (cfg : Config)
 
 def table : TableOf AttemptsRow where
   table := { name := cfg.name, key := 1,
-             columns := [{ name := "account", ty := .text }, { name := "failures", ty := .int }, { name := "locked", ty := .bool }] }
-  toRow r := [.text r.user, .int r.failures, .bool r.locked]
+             columns := [{ name := "account", ty := .text }, { name := "failures", ty := .int },
+                         { name := "locked", ty := .bool }, { name := "locked_at_s", ty := .int }] }
+  toRow r := [.text r.user, .int r.failures, .bool r.locked, .int r.lockedAt_s]
   ofRow
-    | [.text user, .int failures, .bool locked] => some { user, failures, locked }
+    | [.text user, .int failures, .bool locked, .int lockedAt_s] =>
+      some { user, failures, locked, lockedAt_s }
     | _ => none
   ofRow_toRow _ := rfl
 
+/-- Whether `r`'s lock is active at `now_s`: locked and within `cfg.lockout_s` of `lockedAt_s`. -/
+def isLocked (r : AttemptsRow) (now_s : Int64) : Bool :=
+  r.locked && now_s.toInt < r.lockedAt_s.toInt + cfg.lockout_s
+
+/-- Next row after a failed log-in at `now_s`. An expired lock resets before counting this failure;
+an active lock keeps its original `lockedAt_s` so repeated guesses cannot extend the lockout. -/
+def failRow (user : String) (r : AttemptsRow) (now_s : Int64) : AttemptsRow :=
+  let active := isLocked cfg r now_s
+  let base : Attempts := if r.locked && !active then {} else r.attempts
+  let next := base.fail cfg.limit
+  let lockedAt_s := if active then r.lockedAt_s else if next.locked then now_s else 0
+  AttemptsRow.of user next lockedAt_s
+
+/-- Next row after a successful log-in at `now_s`: an active lock stays locked, while an expired
+lock or unlocked row resets to zero failures and unlocked. -/
+def succeedRow (user : String) (r : AttemptsRow) (now_s : Int64) : AttemptsRow :=
+  if isLocked cfg r now_s then
+    AttemptsRow.of user r.attempts.succeed r.lockedAt_s
+  else
+    AttemptsRow.of user Auth.Attempts.unlock 0
+
+/-- A user's raw attempt row: zeroed and unlocked if there is no row. -/
+def readRow (user : String) : Txn AttemptsRow := do
+  return ((← (table cfg).get [.text user]).map fun r => { r with user }).getD (AttemptsRow.of user {})
+
 /-- A user's failed log-ins: none if there is no row. -/
 def read (user : String) : Txn Attempts := do
-  return ((← (table cfg).get [.text user]).map (·.attempts)).getD {}
+  return (← readRow cfg user).attempts
 
-def write (user : String) (a : Attempts) : Txn Unit := discard <| (table cfg).upsert (AttemptsRow.of user a)
+def writeRow (r : AttemptsRow) : Txn Unit := discard <| (table cfg).upsert r
 
-/-- A failed log-in: the count after it. -/
-def failed (user : String) : Txn Attempts := do
-  let a := (← read cfg user).fail cfg.limit
-  write cfg user a
-  return a
+def write (user : String) (a : Attempts) (lockedAt_s : Int64 := 0) : Txn Unit :=
+  writeRow cfg (AttemptsRow.of user a lockedAt_s)
 
-def succeeded (user : String) : Txn Unit := do
-  let a ← read cfg user
-  if a.failures != 0 then
-    write cfg user a.succeed
+/-- A failed log-in at `now_s`: the count after it. -/
+def failed (user : String) (now_s : Int64) : Txn Attempts := do
+  let r := failRow cfg user (← readRow cfg user) now_s
+  writeRow cfg r
+  return r.attempts
+
+def succeeded (user : String) (now_s : Int64) : Txn Unit := do
+  let r ← readRow cfg user
+  let next := succeedRow cfg user r now_s
+  if r != next then
+    writeRow cfg next
 
 def unlock (user : String) : Txn Unit := write cfg user Auth.Attempts.unlock
 
-def locked (user : String) : Txn Bool := do return (← read cfg user).locked
+/-- Whether `user` is actively locked at `now_s` (automatically false once `lockout_s` has elapsed). -/
+def locked (user : String) (now_s : Int64) : Txn Bool := do
+  return isLocked cfg (← readRow cfg user) now_s
 
 end Failures
 

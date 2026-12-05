@@ -36,7 +36,7 @@ def connection (port : UInt16) (trust : Tls.Trust) (sslmode : SslMode := .verify
     (password := "pw") (channelBinding : Conn.ChannelBinding := .prefer) (timeout_ms := 3000) :
     Client.Config :=
   { host := "127.0.0.1", port, sslmode, trust, serverName, direct, timeout_ms,
-    conn := { user, database := "lanes_test", password := some password, channelBinding } }
+    conn := { user, database := "lanes_test", password := some ⟨password⟩, channelBinding } }
 
 /-- The certificate the server on `port` presents, as DER. -/
 def peer (port : UInt16) (trust : Tls.Trust) : Async ByteArray := do

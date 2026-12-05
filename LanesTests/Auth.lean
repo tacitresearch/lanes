@@ -55,7 +55,10 @@ def cookieTests : List (String × Bool) :=
         && (Response.empty.setCookie { name := "s", value := "v", secure := false, sameSite := .none }).headers == []
         && (Response.empty.setCookie { name := "s", value := "v", secure := true, sameSite := .none }).headers
           == [("set-cookie", "s=v; Path=/; HttpOnly; Secure; SameSite=None")]),
-    ("origin: a request from another site or with duplicate headers is refused, one from here or a program passes",
+    ("cookie: Cookie header names are matched case-insensitively",
+      let req : Request := { method := .get, path := [], headers := [("Cookie", "a=1; b=2"), ("COOKIE", "c=3")] }
+      req.cookie? "a" == some "1" && req.cookie? "b" == some "2" && req.cookie? "c" == some "3"),
+    ("origin: a request from another site, with duplicate headers, or lacking both Origin and Sec-Fetch-Site is refused",
       let post (headers : List (String × String)) : Request :=
         { method := .post, path := [], headers }
       !(post [("origin", "https://evil.example")]).sameOrigin "http://127.0.0.1:8080"
@@ -66,7 +69,9 @@ def cookieTests : List (String × Bool) :=
           "http://127.0.0.1:8080"
         && (post [("origin", "http://127.0.0.1:8080"), ("sec-fetch-site", "same-origin")]).sameOrigin
           "http://127.0.0.1:8080"
-        && (post []).sameOrigin "http://127.0.0.1:8080") ]
+        && (post [("Origin", "http://127.0.0.1:8080")]).sameOrigin "http://127.0.0.1:8080"
+        && (post [("Sec-Fetch-Site", "same-origin")]).sameOrigin "http://127.0.0.1:8080"
+        && !(post []).sameOrigin "http://127.0.0.1:8080") ]
 
 def keys : Keys := { current := ⟨1, key⟩ }
 
@@ -133,47 +138,9 @@ def tokenTests : List (String × Bool) :=
 def password : Password := { cost := { ops := 1, mem_kib := 64 }, pepper := "pepper".toUTF8 }
 
 def loginTests : List (String × Bool) :=
-  let alice? := password.digest "alice" "correct horse"
-  let started := (({} : Sessions).start 2 1).1
-  let (twice, _) := started.start 2 2
-  let (thrice, closed) := twice.start 2 3
-  [ ("password: a digest depends on the password and on the user",
-      alice?.isSome && alice? == password.digest "alice" "correct horse"
-        && alice? != password.digest "alice" "correct horsf"
-        && alice? != password.digest "bob" "correct horse"),
-    ("password: and on the deployment's pepper",
-      alice? != ({ password with pepper := "other".toUTF8 }).digest "alice" "correct horse"),
-    ("password: a digest is 32 bytes, and reads back from its hex",
-      alice?.any (fun alice => alice.bytes.size == 32 && Digest.ofHex? alice.hex == some alice)
-        && Digest.ofHex? "zz" == none),
-    ("attempts: the limit-th failure locks, and success does not unlock",
+  [ ("attempts: the limit-th failure locks, and success does not unlock",
       let a := ((({} : Attempts).fail 3).fail 3)
-      !a.locked && (a.fail 3).locked && (a.fail 3).succeed.locked && ((a.fail 3).fail 3).failures == 3),
-    ("sessions: a third session closes the oldest of two",
-      thrice.ids == [3, 2] && closed == [1] && thrice.live 2 && !thrice.live 1),
-    ("sessions: a closed session is not live", !(thrice.close 3).live 3),
-    ("sessions: with an idle lifetime, a session lets in until it has been idle that long",
-      let life : Lifetime := { idle_s := some 60 }
-      let s := (({} : Sessions).start 4 1 1000 life).1
-      s.accepts life 1 1059 && !s.accepts life 1 1060 && !s.accepts life 2 1000
-        && (s.touch life 1 1050).accepts life 1 1100 && !(s.touch life 1 1060).accepts life 1 1060),
-    ("sessions: an absolute lifetime ends a session however recently it was used",
-      let life : Lifetime := { idle_s := some 60, absolute_s := some 100 }
-      let s := (((({} : Sessions).start 4 1 1000 life).1.touch life 1 1050).touch life 1 1090)
-      s.accepts life 1 1099 && !s.accepts life 1 1100),
-    ("sessions: a session over is swept by the next write, and a clock stepped back does not revive it",
-      let life : Lifetime := { idle_s := some 60 }
-      let s := (({} : Sessions).start 4 1 1000 life).1
-      let (later, closed) := s.start 4 2 1100 life
-      later.ids == [2] && closed == [1] && !later.accepts life 1 1000
-        && !((s.sweep life 1100).1.accepts life 1 1000)
-        && ((s.sweep life 1100).1.accepts life 2 1000 == false)),
-    ("sessions: without a lifetime, none is ever over",
-      let s := (({} : Sessions).start 4 1 1000).1
-      s.accepts {} 1 (1000 + 10 ^ 9) && (s.sweep {} (10 ^ 9)).2.isEmpty),
-    ("password: a digest prints as its first eight hex digits only, and hashes as its bytes",
-      alice?.any (fun alice => reprStr alice == "<digest " ++ String.ofList (alice.hex.toList.take 8) ++ ">")
-        && hash alice? == hash (password.digest "alice" "correct horse")) ]
+      !a.locked && (a.fail 3).locked && (a.fail 3).succeed.locked && ((a.fail 3).fail 3).failures == 3) ]
 
 def salt16 (b : UInt8) : {s : ByteArray // s.size = 16} :=
   ⟨⟨(List.replicate 16 b).toArray⟩, by simp [ByteArray.size]⟩
@@ -182,36 +149,26 @@ def hashTests : List (String × Bool) :=
   let stored? := (password.hash (salt16 7).1 (salt16 7).2 "correct horse").map Stored.phc
   let raised : Password := { password with cost := { ops := 2, mem_kib := 64 } }
   let repeppered : Password := { password with pepper := "another pepper".toUTF8 }
-  let legacy? := (password.digest "alice" "correct horse").map Stored.raw
   [ ("password: a hash verifies its password, and no other",
       stored?.any fun stored =>
-        password.verify "alice" "correct horse" stored == .ok
-          && password.verify "alice" "correct horsf" stored == .wrong),
+        password.verify "correct horse" stored == .ok
+          && password.verify "correct horsf" stored == .wrong),
     ("password: it is a PHC string of its cost and salt, which reads back",
       stored?.any fun stored =>
         stored.text.startsWith "$argon2id$v=19$m=64,t=1,p=1$BwcHBwcHBwcHBwcHBwcHBw$"
           && Stored.read? stored.text == some stored),
     ("password: after the cost is raised, it still verifies, and asks to be hashed again",
       stored?.any fun stored =>
-        raised.verify "alice" "correct horse" stored == .rehash
-          && raised.verify "alice" "wrong" stored == .wrong),
+        raised.verify "correct horse" stored == .rehash
+          && raised.verify "wrong" stored == .wrong),
     ("password: changing the pepper rejects a PHC hash made with another pepper",
-      stored?.any fun stored => repeppered.verify "alice" "correct horse" stored == .wrong),
+      stored?.any fun stored => repeppered.verify "correct horse" stored == .wrong),
     ("password: with empty pepper, a PHC hash matches unpeppered Argon2id verification",
       let plain : Password := { password with pepper := .empty }
       (plain.hash (salt16 7).1 (salt16 7).2 "correct horse").any fun phc =>
-        phc.check "correct horse".toUTF8 && plain.verify "alice" "correct horse" (.phc phc) == .ok
-          && password.verify "alice" "correct horse" (.phc phc) == .wrong),
-    ("password: a digest stored before verifies under its cost and pepper, and asks to be hashed again",
-      legacy?.any fun legacy =>
-        password.verify "alice" "correct horse" legacy == .rehash
-          && password.verify "alice" "correct horsf" legacy == .wrong
-          && password.verify "bob" "correct horse" legacy == .wrong
-          && repeppered.verify "alice" "correct horse" legacy == .wrong),
-    ("password: a digest reads back as a digest, and a PHC string as a hash",
-      legacy?.any (fun legacy => Stored.read? legacy.text == some legacy && legacy.text.length == 64)
-        && stored?.any (fun stored => match Stored.read? stored.text with | some (.phc _) => true | _ => false)),
-    ("password: a stored value that is neither does not read",
+        phc.check "correct horse".toUTF8 && plain.verify "correct horse" (.phc phc) == .ok
+          && password.verify "correct horse" (.phc phc) == .wrong),
+    ("password: a stored value that is not a valid PHC string does not read",
       Stored.read? "$argon2i$v=19$m=64,t=1,p=1$BwcHBwcHBwcHBwcHBwcHBw$AAAA" == none
         && Stored.read? "$argon2id$v=19$m=64,t=1,p=1$c2hvcnQ$AAAA" == none
         && Stored.read? "$argon2id$v=19$m=4,t=1,p=1$BwcHBwcHBwcHBwcHBwcHBw$AAAA" == none
@@ -223,7 +180,7 @@ def hashTests : List (String × Bool) :=
         && Stored.read? "zz" == none),
     ("password: a hash prints its cost only",
       stored?.any fun stored =>
-        match stored with | .phc p => reprStr p == "<argon2id m=64,t=1,p=1>" | .raw _ => false),
+        match stored with | .phc p => reprStr p == "<argon2id m=64,t=1,p=1>"),
     ("password: two hashes of one password under two salts differ",
       stored?.isSome && stored? != (password.hash (salt16 8).1 (salt16 8).2 "correct horse").map Stored.phc),
     ("secret: constant-time equality agrees with value equality",
@@ -257,18 +214,33 @@ def holderTests : List (String × Bool) :=
 
 /-- Failed log-ins and sessions as rows, on the store's meaning (`Lanes/Web/Auth/Rows.lean`). -/
 def rowTests : List (String × Bool) :=
-  let fcfg : Rows.Failures.Config := { limit := 2 }
+  let fcfg : Rows.Failures.Config := { limit := 2, lockout_s := 60 }
   let scfg : Rows.Sessions.Config := { idle_s := 10, absolute_s := 100, touch_s := 3 }
   let start : Db.Db := Db.Db.empty [(Rows.Failures.table fcfg).table, (Rows.Sessions.table scfg).table]
   let failures := (do
-    let a ← Rows.Failures.failed fcfg "ada"
-    let b ← Rows.Failures.failed fcfg "ada"
-    let other ← Rows.Failures.locked fcfg "bob"
-    Rows.Failures.succeeded fcfg "ada"
-    let still ← Rows.Failures.locked fcfg "ada"
+    let a ← Rows.Failures.failed fcfg "ada" 100
+    let b ← Rows.Failures.failed fcfg "ada" 105
+    let other ← Rows.Failures.locked fcfg "bob" 105
+    Rows.Failures.succeeded fcfg "ada" 110
+    let still ← Rows.Failures.locked fcfg "ada" 110
     Rows.Failures.unlock fcfg "ada"
-    let after ← Rows.Failures.locked fcfg "ada"
+    let after ← Rows.Failures.locked fcfg "ada" 110
     pure (a.locked, b.locked, other, still, after)).run start
+  let cooldown := (do
+    let _ ← Rows.Failures.failed fcfg "ada" 100
+    let _ ← Rows.Failures.failed fcfg "ada" 105
+    let before ← Rows.Failures.locked fcfg "ada" 164
+    -- Repeated attacker failures during the active lockout must NOT extend lockedAt_s past 105.
+    let _ ← Rows.Failures.failed fcfg "ada" 150
+    let stillAt164 ← Rows.Failures.locked fcfg "ada" 164
+    let expiredAt165 ← Rows.Failures.locked fcfg "ada" 165
+    -- A single failure after expiry resets the count to 1 (unlocked) rather than staying locked.
+    let afterExpFail ← Rows.Failures.failed fcfg "ada" 165
+    let lockedAfterOne ← Rows.Failures.locked fcfg "ada" 165
+    Rows.Failures.succeeded fcfg "ada" 166
+    let reset ← Rows.Failures.read fcfg "ada"
+    pure (before, stillAt164, expiredAt165, afterExpFail.failures, afterExpFail.locked,
+      lockedAfterOne, reset.failures, reset.locked)).run start
   let sessions := (do
     let opened ← Rows.Sessions.open scfg 7 "ada" 0
     let again ← Rows.Sessions.open scfg 7 "eve" 0
@@ -317,7 +289,7 @@ def rowTests : List (String × Bool) :=
       let _ ← Rows.Sessions.accepts scfg 7 30
       Rows.Sessions.close scfg 8).run start
     let (_, later) ← (do
-      let _ ← Rows.Failures.failed fcfg "ada"
+      let _ ← Rows.Failures.failed fcfg "ada" 31
       let _ ← Rows.Sessions.open scfg 9 "ada" 31
       let _ ← Rows.Sessions.accepts scfg 9 35
       let _ ← Rows.Sessions.accepts scfg 7 31
@@ -330,16 +302,16 @@ def rowTests : List (String × Bool) :=
     return (over, closed, opened)
   let lockFramed := (do
     Rows.Failures.unlock fcfg "ada"
-    let a ← Rows.Failures.failed fcfg "ada"
-    let _ ← Rows.Failures.failed fcfg "bob"
+    let a ← Rows.Failures.failed fcfg "ada" 10
+    let _ ← Rows.Failures.failed fcfg "bob" 10
     let _ ← Rows.Sessions.open scfg 7 "ada" 0
-    Rows.Failures.succeeded fcfg "bob"
+    Rows.Failures.succeeded fcfg "bob" 11
     Rows.Failures.unlock fcfg "bob"
-    let b ← Rows.Failures.failed fcfg "ada"
-    let _ ← Rows.Failures.failed fcfg "bob"
+    let b ← Rows.Failures.failed fcfg "ada" 12
+    let _ ← Rows.Failures.failed fcfg "bob" 12
     Rows.Sessions.close scfg 7
-    let still ← Rows.Failures.locked fcfg "ada"
-    let bob ← Rows.Failures.locked fcfg "bob"
+    let still ← Rows.Failures.locked fcfg "ada" 12
+    let bob ← Rows.Failures.locked fcfg "bob" 12
     pure (a.locked, b.locked, still, bob)).run start
   let lifetime (cfg : Rows.Sessions.Config) (opened_s now_s : Int64) : Except String (Option String × Bool) := do
     let start : Db.Db := Db.Db.empty [(Rows.Sessions.table cfg).table]
@@ -365,6 +337,10 @@ def rowTests : List (String × Bool) :=
       match failures with
       | .ok ((false, true, false, true, false), _) => true
       | _ => false),
+    ("auth rows: lockout expires automatically after lockout_s and repeated failures do not extend it",
+      match cooldown with
+      | .ok ((true, true, false, 1, false, false, 0, false), _) => true
+      | _ => false),
     ("auth rows: a session id is taken once; a session lets in its user until idle; a closed one nobody",
       match sessions with
       | .ok ((true, false, some "ada", none, none), _) => true
@@ -383,17 +359,17 @@ def rowTests : List (String × Bool) :=
       | _ => false),
     ("auth rows: Failures.succeeded writes nothing when absent or already at 0 failures, and resets when > 0",
       let check : Except String (Bool × Bool × Bool × Nat) := do
-        let (_, dbEmpty) ← (Rows.Failures.succeeded fcfg "ada").run start
-        let (_, dbOne) ← (Rows.Failures.failed fcfg "ada").run start
-        let (_, dbReset) ← (Rows.Failures.succeeded fcfg "ada").run dbOne
-        let (_, dbZero) ← (Rows.Failures.succeeded fcfg "ada").run dbReset
+        let (_, dbEmpty) ← (Rows.Failures.succeeded fcfg "ada" 10).run start
+        let (_, dbOne) ← (Rows.Failures.failed fcfg "ada" 10).run start
+        let (_, dbReset) ← (Rows.Failures.succeeded fcfg "ada" 11).run dbOne
+        let (_, dbZero) ← (Rows.Failures.succeeded fcfg "ada" 12).run dbReset
         let (a, _) ← (Rows.Failures.read fcfg "ada").run dbZero
         return (decide (dbEmpty = start), decide (dbReset ≠ dbOne), decide (dbZero = dbReset), a.failures)
       match check with
       | .ok (true, true, true, 0) => true
       | _ => false),
     ("auth rows: Failures and Sessions tables name their account column `account`, not SQL reserved `user`",
-      (Rows.Failures.table fcfg).table.columns.map (·.name) == ["account", "failures", "locked"]
+      (Rows.Failures.table fcfg).table.columns.map (·.name) == ["account", "failures", "locked", "locked_at_s"]
         && (Rows.Sessions.table scfg).table.columns.map (·.name) == ["id", "account", "started_s", "used_s"]) ]
 
 def tests : List (String × Bool) :=

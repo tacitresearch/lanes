@@ -97,8 +97,12 @@ private meta def plainTagIdent? : Syntax → Option Syntax
 
 private meta def checkAttrName (name : Syntax) : MacroM String := do
   let n := attrName name
-  if blockedAttr (safeName n) then
+  let s := safeName n
+  if blockedAttr s then
     Macro.throwErrorAt name s!"attribute `{n}` is blocked because browsers or htmx execute it as HTML or script"
+  let lo := s.toLower
+  if lo == "hx-trigger" || lo == "data-hx-trigger" then
+    Macro.throwErrorAt name s!"attribute `{n}` is blocked in templates because htmx evaluates `[expr]` filters as script; use `\{Hx.trigger [...]}` instead"
   return n
 
 private meta def expandAttr : Syntax → MacroM (TSyntax `term)
@@ -114,24 +118,22 @@ private meta def expandAttr : Syntax → MacroM (TSyntax `term)
   | `(lanesAttr| { $attrs }) => `(($attrs : List Lanes.Html.Attr))
   | _ => Macro.throwUnsupported
 
-private meta def applyArg (f : TSyntax `term) : Syntax → MacroM (TSyntax `term)
+private meta def mkNamedArg (id : Ident) (v : TSyntax `term) : Syntax :=
+  .node .none `Lean.Parser.Term.namedArgument
+    #[.atom .none "(", id.raw, .atom .none ":=", v.raw, .atom .none ")"]
+
+private meta def expandCompArg : Syntax → MacroM Syntax
   | `(lanesAttr| $name:lanesAttrName = $v:str) =>
     match name.raw with
-    | .node _ _ #[id] =>
-      let idStx : Ident := ⟨id⟩
-      `($f ($idStx := $v))
+    | .node _ _ #[id] => pure (mkNamedArg ⟨id⟩ v)
     | _ => Macro.throwErrorAt name "a component argument needs a plain name, without hyphens, colons or dots"
   | `(lanesAttr| $name:lanesAttrName = { $v }) =>
     match name.raw with
-    | .node _ _ #[id] =>
-      let idStx : Ident := ⟨id⟩
-      `($f ($idStx := $v))
+    | .node _ _ #[id] => pure (mkNamedArg ⟨id⟩ v)
     | _ => Macro.throwErrorAt name "a component argument needs a plain name, without hyphens, colons or dots"
   | `(lanesAttr| $name:lanesAttrName) =>
     match name.raw with
-    | .node _ _ #[id] =>
-      let idStx : Ident := ⟨id⟩
-      `($f ($idStx := true))
+    | .node _ _ #[id] => do pure (mkNamedArg ⟨id⟩ (← `(true)))
     | _ => Macro.throwErrorAt name "a component argument needs a plain name, without hyphens, colons or dots"
   | stx => Macro.throwErrorAt stx "a component argument needs a plain name, without hyphens, colons, dots or braces"
 
@@ -170,11 +172,24 @@ private meta def expandTag (tag : Syntax) (attrs : Array (TSyntax `lanesAttr))
       decoded by browsers, so inline code would arrive broken. Load it from a file instead."
   let children ← children.mapM (expandChild ·.raw)
   if let some id := comp? then
-    let f ← attrs.foldlM (fun f a => applyArg f a.raw) (⟨id⟩ : TSyntax `term)
-    if children.isEmpty then
-      `(($f : Lanes.Html))
-    else
-      `(($f (children := [$children,*]) : Lanes.Html))
+    let mut compArgs : Array Syntax := #[]
+    let mut spreads : Array (TSyntax `term) := #[]
+    for a in attrs do
+      match a.raw with
+      | `(lanesAttr| { $xs }) =>
+        spreads := spreads.push (← `(($xs : List Lanes.Html.Attr)))
+      | raw =>
+        compArgs := compArgs.push (← expandCompArg raw)
+    match spreads.toList with
+    | [] => pure ()
+    | [s] => compArgs := compArgs.push (mkNamedArg (mkIdent `attrs) s)
+    | _ => compArgs := compArgs.push (mkNamedArg (mkIdent `attrs) (← `(List.flatten [$spreads,*])))
+    if !children.isEmpty then
+      compArgs := compArgs.push (mkNamedArg (mkIdent `children) (← `([$children,*])))
+    let app : TSyntax `term :=
+      if compArgs.isEmpty then ⟨id⟩
+      else ⟨.node .none `Lean.Parser.Term.app #[id, .node .none `null compArgs]⟩
+    `(($app : Lanes.Html))
   else
     let attrs ← attrs.mapM (expandAttr ·.raw)
     `(Lanes.Html.element $(quote openName) (List.flatten [$attrs,*]) [$children,*])

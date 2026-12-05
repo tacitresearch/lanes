@@ -73,7 +73,7 @@ def salt : ByteArray := ⟨#[1, 2, 3, 4]⟩
 def serverFirst : String := "r=" ++ nonce ++ "sv,s=" ++ Base64.encode .std salt ++ ",i=2"
 
 def cfg : Config :=
-  { user := "u", database := "d", password := some password, nonce, message_max := 96,
+  { user := "u", database := "d", password := some ⟨password⟩, nonce, message_max := 96,
     inflight_max := 2, iterations_max := 4, prepared_max := 2 }
 
 /-- A server of trust or MD5 is reached only by a client that lets it skip SCRAM. -/

@@ -214,7 +214,7 @@ keeping `Within config` on `counts`. -/
 def combinedStep (config : Config) (c : Handler.Ctx 1) (key user : String) : Txn Bool :=
   idempKeys.once key do
     let _ ← Auth.Rows.Sessions.accepts sessCfg (c.id 0) 10
-    let _ ← Auth.Rows.Failures.failed failCfg user
+    let _ ← Auth.Rows.Failures.failed failCfg user 10
     let _ ← jobQueue.enqueue (c.id 0) key user 10 0
     seqLog.insert c { id := c.id 0, who := user }
     let cur ← counts.key.get user
@@ -233,9 +233,9 @@ theorem combinedStep_within (hlimit : config.limit < 2 ^ 63) (hw : Within config
   have hf : (Auth.Rows.Failures.table failCfg).table.name ≠ counts.table.name := by decide
   have hj : jobQueue.name ≠ counts.table.name := by decide
   have hq : seqLog.stagedTable.name ≠ counts.table.name := by decide
-  have hfail : ∀ d, (Auth.Rows.Failures.failed failCfg user).wp
+  have hfail : ∀ d, (Auth.Rows.Failures.failed failCfg user 10).wp
       (fun _ db' => db'.rows counts.table.name = d.rows counts.table.name) d :=
-    fun d => (Auth.Rows.Failures.wp_other_table failCfg user hf d).1
+    fun d => (Auth.Rows.Failures.wp_other_table failCfg user 10 hf d).1
   unfold combinedStep
   refine idempKeys.wp_once_keeps key hw ?_ (fun _ _ _ h₁ happ =>
     TableOf.Every.insert_other counts h₁ hk happ)

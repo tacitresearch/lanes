@@ -163,8 +163,8 @@ def Driver.buildContext {Q A : Type} (st : Driver Q A) (q : Q) (now_ms : Nat) (s
 
 def Driver.context {Q A : Type} (st : Driver Q A) (q : Q) : Async (Option (Handler.Ctx st.handler.ids)) := do
   let some first ← Source.draw st.source st.handler.ids st.pool st.checkout_ms (st.ordered q) | return none
-  let seed := (← IO.getRandomBytes 8).foldl (fun (s : UInt64) b => s <<< 8 ||| b.toUInt64) 0
-  return some (st.buildContext q (← Log.wallMs) seed first)
+  let seed ← Random.randomUInt64
+  return some (st.buildContext q (← Clock.wallMs) seed first)
 
 def Driver.count {Q A : Type} (st : Driver Q A) (q : Q) (f : Tally → Tally) : BaseIO Unit := do
   if let some c := st.counts then c.count (st.kind q) f
@@ -187,10 +187,9 @@ def Driver.attemptsFrom {Q A B : Type} (st : Driver Q A) (q : Q) (start : Unit �
     st.count q (·.attempted a)
     if let some r := Retry.next st.attempts_max n a then return r
     -- Not `IO.rand`: calls that conflicted draw at once, and its generator is not drawn atomically.
-    let jitterBytes := match ← (IO.getRandomBytes 4).toBaseIO with
-      | .ok bs => bs
-      | .error _ => .empty
-    let jitter := jitterBytes.foldl (fun j b => 256 * j + b.toNat) 0
+    let jitter := match ← (Random.randomNat 4).toBaseIO with
+      | .ok j => j
+      | .error _ => 0
     Std.Async.sleep (.ofNat (Retry.backoff_ms st.backoff_ms st.backoffMax_ms n jitter))
   return .failed .unavailable
 

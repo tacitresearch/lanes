@@ -74,7 +74,7 @@ def splitComments (src : String) : String × String := Id.run do
   let mut depth := 0          -- nesting depth of block comments
   let mut inLine := false     -- inside a line comment
   let mut inString := false
-  let mut rawHashes := 0      -- > 0 when inside a Lean raw string literal `r#..."#`
+  let mut rawHashes : Option Nat := none  -- `some n` inside a Lean raw string literal `r###"..."###`
   let mut frames : Array ScanFrame := #[]
   let mut skip := 0           -- characters already handled
   let chars := src.toList.toArray
@@ -99,14 +99,14 @@ def splitComments (src : String) : String × String := Id.run do
         depth := depth - 1
         skip := 1
       else isNote := true
-    else if rawHashes > 0 then
+    else if let some hashes := rawHashes then
       if c == '"' then
         let mut closing := true
-        for j in [0:rawHashes] do
+        for j in [0:hashes] do
           if chars[k + 1 + j]? != some '#' then closing := false
         if closing then
-          skip := rawHashes
-          rawHashes := 0
+          skip := hashes
+          rawHashes := none
           isCode := true
     else if inString then
       if c == '\\' then skip := 1
@@ -127,13 +127,13 @@ def splitComments (src : String) : String × String := Id.run do
     else if c == '/' && next == some '-' then
       depth := 1
       skip := 1
-    else if c == 'r' && next == some '#'
+    else if c == 'r' && (next == some '#' || next == some '"')
         && prev.all (fun p => !(p.isAlphanum || p == '_' || p == '\'')) then
       let mut hashes := 0
       while chars[k + 1 + hashes]? == some '#' do
         hashes := hashes + 1
       if chars[k + 1 + hashes]? == some '"' then
-        rawHashes := hashes
+        rawHashes := some hashes
         skip := hashes + 1
         isCode := true
       else
@@ -257,15 +257,28 @@ def occurs (line part : String) : Bool :=
   (line.splitOn part).length > 1
 
 def proofDirs : List String :=
-  ["Semantics", "Temporal", "Proofs", "Examples", "LanesTests", "Tests", "Test"]
+  ["Semantics", "Proofs", "Examples", "LanesTests", "Tests", "Test"]
 
 def isProofFile (file : System.FilePath) : Bool :=
   file.components.any fun part =>
     proofDirs.contains part || part.endsWith "Proofs" || part.endsWith "Proofs.lean"
       || proofDirs.any fun dir => part == dir ++ ".lean"
 
+/-- `file` relative to `root`, handling trailing `/` on `root`. -/
+def relativeTo (root file : System.FilePath) : String :=
+  let base := (root.toString.dropEndWhile (· == '/')).toString
+  let stripped :=
+    if base.isEmpty then file.toString
+    else if file.toString.startsWith (base ++ "/") then
+      (file.toString.dropPrefix (base ++ "/")).toString
+    else file.toString
+  (stripped.dropWhile (· == '/')).toString
+
+def splitWords (s : String) : List String :=
+  (s.split Char.isWhitespace).toList.map (·.toString) |>.filter (· != "")
+
 def isImportLine (t : String) : Bool :=
-  let toks := (t.splitOn " ").filter (· != "")
+  let toks := splitWords t
   match toks with
   | "import" :: _ :: _ => true
   | "public" :: "import" :: _ :: _ => true
@@ -276,18 +289,23 @@ def isImportLine (t : String) : Bool :=
   | "private" :: "meta" :: "import" :: _ :: _ => true
   | _ => false
 
+def importedModule? (line : String) : Option String :=
+  (splitWords line).getLast?
+
 def importsForbidden (line : String) : Bool :=
-  match (line.splitOn " ").filter (· != "") |>.getLast? with
+  match importedModule? line with
   | some module =>
     module == "Mathlib" || module.startsWith "Mathlib."
       || module == "Cslib" || module.startsWith "Cslib."
   | none => false
 
-def importsProofModule (line : String) : Bool :=
-  match (line.splitOn " ").filter (· != "") |>.getLast? with
+def importsProofModule (downstream : Bool) (line : String) : Bool :=
+  match importedModule? line with
   | some module =>
-    (module.splitOn ".").any fun part =>
-      part == "Semantics" || part == "Temporal" || part.endsWith "Proofs"
+    let parts := module.splitOn "."
+    parts.any (fun part => part == "Semantics" || part.endsWith "Proofs")
+      || (downstream && (module == "Lanes.Proof" || module.startsWith "Lanes.Proof."
+          || parts.any (·.endsWith "Sound")))
   | none => false
 
 def isTestFile (file : System.FilePath) : Bool :=
@@ -296,7 +314,7 @@ def isTestFile (file : System.FilePath) : Bool :=
       || part == "Check.lean" || part.endsWith "Testing.lean"
 
 def importsTestModule (line : String) : Bool :=
-  match (line.splitOn " ").filter (· != "") |>.getLast? with
+  match importedModule? line with
   | some module =>
     module == "Test" || module.startsWith "Test."
       || module == "Tests" || module.startsWith "Tests."
@@ -304,19 +322,93 @@ def importsTestModule (line : String) : Bool :=
       || module == "Lanes.Testing" || module.startsWith "Lanes.Testing."
   | none => false
 
-def isPureDomainFile (relative : String) : Bool :=
-  !relative.startsWith "Lanes/" && !isProofFile relative && !isTestFile relative
-    && (relative.endsWith "/Schema.lean" || relative.endsWith "/Domain.lean"
-      || (relative.splitOn "/").contains "Domain")
+inductive AppLayer where
+  | config | schema | services | domain | jobs | web | serve
+  deriving DecidableEq, Repr
 
-def importsBeyondDomain (line : String) : Bool :=
-  match (line.splitOn " ").filter (· != "") |>.getLast? with
-  | some module =>
+def AppLayer.name : AppLayer → String
+  | .config => "Config"
+  | .schema => "Schema"
+  | .services => "Services"
+  | .domain => "Domain"
+  | .jobs => "Jobs"
+  | .web => "Web"
+  | .serve => "Serve"
+
+def isDbDriver (module : String) : Bool :=
+  module == "Lanes.Services.Postgres" || module.startsWith "Lanes.Services.Postgres."
+    || module == "Lanes.Services.Sqlite" || module.startsWith "Lanes.Services.Sqlite."
+
+/-- The `docs/APP_LAYOUT.md` slot of a downstream application module, or `none` for Lanes itself,
+proofs, tests, or `Main.lean`. -/
+def appLayerOf (relative : String) : Option AppLayer :=
+  if relative.startsWith "Lanes/" || relative == "Lanes.lean"
+      || relative.startsWith "LanesCli/"
+      || isProofFile relative || isTestFile relative then
+    none
+  else
+    let parts := relative.splitOn "/"
+    if parts.length < 2 then none
+    else
+      let dirParts := parts.dropLast
+      let file := parts.getLast?.getD ""
+      if dirParts.contains "Serve" then some .serve
+      else if dirParts.contains "Web" then some .web
+      else if dirParts.contains "Jobs" then some .jobs
+      else if dirParts.contains "Domain" then some .domain
+      else if dirParts.contains "Services" then some .services
+      else if dirParts.contains "Schema" then some .schema
+      else if dirParts.contains "Config" then some .config
+      else if file == "Serve.lean" then some .serve
+      else if file == "Web.lean" then some .web
+      else if file == "Jobs.lean" then some .jobs
+      else if file == "Domain.lean" then some .domain
+      else if file == "Services.lean" then some .services
+      else if file == "Schema.lean" then some .schema
+      else if file == "Config.lean" then some .config
+      else none
+
+def importedAppLayer? (module : String) : Option AppLayer :=
+  if module == "Lanes" || module.startsWith "Lanes." then none
+  else
     let parts := module.splitOn "."
-    parts.contains "Web" || parts.contains "Serve"
-      || module == "Lanes.Services.Postgres" || module.startsWith "Lanes.Services.Postgres."
-      || module == "Lanes.Services.Sqlite" || module.startsWith "Lanes.Services.Sqlite."
-  | none => false
+    if parts.contains "Serve" then some .serve
+    else if parts.contains "Web" then some .web
+    else if parts.contains "Jobs" then some .jobs
+    else if parts.contains "Domain" then some .domain
+    else if parts.contains "Services" then some .services
+    else if parts.contains "Schema" then some .schema
+    else if parts.contains "Config" then some .config
+    else none
+
+def AppLayer.mayImport : AppLayer → AppLayer → Bool
+  | .config, .config => true
+  | .config, _ => false
+  | .schema, q => q == .config || q == .schema || q == .services
+  | .services, q => q == .config || q == .schema || q == .services
+  | .domain, q => q == .config || q == .schema || q == .services || q == .domain
+  | .jobs, q => q == .config || q == .schema || q == .services || q == .domain || q == .jobs
+  | .web, q => q != .serve
+  | .serve, _ => true
+
+def appLayerViolation (src : AppLayer) (line : String) : Option String :=
+  match importedModule? line with
+  | none => none
+  | some module =>
+    if isDbDriver module then
+      some (s!"a `{src.name}` module must stay store-generic and may not import a database driver "
+        ++ "(docs/APP_LAYOUT.md)")
+    else if module == "Main" || module.startsWith "Main." then
+      some s!"a `{src.name}` module may not import `Main` (docs/APP_LAYOUT.md)"
+    else if (module == "Lanes.Web" || module.startsWith "Lanes.Web.")
+        && (src == .config || src == .schema || src == .domain || src == .jobs) then
+      some s!"a `{src.name}` module may not import `Lanes.Web` (docs/APP_LAYOUT.md)"
+    else
+      match importedAppLayer? module with
+      | some dst =>
+        if src.mayImport dst then none
+        else some s!"a `{src.name}` module may not import `{dst.name}` (docs/APP_LAYOUT.md)"
+      | none => none
 
 /-- The lines of `code`, the text of the file `path` without comments, where a catch-all is in a
 seam. A declaration is a seam by its name in executable code only: a test's `answer` is not. -/
@@ -332,7 +424,7 @@ the file's catch-alls at a seam. -/
 def checkFile (root file : System.FilePath) (trusted : List String) :
     IO (List Finding × String × List Nat) := do
   let src ← IO.FS.readFile file
-  let relative := (file.toString.dropPrefix (root.toString ++ "/")).toString
+  let relative := relativeTo root file
   let listed := trusted.contains relative
   let code := stripCommentsAndStrings src
   let mut findings : List Finding := []
@@ -344,6 +436,7 @@ def checkFile (root file : System.FilePath) (trusted : List String) :
   let inFile := fun (words : List String) => words.filter (Generated.occursIn ·.toUTF8 bytes)
   let unproved := inFile ["sorry", "admit", "sorryAx"]
   let trustedHere := if listed then [] else inFile (trustedWords ++ ["ofReduceBool", "ofReduceNat", "trustCompiler"])
+  let layer := appLayerOf relative
   for (text, k) in (code.splitOn "\n").zipIdx do
     let line := k + 1
     for word in unproved do
@@ -358,11 +451,12 @@ def checkFile (root file : System.FilePath) (trusted : List String) :
           :: findings
     if !isProofFile relative then
       let t := text.trimAscii.toString
+      let downstream := !(relative == "Lanes.lean" || relative.startsWith "Lanes/")
       if isImportLine t then
         if importsForbidden t then
           findings := ⟨relative, line, "layering",
             "Mathlib and CSLib may only be imported from proof files"⟩ :: findings
-        else if importsProofModule t then
+        else if importsProofModule downstream t then
           findings := ⟨relative, line, "layering",
             "a proof module imported from executable code links the proofs into the binary"⟩
               :: findings
@@ -370,29 +464,39 @@ def checkFile (root file : System.FilePath) (trusted : List String) :
           findings := ⟨relative, line, "layering",
             "a test module imported from executable code links tests into the binary"⟩
               :: findings
-        else if isPureDomainFile relative && importsBeyondDomain t then
-          findings := ⟨relative, line, "layering",
-            "a domain or schema module may not import Web, Serve, or a database driver "
-              ++ "(docs/APP_LAYOUT.md)"⟩ :: findings
+        else if let some src := layer then
+          if let some msg := appLayerViolation src t then
+            findings := ⟨relative, line, "layering", msg⟩ :: findings
   return (findings.reverse, relative, seamCatchAlls relative code)
+
+/-- Whether `root` is the Lanes repository itself (as opposed to a downstream application). -/
+def isLanesRepo (root : System.FilePath) : IO Bool := do
+  return (← (root / "Lanes.lean").pathExists) && (← (root / "LanesCli" / "Layers.lean").pathExists)
 
 /-- `seams`: a file with more catch-alls at a seam than the baseline gives it has each as a
 finding. A baseline that gives a file more than it has is an edit that lowers it. -/
 def checkSeams (root : System.FilePath) (found : List (String × List Nat)) :
     IO (List Finding × List Generated.Edit) := do
-  let (baseline, unreadable) := Seams.parseBaseline
-    ((← Generated.readIfExists (root / Seams.baselinePath)).getD "")
+  let baselineFile := root / Seams.baselinePath
+  let hasBaseline ← baselineFile.pathExists
+  let baselineText ← if hasBaseline then Generated.readIfExists baselineFile else pure none
+  let (baseline, unreadable) := if hasBaseline then
+    Seams.parseBaseline (baselineText.getD "")
+  else ([], [])
   let count := fun path => ((found.find? (·.1 == path)).map (·.2.length)).getD 0
   let over := found.flatMap fun (path, lines) =>
     let allowed := ((baseline.find? (·.1 == path)).map (·.2)).getD 0
     if lines.length ≤ allowed then []
     else lines.map fun line => (⟨path, line, "seams",
-      s!"a seam names every case, and this takes the rest: the file has {lines.length} such, "
-        ++ s!"and `{Seams.baselinePath}` allows it {allowed}"⟩ : Finding)
+      if hasBaseline then
+        s!"a seam names every case, and this takes the rest: the file has {lines.length} such, "
+          ++ s!"and `{Seams.baselinePath}` allows it {allowed}"
+      else
+        "a seam names every case, and this takes the rest"⟩ : Finding)
   let bad := unreadable.map fun line => (⟨Seams.baselinePath, line, "seams",
     "not `path count`, or a path given twice"⟩ : Finding)
   let lower := Seams.lowered baseline count
-  let edits := if lower == baseline || !bad.isEmpty then [] else
+  let edits := if !hasBaseline || lower == baseline || !bad.isEmpty then [] else
     [⟨Seams.baselinePath, Seams.renderBaseline lower, "seams",
       "a seam has fewer catch-alls than its baseline: run `lake exe lanes lint --fix`"⟩]
   return (bad ++ over, edits)
@@ -405,7 +509,7 @@ def sourceFiles (root : System.FilePath) (extension : String := "lean") :
   return (files.filter fun f => f.extension == some extension).qsort (·.toString < ·.toString)
 
 def checkC (root file : System.FilePath) (trusted : List String) : List Finding :=
-  let relative := (file.toString.dropPrefix (root.toString ++ "/")).toString
+  let relative := relativeTo root file
   if trusted.contains relative then []
   else [⟨relative, 1, "trusted-listed",
     "C in a file that TRUSTED.md does not list with its line count, or as third-party with its checksum"⟩]
@@ -414,10 +518,9 @@ def checkC (root file : System.FilePath) (trusted : List String) : List Finding 
 module of `Lanes/` is in a package of `Layers.homes`, and imports modules of Lanes only from that
 package and the packages it requires. -/
 def checkLayers (root : System.FilePath) (files : Array System.FilePath) : IO (List Finding) := do
-  unless (← (root / "Lanes.lean").pathExists) && (← (root / "LanesCli" / "Layers.lean").pathExists)
-  do return []
+  unless ← isLanesRepo root do return []
   let ours := files.toList.filterMap fun file =>
-    let relative := (file.toString.dropPrefix (root.toString ++ "/")).toString
+    let relative := relativeTo root file
     if relative == "Lanes.lean" || relative.startsWith "Lanes/" then some relative else none
   let mut findings : List Finding := []
   for path in ours do
@@ -529,10 +632,6 @@ def citedPaths (bases : List System.FilePath) (span : String) : IO (List String)
     return []
   return paths
 
-/-- `file` relative to `root`. -/
-def relativeTo (root file : System.FilePath) : String :=
-  (file.toString.dropPrefix (root.toString ++ "/")).toString
-
 /-- The Markdown files whose citations are checked: those at the root and under `docs/`, and
 every `README.md`, `.github/`'s included; but not what a build keeps under a `.lake/`. -/
 def citingDocs (root : System.FilePath) : IO (List String) := do
@@ -552,9 +651,10 @@ def citingDocs (root : System.FilePath) : IO (List String) := do
 package of its own (an example), the package's directory, where the nearest lakefile above
 `file` is, so that an example's README and comments may name its files as its package does. -/
 def citationBases (root : System.FilePath) (file : String) : IO (List System.FilePath) := do
+  let rootLen := (root.toString.dropEndWhile (· == '/')).toString.length
   let mut dir := (root / file).parent.getD root
   for _ in [0:(file.splitOn "/").length] do
-    if dir.toString.length ≤ root.toString.length then break
+    if dir.toString.length ≤ rootLen then break
     if (← (dir / "lakefile.lean").pathExists) || (← (dir / "lakefile.toml").pathExists) then
       return [root, dir]
     dir := dir.parent.getD root
@@ -632,7 +732,7 @@ def stripLeanComments (src : String) : String := Id.run do
   let mut depth := 0
   let mut inLine := false
   let mut inString := false
-  let mut rawHashes := 0
+  let mut rawHashes : Option Nat := none
   let mut skip := 0
   let mut skipKeep := false
   let chars := src.toList.toArray
@@ -656,16 +756,16 @@ def stripLeanComments (src : String) : String := Id.run do
         depth := depth - 1
         skip := 1
         skipKeep := false
-    else if rawHashes > 0 then
+    else if let some hashes := rawHashes then
       keep := true
       if c == '"' then
         let mut closing := true
-        for j in [0:rawHashes] do
+        for j in [0:hashes] do
           if chars[k + 1 + j]? != some '#' then closing := false
         if closing then
-          skip := rawHashes
+          skip := hashes
           skipKeep := true
-          rawHashes := 0
+          rawHashes := none
     else if inString then
       keep := true
       if c == '\\' then
@@ -680,14 +780,14 @@ def stripLeanComments (src : String) : String := Id.run do
       depth := 1
       skip := 1
       skipKeep := false
-    else if c == 'r' && next == some '#'
+    else if c == 'r' && (next == some '#' || next == some '"')
         && prev.all (fun p => !(p.isAlphanum || p == '_' || p == '\'')) then
       let mut hashes := 0
       while chars[k + 1 + hashes]? == some '#' do
         hashes := hashes + 1
       keep := true
       if chars[k + 1 + hashes]? == some '"' then
-        rawHashes := hashes
+        rawHashes := some hashes
         skip := hashes + 1
         skipKeep := true
     else if c == '"' then
@@ -706,9 +806,46 @@ def stripLeanComments (src : String) : String := Id.run do
     out := out.push (if keep then c else blank)
   return String.ofList out.toList
 
+/-- Strip TOML `#` line comments while keeping quoted strings intact. -/
+def stripTomlComments (src : String) : String := Id.run do
+  let mut out : Array Char := #[]
+  let mut inLine := false
+  let mut inDouble := false
+  let mut inSingle := false
+  let mut skip := 0
+  let chars := src.toList.toArray
+  for h : k in [0:chars.size] do
+    let c := chars[k]
+    let blank := if c == '\n' then '\n' else ' '
+    let mut keep := false
+    if skip > 0 then
+      skip := skip - 1
+      keep := true
+    else if inLine then
+      if c == '\n' then inLine := false
+    else if inDouble then
+      keep := true
+      if c == '\\' then skip := 1
+      else if c == '"' then inDouble := false
+    else if inSingle then
+      keep := true
+      if c == '\'' then inSingle := false
+    else if c == '#' then
+      inLine := true
+    else if c == '"' then
+      inDouble := true
+      keep := true
+    else if c == '\'' then
+      inSingle := true
+      keep := true
+    else
+      keep := true
+    out := out.push (if keep then c else blank)
+  return String.ofList out.toList
+
 /-- Whether the lakefile `lakefile` builds `module`: it is a root, or under a glob. -/
-def builds (lakefile module : String) : Bool :=
-  let lakefile := stripLeanComments lakefile
+def builds (lakefile module : String) (isToml : Bool := false) : Bool :=
+  let lakefile := if isToml then stripTomlComments lakefile else stripLeanComments lakefile
   let parts := module.splitOn "."
   let named := fun (name : String) => ["\"", "`"].any fun quote =>
     ((lakefile.splitOn (quote ++ name)).drop 1).any fun after =>
@@ -718,15 +855,16 @@ def builds (lakefile module : String) : Bool :=
     ["\"" ++ «prefix» ++ ".+\"", "\"" ++ «prefix» ++ ".*\"", "ubmodules `" ++ «prefix» ++ ")",
       "ubmodules `" ++ «prefix» ++ "]", "ubmodules `" ++ «prefix» ++ ","].any (occurs lakefile)
 
-/-- The lakefile nearest above `file`, and `file`'s module name in its package. -/
-def packageOf (root : System.FilePath) (file : String) : IO (Option (String × String)) := do
+/-- The lakefile nearest above `file`, `file`'s module name in its package, and whether the
+lakefile is TOML. -/
+def packageOf (root : System.FilePath) (file : String) : IO (Option (String × String × Bool)) := do
   let parts := file.splitOn "/"
   for k in (List.range parts.length).reverse do
     let dir := "/".intercalate (parts.take k)
     for name in ["lakefile.lean", "lakefile.toml"] do
       if let some text ← Generated.readIfExists (root / dir / name) then
         let module := ".".intercalate (parts.drop k)
-        return some (text, (module.dropSuffix ".lean").toString)
+        return some (text, (module.dropSuffix ".lean").toString, name == "lakefile.toml")
   return none
 
 private def claimStopTags : List String :=
@@ -870,8 +1008,8 @@ def checkClaims (root : System.FilePath) (files : Array System.FilePath) : IO (L
           "a gate is the one line `#guard_msgs in #print axioms X`"⟩ :: findings
       if answered.isEmpty then continue
       match ← packageOf root relative with
-      | some (lakefile, module) =>
-        if builds lakefile module then gated := gated ++ answered
+      | some (lakefile, module, isToml) =>
+        if builds lakefile module isToml then gated := gated ++ answered
         else findings := ⟨relative, 1, "claims",
           s!"`{module}` is neither a root nor under a glob of its lakefile, so no build checks "
             ++ "its gates"⟩ :: findings
@@ -931,7 +1069,7 @@ def inScope (root : System.FilePath) (dirs : List String) : IO (List String) := 
   for dir in dirs do
     if ← (root / dir).isDir then
       for file in ← sourceFiles (root / dir) do
-        let relative := (file.toString.dropPrefix (root.toString ++ "/")).toString
+        let relative := relativeTo root file
         unless relative.endsWith "Sound.lean" || (relative.splitOn "/").contains "IO" do
           out := out ++ [relative]
   return out
@@ -990,8 +1128,19 @@ structure Report where
   files : Nat
 
 def lint (root : System.FilePath) (options : Options := {}) : IO Report := do
-  let fixed ← if options.fix then Generated.fix root else pure []
-  let plan ← Generated.plan root
+  let root : System.FilePath :=
+    let s := (root.toString.dropEndWhile (· == '/')).toString
+    if s.isEmpty then "/" else s
+  let lanesRepo ← isLanesRepo root
+  let makePlan : IO Generated.Plan := do
+    let tp ← Generated.trustedPlan root
+    if lanesRepo then return tp ++ (← Generated.readmePlan root) else return tp
+  let mut fixed : List Generated.Edit := []
+  if options.fix then
+    let p ← makePlan
+    for e in p.edits do Generated.apply root e
+    fixed := p.edits
+  let plan ← makePlan
   let mut findings : List Finding :=
     plan.problems.map
       (fun (file, line, rule, message) => ⟨file, line, rule, message⟩)
@@ -1005,7 +1154,6 @@ def lint (root : System.FilePath) (options : Options := {}) : IO Report := do
   findings := findings ++ (← sourceFiles root "c").toList.flatMap (checkC root · (trusted ++ vendored))
   findings := findings ++ (← sourceFiles root "h").toList.flatMap (checkC root · (trusted ++ vendored))
   let mut seams : List (String × List Nat) := []
-  let mut fixed := fixed
   for file in files do
     let (found, path, catchAlls) ← checkFile root file trusted
     findings := findings ++ found
