@@ -19,8 +19,8 @@ the pool. `BEGIN` goes with the first operation's statement in one request
 (`Request.beginThen`), so an attempt of `n` operations is `n + 1` round trips, and an attempt of
 a transaction with no operation sends nothing and takes no connection. An operation's statement
 is one its connection keeps parsed (`Statement.prepare`), so the server parses and plans each
-text once a connection. It decides nothing
-(rule 3.9): the SQL of an operation and what a reply means are
+text once a connection. It decides nothing here:
+the SQL of an operation and what a reply means are
 `Lanes/Services/Postgres/Sql.lean`'s, what an attempt sends after each reply is `Stage.next`'s
 (`Lanes/Services/Postgres/Attempt.lean`), whether an operation may be sent is `Op.valid`, and whether to
 try again, and how long to wait first, are `Retry.next`'s and `Retry.backoff_ms`'s
@@ -112,7 +112,7 @@ structure Driver (Q A : Type) where
   /-- Where the calls are counted, if anywhere. Drivers given the same counts are counted
   together, each kind once. -/
   counts : Option Counts := none
-  /-- Attempts of one call, the first included (rule 2.6). -/
+  /-- Attempts of one call, the first included. -/
   attempts_max : Nat := 5
   /-- How long a call waits for a connection of the pool. -/
   checkout_ms : Nat := 10000

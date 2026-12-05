@@ -14,8 +14,7 @@ public import Lanes.Lib.Encoding.Json.Printer
 # Encoding and decoding typed values
 
 `ToJson α` encodes a value of `α` as JSON and `FromJson α` decodes one, failing with a message when
-the JSON has the wrong shape. Adapters use them to turn text into typed messages once, at the edge
-(rule 2.2).
+the JSON has the wrong shape. Adapters use them to turn text into typed messages once, at the edge.
 
 Lean's `deriving` handlers need `Lean` meta code, which runtime modules cannot import. A type
 declared with `lanes_data` derives its instances instead (`Lanes/Lib/Encoding/Json/Derive.lean`).

@@ -5,7 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import Lanes.Testing.FindSound
 import Lanes.Testing.FindMigrationSound
 
-/-! The axiom gate (rule 5.5, see `Tests/Axioms.lean`) for the theorems of `Lanes/Testing/`. -/
+/-! The axiom gate (see `Tests/Axioms.lean`) for the theorems of `Lanes/Testing/`. -/
 
 -- Lanes.Testing.FindSound
 /-- info: 'Lanes.Find.Counterexample.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/

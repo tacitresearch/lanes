@@ -9,7 +9,7 @@ import Lanes
 
 The tables, the transactions, and which requests only read. Members put files on a shared shelf
 and take their own off.
-This file is logic only: no IO (Lanes rule 2.4), and no theorems. The system is the library's
+This file is logic only: no IO, and no theorems. The system is the library's
 relay (`Db.Relay.system Request Answer`).
 -/
 
@@ -17,7 +17,7 @@ namespace Shelf
 
 open Lanes Lanes.Db
 
-/-- Who signed in, as the bridge names an identity the sign-in verified. -/
+/-- Who signed in, as the router names an identity the sign-in verified. -/
 abbrev Member := String
 
 /-- An upload, keyed by its uploader and its id, so that only a request made as its uploader
@@ -52,7 +52,7 @@ inductive Answer where
   deriving DecidableEq, Repr, Hashable
 
 structure Config where
-  /-- Uploads on the shelf at once, begun or seen (rule 2.6), at most `Scan.limit_max`. -/
+  /-- Uploads on the shelf at once, begun or seen, at most `Scan.limit_max`. -/
   maxFiles : Nat := 100
 
 /-- The member a request is made as. -/

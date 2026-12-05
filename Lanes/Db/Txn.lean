@@ -17,7 +17,7 @@ leaves no room for a second transaction, or for IO between two. The driver runs 
 at `SERIALIZABLE` and runs it again from the start after a serialization failure
 (`Lanes/Db/Retry.lean`), which is safe because nothing outside saw the failed attempt.
 
-A handler is given a context (`Handler.Ctx`), as an actor's step is: the moment its call began,
+A handler is given a context (`Handler.Ctx`), as a machine's step is: the moment its call began,
 and as many fresh ids as it declares, which the driver draws from a sequence
 (`Lanes/Db/Ids.lean`).
 

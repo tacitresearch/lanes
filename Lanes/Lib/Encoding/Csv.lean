@@ -14,7 +14,7 @@ CR or LF, and a quote inside a quoted field is doubled.
 It is strict, as Go's `encoding/csv` is by default: a quote inside an unquoted field, or anything
 but a delimiter or the end of the line after a closing quote, is an error. A record ends at LF or
 CRLF; a CR followed by anything else is part of the field, and a blank line is skipped. Three
-limits bound what a text can cost (rule 2.6): the fields of a record, the characters of a field,
+limits bound what a text can cost: the fields of a record, the characters of a field,
 and the records held at once. `write` writes a table that `parse` reads back as it was
 (`Csv.parse_write`, in `Lanes/Lib/Encoding/CsvSound.lean`).
 

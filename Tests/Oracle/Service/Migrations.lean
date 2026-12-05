@@ -7,7 +7,7 @@ import Lanes.Testing
 import Tests.Oracle.Service.Db
 
 /-!
-Each migration's SQL against its function (`Db.Migration`), on PostgreSQL (rule 5.9): from every
+Each migration's SQL against its function (`Db.Migration`), on PostgreSQL: from every
 database of at most three candidate rows of the tables before it (two for two of them), the SQL
 is run (`Postgres.Typed.runMigration`) and the tables after it are compared with the function's
 (`Postgres.Migration.differs`). The migrations: a column added with a default, a nullable column

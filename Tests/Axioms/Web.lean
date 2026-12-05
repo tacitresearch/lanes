@@ -7,7 +7,7 @@ import Lanes.Web.Html.SanitizeSound
 import Lanes.Web.Http.WebSocketSound
 import Lanes.Web.Http.WebSocketSessionSound
 
-/-! The axiom gate (rule 5.5, see `Tests/Axioms.lean`) for the theorems of `Lanes/Web/`. -/
+/-! The axiom gate (see `Tests/Axioms.lean`) for the theorems of `Lanes/Web/`. -/
 
 -- Lanes.Web.Auth.Callback
 /-- info: 'Lanes.OAuth.Callback.arrived_ok_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/

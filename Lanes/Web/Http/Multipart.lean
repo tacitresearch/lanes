@@ -40,7 +40,7 @@ structure Part where
   body : ByteArray := .empty
   deriving DecidableEq
 
-/-- Every limit is explicit (rule 2.6). -/
+/-- Every limit is explicit. -/
 structure Limits where
   /-- A larger body is refused. -/
   bytes_max : Nat := 33554432

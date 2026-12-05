@@ -254,7 +254,7 @@ theorem step_tick {m : Moment} : c.step env (.tick m) = some c' ↔ c' = { c wit
   simp only [step, Option.some.injEq]
   exact eq_comm
 
-/-- An actor that never stops itself stays up for as long as the environment neither crashes
+/-- A machine that never stops itself stays up for as long as the environment neither crashes
 it nor restarts the process. -/
 theorem up_of_step {i : σ.Id} {ev : Event σ} (hcrash : env.mayCrash i = false)
     (hrestart : env.mayRestart = false)

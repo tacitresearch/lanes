@@ -18,7 +18,7 @@ world within
 the constraint. `Check.system_sound` says that a complete PASS means every `always` property
 holds in all of them.
 
-The checker merges worlds that differ only in message order no actor can see, and in the driver's
+The checker merges worlds that differ only in message order no machine can see, and in the driver's
 state up to `==` (`World.Equiv`), so the properties and the constraint must not see either.
 `World.Equiv.eq_of_quiet` and `World.Equiv.eq_of_perm` discharge that for properties that ignore
 messages in flight and pending outputs, or look at them only up to order, when `==` on the
@@ -396,7 +396,7 @@ theorem eq_of_perm [LawfulBEq D] {p : World sys D → α}
     eq_of_beq hdriver ▸ hp w net outbox hnet houtbox
 
 /-- A property that ignores messages in flight and pending outputs cannot tell merged worlds
-apart. For a property of actor states, timers, the driver and the counts of crashes and
+apart. For a property of machine states, timers, the driver and the counts of crashes and
 restarts, `hp` is
 `fun _ => rfl`. -/
 theorem eq_of_quiet [LawfulBEq D] {p : World sys D → α} (hp : ∀ w, p w = p w.quiet)

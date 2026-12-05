@@ -126,7 +126,7 @@ theorem rewrite_within (hw : Within config db) :
 
 lanes_data structure Audit where
   id : Int64
-  actor : String
+  who : String
   deriving DecidableEq, Repr, Hashable
   table audits key id
 
@@ -152,7 +152,7 @@ def typedBump (config : Config) (name : String) (auditId : Int64) : Txn Nat := d
   let c := cur.getD { name, value := 0 }
   if c.value.toInt.toNat < config.limit then
     let _ ← counts.upsert { c with value := Int64.ofNat (c.value.toInt.toNat + 1) }
-    let _ ← audits.insert { id := auditId, actor := name }
+    let _ ← audits.insert { id := auditId, who := name }
     return n + 1
   else
     let _ ← audits.key.delete auditId
@@ -216,7 +216,7 @@ def combinedStep (config : Config) (c : Handler.Ctx 1) (key user : String) : Txn
     let _ ← Auth.Rows.Sessions.accepts sessCfg (c.id 0) 10
     let _ ← Auth.Rows.Failures.failed failCfg user
     let _ ← jobQueue.enqueue (c.id 0) key user 10 0
-    seqLog.insert c { id := c.id 0, actor := user }
+    seqLog.insert c { id := c.id 0, who := user }
     let cur ← counts.key.get user
     let cur := cur.getD { name := user, value := 0 }
     if cur.value.toInt.toNat < config.limit then
@@ -241,7 +241,7 @@ theorem combinedStep_within (hlimit : config.limit < 2 ^ 63) (hw : Within config
     TableOf.Every.insert_other counts h₁ hk happ)
   txn_wp using [Auth.Rows.Sessions.wp_accepts_other_table sessCfg (c.id 0) 10 hs, hfail,
     jobQueue.wp_enqueue_other_table (c.id 0) key user 10 0 hj,
-    seqLog.wp_insert_other_table c { id := c.id 0, actor := user } hq]
+    seqLog.wp_insert_other_table c { id := c.id 0, who := user } hq]
   grind [Within, Count.Within, ofNat_within]
 
 theorem within_empty (schema : Schema) : Within config (Db.empty schema) :=

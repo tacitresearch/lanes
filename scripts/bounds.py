@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The bounds no test names (rule 5.11 of AGENTS.md), run by `.github/workflows/ci.yml` and `.github/workflows/large.yml`.
+"""The bounds no test names, run by `.github/workflows/ci.yml` and `.github/workflows/large.yml`.
 
 A bound is a field of a structure or class of `Lanes/`, outside the checker and the `…Sound`
 files, whose name ends in `_max` or holds it (`body_max`, `wait_max_ms`), starts with `max`

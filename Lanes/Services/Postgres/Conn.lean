@@ -25,7 +25,7 @@ ended by its own `Sync` (or a simple query), so the server answers each with one
 `ReadyForQuery`, and replies are matched to requests in the order they were sent. The state of
 the transaction is the one the last `ReadyForQuery` reported. A connection that ends, breaks or
 receives what the protocol does not allow answers every request in flight with `unknown`, and
-closes (rule 3.1).
+closes.
 
 A reply's rows are kept up to `rows_max` rows and `replyBytes_max` bytes (`rowBytes`). The rows
 past either are read and dropped, to the reply's `ReadyForQuery`, and the request is answered
@@ -185,7 +185,7 @@ inductive ChannelBinding where
   | disable
   deriving DecidableEq, Repr, Hashable
 
-/-- Every limit is explicit (rule 2.6). -/
+/-- Every limit is explicit. -/
 structure Config where
   user : String
   database : String

@@ -14,7 +14,7 @@ public import Lanes.Lib.Net.IO.Tls
 /-!
 The IO of a connection to Redis or Valkey: a TCP socket, TLS through `Tls.Session` over it when
 the configuration names a trust, and the connection (`Redis.Conn.step`) told what happened and
-obeyed, deciding nothing here (rule 3.9). `Session` is a connection used by one task at a time:
+obeyed, deciding nothing here. `Session` is a connection used by one task at a time:
 `Session.exec` sends a command and reads until its reply. Connecting and authenticating have one
 deadline, and each command another, through `Async.within`; when one passes the socket is
 closed, the connection is told `broken`, and the reply is `unknown`.
@@ -36,7 +36,7 @@ structure Server where
 structure Client.Config where
   server : Server
   conn : Conn.Config := {}
-  /-- Connecting and authenticating, and each command, each have this long (rule 3.4). -/
+  /-- Connecting and authenticating, and each command, each have this long. -/
   timeout_ms : Nat := 5000
 
 /-- Per-session deadline state: the proved `Deadline.Watch` plus the active watcher's generation

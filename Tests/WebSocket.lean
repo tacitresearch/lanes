@@ -8,7 +8,7 @@ import Tests.Live
 
 /-!
 WebSockets behind the gate: the session alone, the bounded pub/sub hub (`Http.Hub`), and a room of
-sockets served over real sockets via actor-free `WebSocket.Handler` (`Http.App.websocket` and
+sockets served over real sockets via `WebSocket.Handler` (`Http.App.websocket` and
 `Http.App.routerWebsocket`) to a client written here, and to Python's `websockets` when its
 environment is there (`oracles/websockets/live.py`).
 -/
@@ -17,7 +17,7 @@ namespace Tests.WebSocket
 
 open Lanes Lanes.Http Lanes.WebSocket Std Std.Async Tests.Live
 
-/-! ### The room (actor-free `WebSocket.Handler` + `Http.Hub`) -/
+/-! ### The room (`WebSocket.Handler` + `Http.Hub`) -/
 
 def roomHandler (cfg : Session.Config) : WebSocket.Handler Unit Empty Empty where
   wants r := r.path == ["chat"]
@@ -520,7 +520,7 @@ def smallOnLoops : Async (Option UInt16 × Async Unit) := do
       { port := 0, cores := 2, write_ms := 1000 }
   return (running.port, running.stop)
 
-/-- On two loops, sockets across cores share `Http.Hub` without any actors. -/
+/-- On two loops, sockets across cores share `Http.Hub` directly on the event loops. -/
 def onLoops : Async (Option UInt16 × Async Unit) := do
   let running ← Http.serve (.websocket (roomHandler wsConfig))
       { port := 0, cores := 2 }

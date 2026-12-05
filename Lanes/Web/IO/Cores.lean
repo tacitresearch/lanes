@@ -31,7 +31,7 @@ and `Http.Hub` (`Lanes/Web/IO/WebSocket.lean`). One loop waits for all of the th
 (`Lanes/Lib/Net/IO/Loop.lean`). Nothing a request touches leaves its thread, so no count of a
 reference to it is atomic and its state is updated in place.
 
-The loop decides nothing (rule 3.9). What a connection's bytes mean, the order of its responses,
+The loop decides nothing. What a connection's bytes mean, the order of its responses,
 its deadlines and when it closes are `Conn.step`'s. Which request waits, which is refused and
 which times out are the gate's, on a set of the requests waiting (`Gate.Pending.admit`,
 `Gate.Pending.receive`, `Gate.Pending.expire`, proved in `Lanes/Web/Http/GateSound.lean`).

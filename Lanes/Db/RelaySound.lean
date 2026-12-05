@@ -9,7 +9,7 @@ public import Lanes.Proof.Outputs
 
 /-!
 What the relay (`Lanes/Db/Relay.lean`) does in every run, under every environment model: lost,
-repeated and reordered messages, crashes of the actor, restarts of the process.
+repeated and reordered messages, crashes of the machine, restarts of the process.
 
 - **Every output is the relay of an input before it** (`Relay.output_relayed`). The relay hands
   over nothing of its own.

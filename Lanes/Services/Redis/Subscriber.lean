@@ -18,7 +18,7 @@ Redis keeps no message, so whatever was published while no connection was subscr
 reader that takes messages as hints of change reads again at a gap, and any change after that
 is hinted. A message is handed on with its channel, and the pattern it matched if it came
 through one. A refused subscription, or a push of another kind, closes the connection, which
-then opens again (rule 3.1).
+then opens again.
 
 A connection that says nothing for `quiet_ms` is asked (`PING`), and one that has not answered
 `answer_ms` after it was asked is dead and closed (`Probe.wake`): Redis sends nothing to an idle

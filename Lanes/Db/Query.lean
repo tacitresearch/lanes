@@ -78,10 +78,10 @@ structure Scan where
 
 namespace Scan
 
-/-- The most rows one scan returns (rule 2.6). -/
+/-- The most rows one scan returns. -/
 def limit_max : Nat := 10000
 
-/-- The most values one `IN` filter holds (rule 2.6). -/
+/-- The most values one `IN` filter holds. -/
 def in_max : Nat := 512
 
 variable (s : Scan)

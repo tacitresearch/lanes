@@ -13,14 +13,14 @@ public import Lanes.Core.FairScheduler
 /-!
 # What survives a join
 
-`SysState.left` is a state of `a.join b w` seen from `a`: its actors, its timers, the messages
+`SysState.left` is a state of `a.join b w` seen from `a`: its machines, its timers, the messages
 on their way to it and the outputs that are its own. `System.Reachable.left` proves that every
 reachable state of the join, seen from `a`, is a reachable state of `a` alone, under
 `EnvModel.left`. So whatever is proved of `a` for every environment holds of `a` inside any join
 (`System.Invariant.join_left`).
 
 `SysState.run_left` is the same of runs: a run of the join, seen from `a`, is a run of `a` alone
-in which the actors handle the same messages and the same outputs are handed over, in the same
+in which the machines handle the same messages and the same outputs are handed over, in the same
 order (`Deed`). So a statement that counts what `a` does, proved of every run of `a` alone, holds
 of `a` inside any join. What the two runs do not share is the inputs: alone, `a` may be put in a
 message fewer times than the join delivers it, since its link from outside duplicates.
@@ -55,8 +55,8 @@ variable {σ τ : Signature}
 
 namespace Envelope
 
-/-- A message to an actor of the left system, as that system sees it: a sender that is not one
-of its own actors is the outside. -/
+/-- A message to a machine of the left system, as that system sees it: a sender that is not one
+of its own machines is the outside. -/
 def left? : Envelope (joinSig σ τ) → Option (Envelope σ)
   | ⟨src, .inl i, msg⟩ => some ⟨src.bind Sum.getLeft?, i, msg⟩
   | ⟨_, .inr _, _⟩ => none
@@ -292,7 +292,7 @@ private theorem find? {l l' : List (Envelope σ)} (h : Thin l l') {p : Envelope 
       | true => exact absurd he (hp e hpe)
     simp [hpe, ih]
 
-/-- A message between actors that left `l'` was in every thinning of `l'`. -/
+/-- A message between machines that left `l'` was in every thinning of `l'`. -/
 private theorem unerase {u : Envelope σ} (hsrc : u.src ≠ none) :
     ∀ {l' l : List (Envelope σ)}, u ∈ l' → Thin l (l'.erase u) →
       ∃ n, Thin n l' ∧ n.erase u = l ∧ u ∈ n := by
@@ -365,7 +365,7 @@ private theorem of_filterMap_erase {α : Type} [DecidableEq α] {f : α → Opti
         | keep _ h => exact .keep v (ih h)
         | skip hv h => exact .skip hv (ih h)
 
-/-- Taking an actor down in the join drops what taking it down alone drops, and messages from
+/-- Taking a machine down in the join drops what taking it down alone drops, and messages from
 outside besides. -/
 private theorem of_filter {α : Type} {f : α → Option (Envelope σ)} {p : α → Bool}
     {q : Envelope σ → Bool} (hout : ∀ u, u.src = none → q u = true)
@@ -566,7 +566,7 @@ theorem left_settle (c : SysState (a.join b w)) (i : σ.Id)
       exact update_inl c.timers i _
     · simp [left, Wiring.emits_left]
 
-/-- A step of an actor of `a` in the join is the same step of `a` alone, from a state that
+/-- A step of a machine of `a` in the join is the same step of `a` alone, from a state that
 never received the messages from outside that the join is about to drop. -/
 private theorem settle_left (c : SysState (a.join b w)) (i : σ.Id)
     (r : a.State i × List (Effect σ i)) {n' : List (Envelope σ)}
@@ -1021,7 +1021,7 @@ private theorem step_start {c c' : SysState (a.join b w)} {i : σ.Id ⊕ τ.Id}
       · simp at hdst
   | inr j => exact start_inr hc j
 
-/-- Booting the actors of `a` in the join is booting `a` alone, with the outputs wired to `b`
+/-- Booting the machines of `a` in the join is booting `a` alone, with the outputs wired to `b`
 still waiting. -/
 private theorem boot (l : List σ.Id) :
     ∀ (c : SysState (a.join b w)) {n' : List (Envelope σ)},
@@ -1156,7 +1156,7 @@ end Seen
 variable {c : SysState (a.join b w)}
 
 /-- Every run of a join, seen from its left system, is a run of that system alone, when its
-inputs may be lost, repeated and reordered, and the two runs show the same: the actors of the
+inputs may be lost, repeated and reordered, and the two runs show the same: the machines of the
 left system handle the same messages and the same outputs are handed over, in the same order.
 The outputs the wiring routes to the other system are handed over too in the run alone, and
 are not shown. -/
@@ -1451,7 +1451,7 @@ private theorem settle_swap (c : SysState (a.join b w)) (x : σ.Id ⊕ τ.Id)
   · rw [down_swap, performAll_swap, hstate]
   · rw [performAll_swap, hstate]
 
-/-- A step of an actor of `a` in the join is the same step in the join with its sides
+/-- A step of a machine of `a` in the join is the same step in the join with its sides
 exchanged, told of the same sender. -/
 private theorem handle_swap_inl (c : SysState (a.join b w)) (i : σ.Id) (msg : σ.Msg i)
     {src : Sender (σ.Id ⊕ τ.Id)} {src' : Sender (τ.Id ⊕ σ.Id)}
@@ -1639,7 +1639,7 @@ namespace SysState
 
 variable {σ : Signature} {sys : System σ} {env : EnvModel σ}
 
-/-- An actor's start does not look at the messages in flight. -/
+/-- A machine's start does not look at the messages in flight. -/
 private theorem startMachine_prefix (c : SysState sys) (i : σ.Id) {pre : List (Envelope σ)}
     (hpre : ∀ e ∈ pre, (env.link e.src e.dst).lossy = true) :
     ({ c with net := pre ++ c.net } : SysState sys).startMachine env i
@@ -1975,7 +1975,7 @@ private theorem thinLeft_down (i : σ.Id) :
     (c.down env (.inl i)).thinLeft = c.thinLeft.down env.left i :=
   SysState.ext' rfl (update_inl c.up i false) (inside_down i c.net) (update_inl c.timers i []) rfl
 
-/-- A step of an actor of `a` in the join, seen without the messages from outside, is the same
+/-- A step of a machine of `a` in the join, seen without the messages from outside, is the same
 step of `a` alone, followed by handing over the outputs the wiring routes to `b`. -/
 private theorem thinLeft_settle (c : SysState (a.join b w)) (i : σ.Id)
     (r : a.State i × List (Effect σ i)) (htidy : ∀ out ∈ c.left.outbox, w.toRight out = none) :
@@ -2033,7 +2033,7 @@ private theorem thinLeft_start_inr (c : SysState (a.join b w)) (j : τ.Id) :
   exact (thinLeft_settle_inr (c := { c with up := update c.up (.inr j) true }) j
     ((b.machine j).recoverAt c.clock (c.state (.inr j)))).trans hleft
 
-/-- A message between actors of `a` that is deliverable without the messages from outside is
+/-- A message between machines of `a` that is deliverable without the messages from outside is
 deliverable in the join. -/
 theorem deliverable_of_thinLeft {e : Envelope σ}
     (h : c.thinLeft.deliverable env.left e = true) :
@@ -2116,7 +2116,7 @@ private theorem not_mem_timeouts_inr {i : σ.Id} {j : τ.Id} {msg : σ.Msg i}
 /-- What `a` alone does for a step `ev` of the join from `c` to `c'`, seen without the messages
 from outside: a run between the two views that shows what `ev` shows of `a`, takes the
 obligation `ev` meets, arms the timers of `a` that `ev` arms, and passes only through states
-whose actors are as in `c` or as in `c'`. -/
+whose machines are as in `c` or as in `c'`. -/
 structure Wiring.Block (w : Wiring σ τ) (env : EnvModel (joinSig σ τ))
     (c c' : SysState (a.join b w)) (ev : Event (joinSig σ τ)) (evs : List (Event σ)) : Prop where
   run : c.thinLeft.run env.left evs = some c'.thinLeft
@@ -2214,7 +2214,7 @@ end Wiring.Block
 
 namespace SysState
 
-/-- A message from outside to an actor of `a`, put in from outside alone. -/
+/-- A message from outside to a machine of `a`, put in from outside alone. -/
 private theorem put_outside (hc : Tidy w c) {u : Envelope σ}
     (hu : u ∈ c.left.net) (hsrc : u.src = none) :
     ∃ x, c.thinLeft.run env.left [.input x] = some { c.thinLeft with net := c.thinLeft.net ++ [u] }
@@ -2671,7 +2671,7 @@ private theorem Tidy.swap (hc : (a.join b w).Reachable env c) : Tidy w.swap c.sw
 
 namespace SysState
 
-/-- A message between actors of `b` that is deliverable without the messages from outside is
+/-- A message between machines of `b` that is deliverable without the messages from outside is
 deliverable in the join. -/
 theorem deliverable_of_thinRight {e : Envelope τ}
     (h : c.thinRight.deliverable env.right e = true) :
@@ -2702,7 +2702,7 @@ structure Wiring.BlockRight (w : Wiring σ τ) (env : EnvModel (joinSig σ τ))
 
 namespace SysState
 
-/-- Booting the actors of `a` in a join where nothing but messages from outside has reached
+/-- Booting the machines of `a` in a join where nothing but messages from outside has reached
 them is, seen without those messages, booting `a` alone and handing over the outputs the wiring
 routes to `b`. -/
 private theorem boot_thinLeft (env : EnvModel (joinSig σ τ)) (c₀ : SysState (a.join b w))

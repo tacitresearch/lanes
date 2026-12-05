@@ -8,8 +8,8 @@ import Tests.LiveServe
 import Tests.Sequenced
 import Tests.JobContract
 
-/-! The large versions of the model checks, and the measurements at the bounds (rules 5.11 and
-5.13): `lake exe lanesCheck --large`, run by `.github/workflows/large.yml`. -/
+/-! The large versions of the model checks, and the measurements at the bounds:
+`lake exe lanesCheck --large`, run by `.github/workflows/large.yml`. -/
 
 namespace Tests.Large
 

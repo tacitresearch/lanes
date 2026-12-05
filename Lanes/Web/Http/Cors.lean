@@ -13,7 +13,7 @@ public import Lanes.Web.Http.Basic
 namespace Lanes.Http.Cors
 
 /-- Which origins CORS allows. Wildcard (`*`) and `Access-Control-Allow-Credentials: true` are
-mutually exclusive by construction (rule 2.1). -/
+mutually exclusive by construction. -/
 inductive Origins where
   /-- `Access-Control-Allow-Origin: *`, never sending `Access-Control-Allow-Credentials`. -/
   | any

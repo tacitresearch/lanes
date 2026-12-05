@@ -47,7 +47,7 @@ namespace Lanes.Http
 
 namespace Conn
 
-/-- Every limit is explicit (rule 2.6). -/
+/-- Every limit is explicit. -/
 structure Config where
   limits : Request.Limits := {}
   /-- Requests read from one connection whose responses are not yet written. While there are

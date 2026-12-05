@@ -25,7 +25,7 @@ structure TlsConfig where
   /-- The private key of the certificate, unencrypted. -/
   key : System.FilePath
 
-/-- Every limit is explicit (rule 2.6). -/
+/-- Every limit is explicit. -/
 structure ServerConfig where
   /-- The IPv4 address to bind. -/
   host : String := "127.0.0.1"

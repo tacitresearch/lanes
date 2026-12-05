@@ -12,7 +12,7 @@ public import Lanes.Core.Run
 # What hiding inputs and outputs keeps
 
 `sys.filterMapIO input output` does nothing `sys` does not do. `SysState.over` is a state of
-`sys` seen through the new inputs and outputs: the same actors, timers and messages, and of the
+`sys` seen through the new inputs and outputs: the same machines, timers and messages, and of the
 outputs waiting those that are shown. `SysState.run_filterMapIO` proves that every run of
 `sys.filterMapIO input output` is a run of `sys`, event for event (`Event.AllUnder`): an input
 is the input it stands for, an output is an output of `sys` shown as it, and every other event

@@ -5,7 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import Proofs.Charged
 
 /-!
-The axiom gate (Lanes rule 5.5): each headline theorem depends only on Lean's three standard
+The axiom gate: each headline theorem depends only on Lean's three standard
 axioms. If a `sorry` or a new axiom reaches one, this file stops compiling.
 -/
 

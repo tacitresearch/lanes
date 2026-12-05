@@ -9,7 +9,7 @@ public import Lanes.Outside.Environment
 /-!
 A reader of the environment (`Lanes/Outside/Environment.lean`) run on the process's: each
 variable it asks for is read with `IO.getEnv`, empty as unset, through the same `Reader.runM` as
-the model. Read once, at start, and passed on (rule 2.5).
+the model. Read once, at start, and passed on.
 -/
 
 @[expose] public section

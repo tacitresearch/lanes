@@ -12,8 +12,8 @@ public import Lanes.Core.Join
 /-!
 # The worker: jobs out of the table, through an adapter, and their answers back in
 
-The worker is an actor whose step is pure: it decides, and the runtime and the adapters only
-carry out what it emits (rule 3.9). At each `tick` with room for a job it lists the jobs due
+The worker is a state machine whose step is pure: it decides, and the runtime and the adapters only
+carry out what it emits. At each `tick` with room for a job it lists the jobs due
 (`Jobs.Req.due`), then claims jobs of the listing one at a time, each by its id in a transaction
 of its own (`Jobs.Req.claim`), while it has room. Each job a committed claim gives it is an
 attempt: an output `run`, which the job's adapter performs (the HTTP client, SMTP, S3, a payment
@@ -76,7 +76,7 @@ abbrev Positive := { n : Nat // 0 < n }
 
 instance (n : Nat) : OfNat Positive (n + 1) := ⟨⟨n + 1, Nat.succ_pos n⟩⟩
 
-/-- Every limit is explicit (rule 2.6). -/
+/-- Every limit is explicit. -/
 structure Config (R : Type) where
   jobs : Jobs.Config := {}
   /-- How long the adapter waits for an attempt's answer before it says `unknown`; less than
@@ -306,7 +306,7 @@ def step (s : State) : In Q A W R → State × List (Eff Q A W R)
   | .ran id lease reply => ran cfg s id lease reply
   | .submit q => let (s, e) := call s (.inl q); (s, [e])
 
-/-- The outputs `step` emits, without the actor effect wrapper. -/
+/-- The outputs `step` emits, without the machine effect wrapper. -/
 def stepOut (s : State) (x : In Q A W R) : State × List (Out Q W) :=
   let (s', effs) := step cfg s x
   (s', effs.filterMap fun

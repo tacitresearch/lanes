@@ -7,11 +7,11 @@ module
 public import Lanes.Core.World
 
 /-!
-# From one actor to the whole system
+# From one machine to the whole system
 
-Frame lemmas for `SysState.step`, and the lifting theorem: whatever is proved about one actor in
-isolation holds for that actor in every reachable state of every system it is part of, under
-every environment model. This is what makes per-actor proofs worth writing: no other actor, no
+Frame lemmas for `SysState.step`, and the lifting theorem: whatever is proved about one machine in
+isolation holds for that machine in every reachable state of every system it is part of, under
+every environment model. This is what makes per-machine proofs worth writing: no other machine, no
 message order and no fault can break them.
 -/
 
@@ -65,9 +65,9 @@ namespace SysState
   simp [startMachine]
 
 /--
-How one event changes actor states: not at all, or one actor `i` moves by its own `step` on some
-message in some context, or one actor `i` moves by its own `recover` at some moment, or a restart
-puts every actor back in its state at `SysState.init`.
+How one event changes machine states: not at all, or one machine `i` moves by its own `step` on some
+message in some context, or one machine `i` moves by its own `recover` at some moment, or a restart
+puts every machine back in its state at `SysState.init`.
 -/
 theorem step_state {env : EnvModel σ} {c c' : SysState sys} {ev : Event σ}
     (h : c.step env ev = some c') :
@@ -169,7 +169,7 @@ theorem startMachine_reachable {env : EnvModel σ} {c : SysState sys}
   · rw [update_of_ne _ _ hj]
     exact h j
 
-/-- At the start, and so after every restart, each actor is in a state it can reach on its
+/-- At the start, and so after every restart, each machine is in a state it can reach on its
 own. -/
 theorem init_reachable (env : EnvModel σ) (i : σ.Id) :
     (sys.machine i).Reachable ((init sys env).state i) := by
@@ -183,7 +183,7 @@ theorem init_reachable (env : EnvModel σ) (i : σ.Id) :
   | nil => exact fun _ h => h
   | cons k l ih => exact fun c h => ih _ (startMachine_reachable h k)
 
-/-- A property of each actor that its own steps and recoveries keep, and that its initial state
+/-- A property of each machine that its own steps and recoveries keep, and that its initial state
 has, holds along every run, from whatever state the run starts in, under every environment
 model, restarts included. -/
 theorem run_inductive {env : EnvModel σ} {P : ∀ i, sys.State i → Prop}
@@ -220,8 +220,8 @@ end SysState
 namespace System
 
 /--
-In a reachable system state, every actor is in a state it can reach on its own. No other actor,
-no message order and no fault takes an actor outside its own reachable states.
+In a reachable system state, every machine is in a state it can reach on its own. No other machine,
+no message order and no fault takes a machine outside its own reachable states.
 -/
 theorem Reachable.machine {env : EnvModel σ} {c : SysState sys} (hc : sys.Reachable env c)
     (i : σ.Id) : (sys.machine i).Reachable (c.state i) := by
@@ -249,8 +249,8 @@ theorem Reachable.machine {env : EnvModel σ} {c : SysState sys} (hc : sys.Reach
       exact SysState.init_reachable env i
 
 /--
-A per-actor invariant is a system invariant: if `P` holds in every state actor `i` can reach on
-its own, it holds for actor `i` in every reachable state of the system, under every environment
+A per-machine invariant is a system invariant: if `P` holds in every state machine `i` can reach on
+its own, it holds for machine `i` in every reachable state of the system, under every environment
 model, restarts included (`System.invariant_of_inductive`).
 -/
 theorem invariant_of_machine (sys : System σ) (i : σ.Id) {P : sys.State i → Prop}
@@ -258,9 +258,9 @@ theorem invariant_of_machine (sys : System σ) (i : σ.Id) {P : sys.State i → 
     sys.Invariant env (fun c => P (c.state i)) :=
   fun _ hc => h _ (hc.machine i)
 
-/-- A per-actor invariant that `init` has and that every step and every recovery keep holds in
-every reachable state of every system the actor is part of, under every environment model, and
-so across process restarts: a restart puts each actor back in its state at `SysState.init`,
+/-- A per-machine invariant that `init` has and that every step and every recovery keep holds in
+every reachable state of every system the machine is part of, under every environment model, and
+so across process restarts: a restart puts each machine back in its state at `SysState.init`,
 which it reaches from `init` by recovering. -/
 theorem invariant_of_inductive (sys : System σ) (i : σ.Id) {P : sys.State i → Prop}
     (h : (sys.machine i).Inductive P) (env : EnvModel σ) :

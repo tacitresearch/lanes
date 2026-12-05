@@ -15,7 +15,7 @@ public import Lanes.Lib.Net.IO.Tls
 /-!
 The IO of a connection to PostgreSQL. It opens a TCP socket, tells the connection (`Postgres.Conn.step`)
 what happened, and does what it answers: send bytes, run the TLS handshake, report a reply. It
-decides nothing (rule 3.9): whether to ask for TLS, what the server's answer means, which bytes
+decides nothing: whether to ask for TLS, what the server's answer means, which bytes
 to send, with which channel binding, what the server's bytes mean, which reply answers which
 request and what a reply to `COMMIT` means are `Conn.step`'s, proved in
 `Lanes/Services/Postgres/ConnSound.lean`. It draws the SCRAM nonce from `randomBytes`, reads no more than
@@ -60,7 +60,7 @@ structure Client.Config where
   host : String
   port : UInt16 := 5432
   conn : Conn.Config
-  /-- How long connecting and authenticating, and each request, may take (rule 3.4). -/
+  /-- How long connecting and authenticating, and each request, may take. -/
   timeout_ms : Nat := 10000
   /-- No TLS to this machine, full verification elsewhere, unless given. -/
   sslmode : SslMode := SslMode.defaultFor host

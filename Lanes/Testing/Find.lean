@@ -70,7 +70,7 @@ def count (t : Tally C) (kind : String) (happened changed : Bool) : Tally C :=
       else k }
 
 /-- The kinds of which no step happened, or none changed the state and some should: the search
-says nothing of them (rule 5.3). -/
+says nothing of them. -/
 def idle (t : Tally C) : List String :=
   (t.kinds.filter fun k => k.happened == 0 || (k.changed == 0 && !k.reads)).map (·.kind)
 
@@ -181,7 +181,7 @@ def result (r : Report) (name : String) : Testing.Result :=
 
 end Report
 
-/-- The bounds of a search: the most rows in a database (`none` for an actor's search, which has
+/-- The bounds of a search: the most rows in a database (`none` for a machine search, which has
 no rows) and the most work. -/
 structure Bounds where
   rows_max : Option Nat := none
@@ -194,7 +194,7 @@ def Bounds.below (b declared : Bounds) : Bool :=
     | some r, some d => r < d
     | _, _ => false
 
-/-- A search an application declares: an invariant of its handler or of an actor, with the
+/-- A search an application declares: an invariant of its handler or of a machine, with the
 bounds `lake test` runs it at. -/
 structure Search where
   name : String
@@ -241,7 +241,7 @@ def parse : List String → Except String Asked
     return { a with names := name :: a.names }
 
 /-- The searches asked for, at the bounds asked for, or an error: no search declared, two of one
-name, a name not declared, or rows asked of an actor's search. -/
+name, a name not declared, or rows asked of a machine search. -/
 def Asked.select (a : Asked) (searches : List Search) : Except String (List (Search × Bounds)) := do
   if searches.isEmpty then .error "no search is declared"
   let names := searches.map (·.name)
@@ -252,7 +252,7 @@ def Asked.select (a : Asked) (searches : List Search) : Except String (List (Sea
   let chosen := if a.names.isEmpty then searches else searches.filter fun s => a.names.contains s.name
   if a.rows_max.isSome then
     if let some s := chosen.find? (·.bounds.rows_max.isNone) then
-      .error s!"--rows: {s.name} is an actor's search, which has no rows"
+      .error s!"--rows: {s.name} is a machine search, which has no rows"
   return chosen.map fun s =>
     (s, Bounds.mk (a.rows_max <|> s.bounds.rows_max) (a.work_max.getD s.bounds.work_max))
 

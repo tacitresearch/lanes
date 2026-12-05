@@ -126,7 +126,7 @@ theorem netEquiv_iff (env : EnvModel σ) (a b : List (Envelope σ)) :
     simpa using h.erase e
 
 /-- The checker's comparison is exactly the relation it is safe to merge on. It needs equality
-of actor states to be real equality. -/
+of machine states to be real equality. -/
 theorem SysState.equiv_iff [σ.Inspect] [sys.Inspect] [∀ i, LawfulBEq (sys.State i)]
     (env : EnvModel σ) (a b : SysState sys) : a.equiv env b = true ↔ SysState.Equiv env a b := by
   simp only [SysState.equiv, Bool.and_eq_true, List.all_eq_true, beq_iff_eq, netEquiv_iff,

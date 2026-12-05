@@ -1,19 +1,19 @@
 import Rookery.Domain
 import Lanes.Testing
 /-!
-# Model checks, the bridge, and rookery on PostgreSQL
+# Model checks, the router, and rookery on PostgreSQL
 
 The relay beside the store's model (`Lanes/Db/Model.lean`), with rookery's own transactions:
 every order of a script's requests, each sent once those it waits for are answered, and in the
 last scenario answers lost, a lost `COMMIT` taking effect late or never, and the process
 restarting. Each claim is judged in every database the store may hold. Bounds are small enough
 to reach: two accounts, one session, two failures, three posts kept, one follow, two posts a
-window, timelines of two. Every `always` has `sometimes` witnesses beside it (rule 5.3).
+window, timelines of two. Every `always` has `sometimes` witnesses beside it.
 
 The model gives each call one fresh id of its own, its request's number (`Db.ownIds`): the
 session a log-in numbered 3 opens is session 3, and the post of request 6 is post 6.
 
-Then the bridge, without a socket. Then, with `LANES_POSTGRES` set, rookery over HTTP on a real
+Then the router, without a socket (`Http.RouterLoopback`). Then, with `LANES_POSTGRES` set, rookery over HTTP on a real
 PostgreSQL, killed and started again (`Rookery.Live`).
 -/
 
@@ -119,7 +119,7 @@ def lastKey (db : Db.Db) : Bool :=
   (rowsOf keys.rows db).all fun (k, _) => (rowsOf members db).any fun m => k == keyOf m.name m.lastSeq
 
 /-- `bob`'s API change of a later `seq` is remembered and the first one's is not: what `oneKey`
-and `lastKey` hold of is reached (rule 5.3). -/
+and `lastKey` hold of is reached. -/
 def replaced (db : Db.Db) : Bool :=
   (rowsOf members db).any fun m => m.name == bob.val && m.lastSeq > 1 &&
     (rowsOf keys.rows db).any (·.1 == keyOf m.name m.lastSeq) &&

@@ -30,7 +30,7 @@ name = "Test"
 globs = ["Test.+"]
 
 # Model checks, the router's tests, and with LANES_POSTGRES the application on PostgreSQL,
-# run by `lake test` (Lanes rule 5.1).
+# run by `lake test`.
 [[lean_exe]]
 name = "rookeryCheck"
 root = "Test.Main"

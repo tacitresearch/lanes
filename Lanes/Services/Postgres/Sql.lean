@@ -16,8 +16,7 @@ public import Lanes.Db.MigrationText
 # The typed store in SQL
 
 The query subset of `Lanes/Db/Query.lean` as PostgreSQL statements with parameters, and what
-their replies mean, pure, so that the driver (`Lanes/Services/Postgres/IO/Db.lean`) decides nothing
-(rule 3.9).
+their replies mean, pure, so that the driver (`Lanes/Services/Postgres/IO/Db.lean`) decides nothing.
 
 - **Tables.** `create` gives a table's `CREATE TABLE` and `CREATE INDEX` statements: `bigint`,
   `bytea`, `text COLLATE "C"` (so that text compares byte by byte, as `Value.compare` does, in

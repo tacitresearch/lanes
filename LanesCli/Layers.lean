@@ -13,8 +13,8 @@ the semantics and the checker (`model`); pure transition systems and typed datab
 which may import the core, which never imports them. Each module of `Lanes/` belongs to
 one of these packages, read from `homes` by the longest prefix of its path, and may import only
 the modules of its own package and of the packages it requires, directly or below
-(`Package.requires`). `lanes lint` reports any other import of a module of Lanes (rule
-`layering`, rule 1.6 of `AGENTS.md`): it would make the lower package fail to build alone.
+(`Package.requires`). `lanes lint` reports any other import of a module of Lanes (`layering`):
+it would make the lower package fail to build alone.
 
 A file sits under the directory of its concern, and `homes` names, by its path, each file
 whose package is not its directory's. `scripts/layers.py` reads this file to count each package's

@@ -11,8 +11,8 @@ import Tests.Fake
 The pool's policy (`Lanes/Lib/Pool.lean`) against an IO that does what it may: clients
 ask for connections whenever they like, a connection asked for opens or fails, a client hands
 its connection back reusable or broken, and a client's deadline passes, in every order. The
-search checks the bounds and that a connection handed back broken is never handed out again
-(rule 5.1), beside the proofs (`Pool.run_size`, `Pool.run_waiting`, `Pool.never_again`), and
+search checks the bounds and that a connection handed back broken is never handed out again,
+beside the proofs (`Pool.run_size`, `Pool.run_waiting`, `Pool.never_again`), and
 that every client is answered once. Then the pool's IO against a server that takes the
 connection and never answers: a client is refused at its own deadline, not the connection's.
 -/

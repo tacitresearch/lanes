@@ -4,7 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes.Semantics
 
-/-! The axiom gate (rule 5.5, see `Tests/Axioms.lean`) for the theorems of `Lanes/Semantics/`. -/
+/-! The axiom gate (see `Tests/Axioms.lean`) for the theorems of `Lanes/Semantics/`. -/
 
 -- Lanes.Semantics.JobContract
 /-- info: 'Lanes.Db.Jobs.Contract.holds_seen' depends on axioms: [propext, Classical.choice, Quot.sound] -/

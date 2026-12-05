@@ -11,7 +11,7 @@ that does what it may: a request starts whenever none is in flight, is answered 
 and the clock moves a millisecond at a time. The watcher is the IO's
 (`Lanes/Lib/Net/IO/Deadline.lean`): started when `start` asks, awake when its sleep ends, and
 doing what `wake` answers. The search checks that no request is in flight past its deadline and
-that there is one watcher exactly when the `Watch` says so (rule 5.1), beside the proofs
+that there is one watcher exactly when the `Watch` says so, beside the proofs
 (`Deadline.Watch.wake_sleep`, `Deadline.Watch.wake_close`).
 -/
 

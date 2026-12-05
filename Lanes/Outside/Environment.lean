@@ -10,7 +10,7 @@ public import Lanes.Data.Secret
 # The environment
 
 What a process is told at start in its environment variables, as a platform model, and a typed
-reader that turns them into the application's `Config` once (rule 2.5).
+reader that turns them into the application's `Config` once.
 
 The model is `Vars`: any list of variables and values. A variable set to the empty text counts
 as unset, as most programs read it.

@@ -7,9 +7,9 @@ import Lanes.Services.S3
 
 /-!
 The multipart upload's model (`Lanes/Services/S3/MultipartModel.lean`) on runs written out, and two
-model checks against it (rule 5.1).
+model checks against it.
 
-- The server's flow (`S3.Multipart.Flow`), the code `S3.upload` runs, as an actor: the store
+- The server's flow (`S3.Multipart.Flow`), the code `S3.upload` runs, as a machine: the store
   answers each call once, or never, `unknown`, refused for a moment, refused because the upload is
   gone or because a part is wrong. A call with no answer may take effect at any time after. A part's content is its range of the body and its tag the range, so a part sent twice
   is the same part, as a retry is. Whatever happens, every Complete sent lists exactly the parts

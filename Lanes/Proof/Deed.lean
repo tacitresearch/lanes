@@ -10,13 +10,13 @@ public import Lanes.Proof.List
 /-!
 # What a run shows a system doing
 
-A `Deed` is what an event shows of the system itself: an actor handles a message, or an output
+A `Deed` is what an event shows of the system itself: a machine handles a message, or an output
 is handed over. Inputs, losses, crashes and starts are the environment's. Deeds are what a run
 of a system put together keeps of a run of one of its parts (`SysState.run_left`), so a
 statement that counts deeds is one a part can be proved to satisfy alone.
 
 `System.handled_le_put` is the counting fact that needs the links: a kind of message that no
-actor sends and no timer carries is handled no more often than it is put in from outside, when
+machine sends and no timer carries is handled no more often than it is put in from outside, when
 the links it arrives on do not duplicate.
 -/
 
@@ -46,7 +46,7 @@ def Deed.handles (p : Kind σ) : Deed σ → Bool
   | .handle i msg => p i msg
   | .output _ => false
 
-/-- How often `events` show an actor handling a message of the kind `p`. -/
+/-- How often `events` show a machine handling a message of the kind `p`. -/
 def handled (p : Kind σ) (events : List (Event σ)) : Nat :=
   (deeds events).countP (Deed.handles p)
 
@@ -61,7 +61,7 @@ def Effect.Avoids (p : Kind σ) {i : σ.Id} (effs : List (Effect σ i)) : Prop :
   (∀ to msg, .send to msg ∈ effs → p to msg = false)
     ∧ ∀ delay_ms msg, .after delay_ms msg ∈ effs → p i msg = false
 
-/-- No actor of `sys` ever sends or arms a message of the kind `p`. -/
+/-- No machine of `sys` ever sends or arms a message of the kind `p`. -/
 structure System.OnlyPut (sys : System σ) (p : Kind σ) : Prop where
   step : ∀ i ctx s msg, Effect.Avoids p ((sys.machine i).stepAt ctx s msg).2
   recover : ∀ i t s, Effect.Avoids p ((sys.machine i).recoverAt t s).2
@@ -175,7 +175,7 @@ private theorem put_snoc (p : Kind σ) (events : List (Event σ)) (ev : Event σ
   split <;> simp_all
 
 /-- A kind of message that only the outside sends is handled no more often than it is put in,
-when the links it arrives on do not duplicate. Actors may crash, restart and stop, the process
+when the links it arrives on do not duplicate. Machines may crash, restart and stop, the process
 may restart, and every link may lose and reorder. -/
 theorem System.handled_le_put (honly : sys.OnlyPut p)
     (hlink : ∀ i msg, p i msg = true → (env.link none i).duplicating = false)

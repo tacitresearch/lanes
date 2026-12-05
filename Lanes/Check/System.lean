@@ -9,11 +9,11 @@ public import Lanes.Check.Search
 public import Lanes.Check.Fingerprint
 
 /-!
-# Model checking actor systems
+# Model checking state-machine systems
 
 `Check.system` explores every interleaving of a small instance of a system: every order of
 deliveries and timeouts, every input the driver may send, and every loss, duplication, crash and
-restart the environment model allows. It runs the actors' own `step` functions through `SysState.step`,
+restart the environment model allows. It runs the machines' own `step` functions through `SysState.step`,
 so what is checked is the code that runs.
 
 A counterexample is a list of events. It replays through `SysState.run` and in the deterministic
@@ -31,8 +31,8 @@ variable {σ : Signature}
 /--
 A world tagged with the environment model its equality is taken under.
 
-`slots` is the part of the world held in functions, as a list: the actors' states, whether they
-are up and their timers. Hashing and comparing walk it instead of looking each actor up in
+`slots` is the part of the world held in functions, as a list: the machines' states, whether they
+are up and their timers. Hashing and comparing walk it instead of looking each machine up in
 three functions on either side. `Node.of` computes it once and reads the world's functions
 from it, so a stored world is compact.
 -/

@@ -11,7 +11,7 @@ public import Std.Sync.Channel
 /-!
 Thread-safe IO wrapper around the bounded pub/sub hub (`Lanes/Web/Http/Hub.lean`), with an
 optional cross-instance `Bridge` (e.g. PostgreSQL `LISTEN/NOTIFY` or Redis pub/sub). Decides
-nothing here (rule 3.9): all membership and bound checks live in `Hub.State`.
+nothing here: all membership and bound checks live in `Hub.State`.
 -/
 
 public section

@@ -69,7 +69,7 @@ structure Client where
   redirect : String
   deriving Repr
 
-/-- Every limit (rule 2.6). -/
+/-- Every limit is explicit. -/
 structure Settings where
   /-- How long a sign-in begun waits for its callback. -/
   ttl_ms : Nat := 600000

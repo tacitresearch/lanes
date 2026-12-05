@@ -7,8 +7,8 @@ module
 /-!
 # Finite types with a listed set of values
 
-`Enum α` lists every value of `α`. The simulator and the model checker use it to walk over actor
-identities, and the model checker uses it to run actors that are generic over keys, values and
+`Enum α` lists every value of `α`. The simulator and the model checker use it to walk over machine
+identities, and the model checker uses it to run machines that are generic over keys, values and
 node identities on small instances (2 keys, 3 nodes).
 
 `Enum.all` may list a value more than once; `Enum.values` lists each once. `Enum.sum`

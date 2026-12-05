@@ -10,8 +10,8 @@ public import Lanes.Core.Inspect
 # Joining systems
 
 `System.join a b wiring` is the two systems side by side as one `System`, so the semantics, the
-checker, the runtime and every theorem apply to it as to any other. Its actors are those of
-both. An output of one that the wiring routes to the other becomes a message to the actor the
+checker, the runtime and every theorem apply to it as to any other. Its machines are those of
+both. An output of one that the wiring routes to the other becomes a message to the machine the
 other's `accept` names for that input; every other output is an output of the join. Each system
 is written and proved on its own, against its own signature, and knows nothing of the other.
 
@@ -37,7 +37,7 @@ abbrev JoinState (a : System σ) (b : System τ) : σ.Id ⊕ τ.Id → Type
   | .inl i => a.State i
   | .inr j => b.State j
 
-/-- The actors, inputs and outputs of both signatures, each tagged with its side. -/
+/-- The machines, inputs and outputs of both signatures, each tagged with its side. -/
 abbrev joinSig (σ τ : Signature) : Signature where
   Id := σ.Id ⊕ τ.Id
   Msg := JoinMsg σ τ
@@ -75,7 +75,7 @@ def right (w : Wiring σ τ) (a : System σ) {j : τ.Id} :
 
 end Wiring
 
-/-- The sender as one side of a join sees it: an actor of that side, or, for an actor of the
+/-- The sender as one side of a join sees it: a machine of that side, or, for a machine of the
 other side, whose messages the wiring hands over as inputs, the outside. -/
 def Sender.left {α β : Type} : Sender (α ⊕ β) → Sender α
   | .machine (.inl i) => .machine i
@@ -90,8 +90,8 @@ def Sender.right {α β : Type} : Sender (α ⊕ β) → Sender β
   | .timer => .timer
 
 /-- `a` and `b` as one system. An output that `w` routes to the other side is delivered as a
-message to the actor that side's `accept` names; what a join preserves is proved in
-`Lanes/Proof/JoinSound.lean`. Each side's actors are told their senders as that side sees them
+message to the machine that side's `accept` names; what a join preserves is proved in
+`Lanes/Proof/JoinSound.lean`. Each side's machines are told their senders as that side sees them
 (`Sender.left`, `Sender.right`). -/
 abbrev System.join (a : System σ) (b : System τ) (w : Wiring σ τ := {}) :
     System (joinSig σ τ) where

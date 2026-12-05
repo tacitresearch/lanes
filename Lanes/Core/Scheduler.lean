@@ -26,9 +26,9 @@ variable {σ : Signature}
 /--
 A model of the outside world: which inputs may arrive next and what it remembers of the
 outputs it sees and of the timers it sees fire, since the clock is outside too. It also sees
-each message an actor is handed (`deliver`), which a monitor needs when handling one passes a
+each message a machine is handed (`deliver`), which a monitor needs when handling one passes a
 deadline. Drivers may choose among several inputs; that choice exists only in the simulator
-and the model checker, never in an actor.
+and the model checker, never in a machine.
 -/
 structure Driver (σ : Signature) (D : Type) where
   init : D
@@ -39,7 +39,7 @@ structure Driver (σ : Signature) (D : Type) where
 
 namespace Driver
 
-/-- A world that sends nothing: the system runs from its boot actors alone. -/
+/-- A world that sends nothing: the system runs from its boot machines alone. -/
 def silent : Driver σ Unit where
   init := ()
   inputs _ := []

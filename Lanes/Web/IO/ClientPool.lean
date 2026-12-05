@@ -34,7 +34,7 @@ structure EndpointKey where
   proxy : Option Proxy := none
   deriving DecidableEq, Hashable, Repr
 
-/-- Explicit bounds for `Http.Client.Pool` (rule 2.6). -/
+/-- Explicit bounds for `Http.Client.Pool`. -/
 structure PoolConfig where
   /-- Per-origin connection pool limits (`max`, `waiting_max`). -/
   perHost : Lanes.Pool.Config := { max := 8, waiting_max := 64 }

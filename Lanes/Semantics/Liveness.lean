@@ -23,16 +23,16 @@ A run is infinite. At each position it takes one enabled event or stutters, so a
 nothing left to do still has runs. A run is fair when the system is not held back forever from
 anything it owes: an `Obligation` that is due at every position from some point on, and whose
 wait no step starts again, is taken. The obligations are the events the system itself makes
-happen: delivering a message to an actor that is up, firing an armed timer of an actor that is
-up, starting a stopped actor that has mail, and handing over an output. Inputs, drops,
+happen: delivering a message to a machine that is up, firing an armed timer of a machine that is
+up, starting a stopped machine that has mail, and handing over an output. Inputs, drops,
 duplicates, crashes and restarts are the choice of the environment, are not obligations, and so
-no fairness can be assumed of them. Nor is restarting an actor that has no mail, even where the
+no fairness can be assumed of them. Nor is restarting a machine that has no mail, even where the
 environment model says it may happen. Fairness is stated for each obligation on its own (this
 message, this timer). Fairness of all of them together would let one timer wait forever while
 others fire. Fairness rules out no finite run: `Lanes.Semantics.FairRuns` proves that each one
 extends to a fair run.
 
-A timer is the one obligation whose wait can start again. An actor that arms a pending timer
+A timer is the one obligation whose wait can start again. A machine that arms a pending timer
 again leaves it as it is in the semantics, and in the runtime gives it a new deadline: the
 delay starts again. That is what a keep-alive is for, and a timer that every heartbeat arms
 again must not be obliged to fire while heartbeats arrive. So fairness obliges a timer to fire
@@ -56,7 +56,7 @@ system with stuttering and the fairness of events are defined here.
   steps that arm a timer.
 - `System.Run.WeakFair`, `System.Run.Fair`: weak fairness, and the runs that are fair to every
   obligation.
-- `System.Run.Impatient`: the runs that also fire a timer whose actor keeps arming it.
+- `System.Run.Impatient`: the runs that also fire a timer whose machine keeps arming it.
 - `System.LeadsTo`: in every fair run, a state satisfying `P` is followed by one satisfying `Q`.
 - `System.Run.heard`: the inputs before a position of a run.
 
@@ -70,7 +70,7 @@ system with stuttering and the fairness of events are defined here.
   a step the semantics does not have.
 - `System.Run.Fair.output_taken`: an emitted output is eventually handed over, where the process
   does not restart.
-- `System.Run.Fair.delivered`: a message in flight on a link that loses nothing, to an actor
+- `System.Run.Fair.delivered`: a message in flight on a link that loses nothing, to a machine
   that stays up, is eventually handed to it; the measure is what is ahead of it on its link.
 - `System.Run.Fair.handled`: the same when the receiver is not crashed and never stops, though
   it may be down: it has mail, so it is started.
@@ -100,7 +100,7 @@ inductive Obligation (σ : Signature) : Type where
   | deliver (e : Envelope σ)
   /-- Fire a timer. -/
   | timeout (i : σ.Id) (msg : σ.Msg i)
-  /-- Start a stopped actor. -/
+  /-- Start a stopped machine. -/
   | start (i : σ.Id)
   /-- Hand an emitted output to the outside world. -/
   | output (out : σ.Out)
@@ -117,7 +117,7 @@ def event : Obligation σ → Event σ
   | .output out => .output out
 
 /-- When an obligation is due: the message is deliverable and its receiver is up, the timer is
-armed and its actor is up, the actor is stopped and has mail, the output is waiting. -/
+armed and its machine is up, the machine is stopped and has mail, the output is waiting. -/
 def Due (env : EnvModel σ) (c : SysState sys) : Obligation σ → Prop
   | .deliver e => c.up e.dst = true ∧ c.deliverable env e = true
   | .timeout i msg => c.up i = true ∧ msg ∈ c.timers i
@@ -133,7 +133,7 @@ theorem Due.enabled (h : ob.Due env c) : ∃ c', c.step env ob.event = some c' :
   | output out => exact ⟨_, SysState.step_output.mpr ⟨h, rfl⟩⟩
 
 /-- Whether taking `ev` from `c` starts the wait for an obligation again. Only a timer waits
-again, when a step of its actor arms it: the runtime then gives it a new deadline. Nothing
+again, when a step of its machine arms it: the runtime then gives it a new deadline. Nothing
 starts the wait for a delivery, a start or an output again. -/
 def Restarted (c : SysState sys) (ev : Event σ) : Obligation σ → Prop
   | .timeout i msg => .timeout i msg ∈ c.arms ev
@@ -156,14 +156,14 @@ theorem mem_timeouts {msg : σ.Msg i} :
   · rintro ⟨delay_ms, h⟩
     exact ⟨_, h, rfl⟩
 
-/-- The effects of an actor arm that actor's timers. -/
+/-- The effects of a machine arm that machine's timers. -/
 theorem eq_of_mem_timeouts {e : Event σ} (h : e ∈ timeouts i effs) : ∃ msg, e = .timeout i msg := by
   obtain ⟨eff, -, heff⟩ := List.mem_filterMap.mp h
   cases eff <;> simp_all [eq_comm]
 
 end Effect
 
-/-- An event arms timers of the actor that takes the step, and of no other. -/
+/-- An event arms timers of the machine that takes the step, and of no other. -/
 theorem SysState.machine?_of_mem_arms {sys : System σ} {c : SysState sys} {ev e : Event σ}
     (h : e ∈ c.arms ev) : ∃ i msg, e = .timeout i msg ∧ ev.machine? = some i := by
   cases ev with
@@ -313,7 +313,7 @@ theorem Fair.taken (hfair : r.Fair) {ob : Obligation σ}
   fair_iff.mp hfair ob n fun m hm => ⟨hdue m hm, hquiet m hm⟩
 
 /-- A run that takes every obligation that stays due, a timer that is armed again and again
-included. The runtime's runs are not like this: an actor that keeps arming a timer again keeps
+included. The runtime's runs are not like this: a machine that keeps arming a timer again keeps
 it from firing. -/
 def Impatient (r : sys.Run env) : Prop :=
   ∀ (ob : Obligation σ) (n : Nat), (∀ m, n ≤ m → ob.Due env (r.state m)) →
@@ -340,7 +340,7 @@ theorem Fair.output_taken (hfair : r.Fair) (hrestart : env.mayRestart = false) {
       rintro rfl
       exact hnever ⟨m, hm, hev⟩
 
-/-- In a fair run, a message in flight on a link that does not lose it, to an actor that stays
+/-- In a fair run, a message in flight on a link that does not lose it, to a machine that stays
 up, is handed to it, when the process does not restart: the message to deliver next on its link
 stays due while nothing ahead of it changes, and each delivery ahead of it brings it nearer. -/
 theorem Fair.delivered (hfair : r.Fair) {e : Envelope σ}
@@ -465,7 +465,7 @@ state satisfying `P` and not yet `Q`:
 - `due`: the obligation `ob` is due;
 - `progress`: taking `ob` reaches `Q`;
 - `quiet`: no step restarts `ob`, unless it reaches `Q`. Only a timer can be restarted, by a
-  step of its actor that arms it, so for any other obligation there is nothing to show and
+  step of its machine that arms it, so for any other obligation there is nothing to show and
   the premise is filled in.
 
 Then `P` leads to `Q`: `P` holds until `Q` does, so `ob` stays due and is left to wait, so a

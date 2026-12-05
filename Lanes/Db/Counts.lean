@@ -10,14 +10,14 @@ public import Lanes.Db.Retry
 # What a store counts
 
 The calls of a store, counted by kind of request, pure, so that a driver only applies these
-functions to a reference (rule 3.9).
+functions to a reference.
 
 A `Tally` is the counts of one kind: calls begun, attempts ended, the attempts among them that a
 conflict rolled back, and calls ended, by outcome. A driver tells it three things: a call began
 (`Tally.called`), an attempt ended (`Tally.attempted`), a call ended (`Tally.ended`).
 
-`Tallies kinds_max` holds a tally for each of at most `kinds_max` kinds, the bound in its type
-(rule 2.6), and one more, `other`, for every call of a kind past them. A kind is a name the
+`Tallies kinds_max` holds a tally for each of at most `kinds_max` kinds, the bound in its type,
+and one more, `other`, for every call of a kind past them. A kind is a name the
 application gives a request (`Program.kind`), never the request. What a driver tells of a call
 changes the tally its kind is counted in and no other (`Tallies.get_count`).
 

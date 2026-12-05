@@ -26,7 +26,7 @@ recursion ends. This parser works on the positions of one fixed string (`s.Pos`)
 function returns, with its value, a proof that it stopped at or after the position it started
 from. Recursion is then justified by the number of bytes left to read.
 
-Two limits bound what a document can cost (rule 2.6), and input beyond either is rejected:
+Two limits bound what a document can cost, and input beyond either is rejected:
 
 - `maxDepth`: the nesting of arrays and objects, which is also the depth of the parser's stack;
 - `maxDigits`: the number of digits in a number, and the size of its exponent. Reading a number
