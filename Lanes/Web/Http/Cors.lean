@@ -54,9 +54,10 @@ def parseMethod? (s : String) : Option Method :=
 def safeHeaderValue (s : String) : Bool :=
   !s.isEmpty && s.toList.all fun c => c != '\r' && c != '\n'
 
-/-- Evaluated CORS grant for `request`: `(allowOriginValue, allowCredentials, varyOrigin)`. -/
+/-- Evaluated CORS grant for `request`: `(allowOriginValue, allowCredentials, varyOrigin)`.
+Rejects duplicate `Origin` headers. -/
 def Config.allowOrigin? (cfg : Config) (request : Request) : Option (String × Bool × Bool) :=
-  match request.header? "origin" with
+  match request.singleHeader? "origin" with
   | none => none
   | some orig =>
     if !safeHeaderValue orig then none
@@ -70,16 +71,14 @@ def Config.allowOrigin? (cfg : Config) (request : Request) : Option (String × B
 `Access-Control-Request-Method`). -/
 def isPreflight (request : Request) : Bool :=
   request.method == .options
-    && (request.header? "origin").isSome
-    && (request.header? "access-control-request-method").isSome
+    && !(request.headerValues "origin").isEmpty
+    && !(request.headerValues "access-control-request-method").isEmpty
 
-/-- Whether every header listed in `Access-Control-Request-Headers` (if present) is allowed by
-`cfg.allowHeaders`. -/
+/-- Whether every header listed across all `Access-Control-Request-Headers` headers (if present)
+is allowed by `cfg.allowHeaders`. -/
 def Config.requestedHeadersOk (cfg : Config) (request : Request) : Bool :=
-  match request.header? "access-control-request-headers" with
-  | none => true
-  | some raw =>
-    let allowed := cfg.allowHeaders.map (·.trimAscii.toString.toLower)
+  let allowed := cfg.allowHeaders.map (·.trimAscii.toString.toLower)
+  (request.headerValues "access-control-request-headers").all fun raw =>
     let reqs := (raw.splitOn ",").map (·.trimAscii.toString.toLower) |>.filter (!·.isEmpty)
     reqs.all fun h => safeHeaderValue h && allowed.contains h
 
@@ -95,10 +94,14 @@ CORS headers when allowed, and `some 403` without `Access-Control-Allow-Origin` 
 def Config.preflight? (cfg : Config) (request : Request) : Option Response :=
   if !isPreflight request then none
   else
-    let methodOk := (request.header? "access-control-request-method").bind parseMethod?
+    let methodOk := (request.singleHeader? "access-control-request-method").bind parseMethod?
       |>.any fun m => cfg.allowMethods.contains m
+    let vary := match cfg.origins with | .any => false | .allowList _ _ => true
+    let forbidden : Response :=
+      let r := Response.text "cors forbidden\n" 403
+      if vary then { r with headers := addVaryOrigin r.headers } else r
     match cfg.allowOrigin? request with
-    | some (acao, creds, vary) =>
+    | some (acao, creds, _) =>
       if methodOk && cfg.requestedHeadersOk request then
         let methods := ", ".intercalate (cfg.allowMethods.map methodText)
         let allowHdrs := cfg.allowHeaders.filter safeHeaderValue
@@ -111,15 +114,18 @@ def Config.preflight? (cfg : Config) (request : Request) : Option Response :=
           ++ (if vary then [("vary", "Origin")] else [])
         some { status := 204, headers := hs, body := ByteArray.empty }
       else
-        some (Response.text "cors forbidden\n" 403)
+        some forbidden
     | none =>
-      some (Response.text "cors forbidden\n" 403)
+      some forbidden
 
-/-- Attach CORS headers to `response` when `request`'s origin is allowed; returns `response`
-unchanged otherwise. -/
+/-- Attach CORS headers to `response` when `request`'s origin is allowed. Under `.allowList`,
+always emits `Vary: Origin` even when no origin is granted so shared caches never mix responses. -/
 def Config.apply (cfg : Config) (request : Request) (response : Response) : Response :=
   match cfg.allowOrigin? request with
-  | none => response
+  | none =>
+    match cfg.origins with
+    | .any => response
+    | .allowList _ _ => { response with headers := addVaryOrigin response.headers }
   | some (acao, creds, vary) =>
     let strip := ["access-control-allow-origin", "access-control-allow-credentials",
       "access-control-expose-headers"]

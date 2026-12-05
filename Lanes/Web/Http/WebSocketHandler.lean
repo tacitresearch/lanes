@@ -45,6 +45,21 @@ structure Opened (S Q : Type) where
   protocol : Option String := none
   actions : List (Action Q) := []
 
+/-- Origin policy for browser WebSocket upgrades (CSWSH protection). Defaults to `inherit`:
+under `App.routerWebsocket` this uses `router.auth.origin` (failing closed with `403` when unset);
+under standalone `App.websocket` it fails closed unless `exact` or `allowAny` is configured. -/
+inductive OriginPolicy where
+  | inherit
+  | exact (origin : String)
+  | allowAny
+  deriving DecidableEq, Repr
+
+/-- Resolve `.inherit` against an optional router origin. -/
+def OriginPolicy.resolve (p : OriginPolicy) (routerOrigin : Option String) : OriginPolicy :=
+  match p, routerOrigin with
+  | .inherit, some orig => .exact orig
+  | _, _ => p
+
 /-- An actor-free WebSocket handler whose per-connection state `S` stays thread-local on the
 socket's owning core. Set `Q := Empty` and `A := Empty` when no store calls are needed. -/
 structure Handler (S Q A : Type) where
@@ -52,9 +67,8 @@ structure Handler (S Q A : Type) where
   wants : Request → Bool
   /-- Per-socket session limits (frame size, outbox bound, pings, timeouts). -/
   config : Session.Config := {}
-  /-- Expected `Origin` header for browser WebSocket upgrades (CSWSH protection). When `some orig`,
-  upgrade requests whose `Origin` header is missing or differs from `orig` are refused with `403`. -/
-  origin : Option String := none
+  /-- Origin check for WebSocket upgrades; defaults to `.inherit` (fail-closed unless matched). -/
+  origin : OriginPolicy := .inherit
   /-- Called once per valid upgrade handshake; `.error r` refuses the upgrade with `r`. -/
   onOpen : ReqId → Request → Except Response (Opened S Q)
   /-- Called in order for each decoded message; `.error r` closes the socket (`1008`/`1011`). -/

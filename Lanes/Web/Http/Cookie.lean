@@ -49,12 +49,14 @@ def cookieOctet (c : Char) : Bool :=
 
 namespace Cookie
 
-/-- A browser keeps a cookie named with the `__Host-` prefix only if it has no `Domain`
-(`hostCookie`), so such a cookie with one is not valid. -/
+/-- A browser enforces RFC 6265bis prefix and attribute rules: `__Host-` requires `Secure`,
+`Path=/`, and no `Domain`; `__Secure-` and `SameSite=None` require `Secure`. -/
 def valid (c : Cookie) : Bool :=
   token c.name && c.value.toList.all cookieOctet && c.path.toList.all cookieOctet
     && c.domain.all (·.toList.all cookieOctet)
-    && (c.domain.isNone || !c.name.startsWith "__Host-")
+    && (!c.name.startsWith "__Host-" || (c.domain.isNone && c.secure && c.path == "/"))
+    && (!c.name.startsWith "__Secure-" || c.secure)
+    && (c.sameSite != .none || c.secure)
 
 /-- What `header` gives after the name and value, in order. -/
 def attributes (c : Cookie) : List String :=
@@ -97,13 +99,18 @@ def cookies (r : Request) : List (String × String) :=
 def cookie? (r : Request) (name : String) : Option String :=
   (r.cookies.find? (·.1 == name)).map (·.2)
 
-/-- Whether a request may change something on behalf of whoever the cookies name: its `Origin`,
-when it has one, is `origin`, and `Sec-Fetch-Site`, when the browser sends it, does not say
-another site made it. A request from a program that sends neither is let through; the form token
-is what stops a page elsewhere. -/
+/-- Whether a request may change something on behalf of whoever the cookies name: `Origin`, when
+present, appears once and equals `origin`; `Sec-Fetch-Site`, when present, appears once and is
+`same-origin` or `none`. Duplicate headers fail closed. -/
 def sameOrigin (r : Request) (origin : String) : Bool :=
-  (r.header? "origin").all (· == origin)
-    && (r.header? "sec-fetch-site").all fun site => site == "same-origin" || site == "none"
+  (match r.headerValues "origin" with
+   | [] => true
+   | [o] => o == origin
+   | _ => false)
+    && (match r.headerValues "sec-fetch-site" with
+        | [] => true
+        | [site] => site == "same-origin" || site == "none"
+        | _ => false)
 
 /-- Whether the body is within `limit` bytes. The server has already refused a body over its
 own limit; a route that takes less says so here. -/

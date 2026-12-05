@@ -1094,6 +1094,9 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Http.Router.checkCsrf_none_origin' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Router.checkCsrf_none_origin
 
+/-- info: 'Lanes.Http.Router.checkCsrf_bearer' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.checkCsrf_bearer
+
 /-- info: 'Lanes.Http.Router.checkCsrf_cookie_none_keys' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Router.checkCsrf_cookie_none_keys
 
@@ -1103,6 +1106,9 @@ import Lanes.Web.Http.WebSocketSessionSound
 
 /-- info: 'Lanes.Http.Cors.allowList_exact' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Cors.allowList_exact
+
+/-- info: 'Lanes.Http.Cors.duplicate_origin_disallowed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Cors.duplicate_origin_disallowed
 
 /-- info: 'Lanes.Http.Cors.disallowed_origin_unchanged' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Cors.disallowed_origin_unchanged

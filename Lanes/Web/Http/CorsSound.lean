@@ -19,7 +19,7 @@ theorem never_wildcard_with_credentials (cfg : Config) (request : Request)
     (h : cfg.allowOrigin? request = some (acao, creds, vary)) :
     ¬ (acao = "*" ∧ creds = true) := by
   unfold Config.allowOrigin? at h
-  cases ho : request.header? "origin" with
+  cases ho : request.singleHeader? "origin" with
   | none => simp [ho] at h
   | some orig =>
     simp only [ho] at h
@@ -50,7 +50,7 @@ theorem allowList_exact (cfg : Config) (request : Request)
     (h : cfg.allowOrigin? request = some (acao, creds, vary)) :
     acao ∈ allowed ∧ acao ≠ "*" ∧ creds = allowCreds ∧ vary = true := by
   unfold Config.allowOrigin? at h
-  cases ho : request.header? "origin" with
+  cases ho : request.singleHeader? "origin" with
   | none => simp [ho] at h
   | some orig =>
     simp only [ho] at h
@@ -65,17 +65,57 @@ theorem allowList_exact (cfg : Config) (request : Request)
         exact ⟨hok.2, hok.1, rfl, rfl⟩
       · cases h
 
-/-- When `request`'s origin is not allowed, `Config.apply` leaves `response` untouched. -/
+/-- Duplicate `Origin` headers are never granted CORS access. -/
+theorem duplicate_origin_disallowed (cfg : Config) (request : Request) {a b : String} {rest : List String}
+    (hdup : request.headerValues "origin" = a :: b :: rest) :
+    cfg.allowOrigin? request = none := by
+  simp [Config.allowOrigin?, Request.singleHeader?, hdup]
+
+private theorem mem_addVaryOrigin {hs : List (String × String)} {kv : String × String}
+    (h : kv ∈ addVaryOrigin hs) : kv ∈ hs ∨ kv = ("vary", "Origin") := by
+  unfold addVaryOrigin at h
+  dsimp only at h
+  split at h
+  · exact Or.inl h
+  · simp only [List.mem_append, List.mem_singleton] at h
+    exact h
+
+/-- When `request`'s origin is not allowed, `Config.apply` leaves status and body untouched and
+adds at most `Vary: Origin` (never `Access-Control-Allow-Origin` or credentials). -/
 theorem disallowed_origin_unchanged (cfg : Config) (request : Request) (response : Response)
     (h : cfg.allowOrigin? request = none) :
-    cfg.apply request response = response := by
-  simp [Config.apply, h]
+    (cfg.apply request response).status = response.status
+      ∧ (cfg.apply request response).body = response.body
+      ∧ ∀ kv ∈ (cfg.apply request response).headers,
+          kv ∈ response.headers ∨ kv = ("vary", "Origin") := by
+  simp only [Config.apply, h]
+  cases cfg.origins with
+  | any => exact ⟨rfl, rfl, fun _ hmem => Or.inl hmem⟩
+  | allowList _ _ => exact ⟨rfl, rfl, fun _ hmem => mem_addVaryOrigin hmem⟩
 
-/-- A preflight request from a disallowed origin fails closed with `403` and no CORS headers. -/
+/-- A preflight request from a disallowed origin fails closed with `403` and no CORS grant. -/
 theorem preflight_disallowed_forbidden (cfg : Config) (request : Request)
     (hpre : isPreflight request = true) (hno : cfg.allowOrigin? request = none) :
-    cfg.preflight? request = some (Response.text "cors forbidden\n" 403) := by
-  simp [Config.preflight?, hpre, hno]
+    ∃ r, cfg.preflight? request = some r ∧ r.status = 403
+      ∧ ∀ k v, (k, v) ∈ r.headers →
+          k ≠ "access-control-allow-origin" ∧ k ≠ "access-control-allow-credentials" := by
+  simp only [Config.preflight?, hpre, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hno]
+  cases cfg.origins with
+  | any =>
+    refine ⟨Response.text "cors forbidden\n" 403, by simp, rfl, fun k v hmem => ?_⟩
+    simp only [Response.text, Response.ofText, List.mem_singleton, Prod.mk.injEq] at hmem
+    obtain ⟨rfl, _⟩ := hmem
+    exact ⟨by decide, by decide⟩
+  | allowList _ _ =>
+    let base := Response.text "cors forbidden\n" 403
+    refine ⟨{ base with headers := addVaryOrigin base.headers }, by simp [base], rfl, fun k v hmem => ?_⟩
+    rcases mem_addVaryOrigin hmem with hbase | hvary
+    · simp only [base, Response.text, Response.ofText, List.mem_singleton, Prod.mk.injEq] at hbase
+      obtain ⟨rfl, _⟩ := hbase
+      exact ⟨by decide, by decide⟩
+    · simp only [Prod.mk.injEq] at hvary
+      obtain ⟨rfl, _⟩ := hvary
+      exact ⟨by decide, by decide⟩
 
 /-- A non-`OPTIONS` request is never a CORS preflight. -/
 theorem preflight_none_of_ne_options (cfg : Config) (request : Request)

@@ -135,10 +135,23 @@ theorem decide_enforces_csrf (router : Router U Q A) (request : Request)
     Bool.false_eq_true, ↓reduceIte, hguard]
   cases router.cors <;> rfl
 
-/-- `checkCsrf` fails closed when `AuthScheme.origin` is unset. -/
-theorem checkCsrf_none_origin (scheme : AuthScheme U) (ctx : Ctx U) (h : scheme.origin = none) :
+/-- `checkCsrf` fails closed when `AuthScheme.origin` is unset for anonymous or cookie-authenticated
+requests. -/
+theorem checkCsrf_none_origin (scheme : AuthScheme U) (ctx : Ctx U) (h : scheme.origin = none)
+    (hnotBearer : ctx.auth.all (·.viaCookie) = true) :
     scheme.checkCsrf ctx = false := by
-  simp [AuthScheme.checkCsrf, h]
+  cases ha : ctx.auth with
+  | none => simp [AuthScheme.checkCsrf, ha, h]
+  | some a =>
+    simp only [ha, Option.all_some] at hnotBearer
+    simp [AuthScheme.checkCsrf, ha, hnotBearer, h]
+
+/-- Non-cookie credentials (`viaCookie = false`, e.g. Bearer tokens) are not subject to browser
+CSRF checks. -/
+theorem checkCsrf_bearer (scheme : AuthScheme U) (ctx : Ctx U) {a : AuthenticatedAs U}
+    (ha : ctx.auth = some a) (hbearer : a.viaCookie = false) :
+    scheme.checkCsrf ctx = true := by
+  simp [AuthScheme.checkCsrf, ha, hbearer]
 
 /-- `checkCsrf` fails closed for cookie-authenticated requests when `AuthScheme.keys` is unset. -/
 theorem checkCsrf_cookie_none_keys (scheme : AuthScheme U) (ctx : Ctx U) {a : AuthenticatedAs U}

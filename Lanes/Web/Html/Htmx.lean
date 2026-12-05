@@ -151,6 +151,6 @@ for normal browser navigation, with default security headers attached. -/
 def Response.view (request : Request) (layout : Html → Html) (fragment : Html)
     (status : Nat := 200) : Response :=
   let body := if request.isHtmx then fragment.render else (layout fragment).document
-  (Response.html body status).secureHtml
+  ((Response.html body status).withHeader "vary" "HX-Request").secureHtml
 
 end Lanes.Http

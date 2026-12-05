@@ -22,6 +22,7 @@ open Lanes Lanes.Http Lanes.WebSocket Std Std.Async Tests.Live
 def roomHandler (cfg : Session.Config) : WebSocket.Handler Unit Empty Empty where
   wants r := r.path == ["chat"]
   config := cfg
+  origin := .allowAny
   onOpen _ r :=
     let greet := if r.query.contains ("greet", "1") then [.send (.text "here")] else []
     .ok { state := (), actions := .subscribe "chat" :: greet }
@@ -611,6 +612,7 @@ def storeWs : Async (List (String × Bool)) := do
   let wsHandler : WebSocket.Handler Unit Bool Int64 := {
     wants := (·.path == ["ws"])
     config := { close_ms := 500 }
+    origin := .allowAny
     onOpen := fun _ _ => .ok { state := (), actions := [.subscribe "counter"] }
     onMessage := fun _ _ m =>
       match m with
@@ -648,7 +650,7 @@ def hardeningLive : Async (List (String × Bool)) := do
   let handler : WebSocket.Handler Unit Empty Empty := {
     wants := (·.path == ["ws"])
     config := { close_ms := 500, poll_ms := 20 }
-    origin := some "https://app.example"
+    origin := .exact "https://app.example"
     onOpen := fun _ _ => .ok { state := (), actions := [.subscribe "room"] }
     onMessage := fun _ _ m =>
       match m with
@@ -659,13 +661,18 @@ def hardeningLive : Async (List (String × Bool)) := do
   let running ← Http.serve (.websocket handler { hub := some hub }) { port := 0, cores := 2 }
   let port := running.port
   try
-    -- Missing or mismatched Origin must be refused with 403.
+    -- Missing, mismatched, or duplicate Origin must be refused with 403.
     let (_, noOrigHead) ← openPeer port (handshake (path := "/ws"))
     let badOrigHandshake :=
       "GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
         ++ "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n"
         ++ "Origin: https://evil.example\r\n\r\n"
     let (_, badOrigHead) ← openPeer port badOrigHandshake
+    let dupOrigHandshake :=
+      "GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+        ++ "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n"
+        ++ "Origin: https://app.example\r\nOrigin: https://evil.example\r\n\r\n"
+    let (_, dupOrigHead) ← openPeer port dupOrigHandshake
     -- Matching Origin succeeds; handler returning 503 closes socket cleanly; onClose cannot leak hub sub.
     let okHandshake :=
       "GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
@@ -678,6 +685,14 @@ def hardeningLive : Async (List (String × Bool)) := do
     Std.Async.sleep (.ofNat 100)
     let leakedSubs ← hub.subscriberCount "leaked"
     let roomSubs ← hub.subscriberCount "room"
+    -- Default standalone handler (`origin := .inherit`) must fail closed with 403.
+    let defaultHandler : WebSocket.Handler Unit Empty Empty := {
+      wants := (·.path == ["ws"])
+      onOpen := fun _ _ => .ok { state := () }
+      onMessage := fun _ _ _ => .ok ((), []) }
+    let defServer ← Http.serve (.websocket defaultHandler) { port := 0, cores := 1 }
+    let (_, defHead) ← openPeer defServer.port okHandshake
+    discard <| within 10000 defServer.stop
     -- Startup failure on an already-bound port must stop its Hub cleanly and leak zero FDs.
     let fdCount : IO Nat := do
       if System.Platform.isOSX || System.Platform.isWindows then return 0
@@ -694,8 +709,9 @@ def hardeningLive : Async (List (String × Bool)) := do
     let fdsAfter ← fdCount
     discard <| within 10000 running.stop
     return [
-      ("websocket: Origin policy refuses missing/cross-origin upgrades with 403 and accepts matching Origin",
+      ("websocket: Origin policy refuses missing/cross-origin/duplicate upgrades and standalone default fails closed",
         noOrigHead.startsWith "HTTP/1.1 403" && badOrigHead.startsWith "HTTP/1.1 403"
+          && dupOrigHead.startsWith "HTTP/1.1 403" && defHead.startsWith "HTTP/1.1 403"
           && okHead.startsWith "HTTP/1.1 101"),
       ("websocket: handler 503 closes socket without spinning and onClose runs before hub.leave",
         closed.isSome && leakedSubs == 0 && roomSubs == 0),
@@ -707,7 +723,8 @@ def hardeningLive : Async (List (String × Bool)) := do
     throw e
 
 /-- `App.routerWebsocket` serves a typed `Http.Router`, live query, `EdgeRoute`, and
-`WebSocket.Handler` on one port, sharing the store driver across cores. -/
+`WebSocket.Handler` on one port, sharing the store driver across cores and inheriting
+`router.auth.origin` for WebSocket CSWSH protection. -/
 def routerWsLive : Async (List (String × Bool)) := do
   let tbl : Db.Table :=
     { name := "rw_counter", columns := [{ name := "id", ty := .int }, { name := "n", ty := .int }], key := 1 }
@@ -733,6 +750,7 @@ def routerWsLive : Async (List (String × Bool)) := do
   let rCount : Http.Route Unit := .get (.seg "count")
   let rEdge : Http.Route Unit := .post (.seg "edge-inc")
   let router : Http.Router Unit Bool Int64 := {
+    auth := { origin := some "https://ws.example" }
     endpoints := [
       .liveQuery rCount fun () _ =>
         .ok (false, fun n _ => Http.Response.text s!"{n.toInt}")
@@ -760,15 +778,20 @@ def routerWsLive : Async (List (String × Bool)) := do
     { port := 0, cores := 4 }
   let port := running.port
   try
-    let (p, head) ← openPeer port (handshake (path := "/ws"))
+    let (_, missingOrigHead) ← openPeer port (handshake (path := "/ws"))
+    let okWsHandshake :=
+      "GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+        ++ "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n"
+        ++ "Origin: https://ws.example\r\n\r\n"
+    let (p, head) ← openPeer port okWsHandshake
     p.send .text "inc".toUTF8
     let got1 ← p.until (isText "ws=1")
     let edgeResp ← Http.Client.fetch port { method := .post, path := ["edge-inc"] }
     let countResp ← Http.Client.fetch port { method := .get, path := ["count"] }
     p.send .close (closePayload 1000 "done")
     discard <| within 10000 running.stop
-    return [("router+websocket: Router, liveQuery, EdgeRoute, and WebSocket share one store on one port",
-      head.startsWith "HTTP/1.1 101" && got1.isSome
+    return [("router+websocket: Router, liveQuery, EdgeRoute, and WebSocket share one store and inherit router.auth.origin",
+      missingOrigHead.startsWith "HTTP/1.1 403" && head.startsWith "HTTP/1.1 101" && got1.isSome
         && edgeResp.status == 200 && String.fromUTF8? edgeResp.body == some "edge=2"
         && countResp.status == 200 && String.fromUTF8? countResp.body == some "2"
         && (countResp.header? Http.Live.tokenHeader).isSome)]

@@ -138,6 +138,17 @@ def param? (r : Request) (key : String) : Option String :=
 def header? (r : Request) (name : String) : Option String :=
   headerValue? r.headers name
 
+/-- All values of headers named `name`, compared case-insensitively, in order. -/
+def headerValues (r : Request) (name : String) : List String :=
+  let low := name.toLower
+  r.headers.filterMap fun (k, v) => if k.toLower == low then some v else none
+
+/-- The value of header `name` iff it appears exactly once; `none` when absent or duplicated. -/
+def singleHeader? (r : Request) (name : String) : Option String :=
+  match r.headerValues name with
+  | [v] => some v
+  | _ => none
+
 def text? (r : Request) : Option String :=
   String.fromUTF8? r.body
 

@@ -48,11 +48,22 @@ def cookieTests : List (String × Bool) :=
     ("cookie: clearing sends an empty value that expires at once",
       (Response.empty.clearCookie { name := "session", value := "v", secure := false }).headers
         == [("set-cookie", "session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax")]),
-    ("origin: a request from another site is refused, one from here or a program passes",
+    ("cookie: __Host- requires Secure and Path=/, __Secure- and SameSite=None require Secure",
+      (Response.empty.setCookie { name := "__Host-s", value := "v", secure := false }).headers == []
+        && (Response.empty.setCookie { name := "__Host-s", value := "v", path := "/app" }).headers == []
+        && (Response.empty.setCookie { name := "__Secure-s", value := "v", secure := false }).headers == []
+        && (Response.empty.setCookie { name := "s", value := "v", secure := false, sameSite := .none }).headers == []
+        && (Response.empty.setCookie { name := "s", value := "v", secure := true, sameSite := .none }).headers
+          == [("set-cookie", "s=v; Path=/; HttpOnly; Secure; SameSite=None")]),
+    ("origin: a request from another site or with duplicate headers is refused, one from here or a program passes",
       let post (headers : List (String × String)) : Request :=
         { method := .post, path := [], headers }
       !(post [("origin", "https://evil.example")]).sameOrigin "http://127.0.0.1:8080"
         && !(post [("sec-fetch-site", "cross-site")]).sameOrigin "http://127.0.0.1:8080"
+        && !(post [("origin", "http://127.0.0.1:8080"), ("origin", "https://evil.example")]).sameOrigin
+          "http://127.0.0.1:8080"
+        && !(post [("sec-fetch-site", "same-origin"), ("sec-fetch-site", "cross-site")]).sameOrigin
+          "http://127.0.0.1:8080"
         && (post [("origin", "http://127.0.0.1:8080"), ("sec-fetch-site", "same-origin")]).sameOrigin
           "http://127.0.0.1:8080"
         && (post []).sameOrigin "http://127.0.0.1:8080") ]
