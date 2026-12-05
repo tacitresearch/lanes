@@ -4,6 +4,8 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
 import Lanes.Model
+import Lanes.Check
+import Lanes.Db.Check
 import LanesTests.JobContract
 
 /-! Tests for lightweight deterministic simulation testing (`Lanes/Check/Dst.lean`):

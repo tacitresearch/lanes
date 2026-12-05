@@ -8,7 +8,6 @@ public import Lanes.Web.Http.SigV4
 public import Lanes.Lib.Encoding.Base64
 public import Lanes.Services.S3.Xml
 public import Lanes.Web.Http.Client
-public import Lanes.Outside.ObjectStore
 
 /-!
 The S3 API as pure functions: an operation on a bucket as a signed call for the HTTP client,
@@ -366,26 +365,6 @@ def interpret (op : Op) (r : Response) : Answer :=
       | some page => .parts page
       | none => .unreadable
     else refusal r
-
-/-! ## As the model of an object store -/
-
-/-- The request `op` is in `Lanes.Outside.ObjectStore`'s model, for the operations it has: a
-conditional put, ranged get, and listing are not in it. -/
-def Op.modelled : Op → Option (ObjectStore.Request String ByteArray)
-  | .put key body _ false => some (.put key.val body)
-  | .get key none => some (.get key.val)
-  | .head key false => some (.head key.val)
-  | .delete key => some (.delete key.val)
-  | _ => none
-
-def Answer.modelled : Answer → Option (ObjectStore.Answer ByteArray)
-  | .stored _ => some .stored
-  | .object _ body => some (.found body)
-  | .found _ => some .present
-  | .missing => some .missing
-  | .deleted => some .deleted
-  | .refused .. | .unreadable => some .refused
-  | _ => none
 
 /-! ## Links for a browser -/
 

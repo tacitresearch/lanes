@@ -6,7 +6,6 @@ module
 
 public import Std.Net.Addr
 public import Lanes.Lib.Encoding.Digits
-public import Lanes.Proof.List.Basic
 
 /-!
 IP addresses and prefixes as Go's `net/netip` reads and writes them: IPv4 in dotted decimal with
@@ -23,6 +22,34 @@ and an IPv4-mapped address as `::ffff:a.b.c.d` (§5). `parse (print a) = some a`
 @[expose] public section
 
 namespace Lanes.Ip
+
+private theorem mapM_some {α β : Type} {f : α → Option β} {g : α → β} :
+    ∀ {l : List α}, (∀ x ∈ l, f x = some (g x)) → l.mapM f = some (l.map g)
+  | [], _ => rfl
+  | x :: l, h => by
+    rw [List.mapM_cons, h x List.mem_cons_self,
+      mapM_some fun y hy => h y (List.mem_cons_of_mem _ hy)]
+    rfl
+
+private theorem mem_intercalate {α : Type} {sep : List α} {ls : List (List α)} {x : α}
+    (h : x ∈ sep.intercalate ls) : x ∈ sep ∨ ∃ l ∈ ls, x ∈ l := by
+  match ls with
+  | [] => cases h
+  | [l] => exact .inr ⟨l, by simp, by simpa using h⟩
+  | l :: l' :: rest =>
+    rw [List.intercalate_cons_cons] at h
+    simp only [List.mem_append] at h
+    rcases h with (h | h) | h
+    · exact .inr ⟨l, by simp, h⟩
+    · exact .inl h
+    · rcases mem_intercalate h with h | ⟨m, hm, hx⟩
+      · exact .inl h
+      · exact .inr ⟨m, List.mem_cons_of_mem _ hm, hx⟩
+
+private theorem mem_intercalate_of_two_le {α : Type} {sep : List α} {ls : List (List α)} {x : α}
+    (hx : x ∈ sep) (h : 2 ≤ ls.length) : x ∈ sep.intercalate ls := by
+  match ls, h with
+  | _ :: _ :: _, _ => rw [List.intercalate_cons_cons]; simp [hx]
 
 open Digits
 

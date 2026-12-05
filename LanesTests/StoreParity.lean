@@ -6,6 +6,7 @@ import Lanes
 import Lanes.Services.Postgres
 import Lanes.Services.Redis
 import Lanes.Services.S3
+import Lanes.Services.S3.Model
 import Lanes.Services.Sqlite.IO.Database
 import LanesTests.PostgresLive
 import LanesTests.Sqlite.Store

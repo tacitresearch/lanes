@@ -3,9 +3,12 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
+import Lanes.Model
+import Lanes.Check
+import Lanes.Outside.Basic
 
 /-!
-The reader of the environment (`Lanes/Outside/Environment.lean`): every problem at once, no
+The reader of the environment (`Lanes/Lib/Environment.lean`): every problem at once, no
 secret shown, defaults listed, and an application model-checked under each of several
 configurations. Live, `Environment.load` reads the process's environment.
 -/

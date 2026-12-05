@@ -9,7 +9,7 @@ public import Lanes.Web.IO.Store
 public import Lanes.Db.Jobs
 public import Lanes.Db.Worker
 public import Lanes.Lib.Crypto.Random
-public import Lanes.Outside.IO.Clock
+public import Lanes.Runtime.IO.Clock
 public import Lanes.Web.IO.Ops
 public import Std.Sync.Channel
 

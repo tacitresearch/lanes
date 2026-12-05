@@ -8,7 +8,6 @@ public import Lanes.Services.S3.Basic
 public import Lanes.Services.S3.IO.Credentials
 public import Lanes.Services.S3.IO.Client
 public import Lanes.Services.S3.Multipart
-public import Lanes.Services.S3.MultipartModel
 public import Lanes.Services.S3.Post
 public import Lanes.Services.S3.Xml
 

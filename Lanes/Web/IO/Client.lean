@@ -6,7 +6,7 @@ module
 
 public import Std.Async
 public import Lanes.Runtime.IO.Log
-public import Lanes.Outside.IO.Environment
+public import Lanes.Runtime.IO.Environment
 public import Lanes.Web.Http.Client
 public import Lanes.Lib.Net.IO.Deadline
 public import Lanes.Lib.Net.IO.Pool

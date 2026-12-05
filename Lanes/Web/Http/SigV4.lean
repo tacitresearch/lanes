@@ -8,7 +8,7 @@ public import Lanes.Web.Http.Wire
 public import Lanes.Lib.Crypto.Native
 public import Lanes.Lib.Time.Format
 public import Lanes.Data.Secret
-public import Lanes.Outside.Environment
+public import Lanes.Lib.Environment
 
 /-!
 Signature Version 4: how a request to an AWS API, or to a store that speaks the S3 API, says who

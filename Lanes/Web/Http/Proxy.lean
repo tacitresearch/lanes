@@ -8,7 +8,7 @@ public import Lanes.Web.Http.Wire
 public import Lanes.Lib.Net.Url
 public import Lanes.Lib.Encoding.Base64
 public import Lanes.Data.Secret
-public import Lanes.Outside.Environment
+public import Lanes.Lib.Environment
 
 /-!
 Pure HTTP `CONNECT` proxy configuration, URL and `NO_PROXY` parsing, target routing, `CONNECT`
