@@ -205,6 +205,32 @@ def mapResponse {Q A : Type} (f : Response → Response) : Action Q A → Action
   | .liveQuery q render w => .liveQuery q (fun res live => f (render res live)) w
   | .txn q render => .txn q fun res => f (render res)
 
+def liftResult {A₁ A₂ : Type} (fromA : A₂ → Option A₁)
+    (render : Db.Result A₁ → Response) : Db.Result A₂ → Response
+  | .committed a =>
+    match fromA a with
+    | some a₁ => render (.committed a₁)
+    | none => Response.text "internal server error\n" 500
+  | .failed e => render (.failed e)
+  | .unknown => render .unknown
+
+/-- Lift an `Action` across store types `(Q₁, A₁) → (Q₂, A₂)`. -/
+def map {Q₁ A₁ Q₂ A₂ : Type} (toQ : Q₁ → Q₂) (fromA : A₂ → Option A₁) :
+    Action Q₁ A₁ → Action Q₂ A₂
+  | .respond r => .respond r
+  | .query q render => .query (toQ q) (liftResult fromA render)
+  | .liveQuery q render w =>
+    .liveQuery (toQ q) (fun res live => liftResult fromA (fun r => render r live) res) w
+  | .txn q render => .txn (toQ q) (liftResult fromA render)
+
+/-- Embed an action into the left branch of a composed store (`Handler.sum` / `Program.combine`). -/
+def mapLeft {Q₁ A₁ Q₂ A₂ : Type} : Action Q₁ A₁ → Action (Q₁ ⊕ Q₂) (A₁ ⊕ A₂) :=
+  map Sum.inl fun | .inl a => some a | .inr _ => none
+
+/-- Embed an action into the right branch of a composed store (`Handler.sum` / `Program.combine`). -/
+def mapRight {Q₁ A₁ Q₂ A₂ : Type} : Action Q₂ A₂ → Action (Q₁ ⊕ Q₂) (A₁ ⊕ A₂) :=
+  map Sum.inr fun | .inr a => some a | .inl _ => none
+
 end Action
 
 /-- Default response for a failed or unknown store call. -/
@@ -410,6 +436,41 @@ def static {U Q A : Type} (assets : List Static.Asset) : Endpoint U Q A where
   bypassContext := true
   match? req := (Static.serve assets req).map fun resp _ _ => .respond resp
 
+/-- Strip fixed leading path segments `segs`, returning the remaining path if `segs` is a prefix. -/
+def stripPrefix : List String → List String → Option (List String)
+  | [], path => some path
+  | s :: segs, p :: rest => if s == p then stripPrefix segs rest else none
+  | _ :: _, [] => none
+
+/-- Require `segs` at the start of `request.path` before matching `ep` against the remaining
+segments. Preserves `policy`, `bypassContext`, `isLive`, and the full `Ctx` passed to `ep`. -/
+def prefixPath {U Q A : Type} (segs : List String) (ep : Endpoint U Q A) : Endpoint U Q A where
+  policy := ep.policy
+  bypassContext := ep.bypassContext
+  isLive := ep.isLive
+  match? req := (stripPrefix segs req.path).bind fun rest => ep.match? { req with path := rest }
+
+/-- Require one fixed leading path segment `seg` before matching `ep`. -/
+def pre {U Q A : Type} (seg : String) (ep : Endpoint U Q A) : Endpoint U Q A :=
+  ep.prefixPath [seg]
+
+/-- Lift an endpoint across store types `(Q₁, A₁) → (Q₂, A₂)`, preserving `policy`,
+`bypassContext`, and `isLive`. -/
+def map {U Q₁ A₁ Q₂ A₂ : Type} (toQ : Q₁ → Q₂) (fromA : A₂ → Option A₁)
+    (ep : Endpoint U Q₁ A₁) : Endpoint U Q₂ A₂ where
+  policy := ep.policy
+  bypassContext := ep.bypassContext
+  isLive := ep.isLive
+  match? req := (ep.match? req).map fun fn ctx auth => (fn ctx auth).map toQ fromA
+
+/-- Embed an endpoint into the left branch of a composed store (`Handler.sum` / `Program.combine`). -/
+def mapLeft {U Q₁ A₁ Q₂ A₂ : Type} (ep : Endpoint U Q₁ A₁) : Endpoint U (Q₁ ⊕ Q₂) (A₁ ⊕ A₂) :=
+  ep.map Sum.inl fun | .inl a => some a | .inr _ => none
+
+/-- Embed an endpoint into the right branch of a composed store (`Handler.sum` / `Program.combine`). -/
+def mapRight {U Q₁ A₁ Q₂ A₂ : Type} (ep : Endpoint U Q₂ A₂) : Endpoint U (Q₁ ⊕ Q₂) (A₁ ⊕ A₂) :=
+  ep.map Sum.inr fun | .inr a => some a | .inl _ => none
+
 end Endpoint
 
 /-- A complete typed web router over authentication user `U` and store calls `Q → A`. -/
@@ -421,6 +482,16 @@ structure Router (U Q A : Type) where
   cors : Option Cors.Config := none
 
 namespace Router
+
+/-- Append additional endpoints (matched after existing ones). -/
+def addEndpoints {U Q A : Type} (router : Router U Q A) (eps : List (Endpoint U Q A)) :
+    Router U Q A :=
+  { router with endpoints := router.endpoints ++ eps }
+
+/-- Mount endpoints under fixed leading path segments `segs` (matched after existing ones). -/
+def mount {U Q A : Type} (router : Router U Q A) (segs : List String)
+    (eps : List (Endpoint U Q A)) : Router U Q A :=
+  router.addEndpoints (eps.map (Endpoint.prefixPath segs))
 
 /-- First endpoint matching `request`, if any. -/
 def findEndpoint {U Q A : Type} (router : Router U Q A) (request : Request) :

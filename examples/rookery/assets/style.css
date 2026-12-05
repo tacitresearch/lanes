@@ -1,0 +1,39 @@
+body {
+  font-family: system-ui, sans-serif;
+  max-width: 40rem;
+  margin: 2rem auto;
+  padding: 0 1rem;
+  line-height: 1.4;
+  color: #222;
+}
+
+nav {
+  display: flex;
+  gap: 1rem;
+  align-items: center;
+  border-bottom: 1px solid #ddd;
+  padding-bottom: 0.5rem;
+}
+
+article {
+  border-bottom: 1px solid #eee;
+  padding: 0.5rem 0;
+}
+
+.meta {
+  color: #777;
+  font-size: 0.85rem;
+}
+
+.error {
+  color: #b00;
+}
+
+textarea {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+form {
+  margin: 0.5rem 0;
+}

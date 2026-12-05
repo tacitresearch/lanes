@@ -10,11 +10,7 @@ open scoped Lanes.Html
 /-! ## Views -/
 
 def style : String :=
-  "body{font-family:system-ui,sans-serif;max-width:40rem;margin:2rem auto;padding:0 1rem;" ++
-  "line-height:1.4;color:#222}nav{display:flex;gap:1rem;align-items:center;" ++
-  "border-bottom:1px solid #ddd;padding-bottom:.5rem}article{border-bottom:1px solid #eee;" ++
-  "padding:.5rem 0}.meta{color:#777;font-size:.85rem}.error{color:#b00}" ++
-  "textarea{width:100%;box-sizing:border-box}form{margin:.5rem 0}"
+  include_str "../../assets/style.css"
 
 def assets : List Static.Asset :=
   [Static.Asset.ofText ["style.css"] style]

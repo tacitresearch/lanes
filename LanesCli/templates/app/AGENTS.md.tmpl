@@ -91,12 +91,17 @@ apart (see `docs/APP_LAYOUT.md` in Lanes):
 
 - `{{Name}}/Domain.lean`: the domain logic. Tables (`lanes_data`), queries, `Txn` handler,
   `queries`, `Request.kind`, and migrations. Pure: no IO, no HTML, and no theorems. When this
-  grows past ~150 lines, extract `{{Name}}/Schema.lean` and split into `{{Name}}/Domain/*.lean`.
+  grows past ~150 lines, extract `{{Name}}/Schema.lean` and split into `{{Name}}/Domain/*.lean`
+  (composed with `Db.Program.combine`). Put background workers and outbox consumers in
+  `{{Name}}/Jobs.lean`.
 - `{{Name}}/Web.lean`: the HTTP edge. Typed `Http.Router`, auth scheme, HTML views, and `start`
-  over any `Http.WebStore`. Split into `{{Name}}/Web/{Auth,Views,Router}.lean` and
-  `{{Name}}/Serve.lean` as routes grow; put external API clients in `{{Name}}/Services/`.
+  over any `Http.WebStore`. Split into `{{Name}}/Web/{Auth,Layout,Views,Router}.lean` (using
+  `Endpoint.mapLeft`/`mapRight` and `Router.mount`) and `{{Name}}/Serve.lean` as routes grow; put
+  external API clients in `{{Name}}/Services/` and static CSS/JS in `assets/` (`include_str` +
+  `[[input_dir]]` in `lakefile.toml`).
 - `Proofs/Domain.lean` and `Proofs/Axioms.lean`: all theorems and their axiom gate, in a separate
-  Lake library (`Proofs`). Split into `Proofs/{Invariants,Domain,Web}.lean` mirroring features.
+  Lake library (`Proofs`). Split into `Proofs/{Invariants,Domain,Web}.lean` mirroring features,
+  composing modular invariants with `Db.Preserves.sum` and `Db.Preserves.and`.
 - `Test/Main.lean`: `Db.checkModel`, counterexample search (`Find`), pure `Http.RouterLoopback`
   tests, proof axiom gate build, and live HTTP tests in memory and on PostgreSQL when
   `LANES_POSTGRES` names one. Split into `Test/{Model,Web,Live}.lean` and `Test/Fakes/` as the
@@ -109,8 +114,8 @@ apart (see `docs/APP_LAYOUT.md` in Lanes):
   `serve` a `Sqlite.Database.open path` (`Lanes/Services/README.md`).
 - `Dockerfile`: multi-stage production container image building the binary and running `/healthz`.
 
-Import DAG (enforced by `lanes lint`): `Schema` → `Domain` → `Web` → `Serve` → `Main`. Executable
-code imports `Lanes`, and only `Main.lean` and `Test/` import `Lanes.Services.Postgres`. Proof
-files live in `Proofs/` and import `Lanes.Semantics`; tests and fakes live in `Test/` and import
-`Lanes.Testing`. Neither `Main.lean` nor `{{Name}}/` imports `Proofs/` or `Test/`, so the binary
-links no proof or test code and a broken proof does not stop the checks.
+Import DAG (enforced by `lanes lint`): `Schema` → `Domain` → `Jobs` / `Web` → `Serve` → `Main`.
+Executable code imports `Lanes`, and only `Main.lean` and `Test/` import `Lanes.Services.Postgres`.
+Proof files live in `Proofs/` and import `Lanes.Semantics`; tests and fakes live in `Test/` and
+import `Lanes.Testing`. Neither `Main.lean` nor `{{Name}}/` imports `Proofs/` or `Test/`, so the
+binary links no proof or test code and a broken proof does not stop the checks.
