@@ -6,7 +6,7 @@ module
 
 public import Lanes.Web.Http.SigV4
 public import Lanes.Lib.Time.IO.Clock
-public import Lanes.Outside.IO.Environment
+public import Lanes.Runtime.IO.Environment
 
 /-!
 Signature Version 4's IO: the time a signature names, from the wall clock, and keys from the

@@ -9,7 +9,7 @@ public import Lanes.Outside.Basic
 /-!
 # Clocks
 
-A system asks the time with an output and is told with an input (`Lanes/Outside/IO/Clock.lean`
+A system asks the time with an output and is told with an input (`Lanes/Runtime/IO/Clock.lean`
 is the adapter). Two models of what it may be told:
 
 - `Clock.outside`, a monotonic clock: never a time earlier than one it gave

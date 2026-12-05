@@ -1,4 +1,6 @@
 import Rookery.Domain
+import Lanes.Check
+import Lanes.Db.Check
 import Lanes.Testing
 /-!
 # Model checks, the router, and rookery on PostgreSQL

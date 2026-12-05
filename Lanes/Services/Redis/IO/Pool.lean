@@ -6,7 +6,7 @@ module
 
 public import Lanes.Services.Redis.IO.Client
 public import Lanes.Lib.Net.IO.Pool
-public import Lanes.Outside.Rpc
+public import Lanes.Data.Rpc
 
 /-! # Redis connection pool (backed by `Lanes.Pool.Runner`) and RPC adapter -/
 

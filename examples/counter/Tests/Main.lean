@@ -1,4 +1,6 @@
 import Lanes
+import Lanes.Check
+import Lanes.Db.Check
 import Lanes.Testing
 import Counter.Web
 import Lanes.Services.Postgres

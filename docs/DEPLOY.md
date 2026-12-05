@@ -158,7 +158,7 @@ server ← Http.serve (.router started router)
 ## Configuration, from the environment
 
 What `lanes new` writes reads its variables once, at the start, with `setup` in `Main.lean`, a
-reader of the environment (`Lanes/Outside/Environment.lean`). A variable that is not valid, or
+reader of the environment (`Lanes/Lib/Environment.lean`). A variable that is not valid, or
 required and unset, stops the start, and every such variable is listed at once; a secret's
 value is never shown. `Environment.describe setup` lists the variables, each with its text and its default.
 

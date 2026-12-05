@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
+public import Lanes.Data.Rpc
 public import Lanes.Model.Outside
 
 /-! Unified Signature-free RPC call/reply/server lifting to `Outside` and `Rpc.Port` trace interface. -/
@@ -11,19 +12,6 @@ public import Lanes.Model.Outside
 @[expose] public section
 
 namespace Lanes.Model.Rpc
-
-/-- An outbound RPC call with caller-chosen id, deadline, and request payload. -/
-structure Call (Q : Type) where
-  id : Nat
-  deadline_ms : Nat
-  request : Q
-  deriving DecidableEq, Repr, Hashable
-
-/-- An RPC reply: either an answer or `unknown` (e.g. timeout: effect may or may not have occurred). -/
-inductive Reply (A : Type) where
-  | answer (a : A)
-  | unknown
-  deriving DecidableEq, Repr, Hashable
 
 /-- Pure model of a remote service: tracks state across calls, answers, and unsolicited events. -/
 structure Server (S Q A E : Type) where

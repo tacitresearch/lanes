@@ -31,7 +31,7 @@ gives the first two results. `Search.Inv` says that the stored states are closed
 steps taken from those already expanded; when nothing is left to expand, they contain every
 reachable state up to `==` (`Search.Closed.stored`).
 
-`Lanes.Model.CheckBridge` lifts `Check.Model` results to `Lanes.Model.Spec`.
+`Lanes.Check.BridgeSound` lifts `Check.Model` results to `Lanes.Model.Spec`.
 -/
 
 @[expose] public section

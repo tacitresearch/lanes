@@ -2,6 +2,8 @@
 Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
+import Std.Data.HashMap
+import Std.Data.HashSet
 import LanesCli.Generated
 import LanesCli.Layers
 import LanesCli.Seams
@@ -515,34 +517,61 @@ def checkC (root file : System.FilePath) (trusted : List String) : List Finding 
     "C in a file that TRUSTED.md does not list with its line count, or as third-party with its checksum"⟩]
 
 /-- `layering`, in Lanes itself (a project with `Lanes.lean` and `LanesCli/Layers.lean`): each
-module of `Lanes/` is in a package of `Layers.homes`, and imports modules of Lanes only from that
-package and the packages it requires. -/
+module of `Lanes/` is in a package of `Layers.homes`, imports modules of Lanes only from that
+package and the packages it requires, and no production entrypoint (`Layers.productionEntries`)
+transitively reaches a verification (`model`, `check`, `proofs`) or `testing` module. -/
 def checkLayers (root : System.FilePath) (files : Array System.FilePath) : IO (List Finding) := do
   unless ← isLanesRepo root do return []
   let ours := files.toList.filterMap fun file =>
     let relative := relativeTo root file
     if relative == "Lanes.lean" || relative.startsWith "Lanes/" then some relative else none
   let mut findings : List Finding := []
+  let mut edges : Std.HashMap String (List (Nat × String × String)) := {}
   for path in ours do
+    let code := stripCommentsAndStrings (← IO.FS.readFile (root / path))
+    let mut deps : List (Nat × String × String) := []
+    for (text, k) in (code.splitOn "\n").zipIdx do
+      if let some module := Layers.imported? text then
+        let target := Layers.pathOf module
+        if ours.contains target then
+          deps := deps ++ [(k + 1, module, target)]
+    edges := edges.insert path deps
     match Layers.home? path with
     | none =>
       findings := findings ++ [⟨path, 1, "layering",
         "in no package: give it one in `LanesCli/Layers.lean`"⟩]
     | some p =>
-      let code := stripCommentsAndStrings (← IO.FS.readFile (root / path))
-      for (text, k) in (code.splitOn "\n").zipIdx do
-        if let some module := Layers.imported? text then
-          let target := Layers.pathOf module
-          if let some q := if ours.contains target then Layers.home? target else none then
-            unless p.mayImport q do
-              findings := findings ++ [⟨path, k + 1, "layering",
-                if q == .services then
-                  s!"`{module}` is a service, and the core never imports a service: move what "
-                    ++ "the core needs into a shape of `Lanes/Outside/`, or pass it in"
-                else
-                  s!"`{module}` is in {q.name}, which {p.name} does not require: move what it "
-                    ++ "needs down, or what imports it up, or pass it in "
-                    ++ "(`LanesCli/Layers.lean`)"⟩]
+      for (line, module, target) in deps do
+        if let some q := Layers.home? target then
+          unless p.mayImport q do
+            findings := findings ++ [⟨path, line, "layering",
+              if q == .services then
+                s!"`{module}` is a service, and the core never imports a service: move what "
+                  ++ "the core needs into a shape of `Lanes/Outside/`, or pass it in"
+              else
+                s!"`{module}` is in {q.name}, which {p.name} does not require: move what it "
+                  ++ "needs down, or what imports it up, or pass it in "
+                  ++ "(`LanesCli/Layers.lean`)"⟩]
+  -- Transitive production-closure gate: serving binaries importing `Lanes` or a production
+  -- service entrypoint must never reach verification (`model`, `check`, `proofs`) or `testing`.
+  for entry in Layers.productionEntries do
+    if ours.contains entry then
+      let mut visited : Std.HashSet String := {}
+      let mut work : List (String × List String) := [(entry, [entry])]
+      while !work.isEmpty do
+        match work with
+        | [] => break
+        | (cur, chain) :: rest =>
+          work := rest
+          if visited.contains cur then continue
+          visited := visited.insert cur
+          for (line, module, target) in edges.getD cur [] do
+            if Layers.isVerificationOrTest target then
+              findings := findings ++ [⟨cur, line, "layering",
+                s!"production entrypoint `{entry}` transitively reaches verification/test module "
+                  ++ s!"`{module}` via `{" -> ".intercalate (chain ++ [target])}`"⟩]
+            else unless visited.contains target do
+              work := (target, chain ++ [target]) :: work
   return findings
 
 /-! ## Paths that docs cite -/

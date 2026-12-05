@@ -6,8 +6,6 @@ module
 
 public import Lanes.Lib.Encoding.Json.Classes
 public import Lanes.Lib.Encoding.Fields
-public import Lanes.Lib.Encoding.Json.BasicSound
-public import Lanes.Proof.List.Basic
 
 /-!
 # What `lanes_data` derives JSON with
@@ -35,6 +33,21 @@ constructor with arguments as an object always. What Lean writes reads back here
 @[expose] public section
 
 namespace Lanes.Json
+
+private theorem filter_key_eq_singleton {α γ : Type} [BEq γ] [LawfulBEq γ] {f : α → γ} :
+    ∀ {l : List α}, (l.map f).Nodup → ∀ {p : α}, p ∈ l → l.filter (fun q => f q == f p) = [p]
+  | [], _, _, hp => by simp at hp
+  | a :: l, h, p, hp => by
+    rw [List.map_cons, List.nodup_cons] at h
+    rcases List.mem_cons.mp hp with rfl | hp
+    · rw [List.filter_cons_of_pos (by simp), List.filter_eq_nil_iff.mpr]
+      intro q hq hfq
+      exact h.1 (List.mem_map.mpr ⟨q, hq, by simpa using hfq⟩)
+    · have hne : (f a == f p) = false := by
+        rw [beq_eq_false_iff_ne]
+        intro e
+        exact h.1 (e ▸ List.mem_map_of_mem hp)
+      rw [List.filter_cons_of_neg (by simp [hne]), filter_key_eq_singleton h.2 hp]
 
 /-- An encoding with its laws, from which the instances are made. -/
 structure Codec (α : Type) where

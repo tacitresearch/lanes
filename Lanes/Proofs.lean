@@ -5,10 +5,26 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes
+public import Lanes.Model
+public import Lanes.Check
+public import Lanes.Check.BridgeSound
 public import Lanes.Check.DstSound
 public import Lanes.Check.FingerprintSound
 public import Lanes.Check.LassoSound
 public import Lanes.Check.SearchSound
+public import Lanes.Outside.Basic
+public import Lanes.Outside.Cache
+public import Lanes.Outside.Clock
+public import Lanes.Outside.Effects.Basic
+public import Lanes.Outside.Events
+public import Lanes.Outside.Idempotent
+public import Lanes.Outside.ObjectStore
+public import Lanes.Outside.PubSub
+public import Lanes.Outside.Rpc
+public import Lanes.Proof.List
+public import Lanes.Db.Model
+public import Lanes.Db.Contract
+public import Lanes.Db.WorkerModel
 public import Lanes.Db.Sound
 public import Lanes.Db.ContractSound
 public import Lanes.Db.LiveSound
@@ -56,9 +72,9 @@ public import Lanes.Web.Http.CorsSound
 public import Lanes.Web.Http.WireSound
 
 /-!
-The framework's soundness theorems: what the kernel, the cores, joins, the checker, the HTTP
-reader and server, HTML, tokens, JSON, URLs and media types are proved to do. `import Lanes`
-leaves them out so that an application builds and imports less; a proof that cites one imports
-this, and `Lanes.Semantics` imports it. It imports only `Std`. The services' soundness theorems
-are imported by `Lanes.Services`.
+The framework's soundness theorems, verification models, and proof helpers: what the kernel, the
+checker, the database store and worker, the HTTP reader and server, HTML, tokens, JSON, URLs, and
+media types are proved to do. `import Lanes` leaves them out so that serving binaries stay lean;
+proof files import `Lanes.Proofs` or `Lanes.Semantics`. The services' soundness theorems are
+imported by `Lanes.Services`.
 -/

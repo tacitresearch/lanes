@@ -60,16 +60,18 @@ jobs:
         run: |
           rm -rf .lake/build
           lake build --wfail \
-            Lanes Lanes:static \
-            LanesAead LanesAead:static \
+            LanesLib LanesLib:static \
             LanesDb LanesDb:static \
             LanesWeb LanesWeb:static \
+            Lanes Lanes:static \
+            LanesModel LanesModel:static \
             LanesCheck LanesCheck:static \
+            LanesProofs LanesProofs:static \
             LanesTesting LanesTesting:static \
             LanesServices LanesServices:static \
             LanesSqlite LanesSqlite:static \
             LanesCli LanesCli:static \
-            lanes Lanes.Proofs Lanes.Semantics
+            lanes
       - name: Pack and upload release archive
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

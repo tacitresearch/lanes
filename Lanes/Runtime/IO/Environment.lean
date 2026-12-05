@@ -4,10 +4,10 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Lanes.Outside.Environment
+public import Lanes.Lib.Environment
 
 /-!
-A reader of the environment (`Lanes/Outside/Environment.lean`) run on the process's: each
+A reader of the environment (`Lanes/Lib/Environment.lean`) run on the process's: each
 variable it asks for is read with `IO.getEnv`, empty as unset, through the same `Reader.runM` as
 the model. Read once, at start, and passed on.
 -/

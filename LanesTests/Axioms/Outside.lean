@@ -109,7 +109,7 @@ import Lanes.Semantics
 /-- info: 'Lanes.Cache.read_sent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Cache.read_sent
 
--- Lanes.Outside.Environment
+-- Lanes.Lib.Environment
 /-- info: 'Lanes.Environment.Reader.run_bind' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Environment.Reader.run_bind
 

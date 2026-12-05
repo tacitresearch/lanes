@@ -75,56 +75,65 @@ target aead pkg : FilePath := do
   buildO (pkg.buildDir / "native" / "aead.o") (src.zipWith (fun c _ => c) abi)
     #["-isystem", (← getLeanIncludeDir).toString, "-I", (pkg.dir / "native").toString] cFlags
 
+/-- Lean production umbrella (`LanesLib` + `LanesDb` + `LanesWeb`): zero checker, verification
+model, or proof code. Declared before the `Lanes.*` sub-libraries because Lake's `Package.findModule?`
+searches `leanLibs` in reverse (`findSomeRev?`), so each sub-library below claims its own subtree. -/
 @[default_target]
 lean_lib Lanes where
-  -- Core, umbrella, proofs, and optional stdlib modules; `LanesAead`, `LanesDb`, `LanesWeb`,
-  -- `LanesCheck`, `LanesTesting`, `LanesServices`, and `LanesSqlite` below claim their own
-  -- subtrees so `live.js` only invalidates `LanesWeb` and optional C (`aead`, `sqlite`) is only
-  -- linked when imported.
-  roots := #[`Lanes, `Lanes.Proofs, `Lanes.Semantics,
-    `Lanes.Lib.Encoding.Csv, `Lanes.Lib.Encoding.CsvSound,
-    `Lanes.Lib.Encoding.Base32,
-    `Lanes.Lib.Crypto.Hkdf]
+  roots := #[`Lanes]
+  globs := #[.one `Lanes]
+
+/-- Pure stdlib, data declarations, encodings, crypto, networking, time, and environment (`Lanes/Data/`, `Lanes/Lib/`). -/
+@[default_target]
+lean_lib LanesLib where
+  roots := #[`Lanes.Data, `Lanes.Lib]
+  globs := #[.submodules `Lanes.Data, .submodules `Lanes.Lib]
   moreLinkObjs :=
-    if System.Platform.isWindows then #[native, tls, verify, loop, wepoll]
-    else #[native, tls, verify, loop]
+    if System.Platform.isWindows then #[native, tls, verify, aead, loop, wepoll]
+    else #[native, tls, verify, aead, loop]
   moreLinkArgs := if System.Platform.isWindows then #["-lws2_32", "-lcrypt32"] else #[]
 
-/-- Authenticated encryption (`native/aead.c`), linked only when `Lanes.Lib.Crypto.Aead` is imported. -/
-@[default_target]
-lean_lib LanesAead where
-  roots := #[`Lanes.Lib.Crypto.Aead]
-  moreLinkObjs := #[aead]
-
-/-- Typed database semantics, transactions, queries, and proofs (`Lanes/Db/`). -/
+/-- Typed database layer: transactions, queries, migrations, jobs, live watches, and store interface (`Lanes/Db/`). -/
 @[default_target]
 lean_lib LanesDb where
+  roots := #[`Lanes.Db]
   globs := #[.submodules `Lanes.Db]
 
-/-- HTTP, HTML, live routes, and web IO (`Lanes/Web/`), the sole owner of `@/liveScript`. -/
+/-- HTTP, HTML, auth, live routes, and runtime/web IO (`Lanes/Runtime/`, `Lanes/Web/`), the sole owner of `@/liveScript`. -/
 @[default_target]
 lean_lib LanesWeb where
-  globs := #[.submodules `Lanes.Web]
+  roots := #[`Lanes.Runtime, `Lanes.Web]
+  globs := #[.submodules `Lanes.Runtime, .submodules `Lanes.Web]
   needs := #[`@/liveScript]
 
-/-- Model checker and seeded random explorer (`Lanes/Check/`). -/
-@[default_target]
-lean_lib LanesCheck where
-  globs := #[.submodules `Lanes.Check]
-
-/-- Unified verification kernel: `Spec`, `Process`, `Outside`, `Rpc`, and `Check.Model` bridge (`Lanes/Model/`). -/
+/-- Unified verification kernel and outside service/platform models (`Lanes/Model/`, `Lanes/Outside/`). -/
 @[default_target]
 lean_lib LanesModel where
-  globs := #[.andSubmodules `Lanes.Model]
+  roots := #[`Lanes.Model, `Lanes.Outside]
+  globs := #[.andSubmodules `Lanes.Model, .submodules `Lanes.Outside]
+
+/-- Model checker, lasso liveness, DST, and `Process` bridges (`Lanes/Check/`). -/
+@[default_target]
+lean_lib LanesCheck where
+  roots := #[`Lanes.Check]
+  globs := #[.andSubmodules `Lanes.Check]
+
+/-- Shared proof helpers and framework proof/semantics umbrellas (`Lanes/Proof/`, `Lanes.Proofs`, `Lanes.Semantics`). -/
+@[default_target]
+lean_lib LanesProofs where
+  roots := #[`Lanes.Proofs, `Lanes.Semantics, `Lanes.Proof]
+  globs := #[.one `Lanes.Proofs, .one `Lanes.Semantics, .submodules `Lanes.Proof]
 
 /-- Testing kit and counterexample search (`Lanes/Testing/`), never linked in serving binaries. -/
 @[default_target]
 lean_lib LanesTesting where
+  roots := #[`Lanes.Testing]
   globs := #[.andSubmodules `Lanes.Testing]
 
 /-- Opt-in external service clients and models (`Postgres`, `Redis`, `S3`, `Oidc`). -/
 @[default_target]
 lean_lib LanesServices where
+  roots := #[`Lanes.Services]
   globs := #[.one `Lanes.Services, .andSubmodules `Lanes.Services.Postgres,
     .andSubmodules `Lanes.Services.Redis, .andSubmodules `Lanes.Services.S3,
     .andSubmodules `Lanes.Services.Oidc]
@@ -149,8 +158,10 @@ target sqliteBinding pkg : FilePath := do
     cFlags
 
 /-- The SQLite service, a library of its own so that only a program that imports a module of
-`Lanes.Services.Sqlite` builds and links SQLite. -/
+`Lanes.Services.Sqlite` builds and links SQLite. Declared after `LanesServices` because Lake's
+`Package.findModule?` searches `leanLibs` in reverse (`findSomeRev?`). -/
 lean_lib LanesSqlite where
+  roots := #[`Lanes.Services.Sqlite]
   globs := #[.submodules `Lanes.Services.Sqlite]
   moreLinkObjs := #[sqliteBinding, sqliteAmalgamation]
 

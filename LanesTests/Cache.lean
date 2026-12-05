@@ -3,6 +3,8 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
+import Lanes.Check
+import Lanes.Outside.Cache
 
 /-!
 The cache model (`Lanes/Outside/Cache.lean`) in front of a store, read through: a reader gets

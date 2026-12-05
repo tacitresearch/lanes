@@ -4,7 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Lanes.Db.Contract
+public import Lanes.Db.Call
 public import Lanes.Db.Program
 public import Lanes.Db.Version
 public import Std.Async

@@ -195,13 +195,15 @@ the axiom gate that lists its theorems.
   through outputs and inputs. An adapter is a model of the outside (`Outside`) and an IO shell that
   only performs. `Lanes/Outside/`, `Lanes/Web/IO/Client.lean`,
   `Lanes/Web/Http/Wire.lean`. Gate: `LanesTests/Axioms/Outside.lean`.
-- **The core and the services**: the core is what `import Lanes` gives. A service is a universal
-  infrastructure driver, with its model and its oracle when it is checked. `Lanes/Services/`,
-  `Lanes/Services/README.md`, `LanesCli/Layers.lean`.
+- **The core and the services**: the lean production core is what `import Lanes` gives (`LanesLib`
+  + `LanesDb` + `LanesWeb`, with zero `LanesModel`, `LanesCheck`, `LanesProofs`, or `LanesTesting`
+  code). A service is a universal infrastructure driver, with its model and its oracle when it is
+  checked. `Lanes/Services/`, `Lanes/Services/README.md`, `LanesCli/Layers.lean`.
 - **The platform: the environment and signals**: a reader that names its variables reads the
   configuration once, and SIGTERM starts a stop that loses nothing taken.
-  `Lanes/Outside/Environment.lean`, `Lanes/Data/Secret.lean`, `Lanes/Web/Http/Shutdown.lean`,
-  `Lanes/Runtime/IO/Signal.lean`. Gate: `LanesTests/Axioms/Outside.lean`.
+  `Lanes/Lib/Environment.lean`, `Lanes/Data/Secret.lean`, `Lanes/Web/Http/Shutdown.lean`,
+  `Lanes/Runtime/IO/Environment.lean`, `Lanes/Runtime/IO/Clock.lean`, `Lanes/Runtime/IO/Signal.lean`.
+  Gate: `LanesTests/Axioms/Outside.lean`.
 - **S3 and Signature Version 4**: an S3 client whose calls are pure and signed, with presigned
   links, upload forms under a policy, and multipart uploads; on AWS it signs with static keys or
   the server's role, whose credentials a pure machine keeps fresh. `Lanes/Services/S3/`,

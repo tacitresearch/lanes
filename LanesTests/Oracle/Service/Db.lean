@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import LanesTests.Oracle.Service.Basic
 import LanesTests.PostgresLive
+import Lanes.Db.Model
 import Lanes.Services.Postgres.IO.Database
 
 /-!

@@ -6,7 +6,7 @@ module
 
 public import Lanes.Db.JobsSound
 public import Lanes.Db.SequencedSound
-public import Lanes.Db.Worker
+public import Lanes.Db.WorkerModel
 public import Lanes.Db.WorkerSound
 
 /-! # The jobs contract: definitions, steady fairness over `Process.withOutside`, and queue helpers -/

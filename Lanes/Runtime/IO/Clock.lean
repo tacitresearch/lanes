@@ -6,7 +6,6 @@ module
 
 public import Std.Async
 public import Lanes.Lib.Time.IO.Clock
-public import Lanes.Outside.Clock
 
 /-!
 Monotonic wall clock IO (`Clock.Wall`): remembers the last reading so NTP step-backs never move

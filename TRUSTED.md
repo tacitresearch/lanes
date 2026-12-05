@@ -567,14 +567,14 @@ Trusted of every C file (`native/`):
 
 ### The clock adapter's handler
 
-`Lanes/Outside/IO/Clock.lean`, 34 lines
+`Lanes/Runtime/IO/Clock.lean`, 33 lines
 
 - **Trusted:** It hands back the wall clock's time, never earlier than one it gave, nor
   earlier than the floor it was started with.
 
 ### Reading the environment
 
-`Lanes/Outside/IO/Environment.lean`, 39 lines
+`Lanes/Runtime/IO/Environment.lean`, 39 lines
 
 - **Trusted:** `IO.getEnv` gives the value the process was started with. Nothing sets a
   variable while it reads.
@@ -667,7 +667,7 @@ Trusted of every C file (`native/`):
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/Db.lean`, 374 lines\
+`Lanes/Services/Postgres/IO/Db.lean`, 373 lines\
 `Lanes/Services/Postgres/IO/Core.lean`, 722 lines\
 `Lanes/Services/Postgres/IO/Database.lean`, 161 lines\
 `Lanes/Services/Postgres/IO/Migration.lean`, 52 lines

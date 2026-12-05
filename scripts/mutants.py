@@ -78,7 +78,7 @@ import time
 
 MUTANTS = [
     ("clock: a time before one given, or before the floor, is handed out",
-     "Lanes/Outside/IO/Clock.lean",
+     "Lanes/Runtime/IO/Clock.lean",
      "(max last wall, max last wall)", "(max last wall, wall)"),
     ("http stream: a stream to a client that sent Connection: close is not read for its end",
      "Lanes/Web/Http/Conn.lean",

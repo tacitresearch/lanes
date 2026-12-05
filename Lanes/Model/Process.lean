@@ -5,7 +5,6 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Model.Spec
-public import Lanes.Check.Search
 
 /-! Pure processes, parallel composition, and 5-event faulty execution semantics. -/
 
@@ -517,37 +516,6 @@ theorem par_refines_snd [DecidableEq I₁] [DecidableEq I₂] [DecidableEq O₁]
         simp [spec, stepWorld, World.projSnd, par, hup,
           filterMap_getRight_comp_inl, filterMap_getRight_comp_inr]
       · simp at htr
-
-/-! ### Executable model for `Check.search` and DST -/
-
-/-- Enabled events from `w`, given the inputs the environment may offer in `w`. -/
-def enabledEvents [DecidableEq In] (cfg : FaultConfig) (inputs : World S In Out → List In)
-    (w : World S In Out) : List (Event In Out) :=
-  let ins := if cfg.maxInbox.all (w.inbox.length < ·) then (inputs w).map .input else []
-  let delivs :=
-    if !w.up then []
-    else if cfg.mayReorder then w.inbox.eraseDups.map .deliver
-    else match w.inbox with | x :: _ => [.deliver x] | [] => []
-  let outs := match w.outbox with | y :: _ => [.output y] | [] => []
-  let crashes := if cfg.mayCrash && w.up then [.crash] else []
-  let restarts := if !w.up then [.restart] else []
-  ins ++ delivs ++ outs ++ crashes ++ restarts
-
-/-- Executable `Check.Model` for exploring `p` under `cfg` and input generator `inputs`. -/
-def model [DecidableEq In] [DecidableEq Out]
-    (p : Process S In Out) (cfg : FaultConfig) (inputs : World S In Out → List In) :
-    Lanes.Check.Model (World S In Out) (Event In Out) where
-  init := [World.init p]
-  next w := (enabledEvents cfg inputs w).filterMap fun ev =>
-    (p.stepWorld cfg w ev).map (ev, ·)
-
-theorem model_tr_of_next [DecidableEq In] [DecidableEq Out]
-    {p : Process S In Out} {cfg : FaultConfig} {inputs : World S In Out → List In}
-    {w w' : World S In Out} {ev : Event In Out}
-    (h : (ev, w') ∈ (p.model cfg inputs).next w) : (p.spec cfg).Tr w ev w' := by
-  simp only [model, List.mem_filterMap, Option.map_eq_some_iff, Prod.mk.injEq] at h
-  obtain ⟨ev', _, w'', hstep, rfl, rfl⟩ := h
-  exact hstep
 
 end Process
 
