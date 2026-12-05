@@ -423,7 +423,7 @@ on 32. `IO_THREADS` is 8. Requests a second at 1 / 16 / 64 connections, and CPU 
 | `lanes` | 10,518 / 34,223 / 37,177 | 85 |
 | `lanes-io` | 13,719 / 42,482 / 45,088 | 60 |
 
-- The run is of the scheduler that ran actors in waves, on the task-based server, which is
+- The run is of the earlier wave scheduler on the task-based server, which is
   deleted. `lanes-io` was its connections on threads of the server's own.
 - `lanes` on loops, `lanes-par`, `lanes-many*` and `lanes-heavy*` have no run.
 
@@ -511,7 +511,7 @@ Requests a second at 64 / 256 / 1,024 connections. The other columns are at 256.
   Lanes' driver has each statement parsed at each use. Go doing the same (`go-db-read-exec`,
   `go-db-write-exec`, commit 4d6c9542) costs PostgreSQL 105 µs a read and 213 µs a write, where
   Go with prepared statements costs it 74 µs and 144 µs.
-- `lanes` is one actor on a runtime behind the server on tasks.
+- `lanes` ran on the earlier task-based server (since deleted).
 
 ### A lane a key that merges its queue serves 15 times as many writes to one row
 

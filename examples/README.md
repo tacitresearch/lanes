@@ -7,11 +7,9 @@ following the canonical application layout in `docs/APP_LAYOUT.md`.
 The large ones are also here to find out what the framework is missing: anything one of them has
 to work around is a defect of Lanes, and is fixed there. State that must outlive the process, or
 that several instances must agree on, lives in PostgreSQL, one pure transaction per request, as
-`counter`, `payments`, `chat`, and `rookery` keep theirs. (The earlier in-memory
-actor examples — `bank`, `kv-cache`, `watchdog`, `upload`, `expenses` — are preserved on branch
-`archive/actors-v0`.) An example whose tests need PostgreSQL skips them without `LANES_POSTGRES`,
-and prints `SKIPPED` for each (`scripts/with-postgres lake test` runs them beside a PostgreSQL
-made for the run).
+`counter`, `payments`, `chat`, and `rookery` keep theirs. An example whose tests need PostgreSQL
+skips them without `LANES_POSTGRES`, and prints `SKIPPED` for each (`scripts/with-postgres lake
+test` runs them beside a PostgreSQL made for the run).
 
 ## In what order to read them
 
@@ -67,7 +65,7 @@ made for the run).
 ```bash
 cd examples/rookery
 lake build
-lake test                               # the model checks and the bridge's tests
+lake test                               # the model checks and the router's tests
 ../../scripts/with-postgres lake test   # and a person and a bot over HTTP on PostgreSQL
 ```
 

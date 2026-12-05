@@ -226,17 +226,3 @@ stack with a new `GitHubToken` works too, but resolves the Ubuntu image again an
 the instance when Canonical has published a newer one; the new instance registers and warms
 itself, under the old runner names, and `LANES_AWS_INSTANCE_ID` must then be set to the new
 `InstanceId`.
-
-## What has not been checked
-
-None of this could run where it was written: that container has no AWS credentials, and its
-network reaches neither the GitHub API nor Claude's installer. Checked: the workflows with
-`actionlint` (and `shellcheck` on their scripts); the template with `cfn-lint`; the scripts with
-`bash -n` and `shellcheck`; the runner download against the real release (v2.338.2, its
-SHA-256, a wrong SHA-256 refused); the parsing of the checksum out of a release body in the
-published format; the registration logic, the start and stop logic and the shared-packages step
-against stubs of GitHub, AWS and the runner. Not checked: a real stack, instance, OIDC role,
-runner registration, start and stop; the `aws-cli` snap and Secrets Manager call on the
-instance; Claude Code's installer (`https://claude.ai/install.sh`, the one its documentation
-gives) and Remote Control (`claude remote-control`, as its documentation describes it) on a
-machine of your own; and how long the gate takes on the box.

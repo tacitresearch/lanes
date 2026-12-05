@@ -11,8 +11,7 @@ names a PostgreSQL, the application on it.
 
 The model check runs the relay beside the store's model (`Lanes/Db/Model.lean`), on a small
 instance: a limit of 2 and three increments in any order, the process restarting once. Every
-invariant has a `sometimes` property next to it that shows the interesting states are reached
-(rule 5.3).
+invariant has a `sometimes` property next to it that shows the interesting states are reached.
 
 It then builds the proofs and their axiom gate, which this file does not import, so that a
 broken proof does not stop the checks. It exits 0 when every check explored its whole instance
@@ -36,7 +35,7 @@ def check :=
       .sometimes "an increment is refused" fun w => w.clients.answered.any (!·.2.applied) ]
 
 /-- The invariant, tried from every small database that satisfies it, reachable or not: what a
-proof that `preserves` leaves unproved is looked for here first (rule 5.1). `lake exe check find`
+proof that `preserves` leaves unproved is looked for here first. `lake exe check find`
 runs these alone, and `--rows`, `--work` and a name choose bounds and searches (`Find.command`). -/
 def searches : List Find.Search :=
   [(Find.Problem.of (handler config) [{ name := "every count is within the limit", holds := Within config }]
