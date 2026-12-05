@@ -582,7 +582,8 @@ def sometimesEvict : List (Property World) :=
       w.conn.prepared.map (·.1) == ["more", "rows"]
         && w.replies.any fun | (id, .rows r) => id == 4 && r.rows.length == 2 | _ => false ]
 
-@[never_extract] def reportEvict :=
+set_option compiler.extract_closed false in
+def reportEvict (_ : Unit) :=
   search (model .trust evicting) (properties .trust ++ sometimesEvict) {} id
 
 /-- A statement to keep sent in a failed transaction, then one held and bound again after the
@@ -599,7 +600,8 @@ def staleModel : Model World String where
     [w, { w with server := { w.server with named := [(statementName "rows", "other")], meddled := true } }]
   next := next
 
-@[never_extract] def reportStale :=
+set_option compiler.extract_closed false in
+def reportStale (_ : Unit) :=
   search staleModel (properties .trust ++ sometimesStale) {} id
 
 @[never_extract] def report (method : Method) (script : List Request) (fails : Bool) :=
@@ -620,18 +622,22 @@ def checks : IO (List (String × Bool)) := do
       ("TLS refused with N", .refusing, committing, false),
       ("TLS through a relay with another certificate", .relayed, committing, false),
       ("TLS through a relay that hides SCRAM-SHA-256-PLUS", .stripped, committing, false) ]
-  let batched :=
+  let batchedTask := Task.spawn fun _ =>
     ("postgres conn: trust, transactions begun with their first statement: every promise holds against a server that may do anything",
       (reportBatched .trust).ok)
-  let prepared :=
+  let preparedTask := Task.spawn fun _ =>
     ("postgres conn: trust, statements kept parsed: every promise holds against a server that may do anything",
       (reportPrepared .trust).ok)
-  let evict :=
+  let evictTask := Task.spawn fun _ =>
     ("postgres conn: trust, prepared statement cache evicts oldest via Close and caches replacements",
-      reportEvict.ok)
-  let stale :=
+      (reportEvict ()).ok)
+  let staleTask := Task.spawn fun _ =>
     ("postgres conn: trust, the session's statements change under the connection: every promise holds against a server that may do anything",
-      reportStale.ok)
+      (reportStale ()).ok)
+  let caseTasks := cases.map fun (name, method, script, fails) =>
+    Task.spawn fun _ =>
+      let r := report method script fails
+      (s!"postgres conn: {name}: every promise holds against a server that may do anything", r.ok)
   let unprepared :=
     ("postgres conn: with prepared_max 0 a statement to keep is parsed at its use, with room under its digest, and when full replaces oldest",
       Conn.use { cfg with prepared_max := 0 } { phase := .ready } (.statement (kept "rows")) == .once
@@ -644,8 +650,7 @@ def checks : IO (List (String × Bool)) := do
                           queue := [{ id := 0, kind := .statement, closing := some "n1" }] }
             (.statement (kept "rows")) == .once
         && (statementName "rows").length == 54 && statementName "rows" != statementName "rowt")
-  return batched :: prepared :: evict :: stale :: unprepared :: cases.map fun (name, method, script, fails) =>
-    let r := report method script fails
-    (s!"postgres conn: {name}: every promise holds against a server that may do anything", r.ok)
+  return batchedTask.get :: preparedTask.get :: evictTask.get :: staleTask.get :: unprepared
+    :: caseTasks.map Task.get
 
 end Tests.PostgresConn

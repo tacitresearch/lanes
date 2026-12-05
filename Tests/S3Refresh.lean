@@ -164,18 +164,25 @@ def answering (cfg : Config := small) (horizon : Nat := 22) :=
 def tight : Config := { small with margin_ms := 2 }
 
 set_option compiler.extract_closed false in
+def pureTasks : List (Unit → List (String × Bool)) :=
+  [ fun _ =>
+      let f := faults
+      [("refresh: under faults, only fresh credentials the service gave are handed out, and the backoff is bounded",
+        f.ok && f.witnesses.length == 3)],
+    fun _ =>
+      let a := answering
+      [("refresh: answered in time, credentials are never missing once held",
+        a.ok && a.witnesses.length == 1)],
+    fun _ =>
+      let gap := match (answering tight).failure with
+        | some (.violated "once credentials are held, some are handed out at every moment" _) => true
+        | _ => false
+      [("refresh: with the margin shorter than the deadline, the checker finds a moment without them",
+        gap && decide small.Valid && !decide tight.Valid)] ]
+
+set_option compiler.extract_closed false in
 def tests (_ : Unit) : List (String × Bool) :=
-  let f := faults
-  let a := answering
-  let gap := match (answering tight).failure with
-    | some (.violated "once credentials are held, some are handed out at every moment" _) => true
-    | _ => false
-  [ ("refresh: under faults, only fresh credentials the service gave are handed out, and the backoff is bounded",
-      f.ok && f.witnesses.length == 3),
-    ("refresh: answered in time, credentials are never missing once held",
-      a.ok && a.witnesses.length == 1),
-    ("refresh: with the margin shorter than the deadline, the checker finds a moment without them",
-      gap && decide small.Valid && !decide tight.Valid) ]
+  (pureTasks.map Task.spawn).flatMap Task.get
 
 set_option compiler.extract_closed false in
 def report (_ : Unit) : String :=
