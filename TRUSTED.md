@@ -198,7 +198,7 @@ Trusted of every C file (`native/`):
 `Lanes/Web/IO/Cores.lean`, 1425 lines\
 `Lanes/Web/IO/Hub.lean`, 142 lines\
 `Lanes/Web/IO/WebSocket.lean`, 309 lines\
-`Lanes/Web/IO/ServerConfig.lean`, 136 lines\
+`Lanes/Web/IO/ServerConfig.lean`, 141 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 118 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
 `native/loop.c`, 992 lines
@@ -832,7 +832,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 ### The HTTP wire format
 
 `Lanes/Web/Http/Wire.lean`, 692 lines\
-`Lanes/Web/Http/Grammar.lean`, 72 lines
+`Lanes/Web/Http/Grammar.lean`, 75 lines
 
 - **Trusted:** This is pure code. These parts of it are tested, not proved, and the rest is
   proved.

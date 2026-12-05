@@ -85,37 +85,76 @@ inductive Der where
 namespace Der
 
 mutual
-def decEq : (a b : Der) → Decidable (a = b)
-  | .prim t c, .prim t' c' =>
-    if h : t = t' ∧ c = c' then isTrue (by rw [h.1, h.2])
-    else isFalse fun e => by cases e; exact h ⟨rfl, rfl⟩
-  | .cons t cs, .cons t' cs' =>
-    match decEqAll cs cs' with
-    | isTrue hc => if h : t = t' then isTrue (by rw [h, hc]) else isFalse fun e => by cases e; exact h rfl
-    | isFalse hc => isFalse fun e => by cases e; exact hc rfl
-  | .prim .., .cons .. => isFalse fun e => by cases e
-  | .cons .., .prim .. => isFalse fun e => by cases e
-def decEqAll : (as bs : List Der) → Decidable (as = bs)
-  | [], [] => isTrue rfl
-  | a :: as, b :: bs =>
-    match decEq a b, decEqAll as bs with
-    | isTrue h, isTrue hs => isTrue (by rw [h, hs])
-    | isFalse h, _ => isFalse fun e => by cases e; exact h rfl
-    | _, isFalse hs => isFalse fun e => by cases e; exact hs rfl
-  | [], _ :: _ => isFalse fun e => by cases e
-  | _ :: _, [] => isFalse fun e => by cases e
+def beq : Der → Der → Bool
+  | .prim t c, .prim t' c' => t == t' && c == c'
+  | .cons t cs, .cons t' cs' => t == t' && beqAll cs cs'
+  | _, _ => false
+def beqAll : List Der → List Der → Bool
+  | [], [] => true
+  | a :: as, b :: bs => if beq a b then beqAll as bs else false
+  | _, _ => false
 end
+
+mutual
+theorem beq_iff : ∀ (a b : Der), beq a b = true ↔ a = b
+  | .prim t c, .prim t' c' => by simp [beq]
+  | .cons t cs, .cons t' cs' => by
+    simp only [beq, Bool.and_eq_true, beq_iff_eq, cons.injEq]
+    exact and_congr Iff.rfl (beqAll_iff cs cs')
+  | .prim .., .cons .. => by simp [beq]
+  | .cons .., .prim .. => by simp [beq]
+theorem beqAll_iff : ∀ (as bs : List Der), beqAll as bs = true ↔ as = bs
+  | [], [] => by simp [beqAll]
+  | a :: as, b :: bs => by
+    simp only [beqAll, List.cons.injEq]
+    cases h : beq a b with
+    | true =>
+      simp only [↓reduceIte, (beq_iff a b).mp h, true_and]
+      exact beqAll_iff as bs
+    | false =>
+      simp only [Bool.false_eq_true, ↓reduceIte, false_iff, not_and]
+      intro ha
+      exact absurd ((beq_iff a b).mpr ha) (by simp [h])
+  | [], _ :: _ => by simp [beqAll]
+  | _ :: _, [] => by simp [beqAll]
+end
+
+def decEq (a b : Der) : Decidable (a = b) :=
+  if h : beq a b then isTrue ((beq_iff a b).mp h)
+  else isFalse fun e => h ((beq_iff a b).mpr e)
+
+def decEqAll (as bs : List Der) : Decidable (as = bs) :=
+  if h : beqAll as bs then isTrue ((beqAll_iff as bs).mp h)
+  else isFalse fun e => h ((beqAll_iff as bs).mpr e)
 
 instance : DecidableEq Der := decEq
 
 mutual
 def depth : Der → Nat
   | .prim .. => 0
-  | .cons _ children => depthAll children + 1
-def depthAll : List Der → Nat
-  | [] => 0
-  | t :: ts => max (depth t) (depthAll ts)
+  | .cons _ children => depthAllGo 0 children + 1
+def depthAllGo (acc : Nat) : List Der → Nat
+  | [] => acc
+  | t :: ts => depthAllGo (max acc (depth t)) ts
 end
+
+def depthAll (ts : List Der) : Nat := depthAllGo 0 ts
+
+theorem depthAllGo_acc (acc : Nat) (ts : List Der) :
+    depthAllGo acc ts = max acc (depthAllGo 0 ts) := by
+  induction ts generalizing acc with
+  | nil => simp [depthAllGo]
+  | cons t ts ih =>
+    simp only [depthAllGo]
+    rw [ih (max acc (depth t)), ih (max 0 (depth t))]
+    omega
+
+@[simp] theorem depthAll_nil : depthAll [] = 0 := rfl
+
+theorem depthAll_cons (t : Der) (ts : List Der) :
+    depthAll (t :: ts) = max (depth t) (depthAll ts) := by
+  simp only [depthAll, depthAllGo, Nat.zero_max]
+  exact depthAllGo_acc (depth t) ts
 
 /-! ## The tree and its bytes -/
 
@@ -136,11 +175,31 @@ mutual
 def write : Der → List UInt8
   | .prim tag content => tag.byte false :: lengthBytes content.length ++ content
   | .cons tag children =>
-    tag.byte true :: lengthBytes (writeAll children).length ++ writeAll children
-def writeAll : List Der → List UInt8
-  | [] => []
-  | t :: ts => write t ++ writeAll ts
+    let body := writeAllGo [] children
+    tag.byte true :: lengthBytes body.length ++ body
+def writeAllGo (acc : List UInt8) : List Der → List UInt8
+  | [] => acc.reverse
+  | t :: ts => writeAllGo ((write t).reverseAux acc) ts
 end
+
+def writeAll (ts : List Der) : List UInt8 := writeAllGo [] ts
+
+theorem writeAllGo_acc (acc : List UInt8) (ts : List Der) :
+    writeAllGo acc ts = acc.reverse ++ writeAllGo [] ts := by
+  induction ts generalizing acc with
+  | nil => simp [writeAllGo]
+  | cons t ts ih =>
+    simp only [writeAllGo, List.reverseAux_eq]
+    rw [ih ((write t).reverse ++ acc), ih ((write t).reverse ++ [])]
+    simp [List.append_assoc]
+
+@[simp] theorem writeAll_nil : writeAll [] = [] := rfl
+
+theorem writeAll_cons (t : Der) (ts : List Der) :
+    writeAll (t :: ts) = write t ++ writeAll ts := by
+  simp only [writeAll, writeAllGo, List.reverseAux_eq, List.append_nil]
+  rw [writeAllGo_acc]
+  simp
 
 /-- The tag, whether it is constructed, the content and what follows of the element at the
 front. -/

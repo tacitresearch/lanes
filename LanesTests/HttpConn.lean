@@ -319,11 +319,21 @@ def tests : List (String × Bool) :=
       c.closed && actions == [.close]),
     ("http conn: a HEAD is answered with the length of the body and no body",
       encode true false (.text "four") == "HTTP/1.1 200 \r\nContent-Length: 4\r\ncontent-type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\n\r\n".toUTF8),
-    ("http conn: headers that cannot be written are left out, and a bad status becomes 500",
+    ("http conn: 204 and 304 omit Content-Length on both GET and HEAD",
+      let r204 : Response := { status := 204 }
+      let r304 : Response := { status := 304, headers := [("etag", "\"abc\"")] }
+      let s204 := (String.fromUTF8? (encode false false r204)).getD ""
+      let s304 := (String.fromUTF8? (encode false false r304)).getD ""
+      let h204 := (String.fromUTF8? (encode true false r204)).getD ""
+      !s204.contains "Content-Length" && !s304.contains "Content-Length" && !h204.contains "Content-Length"),
+    ("http conn: framing/Connection headers are stripped; malformed headers and bad status fail closed to 500 with close and nosniff",
       sendable false { status := 99, headers := [("Content-Length", "9"), ("a b", "c"), ("x", "ok")] }
-          == { status := 500 }
+          == { status := 500, headers := [("X-Content-Type-Options", "nosniff"), ("Connection", "close")] }
         && sendable true { headers := [("Content-Length", "9"), ("x", " y")] }
-          == { headers := [("X-Content-Type-Options", "nosniff"), ("Connection", "close")] }),
+          == { status := 500, headers := [("X-Content-Type-Options", "nosniff"), ("Connection", "close")] }
+        && sendable true { headers := [("Content-Length", "9"), ("Connection", "keep-alive"), ("x", "ok")] }
+          == { headers := [("x", "ok"), ("X-Content-Type-Options", "nosniff"), ("Connection", "close")] }
+        && (streamed false { status := 200 }).headers.contains ("X-Content-Type-Options", "nosniff")),
     ("http conn: every response says nosniff, once, the refusals' included",
       (sendable false (.text "a")).headers.contains ("X-Content-Type-Options", "nosniff")
         && (sendable false { headers := [("x-content-type-options", "nosniff")] }).headers
@@ -343,7 +353,9 @@ def tests : List (String × Bool) :=
           | _ => false)
         && (sendable false { headers := [("date", "x")] } date).headers.filter
             (·.1.toLower == "date") == [("date", "x")]
-        && (sendable false { status := 99 } date).headers == [("Date", "Sun, 06 Nov 1994 08:49:37 GMT")]
+        && (sendable false { status := 99 } date).headers
+          == [("X-Content-Type-Options", "nosniff"), ("Date", "Sun, 06 Nov 1994 08:49:37 GMT"),
+            ("Connection", "close")]
         && (sendable false (.text "a")).headers.all (·.1 != "Date")),
     ("http conn: a refusal of its own carries the date and is noted with its status, once",
       let (c, actions) := { ({} : Conn) with date := httpDate 0 }.run cfg

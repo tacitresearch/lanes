@@ -215,7 +215,7 @@ def authorization (creds : Credentials) (t : Civil.DateTime) (scope : Scope) (ve
     ++ ", Signature=" ++ signature creds.secretAccessKey t scope canonical
 
 def verb : Method → String
-  | .get => "GET" | .post => "POST" | .put => "PUT" | .patch => "PATCH" | .delete => "DELETE" | .options => "OPTIONS"
+  | .get => "GET" | .head => "HEAD" | .post => "POST" | .put => "PUT" | .patch => "PATCH" | .delete => "DELETE" | .options => "OPTIONS"
 
 /-- The headers of `r` that are signed: `host` and every header of its own the client writes. -/
 def signedFields (host : String) (r : Request) : List (String × String) :=

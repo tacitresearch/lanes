@@ -242,7 +242,7 @@ private inductive ExchangeOutcome where
 
 private def isSafeToRetry (call : Call) : Bool :=
   call.headOnly || match call.request.method with
-    | .get | .options => true
+    | .get | .head | .options => true
     | .post | .put | .patch | .delete => false
 
 private def exchangeOn (cfg : Config) (conn : PooledConn) (wireBytes : ByteArray)

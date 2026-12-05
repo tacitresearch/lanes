@@ -167,7 +167,7 @@ def start (opts : Options) (keys : Auth.Keys) (announcements : Announcements) : 
     let mut leases : Array (Nat × Nat) := #[]
     while !(← r.stopping.get) do
       let jitter := ((← IO.getRandomBytes 2).foldl (fun n b => 256 * n + b.toNat) 0) % (opts.jitter_ms + 1)
-      IO.sleep (opts.tick_ms + jitter).toUInt32
+      IO.sleep (clampUInt32 (opts.tick_ms + jitter))
       if ← r.stopping.get then break
       let deferred := (← r.streams.get).gone.toArray
       for c in deferred do

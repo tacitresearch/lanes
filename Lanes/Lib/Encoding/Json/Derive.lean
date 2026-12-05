@@ -157,7 +157,7 @@ theorem mem_dedupFields {p : String × Json} : ∀ {l : List (String × Json)}, 
   | [], h => h
   | [_], h => h
   | a :: b :: rest, h => by
-    unfold dedupFields at h
+    rw [dedupFields_cons_cons] at h
     split at h
     · exact List.mem_cons_of_mem _ (mem_dedupFields h)
     · rcases List.mem_cons.mp h with h | h

@@ -1091,7 +1091,7 @@ def run (core : Core α up) : BaseIO Unit := do
     let now ← core.now_ms.get
     let wakeAt := ((← core.behind.wakeAt).getD tickAt)
     let wait := if again.isEmpty && !busy then min (wakeAt - now) (tickAt - now) else 0
-    events ← Loop.wait core.loop events wait.toUInt32
+    events ← Loop.wait core.loop events (clampUInt32 wait)
     core.clock
     for socket in again do
       core.ready socket 1

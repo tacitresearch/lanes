@@ -247,16 +247,19 @@ theorem find_crlf {data : ByteArray} {pos : Nat} {line rest : List UInt8}
     simp at this
     exact hl _ (List.getElem_mem hm) this.symm
 
-theorem headers_of {data : ByteArray} (R : List UInt8) : (hs : List (String × String)) →
-    (∀ h ∈ hs, HeaderOk h) → ∀ (fuel pos : Nat), hs.length ≤ fuel →
+theorem headersGo_of {lineMax : Nat} {data : ByteArray} (R : List UInt8) :
+    (hs : List (String × String)) →
+    (∀ h ∈ hs, HeaderOk h ∧ (bytesOf (h.1 ++ ": " ++ h.2)).length ≤ lineMax) →
+    ∀ (fuel pos : Nat) (acc : List (String × String)), hs.length ≤ fuel →
     data.data.toList.drop pos = bytesOf (headerText hs) ++ [13, 10] ++ R →
-    headers data fuel pos = .ok (hs, pos + (bytesOf (headerText hs)).length + 2)
-  | [], _, fuel, pos, _, hd => by
+    headersGo lineMax data fuel pos acc = .ok (acc.reverse ++ hs, pos + (bytesOf (headerText hs)).length + 2)
+  | [], _, fuel, pos, acc, _, hd => by
     rw [headerText_nil] at hd ⊢
-    rw [headers, find_crlf (line := []) (by simp) (by simpa using hd)]
+    rw [headersGo, find_crlf (line := []) (by simp) (by simpa using hd)]
     simp
-  | (n, v) :: hs, hok, fuel, pos, hf, hd => by
-    have ok := hok (n, v) (by simp)
+  | (n, v) :: hs, hok, fuel, pos, acc, hf, hd => by
+    obtain ⟨ok, hline⟩ := hok (n, v) (by simp)
+    dsimp only at hline
     have hsafe : headerSafe (n, v) = true := by simp [headerSafe, ok.1, ok.2.2.1]
     rw [headerText_cons hsafe] at hd ⊢
     have hd' : data.data.toList.drop pos = bytesOf (n ++ ": " ++ v) ++ [13, 10]
@@ -264,8 +267,9 @@ theorem headers_of {data : ByteArray} (R : List UInt8) : (hs : List (String × S
       rw [hd]; simp
     obtain ⟨f, rfl⟩ : ∃ f, fuel = f + 1 := ⟨fuel - 1, by simp at hf; omega⟩
     have hne : 0 < (bytesOf (n ++ ": " ++ v)).length := List.length_pos_iff.mpr (line_ne_nil (n, v))
-    rw [headers, find_crlf (line_ne_cr ok) hd']
-    simp only [show ¬(pos + (bytesOf (n ++ ": " ++ v)).length = pos) by omega, ↓reduceIte]
+    rw [headersGo, find_crlf (line_ne_cr ok) hd']
+    simp only [show ¬(pos + (bytesOf (n ++ ": " ++ v)).length = pos) by omega, ↓reduceIte,
+      show ¬(lineMax < pos + (bytesOf (n ++ ": " ++ v)).length - pos) by omega]
     have hx : (data.extract pos (pos + (bytesOf (n ++ ": " ++ v)).length)).data.toList
         = bytesOf (n ++ ": " ++ v) := by
       rw [toList_extract, hd', Nat.add_sub_cancel_left]; simp
@@ -274,13 +278,22 @@ theorem headers_of {data : ByteArray} (R : List UInt8) : (hs : List (String × S
     have hr : data.data.toList.drop (pos + (bytesOf (n ++ ": " ++ v)).length + 2)
         = bytesOf (headerText hs) ++ [13, 10] ++ R := by
       rw [← List.drop_drop, ← List.drop_drop, hd']; simp
-    rw [headers_of R hs (fun h hh => hok h (by simp [hh])) f _ (by simpa using hf) hr]
-    simp only [Except.map, List.length_append, List.length_cons, List.length_nil]
+    rw [headersGo_of R hs (fun h hh => hok h (by simp [hh])) f _ ((n, v) :: acc) (by simpa using hf) hr]
+    simp only [List.reverse_cons, List.append_assoc, List.singleton_append,
+      List.length_append, List.length_cons, List.length_nil]
     congr 2
-    omega
+    · omega
+
+theorem headers_of {lineMax : Nat} {data : ByteArray} (R : List UInt8) (hs : List (String × String))
+    (hok : ∀ h ∈ hs, HeaderOk h ∧ (bytesOf (h.1 ++ ": " ++ h.2)).length ≤ lineMax)
+    (fuel pos : Nat) (hf : hs.length ≤ fuel)
+    (hd : data.data.toList.drop pos = bytesOf (headerText hs) ++ [13, 10] ++ R) :
+    headers data fuel pos lineMax = .ok (hs, pos + (bytesOf (headerText hs)).length + 2) := by
+  simpa [headers] using headersGo_of R hs hok fuel pos [] hf hd
 
 /-- A part reads back from its bytes. -/
-theorem part_of (limits : Limits) (p : Part) (ok : ∀ h ∈ p.headers, HeaderOk h)
+theorem part_of (limits : Limits) (p : Part)
+    (ok : ∀ h ∈ p.headers, HeaderOk h ∧ (bytesOf (h.1 ++ ": " ++ h.2)).length ≤ limits.headerLine_max)
     (hl : p.headers.length ≤ limits.headers_max) : part limits p.bytes = .ok p := by
   have hd : p.bytes.data.toList.drop 0
       = bytesOf (headerText p.headers) ++ [13, 10] ++ p.body.data.toList := by
@@ -375,10 +388,11 @@ theorem not_prefix_of_clear {boundary : String} {p : Part} (hc : clear boundary 
   rw [← toList_append, ← matchesAt_iff (delimiter_size boundary)] at h'
   simp_all
 
-/-- What a part needs to read back: its headers read back, the delimiter is not in it, and it
-has no more header lines than the limit. -/
+/-- What a part needs to read back: its headers read back within `headerLine_max`, the delimiter is
+not in it, and it has no more header lines than the limit. -/
 def Fits (limits : Limits) (boundary : String) (p : Part) : Prop :=
-  (∀ h ∈ p.headers, HeaderOk h) ∧ clear boundary p = true ∧ p.headers.length ≤ limits.headers_max
+  (∀ h ∈ p.headers, HeaderOk h ∧ (bytesOf (h.1 ++ ": " ++ h.2)).length ≤ limits.headerLine_max)
+    ∧ clear boundary p = true ∧ p.headers.length ≤ limits.headers_max
 
 theorem skipBlanks_cr {data : ByteArray} {pos : Nat} {rest : List UInt8}
     (h : data.data.toList.drop pos = 13 :: rest) : skipBlanks data pos = pos := by
@@ -388,19 +402,20 @@ theorem skipBlanks_cr {data : ByteArray} {pos : Nat} {rest : List UInt8}
   rw [skipBlanks, dite_eq_left hlt, he]
   simp
 
-theorem parts_of (limits : Limits) (boundary : String) (data : ByteArray) : (ps : List Part) →
-    (∀ p ∈ ps, Fits limits boundary p) → ∀ (fuel pos : Nat), ps.length ≤ fuel →
+theorem partsGo_of (limits : Limits) (boundary : String) (data : ByteArray) : (ps : List Part) →
+    (∀ p ∈ ps, Fits limits boundary p) → ∀ (fuel pos : Nat) (acc : List Part), ps.length ≤ fuel →
     data.data.toList.drop pos = tail boundary ps →
-    parts limits (delimiter boundary) data fuel pos = .ok ps
-  | [], _, fuel, pos, _, hd => by
+    partsGo limits (delimiter boundary) data fuel pos acc = .ok (acc.reverse ++ ps)
+  | [], _, fuel, pos, acc, _, hd => by
     have hd2 : data.data.toList.drop (pos + 2) = 13 :: [10] := by
       rw [← List.drop_drop, hd]; rfl
     have hends : ends data (pos + 2) = true := by
       rw [ends, skipBlanks_cr hd2, (matchesAt_iff (by decide) _).mpr (by rw [hd2]; exact ⟨[], rfl⟩)]
       simp
-    rw [parts, ite_eq_left ((matchesAt_iff (by decide) pos).mpr (by rw [hd]; exact ⟨[13, 10], rfl⟩)),
+    rw [partsGo, ite_eq_left ((matchesAt_iff (by decide) pos).mpr (by rw [hd]; exact ⟨[13, 10], rfl⟩)),
       ite_eq_left hends]
-  | p :: ps, hfit, fuel, pos, hf, hd => by
+    simp
+  | p :: ps, hfit, fuel, pos, acc, hf, hd => by
     obtain ⟨hok, hc, hh⟩ := hfit p (by simp)
     obtain ⟨f, rfl⟩ : ∃ f, fuel = f + 1 := ⟨fuel - 1, by simp at hf; omega⟩
     have hd' : data.data.toList.drop pos = 13 :: 10 :: (p.bytes.data.toList
@@ -432,12 +447,18 @@ theorem parts_of (limits : Limits) (boundary : String) (data : ByteArray) : (ps 
         = tail boundary ps := by
       rw [← List.drop_drop, ← List.drop_drop, ← List.drop_drop, hd', size_eq_length]
       simp
-    rw [parts, ite_eq_right (by simp [hdash]), skipBlanks_cr hd',
+    rw [partsGo, ite_eq_right (by simp [hdash]), skipBlanks_cr hd',
       ite_eq_right (by simp [hcrlf])]
     simp only [hfind, hx, part_of limits p hok hh]
-    rw [parts_of limits boundary data ps (fun q hq => hfit q (by simp [hq])) f _
+    rw [partsGo_of limits boundary data ps (fun q hq => hfit q (by simp [hq])) f _ (p :: acc)
       (by simpa using hf) hr]
-    rfl
+    simp [List.append_assoc]
+
+theorem parts_of (limits : Limits) (boundary : String) (data : ByteArray) (ps : List Part)
+    (hfit : ∀ p ∈ ps, Fits limits boundary p) (fuel pos : Nat) (hf : ps.length ≤ fuel)
+    (hd : data.data.toList.drop pos = tail boundary ps) :
+    parts limits (delimiter boundary) data fuel pos = .ok ps := by
+  simpa [parts] using partsGo_of limits boundary data ps hfit fuel pos [] hf hd
 
 theorem headerOk_of_valid {p : Part} (h : p.valid = true) : ∀ hd ∈ p.headers, HeaderOk hd := by
   intro hd hm
@@ -452,7 +473,8 @@ theorem parse_write (limits : Limits) (boundary : String) (hb : validBoundary bo
     (ps : List Part)
     (hsize : (write boundary ps).size ≤ limits.bytes_max) (hparts : ps.length ≤ limits.parts_max)
     (hvalid : ∀ p ∈ ps, p.valid = true) (hclear : ∀ p ∈ ps, clear boundary p = true)
-    (hheaders : ∀ p ∈ ps, p.headers.length ≤ limits.headers_max) :
+    (hheaders : ∀ p ∈ ps, p.headers.length ≤ limits.headers_max)
+    (hlines : ∀ p ∈ ps, ∀ h ∈ p.headers, (h.1 ++ ": " ++ h.2).utf8ByteSize ≤ limits.headerLine_max) :
     parse limits boundary (write boundary ps) = .ok ps := by
   have hL := frame boundary hb ps
   rw [parse, ite_eq_right (by omega), ite_eq_right (by simp [hb])]
@@ -460,7 +482,9 @@ theorem parse_write (limits : Limits) (boundary : String) (hb : validBoundary bo
   rw [find_eq_some (delimiter_size boundary) (Nat.le_refl 0) (by rw [hL]; simp) (by omega)]
   simp only
   apply parts_of limits boundary _ ps
-    (fun p hp => ⟨headerOk_of_valid (hvalid p hp), hclear p hp, hheaders p hp⟩) _ _ hparts
+    (fun p hp => ⟨fun h hh => ⟨headerOk_of_valid (hvalid p hp) h hh,
+      by rw [bytesOf, ← size_eq_length, String.toUTF8_eq_toByteArray, String.size_toByteArray]; exact hlines p hp h hh⟩,
+      hclear p hp, hheaders p hp⟩) _ _ hparts
   rw [hL, Nat.zero_add, size_eq_length, List.drop_left]
 
 /-! ### Limits -/
@@ -470,51 +494,57 @@ theorem parse_tooLarge {limits : Limits} {boundary : String} {body : ByteArray}
     (h : limits.bytes_max < body.size) : parse limits boundary body = .error .tooLarge := by
   rw [parse, ite_eq_left h]
 
-theorem length_le_of_headers {data : ByteArray} : ∀ {fuel pos : Nat}
-    {hs : List (String × String)} {start : Nat}, headers data fuel pos = .ok (hs, start) →
-      hs.length ≤ fuel
-  | fuel, pos, hs, start, h => by
-    rw [headers] at h
+theorem length_le_of_headersGo {lineMax : Nat} {data : ByteArray} : ∀ {fuel pos : Nat}
+    {acc hs : List (String × String)} {start : Nat},
+    headersGo lineMax data fuel pos acc = .ok (hs, start) →
+      hs.length ≤ acc.length + fuel
+  | fuel, pos, acc, hs, start, h => by
+    rw [headersGo] at h
     split at h
     · split at h
       · cases h; simp
       · cases h
     · split at h
       · cases h; simp
-      · cases fuel with
-        | zero => cases h
-        | succ f =>
-          simp only at h
-          split at h
-          · cases h
-          · simp only [Except.map] at h
+      · split at h
+        · cases h
+        · cases fuel with
+          | zero => cases h
+          | succ f =>
+            simp only at h
             split at h
             · cases h
-            · rename_i v hv
-              cases h
-              have := length_le_of_headers hv
-              simp; omega
+            · have := length_le_of_headersGo h
+              simp only [List.length_cons] at this
+              omega
+
+theorem length_le_of_headers {lineMax : Nat} {data : ByteArray} {fuel pos : Nat}
+    {hs : List (String × String)} {start : Nat} (h : headers data fuel pos lineMax = .ok (hs, start)) :
+    hs.length ≤ fuel := by
+  simpa using length_le_of_headersGo h
 
 theorem headers_le_of_part {limits : Limits} {bytes : ByteArray} {p : Part}
     (h : part limits bytes = .ok p) : p.headers.length ≤ limits.headers_max := by
   unfold part at h
   split at h
   · cases h; simp
-  cases hr : headers bytes limits.headers_max 0 with
+  cases hr : headers bytes limits.headers_max 0 limits.headerLine_max with
   | error => simp [hr, Except.map] at h
   | ok r =>
     simp only [hr, Except.map, Except.ok.injEq] at h
     subst h
     exact length_le_of_headers hr
 
-theorem length_le_of_parts {limits : Limits} {delim data : ByteArray} :
-    ∀ {fuel pos : Nat} {ps : List Part}, parts limits delim data fuel pos = .ok ps →
-      ps.length ≤ fuel ∧ ∀ p ∈ ps, p.headers.length ≤ limits.headers_max
-  | fuel, pos, ps, h => by
-    rw [parts] at h
+theorem length_le_of_partsGo {limits : Limits} {delim data : ByteArray} :
+    ∀ {fuel pos : Nat} {acc ps : List Part}, partsGo limits delim data fuel pos acc = .ok ps →
+      (∀ p ∈ acc, p.headers.length ≤ limits.headers_max) →
+      ps.length ≤ acc.length + fuel ∧ ∀ p ∈ ps, p.headers.length ≤ limits.headers_max
+  | fuel, pos, acc, ps, h, hacc => by
+    rw [partsGo] at h
     split at h
     · split at h
-      · cases h; simp
+      · cases h
+        exact ⟨by simp, fun p hp => hacc p (List.mem_reverse.mp hp)⟩
       · cases h
     · simp only at h
       split at h
@@ -528,17 +558,19 @@ theorem length_le_of_parts {limits : Limits} {delim data : ByteArray} :
             split at h
             · cases h
             · rename_i q hq
-              simp only [Except.map] at h
-              split at h
-              · cases h
-              · rename_i rest hr
-                cases h
-                have := length_le_of_parts hr
-                refine ⟨by simp; omega, ?_⟩
+              have hacc' : ∀ p ∈ q :: acc, p.headers.length ≤ limits.headers_max := by
                 intro p hp
                 rcases List.mem_cons.mp hp with rfl | hp
                 · exact headers_le_of_part hq
-                · exact this.2 p hp
+                · exact hacc p hp
+              have := length_le_of_partsGo h hacc'
+              simp only [List.length_cons] at this
+              exact ⟨by omega, this.2⟩
+
+theorem length_le_of_parts {limits : Limits} {delim data : ByteArray}
+    {fuel pos : Nat} {ps : List Part} (h : parts limits delim data fuel pos = .ok ps) :
+    ps.length ≤ fuel ∧ ∀ p ∈ ps, p.headers.length ≤ limits.headers_max := by
+  simpa using length_le_of_partsGo h (by simp)
 
 /-- `parse` accepts at most `parts_max` parts. -/
 theorem length_le_of_parse {limits : Limits} {boundary : String} {body : ByteArray}

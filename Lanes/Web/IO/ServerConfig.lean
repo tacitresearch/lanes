@@ -53,8 +53,9 @@ structure ServerConfig where
   that waits on the network or takes much CPU (a password hash) runs on no more threads than
   this. -/
   offloadThreads : Nat := 1
-  /-- How long a connection with nothing in flight is kept open for the next request. -/
-  idle_ms : Nat := 10000
+  /-- How long a connection with nothing in flight is kept open for the next request.
+  Default 65 s sits above AWS ALB / Cloudflare 60 s keep-alive to prevent half-closed races. -/
+  idle_ms : Nat := 65000
   head_ms : Nat := 10000
   body_ms : Nat := 30000
   /-- Which requests stream, by their head (`Conn.Config.streams`): the body is handed to the
@@ -106,6 +107,10 @@ def ServerConfig.conn (config : ServerConfig) (upgrades : Option (Request → Bo
   poll_ms := config.poll_ms
   heartbeat_ms := config.heartbeat_ms
   upgrades
+
+/-- Clamp `n` to the maximum `UInt32` value (`0xffffffff`) instead of wrapping modulo 2^32. -/
+def clampUInt32 (n : Nat) : UInt32 :=
+  (min n 0xffffffff).toUInt32
 
 /-- Wait for SIGHUP, from `next` on, and `reload` at each, until `hup` is stopped. A reload that
 fails is said on stderr, with OpenSSL's reason, and changes nothing. -/

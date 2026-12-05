@@ -170,7 +170,7 @@ def RoutePolicy.api (auth : AuthMode := .any) (maxBodyBytes : Option Nat := none
 
 /-- Whether a method may mutate state and is subject to CSRF protection. -/
 def Method.isMutating : Method → Bool
-  | .get | .options => false
+  | .get | .head | .options => false
   | .post | .put | .patch | .delete => true
 
 /-- What a matched route asks the server (or loopback) to perform. -/
@@ -493,10 +493,17 @@ def mount {U Q A : Type} (router : Router U Q A) (segs : List String)
     (eps : List (Endpoint U Q A)) : Router U Q A :=
   router.addEndpoints (eps.map (Endpoint.prefixPath segs))
 
-/-- First endpoint matching `request`, if any. -/
+/-- First endpoint matching `request`, if any. A `HEAD` request matches an explicit `HEAD` route
+first, falling back to a `GET` route so `GET` endpoints answer `HEAD` with identical headers. -/
 def findEndpoint {U Q A : Type} (router : Router U Q A) (request : Request) :
     Option (Endpoint U Q A × (Ctx U → Option (AuthenticatedAs U) → Action Q A)) :=
-  router.endpoints.findSome? fun ep => (ep.match? request).map (ep, ·)
+  match router.endpoints.findSome? fun ep => (ep.match? request).map (ep, ·) with
+  | some hit => some hit
+  | none =>
+    if request.method == .head then
+      let asGet := { request with method := .get }
+      router.endpoints.findSome? fun ep => (ep.match? asGet).map (ep, ·)
+    else none
 
 /-- Decide the `Action` for `request`, enforcing CORS preflight and the matched route's
 `RoutePolicy`. -/

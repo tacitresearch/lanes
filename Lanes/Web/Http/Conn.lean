@@ -54,7 +54,7 @@ structure Config where
   this many, nothing more is read from it. -/
   inflight_max : Nat := 16
   /-- How long a connection with nothing in flight waits for the next request. -/
-  idle_ms : Nat := 10000
+  idle_ms : Nat := 65000
   /-- How long a head may take to arrive, from when the connection began to wait for it. -/
   head_ms : Nat := 10000
   /-- How long a body may take to arrive, from the end of its head; for a body that streams, how
@@ -268,15 +268,22 @@ def nosniff (r : Response) : List (String × String) :=
   if (r.header? "x-content-type-options").isSome then []
   else [("X-Content-Type-Options", "nosniff")]
 
+/-- The `500` fallback written when a handler response cannot be framed safely on the wire:
+always carries `X-Content-Type-Options: nosniff` and `Connection: close`. -/
+def fallback (date : Option String := none) : Response :=
+  { status := 500, headers := nosniff {} ++ dated date {} ++ [("Connection", "close")] }
+
 def sendable (close : Bool) (r : Response) (date : Option String := none) : Response :=
-  let kept :=
-    { r with headers := r.headers.filter Response.kept ++ nosniff r ++ dated date r ++ closing close }
-  if kept.writable then kept else { status := 500, headers := dated date {} }
+  if !r.headers.all Response.wellFormed then fallback date
+  else
+    let kept :=
+      { r with headers := r.headers.filter Response.kept ++ nosniff r ++ dated date r ++ closing close }
+    if kept.writable then kept else fallback date
 
 /-- The bytes of the response to a request; to `HEAD`, without the body. -/
 def encode (headOnly close : Bool) (r : Response) (date : Option String := none) : ByteArray :=
   let r := sendable close r date
-  if headOnly then r.headWire ["Content-Length: " ++ toString r.body.size] else r.wire
+  if headOnly then r.headWire r.wireOwn else r.wire
 
 def refusal (why : Refusal) (date : Option String := none) : ByteArray :=
   encode false true (.text "the request is refused\n" why.status) date
@@ -289,12 +296,12 @@ def continueWire : ByteArray :=
 
 /-- `r` as the head of a streamed response, its body left out. -/
 def streamed (close : Bool) (r : Response) (date : Option String := none) : Response :=
-  { r with headers := r.headers.filter Response.kept ++ dated date r ++ closing close, body := .empty }
+  { r with headers := r.headers.filter Response.kept ++ nosniff r ++ dated date r ++ closing close, body := .empty }
 
-/-- Whether `r` can head a streamed response: the client's reader reads its head back, and its
-status allows a body. -/
+/-- Whether `r` can head a streamed response: all headers are well-formed, the client's reader
+reads its head back, and its status allows a body. -/
 def streamable (close : Bool) (r : Response) : Bool :=
-  (streamed close r).writable && r.status != 204 && r.status != 304
+  r.headers.all Response.wellFormed && (streamed close r).writable && !Response.noBodyStatus r.status
 
 /-- The head of a streamed response, as `Response.wireChunked` begins it. -/
 def streamHead (close : Bool) (r : Response) (date : Option String := none) : ByteArray :=
@@ -558,7 +565,7 @@ def pump (now_ms : Nat) (c : Conn) : Conn × List Action :=
         | .more => ({ c with inflow := some f }, early)
         | .refuse why =>
           ({ c with inflow := none, reading := false, refused := some why.status
-                    slots := c.slots.set (f.seq - c.written) (.ready (refusal why c.date)) }, early)
+                    slots := c.slots.set (f.seq - c.written) (.ready (refusal why c.date)) }, [])
         | .piece data stop framing last =>
           (settle now_ms { c with pos := stop, inflow := some { f with framing, asked := some (data, last)
                                                                        taken := f.taken + data.size } }
