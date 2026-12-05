@@ -10,9 +10,10 @@ public import Lanes.Lib.Crypto.Native
 PBKDF2 with HMAC-SHA-256 (RFC 8018), which SCRAM-SHA-256 calls `Hi`. It is for authenticating
 to a server that asks for it, not for digesting passwords: those are Argon2id.
 
-It composes OpenSSL's HMAC (`hmac`), so what takes time that may depend on the password is
-OpenSSL's; the loop around it does the same work whatever the bytes are. Tested against RFC
-7914's vectors and Python's `hashlib` (`LanesTests/Crypto.lean`).
+`deriveReference` is the pure Lean definition used for proofs; at runtime `derive` runs OpenSSL's
+`PKCS5_PBKDF2_HMAC` (`lanes_pbkdf2_sha256` in `native/lanes.c`), falling back to `deriveReference`
+if an argument exceeds OpenSSL's `int` range or OpenSSL returns an error. Tested against RFC
+7914's vectors, `deriveReference`, and Python's `hashlib` (`LanesTests/Crypto.lean`).
 -/
 
 @[expose] public section
@@ -38,13 +39,26 @@ def block (password salt : ByteArray) (iterations index : Nat) : ByteArray :=
         go m u (xor acc u)
     go n first first
 
-/-- The first `length` bytes of the key derived from `password` and `salt`; empty when
-`iterations = 0`. -/
-def derive (password salt : ByteArray) (iterations length : Nat) : ByteArray :=
+/-- Pure Lean reference for PBKDF2-HMAC-SHA-256; empty when `iterations = 0`. -/
+def deriveReference (password salt : ByteArray) (iterations length : Nat) : ByteArray :=
   if iterations == 0 then .empty
   else
     let blocks := (length + 31) / 32
     let key := (List.range blocks).foldl (fun acc k => acc ++ block password salt iterations (k + 1)) .empty
     key.extract 0 length
+
+private def deriveImpl (password salt : ByteArray) (iterations length : Nat) : ByteArray :=
+  if iterations == 0 || length == 0 then .empty
+  else if iterations ≤ 0x7FFFFFFF && length ≤ 0x7FFFFFFF then
+    (Lanes.pbkdf2Sha256 password salt iterations.toUInt32 length.toUInt32).getD
+      (deriveReference password salt iterations length)
+  else
+    deriveReference password salt iterations length
+
+/-- The first `length` bytes of the key derived from `password` and `salt`; empty when
+`iterations = 0`. -/
+@[implemented_by deriveImpl]
+def derive (password salt : ByteArray) (iterations length : Nat) : ByteArray :=
+  deriveReference password salt iterations length
 
 end Lanes.Pbkdf2

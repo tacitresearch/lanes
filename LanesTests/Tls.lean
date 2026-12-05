@@ -188,6 +188,14 @@ def offline : Async (List (String × Bool)) := do
     let nulIp ← LanesTests.Live.throws (Tls.Session.start trust "127.0.0.1\x00.evil.com")
     let nulTrust ← LanesTests.Live.throws (Tls.Trusted.load (.file ((dir / "ca.pem").toString ++ "\x00.pem")))
     let nulId ← LanesTests.Live.throws (Tls.Identity.load ((dir / "good.pem").toString ++ "\x00") (dir / "good.key"))
+    run dir #["genrsa", "-out", "rsa.key", "2048"]
+    let mismatchSameAlg ← LanesTests.Live.throws (Tls.Identity.load (dir / "good.pem") (dir / "elsewhere.key"))
+    let mismatchCrossAlg ← LanesTests.Live.throws (Tls.Identity.load (dir / "good.pem") (dir / "rsa.key"))
+    let modeSome ← Tls.fileMode (dir / "hello").toString
+    let modeMissing ← Tls.fileMode (dir / "missing-file").toString
+    let modeNul ← Tls.fileMode ((dir / "hello").toString ++ "\x00")
+    let modeOk := if System.Platform.isWindows then modeSome.isNone && modeMissing.isNone && modeNul.isNone
+      else (modeSome.any fun m => (m &&& 0o170000) == 0o100000) && modeMissing.isNone && modeNul.isNone
     let t1 ← Tls.Trusted.load trust
     let t2 ← Tls.Trusted.load trust
     let tRogue ← Tls.Trusted.load (.file (dir / "rogue.pem"))
@@ -232,6 +240,10 @@ def offline : Async (List (String × Bool)) := do
         is no answer", truncated.isNone),
       ("tls: embedded NUL bytes in host names, addresses, or PEM paths are rejected",
         nulHost && nulChain && nulIp && nulTrust && nulId),
+      ("tls: mismatched certificate and private key (same or cross algorithm) fail at load time",
+        mismatchSameAlg && mismatchCrossAlg),
+      ("tls: fileMode reports POSIX st_mode and rejects missing or NUL-containing paths",
+        modeOk),
       ("tls: client SSL_CTX is shared per trust store across sequential and concurrent loads and repeated handshakes",
         sameCtx && diffCtx && concurrentSame && repeatedOk),
       ("tls: replacing a trust store file invalidates the cached SSL_CTX",

@@ -4,12 +4,15 @@ Released under Apache 2.0 license as described in the file LICENSE.
 
 SQLite's connections and statements, declared in `Lanes/Services/Sqlite/IO/Binding.lean`, over
 the amalgamation vendored in `native/sqlite/` (`TRUSTED.md`). A connection and a statement are
-Lean objects, closed and finalized when Lean drops them. A statement is run whole: its
-parameters bound, stepped to its end, its rows read. Lean decides what is sent and what an
-answer means; here nothing is chosen but where a reply stops: past `rows_max` rows or
-`bytes_max` bytes of values, the answer is `SQLITE_TOOBIG`. Arguments are borrowed.
+Lean objects, closed and finalized when Lean drops them. A statement retains a reference to its
+owning connection so the connection cannot be closed into `SQLITE_STATE_ZOMBIE` while the
+statement is still live. A statement is run whole: its parameters bound, stepped to its end, its
+rows read. Lean decides what is sent and what an answer means; here nothing is chosen but where a
+reply stops: past `rows_max` rows or `bytes_max` bytes of values, the answer is `SQLITE_TOOBIG`.
+Arguments are borrowed.
 */
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -23,16 +26,32 @@ answer means; here nothing is chosen but where a reply stops: past `rows_max` ro
 static lean_external_class *lanes_sqlite_conn_class;
 static lean_external_class *lanes_sqlite_stmt_class;
 
-/* A connection with statements not yet finalized is closed when the last of them is. */
+typedef struct {
+    sqlite3_stmt *stmt;
+    lean_object *conn;
+} lanes_sqlite_stmt;
+
 static void lanes_sqlite_conn_free(void *db) { sqlite3_close_v2(db); }
 
-static void lanes_sqlite_stmt_free(void *stmt) { sqlite3_finalize(stmt); }
+static void lanes_sqlite_conn_each(void *p, b_lean_obj_arg f) { (void)p; (void)f; }
 
-static void lanes_sqlite_each(void *p, b_lean_obj_arg f) { (void)p; (void)f; }
+static void lanes_sqlite_stmt_free(void *p) {
+    lanes_sqlite_stmt *s = p;
+    sqlite3_finalize(s->stmt);
+    lean_dec_ref(s->conn);
+    free(s);
+}
+
+static void lanes_sqlite_stmt_each(void *p, b_lean_obj_arg f) {
+    lanes_sqlite_stmt *s = p;
+    lean_inc(f);
+    lean_inc_ref(s->conn);
+    lean_dec(lean_apply_1(f, s->conn));
+}
 
 static void lanes_sqlite_register(void) {
-    lanes_sqlite_conn_class = lean_register_external_class(lanes_sqlite_conn_free, lanes_sqlite_each);
-    lanes_sqlite_stmt_class = lean_register_external_class(lanes_sqlite_stmt_free, lanes_sqlite_each);
+    lanes_sqlite_conn_class = lean_register_external_class(lanes_sqlite_conn_free, lanes_sqlite_conn_each);
+    lanes_sqlite_stmt_class = lean_register_external_class(lanes_sqlite_stmt_free, lanes_sqlite_stmt_each);
 }
 
 #ifdef _WIN32
@@ -51,6 +70,11 @@ static void lanes_sqlite_init_once(void) {
     pthread_once(&lanes_sqlite_once, lanes_sqlite_register);
 }
 #endif
+
+static int lanes_sqlite_has_nul(b_lean_obj_arg s) {
+    size_t size = lean_string_size(s);
+    return size == 0 || memchr(lean_string_cstr(s), '\0', size - 1) != NULL;
+}
 
 static lean_obj_res lanes_sqlite_io_error(const char *why) {
     lean_object *reason = lean_mk_string(why);
@@ -77,6 +101,8 @@ static lean_obj_res lanes_sqlite_ok(lean_obj_arg x) {
    `:memory:`; result codes extended, a lock waited for up to `busy_ms`. */
 LEAN_EXPORT lean_obj_res lanes_sqlite_open(b_lean_obj_arg path, uint32_t busy_ms) {
     lanes_sqlite_init_once();
+    if (lanes_sqlite_has_nul(path))
+        return lanes_sqlite_io_error("path contains NUL byte");
     sqlite3 *db = NULL;
     int rc = sqlite3_open_v2(lean_string_cstr(path), &db,
                              SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, NULL);
@@ -131,7 +157,15 @@ LEAN_EXPORT lean_obj_res lanes_sqlite_prepare(b_lean_obj_arg conn, b_lean_obj_ar
         sqlite3_finalize(stmt);
         return lean_io_result_mk_ok(lanes_sqlite_failure(SQLITE_MISUSE, "more than one statement"));
     }
-    return lean_io_result_mk_ok(lanes_sqlite_ok(lean_alloc_external(lanes_sqlite_stmt_class, stmt)));
+    lanes_sqlite_stmt *wrap = malloc(sizeof *wrap);
+    if (!wrap) {
+        sqlite3_finalize(stmt);
+        return lean_io_result_mk_ok(lanes_sqlite_failure(SQLITE_NOMEM, "out of memory"));
+    }
+    lean_inc_ref(conn);
+    wrap->stmt = stmt;
+    wrap->conn = conn;
+    return lean_io_result_mk_ok(lanes_sqlite_ok(lean_alloc_external(lanes_sqlite_stmt_class, wrap)));
 }
 
 /* Bind `Value`s: `null` is a scalar; `int` (tag 1) holds 8 bytes; `text` (2) and `blob` (3) an
@@ -261,8 +295,6 @@ static lean_obj_res lanes_sqlite_column(sqlite3 *db, sqlite3_stmt *stmt, int i, 
     }
 }
 
-/* Run the statement with the parameters: `Answer.rows`, or `Answer.error` with SQLite's code and
-   message. The statement is reset first and after, so that it holds no lock between runs. */
 /* The run itself, with the connection's mutex held, so that its error is not another thread's. */
 static lean_obj_res lanes_sqlite_run_held(sqlite3_stmt *stmt, sqlite3 *db, b_lean_obj_arg params,
                                           size_t rows_max, size_t bytes_max) {
@@ -308,7 +340,8 @@ static lean_obj_res lanes_sqlite_run_held(sqlite3_stmt *stmt, sqlite3 *db, b_lea
    runs. */
 LEAN_EXPORT lean_obj_res lanes_sqlite_run(b_lean_obj_arg st, b_lean_obj_arg params, size_t rows_max,
                                           size_t bytes_max) {
-    sqlite3_stmt *stmt = lean_get_external_data(st);
+    lanes_sqlite_stmt *wrap = lean_get_external_data(st);
+    sqlite3_stmt *stmt = wrap->stmt;
     sqlite3 *db = sqlite3_db_handle(stmt);
     sqlite3_mutex_enter(sqlite3_db_mutex(db));
     lean_object *r = lanes_sqlite_run_held(stmt, db, params, rows_max, bytes_max);
