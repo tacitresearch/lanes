@@ -248,9 +248,10 @@ def columnsQuery : Statement :=
 def keysQuery : Statement :=
   { sql := "SELECT tc.table_name::text, kcu.column_name::text FROM information_schema.table_constraints tc JOIN information_schema.key_column_usage kcu ON kcu.constraint_schema = tc.constraint_schema AND kcu.constraint_name = tc.constraint_name WHERE tc.constraint_type = 'PRIMARY KEY' AND tc.table_schema = current_schema() ORDER BY tc.table_name, kcu.ordinal_position" }
 
-/-- The secondary and unique indexes of the current schema, with their column names in order. -/
+/-- The secondary and unique indexes of the current schema, with their key column names in order
+(excluding partial indexes, expression indexes, and `INCLUDE` non-key columns). -/
 def indexesQuery : Statement :=
-  { sql := "SELECT t.relname::text, i.relname::text, ix.indisunique::text, COALESCE(string_agg(a.attname, ',' ORDER BY k.ord), '')::text FROM pg_index ix JOIN pg_class t ON t.oid = ix.indrelid JOIN pg_class i ON i.oid = ix.indexrelid JOIN pg_namespace n ON n.oid = t.relnamespace JOIN LATERAL unnest(ix.indkey) WITH ORDINALITY AS k(attnum, ord) ON true JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum WHERE n.nspname = current_schema() AND NOT ix.indisprimary AND ix.indisvalid GROUP BY t.relname, i.relname, ix.indisunique ORDER BY t.relname, i.relname" }
+  { sql := "SELECT t.relname::text, i.relname::text, ix.indisunique::text, COALESCE(string_agg(a.attname, ',' ORDER BY k.ord), '')::text FROM pg_index ix JOIN pg_class t ON t.oid = ix.indrelid JOIN pg_class i ON i.oid = ix.indexrelid JOIN pg_namespace n ON n.oid = t.relnamespace JOIN LATERAL unnest(ix.indkey) WITH ORDINALITY AS k(attnum, ord) ON k.ord <= ix.indnkeyatts JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum WHERE n.nspname = current_schema() AND NOT ix.indisprimary AND ix.indisvalid AND ix.indpred IS NULL AND ix.indexprs IS NULL AND NOT (0 = ANY(ix.indkey::int2[])) GROUP BY t.relname, i.relname, ix.indisunique ORDER BY t.relname, i.relname" }
 
 def catalogType : Ty → String
   | .int => "bigint"
@@ -273,6 +274,10 @@ def expectedKeys (schema : Schema) : List (List (Option String)) :=
 /-- The table in which `Postgres.Typed.migrateOnce` records the migrations it ran. It belongs to
 no schema, and `catalogDiff` leaves it out. -/
 def migrationsTable : String := "lanes_migrations"
+
+/-- The table in which `Postgres.Live` announces committed changes. It belongs to no schema, and
+`catalogDiff` leaves it out. -/
+def announcedTable : String := "lanes_announced"
 
 def migrationsCreate : String :=
   s!"CREATE TABLE IF NOT EXISTS {migrationsTable} (name text COLLATE \"C\" NOT NULL PRIMARY KEY, \
@@ -328,17 +333,30 @@ def indexesDiff (schema : Schema) (rows : List (List (Option String))) : List St
       else some s!"index missing: {t.name}, {idx.name} ({cols}){if idx.unique then ", UNIQUE" else ""}"
 
 /-- How the catalog's answers differ from the schema's: rows the schema has and the database
-not, and rows the database has and the schema not. Empty when they agree. The table of the
-migrations run (`migrationsTable`) is left out. -/
+not, and rows the database has and the schema not, including primary-key column order. Empty when
+they agree. The internal tables (`migrationsTable`, `announcedTable`) are left out. -/
 def catalogDiff (schema : Schema) (columns keys : List (List (Option String)))
     (indexes : Option (List (List (Option String))) := none) : List String :=
   let render := fun (r : List (Option String)) => ", ".intercalate (r.map fun v => v.getD "NULL")
-  let ours := fun (rows : List (List (Option String))) => rows.filter (·.head? != some (some migrationsTable))
+  let ours := fun (rows : List (List (Option String))) =>
+    rows.filter fun r => r.head? != some (some migrationsTable) && r.head? != some (some announcedTable)
   let diff := fun (what : String) (want got : List (List (Option String))) =>
     (want.filter (!got.contains ·)).map (s!"{what} missing: " ++ render ·)
       ++ (got.filter (!want.contains ·)).map (s!"{what} not declared: " ++ render ·)
+  let gotKeys := ours keys
+  let keyOrderDiffs := schema.filterMap fun t =>
+    let want := (t.columns.take t.key).map (·.name)
+    let got := gotKeys.filterMap fun
+      | [some tbl, some col] => if tbl == t.name then some col else none
+      | _ => none
+    if got == want then none
+    else some s!"key of {t.name}: ({", ".intercalate got}), declared ({", ".intercalate want})"
+  let extraKeys := (gotKeys.filter fun r =>
+    match r with
+    | [some tbl, some _] => !schema.any (·.name == tbl)
+    | _ => true).map (s!"key not declared: " ++ render ·)
   diff "column" (expectedColumns schema) (ours columns)
-    ++ diff "key" (expectedKeys schema) (ours keys)
+    ++ keyOrderDiffs ++ extraKeys
     ++ (indexes.map (indexesDiff schema) |>.getD [])
 
 /-- `catalogDiff` of the schema's own tables: a table of the database that the schema does not

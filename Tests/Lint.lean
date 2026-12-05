@@ -476,6 +476,84 @@ def hardeningTests (root : System.FilePath) : IO (List (String × Bool)) := do
         (3, "`\"Missing Heading\"` is not a heading or assumption in `TRUSTED.md`"),
         (4, "`\"Gone\"` is not a heading or assumption in `TRUSTED.md`")])]
 
+def parserBlindSpotTests (root : System.FilePath) : IO (List (String × Bool)) := do
+  write root "TRUSTED.md" "| Shell | `Shell.lean`, 1 lines |\n"
+  write root "Shell.lean" "-- ok\n"
+  write root "App/Interp.lean"
+    ("def a := m!\"{sorry}\"\n"
+      ++ "def b := f!\"{sorry}\"\n"
+      ++ "def c := m!\"sorry\" ++ f!\"panic\"\n"
+      ++ "def d : Nat := panic \"boom\"\n"
+      ++ "def e : Nat := panicWithPos \"f\" 1 1 \"boom\"\n"
+      ++ "def f : Nat := dbgTrace \"hi\" fun _ => 0\n"
+      ++ "set_option debug.skipKernelTC true\n"
+      ++ "def g := m!\"{panic \\\"boom\\\"}\"\n"
+      ++ "def h : Nat := panic! \"bang\"\n")
+  write root "App/SeamEdges.lean"
+    ("@[inline, expose] def classify : Nat → Nat\n  | 0 => 0\n  | (x) => x\n"
+      ++ "local def answer : Nat → Nat\n  | 0 => 0\n  | (_) => 1\n"
+      ++ "scoped def interpret : Nat → Nat\n  | 0 => 0\n  | ((x)) => x\n"
+      ++ "meta def again : IO Unit := do\n  try pure ()\n  catch (e) => pure ()\n"
+      ++ "mutual\n"
+      ++ "  def helper : Nat → Nat\n    | _ => 0\n"
+      ++ "  def classify : Nat → Nat\n    | 0 => 0\n    | _ => 1\n"
+      ++ "  def trailing : Nat → Nat\n    | _ => 2\n"
+      ++ "end\n"
+      ++ "def safeCatch : IO Unit := do\n  try pure ()\n  catch (e) => throw e\n")
+  write root "App/IO/Paren.lean"
+    ("def f : IO Unit := do\n  try pure ()\n  catch (e) => pure ()\n"
+      ++ "def g : IO Unit := do\n  try pure ()\n  catch (e) => throw e\n"
+      ++ "def h : IO Unit := do\n  try pure ()\n  catch (e : IO.Error) => pure ()\n"
+      ++ "def m (x : Nat) := match x with\n  | 0 => 0\n  | (y) => y\n"
+      ++ "def ok (p : Nat × Nat) := match p with\n  | (a, b) => a + b\n"
+      ++ "def interp (x : Nat) := f!\"{match x with | 0 => 0 | _ => 1}\"\n")
+  write root "commented/lakefile.lean"
+    ("-- lean_lib Commented where\n--   globs := #[.submodules `Commented]\n"
+      ++ "/- lean_lib Hidden where\n   roots := #[`Commented.Axioms]\n-/\n"
+      ++ "lean_lib Real where\n  roots := #[`Other]\n")
+  write root "commented/Commented/Axioms.lean"
+    "/-- info: 'Commented.th' depends on axioms: [propext] -/\n#guard_msgs in #print axioms Commented.th\n"
+  write root "Tests/Axioms/Multi.lean"
+    ("/-- info: 'Lanes.M.a' depends on axioms: [propext] -/\n#guard_msgs in #print axioms Lanes.M.a\n"
+      ++ "/-- info: 'Lanes.M.b' depends on axioms: [propext] -/\n#guard_msgs in #print axioms Lanes.M.b\n")
+  write root "lakefile.lean"
+    "lean_lib Tests where\n  globs := #[.submodules `Tests]\n"
+  write root "docs/CLAIMS.md"
+    ("- Multi ok. proved: `Lanes.M.a`,\n  `Lanes.M.b`.\n  tested: `Tests/Fake.lean`\n"
+      ++ "- Multi missing. proved: `Lanes.M.a`,\n  `Lanes.M.missing`.\n  tested: `Tests/Fake.lean`\n"
+      ++ "- Multi next line. proved:\n  `Lanes.M.a`, `Lanes.M.missing2`\n"
+      ++ "- Next bullet `NotAClaim`.\n"
+      ++ "- Commented lakefile. proved: `Commented.th`\n")
+  let found := (← lint root).findings.map fun f => (f.file.toString, f.line, f.rule, f.message)
+  let interpFindings := found.filter (·.1 == "App/Interp.lean")
+  let seamEdgeLines := (found.filter fun f => f.1 == "App/SeamEdges.lean" && f.2.2.1 == "seams").map (·.2.1)
+  let ioParenLines := (found.filter fun f => f.1 == "App/IO/Paren.lean" && f.2.2.1 == "seams").map (·.2.1)
+  let claimFindings := found.filter fun f => f.1 == "docs/CLAIMS.md" && f.2.2.1 == "claims"
+  let lakefileCommented := found.filter fun f => f.1 == "commented/Commented/Axioms.lean" && f.2.2.1 == "claims"
+  return [
+    ("lint splitComments: `m!\"{sorry}\"` and `f!\"{sorry}\"` are caught, literal text inside them is not",
+      (interpFindings.filter (·.2.2.1 == "no-sorry")).map (·.2.1) == [1, 2]),
+    ("lint trusted-listed: `panic`, `panicWithPos`, `dbgTrace`, `debug.skipKernelTC`, and `m!\"{panic ...}\"` are flagged without double-flagging `panic!`",
+      (interpFindings.filter (·.2.2.1 == "trusted-listed")).map (·.2.1) == [4, 5, 6, 7, 8, 9]),
+    ("lint builds: commented-out roots and globs in `lakefile.lean` do not count as built",
+      !builds "-- globs := #[.submodules `Foo]\n" "Foo.Axioms"
+        && !builds "/- roots := #[`Foo.Axioms] -/\n" "Foo.Axioms"
+        && builds "lean_lib Foo where\n  globs := #[.submodules `Foo] -- comment\n" "Foo.Axioms"
+        && lakefileCommented.length == 1),
+    ("lint provedNames: multi-line `proved:` lists continue across lines until sentence end, next tag, blank line, or bullet",
+      provedNames "proved: `A`,\n  `B`,\n  `C`.\n  tested: `D`" == ["A", "B", "C"]
+        && provedNames "proved:\n  `A`, `B`\n  trusts: `C`" == ["A", "B"]
+        && provedNames "proved: `A`,\n  `B`\n- Next `C`" == ["A", "B"]
+        && provedNames "proved: `A`,\n  `B`\n\nParagraph `C`" == ["A", "B"]),
+    ("lint claims: multi-line `proved:` checks theorems on continuation lines and rejects gates from commented lakefiles",
+      claimFindings.map (fun f => (f.2.1, f.2.2.2)) == [
+        (5, "`Lanes.M.missing` is in no axiom gate"),
+        (8, "`Lanes.M.missing2` is in no axiom gate"),
+        (10, "`Commented.th` is in no axiom gate")]),
+    ("lint seams: multi-word attributes, `local`/`scoped`/`meta`, indented `mutual` defs, and parenthesized catch-alls are caught",
+      seamEdgeLines == [3, 6, 9, 12, 18]
+        && ioParenLines == [3, 9, 12, 15])]
+
 def tests : IO (List (String × Bool)) := do
   let root ← Tests.Live.scratch "lint"
   let third ← Tests.Live.scratch "lint"
@@ -486,11 +564,12 @@ def tests : IO (List (String × Bool)) := do
   let ninth ← Tests.Live.scratch "lint"
   let tenth ← Tests.Live.scratch "lint"
   let eleventh ← Tests.Live.scratch "lint"
+  let twelfth ← Tests.Live.scratch "lint"
   try
     let results := (← fixTests root) ++ (← linkTests third)
       ++ (← oracleTests fourth) ++ (← layerTests sixth) ++ (← claimTests seventh)
       ++ gateTests ++ (← wordTests eighth) ++ (← seamTests ninth) ++ (← totalTests tenth)
-      ++ (← hardeningTests eleventh) ++ (← blockTests)
+      ++ (← hardeningTests eleventh) ++ (← parserBlindSpotTests twelfth) ++ (← blockTests)
     return results ++ [
       ("withCommas", Generated.withCommas 1587 == "1,587" && Generated.withCommas 50 == "50"
         && Generated.withCommas 1000000 == "1,000,000"),
@@ -506,7 +585,7 @@ def tests : IO (List (String × Bool)) := do
         (Report.mk [⟨"A.lean", 3, "no-sorry", "no"⟩] [] 2).json
           == "{\"files\":2,\"fixed\":[],\"failed\":1,\"results\":[{\"name\":\"no-sorry\",\"kind\":\"proof\",\"status\":\"failed\",\"path\":\"A.lean\",\"line\":3,\"detail\":\"no\"}]}")]
   finally
-    for dir in [root, third, fourth, sixth, seventh, eighth, ninth, tenth, eleventh] do
+    for dir in [root, third, fourth, sixth, seventh, eighth, ninth, tenth, eleventh, twelfth] do
       if ← dir.pathExists then IO.FS.removeDirAll dir
 
 end Tests.Lint

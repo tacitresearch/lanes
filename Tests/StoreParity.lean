@@ -186,6 +186,17 @@ def postgresHardeningTests : List (String × Bool) :=
   let annStage : Lanes.Postgres.Stage Unit := .announce ()
   let opStage : Lanes.Postgres.Stage Unit :=
     .op (.get parity_items.table [.int 1]) (fun _ => pure ()) (fun _ => none) [] none
+  let compTable : Table :=
+    { name := "pairs", key := 2,
+      columns := [{ name := "a", ty := .int }, { name := "b", ty := .text }, { name := "v", ty := .bool }] }
+  let compCols := Lanes.Postgres.Sql.expectedColumns [compTable]
+  let compKeysGood := Lanes.Postgres.Sql.expectedKeys [compTable]
+  let compKeysReversed := [[some "pairs", some "b"], [some "pairs", some "a"]]
+  let announcedCols := compCols ++ [
+    [some "lanes_announced", some "xid", some "xid8", some "NO", none, none],
+    [some "lanes_announced", some "changes", some "text", some "NO", none, some "UTF8"] ]
+  let announcedKeys := compKeysGood ++ [[some "lanes_announced", some "xid"]]
+  let pgIdxSql := Lanes.Postgres.Sql.indexesQuery.sql
   [ ("postgres: attemptError classifies IO failure during COMMIT as unknown",
       Lanes.Postgres.Typed.attemptError commitStage == .unknown),
     ("postgres: attemptError preserves prior outcome during ROLLBACK and returns dropped otherwise",
@@ -193,7 +204,18 @@ def postgresHardeningTests : List (String × Bool) :=
         && Lanes.Postgres.Typed.attemptError annStage == .dropped
         && Lanes.Postgres.Typed.attemptError opStage == .dropped),
     ("postgres: Hub.payload_max_bytes fits within PostgreSQL 8000-byte NOTIFY limit",
-      Lanes.Postgres.Hub.payload_max_bytes == 7999) ]
+      Lanes.Postgres.Hub.payload_max_bytes == 7999),
+    ("postgres: catalogDiff rejects reversed composite primary-key column order",
+      Lanes.Postgres.Sql.catalogDiff [compTable] compCols compKeysGood == []
+        && Lanes.Postgres.Sql.catalogDiff [compTable] compCols compKeysReversed
+          == ["key of pairs: (b, a), declared (a, b)"]),
+    ("postgres: catalogDiff excludes internal lanes_announced table",
+      Lanes.Postgres.Sql.catalogDiff [compTable] announcedCols announcedKeys == []),
+    ("postgres: indexesQuery filters partial indexes, expression indexes, and INCLUDE non-key columns",
+      pgIdxSql.contains "ix.indpred IS NULL"
+        && pgIdxSql.contains "ix.indexprs IS NULL"
+        && pgIdxSql.contains "ix.indnkeyatts"
+        && pgIdxSql.contains "0 = ANY(ix.indkey::int2[])") ]
 
 def sqliteHardeningTests : List (String × Bool) :=
   let t := parity_items.table
@@ -203,6 +225,25 @@ def sqliteHardeningTests : List (String × Bool) :=
   let nonUniqueTag : List Lanes.Sqlite.Store.HeldIndex := [
     { table := t.name, name := "by_owner", unique := false, columns := ["owner", "score"] },
     { table := t.name, name := "by_tag", unique := false, columns := ["tag"] } ]
+  let partialUniqueTag : List Lanes.Sqlite.Store.HeldIndex := [
+    { table := t.name, name := "by_owner", unique := false, columns := ["owner", "score"] },
+    { table := t.name, name := "by_tag", unique := true, columns := ["tag"], isPartial := true } ]
+  let boolTextTable : Table :=
+    { name := "flags", key := 1,
+      columns := [{ name := "id", ty := .int }, { name := "note", ty := .text }, { name := "active", ty := .bool }] }
+  let goodSql := (Lanes.Sqlite.Sql.create boolTextTable).headD ""
+  let goodDef : Lanes.Sqlite.Store.HeldTable :=
+    { table := "flags", withoutRowid := true, strict := true, sql := goodSql }
+  let noStrictDef : Lanes.Sqlite.Store.HeldTable :=
+    { table := "flags", withoutRowid := true, strict := false, sql := goodSql }
+  let noWrDef : Lanes.Sqlite.Store.HeldTable :=
+    { table := "flags", withoutRowid := false, strict := true, sql := goodSql }
+  let noCheckDef : Lanes.Sqlite.Store.HeldTable :=
+    { table := "flags", withoutRowid := true, strict := true,
+      sql := "CREATE TABLE \"flags\" (\"id\" INTEGER NOT NULL, \"note\" TEXT COLLATE BINARY NOT NULL, \"active\" INT NOT NULL, PRIMARY KEY (\"id\")) STRICT, WITHOUT ROWID" }
+  let nocaseTextDef : Lanes.Sqlite.Store.HeldTable :=
+    { table := "flags", withoutRowid := true, strict := true,
+      sql := goodSql.replace "COLLATE BINARY" "COLLATE NOCASE" }
   let inOp : Op := .scan {
     table := t, index := some parity_items.byOwner
     mem := some (0, [.text "a", .text "b"]), limit := 10 }
@@ -212,6 +253,17 @@ def sqliteHardeningTests : List (String × Bool) :=
     ("sqlite: indexesDiff catches missing indexes and non-unique index where unique is required",
       (Lanes.Sqlite.Store.indexesDiff [t] []).length == 2
         && (Lanes.Sqlite.Store.indexesDiff [t] nonUniqueTag).length == 1),
+    ("sqlite: indexesDiff rejects partial unique indexes and indexesQuery filters l.partial = 0",
+      (Lanes.Sqlite.Store.indexesDiff [t] partialUniqueTag).length == 1
+        && Lanes.Sqlite.Store.indexesQuery.contains "l.partial = 0"),
+    ("sqlite: tableDefsDiff checks STRICT, WITHOUT ROWID, boolean CHECK, and non-indexed TEXT collations",
+      Lanes.Sqlite.Store.tableDefsDiff [boolTextTable] [goodDef] == []
+        && Lanes.Sqlite.Store.tableDefsDiff [boolTextTable] [noStrictDef] == ["table flags is not STRICT"]
+        && Lanes.Sqlite.Store.tableDefsDiff [boolTextTable] [noWrDef] == ["table flags is not WITHOUT ROWID"]
+        && Lanes.Sqlite.Store.tableDefsDiff [boolTextTable] [noCheckDef]
+          == ["boolean column flags.active lacks CHECK (active IN (0, 1))"]
+        && Lanes.Sqlite.Store.tableDefsDiff [boolTextTable] [nocaseTextDef]
+          == ["column flags.note is compared by the collation NOCASE, not BINARY"]),
     ("sqlite: variable-arity IN statements disable prepared statement caching",
       !(Lanes.Sqlite.Sql.statement inOp).prepare && (Lanes.Sqlite.Sql.statement getOp).prepare) ]
 

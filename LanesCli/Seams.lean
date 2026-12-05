@@ -14,26 +14,76 @@ def inIO (path : String) : Bool :=
   (path.splitOn "/").dropLast.contains "IO"
 
 def modifiers : List String :=
-  ["private", "protected", "noncomputable", "partial", "unsafe", "public"]
+  ["private", "protected", "noncomputable", "partial", "unsafe", "public", "local", "scoped", "meta"]
 
-/-- Whether a line that starts in the first column declares a function of `names`. -/
+def declKeywords : List String :=
+  ["def", "abbrev", "theorem", "lemma", "instance", "structure", "inductive", "class",
+    "opaque", "axiom", "end", "mutual"]
+
+/-- Strip leading whitespace, `@[...]` attribute blocks (including multi-word ones), and
+declaration modifiers, returning the remaining whitespace-separated tokens. -/
+def stripAttrsAndMods (line : String) : List String := Id.run do
+  let cs := line.toList.toArray
+  let mut i := 0
+  while i < cs.size do
+    while i < cs.size && cs[i]!.isWhitespace do i := i + 1
+    if i + 1 < cs.size && cs[i]! == '@' && cs[i + 1]! == '[' then
+      i := i + 2
+      let mut depth := 1
+      while i < cs.size && depth > 0 do
+        if cs[i]! == '[' then depth := depth + 1
+        else if cs[i]! == ']' then depth := depth - 1
+        i := i + 1
+    else
+      let start := i
+      while i < cs.size && !cs[i]!.isWhitespace do i := i + 1
+      let word := String.ofList (cs.extract start i).toList
+      if !modifiers.contains word then
+        i := start
+        break
+  let rest := String.ofList (cs.extract i cs.size).toList
+  return (rest.split Char.isWhitespace).toList.map (·.toString) |>.filter (· != "")
+
+/-- Whether a line declares a function of `names`. -/
 def declares (line : String) : Bool :=
-  match ((line.splitOn " ").filter (· != "")).dropWhile
-      (fun w => modifiers.contains w || w.startsWith "@[") with
+  match stripAttrsAndMods line with
   | keyword :: name :: _ =>
+    let base := String.ofList (name.toList.takeWhile fun c =>
+      c.isAlphanum || c == '_' || c == '\'' || c == '.')
     (keyword == "def" || keyword == "abbrev")
-      && names.contains ((name.splitOn ".").getLast?.getD "")
+      && names.contains ((base.splitOn ".").getLast?.getD "")
   | _ => false
 
+/-- Whether a line begins a declaration or closes a block (`mutual`/`end`). -/
+def startsDecl (line : String) : Bool :=
+  match stripAttrsAndMods line with
+  | keyword :: _ => declKeywords.contains keyword
+  | [] => false
+
+def indent (line : String) : Nat :=
+  (line.toList.takeWhile (· == ' ')).length
+
 /-- For each line of `code`, whether it is in a seam: every line of a file in a directory `IO`,
-and elsewhere the lines of a declaration of `names`, up to the next line that starts in the
-first column. -/
+and elsewhere the lines of a declaration of `names` (top-level or indented inside `mutual`), up to
+the next line at column 0 or another declaration at the same or lesser indentation. -/
 def seamLines (path : String) (lines : List String) : List Bool :=
   if inIO path then lines.map fun _ => true
-  else (lines.foldl (init := (false, #[])) fun (inside, acc) line =>
-    let top := !line.isEmpty && !(line.startsWith " ")
-    let inside := if top then declares line else inside
-    (inside, acc.push inside)).2.toList
+  else (lines.foldl (init := ((none : Option Nat), #[])) fun (seamCol, acc) line =>
+    let seamCol :=
+      if line.trimAscii.isEmpty then seamCol
+      else
+        let col := indent line
+        if col == 0 then
+          if declares line then some 0
+          else if seamCol == some 0 && line.startsWith "|" then some 0
+          else none
+        else if declares line then
+          some col
+        else match seamCol with
+          | some d =>
+            if col < d || (col == d && startsDecl line) then none else some d
+          | none => none
+    (seamCol, acc.push seamCol.isSome)).2.toList
 
 def constructors : List String :=
   ["none", "true", "false", "nil", "unit", "zero", "rfl"]
@@ -45,27 +95,68 @@ def isName (p : String) : Bool :=
 def isHole (p : String) : Bool :=
   (p.startsWith "_" && isName p) || (p.endsWith "@_" && isName (p.dropEnd 2).toString)
 
+/-- Remove matched outer parentheses `( ... )` around `s`, trimming surrounding whitespace. -/
+def stripOuterParens (s : String) : String := Id.run do
+  let mut cur := s.trimAscii.toString
+  while cur.startsWith "(" && cur.endsWith ")" do
+    let cs := cur.toList.toArray
+    let mut depth := 0
+    let mut wrapsAll := true
+    for h : i in [0:cs.size] do
+      let c := cs[i]
+      if c == '(' then depth := depth + 1
+      else if c == ')' then depth := depth - 1
+      if depth == 0 && i + 1 < cs.size then
+        wrapsAll := false
+        break
+    if wrapsAll && depth == 0 then
+      cur := ((cur.drop 1).dropEnd 1).toString.trimAscii.toString
+    else
+      break
+  return cur
+
+/-- Split `s` on commas at delimiter depth 0 (`(...)` and `⟨...⟩`). -/
+def splitTopCommas (s : String) : List String := Id.run do
+  let mut parts : Array String := #[]
+  let mut cur : Array Char := #[]
+  let mut depth : Nat := 0
+  for c in s.toList do
+    if c == '(' || c == '⟨' then
+      depth := depth + 1
+      cur := cur.push c
+    else if c == ')' || c == '⟩' then
+      depth := depth - 1
+      cur := cur.push c
+    else if c == ',' && depth == 0 then
+      parts := parts.push (String.ofList cur.toList)
+      cur := #[]
+    else
+      cur := cur.push c
+  parts := parts.push (String.ofList cur.toList)
+  return parts.toList
+
 /-- A pattern that takes every value: holes, in any tuple or anonymous constructor, or names a
-match binds (`| x =>`, `| a, b =>`) that are no constructor of `constructors`. -/
+match binds (`| x =>`, `| (x) =>`, `| a, b =>`) that are no constructor of `constructors`. -/
 def catchAllPattern (pattern : String) : Bool :=
-  let bare := (pattern.splitOn ",").map (·.trimAscii.toString)
+  let bare := (splitTopCommas pattern).map stripOuterParens
   let leaves := (String.ofList (pattern.toList.filter fun c => !"()⟨⟩".contains c)).splitOn ","
     |>.map (·.trimAscii.toString)
   leaves.all isHole || bare.all fun p => isHole p || (isName p && !constructors.contains p)
 
-/-- The name a handler of every exception binds (`catch _`, `catch e`, `catch _ : IO.Error`),
-from what comes before its `=>`. -/
+/-- The name a handler of every exception binds (`catch _`, `catch e`, `catch (e)`,
+`catch _ : IO.Error`, `catch (e : IO.Error)`), from what comes before its `=>`. -/
 def caughtAs (before : String) : Option String :=
-  let words := ((before.replace ":" " : ").split Char.isWhitespace).toList.map (·.toString)
-    |>.filter (· != "")
-  if !words.contains "catch" then none
-  else match (words.reverse.takeWhile (· != "catch")).reverse with
+  let tokens := (before.split Char.isWhitespace).toList.map (·.toString) |>.filter (· != "")
+  if !tokens.contains "catch" then none
+  else
+    let after := " ".intercalate ((tokens.reverse.takeWhile (· != "catch")).reverse)
+    let inner := stripOuterParens after
+    let words := ((inner.replace ":" " : ").split Char.isWhitespace).toList.map (·.toString)
+      |>.filter (· != "")
+    match words with
     | [name] => if isName name then some name else none
-    | name :: ":" :: _ => if isName name then some name else none
+    | name :: ":" :: t :: _ => if t != ":" && isName name then some name else none
     | _ => none
-
-def indent (line : String) : Nat :=
-  (line.toList.takeWhile (· == ' ')).length
 
 def notPlain : List String :=
   ["if", "then", "else", "unless", "match", "with", "let", "have", "return", "break", "continue",
