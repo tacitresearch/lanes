@@ -146,6 +146,26 @@ def live : Async (List (String × Bool)) := do
     let refused ← runner.checkout 50
     runnerOk := closedIdle == [s1] && closedAll.contains s1 && closedAll.contains s2
       && (match refused with | .error .unavailable => true | _ => false)
+  let openStarted ← IO.Promise.new
+  let openGate ← IO.Promise.new
+  let raceClosed ← IO.mkRef ([] : List Nat)
+  let raceRunner ← Lanes.Pool.Runner.new { max := 1, waiting_max := 2 }
+    (do
+      openStarted.resolve ()
+      discard <| Std.Async.await openGate.result?
+      return some 99)
+    (fun _ => pure true)
+    (fun id => raceClosed.modify (· ++ [id]))
+  let waitCheckout ← (raceRunner.checkout 500).asTask
+  discard <| Std.Async.await openStarted.result?
+  raceRunner.close
+  openGate.resolve ()
+  let checkoutRes ← Std.Async.await waitCheckout
+  Std.Async.sleep 30
+  let raceClosedIds ← raceClosed.get
+  let raceIdle := (← raceRunner.state.get).idle
+  let raceOk := (match checkoutRes with | .error .unavailable => true | _ => false)
+    && raceClosedIds == [99] && raceIdle.isEmpty
   let v4 ← Net.resolve "127.0.0.1" 5432
   let v6 ← Net.resolve "::1" 5432
   let loc ← Net.resolve "localhost" 5432
@@ -158,6 +178,8 @@ def live : Async (List (String × Bool)) := do
       match afterClose with | .error .unavailable => true | _ => false),
     ("pool runner: close shuts idle sessions, closes checked-out sessions on checkin, refuses new checkouts",
       runnerOk),
+    ("pool runner: in-flight openConn completing after close is closed immediately and never idled",
+      raceOk),
     ("net resolve: parses IPv4, IPv6, and localhost without DNS", resolveOk)]
 
 end Tests.PostgresPool

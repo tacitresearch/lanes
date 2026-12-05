@@ -627,35 +627,34 @@ private def acquireResolver (pool : Pool) (name : String) (every_ms : Nat) :
     BaseIO SharedResolver := do
   let existing ← pool.resolvers.modifyGet fun (next, m) =>
     match m[name]? with
-    | some r => (some r, (next, m))
+    | some (r, refs) => (some r, (next, m.insert name (r, refs + 1)))
     | none => (none, (next, m))
   if let some r := existing then
-    r.refs.modify (· + 1)
     return r
   let initial ← lookup name
   let addrRef ← IO.mkRef initial
-  let refsRef ← IO.mkRef 1
   let doneRef ← IO.mkRef false
   let (chosen, started) ← pool.resolvers.modifyGet fun (next, m) =>
     match m[name]? with
-    | some r => ((r, false), (next, m))
+    | some (r, refs) => ((r, false), (next, m.insert name (r, refs + 1)))
     | none =>
-      let fresh : SharedResolver := { id := next, address := addrRef, refs := refsRef, done := doneRef }
-      ((fresh, true), (next + 1, m.insert name fresh))
+      let fresh : SharedResolver := { id := next, address := addrRef, done := doneRef }
+      ((fresh, true), (next + 1, m.insert name (fresh, 1)))
   if started then
     lookups (lookup name) every_ms chosen.address chosen.done
-  else
-    chosen.refs.modify (· + 1)
   return chosen
 
 private def releaseResolver (pool : Pool) (name : String) (r : SharedResolver) : BaseIO Unit := do
-  let last ← r.refs.modifyGet fun n => (decide (n ≤ 1), n - 1)
+  let last ← pool.resolvers.modifyGet fun (next, m) =>
+    match m[name]? with
+    | some (cur, refs) =>
+      if cur.id == r.id then
+        if refs ≤ 1 then (true, (next, m.erase name))
+        else (false, (next, m.insert name (cur, refs - 1)))
+      else (false, (next, m))
+    | none => (false, (next, m))
   if last then
     r.done.set true
-    pool.resolvers.modify fun (next, m) =>
-      match m[name]? with
-      | some cur => (next, if cur.id == r.id then m.erase name else m)
-      | none => (next, m)
 
 /-- The store on a core's loop, its connections to `target`: what `Http.Cores.serveDispatch` gives each
 core. With TLS the certificates to trust are read here, once, and a name is looked up off the

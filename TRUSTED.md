@@ -175,7 +175,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 ### The HTTP client adapter's handler
 
 `Lanes/Web/IO/Client.lean`, 287 lines\
-`Lanes/Web/IO/ClientPool.lean`, 379 lines
+`Lanes/Web/IO/ClientPool.lean`, 387 lines
 
 - **Trusted:**
   - Over `https` an answer is ended only by the server's `close_notify`, never by the end of
@@ -194,7 +194,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 `Lanes/Lib/Net/IO/Deadline.lean`, 51 lines\
 `Lanes/Lib/Net/IO/Resolve.lean`, 60 lines\
-`Lanes/Lib/Net/IO/Pool.lean`, 129 lines
+`Lanes/Lib/Net/IO/Pool.lean`, 155 lines
 
 - **Trusted:**
   - `Async.within` rests on `Std`'s race and sleep. The loser is left running, so each caller
@@ -219,7 +219,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The S3 client's IO
 
-`Lanes/Services/S3/IO/Client.lean`, 105 lines
+`Lanes/Services/S3/IO/Client.lean`, 107 lines
 
 - **Trusted:**
   - It formats and logs no secret. `SigV4.Secret` makes that hard (it prints as `<secret>`) but
@@ -384,7 +384,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The PostgreSQL pool's IO
 
-`Lanes/Services/Postgres/IO/Pool.lean`, 66 lines
+`Lanes/Services/Postgres/IO/Pool.lean`, 65 lines
 
 - **Trusted:**
   - It numbers connections and clients from one counter, so no number is used twice. This is
@@ -399,7 +399,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The Redis client's IO
 
-`Lanes/Services/Redis/IO/Client.lean`, 197 lines\
+`Lanes/Services/Redis/IO/Client.lean`, 198 lines\
 `Lanes/Services/Redis/IO/Pool.lean`, 77 lines\
 `Lanes/Services/Redis/IO/Subscriber.lean`, 143 lines\
 `Lanes/Services/Redis/IO/Hub.lean`, 54 lines
@@ -470,7 +470,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 ### The typed store's driver
 
 `Lanes/Services/Postgres/IO/Db.lean`, 347 lines\
-`Lanes/Services/Postgres/IO/Core.lean`, 695 lines\
+`Lanes/Services/Postgres/IO/Core.lean`, 694 lines\
 `Lanes/Services/Postgres/IO/Database.lean`, 151 lines\
 `Lanes/Services/Postgres/IO/Migration.lean`, 52 lines
 
@@ -714,7 +714,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### SQLite as a store
 
-`Lanes/Services/Sqlite/IO/Database.lean`, 415 lines
+`Lanes/Services/Sqlite/IO/Database.lean`, 419 lines
 
 - **Does:** `Sqlite.Database`, the store an application's `main` gives a server for a `sqlite:`
   URL (`Tests/Sqlite/Todo.lean` chooses it so; what `lanes new` writes refuses it): its connections,

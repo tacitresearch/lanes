@@ -315,7 +315,7 @@ structure Core (A : Type) where
   db : Database
   seat : Http.Cores.Seat A
   counts : Option Counts
-  retries : IO.Ref (Array (Nat × BaseIO Unit))
+  retries : IO.Ref (Array (Nat × BaseIO Unit × BaseIO Unit))
 
 namespace Core
 
@@ -350,7 +350,7 @@ def attempts {B : Type} (core : Core A) (query : Bool) (t : Txn B) (counted : At
         | .error _ => 0
       let cfg := core.db.cfg
       let due := (← core.seat.now_ms) + Retry.backoff_ms cfg.backoff_ms cfg.backoffMax_ms n jitter
-      core.retries.modify (·.push (due, core.attempts query t counted done left (n + 1)))
+      core.retries.modify (·.push (due, core.attempts query t counted done left (n + 1), done (.failed .unavailable)))
 
 /-- The first of `n` ids no other call is given, held or of a block taken off the core's thread;
 `done` is told it, or `none` if no block could be taken. -/
@@ -376,10 +376,14 @@ def call {Q : Type} (core : Core A) (p : Program Q A) (c : Call Q) : BaseIO Unit
 def tick (core : Core A) : BaseIO Unit := do
   let now ← core.seat.now_ms
   let due ← core.retries.modifyGet (·.partition (·.1 ≤ now))
-  for (_, retry) in due do retry
+  for (_, retry, _) in due do retry
 
 def wakeAt (core : Core A) : BaseIO (Option Nat) := do
-  return (← core.retries.get).foldl (fun earliest (due, _) => some (min (earliest.getD due) due)) none
+  return (← core.retries.get).foldl (fun earliest (due, _, _) => some (min (earliest.getD due) due)) none
+
+def stop (core : Core A) : BaseIO Unit := do
+  let pending ← core.retries.modifyGet fun rs => (rs, #[])
+  for (_, _, cancel) in pending do cancel
 
 end Core
 
@@ -391,7 +395,7 @@ def backend {Q A : Type} (db : Database) (p : Program Q A) : Http.Cores.Backend 
     ready := fun _ _ => pure ()
     tick := core.tick
     wakeAt := core.wakeAt
-    stop := core.retries.set #[] }
+    stop := core.stop }
 
 def loops {Q A : Type} (db : Database) (p : Program Q A) : Except String (Http.Loops p) :=
   if !p.liveTables.isEmpty then .error "sqlite does not support live tables"

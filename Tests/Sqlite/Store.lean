@@ -424,7 +424,35 @@ def hashes : IO (List (String × Bool)) := do
       (Sqlite.Store.migrationSteps true #[#[.int 1, .null]] [] matches .error _)
         && Sqlite.Store.hashColumn #[#[.int 2]] == none) ]
 
+def stopRepliesRetries : IO (List (String × Bool)) := do
+  let counts ← Counts.new
+  let db ← Sqlite.Database.open ":memory:" (counts := some counts)
+    (cfg := { attempts_max := 3, backoff_ms := 1000, backoffMax_ms := 1000 })
+  let replies ← IO.mkRef ([] : List (Reply Int64))
+  let seat : Http.Cores.Seat Int64 := {
+    index := 0, cores := 1
+    watch := fun _ => pure false
+    close := fun _ => pure ()
+    reply := fun r => replies.modify (· ++ [r])
+    watched := fun _ => pure ()
+    now_ms := pure 100
+    wall_ms := pure 100
+    offload := fun _ tell => tell .refused }
+  let driver ← db.backend program seat
+  driver.call { id := 7, request := .add }
+  let beforeStop ← replies.get
+  let wakeBefore ← driver.wakeAt
+  driver.stop
+  let afterStop ← replies.get
+  let wakeAfter ← driver.wakeAt
+  let tally := (← counts.read).get "add"
+  return [
+    ("sqlite on loops: stop replies unavailable to calls waiting in retry backoff",
+      beforeStop.isEmpty && wakeBefore.isSome && wakeAfter.isNone
+        && afterStop == [{ id := 7, result := .failed .unavailable }]
+        && tally.unavailable == 1) ]
+
 def live : IO (List (String × Bool)) :=
-  return (← tables) ++ (← ids) ++ (← locked) ++ (← bounds) ++ (← served) ++ (← retriedOnLoops) ++ (← expiredOnLoops) ++ (← child) ++ (← childInMemory) ++ (← hashes) ++ classified
+  return (← tables) ++ (← ids) ++ (← locked) ++ (← bounds) ++ (← served) ++ (← retriedOnLoops) ++ (← expiredOnLoops) ++ (← stopRepliesRetries) ++ (← child) ++ (← childInMemory) ++ (← hashes) ++ classified
 
 end Tests.Sqlite.Store

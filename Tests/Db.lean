@@ -321,6 +321,9 @@ def contextTests : List (String × Bool) :=
       (Lanes.Postgres.Sql.Sequence.create {}).sql
           == "CREATE SEQUENCE \"lanes_ids\" AS bigint INCREMENT BY 1024 MINVALUE 1 NO CYCLE"
         && (Lanes.Postgres.Sql.Sequence.next {}).sql == "SELECT nextval('\"lanes_ids\"')::text"
+        && Lanes.Postgres.Sql.quote "a\"b" == "\"a\"\"b\""
+        && (Lanes.Postgres.Sql.Sequence.next { name := "a'b\"c" }).sql
+          == "SELECT nextval('\"a''b\"\"c\"')::text"
         && Lanes.Postgres.Sql.Sequence.fetched { rows := [[some "2049"]] } == some 2049
         && Lanes.Postgres.Sql.Sequence.fetched { rows := [[some "0"]] } == none
         && Lanes.Postgres.Sql.Sequence.fetched { rows := [[none]] } == none

@@ -19,13 +19,12 @@ open Std Std.Async
 structure SharedResolver where
   id : Nat
   address : IO.Ref (Option ByteArray)
-  refs : IO.Ref Nat
   done : IO.Ref Bool
 
 structure Pool where
   cfg : Client.Config
   runner : Lanes.Pool.Runner Session
-  resolvers : IO.Ref (Nat × Std.HashMap String SharedResolver)
+  resolvers : IO.Ref (Nat × Std.HashMap String (SharedResolver × Nat))
 
 namespace Pool
 

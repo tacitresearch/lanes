@@ -109,7 +109,7 @@ def Worker.start (cfg : Worker.Config R) (_q : Jobs.Queue W) {app : Handler Q A}
 def Worker.stop {cfg : Worker.Config R} (w : Worker (Q := Q) (A := A) (W := W) cfg) : Async Unit := do
   w.stopping.set true
   discard <| w.inbox.close.toBaseIO
-  (show IO Unit from do discard <| IO.wait w.loop)
+  discard <| await w.loop
 
 /-- A standalone `Program` for running a jobs worker on any `Store`, without coupling the
 application's HTTP `Program Q A` to `Q ⊕ Jobs.Req`. -/

@@ -70,7 +70,7 @@ namespace Lanes.Postgres.Sql
 
 open Lanes.Db
 
-def quote (name : String) : String := "\"" ++ name ++ "\""
+def quote (name : String) : String := "\"" ++ name.replace "\"" "\"\"" ++ "\""
 
 def tySql : Ty → String
   | .int => "bigint"
@@ -363,7 +363,8 @@ namespace Sequence
 def create (q : Sequence) : Statement :=
   { sql := s!"CREATE SEQUENCE {quote q.name} AS bigint INCREMENT BY {q.block} MINVALUE 1 NO CYCLE" }
 
-def next (q : Sequence) : Statement := { sql := s!"SELECT nextval('{quote q.name}')::text" }
+def next (q : Sequence) : Statement :=
+  { sql := s!"SELECT nextval('{(quote q.name).replace "'" "''"}')::text" }
 
 /-- Where the block starts. -/
 def fetched (r : Rows) : Option Nat :=
