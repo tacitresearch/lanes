@@ -92,6 +92,11 @@ lean_lib LanesWeb where
 lean_lib LanesCheck where
   globs := #[.submodules `Lanes.Check]
 
+/-- Unified verification kernel: `Spec`, `Process`, `Outside`, `Rpc`, and `Check.Model` bridge (`Lanes/Model/`). -/
+@[default_target]
+lean_lib LanesModel where
+  globs := #[.andSubmodules `Lanes.Model]
+
 /-- Testing kit and counterexample search (`Lanes/Testing/`), never linked in serving binaries. -/
 @[default_target]
 lean_lib LanesTesting where

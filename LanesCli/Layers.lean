@@ -89,6 +89,8 @@ def homes : List (String × Package) := [
   ("Lanes/Semantics/Refinement.lean", .model),
   ("Lanes/Semantics/Lts.lean", .model),
   ("Lanes/Semantics/Seq.lean", .model),
+  ("Lanes/Model/", .model),
+  ("Lanes/Model.lean", .model),
   ("Lanes/Core/", .systems),
   ("Lanes/Proof/", .systems),
   ("Lanes/Check/", .systems),
