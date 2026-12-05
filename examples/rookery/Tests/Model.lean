@@ -48,7 +48,8 @@ instance : BEq Client := instBEqOfDecidableEq
 def Client.ready (d : Client) (waits : List Nat) : Bool :=
   waits.all fun w => d.answered.any (·.1 == w) || d.failed.contains w || d.unknown.contains w
 
-def client (script : Script) : Outside (Relay.sig Ask Response) Client where
+def client (script : Script) :
+    Lanes.Model.Outside (Db.CheckIn Ask Response) (Db.CheckOut Ask Response) Client where
   init := { toSend := script }
   allow d
     | .request n a =>
@@ -65,25 +66,44 @@ def client (script : Script) : Outside (Relay.sig Ask Response) Client where
 
 abbrev D := Client × Db.State Ask Response
 
+abbrev RIn := Db.CheckIn Ask Response
+abbrev ROut := Db.CheckOut Ask Response
+
 def world (script : Script) :=
-  (client script).both
-    (Db.outside {} (handler config) (Db.Db.empty (schema config)) (Relay.port Ask Response)
+  (client script).combine
+    (Db.outside {} (handler config) (Db.Db.empty (schema config)) (Db.checkStorePort Ask Response)
       (Db.ownIds (handler config)))
     fun x => x matches .request ..
 
-def samples (losses : Bool) (d : D) : List (Relay.In Ask Response) :=
+def samples (losses : Bool) (d : D) : List RIn :=
   d.1.toSend.map (fun (n, a, _) => .request n a)
-    ++ Db.samples (handler config) (Relay.port Ask Response) losses losses d.2 (Db.ownIds (handler config))
+    ++ Db.samples (handler config) (Db.checkStorePort Ask Response) losses losses d.2 (Db.ownIds (handler config))
 
-abbrev W := World (Relay.system Ask Response) D
+structure W where
+  world : Lanes.Model.Process.World Unit RIn ROut × D
+  restarts : Nat := 0
+  deriving DecidableEq, Hashable
+
+instance : BEq W := instBEqOfDecidableEq
+
+def modelOf (script : Script) (losses : Bool) (restarts : Nat) (mayReorder : Bool := false) :
+    Check.Model W (Lanes.Model.Process.Event RIn ROut) :=
+  let fcfg : Lanes.Model.Process.FaultConfig := { mayCrash := restarts > 0, mayReorder }
+  let base := (Db.checkProcess Ask Response).withOutsideModel (world script) fcfg (samples losses)
+  { init := base.init.map fun w => { world := w }
+    next := fun fw =>
+      (base.next fw.world).filterMap fun (ev, w') =>
+        match ev with
+        | .crash => if fw.restarts < restarts then some (ev, { world := w', restarts := fw.restarts + 1 }) else none
+        | _ => some (ev, { fw with world := w' }) }
 
 /-! ## The claims, in every database the store may hold -/
 
 def rowsOf {α : Type} (t : TableOf α) (db : Db.Db) : List α := (db.rows t.table.name).filterMap t.ofRow
 
-def everyDb (w : W) (p : Db.Db → Bool) : Bool := w.driver.2.worlds.all fun world => p world.db
+def everyDb (w : W) (p : Db.Db → Bool) : Bool := w.world.2.2.worlds.all fun world => p world.db
 
-def someDb (w : W) (p : Db.Db → Bool) : Bool := w.driver.2.worlds.any fun world => p world.db
+def someDb (w : W) (p : Db.Db → Bool) : Bool := w.world.2.2.worlds.any fun world => p world.db
 
 /-- Every bound of `Config` holds. -/
 def bounded (db : Db.Db) : Bool :=
@@ -125,7 +145,7 @@ def replaced (db : Db.Db) : Bool :=
     (rowsOf keys.rows db).any (·.1 == keyOf m.name m.lastSeq) &&
     !(rowsOf keys.rows db).any (·.1 == keyOf m.name 1)
 
-def answers (w : W) : List (Nat × Response) := w.driver.1.answered
+def answers (w : W) : List (Nat × Response) := w.world.2.1.answered
 
 def replyOf (w : W) (n : Nat) : Option Reply := ((answers w).find? (·.1 == n)).map (·.2.reply)
 
@@ -137,10 +157,7 @@ def always : List (Check.Property W) :=
     .always "every API change remembered is its member's last" (everyDb · lastKey) ]
 
 def check (script : Script) (claims : List (Check.Property W)) (losses := false) (restarts := 0) :=
-  Check.system (Relay.system Ask Response)
-    { env := { mayRestart := restarts > 0 }, driver := (world script).driver (samples losses),
-      maxRestarts := restarts }
-    (always ++ claims) {}
+  Check.search (modelOf script losses restarts) (always ++ claims) {}
 
 /-! ## Scripts -/
 
@@ -225,7 +242,7 @@ def lost : Script :=
 def lostClaims : List (Check.Property W) :=
   [ .always "a change sent twice with one seq is acted on once, with lost answers and restarts" fun w =>
       everyDb w fun db => ((rowsOf posts db).filter (·.body == "hi")).length ≤ 1,
-    .sometimes "an answer is lost" fun w => w.driver.2.worlds.any fun world => !world.lost.isEmpty,
+    .sometimes "an answer is lost" fun w => w.world.2.2.worlds.any fun world => !world.lost.isEmpty,
     .sometimes "the retry is answered as a post" fun w => (replyOf w 5).any fun | .posted _ => true | _ => false ]
 
 /-- `ann` logs in, and her hash is stored again as `new`. Then a log-in checked against the first
@@ -239,12 +256,12 @@ def staleClaims : List (Check.Property W) :=
       replyOf w 3 == none
         && everyDb w fun db => !(rowsOf (Auth.Rows.Sessions.table config.sessions) db).any (·.id == 3),
     .sometimes "such a log-in is sent" fun w =>
-      !w.driver.1.toSend.any (·.1 == 3) && everyDb w fun db => (rowsOf members db).all (·.hash == "new"),
+      !w.world.2.1.toSend.any (·.1 == 3) && everyDb w fun db => (rowsOf members db).all (·.hash == "new"),
     .sometimes "a log-in checked against the hash stored is let in" fun w =>
       replyOf w 4 == some (.loggedIn 4 0) ]
 
-/-- Combined multi-user, bot-retry, delete, and cross-account script exercised under network
-faults, lost store answers, and restarts via `Check.dstSystem`. -/
+/-- Combined multi-user, bot-retry, delete, and cross-account script exercised under reordering,
+lost store answers, and restarts via `Check.dstWithRole`. -/
 def combined : Script :=
   [ (1, signUp ann, []), (2, signUp bob true, [1]), (3, logIn ann, [2]), (4, logIn bob, [3]),
     (5, at0 (.newToken bob 4), [4]), (6, web bob 4 (.follow ann), [5]),
@@ -257,17 +274,15 @@ def combinedClaims : List (Check.Property W) :=
   [ .always "a member cannot delete another's post" fun w => replyOf w 10 != some .deleted,
     .always "a bot change sent twice with one seq is acted on once" fun w =>
       everyDb w fun db => ((rowsOf posts db).filter fun p => p.author == bob.val && p.body == "hi").length ≤ 1,
-    .sometimes "an answer is lost" fun w => w.driver.2.worlds.any (!·.lost.isEmpty),
+    .sometimes "an answer is lost" fun w => w.world.2.2.worlds.any (!·.lost.isEmpty),
     .sometimes "the process restarts" fun w => w.restarts > 0,
     .sometimes "a post is deleted" fun w => replyOf w 9 == some .deleted,
     .sometimes "a bot API key is replaced by a later seq" fun w => someDb w replaced ]
 
 def dstCheck (runs : Nat := 120) :=
-  Check.dstSystem (Relay.system Ask Response)
-    { env := { link := fun _ _ => Link.network, mayRestart := true }
-      driver := (world combined).driver (samples true)
-      maxRestarts := 2 }
+  Check.dstWithRole (modelOf combined true 2 (mayReorder := true))
     (always ++ combinedClaims)
+    Lanes.Model.Process.Event.role
     { runs, maxSteps := 160, firstSeed := 0, swarm := true }
 
 end Rookery.Check

@@ -56,7 +56,9 @@ def sent (r : Request) (host : String) : Incoming where
   request := { r with
     headers := (r.fields host).map fun (name, value) =>
       (name.toLower, String.ofList (trimOws value.toList))
-    arrived_ms := 0 }
+    arrived_ms := 0
+    peerAddr := none
+    parsedMultipart := none }
   headOnly := r.method == .head
   close := true
 

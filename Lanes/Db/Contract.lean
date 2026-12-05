@@ -55,14 +55,13 @@ def Numbered (r : Record Q A) : Prop := (r.flat.calls.map (·.id)).Nodup
 
 end Record
 
-/-- What one event of a system is to the store `port` calls. -/
-def Port.seen {σ : Signature} (port : Port σ Q A) : Visible σ.In σ.Out → Option (Call Q ⊕ Reply A)
-  | .input x => (port.replied x).map .inr
-  | .output out => (port.call out).map .inl
-  | .fire t => nomatch t
+/-- What one trace item is to the store `port` calls. -/
+def Port.seen {In Out : Type} (port : Port In Out Q A) : Out ⊕ In → Option (Call Q ⊕ Reply A)
+  | .inr x => (port.replied x).map .inr
+  | .inl out => (port.call out).map .inl
 
-/-- A caller's part of a record, read off what crosses the boundary of the caller's system. -/
-def Port.record {σ : Signature} (port : Port σ Q A) (visible : List (Visible σ.In σ.Out)) : Flat Q A :=
+/-- A caller's part of a record, read off what crosses the boundary of the caller's process. -/
+def Port.record {In Out : Type} (port : Port In Out Q A) (visible : List (Out ⊕ In)) : Flat Q A :=
   visible.filterMap port.seen
 
 /-- How long a store keeps what was committed. -/

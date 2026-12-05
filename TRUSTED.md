@@ -323,7 +323,7 @@ Trusted of every C file (`native/`):
 
 ### Serving with a store
 
-`Lanes/Web/IO/Store.lean`, 135 lines\
+`Lanes/Web/IO/Store.lean`, 122 lines\
 `Lanes/Web/IO/Router.lean`, 453 lines
 
 - **Trusted:** `Db.Calls.handler` runs each call the port reads on a task of its own and hands
@@ -342,7 +342,7 @@ Trusted of every C file (`native/`):
 
 ### Live routes served
 
-`Lanes/Web/IO/Live.lean`, 603 lines\
+`Lanes/Web/IO/Live.lean`, 602 lines\
 `Lanes/Web/IO/live.js`, run by the browser, which `lanes lint` does not count
 
 - **Does:** One thread steps the live machine (`Db.Live.step`) on the inputs that wait in one
@@ -422,7 +422,7 @@ Trusted of every C file (`native/`):
 
 ### The worker of a jobs table
 
-`Lanes/Web/IO/Jobs.lean`, 140 lines
+`Lanes/Web/IO/Jobs.lean`, 132 lines
 
 - **Trusted:**
   - An attempt's answer, or `unknown` when it throws or gives none, is handed back with the
@@ -496,7 +496,7 @@ Trusted of every C file (`native/`):
 
 ### The HTTP client adapter's handler
 
-`Lanes/Web/IO/Client.lean`, 493 lines
+`Lanes/Web/IO/Client.lean`, 445 lines
 
 - **Trusted:**
   - Over `https`, `Net.Transport` ends an answer only on the server's `close_notify`, never on
@@ -567,7 +567,7 @@ Trusted of every C file (`native/`):
 
 ### The clock adapter's handler
 
-`Lanes/Outside/IO/Clock.lean`, 48 lines
+`Lanes/Outside/IO/Clock.lean`, 34 lines
 
 - **Trusted:** It hands back the wall clock's time, never earlier than one it gave, nor
   earlier than the floor it was started with.
@@ -801,7 +801,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 ### The Redis client's IO
 
 `Lanes/Services/Redis/IO/Client.lean`, 168 lines\
-`Lanes/Services/Redis/IO/Pool.lean`, 77 lines\
+`Lanes/Services/Redis/IO/Pool.lean`, 68 lines\
 `Lanes/Services/Redis/IO/Subscriber.lean`, 179 lines\
 `Lanes/Services/Redis/IO/Hub.lean`, 54 lines
 
@@ -822,8 +822,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
     `host`. From then on every byte goes through `Net.Transport`.
   - The pool numbers connections and clients from one counter, so no number is used twice (the
     premise of `Pool.never_again`). A connection is handed back whatever its command does, and
-    a command is not sent when checking out took the whole deadline. A reply of `Pool.handler` that finds the inbox full is
-    dropped, which the model of a call allows as a lost one.
+    a command is not sent when checking out took the whole deadline.
   - The subscriber's one task reads its connection, sends on it and tells it, so its TLS and its
     `Conn` have one thread. A read in progress is kept across the probe's sleeps, not started
     again. It hands on what the pure subscriber answers, in order, and opens the connection
@@ -839,7 +838,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### The S3 client's IO
 
-`Lanes/Services/S3/IO/Client.lean`, 176 lines
+`Lanes/Services/S3/IO/Client.lean`, 152 lines
 
 - **Does:** Runs signed S3 calls and multipart uploads over `Http.Client.Pool` (caching each
   multipart part's slice and SHA-256 across retries).

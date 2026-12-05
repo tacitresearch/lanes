@@ -30,18 +30,18 @@ and skew are what NTP and the kernel document (`oracles/README.md`).
 
 namespace Lanes.Clock
 
-variable {σ : Signature}
+variable {In Out : Type}
 
 /-- Which outputs ask the time and which inputs tell it. `told` reads back what `tell` made. -/
-structure Port (σ : Signature) where
-  asked : σ.Out → Option Nat
-  tell : (question time_ms : Nat) → σ.In
-  told : σ.In → Option (Nat × Nat)
+structure Port (In Out : Type) where
+  asked : Out → Option Nat
+  tell : (question time_ms : Nat) → In
+  told : In → Option (Nat × Nat)
 
 /-- What a clock may do: answer a question that was asked and not yet answered, with a time no
 earlier than any it has given. It may also not answer. It remembers the open questions and the
 last time it gave. -/
-def outside (port : Port σ) : Outside σ (List Nat × Nat) where
+def outside (port : Port In Out) : Outside In Out (List Nat × Nat) where
   init := ([], 0)
   allow d x :=
     match port.told x with
@@ -54,7 +54,7 @@ def outside (port : Port σ) : Outside σ (List Nat × Nat) where
     | none => d
 
 /-- A monotonic clock never tells a time earlier than the last it told. -/
-theorem outside_ge (port : Port σ) {d d' : List Nat × Nat} {x : σ.In} {question time_ms : Nat}
+theorem outside_ge (port : Port In Out) {d d' : List Nat × Nat} {x : In} {question time_ms : Nat}
     (hx : port.told x = some (question, time_ms)) (h : (outside port).allow d x = some d') :
     d.2 ≤ time_ms := by
   simp only [outside, hx] at h
@@ -72,7 +72,7 @@ structure Readings where
 
 /-- What a wall clock may do: answer an open question with any time within `skew_ms` of a true
 time no earlier than the true time of any earlier reading. -/
-def wall (port : Port σ) (skew_ms : Nat) : Outside σ Readings where
+def wall (port : Port In Out) (skew_ms : Nat) : Outside In Out Readings where
   init := {}
   allow d x :=
     match port.told x with
@@ -88,8 +88,8 @@ def wall (port : Port σ) (skew_ms : Nat) : Outside σ Readings where
     | none => d
 
 /-- No reading so far is more than the skew after the earliest the true time may be. -/
-theorem wall_latest_le (port : Port σ) (skew_ms : Nat) {events : List (Event σ)} {d : Readings}
-    (h : (wall port skew_ms).after events = some d) : d.latest_ms ≤ d.floor_ms + skew_ms := by
+theorem wall_latest_le (port : Port In Out) (skew_ms : Nat) {tr : List (Out ⊕ In)} {d : Readings}
+    (h : (wall port skew_ms).after tr = some d) : d.latest_ms ≤ d.floor_ms + skew_ms := by
   refine (wall port skew_ms).after_invariant (fun _ => True)
     (fun d => d.latest_ms ≤ d.floor_ms + skew_ms) (by simp [wall]) ?_ ?_ (fun _ _ => trivial) h
   · intro d x d' hd hallow
@@ -107,8 +107,8 @@ theorem wall_latest_le (port : Port σ) (skew_ms : Nat) {events : List (Event σ
 
 /-- A wall clock may be set back, but never by more than twice its skew: in every run the model
 allows, a reading it may give next is at most `2 * skew_ms` before the latest it gave. -/
-theorem wall_back_le (port : Port σ) (skew_ms : Nat) {events : List (Event σ)} {d d' : Readings}
-    (h : (wall port skew_ms).after events = some d) {x : σ.In} {question time_ms : Nat}
+theorem wall_back_le (port : Port In Out) (skew_ms : Nat) {tr : List (Out ⊕ In)} {d d' : Readings}
+    (h : (wall port skew_ms).after tr = some d) {x : In} {question time_ms : Nat}
     (hx : port.told x = some (question, time_ms)) (hallow : (wall port skew_ms).allow d x = some d') :
     d.latest_ms ≤ time_ms + 2 * skew_ms := by
   have hle := wall_latest_le port skew_ms h

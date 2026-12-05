@@ -24,7 +24,7 @@ structure Browsers where
 instance : BEq Browsers := instBEqOfDecidableEq
 
 def browsers (requests : List (Nat × Request × List Nat)) :
-    Outside (Db.Relay.sig Request Answer) Browsers where
+    Lanes.Model.Outside (Db.CheckIn Request Answer) (Db.CheckOut Request Answer) Browsers where
   init := { toSend := requests }
   allow d
     | .request n r => match d.toSend.find? (·.1 == n) with
@@ -66,24 +66,26 @@ def buggy (config : Config) : Db.Handler Request Answer where
 
 /-- A call is given the id 0 or the id 1: two uploads may be given two ids, or the same one. -/
 def report (handler : Config → Db.Handler Request Answer) :=
+  let port := Db.checkStorePort Request Answer
   let ctxs := fun (_ : Db.Call Request) => [0, 1].map fun id => Db.Ids.context {} id (handler { maxFiles := 1 }).ids
-  let world := (browsers requests).both
-    (Db.outside {} (handler { maxFiles := 1 }) (Db.Db.empty schema) (Db.Relay.port Request Answer) ctxs)
+  let world := (browsers requests).combine
+    (Db.outside {} (handler { maxFiles := 1 }) (Db.Db.empty schema) port ctxs)
     fun x => x matches .request ..
   let samples := fun (d : D) =>
-    d.1.toSend.map (fun (n, r, _) => Db.Relay.In.request n r)
-      ++ Db.samples (handler { maxFiles := 1 }) (Db.Relay.port Request Answer) false false d.2 ctxs
-  Check.system (Db.Relay.system Request Answer) { driver := world.driver samples }
+    d.1.toSend.map (fun (n, r, _) => Db.CheckIn.request n r)
+      ++ Db.samples (handler { maxFiles := 1 }) port false false d.2 ctxs
+  let fcfg : Lanes.Model.Process.FaultConfig := { mayCrash := false }
+  Check.search ((Db.checkProcess Request Answer).withOutsideModel world fcfg samples)
     [ .always "the shelf holds at most one upload" fun w =>
-        w.driver.2.worlds.all fun world => (uploadsOf world.db).length ≤ 1,
-      .sometimes "the shelf is full" fun w => w.driver.1.answered.any (·.2 == .full),
+        w.2.2.worlds.all fun world => (uploadsOf world.db).length ≤ 1,
+      .sometimes "the shelf is full" fun w => w.2.1.answered.any (·.2 == .full),
       .sometimes "a file is listed" fun w =>
-        w.driver.2.worlds.any fun world => (uploadsOf world.db).any (·.size.isSome),
+        w.2.2.worlds.any fun world => (uploadsOf world.db).any (·.size.isSome),
       .always "only its uploader deletes a file" fun w =>
-        w.driver.2.worlds.all fun world => holds world.db "alice" 0 || !begun w.driver.1
-          || !w.driver.1.toSend.contains (4, .delete "alice" 0, [2]),
+        w.2.2.worlds.all fun world => holds world.db "alice" 0 || !begun w.2.1
+          || !w.2.1.toSend.contains (4, .delete "alice" 0, [2]),
       .sometimes "a file is deleted" fun w =>
-        w.driver.2.worlds.any fun world => begun w.driver.1 && !holds world.db "alice" 0 ]
+        w.2.2.worlds.any fun world => begun w.2.1 && !holds world.db "alice" 0 ]
     {}
 
 end LanesTests.Shelf

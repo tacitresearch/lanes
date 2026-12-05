@@ -20,7 +20,6 @@ with PostgreSQL.
 namespace LanesTests.Db
 
 open Lanes.Db
-open Lanes (Signature)
 
 def kv : Table :=
   { name := "kv", key := 1,

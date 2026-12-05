@@ -12,8 +12,8 @@ public import Lanes.Model.Spec
 # Explicit-state search
 
 The model checker's engine: breadth-first search over a transition system given by an
-executable successor function. It knows nothing about machines; `Lanes.Check.System` instantiates
-it with `SysState.step`.
+executable successor function. It knows nothing about processes; `Lanes.Model.CheckBridge`
+instantiates it for `Lanes.Model.Spec`.
 
 The search stores full states and compares them exactly, so a state count is the true number of
 distinct states and can be compared with other checkers. Because the search is breadth-first,
@@ -205,6 +205,23 @@ def map {S' : Type} (f : S → S') (r : Report S L) : Report S' L :=
       | .deadlock t => .deadlock (t.map f)
       | .unreached ps => .unreached ps
     witnesses := r.witnesses.map fun (n, t) => (n, t.map f) }
+
+def renderModel (showState : S → String) (showLabel : L → String) (r : Report S L) : String :=
+  let verdict := match r.failure with
+    | some (.violated p t) =>
+      [s!"FAIL: \"{p}\" violated after {t.steps.length} steps", t.render showState showLabel]
+    | some (.deadlock t) =>
+      [s!"FAIL: deadlock after {t.steps.length} steps", t.render showState showLabel]
+    | some (.unreached ps) =>
+      [s!"FAIL: never reached: {", ".intercalate (ps.map fun p => s!"\"{p}\"")}"]
+    | none =>
+      let note :=
+        if r.fingerprinted then "fingerprinted — hash collisions not ruled out, not a proof"
+        else if r.complete then "complete"
+        else "bounded — search cut short, not a proof"
+      [s!"PASS ({note})"]
+  let stats := s!"states: {r.states}, transitions: {r.transitions}, depth: {r.depth}"
+  "\n".intercalate (verdict ++ [stats])
 
 end Report
 

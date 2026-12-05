@@ -38,8 +38,8 @@ acted on is refused (`409`).
 ## How it works
 
 - `Rookery/Schema.lean` and `Rookery/Domain.lean`: the tables (`lanes_data … table …`), domain
-  subtypes, queries, and one transaction per request (`handler`). The system is the library's
-  relay (`Db.Relay`, `Lanes/Db/Relay.lean`), which keeps nothing: it sends each request to the
+  subtypes, queries, and one transaction per request (`handler`). The model checks run the handler
+  beside `Db.checkProcess` (`Lanes/Db/Check.lean`), which keeps nothing: it sends each request to the
   store under its own id and answers with what the store answered. The tables are `members`,
   `posts` (keyed by author and id), `follows`, `windows` (each member's rate-limit window),
   `counters` (the members so far), `api_keys` (the API changes acted on, `Lanes.Db.Keys`), the

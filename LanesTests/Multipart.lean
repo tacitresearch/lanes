@@ -41,7 +41,7 @@ abbrev Request := Multipart.Request Unit Range String
 
 abbrev Reply := Rpc.Reply (Multipart.Answer Range String)
 
-def runs (port : Rpc.Port σ Request (Multipart.Answer Range String) Empty) (events : List (Event σ)) :
+def runs (port : Rpc.Port In Out Request (Multipart.Answer Range String) Empty) (events : List (Out ⊕ In)) :
     Bool :=
   (Rpc.outside port (Multipart.server tag)).allows events
 
@@ -51,23 +51,19 @@ inductive In where
   | reply (call : Nat) (r : Reply)
   deriving DecidableEq, Repr, Hashable
 
-abbrev runSig : Signature where
-  Id := Unit
-  Msg _ := In
-  In := In
-  Out := Rpc.Call Request
+abbrev TraceItem := Rpc.Call Request ⊕ In
 
-def runPort : Rpc.Port runSig Request (Multipart.Answer Range String) Empty where
+def runPort : Rpc.Port In (Rpc.Call Request) Request (Multipart.Answer Range String) Empty where
   called c := some c
   replied | .reply call r => some (call, r)
 
-def call (id : Nat) (r : Request) : Event runSig := .output ⟨id, 1000, r⟩
+def call (id : Nat) (r : Request) : TraceItem := .inl ⟨id, 1000, r⟩
 
-def ans (id : Nat) (a : Multipart.Answer Range String) : Event runSig := .input (.reply id (.answer a))
+def ans (id : Nat) (a : Multipart.Answer Range String) : TraceItem := .inr (.reply id (.answer a))
 
-def lost (id : Nat) : Event runSig := .input (.reply id .unknown)
+def lost (id : Nat) : TraceItem := .inr (.reply id .unknown)
 
-def begun : List (Event runSig) := [call 0 (.create ()), ans 0 (.created 7)]
+def begun : List TraceItem := [call 0 (.create ()), ans 0 (.created 7)]
 
 def p1 : Range := (0, 5)
 def p2 : Range := (5, 8)
@@ -149,6 +145,7 @@ def modelTests : List (String × Bool) :=
 /-! ## The server's flow against the model -/
 
 inductive FIn where
+  | start
   /-- The answer to call `call`; `code` is S3's for a refusal, which the model does not tell
   apart. -/
   | reply (call : Nat) (r : Reply) (code : String := "")
@@ -157,14 +154,6 @@ inductive FIn where
 inductive FOut where
   | call (c : Rpc.Call Step)
   deriving DecidableEq, Repr, Hashable
-
-abbrev flowSig : Signature where
-  Id := Unit
-  Msg _ := FIn
-  In := FIn
-  Out := FOut
-
-instance : flowSig.Inspect := {}
 
 /-- A 12 MiB body in parts of 5 MiB: three parts, the last of 2 MiB. -/
 def plan : Plan := ⟨12 * 1024 ^ 2, ⟨5 * 1024 ^ 2, by decide⟩, by decide⟩
@@ -205,22 +194,20 @@ structure FState where
   call : Nat := 0
   deriving DecidableEq, Repr, Hashable
 
-def emit (s : FState) : FState × List (Effect flowSig ()) :=
+def emit (s : FState) : FState × List FOut :=
   match s.flow.next with
-  | some step => ({ s with call := s.call + 1 }, [.emit (.call ⟨s.call + 1, 1000, step⟩)])
+  | some step => ({ s with call := s.call + 1 }, [.call ⟨s.call + 1, 1000, step⟩])
   | none => (s, [])
 
-def fstep (s : FState) : FIn → FState × List (Effect flowSig ())
+def fstep (s : FState) : FIn → FState × List FOut
+  | .start => emit s
   | .reply id r code =>
     if id != s.call then (s, []) else emit { s with flow := s.flow.answer (toS3 code r) }
 
-abbrev flowSystem : System flowSig where
-  State _ := FState
-  machine _ := { init := {}, step := fstep, recover := fun s => emit s }
-  accept x := ⟨(), x⟩
-  boot := [()]
-
-instance : flowSystem.Inspect := {}
+def flowProcess : Lanes.Model.Process FState FIn FOut where
+  init := {}
+  step := fstep
+  recover s := emit s
 
 def uploadId (s : String) : Nat := s.toNat?.getD 0
 
@@ -231,11 +218,16 @@ def request : Step → Request
   | .abort id => .abort (uploadId id)
   | .check => .get ()
 
-def flowPort : Rpc.Port flowSig Request (Multipart.Answer Range String) Empty where
+def flowPort : Rpc.Port FIn FOut Request (Multipart.Answer Range String) Empty where
   called | .call c => some ⟨c.id, c.deadline_ms, request c.request⟩
-  replied | .reply call r _ => some (call, r)
+  replied | .reply call r _ => some (call, r) | .start => none
 
-def store := Rpc.outside flowPort (Multipart.server tag [((), foreign)])
+def bootOnce {In Out : Type} (start : In) [DecidableEq In] : Outside In Out Bool where
+  init := false
+  allow booted x := if !booted && x == start then some true else none
+
+def store := (bootOnce (Out := FOut) FIn.start).combine
+  (Rpc.outside flowPort (Multipart.server tag [((), foreign)])) (· == .start)
 
 /-- The parts of the plan, in order, with their tags. -/
 def planned : List (Nat × String) :=
@@ -247,75 +239,76 @@ def objects (d : Store) : List (List Range) :=
   d.completions.map fun (_, _, l) =>
     l.filterMap fun (n, t) => (d.sent.find? fun (_, m, r) => m == n && tag r == t).map (·.2.2)
 
-/-- Every answer the model may give to each open call: created, stored, completed, aborted, what
-a read may see, the object there before, nothing, lost, refused for a moment, refused as gone, refused as wrong, refused access. -/
-def samples (d : Rpc.State Store) : List FIn :=
-  d.pending.eraseDups.flatMap fun call =>
+/-- Every answer the model may give to each open call. -/
+def samples (d : Bool × Rpc.State Store) : List FIn :=
+  (if !d.1 then [.start] else []) ++
+  d.2.pending.eraseDups.flatMap fun call =>
     let lost := [FIn.reply call .unknown, .reply call (.answer .refused) "InternalError"]
-    match ((d.server.open_.find? (·.1 == call)).map (·.2) : Option Request) with
-    | some (.create _) => .reply call (.answer (.created (d.server.uploads.length + 7))) :: lost
+    match ((d.2.server.open_.find? (·.1 == call)).map (·.2) : Option Request) with
+    | some (.create _) => .reply call (.answer (.created (d.2.server.uploads.length + 7))) :: lost
     | some (.part _ _ r) => .reply call (.answer (.stored (tag r))) :: .reply call (.answer .gone) :: lost
     | some (.complete ..) => .reply call (.answer .completed) :: .reply call (.answer .gone)
         :: .reply call (.answer .rejected) :: lost
     | some (.abort _) => .reply call (.answer .aborted) :: .reply call (.answer .gone)
         :: .reply call (.answer .refused) "AccessDenied" :: lost
     | some (.get _) => .reply call (.answer .missing) :: .reply call (.answer .refused) "AccessDenied"
-        :: (foreign :: objects d.server).flatMap (fun o =>
+        :: (foreign :: objects d.2.server).flatMap (fun o =>
           [.reply call (.answer (.found o)), .reply call (.answer (.found o)) "checksum"]) ++ lost
     | none => []
 
-abbrev FW := World flowSystem (Rpc.State Store)
+abbrev FW := Lanes.Model.Process.World FState FIn FOut × (Bool × Rpc.State Store)
 
-def phase (w : FW) : Phase := (w.state.state ()).flow.phase
+def phase (w : FW) : Phase := w.1.state.flow.phase
 
 set_option compiler.extract_closed false in
 def flowCheck (_ : Unit) :=
-  Check.system flowSystem { driver := store.driver samples }
+  let fcfg : Lanes.Model.Process.FaultConfig := { mayCrash := false }
+  Check.search (flowProcess.withOutsideModel store fcfg samples)
     [ .always "every Complete sent lists the plan's parts, in order, with the tags answered" fun w =>
-        w.driver.server.completions.all fun (_, _, l) => l == planned,
+        w.2.2.server.completions.all fun (_, _, l) => l == planned,
       .always "done only when the store may hold the planned object" fun w =>
         !(phase w matches .done _) ||
-          (w.driver.server.completions.any fun (u, _, l) => l == planned
-            && (w.driver.server.completed.any (·.1 == u)
-              || w.driver.server.read.any (·.2 == plannedObject))),
+          (w.2.2.server.completions.any fun (u, _, l) => l == planned
+            && (w.2.2.server.completed.any (·.1 == u)
+              || w.2.2.server.read.any (·.2 == plannedObject))),
       .always "failed only when no Complete may take effect, and nothing it made was read" fun w =>
-        !(phase w matches .failed _) || (w.driver.server.completions.isEmpty
-          && w.driver.server.read.all (· ∈ [((), foreign)])),
+        !(phase w matches .failed _) || (w.2.2.server.completions.isEmpty
+          && w.2.2.server.read.all (· ∈ [((), foreign)])),
       .always "unknown only when a Complete was sent" fun w =>
-        !(phase w matches .unknown _) || !w.driver.server.completions.isEmpty,
+        !(phase w matches .unknown _) || !w.2.2.server.completions.isEmpty,
       .sometimes "done" fun w => phase w matches .done _,
       .sometimes "done by its HEAD, after a lost Complete and an abort answered" fun w =>
-        phase w matches .done _ && w.driver.server.completed.isEmpty
-          && !w.driver.server.aborted.isEmpty,
+        phase w matches .done _ && w.2.2.server.completed.isEmpty
+          && !w.2.2.server.aborted.isEmpty,
       .sometimes "done by its HEAD, after a lost Complete and the upload gone" fun w =>
-        phase w matches .done _ && w.driver.server.completed.isEmpty
-          && !w.driver.server.gone.isEmpty,
+        phase w matches .done _ && w.2.2.server.completed.isEmpty
+          && !w.2.2.server.gone.isEmpty,
       .sometimes "failed, an abort answered" fun w =>
-        phase w matches .failed _ && !w.driver.server.aborted.isEmpty,
+        phase w matches .failed _ && !w.2.2.server.aborted.isEmpty,
       .sometimes "failed, its first Complete refused for good" fun w =>
         match phase w with
         | .failed why => why.startsWith "Complete was refused"
         | _ => false,
       .sometimes "unknown, by a HEAD of nothing after the abort was answered" fun w =>
         phase w == .unknown "a Complete was sent, and no object is there"
-          && !w.driver.server.aborted.isEmpty,
+          && !w.2.2.server.aborted.isEmpty,
       .sometimes "unknown, by a HEAD of nothing after the upload was gone" fun w =>
         phase w == .unknown "a Complete was sent, and no object is there"
-          && !w.driver.server.gone.isEmpty,
+          && !w.2.2.server.gone.isEmpty,
       .sometimes "unknown, on an object of the plan's size that was there before" fun w =>
-        phase w matches .unknown _ && w.driver.server.read.any (·.2 == foreign),
+        phase w matches .unknown _ && w.2.2.server.read.any (·.2 == foreign),
       .sometimes "done by its HEAD on the parts' checksum, the ETag of another form" fun w =>
         match phase w with
-        | .done (some e) => w.driver.server.completed.isEmpty && e.startsWith "\"opaque"
+        | .done (some e) => w.2.2.server.completed.isEmpty && e.startsWith "\"opaque"
         | _ => false,
       .sometimes "done by its HEAD on S3's ETag, the store keeping no checksum" fun w =>
-        phase w == .done (some (objectTag plannedObject)) && w.driver.server.completed.isEmpty,
+        phase w == .done (some (objectTag plannedObject)) && w.2.2.server.completed.isEmpty,
       .sometimes "done by its HEAD, the abort not answered" fun w =>
-        phase w matches .done _ && w.driver.server.completed.isEmpty
-          && w.driver.server.gone.isEmpty && w.driver.server.aborted.isEmpty,
+        phase w matches .done _ && w.2.2.server.completed.isEmpty
+          && w.2.2.server.gone.isEmpty && w.2.2.server.aborted.isEmpty,
       .sometimes "unknown, the abort not answered" fun w =>
-        phase w matches .unknown _ && w.driver.server.gone.isEmpty
-          && w.driver.server.aborted.isEmpty,
+        phase w matches .unknown _ && w.2.2.server.gone.isEmpty
+          && w.2.2.server.aborted.isEmpty,
       .sometimes "unknown, the check refused for good" fun w =>
         phase w == .unknown "a Complete was sent, and the check was refused",
       .sometimes "failed, the abort refused for good" fun w =>
@@ -323,9 +316,9 @@ def flowCheck (_ : Unit) :=
         | .failed why => why.endsWith "the abort was refused"
         | _ => false,
       .sometimes "a part sent twice" fun w =>
-        w.driver.server.sent.length > (w.driver.server.sent.eraseDups).length,
-      .sometimes "complete sent twice" fun w => w.driver.server.completions.length ≥ 2,
-      .sometimes "aborted" fun w => !w.driver.server.aborted.isEmpty ]
+        w.2.2.server.sent.length > (w.2.2.server.sent.eraseDups).length,
+      .sometimes "complete sent twice" fun w => w.2.2.server.completions.length ≥ 2,
+      .sometimes "aborted" fun w => !w.2.2.server.aborted.isEmpty ]
 
 /-! ## Each answer in each phase -/
 
@@ -417,16 +410,9 @@ def flowTests : List (String × Bool) :=
 /-! ## A browser that puts every part at once -/
 
 inductive BIn where
+  | start
   | reply (call : Nat) (r : Reply)
   deriving DecidableEq, Repr, Hashable
-
-abbrev bSig : Signature where
-  Id := Unit
-  Msg _ := BIn
-  In := BIn
-  Out := Rpc.Call Request
-
-instance : bSig.Inspect := {}
 
 def bParts : List (Nat × Range) := [(1, (0, 5)), (2, (5, 9))]
 
@@ -440,17 +426,18 @@ structure BState where
   completes : Nat := 0
   deriving DecidableEq, Repr, Hashable
 
-def bsend (s : BState) (reqs : List Request) : BState × List (Effect bSig ()) :=
+def bsend (s : BState) (reqs : List Request) : BState × List (Rpc.Call Request) :=
   let calls := reqs.zipIdx.map fun (r, i) => (s.next + i, r)
   ({ s with open_ := s.open_ ++ calls, next := s.next + reqs.length },
-    calls.map fun (id, r) => .emit ⟨id, 1000, r⟩)
+    calls.map fun (id, r) => ⟨id, 1000, r⟩)
 
-def complete (s : BState) (u : Nat) : BState × List (Effect bSig ()) :=
+def complete (s : BState) (u : Nat) : BState × List (Rpc.Call Request) :=
   if s.completes < 2 then
     bsend { s with completes := s.completes + 1 } [.complete () u (bParts.map fun (n, r) => (n, tag r))]
   else (s, [])
 
-def bstep (s : BState) : BIn → BState × List (Effect bSig ())
+def bstep (s : BState) : BIn → BState × List (Rpc.Call Request)
+  | .start => bsend s [.create ()]
   | .reply id r =>
     match s.open_.lookup id with
     | none => (s, [])
@@ -467,42 +454,52 @@ def bstep (s : BState) : BIn → BState × List (Effect bSig ())
       | .complete .., .unknown, some u => complete s u
       | _, _, _ => (s, [])
 
-abbrev browser : System bSig where
-  State _ := BState
-  machine _ := { init := {}, step := bstep, recover := fun s => bsend s [.create ()] }
-  accept x := ⟨(), x⟩
-  boot := [()]
+def browserProcess : Lanes.Model.Process BState BIn (Rpc.Call Request) where
+  init := {}
+  step := bstep
 
-instance : browser.Inspect := {}
-
-def bPort : Rpc.Port bSig Request (Multipart.Answer Range String) Empty where
+def bPort : Rpc.Port BIn (Rpc.Call Request) Request (Multipart.Answer Range String) Empty where
   called c := some c
-  replied | .reply call r => some (call, r)
+  replied
+    | .reply call r => some (call, r)
+    | .start => none
 
-def bSamples (d : Rpc.State Store) : List BIn :=
-  d.pending.eraseDups.flatMap fun call =>
+def bBoot : Outside BIn (Rpc.Call Request) Bool where
+  init := false
+  allow started
+    | .start => if started then none else some true
+    | .reply .. => none
+  observe started _ := started
+
+def bStore : Outside BIn (Rpc.Call Request) (Bool × Rpc.State Store) :=
+  bBoot.combine (Rpc.outside bPort (Multipart.server tag)) fun | .start => true | _ => false
+
+def bSamples (d : Bool × Rpc.State Store) : List BIn :=
+  (if !d.1 then [.start] else []) ++
+  d.2.pending.eraseDups.flatMap fun call =>
     let lost := [BIn.reply call .unknown]
-    match ((d.server.open_.find? (·.1 == call)).map (·.2) : Option Request) with
+    match ((d.2.server.open_.find? (·.1 == call)).map (·.2) : Option Request) with
     | some (.create _) => .reply call (.answer (.created 7)) :: lost
     | some (.part _ _ r) => .reply call (.answer (.stored (tag r))) :: .reply call (.answer .refused) :: lost
     | some (.complete ..) => .reply call (.answer .completed) :: lost
     | _ => []
 
-abbrev BW := World browser (Rpc.State Store)
+abbrev BW := Lanes.Model.Process.World BState BIn (Rpc.Call Request) × (Bool × Rpc.State Store)
 
 set_option compiler.extract_closed false in
 def browserCheck (_ : Unit) :=
-  Check.system browser { driver := (Rpc.outside bPort (Multipart.server tag)).driver bSamples }
+  let fcfg : Lanes.Model.Process.FaultConfig := { mayCrash := false }
+  Check.search (browserProcess.withOutsideModel bStore fcfg bSamples)
     [ .always "every listing answered completed is the parts in order" fun w =>
-        w.driver.server.completed.all fun (_, l) => l == bParts.map fun (n, r) => (n, tag r),
+        w.2.2.server.completed.all fun (_, l) => l == bParts.map fun (n, r) => (n, tag r),
       .always "every object the store may hold is the parts in order" fun w =>
-        (objects w.driver.server).all (· == bParts.map (·.2)),
+        (objects w.2.2.server).all (· == bParts.map (·.2)),
       .sometimes "parts answered out of order" fun w =>
-        (w.state.state ()).stored == [1, 2],
+        w.1.state.stored == [1, 2],
       .sometimes "a part put again after a lost answer, and completed" fun w =>
-        !(w.state.state ()).retried.isEmpty && !w.driver.server.completed.isEmpty,
+        !w.1.state.retried.isEmpty && !w.2.2.server.completed.isEmpty,
       .sometimes "complete called twice, the first answer lost, and the second answered" fun w =>
-        w.driver.server.completions.length == 2 && w.driver.server.completed.length == 1 ]
+        w.2.2.server.completions.length == 2 && w.2.2.server.completed.length == 1 ]
 
 set_option compiler.extract_closed false in
 def checks : IO (List (String × Bool)) := do

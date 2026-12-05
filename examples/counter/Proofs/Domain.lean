@@ -42,16 +42,14 @@ theorem first_keeps : first.Keeps (fun db => db.rows counts.table.name = []) (Wi
 theorem within_empty : Within config (Db.empty schema) :=
   counts.every_empty _ schema
 
-/-- **The count never passes the limit**, in any database the store may hold after any run of
-the relay beside the store's model: with lost `COMMIT`s, failures, calls taking effect late,
-restarts, every call still outstanding taking effect, and whatever context each call is given
-(`ctxs`). -/
-theorem within_always (cfg : Db.Config)
+/-- **The count never passes the limit**, in any database the store may hold after any run beside
+the store's model: with lost `COMMIT`s, failures, calls taking effect late, restarts, every call
+still outstanding taking effect, and whatever context each call is given (`ctxs`). -/
+theorem within_always {In Out : Type} (cfg : Db.Config) (port : Db.Port In Out Request Response)
     (ctxs : Db.Call Request → List (Handler.Ctx (handler config).ids))
-    {events : List (Event (Relay.sig Request Response))} {s : Db.State Request Response}
-    (hrun : (Db.outside cfg (handler config) (Db.empty schema) (Relay.port Request Response)
-      ctxs).after events = some s) :
+    {tr : List (Out ⊕ In)} {s : Db.State Request Response}
+    (hrun : (Db.outside cfg (handler config) (Db.empty schema) port ctxs).after tr = some s) :
     ∀ w ∈ s.worlds, ∀ w' ∈ w.expand (handler config) ctxs w.fuel, Within config w'.db :=
-  Db.invariant cfg _ within_empty preserves hrun
+  Db.invariant cfg port within_empty preserves hrun
 
 end Counter

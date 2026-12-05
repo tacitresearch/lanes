@@ -14,7 +14,7 @@ never comes back. The bug is not there against a monotonic clock (`Clock.outside
 
 namespace LanesTests.WallClock
 
-open Lanes
+open Lanes Lanes.Model
 
 inductive In where
   | issue
@@ -26,11 +26,7 @@ inductive Out where
   | ask (question : Nat)
   deriving DecidableEq, Repr, Hashable
 
-abbrev sig : Signature where
-  Id := Unit
-  Msg _ := In
-  In := In
-  Out := Out
+abbrev TraceItem := Out ⊕ In
 
 def ttl_ms : Nat := 2
 
@@ -44,9 +40,9 @@ structure Tokens where
   deriving DecidableEq, Repr, Hashable
 
 /-- `floor` off seeds the bug: the time is the reading, which may go back. -/
-def step (floor : Bool) (s : Tokens) : In → Tokens × List (Effect sig ())
-  | .issue => (s, [.emit (.ask 0)])
-  | .check n => (s, [.emit (.ask (n + 1))])
+def step (floor : Bool) (s : Tokens) : In → Tokens × List Out
+  | .issue => (s, [.ask 0])
+  | .check n => (s, [.ask (n + 1)])
   | .time question reading =>
     let now := if floor then max s.seen_ms reading else reading
     let s := { s with seen_ms := max s.seen_ms reading }
@@ -55,15 +51,12 @@ def step (floor : Bool) (s : Tokens) : In → Tokens × List (Effect sig ())
     | _, some issued => ({ s with verdicts := decide (now - issued < ttl_ms) :: s.verdicts }, [])
     | _, none => (s, [])
 
-abbrev tokens (floor : Bool) : System sig where
-  State _ := Tokens
-  machine _ := { init := {}, step := step floor, recover := fun s => (s, []) }
-  accept x := ⟨(), x⟩
+def tokens (floor : Bool) : Process Tokens In Out where
+  init := {}
+  step := step floor
+  recover s := (s, [])
 
-instance : sig.Inspect := {}
-instance (floor : Bool) : (tokens floor).Inspect := {}
-
-def port : Clock.Port sig where
+def port : Clock.Port In Out where
   asked | .ask question => some question
   tell := .time
   told
@@ -73,14 +66,14 @@ def port : Clock.Port sig where
 def checks : Nat := 2
 
 /-- The token is issued once and checked `checks` times; each question is asked once. -/
-def clients : Outside sig (List Nat) where
+def clients : Outside In Out (List Nat) where
   init := []
   allow d
     | .issue => if 0 ∈ d then none else some (0 :: d)
     | .check n => if n + 1 ∈ d ∨ checks ≤ n then none else some ((n + 1) :: d)
     | .time .. => none
 
-def mine (x : sig.In) : Bool := !(x matches .time ..)
+def mine (x : In) : Bool := !(x matches .time ..)
 
 /-- A token found expired is not found valid after: the verdicts, oldest first, are some
 `true`s and then only `false`s. -/
@@ -89,31 +82,31 @@ def expiryHolds (s : Tokens) : Bool :=
 
 def times : List Nat := List.range 6
 
-def props {D : Type} (floor : Bool) : List (Check.Property (World (tokens floor) D)) :=
-  [ .always "an expired token is never valid again" fun w => expiryHolds (w.state.state ()),
-    .sometimes "a token is found expired" fun w => (w.state.state ()).verdicts.contains false ]
+def props {D : Type} : List (Check.Property (Process.World Tokens In Out × D)) :=
+  [ .always "an expired token is never valid again" fun w => expiryHolds w.1.state,
+    .sometimes "a token is found expired" fun w => w.1.state.verdicts.contains false ]
 
 def checkWall (floor : Bool) :=
-  Check.system (tokens floor)
-    { driver := (clients.both (Clock.wall port skew_ms) mine).driver fun d =>
-        [.issue] ++ (List.range checks).map .check
-          ++ d.2.asked.flatMap fun q => times.map (.time q) }
-    (props floor)
+  let fcfg : Process.FaultConfig := { mayCrash := false, mayReorder := false }
+  Check.search ((tokens floor).withOutsideModel (clients.combine (Clock.wall port skew_ms) mine) fcfg fun d =>
+      [.issue] ++ (List.range checks).map .check
+        ++ d.2.asked.flatMap fun q => times.map (.time q))
+    props
 
 def checkMonotonic (floor : Bool) :=
-  Check.system (tokens floor)
-    { driver := (clients.both (Clock.outside port) mine).driver fun d =>
-        [.issue] ++ (List.range checks).map .check
-          ++ d.2.1.flatMap fun q => times.map (.time q) }
-    (props floor)
+  let fcfg : Process.FaultConfig := { mayCrash := false, mayReorder := false }
+  Check.search ((tokens floor).withOutsideModel (clients.combine (Clock.outside port) mine) fcfg fun d =>
+      [.issue] ++ (List.range checks).map .check
+        ++ d.2.1.flatMap fun q => times.map (.time q))
+    props
 
 def steps {S L : Type} : Option (Check.Failure S L) → Nat
   | some (.violated _ t) => t.steps.length
   | _ => 0
 
-def ask (q : Nat) : Event sig := .output (.ask q)
+def ask (q : Nat) : TraceItem := .inl (.ask q)
 
-def tell (q t : Nat) : Event sig := .input (.time q t)
+def tell (q t : Nat) : TraceItem := .inr (.time q t)
 
 set_option compiler.extract_closed false in
 def tests (_ : Unit) : List (String × Bool) :=

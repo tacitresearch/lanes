@@ -31,6 +31,13 @@ inductive Addr where
   | v6 (n : Fin (2 ^ 128))
   deriving DecidableEq, Repr
 
+instance : Hashable Addr where
+  hash
+    | .v4 n => mixHash 4 (hash n.val)
+    | .v6 n => mixHash 6 (hash n.val)
+
+def Addr.localhost : Addr := .v4 ⟨0x7f000001, by decide⟩
+
 def octet? (cs : List Char) : Option Nat :=
   if cs = [] ∨ 3 < cs.length ∨ (cs.head? = some '0' ∧ 1 < cs.length) then none
   else (ofChars? 10 cs).filter (· < 256)
@@ -489,6 +496,12 @@ structure Prefix where
   bits : Nat
   le : bits ≤ addr.width
   deriving DecidableEq
+
+instance : Repr Prefix where
+  reprPrec p prec := Repr.addAppParen (Std.Format.text s!"Ip.Prefix {Ip.print p.addr}/{p.bits}") prec
+
+/-- A CIDR network prefix (`Ip.Prefix`). -/
+abbrev Cidr := Prefix
 
 def Prefix.masked (p : Prefix) : Prefix := ⟨p.addr.masked p.bits, p.bits, by
   rw [width_masked]; exact p.le⟩

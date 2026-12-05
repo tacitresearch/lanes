@@ -79,10 +79,11 @@ def event : Action → Option Webhook
   | .webhook w => some w
   | _ => none
 
-abbrev sig := Worker.sig Action Reply Charge Stripe.Answer
+abbrev ShopIn := Worker.AppIn Action Reply Charge Stripe.Answer
+abbrev ShopOut := Worker.AppOut Action Charge
 
-abbrev worker (config : Config) : System sig :=
-  Worker.system (Q := Action) (A := Reply) (W := Charge) config.worker
+def worker (config : Config) : Lanes.Model.Process (Worker.State × Nat) ShopIn ShopOut :=
+  Worker.withApp config.worker Action Reply
 
 /-- The payment service behind keys, each webhook delivered at most `maxDeliveries` times. -/
 def service (maxDeliveries : Nat) :
@@ -93,7 +94,7 @@ def service (maxDeliveries : Nat) :
 /-- The worker's outsides: any clients, the store with the shop's transactions, each call at one
 of the contexts `ctxs` gives it, and the payment service, which sends the webhooks and reads
 what Stripe answered as `Stripe.Answer.modelled` says. -/
-def world {D : Type} (clients : Outside sig D) (dbcfg : Db.Config) (config : Config) (start : Db)
+def world {D : Type} (clients : Outside ShopIn ShopOut D) (dbcfg : Db.Config) (config : Config) (start : Db)
     (maxDeliveries : Nat)
     (ctxs : Db.Call (Action ⊕ Req) → List (Handler.Ctx (store config).ids) := fun _ => [{}]) :=
   Worker.world clients dbcfg (store config) start ((service maxDeliveries).read Stripe.Answer.modelled)

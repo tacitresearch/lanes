@@ -92,21 +92,26 @@ theorem count_le {α : Type} (l : List α) (key : α → Option Jobs.Run) (p : �
     rw [← h, heq]
     exact Nat.le_trans (List.length_filter_le _ _) (Worker.filter_key_le l hnd k)
 
-/-- **An order is charged at most once.** In every run of the worker under every environment
-model, process restarts included, beside any clients, the store's model with the shop's
-transactions, and the payment service's model, the service has made at most one payment for
-each order, seen or not. -/
-theorem charged_at_most_once {D : Type} (clients : Outside sig D) (dbcfg : Db.Config) (config : Config)
-    (maxDeliveries : Nat) (ctxs : Db.Call (Action ⊕ Req) → List (Handler.Ctx (store config).ids))
-    (env : EnvModel sig) {events : List (Event sig)}
-    {c : SysState (worker config)} (hrun : (SysState.init (worker config) env).run env events = some c)
+/-- **An order is charged at most once.** In every run of the worker under every fault configuration,
+process restarts included, beside any clients, the store's model with the shop's transactions, and
+the payment service's model, the service has made at most one payment for each order, seen or not. -/
+theorem charged_at_most_once {D : Type} (clients : Outside ShopIn ShopOut D) (dbcfg : Db.Config)
+    (config : Config) (maxDeliveries : Nat)
+    (ctxs : Db.Call (Action ⊕ Req) → List (Handler.Ctx (store config).ids))
+    (fcfg : Lanes.Model.Process.FaultConfig)
+    {evs : List (Lanes.Model.Process.Event ShopIn ShopOut)}
+    {w : Lanes.Model.Process.World (Worker.State × Nat) ShopIn ShopOut}
     {d : (D × Db.State (Action ⊕ Req) (Reply ⊕ Ans Charge)) ×
       Rpc.State (Effects.Model Jobs.Run IntentId Payments.Status Charge)}
-    (hd : (world clients dbcfg config (Db.empty schema) maxDeliveries ctxs).after events = some d)
+    (hrun : ((worker config).withOutside
+      (world clients dbcfg config (Db.empty schema) maxDeliveries ctxs) fcfg).MTr
+      (Lanes.Model.Process.World.init (worker config),
+        (world clients dbcfg config (Db.empty schema) maxDeliveries ctxs).init) evs (w, d))
     (order : Int64) : chargesFor d.2 order ≤ 1 := by
   have happ : ∀ c x, charges.Keeps (handler.txnAt c x) := fun c x => Queue.keeps_of_adds (shop_adds c x)
   have hslots := Worker.slots_held (cfg := config.worker) (q := charges) (app := handler) happ
-    (Queue.functional_empty _) env hrun hd
+    (Queue.functional_empty _) fcfg hrun
+  have hd := Lanes.Model.Process.withOutside_trace_after hrun
   have hstore := (Outside.after_both _ _ _ (Outside.after_both _ _ _ hd).1).2
   have hkeyed := Db.invariant dbcfg Worker.storePort (fun j hj => by simp [Queue.jobs, Queue.rows_empty] at hj)
     (keyed_preserves config) hstore
