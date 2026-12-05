@@ -2,8 +2,7 @@ name: Large
 
 # The large versions of the model checks and the measurements at the bounds (`lake exe lanesCheck
 # --large`, `LanesTests/Large.lean`), and the bounds no test names (`scripts/bounds.py`). Nightly on
-# the default branch and by hand, never on a pull request. The random runs start at a seed that
-# moves with the day.
+# the default branch and by hand, never on a pull request.
 
 on:
   schedule:
@@ -54,5 +53,4 @@ jobs:
         run: lake build lanesCheck
       - name: The large checks, and the time at each bound
         if: ${{ !cancelled() }}
-        run: |
-          LANES_LARGE_SEED=$(( $(date -u +%s) / 86400 * 10000 )) lake exe lanesCheck --large
+        run: lake exe lanesCheck --large

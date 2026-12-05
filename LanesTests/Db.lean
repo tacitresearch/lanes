@@ -171,6 +171,12 @@ def sqlTests : List (String × Bool) :=
     ("typed store migrations: a file's statements split on ; outside comments and literals",
       Lanes.Db.MigrationText.statements "-- kv\nCREATE TABLE kv (\n  k bigint\n); -- trailing\n\nCREATE INDEX i ON kv (k); SELECT 'a;b', $$c;d$$;\n"
         == ["CREATE TABLE kv (\n  k bigint\n);", "CREATE INDEX i ON kv (k);", "SELECT 'a;b', $$c;d$$;"]),
+    ("typed store migrations: empty ;; statements are skipped and E'...' backslash escapes do not split",
+      Lanes.Db.MigrationText.statements "; SELECT 1;; -- c\n; SELECT E'it\\'s;still\\\\'; SELECT e'doubled''q;ok';"
+        == ["SELECT 1;", "SELECT E'it\\'s;still\\\\';", "SELECT e'doubled''q;ok';"]),
+    ("typed store retry: backoff_ms caps exponent shift for huge attempt counts",
+      Retry.backoff_ms 10 60000 1000000000 0 == 30000
+        && Retry.backoff_ms 10 60000 1000000000 99999 ≤ 60000),
     ("typed store jobs: listDue lists valid due ids even when a row has an undecodable payload",
       let q : Lanes.Db.Jobs.Queue Int64 := { name := "jobs", payload := .int64 }
       let badRow : Row :=
