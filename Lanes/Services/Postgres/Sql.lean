@@ -15,8 +15,9 @@ public import Lanes.Db.MigrationText
 /-!
 # The typed store in SQL
 
-The query subset of `Lanes/Db/Query.lean` as PostgreSQL statements with parameters, and what
-their replies mean, pure, so that the driver (`Lanes/Services/Postgres/IO/Db.lean`) decides nothing.
+The query subset of `Lanes/Db/Query.lean` (`Op` and v0.1 `SqlOp`) as PostgreSQL statements with
+parameters, and what their replies mean, pure, so that the driver (`Lanes/Services/Postgres/IO/Core.lean`)
+decides nothing.
 
 - **Tables.** `create` gives a table's `CREATE TABLE` and `CREATE INDEX` statements: `bigint`,
   `bytea`, `text COLLATE "C"` (so that text compares byte by byte, as `Value.compare` does, in
@@ -557,7 +558,7 @@ def classify : Reply → Verdict
     else .error (sqlstate fields)
   | .unknown | .stale _ | .refused .notReady | .refused .busy => .dropped
   | .tooLarge | .refused .invalid => .error "54000"
-  | .committed | .rolledBack => .error ""
+  | .batchRows _ | .committed | .rolledBack => .error ""
 
 /-- The rows of a reply to a statement sent alone, outside an attempt; `none` for every other
 verdict, which the caller reports with the reply. -/
@@ -602,7 +603,7 @@ def committed {A : Type} (a : A) : Reply → Attempt A
     else .error (sqlstate fields)
   | .refused _ => .dropped
   | .unknown => .unknown
-  | .rows _ | .rolledBack | .tooLarge | .stale _ => .error ""
+  | .rows _ | .batchRows _ | .rolledBack | .tooLarge | .stale _ => .error ""
 
 /-- An attempt whose `COMMIT` was sent is tried again only when the server answered it with a
 conflict. -/
@@ -618,6 +619,230 @@ theorem committed_retried {A : Type} {a : A} {r : Reply} {attempts_max n : Nat}
     · assumption
     · split at h <;> simp [Retry.next] at h
   | _ => simp [committed, Retry.next] at h
+
+/-! ## v0.1 Rich `SqlOp` compilation (`RETURNING`, `= ANY`, keyset, `SKIP LOCKED`, aggregates) -/
+
+/-- Encode one non-null `Value` as a PostgreSQL text array element literal. -/
+def pgArrayElement (ty : Ty) (v : Value) : String :=
+  match ty, v with
+  | .int, .int i => i.toInt.repr
+  | .bool, .bool b => if b then "t" else "f"
+  | .bytes, .bytes b => "\"\\\\x" ++ Bytes.hex b ++ "\""
+  | .text, .text s => "\"" ++ (s.replace "\\" "\\\\").replace "\"" "\\\"" ++ "\""
+  | _, _ => ""
+
+/-- Encode a list of non-null values as a PostgreSQL array literal (`{...}`) for `= ANY($n::ty[])`. -/
+def pgArrayParam (ty : Ty) (vs : List Value) : String :=
+  "{" ++ ",".intercalate (vs.map (pgArrayElement ty)) ++ "}"
+
+def argArray (ty : Ty) (vs : List Value) : Build String := do
+  modify (· ++ [some (pgArrayParam ty vs)])
+  return s!"${(← get).length}::{tyCast ty}[]"
+
+def sqlCondSql (t : Table) (n : Nat) : SqlCond → Build String
+  | .eq v => do return s!"{colName t n} = {← arg (colTy t n) v}"
+  | .ne v => do return s!"{colName t n} <> {← arg (colTy t n) v}"
+  | .gt v => do return s!"{colName t n} > {← arg (colTy t n) v}"
+  | .ge v => do return s!"{colName t n} >= {← arg (colTy t n) v}"
+  | .lt v => do return s!"{colName t n} < {← arg (colTy t n) v}"
+  | .le v => do return s!"{colName t n} <= {← arg (colTy t n) v}"
+  | .isNull => pure s!"{colName t n} IS NULL"
+  | .isNotNull => pure s!"{colName t n} IS NOT NULL"
+  | .like pat => do return s!"{colName t n} LIKE {← arg .text (.text pat)}"
+  | .ilike pat => do return s!"{colName t n} ILIKE {← arg .text (.text pat)}"
+  | .anyOf vs => do return s!"{colName t n} = ANY({← argArray (colTy t n) vs})"
+
+def sqlWhereSql (t : Table) : SqlWhere → Build String
+  | .true_ => pure "TRUE"
+  | .atom col cond => sqlCondSql t col cond
+  | .and a b => do return s!"({← sqlWhereSql t a} AND {← sqlWhereSql t b})"
+  | .or a b => do return s!"({← sqlWhereSql t a} OR {← sqlWhereSql t b})"
+  -- Wrap in COALESCE(..., FALSE) so SQL three-valued NOT matches 2-valued `SqlWhere.holds` on NULLs.
+  | .not w => do return s!"NOT COALESCE(({← sqlWhereSql t w}), FALSE)"
+
+def keysetSql (t : Table) (kb : KeysetBound) : Build String := do
+  let lhs := ", ".intercalate (kb.columns.map (colName t))
+  let rhs ← (kb.columns.zip kb.values).mapM fun (n, v) => arg (colTy t n) v
+  let op := match kb.order, kb.inclusive with
+    | .asc, false => ">"
+    | .asc, true => ">="
+    | .desc, false => "<"
+    | .desc, true => "<="
+  return s!"({lhs}) {op} ({", ".intercalate rhs})"
+
+def richWhereParts (t : Table) (conds : List (Nat × SqlCond)) (extraWhere : SqlWhere)
+    (keyset : Option KeysetBound := none) : Build (List String) := do
+  let cs ← conds.mapM fun (n, c) => sqlCondSql t n c
+  let extra ← match extraWhere with
+    | .true_ => pure []
+    | w => do pure [← sqlWhereSql t w]
+  let ks ← match keyset with
+    | none => pure []
+    | some kb => do pure [← keysetSql t kb]
+  return cs ++ extra ++ ks
+
+def richOrderLimitSql (s : RichScan) : Build String := do
+  let explicit := s.orderBy.map fun sp =>
+    s!"{colName s.table sp.column} {if sp.order == .asc then "ASC" else "DESC"}"
+  let pkTie := (keyCols s.table).map fun n => s!"{colName s.table n} ASC"
+  let lim ← argNat s.limit
+  let lock := if s.forUpdate then
+    (if s.skipLocked then " FOR UPDATE SKIP LOCKED" else " FOR UPDATE") else ""
+  return s!" ORDER BY {", ".intercalate (explicit ++ pkTie)} LIMIT {lim}{lock}"
+
+def patchUniqueGuards (t : Table) (setsWithArgs : List (Nat × String)) : List String :=
+  let unique := t.indexes.filter fun i =>
+    i.unique && i.columns.any fun c => setsWithArgs.any (·.1 == c)
+  unique.map fun i =>
+    let valExpr (c : Nat) : String :=
+      match setsWithArgs.find? (·.1 == c) with
+      | some (_, p) => p
+      | none => s!"{quote t.name}.{colName t c}"
+    let sameKey := " AND ".intercalate ((keyCols t).map fun k =>
+      s!"o.{colName t k} = {quote t.name}.{colName t k}")
+    let sameIdx := " AND ".intercalate (i.columns.map fun c => s!"o.{colName t c} = {valExpr c}")
+    s!"NOT EXISTS (SELECT 1 FROM {quote t.name} AS o WHERE NOT ({sameKey}) AND ({sameIdx}))"
+
+def sqlOpSql : SqlOp → Build String
+  | .get t k => do return selectSql t [← eqs t "" (keyCols t) k] ""
+  | .getForUpdate t k skipLocked => do
+    let suffix := if skipLocked then " FOR UPDATE SKIP LOCKED" else " FOR UPDATE"
+    return selectSql t [← eqs t "" (keyCols t) k] suffix
+  | .scan s => do
+    let parts ← richWhereParts s.table s.conds s.where_ s.keyset
+    return selectSql s.table parts (← richOrderLimitSql s)
+  | .count s => do
+    let parts ← richWhereParts s.table s.conds s.where_ s.keyset
+    return s!"SELECT COUNT(*)::text FROM {quote s.table.name}{whereClause parts}"
+  | .exists_ s => do
+    let parts ← richWhereParts s.table s.conds s.where_ s.keyset
+    return s!"SELECT 1 FROM {quote s.table.name}{whereClause parts} LIMIT 1"
+  | .aggregate s fn col => do
+    let parts ← richWhereParts s.table s.conds s.where_ s.keyset
+    let c := colName s.table col
+    let proj := match fn with
+      | .sum => s!"COALESCE(SUM({c}), 0)::bigint::text"
+      | .min => s!"MIN({c})::text"
+      | .max => s!"MAX({c})::text"
+      | .avg => s!"SUM({c})::bigint::text, COUNT({c})::text"
+    return s!"SELECT {proj} FROM {quote s.table.name}{whereClause parts}"
+  | .insert t r => opSql (.insert t r)
+  | .upsert t r => opSql (.upsert t r)
+  | .update t r returning => do
+    let cols := (List.range t.columns.length).drop t.key
+    let sets ← if cols.isEmpty then pure [s!"{colName t 0} = {colName t 0}"]
+      else cols.mapM fun n => do return s!"{colName t n} = {← arg (colTy t n) (r.getD n .null)}"
+    let key ← eqs t "" (keyCols t) (t.keyOf r)
+    let guards ← keepsOrNoClash t r
+    let ret := if returning then columnList t else "1"
+    return s!"UPDATE {quote t.name} SET {", ".intercalate sets}{whereClause (key :: guards)} RETURNING {ret}"
+  | .patch t k sets returning => do
+    let setsWithArgs ← sets.mapM fun (n, v) => do return (n, ← arg (colTy t n) v)
+    let setClauses := setsWithArgs.map fun (n, p) => s!"{colName t n} = {p}"
+    let key ← eqs t "" (keyCols t) k
+    let guards := patchUniqueGuards t setsWithArgs
+    let ret := if returning then columnList t else "1"
+    return s!"UPDATE {quote t.name} SET {", ".intercalate setClauses}{whereClause (key :: guards)} RETURNING {ret}"
+  | .updateWhere t conds sets returning extraWhere => do
+    let setsWithArgs ← sets.mapM fun (n, v) => do return (n, ← arg (colTy t n) v)
+    let setClauses := setsWithArgs.map fun (n, p) => s!"{colName t n} = {p}"
+    let parts ← richWhereParts t conds extraWhere
+    let ret := if returning then columnList t else "1"
+    return s!"UPDATE {quote t.name} SET {", ".intercalate setClauses}{whereClause parts} RETURNING {ret}"
+  | .delete t k returning => do
+    let ret := if returning then columnList t else "1"
+    return s!"DELETE FROM {quote t.name}{whereClause [← eqs t "" (keyCols t) k]} RETURNING {ret}"
+  | .deleteWhere t conds returning extraWhere => do
+    let parts ← richWhereParts t conds extraWhere
+    let ret := if returning then columnList t else "1"
+    return s!"DELETE FROM {quote t.name}{whereClause parts} RETURNING {ret}"
+  | .rawRead sql params => do
+    modify (· ++ params.map param)
+    return sql
+
+/-- Compile a v0.1 `SqlOp` to a prepared PostgreSQL `Statement`. -/
+def sqlOpStatement (o : SqlOp) : Statement :=
+  let (sql, params) := (sqlOpSql o).run []
+  { sql, params, prepare := true }
+
+/-- Decode PostgreSQL `Rows` for a v0.1 `SqlOp` into a uniform `SqlResult`. -/
+def sqlOpAnswer : SqlOp → Rows → Option SqlResult
+  | .get t _, r | .getForUpdate t _ _, r =>
+    match r.rows with
+    | [] => some (.row none)
+    | [row] => (decodeRow t row).map (fun d => .row (some d))
+    | _ :: _ :: _ => none
+  | .scan s, r =>
+    if r.rows.length ≤ s.limit then (r.rows.mapM (decodeRow s.table)).map .rows else none
+  | .count _, r =>
+    match r.rows with
+    | [[some n]] => n.toNat?.map .count
+    | [] | [[]] | [[none]] | [_ :: _ :: _] | _ :: _ :: _ => none
+  | .exists_ _, r =>
+    match r.rows with
+    | [] => some (.bool false)
+    | [_] => some (.bool true)
+    | _ :: _ :: _ => none
+  | .aggregate _ fn _, r =>
+    match fn, r.rows with
+    | .sum, [[some v]] => (decodeInt v).map fun i => .agg (.sum i)
+    | .min, [[none]] | .max, [[none]] => some (.agg (.opt none))
+    | .min, [[some v]] | .max, [[some v]] => (decodeInt v).map fun i => .agg (.opt (some i))
+    | .avg, [[sumOpt, some cntStr]] =>
+      match cntStr.toNat? with
+      | some 0 => some (.agg (.avg none))
+      | some cnt => sumOpt.bind fun s => (decodeInt s).map fun i => .agg (.avg (some (i, cnt)))
+      | none => none
+    | _, _ => none
+  | .insert .., r | .upsert .., r
+  | .update _ _ false, r | .patch _ _ _ false, r | .delete _ _ false, r =>
+    match r.rows with
+    | [] => some (.bool false)
+    | [_] => some (.bool true)
+    | _ :: _ :: _ => none
+  | .update t _ true, r | .patch t _ _ true, r | .delete t _ true, r =>
+    match r.rows with
+    | [] => some (.row none)
+    | [row] => (decodeRow t row).map (fun d => .row (some d))
+    | _ :: _ :: _ => none
+  | .updateWhere t _ _ true _, r | .deleteWhere t _ true _, r =>
+    (r.rows.mapM (decodeRow t)).map .rows
+  | .updateWhere _ _ _ false _, r | .deleteWhere _ _ false _, r =>
+    some (.count r.rows.length)
+  | .rawRead .., r =>
+    let decoded := r.rows.map fun row =>
+      row.map fun
+        | none => Value.null
+        | some s => Value.text s
+    some (.rows decoded)
+
+/-- Classify a `Reply` to a single `SqlOp` statement. -/
+def replySqlOp {A : Type} (o : SqlOp) (r : Reply) : Except (Attempt A) SqlResult :=
+  match classify r with
+  | .rows rows =>
+    match sqlOpAnswer o rows with
+    | some res => .ok res
+    | none => .error (.error "")
+  | .conflict => .error .conflict
+  | .dropped => .error .dropped
+  | .error code => .error (.error code)
+
+/-- Classify a `Reply` to a pipelined `Request.batch` of `ops`. -/
+def replyBatch {A : Type} (ops : List SqlOp) (r : Reply) : Except (Attempt A) (List SqlResult) :=
+  match r with
+  | .batchRows rss =>
+    if rss.length != ops.length then .error (.error "")
+    else
+      match (ops.zip rss).mapM (fun (o, rows) => sqlOpAnswer o rows) with
+      | some results => .ok results
+      | none => .error (.error "")
+  | .error fields =>
+    if retryable (sqlstate fields) then .error .conflict
+    else if unavailable (sqlstate fields) then .error .dropped
+    else .error (.error (sqlstate fields))
+  | .unknown | .stale _ | .refused .notReady | .refused .busy => .error .dropped
+  | .tooLarge | .refused .invalid => .error (.error "54000")
+  | .rows _ | .committed | .rolledBack => .error (.error "")
 
 /-! ## An attempt that sends nothing -/
 

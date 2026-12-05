@@ -120,10 +120,8 @@ def live : IO (List (String × Bool)) := do
   let .ok raw ← (connect trust).block | return [("postgres listen: connects again", false)]
   discard <| exec raw "LISTEN lanes_fields"
   discard <| exec s "NOTIFY lanes_fields, 'p1'"
-  let told := fun (actions : List Conn.Action) => actions.findSome? fun
-    | .notified channel payload => some (channel, payload)
-    | _ => none
-  let fields ← (Lanes.Async.within 3000 (raw.await told [] none)).block
+  let fields ← (Lanes.Async.within 3000 raw.nextNotification).block
+  let fields := fields.join
   (raw.close).block
   let refused ← Listen.start { client := config host port "lanes_scram" (some "wrong"), channel, retry_ms := 100 }
   let failed ← (Lanes.Testing.waitFor 30000 do return (← refused.failure.get).isSome).block

@@ -5,7 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Services.Postgres.IO.Listen
-public import Lanes.Services.Postgres.IO.Pool
+public import Lanes.Services.Postgres.IO.Engine
 public import Lanes.Web.IO.Hub
 
 /-!
@@ -34,9 +34,9 @@ def topicChannel (prefixChannel : Listen.Channel) (topic : String) : String :=
   let raw := s!"{prefixChannel.name}_{clean}"
   (raw.take 63).toString
 
-/-- Build a `Hub.Bridge` backed by a PostgreSQL `Pool` (for ordered sequential `pg_notify`) and
-a dedicated `Listen` connection on `channel`. Pass a distinct `origin` per running instance so
-local publishes are not delivered twice. -/
+/-- Build a `Hub.Bridge` backed by a PostgreSQL `Pool` (for ordered sequential `pg_notify`) and a
+`Listen` session on `BgLoop` for `channel`. Pass a distinct `origin` per running instance so local
+publishes are not delivered twice. -/
 def bridge (pool : Pool) (client : Client.Config) (channel : Listen.Channel) (origin : String)
     (timeout_ms : Nat := 5000) : IO Http.Hub.Bridge := do
   return {
@@ -56,15 +56,21 @@ def bridge (pool : Pool) (client : Client.Config) (channel : Listen.Channel) (or
       match ← run.toBaseIO with
       | .ok ok => return ok
       | .error _ => return false
-    listen := fun deliver _onGap => do
+    listen := fun deliver onGap => do
+      let connectedOnce ← IO.mkRef false
       let listener ← Listen.start {
         client
         channel
         heard := fun raw => do
           if let some frame := HubFrame.decode raw then
             if frame.origin != origin then deliver frame.topic frame.message
+        listening := do
+          let first ← connectedOnce.modifyGet fun seen => (!seen, true)
+          unless first do onGap none
       }
-      return discard <| listener.stop.asTask.toBaseIO
+      return do
+        let stopIO : IO Unit := do discard <| IO.wait (← listener.stop.asTask)
+        discard <| stopIO.toBaseIO
   }
 
 end Lanes.Postgres.Hub

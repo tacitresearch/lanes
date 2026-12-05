@@ -10,7 +10,7 @@ import Lanes.Services.Postgres.IO.Database
 /-!
 The typed store against a real PostgreSQL (`oracles/postgres`): transactions generated at random
 over two tables that use every column type, nullable columns, a composite primary key, and a
-unique and a non-unique index, run through the driver (`Lanes/Services/Postgres/IO/Db.lean`).
+unique and a non-unique index, run through the driver (`Lanes/Services/Postgres/IO/Core.lean`).
 
 - **One call at a time**, every answer is compared with the Lean meaning (`Txn.run`) on the
   database the earlier calls left, and a last call reads every row of both tables, so the two
@@ -450,9 +450,88 @@ def ids (cfg : Lanes.Postgres.Client.Config) : IO (List (String × Bool)) := do
     ("typed store ids: no id was given twice", given.eraseDups.length == given.length),
     ("typed store ids: every id is positive", given.all (0 < ·))]
 
+/-- Compare v0.1 `DbM` / `SqlOp` execution on real PostgreSQL (1-RTT `DbM.both`, `RETURNING`,
+`= ANY`, tuple keyset scan, `FOR UPDATE SKIP LOCKED`, aggregates, `patch`, `updateWhere`,
+`deleteWhere`, `QueryM.rawSql`) against Lean's pure `DbM.runViaSql` reference model. -/
+def dbmParity (cfg : Lanes.Postgres.Client.Config) : IO (List (String × Bool)) := do
+  let pool ← Lanes.Postgres.Pool.new cfg
+  let initRaw : Lanes.Db.Db := Lanes.Db.Db.empty [items, pairs]
+  let okReset ← (reset cfg).toBaseIO
+  unless okReset matches .ok [] do
+    pool.close.block
+    return [("typed store dbm oracle: schema reset", false)]
+  let r1 : Row := [.int 1, .text "t1", .int 10, .bytes ⟨#[0, 1, 255]⟩, .bool true, .text "hi"]
+  let r2 : Row := [.int 2, .text "t2", .int 10, .null, .bool false, .null]
+  let r3 : Row := [.int 3, .text "t3", .int 20, .bytes .empty, .bool true, .text "bye"]
+  let wOp {β : Type} (sql : SqlOp) (decode : SqlResult → Except String β) (eval : Unit → β × Unit) :
+      Lanes.Db.TxnM Unit β :=
+    Lanes.Db.DbM.write rfl { sql, decode, eval } .pure
+  let rOp {eff : Lanes.Db.Effect} {β : Type} (sql : SqlOp) (decode : SqlResult → Except String β) (eval : Unit → β) :
+      Lanes.Db.DbM eff Unit β :=
+    Lanes.Db.DbM.read { sql, decode, eval } .pure
+  let writeProg : Lanes.Db.TxnM Unit
+      (Bool × Bool × Bool × Option Row × Option Row × List Row × List Row × Option Row × Nat) := do
+    let i1 ← wOp (.insert items r1) (fun | .bool b => .ok b | _ => .error "bool") (fun _ => (true, ()))
+    let i2 ← wOp (.insert items r2) (fun | .bool b => .ok b | _ => .error "bool") (fun _ => (true, ()))
+    let i3 ← wOp (.insert items r3) (fun | .bool b => .ok b | _ => .error "bool") (fun _ => (true, ()))
+    let rep ← wOp (.update items (r1.set 2 (.int 15)) true)
+      (fun | .row r => .ok r | _ => .error "row") (fun _ => (none, ()))
+    let pat ← wOp (.patch items [.int 2] [(2, .int 12), (5, .text "patched")] true)
+      (fun | .row r => .ok r | _ => .error "row") (fun _ => (none, ()))
+    let upd ← wOp (.updateWhere items [] [(4, .bool true)] true (.atom 2 (.eq (.int 12))))
+      (fun | .rows rs => .ok rs | _ => .error "rows") (fun _ => ([], ()))
+    let locked ← rOp
+      (.scan { table := items, where_ := .atom 2 (.ge (.int 12)), orderBy := [{ column := 0 }], limit := 3, forUpdate := true, skipLocked := true })
+      (fun | .rows rs => .ok rs | _ => .error "rows") (fun _ => [])
+    let del ← wOp (.delete items [.int 3] true)
+      (fun | .row r => .ok r | _ => .error "row") (fun _ => (none, ()))
+    let delCnt ← wOp (.deleteWhere items [] false (.atom 0 (.eq (.int 999))))
+      (fun | .count n => .ok n | _ => .error "count") (fun _ => (0, ()))
+    return (i1, i2, i3, rep, pat, upd, locked, del, delCnt)
+  let readProg : Lanes.Db.QueryM Unit (List Row × Nat × Bool × Lanes.Db.AggResult × List Row) := do
+    let (many, cnt) ← Lanes.Db.DbM.both
+      (rOp (.scan { table := items, where_ := .atom 0 (.anyOf [.int 1, .int 2]), orderBy := [{ column := 0 }], limit := 10 })
+        (fun | .rows rs => .ok rs | _ => .error "rows") (fun _ => []))
+      (rOp (.count { table := items, where_ := .atom 2 (.ge (.int 12)) })
+        (fun | .count n => .ok n | _ => .error "count") (fun _ => 0))
+    let (ex, sumAgg) ← Lanes.Db.DbM.both
+      (rOp (.exists_ { table := items, where_ := .atom 1 (.eq (.text "t2")) })
+        (fun | .bool b => .ok b | _ => .error "bool") (fun _ => false))
+      (rOp (.aggregate { table := items } .sum 2)
+        (fun | .agg a => .ok a | _ => .error "agg") (fun _ => .sum 0))
+    let ks ← rOp
+      (.scan { table := items, orderBy := [{ column := 0 }], keyset := some { columns := [0], values := [.int 1] }, limit := 5 })
+      (fun | .rows rs => .ok rs | _ => .error "rows") (fun _ => [])
+    return (many, cnt, ex, sumAgg, ks)
+  let m : Lanes.Moment := { now_ms := 0, seed := 0 }
+  let wRef := writeProg.runViaSql m (fun i => Int64.ofNat i) 0 initRaw
+  let wPg ← (Lanes.Postgres.Typed.runDbM pool none none "oracle-dbm-write" {} 10000 writeProg).block
+  let (writeMatch, afterRaw) := match wRef, wPg with
+    | .ok (aRef, raw1, _), .committed aPg => (aRef == aPg, raw1)
+    | _, _ => (false, initRaw)
+  let rRef := readProg.runQueryViaSql m afterRaw
+  let rPg ← (Lanes.Postgres.Typed.runDbM pool none none "oracle-dbm-read" {} 10000 readProg).block
+  let readMatch := match rRef, rPg with
+    | .ok aRef, .committed aPg => aRef == aPg
+    | _, _ => false
+  let rawQ : Lanes.Db.QueryM Unit String :=
+    Lanes.Db.QueryM.rawSql
+      "SELECT SUM(owner)::text FROM lanes_items WHERE owner >= $1" [.int 1]
+      (fun | [[.text s]] => .ok s | _ => .error "expected 1 cell")
+      (fun _ => "27")
+  let rawPg ← (Lanes.Postgres.Typed.runDbM pool none none "oracle-dbm-raw" {} 10000 rawQ).block
+  pool.close.block
+  return [
+    ("typed store dbm oracle: write ops (insert, RETURNING update/patch/updateWhere/delete, skipLocked) match DbM.runViaSql",
+      writeMatch),
+    ("typed store dbm oracle: 1-RTT both read ops (= ANY, count, exists, sum, tuple keyset) match DbM.runViaSql",
+      readMatch),
+    ("typed store dbm oracle: QueryM.rawSql runs parameterized read-only SQL",
+      rawPg == .committed "27") ]
+
 def run (host : String) (tcpPort : UInt16) : IO (List (String × Bool) × List Json) := do
   let cfg := LanesTests.PostgresLive.config host tcpPort "lanes_trust" none
-  let checks := (← migrated cfg) ++ (← ids cfg)
+  let checks := (← migrated cfg) ++ (← ids cfg) ++ (← dbmParity cfg)
   let errors ← reset cfg
   unless errors.isEmpty do
     return ([(s!"typed store on postgres: the schema is created: {errors}", false)], [])

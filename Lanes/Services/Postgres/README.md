@@ -7,15 +7,13 @@ Status: **checked: model plus oracle**.
   (`Scram.lean`), libpq's connection strings, URIs and service file (`ConnInfo.lean`), libpq's
   settings, which source wins and what the client refuses (`Settings.lean`), and the typed store's
   SQL (`Sql.lean`). IO, which only
-  performs: `IO/Client.lean`, `IO/Pool.lean` (over the core's pool policy, `Lanes/Lib/Pool.lean`),
-  the listener on a session outside the pool `IO/Listen.lean` (when it probes its session, `Probe.lean`), the typed store's driver `IO/Db.lean` (with
-  `prepare`: the migrations not yet run, once each, then the declared tables compared with the
-  database's), the same driver on a core's loop `IO/Core.lean` (an attempt is `Attempt.lean`'s
-  `Stage` for both), and `IO/Database.lean`, `Postgres.Database`: PostgreSQL as the store an
-  application's `main` chooses (`Http.WebStore`, `Lanes/Web/Store.lean`). Its `start` runs
-  `prepare` and gives the program's calls on tasks; its `loops` gives them on a core's loop
-  (`Driver.backend`) for a single host (in the clear or over TLS, by address or hostname) without
-  `targetSessionAttrs`.
+  performs: `IO/Engine.lean` (unified `Loop`-backed transport, process-wide `Budget`, HA multi-host
+  failover with `targetSessionAttrs`, `CancelRequest`, and single refcounted `BgLoop` with
+  `IO.Promise` bridge for `Session`, `Pool`, and `Listen`), `IO/Listen.lean` (over `BgLoop`, when
+  it probes its session, `Probe.lean`), the unified typed store driver `IO/Core.lean` (supporting
+  both `Async` callers, v0.1 `DbM` 1-RTT pipelining, `prepare`, and direct HTTP core loops via
+  `Driver.backend`), and `IO/Database.lean`, `Postgres.Database`: PostgreSQL as the store an
+  application's `main` chooses (`Http.WebStore`, `Lanes/Web/Store.lean`).
 - **Model**: the typed store, `Lanes/Db/Model.lean`, for `Postgres.Database`. An application keeps
   its state in the typed store, one pure transaction per request (`AGENTS.md`).
 - **Oracle**: PostgreSQL itself. `oracles/postgres/run.sh` starts a PostgreSQL of its own and
@@ -43,7 +41,7 @@ typed store against PostgreSQL"). Nothing tests these:
   partial, expression, and `INCLUDE` non-key index columns).
 - A backend ended inside the processing of `COMMIT` leaves the transaction committed or not,
   and never half of it.
-- The driver's IO (`IO/Client.lean`, `IO/Db.lean`) under a lost connection: the faults run on
+- The driver's IO (`IO/Engine.lean`, `IO/Core.lean`) under a lost connection: the faults run on
   the oracle's own connection, with one attempt a call.
 - `SERIALIZABLE` holds for more than three transactions open at once.
 - `SERIALIZABLE` holds for scans by an index and for keys that are not integers beyond the
@@ -64,8 +62,8 @@ typed store against PostgreSQL"). Nothing tests these:
   hold only its own text, so a connection that is wrong about what the server holds gets an
   error, never another statement's answer.
 - A connection holds at most `Conn.Config.prepared_max` texts (128). When the cache is full (and
-  `prepared_max > 0`), the oldest entry is evicted with `Close` before `Parse` (FIFO); when
-  `prepared_max` is `0` or another request is in flight, an uncached statement is parsed at its
+  `prepared_max > 0`), the least-recently-used entry is evicted with `Close` before `Parse` (LRU);
+  when `prepared_max` is `0` or another request is in flight, an uncached statement is parsed at its
   use. A scan's `LIMIT` is parameterized (`LIMIT $n::bigint`), so calls with different limits
   share one prepared statement.
 - A statement sent with `prepare` off (a migration, a catalog query) is parsed at its use.

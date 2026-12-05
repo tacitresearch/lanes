@@ -183,7 +183,7 @@ Every proof about an application's data is a proof against the model of the stor
 What they run on:
 
 - `db` (`LanesTests/Oracle/Service/Db.lean`) runs through the driver
-  (`Lanes/Services/Postgres/IO/Db.lean`): 500 calls one at a time, 240 three at once, migrations
+  (`Lanes/Services/Postgres/IO/Core.lean`): 500 calls one at a time, 240 three at once, migrations
   and ids.
 - `edges`, `histories` and `faults` run on a connection of their own
   (`LanesTests/Oracle/Service/Wire.lean`): a socket and the pure connection, `Postgres.Conn.step`.

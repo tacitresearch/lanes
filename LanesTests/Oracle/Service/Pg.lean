@@ -507,6 +507,7 @@ def receive (c : Client) (wait_ms : Nat) : IO Unit := do
   let some reply ← w.await id wait_ms | return
   let kind := match reply with
     | .rows rows => s!"rows {rows.tag}"
+    | .batchRows rs => s!"batch {rs.length}"
     | .error fields => Lanes.Postgres.Sql.sqlstate fields
     | .committed => "committed"
     | .rolledBack => "rolled back"

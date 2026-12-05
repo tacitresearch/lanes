@@ -20,7 +20,7 @@ Not established: where inside `COMMIT` a fault landed. A closed socket or an end
 after `COMMIT` is sent leaves a result that took effect or did not, and the oracle cannot tell a
 `COMMIT` that never reached the backend from one ended while it ran. A call is one attempt on
 the oracle's own connection, so the driver's new attempt after a lost connection
-(`Retry.next`, `Lanes/Services/Postgres/IO/Db.lean`) is not run here.
+(`Retry.next`, `Lanes/Services/Postgres/IO/Core.lean`) is not run here.
 
 The first runs are kept in `oracles/postgres/faults.jsonl`, and `lake test` checks them against
 the model again.

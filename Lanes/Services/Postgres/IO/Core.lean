@@ -4,57 +4,288 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Lanes.Services.Postgres.IO.Db
-public import Lanes.Web.IO.Cores
-public import Lanes.Lib.Net.Dial
+public import Lanes.Services.Postgres.IO.Engine
+public import Lanes.Services.Postgres.Attempt
+public import Lanes.Services.Postgres.Live
+public import Lanes.Db.Ids
+public import Lanes.Db.ReadOnly
+public import Lanes.Web.IO.Store
 
 /-!
-The typed store's driver on a core's loop (issue #415): what `Driver.call` does on tasks
-(`Lanes/Services/Postgres/IO/Db.lean`), done by the thread that read the request, with no task.
-
-A core has connections to PostgreSQL of its own, and a call's attempt runs on one of them. The
-core's loop tells this driver when a connection's socket is ready (`Http.Cores.Driver`), and the
-driver tells the pure machines and does what they answer. It decides nothing:
-
-- Which call gets which connection, when one is opened and closed, who waits and who is refused
-  are `Lanes.Pool.step`'s, as for the pool on tasks. A core's pool is an equal share of the
-  store's (`Pool.Config.max`, `waiting_max`), at least one of each.
-- What a connection's bytes mean and what is sent are `Postgres.Conn.step`'s.
-- What an attempt sends after each reply is `Stage.next`'s, and how it begins `Stage.begin`'s.
-- Whether a call tries again and how long it waits first are `Retry.next`'s and
-  `Retry.backoff_ms`'s.
-- Which ids a call is given is `Ids.Supply`'s, of blocks of the store's `Source`. A core keeps its own supply, of at most as many
-  blocks as it has connections. A fetch of a block that fails is an attempt that was dropped:
-  the call tries again or fails as `Retry.next` says.
-
-An attempt ends only as `Stage.next` says, so one whose `COMMIT` was sent and whose reply did
-not come is `unknown`: nothing here turns a failure into `dropped`.
-
-Deadlines are looked at each tick of the core: a connection that does not open, a request
-without its reply (`Client.Config.timeout_ms`, which breaks the connection), and a call without
-a connection (`Driver.checkout_ms`).
-
-It connects to one host, in the clear or with TLS as `Conn.step` asks. The certificates to trust
-are read once a core, and the socket's bytes go where `Dial.route` says. A host given as a name is
-looked up once as the core starts, then again every `Client.Config.resolve_ms` on a thread of its
-own, never the core's, and a lookup that finds none keeps the address found before
-(`Dial.resolved`). More hosts and a kind of
-server to look for are `Lanes/Services/Postgres/IO/Client.lean`'s, which the driver on tasks then
-uses (`Postgres.Database`'s `loops` says which).
+Unified typed PostgreSQL store driver (`Source`, `Driver`, `Core`, `Driver.backend`, `runDbM`,
+`typedStore`, migrations, and schema verification), running over one `Loop`-backed `Wire` engine
+both directly on HTTP core loops and via `BgLoop`'s `IO.Promise` bridge (`Engine.lean`).
 -/
 
 public section
 
 namespace Lanes.Postgres.Typed
 
-open Lanes.Db Lanes.Http
+open Std Std.Async Lanes.Db Lanes.Http
+
+/-! ## Sequence ID source -/
+
+structure Source where
+  sequence : Sql.Sequence
+  private held : IO.Ref Ids.Supply
+
+def Source.new (sequence : Sql.Sequence := {}) : BaseIO Source :=
+  return { sequence, held := ← IO.mkRef {} }
+
+def Source.block : Option Source → Nat
+  | none => 0
+  | some src => src.sequence.block
+
+/-- Draw the first of `n` fresh ids from `source`, reusing held blocks when `fresh = false`. -/
+def Source.draw (source : Option Source) (n : Nat) (pool : Pool) (checkout_ms : Nat)
+    (fresh : Bool := false) : Async (Option Nat) := do
+  let some src := source | return if fresh then none else some 0
+  if n = 0 && !fresh then return some 0
+  if !fresh then
+    if let some first ← src.held.modifyGet (·.take pool.policy.max n) then return some first
+  match ← pool.withSession checkout_ms fun s => s.exec (.statement src.sequence.next) with
+  | .ok reply =>
+    let some first := (Sql.rowsOf reply).bind Sql.Sequence.fetched | return none
+    let used := if fresh then max 1 n else n
+    src.held.modify (·.refill pool.policy.max first src.sequence.block used)
+    return some first
+  | .error _ => return none
+
+/-! ## Legacy `Driver` (for `Db.Program` / `Handler` / `Txn`) -/
+
+structure Driver (Q A : Type) where
+  pool : Pool
+  handler : Handler Q A
+  source : Option Source := none
+  fits : handler.ids ≤ Source.block source := by decide
+  queries : Queries handler := fun _ => none
+  kind : Q → String := fun _ => "all"
+  liveTables : List String := []
+  live : Q → Bool := fun _ => false
+  ordered : Q → Bool := fun _ => false
+  counts : Option Counts := none
+  attempts_max : Nat := 5
+  checkout_ms : Nat := 10000
+  backoff_ms : Nat := 10
+  backoffMax_ms : Nat := 200
+  announced_max : Nat := Live.announced_max
+  announcedWrites : Option (IO.Ref Nat) := none
+
+def Driver.callFlowConfig {Q A : Type} (st : Driver Q A) : CallFlow.Config :=
+  { attempts_max := st.attempts_max, backoff_ms := st.backoff_ms, backoffMax_ms := st.backoffMax_ms }
+
+def attemptError {α : Type} : Stage α → Attempt α
+  | .commit _ => .unknown
+  | .rollback ended => ended
+  | .op .. | .text .. | .announce _ => .dropped
+
+partial def attempt {α : Type} (s : Session) : Stage.Next α → Async (Attempt α)
+  | .done a => pure a
+  | .send request stage => do
+    match ← observing (s.exec request) with
+    | .ok reply => attempt s (stage.next reply)
+    | .error _ => return attemptError stage
+
+def Driver.attemptFrom {Q A B : Type} (st : Driver Q A) (start : Stage.Next B) : Async (Attempt B) := do
+  match start with
+  | .done a => return a
+  | .send request stage =>
+    let ran ← IO.mkRef (none : Option (Attempt B))
+    match ← observing (st.pool.withSession st.checkout_ms fun s => do
+        let a ← attempt s (.send request stage)
+        ran.set (some a)
+        return a) with
+    | .ok (.ok a) => return a
+    | .ok (.error _) => return .dropped
+    | .error _ => return (← ran.get).getD .dropped
+
+def Driver.buildContext {Q A : Type} (st : Driver Q A) (q : Q) (now_ms : Nat) (seed : UInt64)
+    (first : Nat) : Handler.Ctx st.handler.ids :=
+  let ctx := Ids.context { now_ms, seed } first st.handler.ids
+  if st.ordered q then { ctx with order := first } else ctx
+
+def Driver.context {Q A : Type} (st : Driver Q A) (q : Q) : Async (Option (Handler.Ctx st.handler.ids)) := do
+  let some first ← Source.draw st.source st.handler.ids st.pool st.checkout_ms (st.ordered q) | return none
+  let seed ← Random.randomUInt64
+  return some (st.buildContext q (← Clock.wallMs) seed first)
+
+def Driver.count {Q A : Type} (st : Driver Q A) (q : Q) (f : Tally → Tally) : BaseIO Unit := do
+  if let some c := st.counts then c.count (st.kind q) f
+
+def Driver.begin {Q A B : Type} (st : Driver Q A) (q : Q) (t : Txn B) : Stage.Next B :=
+  match st.queries q with
+  | some _ => Stage.begin (Sql.isolation true) t
+  | none => Stage.begin (Sql.isolation false) t (Live.announcement st.liveTables)
+
+def Driver.liveBegin {B : Type} (t : String → Txn B) : Stage.Next B :=
+  Stage.beginWith (Sql.isolation true) Live.snapshot t
+
+def Driver.attemptsFrom {Q A B : Type} (st : Driver Q A) (q : Q) (start : Unit → Stage.Next B) :
+    Async (Result B) := do
+  let cfg := st.callFlowConfig
+  let mut rstate : CallFlow.RetryState := { started_ms := ← IO.monoMsNow }
+  for _ in [0:st.attempts_max] do
+    let a ← st.attemptFrom (start ())
+    st.count q (·.attempted a)
+    let jitter := match ← (Random.randomNat 4).toBaseIO with
+      | .ok j => j
+      | .error _ => 0
+    match CallFlow.decide cfg rstate (← IO.monoMsNow) jitter a with
+    | .done r => return r
+    | .retry wait next =>
+      rstate := next
+      Std.Async.sleep (.ofNat wait)
+  return .failed .unavailable
+
+def Driver.call {Q A : Type} (st : Driver Q A) (q : Q) : Async (Result A) := do
+  st.count q (·.called)
+  let ctx ← match ← observing (st.context q) with
+    | .ok c => pure c
+    | .error _ => pure none
+  let result ← match ctx with
+    | some c => st.attemptsFrom q fun () => st.begin q (st.handler.txnAt c q)
+    | none => pure (.failed .unavailable)
+  st.count q (·.ended result)
+  if !st.liveTables.isEmpty && (st.queries q).isNone then
+    if result matches .committed _ then
+      if let some writes := st.announcedWrites then
+        let n ← writes.modifyGet fun k => (k + 1, k + 1)
+        if Live.shouldPrune n then
+          discard <| observing (st.pool.withSession st.checkout_ms fun s =>
+            s.exec (.statement (Live.pruneExcess st.announced_max)))
+  return result
+
+def Driver.watchTxn {Q A : Type} (st : Driver Q A) (q : Q) :
+    Except String (String → Txn (A × Version × List Span)) :=
+  match st.queries q with
+  | none => .error "a live route's request is not a query"
+  | some r =>
+    if !st.live q then .error "the program does not name this query live"
+    else .ok fun snapshot => match Http.Live.version? snapshot with
+      | some v => (fun (a, spans) => (a, v, spans)) <$> r.val.withReads.txn
+      | none => .abort s!"the snapshot {snapshot} does not read"
+
+def Driver.watch {Q A : Type} (st : Driver Q A) (q : Q) : Async (Result (A × Version × List Span)) := do
+  st.count q (·.called)
+  let result ← match st.watchTxn q with
+    | .error why => pure (.failed (.aborted why))
+    | .ok t => st.attemptsFrom q fun () => Driver.liveBegin t
+  let result := liveChecked st.liveTables result
+  st.count q (·.ended result)
+  return result
+
+/-! ## v0.1 `DbM` execution (1-RTT `both` pipelining + lazy retry-memoized `freshId` + `CallFlow`) -/
+
+def dbStageError {eff : Effect} {S α : Type} : DbStage eff S α → Attempt α
+  | .commit _ => .unknown
+  | .rollback ended => ended
+  | .single .. | .batch .. => .dropped
+
+private def drawOneId (pool : Pool) (source : Option Source) (checkout_ms : Nat)
+    (rstate : IO.Ref CallFlow.RetryState) (slot : Nat) : Async (Option Int64) := do
+  if let some cached := CallFlow.takeId (← rstate.get) slot then
+    return some cached
+  let drawn ← match source with
+    | some _ => Source.draw source 1 pool checkout_ms false
+    | none =>
+      let fallback ← rstate.modifyGet fun st =>
+        let (id, memo') := st.memo.take slot
+        (some id, { st with memo := memo' })
+      return fallback
+  match drawn with
+  | some n =>
+    let id := Int64.ofNat n
+    rstate.modify (CallFlow.recordId · id)
+    return some id
+  | none => return none
+
+private partial def runDbStage {eff : Effect} {S α : Type} (pool : Pool) (source : Option Source)
+    (checkout_ms : Nat) (iso : Isolation) (moment : Moment) (rstate : IO.Ref CallFlow.RetryState)
+    (s : Session) : DbStage.Step eff S α → Async (Attempt α)
+  | .done a => pure a
+  | .needId slot k inTx => do
+    match ← drawOneId pool source checkout_ms rstate slot with
+    | some id =>
+      runDbStage pool source checkout_ms iso moment rstate s
+        (DbStage.advance iso moment inTx (slot + 1) (k id))
+    | none =>
+      if inTx then
+        discard <| observing (s.exec .rollback)
+      return .dropped
+  | .send request stage => do
+    match ← observing (s.exec request) with
+    | .ok reply =>
+      runDbStage pool source checkout_ms iso moment rstate s (stage.next iso moment reply)
+    | .error _ => return dbStageError stage
+
+private partial def runDbAttempt {eff : Effect} {S α : Type} (pool : Pool) (source : Option Source)
+    (checkout_ms : Nat) (iso : Isolation) (moment : Moment) (rstate : IO.Ref CallFlow.RetryState) :
+    DbStage.Step eff S α → Async (Attempt α)
+  | .done a => return a
+  | .needId slot k false => do
+    match ← drawOneId pool source checkout_ms rstate slot with
+    | some id =>
+      runDbAttempt pool source checkout_ms iso moment rstate
+        (DbStage.advance iso moment false (slot + 1) (k id))
+    | none => return .dropped
+  | step@(.needId _ _ true) | step@(.send _ _) => do
+    let ran ← IO.mkRef (none : Option (Attempt α))
+    match ← observing (pool.withSession checkout_ms fun s => do
+        let res ← runDbStage pool source checkout_ms iso moment rstate s step
+        ran.set (some res)
+        return res) with
+    | .ok (.ok a) => return a
+    | .ok (.error _) => return .dropped
+    | .error _ => return (← ran.get).getD .dropped
+
+/-- Execute a v0.1 `DbM eff S α` over `pool` with 1-RTT extended-query `both` pipelining,
+lazy retry-memoized `freshId`, `CallFlow` serialization retry/backoff/deadline, and optional `Counts`. -/
+def runDbM {eff : Effect} {S α : Type} (pool : Pool) (source : Option Source := none)
+    (counts : Option Counts := none) (kind : String := "dbm")
+    (flowCfg : CallFlow.Config := {}) (checkout_ms : Nat := 10000)
+    (t : DbM eff S α) : Async (Result α) := do
+  if let some c := counts then c.count kind Tally.called
+  let iso : Isolation := match eff with
+    | .read => .serializableReadOnly
+    | .write => .serializable
+  let seed ← match ← (Random.randomUInt64).toBaseIO with
+    | .ok s => pure s
+    | .error _ =>
+      if let some c := counts then c.count kind (Tally.ended (.failed .unavailable : Result α))
+      return .failed .unavailable
+  let moment : Moment := { now_ms := ← Clock.wallMs, seed }
+  let rstateRef ← IO.mkRef ({ started_ms := ← IO.monoMsNow } : CallFlow.RetryState)
+  let mut result : Result α := .failed .unavailable
+  for _ in [0:flowCfg.attempts_max] do
+    let a ← runDbAttempt pool source checkout_ms iso moment rstateRef (DbStage.begin iso moment t)
+    if let some c := counts then c.count kind (Tally.attempted a)
+    let jitter := match ← (Random.randomNat 4).toBaseIO with
+      | .ok j => j
+      | .error _ => 0
+    match CallFlow.decide flowCfg (← rstateRef.get) (← IO.monoMsNow) jitter a with
+    | .done r =>
+      result := r
+      break
+    | .retry wait next =>
+      rstateRef.set next
+      Std.Async.sleep (.ofNat wait)
+  if let some c := counts then c.count kind (Tally.ended result)
+  return result
+
+/-- Construct a v0.1 `Db.TypedStore Db Cmd` backed by the unified `Loop` PostgreSQL `Pool`. -/
+def typedStore {Db : Type} {Cmd : Type → Type} (pool : Pool) (handler : CmdHandler Db Cmd)
+    (source : Option Source := none) (counts : Option Counts := none)
+    (flowCfg : CallFlow.Config := {}) (checkout_ms : Nat := 10000) : TypedStore Db Cmd where
+  lifetime := .durable
+  query q := runDbM pool source counts "query" flowCfg checkout_ms q
+  exec cmd := runDbM pool source counts "exec" flowCfg checkout_ms (handler.run cmd)
+
+/-! ## Direct HTTP core-loop driver (`Core`, `Driver.backend`) -/
 
 namespace Core
 
-/-- What an attempt answers: a call's answer, and a live query's version and spans. -/
 abbrev Answer (A : Type) := A × Option (Version × List Span)
 
-/-- A live query's result, from what its attempts answered. -/
 def watched {A : Type} : Result (Answer A) → Result (A × Version × List Span)
   | .committed (a, some (v, spans)) => .committed (a, v, spans)
   | .committed (_, none) => .failed (.aborted "a live query answered no version")
@@ -66,93 +297,65 @@ def answered {A : Type} : Result (Answer A) → Result A
   | .failed why => .failed why
   | .unknown => .unknown
 
-/-- A call, how each of its attempts begins, and whether it is a live query's
-(`Cores.Driver.watch`), between attempts. -/
 structure Job (Q A : Type) where
   call : Call Q
   begin : Stage.Next (Answer A)
   live : Bool := false
-  /-- Attempts that have ended. -/
-  n : Nat := 0
+  rstate : CallFlow.RetryState := {}
 
-/-- What a call waits for a connection to do. -/
 inductive Want (Q A : Type) where
-  /-- Fetch a block of ids, for a call that found none held, after `n` fetches that failed. -/
-  | ids (call : Call Q) (n : Nat)
+  | ids (call : Call Q) (rstate : CallFlow.RetryState)
   | attempt (job : Job Q A) (request : Request) (stage : Stage (Answer A))
   | prune
 
-/-- What a connection is doing, and the number of the request it waits for. -/
 inductive Use (Q A : Type) where
   | idle
-  | ids (call : Call Q) (n awaited : Nat)
+  | ids (call : Call Q) (rstate : CallFlow.RetryState) (awaited : Nat)
   | attempt (job : Job Q A) (stage : Stage (Answer A)) (awaited : Nat)
   | prune (awaited : Nat)
 
 structure Line (Q A : Type) where
-  socket : UInt32
-  cfg : Conn.Config
-  conn : Postgres.Conn
-  /-- The connection's TLS, and its session once one is made. -/
-  phase : Dial.Phase := .clear
-  session : Option Tls.Session := none
-  /-- The socket has become writable once: it is connected. -/
-  connected : Bool := false
-  opened : Bool := false
-  closed : Bool := false
-  next : Nat := 0
+  wire : Wire.Line
   use : Use Q A := .idle
-  /-- When the connection began to open, or sent the request it waits for. -/
-  since_ms : Nat
-  out : ByteArray := .empty
-  sent : Nat := 0
 
 inductive Todo (Q A : Type) where
   | pool (event : Lanes.Pool.Event)
   | start (call : Call Q) (first : Nat)
-  /-- Draw the call's ids, after `n` fetches of a block that failed. -/
-  | draw (call : Call Q) (n : Nat)
-  /-- A fetch of a block of ids failed: no connection, or no answer. -/
-  | undrawn (call : Call Q) (n : Nat)
+  | draw (call : Call Q) (rstate : CallFlow.RetryState)
+  | undrawn (call : Call Q) (rstate : CallFlow.RetryState)
   | attempt (job : Job Q A)
   | ended (job : Job Q A) (attempt : Attempt (Answer A))
   | result (call : Call Q) (result : Result (Answer A)) (live : Bool)
 
 end Core
 
-/-- Where a store's connections on a loop go: an address of 4 bytes or 16, or a name, looked up
-off the loop. -/
+/-- Legacy single-target descriptor kept for `Database.address` and tests. -/
 inductive Target where
   | address (bytes : ByteArray)
   | name (name : String)
 
 open Core in
-/-- What one core has of a store. Every reference is made on the core's thread but `address`,
-which the core's lookups write. -/
+/-- Per-core PostgreSQL state attached directly to an HTTP core's `Loop`, sharing the process-wide
+`Budget` (`Pool.Config.max`), `HostBook` (multi-host HA + shared resolvers), and `Wire` engine. -/
 structure Core (Q A : Type) where
   store : Driver Q A
   seat : Cores.Seat A
-  /-- Where a new connection goes; none before a name was found. -/
-  address : IO.Ref (Option ByteArray)
-  /-- The certificates the server's must chain to, read once; none in the clear. -/
+  hosts : HostBook
   trusted : Option Tls.Trusted
-  /-- The core's lookups of a name end once this is set. -/
-  done : IO.Ref Bool
   policy : Lanes.Pool.Config
   counts : Option Counts
   pool : IO.Ref Lanes.Pool.State
-  /-- By the pool's number for the connection. -/
   lines : IO.Ref (Std.HashMap Nat (Line Q A))
   sockets : IO.Ref (Std.HashMap UInt32 Nat)
-  /-- The connections that are opening, which the pool has no number for yet. -/
+  cancels : IO.Ref (Std.HashMap UInt32 Wire.Cancel)
   opening : IO.Ref (List Nat)
-  /-- Who waits for a connection, with what for and until when. -/
+  deferredOpens : IO.Ref Nat
   clients : IO.Ref (Std.HashMap Nat (Want Q A × Nat))
   fresh : IO.Ref Nat
-  /-- What waits to be tried again, each with when: an attempt, or a draw of ids. -/
   retries : IO.Ref (Array (Nat × Todo Q A))
   supply : IO.Ref Ids.Supply
   todo : IO.Ref (Array (Todo Q A))
+  moreReadable : IO.Ref (Array (UInt32 × UInt64))
   announcedWrites : IO.Ref Nat
   pruning : IO.Ref Bool
 
@@ -174,269 +377,166 @@ def random (bytes : USize) : BaseIO (Option Nat) := do
   | .ok n => return some n
   | .error _ => return none
 
-/-! ## A connection -/
-
 def takeLine (core : Core Q A) (id : Nat) : BaseIO (Option (Line Q A)) :=
   core.lines.modifyGet fun lines => (lines[id]?, lines.erase id)
 
 def putLine (core : Core Q A) (id : Nat) (line : Line Q A) : BaseIO Unit :=
   core.lines.modify (·.insert id line)
 
-/-- Close the socket, once. -/
-def shut (core : Core Q A) (line : Line Q A) : BaseIO (Line Q A) := do
-  if line.closed then return line
-  core.sockets.modify (·.erase line.socket)
-  core.seat.close line.socket
-  return { line with closed := true, out := .empty, sent := 0 }
+private def closeSocket (core : Core Q A) (sock : UInt32) : BaseIO Unit := do
+  core.sockets.modify (·.erase sock)
+  core.seat.close sock
 
-/-- Write bytes as they are, to a socket that is connected. -/
-def writeRaw (line : Line Q A) (bytes : ByteArray) : BaseIO (Option (Line Q A)) := do
-  if line.closed || bytes.isEmpty then return some line
-  let out := line.out
-  let line := { line with out := .empty }
-  if !line.connected then return some { line with out := out ++ bytes }
-  match ← Cores.push line.socket out line.sent bytes with
-  | some (out, sent) => return some { line with out, sent }
-  | none => return none
-
-/-- Write what the connection sends: through the session once it is up. -/
-def write (line : Line Q A) (bytes : ByteArray) : BaseIO (Option (Line Q A)) := do
-  match line.phase with
-  | .up =>
-    let some sealed ← Channel.encrypt line.session bytes | return none
-    writeRaw line sealed
-  | .clear | .shaking | .failed => writeRaw line bytes
-
-/-- A session with the server, made from certificates read once, which reads no file. -/
-def session (core : Core Q A) : BaseIO (Except String Tls.Session) := do
-  let cfg := core.store.pool.cfg
-  let some trusted := core.trusted | return .error "no certificates to trust were read"
-  let name := cfg.serverName.getD cfg.host
-  let chainOnly := match cfg.sslmode with
-    | .verifyFull => false
-    | .disable | .verifyCa => true
-  match ← (Tls.Session.startTrusted trusted name ["postgresql"] chainOnly).toBaseIO with
-  | .ok s => return .ok s
-  | .error e => return .error (toString e)
-
-/-- A step of the handshake, with what the session has to send written: the new phase, and
-what the connection is told of it. -/
-def shake (line : Line Q A) (session : Tls.Session) : BaseIO (Line Q A × Option Conn.Event) := do
-  let step ← session.handshake.toBaseIO
-  let some line ← writeRaw line (← Channel.pending (some session))
-    | return ({ line with phase := .failed }, some (.insecure "the server closed the connection"))
-  let phase := Dial.shaken (Dial.Shake.of step)
-  let line := { line with phase }
-  match phase, step with
-  | .up, _ =>
-    match ← (do return (← session.peer, ← session.alpn)).toBaseIO with
-    | .ok (peer, alpn) => return (line, some (.secured (Certificate.endPoint peer) alpn))
-    | .error e => return ({ line with phase := .failed }, some (.insecure (toString e)))
-  | .failed, .error e => return (line, some (.insecure (toString e)))
-  | .failed, .ok _ => return (line, some (.insecure "the handshake failed"))
-  | .shaking, _ | .clear, _ => return (line, none)
-
-/-- Do what the connection answered, and what the attempt on it answers to each reply. -/
-def run (core : Core Q A) (id : Nat) (line : Line Q A) (actions : List Conn.Action) :
-    BaseIO (Line Q A) := do
-  let mut line := line
-  let mut todo := actions
-  repeat
-    match todo with
-    | [] => break
-    | action :: rest =>
-      todo := rest
-      match action with
-      | .send bytes | .query _ bytes =>
-        match ← write line bytes with
-        | some l => line := l
-        | none =>
-          let conn := line.conn
-          line := { line with conn := {} }
-          let (conn, more) := Conn.step line.cfg conn .broken
-          line := { line with conn }
-          todo := more ++ todo
-      | .opened =>
-        line := { line with opened := true }
-        core.opening.modify (·.erase id)
-        core.push (.pool (.opened id))
-      | .reply replied reply =>
-        match line.use with
-        | .idle => pure ()
-        | .ids call n awaited =>
-          if replied == awaited then
-            line := { line with use := .idle }
-            core.push (.pool (.checkin id line.conn.reusable))
-            match core.store.source.map (·.sequence), reply with
-            | some q, .rows r =>
-              match Sql.Sequence.fetched r with
-              | some first =>
-                let used := if core.store.ordered call.request then max 1 core.store.handler.ids else core.store.handler.ids
-                core.supply.modify (·.refill core.policy.max first q.block used)
-                core.push (.start call first)
-              | none => core.push (.undrawn call n)
-            | none, _
-            | some _, .error _
-            | some _, .committed
-            | some _, .rolledBack
-            | some _, .tooLarge
-            | some _, .refused _
-            | some _, .stale _
-            | some _, .unknown => core.push (.undrawn call n)
-        | .attempt job stage awaited =>
-          if replied == awaited then
-            match stage.next reply with
-            | .send request stage =>
-              let number := line.next
-              let conn := line.conn
-              line := { line with conn := {}, use := .idle }
-              let (conn, more) := Conn.step line.cfg conn (.submit number request)
-              line := { line with conn, next := number + 1, use := .attempt job stage number
-                                  since_ms := ← core.seat.now_ms }
-              todo := more ++ todo
-            | .done attempt =>
-              line := { line with use := .idle }
-              core.push (.pool (.checkin id line.conn.reusable))
-              core.push (.ended job attempt)
-        | .prune awaited =>
-          if replied == awaited then
-            line := { line with use := .idle }
-            core.pruning.set false
-            core.push (.pool (.checkin id line.conn.reusable))
-      | .notified .. => pure ()
-      | .startTls =>
-        let made ← core.session
-        line := { line with phase := Dial.begin made.toOption.isSome, session := made.toOption }
-        let mut told : Option Conn.Event := none
-        match made with
-        | .ok session =>
-          let (l, t) ← shake line session
-          line := l
-          told := t
-        | .error why => told := some (.insecure why)
-        if let some event := told then
-          let conn := line.conn
-          line := { line with conn := {} }
-          let (conn, more) := Conn.step line.cfg conn event
-          line := { line with conn }
-          todo := more ++ todo
-      | .close _ =>
-        if line.use matches .prune _ then
-          line := { line with use := .idle }
-          core.pruning.set false
-        line ← core.shut line
-        if line.opened then core.push (.pool (.checkin id false))
-        else if (← core.opening.modifyGet fun l => (l.contains id, l.erase id)) then
-          core.push (.pool .failed)
+private def releaseLineBudget (core : Core Q A) (line : Line Q A) : BaseIO (Line Q A) := do
+  if line.wire.budgetHeld then
+    core.store.pool.budget.release
+    return { line with wire := { line.wire with budgetHeld := false } }
   return line
 
-def tell (core : Core Q A) (id : Nat) (line : Line Q A) (event : Conn.Event) :
-    BaseIO (Line Q A) := do
-  let conn := line.conn
-  let line := { line with conn := {} }
-  let (conn, actions) := Conn.step line.cfg conn event
-  core.run id { line with conn } actions
+private def fireCancel (core : Core Q A) (line : Line Q A) : BaseIO Unit := do
+  if let some bytes := line.wire.conn.cancelBytes then
+    let now ← core.seat.now_ms
+    if let some c ← Wire.startCancel core.seat.watch line.wire.peerAddr line.wire.peerPort bytes now then
+      core.cancels.modify (·.insert c.socket c)
 
-/-- Keep the connection, unless it has closed and the pool does not hold it. -/
+private def checkinAndMaybeShed (core : Core Q A) (id : Nat) (reusable : Bool) : BaseIO Unit := do
+  let ok ← if reusable then do
+      if ← core.store.pool.budget.takeShed then pure false else pure true
+    else pure false
+  core.push (.pool (.checkin id ok))
+
+private partial def handleSignals (core : Core Q A) (id : Nat) (line : Line Q A)
+    (sigs : Array Wire.Signal) : BaseIO (Line Q A) := do
+  let mut line := line
+  for sig in sigs do
+    match sig with
+    | .redialed oldSock newSock =>
+      core.sockets.modify fun m => (m.erase oldSock).insert newSock id
+    | .opened =>
+      core.opening.modify (·.erase id)
+      core.push (.pool (.opened id))
+    | .reply replied reply =>
+      match line.use with
+      | .idle => pure ()
+      | .ids call rstate awaited =>
+        if replied == awaited then
+          line := { line with use := .idle }
+          core.checkinAndMaybeShed id line.wire.conn.reusable
+          match core.store.source.map (·.sequence), reply with
+          | some q, .rows r =>
+            match Sql.Sequence.fetched r with
+            | some first =>
+              let used := if core.store.ordered call.request then max 1 core.store.handler.ids
+                else core.store.handler.ids
+              core.supply.modify (·.refill core.policy.max first q.block used)
+              core.push (.start call first)
+            | none => core.push (.undrawn call rstate)
+          | none, _
+          | some _, .batchRows _
+          | some _, .error _
+          | some _, .committed
+          | some _, .rolledBack
+          | some _, .tooLarge
+          | some _, .refused _
+          | some _, .stale _
+          | some _, .unknown => core.push (.undrawn call rstate)
+      | .attempt job stage awaited =>
+        if replied == awaited then
+          match stage.next reply with
+          | .send request stage =>
+            let (w', num, moreSigs) ← Wire.submit core.seat.watch (core.closeSocket) core.seat.now_ms
+              core.store.pool.cfg core.trusted core.hosts line.wire request
+            line := { wire := w', use := .attempt job stage num }
+            line ← core.handleSignals id line moreSigs
+          | .done attempt =>
+            line := { line with use := .idle }
+            core.checkinAndMaybeShed id line.wire.conn.reusable
+            core.push (.ended job attempt)
+      | .prune awaited =>
+        if replied == awaited then
+          line := { line with use := .idle }
+          core.pruning.set false
+          core.checkinAndMaybeShed id line.wire.conn.reusable
+    | .notified .. => pure ()
+    | .failed _ =>
+      if line.use matches .prune _ then
+        line := { line with use := .idle }
+        core.pruning.set false
+      line ← core.releaseLineBudget line
+      if (← core.opening.modifyGet fun l => (l.contains id, l.erase id)) then
+        core.push (.pool .failed)
+    | .closed _ =>
+      if line.use matches .prune _ then
+        line := { line with use := .idle }
+        core.pruning.set false
+      line ← core.releaseLineBudget line
+      core.push (.pool (.checkin id false))
+  return line
+
 def keep (core : Core Q A) (id : Nat) (line : Line Q A) : BaseIO Unit := do
-  unless line.closed && !line.opened do core.putLine id line
+  unless line.wire.closed && !line.wire.opened do core.putLine id line
 
-/-- Open a connection: the pool is told `opened` when the server is ready for requests, or
-`failed`. -/
 def open_ (core : Core Q A) : BaseIO Unit := do
-  let some address ← core.address.get | return ← core.push (.pool .failed)
-  let socket ← Loop.connect address core.store.pool.cfg.port
-  if socket == Loop.failed then return ← core.push (.pool .failed)
-  if !(← core.seat.watch socket) then
-    Loop.close socket
-    return ← core.push (.pool .failed)
-  let .ok nonceBytes ← (randomBytes 18).toBaseIO
-    | do core.seat.close socket; return ← core.push (.pool .failed)
-  let id ← core.number
-  let nonce := Base64.encode .std nonceBytes
-  let cfg := { core.store.pool.cfg.conn with nonce, encryption := core.store.pool.cfg.encryption }
-  let (conn, actions) := Conn.start cfg
-  core.sockets.modify (·.insert socket id)
-  core.opening.modify (id :: ·)
-  let line ← core.run id { socket, cfg, conn, since_ms := ← core.seat.now_ms } actions
-  core.keep id line
+  if ← core.store.pool.budget.tryAcquire then
+    let cfg := core.store.pool.cfg
+    let now ← core.seat.now_ms
+    match ← Wire.dialPlan core.seat.watch (core.closeSocket) now cfg core.hosts cfg.dialPlan true with
+    | none =>
+      core.store.pool.budget.release
+      core.push (.pool .failed)
+    | some (w, initActs) =>
+      let id ← core.number
+      core.sockets.modify (·.insert w.socket id)
+      core.opening.modify (id :: ·)
+      let (w', sigs) ← Wire.run core.seat.watch (core.closeSocket) core.seat.now_ms
+        cfg core.trusted core.hosts w initActs
+      let line ← core.handleSignals id { wire := w' } sigs
+      core.keep id line
+  else
+    core.deferredOpens.modify (· + 1)
 
-/-- The pool closes a connection: the server is told, and the socket closes. -/
 def drop (core : Core Q A) (id : Nat) : BaseIO Unit := do
   if let some line ← core.takeLine id then
-    let line ← core.tell id { line with opened := false } .stop
-    discard <| core.shut line
+    let cfg := core.store.pool.cfg
+    let (w', _) ← Wire.tell core.seat.watch (core.closeSocket) core.seat.now_ms
+      cfg core.trusted core.hosts { line.wire with opened := false } .stop
+    let w' ← Wire.shutSocket (core.closeSocket) w'
+    discard <| core.releaseLineBudget { line with wire := w' }
 
-/-- Send `request` on a connection the pool gave. `false` if the connection is not there. -/
 def submit (core : Core Q A) (id : Nat) (request : Request) (use : Nat → Use Q A) : BaseIO Bool := do
   let some line ← core.takeLine id | return false
-  let number := line.next
-  let conn := line.conn
-  let line := { line with conn := {} }
-  let (conn, actions) := Conn.step line.cfg conn (.submit number request)
-  let line := { line with conn, next := number + 1, use := use number, since_ms := ← core.seat.now_ms }
-  core.keep id (← core.run id line actions)
+  let cfg := core.store.pool.cfg
+  let (w', num, sigs) ← Wire.submit core.seat.watch (core.closeSocket) core.seat.now_ms
+    cfg core.trusted core.hosts line.wire request
+  let line ← core.handleSignals id { wire := w', use := use num } sigs
+  core.keep id line
   return true
 
 def ready (core : Core Q A) (socket : UInt32) (flags : UInt64) : BaseIO Unit := do
+  if let some c ← core.cancels.modifyGet fun m => (m[socket]?, m.erase socket) then
+    if let some c' ← c.step core.seat.close flags then
+      core.cancels.modify (·.insert socket c')
+    return
   let some id := (← core.sockets.get)[socket]? | return
   let some line ← core.takeLine id | return
-  let mut line := line
-  if flags &&& 2 != 0 && !line.closed then
-    let out := line.out
-    line := { line with connected := true, out := .empty }
-    match ← Cores.flush line.socket out line.sent with
-    | some (out, sent) => line := { line with out, sent }
-    | none => line ← core.tell id line .broken
-  if flags &&& 1 != 0 then
-    repeat
-      if line.closed then break
-      match Dial.route line.phase, line.session with
-      | .handshake, some session =>
-        match ← Loop.read line.socket 65536 with
-        | .bytes raw =>
-          match ← (session.feed raw).toBaseIO with
-          | .ok () =>
-            let (l, told) ← shake line session
-            line := l
-            if let some event := told then line ← core.tell id line event
-          | .error e => line ← core.tell id { line with phase := .failed } (.insecure (toString e))
-        | .again => break
-        | .ended => line ← core.tell id line .ended
-        | .broken => line ← core.tell id line .broken
-      | .conn, _ | .session, _ =>
-        let tls := if Dial.route line.phase == .session then line.session else none
-        let want := min (line.conn.room line.cfg) 65536
-        let got ← Channel.read line.socket tls want.toUSize
-        match ← writeRaw line (← Channel.pending tls) with
-        | some l => line := l
-        | none =>
-          line ← core.tell id line .broken
-          break
-        match got with
-        | .bytes b =>
-          unless b.isEmpty do line ← core.tell id line (.received b)
-          if Channel.drained tls.isSome (flags &&& 4 != 0) want b.size then break
-        | .again => break
-        | .ended => line ← core.tell id line .ended
-        | .broken => line ← core.tell id line .broken
-      | .drop, _ | .handshake, none => break
+  let cfg := core.store.pool.cfg
+  let (w', sigs, hitCap) ← Wire.ready core.seat.watch (core.closeSocket) core.seat.now_ms
+    cfg core.trusted core.hosts line.wire flags
+  if hitCap && !w'.closed then
+    core.moreReadable.modify (·.push (w'.socket, flags))
+  let line ← core.handleSignals id { line with wire := w' } sigs
   core.keep id line
 
-/-! ## A call -/
-
-/-- Wait for a connection of the pool, until `checkout_ms` from now. -/
 def checkout (core : Core Q A) (want : Want Q A) : BaseIO Unit := do
   let client ← core.number
   core.clients.modify (·.insert client (want, (← core.seat.now_ms) + core.store.checkout_ms))
   core.push (.pool (.checkout client))
 
 def refused (core : Core Q A) : Want Q A → BaseIO Unit
-  | .ids call n => core.push (.undrawn call n)
+  | .ids call rstate => core.push (.undrawn call rstate)
   | .attempt job _ _ => core.push (.ended job .dropped)
   | .prune => core.pruning.set false
 
-/-- Tell the pool `event` and do what it answers. -/
 def pooled (core : Core Q A) (event : Lanes.Pool.Event) : BaseIO Unit := do
   let actions ← core.pool.modifyGet fun state =>
     let (state, actions) := Lanes.Pool.step core.policy state event
@@ -448,7 +548,7 @@ def pooled (core : Core Q A) (event : Lanes.Pool.Event) : BaseIO Unit := do
       match ← core.clients.modifyGet fun m => (m[client]?, m.erase client) with
       | some (want, _) =>
         let sent ← match want, core.store.source.map (·.sequence) with
-          | .ids call n, some q => core.submit conn (.statement q.next) (.ids call n)
+          | .ids call rstate, some q => core.submit conn (.statement q.next) (.ids call rstate)
           | .ids _ _, none => pure false
           | .attempt job request stage, some _
           | .attempt job request stage, none => core.submit conn request (.attempt job stage)
@@ -457,50 +557,47 @@ def pooled (core : Core Q A) (event : Lanes.Pool.Event) : BaseIO Unit := do
         unless sent do
           core.push (.pool (.checkin conn false))
           core.refused want
-      | none => core.push (.pool (.checkin conn true))
+      | none => core.checkinAndMaybeShed conn true
     | .refuse client _ =>
       if let some (want, _) ← core.clients.modifyGet fun m => (m[client]?, m.erase client) then
         core.refused want
     | .close conn => core.drop conn
 
-/-- A call with its ids: its context and its transaction, then its first attempt. -/
 def start (core : Core Q A) (call : Call Q) (first : Nat) : BaseIO Unit := do
   let some seed ← random 8
     | return ← core.push (.result call (.failed .unavailable) false)
   let ctx := core.store.buildContext call.request (← core.seat.wall_ms) seed.toUInt64 first
   let txn := (·, none) <$> core.store.handler.txnAt ctx call.request
-  core.push (.attempt { call, begin := core.store.begin call.request txn })
+  let started_ms ← core.seat.now_ms
+  core.push (.attempt { call, begin := core.store.begin call.request txn, rstate := { started_ms } })
 
 def attempt (core : Core Q A) (job : Job Q A) : BaseIO Unit := do
   match job.begin with
   | .done attempt => core.push (.ended job attempt)
   | .send request stage => core.checkout (.attempt job request stage)
 
-/-- An attempt has ended: the call's result, or the call waits to try again. -/
 def ended (core : Core Q A) (job : Job Q A) (attempt : Attempt (Answer A)) : BaseIO Unit := do
   core.count job.call.request (·.attempted attempt)
-  match Retry.next core.store.attempts_max job.n attempt with
-  | some result => core.push (.result job.call result job.live)
-  | none =>
-    let wait := Retry.backoff_ms core.store.backoff_ms core.store.backoffMax_ms job.n ((← random 4).getD 0)
-    core.retries.modify (·.push ((← core.seat.now_ms) + wait, .attempt { job with n := job.n + 1 }))
+  let now ← core.seat.now_ms
+  match CallFlow.decide core.store.callFlowConfig job.rstate now ((← random 4).getD 0) attempt with
+  | .done result => core.push (.result job.call result job.live)
+  | .retry wait next =>
+    core.retries.modify (·.push (now + wait, .attempt { job with rstate := next }))
 
-/-- The call's ids, of those the core holds, or of a block it fetches. -/
-def draw (core : Core Q A) (call : Call Q) (n : Nat) : BaseIO Unit := do
+def draw (core : Core Q A) (call : Call Q) (rstate : CallFlow.RetryState) : BaseIO Unit := do
   let held ← if core.store.ordered call.request then pure none
     else core.supply.modifyGet (·.take core.policy.max core.store.handler.ids)
   match held with
   | some first => core.push (.start call first)
-  | none => core.checkout (.ids call n)
+  | none => core.checkout (.ids call rstate)
 
-/-- A fetch of a block failed, as an attempt without a connection does: the call tries again or
-fails by the same rule (`Retry.next` of `dropped`), after the same wait. -/
-def undrawn (core : Core Q A) (call : Call Q) (n : Nat) : BaseIO Unit := do
-  match Retry.next core.store.attempts_max n (.dropped : Attempt (Answer A)) with
-  | some result => core.push (.result call result false)
-  | none =>
-    let wait := Retry.backoff_ms core.store.backoff_ms core.store.backoffMax_ms n ((← random 4).getD 0)
-    core.retries.modify (·.push ((← core.seat.now_ms) + wait, .draw call (n + 1)))
+def undrawn (core : Core Q A) (call : Call Q) (rstate : CallFlow.RetryState) : BaseIO Unit := do
+  let now ← core.seat.now_ms
+  match CallFlow.decide core.store.callFlowConfig rstate now ((← random 4).getD 0)
+      (.dropped : Attempt (Answer A)) with
+  | .done result => core.push (.result call result false)
+  | .retry wait next =>
+    core.retries.modify (·.push (now + wait, .draw call next))
 
 def drain (core : Core Q A) : BaseIO Unit := do
   repeat
@@ -510,8 +607,8 @@ def drain (core : Core Q A) : BaseIO Unit := do
       match item with
       | .pool event => core.pooled event
       | .start call first => core.start call first
-      | .draw call n => core.draw call n
-      | .undrawn call n => core.undrawn call n
+      | .draw call rstate => core.draw call rstate
+      | .undrawn call rstate => core.undrawn call rstate
       | .attempt job => core.attempt job
       | .ended job attempt => core.ended job attempt
       | .result call result live =>
@@ -529,16 +626,15 @@ def drain (core : Core Q A) : BaseIO Unit := do
                 let start ← core.pruning.modifyGet fun busy => if busy then (false, true) else (true, true)
                 if start then core.checkout .prune
 
-/-- Begin a call: with the ids it is given, once it has them. -/
 def call (core : Core Q A) (call : Call Q) : BaseIO Unit := do
   core.count call.request (·.called)
   let ordered := core.store.ordered call.request
+  let started_ms ← core.seat.now_ms
   core.push (if core.store.source.isNone then (if ordered then .result call (.failed .unavailable) false else .start call 0)
     else if core.store.handler.ids = 0 && !ordered then .start call 0
-    else .draw call 0)
+    else .draw call { started_ms })
   core.drain
 
-/-- Begin a live query: its one attempt at a time, each reading its snapshot with `BEGIN`. -/
 def watch (core : Core Q A) (call : Call Q) : BaseIO Unit := do
   core.count call.request (·.called)
   match core.store.watchTxn call.request with
@@ -546,25 +642,53 @@ def watch (core : Core Q A) (call : Call Q) : BaseIO Unit := do
   | .ok t =>
     let begin := Driver.liveBegin fun snapshot =>
       (fun (a, v, spans) => (a, some (v, spans))) <$> t snapshot
-    core.push (.attempt { call, begin, live := true })
+    let started_ms ← core.seat.now_ms
+    core.push (.attempt { call, begin, live := true, rstate := { started_ms } })
   core.drain
 
 def tick (core : Core Q A) : BaseIO Unit := do
   let now ← core.seat.now_ms
+  -- 1. Re-poll sockets that hit the 16-round cap on the previous turn.
+  let extra ← core.moreReadable.modifyGet fun a => (a, #[])
+  for (sock, flags) in extra do core.ready sock flags
+  -- 2. Retry deferred budget-capped opens if slots freed up.
+  let deferred ← core.deferredOpens.modifyGet fun n => (n, 0)
+  for _ in [0:deferred] do core.open_
+  -- 3. Shed idle connections when another core/pool needs budget slots.
+  let idleIds := (← core.pool.get).idle
+  for connId in idleIds do
+    if ← core.store.pool.budget.takeShed then
+      let removed ← core.pool.modifyGet fun s =>
+        if s.idle.contains connId then (true, { s with idle := s.idle.erase connId })
+        else (false, s)
+      if removed then core.drop connId
+  -- 4. Expire stale out-of-band cancel sockets (2 s).
+  let staleCancels := (← core.cancels.get).fold (init := []) fun acc sock c =>
+    if c.since_ms + 2000 ≤ now then sock :: acc else acc
+  for sock in staleCancels do
+    core.cancels.modify (·.erase sock)
+    core.seat.close sock
+  -- 5. Due retries.
   unless (← core.retries.get).isEmpty do
     let due ← core.retries.modifyGet fun retries => retries.partition (·.1 ≤ now)
     for (_, todo) in due do core.push todo
+  -- 6. Checkout deadlines.
   let late := (← core.clients.get).fold (init := [])
     fun late client (_, until_ms) => if until_ms ≤ now then client :: late else late
   for client in late do core.push (.pool (.expire client))
+  -- 7. Connect & query deadlines (fire out-of-band `CancelRequest` on query timeout!).
   let cfg := core.store.pool.cfg
   let slow := (← core.lines.get).fold (init := []) fun slow id line =>
-    let allowed := if line.opened then cfg.timeout_ms else cfg.connectTimeout_ms.getD cfg.timeout_ms
-    let waits := !line.opened || !(line.use matches .idle)
-    if !line.closed && waits && line.since_ms + allowed ≤ now then id :: slow else slow
+    let allowed := if line.wire.opened then cfg.timeout_ms else cfg.connectTimeout_ms.getD cfg.timeout_ms
+    let waits := !line.wire.opened || !(line.use matches .idle)
+    if !line.wire.closed && waits && line.wire.since_ms + allowed ≤ now then id :: slow else slow
   for id in slow do
     if let some line ← core.takeLine id then
-      core.keep id (← core.tell id line .broken)
+      if line.wire.opened && !(line.use matches .idle) then core.fireCancel line
+      let (w', sigs) ← Wire.tell core.seat.watch (core.closeSocket) core.seat.now_ms
+        cfg core.trusted core.hosts line.wire .broken
+      let line ← core.handleSignals id { line with wire := w' } sigs
+      core.keep id line
   core.drain
 
 private def finishStopped (core : Core Q A) (replied : IO.Ref (Std.HashSet Nat))
@@ -610,82 +734,20 @@ def stop (core : Core Q A) : BaseIO Unit := do
   for (_, item) in ← core.retries.get do core.finishTodo replied item
   for item in ← core.todo.get do core.finishTodo replied item
   for (id, _) in lines do core.drop id
+  for (sock, _) in (← core.cancels.get).toList do core.seat.close sock
+  core.cancels.set {}
+  core.moreReadable.set #[]
+  core.deferredOpens.set 0
   core.todo.set #[]
   core.retries.set #[]
   core.clients.set {}
   core.opening.set []
   core.pool.set {}
 
-end Core
-
-/-- The address DNS gives `name` now, of 4 bytes or 16, as `Address.preferred` picks it; none
-if the lookup fails or finds none. It blocks, so it runs off the loop. -/
-def lookup (name : String) : BaseIO (Option ByteArray) :=
-  Net.resolveBytes name
-
-/-- After every `every_ms`, at least 100, run `look` on a thread of its own, into `address` as
-`Dial.resolved` says, until `done` is set. -/
-def lookups (look : BaseIO (Option ByteArray)) (every_ms : Nat) (address : IO.Ref (Option ByteArray))
-    (done : IO.Ref Bool) : BaseIO Unit := do
-  discard <| IO.asTask (prio := .dedicated) do
-    repeat
-      let mut waited := 0
-      while waited < max 100 every_ms && !(← done.get) do
-        IO.sleep 100
-        waited := waited + 100
-      if ← done.get then break
-      let found ← look
-      address.modify (Dial.resolved · found)
-
-/-- Where a core connects: an address, or a name looked up by `look` once now and then again
-by `lookups` until `done` is set. -/
-def resolving (look : String → BaseIO (Option ByteArray)) (target : Target) (every_ms : Nat)
-    (done : IO.Ref Bool) : BaseIO (IO.Ref (Option ByteArray)) := do
-  match target with
-  | .address bytes => IO.mkRef (some bytes)
-  | .name name =>
-    let address ← IO.mkRef (← look name)
-    lookups (look name) every_ms address done
-    pure address
-
-/-- Acquire a shared DNS resolver on `pool` for `name`, starting one background thread per host
-across all cores. -/
-private def acquireResolver (pool : Pool) (name : String) (every_ms : Nat) :
-    BaseIO SharedResolver := do
-  let existing ← pool.resolvers.modifyGet fun (next, m) =>
-    match m[name]? with
-    | some (r, refs) => (some r, (next, m.insert name (r, refs + 1)))
-    | none => (none, (next, m))
-  if let some r := existing then
-    return r
-  let initial ← lookup name
-  let addrRef ← IO.mkRef initial
-  let doneRef ← IO.mkRef false
-  let (chosen, started) ← pool.resolvers.modifyGet fun (next, m) =>
-    match m[name]? with
-    | some (r, refs) => ((r, false), (next, m.insert name (r, refs + 1)))
-    | none =>
-      let fresh : SharedResolver := { id := next, address := addrRef, done := doneRef }
-      ((fresh, true), (next + 1, m.insert name (fresh, 1)))
-  if started then
-    lookups (lookup name) every_ms chosen.address chosen.done
-  return chosen
-
-private def releaseResolver (pool : Pool) (name : String) (r : SharedResolver) : BaseIO Unit := do
-  let last ← pool.resolvers.modifyGet fun (next, m) =>
-    match m[name]? with
-    | some (cur, refs) =>
-      if cur.id == r.id then
-        if refs ≤ 1 then (true, (next, m.erase name))
-        else (false, (next, m.insert name (cur, refs - 1)))
-      else (false, (next, m))
-    | none => (false, (next, m))
-  if last then
-    r.done.set true
-
-/-- Cancel an in-flight call (`reqId`) on Gate `504` timeout: drop queued retries and expire any
-pool waiter waiting for a connection on behalf of `reqId` (#323). -/
-def Core.cancel {Q A : Type} (core : Core Q A) (reqId : ReqId) : BaseIO Unit := do
+/-- Cancel an in-flight call (`reqId`) on Gate `504` timeout (#323): drop queued retries, expire
+pool waiters for `reqId`, and fire an out-of-band PostgreSQL `CancelRequest` for any connection
+currently executing a query on behalf of `reqId`. -/
+def cancel (core : Core Q A) (reqId : ReqId) : BaseIO Unit := do
   core.retries.modify fun retries => retries.filter fun (_, item) =>
     match item with
     | .start c _ | .draw c _ | .undrawn c _ | .result c _ _ => c.id != reqId
@@ -699,29 +761,49 @@ def Core.cancel {Q A : Type} (core : Core Q A) (reqId : ReqId) : BaseIO Unit := 
     if matchesReq then client :: acc else acc
   for client in waiting do
     core.push (.pool (.expire client))
+  let active := (← core.lines.get).fold (init := ([] : List (Line Q A))) fun acc _ line =>
+    let matchesReq := match line.use with
+      | .ids c _ _ => c.id == reqId
+      | .attempt job _ _ => job.call.id == reqId
+      | .idle | .prune _ => false
+    if line.wire.opened && matchesReq then line :: acc else acc
+  for line in active do
+    core.fireCancel line
   unless waiting.isEmpty do core.drain
 
-/-- The store on a core's loop, its connections to `target`: what `Http.Cores.serveDispatch` gives each
-core. With TLS the certificates to trust are read here, once, and a name is looked up off the
-loop, every `Client.Config.resolve_ms`, sharing one resolver thread across all cores. -/
-def Driver.backend {Q A : Type} (st : Driver Q A) (target : Target) : Cores.Backend Q A :=
+end Core
+
+def lookup (name : String) : BaseIO (Option ByteArray) := lookupHost name
+
+def resolving (look : String → BaseIO (Option ByteArray)) (target : Target) (every_ms : Nat)
+    (done : IO.Ref Bool) : BaseIO (IO.Ref (Option ByteArray)) := do
+  match target with
+  | .address bytes => IO.mkRef (some bytes)
+  | .name name =>
+    let address ← IO.mkRef (← look name)
+    discard <| spawnLookups (look name) every_ms address done
+    pure address
+
+/-- Attach `Driver` directly to an HTTP core's `Loop` with full HA multi-host failover,
+`targetSessionAttrs`, `CancelRequest`, 16-round read cap, and unified process-wide `Budget`. -/
+def Driver.backend {Q A : Type} (st : Driver Q A) (_target : Target := .name st.pool.cfg.host) :
+    Cores.Backend Q A :=
   fun seat => do
+    -- Each core may borrow up to the process-wide `Pool.Config.max`; `st.pool.budget` enforces the
+    -- strict global cap across all cores and triggers idle shedding when contended.
     let policy : Lanes.Pool.Config := {
-      max := max 1 (st.pool.policy.max / seat.cores)
+      max := max 1 st.pool.policy.max
       waiting_max := max 1 (st.pool.policy.waiting_max / seat.cores) }
     let cfg := st.pool.cfg
     let trusted ← if cfg.sslmode == .disable then pure none else some <$> Tls.Trusted.load cfg.trust
-    let (address, done, release) ← match target with
-      | .address bytes => pure (← IO.mkRef (some bytes), ← IO.mkRef false, pure ())
-      | .name name =>
-        let r ← acquireResolver st.pool name cfg.resolve_ms
-        pure (r.address, r.done, releaseResolver st.pool name r)
+    let hosts ← HostBook.acquire st.pool.resolvers cfg
     let core : Core Q A := {
-      store := st, seat, address, trusted, done, policy
+      store := st, seat, hosts, trusted, policy
       counts := ← st.counts.mapM (·.part)
       pool := ← IO.mkRef {}, lines := ← IO.mkRef {}, sockets := ← IO.mkRef {}
-      opening := ← IO.mkRef [], clients := ← IO.mkRef {}, fresh := ← IO.mkRef 0
-      retries := ← IO.mkRef #[], supply := ← IO.mkRef {}, todo := ← IO.mkRef #[]
+      cancels := ← IO.mkRef {}, opening := ← IO.mkRef [], deferredOpens := ← IO.mkRef 0
+      clients := ← IO.mkRef {}, fresh := ← IO.mkRef 0, retries := ← IO.mkRef #[]
+      supply := ← IO.mkRef {}, todo := ← IO.mkRef #[], moreReadable := ← IO.mkRef #[]
       announcedWrites := ← IO.mkRef 0, pruning := ← IO.mkRef false }
     return {
       call := core.call
@@ -732,10 +814,126 @@ def Driver.backend {Q A : Type} (st : Driver Q A) (target : Target) : Cores.Back
         core.drain
       tick := core.tick
       wakeAt := do
+        if !(← core.moreReadable.get).isEmpty || (← core.deferredOpens.get) > 0 then
+          return some (← core.seat.now_ms)
         let retries ← core.retries.get
         return retries.foldl (fun earliest retry => some (min (earliest.getD retry.1) retry.1)) none
       stop := do
-        release
-        core.stop }
+        core.stop
+        hosts.release }
+
+/-! ## Schema creation, migrations, and catalog verification (over unified `Loop` `Session`) -/
+
+def create (s : Session) (schema : Schema) (sequences : List Sql.Sequence := []) :
+    Async (List String) := do
+  let mut errors := []
+  for stmt in schema.flatMap Sql.create ++ sequences.map (·.create) do
+    let reply ← s.exec (.statement stmt)
+    if (Sql.rowsOf reply).isNone then errors := errors ++ [s!"{stmt.sql}: {repr reply}"]
+  return errors
+
+def migrate (s : Session) (files : List String) : Async (List String) := do
+  for file in files do
+    for sql in MigrationText.statements file do
+      let reply ← s.exec (.statement { sql })
+      if (Sql.rowsOf reply).isNone then return [s!"{sql}: {repr reply}"]
+  return []
+
+def migrationsLock : Nat := 7406223
+
+def migrateOnce (s : Session) (files : List (String × String)) : Async (List String) := do
+  let exec := fun (sql : String) (params : List (Option String)) => s.exec (.statement { sql, params })
+  let locked ← exec s!"SELECT pg_advisory_lock({migrationsLock})" []
+  if (Sql.rowsOf locked).isNone then
+    return [s!"SELECT pg_advisory_lock({migrationsLock}): {repr locked}"]
+  try
+    let created ← exec Sql.migrationsCreate []
+    if (Sql.rowsOf created).isNone then return [s!"{Sql.migrationsCreate}: {repr created}"]
+    let recorded ← exec Sql.migrationsRecorded []
+    let some r := Sql.rowsOf recorded | return [s!"the migrations run: {repr recorded}"]
+    match Sql.plan r.columns r.rows files with
+    | .refused why => return why
+    | .run hashColumn fill pending =>
+      for unit in Sql.Plan.units hashColumn fill pending do
+        match unit with
+        | .transactional steps =>
+          let begun ← s.exec (.begin .readCommitted)
+          if (Sql.rowsOf begun).isNone then return [s!"BEGIN: {repr begun}"]
+          for (what, sql, params) in steps do
+            let reply ← exec sql params
+            if (Sql.rowsOf reply).isNone then
+              discard <| s.exec .rollback
+              return [s!"{what}: {repr reply}"]
+          let ended ← s.exec .commit
+          if ended != .committed then return [s!"COMMIT: {repr ended}"]
+        | .nonTransactional _ stmts (recWhat, recSql, recParams) =>
+          for (what, sql) in stmts do
+            let reply ← exec sql []
+            if (Sql.rowsOf reply).isNone then return [s!"{what}: {repr reply}"]
+          let recReply ← exec recSql recParams
+          if (Sql.rowsOf recReply).isNone then return [s!"{recWhat}: {repr recReply}"]
+      return []
+  finally
+    discard <| exec s!"SELECT pg_advisory_unlock({migrationsLock})" []
+
+def readMigrations (dir : System.FilePath) : IO (List (String × String)) := do
+  let files := (← dir.readDir).toList.filter (·.fileName.endsWith ".sql")
+  files.mapM fun e => return (e.fileName, ← IO.FS.readFile e.path)
+
+def checkSchema (s : Session) (schema : Schema) (allowExtraColumns : Bool := false) :
+    Async (List String) := do
+  let a ← s.exec (.statement Sql.columnsQuery)
+  let b ← s.exec (.statement Sql.keysQuery)
+  let c ← s.exec (.statement Sql.indexesQuery)
+  let some columns := Sql.rowsOf a | return [s!"the catalog columns: {repr a}"]
+  let some keys := Sql.rowsOf b | return [s!"the catalog keys: {repr b}"]
+  let some indexes := Sql.rowsOf c | return [s!"the catalog indexes: {repr c}"]
+  return Sql.catalogDiff schema columns.rows keys.rows (some indexes.rows) allowExtraColumns
+
+def checkTables (s : Session) (schema : Schema) (allowExtraColumns : Bool := false) :
+    Async (List String) := do
+  let a ← s.exec (.statement Sql.columnsQuery)
+  let b ← s.exec (.statement Sql.keysQuery)
+  let c ← s.exec (.statement Sql.indexesQuery)
+  let some columns := Sql.rowsOf a | return [s!"the catalog columns: {repr a}"]
+  let some keys := Sql.rowsOf b | return [s!"the catalog keys: {repr b}"]
+  let some indexes := Sql.rowsOf c | return [s!"the catalog indexes: {repr c}"]
+  return Sql.tablesDiff schema columns.rows keys.rows (some indexes.rows) allowExtraColumns
+
+def checkSequences (s : Session) (sequences : List Sql.Sequence) : Async (List String) := do
+  if sequences.isEmpty then return []
+  let reply ← s.exec (.statement Sql.sequencesQuery)
+  match Sql.rowsOf reply with
+  | some r => return Sql.sequencesDiff sequences r.rows
+  | none => return [s!"the catalog: {repr reply}"]
+
+def checkDeclared (s : Session) (schema : Schema) (sequences : List Sql.Sequence)
+    (allowExtraColumns : Bool := false) : Async (List String) := do
+  return (← checkTables s schema allowExtraColumns) ++ (← checkSequences s sequences)
+
+def prepare (cfg : Client.Config) (schema : Schema) (files : List (String × String))
+    (sequences : List Sql.Sequence := []) (allowExtraColumns : Bool := false) : Async (List String) := do
+  match ← connect cfg with
+  | .error _ => return [s!"cannot connect to PostgreSQL at {cfg.host}:{cfg.port}"]
+  | .ok s =>
+    let errors ← migrateOnce s files
+    let diff ← if errors.isEmpty then checkDeclared s schema sequences allowExtraColumns else pure []
+    s.close
+    return errors ++ diff
+
+def reset (cfg : Client.Config) (schema : Schema) (names : List String)
+    (sequences : List Sql.Sequence := []) : Async (List String) := do
+  match ← connect cfg with
+  | .error _ => return [s!"cannot connect to PostgreSQL at {cfg.host}:{cfg.port}"]
+  | .ok s =>
+    let drops := (schema.map fun t => (s!"DROP TABLE IF EXISTS {Sql.quote t.name} CASCADE", []))
+      ++ sequences.map fun q => (s!"DROP SEQUENCE IF EXISTS {Sql.quote q.name}", [])
+    let forget := names.map fun n => (s!"DELETE FROM {Sql.migrationsTable} WHERE name = $1", [some n])
+    let mut errors := []
+    for (sql, params) in drops ++ [(Sql.migrationsCreate, [])] ++ forget do
+      let reply ← s.exec (.statement { sql, params })
+      if (Sql.rowsOf reply).isNone then errors := errors ++ [s!"{sql}: {repr reply}"]
+    s.close
+    return errors
 
 end Lanes.Postgres.Typed

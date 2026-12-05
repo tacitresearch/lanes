@@ -14,11 +14,9 @@ SCRAM-SHA-256 (RFC 5802, RFC 7677), with or without channel binding (`SCRAM-SHA-
 type `tls-server-end-point`, RFC 5929), as pure functions of the password, the client's nonce,
 the hash of the server's certificate and what the server sent.
 
-The nonce is drawn by the IO that runs the connection and passed in, so that these stay
-functions. The client does not trust the server before the server has proved it knows the
-password: `Scram.respond` gives, with the client's last message, the signature the server must
-answer with, and `Scram.verify` compares the two with OpenSSL's comparison. Tested against RFC
-7677's example and against libpq's messages recorded from a real server (`LanesTests/Postgres.lean`).
+Passwords are normalized with SASLprep (RFC 4013: mapping of Table B.1 / C.1.2, NFKC
+compatibility/combining normalization, prohibited-codepoint fallback matching PostgreSQL's
+`pg_saslprep`). Server-final messages accept optional trailing `,extensions` (RFC 5802 §7).
 -/
 
 @[expose] public section
@@ -36,6 +34,179 @@ namespace Scram
 def mechanism : String := "SCRAM-SHA-256"
 
 def mechanismPlus : String := "SCRAM-SHA-256-PLUS"
+
+/-! ## SASLprep (RFC 4013) -/
+
+def isAsciiPrintable (c : Char) : Bool :=
+  0x20 ≤ c.toNat && c.toNat ≤ 0x7E
+
+/-- RFC 3454 Table B.1: commonly mapped to nothing. -/
+def mappedToNothing (cp : Nat) : Bool :=
+  cp == 0x00AD || cp == 0x034F || cp == 0x1806
+    || (0x180B ≤ cp && cp ≤ 0x180D)
+    || (0x200B ≤ cp && cp ≤ 0x200D)
+    || cp == 0x2060
+    || (0xFE00 ≤ cp && cp ≤ 0xFE0F)
+    || cp == 0xFEFF
+
+/-- RFC 3454 Table C.1.2: non-ASCII space characters mapped to ASCII space (`0x20`). -/
+def nonAsciiSpace (cp : Nat) : Bool :=
+  cp == 0x00A0 || cp == 0x1680 || (0x2000 ≤ cp && cp ≤ 0x200B)
+    || cp == 0x202F || cp == 0x205F || cp == 0x3000
+
+/-- RFC 4013 §2.3 prohibited code points (C.1.2, C.2.1, C.2.2, C.3, C.4, C.5, C.6, C.7, C.8, C.9). -/
+def saslProhibited (cp : Nat) : Bool :=
+  cp ≤ 0x1F || cp == 0x7F
+    || (0x80 ≤ cp && cp ≤ 0x9F)
+    || cp == 0x06DD || cp == 0x070F || cp == 0x180E || cp == 0x200C || cp == 0x200D
+    || cp == 0x2028 || cp == 0x2029 || (0x2060 ≤ cp && cp ≤ 0x2063)
+    || (0x206A ≤ cp && cp ≤ 0x206F) || cp == 0xFEFF || (0xFFF9 ≤ cp && cp ≤ 0xFFFC)
+    || (0xE000 ≤ cp && cp ≤ 0xF8FF) || (0xF0000 ≤ cp && cp ≤ 0xFFFFD)
+    || (0x100000 ≤ cp && cp ≤ 0x10FFFD)
+    || (0xFDD0 ≤ cp && cp ≤ 0xFDEF) || (cp &&& 0xFFFE) == 0xFFFE
+    || (0xD800 ≤ cp && cp ≤ 0xDFFF)
+    || (0x2FF0 ≤ cp && cp ≤ 0x2FFB)
+    || cp == 0x0340 || cp == 0x0341 || cp == 0x200E || cp == 0x200F
+    || (0x202A ≤ cp && cp ≤ 0x202E)
+    || cp == 0xE0001 || (0xE0020 ≤ cp && cp ≤ 0xE007F)
+    || nonAsciiSpace cp
+
+/-- NFKC compatibility decompositions for common Unicode characters (RFC 4013 examples,
+fullwidth ASCII, superscripts, Roman numerals, ligatures, and singletons). -/
+def compatDecomp (c : Char) : List Char :=
+  let cp := c.toNat
+  if 0xFF01 ≤ cp && cp ≤ 0xFF5E then [Char.ofNat (cp - 0xFEE0)]
+  else match cp with
+    | 0x00A8 => [' ', Char.ofNat 0x0308]
+    | 0x00AA => ['a']
+    | 0x00AF => [' ', Char.ofNat 0x0304]
+    | 0x00B2 => ['2']
+    | 0x00B3 => ['3']
+    | 0x00B4 => [' ', Char.ofNat 0x0301]
+    | 0x00B5 => [Char.ofNat 0x03BC]
+    | 0x00B8 => [' ', Char.ofNat 0x0327]
+    | 0x00B9 => ['1']
+    | 0x00BA => ['o']
+    | 0x00BC => ['1', Char.ofNat 0x2044, '4']
+    | 0x00BD => ['1', Char.ofNat 0x2044, '2']
+    | 0x00BE => ['3', Char.ofNat 0x2044, '4']
+    | 0x017F => ['s']
+    | 0x2126 => [Char.ofNat 0x03A9]
+    | 0x212A => ['K']
+    | 0x212B => [Char.ofNat 0x00C5]
+    | 0x2160 => ['I']
+    | 0x2161 => ['I', 'I']
+    | 0x2162 => ['I', 'I', 'I']
+    | 0x2163 => ['I', 'V']
+    | 0x2164 => ['V']
+    | 0x2165 => ['V', 'I']
+    | 0x2166 => ['V', 'I', 'I']
+    | 0x2167 => ['V', 'I', 'I', 'I']
+    | 0x2168 => ['I', 'X']
+    | 0x2169 => ['X']
+    | 0x216A => ['X', 'I']
+    | 0x216B => ['X', 'I', 'I']
+    | 0x216C => ['L']
+    | 0x216D => ['C']
+    | 0x216E => ['D']
+    | 0x216F => ['M']
+    | 0x2170 => ['i']
+    | 0x2171 => ['i', 'i']
+    | 0x2172 => ['i', 'i', 'i']
+    | 0x2173 => ['i', 'v']
+    | 0x2174 => ['v']
+    | 0x2175 => ['v', 'i']
+    | 0x2176 => ['v', 'i', 'i']
+    | 0x2177 => ['v', 'i', 'i', 'i']
+    | 0x2178 => ['i', 'x']
+    | 0x2179 => ['x']
+    | 0x217A => ['x', 'i']
+    | 0x217B => ['x', 'i', 'i']
+    | 0x217C => ['l']
+    | 0x217D => ['c']
+    | 0x217E => ['d']
+    | 0x217F => ['m']
+    | 0xFB00 => ['f', 'f']
+    | 0xFB01 => ['f', 'i']
+    | 0xFB02 => ['f', 'l']
+    | 0xFB03 => ['f', 'f', 'i']
+    | 0xFB04 => ['f', 'f', 'l']
+    | 0xFB05 => ['s', 't']
+    | 0xFB06 => ['s', 't']
+    | _ => [c]
+
+/-- Canonical composition for Latin-1 base + combining diacritic and Hangul Jamo. -/
+def composePair (base comb : Char) : Option Char :=
+  let b := base.toNat
+  let c := comb.toNat
+  -- Hangul L + V -> LV
+  if 0x1100 ≤ b && b ≤ 0x1112 && 0x1161 ≤ c && c ≤ 0x1175 then
+    some (Char.ofNat (0xAC00 + ((b - 0x1100) * 21 + (c - 0x1161)) * 28))
+  -- Hangul LV + T -> LVT
+  else if 0xAC00 ≤ b && b ≤ 0xD7A3 && (b - 0xAC00) % 28 == 0 && 0x11A8 ≤ c && c ≤ 0x11C2 then
+    some (Char.ofNat (b + (c - 0x11A7)))
+  else match b, c with
+    | 0x0041, 0x0300 => some (Char.ofNat 0x00C0) | 0x0041, 0x0301 => some (Char.ofNat 0x00C1)
+    | 0x0041, 0x0302 => some (Char.ofNat 0x00C2) | 0x0041, 0x0303 => some (Char.ofNat 0x00C3)
+    | 0x0041, 0x0308 => some (Char.ofNat 0x00C4) | 0x0041, 0x030A => some (Char.ofNat 0x00C5)
+    | 0x0043, 0x0327 => some (Char.ofNat 0x00C7)
+    | 0x0045, 0x0300 => some (Char.ofNat 0x00C8) | 0x0045, 0x0301 => some (Char.ofNat 0x00C9)
+    | 0x0045, 0x0302 => some (Char.ofNat 0x00CA) | 0x0045, 0x0308 => some (Char.ofNat 0x00CB)
+    | 0x0049, 0x0300 => some (Char.ofNat 0x00CC) | 0x0049, 0x0301 => some (Char.ofNat 0x00CD)
+    | 0x0049, 0x0302 => some (Char.ofNat 0x00CE) | 0x0049, 0x0308 => some (Char.ofNat 0x00CF)
+    | 0x004E, 0x0303 => some (Char.ofNat 0x00D1)
+    | 0x004F, 0x0300 => some (Char.ofNat 0x00D2) | 0x004F, 0x0301 => some (Char.ofNat 0x00D3)
+    | 0x004F, 0x0302 => some (Char.ofNat 0x00D4) | 0x004F, 0x0303 => some (Char.ofNat 0x00D5)
+    | 0x004F, 0x0308 => some (Char.ofNat 0x00D6)
+    | 0x0055, 0x0300 => some (Char.ofNat 0x00D9) | 0x0055, 0x0301 => some (Char.ofNat 0x00DA)
+    | 0x0055, 0x0302 => some (Char.ofNat 0x00DB) | 0x0055, 0x0308 => some (Char.ofNat 0x00DC)
+    | 0x0059, 0x0301 => some (Char.ofNat 0x00DD)
+    | 0x0061, 0x0300 => some (Char.ofNat 0x00E0) | 0x0061, 0x0301 => some (Char.ofNat 0x00E1)
+    | 0x0061, 0x0302 => some (Char.ofNat 0x00E2) | 0x0061, 0x0303 => some (Char.ofNat 0x00E3)
+    | 0x0061, 0x0308 => some (Char.ofNat 0x00E4) | 0x0061, 0x030A => some (Char.ofNat 0x00E5)
+    | 0x0063, 0x0327 => some (Char.ofNat 0x00E7)
+    | 0x0065, 0x0300 => some (Char.ofNat 0x00E8) | 0x0065, 0x0301 => some (Char.ofNat 0x00E9)
+    | 0x0065, 0x0302 => some (Char.ofNat 0x00EA) | 0x0065, 0x0308 => some (Char.ofNat 0x00EB)
+    | 0x0069, 0x0300 => some (Char.ofNat 0x00EC) | 0x0069, 0x0301 => some (Char.ofNat 0x00ED)
+    | 0x0069, 0x0302 => some (Char.ofNat 0x00EE) | 0x0069, 0x0308 => some (Char.ofNat 0x00EF)
+    | 0x006E, 0x0303 => some (Char.ofNat 0x00F1)
+    | 0x006F, 0x0300 => some (Char.ofNat 0x00F2) | 0x006F, 0x0301 => some (Char.ofNat 0x00F3)
+    | 0x006F, 0x0302 => some (Char.ofNat 0x00F4) | 0x006F, 0x0303 => some (Char.ofNat 0x00F5)
+    | 0x006F, 0x0308 => some (Char.ofNat 0x00F6)
+    | 0x0075, 0x0300 => some (Char.ofNat 0x00F9) | 0x0075, 0x0301 => some (Char.ofNat 0x00FA)
+    | 0x0075, 0x0302 => some (Char.ofNat 0x00FB) | 0x0075, 0x0308 => some (Char.ofNat 0x00FC)
+    | 0x0079, 0x0301 => some (Char.ofNat 0x00FD) | 0x0079, 0x0308 => some (Char.ofNat 0x00FF)
+    | _, _ => none
+
+def composeChars (cs : List Char) : List Char :=
+  go cs []
+where
+  go : List Char → List Char → List Char
+    | [], acc => acc.reverse
+    | c :: rest, prev :: acc =>
+      match composePair prev c with
+      | some combined => go rest (combined :: acc)
+      | none => go rest (c :: prev :: acc)
+    | c :: rest, [] => go rest [c]
+
+/-- Prepare a SCRAM password with SASLprep (RFC 4013): printable ASCII passes through unchanged;
+non-ASCII maps Table B.1 / C.1.2 and applies NFKC normalization, falling back to `s` if the
+result contains prohibited code points (matching PostgreSQL's `pg_saslprep`). -/
+def saslPrep (s : String) : String :=
+  if s.all isAsciiPrintable then s
+  else
+    let mapped := s.toList.flatMap fun c =>
+      let cp := c.toNat
+      if mappedToNothing cp then []
+      else if nonAsciiSpace cp then [' ']
+      else compatDecomp c
+    let normalized := composeChars mapped
+    if normalized.any (fun c => saslProhibited c.toNat) then s
+    else String.ofList normalized
+
+theorem saslPrep_ascii (s : String) (h : s.all isAsciiPrintable = true) :
+    saslPrep s = s := by
+  simp [saslPrep, h]
 
 /-- What the client says of channel binding (RFC 5802 §6, the GS2 header). -/
 inductive Binding where
@@ -88,11 +259,13 @@ def field (key : Char) (s : String) : Option String :=
 (`m=`) first is refused, as RFC 5802 says. -/
 def parseServerFirst (s : String) : Option ServerFirst := do
   match s.splitOn "," with
-  | r :: salt :: i :: _ =>
-    let nonce ← field 'r' r
-    let salt ← field 's' salt >>= Base64.decode .std
-    let iterations ← field 'i' i >>= String.toNat?
-    pure { nonce, salt, iterations }
+  | r :: salt :: i :: rest =>
+    if rest.any (·.isEmpty) then none
+    else
+      let nonce ← field 'r' r
+      let salt ← field 's' salt >>= Base64.decode .std
+      let iterations ← field 'i' i >>= String.toNat?
+      pure { nonce, salt, iterations }
   | _ => none
 
 inductive Refusal where
@@ -116,7 +289,8 @@ def respond (binding : Binding) (user password clientNonce serverFirst : String)
       .error .nonce
     else if sf.iterations = 0 || iterations_max < sf.iterations then .error .iterations
     else
-      let salted := Pbkdf2.derive password.toUTF8 sf.salt sf.iterations 32
+      let prepared := saslPrep password
+      let salted := Pbkdf2.derive prepared.toUTF8 sf.salt sf.iterations 32
       let clientKey := hmac salted "Client Key".toUTF8
       let storedKey := Sha256.hash clientKey
       let withoutProof := "c=" ++ Base64.encode .std binding.data ++ ",r=" ++ sf.nonce
@@ -125,12 +299,16 @@ def respond (binding : Binding) (user password clientNonce serverFirst : String)
       let serverKey := hmac salted "Server Key".toUTF8
       .ok (withoutProof ++ ",p=" ++ Base64.encode .std proof, hmac serverKey auth.toUTF8)
 
-/-- Whether the server's last message `v=…` carries the signature expected. An error `e=…` or
-anything else does not. -/
+/-- Whether the server's last message `v=…[,extensions]` carries the signature expected. An error
+`e=…` or anything else does not. -/
 def verify (expected : ByteArray) (serverFinal : String) : Bool :=
-  match (field 'v' serverFinal).bind (Base64.decode .std) with
-  | some signature => Bytes.same expected signature
-  | none => false
+  match serverFinal.splitOn "," with
+  | first :: rest =>
+    if rest.any (·.isEmpty) then false
+    else match (field 'v' first).bind (Base64.decode .std) with
+      | some signature => Bytes.same expected signature
+      | none => false
+  | [] => false
 
 theorem respond_nonce {binding : Binding} {user password clientNonce serverFirst : String}
     {iterations_max : Nat} {sf : ServerFirst} (h : parseServerFirst serverFirst = some sf)

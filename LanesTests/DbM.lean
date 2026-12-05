@@ -7,6 +7,7 @@ module
 public import Lanes
 public import Lanes.Proofs
 public import Lanes.Testing
+public import Lanes.Db.CallFlow
 public import Lanes.Web.JobsJson
 
 /-! Unit tests and `db_wp` proofs for `TableMap`, `DbM`, `lanes_data schema`, rich `SqlOp`,
@@ -382,11 +383,89 @@ def testRunViaSqlParity : Bool :=
     | _, _ => false
   readParity && writeParity
 
+def testCallFlow : Bool :=
+  let cfg : CallFlow.Config := {
+    attempts_max := 3, backoff_ms := 10, backoffMax_ms := 25, deadline_ms := some 100 }
+  let s0 : CallFlow.RetryState := { started_ms := 1000 }
+  let d1 := CallFlow.decide cfg s0 1005 0 (.conflict : Attempt Nat)
+  let ok1 := match d1 with
+    | .retry w s1 => w == 5 && s1.attempt == 1
+    | .done _ => false
+  let s1 : CallFlow.RetryState := { started_ms := 1000, attempt := 1 }
+  let d2 := CallFlow.decide cfg s1 1020 3 (.dropped : Attempt Nat)
+  let ok2 := match d2 with
+    | .retry w s2 => w ≤ cfg.backoffMax_ms && w == 13 && s2.attempt == 2
+    | .done _ => false
+  -- At the attempts_max bound: 3rd attempt (attempt := 2) ends instead of retrying.
+  let sAtBound : CallFlow.RetryState := { started_ms := 1000, attempt := cfg.attempts_max - 1 }
+  let dBound := CallFlow.decide cfg sAtBound 1030 0 (.conflict : Attempt Nat)
+  let okBound := match dBound with
+    | .done (.failed .conflict) => true
+    | _ => false
+  -- Exponential wait past backoffMax_ms is clamped to backoffMax_ms.
+  let bigCfg : CallFlow.Config := { attempts_max := 10, backoff_ms := 20, backoffMax_ms := 30 }
+  let dCap := CallFlow.decide bigCfg { started_ms := 0, attempt := 5 } 0 15 (.conflict : Attempt Nat)
+  let okCap := match dCap with
+    | .retry w _ => w == bigCfg.backoffMax_ms
+    | .done _ => false
+  -- Deadline expiry stops retrying even with attempts remaining.
+  let dExp := CallFlow.decide cfg s0 1100 0 (.conflict : Attempt Nat)
+  let okExp := match dExp with
+    | .done (.failed .conflict) => true
+    | _ => false
+  -- Committed and unknown never retry.
+  let okDone :=
+    (CallFlow.decide cfg s0 1000 0 (.committed 7) == .done (.committed 7))
+      && (CallFlow.decide cfg s0 1000 0 (.unknown : Attempt Nat) == .done .unknown)
+  -- Lazy retry-memoized freshId: record once, replay same id on retry.
+  let sRec := CallFlow.recordId s0 42
+  let okMemo := (CallFlow.takeId s0 0 == none) && (CallFlow.takeId sRec 0 == some 42)
+  let okSqlState := CallFlow.isSerializationFailure "40001"
+    && CallFlow.isSerializationFailure "40P01" && !CallFlow.isSerializationFailure "23505"
+  let okClamp := CallFlow.clampUInt32 50 == 50 && CallFlow.clampUInt32 (2 ^ 40) == 4294967295
+  let defaultBounds := ({} : CallFlow.Config).attempts_max == 5
+    && ({} : CallFlow.Config).backoffMax_ms == 200
+  ok1 && ok2 && okBound && okCap && okExp && okDone && okMemo && okSqlState && okClamp && defaultBounds
+
+def rawTotalQuery : QueryM LedgerDb Int64 :=
+  QueryM.rawSql
+    "SELECT COALESCE(SUM(balance), 0) FROM accounts WHERE balance >= $1"
+    [.int 100]
+    (fun rows =>
+      match rows with
+      | [[.int total]] => .ok total
+      | _ => .error "expected single int row")
+    (fun db => (db.accounts.rows.filter (·.balance ≥ 100)).foldl (fun acc a => acc + a.balance) 0)
+
+theorem rawTotalQuery_preserves_any (P : LedgerDb → Prop) :
+    rawTotalQuery.Preserves P :=
+  QueryM.preserves_all rawTotalQuery P
+
+def testRawSql : Bool :=
+  let init : LedgerDb := { accounts := sampleMap, entries := {} }
+  let rawInit : Db := LedgerDb.toRawDb init
+  let m : Moment := { now_ms := 1, seed := 2 }
+  let pureRes := match rawTotalQuery.runQuery m init with
+    | .ok 750 => true
+    | _ => false
+  let opValid := (SqlOp.rawRead "SELECT 1" []).valid
+    && !(SqlOp.rawRead "" []).valid
+    && !(SqlOp.rawRead "SELECT '\x00'" []).valid
+    && !(SqlOp.rawRead "SELECT $1" [.text "a\x00b"]).valid
+  let opMeta := (SqlOp.rawRead "SELECT 1" []).table? == none
+    && !(SqlOp.rawRead "SELECT 1" []).writes
+  let execErr := match SqlOp.exec rawInit (.rawRead "SELECT 1" []) with
+    | .error _ => true
+    | .ok _ => false
+  pureRes && opValid && opMeta && execErr
+
 def tests : List (String × Bool) :=
   [ ("TableMap: relational ops, predicates, aggregates, keyset, skipLocked, returning", testTableMap),
     ("DbM & lanes_data schema: pipelined both, freshId retry memoization, query & DDL", testDbMAndMemo),
     ("DbM.runViaSql parity: SQL-executable ReadOp/WriteOp matches TableMap semantics", testRunViaSqlParity),
     ("SqlOp & Columns: rich SQL predicates, orderBy, keyset, returning, aggregates, nullable index", testRichSqlOp),
+    ("CallFlow: retry/backoff/deadline/IdMemo/clampUInt32 and attempts_max/backoffMax_ms bounds", testCallFlow),
+    ("QueryM.rawSql: strictly read-only SQL escape hatch with pure spec and preserves_all", testRawSql),
     ("Jobs hardening: LawfulJson payload, headroom, attemptsMax, saturating Int64, poison-pill, isolation, prune",
       testJobsHardening),
     ("Once.Keys: byCreated secondary index and pruneBefore TTL retention", testOncePrune) ]

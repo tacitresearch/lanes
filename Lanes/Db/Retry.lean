@@ -12,7 +12,7 @@ public import Lanes.Db.Txn
 A call runs a handler's transaction to its result (`Result`): committed with the handler's
 answer, failed (it did not take effect), or unknown (the connection was lost after `COMMIT` was
 sent). The driver runs it in attempts, each a transaction of its own, and decides after each
-with `Retry.next`, pure, which `Lanes/Services/Postgres/IO/Db.lean` only follows: a conflict (a
+with `Retry.next`, pure, which `Lanes/Services/Postgres/IO/Core.lean` only follows: a conflict (a
 serialization failure, a deadlock, or what `Postgres.Sql.retryable` counts with them), or an
 attempt dropped before `COMMIT` was sent (a connection lost, or a server that could not serve
 now, `Postgres.Sql.unavailable`), did not commit, so it is tried again, up to `attempts_max`
