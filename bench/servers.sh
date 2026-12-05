@@ -3,7 +3,7 @@
 
 # Every server, in the order run.sh runs them.
 ALL_SERVERS=(go1 go tcp tcp-park std std-unlimited lanes lanes-handler lanes-handler-arrive
-  lanes-par lanes-many lanes-many-par lanes-heavy lanes-heavy-par)
+  lanes-par)
 
 # The servers whose routes run one transaction on PostgreSQL each. run.sh runs them when they are
 # named, and starts a PostgreSQL for them. -read is one get, -write a get and an upsert of the
@@ -18,8 +18,7 @@ DB_SERVERS=(go-db-read go-db-write go-db-contend go-db-read-exec go-db-write-exe
 # The hot-row servers (issue #533) are hot-<impl>-<workload>: HOT_IMPLS below, each request adding
 # one to a key's counter at SERIALIZABLE; the workload says which key (server_load_args): one
 # key, eight, Zipf's law of exponent 1.1 over 1,024, or each connection its own.
-HOT_IMPLS=(loops tune tunewide offload lane batch16 batch64 batch256 merge16 merge64 merge256
-  inc inclane incbatch64 go golane64 goinc goincbatch64 hot hotbatch64 hotmerge64)
+HOT_IMPLS=(go golane64 goinc goincbatch64)
 HOT_WORKLOADS=(one eight zipf apart)
 POOL=${POOL:-64}
 # The requests a Lanes process keeps waiting for a connection of its pool before it answers 503
@@ -30,13 +29,9 @@ WAITING=${WAITING:-1024}
 # server's CPUs, and the N share POOL.
 server_processes() { case $1 in *-x[0-9]*) echo "${1##*-x}" ;; *) echo 1 ;; esac; }
 
-# CORES is the loops of a server that runs in parallel (lanes-par, lanes-many-par,
-# lanes-heavy-par, lanes-handler, lanes-db-*): 0, the default, is as many as the process has
-# CPUs, and for a database server at most as many as its pool has connections. lanes,
-# lanes-many and lanes-heavy run on one loop. K actors in lanes-many* and lanes-heavy*, and SPIN
-# rounds of hashing in each step of lanes-heavy*.
-K=${K:-64}
-SPIN=${SPIN:-20000}
+# CORES is the loops of a server that runs in parallel (lanes-par, lanes-handler, lanes-db-*):
+# 0, the default, is as many as the process has CPUs, and for a database server at most as many
+# as its pool has connections. lanes runs on one loop.
 
 # Sets SERVER to the command that runs one process of server <name> on <port>, with <dir> for its
 # scratch files.
@@ -54,10 +49,6 @@ server_argv() {
     std-unlimited) SERVER=("$bin/benchStd" "$port" 1000000000) ;;
     lanes) SERVER=("$bin/benchLanes" "$port") ;;
     lanes-par) SERVER=("$bin/benchLanes" "$port" "cores=$cores") ;;
-    lanes-many) SERVER=("$bin/benchMany" "$port" "$K" 0) ;;
-    lanes-many-par) SERVER=("$bin/benchMany" "$port" "$K" 0 "cores=$cores") ;;
-    lanes-heavy) SERVER=("$bin/benchMany" "$port" "$K" "$SPIN") ;;
-    lanes-heavy-par) SERVER=("$bin/benchMany" "$port" "$K" "$SPIN" "cores=$cores") ;;
     lanes-handler) SERVER=("$bin/benchDb" "$port" "cores=$cores") ;;
     lanes-handler-arrive) SERVER=("$bin/benchDb" "$port" "cores=$cores" arrive=cheap "offload=${OFFLOAD:-1}") ;;
     lanes-db-read|lanes-db-write|lanes-db-contend)
@@ -69,30 +60,16 @@ server_argv() {
     go-db-read-begin|go-db-write-begin) SERVER=(.build/db -port "$port" -pool "$pool" -begin) ;;
     go-db-read-pipe|go-db-write-pipe)
       SERVER=(.build/db -port "$port" -pool "$pool" -mode exec -pipeline) ;;
-    hot-*-*) hot_argv "$name" "$port" "$pool" "$cores" || return 2 ;;
+    hot-*-*) hot_argv "$name" "$port" "$pool" || return 2 ;;
     *) echo "unknown server $name; the servers are ${ALL_SERVERS[*]} ${DB_SERVERS[*]}" >&2; return 2 ;;
   esac
 }
 
 hot_argv() {
-  local rest=${1#hot-} bin=.lake/build/bin
+  local rest=${1#hot-}
   local impl=${rest%-*} workload=${rest##*-}
   case " ${HOT_WORKLOADS[*]} " in *" $workload "*) ;; *) echo "unknown workload $workload" >&2; return 2 ;; esac
-  local lean=("$bin/benchHot" "$2" "pool=$3" "waiting=$WAITING")
   case $impl in
-    loops) SERVER=("${lean[@]}" impl=loops "cores=$4") ;;
-    tune) SERVER=("${lean[@]}" impl=loops "cores=$4" attempts=20 backoff=10 backoffmax=200) ;;
-    tunewide) SERVER=("${lean[@]}" impl=loops "cores=$4" attempts=20 backoff=10 backoffmax=1000) ;;
-    offload) SERVER=("${lean[@]}" impl=offload "cores=$4") ;;
-    lane) SERVER=("${lean[@]}" impl=lane) ;;
-    batch[0-9]*) SERVER=("${lean[@]}" impl=lane "batch=${impl#batch}") ;;
-    merge[0-9]*) SERVER=("${lean[@]}" impl=lane "batch=${impl#merge}" merge=1) ;;
-    hot) SERVER=("${lean[@]}" impl=hot "cores=$4" batch=1) ;;
-    hotbatch[0-9]*) SERVER=("${lean[@]}" impl=hot "cores=$4" "batch=${impl#hotbatch}") ;;
-    hotmerge[0-9]*) SERVER=("${lean[@]}" impl=hot "cores=$4" "batch=${impl#hotmerge}" merge=1) ;;
-    inc) SERVER=("${lean[@]}" impl=inc) ;;
-    inclane) SERVER=("${lean[@]}" impl=inc lane=1) ;;
-    incbatch[0-9]*) SERVER=("${lean[@]}" impl=inc "batch=${impl#incbatch}") ;;
     go) SERVER=(.build/db -port "$2" -pool "$3") ;;
     golane[0-9]*) SERVER=(.build/db -port "$2" -pool "$3" -batch "${impl#golane}") ;;
     goinc) SERVER=(.build/db -port "$2" -pool "$3" -inc) ;;

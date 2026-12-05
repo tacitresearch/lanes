@@ -16,8 +16,9 @@ a function of what it is given. -/
 structure Moment where
   /-- Wall time, in milliseconds since the Unix epoch, as the runtime read it. -/
   now_ms : Nat := 0
-  /-- 64 bits nobody outside can predict: for a token, jitter or a sample, never for uniqueness,
-  since the environment may give any seed, two equal ones included. -/
+  /-- 64 bits of non-cryptographic entropy for jitter or sampling: recorded in traces and never
+  for keys, tokens, nonces, or uniqueness, since the environment may give any seed, two equal
+  ones included. Cryptographic secrets come from `Crypto.randomBytes`. -/
   seed : UInt64 := 0
   deriving DecidableEq, Repr, Hashable, Inhabited
 
