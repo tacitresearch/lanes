@@ -67,11 +67,8 @@ theorem insert_preserves (id owner : Int64) (title : String) {db : Db}
 theorem add_preserves (id owner : Int64) (title : String) {db : Db} (hu : Unique db) :
     (add true id owner title).wp (fun _ db' => Unique db') db := by
   txn_wp [add, insertNew]
-  intro _ found hfound
-  cases found with
-  | cons t _ => exact hu
-  | nil =>
-    txn_wp
+  · exact hu
+  · rename_i hfound
     intro b db' happ
     split <;> try trivial
     refine insert_preserves id owner title (fun r hr hp => ?_) hu happ
@@ -100,14 +97,14 @@ theorem update_preserves {db : Db} (hu : Unique db) {t t' : Todo} (hid : t'.id =
         · simp only [Function.comp_apply, hk, ↓reduceIte]
           rw [same x hx hk]
           simp [todos, Index.project, todos.byTitle, howner, htitle]
-        · simp [hk]]
+        · simp only [Function.comp_apply, hk, Bool.false_eq_true, ↓reduceIte]]
       exact hu.1
     · rw [List.map_congr_left (l := db.rows todos.table.name) (g := todos.table.keyOf) fun x hx => by
         by_cases hk : todos.table.hasKey (todos.table.keyOf (todos.toRow t')) x = true
         · simp only [Function.comp_apply, hk, ↓reduceIte]
           rw [same x hx hk]
           simp [todos, Table.keyOf, hid]
-        · simp [hk]]
+        · simp only [Function.comp_apply, hk, Bool.false_eq_true, ↓reduceIte]]
       exact hu.2
 
 theorem complete_preserves (owner id : Int64) {db : Db} (hu : Unique db) :

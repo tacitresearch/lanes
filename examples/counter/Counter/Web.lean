@@ -48,22 +48,25 @@ def onResult (render : Response → Http.Response) : Db.Result Response → Http
   | .unknown =>
     .text "The count may or may not have changed. Look at it before trying again.\n" 504
 
-def router : Http.Router Unit Request Response where
+def router (origin : String := "http://127.0.0.1:8080") : Http.Router Unit Request Response where
+  auth := { origin := some origin }
   endpoints := [
     Http.Endpoint.queryRaw Routes.home fun () _ =>
       .ok (.read, onResult fun r => .html (Page (CounterView r)).document),
     Http.Endpoint.queryRaw Routes.count fun () _ =>
       .ok (.read, onResult fun r => .html (CounterView r).render),
-    Http.Endpoint.txnRaw Routes.increment (policy := { csrf := false }) fun () ctx =>
+    Http.Endpoint.txnRaw Routes.increment fun () ctx =>
       .ok (.increment, onResult fun r => Http.Response.view ctx.request Page (CounterView r))
   ]
 
 /-- Serve on `store`, or the problems that stop it: tables other than the ones `schema` declares,
 or what else the store gives. -/
 def start {S : Type} [Http.WebStore S] (store : S) (server : Http.ServerConfig)
-    (config : Config := {}) : Async (Except (List String) Http.Running) := do
+    (config : Config := {}) (origin : Option String := none) :
+    Async (Except (List String) Http.Running) := do
+  let origin := origin.getD s!"http://{server.host}:{server.port}"
   match ← Http.start store (program config) with
   | .error problems => return .error problems
-  | .ok started => return .ok (← Http.serve (.router started router) server)
+  | .ok started => return .ok (← Http.serve (.router started (router origin)) server)
 
 end Counter.Web

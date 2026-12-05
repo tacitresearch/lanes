@@ -2,6 +2,7 @@
 Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
+import LanesCli.Args
 import LanesCli.Lint
 import LanesCli.New
 
@@ -30,11 +31,6 @@ Usage:
       Print the total no committed file holds: trusted lines.
 "
 
-def flag? (args : List String) (name : String) : Option String :=
-  match args.dropWhile (· != name) with
-  | _ :: value :: _ => some value
-  | _ => none
-
 /-- The total no committed file holds, since it would change with every item. -/
 def stats (root : System.FilePath) : IO UInt32 := do
   let (files, lines) ← Generated.trustedTotal root
@@ -58,35 +54,31 @@ def checkJson : IO UInt32 := do
   return if out.exitCode == 0 then 1 else out.exitCode
 
 def main (args : List String) : IO UInt32 := do
-  match args with
-  | "new" :: name :: rest =>
-    let dir := (flag? rest "--dir").getD name
-    let source : New.Source ← match flag? rest "--lanes-path", flag? rest "--rev" with
-      | some path, _ => pure (.path path)
-      | none, some rev => pure (.git New.repository rev)
-      | none, none => do
+  match parseArgs args with
+  | .error err =>
+    IO.eprintln err
+    IO.eprint usage
+    return 1
+  | .ok .help =>
+    IO.print usage
+    return 0
+  | .ok (.new cfg) =>
+    let source : New.Source ← match cfg.source with
+      | .path path => pure (.path path)
+      | .rev rev => pure (.git New.repository rev)
+      | .checkout => do
         let some (source, warnings) ← New.ofCheckout | do
           IO.eprintln "lanes new: git cannot say which commit this checkout of Lanes is at, so \
             the app requires `main`; give `--rev` to pin it"
           pure (.git New.repository "main")
         for warning in warnings do IO.eprintln s!"lanes new: warning: {warning}"
         pure source
-    New.run name dir source
-  | "lint" :: rest =>
-    let paths := rest.filter (!·.startsWith "--")
-    let unknown := rest.filter fun a =>
-      a.startsWith "--" && a != "--fix" && a != "--json"
-    if paths.length > 1 || !unknown.isEmpty then
-      IO.print usage
-      return 1
-    let options :=
-      { fix := rest.contains "--fix", json := rest.contains "--json" }
-    return if (← Lint.run (paths.headD ".") options) == 0 then 0 else 1
-  | ["stats"] => stats "."
-  | ["check"] =>
+    New.run cfg.name cfg.dir source
+  | .ok (.lint cfg) =>
+    let options : Lint.Options := { fix := cfg.fix, json := cfg.json }
+    return if (← Lint.run cfg.path options) == 0 then 0 else 1
+  | .ok .stats => stats "."
+  | .ok (.check false) =>
     let child ← IO.Process.spawn { cmd := "lake", args := #["test"] }
     return (← child.wait)
-  | ["check", "--json"] => checkJson
-  | _ =>
-    IO.print usage
-    return if args.isEmpty || args == ["--help"] || args == ["help"] then 0 else 1
+  | .ok (.check true) => checkJson

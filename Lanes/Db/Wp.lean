@@ -31,13 +31,17 @@ postcondition is about its answer, at the database left as it was (`Query.wp_txn
 - A write's lemma gives the answer and the database after it as `Op.apply` does, which is what
   the lemmas of `Lanes/Db/Sound.lean` about a write take (`Op.rows_apply`, `Op.unique_apply`,
   `Op.others_apply`).
-- A `match` on what a read answered is split by hand, and `txn_wp` run again on each case.
+- A `match` whose arms are transactions is split automatically by `txn_wp`, and `txn_wp [...]
+  using [helpers]` frames calls to helper transactions through `Txn.wp_mono`.
 - Loops (`List.mapM`, `for x in xs do`) use `Txn.wp_mapM_inv`, `Txn.wp_mapM_keeps`, and
   `Txn.wp_forIn_list`.
+- `txn_all [defs] using [helpers]` proves `Txn.All P t` structurally across `pure`, `abort`,
+  `bind`, `map`, `if`, `match`, `mapM`, `forIn`, helper calls, and primitive operations.
 
 An invariant on every row of a table (`TableOf.Every`) has one lemma for each operation of the
-table, at the end of this file. Those of `get`, of the writes, and of writes to another table
-are tagged for `grind`, which closes what `txn_wp` leaves of such an invariant.
+table, at the end of this file. Those of `get`, of the writes, of writes to another table, and of
+unchanged rows (`Every.of_rows_eq`) are tagged for `grind`, which closes what `txn_wp` leaves of
+such an invariant.
 -/
 
 @[expose] public section
@@ -111,6 +115,14 @@ theorem wp_seqLeft (t : Txn α) (u : Unit → Txn β) (post : α → Db → Prop
     (SeqLeft.seqLeft t u).wp post db ↔ t.wp (fun a db' => (u ()).wp (fun _ db'' => post a db'') db') db := by
   change (t.bind fun a => (u ()).bind fun _ => Txn.pure a).wp post db ↔ _
   simp only [wp_bind, wp_pure]
+
+theorem wp_mapConst (b : β) (t : Txn α) (post : β → Db → Prop) (db : Db) :
+    (Functor.mapConst b t).wp post db ↔ t.wp (fun _ db' => post b db') db :=
+  wp_bind t _ post db
+
+theorem wp_discard (t : Txn α) (post : Unit → Db → Prop) (db : Db) :
+    (discard t).wp post db ↔ t.wp (fun _ db' => post () db') db :=
+  wp_bind t _ post db
 
 theorem wp_ite (c : Prop) [Decidable c] (t e : Txn α) (post : α → Db → Prop) (db : Db) :
     (if c then t else e).wp post db ↔ if c then t.wp post db else e.wp post db := by
@@ -446,8 +458,8 @@ private theorem Every.wrote {a : α} (ha : P a) (r : Row) (hr : some (t.toRow a)
     t.Every P db' :=
   Every.other t h (o := .delete tbl key) hname happ
 
-theorem Every.of_rows_eq (h : t.Every P db) (heq : db'.rows t.table.name = db.rows t.table.name) :
-    t.Every P db' := by
+@[grind →] theorem Every.of_rows_eq (h : t.Every P db)
+    (heq : db'.rows t.table.name = db.rows t.table.name) : t.Every P db' := by
   intro x hx
   exact h x (heq ▸ hx)
 
@@ -690,22 +702,136 @@ theorem Preserves.of_queries {Q A : Type} {h : Handler Q A} (queries : Queries h
     | none => hwp c q hq db hI
     | some r => r.property c ▸ (r.val.wp_txn _ db).mpr fun _ _ => hI
 
-/--
-`txn_wp [defs]` rewrites a goal about `Txn.wp` until it speaks of rows and tables only. It
-unfolds the listed definitions (normally the handler and the transactions it calls) and rewrites
-with the `wp` lemma of each way a transaction is built.
--/
-syntax (name := txnWp) "txn_wp" (" [" Lean.Parser.Tactic.simpLemma,* "]")? : tactic
+/-! ## `Txn.All` combinators and the `txn_all` and `txn_wp` tactics -/
+
+namespace Txn.All
+
+variable {α β : Type} {P : Op → Prop}
+
+theorem seq {t : Txn α} {u : Unit → Txn β} (ht : t.All P) (hu : (u ()).All P) :
+    (SeqRight.seqRight t u).All P :=
+  bind ht fun _ => hu
+
+theorem seqLeft {t : Txn α} {u : Unit → Txn β} (ht : t.All P) (hu : (u ()).All P) :
+    (SeqLeft.seqLeft t u).All P :=
+  bind ht fun a => bind hu fun _ => .pure a
+
+theorem mapConst (b : β) {t : Txn α} (ht : t.All P) : (Functor.mapConst b t).All P :=
+  map (fun _ => b) ht
+
+theorem discard {t : Txn α} (ht : t.All P) : (Functor.discard t).All P :=
+  map (fun _ => ()) ht
+
+theorem get (t : Table) (key : Row) (h : P (.get t key)) : (Txn.get t key).All P := .single h
+theorem getForUpdate (t : Table) (key : Row) (h : P (.getForUpdate t key)) :
+    (Txn.getForUpdate t key).All P := .single h
+theorem scan (s : Scan) (h : P (.scan s)) : (Txn.scan s).All P := .single h
+theorem count (s : Scan) (h : P (.count s)) : (Txn.count s).All P := .single h
+theorem scanCols (s : Scan) (cols : List Nat) (h : P (.scanCols s cols)) :
+    (Txn.scanCols s cols).All P := .single h
+theorem lookup (t : Table) (i : Index) (vals : Row) (limit : Nat)
+    (h : P (.scan { table := t, index := some i, eq := vals, limit })) :
+    (Txn.lookup t i vals limit).All P := .single h
+theorem insert (t : Table) (row : Row) (h : P (.insert t row)) : (Txn.insert t row).All P := .single h
+theorem update (t : Table) (row : Row) (h : P (.update t row)) : (Txn.update t row).All P := .single h
+theorem upsert (t : Table) (row : Row) (h : P (.upsert t row)) : (Txn.upsert t row).All P := .single h
+theorem delete (t : Table) (key : Row) (h : P (.delete t key)) : (Txn.delete t key).All P := .single h
+
+end Txn.All
+
+syntax (name := txnAllTry) "txn_all_try" " [" term,* "]" : tactic
 
 macro_rules
-  | `(tactic| txn_wp [$defs,*]) => `(tactic|
-      simp only [$defs,*, Txn.bind_eq, Txn.pure_eq, Txn.wp_pure, Txn.wp_abort, Txn.wp_bind,
-        Txn.wp_map, Txn.wp_seq, Txn.wp_seqLeft, Txn.wp_ite, Txn.wp_dite, Txn.wp_get,
-        Txn.wp_getForUpdate, Txn.wp_scan, Txn.wp_count, Txn.wp_scanCols, Txn.wp_lookup,
-        Txn.wp_insert, Txn.wp_update, Txn.wp_upsert, Txn.wp_delete, TableOf.wp_decode,
-        TableOf.wp_get, TableOf.wp_getForUpdate, TableOf.wp_scan, TableOf.wp_count,
-        TableOf.wp_scanCols, TableOf.wp_scanCol, TableOf.wp_lookup, TableOf.wp_insert,
-        TableOf.wp_update, TableOf.wp_upsert, TableOf.wp_delete, KeyOf.wp_get,
+  | `(tactic| txn_all_try []) => `(tactic| fail)
+  | `(tactic| txn_all_try [$h]) => `(tactic| apply $h)
+  | `(tactic| txn_all_try [$h, $hs,*]) => `(tactic| first | apply $h | txn_all_try [$hs,*])
+
+syntax (name := txnAllStep) "txn_all_step" (" [" term,* "]")? : tactic
+
+macro_rules
+  | `(tactic| txn_all_step [$hs,*]) => `(tactic|
+      try (
+        with_reducible change Txn.All _ _
+        first
+        | assumption
+        | (txn_all_try [$hs,*] <;> txn_all_step [$hs,*])
+        | exact Txn.All.pure _
+        | exact Txn.All.abort _
+        | exact TableOf.decode_all _ _
+        | apply KeyOf.get_all
+        | apply KeyOf.getForUpdate_all
+        | apply KeyOf.delete_all
+        | apply KeyOf.getMany_all
+        | apply IndexOf.lookup_all
+        | apply IndexOf.count_all
+        | apply IndexOf.scanIn_all
+        | apply TableOf.get_all
+        | apply TableOf.getForUpdate_all
+        | apply TableOf.scan_all
+        | apply TableOf.count_all
+        | apply TableOf.scanCols_all
+        | apply TableOf.scanCol_all
+        | apply TableOf.lookup_all
+        | apply TableOf.insert_all
+        | apply TableOf.update_all
+        | apply TableOf.upsert_all
+        | apply TableOf.delete_all
+        | apply Txn.All.get
+        | apply Txn.All.getForUpdate
+        | apply Txn.All.scan
+        | apply Txn.All.count
+        | apply Txn.All.scanCols
+        | apply Txn.All.lookup
+        | apply Txn.All.insert
+        | apply Txn.All.update
+        | apply Txn.All.upsert
+        | apply Txn.All.delete
+        | (refine Txn.All.bind ?_ fun _ => ?_ <;> txn_all_step [$hs,*])
+        | (refine Txn.All.map _ ?_; txn_all_step [$hs,*])
+        | (refine Txn.All.mapConst _ ?_; txn_all_step [$hs,*])
+        | (refine Txn.All.discard ?_; txn_all_step [$hs,*])
+        | (refine Txn.All.seq ?_ ?_ <;> txn_all_step [$hs,*])
+        | (refine Txn.All.seqLeft ?_ ?_ <;> txn_all_step [$hs,*])
+        | (refine Txn.All.mapM _ (fun _ => ?_) _; txn_all_step [$hs,*])
+        | (refine Txn.All.forIn_list _ (fun _ _ => ?_) _ _; txn_all_step [$hs,*])
+        | (split <;> txn_all_step [$hs,*])
+        | (dsimp only; split <;> txn_all_step [$hs,*])))
+  | `(tactic| txn_all_step) => `(tactic| txn_all_step [])
+
+/--
+`txn_all [defs] using [helpers]` proves `Txn.All P t` by unfolding `defs`, rewriting embedded
+queries into transactions, and recursively decomposing `pure`, `abort`, `bind`, `map`, `discard`,
+`if`, `match`, `mapM`, `forIn`, helper calls in `helpers`, and primitive table/key/index/raw
+operations. Non-`Txn.All` leaf obligations (such as `P op`) are left for the caller.
+-/
+syntax (name := txnAll) "txn_all" (" [" Lean.Parser.Tactic.simpLemma,* "]")?
+  (" using" " [" term,* "]")? : tactic
+
+macro_rules
+  | `(tactic| txn_all [$defs,*] using [$hs,*]) => `(tactic|
+      (try simp only [$defs,*, Txn.bind_eq, Txn.pure_eq, Query.bind_eq, Query.pure_eq,
+        Query.txn_pure, Query.txn_abort, Query.txn_bind, Query.txn_map, Query.txn_seq,
+        Query.txn_seqLeft, Query.txn_ite, Query.txn_dite, Query.txn_get, Query.txn_scan,
+        Query.txn_count, Query.txn_scanCols, Query.txn_lookup, QueryOf.txn_decode,
+        QueryOf.txn_get, QueryOf.txn_scan, QueryOf.txn_count, QueryOf.txn_scanCols,
+        QueryOf.txn_scanCol, QueryOf.txn_lookup, KeyOf.txn_queryGet, KeyOf.txn_queryGetMany,
+        IndexOf.txn_queryLookup, IndexOf.txn_queryCount, IndexOf.txn_queryScanIn];
+       txn_all_step [$hs,*]))
+  | `(tactic| txn_all [$defs,*]) => `(tactic| txn_all [$defs,*] using [])
+  | `(tactic| txn_all using [$hs,*]) => `(tactic| txn_all [Txn.bind_eq] using [$hs,*])
+  | `(tactic| txn_all) => `(tactic| txn_all [Txn.bind_eq] using [])
+
+syntax (name := txnWpNorm) "txn_wp_norm" (" [" Lean.Parser.Tactic.simpLemma,* "]")? : tactic
+
+macro_rules
+  | `(tactic| txn_wp_norm [$defs,*]) => `(tactic|
+      try simp only [$defs,*, Txn.bind_eq, Txn.pure_eq, Txn.wp_pure, Txn.wp_abort, Txn.wp_bind,
+        Txn.wp_map, Txn.wp_mapConst, Txn.wp_discard, Txn.wp_seq, Txn.wp_seqLeft, Txn.wp_ite,
+        Txn.wp_dite, Txn.wp_get, Txn.wp_getForUpdate, Txn.wp_scan, Txn.wp_count, Txn.wp_scanCols,
+        Txn.wp_lookup, Txn.wp_insert, Txn.wp_update, Txn.wp_upsert, Txn.wp_delete,
+        TableOf.wp_decode, TableOf.wp_get, TableOf.wp_getForUpdate, TableOf.wp_scan,
+        TableOf.wp_count, TableOf.wp_scanCols, TableOf.wp_scanCol, TableOf.wp_lookup,
+        TableOf.wp_insert, TableOf.wp_update, TableOf.wp_upsert, TableOf.wp_delete, KeyOf.wp_get,
         KeyOf.wp_getForUpdate, KeyOf.wp_delete, KeyOf.wp_getMany, IndexOf.wp_lookup,
         IndexOf.wp_count, IndexOf.wp_scanIn, Query.bind_eq, Query.pure_eq, Query.txn_pure,
         Query.txn_abort, Query.txn_bind, Query.txn_map, Query.txn_seq, Query.txn_seqLeft,
@@ -715,6 +841,63 @@ macro_rules
         QueryOf.txn_lookup, KeyOf.txn_queryGet, KeyOf.txn_queryGetMany,
         IndexOf.txn_queryLookup, IndexOf.txn_queryCount, IndexOf.txn_queryScanIn, implies_true,
         and_true, true_and])
-  | `(tactic| txn_wp) => `(tactic| txn_wp [Txn.bind_eq])
+  | `(tactic| txn_wp_norm) => `(tactic| txn_wp_norm [Txn.bind_eq])
+
+syntax (name := txnWpTry) "txn_wp_try" " [" term,* "]" : tactic
+
+macro_rules
+  | `(tactic| txn_wp_try []) => `(tactic| fail)
+  | `(tactic| txn_wp_try [$h]) =>
+      `(tactic| refine Txn.wp_mono
+          (by apply $h; all_goals first | assumption | (repeat (cases ‹_ ∧ _›); subst_vars; assumption))
+          (fun _ _ _ => ?_))
+  | `(tactic| txn_wp_try [$h, $hs,*]) =>
+      `(tactic| first
+        | refine Txn.wp_mono
+            (by apply $h; all_goals first | assumption | (repeat (cases ‹_ ∧ _›); subst_vars; assumption))
+            (fun _ _ _ => ?_)
+        | txn_wp_try [$hs,*])
+
+syntax (name := txnWpCont) "txn_wp_cont" (" [" term,* "]")? : tactic
+
+macro_rules
+  | `(tactic| txn_wp_cont [$hs,*]) => `(tactic|
+      focus
+        first
+        | (with_reducible change Txn.wp _ _ _
+           first
+           | (txn_wp_try [$hs,*]; txn_wp_norm; (try txn_wp_cont [$hs,*]))
+           | (split <;> (txn_wp_norm; (try txn_wp_cont [$hs,*])))
+           | (dsimp only; split <;> (txn_wp_norm; (try txn_wp_cont [$hs,*]))))
+        | (intro _; txn_wp_cont [$hs,*])
+        | (with_reducible change _ ∧ _; refine ⟨?_, ?_⟩;
+           first
+           | (rotate_left; (try txn_wp_cont [$hs,*]); rotate_right; txn_wp_cont [$hs,*])
+           | (rotate_left; txn_wp_cont [$hs,*]; rotate_right))
+        | (with_reducible change ite _ _ _; split;
+           first
+           | (rotate_left; (try txn_wp_cont [$hs,*]); rotate_right; txn_wp_cont [$hs,*])
+           | (rotate_left; txn_wp_cont [$hs,*]; rotate_right))
+        | (with_reducible change dite _ _ _; split;
+           first
+           | (rotate_left; (try txn_wp_cont [$hs,*]); rotate_right; txn_wp_cont [$hs,*])
+           | (rotate_left; txn_wp_cont [$hs,*]; rotate_right)))
+  | `(tactic| txn_wp_cont) => `(tactic| txn_wp_cont [])
+
+/--
+`txn_wp [defs] using [helpers]` rewrites a goal about `Txn.wp` until it speaks of rows and tables
+only. It unfolds the listed definitions (normally the handler and the transactions it calls),
+rewrites with the `wp` lemma of each way a transaction is built, splits `match`es whose arms are
+transactions, and frames helper calls whose `wp` specs are listed in `using [helpers]`.
+-/
+syntax (name := txnWp) "txn_wp" (" [" Lean.Parser.Tactic.simpLemma,* "]")?
+  (" using" " [" term,* "]")? : tactic
+
+macro_rules
+  | `(tactic| txn_wp [$defs,*] using [$hs,*]) => `(tactic|
+      (txn_wp_norm [$defs,*]; try txn_wp_cont [$hs,*]))
+  | `(tactic| txn_wp [$defs,*]) => `(tactic| txn_wp [$defs,*] using [])
+  | `(tactic| txn_wp using [$hs,*]) => `(tactic| txn_wp [Txn.bind_eq] using [$hs,*])
+  | `(tactic| txn_wp) => `(tactic| txn_wp [Txn.bind_eq] using [])
 
 end Lanes.Db

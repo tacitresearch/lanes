@@ -226,58 +226,25 @@ theorem ofUser_good (u : String) (limit : Nat) :
 
 theorem accepts_good (id at_s : Int64) :
     (Auth.Rows.Sessions.accepts config.sessions id at_s).All (Good config n) := by
-  refine Txn.All.bind (TableOf.get_all _ _ (good_sessions _ rfl)) fun r => ?_
-  split
-  · dsimp only
-    split
-    · split
-      · exact Txn.All.bind (Txn.All.map _ (Txn.All.single (good_sessions _ rfl))) fun _ => .pure _
-      · exact .pure _
-    · exact Txn.All.bind (close_good _) fun _ => .pure _
-  · exact .pure _
-
-syntax "txn_good" : tactic
-macro_rules
-  | `(tactic| txn_good) => `(tactic| first
-    | exact Txn.All.pure _
-    | exact Txn.All.abort _
-    | exact TableOf.get_all _ _ (by read_good)
-    | exact TableOf.scan_all _ _ (by read_good)
-    | exact TableOf.count_all _ _ (by read_good)
-    | exact TableOf.lookup_all _ _ _ _ (by read_good)
-    | exact TableOf.insert_all _ _ (by key_good)
-    | exact TableOf.update_all _ _ (by key_good)
-    | exact TableOf.upsert_all _ _ (by key_good)
-    | exact TableOf.delete_all _ _ (by key_good)
-    | exact failed_good
-    | exact succeeded_good
-    | exact unlock_good
-    | exact locked_good
-    | exact open_good _ _ _
-    | exact close_good _
-    | exact ofUser_good _ _
-    | exact accepts_good _ _
-    | (refine Txn.All.bind ?_ fun _ => ?_ <;> txn_good)
-    | (split <;> txn_good)
-    | (dsimp only; txn_good)
-    | (refine Txn.All.map _ ?_; txn_good)
-    | (refine Txn.All.mapM _ (fun _ => ?_) _; txn_good))
+  txn_all [Auth.Rows.Sessions.accepts] using [close_good]
+  all_goals exact good_sessions _ rfl
 
 theorem signUp_good (hash : String) (bot : Bool) : (signUp config n hash bot).All (Good config n) := by
-  unfold signUp KeyOf.get; txn_good
+  txn_all [signUp]
+  all_goals first | read_good | key_good
 
 theorem openSession_good (at_s id : Int64) : (openSession config at_s id n).All (Good config n) := by
-  unfold openSession; txn_good
+  txn_all [openSession] using [open_good, ofUser_good, close_good]
 
 theorem memberWith_good (stored : Option String) : (memberWith n stored).All (Good config n) := by
-  unfold memberWith KeyOf.get; txn_good
+  txn_all [memberWith]
+  read_good
 
 theorem logIn_good (at_s id : Int64) (checked : Checked) :
     (logIn config at_s id n checked).All (Good config n) := by
-  unfold logIn
-  have := openSession_good (config := config) (n := n) at_s id
-  refine Txn.All.bind (memberWith_good _) fun _ => ?_
-  txn_good
+  txn_all [logIn] using [memberWith_good, openSession_good, failed_good, succeeded_good,
+    unlock_good, locked_good]
+  all_goals key_good
 
 end
 
@@ -296,105 +263,58 @@ theorem window_written (s : Int64) {count : Nat} (h : count < config.maxPerWindo
     simp only [Window.Within, Int64.toInt_ofNat_of_lt hlt]
     omega
 
-theorem session_good (at_s sid : Int64) : (session config at_s n sid).All (Good config n) :=
-  Txn.All.bind (accepts_good _ _) fun _ => .pure _
+theorem session_good (at_s sid : Int64) : (session config at_s n sid).All (Good config n) := by
+  txn_all [session] using [accepts_good]
 
 theorem post_good (at_s id : Int64) (body : String) :
     (post config at_s id n body).All (Good config n) := by
-  unfold post KeyOf.get
-  refine Txn.All.bind (TableOf.get_all _ _ (by read_good)) fun _ => ?_
-  dsimp only
-  split
-  all_goals
-    split
-    · exact .pure _
-    · next hc =>
-      refine Txn.All.bind (TableOf.count_all _ _ (by read_good)) fun _ => ?_
-      split
-      · exact .pure _
-      · refine Txn.All.bind (TableOf.insert_all _ _ (by key_good)) fun _ => ?_
-        split
-        · exact Txn.All.bind (TableOf.upsert_all _ _ (good_windows _ rfl (fun k hk => (Option.some.inj hk).symm)
-            (window_written _ (Nat.lt_of_not_le hc)))) fun _ => .pure _
-        · exact .abort _
+  txn_all [post]
+  all_goals first
+    | read_good
+    | key_good
+    | exact good_windows _ rfl (fun k hk => (Option.some.inj hk).symm) (window_written _ (by omega))
 
 theorem follow_good (id : Int64) (whom : String) : (follow config id n whom).All (Good config n) := by
-  unfold follow KeyOf.get; txn_good
+  txn_all [follow]
+  all_goals first | read_good | key_good
 
 theorem postsOf_good (m : String) : (postsOf config m).txn.All (Good config n) := by
-  rw [postsOf, QueryOf.txn_scan]; txn_good
+  txn_all [postsOf]
+  read_good
 
 theorem timeline_good : (timeline config n).txn.All (Good config n) := by
-  simp only [timeline, Query.bind_eq, Query.txn_bind, QueryOf.txn_scan, IndexOf.txn_queryScanIn]
-  refine Txn.All.bind (TableOf.scan_all _ _ (by read_good)) fun _ => ?_
-  refine Txn.All.bind (IndexOf.scanIn_all _ _ _ _ _ fun _ _ => by read_good) fun _ => .pure _
+  txn_all [timeline]
+  all_goals (try intro _ _); read_good
 
 theorem timelineReply_good : (timelineReply config n).txn.All (Good config n) := by
-  simp only [timelineReply, Query.bind_eq, Query.txn_bind]
-  exact Txn.All.bind timeline_good fun _ => .pure _
+  txn_all [timelineReply] using [timeline_good]
 
 theorem profile_good : (profile config n).txn.All (Good config n) := by
-  simp only [profile, Query.bind_eq, Query.txn_bind]
-  exact Txn.All.bind (postsOf_good _) fun _ => .pure _
+  txn_all [profile] using [postsOf_good]
 
 theorem watchTimeline_good (at_s sid : Int64) : (watchTimeline config at_s n sid).txn.All (Good config n) := by
-  simp only [watchTimeline, Auth.Rows.Sessions.holder, Query.bind_eq, Query.txn_bind, QueryOf.txn_get]
-  refine Txn.All.bind (Txn.All.bind (TableOf.get_all _ _ (good_sessions _ rfl)) fun found => ?_) fun _ => ?_
-  · cases found <;> exact .pure _
-  · split
-    · exact timelineReply_good
-    · exact .pure _
+  txn_all [watchTimeline, Auth.Rows.Sessions.holder] using [timelineReply_good]
+  read_good
 
 theorem bearer_good (token : Int64) : (bearer n token).txn.All (Good config n) := by
-  simp only [bearer, Query.bind_eq, Query.txn_bind, KeyOf.txn_queryGet, KeyOf.get]
-  exact Txn.All.bind (TableOf.get_all _ _ (by read_good)) fun _ => .pure _
+  txn_all [bearer]
+  read_good
 
 theorem apiTimeline_good (token : Int64) : (apiTimeline config n token).txn.All (Good config n) := by
-  simp only [apiTimeline, Query.bind_eq, Query.txn_bind]
-  refine Txn.All.bind (bearer_good token) fun found => ?_
-  cases found with
-  | none => exact .pure _
-  | some m => exact timelineReply_good
+  txn_all [apiTimeline] using [bearer_good, timelineReply_good]
 
 theorem act_good (at_s id : Int64) (op : Action) :
     (act config at_s id n op).All (Good config n) := by
-  cases op with
-  | post body => exact post_good at_s id body.val
-  | delete id => unfold act KeyOf.delete; txn_good
-  | follow whom => exact follow_good id whom.val
-  | unfollow whom => unfold act KeyOf.delete; txn_good
-  | timeline => exact timelineReply_good
+  cases op <;> txn_all [act] using [post_good, follow_good, timelineReply_good] <;> key_good
 
 theorem change_good (at_s id : Int64) (m : Member) (seq : Int64) (op : Action) :
     (change config at_s id n m seq op).All (Good config n) := by
-  unfold change
-  refine Txn.All.bind ?_ fun _ => by split; exact .pure _
-  unfold Keys.once
-  refine Txn.All.bind (TableOf.get_all _ _ (by read_good)) fun found => ?_
-  split
-  · exact .pure _
-  · refine Txn.All.bind ?_ fun a => Txn.All.bind (TableOf.insert_all _ _ (by key_good)) fun ok => by
-      split
-      · exact .pure _
-      · exact .abort _
-    refine Txn.All.bind (act_good at_s id op) fun reply => ?_
-    dsimp only
-    split
-    · exact Txn.All.bind (TableOf.delete_all _ _ (by key_good)) fun _ =>
-        Txn.All.bind (TableOf.update_all _ _ (by key_good)) fun _ => .pure _
-    · exact .pure _
+  txn_all [change, Keys.once] using [act_good]
+  all_goals first | read_good | key_good
 
 theorem api_good (at_s id token seq : Int64) (op : Action) :
     (api config at_s id n token seq op).All (Good config n) := by
-  unfold api
-  refine Txn.All.bind (bearer_good token) fun found => ?_
-  cases found with
-  | none => exact .pure _
-  | some m =>
-    dsimp only
-    split
-    · exact .pure _
-    · exact change_good at_s id m seq op
+  txn_all [api] using [bearer_good, change_good]
 
 end
 
@@ -402,26 +322,12 @@ end
 theorem run_good (at_s id : Int64) (r : Request) :
     (run config at_s id r).All (Good config r.name.val) := by
   cases r with
-  | signUp n hash bot => exact signUp_good hash bot
-  | logIn n checked => exact logIn_good at_s id checked
-  | logOut n sid =>
-    exact Txn.All.bind (session_good _ _) fun _ => by
-      split
-      · exact Txn.All.bind (close_good _) fun _ => .pure _
-      · exact .pure _
-  | newToken n sid =>
-    refine Txn.All.bind (session_good _ _) fun _ => ?_
-    unfold Request.name KeyOf.get
-    txn_good
-  | web n sid op =>
-    exact Txn.All.bind (session_good _ _) fun _ => by
-      split
-      · exact act_good at_s id op
-      · exact .pure _
   | api n token seq op =>
     cases op <;> first | exact apiTimeline_good token | exact api_good at_s id token seq _
-  | profile n => exact profile_good
-  | watch n sid => exact watchTimeline_good at_s sid
+  | _ =>
+    txn_all [run, Request.name] using [signUp_good, logIn_good, session_good, close_good,
+      act_good, profile_good, watchTimeline_good]
+    all_goals first | read_good | key_good
 
 theorem handler_good (c : Handler.Ctx 1) (a : Ask) :
     ((handler config).txnAt c a).All (Good config a.request.name.val) :=

@@ -122,11 +122,11 @@ instance {α : Type} [Scalar α] {p : α → Prop} [DecidablePred p] : Scalar { 
         omega
       · cases h)
 
-@[simp] theorem toValue_int64 (i : Int64) : toValue i = .int i := rfl
-@[simp] theorem toValue_bytes (b : ByteArray) : toValue b = .bytes b := rfl
-@[simp] theorem toValue_string (s : String) : toValue s = .text s := rfl
-@[simp] theorem toValue_bool (b : Bool) : toValue b = .bool b := rfl
-@[simp] theorem toValue_subtype {α : Type} [Scalar α] {p : α → Prop} [DecidablePred p]
+@[simp, grind =] theorem toValue_int64 (i : Int64) : toValue i = .int i := rfl
+@[simp, grind =] theorem toValue_bytes (b : ByteArray) : toValue b = .bytes b := rfl
+@[simp, grind =] theorem toValue_string (s : String) : toValue s = .text s := rfl
+@[simp, grind =] theorem toValue_bool (b : Bool) : toValue b = .bool b := rfl
+@[simp, grind =] theorem toValue_subtype {α : Type} [Scalar α] {p : α → Prop} [DecidablePred p]
     (a : { x : α // p x }) : toValue a = toValue a.val := rfl
 
 end Scalar
@@ -176,9 +176,9 @@ instance : ColumnOf (Option α) where
       obtain ⟨b, hb, rfl⟩ := h
       exact Scalar.toValue_ofValue hb
 
-@[simp] theorem toValue_scalar (a : α) : ColumnOf.toValue a = Scalar.toValue a := rfl
-@[simp] theorem toValue_none : ColumnOf.toValue (none : Option α) = .null := rfl
-@[simp] theorem toValue_some (a : α) : ColumnOf.toValue (some a) = Scalar.toValue a := rfl
+@[simp, grind =] theorem toValue_scalar (a : α) : ColumnOf.toValue a = Scalar.toValue a := rfl
+@[simp, grind =] theorem toValue_none : ColumnOf.toValue (none : Option α) = .null := rfl
+@[simp, grind =] theorem toValue_some (a : α) : ColumnOf.toValue (some a) = Scalar.toValue a := rfl
 
 end ColumnOf
 

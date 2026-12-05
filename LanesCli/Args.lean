@@ -1,0 +1,111 @@
+/-
+Copyright (c) 2026 The Lanes Authors. All rights reserved.
+Released under Apache 2.0 license as described in the file LICENSE.
+-/
+
+/-! Pure command-line argument parser for the `lanes` CLI. -/
+
+namespace Lanes.Cli
+
+inductive NewSourceOpt where
+  | checkout
+  | path (p : String)
+  | rev (r : String)
+  deriving DecidableEq, Repr
+
+structure NewArgs where
+  name : String
+  dir : String
+  source : NewSourceOpt
+  deriving DecidableEq, Repr
+
+structure LintArgs where
+  path : String := "."
+  fix : Bool := false
+  json : Bool := false
+  deriving DecidableEq, Repr
+
+inductive Command where
+  | help
+  | new (args : NewArgs)
+  | lint (args : LintArgs)
+  | check (json : Bool)
+  | stats
+  deriving DecidableEq, Repr
+
+private def parseNewFlags (name : String) :
+    List String → Option String → Option String → Option String → Except String NewArgs
+  | [], dir, lanesPath, rev => do
+    if lanesPath.isSome && rev.isSome then
+      throw "lanes new: --lanes-path and --rev cannot be used together"
+    let source := match lanesPath, rev with
+      | some p, _ => .path p
+      | none, some r => .rev r
+      | none, none => .checkout
+    return { name, dir := dir.getD name, source }
+  | ["--dir"], _, _, _ => throw "lanes new: --dir requires a path"
+  | "--dir" :: v :: rest, dir, lanesPath, rev => do
+    if v.startsWith "-" then throw s!"lanes new: --dir requires a path, got flag '{v}'"
+    if dir.isSome then throw "lanes new: duplicate flag '--dir'"
+    parseNewFlags name rest (some v) lanesPath rev
+  | ["--lanes-path"], _, _, _ => throw "lanes new: --lanes-path requires a path"
+  | "--lanes-path" :: v :: rest, dir, lanesPath, rev => do
+    if v.startsWith "-" then throw s!"lanes new: --lanes-path requires a path, got flag '{v}'"
+    if lanesPath.isSome then throw "lanes new: duplicate flag '--lanes-path'"
+    parseNewFlags name rest dir (some v) rev
+  | ["--rev"], _, _, _ => throw "lanes new: --rev requires a revision"
+  | "--rev" :: v :: rest, dir, lanesPath, rev => do
+    if v.startsWith "-" then throw s!"lanes new: --rev requires a revision, got flag '{v}'"
+    if rev.isSome then throw "lanes new: duplicate flag '--rev'"
+    parseNewFlags name rest dir lanesPath (some v)
+  | arg :: _, _, _, _ =>
+    if arg.startsWith "-" then throw s!"lanes new: unknown flag '{arg}'"
+    else throw s!"lanes new: unexpected argument '{arg}'"
+
+def parseNew : List String → Except String NewArgs
+  | [] => throw "lanes new: missing application name"
+  | name :: rest =>
+    if name.startsWith "-" then
+      throw s!"lanes new: expected application name, got flag '{name}'"
+    else
+      parseNewFlags name rest none none none
+
+private def parseLintFlags : List String → Option String → Bool → Bool → Except String LintArgs
+  | [], path, fix, json => .ok { path := path.getD ".", fix, json }
+  | "--fix" :: rest, path, _, json => parseLintFlags rest path true json
+  | "--json" :: rest, path, fix, _ => parseLintFlags rest path fix true
+  | arg :: rest, path, fix, json =>
+    if arg.startsWith "-" then throw s!"lanes lint: unknown flag '{arg}'"
+    else if path.isSome then throw s!"lanes lint: unexpected extra path '{arg}'"
+    else parseLintFlags rest (some arg) fix json
+
+def parseLint (args : List String) : Except String LintArgs :=
+  parseLintFlags args none false false
+
+private def parseCheckFlags : List String → Bool → Except String Bool
+  | [], json => .ok json
+  | "--json" :: rest, _ => parseCheckFlags rest true
+  | arg :: _, _ =>
+    if arg.startsWith "-" then throw s!"lanes check: unknown flag '{arg}'"
+    else throw s!"lanes check: unexpected argument '{arg}'"
+
+def parseCheck (args : List String) : Except String Bool :=
+  parseCheckFlags args false
+
+def parseStats : List String → Except String Unit
+  | [] => .ok ()
+  | arg :: _ =>
+    if arg.startsWith "-" then throw s!"lanes stats: unknown flag '{arg}'"
+    else throw s!"lanes stats: unexpected argument '{arg}'"
+
+def parseArgs : List String → Except String Command
+  | [] | ["--help"] | ["-h"] | ["help"] => .ok .help
+  | "new" :: rest => .new <$> parseNew rest
+  | "lint" :: rest => .lint <$> parseLint rest
+  | "check" :: rest => .check <$> parseCheck rest
+  | "stats" :: rest => do parseStats rest; return .stats
+  | arg :: _ =>
+    if arg.startsWith "-" then throw s!"lanes: unknown flag '{arg}'"
+    else throw s!"lanes: unknown command '{arg}'"
+
+end Lanes.Cli

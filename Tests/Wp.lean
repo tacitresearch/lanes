@@ -120,9 +120,7 @@ def rewrite : Txn Bool := do
 
 theorem rewrite_within (hw : Within config db) :
     rewrite.wp (fun _ db' => Within config db') db := by
-  txn_wp [rewrite]
-  intro _ found hfound
-  cases found <;> txn_wp <;> grind [Within]
+  txn_wp [rewrite] <;> grind [Within]
 
 /-! ## Multi-table framing, typed keys/indexes, loops, and domain primitives -/
 
@@ -163,7 +161,6 @@ def typedBump (config : Config) (name : String) (auditId : Int64) : Txn Nat := d
 theorem typedBump_within (hlimit : config.limit < 2 ^ 63) (hw : Within config db)
     (name : String) (auditId : Int64) :
     (typedBump config name auditId).wp (fun _ db' => Within config db') db := by
-  have hne : audits.table.name ≠ counts.table.name := by decide
   txn_wp [typedBump]
   grind [Within, Count.Within, ofNat_within]
 
@@ -236,29 +233,93 @@ theorem combinedStep_within (hlimit : config.limit < 2 ^ 63) (hw : Within config
   have hf : (Auth.Rows.Failures.table failCfg).table.name ≠ counts.table.name := by decide
   have hj : jobQueue.name ≠ counts.table.name := by decide
   have hq : seqLog.stagedTable.name ≠ counts.table.name := by decide
+  have hfail : ∀ d, (Auth.Rows.Failures.failed failCfg user).wp
+      (fun _ db' => db'.rows counts.table.name = d.rows counts.table.name) d :=
+    fun d => (Auth.Rows.Failures.wp_other_table failCfg user hf d).1
   unfold combinedStep
   refine idempKeys.wp_once_keeps key hw ?_ (fun _ _ _ h₁ happ =>
     TableOf.Every.insert_other counts h₁ hk happ)
-  rw [Txn.bind_eq, Txn.wp_bind]
-  refine Txn.wp_mono (Auth.Rows.Sessions.wp_accepts_other_table sessCfg (c.id 0) 10 hs db) ?_
-  intro _ db₁ hrows₁
-  have hw₁ : Within config db₁ := TableOf.Every.of_rows_eq counts hw hrows₁
-  rw [Txn.bind_eq, Txn.wp_bind]
-  refine Txn.wp_mono (Auth.Rows.Failures.wp_other_table failCfg user hf db₁).1 ?_
-  intro _ db₂ hrows₂
-  have hw₂ : Within config db₂ := TableOf.Every.of_rows_eq counts hw₁ hrows₂
-  rw [Txn.bind_eq, Txn.wp_bind]
-  refine Txn.wp_mono (jobQueue.wp_enqueue_other_table (c.id 0) key user 10 0 hj db₂) ?_
-  intro _ db₃ hrows₃
-  have hw₃ : Within config db₃ := TableOf.Every.of_rows_eq counts hw₂ hrows₃
-  rw [Txn.bind_eq, Txn.wp_bind]
-  refine Txn.wp_mono (seqLog.wp_insert_other_table c { id := c.id 0, actor := user } hq db₃) ?_
-  intro _ db₄ hrows₄
-  have hw₄ : Within config db₄ := TableOf.Every.of_rows_eq counts hw₃ hrows₄
-  txn_wp
+  txn_wp using [Auth.Rows.Sessions.wp_accepts_other_table sessCfg (c.id 0) 10 hs, hfail,
+    jobQueue.wp_enqueue_other_table (c.id 0) key user 10 0 hj,
+    seqLog.wp_insert_other_table c { id := c.id 0, actor := user } hq]
   grind [Within, Count.Within, ofNat_within]
 
 theorem within_empty (schema : Schema) : Within config (Db.empty schema) :=
   counts.every_empty (Count.Within config) schema
+
+/-! ## Generated `lanes_data` `@[simp, grind =]` lemmas, `txn_all`, and `txn_wp` helpers/matches -/
+
+example : counts.table.name ≠ audits.table.name := by grind
+example (c : Count) : counts.table.keyOf (counts.toRow c) = [.text c.name] := by simp
+example (s : String) : counts.key.encode s = [.text s] := by simp
+example (c : Count) : counts.key.keyOf c = c.name := by simp
+example : counts.col.value.index = 1 := by simp
+example : counts.byValue.name = "by_value" := by simp
+example : counts.byValueKey.index = counts.byValue := by simp
+
+/-- Modular `txn_wp` using a helper specification (`current_within`) without unfolding `current`. -/
+theorem preserves_modular (hlimit : config.limit < 2 ^ 63) (hw : Within config db) :
+    ((handler config).txn .increment).wp (fun _ db' => Within config db') db := by
+  txn_wp [handler] using [current_within]
+  grind [Within, Count.Within, ofNat_within]
+
+/-- A nested `match` inside one branch of a `KeyOf.get` (under `∧`). -/
+def nestedMatch (name : String) : Txn Bool := do
+  match ← counts.key.get name with
+  | none => return false
+  | some _ =>
+    match ← counts.scan { table := counts.table, limit := 1 } with
+    | c :: _ => counts.upsert c
+    | [] => return false
+
+theorem nestedMatch_within (hw : Within config db) (name : String) :
+    (nestedMatch name).wp (fun _ db' => Within config db') db := by
+  txn_wp [nestedMatch] <;> grind [Within]
+
+/-- A `match` on the value returned by a helper transaction. -/
+def matchHelper (config : Config) : Txn Bool := do
+  match (← current).value == 0 with
+  | true =>
+    let c ← current
+    if c.value.toInt.toNat < config.limit then
+      counts.upsert { c with value := Int64.ofNat (c.value.toInt.toNat + 1) }
+    else return false
+  | false => return false
+
+theorem matchHelper_within (hlimit : config.limit < 2 ^ 63) (hw : Within config db) :
+    (matchHelper config).wp (fun _ db' => Within config db') db := by
+  txn_wp [matchHelper] using [current_within] <;> grind [Within, Count.Within, ofNat_within]
+
+/-- `txn_all` across `bind`, `pure`, `abort`, `if`, `match`, `forIn`, `mapM`, and helper calls. -/
+def OnlyCountsOrAudits (o : Op) : Prop :=
+  o.table = counts.table ∨ o.table = audits.table
+
+theorem current_all : current.All OnlyCountsOrAudits := by
+  txn_all [current]
+  exact .inl rfl
+
+theorem rewrite_all : rewrite.All OnlyCountsOrAudits := by
+  txn_all [rewrite]
+  all_goals exact .inl rfl
+
+theorem bumpAll_all (config : Config) (names : List String) :
+    (bumpAll config names).All OnlyCountsOrAudits := by
+  txn_all [bumpAll]
+  all_goals exact .inl rfl
+
+theorem bumpBatch_all (config : Config) (names : List String) :
+    (bumpBatch config names).All OnlyCountsOrAudits := by
+  txn_all [bumpBatch]
+  all_goals exact .inl rfl
+
+theorem typedBump_all (config : Config) (name : String) (auditId : Int64) :
+    (typedBump config name auditId).All OnlyCountsOrAudits := by
+  txn_all [typedBump]
+  all_goals (try intro _ _); first | exact .inl rfl | exact .inr rfl
+
+theorem handler_all (config : Config) (q : Request) :
+    ((handler config).txn q).All OnlyCountsOrAudits := by
+  cases q <;> txn_all [handler] using [current_all]
+  exact .inl rfl
 
 end Tests.Wp

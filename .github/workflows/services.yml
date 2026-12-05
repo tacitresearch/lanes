@@ -80,7 +80,7 @@ jobs:
             cd ../chat
             lake test
             cd ../counter
-            lake test
+            PGUSER=lanes_trust PGDATABASE=lanes_test lake test
         run: scripts/with-postgres --tls bash -euo pipefail -c "$LIVE"
       - name: The shop's model checks at their large bounds
         working-directory: examples/payments
