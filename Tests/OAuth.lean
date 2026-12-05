@@ -740,10 +740,16 @@ def live : Async (List (String × Bool)) := do
         secure := false, http := { timeout_ms := 5000 } }
       let app1 ← Http.serve (.respond appHandle) { port := 0, arrive := some inst1.arrive }
       let app2 ← Http.serve (.respond appHandle) { port := 0, arrive := some inst2.arrive }
-      let (clusterGood, clusterQuery, clusterBinding) ← flow app1.port p "id" .good
+      let b1 ← Browser.new app1.port origin
+      let begun1 ← b1.get ["sign-in", "id"]
+      let clusterBinding := (← b1.cookie "lanes-sign-in").getD ""
+      let loc1 := location begun1
+      let q1 ← p.approve loc1 user .good
+      let clusterGood ← b1.get ["sign-in", "id", "callback"] q1
+      let q2 ← p.approve loc1 user .good
       let replayB2 ← Browser.new app2.port origin
       replayB2.keep { name := "lanes-sign-in", value := clusterBinding }
-      let clusterReplay ← replayB2.get ["sign-in", "id", "callback"] clusterQuery
+      let clusterReplay ← replayB2.get ["sign-in", "id", "callback"] q2
       app1.stop
       app2.stop
       return [
