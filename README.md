@@ -148,7 +148,7 @@ Every framework claim — with its theorem, check, test, and accepted limits —
 - **Checked against oracles & mutants:** Parsers and service models are fuzzed and replayed against
   Go, Python, real PostgreSQL, Redis, and Moto/S3 (`oracles/README.md`), and nightly mutation runs
   (`scripts/mutants.py`) verify claims catch injected bugs.
-- **Trusted computing base:** The IO adapters, per-core event loop, and C bindings — about 14,000 lines as `lake exe lanes stats` prints it —
+- **Trusted computing base:** The IO adapters, per-core event loop, and C bindings — about 15,000 lines as `lake exe lanes stats` prints it —
   plus PostgreSQL and SQLite matching their store models. Every trusted file, why it is trusted,
   and how it is tested is listed in `TRUSTED.md`.
 
