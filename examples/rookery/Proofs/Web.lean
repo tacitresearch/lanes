@@ -47,7 +47,7 @@ private theorem match_seg_iff {m : Http.Method} {seg : String} {h : Http.Segment
     {req : Http.Request} :
     (Http.Route.mk m (Http.Path.seg seg h)).match? req = some () ↔
       req.method = m ∧ req.path = [seg] := by
-  cases req with | mk method path query headers body arrived =>
+  cases req with | mk method path query headers body arrived _ _ =>
   simp only [Http.Route.match?, Http.Path.seg]
   cases hmeq : (method == m) <;> simp_all [beq_iff_eq]
   cases path with
@@ -61,7 +61,7 @@ private theorem match_pre_seg_iff {m : Http.Method} {p seg : String}
     {hp : Http.Segment.Clean p} {hs : Http.Segment.Clean seg} {req : Http.Request} :
     (Http.Route.mk m (Http.Path.pre p (Http.Path.seg seg hs) hp)).match? req = some () ↔
       req.method = m ∧ req.path = [p, seg] := by
-  cases req with | mk method path query headers body arrived =>
+  cases req with | mk method path query headers body arrived _ _ =>
   simp only [Http.Route.match?, Http.Path.pre, Http.Path.seg]
   cases hmeq : (method == m) <;> simp_all [beq_iff_eq]
   cases path with
@@ -81,7 +81,7 @@ theorem router_requires_auth (s : Web.Settings) (r : ProtectedRoute) (req : Http
     (hverify : (Web.authScheme s).verify (req.arrived_ms / 1000) req = none)
     (hbody : req.body.size ≤ s.maxBody_bytes) :
     (Web.router s).decide req = .respond ((Web.authScheme s).onUnauthenticated req) := by
-  cases req with | mk method path query headers body arrived =>
+  cases req with | mk method path query headers body arrived _ _ =>
   cases r
   all_goals
     simp only [ProtectedRoute.route, Web.Routes.logOut, Web.Routes.token, Web.Routes.timeline,
@@ -106,7 +106,7 @@ theorem router_enforces_csrf (s : Web.Settings) (r : BrowserWriteRoute) (req : H
     (hfail : (Web.authScheme s).checkCsrf ((Web.authScheme s).context req) = false)
     (hbody : req.body.size ≤ s.maxBody_bytes) :
     (Web.router s).decide req = .respond ((Web.authScheme s).onForbidden req) := by
-  cases req with | mk method path query headers body arrived =>
+  cases req with | mk method path query headers body arrived _ _ =>
   cases r
   all_goals
     simp only [BrowserWriteRoute.route, Web.Routes.logOut, Web.Routes.token, Web.Routes.post,
@@ -464,7 +464,7 @@ theorem router_acts_as_verified (s : Web.Settings) (r : ProtectedRoute) (req : H
       (Web.authScheme s).verify (req.arrived_ms / 1000) req = some (id, sk, vc) ∧
       ask.request.attributedTo id ∧
       ask.at_s = Int64.ofNat (req.arrived_ms / 1000) := by
-  cases req with | mk method path query headers body arrived =>
+  cases req with | mk method path query headers body arrived _ _ =>
   cases r
   all_goals
     simp only [ProtectedRoute.route, Web.Routes.logOut, Web.Routes.token, Web.Routes.timeline,
