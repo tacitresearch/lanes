@@ -226,7 +226,8 @@ def serving {S : Type} [WebStore S] (label : String) (store : S) (settle_ms : Na
     let stopListening ← IO.mkRef (pure ())
     let keys : Auth.Keys := { current := ⟨0, Hmac.Key.of key⟩ }
     let opts : Live.Options := { keys := [⟨0, Hmac.Key.of key⟩], cfg := { conns_max := 1 }, inbox_max := 1 }
-    let r : Live.Runner := { inbox, streams, newConns, nextConn, stopping, stopListening, opts, keys }
+    let onWake ← IO.mkRef (fun (_ : ReqId) => (pure () : BaseIO Unit))
+    let r : Live.Runner := { inbox, streams, newConns, nextConn, stopping, stopListening, onWake, opts, keys }
     let now_s := (← Clock.wallMs) / 1000
     let w : Live.Watch := { route := "/notes/1", version := Version.ofCount 1, spans := [.key "notes" [.int 1]] }
     let tok := (w.token keys (now_s + 60) "").getD ""
@@ -437,7 +438,51 @@ def tickCost : IO (List (String × Bool)) := do
       && LanesTests.HttpPieces.atMost atFull (some (opts.tick_ms * 1000000))
       && LanesTests.HttpPieces.atMost atFull ((8 * ·) <$> atQuarter))]
 
+/-- Push-on-notify SSE delivery (#647) wakes the core loop immediately on DB commit (sub-50ms even
+with 5s poll/tick timers), and closing a legacy `?w=` SSE socket frees its slot immediately without
+waiting for `lease_ms`. -/
+def pushNotifyAndDisconnect : IO (List (String × Bool)) := do
+  let mem ← Memory.Database.new (begin := some ⟨0, by decide⟩)
+  let .ok started ← (Http.start mem program).block
+    | return [("live push: store starts", false)]
+  let liveOpts : Live.Options := {
+    keys := [⟨0, Hmac.Key.of key⟩]
+    cfg := { conns_max := 1 }
+    tick_ms := 5000, jitter_ms := 0, recheck_ms := 60000, lease_ms := 30000 }
+  let server ← Http.serve (.router started router [] { live := liveOpts })
+    { port := 0, cores := 1, tick_ms := 2000 }
+  let port := server.port
+  try
+    let first ← get port ["notes", "1"]
+    let tok := (first.header? Live.tokenHeader).getD ""
+    let wroteAt ← IO.mkRef 0
+    let gotAt ← IO.mkRef 0
+    let wrote ← IO.mkRef false
+    let events ← stream port [tok] (fun es => es.any (·.event == some "changed")) fun e => do
+      if e.event == some "watching" && !(← wrote.get) then
+        wrote.set true
+        let t0 ← IO.monoMsNow
+        wroteAt.set t0
+        discard <| get port ["write", "1", "pushed"]
+      else if e.event == some "changed" then
+        gotAt.set (← IO.monoMsNow)
+    let elapsed_ms := (← gotAt.get) - (← wroteAt.get)
+    -- Because client 1 closed its socket right after receiving `changed` (and conns_max = 1,
+    -- lease_ms = 30000), immediate disconnect cleanup must free the slot so client 2 succeeds now.
+    let secondEvents ← stream port [tok] (fun es => es.any (·.event == some "watching"))
+      (timeout_ms := 1500)
+    server.stop.block
+    return [
+      (s!"live push: DB commit delivers SSE changed event in < 50ms with 5s tick_ms (#647, actual={elapsed_ms}ms)",
+        events.any (·.event == some "changed") && (← gotAt.get) > 0 && elapsed_ms < 50),
+      ("live push: closing SSE socket frees conns_max=1 slot immediately without waiting 30s lease_ms",
+        secondEvents.any (·.event == some "watching")) ]
+  catch e =>
+    server.stop.block
+    throw e
+
 def live : IO (List (String × Bool)) := do
-  serving "live serve" (← Memory.Database.new (begin := some ⟨0, by decide⟩)) 300
+  return (← serving "live serve" (← Memory.Database.new (begin := some ⟨0, by decide⟩)) 300)
+    ++ (← pushNotifyAndDisconnect)
 
 end LanesTests.LiveServe

@@ -49,6 +49,14 @@ inductive Msg where
   | abort (head : Nat)
   deriving DecidableEq, Repr
 
+/-- Typed stream callback event passed directly between `Cores`, `Live`, and routers without
+colon-header encoding. -/
+inductive Event where
+  | pull (head : Request) (headId : Nat) (index : Nat) (after : Option String)
+  | piece (head : Request) (headId : Nat) (index : Nat) (data : ByteArray) (last : Bool)
+  | abort (head : Request) (headId : Nat)
+  deriving Repr
+
 /-- Piece `index` of the body of the request whose head is `head`. -/
 def piece (head : Request) (index : Nat) (data : ByteArray) (last : Bool) : Request :=
   { head with

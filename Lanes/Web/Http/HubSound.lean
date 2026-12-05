@@ -551,3 +551,55 @@ theorem leave_other (id id' : Id) (topic : String) (hne : (id == id') = false) (
   | some ts => exact foldl_unsubscribe_other id id' topic hne ts.toList s
 
 end Lanes.Http.Hub.State
+
+namespace Lanes.Http.Hub.Mailboxes
+
+variable {Id α : Type} [BEq Id] [Hashable Id] [EquivBEq Id] [LawfulHashable Id]
+
+/-- Every socket's bounded mailbox holds at most `limit` queued messages. -/
+def Bounded (limit : Nat) (m : Mailboxes Id α) : Prop :=
+  ∀ (id : Id) (q : Array α), m.queues[id]? = some q → q.size ≤ limit
+
+omit [EquivBEq Id] [LawfulHashable Id] in
+theorem Bounded.empty (limit : Nat) : Bounded limit (Mailboxes.empty : Mailboxes Id α) := by
+  intro id q h
+  simp [Mailboxes.empty] at h
+
+/-- Pushing a message to `id` preserves the per-socket mailbox bound `limit`. -/
+theorem push_bounded (limit : Nat) (id : Id) (msg : α) {m : Mailboxes Id α}
+    (hb : Bounded limit m) : Bounded limit (m.push limit id msg).2 := by
+  intro i q hi
+  unfold push at hi
+  dsimp only at hi
+  split at hi
+  · rename_i hlt
+    dsimp only at hi
+    by_cases heq : (id == i) = true
+    · simp only [Std.HashMap.getElem?_insert, heq, ↓reduceIte] at hi
+      cases hi
+      simp only [Array.size_push]
+      omega
+    · simp only [Std.HashMap.getElem?_insert, heq, Bool.false_eq_true, ↓reduceIte] at hi
+      exact hb i q hi
+  · exact hb i q hi
+
+/-- Slow-consumer isolation: pushing to `id` (even when `id` overflows its mailbox!) never alters
+any other socket `other`'s queued messages or overflow status. -/
+theorem push_isolates (limit : Nat) (id other : Id) (msg : α) (hne : (id == other) = false)
+    (m : Mailboxes Id α) :
+    (m.push limit id msg).2.queues[other]? = m.queues[other]?
+      ∧ (m.push limit id msg).2.overflowed.contains other = m.overflowed.contains other := by
+  unfold push
+  dsimp only
+  split
+  · simp [Std.HashMap.getElem?_insert, hne]
+  · simp [Std.HashSet.contains_insert, hne]
+
+/-- Removing `id` never alters any other socket `other`'s queued messages or overflow status. -/
+theorem remove_isolates (id other : Id) (hne : (id == other) = false) (m : Mailboxes Id α) :
+    (m.remove id).queues[other]? = m.queues[other]?
+      ∧ (m.remove id).overflowed.contains other = m.overflowed.contains other := by
+  unfold remove
+  simp [Std.HashMap.getElem?_erase, Std.HashSet.contains_erase, hne]
+
+end Lanes.Http.Hub.Mailboxes

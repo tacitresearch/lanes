@@ -230,6 +230,15 @@ LEAN_EXPORT uint32_t lanes_loop_listen(uint32_t ipv4, uint16_t port, uint32_t ba
     return win_listen_sock((const struct sockaddr *)&a, (int)sizeof a, AF_INET, backlog);
 }
 
+LEAN_EXPORT uint8_t lanes_loop_supports_reuseport(void) {
+    return 0;
+}
+
+LEAN_EXPORT uint32_t lanes_loop_listen_reuseport(uint32_t ipv4, uint16_t port, uint32_t backlog) {
+    (void)ipv4; (void)port; (void)backlog;
+    return LOOP_FAILED;
+}
+
 LEAN_EXPORT uint32_t lanes_loop_listen_addr(b_lean_obj_arg address, uint16_t port, uint32_t backlog) {
     struct sockaddr_storage a;
     int size;
@@ -848,6 +857,36 @@ static uint32_t loop_listen_sock(const struct sockaddr *addr, socklen_t addrlen,
 LEAN_EXPORT uint32_t lanes_loop_listen(uint32_t ipv4, uint16_t port, uint32_t backlog) {
     struct sockaddr_in a = loop_address(ipv4, port);
     return loop_listen_sock((const struct sockaddr *)&a, sizeof a, AF_INET, backlog);
+}
+
+LEAN_EXPORT uint8_t lanes_loop_supports_reuseport(void) {
+#ifdef SO_REUSEPORT
+    return 1;
+#else
+    return 0;
+#endif
+}
+
+/* A listening IPv4 socket with SO_REUSEPORT (Linux/macOS/BSD). */
+LEAN_EXPORT uint32_t lanes_loop_listen_reuseport(uint32_t ipv4, uint16_t port, uint32_t backlog) {
+#ifdef SO_REUSEPORT
+    struct sockaddr_in a = loop_address(ipv4, port);
+    int fd = loop_socket(AF_INET);
+    if (fd < 0) return LOOP_FAILED;
+    int one = 1;
+    if (setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one) != 0
+        || setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &one, sizeof one) != 0
+        || bind(fd, (const struct sockaddr *)&a, sizeof a) != 0
+        || listen(fd, (int)backlog) != 0
+        || loop_prepare(fd) != 0) {
+        close(fd);
+        return LOOP_FAILED;
+    }
+    return (uint32_t)fd;
+#else
+    (void)ipv4; (void)port; (void)backlog;
+    return LOOP_FAILED;
+#endif
 }
 
 /* A listening socket on a 4-byte IPv4 or 16-byte IPv6 address (dual-stack on IPv6). */

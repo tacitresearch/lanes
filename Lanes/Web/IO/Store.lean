@@ -69,24 +69,35 @@ def Cores.offloadedConfig (config : ServerConfig) : ServerConfig :=
   { config with offloadThreads := max config.offloadThreads config.offload_max }
 
 /-- A program's calls run off each core's thread, each on an offload thread for as long as it
-runs (`Seat.offload`, at most `offload_max` across the cores), its result as
+runs (`Seat.offloadCancellable`, at most `offload_max` across the cores), its result as
 `Offloaded.result` decides: for a store no loop drives, a function or PostgreSQL with
-several hosts. -/
+several hosts. `Driver.cancel` cancels queued/in-flight offload work immediately on Gate `504` (#323). -/
 def Cores.offloaded {Q A : Type} (call : Q → Async (Db.Result A))
     (watch : Option (Q → Async (Db.Result (A × Db.Version × List Db.Span))) := none) : Cores.Backend Q A :=
-  fun seat => return {
-    call := fun c => do
-      let ran ← IO.mkRef (none : Option (Db.Result A))
-      seat.offload (do ran.set (some (← (call c.request).block))) fun told => do
-        seat.reply { id := c.id, result := Offloaded.result (← ran.get) told }
-    watch := watch.map fun w c => do
-      let ran ← IO.mkRef none
-      seat.offload (do ran.set (some (← (w c.request).block))) fun told => do
-        seat.watched { id := c.id, result := Offloaded.result (← ran.get) told }
-    ready := fun _ _ => pure ()
-    tick := pure ()
-    wakeAt := pure none
-    stop := pure () }
+  fun seat => do
+    let cancels ← IO.mkRef ({} : Std.HashMap ReqId (BaseIO Unit))
+    return {
+      call := fun c => do
+        let ran ← IO.mkRef (none : Option (Db.Result A))
+        let cancelFn ← seat.offloadCancellable (do ran.set (some (← (call c.request).block))) fun told => do
+          cancels.modify (·.erase c.id)
+          seat.reply { id := c.id, result := Offloaded.result (← ran.get) told }
+        cancels.modify (·.insert c.id cancelFn)
+      watch := watch.map fun w c => do
+        let ran ← IO.mkRef none
+        let cancelFn ← seat.offloadCancellable (do ran.set (some (← (w c.request).block))) fun told => do
+          cancels.modify (·.erase c.id)
+          seat.watched { id := c.id, result := Offloaded.result (← ran.get) told }
+        cancels.modify (·.insert c.id cancelFn)
+      cancel := fun id => do
+        if let some cancelFn ← cancels.modifyGet fun m => (m[id]?, m.erase id) then
+          cancelFn
+      ready := fun _ _ => pure ()
+      tick := pure ()
+      wakeAt := pure none
+      stop := do
+        let all ← cancels.modifyGet fun m => (m.toList, {})
+        for (_, cancelFn) in all do cancelFn }
 
 /-- A program started on a store: its calls, which a jobs worker may share, the store's counts, and
 how the store runs on core loops. `start` makes one. -/

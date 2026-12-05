@@ -960,7 +960,107 @@ def onPostgres : IO (List (String × Bool)) := do
     ("jobs worker on postgres: each attempt is given the attempt's deadline",
       !given.isEmpty && given.all (· == liveConfig.attempt_ms)) ]
 
+/-- `Worker.stop` interrupts a long `poll_ms` ticker promptly, drains all in-flight attempt tasks
+before returning, and flushes buffered `state.answers` so completed jobs are persisted as `.done`. -/
+def stopDrainsTasks : IO (List (String × Bool)) := do
+  let mem ← Db.Memory.Database.new
+  let .ok store ← (Db.Store.start mem liveProgram).block
+    | return [("jobs worker stop: starts memory store", false)]
+  let enq ← (store.call (.inl "drain-me")).block
+  let started ← IO.Promise.new
+  let completed ← IO.mkRef false
+  let perform (_run : Run) (_deadline_ms : Nat) (_work : String) : Async (Option Bool) := do
+    started.resolve ()
+    Std.Async.sleep 80
+    completed.set true
+    return some true
+  let .ok worker ← (Db.Worker.startOnStore mem liveConfig liveQueue perform (poll_ms := 60000)).block
+    | return [("jobs worker stop: starts worker on memory store", false)]
+  let _ ← IO.wait started.result?
+  let t0 ← IO.monoMsNow
+  (worker.stop).block
+  let stop_ms := (← IO.monoMsNow) - t0
+  let doneBeforeReturn ← completed.get
+  -- Inspect the job row in the in-memory store to confirm buffered answers were flushed.
+  let readerProg : Db.Program Unit (Option (Job String)) := {
+    schema := [liveQueue.table]
+    handler := { txn := fun () => liveQueue.find "drain-me" } }
+  let .ok reader ← (Db.Store.start mem readerProg).block
+    | return [("jobs worker stop: starts reader", false)]
+  let row ← (reader.call ()).block
+  let isDone := match row with
+    | .committed (some j) => j.status == .done
+    | _ => false
+  return [
+    ("jobs worker: Worker.stop interrupts long poll_ms, drains in-flight attempt tasks, and flushes buffered answers",
+      (match enq with | .committed (.inl (.added _)) => true | _ => false)
+        && doneBeforeReturn && isDone && stop_ms < 2000) ]
+
+/-- Atomic `onFinish` transaction hook (`Worker.startOnStoreWith` / `Jobs.Queue.finishWith`):
+1. When `onFinish` commits, the domain row (`orders`) is updated in the **same `SERIALIZABLE`
+   transaction** as marking the job `.done` (zero crash window).
+2. When `onFinish` aborts, the entire transaction rolls back — neither `orders` nor the job row
+   is modified (the job is NOT marked `.done`). -/
+def onFinishAtomicSaga : IO (List (String × Bool)) := do
+  let ordersTable : Table := {
+    name := "saga_orders"
+    key := 1
+    columns := [{ name := "id", ty := .text }, { name := "state", ty := .text }] }
+  let mem ← Db.Memory.Database.new
+  let appProg : Db.Program (String × String) Unit := {
+    schema := [liveQueue.table, ordersTable]
+    handler := {
+      ids := 1
+      txnAt := fun c (orderId, work) => do
+        discard <| Db.Txn.upsert ordersTable [.text orderId, .text "charging"]
+        discard <| liveQueue.enqueue (c.id 0) orderId work 0 } }
+  let .ok appCalls ← (Db.Store.start mem appProg).block
+    | return [("jobs worker onFinish: starts app store", false)]
+  discard <| (appCalls.call ("ord-ok", "charge-ok")).block
+  discard <| (appCalls.call ("ord-abort", "charge-abort")).block
+  let onFinish (_ctx : Handler.Ctx 0) (job : Job String) (v : Verdict) : Txn Unit := do
+    match v with
+    | .ok =>
+      if job.work == "charge-abort" then
+        .abort "simulated saga constraint failure"
+      else
+        discard <| Db.Txn.upsert ordersTable [.text job.key, .text "paid"]
+    | .retry _ | .fatal _ => pure ()
+  let ranCount ← IO.mkRef 0
+  let perform (_run : Run) (_deadline_ms : Nat) (_work : String) : Async (Option Bool) := do
+    ranCount.modify (· + 1)
+    return some true
+  let sagaCfg : Worker.Config Bool := { liveConfig with finish_max := ⟨1, by decide⟩ }
+  let .ok worker ← (Db.Worker.startOnStoreWith mem sagaCfg liveQueue 0 onFinish perform
+      (extraSchema := [ordersTable]) (poll_ms := 30)).block
+    | return [("jobs worker onFinish: starts worker with onFinish", false)]
+  -- Wait until both jobs have been attempted at least once.
+  for _ in [0:100] do
+    if (← ranCount.get) ≥ 2 then break
+    IO.sleep 20
+  IO.sleep 60
+  (worker.stop).block
+  let checkProg : Db.Program Unit (Option (Job String) × Option (Job String) × Option Row × Option Row) := {
+    schema := [liveQueue.table, ordersTable]
+    handler := {
+      txn := fun () => do
+        let jOk ← liveQueue.find "ord-ok"
+        let jAb ← liveQueue.find "ord-abort"
+        let oOk ← Db.Txn.get ordersTable [.text "ord-ok"]
+        let oAb ← Db.Txn.get ordersTable [.text "ord-abort"]
+        return (jOk, jAb, oOk, oAb) } }
+  let .ok checker ← (Db.Store.start mem checkProg).block
+    | return [("jobs worker onFinish: starts checker", false)]
+  let res ← (checker.call ()).block
+  let atomicOk := match res with
+    | .committed (some jOk, some jAb, some [_, .text "paid"], some [_, .text "charging"]) =>
+      jOk.status == .done && jAb.status == .pending
+    | _ => false
+  return [
+    ("jobs worker: atomic onFinish commits domain update with job .done and rolls back job on abort",
+      atomicOk) ]
+
 def live : IO (List (String × Bool)) := do
-  return (← overHttp.block) ++ (← onPostgres)
+  return (← overHttp.block) ++ (← stopDrainsTasks) ++ (← onFinishAtomicSaga) ++ (← onPostgres)
 
 end LanesTests.Worker

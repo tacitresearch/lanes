@@ -10,12 +10,14 @@ public import Lanes.Web.IO.Router
 public import Lanes.Web.IO.Store
 
 /-!
-WebSockets directly on `Cores.serveDispatch`: per-connection state `S` stays thread-local on the
-socket's owning core, cross-core and external pushes go through bounded per-core inboxes woken by
-`serveDispatch`'s pipes (`answers_max`), and pub/sub routing goes through `Http.Hub`.
-`App.websocket` serves standalone WebSockets + HTTP; `App.routerWebsocket` serves a typed
-`Http.Router`, `EdgeRoute`s, Live Routes, and WebSockets together over one `Started` store on one
-port.
+WebSockets directly on `Cores.serveDispatch`:
+- Per-connection state `S` stays thread-local on the socket's owning core.
+- Zero `:websocket` colon-header smuggling: upstream messages flow via typed `Behind.onUpgrade`
+  (`Upgrade.Incoming`), and outbound pushes flow via typed `Place.push` (`Upgrade.Push`).
+- Per-core bounded per-socket mailboxes (`Hub.Mailboxes`) isolate slow consumers so overflowing
+  one socket never blocks or drops messages for innocent neighbors on the same topic.
+- `App.websocket` serves standalone WebSockets + HTTP; `App.routerWebsocket` serves a typed
+  `Http.Router`, `EdgeRoute`s, push-on-notify Live Routes, and WebSockets together on one port.
 -/
 
 public section
@@ -30,84 +32,112 @@ structure Options where
   hub : Option Hub := none
   /-- Bounds for the hub created when `hub` is `none`. -/
   hubConfig : Hub.Config := {}
-  /-- Maximum queued cross-core/hub pushes per core before overflowing sockets are broken. -/
+  /-- Maximum total queued cross-core/hub pushes per core (each socket is independently bounded
+  by `hubConfig.mailbox_max` so slow consumers cannot starve neighbors). -/
   answers_max : Nat := 65536
   /-- Handler for non-WebSocket HTTP requests (used by `App.websocket`). -/
   http : Request → Response := fun _ => .text "not found\n" 404
   /-- Called once before the cores start with the live `Hub`. -/
   onStart : Hub → BaseIO Unit := fun _ => pure ()
 
-private def postTo (inboxes : Array (IO.Ref (Array (ReqId × Response))))
-    (lost : Array (IO.Ref (Std.HashSet ReqId))) (wakes : Array (BaseIO Unit))
-    (answers_max : Nat) (id : ReqId) (response : Response) : BaseIO Unit := do
-  let c := Cores.coreOf id
-  let (some box, some ids, some wake) := (inboxes[c]?, lost[c]?, wakes[c]?) | return
-  let ok ← box.modifyGet fun q =>
-    if q.size < answers_max then (true, q.push (id, response)) else (false, q)
-  if ok then
-    wake
-  else
-    discard <| ids.modifyGet fun l =>
-      if l.size < answers_max then (true, l.insert id) else (false, l)
-    wake
+private def messageToPush : Message → Upgrade.Push
+  | .text s => .text s
+  | .binary b => .binary b
 
-private def runActions {Q : Type} (hub : Hub) (post : ReqId → Response → BaseIO Unit)
+private def postTo (mailboxes : Array (IO.Ref (Hub.Mailboxes ReqId Upgrade.Push)))
+    (counts : Array (IO.Ref Nat)) (wakes : Array (BaseIO Unit))
+    (mailbox_max answers_max : Nat) (id : ReqId) (payload : Upgrade.Push) :
+    BaseIO Hub.EnqueueResult := do
+  let c := Cores.coreOf id
+  let (some mb, some cnt, some wake) := (mailboxes[c]?, counts[c]?, wakes[c]?) | return .full
+  let total ← cnt.get
+  let res ← mb.modifyGet fun m =>
+    if total < answers_max then m.push mailbox_max id payload
+    else (.full, { m with overflowed := m.overflowed.insert id })
+  match res with
+  | .enqueued => cnt.modify (· + 1)
+  | .full => pure ()
+  wake
+  return res
+
+private def runActions {Q : Type} (hub : Hub) (post : ReqId → Upgrade.Push → BaseIO Hub.EnqueueResult)
     (runCall : ReqId → Q → BaseIO Unit) (socket : ReqId) (actions : List (Action Q)) :
     BaseIO Unit := do
   for a in actions do
     match a with
-    | .send m => post socket m.toResponse
-    | .close code reason => post socket (WebSocket.close code reason)
+    | .send m => discard <| post socket (messageToPush m)
+    | .close code reason => discard <| post socket (.close code reason)
     | .subscribe topic => discard <| hub.subscribe topic socket
     | .unsubscribe topic => hub.unsubscribe topic socket
     | .publish topic m => discard <| hub.publish topic m
     | .publishOthers topic m => discard <| hub.publishOthers topic socket m
     | .call q => runCall socket q
 
-private def handleInput {S Q A : Type} (handler : Handler S Q A) (hub : Hub)
+private def handleOpen {S Q A : Type} (handler : Handler S Q A) (hub : Hub)
     (place : Cores.Place) (states : IO.Ref (Std.HashMap ReqId S))
-    (post : ReqId → Response → BaseIO Unit) (runCall : ReqId → Q → BaseIO Unit)
+    (post : ReqId → Upgrade.Push → BaseIO Hub.EnqueueResult) (runCall : ReqId → Q → BaseIO Unit)
     (id : ReqId) (request : Request) : BaseIO Unit := do
-  match msg? request with
-  | some (.message socket _ m) =>
+  match handler.onOpen id request with
+  | .ok opened =>
+    states.modify (·.insert id opened.state)
+    place.answer (id, accept opened.protocol)
+    runActions hub post runCall id opened.actions
+  | .error response =>
+    place.answer (id, response)
+
+private def handleUpgrade {S Q A : Type} (handler : Handler S Q A) (hub : Hub)
+    (states : IO.Ref (Std.HashMap ReqId S))
+    (mine : Option (IO.Ref (Hub.Mailboxes ReqId Upgrade.Push)))
+    (post : ReqId → Upgrade.Push → BaseIO Hub.EnqueueResult) (runCall : ReqId → Q → BaseIO Unit)
+    (socket : ReqId) (msg : Upgrade.Incoming) (reply : Response → BaseIO Unit) : BaseIO Unit := do
+  match msg with
+  | .text s =>
     match (← states.get)[socket]? with
-    | none => place.answer (id, .text "no such socket\n" 400)
-    | some s =>
-      match handler.onMessage socket s m with
+    | none => reply (.text "no such socket\n" 400)
+    | some st =>
+      match handler.onMessage socket st (.text s) with
       | .ok (s', actions) =>
         states.modify (·.insert socket s')
-        place.answer (id, .taken)
+        reply .taken
         runActions hub post runCall socket actions
       | .error response =>
         -- 503 tells Session.answered to retry after poll_ms (reserved for backpressure); a handler
         -- refusal must close the socket rather than spinning forever.
         let resp := if response.status == 503 then { response with status := 500 } else response
-        place.answer (id, resp)
-  | some (.closed socket code) =>
+        reply resp
+  | .binary b =>
+    match (← states.get)[socket]? with
+    | none => reply (.text "no such socket\n" 400)
+    | some st =>
+      match handler.onMessage socket st (.binary b) with
+      | .ok (s', actions) =>
+        states.modify (·.insert socket s')
+        reply .taken
+        runActions hub post runCall socket actions
+      | .error response =>
+        let resp := if response.status == 503 then { response with status := 500 } else response
+        reply resp
+  | .closed code =>
     if let some s := (← states.get)[socket]? then
       runActions hub post runCall socket (handler.onClose socket s code)
     states.modify (·.erase socket)
     hub.leave socket
-    place.answer (id, .taken)
-  | none =>
-    match handler.onOpen id request with
-    | .ok opened =>
-      states.modify (·.insert id opened.state)
-      place.answer (id, accept opened.protocol)
-      runActions hub post runCall id opened.actions
-    | .error response =>
-      place.answer (id, response)
+    if let some mb := mine then mb.modify (·.remove socket)
+    reply .taken
 
-private def drainInbox (place : Cores.Place)
-    (mine : Option (IO.Ref (Array (ReqId × Response))))
-    (mineLost : Option (IO.Ref (Std.HashSet ReqId))) : BaseIO Bool := do
-  let lostIds ← match mineLost with
-    | some ids => ids.modifyGet fun l => (l.toList, ∅)
-    | none => pure []
-  if let some box := mine then
-    let items ← box.modifyGet fun q => (q, #[])
-    for a in items do place.answer a
-  for id in lostIds do place.lost id
+private def drainMailboxes (place : Cores.Place)
+    (mine : Option (IO.Ref (Hub.Mailboxes ReqId Upgrade.Push)))
+    (mineCount : Option (IO.Ref Nat)) : BaseIO Bool := do
+  if let some mb := mine then
+    let (batches, overflowed) ← mb.modifyGet fun m =>
+      let (bs, ov, m') := m.drain
+      ((bs, ov), m')
+    if let some cnt := mineCount then cnt.set 0
+    for (sockId, msgs) in batches do
+      for payload in msgs do
+        place.push sockId payload
+    for sockId in overflowed do
+      place.lost sockId
   return false
 
 private def checkUpgrade (policy : OriginPolicy) (r : Request) :
@@ -126,12 +156,10 @@ private def checkUpgrade (policy : OriginPolicy) (r : Request) :
 private def wsDispatch {S Q A : Type} (handler : Handler S Q A)
     (http : Request → Response) : Cores.Dispatch (ReqId × Request) where
   decode id r :=
-    if handler.wants r && (msg? r).isNone then
+    if handler.wants r then
       match checkUpgrade handler.origin r with
       | .error resp => .error resp
       | .ok () => .ok (id, r)
-    else if (msg? r).isSome then
-      .ok (id, r)
     else
       .error (http r)
 
@@ -143,21 +171,23 @@ private def serveStandalone {S : Type} (handler : Handler S Empty Empty)
   let running ← try
     serveDispatch (wsDispatch handler opts.http) (config := config)
         (upgrade := some handler.server.upgrade) fun wakes => do
-      let inboxes ← wakes.mapM fun _ => IO.mkRef (#[] : Array (ReqId × Response))
-      let lost ← wakes.mapM fun _ => IO.mkRef (∅ : Std.HashSet ReqId)
-      let post := postTo inboxes lost wakes opts.answers_max
-      hub.attach post
+      let mailboxes ← wakes.mapM fun _ =>
+        IO.mkRef (Hub.Mailboxes.empty : Hub.Mailboxes ReqId Upgrade.Push)
+      let counts ← wakes.mapM fun _ => IO.mkRef (0 : Nat)
+      let post := postTo mailboxes counts wakes hub.config.mailbox_max opts.answers_max
+      hub.attach wakes.size post
       opts.onStart hub
       return fun place => do
         let states ← IO.mkRef ({} : Std.HashMap ReqId S)
-        let mine := inboxes[place.index]?
-        let mineLost := lost[place.index]?
+        let mine := mailboxes[place.index]?
+        let mineCount := counts[place.index]?
         return {
           forward := fun (id, req) => do
-            handleInput handler hub place states post (fun _ e => Empty.elim e) id req
+            handleOpen handler hub place states post (fun _ e => Empty.elim e) id req
             return true
+          onUpgrade := handleUpgrade handler hub states mine post (fun _ e => Empty.elim e)
           ready := fun _ _ => pure ()
-          turn := drainInbox place mine mineLost
+          turn := drainMailboxes place mine mineCount
           tick := pure ()
           wakeAt := pure none
           stop := pure ()
@@ -170,12 +200,10 @@ private def serveStandalone {S : Type} (handler : Handler S Empty Empty)
 private def routerWsDispatch {U S Q A : Type} (handler : Handler S Q A) (router : Router U Q A)
     (hasLive : Bool) : Cores.Dispatch ((ReqId × Request) ⊕ (ReqId × Request)) where
   decode id r :=
-    if handler.wants r && (msg? r).isNone then
+    if handler.wants r then
       match checkUpgrade (handler.origin.resolve router.auth.origin) r with
       | .error resp => .error resp
       | .ok () => .ok (.inr (id, r))
-    else if (msg? r).isSome then
-      .ok (.inr (id, r))
     else
       match (routerDispatch router hasLive).decode id r with
       | .ok x => .ok (.inl x)
@@ -199,12 +227,14 @@ private def serveWithRouter {U S Q A : Type} [DecidableEq Q] [DecidableEq A] {p 
       stopLive liveRunner
       throw e
   let launch (backend : Cores.Backend Q A) (cfg : ServerConfig) : IO Running :=
-    serveDispatch (routerWsDispatch handler router liveRunner.isSome) (config := cfg)
-        (upgrade := some handler.server.upgrade) fun wakes => do
-      let inboxes ← wakes.mapM fun _ => IO.mkRef (#[] : Array (ReqId × Response))
-      let lost ← wakes.mapM fun _ => IO.mkRef (∅ : Std.HashSet ReqId)
-      let post := postTo inboxes lost wakes wsOpts.answers_max
-      hub.attach post
+    serveDispatchWith (routerWsDispatch handler router liveRunner.isSome) (config := cfg)
+        (upgrade := some handler.server.upgrade) fun wakes wakeStream => do
+      if let some runner := liveRunner then runner.attachWake wakeStream
+      let mailboxes ← wakes.mapM fun _ =>
+        IO.mkRef (Hub.Mailboxes.empty : Hub.Mailboxes ReqId Upgrade.Push)
+      let counts ← wakes.mapM fun _ => IO.mkRef (0 : Nat)
+      let post := postTo mailboxes counts wakes hub.config.mailbox_max wsOpts.answers_max
+      hub.attach wakes.size post
       wsOpts.onStart hub
       return fun place => do
         let states ← IO.mkRef ({} : Std.HashMap ReqId S)
@@ -218,12 +248,8 @@ private def serveWithRouter {U S Q A : Type} [DecidableEq Q] [DecidableEq A] {p 
           let callId ← nextCall.modifyGet fun n => (n, n + 1)
           wsCalls.modify (·.insert callId socket)
           drv.call { id := callId, request := q }
-        let seat : Cores.Seat A := {
-          index := place.index
-          cores := place.cores
-          watch := place.watch
-          close := place.close
-          reply := fun r => do
+        let seat := place.toSeat
+          (reply := fun r => do
             match ← wsCalls.modifyGet fun m => (m[r.id]?, m.erase r.id) with
             | some socket =>
               if let some s := (← states.get)[socket]? then
@@ -232,39 +258,34 @@ private def serveWithRouter {U S Q A : Type} [DecidableEq Q] [DecidableEq A] {p 
                 runActions hub post runCall socket actions
             | none =>
               if let some render ← pending.modifyGet fun m => (m[r.id]?, m.erase r.id) then
-                place.answer (r.id, render r.result)
-          watched := fun r => do
-            if let some k ← waits.modifyGet fun m => (m[r.id]?, m.erase r.id) then k r.result
-          now_ms := place.now_ms
-          wall_ms := place.wall_ms
-          offload := place.offload
-        }
+                place.answer (r.id, render r.result))
+          (watched := fun r => do
+            if let some k ← waits.modifyGet fun m => (m[r.id]?, m.erase r.id) then k r.result)
         let driver ← backend seat
         driverRef.set (some driver)
         if liveRunner.isSome && driver.watch.isNone then
           throw (.userError "live routes need a store whose driver on a loop watches (`Cores.Driver.watch`)")
-        let mine := inboxes[place.index]?
-        let mineLost := lost[place.index]?
+        let mine := mailboxes[place.index]?
+        let mineCount := counts[place.index]?
         return {
           forward := fun input => do
             match input with
-            | .inl (id, req) => forwardRouterRequest router place driver pending id req
-            | .inr (id, req) => handleInput handler hub place states post runCall id req
+            | .inl (id, req) => forwardRouterRequest p.live router place driver pending waits liveRunner id req
+            | .inr (id, req) => handleOpen handler hub place states post runCall id req
             return true
+          onUpgrade := handleUpgrade handler hub states mine post runCall
           ready := driver.ready
-          turn := drainInbox place mine mineLost
+          turn := drainMailboxes place mine mineCount
           tick := driver.tick
           wakeAt := driver.wakeAt
           stop := do
             pending.set {}
             waits.set {}
             driver.stop
-          read := fun request =>
-            if handler.wants request || (msg? request).isSome then none
-            else readRouterLive p.live router place driver pending waits liveRunner request
-          onExpire := fun id => do
+          cancel := fun id => do
             pending.modify (·.erase id)
             waits.modify (·.erase id)
+            driver.cancel id
         }
   let startCores : IO Running := do
     let count ← Cores.count config

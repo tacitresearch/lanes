@@ -174,14 +174,24 @@ namespace Session
 
 variable (cfg : Config)
 
-/-- `payload` as frames of at most `cap` bytes: one, or fragments of a message. -/
-def fragments (cap : Nat) (op : Opcode) (payload : ByteArray) : ByteArray :=
-  if _h : payload.size ≤ max 1 cap then encode { opcode := op, payload }
+/-- Linear chunk builder appending encoded frames into `acc` from offset `pos` (eliminates O(N²/cap)
+suffix copies). -/
+def fragmentsGo (step : Nat) (hstep : 0 < step) (payload : ByteArray) (pos : Nat) (op : Opcode)
+    (acc : ByteArray) : ByteArray :=
+  if _h : payload.size - pos ≤ step then
+    acc ++ encode { opcode := op, payload := payload.extract pos payload.size }
   else
-    encode { fin := false, opcode := op, payload := payload.extract 0 (max 1 cap) }
-      ++ fragments cap .continuation (payload.extract (max 1 cap) payload.size)
-termination_by payload.size
-decreasing_by simp only [ByteArray.size_extract]; omega
+    let next := pos + step
+    let chunk := encode { fin := false, opcode := op, payload := payload.extract pos next }
+    fragmentsGo step hstep payload next .continuation (acc ++ chunk)
+termination_by payload.size - pos
+decreasing_by omega
+
+/-- `payload` as frames of at most `cap` bytes: one, or fragments of a message, built in O(N) time. -/
+def fragments (cap : Nat) (op : Opcode) (payload : ByteArray) : ByteArray :=
+  let step := max 1 cap
+  if payload.size ≤ step then encode { opcode := op, payload }
+  else fragmentsGo step (by omega) payload 0 op .empty
 
 /-- The headers of the answer to the head that go out with the `101`: not those the handshake
 writes, nor any the reader would not keep. -/
@@ -225,12 +235,15 @@ def framed : Message → ByteArray
   | .text t => fragments cfg.cap .text t.toUTF8
   | .binary b => fragments cfg.cap .binary b
 
-/-- A message the system sends, unless the peer is too slow to take what is waiting. -/
+/-- A message the system sends, unless the peer is too slow to take what is waiting.
+Evaluates `framed cfg m` once. -/
 def sendMessage (m : Message) (s : Session) : Session :=
   if !s.live then s
-  else if s.outbox.size + (framed cfg m).size ≤ cfg.outbox_max then
-    { s with outbox := s.outbox ++ framed cfg m }
-  else failWith policyViolation { s with outbox := .empty }
+  else
+    let bytes := framed cfg m
+    if s.outbox.size + bytes.size ≤ cfg.outbox_max then
+      { s with outbox := s.outbox ++ bytes }
+    else failWith policyViolation { s with outbox := .empty }
 
 /-- What `Conn.receive` asks, kept. Messages accumulate in reverse and append once (`O(n)`), and
 outgoing control frames are bounded by `cfg.outbox_max`. -/
@@ -276,6 +289,15 @@ def pushed (now_ms : Nat) (r : Response) (s : Session) : Session :=
   | some (.close code reason) => closeWith now_ms code reason s
   | none => closeWith now_ms internalError "" s
 
+/-- Apply a typed push payload directly without colon-header decoding. -/
+def pushTyped (now_ms : Nat) (p : Http.Upgrade.Push) (s : Session) : Session :=
+  match p with
+  | .text t => sendMessage cfg (.text t) s
+  | .binary b => sendMessage cfg (.binary b) s
+  | .close code reason =>
+    if validCode code then closeWith now_ms code reason s
+    else closeWith now_ms internalError "" s
+
 /-- What time does: the peer's close not come, the peer too quiet, or due a ping. -/
 def tick (now_ms : Nat) (s : Session) : Session :=
   if !s.attached || s.ended.isSome then s
@@ -285,6 +307,11 @@ def tick (now_ms : Nat) (s : Session) : Session :=
       && s.outbox.size + 2 ≤ cfg.outbox_max then
     { s with outbox := s.outbox ++ Conn.frameBytes .ping .empty, pinged := true }
   else s
+
+def askToIncoming : Ask → Http.Upgrade.Incoming
+  | .message (.text s) => .text s
+  | .message (.binary b) => .binary b
+  | .closed code => .closed code
 
 /-- Hand the system the next request, if none is with it: a message received, or, once the
 socket has ended and every message is handed on, that it has ended. -/
@@ -304,6 +331,23 @@ def offer (now_ms : Nat) (s : Session) : Session × List Http.Upgrade.Action :=
         [.submit s.index ((Ask.closed code).request s.head s.index)])
     | [], none => (s, [])
 
+/-- Typed counterpart to `offer`: emits `Upgrade.Action.deliver` directly with zero colon headers. -/
+def offerTyped (now_ms : Nat) (s : Session) : Session × List Http.Upgrade.Action :=
+  match s.asked with
+  | some (k, ask) =>
+    if s.again.any (· ≤ now_ms) then ({ s with again := none }, [.deliver k (askToIncoming ask)])
+    else (s, [])
+  | none =>
+    match s.inbox, s.ended with
+    | m :: rest, _ =>
+      ({ s with inbox := rest, asked := some (s.index, .message m), index := s.index + 1 },
+        [.deliver s.index (askToIncoming (.message m))])
+    | [], some code =>
+      if s.told then (s, [])
+      else ({ s with asked := some (s.index, .closed code), index := s.index + 1 },
+        [.deliver s.index (askToIncoming (.closed code))])
+    | [], none => (s, [])
+
 /-- Write what is waiting, if no write is; once the socket has ended, write it all and close. -/
 def flush (s : Session) : Session × List Http.Upgrade.Action :=
   if s.shut then (s, [])
@@ -316,6 +360,11 @@ def flush (s : Session) : Session × List Http.Upgrade.Action :=
 
 def advance (now_ms : Nat) (s : Session) : Session × List Http.Upgrade.Action :=
   let (s, asks) := offer now_ms s
+  let (s, writes) := flush s
+  (s, asks ++ writes)
+
+def advanceTyped (now_ms : Nat) (s : Session) : Session × List Http.Upgrade.Action :=
+  let (s, asks) := offerTyped now_ms s
   let (s, writes) := flush s
   (s, asks ++ writes)
 
@@ -334,6 +383,25 @@ def step (now_ms : Nat) (s : Session) : Http.Upgrade.Event → Session × List H
   | .stop => advance now_ms (closeWith now_ms goingAway "" { s with stopping := true })
   | .answered index r => advance now_ms (answered cfg now_ms index r s)
   | .pushed r => advance now_ms (pushed cfg now_ms r s)
+  | .push p => advance now_ms (pushTyped cfg now_ms p s)
+
+/-- Typed session step used by `Server.upgrade`: emits `Upgrade.Action.deliver` and accepts
+`Upgrade.Event.push` with zero colon-header encoding. -/
+def stepTyped (now_ms : Nat) (s : Session) : Http.Upgrade.Event → Session × List Http.Upgrade.Action
+  | .attached rest =>
+    if s.attached || s.shut then (s, [])
+    else
+      let (s', actions) :=
+        advanceTyped now_ms (receive cfg now_ms rest { s with attached := true, heard_ms := now_ms, writing := true })
+      (s', .write s.hello :: actions)
+  | .received bytes => advanceTyped now_ms (receive cfg now_ms bytes s)
+  | .ended | .broken => advanceTyped now_ms { s with ended := s.ended <|> some 1006 }
+  | .sent => advanceTyped now_ms { s with writing := false }
+  | .tick => advanceTyped now_ms (tick cfg now_ms s)
+  | .stop => advanceTyped now_ms (closeWith now_ms goingAway "" { s with stopping := true })
+  | .answered index r => advanceTyped now_ms (answered cfg now_ms index r s)
+  | .pushed r => advanceTyped now_ms (pushed cfg now_ms r s)
+  | .push p => advanceTyped now_ms (pushTyped cfg now_ms p s)
 
 def wantsInput (s : Session) : Bool :=
   s.attached && s.ended.isNone && s.inbox.isEmpty && s.outbox.size ≤ cfg.outbox_max
@@ -365,7 +433,7 @@ def Server.upgrade (ws : Server) : Http.Upgrade where
   wants := ws.wants
   State := Session
   start := Session.start ws.config
-  step := Session.step ws.config
+  step := Session.stepTyped ws.config
   wantsInput := Session.wantsInput ws.config
   room _ := ws.config.read_max
   wakeAt := Session.wakeAt ws.config

@@ -668,13 +668,13 @@ where
                   .ok (some s!"ws:{me.user.1}")
                 else .ok none
               onMessage := fun tag msg =>
-                match msg with
-                | .text "count" =>
-                  [.query 10 (fun (us, _) => .ok us.length) fun
-                    | .ok n => [.text s!"{tag}:count={n}"]
-                    | .error e => [.text e]]
-                | .text "sub" => [.subscribe "room:1", .send (.text "subscribed")]
-                | _ => [.send (.text "echo")] } ] }
+                (tag, match msg with
+                  | .text "count" =>
+                    [.query 10 (fun (us, _) => .ok us.length) fun
+                      | .ok n => [.text s!"{tag}:count={n}"]
+                      | .error e => [.text e]]
+                  | .text "sub" => [.subscribe "room:1", .send (.text "subscribed")]
+                  | _ => [.send (.text "echo")]) } ] }
       let apiSub : SubRouter qFn _ String := {
         prefixSegs := ["api"]
         auth := {
@@ -859,6 +859,63 @@ where
           && rlOther.status == 200 && rlRefilled.status == 200),
       ("effect router: unified RouteEff, mounted SubRouters, checkDb revocation, AuthZ, CORS, RateLimit, and first-class WS with Gate.Pending",
         effScenarioOk),
+      ("effect router: extensible Ext functor, O(1)-RAM StreamSource pull streaming, and stateful WsEndpoint with onDisconnect",
+        let effExOk : Bool :=
+          let extSub : Effect.SubRouterEx (fun α => Unit → α) (fun α => Unit → α) (fun α => String → α) Unit := {
+            endpoints := [
+              Effect.EndpointEx.eff "ext-echo" (.get (.seg "ext")) { csrf := false, securityHeaders := false }
+                fun () () _ => do
+                  let v ← Effect.RouteEffEx.runExt (fun prefixStr => prefixStr ++ ":ok")
+                  return Response.text v 200,
+              Effect.EndpointEx.eff "pull" (.get (.seg "pull")) { csrf := false, securityHeaders := false }
+                fun () () _ =>
+                  Effect.RouteEffEx.streamPullResp 200 [("content-type", "text/plain")] {
+                    State := Nat
+                    init := 0
+                    step := fun n =>
+                      if n < 3 then
+                        .ext (fun p => s!"{p}{n};") fun s => .yield s.toUTF8 (n + 1)
+                      else .done },
+              Effect.EndpointEx.eff "ws-state" (.get (.seg "ws-state")) { csrf := false, securityHeaders := false }
+                fun () () _ =>
+                  Effect.RouteEffEx.wsUpgrade (S := Nat) {
+                    origin := .allowAny
+                    onConnect := fun () => some 10
+                    onMessage := fun count msg =>
+                      match msg with
+                      | .text "inc" => (count + 1, [.send (.text s!"n={count + 1}")])
+                      | _ => (count, [.send (.text s!"n={count}")])
+                    onDisconnect := fun finalCount =>
+                      [.publish "audit" (.text s!"bye:{finalCount}")] }
+            ]
+          }
+          let extRouter : Effect.EffectRouterEx (fun α => Unit → α) (fun α => Unit → α) (fun α => String → α) :=
+            { endpoints := extSub.mount }
+          let lb : Effect.LoopbackEx (fun α => Unit → α) (fun α => Unit → α) (fun α => String → α) Unit := {
+            router := extRouter
+            runQuery := fun _ _ q => .ok (q ())
+            runCmd := fun _ _ _ c => .ok (c (), (), 0)
+            runExt := fun op => op "redis"
+            db := () }
+          let (_, rExt) := lb.send { method := .get, path := ["ext"] }
+          let (_, rPull) := lb.send { method := .get, path := ["pull"] }
+          let wsOk := match lb.openWs { method := .get, path := ["ws-state"] } with
+            | .error _ => false
+            | .ok (lb1, s0) =>
+              let (lb2, s1) := lb1.sendWsMessage s0 (.text "inc")
+              let (lb3, s2) := lb2.sendWsMessage s1 (.text "inc")
+              let (_, s3) := lb3.closeWs s2 1000 "done"
+              let msgsOk := match s2.sent with
+                | [.text "n=11", .text "n=12"] => true
+                | _ => false
+              let discOk := match s3.published with
+                | [("audit", .text "bye:12")] => true
+                | _ => false
+              msgsOk && discOk
+          rExt.status == 200 && bodyText rExt == "redis:ok"
+            && rPull.status == 200 && bodyText rPull == "redis0;redis1;redis2;"
+            && wsOk
+        effExOk),
       ("static: .wasm/.pdf/.mp4/.avif MIME types, Range 206/416, Last-Modified/If-Modified-Since 304, and Accept-Encoding negotiation",
         staticMimeOk
           && stFull.status == 200 && stFull.header? "content-type" == some "application/wasm"

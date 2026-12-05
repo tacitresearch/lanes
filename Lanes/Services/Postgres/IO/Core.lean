@@ -744,6 +744,33 @@ def stop (core : Core Q A) : BaseIO Unit := do
   core.opening.set []
   core.pool.set {}
 
+/-- Cancel an in-flight call (`reqId`) on Gate `504` timeout (#323): drop queued retries, expire
+pool waiters for `reqId`, and fire an out-of-band PostgreSQL `CancelRequest` for any connection
+currently executing a query on behalf of `reqId`. -/
+def cancel (core : Core Q A) (reqId : ReqId) : BaseIO Unit := do
+  core.retries.modify fun retries => retries.filter fun (_, item) =>
+    match item with
+    | .start c _ | .draw c _ | .undrawn c _ | .result c _ _ => c.id != reqId
+    | .attempt job | .ended job _ => job.call.id != reqId
+    | .pool _ => true
+  let waiting := (← core.clients.get).fold (init := ([] : List Nat)) fun acc client (want, _) =>
+    let matchesReq := match want with
+      | .ids c _ => c.id == reqId
+      | .attempt job _ _ => job.call.id == reqId
+      | .prune => false
+    if matchesReq then client :: acc else acc
+  for client in waiting do
+    core.push (.pool (.expire client))
+  let active := (← core.lines.get).fold (init := ([] : List (Line Q A))) fun acc _ line =>
+    let matchesReq := match line.use with
+      | .ids c _ _ => c.id == reqId
+      | .attempt job _ _ => job.call.id == reqId
+      | .idle | .prune _ => false
+    if line.wire.opened && matchesReq then line :: acc else acc
+  for line in active do
+    core.fireCancel line
+  unless waiting.isEmpty do core.drain
+
 end Core
 
 def lookup (name : String) : BaseIO (Option ByteArray) := lookupHost name
@@ -781,6 +808,7 @@ def Driver.backend {Q A : Type} (st : Driver Q A) (_target : Target := .name st.
     return {
       call := core.call
       watch := some core.watch
+      cancel := core.cancel
       ready := fun socket flags => do
         core.ready socket flags
         core.drain

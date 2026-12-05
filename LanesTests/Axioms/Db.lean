@@ -611,6 +611,9 @@ import Lanes.Web.JobsJson
 /-- info: 'Lanes.Db.Jobs.Contract.decided_attempted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Jobs.Contract.decided_attempted
 
+/-- info: 'Lanes.Db.Jobs.Queue.finishWith_abort' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.finishWith_abort
+
 -- Lanes.Db.TableMap
 /-- info: 'Lanes.Db.TableMap.get_upsert' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.TableMap.get_upsert

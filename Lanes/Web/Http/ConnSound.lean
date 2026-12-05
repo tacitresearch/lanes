@@ -251,7 +251,7 @@ theorem step_of
     (hadvance : ∀ c, P c (advance cfg now c).1 (advance cfg now c).2)
     (hstay : ∀ c, P c c [])
     (hreceive : ∀ c bytes, c.closed = false → c.reading = true → bytes.size ≤ room cfg c →
-      P c (receive bytes c) [])
+      P c (receive cfg bytes c) [])
     (hanswer : ∀ c seq r, P c (answer seq r c) [])
     (hexpire : ∀ c, P c (expire cfg now c) [])
     (hquiet : ∀ c, P c (quiet c) c.abortInflow)
@@ -898,13 +898,20 @@ theorem step_buffer (now : Nat) (c : Conn) (e : Event) (h : Bounded cfg c) :
     intro c bytes _ _ hroom h
     obtain ⟨h₁, h₂⟩ := h
     unfold room at hroom
-    have key : (receive bytes c).buffer.size = c.buffer.size - c.pos + bytes.size := by
-      unfold receive
-      split
-      · rename_i h0
-        simp [h0]
-      · simp
-    exact ⟨by simp [receive], by rw [key]; omega⟩
+    unfold receive
+    dsimp only
+    by_cases hcomp : (c.pos > 0 && (c.pos * 2 ≥ c.buffer.size || c.buffer.size + bytes.size > cfg.limits.message_max)) = true
+    · simp only [hcomp, ↓reduceIte]
+      refine ⟨Nat.zero_le _, ?_⟩
+      simp only [ByteArray.size_append, ByteArray.size_extract]
+      omega
+    · simp only [hcomp, Bool.false_eq_true, ↓reduceIte]
+      simp only [Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq, not_and, not_or] at hcomp
+      refine ⟨by simp only [ByteArray.size_append]; omega, ?_⟩
+      simp only [ByteArray.size_append]
+      by_cases hp : 0 < c.pos
+      · have hle := (hcomp hp).2; omega
+      · omega
   case answer =>
     intro c seq r h
     obtain ⟨slots, e, -⟩ := answer_eq seq r c
@@ -1649,22 +1656,21 @@ theorem flushSwitch_same (c : Conn) : Same c (flushSwitch c).1 := by
   all_goals simp_all [Same]
 
 theorem receive_remembers (bytes : ByteArray) (c : Conn) (h : Remembers cfg c) :
-    Remembers cfg (receive bytes c) := by
-  by_cases hp : c.pos = 0
+    Remembers cfg (receive cfg bytes c) := by
+  by_cases hcomp : (c.pos > 0 && (c.pos * 2 ≥ c.buffer.size || c.buffer.size + bytes.size > cfg.limits.message_max)) = true
+  · exact remembers_start (by simp [receive, hcomp])
   · obtain ⟨h₁, h₂⟩ := h
-    refine ⟨by simpa [receive, hp] using h₁, ?_⟩
-    simp only [receive, hp, ↓reduceIte]
+    refine ⟨by simpa [receive, hcomp] using h₁, ?_⟩
+    simp only [receive, hcomp, Bool.false_eq_true, ↓reduceIte]
     split at h₂
-    · have := h₂.append bytes
-      rwa [hp] at this
+    · exact h₂.append bytes
     · obtain ⟨head, start, hr, hf, he, hk⟩ := h₂
       refine ⟨head, start, fun tail => ?_, hf, he, hk.append bytes⟩
       have := hr (bytes ++ tail)
       rw [← ByteArray.append_assoc] at this
-      exact ⟨by rw [← hp]; exact this.1,
+      exact ⟨this.1,
         Eq.trans (b := streamHead? cfg { c with buffer := c.buffer ++ bytes ++ tail })
-          (streamHead?_congr rfl hp.symm) this.2⟩
-  · exact remembers_start (by simp [receive, hp])
+          (streamHead?_congr rfl rfl) this.2⟩
 
 /-- What a connection remembers of the request it is reading stays true of its bytes. -/
 theorem step_remembers (now : Nat) (c : Conn) (e : Event) (h : Remembers cfg c) :
@@ -2223,6 +2229,26 @@ theorem Count.admit_le {n : Count} {connections_max : Nat} (h : n.count ≤ conn
 theorem Count.admit_stopping {n : Count} (h : n.stopping = true) (connections_max : Nat) :
     (n.admit connections_max).1 = false := by
   simp [Count.admit, h]
+
+/-- Waking a front stream preserves the buffer bound invariant. -/
+theorem wakeStream_bounded (c : Conn) (h : Bounded cfg c) : Bounded cfg c.wakeStream := by
+  unfold wakeStream
+  cases c.slots with
+  | nil => exact h
+  | cons s rest =>
+    cases s with
+    | stream o => dsimp only; split <;> exact h
+    | _ => exact h
+
+/-- Waking a front stream preserves what the connection remembers of its input buffer. -/
+theorem wakeStream_remembers (c : Conn) (h : Remembers cfg c) : Remembers cfg c.wakeStream := by
+  unfold wakeStream
+  cases c.slots with
+  | nil => exact h
+  | cons s rest =>
+    cases s with
+    | stream o => dsimp only; split <;> exact h
+    | _ => exact h
 
 end Lanes.Http.Conn
 

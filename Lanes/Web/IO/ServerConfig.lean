@@ -47,12 +47,10 @@ structure ServerConfig where
   arrive : Option (Request → IO (Except Response Request)) := none
   /-- The requests `arrive` is run for; the rest enter at once. -/
   arrives : Request → Bool := fun _ => true
-  /-- The threads that run the calls' work, shared by the cores; `0` is as many as the
-  cores. Work that is cheap wants one, since idle threads contend for the queue: with work that
-  does nothing, 1 thread served 8 times the requests of 32 on 32 cores (`bench/README.md`). Work
-  that waits on the network or takes much CPU (a password hash) runs on no more threads than
-  this. -/
-  offloadThreads : Nat := 1
+  /-- The threads that run the calls' work, shared by the cores; `0` (default) scales lazily on
+  demand up to `max 4 cores` so blocking auth/HTTP work never head-of-line stalls cheap work
+  while idle threads do not contend on the queue (`JobQueue`). -/
+  offloadThreads : Nat := 0
   /-- How long a connection with nothing in flight is kept open for the next request.
   Default 65 s sits above AWS ALB / Cloudflare 60 s keep-alive to prevent half-closed races. -/
   idle_ms : Nat := 65000
@@ -62,9 +60,12 @@ structure ServerConfig where
   system in pieces, and the answer may open a response whose parts the system gives one at a
   time. -/
   streams : Option (Request → Bool) := none
-  /-- A pull of a request that streams that this answers is answered so, and the
-  system is not asked (`Stream.pull`); one it answers `none` enters the system. -/
+  /-- Legacy pull hook taking a tagged `Request` (kept for existing tests). Prefer `onPull`. -/
   pulled : Option (Request → BaseIO (Option Response)) := none
+  /-- Typed pull hook `(head, headId, index, after) → Option Response` without colon-header encoding. -/
+  onPull : Option (Request → Nat → Nat → Option String → BaseIO (Option Response)) := none
+  /-- Called immediately when a streamed response closes or its client disconnects (`headId`). -/
+  onStreamClose : Option (Nat → BaseIO Unit) := none
   piece_max : Nat := 65536
   streamBody_max : Nat := 1099511627776
   part_max : Nat := 1048576
@@ -79,19 +80,30 @@ structure ServerConfig where
   tick_ms : Nat := 25
   /-- The server's threads (`Lanes/Web/IO/Cores.lean`), each on a CPU of its own
   with the connections the acceptor gave it. `0`: as many as the CPUs the process may use
-  (`Cores.count`). Each core has an equal share of the gate's `maxPending`, at least one. -/
+  (`Cores.count`). -/
   cores : Nat := 0
-  /-- The gate's bounds. -/
+  /-- The gate's bounds. On high-core machines, each core receives at least
+  `min gate.maxPending gateMinPerCore` slots so dividing `1024 / 64` does not starve cores. -/
   gate : GateConfig := {}
-  /-- The bounds of the reads, the requests a view answers from the state and live queries: how
-  long one waits for the cores' peek or the store before it is answered `504`, and how many may
-  wait at once. -/
-  reads : GateConfig := {}
+  /-- Minimum per-core gate slots (capped by `gate.maxPending`) on high-core machines. -/
+  gateMinPerCore : Nat := 64
+  /-- Use per-core `SO_REUSEPORT` listening sockets when supported (Linux/macOS); gracefully
+  falls back to the single-listener `Acceptor` thread on Windows (`wepoll`). -/
+  reusePort : Bool := false
+  /-- Bounded non-blocking access-log ring buffer capacity flushed by a background thread so slow
+  stdout/stderr never stalls event-loop cores. -/
+  logRing_max : Nat := 4096
   /-- Metrics, health and the access log, answered and written by the server: all off by
   default (`Lanes/Web/IO/Ops.lean`). -/
   ops : OpsConfig := {}
   /-- Serve TLS with this certificate and key; with none, connections are in the clear. -/
   tls : Option TlsConfig := none
+
+/-- Per-core gate `maxPending` budget: divides `maxPending` across `cores` with a floor of
+`gateMinPerCore` (never exceeding `maxPending` itself, and at least 1 when `maxPending > 0`). -/
+def ServerConfig.perCoreMaxPending (config : ServerConfig) (cores : Nat) : Nat :=
+  if config.gate.maxPending == 0 then 0
+  else min config.gate.maxPending (max (max 1 config.gateMinPerCore) (config.gate.maxPending / max 1 cores))
 
 def ServerConfig.conn (config : ServerConfig) (upgrades : Option (Request → Bool)) :
     Conn.Config where
