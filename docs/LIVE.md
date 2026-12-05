@@ -26,19 +26,19 @@ def program : Program Req Answer :=
     live := fun | .read _ => true | _ => false
     liveTables := ["notes"] }
 
-Http.serve (.store started bridge { live := { keys := [⟨1, Hmac.Key.of key⟩] } })
+Http.serve (.router started router (opts := { live := { keys := [⟨1, Hmac.Key.of key⟩] } }))
 ```
 
 - A request is a live route's query when `Program.live` says so. Its response carries a token.
 - A live query that reads a table not in `liveTables` fails at the store.
-- `App.Store.live.keys` are `Auth.Signer`s, a key under an id: the first signs the tokens, and a
-  token is verified with the key of the id it names. A program with live tables refuses to start with no
-  key, on a store with no `Calls.watch` (SQLite, hot rows, a store of one's own), or on one that
-  announces nothing.
-- A live query is served on the core's loop like any other read: the relay decodes each request
-  once prepared, and one `Program.live` names runs on the core's driver (`Cores.Driver.watch`),
-  whose reply the relay answers with its token (`Live.Runner.watching`). The script is answered
-  there too.
+- `App.Store.live.keys` are `Auth.Signer`s, a key under an id: the first encrypts and
+  authenticates new tokens, and a token is decrypted and verified with the key of the id it names.
+  A program with live tables refuses to start with no key, on a store with no `Calls.watch`
+  (SQLite, a store of one's own), or on one that announces nothing.
+- A live query is served on the core's loop like any other read: the router dispatches each
+  request on the core, and one `Program.live` names runs on the core's driver
+  (`Cores.Driver.watch`), whose reply is finalized with its token (`Http.finishLive`). The script
+  is answered there too.
 
 ## A live route's response
 
@@ -50,30 +50,35 @@ The response to a live query carries three headers:
 | `lanes-live` | the watch's token |
 | `lanes-rewatch` | `1` or `0` |
 
-- The token is the route as fetched, the version and the spans read, signed with the server's
-  first key for `token_s` (a day). One past `token_max` (480 bytes) is not given: the response
-  has no `lanes-live` and no `lanes-rewatch`, and the client stops watching the route.
+- The token holds the route as fetched, the version and the spans read, encrypted and
+  authenticated with `Auth.box` under the server's first key for `token_s` (a day). If
+  fine-grained spans would exceed `token_max` (480 bytes), `Live.Watch.token` coarsens them to
+  table-level ranges (`Live.coarsen`); only if even the coarsened token passes `token_max` is no
+  token given, in which case the response has no `lanes-live` and no `lanes-rewatch`, and the
+  client stops watching the route.
 - A client fetching the route again sends the token it watches it under in `lanes-watching`.
   `lanes-rewatch` is `0` when that token is of the same route and its spans cover what the
   response read, so the stream need not be opened again; else `1`.
 - A span covers a key that it holds or whose cells its conditions admit, and a range whose every
   condition is one of its own. Then every commit that touches what the response read touches
   the watch (`Lanes.Http.Live.covered_touches`). A range whose bounds moved is watched again.
-- A token is signed, not encrypted. When `Live.Opts.sessionOf` is configured (as `Http.App.router`
-  wires from the router's session), the caller's session identity is mixed into the token's HMAC
-  so a leaked token cannot be replayed by another session; when `sessionOf` returns `""` (public
-  routes), the token is a bearer credential until it expires. Whoever reads it, in a log of the
-  stream's URL for instance, can still decode the keys and bounds the route read.
+- A token is encrypted and authenticated with `Auth.box` (ChaCha20-Poly1305 AEAD), so its payload
+  (route, version, and read spans) cannot be decoded from a log of the stream's URL. When
+  `Live.Options.sessionOf` is configured (as `Http.App.router` wires automatically from the
+  router's session), the caller's session identity is bound as associated data so a leaked token
+  cannot be replayed by another session, and open streams re-check both session identity and token
+  expiry on each pull. When `sessionOf` returns `""` (public routes), the token is a bearer
+  credential until it expires, though its payload remains encrypted.
 
 ## The stream
 
 `GET /_lanes/live?w=<token>&w=<token>…` opens a stream of events (Server-Sent Events). The
 watches ride on the URL, so any instance behind a load balancer can take the stream.
 
-- At most `tokens_max` (16) tokens. More, or a token the server's keys did not sign or that has
-  expired, is answered with one `denied` event and no watch, never a stream cut short. Sixteen
-  tokens at `token_max` fit the 8,192 bytes of a request line, Lanes' default and nginx's
-  (`Lanes.Http.Live.stream_fits`).
+- At most `tokens_max` (16) tokens. More, or a token that does not decrypt and verify under the
+  server's keys or that has expired, is answered with one `denied` event and no watch, never a
+  stream cut short. Sixteen tokens at `token_max` fit the 8,192 bytes of a request line, Lanes'
+  default and nginx's (`Lanes.Http.Live.stream_fits`).
 - A watch the runner's full inbox cannot take ends the stream as `busy`, and the client opens
   another.
 - Each event's id is `conn:n`, the connection and the event's number on it.

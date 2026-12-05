@@ -21,9 +21,9 @@ through the workflow.
   requests (`StdHello.lean`).
 - `std-unlimited`: `std` with no limit of requests per connection.
 - `lanes`: `Lanes.Http.App.respond` answering each request with `hello\n`, on one loop (`LanesHello.lean`).
-- `lanes-handler`: `Http.App.store` on `Postgres.Database` with a handler whose transaction has no operation
+- `lanes-handler`: `Http.App.router` on `Postgres.Database` with a handler whose transaction has no operation
   (`LanesDb.lean`). It is the path of the database servers with nothing sent to PostgreSQL, on
-  loops (`Http.Cores.serveRelay`), `CORES` of them.
+  loops (`Http.Cores.serveDispatch`), `CORES` of them.
 - `lanes-handler-arrive`: `lanes-handler` with an `arrive` that does nothing, run off the core's
   thread for every request, on `OFFLOAD` threads (1, the default, or as many as the cores when 0): the
   cost of work in IO before a request. On the bench machine (64 CPUs, 32 cores for the server),
@@ -44,12 +44,12 @@ through the workflow.
 The database servers answer each request with one transaction on PostgreSQL at `SERIALIZABLE`.
 `run.sh` runs them when they are named, and starts a PostgreSQL for them.
 
-- `lanes-db-read`: `Http.App.store`, on loops (`CORES` of them), and one `get` of
+- `lanes-db-read`: `Http.App.router`, on loops (`CORES` of them), and one `get` of
   the connection's own row (`LanesDb.lean`).
 - `lanes-db-write`: a `get` and an `upsert` of the connection's own row.
 - `lanes-db-contend`: `lanes-db-write` with one row for every connection.
 - `lanes-db-read-live`: `lanes-db-read` as a live route (`docs/LIVE.md`): each read also reads
-  its snapshot and signs a token, on the core's loop.
+  its snapshot and encrypts a watch token, on the core's loop.
 - `lanes-db-write-live`: `lanes-db-write` on a live table: each write also inserts a row of its
   changes before `COMMIT` (`Live.announcement`), and the instance reads them every 50 ms. Run at
   several connection counts, it is the cost of announcing at those write rates.
@@ -82,8 +82,8 @@ What the database servers share:
 
 What the Lanes servers are given:
 
-- `CORES` is 0 by default, as many loops as the process has CPUs. `servers.sh` reads it, `K`
-  and `SPIN` from the environment.
+- `CORES` is 0 by default, as many loops as the process has CPUs. `servers.sh` reads it from the
+  environment.
 - The database application has no `queries`, no `counts` and no access log (`LanesDb.lean`).
 - `lanes*` run whatever `Lanes.Http.serve` is on the commit
   measured.
@@ -102,19 +102,12 @@ What the Lanes servers are given:
 
 The servers `hot-<impl>-<workload>` measure ways of serving writes to a few rows (issue #533).
 Each request adds one to a key's counter and answers its new value, at `SERIALIZABLE`
-(`LanesHot.lean`, and `/hot/` in `go/db/main.go`). `HOT_IMPLS` and `HOT_WORKLOADS` of
-`servers.sh` list them.
+(`/hot/` in `go/db/main.go`). `HOT_IMPLS` and `HOT_WORKLOADS` of `servers.sh` list the active Go
+targets; the earlier Lean hot-row prototypes (`benchHot`) were removed when hot-row lanes were
+pruned, while their historical results remain in the Results section below.
 
-- `loops`: the handler on loops, a `get` and an `upsert`. `tune` and `tunewide` are it with 20
-  attempts, the longest wait 200 ms and 1,000 ms.
-- `offload`: the same handler on loops, each call on an offload thread (`Http.Cores.offloaded`).
-- `lane`: so too, a lane a key: same-key requests of a process run one call at a time.
-  `batchN` runs up to N queued requests in one transaction, each request's operations in turn;
-  `mergeN` runs them as one `get` and one `upsert`.
-- `inc`: one statement, `UPDATE … SET value = value + n … RETURNING`, a transaction of its own,
-  `SERIALIZABLE` by the role's `default_transaction_isolation`; a reply that says another
-  isolation fails the request. `inclane` is it in a lane, `incbatchN` with batches.
-- `go`, `golaneN`, `goinc`, `goincbatchN`: the same in Go, a lane batching by merging.
+- `go`, `golaneN`, `goinc`, `goincbatchN`: Go implementations on `net/http` + pgx, with optional
+  per-key lane batching (`golaneN`) and single-statement `UPDATE … RETURNING` (`goinc`, `goincbatchN`).
 - Workloads: `one` key; `eight`, drawn uniformly for each request; `zipf`, 1,024 keys drawn by
   Zipf's law of exponent 1.1; `apart`, each connection its own key. The load generator draws
   `{key}` (`-keys`, `-zipf`).

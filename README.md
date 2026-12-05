@@ -146,18 +146,20 @@ In short:
   - `Db.Memory` meets the store contract (`Memory.keeps`), and `Db.invariant` lifts any
     per-transaction invariant to every run of the store model (including retries, restarts, and
     lost `COMMIT`s).
-  - Outbox jobs satisfy at-least-once delivery (`JobContract.worker_atLeastOnce`), multi-worker
-    lease mutual exclusion (`Worker.two_workers_mutex`), live-route bounded recheck liveness
+  - Outbox jobs satisfy at-least-once delivery under fairness and steady store/clock assumptions
+    (`Jobs.Contract.worker_atLeastOnce`), multi-worker lease mutual exclusion
+    (`Worker.two_workers_mutex`), live-route bounded recheck liveness
     (`Live.recheck_notifies_within_interval`), and contiguous sequenced tables
     (`Sequenced.wp_sequence_contiguous`).
   - `Lanes.Html` escaping and URL scheme sanitization (`Html.lex_render`, `Html.safeUrl_scheme`)
     prevent markup injection and `javascript:`/`data:` URLs.
   - Typed routes and `Http.Router` guards round-trip and enforce body limits, auth, and CSRF
-    (`Route.match?_link`, `Router.guard_requires_auth`, `Router.guard_csrf`).
-  - HTTP wire parsing, gate admission (`Gate.step_bounded`), offload scheduling, OAuth state
-    single-use (`Used.accepted_once`), signed tokens/cookies, WebSocket framing, bounded pub/sub
-    `Http.Hub`, and model-checker safety & liveness completeness (`Check.SearchSound`,
-    `Check.LassoSound`).
+    (`Route.match?_link`, `Router.guard_maxBody`, `Router.guard_requires_auth`,
+    `Router.guard_enforces_csrf`).
+  - HTTP wire parsing, gate admission (`Gate.admit_bounded`, `Gate.receive_bounded`,
+    `Gate.expire_bounded`), offload scheduling, OAuth state single-use (`Used.accepted_once`),
+    signed and encrypted tokens/cookies, WebSocket framing, bounded pub/sub `Http.Hub`, and
+    model-checker safety & liveness completeness (`Check.system_sound`, `Check.live_sound`).
 - **Model-checked:** Example workflows, migrations, and multi-client interleavings on bounded
   instances (`FindDb`, `FindMigration`, `Check.Search`).
 - **Tested & fuzzed against oracles:** Protocol parsers and service models are tested against
@@ -169,14 +171,20 @@ In short:
 
 ## Performance
 
-On the same 32-core Linux machine, one Lanes process served **151,778 database reads/s on 13.6
-cores** where Go (`net/http` + `pgxpool`) served **127,810 reads/s on 25.1 cores** (~2× less CPU
-per request). `bench/README.md` has the methodology, settings, and full numbers.
+On a 64-vCPU Linux machine (32 CPUs pinned to the server, 16 to PostgreSQL 16.15, 16 to the load
+generator, 256 connections, pool of 64), one Lanes process on 32 loops (`lanes-db-read`) served
+**122,933 database reads/s on 11.0 cores** (89.3 µs server CPU/req; 127,164 reads/s at 64
+connections) where Go (`net/http` + `pgxpool`, `go-db-read`) served **130,396 reads/s on 25.1
+cores** (192.3 µs/req, ~2.2× more server CPU per request). On `SERIALIZABLE` writes
+(`lanes-db-write`), Lanes served **32,024 writes/s on 4.2 cores** (132.5 µs/req) against Go's
+**32,552 writes/s on 8.1 cores** (249.9 µs/req), and with no database operations (`lanes-handler`)
+**1,330,566 req/s** at 256 connections (23.8 µs/req) against Go's **418,808 req/s** (50.8 µs/req).
+`bench/README.md` has the methodology, settings, and full numbers.
 
 ## Examples
 
 `examples/README.md` lists every example. The flagship is `examples/rookery`, a multi-user
-social network for browsers (HTML + htmx + live timeline) and bots (JSON API + bearer tokens) on
+social network for browsers (HTML forms + `live.js` live timeline) and bots (JSON API + bearer tokens) on
 PostgreSQL, with Argon2id passwords, CSRF protection, rate limits, and proved invariants:
 
 ```bash
