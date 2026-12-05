@@ -115,7 +115,8 @@ def ask (q : Nat) : Event sig := .output (.ask q)
 
 def tell (q t : Nat) : Event sig := .input (.time q t)
 
-def tests : List (String × Bool) :=
+set_option compiler.extract_closed false in
+def tests (_ : Unit) : List (String × Bool) :=
   let buggy := checkWall false
   let fixed := checkWall true
   let monotonic := checkMonotonic false

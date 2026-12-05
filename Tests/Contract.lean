@@ -450,7 +450,8 @@ theorem stamped_keeps (lifetime : Lifetime) : Keeps lifetime stamp {} (stamped 7
     · rw [stamped_other _ _ h0 h1]
       exact ⟨_, _, .start⟩
 
-def tests : List (String × Bool) :=
+set_option compiler.extract_closed false in
+def tests (_ : Unit) : List (String × Bool) :=
   let one := fun part => (kept .durable (lives [part]), kept .process (lives [part]))
   let both := fun parts => (kept .durable (lives parts), kept .process (lives parts))
   let all := (true, true)

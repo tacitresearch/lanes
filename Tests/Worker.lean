@@ -742,23 +742,58 @@ def stepTests : List (String × Bool) :=
         && (storeCalls (stepAll c afterFull [answer 1 (.claimed none)]).2).isEmpty) ]
 
 set_option compiler.extract_closed false in
+def pureTasks : List (Unit → List (String × Bool)) :=
+  [ fun _ => transactionTests ++ stepTests,
+    fun _ =>
+      let r := collide ()
+      [(s!"two workers: with one salt their claims collide and no attempt is made by both "
+          ++ s!"({r.states} states)", r.ok && r.witnesses.length == 3)],
+    fun _ =>
+      let r := apart ()
+      [(s!"two workers: with two salts each claims another job and no claim finds its job taken "
+          ++ s!"({r.states} states)", r.ok && r.witnesses.length == 2)],
+    fun _ =>
+      let r := again ()
+      [(s!"two workers: a job whose lease ran out is attempted again, under a new lease "
+          ++ s!"({r.states} states)", r.ok && r.witnesses.length == 1)],
+    fun _ =>
+      let r := held ()
+      [(s!"worker: a claim holds its place until it is answered, and every job the store answered "
+          ++ s!"as claimed is attempted ({r.states} states)", r.ok && r.witnesses.length == 2)],
+    fun _ =>
+      let r := failed ()
+      [(s!"worker: a batch of answers the store failed is kept and written again "
+          ++ s!"({r.states} states)", r.ok && r.witnesses.length == 2)],
+    fun _ =>
+      let r := scheduledNoCrash ()
+      [(s!"worker: a schedule takes effect once at each run, its second run under another key, "
+          ++ s!"with answers lost and no crash ({r.states} states)", r.ok && r.witnesses.length == 2)],
+    fun _ =>
+      let r := scheduledCrashNoLoss ()
+      [(s!"worker: the same with a crash and a restart and no answer lost: a run attempted again "
+          ++ s!"after a crash is under its key ({r.states} states)", r.ok && r.witnesses.length == 4)],
+    fun _ =>
+      let plain := check [0, 200] ["a"] false 1 1
+      [(s!"worker: only jobs that committed are attempted, each under its key once at the service, "
+          ++ s!"a job done was taken; with a crash and a restart ({plain.states} states)",
+        plain.ok && plain.witnesses.length == 2)],
+    fun _ =>
+      let lost := check [0, 200] ["a"] true 0 0 1000 [retried, notCounted]
+      [(s!"worker: the same when the store loses answers and lost commits take effect late, and a "
+          ++ s!"batch whose result is unknown is written again ({lost.states} states)",
+        lost.ok && lost.witnesses.length == 3)],
+    fun _ =>
+      let r := batched ()
+      [(s!"worker: the answers of two attempts are recorded in one transaction ({r.states} states)",
+        r.ok && r.witnesses.length == 3)],
+    fun _ =>
+      let r := late ()
+      [(s!"worker: a batch not answered in time is written again, and the second record is not "
+          ++ s!"counted ({r.states} states)", r.ok && r.witnesses.length == 3)] ]
+
+set_option compiler.extract_closed false in
 def tests (_ : Unit) : List (String × Bool) :=
-  let batched := batched ()
-  let late := late ()
-  let plain := check [0, 200] ["a"] false 1 1
-  let lost := check [0, 200] ["a"] true 0 0 1000 [retried, notCounted]
-  transactionTests ++ twoWorkerTests () ++ placeTests () ++ stepTests ++
-  [ (s!"worker: only jobs that committed are attempted, each under its key once at the service, "
-        ++ s!"a job done was taken; with a crash and a restart ({plain.states} states)",
-      plain.ok && plain.witnesses.length == 2),
-    (s!"worker: the same when the store loses answers and lost commits take effect late, and a "
-        ++ s!"batch whose result is unknown is written again ({lost.states} states)",
-      lost.ok && lost.witnesses.length == 3),
-    (s!"worker: the answers of two attempts are recorded in one transaction ({batched.states} states)",
-      batched.ok && batched.witnesses.length == 3),
-    (s!"worker: a batch not answered in time is written again, and the second record is not "
-        ++ s!"counted ({late.states} states)",
-      late.ok && late.witnesses.length == 3) ]
+  (pureTasks.map Task.spawn).flatMap Task.get
 
 /-! ## An attempt over HTTP -/
 

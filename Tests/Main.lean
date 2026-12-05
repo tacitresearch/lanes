@@ -174,29 +174,41 @@ def live : IO (List (String × Bool)) := do
 set_option compiler.extract_closed false in
 -- A function, as are the checks it calls, so that a binary that imports their modules does not run them as it starts.
 def pure (_ : Unit) : List (String × Bool) :=
-  Tests.Json.tests ++ Tests.Html.tests ++ Tests.Router.tests
-    ++ Tests.GatePending.tests
-    ++ Tests.Clock.tests ++ Tests.HttpClient.tests () ++ Tests.Tls.tests
-    ++ Tests.Signature.tests ++ Tests.OAuth.tests ()
-    ++ Tests.Derive.tests ++ Tests.TypedDb.pureTests ++ Tests.DbCheck.tests () ++ Tests.Lasso.tests
-    ++ Tests.Adversarial.tests ++ Tests.StoreParity.tests
-    ++ Tests.Accept.tests ++ Tests.Offload.tests () ++ Tests.Footprint.tests ++ Tests.Sequenced.tests () ++ Tests.LiveWatch.tests () ++ Tests.LiveServe.tests ++ Tests.PostgresLiveStore.tests ++ Tests.Channel.tests ++ Tests.Dial.tests
-    ++ Tests.Crypto.tests ++ Tests.Aead.tests ++ Tests.Hkdf.tests
-    ++ Tests.Wycheproof.tests ++ Tests.Environment.tests ++ Tests.Signal.tests ++ Tests.Auth.tests
-    ++ Tests.Log.tests ++ Tests.FormData.tests
-    ++ Tests.ReadRequest.tests ++ Tests.Oracle.unitTests ++ Tests.Redis.Resp.tests ++ Tests.Redis.Client.tests ++ Tests.Redis.Model.tests
-    ++ Tests.HttpConn.tests ++ Tests.WebSocket.tests
-    ++ Tests.Worker.tests () ++ Tests.JobContract.tests () ++ Tests.Outside.tests ++ Tests.Postgres.vectorTests
-    ++ Tests.Postgres.downgradeTests ++ Tests.Postgres.tlsTests ++ Tests.Postgres.endPointTests
-    ++ Tests.Postgres.replyTests
-    ++ Tests.PostgresSettings.tests ++ Tests.Db.tests ++ Tests.PostgresMigrations.tests ++ Tests.Contract.tests ++ Tests.Memory.tests ++ Tests.MemoryStore.tests
-    ++ Tests.PostgresCores.paths
-    ++ Tests.Find.tests ++ Tests.Todo.tests () ++ Tests.Migration.tests ++ Tests.ReadOnly.tests
-    ++ Tests.Ops.tests
-    ++ Tests.SigV4.tests ++ Tests.S3.tests ++ Tests.MultipartModel.tests ++ Tests.S3Upload.tests
-    ++ Tests.Testing.tests
-    ++ Tests.Cache.tests ++ Tests.WallClock.tests
-    ++ Checks.Refresh.tests () ++ Checks.Imds.unitTests ++ Checks.Imds.chainTests ++ Checks.Google.tests ++ Checks.GitHub.tests
+  let oauthTasks := Tests.OAuth.spawnModelChecks ()
+  let liveWatchTasks := Tests.LiveWatch.spawnChecks Tests.LiveWatch.scenarios
+  let work : List (Unit → List (String × Bool)) :=
+    [ Tests.HttpClient.tests, Tests.DbCheck.tests, Tests.Accept.tests, Tests.Offload.tests,
+      Tests.Sequenced.tests, Tests.Channel.tests, Tests.Crypto.tests, Tests.Outside.tests,
+      Tests.Contract.tests, Tests.WallClock.tests ]
+    ++ Tests.Worker.pureTasks ++ Tests.JobContract.pureTasks
+    ++ Tests.Todo.pureTasks ++ Checks.Refresh.pureTasks
+  let spawned := work.map Task.spawn
+  let unit :=
+    Tests.Json.tests ++ Tests.Html.tests ++ Tests.Router.tests
+      ++ Tests.GatePending.tests ++ Tests.Clock.tests ++ Tests.Tls.tests
+      ++ Tests.Signature.tests ++ Tests.OAuth.unitTests
+      ++ Tests.Derive.tests ++ Tests.TypedDb.pureTests ++ Tests.Lasso.tests
+      ++ Tests.Adversarial.tests ++ Tests.StoreParity.tests
+      ++ Tests.Footprint.tests ++ Tests.LiveWatch.unitTests ++ Tests.LiveServe.tests
+      ++ Tests.PostgresLiveStore.tests ++ Tests.Dial.tests
+      ++ Tests.Aead.tests ++ Tests.Hkdf.tests
+      ++ Tests.Wycheproof.tests ++ Tests.Environment.tests ++ Tests.Signal.tests ++ Tests.Auth.tests
+      ++ Tests.Log.tests ++ Tests.FormData.tests
+      ++ Tests.ReadRequest.tests ++ Tests.Oracle.unitTests ++ Tests.Redis.Resp.tests
+      ++ Tests.Redis.Client.tests ++ Tests.Redis.Model.tests
+      ++ Tests.HttpConn.tests ++ Tests.WebSocket.tests
+      ++ Tests.Postgres.vectorTests ++ Tests.Postgres.downgradeTests ++ Tests.Postgres.tlsTests
+      ++ Tests.Postgres.endPointTests ++ Tests.Postgres.replyTests
+      ++ Tests.PostgresSettings.tests ++ Tests.Db.tests ++ Tests.PostgresMigrations.tests
+      ++ Tests.Memory.tests ++ Tests.MemoryStore.tests
+      ++ Tests.PostgresCores.paths ++ Tests.Find.tests ++ Tests.Migration.tests ++ Tests.ReadOnly.tests
+      ++ Tests.Ops.tests ++ Tests.SigV4.tests ++ Tests.S3.tests ++ Tests.MultipartModel.tests
+      ++ Tests.S3Upload.tests ++ Tests.Testing.tests ++ Tests.Cache.tests
+      ++ Checks.Imds.unitTests ++ Checks.Imds.chainTests ++ Checks.Google.tests ++ Checks.GitHub.tests
+  unit
+    ++ Tests.OAuth.reportModelChecks oauthTasks.1.get oauthTasks.2.get
+    ++ Tests.LiveWatch.report "" (liveWatchTasks.map fun (name, t) => (name, t.get))
+    ++ spawned.flatMap Task.get
 
 def main (args : List String) : IO UInt32 := do
   let json := Lanes.Testing.wantsJson args

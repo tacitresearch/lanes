@@ -75,7 +75,8 @@ def exploreEnding : Nat → Ending → Bool × Nat
       let (ok', reached') := exploreEnding depth e'
       (ok && ok', reached ||| closedHow e event e' ||| reached')
 
-def tests : List (String × Bool) :=
+set_option compiler.extract_closed false in
+def tests (_ : Unit) : List (String × Bool) :=
   let (plainOk, _, plainAll) := exploreReading 6 { tls := false }
   let (tlsOk, short, tlsAll) := exploreReading 6 { tls := true }
   let (clearEnd, clearHow) := exploreEnding 7 { tls := false }

@@ -186,7 +186,8 @@ def recorded : List (Event paySig) :=
 
 def model := payOutside 2
 
-def tests : List (String × Bool) :=
+set_option compiler.extract_closed false in
+def tests (_ : Unit) : List (String × Bool) :=
   let keyed := check true [0]
   let crashing := check true [0] (maxCrashes := 1)
   let unkeyed := check false [0]
