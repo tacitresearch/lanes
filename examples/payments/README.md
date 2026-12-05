@@ -61,8 +61,9 @@ not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER
 
 ## How it works
 
-- `Shop/Domain.lean`: the tables, one transaction per request, and what the worker makes of an answer.
-  `Config.create` is the PaymentIntent of a charge, with the shop's name, the order and when
+- `Shop/Domain.lean`: the tables, outbox queue, and one pure transaction per request.
+- `Shop/Jobs.lean`: the outbox worker config, Stripe verdict classifier (`classify`), and store/world
+  wiring. `Config.create` is the PaymentIntent of a charge, with the shop's name, the order and when
   it was placed in its metadata. `Config.hook?` reads the charge back from a webhook's event,
   and reads nothing from a payment without the shop's name.
 - `Shop/Services/Stripe.lean`: example-local Stripe PaymentIntents client, webhook verifier, and

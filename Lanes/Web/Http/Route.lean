@@ -157,6 +157,10 @@ def patch (path : Path α) : Route α := ⟨.patch, path⟩
 def delete (path : Path α) : Route α := ⟨.delete, path⟩
 def options (path : Path α) : Route α := ⟨.options, path⟩
 
+/-- Prepend a fixed segment to a route so both matching and `link` carry the prefix. -/
+def pre (name : String) (r : Route α) (h : Segment.Clean name := by decide) : Route α :=
+  { r with path := Path.pre name r.path h }
+
 /-- The value a request carries for this route, if the route matches it entirely. -/
 def match? (r : Route α) (request : Request) : Option α :=
   if request.method = r.method then

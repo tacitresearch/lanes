@@ -498,6 +498,12 @@ import Lanes.Web.JobsJson
 /-- info: 'Lanes.Db.TableOf.every_of_all' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.TableOf.every_of_all
 
+/-- info: 'Lanes.Db.Preserves.and' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Preserves.and
+
+/-- info: 'Lanes.Db.Preserves.sum' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Preserves.sum
+
 -- Lanes.Db.Wp
 /-- info: 'Lanes.Db.Txn.wp_mapM_inv' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Txn.wp_mapM_inv

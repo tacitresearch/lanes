@@ -1,4 +1,5 @@
 import Chat.Serve
+import Lanes.Services.Postgres
 import Lanes.Testing
 
 /-!
@@ -137,13 +138,15 @@ def onPostgres : IO (List (String × Bool)) := do
   let client : Postgres.Client.Config :=
     { host, port := (portText.toNat?.getD 5432).toUInt16, sslmode := .disable,
       conn := { user := "lanes_trust", database := "lanes_test" } }
+  let ids : Postgres.Sql.Sequence := { name := "lines_ids", block := 64 }
+  let migrations ← Postgres.Typed.readMigrations "migrations"
   let some ch := Postgres.Listen.Channel.of? channel | return [("chat: the staged table's channel", false)]
-  let errors ← (Postgres.Typed.reset client messages.tables [migration.1] [ids]).block
+  let errors ← (Postgres.Typed.reset client messages.tables (migrations.map (·.1)) [ids]).block
   unless errors.isEmpty do return [(s!"chat: the tables are dropped: {errors}", false)]
   let stops ← IO.mkRef ([] : List (Std.Async.Async Unit))
   let start : IO (Option UInt16) := do
     let db : Postgres.Database :=
-      { pool := ← Postgres.Pool.new client, migrations := [migration], source := some (← Postgres.Typed.Source.new ids) }
+      { pool := ← Postgres.Pool.new client, migrations, source := some (← Postgres.Typed.Source.new ids) }
     let l ← Postgres.Listen.start { client, channel := ch, retry_ms := 200 }
     let .ok server ← (serve db [key] l.wait { port := 0, poll_ms := 20 } { wake_ms := 200 }).block
       | do l.stop.block; db.close.block; return none

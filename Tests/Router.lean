@@ -357,7 +357,56 @@ def tests : List (String × Bool) :=
       (run [("pw", "  s3cr3t  ")]).toOption == some "  s3cr3t  "
         && (run [("pw", " ")]).toOption == some " "
         && (run [("pw", "")] matches .error _)
-        && (run [] matches .error _)) ]
+        && (run [] matches .error _)),
+    ("compose: Program.combine + Handler.sum + Queries.sum + Router.mount run end-to-end through RouterLoopback",
+      let pLeft : Db.Program Unit Int64 := {
+        schema := [notes.table]
+        handler := { ids := 1, txnAt := fun c () => pure (c.id 0) }
+        kind := fun () => "left"
+        liveTables := ["notes"] }
+      let pRight : Db.Program Unit Nat := {
+        schema := [notes.table]
+        handler := { ids := 2, txnAt := fun _ () => (Db.Query.pure 7).txn }
+        queries := fun () => some ⟨Db.Query.pure 7, fun _ => rfl⟩
+        kind := fun () => "right"
+        live := fun () => true
+        liveTables := ["notes", "other"]
+        ordered := fun () => true }
+      let combined := pLeft.combine pRight
+      let rPing : Route Unit := .get (.seg "ping")
+      let rPrefixed := rPing.pre "v1"
+      let leftEp : Endpoint String Unit Int64 :=
+        Endpoint.txn (.post (.seg "id")) (fun () _ => .ok ((), fun n => Response.text s!"L:{n}" 200))
+          RoutePolicy.api
+      let rightEp : Endpoint String Unit Nat :=
+        Endpoint.queryAuth rPing (fun () _ me => .ok ((), fun n => Response.text s!"R:{me.user}:{n}" 200))
+          RoutePolicy.api
+      let baseRouter : Router String (Unit ⊕ Unit) (Int64 ⊕ Nat) := { auth := authScheme, endpoints := [] }
+      let mounted := baseRouter
+        |>.mount ["a"] [leftEp.mapLeft]
+        |>.mount ["b", "v1"] [rightEp.mapRight]
+        |>.mount ["assets"] [Endpoint.static [cssAsset]]
+      let lb0 := RouterLoopback.program mounted combined (now_ms := 1000)
+      let (lb1, resLeft) := lb0.send { method := .post, path := ["a", "id"] }
+      let (lb2, resUnauth) := lb1.send { method := .get, path := ["b", "v1", "ping"] }
+      let (lb3, resAuth) := lb2.send {
+        method := .get, path := ["b", "v1", "ping"]
+        headers := [("authorization", "Bearer bot-secret")] }
+      let (_, resAsset) := lb3.send { method := .get, path := ["assets", "static", "app.css"] }
+      combined.schema.length == 1
+        && combined.handler.ids == 2
+        && (combined.queries (.inl ())).isNone
+        && (combined.queries (.inr ())).isSome
+        && combined.kind (.inl ()) == "left" && combined.kind (.inr ()) == "right"
+        && !combined.live (.inl ()) && combined.live (.inr ())
+        && combined.liveTables == ["notes", "other"]
+        && !combined.ordered (.inl ()) && combined.ordered (.inr ())
+        && rPrefixed.link () == "/v1/ping"
+        && (rPrefixed.match? { method := .get, path := ["v1", "ping"] }).isSome
+        && resLeft.status == 200 && (bodyText resLeft).startsWith "L:"
+        && resUnauth.status == 303
+        && resAuth.status == 200 && bodyText resAuth == "R:bot:7"
+        && resAsset.status == 200 && bodyText resAsset == "body{color:#111}") ]
 
 def liveTests : IO (List (String × Bool)) := Lanes.block do
   let mem ← Db.Memory.Database.new (begin := some ⟨0, by decide⟩)
