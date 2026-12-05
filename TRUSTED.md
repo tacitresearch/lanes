@@ -214,7 +214,7 @@ Trusted of every C file (`native/`):
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 1425 lines\
+`Lanes/Web/IO/Cores.lean`, 1430 lines\
 `Lanes/Web/IO/Hub.lean`, 142 lines\
 `Lanes/Web/IO/WebSocket.lean`, 309 lines\
 `Lanes/Web/IO/ServerConfig.lean`, 136 lines\
@@ -324,7 +324,7 @@ Trusted of every C file (`native/`):
 ### Serving with a store
 
 `Lanes/Web/IO/Store.lean`, 135 lines\
-`Lanes/Web/IO/Router.lean`, 437 lines
+`Lanes/Web/IO/Router.lean`, 439 lines
 
 - **Trusted:** `Db.Calls.handler` runs each call the port reads on a task of its own and hands
   its result back as an input, once. A call that throws is answered unknown. `Http.App.router`
@@ -342,7 +342,7 @@ Trusted of every C file (`native/`):
 
 ### Live routes served
 
-`Lanes/Web/IO/Live.lean`, 319 lines\
+`Lanes/Web/IO/Live.lean`, 327 lines\
 `Lanes/Web/IO/live.js`, run by the browser, which `lanes lint` does not count
 
 - **Does:** One thread steps the live machine (`Db.Live.step`) on the inputs that wait in one
@@ -393,7 +393,7 @@ Trusted of every C file (`native/`):
 
 ### The store in memory
 
-`Lanes/Web/IO/Memory.lean`, 191 lines
+`Lanes/Web/IO/Memory.lean`, 190 lines
 
 - **Trusted:**
   - Each call and each start of a program is one `modifyGet` of the one reference, of
@@ -422,7 +422,7 @@ Trusted of every C file (`native/`):
 
 ### The worker of a jobs table
 
-`Lanes/Web/IO/Jobs.lean`, 139 lines
+`Lanes/Web/IO/Jobs.lean`, 140 lines
 
 - **Trusted:**
   - An attempt's answer, or `unknown` when it throws or gives none, is handed back with the
@@ -452,26 +452,29 @@ Trusted of every C file (`native/`):
 
 ### The sign-in's IO
 
-`Lanes/Web/IO/SignIn.lean`, 175 lines
+`Lanes/Web/IO/SignIn.lean`, 161 lines
 
 - **Trusted:**
   - It prints no secrets (only a startup warning if a shared `key` is set without `claimUsed`).
-  - It drops identity headers a client sent.
+  - When `secure = true`, `SignIn.start` rejects `http://` provider URLs so client secrets and
+    Bearer tokens are never sent in cleartext.
   - Its key (unless a shared `key` is configured) and the state of each sign-in begun are 32 random bytes.
   - It calls the URLs of the provider it was configured with.
-  - A callback's request enters only through `withIdentity`, without its query.
+  - Verified `OAuth.Identity` values are passed directly to `onIdentity` via `SignIn.routes`
+    (`Lanes/Web/IO/Router.lean`); no authorization code, token or client secret enters the system.
   - It gives each stage of `Lanes/Web/Auth/Callback.lean` what the stage before gave and the
     answer of the call it asked for, and decides nothing between them:
-    - `arrived` the provider's name, the states used as the callback arrives, and the time it
-      arrived;
-    - the token endpoint the form `arrived` gave, and `exchanged` its answer;
-    - `known` the ticket `arrived` gave, a fresh wall-clock time read after the token and key
+    - `claim` the provider's name, the states used as the callback arrives, and the wall-clock time
+      it arrived, atomically claiming the state locally (and via `claimUsed` when configured)
+      before contacting the provider's token endpoint;
+    - the token endpoint the form `claim` gave, and `exchanged` its answer;
+    - `known` the ticket `claim` gave, a fresh wall-clock time read after the token and key
       exchanges, the issuers `exchanged` named, and the keys `Keys.claim` and `Keys.put` gave
       under the provider's name;
     - the user API the URLs `Callback.next` names, in turn, until it names none, and `told`
       their answers;
-    - `done` the ticket `arrived` gave and a time read after the identity was known, followed by
-      `claimUsed` when configured so multi-instance deployments share replay protection.
+    - `finish` the ticket `claim` gave and a fresh wall-clock time read after the identity was
+      known.
   - The claim of a state and each decision on a provider's keys is one `modifyGet`.
   - A call that fails for a reason other than no answer from the provider is the server's
     `500`.
@@ -479,13 +482,13 @@ Trusted of every C file (`native/`):
   - Without a shared `key` and `claimUsed`, the key and the states used are in memory, and a
     restart refuses the callbacks of sign-ins begun before it.
 - **Not tested:** Two callbacks of one state at once, which only the `modifyGet` keeps apart; a
-  provider that does not answer; a fetch of the keys that fails while keys are held; a restart
-  between a sign-in's start and its callback. `LanesTests/OAuth.lean` runs the flow end to end
-  against a fake provider, one callback at a time.
+  fetch of the keys that fails while keys are held; a restart between a sign-in's start and its
+  callback. `LanesTests/OAuth.lean` runs the flow end to end against a fake provider, one callback
+  at a time.
 
 ### What the server tells its operators
 
-`Lanes/Web/IO/Ops.lean`, 136 lines
+`Lanes/Web/IO/Ops.lean`, 137 lines
 
 - **Trusted:** `front` answers an operator's request without handing it on, and hands every
   other request on unchanged. With nothing configured it returns what it was given, so a
@@ -539,12 +542,25 @@ Trusted of every C file (`native/`):
 - **Trusted:** `awaitStopSignal` returns at SIGTERM, SIGINT or the end of the action it was
   given. Then it stops both waiters, so a second signal ends the process.
 
+### Wall clock and randomness
+
+`Lanes/Lib/Time/IO/Clock.lean`, 45 lines\
+`Lanes/Lib/Crypto/Random.lean`, 34 lines
+
+- **Does:** `Clock.wallMs` and `Clock.wallS` read the OS wall clock and fail closed (`IO.userError`)
+  when the clock fails or returns a non-positive timestamp; `Clock.wallMsOrZero` is reserved for
+  non-security log timestamps. `Random` wraps `IO.getRandomBytes` into `randomBytes`, `randomNat`,
+  and `randomUInt64`.
+- **Trusted:** `Std.Time.Timestamp.now` reads the OS wall clock and `IO.getRandomBytes` reads the
+  OS CSPRNG.
+- **Tested:** `LanesTests/Clock.lean`.
+
 ### Writing log lines
 
-`Lanes/Runtime/IO/Log.lean`, 77 lines
+`Lanes/Runtime/IO/Log.lean`, 71 lines
 
-- **Trusted:** A line is written whole, with its newline. The clock read is the wall clock. A
-  write that fails is dropped.
+- **Trusted:** A line is written whole, with its newline. The clock read is the wall clock
+  (`Clock.wallMsOrZero`). A write that fails is dropped.
 
 ### The clock adapter's handler
 
@@ -648,7 +664,7 @@ Trusted of every C file (`native/`):
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/Db.lean`, 358 lines\
+`Lanes/Services/Postgres/IO/Db.lean`, 357 lines\
 `Lanes/Services/Postgres/IO/Core.lean`, 722 lines\
 `Lanes/Services/Postgres/IO/Database.lean`, 157 lines\
 `Lanes/Services/Postgres/IO/Migration.lean`, 52 lines
@@ -738,7 +754,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### SQLite as a store
 
-`Lanes/Services/Sqlite/IO/Database.lean`, 426 lines
+`Lanes/Services/Sqlite/IO/Database.lean`, 424 lines
 
 - **Does:** `Sqlite.Database`, the store an application's `main` gives a server for a `sqlite:`
   URL (`LanesTests/Sqlite/Todo.lean` chooses it so; what `lanes new` writes refuses it): its connections,

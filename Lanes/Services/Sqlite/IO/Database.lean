@@ -179,7 +179,7 @@ def attempts {A : Type} (db : Database) (query : Bool) (t : Txn A)
     counted a
     if let some r := Retry.next db.cfg.attempts_max n a then return r
     -- Not `IO.rand`: calls that conflicted draw at once, and its generator is not drawn atomically.
-    let jitter := (← IO.getRandomBytes 4).foldl (fun j b => 256 * j + b.toNat) 0
+    let jitter ← Random.randomNat 4
     Std.Async.sleep (.ofNat (Retry.backoff_ms db.cfg.backoff_ms db.cfg.backoffMax_ms n jitter))
   return .failed .unavailable
 
@@ -206,16 +206,14 @@ def draw (db : Database) (n : Nat) (fresh : Bool := false) : Async (Option Nat) 
 /-- A call's context at `now_ms`, of its first id and 8 random bytes; `none` if they could not be
 read. -/
 def contextAt (ids first now_ms : Nat) : BaseIO (Option (Handler.Ctx ids)) := do
-  match ← (IO.getRandomBytes 8).toBaseIO with
-  | .ok bytes =>
-    let seed := bytes.foldl (fun (s : UInt64) b => s <<< 8 ||| b.toUInt64) 0
-    return some (Ids.context { now_ms, seed } first ids)
+  match ← Random.randomUInt64.toBaseIO with
+  | .ok seed => return some (Ids.context { now_ms, seed } first ids)
   | .error _ => return none
 
 /-- A call's context; `none` if no ids could be drawn, or 8 random bytes could not be read. -/
 def context (db : Database) (ids : Nat) (fresh : Bool := false) : Async (Option (Handler.Ctx ids)) := do
   let some first ← db.draw ids fresh | return none
-  let ctx ← contextAt ids first (← Log.wallMs)
+  let ctx ← contextAt ids first (← Clock.wallMs)
   return ctx.map fun c => if fresh then { c with order := first } else c
 
 def call {Q A : Type} (db : Database) (p : Program Q A) (q : Q) : Async (Result A) := do
@@ -352,8 +350,8 @@ def attempts {B : Type} (core : Core A) (query : Bool) (t : Txn B) (counted : At
     match Retry.next core.db.cfg.attempts_max n a with
     | some r => done r
     | none =>
-      let jitter := match ← (IO.getRandomBytes 4).toBaseIO with
-        | .ok bytes => bytes.foldl (fun j b => 256 * j + b.toNat) 0
+      let jitter := match ← (Random.randomNat 4).toBaseIO with
+        | .ok j => j
         | .error _ => 0
       let cfg := core.db.cfg
       let due := (← core.seat.now_ms) + Retry.backoff_ms cfg.backoff_ms cfg.backoffMax_ms n jitter

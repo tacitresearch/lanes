@@ -1,0 +1,34 @@
+/-
+Copyright (c) 2026 The Lanes Authors. All rights reserved.
+Released under Apache 2.0 license as described in the file LICENSE.
+-/
+module
+
+/-!
+OS-backed cryptographic random bytes and unsigned integers, built on Lean's `IO.getRandomBytes`.
+-/
+
+public section
+
+namespace Lanes.Random
+
+/-- Read `size` bytes from the operating system's cryptographic random source. -/
+def randomBytes (size : USize) : IO ByteArray := IO.getRandomBytes size
+
+/-- Decode big-endian bytes as an unsigned `Nat`. -/
+def natOfBytes (bytes : ByteArray) : Nat :=
+  bytes.foldl (fun n b => 256 * n + b.toNat) 0
+
+/-- Decode big-endian bytes as a `UInt64`. -/
+def uint64OfBytes (bytes : ByteArray) : UInt64 :=
+  bytes.foldl (fun s b => s <<< 8 ||| b.toUInt64) 0
+
+/-- Read `bytes` random bytes and decode them as a big-endian `Nat`. -/
+def randomNat (bytes : USize) : IO Nat :=
+  return natOfBytes (← randomBytes bytes)
+
+/-- Read 8 random bytes and decode them as a `UInt64`. -/
+def randomUInt64 : IO UInt64 :=
+  return uint64OfBytes (← randomBytes 8)
+
+end Lanes.Random

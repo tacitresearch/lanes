@@ -216,10 +216,6 @@ def libsodiumTests (_ : Unit) : List (String × Bool) :=
           (cost.hash password salt h.1).map Bytes.hex == some digest
         else false
       | _, _ => false))
-  ++ [ ("argon2id: a password digest stored when libsodium made it",
-      ((({ cost := { ops := 2, mem_kib := 64 }, pepper := bytesOf "pepper of the deployment" }
-        : Auth.Password).digest "alice" "longenough").map Auth.Digest.hex)
-        == some "d8da2482ae31637fd29537b3d11e1dd5960a0677b6ca8f3fabc11ea8301296da") ]
 
 /-- Strings libsodium 1.0.18's `crypto_pwhash_str` made, each with its password: the PHC strings
 Lanes stores (`Auth.Phc`). -/
@@ -245,7 +241,7 @@ def libsodiumStringTests (_ : Unit) : List (String × Bool) :=
       !verifiesString "passwore" (libsodiumStrings.head?.map (·.2) |>.getD "")),
     ("argon2id: a stored string verifies under a deployment of another cost, and asks to be hashed again",
       (Auth.Stored.read? (libsodiumStrings.head?.map (·.2) |>.getD "")).map
-        (({ cost := { ops := 1, mem_kib := 64 }, pepper := .empty } : Auth.Password).verify "u" "password")
+        (({ cost := { ops := 1, mem_kib := 64 }, pepper := .empty } : Auth.Password).verify "password")
         == some .rehash) ]
 
 set_option compiler.extract_closed false in

@@ -100,11 +100,25 @@ def live : Async (List (String × Bool)) := do
     let t ← clock.now
     stamps := stamps ++ [t]
     events := events ++ [.input (.stamp id), .output (.ask id), .input (.time id t), .output (.stamped id t)]
+  let errFail ← (Lanes.Clock.checkWallMs (.error (IO.userError "clock failed"))).toBaseIO
+  let zeroFail ← (Lanes.Clock.checkWallMs (.ok 0)).toBaseIO
+  let negFail ← (Lanes.Clock.checkWallMs (.ok (-100))).toBaseIO
+  let posOk ← (Lanes.Clock.checkWallMs (.ok 1700000000000)).toBaseIO
+  let wallOk ← Lanes.Clock.wallMs
+  let randBytes ← Lanes.Random.randomBytes 16
+  let _ ← Lanes.Random.randomUInt64
   return [
     ("clock: the real clock does only what its model allows", world.allows events),
     ("clock: every stamp was given, in non-decreasing order",
       stamps.length == 20 && stamps.Pairwise (· ≤ ·) && stamps.all (· > 0)),
     ("clock: a clock started with a floor gives no time before it",
-      stamps.all (future ≤ ·)) ]
+      stamps.all (future ≤ ·)),
+    ("clock: checkWallMs fails closed on clock error, epoch 0, and negative timestamps",
+      (errFail matches .error _) && (zeroFail matches .error _) && (negFail matches .error _)
+        && (posOk matches .ok 1700000000000) && wallOk > 0),
+    ("random: Random.randomBytes returns requested length and decodes big-endian integers",
+      randBytes.size == 16
+        && Lanes.Random.natOfBytes ⟨#[1, 2]⟩ == 258
+        && Lanes.Random.uint64OfBytes ⟨#[0, 0, 0, 0, 0, 0, 1, 2]⟩ == 258) ]
 
 end LanesTests.Clock

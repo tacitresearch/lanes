@@ -102,6 +102,7 @@ def homes : List (String × Package) := [
   ("Lanes/Lib/", .std),
   ("Lanes/Outside/IO/Environment.lean", .std),
   ("Lanes/Runtime/", .runtime),
+  ("Lanes/Lib/Time/IO/Clock.lean", .runtime),
   ("Lanes/Outside/IO/Clock.lean", .runtime),
   ("Lanes/Web/", .web),
   ("Lanes/Testing/", .web),

@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
+public import Lanes.Data.Secret
 public import Lanes.Services.Postgres.Message
 public import Lanes.Services.Postgres.Scram
 
@@ -189,7 +190,7 @@ inductive ChannelBinding where
 structure Config where
   user : String
   database : String
-  password : Option String := none
+  password : Option Secret := none
   /-- The SCRAM nonce: printable ASCII but `,`, drawn at random by the IO for each connection. -/
   nonce : String := ""
   /-- Whether the password may be sent as it is when the server asks so. Over plain TCP anyone
@@ -559,7 +560,7 @@ def onAuth (c : Conn) : Backend → Conn × List Action
     match cfg.password with
     | some password =>
       if cfg.allowCleartext && !cfg.requireScram then
-        ({ c with phase := .password }, [.send (Frontend.password password).encode])
+        ({ c with phase := .password }, [.send (Frontend.password password.reveal).encode])
       else fail c .method
     | none => fail c .method
   | .authMd5 salt =>
@@ -567,7 +568,7 @@ def onAuth (c : Conn) : Backend → Conn × List Action
     | some password =>
       if cfg.allowMd5 && !cfg.requireScram then
         ({ c with phase := .password },
-          [.send (Frontend.password (md5Answer cfg.user password salt)).encode])
+          [.send (Frontend.password (md5Answer cfg.user password.reveal salt)).encode])
       else fail c .method
     | none => fail c .method
   | .authSasl mechanisms =>
@@ -589,7 +590,7 @@ def onSasl (c : Conn) (binding : Scram.Binding) : Backend → Conn × List Actio
   | .authSaslContinue data =>
     match String.fromUTF8? data, cfg.password with
     | some serverFirst, some password =>
-      match Scram.respond binding "" password cfg.nonce serverFirst cfg.iterations_max with
+      match Scram.respond binding "" password.reveal cfg.nonce serverFirst cfg.iterations_max with
       | .ok (final, signature) =>
         ({ c with phase := .saslFinal signature }, [.send (Frontend.saslResponse final.toUTF8).encode])
       | .error why => fail c (.scram why)

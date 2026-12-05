@@ -178,6 +178,60 @@ theorem checkCsrf_cookie_none_keys (scheme : AuthScheme U) (ctx : Ctx U) {a : Au
     scheme.checkCsrf ctx = false := by
   simp [AuthScheme.checkCsrf, ha, hcookie, hk]
 
+/-- `checkCsrf` fails closed for anonymous and cookie-authenticated requests when both `Origin`
+and `Sec-Fetch-Site` headers are absent. -/
+theorem checkCsrf_missing_origin_headers (scheme : AuthScheme U) (ctx : Ctx U)
+    (hnotBearer : ctx.auth.all (·.viaCookie) = true)
+    (ho : ctx.request.headerValues "origin" = [])
+    (hs : ctx.request.headerValues "sec-fetch-site" = []) :
+    scheme.checkCsrf ctx = false := by
+  have hsame : ∀ origin, ctx.request.sameOrigin origin = false := fun origin => by
+    simp [Request.sameOrigin, ho, hs]
+  cases ha : ctx.auth with
+  | none =>
+    cases horg : scheme.origin <;> simp [AuthScheme.checkCsrf, ha, horg, hsame]
+  | some a =>
+    simp only [ha, Option.all_some] at hnotBearer
+    cases horg : scheme.origin <;> simp [AuthScheme.checkCsrf, ha, hnotBearer, horg, hsame]
+
+/-- `checkCsrf` fails closed for anonymous requests when `anonCsrf` is configured without signing
+`keys`. -/
+theorem checkCsrf_anon_none_keys (scheme : AuthScheme U) (ctx : Ctx U) {cfg : AnonCsrf.Config}
+    (ha : ctx.auth = none) (hcfg : scheme.anonCsrf = some cfg) (hk : scheme.keys = none) :
+    scheme.checkCsrf ctx = false := by
+  simp [AuthScheme.checkCsrf, ha, hcfg, hk]
+
+/-- `checkCsrf` fails closed for anonymous requests when `anonCsrf` is configured and the request
+lacks the anonymous CSRF cookie. -/
+theorem checkCsrf_anon_missing_cookie (scheme : AuthScheme U) (ctx : Ctx U) {cfg : AnonCsrf.Config}
+    (ha : ctx.auth = none) (hcfg : scheme.anonCsrf = some cfg)
+    (hnoCookie : ctx.request.cookie? (AnonCsrf.cookieName cfg) = none) :
+    scheme.checkCsrf ctx = false := by
+  simp only [AuthScheme.checkCsrf, ha, hcfg]
+  cases hk : scheme.keys with
+  | none => simp
+  | some keys =>
+    simp only
+    cases hsup : (ctx.request.header? scheme.csrfHeader.toLower).orElse (fun _ => ctx.request.field? scheme.csrfField) with
+    | none => simp
+    | some tok => simp [AnonCsrf.verify, hnoCookie]
+
+/-- An anonymous CSRF cookie and form token verify before expiry. -/
+theorem anonCsrf_verify_valid (keys : Auth.Keys) (cfg : AnonCsrf.Config)
+    {issued_s now_s : Nat} (h : now_s < issued_s + cfg.ttl_s) (nonce : String)
+    (req : Request) (hcookie : req.cookie? (AnonCsrf.cookieName cfg) =
+      some (Auth.sign keys AnonCsrf.purpose (issued_s + cfg.ttl_s) nonce)) :
+    AnonCsrf.verify keys cfg now_s req (Auth.formToken keys nonce) = true := by
+  simp [AnonCsrf.verify, hcookie, Auth.verify_sign keys AnonCsrf.purpose h, Auth.checkForm_formToken]
+
+/-- An expired anonymous CSRF cookie is refused even with the matching form token. -/
+theorem anonCsrf_verify_expired (keys : Auth.Keys) (cfg : AnonCsrf.Config)
+    {issued_s now_s : Nat} (h : issued_s + cfg.ttl_s ≤ now_s) (nonce : String)
+    (req : Request) (hcookie : req.cookie? (AnonCsrf.cookieName cfg) =
+      some (Auth.sign keys AnonCsrf.purpose (issued_s + cfg.ttl_s) nonce)) :
+    AnonCsrf.verify keys cfg now_s req (Auth.formToken keys nonce) = false := by
+  simp [AnonCsrf.verify, hcookie, Auth.sign, Auth.verify_expired keys keys.current AnonCsrf.purpose h]
+
 /-- `Endpoint.liveQuery` never produces a `.txn` action. -/
 theorem endpoint_liveQuery_readOnly {α : Type} (route : Route α)
     (handle : α → Ctx U → Except Response (Q × (A → Option (String × String) → Response)))

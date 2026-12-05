@@ -4,7 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Std.Time
+public import Lanes.Lib.Time.IO.Clock
 public import Lanes.Lib.Log
 
 /-!
@@ -16,12 +16,6 @@ proved (`Lanes/Lib/LogSound.lean`).
 public section
 
 namespace Lanes.Log
-
-/-- Milliseconds since the epoch, by the wall clock; `0` if it cannot be read. -/
-def wallMs : BaseIO Nat := do
-  match ← Std.Time.Timestamp.now.toBaseIO with
-  | .ok t => return t.toMillisecondsSinceUnixEpoch.toInt.toNat
-  | .error _ => return 0
 
 /-- A line and its newline, written at once and flushed. A failed write is dropped: a log never
 stops what it reports on. -/
@@ -58,7 +52,7 @@ def log (l : Logger) (level : Level) (msg : String) (attrs : List (String × Jso
     BaseIO Unit := do
   if l.sink.isOn && level.atLeast l.level then
     l.sink.write <| render
-      { time_ms := ← wallMs, level, msg, attrs := l.attrs ++ attrs, requestId := l.requestId }
+      { time_ms := ← Clock.wallMsOrZero, level, msg, attrs := l.attrs ++ attrs, requestId := l.requestId }
 
 def debug (l : Logger) (msg : String) (attrs : List (String × Json) := []) : BaseIO Unit :=
   l.log .debug msg attrs
