@@ -86,10 +86,14 @@ account the request is made as (`run_good`): on a table of the schema, a write t
 table under a key that names it, a window and a count of failed log-ins written within their
 bounds.
 
-The typed router (`Web.router`) enforces authentication (`router_requires_auth`) and CSRF
-(`router_enforces_csrf`) before invoking any handler or touching the database. Only `POST /signup`
-and `POST /login` enter the offload pool via per-route `EdgeRoute`s (for Argon2id password hashing
-and verification); every other route runs directly on the multi-core event loops.
+The typed router (`Web.router`) enforces authentication (`router_requires_auth`), CSRF
+(`router_enforces_csrf`), verified account attribution on every protected route and every store
+transaction (`router_acts_as_verified`, `router_txn_acts_as_verified`), and never accepts or
+forwards `.signUp` or `.logIn` credentials (`router_no_credentials`). Only `POST /signup` and
+`POST /login` enter the offload pool via per-route `EdgeRoute`s, where `Web.hashSignUp` encodes
+passwords with Argon2id (`hashSignUp_hashes_password`) and `Web.checkLogInCredentials` forwards a
+`.logIn` only when the stored-hash query committed with a `Checked` verdict bound to that exact
+hash (`checkLogIn_against_stored`); every other route runs directly on the multi-core event loops.
 
 ### What is checked, not proved
 
@@ -108,7 +112,7 @@ These claims are checked by the model checks below, beside the store's model, no
 - the bounds on accounts, posts kept, follows and sessions; proved are those on windows and
   failed log-ins (`bounded_always`).
 
-That no reply carries a secret is a fact of the types: `Reply` mentions no name, and the bridge
+That no reply carries a secret is a fact of the types: `Reply` mentions no name, and the router
 signs for `Response.name`, which `handler_name` proves is the request's.
 
 ### What the claims rest on
@@ -116,10 +120,10 @@ signs for `Response.name`, which `handler_name` proves is the request's.
 - **The store's model.** That PostgreSQL at `SERIALIZABLE` behaves like `Lanes/Db/Model.lean`,
   and that the driver runs a transaction as `Txn.run` says, are premises (`TRUSTED.md`), tested
   against PostgreSQL by the typed store's oracle.
-- **The bridge and `arrive`** (`Rookery/Web.lean`, `Rookery/Serve.lean`) are tested, not proved:
-  that a request is made as the account its cookie or token verifies, that no password, cookie
-  or token enters the system, that a form needs its token. Signed tokens rest on
-  `Auth.verify_sign` and on HMAC being a PRF.
+- **The edge routes and runtime wiring** (`Rookery/Serve.lean`): the pure router and password
+  helpers (`Rookery/Web/Router.lean`) are proved (`Proofs/Web.lean`), while the IO wiring that
+  reads the stored hash and draws 16-byte salts for `POST /signup` and `POST /login` is tested.
+  Signed tokens rest on `Auth.verify_sign` and on HMAC being a PRF.
 - **Time.** A request's time is the wall clock where the server read it
   (`Http.Request.arrived_ms`), also each time the timeline's live route is read. Instances whose
   clocks differ judge a window, a lock or a session by their own; a session is never judged at
@@ -127,7 +131,7 @@ signs for `Response.name`, which `handler_name` proves is the request's.
 
 ## What is checked
 
-`Check.lean`, run by `lake test`: the relay beside the store's model, with rookery's own
+`Test/Main.lean` (`Test/Model.lean`), run by `lake test`: the relay beside the store's model, with rookery's own
 transactions, two accounts and bounds small enough to reach (one session, two failures, three
 posts kept, one follow, two posts a window, timelines of two). Every order of a script's
 requests, each sent once those it waits for are answered; in the last, answers lost, a lost
@@ -195,8 +199,6 @@ of an account it shows, or its own session. Its tokens are signed with the site'
   end `idle_s` after its last other use.
 - The live timeline reads its session's row, so its page fetches it again when that row is
   marked used, at most every `touch_s`.
-- The feed's tables (`timeline_events`) stay, unused, while an instance of the release before
-  may still write to them: a deploy cannot drop what running instances use (issue #661).
 - The secrets file must be the same for every instance; Main makes one only if it is not there.
 
 ## Friction log

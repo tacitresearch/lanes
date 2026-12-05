@@ -143,7 +143,7 @@ def storedHash (pg : Postgres.Client.Config) (name : String) : Async (Option Str
   | _ => return none
 
 def run (dir : System.FilePath) (pg : Postgres.Client.Config) : IO (List (String × Bool)) := Lanes.block do
-  let errors ← Postgres.Typed.reset pg (schema {}) ["0001_rookery.sql"] [{}]
+  let errors ← Postgres.Typed.reset pg (schema {}) ["0001_rookery.sql", "0002_drop_timeline_events.sql"] [{}]
   unless errors.isEmpty do return [(s!"live: the tables are dropped: {errors}", false)]
   let some (server, port, served) ← start dir pg | return [("live: rookery starts", false)]
   let ann ← browser port
