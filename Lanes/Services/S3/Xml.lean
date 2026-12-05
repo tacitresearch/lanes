@@ -120,22 +120,29 @@ def escape (s : String) : String :=
     | '&' => "&amp;" | '<' => "&lt;" | '>' => "&gt;" | '"' => "&quot;" | '\'' => "&apos;"
     | c => c.toString)
 
+/-- Scan to `?>`, checking every character is an XML `Char`, returning the rest after `?>`. -/
+def skipPi : List Char → Option (List Char)
+  | '?' :: '>' :: tail => some tail
+  | c :: rest => if xmlChar c.toNat then skipPi rest else none
+  | [] => none
+
+/-- Scan to `-->`, refusing `--` inside a comment, a trailing `-`, and non-XML characters (§2.5). -/
+def skipComment : List Char → Option (List Char)
+  | '-' :: '-' :: '>' :: tail => some tail
+  | '-' :: '-' :: _ => none
+  | c :: rest => if xmlChar c.toNat then skipComment rest else none
+  | [] => none
+
 /-- The tokens of a document; `fuel` bounds the steps, one per token or skipped part. -/
 def tokens : (fuel : Nat) → List Char → List Token → Option (List Token)
   | 0, _, _ => none
   | _, [], acc => some acc.reverse
   | fuel + 1, '<' :: '?' :: rest, acc => do
     unless rest.head?.any nameStart do none
-    let tail ← after ['?', '>'] rest
-    let body := rest.take (rest.length - tail.length - 2)
-    unless body.all (fun c => xmlChar c.toNat) do none
+    let tail ← skipPi rest
     tokens fuel tail acc
   | fuel + 1, '<' :: '!' :: '-' :: '-' :: rest, acc => do
-    let tail ← after ['-', '-', '>'] rest
-    -- A comment holds no `--`, and does not end in `-` (§2.5).
-    let body := rest.take (rest.length - tail.length - 3)
-    if body.getLast? == some '-' || (body.zip body.tail).any (· == ('-', '-'))
-        || !body.all (fun c => xmlChar c.toNat) then none
+    let tail ← skipComment rest
     tokens fuel tail acc
   | _, '<' :: '!' :: _, _ => none
   | fuel + 1, '<' :: '/' :: rest, acc =>

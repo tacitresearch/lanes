@@ -7,7 +7,7 @@ module
 public import Std.Async
 public import Std.Sync.Mutex
 public import Std.Data.HashMap
-public import Lanes.Lib.Net.Ip
+public import Lanes.Lib.Net.Tls
 
 /-!
 TLS sessions, from OpenSSL (`native/tls.c`). They do no IO: what arrives from the peer is handed
@@ -22,15 +22,6 @@ certificates read once and cached per trust store, reads no file on cache hit. A
 @[expose] public section
 
 namespace Lanes.Tls
-
-/-- The certificates a server's must chain to. -/
-inductive Trust where
-  /-- The operating system's: the file `SSL_CERT_FILE` names, if it is set, or else the first of
-  `systemFiles` there is. -/
-  | system
-  /-- Those in a PEM file, and no others. -/
-  | file (path : System.FilePath)
-  deriving DecidableEq, Repr, Hashable
 
 /-- Where systems keep their trusted certificates, as Go's `crypto/x509` looks for them: Debian,
 Ubuntu and Alpine; Fedora and RHEL; OpenSUSE; OpenELEC; CentOS and RHEL 7 and Amazon Linux. Then
@@ -156,18 +147,6 @@ def Trusted.load (trust : Trust) : IO Trusted := do
 @[extern "lanes_tls_new"]
 private opaque new (trusted : @& Trusted) (host : @& String) (ip check : Bool) (alpn : @& ByteArray) :
     IO Session
-
-/-- ALPN protocols as TLS sends them, each after its length in a byte; none if one is empty or
-longer than 255 bytes. -/
-def alpnWire (protocols : List String) : Option ByteArray :=
-  protocols.foldlM (init := ByteArray.empty) fun acc p =>
-    let bytes := p.toUTF8
-    if bytes.size = 0 ∨ 255 < bytes.size then none else some (acc.push bytes.size.toUInt8 ++ bytes)
-
-/-- Whether `host` is an IPv4 or IPv6 address: its certificate is checked for the address, and it
-is sent as no SNI, which RFC 6066 allows only for a name. -/
-def isAddress (host : String) : Bool :=
-  (Ip.parse host).isSome
 
 /-- A session with the server `host` whose certificate must chain to `trusted`, and be for
 `host` unless `chainOnly`, as `Session.start` and `Session.startChain` say. It reads no file. -/

@@ -53,6 +53,16 @@ def tests : List (String × Bool) :=
         && field line "request_id" == some (.str "real-id")
         && field line "user" == some (.str "ada")
         && (Json.parseUnique line).isOk),
+    ("log: canonical Record.json matches parsed render and deduplicates caller attrs",
+      let record : Record :=
+        { time_ms := 1700000000123, level := .info, msg := "dedup"
+          attrs := [("z", .num 1), ("a", .str "first"), ("a", .str "second")]
+          requestId := some "r-2" }
+      let line := render record
+      (Json.parse line).toOption == some record.json
+        && (Json.parseUnique line).isOk
+        && field line "a" == some (.str "second")
+        && field line "z" == some (.num 1)),
     ("log: levels",
       Level.warn.atLeast .info && !Level.debug.atLeast .info && Level.error.atLeast .error) ]
 

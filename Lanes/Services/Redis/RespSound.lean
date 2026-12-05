@@ -137,7 +137,26 @@ theorem mapM_digitValue? {ds : List Nat} (h : ∀ d ∈ ds, d < 10) :
 theorem digits_ne_nil (n : Nat) : Digits.digits 10 n ≠ [] := by
   rw [Digits.digits]; split <;> simp
 
-theorem readNat?_natText (n : Nat) : readNat? (natText n) = some n := by
+theorem length_digits_mono {m n : Nat} (h : m ≤ n) :
+    (Digits.digits 10 m).length ≤ (Digits.digits 10 n).length := by
+  induction m using Nat.strongRecOn generalizing n with
+  | ind m ih =>
+    by_cases hm : m < 10
+    · rw [Digits.digits]
+      have hcond : m < 10 ∨ 10 ≤ 1 := Or.inl hm
+      simp only [hcond, ↓reduceDIte, List.length_singleton]
+      exact List.length_pos_iff.mpr (digits_ne_nil n)
+    · have hmc : ¬ (m < 10 ∨ 10 ≤ 1) := by omega
+      have hnc : ¬ (n < 10 ∨ 10 ≤ 1) := by omega
+      conv => lhs; rw [Digits.digits]
+      conv => rhs; rw [Digits.digits]
+      simp only [hmc, hnc, ↓reduceDIte, List.length_append, List.length_singleton]
+      have := ih (m / 10) (by omega) (n := n / 10) (by omega)
+      omega
+
+theorem readNat?_natText (n maxDigits : Nat)
+    (hlen : (Digits.digits 10 n).length ≤ maxDigits) :
+    readNat? (natText n) maxDigits = some n := by
   have hlt : ∀ d ∈ Digits.digits 10 n, d < 10 := fun d hd => Digits.lt_of_mem_digits (by omega) hd
   obtain ⟨d, ds, hds⟩ := List.exists_cons_of_ne_nil (digits_ne_nil n)
   have hd : d < 10 := hlt d (by simp [hds])
@@ -148,7 +167,12 @@ theorem readNat?_natText (n : Nat) : readNat? (natText n) = some n := by
     rw [Digits.digits] at hds
     simp at hds
     exact hne (by simp [hds.2])
-  simp only [natText, hds, List.map_cons, readNat?, hlead, ↓reduceIte]
+  have hnotGt : ¬ maxDigits < (digitByte d :: ds.map digitByte).length := by
+    have : (digitByte d :: ds.map digitByte).length = (Digits.digits 10 n).length := by
+      simp [hds]
+    omega
+  simp only [natText, hds, List.map_cons, readNat?, hnotGt, hlead, Bool.or_self,
+    decide_eq_true_eq, ↓reduceIte]
   rw [← List.map_cons, ← hds, mapM_digitValue? hlt, Option.map_some, Digits.join_digits]
 
 theorem natText_digits (n : Nat) : ∀ x ∈ natText n, 48 ≤ x.toNat ∧ x.toNat ≤ 57 := by
@@ -159,13 +183,16 @@ theorem natText_digits (n : Nat) : ∀ x ∈ natText n, 48 ≤ x.toNat ∧ x.toN
 
 theorem natText_ne_nil (n : Nat) : natText n ≠ [] := by simp [natText, digits_ne_nil]
 
-theorem readInt?_intText (n : Int) : readInt? (intText n) = some n := by
+theorem readInt?_intText (n : Int) (maxDigits : Nat)
+    (hlen : (Digits.digits 10 n.natAbs).length ≤ maxDigits) :
+    readInt? (intText n) maxDigits = some n := by
   unfold intText
   split
   · rename_i hneg
     obtain ⟨k, hk⟩ : ∃ k, n.natAbs = k + 1 := ⟨n.natAbs - 1, by omega⟩
-    simp only [readInt?, readNat?_natText, hk]
-    rw [Option.some.injEq]
+    have hr := readNat?_natText n.natAbs maxDigits hlen
+    rw [hk] at hr
+    simp only [readInt?, hk, hr, Option.some.injEq]
     omega
   · rename_i hpos
     have hhead : ∀ rest, natText n.natAbs ≠ 45 :: rest := by
@@ -178,7 +205,7 @@ theorem readInt?_intText (n : Int) : readInt? (intText n) = some n := by
     simp only [readInt?]
     split
     · rename_i heq; simp at heq; exact absurd heq.1 hx45
-    · rw [← hx, readNat?_natText]; simp; omega
+    · rw [← hx, readNat?_natText n.natAbs maxDigits hlen]; simp; omega
 
 theorem intText_no_cr (n : Int) : 13 ∉ intText n := by
   intro h
@@ -206,8 +233,10 @@ theorem data_crlf : crlf.data.toList = [13, 10] := rfl
 theorem intText_ofNat (n : Nat) : intText (n : Int) = natText n := by
   simp [intText]
 
-theorem readCount_natText (n : Nat) : readCount (natText n) = .ok (some n) := by
-  have := readInt?_intText n
+theorem readCount_natText (n maxDigits : Nat)
+    (hlen : (Digits.digits 10 n).length ≤ maxDigits) :
+    readCount (natText n) maxDigits = .ok (some n) := by
+  have := readInt?_intText n maxDigits (by simpa using hlen)
   rw [intText_ofNat] at this
   simp [readCount, this]
 
@@ -256,7 +285,7 @@ def Value.Fits (lim : Limits) : Nat → Value → Prop
   | d + 1, .array xs => xs.length ≤ lim.elements_max ∧ Value.FitsAll lim d xs
   | _, .double t => isDouble (textBytes t) = true ∧ 13 ∉ textBytes t
   | _, .bool _ => True
-  | _, .bigNumber _ => True
+  | _, .bigNumber n => (Digits.digits 10 n.natAbs).length ≤ lim.bigNumber_max_digits
   | _, .verbatim f t => f.toByteArray.size = 3 ∧ t.size + 4 ≤ lim.bulk_max_bytes
   | 0, .map _ => False
   | d + 1, .map es => es.length ≤ lim.elements_max ∧ Value.FitsEntries lim d es
@@ -282,7 +311,8 @@ theorem lineText?_textBytes {s : String} (h13 : 13 ∉ textBytes s) (h10 : 10 �
   simp only [lineText?, h13, h10, or_self, ↓reduceIte, bytesOf_textBytes, fromUTF8?_toByteArray]
 
 theorem readAt_line {lim : Limits} {b : ByteArray} {d p : Nat} {t : UInt8} {l : List UInt8}
-    {v : Value} (ht : isLineType t = true) (h13 : 13 ∉ l) (hv : lineValue t l = .ok v)
+    {v : Value} (ht : isLineType t = true) (h13 : 13 ∉ l)
+    (hv : lineValue t l lim.bigNumber_max_digits = .ok v)
     (h : At b p (t :: l ++ [13, 10])) :
     Value.readAt lim b d p = .done v (p + (t :: l ++ [13, 10]).length) := by
   rw [List.cons_append, At.cons] at h
@@ -310,9 +340,11 @@ theorem readAt_bulk {lim : Limits} {b : ByteArray} {d p : Nat} {t : UInt8} {data
   rw [At.append] at hdata
   have hcr : 13 ∉ natText data.size := fun h => by have := natText_digits _ _ h; simp at this
   have hnotline : isLineType t = false := by rcases ht with rfl | rfl <;> rfl
+  have hcount := readCount_natText data.size (Digits.digits 10 lim.bulk_max_bytes).length
+    (length_digits_mono hmax)
   rw [Value.readAt]
   simp only [ht', hnotline, Bool.false_eq_true, ↓reduceIte, ht, line_at hcr hline,
-    readCount_natText, Nat.not_lt.mpr hmax]
+    hcount, Nat.not_lt.mpr hmax]
   simp only [List.length_append, List.length_cons, List.length_nil, Array.length_toList,
     ByteArray.size_data] at hlt hdata ⊢
   have hd := hdata.1
@@ -332,11 +364,49 @@ theorem readAt_aggregate {lim : Limits} {b : ByteArray} {d p : Nat} {t : UInt8} 
   rw [List.append_assoc, List.cons_append, At.cons, ← List.append_assoc, At.append] at h
   obtain ⟨ht', hhead, hbody⟩ := h
   have hcr : 13 ∉ natText n := fun h => by have := natText_digits _ _ h; simp at this
+  have hcount := readCount_natText n (Digits.digits 10 lim.elements_max).length
+    (length_digits_mono hn)
   rw [Value.readAt]
   have hq : p + 1 + (natText n).length + 2 = p + 1 + (natText n ++ [13, 10]).length := by simp; omega
   simp only [ht', hline, Bool.false_eq_true, ↓reduceIte, hbulk, ht, line_at hcr hhead,
-    readCount_natText, Nat.not_lt.mpr hn, hq, hmany _ hbody, hv, Read.done.injEq, true_and]
+    hcount, Nat.not_lt.mpr hn, hq, hmany _ hbody, hv, Read.done.injEq, true_and]
   simp; omega
+
+theorem length_digits_le_of_lt {n k : Nat} (hk : 0 < k) (h : n < 10 ^ k) :
+    (Digits.digits 10 n).length ≤ k := by
+  induction k generalizing n with
+  | zero => omega
+  | succ k ih =>
+    rw [Digits.digits]
+    by_cases hlt : n < 10
+    · have hc : n < 10 ∨ 10 ≤ 1 := Or.inl hlt
+      simp only [hc, ↓reduceDIte, List.length_singleton]; omega
+    · have hnot : ¬ (n < 10 ∨ 10 ≤ 1) := by omega
+      simp only [hnot, ↓reduceDIte, List.length_append, List.length_singleton]
+      by_cases hk0 : k = 0
+      · subst hk0; simp at h; omega
+      · have : n / 10 < 10 ^ k := by rw [Nat.pow_succ] at h; omega
+        have := ih (by omega) this
+        omega
+
+theorem int64Range_digits {n : Int} (h : Int64Range n) :
+    (Digits.digits 10 n.natAbs).length ≤ 19 := by
+  have habs : n.natAbs < 10 ^ 19 := by
+    simp only [Int64Range] at h
+    omega
+  exact length_digits_le_of_lt (by omega) habs
+
+theorem readCount_neg_one (maxDigits : Nat) (h : 1 ≤ maxDigits) :
+    readCount [45, 49] maxDigits = .ok none := by
+  have h1 : readNat? [49] maxDigits = some 1 := by
+    have hnt : natText 1 = [49] := by
+      rw [natText, Digits.digits]; simp [digitByte]
+    rw [← hnt]
+    have hlen : (Digits.digits 10 1).length = 1 := by
+      rw [Digits.digits]; simp
+    exact readNat?_natText 1 maxDigits (by omega)
+  simp [readCount, readInt?, h1]
+  rfl
 
 /-- The bytes `v` is written as in RESP3. -/
 abbrev E (v : Value) : List UInt8 := (v.encode .resp3).data.toList
@@ -377,7 +447,7 @@ theorem readAt_encode (lim : Limits) (b : ByteArray) :
     simp only [E, Value.encode, data_lineOf] at h ⊢
     refine readAt_line rfl (intText_no_cr n) ?_ h
     simp only [Value.Fits] at hfit
-    simp [lineValue, readInt?_intText, hfit]
+    simp [lineValue, readInt?_intText n 19 (int64Range_digits hfit), hfit]
   | .bulk data, d, p, hfit, h => by
     simp only [E, Value.encode, ByteArray.data_append, Array.toList_append, data_headerOf,
       data_crlf] at h ⊢
@@ -393,10 +463,11 @@ theorem readAt_encode (lim : Limits) (b : ByteArray) :
     simp only [E, Value.encode, data_lineOf] at h ⊢
     refine readAt_line rfl (by cases v <;> simp) ?_ h
     cases v <;> simp [lineValue]
-  | .bigNumber n, d, p, _, h => by
+  | .bigNumber n, d, p, hfit, h => by
     simp only [E, Value.encode, data_lineOf] at h ⊢
     refine readAt_line rfl (intText_no_cr n) ?_ h
-    simp [lineValue, readInt?_intText]
+    simp only [Value.Fits] at hfit
+    simp [lineValue, readInt?_intText n lim.bigNumber_max_digits hfit]
   | .verbatim f t, d, p, hfit, h => by
     have hsize := size_verbatim f t hfit.1
     have hv := bulkValue_verbatim f t hfit.1
@@ -496,7 +567,8 @@ theorem readAt_encode2 (lim : Limits) (b : ByteArray) :
     rw [List.cons_append, At.cons] at h
     rw [Value.readAt]
     have hline := line_at (b := b) (p := p + 1) (l := [45, 49]) (by decide) h.2
-    have hcount : readCount [45, 49] = .ok none := rfl
+    have hcount := readCount_neg_one (Digits.digits 10 lim.bulk_max_bytes).length
+      (List.length_pos_iff.mpr (digits_ne_nil lim.bulk_max_bytes))
     simp only [h.1, show isLineType 36 = false by rfl, Bool.false_eq_true, ↓reduceIte, true_or,
       hline, hcount]
     simp

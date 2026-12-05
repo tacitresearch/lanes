@@ -158,10 +158,10 @@ def live : Async (List (String × Bool)) := do
     (fun id => raceClosed.modify (· ++ [id]))
   let waitCheckout ← (raceRunner.checkout 500).asTask
   discard <| Std.Async.await openStarted.result?
-  raceRunner.close
+  let closing ← raceRunner.close.asTask
   openGate.resolve ()
   let checkoutRes ← Std.Async.await waitCheckout
-  Std.Async.sleep 30
+  discard <| Std.Async.await closing
   let raceClosedIds ← raceClosed.get
   let raceIdle := (← raceRunner.state.get).idle
   let raceOk := (match checkoutRes with | .error .unavailable => true | _ => false)

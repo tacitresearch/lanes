@@ -65,10 +65,12 @@ public import Lanes.Lib.Net.Channel
 public import Lanes.Lib.Net.Deadline
 public import Lanes.Lib.Net.Dial
 public import Lanes.Lib.Net.Ip
+public import Lanes.Lib.Net.Tls
 public import Lanes.Lib.Net.IO.Channel
 public import Lanes.Lib.Net.IO.Deadline
 public import Lanes.Lib.Net.IO.Loop
 public import Lanes.Lib.Net.IO.Tls
+public import Lanes.Lib.Net.IO.Transport
 public import Lanes.Lib.Net.Percent
 public import Lanes.Lib.Net.Url
 public import Lanes.Lib.Pool
@@ -77,6 +79,7 @@ public import Lanes.Lib.RateLimit.Table
 public import Lanes.Lib.Time.Civil
 public import Lanes.Lib.Time.Format
 public import Lanes.Lib.Time.IO.Clock
+public import Lanes.Lib.TimerQueue
 public import Lanes.Outside.Basic
 public import Lanes.Outside.Cache
 public import Lanes.Outside.PubSub
@@ -110,6 +113,7 @@ public import Lanes.Web.Html.Form
 public import Lanes.Web.Html.Htmx
 public import Lanes.Web.Html.Syntax
 public import Lanes.Web.Http.Basic
+public import Lanes.Web.Http.Client
 public import Lanes.Web.Http.Conn
 public import Lanes.Web.Http.Cookie
 public import Lanes.Web.Http.Cors
@@ -135,7 +139,6 @@ public import Lanes.Web.Http.WebSocketHandler
 public import Lanes.Web.Http.Wire
 public import Lanes.Web.Http.WireSpec
 public import Lanes.Web.IO.Client
-public import Lanes.Web.IO.ClientPool
 public import Lanes.Web.IO.Cores
 public import Lanes.Web.IO.Hub
 public import Lanes.Web.IO.Jobs

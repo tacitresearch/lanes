@@ -21,7 +21,9 @@ namespace Lanes.Http.Ops
 theorem Access.parse_line (a : Access) :
     Json.parse a.line 1 a.json.digits = .ok a.json.normalize :=
   Log.parse_render a.record
-    (by cases htp : a.traceparent <;> simp [Access.record, Log.Record.json, Log.reservedKeys, Json.depth, htp])
+    (Nat.le_of_eq (Log.Record.depth_of_flat a.record fun p hp => by
+      cases htp : a.traceparent <;> simp [Access.record, htp] at hp <;>
+        rcases hp with rfl | rfl | rfl | rfl | rfl | rfl <;> simp [Json.depth]))
     (Nat.le_refl _)
 
 /-- A line of the access log is one line. -/
@@ -32,7 +34,9 @@ theorem Access.oneLine (a : Access) : '\n' ∉ a.line.toList :=
 theorem Refused.parse_line (a : Refused) :
     Json.parse a.line 1 a.json.digits = .ok a.json.normalize :=
   Log.parse_render a.record
-    (by simp [Refused.record, Log.Record.json, Log.reservedKeys, Json.depth]) (Nat.le_refl _)
+    (Nat.le_of_eq (Log.Record.depth_of_flat a.record fun p hp => by
+      simp [Refused.record] at hp; subst hp; simp [Json.depth]))
+    (Nat.le_refl _)
 
 theorem Refused.oneLine (a : Refused) : '\n' ∉ a.line.toList :=
   (Log.render_oneLine a.record).1
