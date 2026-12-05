@@ -4,19 +4,16 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Std.Async
 public import Lanes.Web.Http.Gate
 public import Lanes.Web.Http.Conn
-public import Lanes.Web.IO.Ops
-public import Lanes.Runtime.IO.Signal
+public import Lanes.Web.Http.Ops
 
-/-! A server's configuration, and the reload of its certificate at SIGHUP. -/
+/-! Pure HTTP server configuration (`TlsConfig`, `ServerConfig`), per-core gate budgeting, and
+connection config projection. -/
 
-public section
+@[expose] public section
 
 namespace Lanes.Http
-
-open Std Std.Async
 
 /-- The server's certificate and key, PEM files read at the start and at each reload. -/
 structure TlsConfig where
@@ -123,31 +120,5 @@ def ServerConfig.conn (config : ServerConfig) (upgrades : Option (Request → Bo
 /-- Clamp `n` to the maximum `UInt32` value (`0xffffffff`) instead of wrapping modulo 2^32. -/
 def clampUInt32 (n : Nat) : UInt32 :=
   (min n 0xffffffff).toUInt32
-
-/-- Wait for SIGHUP, from `next` on, and `reload` at each, until `hup` is stopped. A reload that
-fails is said on stderr, with OpenSSL's reason, and changes nothing. -/
-private def reloadOnHangup (reload : IO Unit) (hup : Signal.Waiter) (next : AsyncTask Int) :
-    Async Unit := do
-  let mut next := next
-  repeat
-    let waited : Except IO.Error Int ← await (next : Task (Except IO.Error Int))
-    match waited with
-    | .error _ => break
-    | .ok _ =>
-      match ← reload.toBaseIO with
-      | .ok () => pure ()
-      | .error e => IO.eprintln s!"lanes: the TLS certificate and key were not reloaded: {e}"
-      next ← hup.wait
-
-/-- `act`, with `reload`, if there is one, run at each SIGHUP meanwhile. -/
-def onHangup (reload : Option (IO Unit)) (act : Async Unit) : Async Unit := do
-  if System.Platform.isWindows then act
-  else
-    let some reload := reload | act
-    let hup ← Signal.Waiter.mk .sighup true
-    let first ← hup.wait
-    background (reloadOnHangup reload hup first)
-    try act
-    finally hup.stop
 
 end Lanes.Http

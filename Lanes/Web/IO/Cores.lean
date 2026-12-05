@@ -4,6 +4,8 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
+public import Std.Async
+public import Lanes.Runtime.IO.Signal
 public import Lanes.Web.Http.Shutdown
 public import Lanes.Web.IO.Cores.LogRing
 public import Lanes.Web.IO.Cores.Offload
@@ -16,7 +18,7 @@ Facade for the per-core HTTP/TLS/WebSocket/SSE server (`serveDispatch`, `serve`,
 `App.respond`). Composes the auditable shells under `Lanes/Web/IO/Cores/`:
 - `Cores/LogRing.lean` — non-blocking bounded access-log ring flushed on a background thread
 - `Cores/Offload.lean` — bounded FIFO offload pool with lazy workers & per-call cancellation
-- `Cores/Types.lean` — `Running`, `ConnHandle`, unified `Place`/`Seat`, `Driver`, `Behind`, `Shared`
+- `Cores/Types.lean` — mutable shared core runtime state (`Feed`, `Shared`, `count`)
 - `Cores/Acceptor.lean` — `Acceptor` and optional `SO_REUSEPORT` listener setup (Windows-safe)
 - `Cores/Loop.lean` — per-core epoll/kqueue/wepoll loop, single gate + `TimerQueue`, push-SSE wakes
 -/
@@ -24,6 +26,34 @@ Facade for the per-core HTTP/TLS/WebSocket/SSE server (`serveDispatch`, `serve`,
 public section
 
 namespace Lanes.Http
+
+open Std Std.Async
+
+/-- Wait for SIGHUP, from `next` on, and `reload` at each, until `hup` is stopped. A reload that
+fails is said on stderr, with OpenSSL's reason, and changes nothing. -/
+private def reloadOnHangup (reload : IO Unit) (hup : Signal.Waiter) (next : AsyncTask Int) :
+    Async Unit := do
+  let mut next := next
+  repeat
+    let waited : Except IO.Error Int ← await (next : Task (Except IO.Error Int))
+    match waited with
+    | .error _ => break
+    | .ok _ =>
+      match ← reload.toBaseIO with
+      | .ok () => pure ()
+      | .error e => IO.eprintln s!"lanes: the TLS certificate and key were not reloaded: {e}"
+      next ← hup.wait
+
+/-- `act`, with `reload`, if there is one, run at each SIGHUP meanwhile. -/
+def onHangup (reload : Option (IO Unit)) (act : Async Unit) : Async Unit := do
+  if System.Platform.isWindows then act
+  else
+    let some reload := reload | act
+    let hup ← Signal.Waiter.mk .sighup true
+    let first ← hup.wait
+    background (reloadOnHangup reload hup first)
+    try act
+    finally hup.stop
 
 /-- Serve on loops, a core each, what `setup` puts behind each core's gate. `setup` is given
 each core's wake function and a `wakeStream : ReqId → BaseIO Unit` notifier before any core starts,
@@ -116,20 +146,17 @@ def serveDispatchWith {α : Type} [DecidableEq α] (dispatch : Cores.Dispatch α
           counts.dealt counts.left config.arrive (wakes[index]!).1 (wakes[index]!).2 held started))
   for started in starts do
     if let some (some e) ← IO.wait started.result? then failure := failure <|> some e
-  match reuseListeners with
-  | some (port, _) =>
-    -- Close unused acceptor write ends immediately in SO_REUSEPORT mode.
-    for feed in feeds do Loop.close feed.pipe
-    if let some e := failure then
-      shared.phase.set 1
-      for wake in wakeFns do wake
-      for thread in threads do IO.wait thread
-      release
-      Cores.close shared
-      logRing.stop
-      throw e
+  let abortThreads (closeFeeds : Bool) : BaseIO Unit := do
+    shared.phase.set 1
+    if closeFeeds then for feed in feeds do Loop.close feed.pipe
+    for wake in wakeFns do wake
+    for thread in threads do IO.wait thread
+    release
+    Cores.close shared
+    logRing.stop
+  let buildRunning (port : UInt16) (allThreads : Array (Task Unit)) : Running :=
     let wait : Std.Async.Async Unit := do
-      for thread in threads do Std.Async.await thread
+      for thread in allThreads do Std.Async.await thread
       release
       Cores.close shared
       logRing.stop
@@ -140,7 +167,7 @@ def serveDispatchWith {α : Type} [DecidableEq α] (dispatch : Cores.Dispatch α
     let reloadTls : IO Unit := do
       if let (some tls, some identity) := (config.tls, identity) then
         identity.set (← Tls.Identity.load tls.cert tls.key)
-    return Running.mkRunning port cores root.drain shared.inFlight shared.held
+    Running.mkRunning port cores root.drain shared.inFlight shared.held
       shared.offloaded.get stop wait reloadTls fun drain_ms listening =>
         onHangup (identity.map fun _ => reloadTls) do
           if (← awaitStopSignal wait listening).isSome then return
@@ -156,16 +183,14 @@ def serveDispatchWith {α : Type} [DecidableEq α] (dispatch : Cores.Dispatch α
             if phase == .stopping then break
             Std.Async.sleep 10
             event := .tick (← IO.monoMsNow) (← shared.inFlight)
+  match reuseListeners with
+  | some (port, _) =>
+    -- Close unused acceptor write ends immediately in SO_REUSEPORT mode.
+    for feed in feeds do Loop.close feed.pipe
+    if let some e := failure then abortThreads false; throw e
+    return buildRunning port threads
   | none =>
-    if let some e := failure then
-      shared.phase.set 1
-      for feed in feeds do Loop.close feed.pipe
-      for wake in wakeFns do wake
-      for thread in threads do IO.wait thread
-      release
-      Cores.close shared
-      logRing.stop
-      throw e
+    if let some e := failure then abortThreads true; throw e
     let loop ← Loop.new
     let listener ← Loop.listen address.val.toUInt32 config.port 1024
     if listener == Loop.failed || loop == Loop.failed || !(← Loop.add loop listener) then
@@ -174,47 +199,14 @@ def serveDispatchWith {α : Type} [DecidableEq α] (dispatch : Cores.Dispatch α
         else IO.userError "lanes: the acceptor has no loop"
       if listener != Loop.failed then Loop.close listener
       if loop != Loop.failed then Loop.close loop
-      shared.phase.set 1
-      for feed in feeds do Loop.close feed.pipe
-      for wake in wakeFns do wake
-      for thread in threads do IO.wait thread
-      release
-      Cores.close shared
-      logRing.stop
+      abortThreads true
       throw err
     let acceptor : Acceptor cores := {
       loop, listener, feeds, phase := shared.phase, connections_max := config.connections_max
       tick_ms := config.tick_ms, ops := acceptorOps, logged_ms := ← IO.mkRef none }
     let port ← Loop.port listener
     let accepting ← BaseIO.asTask (prio := .dedicated) acceptor.run
-    let wait : Std.Async.Async Unit := do
-      for thread in threads.push accepting do Std.Async.await thread
-      release
-      Cores.close shared
-      logRing.stop
-    let stop : Std.Async.Async Unit := do
-      shared.phase.set 1
-      for wake in wakeFns do wake
-      wait
-    let reloadTls : IO Unit := do
-      if let (some tls, some identity) := (config.tls, identity) then
-        identity.set (← Tls.Identity.load tls.cert tls.key)
-    return Running.mkRunning port cores root.drain shared.inFlight shared.held
-      shared.offloaded.get stop wait reloadTls fun drain_ms listening =>
-        onHangup (identity.map fun _ => reloadTls) do
-          if (← awaitStopSignal wait listening).isSome then return
-          let mut phase := Shutdown.Phase.serving
-          let mut event := Shutdown.Event.signal (← IO.monoMsNow)
-          repeat
-            let (next, actions) := Shutdown.step drain_ms phase event
-            phase := next
-            for a in actions do
-              match a with
-              | .drain => root.drain
-              | .stop => stop
-            if phase == .stopping then break
-            Std.Async.sleep 10
-            event := .tick (← IO.monoMsNow) (← shared.inFlight)
+    return buildRunning port (threads.push accepting)
 
 /-- Serve on loops, a core each, what `setup` puts behind each core's gate. -/
 def serveDispatch {α : Type} [DecidableEq α] (dispatch : Cores.Dispatch α)
