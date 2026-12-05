@@ -39,6 +39,14 @@ structure Client.Config where
   /-- Connecting and authenticating, and each command, each have this long (rule 3.4). -/
   timeout_ms : Nat := 5000
 
+/-- Per-session deadline state: the proved `Deadline.Watch` plus the active watcher's generation
+and cancellable timer so a shorter per-command `timeout_ms` cancels and re-arms immediately
+without leaking watchers. -/
+structure DeadlineSlot where
+  watch : Deadline.Watch := .idle false
+  gen : Nat := 0
+  timer : Option (Nat × Std.Internal.UV.Timer) := none
+
 structure Session where
   socket : TCP.Socket.Client
   cfg : Conn.Config
@@ -50,7 +58,7 @@ structure Session where
   notices : IO.Ref (Array Conn.Action)
   next : IO.Ref Nat
   closedSock : IO.Ref Bool
-  watch : IO.Ref Deadline.Watch
+  deadline : IO.Ref DeadlineSlot
 
 namespace Session
 
@@ -58,6 +66,88 @@ namespace Session
 def closeSocket (s : Session) : BaseIO Unit := do
   let shouldClose ← s.closedSock.modifyGet fun c => (!c, true)
   if shouldClose then discard <| s.socket.close.toBaseIO
+
+private def stopTimer (t : Std.Internal.UV.Timer) : BaseIO Unit :=
+  discard t.stop.toBaseIO
+
+private partial def runWatcher (slotRef : IO.Ref DeadlineSlot) (gen : Nat)
+    (close : BaseIO Unit) : BaseIO Unit := do
+  let now ← IO.monoMsNow
+  let wake ← slotRef.modifyGet fun slot =>
+    if slot.gen != gen then (Deadline.Wake.leave, slot)
+    else
+      let (w', action) := slot.watch.wake now
+      let timer := match action with
+        | .leave | .close => none
+        | .sleep _ => slot.timer
+      (action, { slot with watch := w', timer })
+  match wake with
+  | .leave => pure ()
+  | .close => close
+  | .sleep ms =>
+    let wakeAt := now + ms
+    let ms64 : UInt64 := if ms < UInt64.size then ms.toUInt64 else (UInt64.size - 1).toUInt64
+    match ← (do
+        let t ← Std.Internal.UV.Timer.mk ms64 false
+        let p ← t.next
+        return (t, p)).toBaseIO with
+    | .error _ => close
+    | .ok (t, p) =>
+      let keep ← slotRef.modifyGet fun slot =>
+        if slot.gen != gen then (0, slot)
+        else
+          let earlier : Bool := match slot.watch with
+            | .busy due_ms _ => decide (due_ms < wakeAt)
+            | .idle _ | .late => false
+          if earlier then (1, { slot with timer := none })
+          else (2, { slot with timer := some (wakeAt, t) })
+      if keep == 0 then
+        stopTimer t
+      else if keep == 1 then
+        stopTimer t
+        runWatcher slotRef gen close
+      else
+        BaseIO.chainTask p.result? fun
+          | some () => runWatcher slotRef gen close
+          | none => pure ()
+
+private def armDeadline (s : Session) (timeout_ms : Nat) : BaseIO Bool := do
+  let now ← IO.monoMsNow
+  let due := now + timeout_ms
+  let (late, spawnGen, oldTimer) ← s.deadline.modifyGet fun slot =>
+    match slot.watch with
+    | .late => ((true, none, none), slot)
+    | .idle watched | .busy _ watched =>
+      if !watched then
+        let g := slot.gen + 1
+        let (w', _) := slot.watch.start now timeout_ms
+        ((false, some g, slot.timer.map (·.2)), { watch := w', gen := g, timer := none })
+      else
+        match slot.timer with
+        | some (wakeAt, oldT) =>
+          if due < wakeAt then
+            let g := slot.gen + 1
+            let (w', _) := slot.watch.start now timeout_ms
+            ((false, some g, some oldT), { watch := w', gen := g, timer := none })
+          else
+            let (w', _) := slot.watch.start now timeout_ms
+            ((false, none, none), { slot with watch := w' })
+        | none =>
+          let (w', _) := slot.watch.start now timeout_ms
+          ((false, none, none), { slot with watch := w' })
+  if let some oldT := oldTimer then stopTimer oldT
+  if let some g := spawnGen then runWatcher s.deadline g s.closeSocket
+  return !late
+
+private def finishDeadline (s : Session) : BaseIO Bool :=
+  s.deadline.modifyGet fun slot =>
+    let (w', late) := slot.watch.finish
+    (late, { slot with watch := w' })
+
+private def cancelDeadline (s : Session) : BaseIO Unit := do
+  let oldTimer ← s.deadline.modifyGet fun slot =>
+    (slot.timer.map (·.2), { watch := .idle false, gen := slot.gen + 1, timer := none })
+  if let some oldT := oldTimer then stopTimer oldT
 
 def flush (s : Session) (t : Tls.Session) : Async Unit := do
   let out ← t.take
@@ -127,22 +217,20 @@ partial def readUntil (s : Session) (done : BaseIO Bool) : Async Unit := do
   s.readUntil done
 
 /-- Send `command` and wait for its reply, at most `timeout_ms`; `unknown` past it, and the
-connection closed via `Deadline.watch` without racing `Tls.Session` across tasks. -/
+connection closed without racing `Tls.Session` across tasks. -/
 def exec (s : Session) (timeout_ms : Nat) (command : Command) : Async Conn.Reply := do
   if ← s.closedSock.get then
     s.tell .broken
     return .unknown
   let id ← s.next.modifyGet fun n => (n, n + 1)
   s.notices.set #[]
-  let now ← IO.monoMsNow
-  match ← s.watch.modifyGet fun w => let (w, start) := w.start now timeout_ms; (start, w) with
-  | .go watcher => if watcher then Deadline.watch s.watch s.closeSocket
-  | .late => s.closeSocket; s.tell .broken
+  if !(← s.armDeadline timeout_ms) then
+    s.closeSocket; s.tell .broken
   s.tell (.submit id command)
   try
     s.readUntil (return (← s.replies.get).any (·.1 == id))
   finally
-    if (← s.watch.modifyGet fun w => let (w, late) := w.finish; (late, w)) then
+    if ← s.finishDeadline then
       s.tell .broken
   return (← s.take id).getD .unknown
 
@@ -153,7 +241,9 @@ def subscribe (s : Session) (names : List ByteArray) (patterns : Bool) : Async U
 def takeNotices (s : Session) : BaseIO (Array Conn.Action) := s.notices.modifyGet fun n => (n, #[])
 
 /-- The session is over: every command in flight is answered `unknown`, and the socket closes. -/
-def close (s : Session) : Async Unit := s.tell .stop
+def close (s : Session) : Async Unit := do
+  s.cancelDeadline
+  s.tell .stop
 
 end Session
 
@@ -165,12 +255,9 @@ def connectOn (cfg : Client.Config) (socket : TCP.Socket.Client) : Async (Option
     socket, cfg := cfg.conn, conn := ← IO.mkRef {}, tls := ← IO.mkRef none,
     opened := ← IO.mkRef false, replies := ← IO.mkRef [], notices := ← IO.mkRef #[],
     next := ← IO.mkRef 0, closedSock := ← IO.mkRef false,
-    watch := ← IO.mkRef (.idle false) }
-  let connWatch ← IO.mkRef (Deadline.Watch.idle false)
-  let now ← IO.monoMsNow
-  match ← connWatch.modifyGet fun w => let (w, start) := w.start now cfg.timeout_ms; (start, w) with
-  | .go watcher => if watcher then Deadline.watch connWatch s.closeSocket
-  | .late => s.closeSocket; return none
+    deadline := ← IO.mkRef {} }
+  if !(← s.armDeadline cfg.timeout_ms) then
+    s.closeSocket; return none
   let attempt : Async Bool := do
     let some addr ← resolve cfg.server.host cfg.server.port | return false
     socket.connect addr
@@ -181,10 +268,11 @@ def connectOn (cfg : Client.Config) (socket : TCP.Socket.Client) : Async (Option
     s.readUntil s.opened.get
     s.opened.get
   let res ← observing attempt
-  let late ← connWatch.modifyGet fun w => let (w, late) := w.finish; (late, w)
+  let late ← s.finishDeadline
   match res, late with
   | .ok true, false => return some s
   | .ok true, true | .ok false, _ | .error _, _ =>
+    s.cancelDeadline
     s.closeSocket
     return none
 

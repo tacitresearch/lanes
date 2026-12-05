@@ -497,8 +497,9 @@ the Argon2id PHC encoding under the supplied 16-byte salt.** -/
 theorem hashSignUp_hashes_password (s : Web.Settings) (salt : ByteArray) (h : salt.size = 16)
     (req : Http.Request) (csrf : Option String) {out : Request}
     (hok : Web.hashSignUp s salt h req csrf = .ok out) :
-    ∃ name password,
-      out = .signUp name (s.password.hash salt h password).encode (req.field? "bot" == some "yes") ∧
+    ∃ name password phc,
+      s.password.hash salt h password = some phc ∧
+      out = .signUp name phc.encode (req.field? "bot" == some "yes") ∧
       s.minPassword ≤ password.length := by
   unfold Web.hashSignUp Web.parseCredentials at hok
   split at hok
@@ -506,8 +507,12 @@ theorem hashSignUp_hashes_password (s : Web.Settings) (salt : ByteArray) (h : sa
     split at hok
     · cases hok
     · rename_i hge
-      simp only [bind, Except.bind, pure, Except.pure, Except.ok.injEq] at hok
-      exact ⟨name, password, hok.symm, Nat.le_of_not_lt hge⟩
+      simp only [bind, Except.bind] at hok
+      cases hh : s.password.hash salt h password with
+      | none => simp [hh] at hok
+      | some phc =>
+        simp only [hh, pure, Except.pure, Except.ok.injEq] at hok
+        exact ⟨name, password, phc, hh, hok.symm, Nat.le_of_not_lt hge⟩
   · cases hok
 
 /-- **`Web.checkLogInCredentials` emits a `.logIn` request only when the stored-hash read
@@ -521,7 +526,7 @@ theorem checkLogIn_against_stored (s : Web.Settings) (salt : ByteArray) (h : sal
       out = .logIn name checked ∧
       checked.stored = stored ∧
       ∀ hash newHash, checked = .right hash (some newHash) →
-        newHash = (s.password.hash salt h password).encode := by
+        ∃ phc, s.password.hash salt h password = some phc ∧ newHash = phc.encode := by
   cases read with
   | failed _ | unknown => simp [Web.checkLogInCredentials] at hok
   | committed stored =>
@@ -551,8 +556,9 @@ theorem checkLogIn_against_stored (s : Web.Settings) (salt : ByteArray) (h : sal
           | wrong => simp [hv] at hright
           | ok => simp [hv] at hright
           | rehash =>
-            simp only [hv, Checked.right.injEq, Option.some.injEq] at hright
-            exact hright.2.symm
+            simp only [hv, Checked.right.injEq, Option.map_eq_some_iff] at hright
+            obtain ⟨_, phc, hh, henc⟩ := hright
+            exact ⟨phc, hh, henc.symm⟩
 
 end Rookery
 

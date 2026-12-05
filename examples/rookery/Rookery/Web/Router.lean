@@ -17,7 +17,7 @@ def check (s : Settings) (salt : ByteArray) (h : salt.size = 16) (name password 
   | some hash, some st => match s.password.verify name password st with
     | .wrong => .wrong stored
     | .ok => .right hash none
-    | .rehash => .right hash (some (s.password.hash salt h password).encode)
+    | .rehash => .right hash ((s.password.hash salt h password).map Auth.Phc.encode)
   | _, _ => .wrong stored
 
 /-- Parse and validate a sign-up or log-in form's name and password. -/
@@ -38,8 +38,9 @@ in `Request` or headers. -/
 def hashSignUp (s : Settings) (salt : ByteArray) (h : salt.size = 16) (r : Http.Request)
     (csrf : Option String := none) : Except Http.Response Request := do
   let (name, password) ← parseCredentials s r csrf
-  let hash := (s.password.hash salt h password).encode
-  return .signUp name hash (r.field? "bot" == some "yes")
+  match s.password.hash salt h password with
+  | some phc => return .signUp name phc.encode (r.field? "bot" == some "yes")
+  | none => .error (Http.Response.text "rookery is not available; try again.\n" 503)
 
 /-- Pure log-in password check using already-parsed credentials and the stored hash read by the edge route. -/
 def checkLogInCredentials (s : Settings) (salt : ByteArray) (h : salt.size = 16)

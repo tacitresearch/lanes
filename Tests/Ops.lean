@@ -163,11 +163,12 @@ def tests : List (String × Bool) :=
       metricsFrom {} loopback == some .metrics && metricsFrom {} (Ip.parse "::1") == some .metrics
         && metricsFrom {} elsewhere == some .hidden && metricsFrom {} none == some .hidden
         && (Ops.answer .hidden { stopping := false } "").status == 404),
-    ("ops: with a token, a peer elsewhere reads the page only with it",
+    ("ops: with a token, every peer including loopback reads the page only with it",
       metricsFrom { metricsAccess := .token "s3cret" } elsewhere [bearer "s3cret"] == some .metrics
         && metricsFrom { metricsAccess := .token "s3cret" } elsewhere
           [("authorization", "bearer s3cret")] == some .metrics
-        && metricsFrom { metricsAccess := .token "s3cret" } loopback == some .metrics
+        && metricsFrom { metricsAccess := .token "s3cret" } loopback [bearer "s3cret"] == some .metrics
+        && metricsFrom { metricsAccess := .token "s3cret" } loopback == some .hidden
         && [[], [bearer "s3cre"], [bearer "s3cret!"], [bearer ""], [("authorization", "s3cret")],
             [("authorization", "Basic s3cret")], [("authorization", "Bearer s3cret x")]].all
           (metricsFrom { metricsAccess := .token "s3cret" } elsewhere · == some .hidden)),

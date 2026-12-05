@@ -45,8 +45,8 @@ page from the internet. -/
 inductive MetricsAccess where
   /-- A peer on a loopback address: a scraper on the same machine. -/
   | loopback
-  /-- A peer on a loopback address, or a request with `Authorization: Bearer` and this token,
-  compared in a time that depends on the lengths only. -/
+  /-- A request with `Authorization: Bearer` and this token, compared in a time that depends on the
+  lengths only. -/
   | token (secret : String)
   /-- Every peer: only where something else keeps the page from the internet. -/
   | anyone
@@ -120,26 +120,24 @@ def bearer? (r : Request) : Option String :=
 /-- Whether `access` lets `peer` read the metrics page with request `r`. -/
 def allows : MetricsAccess → Option Ip.Addr → Request → Bool
   | .loopback, peer, _ => fromLoopback peer
-  | .token secret, peer, r =>
-    fromLoopback peer || (bearer? r).any fun given => Bytes.same given.toUTF8 secret.toUTF8
+  | .token secret, _, r =>
+    (bearer? r).any fun given => Bytes.same given.toUTF8 secret.toUTF8
   | .anyone, _, _ => true
 
 theorem allows_eq_true {a : MetricsAccess} {peer : Option Ip.Addr} {r : Request} :
-    allows a peer r = true ↔ fromLoopback peer = true ∨ a = .anyone ∨
+    allows a peer r = true ↔ (a = .loopback ∧ fromLoopback peer = true) ∨ a = .anyone ∨
       ∃ secret, a = .token secret ∧ bearer? r = some secret := by
   cases a with
   | loopback => simp [allows]
   | anyone => simp [allows]
   | token secret =>
-    simp only [allows, Bool.or_eq_true, Option.any_eq_true, Bytes.same_iff, String.toUTF8,
-      toByteArray_inj, reduceCtorEq, MetricsAccess.token.injEq, false_or]
+    simp only [allows, Option.any_eq_true, Bytes.same_iff, String.toUTF8,
+      toByteArray_inj, reduceCtorEq, MetricsAccess.token.injEq, false_and, false_or]
     constructor
-    · rintro (h | ⟨given, h, rfl⟩)
-      · exact .inl h
-      · exact .inr ⟨given, rfl, h⟩
-    · rintro (h | ⟨_, rfl, h⟩)
-      · exact .inl h
-      · exact .inr ⟨_, h, rfl⟩
+    · rintro ⟨given, h, rfl⟩
+      exact ⟨given, rfl, h⟩
+    · rintro ⟨_, rfl, h⟩
+      exact ⟨_, h, rfl⟩
 
 /-- The operators' endpoint a request from `peer` asks for, if any: a `GET` at a configured
 path. -/
@@ -174,12 +172,11 @@ theorem route?_some {c : OpsConfig} {peer : Option Ip.Addr} {r : Request} {e : E
     · exact .inr (.inr h3)
     simp [h1, h2, h3] at h
 
-/-- The metrics page is answered only to a peer on a loopback address, or to one the
-configuration lets in. The path is compared once decoded, so this holds however it was
-written. -/
+/-- The metrics page is answered only to a peer the configuration lets in. The path is compared
+once decoded, so this holds however it was written. -/
 theorem route?_metrics {c : OpsConfig} {peer : Option Ip.Addr} {r : Request}
     (h : route? c peer r = some .metrics) :
-    fromLoopback peer = true ∨ c.metricsAccess = .anyone ∨
+    (c.metricsAccess = .loopback ∧ fromLoopback peer = true) ∨ c.metricsAccess = .anyone ∨
       ∃ secret, c.metricsAccess = .token secret ∧ bearer? r = some secret := by
   refine allows_eq_true.mp ?_
   dsimp only [route?] at h
@@ -197,7 +194,7 @@ theorem route?_metrics {c : OpsConfig} {peer : Option Ip.Addr} {r : Request}
 theorem route?_metrics_loopback {c : OpsConfig} {peer : Option Ip.Addr} {r : Request}
     (hc : c.metricsAccess = .loopback) (h : route? c peer r = some .metrics) :
     fromLoopback peer = true := by
-  rcases route?_metrics h with h | h | ⟨_, h, _⟩ <;> simp_all
+  rcases route?_metrics h with ⟨_, h⟩ | h | ⟨_, h, _⟩ <;> simp_all
 
 /-- A `GET` at the metrics page's path, from a peer it is not for, is answered as no page. -/
 theorem route?_hidden {c : OpsConfig} {peer : Option Ip.Addr} {r : Request}

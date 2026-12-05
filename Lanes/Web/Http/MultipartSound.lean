@@ -52,24 +52,51 @@ theorem prefix_of_append {l a b : List UInt8} (hl : l.length ≤ a.length) (h : 
   rw [List.take_append_of_le_length hl] at h
   exact h
 
+theorem matchesAtFrom_iff {hay needle : ByteArray} {i : Nat} (hb : i + needle.size ≤ hay.size)
+    (j : Nat) :
+    matchesAtFrom hay needle i j = true ↔ needle.data.toList.drop j <+: hay.data.toList.drop (i + j) := by
+  unfold matchesAtFrom
+  split
+  · rename_i hj
+    have hi : i + j < hay.size := by omega
+    rw [dite_eq_left hi]
+    have hnd : needle.data.toList.drop j = needle[j] :: needle.data.toList.drop (j + 1) := by
+      have hlj : j < needle.data.toList.length := by rw [← size_eq_length]; exact hj
+      rw [List.drop_eq_getElem_cons hlj]
+      rfl
+    have hhd : hay.data.toList.drop (i + j) = hay[i + j] :: hay.data.toList.drop (i + (j + 1)) := by
+      have hli : i + j < hay.data.toList.length := by rw [← size_eq_length]; exact hi
+      rw [List.drop_eq_getElem_cons hli, show i + j + 1 = i + (j + 1) by omega]
+      rfl
+    rw [hnd, hhd, List.cons_prefix_cons]
+    split
+    · rename_i heq
+      rw [beq_iff_eq] at heq
+      rw [matchesAtFrom_iff hb (j + 1)]
+      exact ⟨fun h => ⟨heq.symm, h⟩, fun ⟨_, h⟩ => h⟩
+    · rename_i hne
+      simp only [beq_iff_eq] at hne
+      exact ⟨fun h => Bool.noConfusion h, fun ⟨heq, _⟩ => absurd heq.symm hne⟩
+  · rename_i hj
+    have hge : needle.data.toList.length ≤ j := by rw [← size_eq_length]; omega
+    simp [List.drop_eq_nil_of_le hge]
+termination_by needle.size - j
+
 /-- `matchesAt` is a prefix of the rest. -/
 theorem matchesAt_iff {hay needle : ByteArray} (hn : 0 < needle.size) (i : Nat) :
     matchesAt hay needle i = true ↔ needle.data.toList <+: hay.data.toList.drop i := by
-  rw [List.prefix_iff_eq_take]
-  simp only [matchesAt, Bool.and_eq_true, beq_iff_eq]
+  simp only [matchesAt, Bool.and_eq_true, decide_eq_true_eq]
   constructor
-  · rintro ⟨-, h⟩
-    have := congrArg (fun b : ByteArray => b.data.toList) h
-    simp only [toList_extract, Nat.add_sub_cancel_left] at this
-    rw [← size_eq_length]
-    exact this.symm
-  · intro h
-    refine ⟨?_, eq_of_toList ?_⟩
-    · rw [getElem?_toList, getElem?_toList, h, List.getElem?_take]
-      rw [← size_eq_length]
-      simp [hn]
-    · rw [toList_extract, Nat.add_sub_cancel_left, size_eq_length]
-      exact h.symm
+  · rintro ⟨hb, hm⟩
+    simpa using (matchesAtFrom_iff hb 0).mp hm
+  · intro hp
+    have hb : i + needle.size ≤ hay.size := by
+      have := hp.length_le
+      simp only [List.length_drop] at this
+      rw [size_eq_length] at hn ⊢
+      rw [size_eq_length]
+      omega
+    exact ⟨hb, (matchesAtFrom_iff hb 0).mpr (by simpa using hp)⟩
 
 theorem bound_of_prefix {hay needle : ByteArray} {j : Nat} (hn : 0 < needle.size)
     (hm : needle.data.toList <+: hay.data.toList.drop j) : j + needle.size ≤ hay.size := by
@@ -151,10 +178,11 @@ theorem bytesOf_append (a b : String) : bytesOf (a ++ b) = bytesOf a ++ bytesOf 
 
 theorem bytesOf_crlf : bytesOf "\r\n" = [13, 10] := by decide
 
-theorem headerText_cons (n v : String) (hs : List (String × String)) :
+theorem headerText_cons {n v : String} (hsafe : headerSafe (n, v) = true)
+    (hs : List (String × String)) :
     bytesOf (headerText ((n, v) :: hs)) =
       bytesOf (n ++ ": " ++ v) ++ [13, 10] ++ bytesOf (headerText hs) := by
-  simp only [headerText, List.map_cons, String.join_cons]
+  simp only [headerText, List.filter_cons, hsafe, ↓reduceIte, List.map_cons, String.join_cons]
   rw [bytesOf_append, bytesOf_append, bytesOf_crlf]
 
 theorem headerText_nil : bytesOf (headerText []) = [] := by simp [headerText]
@@ -229,7 +257,8 @@ theorem headers_of {data : ByteArray} (R : List UInt8) : (hs : List (String × S
     simp
   | (n, v) :: hs, hok, fuel, pos, hf, hd => by
     have ok := hok (n, v) (by simp)
-    rw [headerText_cons] at hd ⊢
+    have hsafe : headerSafe (n, v) = true := by simp [headerSafe, ok.1, ok.2.2.1]
+    rw [headerText_cons hsafe] at hd ⊢
     have hd' : data.data.toList.drop pos = bytesOf (n ++ ": " ++ v) ++ [13, 10]
         ++ (bytesOf (headerText hs) ++ [13, 10] ++ R) := by
       rw [hd]; simp
@@ -298,14 +327,22 @@ theorem tail_eq (boundary : String) (o : List UInt8)
       List.cons.injEq, true_and] at ih ⊢
     rw [ih]
 
+theorem safeBoundary_of_valid {boundary : String} (hb : validBoundary boundary = true) :
+    safeBoundary boundary = boundary := by
+  simp only [validBoundary, Bool.and_eq_true] at hb
+  have hfilt : boundary.toList.filter (fun c => c != '\r' && c != '\n') = boundary.toList :=
+    List.filter_eq_self.mpr (List.all_eq_true.mp hb.2)
+  simp only [safeBoundary, hfilt, String.ofList_toList]
+
 /-- After a line break, what `write` writes is the delimiter and then `tail`. -/
-theorem frame (boundary : String) (ps : List Part) :
+theorem frame (boundary : String) (hb : validBoundary boundary = true) (ps : List Part) :
     (crlf ++ write boundary ps).data.toList = (delimiter boundary).data.toList ++ tail boundary ps := by
   have he : (ByteArray.empty).data.toList = [] := rfl
   have hc : crlf.data.toList = [13, 10] := rfl
   have hd : dashes.data.toList = [45, 45] := rfl
   rw [delimiter_toList, ← tail_eq boundary _ (delimiter_toList boundary) ps]
-  simp only [write, toList_append, foldl_write, he, hc, hd, List.nil_append, List.append_assoc]
+  simp only [write, safeBoundary_of_valid hb, toList_append, foldl_write, he, hc, hd,
+    List.nil_append, List.append_assoc]
   rfl
 
 theorem clear_go {hay needle : ByteArray} : ∀ n, clear.go hay needle n = true ↔
@@ -408,16 +445,17 @@ theorem headerOk_of_valid {p : Part} (h : p.valid = true) : ∀ hd ∈ p.headers
   simp only [Bool.and_eq_true, beq_iff_eq] at this
   exact ⟨this.1.1.1, this.1.1.2, this.1.2, this.2⟩
 
-/-- `parse` reads back what `write` writes: parts whose header names are lowercase tokens and
-whose values are plain text with no blank at either end (`Part.valid`), in which the delimiter is
-nowhere (`clear`), within the limits. -/
-theorem parse_write (limits : Limits) (boundary : String) (ps : List Part)
+/-- `parse` reads back what `write` writes: for a valid RFC 2046 boundary, parts whose header
+names are lowercase tokens and whose values are plain text with no blank at either end
+(`Part.valid`), in which the delimiter is nowhere (`clear`), within the limits. -/
+theorem parse_write (limits : Limits) (boundary : String) (hb : validBoundary boundary = true)
+    (ps : List Part)
     (hsize : (write boundary ps).size ≤ limits.bytes_max) (hparts : ps.length ≤ limits.parts_max)
     (hvalid : ∀ p ∈ ps, p.valid = true) (hclear : ∀ p ∈ ps, clear boundary p = true)
     (hheaders : ∀ p ∈ ps, p.headers.length ≤ limits.headers_max) :
     parse limits boundary (write boundary ps) = .ok ps := by
-  have hL := frame boundary ps
-  rw [parse, ite_eq_right (by omega)]
+  have hL := frame boundary hb ps
+  rw [parse, ite_eq_right (by omega), ite_eq_right (by simp [hb])]
   simp only
   rw [find_eq_some (delimiter_size boundary) (Nat.le_refl 0) (by rw [hL]; simp) (by omega)]
   simp only
@@ -508,10 +546,12 @@ theorem length_le_of_parse {limits : Limits} {boundary : String} {body : ByteArr
   unfold parse at h
   split at h
   · cases h
-  · simp only at h
-    split at h
+  · split at h
     · cases h
-    · exact (length_le_of_parts h).1
+    · simp only at h
+      split at h
+      · cases h
+      · exact (length_le_of_parts h).1
 
 /-- `parse` accepts no part with more than `headers_max` header lines. -/
 theorem headers_le_of_parse {limits : Limits} {boundary : String} {body : ByteArray}
@@ -520,10 +560,12 @@ theorem headers_le_of_parse {limits : Limits} {boundary : String} {body : ByteAr
   unfold parse at h
   split at h
   · cases h
-  · simp only at h
-    split at h
+  · split at h
     · cases h
-    · exact (length_le_of_parts h).2
+    · simp only at h
+      split at h
+      · cases h
+      · exact (length_le_of_parts h).2
 
 /-! ### Forms -/
 

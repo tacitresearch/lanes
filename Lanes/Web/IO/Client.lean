@@ -101,9 +101,10 @@ may also never answer, so whoever calls keeps its own deadline. It remembers the
     | none => calls
 
 /-- Read `HTTPS_PROXY` / `https_proxy` and `NO_PROXY` / `no_proxy` from the process environment
-once at startup and pass the result in `Config.proxy` (rule 2.5). -/
-def Proxy.fromEnv : IO (Option Proxy) :=
-  return Proxy.ofVars? (← Environment.vars ["HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy"])
+once at startup and pass the result in `Config.proxy` (rule 2.5). Returns `.error` if a proxy
+variable is set to a malformed or unsupported URL instead of silently bypassing. -/
+def Proxy.fromEnv : IO (Except String (Option Proxy)) :=
+  return Proxy.ofVars (← Environment.vars ["HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy"])
 
 /-- Every limit is explicit (rule 2.6). -/
 structure Config where

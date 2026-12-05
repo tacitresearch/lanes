@@ -71,6 +71,11 @@ def str? (j : Json) (name : String) : Option String :=
   | .ok (.str s) => some s
   | _ => none
 
+/-- A member written in base64url without padding, bounded in encoded length before decoding. -/
+def bytesBounded? (j : Json) (name : String) (maxEncodedBytes : Nat) : Option ByteArray :=
+  (str? j name).bind fun s =>
+    if s.utf8ByteSize ≤ maxEncodedBytes then Base64.decode .rawUrl s else none
+
 /-- A member written in base64url without padding. -/
 def bytes? (j : Json) (name : String) : Option ByteArray :=
   (str? j name).bind (Base64.decode .rawUrl)
@@ -83,10 +88,12 @@ def Jwk.read? (j : Json) : Option Jwk := do
     | none => some none
     | some name => (Alg.parse? name).map some
   let key ← match str? j "kty" with
-    | some "RSA" => (bytes? j "n").bind fun n => (bytes? j "e").map (PublicKey.rsa n)
+    | some "RSA" =>
+      (bytesBounded? j "n" 1368).bind fun n =>
+        (bytesBounded? j "e" 44).map (PublicKey.rsa n)
     | some "EC" =>
       if str? j "crv" == some "P-256" then
-        (bytes? j "x").bind fun x => (bytes? j "y").map (PublicKey.p256 x)
+        (bytesBounded? j "x" 44).bind fun x => (bytesBounded? j "y" 44).map (PublicKey.p256 x)
       else none
     | _ => none
   if key.valid then return { kid := str? j "kid", alg, key } else none
@@ -135,7 +142,7 @@ def Compact.read (token : String) : Except Refusal Compact :=
   | [h, p, s] =>
     match Base64.decode .rawUrl h, Base64.decode .rawUrl p, Base64.decode .rawUrl s with
     | some hb, some pb, some sb =>
-      match (String.fromUTF8? hb).map Json.parse with
+      match (String.fromUTF8? hb).map Json.parseUnique with
       | some (.ok j) =>
         (readHeader j).map fun (alg, kid) =>
           { header := j, alg, kid, signed := (h ++ "." ++ p).toUTF8, payload := pb, signature := sb }

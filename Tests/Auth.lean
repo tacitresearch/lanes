@@ -133,18 +133,18 @@ def tokenTests : List (String × Bool) :=
 def password : Password := { cost := { ops := 1, mem_kib := 64 }, pepper := "pepper".toUTF8 }
 
 def loginTests : List (String × Bool) :=
-  let alice := password.digest "alice" "correct horse"
+  let alice? := password.digest "alice" "correct horse"
   let started := (({} : Sessions).start 2 1).1
   let (twice, _) := started.start 2 2
   let (thrice, closed) := twice.start 2 3
   [ ("password: a digest depends on the password and on the user",
-      alice == password.digest "alice" "correct horse"
-        && alice != password.digest "alice" "correct horsf"
-        && alice != password.digest "bob" "correct horse"),
+      alice?.isSome && alice? == password.digest "alice" "correct horse"
+        && alice? != password.digest "alice" "correct horsf"
+        && alice? != password.digest "bob" "correct horse"),
     ("password: and on the deployment's pepper",
-      alice != ({ password with pepper := "other".toUTF8 }).digest "alice" "correct horse"),
+      alice? != ({ password with pepper := "other".toUTF8 }).digest "alice" "correct horse"),
     ("password: a digest is 32 bytes, and reads back from its hex",
-      alice.bytes.size == 32 && Digest.ofHex? alice.hex == some alice
+      alice?.any (fun alice => alice.bytes.size == 32 && Digest.ofHex? alice.hex == some alice)
         && Digest.ofHex? "zz" == none),
     ("attempts: the limit-th failure locks, and success does not unlock",
       let a := ((({} : Attempts).fail 3).fail 3)
@@ -172,41 +172,45 @@ def loginTests : List (String × Bool) :=
       let s := (({} : Sessions).start 4 1 1000).1
       s.accepts {} 1 (1000 + 10 ^ 9) && (s.sweep {} (10 ^ 9)).2.isEmpty),
     ("password: a digest prints as its first eight hex digits only, and hashes as its bytes",
-      reprStr alice == "<digest " ++ String.ofList (alice.hex.toList.take 8) ++ ">"
-        && hash alice == hash (password.digest "alice" "correct horse")) ]
+      alice?.any (fun alice => reprStr alice == "<digest " ++ String.ofList (alice.hex.toList.take 8) ++ ">")
+        && hash alice? == hash (password.digest "alice" "correct horse")) ]
 
 def salt16 (b : UInt8) : {s : ByteArray // s.size = 16} :=
   ⟨⟨(List.replicate 16 b).toArray⟩, by simp [ByteArray.size]⟩
 
 def hashTests : List (String × Bool) :=
-  let stored := Stored.phc (password.hash (salt16 7).1 (salt16 7).2 "correct horse")
+  let stored? := (password.hash (salt16 7).1 (salt16 7).2 "correct horse").map Stored.phc
   let raised : Password := { password with cost := { ops := 2, mem_kib := 64 } }
   let repeppered : Password := { password with pepper := "another pepper".toUTF8 }
-  let legacy := Stored.raw (password.digest "alice" "correct horse")
+  let legacy? := (password.digest "alice" "correct horse").map Stored.raw
   [ ("password: a hash verifies its password, and no other",
-      password.verify "alice" "correct horse" stored == .ok
-        && password.verify "alice" "correct horsf" stored == .wrong),
+      stored?.any fun stored =>
+        password.verify "alice" "correct horse" stored == .ok
+          && password.verify "alice" "correct horsf" stored == .wrong),
     ("password: it is a PHC string of its cost and salt, which reads back",
-      stored.text.startsWith "$argon2id$v=19$m=64,t=1,p=1$BwcHBwcHBwcHBwcHBwcHBw$"
-        && Stored.read? stored.text == some stored),
+      stored?.any fun stored =>
+        stored.text.startsWith "$argon2id$v=19$m=64,t=1,p=1$BwcHBwcHBwcHBwcHBwcHBw$"
+          && Stored.read? stored.text == some stored),
     ("password: after the cost is raised, it still verifies, and asks to be hashed again",
-      raised.verify "alice" "correct horse" stored == .rehash
-        && raised.verify "alice" "wrong" stored == .wrong),
+      stored?.any fun stored =>
+        raised.verify "alice" "correct horse" stored == .rehash
+          && raised.verify "alice" "wrong" stored == .wrong),
     ("password: changing the pepper rejects a PHC hash made with another pepper",
-      repeppered.verify "alice" "correct horse" stored == .wrong),
+      stored?.any fun stored => repeppered.verify "alice" "correct horse" stored == .wrong),
     ("password: with empty pepper, a PHC hash matches unpeppered Argon2id verification",
       let plain : Password := { password with pepper := .empty }
-      let phc := plain.hash (salt16 7).1 (salt16 7).2 "correct horse"
-      phc.check "correct horse".toUTF8 && plain.verify "alice" "correct horse" (.phc phc) == .ok
-        && password.verify "alice" "correct horse" (.phc phc) == .wrong),
+      (plain.hash (salt16 7).1 (salt16 7).2 "correct horse").any fun phc =>
+        phc.check "correct horse".toUTF8 && plain.verify "alice" "correct horse" (.phc phc) == .ok
+          && password.verify "alice" "correct horse" (.phc phc) == .wrong),
     ("password: a digest stored before verifies under its cost and pepper, and asks to be hashed again",
-      password.verify "alice" "correct horse" legacy == .rehash
-        && password.verify "alice" "correct horsf" legacy == .wrong
-        && password.verify "bob" "correct horse" legacy == .wrong
-        && repeppered.verify "alice" "correct horse" legacy == .wrong),
+      legacy?.any fun legacy =>
+        password.verify "alice" "correct horse" legacy == .rehash
+          && password.verify "alice" "correct horsf" legacy == .wrong
+          && password.verify "bob" "correct horse" legacy == .wrong
+          && repeppered.verify "alice" "correct horse" legacy == .wrong),
     ("password: a digest reads back as a digest, and a PHC string as a hash",
-      Stored.read? legacy.text == some legacy && legacy.text.length == 64
-        && (match Stored.read? stored.text with | some (.phc _) => true | _ => false)),
+      legacy?.any (fun legacy => Stored.read? legacy.text == some legacy && legacy.text.length == 64)
+        && stored?.any (fun stored => match Stored.read? stored.text with | some (.phc _) => true | _ => false)),
     ("password: a stored value that is neither does not read",
       Stored.read? "$argon2i$v=19$m=64,t=1,p=1$BwcHBwcHBwcHBwcHBwcHBw$AAAA" == none
         && Stored.read? "$argon2id$v=19$m=64,t=1,p=1$c2hvcnQ$AAAA" == none
@@ -218,9 +222,10 @@ def hashTests : List (String × Bool) :=
         && Stored.read? "$argon2id$v=19$t=1,m=64,p=1$BwcHBwcHBwcHBwcHBwcHBw$AAAA" == none
         && Stored.read? "zz" == none),
     ("password: a hash prints its cost only",
-      match stored with | .phc p => reprStr p == "<argon2id m=64,t=1,p=1>" | .raw _ => false),
+      stored?.any fun stored =>
+        match stored with | .phc p => reprStr p == "<argon2id m=64,t=1,p=1>" | .raw _ => false),
     ("password: two hashes of one password under two salts differ",
-      stored != Stored.phc (password.hash (salt16 8).1 (salt16 8).2 "correct horse")),
+      stored?.isSome && stored? != (password.hash (salt16 8).1 (salt16 8).2 "correct horse").map Stored.phc),
     ("secret: constant-time equality agrees with value equality",
       (⟨"abc"⟩ : Secret) == ⟨"abc"⟩ && (⟨"abc"⟩ : Secret) != ⟨"abd"⟩
         && (⟨"abc"⟩ : Secret) != ⟨"ab"⟩) ]

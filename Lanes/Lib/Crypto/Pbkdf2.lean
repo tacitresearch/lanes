@@ -25,20 +25,26 @@ def xor (a b : ByteArray) : ByteArray :=
 def be32 (n : Nat) : ByteArray :=
   ⟨#[(n >>> 24).toUInt8, (n >>> 16).toUInt8, (n >>> 8).toUInt8, n.toUInt8]⟩
 
-/-- `U_1 ⊕ … ⊕ U_c` for the block numbered `index`, from one. -/
+/-- `U_1 ⊕ … ⊕ U_c` for the block numbered `index`, from one; empty when `iterations = 0`. -/
 def block (password salt : ByteArray) (iterations index : Nat) : ByteArray :=
-  let first := hmac password (salt ++ be32 index)
-  let rec go : Nat → ByteArray → ByteArray → ByteArray
-    | 0, _, acc => acc
-    | n + 1, u, acc =>
-      let u := hmac password u
-      go n u (xor acc u)
-  go (iterations - 1) first first
+  match iterations with
+  | 0 => .empty
+  | n + 1 =>
+    let first := hmac password (salt ++ be32 index)
+    let rec go : Nat → ByteArray → ByteArray → ByteArray
+      | 0, _, acc => acc
+      | m + 1, u, acc =>
+        let u := hmac password u
+        go m u (xor acc u)
+    go n first first
 
-/-- The first `length` bytes of the key derived from `password` and `salt`. -/
+/-- The first `length` bytes of the key derived from `password` and `salt`; empty when
+`iterations = 0`. -/
 def derive (password salt : ByteArray) (iterations length : Nat) : ByteArray :=
-  let blocks := (length + 31) / 32
-  let key := (List.range blocks).foldl (fun acc k => acc ++ block password salt iterations (k + 1)) .empty
-  key.extract 0 length
+  if iterations == 0 then .empty
+  else
+    let blocks := (length + 31) / 32
+    let key := (List.range blocks).foldl (fun acc k => acc ++ block password salt iterations (k + 1)) .empty
+    key.extract 0 length
 
 end Lanes.Pbkdf2

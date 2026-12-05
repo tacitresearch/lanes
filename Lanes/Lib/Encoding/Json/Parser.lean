@@ -9,6 +9,7 @@ Authors: Gabriel Ebner, Marc Huisinga
 module
 
 public import Lanes.Lib.Encoding.Json.Basic
+public import Std.Data.HashSet
 
 /-!
 # JSON parser
@@ -350,6 +351,96 @@ def document (s : String) (maxDepth maxDigits : Nat) : Except String Json :=
     if p2 = s.endPos then .ok result else fail p2 "end of input expected"
   | .error e => .error e
 
+mutual
+
+def valueUnique (depth maxDigits : Nat) (p : s.Pos) : Except String (Json × { q : s.Pos // p ≤ q }) :=
+  match next? p with
+  | some ('[', ⟨p1, h1⟩) =>
+    match depth with
+    | 0 => fail p "maximum nesting depth exceeded"
+    | depth + 1 =>
+      let ⟨p2, h2⟩ := skipWs p1
+      match accept (· == ']') p2 with
+      | some ⟨q, hq⟩ => .ok (.arr #[], ⟨q, by pos_order⟩)
+      | none => elementsUnique depth maxDigits p p2 (by pos_order) #[]
+  | some ('{', ⟨p1, h1⟩) =>
+    match depth with
+    | 0 => fail p "maximum nesting depth exceeded"
+    | depth + 1 =>
+      let ⟨p2, h2⟩ := skipWs p1
+      match accept (· == '}') p2 with
+      | some ⟨q, hq⟩ => .ok (.obj #[], ⟨q, by pos_order⟩)
+      | none => fieldsUnique depth maxDigits p p2 (by pos_order) #[] ∅
+  | some ('"', _) =>
+    match str p with
+    | .ok (text, q) => .ok (.str text, q)
+    | .error e => .error e
+  | some ('t', _) => literal "true" (.bool true) p
+  | some ('f', _) => literal "false" (.bool false) p
+  | some ('n', _) => literal "null" .null p
+  | some (c, _) =>
+    if c == '-' || ('0' ≤ c ∧ c ≤ '9') then
+      match num maxDigits p with
+      | .ok (n, q) => .ok (.num n, q)
+      | .error e => .error e
+    else fail p "JSON value expected"
+  | none => fail p "unexpected end of input"
+termination_by (p.remainingBytes, 0)
+decreasing_by all_goals (apply Prod.Lex.left; pos_order)
+
+def elementsUnique (depth maxDigits : Nat) (start p : s.Pos) (h : start < p) (acc : Array Json) :
+    Except String (Json × { q : s.Pos // start ≤ q }) :=
+  match valueUnique depth maxDigits p with
+  | .ok (elem, ⟨p1, h1⟩) =>
+    let ⟨p2, h2⟩ := skipWs p1
+    match accept (· == ',') p2 with
+    | some ⟨p3, h3⟩ =>
+      let ⟨p4, h4⟩ := skipWs p3
+      elementsUnique depth maxDigits start p4 (by pos_order) (acc.push elem)
+    | none =>
+      match accept (· == ']') p2 with
+      | some ⟨q, hq⟩ => .ok (.arr (acc.push elem), ⟨q, by pos_order⟩)
+      | none => fail p2 "',' or ']' expected"
+  | .error e => .error e
+termination_by (p.remainingBytes, 1)
+decreasing_by
+  · apply Prod.Lex.right; decide
+  · apply Prod.Lex.left; pos_order
+
+def fieldsUnique (depth maxDigits : Nat) (start p : s.Pos) (h : start < p)
+    (acc : Array (String × Json)) (seen : Std.HashSet String) :
+    Except String (Json × { q : s.Pos // start ≤ q }) :=
+  match key p with
+  | .ok (name, ⟨p1, h1⟩) =>
+    if seen.contains name then fail p "duplicate object key"
+    else
+      match valueUnique depth maxDigits p1 with
+      | .ok (fieldValue, ⟨p2, h2⟩) =>
+        let seen := seen.insert name
+        let ⟨p3, h3⟩ := skipWs p2
+        match accept (· == ',') p3 with
+        | some ⟨p4, h4⟩ =>
+          let ⟨p5, h5⟩ := skipWs p4
+          fieldsUnique depth maxDigits start p5 (by pos_order) (acc.push (name, fieldValue)) seen
+        | none =>
+          match accept (· == '}') p3 with
+          | some ⟨q, hq⟩ => .ok (mkObj (acc.push (name, fieldValue)).toList, ⟨q, by pos_order⟩)
+          | none => fail p3 "',' or '}' expected"
+      | .error e => .error e
+  | .error e => .error e
+termination_by (p.remainingBytes, 1)
+decreasing_by all_goals (apply Prod.Lex.left; pos_order)
+
+end
+
+def documentUnique (s : String) (maxDepth maxDigits : Nat) : Except String Json :=
+  let ⟨p, _⟩ := skipWs s.startPos
+  match valueUnique maxDepth maxDigits p with
+  | .ok (result, ⟨p1, _⟩) =>
+    let ⟨p2, _⟩ := skipWs p1
+    if p2 = s.endPos then .ok result else fail p2 "end of input expected"
+  | .error e => .error e
+
 end Parser
 
 /--
@@ -362,5 +453,10 @@ result, `Json.pretty` included, stays cheap.
 -/
 def parse (s : String) (maxDepth : Nat := 128) (maxDigits : Nat := 1000) : Except String Json :=
   Parser.document s maxDepth maxDigits
+
+/-- Parse a JSON document, rejecting any object containing duplicate member names (for RFC 7515 /
+RFC 7519 JWT headers and payloads). -/
+def parseUnique (s : String) (maxDepth : Nat := 128) (maxDigits : Nat := 1000) : Except String Json :=
+  Parser.documentUnique s maxDepth maxDigits
 
 end Lanes.Json

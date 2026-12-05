@@ -18,12 +18,14 @@ so a link to a route that does not exist does not compile.
 
 namespace Lanes.Http
 
-/-- What a path segment must be to reach the server as it was written: not empty, and not `.`
-or `..`, which browsers remove from a URL however they are escaped. -/
+/-- What a path segment must be to reach the server as it was written: not empty, not `.` or
+`..`, and containing no `/` or `\`, which could otherwise sneak a path separator into a `Slug` via
+percent-decoding (`%2F` / `%5C`). -/
 def Segment.Clean (s : String) : Prop :=
-  s ≠ "" ∧ s ≠ "." ∧ s ≠ ".."
+  s ≠ "" ∧ s ≠ "." ∧ s ≠ ".." ∧ '/' ∉ s.toList ∧ '\\' ∉ s.toList
 
-instance (s : String) : Decidable (Segment.Clean s) := inferInstanceAs (Decidable (_ ∧ _ ∧ _))
+instance (s : String) : Decidable (Segment.Clean s) :=
+  inferInstanceAs (Decidable (_ ∧ _ ∧ _ ∧ _ ∧ _))
 
 /-- A printer and a parser for a run of path segments that carry an `α`. `sound` is what makes
 it a route and not two unrelated functions. `clean` is what makes its links safe to follow: no
@@ -75,9 +77,11 @@ private theorem toString_nat_clean (n : Nat) : Segment.Clean (toString n) := by
   have hdigit : ∀ c ∈ (toString n).toList, c.isDigit = true := fun c hc => by
     rw [show toString n = n.repr from rfl, Nat.toList_repr] at hc
     exact Nat.isDigit_of_mem_toDigits (by decide) (by decide) hc
-  refine ⟨Nat.repr_ne_empty, ?_, ?_⟩ <;> intro heq <;> rw [heq] at hdigit
-  · exact absurd (hdigit '.' (by simp)) (by decide)
-  · exact absurd (hdigit '.' (by simp)) (by decide)
+  refine ⟨Nat.repr_ne_empty, ?_, ?_, ?_, ?_⟩
+  · intro heq; rw [heq] at hdigit; exact absurd (hdigit '.' (by simp)) (by decide)
+  · intro heq; rw [heq] at hdigit; exact absurd (hdigit '.' (by simp)) (by decide)
+  · intro hc; exact absurd (hdigit '/' hc) (by decide)
+  · intro hc; exact absurd (hdigit '\\' hc) (by decide)
 
 /-- Only the canonical spelling is a number: `7`, not `007`, so one resource has one URL. -/
 def nat : Path Nat where

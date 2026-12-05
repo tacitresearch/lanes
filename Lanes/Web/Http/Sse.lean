@@ -31,12 +31,28 @@ structure Event where
 
 namespace Event
 
-/-- The lines of an event, each without its LF, the blank line that ends it left out. -/
+/-- Line breaks as LF: CRLF and a CR alone become LF, as the client reads them. -/
+def lf : List Char → List Char
+  | '\r' :: '\n' :: rest => '\n' :: lf rest
+  | '\r' :: rest => '\n' :: lf rest
+  | c :: rest => c :: lf rest
+  | [] => []
+
+/-- Without CR or LF. -/
+def stripBreaks (s : String) : String :=
+  String.ofList (s.toList.filter fun c => c != '\r' && c != '\n')
+
+/-- Without CR, LF or NUL. -/
+def oneLine (s : String) : String :=
+  String.ofList (s.toList.filter fun c => c != '\r' && c != '\n' && c != '\x00')
+
+/-- The lines of an event, each without its LF, the blank line that ends it left out. CR/LF in
+`event`/`id` and CR in `data` are normalized so `encode` cannot inject forged SSE frames. -/
 def lines (e : Event) : List (List Char) :=
-  (e.event.map fun n => "event: ".toList ++ n.toList).toList
-    ++ (e.id.map fun i => "id: ".toList ++ i.toList).toList
+  (e.event.map fun n => "event: ".toList ++ (stripBreaks n).toList).toList
+    ++ (e.id.map fun i => "id: ".toList ++ (oneLine i).toList).toList
     ++ (e.retry.map fun n => "retry: ".toList ++ (toString n).toList).toList
-    ++ (pieces '\n' e.data.toList).map ("data: ".toList ++ ·)
+    ++ (pieces '\n' (lf e.data.toList)).map ("data: ".toList ++ ·)
 
 def chars (e : Event) : List Char :=
   e.lines.flatMap (· ++ ['\n']) ++ ['\n']
@@ -52,17 +68,6 @@ def valid (e : Event) : Bool :=
       && !i.toList.contains '\x00')
     && !e.data.toList.contains '\r'
     && e.retry.all (· < 10 ^ 18)
-
-/-- Line breaks as LF: CRLF and a CR alone become LF, as the client reads them. -/
-def lf : List Char → List Char
-  | '\r' :: '\n' :: rest => '\n' :: lf rest
-  | '\r' :: rest => '\n' :: lf rest
-  | c :: rest => c :: lf rest
-  | [] => []
-
-/-- Without CR, LF or NUL. -/
-def oneLine (s : String) : String :=
-  String.ofList (s.toList.filter fun c => c != '\r' && c != '\n' && c != '\x00')
 
 /-- The event a system gives as its answer to a pull: its body is the data, and the headers
 `event`, `event-id` and `retry` its other fields. -/

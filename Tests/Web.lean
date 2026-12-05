@@ -122,7 +122,7 @@ def muteBackend : Cores.Backend Unit Unit := fun _ => return {
   stop := pure () }
 
 def edgeSegments : List String :=
-  ["plain", "a b", "a/b", "a%b", "a+b", "%41", "é", "a?b", "a#b", "a.b", "...", "a&b=c", "\"q\""]
+  ["plain", "a b", "a%b", "a+b", "%41", "é", "a?b", "a#b", "a.b", "...", "a&b=c", "\"q\""]
 
 def linkTest : Async (List (String × Bool)) := do
   let server ← Http.serve (.routerBackend slugRouter muteBackend)

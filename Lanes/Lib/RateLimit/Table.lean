@@ -44,7 +44,8 @@ variable {κ : Type} [BEq κ] [Hashable κ]
 
 def get (c : RateLimit.Config) (tab : Table κ) (k : κ) : Bucket := tab.buckets[k]?.getD (full c)
 
-def idle (c : RateLimit.Config) (t_ms : Nat) (b : Bucket) : Bool := decide (c.cap ≤ refill c b t_ms)
+def idle (c : RateLimit.Config) (t_ms : Nat) (b : Bucket) : Bool :=
+  decide (b.last_ms ≤ t_ms ∧ c.cap ≤ refill c b t_ms)
 
 /-- Drops every bucket full at `t_ms`. -/
 def sweep (c : RateLimit.Config) (tab : Table κ) (t_ms : Nat) : Table κ :=
@@ -101,24 +102,26 @@ theorem size_allow_le [LawfulBEq κ] (c : Config) {tab : Table κ} (h : tab.buck
       · dsimp only; omega
     · dsimp only; omega
 
-/-- `b` and `b'` hold the same credit at `t_ms` and after: no request from then on tells them
-apart. -/
+/-- `b` and `b'` hold the same credit and monotonic timestamp floor at `t_ms` and after: no
+request from then on tells them apart. -/
 def Agree (c : RateLimit.Config) (t_ms : Nat) (b b' : Bucket) : Prop :=
-  ∀ t', t_ms ≤ t' → refill c b t' = refill c b' t'
+  (∀ t', t_ms ≤ t' → refill c b t' = refill c b' t') ∧ max b.last_ms t_ms = max b'.last_ms t_ms
 
-theorem Agree.refl (c : RateLimit.Config) (t : Nat) (b : Bucket) : Agree c t b b := fun _ _ => rfl
+theorem Agree.refl (c : RateLimit.Config) (t : Nat) (b : Bucket) : Agree c t b b := ⟨fun _ _ => rfl, rfl⟩
 
 theorem Agree.trans {c : RateLimit.Config} {t : Nat} {a b d : Bucket} (h₁ : Agree c t a b)
-    (h₂ : Agree c t b d) : Agree c t a d := fun s hs => (h₁ s hs).trans (h₂ s hs)
+    (h₂ : Agree c t b d) : Agree c t a d :=
+  ⟨fun s hs => (h₁.1 s hs).trans (h₂.1 s hs), h₁.2.trans h₂.2⟩
 
 theorem Agree.mono {c : RateLimit.Config} {t t' : Nat} {b b' : Bucket} (h : Agree c t b b')
-    (ht : t ≤ t') : Agree c t' b b' := fun s hs => h s (Nat.le_trans ht hs)
+    (ht : t ≤ t') : Agree c t' b b' :=
+  ⟨fun s hs => h.1 s (Nat.le_trans ht hs), by have := h.2; omega⟩
 
 /-- A bucket full at `t` agrees from then on with a fresh one. -/
 theorem agree_full_of_idle {c : RateLimit.Config} {t : Nat} {b : Bucket} (h : idle c t b = true) :
     Agree c t (full c) b := by
-  intro s hs
   simp only [idle, decide_eq_true_eq] at h
+  refine ⟨fun s hs => ?_, by simp only [full]; omega⟩
   have hb : refill c b t ≤ refill c b s := by
     unfold refill
     have : ((t - b.last_ms : Nat) : Int) ≤ ((s - b.last_ms : Nat) : Int) := by
@@ -138,10 +141,14 @@ theorem allow_agree {c : RateLimit.Config} {t t' n : Nat} {b b' : Bucket} (h : A
     (ht : t ≤ t') : (RateLimit.allow c b t' n).1 = (RateLimit.allow c b' t' n).1
       ∧ Agree c t' (RateLimit.allow c b t' n).2 (RateLimit.allow c b' t' n).2 := by
   unfold RateLimit.allow
-  rw [h t' ht]
   split
-  · exact ⟨rfl, Agree.refl _ _ _⟩
   · exact ⟨rfl, h.mono ht⟩
+  · rw [h.1 t' ht]
+    split
+    · have hmax : max b.last_ms t' = max b'.last_ms t' := (h.mono ht).2
+      rw [hmax]
+      exact ⟨rfl, Agree.refl _ _ _⟩
+    · exact ⟨rfl, h.mono ht⟩
 
 theorem get_sweep_agree [LawfulBEq κ] (c : RateLimit.Config) (tab : Table κ) (t : Nat) (k : κ) :
     Agree c t ((sweep c tab t).get c k) (tab.get c k) := by
@@ -208,8 +215,12 @@ theorem allow_self [LawfulBEq κ] (c : Config) (tab : Table κ) (k : κ) (t n : 
             = ((RateLimit.allow c.bucket (full c.bucket) t n).1, full c.bucket) := by
           unfold RateLimit.allow at hok ⊢
           split
-          · rename_i hle; simp [hle] at hok
           · rfl
+          · rename_i hp
+            simp only [beq_iff_eq] at hp
+            split
+            · rename_i hle; simp [hp, hle] at hok
+            · rfl
         rw [this, hok]
     · right
       exact ⟨rfl, by rw [get_of_none c.bucket hr, get_of_none c.bucket hk]⟩

@@ -171,6 +171,25 @@ def tests : List (String × Bool) :=
     ("signature: a header with crit is refused",
       refusal (verify a2 ("eyJhbGciOiJSUzI1NiIsImNyaXQiOlsiZXhwIl19." ++ payloadA1 ++ ".AA"))
         == some .critical),
+    ("signature: verifies rejects invalid keys and out-of-range P-256 r/s",
+      let smallRsa := PublicKey.rsa (Bytes.ofNat 128 (2 ^ 1023 + 1)) ⟨#[1, 0, 1]⟩
+      let badEc := PublicKey.p256 (ByteArray.mk (Array.replicate 32 0)) (ByteArray.mk (Array.replicate 32 0))
+      let ec := PublicKey.p256 (ByteArray.mk (Array.replicate 32 1)) (ByteArray.mk (Array.replicate 32 2))
+      let zeroSig := ByteArray.mk (Array.replicate 64 0)
+      let hiSig := ByteArray.mk (Array.replicate 64 0xff)
+      !smallRsa.valid && !smallRsa.verifies "msg".toUTF8 (ByteArray.mk (Array.replicate 128 1))
+        && !badEc.valid && !badEc.verifies "msg".toUTF8 (ByteArray.mk (Array.replicate 64 1))
+        && (ec.derSignature zeroSig).isNone && (ec.derSignature hiSig).isNone),
+    ("signature: giant JWK modulus/exponent is rejected before decoding",
+      let bigN := String.ofList (List.replicate 4000 'A')
+      let bigE := String.ofList (List.replicate 200 'A')
+      (jwk s!"\{\"kty\":\"RSA\",\"e\":\"AQAB\",\"n\":\"{bigN}\"}").isNone
+        && (jwk s!"\{\"kty\":\"RSA\",\"e\":\"{bigE}\",\"n\":\"AQAB\"}").isNone),
+    ("signature: JWT header and ID token claims reject duplicate JSON keys",
+      let dupHdr := Base64.encode .rawUrl "{\"alg\":\"RS256\",\"alg\":\"ES256\"}".toUTF8
+      let dupClaims := "{\"iss\":\"https://id.example\",\"sub\":\"a\",\"sub\":\"b\",\"aud\":\"c\",\"exp\":2000,\"iat\":1000,\"nonce\":\"n\"}"
+      refusal (verify a2 (dupHdr ++ "." ++ payloadA1 ++ ".AA")) == some .malformed
+        && (Lanes.OAuth.IdToken.Claims.read dupClaims.toUTF8).isNone),
     ("signature: the modular power is the power", Rsa.powMod 7 65537 1000003 == 7 ^ 65537 % 1000003
       && Rsa.powMod 2 0 1 == 0) ]
 

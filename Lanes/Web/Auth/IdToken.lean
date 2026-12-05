@@ -132,7 +132,7 @@ def audience? : Json → Option (List String)
 /-- `exp` and `nbf` must be whole seconds; `email_verified` a Boolean, `false` when absent;
 `name` a string when present. -/
 def Claims.read (payload : ByteArray) : Option Claims := do
-  let j ← (String.fromUTF8? payload).bind fun text => (Json.parse text).toOption
+  let j ← (String.fromUTF8? payload).bind fun text => (Json.parseUnique text).toOption
   let iss ← (j.getObjVal? "iss").toOption.bind string?
   let sub ← (j.getObjVal? "sub").toOption.bind string?
   if sub.isEmpty then none

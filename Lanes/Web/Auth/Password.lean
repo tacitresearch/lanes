@@ -124,12 +124,17 @@ def parse? (s : String) : Option Phc := do
 /-- Whether `password` gives this hash under its cost, lanes, salt and optional secret (pepper),
 compared in time that does not depend on where they differ. -/
 def check (p : Phc) (password : ByteArray) (secret : ByteArray := .empty) : Bool :=
-  Bytes.same (p.cost.derive p.lanes password p.salt secret .empty p.salt_ok.1 p.lanes_lt) p.hash
+  match p.cost.derive p.lanes password p.salt secret .empty p.salt_ok.1 p.lanes_lt with
+  | some tag => Bytes.same tag p.hash
+  | none => false
 
 theorem check_iff (p : Phc) (password : ByteArray) (secret : ByteArray := .empty) :
     p.check password secret = true
-      ↔ p.cost.derive p.lanes password p.salt secret .empty p.salt_ok.1 p.lanes_lt = p.hash :=
-  Bytes.same_iff _ _
+      ↔ p.cost.derive p.lanes password p.salt secret .empty p.salt_ok.1 p.lanes_lt = some p.hash := by
+  unfold check
+  cases p.cost.derive p.lanes password p.salt secret .empty p.salt_ok.1 p.lanes_lt with
+  | none => simp
+  | some tag => simp [Bytes.same_iff]
 
 instance : DecidableEq Phc := fun a b =>
   if h : a.cost.ops = b.cost.ops ∧ a.cost.mem_kib = b.cost.mem_kib ∧ a.lanes = b.lanes
@@ -262,16 +267,17 @@ def Password.salt (config : Password) (user : String) : ByteArray :=
 theorem Password.size_salt (config : Password) (user : String) : (config.salt user).size = 16 := by
   simp [Password.salt, Hmac.size_hmac]
 
-def Password.digest (config : Password) (user password : String) : Digest :=
-  ⟨config.cost.hash password.toUTF8 (config.salt user) (config.size_salt user)⟩
+def Password.digest (config : Password) (user password : String) : Option Digest :=
+  (config.cost.hash password.toUTF8 (config.salt user) (config.size_salt user)).map Digest.mk
 
 /-- A new hash of `password` at the deployment's cost, in one lane, under `salt` and
 `config.pepper`: 16 bytes from `randomBytes`, drawn for this hash. -/
 def Password.hash (config : Password) (salt : ByteArray) (h : salt.size = 16) (password : String) :
-    Phc :=
-  { cost := config.cost, lanes := 1, salt,
-    hash := config.cost.derive 1 password.toUTF8 salt config.pepper .empty (by omega) config.cost.oneLane,
-    lanes_ok := ⟨by decide, by decide, config.cost.oneLane.2.2⟩, salt_ok := by omega }
+    Option Phc :=
+  (config.cost.derive 1 password.toUTF8 salt config.pepper .empty (by omega) config.cost.oneLane).map
+    fun hash =>
+      { cost := config.cost, lanes := 1, salt, hash,
+        lanes_ok := ⟨by decide, by decide, config.cost.oneLane.2.2⟩, salt_ok := by omega }
 
 /-- What a password is, checked against what is stored of it. -/
 inductive Verdict where
@@ -291,20 +297,26 @@ def Password.current (config : Password) (p : Phc) : Bool :=
 and salt and the deployment's pepper; a digest under the deployment's cost and pepper. -/
 def Password.verify (config : Password) (user : String) (password : String) : Stored → Verdict
   | .phc p => if p.check password.toUTF8 config.pepper then (if config.current p then .ok else .rehash) else .wrong
-  | .raw d => if config.digest user password = d then .rehash else .wrong
+  | .raw d => if config.digest user password == some d then .rehash else .wrong
 
 theorem Password.verify_hash (config : Password) (user : String) {salt : ByteArray}
-    (h : salt.size = 16) (password : String) :
-    config.verify user password (.phc (config.hash salt h password)) = .ok := by
-  have hc : (config.hash salt h password).check password.toUTF8 config.pepper = true :=
-    (Phc.check_iff _ _ _).mpr rfl
+    (h : salt.size = 16) (password : String) {p : Phc}
+    (hp : config.hash salt h password = some p) :
+    config.verify user password (.phc p) = .ok := by
+  simp only [Password.hash, Option.map_eq_some_iff] at hp
+  obtain ⟨hash, hd, rfl⟩ := hp
+  have hc : Phc.check
+      { cost := config.cost, lanes := 1, salt := salt, hash := hash,
+        lanes_ok := ⟨by decide, by decide, config.cost.oneLane.2.2⟩, salt_ok := by omega }
+      password.toUTF8 config.pepper = true :=
+    (Phc.check_iff _ _ _).mpr hd
   simp only [verify, hc, ite_true]
-  simp [current, Password.hash, h]
+  simp [current, h]
 
 /-- A password passes only if it gives the stored hash under the stored cost, salt and pepper. -/
 theorem Password.verify_phc {config : Password} {user password : String} {p : Phc}
     (h : config.verify user password (.phc p) ≠ .wrong) :
-    p.cost.derive p.lanes password.toUTF8 p.salt config.pepper .empty p.salt_ok.1 p.lanes_lt = p.hash := by
+    p.cost.derive p.lanes password.toUTF8 p.salt config.pepper .empty p.salt_ok.1 p.lanes_lt = some p.hash := by
   simp only [verify] at h
   split at h
   · exact (Phc.check_iff _ _ _).mp (by assumption)

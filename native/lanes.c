@@ -115,7 +115,9 @@ LEAN_EXPORT lean_obj_res lanes_argon2id(b_lean_obj_arg password, b_lean_obj_arg 
     if (!ok) {
         ERR_clear_error();
         lean_dec(out);
-        lean_internal_panic("lanes: Argon2id cannot run");
+        return lean_box(0);
     }
-    return out;
+    lean_object *res = lean_alloc_ctor(1, 1, 0);
+    lean_ctor_set(res, 0, out);
+    return res;
 }

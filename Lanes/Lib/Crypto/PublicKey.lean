@@ -48,12 +48,38 @@ namespace PublicKey
 /-- The bytes a signature has under an RSA modulus: those of the modulus. -/
 def rsaSize (n : ByteArray) : Nat := Bytes.width (Bytes.toNat n)
 
-/-- An RSA modulus of 2048 to 8192 bits and an odd exponent above one; or a point of P-256
-given as two coordinates of 32 bytes each. That the point is on the curve is OpenSSL's check. -/
+/-- Maximum byte length of an 8192-bit RSA modulus (allowing one leading sign byte). -/
+def maxRsaModulusBytes : Nat := 1025
+
+/-- Maximum byte length of an RSA public exponent (256 bits). -/
+def maxRsaExponentBytes : Nat := 32
+
+/-- Prime field modulus `p` of the NIST P-256 curve. -/
+def p256Prime : Nat :=
+  0xffffffff00000001000000000000000000000000ffffffffffffffffffffffff
+
+/-- Curve parameter `b` of NIST P-256 (`y² = x³ - 3x + b (mod p)`). -/
+def p256B : Nat :=
+  0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b
+
+/-- Order `n` of the NIST P-256 curve. -/
+def p256Order : Nat :=
+  0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551
+
+/-- An RSA modulus of 2048 to 8192 bits and an odd exponent above one; or a point on NIST P-256
+given as two 32-byte big-endian coordinates satisfying `y² ≡ x³ - 3x + b (mod p)`. -/
 def valid : PublicKey → Bool
   | .rsa n e =>
-    2 ^ 2047 ≤ Bytes.toNat n && Bytes.toNat n < 2 ^ 8192 && Bytes.toNat e % 2 == 1 && 1 < Bytes.toNat e
-  | .p256 x y => x.size == 32 && y.size == 32
+    n.size ≤ maxRsaModulusBytes && e.size ≤ maxRsaExponentBytes
+      && 2 ^ 2047 ≤ Bytes.toNat n && Bytes.toNat n < 2 ^ 8192
+      && Bytes.toNat e % 2 == 1 && 1 < Bytes.toNat e
+  | .p256 x y =>
+    if x.size == 32 && y.size == 32 then
+      let xn := Bytes.toNat x
+      let yn := Bytes.toNat y
+      xn < p256Prime && yn < p256Prime
+        && (yn * yn) % p256Prime == (xn * xn % p256Prime * xn + (p256Prime - 3) * xn + p256B) % p256Prime
+    else false
 
 /-- `rsaEncryption`, 1.2.840.113549.1.1.1, with its NULL parameters. -/
 def rsaAlgorithm : Der := .sequence [.oid [1, 2, 840, 113549, 1, 1, 1], .null]
@@ -69,14 +95,17 @@ def spki : PublicKey → ByteArray
       .bits { bytes := 0x04 :: x.data.toList ++ y.data.toList }]).encode
 
 /-- The signature as OpenSSL reads it, if it has the size the key's signatures have: under RSA
-as it is, under P-256 its two halves as a DER sequence of two integers. -/
+as it is, under P-256 its two halves as a DER sequence of two integers in `(0, n)`. -/
 def derSignature (key : PublicKey) (sig : ByteArray) : Option ByteArray :=
   match key with
-  | .rsa n _ => if sig.size == rsaSize n then some sig else none
+  | .rsa n _ => if n.size ≤ maxRsaModulusBytes && sig.size == rsaSize n then some sig else none
   | .p256 .. =>
     if sig.size == 64 then
-      some (Der.sequence [.int (Bytes.toNat (sig.extract 0 32)),
-        .int (Bytes.toNat (sig.extract 32 64))]).encode
+      let r := Bytes.toNat (sig.extract 0 32)
+      let s := Bytes.toNat (sig.extract 32 64)
+      if 0 < r && r < p256Order && 0 < s && s < p256Order then
+        some (Der.sequence [.int r, .int s]).encode
+      else none
     else none
 
 end PublicKey

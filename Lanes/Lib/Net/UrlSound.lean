@@ -488,38 +488,107 @@ def pctOk : List Char → Bool
 theorem pctOk_cons {c : Char} (h : c ≠ '%') (rest : List Char) : pctOk (c :: rest) = pctOk rest := by
   rw [pctOk] <;> intros <;> simp_all
 
+theorem pctGo_append (acc acc' cs : List Char) :
+    pctGo (acc ++ acc') cs = acc'.reverse ++ pctGo acc cs := by
+  fun_induction pctGo acc cs generalizing acc'
+  case case1 acc h l rest hx c hu ih =>
+    simpa [pctGo, hx, hu, c] using ih acc'
+  case case2 acc h l rest hx c hu ih =>
+    simpa [pctGo, hx, hu, c] using ih acc'
+  case case3 acc h l rest hx ih =>
+    simpa [pctGo, hx] using ih acc'
+  case case4 acc rest h1 ih =>
+    rw [pctGo]
+    · exact ih acc'
+    · exact h1
+  case case5 acc c rest h1 h2 ih =>
+    rw [pctGo]
+    · exact ih acc'
+    · exact h1
+    · exact h2
+  case case6 acc => simp [pctGo]
+
+theorem pctGo_acc (acc cs : List Char) : pctGo acc cs = acc.reverse ++ pct cs := by
+  simpa [pct] using pctGo_append [] acc cs
+
+theorem pct_nil : pct [] = [] := rfl
+
+theorem pct_hex {h l : Char} (rest : List Char) (hx : (isHex h && isHex l) = true) :
+    pct ('%' :: h :: l :: rest) =
+      if isUnreserved (Char.ofNat (hexValue h * 16 + hexValue l)) then
+        Char.ofNat (hexValue h * 16 + hexValue l) :: pct rest
+      else '%' :: upperHex h :: upperHex l :: pct rest := by
+  unfold pct; rw [pctGo]; simp only [hx, ↓reduceIte]
+  split <;> simp [pctGo_acc]
+
+theorem pct_badHex {h l : Char} (rest : List Char) (hx : (isHex h && isHex l) = false) :
+    pct ('%' :: h :: l :: rest) = '%' :: '2' :: '5' :: pct (h :: l :: rest) := by
+  unfold pct; rw [pctGo]; simp [hx, pctGo_acc]
+
+theorem pct_short {rest : List Char} (h1 : ∀ h l r, rest ≠ h :: l :: r) :
+    pct ('%' :: rest) = '%' :: '2' :: '5' :: pct rest := by
+  unfold pct; rw [pctGo]
+  · simp [pctGo_acc]
+  · intro h l r heq; exact h1 h l r heq
+
+theorem pct_cons {c : Char} (rest : List Char) (hc : c ≠ '%') : pct (c :: rest) = c :: pct rest := by
+  unfold pct; rw [pctGo]
+  · simp [pctGo_acc]
+  · intro _ _ _ h _; exact hc h
+  · intro h; exact hc h
+
 theorem pctOk_pct (x : List Char) : pctOk (pct x) = true := by
-  fun_induction pct x
-  case case1 h l rest hx hu ih =>
-    rw [pctOk_cons (ne_of_isUnreserved hu).1, ih]
-  case case2 h l rest hx hu ih =>
-    simp only [Bool.and_eq_true] at hx
-    obtain ⟨uh, vh⟩ := upperHex_spec hx.1
-    obtain ⟨ul, vl⟩ := upperHex_spec hx.2
-    simp [pctOk, uh, ul, vh, vl, hu, ih]
-  case case3 ih => simp [pctOk, isUpperHex, isDigit, hexValue, Http.hexValue?, isUnreserved, isAlpha, ih]
-  case case4 ih => simp [pctOk, isUpperHex, isDigit, hexValue, Http.hexValue?, isUnreserved, isAlpha, ih]
-  case case5 c rest _ h2 ih => rw [pctOk_cons h2, ih]
-  case case6 => rfl
+  match x with
+  | [] => rfl
+  | c :: rest =>
+    by_cases hc : c = '%'
+    · subst hc
+      match rest with
+      | [] =>
+        rw [pct_short (by simp)]
+        simp [pctOk, isUpperHex, isDigit, hexValue, Http.hexValue?, isUnreserved, isAlpha, pct_nil]
+      | [a] =>
+        rw [pct_short (by simp)]
+        simp [pctOk, isUpperHex, isDigit, hexValue, Http.hexValue?, isUnreserved, isAlpha, pctOk_pct [a]]
+      | h :: l :: r =>
+        by_cases hx : (isHex h && isHex l) = true
+        · rw [pct_hex r hx]
+          by_cases hu : isUnreserved (Char.ofNat (hexValue h * 16 + hexValue l)) = true
+          · simp only [hu, ↓reduceIte]
+            rw [pctOk_cons (ne_of_isUnreserved hu).1, pctOk_pct r]
+          · simp only [hu, Bool.false_eq_true, ↓reduceIte]
+            simp only [Bool.and_eq_true] at hx
+            obtain ⟨uh, vh⟩ := upperHex_spec hx.1
+            obtain ⟨ul, vl⟩ := upperHex_spec hx.2
+            simp [pctOk, uh, ul, vh, vl, hu, pctOk_pct r]
+        · simp only [Bool.not_eq_true] at hx
+          rw [pct_badHex r hx]
+          simp [pctOk, isUpperHex, isDigit, hexValue, Http.hexValue?, isUnreserved, isAlpha,
+            pctOk_pct (h :: l :: r)]
+    · rw [pct_cons rest hc, pctOk_cons hc, pctOk_pct rest]
+termination_by x.length
 
 theorem pct_of_pctOk {x : List Char} (h : pctOk x) : pct x = x := by
-  fun_induction pct x
-  case case1 hd l rest hx hu ih =>
-    simp only [pctOk, Bool.and_eq_true, Bool.not_eq_true'] at h
-    simp [h.1.2] at hu
-  case case2 hd l rest hx hu ih =>
-    simp only [pctOk, Bool.and_eq_true] at h
-    rw [(upperHex_of_isUpperHex h.1.1.1).1, (upperHex_of_isUpperHex h.1.1.2).1, ih h.2]
-  case case3 hd l rest hx ih =>
-    simp only [pctOk, Bool.and_eq_true] at h
-    simp [(upperHex_of_isUpperHex h.1.1.1).2, (upperHex_of_isUpperHex h.1.1.2).2] at hx
-  case case4 rest h1 ih => cases rest with
-    | nil => simp [pctOk] at h
-    | cons a r => cases r with
-      | nil => simp [pctOk] at h
-      | cons b r => exact absurd rfl (h1 a b r)
-  case case5 c rest _ h2 ih => rw [pctOk_cons h2] at h; rw [ih h]
-  case case6 => rfl
+  match x with
+  | [] => rfl
+  | c :: rest =>
+    by_cases hc : c = '%'
+    · subst hc
+      match hrest : rest with
+      | [] => simp [pctOk] at h
+      | [_] => simp [pctOk] at h
+      | h1 :: l :: r =>
+        subst hrest
+        simp only [pctOk, Bool.and_eq_true, Bool.not_eq_true'] at h
+        have hx : (isHex h1 && isHex l) = true := by
+          simp [(upperHex_of_isUpperHex h.1.1.1).2, (upperHex_of_isUpperHex h.1.1.2).2]
+        rw [pct_hex r hx]
+        simp only [h.1.2, Bool.false_eq_true, ↓reduceIte]
+        rw [(upperHex_of_isUpperHex h.1.1.1).1, (upperHex_of_isUpperHex h.1.1.2).1,
+          pct_of_pctOk h.2]
+    · rw [pctOk_cons hc] at h
+      rw [pct_cons rest hc, pct_of_pctOk h]
+termination_by x.length
 
 theorem pct_pct (x : List Char) : pct (pct x) = pct x := pct_of_pctOk (pctOk_pct x)
 
@@ -652,46 +721,87 @@ theorem head_removeDots {rest : List Char} :
   subst hb
   simp [hx, piece]
 
+theorem lowerNameGo_append (acc acc' cs : List Char) :
+    lowerNameGo (acc ++ acc') cs = acc'.reverse ++ lowerNameGo acc cs := by
+  fun_induction lowerNameGo acc cs generalizing acc'
+  case case1 acc h l rest ih =>
+    simpa [lowerNameGo] using ih acc'
+  case case2 acc c rest h1 ih =>
+    rw [lowerNameGo]
+    · exact ih acc'
+    · exact h1
+  case case3 acc => simp [lowerNameGo]
+
+theorem lowerNameGo_acc (acc cs : List Char) : lowerNameGo acc cs = acc.reverse ++ lowerName cs := by
+  simpa [lowerName] using lowerNameGo_append [] acc cs
+
+theorem lowerName_pct (h l : Char) (rest : List Char) :
+    lowerName ('%' :: h :: l :: rest) = '%' :: h :: l :: lowerName rest := by
+  unfold lowerName; rw [lowerNameGo]; simp [lowerNameGo_acc]
+
+theorem lowerName_cons {c : Char} (rest : List Char) (hc : c ≠ '%') :
+    lowerName (c :: rest) = lowerChar c :: lowerName rest := by
+  unfold lowerName; rw [lowerNameGo]
+  · simp [lowerNameGo_acc]
+  · intro _ _ _ h _; exact hc h
+
 theorem lowerName_spec {y : List Char} (h : pctOk y) :
     pctOk (lowerName y) ∧ lowerName (lowerName y) = lowerName y := by
-  fun_induction lowerName y
-  case case1 hd l rest ih =>
-    simp only [pctOk, Bool.and_eq_true] at h
-    have := ih h.2
-    refine ⟨?_, ?_⟩
-    · simp [pctOk, h.1.1.1, h.1.1.2, h.1.2, this.1]
-    · simp [lowerName, this.2]
-  case case2 c rest h1 ih =>
-    have hc : c ≠ '%' := by
-      rintro rfl
-      match rest, h1 with
-      | [], _ => simp [pctOk] at h
-      | [x], _ => simp [pctOk] at h
-      | x :: y :: r, h1 => exact h1 x y r rfl rfl
-    rw [pctOk_cons hc] at h
-    have := ih h
-    have hl := lowerChar_ne hc
-    refine ⟨by rw [pctOk_cons hl]; exact this.1, ?_⟩
-    rw [lowerName, lowerChar_lowerChar, this.2]
-    intros; simp_all
-  case case3 => exact ⟨rfl, rfl⟩
+  match y with
+  | [] => exact ⟨rfl, rfl⟩
+  | c :: rest =>
+    by_cases hc : c = '%'
+    · subst hc
+      match hrest : rest with
+      | [] => simp [pctOk] at h
+      | [_] => simp [pctOk] at h
+      | hd :: l :: r =>
+        subst hrest
+        simp only [pctOk, Bool.and_eq_true] at h
+        have := lowerName_spec h.2
+        refine ⟨?_, ?_⟩
+        · rw [lowerName_pct]; simp [pctOk, h.1.1.1, h.1.1.2, h.1.2, this.1]
+        · rw [lowerName_pct, lowerName_pct, this.2]
+    · rw [pctOk_cons hc] at h
+      have := lowerName_spec h
+      have hl := lowerChar_ne hc
+      refine ⟨by rw [lowerName_cons rest hc, pctOk_cons hl]; exact this.1, ?_⟩
+      rw [lowerName_cons rest hc, lowerName_cons _ hl, lowerChar_lowerChar, this.2]
+termination_by y.length
 
 theorem Host.normalize_normalize (h : Host) : h.normalize.normalize = h.normalize := by
   cases h with
   | ip a => rfl
   | name s =>
-    have := lowerName_spec (pctOk_pct s.toList)
-    simp [Host.normalize, pct_of_pctOk this.1, this.2]
+    have hspec := lowerName_spec (pctOk_pct s.toList)
+    simp only [Host.normalize]
+    cases h4 : Ip.parse4 (lowerName (pct s.toList)) with
+    | some a => rfl
+    | none =>
+      simp only [String.toList_ofList, pct_of_pctOk hspec.1, hspec.2, h4]
 
 theorem Authority.normalize_normalize (a : Authority) : a.normalize.normalize = a.normalize := by
   obtain ⟨userinfo, host, port⟩ := a
   cases userinfo <;> simp [Authority.normalize, Host.normalize_normalize, pct_pct]
 
 theorem head_pct (p : List Char) : (pct p).head? = some '/' ↔ p.head? = some '/' := by
-  fun_induction pct p
-  case case1 hu _ => simp [(ne_of_isUnreserved hu).2]
-  case case5 c rest _ _ _ => simp
-  all_goals simp
+  match p with
+  | [] => simp [pct_nil]
+  | c :: rest =>
+    by_cases hc : c = '%'
+    · subst hc
+      match rest with
+      | [] => rw [pct_short (by simp)]; simp
+      | [_] => rw [pct_short (by simp)]; simp
+      | h :: l :: r =>
+        by_cases hx : (isHex h && isHex l) = true
+        · rw [pct_hex r hx]
+          by_cases hu : isUnreserved (Char.ofNat (hexValue h * 16 + hexValue l)) = true
+          · simp [hu, (ne_of_isUnreserved hu).2]
+          · simp [hu]
+        · simp only [Bool.not_eq_true] at hx
+          rw [pct_badHex r hx]; simp
+    · rw [pct_cons rest hc]; simp
 
 theorem relativePath_normalize (u : Url) : u.normalize.relativePath = u.relativePath := by
   unfold relativePath normalize normalizePath
@@ -733,22 +843,23 @@ theorem normalize_normalize (u : Url) : u.normalize.normalize = u.normalize := b
 theorem mem_encoded {allowed : Char → Bool} {cs : List Char} (h : encoded allowed cs) {c : Char}
     (hc : c ∈ cs) : allowed c ∨ c = '%' ∨ isHex c := by
   fun_induction encoded allowed cs
-  case case1 hd l rest ih =>
-    simp only [Bool.and_eq_true] at h
+  case case1 hd l rest hx ih =>
+    simp only [Bool.and_eq_true] at hx
     simp only [List.mem_cons] at hc
     rcases hc with rfl | rfl | rfl | hc
     · exact .inr (.inl rfl)
-    · exact .inr (.inr h.1.1)
-    · exact .inr (.inr h.1.2)
-    · exact ih h.2 hc
+    · exact .inr (.inr hx.1)
+    · exact .inr (.inr hx.2)
+    · exact ih h hc
   case case2 => simp at h
-  case case3 x rest _ _ ih =>
-    simp only [Bool.and_eq_true] at h
+  case case3 => simp at h
+  case case4 x rest _ _ ha ih =>
     simp only [List.mem_cons] at hc
     rcases hc with rfl | hc
-    · exact .inl h.1
-    · exact ih h.2 hc
-  case case4 => cases hc
+    · exact .inl ha
+    · exact ih h hc
+  case case5 => simp at h
+  case case6 => cases hc
 
 theorem not_mem_encoded {allowed : Char → Bool} {cs : List Char} (h : encoded allowed cs) {d : Char}
     (hd : allowed d = false ∧ d ≠ '%' ∧ isHex d = false) : d ∉ cs := fun hm => by
