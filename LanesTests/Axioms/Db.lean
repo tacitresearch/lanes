@@ -607,6 +607,42 @@ import Lanes.Web.JobsJson
 /-- info: 'Lanes.Db.DbM.runMemo_eq_run' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.DbM.runMemo_eq_run
 
+/-- info: 'Lanes.Db.TableRef.get_sql_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableRef.get_sql_sound
+
+/-- info: 'Lanes.Db.TableRef.contains_sql_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableRef.contains_sql_sound
+
+/-- info: 'Lanes.Db.TableRef.countWhere_sql_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableRef.countWhere_sql_sound
+
+/-- info: 'Lanes.Db.TableRef.existsWhere_sql_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableRef.existsWhere_sql_sound
+
+/-- info: 'Lanes.Db.TableRef.scanWhere_sql_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableRef.scanWhere_sql_sound
+
+/-- info: 'Lanes.Db.TableRef.insert_sql_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableRef.insert_sql_sound
+
+/-- info: 'Lanes.Db.TableRef.upsert_sql_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableRef.upsert_sql_sound
+
+/-- info: 'Lanes.Db.TableRef.replace_sql_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableRef.replace_sql_sound
+
+/-- info: 'Lanes.Db.TableRef.patch_sql_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableRef.patch_sql_sound
+
+/-- info: 'Lanes.Db.TableRef.delete_sql_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableRef.delete_sql_sound
+
+/-- info: 'Lanes.Db.TableRef.updateWhere_sql_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableRef.updateWhere_sql_sound
+
+/-- info: 'Lanes.Db.TableRef.deleteWhere_sql_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableRef.deleteWhere_sql_sound
+
 -- Lanes.Db.JobsSound
 /-- info: 'Lanes.Db.Jobs.Queue.addMsSat_ge' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Jobs.Queue.addMsSat_ge

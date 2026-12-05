@@ -187,16 +187,19 @@ theorem enqueue_added {o : Int64} {key : String} {w : Charge} {due created : Int
     fun k h => job_kept (Queue.enqueue_keeps o key w due 0 created) hF hrun h,
     orders_kept (Queue.enqueue_all charges (fun _ h => h) o key w due 0 created) hrun⟩
   unfold Queue.enqueue at hrun
-  obtain ⟨b, db₁, h₁, h₂⟩ := Txn.run_bind_ok_inv hrun
-  cases b with
-  | true =>
-    simp only [ite_true] at h₂
-    obtain ⟨-, rfl⟩ := h₂
-    exact ⟨_, insert_true_mem h₁, rfl⟩
-  | false =>
-    simp only [Bool.false_eq_true, ite_false] at h₂
-    obtain ⟨js, db₂, -, h₄⟩ := Txn.run_bind_ok_inv h₂
-    cases js <;> simp at h₄
+  dsimp only at hrun
+  split at hrun
+  · obtain ⟨b, db₁, h₁, h₂⟩ := Txn.run_bind_ok_inv hrun
+    cases b with
+    | true =>
+      simp only [ite_true] at h₂
+      obtain ⟨-, rfl⟩ := h₂
+      exact ⟨_, insert_true_mem h₁, rfl⟩
+    | false =>
+      simp only [Bool.false_eq_true, ite_false] at h₂
+      obtain ⟨js, db₂, -, h₄⟩ := Txn.run_bind_ok_inv h₂
+      cases js <;> simp at h₄
+  · simp at hrun
 
 /-- The orders table after an insert that answered `true`: the row, and the rows before. -/
 theorem insert_true_rows {row : Row} {db db' : Db}

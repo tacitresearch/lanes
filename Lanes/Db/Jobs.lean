@@ -507,6 +507,10 @@ def noteHeadroom_bytes : Nat := 800
 /-- Maximum row size accepted by `enqueue`, leaving `noteHeadroom_bytes` below `Table.rowBytes_max`. -/
 def maxEnqueuedRowBytes : Nat := Table.rowBytes_max - noteHeadroom_bytes
 
+/-- Whether `j`'s row leaves `noteHeadroom_bytes` below `Table.rowBytes_max`. -/
+@[irreducible] def fitsHeadroom (j : Job W) : Bool :=
+  decide (q.table.rowBytes (q.toRow j) ≤ maxEnqueuedRowBytes)
+
 /-- Add the job `id` under `key`, due at `due_ms`, unless a job holds the key. It aborts if
 another job holds the id or if the row leaves less than `noteHeadroom_bytes` below
 `Table.rowBytes_max`. -/
@@ -515,7 +519,7 @@ def enqueue (id : Int64) (key : String) (work : W) (due_ms : Int64) (every_ms : 
     Txn Enqueued := do
   let job : Job W :=
     { id, key, work, due_ms, status := .pending, attempts := 0, lease := 0, every_ms, created_at_ms }
-  if q.table.rowBytes (q.toRow job) ≤ maxEnqueuedRowBytes then
+  if q.fitsHeadroom job then
     -- A lookup first would hold PostgreSQL's lock on the key's index page across a round trip.
     if ← q.rows.insert job then pure (.added id)
     else match ← q.rows.lookup byKey [.text key] 1 with

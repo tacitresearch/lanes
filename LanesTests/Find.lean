@@ -124,33 +124,33 @@ def seedBug : Handler Request Answer where
     return .done
 
 /-- A typed `TableMap`/`DbM` handler for `Find.Typed` tests. -/
-def typedRef : TableRef (TableMap Int64 Int64) Int64 Int64 where
-  name := "scores"
+def typedRef : TableRef (TableMap Int64 Story) Int64 Story where
+  codec := stories.codec
   getMap := id
   setMap _ m := m
   get_set _ _ := rfl
   set_get _ := rfl
   set_set _ _ _ := rfl
 
-def typedHandler (buggy : Bool) : Moment → Request → DbM .write (TableMap Int64 Int64) Answer :=
+def typedHandler (buggy : Bool) : Moment → Request → DbM .write (TableMap Int64 Story) Answer :=
   fun m req => match req with
     | .submit => do
       let id ← DbM.freshId
       let v : Int64 := if buggy && m.seed != 0 then -1 else 1
-      let _ ← typedRef.upsert id v
+      let _ ← typedRef.upsert { id, score := v }
       return .done
     | _ => pure .done
 
-def typedNonNeg : Clause (TableMap Int64 Int64) where
+def typedNonNeg : Clause (TableMap Int64 Story) where
   name := "every typed value is non-negative"
-  holds tbl := tbl.rows.all (fun v => decide (0 ≤ v.toInt)) = true
+  holds tbl := tbl.rows.all (fun s => decide (0 ≤ s.score.toInt)) = true
   dec _ := inferInstance
 
 def typedProblem (buggy : Bool) (work_max : Nat := 10000) :
-    Find.Typed.Problem (TableMap Int64 Int64) Request Answer where
+    Find.Typed.Problem (TableMap Int64 Story) Request Answer where
   handler := typedHandler buggy
   clauses := [typedNonNeg]
-  dbs := Find.Typed.tableMaps [(0, 0), (1, 1)] 2
+  dbs := Find.Typed.tableMaps [(0, { id := 0, score := 0 }), (1, { id := 1, score := 1 })] 2
   requests := [.submit, .front]
   kinds := ["submit", "front"]
   kind := Sample.kind

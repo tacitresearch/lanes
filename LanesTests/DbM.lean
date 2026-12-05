@@ -38,8 +38,8 @@ lanes_data structure Entry where
     index byAccount on account
 
 lanes_data schema LedgerDb where
-  accounts : Int64 => Account := accounts.table
-  entries : Int64 => Entry := entries.table
+  accounts : Int64 => Account := accounts
+  entries : Int64 => Entry := entries
 
 inductive LedgerCmd : Type → Type where
   | deposit (acctId : Int64) (amount : Int64) : LedgerCmd Bool
@@ -56,8 +56,8 @@ def depositTxn (acctId amount : Int64) : TxnM LedgerDb Bool := do
   | some acct =>
     if acct.balance.toInt + amount.toInt > Int64.maxValue.toInt then return false
     let eid ← DbM.freshId
-    let _ ← LedgerDb.accountsRef.upsert acctId { acct with balance := acct.balance + amount }
-    let _ ← LedgerDb.entriesRef.upsert eid
+    let _ ← LedgerDb.accountsRef.upsert { acct with balance := acct.balance + amount }
+    let _ ← LedgerDb.entriesRef.upsert
       { id := eid, account := acctId, delta := amount, createdAt := nowMs }
     return true
 
@@ -88,18 +88,20 @@ theorem depositTxn_preserves (acctId amount : Int64) :
       db_wp
       refine ⟨fun _ => hinv, fun hno_ovf id k a hget' => ?_⟩
       simp only [LedgerDb.accountsRef_setMap, LedgerDb.entriesRef_setMap, LedgerDb.accountsRef_getMap] at hget hget'
-      by_cases hkeq : k = acctId
+      by_cases hkeq : k = acct.id
       · subst hkeq
         rw [TableMap.get_upsert] at hget'
-        simp only [beq_self_eq_true, ↓reduceIte, Option.some.injEq] at hget'
+        simp only [LedgerDb.accountsRef, LedgerDb_codec_0, accounts.codec, accounts.key.keyOf_eq,
+          beq_self_eq_true, ↓reduceIte, Option.some.injEq] at hget'
         subst hget'
-        have hge := hinv k acct hget
+        have hge := hinv acctId acct hget
         have hmax : Int64.maxValue.toInt = 2 ^ 63 - 1 := rfl
         have hbal_le := acct.balance.toInt_lt
         rw [Int64.toInt_add, Int.bmod_eq_of_le (by omega) (by omega)]
         omega
       · rw [TableMap.get_upsert] at hget'
-        simp only [beq_eq_false_iff_ne.mpr hkeq, Bool.false_eq_true, ↓reduceIte] at hget'
+        simp only [LedgerDb.accountsRef, LedgerDb_codec_0, accounts.codec, accounts.key.keyOf_eq,
+          beq_eq_false_iff_ne.mpr hkeq, Bool.false_eq_true, ↓reduceIte] at hget'
         exact hinv k a hget'
 
 theorem ledgerHandler_preserves : CmdPreserves ledgerHandler.run NonNegBalances
@@ -303,9 +305,86 @@ def testOncePrune : Bool :=
     | _ => false
   zeroOk && prunedOk
 
+def sqlParityReadTxn : QueryM LedgerDb (Option Account × Bool × List Account × Nat × Bool ×
+    List Account × List Account × Int64 × Option Int64 × Option Int64 × Option (Int64 × Nat)) := do
+  let a := LedgerDb.accountsRef
+  let g1 ← a.get 1
+  let c2 ← a.contains 2
+  let many ← a.getMany [1, 3, 99]
+  let wVipOrNull := accounts.col.tag.eqSome "vip" |>.or accounts.col.tag.isNull
+  let wFiltered := wVipOrNull.and (accounts.col.balance.ge 50)
+  let cnt ← a.countWhere wFiltered
+  let ex ← a.existsWhere ((accounts.col.name.ilike "ali%").and (accounts.col.balance.lt 200))
+  let ord := accounts.col.balance.asc ++ accounts.col.id.asc
+  let scanned ← a.scanWhere (accounts.col.tag.isNotNull.and (accounts.col.name.ne "Cara")) ord 10
+  let cursor := KeysetCursor.of2 accounts.col.balance (50 : Int64) accounts.col.id (3 : Int64)
+  let paged ← a.scanKeyset WhereClause.true_ ord (some cursor) 2
+  let tot ← a.sumWhere (accounts.col.id.anyOf [1, 2, 4]) accounts.col.balance
+  let mn ← a.minWhere accounts.col.tag.isNotNull accounts.col.balance
+  let mx ← a.maxWhere (WhereClause.not accounts.col.tag.isNull) accounts.col.balance
+  let av ← a.avgWhere (accounts.col.name.like "A%") accounts.col.balance
+  return (g1, c2, many, cnt, ex, scanned, paged, tot, mn, mx, av)
+
+def sqlParityWriteTxn : TxnM LedgerDb (Bool × Bool × Option Account × Option Account ×
+    List Account × Nat × Option Account × Nat × List Account) := do
+  let a := LedgerDb.accountsRef
+  let okDep ← depositTxn 1 50
+  let insNew ← a.insert { id := 5, name := "Dan", balance := 75, tag := some "new" }
+  let insDup ← a.insert { id := 5, name := "Dup", balance := 999, tag := none }
+  let repRet ← a.replaceReturning { id := 5, name := "Daniel", balance := 80, tag := some "new" }
+  let patRet ← a.patchReturning 2
+    (accounts.col.balance.setCol 260 ++ accounts.col.tag.setCol (some "upgraded"))
+  let _ ← a.modify 3 fun x => { x with balance := x.balance + 25 }
+  let updRet ← a.updateWhere (accounts.col.tag.eqSome "vip") (accounts.col.tag.setCol (some "gold"))
+  let delRet ← a.deleteReturning 4
+  let locked ← a.forUpdateSkipLocked (accounts.col.balance.gt 70) accounts.col.id.asc 2
+  let delCnt ← a.deleteWhereCount (accounts.col.balance.le 75)
+  return (okDep && insNew && !insDup, locked.length == 2, repRet, patRet, updRet, delCnt, delRet,
+    locked.length, locked)
+
+def sameRowSet (a b : List Row) : Bool :=
+  a.length == b.length && a.all (b.contains ·) && b.all (a.contains ·)
+
+def testRunViaSqlParity : Bool :=
+  let init : LedgerDb := { accounts := sampleMap, entries := {} }
+  let rawInit : Db := LedgerDb.toRawDb init
+  let m : Moment := { now_ms := 12345, seed := 7 }
+  let ids : Nat → Int64 := fun i => Int64.ofNat (2000 + i)
+  let rReadPure := sqlParityReadTxn.runQuery m init
+  let rReadSql := sqlParityReadTxn.runQueryViaSql m rawInit
+  let readParity := match rReadPure, rReadSql with
+    | .ok (g1, c2, many, cnt, ex, sc, pg, tot, mn, mx, av),
+      .ok (g1', c2', many', cnt', ex', sc', pg', tot', mn', mx', av') =>
+      g1 == g1' && c2 == c2'
+        && sameRowSet (many.map accounts.toRow) (many'.map accounts.toRow)
+        && cnt == cnt' && ex == ex'
+        && sc == sc' && pg == pg'
+        && tot == tot' && mn == mn' && mx == mx' && av == av'
+        && cnt == 3 && ex == true && sc.map (·.id) == [3, 1] && pg.map (·.id) == [1, 2]
+        && tot == 750 && mn == some 50 && mx == some 400 && av == some (100, 1)
+    | _, _ => false
+  let rWritePure := sqlParityWriteTxn.run m ids 0 init
+  let rWriteSql := sqlParityWriteTxn.runViaSql m ids 0 rawInit
+  let writeParity := match rWritePure, rWriteSql with
+    | .ok ((okFlags, lockOk, repRet, patRet, updRet, delCnt, delRet, lockLen, locked), dbP, iP),
+      .ok ((okFlags', lockOk', repRet', patRet', updRet', delCnt', delRet', lockLen', locked'), rawS, iS) =>
+      let rawP := LedgerDb.toRawDb dbP
+      okFlags == okFlags' && okFlags == true
+        && lockOk == lockOk' && lockOk == true
+        && repRet == repRet' && patRet == patRet'
+        && sameRowSet (updRet.map accounts.toRow) (updRet'.map accounts.toRow)
+        && delCnt == delCnt' && delCnt == 1
+        && delRet == delRet' && lockLen == lockLen' && locked == locked'
+        && iP == iS && iP == 1
+        && sameRowSet (rawP.rows "accounts") (rawS.rows "accounts")
+        && sameRowSet (rawP.rows "entries") (rawS.rows "entries")
+    | _, _ => false
+  readParity && writeParity
+
 def tests : List (String × Bool) :=
   [ ("TableMap: relational ops, predicates, aggregates, keyset, skipLocked, returning", testTableMap),
     ("DbM & lanes_data schema: pipelined both, freshId retry memoization, query & DDL", testDbMAndMemo),
+    ("DbM.runViaSql parity: SQL-executable ReadOp/WriteOp matches TableMap semantics", testRunViaSqlParity),
     ("SqlOp & Columns: rich SQL predicates, orderBy, keyset, returning, aggregates, nullable index", testRichSqlOp),
     ("Jobs hardening: LawfulJson payload, headroom, attemptsMax, saturating Int64, poison-pill, isolation, prune",
       testJobsHardening),

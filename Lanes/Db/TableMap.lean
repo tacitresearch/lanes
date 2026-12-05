@@ -586,33 +586,4 @@ theorem countWhere_updateWhere_le (m : TableMap K V) (q : V → Bool) (f : V →
 
 end TableMap
 
-/-! ## Concrete `TableRef` (Lens) & disjoint-table framing -/
-
-/-- Lens from a concrete application `Db` structure to one typed `TableMap K V` field.
-`lanes_data schema` generates one `TableRef` per table with definitional `rfl` laws. -/
-structure TableRef (Db K V : Type) where
-  name : String
-  getMap : Db → TableMap K V
-  setMap : Db → TableMap K V → Db
-  get_set : ∀ db m, getMap (setMap db m) = m
-  set_get : ∀ db, setMap db (getMap db) = db
-  set_set : ∀ db m₁ m₂, setMap (setMap db m₁) m₂ = setMap db m₂
-
-attribute [simp] TableRef.get_set TableRef.set_get TableRef.set_set
-
-namespace TableRef
-
-/-- Two table lenses address disjoint fields of `Db`. -/
-def Disjoint {Db K₁ V₁ K₂ V₂ : Type}
-    (t₁ : TableRef Db K₁ V₁) (t₂ : TableRef Db K₂ V₂) : Prop :=
-  ∀ db m, t₁.getMap (t₂.setMap db m) = t₁.getMap db
-
-theorem get_set_other {Db K₁ V₁ K₂ V₂ : Type}
-    {t₁ : TableRef Db K₁ V₁} {t₂ : TableRef Db K₂ V₂}
-    (hd : Disjoint t₁ t₂) (db : Db) (m : TableMap K₂ V₂) :
-    t₁.getMap (t₂.setMap db m) = t₁.getMap db :=
-  hd db m
-
-end TableRef
-
 end Lanes.Db

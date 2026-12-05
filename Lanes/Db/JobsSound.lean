@@ -2163,6 +2163,8 @@ theorem enqueue_headroom (id : Int64) (key : String) (work : W) (due every : Int
   dsimp only at h
   split at h
   · next hle =>
+    unfold fitsHeadroom at hle
+    simp only [decide_eq_true_eq] at hle
     unfold maxEnqueuedRowBytes at hle
     unfold noteHeadroom_bytes Table.rowBytes_max at hle ⊢
     omega

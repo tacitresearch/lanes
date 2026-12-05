@@ -37,7 +37,7 @@ def found (rows_max work_max : Nat) : Find.Report :=
       { name := "no account has more than maxFailures failed log-ins, and one with that many is locked",
         holds := FailuresBounded config },
       { name := "every API change remembered is its member's last", holds := fun db => lastKey db = true }]
-    (schema config) (pools := { ints := [0, 1] }) (now_ms := [0])
+    (schema config) (pools := { ints := [0, 1] }) (now_ms := [0]) (seeds := [0]) (orders := [0])
     (only := [("members", [("hash", [.text "a"]), ("bot", [.bool true]), ("last_seq", zero), ("locked_at_s", zero)]),
       ("posts", [("body", [.text "a"]), ("posted_s", zero)]), ("windows", [("start_s", zero)]),
       ("counters", [("name", [.text "members"])]), ("api_keys", [("created_at_ms", zero)]),
