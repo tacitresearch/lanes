@@ -63,10 +63,18 @@ def dashes : ByteArray := ⟨#[45, 45]⟩
 def delimiter (boundary : String) : ByteArray :=
   crlf ++ dashes ++ boundary.toUTF8
 
-/-- Whether `needle` is in `hay` at `i`. Most places differ in the first byte, which is looked
-at before any copy is made. -/
+/-- Whether `needle` is in `hay` at `i`, comparing bytes in place from offset `j`. -/
+def matchesAtFrom (hay needle : ByteArray) (i j : Nat) : Bool :=
+  if hj : j < needle.size then
+    if hi : i + j < hay.size then
+      if hay[i + j] == needle[j] then matchesAtFrom hay needle i (j + 1) else false
+    else false
+  else true
+termination_by needle.size - j
+
+/-- Whether `needle` is in `hay` at `i`, comparing bytes in place without allocating slices. -/
 def matchesAt (hay needle : ByteArray) (i : Nat) : Bool :=
-  hay[i]? == needle[0]? && hay.extract i (i + needle.size) == needle
+  i + needle.size ≤ hay.size && matchesAtFrom hay needle i 0
 
 /-- The first place from `i` where `needle` is in `hay`. -/
 def find (hay needle : ByteArray) (i : Nat) : Option Nat :=
@@ -143,9 +151,15 @@ def parts (limits : Limits) (delim data : ByteArray) : (fuel : Nat) → (pos : N
             | .error err => .error err
             | .ok p => (parts limits delim data fuel (e + delim.size)).map (p :: ·)
 
+/-- RFC 2046 §5.1.1 boundary check: 1 to 70 bytes and no CR or LF. -/
+def validBoundary (boundary : String) : Bool :=
+  0 < boundary.utf8ByteSize && boundary.utf8ByteSize ≤ 70
+    && boundary.toList.all fun c => c != '\r' && c != '\n'
+
 /-- The parts of a body whose boundary is `boundary`. -/
 def parse (limits : Limits) (boundary : String) (body : ByteArray) : Except Error (List Part) :=
   if limits.bytes_max < body.size then .error .tooLarge
+  else if !validBoundary boundary then .error .malformed
   else
     let data := crlf ++ body
     let delim := delimiter boundary
@@ -155,15 +169,22 @@ def parse (limits : Limits) (boundary : String) (body : ByteArray) : Except Erro
 
 /-! ## Writing -/
 
+/-- Whether a part header can be written safely without injecting CRLF or malformed field names. -/
+def headerSafe (h : String × String) : Bool :=
+  MediaType.isToken h.1 && h.2.toList.all plain
+
+def safeBoundary (boundary : String) : String :=
+  String.ofList (boundary.toList.filter fun c => c != '\r' && c != '\n')
+
 def headerText (headers : List (String × String)) : String :=
-  String.join (headers.map fun (n, v) => n ++ ": " ++ v ++ "\r\n")
+  String.join ((headers.filter headerSafe).map fun (n, v) => n ++ ": " ++ v ++ "\r\n")
 
 /-- A part as it stands between two delimiters, after the line break that ends the first. -/
 def Part.bytes (p : Part) : ByteArray :=
   (headerText p.headers).toUTF8 ++ crlf ++ p.body
 
 def write (boundary : String) (parts : List Part) : ByteArray :=
-  let open_ := dashes ++ boundary.toUTF8
+  let open_ := dashes ++ (safeBoundary boundary).toUTF8
   parts.foldl (fun acc p => acc ++ open_ ++ crlf ++ p.bytes ++ crlf) .empty
     ++ open_ ++ dashes ++ crlf
 
@@ -182,6 +203,13 @@ where
   go (hay needle : ByteArray) : Nat → Bool
     | 0 => true
     | k + 1 => !matchesAt hay needle k && go hay needle k
+
+/-- Fail-closed multipart writer: returns `none` if the boundary is invalid or any part contains
+unsafe headers or the boundary delimiter. -/
+def write? (boundary : String) (parts : List Part) : Option ByteArray :=
+  if validBoundary boundary && parts.all fun p => p.headers.all headerSafe && clear boundary p then
+    some (write boundary parts)
+  else none
 
 /-! ## Forms -/
 

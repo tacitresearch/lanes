@@ -157,17 +157,20 @@ def cost : Argon2id := { ops := 1, mem_kib := 64 }
 
 def salt (b : UInt8) : {s : ByteArray // s.size = 16} := ⟨repeated b 16, by simp [repeated, ByteArray.size]⟩
 
-def argon2idTests : List (String × Bool) :=
+set_option compiler.extract_closed false in
+def argon2idTests (_ : Unit) : List (String × Bool) :=
   let hash (cost : Argon2id) (password : String) (s : UInt8) :=
     cost.hash (bytesOf password) (salt s).1 (salt s).2
   let h := hash cost "password" 1
-  [ ("argon2id: 32 bytes, the same each time", h.size == 32 && h == hash cost "password" 1),
+  [ ("argon2id: 32 bytes, the same each time", h.map ByteArray.size == some 32 && h == hash cost "password" 1),
     ("argon2id: another password, salt, number of passes or memory gives another hash",
       h != hash cost "passwore" 1 && h != hash cost "password" 2
         && h != hash { ops := 2, mem_kib := 64 } "password" 1
         && h != hash { ops := 1, mem_kib := 128 } "password" 1),
     ("argon2id: the least cost, and an empty password",
-      (hash { ops := 1, mem_kib := 8 } "" 0).size == 32) ]
+      (hash { ops := 1, mem_kib := 8 } "" 0).map ByteArray.size == some 32),
+    ("pbkdf2: zero iterations returns empty instead of silently running 1 iteration",
+      Pbkdf2.derive "pw".toUTF8 "salt".toUTF8 0 32 == .empty) ]
 
 /-- Hashes made by libsodium 1.0.18's `crypto_pwhash` (Argon2id, version 19, one lane, 32 bytes)
 before Lanes dropped it: password, salt and hash in hex, then passes and KiB. A digest stored
@@ -192,7 +195,8 @@ def libsodiumVectors : List (String × String × Nat × Nat × String) :=
     ("6f6464206d656d6f7279", "77777777777777777777777777777777", 1, 1023,
       "9e2d8c722f6d670e2b21f592e6a69ca98a6c9e6bce66422c17c2304e7044791a") ]
 
-def libsodiumTests : List (String × Bool) :=
+set_option compiler.extract_closed false in
+def libsodiumTests (_ : Unit) : List (String × Bool) :=
   (libsodiumVectors.map fun (password, salt, ops, kib, digest) =>
     (s!"argon2id: as libsodium made it, {password.length / 2} bytes, {ops} passes over {kib} KiB",
       match Bytes.unhex? password, Bytes.unhex? salt with
@@ -202,13 +206,13 @@ def libsodiumTests : List (String × Bool) :=
           let cost : Argon2id := { ops := ops.toUInt32, mem_kib := kib.toUInt32,
                                    ops_pos := h.2.1, ops_max := h.2.2.1,
                                    mem_min := h.2.2.2.1, mem_max := h.2.2.2.2 }
-          Bytes.hex (cost.hash password salt h.1) == digest
+          (cost.hash password salt h.1).map Bytes.hex == some digest
         else false
       | _, _ => false))
   ++ [ ("argon2id: a password digest stored when libsodium made it",
-      (({ cost := { ops := 2, mem_kib := 64 }, pepper := bytesOf "pepper of the deployment" }
-        : Auth.Password).digest "alice" "longenough").hex
-        == "d8da2482ae31637fd29537b3d11e1dd5960a0677b6ca8f3fabc11ea8301296da") ]
+      ((({ cost := { ops := 2, mem_kib := 64 }, pepper := bytesOf "pepper of the deployment" }
+        : Auth.Password).digest "alice" "longenough").map Auth.Digest.hex)
+        == some "d8da2482ae31637fd29537b3d11e1dd5960a0677b6ca8f3fabc11ea8301296da") ]
 
 /-- Strings libsodium 1.0.18's `crypto_pwhash_str` made, each with its password: the PHC strings
 Lanes stores (`Auth.Phc`). -/
@@ -224,7 +228,8 @@ def libsodiumStrings : List (String × String) :=
 def verifiesString (password encoded : String) : Bool :=
   (Auth.Phc.parse? encoded).any (·.check (bytesOf password))
 
-def libsodiumStringTests : List (String × Bool) :=
+set_option compiler.extract_closed false in
+def libsodiumStringTests (_ : Unit) : List (String × Bool) :=
   (libsodiumStrings.map fun (password, encoded) =>
     (s!"argon2id: libsodium's string {encoded.take 30}… reads, verifies and is written back alike",
       verifiesString password encoded
@@ -236,17 +241,19 @@ def libsodiumStringTests : List (String × Bool) :=
         (({ cost := { ops := 1, mem_kib := 64 }, pepper := .empty } : Auth.Password).verify "u" "password")
         == some .rehash) ]
 
+set_option compiler.extract_closed false in
 /-- RFC 9106 §5.3:32 bytes of 1 as the password, 16 of 2 as the salt, 8 of 3 as the secret and 12
 of 4 as associated data, three passes over 32 KiB in four lanes. -/
-def rfc9106Tests : List (String × Bool) :=
+def rfc9106Tests (_ : Unit) : List (String × Bool) :=
   let tag := ({ ops := 3, mem_kib := 32 } : Argon2id).derive 4 (repeated 1 32) (salt 2).1
     (repeated 3 8) (repeated 4 12) (by rw [(salt 2).2]; decide) ⟨by decide, by decide, by decide⟩
   [ ("argon2id: RFC 9106's example",
-      Bytes.hex tag == "0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659") ]
+      tag.map Bytes.hex == some "0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659") ]
 
-def tests : List (String × Bool) :=
-  sha256Tests ++ sha512Tests ++ hmacTests ++ bytesTests ++ differentialTests ++ argon2idTests
-    ++ libsodiumTests ++ libsodiumStringTests ++ rfc9106Tests
+set_option compiler.extract_closed false in
+def tests (_ : Unit) : List (String × Bool) :=
+  sha256Tests ++ sha512Tests ++ hmacTests ++ bytesTests ++ differentialTests ++ argon2idTests ()
+    ++ libsodiumTests () ++ libsodiumStringTests () ++ rfc9106Tests ()
 
 def live : IO (List (String × Bool)) := do
   let a ← Lanes.randomBytes 32

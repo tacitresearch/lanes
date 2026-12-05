@@ -112,7 +112,16 @@ def tests : List (String × Bool) :=
       (read (field (α := Nat) { name := "APP_RETRIES", default := some "5" } Value.parse) []).toOption
           == some (some 5)
         && (read (field (α := Nat) { name := "APP_RETRIES", default := some "5" } Value.parse)
-            [("APP_RETRIES", "9")]).toOption == some (some 9)) ]
+            [("APP_RETRIES", "9")]).toOption == some (some 9)),
+    ("environment: field honors Var.required when the variable is unset or empty",
+      (match read (field (α := Nat) { name := "APP_REQ", required := true } Value.parse) [] with
+        | .error ps => ps == [{ name := "APP_REQ", why := .unset }]
+        | .ok _ => false)
+        && (match read (field (α := Nat) { name := "APP_REQ", required := true } Value.parse) [("APP_REQ", "")] with
+          | .error ps => ps == [{ name := "APP_REQ", why := .unset }]
+          | .ok _ => false)
+        && (read (field (α := Nat) { name := "APP_REQ", required := true } Value.parse) [("APP_REQ", "7")]).toOption
+          == some (some 7)) ]
 
 /-- A name no environment sets. -/
 def unset : String := "LANES_TEST_UNSET_9f3c1a"

@@ -14,9 +14,10 @@ Status: **checked: model plus oracle**.
   `Stage` for both), and `IO/Database.lean`, `Postgres.Database`: PostgreSQL as the store an
   application's `main` chooses (`Http.WebStore`, `Lanes/Web/Store.lean`). Its `start` runs
   `prepare` and gives the program's calls on tasks; its `loops` gives them on a core's loop
-  (`Driver.backend`) where PostgreSQL is in the clear at one address.
+  (`Driver.backend`) for a single host (in the clear or over TLS, by address or hostname) without
+  `targetSessionAttrs`.
 - **Model**: the typed store, `Lanes/Db/Model.lean`, for `Postgres.Database`. An application keeps
-  its state in the typed store, one pure transaction per request (`AGENTS.md`, rule 3.10).
+  its state in the typed store, one pure transaction per request (`AGENTS.md`).
 - **Oracle**: PostgreSQL itself. `oracles/postgres/run.sh` starts a PostgreSQL of its own and
   compares the models with it: every operation on every column type one call at a time,
   transactions open at once in chosen interleavings, and calls whose connection is lost
@@ -38,7 +39,8 @@ typed store against PostgreSQL"). Nothing tests these:
 
 - A committed call survives PostgreSQL crashing, stopping or failing over to a replica.
 - The server has no trigger, rule, constraint, default or generated column the schema does
-  not declare. Indexes are not compared with the catalog.
+  not declare (declared secondary and unique indexes are compared with the catalog, excluding
+  partial, expression, and `INCLUDE` non-key index columns).
 - A backend ended inside the processing of `COMMIT` leaves the transaction committed or not,
   and never half of it.
 - The driver's IO (`IO/Client.lean`, `IO/Db.lean`) under a lost connection: the faults run on
@@ -61,9 +63,11 @@ typed store against PostgreSQL"). Nothing tests these:
 - The name is `lanes_` and 24 bytes of the text's SHA-256 (`Conn.statementName`). A name can
   hold only its own text, so a connection that is wrong about what the server holds gets an
   error, never another statement's answer.
-- A connection holds at most `Conn.Config.prepared_max` texts (128). PostgreSQL keeps each, with
-  its plan, until the connection ends. A text past the bound is parsed at each use. A scan's
-  `LIMIT` is in its text, so each limit a caller asks for is a text of its own.
+- A connection holds at most `Conn.Config.prepared_max` texts (128). When the cache is full (and
+  `prepared_max > 0`), the oldest entry is evicted with `Close` before `Parse` (FIFO); when
+  `prepared_max` is `0` or another request is in flight, an uncached statement is parsed at its
+  use. A scan's `LIMIT` is parameterized (`LIMIT $n::bigint`), so calls with different limits
+  share one prepared statement.
 - A statement sent with `prepare` off (a migration, a catalog query) is parsed at its use.
 - When the server says a name is not its statement, the request is answered `stale`, the
   connection closes, and the driver tries the attempt again on another connection. The cases:
@@ -95,4 +99,4 @@ differs from libpq, it is stricter:
   `hostaddr`, GSSAPI, `load_balance_hosts`, `require_auth`, replication) is refused by name;
   TCP keepalives, `gssencmode` short of `require`, `sslsni=1` and `client_encoding=UTF8` are
   taken and change nothing.
-- `connect_timeout` of `0` or less is the client's own deadline, never none (rule 3.4).
+- `connect_timeout` of `0` or less is the client's own deadline, never none.

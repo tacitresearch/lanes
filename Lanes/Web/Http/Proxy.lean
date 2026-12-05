@@ -138,39 +138,61 @@ def normalizeHost (host : String) : String :=
     if s.startsWith "[" && s.endsWith "]" then String.ofList ((s.toList.drop 1).dropLast) else s
   if unbracketed.endsWith "." then String.ofList unbracketed.toList.dropLast else unbracketed
 
-def parseNoProxyRule (rule : String) : Option (String × Option UInt16) :=
+/-- A parsed `NO_PROXY` entry: wildcard (optionally port-qualified), CIDR prefix, or host/IP
+pattern (optionally port-qualified). -/
+inductive NoProxyRule where
+  | wildcard (port : Option UInt16)
+  | cidr (prefix_ : Ip.Prefix)
+  | host (pattern : String) (port : Option UInt16)
+  deriving DecidableEq
+
+def parseNoProxyRule (rule : String) : Option NoProxyRule :=
   let s := rule.trimAscii.toString.toLower
   if s.isEmpty then none
-  else if s == "*" then some ("*", none)
+  else if s == "*" then some (.wildcard none)
+  else if s.startsWith "*:" then
+    (parsePort? (String.ofList (s.toList.drop 2))).map fun p => .wildcard (some p)
+  else if s.contains '/' then
+    let bare := if s.startsWith "[" && s.endsWith "]" then
+      String.ofList ((s.toList.drop 1).dropLast)
+    else s
+    (Ip.Prefix.parse bare).map .cidr
   else if s.startsWith "[" then
     match s.splitOn "]" with
     | [left, right] =>
       let host := String.ofList (left.toList.drop 1)
       if host.isEmpty then none
-      else if right.isEmpty then some (host, none)
+      else if right.isEmpty then some (.host host none)
       else if right.startsWith ":" then
-        (parsePort? (String.ofList (right.toList.drop 1))).map (host, some ·)
+        (parsePort? (String.ofList (right.toList.drop 1))).map fun p => .host host (some p)
       else none
     | _ => none
   else
     match s.splitOn ":" with
     | [host] =>
       let h := if host.endsWith "." then String.ofList host.toList.dropLast else host
-      if h.isEmpty then none else some (h, none)
+      if h.isEmpty then none else some (.host h none)
     | [host, portStr] =>
       let h := if host.endsWith "." then String.ofList host.toList.dropLast else host
-      if h.isEmpty then none else (parsePort? portStr).map (h, some ·)
+      if h.isEmpty then none else (parsePort? portStr).map fun p => .host h (some p)
     | _ =>
-      if (Ip.parse6 s.toList).isSome then some (s, none) else none
+      if (Ip.parse6 s.toList).isSome then some (.host s none) else none
 
 /-- Whether a single `NO_PROXY` entry matches `(host, port)`.
-Supports `*` wildcard, exact IP/host matching, `.domain` suffix matching, `domain` exact-or-subdomain
-matching, and optional `:port` qualification. -/
+Supports `*` and `*:port` wildcards, IPv4/IPv6 CIDR prefixes, exact IP/host matching, `.domain`
+suffix matching, `domain` exact-or-subdomain matching, and optional `:port` qualification. -/
 def matchesNoProxyRule (host : String) (port : UInt16) (rule : String) : Bool :=
   match parseNoProxyRule rule with
   | none => false
-  | some ("*", _) => true
-  | some (ruleHost, rulePort?) =>
+  | some (.wildcard rulePort?) =>
+    match rulePort? with
+    | none => true
+    | some rp => rp == port
+  | some (.cidr pfx) =>
+    match Ip.parse (normalizeHost host) with
+    | some tIp => pfx.contains tIp
+    | none => false
+  | some (.host ruleHost rulePort?) =>
     let portOk := match rulePort? with
       | none => true
       | some rp => rp == port
@@ -203,14 +225,20 @@ def route (proxy : Option Proxy) (scheme : Scheme) (host : String) (port : UInt1
   | _, _ => none
 
 /-- Read `HTTPS_PROXY` / `https_proxy` and `NO_PROXY` / `no_proxy` from environment `vars`.
-Uppercase takes precedence over lowercase when both are non-empty. -/
-def ofVars? (vars : Environment.Vars) : Option Proxy := do
-  let raw ← vars.get "HTTPS_PROXY" <|> vars.get "https_proxy"
-  let proxy ← parse? raw
-  let noProxy := match vars.get "NO_PROXY" <|> vars.get "no_proxy" with
-    | some s => parseNoProxy s
-    | none => []
-  return { proxy with noProxy }
+Uppercase takes precedence over lowercase when both are non-empty. Fails closed with an error if
+`HTTPS_PROXY` / `https_proxy` is set to a malformed or unsupported URL instead of silently
+bypassing the proxy. -/
+def ofVars (vars : Environment.Vars) : Except String (Option Proxy) :=
+  match vars.get "HTTPS_PROXY" <|> vars.get "https_proxy" with
+  | none => .ok none
+  | some raw =>
+    match parse? raw with
+    | none => .error "invalid HTTPS_PROXY/https_proxy URL"
+    | some proxy =>
+      let noProxy := match vars.get "NO_PROXY" <|> vars.get "no_proxy" with
+        | some s => parseNoProxy s
+        | none => []
+      .ok (some { proxy with noProxy })
 
 /-- Characters permitted inside a `CONNECT` target host. -/
 def validAuthorityChar (c : Char) : Bool :=

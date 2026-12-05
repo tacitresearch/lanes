@@ -72,7 +72,7 @@ private def listDueSkipsCorruptPayloadTest : Bool :=
   let q : Jobs.Queue Int64 := { name := "adv_jobs", payload := Jobs.Payload.int64 }
   let db0 := Db.empty [q.table]
   let goodRow := q.toRow { id := 1, key := "k1", work := 42, due_ms := 5, status := .pending, attempts := 0, lease := 0 }
-  let badRow : Row := [.int 2, .text "k2", .text "not-an-int", .int 10, .int 0, .int 0, .int 0, .int 0, .text "", .int 0]
+  let badRow : Row := [.int 2, .text "k2", .text "not-an-int", .int 10, .int 0, .int 0, .int 0, .int 0, .text "", .int 0, .int 0]
   let db1 := db0.setRows q.name [goodRow, badRow]
   ((q.listDue 100 10).run db1).toOption == some [1, 2]
 

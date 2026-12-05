@@ -86,16 +86,25 @@ def found (rows_max work_max : Nat) : Find.Report :=
     schema (pools := { ints := [0, 1] }) (now_ms := [0]) (isQuery := fun q => (queries true q).isSome) with rows_max, work_max }
 
 set_option compiler.extract_closed false in
+def pureTasks : List (Unit → List (String × Bool)) :=
+  [ fun _ =>
+      let unchecked := check { checked := false } milk false
+      [("to-dos: adding without looking, and retrying a lost answer, stores a title twice", duplicate unchecked)],
+    fun _ =>
+      let checked := check {} milk true
+      [("to-dos: the checked add never stores a title twice, with failures", checked.ok)],
+    fun _ =>
+      let two := check {} [(1, .add 7 "milk"), (2, .add 7 "milk")] false
+      [("to-dos: nor when a user adds the same title twice", two.ok)],
+    fun _ =>
+      let mixed := check { attempts_max := 1 } [(1, .add 7 "milk"), (2, .complete 7 0), (3, .remove 7 0)] false
+      [("to-dos: nor with add, complete and remove at once", mixed.ok)],
+    fun _ =>
+      [("to-dos: every transaction keeps the to-dos unique, in every database of up to 3 rows",
+        (found 3 200000).status == .passed)] ]
+
+set_option compiler.extract_closed false in
 def tests (_ : Unit) : List (String × Bool) :=
-  let unchecked := check { checked := false } milk false
-  let checked := check {} milk true
-  let two := check {} [(1, .add 7 "milk"), (2, .add 7 "milk")] false
-  let mixed := check { attempts_max := 1 } [(1, .add 7 "milk"), (2, .complete 7 0), (3, .remove 7 0)] false
-  [ ("to-dos: adding without looking, and retrying a lost answer, stores a title twice", duplicate unchecked),
-    ("to-dos: the checked add never stores a title twice, with failures", checked.ok),
-    ("to-dos: nor when a user adds the same title twice", two.ok),
-    ("to-dos: nor with add, complete and remove at once", mixed.ok),
-    ("to-dos: every transaction keeps the to-dos unique, in every database of up to 3 rows",
-      (found 3 200000).status == .passed) ]
+  (pureTasks.map Task.spawn).flatMap Task.get
 
 end Tests.Todo

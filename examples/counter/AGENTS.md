@@ -32,7 +32,7 @@ PostgreSQL the count is a row there, so instances share it and a restart loses n
 - **Each constructor of `Request` has a kind** (`Request.kind`). The metrics page counts calls,
   attempts, conflicts and outcomes by kind. A kind is a name of the application's, one of a
   few; a request's data stays out of it.
-- **The router parses a request once** (`Web.router`, rule 2.2), enforces auth/CSRF/body limits,
+- **The router parses a request once** (`Web.router`), enforces auth/CSRF/body limits,
   attaches default HTML security headers, and answers three store outcomes: the handler's answer,
   a call that failed (nothing changed), and a call whose result is unknown (it may have
   committed). A request that a client may send again after an unknown result reads first, or
@@ -51,13 +51,13 @@ PostgreSQL the count is a row there, so instances share it and a restart loses n
 
 ## Rules for agents
 
-The rules are Lanes' own, numbered as the code cites them (rule 2.4): the `AGENTS.md` of the
-Lanes package this application requires (in .lake/packages/lanes once Lake has fetched it, or
-[on GitHub](https://github.com/tacitresearch/lanes/blob/main/AGENTS.md)), sections Design, Code
-and Proofs. The ones every change here meets:
+The rules are Lanes' own: see the `AGENTS.md` of the Lanes package this application requires (in
+`.lake/packages/lanes` once Lake has fetched it, or
+[on GitHub](https://github.com/tacitresearch/lanes/blob/main/AGENTS.md)), sections Design &
+Architecture Principles, Code & Style, and Proofs & Verification. The ones every change here meets:
 
-- Write or update the spec first, and model-check it before the implementation or a proof
-  (rules 1.2, 5.1). Pair every `always` property with a `sometimes` (rule 5.3).
+- Write or update the spec first, and model-check it before the implementation or a proof. Pair
+  every `always` property with a `sometimes` witness.
 - Before proving that the handler keeps an invariant, search for a counterexample to it:
   declare it in `searches` (`Test/Main.lean`), and run `lake exe check find`. Add `--rows N` or
   `--work N` to change the bounds, and a name to run one search.
@@ -67,16 +67,15 @@ and Proofs. The ones every change here meets:
     bounds, breaks it. That is not a proof, and it says nothing of other rows.
   - A bound hit exits 2, and is not a pass. So does a run with `--rows` or `--work` below the
     bounds `searches` declares; a bound raised above them may pass.
-- Encode invariants in types first, theorems second, runtime checks only at the bridge
-  (rule 2.1).
-- Bound every table's growth, list and retry in its type or `Config` (rule 2.6).
-- Check a proof against the four places bugs hide beside one (rules 5.10 to 5.13): a theorem
-  weaker than its claim, a modelled world kinder than the real one, a seam with a catch-all,
-  and a cost nothing measures.
+- Encode invariants in types first, theorems second, runtime checks only at the router / edge
+  boundary.
+- Bound every table's growth, list and retry in its type or `Config`.
+- Check a proof against the four places bugs hide beside one: a theorem weaker than its claim, a
+  modelled world kinder than the real one, a seam with a catch-all, and a cost nothing measures.
 - A transaction in a state its spec does not cover aborts (`Txn.abort`); it has no defensive
-  fallback (rule 3.1).
+  fallback.
 - Never leave `sorry` or `admit`; list every file with `partial`, `unsafe`, `axiom`, `extern` or
-  `implemented_by` in `TRUSTED.md` with its line count (rule 5.5).
+  `implemented_by` in `TRUSTED.md` with its line count.
 - Code reads bare. A comment is for a *why* that a name, a type or a theorem cannot carry.
 - Run `lake build && lake test && lake exe lanes lint` before claiming a task is done.
   `lake test` exits 0 only when every check explored its whole instance and the proofs build

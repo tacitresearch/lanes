@@ -71,7 +71,8 @@ def chosen (connections_max : Nat) (held : List Nat) : Option Nat :=
 def core? (events : List Event) : Option Core :=
   (events.foldl (step connections_max) (.start 1 true)).cores[0]?
 
-def tests : List (String × Bool) :=
+set_option compiler.extract_closed false in
+def tests (_ : Unit) : List (String × Bool) :=
   let start := World.start cores true
   let (okEmpty, reachedEmpty) := explore 5 start
   let (okHeld, reachedHeld) :=

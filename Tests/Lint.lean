@@ -555,16 +555,16 @@ def parserBlindSpotTests (root : System.FilePath) : IO (List (String × Bool)) :
         && ioParenLines == [3, 9, 12, 15])]
 
 def tests : IO (List (String × Bool)) := do
-  let root ← Tests.Live.scratch "lint"
-  let third ← Tests.Live.scratch "lint"
-  let fourth ← Tests.Live.scratch "lint"
-  let sixth ← Tests.Live.scratch "lint"
-  let seventh ← Tests.Live.scratch "lint"
-  let eighth ← Tests.Live.scratch "lint"
-  let ninth ← Tests.Live.scratch "lint"
-  let tenth ← Tests.Live.scratch "lint"
-  let eleventh ← Tests.Live.scratch "lint"
-  let twelfth ← Tests.Live.scratch "lint"
+  let root ← Tests.Live.scratch "lint-1"
+  let third ← Tests.Live.scratch "lint-2"
+  let fourth ← Tests.Live.scratch "lint-3"
+  let sixth ← Tests.Live.scratch "lint-4"
+  let seventh ← Tests.Live.scratch "lint-5"
+  let eighth ← Tests.Live.scratch "lint-6"
+  let ninth ← Tests.Live.scratch "lint-7"
+  let tenth ← Tests.Live.scratch "lint-8"
+  let eleventh ← Tests.Live.scratch "lint-9"
+  let twelfth ← Tests.Live.scratch "lint-10"
   try
     let results := (← fixTests root) ++ (← linkTests third)
       ++ (← oracleTests fourth) ++ (← layerTests sixth) ++ (← claimTests seventh)

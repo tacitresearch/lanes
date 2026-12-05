@@ -41,6 +41,18 @@ def tests : List (String × Bool) :=
         && field (render nasty) "level" == some (.str "WARN")
         && (field (render nasty) "nested").bind (·.getObjVal? "k" |>.toOption)
           == some (.str "\x1b[31m")),
+    ("log: caller attrs cannot overwrite reserved envelope keys",
+      let record : Record :=
+        { time_ms := 1700000000123, level := .info, msg := "real"
+          attrs := [("time", .str "fake"), ("level", .str "DEBUG"), ("msg", .str "forged"),
+            ("request_id", .str "forged"), ("user", .str "ada")]
+          requestId := some "real-id" }
+      let line := render record
+      field line "level" == some (.str "INFO")
+        && field line "msg" == some (.str "real")
+        && field line "request_id" == some (.str "real-id")
+        && field line "user" == some (.str "ada")
+        && (Json.parseUnique line).isOk),
     ("log: levels",
       Level.warn.atLeast .info && !Level.debug.atLeast .info && Level.error.atLeast .error) ]
 

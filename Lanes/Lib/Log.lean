@@ -66,9 +66,12 @@ def time (time_ms : Nat) : String :=
   let nanos : Fin 1000000000 := ⟨time_ms % 1000 * 1000000, by omega⟩
   (TimeFormat.printRfc3339? { dateTime, nanos, offset := ⟨0, by decide⟩ }).getD ""
 
+def reservedKeys : List String := ["time", "level", "msg", "request_id"]
+
 def Record.json (r : Record) : Json :=
   .obj (#[("time", .str (time r.time_ms)), ("level", .str r.level.name), ("msg", .str r.msg)]
-    ++ r.attrs.toArray ++ (r.requestId.map fun id => ("request_id", Json.str id)).toList.toArray)
+    ++ (r.attrs.filter fun (k, _) => !reservedKeys.contains k).toArray
+    ++ (r.requestId.map fun id => ("request_id", Json.str id)).toList.toArray)
 
 def render (r : Record) : String :=
   r.json.compress

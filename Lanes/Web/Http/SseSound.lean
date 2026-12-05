@@ -153,11 +153,40 @@ theorem valid_iff {e : Event} : e.valid = true ↔
   cases hE : e.event <;> cases hI : e.id <;> cases hR : e.retry <;>
     simp [Event.valid, hE, hI, hR, and_assoc]
 
+theorem stripBreaks_of_ok {s : String} (hn : '\n' ∉ s.toList) (hr : '\r' ∉ s.toList) :
+    Event.stripBreaks s = s := by
+  have hf : s.toList.filter (fun c => c != '\r' && c != '\n') = s.toList :=
+    List.filter_eq_self.mpr fun c hc => by
+      have h1 : c ≠ '\r' := fun e => hr (e ▸ hc)
+      have h2 : c ≠ '\n' := fun e => hn (e ▸ hc)
+      simp [h1, h2]
+  simp [Event.stripBreaks, hf]
+
+theorem oneLine_of_ok {s : String} (hn : '\n' ∉ s.toList) (hr : '\r' ∉ s.toList)
+    (h0 : '\x00' ∉ s.toList) : Event.oneLine s = s := by
+  have hf : s.toList.filter (fun c => c != '\r' && c != '\n' && c != '\x00') = s.toList :=
+    List.filter_eq_self.mpr fun c hc => by
+      have h1 : c ≠ '\r' := fun e => hr (e ▸ hc)
+      have h2 : c ≠ '\n' := fun e => hn (e ▸ hc)
+      have h3 : c ≠ '\x00' := fun e => h0 (e ▸ hc)
+      simp [h1, h2, h3]
+  simp [Event.oneLine, hf]
+
+theorem lf_of_noCR : ∀ {l : List Char}, '\r' ∉ l → Event.lf l = l
+  | [], _ => rfl
+  | c :: rest, h => by
+    have hc : c ≠ '\r' := fun e => h (e ▸ List.mem_cons_self)
+    have hrest : '\r' ∉ rest := fun m => h (List.mem_cons_of_mem _ m)
+    rw [Event.lf, lf_of_noCR hrest]
+    · intro r h' _; exact hc h'
+    · intro h'; exact hc h'
+
 /-- A reader that has read the lines of a valid event holds the event. -/
 theorem fold_lines (e : Event) (h : e.valid = true) :
     e.lines.foldl Reader.field {}
       = { data := e.data.toList, hasData := true, event := e.event, id := e.id, retry := e.retry } := by
-  obtain ⟨hev, hid, -, hretry⟩ := valid_iff.mp h
+  obtain ⟨hev, hid, hcr, hretry⟩ := valid_iff.mp h
+  have hlf : Event.lf e.data.toList = e.data.toList := lf_of_noCR hcr
   obtain ⟨p, qs, hp⟩ : ∃ p qs, pieces '\n' e.data.toList = p :: qs := by
     cases hq : pieces '\n' e.data.toList with
     | nil => exact absurd hq (pieces_ne_nil _ _)
@@ -165,24 +194,25 @@ theorem fold_lines (e : Event) (h : e.valid = true) :
   have hdata : ['\n'].intercalate (p :: qs) = e.data.toList := by
     rw [← hp, intercalate_pieces]
   unfold Event.lines
-  rw [List.foldl_append, List.foldl_append, List.foldl_append, hp]
+  rw [hlf, List.foldl_append, List.foldl_append, List.foldl_append, hp]
   cases hE : e.event <;> cases hI : e.id <;> cases hR : e.retry
   all_goals simp only [Option.map_none, Option.map_some, Option.toList_none, Option.toList_some,
     List.foldl_nil, List.foldl_cons, field_event]
+  all_goals (try rw [stripBreaks_of_ok (hev _ hE).1 (hev _ hE).2])
+  all_goals (try rw [oneLine_of_ok (hid _ hI).1 (hid _ hI).2.1 (hid _ hI).2.2])
   all_goals (try rw [field_id _ _ (hid _ hI).2.2])
   all_goals (try rw [field_retry _ _ (hretry _ hR)])
   all_goals rw [fold_data _ _ _ rfl, hdata]
   all_goals simp [String.ofList_toList]
 
-theorem lines_ok (e : Event) (h : e.valid = true) : ∀ l ∈ e.lines, '\n' ∉ l ∧ l ≠ [] := by
-  obtain ⟨hev, hid, -, -⟩ := valid_iff.mp h
+theorem lines_ok (e : Event) (_h : e.valid = true) : ∀ l ∈ e.lines, '\n' ∉ l ∧ l ≠ [] := by
   intro l hl
   unfold Event.lines at hl
   simp only [List.mem_append, List.mem_map, Option.mem_toList,
     Option.map_eq_some_iff] at hl
-  rcases hl with ((⟨n, hn, rfl⟩ | ⟨i, hi, rfl⟩) | ⟨n, -, rfl⟩) | ⟨p, hp, rfl⟩
-  · exact ⟨by simpa using (hev n hn).1, by simp⟩
-  · exact ⟨by simpa using (hid i hi).1, by simp⟩
+  rcases hl with ((⟨n, _, rfl⟩ | ⟨i, _, rfl⟩) | ⟨n, -, rfl⟩) | ⟨p, hp, rfl⟩
+  · exact ⟨by simp [Event.stripBreaks], by simp⟩
+  · exact ⟨by simp [Event.oneLine], by simp⟩
   · refine ⟨?_, by simp⟩
     simp only [List.mem_append, not_or]
     refine ⟨by decide, fun m => ?_⟩

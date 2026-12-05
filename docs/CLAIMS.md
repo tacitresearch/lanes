@@ -17,7 +17,6 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - A per-machine invariant holds in every reachable state of every system, under every fault model, restarts included. proved: `Lanes.System.invariant_of_machine`
 - A system reaches the same states with process restarts as without, so an invariant proved without restarts holds with them. proved: `Lanes.System.reachable_withoutRestarts`, `Lanes.System.Invariant.restarts`
 - limit: What relates two moments does not survive a process restart in general: liveness and in-process state. Each such theorem assumes no restart.
-- limit: The earlier multi-core actor runtime and actor examples are preserved on branch `archive/actors-v0`.
 
 ## Composition: joins
 
@@ -75,7 +74,7 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - limit: On loops the gate does not bound the transactions running at once: a request answered `504` leaves the gate while its transaction runs on. The pool does: at most `max` connections and `waiting_max` calls waiting, and a call beyond them fails, which the router renders.
 - limit: The server answers `501` for a method it does not know (#314).
 - limit: The HTTP server and PostgreSQL driver run one OS event loop (`epoll`/`kqueue`) per core; other async IO (`Std.Async`, HTTP client, Redis) still shares Lean's single libuv loop.
-- limit: A server has one certificate. `Server.reloadTls`, or SIGHUP under `stopOnSignal`, reads its files again for the connections accepted after it.
+- limit: A server has one certificate. `Running.reloadTls`, or SIGHUP under `stopOnSignal`, reads its files again for the connections accepted after it.
 - limit: There is no WebSocket client and no extension (permessage-deflate).
 - limit: A request is judged at the time the server read it (`Request.arrived_ms`), not when its transaction runs, which can be later by its wait at the gate and in the store's queue. On loops the time is the core's wall clock, read once a turn.
 - limit: A wall clock the server cannot read gives a request the time `0`, at which a signed token that has expired still verifies and a row session is judged at its last use.
@@ -147,7 +146,7 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 ## The platform: the environment and signals
 
 - A reader lists every problem it finds and reads only the variables it asks for. A variable read with `secret`, or a `field` marked secret, puts no value in a problem; a `Secret` prints as `<secret>`. proved: `Lanes.Environment.Reader.run_bind`, `Lanes.Environment.Reader.run_congr`, `Lanes.Environment.secret_problems`, `Lanes.Environment.field_secret_problems`, `Lanes.Secret.toString_eq`
-- A draining server stops only when nothing is in flight or its deadline has passed, and once. proved: `Lanes.Http.Shutdown.step_stop`, `Lanes.Http.Shutdown.step_deadline`, `Lanes.Http.Shutdown.step_stopping`. trusts: `Server.stopOnSignal` performs what the step says and looks every ten milliseconds ("Waiting for a stop signal")
+- A draining server stops only when nothing is in flight or its deadline has passed, and once. proved: `Lanes.Http.Shutdown.step_stop`, `Lanes.Http.Shutdown.step_deadline`, `Lanes.Http.Shutdown.step_stopping`. trusts: `Running.stopOnSignal` performs what the step says and looks every ten milliseconds ("Waiting for a stop signal")
 - `Environment.load` reads the process's environment as the model reads `Vars`. trusted: "Reading the environment". tested: `Tests/Environment.lean`
 - limit: Lean cannot list the environment, so a reader names its variables. One built from another's value (`{NAME}_CLIENT_ID`) is listed by `describe` only under the values it was given.
 - limit: The model of the environment allows every list of variables, so there is nothing to record against it.
@@ -169,7 +168,7 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - A multipart upload reaches its end within `Flow.bound` answers, whatever they are, so `S3.upload`'s loop is never cut short. proved: `Lanes.S3.Multipart.Flow.reaches_bound`
 - In every run the model allows where no Complete was sent, or each one sent was refused for good (the model's `rejected`), every object read was there before the run. proved: `Lanes.Multipart.read_unsent`, `Lanes.Multipart.read_rejected`
 - After a multipart upload reported failed, every object read was there before it, with the flow's code beside the model, where a Complete sent before an abort may take effect at any time, its abort answered or not, and S3's refusal for good of a Complete is read as `rejected`. tested: `Tests/Multipart.lean`, `oracles/moto/s3-multipart.jsonl`
-- That a multipart upload reported failed made nothing, joining the flow's theorems to the model's (issue #616). not proved
+- A multipart upload reported failed made nothing, joining the flow's theorems to the model's: every object read in a model run whose calls and Complete replies match the flow's was there before it. proved: `Lanes.S3.Multipart.Flow.failed_makes_nothing`
 - The reader of the XML S3 writes refuses a document type and every entity it does not know, as Go's `encoding/xml` reads. tested: `Tests/Oracle/Xml.lean`
 - A get answered `404` is no such key only with S3's `NoSuchKey` or no code; `NoSuchBucket` and every other code is a refusal. tested: `Tests/S3.lean`
 - limit: A `HEAD` answered `404` is no such key, a bucket that is gone included: its answer has no body to say which.
@@ -364,7 +363,7 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - A run's key (`Run.key`) names its run, the job's id and the number of its runs that succeeded: a claim and a failure keep the run, a counted success of a job with a period moves it to the next, and two runs never share a run's key, under one name or under two, a name holding no colon. What is sent over HTTP may be a key the application names instead, which runs of one number share by design (the next line). proved: `Lanes.Db.Jobs.Queue.claimed_run`, `Lanes.Db.Jobs.Queue.finish_run`, `Lanes.Db.Jobs.Run.key_inj`, `Lanes.Db.Jobs.Run.key_next_ne`. checked: `Tests/Worker.lean` (`scheduledNoCrash`, with answers lost, and `scheduledCrashNoLoss`, with a crash and a restart: a schedule behind a receiver that honours keys takes effect at its second run, and a run attempted again after a crash is under its key). tested: `Tests/Worker.lean` (on PostgreSQL, a schedule's second run)
 - Of one table name, two attempts over HTTP under one key are of one run, or of runs of one number whose works name one key: a key the application names holds no colon by its type, and is sent with the run's number after the first run. A key in a call's header that the application does not name is replaced. Two tables given one name share keys, since a run does not name its table. proved: `Lanes.Db.Jobs.Run.sentKey_inj`. trusts: `Jobs.http` sends `Run.sentKey` in its header ("The worker of a jobs table"). tested: `Tests/Worker.lean`
 - Where no job of a table runs again, at most one effect a service that honours keys may have had is of each job. proved: `Lanes.Db.Worker.once_per_job`
-- limit: A run's number is an `Int64` that wraps: a schedule's key repeats after 2^64 successes.
+- limit: A run's number is an `Int64`: a periodic job fails cleanly (`runs_max`) once its successes reach `2^63 - 1`, so its run number never wraps.
 - With one attempt per job (`attempts_max := 1`, no period), a service that takes no key has each effect at most once. checked: `Tests/Worker.lean`
 - A job is leased to one claim: a claim of a job that is not pending, or not yet due, changes nothing and answers no job. proved: `Lanes.Db.Jobs.Queue.claim_stale`
 - In a table with one job per key, a claim that answers a job leaves every job of its id due `lease_ms` after the claim's time (in `Int64`, as the row holds it) with its lease counted once more, and a claim of that job before that time changes nothing and answers no job. proved: `Lanes.Db.Jobs.Queue.claim_leases`, `Lanes.Db.Jobs.Queue.claim_held`, `Lanes.Db.Jobs.Queue.one_per_key`

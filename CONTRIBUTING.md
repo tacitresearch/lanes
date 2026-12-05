@@ -1,12 +1,12 @@
 # Contributing to Lanes
 
-Lanes is a framework for verified software in Lean 4: actors with pure step functions, one
-semantics, a proved runtime, a model checker, proofs, and adapters.
+Lanes is a framework for verified software in Lean 4: pure `SERIALIZABLE` transactions over typed
+tables, pure transition systems, a proved per-core runtime, a model checker, proofs, and adapters.
 
 ## Build and check
 
 `AGENTS.md` is the rules file, for people and agents alike: how to build, the checks to run
-before a change is done, the design rules, the code and proof conventions, and the layout of
+before a change is done, the design principles, the code and proof conventions, and the layout of
 the repository. Read it first; this file does not repeat it. A clone needs elan and a C compiler
 (`README.md`).
 
@@ -26,7 +26,7 @@ the repository. Read it first; this file does not repeat it. A clone needs elan 
   only when every CI job before it passed: the build with warnings as errors, lint, the tests,
   the model checks, the oracles (`oracles/README.md`), and the applications' jobs.
 - Before asking for review, merge `main` into the branch and run the checks again (`AGENTS.md`,
-  "Parallel branches").
+  "Parallel Branches & Docs").
 - What works and what is claimed of it is in `docs/CLAIMS.md`, with the evidence; a limit
   that can be fixed is an issue labelled `known-limit`. A change updates either in the same pull
   request.
@@ -34,7 +34,8 @@ the repository. Read it first; this file does not repeat it. A clone needs elan 
   README that names each and says whether it is checked (model plus oracle) or a client only
   (`Lanes/Services/README.md`). It is a Lake package of its own only when it brings a heavy
   dependency or needs its own release cadence.
-- Cite the rules that shaped a choice in the pull request description, by number ("rule 2.6").
+- Note any design principles from `AGENTS.md` that shaped a non-obvious choice in the pull request
+  description.
 
 ## What is reviewed by a person
 

@@ -291,11 +291,13 @@ LEAN_EXPORT uint8_t lanes_loop_give(uint32_t pipe, uint32_t socket_id) {
     if (s == INVALID_SOCKET) return 0;
     const char *p = (const char *)&socket_id;
     int sent = 0;
+    int timeouts = 0;
     AcquireSRWLockExclusive(&lanes_pipe_lock);
     while (sent < (int)sizeof socket_id) {
         int n = send(s, p + sent, (int)sizeof socket_id - sent, 0);
         if (n > 0) {
             sent += n;
+            timeouts = 0;
             continue;
         }
         int err = WSAGetLastError();
@@ -304,10 +306,17 @@ LEAN_EXPORT uint8_t lanes_loop_give(uint32_t pipe, uint32_t socket_id) {
             if (sent == 0) break;
             WSAPOLLFD pfd = { s, POLLWRNORM, 0 };
             int pr = WSAPoll(&pfd, 1, 100);
-            if (pr <= 0 || (pfd.revents & (POLLERR | POLLHUP | POLLNVAL))) break;
+            if (pr == 0) {
+                if (++timeouts < 50) continue;
+                break;
+            }
+            if (pr < 0 || (pfd.revents & (POLLERR | POLLHUP | POLLNVAL))) break;
             continue;
         }
         break;
+    }
+    if (sent > 0 && sent < (int)sizeof socket_id) {
+        shutdown(s, SD_BOTH);
     }
     ReleaseSRWLockExclusive(&lanes_pipe_lock);
     return sent == (int)sizeof socket_id;

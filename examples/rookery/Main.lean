@@ -38,24 +38,27 @@ def setup (port : Nat) : Environment.Reader Setup := do
     (doc := "The directory of the .sql files each run once, in the order of their names, at the start.")
   return { host, origin, database, migrations }
 
+def readSecretsFile (path : System.FilePath) : IO ByteArray := do
+  let bytes ← IO.FS.readBinFile path
+  if bytes.size != 64 then throw (IO.userError s!"rookery: {path} does not hold 64 bytes")
+  return bytes
+
 def loadSecrets (path : System.FilePath) : IO ByteArray := do
-  if ← path.pathExists then
-    let bytes ← IO.FS.readBinFile path
-    if bytes.size != 64 then throw (IO.userError s!"rookery: {path} does not hold 64 bytes")
-    return bytes
+  if ← path.pathExists then return ← readSecretsFile path
   let bytes ← Lanes.randomBytes 64
   let suffix := Bytes.hex (← Lanes.randomBytes 8)
   let tmp : System.FilePath := s!"{path}.{suffix}.tmp"
-  -- Lock down permissions on an empty file before writing secret bytes, then move atomically.
+  -- Lock down permissions on an empty file before writing secret bytes, then publish without clobbering.
   IO.FS.writeBinFile tmp .empty
   try
     IO.setAccessRights tmp { user := { read := true, write := true } }
     IO.FS.writeBinFile tmp bytes
-    IO.FS.rename tmp path
+    IO.FS.renameIfNew tmp path
+    return bytes
   catch e =>
     let _ ← (IO.FS.removeFile tmp).toBaseIO
+    if ← path.pathExists then return ← readSecretsFile path
     throw e
-  return bytes
 
 /-- The sequence the ids of posts and sessions are drawn from, which a migration creates. -/
 def ids : Postgres.Sql.Sequence := {}

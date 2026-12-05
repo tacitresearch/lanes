@@ -75,6 +75,16 @@ def tableTests : List (String × Bool) :=
       tableRun [("a", 0), ("b", 0), ("c", 2000), ("a", 2000), ("a", 2000)]
         == [true, true, true, true, false]) ]
 
+def hasStepBack (s : String) : Bool :=
+  match s.splitOn "\n" with
+  | _ :: lines =>
+    match lines.mapM request with
+    | some reqs =>
+      (reqs.foldl (init := (0, false)) fun (last, back) (_, t, _) =>
+        (max last t, back || t < last)).2
+    | none => false
+  | [] => false
+
 def tests : List (String × Bool) :=
   [ ("rate: a burst of 2 at 1 a second, then one a second",
       run (runText "1/1" 2 [("allow", 0, 1), ("allow", 0, 1), ("allow", 0, 1), ("allow", 500, 1),
@@ -82,7 +92,22 @@ def tests : List (String × Bool) :=
         == some (.arr #[.bool true, .bool true, .bool false, .bool false, .bool true, .bool false])),
     ("rate: a reservation into debt tells how long to wait",
       run (runText "2/1" 1 [("reserve", 0, 1), ("reserve", 0, 1), ("reserve", 0, 2), ("allow", 0, 1)])
-        == some (.arr #[Json.num (0 : Nat), Json.num (500000000 : Nat), .null, .bool false])) ]
+        == some (.arr #[Json.num (0 : Nat), Json.num (500000000 : Nat), .null, .bool false])),
+    ("rate: period_ms == 0 fails closed instead of bypassing",
+      let zero : Config := { burst := 2, count := 1, period_ms := 0 }
+      let b := full zero
+      !(allow zero b 0 1).1 && (reserve zero b 0 1).isNone
+        && !(allow zero b 1000 1).1 && (reserve zero b 1000 0).isNone),
+    ("rate: clock step-back does not mint free tokens on later calls",
+      let c := config 1 1 1
+      let (ok1, b1) := allow c (full c) 1000 1
+      let (ok2, b2) := allow c b1 0 1
+      let (ok3, _) := allow c b2 1000 1
+      let r1 := reserve c (full c) 1000 1
+      let r2 := r1.bind fun (_, b) => reserve c b 0 0
+      let r3 := r2.bind fun (_, b) => reserve c b 1000 1
+      ok1 && !ok2 && !ok3 && b2.last_ms == 1000
+        && (r3.map (·.1)) == some 1000) ]
     ++ tableTests
 
 def rates : List String := ["1/8", "1/4", "1/2", "1/1", "2/1", "4/1", "8/1"]
@@ -111,5 +136,9 @@ def package : Package where
     text (runText "1/8" 0 [("allow", 0, 0), ("allow", 0, 1), ("reserve", 0, 0)]) "run"]
   case := case
   answer := answer
+  known := fun c _ =>
+    match String.fromUTF8? c.input with
+    | some s => if hasStepBack s then some "clock step-back keeps last_ms monotonic" else none
+    | none => none
 
 end Tests.Oracle.RateLimit

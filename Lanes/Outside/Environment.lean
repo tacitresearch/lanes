@@ -182,12 +182,12 @@ def complain (name : String) (why : Why) : Reader Unit :=
   .problem { name, why } (.pure ())
 
 /-- The variable `v` parsed by `parse`, falling back to `v.default` when unset, or `none` when
-neither is present or the value is refused (a problem). A secret's refused value is a `hidden`
-problem. -/
+neither is present (emitting `.unset` when `v.required`) or the value is refused (a problem). A
+secret's refused value is a `hidden` problem. -/
 def field {α : Type} (v : Var) (parse : String → Except String α) : Reader (Option α) :=
   .ask v fun val =>
     match val.orElse fun _ => v.default with
-    | none => .pure none
+    | none => if v.required then .problem { name := v.name, why := .unset } (.pure none) else .pure none
     | some s => match parse s with
       | .ok a => .pure (some a)
       | .error why => .problem { name := v.name, why := if v.secret then .hidden else .invalid s why }
@@ -279,14 +279,16 @@ theorem secret_problems (vars : Vars) (name doc : String) :
   simp only [secret, Reader.run_ask] at hp
   split at hp <;> simp_all
 
-/-- A refused secret is `hidden`: neither its value nor what was said of it is kept. -/
+/-- A refused or unset required secret never leaks its value or parser error: every problem is
+`hidden` or `unset`. -/
 theorem field_secret_problems {α : Type} (vars : Vars) (v : Var) (parse : String → Except String α)
     (hs : v.secret = true) :
-    ∀ p ∈ ((field v parse).run vars).problems, p = { name := v.name, why := .hidden } := by
+    ∀ p ∈ ((field v parse).run vars).problems,
+      p = { name := v.name, why := .hidden } ∨ p = { name := v.name, why := .unset } := by
   intro p hp
   simp only [field, Reader.run_ask] at hp
   split at hp
-  · simp at hp
+  · split at hp <;> simp_all
   · split at hp <;> simp_all
 
 theorem read_ok {α : Type} (r : Reader α) (vars : Vars) (a : α) :

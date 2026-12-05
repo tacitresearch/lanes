@@ -91,7 +91,7 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Lib/Net/Percent.lean` | `oracles/go/url` | Through the URL's cases, which decode and encode with it (`Tests/Oracle/Url.lean`) |
 | `Lanes/Lib/Net/Url.lean` | `oracles/go/url` | |
 | `Lanes/Lib/Pool.lean` | | Decisions, not a format: proved (`Pool.run_size`, `Pool.never_again`) and model-checked (`Tests/PostgresPool.lean`) |
-| `Lanes/Lib/RateLimit.lean` | `oracles/go/rate` | |
+| `Lanes/Lib/RateLimit.lean` | `oracles/go/rate` | Known: Go's `x/time/rate` sets `lim.last = t` when `t` moves backward, letting a clock step-back mint tokens on later calls; ours keeps `max b.last_ms t_ms` |
 | `Lanes/Lib/RateLimit/Table.lean` | | Not a format: a bucket per key, each `RateLimit.allow`, whose answers are Go's; the bounds are proved (`RateLimit.Table.size_allow_le`, `RateLimit.Table.allowed_le`) and its dropping and refusing tested (`Tests/Oracle/RateLimit.lean`) |
 | `Lanes/Lib/Time/Civil.lean` | `oracles/go/time` | Through the formats, whose dates it computes |
 | `Lanes/Lib/Time/Format.lean` | `oracles/go/time` | |
@@ -139,7 +139,7 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Web/JobsJson.lean` | | JSON job payload wrapper proved round-trip via `Json.parse_compress` (`Lanes/Lib/Encoding/Json/ParserSound.lean`), not a wire format of its own |
 | `Lanes/Web/Http/Hub.lean` | | Bounded pub/sub topic membership, not a format: bounds and membership consistency proved (`Lanes/Web/Http/HubSound.lean`) |
 | `Lanes/Web/Http/WebSocket.lean` | `oracles/websockets` | Its frames proved to read back (`WebSocket.decode_encode`); RFC 6455's examples (`Tests/Oracle/WebSocket.lean`). Known: websockets' Sans-I/O layer leaves a text's UTF-8 to the layer above, fails a close inside a fragmented message, and counts a control frame against a fragmented message's limit |
-| `Lanes/Web/Http/WebSocketHandler.lean` | | Actor-free WebSocket handler interface and JSON hub bridge envelope, not a format of its own; its frames are `WebSocket`'s and JSON is `Json`'s |
+| `Lanes/Web/Http/WebSocketHandler.lean` | | WebSocket handler interface and JSON hub bridge envelope, not a format of its own; its frames are `WebSocket`'s and JSON is `Json`'s |
 | `Lanes/Web/Http/WebSocketSession.lean` | `oracles/websockets` | A socket's decisions behind the gate; its frames are `WebSocket`'s, proved to be ones a client reads back (`WebSocket.Session.step_writes`). Live against websockets' client (`oracles/websockets/live.py`, run by `Tests/WebSocket.lean` when the oracle's environment is there) |
 | `Lanes/Web/Http/Wire.lean` | | Owed for `Response.read`: no reference reads generated responses beside it, and `oracles/go/requests` runs the request reader only. The writer is proved against the reader (`Lanes/Web/Http/WireSound.lean`); the responses it reads are those of `openssl s_server` (`Tests/Tls.lean`) and moto (`oracles/moto`) |
 | `Lanes/Web/Http/WireSpec.lean` | | The spec the wire format is proved against |

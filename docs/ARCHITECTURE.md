@@ -82,8 +82,7 @@ Every application is served by one function, `Http.serve` (`Lanes/Web/IO/Cores.l
 
 A handler's application whose store no loop drives, a store that is a function or PostgreSQL with
 several hosts or `targetSessionAttrs` (`WebStore.loops`), is served on loops too: `Http.App.router`
-runs each call on an offload thread (`Http.Cores.offloaded`). (The earlier multi-core actor
-runtime is archived on branch `archive/actors-v0`.)
+runs each call on an offload thread (`Http.Cores.offloaded`).
 
 A transaction's effects leave after its commit: as jobs, and as what live routes tell their pages.
 
@@ -119,8 +118,9 @@ transaction ── writes, in its commit ──┬── a job ─────�
   each commit's changes to live tables (`Store.announcements`): in memory in process, on
   PostgreSQL as a row of a table each instance reads (`Lanes/Services/Postgres/Live.lean`).
 - `Http.App.router` serves a program's live routes beside its calls (`Lanes/Web/IO/Live.lean`,
-  `docs/LIVE.md`): a live query's response carries a signed token of what it read, and a stream
-  of events whose URL names the tokens tells the client which routes to fetch again.
+  `docs/LIVE.md`): a live query's response carries an encrypted and authenticated token of what it
+  read, and a stream of events whose URL names the tokens tells the client which routes to fetch
+  again.
 - A sequenced table (`Lanes/Db/Sequenced.lean`) stages each row under its call's order
   (`Handler.Ctx.order`), which the store gives a request its program names `ordered`, and numbers
   rows once committed, in that order, keeping the last `retain_max`. A reader behind them is told
@@ -252,8 +252,7 @@ the axiom gate that lists its theorems.
 
 The applications are in `examples/`, each its own Lake package that requires Lanes as a user
 would (`docs/APP_LAYOUT.md` gives the canonical directory layout, and `examples/README.md` gives
-the order to read them in). (The earlier actor examples — bank, kv-cache, watchdog, upload,
-expenses — are preserved on branch `archive/actors-v0`.)
+the order to read them in).
 
 - **Counter**: what `lanes new` writes, a count kept in PostgreSQL, or in memory with `--memory`.
   `examples/counter`. Gate: `examples/counter/Proofs/Axioms.lean`.
