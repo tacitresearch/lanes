@@ -96,7 +96,7 @@ def tests : List (String × Bool) :=
     ("lasso: non-lawful EquivBEq model collapses tags and passes with complete certificate",
       rEquiv.ok && rEquiv.states == 3) ]
 
-lanes_data inductive ActorId where
+lanes_data inductive MachineId where
   | client
   | worker
   deriving DecidableEq, Repr, Hashable, Enum
@@ -126,7 +126,7 @@ inductive Mode where
   deriving DecidableEq
 
 abbrev sysSig : Signature where
-  Id := ActorId
+  Id := MachineId
   Msg
     | .client => ClientMsg
     | .worker => WorkerMsg
@@ -203,7 +203,7 @@ def systemTests (_ : Unit) : List (String × Bool) :=
   let rDrop := Check.liveSystem (reqSystem .dropReply) sc [clientProp .dropReply]
   let rSpin := Check.liveSystem (reqSystem .spinTimer) sc [clientProp .spinTimer]
     { constraint := fun w => w.state.net.length ≤ 2 }
-  [ ("liveSystem: multi-actor request/reply with unordered links passes with complete certificate",
+  [ ("liveSystem: two-machine request/reply with unordered links passes with complete certificate",
       rOk.ok && rOk.failure.isNone && rOk.complete && rOk.states > 3),
     ("liveSystem: dropped reply reports a checked stuttering starving lasso",
       match rDrop.failure with | some (.starved "client reaches done" x) => x.loop.isEmpty | _ => false),

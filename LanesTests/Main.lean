@@ -97,6 +97,7 @@ import LanesTests.TypedDb
 import LanesTests.DbCheck
 import LanesTests.Lasso
 import LanesTests.Checker
+import LanesTests.Dst
 import LanesTests.Adversarial
 import LanesTests.StoreParity
 
@@ -180,7 +181,8 @@ def pure (_ : Unit) : List (String × Bool) :=
   let work : List (Unit → List (String × Bool)) :=
     [ LanesTests.HttpClient.tests, LanesTests.DbCheck.tests, LanesTests.Accept.tests, LanesTests.Offload.tests,
       LanesTests.Sequenced.tests, LanesTests.Channel.tests, LanesTests.Crypto.tests, LanesTests.Outside.tests,
-      LanesTests.Contract.tests, LanesTests.WallClock.tests, LanesTests.Lasso.systemTests, LanesTests.Checker.tests ]
+      LanesTests.Contract.tests, LanesTests.WallClock.tests, LanesTests.Lasso.systemTests, LanesTests.Checker.tests,
+      LanesTests.Dst.tests ]
     ++ LanesTests.Worker.pureTasks ++ LanesTests.JobContract.pureTasks
     ++ LanesTests.Todo.pureTasks ++ Checks.Refresh.pureTasks
   let spawned := work.map Task.spawn

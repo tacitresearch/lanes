@@ -229,8 +229,10 @@ the axiom gate that lists its theorems.
   The contract of jobs, that a job committed is attempted at least once, is
   `Lanes/Semantics/JobContract.lean`. Gates: `LanesTests/Axioms/Db.lean`, `LanesTests/Axioms/Semantics.lean`.
 - **The checker**: `Check.search` and `Check.system` explore every interleaving of a small
-  instance, and `Lanes/Check/Lasso.lean` searches for fair liveness counterexamples. `Lanes/Check/`.
-  Gate: `LanesTests/Axioms/Check.lean`.
+  instance, `Lanes/Check/Lasso.lean` (`Check.live`, `Check.liveSystem`) searches for fair liveness
+  counterexamples, and `Lanes/Check/Dst.lean` (`Check.dst`, `Check.dstSystem`, `Check.shrinkTrace`)
+  runs seeded weighted/swarm deterministic simulation with trace shrinking for instances too large
+  for exhaustive BFS. `Lanes/Check/`. Gate: `LanesTests/Axioms/Check.lean`.
 - **The proof layer**: refinement to a spec, liveness over fair runs, and the jobs contract.
   Nothing executable imports it. `Lanes/Semantics/`. Gate: `LanesTests/Axioms/Semantics.lean`.
 - **Data and the standard library**: `Enum`, `Sample`, `lanes_data` and the queue, then encodings,

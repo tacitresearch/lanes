@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes
+public import Lanes.Check.DstSound
 public import Lanes.Check.FingerprintSound
 public import Lanes.Check.FuzzModelSound
 public import Lanes.Check.LassoSound

@@ -120,9 +120,11 @@ Verification runs from fastest feedback to strongest guarantee:
    and enforces exhaustive `match`es at protocol seams.
 2. **Pure loopback (`Http.RouterLoopback`):** Drives full HTTP/HTML/DB flows in memory with zero
    sockets and deterministic clocks.
-3. **Counterexample finder & model checker (`FindDb`, `FindMigration`, `Check.Search`, `Lasso`):**
-   Exhaustively tests transactions, migrations, and outbox interleavings (with lost commits,
-   retries, and restarts) and prints failing traces.
+3. **Counterexample finder, model checker, and DST (`FindDb`, `FindMigration`, `Check.Search`, `Check.liveSystem`, `Check.dstSystem`):**
+   Exhaustively tests transactions, migrations, and small state-machine interleavings (with lost
+   commits, retries, and restarts), and runs seeded weighted/swarm deterministic simulation with
+   verified trace shrinking (`Check.shrinkTrace`) on larger multi-job and combined-fault scenarios
+   beyond BFS bounds.
 4. **Kernel proofs (`txn_wp`, `Lanes.Proofs`):** Proves invariants for *all* inputs, database
    sizes, and concurrent `SERIALIZABLE` runs — gated in `LanesTests/Axioms/` to Lean's three standard
    axioms with zero `sorry`.
