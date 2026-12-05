@@ -10,8 +10,8 @@ public import Lanes.Data.Moment
 # Machines
 
 A `Machine` is the unit of transition logic in Lanes: a pure, total step function over a private
-state. It performs no I/O. Everything it wants done is returned as a list of effect values
-(rule 2.4), so the same function runs in the simulator, in the model checker, and in proofs.
+state. It performs no I/O. Everything it wants done is returned as a list of effect values,
+so the same function runs in the simulator, in the model checker, and in proofs.
 
 The effect type `Eff` is a parameter. Library machines keep it abstract and are reused by mapping
 their effects into a concrete system (`Machine.mapEff`). Machines that live in a `System` use
@@ -22,7 +22,7 @@ their effects into a concrete system (`Machine.mapEff`). Machines that live in a
 
 namespace Lanes
 
-/-- Who sent the message a step handles: the outside world, an actor, or one of the receiver's
+/-- Who sent the message a step handles: the outside world, a machine, or one of the receiver's
 own timers. -/
 inductive Sender (Id : Type) where
   | outside
@@ -35,7 +35,7 @@ def Sender.ofSrc {Id : Type} : Option Id → Sender Id
   | none => .outside
   | some i => .machine i
 
-/-- The sender with its actor renamed by `f`. -/
+/-- The sender with its machine renamed by `f`. -/
 def Sender.map {Id Id' : Type} (f : Id → Id') : Sender Id → Sender Id'
   | .outside => .outside
   | .machine i => .machine (f i)
@@ -47,14 +47,14 @@ structure Ctx (Id : Type) extends Moment where
   deriving DecidableEq, Repr
 
 /--
-Crash-only (rule 3.3): there is no shutdown path. An actor starts only through `recover`, on its
+Crash-only: there is no shutdown path. A machine starts only through `recover`, on its
 first start and on every restart, so the recovery path is exercised on every start.
 
-The semantics runs `stepAt` and `recoverAt`, which are given the step's context (`Ctx`). An actor
+The semantics runs `stepAt` and `recoverAt`, which are given the step's context (`Ctx`). A machine
 that does not read it gives `step` and `recover`, and the context is ignored: that is the default
-of `stepAt` and `recoverAt`. An actor that reads it gives `stepAt` (and `recoverAt`); its `step` is
+of `stepAt` and `recoverAt`. A machine that reads it gives `stepAt` (and `recoverAt`); its `step` is
 then `stepAt` at the default context, which nothing in the semantics uses. `Id` is the type of the
-actors that may send to it, as `Sender` names them.
+machines that may send to it, as `Sender` names them.
 -/
 structure Machine (S Msg Eff : Type) (Id : Type := Unit) where
   init : S
@@ -65,12 +65,12 @@ structure Machine (S Msg Eff : Type) (Id : Type := Unit) where
   startup effects such as arming timers.
 
   The default keeps nothing: a restart resumes from `init`. `fun s => (s, [])` keeps the state
-  the actor had when it stopped, while the process lives.
+  the machine had when it stopped, while the process lives.
   -/
   recover : S → S × List Eff := fun _ => (init, [])
   recoverAt : Moment → S → S × List Eff := fun _ => recover
   /--
-  States that starting the actor anew gives, with nothing to do. An actor in one of them, with
+  States that starting the machine anew gives, with nothing to do. A machine in one of them, with
   no timers, can be released from memory, since starting it again gives it back.
   The default declares none.
   -/
@@ -97,7 +97,7 @@ def run (A : Machine S Msg Eff Id) (s : S) : List Msg → S × List Eff
     A.run s (m :: ms) = ((A.run (A.step s m).1 ms).1, (A.step s m).2 ++ (A.run (A.step s m).1 ms).2) :=
   rfl
 
-/-- The same actor with each effect replaced by those `f` gives: how an actor written over an
+/-- The same machine with each effect replaced by those `f` gives: how a machine written over an
 abstract `Eff` is put into a system. -/
 def mapEff {Eff' : Type} (f : Eff → List Eff') (A : Machine S Msg Eff Id) : Machine S Msg Eff' Id where
   init := A.init
@@ -108,8 +108,8 @@ def mapEff {Eff' : Type} (f : Eff → List Eff') (A : Machine S Msg Eff Id) : Ma
   fresh := A.fresh
   fresh_recover t s h := by simp [A.fresh_recover t s h]
 
-/-- The same actor told of senders of type `Id'`, which `f` names as senders of type `Id`: how an
-actor of one system is put into a bigger one, as a side of a join. -/
+/-- The same machine told of senders of type `Id'`, which `f` names as senders of type `Id`: how a
+machine of one system is put into a bigger one, as a side of a join. -/
 def mapSrc {Id' : Type} (f : Sender Id' → Sender Id) (A : Machine S Msg Eff Id) : Machine S Msg Eff Id' where
   init := A.init
   step := A.step
@@ -119,15 +119,15 @@ def mapSrc {Id' : Type} (f : Sender Id' → Sender Id) (A : Machine S Msg Eff Id
   fresh := A.fresh
   fresh_recover := A.fresh_recover
 
-/-- The states the actor reaches on its own, by any messages at any moments and any restarts.
-Restarts are included because the semantics may crash an actor at any step (rule 3.3). -/
+/-- The states the machine reaches on its own, by any messages at any moments and any restarts.
+Restarts are included because the semantics may crash a machine at any step. -/
 inductive Reachable (A : Machine S Msg Eff Id) : S → Prop
   | init : Reachable A A.init
   | step {s : S} (c : Ctx Id) (m : Msg) : Reachable A s → Reachable A (A.stepAt c s m).1
   | recover {s : S} (t : Moment) : Reachable A s → Reachable A (A.recoverAt t s).1
 
-/-- `P` holds in every state the actor reaches. `System.invariant_of_machine` lifts it to every
-system the actor is in, under every environment model. -/
+/-- `P` holds in every state the machine reaches. `System.invariant_of_machine` lifts it to every
+system the machine is in, under every environment model. -/
 def Invariant (A : Machine S Msg Eff Id) (P : S → Prop) : Prop :=
   ∀ s, A.Reachable s → P s
 
@@ -201,10 +201,10 @@ end Machine
 /--
 `machine_invariant [defs]` proves a goal `A.Invariant P` by induction: `P` holds initially, every
 message preserves it and recovery preserves it. It splits on the message, unfolds the listed
-definitions (normally the actor itself) and closes each case with `grind`, which splits the
+definitions (normally the machine itself) and closes each case with `grind`, which splits the
 `if`s of the handler and does the arithmetic.
 
-Cases it cannot close are left as goals, one per message constructor, with the actor unfolded.
+Cases it cannot close are left as goals, one per message constructor, with the machine unfolded.
 -/
 syntax (name := machineInvariant) "machine_invariant" (" [" Lean.Parser.Tactic.simpLemma,* "]")? :
   tactic

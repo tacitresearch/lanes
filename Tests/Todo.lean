@@ -11,7 +11,7 @@ The to-do list of `Tests/Fixtures/Todo.lean` against a user and the typed store'
 (`Lanes/Db/Model.lean`). The store answers each call with what one run of the handler gives,
 fails it, or loses the answer; a lost `COMMIT` may take effect at any later moment, or never.
 With the unchecked handler the checker finds a duplicate: the answer to an `add` is lost, the
-actor sends it again, and in a database the answers allow the title is there twice. With the
+machine sends it again, and in a database the answers allow the title is there twice. With the
 checked handler no database the store may be in has a title twice for one user, which
 `Tests.Fixtures.Todo.unique_always` proves for every run. Then the search for a counterexample to
 the invariant, from every small database that satisfies it, reachable or not.

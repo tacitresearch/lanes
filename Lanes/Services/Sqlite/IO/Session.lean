@@ -11,8 +11,8 @@ public import Std.Data.HashMap
 /-!
 A connection to SQLite and the statements it keeps prepared (`Session`), and an attempt run on
 it to its end (`Session.attempt`): each answer is told to its stage, which says what to send
-next (`Stage.next`, `Lanes/Services/Sqlite/Attempt.lean`). It decides nothing of an attempt
-(rule 3.9). At most `statements_max` texts are kept prepared; past them every one is let go, and prepared again
+next (`Stage.next`, `Lanes/Services/Sqlite/Attempt.lean`). It decides nothing of an attempt.
+At most `statements_max` texts are kept prepared; past them every one is let go, and prepared again
 when it is next sent.
 -/
 
@@ -52,7 +52,7 @@ def Session.exec (s : Session) (r : Request) : IO Answer := do
 
 /-- Run an attempt to its end, from what it does first. It throws when a transaction is still
 open once the attempt has ended, as after a `ROLLBACK` that failed; its caller then uses the
-session no more (rule 3.1). -/
+session no more. -/
 partial def Session.attempt {α : Type} (s : Session) : Stage.Next α → IO (Attempt α)
   | .done a => do
     unless ← s.conn.autocommit do throw (IO.userError "sqlite: a transaction is open after its attempt ended")

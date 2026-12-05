@@ -6,7 +6,7 @@ import Tests.Migration
 import Tests.Fixtures.TodoProofs
 import Tests.Oracle.Url
 
-/-! The axiom gate (rule 5.5, see `Tests/Axioms.lean`) for the theorems of `Tests/`, the fixtures included. -/
+/-! The axiom gate (see `Tests/Axioms.lean`) for the theorems of `Tests/`, the fixtures included. -/
 
 -- Tests.Fixtures.TodoProofs
 /-- info: 'Tests.Fixtures.Todo.preserves' depends on axioms: [propext, Classical.choice, Quot.sound] -/

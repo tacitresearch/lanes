@@ -9,7 +9,7 @@ import Lanes.Lib.Encoding.Base32
 import Lanes.Lib.Crypto.Aead
 import Lanes.Lib.Crypto.Hkdf
 
-/-! The axiom gate (rule 5.5, see `Tests/Axioms.lean`) for the theorems of `Lanes/Lib/`. -/
+/-! The axiom gate (see `Tests/Axioms.lean`) for the theorems of `Lanes/Lib/`. -/
 
 -- Lanes.Lib.Encoding.DerSound
 /-- info: 'Lanes.Der.read?_eq_some_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/

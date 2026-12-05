@@ -29,7 +29,7 @@ is used, handed back as not reusable, and closed.
 
 namespace Lanes.Pool
 
-/-- Every limit is explicit (rule 2.6). -/
+/-- Every limit is explicit. -/
 structure Config where
   /-- Connections open, handed out, idle or being opened, at most. -/
   max : Nat := 10

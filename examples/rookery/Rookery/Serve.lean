@@ -6,7 +6,7 @@ import Rookery.Web
 Serves `Web.router` directly on the multi-core event loops (`Http.App.router`). Only `POST /signup`
 and `POST /login` run through per-route `EdgeRoute`s in the offload pool (for Argon2id password
 hashing/verification and reading the stored hash); every other route runs directly on the core
-loops with zero offload overhead and zero fake headers. This file only performs (rule 3.9).
+loops with zero offload overhead and zero fake headers. This file only performs.
 -/
 
 namespace Rookery.Serve

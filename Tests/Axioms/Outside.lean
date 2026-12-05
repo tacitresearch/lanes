@@ -4,7 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes.Semantics
 
-/-! The axiom gate (rule 5.5, see `Tests/Axioms.lean`) for the theorems of `Lanes/Outside/`. -/
+/-! The axiom gate (see `Tests/Axioms.lean`) for the theorems of `Lanes/Outside/`. -/
 
 -- Lanes.Outside.Basic
 /-- info: 'Lanes.Outside.after_invariant' depends on axioms: [propext, Classical.choice] -/

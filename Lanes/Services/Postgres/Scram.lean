@@ -106,7 +106,7 @@ inductive Refusal where
 
 /-- What the client answers to the server's first message `serverFirst`: its last message, and
 the signature the server's last must carry. At most `iterations_max` iterations are computed, so
-that a server cannot make the client work without bound (rule 2.6). -/
+that a server cannot make the client work without bound. -/
 def respond (binding : Binding) (user password clientNonce serverFirst : String)
     (iterations_max : Nat) : Except Refusal (String × ByteArray) :=
   match parseServerFirst serverFirst with

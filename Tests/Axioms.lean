@@ -16,7 +16,7 @@ import Tests.Axioms.Tests
 import Tests.Axioms.Web
 
 /-!
-The axiom gate (rule 5.5). Each headline theorem may depend only on Lean's three standard
+The axiom gate. Each headline theorem may depend only on Lean's three standard
 axioms. If a `sorry` or a new axiom reaches one of them, its gate stops compiling. The gates are
 built by `lake build`, not linked into the test executable.
 

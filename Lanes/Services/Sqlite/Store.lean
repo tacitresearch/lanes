@@ -11,7 +11,7 @@ public import Lanes.Lib.Crypto.Digest
 
 /-!
 What SQLite as a store decides, pure, so that `Lanes/Services/Sqlite/IO/Database.lean` only
-performs (rule 3.9).
+performs.
 
 - **Two tables of the store's own**, which belong to no schema and `tablesDiff` leaves out:
   `lanes_migrations`, the migrations run with the hash of each one's text (`migrationSteps`, which

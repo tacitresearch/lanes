@@ -34,7 +34,7 @@ one whose text is no longer in the file.
 This is a list of known ways to break trusted code, each caught. It is not a measure of what
 the tests cover: each row of TRUSTED.md says what its tests check and what they do not.
 
-Mutants against theorems (rule 5.10 of AGENTS.md) are not listed: they are made from the text.
+Mutants against theorems are not listed: they are made from the text.
 
     python3 scripts/mutants.py --generated --list
     python3 scripts/mutants.py --generated --shard 1/8 --minutes 150 --json g1.json

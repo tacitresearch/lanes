@@ -12,7 +12,7 @@ public import Lanes.Web.IO.Memory
 
 /-!
 SQLite as the store `main` chooses (`Http.WebStore`): `Sqlite.Database`, on a file or on a
-database in memory (`:memory:`). It decides nothing (rule 3.9): what is sent is
+database in memory (`:memory:`). It decides nothing: what is sent is
 `Lanes/Services/Sqlite/Store.lean`'s and `Lanes/Services/Sqlite/Attempt.lean`'s, whether to try
 again is `Retry.next`'s, and which ids a call has is `Ids.Supply`'s.
 
@@ -45,7 +45,7 @@ namespace Lanes.Sqlite
 
 open Std.Async Lanes.Db
 
-/-- Every limit and wait of a database (rule 2.5, rule 2.6). -/
+/-- Every limit and wait of a database. -/
 structure Config where
   /-- Connections to a file. `:memory:` has one. -/
   connections : Nat := 4

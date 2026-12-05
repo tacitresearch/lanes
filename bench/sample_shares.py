@@ -33,7 +33,7 @@ OWNERS = [
 LEAN_OWNERS = [
     ("the PostgreSQL client, driver and pool", r"Lanes_Postgres|Lanes_Db_|Lanes_Pool"),
     ("HTTP: reading, writing, the connection", r"Lanes_Http|Lanes_Web"),
-    ("the runtime: scheduler, gate, actors", r"Lanes_Runtime|Lanes_Sched|Lanes_Parker|lanes_park|Lanes_block"),
+    ("the runtime: scheduler, gate, loops", r"Lanes_Runtime|Lanes_Sched|Lanes_Parker|lanes_park|Lanes_block"),
     ("Std.Async", r"Std_Async|Std_Internal_IO_Async|Std_Internal_UV|Std_Net"),
 ]
 

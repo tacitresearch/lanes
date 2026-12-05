@@ -9,7 +9,7 @@ import Lanes.Services.Postgres
 /-!
 `shelf [port] [secrets]`: the site. `secrets` holds the key that signs session cookies
 and form tokens, 32 random bytes made at the first start. Everything else comes from the
-environment, read once by `setup` (rule 2.5); no key or secret is in the code. The shelf
+environment, read once by `setup`; no key or secret is in the code. The shelf
 is in PostgreSQL, as libpq's variables say; at the start the migrations of `migrations/` not
 yet run are run, and the site refuses to start on tables other than the declared ones.
 -/

@@ -101,18 +101,18 @@ may also never answer, so whoever calls keeps its own deadline. It remembers the
     | none => calls
 
 /-- Read `HTTPS_PROXY` / `https_proxy` and `NO_PROXY` / `no_proxy` from the process environment
-once at startup and pass the result in `Config.proxy` (rule 2.5). Returns `.error` if a proxy
+once at startup and pass the result in `Config.proxy`. Returns `.error` if a proxy
 variable is set to a malformed or unsupported URL instead of silently bypassing. -/
 def Proxy.fromEnv : IO (Except String (Option Proxy)) :=
   return Proxy.ofVars (← Environment.vars ["HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy"])
 
-/-- Every limit is explicit (rule 2.6). -/
+/-- Every limit is explicit. -/
 structure Config where
   timeout_ms : Nat := 10000
   maxResponseBytes : Nat := 1048576
   /-- What an `https` server's certificate must chain to. -/
   trust : Tls.Trust := .system
-  /-- Optional HTTP `CONNECT` proxy for `https` calls (read once via `Proxy.fromEnv`, rule 2.5). -/
+  /-- Optional HTTP `CONNECT` proxy for `https` calls (read once via `Proxy.fromEnv`). -/
   proxy : Option Proxy := none
 
 private def onThread {α : Type} (work : IO α) : Async α := do

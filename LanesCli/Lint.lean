@@ -11,19 +11,19 @@ import LanesCli.Seams
 
 Source-level checks of the rules in `AGENTS.md` that can be decided from the text of a project:
 
-- `no-sorry` (rule 4): no `sorry`, `admit` or `sorryAx`.
-- `trusted-listed` (rule 5.5): `partial`, `unsafe`, `axiom`, `panic!`, `unreachable!`,
+- `no-sorry`: no `sorry`, `admit` or `sorryAx`.
+- `trusted-listed`: `partial`, `unsafe`, `axiom`, `panic!`, `unreachable!`,
   `@[implemented_by]`, `@[extern]`, `native_decide`, `bv_decide`, `+native` and `ofReduceBool`
   appear only in files `TRUSTED.md` lists with a line count, and so does every C file, all of
   which is trusted, but C vendored as released, which it lists as third-party with its version
   and checksum.
-- `trusted-size` (rule 5.5): a file that `TRUSTED.md` lists as `` `path`, N lines `` has `N`
+- `trusted-size`: a file that `TRUSTED.md` lists as `` `path`, N lines `` has `N`
   lines, so trusted code cannot grow without the list changing; `--fix` rewrites the counts.
 - `trusted-total`: the number before `` lines as `lake exe lanes stats` prints it `` in
   `README.md` is the trusted lines `lanes stats` counts, to the nearest thousand; `--fix`
   rewrites it. A README that names
   `lake exe lanes stats` with no total before it, on one line, is a finding.
-- `layering` (rule 1.6): files that import Mathlib or CSLib (which an application may use for
+- `layering`: files that import Mathlib or CSLib (which an application may use for
   its own proofs, and Lanes does not) or a proof module (`Lanes.Semantics`,
   `App.Proofs`) live in a proof directory, one named `…Proofs` included, or are named
   `…Proofs.lean`, so executable code never links them. In Lanes itself, also: each module of
@@ -39,7 +39,7 @@ Source-level checks of the rules in `AGENTS.md` that can be decided from the tex
   before any `#exit`, in a file named `Axioms.lean` or in a directory `Axioms`. Every gate
   expects, in the docstring `#guard_msgs` reads, Lean's answer about its name, with only the
   three standard axioms, and its file is a root or under a glob of its package's lakefile.
-- `seams` (rule 5.12): no arm and no `catch` that takes every case in a seam, which is a file
+- `seams`: no arm and no `catch` that takes every case in a seam, which is a file
   in a directory `IO`, or a declaration named `classify`, `answer`, `interpret` or `again`, beyond
   the number `LanesCli/seams-baseline.txt` gives its file; `--fix` lowers the numbers.
 - `block-discarded`: no `.block` is made a `toBaseIO` or a `toIO'`, or sits in a `try` whose
@@ -348,27 +348,27 @@ def checkFile (root file : System.FilePath) (trusted : List String) :
     for word in unproved do
       if (if word == "admit" then hasWord text word else hasStrictWord text word)
           || (word == "sorryAx" && occurs text word) then
-        findings := ⟨relative, line, "no-sorry", s!"`{word}` is not allowed (rule 4)"⟩ :: findings
+        findings := ⟨relative, line, "no-sorry", s!"`{word}` is not allowed"⟩ :: findings
     for word in trustedHere do
       let hit := if strictTrustedWords.contains word then hasStrictWord text word else hasWord text word
       if hit || ((word == "ofReduceBool" || word == "ofReduceNat" || word == "trustCompiler") && occurs text word) then
         findings := ⟨relative, line, "trusted-listed",
-          s!"`{word}` in a file that TRUSTED.md does not list with its line count (rule 5.5)"⟩
+          s!"`{word}` in a file that TRUSTED.md does not list with its line count"⟩
           :: findings
     if !isProofFile relative then
       let t := text.trimAscii.toString
       if isImportLine t then
         if importsForbidden t then
           findings := ⟨relative, line, "layering",
-            "Mathlib and CSLib may only be imported from proof files (rule 1.6)"⟩ :: findings
+            "Mathlib and CSLib may only be imported from proof files"⟩ :: findings
         else if importsProofModule t then
           findings := ⟨relative, line, "layering",
-            "a proof module imported from executable code links the proofs into the binary "
-              ++ "(rule 1.6)"⟩ :: findings
+            "a proof module imported from executable code links the proofs into the binary"⟩
+              :: findings
         else if !isTestFile relative && importsTestModule t then
           findings := ⟨relative, line, "layering",
-            "a test module imported from executable code links tests into the binary "
-              ++ "(rule 1.6)"⟩ :: findings
+            "a test module imported from executable code links tests into the binary"⟩
+              :: findings
         else if isPureDomainFile relative && importsBeyondDomain t then
           findings := ⟨relative, line, "layering",
             "a domain or schema module may not import Web, Serve, or a database driver "
@@ -387,7 +387,7 @@ def checkSeams (root : System.FilePath) (found : List (String × List Nat)) :
     if lines.length ≤ allowed then []
     else lines.map fun line => (⟨path, line, "seams",
       s!"a seam names every case, and this takes the rest: the file has {lines.length} such, "
-        ++ s!"and `{Seams.baselinePath}` allows it {allowed} (rule 5.12)"⟩ : Finding)
+        ++ s!"and `{Seams.baselinePath}` allows it {allowed}"⟩ : Finding)
   let bad := unreadable.map fun line => (⟨Seams.baselinePath, line, "seams",
     "not `path count`, or a path given twice"⟩ : Finding)
   let lower := Seams.lowered baseline count
@@ -407,7 +407,7 @@ def checkC (root file : System.FilePath) (trusted : List String) : List Finding 
   let relative := (file.toString.dropPrefix (root.toString ++ "/")).toString
   if trusted.contains relative then []
   else [⟨relative, 1, "trusted-listed",
-    "C in a file that TRUSTED.md does not list with its line count, or as third-party with its checksum (rule 5.5)"⟩]
+    "C in a file that TRUSTED.md does not list with its line count, or as third-party with its checksum"⟩]
 
 /-- `layering`, in Lanes itself (a project with `Lanes.lean` and `LanesCli/Layers.lean`): each
 module of `Lanes/` is in a package of `Layers.homes`, and imports modules of Lanes only from that
@@ -423,7 +423,7 @@ def checkLayers (root : System.FilePath) (files : Array System.FilePath) : IO (L
     match Layers.home? path with
     | none =>
       findings := findings ++ [⟨path, 1, "layering",
-        "in no package: give it one in `LanesCli/Layers.lean` (rule 1.6)"⟩]
+        "in no package: give it one in `LanesCli/Layers.lean`"⟩]
     | some p =>
       let code := stripCommentsAndStrings (← IO.FS.readFile (root / path))
       for (text, k) in (code.splitOn "\n").zipIdx do
@@ -434,11 +434,11 @@ def checkLayers (root : System.FilePath) (files : Array System.FilePath) : IO (L
               findings := findings ++ [⟨path, k + 1, "layering",
                 if q == .services then
                   s!"`{module}` is a service, and the core never imports a service: move what "
-                    ++ "the core needs into a shape of `Lanes/Outside/`, or pass it in (rule 1.6)"
+                    ++ "the core needs into a shape of `Lanes/Outside/`, or pass it in"
                 else
                   s!"`{module}` is in {q.name}, which {p.name} does not require: move what it "
-                    ++ "needs down, or what imports it up, or pass it in (rule 1.6, "
-                    ++ "`LanesCli/Layers.lean`)"⟩]
+                    ++ "needs down, or what imports it up, or pass it in "
+                    ++ "(`LanesCli/Layers.lean`)"⟩]
   return findings
 
 /-! ## Paths that docs cite -/
@@ -863,7 +863,7 @@ def checkClaims (root : System.FilePath) (files : Array System.FilePath) : IO (L
           answered := answered.push name
           unless others.isEmpty do
             findings := ⟨relative, 1, "claims",
-              s!"the gate of `{name}` expects {", ".intercalate others} (rule 5.5)"⟩ :: findings
+              s!"the gate of `{name}` expects {", ".intercalate others}"⟩ :: findings
       for line in otherForms text do
         findings := ⟨relative, line, "claims",
           "a gate is the one line `#guard_msgs in #print axioms X`"⟩ :: findings

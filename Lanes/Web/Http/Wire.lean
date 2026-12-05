@@ -340,7 +340,7 @@ def hex (bytes : ByteArray) : (fuel pos value : Nat) → Nat × Nat
     | some digit => hex bytes fuel (pos + 1) (value * 16 + digit)
     | none => (value, pos)
 
-/-- Every limit is explicit (rule 2.6). A size of more digits, or a longer run of blanks or
+/-- Every limit is explicit. A size of more digits, or a longer run of blanks or
 extension after it, is refused. -/
 def chunkSizeDigits_max : Nat := 16
 

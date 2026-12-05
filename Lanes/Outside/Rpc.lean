@@ -10,7 +10,7 @@ public import Lanes.Data.Declare
 /-!
 # A call to a service, whose timeout says nothing
 
-A system calls a service with an output that carries an id, a deadline and a request (rule 3.4),
+A system calls a service with an output that carries an id, a deadline and a request,
 and is told the answer with an input. The answer may come, come after the caller stopped
 waiting, or never come; or the adapter that makes the call gives up at the deadline and says
 `unknown`. An `unknown` says nothing about whether the request took effect: it may have, it may

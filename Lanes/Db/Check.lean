@@ -42,7 +42,7 @@ def Clients.outside {Q A : Type} [DecidableEq Q] [DecidableEq A]
     | .answered n a => { c with answered := c.answered ++ [(n, a)] }
     | .failed _ | .unknown _ | .call _ => c
 
-/-- Explicit options for model checking or fuzzing a database `Handler` (rule 2.5). -/
+/-- Explicit options for model checking or fuzzing a database `Handler`. -/
 structure CheckConfig (Q A : Type) [DecidableEq Q] [DecidableEq A] where
   db : Db.Config := {}
   env : EnvModel (Relay.sig Q A) := { mayRestart := true }
@@ -138,7 +138,7 @@ def CheckDriver.outside {Q A W R : Type} [DecidableEq Q] [DecidableEq A] [Decida
       if (run.job, lease) ∈ d.attempts then d else { d with attempts := d.attempts ++ [(run.job, lease)] }
     | _ => d
 
-/-- Explicit options for model checking or fuzzing a `Worker` (rule 2.5). -/
+/-- Explicit options for model checking or fuzzing a `Worker`. -/
 structure CheckConfig (Q A W R : Type) [DecidableEq Q] [DecidableEq A] [DecidableEq W]
     [DecidableEq R] where
   db : Db.Config := {}

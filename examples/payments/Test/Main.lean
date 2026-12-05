@@ -6,7 +6,7 @@ import Lanes.Testing
 import Test.Fakes.Stripe
 
 /-!
-`lake test`. First the model checks of the shop (Lanes rule 5.1): its worker beside the store's
+`lake test`. First the model checks of the shop: its worker beside the store's
 model, with the shop's transactions running at any moment, and the payment model. One order:
 its charge answered with a payment being processed, a `401`, a `429`, a `500`, `unknown` or
 never; webhooks that it succeeded or was declined for every payment the service may have made,
@@ -16,7 +16,7 @@ in every database the store may hold stays so, and an order is paid. A charge is
 reads a rejection as `unknown`, after which the payment may exist.
 
 Each check names the faults it runs with (`Faults`), reaches every witness, and fails unless
-each of its faults fired (rule 5.11). A fault the coverage line does not count has a witness of
+each of its faults fired. A fault the coverage line does not count has a witness of
 its own: a link that reorders, a webhook overtaking the answer that made its payment; a store
 that fails calls, a call answered failed. `small` is what `lake test` runs. `large` is the same
 checks at wider bounds, run by `lake exe check --large` on a schedule
@@ -25,7 +25,7 @@ checks at wider bounds, run by `lake exe check --large` on a schedule
 Retries are checked of the worker itself (`Tests/Worker.lean`); at most once is proved, with
 retries and restarts (`Shop.charged_at_most_once`).
 
-Then the shop over HTTP on a database in memory (`Http.Loopback`): orders placed under keys,
+Then the shop over HTTP on a database in memory (`Http.RouterLoopback`): orders placed under keys,
 and webhooks signed, forged, late, repeated, of another amount, and about the payment another
 shop of the account made for an order of the same number.
 

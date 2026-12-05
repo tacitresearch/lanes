@@ -10,7 +10,7 @@ public import Lanes.Outside.Basic
 /-!
 # What a system hands to the outside
 
-An output handed to the outside world is one an actor emitted. So what holds of every output
+An output handed to the outside world is one a machine emitted. So what holds of every output
 each step and each start may emit holds of every output in every run, under every environment
 model. A model of something outside (`Outside`) that is shown to behave whenever the outputs it
 sees are of some form is then shown to behave beside the system (`Outside.after_invariant`).
@@ -26,7 +26,7 @@ namespace Lanes.System
 
 variable {σ : Signature} {sys : System σ}
 
-/-- Every output an actor's step or start emits is one `good` admits, whatever it is told. -/
+/-- Every output a machine's step or start emits is one `good` admits, whatever it is told. -/
 def Emits (sys : System σ) (good : σ.Out → Prop) : Prop :=
   (∀ i ctx s msg out, Effect.emit out ∈ ((sys.machine i).stepAt ctx s msg).2 → good out) ∧
     ∀ i t s out, Effect.emit out ∈ ((sys.machine i).recoverAt t s).2 → good out
@@ -43,7 +43,7 @@ theorem Emits.outbox {good : σ.Out → Prop} (h : sys.Emits good) :
     simp only [SysState.grow, List.mem_append] at hout
     exact hout.elim (hc out) fun hout => h.2 i t _ out (Effect.mem_emits.mp hout)
 
-/-- Every output of a run is one `good` admits, if every output an actor emits is. -/
+/-- Every output of a run is one `good` admits, if every output a machine emits is. -/
 theorem Emits.outputs {good : σ.Out → Prop} (h : sys.Emits good) {env : EnvModel σ}
     {events : List (Event σ)} {c : SysState sys}
     (hrun : (SysState.init sys env).run env events = some c) :
@@ -67,8 +67,8 @@ variable {σ : Signature} {sys : System σ}
 /-- The proof rule of `Inductive.of_monotone` for a property of the system's state and the
 memory of an outside beside it: it holds of the blank state and the outside's start, removing
 messages, timers and outputs cannot break it, and it is kept by each input the outside allows,
-by each output it sees, by any actor handling a message in flight to it or armed as its timer
-in a reachable state, by any actor recovering, and by a restart, which puts the system back at
+by each output it sees, by any machine handling a message in flight to it or armed as its timer
+in a reachable state, by any machine recovering, and by a restart, which puts the system back at
 its start while the outside remembers what it saw. It then holds after every run the outside
 allows (`Outside.Beside.holds`). -/
 structure Outside.Beside {D : Type} (outside : Outside σ D) (sys : System σ) (env : EnvModel σ)

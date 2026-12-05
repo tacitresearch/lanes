@@ -14,7 +14,7 @@ public import Lanes.Proof.List
 leaves: the messages the effects send (`Effect.sends`), the timers after them (`Effect.retime`)
 and the outputs they emit (`Effect.emits`), each added at once. A proof that follows a state
 through a step rewrites with it and then reasons about lists. `SysState.started` is a start in
-that form, without the case on whether the actor stops, for when stopping loses no message
+that form, without the case on whether the machine stops, for when stopping loses no message
 (`startMachine_eq_started`).
 
 The rest is runs whose result is known: inputs put in, outputs handed over.
@@ -45,7 +45,7 @@ def emits (effs : List (Effect σ i)) : List σ.Out :=
     | .emit out => some out
     | _ => none
 
-/-- An actor's timers after its effects. -/
+/-- A machine's timers after its effects. -/
 def retime (effs : List (Effect σ i)) (timers : List (σ.Msg i)) : List (σ.Msg i) :=
   effs.foldl (fun timers eff =>
     match eff with
@@ -198,7 +198,7 @@ attribute [simp] emits_nil emits_append sends_append
 
 attribute [simp] emits_map
 
-/-- Effects rewritten one by one stop the actor exactly when the originals do. -/
+/-- Effects rewritten one by one stop the machine exactly when the originals do. -/
 theorem any_isStop_flatMap {τ : Signature} {j : τ.Id} {f : Effect σ i → List (Effect τ j)}
     (h : ∀ eff, (f eff).any isStop = eff.isStop) (effs : List (Effect σ i)) :
     (effs.flatMap f).any isStop = effs.any isStop := by
@@ -248,8 +248,8 @@ theorem mem_retime_of_after {effs : List (Effect σ i)} {timers : List (σ.Msg i
 
 end Effect
 
-/-- An input, a loss or a hand-over: an event that changes no actor's state, starts or stops no
-actor and arms no timer. -/
+/-- An input, a loss or a hand-over: an event that changes no machine's state, starts or stops no
+machine and arms no timer. -/
 def Event.quiet : Event σ → Bool
   | .input _ | .drop _ | .output _ => true
   | _ => false
@@ -270,7 +270,7 @@ theorem performAll_eq (c : SysState sys) (i : σ.Id) (effs : List (Effect σ i))
     cases eff <;>
       simp [perform, Effect.sends, Effect.emits, Effect.retime, List.append_assoc, update_update]
 
-/-- A step in full: the new state and what the effects add, then the actor taken down if one
+/-- A step in full: the new state and what the effects add, then the machine taken down if one
 of them is `stop`. -/
 theorem settle_eq (env : EnvModel σ) (c : SysState sys) (i : σ.Id)
     (r : sys.State i × List (Effect σ i)) :
@@ -304,7 +304,7 @@ theorem settle_net_sublist (env : EnvModel σ) (c : SysState sys) (i : σ.Id)
   · exact List.filter_sublist
   · exact List.Sublist.refl _
 
-/-- An actor's step does not look at the messages in flight: one that stays in flight could as
+/-- A machine's step does not look at the messages in flight: one that stays in flight could as
 well be lost after the step as before it. -/
 theorem settle_erase (c : SysState sys) (i : σ.Id) (r : sys.State i × List (Effect σ i))
     {e : Envelope σ} (hmem : e ∈ c.net) (hlossy : (env.link e.src e.dst).lossy = true) :
@@ -318,7 +318,7 @@ theorem settle_erase (c : SysState sys) (i : σ.Id) (r : sys.State i × List (Ef
     rw [List.erase_filter, List.erase_append_left _ hmem]
   · exact ⟨by simp [hmem], by rw [List.erase_append_left _ hmem]⟩
 
-/-- `c` after actor `i` moves to `r.1` with effects `r.2` as it starts, when stopping loses no
+/-- `c` after machine `i` moves to `r.1` with effects `r.2` as it starts, when stopping loses no
 message. -/
 def startedWith (c : SysState sys) (i : σ.Id) (r : sys.State i × List (Effect σ i)) :
     SysState sys where
@@ -555,15 +555,15 @@ theorem nextOnLink_spec {c : SysState sys} {e : Envelope σ} (he : e ∈ c.net) 
 
 end Ahead
 
-/-! A message stays in flight until it is handed over, on a link that does not lose it, to an
-actor that the environment does not crash and that never stops: only a loss, a crash or a stop
+/-! A message stays in flight until it is handed over, on a link that does not lose it, to a
+machine that the environment does not crash and that never stops: only a loss, a crash or a stop
 of its receiver takes it out. -/
 
 section Kept
 
 variable {e : Envelope σ}
 
-/-- A step of one actor keeps a message in flight, unless it is to that actor and the step
+/-- A step of one machine keeps a message in flight, unless it is to that machine and the step
 stops. -/
 theorem mem_net_settle {c : SysState sys} {i : σ.Id} {r : sys.State i × List (Effect σ i)}
     (he : e ∈ c.net) (hstop : e.dst = i → r.2.any Effect.isStop = false) :
@@ -575,7 +575,7 @@ theorem mem_net_settle {c : SysState sys} {i : σ.Id} {r : sys.State i × List (
     simp [down, he, hi]
   · exact List.mem_append_left _ he
 
-/-- A step puts in flight what it sends to other actors, even if it stops. -/
+/-- A step puts in flight what it sends to other machines, even if it stops. -/
 theorem mem_net_settle_of_sends {c : SysState sys} {i : σ.Id}
     {r : sys.State i × List (Effect σ i)} (he : e ∈ Effect.sends i r.2) (hne : e.dst ≠ i) :
     e ∈ (c.settle env i r).net := by

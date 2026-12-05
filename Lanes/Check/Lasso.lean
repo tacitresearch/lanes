@@ -88,7 +88,7 @@ inductive LiveFailure (S L : Type) where
   | starved (property : String) (lasso : Lasso S L)
   /-- The search built a lasso that `Lasso.check` refuses: a bug in the search. -/
   | unchecked (property : String)
-  /-- `p` held in no state explored, so the check says nothing (rule 5.3). -/
+  /-- `p` held in no state explored, so the check says nothing. -/
   | unreached (properties : List String)
 
 structure LiveReport (S L : Type) where

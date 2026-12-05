@@ -5,11 +5,11 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import Lanes.Services.S3
 
 /-!
-The refresh policy model-checked (Lanes rule 5.1) as an actor against a model of the metadata
+The refresh policy model-checked as a machine against a model of the metadata
 service (`Rpc.outside`): each fetch answered once with credentials it issues, `unknown`, late or
 never, and a clock that reads any time from the last on, up to a horizon. The edge's loop is
 lock-step: it tells the machine one thing, then waits for what it says (a fetch, and when to
-wake), so the clock's model sends nothing while an answer is pending. The actor may crash and
+wake), so the clock's model sends nothing while an answer is pending. The machine may crash and
 start empty, as a process does.
 
 Against every such outside: only credentials the service gave are held, none is handed out
@@ -48,7 +48,7 @@ def In.msg : In → Msg Nat
 def In.time : In → Nat
   | .tick now | .reply now .. => now
 
-/-- The machine as an actor. Its state is volatile: a crash starts it empty. -/
+/-- The refresh policy as a `System`. Its state is volatile: a crash starts it empty. -/
 abbrev refresher (cfg : Config) : System sig where
   State _ := State Nat
   machine _ :=

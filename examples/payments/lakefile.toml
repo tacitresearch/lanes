@@ -28,7 +28,7 @@ globs = ["Test.+"]
 name = "shop"
 root = "Main"
 
-# Model checks, run by `lake test` (Lanes rule 5.1), then the application over HTTP on
+# Model checks, run by `lake test`, then the application over HTTP on
 # PostgreSQL and a fake Stripe.
 [[lean_exe]]
 name = "check"

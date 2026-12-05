@@ -16,7 +16,7 @@ until it is acknowledged sends an event again whenever an acknowledgement is los
 `bounded maxDeliveries inner` is the service `inner` with its events delivered so: an event
 `inner` may report is delivered at once or later, and one delivered before may be delivered
 again at any later time, whatever `inner` has done since, up to `maxDeliveries` times in all
-(rule 2.6: the bound keeps the checker finite, and is the most a test of the real service may
+(the bound keeps the checker finite, and is the most a test of the real service may
 see). That an event about an earlier state may still come after a later one is for `inner` to
 allow, since only it knows which states a thing went through.
 

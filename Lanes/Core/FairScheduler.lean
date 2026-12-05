@@ -10,17 +10,17 @@ public import Lanes.Core.Step
 # A scheduler that keeps nothing waiting forever
 
 A system owes the events it makes happen itself, while they are possible: delivering a
-deliverable message to an actor that is up, firing an armed timer of an actor that is up,
-starting a stopped actor that has mail, handing over an output. `FairScheduler` keeps the owed
+deliverable message to a machine that is up, firing an armed timer of a machine that is up,
+starting a stopped machine that has mail, handing over an output. `FairScheduler` keeps the owed
 events in a queue, the one owed longest first, and always takes the first. An event that stays
 owed is therefore taken after at most as many steps as there were events ahead of it.
 
 After a step the queue is brought up to date from what the step can have changed: the messages
-in flight, the outbox, and the timers of the one actor that took the step. No list of all actors
+in flight, the outbox, and the timers of the one machine that took the step. No list of all machines
 is needed, so a signature may have infinitely many identities.
 
 A timer that a step arms again is owed anew and goes to the back of the queue, as the runtime
-gives it a new deadline. So a timer that its actor keeps arming again does not fire while the
+gives it a new deadline. So a timer that its machine keeps arming again does not fire while the
 steps that arm it keep coming, and one that is left alone fires in its turn.
 
 `Lanes.Semantics.FairRuns` proves from this scheduler that every finite run extends to a fair
@@ -35,14 +35,14 @@ variable {σ : Signature}
 
 deriving instance DecidableEq for Event
 
-/-- The actor that takes the step, where the event is a step of one actor. No event but a
-restart changes whether another actor is up, or another actor's timers. -/
+/-- The machine that takes the step, where the event is a step of one machine. No event but a
+restart changes whether another machine is up, or another machine's timers. -/
 def Event.machine? : Event σ → Option σ.Id
   | .deliver e | .duplicate e => some e.dst
   | .timeout i _ | .crash i | .start i => some i
   | .input _ | .drop _ | .output _ | .restart | .tick _ => none
 
-/-- The timers that the effects of actor `i` arm, as the events that fire them. -/
+/-- The timers that the effects of machine `i` arm, as the events that fire them. -/
 def Effect.timeouts (i : σ.Id) (effs : List (Effect σ i)) : List (Event σ) :=
   effs.filterMap fun
     | .after _ msg => some (.timeout i msg)
@@ -64,7 +64,7 @@ def arms (c : SysState sys) : Event σ → List (Event σ)
   | .input _ | .drop _ | .output _ | .crash _ | .restart | .tick _ => []
 
 /-- The environment's events (inputs, duplicates, drops, crashes, restarts) are never owed, and
-neither is starting an actor that has no mail. -/
+neither is starting a machine that has no mail. -/
 def owed (env : EnvModel σ) (c : SysState sys) : Event σ → Bool
   | .deliver e => c.up e.dst && c.deliverable env e
   | .timeout i msg => c.up i && (c.timers i).contains msg
@@ -72,10 +72,10 @@ def owed (env : EnvModel σ) (c : SysState sys) : Event σ → Bool
   | .output out => c.outbox.contains out
   | .input _ | .duplicate _ | .drop _ | .crash _ | .restart | .tick _ => false
 
-/-- Contains every owed event except the timers of actors outside `actors`. -/
-def maybeOwed (c : SysState sys) (actors : List σ.Id) : List (Event σ) :=
+/-- Contains every owed event except the timers of machines outside `machines`. -/
+def maybeOwed (c : SysState sys) (machines : List σ.Id) : List (Event σ) :=
   c.net.map .deliver ++ c.net.map (fun e => .start e.dst) ++ c.outbox.map .output
-    ++ actors.flatMap fun i => (c.timers i).map (.timeout i)
+    ++ machines.flatMap fun i => (c.timers i).map (.timeout i)
 
 end SysState
 
@@ -88,19 +88,19 @@ namespace FairScheduler
 
 variable {sys : System σ}
 
-/-- The queue after a step into `c` that changed the timers of no actor outside `actors`: what
+/-- The queue after a step into `c` that changed the timers of no machine outside `machines`: what
 is no longer owed leaves, what is newly owed joins at the back. -/
-def requeue (env : EnvModel σ) (c : SysState sys) (actors : List σ.Id) (queue : List (Event σ)) :
+def requeue (env : EnvModel σ) (c : SysState sys) (machines : List σ.Id) (queue : List (Event σ)) :
     List (Event σ) :=
   let kept := queue.filter (c.owed env)
-  kept ++ ((c.maybeOwed actors).filter fun ev => c.owed env ev && !kept.contains ev).eraseDups
+  kept ++ ((c.maybeOwed machines).filter fun ev => c.owed env ev && !kept.contains ev).eraseDups
 
 def init (sys : System σ) (env : EnvModel σ) : FairScheduler sys :=
   let c := SysState.init sys env
   ⟨c, requeue env c sys.boot []⟩
 
-/-- The actors whose timers taking `ev` may change: its actor, or after a restart the boot
-actors, the only ones with timers in `SysState.init`. -/
+/-- The machines whose timers taking `ev` may change: its machine, or after a restart the boot
+machines, the only ones with timers in `SysState.init`. -/
 def touched (sys : System σ) : Event σ → List σ.Id
   | .restart => sys.boot
   | ev => ev.machine?.toList

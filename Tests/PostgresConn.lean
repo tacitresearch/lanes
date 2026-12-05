@@ -26,7 +26,7 @@ offer, is refused.
 What it writes reaches the client in pieces of one, seven or all the bytes, only while the
 connection takes them; the server may leave at any moment, losing what it has not delivered; the
 client submits its requests whenever it is open, pipelining up to the bound, and may stop. The
-search explores every order of these and checks what the connection promises (rule 5.1),
+search explores every order of these and checks what the connection promises,
 before and beside the proofs of `Lanes/Services/Postgres/ConnSound.lean`.
 -/
 

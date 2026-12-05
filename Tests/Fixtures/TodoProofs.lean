@@ -13,7 +13,7 @@ its owner and title, `remove` deletes, and `list` is a query, which keeps every 
 is a `wp` statement that `txn_wp` rewrites to one about rows. The proof reads nothing of the id
 an `add` is given, so it holds for every context. So every database the store model allows after
 every run satisfies it (`unique_always`, through `Db.invariant`): with lost `COMMIT`s, calls
-taking effect late, and the actor's retries.
+taking effect late, and the machine's retries.
 -/
 
 namespace Tests.Fixtures.Todo

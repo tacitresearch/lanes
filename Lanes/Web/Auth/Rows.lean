@@ -11,7 +11,7 @@ public import Lanes.Web.Auth.Login
 /-!
 # Failed log-ins and sessions, as rows
 
-An actor's state is lost at a restart, and two things
+Process memory is lost at a restart, and two things
 an application that lets users log in keeps must not be:
 
 - **Failed log-ins.** A count kept in memory starts again from zero at each restart, so an
@@ -47,7 +47,7 @@ def AttemptsRow.of (user : String) (a : Attempts) : AttemptsRow :=
 
 namespace Failures
 
-/-- Every limit is explicit (rule 2.6). -/
+/-- Every limit is explicit. -/
 structure Config where
   /-- Failures that lock an account. -/
   limit : Nat := 5

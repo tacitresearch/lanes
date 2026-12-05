@@ -14,7 +14,7 @@ The typed store's driver on a core's loop (issue #415): what `Driver.call` does 
 
 A core has connections to PostgreSQL of its own, and a call's attempt runs on one of them. The
 core's loop tells this driver when a connection's socket is ready (`Http.Cores.Driver`), and the
-driver tells the pure machines and does what they answer. It decides nothing (rule 3.9):
+driver tells the pure machines and does what they answer. It decides nothing:
 
 - Which call gets which connection, when one is opened and closed, who waits and who is refused
   are `Lanes.Pool.step`'s, as for the pool on tasks. A core's pool is an equal share of the

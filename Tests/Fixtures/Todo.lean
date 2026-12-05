@@ -10,7 +10,7 @@ import Lanes
 Each request is one pure transaction (`handler`): add a to-do, complete one, remove one, list a
 user's, the list a query the store runs read only. A user's to-dos are unique by title with no
 constraint saying so: `add` looks the title up first, and `Tests/Fixtures/TodoProofs.lean` proves
-every transaction keeps it. The actor (`app`) sends each request to the store as a call and sends
+every transaction keeps it. The machine (`app`) sends each request to the store as a call and sends
 it again when the answer is lost, which is safe because each request is idempotent. The
 unchecked handler (`Config.checked := false`) inserts without looking. `Tests/Todo.lean` checks
 it on the store's model, `Tests/Sqlite/Todo.lean` runs it on SQLite and
@@ -54,7 +54,7 @@ inductive Answer where
   | list (todos : List Todo)
   deriving DecidableEq, Repr, Hashable
 
-/-- The most to-dos a list returns (rule 2.6). -/
+/-- The most to-dos a list returns. -/
 def list_max : Nat := 100
 
 /-- Add the to-do under `id`, the call's fresh id. It aborts if a to-do holds the id. -/
@@ -112,7 +112,7 @@ def IdsUnique (db : Db) : Prop := ((db.rows todos.table.name).map todos.table.ke
 instance : DecidablePred TitlesUnique := fun _ => inferInstanceAs (Decidable (List.Nodup _))
 instance : DecidablePred IdsUnique := fun _ => inferInstanceAs (Decidable (List.Nodup _))
 
-/-! ## The actor -/
+/-! ## The machine -/
 
 open Lanes
 
@@ -145,7 +145,7 @@ abbrev sig : Signature where
   In := In
   Out := Out
 
-/-- Every limit is explicit (rule 2.6). -/
+/-- Every limit is explicit. -/
 structure Config where
   checked : Bool := true
   attempts_max : Nat := 2

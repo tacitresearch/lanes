@@ -25,7 +25,7 @@ abbrev ReqId := Nat
 wait at once. -/
 structure GateConfig where
   requestTimeout_ms : Nat := 30000
-  /-- Requests waiting at once. Beyond it a request gets `503` (rule 2.6). -/
+  /-- Requests waiting at once. Beyond it a request gets `503`. -/
   maxPending : Nat := 1024
 
 /-- The answer when `GateConfig.maxPending` requests are already waiting, when the server is

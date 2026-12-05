@@ -10,12 +10,12 @@ public import Lanes.Db.Model
 /-!
 # The relay: the system of an application whose logic is a handler
 
-An application whose requests are each one transaction of a `Handler Q A` needs no actor of its
-own. `Relay.system Q A` is one actor that keeps nothing. It sends each request to the store as a
+An application whose requests are each one transaction of a `Handler Q A` needs no machine of its
+own. `Relay.system Q A` is one machine that keeps nothing. It sends each request to the store as a
 call under the request's own id, and answers with what the store answered: the answer of a call
 that committed, that a call failed, or that its result is not known. `relay` is all it does. `Relay.port Q A` tells the store which outputs are calls and which inputs answer them.
 
-The actor keeps nothing, so a restart forgets nothing. Theorems: `Lanes/Db/RelaySound.lean`.
+The machine keeps nothing, so a restart forgets nothing. Theorems: `Lanes/Db/RelaySound.lean`.
 -/
 
 @[expose] public section

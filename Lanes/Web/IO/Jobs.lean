@@ -16,8 +16,8 @@ public import Std.Sync.Channel
 The worker of a jobs table (`Lanes/Db/Worker.lean`) on a store, and an attempt whose work is a
 call to another service.
 
-`Worker.start` runs `Worker.stepOut` on a bounded channel and does what it emits, deciding nothing
-(rule 3.9): a call to the store goes to the store (`Calls.handler`), an attempt to `perform`, the
+`Worker.start` runs `Worker.stepOut` on a bounded channel and does what it emits, deciding nothing:
+a call to the store goes to the store (`Calls.handler`), an attempt to `perform`, the
 job's adapter, on a task of its own, whose answer, or `unknown` when it throws or gives none, is
 handed back as an input. A clock ticks every `poll_ms` with the wall clock's time (`Clock.Wall`)
 and the worker's salt, 8 random bytes drawn at its start. An input that finds the inbox full is

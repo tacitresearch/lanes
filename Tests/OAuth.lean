@@ -9,7 +9,7 @@ import Lanes.Services.S3.Testing
 
 /-!
 Sign-in with another service (`Lanes/Web/Auth/OAuth.lean`, `Lanes/Web/IO/SignIn.lean`). The pure
-decisions one by one; the edge as an actor, its tickets in the browsers' cookies and the states it
+decisions one by one; the edge as a machine, its tickets in the browsers' cookies and the states it
 used, model-checked against two browsers, one of them an attacker's, that replay and swap
 callbacks across a restart; and the whole flow end to end over HTTP, against the test kit's
 provider (`Lanes/Testing/OAuth.lean`): a discovery document, which configures a provider through
@@ -455,7 +455,7 @@ def edgeTests : List (String × Bool) :=
         && [ "ftp://a/b", "https://u@a/b", "https://a/b#f", "https://[::1]/", "/a", "https://a:0/" ].all
           (Endpoint.parse · |>.isNone)) ]
 
-/-! The edge as an actor, against two browsers: the victim's, 0, and an attacker's, 1. A
+/-! The edge as a machine, against two browsers: the victim's, 0, and an attacker's, 1. A
 browser's cookie is the ticket of the last sign-in it began, and a restart of the edge keeps the
 browsers' cookies but draws another key and forgets the states used. The attacker presents the
 victim's state, and has the victim's browser present its own (login CSRF); each browser replays. -/

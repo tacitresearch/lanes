@@ -10,14 +10,14 @@ public import Std.Data.HashSet
 /-!
 Bounded pub/sub hub state for WebSocket topics: subscriptions per topic, reverse membership for
 O(topics) disconnect cleanup, and explicit bounds on topics, per-topic subscribers, and total
-subscriptions (rule 2.6).
+subscriptions.
 -/
 
 @[expose] public section
 
 namespace Lanes.Http.Hub
 
-/-- Every limit of a hub is explicit (rule 2.6). -/
+/-- Every limit of a hub is explicit. -/
 structure Config where
   /-- Maximum distinct topics with at least one subscriber. -/
   topics_max : Nat := 4096

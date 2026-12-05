@@ -33,7 +33,7 @@ of the model: two calls may be given the same context, ids included. A theorem h
 - **A lost `COMMIT`.** A call answered unknown may have taken effect before its answer, or may
   take effect at any later moment, or never.
 
-Bounds (rule 2.6): at most `calls_max` calls outstanding or lost; a call beyond them is answered
+Bounds: at most `calls_max` calls outstanding or lost; a call beyond them is answered
 only failed.
 
 Progress: the model says which replies may come, and requires none. A call may stay outstanding
@@ -68,7 +68,7 @@ def Answers {σ : Signature} {Q A : Type} (port : Port σ Q A)
   ∀ n out c, seen n = some (.output out) → port.call out = some c →
     ∃ m result, n < m ∧ seen m = some (.input (port.reply { id := c.id, result }))
 
-/-- Every limit is explicit (rule 2.6). -/
+/-- Every limit is explicit. -/
 structure Config where
   calls_max : Nat := 4
 

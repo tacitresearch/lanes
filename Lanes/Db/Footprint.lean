@@ -69,7 +69,7 @@ def Op.changes (before : Row → Option Change) : (o : Op) → o.Ret → List Ch
     if (show Bool from done) then [.ofRow t r, .before t (before (t.keyOf r)) (t.keyOf r)] else []
   | .delete t k, done => if (show Bool from done) then [.before t (before k) k] else []
 
-/-- Maximum rows remembered during one transaction (rule 2.6). -/
+/-- Maximum rows remembered during one transaction. -/
 def Seen.seen_max : Nat := 128
 
 /-- Rows a transaction read or wrote, each as its table name, key, and projected change (key and

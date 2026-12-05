@@ -26,7 +26,7 @@ the subscription's refusal (`refusedSubscription`).
 
 A connection that ends, breaks, receives bytes that are not RESP, a reply no command waits for,
 or more than `buffer_max_bytes` of a reply not yet whole, answers every command in flight
-`unknown` and closes (rule 3.1).
+`unknown` and closes.
 -/
 
 @[expose] public section

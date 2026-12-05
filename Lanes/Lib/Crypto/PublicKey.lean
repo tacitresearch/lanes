@@ -16,7 +16,7 @@ so that the binding (`Lanes/Lib/Crypto/Verify.lean`) only hands them over.
 
 Which keys are accepted is decided here: an RSA modulus of 2048 to 8192 bits with an odd
 exponent above one, a P-256 point given in full. `Rsa.verifyReference` is RSASSA-PKCS1-v1_5
-with SHA-256 (RFC 8017 §8.2.2) in Lean, the reference beside the binding (rule 2.7).
+with SHA-256 (RFC 8017 §8.2.2) in Lean, the reference beside the binding.
 -/
 
 @[expose] public section

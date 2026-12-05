@@ -8,7 +8,7 @@ public import Std.Data.HashMap
 
 /-!
 The HTTP server's table of requests waiting for their response, as data: the id the next
-request gets, and who waits on which id. The server (`Lanes.Http.serveOn`) keeps one in a mutex
+request gets, and who waits on which id. A caller keeps one in a mutex
 and resolves the waiters it is handed. `R` is whatever a waiter is: a promise in the server.
 
 Of every sequence of operations from a start (`exec`): ids are handed out in order from the

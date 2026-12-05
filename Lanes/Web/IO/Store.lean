@@ -10,7 +10,7 @@ public import Lanes.Web.Store
 
 /-!
 Serving over HTTP with a store behind (`Http.WebStore`), and the IO a store's driver shares:
-its counts, and its calls as an adapter of a runtime. Nothing here decides anything (rule 3.9).
+its counts, and its calls as an adapter of a runtime. Nothing here decides anything.
 
 - `start` starts an application's program on the store `main` chose (`Started`), which
   `App.router` (`Lanes/Web/IO/Router.lean`) serves on loops, a core each: by the store's driver
@@ -29,7 +29,7 @@ namespace Lanes.Db
 open Std.Async
 
 /-- The counts of the stores it is given to, by kind of request: at most `kinds_max` kinds, and
-`other` for the calls of every kind past them (`Tallies`, rule 2.6). -/
+`other` for the calls of every kind past them (`Tallies`). -/
 structure Counts where
   private mk ::
   kinds_max : Nat

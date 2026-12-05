@@ -53,7 +53,7 @@ def Credentials.basicHeader? (c : Credentials) : Option String :=
 
 end Proxy
 
-/-- Configuration for tunneling HTTPS calls through an HTTP `CONNECT` proxy (rule 2.5). -/
+/-- Configuration for tunneling HTTPS calls through an HTTP `CONNECT` proxy. -/
 structure Proxy where
   /-- Proxy IPv4/IPv6 literal (unbracketed) or DNS hostname. -/
   host : String
@@ -67,7 +67,7 @@ structure Proxy where
 
 namespace Proxy
 
-/-- Maximum response head size accepted from a `CONNECT` proxy (rule 2.6). -/
+/-- Maximum response head size accepted from a `CONNECT` proxy. -/
 def connectMaxHeadBytes : Nat := 16384
 
 def parsePort? (digits : String) : Option UInt16 :=

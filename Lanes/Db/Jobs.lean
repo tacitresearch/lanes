@@ -42,7 +42,7 @@ The transactions:
 
 Each decision is a pure function of the job (`Config.claimed`, `Config.finished`); the
 transactions only read and write rows, and the worker (`Lanes/Db/Worker.lean`) only carries
-them. Every limit is in `Config` (rule 2.6).
+them. Every limit is in `Config`.
 -/
 
 @[expose] public section
@@ -282,7 +282,7 @@ def Job.Same {W : Type} (j j' : Job W) : Prop :=
   j'.id = j.id ∧ j'.key = j.key ∧ j'.work = j.work ∧ j'.every_ms = j.every_ms ∧
     j'.created_at_ms = j.created_at_ms ∧ j.runs ≤ j'.runs ∧ (¬ 0 < j.every_ms → j'.runs = j.runs)
 
-/-- Every limit is explicit (rule 2.6). -/
+/-- Every limit is explicit. -/
 structure Config where
   /-- The most jobs a worker has out at once. -/
   batch_max : Nat := 16

@@ -11,7 +11,7 @@ public import Lanes.Db.Retry
 # The typed store in SQLite's SQL
 
 The query subset of `Lanes/Db/Query.lean` as SQLite statements with parameters, and what their
-answers mean, pure, so that the driver decides nothing (rule 3.9).
+answers mean, pure, so that the driver decides nothing.
 
 - **Tables.** `create` gives a table's `CREATE TABLE … STRICT, WITHOUT ROWID` and its
   `CREATE INDEX` statements. A `STRICT` table refuses a value of another type. Integers are

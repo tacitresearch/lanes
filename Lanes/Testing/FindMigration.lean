@@ -67,7 +67,7 @@ structure Problem where
   after : List (Clause Db)
   /-- The candidate rows of each table before the migration. -/
   tables : List Group
-  /-- Each must hold of some migrated database: what the search shows is reached (rule 5.3). -/
+  /-- Each must hold of some migrated database: what the search shows is reached. -/
   reaches : List (Clause Db) := []
   /-- The most rows in a database, over all its tables. -/
   rows_max : Nat := 3

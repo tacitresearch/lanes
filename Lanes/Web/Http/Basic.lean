@@ -34,8 +34,7 @@ instance (priority := low) reprBody : Repr ByteArray where
     | some s => repr s
     | none => s!"<{b.size} bytes>"
 
-/-- A request as the server has read it, already parsed: a system sees this, never bytes
-(rule 2.2). -/
+/-- A request as the server has read it, already parsed: a system sees this, never bytes. -/
 structure Request where
   method : Method
   /-- The path as decoded segments: `/todos/42` is `["todos", "42"]`. -/
@@ -46,7 +45,7 @@ structure Request where
   headers : List (String × String) := []
   body : ByteArray := .empty
   /-- When the server read the request, on the wall clock. A request that streams has the time
-  of each piece and of each pull. `Http.Loopback` gives its own time. -/
+  of each piece and of each pull. `Http.RouterLoopback` gives its own time. -/
   arrived_ms : Nat := 0
   deriving DecidableEq, Repr, Hashable
 

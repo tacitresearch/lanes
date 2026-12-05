@@ -7,8 +7,8 @@ The shop's typed router behind the gate (`Http.App.router`), each request's tran
 store `main` chose (`webProgram`), and the decoupled outbox worker beside it
 (`Db.Worker.startOnStore`), whose attempts are payments at Stripe (`Stripe.perform`): the payment
 `Config.create` makes of the charge, under the shop's name and the job's run, the same at every
-attempt (rule 3.4), cut off at the attempt's deadline, and not sent once the order is
-`Config.key_ms` old. This file only performs (rule 3.9).
+attempt, cut off at the attempt's deadline, and not sent once the order is
+`Config.key_ms` old. This file only performs.
 -/
 
 namespace Shop.Serve

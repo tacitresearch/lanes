@@ -146,7 +146,7 @@ def trustedPlan (root : System.FilePath) : IO Plan := do
     (lookup path).bind fun n =>
       if n == listed then none else some s!"`{path}` has {n} lines, not {listed}"
   let edits ← writeIfChanged root "TRUSTED.md" (rewriteSizes trusted lookup) "trusted-size"
-    s!"{"; ".intercalate wrong}: run `lake exe lanes lint --fix` (rule 5.5)"
+    s!"{"; ".intercalate wrong}: run `lake exe lanes lint --fix`"
   return { edits, problems := problems.reverse }
 
 /-- The trusted files `TRUSTED.md` counts, and their lines as the files have them now. -/

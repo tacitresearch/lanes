@@ -55,7 +55,7 @@ inductive Ask where
   deriving Repr
 
 /-- A piece or a pull of the stream numbered `seq`, tagged with the id its head entered with; a
-stream whose head did not enter is in a state the core does not cover, and closes (rule 3.1). -/
+stream whose head did not enter is in a state the core does not cover, and closes. -/
 def tagged (heads : Heads) (seq : Nat) (kind : Kind) (request : Request) : Ask :=
   match heads.lookup seq with
   | some id => .enter seq kind (Stream.tag request id)

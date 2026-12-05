@@ -17,8 +17,8 @@ seeded generator and applies it. The model checker applies it to every enabled e
 checking replays a runtime trace through it. `Lanes.Semantics` wraps it as an `LTS` for
 proofs. There is no second model to keep in sync.
 
-Concurrency is absent here by construction: an `Event` handles one message for one actor
-(rule 3.6). All nondeterminism, such as which message is next, whether a link loses it, and when
+Concurrency is absent here by construction: an `Event` handles one message for one machine.
+All nondeterminism, such as which message is next, whether a link loses it, and when
 a node crashes, is the choice of the event.
 -/
 
@@ -73,8 +73,8 @@ theorem apply_update {ι : Type} [DecidableEq ι] {β γ : ι → Type} (f : (j 
 
 variable {σ : Signature}
 
-/-- A whole system at one moment: each actor's state and whether it is up, the messages in
-flight, each actor's pending timers, the outputs not yet handed to the outside, and the moment
+/-- A whole system at one moment: each machine's state and whether it is up, the messages in
+flight, each machine's pending timers, the outputs not yet handed to the outside, and the moment
 the environment last gave (`Event.tick`), which every step is told. The semantics is
 `SysState.step`, one function on it. -/
 structure SysState (sys : System σ) where
@@ -93,7 +93,7 @@ theorem SysState.ext' {sys : System σ} {a b : SysState sys} (hstate : a.state =
 
 /-- One thing that can happen to a system. Inputs come from outside; drops, duplicates,
 crashes and restarts are what the environment model allows; the rest follow from what the
-actors did.
+machines did.
 `SysState.step` says when each is enabled. -/
 inductive Event (σ : Signature) : Type where
   | input (x : σ.In)
@@ -106,11 +106,11 @@ inductive Event (σ : Signature) : Type where
   | output (out : σ.Out)
   | crash (i : σ.Id)
   | start (i : σ.Id)
-  /-- The process restarts: every actor is back at its initial state, as at `SysState.init`,
+  /-- The process restarts: every machine is back at its initial state, as at `SysState.init`,
   and messages in flight, timers and outputs not yet handed over are lost. -/
   | restart
   /-- The environment gives the moment the steps after it are told: the time and a seed. It
-  may give any, earlier times included: actors stepped on different threads read the clock in
+  may give any, earlier times included: machines stepped on different threads read the clock in
   an order the semantics does not see. -/
   | tick (m : Moment)
 
@@ -120,7 +120,7 @@ inductive Visible (In Out : Type) (T : Type := Empty) : Type where
   | output (out : Out)
   | fire (t : T)
 
-/-- Which messages an actor handles, by actor and message, are deadlines of a spec, and which:
+/-- Which messages a machine handles, by machine and message, are deadlines of a spec, and which:
 as timers firing (`deadlines`), or as messages delivered (`delivered`). The others are
 internal. -/
 abbrev Deadlines (σ : Signature) (T : Type) : Type := (i : σ.Id) → σ.Msg i → Option T
@@ -168,8 +168,8 @@ def performAll (c : SysState sys) (i : σ.Id) (effs : List (Effect σ i)) : SysS
   effs.foldl (fun c eff => c.perform i eff) c
 
 /--
-Take actor `i` down. Its timers are lost. So is its mailbox: messages already handed over on a
-link that never loses messages are gone with the actor, while messages on a lossy link may still
+Take machine `i` down. Its timers are lost. So is its mailbox: messages already handed over on a
+link that never loses messages are gone with the machine, while messages on a lossy link may still
 arrive after a restart.
 -/
 def down (env : EnvModel σ) (c : SysState sys) (i : σ.Id) : SysState sys :=
@@ -191,7 +191,7 @@ def handle (env : EnvModel σ) (c : SysState sys) (i : σ.Id) (msg : σ.Msg i)
 def startMachine (env : EnvModel σ) (c : SysState sys) (i : σ.Id) : SysState sys :=
   ({ c with up := update c.up i true }).settle env i ((sys.machine i).recoverAt c.clock (c.state i))
 
-/-- The state at the start: no actor up, then each actor of `sys.boot` started in order. -/
+/-- The state at the start: no machine up, then each machine of `sys.boot` started in order. -/
 def init (sys : System σ) (env : EnvModel σ) : SysState sys :=
   sys.boot.foldl (fun c i => c.startMachine env i) (blank sys)
 

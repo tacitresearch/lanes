@@ -10,7 +10,7 @@ public import Lanes.Lib.Encoding.Json
 public import Lanes.Web.Http.WebSocketSession
 
 /-!
-Pure actor-free WebSocket handler interface: per-connection typed state `S`, typed actions
+Pure WebSocket handler interface: per-connection typed state `S`, typed actions
 (send, close, pub/sub topic operations, optional typed store calls), and wire encoding for
 cross-instance pub/sub hub bridges.
 -/
@@ -60,7 +60,7 @@ def OriginPolicy.resolve (p : OriginPolicy) (routerOrigin : Option String) : Ori
   | .inherit, some orig => .exact orig
   | _, _ => p
 
-/-- An actor-free WebSocket handler whose per-connection state `S` stays thread-local on the
+/-- A pure WebSocket handler whose per-connection state `S` stays thread-local on the
 socket's owning core. Set `Q := Empty` and `A := Empty` when no store calls are needed. -/
 structure Handler (S Q A : Type) where
   /-- Which HTTP requests open a WebSocket handled here. -/

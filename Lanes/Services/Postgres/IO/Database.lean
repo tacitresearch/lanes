@@ -22,7 +22,7 @@ store interface, and only its `main` names `Database`.
 - `metrics` is the counts of every program started on it, when it is given `Counts`.
 
 Every program started on one `Database` shares its pool, its source of ids and its counts. It
-decides nothing (rule 3.9).
+decides nothing.
 -/
 
 public section
@@ -42,7 +42,7 @@ structure Database where
   source : Option Source := none
   /-- Where the calls of every program started on it are counted, if anywhere. -/
   counts : Option Counts := none
-  /-- Attempts of one call, the first included (rule 2.6). -/
+  /-- Attempts of one call, the first included. -/
   attempts_max : Nat := 5
   /-- How long a call waits for a connection of the pool. -/
   checkout_ms : Nat := 10000

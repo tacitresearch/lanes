@@ -16,7 +16,7 @@ common. An instance takes ids from several blocks in turn, and two instances' in
 what is newest is said by time first: a profile and a timeline are ordered by `posted_s` and
 then id, and the oldest session is the one that began first.
 
-Every bound is in `Config` (rule 2.6), and the transactions say what happens at it: a sign-up
+Every bound is in `Config`, and the transactions say what happens at it: a sign-up
 past `maxAccounts` is `full`, a post past `maxPosts` kept is `tooManyPosts`, past
 `maxPerWindow` in a window `rateLimited`, a follow past `maxFollows` `tooManyFollows`; a log-in
 past `maxSessions` closes the oldest session.
@@ -119,7 +119,7 @@ def keys : Keys Remembered :=
 /-- The key of a member's API change numbered `seq`. -/
 def keyOf (n : String) (seq : Int64) : String := n ++ "/" ++ toString seq.toInt
 
-/-- The settings the transactions are built with. Every bound is here (rule 2.6). -/
+/-- The settings the transactions are built with. Every bound is here. -/
 structure Config where
   maxAccounts : Nat := 1000
   maxSessions : Nat := 4

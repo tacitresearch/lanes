@@ -8,8 +8,8 @@ public import Lanes.Core.Step
 public import Lanes.Proof.List
 
 /-!
-Two states are the same to every actor when they differ only in the order of messages that no
-actor can tell apart: across links always, and within a link when the link is unordered. The
+Two states are the same to every machine when they differ only in the order of messages that no
+machine can tell apart: across links always, and within a link when the link is unordered. The
 net is one list, so a state records that order although nothing observes it.
 `SysState.Equiv` is the relation that forgets it, and `Equiv.step` proves it is a bisimulation:
 equivalent states enable the same events and lead to equivalent states.
@@ -132,7 +132,7 @@ end NetEquiv
 
 variable {sys : System σ}
 
-/-- States the checker may merge: the same actors, timers, outputs and moment, and the same
+/-- States the checker may merge: the same machines, timers, outputs and moment, and the same
 traffic. -/
 structure SysState.Equiv (env : EnvModel σ) (a b : SysState sys) : Prop where
   state : a.state = b.state
@@ -272,7 +272,7 @@ theorem step (h : Equiv env a b) {ev : Event σ} {a' : SysState sys}
 
 end SysState.Equiv
 
-/-- Reached, up to the order of messages that no actor can tell apart. -/
+/-- Reached, up to the order of messages that no machine can tell apart. -/
 def System.Near (sys : System σ) (env : EnvModel σ) (c : SysState sys) : Prop :=
   ∃ c', sys.Reachable env c' ∧ SysState.Equiv env c' c
 

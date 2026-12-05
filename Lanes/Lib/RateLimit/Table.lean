@@ -8,7 +8,7 @@ public import Lanes.Lib.RateLimit
 public import Std.Data.HashMap.Lemmas
 
 /-!
-A token bucket per key (a user, an address), at most `maxKeys` of them (rule 2.6). A key the
+A token bucket per key (a user, an address), at most `maxKeys` of them. A key the
 table does not hold has a full bucket, so a bucket that is full again is dropped without changing
 any answer: a full bucket and a fresh one hold the same credit at every later moment.
 

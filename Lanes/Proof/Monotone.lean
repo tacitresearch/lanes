@@ -11,17 +11,17 @@ public import Lanes.Core.Run
 # Invariants that survive every fault
 
 Most safety properties of a fault-tolerant protocol have one shape: something holds of every
-actor state, of every message in flight and of every armed timer. Such a property cannot be
+machine state, of every message in flight and of every armed timer. Such a property cannot be
 broken by losing a message, delivering one twice, reordering, or a crash, because each of those
 only removes messages and timers or replays a step.
 
 `System.Inductive.of_monotone` turns that into a proof rule. Instead of the eight events of the
 semantics under an arbitrary environment model, the proof has five cases: the blank state, an
-input, an actor's `step`, an actor's `recover`, and that the property still holds when
+input, a machine's `step`, a machine's `recover`, and that the property still holds when
 messages, timers and outputs are removed. The result holds under every `EnvModel`.
 
 A proof is built in layers (`Monotone.and`), each using those under it. A layer that reads only
-the actors' states and the messages in flight, as most do, is added with `Monotone.and_net` or
+the machines' states and the messages in flight, as most do, is added with `Monotone.and_net` or
 `Monotone.and_state`, which leave only the steps to prove.
 -/
 
@@ -33,7 +33,7 @@ variable {σ : Signature} {sys : System σ}
 
 namespace SysState
 
-/-- `c` after actor `i` moves to `r.1` with effects `r.2`, with nothing removed: every message
+/-- `c` after machine `i` moves to `r.1` with effects `r.2`, with nothing removed: every message
 stays in flight and every timer stays armed. -/
 def grow (c : SysState sys) (i : σ.Id) (r : sys.State i × List (Effect σ i)) : SysState sys :=
   { c with
@@ -42,7 +42,7 @@ def grow (c : SysState sys) (i : σ.Id) (r : sys.State i × List (Effect σ i)) 
     timers := update c.timers i (c.timers i ++ Effect.armed r.2)
     outbox := c.outbox ++ Effect.emits r.2 }
 
-/-- The same actor states, with nothing in flight, armed or waiting to go out that `c` lacks. -/
+/-- The same machine states, with nothing in flight, armed or waiting to go out that `c` lacks. -/
 structure Below (c' c : SysState sys) : Prop where
   state : c'.state = c.state
   net : ∀ e ∈ c'.net, e ∈ c.net
@@ -131,7 +131,7 @@ theorem mem_performAll_timers {c : SysState sys} {i : σ.Id} {effs : List (Effec
         simp only [Effect.armed, List.filterMap_cons] at h ⊢
         split <;> simp_all)
 
-/-- Whatever was removed before an actor moved, and whether or not it stopped, the result has
+/-- Whatever was removed before a machine moved, and whether or not it stopped, the result has
 nothing that `grow` lacks. -/
 theorem Below.settle {c₀ c : SysState sys} (h : c₀.Below c) (env : EnvModel σ) (i : σ.Id)
     (r : sys.State i × List (Effect σ i)) : (c₀.settle env i r).Below (c.grow i r) := by
@@ -190,8 +190,8 @@ open SysState
 
 /--
 The proof rule for a property that removing messages, timers and outputs cannot break
-(`below`). It is enough that it holds of the blank state and is kept by an input, by any actor
-handling a message that is in flight to it or armed as its timer, and by any actor recovering,
+(`below`). It is enough that it holds of the blank state and is kept by an input, by any machine
+handling a message that is in flight to it or armed as its timer, and by any machine recovering,
 all without anything being removed. It then holds under every environment model, restarts
 included.
 -/
@@ -296,9 +296,9 @@ theorem and (hP : sys.Monotone P) (blank : Q (SysState.blank sys))
       step c i msg ctx h.1 (hP.step c i msg h.1 hpending ctx) h.2 hpending⟩
   recover c i h t := ⟨hP.recover c i h.1 t, recover c i t h.1 (hP.recover c i h.1 t) h.2⟩
 
-/-- `Monotone.and` for a layer that reads the actors' states and asks something of each message
+/-- `Monotone.and` for a layer that reads the machines' states and asks something of each message
 in flight, which every input meets. `net` says so: `Q` survives any change of what is in flight
-that brings no message but inputs, and any change of timers, outputs and which actors are up.
+that brings no message but inputs, and any change of timers, outputs and which machines are up.
 Nothing then has to be shown of removing messages or of an input. -/
 theorem and_net (hP : sys.Monotone P) (blank : Q (SysState.blank sys))
     (net : ∀ c up net timers outbox clock, Q c →
@@ -319,7 +319,7 @@ theorem and_net (hP : sys.Monotone P) (blank : Q (SysState.blank sys))
       (List.mem_append.mp he).imp_right fun he => ⟨x, List.mem_singleton.mp he⟩)
     step recover
 
-/-- `Monotone.and` for a layer that reads only the actors' states, which is what `state` says. -/
+/-- `Monotone.and` for a layer that reads only the machines' states, which is what `state` says. -/
 theorem and_state (hP : sys.Monotone P) (blank : Q (SysState.blank sys))
     (state : ∀ c up net timers outbox clock, Q c → Q { c with up, net, timers, outbox, clock })
     (step : ∀ c i msg ctx, P c → P (c.grow i ((sys.machine i).stepAt ctx (c.state i) msg)) → Q c →
@@ -341,7 +341,7 @@ theorem of_iff (hP : sys.Monotone P) (h : ∀ c, Q c ↔ P c) : sys.Monotone Q w
   step c i msg hc hpending ctx := (h _).mpr (hP.step c i msg ((h _).mp hc) hpending ctx)
   recover c i hc t := (h _).mpr (hP.recover c i ((h _).mp hc) t)
 
-/-- Timers carry only what actors arm: a message no actor arms never arrives as a timer. -/
+/-- Timers carry only what machines arm: a message no machine arms never arrives as a timer. -/
 theorem timers (sys : System σ) {T : (i : σ.Id) → σ.Msg i → Prop}
     (step : ∀ i ctx s msg delay m, Effect.after delay m ∈ ((sys.machine i).stepAt ctx s msg).2 →
       T i m)
@@ -367,7 +367,7 @@ namespace SysState
 
 variable {T : (i : σ.Id) → σ.Msg i → Prop} {c : SysState sys} {i : σ.Id}
 
-/-- The message an actor is handling, `none` for a recovery, is in flight to it or is a timer
+/-- The message a machine is handling, `none` for a recovery, is in flight to it or is a timer
 of the kind `T`. This is what a `step` case knows once `Monotone.timers` has shown that every
 armed timer is of that kind, in a form that a recovery meets too. -/
 def Pending (T : (i : σ.Id) → σ.Msg i → Prop) (c : SysState sys) (i : σ.Id)

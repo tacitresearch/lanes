@@ -5,7 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 /-!
-What a server does when it is told to stop, decided purely (rule 3.9); `Server.stopOnSignal`
+What a server does when it is told to stop, decided purely; `Server.stopOnSignal`
 (`Lanes/Web/IO/Cores.lean`) performs it.
 
 At SIGTERM or SIGINT the server drains: readiness answers `503`, so that a load balancer sends

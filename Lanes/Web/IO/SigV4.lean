@@ -21,8 +21,8 @@ namespace Lanes.SigV4
 /-- The wall clock, to the second, as a signature names it. -/
 def now : IO Civil.DateTime := return Civil.DateTime.ofUnix ((← Log.wallMs) / 1000)
 
-/-- Keys from the process's environment (`credentialsOf?`). Read once, at start, and passed on
-(rule 2.5). -/
+/-- Keys from the process's environment (`credentialsOf?`),
+read once at start and passed on. -/
 def credentialsFromEnv : IO (Option Credentials) :=
   return credentialsOf? (← Environment.vars
     ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"])

@@ -11,7 +11,7 @@ public import Std.Data.HashSet
 # Explicit-state search
 
 The model checker's engine: breadth-first search over a transition system given by an
-executable successor function. It knows nothing about actors; `Lanes.Check.System` instantiates
+executable successor function. It knows nothing about machines; `Lanes.Check.System` instantiates
 it with `SysState.step`.
 
 The search stores full states and compares them exactly, so a state count is the true number of
@@ -53,8 +53,8 @@ structure Model (S L : Type) where
 inductive Property (S : Type) where
   | always (name : String) (p : S → Bool)
   /--
-  `p` must hold in some reachable state. Paired with an invariant, this is its vacuity check
-  (rule 5.3): it shows the states the invariant talks about are actually reached.
+  `p` must hold in some reachable state. Paired with an invariant, this is its vacuity check:
+  it shows the states the invariant talks about are actually reached.
   -/
   | sometimes (name : String) (p : S → Bool)
 

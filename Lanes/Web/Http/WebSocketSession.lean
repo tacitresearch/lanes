@@ -114,7 +114,7 @@ def Send.ofResponse? (r : Response) : Option Send :=
 
 namespace Session
 
-/-- Every limit is explicit (rule 2.6). -/
+/-- Every limit is explicit. -/
 structure Config where
   /-- What is received: a frame's payload, and a message's. -/
   limits : Limits := {}

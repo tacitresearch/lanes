@@ -11,7 +11,7 @@ public import Lanes.Data.Enum
 /-!
 # Looking at systems: printing, hashing and enumerating
 
-The simulator, the model checker and the trace tools need to list a system's actors and to
+The simulator, the model checker and the trace tools need to list a system's machines and to
 print, hash and compare its data. `Signature.Inspect` and `System.Inspect` collect those
 requirements, so that tools take one instance argument instead of a dozen.
 
@@ -139,7 +139,7 @@ theorem step_of_mem_successors [Enum σ.Id] {env : EnvModel σ} {c c' : SysState
 
 end SysState
 
-/-- One actor of a state: its state, whether it is up and its timers. -/
+/-- One machine of a state: its state, whether it is up and its timers. -/
 structure Slot {σ : Signature} (sys : System σ) where
   id : σ.Id
   state : sys.State id
@@ -198,7 +198,7 @@ theorem find_map (c : SysState sys) (l : List σ.Id) (i : σ.Id)
 end Slot
 
 /--
-The actors of a state as data, one slot each. A state holds them in functions, and a function
+The machines of a state as data, one slot each. A state holds them in functions, and a function
 built by a long run is a chain of updates as deep as the run is long, which every lookup walks.
 
 `Slots.of` returns data, not a function, so that it is evaluated where it is written: a
@@ -257,14 +257,14 @@ namespace SysState
 
 variable {sys : System σ}
 
-/-- `c` with its per-actor functions read from `slots`. -/
+/-- `c` with its per-machine functions read from `slots`. -/
 def compactWith (c : SysState sys) (slots : Slots sys) : SysState sys :=
   { c with state := slots.state, up := slots.up, timers := slots.timers }
 
 @[simp] theorem compactWith_of [Enum σ.Id] (c : SysState sys) : c.compactWith (.of c) = c := by
   simp [compactWith]
 
-/-- The same state, with its per-actor functions rebuilt from a table of their values. -/
+/-- The same state, with its per-machine functions rebuilt from a table of their values. -/
 def compact [Enum σ.Id] (c : SysState sys) : SysState sys :=
   c.compactWith (.of c)
 
@@ -310,19 +310,19 @@ def trafficHash (c : SysState sys) : UInt64 :=
 
 /-- A hash that agrees with `equiv`: it does not depend on the order of messages in flight. -/
 def hash (c : SysState sys) : UInt64 :=
-  let actors := (Enum.all (α := σ.Id)).foldl (init := 7) fun h i =>
+  let machines := (Enum.all (α := σ.Id)).foldl (init := 7) fun h i =>
     mixHash h (mixHash (Hashable.hash (c.state i))
       (mixHash (Hashable.hash (c.up i)) (Hashable.hash (c.timers i))))
-  mixHash (mixHash actors c.trafficHash) (Hashable.hash c.clock)
+  mixHash (mixHash machines c.trafficHash) (Hashable.hash c.clock)
 
 def render (c : SysState sys) : String :=
-  let actors := (Enum.all (α := σ.Id)).filterMap fun i =>
+  let machines := (Enum.all (α := σ.Id)).filterMap fun i =>
     let timers := if (c.timers i).isEmpty then "" else s!" timers={brief (c.timers i)}"
     some s!"  {brief i} [{if c.up i then "up" else "down"}] {brief (c.state i)}{timers}"
   let net := c.net.map fun e => s!"  in flight: {e.render}"
   let outbox := c.outbox.map fun o => s!"  pending output: {brief o}"
   let clock := if c.clock == {} then [] else [s!"  clock: {c.clock.now_ms} ms, seed {c.clock.seed}"]
-  "\n".intercalate (actors ++ net ++ outbox ++ clock)
+  "\n".intercalate (machines ++ net ++ outbox ++ clock)
 
 end SysState
 

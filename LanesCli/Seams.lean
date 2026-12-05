@@ -3,7 +3,7 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 
-/-! The seams of rule 5.12, for `lanes lint`: where one is, and what a catch-all looks like. -/
+/-! Seams for `lanes lint`: where an IO or classification seam is, and what a catch-all looks like. -/
 
 namespace Lanes.Cli.Seams
 

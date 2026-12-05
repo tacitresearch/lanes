@@ -9,7 +9,7 @@ public import Lanes.Services.Postgres.Conn
 public import Lanes.Services.Postgres.ConnInfo
 
 /-!
-Where a client of PostgreSQL connects, and how, decided purely (rule 3.9).
+Where a client of PostgreSQL connects, and how, decided purely.
 
 The TLS a host gets unless the application asks otherwise is `SslMode.defaultFor`: none to this
 machine, where no one on a network reads the bytes, and full verification of the certificate

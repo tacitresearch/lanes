@@ -7,14 +7,14 @@ module
 public import Lanes.Core.Machine
 
 /-!
-# Systems of actors
+# Systems of machines
 
-A `Signature` names the actors of a system and gives each one its own message type. An actor
+A `Signature` names the machines of a system and gives each one its own message type. A machine
 identity is therefore also a typed reference: `Effect.send to msg` only type-checks when
 `msg : σ.Msg to`. Identities are plain data, so they can be stored, compared, hashed and sent.
 
 Identities may form infinite families (`account (n : Nat)`, `session (id : SessionId)`). Every
-identity names an actor that conceptually always exists and is started on demand, so there is no
+identity names a machine that conceptually always exists and is started on demand, so there is no
 spawn effect and no registry in the semantics.
 -/
 
@@ -23,7 +23,7 @@ spawn effect and no registry in the semantics.
 namespace Lanes
 
 /--
-Identities, messages and outputs are data (rule 2.3), which is what the bundled decidable
+Identities, messages and outputs are data, which is what the bundled decidable
 equalities say. They are instance fields so that they never need to be passed around.
 -/
 structure Signature where
@@ -41,20 +41,20 @@ structure Signature where
 attribute [instance] Signature.decEqId Signature.decEqMsg Signature.decEqIn Signature.decEqOut
 
 /--
-Effects are values (rule 2.4): the runtime performs them, and the semantics says what performing
+Effects are values: the runtime performs them, and the semantics says what performing
 them means.
 -/
 inductive Effect (σ : Signature) (self : σ.Id) : Type where
   | send (to : σ.Id) (msg : σ.Msg to)
   | emit (out : σ.Out)
   /--
-  Arm a timer that delivers `msg` back to this actor no earlier than `delay_ms` milliseconds from
+  Arm a timer that delivers `msg` back to this machine no earlier than `delay_ms` milliseconds from
   now. A timer is identified by its message: arming a pending timer again restarts it.
   -/
   | after (delay_ms : Nat) (msg : σ.Msg self)
   | cancel (msg : σ.Msg self)
   /--
-  Stop this actor once the current step's effects are performed (rule 3.1). Its volatile state,
+  Stop this machine once the current step's effects are performed. Its volatile state,
   timers and mailbox are lost; it starts again through `Machine.recover`.
   -/
   | stop
@@ -91,14 +91,14 @@ instance : DecidableEq (Effect σ self) := fun a b =>
 
 end Effect
 
-/-- An actor that can be identity `i` of a system: it handles `σ.Msg i` and returns
+/-- A machine that can be identity `i` of a system: it handles `σ.Msg i` and returns
 `Effect σ i`, so it can only send a message its receiver accepts. -/
 abbrev Signature.Machine (σ : Signature) (i : σ.Id) (S : Type) : Type :=
   Lanes.Machine S (σ.Msg i) (Effect σ i) σ.Id
 
 /-- A message in flight, with the link it travels on. -/
 structure Envelope (σ : Signature) where
-  /-- The sending actor, or `none` for a message that came from outside the system. -/
+  /-- The sending machine, or `none` for a message that came from outside the system. -/
   src : Option σ.Id
   dst : σ.Id
   msg : σ.Msg dst
@@ -123,16 +123,16 @@ def sameLink (a b : Envelope σ) : Bool :=
 end Envelope
 
 /--
-Actors are deterministic. Whatever chooses (clients, the network, crashes) lives outside, in
+Machines are deterministic. Whatever chooses (clients, the network, crashes) lives outside, in
 the events of the semantics.
 -/
 structure System (σ : Signature) where
   State : σ.Id → Type
   machine : (i : σ.Id) → σ.Machine i (State i)
-  /-- Where an external input goes: the receiving actor and the message it sees. Raw input has
-  already been parsed by an adapter at this point (rule 2.2). -/
+  /-- Where an external input goes: the receiving machine and the message it sees. Raw input has
+  already been parsed by an adapter at this point. -/
   accept : σ.In → (i : σ.Id) × σ.Msg i
-  /-- Actors started when the system starts, in order. All others start on their first message. -/
+  /-- Machines started when the system starts, in order. All others start on their first message. -/
   boot : List σ.Id := []
 
 /-- What a link may do to the messages on it. The default delivers them in order, once each. -/
@@ -157,16 +157,15 @@ end Link
 
 /--
 The environment model: the assumptions about links and failures under which a property is
-checked or proved. It is part of the specification, and every field is a named assumption
-(rule 5.6).
+checked or proved. It is part of the specification, and every field is a named assumption.
 -/
 structure EnvModel (σ : Signature) where
   /-- The model of the link from each sender (`none` is the outside world) to each receiver. -/
   link : Option σ.Id → σ.Id → Link := fun _ _ => Link.reliable
   mayCrash : σ.Id → Bool := fun _ => false
-  /-- Which stopped actors start again on their own, without waiting for a message. -/
+  /-- Which stopped machines start again on their own, without waiting for a message. -/
   restarts : σ.Id → Bool := fun _ => false
-  /-- Whether the process may restart: every actor goes back to its initial state, and what
+  /-- Whether the process may restart: every machine goes back to its initial state, and what
   was in flight, timers and outputs not yet handed over are lost (`Event.restart`). -/
   mayRestart : Bool := false
 
@@ -174,11 +173,11 @@ namespace EnvModel
 
 variable {σ : Signature}
 
-/-- Every link reliable and no actor crashing: one process that does not fail. -/
+/-- Every link reliable and no machine crashing: one process that does not fail. -/
 def reliable : EnvModel σ := {}
 
 /-- One process that may restart (`mayRestart`), and does nothing else wrong: no link loses
-or duplicates, and no actor crashes on its own. Properties stated under it hold across
+or duplicates, and no machine crashes on its own. Properties stated under it hold across
 restarts. -/
 structure Restarts (env : EnvModel σ) : Prop where
   lossless : ∀ src dst, (env.link src dst).lossy = false
@@ -194,7 +193,7 @@ structure Faultless (env : EnvModel σ) : Prop extends env.Restarts where
 theorem reliable_faultless : (reliable : EnvModel σ).Faultless :=
   ⟨⟨fun _ _ => rfl, fun _ _ => rfl, fun _ => rfl⟩, rfl⟩
 
-/-- Every link reliable and no actor crashing, but the process may restart. -/
+/-- Every link reliable and no machine crashing, but the process may restart. -/
 def restarting : EnvModel σ where
   mayRestart := true
 
