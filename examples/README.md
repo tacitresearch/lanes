@@ -69,7 +69,8 @@ lake test                               # the model checks and the router's test
 ../../scripts/with-postgres lake test   # and a person and a bot over HTTP on PostgreSQL
 ```
 
-and in each small one, `lake build` and `lake test`.
+and in each small one (`counter`, `payments`, `chat`), `lake build`, `lake test`, and
+`../../scripts/with-postgres lake test` (to include PostgreSQL integration tests).
 
 Each example's test program prints through `Lanes.Testing.report`: a line for each result, with
 its kind (check or test), and the counts. It exits 1 when a result failed and 2 when a model
@@ -77,10 +78,11 @@ check passed but hit a bound, and `lake test -- --json` prints the results as JS
 
 ## Testing a front end
 
-`Http.RouterLoopback` (`Http.RouterLoopback.start router handler (Db.Db.empty schema)`) drives an
-application's `Http.Router` with no socket: each request runs through `Router.decide`, policy
-checks (auth, CSRF, body limits, CORS), and the handler's pure transaction against an in-memory
-database, returning the `Http.Response`. It is pure, so a test is a value; the database carries
-over from one exchange to the next, and `lb.advance now_ms` lets time pass between two requests
-(`LanesTests/Router.lean`). A live test of a process uses `Http.Client.fetch port request`, one request
-on a connection of its own, as `examples/rookery/Tests/Live.lean` does.
+`Http.RouterLoopback` (`Http.RouterLoopback.start router handler (Db.Db.empty schema)` or
+`Http.RouterLoopback.program router program`) drives an application's `Http.Router` with no
+socket: each request runs through `Router.decide`, policy checks (auth, CSRF, body limits, CORS),
+and the handler's pure transaction against an in-memory database, returning the `Http.Response`. It
+is pure, so a test is a value; the database carries over from one exchange to the next, and
+`lb.atTime now_ms` advances the deterministic clock between two requests (`LanesTests/Router.lean`).
+A live test of a process uses `Http.Client.fetch port request`, one request on a connection of its
+own, as `examples/rookery/Tests/Live.lean` does.

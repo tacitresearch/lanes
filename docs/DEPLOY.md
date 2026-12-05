@@ -77,6 +77,13 @@ the route and decrypted by whichever instance takes the stream (`docs/LIVE.md`).
   of `/_lanes/live` out of its access log: while `Auth.box` keeps the payload (route, version,
   and read spans) encrypted, public-route tokens remain bearer credentials until they expire
   (`docs/LIVE.md`).
+- **HTTP/1.1 SSE connection limit and proxy buffering:** Lanes serves HTTP/1.1 only, and each
+  browser tab with live routes holds one open `EventSource` connection. Browsers cap HTTP/1.1
+  connections per origin at 6, so terminating HTTP/2 at the load balancer or reverse proxy in front
+  of Lanes is required for multi-tab live-route usage (multiplexing SSE streams and fetches over
+  one HTTP/2 connection). Disable response buffering on `/_lanes/live` (for example,
+  `proxy_buffering off` in nginx) so events flush immediately, and keep the proxy's upstream read
+  timeout above `ServerConfig.heartbeat_ms` (15 s).
 - On PostgreSQL each write to a live table inserts a row of `lanes_announced` before `COMMIT`,
   and each instance polls it on its own schedule without holding a `LISTEN` connection
   (`docs/LIVE.md`, "On PostgreSQL").
@@ -107,6 +114,10 @@ ENTRYPOINT ["myapp", "8080"]
 ```
 
 - `ca-certificates` is for TLS to the database and other services (`Tls.Trust.system`).
+- `LANES_ORIGIN` must be set at deploy time (e.g. `https://example.com`) whenever
+  `LANES_HOST=0.0.0.0` or the app sits behind a TLS-terminating load balancer: without it, the
+  generated app defaults its CSRF origin to `http://<LANES_HOST>:<port>` (`http://0.0.0.0:8080`),
+  causing browser `POST` same-origin CSRF checks to fail with `403`.
 - `LEAN_NUM_THREADS` is the number of Lean's worker threads. Lean starts one for each core of
   the machine unless it is set, whatever CPUs the container is given. Set it to the container's
   CPUs: 2 here, for a container of 2 CPUs ("Cores, processes and connections to PostgreSQL" below).
@@ -166,8 +177,12 @@ value is never shown. `Environment.describe setup` lists the variables, each wit
   password as a file the platform mounts from its secret store (`LANES_DB_PASSWORD_FILE`), not in
   the URL or a variable a process listing shows. TLS is verified to the host's name unless the
   host is this machine.
-- **Where to listen and how to stop**: `LANES_HOST` (`0.0.0.0` in a container), `LANES_IDLE_MS`,
-  and `LANES_DRAIN_MS`, how long SIGTERM waits for the requests in flight.
+- **Where to listen, origin, and how to stop**: `LANES_HOST` (`0.0.0.0` in a container),
+  `LANES_ORIGIN` (the public origin for same-origin CSRF checks, e.g. `https://example.com` —
+  required when `port` is `0`, and needed whenever `LANES_HOST=0.0.0.0` or behind a load balancer
+  so CSRF checks do not compare against `http://0.0.0.0:<port>`), `LANES_MIGRATIONS` (`migrations`
+  by default), `LANES_IDLE_MS`, and `LANES_DRAIN_MS`, how long SIGTERM waits for the requests in
+  flight.
 - **Secrets of the application** (a key that signs cookies, a pepper), the same for every
   instance: from the secret store, as a file. A key made by one instance at its start would be
   another instance's stranger.
@@ -182,13 +197,20 @@ value is never shown. `Environment.describe setup` lists the variables, each wit
   (`ServerConfig.offloadThreads`, 1 by default): give it as many as queries should run at once.
 - The process says which on standard error at its start: `lanes: serving on 8 loops`, and if
   the store's calls run on offload threads, why.
-- **Connections**: every process opens at most `Pool.Config.max` connections, so keep processes
-  × `max` under PostgreSQL's `max_connections` (100 by default), with room for whatever else
-  connects. With the default of 10, 16 processes would open 160.
+- **Connections**: a `Postgres.Database` keeps two pools when serving on per-core loops alongside
+  task-based callers: the per-core loop pools (`Lanes/Services/Postgres/IO/Core.lean`, totaling up
+  to `Pool.Config.max` connections across the cores) and the shared task-based `Postgres.Pool`
+  (`Lanes/Services/Postgres/IO/Db.lean`, up to `Pool.Config.max` connections, used by live-route
+  polling, jobs workers, sequencers, `EdgeRoute`s, and offloaded stores), plus one dedicated
+  connection per `Postgres.Listen` session (e.g. for `Db.Sequenced` `NOTIFY`). Each process can
+  therefore open up to `2 × Pool.Config.max + listeners` connections; keep
+  `processes × (2 × Pool.Config.max + listeners)` under PostgreSQL's `max_connections` (100 by
+  default), with room for whatever else connects. With the default `max` of 10, a process using
+  both pools can open up to 20 connections (plus listeners), so 8 processes can open 160.
 - PostgreSQL is reached in the clear or with TLS, at an address or a name, which is looked up
-  again every `Client.Config.resolve_ms` off the loops. With several hosts or
-  `targetSessionAttrs`, each call runs on an offload thread, and the server starts at least
-  `offload_max` of them (64 by default).
+  again every `Client.Config.resolve_ms` off the loops (sharing one resolver thread per host
+  across the cores). With several hosts or `targetSessionAttrs`, each call runs on an offload
+  thread, and the server starts at least `offload_max` of them (64 by default).
 
 `bench/README.md` has what one process serves on each, against Go, with the machine and the
 settings measured.
