@@ -520,7 +520,7 @@ def Keys.lookup (k : Keys) (settings : Settings) (now_ms : Nat) (kid : Option St
   match k.fetched_ms with
   | none => .fetch
   | some t =>
-    if now_ms < t + settings.maxAge_ms && kid.all (fun id => k.keys.any (·.kid == some id)) then
+    if !k.keys.isEmpty && now_ms < t + settings.maxAge_ms && kid.all (fun id => k.keys.any (·.kid == some id)) then
       .use k.keys
     else if t + settings.minRefresh_ms ≤ now_ms then .fetch
     else .use k.keys
@@ -558,11 +558,7 @@ def Keys.claim (all : List (String × Keys)) (settings : Settings) (provider : S
 def Keys.put (all : List (String × Keys)) (provider : String) (now_ms : Nat)
     (got : Option Response) : List Jose.Jwk × List (String × Keys) :=
   let prev := (all.lookup provider).getD {}
-  let k := match keysAnswer got with
-    | some ks => { keys := ks, fetched_ms := some now_ms }
-    | none =>
-      if prev.keys.isEmpty then { keys := [], fetched_ms := none }
-      else prev.fetched now_ms none
+  let k := prev.fetched now_ms (keysAnswer got)
   (k.keys, (provider, k) :: all.filter (·.1 != provider))
 
 /-- After a callback is told to fetch a provider's keys, none is told so within `minRefresh_ms`,

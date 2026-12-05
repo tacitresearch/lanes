@@ -77,7 +77,10 @@ def failed (user : String) : Txn Attempts := do
   write cfg user a
   return a
 
-def succeeded (user : String) : Txn Unit := do write cfg user (← read cfg user).succeed
+def succeeded (user : String) : Txn Unit := do
+  let a ← read cfg user
+  if a.failures != 0 then
+    write cfg user a.succeed
 
 def unlock (user : String) : Txn Unit := write cfg user Auth.Attempts.unlock
 

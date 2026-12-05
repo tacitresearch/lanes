@@ -201,7 +201,10 @@ theorem failed_good :
 
 theorem succeeded_good :
     (Auth.Rows.Failures.succeeded config.failures n).All (Good config n) :=
-  Txn.All.bind failures_read_good fun _ => failures_write_good (Auth.Attempts.bounded_succeed _ _)
+  Txn.All.bind failures_read_good fun _ => by
+    split
+    · exact failures_write_good (Auth.Attempts.bounded_succeed _ _)
+    · exact .pure ()
 
 theorem unlock_good :
     (Auth.Rows.Failures.unlock config.failures n).All (Good config n) :=

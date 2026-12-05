@@ -32,8 +32,14 @@ structure SignIn.Config where
   providers : List (Provider × Client)
   settings : Settings := {}
   /-- Shared HMAC key for signing browser-binding tickets across instances; if `none`, a fresh
-  random 32-byte key is generated at startup. -/
+  random 32-byte key is generated at startup. When set in a multi-instance deployment, also supply
+  `claimUsed` backed by a shared store (PostgreSQL, Redis) so callback states cannot be replayed
+  across instances. -/
   key : Option Hmac.Key := none
+  /-- Optional shared replay-protection hook: `claimUsed state expires_ms` atomically claims
+  `state` until `expires_ms`, returning `true` if unclaimed and `false` if already used. When
+  `none`, replay tracking uses process-local memory only. -/
+  claimUsed : Option (String → Nat → IO Bool) := none
   /-- The first segment of the sign-in's routes. -/
   pathPrefix : String := "sign-in"
   /-- The cookie that binds a sign-in to the browser it was begun in, `__Host-` before it when
@@ -52,6 +58,8 @@ structure SignIn where
 def SignIn.start (config : SignIn.Config) : IO SignIn := do
   if let some url := (config.providers.flatMap (·.1.called)).find? (Endpoint.parse · |>.isNone) then
     throw (IO.userError s!"sign-in: {url} is not a URL to call")
+  if config.key.isSome && config.claimUsed.isNone then
+    IO.eprintln "sign-in: shared key configured without claimUsed; OAuth state replay protection is process-local only"
   let key ← match config.key with
     | some k => pure k
     | none => pure (.of (← randomBytes 32))
@@ -90,8 +98,9 @@ private def keysFor (s : SignIn) (p : Provider) (jwks : String) (kid : Option St
   | .wait promise => return (← IO.wait promise.result?).getD []
   | .fetch promise =>
     let finish (got : Option Response) : BaseIO (List Jose.Jwk) := do
+      let fetchedAt ← Log.wallMs
       let keys ← s.keys.modifyGet fun (all, inflight) =>
-        let (ks, all') := Keys.put all p.name now got
+        let (ks, all') := Keys.put all p.name fetchedAt got
         (ks, (all', inflight.filter (·.1 != p.name)))
       promise.resolve keys
       return keys
@@ -107,7 +116,8 @@ private def identify (s : SignIn) (p : Provider) (c : Client) (t : Ticket) (now 
     Callback.Ask → IO (Except Refusal Identity)
   | .keys issuers jwks token => do
     let keys ← keysFor s p jwks token.kid now
-    return Callback.known s.config.settings c s.key t now issuers keys token
+    let checkAt ← Log.wallMs
+    return Callback.known s.config.settings c s.key t checkAt issuers keys token
   | .users urls read access => do
     let mut answers := []
     for _ in urls do
@@ -129,11 +139,19 @@ def finish (s : SignIn) (p : Provider) (c : Client) (r : Request) :
     match Callback.exchanged p.source answered with
     | .error why => return .error why
     | .ok ask =>
-      match ← identify s p c x.ticket now ask with
+      let afterExchange ← Log.wallMs
+      match ← identify s p c x.ticket afterExchange ask with
       | .error why => return .error why
       | .ok id =>
         let later ← Log.wallMs
-        s.used.modifyGet (Callback.done · limit later x.ticket id)
+        match ← s.used.modifyGet (Callback.done · limit later x.ticket id) with
+        | .error why => return .error why
+        | .ok accepted =>
+          match s.config.claimUsed with
+          | none => return .ok accepted
+          | some claim =>
+            if ← claim x.ticket.state x.ticket.expires_ms then return .ok accepted
+            else return .error .used
 
 /-- What the server does with a request before it enters the system (`serve`'s `arrive`). -/
 def arrive (s : SignIn) (r : Request) : IO (Except Response Request) := do

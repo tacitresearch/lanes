@@ -237,6 +237,27 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Auth.checkForm_other' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Auth.checkForm_other
 
+/-- info: 'Lanes.Auth.formMessage_inj' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Auth.formMessage_inj
+
+/-- info: 'Lanes.Auth.formMessage_ne_message' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Auth.formMessage_ne_message
+
+/-- info: 'Lanes.Auth.frame_append_inj' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Auth.frame_append_inj
+
+/-- info: 'Lanes.Auth.boxAd_inj' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Auth.boxAd_inj
+
+/-- info: 'Lanes.Auth.boxNonceInput_inj' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Auth.boxNonceInput_inj
+
+/-- info: 'Lanes.Auth.boxNonceInput_boxAd_inj' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Auth.boxNonceInput_boxAd_inj
+
+/-- info: 'Lanes.Auth.boxNonceInput_ne_message' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Auth.boxNonceInput_ne_message
+
 -- Lanes.Web.Html.Basic
 /-- info: 'Lanes.Html.escape_safe' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Html.escape_safe

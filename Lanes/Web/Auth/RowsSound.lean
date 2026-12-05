@@ -167,7 +167,10 @@ theorem bounded (user : String) :
   refine ⟨good_bounded cfg ?_, good_bounded cfg ?_, good_bounded cfg ?_, good_bounded cfg ?_⟩
   · exact Txn.All.bind (read_good cfg user) fun x =>
       Txn.All.bind (write_good cfg user (Auth.Attempts.bounded_fail _ _)) fun _ => .pure _
-  · exact Txn.All.bind (read_good cfg user) fun x => write_good cfg user (Auth.Attempts.bounded_succeed _ _)
+  · exact Txn.All.bind (read_good cfg user) fun x => by
+      by_cases hx : x.failures != 0
+      · simp [hx]; exact write_good cfg user (Auth.Attempts.bounded_succeed _ _)
+      · simp [hx]; exact .pure ()
   · exact write_good cfg user (by simp [Auth.Attempts.Bounded, Auth.Attempts.unlock]; omega)
   · exact Txn.All.bind (read_good cfg user) fun _ => .pure _
 
@@ -220,8 +223,16 @@ theorem succeeded_run {u : Unit} (h : (succeeded cfg user).run db = .ok (u, db')
     db).mp ?_ _ _ h
   simp only [succeeded, Txn.bind_eq, Txn.wp_bind]
   refine Txn.wp_mono read_wp ?_
-  rintro _ _ ⟨rfl, rfl⟩
-  exact write_wp (Nat.zero_le _)
+  rintro a d ⟨rfl, ha⟩
+  split
+  · rw [← ha]; exact write_wp (Nat.zero_le _)
+  · next hzero =>
+    have hf : a.failures = 0 := by simpa using hzero
+    simp only [Txn.pure_eq, Txn.wp_pure, ← ha]
+    cases a with
+    | mk f l =>
+      simp only at hf
+      simp [Auth.Attempts.succeed, hf]
 
 theorem unlock_run {u : Unit} (h : (unlock cfg user).run db = .ok (u, db')) :
     attemptsOf cfg db' user = Auth.Attempts.unlock :=
@@ -256,7 +267,11 @@ theorem apart {other : String} (hne : other ≠ user) :
     Txn.All.map _ (Txn.All.single fun _ => ⟨rfl, fun k hk => by
       cases hk
       simpa [Table.keyOf, table, AttemptsRow.of] using hne⟩)
-  exact ⟨hread.bind fun _ => (hwrite _).bind fun _ => .pure _, hread.bind fun _ => hwrite _,
+  refine ⟨hread.bind fun _ => (hwrite _).bind fun _ => .pure _,
+    hread.bind fun _ => by
+      split
+      · exact hwrite _
+      · exact .pure (),
     hwrite _, hread.bind fun _ => .pure _⟩
 
 /-- `n` failures, each after transactions that write no row of the account's, count as `n` of
@@ -562,8 +577,12 @@ theorem all_table (user : String) {P : Op → Prop}
     Txn.All.bind ((table cfg).get_all _ (h _ rfl)) fun _ => .pure _
   have hwrite : ∀ a, (write cfg user a).All P := fun a =>
     Txn.All.map _ ((table cfg).upsert_all _ (h _ rfl))
-  exact ⟨Txn.All.bind hread fun _ => Txn.All.bind (hwrite _) fun _ => .pure _,
-    Txn.All.bind hread fun _ => hwrite _, hwrite _, Txn.All.bind hread fun _ => .pure _⟩
+  refine ⟨Txn.All.bind hread fun _ => Txn.All.bind (hwrite _) fun _ => .pure _,
+    Txn.All.bind hread fun _ => by
+      split
+      · exact hwrite _
+      · exact .pure (),
+    hwrite _, Txn.All.bind hread fun _ => .pure _⟩
 
 theorem wp_other_table (user : String) {name : String} (hn : (table cfg).table.name ≠ name)
     (db : Db) :

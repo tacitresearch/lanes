@@ -109,7 +109,26 @@ def tokenTests : List (String × Bool) :=
         && !checkForm keys token ""),
     ("token: a form token of the old key passes after a rotation, and none after the key is dropped",
       checkForm rotated token (formToken keys token)
-        && !checkForm { current := ⟨2, other⟩ } token (formToken keys token)) ]
+        && !checkForm { current := ⟨2, other⟩ } token (formToken keys token)),
+    ("token: form tokens use a distinct MAC domain from application tokens, even for purpose \"form\"",
+      let formPayload := formHead 1 ++ "." ++ token
+      formMessage formPayload != message "form" formPayload
+        && formTag key formPayload != tag key "form" formPayload
+        && !checkForm keys token (sign keys { name := "form" } 2000 token)),
+    ("token: v2 nonces and ciphertexts separate scope from plaintext across zero bytes",
+      let p : Purpose := { name := "flash" }
+      let ad1 := boxAd 1 2000 p "a"
+      let ad2 := boxAd 1 2000 p "a\x00b"
+      let pl1 := "b\x00c".toUTF8
+      let pl2 := "c".toUTF8
+      let t1 := box keys p 2000 pl1 "a"
+      let t2 := box keys p 2000 pl2 "a\x00b"
+      boxNonceInput ad1 pl1 != boxNonceInput ad2 pl2
+        && (boxNonce key ad1 pl1).bytes != (boxNonce key ad2 pl2).bytes
+        && t1 != t2
+        && unbox? keys p 1999 t1 "a" == some pl1
+        && unbox? keys p 1999 t2 "a\x00b" == some pl2
+        && unbox? keys p 1999 t1 "a\x00b" == none) ]
 
 def password : Password := { cost := { ops := 1, mem_kib := 64 }, pepper := "pepper".toUTF8 }
 
@@ -173,8 +192,13 @@ def hashTests : List (String × Bool) :=
     ("password: after the cost is raised, it still verifies, and asks to be hashed again",
       raised.verify "alice" "correct horse" stored == .rehash
         && raised.verify "alice" "wrong" stored == .wrong),
-    ("password: the pepper does not change a hash's verdict",
-      repeppered.verify "alice" "correct horse" stored == .ok),
+    ("password: changing the pepper rejects a PHC hash made with another pepper",
+      repeppered.verify "alice" "correct horse" stored == .wrong),
+    ("password: with empty pepper, a PHC hash matches unpeppered Argon2id verification",
+      let plain : Password := { password with pepper := .empty }
+      let phc := plain.hash (salt16 7).1 (salt16 7).2 "correct horse"
+      phc.check "correct horse".toUTF8 && plain.verify "alice" "correct horse" (.phc phc) == .ok
+        && password.verify "alice" "correct horse" (.phc phc) == .wrong),
     ("password: a digest stored before verifies under its cost and pepper, and asks to be hashed again",
       password.verify "alice" "correct horse" legacy == .rehash
         && password.verify "alice" "correct horsf" legacy == .wrong
@@ -351,6 +375,17 @@ def rowTests : List (String × Bool) :=
     ("auth rows: a session in use is let in a second before absolute_s after it began, refused at it, and not again",
       match absolute with
       | .ok (some "ada", none, none) => true
+      | _ => false),
+    ("auth rows: Failures.succeeded writes nothing when absent or already at 0 failures, and resets when > 0",
+      let check : Except String (Bool × Bool × Bool × Nat) := do
+        let (_, dbEmpty) ← (Rows.Failures.succeeded fcfg "ada").run start
+        let (_, dbOne) ← (Rows.Failures.failed fcfg "ada").run start
+        let (_, dbReset) ← (Rows.Failures.succeeded fcfg "ada").run dbOne
+        let (_, dbZero) ← (Rows.Failures.succeeded fcfg "ada").run dbReset
+        let (a, _) ← (Rows.Failures.read fcfg "ada").run dbZero
+        return (decide (dbEmpty = start), decide (dbReset ≠ dbOne), decide (dbZero = dbReset), a.failures)
+      match check with
+      | .ok (true, true, true, 0) => true
       | _ => false) ]
 
 def tests : List (String × Bool) :=
