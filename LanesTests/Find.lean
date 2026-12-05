@@ -116,6 +116,62 @@ def exitOf (args : List String) : UInt32 := Testing.exitCode (outcome args searc
 def says (args : List String) (text : String) : Bool :=
   (outcome args searches).any fun r => (r.detail.splitOn text).length > 1
 
+/-- A handler that breaks `below` only when `ctx.seed ≠ 0`. -/
+def seedBug : Handler Request Answer where
+  txnAt c _ := do
+    if c.seed != 0 then
+      discard <| stories.upsert { id := 0, score := 2 }
+    return .done
+
+/-- A typed `TableMap`/`DbM` handler for `Find.Typed` tests. -/
+def typedRef : TableRef (TableMap Int64 Int64) Int64 Int64 where
+  name := "scores"
+  getMap := id
+  setMap _ m := m
+  get_set _ _ := rfl
+  set_get _ := rfl
+  set_set _ _ _ := rfl
+
+def typedHandler (buggy : Bool) : Moment → Request → DbM .write (TableMap Int64 Int64) Answer :=
+  fun m req => match req with
+    | .submit => do
+      let id ← DbM.freshId
+      let v : Int64 := if buggy && m.seed != 0 then -1 else 1
+      let _ ← typedRef.upsert id v
+      return .done
+    | _ => pure .done
+
+def typedNonNeg : Clause (TableMap Int64 Int64) where
+  name := "every typed value is non-negative"
+  holds tbl := tbl.rows.all (fun v => decide (0 ≤ v.toInt)) = true
+  dec _ := inferInstance
+
+def typedProblem (buggy : Bool) (work_max : Nat := 10000) :
+    Find.Typed.Problem (TableMap Int64 Int64) Request Answer where
+  handler := typedHandler buggy
+  clauses := [typedNonNeg]
+  dbs := Find.Typed.tableMaps [(0, 0), (1, 1)] 2
+  requests := [.submit, .front]
+  kinds := ["submit", "front"]
+  kind := Sample.kind
+  isQuery := (· matches .front)
+  work_max := work_max
+
+def belowPrune : Prune [below] :=
+  Prune.ofTableEvery stories.table.name
+    (fun r => match stories.ofRow r with | some s => decide (s.score.toInt < 2) | none => true)
+    below (by simp) (fun db => by
+      simp only [below, TableOf.Every, List.all_eq_true]
+      constructor
+      · intro h r hr
+        cases hdec : stories.ofRow r with
+        | none => rfl
+        | some s => exact decide_eq_true (h r hr s hdec)
+      · intro h r hr s hdec
+        have := h r hr
+        rw [hdec] at this
+        exact of_decide_eq_true this)
+
 def tests : List (String × Bool) := [
   ("find command: every search at its own bounds, or those named at the bounds given",
     chosen [] == some [("kept", some 3, 200000), ("twice", some 3, 200000)]
@@ -177,6 +233,17 @@ def tests : List (String × Bool) := [
     summary (Problem.run (.of computed [notNine] [stories.table])) "vote"
         == some (1, true, ["no story scores nine"])
       && (Problem.run (.of computed [notNine] [stories.table] (harvest := 0))).found.isNone),
+  ("find: seed-dependent handler bug is caught because allContexts samples seed",
+    (Problem.run (.of seedBug [below] [stories.table] (pools := { ints := [0] }))).found.isSome),
+  ("find: incremental Prune.ofTableEvery prunes dead subtrees while keeping search results identical",
+    let base := Problem.of constant [below] [stories.table] (pools := { ints := [0, 1, 2] })
+    let pruned := Problem.of constant [below] [stories.table] (pools := { ints := [0, 1, 2] }) (prunes := [belowPrune])
+    pruned.run.found.isSome && pruned.search.work ≤ base.search.work),
+  ("find: Find.Typed.Problem checks TableMap/DbM handlers, catches seed bugs, and enforces work_max",
+    let good := (typedProblem false).run
+    let bad := (typedProblem true).run
+    let bounded := (typedProblem false (work_max := 6)).run
+    good.status == .passed && bad.status == .failed && bad.found.isSome && bounded.status == .bounded),
   ("find: the JSON has the report's fields",
     ((votedTwice.result "votes").toJson.compress.splitOn "\"verdict\":\"counterexample\"").length == 2) ]
 

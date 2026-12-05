@@ -160,4 +160,143 @@ theorem wp_once_keeps (key : String) {body : Txn A} {I : Db → Prop} {db : Db} 
   refine ⟨fun _ => Txn.wp_mono hbody fun a db₁ h₁ db₂ happ => hins a db₁ db₂ h₁ happ,
           fun _ _ _ _ => hI⟩
 
+theorem deleteKeys_all {P : Op → Prop} (hP : ∀ o, o.table.name = k.name → P o) :
+    ∀ rs, (k.deleteKeys rs).All P
+  | [] => .pure _
+  | r :: rs => by
+    unfold deleteKeys
+    cases r with
+    | nil =>
+      refine Txn.All.bind (.pure _) fun _ => Txn.All.bind (deleteKeys_all hP rs) fun _ => .pure _
+    | cons v rest =>
+      cases v with
+      | text key =>
+        cases rest with
+        | nil =>
+          refine Txn.All.bind (Txn.All.single (hP _ rfl)) fun b => ?_
+          cases b <;>
+            exact Txn.All.bind (.pure _) fun _ => Txn.All.bind (deleteKeys_all hP rs) fun _ => .pure _
+        | cons _ _ =>
+          refine Txn.All.bind (.pure _) fun _ => Txn.All.bind (deleteKeys_all hP rs) fun _ => .pure _
+      | _ =>
+        refine Txn.All.bind (.pure _) fun _ => Txn.All.bind (deleteKeys_all hP rs) fun _ => .pure _
+
+/-- `pruneBefore` touches only the keys table. -/
+theorem pruneBefore_all {P : Op → Prop} (hP : ∀ o, o.table.name = k.name → P o)
+    (cutoff_ms : Int64) (limit : Nat) : (k.pruneBefore cutoff_ms limit).All P := by
+  unfold pruneBefore
+  split
+  · exact .pure _
+  · exact Txn.All.bind (Txn.All.single (hP _ rfl)) fun rs => k.deleteKeys_all hP rs
+
+private theorem deleteKeys_preserves {r : Row} {rs : List Row} {db db' : Db} {n : Nat}
+    (hr : r ∈ db.rows k.name)
+    (hskip : ∀ x ∈ rs, ∀ key, x = [.text key] → k.table.hasKey [.text key] r = false)
+    (h : (k.deleteKeys rs).run db = .ok (n, db')) :
+    r ∈ db'.rows k.name := by
+  induction rs generalizing db n db' with
+  | nil =>
+    simp only [deleteKeys, Txn.pure_eq, Txn.run_pure, Except.ok.injEq, Prod.mk.injEq] at h
+    exact h.2 ▸ hr
+  | cons x rest ih =>
+    unfold deleteKeys at h
+    have hstep : ∀ (db₁ : Db) (m : Nat), r ∈ db₁.rows k.name →
+        ((k.deleteKeys rest).bind fun a => Txn.pure (m + a)).run db₁ = .ok (n, db') →
+        r ∈ db'.rows k.name := fun db₁ m hr₁ hrest => by
+      obtain ⟨a, db₂, h₃, h₄⟩ := Txn.run_bind_ok_inv hrest
+      simp only [Txn.run_pure, Except.ok.injEq, Prod.mk.injEq] at h₄
+      exact h₄.2 ▸ ih hr₁ (fun y hy => hskip y (List.mem_cons_of_mem _ hy)) h₃
+    cases x with
+    | nil =>
+      simp only [Txn.bind_eq, Txn.pure_eq] at h
+      obtain ⟨m, db₁, hm, hrest⟩ := Txn.run_bind_ok_inv h
+      simp only [Txn.run_pure, Except.ok.injEq, Prod.mk.injEq] at hm
+      exact hstep db₁ m (hm.2 ▸ hr) hrest
+    | cons v restx =>
+      cases v with
+      | text key =>
+        cases restx with
+        | nil =>
+          simp only [Txn.bind_eq] at h
+          obtain ⟨b, db₀, hdel, hcont⟩ := Txn.run_bind_ok_inv h
+          have ha := Txn.run_single hdel
+          have hne := hskip [.text key] List.mem_cons_self key rfl
+          have hr₀ : r ∈ db₀.rows k.name := by
+            have hrows := Op.rows_apply _ ha k.name
+            rw [hrows]
+            split
+            · simp only [Op.onRows]
+              exact List.mem_filter.mpr ⟨hr, by simp [hne]⟩
+            · exact hr
+          cases b <;> simp only [Bool.false_eq_true, ↓reduceIte, Txn.pure_eq] at hcont
+          · obtain ⟨m, db₁, hm, hrest⟩ := Txn.run_bind_ok_inv hcont
+            simp only [Txn.run_pure, Except.ok.injEq, Prod.mk.injEq] at hm
+            exact hstep db₁ m (hm.2 ▸ hr₀) hrest
+          · obtain ⟨m, db₁, hm, hrest⟩ := Txn.run_bind_ok_inv hcont
+            simp only [Txn.run_pure, Except.ok.injEq, Prod.mk.injEq] at hm
+            exact hstep db₁ m (hm.2 ▸ hr₀) hrest
+        | cons _ _ =>
+          simp only [Txn.bind_eq, Txn.pure_eq] at h
+          obtain ⟨m, db₁, hm, hrest⟩ := Txn.run_bind_ok_inv h
+          simp only [Txn.run_pure, Except.ok.injEq, Prod.mk.injEq] at hm
+          exact hstep db₁ m (hm.2 ▸ hr) hrest
+      | _ =>
+        simp only [Txn.bind_eq, Txn.pure_eq] at h
+        obtain ⟨m, db₁, hm, hrest⟩ := Txn.run_bind_ok_inv h
+        simp only [Txn.run_pure, Except.ok.injEq, Prod.mk.injEq] at hm
+        exact hstep db₁ m (hm.2 ▸ hr) hrest
+
+/-- **Recent idempotency keys survive pruning.** Every row with `created_at_ms ≥ cutoff_ms` whose
+primary key is unique in the table stays in the table after `pruneBefore cutoff_ms limit`. -/
+theorem pruneBefore_preserves_recent (cutoff_ms : Int64) (limit : Nat) {db db' : Db} {n : Nat}
+    {key ans : String} {ts : Int64}
+    (hr : [.text key, .text ans, .int ts] ∈ db.rows k.name)
+    (huniq : ∀ x ∈ db.rows k.name, k.table.hasKey [.text key] x = true →
+      x = [.text key, .text ans, .int ts])
+    (hrecent : cutoff_ms.toInt ≤ ts.toInt)
+    (h : (k.pruneBefore cutoff_ms limit).run db = .ok (n, db')) :
+    [.text key, .text ans, .int ts] ∈ db'.rows k.name := by
+  unfold pruneBefore at h
+  split at h
+  · simp only [Txn.pure_eq, Txn.run_pure, Except.ok.injEq, Prod.mk.injEq] at h
+    exact h.2 ▸ hr
+  · simp only [Txn.bind_eq] at h
+    obtain ⟨rs, db₁, hscan, hdel⟩ := Txn.run_bind_ok_inv h
+    have ha := Txn.run_single hscan
+    obtain rfl := Op.apply_read _ rfl ha
+    obtain ⟨-, hres⟩ := Op.apply_ok _ ha
+    refine k.deleteKeys_preserves hr (fun x hx delKey hxeq => ?_) hdel
+    rw [hres] at hx
+    simp only [Op.onRows, List.mem_map] at hx
+    obtain ⟨row, hrow_in, hproj⟩ := hx
+    have hrow_filt := List.mem_mergeSort.mp (List.mem_of_mem_take hrow_in)
+    obtain ⟨hrow_db, hmatch⟩ := List.mem_filter.mp hrow_filt
+    cases hhk : k.table.hasKey [.text delKey] [.text key, .text ans, .int ts] with
+    | false => rfl
+    | true =>
+      exfalso
+      have hkeq : delKey = key := by
+        simp [Table.hasKey, Table.keyOf, Keys.table] at hhk
+        exact hhk.symm
+      subst hkeq
+      have hrow_key : k.table.hasKey [.text delKey] row = true := by
+        rw [hxeq] at hproj
+        cases row with
+        | nil => simp [List.getD] at hproj
+        | cons v0 rest =>
+          simp only [List.map_cons, List.map_nil, List.getD, List.getElem?_cons_zero,
+            Option.getD_some, List.cons.injEq, and_true] at hproj
+          subst hproj
+          simp [Table.hasKey, Table.keyOf, Keys.table]
+      have hrow_eq := huniq row hrow_db hrow_key
+      subst hrow_eq
+      simp only [Scan.matches, Scan.conds, Scan.columns, Keys.byCreated,
+        List.all_eq_true, List.mem_append] at hmatch
+      have hlt := hmatch (2, .lt (.int cutoff_ms)) (by simp)
+      simp only [Cond.holds, List.getD, List.getElem?_cons_succ, List.getElem?_cons_zero,
+        Option.getD_some, Value.compare, compare, compareOfLessAndEq] at hlt
+      split at hlt
+      · omega
+      · split at hlt <;> simp at hlt
+
 end Lanes.Db.Keys

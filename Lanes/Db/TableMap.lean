@@ -1,0 +1,618 @@
+/-
+Copyright (c) 2026 The Lanes Authors. All rights reserved.
+Released under Apache 2.0 license as described in the file LICENSE.
+-/
+module
+
+public import Std
+
+/-!
+Production typed finite-map table model (`TableMap K V`) with primary-key uniqueness by
+construction, SQL pattern/nullability/set predicates (`Pred`), relational query/DML operations,
+cardinality monotonicity lemmas, and lens-based `TableRef Db K V` handles with disjoint-table
+framing.
+-/
+
+@[expose] public section
+
+namespace Lanes.Db
+
+/-! ## SQL pattern predicates (`LIKE` / `ILIKE` / `IS NULL` / `!=` / `= ANY`) -/
+
+def matchLikeChars : List Char → List Char → Bool
+  | [], [] => true
+  | '%' :: ps, cs =>
+    matchLikeChars ps cs ||
+      match cs with
+      | [] => false
+      | _ :: rest => matchLikeChars ('%' :: ps) rest
+  | '_' :: ps, _ :: rest => matchLikeChars ps rest
+  | p :: ps, c :: rest => p == c && matchLikeChars ps rest
+  | _, _ => false
+
+/-- SQL `LIKE` pattern match (`%` matches any substring, `_` matches any single character). -/
+def sqlLike (text pat : String) : Bool :=
+  matchLikeChars pat.toList text.toList
+
+/-- Case-insensitive SQL `ILIKE` pattern match. -/
+def sqlILike (text pat : String) : Bool :=
+  sqlLike text.toLower pat.toLower
+
+namespace Pred
+
+def isNull {V A : Type} (proj : V → Option A) : V → Bool := fun v => (proj v).isNone
+def isNotNull {V A : Type} (proj : V → Option A) : V → Bool := fun v => (proj v).isSome
+def eq {V A : Type} [BEq A] (proj : V → A) (a : A) : V → Bool := fun v => proj v == a
+def ne {V A : Type} [BEq A] (proj : V → A) (a : A) : V → Bool := fun v => proj v != a
+def lt {V A : Type} [Ord A] (proj : V → A) (a : A) : V → Bool := fun v => Ord.compare (proj v) a == .lt
+def le {V A : Type} [Ord A] (proj : V → A) (a : A) : V → Bool := fun v => Ord.compare (proj v) a != .gt
+def gt {V A : Type} [Ord A] (proj : V → A) (a : A) : V → Bool := fun v => Ord.compare (proj v) a == .gt
+def ge {V A : Type} [Ord A] (proj : V → A) (a : A) : V → Bool := fun v => Ord.compare (proj v) a != .lt
+def anyOf {V A : Type} [BEq A] (proj : V → A) (vals : List A) : V → Bool :=
+  fun v => vals.contains (proj v)
+def like {V : Type} (proj : V → String) (pat : String) : V → Bool :=
+  fun v => sqlLike (proj v) pat
+def ilike {V : Type} (proj : V → String) (pat : String) : V → Bool :=
+  fun v => sqlILike (proj v) pat
+def andP {V : Type} (p q : V → Bool) : V → Bool := fun v => p v && q v
+def orP {V : Type} (p q : V → Bool) : V → Bool := fun v => p v || q v
+def notP {V : Type} (p : V → Bool) : V → Bool := fun v => !(p v)
+
+end Pred
+
+/-! ## Typed finite map `TableMap` (unique primary keys by construction) -/
+
+/-- A typed finite map representing one database table with primary key `K` and row `V`.
+Primary-key uniqueness (`nodup`) holds by construction. -/
+structure TableMap (K V : Type) where
+  entries : List (K × V)
+  nodup : (entries.map Prod.fst).Nodup
+
+namespace TableMap
+
+variable {K V : Type}
+
+@[ext] theorem ext {m₁ m₂ : TableMap K V} (h : m₁.entries = m₂.entries) : m₁ = m₂ := by
+  cases m₁; cases m₂; simp_all
+
+instance [DecidableEq K] [DecidableEq V] : DecidableEq (TableMap K V) :=
+  fun a b =>
+    if h : a.entries = b.entries then isTrue (ext h)
+    else isFalse fun heq => h (congrArg entries heq)
+
+instance [Repr K] [Repr V] : Repr (TableMap K V) where
+  reprPrec m p := Repr.addAppParen ("TableMap " ++ reprArg m.entries) p
+
+def empty : TableMap K V := ⟨[], List.nodup_nil⟩
+
+instance : EmptyCollection (TableMap K V) := ⟨empty⟩
+instance : Inhabited (TableMap K V) := ⟨empty⟩
+
+def size (m : TableMap K V) : Nat := m.entries.length
+def keys (m : TableMap K V) : List K := m.entries.map Prod.fst
+def rows (m : TableMap K V) : List V := m.entries.map Prod.snd
+
+def get [BEq K] (m : TableMap K V) (k : K) : Option V :=
+  (m.entries.find? (fun kv => kv.1 == k)).map Prod.snd
+
+def contains [BEq K] (m : TableMap K V) (k : K) : Bool :=
+  (m.get k).isSome
+
+def getMany [BEq K] (m : TableMap K V) (ks : List K) : List V :=
+  ks.filterMap m.get
+
+theorem nodup_filter {l : List (K × V)} (h : (l.map Prod.fst).Nodup)
+    (p : K × V → Bool) : ((l.filter p).map Prod.fst).Nodup :=
+  h.sublist (List.filter_sublist.map Prod.fst)
+
+def delete [BEq K] (m : TableMap K V) (k : K) : TableMap K V where
+  entries := m.entries.filter (fun kv => !(kv.1 == k))
+  nodup := nodup_filter m.nodup _
+
+def deleteReturning [BEq K] (m : TableMap K V) (k : K) : Option V × TableMap K V :=
+  (m.get k, m.delete k)
+
+theorem not_mem_delete_keys [BEq K] [LawfulBEq K] (m : TableMap K V) (k : K) :
+    k ∉ (m.delete k).entries.map Prod.fst := by
+  intro hmem
+  rcases List.mem_map.mp hmem with ⟨⟨k', v⟩, hfilt, rfl⟩
+  simp [delete] at hfilt
+
+def upsert [BEq K] [LawfulBEq K] (m : TableMap K V) (k : K) (v : V) : TableMap K V where
+  entries := (k, v) :: (m.delete k).entries
+  nodup := by
+    simp only [List.map_cons, List.nodup_cons]
+    exact ⟨not_mem_delete_keys m k, (m.delete k).nodup⟩
+
+/-- Build a `TableMap` from key-value pairs; later entries overwrite earlier ones of the same key. -/
+def ofList [BEq K] [LawfulBEq K] (kvs : List (K × V)) : TableMap K V :=
+  kvs.foldl (fun acc kv => acc.upsert kv.1 kv.2) empty
+
+/-- `INSERT ... ON CONFLICT DO NOTHING`: inserts when absent and returns whether a row was added. -/
+def insert [BEq K] [LawfulBEq K] (m : TableMap K V) (k : K) (v : V) : Bool × TableMap K V :=
+  if m.contains k then (false, m) else (true, m.upsert k v)
+
+/-- `UPDATE ... WHERE pk = $1 RETURNING *`. -/
+def updateReturning [BEq K] [LawfulBEq K] (m : TableMap K V) (k : K) (f : V → V) :
+    Option V × TableMap K V :=
+  match m.get k with
+  | none => (none, m)
+  | some v =>
+    let v' := f v
+    (some v', m.upsert k v')
+
+def update [BEq K] [LawfulBEq K] (m : TableMap K V) (k : K) (f : V → V) : Bool × TableMap K V :=
+  let (r, m') := m.updateReturning k f
+  (r.isSome, m')
+
+theorem map_fst_updateEntries (l : List (K × V)) (p : V → Bool) (f : V → V) :
+    (l.map fun kv => if p kv.2 then (kv.1, f kv.2) else kv).map Prod.fst = l.map Prod.fst := by
+  induction l with
+  | nil => rfl
+  | cons kv rest ih =>
+    simp only [List.map_cons]
+    split <;> simp [ih]
+
+/-- Bulk `UPDATE ... WHERE p RETURNING *` (partial-column or full-row update). -/
+def updateWhere (m : TableMap K V) (p : V → Bool) (f : V → V) : List V × TableMap K V :=
+  let updated := (m.entries.filter (fun kv => p kv.2)).map (fun kv => f kv.2)
+  let entries' := m.entries.map fun kv => if p kv.2 then (kv.1, f kv.2) else kv
+  (updated, ⟨entries', (map_fst_updateEntries m.entries p f) ▸ m.nodup⟩)
+
+/-- Bulk `DELETE ... WHERE p RETURNING *`. -/
+def deleteWhere (m : TableMap K V) (p : V → Bool) : List V × TableMap K V :=
+  let removed := (m.entries.filter (fun kv => p kv.2)).map Prod.snd
+  let kept : TableMap K V := ⟨m.entries.filter (fun kv => !(p kv.2)), nodup_filter m.nodup _⟩
+  (removed, kept)
+
+def countWhere (m : TableMap K V) (p : V → Bool) : Nat :=
+  (m.entries.filter (fun kv => p kv.2)).length
+
+def existsWhere (m : TableMap K V) (p : V → Bool) : Bool :=
+  m.entries.any (fun kv => p kv.2)
+
+def filter (m : TableMap K V) (p : V → Bool) : List V :=
+  (m.entries.filter (fun kv => p kv.2)).map Prod.snd
+
+/-- `SELECT ... WHERE proj = ANY($1::type[])`. -/
+def whereIn {A : Type} [BEq A] (m : TableMap K V) (proj : V → A) (vals : List A) : List V :=
+  m.filter (Pred.anyOf proj vals)
+
+/-- `SELECT ... WHERE p ORDER BY cmp LIMIT limit` (ordering decoupled from `IN` / `= ANY`). -/
+def scanInOrder (m : TableMap K V) (p : V → Bool) (cmp : V → V → Bool) (limit : Nat) : List V :=
+  ((m.filter p).mergeSort cmp).take limit
+
+/-- Tuple keyset pagination: `SELECT ... WHERE p AND (after? → past cursor) ORDER BY cmp LIMIT limit`. -/
+def scanKeyset {C : Type} (m : TableMap K V) (p : V → Bool) (cmp : V → V → Bool)
+    (after? : Option C) (past : C → V → Bool) (limit : Nat) : List V :=
+  let pred v := p v && match after? with | none => true | some c => past c v
+  m.scanInOrder pred cmp limit
+
+/-- `SELECT ... WHERE p ORDER BY cmp LIMIT limit FOR UPDATE SKIP LOCKED`. -/
+def forUpdateSkipLocked (m : TableMap K V) (p : V → Bool) (cmp : V → V → Bool)
+    (limit : Nat) : List V :=
+  m.scanInOrder p cmp limit
+
+def sumWhere (m : TableMap K V) (p : V → Bool) (f : V → Int64) : Int64 :=
+  (m.filter p).foldl (fun acc v => acc + f v) 0
+
+def minWhere (m : TableMap K V) (p : V → Bool) (f : V → Int64) : Option Int64 :=
+  (m.filter p).foldl (fun acc v =>
+    let x := f v
+    match acc with
+    | none => some x
+    | some cur => some (if x < cur then x else cur)) none
+
+def maxWhere (m : TableMap K V) (p : V → Bool) (f : V → Int64) : Option Int64 :=
+  (m.filter p).foldl (fun acc v =>
+    let x := f v
+    match acc with
+    | none => some x
+    | some cur => some (if cur < x then x else cur)) none
+
+/-- Exact rational aggregate (`(sum, count)`), avoiding floating-point nondeterminism. -/
+def avgWhere (m : TableMap K V) (p : V → Bool) (f : V → Int64) : Option (Int64 × Nat) :=
+  let xs := m.filter p
+  if xs.isEmpty then none
+  else some (xs.foldl (fun acc v => acc + f v) 0, xs.length)
+
+/-! ### `@[simp]` and relational lemmas for `TableMap` -/
+
+theorem find?_eq_some_iff_mem [BEq K] [LawfulBEq K] {l : List (K × V)}
+    (hnd : (l.map Prod.fst).Nodup) {k : K} {v : V} :
+    (l.find? (fun kv => kv.1 == k)).map Prod.snd = some v ↔ (k, v) ∈ l := by
+  induction l with
+  | nil => simp
+  | cons kv rest ih =>
+    simp only [List.map_cons, List.nodup_cons] at hnd
+    rcases kv with ⟨k', v'⟩
+    simp only [List.find?_cons]
+    by_cases hk : k' = k
+    · subst hk
+      simp only [beq_self_eq_true, Option.map_some, Option.some.injEq, List.mem_cons,
+        Prod.mk.injEq, true_and]
+      constructor
+      · intro h; exact Or.inl h.symm
+      · intro h
+        rcases h with rfl | hmem
+        · rfl
+        · exfalso; exact hnd.1 (List.mem_map.mpr ⟨(k', v), hmem, rfl⟩)
+    · have hne : (k' == k) = false := beq_eq_false_iff_ne.mpr hk
+      simp only [hne, List.mem_cons, Prod.mk.injEq, Ne.symm hk, false_and, false_or]
+      exact ih hnd.2
+
+theorem get_some_iff_mem [BEq K] [LawfulBEq K] (m : TableMap K V) (k : K) (v : V) :
+    m.get k = some v ↔ (k, v) ∈ m.entries :=
+  find?_eq_some_iff_mem m.nodup
+
+@[simp] theorem get_empty [BEq K] (k : K) : (TableMap.empty : TableMap K V).get k = none := rfl
+@[simp] theorem contains_empty [BEq K] (k : K) : (TableMap.empty : TableMap K V).contains k = false := rfl
+@[simp] theorem countWhere_empty (p : V → Bool) : (TableMap.empty : TableMap K V).countWhere p = 0 := rfl
+@[simp] theorem existsWhere_empty (p : V → Bool) : (TableMap.empty : TableMap K V).existsWhere p = false := rfl
+@[simp] theorem size_empty : (TableMap.empty : TableMap K V).size = 0 := rfl
+
+theorem contains_eq_isSome [BEq K] (m : TableMap K V) (k : K) :
+    m.contains k = (m.get k).isSome := rfl
+
+theorem contains_iff_exists_get [BEq K] (m : TableMap K V) (k : K) :
+    m.contains k = true ↔ ∃ v, m.get k = some v := by
+  simp [contains, Option.isSome_iff_exists]
+
+theorem get_eq_of_eq_mem [BEq K] [LawfulBEq K] {m₁ m₂ : TableMap K V} {k : K}
+    (h : ∀ v, (k, v) ∈ m₁.entries ↔ (k, v) ∈ m₂.entries) : m₁.get k = m₂.get k := by
+  cases hg : m₁.get k with
+  | none =>
+    cases hg2 : m₂.get k with
+    | none => rfl
+    | some v =>
+      have := (h v).mpr ((get_some_iff_mem m₂ k v).mp hg2)
+      have := (get_some_iff_mem m₁ k v).mpr this
+      rw [hg] at this; cases this
+  | some v =>
+    have := (h v).mp ((get_some_iff_mem m₁ k v).mp hg)
+    exact ((get_some_iff_mem m₂ k v).mpr this).symm
+
+@[simp] theorem get_delete [BEq K] [LawfulBEq K] (m : TableMap K V) (k k' : K) :
+    (m.delete k).get k' = if k' == k then none else m.get k' := by
+  by_cases hk : k' = k
+  · subst hk
+    simp only [beq_self_eq_true, ↓reduceIte]
+    cases hg : (m.delete k').get k' with
+    | none => rfl
+    | some v =>
+      have hmem := (get_some_iff_mem (m.delete k') k' v).mp hg
+      simp [delete] at hmem
+  · have hne : (k' == k) = false := beq_eq_false_iff_ne.mpr hk
+    simp only [hne, Bool.false_eq_true, ↓reduceIte]
+    apply get_eq_of_eq_mem
+    intro v
+    simp [delete, hk]
+
+@[simp] theorem contains_delete [BEq K] [LawfulBEq K] (m : TableMap K V) (k k' : K) :
+    (m.delete k).contains k' = (k' != k && m.contains k') := by
+  simp only [contains, get_delete, bne]
+  cases k' == k <;> simp
+
+@[simp] theorem get_deleteReturning_fst [BEq K] (m : TableMap K V) (k : K) :
+    (m.deleteReturning k).1 = m.get k := rfl
+
+@[simp] theorem get_deleteReturning_snd [BEq K] [LawfulBEq K] (m : TableMap K V) (k k' : K) :
+    (m.deleteReturning k).2.get k' = if k' == k then none else m.get k' :=
+  get_delete m k k'
+
+@[simp] theorem contains_deleteReturning_snd [BEq K] [LawfulBEq K] (m : TableMap K V) (k k' : K) :
+    (m.deleteReturning k).2.contains k' = (k' != k && m.contains k') :=
+  contains_delete m k k'
+
+@[simp] theorem get_upsert [BEq K] [LawfulBEq K] (m : TableMap K V) (k k' : K) (v : V) :
+    (m.upsert k v).get k' = if k' == k then some v else m.get k' := by
+  by_cases hk : k' = k
+  · subst hk
+    simp only [beq_self_eq_true, ↓reduceIte]
+    exact (get_some_iff_mem (m.upsert k' v) k' v).mpr (by simp [upsert])
+  · have hne : (k' == k) = false := beq_eq_false_iff_ne.mpr hk
+    simp only [hne, Bool.false_eq_true, ↓reduceIte]
+    apply get_eq_of_eq_mem
+    intro v'
+    simp [upsert, delete, hk]
+
+@[simp] theorem contains_upsert [BEq K] [LawfulBEq K] (m : TableMap K V) (k k' : K) (v : V) :
+    (m.upsert k v).contains k' = (k' == k || m.contains k') := by
+  simp only [contains, get_upsert]
+  cases k' == k <;> simp
+
+@[simp] theorem get_insert_snd [BEq K] [LawfulBEq K] (m : TableMap K V) (k k' : K) (v : V) :
+    (m.insert k v).2.get k' =
+      if m.contains k then m.get k' else if k' == k then some v else m.get k' := by
+  unfold insert
+  cases hc : m.contains k <;> simp
+
+@[simp] theorem contains_insert_snd [BEq K] [LawfulBEq K] (m : TableMap K V) (k k' : K) (v : V) :
+    (m.insert k v).2.contains k' = (k' == k || m.contains k') := by
+  unfold insert
+  cases hc : m.contains k with
+  | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte, contains_upsert]
+  | true =>
+    simp only [↓reduceIte]
+    by_cases hk : k' = k
+    · subst hk; simpa [contains] using hc
+    · simp [beq_eq_false_iff_ne.mpr hk]
+
+@[simp] theorem get_updateReturning_snd [BEq K] [LawfulBEq K] (m : TableMap K V) (k k' : K)
+    (f : V → V) :
+    (m.updateReturning k f).2.get k' = if k' == k then (m.get k).map f else m.get k' := by
+  unfold updateReturning
+  cases hg : m.get k with
+  | none =>
+    by_cases hk : k' = k
+    · subst hk; simp [hg]
+    · simp [beq_eq_false_iff_ne.mpr hk]
+  | some v =>
+    simp
+
+@[simp] theorem contains_updateReturning_snd [BEq K] [LawfulBEq K] (m : TableMap K V) (k k' : K)
+    (f : V → V) :
+    (m.updateReturning k f).2.contains k' = m.contains k' := by
+  simp only [contains, get_updateReturning_snd]
+  by_cases hk : k' = k
+  · subst hk; simp
+  · simp [beq_eq_false_iff_ne.mpr hk]
+
+@[simp] theorem get_update_snd [BEq K] [LawfulBEq K] (m : TableMap K V) (k k' : K) (f : V → V) :
+    (m.update k f).2.get k' = if k' == k then (m.get k).map f else m.get k' :=
+  get_updateReturning_snd m k k' f
+
+@[simp] theorem contains_update_snd [BEq K] [LawfulBEq K] (m : TableMap K V) (k k' : K) (f : V → V) :
+    (m.update k f).2.contains k' = m.contains k' :=
+  contains_updateReturning_snd m k k' f
+
+@[simp] theorem get_deleteWhere_snd [BEq K] [LawfulBEq K] (m : TableMap K V) (p : V → Bool) (k : K) :
+    (m.deleteWhere p).2.get k = (m.get k).bind fun v => if p v then none else some v := by
+  cases hg : m.get k with
+  | none =>
+    simp only [Option.bind_none]
+    cases hg2 : (m.deleteWhere p).2.get k with
+    | none => rfl
+    | some v =>
+      have hmem := (get_some_iff_mem (m.deleteWhere p).2 k v).mp hg2
+      simp only [deleteWhere, List.mem_filter] at hmem
+      have := (get_some_iff_mem m k v).mpr hmem.1
+      rw [hg] at this; cases this
+  | some v =>
+    simp only [Option.bind_some]
+    have hmem := (get_some_iff_mem m k v).mp hg
+    by_cases hp : p v = true
+    · simp only [hp, ↓reduceIte]
+      cases hg2 : (m.deleteWhere p).2.get k with
+      | none => rfl
+      | some v' =>
+        have hmem' := (get_some_iff_mem (m.deleteWhere p).2 k v').mp hg2
+        simp only [deleteWhere, List.mem_filter, Bool.not_eq_true'] at hmem'
+        have hv : v' = v := by
+          have := (get_some_iff_mem m k v').mpr hmem'.1
+          rw [hg] at this; exact (Option.some.inj this).symm
+        subst hv
+        rw [hp] at hmem'; cases hmem'.2
+    · simp only [hp]
+      have hpf : p v = false := Bool.eq_false_iff.mpr hp
+      exact (get_some_iff_mem (m.deleteWhere p).2 k v).mpr
+        (by simp [deleteWhere, hmem, hpf])
+
+@[simp] theorem get_updateWhere_snd [BEq K] [LawfulBEq K] (m : TableMap K V) (p : V → Bool)
+    (f : V → V) (k : K) :
+    (m.updateWhere p f).2.get k = (m.get k).map fun v => if p v then f v else v := by
+  cases hg : m.get k with
+  | none =>
+    simp only [Option.map_none]
+    cases hg2 : (m.updateWhere p f).2.get k with
+    | none => rfl
+    | some v' =>
+      have hmem := (get_some_iff_mem (m.updateWhere p f).2 k v').mp hg2
+      simp only [updateWhere, List.mem_map] at hmem
+      rcases hmem with ⟨⟨k₀, v₀⟩, hm₀, heq⟩
+      by_cases hp0 : p v₀ = true
+      · simp only [hp0, ↓reduceIte, Prod.mk.injEq] at heq
+        rcases heq with ⟨hk0, _⟩
+        subst hk0
+        have := (get_some_iff_mem m k₀ v₀).mpr hm₀; rw [hg] at this; cases this
+      · have hpf : p v₀ = false := Bool.eq_false_iff.mpr hp0
+        simp only [hpf, Bool.false_eq_true, ↓reduceIte, Prod.mk.injEq] at heq
+        rcases heq with ⟨hk0, _⟩
+        subst hk0
+        have := (get_some_iff_mem m k₀ v₀).mpr hm₀; rw [hg] at this; cases this
+  | some v =>
+    simp only [Option.map_some]
+    have hmem := (get_some_iff_mem m k v).mp hg
+    apply (get_some_iff_mem (m.updateWhere p f).2 k _).mpr
+    simp only [updateWhere, List.mem_map]
+    refine ⟨(k, v), hmem, ?_⟩
+    split <;> rfl
+
+@[simp] theorem contains_updateWhere_snd [BEq K] [LawfulBEq K] (m : TableMap K V) (p : V → Bool)
+    (f : V → V) (k : K) :
+    (m.updateWhere p f).2.contains k = m.contains k := by
+  simp [contains, get_updateWhere_snd]
+
+theorem existsWhere_iff [BEq K] [LawfulBEq K] (m : TableMap K V) (p : V → Bool) :
+    m.existsWhere p = true ↔ ∃ k v, m.get k = some v ∧ p v = true := by
+  simp only [existsWhere, List.any_eq_true, Prod.exists, get_some_iff_mem]
+
+theorem get_insert_mem [BEq K] [LawfulBEq K] {m : TableMap K V} {k k' : K} {v r : V}
+    (h : (m.insert k v).2.get k' = some r) : (k' = k ∧ r = v) ∨ m.get k' = some r := by
+  rw [get_insert_snd] at h
+  cases hc : m.contains k
+  · simp only [hc, Bool.false_eq_true, ↓reduceIte] at h
+    by_cases hk : k' = k
+    · subst hk; simp only [beq_self_eq_true, ↓reduceIte, Option.some.injEq] at h
+      exact Or.inl ⟨rfl, h.symm⟩
+    · simp only [beq_eq_false_iff_ne.mpr hk, Bool.false_eq_true, ↓reduceIte] at h
+      exact Or.inr h
+  · simp only [hc, ↓reduceIte] at h; exact Or.inr h
+
+theorem get_deleteReturning_mem [BEq K] [LawfulBEq K] {m : TableMap K V} {k k' : K} {r : V}
+    (h : (m.deleteReturning k).2.get k' = some r) : m.get k' = some r := by
+  rw [get_deleteReturning_snd] at h
+  by_cases hk : k' = k
+  · subst hk; simp at h
+  · simpa [beq_eq_false_iff_ne.mpr hk] using h
+
+theorem get_deleteWhere_mem [BEq K] [LawfulBEq K] {m : TableMap K V} {p : V → Bool} {k : K} {r : V}
+    (h : (m.deleteWhere p).2.get k = some r) : m.get k = some r ∧ p r = false := by
+  rw [get_deleteWhere_snd] at h
+  cases hg : m.get k with
+  | none => simp [hg] at h
+  | some v =>
+    simp only [hg, Option.bind_some] at h
+    cases hp : p v
+    · simp only [hp, Bool.false_eq_true, ↓reduceIte, Option.some.injEq] at h
+      subst h; exact ⟨rfl, hp⟩
+    · simp only [hp, ↓reduceIte] at h; cases h
+
+theorem get_updateWhere_mem [BEq K] [LawfulBEq K] {m : TableMap K V} {p : V → Bool}
+    {f : V → V} {k : K} {r : V} (h : (m.updateWhere p f).2.get k = some r) :
+    ∃ v, m.get k = some v ∧ r = if p v then f v else v := by
+  rw [get_updateWhere_snd] at h
+  cases hg : m.get k with
+  | none => simp [hg] at h
+  | some v =>
+    simp only [hg, Option.map_some, Option.some.injEq] at h
+    exact ⟨v, rfl, h.symm⟩
+
+/-! ### Cardinality (`countWhere`) monotonicity & bound lemmas -/
+
+theorem length_filter_filter_le {α : Type} (l : List α) (p q : α → Bool) :
+    ((l.filter q).filter p).length ≤ (l.filter p).length := by
+  induction l with
+  | nil => simp
+  | cons a rest ih =>
+    simp only [List.filter_cons]
+    cases hq : q a <;> cases hp : p a <;> simp_all <;> omega
+
+theorem countWhere_delete_le [BEq K] (m : TableMap K V) (k : K) (p : V → Bool) :
+    (m.delete k).countWhere p ≤ m.countWhere p :=
+  length_filter_filter_le m.entries _ _
+
+theorem countWhere_deleteReturning_le [BEq K] (m : TableMap K V) (k : K) (p : V → Bool) :
+    (m.deleteReturning k).2.countWhere p ≤ m.countWhere p :=
+  countWhere_delete_le m k p
+
+theorem countWhere_deleteWhere_le (m : TableMap K V) (q p : V → Bool) :
+    (m.deleteWhere q).2.countWhere p ≤ m.countWhere p :=
+  length_filter_filter_le m.entries _ _
+
+theorem countWhere_upsert_le [BEq K] [LawfulBEq K] (m : TableMap K V) (k : K) (v : V)
+    (p : V → Bool) :
+    (m.upsert k v).countWhere p ≤ m.countWhere p + if p v then 1 else 0 := by
+  have hdel := countWhere_delete_le m k p
+  simp only [countWhere, upsert, List.filter_cons] at hdel ⊢
+  cases hp : p v <;> simp_all <;> omega
+
+theorem countWhere_insert_le [BEq K] [LawfulBEq K] (m : TableMap K V) (k : K) (v : V)
+    (p : V → Bool) :
+    (m.insert k v).2.countWhere p ≤ m.countWhere p + if p v then 1 else 0 := by
+  unfold insert
+  cases m.contains k with
+  | true => simp
+  | false => exact countWhere_upsert_le m k v p
+
+private theorem length_filter_delete_lt [BEq K] [LawfulBEq K] (l : List (K × V))
+    (k : K) (v : V) (p : V → Bool) (hmem : (k, v) ∈ l) (hpv : p v = true) :
+    ((l.filter (fun x => !(x.1 == k))).filter (fun x => p x.2)).length + 1 ≤
+      (l.filter (fun x => p x.2)).length := by
+  induction l with
+  | nil => cases hmem
+  | cons kv rest ih =>
+    rcases List.mem_cons.mp hmem with rfl | hm
+    · simp only [List.filter_cons, beq_self_eq_true, Bool.not_true, Bool.false_eq_true,
+        ↓reduceIte, hpv, List.length_cons]
+      have := length_filter_filter_le rest (fun x => p x.2) (fun x => !(x.1 == k))
+      omega
+    · have hih := ih hm
+      simp only [List.filter_cons] at hih ⊢
+      cases hq : (kv.1 == k) <;> cases hp : p kv.2 <;> simp_all <;> omega
+
+theorem countWhere_updateReturning_le [BEq K] [LawfulBEq K] (m : TableMap K V) (k : K)
+    (f : V → V) (p : V → Bool) (hpres : ∀ v, p (f v) = true → p v = true) :
+    (m.updateReturning k f).2.countWhere p ≤ m.countWhere p := by
+  unfold updateReturning
+  cases hg : m.get k with
+  | none => exact Nat.le_refl _
+  | some v =>
+    dsimp only
+    cases hpf : p (f v) with
+    | false =>
+      have := countWhere_upsert_le m k (f v) p
+      simpa [hpf] using this
+    | true =>
+      have hpv : p v = true := hpres v hpf
+      have hmem : (k, v) ∈ m.entries := (get_some_iff_mem m k v).mp hg
+      have hlt := length_filter_delete_lt m.entries k v p hmem hpv
+      simp only [countWhere, upsert, delete, List.filter_cons, hpf]
+      exact hlt
+
+theorem countWhere_update_le [BEq K] [LawfulBEq K] (m : TableMap K V) (k : K)
+    (f : V → V) (p : V → Bool) (hpres : ∀ v, p (f v) = true → p v = true) :
+    (m.update k f).2.countWhere p ≤ m.countWhere p :=
+  countWhere_updateReturning_le m k f p hpres
+
+private theorem length_filter_map_update_le (l : List (K × V)) (q : V → Bool) (f : V → V)
+    (p : V → Bool) (hpres : ∀ v, q v = true → p (f v) = true → p v = true) :
+    ((l.map fun kv => if q kv.2 then (kv.1, f kv.2) else kv).filter (fun kv => p kv.2)).length ≤
+      (l.filter (fun kv => p kv.2)).length := by
+  induction l with
+  | nil => simp
+  | cons kv rest ih =>
+    simp only [List.map_cons]
+    cases hq : q kv.2 with
+    | false =>
+      simp only [Bool.false_eq_true, ↓reduceIte, List.filter_cons]
+      cases hp : p kv.2 <;> simp_all <;> omega
+    | true =>
+      simp only [↓reduceIte, List.filter_cons]
+      cases hpf : p (f kv.2) with
+      | false =>
+        simp only [Bool.false_eq_true, ↓reduceIte]
+        cases hp : p kv.2 <;> simp_all <;> omega
+      | true =>
+        have hpv := hpres kv.2 hq hpf
+        simp only [↓reduceIte, hpv, List.length_cons]
+        omega
+
+theorem countWhere_updateWhere_le (m : TableMap K V) (q : V → Bool) (f : V → V)
+    (p : V → Bool) (hpres : ∀ v, q v = true → p (f v) = true → p v = true) :
+    (m.updateWhere q f).2.countWhere p ≤ m.countWhere p :=
+  length_filter_map_update_le m.entries q f p hpres
+
+end TableMap
+
+/-! ## Concrete `TableRef` (Lens) & disjoint-table framing -/
+
+/-- Lens from a concrete application `Db` structure to one typed `TableMap K V` field.
+`lanes_data schema` generates one `TableRef` per table with definitional `rfl` laws. -/
+structure TableRef (Db K V : Type) where
+  name : String
+  getMap : Db → TableMap K V
+  setMap : Db → TableMap K V → Db
+  get_set : ∀ db m, getMap (setMap db m) = m
+  set_get : ∀ db, setMap db (getMap db) = db
+  set_set : ∀ db m₁ m₂, setMap (setMap db m₁) m₂ = setMap db m₂
+
+attribute [simp] TableRef.get_set TableRef.set_get TableRef.set_set
+
+namespace TableRef
+
+/-- Two table lenses address disjoint fields of `Db`. -/
+def Disjoint {Db K₁ V₁ K₂ V₂ : Type}
+    (t₁ : TableRef Db K₁ V₁) (t₂ : TableRef Db K₂ V₂) : Prop :=
+  ∀ db m, t₁.getMap (t₂.setMap db m) = t₁.getMap db
+
+theorem get_set_other {Db K₁ V₁ K₂ V₂ : Type}
+    {t₁ : TableRef Db K₁ V₁} {t₂ : TableRef Db K₂ V₂}
+    (hd : Disjoint t₁ t₂) (db : Db) (m : TableMap K₂ V₂) :
+    t₁.getMap (t₂.setMap db m) = t₁.getMap db :=
+  hd db m
+
+end TableRef
+
+end Lanes.Db

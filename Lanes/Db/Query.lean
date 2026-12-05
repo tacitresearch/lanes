@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Db.Basic
+public import Lanes.Db.TableMap
 
 /-!
 # The query subset, and what each operation means
@@ -119,6 +120,7 @@ def run (rows : List Row) : List Row :=
 
 def valid : Bool :=
   s.table.valid && s.limit ≤ limit_max && s.index.all (s.table.indexes.contains ·)
+    && s.columns.all s.table.required
     && s.eq.length ≤ s.columns.length
     && ((s.lower.isNone && s.upper.isNone) || s.eq.length < s.columns.length)
     && s.mem.all (fun (n, vs) => s.table.named n && s.table.required n && vs.length ≤ in_max)
@@ -220,5 +222,270 @@ def Op.apply (o : Op) (db : Db) : Except String (o.Ret × Db) :=
     let (ret, rows) := o.onRows (db.rows o.table.name)
     .ok (ret, if o.writes then db.setRows o.table.name rows else db)
   else .error s!"an operation on {o.table.name} that the schema does not admit"
+
+/-! ## Rich v0.1 SQL IR (`SqlCond`, `KeysetBound`, `RichScan`, `SqlOp`) -/
+
+/-- Rich column condition for v0.1 SQL compilation (`IS NULL`, `IS NOT NULL`, `!=`, `LIKE`,
+`ILIKE`, `= ANY($1::type[])`, and ordered comparisons). -/
+inductive SqlCond where
+  | eq (v : Value)
+  | ne (v : Value)
+  | gt (v : Value)
+  | ge (v : Value)
+  | lt (v : Value)
+  | le (v : Value)
+  | isNull
+  | isNotNull
+  | like (pat : String)
+  | ilike (pat : String)
+  | anyOf (vs : List Value)
+  deriving DecidableEq, Repr, Hashable
+
+def SqlCond.ofCond : Cond → SqlCond
+  | .eq v => .eq v
+  | .gt v => .gt v
+  | .ge v => .ge v
+  | .lt v => .lt v
+  | .le v => .le v
+  | .mem vs => .anyOf vs
+
+def SqlCond.values : SqlCond → List Value
+  | .eq v | .ne v | .gt v | .ge v | .lt v | .le v => [v]
+  | .isNull | .isNotNull => []
+  | .like p | .ilike p => [.text p]
+  | .anyOf vs => vs
+
+def SqlCond.holds (c : SqlCond) (x : Value) : Bool :=
+  match c with
+  | .isNull => x == .null
+  | .isNotNull => x != .null
+  | .eq v => x != .null && x.compare v == .eq
+  | .ne v => x != .null && x.compare v != .eq
+  | .gt v => x != .null && x.compare v == .gt
+  | .ge v => x != .null && x.compare v != .lt
+  | .lt v => x != .null && x.compare v == .lt
+  | .le v => x != .null && x.compare v != .gt
+  | .like pat => match x with | .text s => sqlLike s pat | _ => false
+  | .ilike pat => match x with | .text s => sqlILike s pat | _ => false
+  | .anyOf vs => x != .null && vs.any fun v => x.compare v == .eq
+
+/-- Tuple keyset cursor bound: `(c1, c2, …) > ($1, $2, …)` (or `<`, `>=`, `<=`). -/
+structure KeysetBound where
+  columns : List Nat
+  values : Row
+  order : Order := .asc
+  inclusive : Bool := false
+  deriving DecidableEq, Repr, Hashable
+
+def KeysetBound.holds (kb : KeysetBound) (r : Row) : Bool :=
+  let lhs := kb.columns.map (r.getD · .null)
+  let ord := compareRows lhs kb.values
+  match kb.order, kb.inclusive with
+  | .asc, false => ord == .gt
+  | .asc, true => ord != .lt
+  | .desc, false => ord == .lt
+  | .desc, true => ord != .gt
+
+/-- One `ORDER BY` column with its direction, independent of `IN` / `= ANY` filters. -/
+structure OrderSpec where
+  column : Nat
+  order : Order := .asc
+  deriving DecidableEq, Repr, Hashable
+
+/-- Rich v0.1 scan descriptor with arbitrary `SqlCond`s, tuple keyset pagination, explicit
+`orderBy` decoupled from `= ANY`, and `FOR UPDATE SKIP LOCKED`. -/
+structure RichScan where
+  table : Table
+  conds : List (Nat × SqlCond) := []
+  keyset : Option KeysetBound := none
+  orderBy : List OrderSpec := []
+  limit : Nat := Scan.limit_max
+  forUpdate : Bool := false
+  skipLocked : Bool := false
+  deriving DecidableEq, Repr, Hashable
+
+namespace RichScan
+
+def «matches» (s : RichScan) (r : Row) : Bool :=
+  s.conds.all (fun (n, c) => c.holds (r.getD n .null))
+    && s.keyset.all (·.holds r)
+
+def compareBy (specs : List OrderSpec) (t : Table) (a b : Row) : Ordering :=
+  let rec go : List OrderSpec → Ordering
+    | [] => compareRows (t.keyOf a) (t.keyOf b)
+    | sp :: rest =>
+      let c := Value.compare (a.getD sp.column .null) (b.getD sp.column .null)
+      let dir := match sp.order with
+        | .asc => c
+        | .desc => match c with | .lt => .gt | .gt => .lt | .eq => .eq
+      dir.then (go rest)
+  go specs
+
+def before (s : RichScan) (a b : Row) : Bool :=
+  compareBy s.orderBy s.table a b != .gt
+
+def run (s : RichScan) (rows : List Row) : List Row :=
+  ((rows.filter s.matches).mergeSort s.before).take s.limit
+
+def valid (s : RichScan) : Bool :=
+  s.table.valid && s.limit ≤ Scan.limit_max
+    && (!s.skipLocked || s.forUpdate)
+    && s.orderBy.all (fun sp => sp.column < s.table.columns.length)
+    && s.keyset.all (fun kb =>
+      !kb.columns.isEmpty && kb.columns.length == kb.values.length
+        && (kb.columns.zip kb.values).all fun (n, v) =>
+          v != .null && s.table.columns[n]?.any (·.admits v))
+    && s.conds.all (fun (n, c) =>
+      n < s.table.columns.length &&
+      match c with
+      | .isNull | .isNotNull => true
+      | .like p | .ilike p =>
+        !p.toList.contains '\x00' && s.table.columns[n]?.any (·.ty == .text)
+      | .anyOf vs =>
+        vs.length ≤ Scan.in_max && vs.all fun v => v != .null && s.table.columns[n]?.any (·.admits v)
+      | _ => c.values.all fun v => v != .null && s.table.columns[n]?.any (·.admits v))
+    && ((s.conds.flatMap fun (_, c) => c.values).map Value.wireBytes).sum
+        + (s.keyset.map fun kb => (kb.values.map Value.wireBytes).sum).getD 0 ≤ Table.rowBytes_max
+
+def ofScan (s : Scan) : RichScan where
+  table := s.table
+  conds := s.conds.map fun (n, c) => (n, SqlCond.ofCond c)
+  orderBy := s.columns.map fun n => { column := n, order := s.order }
+  limit := s.limit
+
+end RichScan
+
+/-- Aggregate function for `SqlOp.aggregate`. -/
+inductive AggFn where
+  | sum
+  | min
+  | max
+  | avg
+  deriving DecidableEq, Repr, Hashable
+
+/-- Result of `SqlOp.aggregate`. -/
+inductive AggResult where
+  | sum (v : Int64)
+  | opt (v : Option Int64)
+  | avg (v : Option (Int64 × Nat))
+  deriving DecidableEq, Repr, Hashable
+
+/-- Rich v0.1 SQL operation AST for direct compilation in PostgreSQL (`P3-A`) and SQLite (`P3-C`),
+supporting `RETURNING`, `FOR UPDATE SKIP LOCKED`, `EXISTS`, aggregates, and bulk `UPDATE`/`DELETE`. -/
+inductive SqlOp where
+  | get (table : Table) (key : Row)
+  | getForUpdate (table : Table) (key : Row) (skipLocked : Bool := false)
+  | scan (s : RichScan)
+  | count (s : RichScan)
+  | exists_ (s : RichScan)
+  | aggregate (s : RichScan) (fn : AggFn) (col : Nat)
+  | insert (table : Table) (row : Row)
+  | upsert (table : Table) (row : Row)
+  | update (table : Table) (row : Row) (returning : Bool := false)
+  | updateWhere (table : Table) (conds : List (Nat × SqlCond)) (sets : List (Nat × Value))
+      (returning : Bool := false)
+  | delete (table : Table) (key : Row) (returning : Bool := false)
+  | deleteWhere (table : Table) (conds : List (Nat × SqlCond)) (returning : Bool := false)
+  deriving DecidableEq, Repr, Hashable
+
+def SqlOp.Ret : SqlOp → Type
+  | .get .. | .getForUpdate .. => Option Row
+  | .scan _ => List Row
+  | .count _ => Nat
+  | .exists_ _ => Bool
+  | .aggregate .. => AggResult
+  | .insert .. | .upsert .. => Bool
+  | .update _ _ true | .delete _ _ true => Option Row
+  | .update _ _ false | .delete _ _ false => Bool
+  | .updateWhere _ _ _ true | .deleteWhere _ _ true => List Row
+  | .updateWhere _ _ _ false | .deleteWhere _ _ false => Nat
+
+def SqlOp.table : SqlOp → Table
+  | .get t _ | .getForUpdate t _ _ | .insert t _ | .upsert t _ | .update t _ _
+  | .updateWhere t _ _ _ | .delete t _ _ | .deleteWhere t _ _ => t
+  | .scan s | .count s | .exists_ s | .aggregate s _ _ => s.table
+
+def SqlOp.writes : SqlOp → Bool
+  | .get .. | .getForUpdate .. | .scan _ | .count _ | .exists_ _ | .aggregate .. => false
+  | _ => true
+
+def SqlOp.ofOp : Op → SqlOp
+  | .get t k => .get t k
+  | .getForUpdate t k => .getForUpdate t k false
+  | .scan s => .scan (RichScan.ofScan s)
+  | .count s => .count (RichScan.ofScan s)
+  | .scanCols s _ => .scan (RichScan.ofScan s)
+  | .insert t r => .insert t r
+  | .update t r => .update t r false
+  | .upsert t r => .upsert t r
+  | .delete t k => .delete t k false
+
+def applySets (r : Row) (sets : List (Nat × Value)) : Row :=
+  sets.foldl (fun acc (n, v) => acc.set n v) r
+
+def SqlOp.valid : SqlOp → Bool
+  | .get t k | .getForUpdate t k _ | .delete t k _ => t.valid && t.admitsKey k
+  | .scan s | .count s | .exists_ s => s.valid
+  | .aggregate s _ col => s.valid && s.table.columns[col]?.any (·.ty == .int)
+  | .insert t r | .upsert t r | .update t r _ => t.valid && t.admits r
+  | .updateWhere t conds sets _ =>
+    let sc : RichScan := { table := t, conds }
+    sc.valid && !sets.isEmpty
+      && sets.all (fun (n, v) => t.key ≤ n && t.columns[n]?.any (·.admits v))
+  | .deleteWhere t conds _ => ({ table := t, conds } : RichScan).valid
+
+def SqlOp.onRows : (o : SqlOp) → List Row → o.Ret × List Row
+  | .get t k, rows | .getForUpdate t k _, rows => (rows.find? (t.hasKey k), rows)
+  | .scan s, rows => (s.run rows, rows)
+  | .count s, rows => ((rows.filter s.matches).length, rows)
+  | .exists_ s, rows => (rows.any s.matches, rows)
+  | .aggregate s fn col, rows =>
+    let vals := (rows.filter s.matches).filterMap fun r =>
+      match r.getD col .null with | .int i => some i | _ => none
+    let res : AggResult := match fn with
+      | .sum => .sum (vals.foldl (· + ·) 0)
+      | .min => .opt (vals.foldl (fun acc x =>
+          match acc with | none => some x | some c => some (if x < c then x else c)) none)
+      | .max => .opt (vals.foldl (fun acc x =>
+          match acc with | none => some x | some c => some (if c < x then x else c)) none)
+      | .avg => .avg (if vals.isEmpty then none else some (vals.foldl (· + ·) 0, vals.length))
+    (res, rows)
+  | .insert t r, rows =>
+    if rows.any (t.hasKey (t.keyOf r)) || t.clashes rows r then (false, rows)
+    else (true, t.insertSorted r rows)
+  | .upsert t r, rows =>
+    if t.clashes rows r then (false, rows)
+    else (true, t.insertSorted r (t.without (t.keyOf r) rows))
+  | .update t r false, rows =>
+    if !rows.any (t.hasKey (t.keyOf r)) || t.clashes rows r then (false, rows)
+    else (true, rows.map fun x => if t.hasKey (t.keyOf r) x then r else x)
+  | .update t r true, rows =>
+    if !rows.any (t.hasKey (t.keyOf r)) || t.clashes rows r then (none, rows)
+    else (some r, rows.map fun x => if t.hasKey (t.keyOf r) x then r else x)
+  | .updateWhere t conds sets ret, rows =>
+    let sc : RichScan := { table := t, conds }
+    let nextRows := rows.map fun r => if sc.matches r then applySets r sets else r
+    let updated := (rows.filter sc.matches).map (applySets · sets)
+    let ok := updated.all t.admits && !(updated.any fun r => t.clashes nextRows r)
+    let finalRows := if ok then nextRows else rows
+    let finalUpdated := if ok then updated else []
+    match ret with
+    | true => (finalUpdated, finalRows)
+    | false => (finalUpdated.length, finalRows)
+  | .delete t k false, rows => (rows.any (t.hasKey k), t.without k rows)
+  | .delete t k true, rows => (rows.find? (t.hasKey k), t.without k rows)
+  | .deleteWhere t conds ret, rows =>
+    let sc : RichScan := { table := t, conds }
+    let removed := rows.filter sc.matches
+    let kept := rows.filter (!sc.matches ·)
+    match ret with
+    | true => (removed, kept)
+    | false => (removed.length, kept)
+
+def SqlOp.apply (o : SqlOp) (db : Db) : Except String (o.Ret × Db) :=
+  if o.valid && db.holds o.table.name then
+    let (ret, rows) := o.onRows (db.rows o.table.name)
+    .ok (ret, if o.writes then db.setRows o.table.name rows else db)
+  else .error s!"a SQL operation on {o.table.name} that the schema does not admit"
 
 end Lanes.Db

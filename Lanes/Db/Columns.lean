@@ -353,7 +353,7 @@ def singleValues (k : KeyOf t κ) (keys : List κ) : Option (List Value) :=
   else none
 
 /-- Fetch up to `limit` rows whose single-column primary key is in `keys`, in one `IN` query. -/
-def getMany [Scalar κ] (k : KeyOf t κ) (keys : List κ) (limit : Nat := min keys.length Scan.limit_max)
+def getMany [Scalar κ] (k : KeyOf t κ) (keys : List κ) (limit : Nat := min keys.length Scan.in_max)
     (order : Order := .asc) : Txn (List α) :=
   match k.singleValues keys with
   | some vs => t.scan { table := t.table, mem := some (0, vs), order, limit }
@@ -361,7 +361,7 @@ def getMany [Scalar κ] (k : KeyOf t κ) (keys : List κ) (limit : Nat := min ke
 
 /-- Read-only version of `getMany` for single-column primary keys. -/
 def queryGetMany [Scalar κ] (k : KeyOf t κ) (keys : List κ)
-    (limit : Nat := min keys.length Scan.limit_max) (order : Order := .asc) : Query (List α) :=
+    (limit : Nat := min keys.length Scan.in_max) (order : Order := .asc) : Query (List α) :=
   match k.singleValues keys with
   | some vs => t.query.scan { table := t.table, mem := some (0, vs), order, limit }
   | none => .abort s!"table {t.table.name} does not have a single-column primary key"
@@ -435,8 +435,8 @@ def queryScanIn (vals : List lead) (limit : Nat) (order : Order := .asc)
 
 end IndexOf
 
-/-- Build an `IndexOf` from the index's `Columns` and leading-column scalar type. -/
-def Columns.indexOf {α κ : Type} (lead : Type) [Scalar lead] (t : TableOf α) (index : Index)
+/-- Build an `IndexOf` from the index's `Columns` and leading-column type (scalar or nullable). -/
+def Columns.indexOf {α κ : Type} (lead : Type) [ColumnOf lead] (t : TableOf α) (index : Index)
     (c : Columns κ) : IndexOf t κ lead where
   index
   encode := c.write
@@ -444,7 +444,7 @@ def Columns.indexOf {α κ : Type} (lead : Type) [Scalar lead] (t : TableOf α) 
     match c.read r with
     | some (k, []) => some k
     | _ => none
-  encodeLead := Scalar.toValue
+  encodeLead := ColumnOf.toValue
   decode_encode k := by
     have := c.read_write k []
     simp only [List.append_nil] at this

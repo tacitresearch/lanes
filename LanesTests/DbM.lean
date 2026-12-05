@@ -1,0 +1,314 @@
+/-
+Copyright (c) 2026 The Lanes Authors. All rights reserved.
+Released under Apache 2.0 license as described in the file LICENSE.
+-/
+module
+
+public import Lanes
+public import Lanes.Proofs
+public import Lanes.Testing
+
+/-! Unit tests and `db_wp` proofs for `TableMap`, `DbM`, `lanes_data schema`, rich `SqlOp`,
+`Jobs` hardening, and `Once.Keys.pruneBefore`. -/
+
+@[expose] public section
+
+namespace LanesTests.DbM
+
+open Lanes Lanes.Db Lanes.Db.DbM
+
+/-! ## `lanes_data schema` + `TableMap` + `DbM` -/
+
+lanes_data structure Account where
+  id : Int64
+  name : String
+  balance : Int64
+  tag : Option String := none
+  deriving DecidableEq, Repr, ToJson, FromJson
+  table accounts key id
+    index byTag on tag
+
+lanes_data structure Entry where
+  id : Int64
+  account : Int64
+  delta : Int64
+  createdAt : Int64
+  deriving DecidableEq, Repr, ToJson, FromJson
+  table entries key id
+    index byAccount on account
+
+lanes_data schema LedgerDb where
+  accounts : Int64 => Account := accounts.table
+  entries : Int64 => Entry := entries.table
+
+inductive LedgerCmd : Type → Type where
+  | deposit (acctId : Int64) (amount : Int64) : LedgerCmd Bool
+  | getBalance (acctId : Int64) : LedgerCmd (Option Int64)
+
+def readBalance (acctId : Int64) : QueryM LedgerDb (Option Int64) := do
+  return (← LedgerDb.accountsRef.get acctId).map (·.balance)
+
+def depositTxn (acctId amount : Int64) : TxnM LedgerDb Bool := do
+  if amount.toInt ≤ 0 then return false
+  let (acct?, nowMs) ← DbM.both (DbM.liftQuery (LedgerDb.accountsRef.get acctId)) DbM.now
+  match acct? with
+  | none => return false
+  | some acct =>
+    if acct.balance.toInt + amount.toInt > Int64.maxValue.toInt then return false
+    let eid ← DbM.freshId
+    let _ ← LedgerDb.accountsRef.upsert acctId { acct with balance := acct.balance + amount }
+    let _ ← LedgerDb.entriesRef.upsert eid
+      { id := eid, account := acctId, delta := amount, createdAt := nowMs }
+    return true
+
+def ledgerHandler : CmdHandler LedgerDb LedgerCmd where
+  run
+    | .deposit acctId amount => depositTxn acctId amount
+    | .getBalance acctId => DbM.liftQuery (readBalance acctId)
+
+/-- Every account has a non-negative balance. -/
+def NonNegBalances (db : LedgerDb) : Prop :=
+  ∀ k a, db.accounts.get k = some a → 0 ≤ a.balance.toInt
+
+theorem readBalance_preserves (acctId : Int64) :
+    DbM.Preserves (readBalance acctId) NonNegBalances :=
+  QueryM.preserves_all (readBalance acctId) NonNegBalances
+
+theorem depositTxn_preserves (acctId amount : Int64) :
+    DbM.Preserves (depositTxn acctId amount) NonNegBalances := by
+  intro m db hinv
+  unfold depositTxn
+  split
+  · db_wp; exact hinv
+  · next hpos =>
+    db_wp
+    cases hget : (LedgerDb.accountsRef.getMap db).get acctId with
+    | none => db_wp; exact hinv
+    | some acct =>
+      db_wp
+      refine ⟨fun _ => hinv, fun hno_ovf id k a hget' => ?_⟩
+      simp only [LedgerDb.accountsRef_setMap, LedgerDb.entriesRef_setMap, LedgerDb.accountsRef_getMap] at hget hget'
+      by_cases hkeq : k = acctId
+      · subst hkeq
+        rw [TableMap.get_upsert] at hget'
+        simp only [beq_self_eq_true, ↓reduceIte, Option.some.injEq] at hget'
+        subst hget'
+        have hge := hinv k acct hget
+        have hmax : Int64.maxValue.toInt = 2 ^ 63 - 1 := rfl
+        have hbal_le := acct.balance.toInt_lt
+        rw [Int64.toInt_add, Int.bmod_eq_of_le (by omega) (by omega)]
+        omega
+      · rw [TableMap.get_upsert] at hget'
+        simp only [beq_eq_false_iff_ne.mpr hkeq, Bool.false_eq_true, ↓reduceIte] at hget'
+        exact hinv k a hget'
+
+theorem ledgerHandler_preserves : CmdPreserves ledgerHandler.run NonNegBalances
+  | _, .deposit acctId amount => depositTxn_preserves acctId amount
+  | _, .getBalance acctId => by
+    intro m db hinv
+    dsimp only [ledgerHandler]
+    db_wp
+    exact QueryM.preserves_all (readBalance acctId) NonNegBalances m db hinv
+
+/-- Total commit-existence proof: `depositTxn` always commits (never aborts). -/
+theorem depositTxn_commits (acctId amount : Int64) (db : LedgerDb) (m : Moment) :
+    (depositTxn acctId amount).commits m db := by
+  unfold depositTxn
+  split
+  · db_wp
+  · db_wp
+    cases (LedgerDb.accountsRef.getMap db).get acctId with
+    | none => db_wp
+    | some acct => db_wp
+
+/-! ## Executable checks -/
+
+def sampleMap : TableMap Int64 Account :=
+  TableMap.ofList
+    [ (1, { id := 1, name := "Alice", balance := 100, tag := some "vip" }),
+      (2, { id := 2, name := "Bob", balance := 250, tag := none }),
+      (3, { id := 3, name := "alicia", balance := 50, tag := some "vip" }),
+      (4, { id := 4, name := "Cara", balance := 400, tag := some "std" }) ]
+
+def testTableMap : Bool :=
+  let m := sampleMap
+  let nulls := m.countWhere (Pred.isNull (·.tag))
+  let nonNulls := m.countWhere (Pred.isNotNull (·.tag))
+  let likes := m.countWhere (Pred.like (·.name) "Ali%")
+  let ilikes := m.countWhere (Pred.ilike (·.name) "ali%")
+  let nes := m.countWhere (Pred.ne (·.name) "Bob")
+  let anys := m.countWhere (Pred.anyOf (·.id) [1, 3])
+  let total := m.sumWhere (fun _ => true) (·.balance)
+  let minBal := m.minWhere (fun _ => true) (·.balance)
+  let maxBal := m.maxWhere (fun _ => true) (·.balance)
+  let avgBal := m.avgWhere (fun _ => true) (·.balance)
+  let ordered := m.scanInOrder (fun _ => true) (fun a b => a.balance ≤ b.balance) 2
+  let keyset := m.scanKeyset (fun _ => true) (fun a b => a.balance ≤ b.balance) (some (100 : Int64))
+    (fun c a => c < a.balance) 2
+  let locked := m.forUpdateSkipLocked (fun a => a.id != 1 && a.id != 3) (fun a b => a.id ≤ b.id) 2
+  let (updRet, m1) := m.updateReturning 2 (fun a => { a with balance := a.balance + 10 })
+  let (delRet, m2) := m1.deleteReturning 3
+  let (uwRows, m3) := m2.updateWhere (fun a => a.tag == some "vip") (fun a => { a with balance := a.balance + 1 })
+  let (dwRows, m4) := m3.deleteWhere (fun a => a.balance.toInt < 150)
+  nulls == 1 && nonNulls == 3 && likes == 1 && ilikes == 2 && nes == 3 && anys == 2
+    && total == 800 && minBal == some 50 && maxBal == some 400 && avgBal == some (800, 4)
+    && ordered.map (·.id) == [3, 1]
+    && keyset.map (·.id) == [2, 4]
+    && locked.map (·.id) == [2, 4]
+    && updRet.map (·.balance) == some 260
+    && delRet.map (·.name) == some "alicia"
+    && uwRows.length == 1 && dwRows.length == 1 && m4.size == 2
+
+def testDbMAndMemo : Bool :=
+  let init : LedgerDb := { accounts := sampleMap, entries := {} }
+  let m : Moment := { now_ms := 12345, seed := 7 }
+  let ids : Nat → Int64 := fun i => Int64.ofNat (1000 + i)
+  let txn := depositTxn 1 50
+  let r1 := txn.run m ids 0 init
+  let (r2, memo1) := txn.runMemo m { next := 1000 } 0 init
+  let (r3, _) := txn.runMemo m memo1 0 init
+  let bothOk :=
+    match r1, r2, r3 with
+    | .ok (true, db1, 1), .ok (true, db2, 1), .ok (true, db3, 1) =>
+      db1 == db2 && db2 == db3
+        && (db1.accounts.get 1).map (·.balance) == some 150
+        && (db1.entries.get 1000).map (·.createdAt) == some 12
+        && memo1.memo == [1000]
+    | _, _, _ => false
+  let q := readBalance 1
+  let qOk := match q.runQuery m init with
+    | .ok (some 100) => true
+    | _ => false
+  let schemaOk := LedgerDb.schema.map (·.name) == ["accounts", "entries"]
+    && (LedgerDb.postgresDdl.splitOn "CREATE TABLE").length > 2
+    && (LedgerDb.sqliteDdl.splitOn "CREATE TABLE").length > 2
+  bothOk && qOk && schemaOk
+
+def testRichSqlOp : Bool :=
+  let t : Table := accounts.table
+  let rows : List Row :=
+    [ [.int 1, .text "Alice", .int 100, .text "vip"],
+      [.int 2, .text "Bob", .int 250, .null],
+      [.int 3, .text "alicia", .int 50, .text "vip"] ]
+  let db : Db := { tables := [(t.name, rows)] }
+  let scanNull : RichScan := { table := t, conds := [(3, .isNull)], limit := 10 }
+  let scanILike : RichScan :=
+    { table := t, conds := [(1, .ilike "ali%")], orderBy := [{ column := 2, order := .asc }], limit := 10 }
+  let scanAny : RichScan :=
+    { table := t, conds := [(0, .anyOf [.int 1, .int 3])], orderBy := [{ column := 2, order := .desc }], limit := 10 }
+  let scanKeyset : RichScan :=
+    { table := t, orderBy := [{ column := 2 }], keyset := some { columns := [2], values := [.int 50] }, limit := 10 }
+  let updRet : SqlOp := .updateWhere t [(3, .isNull)] [(2, .int 300)] true
+  let delRet : SqlOp := .delete t [.int 3] true
+  let sumScan : RichScan := { table := t, conds := [(3, .isNotNull)], limit := 10 }
+  let sumOp : SqlOp := .aggregate sumScan .sum 2
+  let nullIdxValid := t.valid
+  let uniqueNullTable : Table :=
+    { name := "bad_u", key := 1,
+      columns := [{ name := "id", ty := .int }, { name := "opt", ty := .text, nullable := true }],
+      indexes := [{ name := "u_opt", columns := [1], unique := true }] }
+  let rNull := (SqlOp.scan scanNull).apply db
+  let rILike := (SqlOp.scan scanILike).apply db
+  let rAny := (SqlOp.scan scanAny).apply db
+  let rKeyset := (SqlOp.scan scanKeyset).apply db
+  let rUpd := updRet.apply db
+  let rDel := delRet.apply db
+  let rSum := sumOp.apply db
+  nullIdxValid && !uniqueNullTable.valid
+    && (match rNull with | .ok (rs, _) => rs.length == 1 | _ => false)
+    && (match rILike with | .ok (rs, _) => rs.map (·[0]?) == [some (.int 3), some (.int 1)] | _ => false)
+    && (match rAny with | .ok (rs, _) => rs.map (·[0]?) == [some (.int 1), some (.int 3)] | _ => false)
+    && (match rKeyset with | .ok (rs, _) => rs.map (·[0]?) == [some (.int 1), some (.int 2)] | _ => false)
+    && (match rUpd with | .ok (rs, db') => rs.length == 1 && (db'.rows t.name).any (·[2]? == some (.int 300)) | _ => false)
+    && (match rDel with | .ok (some _, db') => (db'.rows t.name).length == 2 | _ => false)
+    && (match rSum with | .ok (.sum 150, _) => true | _ => false)
+
+def emailQueue : Jobs.Queue (String × Int64) :=
+  { name := "email_jobs", payload := Jobs.Payload.ofJson }
+
+def testJobsHardening : Bool :=
+  let db0 : Db := Db.empty [emailQueue.table]
+  -- 1. LawfulJson payload round-trip directly in Lanes.Db.Jobs
+  let jobWork : String × Int64 := ("u@example.com", 42)
+  let jsonRt := emailQueue.payload.decode (emailQueue.payload.encode jobWork) == some jobWork
+  -- 2. Enqueue headroom: reject row with < 800 bytes headroom below Table.rowBytes_max
+  let huge := String.ofList (List.replicate (Table.rowBytes_max - 500) 'a')
+  let tooBig := (emailQueue.enqueue 1 "big" (huge, 1) 0).run db0
+  let fitsOk := (emailQueue.enqueue 2 "small" jobWork 0).run db0
+  let headroomOk := (match tooBig with | .error _ => true | .ok _ => false)
+    && (match fitsOk with | .ok (.added 2, _) => true | _ => false)
+  -- 3. attempts_max := 0 normalized to 1
+  let cfgZero : Jobs.Config := { attempts_max := 0, lease_ms := 1000 }
+  let jFresh : Jobs.Job (String × Int64) :=
+    { id := 2, key := "small", work := jobWork, due_ms := 0, status := .pending, attempts := 0, lease := 0 }
+  let zeroAttemptsOk := !cfgZero.spent jFresh && cfgZero.spent { jFresh with attempts := 1 }
+  -- 4. Signed Int64 wraparound clamped to Int64.maxValue
+  let nearMax : Int64 := Int64.maxValue - 10
+  let clampedAdd := Jobs.Config.addMsSat nearMax 100 == Int64.maxValue
+  let clampedLease := Jobs.Config.clampMs (2 ^ 65) == Int64.maxValue
+  let periodicSafe := (cfgZero.finishedSafe nearMax { jFresh with every_ms := 1000 } .ok).due_ms == Int64.maxValue
+  let budgetOk := Jobs.Config.attemptBudgetMs 5000 1200 == 3800 && Jobs.Config.attemptBudgetMs 500 900 == 0
+  -- 5. Poison-pill dead-lettering in claimSafe (never aborts!)
+  let corruptRow : Row :=
+    [.int 99, .text "bad", .text "{not-json", .int 0, .int Jobs.Status.pending.code,
+     .int 0, .int 0, .int 0, .text "", .int 0, .int 0]
+  let dbPoison : Db := db0.setRows emailQueue.name [corruptRow]
+  let poisonOk := match (emailQueue.claimSafe {} 99 10).run dbPoison with
+    | .ok (none, db') =>
+      match (db'.rows emailQueue.name).find? (emailQueue.table.hasKey [.int 99]) with
+      | some r => r[4]? == some (.int Jobs.Status.failed.code) && r[8]? == some (.text "unreadable job payload")
+      | none => false
+    | _ => false
+  -- 6. finishAllSafe per-job abort isolation
+  let validJob : Jobs.Job (String × Int64) := { jFresh with id := 10, lease := 1 }
+  let dbBatch : Db := db0.setRows emailQueue.name [emailQueue.toRow validJob, corruptRow]
+  let batchOutcomes : List Jobs.Outcome :=
+    [{ id := 99, lease := 0, verdict := .ok }, { id := 10, lease := 1, verdict := .ok }]
+  let isolateOk := match (emailQueue.finishAllSafe {} 50 batchOutcomes).run dbBatch with
+    | .ok ([false, true], db') =>
+      match emailQueue.jobs db' with
+      | [j'] => j'.id == 10 && j'.status == .done
+      | _ => false
+    | _ => false
+  -- 7. pruneTerminalBefore deletes old terminal jobs and keeps pending jobs
+  let oldDone : Jobs.Job (String × Int64) := { jFresh with id := 20, key := "k20", due_ms := 10, status := .done }
+  let oldFail : Jobs.Job (String × Int64) := { jFresh with id := 21, key := "k21", due_ms := 20, status := .failed }
+  let oldPend : Jobs.Job (String × Int64) := { jFresh with id := 22, key := "k22", due_ms := 5, status := .pending }
+  let newDone : Jobs.Job (String × Int64) := { jFresh with id := 23, key := "k23", due_ms := 100, status := .done }
+  let dbPrune : Db := db0.setRows emailQueue.name
+    [emailQueue.toRow oldDone, emailQueue.toRow oldFail, emailQueue.toRow oldPend, emailQueue.toRow newDone]
+  let pruneJobsOk := match (emailQueue.pruneTerminalBefore 50 10).run dbPrune with
+    | .ok (2, db') =>
+      let ids := (emailQueue.jobs db').map (·.id)
+      ids.contains 22 && ids.contains 23 && !ids.contains 20 && !ids.contains 21
+    | _ => false
+  jsonRt && headroomOk && zeroAttemptsOk && clampedAdd && clampedLease
+    && periodicSafe && budgetOk && poisonOk && isolateOk && pruneJobsOk
+
+def testOncePrune : Bool :=
+  let keys : Keys String := { name := "idem_keys", payload := Jobs.Payload.text }
+  let db0 : Db := Db.empty [keys.table]
+  let db1 := db0.setRows keys.name
+    [ [.text "old1", .text "a", .int 10],
+      [.text "old2", .text "b", .int 49],
+      [.text "at_cut", .text "c", .int 50],
+      [.text "fresh", .text "d", .int 90] ]
+  let zeroOk := match (keys.pruneBefore 50 0).run db1 with
+    | .ok (0, db') => (db'.rows keys.name).length == 4
+    | _ => false
+  let prunedOk := match (keys.pruneBefore 50 10).run db1 with
+    | .ok (2, db') =>
+      let rem := (db'.rows keys.name).filterMap fun r => match r with | .text k :: _ => some k | _ => none
+      rem == ["at_cut", "fresh"]
+    | _ => false
+  zeroOk && prunedOk
+
+def tests : List (String × Bool) :=
+  [ ("TableMap: relational ops, predicates, aggregates, keyset, skipLocked, returning", testTableMap),
+    ("DbM & lanes_data schema: pipelined both, freshId retry memoization, query & DDL", testDbMAndMemo),
+    ("SqlOp & Columns: rich SQL predicates, orderBy, keyset, returning, aggregates, nullable index", testRichSqlOp),
+    ("Jobs hardening: LawfulJson payload, headroom, attemptsMax, saturating Int64, poison-pill, isolation, prune",
+      testJobsHardening),
+    ("Once.Keys: byCreated secondary index and pruneBefore TTL retention", testOncePrune) ]
+
+end LanesTests.DbM

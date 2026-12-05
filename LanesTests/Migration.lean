@@ -94,7 +94,34 @@ def unchanged : Report := (problem { addStars with rows := id }).run
 def wide : Table :=
   { name := "wide", key := 1, columns := (List.range 6).map fun i => { name := s!"c{i}", ty := .int } }
 
-def tooMany : Report := (Migration.Problem.of { name := "0004_wide.sql" } [] [] [wide]).run
+def tooMany : Report :=
+  let p : Migration.Problem :=
+    { Migration.Problem.of { name := "0004_wide.sql" } [] [] [wide] (rewrites := false) with
+      work_max := 5000 }
+  p.run
+
+/-- A table with 100 candidate rows that all share 2 primary keys: unkeyed binomial `count` exceeds
+`work_max := 5000`, yet the lazy keyed DFS finishes all keyed combinations and passes! -/
+def highUnkeyedKeyedFits : Report :=
+  let rows := (List.range 100).map fun i => [.int (Int64.ofNat (i % 2)), .text s!"v{i}"]
+  let p : Migration.Problem :=
+    { Migration.Problem.of { name := "0005_noop.sql" } [] [] [notesV1]
+        (tables := [.sorted notesV1 rows]) (rewrites := false) with
+      work_max := 5000 }
+  p.run
+
+/-- A migration whose target schema drops `legacy` while `apply` leaves `legacy` in `db.tables` is
+caught by `fits` as a stray un-dropped table. -/
+def strayTable : Report :=
+  let legacy : Table := { name := "legacy", key := 1, columns := [{ name := "id", ty := .int }] }
+  let noop : Db.Migration := { name := "0006_forgot_drop.sql" }
+  let p : Migration.Problem :=
+    { migration := noop
+      before := []
+      after := [Migration.fitsClause [notesV1]]
+      tables := [Group.ofTable {} notesV1, Group.ofTable {} legacy]
+      rewrites := false }
+  p.run
 
 def notesFirst : Db.Migration := { name := "0001_notes.sql", tables := [notesV1] }
 
@@ -127,8 +154,15 @@ def tests : List (String × Bool) :=
       match unchanged.found with
       | some s => s.broken.contains "the rows fit the tables after the migration"
       | none => false),
-    ("migration search: more databases than its work stops it at once, bounded",
-      tooMany.status == .bounded && tooMany.states == 0),
+    ("migration search: more databases than work_max checks up to work_max and stops bounded",
+      tooMany.status == .bounded && tooMany.states > 0),
+    ("migration search: high unkeyed count with few keyed combinations completes instead of bailing",
+      highUnkeyedKeyedFits.status == .passed && highUnkeyedKeyedFits.states > 0),
+    ("migration search: stray un-dropped table is caught by fits",
+      !Migration.fits [notesV1] { tables := [("notes", []), ("stray", [])] }
+        && match strayTable.found with
+          | some s => s.broken.contains "the rows fit the tables after the migration"
+          | none => false),
     ("migration: the database after holds the tables it made, and the rows it changed",
       (addStars.apply { tables := [("notes", [[.int 1, .text "a"]])] }).rows "notes"
           == [[.int 1, .text "a", .int 0]]

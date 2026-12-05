@@ -7,6 +7,7 @@ module
 public import Lanes.Testing.Find
 public import Lanes.Data.Brief
 public import Lanes.Db.Columns
+public import Lanes.Db.DbM
 public import Std.Data.HashSet
 
 /-! The databases that satisfy an invariant, searched for a transaction of a handler that breaks it. -/
@@ -88,6 +89,10 @@ of a unique index. -/
 def clash (t : Table) (a b : Row) : Bool :=
   t.keyOf a == t.keyOf b || t.indexes.any fun i => i.unique && i.project a == i.project b
 
+/-- Each row not decided is kept when `keep` takes it. -/
+def complete (keep : String → Row → Bool) (g : Group) : Group :=
+  { g with cells := g.cells.map fun c => { c with kept := some (c.kept.getD (keep g.table.name c.row)) } }
+
 end Group
 
 /-- A database some of whose rows are decided. -/
@@ -103,7 +108,67 @@ def size (n : Node) : Nat := (n.map (·.rows.length)).sum
 
 def openCells (n : Node) : Nat := (n.map fun g => g.cells.countP (·.kept.isNone)).sum
 
+def complete (keep : String → Row → Bool) (n : Node) : Node := n.map (·.complete keep)
+
 end Node
+
+theorem rows_sublist (keep : String → Row → Bool) (g : Group) :
+    g.rows.Sublist (g.complete keep).rows := by
+  obtain ⟨t, cells⟩ := g
+  simp only [Group.rows, Group.complete]
+  induction cells with
+  | nil => simp
+  | cons c cs ih =>
+    obtain ⟨r, k⟩ := c
+    cases k with
+    | none =>
+      simp only [List.map_cons, List.filterMap_cons]
+      cases keep t.name r <;> simp_all [List.Sublist.cons]
+    | some b => cases b <;> simp_all
+
+theorem db_rows_sublist (keep : String → Row → Bool) (n : Node) (table : String) :
+    (n.db.rows table).Sublist ((n.complete keep).db.rows table) := by
+  simp only [Db.rows, Node.db, Node.complete]
+  induction n with
+  | nil => exact .slnil
+  | cons g gs ih =>
+    simp only [List.map_cons, List.lookup]
+    have hname : (g.complete keep).table.name = g.table.name := rfl
+    rw [hname]
+    cases (table == g.table.name)
+    · simpa [List.map_map] using ih
+    · exact rows_sublist keep g
+
+/-- A sound partial-node filter for `clauses`: whenever `holds n.db = false`, no completion of `n`
+can satisfy `All clauses`, so `explore` can prune the entire subtree immediately. -/
+structure Prune (clauses : List (Clause Db)) where
+  holds : Db → Bool
+  sound : ∀ (n : Node) (keep : String → Row → Bool),
+    All clauses (n.complete keep).db → holds n.db = true
+
+namespace Prune
+
+/-- Build a `Prune` from any monotonic clause in `clauses`. -/
+def ofMonotone {clauses : List (Clause Db)} (c : Clause Db) (hc : c ∈ clauses)
+    (hmono : ∀ (n : Node) (keep : String → Row → Bool),
+      c.holds (n.complete keep).db → c.holds n.db) : Prune clauses where
+  holds db := decide (c.holds db)
+  sound n keep hall := decide_eq_true (hmono n keep (hall c hc))
+
+/-- Build a `Prune` for any universal per-row invariant clause on one table (`(db.rows table).all prop`):
+if a decided row already violates `prop`, adding more undecided rows can never repair it. -/
+def ofTableEvery {clauses : List (Clause Db)} (table : String) (prop : Row → Bool)
+    (c : Clause Db) (hc : c ∈ clauses)
+    (heq : ∀ db, c.holds db ↔ (db.rows table).all prop = true) : Prune clauses where
+  holds db := (db.rows table).all prop
+  sound n keep hall := by
+    have hfull : ((n.complete keep).db.rows table).all prop = true :=
+      (heq (n.complete keep).db).mp (hall c hc)
+    rw [List.all_eq_true] at hfull ⊢
+    intro r hr
+    exact hfull r ((db_rows_sublist keep n table).subset hr)
+
+end Prune
 
 /-- Whether the answer of a read may depend on a row of a table. -/
 def sees (o : Op) (table : String) (r : Row) : Bool :=
@@ -175,6 +240,8 @@ structure Problem (Q A : Type) where
   /-- Only databases whose primary keys and unique indexes are: no other is in PostgreSQL, but
   `Preserves` speaks of those too. -/
   keyed : Bool := true
+  /-- Optional sound partial-node filters that prune dead subtrees before deciding remaining cells. -/
+  prunes : List (Prune clauses) := []
   /-- What made the rows and the requests, for the report. -/
   pools : Pools := {}
 
@@ -197,13 +264,15 @@ def leaf (q : Q) (c : Handler.Ctx p.handler.ids) (db : Db) (t : p.Found) : p.Fou
     | .error _ => t.count (p.kind q) false false
   else t
 
-/-- The databases of `size` rows that `n` may still become. Where the transaction ends without a
-write on what is decided, it ends so on each of them, and none is tried. -/
+/-- The databases of `size` rows that `n` may still become. Where a `Prune` rejects `n.db`, no
+completion satisfies `p.clauses`; where the transaction ends without a write on what is decided, it
+ends so on each of them, and none is tried. -/
 def explore (q : Q) (c : Handler.Ctx p.handler.ids) (size : Nat) :
     Nat → Goal → Node → p.Found → p.Found
   | 0, _, _, t => { t with stopped := true }
   | fuel + 1, goal, n, t =>
     if t.over then t
+    else if !(p.prunes.all fun pr => pr.holds n.db) then t
     else
       let t := t.spend p.work_max
       if t.over then t
@@ -304,7 +373,7 @@ def trace {α : Type} : Txn α → Db → List String
 def Counterexample.shown {Q A : Type} [Repr Q] {h : Handler Q A} {cs : List (Clause Db)}
     (tables : List Group) (e : Counterexample h cs) : Shown where
   before := showDb tables e.before
-  step := s!"{brief e.request}, at {e.ctx.now_ms} ms, ids {e.ctx.block.toList}"
+  step := s!"{brief e.request}, at {e.ctx.now_ms} ms, seed {e.ctx.seed}, order {e.ctx.order}, ids {e.ctx.block.toList}"
   ops := trace (h.txnAt e.ctx e.request) e.before
   after := showDb tables e.after e.before
   broken := broken cs e.after
@@ -329,9 +398,16 @@ def toSearch (name : String) : Search where
 
 end Problem
 
-/-- A context at each moment with each block of the pools' ids. -/
-def allContexts (p : Pools) (now_ms : List Nat) (ids : Nat) : List (Handler.Ctx ids) :=
-  now_ms.flatMap fun now_ms => (blocks ids).map fun block => { now_ms, block }
+/-- Contexts sampling `now_ms`, `seeds`, and `orders` in lockstep (padded with each list's head
+when lengths differ so default `[0, 1]` lists add zero Cartesian blowup) paired with every block of
+the pools' ids. -/
+def allContexts (p : Pools) (now_ms : List Nat) (ids : Nat)
+    (seeds : List UInt64 := [0, 1]) (orders : List Nat := [0, 1]) : List (Handler.Ctx ids) :=
+  let n := max now_ms.length (max seeds.length orders.length)
+  let base := (List.range n).map fun i =>
+    (now_ms[i]?.getD (now_ms.headD 0), seeds[i]?.getD (seeds.headD 0), orders[i]?.getD (orders.headD 0))
+  base.flatMap fun (now_ms, seed, order) =>
+    (blocks ids).map fun block => { now_ms, seed, block, order }
 where
   blocks : (n : Nat) → List (Vector Int64 n)
     | 0 => [#v[]]
@@ -378,10 +454,12 @@ computed (an encoded payload), which no pool holds. Of the rows written, one a k
 only one `only` allows. `only` gives a table's columns other values,
 and `tables` a table other rows. -/
 def Problem.of {Q A : Type} [Sample Q] (h : Handler Q A) (clauses : List (Clause Db)) (schema : Schema)
-    (only : List (String × List (String × List Value)) := []) (tables : List Group := []) (pools : Pools := {}) (now_ms : List Nat := [0, 1])
-    (isQuery : Q → Bool := fun _ => false) (harvest : Nat := 1) : Problem Q A :=
+    (only : List (String × List (String × List Value)) := []) (tables : List Group := [])
+    (pools : Pools := {}) (now_ms : List Nat := [0, 1]) (isQuery : Q → Bool := fun _ => false)
+    (harvest : Nat := 1) (seeds : List UInt64 := [0, 1]) (orders : List Nat := [0, 1])
+    (prunes : List (Prune clauses) := []) : Problem Q A :=
   let requests : List Q := Sample.sample pools
-  let contexts := allContexts pools now_ms h.ids
+  let contexts := allContexts pools now_ms h.ids seeds orders
   let runs (dbs : List Db) := dbs.flatMap fun db =>
     requests.flatMap fun q => contexts.map fun c => (h.txnAt c q, db)
   let groups (named : List (String × Nat × Value)) (rows : List (String × Row)) := schema.map fun t =>
@@ -410,6 +488,120 @@ def Problem.of {Q A : Type} [Sample Q] (h : Handler Q A) (clauses : List (Clause
     kinds := Sample.kinds Q
     kind := Sample.kind
     isQuery
+    prunes
     pools }
+
+/-! ## Typed `TableMap` / `DbM` counterexample search -/
+
+namespace Typed
+
+/-- Convert a finite list of candidate ids into a total id stream for `DbM.run`. -/
+def idStream (ids : List Int64) : Nat → Int64 :=
+  fun i => ids.getD i (Int64.ofNat i)
+
+/-- A concrete typed database satisfying `cs` on which a `DbM .write` handler commits a post-state
+violating `cs`. -/
+structure Counterexample {S Q A : Type} (h : Moment → Q → DbM .write S A) (cs : List (Clause S)) where
+  before : S
+  moment : Moment
+  ids : List Int64
+  request : Q
+  answer : A
+  after : S
+  nextId : Nat
+  holds : All cs before
+  runs : (h moment request).run moment (idStream ids) 0 before = .ok (answer, after, nextId)
+  breaks : ¬ All cs after
+
+/-- Generate every key-unique `TableMap K V` with at most `maxRows` entries chosen from
+`candidates`. -/
+def tableMaps {K V : Type} [DecidableEq K] (candidates : List (K × V)) (maxRows : Nat) :
+    List (TableMap K V) :=
+  go candidates TableMap.empty maxRows
+where
+  go : List (K × V) → TableMap K V → Nat → List (TableMap K V)
+    | [], acc, _ => [acc]
+    | (k, v) :: rest, acc, rem =>
+      go rest acc rem ++ match rem with
+        | 0 => []
+        | rem' + 1 =>
+          if acc.contains k then []
+          else go rest (acc.upsert k v) rem'
+
+/-- Sample `Moment` values covering both `now_ms` and `seed`. -/
+def sampleMoments (now_ms : List Nat := [0, 1]) (seeds : List UInt64 := [0, 1]) : List Moment :=
+  let n := max now_ms.length seeds.length
+  (List.range n).map fun i =>
+    { now_ms := now_ms[i]?.getD (now_ms.headD 0), seed := seeds[i]?.getD (seeds.headD 0) }
+
+/-- A counterexample search for a typed `DbM .write` handler over concrete `TableMap`-based state `S`. -/
+structure Problem (S Q A : Type) where
+  handler : Moment → Q → DbM .write S A
+  clauses : List (Clause S)
+  dbs : List S
+  requests : List Q
+  moments : List Moment := sampleMoments
+  idStreams : List (List Int64) := [[0, 1, 2], [1, 2, 3]]
+  kinds : List String
+  kind : Q → String
+  isQuery : Q → Bool := fun _ => false
+  work_max : Nat := 200000
+  showState : S → List String := fun _ => []
+
+namespace Problem
+
+variable {S Q A : Type} (p : Problem S Q A)
+
+abbrev Found := Tally (Counterexample p.handler p.clauses)
+
+def leaf [BEq S] (q : Q) (m : Moment) (ids : List Int64) (db : S) (t : p.Found) : p.Found :=
+  if t.over then t
+  else
+    let t := t.spend p.work_max
+    if t.over then t
+    else
+      let t := { t with states := t.states + 1 }
+      if holds : All p.clauses db then
+        let t := { t with satisfied := t.satisfied + 1 }
+        match runs : (p.handler m q).run m (idStream ids) 0 db with
+        | .ok (answer, after, nextId) =>
+          let t := t.count (p.kind q) true (db != after)
+          if breaks : All p.clauses after then t
+          else { t with found := some ⟨db, m, ids, q, answer, after, nextId, holds, runs, breaks⟩ }
+        | .error _ => t.count (p.kind q) false false
+      else t
+
+def counts : List Count :=
+  p.kinds.map fun kind => { kind, reads := (p.requests.filter (p.kind · == kind)).all p.isQuery }
+
+def search [BEq S] : p.Found :=
+  p.dbs.foldl (init := { kinds := p.counts }) fun t db =>
+    if t.over || !(decide (All p.clauses db)) then t
+    else
+      p.requests.foldl (init := t) fun t q =>
+        p.moments.foldl (init := t) fun t m =>
+          p.idStreams.foldl (init := t) fun t ids =>
+            p.leaf q m ids db t
+
+def shown [Repr Q] (e : Counterexample p.handler p.clauses) : Shown where
+  before := p.showState e.before
+  step := s!"{brief e.request}, at {e.moment.now_ms} ms, seed {e.moment.seed}, ids {e.ids}"
+  ops := []
+  after := p.showState e.after
+  broken := broken p.clauses e.after
+
+def run [BEq S] [Repr Q] : Report :=
+  p.search.report p.shown
+    [("work", toString p.work_max), ("dbs", toString p.dbs.length),
+      ("requests", toString p.requests.length), ("moments", toString p.moments.length)]
+
+def toSearch [BEq S] [Repr Q] (name : String) : Search where
+  name
+  bounds := { rows_max := none, work_max := p.work_max }
+  run b := Problem.run { p with work_max := b.work_max }
+
+end Problem
+
+end Typed
 
 end Lanes.Find

@@ -60,6 +60,12 @@ syntax (name := lanesDataStructure) (docComment)? "lanes_data " "structure " ide
 syntax (name := lanesDataInductive) (docComment)? "lanes_data " "inductive " ident
   bracketedBinder* " where" lanesDataCtor* (lanesDataDeriving)? : command
 
+syntax lanesDataSchemaTable :=
+  ppLine (docComment)? atomic(ident " : ") term " => " term (" := " term)?
+
+syntax (name := lanesDataSchema) (docComment)? "lanes_data " &"schema " ident
+  " where" manyIndent(lanesDataSchemaTable) : command
+
 namespace Declare
 
 open Lean
@@ -707,5 +713,101 @@ macro_rules
     if ours.contains `LawfulBEq then
       Macro.throwError "lanes_data: `LawfulBEq` is derived for a structure only"
     return mkNullNode (cmds.map (·.raw))
+
+namespace Declare
+
+open Lean
+
+set_option hygiene false in
+meta def schemaCmd (doc : Option (TSyntax `Lean.Parser.Command.docComment)) (T : Ident)
+    (tdocs : Array (Option (TSyntax `Lean.Parser.Command.docComment)))
+    (fields : Array Ident) (keyTys : Array (TSyntax `term)) (valTys : Array (TSyntax `term))
+    (tblDescs : Array (Option (TSyntax `term))) : MacroM (TSyntax `command) := do
+  checkNoDupIdents (fun f => s!"lanes_data schema: duplicate table field `{f.getId}`") fields
+  let fieldTypes ← (keyTys.zip valTys).mapM fun (k, v) => `(_root_.Lanes.Db.TableMap $k $v)
+  let emptyVal ← `(∅)
+  let defaults := fields.map fun _ => emptyVal
+  let mut preCmds : Array (TSyntax `command) := #[]
+  let mut tblIdents : Array (Option Ident) := #[]
+  for h : i in [0:fields.size] do
+    match tblDescs[i]! with
+    | some tbl =>
+      let tid := mkIdentFrom fields[i] (Name.mkSimple (nameString T ++ "_table_" ++ toString i))
+      preCmds := preCmds.push (← `(abbrev $tid : _root_.Lanes.Db.Table := $tbl))
+      tblIdents := tblIdents.push (some tid)
+    | none =>
+      tblIdents := tblIdents.push none
+  let structDecl ← `(command| $[$doc:docComment]? structure $T:ident where
+    $[$[$tdocs:docComment]? $fields:ident : $fieldTypes := $defaults]*
+    deriving DecidableEq, Repr)
+  let emptyName := mkIdentFrom T (T.getId ++ `empty)
+  let mut cmds : Array (TSyntax `command) := preCmds ++ #[
+    structDecl,
+    ← `(def $emptyName : $T := {}),
+    ← `(instance : EmptyCollection $T := ⟨$emptyName⟩),
+    ← `(instance : Inhabited $T := ⟨$emptyName⟩)
+  ]
+  let mut refIdents : Array Ident := #[]
+  for h : i in [0:fields.size] do
+    let f := fields[i]
+    let k := keyTys[i]!
+    let v := valTys[i]!
+    let refIdent := mkIdentFrom f (T.getId ++ Name.mkSimple (nameString f ++ "Ref"))
+    refIdents := refIdents.push refIdent
+    let nameTerm ← match tblIdents[i]! with
+      | some tid => `(($tid).name)
+      | none => pure ⟨(Syntax.mkStrLit (snake (nameString f))).raw⟩
+    let dbVar := mkIdent (← Macro.addMacroScope `db)
+    let mVar := mkIdent (← Macro.addMacroScope `m)
+    cmds := cmds.push (← `(def $refIdent : _root_.Lanes.Db.TableRef $T $k $v where
+      name := $nameTerm
+      getMap := fun $dbVar => $dbVar.$f:ident
+      setMap := fun $dbVar $mVar => { $dbVar with $f:ident := $mVar }
+      get_set := fun _ _ => rfl
+      set_get := fun _ => rfl
+      set_set := fun _ _ _ => rfl))
+    let getMapThm := mkIdentFrom f (T.getId ++ Name.mkSimple (nameString f ++ "Ref_getMap"))
+    let setMapThm := mkIdentFrom f (T.getId ++ Name.mkSimple (nameString f ++ "Ref_setMap"))
+    cmds := cmds.push (← `(@[simp] theorem $getMapThm (db : $T) :
+      ($refIdent).getMap db = db.$f:ident := rfl))
+    cmds := cmds.push (← `(@[simp] theorem $setMapThm (db : $T) (m : _root_.Lanes.Db.TableMap $k $v) :
+      ($refIdent).setMap db m = { db with $f:ident := m } := rfl))
+  for h₁ : i in [0:fields.size] do
+    for h₂ : j in [0:fields.size] do
+      if i != j then
+        let f₁ := fields[i]
+        let f₂ := fields[j]
+        let ref₁ := refIdents[i]!
+        let ref₂ := refIdents[j]!
+        let k₂ := keyTys[j]!
+        let v₂ := valTys[j]!
+        let disjName := mkIdentFrom f₁ (T.getId ++ Name.mkSimple (nameString f₁ ++ "_" ++ nameString f₂ ++ "_disjoint"))
+        let frameName := mkIdentFrom f₁ (T.getId ++ Name.mkSimple (nameString f₁ ++ "Ref_set_" ++ nameString f₂ ++ "Ref"))
+        cmds := cmds.push (← `(theorem $disjName :
+          _root_.Lanes.Db.TableRef.Disjoint $ref₁ $ref₂ := fun _ _ => rfl))
+        cmds := cmds.push (← `(@[simp] theorem $frameName (db : $T) (m : _root_.Lanes.Db.TableMap $k₂ $v₂) :
+          ($ref₁).getMap (($ref₂).setMap db m) = db.$f₁:ident := rfl))
+  let schemaName := mkIdentFrom T (T.getId ++ `schema)
+  let pgDdlName := mkIdentFrom T (T.getId ++ `postgresDdl)
+  let sqDdlName := mkIdentFrom T (T.getId ++ `sqliteDdl)
+  let tableExprs : Array (TSyntax `term) := tblIdents.filterMap (fun o => o.map fun id => (id : TSyntax `term))
+  cmds := cmds ++ #[
+    ← `(def $schemaName : _root_.Lanes.Db.Schema := [$[$tableExprs],*]),
+    ← `(def $pgDdlName (sequences : List (String × Nat) := [])
+        (includeAnnounced : Bool := false) (ifAbsent : Bool := false) : String :=
+      _root_.Lanes.Db.Ddl.postgresSchemaDdl $schemaName sequences includeAnnounced ifAbsent),
+    ← `(def $sqDdlName (ifAbsent : Bool := false) : String :=
+      _root_.Lanes.Db.Ddl.sqliteSchemaDdl $schemaName ifAbsent)
+  ]
+  return ⟨mkNullNode (cmds.map (·.raw))⟩
+
+end Declare
+
+open Lean Declare in
+macro_rules
+  | `(lanesDataSchema|
+      $[$doc:docComment]? lanes_data schema $T where
+        $[$[$tdocs:docComment]? $fields : $keyTys => $valTys $[:= $tblDescs]?]*) =>
+    Declare.schemaCmd doc T tdocs fields keyTys valTys tblDescs
 
 end Lanes

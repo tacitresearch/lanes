@@ -475,13 +475,17 @@ theorem cancel_keeps (key : String) : q.Keeps (q.cancel key) := by
 theorem enqueue_keeps (id : Int64) (key : String) (work : W) (due every : Int64)
     (created : Int64 := 0) :
     q.Keeps (q.enqueue id key work due every created) := by
-  refine Keeps.bind (insert_keeps _) fun b => ?_
-  cases b
-  · refine Keeps.bind (Keeps.of_reads (TableOf.lookup_reads _ _ _ _)) fun js => ?_
-    cases js with
-    | cons j _ => exact Keeps.pure _
-    | nil => exact Keeps.abort _
-  · exact Keeps.pure _
+  unfold enqueue
+  dsimp only
+  split
+  · refine Keeps.bind (insert_keeps _) fun b => ?_
+    cases b
+    · refine Keeps.bind (Keeps.of_reads (TableOf.lookup_reads _ _ _ _)) fun js => ?_
+      cases js with
+      | cons j _ => exact Keeps.pure _
+      | nil => exact Keeps.abort _
+    · exact Keeps.pure _
+  · exact Keeps.abort _
 
 /-- Every transaction of the worker keeps the table. -/
 theorem handler_keeps (cfg : Config) (r : Req) : q.Keeps (q.handler cfg r) := by
@@ -570,11 +574,11 @@ theorem claimed_pending {cfg : Config} {now : Int64} {j : Job W}
 
 /-- **Attempts are bounded.** The job a claim answers was pending and due, and is leased for
 one more attempt of a job whose attempts were not spent: the attempts of a run never pass
-`attempts_max`. -/
+`attemptsMax` (`max 1 attempts_max`). -/
 theorem claim_attempts (cfg : Config) (id now : Int64) {db : Db} {j' : Job W} {db' : Db}
     (hF : q.Functional db) (h : (q.claim cfg id now).run db = .ok (some j', db')) :
     ∃ j ∈ q.jobs db, j.id = id ∧ j.status = .pending ∧ j.due_ms ≤ now ∧
-      j.attempts.toInt.toNat < cfg.attempts_max ∧ j'.attempts = j.attempts + 1 ∧ j'.id = j.id ∧
+      j.attempts.toInt.toNat < cfg.attemptsMax ∧ j'.attempts = j.attempts + 1 ∧ j'.id = j.id ∧
       j'.lease = j.lease + 1 := by
   obtain ⟨j, hj, hid, hp, hdue, heq, hst⟩ := ((claim_keeps cfg id now hF h).2.2 j' rfl).2
   subst heq
@@ -812,13 +816,17 @@ theorem update_all (j : Job W) : (q.rows.update j).All P := Txn.All.single (hP _
 theorem enqueue_all (id : Int64) (key : String) (work : W) (due every : Int64)
     (created : Int64 := 0) :
     (q.enqueue id key work due every created).All P := by
-  refine Txn.All.bind (insert_all q hP _) fun b => ?_
-  cases b
-  · refine Txn.All.bind (lookup_all q hP _ _ _) fun js => ?_
-    cases js with
-    | cons j _ => exact .pure _
-    | nil => exact .abort _
-  · exact .pure _
+  unfold enqueue
+  dsimp only
+  split
+  · refine Txn.All.bind (insert_all q hP _) fun b => ?_
+    cases b
+    · refine Txn.All.bind (lookup_all q hP _ _ _) fun js => ?_
+      cases js with
+      | cons j _ => exact .pure _
+      | nil => exact .abort _
+    · exact .pure _
+  · exact .abort _
 
 theorem cancel_all (key : String) : (q.cancel key).All P := by
   refine Txn.All.bind (lookup_all q hP _ _ _) fun js => ?_
@@ -1238,13 +1246,17 @@ theorem enqueue_fixed {P : Job W → Prop} (id : Int64) (key : String) (work : W
     (hj : P { id, key, work, due_ms := due, status := .pending, attempts := 0, lease := 0,
               every_ms := every, created_at_ms := created }) :
     q.KeepsFixed P (q.enqueue id key work due every created) := by
-  refine KeepsFixed.bind (fun _ _ _ hP h => fixed_insert hj hP h) fun b => ?_
-  cases b
-  · refine KeepsFixed.bind (KeepsFixed.of_reads (TableOf.lookup_reads _ _ _ _)) fun js => ?_
-    cases js with
-    | nil => exact fun _ _ _ _ h => by simp at h
-    | cons j _ => exact fun _ _ _ hP h => by simp at h; exact h.2 ▸ hP
-  · exact fun _ _ _ hP h => by simp at h; exact h.2 ▸ hP
+  unfold enqueue
+  dsimp only
+  split
+  · refine KeepsFixed.bind (fun _ _ _ hP h => fixed_insert hj hP h) fun b => ?_
+    cases b
+    · refine KeepsFixed.bind (KeepsFixed.of_reads (TableOf.lookup_reads _ _ _ _)) fun js => ?_
+      cases js with
+      | nil => exact fun _ _ _ _ h => by simp at h
+      | cons j _ => exact fun _ _ _ hP h => by simp at h; exact h.2 ▸ hP
+    · exact fun _ _ _ hP h => by simp at h; exact h.2 ▸ hP
+  · exact fun _ _ _ _ h => by simp at h
 
 /-- The job runs once. -/
 def Once (j : Job W) : Prop := j.every_ms = 0
@@ -1276,18 +1288,22 @@ theorem enqueue_adds {enq : Job W → Prop} (id : Int64) (key : String) (work : 
     (henq : ∀ id, enq { id, key, work, due_ms := due, status := .pending, attempts := 0, lease := 0,
                         every_ms := every, created_at_ms := created }) :
     (q.enqueue id key work due every created).All (q.Adds enq) := by
-  have hdecode : ∀ r, (q.rows.decode r).All (q.Adds enq) := fun r => by
-    unfold TableOf.decode; split
+  unfold enqueue
+  dsimp only
+  split
+  · have hdecode : ∀ r, (q.rows.decode r).All (q.Adds enq) := fun r => by
+      unfold TableOf.decode; split
+      · exact .pure _
+      · exact .abort _
+    refine Txn.All.bind (Txn.All.single (.inr (.inr ⟨_, henq id, rfl⟩))) fun b => ?_
+    cases b
+    · refine Txn.All.bind (Txn.All.bind (Txn.All.single (.inr (.inl ⟨rfl, rfl⟩))) fun rows =>
+        Txn.All.mapM _ hdecode rows) fun js => ?_
+      cases js with
+      | cons j _ => exact .pure _
+      | nil => exact .abort _
     · exact .pure _
-    · exact .abort _
-  refine Txn.All.bind (Txn.All.single (.inr (.inr ⟨_, henq id, rfl⟩))) fun b => ?_
-  cases b
-  · refine Txn.All.bind (Txn.All.bind (Txn.All.single (.inr (.inl ⟨rfl, rfl⟩))) fun rows =>
-      Txn.All.mapM _ hdecode rows) fun js => ?_
-    cases js with
-    | cons j _ => exact .pure _
-    | nil => exact .abort _
-  · exact .pure _
+  · exact .abort _
 
 /-! ## The column `runs`, added to a table made before it -/
 
@@ -2033,6 +2049,583 @@ theorem claims_nodup [DecidableEq W] {Q A : Type} [DecidableEq Q] [DecidableEq A
   obtain ⟨w, hw⟩ := List.exists_mem_of_ne_nil _ (Db.worlds_ne_nil dbcfg port hrun)
   have hcw := hall w hw w (expand_self w _)
   exact (List.nodup_append.mp hcw.2.2.2.1).1
+
+/-! ## Hardening proofs: saturating time arithmetic, headroom, poison-pill dead-lettering, batch isolation, and pruning -/
+
+theorem clampMs_nonneg (n : Nat) : 0 ≤ (Config.clampMs n).toInt := by
+  unfold Config.clampMs
+  have hmax : Int64.maxValue.toInt.toNat = 2 ^ 63 - 1 := rfl
+  rw [hmax]
+  have hle : min n (2 ^ 63 - 1) ≤ 2 ^ 63 - 1 := Nat.min_le_right _ _
+  change 0 ≤ (BitVec.ofNat 64 (min n (2 ^ 63 - 1))).toInt
+  simp only [BitVec.toInt, BitVec.toNat_ofNat]
+  split <;> omega
+
+theorem addMsSat_ge (now delta : Int64) (h : 0 ≤ delta.toInt) :
+    now.toInt ≤ (Config.addMsSat now delta).toInt := by
+  unfold Config.addMsSat
+  have hmax : Int64.maxValue.toInt = 2 ^ 63 - 1 := rfl
+  have hnow_lt := now.toInt_lt
+  have hnow_ge := now.le_toInt
+  split
+  · omega
+  · next hcond =>
+    simp only [Bool.and_eq_true, decide_eq_true_eq, not_and, Int.not_lt] at hcond
+    have hsum_le : now.toInt + delta.toInt ≤ 2 ^ 63 - 1 := by
+      by_cases hpos : 0 < delta.toInt
+      · have := hcond hpos; omega
+      · omega
+    rw [Int64.toInt_add, Int.bmod_eq_of_le (by omega) (by omega)]
+    omega
+
+theorem addMsSat_gt (now delta : Int64) (h : 0 < delta.toInt)
+    (hlt : now.toInt < Int64.maxValue.toInt) :
+    now.toInt < (Config.addMsSat now delta).toInt := by
+  unfold Config.addMsSat
+  have hmax : Int64.maxValue.toInt = 2 ^ 63 - 1 := rfl
+  have hnow_ge := now.le_toInt
+  split
+  · exact hlt
+  · next hcond =>
+    simp only [Bool.and_eq_true, decide_eq_true_eq, not_and, Int.not_lt] at hcond
+    have hle := hcond h
+    rw [Int64.toInt_add, Int.bmod_eq_of_le (by omega) (by omega)]
+    omega
+
+theorem attemptBudgetMs_le (attempt_ms claim_ms : Nat) :
+    Config.attemptBudgetMs attempt_ms claim_ms ≤ attempt_ms :=
+  Nat.sub_le attempt_ms claim_ms
+
+/-- A fresh job with `0` attempts is never considered spent, even if `attempts_max := 0`. -/
+theorem spent_zero_attempts_false (cfg : Config) (j : Job W) (h : j.attempts = 0) :
+    cfg.spent j = false := by
+  simp only [Config.spent, Config.attemptsMax, h, decide_eq_false_iff_not, not_or]
+  have h0 : (0 : Int64).toInt = 0 := rfl
+  rw [h0]
+  omega
+
+/-- Overflow-safe `claimedSafe` never wraps `due_ms` behind `now`. -/
+theorem claimedSafe_no_wrap (cfg : Config) (now : Int64) (j : Job W)
+    (h : (cfg.claimedSafe now j).status = .pending) :
+    now.toInt ≤ (cfg.claimedSafe now j).due_ms.toInt := by
+  unfold Config.claimedSafe at h ⊢
+  split at h
+  · simp at h
+  · next hs =>
+    simp only [hs, Bool.false_eq_true, ↓reduceIte]
+    exact addMsSat_ge now (Config.clampMs cfg.lease_ms) (clampMs_nonneg cfg.lease_ms)
+
+/-- Overflow-safe `finishedSafe` never wraps a rescheduled job's `due_ms` behind `now`. -/
+theorem finishedSafe_no_wrap (cfg : Config) (now : Int64) (j : Job W) (v : Verdict)
+    (h : (cfg.finishedSafe now j v).status = .pending) :
+    now.toInt ≤ (cfg.finishedSafe now j v).due_ms.toInt := by
+  cases v with
+  | ok =>
+    unfold Config.finishedSafe at h ⊢
+    dsimp only at h ⊢
+    split at h
+    · next hev =>
+      split at h
+      · next hlt =>
+        rw [ite_eq_left hev, ite_eq_left hlt]
+        have hpos : (0 : Int64).toInt < j.every_ms.toInt := Int64.lt_iff_toInt_lt.mp hev
+        have h0 : (0 : Int64).toInt = 0 := rfl
+        exact addMsSat_ge now j.every_ms (by omega)
+      · simp at h
+    · simp at h
+  | fatal _ =>
+    simp [Config.finishedSafe] at h
+  | retry _ =>
+    unfold Config.finishedSafe at h ⊢
+    dsimp only at h ⊢
+    split at h
+    · simp at h
+    · next hs =>
+      rw [ite_eq_right hs]
+      exact addMsSat_ge now (cfg.backoffClamped j.attempts) (clampMs_nonneg _)
+
+theorem claimedSafe_same (cfg : Config) (now : Int64) (j : Job W) :
+    j.Same (cfg.claimedSafe now j) := by
+  unfold Config.claimedSafe
+  split <;> exact ⟨rfl, rfl, rfl, rfl, rfl, Int64.le_refl _, fun _ => rfl⟩
+
+theorem finishedSafe_same (cfg : Config) (now : Int64) (j : Job W) (v : Verdict) :
+    j.Same (cfg.finishedSafe now j v) := by
+  unfold Config.finishedSafe
+  split
+  · split
+    · split
+      · next hlt => exact ⟨rfl, rfl, rfl, rfl, rfl, int64_le_add_one hlt, fun h => absurd ‹_› h⟩
+      · exact ⟨rfl, rfl, rfl, rfl, rfl, Int64.le_refl _, fun _ => rfl⟩
+    · exact ⟨rfl, rfl, rfl, rfl, rfl, Int64.le_refl _, fun _ => rfl⟩
+  · exact ⟨rfl, rfl, rfl, rfl, rfl, Int64.le_refl _, fun _ => rfl⟩
+  · split <;> exact ⟨rfl, rfl, rfl, rfl, rfl, Int64.le_refl _, fun _ => rfl⟩
+
+/-- **Enqueued jobs keep failure-note headroom.** Any committed `enqueue` ensures the job row
+leaves at least `noteHeadroom_bytes` below `Table.rowBytes_max`. -/
+theorem enqueue_headroom (id : Int64) (key : String) (work : W) (due every : Int64)
+    (created : Int64 := 0) {db db' : Db} {res : Enqueued}
+    (h : (q.enqueue id key work due every created).run db = .ok (res, db')) :
+    q.table.rowBytes (q.toRow
+      { id := id, key := key, work := work, due_ms := due, status := .pending, attempts := 0,
+        lease := 0, every_ms := every, created_at_ms := created }) + noteHeadroom_bytes ≤
+      Table.rowBytes_max := by
+  unfold enqueue at h
+  dsimp only at h
+  split at h
+  · next hle =>
+    unfold maxEnqueuedRowBytes at hle
+    unfold noteHeadroom_bytes Table.rowBytes_max at hle ⊢
+    omega
+  · simp at h
+
+theorem deadLetterRow_ofRow_none (cfg : Config) (now : Int64) (why : String) {raw dl : Row}
+    (hnone : q.ofRow raw = none) (hdl : q.deadLetterRow cfg now why raw = some dl) :
+    q.ofRow dl = none := by
+  unfold deadLetterRow at hdl
+  split at hdl
+  · next id key work dueV status attempts lease every _ created runs =>
+    dsimp only at hdl
+    split at hdl
+    · next hcond =>
+      have hdec : q.payload.decode work = none := by
+        cases hd : q.payload.decode work with
+        | none => rfl
+        | some w =>
+          simp only [ofRow, hd, hcond.1, Status.ofCode_code] at hnone
+          cases hnone
+      split at hdl
+      · obtain rfl := Option.some.inj hdl
+        simp [ofRow, hdec]
+      · split at hdl
+        · obtain rfl := Option.some.inj hdl
+          simp [ofRow, hdec]
+        · cases hdl
+    · cases hdl
+  · cases hdl
+
+theorem deadLetterRow_status_failed (cfg : Config) (now : Int64) (why : String) {raw dl : Row}
+    (hdl : q.deadLetterRow cfg now why raw = some dl) :
+    dl[4]? = some (.int Status.failed.code) := by
+  unfold deadLetterRow at hdl
+  split at hdl
+  · dsimp only at hdl
+    split at hdl
+    · split at hdl
+      · obtain rfl := Option.some.inj hdl; rfl
+      · split at hdl
+        · obtain rfl := Option.some.inj hdl; rfl
+        · cases hdl
+    · cases hdl
+  · cases hdl
+
+private theorem raw_update_none_jobs {dl : Row} {db db' : Db} {b : Bool}
+    (hnone : q.ofRow dl = none)
+    (hraw : ∀ x ∈ db.rows q.name, q.table.hasKey (q.table.keyOf dl) x = true → q.ofRow x = none)
+    (h : (Txn.update q.table dl).run db = .ok (b, db')) :
+    q.jobs db' = q.jobs db := by
+  have ha := Txn.run_single h
+  have hrows := Op.rows_apply _ ha q.name
+  unfold jobs
+  rw [hrows]
+  split
+  · simp only [Op.onRows]
+    split
+    · rfl
+    · change (List.map (fun x => if q.table.hasKey (q.table.keyOf dl) x = true then dl else x)
+        (db.rows q.name)).filterMap q.ofRow = (db.rows q.name).filterMap q.ofRow
+      generalize db.rows q.name = rs at hraw ⊢
+      induction rs with
+      | nil => rfl
+      | cons x rest ih =>
+        simp only [List.map_cons, List.filterMap_cons]
+        have ih' := ih fun y hy hk => hraw y (List.mem_cons_of_mem _ hy) hk
+        cases hk : q.table.hasKey (q.table.keyOf dl) x with
+        | true =>
+          have hx : q.ofRow x = none := hraw x List.mem_cons_self hk
+          simp only [↓reduceIte, hnone, hx, ih']
+        | false =>
+          simp only [Bool.false_eq_true, ↓reduceIte]
+          cases q.ofRow x <;> simp only [ih']
+  · rfl
+
+private theorem deadLetterRow_key (cfg : Config) (now : Int64) (why : String) {raw dl : Row}
+    (hdl : q.deadLetterRow cfg now why raw = some dl) :
+    q.table.keyOf dl = q.table.keyOf raw := by
+  unfold deadLetterRow at hdl
+  split at hdl
+  · dsimp only at hdl
+    split at hdl
+    · split at hdl
+      · obtain rfl := Option.some.inj hdl; rfl
+      · split at hdl
+        · obtain rfl := Option.some.inj hdl; rfl
+        · cases hdl
+    · cases hdl
+  · cases hdl
+
+/-- **Hardened claim preserves queue functional & run invariants.** Under primary-key uniqueness,
+dead-lettering a poison-pill row never alters any decoded job, and claiming a valid job updates it
+with `claimedSafe`. -/
+theorem claimSafe_keeps (cfg : Config) (id now : Int64) {db db' : Db} {out : Option (Job W)}
+    (hF : q.Functional db)
+    (huniq : ∀ r₁ ∈ db.rows q.name, ∀ r₂ ∈ db.rows q.name, q.table.keyOf r₁ = q.table.keyOf r₂ → r₁ = r₂)
+    (h : (q.claimSafe cfg id now).run db = .ok (out, db')) :
+    q.Functional db' ∧ ∀ run w, q.Has db run w → q.Has db' run w := by
+  simp only [claimSafe, Txn.bind_eq] at h
+  obtain ⟨r, db₁, h₁, h₂⟩ := Txn.run_bind_ok_inv h
+  have ha := Txn.run_single h₁
+  obtain rfl := (Op.apply_read _ rfl ha).symm
+  obtain ⟨-, hres⟩ := Op.apply_ok _ ha
+  cases r with
+  | none => exact keeps_pure_run hF h₂
+  | some raw =>
+    have hfind : (db.rows q.name).find? (q.table.hasKey [.int id]) = some raw := hres.symm
+    have hmem : raw ∈ db.rows q.name := List.mem_of_find?_eq_some hfind
+    simp only at h₂
+    cases hdec : q.ofRow raw with
+    | some j =>
+      rw [hdec] at h₂
+      simp only at h₂
+      have hj : j ∈ q.jobs db := List.mem_filterMap.mpr ⟨raw, hmem, hdec⟩
+      split at h₂
+      · split at h₂
+        · obtain ⟨b, db₂, hu, hp⟩ := Txn.run_bind_ok_inv h₂
+          obtain ⟨hF₂, hk₂⟩ := update_keeps _ hF ⟨j, hj, claimedSafe_same cfg now j⟩ hu
+          obtain ⟨hF', hk'⟩ := keeps_pure_run hF₂ hp
+          exact ⟨hF', fun run w hw => hk' run w (hk₂ run w hw)⟩
+        · split at h₂
+          · obtain ⟨b, db₂, hu, hp⟩ := Txn.run_bind_ok_inv h₂
+            have hsame : j.Same { cfg.claimedSafe now j with note := "" } := by
+              obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := claimedSafe_same cfg now j
+              exact ⟨h1, h2, h3, h4, h5, h6, h7⟩
+            obtain ⟨hF₂, hk₂⟩ := update_keeps _ hF ⟨j, hj, hsame⟩ hu
+            obtain ⟨hF', hk'⟩ := keeps_pure_run hF₂ hp
+            exact ⟨hF', fun run w hw => hk' run w (hk₂ run w hw)⟩
+          · exact keeps_pure_run hF h₂
+      · exact keeps_pure_run hF h₂
+    | none =>
+      rw [hdec] at h₂
+      simp only at h₂
+      cases hdl : q.deadLetterRow cfg now "unreadable job payload" raw with
+      | none =>
+        rw [hdl] at h₂
+        exact keeps_pure_run hF h₂
+      | some dl =>
+        rw [hdl] at h₂
+        simp only at h₂
+        obtain ⟨b, db₂, hu, hp⟩ := Txn.run_bind_ok_inv h₂
+        have hdl_none := q.deadLetterRow_ofRow_none cfg now "unreadable job payload" hdec hdl
+        have hdl_key := q.deadLetterRow_key cfg now "unreadable job payload" hdl
+        have hraw : ∀ x ∈ db.rows q.name, q.table.hasKey (q.table.keyOf dl) x = true → q.ofRow x = none := by
+          intro x hx hxk
+          have hk : q.table.keyOf x = q.table.keyOf raw := by
+            rw [← hdl_key]
+            simpa [Table.hasKey] using hxk
+          rw [huniq x hx raw hmem hk]
+          exact hdec
+        have hjobs_eq := q.raw_update_none_jobs hdl_none hraw hu
+        simp only [Txn.pure_eq, Txn.run_pure, Except.ok.injEq, Prod.mk.injEq] at hp
+        obtain ⟨-, rfl⟩ := hp
+        refine ⟨?_, ?_⟩
+        · intro a ha b hb hr
+          rw [hjobs_eq] at ha hb
+          exact hF a ha b hb hr
+        · intro run w ⟨j, hj, hrun, hwork⟩
+          exact ⟨j, hjobs_eq.symm ▸ hj, hrun, hwork⟩
+
+/-- **Poison-pill dead-lettering does not abort.** When a pending/due row cannot decode and
+`deadLetterRow` succeeds, `claimSafe` commits `none` and writes the `.failed` dead-letter row
+instead of aborting and starving the queue. -/
+theorem claimSafe_deadLetters_poison (cfg : Config) (id now : Int64) {db db' : Db} {raw dl : Row}
+    (hget : (Op.get q.table [.int id]).apply db = .ok (some raw, db))
+    (hcorrupt : q.ofRow raw = none)
+    (hdl : q.deadLetterRow cfg now "unreadable job payload" raw = some dl)
+    (hupd : (Op.update q.table dl).apply db = .ok (true, db')) :
+    (q.claimSafe cfg id now).run db = .ok (none, db') ∧ dl[4]? = some (.int Status.failed.code) := by
+  refine ⟨?_, q.deadLetterRow_status_failed cfg now "unreadable job payload" hdl⟩
+  have h1 : (Txn.get q.table [.int id]).run db = .ok (some raw, db) := by
+    unfold Txn.get Txn.run
+    rw [hget]
+    rfl
+  have h2 : (Txn.update q.table dl).run db = .ok (true, db') := by
+    unfold Txn.update Txn.run
+    rw [hupd]
+    rfl
+  simp only [claimSafe, Txn.bind_eq]
+  rw [Txn.run_bind, h1]
+  dsimp only
+  rw [hcorrupt]
+  dsimp only
+  rw [hdl]
+  dsimp only
+  rw [Txn.run_bind, h2]
+  rfl
+
+/-- **Isolated finish preserves queue functional & run invariants.** -/
+theorem finishSafe_keeps (cfg : Config) (id lease now : Int64) (v : Verdict) :
+    q.Keeps (q.finishSafe cfg id lease now v) := by
+  intro db b db' hF h
+  simp only [finishSafe, Txn.bind_eq] at h
+  obtain ⟨r, db₁, h₁, h₂⟩ := Txn.run_bind_ok_inv h
+  have ha := Txn.run_single h₁
+  obtain rfl := (Op.apply_read _ rfl ha).symm
+  obtain ⟨-, hres⟩ := Op.apply_ok _ ha
+  cases r with
+  | none => exact keeps_pure_run hF h₂
+  | some raw =>
+    have hmem : raw ∈ db.rows q.name := List.mem_of_find?_eq_some hres.symm
+    simp only at h₂
+    cases hdec : q.ofRow raw with
+    | none =>
+      rw [hdec] at h₂
+      exact keeps_pure_run hF h₂
+    | some j =>
+      rw [hdec] at h₂
+      simp only at h₂
+      have hj : j ∈ q.jobs db := List.mem_filterMap.mpr ⟨raw, hmem, hdec⟩
+      split at h₂
+      · split at h₂
+        · exact update_keeps _ hF ⟨j, hj, finishedSafe_same cfg now j v⟩ h₂
+        · split at h₂
+          · have hsame : j.Same { cfg.finishedSafe now j v with note := "" } := by
+              obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := finishedSafe_same cfg now j v
+              exact ⟨h1, h2, h3, h4, h5, h6, h7⟩
+            exact update_keeps _ hF ⟨j, hj, hsame⟩ h₂
+          · exact keeps_pure_run hF h₂
+      · exact keeps_pure_run hF h₂
+
+theorem finishAllSafe_keeps (cfg : Config) (now : Int64) : ∀ os, q.Keeps (q.finishAllSafe cfg now os)
+  | [] => Keeps.pure _
+  | o :: os => Keeps.bind (finishSafe_keeps cfg o.id o.lease now o.verdict) fun _ =>
+      Keeps.bind (finishAllSafe_keeps cfg now os) fun _ => Keeps.pure _
+
+/-- **Corrupt rows never abort `finishSafe`.** -/
+theorem finishSafe_skips_corrupt (cfg : Config) (id lease now : Int64) (v : Verdict)
+    {db : Db} {raw : Row}
+    (hget : (Op.get q.table [.int id]).apply db = .ok (some raw, db))
+    (hcorrupt : q.ofRow raw = none) :
+    (q.finishSafe cfg id lease now v).run db = .ok (false, db) := by
+  have h1 : (Txn.get q.table [.int id]).run db = .ok (some raw, db) := by
+    unfold Txn.get Txn.run
+    rw [hget]
+    rfl
+  simp only [finishSafe, Txn.bind_eq]
+  rw [Txn.run_bind, h1]
+  dsimp only
+  rw [hcorrupt]
+  rfl
+
+/-- **`finishAllSafe` isolates a failing row from the rest of the batch.** -/
+theorem finishAllSafe_isolates (cfg : Config) (now : Int64) (o : Outcome) (os : List Outcome)
+    {db db' : Db} {bs : List Bool}
+    (hskip : (q.finishSafe cfg o.id o.lease now o.verdict).run db = .ok (false, db))
+    (hrest : (q.finishAllSafe cfg now os).run db = .ok (bs, db')) :
+    (q.finishAllSafe cfg now (o :: os)).run db = .ok (false :: bs, db') := by
+  simp only [finishAllSafe, Txn.bind_eq]
+  rw [Txn.run_bind, hskip]
+  dsimp only
+  rw [Txn.run_bind, hrest]
+  rfl
+
+theorem deleteIds_all {P : Op → Prop} (hP : ∀ o, o.table.name = q.name → P o) :
+    ∀ rs, (q.deleteIds rs).All P
+  | [] => .pure _
+  | r :: rs => by
+    unfold deleteIds
+    cases r with
+    | nil =>
+      exact Txn.All.bind (.pure _) fun _ => Txn.All.bind (deleteIds_all hP rs) fun _ => .pure _
+    | cons v rest =>
+      cases v with
+      | int id =>
+        refine Txn.All.bind (Txn.All.single (hP _ rfl)) fun b => ?_
+        cases b <;>
+          exact Txn.All.bind (.pure _) fun _ => Txn.All.bind (deleteIds_all hP rs) fun _ => .pure _
+      | _ =>
+        exact Txn.All.bind (.pure _) fun _ => Txn.All.bind (deleteIds_all hP rs) fun _ => .pure _
+
+theorem pruneStatusBefore_all {P : Op → Prop} (hP : ∀ o, o.table.name = q.name → P o)
+    (st : Status) (cutoff_ms : Int64) (limit : Nat) :
+    (q.pruneStatusBefore st cutoff_ms limit).All P := by
+  unfold pruneStatusBefore
+  split
+  · exact .pure _
+  · exact Txn.All.bind (Txn.All.single (hP _ rfl)) fun rs => q.deleteIds_all hP rs
+
+/-- `pruneTerminalBefore` touches only the jobs table. -/
+theorem pruneTerminalBefore_all {P : Op → Prop} (hP : ∀ o, o.table.name = q.name → P o)
+    (cutoff_ms : Int64) (limit : Nat) :
+    (q.pruneTerminalBefore cutoff_ms limit).All P :=
+  Txn.All.bind (q.pruneStatusBefore_all hP .done cutoff_ms limit) fun n1 =>
+    Txn.All.bind (q.pruneStatusBefore_all hP .failed cutoff_ms (limit - n1)) fun n2 =>
+      Txn.All.bind (q.pruneStatusBefore_all hP .cancelled cutoff_ms (limit - n1 - n2)) fun _ =>
+        .pure _
+
+private theorem deleteIds_preserves {r : Row} {rs : List Row} {db db' : Db} {n : Nat}
+    (hr : r ∈ db.rows q.name)
+    (hskip : ∀ x ∈ rs, ∀ id, Queue.rowId x = some id → q.table.hasKey [.int id] r = false)
+    (h : (q.deleteIds rs).run db = .ok (n, db')) :
+    r ∈ db'.rows q.name := by
+  induction rs generalizing db n db' with
+  | nil =>
+    simp only [deleteIds, Txn.pure_eq, Txn.run_pure, Except.ok.injEq, Prod.mk.injEq] at h
+    exact h.2 ▸ hr
+  | cons x rest ih =>
+    unfold deleteIds at h
+    have hstep : ∀ (db₁ : Db) (m : Nat), r ∈ db₁.rows q.name →
+        ((q.deleteIds rest).bind fun a => Txn.pure (m + a)).run db₁ = .ok (n, db') →
+        r ∈ db'.rows q.name := fun db₁ m hr₁ hrest => by
+      obtain ⟨a, db₂, h₃, h₄⟩ := Txn.run_bind_ok_inv hrest
+      simp only [Txn.run_pure, Except.ok.injEq, Prod.mk.injEq] at h₄
+      exact h₄.2 ▸ ih hr₁ (fun y hy => hskip y (List.mem_cons_of_mem _ hy)) h₃
+    cases hrid : Queue.rowId x with
+    | none =>
+      simp only [hrid, Txn.bind_eq, Txn.pure_eq] at h
+      obtain ⟨m, db₁, hm, hrest⟩ := Txn.run_bind_ok_inv h
+      simp only [Txn.run_pure, Except.ok.injEq, Prod.mk.injEq] at hm
+      exact hstep db₁ m (hm.2 ▸ hr) hrest
+    | some id =>
+      simp only [hrid, Txn.bind_eq] at h
+      obtain ⟨b, db₀, hdel, hcont⟩ := Txn.run_bind_ok_inv h
+      have ha := Txn.run_single hdel
+      have hne := hskip x List.mem_cons_self id hrid
+      have hr₀ : r ∈ db₀.rows q.name := by
+        have hrows := Op.rows_apply _ ha q.name
+        rw [hrows]
+        split
+        · simp only [Op.onRows, Table.without]
+          exact List.mem_filter.mpr ⟨hr, by simp [hne]⟩
+        · exact hr
+      cases b <;> simp only [Bool.false_eq_true, ↓reduceIte, Txn.pure_eq] at hcont
+      · obtain ⟨m, db₁, hm, hrest⟩ := Txn.run_bind_ok_inv hcont
+        simp only [Txn.run_pure, Except.ok.injEq, Prod.mk.injEq] at hm
+        exact hstep db₁ m (hm.2 ▸ hr₀) hrest
+      · obtain ⟨m, db₁, hm, hrest⟩ := Txn.run_bind_ok_inv hcont
+        simp only [Txn.run_pure, Except.ok.injEq, Prod.mk.injEq] at hm
+        exact hstep db₁ m (hm.2 ▸ hr₀) hrest
+
+private theorem deleteIds_subset {rs : List Row} {db db' : Db} {n : Nat}
+    (h : (q.deleteIds rs).run db = .ok (n, db')) :
+    ∀ x ∈ db'.rows q.name, x ∈ db.rows q.name := by
+  induction rs generalizing db n db' with
+  | nil =>
+    simp only [deleteIds, Txn.pure_eq, Txn.run_pure, Except.ok.injEq, Prod.mk.injEq] at h
+    exact fun x hx => h.2 ▸ hx
+  | cons x rest ih =>
+    unfold deleteIds at h
+    have hstep : ∀ (db₁ : Db) (m : Nat),
+        (∀ y ∈ db₁.rows q.name, y ∈ db.rows q.name) →
+        ((q.deleteIds rest).bind fun a => Txn.pure (m + a)).run db₁ = .ok (n, db') →
+        ∀ y ∈ db'.rows q.name, y ∈ db.rows q.name := fun db₁ m hsub hrest y hy => by
+      obtain ⟨a, db₂, h₃, h₄⟩ := Txn.run_bind_ok_inv hrest
+      simp only [Txn.run_pure, Except.ok.injEq, Prod.mk.injEq] at h₄
+      exact hsub y (ih (h₄.2 ▸ h₃) y hy)
+    cases hrid : Queue.rowId x with
+    | none =>
+      simp only [hrid, Txn.bind_eq, Txn.pure_eq] at h
+      obtain ⟨m, db₁, hm, hrest⟩ := Txn.run_bind_ok_inv h
+      simp only [Txn.run_pure, Except.ok.injEq, Prod.mk.injEq] at hm
+      exact hstep db₁ m (fun y hy => hm.2 ▸ hy) hrest
+    | some id =>
+      simp only [hrid, Txn.bind_eq] at h
+      obtain ⟨b, db₀, hdel, hcont⟩ := Txn.run_bind_ok_inv h
+      have ha := Txn.run_single hdel
+      have hsub₀ : ∀ y ∈ db₀.rows q.name, y ∈ db.rows q.name := by
+        have hrows := Op.rows_apply _ ha q.name
+        intro y hy
+        rw [hrows] at hy
+        split at hy
+        · simp only [Op.onRows, Table.without, List.mem_filter] at hy; exact hy.1
+        · exact hy
+      cases b <;> simp only [Bool.false_eq_true, ↓reduceIte, Txn.pure_eq] at hcont
+      · obtain ⟨m, db₁, hm, hrest⟩ := Txn.run_bind_ok_inv hcont
+        simp only [Txn.run_pure, Except.ok.injEq, Prod.mk.injEq] at hm
+        exact hstep db₁ m (fun y hy => hsub₀ y (hm.2 ▸ hy)) hrest
+      · obtain ⟨m, db₁, hm, hrest⟩ := Txn.run_bind_ok_inv hcont
+        simp only [Txn.run_pure, Except.ok.injEq, Prod.mk.injEq] at hm
+        exact hstep db₁ m (fun y hy => hsub₀ y (hm.2 ▸ hy)) hrest
+
+private theorem pruneStatusBefore_preserves_other (st : Status) (cutoff_ms : Int64) (limit : Nat)
+    {db db' : Db} {n : Nat} {j : Job W}
+    (hne : j.status ≠ st)
+    (hr : q.toRow j ∈ db.rows q.name)
+    (huniq : ∀ x ∈ db.rows q.name, q.table.hasKey [.int j.id] x = true → x = q.toRow j)
+    (h : (q.pruneStatusBefore st cutoff_ms limit).run db = .ok (n, db')) :
+    q.toRow j ∈ db'.rows q.name ∧ ∀ x ∈ db'.rows q.name, x ∈ db.rows q.name := by
+  unfold pruneStatusBefore at h
+  split at h
+  · simp only [Txn.pure_eq, Txn.run_pure, Except.ok.injEq, Prod.mk.injEq] at h
+    exact ⟨h.2 ▸ hr, fun x hx => h.2 ▸ hx⟩
+  · simp only [Txn.bind_eq] at h
+    obtain ⟨rs, db₁, hscan, hdel⟩ := Txn.run_bind_ok_inv h
+    have ha := Txn.run_single hscan
+    obtain rfl := Op.apply_read _ rfl ha
+    obtain ⟨-, hres⟩ := Op.apply_ok _ ha
+    refine ⟨q.deleteIds_preserves hr (fun x hx delId hrid => ?_) hdel, q.deleteIds_subset hdel⟩
+    rw [hres] at hx
+    simp only [Op.onRows, List.mem_map] at hx
+    obtain ⟨row, hrow_in, hproj⟩ := hx
+    have hrow_filt := List.mem_mergeSort.mp (List.mem_of_mem_take hrow_in)
+    obtain ⟨hrow_db, hmatch⟩ := List.mem_filter.mp hrow_filt
+    cases hhk : q.table.hasKey [.int delId] (q.toRow j) with
+    | false => rfl
+    | true =>
+      exfalso
+      have hkeq : delId = j.id := by
+        simp [Table.hasKey, Table.keyOf, Queue.table, Queue.toRow] at hhk
+        exact hhk.symm
+      subst hkeq
+      have hrow_key : q.table.hasKey [.int j.id] row = true := by
+        rw [← hproj] at hrid
+        cases row with
+        | nil => simp [List.getD, Queue.rowId] at hrid
+        | cons v0 rest =>
+          cases v0 with
+          | int i =>
+            simp only [List.map_cons, List.map_nil, List.getD, List.getElem?_cons_zero,
+              Option.getD_some, Queue.rowId, Option.some.injEq] at hrid
+            subst hrid
+            simp [Table.hasKey, Table.keyOf, Queue.table]
+          | _ => simp [List.getD, Queue.rowId] at hrid
+      have hrow_eq := huniq row hrow_db hrow_key
+      subst hrow_eq
+      simp only [Scan.matches, Scan.conds, Scan.columns, Jobs.byDue,
+        List.all_eq_true, List.mem_append] at hmatch
+      have heq := hmatch (4, .eq (.int st.code)) (by simp)
+      simp only [Cond.holds, Queue.toRow, List.getD, List.getElem?_cons_succ, List.getElem?_cons_zero,
+        Option.getD_some, Value.compare, compare, compareOfLessAndEq] at heq
+      split at heq
+      · simp at heq
+      · split at heq
+        · next hcode =>
+          have hst : j.status = st := by
+            cases hjs : j.status <;> cases st <;> simp [hjs, Status.code] at hcode ⊢
+          exact hne hst
+        · simp at heq
+
+/-- **Pending jobs survive terminal pruning.** Every `.pending` job whose id is unique in the table
+stays in the table after `pruneTerminalBefore cutoff_ms limit`. -/
+theorem pruneTerminalBefore_preserves_pending (cutoff_ms : Int64) (limit : Nat)
+    {db db' : Db} {n : Nat} {j : Job W}
+    (hp : j.status = .pending)
+    (hr : q.toRow j ∈ db.rows q.name)
+    (huniq : ∀ x ∈ db.rows q.name, q.table.hasKey [.int j.id] x = true → x = q.toRow j)
+    (h : (q.pruneTerminalBefore cutoff_ms limit).run db = .ok (n, db')) :
+    q.toRow j ∈ db'.rows q.name := by
+  simp only [pruneTerminalBefore, Txn.bind_eq] at h
+  obtain ⟨n1, db1, h1, h⟩ := Txn.run_bind_ok_inv h
+  obtain ⟨n2, db2, h2, h⟩ := Txn.run_bind_ok_inv h
+  obtain ⟨n3, db3, h3, h⟩ := Txn.run_bind_ok_inv h
+  simp only [Txn.pure_eq, Txn.run_pure, Except.ok.injEq, Prod.mk.injEq] at h
+  obtain ⟨-, rfl⟩ := h
+  obtain ⟨hr1, hsub1⟩ := q.pruneStatusBefore_preserves_other .done cutoff_ms limit
+    (by simp [hp]) hr huniq h1
+  obtain ⟨hr2, hsub2⟩ := q.pruneStatusBefore_preserves_other .failed cutoff_ms (limit - n1)
+    (by simp [hp]) hr1 (fun x hx hk => huniq x (hsub1 x hx) hk) h2
+  obtain ⟨hr3, -⟩ := q.pruneStatusBefore_preserves_other .cancelled cutoff_ms (limit - n1 - n2)
+    (by simp [hp]) hr2 (fun x hx hk => huniq x (hsub1 x (hsub2 x hx)) hk) h3
+  exact hr3
 
 end Queue
 

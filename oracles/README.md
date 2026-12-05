@@ -83,6 +83,7 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Lib/Encoding/Json/Grammar.lean` | | RFC 8259's grammar, the spec the parser and printers are proved against; JSONTestSuite (`LanesTests/Json.lean`) |
 | `Lanes/Lib/Encoding/Json/Parser.lean` | `oracles/go/json` | |
 | `Lanes/Lib/Encoding/Json/Printer.lean` | `oracles/go/json` | Go parses what the printer writes in the parser's cases; proved to read back (`Json.parse_compress`) |
+| `Lanes/Lib/Encoding/Json/Safe.lean` | | Proof helpers (`NoExponent`, `SafeJson`) for `Jobs.Payload.ofJson`, not a format; proved via `Json.parse_compress` (`Lanes/Lib/Encoding/Json/ParserSound.lean`) |
 | `Lanes/Lib/Log.lean` | | Proved one line of JSON text that the parser reads back as the record (`Log.render_oneLine`, `Log.parse_render`); its fields in `slog`'s order checked by hand (`LanesTests/Log.lean`) |
 | `Lanes/Lib/Metrics.lean` | `oracles/go/expfmt` | |
 | `Lanes/Lib/Net/Dial.lean` | | Decisions, not a format: proved (`Dial.Lookups.latest_run`, `Dial.Dialing.sound_run`), model-checked (`LanesTests/Dial.lean`) and tested against PostgreSQL over TLS (`LanesTests/PostgresCores.lean`) |
