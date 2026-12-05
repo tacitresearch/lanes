@@ -243,8 +243,14 @@ private def behindRouter {U Q A : Type} (isLiveQuery : Q → Bool) (router : Rou
   turn := pure false
   tick := driver.tick
   wakeAt := driver.wakeAt
-  stop := driver.stop
+  stop := do
+    pending.set {}
+    waits.set {}
+    driver.stop
   read := readRouterLive isLiveQuery router place driver pending waits live
+  onExpire := fun id => do
+    pending.modify (·.erase id)
+    waits.modify (·.erase id)
 
 private def runEdge {U Q A : Type} {p : Db.Program Q A} (router : Router U Q A)
     (edges : List (EdgeRoute U Q A)) (calls : Db.Calls p) (request : Request) :

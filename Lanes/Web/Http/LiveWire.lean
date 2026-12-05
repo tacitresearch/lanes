@@ -157,6 +157,16 @@ def Watch.ofToken? (keys : Auth.Keys) (now_s : Nat) (token : String) (session : 
       (String.fromUTF8? bs).bind Watch.decodeText?
   else none
 
+/-- The watch and expiry second a token names, if it decrypts and verifies under `keys` for
+`session` and has not expired at `now_s`. -/
+def Watch.ofTokenWithExpiry? (keys : Auth.Keys) (now_s : Nat) (token : String)
+    (session : String := "") : Option (Watch × Nat) :=
+  if token.utf8ByteSize ≤ token_max then
+    match Auth.boxedFields token with
+    | some (_, expires_s, _) => (Watch.ofToken? keys now_s token session).map (·, expires_s)
+    | none => none
+  else none
+
 /-- Every row `new` covers, `old` covers: a key `old` holds, or a range whose every condition is
 one of `old`'s. -/
 def Span.within : Span → Span → Bool

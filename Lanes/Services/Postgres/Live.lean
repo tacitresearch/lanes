@@ -61,6 +61,24 @@ def announcement (liveTables : List String) (cs : List Change) : Option Statemen
     some { sql := s!"INSERT INTO {table} (xid, changes) VALUES (pg_current_xact_id(), $1)"
            params := [some (changes live)] }
 
+/-- Maximum rows retained in `table` when no listener runs; 4× the default `Reader.Config.rows_max`
+so active readers within `rows_max` are unaffected while headless writers stay bounded. -/
+def announced_max : Nat := 16384
+
+/-- How many committed writes to live tables between periodic excess-row prunes. -/
+def pruneInterval : Nat := 256
+
+/-- Whether the `writes`-th committed write to live tables triggers a periodic excess-row prune. -/
+def shouldPrune (writes : Nat) : Bool :=
+  writes > 0 && writes % pruneInterval == 0
+
+/-- Delete the oldest rows past `keep`, so `table` stays bounded even when no listener runs.
+Must run outside any `SERIALIZABLE` transaction (in autocommit `READ COMMITTED`). -/
+def pruneExcess (keep : Nat := announced_max) : Statement :=
+  { sql := s!"DELETE FROM {table} WHERE xid <= (SELECT xid FROM {table} ORDER BY xid DESC OFFSET $1::bigint LIMIT 1)"
+    params := [some (toString keep)]
+    prepare := true }
+
 structure Reader.Config where
   /-- How often an instance reads `table`. -/
   poll_ms : Nat := 50
@@ -72,6 +90,8 @@ structure Reader.Config where
   rows_max : Nat := 4096
   /-- Bytes of changes one read tells; past them it tells their tables. -/
   told_max : Nat := 65536
+  /-- Maximum rows kept in `table` by periodic writer pruning when no listener runs. -/
+  announced_max : Nat := announced_max
 
 /-- What an instance's reader of `table` holds between reads. -/
 structure Reader where

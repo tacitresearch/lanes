@@ -49,11 +49,13 @@ and bound to that name at each later use, so that the server parses and plans it
 
 - The name is a digest of the text (`statementName`), so a name the server holds, however it
   came to hold it, holds that text or one of the same digest.
-- `prepared` holds the texts the server has parsed, each with its name. A text enters it when
-  the server's `ParseComplete` for its `Parse` is read, and never leaves: the server keeps a
-  named statement through errors and rollbacks, until the connection ends.
-- A text is parsed under a name only by a request sent with none in flight. A text not in
-  `prepared` is otherwise parsed at its use, as is every text once `prepared_max` are held.
+- `prepared` holds the texts the server has parsed, each with its name (oldest first). A text
+  enters it when the server's `ParseComplete` for its `Parse` is read. When `prepared_max` are
+  already held (and `prepared_max > 0`), the oldest entry is evicted by sending `Close` before
+  `Parse` and leaves `prepared` when `CloseComplete` is read.
+- A text is parsed under a name (or replaces the oldest) only by a request sent with none in
+  flight. A text not in `prepared` is otherwise parsed at its use, as is a text whose name is
+  currently being closed by an in-flight request.
 - The server may stop agreeing with `prepared`: `DISCARD ALL` or a pooler drops a name
   (`26000`), a column's type changes under a plan (`0A000`), or the session already held the
   name (`42P05`). A request that used a name and is answered one of these is answered `stale`
@@ -256,6 +258,8 @@ structure Pending where
   tag : Option String := none
   error : Option (List Field) := none
   preparing : Option Preparing := none
+  /-- Prepared statement name being evicted via `Close` before parsing a new one. -/
+  closing : Option String := none
   named : Bool := false
   deriving DecidableEq, Repr, Hashable
 
@@ -321,7 +325,7 @@ structure Conn where
   queue : List Conn.Pending := []
   /-- What the TLS handshake gave to bind SCRAM to. -/
   endPoint : Option ByteArray := none
-  /-- The texts the server has parsed under a name, each with the name. -/
+  /-- The texts the server has parsed under a name, each with the name (oldest first). -/
   prepared : List (String × String) := []
 
 namespace Conn
@@ -345,6 +349,7 @@ instance : DecidablePred Frontend.Ok
       ∧ (params.length < 65536 ∧ ∀ v ∈ params, ValueOk v)
       ∧ (results.length < 65536 ∧ ∀ f ∈ results, f < 65536)))
   | .describe _ name => inferInstanceAs (Decidable (Plain name))
+  | .close _ name => inferInstanceAs (Decidable (Plain name))
   | .execute portal rows => inferInstanceAs (Decidable (Plain portal ∧ rows < 4294967296))
   | .sync => isTrue trivial
   | .terminate => isTrue trivial
@@ -362,12 +367,18 @@ def statementName (sql : String) : String :=
 inductive Use where
   | once
   | prepare (name : String)
+  /-- Evict the oldest prepared statement (`evict`) via `Close`, then parse under `name`. -/
+  | replace (evict name : String)
   | prepared (name : String)
   deriving DecidableEq, Repr, Hashable
 
 def Use.name : Use → String
   | .once => ""
-  | .prepare name | .prepared name => name
+  | .prepare name | .replace _ name | .prepared name => name
+
+def Use.evict? : Use → Option String
+  | .replace evict _ => some evict
+  | .once | .prepare _ | .prepared _ => none
 
 def Use.parses : Use → Bool
   | .prepared _ => false
@@ -375,7 +386,8 @@ def Use.parses : Use → Bool
 
 /-- A statement in the extended-query form, without the `Sync` that ends its batch. -/
 def Statement.messages (s : Statement) (u : Use := .once) : List Frontend :=
-  (if u.parses then [.parse u.name s.sql []] else [])
+  (match u.evict? with | some old => [.close false old] | none => [])
+    ++ (if u.parses then [.parse u.name s.sql []] else [])
     ++ [.bind "" u.name [] (s.params.map (·.map String.toUTF8)) [], .describe true "", .execute "" 0]
 
 def beginMessages (isolation : Isolation) : List Frontend :=
@@ -402,6 +414,11 @@ def Request.preparing (r : Request) (u : Use) : Option Preparing :=
   let ps := parses (Request.messages r u)
   (ps.findIdx? (·.1 != "")).bind fun n => ps[n]?.map fun p => { sql := p.2, parsesBefore := n }
 
+def Request.closing (r : Request) (u : Use) : Option String :=
+  match Request.statement? r with
+  | some _ => u.evict?
+  | none => none
+
 /-- Whether the server answers the message with a `ReadyForQuery`: a simple query, or `Sync`. -/
 def Frontend.ends : Frontend → Bool
   | .query _ | .sync => true
@@ -420,9 +437,14 @@ def use (c : Conn) (r : Request) : Use :=
     if !s.prepare then .once
     else
       match c.prepared.lookup s.sql with
-      | some name => .prepared name
+      | some name =>
+        if c.queue.any (·.closing == some name) then .once else .prepared name
       | none =>
-        if c.queue.isEmpty ∧ c.prepared.length < cfg.prepared_max then .prepare (statementName s.sql)
+        if c.queue.isEmpty then
+          if c.prepared.length < cfg.prepared_max then .prepare (statementName s.sql)
+          else match c.prepared with
+            | (_, old) :: _ => if cfg.prepared_max > 0 then .replace old (statementName s.sql) else .once
+            | [] => .once
         else .once
   | none => .once
 
@@ -466,10 +488,20 @@ def onReply (c : Conn) (p : Pending) (rest : List Pending) : Backend → Conn ×
   | .parseComplete =>
     match p.preparing with
     | some { sql, parsesBefore := 0 } =>
-      ({ c with prepared := c.prepared ++ [(sql, statementName sql)],
-                queue := { p with preparing := none } :: rest }, [])
+      if p.closing.isSome then fail c .protocol
+      else
+        ({ c with prepared := c.prepared ++ [(sql, statementName sql)],
+                  queue := { p with preparing := none } :: rest }, [])
     | some { sql, parsesBefore := n + 1 } =>
       ({ c with queue := { p with preparing := some { sql, parsesBefore := n } } :: rest }, [])
+    | none => (c, [])
+  | .closeComplete =>
+    match p.closing with
+    | some name =>
+      let prepared := match c.prepared with
+        | (_, n) :: tail => if n == name then tail else c.prepared
+        | [] => []
+      ({ c with prepared, queue := { p with closing := none } :: rest }, [])
     | none => (c, [])
   | .bindComplete | .noData | .parameterDescription _ | .emptyQuery
   | .noticeResponse _ | .parameterStatus .. => (c, [])
@@ -643,7 +675,8 @@ def submit (id : Nat) (r : Request) (c : Conn) : Conn × List Action :=
     let u := use cfg c r
     if !valid cfg r u then (c, [.reply id (.refused .invalid)])
     else
-      ({ c with queue := c.queue ++ [{ id, kind := Request.kind r, preparing := Request.preparing r u, named := u != .once }] },
+      ({ c with queue := c.queue ++ [{ id, kind := Request.kind r, preparing := Request.preparing r u,
+                                       closing := Request.closing r u, named := u != .once }] },
         [.query id (Request.encode r u)])
 
 /-- The start-up message, with `client_encoding` UTF-8, so that text is UTF-8 both ways. -/

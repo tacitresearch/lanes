@@ -163,7 +163,7 @@ In short:
 - **Tested & fuzzed against oracles:** Protocol parsers and service models are tested against
   reference implementations (Go, Python, real PostgreSQL, Redis, Moto/S3) in `oracles/README.md`,
   and nightly mutation tests (`scripts/mutants.py`) verify claims catch injected bugs.
-- **Trusted:** The IO adapters, per-core loop, and C bindings — about 11,000 lines as `lake exe lanes stats` prints it —
+- **Trusted:** The IO adapters, per-core loop, and C bindings — about 12,000 lines as `lake exe lanes stats` prints it —
   plus PostgreSQL and SQLite matching their store models. `TRUSTED.md` lists every trusted file
   with why it is trusted and how it is tested.
 

@@ -188,8 +188,10 @@ def shut (core : Core Q A) (line : Line Q A) : BaseIO (Line Q A) := do
 /-- Write bytes as they are, to a socket that is connected. -/
 def writeRaw (line : Line Q A) (bytes : ByteArray) : BaseIO (Option (Line Q A)) := do
   if line.closed || bytes.isEmpty then return some line
-  if !line.connected then return some { line with out := line.out ++ bytes }
-  match ← Cores.push line.socket line.out line.sent bytes with
+  let out := line.out
+  let line := { line with out := .empty }
+  if !line.connected then return some { line with out := out ++ bytes }
+  match ← Cores.push line.socket out line.sent bytes with
   | some (out, sent) => return some { line with out, sent }
   | none => return none
 
@@ -369,8 +371,9 @@ def ready (core : Core Q A) (socket : UInt32) (flags : UInt64) : BaseIO Unit := 
   let some line ← core.takeLine id | return
   let mut line := line
   if flags &&& 2 != 0 && !line.closed then
-    line := { line with connected := true }
-    match ← Cores.flush line.socket line.out line.sent with
+    let out := line.out
+    line := { line with connected := true, out := .empty }
+    match ← Cores.flush line.socket out line.sent with
     | some (out, sent) => line := { line with out, sent }
     | none => line ← core.tell id line .broken
   if flags &&& 1 != 0 then

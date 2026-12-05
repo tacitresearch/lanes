@@ -102,6 +102,7 @@ inductive Frontend where
   | bind (portal statement : String) (formats : List Nat) (params : List (Option ByteArray))
       (results : List Nat)
   | describe (portal : Bool) (name : String)
+  | close (portal : Bool) (name : String)
   | execute (portal : String) (rows : Nat)
   | sync
   | terminate
@@ -285,6 +286,7 @@ def tag : Frontend → UInt8
   | parse .. => 80
   | bind .. => 66
   | describe .. => 68
+  | close .. => 67
   | execute .. => 69
   | sync => 83
   | terminate => 88
@@ -300,6 +302,7 @@ def body : Frontend → List UInt8
     putStr portal ++ putStr statement ++ putList16 putU16 formats ++ putList16 putValue params
       ++ putList16 putU16 results
   | describe portal name => (if portal then 80 else 83) :: putStr name
+  | close portal name => (if portal then 80 else 83) :: putStr name
   | execute portal rows => putStr portal ++ putU32 rows
   | sync | terminate => []
 
@@ -315,6 +318,7 @@ def Ok : Frontend → Prop
       ∧ (params.length < 65536 ∧ ∀ v ∈ params, ValueOk v)
       ∧ (results.length < 65536 ∧ ∀ f ∈ results, f < 65536)
   | describe _ name => Plain name
+  | close _ name => Plain name
   | execute portal rows => Plain portal ∧ rows < 4294967296
   | _ => True
 
@@ -360,6 +364,13 @@ def decodeBody (expect : Expect) (tag : UInt8) (bytes : List UInt8) : Option Fro
       | k :: rest =>
         if k = 80 then (whole getStr rest).map (describe true)
         else if k = 83 then (whole getStr rest).map (describe false)
+        else none
+      | [] => none
+    else if tag = 67 then
+      match bytes with
+      | k :: rest =>
+        if k = 80 then (whole getStr rest).map (close true)
+        else if k = 83 then (whole getStr rest).map (close false)
         else none
       | [] => none
     else if tag = 69 then

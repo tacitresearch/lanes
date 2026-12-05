@@ -37,9 +37,8 @@ their replies mean, pure, so that the driver (`Lanes/Services/Postgres/IO/Db.lea
   An insert is not `ON CONFLICT DO NOTHING`: a PostgreSQL without the fix "Fix missing SIREAD
   lock on the row found by ON CONFLICT" takes no predicate lock on the row that clause finds.
   An upsert's `DO UPDATE` has no `WHERE`, so it writes every row it finds.
-- **Texts.** An operation's values are parameters, so its text is the same at every use, and
-  `statement` asks the connection to keep it parsed (`Statement.prepare`). A scan's limit is in
-  its text.
+- **Texts.** An operation's values (including a scan's limit) are parameters, so its text is the
+  same at every use, and `statement` asks the connection to keep it parsed (`Statement.prepare`).
 - **Conflicts.** A row that a transaction the statement could not see wrote first is a
   serialization failure or a unique violation, and the driver retries both.
 - **Queries.** `isolation` says how an attempt begins: read only for a request that is a query
@@ -129,6 +128,10 @@ def arg (ty : Ty) (v : Value) : Build String := do
   modify (· ++ [param v])
   return s!"${(← get).length}::{tyCast ty}"
 
+def argNat (n : Nat) : Build String := do
+  modify (· ++ [some (toString n)])
+  return s!"${(← get).length}::bigint"
+
 def colName (t : Table) (n : Nat) : String := quote ((t.columns[n]?.map (·.name)).getD "")
 
 def colTy (t : Table) (n : Nat) : Ty := (t.columns[n]?.map (·.ty)).getD .int
@@ -180,14 +183,15 @@ def keepsOrNoClash (t : Table) (row : Row) : Build (List String) :=
 def selectSql (t : Table) (conds : List String) (suffix : String) : String :=
   s!"SELECT {columnList t} FROM {quote t.name}{whereClause conds}{suffix}"
 
-def scanOrderSql (s : Scan) : String :=
+def scanOrderSql (s : Scan) : Build String := do
   let dir := match s.order with | .asc => "ASC" | .desc => "DESC"
   let order := (s.columns ++ keyCols s.table).map fun n => s!"{colName s.table n} {dir}"
-  s!" ORDER BY {", ".intercalate order} LIMIT {s.limit}"
+  let lim ← argNat s.limit
+  return s!" ORDER BY {", ".intercalate order} LIMIT {lim}"
 
 def scanSql (s : Scan) : Build String := do
   let conds ← s.conds.mapM (condSql s.table)
-  return selectSql s.table conds (scanOrderSql s)
+  return selectSql s.table conds (← scanOrderSql s)
 
 def values (t : Table) (row : Row) : Build (List String) :=
   (t.columns.zip row).mapM fun (c, v) => arg c.ty v
@@ -202,7 +206,7 @@ def opSql : Op → Build String
   | .scanCols s cols => do
     let conds ← s.conds.mapM (condSql s.table)
     let proj := ", ".intercalate (cols.map (colName s.table))
-    return s!"SELECT {proj} FROM {quote s.table.name}{whereClause conds}{scanOrderSql s}"
+    return s!"SELECT {proj} FROM {quote s.table.name}{whereClause conds}{← scanOrderSql s}"
   | .insert t r => do
     let vals ← values t r
     let free := s!"NOT EXISTS (SELECT 1 FROM {quote t.name} WHERE {← eqs t "" (keyCols t) (t.keyOf r)})"
