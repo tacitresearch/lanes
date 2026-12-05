@@ -56,6 +56,31 @@ def Model.Steps (m : Model S L) : S → List (L × S) → Prop
 def Trace.Valid (m : Model S L) (t : Trace S L) : Prop :=
   t.init ∈ m.init ∧ m.Steps t.init t.steps
 
+theorem Trace.last_cons {S L : Type} (s : S) (step : L × S) (rest : List (L × S)) :
+    (Trace.mk s (step :: rest)).last = (Trace.mk step.2 rest).last := by
+  cases rest with
+  | nil => rfl
+  | cons next rest =>
+    simp only [Trace.last, List.getLast?_cons_cons]
+    cases h : (next :: rest).getLast? with
+    | none => simp at h
+    | some last => rfl
+
+theorem Trace.last_map {S S' L : Type} (f : S → S') (t : Trace S L) :
+    (t.map f).last = f t.last := by
+  obtain ⟨init, steps⟩ := t
+  induction steps generalizing init with
+  | nil => rfl
+  | cons step rest ih =>
+    have := ih step.2
+    simp only [Trace.map, List.map_cons] at this ⊢
+    rw [Trace.last_cons, Trace.last_cons]
+    exact this
+
+theorem Trace.labels_map {S S' L : Type} (f : S → S') (t : Trace S L) :
+    (t.map f).labels = t.labels := by
+  simp [Trace.map, Trace.labels, List.map_map, Function.comp_def]
+
 namespace Path
 
 variable {m : Model S L} {constraint : S → Bool}
@@ -596,125 +621,6 @@ theorem Closed.advance (h : st.Closed m opts) (hle : st.Le st') {v : Visited S L
     · exact h.moves hcheck i w hlt hw
     · exact hmoves hcheck
 
-/-! `runBatches` is `run`. -/
-
-theorem getElem?_expandWith {i : Nat} {w : Visited S L} (h : st.queue[i]? = some w)
-    (v : Visited S L) (succs : List (L × Hashed S)) :
-    (st.expandWith props opts labelName v succs).queue[i]? = some w := by
-  unfold Search.expandWith
-  split
-  · exact h
-  · split
-    · exact h
-    · exact (List.foldlRecOn (motive := fun st' : Search S L => st.Le st') _ _ (.refl st)
-        fun _ hle step _ => hle.trans (le_visit _ _ step)).queue i w h
-
-theorem expandAll_of_failure (succs : List (List (L × Hashed S)))
-    (h : st.failure.isSome = true) : st.expandAll props opts labelName succs = st := by
-  cases succs <;> simp [Search.expandAll, h]
-
-theorem expandAll_of_none (succs : List (List (L × Hashed S)))
-    (h : st.queue[st.head]? = none) : st.expandAll props opts labelName succs = st := by
-  cases succs <;> simp [Search.expandAll, h]
-
-theorem expandAll_append (a b : List (List (L × Hashed S))) :
-    st.expandAll props opts labelName (a ++ b) =
-      (st.expandAll props opts labelName a).expandAll props opts labelName b := by
-  induction a generalizing st with
-  | nil => rfl
-  | cons succs a ih =>
-    simp only [List.cons_append, Search.expandAll]
-    split
-    · next h => exact (expandAll_of_failure b h).symm
-    · split
-      · next h => exact (expandAll_of_none b h).symm
-      · exact ih
-
-/-- Given the successors of the states waiting at `head`, in order, `expandAll` is `run` with
-one unit of fuel for each. -/
-theorem expandAll_eq_run (succs : List (List (L × Hashed S)))
-    (h : ∀ (j : Nat) s, succs[j]? = some s →
-      ∃ v, st.queue[st.head + j]? = some v ∧ s = successors m opts v) :
-    st.expandAll props opts labelName succs = st.run m props opts labelName succs.length := by
-  induction succs generalizing st with
-  | nil => rfl
-  | cons s rest ih =>
-    obtain ⟨v, hv, rfl⟩ := h 0 s rfl
-    rw [Nat.add_zero] at hv
-    simp only [Search.expandAll, List.length_cons, Search.run, hv]
-    split
-    · rfl
-    · change (st.expand m props opts labelName v).expandAll props opts labelName rest = _
-      rcases head_expand (m := m) (props := props) (opts := opts) (labelName := labelName)
-        (st := st) v with hfailure | hhead
-      · rw [run_of_failure _ hfailure, expandAll_of_failure _ hfailure]
-      · refine ih fun j s hs => ?_
-        obtain ⟨w, hw, rfl⟩ := h (j + 1) s (by simpa using hs)
-        refine ⟨w, ?_, rfl⟩
-        rw [hhead, Nat.add_assoc, Nat.add_comm 1 j]
-        exact getElem?_expandWith hw v _
-
-theorem flatMap_mapInTasks {α β : Type} (f : α → β) (size fuel : Nat) (xs : List α) :
-    (mapInTasks f size fuel xs).flatMap (·.get) = xs.map f := by
-  induction fuel generalizing xs with
-  | zero => simp [mapInTasks]
-  | succ fuel ih =>
-    unfold mapInTasks
-    split
-    · simp
-    · rw [List.flatMap_cons, ih]
-      change (xs.take size).map f ++ (xs.drop size).map f = xs.map f
-      rw [← List.map_append, List.take_append_drop]
-
-theorem foldl_expandAll (tasks : List (Task (List (List (L × Hashed S))))) :
-    tasks.foldl (fun st task => st.expandAll props opts labelName task.get) st =
-      st.expandAll props opts labelName (tasks.flatMap (·.get)) := by
-  induction tasks generalizing st with
-  | nil => rfl
-  | cons task tasks ih => rw [List.foldl_cons, ih, List.flatMap_cons, expandAll_append]
-
-/-- Computing successors ahead, in tasks, changes nothing: the batched run is the plain one. -/
-theorem runBatches_eq (fuel : Nat) :
-    st.runBatches m props opts labelName fuel = st.run m props opts labelName fuel := by
-  induction fuel using Nat.strongRecOn generalizing st with
-  | _ fuel ih =>
-    rw [runBatches]
-    extract_lets count
-    split
-    · next h =>
-      rcases h with h | h
-      · have hdone : fuel = 0 ∨ st.queue.size ≤ st.head := by
-          simp only [count, batchSize] at h
-          omega
-        rcases hdone with rfl | hdone
-        · rfl
-        · exact (run_of_none _ (Array.getElem?_eq_none hdone)).symm
-      · exact (run_of_failure _ h).symm
-    · rename_i batch tasks h
-      have hcount : count ≤ fuel ∧ st.head + count ≤ st.queue.size ∧ count ≠ 0 := by
-        simp only [count] at h ⊢
-        omega
-      have hlength : batch.length = count := by
-        simp only [batch, Array.length_toList, Array.size_extract]
-        omega
-      rw [ih (fuel - count) (by omega), foldl_expandAll, flatMap_mapInTasks,
-        expandAll_eq_run _ fun j s hs => ?_, List.length_map, hlength, ← run_add]
-      · congr 1
-        omega
-      · rw [List.getElem?_map, Option.map_eq_some_iff] at hs
-        obtain ⟨v, hv, rfl⟩ := hs
-        refine ⟨v, ?_, rfl⟩
-        have hj : j < count := hlength ▸ (List.getElem?_eq_some_iff.mp hv).1
-        have hin : j < min (st.head + count) st.queue.size - st.head := by omega
-        simpa only [batch, Array.getElem?_toList, Array.getElem?_extract, hin, ↓reduceIte] using hv
-
-theorem explore_eq (fuel : Nat) :
-    st.explore m props opts labelName fuel = st.run m props opts labelName fuel := by
-  unfold explore
-  split
-  · exact runBatches_eq fuel
-  · rfl
-
 section Equiv
 
 variable [EquivBEq S]
@@ -859,30 +765,27 @@ theorem Inv.run (fuel : Nat) (h : st.Inv m props opts) :
         exact ih (h.expand hv)
 
 theorem Inv.final :
-    ((Search.start m props opts actions).explore m props opts labelName opts.maxStates).Inv
-      m props opts := by
-  rw [explore_eq]
-  exact Inv.run _ (Inv.start actions)
+    ((Search.start m props opts actions).run m props opts labelName opts.maxStates).Inv
+      m props opts :=
+  Inv.run _ (Inv.start actions)
 
 end Equiv
 
 theorem Sound.final :
-    ((Search.start m props opts actions).explore m props opts labelName opts.maxStates).Sound
-      m props opts := by
-  rw [explore_eq]
-  exact Sound.run _ (Sound.start actions)
+    ((Search.start m props opts actions).run m props opts labelName opts.maxStates).Sound
+      m props opts :=
+  Sound.run _ (Sound.start actions)
 
 /-- `search` gives the run enough fuel: it stops on a failure or with every stored state
 expanded, so a report is incomplete only when a bound left something out. -/
 theorem done_final :
-    ((Search.start m props opts actions).explore m props opts labelName
+    ((Search.start m props opts actions).run m props opts labelName
         opts.maxStates).failure.isSome = true ∨
-      ((Search.start m props opts actions).explore m props opts labelName
+      ((Search.start m props opts actions).run m props opts labelName
           opts.maxStates).queue.size ≤
-        ((Search.start m props opts actions).explore m props opts labelName
-          opts.maxStates).head := by
-  rw [explore_eq]
-  exact run_done _ (Sound.start actions) (by rw [head_start]; omega)
+        ((Search.start m props opts actions).run m props opts labelName
+          opts.maxStates).head :=
+  run_done _ (Sound.start actions) (by rw [head_start]; omega)
 
 /-- Once nothing is left to expand, every reachable state is stored, up to equality. -/
 theorem Closed.stored [EquivBEq S] (hm : m.Respects opts.constraint props)
@@ -991,6 +894,8 @@ theorem Inv.stored [EquivBEq S] (h : st.Inv m props opts)
   (h.closed ⟨hdone.1, hfailure⟩).stored hm hdone.2 hs
 
 end Search
+
+section SearchTheorems
 
 variable [BEq S] [Hashable S] {m : Model S L} {props : List (Property S)} {opts : Options S}
   {labelName : L → String} {actions : List String}
@@ -1120,5 +1025,118 @@ theorem search_deadlock_free [EquivBEq S]
   · exact .inl (hterminal _ _ hvs ▸ h)
   · obtain ⟨l', b', hb', hsb'⟩ := hm.next _ _ hvs step.1 step.2 hstep
     exact .inr ⟨l', b', hb', hm.constraint _ _ hsb' ▸ h⟩
+
+end SearchTheorems
+
+/-! ## Soundness directly over `Lanes.Model.Spec` -/
+
+/-- Constrained reachability of `Check.Model` coincides with `Spec.Reachable` of `toSpecWith`. -/
+theorem Model.reachable_iff_toSpecWith (m : Model S L) (constraint : S → Bool) (s : S) :
+    m.Reachable constraint s ↔ (m.toSpecWith constraint).Reachable s := by
+  constructor
+  · intro h
+    induction h with
+    | init hinit hc => exact .init ⟨hinit, hc⟩
+    | step _ hnext hc ih => exact ih.step ⟨hnext, hc⟩
+  · rintro ⟨s₀, ls, ⟨hinit, hc₀⟩, hmtr⟩
+    have hr : m.Reachable constraint s₀ := .init hinit hc₀
+    clear hinit hc₀
+    induction hmtr with
+    | refl => exact hr
+    | step htr _ ih => exact ih (.step hr htr.1 htr.2)
+
+/-- Unconstrained reachability of `Check.Model` coincides with `Spec.Reachable` of `toSpec`. -/
+theorem Model.reachable_iff_toSpec (m : Model S L) (s : S) :
+    m.Reachable (fun _ => true) s ↔ m.toSpec.Reachable s := by
+  rw [Model.reachable_iff_toSpecWith]
+  constructor
+  · rintro ⟨s₀, ls, hinit, hmtr⟩
+    refine ⟨s₀, ls, hinit.1, ?_⟩
+    clear hinit
+    induction hmtr with
+    | refl => exact .refl
+    | step htr _ ih => exact .step htr.1 ih
+  · rintro ⟨s₀, ls, hinit, hmtr⟩
+    refine ⟨s₀, ls, ⟨hinit, rfl⟩, ?_⟩
+    clear hinit
+    induction hmtr with
+    | refl => exact .refl
+    | step htr _ ih => exact .step ⟨htr, rfl⟩ ih
+
+/-- The constrained spec refines the unconstrained spec identically. -/
+theorem Model.toSpecWith_refines_toSpec (m : Model S L) (constraint : S → Bool) :
+    Lanes.Model.Refines (m.toSpecWith constraint) m.toSpec Eq where
+  init s hs := ⟨s, hs.1, rfl⟩
+  step _ _ l s' hR htr := by subst hR; exact ⟨[l], s', .single htr.1, rfl⟩
+
+/-- Valid model step lists correspond to multi-step transitions of `toSpec`. -/
+theorem Model.steps_mtr {m : Model S L} :
+    ∀ {s : S} {steps : List (L × S)}, m.Steps s steps →
+      m.toSpec.MTr s (steps.map (·.1)) ((steps.getLast?.map (·.2)).getD s)
+  | _, [], _ => .refl
+  | s, (l, s') :: rest, ⟨hstep, hrest⟩ => by
+    have ih := Model.steps_mtr hrest
+    cases rest with
+    | nil => exact .single hstep
+    | cons hd tl =>
+      have hlast : (((l, s') :: hd :: tl).getLast?.map (·.2)).getD s =
+          (((hd :: tl).getLast?.map (·.2)).getD s') := by
+        simp [List.getLast?_cons_cons, List.getLast?_eq_some_getLast (List.cons_ne_nil hd tl)]
+      rw [hlast]
+      exact .step hstep ih
+
+/-- Every valid trace ends in a state reachable in `m.toSpec`. -/
+theorem Trace.Valid.reachable_toSpec {m : Model S L} {t : Trace S L} (h : t.Valid m) :
+    m.toSpec.Reachable t.last := by
+  refine ⟨t.init, t.labels, h.1, ?_⟩
+  have hmtr := Model.steps_mtr h.2
+  have hlast : ((t.steps.getLast?.map (·.2)).getD t.init) = t.last := by
+    unfold Trace.last
+    cases t.steps.getLast? <;> rfl
+  rwa [hlast] at hmtr
+
+/-- Complete `Check.search` soundness restated as a `Lanes.Model.Spec.Invariant`. -/
+theorem search_sound_toSpec [BEq S] [LawfulBEq S] [Hashable S]
+    {m : Model S L} {props : List (Property S)} {opts : Options S}
+    {labelName : L → String} {actions : List String}
+    (hfailure : (search m props opts labelName actions).failure = none)
+    (hcomplete : (search m props opts labelName actions).complete = true)
+    {name : String} {p : S → Bool} (hp : .always name p ∈ props) :
+    (m.toSpecWith opts.constraint).Invariant (fun s => p s = true) :=
+  fun s hs =>
+    search_sound_of_lawful hfailure hcomplete hp ((m.reachable_iff_toSpecWith opts.constraint s).mpr hs)
+
+/-- A complete PASS (`Report.ok = true`) of `Check.search` proves every `always` property as a
+`Lanes.Model.Spec.Invariant` over `m.toSpecWith opts.constraint`. -/
+theorem search_ok_spec_invariant [BEq S] [LawfulBEq S] [Hashable S]
+    {m : Model S L} {props : List (Property S)} {opts : Options S}
+    {labelName : L → String} {actions : List String}
+    (hok : (search m props opts labelName actions).ok = true)
+    {name : String} {p : S → Bool} (hp : .always name p ∈ props) :
+    (m.toSpecWith opts.constraint).Invariant (fun s => p s = true) := by
+  have ⟨hfail, hcomp, _⟩ := (Report.ok_iff _).mp hok
+  exact search_sound_toSpec hfail hcomp hp
+
+/-- A violation reported by `Check.search` reaches a violating state in
+`m.toSpecWith opts.constraint`. -/
+theorem search_violated_spec [BEq S] [Hashable S]
+    {m : Model S L} {props : List (Property S)} {opts : Options S}
+    {labelName : L → String} {actions : List String} {name : String} {t : Trace S L}
+    (h : (search m props opts labelName actions).failure = some (.violated name t)) :
+    t.Valid m ∧ (m.toSpecWith opts.constraint).Reachable t.last ∧
+      ∃ p, .always name p ∈ props ∧ p t.last = false := by
+  obtain ⟨hval, hreach, hp⟩ := search_violated h
+  exact ⟨hval, (m.reachable_iff_toSpecWith opts.constraint t.last).mp hreach, hp⟩
+
+/-- A witness reported by `Check.search` reaches a witnessing state in
+`m.toSpecWith opts.constraint`. -/
+theorem search_witness_spec [BEq S] [Hashable S]
+    {m : Model S L} {props : List (Property S)} {opts : Options S}
+    {labelName : L → String} {actions : List String} {name : String} {t : Trace S L}
+    (h : (name, t) ∈ (search m props opts labelName actions).witnesses) :
+    t.Valid m ∧ (m.toSpecWith opts.constraint).Reachable t.last ∧
+      ∃ p, .sometimes name p ∈ props ∧ p t.last = true := by
+  obtain ⟨hval, hreach, hp⟩ := search_witness h
+  exact ⟨hval, (m.reachable_iff_toSpecWith opts.constraint t.last).mp hreach, hp⟩
 
 end Lanes.Check
