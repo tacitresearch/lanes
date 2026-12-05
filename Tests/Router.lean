@@ -333,7 +333,31 @@ def tests : List (String × Bool) :=
       ctxWithTrace.requestId? == some "req-42" && ctxWithTrace.traceparent? == some goodTp
         && ctxBadTrace.requestId? == none && ctxBadTrace.traceparent? == none),
     ("form: Form.form renders typed htmx action and hidden CSRF field",
-      formHtml.render == "<form hx-post=\"/items\"><input type=\"hidden\" name=\"csrf\" value=\"tok123\"><button>Go</button></form>") ]
+      formHtml.render == "<form hx-post=\"/items\"><input type=\"hidden\" name=\"csrf\" value=\"tok123\"><button>Go</button></form>"),
+    ("form: Form.form supports custom csrfField and non-GET/POST methods for htmx and plain HTML",
+      let delRoute : Route Nat := .delete ("items" /> .nat)
+      let getRoute : Route Unit := .get (.seg "search")
+      let delHtmx := Form.form delRoute 7 (csrf := some "t1") (htmx := true) (csrfField := "_csrf")
+      let delPlain := Form.form delRoute 7 (csrf := some "t2") (htmx := false) (csrfField := "_csrf")
+      let getPlain := Form.form getRoute () (htmx := false)
+      delHtmx.render == "<form hx-delete=\"/items/7\"><input type=\"hidden\" name=\"_csrf\" value=\"t1\"></form>"
+        && delPlain.render == "<form method=\"post\" action=\"/items/7\"><input type=\"hidden\" name=\"_csrf\" value=\"t2\"></form>"
+        && getPlain.render == "<form method=\"get\" action=\"/search\"></form>"),
+    ("form: Form.int64 accepts Int64 bounds and rejects overflow/underflow without wraparound",
+      let run (v : String) := Form.runData (Form.int64 "n") (Form.Data.ofFields [("n", v)])
+      (run "9223372036854775807").toOption == some Int64.maxValue
+        && (run "-9223372036854775808").toOption == some Int64.minValue
+        && (run "0").toOption == some 0
+        && (run "9223372036854775808" matches .error _)
+        && (run "-9223372036854775809" matches .error _)
+        && (run "18446744073709551617" matches .error _)
+        && (run "-18446744073709551617" matches .error _)),
+    ("form: Form.requiredRaw preserves surrounding spaces for passwords while rejecting empty/missing",
+      let run (fs : List (String × String)) := Form.runData (Form.requiredRaw "pw") (Form.Data.ofFields fs)
+      (run [("pw", "  s3cr3t  ")]).toOption == some "  s3cr3t  "
+        && (run [("pw", " ")]).toOption == some " "
+        && (run [("pw", "")] matches .error _)
+        && (run [] matches .error _)) ]
 
 def liveTests : IO (List (String × Bool)) := Lanes.block do
   let mem ← Db.Memory.Database.new (begin := some ⟨0, by decide⟩)

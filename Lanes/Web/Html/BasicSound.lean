@@ -40,6 +40,15 @@ def Attr.token (a : Attr) : List (String × Option String) :=
 
 mutual
 
+def tokensText : Html → List Token
+  | .text s => s.toList.map .char
+  | .element .. => []
+  | .fragment children => tokensTextAll children
+
+def tokensTextAll : List Html → List Token
+  | [] => []
+  | node :: nodes => tokensText node ++ tokensTextAll nodes
+
 def tokens : Html → List Token
   | .text s => s.toList.map .char
   | .element tag attrs children =>
@@ -48,6 +57,7 @@ def tokens : Html → List Token
     if !isTagName tag then tokensAll children
     else if voidTags.contains tag.toLower then [start]
     else if rawTextTags.contains tag.toLower then [start, .finish tag]
+    else if rcdataTags.contains tag.toLower then start :: tokensTextAll children ++ [.finish tag]
     else start :: tokensAll children ++ [.finish tag]
   | .fragment children => tokensAll children
 
@@ -317,6 +327,19 @@ private theorem foldl_finish {tag : String} (h : isTagName (safeName tag)) (out)
 
 mutual
 
+private theorem foldl_renderText : ∀ (page : Html) (out : List Token),
+    (renderText page).toList.foldl Lexer.step ⟨.data, out⟩ = ⟨.data, out ++ tokensText page⟩
+  | .text s, out => by simp [renderText, tokensText, foldl_escape]
+  | .element .., out => by simp [renderText, tokensText]
+  | .fragment children, out => by simp [renderText, tokensText, foldl_renderTextAll children]
+
+private theorem foldl_renderTextAll : ∀ (pages : List Html) (out : List Token),
+    (renderTextAll pages).toList.foldl Lexer.step ⟨.data, out⟩ = ⟨.data, out ++ tokensTextAll pages⟩
+  | [], out => by simp [renderTextAll, tokensTextAll]
+  | page :: pages, out => by
+    simp [renderTextAll, tokensTextAll, List.foldl_append, foldl_renderText page,
+      foldl_renderTextAll pages]
+
 private theorem foldl_render : ∀ (page : Html) (out : List Token),
     page.render.toList.foldl Lexer.step ⟨.data, out⟩ = ⟨.data, out ++ page.tokens⟩
   | .text s, out => by simp [render, tokens, foldl_escape]
@@ -330,6 +353,10 @@ private theorem foldl_render : ∀ (page : Html) (out : List Token),
       · exact start out
       split
       · rw [String.toList_append, List.foldl_append, start, finish]
+        simp
+      split
+      · rw [String.toList_append, List.foldl_append, String.toList_append, List.foldl_append,
+          start, foldl_renderTextAll children, finish]
         simp
       · rw [String.toList_append, List.foldl_append, String.toList_append, List.foldl_append,
           start, foldl_renderAll children, finish]
@@ -388,8 +415,8 @@ def scheme? (url : List Char) : Option String :=
   | _, _ => none
 
 private theorem schemeChar_plain {c : Char} (h : schemeChar c) :
-    urlBlank c = false ∧ c ≠ ':' ∧ c ≠ '/' ∧ c ≠ '?' ∧ c ≠ '#' := by
-  refine ⟨?_, ?_, ?_, ?_, ?_⟩
+    urlBlank c = false ∧ c ≠ ':' ∧ c ≠ '/' ∧ c ≠ '\\' ∧ c ≠ '?' ∧ c ≠ '#' := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
   · simp only [schemeChar, Char.isAlphanum, Char.isAlpha, Char.isUpper, Char.isLower,
       Char.isDigit, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at h
     rcases h with ((((h | h) | h) | h) | h) | h
@@ -418,23 +445,40 @@ private theorem filter_scheme {pre rest : List Char} (h : ∀ c ∈ pre, schemeC
   rw [List.filter_append, List.filter_eq_self.mpr fun c hc => by simp [(schemeChar_plain (h c hc)).1]]
   simp [urlBlank]
 
+private theorem not_protocolRelative_of_scheme {pre rest : List Char}
+    (hpre : ∀ c ∈ pre, schemeChar c) : isProtocolRelative (pre ++ ':' :: rest) = false := by
+  cases pre with
+  | nil =>
+    cases rest with
+    | nil => rfl
+    | cons _ _ => rfl
+  | cons c cs =>
+    have hc := schemeChar_plain (hpre c (by simp))
+    simp only [List.cons_append]
+    cases cs ++ ':' :: rest with
+    | nil => rfl
+    | cons b bs =>
+      simp [isProtocolRelative, hc.2.2.1, hc.2.2.2.1]
+
 private theorem safeUrl_of_scheme {url : String} {pre rest : List Char}
     (h : url.toList.filter (!urlBlank ·) = pre ++ ':' :: rest) (hpre : ∀ c ∈ pre, schemeChar c) :
     safeUrl url = if allowedSchemes.contains (String.ofList (pre.map Char.toLower)) then url
       else blockedUrl := by
   have hstop : ∀ c ∈ pre, (c != ':' && c != '/' && c != '?' && c != '#') = true := fun c hc => by
     have := schemeChar_plain (hpre c hc)
-    simp [this.2.1, this.2.2.1, this.2.2.2.1, this.2.2.2.2]
-  simp [safeUrl, h, List.takeWhile_append_of_pos hstop]
+    simp [this.2.1, this.2.2.1, this.2.2.2.2.1, this.2.2.2.2.2]
+  simp [safeUrl, h, not_protocolRelative_of_scheme hpre, List.takeWhile_append_of_pos hstop]
 
 theorem safeUrl_eq (url : String) : safeUrl url = url ∨ safeUrl url = blockedUrl := by
   unfold safeUrl
   dsimp only
   split
+  · exact .inr rfl
   · split
+    · split
+      · exact .inl rfl
+      · exact .inr rfl
     · exact .inl rfl
-    · exact .inr rfl
-  · exact .inl rfl
 
 private theorem pre_blocked {pre rest : List Char} (hpre : ∀ c ∈ pre, schemeChar c)
     (h : blockedUrl.toList.filter (!urlBlank ·) = pre ++ ':' :: rest) : pre = "about".toList := by

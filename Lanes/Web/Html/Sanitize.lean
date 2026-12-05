@@ -115,7 +115,7 @@ namespace Sanitize
 
 inductive Piece where
   | text (s : String)
-  | start (tag : String) (attrs : List Attr)
+  | start (tag : String) (attrs : List Attr) (selfClosing : Bool := false)
   | finish (tag : String)
   deriving Repr
 
@@ -140,14 +140,17 @@ def value (cs : List Char) : Option (String × List Char) :=
     let (v, r) := span (fun c => isWs c || c == '>') cs
     some (unescape (String.ofList v) true, r)
 
-/-- The attributes of a start tag up to its `>`, the first of two of one name kept, and the rest;
-`none` at the end of the text, where a browser drops the tag. Each round reads a character. -/
-def attrs : Nat → List Char → List Attr → Option (List Attr × List Char)
+/-- The attributes of a start tag up to its `>`, whether it ended with `/>`, the first of two of
+one name kept, and the rest; `none` at the end of the text, where a browser drops the tag. Each
+round reads a character. -/
+def attrs : Nat → List Char → List Attr → Option (List Attr × Bool × List Char)
   | 0, _, _ => none
   | fuel + 1, cs, acc =>
-    match cs.dropWhile fun c => isWs c || c == '/' with
+    match cs.dropWhile isWs with
     | [] => none
-    | '>' :: rest => some (acc.reverse, rest)
+    | '>' :: rest => some (acc.reverse, false, rest)
+    | '/' :: '>' :: rest => some (acc.reverse, true, rest)
+    | '/' :: rest => attrs fuel rest acc
     | c :: rest =>
       let (n, r) := span (fun c => isWs c || c == '/' || c == '>' || c == '=') rest
       let name := lowerName (c :: n)
@@ -205,8 +208,8 @@ def pieces : Nat → List Char → List Piece → List Piece
         let (name, r) := tagName (c :: rest)
         match attrs (r.length + 1) r [] with
         | none => acc
-        | some (as, r') =>
-          let acc := .start name as :: acc
+        | some (as, selfClosing, r') =>
+          let acc := .start name as selfClosing :: acc
           if name == "plaintext" then .text (String.ofList r') :: acc
           else if rawText.contains name then
             let (body, r'') := rawUntil name r' []
@@ -251,12 +254,14 @@ def Builder.closeTo (b : Builder) : Nat → Builder
 def Builder.piece (p : Policy) (b : Builder) : Piece → Builder
   | .text s =>
     if b.skip.isSome then b else b.add (.text s)
-  | .start tag as =>
+  | .start tag as selfClosing =>
     match b.skip with
-    | some (name, n) => if tag == name then { b with skip := some (name, n + 1) } else b
+    | some (name, n) =>
+      if tag == name && !selfClosing then { b with skip := some (name, n + 1) } else b
     | none =>
       if dropped.contains tag then
-        if voidTags.contains tag then b else { b with skip := some (tag, 1) }
+        if voidTags.contains tag || (selfClosing && (tag == "svg" || tag == "math")) then b
+        else { b with skip := some (tag, 1) }
       else if p.keepsTag tag && b.stack.length < p.maxDepth then
         if voidTags.contains tag then b.add (.element tag as [])
         else { b with stack := ⟨tag, as, []⟩ :: b.stack }

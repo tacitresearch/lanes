@@ -197,9 +197,18 @@ def main():
                     && document.activeElement === ta
                     && ta.value === 'user-typing';
                   host.remove();
-                  return ok;
+                  const host2 = document.createElement('div');
+                  host2.innerHTML = '<div id="x">old</div><p>stale</p>';
+                  document.body.appendChild(host2);
+                  window.lanesLive.morph(host2, '<span id="x">new</span>');
+                  const tagChangeOk = host2.childNodes.length === 1
+                    && host2.firstChild.tagName === 'SPAN'
+                    && host2.firstChild.id === 'x'
+                    && host2.firstChild.textContent === 'new';
+                  host2.remove();
+                  return ok && tagChangeOk;
                 }""")
-                assert morph_ok, "live.js DOM morph failed keyed prepend / select / focused textarea checks"
+                assert morph_ok, "live.js DOM morph failed keyed prepend / select / focused textarea / tag-change checks"
 
                 # Non-OK response on a watched route must not overwrite the target element.
                 page.evaluate("""() => {

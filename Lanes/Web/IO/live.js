@@ -74,8 +74,9 @@
         const match = keyed.get(id);
         keyed.delete(id);
         if (match !== cursor) curParent.insertBefore(match, cursor);
+        const following = match.nextSibling;
         morphNode(match, next);
-        cursor = match.nextSibling;
+        cursor = following;
       } else if (id) {
         curParent.insertBefore(next, cursor);
       } else {
