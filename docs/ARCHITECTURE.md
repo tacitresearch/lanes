@@ -37,16 +37,17 @@ An application is a stateless process that keeps nothing it cannot lose.
   jobs.
 
 A request to a web application takes this path on loops, as in what `lanes new` writes
-(`examples/counter`) and `examples/rookery`, with its `arrive` and its stream, on PostgreSQL.
-Where the store's driver does not serve it on a loop, its calls run on the loops' offload
-threads, as the last paragraph here says:
+(`examples/counter`) and `examples/rookery`, with its per-route `EdgeRoute`s and its live stream,
+on PostgreSQL. Where the store's driver does not serve it on a loop, its calls run on the loops'
+offload threads, as the last paragraph here says:
 
 1. The server reads it (`Http.Conn`), on the loop of the core its connection was given to
    (`Http.Cores.serveDispatch`). One thread accepts, and gives each connection to the core that
    holds the fewest (`Http.Acceptor`).
-2. The router parses the request, enforces body size, CORS, authentication, and CSRF rules
-   (`Http.Router.decide`, `Cores.Dispatch.prepare`), and strips secrets before anything enters
-   the store.
+2. The router parses the request into a typed value, enforces body size, CORS, authentication, and
+   CSRF rules (`Http.Router.decide`), and keeps raw credentials out of the store (routes needing
+   off-loop IO, such as password hashing or OAuth exchanges, run as per-route `Http.EdgeRoute`s
+   before a transaction; lower-level servers may also strip headers via `Cores.Dispatch.prepare`).
 3. The gate admits it, or answers `503` (`Gate.Pending.admit`).
 4. The core starts the store's call for it, under the request's id, recording its response
    renderer in the core's pending table.

@@ -66,9 +66,10 @@ The response to a live query carries three headers:
   (route, version, and read spans) cannot be decoded from a log of the stream's URL. When
   `Live.Options.sessionOf` is configured (as `Http.App.router` wires automatically from the
   router's session), the caller's session identity is bound as associated data so a leaked token
-  cannot be replayed by another session, and open streams re-check both session identity and token
-  expiry on each pull. When `sessionOf` returns `""` (public routes), the token is a bearer
-  credential until it expires, though its payload remains encrypted.
+  cannot be replayed by another session, and open streams re-check both the stateless `sessionOf`
+  identity and token expiry on each pull (not database-backed session revocation). When `sessionOf`
+  returns `""` (public routes), the token is a bearer credential until it expires, though its
+  payload remains encrypted.
 
 ## The stream
 
@@ -77,15 +78,16 @@ watches ride on the URL, so any instance behind a load balancer can take the str
 
 - At most `tokens_max` (16) tokens. More, or a token that does not decrypt and verify under the
   server's keys or that has expired, is answered with one `denied` event and no watch, never a
-  stream cut short. Sixteen tokens at `token_max` fit the 8,192 bytes of a request line, Lanes'
-  default and nginx's (`Lanes.Http.Live.stream_fits`).
+  stream cut short. If a page watches more than 16 routes with tokens, `live.js` watches only the
+  first 16 and logs a console warning. Sixteen tokens at `token_max` fit the 8,192 bytes of a
+  request line, Lanes' default and nginx's (`Lanes.Http.Live.stream_fits`).
 - A watch the runner's full inbox cannot take ends the stream as `busy`, and the client opens
   another.
 - Each event's id is `conn:n`, the connection and the event's number on it.
 
 | Event | Data | The client |
 | --- | --- | --- |
-| `watching` | the number of watches | fetches every route again |
+| `watching` | the number of watches | fetches every route again (except freshly hydrated SSR routes) |
 | `changed` | the indexes, in the URL's order, separated by spaces | fetches those routes again |
 | `resync` | `all` | fetches every route again |
 | `refused` | indexes | fetches those again and stops watching them until the page loads again |
@@ -95,30 +97,49 @@ watches ride on the URL, so any instance behind a load balancer can take the str
 - A stream not pulled for `lease_ms` (30 s) is gone: the machine forgets its watches. An open
   connection pulls every `poll_ms`, which keeps its stream.
 - A pull of a stream the instance does not hold ends it. The browser opens another, which is
-  told `watching`.
+  told `watching`. A pull whose token expired or whose `sessionOf` changed ends with a `denied`
+  event.
 - What waits for a pull is kept once per kind and per route, and a pull sends one event: a
   connection refused ends the rest, `resync` covers what changed, and a refusal covers the
   changes of the routes it names. What a pull does not send waits for the next
   (`Lanes.Http.Live.next_changed`, `Lanes.Http.Live.next_refused`).
+- **HTTP/1.1 connection limit:** Lanes serves HTTP/1.1 only, and each open browser tab with live
+  routes holds one `EventSource` SSE connection. Browsers limit HTTP/1.1 connections per origin to
+  6, so opening 6 tabs directly against a Lanes server starves regular fetches and navigations in
+  that origin. In production, terminate HTTP/2 at a load balancer or reverse proxy in front of
+  Lanes (`docs/DEPLOY.md`) so the browser multiplexes SSE streams and fetches over one HTTP/2
+  connection.
 
 ## The client's rules
 
-`lanesLive.watch(url, render)` fetches `url`, calls `render(body, response)` with each response
-it takes, and fetches again when told. `lanesLive.unwatch(url)` stops.
+`lanesLive.watch(url, render, initial)` fetches `url`, calls `render(body, response)` with each
+response it takes, and fetches again when told. `lanesLive.unwatch(url)` stops. Passing
+`initial` (`{ token, version }`) hydrates a server-rendered snapshot already on screen: the
+client opens the stream immediately without an initial fetch and skips the first `watching`
+refetch for that route (subsequent reconnects still refetch).
 
 - It never takes a response whose version is older than the one it shows (`Version.atLeast`).
-- After a stream opens, it fetches every route again: what it was told on the last stream may
-  be lost. A route with a fetch out is fetched again once that fetch is answered.
+- After a stream opens (`watching`), it fetches every route again (other than freshly hydrated SSR
+  routes on their first `watching` event): what it was told on the last stream may be lost. A
+  route with a fetch out is fetched again once that fetch is answered.
 - It opens a new stream when a response says `lanes-rewatch: 1`, with every route's latest
   token.
 - A response with no token stops the route's watch, and the client opens a stream without it.
-- A `503` or `504` is not rendered: the client fetches the route again later, with backoff, and
-  keeps what it shows. Any other response is rendered.
+- A `503`, `504`, or network error is not rendered: the client keeps what it shows and retries the
+  route with exponential backoff (500 ms up to 30 s).
+- Any other non-2xx response (`status < 200` or `>= 300`), a redirected response
+  (`res.redirected`), or a response with an `hx-redirect` header (for example, `401`, `403`, or a
+  login redirect after session expiry) is not rendered either: the client keeps what it shows,
+  drops the route's token (stopping its watch), and reopens the stream without it. Only
+  non-redirected `2xx` responses without `hx-redirect` are rendered.
 - Watching a URL it watches already renders with the new function and fetches it again.
-- An element with `data-lanes-live="<url>"` is watched when the page loads, and shows each body
-  taken: as HTML when its `content-type` is `text/html`, which the server writes and escapes, and
-  as text otherwise. A page needs no script of its own. An element added later is watched once
-  `lanesLive.bind(element)` is called.
+- An element with `data-lanes-live="<url>"` is watched when the page loads (and may also carry
+  `data-lanes-token` and `data-lanes-version` for SSR hydration). For `text/html` responses
+  (which the server writes and escapes), `live.js` morphs the element's DOM children in place
+  (`lanesLive.morph`, preserving focused inputs, open `<details>`/`<dialog>`, and elements keyed
+  by `id`), calls `window.htmx.process(el)` when present, and dispatches a bubbling
+  `lanes:updated` `CustomEvent`; for other content types it sets `textContent`. A page needs no
+  script of its own. An element added later is watched once `lanesLive.bind(element)` is called.
 
 These are the client's actions in `LanesTests/LiveWatch.lean`, which checks them against the
 machine.
@@ -153,14 +174,18 @@ a `NOTIFY` until its transaction has committed, so the commits that notify run o
 - Each instance reads the table every `Reader.Config.poll_ms` (50 ms) in one statement: the snapshot
   now, and the rows its last snapshot did not see and this one does (`Live.Reader.read`). It
   tells their changes as one commit, which every version at least the new snapshot sees.
-- A read at its start, after one more than half of `keep_ms` (10 s) old, past `rows_max` (8,192)
-  rows, or with a row that does not read, tells `lost` at its snapshot. Past `told_max` (4,096)
-  changes it tells their tables.
-- Each reader deletes the rows a snapshot it read `keep_ms` before saw. A reader whose last read
-  began more recently than half of that saw them all, since a later snapshot sees what an earlier
-  one saw.
-- A read is bounded in bytes: `rows_max` rows of at most `changes_max` (7,900) bytes each, and
-  at most `told_max` (65,536) bytes told.
+- A read at its start, a read that finishes more than half of `keep_ms` (10 s) after the previous
+  read began, a read finding more than `rows_max` (4,096) rows, or a read with a row that does not
+  decode tells `lost` at its snapshot. When the serialized changes of a read exceed `told_max`
+  (65,536 bytes), it coarsens them to table-level changes.
+- Each reader deletes the rows seen by a marked snapshot whose read finished at least `keep_ms`
+  before the current read began. A reader whose last read began less than half of `keep_ms` before
+  its next read finishes saw them all, since a later snapshot sees what an earlier one saw. To keep
+  `lanes_announced` bounded even when no listener runs, writers also prune excess rows past
+  `announced_max` (16,384) every `pruneInterval` (256) committed writes to live tables.
+- A read is bounded in bytes: at most `rows_max` (4,096) rows of at most `changes_max` (7,900)
+  bytes each, and at most `told_max` (65,536) bytes of serialized changes told before coarsening
+  to table names.
 - `Database.start` creates the table for a program with live tables, so its role needs `CREATE`
   on the schema once, as for `lanes_migrations`, and `INSERT`, `SELECT` and `DELETE` on the table.
   Other instances need no `LISTEN` connection: each reads the table.

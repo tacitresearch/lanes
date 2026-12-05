@@ -89,6 +89,8 @@ def homes : List (String × Package) := [
   ("Lanes/Semantics/Refinement.lean", .model),
   ("Lanes/Semantics/Lts.lean", .model),
   ("Lanes/Semantics/Seq.lean", .model),
+  ("Lanes/Model/", .model),
+  ("Lanes/Model.lean", .model),
   ("Lanes/Core/", .systems),
   ("Lanes/Proof/", .systems),
   ("Lanes/Check/", .systems),
@@ -121,7 +123,8 @@ def home? (path : String) : Option Package :=
 /-- The module an `import` line names, if the line is one: `public import all Lanes.X` names
 `Lanes.X`. -/
 def imported? (line : String) : Option String :=
-  let words := (line.trimAscii.toString.splitOn " ").filter (· != "")
+  let words := (line.trimAscii.toString.split Char.isWhitespace).toList.map (·.toString)
+    |>.filter (· != "")
   let lead := words.takeWhile fun w => ["public", "private", "meta"].contains w
   match words.drop lead.length with
   | "import" :: rest =>
