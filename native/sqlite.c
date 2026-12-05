@@ -190,6 +190,12 @@ static int lanes_utf8_valid(const unsigned char *s, size_t n) {
     return 1;
 }
 
+static int lanes_sqlite_take_bytes(size_t *total, size_t n, size_t bytes_max, lean_object **failure) {
+    if (n > bytes_max - *total) { *failure = lanes_sqlite_failure(SQLITE_TOOBIG, "more bytes than bytes_max"); return 0; }
+    *total += n;
+    return 1;
+}
+
 static lean_obj_res lanes_sqlite_text(sqlite3 *db, sqlite3_stmt *stmt, int i, size_t *total,
                                       size_t bytes_max, lean_object **failure) {
     const unsigned char *t = sqlite3_column_text(stmt, i);
@@ -205,15 +211,11 @@ static lean_obj_res lanes_sqlite_text(sqlite3 *db, sqlite3_stmt *stmt, int i, si
         }
     }
     size_t n = raw_n > 0 ? (size_t)raw_n : 0;
-    if (n > bytes_max - *total) {
-        *failure = lanes_sqlite_failure(SQLITE_TOOBIG, "more bytes than bytes_max");
-        return NULL;
-    }
+    if (!lanes_sqlite_take_bytes(total, n, bytes_max, failure)) return NULL;
     if (n && !lanes_utf8_valid(t, n)) {
         *failure = lanes_sqlite_failure(SQLITE_MISMATCH, "invalid UTF-8 in text column");
         return NULL;
     }
-    *total += n;
     lean_object *r = lean_alloc_ctor(2, 1, 0);
     lean_ctor_set(r, 0, lean_mk_string_from_bytes((const char *)(n ? t : (const unsigned char *)""), n));
     return r;
@@ -224,11 +226,7 @@ static lean_obj_res lanes_sqlite_column(sqlite3 *db, sqlite3_stmt *stmt, int i, 
                                         size_t bytes_max, lean_object **failure) {
     switch (sqlite3_column_type(stmt, i)) {
     case SQLITE_INTEGER: {
-        if (8 > bytes_max - *total) {
-            *failure = lanes_sqlite_failure(SQLITE_TOOBIG, "more bytes than bytes_max");
-            return NULL;
-        }
-        *total += 8;
+        if (!lanes_sqlite_take_bytes(total, 8, bytes_max, failure)) return NULL;
         lean_object *r = lean_alloc_ctor(1, 0, sizeof(uint64_t));
         lean_ctor_set_uint64(r, 0, (uint64_t)sqlite3_column_int64(stmt, i));
         return r;
@@ -251,11 +249,7 @@ static lean_obj_res lanes_sqlite_column(sqlite3 *db, sqlite3_stmt *stmt, int i, 
             }
         }
         size_t n = raw_n > 0 ? (size_t)raw_n : 0;
-        if (n > bytes_max - *total) {
-            *failure = lanes_sqlite_failure(SQLITE_TOOBIG, "more bytes than bytes_max");
-            return NULL;
-        }
-        *total += n;
+        if (!lanes_sqlite_take_bytes(total, n, bytes_max, failure)) return NULL;
         lean_object *arr = lean_alloc_sarray(1, n, n);
         if (n) memcpy(lean_sarray_cptr(arr), b, n);
         lean_object *r = lean_alloc_ctor(3, 1, 0);

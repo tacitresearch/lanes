@@ -688,7 +688,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### SQLite's binding
 
-`native/sqlite.c`, 333 lines\
+`native/sqlite.c`, 327 lines\
 `Lanes/Services/Sqlite/IO/Binding.lean`, 69 lines\
 `Lanes/Services/Sqlite/IO/Session.lean`, 62 lines
 
