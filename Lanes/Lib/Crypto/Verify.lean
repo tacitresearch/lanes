@@ -25,8 +25,10 @@ private opaque verifySpki (spki msg sig : @& ByteArray) : Bool
 ECDSA under a P-256 one, its signature written `r ‖ s` as JWS writes it. -/
 @[no_expose]
 def PublicKey.verifies (key : PublicKey) (msg sig : ByteArray) : Bool :=
-  match key.derSignature sig with
-  | some der => verifySpki key.spki msg der
-  | none => false
+  if !key.valid then false
+  else
+    match key.derSignature sig with
+    | some der => verifySpki key.spki msg der
+    | none => false
 
 end Lanes

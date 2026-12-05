@@ -235,6 +235,12 @@ def faults (server : Server) : Async (List (String × Bool)) := do
   let some s ← connect cfg | return [("redis live: connect", false)]
   let late ← s.exec 100 [b "DEBUG", b "SLEEP", b "0.5"]
   let lateClosed ← s.closed
+  let some sShort ← connect { cfg with timeout_ms := 10000 } | return [("redis live: connect", false)]
+  let firstPing ← exec sShort .ping (timeout_ms := 10000)
+  let t0 ← IO.monoMsNow
+  let shortLate ← sShort.exec 100 [b "DEBUG", b "SLEEP", b "0.5"]
+  let elapsed_ms := (← IO.monoMsNow) - t0
+  let shortClosed ← sShort.closed
   let some s2 ← connect cfg | return [("redis live: connect", false)]
   discard <| exec s2 .ping
   let id ← exec s2 (.incrBy (b "x") 0)
@@ -245,6 +251,8 @@ def faults (server : Server) : Async (List (String × Bool)) := do
     pool.exec 1000 (Request.incrBy (b "p") (Int.ofNat i))
   return [("redis live: a command past its deadline is unknown, and the connection closes",
       late matches .unknown && lateClosed),
+    ("redis live: a shorter per-command timeout wakes early after a longer timeout",
+      firstPing == some .pong && shortLate matches .unknown && shortClosed && elapsed_ms < 400),
     ("redis live: a connection CLIENT KILL ends answers unknown", id.isSome && killed matches .unknown),
     ("redis live: the pool runs commands on its connections",
       pooled.getLast? matches some (.value (.int 45)))]

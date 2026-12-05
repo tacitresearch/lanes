@@ -547,20 +547,24 @@ def proxyTests : List (String × Bool) :=
         "http://proxy:8080#frag", "http://proxy\r\n:8080", "http://u%0d%0a:p@proxy:8080",
         "http://u%3Aser:p@proxy:8080", "not a url"].all fun s =>
           (Client.Proxy.parse? s).isNone),
-    ("http proxy: Proxy.ofVars? reads HTTPS_PROXY/https_proxy and NO_PROXY/no_proxy with uppercase precedence",
-      Client.Proxy.ofVars? [("HTTPS_PROXY", "http://upper:8080"), ("https_proxy", "http://lower:3128"),
-          ("NO_PROXY", "localhost, .internal"), ("no_proxy", "ignored")]
-          == some { host := "upper", port := 8080, noProxy := ["localhost", ".internal"] }
-        && Client.Proxy.ofVars? [("HTTPS_PROXY", ""), ("https_proxy", "http://lower:3128"),
-          ("no_proxy", " 127.0.0.1 , ::1 ")]
-          == some { host := "lower", port := 3128, noProxy := ["127.0.0.1", "::1"] }
-        && (Client.Proxy.ofVars? [("HTTPS_PROXY", "socks5://bad:1080")]).isNone
-        && (Client.Proxy.ofVars? []).isNone),
-    ("http proxy: noProxy handles exact, suffix, domain, IP, port-qualified, and wildcard rules, and route applies only to https",
+    ("http proxy: Proxy.ofVars reads HTTPS_PROXY/https_proxy and NO_PROXY/no_proxy and fails closed on malformed values",
+      (Client.Proxy.ofVars [("HTTPS_PROXY", "http://upper:8080"), ("https_proxy", "http://lower:3128"),
+          ("NO_PROXY", "localhost, .internal"), ("no_proxy", "ignored")]).toOption
+          == some (some { host := "upper", port := 8080, noProxy := ["localhost", ".internal"] })
+        && (Client.Proxy.ofVars [("HTTPS_PROXY", ""), ("https_proxy", "http://lower:3128"),
+          ("no_proxy", " 127.0.0.1 , ::1 ")]).toOption
+          == some (some { host := "lower", port := 3128, noProxy := ["127.0.0.1", "::1"] })
+        && (match Client.Proxy.ofVars [("HTTPS_PROXY", "socks5://user:secretpw@bad:1080")] with
+            | .error msg => !msg.contains "secretpw"
+            | .ok _ => false)
+        && (Client.Proxy.ofVars []).toOption == some none),
+    ("http proxy: noProxy handles exact, suffix, domain, IP, CIDR, port-qualified, and wildcard rules, and route applies only to https",
       let p : Client.Proxy := {
         host := "proxy.corp", port := 8080
-        noProxy := ["localhost", ".corp.internal", "example.org", "127.0.0.1", "::1", "app.local:8443", "[::1]:9443"] }
+        noProxy := ["localhost", ".corp.internal", "example.org", "127.0.0.1", "::1",
+          "10.0.0.0/8", "192.168.0.0/16", "fd00::/8", "app.local:8443", "[::1]:9443"] }
       let wild : Client.Proxy := { host := "proxy.corp", port := 8080, noProxy := ["*"] }
+      let wildPort : Client.Proxy := { host := "proxy.corp", port := 8080, noProxy := ["*:443"] }
       p.bypasses "localhost"
         && p.bypasses "LOCALHOST"
         && !p.bypasses "evil-localhost"
@@ -576,9 +580,17 @@ def proxyTests : List (String × Bool) :=
         && !p.bypasses "127.0.0.2"
         && p.bypasses "::1"
         && p.bypasses "0:0:0:0:0:0:0:1"
+        && p.bypasses "10.20.30.40"
+        && !p.bypasses "11.0.0.1"
+        && p.bypasses "192.168.42.1"
+        && !p.bypasses "192.169.0.1"
+        && p.bypasses "fd12::1"
+        && !p.bypasses "fe80::1"
         && p.bypasses "app.local" 8443
         && !p.bypasses "app.local" 443
         && wild.bypasses "anywhere.example.com"
+        && wildPort.bypasses "anywhere.example.com" 443
+        && !wildPort.bypasses "anywhere.example.com" 8443
         && Client.Proxy.route (some p) .https "public.example.com" 443 == some p
         && Client.Proxy.route (some p) .https "api.corp.internal" 443 == none
         && Client.Proxy.route (some p) .http "public.example.com" 80 == none),

@@ -249,6 +249,46 @@ def wireKeepAlive (r : Request) (host : String) : Option ByteArray :=
     some (("\r\n".intercalate (r.headKeepAlive host) ++ "\r\n\r\n").toUTF8 ++ r.body)
   else none
 
+/-- Every line of a pooled keep-alive head has no control character other than tab. -/
+theorem headKeepAlive_plain (r : Request) (host : String) (sent : (r.wireKeepAlive host).isSome) :
+    ∀ line ∈ r.headKeepAlive host, line.toList.all plain := by
+  have h : host.toList.all visible := by
+    simp only [wireKeepAlive] at sent
+    split at sent
+    · simp_all
+    · simp at sent
+  intro line mem
+  rcases List.mem_cons.mp mem with rfl | mem
+  · simp only [String.toList_append, List.all_append, Bool.and_eq_true]
+    refine ⟨⟨⟨?_, by decide⟩, all_plain_of_visible r.target_visible⟩, by decide⟩
+    cases r.method <;> decide
+  · obtain ⟨⟨name, value⟩, written, rfl⟩ := List.mem_map.mp mem
+    have htok : token name := by
+      rcases List.mem_append.mp written with own | caller
+      · simp at own
+        rcases own with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> simp [token, tokenChar]
+      · have passed := (List.mem_filter.mp caller).2
+        simp only [Request.kept, Bool.and_eq_true] at passed
+        exact passed.1.1
+    have hpl : value.toList.all plain := by
+      rcases List.mem_append.mp written with own | caller
+      · simp at own
+        rcases own with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩
+        · exact all_plain_of_visible h
+        · decide
+        · refine List.all_eq_true.mpr fun c mem => plain_of_visible (visible_of_tokenChar ?_)
+          have digit : c ∈ Nat.toDigits 10 r.body.size := by
+            simpa [Nat.toString_eq_repr, Nat.toList_repr] using mem
+          simp [tokenChar, Char.isAlphanum, Nat.isDigit_of_mem_toDigits (by decide) (by decide) digit]
+      · have passed := (List.mem_filter.mp caller).2
+        simp only [Request.kept, Bool.and_eq_true] at passed
+        exact passed.1.2
+    simp only [token, Bool.and_eq_true] at htok
+    simp only [String.toList_append, List.all_append, Bool.and_eq_true]
+    refine ⟨⟨?_, by decide⟩, hpl⟩
+    exact List.all_eq_true.mpr fun c mem =>
+      plain_of_visible (visible_of_tokenChar (List.all_eq_true.mp htok.2 c mem))
+
 /-- The bytes of `r` sent as `HEAD` on a pooled HTTP/1.1 keep-alive connection. -/
 def wireHeadKeepAlive (r : Request) (host : String) : Option ByteArray :=
   if host != "" && host.toList.all visible then

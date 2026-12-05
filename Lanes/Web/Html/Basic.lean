@@ -99,10 +99,12 @@ def urlAttrs : List String :=
   ["href", "src", "action", "formaction", "xlink:href", "data", "poster", "ping", "cite"]
 
 /-- Attributes whose value a browser or htmx executes as HTML or script (`srcdoc`, `on*`,
-`hx-on:*`, and `hx-on-*` handlers). -/
+`hx-on`, `hx-on:*`, `hx-on-*`, `data-hx-on`, `data-hx-on:*`, and `data-hx-on-*` handlers). -/
 def blockedAttr (name : String) : Bool :=
   let lo := name.toLower
-  lo == "srcdoc" || lo.startsWith "on" || lo.startsWith "hx-on:" || lo.startsWith "hx-on-"
+  lo == "srcdoc" || lo.startsWith "on"
+    || lo == "hx-on" || lo.startsWith "hx-on:" || lo.startsWith "hx-on-"
+    || lo == "data-hx-on" || lo.startsWith "data-hx-on:" || lo.startsWith "data-hx-on-"
 
 def allowedSchemes : List String :=
   ["http", "https", "mailto", "tel"]

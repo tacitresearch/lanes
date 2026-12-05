@@ -148,10 +148,14 @@ def squeeze : List Char → List Char
   | [] => []
 termination_by l => l.length
 
-/-- A header's value as signed: without blanks at either end, and a run of them inside as one
-space. -/
+def stripLineBreaks (s : String) : String :=
+  String.ofList (s.toList.filter fun c => c != '\r' && c != '\n')
+
+/-- A header's value as signed: without CR/LF or blanks at either end, and a run of blanks inside
+as one space. -/
 def trimValue (v : String) : String :=
-  String.ofList ((squeeze (v.toList.dropWhile blank)).reverse.dropWhile blank).reverse
+  let clean := v.toList.filter fun c => c != '\r' && c != '\n'
+  String.ofList ((squeeze (clean.dropWhile blank)).reverse.dropWhile blank).reverse
 
 /-- Adds a header to canonical ones kept in order of name: a name already there gets the value
 after a comma. -/
@@ -215,7 +219,7 @@ def verb : Method → String
 
 /-- The headers of `r` that are signed: `host` and every header of its own the client writes. -/
 def signedFields (host : String) (r : Request) : List (String × String) :=
-  ("host", host) :: r.headers.filter Request.kept
+  ("host", stripLineBreaks host) :: r.headers.filter Request.kept
 
 /-- `r` signed in its `Authorization` header, for the `Host` header `host`, sent as `verb` (its
 method's, unless it goes as `HEAD`). It gets `x-amz-date`, `x-amz-security-token` when the
@@ -237,7 +241,8 @@ signed. The parameters are in canonical order, the signature last. -/
 def presign (creds : Credentials) (t : Civil.DateTime) (scope : Scope) (host verb : String)
     (path : List String) (query : List (String × String)) (expiry : Expiry)
     (headers : List (String × String) := []) : List (String × String) :=
-  let fields := ("host", host) :: headers
+  let fields := ("host", stripLineBreaks host)
+    :: headers.filter fun (n, v) => Http.token n && v.toList.all Http.plain
   let token := (creds.sessionToken.map fun s => ("X-Amz-Security-Token", s.reveal)).toList
   let query := sortQuery (query ++ [("X-Amz-Algorithm", algorithm),
     ("X-Amz-Credential", creds.accessKeyId ++ "/" ++ credentialScope t scope),

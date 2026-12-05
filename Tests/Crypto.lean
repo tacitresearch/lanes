@@ -161,13 +161,15 @@ def argon2idTests : List (String × Bool) :=
   let hash (cost : Argon2id) (password : String) (s : UInt8) :=
     cost.hash (bytesOf password) (salt s).1 (salt s).2
   let h := hash cost "password" 1
-  [ ("argon2id: 32 bytes, the same each time", h.size == 32 && h == hash cost "password" 1),
+  [ ("argon2id: 32 bytes, the same each time", h.map ByteArray.size == some 32 && h == hash cost "password" 1),
     ("argon2id: another password, salt, number of passes or memory gives another hash",
       h != hash cost "passwore" 1 && h != hash cost "password" 2
         && h != hash { ops := 2, mem_kib := 64 } "password" 1
         && h != hash { ops := 1, mem_kib := 128 } "password" 1),
     ("argon2id: the least cost, and an empty password",
-      (hash { ops := 1, mem_kib := 8 } "" 0).size == 32) ]
+      (hash { ops := 1, mem_kib := 8 } "" 0).map ByteArray.size == some 32),
+    ("pbkdf2: zero iterations returns empty instead of silently running 1 iteration",
+      Pbkdf2.derive "pw".toUTF8 "salt".toUTF8 0 32 == .empty) ]
 
 /-- Hashes made by libsodium 1.0.18's `crypto_pwhash` (Argon2id, version 19, one lane, 32 bytes)
 before Lanes dropped it: password, salt and hash in hex, then passes and KiB. A digest stored
@@ -202,13 +204,13 @@ def libsodiumTests : List (String × Bool) :=
           let cost : Argon2id := { ops := ops.toUInt32, mem_kib := kib.toUInt32,
                                    ops_pos := h.2.1, ops_max := h.2.2.1,
                                    mem_min := h.2.2.2.1, mem_max := h.2.2.2.2 }
-          Bytes.hex (cost.hash password salt h.1) == digest
+          (cost.hash password salt h.1).map Bytes.hex == some digest
         else false
       | _, _ => false))
   ++ [ ("argon2id: a password digest stored when libsodium made it",
-      (({ cost := { ops := 2, mem_kib := 64 }, pepper := bytesOf "pepper of the deployment" }
-        : Auth.Password).digest "alice" "longenough").hex
-        == "d8da2482ae31637fd29537b3d11e1dd5960a0677b6ca8f3fabc11ea8301296da") ]
+      ((({ cost := { ops := 2, mem_kib := 64 }, pepper := bytesOf "pepper of the deployment" }
+        : Auth.Password).digest "alice" "longenough").map Auth.Digest.hex)
+        == some "d8da2482ae31637fd29537b3d11e1dd5960a0677b6ca8f3fabc11ea8301296da") ]
 
 /-- Strings libsodium 1.0.18's `crypto_pwhash_str` made, each with its password: the PHC strings
 Lanes stores (`Auth.Phc`). -/
@@ -242,7 +244,7 @@ def rfc9106Tests : List (String × Bool) :=
   let tag := ({ ops := 3, mem_kib := 32 } : Argon2id).derive 4 (repeated 1 32) (salt 2).1
     (repeated 3 8) (repeated 4 12) (by rw [(salt 2).2]; decide) ⟨by decide, by decide, by decide⟩
   [ ("argon2id: RFC 9106's example",
-      Bytes.hex tag == "0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659") ]
+      tag.map Bytes.hex == some "0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659") ]
 
 def tests : List (String × Bool) :=
   sha256Tests ++ sha512Tests ++ hmacTests ++ bytesTests ++ differentialTests ++ argon2idTests

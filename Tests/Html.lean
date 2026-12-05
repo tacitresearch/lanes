@@ -132,12 +132,29 @@ def tests : List (String × Bool) :=
         && account.match? { request with method := .post } == none),
     ("route: a link escapes what a segment may not carry",
       let file : Http.Route Http.Slug := .get ("files" /> .slug)
-      (Http.Slug.ofString? "a/b c%é~").map file.link == some "/files/a%2Fb%20c%25%C3%A9~"
+      (Http.Slug.ofString? "a b c%é~").map file.link == some "/files/a%20b%20c%25%C3%A9~"
         && Http.percentDecode (Http.percentEncode "a/b c%é~") == some "a/b c%é~"),
-    ("route: an empty or dot segment is not a slug, so no link can name another host",
-      ["", ".", ".."].all (fun s => (Http.Slug.ofString? s).isNone)
+    ("route: empty, dot, or slash segments are not slugs",
+      ["", ".", "..", "a/b", "a\\b", "../etc"].all (fun s => (Http.Slug.ofString? s).isNone)
         && (Http.Route.get ("files" /> .slug)).match?
-            { method := .get, path := ["files", ".."] } == none),
+            { method := .get, path := ["files", ".."] } == none
+        && (Http.Route.get ("files" /> .slug)).match?
+            { method := .get, path := ["files", "a/b"] } == none),
+    ("html: bare hx-on and data-hx-on attributes are blocked",
+      ["hx-on", "hx-on:click", "hx-on-click", "data-hx-on", "data-hx-on:click", "data-hx-on-click",
+        "DATA-HX-ON:click"].all fun name =>
+        (Html.element "div" [{ name, value := some "alert(1)" }] []).render == "<div></div>"),
+    ("sse: Event.encode neutralizes CR/LF in event, id, and data so frames cannot be forged",
+      let ev : Http.Sse.Event :=
+        { event := some "ok\n\nevent: forged\ndata: evil"
+          id := some "1\r\ndata: forged"
+          data := "line1\r\nline2\rline3" }
+      let parsed := Http.Sse.parse ((String.fromUTF8? ev.encode).getD "").toList
+      let expected : Http.Sse.Event :=
+        { event := some "okevent: forgeddata: evil"
+          id := some "1data: forged"
+          data := "line1\nline2\nline3" }
+      parsed == [expected]),
     ("route: a number has one spelling",
       let account : Http.Route Nat := .get ("accounts" /> .nat)
       account.match? { method := .get, path := ["accounts", "7"] } == some 7

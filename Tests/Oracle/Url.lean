@@ -82,6 +82,13 @@ def tests : List (String × Bool) :=
         "http://a/#b#c", ":a"].all fun s => (parse s).isNone),
     ("url: normalization (§6.2.2)", ((parse "HTTP://Ex%2dample.COM/%7e/a/./b/../%2e%2E/c%3a?%7E#%41").map
       fun u => u.normalize.print) == some "http://ex-ample.com/~/c%3A?~#A"),
+    ("url: Host.normalize resolves percent-encoded IPv4 hosts to Host.ip",
+      match (parse "http://%31%32%37.0.0.1/").map Url.normalize with
+      | some u =>
+        match u.authority with
+        | some a => a.host == .ip (.v4 (127 * 2^24 + 1))
+        | none => false
+      | none => false),
     ("url: queries", decodeQuery "a=1&b=x+y%20z&a=2&&c" ==
         some [("a", "1"), ("b", "x y z"), ("a", "2"), ("c", "")]
       && encodeQuery [("a b", "c&d=e"), ("é", "~")] == "a+b=c%26d%3De&%C3%A9=~"

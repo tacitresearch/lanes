@@ -121,6 +121,20 @@ def tests : List (String × Bool) :=
     ("form-data: a form with a file posted through the front end",
       posted.body == "[(title, Hi)] (some (a.bin application/octet-stream 3))".toUTF8),
     ("form-data: an urlencoded form posted through the front end",
-      plain.body == "[(title, plain & simple)] none".toUTF8) ]
+      plain.body == "[(title, plain & simple)] none".toUTF8),
+    ("form-data: boundary over 70 bytes, empty, or holding CR/LF is refused",
+      let longB := String.ofList (List.replicate 71 'a')
+      let maxB := String.ofList (List.replicate 70 'a')
+      refused (parse {} "" "--\r\n--".toUTF8) .malformed
+        && refused (parse {} longB (s!"--{longB}--\r\n").toUTF8) .malformed
+        && refused (parse {} "a\r\nb" "--a\r\nb--\r\n".toUTF8) .malformed
+        && roundTrips {} maxB [Part.field "k" "v"]),
+    ("form-data: write? refuses CR/LF in boundary or headers and write strips them",
+      let badPart : Part := { headers := [("x-ok", "v\r\nX-Evil: 1"), ("bad\r\nname", "2")], body := "hi".toUTF8 }
+      (write? "B" [badPart]).isNone && (write? "B\r\nX" []).isNone
+        && (write? "Bound" sample == some (write "Bound" sample))
+        && match parse {} "B" (write "B" [badPart]) with
+           | .ok [p] => p.headers == [] && p.body == "hi".toUTF8
+           | _ => false) ]
 
 end Tests.FormData

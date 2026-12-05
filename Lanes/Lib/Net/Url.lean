@@ -52,9 +52,9 @@ def isSchemeChar (c : Char) : Bool := isAlpha c || isDigit c || c == '+' || c ==
 
 /-- Characters that `allowed` admits, and percent-encodings `%HH`. -/
 def encoded (allowed : Char → Bool) : List Char → Bool
-  | '%' :: h :: l :: rest => isHex h && isHex l && encoded allowed rest
+  | '%' :: h :: l :: rest => if isHex h && isHex l then encoded allowed rest else false
   | '%' :: _ => false
-  | c :: rest => allowed c && encoded allowed rest
+  | c :: rest => if allowed c then encoded allowed rest else false
   | [] => true
 
 def lowerChar (c : Char) : Char := if 'A' ≤ c && c ≤ 'Z' then Char.ofNat (c.toNat + 32) else c
@@ -285,28 +285,36 @@ def hexValue (c : Char) : Nat := (Http.hexValue? c).getD 0
 
 def upperHex (c : Char) : Char := if 'a' ≤ c && c ≤ 'f' then Char.ofNat (c.toNat - 32) else c
 
-/-- Percent-encodings of unreserved characters decoded, the others' hex digits in uppercase
-(§6.2.2.1, §6.2.2.2); a `%` that starts no encoding is encoded as `%25`. -/
-def pct : List Char → List Char
+def pctGo (acc : List Char) : List Char → List Char
   | '%' :: h :: l :: rest =>
     if isHex h && isHex l then
-      if isUnreserved (Char.ofNat (hexValue h * 16 + hexValue l)) then
-        Char.ofNat (hexValue h * 16 + hexValue l) :: pct rest
-      else '%' :: upperHex h :: upperHex l :: pct rest
-    else '%' :: '2' :: '5' :: pct (h :: l :: rest)
-  | '%' :: rest => '%' :: '2' :: '5' :: pct rest
-  | c :: rest => c :: pct rest
-  | [] => []
+      let c := Char.ofNat (hexValue h * 16 + hexValue l)
+      if isUnreserved c then pctGo (c :: acc) rest
+      else pctGo (upperHex l :: upperHex h :: '%' :: acc) rest
+    else pctGo ('5' :: '2' :: '%' :: acc) (h :: l :: rest)
+  | '%' :: rest => pctGo ('5' :: '2' :: '%' :: acc) rest
+  | c :: rest => pctGo (c :: acc) rest
+  | [] => acc.reverse
+
+/-- Percent-encodings of unreserved characters decoded, the others' hex digits in uppercase
+(§6.2.2.1, §6.2.2.2); a `%` that starts no encoding is encoded as `%25`. -/
+def pct (cs : List Char) : List Char := pctGo [] cs
+
+def lowerNameGo (acc : List Char) : List Char → List Char
+  | '%' :: h :: l :: rest => lowerNameGo (l :: h :: '%' :: acc) rest
+  | c :: rest => lowerNameGo (lowerChar c :: acc) rest
+  | [] => acc.reverse
 
 /-- Letters in lowercase, except the hex digits of percent-encodings. -/
-def lowerName : List Char → List Char
-  | '%' :: h :: l :: rest => '%' :: h :: l :: lowerName rest
-  | c :: rest => lowerChar c :: lowerName rest
-  | [] => []
+def lowerName (cs : List Char) : List Char := lowerNameGo [] cs
 
 def Host.normalize : Host → Host
   | .ip a => .ip a
-  | .name s => .name (String.ofList (lowerName (pct s.toList)))
+  | .name s =>
+    let norm := lowerName (pct s.toList)
+    match Ip.parse4 norm with
+    | some a => .ip (.v4 a)
+    | none => .name (String.ofList norm)
 
 def Authority.normalize (a : Authority) : Authority :=
   { a with userinfo := a.userinfo.map (String.ofList ∘ pct ∘ String.toList), host := a.host.normalize }

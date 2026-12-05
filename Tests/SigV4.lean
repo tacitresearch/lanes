@@ -271,11 +271,18 @@ def partTests : List (String × Bool) :=
         && canonicalPath [] == "/"),
     ("sigv4 canonical query: by escaped name, then value; empty values kept",
       canonicalQuery [("b", "2"), ("a", ""), ("A", "x y"), ("a", "1")] == "A=x%20y&a=&a=1&b=2"),
-    ("sigv4 trim: blanks at the ends dropped, runs inside as one space",
-      trimValue "  a \t b   c  " == "a b c" && trimValue "" == "" && trimValue "   " == ""),
+    ("sigv4 trim: blanks at the ends dropped, runs inside as one space, CR/LF stripped",
+      trimValue "  a \t b   c  " == "a b c" && trimValue "" == "" && trimValue "   " == ""
+        && trimValue "ok\r\nX-Injected: 1" == "okX-Injected: 1"),
     ("sigv4 headers: names lowercased, sorted, repeated names joined in order",
       canonicalHeaders [("B", "1"), ("a", "2"), ("b", " 3 ")]
         == [("a", "2"), ("b", "1,3")]),
+    ("sigv4: CR/LF in host is stripped before signing",
+      let r : Request := { method := .get, path := [] }
+      let clean := sign suiteKey suiteTime suiteScope "example.amazonaws.com" "GET" emptyHash r
+      let dirty := sign suiteKey suiteTime suiteScope "example.amazonaws.com\r\nX-Evil: 1" "GET" emptyHash r
+      clean.headers.lookup "authorization" != dirty.headers.lookup "authorization"
+        && dirty.headers.all (fun (k, v) => !k.contains '\r' && !k.contains '\n' && !v.contains '\r' && !v.contains '\n')),
     ("sigv4 secrets print as nothing",
       let shown := toString (repr { docKey with sessionToken := some ⟨"session"⟩ })
       (shown.splitOn "wJalrXUtnFEMI").length == 1 && (shown.splitOn "session\"").length == 1 && toString docKey.secretAccessKey == "<secret>") ]

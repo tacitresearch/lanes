@@ -62,21 +62,23 @@ theorem Argon2id.oneLane (cost : Argon2id) :
 
 @[extern "lanes_argon2id"]
 private opaque argon2id (password salt secret ad : @& ByteArray) (ops mem_kib lanes : UInt32) :
-  ByteArray
+  Option ByteArray
 
 /-- The 32-byte Argon2id tag of RFC 9106, version 19, with every input: a salt of at least 8
-bytes, `lanes` lanes, which need `8 * lanes` KiB, a secret key and associated data. -/
+bytes, `lanes` lanes, which need `8 * lanes` KiB, a secret key and associated data; `none` if
+OpenSSL cannot run Argon2id or allocate the requested memory. -/
 @[no_expose]
 def Argon2id.derive (cost : Argon2id) (lanes : UInt32) (password salt secret ad : ByteArray)
     (_ : 8 ≤ salt.size)
     (_ : 0 < lanes.toNat ∧ lanes.toNat < 2 ^ 24 ∧ 8 * lanes.toNat ≤ cost.mem_kib.toNat) :
-    ByteArray :=
+    Option ByteArray :=
   argon2id password salt secret ad cost.ops cost.mem_kib lanes
 
 /-- The 32-byte Argon2id hash of `password` with a 16-byte salt, in one lane and with no secret,
 as libsodium's `crypto_pwhash` computes it. It is slow by design: run it where a request
-arrives, not in a step. The process ends if the memory cannot be had. -/
-def Argon2id.hash (cost : Argon2id) (password salt : ByteArray) (h : salt.size = 16) : ByteArray :=
+arrives, not in a step. Returns `none` if the memory cannot be had. -/
+def Argon2id.hash (cost : Argon2id) (password salt : ByteArray) (h : salt.size = 16) :
+    Option ByteArray :=
   cost.derive 1 password salt .empty .empty (by omega) cost.oneLane
 
 end Lanes

@@ -55,9 +55,9 @@ def contains (bytes : ByteArray) (text : String) : Bool :=
   (((String.fromUTF8? bytes).getD "").splitOn text).length > 1
 
 /-- The hash stored at a cost, and the same password stored at another. -/
-def stored : String := (settings.password.hash salt rfl "longenough").encode
+def stored : String := ((settings.password.hash salt rfl "longenough").map Auth.Phc.encode).getD ""
 def storedOther : String :=
-  ({ settings.password with cost := { ops := 1, mem_kib := 16 } }.hash salt rfl "longenough").encode
+  (({ settings.password with cost := { ops := 1, mem_kib := 16 } }.hash salt rfl "longenough").map Auth.Phc.encode).getD ""
 
 /-- A read of the timeline's live route with `ann`'s session 7, as the server hands it on, read at
 `at_ms`. -/

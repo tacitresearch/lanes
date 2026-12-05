@@ -91,7 +91,7 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Lib/Net/Percent.lean` | `oracles/go/url` | Through the URL's cases, which decode and encode with it (`Tests/Oracle/Url.lean`) |
 | `Lanes/Lib/Net/Url.lean` | `oracles/go/url` | |
 | `Lanes/Lib/Pool.lean` | | Decisions, not a format: proved (`Pool.run_size`, `Pool.never_again`) and model-checked (`Tests/PostgresPool.lean`) |
-| `Lanes/Lib/RateLimit.lean` | `oracles/go/rate` | |
+| `Lanes/Lib/RateLimit.lean` | `oracles/go/rate` | Known: Go's `x/time/rate` sets `lim.last = t` when `t` moves backward, letting a clock step-back mint tokens on later calls; ours keeps `max b.last_ms t_ms` |
 | `Lanes/Lib/RateLimit/Table.lean` | | Not a format: a bucket per key, each `RateLimit.allow`, whose answers are Go's; the bounds are proved (`RateLimit.Table.size_allow_le`, `RateLimit.Table.allowed_le`) and its dropping and refusing tested (`Tests/Oracle/RateLimit.lean`) |
 | `Lanes/Lib/Time/Civil.lean` | `oracles/go/time` | Through the formats, whose dates it computes |
 | `Lanes/Lib/Time/Format.lean` | `oracles/go/time` | |

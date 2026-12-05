@@ -731,14 +731,14 @@ import Lanes.Web.Http.WebSocketSessionSound
 #guard_msgs in #print axioms Lanes.Http.Request.read_tokens
 
 -- Lanes.Web.Http.Route
-/-- info: 'Lanes.Http.Route.match?_link' depends on axioms: [propext, Classical.choice] -/
+/-- info: 'Lanes.Http.Route.match?_link' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Route.match?_link
 
 -- Lanes.Web.Http.RouteSound
-/-- info: 'Lanes.Http.Slug.ofString?_text' depends on axioms: [propext] -/
+/-- info: 'Lanes.Http.Slug.ofString?_text' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Slug.ofString?_text
 
-/-- info: 'Lanes.Http.Slug.ofString?_eq_some' depends on axioms: [propext] -/
+/-- info: 'Lanes.Http.Slug.ofString?_eq_some' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Slug.ofString?_eq_some
 
 /-- info: 'Lanes.Http.Route.link_target' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -1078,13 +1078,13 @@ import Lanes.Web.Http.WebSocketSessionSound
 #guard_msgs in #print axioms Lanes.Form.runData_ok_valid
 
 -- Lanes.Web.Http.RouteSound
-/-- info: 'Lanes.Http.Route.disjoint_of_method' depends on axioms: [propext, Classical.choice] -/
+/-- info: 'Lanes.Http.Route.disjoint_of_method' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Route.disjoint_of_method
 
-/-- info: 'Lanes.Http.Route.disjoint_of_pre' depends on axioms: [propext, Classical.choice] -/
+/-- info: 'Lanes.Http.Route.disjoint_of_pre' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Route.disjoint_of_pre
 
-/-- info: 'Lanes.Http.Route.handle_none_of_disjoint' depends on axioms: [propext, Classical.choice] -/
+/-- info: 'Lanes.Http.Route.handle_none_of_disjoint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Route.handle_none_of_disjoint
 
 -- Lanes.Web.Http.RouterSound

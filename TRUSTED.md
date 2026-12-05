@@ -42,7 +42,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 `Lanes/Web/IO/ServerConfig.lean`, 136 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 118 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
-`native/loop.c`, 983 lines
+`native/loop.c`, 992 lines
 
 - **Does:** `Http.serveDispatch` serves on threads, each on a CPU of its own with a loop over its
   sockets, and one more that accepts, what stands behind each core's gate (`Cores.Behind`):
@@ -174,7 +174,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The HTTP client adapter's handler
 
-`Lanes/Web/IO/Client.lean`, 333 lines\
+`Lanes/Web/IO/Client.lean`, 334 lines\
 `Lanes/Web/IO/ClientPool.lean`, 416 lines
 
 - **Trusted:**
@@ -296,7 +296,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 ### The signature check
 
 `native/verify.c`, 51 lines\
-`Lanes/Lib/Crypto/Verify.lean`, 32 lines
+`Lanes/Lib/Crypto/Verify.lean`, 34 lines
 
 - **Does:** The C says, with OpenSSL, whether a signature signs a message with SHA-256 under a
   public key.
@@ -410,7 +410,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The Redis client's IO
 
-`Lanes/Services/Redis/IO/Client.lean`, 198 lines\
+`Lanes/Services/Redis/IO/Client.lean`, 286 lines\
 `Lanes/Services/Redis/IO/Pool.lean`, 77 lines\
 `Lanes/Services/Redis/IO/Subscriber.lean`, 143 lines\
 `Lanes/Services/Redis/IO/Hub.lean`, 54 lines
@@ -797,7 +797,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### The HTTP wire format
 
-`Lanes/Web/Http/Wire.lean`, 652 lines\
+`Lanes/Web/Http/Wire.lean`, 692 lines\
 `Lanes/Web/Http/Grammar.lean`, 72 lines
 
 - **Trusted:** This is pure code. These parts of it are tested, not proved, and the rest is
@@ -820,8 +820,8 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### The C
 
-`native/lanes.c`, 121 lines\
-`Lanes/Lib/Crypto/Native.lean`, 82 lines
+`native/lanes.c`, 123 lines\
+`Lanes/Lib/Crypto/Native.lean`, 84 lines
 
 - **Does:** The C binds what Lean cannot express or check: OpenSSL's SHA-256, HMAC-SHA-256,
   `CRYPTO_memcmp`, Argon2id and `RAND_bytes`.

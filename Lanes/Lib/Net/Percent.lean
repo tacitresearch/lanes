@@ -23,17 +23,19 @@ def hexValue? (c : Char) : Option Nat :=
   else if 'A' ≤ c ∧ c ≤ 'F' then some (c.toNat - 'A'.toNat + 10)
   else none
 
-def percentDecodeBytes (plusIsSpace : Bool) : List Char → Option (List UInt8)
-  | [] => some []
-  | '%' :: hi :: lo :: rest => do
-    let h ← hexValue? hi
-    let l ← hexValue? lo
-    let rest ← percentDecodeBytes plusIsSpace rest
-    return UInt8.ofNat (h * 16 + l) :: rest
+def percentDecodeBytesGo (plusIsSpace : Bool) (acc : List UInt8) : List Char → Option (List UInt8)
+  | [] => some acc.reverse
+  | '%' :: hi :: lo :: rest =>
+    match hexValue? hi, hexValue? lo with
+    | some h, some l => percentDecodeBytesGo plusIsSpace (UInt8.ofNat (h * 16 + l) :: acc) rest
+    | _, _ => none
   | '%' :: _ => none
-  | c :: rest => do
-    let rest ← percentDecodeBytes plusIsSpace rest
-    return (if c == '+' && plusIsSpace then " " else c.toString).toUTF8.data.toList ++ rest
+  | c :: rest =>
+    let bytes := (if c == '+' && plusIsSpace then " " else c.toString).toUTF8.data.toList
+    percentDecodeBytesGo plusIsSpace (bytes.reverse ++ acc) rest
+
+def percentDecodeBytes (plusIsSpace : Bool) (cs : List Char) : Option (List UInt8) :=
+  percentDecodeBytesGo plusIsSpace [] cs
 
 /-- `none` if an escape is malformed or the result is not UTF-8. -/
 def percentDecode (s : String) (plusIsSpace : Bool := false) : Option String := do
@@ -64,29 +66,34 @@ private theorem unreserved_plain : ∀ b : UInt8, unreserved b →
 private theorem ofNat_nibbles :
     ∀ b : UInt8, UInt8.ofNat (b.toNat / 16) * 16 + UInt8.ofNat (b.toNat % 16) = b := by decide
 
-private theorem percentDecodeBytes_encodeByte (plusIsSpace : Bool) (b : UInt8) (cs : List Char) :
-    percentDecodeBytes plusIsSpace (percentEncodeByte b ++ cs)
-      = (percentDecodeBytes plusIsSpace cs).map (b :: ·) := by
+private theorem percentDecodeBytesGo_encodeByte (plusIsSpace : Bool) (acc : List UInt8)
+    (b : UInt8) (cs : List Char) :
+    percentDecodeBytesGo plusIsSpace acc (percentEncodeByte b ++ cs)
+      = percentDecodeBytesGo plusIsSpace (b :: acc) cs := by
   unfold percentEncodeByte
   split
   · rename_i h
     obtain ⟨h1, h2, h3, h4⟩ := unreserved_plain b h
-    rw [List.singleton_append, percentDecodeBytes]
+    rw [List.singleton_append, percentDecodeBytesGo]
     · simp [h2, Char.toString, String.toByteArray_singleton, List.utf8Encode_singleton,
         String.utf8EncodeChar_eq_singleton h3, h4]
-      cases percentDecodeBytes plusIsSpace cs <;> simp
     · intro hi lo rest h _; exact h1 h
     · intro h; exact h1 h
   · have h16 : b.toNat / 16 < 16 := by have := b.toNat_lt; omega
-    simp [percentDecodeBytes, hexValue?_hexDigit _ h16,
+    simp [percentDecodeBytesGo, hexValue?_hexDigit _ h16,
       hexValue?_hexDigit _ (Nat.mod_lt _ (by decide : 16 > 0)), ofNat_nibbles]
-    cases percentDecodeBytes plusIsSpace cs <;> simp
+
+private theorem percentDecodeBytesGo_encode (plusIsSpace : Bool) (bs : List UInt8)
+    (acc : List UInt8) :
+    percentDecodeBytesGo plusIsSpace acc (bs.flatMap percentEncodeByte) = some (acc.reverse ++ bs) := by
+  induction bs generalizing acc with
+  | nil => simp [percentDecodeBytesGo]
+  | cons b bs ih =>
+    simp [List.flatMap_cons, percentDecodeBytesGo_encodeByte, ih]
 
 private theorem percentDecodeBytes_encode (plusIsSpace : Bool) (bs : List UInt8) :
     percentDecodeBytes plusIsSpace (bs.flatMap percentEncodeByte) = some bs := by
-  induction bs with
-  | nil => simp [percentDecodeBytes]
-  | cons b bs ih => simp [List.flatMap_cons, percentDecodeBytes_encodeByte, ih]
+  simpa [percentDecodeBytes] using percentDecodeBytesGo_encode plusIsSpace bs []
 
 /-- Decoding reads back what was encoded, with `+` read as a space or not: an encoding has no `+`. -/
 theorem percentDecode_percentEncode (s : String) (plusIsSpace : Bool := false) :
