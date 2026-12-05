@@ -146,7 +146,7 @@ Trusted of every C file (`native/`):
 
 `native/sqlite.c`, 360 lines\
 `Lanes/Services/Sqlite/IO/Binding.lean`, 69 lines\
-`Lanes/Services/Sqlite/IO/Session.lean`, 66 lines
+`Lanes/Services/Sqlite/IO/Session.lean`, 104 lines
 
 - **Does:** `native/sqlite.c` binds a connection, a statement prepared on it and a run of the
   statement. `IO/Session.lean` keeps a connection's statements prepared and runs an attempt as
@@ -398,7 +398,7 @@ Trusted of every C file (`native/`):
 
 ### The store in memory
 
-`Lanes/Web/IO/Memory.lean`, 190 lines
+`Lanes/Web/IO/Memory.lean`, 459 lines
 
 - **Trusted:**
   - Each call and each start of a program is one `modifyGet` of the one reference, of
@@ -762,7 +762,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### SQLite as a store
 
-`Lanes/Services/Sqlite/IO/Database.lean`, 444 lines
+`Lanes/Services/Sqlite/IO/Database.lean`, 763 lines
 
 - **Does:** `Sqlite.Database`, the store an application's `main` gives a server for a `sqlite:`
   URL (`LanesTests/Sqlite/Todo.lean` chooses it so; what `lanes new` writes refuses it): its connections

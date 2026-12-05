@@ -64,13 +64,28 @@ structure Config where
   /-- Accept extra nullable or defaulted columns during startup schema verification for rolling
   deploys. Defaults to `false` (strict). -/
   allowExtraColumns : Bool := false
+  /-- The most live announcements kept for listeners behind; one further behind hears `lost`. -/
+  heard_max : Nat := 1024
+  /-- The most live listeners at once; one more is refused. -/
+  listeners_max : Nat := 64
 
 private structure PooledSession where
   session : Session
   reusable : IO.Ref Bool
 
+private structure LiveState where
+  commits : Nat := 0
+  heard : Array (Nat × List Change) := #[]
+  heardHead : Nat := 0
+
+private def pushHeard (heard : Array (Nat × List Change)) (head cap : Nat)
+    (entry : Nat × List Change) : Array (Nat × List Change) × Nat :=
+  if cap == 0 then (#[], 0)
+  else if heard.size < cap then (heard.push entry, 0)
+  else (heard.setIfInBounds head entry, (head + 1) % cap)
+
 /-- SQLite as an application's store. Every program started on it shares its pooled connections,
-its source of ids and its counts. -/
+its source of ids, its live announcements, and its counts. -/
 structure Database where
   private mk ::
   path : String
@@ -81,6 +96,9 @@ structure Database where
   private supply : IO.Ref Ids.Supply
   /-- Where `lanes_ids` begins, if it holds no row. -/
   private first : Nat
+  private live : IO.Ref LiveState
+  private listeners : IO.Ref (Array (Nat × Std.CloseableChannel Unit))
+  private nextListener : IO.Ref Nat
 
 namespace Database
 
@@ -123,7 +141,15 @@ def «open» (path : String) (migrations : List (String × String) := []) (count
   let first ← if isMem then
       pure (1 + (← match begin with | some b => pure b | none => Memory.Database.drawBegin).val * Memory.block)
     else pure 1
-  return { path, cfg, migrations, counts, pool, supply := ← IO.mkRef {}, first }
+  return { path, cfg, migrations, counts, pool, supply := ← IO.mkRef {}, first,
+           live := ← IO.mkRef {}, listeners := ← IO.mkRef #[], nextListener := ← IO.mkRef 0 }
+
+/-- Open a SQLite database with typed `Migration`s (including `Migration.ofOps`), compiling them
+to SQLite SQL in name-sorted order. -/
+def openMigrations (path : String) (migrations : List Migration) (before : Schema := [])
+    (counts : Option Counts := none) (cfg : Config := {})
+    (begin : Option (Fin Memory.begin_max) := none) : IO Database :=
+  «open» path (Store.migrationFiles migrations before) counts cfg begin
 
 /-- Settle a session after `job` ran on it. A job that threw may leave a transaction open: roll it
 back and mark a file-backed connection non-reusable if rollback does not restore autocommit, so
@@ -179,12 +205,80 @@ def onConnectionHere {α : Type} (db : Database) (job : Session → IO α) : Bas
 def count {Q : Type} (db : Database) (kind : Q → String) (q : Q) (f : Tally → Tally) : BaseIO Unit := do
   if let some c := db.counts then c.count (kind q) f
 
+/-- Record committed live changes strictly after SQLite `COMMIT` succeeds, advancing the commit
+version and waking all listeners. -/
+private def publish (db : Database) (liveTables : List String) (changes : List Change) :
+    BaseIO Unit := do
+  let filtered := if liveTables.isEmpty then changes else changes.filter fun c => liveTables.contains c.table
+  if filtered.isEmpty then return
+  db.live.modify fun ⟨commits, heard, heardHead⟩ =>
+    let k := commits + 1
+    let (heard, heardHead) := pushHeard heard heardHead db.cfg.heard_max (k, filtered)
+    ⟨k, heard, heardHead⟩
+  for (_, l) in ← db.listeners.get do discard <| l.trySend ()
+
+/-- Listen from the commit after `cursor`: tell `hear` each commit kept since, or `lost` when some
+were let go. -/
+def catchUp (db : Database) (hear : Heard → BaseIO Unit) (cursor : Nat) : BaseIO Nat := do
+  let target := (← db.live.get).commits
+  let mut cursor := cursor
+  for _ in [cursor:target] do
+    let st ← db.live.get
+    match st.heard[st.heardHead]? with
+    | none => return max cursor st.commits
+    | some (first, _) =>
+      if cursor + 1 < first then
+        hear (.lost (Version.ofCount st.commits))
+        return st.commits
+      let offset := cursor + 1 - first
+      if offset < st.heard.size then
+        match st.heard[(st.heardHead + offset) % st.heard.size]? with
+        | none => return max cursor st.commits
+        | some (k, cs) =>
+          hear (.commit (Version.ofCount k) cs)
+          cursor := k
+      else return max cursor st.commits
+  return cursor
+
+/-- Tell `hear` `lost` with the version now, then each commit after it; or refuse past
+`cfg.listeners_max`. What it returns stops it. -/
+def listen (db : Database) (hear : Heard → BaseIO Unit) : IO (BaseIO Unit) := do
+  let woken ← Std.CloseableChannel.new (some 1)
+  let n ← db.nextListener.modifyGet fun n => (n, n + 1)
+  let taken ← db.listeners.modifyGet fun ls =>
+    if ls.size < db.cfg.listeners_max then (true, ls.push (n, woken)) else (false, ls)
+  unless taken do throw (IO.userError s!"sqlite has {db.cfg.listeners_max} listeners already")
+  let start := (← db.live.get).commits
+  hear (.lost (Version.ofCount start))
+  let ready ← IO.Promise.new
+  let run : IO Unit := do
+    ready.resolve ()
+    let mut cursor := start
+    repeat
+      let some () ← woken.sync.recv | break
+      cursor ← db.catchUp hear cursor
+  discard <| IO.asTask run (prio := .dedicated)
+  discard <| IO.wait ready.result?
+  return do
+    db.listeners.modify (·.filter (·.1 != n))
+    discard woken.close.toBaseIO
+
 /-- One attempt of `t`: a transaction with no operation takes no connection. -/
 def attempt {A : Type} (db : Database) (query : Bool) (t : Txn A) : Async (Attempt A) := do
   match Stage.begin query t with
   | .done a => return a
   | .send request stage =>
     match ← db.onConnection (fun s => s.attempt (.send request stage)) with
+    | some a => return a
+    | none => return .dropped
+
+/-- One live-tracked attempt of `t` (capturing `Change`s via `RETURNING`). -/
+def attemptTracked {A : Type} (db : Database) (query : Bool) (t : Txn A) :
+    Async (Attempt (A × List Change)) := do
+  match TrackedStage.begin query t with
+  | .done a => return a
+  | .send request stage =>
+    match ← db.onConnection (fun s => s.attemptTracked (.send request stage)) with
     | some a => return a
     | none => return .dropped
 
@@ -196,6 +290,18 @@ def attempts {A : Type} (db : Database) (query : Bool) (t : Txn A)
     counted a
     if let some r := Retry.next db.cfg.attempts_max n a then return r
     -- Not `IO.rand`: calls that conflicted draw at once, and its generator is not drawn atomically.
+    let jitter ← Random.randomNat 4
+    Std.Async.sleep (.ofNat (Retry.backoff_ms db.cfg.backoff_ms db.cfg.backoffMax_ms n jitter))
+  return .failed .unavailable
+
+/-- The attempts of a live-tracked transaction, returning `(a, changes)` on commit. -/
+def attemptsTracked {A : Type} (db : Database) (query : Bool) (t : Txn A)
+    (counted : Attempt (A × List Change) → BaseIO Unit := fun _ => pure ()) :
+    Async (Result (A × List Change)) := do
+  for n in [0:db.cfg.attempts_max] do
+    let a ← db.attemptTracked query t
+    counted a
+    if let some r := Retry.next db.cfg.attempts_max n a then return r
     let jitter ← Random.randomNat 4
     Std.Async.sleep (.ofNat (Retry.backoff_ms db.cfg.backoff_ms db.cfg.backoffMax_ms n jitter))
   return .failed .unavailable
@@ -235,12 +341,139 @@ def context (db : Database) (ids : Nat) (fresh : Bool := false) : Async (Option 
 
 def call {Q A : Type} (db : Database) (p : Program Q A) (q : Q) : Async (Result A) := do
   db.count p.kind q (·.called)
-  let counted := fun (a : Attempt A) => db.count p.kind q (·.attempted a)
+  let trackLive := (p.queries q).isNone && (!p.liveTables.isEmpty || !(← db.listeners.get).isEmpty)
   let result ← match ← db.context p.handler.ids (p.ordered q) with
-    | some c => db.attempts (p.queries q).isSome (p.handler.txnAt c q) counted
+    | some c =>
+      if trackLive then
+        let counted := fun (a : Attempt (A × List Change)) => db.count p.kind q (·.attempted a)
+        match ← db.attemptsTracked false (p.handler.txnAt c q) counted with
+        | .committed (a, cs) =>
+          db.publish p.liveTables cs
+          pure (.committed a)
+        | .failed why => pure (.failed why)
+        | .unknown => pure .unknown
+      else
+        let counted := fun (a : Attempt A) => db.count p.kind q (·.attempted a)
+        db.attempts (p.queries q).isSome (p.handler.txnAt c q) counted
     | none => pure (.failed .unavailable)
   db.count p.kind q (·.ended result)
   return result
+
+/-- A live query's answer, with the version it read at and its spans; fails if `q` is not a live
+query or reads a table not listed in `p.liveTables`. -/
+def watch {Q A : Type} (db : Database) (p : Program Q A) (q : Q) :
+    Async (Result (A × Version × List Span)) := do
+  match p.queries q with
+  | none => return .failed (.aborted "a live route's request is not a query")
+  | some r =>
+    if !p.live q then return .failed (.aborted "the program does not name this query live")
+    db.count p.kind q (·.called)
+    -- Read commit version strictly before BEGIN DEFERRED so the snapshot is at least this version.
+    let ver := (← db.live.get).commits
+    let counted := fun (a : Attempt (A × List Span)) => db.count p.kind q (·.attempted a)
+    let raw ← db.attempts true r.val.withReads.txn counted
+    let result := liveChecked p.liveTables (match raw with
+      | .committed (a, spans) => .committed (a, Version.ofCount ver, spans)
+      | .failed why => .failed why
+      | .unknown => .unknown)
+    db.count p.kind q (·.ended result)
+    return result
+
+/-- Execute a typed `DbM` program on SQLite with lazy retry-memoized `freshId` (`IdMemo`),
+conflict retry/backoff, and live announcements. -/
+def runDbM {eff : Effect} {S α : Type} (db : Database) (query : Bool) (t : DbM eff S α)
+    (kind : String) (liveTables : List String) : Async (Result (α × List Span)) := do
+  if let some c := db.counts then c.count kind Tally.called
+  let moment ← match ← Memory.Database.now.toBaseIO with
+    | .ok m => pure m
+    | .error _ =>
+      if let some c := db.counts then c.count kind (Tally.ended (.failed .unavailable : Result α))
+      return .failed .unavailable
+  let memo ← IO.mkRef ({} : DbM.IdMemo)
+  let drawOne : BaseIO (Option Int64) := do return (← db.held 1).map Int64.ofNat
+  let trackLive := !query && (!liveTables.isEmpty || !(← db.listeners.get).isEmpty)
+  let blockSize := max 1 db.cfg.block
+  let maxRefills := 64
+  let mut n := 0
+  let mut refills := 0
+  while n < db.cfg.attempts_max do
+    let first := DbMStage.begin query trackLive moment t
+    let outcome : DbMOutcome α ← match first with
+      | .done a => pure (.done a)
+      | .needRefill => pure .needRefill
+      | .needId .. | .send .. =>
+        match ← db.onConnection (fun s => s.attemptDbM query trackLive moment memo drawOne first) with
+        | some out => pure out
+        | none => pure (.done .dropped)
+    match outcome with
+    | .needRefill =>
+      if refills ≥ maxRefills then
+        if let some c := db.counts then c.count kind (Tally.ended (.failed .unavailable : Result α))
+        return .failed .unavailable
+      refills := refills + 1
+      match ← db.attempts false (Store.take blockSize) with
+      | .committed firstId =>
+        db.supply.modify (·.refill 1 firstId blockSize 0)
+      | .failed _ | .unknown =>
+        if let some c := db.counts then c.count kind (Tally.ended (.failed .unavailable : Result α))
+        return .failed .unavailable
+    | .done a =>
+      if let some c := db.counts then c.count kind (Tally.attempted a)
+      match Retry.next db.cfg.attempts_max n a with
+      | some (.committed (val, changes, spans)) =>
+        if trackLive then db.publish liveTables changes
+        if let some c := db.counts then c.count kind (Tally.ended (.committed val))
+        return .committed (val, spans)
+      | some (.failed why) =>
+        if let some c := db.counts then c.count kind (Tally.ended (.failed why : Result α))
+        return .failed why
+      | some .unknown =>
+        if let some c := db.counts then c.count kind (Tally.ended (.unknown : Result α))
+        return .unknown
+      | none =>
+        let jitter ← Random.randomNat 4
+        Std.Async.sleep (.ofNat (Retry.backoff_ms db.cfg.backoff_ms db.cfg.backoffMax_ms n jitter))
+        n := n + 1
+  if let some c := db.counts then c.count kind (Tally.ended (.failed .unavailable : Result α))
+  return .failed .unavailable
+
+/-- Execute a read-only `QueryM` on SQLite via `SqlOp` + `decode`. -/
+def runQuery {S α : Type} (db : Database) (q : QueryM S α) (kind : String := "query") :
+    Async (Result α) := do
+  match ← db.runDbM true q kind [] with
+  | .committed (a, _) => return .committed a
+  | .failed why => return .failed why
+  | .unknown => return .unknown
+
+/-- Execute a write `TxnM` on SQLite via `SqlOp` + `decode` with lazy retry-memoized `freshId`
+and live announcements. -/
+def runTxn {S α : Type} (db : Database) (t : TxnM S α) (kind : String := "txn")
+    (liveTables : List String := []) : Async (Result α) := do
+  match ← db.runDbM false t kind liveTables with
+  | .committed (a, _) => return .committed a
+  | .failed why => return .failed why
+  | .unknown => return .unknown
+
+/-- Watch a live `QueryM` on SQLite, returning `(answer, version, spans)` checked against
+`liveTables`. -/
+def watchQuery {S α : Type} (db : Database) (q : QueryM S α) (liveTables : List String)
+    (kind : String := "watch") : Async (Result (α × Version × List Span)) := do
+  -- Read commit version strictly before BEGIN DEFERRED so the snapshot is at least this version.
+  let ver := (← db.live.get).commits
+  match ← db.runDbM true q kind [] with
+  | .committed (a, spans) => return liveChecked liveTables (.committed (a, Version.ofCount ver, spans))
+  | .failed why => return .failed why
+  | .unknown => return .unknown
+
+/-- Build a typed `DbM` `TypedStore` backed by `db`. Call `db.prepareSchema schema` at startup
+to run migrations, verify tables, and seed `lanes_ids`. -/
+def typedStore (db : Database) {S : Type} {Cmd : Type → Type}
+    (handler : CmdHandler S Cmd) (liveTables : List String := [])
+    (cmdKind : ∀ {R : Type}, Cmd R → String := fun _ => "cmd") :
+    TypedStore S Cmd where
+  lifetime := if memory db.path then .process else .durable
+  query q := db.runQuery q
+  exec cmd := db.runTxn (handler.run cmd) (cmdKind cmd) liveTables
 
 /-- Each statement of `sqls`, stopping at the first error. -/
 def execAll (s : Session) (what : String) (sqls : List (String × Array Value)) : IO (List String) := do
@@ -279,7 +512,7 @@ def prepareTables (db : Database) (s : Session) (schema : Schema) : IO (List Str
   unless errors.isEmpty do discard <| s.exec .rollback
   return errors
 
-/-- How the tables and indexes `schema` declares differ from the file's. -/
+/-- How the tables, indexes, and foreign keys `schema` declares differ from the file's. -/
 def checkTables (s : Session) (schema : Schema) (allowExtraColumns : Bool := false) :
     IO (List String) := do
   match ← s.exec (.statement { sql := Store.catalogQuery }) with
@@ -292,27 +525,45 @@ def checkTables (s : Session) (schema : Schema) (allowExtraColumns : Bool := fal
         | .rows idxRows =>
           match Store.readIndexes idxRows with
           | some idxs =>
-            match ← s.exec (.statement { sql := Store.tableDefsQuery }) with
-            | .rows defRows =>
-              match Store.readTables defRows with
-              | some defs =>
-                return Store.tablesDiff schema held allowExtraColumns
-                  ++ (Store.collationsDiff schema colls ++ Store.tableDefsDiff schema defs).eraseDups
-                  ++ Store.indexesDiff schema idxs
-              | none => return ["the catalog's table definitions: an answer not of its shape"]
-            | .error message _ => return [s!"the catalog's table definitions: {message}"]
+            match ← s.exec (.statement { sql := Store.foreignKeysQuery }) with
+            | .rows fkRows =>
+              match Store.readForeignKeys fkRows with
+              | some fks =>
+                match ← s.exec (.statement { sql := Store.tableDefsQuery }) with
+                | .rows defRows =>
+                  match Store.readTables defRows with
+                  | some defs =>
+                    return Store.tablesDiff schema held allowExtraColumns
+                      ++ (Store.collationsDiff schema colls ++ Store.tableDefsDiff schema defs).eraseDups
+                      ++ Store.indexesDiff schema idxs
+                      ++ Store.foreignKeysDiff schema fks
+                  | none => return ["the catalog's table definitions: an answer not of its shape"]
+                | .error message _ => return [s!"the catalog's table definitions: {message}"]
+              | none => return ["the catalog's foreign keys: an answer not of its shape"]
+            | .error message _ => return [s!"the catalog's foreign keys: {message}"]
           | none => return ["the catalog's indexes: an answer not of its shape"]
         | .error message _ => return [s!"the catalog's indexes: {message}"]
       | .error message _ => return [s!"the catalog's collations: {message}"]
     | none => return ["the catalog: an answer not of its shape"]
   | .error message _ => return [s!"the catalog: {message}"]
 
+/-- Run pending migrations, verify `schema` (tables, indexes, foreign keys, collations, options),
+and seed `lanes_ids`. Returns `[]` on success or the list of startup problems. -/
+def prepareSchema (db : Database) (schema : Schema) : Async (List String) := do
+  let prepared ← db.onConnection fun s => do
+    let errors ← db.prepareTables s schema
+    if !errors.isEmpty then return errors
+    return (← checkTables s schema db.cfg.allowExtraColumns)
+  let problems := prepared.getD ["no connection was free to prepare the tables"]
+  unless problems.isEmpty do return problems
+  match ← db.attempts false (Store.seed db.first) with
+  | .committed () => return []
+  | .failed _ | .unknown => return ["the source of ids could not be made"]
+
 def tooManyIds {Q A : Type} (db : Database) (p : Program Q A) : String :=
   s!"a call takes {p.handler.ids} ids, more than a block of the store gives: {db.cfg.block}"
 
 def start (db : Database) {Q A : Type} (p : Program Q A) : Async (Except (List String) (Calls p)) := do
-  unless p.liveTables.isEmpty do
-    return .error ["sqlite does not support live tables"]
   unless p.handler.ids ≤ db.cfg.block do return .error [db.tooManyIds p]
   let prepared ← db.onConnection fun s => do
     let errors ← db.prepareTables s p.schema
@@ -321,7 +572,7 @@ def start (db : Database) {Q A : Type} (p : Program Q A) : Async (Except (List S
   let problems := prepared.getD ["no connection was free to prepare the tables"]
   unless problems.isEmpty do return .error problems
   match ← db.attempts false (Store.seed db.first) with
-  | .committed () => return .ok { call := db.call p }
+  | .committed () => return .ok { call := db.call p, watch := some (db.watch p) }
   | .failed _ | .unknown => return .error ["the source of ids could not be made"]
 
 /-! ## On a core's loop -/
@@ -331,6 +582,11 @@ def start (db : Database) {Q A : Type} (p : Program Q A) : Async (Except (List S
 def attemptHere {A : Type} (db : Database) (request : Request) (stage : Stage A)
     (ran : IO.Ref (Attempt A)) : IO Unit := do
   ran.set ((← db.onConnectionHere (·.attempt (.send request stage))).getD .dropped)
+
+/-- A live-tracked attempt run on a free connection on this thread. -/
+def attemptTrackedHere {A : Type} (db : Database) (request : Request) (stage : TrackedStage A)
+    (ran : IO.Ref (Attempt (A × List Change))) : IO Unit := do
+  ran.set ((← db.onConnectionHere (·.attemptTracked (.send request stage))).getD .dropped)
 
 /-- What one core holds of a database: its part of the counts, and the attempts that wait out
 their backoff, each with when it is due. Made on the core's thread and used by no other. -/
@@ -358,6 +614,16 @@ def attempt {B : Type} (core : Core A) (query : Bool) (t : Txn B) (ended : Attem
     core.seat.offload (core.db.attemptHere request stage ran)
       fun told => do ended (Offloaded.classify (← ran.get) told)
 
+/-- One live-tracked attempt of `t`, off the core's thread, on a free connection. -/
+def attemptTracked {B : Type} (core : Core A) (query : Bool) (t : Txn B)
+    (ended : Attempt (B × List Change) → BaseIO Unit) : BaseIO Unit := do
+  match TrackedStage.begin query t with
+  | .done a => ended a
+  | .send request stage =>
+    let ran ← IO.mkRef (Attempt.dropped : Attempt (B × List Change))
+    core.seat.offload (core.db.attemptTrackedHere request stage ran)
+      fun told => do ended (Offloaded.classify (← ran.get) told)
+
 /-- Attempt `n` of `t` and the `left - 1` after it, tried again as `Retry.next` says once
 `Retry.backoff_ms` has passed, each counted by `counted`; `done` is told the result. -/
 def attempts {B : Type} (core : Core A) (query : Bool) (t : Txn B) (counted : Attempt B → BaseIO Unit)
@@ -375,6 +641,23 @@ def attempts {B : Type} (core : Core A) (query : Bool) (t : Txn B) (counted : At
       let due := (← core.seat.now_ms) + Retry.backoff_ms cfg.backoff_ms cfg.backoffMax_ms n jitter
       core.retries.modify (·.push (due, core.attempts query t counted done left (n + 1), done (.failed .unavailable)))
 
+/-- Live-tracked attempts of `t` off the core's thread. -/
+def attemptsTracked {B : Type} (core : Core A) (query : Bool) (t : Txn B)
+    (counted : Attempt (B × List Change) → BaseIO Unit)
+    (done : Result (B × List Change) → BaseIO Unit) : (left n : Nat) → BaseIO Unit
+  | 0, _ => done (.failed .unavailable)
+  | left + 1, n => core.attemptTracked query t fun a => do
+    counted a
+    match Retry.next core.db.cfg.attempts_max n a with
+    | some r => done r
+    | none =>
+      let jitter := match ← (Random.randomNat 4).toBaseIO with
+        | .ok j => j
+        | .error _ => 0
+      let cfg := core.db.cfg
+      let due := (← core.seat.now_ms) + Retry.backoff_ms cfg.backoff_ms cfg.backoffMax_ms n jitter
+      core.retries.modify (·.push (due, core.attemptsTracked query t counted done left (n + 1), done (.failed .unavailable)))
+
 /-- The first of `n` ids no other call is given, held or of a block taken off the core's thread;
 `done` is told it, or `none` if no block could be taken. -/
 def draw (core : Core A) (n : Nat) (fresh : Bool) (done : Option Nat → BaseIO Unit) : BaseIO Unit := do
@@ -388,12 +671,47 @@ def call {Q : Type} (core : Core A) (p : Program Q A) (c : Call Q) : BaseIO Unit
   let finish := fun (result : Result A) => do
     core.count p.kind c.request (·.ended result)
     core.seat.reply { id := c.id, result }
+  let trackLive := (p.queries c.request).isNone
+    && (!p.liveTables.isEmpty || !(← core.db.listeners.get).isEmpty)
   core.draw p.handler.ids (p.ordered c.request) fun drawn => do
     let some first := drawn | finish (.failed .unavailable)
     let some ctx ← contextAt p.handler.ids first (← core.seat.wall_ms) | finish (.failed .unavailable)
     let ctx := if p.ordered c.request then { ctx with order := first } else ctx
-    core.attempts (p.queries c.request).isSome (p.handler.txnAt ctx c.request)
-      (fun a => core.count p.kind c.request (·.attempted a)) finish core.db.cfg.attempts_max 0
+    if trackLive then
+      core.attemptsTracked false (p.handler.txnAt ctx c.request)
+        (fun a => core.count p.kind c.request (·.attempted a))
+        (fun r => do
+          match r with
+          | .committed (a, cs) =>
+            core.db.publish p.liveTables cs
+            finish (.committed a)
+          | .failed why => finish (.failed why)
+          | .unknown => finish .unknown)
+        core.db.cfg.attempts_max 0
+    else
+      core.attempts (p.queries c.request).isSome (p.handler.txnAt ctx c.request)
+        (fun a => core.count p.kind c.request (·.attempted a)) finish core.db.cfg.attempts_max 0
+
+def watch {Q : Type} (core : Core A) (p : Program Q A) (c : Call Q) : BaseIO Unit := do
+  match p.queries c.request with
+  | none =>
+    core.seat.watched { id := c.id, result := .failed (.aborted "a live route's request is not a query") }
+  | some r =>
+    if !p.live c.request then
+      core.seat.watched { id := c.id, result := .failed (.aborted "the program does not name this query live") }
+      return
+    core.count p.kind c.request (·.called)
+    let ver := (← core.db.live.get).commits
+    core.attempts true r.val.withReads.txn
+      (fun a => core.count p.kind c.request (·.attempted a))
+      (fun raw => do
+        let result := liveChecked p.liveTables (match raw with
+          | .committed (a, spans) => .committed (a, Version.ofCount ver, spans)
+          | .failed why => .failed why
+          | .unknown => .unknown)
+        core.count p.kind c.request (·.ended result)
+        core.seat.watched { id := c.id, result })
+      core.db.cfg.attempts_max 0
 
 /-- The attempts whose backoff has passed are made. -/
 def tick (core : Core A) : BaseIO Unit := do
@@ -415,14 +733,14 @@ def backend {Q A : Type} (db : Database) (p : Program Q A) : Http.Cores.Backend 
   let core : Core A := { db, seat, counts := ← db.counts.mapM (·.part), retries := ← IO.mkRef #[] }
   return {
     call := core.call p
+    watch := some (core.watch p)
     ready := fun _ _ => pure ()
     tick := core.tick
     wakeAt := core.wakeAt
     stop := core.stop }
 
 def loops {Q A : Type} (db : Database) (p : Program Q A) : Except String (Http.Loops p) :=
-  if !p.liveTables.isEmpty then .error "sqlite does not support live tables"
-  else if p.handler.ids ≤ db.cfg.block then .ok { backend := db.backend p }
+  if p.handler.ids ≤ db.cfg.block then .ok { backend := db.backend p }
   else .error (db.tooManyIds p)
 
 /-- Close the database's connection pool so idle handles are released and waiting callers stop. -/
@@ -437,6 +755,7 @@ instance : Http.WebStore Database where
   lifetime db := if Database.memory db.path then .process else .durable
   start db p := db.start p
   loops db p := db.loops p
+  announcements db := some { listen := db.listen }
   metrics db := match db.counts with
     | some c => c.metrics
     | none => pure []

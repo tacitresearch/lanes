@@ -167,10 +167,81 @@ def served : IO (List (String × Bool)) := do
     ("memory store: its calls served on offload threads are calls of the same store",
       offloaded.cores == 1 && offloaded.offloaded.isSome && addedOnThreads == (200, "2")),
     ("memory store: its counts are every core's and every offloaded call's",
-      tally.calls == 2 && tally.committed == 2) ]
+      tally.calls == 2 && tally.attempts == 2 && tally.committed == 2) ]
+
+lanes_data structure MemDbmRow where
+  name : String
+  value : Int64
+  deriving DecidableEq, Repr
+  table mem_dbm_rows key name
+
+lanes_data schema MemDbmSchema where
+  rows : String => MemDbmRow := mem_dbm_rows
+
+/-- Regression tests for `Memory.lean`'s `Tally.attempted` accounting, single-pass
+`stepWithChanges` (no double write-txn execution), and typed `DbM` + `MigrationOp` execution. -/
+def tallyAndSinglePass : IO (List (String × Bool)) := do
+  -- 1. Tally.attempted recorded on commit, abort, query, and watch; NOT recorded when moment fails
+  let countsRef ← Counts.new
+  let liveProg : Program Ask Int64 :=
+    { program with
+      live := fun | .read => true | .add | .fail => false
+      liveTables := [counts.table.name] }
+  let store ← Memory.Database.new (begin := some at0) (counts := some countsRef)
+  let .ok calls ← (Db.Store.start store liveProg).block
+    | return [("memory store tally: live program starts", false)]
+  let some watch := calls.watch
+    | return [("memory store tally: live program has watch", false)]
+  let rAdd ← (calls.call .add).block
+  let rFail ← (calls.call .fail).block
+  let rRead ← (calls.call .read).block
+  let rWatch ← (watch .read).block
+  let tAdd := (← countsRef.read).get "add"
+  let tOther := (← countsRef.read).get "other"
+  -- Moment failure: called == 1, attempts == 0, unavailable == 1
+  let badCounts ← Counts.new
+  let badStore ← Memory.Database.new (begin := some at0)
+    (moment := throw (IO.userError "clock down")) (counts := some badCounts)
+  let .ok badCalls ← (Db.Store.start badStore program).block
+    | return [("memory store tally: bad moment store starts", false)]
+  let rBad ← (badCalls.call .add).block
+  let tBad := (← badCounts.read).get "add"
+  -- 2. Single-pass stepWithChanges agrees identically with Held.call + Memory.changes
+  let (_, held0) := Memory.Held.declare [counts.table] { state := { db := {}, next := 0 } }
+  let mom : Moment := { now_ms := 1000, seed := 9 }
+  let fits : program.handler.ids ≤ Memory.block := by decide
+  let (r1, h1) := Memory.Held.call program.handler fits program.queries mom .add held0 program.ordered
+  let cs1 := Memory.changes program.handler program.queries mom .add held0.state r1 program.ordered
+  let (r2, h2, cs2) := Memory.stepWithChanges program.handler fits program.queries mom .add held0 program.ordered true
+  let (rf1, hf1) := Memory.Held.call program.handler fits program.queries mom .fail h1 program.ordered
+  let csF1 := Memory.changes program.handler program.queries mom .fail h1.state rf1 program.ordered
+  let (rf2, hf2, csF2) := Memory.stepWithChanges program.handler fits program.queries mom .fail h2 program.ordered true
+  -- 3. Typed DbM + Migration.ofOps + Tally.attempted on Memory.Database
+  let mig := Migration.ofOps "0001_rows" [.createTable mem_dbm_rows.table]
+  let dbmCounts ← Counts.new
+  let dbmStore ← Memory.Database.new (begin := some at0) (counts := some dbmCounts) (migrations := [mig])
+  let insRes ← dbmStore.runTxn (MemDbmSchema.rowsRef.insert { name := "k", value := 7 }) "ins" [mem_dbm_rows.table.name]
+  let getRes ← dbmStore.runQuery (MemDbmSchema.rowsRef.get "k") "get"
+  let tIns := (← dbmCounts.read).get "ins"
+  let tGet := (← dbmCounts.read).get "get"
+  return [
+    ("memory store: Tally.attempted counts every attempted call and watch (commit, abort, query)",
+      rAdd == .committed 1 && rFail == .failed (.aborted "no")
+        && rRead == .committed 1 && (rWatch matches .committed (1, _, _))
+        && tAdd.calls == 1 && tAdd.attempts == 1 && tAdd.committed == 1
+        && tOther.calls == 3 && tOther.attempts == 3 && tOther.aborted == 1 && tOther.committed == 2),
+    ("memory store: Tally.attempted does not increment when reading moment fails before attempt",
+      rBad == .failed .unavailable && tBad.calls == 1 && tBad.attempts == 0 && tBad.unavailable == 1),
+    ("memory store: single-pass stepWithChanges matches Held.call and Memory.changes identically",
+      r1 == r2 && h1.state.db == h2.state.db && h1.state.next == h2.state.next && cs1 == cs2 && !cs2.isEmpty
+        && rf1 == rf2 && hf1.state.db == hf2.state.db && csF1 == csF2 && csF2.isEmpty),
+    ("memory store: typed DbM runTxn/runQuery with Migration.ofOps executes and records Tally.attempted",
+      insRes == .committed true && getRes == .committed (some { name := "k", value := 7 })
+        && tIns.calls == 1 && tIns.attempts == 1 && tIns.committed == 1
+        && tGet.calls == 1 && tGet.attempts == 1 && tGet.committed == 1) ]
 
 def live : IO (List (String × Bool)) :=
-  return (← tables) ++ (← ids) ++ (← served)
+  return (← tables) ++ (← ids) ++ (← served) ++ (← tallyAndSinglePass)
 
 def naming : String := "a database"
 

@@ -336,6 +336,191 @@ def sqliteMigration (t : Table) : String :=
 def postgresMigration (t : Table) : String :=
   String.intercalate ";\n" ((Lanes.Postgres.Sql.create t).map (·.sql)) ++ ";\n"
 
+lanes_data structure ParityAccount where
+  id : Int64
+  name : String
+  balance : Int64
+  tag : Option String := none
+  active : Bool
+  deriving DecidableEq, Repr
+  table dbm_accounts key id
+    index byBalance on balance
+
+lanes_data schema ParityDb where
+  accounts : Int64 => ParityAccount := dbm_accounts
+
+/-- Full typed `DbM` parity suite across `Memory` and `SQLite` (`:memory:` + file-backed with
+`Migration.ofOps`), verifying CRUD, `WhereClause`, `SetClause`, `OrderBy`, `KeysetCursor`,
+`RETURNING`, `AggFn`, `DbM.both`, `DbM.freshId`, `DbM.abort`, `Moment`, `MigrationOp`, and
+live announcements + `watchQuery`. -/
+def dbmParityLive : IO (List (String × Bool)) := do
+  let baseTbl : Table := {
+    name := "dbm_accounts", key := 1,
+    columns := [{ name := "id", ty := .int }, { name := "name", ty := .text },
+                { name := "balance", ty := .int }, { name := "tag", ty := .text, nullable := true }] }
+  let migs : List Migration := [
+    Migration.ofOps "0001_create" [.createTable baseTbl],
+    Migration.ofOps "0002_evolve"
+      [ .addColumn "dbm_accounts" { name := "active", ty := .bool } (.bool true),
+        .addIndex "dbm_accounts" { name := "by_balance", columns := [2] } ]
+      (before := [baseTbl]) ]
+  let ref := ParityDb.accountsRef
+  let cId := dbm_accounts.col.id
+  let cName := dbm_accounts.col.name
+  let cBal := dbm_accounts.col.balance
+  let cTag := dbm_accounts.col.tag
+  let cAct := dbm_accounts.col.active
+  let runWorkload
+      (runQ : ∀ {α}, QueryM ParityDb α → IO (Result α))
+      (runT : ∀ {α}, TxnM ParityDb α → IO (Result α))
+      (watchQ : ∀ {α}, QueryM ParityDb α → IO (Result (α × Version × List Span)))
+      (ann : Announcements) : IO (List String × Bool) := do
+    let heard ← IO.mkRef (#[] : Array Heard)
+    let stop ← ann.listen fun h => heard.modify (·.push h)
+    let mut trace : List String := []
+    let recPush {α : Type} [Repr α] (label : String) (r : Result α) (acc : List String) : List String :=
+      acc ++ [s!"{label}:{reprStr r}"]
+    -- 1. Empty aggregates
+    trace := recPush "emptySum" (← runQ (ref.sumWhere .true_ cBal)) trace
+    trace := recPush "emptyMin" (← runQ (ref.minWhere .true_ cBal)) trace
+    trace := recPush "emptyMax" (← runQ (ref.maxWhere .true_ cBal)) trace
+    trace := recPush "emptyAvg" (← runQ (ref.avgWhere .true_ cBal)) trace
+    trace := recPush "emptyExists" (← runQ (ref.existsWhere .true_)) trace
+    -- 2. Inserts, duplicate insert, upsert, get, contains, getMany
+    let a1 : ParityAccount := { id := 101, name := "Alice", balance := 100, tag := some "vip", active := true }
+    let a2 : ParityAccount := { id := 102, name := "Bob", balance := 250, tag := none, active := true }
+    let a3 : ParityAccount := { id := 103, name := "alicia", balance := 50, tag := some "vip", active := false }
+    let a4 : ParityAccount := { id := 104, name := "Cara", balance := 250, tag := some "std", active := true }
+    trace := recPush "ins1" (← runT (ref.insert a1)) trace
+    trace := recPush "ins1dup" (← runT (ref.insert { a1 with balance := 999 })) trace
+    trace := recPush "ins2" (← runT (ref.insert a2)) trace
+    trace := recPush "ins3" (← runT (ref.insert a3)) trace
+    trace := recPush "ins4" (← runT (ref.insert a4)) trace
+    trace := recPush "upsert4" (← runT (ref.upsert { a4 with balance := 300 })) trace
+    trace := recPush "get2" (← runQ (ref.get 102)) trace
+    trace := recPush "contains3" (← runQ (ref.contains 103)) trace
+    trace := recPush "contains99" (← runQ (ref.contains 999)) trace
+    trace := recPush "getMany" (← runQ (ref.getMany [104, 102, 999, 101])) trace
+    -- 3. WhereClause: eq, ne, lt/le/gt/ge, isNull, isNotNull, like, ilike, anyOf, and/or/not (incl. NOT on NULL)
+    trace := recPush "isNull" (← runQ (ref.scanWhere (ColOf.isNull cTag))) trace
+    trace := recPush "isNotNull" (← runQ (ref.countWhere (ColOf.isNotNull cTag))) trace
+    trace := recPush "like" (← runQ (ref.scanWhere (ColOf.like cName "Ali%"))) trace
+    trace := recPush "ilike" (← runQ (ref.scanWhere (ColOf.ilike cName "ali%"))) trace
+    trace := recPush "ne" (← runQ (ref.scanWhere (ColOf.ne cName "Bob"))) trace
+    trace := recPush "anyOf" (← runQ (ref.scanWhere (ColOf.anyOf cId [101, 103]))) trace
+    trace := recPush "anyEmpty" (← runQ (ref.scanWhere (ColOf.anyOf cId []))) trace
+    trace := recPush "range" (← runQ (ref.scanWhere ((ColOf.ge cBal 100).and (ColOf.lt cBal 300)))) trace
+    trace := recPush "notEq" (← runQ (ref.scanWhere (WhereClause.not (ColOf.eq cName "Alice")))) trace
+    trace := recPush "notOnNull" (← runQ (ref.scanWhere (WhereClause.not (ColOf.isNotNull cTag)))) trace
+    -- 4. OrderBy + KeysetCursor (of1, of2, asc/desc, inclusive false/true)
+    let ordBalDesc := (ColOf.desc cBal) ++ (ColOf.asc cName)
+    trace := recPush "orderDesc" (← runQ (ref.scanWhere .true_ ordBalDesc 3)) trace
+    trace := recPush "keysetAsc" (← runQ (ref.scanKeyset .true_ (ColOf.asc cBal) (some (KeysetCursor.of1 cBal 100 .asc false)) 10)) trace
+    trace := recPush "keysetAscInc" (← runQ (ref.scanKeyset .true_ (ColOf.asc cBal) (some (KeysetCursor.of1 cBal 100 .asc true)) 10)) trace
+    trace := recPush "keyset2" (← runQ (ref.scanKeyset .true_ ((ColOf.asc cBal) ++ (ColOf.asc cId))
+      (some (KeysetCursor.of2 cBal 100 cId 101 .asc false)) 2)) trace
+    -- 5. Aggregates on populated table
+    trace := recPush "sum" (← runQ (ref.sumWhere .true_ cBal)) trace
+    trace := recPush "min" (← runQ (ref.minWhere .true_ cBal)) trace
+    trace := recPush "max" (← runQ (ref.maxWhere .true_ cBal)) trace
+    trace := recPush "avg" (← runQ (ref.avgWhere .true_ cBal)) trace
+    trace := recPush "existsAct" (← runQ (ref.existsWhere (ColOf.eq cAct false))) trace
+    -- 6. DbM.both + Moment / now
+    let bothRes ← runQ (DbM.both (ref.countWhere (ColOf.eq cAct true)) (DbM.both DbM.now (ref.get 101)))
+    let bothOk := match bothRes with
+      | .committed (3, (tNow, some a)) => a == a1 && tNow.toInt > 0
+      | _ => false
+    trace := trace ++ [s!"bothOk:{bothOk}"]
+    -- 7. RETURNING writes: replaceReturning, patchReturning, updateWhere, updateWhereCount, deleteReturning, deleteWhere, deleteWhereCount
+    trace := recPush "repRet" (← runT (ref.replaceReturning { a1 with balance := 120 })) trace
+    trace := recPush "patchRet" (← runT (ref.patchReturning 102 ((ColOf.setCol cBal 275) ++ (ColOf.setCol cTag (some "gold"))))) trace
+    trace := recPush "patchMiss" (← runT (ref.patch 999 (ColOf.setCol cBal 1))) trace
+    trace := recPush "updWhere" (← runT (ref.updateWhere (ColOf.eq cAct false) (ColOf.setCol cBal 75))) trace
+    trace := recPush "updWhereCnt" (← runT (ref.updateWhereCount (ColOf.ge cBal 275) (ColOf.setCol cAct false))) trace
+    -- 8. Abort rolls back earlier write in same txn
+    let abortTxn : TxnM ParityDb Unit := do
+      discard <| ref.patch 101 (ColOf.setCol cBal 99999)
+      DbM.abort "rollback me"
+    trace := recPush "aborted" (← runT abortTxn) trace
+    trace := recPush "afterAbort" (← runQ (ref.get 101)) trace
+    -- 9. freshId allocates distinct positive IDs and persists rows
+    let freshTxn : TxnM ParityDb (Int64 × Int64) := do
+      let a ← DbM.freshId
+      let b ← DbM.freshId
+      discard <| ref.insert { id := a, name := "freshA", balance := 11, tag := none, active := true }
+      discard <| ref.insert { id := b, name := "freshB", balance := 22, tag := none, active := true }
+      return (a, b)
+    let freshRes ← runT freshTxn
+    let freshOk ← match freshRes with
+      | .committed (a, b) =>
+        let ga ← runQ (ref.get a)
+        let gb ← runQ (ref.get b)
+        pure (a > 0 && b > 0 && a != b
+          && ga == .committed (some { id := a, name := "freshA", balance := 11, tag := none, active := true })
+          && gb == .committed (some { id := b, name := "freshB", balance := 22, tag := none, active := true }))
+      | _ => pure false
+    trace := trace ++ [s!"freshOk:{freshOk}"]
+    -- 10. Live watchQuery + deleteReturning + deleteWhere + deleteWhereCount + listener verification
+    let watched ← watchQ (ref.get 101)
+    trace := recPush "delRet" (← runT (ref.deleteReturning 103)) trace
+    trace := recPush "delWhere" (← runT (ref.deleteWhere (ColOf.eq cAct false))) trace
+    trace := recPush "delWhereCnt" (← runT (ref.deleteWhereCount (ColOf.eq cName "freshA"))) trace
+    trace := recPush "delOne" (← runT (ref.delete 101)) trace
+    let gotEvents ← LanesTests.LiveStore.within 2000 do
+      let hs := (← heard.get).toList
+      return hs.any fun
+        | .commit _ cs => cs.any fun ch => ch.meets (.key dbm_accounts.table.name [.int 101])
+        | .lost _ => false
+    stop
+    let watchOk := match watched with
+      | .committed (some a, v, spans) =>
+        a == { a1 with balance := 120 } && v.xmax > 1 && spans == [.key dbm_accounts.table.name [.int 101]]
+      | _ => false
+    let eventsOk := gotEvents && ((← heard.get).toList.head? matches some (.lost _))
+    return (trace, watchOk && eventsOk)
+
+  let liveTables := [dbm_accounts.table.name]
+  -- A. Memory store initialized via Migration.ofOps
+  let memStore ← Memory.Database.new (migrations := migs)
+  let some memAnn := Store.announcements memStore
+    | return [("dbm parity: memory announcements", false)]
+  let (memTrace, memLiveOk) ← runWorkload
+    (fun q => memStore.runQuery q)
+    (fun t => memStore.runTxn t "txn" liveTables)
+    (fun q => memStore.watchQuery q liveTables)
+    memAnn
+
+  -- B. SQLite :memory: store
+  let sqMemStore ← Sqlite.Database.open ":memory:"
+  let sqMemProbs ← (sqMemStore.prepareSchema ParityDb.schema).block
+  let some sqMemAnn := Store.announcements sqMemStore
+    | return [("dbm parity: sqlite :memory: announcements", false)]
+  let (sqMemTrace, sqMemLiveOk) ← runWorkload
+    (fun q => (sqMemStore.runQuery q).block)
+    (fun t => (sqMemStore.runTxn t "txn" liveTables).block)
+    (fun q => (sqMemStore.watchQuery q liveTables).block)
+    sqMemAnn
+
+  -- C. File-backed SQLite store initialized via openMigrations (Migration.ofOps!)
+  let sqFilePath ← LanesTests.Sqlite.Store.tempFile "dbm_parity.db"
+  let sqFileStore ← Sqlite.Database.openMigrations sqFilePath migs
+  let sqFileProbs ← (sqFileStore.prepareSchema ParityDb.schema).block
+  let some sqFileAnn := Store.announcements sqFileStore
+    | return [("dbm parity: sqlite file announcements", false)]
+  let (sqFileTrace, sqFileLiveOk) ← runWorkload
+    (fun q => (sqFileStore.runQuery q).block)
+    (fun t => (sqFileStore.runTxn t "txn" liveTables).block)
+    (fun q => (sqFileStore.watchQuery q liveTables).block)
+    sqFileAnn
+
+  return [
+    ("dbm parity: SQLite :memory: matches Memory identically across CRUD, WhereClause, SetClause, OrderBy, KeysetCursor, RETURNING, AggFn, both, freshId, abort, Moment",
+      sqMemProbs.isEmpty && sqMemTrace == memTrace && memTrace.length > 30),
+    ("dbm parity: SQLite file (via Migration.ofOps) matches Memory identically across all DbM operations",
+      sqFileProbs.isEmpty && sqFileTrace == memTrace),
+    ("dbm parity: live announcements and watchQuery succeed on Memory, SQLite :memory:, and SQLite file",
+      memLiveOk && sqMemLiveOk && sqFileLiveOk) ]
+
 def live : IO (List (String × Bool)) := do
   -- 1. Memory baseline
   let memDb ← Memory.Database.new
@@ -371,12 +556,13 @@ def live : IO (List (String × Bool)) := do
 
   let liveProg : Program ParityReq ParityAns :=
     { parityProgram with liveTables := [parity_items.table.name] }
-  let liveStartRefused ← match ← (Store.start sqMem liveProg).block with
-    | .error probs => pure (!probs.isEmpty)
-    | .ok _ => pure false
-  let liveLoopsRefused := match Http.WebStore.loops sqMem liveProg with
-    | .error probs => !probs.isEmpty
-    | .ok _ => false
+  let liveStartOk ← match ← (Store.start sqMem liveProg).block with
+    | .ok c => pure c.watch.isSome
+    | .error _ => pure false
+  let liveLoopsOk := match Http.WebStore.loops sqMem liveProg with
+    | .ok _ => true
+    | .error _ => false
+  let liveAnnOk := (Store.announcements sqMem).isSome
 
   let rawSess ← Sqlite.Session.open ":memory:" 0
   let commentRejected ← match ← rawSess.exec (.statement { sql := "SELECT 1; /* unterminated" }) with
@@ -398,6 +584,9 @@ def live : IO (List (String × Bool)) := do
     && (match r2 with | .ok (.container _ (some t)) => t.reveal == "token-v2" | _ => false)
     && (match r3 with | .error _ => true | .ok _ => false)
 
+  -- 5. Cross-store DbM / SqlOp / MigrationOp / live announcements parity (Memory ≡ SQLite :memory: ≡ SQLite file)
+  let dbmResults ← dbmParityLive
+
   let base : List (String × Bool) := [
     ("store parity: SQLite :memory: matches Memory across all store operations",
       sqMemTrace == memTrace && memTrace.length == parityScript.length),
@@ -407,14 +596,14 @@ def live : IO (List (String × Bool)) := do
       memOrderedOk && sqOrderedOk),
     ("sqlite hardening: file missing secondary/unique indexes is refused at start",
       missingIdxRefused),
-    ("sqlite hardening: program declaring liveTables is refused by start and loops",
-      liveStartRefused && liveLoopsRefused),
+    ("sqlite live: program declaring liveTables is accepted by start, loops, watch, and announcements",
+      liveStartOk && liveLoopsOk && liveAnnOk),
     ("sqlite hardening: unterminated /* comment is rejected by sqlite_prepare",
       commentRejected),
     ("s3 hardening: Credentials.refreshSource re-reads rotated token file and errors when missing",
-      tokenRefreshOk) ]
+      tokenRefreshOk) ] ++ dbmResults
 
-  -- 5. PostgreSQL parity (when LANES_POSTGRES is configured)
+  -- 6. PostgreSQL parity (when LANES_POSTGRES is configured)
   match ← LanesTests.PostgresLive.server with
   | none =>
     return base ++ (← Lanes.Testing.skip "store parity postgres" .postgres)
