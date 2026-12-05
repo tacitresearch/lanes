@@ -7,7 +7,6 @@ module
 public import Lanes.Services.Postgres.IO.Pool
 public import Lanes.Services.Postgres.Attempt
 public import Lanes.Services.Postgres.Live
-public import Lanes.Db.Model
 public import Lanes.Db.Ids
 public import Lanes.Db.ReadOnly
 public import Lanes.Web.IO.Store

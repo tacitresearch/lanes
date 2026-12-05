@@ -3,6 +3,10 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes.Model
+import Lanes.Check
+import Lanes.Check.BridgeSound
+import Lanes.Outside.Basic
+import Lanes.Outside.Rpc
 
 /-! Unit tests, end-to-end verification examples, and axiom gates for `Lanes/Model/`. -/
 

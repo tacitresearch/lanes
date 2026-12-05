@@ -9,7 +9,6 @@ public import Lanes.Lib.Crypto.Native
 public import Lanes.Lib.Encoding.Json
 public import Lanes.Lib.Log
 public import Lanes.Lib.Net.Ip
-public import Lanes.Proof.Utf8
 public import Lanes.Web.Http.Basic
 
 /-!
@@ -132,7 +131,7 @@ theorem allows_eq_true {a : MetricsAccess} {peer : Option Ip.Addr} {r : Request}
   | anyone => simp [allows]
   | token secret =>
     simp only [allows, Option.any_eq_true, Bytes.same_iff, String.toUTF8,
-      toByteArray_inj, reduceCtorEq, MetricsAccess.token.injEq, false_and, false_or]
+      String.toByteArray_inj, reduceCtorEq, MetricsAccess.token.injEq, false_and, false_or]
     constructor
     · rintro ⟨given, h, rfl⟩
       exact ⟨given, rfl, h⟩

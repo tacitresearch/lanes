@@ -58,7 +58,20 @@ def home(path):
     package = longest(PACKAGES, path)
     if package is None:
         sys.exit(f"no package for {path}: add it to {LAYERS}")
-    return package[1]
+    base = package[1]
+    if path.endswith("/Testing.lean"):
+        return "testing"
+    if base in ("services", "testing"):
+        return base
+    if (path.endswith("Sound.lean")
+            or path in ("Lanes/Db/Wp.lean", "Lanes/Db/JobsContract.lean", "Lanes/Web/JobsJson.lean")
+            or path.startswith("Lanes/Db/JobsContract/")):
+        return "proofs"
+    if path.endswith("Check.lean"):
+        return "check"
+    if path.endswith("Model.lean") or path == "Lanes/Db/Contract.lean":
+        return "model"
+    return base
 
 
 def report_packages(mods):

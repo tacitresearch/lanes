@@ -5,8 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Outside.Basic
-public import Lanes.Db.Retry
-public import Lanes.Db.Ids
+public import Lanes.Db.Call
 
 /-!
 # The typed store as an outside
@@ -44,17 +43,6 @@ for ever. A theorem that needs a reply assumes `Answers` of the run it is about.
 
 namespace Lanes.Db
 
-structure Call (Q : Type) where
-  /-- The call's number, which its reply carries. -/
-  id : Nat
-  request : Q
-  deriving DecidableEq, Repr, Hashable
-
-structure Reply (A : Type) where
-  id : Nat
-  result : Result A
-  deriving DecidableEq, Repr, Hashable
-
 /-- Which outputs are calls to the store and which inputs answer them. -/
 structure Port (In Out Q A : Type) where
   call : Out → Option (Call Q)
@@ -88,14 +76,6 @@ structure World (Q A : Type) where
 structure State (Q A : Type) where
   worlds : List (World Q A)
   deriving DecidableEq, Hashable
-
-/-- A call on a database in memory, at the context `c`: committed with what its transaction
-answers, or failed if it aborts, which changes nothing. -/
-def Handler.call {Q A : Type} (h : Handler Q A) (c : Handler.Ctx h.ids) (q : Q) (db : Db) :
-    Result A × Db :=
-  match (h.txnAt c q).run db with
-  | .ok (a, db') => (.committed a, db')
-  | .error why => (.failed (.aborted why), db)
 
 variable {Q A : Type} [DecidableEq Q] [DecidableEq A]
 
@@ -171,11 +151,6 @@ def outside {In Out : Type} (start : Db) (port : Port In Out Q A)
   observe s out := match port.call out with
     | some c => s.observe cfg c
     | none => s
-
-omit ctxs in
-/-- A context whose ids no call of another number is given. -/
-def ownCtx (c : Call Q) (moment : Moment := {}) : Handler.Ctx h.ids :=
-  Ids.context moment (c.id * h.ids) h.ids
 
 omit ctxs in
 def ownIds (c : Call Q) : List (Handler.Ctx h.ids) := [ownCtx h c]

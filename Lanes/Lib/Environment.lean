@@ -22,7 +22,7 @@ problem (`secret_problems`), and a `Secret` prints as `<secret>`. A reader reads
 variables it asks for (`run_congr`), so a test, or the checker, runs an application under each
 of several configurations by giving each its `Vars`; `describe` lists what it asks for, with each
 variable's text and default, for a deploy's documentation or `--help`. `Environment.load`
-(`Lanes/Outside/IO/Environment.lean`) runs a reader on the process's environment.
+(`Lanes/Runtime/IO/Environment.lean`) runs a reader on the process's environment.
 
 A problem found with a stand-in value in hand may be followed by others that the stand-in
 caused, where a later variable is read only because of an earlier one's value.

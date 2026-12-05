@@ -3,8 +3,10 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
+import Lanes.Outside.ObjectStore
 import Lanes.Testing
 import Lanes.Services.S3
+import Lanes.Services.S3.Model
 import Lanes.Services.S3.Testing
 
 /-!

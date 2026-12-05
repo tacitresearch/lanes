@@ -3,7 +3,9 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
+import Lanes.Check
 import Lanes.Services.S3
+import Lanes.Services.S3.MultipartModel
 
 /-!
 The multipart upload's model (`Lanes/Services/S3/MultipartModel.lean`) on runs written out, and two

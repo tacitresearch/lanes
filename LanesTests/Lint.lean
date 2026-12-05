@@ -162,31 +162,45 @@ def oracleTests (root : System.FilePath) : IO (List (String × Bool)) := do
 def layerTests (root : System.FilePath) : IO (List (String × Bool)) := do
   project root
   discard <| lint root { fix := true }
-  write root "Lanes.lean" "import Lanes.Runtime.A\n"
+  write root "Lanes.lean" "import Lanes.Web.B\n"
   write root "LanesCli/Layers.lean" ""
-  write root "Lanes/Runtime/A.lean"
+  write root "Lanes/Db/A.lean"
     "module\n\npublic import Std\npublic import Lanes.Data.C\nimport all Lanes.Web.B\n"
-  write root "Lanes/Web/B.lean" "module\n\n/- import Lanes.Web.D -/\npublic import Lanes.Runtime.A\n"
+  write root "Lanes/Web/B.lean" "module\n\n/- import Lanes.Web.D -/\npublic import Lanes.Db.A\n"
   write root "Lanes/Data/C.lean" "module\n"
   write root "Lanes/Stray.lean" "module\n"
   write root "Lanes/Services/S/A.lean" "module\n\npublic import Lanes.Web.B\n"
   write root "Lanes/Web/F.lean" "module\n\npublic import Lanes.Services.S.A\n"
+  write root "Lanes/Services/Redis.lean" "module\n\npublic import Lanes.Services.Redis.Model\n"
+  write root "Lanes/Services/Redis/Model.lean" "module\n"
   let report ← lint root
   let found := (report.findings.filter (·.rule == "layering")).map fun f => (f.file.toString, f.line)
   return [
-    ("lint layering: an import of a package not required, of a service from the core, and a "
-        ++ "module in no package, are found; imports down, of Std and in comments are not",
-      found == [("Lanes/Runtime/A.lean", 5), ("Lanes/Stray.lean", 1), ("Lanes/Web/F.lean", 3)]),
-    ("Layers: what each package requires, below too",
-      Layers.Package.runtime.mayImport .model && Layers.Package.web.mayImport .std
-        && !Layers.Package.std.mayImport .systems && !Layers.Package.runtime.mayImport .web
-        && Layers.Package.services.mayImport .web
-        && Layers.Package.all.all (fun p => p == .services || !p.mayImport .services)
+    ("lint layering: an import of a package not required, of a service from the core, of a "
+        ++ "verification model from a production service entrypoint, and a module in no package, "
+        ++ "are found; imports down, of Std and in comments are not",
+      found == [("Lanes/Db/A.lean", 5), ("Lanes/Stray.lean", 1), ("Lanes/Web/F.lean", 3),
+        ("Lanes/Services/Redis.lean", 3)]),
+    ("Layers: what each package requires, below too, and zero verification imports in production",
+      Layers.Package.db.mayImport .lib && Layers.Package.web.mayImport .lib
+        && Layers.Package.web.mayImport .db && Layers.Package.lanes.mayImport .web
+        && !Layers.Package.lib.mayImport .db && !Layers.Package.db.mayImport .web
+        && !Layers.Package.lanes.mayImport .model && !Layers.Package.lanes.mayImport .check
+        && !Layers.Package.lanes.mayImport .proofs && !Layers.Package.lanes.mayImport .testing
+        && !Layers.Package.model.mayImport .check && Layers.Package.check.mayImport .model
+        && Layers.Package.services.mayImport .lanes
+        && Layers.Package.all.all (fun p => p == .services || p == .testing || !p.mayImport .services)
         && Layers.Package.all.all fun p => p.mayImport p),
-    ("Layers.home?: the longest prefix wins",
-      Layers.home? "Lanes/Outside/IO/Environment.lean" == some .std
+    ("Layers.home?: Directory == Library == Layer with role-based verification siblings",
+      Layers.home? "Lanes/Lib/Environment.lean" == some .lib
+        && Layers.home? "Lanes/Runtime/IO/Environment.lean" == some .web
         && Layers.home? "Lanes/Web/Http/Basic.lean" == some .web
+        && Layers.home? "Lanes/Db/Txn.lean" == some .db
+        && Layers.home? "Lanes/Db/Model.lean" == some .model
+        && Layers.home? "Lanes/Db/Check.lean" == some .check
+        && Layers.home? "Lanes/Web/Http/WireSound.lean" == some .proofs
         && Layers.home? "Lanes/Services/Postgres/Conn.lean" == some .services
+        && Layers.home? "Lanes/Services/S3/Testing.lean" == some .testing
         && Layers.home? "LanesTests/Main.lean" == none),
     ("Layers.imported?: the module of an import line, with its modifiers",
       Layers.imported? "public meta import all Lanes.X" == some "Lanes.X"
