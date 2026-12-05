@@ -32,7 +32,7 @@ def setup : Environment.Reader Setup := do
   let host ← get "LANES_HOST" "127.0.0.1"
     (doc := "The address to listen on: 0.0.0.0 behind a load balancer.")
   let origin ← opt "LANES_ORIGIN"
-    (doc := "The public origin for same-origin CSRF checks (e.g. https://example.com). Defaults to http://<host>:<port>.")
+    (doc := "The public origin for same-origin CSRF checks (e.g. https://example.com). Defaults to http://<host>:<port> when port is non-zero; required for port 0.")
   let idle_ms ← get "LANES_IDLE_MS" 10000 (doc := "How long an idle connection is kept.")
   let drain_ms ← get "LANES_DRAIN_MS" 10000
     (doc := "How long SIGTERM or SIGINT waits for the requests in flight.")

@@ -155,6 +155,37 @@ def serving {S : Type} [WebStore S] (label : String) (store : S) (settle_ms : Na
   let failedStart ← (Live.Runner.start { keys := [⟨0, Hmac.Key.of key⟩], tick_ms := 20, jitter_ms := 5 }
     { current := ⟨0, Hmac.Key.of key⟩ }
     { listen := fun _ => throw (.userError "boom") }).toBaseIO
+  -- deferGone keeps deferred connection IDs in `streams.gone` without dropping them past conns_max.
+  let deferGoneOk ← do
+    let inbox ← Std.CloseableChannel.new (some 1)
+    let streams ← IO.mkRef ({} : Live.StreamTable)
+    let newConns ← IO.mkRef ({} : Std.HashMap Nat Nat)
+    let nextConn ← IO.mkRef 1
+    let stopping ← IO.mkRef false
+    let stopListening ← IO.mkRef (pure ())
+    let keys : Auth.Keys := { current := ⟨0, Hmac.Key.of key⟩ }
+    let opts : Live.Options := { keys := [⟨0, Hmac.Key.of key⟩], cfg := { conns_max := 1 }, inbox_max := 1 }
+    let r : Live.Runner := { inbox, streams, newConns, nextConn, stopping, stopListening, opts, keys }
+    let now_s := (← Log.wallMs) / 1000
+    let w : Live.Watch := { route := "/notes/1", version := Version.ofCount 1, spans := [.key "notes" [.int 1]] }
+    let tok := (w.token keys (now_s + 60) "").getD ""
+    let req : Request := { method := .get, path := Live.streamPath, query := [("w", tok)] }
+    let r1 ← r.opened req
+    let st1 ← streams.get
+    let r2 ← r.opened req
+    let st2 ← streams.get
+    let popped ← inbox.tryRecv
+    let c := (st1.gone.toArray)[0]?.getD 0
+    r.deferGone c
+    let st3 ← streams.get
+    let goneMsg ← inbox.tryRecv
+    pure ((String.fromUTF8? r1.body).any (fun b => (b.splitOn "inbox_max").length > 1)
+      && st1.active.isEmpty && st1.gone.size == 1
+      && (String.fromUTF8? r2.body).any (fun b => (b.splitOn "conns_max").length > 1)
+      && st2.active.isEmpty && st2.gone.size == 1
+      && popped == some (.opened c)
+      && st3.gone.isEmpty
+      && goneMsg == some (.gone c))
   return [
     (s!"{label}: a program with live routes and no key is refused at start",
       match noKey with | .error e => (toString e).startsWith "live routes need a key" | .ok _ => false),
@@ -181,6 +212,8 @@ def serving {S : Type} [WebStore S] (label : String) (store : S) (settle_ms : Na
       named "watching" sessEvents == ["1"] && !(named "denied" sessEvents).isEmpty),
     (s!"{label}: Runner.start cleans up background threads when announcements.listen throws",
       match failedStart with | .error e => toString e == "boom" | .ok _ => false),
+    (s!"{label}: deferGone holds its conns_max slot until delivered so no connection ID leaks",
+      deferGoneOk),
     (s!"{label}: a token the server's key did not sign is denied",
       named "denied" forged == ["a token does not verify"]),
     (s!"{label}: a stream naming more than tokens_max routes is denied, not cut short",
@@ -218,6 +251,12 @@ def tests : List (String × Bool) :=
         && Live.version? (Live.version (Version.ofCount 0)) == some (Version.ofCount 0)),
     ("live wire: a version with an id outside xmin and xmax, or xmax below xmin, is refused",
       Live.version? "10:15:16" == none && Live.version? "15:10:" == none && Live.version? "10:15" == none),
+    ("live wire: Watch.encodeText carries a v1 version prefix and rejects unversioned or unknown versions",
+      let enc := watch.encodeText
+      enc.startsWith (Live.watchVersion ++ "~")
+        && Live.Watch.decodeText? enc == some watch
+        && Live.Watch.decodeText? ("v2" ++ (enc.drop 2).toString) == none
+        && Live.Watch.decodeText? (enc.drop 3).toString == none),
     ("live wire: a watch's token is encrypted, session-bound, rotatable, and expires (#653)",
       let t := (watch.token signing 1000 "sess-a").getD ""
       let before := (watch.token { current := ⟨1, Hmac.Key.of "an older key".toUTF8⟩ } 1000 "sess-a").getD ""

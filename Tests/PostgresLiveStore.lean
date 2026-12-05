@@ -99,6 +99,20 @@ def live : IO (List (String × Bool)) := do
   let onLoop ← within 5000 do return (← heard.get).size ≥ 4
   server.stop.block
   stop
+  -- Verify the per-core loop driver periodically prunes `lanes_announced` to `announced_max`.
+  let dbPrune : Database := { pool := ← Pool.new cfg, migrations := [migration], live := { announced_max := 5 } }
+  let .ok startedPrune ← (Http.start dbPrune program).block
+    | return [("postgres live store: prune program starts", false)]
+  let pruneSrv ← Http.serve (.router startedPrune router
+      (opts := { live := { keys := [⟨0, Hmac.Key.of Tests.LiveServe.key⟩] } })) { port := 0, cores := 1 }
+  let prunePort := pruneSrv.port
+  for k in [0:Live.pruneInterval] do
+    discard <| Http.Client.fetch prunePort { method := .get, path := ["write", toString (100 + k)] }
+  let pruned ← within 5000 do
+    match ← (dbPrune.exec { sql := s!"SELECT count(*)::text FROM {Live.table}" }).block with
+    | some [[some txt]] => return txt.toNat?.any (· ≤ 5)
+    | _ => return false
+  pruneSrv.stop.block
   let looped : Option Heard := (← heard.get)[3]?
   let hs := (← heard.get).extract 0 3
   let h0 : Option Heard := hs[0]?
@@ -130,7 +144,9 @@ def live : IO (List (String × Bool)) := do
     ("postgres live store: a write served by the driver on a core's loop is announced too",
       r.status == 200 && onLoop && match looped with
         | some (.commit _ cs) => cs == [Change.ofRow notes.table [.int 7, .text "loop"], Change.ofKey notes.table [.int 7]]
-        | _ => false)]
+        | _ => false),
+    ("postgres live store: the per-core loop driver periodically prunes lanes_announced to announced_max",
+      pruned)]
 
 /-- The reader on a real PostgreSQL, with bounds small enough to reach: a read past `rows_max`
 rows hears `lost`, one within it each commit's changes, and rows a snapshot `keep_ms` old saw go. -/
@@ -273,12 +289,15 @@ def tests : List (String × Bool) :=
             [read, one] == some (Live.changes [.ofKey t [.int 1]])
         && attempt (discard <| Txn.update t (noteRow 1 "b")) [one]
             == some (Live.changes [.ofRow t (noteRow 1 "b"), .ofKey t [.int 1]])),
-    ("postgres live: a row reads back as its changes, whatever their text",
-      Live.changes? (Live.changes tricky) == some tricky
-        && Live.changes? "" == some [] && Live.changes? "t|q" == none),
+    ("postgres live: a row reads back as its changes, whatever their text, and requires the v1: version prefix",
+      (Live.changes tricky).startsWith Live.changesVersion
+        && Live.changes? (Live.changes tricky) == some tricky
+        && Live.changes? Live.changesVersion == some []
+        && Live.changes? "" == none && Live.changes? "t|i1" == none
+        && Live.changes? "v2:t|i1" == none && Live.changes? "v1:t|q" == none),
     ("postgres live: changes past the payload's bound are written as their tables, each once",
       let big := (List.range 100).map fun k => ({ table := "t", cells := [some (.text (String.ofList (List.replicate 100 'x') ++ toString k))] } : Change)
-      Live.changes big == "t" && (Live.changes big).utf8ByteSize ≤ Live.changes_max),
+      Live.changes big == Live.changesVersion ++ "t" && (Live.changes big).utf8ByteSize ≤ Live.changes_max),
     ("postgres live: changes whose tables alone pass the bound are written so that they read as a loss",
       let wide := (List.range 100).map fun k => ({ table := String.ofList (List.replicate 100 'x') ++ toString k, cells := [] } : Change)
       Live.changes wide == Live.unread && Live.changes? (Live.changes wide) == none),

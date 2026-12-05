@@ -129,7 +129,7 @@ def add (now_ms order amount : Int64) : Txn Bool := do
     else pure false
 
 def place (now_ms : Int64) (key : String) (order amount : Int64) : Txn Reply := do
-  if ← placed.once key (add now_ms order amount) then pure .placed else pure .refused
+  if ← placed.once key (add now_ms order amount) now_ms then pure .placed else pure .refused
 
 /-- What a webhook about a payment of `amount` says of its order: nothing unless the order is
 of that amount; paid once the payment succeeded, which nothing undoes; declined if not paid

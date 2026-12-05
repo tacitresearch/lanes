@@ -32,11 +32,15 @@ def changes_max : Nat := 7900
 /-- Changes that do not read, which a reader takes as a loss. -/
 def unread : String := "-|?"
 
+/-- Wire format version prefix of `lanes_announced.changes` rows, so future formats fail closed
+(`lost`) instead of misparsing. -/
+def changesVersion : String := "v1:"
+
 /-- The changes as a row carries them: each change, or, past `changes_max`, each table they name
 with no cell known, which every span of the table meets; or, past it still, `unread`. -/
 def changes (cs : List Change) : String :=
-  let full := ";".intercalate (cs.map Http.Live.change)
-  let tables := ";".intercalate ((cs.map (·.table)).eraseDups)
+  let full := changesVersion ++ ";".intercalate (cs.map Http.Live.change)
+  let tables := changesVersion ++ ";".intercalate ((cs.map (·.table)).eraseDups)
   if full.utf8ByteSize ≤ changes_max then full
   else if tables.utf8ByteSize ≤ changes_max then tables
   else unread
@@ -50,7 +54,10 @@ theorem changes_size (cs : List Change) : (changes cs).utf8ByteSize ≤ changes_
     · decide
 
 def changes? (row : String) : Option (List Change) :=
-  ((Http.Live.splitChar row ';').filter (!·.isEmpty)).mapM Http.Live.change?
+  match row.toList with
+  | 'v' :: '1' :: ':' :: rest =>
+    ((Http.Live.splitChar (String.ofList rest) ';').filter (!·.isEmpty)).mapM Http.Live.change?
+  | _ => none
 
 /-- Sent before `COMMIT` by a transaction whose changes touch a live table: one row of its
 transaction id and those changes. -/
