@@ -66,14 +66,15 @@ def rfcTests : List (String × Bool) :=
         && canonical "1996-12-19T16:39:57-08:00" == some "1996-12-19T16:39:57-08:00"
         && canonical "1937-01-01T12:00:27.87+00:20" == some "1937-01-01T12:00:27.87+00:20"
         && canonical "1990-12-31T15:59:59-00:00" == some "1990-12-31T15:59:59Z"
-        && canonical "2006-01-02t15:04:05.100000000z" == some "2006-01-02T15:04:05.1Z"),
+        && canonical "2006-01-02t15:04:05.100000000z" == some "2006-01-02T15:04:05.1Z"
+        && canonical "2006-01-02 15:04:05Z" == some "2006-01-02T15:04:05Z"),
     ("time: RFC 3339 instants",
       ((parseRfc3339 "1996-12-19T16:39:57-08:00").map (·.toUnix)) == some 851042397
         && ((parseRfc3339 "1970-01-01T00:00:00Z").map (·.toUnix)) == some 0),
     ("time: refused: 30 February, 29 February 2100, hour 24, a leap second, a bad offset",
       ["2024-02-30T00:00:00Z", "2100-02-29T00:00:00Z", "2006-01-02T24:00:00Z",
         "1990-12-31T23:59:60Z", "2006-01-02T15:04:05+24:00", "2006-01-02T15:04:05",
-        "2006-01-02T15:04:05.Z", "2006-01-02T5:04:05Z", "2006-01-02 15:04:05Z"].all
+        "2006-01-02T15:04:05.Z", "2006-01-02T5:04:05Z"].all
         fun s => (read s).isNone),
     ("time: 29 February 2000 and 2024 are dates",
       (read "2000-02-29T00:00:00Z").isSome && (read "2024-02-29T00:00:00Z").isSome) ]
@@ -288,10 +289,11 @@ def offsetOutOfRange (c : Case) (go : Answer) : Bool :=
 
 def lowercaseTZ (c : Case) (go : Answer) : Bool :=
   c.op == "rfc3339" && go.isNone && (answer c).isSome
-    && (c.input.data.contains 't'.toUInt8 || c.input.data.contains 'z'.toUInt8)
+    && (c.input.data.contains 't'.toUInt8 || c.input.data.contains 'z'.toUInt8
+      || c.input.data.contains ' '.toUInt8)
 
 def known (c : Case) (go : Answer) : Option String :=
-  if lowercaseTZ c go then some "RFC 3339 §5.6 allows a lowercase t and z; Go refuses them"
+  if lowercaseTZ c go then some "RFC 3339 §5.6 allows lowercase t/z and a space separator; Go refuses them"
   else if offsetOutOfRange c go then some "Go's fallback parser reads an offset out of range"
   else
     let (fixed, reasons) := fixes.foldl (init := (c, [])) fun (c, reasons) (reason, fix) =>

@@ -92,7 +92,7 @@ def tests : List (String × Bool) :=
     ("url: queries", decodeQuery "a=1&b=x+y%20z&a=2&&c" ==
         some [("a", "1"), ("b", "x y z"), ("a", "2"), ("c", "")]
       && encodeQuery [("a b", "c&d=e"), ("é", "~")] == "a+b=c%26d%3De&%C3%A9=~"
-      && (decodeQuery "a=1;b=2").isNone && (decodeQuery "a=%zz").isNone) ]
+      && decodeQuery "a=1;b=2" == some [("a", "1;b=2")] && (decodeQuery "a=%zz").isNone) ]
 
 def alphabet : List Char :=
   ":/?#[]@!$&'()*+,;=%-._~09azAZ ".toList ++ ['é', '\x7f', '"', '<', '\\', '^', '{', '|']
@@ -448,10 +448,16 @@ def slashesWithoutAuthority (c : Case) (go : Answer) : Bool :=
             :: (fields.toList.filter (·.1 != "string"))))
         | _ => false
 
+/-- Go's `url.ParseQuery` refuses a raw semicolon; WHATWG and RFC 3986 keep it literal. -/
+def querySemicolon (c : Case) (go : Answer) : Bool :=
+  c.op == "query" && go.isNone && (answer c).isSome
+    && c.input.data.contains ';'.toUInt8
+
 def known (c : Case) (go : Answer) : Option String :=
   if slashesWithoutAuthority c go then
     some "Go writes a path that starts with // after no authority as an authority (and may drop a /)"
   else if queryBytes c go then some "Go decodes a query to bytes that need not be UTF-8; ours to text"
+  else if querySemicolon c go then some "Go's ParseQuery refuses raw semicolons; RFC 3986/WHATWG keep them literal"
   else if zone c go then some "Go reads a zone (RFC 6874) in an IP literal; ours refuses one, as Lanes.Ip does"
   else if notText c go then some "Go reads bytes that are not UTF-8; RFC 3986 percent-encodes them"
   else if unchecked c go then some "Go does not check the address in an IP literal's brackets"

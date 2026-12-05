@@ -84,10 +84,10 @@ theorem token_append {t : List Char} (r : List Char) (h : ∀ c ∈ t, tokenChar
   | nil =>
     rcases hr with rfl | ⟨c, r', rfl, hc⟩
     · rfl
-    · simp [token, hc]
+    · simp [token_cons, hc]
   | cons c t ih =>
     have hc : tokenChar c := h c (by simp)
-    simp [token, hc, ih (fun x hx => h x (by simp [hx]))]
+    simp [token_cons, hc, ih (fun x hx => h x (by simp [hx]))]
 
 theorem skipWs_of {c : Char} (h : ows c = false) (r : List Char) : skipWs (c :: r) = c :: r := by
   simp [skipWs, h]
@@ -96,25 +96,30 @@ def esc (c : Char) : List Char := if c == '"' || c == '\\' then ['\\', c] else [
 
 theorem quote_eq (v : List Char) : quote v = '"' :: v.flatMap esc ++ ['"'] := rfl
 
-theorem quoted_esc {v : List Char} (rest : List Char) (h : ∀ c ∈ v, isQuotable c) :
-    quoted (v.flatMap esc ++ '"' :: rest) = some (v, rest) := by
-  induction v with
-  | nil => simp [quoted]
+theorem quotedGo_esc {v : List Char} (acc rest : List Char) (h : ∀ c ∈ v, isQuotable c) :
+    Http.quotedGo acc (v.flatMap esc ++ '"' :: rest) = some (acc.reverse ++ v, rest) := by
+  induction v generalizing acc with
+  | nil => simp [Http.quotedGo]
   | cons c v ih =>
     have hc := h c (by simp)
-    have ih := ih (fun x hx => h x (by simp [hx]))
+    have ih := ih (c :: acc) (fun x hx => h x (by simp [hx]))
     by_cases e : c == '"' || c == '\\'
     · have he : esc c = ['\\', c] := by simp [esc, e]
       simp only [List.flatMap_cons, he, List.cons_append, List.nil_append]
-      rw [quoted, ih, hc]
-      rfl
+      rw [Http.quotedGo, ite_eq_left hc, ih]
+      simp [List.append_assoc]
     · simp only [Bool.or_eq_true, beq_iff_eq, not_or] at e
       have he : esc c = [c] := by simp [esc, e.1, e.2]
       simp only [List.flatMap_cons, he, List.cons_append, List.nil_append]
-      rw [quoted, ih, isQdtext_of hc e.1 e.2]
-      · rfl
+      rw [Http.quotedGo, ite_eq_left (isQdtext_of hc e.1 e.2), ih]
+      · simp [List.append_assoc]
       · intro e'; exact e.1 e'
       · intro _ _ e' _; exact e.2 e'
+
+theorem quoted_esc {v : List Char} (rest : List Char) (h : ∀ c ∈ v, isQuotable c) :
+    quoted (v.flatMap esc ++ '"' :: rest) = some (v, rest) := by
+  simpa [quoted] using quotedGo_esc [] rest h
+
 theorem tchar_ne_quote {c : Char} (h : tokenChar c) : c ≠ '"' := by
   rintro rfl; simp [tokenChar] at h
 
@@ -142,11 +147,11 @@ theorem value_valueChars {v : String} (hv : v.toList.all isQuotable) (rest : Lis
 
 def paramChars (p : String × String) : List Char := ';' :: ' ' :: p.1.toList ++ '=' :: valueChars p.2
 
-theorem parseParams_chars (ps : List (String × String))
+theorem parseParamsGo_chars (ps : List (String × String)) (acc : List (List Char × List Char))
     (h : ps.all fun (n, v) => isToken n && v.toList.all isQuotable) :
-    parseParams (ps.flatMap paramChars) = some (ps.map fun (n, v) => (n.toList, v.toList)) := by
-  induction ps with
-  | nil => rw [parseParams]; simp
+    parseParamsGo acc (ps.flatMap paramChars) = some (acc.reverse ++ ps.map fun (n, v) => (n.toList, v.toList)) := by
+  induction ps generalizing acc with
+  | nil => rw [parseParamsGo]; simp
   | cons p ps ih =>
     obtain ⟨n, v⟩ := p
     simp only [List.all_cons, Bool.and_eq_true] at h
@@ -167,7 +172,7 @@ theorem parseParams_chars (ps : List (String × String))
         = n.toList ++ '=' :: (valueChars v ++ ps.flatMap paramChars) := by
       rw [e, List.cons_append, skipWs_of (not_ws_of_tchar hc)]
     simp only [List.flatMap_cons, paramChars, List.cons_append, List.append_assoc]
-    rw [parseParams, ite_eq_right_iff.mpr (by simp)]
+    rw [parseParamsGo, ite_eq_right_iff.mpr (by simp)]
     have hsemi := skipWs_of (show ows ';' = false by decide)
       (' ' :: (n.toList ++ '=' :: (valueChars v ++ List.flatMap paramChars ps)))
     split
@@ -193,8 +198,8 @@ theorem parseParams_chars (ps : List (String × String))
           rw [hval] at heq
           simp only [Option.some.injEq, Prod.mk.injEq] at heq
           obtain ⟨rfl, rfl⟩ := heq
-          rw [ih hps]
-          simp
+          rw [ih ((n.toList, v.toList) :: acc) hps]
+          simp [List.append_assoc]
         · rename_i heq
           rw [hval] at heq
           cases heq
@@ -203,6 +208,11 @@ theorem parseParams_chars (ps : List (String × String))
         exact (h2 _ _ rfl).elim
     · rename_i hno
       exact absurd hsemi (hno _)
+
+theorem parseParams_chars (ps : List (String × String))
+    (h : ps.all fun (n, v) => isToken n && v.toList.all isQuotable) :
+    parseParams (ps.flatMap paramChars) = some (ps.map fun (n, v) => (n.toList, v.toList)) := by
+  simpa [parseParams] using parseParamsGo_chars ps [] h
 theorem chars_eq (m : MediaType) :
     m.chars = m.type.toList ++ '/' :: (m.subtype.toList ++ m.params.flatMap paramChars) := by
   simp only [chars, List.append_assoc, List.cons_append]

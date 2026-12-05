@@ -21,13 +21,34 @@ namespace Lanes.Http.Sse
 
 /-! Lines -/
 
+private theorem splitLfGo_acc (acc : List (List Char)) (text line : List Char) :
+    splitLfGo acc text line = acc.reverse ++ splitLfGo [] text line := by
+  induction text generalizing acc line with
+  | nil => simp [splitLfGo]
+  | cons c rest ih =>
+    by_cases hc : c = '\n'
+    · subst hc
+      simp only [splitLfGo]
+      rw [ih (line.reverse :: acc) [], ih [line.reverse] []]
+      simp [List.append_assoc]
+    · simp only [splitLfGo]
+      exact ih acc (c :: line)
+
+theorem splitLf_nil (line : List Char) : splitLf [] line = [] := rfl
+
+theorem splitLf_cons_lf (rest line : List Char) :
+    splitLf ('\n' :: rest) line = line.reverse :: splitLf rest [] := by
+  simp only [splitLf, splitLfGo]
+  rw [splitLfGo_acc]
+  simp
+
 theorem splitLf_cons {c : Char} (hc : c ≠ '\n') (rest line : List Char) :
     splitLf (c :: rest) line = splitLf rest (c :: line) := by
-  simp [splitLf]
+  simp [splitLf, splitLfGo]
 
 theorem splitLf_line : ∀ {l : List Char}, '\n' ∉ l → ∀ (acc rest : List Char),
     splitLf (l ++ '\n' :: rest) acc = (acc.reverse ++ l) :: splitLf rest []
-  | [], _, acc, rest => by simp [splitLf]
+  | [], _, acc, rest => by simp [splitLf_cons_lf]
   | c :: l, h, acc, rest => by
     have hc : c ≠ '\n' := fun e => h (e ▸ List.mem_cons_self)
     have hl : '\n' ∉ l := fun m => h (List.mem_cons_of_mem _ m)
@@ -44,6 +65,40 @@ theorem splitLf_lines : ∀ {ls : List (List Char)}, (∀ l ∈ ls, '\n' ∉ l) 
     simp
 
 /-! A reader folds the lines of a block, and dispatches at its blank line -/
+
+private theorem linesGo_acc (acc : List Event) (r : Reader) (ls : List (List Char)) :
+    Reader.linesGo acc r ls = acc.reverse ++ Reader.linesGo [] r ls := by
+  induction ls generalizing acc r with
+  | nil => simp [Reader.linesGo]
+  | cons l rest ih =>
+    cases l with
+    | nil =>
+      simp only [Reader.linesGo]
+      cases r.hasData with
+      | false => exact ih acc {}
+      | true =>
+        simp only [ite_true]
+        rw [ih _ {}, ih [_] {}]
+        simp [List.append_assoc]
+    | cons c cs =>
+      simp only [Reader.linesGo]
+      exact ih acc (r.field (c :: cs))
+
+theorem lines_nil (r : Reader) : Reader.lines r [] = [] := rfl
+
+theorem lines_cons_nil (r : Reader) (rest : List (List Char)) :
+    Reader.lines r ([] :: rest) =
+      if r.hasData then
+        { data := String.ofList r.data, event := r.event, id := r.id, retry := r.retry }
+          :: Reader.lines {} rest
+      else Reader.lines {} rest := by
+  simp only [Reader.lines, Reader.linesGo]
+  cases r.hasData with
+  | false => rfl
+  | true =>
+    simp only [ite_true]
+    rw [linesGo_acc]
+    simp
 
 theorem lines_append : ∀ (ls : List (List Char)) (r : Reader) (rest : List (List Char)),
     (∀ l ∈ ls, l ≠ []) → Reader.lines r (ls ++ rest) = Reader.lines (ls.foldl Reader.field r) rest
@@ -77,9 +132,9 @@ theorem field_retry (r : Reader) (n : Nat) (h : n < 10 ^ 18) :
 /-! What the server writes of an event is read back as the event -/
 
 theorem pieces_ne_nil (sep : Char) : ∀ l : List Char, pieces sep l ≠ []
-  | [] => by simp [pieces]
+  | [] => by simp
   | c :: rest => by
-    unfold pieces
+    rw [pieces_cons_eq]
     split <;> simp
 
 theorem pieces_cons (sep : Char) (c : Char) (rest : List Char) :
@@ -87,7 +142,8 @@ theorem pieces_cons (sep : Char) (c : Char) (rest : List Char) :
       = if c = sep then [] :: p :: ps else (c :: p) :: ps := by
   cases h : pieces sep rest with
   | nil => exact absurd h (pieces_ne_nil sep rest)
-  | cons p ps => exact ⟨p, ps, rfl, by simp [pieces, h]⟩
+  | cons p ps => exact ⟨p, ps, rfl, by rw [pieces_cons_eq, h]; simp⟩
+
 
 theorem intercalate_cons_head (sep c : Char) (p : List Char) (ps : List (List Char)) :
     [sep].intercalate ((c :: p) :: ps) = c :: [sep].intercalate (p :: ps) := by
@@ -107,7 +163,7 @@ theorem intercalate_pieces (sep : Char) : ∀ l : List Char, [sep].intercalate (
     · rw [intercalate_cons_head, ih]
 
 theorem mem_pieces (sep : Char) : ∀ {l p : List Char}, p ∈ pieces sep l → sep ∉ p
-  | [], p, h => by simp [pieces] at h; subst h; simp
+  | [], p, h => by simp [pieces_nil] at h; subst h; simp
   | c :: rest, p, h => by
     obtain ⟨q, qs, hq, hc⟩ := pieces_cons sep c rest
     rw [hc] at h
@@ -172,14 +228,47 @@ theorem oneLine_of_ok {s : String} (hn : '\n' ∉ s.toList) (hr : '\r' ∉ s.toL
       simp [h1, h2, h3]
   simp [Event.oneLine, hf]
 
-theorem lf_of_noCR : ∀ {l : List Char}, '\r' ∉ l → Event.lf l = l
-  | [], _ => rfl
+private theorem lfGo_of_noCR (acc : List Char) : ∀ {l : List Char}, '\r' ∉ l →
+    Event.lfGo acc l = acc.reverse ++ l
+  | [], _ => by simp [Event.lfGo]
   | c :: rest, h => by
     have hc : c ≠ '\r' := fun e => h (e ▸ List.mem_cons_self)
     have hrest : '\r' ∉ rest := fun m => h (List.mem_cons_of_mem _ m)
-    rw [Event.lf, lf_of_noCR hrest]
-    · intro r h' _; exact hc h'
-    · intro h'; exact hc h'
+    have hstep : Event.lfGo acc (c :: rest) = Event.lfGo (c :: acc) rest := by
+      cases rest <;> simp [Event.lfGo, hc]
+    rw [hstep, lfGo_of_noCR (c :: acc) hrest]
+    simp
+
+theorem lf_of_noCR {l : List Char} (h : '\r' ∉ l) : Event.lf l = l := by
+  simpa [Event.lf] using lfGo_of_noCR [] h
+
+private theorem lfGo_noCR : ∀ (n : Nat) (l acc : List Char), l.length ≤ n → '\r' ∉ acc →
+    '\r' ∉ Event.lfGo acc l
+  | 0, [], acc, _, hacc => by simpa [Event.lfGo] using hacc
+  | 0, _ :: _, _, hlen, _ => by simp at hlen
+  | n + 1, [], acc, _, hacc => by simpa [Event.lfGo] using hacc
+  | n + 1, c :: rest, acc, hlen, hacc => by
+    by_cases hc : c = '\r'
+    · subst hc
+      cases rest with
+      | nil =>
+        simp only [Event.lfGo]
+        exact lfGo_noCR n [] ('\n' :: acc) (by simp) (by simp [hacc])
+      | cons c2 r2 =>
+        by_cases hc2 : c2 = '\n'
+        · subst hc2
+          simp only [Event.lfGo]
+          exact lfGo_noCR n r2 ('\n' :: acc) (by simp at hlen; omega) (by simp [hacc])
+        · rw [Event.lfGo]
+          · exact lfGo_noCR n (c2 :: r2) ('\n' :: acc) (by simp at hlen; omega) (by simp [hacc])
+          · intro _ h; exact hc2 (List.cons.inj h).1
+    · have hstep : Event.lfGo acc (c :: rest) = Event.lfGo (c :: acc) rest := by
+        cases rest <;> simp [Event.lfGo, hc]
+      rw [hstep]
+      exact lfGo_noCR n rest (c :: acc) (by simp at hlen; omega) (by simp [hc, hacc, eq_comm])
+
+theorem lf_noCR (l : List Char) : '\r' ∉ Event.lf l :=
+  lfGo_noCR l.length l [] (Nat.le_refl _) (by simp)
 
 /-- A reader that has read the lines of a valid event holds the event. -/
 theorem fold_lines (e : Event) (h : e.valid = true) :
@@ -222,12 +311,50 @@ theorem lines_ok (e : Event) (_h : e.valid = true) : ∀ l ∈ e.lines, '\n' ∉
     decide
   · exact ⟨by simpa using mem_pieces '\n' hp, by simp⟩
 
+private theorem mem_of_mem_pieces (sep : Char) : ∀ {l p : List Char} {c : Char},
+    p ∈ pieces sep l → c ∈ p → c ∈ l
+  | [], p, c, hp, hc => by
+    simp [pieces_nil] at hp
+    subst hp
+    cases hc
+  | a :: rest, p, c, hp, hc => by
+    obtain ⟨q, qs, hq, hcons⟩ := pieces_cons sep a rest
+    rw [hcons] at hp
+    split at hp
+    · simp only [List.mem_cons] at hp
+      rcases hp with rfl | hp
+      · cases hc
+      · exact List.mem_cons_of_mem _ (mem_of_mem_pieces sep (hq ▸ List.mem_cons.mpr hp) hc)
+    · simp only [List.mem_cons] at hp
+      rcases hp with rfl | hp
+      · rcases List.mem_cons.mp hc with rfl | hc
+        · exact List.mem_cons_self
+        · exact List.mem_cons_of_mem _ (mem_of_mem_pieces sep (hq ▸ List.mem_cons_self) hc)
+      · exact List.mem_cons_of_mem _ (mem_of_mem_pieces sep (hq ▸ List.mem_cons_of_mem _ hp) hc)
+
+private theorem lines_noCR (e : Event) : ∀ l ∈ e.lines, '\r' ∉ l := by
+  intro l hl
+  unfold Event.lines at hl
+  simp only [List.mem_append, List.mem_map, Option.mem_toList,
+    Option.map_eq_some_iff] at hl
+  rcases hl with ((⟨n, _, rfl⟩ | ⟨i, _, rfl⟩) | ⟨n, -, rfl⟩) | ⟨p, hp, rfl⟩
+  · simp [Event.stripBreaks]
+  · simp [Event.oneLine]
+  · simp only [List.mem_append, not_or]
+    refine ⟨by decide, fun m => ?_⟩
+    rw [Nat.toString_eq_ofList_toDigits, String.toList_ofList] at m
+    have := Nat.isDigit_of_mem_toDigits (by decide) (by decide) m
+    revert this
+    decide
+  · simp only [List.mem_append, not_or]
+    exact ⟨by decide, fun m => lf_noCR e.data.toList (mem_of_mem_pieces '\n' hp m)⟩
+
 /-- A reader at the start of a block reads a valid event's lines and its blank line as the
 event. -/
 theorem lines_event (e : Event) (h : e.valid = true) (rest : List (List Char)) :
     Reader.lines {} (e.lines ++ [] :: rest) = e :: Reader.lines {} rest := by
-  rw [lines_append _ _ _ fun l hl => (lines_ok e h l hl).2, fold_lines e h]
-  simp [Reader.lines, String.ofList_toList]
+  rw [lines_append _ _ _ fun l hl => (lines_ok e h l hl).2, fold_lines e h, lines_cons_nil]
+  simp [String.ofList_toList]
 
 /-- What a stream writes: events, and comments (`none`) between them that keep it open. -/
 def written : List (Option Event) → List Char
@@ -235,15 +362,25 @@ def written : List (Option Event) → List Char
   | some e :: rest => e.chars ++ written rest
   | none :: rest => ":\n\n".toList ++ written rest
 
-/-- The client's reader reads the events of a stream back as they were written, in order, each
-once, whatever comments are between them. -/
-theorem parse_written : ∀ (xs : List (Option Event)), (∀ e ∈ xs.filterMap id, e.valid = true) →
-    parse (written xs) = xs.filterMap id
-  | [], _ => by simp [parse, written, splitLf, Reader.lines]
+private theorem written_noCR : ∀ (xs : List (Option Event)), '\r' ∉ written xs
+  | [] => by simp [written]
+  | some e :: rest => by
+    simp only [written, Event.chars, List.mem_append, List.mem_flatMap, List.mem_singleton, not_or]
+    refine ⟨⟨?_, by decide⟩, written_noCR rest⟩
+    rintro ⟨l, hl, hmem⟩
+    rcases hmem with hmem | hmem
+    · exact lines_noCR e l hl hmem
+    · simp at hmem
+  | none :: rest => by
+    simp only [written, List.mem_append, not_or]
+    exact ⟨by decide, written_noCR rest⟩
+
+private theorem parseLf_written : ∀ (xs : List (Option Event)), (∀ e ∈ xs.filterMap id, e.valid = true) →
+    Reader.lines {} (splitLf (written xs) []) = xs.filterMap id
+  | [], _ => by simp [written, splitLf_nil, lines_nil]
   | some e :: rest, h => by
     have he : e.valid = true := h e (by simp)
-    have ih := parse_written rest fun e' m => h e' (by simp [m])
-    unfold parse at ih ⊢
+    have ih := parseLf_written rest fun e' m => h e' (by simp [m])
     have hchars : e.chars ++ written rest
         = (e.lines ++ [[]]).flatMap (· ++ ['\n']) ++ written rest := by
       simp [Event.chars]
@@ -255,16 +392,22 @@ theorem parse_written : ∀ (xs : List (Option Event)), (∀ e ∈ xs.filterMap 
       · exact (lines_ok e he l hl).1
       · simp
   | none :: rest, h => by
-    have ih := parse_written rest fun e' m => h e' (by simp [m])
-    unfold parse at ih ⊢
+    have ih := parseLf_written rest fun e' m => h e' (by simp [m])
     have hchars : ":\n\n".toList ++ written rest
         = [[':'], []].flatMap (· ++ ['\n']) ++ written rest := rfl
     rw [written, hchars, splitLf_lines (by decide)]
-    simp [Reader.lines, Reader.field, ih]
+    simp only [List.cons_append, List.nil_append]
+    rw [show Reader.lines {} ([':'] :: [] :: splitLf (written rest) [])
+        = Reader.lines ({} : Reader) ([[':']] ++ [] :: splitLf (written rest) []) from rfl,
+      lines_append _ _ _ (by simp)]
+    simp [Reader.field, lines_cons_nil, ih]
 
-
-theorem lf_noCR (l : List Char) : '\r' ∉ Event.lf l := by
-  fun_induction Event.lf l <;> simp_all [eq_comm]
+/-- The client's reader reads the events of a stream back as they were written, in order, each
+once, whatever comments are between them. -/
+theorem parse_written (xs : List (Option Event)) (h : ∀ e ∈ xs.filterMap id, e.valid = true) :
+    parse (written xs) = xs.filterMap id := by
+  rw [parse, lf_of_noCR (written_noCR xs)]
+  exact parseLf_written xs h
 
 theorem oneLine_ok (s : String) :
     '\n' ∉ (Event.oneLine s).toList ∧ '\r' ∉ (Event.oneLine s).toList

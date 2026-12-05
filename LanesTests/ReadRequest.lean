@@ -45,7 +45,7 @@ def unescape : (fuel : Nat) → List Char → Option (List UInt8)
 def methodName (incoming : Request.Incoming) : String :=
   if incoming.headOnly then "HEAD"
   else match incoming.request.method with
-    | .get => "GET" | .post => "POST" | .put => "PUT" | .patch => "PATCH" | .delete => "DELETE" | .options => "OPTIONS"
+    | .get => "GET" | .head => "HEAD" | .post => "POST" | .put => "PUT" | .patch => "PATCH" | .delete => "DELETE" | .options => "OPTIONS"
 
 /-- What reading from `pos` and again from where each request ended gives. -/
 def verdicts (limits : Request.Limits) (wire : ByteArray) : (fuel pos : Nat) → List String

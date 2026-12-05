@@ -83,10 +83,26 @@ def bytes? (j : Json) (name : String) : Option ByteArray :=
 /-- A key for signatures: RSA with `n` and `e`, or EC on P-256 with `x` and `y`, valid
 (`PublicKey.valid`). Any other key is not read, since a set also holds keys for other uses. -/
 def Jwk.read? (j : Json) : Option Jwk := do
-  if (str? j "use").any (· != "sig") then none
-  let alg ← match str? j "alg" with
-    | none => some none
-    | some name => (Alg.parse? name).map some
+  match j.getObjVal? "use" with
+  | .error _ => pure ()
+  | .ok (.str "sig") => pure ()
+  | .ok _ => none
+  match j.getObjVal? "key_ops" with
+  | .error _ => pure ()
+  | .ok (.arr ops) =>
+    if ops.all (fun | .str _ => true | _ => false)
+        && ops.any (fun | .str "verify" => true | _ => false) then
+      pure ()
+    else none
+  | .ok _ => none
+  let alg ← match j.getObjVal? "alg" with
+    | .error _ => some none
+    | .ok (.str name) => (Alg.parse? name).map some
+    | .ok _ => none
+  let kid ← match j.getObjVal? "kid" with
+    | .error _ => some none
+    | .ok (.str k) => some (some k)
+    | .ok _ => none
   let key ← match str? j "kty" with
     | some "RSA" =>
       (bytesBounded? j "n" 1368).bind fun n =>
@@ -96,7 +112,7 @@ def Jwk.read? (j : Json) : Option Jwk := do
         (bytesBounded? j "x" 44).bind fun x => (bytesBounded? j "y" 44).map (PublicKey.p256 x)
       else none
     | _ => none
-  if key.valid then return { kid := str? j "kid", alg, key } else none
+  if key.valid then return { kid, alg, key } else none
 
 /-- The keys of a JWK Set that `Jwk.read?` reads. -/
 def readKeys (text : String) : Except Refusal (List Jwk) :=

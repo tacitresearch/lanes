@@ -91,6 +91,11 @@ def tests : List (String × Bool) :=
     ("form-data: more header lines than headers_max are refused",
       refused (parse { headers_max := 1 } "Bound" (write "Bound" sample)) .tooManyHeaders
         && roundTrips { headers_max := 2 } "Bound" sample),
+    ("form-data: a header line longer than headerLine_max is refused, at the bound is read",
+      let okPart := [{ headers := [("x", "123456")] : Part }] -- "x: 123456" = 9 bytes
+      let bigPart := [{ headers := [("x", "1234567")] : Part }] -- "x: 1234567" = 10 bytes
+      roundTrips { headerLine_max := 9 } "B" okPart
+        && refused (parse { headerLine_max := 9 } "B" (write "B" bigPart)) .tooLarge),
     ("form-data: refused: no delimiter, no last delimiter, no line break after a delimiter",
       refused (parse {} "B" "nothing here".toUTF8) .malformed
         && refused (parse {} "B" "--B\r\n\r\nx\r\n".toUTF8) .malformed

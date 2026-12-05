@@ -73,7 +73,16 @@ def tableTests : List (String × Bool) :=
         == [true, true, true, false, true]),
     ("rate table: a dropped bucket is no more generous than the one it replaced",
       tableRun [("a", 0), ("b", 0), ("c", 2000), ("a", 2000), ("a", 2000)]
-        == [true, true, true, true, false]) ]
+        == [true, true, true, true, false]),
+    ("rate table: startup sweep runs before sweep_ms and 0-evict sweep recovers once buckets refill",
+      let cfg : Table.Config := { bucket := config 1 1 1, maxKeys := 2, sweep_ms := 60000 }
+      let run (reqs : List (String × Nat)) : List Bool :=
+        (reqs.foldl (init := (({} : Table String), ([] : List Bool))) fun (tab, out) (k, t) =>
+          let (ok, tab) := Table.allow cfg tab k t 1
+          (tab, out ++ [ok])).2
+      -- Startup: a & b fill at t=1000, well before sweep_ms=60000; c at t=500 evicts 0, then c at t=1000 succeeds.
+      run [("a", 0), ("b", 0), ("c", 500), ("d", 999), ("e", 1000)]
+        == [true, true, false, false, true]) ]
 
 def hasStepBack (s : String) : Bool :=
   match s.splitOn "\n" with

@@ -57,7 +57,7 @@ def sent (r : Request) (host : String) : Incoming where
     headers := (r.fields host).map fun (name, value) =>
       (name.toLower, String.ofList (trimOws value.toList))
     arrived_ms := 0 }
-  headOnly := false
+  headOnly := r.method == .head
   close := true
 
 /-- The bytes of a head a sender writes as `lines`: each but the last ended by CRLF, then a
@@ -1056,14 +1056,14 @@ end Request
 theorem pieces_of_forall {sep : Char} : ∀ {l : List Char}, (∀ c ∈ l, c ≠ sep) → pieces sep l = [l]
   | [], _ => rfl
   | c :: l, h => by
-    rw [pieces, pieces_of_forall fun d hd => h d (List.mem_cons_of_mem _ hd)]
+    rw [pieces_cons_eq, pieces_of_forall fun d hd => h d (List.mem_cons_of_mem _ hd)]
     simp [h c List.mem_cons_self]
 
 theorem pieces_append {sep : Char} : ∀ {l : List Char}, (∀ c ∈ l, c ≠ sep) → ∀ rest,
     pieces sep (l ++ sep :: rest) = l :: pieces sep rest
-  | [], _, rest => by simp [pieces]
+  | [], _, rest => by simp [pieces_cons_eq]
   | c :: l, h, rest => by
-    rw [List.cons_append, pieces, pieces_append (fun d hd => h d (List.mem_cons_of_mem _ hd))]
+    rw [List.cons_append, pieces_cons_eq, pieces_append (fun d hd => h d (List.mem_cons_of_mem _ hd))]
     simp [h c List.mem_cons_self]
 
 theorem pieces_intercalate {sep : Char} : ∀ {ls : List (List Char)}, ls ≠ [] →
@@ -1133,6 +1133,7 @@ namespace Request
 
 private def methodWord : Method → String
   | .get => "GET"
+  | .head => "HEAD"
   | .post => "POST"
   | .put => "PUT"
   | .patch => "PATCH"
@@ -1144,7 +1145,7 @@ private theorem head_eq (r : Request) (host : String) :
       :: (r.fields host).map fun field => field.1 ++ ": " ++ field.2 := by
   cases hm : r.method <;> simp [head, methodWord, hm]
 
-private theorem method?_word (m : Method) : method? (methodWord m).toList = .ok (m, false) := by
+private theorem method?_word (m : Method) : method? (methodWord m).toList = .ok (m, m == .head) := by
   cases m <;> simp [method?, methodWord]
 
 private theorem word_ne_space (m : Method) : ∀ c ∈ (methodWord m).toList, c ≠ ' ' := by
@@ -1422,7 +1423,7 @@ private theorem parseHead_wire {limits : Limits} {r : Request} {host : String} (
     (hvisible : host.toList.all visible = true) (hne : host ≠ "")
     (hfits : r.fits limits host = true) :
     parseHead limits ((r.head host).map String.toList)
-      = .ok { method := r.method, headOnly := false, path := r.path, query := r.query,
+      = .ok { method := r.method, headOnly := r.method == .head, path := r.path, query := r.query,
               version := .http11, fields := (r.fields host).map readField,
               framing := .length r.body.size } := by
   simp only [fits, Bool.and_eq_true, decide_eq_true_eq, bne_iff_ne, ne_eq] at hfits
@@ -1558,9 +1559,9 @@ end Request
 namespace Request
 
 theorem pieces_ne_nil (sep : Char) : ∀ l, pieces sep l ≠ []
-  | [] => by simp [pieces]
+  | [] => by simp
   | c :: l => by
-    simp only [pieces]
+    rw [pieces_cons_eq]
     split <;> simp
 
 theorem intercalate_pieces (sep : Char) : ∀ l, [sep].intercalate (pieces sep l) = l
@@ -1568,7 +1569,8 @@ theorem intercalate_pieces (sep : Char) : ∀ l, [sep].intercalate (pieces sep l
   | c :: l => by
     have ih := intercalate_pieces sep l
     obtain ⟨p, ps, hps⟩ := List.exists_cons_of_ne_nil (pieces_ne_nil sep l)
-    simp only [pieces, hps, List.headD_cons, List.tail_cons]
+    rw [pieces_cons_eq]
+    simp only [hps, List.headD_cons, List.tail_cons]
     rw [hps] at ih
     split
     · rename_i h

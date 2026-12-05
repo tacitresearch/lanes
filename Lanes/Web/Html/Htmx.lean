@@ -26,6 +26,7 @@ open Lanes.Http
 
 def methodAttr : Method → String
   | .get => "hx-get"
+  | .head => "hx-head"
   | .post => "hx-post"
   | .put => "hx-put"
   | .patch => "hx-patch"

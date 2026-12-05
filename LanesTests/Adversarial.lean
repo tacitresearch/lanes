@@ -145,6 +145,89 @@ private def numericBoundsTest : Bool :=
     && !(over63 < 2 ^ 63)
     && !(bigPort < 65536)
 
+private def flatStackSafetyTest : Bool := Id.run do
+  let n := 200000
+  let sA := String.ofList (List.replicate n 'a')
+  let hex200k := String.ofList (List.replicate n 'a')
+  let mt := MediaType.parse ("text/plain; p=\"" ++ sA ++ "\"")
+  let q := Http.quoted (sA.toList ++ ['"'])
+  let jsonFields := (List.range n).map fun i => (s!"k{i}", Json.null)
+  let deduped := Json.dedupFields jsonFields
+  let arr1 := Json.arr (Array.replicate n Json.null)
+  let arr2 := Json.arr (Array.replicate n Json.null)
+  let digits := Digits.values? 10 (List.replicate n '9')
+  let unhex := Bytes.unhex? hex200k
+  let dots := Auth.splitDot (List.replicate n 'a' ++ ['.', 'b'])
+  let sseCr := Sse.Event.lf (List.replicate n '\r')
+  let sseParsed := Sse.parse "event: ping\r\nid: 1\r\ndata: hello\r\n\r\n".toList
+  let piecesRes := Http.pieces ',' (List.replicate n 'x')
+  let derTrees := List.replicate n (Der.prim Der.Tag.null [])
+  let derEq := Der.cons Der.Tag.sequence derTrees == Der.cons Der.Tag.sequence derTrees
+  let derBytes := Der.write (.cons Der.Tag.sequence derTrees)
+  let urlParsed := Url.parse ("http://example.com/" ++ sA ++ "?a=1;b=2")
+  let urlQuery := Url.decodeQuery "a=1;b=2&c=3"
+  let tsSpace := TimeFormat.parseRfc3339 "2026-04-12 15:04:05Z"
+  let hdrLine := ("X: " ++ String.ofList (List.replicate 4096 'a') ++ "\r\n").toUTF8
+  let mpBody := "--B\r\n".toUTF8 ++ hdrLine ++ "\r\nbody\r\n--B--\r\n".toUTF8
+  let mpOk := match Multipart.parse { headerLine_max := 8192 } "B" mpBody with
+    | .ok [p] => p.body == "body".toUTF8
+    | _ => false
+  -- Huge-digit token timestamp must be rejected without allocating a bignum
+  let hugeDigits := String.ofList (List.replicate n '9')
+  let keys : Auth.Keys := { current := { id := 1, key := ⟨⟨#[1, 2, 3]⟩⟩ } }
+  let tokReject := (Auth.verify keys { name := "p" } 0 s!"1.{hugeDigits}.AA.AA").isNone
+    && (Auth.formId s!"{hugeDigits}.AA").isNone
+  mt.isSome
+    && q.any (fun (cs, rest) => cs.length == n && rest.isEmpty)
+    && deduped.length == n
+    && arr1 == arr2
+    && digits.any (·.length == n)
+    && unhex.any (·.size == n / 2)
+    && dots.any (fun (a, b) => a.length == n && b == ['b'])
+    && sseCr.length == n
+    && sseParsed == [{ data := "hello", event := some "ping", id := some "1" }]
+    && piecesRes.length == 1
+    && derEq && derBytes.length > n
+    && urlParsed.isSome
+    && urlQuery == some [("a", "1;b=2"), ("c", "3")]
+    && tsSpace.isSome
+    && mpOk
+    && tokReject
+
+private def rfcHeadSseDefaultsTest : Bool :=
+  let corsCfg : Cors.Config := { origins := .any }
+  let preReq : Request := {
+    method := .options, path := ["items"],
+    headers := [("origin", "https://example.com"), ("access-control-request-method", "HEAD")] }
+  let preResp := corsCfg.preflight? preReq
+  let getRoute : Route Unit := .get (.seg "items")
+  let router : Router Unit Unit Unit := {
+    cors := some corsCfg
+    endpoints := [
+      Endpoint.pure getRoute (fun () _ => Response.text "hello") (policy := { csrf := false }),
+      Endpoint.static [Static.Asset.ofText ["static", "app.js"] "console.log(1);"] ] }
+  let lb := RouterLoopback.start router { txn := fun () => .pure () } (Db.Db.empty [])
+  let (_, headGet) := lb.send { method := .head, path := ["items"] }
+  let (_, headStatic) := lb.send { method := .head, path := ["static", "app.js"] }
+  let emptyEv := Sse.Event.response { data := "" }
+  let retryEv := Sse.Event.response { data := "", retry := some 3000 }
+  let srvCfg : ServerConfig := {}
+  let connCfg : Conn.Config := {}
+  preResp.any (fun r => r.status == 204 && !r.headers.any (·.1.toLower == "content-length"))
+    && headGet.status == 200 && headGet.body == "hello".toUTF8
+    && headStatic.status == 200
+    && Ops.methodName .head == "HEAD"
+    && !Method.isMutating .head
+    && Stream.part emptyEv == .data .empty
+    && Stream.part retryEv == .data .empty
+    && Stream.part Response.nothing == .nothing
+    && srvCfg.idle_ms == 65000
+    && connCfg.idle_ms == 65000
+    && clampUInt32 0 == 0
+    && clampUInt32 65000 == 65000
+    && clampUInt32 (2 ^ 32) == 0xffffffff
+    && clampUInt32 (2 ^ 32 + 5) == 0xffffffff
+
 def tests : List (String × Bool) :=
   [ ("adversarial: WebSocket reassembles 64 KB of 1-byte masked micro-frames", wsMicroFramesTest),
     ("adversarial: LiveWatch handles 10,000 watches + .lost + .tick linearly", liveWatch10kTest),
@@ -156,6 +239,8 @@ def tests : List (String × Bool) :=
       scanAndScanColsValidationTest),
     ("adversarial: Html.sanitize blocks srcdoc/on*/javascript: and Response/WS reject CRLF headers",
       xssAndCrlfTest),
-    ("adversarial: Int64/Fin 2^63 and port numeric boundary checks", numericBoundsTest) ]
+    ("adversarial: Int64/Fin 2^63 and port numeric boundary checks", numericBoundsTest),
+    ("adversarial: 200k-element flat inputs are stack-safe and bignum-capped", flatStackSafetyTest),
+    ("adversarial: RFC HEAD/CORS/SSE/Stream.part, idle_ms=65s, and clampUInt32", rfcHeadSseDefaultsTest) ]
 
 end LanesTests.Adversarial

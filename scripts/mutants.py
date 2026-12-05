@@ -103,7 +103,7 @@ MUTANTS = [
      "Lanes/Web/Http/Client.lean",
      "  else host ++ \":\" ++ toString call.port", "  else host"),
     ("http client: the answer to a HEAD is read as if it had a body", "Lanes/Web/IO/Client.lean",
-     "    let answer ← readResponse transport (!call.headOnly) config.maxResponseBytes",
+     "    let answer ← readResponse transport (!isHead) config.maxResponseBytes",
      "    let answer ← readResponse transport true config.maxResponseBytes"),
     ("s3: the answer is taken from another operation", "Lanes/Services/S3/IO/Client.lean",
      "SigV4.Outcome.ofClient (interpret op)",

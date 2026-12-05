@@ -132,7 +132,8 @@ private def readResponseKeepAlive (transport : Net.Transport) (body : Bool) (lim
 address not found, the connection, proxy tunnel, or handshake refused, with OpenSSL's reason, no
 whole answer, or the time run out). -/
 def exchangeExplained (call : Call) (config : Config) : Async (Except String Response) := do
-  let wire := if call.headOnly then call.request.wireHead else call.request.wire
+  let isHead := call.headOnly || call.request.method == .head
+  let wire := if isHead then call.request.wireHead else call.request.wire
   let some request := wire call.authority | return .error "the request cannot be written"
   let activeProxy := Proxy.route config.proxy call.scheme call.host call.port
   let connectBytes? ← match activeProxy with
@@ -170,7 +171,7 @@ def exchangeExplained (call : Call) (config : Config) : Async (Except String Res
         | .https => baseTransport.upgradeTrust config.trust call.host
     transportRef.set transport
     transport.send request
-    let answer ← readResponse transport (!call.headOnly) config.maxResponseBytes
+    let answer ← readResponse transport (!isHead) config.maxResponseBytes
     return answer
   let late ← deadline.finish
   let finalTransport ← transportRef.get
@@ -434,7 +435,8 @@ def exchangeExplained (pool : Pool) (call : Call) (timeout_ms : Option Nat := no
   let remaining : BaseIO Nat := do
     let elapsed := (← IO.monoMsNow) - start_ms
     return budget_ms - elapsed
-  let wire := if call.headOnly then call.request.wireHeadKeepAlive else call.request.wireKeepAlive
+  let isHead := call.headOnly || call.request.method == .head
+  let wire := if isHead then call.request.wireHeadKeepAlive else call.request.wireKeepAlive
   let some wireBytes := wire call.authority | return .error "the request cannot be written"
   let activeProxy := Proxy.route pool.config.client.proxy call.scheme call.host call.port
   if let some proxy := activeProxy then
@@ -446,13 +448,13 @@ def exchangeExplained (pool : Pool) (call : Call) (timeout_ms : Option Nat := no
     port := call.port
     proxy := activeProxy }
   let some runner ← runnerFor pool key | return .error "connection pool is closed"
-  match ← runFresh pool runner remaining wireBytes (!call.headOnly) with
+  match ← runFresh pool runner remaining wireBytes (!isHead) with
   | .ok resp => return .ok resp
   | .err reason => return .error reason
   | .expiredIdle => return .error "no fresh connection available"
   | .stale =>
     if isSafeToRetry call then
-      match ← runFresh pool runner remaining wireBytes (!call.headOnly) with
+      match ← runFresh pool runner remaining wireBytes (!isHead) with
       | .ok resp => return .ok resp
       | .err reason => return .error reason
       | .expiredIdle | .stale => return .error "the connection ended without a whole answer"

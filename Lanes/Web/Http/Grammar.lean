@@ -43,13 +43,16 @@ def isQdtext (c : Char) : Bool :=
 /-- What a quoted string can hold at all: anything but controls other than tab. -/
 def isQuotable (c : Char) : Bool := c == '\t' || (' ' ≤ c && c ≤ '~') || 0x80 ≤ c.toNat
 
-/-- A quoted string after its opening quote: its text, and what follows the closing quote. -/
-def quoted : List Char → Option (List Char × List Char)
-  | '"' :: rest => some ([], rest)
-  | '\\' :: c :: rest =>
-    if isQuotable c then (quoted rest).map fun (v, r) => (c :: v, r) else none
-  | c :: rest => if isQdtext c then (quoted rest).map fun (v, r) => (c :: v, r) else none
+/-- Tail-recursive accumulator helper for `quoted`. -/
+def quotedGo (acc : List Char) : List Char → Option (List Char × List Char)
+  | '"' :: rest => some (acc.reverse, rest)
+  | '\\' :: c :: rest => if isQuotable c then quotedGo (c :: acc) rest else none
+  | c :: rest => if isQdtext c then quotedGo (c :: acc) rest else none
   | [] => none
+
+/-- A quoted string after its opening quote: its text, and what follows the closing quote. -/
+def quoted (cs : List Char) : Option (List Char × List Char) :=
+  quotedGo [] cs
 
 theorem visible_of_tokenChar {c : Char} (h : tokenChar c) : visible c := by
   rcases Bool.or_eq_true _ _ |>.mp h with alnum | symbol
