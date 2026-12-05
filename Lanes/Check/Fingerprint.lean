@@ -129,36 +129,6 @@ def run (m : Model S L) (props : List (Property S)) (opts : Options S) (labelNam
     if st.failure.isSome || st.level.isEmpty then st
     else run m props opts labelName fuel (st.level.foldl (expand m props opts labelName) st).advance
 
-/-- States of a level whose successors are computed at a time: they are all in memory until
-they are stored. -/
-def batchSize : Nat := 4096
-
-/-- Expand `entries`, the successors of `batchSize` of them at a time computed in tasks of
-`Check.Search.taskSize` states, while those before them are stored. -/
-def expandInTasks (m : Model S L) (props : List (Property S)) (opts : Options S)
-    (labelName : L → String) : (fuel : Nat) → List (S × Nat) → Search S → Search S
-  | 0, entries, st => entries.foldl (expand m props opts labelName) st
-  | fuel + 1, entries, st =>
-    if entries.isEmpty then st
-    else
-      let batch := entries.take batchSize
-      let tasks := Check.Search.mapInTasks (fun e => (e, successors m opts e.1))
-        Check.Search.taskSize batch.length batch
-      let st := tasks.foldl (fun st task =>
-        task.get.foldl (fun st (e, succs) => st.expandWith props opts labelName e succs) st) st
-      expandInTasks m props opts labelName fuel (entries.drop batchSize) st
-
-/-- `run`, with each level's successors computed in tasks (`Options.tasks`). It is the same
-function (`Fingerprint.Search.runParallel_eq`): the same states stored in the same order, the
-same report. -/
-def runParallel (m : Model S L) (props : List (Property S)) (opts : Options S)
-    (labelName : L → String) : (fuel : Nat) → Search S → Search S
-  | 0, st => st
-  | fuel + 1, st =>
-    if st.failure.isSome || st.level.isEmpty then st
-    else runParallel m props opts labelName fuel
-      (expandInTasks m props opts labelName st.level.size st.level.toList st).advance
-
 /-- The choices that lead to record `r`, from its initial state. Each parent is stored before
 its children, so `fuel` the number of records is enough. -/
 def choicesTo (st : Search S) : (fuel : Nat) → Nat → List Nat → List Nat
@@ -241,14 +211,12 @@ the same memory, but a pass is not exhaustive: a state whose hash collides with 
 is never explored. The report says it was fingerprinted. A counterexample or a witness it
 reports replays exactly (`Check.fingerprint_violated`).
 
-`maxStates + 1` levels are enough: each level but the last stores a state. With
-`Options.tasks` each level's successors are computed in tasks; the report is the same.
+`maxStates + 1` levels are enough: each level but the last stores a state.
 -/
 def fingerprint (m : Model S L) (props : List (Property S)) (opts : Options S := {})
     (labelName : L → String := fun _ => "step") (actions : List String := []) : Report S L :=
   let st := Fingerprint.Search.start m props opts actions
-  let st := if opts.tasks then st.runParallel m props opts labelName (opts.maxStates + 1)
-    else st.run m props opts labelName (opts.maxStates + 1)
+  let st := st.run m props opts labelName (opts.maxStates + 1)
   st.report m props opts
 
 end Lanes.Check

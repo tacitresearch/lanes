@@ -778,4 +778,84 @@ theorem live_starved_sound [BEq S] [EquivBEq S] [Hashable S] [BEq L] [LawfulBEq 
 
 end Equiv
 
+/-! ## Soundness directly over `Lanes.Model.Spec` and `Lanes.Model.FairRun` -/
+
+section SpecBridge
+
+omit [BEq S] [LawfulBEq S] [BEq L] [LawfulBEq L]
+
+/-- Convert a `Check.Model.Run` to a `Lanes.Model.Run` of `m.toSpec`. -/
+def Model.Run.toSpecRun {m : Model S L} (r : m.Run) : Lanes.Model.Run m.toSpec where
+  state := r.state
+  label := r.label
+  init := r.init
+  step := r.step
+
+/-- Convert a `Lanes.Model.Run` of `m.toSpec` back to a `Check.Model.Run`. -/
+def Model.Run.ofSpecRun {m : Model S L} (r : Lanes.Model.Run m.toSpec) : m.Run where
+  state := r.state
+  label := r.label
+  init := r.init
+  step := r.step
+
+/-- Without restarts, `Check.Model.Run.Fair` coincides with `Lanes.Model.FairRun` on `toSpec`. -/
+theorem Model.Run.fair_iff_toSpec {m : Model S L} {f : Fairness S L O}
+    (hno : ∀ s l o, f.restarts s l o = false) (r : m.Run) :
+    r.Fair f ↔
+      Lanes.Model.FairRun m.toSpec (fun s o => o ∈ f.due s) (fun l o => f.takes l o = true)
+        r.toSpecRun := by
+  simp only [Model.Run.Fair, Lanes.Model.FairRun, Model.Run.toSpecRun, hno, implies_true, and_true]
+
+/-- A complete PASS of `Check.live` (with lawful `BEq`) proves every checked property directly as
+a `Lanes.Model.LeadsTo` over `m.toSpecWith opts.constraint` and `Lanes.Model.FairRun`. -/
+theorem live_ok_spec_fair [BEq S] [LawfulBEq S] [Hashable S] [BEq L] [LawfulBEq L]
+    [BEq O] [LawfulBEq O] {m : Model S L} {f : Fairness S L O}
+    {props : List (LeadsTo S)} {opts : Options S}
+    (hok : (live m f props opts).ok = true)
+    {prop : LeadsTo S} (hprop : prop ∈ props) :
+    Lanes.Model.LeadsTo (m.toSpecWith opts.constraint)
+      (fun s o => o ∈ f.due s) (fun l o => f.takes l o = true)
+      (fun s => prop.p s = true) (fun s => prop.q s = true) := by
+  intro r hfair n hp
+  let r' : m.Run :=
+    { state := r.state
+      label := r.label
+      init := r.init.1
+      step := fun k => match r.step k with
+        | .inl h => .inl h
+        | .inr ⟨l, hl, htr⟩ => .inr ⟨l, hl, htr.1⟩ }
+  have hcon : r'.Constrained opts.constraint := fun k => by
+    induction k with
+    | zero => exact r.init.2
+    | succ k ih =>
+      rcases r.step k with ⟨_, heq⟩ | ⟨_, _, htr⟩
+      · show opts.constraint (r.state (k + 1)) = true
+        rw [heq]
+        exact ih
+      · exact htr.2
+  have hfair' : r'.Fair f := fun o m hdue =>
+    hfair o m (fun k hk => (hdue k hk).1)
+  have hnot := live_sound_of_lawful hok hcon hfair' prop hprop
+  refine Classical.byContradiction fun hnever => hnot ⟨n, hp, fun k hk => ?_⟩
+  cases hq : prop.q (r.state k) with
+  | false => rfl
+  | true => exact absurd ⟨k, hk, hq⟩ hnever
+
+/-- A lasso reported by `Check.live` (with lawful `BEq` and no restarts) witnesses a
+`Lanes.Model.FairRun` of `m.toSpec` that violates the named leads-to property. -/
+theorem live_starved_spec_fair [BEq S] [LawfulBEq S] [Hashable S] [BEq L] [LawfulBEq L]
+    [BEq O] [LawfulBEq O] {m : Model S L} {f : Fairness S L O}
+    {props : List (LeadsTo S)} {opts : Options S} {name : String} {x : Lasso S L}
+    (hno : ∀ s l o, f.restarts s l o = false)
+    (h : (live m f props opts).failure = some (.starved name x)) :
+    ∃ prop ∈ props, prop.name = name ∧
+      ∃ r : Lanes.Model.Run m.toSpec,
+        Lanes.Model.FairRun m.toSpec (fun s o => o ∈ f.due s) (fun l o => f.takes l o = true) r ∧
+        ∃ n, prop.p (r.state n) = true ∧ ∀ k, n ≤ k → prop.q (r.state k) = false := by
+  obtain ⟨prop, hprop, hname, r, hfair, hviol⟩ :=
+    live_starved_sound (Model.LiveRespects.of_lawful m f opts.constraint props) h
+  exact ⟨prop, hprop, hname, r.toSpecRun, (Model.Run.fair_iff_toSpec hno r).mp hfair, hviol⟩
+
+end SpecBridge
+
 end Lanes.Check

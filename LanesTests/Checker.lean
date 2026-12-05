@@ -5,7 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import Lanes
 
 /-! Runtime and differential tests for `Check.fingerprint`, `Check.systemFingerprinted`,
-`Options.tasks` (`runBatches` / `runParallel`), and `World.Equiv` property guards. -/
+`Hashable Node` clock hashing, and `World.Equiv` property guards. -/
 
 namespace LanesTests.Checker
 
@@ -147,22 +147,21 @@ def tests (_ : Unit) : List (String × Bool) :=
   let exactCap := Check.search small [] capOpts id ["right", "down"]
   let fpCap := Check.fingerprint small [] capOpts id ["right", "down"]
 
-  -- 2. Parallel batching (`Options.tasks := true`) over > batchSize (4096) states.
-  let big := gridModel 71 -- 71 * 71 = 5041 > Search.batchSize (4096)
-  let bigProps : List (Property (Nat × Nat)) :=
-    [ .always "in bounds" fun (x, y) => x < 71 && y < 71,
-      .sometimes "reaches far corner" fun (x, y) => x == 70 && y == 70 ]
-  let exactSeq := Check.search big bigProps { tasks := false } id ["right", "down"]
-  let exactPar := Check.search big bigProps { tasks := true } id ["right", "down"]
-  let fpSeq := Check.fingerprint big bigProps { tasks := false } id ["right", "down"]
-  let fpPar := Check.fingerprint big bigProps { tasks := true } id ["right", "down"]
-
-  let midBatchFailProps : List (Property (Nat × Nat)) :=
-    [ .always "below diagonal 115" fun (x, y) => x + y < 115 ]
-  let exactFailSeq := Check.search big midBatchFailProps { tasks := false } id ["right", "down"]
-  let exactFailPar := Check.search big midBatchFailProps { tasks := true } id ["right", "down"]
-  let fpFailSeq := Check.fingerprint big midBatchFailProps { tasks := false } id ["right", "down"]
-  let fpFailPar := Check.fingerprint big midBatchFailProps { tasks := true } id ["right", "down"]
+  -- 2. `Hashable Node` includes `world.state.clock`, so `systemFingerprinted` explores ticks.
+  let clockSc : Scenario bagSig (List Unit) :=
+    { env := bagEnv
+      driver := Driver.script [()]
+      moments := [{ now_ms := 10 }, { now_ms := 20 }] }
+  let w0 := World.init (bagSystem false) clockSc
+  let w1 := { w0 with state := { w0.state with clock := { now_ms := 10 } } }
+  let n0 : Node (bagSystem false) clockSc.env (List Unit) := Node.of w0
+  let n1 : Node (bagSystem false) clockSc.env (List Unit) := Node.of w1
+  let clockHashDiff := hash n0 != hash n1
+  let clockProps : List (Property (World (bagSystem false) (List Unit))) :=
+    [ Property.alwaysQuiet "receiver bounded" fun w => w.state.state .receiver ≤ 2,
+      Property.sometimesQuiet "clock reaches 20ms" fun w => w.state.clock.now_ms == 20 ]
+  let clockExact := Check.system (bagSystem false) clockSc clockProps
+  let clockFp := Check.systemFingerprinted (bagSystem false) clockSc clockProps
 
   -- 3. `Check.systemFingerprinted` vs `Check.system` on a real System (passing and buggy).
   let sc : Scenario bagSig (List Unit) := { env := bagEnv, driver := Driver.script [()] }
@@ -206,15 +205,8 @@ def tests (_ : Unit) : List (String × Bool) :=
         && sameReport exactUnreach fpUnreach
         && !exactDepth.complete && sameReport exactDepth fpDepth
         && !exactCap.complete && exactCap.states == 20 && sameReport exactCap fpCap),
-    ("tasks: Check.search with tasks := true matches sequential on > batchSize (5041) states",
-      exactSeq.ok && exactSeq.states == 5041 && exactPar.ok && sameReport exactSeq exactPar),
-    ("tasks: Check.fingerprint with tasks := true matches sequential on > batchSize (5041) states",
-      fpSeq.passed && fpSeq.states == 5041 && fpPar.passed && sameReport fpSeq fpPar),
-    ("tasks: mid-batch violation matches sequential trace for both Check.search and Check.fingerprint",
-      (exactFailSeq.failure matches some (.violated "below diagonal 115" _))
-        && sameReport exactFailSeq exactFailPar
-        && sameReport exactFailSeq fpFailSeq
-        && sameReport fpFailSeq fpFailPar),
+    ("Hashable Node: hashes world.state.clock so systemFingerprinted explores tick states identically to system",
+      clockHashDiff && clockExact.ok && clockFp.passed && sameSystemReport clockExact clockFp),
     ("systemFingerprinted: matches Check.system on passing and buggy systems, and violation replays",
       sysExactOk.ok && sysFpOk.passed && sysFpOk.fingerprinted && sameSystemReport sysExactOk sysFpOk
         && (sysExactBug.failure matches some (.violated "receiver bounded" _))

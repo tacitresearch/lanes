@@ -4,7 +4,9 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
+public import Lanes.Check.DstSound
 public import Lanes.Check.EquivDecide
+public import Lanes.Check.FingerprintSound
 public import Lanes.Check.LassoSound
 public import Lanes.Check.SearchSound
 public import Lanes.Check.System
@@ -518,7 +520,7 @@ instance [BEq D] [Hashable D] [LawfulHashable D] [∀ i, LawfulBEq (sys.State i)
       congr 1
       funext i
       simp only [Slot.of, hs.state, hs.up, hs.timers]
-    simp only [hash, hslots, Node.trafficHash_eq hs, hc, hr, LawfulHashable.hash_eq _ _ hd]
+    simp only [hash, hslots, Node.trafficHash_eq hs, hs.clock, hc, hr, LawfulHashable.hash_eq _ _ hd]
 
 variable [BEq D] [Hashable D] [∀ i, LawfulBEq (sys.State i)]
 
@@ -589,31 +591,6 @@ theorem World.step_of_mem_next [Enum σ.Id] {sc : Scenario σ D} {w w' : World s
   | output out | deliver e | duplicate e | drop e | timeout i msg | start i => subst hw; rfl
 
 namespace Check
-
-theorem Trace.last_cons {S L : Type} (s : S) (step : L × S) (rest : List (L × S)) :
-    (Trace.mk s (step :: rest)).last = (Trace.mk step.2 rest).last := by
-  cases rest with
-  | nil => rfl
-  | cons next rest =>
-    simp only [Trace.last, List.getLast?_cons_cons]
-    cases h : (next :: rest).getLast? with
-    | none => simp at h
-    | some last => rfl
-
-theorem Trace.last_map {S S' L : Type} (f : S → S') (t : Trace S L) :
-    (t.map f).last = f t.last := by
-  obtain ⟨init, steps⟩ := t
-  induction steps generalizing init with
-  | nil => rfl
-  | cons step rest ih =>
-    have := ih step.2
-    simp only [Trace.map, List.map_cons] at this ⊢
-    rw [Trace.last_cons, Trace.last_cons]
-    exact this
-
-theorem Trace.labels_map {S S' L : Type} (f : S → S') (t : Trace S L) :
-    (t.map f).labels = t.labels := by
-  simp [Trace.map, Trace.labels, List.map_map, Function.comp_def]
 
 theorem run_of_steps [Enum σ.Id] {sc : Scenario σ D} (n : Node sys sc.env D)
     (steps : List (Event σ × Node sys sc.env D)) (h : (model sys sc).Steps n steps) :
@@ -876,6 +853,68 @@ theorem liveSystem_starved_sound [σ.Inspect] [sys.Inspect] [BEq D] [EquivBEq D]
       live_starved_sound (model_liveRespects sc hdriver props opts hprops hconstraint) hfail
     obtain ⟨prop, hprop, rfl⟩ := List.mem_map.mp hq
     exact ⟨prop, hprop, hname, r, hfair, hviol⟩
+
+/-- A violation `Check.systemFingerprinted` reports is real, whatever the hashes: the events of its
+trace are a run of the semantics from the initial state, and the named property is false in the
+state they reach. -/
+theorem systemFingerprinted_violated [σ.Inspect] [sys.Inspect] [Hashable D] (sc : Scenario σ D)
+    (props : List (Property (World sys D))) (opts : Options (World sys D)) {name : String}
+    {t : Trace (World sys D) (Event σ)}
+    (h : (systemFingerprinted sys sc props opts).failure = some (.violated name t)) :
+    (SysState.init sys sc.env).run sc.env t.labels = some t.last.state ∧
+      ∃ p, .always name p ∈ props ∧ p t.last = false := by
+  simp only [systemFingerprinted, Report.map, Option.map_eq_some_iff] at h
+  obtain ⟨failure, hsearch, hmap⟩ := h
+  cases failure with
+  | deadlock t₀ => simp at hmap
+  | unreached names => simp at hmap
+  | violated name₀ t₀ =>
+    simp only [Failure.violated.injEq] at hmap
+    obtain ⟨rfl, rfl⟩ := hmap
+    obtain ⟨⟨hinit, hsteps⟩, _, p', hp', hfalse⟩ := fingerprint_violated hsearch
+    obtain ⟨prop, hprop, hprop'⟩ := List.mem_map.mp hp'
+    rw [Trace.last_map, Trace.labels_map]
+    have hstart : t₀.init.world.state = SysState.init sys sc.env := by
+      rw [mem_model_init.mp hinit]
+      rfl
+    refine ⟨?_, ?_⟩
+    · rw [← hstart]
+      exact run_of_steps t₀.init t₀.steps hsteps
+    · cases prop with
+      | sometimes n q => simp at hprop'
+      | always n q =>
+        simp only [Property.always.injEq] at hprop'
+        obtain ⟨rfl, rfl⟩ := hprop'
+        exact ⟨q, hprop, hfalse⟩
+
+/-- **Every failure reported by `Check.dstSystem` (shrunk or raw) is a genuine run of the
+semantics** from `SysState.init` that replays through `SysState.run` and violates the named
+`always` property. -/
+theorem dstSystem_failure_valid [σ.Inspect] [sys.Inspect]
+    (sc : Scenario σ D) (props : List (Property (World sys D))) (cfg : Dst.Config)
+    {f : DstFailure (World sys D) (Event σ)}
+    (h : (dstSystem sys sc props cfg).failure = some f) :
+    (SysState.init sys sc.env).run sc.env f.trace.labels = some f.trace.last.state ∧
+      ∃ p, Property.always f.property p ∈ props ∧ p f.trace.last = false := by
+  simp only [dstSystem, DstReport.map, Option.map_eq_some_iff] at h
+  obtain ⟨f₀, hdst, hmap⟩ := h
+  subst hmap
+  obtain ⟨⟨hinit, hsteps⟩, _, p', hp', hfalse⟩ := dstWithRole_sound_spec (model sys sc)
+    (Node.props props) (Dst.roleOfKind ∘ Event.kind) cfg hdst
+  obtain ⟨prop, hprop, hprop'⟩ := List.mem_map.mp hp'
+  rw [Trace.last_map, Trace.labels_map]
+  have hstart : f₀.trace.init.world.state = SysState.init sys sc.env := by
+    rw [mem_model_init.mp hinit]
+    rfl
+  refine ⟨?_, ?_⟩
+  · rw [← hstart]
+    exact run_of_steps f₀.trace.init f₀.trace.steps hsteps
+  · cases prop with
+    | sometimes _ _ => simp at hprop'
+    | always n q =>
+      simp only [Property.always.injEq] at hprop'
+      obtain ⟨rfl, rfl⟩ := hprop'
+      exact ⟨q, hprop, hfalse⟩
 
 end Check
 

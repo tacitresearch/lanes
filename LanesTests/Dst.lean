@@ -3,11 +3,13 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
+import Lanes.Model
 import LanesTests.JobContract
 
 /-! Tests for lightweight deterministic simulation testing (`Lanes/Check/Dst.lean`):
-weighted/swarm fault profiles, chaos-to-heal phases, verified trace shrinking, and a
-multi-job + combined-fault outbox worker DST run far beyond exhaustive BFS bounds. -/
+generic `Dst.Role`, `Dst.Policy`, merged `fuzzModel` edge cases, weighted/swarm fault profiles,
+chaos-to-heal phases, verified trace shrinking, and a multi-job + combined-fault outbox worker
+DST run far beyond exhaustive BFS bounds. -/
 
 namespace LanesTests.Dst
 
@@ -193,6 +195,48 @@ def tests (_ : Unit) : List (String × Bool) :=
   let rWorker := Check.dstSystem (LanesTests.Worker.worker 1000) multiJobScenario workerProps
     { runs := 90, maxSteps := 160, firstSeed := 0, swarm := true }
 
+  -- 6. Generic `dstWithRole` directly on a `Lanes.Model.Process` (typed events, no strings).
+  let proc : Lanes.Model.Process Nat Unit Nat :=
+    { init := 0
+      step := fun n _ => if n < 4 then (n + 1, [n + 1]) else (n, [])
+      recover := fun _ => (0, []) }
+  let procCfg : Lanes.Model.Process.FaultConfig := { mayCrash := true, maxInbox := some 2 }
+  let procModel := proc.model procCfg (fun _ => [()])
+  let roleRegimes := ((List.range 30).map fun s => (Dst.roleProfileFor swarmCfg s).name).eraseDups
+  let rProcRole := Check.dstWithRole procModel
+    [ .always "counter stays ≤ 4" fun w => w.state ≤ 4,
+      .sometimes "reaches 4" fun w => w.state == 4,
+      .sometimes "crashes at least once" fun w => !w.up ]
+    Lanes.Model.Process.Event.role
+    { runs := 40, maxSteps := 60, firstSeed := 0, swarm := true }
+
+  -- 7. Step- and state-dependent `dstWithPolicy` suppresses faults during heal phase.
+  let policyHeal : Dst.Policy HealState String := fun taken _ l =>
+    if taken < 10 then
+      match l with | "deliver" => 6 | _ => 8
+    else
+      match l with | "deliver" => 10 | _ => 0
+  let rPolicy := Check.dstWithPolicy (healModel 10)
+    [ .always "no faults during heal phase" (!·.faultsDuringHeal),
+      .sometimes "heal phase reaches done" (·.done) ]
+    policyHeal
+    { runs := 25, maxSteps := 30, firstSeed := 1, swarm := false }
+
+  -- 8. Merged `fuzzModel` edge cases: `runs = 0` and empty `m.init` never report `.always` as unreached.
+  let edgeProps : List (Property Nat) :=
+    [ .always "trivially true" (fun _ => true),
+      .sometimes "witness" (fun n => n == 1) ]
+  let zeroRuns := Check.fuzzModel ({ init := [0], next := fun _ => [] } : Model Nat Unit)
+    edgeProps (runs := 0) (maxSteps := 10)
+  let emptyInit := Check.fuzzModel ({ init := [], next := fun _ => [] } : Model Nat Unit)
+    edgeProps (runs := 10) (maxSteps := 10)
+  let emptyInitAlwaysOnly := Check.fuzzModel ({ init := [], next := fun _ => [] } : Model Nat Unit)
+    [.always "trivially true" (fun _ => true)] (runs := 10) (maxSteps := 10)
+  let fuzzEdgesOk :=
+    zeroRuns.runs == 0 && zeroRuns.failure.isNone && zeroRuns.unreached == ["witness"]
+      && emptyInit.runs == 0 && emptyInit.failure.isNone && emptyInit.unreached == ["witness"]
+      && emptyInitAlwaysOnly.runs == 0 && emptyInitAlwaysOnly.ok && emptyInitAlwaysOnly.unreached.isEmpty
+
   [ ("dst: shrinkTrace reduces a 50-step noisy failing trace to the exact 4 essential steps",
       shrinkOk),
     ("dst: swarm profiles cover all 6 distinct fault regimes and replay deterministically by seed",
@@ -202,6 +246,12 @@ def tests (_ : Unit) : List (String × Bool) :=
     ("dstSystem: catches duplicate-delivery bug on noisy system, shrinks trace, and replays through SysState.run",
       bugOk),
     ("dstSystem: 3-job outbox worker under combined crashes, restarts, network faults and store losses keeps all invariants and hits all fault witnesses",
-      rWorker.ok && rWorker.failure.isNone && rWorker.unreached.isEmpty) ]
+      rWorker.ok && rWorker.failure.isNone && rWorker.unreached.isEmpty),
+    ("dstWithRole: covers all 6 swarm regimes and runs directly on Lanes.Model.Process without string kinds",
+      roleRegimes.length == 6 && rProcRole.ok && rProcRole.failure.isNone && rProcRole.unreached.isEmpty),
+    ("dstWithPolicy: step-dependent policy suppresses faults in heal phase and drains to completion",
+      rPolicy.ok && rPolicy.failure.isNone),
+    ("fuzzModel: runs=0 and empty m.init report 0 runs and never mark always properties unreached",
+      fuzzEdgesOk) ]
 
 end LanesTests.Dst

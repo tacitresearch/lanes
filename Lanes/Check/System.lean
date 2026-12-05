@@ -9,6 +9,7 @@ public import Lanes.Core.Scheduler
 public import Lanes.Check.Search
 public import Lanes.Check.Fingerprint
 public import Lanes.Check.Lasso
+public import Lanes.Check.Dst
 
 /-!
 # Model checking state-machine systems
@@ -103,20 +104,10 @@ def Node.trafficHash [σ.Inspect] (env : EnvModel σ) (c : SysState sys) : UInt6
 
 instance [σ.Inspect] [sys.Inspect] [Hashable D] {env : EnvModel σ} :
     Hashable (Node sys env D) where
-  hash a := mixHash (mixHash (a.slots.foldl Slot.hash 7) (Node.trafficHash env a.world.state))
-    (mixHash (hash a.world.driver) (mixHash (hash a.world.crashes) (hash a.world.restarts)))
-
-def Trace.map {S S' L : Type} (f : S → S') (t : Trace S L) : Trace S' L where
-  init := f t.init
-  steps := t.steps.map fun (l, s) => (l, f s)
-
-def Report.map {S S' L : Type} (f : S → S') (r : Report S L) : Report S' L :=
-  { r with
-    failure := r.failure.map fun
-      | .violated p t => .violated p (t.map f)
-      | .deadlock t => .deadlock (t.map f)
-      | .unreached ps => .unreached ps
-    witnesses := r.witnesses.map fun (n, t) => (n, t.map f) }
+  hash a := mixHash
+    (mixHash (a.slots.foldl Slot.hash 7) (Node.trafficHash env a.world.state))
+    (mixHash (hash a.world.state.clock)
+      (mixHash (hash a.world.driver) (mixHash (hash a.world.crashes) (hash a.world.restarts))))
 
 /-- The transition system that `system` searches. -/
 def model [Enum σ.Id] (sys : System σ) {D : Type} (sc : Scenario σ D) :
@@ -139,8 +130,7 @@ def system [σ.Inspect] (sys : System σ) [sys.Inspect] {D : Type} [BEq D] [Hash
       maxDepth := opts.maxDepth
       maxStates := opts.maxStates
       checkDeadlock := opts.checkDeadlock
-      terminal := fun n => opts.terminal n.world
-      tasks := opts.tasks }
+      terminal := fun n => opts.terminal n.world }
   (search (model sys sc) props' opts' Event.kind Event.kinds).map (·.world)
 
 /-- The properties of `system`, stated over its nodes. -/
@@ -157,8 +147,7 @@ def Node.options {env : EnvModel σ} [Enum σ.Id] (opts : Options (World sys D))
     maxDepth := opts.maxDepth
     maxStates := opts.maxStates
     checkDeadlock := opts.checkDeadlock
-    terminal := fun n => opts.terminal n.world
-    tasks := opts.tasks }
+    terminal := fun n => opts.terminal n.world }
 
 /-- `system` with `Check.fingerprint`: each world seen is kept as its hash only, so far more fit
 in memory, but a pass is not exhaustive, and the report says it was fingerprinted. A trace it
@@ -260,5 +249,17 @@ def liveSystem [σ.Inspect] (sys : System σ) [sys.Inspect] {D : Type} [BEq D] [
 def LiveReport.renderSystem [σ.Inspect] [sys.Inspect]
     (r : LiveReport (World sys D) (Event σ)) : String :=
   r.render (fun w => w.state.render) Event.render
+
+def DstReport.renderSystem [σ.Inspect] [sys.Inspect]
+    (r : DstReport (World sys D) (Event σ)) : String :=
+  r.renderModel (fun w => w.state.render) Event.render
+
+/-- Run deterministic simulation testing on a `System` and `Scenario` via semantic `Dst.Role`s
+mapped from `Event.kind`. Any reported failure replays through `SysState.run`
+(`Check.dstSystem_failure_valid`). -/
+def dstSystem [σ.Inspect] (sys : System σ) [sys.Inspect] {D : Type}
+    (sc : Scenario σ D) (props : List (Property (World sys D))) (cfg : Dst.Config := {}) :
+    DstReport (World sys D) (Event σ) :=
+  (dstWithRole (model sys sc) (Node.props props) (Dst.roleOfKind ∘ Event.kind) cfg).map (·.world)
 
 end Lanes.Check

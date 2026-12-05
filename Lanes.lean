@@ -4,7 +4,6 @@ public import Lanes.Check.Complete
 public import Lanes.Check.Dst
 public import Lanes.Check.EquivDecide
 public import Lanes.Check.Fingerprint
-public import Lanes.Check.FuzzModel
 public import Lanes.Check.Lasso
 public import Lanes.Check.Search
 public import Lanes.Check.System
