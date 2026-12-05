@@ -1,0 +1,77 @@
+name: Release
+
+# Builds platform-specific Lake build archives (`lanes-<target>.tar.gz`) for all public libraries
+# and the `lanes` CLI, and uploads them to the GitHub Release via `lake upload`. Downstream
+# packages that require a tagged release download them automatically (`preferReleaseBuild := true`
+# in `lakefile.lean`).
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and upload artifacts for, e.g. v0.0.5"
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.event.release.tag_name || inputs.tag || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    name: release (${{ matrix.os }})
+    steps:
+      - id: tag
+        name: Resolve release tag
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          tag="${RELEASE_TAG:-$INPUT_TAG}"
+          if [ -z "$tag" ]; then
+            echo "error: no release tag resolved" >&2
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.tag.outputs.tag }}
+      - uses: ./.github/actions/lean
+      # Start from a clean `.lake/build` so no CI test targets or stale files from earlier
+      # commits end up in the release archive; include `:static` so downstream executables
+      # get precompiled `.o`, native `.o`, and `.a` artifacts without recompiling C.
+      - name: Build public libraries and CLI
+        run: |
+          rm -rf .lake/build
+          lake build --wfail \
+            Lanes Lanes:static \
+            LanesAead LanesAead:static \
+            LanesDb LanesDb:static \
+            LanesWeb LanesWeb:static \
+            LanesCheck LanesCheck:static \
+            LanesTesting LanesTesting:static \
+            LanesServices LanesServices:static \
+            LanesSqlite LanesSqlite:static \
+            LanesCli LanesCli:static \
+            lanes Lanes.Proofs Lanes.Semantics
+      - name: Pack and upload release archive
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: lake upload "$TAG"
