@@ -445,7 +445,7 @@ def runsSearch : Find.Migration.Problem :=
                    holds := fun db => ((db.rows charges.name).filterMap charges.ofRow).any (·.runs == 0) }])
     (only := [("charges", [("key", [.text (chargeKey 0), .text (chargeKey 1)]), ("work", works),
       ("status", [.int 0, .int 2]), ("lease", [.int 0]), ("attempts", [.int 0]), ("every_ms", [.int 0]),
-      ("due_ms", [.int 0]), ("note", [.text ""])])])
+      ("due_ms", [.int 0]), ("note", [.text ""]), ("created_at_ms", [.int 0])])])
     (pools := { ints := [0, 1], texts := ["a"] })
 
 /-- The migrations make the declared tables: those `first` makes, then `runs`'s in place. -/
@@ -510,8 +510,8 @@ def found (rows_max work_max : Nat) : Find.Report :=
       [{ name := "every job is under its order's key", holds := charges.rows.Every Keyed }]
       schema (pools := pools) (now_ms := [0])
       (only := [("charges", [("key", []), ("work", works), ("status", [.int 0, .int 2]), ("lease", [.int 0]),
-        ("attempts", [.int 0]), ("every_ms", [.int 0]),
-        ("due_ms", [.int 0]), ("note", [.text ""])]), ("placed", [("answer", [.text "1"])])])
+        ("attempts", [.int 0]), ("every_ms", [.int 0]), ("due_ms", [.int 0]), ("note", [.text ""]),
+        ("created_at_ms", [.int 0])]), ("placed", [("answer", [.text "1"])])])
       (isQuery := fun q => (storeQueries config q).isSome) with rows_max, work_max }
 
 /-- `lake exe check find` runs these alone (`Find.command`). -/

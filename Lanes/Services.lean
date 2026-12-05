@@ -14,6 +14,7 @@ public import Lanes.Services.Redis
 public import Lanes.Services.Redis.RespSound
 public import Lanes.Services.Redis.ConnSound
 public import Lanes.Services.S3
+public import Lanes.Services.S3.MultipartSound
 public import Lanes.Services.S3.PostSound
 
 /-!

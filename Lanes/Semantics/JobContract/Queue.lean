@@ -445,7 +445,7 @@ theorem due_matches_iff {now : Int64} {limit : Nat} {x : Row} {j : Job W} (hx : 
   · intro hm
     unfold Queue.ofRow at hx
     split at hx
-    · next id key work dueV status attempts lease every note runs =>
+    · next id key work dueV status attempts lease every note created runs =>
       simp only [Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at hx
       obtain ⟨w, -, st, hst, rfl⟩ := hx
       simp only [Scan.matches, Scan.conds, Scan.columns, Queue.due, byDue, Cond.holds, Value.compare,
@@ -478,7 +478,7 @@ theorem due_before_iff {now : Int64} {limit : Nat} {x y : Row} {jx jy : Job W}
     intro r j hr hp
     unfold Queue.ofRow at hr
     split at hr
-    · next id key work dueV status attempts lease every note runs =>
+    · next id key work dueV status attempts lease every note created runs =>
       simp only [Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at hr
       obtain ⟨_, -, st, hst, rfl⟩ := hr
       simp only at hp
@@ -1171,11 +1171,14 @@ theorem jobWeight_finish_horizon {horizon : Int64} (hfits : Fits cfg horizon)
               simp only [Config.finished] at hst' hd'
               split at hst'
               · next hev =>
-                simp [hev] at hd'
-                have hlt := int64_lt_add hfits.1 hev (hP j₀ hj₀ hev)
-                rw [Int64.le_iff_toInt_le] at hd'
-                rw [Int64.lt_iff_toInt_lt] at hlt
-                omega
+                split at hst'
+                · next hlt_max =>
+                  simp [hev, hlt_max] at hd'
+                  have hlt := int64_lt_add hfits.1 hev (hP j₀ hj₀ hev)
+                  rw [Int64.le_iff_toInt_le] at hd'
+                  rw [Int64.lt_iff_toInt_lt] at hlt
+                  omega
+                · simp at hst'
               · simp at hst'
             | fatal _ => simp [Config.finished] at hst'
             | retry _ =>

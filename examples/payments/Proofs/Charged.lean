@@ -177,15 +177,15 @@ theorem orders_kept {α : Type} {t : Txn α} (ht : t.All fun o => o.table = char
 
 /-- Adding a job under the order's id that answers `added` puts it in the table, and keeps every
 job and the orders. -/
-theorem enqueue_added {o : Int64} {key : String} {w : Charge} {due : Int64} {db db' : Db} {e : Int64}
+theorem enqueue_added {o : Int64} {key : String} {w : Charge} {due created : Int64} {db db' : Db} {e : Int64}
     (hF : charges.Functional db)
-    (hrun : (charges.enqueue o key w due 0).run db = .ok (.added e, db')) :
+    (hrun : (charges.enqueue o key w due 0 created).run db = .ok (.added e, db')) :
     (∃ j ∈ charges.jobs db', j.id = o) ∧ charges.Functional db' ∧
       (∀ k, (∃ j ∈ charges.jobs db, j.id = k) → ∃ j ∈ charges.jobs db', j.id = k) ∧
       db'.rows orders.table.name = db.rows orders.table.name := by
-  refine ⟨?_, (Queue.enqueue_keeps o key w due 0 db _ db' hF hrun).1,
-    fun k h => job_kept (Queue.enqueue_keeps o key w due 0) hF hrun h,
-    orders_kept (Queue.enqueue_all charges (fun _ h => h) o key w due 0) hrun⟩
+  refine ⟨?_, (Queue.enqueue_keeps o key w due 0 created db _ db' hF hrun).1,
+    fun k h => job_kept (Queue.enqueue_keeps o key w due 0 created) hF hrun h,
+    orders_kept (Queue.enqueue_all charges (fun _ h => h) o key w due 0 created) hrun⟩
   unfold Queue.enqueue at hrun
   obtain ⟨b, db₁, h₁, h₂⟩ := Txn.run_bind_ok_inv hrun
   cases b with

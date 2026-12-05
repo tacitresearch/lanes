@@ -396,6 +396,10 @@ import Lanes.Services.Sqlite.Attempt
 /-- info: 'Lanes.Multipart.read_rejected' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Multipart.read_rejected
 
+-- Lanes.Services.S3.MultipartSound
+/-- info: 'Lanes.S3.Multipart.Flow.failed_makes_nothing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.S3.Multipart.Flow.failed_makes_nothing
+
 -- Lanes.Services.S3.PostSound
 /-- info: 'Lanes.S3.Post.form_policy' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.S3.Post.form_policy

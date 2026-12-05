@@ -123,7 +123,7 @@ def add (now_ms order amount : Int64) : Txn Bool := do
   | some _ => pure false
   | none =>
     if ← orders.insert { id := order, amount, status := .placed } then
-      match ← charges.enqueue order (chargeKey order) { order, amount, placed_ms := now_ms } now_ms with
+      match ← charges.enqueue order (chargeKey order) { order, amount, placed_ms := now_ms } now_ms (created_at_ms := now_ms) with
       | .added _ => pure true
       | .already _ => .abort "the order's charge is taken"
     else pure false
