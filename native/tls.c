@@ -11,100 +11,22 @@ presents a certificate chain and its key read from PEM files once, into an ident
 sessions share; it speaks TLS 1.2 with forward-secret AEAD suites only, or TLS 1.3, and answers
 ALPN with `http/1.1` alone. Nothing here writes a key, or anything else, anywhere but into
 OpenSSL. Arguments are borrowed.
-
-The OpenSSL is the one Lean's toolchain ships and links into every executable, which comes
-without headers; the functions below are declared as OpenSSL 3 and 4 declare them
-(`scripts/tls-declarations.py` checks it), from the part of its API LibreSSL and AWS-LC share.
 */
 #include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
-#include <stdlib.h>
 #include <windows.h>
 #include <wincrypt.h>
 #else
 #include <pthread.h>
-#include <stdlib.h>
 #include <sys/stat.h>
 #endif
 #include <lean/lean.h>
-
-typedef struct ssl_st SSL;
-typedef struct ssl_ctx_st SSL_CTX;
-typedef struct ssl_method_st SSL_METHOD;
-typedef struct bio_st BIO;
-typedef struct bio_method_st BIO_METHOD;
-typedef struct X509_VERIFY_PARAM_st X509_VERIFY_PARAM;
-typedef struct x509_store_st X509_STORE;
-typedef struct x509_store_ctx_st X509_STORE_CTX;
-typedef struct x509_st X509;
-const SSL_METHOD *TLS_client_method(void);
-const SSL_METHOD *TLS_server_method(void);
-SSL_CTX *SSL_CTX_new(const SSL_METHOD *method);
-int SSL_CTX_up_ref(SSL_CTX *ctx);
-void SSL_CTX_free(SSL_CTX *ctx);
-long SSL_CTX_ctrl(SSL_CTX *ctx, int cmd, long larg, void *parg);
-uint64_t SSL_CTX_set_options(SSL_CTX *ctx, uint64_t op);
-int SSL_CTX_load_verify_locations(SSL_CTX *ctx, const char *file, const char *dir);
-X509_STORE *SSL_CTX_get_cert_store(const SSL_CTX *ctx);
-typedef int pem_password_cb(char *buf, int size, int rwflag, void *userdata);
-void SSL_CTX_set_default_passwd_cb(SSL_CTX *ctx, pem_password_cb *cb);
-int SSL_CTX_use_certificate_chain_file(SSL_CTX *ctx, const char *file);
-int SSL_CTX_use_PrivateKey_file(SSL_CTX *ctx, const char *file, int type);
-int SSL_CTX_set_cipher_list(SSL_CTX *ctx, const char *list);
-void SSL_CTX_set_alpn_select_cb(SSL_CTX *ctx,
-    int (*cb)(SSL *ssl, const unsigned char **out, unsigned char *outlen,
-              const unsigned char *in, unsigned int inlen, void *arg), void *arg);
-int SSL_select_next_proto(unsigned char **out, unsigned char *outlen,
-    const unsigned char *server, unsigned int server_len,
-    const unsigned char *client, unsigned int client_len);
-SSL *SSL_new(SSL_CTX *ctx);
-void SSL_free(SSL *ssl);
-long SSL_ctrl(SSL *ssl, int cmd, long larg, void *parg);
-void SSL_set_verify(SSL *ssl, int mode, int (*callback)(int, X509_STORE_CTX *));
-int SSL_set1_host(SSL *ssl, const char *name);
-X509_VERIFY_PARAM *SSL_get0_param(SSL *ssl);
-void X509_VERIFY_PARAM_set_hostflags(X509_VERIFY_PARAM *param, unsigned int flags);
-int X509_VERIFY_PARAM_set1_ip_asc(X509_VERIFY_PARAM *param, const char *ip);
-const BIO_METHOD *BIO_s_mem(void);
-BIO *BIO_new(const BIO_METHOD *method);
-int BIO_free(BIO *bio);
-int BIO_write(BIO *bio, const void *data, int size);
-int BIO_read(BIO *bio, void *data, int size);
-size_t BIO_ctrl_pending(BIO *bio);
-void SSL_set_bio(SSL *ssl, BIO *in, BIO *out);
-BIO *SSL_get_rbio(const SSL *ssl);
-BIO *SSL_get_wbio(const SSL *ssl);
-void SSL_set_connect_state(SSL *ssl);
-void SSL_set_accept_state(SSL *ssl);
-int SSL_do_handshake(SSL *ssl);
-int SSL_write(SSL *ssl, const void *data, int size);
-int SSL_read(SSL *ssl, void *data, int size);
-int SSL_get_error(const SSL *ssl, int ret);
-int SSL_get_shutdown(const SSL *ssl);
-int SSL_shutdown(SSL *ssl);
-long SSL_get_verify_result(const SSL *ssl);
-const char *X509_verify_cert_error_string(long code);
-int SSL_set_alpn_protos(SSL *ssl, const unsigned char *protos, unsigned int size);
-void SSL_get0_alpn_selected(const SSL *ssl, const unsigned char **data, unsigned int *size);
-X509 *SSL_get1_peer_certificate(const SSL *ssl);
-X509 *d2i_X509(X509 **px, const unsigned char **in, long len);
-int X509_STORE_add_cert(X509_STORE *ctx, X509 *x);
-int i2d_X509(const X509 *cert, unsigned char **out);
-void X509_free(X509 *cert);
-unsigned long ERR_get_error(void);
-const char *ERR_reason_error_string(unsigned long code);
-void ERR_clear_error(void);
-enum {
-    SSL_VERIFY_PEER = 1, SSL_ERROR_WANT_READ = 2, SSL_ERROR_ZERO_RETURN = 6,
-    SSL_RECEIVED_SHUTDOWN = 2, SSL_CTRL_SET_TLSEXT_HOSTNAME = 55, TLSEXT_NAMETYPE_host_name = 0,
-    SSL_CTRL_SET_MIN_PROTO_VERSION = 123, TLS1_2_VERSION = 0x0303, X509_V_OK = 0,
-    X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS = 0x4, SSL_FILETYPE_PEM = 1, SSL_TLSEXT_ERR_OK = 0,
-    SSL_TLSEXT_ERR_ALERT_FATAL = 2, OPENSSL_NPN_NEGOTIATED = 1, SSL_OP_NO_RENEGOTIATION = 0x40000000
-};
+#include "ossl_abi.h"
 
 static lean_external_class *lanes_tls_class;
 static lean_external_class *lanes_tls_identity_class;
@@ -195,76 +117,63 @@ static void lanes_tls_init_once(void) {
 }
 #endif
 
-typedef struct {
-    int is_file;
-    uint64_t size;
-    uint64_t mtime_sec;
-    uint64_t mtime_nsec;
-    uint64_t dev;
-    uint64_t ino;
-} lanes_tls_stamp;
-
-#ifdef _WIN32
-static SRWLOCK lanes_tls_cache_lock = SRWLOCK_INIT;
-static void lanes_tls_cache_acquire(void) { AcquireSRWLockExclusive(&lanes_tls_cache_lock); }
-static void lanes_tls_cache_release(void) { ReleaseSRWLockExclusive(&lanes_tls_cache_lock); }
-
-static int lanes_tls_stat(const char *path, lanes_tls_stamp *out) {
-    memset(out, 0, sizeof *out);
-    if (path[0] == '\0') return 1;
-    WIN32_FILE_ATTRIBUTE_DATA info;
-    if (!GetFileAttributesExA(path, GetFileExInfoStandard, &info)) return 0;
-    out->is_file = 1;
-    out->size = ((uint64_t)info.nFileSizeHigh << 32) | (uint64_t)info.nFileSizeLow;
-    out->mtime_sec = ((uint64_t)info.ftLastWriteTime.dwHighDateTime << 32)
-                   | (uint64_t)info.ftLastWriteTime.dwLowDateTime;
-    return 1;
-}
-#else
-static pthread_mutex_t lanes_tls_cache_lock = PTHREAD_MUTEX_INITIALIZER;
-static void lanes_tls_cache_acquire(void) { pthread_mutex_lock(&lanes_tls_cache_lock); }
-static void lanes_tls_cache_release(void) { pthread_mutex_unlock(&lanes_tls_cache_lock); }
-
-static int lanes_tls_stat(const char *path, lanes_tls_stamp *out) {
-    struct stat st;
-    if (stat(path, &st) != 0) return 0;
-    memset(out, 0, sizeof *out);
-    out->is_file = 1;
-    out->size = (uint64_t)st.st_size;
-#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__)
-    out->mtime_sec = (uint64_t)st.st_mtimespec.tv_sec;
-    out->mtime_nsec = (uint64_t)st.st_mtimespec.tv_nsec;
-#else
-    out->mtime_sec = (uint64_t)st.st_mtim.tv_sec;
-    out->mtime_nsec = (uint64_t)st.st_mtim.tv_nsec;
-#endif
-    out->dev = (uint64_t)st.st_dev;
-    out->ino = (uint64_t)st.st_ino;
-    return 1;
-}
-#endif
-
-enum { LANES_TLS_TRUST_CACHE_MAX = 32 };
-
-typedef struct {
-    char *path;
-    lanes_tls_stamp stamp;
-    SSL_CTX *ctx;
-    uint64_t used;
-} lanes_tls_trust_entry;
-
-static lanes_tls_trust_entry lanes_tls_trust_cache[LANES_TLS_TRUST_CACHE_MAX];
-static uint64_t lanes_tls_trust_clock = 0;
-
-static int lanes_tls_stamp_eq(const lanes_tls_stamp *a, const lanes_tls_stamp *b) {
-    return a->is_file == b->is_file && a->size == b->size
-        && a->mtime_sec == b->mtime_sec && a->mtime_nsec == b->mtime_nsec
-        && a->dev == b->dev && a->ino == b->ino;
-}
-
 static int lanes_tls_has_nul(b_lean_obj_arg s) {
     size_t size = lean_string_size(s);
     return size == 0 || memchr(lean_string_cstr(s), '\0', size - 1) != NULL;
+}
+
+static lean_obj_res lanes_tls_some(lean_obj_arg val) {
+    lean_object *opt = lean_alloc_ctor(1, 1, 0);
+    lean_ctor_set(opt, 0, val);
+    return lean_io_result_mk_ok(opt);
+}
+
+/* File stamp for client trust-store cache invalidation (`none` if missing or invalid path). */
+LEAN_EXPORT lean_obj_res lanes_tls_file_stamp(b_lean_obj_arg path_obj) {
+    if (lanes_tls_has_nul(path_obj)) return lean_io_result_mk_ok(lean_box(0));
+    const char *path = lean_string_cstr(path_obj);
+    uint64_t fields[5] = { 0, 0, 0, 0, 0 };
+#ifdef _WIN32
+    if (path[0] == '\0')
+        return lanes_tls_some(lean_alloc_sarray(1, 0, 0));
+    WIN32_FILE_ATTRIBUTE_DATA info;
+    if (!GetFileAttributesExA(path, GetFileExInfoStandard, &info))
+        return lean_io_result_mk_ok(lean_box(0));
+    fields[0] = ((uint64_t)info.nFileSizeHigh << 32) | (uint64_t)info.nFileSizeLow;
+    fields[1] = ((uint64_t)info.ftLastWriteTime.dwHighDateTime << 32)
+              | (uint64_t)info.ftLastWriteTime.dwLowDateTime;
+#else
+    struct stat st;
+    if (stat(path, &st) != 0)
+        return lean_io_result_mk_ok(lean_box(0));
+    fields[0] = (uint64_t)st.st_size;
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__)
+    fields[1] = (uint64_t)st.st_mtimespec.tv_sec;
+    fields[2] = (uint64_t)st.st_mtimespec.tv_nsec;
+#else
+    fields[1] = (uint64_t)st.st_mtim.tv_sec;
+    fields[2] = (uint64_t)st.st_mtim.tv_nsec;
+#endif
+    fields[3] = (uint64_t)st.st_dev;
+    fields[4] = (uint64_t)st.st_ino;
+#endif
+    lean_object *bytes = lean_alloc_sarray(1, sizeof fields, sizeof fields);
+    memcpy(lean_sarray_cptr(bytes), fields, sizeof fields);
+    return lanes_tls_some(bytes);
+}
+
+/* POSIX `stat(2)` file mode (`st_mode`, following symlinks); `none` on Windows or failure. */
+LEAN_EXPORT lean_obj_res lanes_file_mode(b_lean_obj_arg path_obj) {
+#ifdef _WIN32
+    (void)path_obj;
+    return lean_io_result_mk_ok(lean_box(0));
+#else
+    if (lanes_tls_has_nul(path_obj)) return lean_io_result_mk_ok(lean_box(0));
+    struct stat st;
+    if (stat(lean_string_cstr(path_obj), &st) != 0)
+        return lean_io_result_mk_ok(lean_box(0));
+    return lanes_tls_some(lean_box_uint32((uint32_t)st.st_mode));
+#endif
 }
 
 /* OpenSSL's reason, and why the certificate was refused if it was. */
@@ -282,38 +191,16 @@ static lean_obj_res lanes_tls_error(SSL *ssl, const char *what) {
 static lean_obj_res lanes_tls_unit(void) { return lean_io_result_mk_ok(lean_box(0)); }
 
 /* The certificates of the PEM file `trust` (or Windows' ROOT store when `trust` is empty on
-   Windows), cached per trust store and file stamp, for client sessions to share. */
+   Windows), for client sessions to share. Caching lives in Lean (`Lanes/Lib/Net/IO/Tls.lean`). */
 LEAN_EXPORT lean_obj_res lanes_tls_trusted(b_lean_obj_arg trust) {
     lanes_tls_init_once();
     ERR_clear_error();
     if (lanes_tls_has_nul(trust)) return lanes_tls_error(NULL, "trust store");
     const char *path = lean_string_cstr(trust);
-    lanes_tls_stamp stamp;
-    int have_stamp = lanes_tls_stat(path, &stamp);
-    SSL_CTX *stale_ctx = NULL;
-    char *stale_path = NULL;
-    lanes_tls_cache_acquire();
-    for (int i = 0; i < LANES_TLS_TRUST_CACHE_MAX; i++) {
-        lanes_tls_trust_entry *e = &lanes_tls_trust_cache[i];
-        if (!e->path || strcmp(e->path, path) != 0) continue;
-        if (have_stamp && lanes_tls_stamp_eq(&e->stamp, &stamp) && SSL_CTX_up_ref(e->ctx) == 1) {
-            e->used = ++lanes_tls_trust_clock;
-            SSL_CTX *hit = e->ctx;
-            lanes_tls_cache_release();
-            return lean_io_result_mk_ok(lean_alloc_external(lanes_tls_identity_class, hit));
-        }
-        stale_ctx = e->ctx;
-        stale_path = e->path;
-        memset(e, 0, sizeof *e);
-        break;
-    }
-    lanes_tls_cache_release();
-    if (stale_ctx) SSL_CTX_free(stale_ctx);
-    free(stale_path);
-
     SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
     int loaded = 0;
     if (ctx && SSL_CTX_ctrl(ctx, SSL_CTRL_SET_MIN_PROTO_VERSION, TLS1_2_VERSION, NULL)) {
+        SSL_CTX_set_options(ctx, SSL_OP_NO_RENEGOTIATION);
 #ifdef _WIN32
         loaded = path[0] == '\0' ? lanes_tls_load_windows_roots(ctx)
                                  : SSL_CTX_load_verify_locations(ctx, path, NULL) == 1;
@@ -324,50 +211,6 @@ LEAN_EXPORT lean_obj_res lanes_tls_trusted(b_lean_obj_arg trust) {
     if (!loaded) {
         if (ctx) SSL_CTX_free(ctx);
         return lanes_tls_error(NULL, "trust store");
-    }
-    if (have_stamp) {
-        size_t len = lean_string_size(trust);
-        char *copy = malloc(len);
-        SSL_CTX *evicted_ctx = NULL;
-        char *evicted_path = NULL;
-        lanes_tls_cache_acquire();
-        int slot = -1;
-        for (int i = 0; i < LANES_TLS_TRUST_CACHE_MAX; i++) {
-            lanes_tls_trust_entry *e = &lanes_tls_trust_cache[i];
-            if (e->path && strcmp(e->path, path) == 0) {
-                if (lanes_tls_stamp_eq(&e->stamp, &stamp) && SSL_CTX_up_ref(e->ctx) == 1) {
-                    e->used = ++lanes_tls_trust_clock;
-                    SSL_CTX *winner = e->ctx;
-                    lanes_tls_cache_release();
-                    free(copy);
-                    SSL_CTX_free(ctx);
-                    return lean_io_result_mk_ok(lean_alloc_external(lanes_tls_identity_class, winner));
-                }
-                slot = i;
-                break;
-            }
-            if (!e->path && slot < 0) slot = i;
-        }
-        if (slot < 0) {
-            slot = 0;
-            for (int i = 1; i < LANES_TLS_TRUST_CACHE_MAX; i++) {
-                if (lanes_tls_trust_cache[i].used < lanes_tls_trust_cache[slot].used) slot = i;
-            }
-        }
-        if (copy && SSL_CTX_up_ref(ctx) == 1) {
-            memcpy(copy, path, len);
-            evicted_ctx = lanes_tls_trust_cache[slot].ctx;
-            evicted_path = lanes_tls_trust_cache[slot].path;
-            lanes_tls_trust_cache[slot].path = copy;
-            lanes_tls_trust_cache[slot].stamp = stamp;
-            lanes_tls_trust_cache[slot].ctx = ctx;
-            lanes_tls_trust_cache[slot].used = ++lanes_tls_trust_clock;
-            copy = NULL;
-        }
-        lanes_tls_cache_release();
-        free(copy);
-        if (evicted_ctx) SSL_CTX_free(evicted_ctx);
-        free(evicted_path);
     }
     return lean_io_result_mk_ok(lean_alloc_external(lanes_tls_identity_class, ctx));
 }
@@ -448,7 +291,8 @@ LEAN_EXPORT lean_obj_res lanes_tls_identity(b_lean_obj_arg chain, b_lean_obj_arg
                "ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:"
                "ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305") != 1
         || SSL_CTX_use_certificate_chain_file(ctx, lean_string_cstr(chain)) != 1
-        || SSL_CTX_use_PrivateKey_file(ctx, lean_string_cstr(key), SSL_FILETYPE_PEM) != 1) {
+        || SSL_CTX_use_PrivateKey_file(ctx, lean_string_cstr(key), SSL_FILETYPE_PEM) != 1
+        || SSL_CTX_check_private_key(ctx) != 1) {
         if (ctx) SSL_CTX_free(ctx);
         return lanes_tls_error(NULL, "certificate or key");
     }

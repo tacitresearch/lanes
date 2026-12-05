@@ -34,7 +34,8 @@ void lean_initialize_runtime_module(void);
 extern lean_obj_res lanes_sha256(b_lean_obj_arg msg);
 extern lean_obj_res lanes_hmac_sha256(b_lean_obj_arg key, b_lean_obj_arg msg);
 extern uint8_t lanes_same(b_lean_obj_arg a, b_lean_obj_arg b);
-extern lean_obj_res lanes_random_bytes(size_t size);
+extern lean_obj_res lanes_pbkdf2_sha256(b_lean_obj_arg password, b_lean_obj_arg salt,
+                                        uint32_t iterations, uint32_t length);
 extern lean_obj_res lanes_argon2id(b_lean_obj_arg password, b_lean_obj_arg salt,
                                    b_lean_obj_arg secret, b_lean_obj_arg ad,
                                    uint32_t ops, uint32_t mem_kib, uint32_t lanes);
@@ -53,6 +54,8 @@ extern lean_obj_res lanes_chacha20_poly1305_open(b_lean_obj_arg key, b_lean_obj_
 extern uint8_t lanes_verify_sha256(b_lean_obj_arg spki, b_lean_obj_arg msg, b_lean_obj_arg sig);
 
 /* native/tls.c */
+extern lean_obj_res lanes_tls_file_stamp(b_lean_obj_arg path);
+extern lean_obj_res lanes_file_mode(b_lean_obj_arg path);
 extern lean_obj_res lanes_tls_trusted(b_lean_obj_arg trust);
 extern lean_obj_res lanes_tls_trusted_same(b_lean_obj_arg a, b_lean_obj_arg b);
 extern lean_obj_res lanes_tls_new(b_lean_obj_arg trusted, b_lean_obj_arg host, uint8_t ip,
@@ -81,6 +84,7 @@ extern lean_obj_res lanes_sqlite_version(lean_obj_arg u);
 extern uint32_t lanes_loop_new(void);
 extern uint32_t lanes_loop_cpus(void);
 extern uint32_t lanes_loop_listen(uint32_t ipv4, uint16_t port, uint32_t backlog);
+extern uint32_t lanes_loop_listen_addr(b_lean_obj_arg address, uint16_t port, uint32_t backlog);
 extern uint16_t lanes_loop_port(uint32_t fd);
 extern lean_obj_res lanes_loop_peer(uint32_t fd);
 extern uint32_t lanes_loop_accept(uint32_t listener);
@@ -123,23 +127,34 @@ static lean_object *unwrap_io_ok(lean_object *res) {
     return val;
 }
 
+static lean_object *unwrap_some(lean_object *opt) {
+    assert(lean_is_ctor(opt) && lean_obj_tag(opt) == 1);
+    lean_object *val = lean_ctor_get(opt, 0);
+    lean_inc(val);
+    lean_dec(opt);
+    return val;
+}
+
 static void test_lanes_crypto(void) {
     lean_object *abc = mk_bytes("abc", 3);
     lean_object *empty = mk_bytes("", 0);
-    lean_object *digest = lanes_sha256(abc);
+    lean_object *digest = unwrap_some(lanes_sha256(abc));
     assert(lean_sarray_size(digest) == 32);
     assert(lean_sarray_cptr(digest)[0] == 0xba && lean_sarray_cptr(digest)[1] == 0x78);
     assert(lanes_same(digest, digest) == 1);
     assert(lanes_same(digest, abc) == 0);
 
-    lean_object *mac = lanes_hmac_sha256(abc, abc);
+    lean_object *mac = unwrap_some(lanes_hmac_sha256(abc, abc));
     assert(lean_sarray_size(mac) == 32);
     assert(lanes_same(mac, digest) == 0);
 
-    lean_object *rnd = unwrap_io_ok(lanes_random_bytes(32));
-    assert(lean_sarray_size(rnd) == 32);
-    lean_object *rnd0 = unwrap_io_ok(lanes_random_bytes(0));
-    assert(lean_sarray_size(rnd0) == 0);
+    lean_object *pw = mk_bytes("password", 8);
+    lean_object *psalt = mk_bytes("salt", 4);
+    assert(lean_is_scalar(lanes_pbkdf2_sha256(pw, psalt, 0, 32)));
+    lean_object *dk = unwrap_some(lanes_pbkdf2_sha256(pw, psalt, 1, 32));
+    assert(lean_sarray_size(dk) == 32);
+    lean_object *dk0 = unwrap_some(lanes_pbkdf2_sha256(pw, psalt, 1, 0));
+    assert(lean_sarray_size(dk0) == 0);
 
     lean_object *salt = mk_bytes("0123456789abcdef", 16);
     lean_object *kdf = lanes_argon2id(abc, salt, empty, empty, 1, 64, 1);
@@ -151,8 +166,10 @@ static void test_lanes_crypto(void) {
 
     lean_dec(kdf);
     lean_dec(salt);
-    lean_dec(rnd0);
-    lean_dec(rnd);
+    lean_dec(dk0);
+    lean_dec(dk);
+    lean_dec(psalt);
+    lean_dec(pw);
     lean_dec(mac);
     lean_dec(digest);
     lean_dec(empty);
@@ -166,12 +183,21 @@ static void test_aead(void) {
     for (size_t i = 0; i < 12; i++) nbuf[i] = (unsigned char)(i + 0x20);
     lean_object *key = mk_bytes(kbuf, 32);
     lean_object *nonce = mk_bytes(nbuf, 12);
+    lean_object *bad_key = mk_bytes(kbuf, 16);
+    lean_object *bad_nonce = mk_bytes(nbuf, 8);
     lean_object *ad = mk_bytes("header", 6);
     lean_object *msg = mk_bytes("hello aead", 10);
     lean_object *short_ct = mk_bytes("short", 5);
 
-    lean_object *gcm_ct = lanes_aes_256_gcm_seal(key, nonce, ad, msg);
+    assert(lean_is_scalar(lanes_aes_256_gcm_seal(bad_key, nonce, ad, msg)));
+    assert(lean_is_scalar(lanes_aes_256_gcm_seal(key, bad_nonce, ad, msg)));
+    assert(lean_is_scalar(lanes_chacha20_poly1305_seal(bad_key, nonce, ad, msg)));
+    assert(lean_is_scalar(lanes_chacha20_poly1305_seal(key, bad_nonce, ad, msg)));
+
+    lean_object *gcm_ct = unwrap_some(lanes_aes_256_gcm_seal(key, nonce, ad, msg));
     assert(lean_sarray_size(gcm_ct) == 26);
+    assert(lean_is_scalar(lanes_aes_256_gcm_open(bad_key, nonce, ad, gcm_ct)));
+    assert(lean_is_scalar(lanes_aes_256_gcm_open(key, bad_nonce, ad, gcm_ct)));
     lean_object *gcm_pt = lanes_aes_256_gcm_open(key, nonce, ad, gcm_ct);
     assert(lean_is_ctor(gcm_pt) && lean_obj_tag(gcm_pt) == 1);
     assert(lanes_same(lean_ctor_get(gcm_pt, 0), msg) == 1);
@@ -180,7 +206,7 @@ static void test_aead(void) {
     assert(lean_is_scalar(gcm_bad));
     assert(lean_is_scalar(lanes_aes_256_gcm_open(key, nonce, ad, short_ct)));
 
-    lean_object *cc_ct = lanes_chacha20_poly1305_seal(key, nonce, ad, msg);
+    lean_object *cc_ct = unwrap_some(lanes_chacha20_poly1305_seal(key, nonce, ad, msg));
     assert(lean_sarray_size(cc_ct) == 26);
     lean_object *cc_pt = lanes_chacha20_poly1305_open(key, nonce, ad, cc_ct);
     assert(lean_is_ctor(cc_pt) && lean_obj_tag(cc_pt) == 1);
@@ -197,6 +223,8 @@ static void test_aead(void) {
     lean_dec(short_ct);
     lean_dec(msg);
     lean_dec(ad);
+    lean_dec(bad_nonce);
+    lean_dec(bad_key);
     lean_dec(nonce);
     lean_dec(key);
 }
@@ -229,16 +257,32 @@ static void pump_tls(lean_object *from, lean_object *to) {
     lean_dec(out);
 }
 
-static void test_tls(const char *cert_path, const char *key_path) {
+static void test_tls(const char *cert_path, const char *key_path, const char *wrong_key_path) {
     lean_object *cert_s = lean_mk_string(cert_path);
     lean_object *key_s = lean_mk_string(key_path);
+    lean_object *wrong_key_s = lean_mk_string(wrong_key_path);
     lean_object *host = lean_mk_string("localhost");
     lean_object *alpn = mk_bytes("\x08http/1.1", 9);
 
+    /* file_mode and file_stamp helpers */
+    lean_object *mode_opt = unwrap_io_ok(lanes_file_mode(cert_s));
+    assert(lean_is_ctor(mode_opt) && lean_obj_tag(mode_opt) == 1);
+    lean_dec(mode_opt);
+    lean_object *stamp_opt = unwrap_io_ok(lanes_tls_file_stamp(cert_s));
+    assert(lean_is_ctor(stamp_opt) && lean_obj_tag(stamp_opt) == 1);
+    lean_dec(stamp_opt);
+
+    /* Mismatched cert/key must fail at load time (SSL_CTX_check_private_key) */
+    lean_object *bad_id = lanes_tls_identity(cert_s, wrong_key_s);
+    assert(lean_io_result_is_error(bad_id));
+    lean_dec(bad_id);
+
     lean_object *t1 = unwrap_io_ok(lanes_tls_trusted(cert_s));
     lean_object *t2 = unwrap_io_ok(lanes_tls_trusted(cert_s));
-    lean_object *same = unwrap_io_ok(lanes_tls_trusted_same(t1, t2));
-    assert(lean_unbox(same) == 1);
+    lean_object *same_self = unwrap_io_ok(lanes_tls_trusted_same(t1, t1));
+    assert(lean_unbox(same_self) == 1);
+    lean_object *same_fresh = unwrap_io_ok(lanes_tls_trusted_same(t1, t2));
+    assert(lean_unbox(same_fresh) == 0);
 
     lean_object *id = unwrap_io_ok(lanes_tls_identity(cert_s, key_s));
     lean_object *srv = unwrap_io_ok(lanes_tls_accept(id));
@@ -294,6 +338,7 @@ static void test_tls(const char *cert_path, const char *key_path) {
     lean_dec(t1);
     lean_dec(alpn);
     lean_dec(host);
+    lean_dec(wrong_key_s);
     lean_dec(key_s);
     lean_dec(cert_s);
 }
@@ -320,6 +365,13 @@ static void test_sqlite(void) {
     lean_object *ver = lanes_sqlite_version(lean_box(0));
     assert(strlen(lean_string_cstr(ver)) > 0);
     lean_dec(ver);
+
+    /* Embedded NUL in path must be rejected */
+    lean_object *nul_path = lean_mk_string_from_bytes("a\0b.db", 6);
+    lean_object *nul_res = lanes_sqlite_open(nul_path, 0);
+    assert(lean_io_result_is_error(nul_res));
+    lean_dec(nul_res);
+    lean_dec(nul_path);
 
     lean_object *mem = lean_mk_string(":memory:");
     lean_object *conn = unwrap_io_ok(lanes_sqlite_open(mem, 1000));
@@ -358,6 +410,18 @@ static void test_sqlite(void) {
     lean_object *multi_sql = lean_mk_string("SELECT 1; SELECT 2");
     lean_object *multi_p = unwrap_io_ok(lanes_sqlite_prepare(conn, multi_sql));
     assert(lean_obj_tag(multi_p) == 1);
+
+    /* Zombie-DB lifetime check: dropping Conn before running prepared Stmt keeps DB live */
+    lean_object *z_conn = unwrap_io_ok(lanes_sqlite_open(mem, 0));
+    lean_object *z_sql = lean_mk_string("SELECT 99");
+    lean_object *z_p = unwrap_io_ok(lanes_sqlite_prepare(z_conn, z_sql));
+    assert(lean_obj_tag(z_p) == 0);
+    lean_dec(z_conn);
+    lean_object *z_res = unwrap_io_ok(lanes_sqlite_run(lean_ctor_get(z_p, 0), empty_params, 10, 1024));
+    assert(lean_obj_tag(z_res) == 0);
+    lean_dec(z_res);
+    lean_dec(z_p);
+    lean_dec(z_sql);
 
     lean_dec(multi_p);
     lean_dec(multi_sql);
@@ -428,6 +492,16 @@ static void test_loop(void) {
     lean_dec(rd);
     lean_dec(payload);
 
+    /* Exercise IPv6 listening and sockaddr_in6 port lookup when IPv6 loopback is available */
+    unsigned char lo6[16] = {0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1};
+    lean_object *addr6 = mk_bytes(lo6, 16);
+    uint32_t ls6 = lanes_loop_listen_addr(addr6, 0, 8);
+    if (ls6 != UINT32_MAX) {
+        assert(lanes_loop_port(ls6) > 0);
+        lean_dec(lanes_loop_close(ls6));
+    }
+    lean_dec(addr6);
+
     /* Exercise fd passing over loop pipe (read end in low 32 bits, write end in high 32 bits) */
     uint64_t pipe = lanes_loop_pipe();
     assert(pipe != UINT64_MAX);
@@ -449,12 +523,12 @@ static void test_loop(void) {
 }
 
 int main(int argc, char **argv) {
-    assert(argc == 5);
+    assert(argc == 6);
     lean_initialize_runtime_module();
     test_lanes_crypto();
     test_aead();
     test_verify(argv[3], argv[4]);
-    test_tls(argv[1], argv[2]);
+    test_tls(argv[1], argv[2], argv[5]);
     test_sqlite();
     test_loop();
     printf("native-asan: all 6 C modules passed under ASan+UBSan\n");
@@ -474,8 +548,9 @@ def main() -> None:
     with tempfile.TemporaryDirectory(prefix="lanes-asan-") as tmp_str:
         tmp = pathlib.Path(tmp_str)
 
-        # Generate a temporary P-256 key, self-signed cert, SPKI DER, and ECDSA-SHA256 signature.
+        # Generate a temporary P-256 key, self-signed cert, mismatched RSA key, SPKI DER, and signature.
         key_pem = tmp / "key.pem"
+        wrong_key_pem = tmp / "wrong_key.pem"
         cert_pem = tmp / "cert.pem"
         spki_der = tmp / "spki.der"
         msg_bin = tmp / "msg.bin"
@@ -489,6 +564,10 @@ def main() -> None:
             check=True, capture_output=True,
         )
         subprocess.run(
+            ["openssl", "genrsa", "-out", str(wrong_key_pem), "2048"],
+            check=True, capture_output=True,
+        )
+        subprocess.run(
             ["openssl", "pkey", "-in", str(key_pem), "-pubout", "-outform", "DER", "-out", str(spki_der)],
             check=True, capture_output=True,
         )
@@ -499,12 +578,14 @@ def main() -> None:
 
         objs: list[str] = []
         san_flags = ["-O1", "-g", "-fPIC", "-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
+        warn_flags = ["-Wall", "-Wextra", "-Werror", "-Wstrict-prototypes", "-Wshadow"]
 
         for src in NATIVE_SOURCES:
             obj = str(tmp / (pathlib.Path(src).name + ".o"))
             subprocess.run(
-                ["cc", "-c", *san_flags, "-Wall", "-Wextra", "-Werror",
-                 "-I", lean_inc, "-I", "native/sqlite", src, "-o", obj],
+                ["cc", "-c", *san_flags, *warn_flags,
+                 "-isystem", lean_inc, "-I", "native", "-isystem", "native/sqlite",
+                 src, "-o", obj],
                 check=True,
             )
             objs.append(obj)
@@ -521,8 +602,8 @@ def main() -> None:
         harness_c.write_text(HARNESS_C)
         harness_obj = str(tmp / "harness.o")
         subprocess.run(
-            ["cc", "-c", *san_flags, "-Wall", "-Wextra", "-Werror",
-             "-I", lean_inc, str(harness_c), "-o", harness_obj],
+            ["cc", "-c", *san_flags, *warn_flags,
+             "-isystem", lean_inc, str(harness_c), "-o", harness_obj],
             check=True,
         )
         objs.append(harness_obj)
@@ -540,7 +621,8 @@ def main() -> None:
         env = os.environ.copy()
         env["ASAN_OPTIONS"] = "detect_leaks=0:halt_on_error=1"
         env["UBSAN_OPTIONS"] = "print_stacktrace=1:halt_on_error=1"
-        subprocess.run([exe, str(cert_pem), str(key_pem), str(spki_der), str(sig_der)], env=env, check=True)
+        subprocess.run([exe, str(cert_pem), str(key_pem), str(spki_der), str(sig_der), str(wrong_key_pem)],
+                       env=env, check=True)
 
 
 if __name__ == "__main__":

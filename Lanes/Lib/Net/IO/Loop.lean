@@ -50,9 +50,13 @@ opaque files : BaseIO Unit
 @[extern "lanes_loop_pin"]
 opaque pin (index : UInt32) : BaseIO Bool
 
-/-- A listening socket. -/
+/-- A listening IPv4 socket. -/
 @[extern "lanes_loop_listen"]
 opaque listen (ipv4 : UInt32) (port : UInt16) (backlog : UInt32) : BaseIO UInt32
+
+/-- A listening socket on a 4-byte IPv4 or 16-byte IPv6 address (dual-stack on IPv6). -/
+@[extern "lanes_loop_listen_addr"]
+opaque listenAddr (address : @& ByteArray) (port : UInt16) (backlog : UInt32) : BaseIO UInt32
 
 @[extern "lanes_loop_port"]
 opaque port (socket : UInt32) : BaseIO UInt16

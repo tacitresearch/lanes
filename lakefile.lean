@@ -22,40 +22,58 @@ package lanes where
   -- `cache_service <name> := …` declared below the package.
 
 private def cFlags : Array String :=
-  if System.Platform.isWindows then #["-O2", "-DNDEBUG", "-Wall"]
-  else #["-O2", "-fPIC", "-DNDEBUG", "-Wall"]
+  let warn := #["-Wall", "-Wextra", "-Werror", "-Wstrict-prototypes", "-Wshadow"]
+  if System.Platform.isWindows then #["-O2", "-DNDEBUG"] ++ warn
+  else #["-O2", "-fPIC", "-DNDEBUG"] ++ warn
 
-/-- `native/lanes.c`: SHA-256, HMAC, a comparison and Argon2id from the OpenSSL that `native/tls.c`
-uses, declared in the same way, and a timed wait. -/
+/-- `native/lanes.c`: SHA-256, HMAC, PBKDF2, constant-time comparison and Argon2id from the
+OpenSSL that `native/ossl_abi.h` declares. -/
 target native pkg : FilePath := do
   let src ← inputTextFile (pkg.dir / "native" / "lanes.c")
-  buildO (pkg.buildDir / "native" / "lanes.o") src
-    #["-I", (← getLeanIncludeDir).toString] cFlags
+  let abi ← inputTextFile (pkg.dir / "native" / "ossl_abi.h")
+  buildO (pkg.buildDir / "native" / "lanes.o") (src.zipWith (fun c _ => c) abi)
+    #["-isystem", (← getLeanIncludeDir).toString, "-I", (pkg.dir / "native").toString] cFlags
 
-/-- `native/tls.c`, which declares the OpenSSL functions it calls itself: they come from the
-OpenSSL that Lean's toolchain ships and links into every executable, which has no headers. -/
+/-- `native/tls.c`: TLS sessions and `stat(2)` helpers over the OpenSSL `native/ossl_abi.h`
+declares. -/
 target tls pkg : FilePath := do
   let src ← inputTextFile (pkg.dir / "native" / "tls.c")
-  buildO (pkg.buildDir / "native" / "tls.o") src
-    #["-I", (← getLeanIncludeDir).toString] cFlags
+  let abi ← inputTextFile (pkg.dir / "native" / "ossl_abi.h")
+  buildO (pkg.buildDir / "native" / "tls.o") (src.zipWith (fun c _ => c) abi)
+    #["-isystem", (← getLeanIncludeDir).toString, "-I", (pkg.dir / "native").toString] cFlags
 
-/-- `native/verify.c`, a signature checked by the same OpenSSL, declared in the same way. -/
+/-- `native/verify.c`: signature verification over the OpenSSL `native/ossl_abi.h` declares. -/
 target verify pkg : FilePath := do
   let src ← inputTextFile (pkg.dir / "native" / "verify.c")
-  buildO (pkg.buildDir / "native" / "verify.o") src
-    #["-I", (← getLeanIncludeDir).toString] cFlags
+  let abi ← inputTextFile (pkg.dir / "native" / "ossl_abi.h")
+  buildO (pkg.buildDir / "native" / "verify.o") (src.zipWith (fun c _ => c) abi)
+    #["-isystem", (← getLeanIncludeDir).toString, "-I", (pkg.dir / "native").toString] cFlags
+
+/-- `native/wepoll/wepoll.c`: IOCP-backed epoll drop-in for Windows, vendored as released
+(`TRUSTED.md`), compiled and linked only on Windows. -/
+target wepoll pkg : FilePath := do
+  let src ← inputTextFile (pkg.dir / "native" / "wepoll" / "wepoll.c")
+  buildO (pkg.buildDir / "native" / "wepoll.o") src #[] #["-O2", "-DNDEBUG"]
 
 /-- `native/loop.c`: non-blocking sockets and their readiness, for the loop a core runs. -/
 target loop pkg : FilePath := do
   let src ← inputTextFile (pkg.dir / "native" / "loop.c")
-  buildO (pkg.buildDir / "native" / "loop.o") src
-    #["-I", (← getLeanIncludeDir).toString] cFlags
+  if System.Platform.isWindows then
+    let header ← inputTextFile (pkg.dir / "native" / "wepoll" / "wepoll.h")
+    buildO (pkg.buildDir / "native" / "loop.o") (src.zipWith (fun c _ => c) header)
+      #["-isystem", (← getLeanIncludeDir).toString, "-isystem", (pkg.dir / "native" / "wepoll").toString]
+      cFlags
+  else
+    buildO (pkg.buildDir / "native" / "loop.o") src
+      #["-isystem", (← getLeanIncludeDir).toString] cFlags
 
-/-- `native/aead.c`, AES-256-GCM and ChaCha20-Poly1305 from the same OpenSSL, declared in the same way. -/
+/-- `native/aead.c`: AES-256-GCM and ChaCha20-Poly1305 over the OpenSSL `native/ossl_abi.h`
+declares. -/
 target aead pkg : FilePath := do
   let src ← inputTextFile (pkg.dir / "native" / "aead.c")
-  buildO (pkg.buildDir / "native" / "aead.o") src
-    #["-I", (← getLeanIncludeDir).toString] cFlags
+  let abi ← inputTextFile (pkg.dir / "native" / "ossl_abi.h")
+  buildO (pkg.buildDir / "native" / "aead.o") (src.zipWith (fun c _ => c) abi)
+    #["-isystem", (← getLeanIncludeDir).toString, "-I", (pkg.dir / "native").toString] cFlags
 
 @[default_target]
 lean_lib Lanes where
@@ -67,7 +85,9 @@ lean_lib Lanes where
     `Lanes.Lib.Encoding.Csv, `Lanes.Lib.Encoding.CsvSound,
     `Lanes.Lib.Encoding.Base32,
     `Lanes.Lib.Crypto.Hkdf]
-  moreLinkObjs := #[native, tls, verify, loop]
+  moreLinkObjs :=
+    if System.Platform.isWindows then #[native, tls, verify, loop, wepoll]
+    else #[native, tls, verify, loop]
   moreLinkArgs := if System.Platform.isWindows then #["-lws2_32", "-lcrypt32"] else #[]
 
 /-- Authenticated encryption (`native/aead.c`), linked only when `Lanes.Lib.Crypto.Aead` is imported. -/
@@ -125,7 +145,7 @@ target sqliteBinding pkg : FilePath := do
   let src ← inputTextFile (pkg.dir / "native" / "sqlite.c")
   let header ← inputTextFile (pkg.dir / "native" / "sqlite" / "sqlite3.h")
   buildO (pkg.buildDir / "native" / "sqlite.o") (src.zipWith (fun c _ => c) header)
-    #["-I", (← getLeanIncludeDir).toString, "-I", (pkg.dir / "native" / "sqlite").toString]
+    #["-isystem", (← getLeanIncludeDir).toString, "-isystem", (pkg.dir / "native" / "sqlite").toString]
     cFlags
 
 /-- The SQLite service, a library of its own so that only a program that imports a module of

@@ -22,12 +22,24 @@ libsodium made.
 namespace Lanes
 
 @[extern "lanes_sha256"]
-def Sha256.hash (msg : @& ByteArray) : ByteArray := Sha256.reference msg
+private opaque sha256Native (msg : @& ByteArray) : Option ByteArray
+
+private def sha256Impl (msg : ByteArray) : ByteArray :=
+  (sha256Native msg).getD (Sha256.reference msg)
+
+@[implemented_by sha256Impl]
+def Sha256.hash (msg : ByteArray) : ByteArray := Sha256.reference msg
 
 theorem Sha256.size_hash (msg : ByteArray) : (hash msg).size = 32 := size_reference msg
 
 @[extern "lanes_hmac_sha256"]
-def hmac (key msg : @& ByteArray) : ByteArray := Hmac.reference key msg
+private opaque hmacNative (key msg : @& ByteArray) : Option ByteArray
+
+private def hmacImpl (key msg : ByteArray) : ByteArray :=
+  (hmacNative key msg).getD (Hmac.reference key msg)
+
+@[implemented_by hmacImpl]
+def hmac (key msg : ByteArray) : ByteArray := Hmac.reference key msg
 
 theorem Hmac.size_hmac (key msg : ByteArray) : (hmac key msg).size = 32 := size_reference key msg
 
@@ -37,9 +49,12 @@ def Bytes.same (a b : @& ByteArray) : Bool := sameReference a b
 
 theorem Bytes.same_iff (a b : ByteArray) : same a b = true ↔ a = b := sameReference_iff a b
 
-/-- Bytes from OpenSSL's cryptographically secure generator (`RAND_bytes`), which seeds itself
-from the operating system. It throws if the generator cannot be had. -/
-@[extern "lanes_random_bytes"]
+/-- PBKDF2-HMAC-SHA-256 via OpenSSL (`PKCS5_PBKDF2_HMAC`); `none` if inputs exceed OpenSSL's
+`int` limits or OpenSSL returns an error. -/
+@[extern "lanes_pbkdf2_sha256"]
+opaque pbkdf2Sha256 (password salt : @& ByteArray) (iterations length : UInt32) : Option ByteArray
+
+/-- Cryptographically secure random bytes from the operating system (`IO.getRandomBytes`). -/
 def randomBytes (size : USize) : IO ByteArray := IO.getRandomBytes size
 
 def Argon2id.maxOps : UInt32 := 64
