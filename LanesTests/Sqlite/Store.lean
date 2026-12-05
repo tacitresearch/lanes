@@ -7,6 +7,8 @@ import Lanes.Lib.Crypto.Digest
 import LanesTests.MemoryStore
 import LanesTests.Oracle.Service.Db
 import LanesTests.Live
+import LanesTests.LiveStore
+import LanesTests.LiveServe
 
 /-!
 SQLite as `main` chooses it (`Lanes/Services/Sqlite/IO/Database.lean`): the tables it makes,
@@ -486,7 +488,130 @@ def stopRepliesRetries : IO (List (String × Bool)) := do
         && afterStop == [{ id := 7, result := .failed .unavailable }]
         && tally.unavailable == 1) ]
 
+/-- SQLite live announcements (`Db.Store.announcements`, `Calls.watch`, `RETURNING` on `DELETE`,
+`heard_max`, `listeners_max`) matching `LanesTests.LiveStore`. -/
+def liveAnnouncements : IO (List (String × Bool)) := do
+  let store ← Sqlite.Database.open ":memory:" (cfg := { heard_max := 64, listeners_max := 1 })
+  let .ok calls ← started store LanesTests.LiveStore.program
+    | return [("sqlite live: program starts", false)]
+  let some watch := calls.watch | return [("sqlite live: store provides watch", false)]
+  let some ann := Db.Store.announcements store | return [("sqlite live: store provides announcements", false)]
+  let heard ← IO.mkRef (#[] : Array Heard)
+  let stop ← ann.listen fun h => heard.modify (·.push h)
+  discard <| (calls.call (.write 1 "a")).block
+  let first ← (watch (.read 1)).block
+  discard <| (calls.call (.write 2 "b")).block
+  discard <| (calls.call (.write 2 "b")).block
+  discard <| (calls.call (.read 1)).block
+  let second ← (watch (.read 1)).block
+  let peeked ← (watch (.peek 1)).block
+  let got ← LanesTests.LiveStore.within 2000 do return (← heard.get).size ≥ 4
+  stop
+  let hs ← heard.get
+  let late ← IO.mkRef (#[] : Array Heard)
+  for k in [0:store.cfg.heard_max + 2] do discard <| (calls.call (.write 3 s!"{k}")).block
+  let stop2 ← ann.listen fun h => late.modify (·.push h)
+  stop2
+  let slow ← IO.mkRef (#[] : Array Heard)
+  let stop3 ← ann.listen fun h => do
+    slow.modify (·.push h)
+    if (← slow.get).size == 2 then IO.sleep 200
+  for k in [0:store.cfg.heard_max + 10] do discard <| (calls.call (.write 4 s!"{k}")).block
+  let behind ← LanesTests.LiveStore.within 5000 do return (← slow.get).toList.drop 1 |>.any (· matches .lost _)
+  let past ← (ann.listen fun _ => pure ()).toBaseIO
+  stop3
+  let unwatched ← (watch (.look 1)).block
+  -- End-to-end live HTTP serving on core loops backed by SQLite
+  let sqLiveStore ← Sqlite.Database.open ":memory:"
+  let serveResults ← LanesTests.LiveServe.serving "sqlite live serve" sqLiveStore 200
+  return [
+    ("sqlite live: watch returns answer with commit version and read spans",
+      match first, second with
+      | .committed (a, v, spans), .committed (b, w, _) =>
+        a == some (1, "a") && b == a && v == Version.ofCount 1 && w == Version.ofCount 3
+          && spans == [.key "notes" [.int 1]]
+      | _, _ => false),
+    ("sqlite live: watch fails for table not listed in liveTables",
+      match peeked with | .failed (.aborted _) => true | _ => false),
+    ("sqlite live: listener hears lost then each commit in order with changes, and no query",
+      got && hs.toList.take 4 ==
+        [.lost (Version.ofCount 0),
+         .commit (Version.ofCount 1) [Change.ofRow LanesTests.LiveStore.notes.table [.int 1, .text "a"],
+                                       Change.ofKey LanesTests.LiveStore.notes.table [.int 1]],
+         .commit (Version.ofCount 2) [Change.ofRow LanesTests.LiveStore.notes.table [.int 2, .text "b"],
+                                       Change.ofKey LanesTests.LiveStore.notes.table [.int 2]],
+         .commit (Version.ofCount 3) [Change.ofRow LanesTests.LiveStore.notes.table [.int 2, .text "b"],
+                                       Change.ofKey LanesTests.LiveStore.notes.table [.int 2]]]),
+    ("sqlite live: late listener starts from current version",
+      (← late.get).toList.take 1 == [.lost (Version.ofCount (3 + store.cfg.heard_max + 2))]),
+    ("sqlite live: listener left past heard_max hears lost", behind),
+    ("sqlite live: stopping a listener frees its slot and listeners past listeners_max are refused",
+      match past with | .error _ => true | .ok _ => false),
+    ("sqlite live: unwatched query is rejected by watch",
+      match unwatched with | .failed (.aborted _) => true | _ => false) ] ++ serveResults
+
+lanes_data structure SqIdItem where
+  id : Int64
+  v : String
+  deriving DecidableEq, Repr
+  table id_items key id
+
+lanes_data schema SqIdSchema where
+  items : Int64 => SqIdItem := id_items
+
+/-- SQLite `DbM` lazy retry-memoized `freshId` (`IdMemo`) across `block` boundaries and `SQLITE_BUSY`. -/
+def dbmIdMemo : IO (List (String × Bool)) := do
+  let ref := SqIdSchema.itemsRef
+  -- 1. On :memory: with block := 2, a single TxnM allocating 5 freshIds after a write refills without deadlocking
+  let memDb ← Sqlite.Database.open ":memory:" (cfg := { block := 2 })
+  let probs ← (memDb.prepareSchema [id_items.table]).block
+  let fiveIdsTxn : TxnM SqIdSchema (List Int64) := do
+    let id1 ← DbM.freshId
+    discard <| ref.insert { id := id1, v := "a" }
+    let id2 ← DbM.freshId
+    let id3 ← DbM.freshId
+    let id4 ← DbM.freshId
+    let id5 ← DbM.freshId
+    discard <| ref.insert { id := id5, v := "e" }
+    return [id1, id2, id3, id4, id5]
+  let fiveRes ← (memDb.runTxn fiveIdsTxn).block
+  let got5 ← (memDb.runQuery (ref.get (match fiveRes with | .committed [_, _, _, _, i5] => i5 | _ => 0))).block
+  -- 2. Lazy: a TxnM without freshId does not advance lanes_ids
+  let path ← tempFile "idmemo_lazy.db"
+  let mig := Migration.ofOps "0001_id_items" [.createTable id_items.table]
+  let fileDb ← Sqlite.Database.openMigrations path [mig] (cfg := { block := 4, busy_ms := 0, attempts_max := 20, backoff_ms := 10, backoffMax_ms := 20 })
+  let fProbs ← (fileDb.prepareSchema [id_items.table]).block
+  let noIdRes ← (fileDb.runTxn (ref.insert { id := 999, v := "manual" })).block
+  let nextBefore ← (fileDb.onConnection fun s => s.exec (.statement { sql := "SELECT next FROM lanes_ids WHERE id = 0" })).block
+  -- 3. Retry-memoized freshId across SQLITE_BUSY conflict
+  let holder ← Sqlite.Session.open path 0
+  discard <| holder.exec (.begin false)
+  let busyTxn : TxnM SqIdSchema Int64 := do
+    let id ← DbM.freshId
+    discard <| ref.insert { id, v := "retried" }
+    return id
+  let task ← IO.asTask (prio := .dedicated) (fileDb.runTxn busyTxn).block
+  IO.sleep 60
+  discard <| holder.exec .rollback
+  let retriedRes ← IO.ofExcept task.get
+  let nextAfter ← (fileDb.onConnection fun s => s.exec (.statement { sql := "SELECT next FROM lanes_ids WHERE id = 0" })).block
+  let gotRetried ← (fileDb.runQuery (ref.get (match retriedRes with | .committed id => id | _ => 0))).block
+  return [
+    ("sqlite DbM: freshId refills cleanly across block boundaries on :memory: without deadlock",
+      probs.isEmpty
+        && (match fiveRes with | .committed ids => ids.length == 5 && ids.eraseDups.length == 5 && ids.all (0 < ·) | _ => false)
+        && (match got5 with | .committed (some r) => r.v == "e" | _ => false)),
+    ("sqlite DbM: write txn without freshId lazily leaves lanes_ids untouched",
+      fProbs.isEmpty && noIdRes == .committed true
+        && (match nextBefore with | some (.rows rows) => rows == #[#[.int 1]] | _ => false)),
+    ("sqlite DbM: freshId is retry-memoized across SQLITE_BUSY conflicts and draws only one block",
+      retriedRes == .committed 1
+        && gotRetried == .committed (some { id := 1, v := "retried" })
+        && (match nextAfter with | some (.rows rows) => rows == #[#[.int 5]] | _ => false)) ]
+
 def live : IO (List (String × Bool)) :=
-  return (← tables) ++ (← ids) ++ (← locked) ++ (← bounds) ++ (← served) ++ (← retriedOnLoops) ++ (← expiredOnLoops) ++ (← stopRepliesRetries) ++ (← child) ++ (← childInMemory) ++ (← hashes) ++ classified
+  return (← tables) ++ (← ids) ++ (← locked) ++ (← bounds) ++ (← served) ++ (← retriedOnLoops)
+    ++ (← expiredOnLoops) ++ (← stopRepliesRetries) ++ (← child) ++ (← childInMemory) ++ (← hashes)
+    ++ (← liveAnnouncements) ++ (← dbmIdMemo) ++ classified
 
 end LanesTests.Sqlite.Store

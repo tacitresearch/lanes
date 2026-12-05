@@ -456,6 +456,24 @@ import Lanes.Services.Sqlite.Attempt
 /-- info: 'Lanes.Sqlite.Offloaded.classify_dropped' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Lanes.Sqlite.Offloaded.classify_dropped
 
+/-- info: 'Lanes.Sqlite.TrackedStage.next_open' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Sqlite.TrackedStage.next_open
+
+/-- info: 'Lanes.Sqlite.TrackedStage.begin_open' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Sqlite.TrackedStage.begin_open
+
+/-- info: 'Lanes.Sqlite.TrackedStage.next_committed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Sqlite.TrackedStage.next_committed
+
+/-- info: 'Lanes.Sqlite.DbMStage.next_open' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Sqlite.DbMStage.next_open
+
+/-- info: 'Lanes.Sqlite.DbMStage.begin_open' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Sqlite.DbMStage.begin_open
+
+/-- info: 'Lanes.Sqlite.DbMStage.next_committed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Sqlite.DbMStage.next_committed
+
 -- Lanes.Services.Sqlite.Sql
 
 /-- info: 'Lanes.Sqlite.Sql.start_done' depends on axioms: [propext, Classical.choice, Quot.sound] -/
