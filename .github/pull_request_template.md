@@ -3,12 +3,11 @@ Fixes #n
 
 ## What and why
 
-<!-- One paragraph. Cite the rules of AGENTS.md that shaped a choice ("rule 2.6"). -->
+<!-- One paragraph. Note any design principles from AGENTS.md that shaped a non-obvious choice. -->
 
 ## Checklist
 
-- [ ] The spec came first and is model-checked (rules 1.2, 5.1), or no spec changed.
-- [ ] Every new definition is proved, or tested, or listed in `TRUSTED.md` (rule 5.8); lint passes.
+- [ ] The spec came first and is model-checked, or no spec changed.
+- [ ] Every new definition is proved, or tested, or listed in `TRUSTED.md`; lint passes.
 - [ ] The claims and limits of the area in `docs/CLAIMS.md`, or a `known-limit` issue, if what works changed.
-- [ ] The rules that shaped a choice are cited above.
 - [ ] `lake build --wfail`, `lake test`, `lake exe lanesCheck` and `lake exe lanes lint` pass after merging `main`.

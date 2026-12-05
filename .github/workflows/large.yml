@@ -1,9 +1,9 @@
 name: Large
 
 # The large versions of the model checks and the measurements at the bounds (`lake exe lanesCheck
-# --large`, `Tests/Large.lean`), and the bounds no test names (`scripts/bounds.py`): rules 5.11
-# and 5.13 of AGENTS.md. Nightly on the default branch and by hand, never on a pull request. The
-# random runs start at a seed that moves with the day.
+# --large`, `Tests/Large.lean`), and the bounds no test names (`scripts/bounds.py`). Nightly on
+# the default branch and by hand, never on a pull request. The random runs start at a seed that
+# moves with the day.
 
 on:
   schedule:

@@ -17,7 +17,6 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - A per-machine invariant holds in every reachable state of every system, under every fault model, restarts included. proved: `Lanes.System.invariant_of_machine`
 - A system reaches the same states with process restarts as without, so an invariant proved without restarts holds with them. proved: `Lanes.System.reachable_withoutRestarts`, `Lanes.System.Invariant.restarts`
 - limit: What relates two moments does not survive a process restart in general: liveness and in-process state. Each such theorem assumes no restart.
-- limit: The earlier multi-core actor runtime and actor examples are preserved on branch `archive/actors-v0`.
 
 ## Composition: joins
 
@@ -75,7 +74,7 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - limit: On loops the gate does not bound the transactions running at once: a request answered `504` leaves the gate while its transaction runs on. The pool does: at most `max` connections and `waiting_max` calls waiting, and a call beyond them fails, which the router renders.
 - limit: The server answers `501` for a method it does not know (#314).
 - limit: The HTTP server and PostgreSQL driver run one OS event loop (`epoll`/`kqueue`) per core; other async IO (`Std.Async`, HTTP client, Redis) still shares Lean's single libuv loop.
-- limit: A server has one certificate. `Server.reloadTls`, or SIGHUP under `stopOnSignal`, reads its files again for the connections accepted after it.
+- limit: A server has one certificate. `Running.reloadTls`, or SIGHUP under `stopOnSignal`, reads its files again for the connections accepted after it.
 - limit: There is no WebSocket client and no extension (permessage-deflate).
 - limit: A request is judged at the time the server read it (`Request.arrived_ms`), not when its transaction runs, which can be later by its wait at the gate and in the store's queue. On loops the time is the core's wall clock, read once a turn.
 - limit: A wall clock the server cannot read gives a request the time `0`, at which a signed token that has expired still verifies and a row session is judged at its last use.
@@ -147,7 +146,7 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 ## The platform: the environment and signals
 
 - A reader lists every problem it finds and reads only the variables it asks for. A variable read with `secret`, or a `field` marked secret, puts no value in a problem; a `Secret` prints as `<secret>`. proved: `Lanes.Environment.Reader.run_bind`, `Lanes.Environment.Reader.run_congr`, `Lanes.Environment.secret_problems`, `Lanes.Environment.field_secret_problems`, `Lanes.Secret.toString_eq`
-- A draining server stops only when nothing is in flight or its deadline has passed, and once. proved: `Lanes.Http.Shutdown.step_stop`, `Lanes.Http.Shutdown.step_deadline`, `Lanes.Http.Shutdown.step_stopping`. trusts: `Server.stopOnSignal` performs what the step says and looks every ten milliseconds ("Waiting for a stop signal")
+- A draining server stops only when nothing is in flight or its deadline has passed, and once. proved: `Lanes.Http.Shutdown.step_stop`, `Lanes.Http.Shutdown.step_deadline`, `Lanes.Http.Shutdown.step_stopping`. trusts: `Running.stopOnSignal` performs what the step says and looks every ten milliseconds ("Waiting for a stop signal")
 - `Environment.load` reads the process's environment as the model reads `Vars`. trusted: "Reading the environment". tested: `Tests/Environment.lean`
 - limit: Lean cannot list the environment, so a reader names its variables. One built from another's value (`{NAME}_CLIENT_ID`) is listed by `describe` only under the values it was given.
 - limit: The model of the environment allows every list of variables, so there is nothing to record against it.

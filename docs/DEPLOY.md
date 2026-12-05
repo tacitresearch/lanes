@@ -57,26 +57,29 @@ What a page on another instance must see goes through the database, never from i
 - **Example.** `examples/chat` does both: a line said is staged, numbered by the sequencer, and
   the commit that numbers it tells every page showing the room. `examples/rookery`'s timeline is
   a live route over posts and follows.
-- **Cost.** Each write to a live table sends one `NOTIFY`, and a write to a sequenced table's
-  staged table one more by its rule; every instance hears every one.
+- **Cost.** Each write to a live table inserts one row into `lanes_announced` before `COMMIT`
+  (polled by each instance every `Reader.Config.poll_ms`, with no `NOTIFY` lock serialization);
+  a write to a sequenced table's staged table sends one `NOTIFY` by its rule.
   A page told refetches its route: one query. Sequencers of several instances take turns at the
   table's last number, and all but one find nothing or are tried again.
 
 ## Live routes need one key on every instance
 
-A live route's token is signed by the instance that answered the route and verified by whichever
-instance takes the stream (`docs/LIVE.md`).
+A live route's token is encrypted and authenticated with `Auth.box` by the instance that answered
+the route and decrypted by whichever instance takes the stream (`docs/LIVE.md`).
 
 - `App.Store.live.keys` comes from the secret store, the same on every instance, like a cookie's
   key.
 - To rotate, put the new key first under a new id, and keep the old one after it under its own
-  id for a day (`Live.Options.token_s`): a token names the id of the key that signed it.
+  id for a day (`Live.Options.token_s`): a token names the id of the key that encrypted it.
 - A stream's URL holds its tokens, up to 8 KB. A proxy in front needs a request line at least
   that long (nginx's default `large_client_header_buffers` is 8 KB), and should keep the query
-  of `/_lanes/live` out of its access log: a token reveals what its route read (`docs/LIVE.md`).
-- On PostgreSQL each instance listens on a session of its own outside the pool, and each write to
-  a live table sends one `NOTIFY` before `COMMIT`, which takes a lock that serializes the commits
-  that notify.
+  of `/_lanes/live` out of its access log: while `Auth.box` keeps the payload (route, version,
+  and read spans) encrypted, public-route tokens remain bearer credentials until they expire
+  (`docs/LIVE.md`).
+- On PostgreSQL each write to a live table inserts a row of `lanes_announced` before `COMMIT`,
+  and each instance polls it on its own schedule without holding a `LISTEN` connection
+  (`docs/LIVE.md`, "On PostgreSQL").
 
 ## The image
 
@@ -121,7 +124,7 @@ instance that must hold the certificate. Set `ServerConfig.tls` to the certifica
 key, PEM files, the key unencrypted:
 
 ```lean
-server ← serve sys bridge
+server ← Http.serve (.router started router)
   { host := "0.0.0.0", port := 443,
     tls := some { cert := "/etc/myapp/tls/fullchain.pem", key := "/etc/myapp/tls/privkey.pem" } }
 ```
@@ -130,10 +133,10 @@ server ← serve sys bridge
   the chain with the server's certificate first (Let's Encrypt's `fullchain.pem`). Mount the key
   readable by the application's user only; Lanes reads it once at the start and at each reload,
   and never writes it anywhere.
-- **Renewal**: certificates last 60 to 90 days. `Server.stopOnSignal` reads the files again on
+- **Renewal**: certificates last 60 to 90 days. `Running.stopOnSignal` reads the files again on
   SIGHUP, so the ACME client's deploy hook sends `kill -HUP` to the process
   (`certbot renew --deploy-hook 'pkill -HUP myapp'`); a program that does not wait in
-  `stopOnSignal` calls `Server.reloadTls`. Open connections keep the certificate they began
+  `stopOnSignal` calls `Running.reloadTls`. Open connections keep the certificate they began
   with, and a reload that fails leaves the old one and says why on stderr.
 - **Port 443** needs the capability to bind a low port (`CAP_NET_BIND_SERVICE`, systemd's
   `AmbientCapabilities=`), or a redirect from 443 to the application's port.
@@ -219,7 +222,8 @@ start every instance runs `Postgres.Typed.prepare`, which:
    under an advisory lock, and records each with the SHA-256 of its text: instances started at
    once run each migration once, and a migration that fails leaves nothing of the run;
 2. compares the tables the application declares (`lanes_data … table …`) with the database's
-   catalog: columns, types, nullability, text's collation and primary keys;
+   catalog: columns, types, nullability, text's collation, primary keys, and declared secondary
+   and unique indexes;
 3. compares the sequence its ids come from, if it declares one (`Postgres.Sql.Sequence`), with
    the catalog: it is there, its increment is its block, and it does not cycle.
 

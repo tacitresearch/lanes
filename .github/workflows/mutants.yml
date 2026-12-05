@@ -5,7 +5,7 @@ name: Mutants
 # `mutants` (again on each push to it).
 #
 # Nightly and by hand, never on a pull request, the same shards also run the mutants against
-# theorems (rule 5.10 of AGENTS.md; `scripts/mutants.py --generated`), each for at most
+# theorems (`scripts/mutants.py --generated`), each for at most
 # `generated-minutes`. `theorems-report` prints the mutants no proof and no test noticed, with
 # the claims that rest on their files. It fails when a shard's report is missing or unfinished,
 # when the code as it is does not pass, and on an error of the run (a timeout, a signal, a full

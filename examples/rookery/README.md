@@ -14,7 +14,7 @@ logo and no colour scheme borrowed from anyone.
 ```bash
 cd examples/rookery
 lake build                                      # the application, the proofs and the tests
-lake test                                       # the model checks and the bridge's tests, ~3 s
+lake test                                       # the model checks and the router's tests, ~3 s
 ../../scripts/with-postgres lake test           # and rookery over HTTP on a PostgreSQL made for it
 PGHOST=... PGUSER=... PGDATABASE=... lake exe rookery 8080 rookery.secrets   # serves http://127.0.0.1:8080
 ```
@@ -55,7 +55,7 @@ acted on is refused (`409`).
   (`Auth.Password.verify`).
 - `Rookery/Serve.lean`: serves `Web.router` on the store `Main.lean` chose (`Http.start`,
   `Http.App.router`), with per-route `EdgeRoute`s for `POST /signup` and `POST /login` (reading the
-  stored hash and running Argon2id in the offload pool). This file only performs (rule 3.9). The
+  stored hash and running Argon2id in the offload pool). This file only performs. The
   log-in's transaction aborts when the hash stored by then is another than the one its password was
   checked against, and the log-in is answered `503`.
 - `migrations/`: the tables, in SQL.
@@ -77,7 +77,7 @@ every run: with lost `COMMIT`s, failures, retries, calls taking effect late, and
 | --- | --- |
 | A request changes only the rows of the account it is made as: a row of `members`, `windows` or the failed log-ins not keyed by its name, a post or a follow not keyed first by it, and an API change not of it, are there after the transaction exactly when they were before. So only a post's author deletes it | `others_kept` |
 | No window holds more than `maxPerWindow` posts, and no account more than `maxFailures` failed log-ins, an account with that many being locked, in every database the store may hold | `bounded_always` |
-| A response names the account the request was made as, the only one the bridge signs a session or a token for; no reply carries a password, a hash or another account's name (`Reply` holds none) | `handler_name` |
+| A response names the account the request was made as, the only one the router signs a session or a token for; no reply carries a password, a hash or another account's name (`Reply` holds none) | `handler_name` |
 | An API change sent again with its `seq`, while its key is stored, writes nothing | `api_again` |
 | A log-in's transaction commits only where the hash it reads for the member is the one the password was checked against | `logIn_against` |
 
@@ -166,10 +166,11 @@ lock that five wrong passwords close and time lifts.
 
 ## The web front and the API
 
-Pages are server-rendered with the template syntax and htmx; the home page's timeline is a live
-route (`GET /timeline/live`, `docs/LIVE.md`): the page's `data-lanes-live` element shows it, and
-fetches it again when a commit touches what it read, a post, a delete, a follow or an unfollow
-of an account it shows, or its own session. Its tokens are signed with the site's keys. Bots use `/api/post`, `/api/delete`, `/api/follow`, `/api/unfollow` (JSON bodies with
+Pages are server-rendered with the template syntax (`Lanes.Html`); the home page's timeline is a
+live route (`GET /timeline/live`, `docs/LIVE.md`): the page's `data-lanes-live` element shows it,
+and fetches it again when a commit touches what it read, a post, a delete, a follow or an unfollow
+of an account it shows, or its own session. Its tokens are encrypted and authenticated with the
+site's keys. Bots use `/api/post`, `/api/delete`, `/api/follow`, `/api/unfollow` (JSON bodies with
 `seq`), `/api/timeline` and `/api/u/<name>`, with `Authorization: Bearer <token>`.
 
 - Passwords: a PHC string of Argon2id with a random salt, checked against the stored one by
@@ -206,12 +207,9 @@ of an account it shows, or its own session. Its tokens are signed with the site'
 What rookery needed from Lanes and did not find, or found clumsy. Workarounds are in this
 package.
 
-1. **A transaction's proof follows its code.** `run_good` walks every transaction operation by
-   operation with a tactic of this package (`txn_good`); a library tactic for `Txn.All` would
-   serve every application.
-2. **A row written from one read must restate its key.** `{ m with name := n, … }`: the proof
+1. **A row written from one read must restate its key.** `{ m with name := n, … }`: the proof
    that a write is under the account's key is per operation, and cannot know that `m` was read
    under `n`.
-3. **`<style>` is refused in a template**, so the style sheet is served as a static asset
+2. **`<style>` is refused in a template**, so the style sheet is served as a static asset
    (`Endpoint.static`).
-4. **The origin of the pages** must be configured (`ROOKERY_ORIGIN`).
+3. **The origin of the pages** must be configured (`ROOKERY_ORIGIN`).

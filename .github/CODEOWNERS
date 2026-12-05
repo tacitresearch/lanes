@@ -16,15 +16,12 @@
 /Lanes/Web/Html/Syntax.lean         @nathanrs
 /Lanes/Lib/Crypto/Native.lean       @nathanrs
 /Lanes/Lib/Crypto/Verify.lean       @nathanrs
+/Lanes/Lib/Crypto/Aead.lean         @nathanrs
 
-# Specs: the applications' (`Spec.lean`), the wire format's
-# (`WireSpec.lean`), the models of what the outside may do (`Lanes/Outside/`, the typed store's,
-# the services' and a shared cache's), which proofs about data rest on, and the
-# behaviours, whose specs sit with them.
+# Specs: the applications' (`Spec.lean`), the wire format's (`WireSpec.lean`), and the models of
+# what the outside may do (`Lanes/Outside/`, the typed store's, and the services'), which proofs
+# about data rest on.
 **/*Spec.lean     @nathanrs
 /Lanes/Outside/   @nathanrs
 /Lanes/Db/Model.lean                  @nathanrs
 /Lanes/Services/**/*Model.lean        @nathanrs
-/Lanes/Services/Stripe/Payments.lean  @nathanrs
-/Lanes/Web/Http/SharedCache.lean      @nathanrs
-**/Behaviours/    @nathanrs

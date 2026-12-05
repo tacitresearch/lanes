@@ -9,8 +9,6 @@ README that names its client, its model and its oracle, and says which of two it
   emulator (`oracles/README.md`). A service is checked when an application's proof depends on
   how it behaves.
 - **client only**: a client with tests, and no model of its own.
-- **types only**: a vendor's types and their encodings, before its client. It may still be paired with a
-  shape of the core when an application needs it.
 
 | Service | What it is | Status |
 | --- | --- | --- |
