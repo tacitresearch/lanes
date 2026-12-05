@@ -193,9 +193,11 @@ lake exe lanes lint
 
 `lake update` fetches the full package — including `docs/APP_LAYOUT.md`, `AGENTS.md`, and
 `examples/` — into `.lake/packages/lanes/`, so both people and coding agents have the layout,
-rules, and `lake exe lanes lint` available immediately. The first build compiles Lanes from source
-(~10 minutes on 4 cores; incremental builds take seconds, and Lake's local artifact cache shares
-outputs across projects on the same machine).
+rules, and `lake exe lanes lint` available immediately. Tagged releases ship prebuilt Lake build
+archives (Linux, macOS, and Windows) that Lake downloads automatically; on untagged commits (or
+platforms without a prebuilt archive), the first build compiles Lanes from source (~10 minutes on
+4 cores; incremental builds take seconds, and Lake's local artifact cache shares outputs across
+projects on the same machine).
 
 To scaffold a full starter app with `App` / `Proofs` / `Test` libraries, migrations, and a
 Dockerfile directly from the dependency, run `lake exe lanes new my-app --dir ../my-app`.

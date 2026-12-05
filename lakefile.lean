@@ -16,6 +16,8 @@ package lanes where
   -- The outputs are also hard-linked into `.lake/build`, where `lake exe`, `lanes lint`,
   -- `docs/api`, CI's caches and the scripts read them.
   restoreAllArtifacts := true
+  preferReleaseBuild := true
+  releaseRepo := "https://github.com/tacitresearch/lanes"
   -- No remote cache yet (#98). It goes here: `downloadCacheService := "<name>"`, with a
   -- `cache_service <name> := …` declared below the package.
 

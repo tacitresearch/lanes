@@ -53,5 +53,11 @@ module without that line is stable. `lanes lint` does not check this yet.
    (`git tag -s vX.Y.Z -m "Lanes X.Y.Z"`) or annotated (`git tag -a`), and push the tag.
 5. Make a GitHub Release from the tag with those notes:
    `gh release create vX.Y.Z --verify-tag --title "Lanes X.Y.Z" --notes-file <notes>`.
-6. Within a day, check that Reservoir lists `X.Y.Z` and that its build of it passed; if not,
+6. Check that `.github/workflows/release.yml` succeeds on all three platforms (Linux, macOS,
+   Windows): publishing the GitHub Release triggers it to build the public libraries and `lanes`
+   CLI and upload platform-specific Lake build archives (`lanes-<target>.tar.gz`) via
+   `lake upload`. With `preferReleaseBuild := true` in `lakefile.lean`, downstream apps requiring
+   the release tag download the matching archive automatically (re-run the workflow via
+   `workflow_dispatch` with the tag if an upload fails).
+7. Within a day, check that Reservoir lists `X.Y.Z` and that its build of it passed; if not,
    find out why before announcing the release.
