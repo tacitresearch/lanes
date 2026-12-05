@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Std
+public import Lanes.Lib.Net.Ip
 public import Lanes.Lib.Net.Percent
 public import Lanes.Web.Http.Multipart
 
@@ -25,6 +26,16 @@ body on the wire) and refuses unknown methods with `501`. -/
 inductive Method where
   | get | head | post | put | patch | delete | options
   deriving DecidableEq, Repr, Hashable
+
+/-- Uppercase wire spelling of an HTTP method (`GET`, `POST`, ...). -/
+def Method.wireName : Method → String
+  | .get => "GET"
+  | .head => "HEAD"
+  | .post => "POST"
+  | .put => "PUT"
+  | .patch => "PATCH"
+  | .delete => "DELETE"
+  | .options => "OPTIONS"
 
 /-- Bodies print as text when they are UTF-8 and as a byte count otherwise. Low priority, so a
 `Repr ByteArray` instance from elsewhere wins. -/
@@ -47,6 +58,12 @@ structure Request where
   /-- When the server read the request, on the wall clock. A request that streams has the time
   of each piece and of each pull. `Http.RouterLoopback` gives its own time. -/
   arrived_ms : Nat := 0
+  /-- Direct TCP peer address of the incoming connection, if known. Never populated from
+  `X-Forwarded-For`; resolve client IPs through `TrustedProxyConfig.resolveClient`. -/
+  peerAddr : Option Ip.Addr := none
+  /-- Pre-parsed `multipart/form-data` parts, populated once by `Request.parseMultipart` so CSRF
+  checks and repeated `field?`/`file?` lookups avoid re-parsing the body. -/
+  parsedMultipart : Option (List Multipart.Part) := none
   deriving DecidableEq, Repr, Hashable
 
 /-- A response as data, which the server writes. -/
@@ -163,27 +180,75 @@ def parts (r : Request) (limits : Multipart.Limits := {}) :
   | some b => Multipart.parse limits b r.body
   | none => .error .malformed
 
+/-- Parse a `multipart/form-data` request body once into `r.parsedMultipart`. Non-multipart
+requests and requests already parsed are returned unchanged. -/
+def parseMultipart (r : Request) (limits : Multipart.Limits := {}) : Request :=
+  match r.parsedMultipart with
+  | some _ => r
+  | none =>
+    match r.boundary? with
+    | none => r
+    | some b =>
+      match Multipart.parse limits b r.body with
+      | .ok ps => { r with parsedMultipart := some ps }
+      | .error _ => r
+
 /-- The text fields of a form: of a `multipart/form-data` body, its parts that are no file
-(`Multipart.fields`); of any other, `application/x-www-form-urlencoded` (`parseForm`). -/
+(`Multipart.fields`); of any other, `application/x-www-form-urlencoded` (`parseForm`).
+Uses `r.parsedMultipart` when already populated by `parseMultipart`. -/
 def form (r : Request) : List (String × String) :=
   match r.boundary? with
   | some _ =>
-    match r.parts with
-    | .ok parts => Multipart.fields parts
-    | .error _ => []
+    match r.parsedMultipart with
+    | some ps => Multipart.fields ps
+    | none =>
+      match r.parts with
+      | .ok ps => Multipart.fields ps
+      | .error _ => []
   | none =>
     match r.text? with
     | some s => parseForm s
     | none => []
 
-/-- The file a `multipart/form-data` form sent under `name`. -/
+/-- The file a `multipart/form-data` form sent under `name`. Uses `r.parsedMultipart` when
+already populated by `parseMultipart`. -/
 def file? (r : Request) (name : String) : Option Multipart.Part :=
-  match r.parts with
-  | .ok parts => Multipart.file? parts name
-  | .error _ => none
+  match r.parsedMultipart with
+  | some ps => Multipart.file? ps name
+  | none =>
+    match r.parts with
+    | .ok ps => Multipart.file? ps name
+    | .error _ => none
 
 def field? (r : Request) (key : String) : Option String :=
   (r.form.find? (·.1 == key)).map (·.2)
+
+theorem form_parseMultipart {r : Request} {limits : Multipart.Limits} {ps : List Multipart.Part}
+    (hnone : r.parsedMultipart = none) (hparts : r.parts limits = .ok ps) :
+    (r.parseMultipart limits).form = Multipart.fields ps := by
+  unfold parts at hparts
+  cases hb : r.boundary? with
+  | none => simp [hb] at hparts
+  | some b =>
+    simp only [hb] at hparts
+    have hpm : r.parseMultipart limits = { r with parsedMultipart := some ps } := by
+      simp [parseMultipart, hnone, hb, hparts]
+    have hb' : ({ r with parsedMultipart := some ps } : Request).boundary? = some b := hb
+    rw [hpm]
+    simp [form, hb']
+
+theorem file?_parseMultipart {r : Request} {limits : Multipart.Limits} {ps : List Multipart.Part}
+    (hnone : r.parsedMultipart = none) (hparts : r.parts limits = .ok ps) (name : String) :
+    (r.parseMultipart limits).file? name = Multipart.file? ps name := by
+  unfold parts at hparts
+  cases hb : r.boundary? with
+  | none => simp [hb] at hparts
+  | some b =>
+    simp only [hb] at hparts
+    have hpm : r.parseMultipart limits = { r with parsedMultipart := some ps } := by
+      simp [parseMultipart, hnone, hb, hparts]
+    rw [hpm]
+    simp [file?]
 
 private theorem find?_lookup (pairs : List (String × String)) (key : String) :
     (pairs.find? (·.1 == key)).map (·.2) = pairs.lookup key := by

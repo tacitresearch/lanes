@@ -182,4 +182,38 @@ theorem handle_none_of_disjoint {α γ β : Type} {r₁ : Route α} {r₂ : Rout
 
 end Route
 
+namespace RoutePath
+
+/-- The server reads a `RoutePath`'s link (exact, catch-all, or prefixed) as the path it printed,
+with no query. -/
+theorem link_target (rp : RoutePath α) (a : α) :
+    Request.target? (rp.link a).toList = .ok (rp.print a, []) := by
+  have hpath : rp.print a ≠ [""] := fun h =>
+    (rp.clean a "" (by simp [h])).1 rfl
+  have := Request.target?_target { method := .get, path := rp.print a } hpath
+  simpa [Request.target, link] using this
+
+end RoutePath
+
+namespace TypedRoute
+
+/-- The server reads a `TypedRoute`'s link (exact, catch-all, or mounted `.under`) as the path
+it printed, with no query. -/
+theorem link_target {α β : Type} (r : TypedRoute α β) (a : α) :
+    Request.target? (r.link a).toList = .ok (r.path.print a, []) :=
+  r.path.link_target a
+
+/-- A request for a `TypedRoute`'s link, with the route's method, matches back to `a`. -/
+theorem match?_target {α β : Type} (r : TypedRoute α β) (a : α) {request : Request}
+    (hmethod : request.method = r.method)
+    (htarget : Request.target? (r.link a).toList = .ok (request.path, request.query)) :
+    r.match? request = some (a, r.query.parse request.query) := by
+  rw [link_target] at htarget
+  have hpath : request.path = r.path.print a := by
+    simp only [Except.ok.injEq, Prod.mk.injEq] at htarget
+    exact htarget.1.symm
+  exact match?_link r a request hmethod hpath
+
+end TypedRoute
+
 end Lanes.Http
