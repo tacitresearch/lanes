@@ -226,7 +226,8 @@ def serving {S : Type} [WebStore S] (label : String) (store : S) (settle_ms : Na
     let stopListening ← IO.mkRef (pure ())
     let keys : Auth.Keys := { current := ⟨0, Hmac.Key.of key⟩ }
     let opts : Live.Options := { keys := [⟨0, Hmac.Key.of key⟩], cfg := { conns_max := 1 }, inbox_max := 1 }
-    let r : Live.Runner := { inbox, streams, newConns, nextConn, stopping, stopListening, opts, keys }
+    let onWake ← IO.mkRef (none : Option (ReqId → BaseIO Unit))
+    let r : Live.Runner := { inbox, streams, newConns, nextConn, stopping, stopListening, onWake, opts, keys }
     let now_s := (← Clock.wallMs) / 1000
     let w : Live.Watch := { route := "/notes/1", version := Version.ofCount 1, spans := [.key "notes" [.int 1]] }
     let tok := (w.token keys (now_s + 60) "").getD ""

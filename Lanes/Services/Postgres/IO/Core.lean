@@ -683,6 +683,24 @@ private def releaseResolver (pool : Pool) (name : String) (r : SharedResolver) :
   if last then
     r.done.set true
 
+/-- Cancel an in-flight call (`reqId`) on Gate `504` timeout: drop queued retries and expire any
+pool waiter waiting for a connection on behalf of `reqId` (#323). -/
+def Core.cancel {Q A : Type} (core : Core Q A) (reqId : ReqId) : BaseIO Unit := do
+  core.retries.modify fun retries => retries.filter fun (_, item) =>
+    match item with
+    | .start c _ | .draw c _ | .undrawn c _ | .result c _ _ => c.id != reqId
+    | .attempt job | .ended job _ => job.call.id != reqId
+    | .pool _ => true
+  let waiting := (← core.clients.get).fold (init := ([] : List Nat)) fun acc client (want, _) =>
+    let matchesReq := match want with
+      | .ids c _ => c.id == reqId
+      | .attempt job _ _ => job.call.id == reqId
+      | .prune => false
+    if matchesReq then client :: acc else acc
+  for client in waiting do
+    core.push (.pool (.expire client))
+  unless waiting.isEmpty do core.drain
+
 /-- The store on a core's loop, its connections to `target`: what `Http.Cores.serveDispatch` gives each
 core. With TLS the certificates to trust are read here, once, and a name is looked up off the
 loop, every `Client.Config.resolve_ms`, sharing one resolver thread across all cores. -/
@@ -708,6 +726,7 @@ def Driver.backend {Q A : Type} (st : Driver Q A) (target : Target) : Cores.Back
     return {
       call := core.call
       watch := some core.watch
+      cancel := core.cancel
       ready := fun socket flags => do
         core.ready socket flags
         core.drain

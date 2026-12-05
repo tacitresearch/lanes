@@ -54,6 +54,14 @@ opaque pin (index : UInt32) : BaseIO Bool
 @[extern "lanes_loop_listen"]
 opaque listen (ipv4 : UInt32) (port : UInt16) (backlog : UInt32) : BaseIO UInt32
 
+/-- Whether this platform supports `SO_REUSEPORT` (true on Linux/macOS/BSD, false on Windows). -/
+@[extern "lanes_loop_supports_reuseport"]
+opaque supportsReusePort : BaseIO Bool
+
+/-- A listening IPv4 socket with `SO_REUSEPORT`; returns `failed` on platforms without it. -/
+@[extern "lanes_loop_listen_reuseport"]
+opaque listenReusePort (ipv4 : UInt32) (port : UInt16) (backlog : UInt32) : BaseIO UInt32
+
 /-- A listening socket on a 4-byte IPv4 or 16-byte IPv6 address (dual-stack on IPv6). -/
 @[extern "lanes_loop_listen_addr"]
 opaque listenAddr (address : @& ByteArray) (port : UInt16) (backlog : UInt32) : BaseIO UInt32

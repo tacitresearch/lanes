@@ -253,21 +253,51 @@ theorem Carries.frames {cap : Nat} (hlt : cap < 2 ^ 63) {op : Opcode} {payload b
     exact (Frames.single rfl ⟨by show first.size ≤ min cap cap; omega,
       by show first.size < 2 ^ 63; omega, fun h => by simp_all⟩).append (ih rfl)
 
+private theorem fragmentsGo_acc (step : Nat) (hstep : 0 < step) (payload : ByteArray) (pos : Nat)
+    (op : Opcode) (acc : ByteArray) :
+    fragmentsGo step hstep payload pos op acc = acc ++ fragmentsGo step hstep payload pos op .empty := by
+  conv => lhs; rw [fragmentsGo]
+  conv => rhs; rw [fragmentsGo]
+  split
+  · simp
+  · dsimp only
+    rw [fragmentsGo_acc step hstep payload (pos + step) .continuation (acc ++ _)]
+    rw [fragmentsGo_acc step hstep payload (pos + step) .continuation (.empty ++ _)]
+    simp [ByteArray.append_assoc]
+termination_by payload.size - pos
+decreasing_by all_goals omega
+
+private theorem fragmentsGo_carries {cap : Nat} (hcap : 0 < cap) (payload : ByteArray) (pos : Nat)
+    (op : Opcode) :
+    Carries cap op (payload.extract pos payload.size)
+      (fragmentsGo cap hcap payload pos op .empty) := by
+  rw [fragmentsGo]
+  split
+  · rename_i hle
+    simp only [ByteArray.empty_append]
+    exact .last (by simp only [ByteArray.size_extract]; omega)
+  · rename_i hgt
+    dsimp only
+    rw [fragmentsGo_acc cap hcap payload (pos + cap) .continuation]
+    simp only [ByteArray.empty_append]
+    have hrest := fragmentsGo_carries hcap payload (pos + cap) .continuation
+    have hstep := Carries.more (op := op) (first := payload.extract pos (pos + cap))
+      (by simp only [ByteArray.size_extract]; omega) hrest
+    rwa [ByteArray.extract_append_extract, Nat.min_eq_left (by omega),
+      Nat.max_eq_right (by omega)] at hstep
+termination_by payload.size - pos
+decreasing_by omega
+
 /-- `fragments` writes the whole message, in order. -/
 theorem fragments_carries {cap : Nat} (hcap : 0 < cap) (op : Opcode) (payload : ByteArray) :
     Carries cap op payload (fragments cap op payload) := by
-  rw [fragments]
+  unfold fragments
+  have hm : max 1 cap = cap := by omega
+  simp only [hm]
   split
   · exact .last (by omega)
-  · have hm : max 1 cap = cap := by omega
-    have := Carries.more (op := op) (first := payload.extract 0 cap)
-      (by simp only [ByteArray.size_extract]; omega)
-      (fragments_carries hcap .continuation (payload.extract cap payload.size))
-    rw [hm]
-    rwa [ByteArray.extract_append_extract, Nat.min_eq_left (Nat.zero_le _),
-      Nat.max_eq_right (by omega), ByteArray.extract_zero_size] at this
-termination_by payload.size
-decreasing_by simp only [ByteArray.size_extract]; omega
+  · have h := fragmentsGo_carries hcap payload 0 op
+    rwa [ByteArray.extract_zero_size] at h
 
 /-- A message as `fragments` writes it is frames, each at most `cap` bytes. -/
 theorem fragments_frames {cap : Nat} (h125 : 125 ≤ cap) (hlt : cap < 2 ^ 63) (op : Opcode)
@@ -309,7 +339,8 @@ theorem sendMessage_inv {s : Session} (h : Inv cfg s) (m : Message) :
   unfold sendMessage
   split
   · exact h
-  · split
+  · dsimp only
+    split
     · cases m <;> exact h.append (fragments_frames (cap_ge cfg) (cap_lt cfg) _ rfl _)
     · exact failWith_inv Frames.empty _
 
@@ -355,6 +386,17 @@ theorem pushed_inv {s : Session} (h : Inv cfg s) (r : Http.Response) : Inv cfg (
   · exact closeWith_inv h _ _
   · exact closeWith_inv h _ _
 
+theorem pushTyped_inv {s : Session} (h : Inv cfg s) (p : Http.Upgrade.Push) :
+    Inv cfg (pushTyped cfg now p s) := by
+  cases p with
+  | text t => exact sendMessage_inv h (.text t)
+  | binary b => exact sendMessage_inv h (.binary b)
+  | close code reason =>
+    simp only [pushTyped]
+    split
+    · exact closeWith_inv h _ _
+    · exact closeWith_inv h _ _
+
 theorem tick_inv {s : Session} (h : Inv cfg s) : Inv cfg (tick cfg now s) := by
   unfold tick
   repeat' split
@@ -365,6 +407,11 @@ theorem tick_inv {s : Session} (h : Inv cfg s) : Inv cfg (tick cfg now s) := by
 
 theorem offer_outbox (s : Session) : (offer now s).1.outbox = s.outbox := by
   unfold offer
+  repeat' split
+  all_goals rfl
+
+theorem offerTyped_outbox (s : Session) : (offerTyped now s).1.outbox = s.outbox := by
+  unfold offerTyped
   repeat' split
   all_goals rfl
 
@@ -407,6 +454,21 @@ theorem advance_writes {s : Session} (h : Inv cfg s) :
   · exact absurd hb (hoff b)
   · exact h2 b hb
 
+theorem advanceTyped_writes {s : Session} (h : Inv cfg s) :
+    Inv cfg (advanceTyped now s).1 ∧ ∀ b, .write b ∈ (advanceTyped now s).2 → Frames cfg.cap b := by
+  have ho : Inv cfg (offerTyped now s).1 := by unfold Inv; rw [offerTyped_outbox]; exact h
+  have hoff : ∀ b, Http.Upgrade.Action.write b ∉ (offerTyped now s).2 := by
+    intro b hb
+    unfold offerTyped at hb
+    repeat' split at hb
+    all_goals simp at hb
+  obtain ⟨h1, h2⟩ := flush_writes ho
+  refine ⟨h1, fun b hb => ?_⟩
+  simp only [advanceTyped, List.mem_append] at hb
+  rcases hb with hb | hb
+  · exact absurd hb (hoff b)
+  · exact h2 b hb
+
 /-- Every write of the session but the answer to the head is frames a client reads back, and
 what waits to be written stays so. -/
 theorem step_writes {s : Session} (h : Inv cfg s) (e : Http.Upgrade.Event) :
@@ -436,6 +498,37 @@ theorem step_writes {s : Session} (h : Inv cfg s) (e : Http.Upgrade.Event) :
   | stop => exact lift (closeWith_inv (s := { s with stopping := true }) h _ _)
   | answered index r => exact lift (answered_inv h index r)
   | pushed r => exact lift (pushed_inv h r)
+  | push p => exact lift (pushTyped_inv h p)
+
+/-- Typed session step writes only valid unmasked frames (or the `101` handshake). -/
+theorem stepTyped_writes {s : Session} (h : Inv cfg s) (e : Http.Upgrade.Event) :
+    Inv cfg (stepTyped cfg now s e).1
+      ∧ ∀ b, .write b ∈ (stepTyped cfg now s e).2 → b = s.hello ∨ Frames cfg.cap b := by
+  have lift : ∀ {s' : Session}, Inv cfg s' → Inv cfg (advanceTyped now s').1
+      ∧ ∀ b, .write b ∈ (advanceTyped now s').2 → b = s.hello ∨ Frames cfg.cap b :=
+    fun h' => ⟨(advanceTyped_writes h').1, fun b hb => .inr ((advanceTyped_writes h').2 b hb)⟩
+  cases e with
+  | attached rest =>
+    simp only [stepTyped]
+    split
+    · exact ⟨h, by simp⟩
+    · have hr : Inv cfg (receive cfg now rest { s with attached := true, heard_ms := now, writing := true }) :=
+        receive_inv (s := { s with attached := true, heard_ms := now, writing := true }) h rest
+      obtain ⟨h1, h2⟩ := advanceTyped_writes (now := now) hr
+      refine ⟨h1, fun b hb => ?_⟩
+      simp only [List.mem_cons, Http.Upgrade.Action.write.injEq] at hb
+      rcases hb with rfl | hb
+      · exact .inl rfl
+      · exact .inr (h2 b hb)
+  | received bytes => exact lift (receive_inv h bytes)
+  | ended => exact lift h
+  | broken => exact lift h
+  | sent => exact lift h
+  | tick => exact lift (tick_inv h)
+  | stop => exact lift (closeWith_inv (s := { s with stopping := true }) h _ _)
+  | answered index r => exact lift (answered_inv h index r)
+  | pushed r => exact lift (pushed_inv h r)
+  | push p => exact lift (pushTyped_inv h p)
 
 /-! ### What the system sends is written -/
 
@@ -531,7 +624,8 @@ theorem sendMessage_keeps (s : Session) (m : Message) : Keeps s (sendMessage cfg
   unfold sendMessage
   split
   · exact ⟨rfl, rfl⟩
-  · split
+  · dsimp only
+    split
     · exact ⟨rfl, rfl⟩
     · exact failWith_keeps { s with outbox := .empty } _
 
@@ -567,6 +661,16 @@ theorem pushed_keeps (s : Session) (r : Http.Response) : Keeps s (pushed cfg now
   · exact sendMessage_keeps _ _
   · exact closeWith_keeps _ _ _
   · exact closeWith_keeps _ _ _
+
+theorem pushTyped_keeps (s : Session) (p : Http.Upgrade.Push) : Keeps s (pushTyped cfg now p s) := by
+  cases p with
+  | text t => exact sendMessage_keeps _ (.text t)
+  | binary b => exact sendMessage_keeps _ (.binary b)
+  | close code reason =>
+    simp only [pushTyped]
+    split
+    · exact closeWith_keeps _ _ _
+    · exact closeWith_keeps _ _ _
 
 theorem offer_submits (s : Session) : ((offer now s).2.filter isSubmit).length ≤ 1 := by
   unfold offer
@@ -623,6 +727,7 @@ theorem step_withSystem {s : Session} (h : s.withSystem = true) (e : Http.Upgrad
   | tick => exact go _ (tick_keeps _)
   | stop => exact go _ (closeWith_keeps { s with stopping := true } _ _)
   | pushed r => exact go _ (pushed_keeps _ _)
+  | push p => exact go _ (pushTyped_keeps _ _)
   | answered index r =>
     apply go
     have hne := he index r rfl
@@ -700,7 +805,8 @@ private theorem sendMessage_outboxBounded {cfg : Config} {s : Session} (h : Outb
   unfold sendMessage
   split
   · exact h
-  · split
+  · dsimp only
+    split
     · next hfit =>
       refine ⟨fun _ => ?_, ?_⟩
       · simp only [ByteArray.size_append]; exact hfit
@@ -758,6 +864,17 @@ private theorem pushed_outboxBounded {cfg : Config} {s : Session} (h : OutboxBou
   · exact sendMessage_outboxBounded h _
   · exact closeWith_outboxBounded h now _ _
   · exact closeWith_outboxBounded h now _ _
+
+private theorem pushTyped_outboxBounded {cfg : Config} {s : Session} (h : OutboxBounded cfg s)
+    (now : Nat) (p : Http.Upgrade.Push) : OutboxBounded cfg (pushTyped cfg now p s) := by
+  cases p with
+  | text t => exact sendMessage_outboxBounded h (.text t)
+  | binary b => exact sendMessage_outboxBounded h (.binary b)
+  | close code reason =>
+    simp only [pushTyped]
+    split
+    · exact closeWith_outboxBounded h now _ _
+    · exact closeWith_outboxBounded h now _ _
 
 private theorem tick_outboxBounded {cfg : Config} {s : Session} (h : OutboxBounded cfg s)
     (now : Nat) : OutboxBounded cfg (tick cfg now s) := by
@@ -840,6 +957,7 @@ theorem step_outboxBounded (cfg : Config) {s : Session} (h : OutboxBounded cfg s
     exact (advance_outboxBounded (closeWith_outboxBounded (s := { s with stopping := true }) h now goingAway "") now).1
   | answered index r => exact (advance_outboxBounded (answered_outboxBounded h now index r) now).1
   | pushed r => exact (advance_outboxBounded (pushed_outboxBounded h now r) now).1
+  | push p => exact (advance_outboxBounded (pushTyped_outboxBounded h now p) now).1
 
 /-- Every write action emitted after the `101` handshake carries at most `cfg.outbox_max + 127`
 bytes. -/
@@ -876,6 +994,7 @@ theorem step_write_bounded (cfg : Config) {s : Session} (h : OutboxBounded cfg s
     exact (advance_outboxBounded (closeWith_outboxBounded (s := { s with stopping := true }) h now goingAway "") now).2 bs hw
   | answered index r => right; exact (advance_outboxBounded (answered_outboxBounded h now index r) now).2 bs hw
   | pushed r => right; exact (advance_outboxBounded (pushed_outboxBounded h now r) now).2 bs hw
+  | push p => right; exact (advance_outboxBounded (pushTyped_outboxBounded h now p) now).2 bs hw
 
 end Session
 

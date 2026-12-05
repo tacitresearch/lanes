@@ -101,21 +101,30 @@ structure StreamSlot where
   revoked : Bool := false
   handle : Option String := none
   watches : Std.HashMap Nat Nat := {}
+  /-- Owning HTTP stream `headId` on its core loop, used for <1ms push wake-pipe delivery (#647). -/
+  headId : Option ReqId := none
 
-/-- Active streams, POST handle index, and connections awaiting `.gone` delivery to `Db.Live`,
-held in one reference so `active.size + gone.size ≤ conns_max` and handles never leak. -/
+/-- Active streams, POST handle index, HTTP headId reverse index, and connections awaiting `.gone`
+delivery to `Db.Live`, held in one reference so `active.size + gone.size ≤ conns_max` and handles
+never leak. -/
 structure StreamTable where
   active : Std.HashMap Nat StreamSlot := {}
   handles : Std.HashMap String Nat := {}
+  byHead : Std.HashMap ReqId Nat := {}
   gone : Std.HashSet Nat := ∅
 
 def StreamTable.evict (st : StreamTable) (c : Nat) : StreamTable :=
-  let handles' := match st.active.get? c with
-    | some slot => match slot.handle with
-      | some h => st.handles.erase h
-      | none => st.handles
-    | none => st.handles
-  { active := st.active.erase c, handles := handles', gone := st.gone.insert c }
+  let (handles', byHead') := match st.active.get? c with
+    | some slot =>
+      let hs := match slot.handle with
+        | some h => st.handles.erase h
+        | none => st.handles
+      let bh := match slot.headId with
+        | some hid => st.byHead.erase hid
+        | none => st.byHead
+      (hs, bh)
+    | none => (st.handles, st.byHead)
+  { active := st.active.erase c, handles := handles', byHead := byHead', gone := st.gone.insert c }
 
 structure Runner where
   inbox : Std.CloseableChannel In
@@ -126,6 +135,8 @@ structure Runner where
   nextConn : IO.Ref Nat
   stopping : IO.Ref Bool
   stopListening : IO.Ref (BaseIO Unit)
+  /-- Callback waking the core loop that owns `headId` for immediate push-on-notify SSE (#647). -/
+  onWake : IO.Ref (ReqId → BaseIO Unit)
   opts : Options
   keys : Auth.Keys
   /-- Dedicated machine thread handle, joined in `Runner.stop`. -/
@@ -134,6 +145,10 @@ structure Runner where
   timerTask : Option (Task (Except IO.Error Unit)) := none
 
 namespace Runner
+
+/-- Attach the server's core-loop stream waker (`Shared.wakeStream`) for immediate push delivery (#647). -/
+def attachWake (r : Runner) (wake : ReqId → BaseIO Unit) : BaseIO Unit :=
+  r.onWake.set wake
 
 def heapPush (h : Array (Nat × Nat)) (item : Nat × Nat) : Array (Nat × Nat) :=
   siftUp h.size (h.push item) h.size
@@ -182,25 +197,32 @@ def deferGone (r : Runner) (c : Nat) : BaseIO Unit := do
   if ← r.inbox.trySend (.gone c) then
     r.streams.modify fun st => { st with gone := st.gone.erase c }
 
-/-- Keep an output for its stream's next pull; one for a stream let go of is dropped atomically. -/
+/-- Keep an output for its stream and immediately wake the stream's core loop via wake pipe (#647). -/
 def take (r : Runner) (out : Out) : BaseIO Unit := do
   let c := match out with | .changed c _ | .resync c | .refused c _ | .full c => c
-  r.streams.modify fun st =>
+  let wakeId? ← r.streams.modifyGet fun st =>
     match st.active.get? c with
     | some slot =>
-      if slot.revoked then st
-      else { st with active := st.active.insert c { slot with pending := slot.pending.add out } }
-    | none => st
+      if slot.revoked then (none, st)
+      else (slot.headId, { st with active := st.active.insert c { slot with pending := slot.pending.add out } })
+    | none => (none, st)
+  if let some hid := wakeId? then
+    (← r.onWake.get) hid
 
-/-- Immediately mark all active streams belonging to `session` as revoked so their next pull emits
-`expired` and closes cleanly. Returns the number of streams marked revoked. -/
+/-- Immediately mark all active streams belonging to `session` as revoked and wake their core loops
+so they emit `expired` and close immediately. Returns the number of streams marked revoked. -/
 def revokeSession (r : Runner) (session : String) : BaseIO Nat := do
-  r.streams.modifyGet fun st =>
-    let (count, active') := st.active.fold (init := (0, st.active)) fun (n, m) c slot =>
-      if slot.session == session && !slot.revoked then
-        (n + 1, m.insert c { slot with revoked := true, pending := {} })
-      else (n, m)
-    (count, { st with active := active' })
+  let (count, toWake) ← r.streams.modifyGet fun st =>
+    let (count, wakeIds, active') := st.active.fold (init := (0, (#[] : Array ReqId), st.active))
+      fun (n, ws, m) c slot =>
+        if slot.session == session && !slot.revoked then
+          let ws' := match slot.headId with | some hid => ws.push hid | none => ws
+          (n + 1, ws', m.insert c { slot with revoked := true, pending := {} })
+        else (n, ws, m)
+    ((count, wakeIds), { st with active := active' })
+  let wake ← r.onWake.get
+  for hid in toWake do wake hid
+  return count
 
 /-- Compute the earliest expiry timestamp across a watch map, or `fallback` if empty. -/
 def minExpiry (ws : Std.HashMap Nat Nat) (fallback : Nat) : Nat :=
@@ -217,14 +239,32 @@ def start (opts : Options) (keys : Auth.Keys) (announcements : Announcements) : 
   let inbox ← Std.CloseableChannel.new (some (max 1 opts.inbox_max))
   let r : Runner := { inbox, streams := ← IO.mkRef {}, newConns := ← IO.mkRef {}
                       nextConn := ← IO.mkRef ((← Random.randomNat 4) + 1)
-                      stopping := ← IO.mkRef false, stopListening := ← IO.mkRef (pure ()), opts, keys }
+                      stopping := ← IO.mkRef false, stopListening := ← IO.mkRef (pure ())
+                      onWake := ← IO.mkRef (fun _ => pure ()), opts, keys }
   let machine : IO Unit := do
     let mut s : IndexedState := {}
     repeat
       let some x ← inbox.sync.recv | break
-      let (s', outs) := Db.Live.Indexed.step opts.cfg indexSpec s x
-      s := s'
-      for o in outs do r.take o
+      let (s1, outs1) := Db.Live.Indexed.step opts.cfg indexSpec s x
+      s := s1
+      for o in outs1 do r.take o
+      -- On commit/loss, coalesce any immediately queued burst and flush `.tick` immediately so
+      -- dirty watches push via core wake pipes in <1ms instead of waiting for `tick_ms` (#647).
+      let needsFlush := match x with
+        | .commit .. | .lost _ => !s.dirtySet.isEmpty || s.lost
+        | .opened _ | .watch .. | .unwatch .. | .gone _ | .tick | .recheck => false
+      if needsFlush then
+        for _ in [0:64] do
+          match ← inbox.tryRecv with
+          | some more =>
+            let (s', outs') := Db.Live.Indexed.step opts.cfg indexSpec s more
+            s := s'
+            for o in outs' do r.take o
+          | none => break
+        if !s.dirtySet.isEmpty || s.lost then
+          let (s2, outs2) := Db.Live.Indexed.step opts.cfg indexSpec s .tick
+          s := s2
+          for o in outs2 do r.take o
   let machineTask ← IO.asTask machine (prio := .dedicated)
   let timer : IO Unit := do
     let mut rechecked_ms ← IO.monoMsNow
@@ -463,7 +503,8 @@ inductive AttachOutcome where
   | denied (c : Nat)
   | ok (c : Nat) (evId : Nat) (count : Nat)
 
-def openedSub (r : Runner) (handle : String) (now_s : Nat) (session : String) : BaseIO Response := do
+def openedSub (r : Runner) (handle : String) (now_s : Nat) (session : String)
+    (headId : Option ReqId := none) : BaseIO Response := do
   let now ← IO.monoMsNow
   let outcome ← r.streams.modifyGet fun st =>
     match st.handles.get? handle with
@@ -477,8 +518,15 @@ def openedSub (r : Runner) (handle : String) (now_s : Nat) (session : String) : 
           (AttachOutcome.denied c, st.evict c)
         else
           let nextEv := slot.lastEvent + 1
-          let slot' := { slot with lastPulled_ms := now, lastEvent := nextEv }
-          (AttachOutcome.ok c nextEv slot.watches.size, { st with active := st.active.insert c slot' })
+          let byHead0 := match slot.headId with
+            | some old => st.byHead.erase old
+            | none => st.byHead
+          let byHead' := match headId with
+            | some hid => byHead0.insert hid c
+            | none => byHead0
+          let slot' := { slot with lastPulled_ms := now, lastEvent := nextEv, headId }
+          (AttachOutcome.ok c nextEv slot.watches.size,
+            { st with active := st.active.insert c slot', byHead := byHead' })
   match outcome with
   | .missing => return event 0 0 "denied" "unknown subscription handle"
   | .revoked c =>
@@ -492,7 +540,8 @@ def openedSub (r : Runner) (handle : String) (now_s : Nat) (session : String) : 
   | .ok c evId count =>
     return event c evId "watching" (toString count)
 
-def openedLegacy (r : Runner) (head : Request) (now_s : Nat) (session : String) : BaseIO Response := do
+def openedLegacy (r : Runner) (head : Request) (now_s : Nat) (session : String)
+    (headId : Option ReqId := none) : BaseIO Response := do
   match tokens head with
   | .error why => return event 0 0 "denied" why
   | .ok ts =>
@@ -506,11 +555,18 @@ def openedLegacy (r : Runner) (head : Request) (now_s : Nat) (session : String) 
     -- Held before the machine hears of it, so that its first outputs are kept, bounded by conns_max.
     let taken ← r.streams.modifyGet fun st =>
       if st.active.size + st.gone.size < r.opts.cfg.conns_max then
-        (true, { st with active := st.active.insert c { lastPulled_ms := now, lastEvent := 1, session, expires_s } })
+        let byHead' := match headId with
+          | some hid => st.byHead.insert hid c
+          | none => st.byHead
+        (true, { st with
+          active := st.active.insert c { lastPulled_ms := now, lastEvent := 1, session, expires_s, headId }
+          byHead := byHead' })
       else (false, st)
     unless taken do return event 0 0 "full" "conns_max"
     unless ← r.inbox.trySend (.opened c) do
-      r.streams.modify fun st => { st with active := st.active.erase c }
+      r.streams.modify fun st =>
+        let byHead' := match headId with | some hid => st.byHead.erase hid | none => st.byHead
+        { st with active := st.active.erase c, byHead := byHead' }
       return event 0 0 "busy" "inbox_max"
     for ((w, _), i) in watches.zipIdx do
       unless ← r.inbox.trySend (.watch c i w.spans w.version) do
@@ -523,14 +579,14 @@ def openedLegacy (r : Runner) (head : Request) (now_s : Nat) (session : String) 
 
 /-- A stream's first pull: attaches to a POST-negotiated subscription handle (`?sub=<handle>`),
 or opens a legacy `?w=…` stream from URL tokens. -/
-def opened (r : Runner) (head : Request) : BaseIO Response := do
+def opened (r : Runner) (head : Request) (headId : Option ReqId := none) : BaseIO Response := do
   let now_s ← match ← Clock.wallMs.toBaseIO with
     | .ok ms => pure (ms / 1000)
     | .error _ => return event 0 0 "denied" "wall clock unavailable"
   let session := r.opts.sessionOf head
   match subHandle? head with
-  | some handle => r.openedSub handle now_s session
-  | none => r.openedLegacy head now_s session
+  | some handle => r.openedSub handle now_s session headId
+  | none => r.openedLegacy head now_s session headId
 
 inductive PullOutcome where
   | finished
@@ -541,7 +597,8 @@ inductive PullOutcome where
 
 /-- A stream's later pull: checks DB-backed session revocation (`expired`), watch token expiry,
 and stateless `sessionOf` identity (`denied`), then delivers pending events or nothing yet. -/
-def pulled (r : Runner) (request : Request) (after : Option String) : BaseIO Response := do
+def pulled (r : Runner) (request : Request) (after : Option String)
+    (headId : Option ReqId := none) : BaseIO Response := do
   match after.bind eventId? with
   | some (c, _) =>
     let now_s? : Option Nat ← match ← Clock.wallMs.toBaseIO with
@@ -562,13 +619,26 @@ def pulled (r : Runner) (request : Request) (after : Option String) : BaseIO Res
           if !validTime || session != slot.session then
             (PullOutcome.denied, st.evict c)
           else
+            let (slotHead, byHead') := match headId with
+              | some hid =>
+                if slot.headId == some hid then (slot.headId, st.byHead)
+                else
+                  let bh0 := match slot.headId with | some old => st.byHead.erase old | none => st.byHead
+                  (some hid, bh0.insert hid c)
+              | none => (slot.headId, st.byHead)
             match slot.pending.next with
             | none =>
-              (PullOutcome.nothing, { st with active := st.active.insert c { slot with lastPulled_ms := now } })
+              (PullOutcome.nothing,
+                { st with
+                  active := st.active.insert c { slot with lastPulled_ms := now, headId := slotHead }
+                  byHead := byHead' })
             | some (e, rest) =>
               let nextEv := slot.lastEvent + 1
               (PullOutcome.emit nextEv e.1 e.2,
-                { st with active := st.active.insert c { slot with lastPulled_ms := now, lastEvent := nextEv, pending := rest } })
+                { st with
+                  active := st.active.insert c { slot with lastPulled_ms := now, lastEvent := nextEv,
+                                                           pending := rest, headId := slotHead }
+                  byHead := byHead' })
     match outcome with
     | .finished => return Response.finished
     | .expired =>
@@ -583,12 +653,38 @@ def pulled (r : Runner) (request : Request) (after : Option String) : BaseIO Res
     | .emit evId name data => return event c evId name data
   | none => return Response.finished
 
-/-- Answer a pull of a live stream (`GET /_lanes/live`): the first opens or attaches it. -/
+/-- Typed live stream pull called directly by `Cores` without colon-header encoding (#647). -/
+def pullTyped (r : Runner) (head : Request) (headId : ReqId) (index : Nat) (after : Option String) :
+    BaseIO (Option Response) := do
+  if head.method != .get || head.path != streamPath then return none
+  if index == 0 then return some (← r.opened head (some headId))
+  else return some (← r.pulled head after (some headId))
+
+/-- Immediate disconnect cleanup when a live SSE client disconnects (`Conn.step .ended`, #647):
+evicts and unwatches legacy `?w=` streams immediately; detaches socket `headId` on POST handles
+so the handle remains valid until explicit `close` or lease expiry. -/
+def disconnect (r : Runner) (headId : ReqId) : BaseIO Unit := do
+  let evicted? ← r.streams.modifyGet fun st =>
+    match st.byHead.get? headId with
+    | none => (none, st)
+    | some c =>
+      match st.active.get? c with
+      | none => (none, { st with byHead := st.byHead.erase headId })
+      | some slot =>
+        match slot.handle with
+        | none => (some c, st.evict c)
+        | some _ =>
+          (none, { st with
+            active := st.active.insert c { slot with headId := none }
+            byHead := st.byHead.erase headId })
+  if let some c := evicted? then
+    r.newConns.modify (·.erase c)
+    r.deferGone c
+
+/-- Legacy pull entry point taking a `Stream.tag`-encoded `Request`. -/
 def pull (r : Runner) (request : Request) : BaseIO (Option Response) := do
   match Stream.msg? request with
-  | some (.pull _ index after) =>
-    if request.method != .get || request.path != streamPath then return none
-    if index == 0 then return some (← r.opened request) else return some (← r.pulled request after)
+  | some (.pull headId index after) => r.pullTyped request headId index after
   | some (.piece ..) | some (.abort _) | none => return none
 
 /-- A route as its client fetches it again: its path and query, percent-encoded. -/

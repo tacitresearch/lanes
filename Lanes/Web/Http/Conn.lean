@@ -747,11 +747,27 @@ def answer (seq : Nat) (r : Response) (c : Conn) : Conn :=
     | some (.switched ..) | none => c
   else c
 
-/-- Consumed bytes are dropped here, when more arrive, so that each byte is copied once. What is
-remembered of the request at `pos` is of positions in the buffer, so it is forgotten with them. -/
+/-- Compact consumed prefix only once `pos * 2 ≥ buffer.size` (amortized O(1)) or when appending
+would exceed `message_max`, avoiding eager compaction of pipelined request tails. -/
 def receive (bytes : ByteArray) (c : Conn) : Conn :=
-  { c with buffer := (if c.pos = 0 then c.buffer else c.buffer.extract c.pos c.buffer.size) ++ bytes
-           pos := 0, seen := if c.pos = 0 then c.seen else .head {} }
+  let compact := c.pos > 0 && (c.pos * 2 ≥ c.buffer.size || c.buffer.size + bytes.size > cfg.limits.message_max)
+  { c with
+    buffer := (if compact then c.buffer.extract c.pos c.buffer.size else c.buffer) ++ bytes
+    pos := if compact then 0 else c.pos
+    seen := if compact then .head {} else c.seen }
+
+/-- Clear poll backoff on the active front stream so the next `tick` immediately pulls ready data. -/
+def wakeStream (c : Conn) : Conn :=
+  match c.slots with
+  | .stream o :: rest =>
+    if o.state == .going then { c with slots := .stream { o with again := none } :: rest } else c
+  | _ => c
+
+/-- Whether an active streamed response is currently at the front of `c.slots`. -/
+def isStreaming (c : Conn) : Bool :=
+  match c.slots with
+  | .stream o :: _ => o.state == .going
+  | _ => false
 
 def expire (now_ms : Nat) (c : Conn) : Conn :=
   match deadline cfg c with
@@ -782,7 +798,7 @@ def step (now_ms : Nat) (c : Conn) (e : Event) : Conn × List Action :=
     | .received bytes =>
       if !c.reading then (c, [])
       else if room cfg c < bytes.size then ({ c with closed := true }, abortInflow c ++ [.close])
-      else advance cfg now_ms (receive bytes c)
+      else advance cfg now_ms (receive cfg bytes c)
     | .ended =>
       let (c', actions) := advance cfg now_ms (quiet c)
       (c', abortInflow c ++ actions)

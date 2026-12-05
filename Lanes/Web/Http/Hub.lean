@@ -29,7 +29,75 @@ structure Config where
   topics_per_sub_max : Nat := 64
   /-- Maximum UTF-8 byte length of a topic name. -/
   topic_bytes_max : Nat := 256
+  /-- Maximum queued messages in any single socket's bounded mailbox before slow-consumer drop. -/
+  mailbox_max : Nat := 256
+  /-- Maximum byte size of a single published or sent message payload. -/
+  message_bytes_max : Nat := 1048576
+  /-- Maximum queued outbound messages waiting for the ordered cross-instance bridge publisher. -/
+  bridge_queue_max : Nat := 4096
   deriving DecidableEq, Repr
+
+/-- Explicit outcome of a hub publish or send (never silent drops). -/
+inductive PublishOutcome where
+  | ok (delivered : Nat)
+  | stopped
+  | unattached
+  | messageTooLarge (bytes : Nat) (limit : Nat)
+  | partialDrop (delivered : Nat) (dropped : Nat) (bridgeDropped : Bool := false)
+  deriving DecidableEq, Repr
+
+def PublishOutcome.succeeded : PublishOutcome → Bool
+  | .ok _ | .partialDrop _ _ _ => true
+  | .stopped | .unattached | .messageTooLarge .. => false
+
+/-- Explicit lifecycle/drop/gap/limit events surfaced by a `Hub` or `Hub.Bridge`. -/
+inductive Event where
+  /-- A slow socket's bounded mailbox overflowed (`mailbox_max`); only that socket was dropped. -/
+  | mailboxFull (socket : Nat) (limit : Nat)
+  /-- A message exceeded `message_bytes_max` or a bridge payload limit. -/
+  | messageTooLarge (topic : String) (bytes : Nat) (limit : Nat)
+  /-- The ordered bridge publish queue overflowed and dropped a message for `topic`. -/
+  | bridgeDropped (topic : String)
+  /-- The cross-instance bridge reported a gap or reconnect where messages may have been missed. -/
+  | bridgeGap (topic : Option String)
+  deriving DecidableEq, Repr
+
+/-- Result of attempting to enqueue one message into a socket's bounded mailbox. -/
+inductive EnqueueResult where
+  | enqueued
+  | full
+  deriving DecidableEq, Repr
+
+/-- Per-socket bounded FIFO mailboxes: each socket has its own queue bounded by `limit`,
+so a slow consumer overflowing its mailbox never drops or delays any other socket's messages. -/
+structure Mailboxes (Id α : Type) [BEq Id] [Hashable Id] where
+  queues : Std.HashMap Id (Array α) := {}
+  overflowed : Std.HashSet Id := ∅
+
+namespace Mailboxes
+
+variable {Id α : Type} [BEq Id] [Hashable Id]
+
+def empty : Mailboxes Id α := {}
+
+/-- Enqueue `msg` into `id`'s mailbox if its size is below `limit`; otherwise mark only `id`
+overflowed and leave every other socket's mailbox untouched. -/
+def push (limit : Nat) (id : Id) (msg : α) (m : Mailboxes Id α) : EnqueueResult × Mailboxes Id α :=
+  let q := m.queues[id]?.getD #[]
+  if q.size < limit then
+    (.enqueued, { m with queues := m.queues.insert id (q.push msg) })
+  else
+    (.full, { m with overflowed := m.overflowed.insert id })
+
+/-- Remove `id`'s mailbox and overflow mark (e.g. on socket close). -/
+def remove (id : Id) (m : Mailboxes Id α) : Mailboxes Id α :=
+  { queues := m.queues.erase id, overflowed := m.overflowed.erase id }
+
+/-- Drain all queued per-socket batches and overflowed socket ids, resetting to empty. -/
+def drain (m : Mailboxes Id α) : List (Id × Array α) × List Id × Mailboxes Id α :=
+  (m.queues.toList, m.overflowed.toList, {})
+
+end Mailboxes
 
 /-- Pure pub/sub membership tables for subscribers of type `Id`. -/
 structure State (Id : Type) [BEq Id] [Hashable Id] where

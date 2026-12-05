@@ -29,6 +29,20 @@ namespace Lanes.Http
 
 namespace Upgrade
 
+/-- Typed push payload delivered from the server to an upgraded protocol (no colon-header encoding). -/
+inductive Push where
+  | text (s : String)
+  | binary (b : ByteArray)
+  | close (code : Nat) (reason : String)
+  deriving DecidableEq, Repr
+
+/-- Typed message delivered from an upgraded protocol to the server (no colon-header encoding). -/
+inductive Incoming where
+  | text (s : String)
+  | binary (b : ByteArray)
+  | closed (code : Nat)
+  deriving DecidableEq, Repr
+
 inductive Event where
   /-- The connection is the protocol's, with the bytes read after the head. -/
   | attached (rest : ByteArray)
@@ -43,16 +57,20 @@ inductive Event where
   | tick
   /-- The server is stopping. -/
   | stop
-  /-- The system's answer to the request `submit` handed it as `index`. -/
+  /-- The system's answer to the request `submit` or `deliver` handed it as `index`. -/
   | answered (index : Nat) (response : Response)
-  /-- An output of the system that answers the id the head entered with. -/
+  /-- Legacy output answering the head id. -/
   | pushed (response : Response)
+  /-- Typed push delivered from the server without colon-header encoding. -/
+  | push (payload : Push)
   deriving Repr
 
 inductive Action where
   | write (bytes : ByteArray)
-  /-- Hand the system a request; its answer is `answered index`. -/
+  /-- Legacy request submission (kept for protocol proofs). -/
   | submit (index : Nat) (request : Request)
+  /-- Typed message delivery to the server without colon-header encoding; answered via `answered index`. -/
+  | deliver (index : Nat) (msg : Incoming)
   /-- Close the socket, once what was written is sent. -/
   | close
   deriving Repr

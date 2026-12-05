@@ -18,9 +18,12 @@ The worker of a jobs table (`Lanes/Db/Worker.lean`) on a store, and an attempt w
 call to another service.
 
 `Worker.start` runs `Worker.step` directly on a bounded channel and performs what it emits: a store
-call goes directly to `calls.call`, and an attempt goes to `perform` on a task of its own, handing
-the answer (or `unknown`) back as `Worker.In.ran`. A clock ticks every `poll_ms` with `Clock.Wall`
-and the worker's salt (8 random bytes drawn at startup).
+call goes directly to `calls.call`, and an attempt goes to `perform` on a tracked task of its own,
+handing the answer (or `unknown`) back as `Worker.In.ran`. A clock ticks every `poll_ms` with
+`Clock.Wall` and the worker's salt (8 random bytes drawn at startup).
+
+`Worker.stop` stops the ticker promptly (interruptible sleep + join), drains and joins every
+in-flight HTTP/DB task, and flushes all buffered `state.answers` to the store before returning.
 
 `Jobs.http` is an attempt through the HTTP client: the run's key (`Run.sentKey`) goes in `header`,
 the same for every attempt of the run.
@@ -57,9 +60,32 @@ open Std Std.Async Lanes.Db.Jobs
 structure Worker {W R : Type} (cfg : Worker.Config R) where
   private inbox : Std.CloseableChannel (Worker.In W R)
   private stopping : IO.Ref Bool
+  private active : IO.Ref (Std.HashMap Nat (AsyncTask Unit))
+  private ticker : Task (Except IO.Error Unit)
   private loop : Task (Except IO.Error Unit)
 
 variable {W R : Type}
+
+private def sleepInterruptible (stopping : IO.Ref Bool) (total_ms : Nat) : BaseIO Unit := do
+  let mut rem := total_ms
+  while rem > 0 do
+    if ← stopping.get then break
+    let step := min rem 25
+    IO.sleep (Http.clampUInt32 step)
+    rem := rem - step
+
+private def flushRemaining {p : Program Req (Ans W)} (cfg : Worker.Config R)
+    (calls : Calls p) (clock : Clock.Wall) (state : Worker.State) : IO Unit := do
+  let pending := state.sent ++ state.answers
+  if pending.isEmpty then return
+  let now_ms := Int64.ofNat (← clock.now)
+  let mut rest := pending
+  while !rest.isEmpty do
+    let batch := rest.take cfg.finish_max.val
+    rest := rest.drop cfg.finish_max.val
+    let work : Async Unit := do
+      discard <| observing (calls.call (.finish now_ms batch))
+    discard <| IO.wait (← work.asTask)
 
 /-- Start the worker of the table `q` on the calls of a program whose handler is `q.handler cfg.jobs`.
 `perform run deadline_ms work` does one attempt of `run` through its adapter, with the run as the
@@ -74,38 +100,65 @@ def Worker.start (cfg : Worker.Config R) (_q : Jobs.Queue W)
   let stopping ← IO.mkRef false
   let salt ← Random.randomNat 8
   let inbox ← Std.CloseableChannel.new (some (max 1 inbox_max))
+  let active ← IO.mkRef ({} : Std.HashMap Nat (AsyncTask Unit))
+  let nextTaskId ← IO.mkRef (0 : Nat)
   let input : Worker.In W R → BaseIO Bool := fun x => inbox.trySend x
+  let track (work : Async Unit) : IO Unit := do
+    let tid ← nextTaskId.modifyGet fun n => (n, n + 1)
+    let wrapped : Async Unit := do
+      try work
+      finally active.modify (·.erase tid)
+    let task ← wrapped.asTask
+    active.modify (·.insert tid task)
   let loop ← IO.asTask (prio := .dedicated) do
     let mut state : Worker.State := {}
     repeat
       let some x ← inbox.sync.recv | break
       let (next, outs) := Worker.step cfg state x
       state := next
+      let isStopping ← stopping.get
       for out in outs do
         match out with
         | .store c =>
-          discard <| (show Async Unit from do
-            let result ← match ← observing (calls.call c.request) with
-              | .ok r => pure r
-              | .error _ => pure .unknown
-            discard <| input (.store { id := c.id, result })).asTask
+          -- During shutdown drain, still record `.finish` batches; skip new `.due`/`.claim` work.
+          let allow := !isStopping || match c.request with
+            | .finish .. => true
+            | .due .. | .claim .. => false
+          if allow then
+            track do
+              let result ← match ← observing (calls.call c.request) with
+                | .ok r => pure r
+                | .error _ => pure .unknown
+              discard <| input (.store { id := c.id, result })
         | .run run lease deadline_ms work =>
-          discard <| (show Async Unit from do
-            let answer ← match ← observing (perform run deadline_ms work) with
-              | .ok a => pure a
-              | .error _ => pure none
-            discard <| input (.ran run.job lease (match answer with
-              | some r => .answer r
-              | none => .unknown))).asTask
-  background do
+          unless isStopping do
+            track do
+              let answer ← match ← observing (perform run deadline_ms work) with
+                | .ok a => pure a
+                | .error _ => pure none
+              discard <| input (.ran run.job lease (match answer with
+                | some r => .answer r
+                | none => .unknown))
+    -- Wait for any in-flight tasks that finished after close and flush buffered `state.answers`.
+    flushRemaining cfg calls clock state
+  let ticker ← IO.asTask (prio := .dedicated) do
     repeat
       if ← stopping.get then break
       discard <| inbox.trySend (.tick (Int64.ofNat (← clock.now)) salt)
-      Std.Async.sleep (.ofNat poll_ms)
-  return { inbox, stopping, loop }
+      sleepInterruptible stopping poll_ms
+  return { inbox, stopping, active, ticker, loop }
 
+/-- Stop the worker cleanly: join the ticker thread, wait for all in-flight HTTP/DB tasks so
+their results reach the state machine, then close the inbox and flush all buffered answers. -/
 def Worker.stop {cfg : Worker.Config R} (w : Worker (W := W) cfg) : Async Unit := do
   w.stopping.set true
+  discard <| await w.ticker
+  -- Drain all currently in-flight tasks so their `.ran`/`.store` messages enqueue before close.
+  repeat
+    let running ← w.active.get
+    if running.isEmpty then break
+    for (_, t) in running.toList do
+      discard <| observing (await t)
   discard <| w.inbox.close.toBaseIO
   discard <| await w.loop
 

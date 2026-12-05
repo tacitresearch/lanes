@@ -95,6 +95,63 @@ def freshId : BaseIO String := do
   | .ok bytes => return RequestId.ofBytes bytes.data.toList
   | .error _ => return toString (← IO.monoNanosNow)
 
+/-- Wrap a response callback with operators' timing, metrics counters, access log entry, and
+`X-Request-Id` tagging. Used by both `front` and upgraded/streamed request heads (WS/SSE/streams). -/
+def observe (ops : Ops) (request : Request) (answer : Response → BaseIO Unit) :
+    BaseIO (Response → BaseIO Unit) := do
+  if !ops.config.active then return answer
+  let config := ops.config
+  let start ← IO.monoNanosNow
+  let tagged := config.requestIds || config.accessLog.isOn
+  let id ← if !tagged then pure "" else
+    match (request.header? "x-request-id").bind (RequestId.accept? config.requestIdMax) with
+    | some id => pure id
+    | none => freshId
+  let traceparent := if config.traceContext then
+    (request.header? "traceparent").bind TraceParent.accept?
+  else none
+  return fun response => do
+    let duration_us := ((← IO.monoNanosNow) - start) / 1000
+    if config.counting then
+      ops.stats.modify (·.answered request.method response.status duration_us)
+    if config.accessLog.isOn then
+      config.accessLog.write <| Access.line {
+        time_ms := ← Clock.wallMsOrZero, method := request.method, path := request.path
+        status := response.status, duration_us, bytes := response.body.size, requestId := id
+        traceparent }
+    answer (if config.requestIds then RequestId.tag id response else response)
+
+/--
+`submit` with the operators' part around it, for a connection from `peer`: an operator's request
+is answered here, from `probe`; any other goes to `submit`. Either way its answer is counted,
+logged and tagged with its request id before it is handed on. When `offloadMetrics` is given,
+`/metrics` rendering runs off the core event loop.
+-/
+def frontOffloaded (ops : Ops) (probe : BaseIO Probe) (peer : Option Ip.Addr)
+    (submit : Request → (Response → BaseIO Unit) → BaseIO Unit)
+    (offloadMetrics : Option (IO Response → (Response → BaseIO Unit) → BaseIO Unit)) :
+    Request → (Response → BaseIO Unit) → BaseIO Unit :=
+  if !ops.config.active then submit
+  else fun request answer => do
+    let finish ← ops.observe request answer
+    match route? ops.config peer request with
+    | some endpoint =>
+      if endpoint == .metrics then
+        match offloadMetrics with
+        | some runOff =>
+          runOff (do
+            let p ← probe
+            let page ← ops.page p
+            return Ops.answer .metrics (← ops.health p) page) finish
+        | none =>
+          let p ← probe
+          let page ← ops.page p
+          finish (Ops.answer endpoint (← ops.health p) page)
+      else
+        let p ← probe
+        finish (Ops.answer endpoint (← ops.health p) "")
+    | none => submit request finish
+
 /--
 `submit` with the operators' part around it, for a connection from `peer`: an operator's request
 is answered here, from `probe`; any other goes to `submit`. Either way its answer is counted,
@@ -103,34 +160,7 @@ logged and tagged with its request id before it is handed on.
 def front (ops : Ops) (probe : BaseIO Probe) (peer : Option Ip.Addr)
     (submit : Request → (Response → BaseIO Unit) → BaseIO Unit) :
     Request → (Response → BaseIO Unit) → BaseIO Unit :=
-  if !ops.config.active then submit
-  else fun request answer => do
-    let config := ops.config
-    let start ← IO.monoNanosNow
-    let tagged := config.requestIds || config.accessLog.isOn
-    let id ← if !tagged then pure "" else
-      match (request.header? "x-request-id").bind (RequestId.accept? config.requestIdMax) with
-      | some id => pure id
-      | none => freshId
-    let traceparent := if config.traceContext then
-      (request.header? "traceparent").bind TraceParent.accept?
-    else none
-    let finish (response : Response) : BaseIO Unit := do
-      let duration_us := ((← IO.monoNanosNow) - start) / 1000
-      if config.counting then
-        ops.stats.modify (·.answered request.method response.status duration_us)
-      if config.accessLog.isOn then
-        config.accessLog.write <| Access.line {
-          time_ms := ← Clock.wallMsOrZero, method := request.method, path := request.path
-          status := response.status, duration_us, bytes := response.body.size, requestId := id
-          traceparent }
-      answer (if config.requestIds then RequestId.tag id response else response)
-    match route? config peer request with
-    | some endpoint =>
-      let probe ← probe
-      let page ← if endpoint == .metrics then ops.page probe else pure ""
-      finish (Ops.answer endpoint (← ops.health probe) page)
-    | none => submit request finish
+  ops.frontOffloaded probe peer submit none
 
 end Ops
 
