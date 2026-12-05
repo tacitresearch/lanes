@@ -70,7 +70,7 @@ import Lanes.Services.Sqlite.Attempt
 /-- info: 'Lanes.Postgres.Conn.step_fifo' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Postgres.Conn.step_fifo
 
-/-- info: 'Lanes.Postgres.Conn.outcome_committed' depends on axioms: [propext, Classical.choice] -/
+/-- info: 'Lanes.Postgres.Conn.outcome_committed' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Lanes.Postgres.Conn.outcome_committed
 
 /-- info: 'Lanes.Postgres.Conn.step_committed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -142,7 +142,7 @@ import Lanes.Services.Sqlite.Attempt
 /-- info: 'Lanes.Postgres.Conn.onMessage_binds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Postgres.Conn.onMessage_binds
 
--- Lanes.Services.Postgres.IO.Client
+-- Lanes.Services.Postgres.Settings
 /-- info: 'Lanes.Postgres.Client.Config.sslmode_default' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Postgres.Client.Config.sslmode_default
 
@@ -185,6 +185,12 @@ import Lanes.Services.Sqlite.Attempt
 /-- info: 'Lanes.Postgres.Frontend.decode_encode' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Postgres.Frontend.decode_encode
 
+/-- info: 'Lanes.Postgres.Frontend.encode_eq_wire' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Frontend.encode_eq_wire
+
+/-- info: 'Lanes.Postgres.Backend.decode_eq_decodeBody' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Backend.decode_eq_decodeBody
+
 /-- info: 'Lanes.Postgres.Frame.read_more' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Postgres.Frame.read_more
 
@@ -216,6 +222,23 @@ import Lanes.Services.Sqlite.Attempt
 
 /-- info: 'Lanes.Postgres.Scram.Binding.data_endPoint' depends on axioms: [propext, Classical.choice] -/
 #guard_msgs in #print axioms Lanes.Postgres.Scram.Binding.data_endPoint
+
+/-- info: 'Lanes.Postgres.Scram.saslPrep_ascii' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Scram.saslPrep_ascii
+
+-- Lanes.Services.Postgres.Attempt
+/-- info: 'Lanes.Postgres.DbStage.next_open' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.DbStage.next_open
+
+/-- info: 'Lanes.Postgres.DbStage.next_committed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.DbStage.next_committed
+
+-- Lanes.Services.Postgres.ConnSound
+/-- info: 'Lanes.Postgres.Conn.touchPrepared_length' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Conn.touchPrepared_length
+
+/-- info: 'Lanes.Postgres.Conn.touchPrepared_mem' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Conn.touchPrepared_mem
 
 -- Lanes.Services.Postgres.Settings
 /-- info: 'Lanes.Postgres.Address.preferred_spec' depends on axioms: [propext, Quot.sound] -/

@@ -7,22 +7,9 @@ module
 public import Lanes.Services.Postgres.IO.Core
 
 /-!
-PostgreSQL as the store `main` chooses (`Http.WebStore`): `Database`. An application names the
-store interface, and only its `main` names `Database`.
-
-- `start` runs the migrations not yet run and compares the tables the program declares, and the
-  sequence of the store's `Source`, with the database's (`Typed.prepare`). It refuses a program
-  on any difference, and a program whose calls take more ids than a block of the source. It then
-  runs the program's calls on tasks, with a driver (`Typed.Driver`) made of the program and the
-  store.
-- `loops` is when the program's calls can run on a core's loop (`Driver.backend`): PostgreSQL at
-  one host, given as an address or a name, whatever kind of server it is (`address`), each
-  core with an equal share of the pool, and so at most as many cores as the pool has
-  connections.
-- `metrics` is the counts of every program started on it, when it is given `Counts`.
-
-Every program started on one `Database` shares its pool, its source of ids and its counts. It
-decides nothing.
+PostgreSQL as the store `main` chooses (`Http.WebStore`): `Database`. Runs both legacy `Db.Program`
+and v0.1 `DbM` / `TypedStore` over the unified `Loop`-backed PostgreSQL driver (`Engine.lean` +
+`Core.lean`), supporting HA multi-host failover and `targetSessionAttrs` directly on HTTP core loops.
 -/
 
 public section
@@ -37,8 +24,7 @@ structure Database where
   /-- Each a file's name and its text, run once each, in the order of their names
   (`Typed.migrateOnce`). -/
   migrations : List (String × String) := []
-  /-- Where every program started on it draws its ids, if any asks for them. A migration creates
-  its sequence. -/
+  /-- Where every program started on it draws its ids, if any asks for them. -/
   source : Option Source := none
   /-- Where the calls of every program started on it are counted, if anywhere. -/
   counts : Option Counts := none
@@ -58,26 +44,22 @@ structure Database where
 
 namespace Database
 
-/-- Where a core's loop connects to, when a loop can reach PostgreSQL as `cfg` asks: an address
-of 4 bytes or 16, or a name; else why not: PostgreSQL at one host, whatever kind of server it
-is. -/
+/-- Primary target address for a core's loop: multi-host configs and `targetSessionAttrs` are
+supported directly on loops by `Wire.dialPlan`. -/
 def address (cfg : Client.Config) : Except String Typed.Target :=
-  if !cfg.moreHosts.isEmpty then .error "PostgreSQL has more than one host"
-  else if cfg.targetSessionAttrs != .any then .error "a kind of PostgreSQL server is asked for"
-  else
-    match Address.of cfg.host with
-    | .ip (.v4 n) => .ok (.address ⟨((Digits.split 256 4 n.val).map Nat.toUInt8).toArray⟩)
-    | .ip (.v6 n) => .ok (.address ⟨((Digits.split 256 16 n.val).map Nat.toUInt8).toArray⟩)
-    | .name name => .ok (.name name)
+  match Address.of cfg.host with
+  | .ip (.v4 n) => .ok (.address ⟨((Digits.split 256 4 n.val).map Nat.toUInt8).toArray⟩)
+  | .ip (.v6 n) => .ok (.address ⟨((Digits.split 256 16 n.val).map Nat.toUInt8).toArray⟩)
+  | .name name => .ok (.name name)
 
 /-- The driver of `p`'s calls on the database. -/
 def driver (db : Database) {Q A : Type} (p : Program Q A)
     (fits : p.handler.ids ≤ Source.block db.source)
     (announcedWrites : Option (IO.Ref Nat) := none) : Typed.Driver Q A :=
   { pool := db.pool, handler := p.handler, source := db.source, fits, queries := p.queries
-    kind := p.kind, liveTables := p.liveTables, live := p.live, ordered := p.ordered, counts := db.counts, attempts_max := db.attempts_max
-    checkout_ms := db.checkout_ms, backoff_ms := db.backoff_ms, backoffMax_ms := db.backoffMax_ms
-    announced_max := db.live.announced_max, announcedWrites }
+    kind := p.kind, liveTables := p.liveTables, live := p.live, ordered := p.ordered, counts := db.counts,
+    attempts_max := db.attempts_max, checkout_ms := db.checkout_ms, backoff_ms := db.backoff_ms,
+    backoffMax_ms := db.backoffMax_ms, announced_max := db.live.announced_max, announcedWrites }
 
 def tooManyIds (db : Database) {Q A : Type} (p : Program Q A) : String :=
   s!"a call takes {p.handler.ids} ids, more than a block of the store's source gives: \
@@ -107,18 +89,32 @@ def start (db : Database) {Q A : Type} (p : Program Q A) : Async (Except (List S
     return .ok { call := drv.call, watch := some drv.watch }
   else return .error [db.tooManyIds p]
 
+/-- Run migrations and verify `schema` against the database before calling `typedStore`. -/
+def prepareSchema (db : Database) (schema : Schema) : Async (List String) :=
+  prepare db.pool.cfg schema db.migrations (db.source.map (·.sequence)).toList
+    db.allowExtraColumns
+
+/-- Build a v0.1 `Db.TypedStore Db Cmd` backed by the unified `Loop` PostgreSQL driver
+(with 1-RTT `DbM.both` pipelining, lazy `IdMemo`, `CallFlow`, and `Counts`). -/
+def typedStore (db : Database) {Db : Type} {Cmd : Type → Type} (handler : CmdHandler Db Cmd) :
+    TypedStore Db Cmd :=
+  let flowCfg : CallFlow.Config := {
+    attempts_max := db.attempts_max, backoff_ms := db.backoff_ms, backoffMax_ms := db.backoffMax_ms }
+  Typed.typedStore db.pool handler db.source db.counts flowCfg db.checkout_ms
+
 /-- A statement's rows, on a session of the pool; none if it did not run. -/
 def exec (db : Database) (st : Statement) : Async (Option (List (List (Option String)))) := do
   match ← db.pool.withSession db.checkout_ms (fun s => s.exec (.statement st)) with
   | .ok reply => return (Sql.rowsOf reply).map (·.rows)
   | .error _ => return none
 
-/-- Read `Live.table` every `poll_ms` and tell what `Live.Reader.step` heard, on a thread of its
-own; what stops it returns once its last read has been told. -/
+/-- Read `Live.table` every `poll_ms` and tell what `Live.Reader.step` heard; what stops it
+returns once its last read has been told and its task has joined cleanly. -/
 def listen (db : Database) (hear : Heard → BaseIO Unit) : IO (BaseIO Unit) := do
   let stopped ← IO.mkRef false
   let run : IO Unit := do
     let mut r : Live.Reader := {}
+    let sleepMs := CallFlow.clampUInt32 db.live.poll_ms
     while !(← stopped.get) do
       -- Read before and after the statement so freshness and pruning bound the snapshot time.
       let began_ms ← IO.monoMsNow
@@ -131,7 +127,7 @@ def listen (db : Database) (hear : Heard → BaseIO Unit) : IO (BaseIO Unit) := 
       for h in heard do hear h
       if let some st := prune then
         discard <| (do IO.wait (← (db.exec st).asTask)).toBaseIO
-      IO.sleep db.live.poll_ms.toUInt32
+      unless ← stopped.get do IO.sleep sleepMs
   let task ← IO.asTask run (prio := .dedicated)
   return do
     stopped.set true
@@ -140,7 +136,9 @@ def listen (db : Database) (hear : Heard → BaseIO Unit) : IO (BaseIO Unit) := 
 def loops (db : Database) {Q A : Type} (p : Program Q A) : Except String (Http.Loops p) :=
   if h : p.handler.ids ≤ Source.block db.source then
     (address db.pool.cfg).map fun addr =>
-      { cores_max := some (max 1 db.pool.policy.max), backend := (db.driver p h).backend addr }
+      -- All cores share `db.pool.budget` (capped at `Pool.Config.max`), so no artificial
+      -- `cores_max` cap is required; idle cores shed connections on demand for busy cores.
+      { cores_max := none, backend := (db.driver p h).backend addr }
   else .error (db.tooManyIds p)
 
 /-- Close the database's connection pool cleanly. -/

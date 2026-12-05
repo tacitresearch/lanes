@@ -4,7 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Lanes.Services.Postgres.IO.Db
+public import Lanes.Services.Postgres.IO.Core
 public import Lanes.Services.Postgres.Migration
 
 /-! A migration's SQL run on PostgreSQL from a database's rows, in one transaction that is rolled back: the tables after it as PostgreSQL holds them, and how its catalog differs from them. -/

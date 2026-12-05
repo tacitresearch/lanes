@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Lib.Net.Ip
+public import Lanes.Lib.Net.Tls
 public import Lanes.Services.Postgres.Conn
 public import Lanes.Services.Postgres.ConnInfo
 
@@ -306,6 +307,7 @@ def harmless : String × String → Bool
       "tcp_user_timeout"].contains k
     || (k == "gssencmode" && v != "require") || (k == "sslsni" && v == "1")
     || (k == "client_encoding" && ["utf8", "utf-8", "unicode"].contains v.toLower)
+    || (k == "bytea_output" && v.toLower == "hex")
 
 /-- Options libpq knows that the client does not support, refused with their names. -/
 def unsupported (o : Options) : Except String Unit :=
@@ -504,6 +506,63 @@ def named (env : Env m) (conninfo : String := "") : ExceptT String m Bool := do
   let service ← serviceOf env string
   return (← ExceptT.lift (get env { string, service } "host")).isSome
 
+/-- The parameters of the start-up the settings add. -/
+def parameters (s : Settings) : List (String × String) :=
+  (s.applicationName.map ("application_name", ·)).toList ++ (s.options.map ("options", ·)).toList
+
 end Settings
+
+structure Client.Config where
+  /-- An IPv4 or IPv6 address, or a name, resolved to its first IPv4 address or first IPv6
+  address (`Address.of`, `Address.preferred`). -/
+  host : String
+  port : UInt16 := 5432
+  conn : Conn.Config
+  /-- How long connecting and authenticating, and each request, may take. -/
+  timeout_ms : Nat := 10000
+  /-- No TLS to this machine, full verification elsewhere, unless given. -/
+  sslmode : SslMode := SslMode.defaultFor host
+  /-- The authorities the server's certificate must chain to: for RDS, its bundle. -/
+  trust : Tls.Trust := .system
+  /-- The name the certificate must be for, and the one sent as SNI: `host` if none. -/
+  serverName : Option String := none
+  /-- PostgreSQL 17's direct TLS: the handshake at once, with ALPN, without `SSLRequest`. -/
+  direct : Bool := false
+  /-- Hosts tried in order after `host`, each with its password, as libpq tries a list. -/
+  moreHosts : List Target := []
+  /-- How long connecting to one host and authenticating may take, if not `timeout_ms`. -/
+  connectTimeout_ms : Option Nat := none
+  /-- How often a host given as a name is looked up again, off the loop. -/
+  resolve_ms : Nat := 30000
+  targetSessionAttrs : TargetSessionAttrs := .any
+
+/-- The encryption `Conn.step` is told to use. -/
+def Client.Config.encryption (cfg : Client.Config) : Conn.Encryption :=
+  if cfg.sslmode = .disable then .plain else if cfg.direct then .direct else .negotiated
+
+theorem Client.Config.sslmode_default (host : String) (conn : Conn.Config) :
+    ({ host, conn } : Client.Config).sslmode = SslMode.defaultFor host := rfl
+
+/-- The configuration the settings give. -/
+def Client.Config.ofSettings (s : Settings) : Client.Config :=
+  { host := s.host, port := s.port, sslmode := s.sslmode, direct := s.direct,
+    trust := s.rootCert.elim .system fun path => .file path,
+    moreHosts := s.moreHosts, connectTimeout_ms := s.connectTimeout_ms,
+    targetSessionAttrs := s.targetSessionAttrs,
+    conn := { user := s.user, database := s.database, password := s.password,
+              channelBinding := s.channelBinding, parameters := s.parameters,
+              prepared_max := s.preparedMax.getD ({ user := "", database := "" } : Conn.Config).prepared_max } }
+
+/-- All targets in priority order: primary `host` first, then `moreHosts`. -/
+def Client.Config.targets (cfg : Client.Config) : List Target :=
+  { host := cfg.host, port := cfg.port, password := cfg.conn.password } :: cfg.moreHosts
+
+/-- Ordered `(requiredAttrs, target)` dial attempts matching libpq's multi-host +
+`target_session_attrs` passes (e.g. `prefer-standby` tries standby on every host, then any). -/
+def Client.Config.dialPlan (cfg : Client.Config) : List (TargetSessionAttrs × Target) :=
+  cfg.targetSessionAttrs.passes.flatMap fun want => cfg.targets.map (want, ·)
+
+/-- How a database is named, for an application that says which stores it can be given. -/
+def Client.naming : String := "a PostgreSQL database (DATABASE_URL, PGHOST or LANES_DB_HOST)"
 
 end Lanes.Postgres

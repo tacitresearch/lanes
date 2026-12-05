@@ -11,60 +11,15 @@ public import Lanes.Services.Postgres.Scram
 /-!
 # A connection to PostgreSQL, as a pure function
 
-The IO that runs a connection (`Lanes.Services.Postgres.IO.Client`) tells it what happened
-(`Postgres.Conn.Event`: bytes received, the end of them, a broken socket, a request to send, the
-TLS handshake done or failed, `stop`) and does what it answers (`Postgres.Conn.Action`: send
-bytes, send a request's bytes, start TLS, report the connection open, answer a request, close),
-and asks it how many bytes it takes (`Conn.room`). Everything else is decided here: whether to
-ask for TLS (`SSLRequest`) and what the server's answer means, that nothing else is sent before
-the handshake is done, the start-up, which authentication to answer and how, with which channel
-binding, whether the server proved it knows the password, what the bytes received are as
-messages, which request each reply answers, and what a reply to `COMMIT` means.
+The IO that runs a connection (`Lanes/Services/Postgres/IO/Engine.lean`) tells it what happened
+(`Postgres.Conn.Event`) and does what it answers (`Postgres.Conn.Action`), asking `Conn.room`
+how many bytes it accepts. Everything else is decided here: TLS negotiation (`SSLRequest`) and
+direct TLS (ALPN), startup parameters (`client_encoding=UTF8`, `bytea_output=hex`), SCRAM/MD5/
+cleartext authentication, `BackendKeyData` retention for `CancelRequest`, `NegotiateProtocolVersion`
+and `ParameterStatus` during auth phases, `PortalSuspended`, LRU prepared-statement caching,
+1-RTT extended-query `Request.batch` pipelining, and reply/commit semantics.
 
-Requests are sent only once the connection is open, at most `inflight_max` at a time, each
-ended by its own `Sync` (or a simple query), so the server answers each with one
-`ReadyForQuery`, and replies are matched to requests in the order they were sent. The state of
-the transaction is the one the last `ReadyForQuery` reported. A connection that ends, breaks or
-receives what the protocol does not allow answers every request in flight with `unknown`, and
-closes.
-
-A reply's rows are kept up to `rows_max` rows and `replyBytes_max` bytes (`rowBytes`). The rows
-past either are read and dropped, to the reply's `ReadyForQuery`, and the request is answered
-`tooLarge`. The connection stays open, and the state of the transaction is the one the server
-reports.
-
-`beginThen` is `BEGIN` and a transaction's first statement as one request, so that a transaction
-takes one round trip fewer:
-
-- It is sent in the extended-query form, as `BEGIN`'s `Parse`, `Bind` and `Execute`, then the
-  statement's messages as `statement` sends them, then one `Sync`. The simple-query form takes
-  no parameters, and two requests would let the statement run alone if `BEGIN` failed.
-- After an error the server skips every message up to the `Sync`. So if `BEGIN` fails the
-  statement is not run, and the `ReadyForQuery` says idle. If the statement fails, the
-  transaction `BEGIN` opened is left failed, and the `ReadyForQuery` says so.
-- Its reply is the statement's rows, or the error of the one that failed. `BEGIN` gives no rows
-  and its tag is replaced by the statement's.
-
-A statement that asks for it (`Statement.prepare`) is parsed once a connection, under a name,
-and bound to that name at each later use, so that the server parses and plans its text once:
-
-- The name is a digest of the text (`statementName`), so a name the server holds, however it
-  came to hold it, holds that text or one of the same digest.
-- `prepared` holds the texts the server has parsed, each with its name (oldest first). A text
-  enters it when the server's `ParseComplete` for its `Parse` is read. When `prepared_max` are
-  already held (and `prepared_max > 0`), the oldest entry is evicted by sending `Close` before
-  `Parse` and leaves `prepared` when `CloseComplete` is read.
-- A text is parsed under a name (or replaces the oldest) only by a request sent with none in
-  flight. A text not in `prepared` is otherwise parsed at its use, as is a text whose name is
-  currently being closed by an in-flight request.
-- The server may stop agreeing with `prepared`: `DISCARD ALL` or a pooler drops a name
-  (`26000`), a column's type changes under a plan (`0A000`), or the session already held the
-  name (`42P05`). A request that used a name and is answered one of these is answered `stale`
-  with the error, and the connection closes (`staleName`), so the next attempt runs on another.
-
-What it promises is proved in `Lanes/Services/Postgres/ConnSound.lean`, and model-checked against a
-server that answers in any pieces and may fail any statement or leave at any moment
-(`LanesTests/PostgresConn.lean`).
+What it promises is proved in `Lanes/Services/Postgres/ConnSound.lean`.
 -/
 
 @[expose] public section
@@ -97,6 +52,9 @@ inductive Request where
   | statement (s : Statement)
   /-- `BEGIN` and the transaction's first statement, in one batch. -/
   | beginThen (isolation : Isolation) (first : Statement)
+  /-- Optional `BEGIN` followed by one or more statements ending with a single `Sync` (1-RTT
+  extended-query pipeline for `DbM.both`). -/
+  | batch (isolation : Option Isolation) (stmts : List Statement)
   | commit
   | rollback
   deriving DecidableEq, Repr, Hashable
@@ -120,6 +78,8 @@ inductive Refusal where
 
 inductive Reply where
   | rows (rows : Rows)
+  /-- One `Rows` per statement in a `Request.batch`, in submission order. -/
+  | batchRows (results : List Rows)
   /-- The server's `ErrorResponse`; the SQLSTATE is the field of code `C`. -/
   | error (fields : List Field)
   /-- The server committed the transaction. -/
@@ -127,8 +87,8 @@ inductive Reply where
   /-- No transaction was committed: a `ROLLBACK`, or a `COMMIT` in a transaction that had failed
   or outside one. -/
   | rolledBack
-  /-- More than `rows_max` rows, or than `replyBytes_max` bytes of them; the rest were read and
-  dropped. -/
+  /-- More than `rows_max` rows, or than `replyBytes_max` bytes of them (or `PortalSuspended`);
+  the rest were read and dropped. -/
   | tooLarge
   | refused (why : Refusal)
   /-- The server's error for a named statement that is not the one the connection holds
@@ -154,7 +114,7 @@ inductive Closing where
   /-- The server's named statements are not the ones the connection holds. -/
   | statements
   | scram (why : Scram.Refusal)
-  /-- The configuration cannot be sent: a NUL in the user, an empty nonce. -/
+  /-- The configuration cannot be sent: a NUL in the user or password, an empty nonce. -/
   | invalid
   /-- The server answered `SSLRequest` with `N`, and TLS is required. -/
   | refusedTls
@@ -177,9 +137,7 @@ inductive Encryption where
   | direct
   deriving DecidableEq, Repr, Hashable
 
-/-- Whether SCRAM binds the TLS channel (`SCRAM-SHA-256-PLUS`, `tls-server-end-point`). With
-`prefer`, a server that offers it is answered with it, and one that does not is told the client
-could have (`Scram.Binding.unoffered`), which a server that did offer it refuses. -/
+/-- Whether SCRAM binds the TLS channel (`SCRAM-SHA-256-PLUS`, `tls-server-end-point`). -/
 inductive ChannelBinding where
   | require
   | prefer
@@ -193,17 +151,11 @@ structure Config where
   password : Option Secret := none
   /-- The SCRAM nonce: printable ASCII but `,`, drawn at random by the IO for each connection. -/
   nonce : String := ""
-  /-- Whether the password may be sent as it is when the server asks so. Over plain TCP anyone
-  on the path reads it, so it is off unless asked for. -/
+  /-- Whether the password may be sent as it is when the server asks so. -/
   allowCleartext : Bool := false
-  /-- Whether an MD5 digest of the password may be sent when the server asks for one. The digest
-  can be guessed against offline by whoever asked, so it is off unless asked for. -/
+  /-- Whether an MD5 digest of the password may be sent when the server asks for one. -/
   allowMd5 : Bool := false
-  /-- With a password, whether the server must prove it knows it, by SCRAM, before the
-  connection opens: an `AuthenticationOk` before SCRAM's last message, or a request for a
-  cleartext password or an MD5 digest, closes it. A server that skips SCRAM could be anyone on
-  the path. Turn it off, with `allowMd5` or `allowCleartext`, only for a server that has no
-  SCRAM. -/
+  /-- With a password, whether the server must prove it knows it by SCRAM before opening. -/
   requireScram : Bool := true
   /-- A message's length, counting its four bytes of length. -/
   message_max : Nat := 1048576
@@ -211,15 +163,15 @@ structure Config where
   /-- The bytes of one reply's rows (`rowBytes`). -/
   replyBytes_max : Nat := 67108864
   inflight_max : Nat := 16
-  /-- The server holds each prepared statement, with its plan, until the connection ends. -/
+  /-- Maximum prepared statements held per connection (LRU eviction when full). -/
   prepared_max : Nat := 128
   /-- SCRAM's iteration count, which the server chooses and the client pays for. -/
   iterations_max : Nat := 100000
   /-- Set by the IO from its TLS mode. -/
   encryption : Encryption := .plain
   channelBinding : ChannelBinding := .prefer
-  /-- More parameters of the start-up, after the user, the database and `client_encoding`:
-  `application_name`, `options`. -/
+  /-- More parameters of the start-up, after `user`, `database`, `client_encoding`, and
+  `bytea_output`: `application_name`, `options`. -/
   parameters : List (String × String) := []
 
 structure Preparing where
@@ -228,14 +180,14 @@ structure Preparing where
   deriving DecidableEq, Repr, Hashable
 
 /-- PostgreSQL's errors for a named statement that is not the one the connection holds:
-`invalid_sql_statement_name`, `duplicate_prepared_statement`, and `feature_not_supported`,
-which is what "cached plan must not change result type" carries. -/
+`invalid_sql_statement_name`, `duplicate_prepared_statement`, and `feature_not_supported`. -/
 def staleName (fields : List Field) : Bool :=
   fields.any fun f => f.code == 'C'.toNat.toUInt8 && (f.value == "26000" || f.value == "42P05" || f.value == "0A000")
 
 inductive Kind where
   | begin
   | statement
+  | batch
   | commit
   | rollback
   deriving DecidableEq, Repr, Hashable
@@ -243,6 +195,7 @@ inductive Kind where
 def Request.kind : Request → Kind
   | .begin _ => .begin
   | .statement _ | .beginThen .. => .statement
+  | .batch .. => .batch
   | .commit => .commit
   | .rollback => .rollback
 
@@ -262,24 +215,22 @@ structure Pending where
   /-- Prepared statement name being evicted via `Close` before parsing a new one. -/
   closing : Option String := none
   named : Bool := false
+  /-- True while waiting for the leading `BEGIN` `CommandComplete` in a `Request.batch`. -/
+  skipBegin : Bool := false
+  /-- Completed statements of a `Request.batch`, newest first. -/
+  completed : List Rows := []
+  /-- True if the server replied `PortalSuspended` (`'s'`). -/
+  suspended : Bool := false
   deriving DecidableEq, Repr, Hashable
 
 inductive Phase where
-  /-- `SSLRequest` is sent; the server is to answer `S` or `N`. -/
   | sslRequest
-  /-- The IO runs the TLS handshake. -/
   | handshake
-  /-- The start-up is sent; the server is to say how to authenticate. -/
   | startup
-  /-- A password or its digest is sent. -/
   | password
-  /-- SCRAM's first message is sent, with this channel binding. -/
   | sasl (binding : Scram.Binding)
-  /-- SCRAM's last message is sent, and the server must answer with `signature`. -/
   | saslFinal (signature : ByteArray)
-  /-- The server proved it knows the password. -/
   | saslDone
-  /-- Authenticated; the server is to say it is ready. -/
   | authed
   | ready
   | closed
@@ -287,29 +238,19 @@ inductive Phase where
 
 inductive Event where
   | received (bytes : ByteArray)
-  /-- The server sends no more. -/
   | ended
   | broken
   | submit (id : Nat) (request : Request)
-  /-- The TLS handshake is done: the hash of the server's certificate for channel binding
-  (`Certificate.endPoint`), if it has one, and the ALPN protocol the server chose, empty if
-  none. -/
   | secured (endPoint : Option ByteArray) (alpn : ByteArray)
   | insecure (why : String)
-  /-- The client is done with the connection. -/
   | stop
 
 inductive Action where
-  /-- Bytes of the start-up, of authentication, or `Terminate`. -/
   | send (bytes : ByteArray)
-  /-- The bytes of the request numbered `id`. -/
   | query (id : Nat) (bytes : ByteArray)
-  /-- Run the TLS handshake, and from then on send and receive through it. -/
   | startTls
-  /-- Authenticated and ready for requests. -/
   | opened
   | reply (id : Nat) (reply : Reply)
-  /-- A `NOTIFY` on a channel the session listens on. -/
   | notified (channel payload : String)
   | close (why : Closing)
   deriving DecidableEq
@@ -326,8 +267,10 @@ structure Conn where
   queue : List Conn.Pending := []
   /-- What the TLS handshake gave to bind SCRAM to. -/
   endPoint : Option ByteArray := none
-  /-- The texts the server has parsed under a name, each with the name (oldest first). -/
+  /-- Texts the server has parsed under a name, least-recently-used first. -/
   prepared : List (String × String) := []
+  /-- Backend `(pid, secret)` from `BackendKeyData` (`'K'`), used for out-of-band `CancelRequest`. -/
+  backendKey : Option (Nat × Nat) := none
 
 namespace Conn
 
@@ -357,7 +300,7 @@ instance : DecidablePred Frontend.Ok
 
 /-- A message the server reads back as sent (`Frontend.decode_encode`) and within the bound. -/
 def fits (cfg : Config) (m : Frontend) : Bool :=
-  decide m.Ok && m.body.length + 4 ≤ cfg.message_max && m.body.length + 4 < 4294967296
+  decide m.Ok && m.encodeBody.size + 4 ≤ cfg.message_max && m.encodeBody.size + 4 < 4294967296
 
 def beginSql (isolation : Isolation) : String := "BEGIN ISOLATION LEVEL " ++ isolation.sql
 
@@ -368,22 +311,36 @@ def statementName (sql : String) : String :=
 inductive Use where
   | once
   | prepare (name : String)
-  /-- Evict the oldest prepared statement (`evict`) via `Close`, then parse under `name`. -/
+  /-- Evict the least-recently-used prepared statement (`evict`) via `Close`, then parse under `name`. -/
   | replace (evict name : String)
   | prepared (name : String)
+  /-- Per-statement prepared names for a `Request.batch` (`none` = parse unnamed, `some name` = bind cached). -/
+  | batch (names : List (Option String))
   deriving DecidableEq, Repr, Hashable
 
 def Use.name : Use → String
-  | .once => ""
+  | .once | .batch _ => ""
   | .prepare name | .replace _ name | .prepared name => name
 
 def Use.evict? : Use → Option String
   | .replace evict _ => some evict
-  | .once | .prepare _ | .prepared _ => none
+  | .once | .prepare _ | .prepared _ | .batch _ => none
 
 def Use.parses : Use → Bool
   | .prepared _ => false
   | _ => true
+
+def Use.usesNamed : Use → Bool
+  | .once => false
+  | .prepare _ | .replace .. | .prepared _ => true
+  | .batch names => names.any Option.isSome
+
+/-- Move the first entry matching `sql` to the most-recently-used end of `prepared`. -/
+def touchPrepared (sql : String) : List (String × String) → List (String × String)
+  | [] => []
+  | (k, v) :: rest =>
+    if k == sql then rest ++ [(k, v)]
+    else (k, v) :: touchPrepared sql rest
 
 /-- A statement in the extended-query form, without the `Sync` that ends its batch. -/
 def Statement.messages (s : Statement) (u : Use := .once) : List Frontend :=
@@ -394,6 +351,15 @@ def Statement.messages (s : Statement) (u : Use := .once) : List Frontend :=
 def beginMessages (isolation : Isolation) : List Frontend :=
   [.parse "" (beginSql isolation) [], .bind "" "" [] [] [], .execute "" 0]
 
+def Request.messagesBatch (iso : Option Isolation) (stmts : List Statement) (names : List (Option String)) :
+    List Frontend :=
+  let uses := names.map fun
+    | some name => Use.prepared name
+    | none => Use.once
+  (match iso with | some i => beginMessages i | none => [])
+    ++ (stmts.zip uses).flatMap (fun (s, u) => Statement.messages s u)
+    ++ [.sync]
+
 def Request.messages (r : Request) (u : Use := .once) : List Frontend :=
   match r with
   | .begin isolation => [.query (beginSql isolation)]
@@ -401,6 +367,10 @@ def Request.messages (r : Request) (u : Use := .once) : List Frontend :=
   | .rollback => [.query "ROLLBACK"]
   | .statement s => Statement.messages s u ++ [.sync]
   | .beginThen isolation first => beginMessages isolation ++ Statement.messages first u ++ [.sync]
+  | .batch iso stmts =>
+    match u with
+    | .batch names => Request.messagesBatch iso stmts names
+    | _ => Request.messagesBatch iso stmts (stmts.map fun _ => none)
 
 def Request.statement? : Request → Option Statement
   | .statement s | .beginThen _ s => some s
@@ -412,8 +382,11 @@ def parses (ms : List Frontend) : List (String × String) :=
     | _ => none
 
 def Request.preparing (r : Request) (u : Use) : Option Preparing :=
-  let ps := parses (Request.messages r u)
-  (ps.findIdx? (·.1 != "")).bind fun n => ps[n]?.map fun p => { sql := p.2, parsesBefore := n }
+  match r with
+  | .batch .. => none
+  | _ =>
+    let ps := parses (Request.messages r u)
+    (ps.findIdx? (·.1 != "")).bind fun n => ps[n]?.map fun p => { sql := p.2, parsesBefore := n }
 
 def Request.closing (r : Request) (u : Use) : Option String :=
   match Request.statement? r with
@@ -425,29 +398,46 @@ def Frontend.ends : Frontend → Bool
   | .query _ | .sync => true
   | _ => false
 
+def encodeMessages (ms : List Frontend) : ByteArray :=
+  ms.foldl Frontend.pushWire .empty
+
 def Request.encode (r : Request) (u : Use := .once) : ByteArray :=
-  (Request.messages r u).foldl (fun acc m => acc ++ m.encode) .empty
+  encodeMessages (Request.messages r u)
+
+/-- Out-of-band `CancelRequest` payload for this connection, if `BackendKeyData` was received. -/
+def cancelBytes (c : Conn) : Option ByteArray :=
+  c.backendKey.map fun (pid, secret) => cancelRequest pid secret
 
 variable (cfg : Config)
 
-def valid (r : Request) (u : Use := .once) : Bool := (Request.messages r u).all (fits cfg)
+def valid (r : Request) (u : Use := .once) : Bool :=
+  (match r with | .batch _ stmts => !stmts.isEmpty | _ => true)
+    && (Request.messages r u).all (fits cfg)
 
 def use (c : Conn) (r : Request) : Use :=
-  match Request.statement? r with
-  | some s =>
-    if !s.prepare then .once
-    else
-      match c.prepared.lookup s.sql with
-      | some name =>
-        if c.queue.any (·.closing == some name) then .once else .prepared name
-      | none =>
-        if c.queue.isEmpty then
-          if c.prepared.length < cfg.prepared_max then .prepare (statementName s.sql)
-          else match c.prepared with
-            | (_, old) :: _ => if cfg.prepared_max > 0 then .replace old (statementName s.sql) else .once
-            | [] => .once
-        else .once
-  | none => .once
+  match r with
+  | .batch _ stmts =>
+    .batch (stmts.map fun s =>
+      if !s.prepare then none
+      else match c.prepared.lookup s.sql with
+        | some name => if c.queue.any (·.closing == some name) then none else some name
+        | none => none)
+  | _ =>
+    match Request.statement? r with
+    | some s =>
+      if !s.prepare then .once
+      else
+        match c.prepared.lookup s.sql with
+        | some name =>
+          if c.queue.any (·.closing == some name) then .once else .prepared name
+        | none =>
+          if c.queue.isEmpty then
+            if c.prepared.length < cfg.prepared_max then .prepare (statementName s.sql)
+            else match c.prepared with
+              | (_, old) :: _ => if cfg.prepared_max > 0 then .replace old (statementName s.sql) else .once
+              | [] => .once
+          else .once
+    | none => .once
 
 def room (c : Conn) : Nat := cfg.message_max + 1 - (c.buffer.size - c.pos)
 
@@ -457,18 +447,21 @@ def fail (c : Conn) (why : Closing) : Conn × List Action :=
     c.queue.map (fun p => .reply p.id .unknown) ++ [.close why])
 
 /-- What a request's reply is, from what the server sent for it and the state of the
-transaction before (`before`) and after it. A `COMMIT` is committed only when the server answered
-`COMMIT` without an error, from inside a transaction that had not failed, and is then idle. -/
+transaction before (`before`) and after it. -/
 def outcome (p : Pending) (before after : TxStatus) : Reply :=
   match p.error with
   | some fields => .error fields
   | none =>
     match p.kind with
     | .commit =>
-      if p.tag = some "COMMIT" ∧ before = .inTx ∧ after = .idle then .committed else .rolledBack
+      if !p.suspended ∧ p.tag = some "COMMIT" ∧ before = .inTx ∧ after = .idle then .committed
+      else .rolledBack
     | .rollback => .rolledBack
-    | _ =>
-      if cfg.rows_max < p.count ∨ cfg.replyBytes_max < p.bytes then .tooLarge
+    | .batch =>
+      if p.suspended ∨ cfg.rows_max < p.count ∨ cfg.replyBytes_max < p.bytes then .tooLarge
+      else .batchRows p.completed.reverse
+    | .begin | .statement =>
+      if p.suspended ∨ cfg.rows_max < p.count ∨ cfg.replyBytes_max < p.bytes then .tooLarge
       else .rows { columns := p.columns, rows := p.rows.reverse, tag := p.tag.getD "" }
 
 def texts : List (Option ByteArray) → Option (List (Option String))
@@ -506,6 +499,8 @@ def onReply (c : Conn) (p : Pending) (rest : List Pending) : Backend → Conn ×
     | none => (c, [])
   | .bindComplete | .noData | .parameterDescription _ | .emptyQuery
   | .noticeResponse _ | .parameterStatus .. => (c, [])
+  | .backendKeyData pid secret => ({ c with backendKey := some (pid, secret) }, [])
+  | .portalSuspended => ({ c with queue := { p with suspended := true } :: rest }, [])
   | .notificationResponse _ channel payload => (c, [.notified channel payload])
   | .rowDescription columns => ({ c with queue := { p with columns := columns.map (·.name) } :: rest }, [])
   | .dataRow values =>
@@ -518,7 +513,16 @@ def onReply (c : Conn) (p : Pending) (rest : List Pending) : Backend → Conn ×
         let rows := if bytes ≤ cfg.replyBytes_max then row :: p.rows else p.rows
         ({ c with queue := { p with rows, count := p.count + 1, bytes } :: rest }, [])
       | none => fail c .protocol
-  | .commandComplete tag => ({ c with queue := { p with tag := some tag } :: rest }, [])
+  | .commandComplete tag =>
+    let p' := match p.kind with
+      | .batch =>
+        if p.skipBegin then
+          { p with skipBegin := false, columns := [], rows := [], tag := none }
+        else
+          let done : Rows := { columns := p.columns, rows := p.rows.reverse, tag }
+          { p with completed := done :: p.completed, columns := [], rows := [], tag := none }
+      | .begin | .statement | .commit | .rollback => { p with tag := some tag }
+    ({ c with queue := p' :: rest }, [])
   | .errorResponse fields => ({ c with queue := { p with error := some fields } :: rest }, [])
   | .readyForQuery status =>
     if p.named ∧ (p.error.any staleName) then
@@ -543,8 +547,7 @@ def unbound (mechanisms : List String) : Option Scram.Binding :=
       ∧ Scram.mechanismPlus ∉ mechanisms then some .unoffered
   else some .none
 
-/-- The channel binding to answer the server's mechanisms with, if any may be: bound to the
-certificate's hash whenever there is TLS, the server offers it and it is not disabled. -/
+/-- The channel binding to answer the server's mechanisms with, if any may be. -/
 def choose (c : Conn) (mechanisms : List String) : Option Scram.Binding :=
   match c.endPoint with
   | some hash =>
@@ -560,15 +563,18 @@ def onAuth (c : Conn) : Backend → Conn × List Action
     match cfg.password with
     | some password =>
       if cfg.allowCleartext && !cfg.requireScram then
-        ({ c with phase := .password }, [.send (Frontend.password password.reveal).encode])
+        let msg := Frontend.password password.reveal
+        if fits cfg msg then ({ c with phase := .password }, [.send msg.encode])
+        else fail c .invalid
       else fail c .method
     | none => fail c .method
   | .authMd5 salt =>
     match cfg.password with
     | some password =>
       if cfg.allowMd5 && !cfg.requireScram then
-        ({ c with phase := .password },
-          [.send (Frontend.password (md5Answer cfg.user password.reveal salt)).encode])
+        let msg := Frontend.password (md5Answer cfg.user password.reveal salt)
+        if fits cfg msg then ({ c with phase := .password }, [.send msg.encode])
+        else fail c .invalid
       else fail c .method
     | none => fail c .method
   | .authSasl mechanisms =>
@@ -583,7 +589,7 @@ def onAuth (c : Conn) : Backend → Conn × List Action
         | none => fail c .method
     | none => fail c .method
   | .errorResponse fields => fail c (.server fields)
-  | .noticeResponse _ => (c, [])
+  | .noticeResponse _ | .parameterStatus .. | .negotiateProtocolVersion .. => (c, [])
   | _ => fail c .protocol
 
 def onSasl (c : Conn) (binding : Scram.Binding) : Backend → Conn × List Action
@@ -596,7 +602,7 @@ def onSasl (c : Conn) (binding : Scram.Binding) : Backend → Conn × List Actio
       | .error why => fail c (.scram why)
     | _, _ => fail c .protocol
   | .errorResponse fields => fail c (.server fields)
-  | .noticeResponse _ => (c, [])
+  | .noticeResponse _ | .parameterStatus .. | .negotiateProtocolVersion .. => (c, [])
   | .authOk => fail c .signature
   | _ => fail c .protocol
 
@@ -606,7 +612,7 @@ def onSaslFinal (c : Conn) (signature : ByteArray) : Backend → Conn × List Ac
     | some final => if Scram.verify signature final then ({ c with phase := .saslDone }, []) else fail c .signature
     | none => fail c .signature
   | .errorResponse fields => fail c (.server fields)
-  | .noticeResponse _ => (c, [])
+  | .noticeResponse _ | .parameterStatus .. | .negotiateProtocolVersion .. => (c, [])
   | .authOk => fail c .signature
   | _ => fail c .protocol
 
@@ -618,7 +624,7 @@ def onMessage (c : Conn) (m : Backend) : Conn × List Action :=
     match m with
     | .authOk => ({ c with phase := .authed }, [])
     | .errorResponse fields => fail c (.server fields)
-    | .noticeResponse _ => (c, [])
+    | .noticeResponse _ | .parameterStatus .. | .negotiateProtocolVersion .. => (c, [])
     | _ => fail c .protocol
   | .sasl binding => onSasl cfg c binding m
   | .saslFinal signature => onSaslFinal c signature m
@@ -626,11 +632,12 @@ def onMessage (c : Conn) (m : Backend) : Conn × List Action :=
     match m with
     | .authOk => ({ c with phase := .authed }, [])
     | .errorResponse fields => fail c (.server fields)
-    | .noticeResponse _ => (c, [])
+    | .noticeResponse _ | .parameterStatus .. | .negotiateProtocolVersion .. => (c, [])
     | _ => fail c .protocol
   | .authed =>
     match m with
-    | .parameterStatus .. | .backendKeyData .. | .noticeResponse _ => (c, [])
+    | .backendKeyData pid secret => ({ c with backendKey := some (pid, secret) }, [])
+    | .parameterStatus .. | .noticeResponse _ | .negotiateProtocolVersion .. => (c, [])
     | .readyForQuery status => ({ c with phase := .ready, status }, [.opened])
     | .errorResponse fields => fail c (.server fields)
     | _ => fail c .protocol
@@ -639,6 +646,7 @@ def onMessage (c : Conn) (m : Backend) : Conn × List Action :=
     | p :: rest => onReply cfg c p rest m
     | [] =>
       match m with
+      | .backendKeyData pid secret => ({ c with backendKey := some (pid, secret) }, [])
       | .noticeResponse _ | .parameterStatus .. => (c, [])
       | .notificationResponse _ channel payload => (c, [.notified channel payload])
       | .errorResponse fields => fail c (.server fields)
@@ -646,28 +654,50 @@ def onMessage (c : Conn) (m : Backend) : Conn × List Action :=
   | .closed => (c, [])
   | .sslRequest | .handshake => fail c .protocol
 
-/-- Every message whole in the buffer, in turn. Each takes at least five bytes, so `fuel` one
-more than the bytes there is enough. -/
-def drain : Nat → Conn → Conn × List Action
-  | 0, c => (c, [])
-  | fuel + 1, c =>
-    if c.phase = .closed then (c, [])
+/-- Tail-recursive frame drainer avoiding `O(N²)` action list appends. -/
+def drainAcc : Nat → Conn → List (List Action) → Conn × List Action
+  | 0, c, acc => (c, acc.reverse.flatten)
+  | fuel + 1, c, acc =>
+    if c.phase = .closed then (c, acc.reverse.flatten)
     else
       match Frame.read cfg.message_max c.buffer c.pos with
-      | .more => (c, [])
-      | .refuse => fail c .protocol
+      | .more => (c, acc.reverse.flatten)
+      | .refuse =>
+        let (c', last) := fail c .protocol
+        (c', (last :: acc).reverse.flatten)
       | .done tag body next =>
         match Backend.decode tag body with
-        | none => fail c .protocol
+        | none =>
+          let (c', last) := fail c .protocol
+          (c', (last :: acc).reverse.flatten)
         | some m =>
-          let (c, first) := onMessage cfg { c with pos := next } m
-          let (c, later) := drain fuel c
-          (c, first ++ later)
+          let (c', first) := onMessage cfg { c with pos := next } m
+          drainAcc fuel c' (if first.isEmpty then acc else first :: acc)
 
-/-- Consumed bytes are dropped here, when more arrive. -/
+/-- Every message whole in the buffer, in turn. Each takes at least five bytes, so `fuel` one
+more than the bytes there is enough. -/
+def drain (fuel : Nat) (c : Conn) : Conn × List Action :=
+  drainAcc cfg fuel c []
+
+/-- Append `bytes`, compacting the consumed prefix only once `pos * 2 ≥ buffer.size` (or all
+consumed) to avoid repeated copies of pipelined tails. -/
 def receive (bytes : ByteArray) (c : Conn) : Conn :=
-  { c with buffer := (if c.pos = 0 then c.buffer else c.buffer.extract c.pos c.buffer.size) ++ bytes
-           pos := 0 }
+  if c.buffer.size ≤ c.pos then { c with buffer := bytes, pos := 0 }
+  else if c.buffer.size ≤ c.pos * 2 then
+    { c with buffer := c.buffer.extract c.pos c.buffer.size ++ bytes, pos := 0 }
+  else
+    { c with buffer := c.buffer ++ bytes }
+
+def touchFor (r : Request) (u : Use) (prepared : List (String × String)) : List (String × String) :=
+  match r, u with
+  | .batch _ stmts, .batch names =>
+    (stmts.zip names).foldl (fun p (s, n) =>
+      match n with | some _ => touchPrepared s.sql p | none => p) prepared
+  | _, .prepared _ =>
+    match Request.statement? r with
+    | some s => touchPrepared s.sql prepared
+    | none => prepared
+  | _, _ => prepared
 
 def submit (id : Nat) (r : Request) (c : Conn) : Conn × List Action :=
   if c.phase ≠ .ready then (c, [.reply id (.refused .notReady)])
@@ -676,17 +706,21 @@ def submit (id : Nat) (r : Request) (c : Conn) : Conn × List Action :=
     let u := use cfg c r
     if !valid cfg r u then (c, [.reply id (.refused .invalid)])
     else
-      ({ c with queue := c.queue ++ [{ id, kind := Request.kind r, preparing := Request.preparing r u,
-                                       closing := Request.closing r u, named := u != .once }] },
+      let skipBegin := match r with | .batch iso _ => iso.isSome | _ => false
+      ({ c with prepared := touchFor r u c.prepared
+                queue := c.queue ++ [{ id, kind := Request.kind r, preparing := Request.preparing r u,
+                                       closing := Request.closing r u, named := u.usesNamed,
+                                       skipBegin }] },
         [.query id (Request.encode r u)])
 
-/-- The start-up message, with `client_encoding` UTF-8, so that text is UTF-8 both ways. -/
+/-- The start-up message, pinning `client_encoding=UTF8` and `bytea_output=hex`. -/
 def startup : Frontend :=
-  .startup ([("user", cfg.user), ("database", cfg.database), ("client_encoding", "UTF8")]
+  .startup ([("user", cfg.user), ("database", cfg.database),
+             ("client_encoding", "UTF8"), ("bytea_output", "hex")]
     ++ cfg.parameters)
 
 /-- `SSLRequest`: a length of 8 and the code 80877103. -/
-def sslRequest : ByteArray := ⟨(putU32 8 ++ putU32 80877103).toArray⟩
+def sslRequest : ByteArray := pushU32 (pushU32 (ByteArray.emptyWithCapacity 8) 8) 80877103
 
 /-- The ALPN protocol of PostgreSQL. -/
 def alpn : ByteArray := "postgresql".toUTF8
@@ -705,12 +739,10 @@ the handshake. Bytes after an `S` were sent before the handshake, in the clear, 
 taken as the server's (CVE-2021-23222). -/
 def beforeTls (c : Conn) (bytes : ByteArray) : Conn × List Action :=
   if c.phase = .handshake then if bytes.isEmpty then (c, []) else fail c .protocol
-  else
-    match bytes.data.toList with
-    | [] => (c, [])
-    | [83] => ({ c with phase := .handshake }, [.startTls])
-    | 78 :: _ => fail c .refusedTls
-    | _ => fail c .protocol
+  else if bytes.size == 0 then (c, [])
+  else if bytes.size == 1 && bytes[0]? == some 83 then ({ c with phase := .handshake }, [.startTls])
+  else if bytes[0]? == some 78 then fail c .refusedTls
+  else fail c .protocol
 
 /-- With direct TLS, the server must have chosen `postgresql`, so that a server of another
 protocol that takes the certificate is not spoken to; otherwise it chose it or none. -/

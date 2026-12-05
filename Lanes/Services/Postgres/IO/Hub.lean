@@ -5,7 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Services.Postgres.IO.Listen
-public import Lanes.Services.Postgres.IO.Pool
+public import Lanes.Services.Postgres.IO.Engine
 public import Lanes.Web.IO.Hub
 
 /-!
@@ -23,9 +23,9 @@ open Lanes.Http Lanes.WebSocket Std.Async
 /-- PostgreSQL `NOTIFY` rejects payloads of 8000 bytes or more. -/
 def payload_max_bytes : Nat := 7999
 
-/-- Build a `Hub.Bridge` backed by a PostgreSQL `Pool` (for `pg_notify`) and a dedicated
-`Listen` connection on `channel`. Pass a distinct `origin` per running instance so local
-publishes are not delivered twice. -/
+/-- Build a `Hub.Bridge` backed by a PostgreSQL `Pool` (for `pg_notify`) and a `Listen` session
+on `BgLoop` for `channel`. Pass a distinct `origin` per running instance so local publishes are
+not delivered twice. -/
 def bridge (pool : Pool) (client : Client.Config) (channel : Listen.Channel) (origin : String)
     (timeout_ms : Nat := 5000) (publish_max : Nat := 256) : IO Http.Hub.Bridge := do
   let inflight ← IO.mkRef (0 : Nat)

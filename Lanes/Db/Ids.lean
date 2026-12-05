@@ -10,7 +10,7 @@ public import Lanes.Db.Txn
 # The supply of ids
 
 What a process holds of the blocks of ids a sequence gave it, and every decision about it:
-the driver (`Lanes/Services/Postgres/IO/Db.lean`) only performs. No id is given
+the driver (`Lanes/Services/Postgres/IO/Core.lean`) only performs. No id is given
 twice (`Supply.given_nodup`).
 
 What is left of a block is a lane. A process holds at most `lanes_max` lanes, as many as its
