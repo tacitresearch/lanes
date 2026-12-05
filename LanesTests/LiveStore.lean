@@ -75,10 +75,17 @@ def live : IO (List (String × Bool)) := do
   let stop2 ← ann.listen fun h => late.modify (·.push h)
   stop2
   let slow ← IO.mkRef (#[] : Array Heard)
+  let entered ← IO.Promise.new
+  let release ← IO.Promise.new
   let stop3 ← ann.listen fun h => do
     slow.modify (·.push h)
-    if (← slow.get).size == 2 then IO.sleep 200
+    if (← slow.get).size == 2 then
+      entered.resolve ()
+      discard <| IO.wait release.result?
+  discard <| (calls.call (.write 4 "first")).block
+  discard <| IO.wait entered.result?
   for k in [0:store.heard_max + 10] do discard <| (calls.call (.write 4 s!"{k}")).block
+  release.resolve ()
   let behind ← within 5000 do return (← slow.get).toList.drop 1 |>.any (· matches .lost _)
   let past ← (ann.listen fun _ => pure ()).toBaseIO
   stop3
