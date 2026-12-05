@@ -6,11 +6,12 @@ module
 
 public import Lanes.Db.Version
 public import Lanes.Lib.Encoding.Base64
+public import Lanes.Lib.Encoding.Json
 public import Lanes.Web.Auth.Token
 public import Lanes.Web.Http.Sse
 public import Lanes.Db.Live
 
-/-! # Live routes' text: values, changes, spans and versions as text with no `|`, `;` or `~` in them, and a watch, a live route's version and spans under the server's key -/
+/-! # Live routes' text: values, changes, spans and versions as text with no `|`, `;` or `~` in them, a watch under the server's key, and the POST subscription handle wire format -/
 
 @[expose] public section
 
@@ -77,6 +78,7 @@ def cond? (s : String) : Option Cond :=
 def span : Span → String
   | .key t k => "|".intercalate ("k" :: t :: k.map value)
   | .range t conds => "|".intercalate ("r" :: t :: conds.map fun (n, c) => s!"{n}:{cond c}")
+  | .wholeTable t => "t|" ++ t
 
 def span? (s : String) : Option Span :=
   match splitChar s '|' with
@@ -85,6 +87,7 @@ def span? (s : String) : Option Span :=
     some (.range t (← conds.mapM fun c => match splitChar c ':' with
       | [n, c] => do some (← n.toNat?, ← cond? c)
       | _ => none))
+  | ["t", t] => some (.wholeTable t)
   | _ => none
 
 /-- A version as PostgreSQL writes a snapshot, `xmin:xmax:xip,…`. -/
@@ -133,57 +136,94 @@ def Watch.ofPayload? (p : String) : Option Watch := do
 
 def purpose : Auth.Purpose := { name := "lanes-live" }
 
-/-- The most bytes of a watch's token: one whose spans would pass it is not given, and the route
-is not live for that response. -/
+/-- The most bytes of a URL-carried watch token (`GET /_lanes/live?w=…`): one whose spans pass it
+is coarsened or omitted. -/
 def token_max : Nat := 480
+
+/-- The most bytes of a watch token carried in a POST subscription body (`POST /_lanes/live`),
+avoiding aggressive URL coarsening while staying bounded. -/
+def subToken_max : Nat := 16384
+
+/-- Maximum watches held by a single POST-negotiated subscription handle. -/
+def subWatches_max : Nat := 64
+
+/-- Maximum JSON request body size for `POST /_lanes/live`. -/
+def subBody_max : Nat := 262144
+
+/-- Maximum byte length of an opaque subscription handle carried in `?sub=<handle>`. -/
+def subHandle_max : Nat := 128
 
 /-- Coarsen spans to one whole-table range per distinct table, preserving coverage. -/
 def coarsen (spans : List Span) : List Span :=
   (spans.map Span.table).eraseDups.map fun t => .range t []
+
+/-- The encrypted, session-bound token of a watch under an explicit byte budget `maxBytes`, valid
+until `expires_s`. Coarsens to table-level ranges if fine-grained spans exceed `maxBytes`. -/
+def Watch.tokenWithMax (w : Watch) (keys : Auth.Keys) (expires_s : Nat) (session : String := "")
+    (maxBytes : Nat := token_max) : Option String :=
+  let t := Auth.box keys purpose expires_s w.encodeText.toUTF8 session
+  if t.utf8ByteSize ≤ maxBytes then some t
+  else
+    let coarse := Auth.box keys purpose expires_s
+      { w with spans := coarsen w.spans }.encodeText.toUTF8 session
+    if coarse.utf8ByteSize ≤ maxBytes then some coarse else none
 
 /-- The encrypted, session-bound token of a watch, valid until `expires_s`. If fine-grained spans
 pass `token_max`, coarsens them to table-level ranges so wide queries stay live; `none` if even
 that passes `token_max`. -/
 def Watch.token (w : Watch) (keys : Auth.Keys) (expires_s : Nat) (session : String := "") :
     Option String :=
-  let t := Auth.box keys purpose expires_s w.encodeText.toUTF8 session
-  if t.utf8ByteSize ≤ token_max then some t
-  else
-    let coarse := Auth.box keys purpose expires_s
-      { w with spans := coarsen w.spans }.encodeText.toUTF8 session
-    if coarse.utf8ByteSize ≤ token_max then some coarse else none
+  w.tokenWithMax keys expires_s session token_max
+
+/-- The watch a token names under an explicit byte budget `maxBytes`, if it decrypts and verifies
+under `keys` for `session` and has not expired at `now_s`. -/
+def Watch.ofTokenWithMax? (keys : Auth.Keys) (now_s : Nat) (token : String)
+    (session : String := "") (maxBytes : Nat := token_max) : Option Watch :=
+  if token.utf8ByteSize ≤ maxBytes then
+    (Auth.unbox? keys purpose now_s token session).bind fun bs =>
+      (String.fromUTF8? bs).bind Watch.decodeText?
+  else none
 
 /-- The watch a token names, if it decrypts and verifies under `keys` for `session` and has not
 expired at `now_s`. -/
 def Watch.ofToken? (keys : Auth.Keys) (now_s : Nat) (token : String) (session : String := "") :
     Option Watch :=
-  if token.utf8ByteSize ≤ token_max then
-    (Auth.unbox? keys purpose now_s token session).bind fun bs =>
-      (String.fromUTF8? bs).bind Watch.decodeText?
+  Watch.ofTokenWithMax? keys now_s token session token_max
+
+/-- The watch and expiry second a token names under an explicit byte budget `maxBytes`. -/
+def Watch.ofTokenWithExpiryMax? (keys : Auth.Keys) (now_s : Nat) (token : String)
+    (session : String := "") (maxBytes : Nat := token_max) : Option (Watch × Nat) :=
+  if token.utf8ByteSize ≤ maxBytes then
+    match Auth.boxedFields token with
+    | some (_, expires_s, _) =>
+      (Watch.ofTokenWithMax? keys now_s token session maxBytes).map (·, expires_s)
+    | none => none
   else none
 
 /-- The watch and expiry second a token names, if it decrypts and verifies under `keys` for
 `session` and has not expired at `now_s`. -/
 def Watch.ofTokenWithExpiry? (keys : Auth.Keys) (now_s : Nat) (token : String)
     (session : String := "") : Option (Watch × Nat) :=
-  if token.utf8ByteSize ≤ token_max then
-    match Auth.boxedFields token with
-    | some (_, expires_s, _) => (Watch.ofToken? keys now_s token session).map (·, expires_s)
-    | none => none
-  else none
+  Watch.ofTokenWithExpiryMax? keys now_s token session token_max
 
-/-- Every row `new` covers, `old` covers: a key `old` holds, or a range whose every condition is
-one of `old`'s. -/
+/-- Every row `new` covers, `old` covers: a key `old` holds, a range whose every condition is one
+of `old`'s, or a whole-table fallback on the same table. -/
 def Span.within : Span → Span → Bool
   | .key t k, .key t' k' => t == t' && k == k'
   | .key t k, .range t' conds => t == t' && conds.all fun (n, c) => (k[n]?).any c.holds
   | .range t cs, .range t' ds => t == t' && ds.all (cs.contains ·)
+  | .wholeTable t, .range t' ds => t == t' && ds.isEmpty
+  | s, .wholeTable t' => s.table == t'
   | .range _ _, .key _ _ => false
+  | .wholeTable _, .key _ _ => false
 
 /-- Whether spans watched cover new ones: if so, the watch need not be made again. -/
 def covered (old new : List Span) : Bool := new.all fun n => old.any (Span.within n)
 
 theorem Span.within_table (s : Span) : Span.within s (.range s.table []) = true := by
+  cases s <;> simp [Span.within, Span.table]
+
+theorem Span.within_wholeTable (s : Span) : Span.within s (.wholeTable s.table) = true := by
   cases s <;> simp [Span.within, Span.table]
 
 theorem covered_coarsen (spans : List Span) : covered (coarsen spans) spans = true := by
@@ -192,9 +232,10 @@ theorem covered_coarsen (spans : List Span) : covered (coarsen spans) spans = tr
   refine ⟨.range s.table [], ⟨s.table, ?_, rfl⟩, Span.within_table s⟩
   exact List.mem_eraseDups.mpr (List.mem_map.mpr ⟨s, hs, rfl⟩)
 
-/-! ## The stream -/
+/-! ## The stream and POST subscription handle protocol -/
 
-/-- `GET /_lanes/live?w=…&w=…`, a stream of events with a watch's token for each `w`. -/
+/-- `GET /_lanes/live?sub=<handle>` (preferred) or legacy `GET /_lanes/live?w=…`, and
+`POST /_lanes/live` to create/update/remove/close server-side subscriptions off the URL. -/
 def streamPath : List String := ["_lanes", "live"]
 
 def scriptPath : List String := ["_lanes", "live.js"]
@@ -209,15 +250,169 @@ def watchingHeader : String := "lanes-watching"
 it read is not covered by the token it sent, else `0`. -/
 def rewatchHeader : String := "lanes-rewatch"
 
-/-- The most tokens of one stream. -/
+/-- The most tokens of one legacy `GET /_lanes/live?w=…` stream. -/
 def tokens_max : Nat := 16
 
-/-- A stream's request line, its tokens at their longest, fits in the 8,192 bytes of
+/-- A legacy stream's request line, its tokens at their longest, fits in the 8,192 bytes of
 `Request.Limits.line_max` by default, which is nginx's default too. -/
 theorem stream_fits : streamPath.length + tokens_max * (token_max + 3) + 64 ≤ 8192 := by
   decide
 
-/-- The tokens a stream's request names, or why it is refused: none, or more than `tokens_max`. -/
+/-- Whether a character is valid in an opaque subscription handle (URL-safe base64 / hex). -/
+def isHandleChar (c : Char) : Bool :=
+  c.isAlphanum || c == '-' || c == '_'
+
+/-- Whether `h` is a syntactically valid opaque subscription handle. -/
+def validHandle (h : String) : Bool :=
+  0 < h.utf8ByteSize && h.utf8ByteSize ≤ subHandle_max && h.toList.all isHandleChar
+
+/-- Extract the opaque subscription handle from `GET /_lanes/live?sub=<handle>`, if present and valid. -/
+def subHandle? (r : Request) : Option String :=
+  match (r.query.filter (·.1 == "sub")).map (·.2) with
+  | [h] => if validHandle h then some h else none
+  | _ => none
+
+/-- Whether `r` targets the POST subscription control endpoint (`POST /_lanes/live`). -/
+def isSubRequest (r : Request) : Bool :=
+  r.method == .post && r.path == streamPath
+
+/-- One watched query slot inside a POST-negotiated subscription: client-assigned numeric `id`
+(echoed in SSE `changed`/`refused` events) and its encrypted watch `token`. -/
+structure SubWatch where
+  id : Nat
+  token : String
+  deriving DecidableEq, Repr
+
+/-- JSON request body sent to `POST /_lanes/live` to manage a subscription off the URL. -/
+inductive SubRequest where
+  /-- Allocate a new server-side subscription handle and register its initial watches. -/
+  | create (watches : List SubWatch)
+  /-- Add or replace watches on an existing live subscription without tearing down SSE. -/
+  | upsert (handle : String) (watches : List SubWatch)
+  /-- Remove watches by client-assigned numeric id without tearing down SSE. -/
+  | remove (handle : String) (ids : List Nat)
+  /-- Close and release a subscription handle and its watches immediately. -/
+  | close (handle : String)
+  deriving DecidableEq, Repr
+
+/-- JSON response returned by `POST /_lanes/live`. -/
+inductive SubResponse where
+  | subscribed (handle : String) (count : Nat) (refused : List Nat := [])
+  | removed (handle : String) (count : Nat)
+  | closed (handle : String)
+  | err (code : String) (message : String)
+  deriving DecidableEq, Repr
+
+def SubWatch.toJson (w : SubWatch) : Json :=
+  .obj #[("id", .num w.id), ("token", .str w.token)]
+
+def SubWatch.ofJson? (j : Json) : Except String SubWatch := do
+  let id ← j.getObjValAs? Nat "id"
+  let token ← j.getObjValAs? String "token"
+  return { id, token }
+
+def SubRequest.toJson : SubRequest → Json
+  | .create ws =>
+    .obj #[("op", .str "create"), ("watches", .arr (ws.map SubWatch.toJson).toArray)]
+  | .upsert h ws =>
+    .obj #[("handle", .str h), ("op", .str "upsert"), ("watches", .arr (ws.map SubWatch.toJson).toArray)]
+  | .remove h ids =>
+    .obj #[("handle", .str h), ("ids", .arr (ids.map fun n => .num n).toArray), ("op", .str "remove")]
+  | .close h =>
+    .obj #[("handle", .str h), ("op", .str "close")]
+
+def SubRequest.ofJson? (j : Json) : Except String SubRequest := do
+  let op ← j.getObjValAs? String "op"
+  match op with
+  | "create" =>
+    let arr ← (← j.getObjVal? "watches").getArr?
+    let ws ← arr.toList.mapM SubWatch.ofJson?
+    return .create ws
+  | "upsert" =>
+    let h ← j.getObjValAs? String "handle"
+    let arr ← (← j.getObjVal? "watches").getArr?
+    let ws ← arr.toList.mapM SubWatch.ofJson?
+    return .upsert h ws
+  | "remove" =>
+    let h ← j.getObjValAs? String "handle"
+    let arr ← (← j.getObjVal? "ids").getArr?
+    let ids ← arr.toList.mapM Json.getNat?
+    return .remove h ids
+  | "close" =>
+    let h ← j.getObjValAs? String "handle"
+    return .close h
+  | other => .error s!"unknown live subscription op: {other}"
+
+/-- Parse and bound-check a `POST /_lanes/live` JSON body. -/
+def SubRequest.parseBody (body : ByteArray) : Except String SubRequest := do
+  if body.size > subBody_max then
+    .error s!"subscription body exceeds {subBody_max} bytes"
+  else
+    let text ← match String.fromUTF8? body with
+      | some s => .ok s
+      | none => .error "invalid UTF-8 in subscription body"
+    let j ← Json.parse text
+    let req ← SubRequest.ofJson? j
+    match req with
+    | .create ws =>
+      if ws.length > subWatches_max then
+        .error s!"a subscription watches at most {subWatches_max} routes"
+      else .ok (.create ws)
+    | .upsert h ws =>
+      if !validHandle h then .error "invalid subscription handle"
+      else if ws.length > subWatches_max then
+        .error s!"a subscription watches at most {subWatches_max} routes"
+      else .ok (.upsert h ws)
+    | .remove h ids =>
+      if !validHandle h then .error "invalid subscription handle"
+      else if ids.length > subWatches_max then
+        .error s!"too many watch ids to remove"
+      else .ok (.remove h ids)
+    | .close h =>
+      if !validHandle h then .error "invalid subscription handle"
+      else .ok (.close h)
+
+def SubResponse.toJson : SubResponse → Json
+  | .subscribed h count refused =>
+    .obj #[("count", .num count), ("handle", .str h), ("ok", .bool true), ("op", .str "subscribed"),
+           ("refused", .arr (refused.map fun n => .num n).toArray)]
+  | .removed h count =>
+    .obj #[("count", .num count), ("handle", .str h), ("ok", .bool true), ("op", .str "removed")]
+  | .closed h =>
+    .obj #[("handle", .str h), ("ok", .bool true), ("op", .str "closed")]
+  | .err code message =>
+    .obj #[("code", .str code), ("error", .str message), ("ok", .bool false)]
+
+def SubResponse.ofJson? (j : Json) : Except String SubResponse := do
+  let ok ← j.getObjValAs? Bool "ok"
+  if ok then
+    let op ← j.getObjValAs? String "op"
+    let h ← j.getObjValAs? String "handle"
+    match op with
+    | "subscribed" =>
+      let count ← j.getObjValAs? Nat "count"
+      let refused ← match j.getObjVal? "refused" with
+        | .ok rj => do
+          let arr ← rj.getArr?
+          arr.toList.mapM Json.getNat?
+        | .error _ => .ok []
+      return .subscribed h count refused
+    | "removed" =>
+      let count ← j.getObjValAs? Nat "count"
+      return .removed h count
+    | "closed" => return .closed h
+    | other => .error s!"unknown live subscription response op: {other}"
+  else
+    let code ← j.getObjValAs? String "code"
+    let msg ← j.getObjValAs? String "error"
+    return .err code msg
+
+def SubResponse.toHttpResponse (status : Nat) (resp : SubResponse) : Response :=
+  { status
+    headers := [("content-type", "application/json; charset=utf-8"), ("cache-control", "no-store")]
+    body := (Json.compress resp.toJson).toUTF8 }
+
+/-- The tokens a legacy stream's request names, or why it is refused: none, or more than `tokens_max`. -/
 def tokens (r : Request) : Except String (List String) :=
   let ts := (r.query.filter (·.1 == "w")).map (·.2)
   if ts.isEmpty then .error "a stream watches at least one route"

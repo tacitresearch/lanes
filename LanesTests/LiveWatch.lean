@@ -492,7 +492,28 @@ def unitTests : List (String × Bool) :=
       let s := [1, 2, 3].foldl (fun s k => Lanes.Db.Live.commit { cfg with log_max := 2 } footprint s k [.a]) one
       s.log.map (·.1) == [2, 3] && (step cfg footprint two (.gone 0)).1.watches.isEmpty),
     ("live: a client takes a first response, and no response older than the one it shows",
-      accepts footprint none 0 && accepts footprint (some 2) 2 && !accepts footprint (some 2) 1)]
+      accepts footprint none 0 && accepts footprint (some 2) 2 && !accepts footprint (some 2) 1),
+    ("live: Indexed.step matches the list reference step on every input kind (including unwatch and bucketed commits)",
+      let spec : IndexSpec Nat Nat (List Tbl) (List Tbl) Tbl :=
+        { fp := footprint, readBuckets := id, writeBuckets := id }
+      let trace : List (In Cl Qy Nat Nat (List Tbl) (List Tbl)) :=
+        [.lost 0, .opened 0, .opened 1,
+         .watch 0 0 [.a] 0, .watch 0 1 [.b] 0, .watch 1 0 [.a, .b] 0,
+         .commit 1 [.a], .tick,
+         .watch 0 0 [.b] 1, .unwatch 0 1,
+         .commit 2 [.b], .recheck, .tick,
+         .gone 1, .commit 3 [.a, .b], .tick]
+      let runBoth := trace.foldl (fun (acc : Bool × Server × IndexedState Cl Qy Nat Nat (List Tbl) (List Tbl) Tbl) inp =>
+        let (ok, s, is) := acc
+        let (s', os) := step cfg footprint s inp
+        let (is', oi) := Indexed.step cfg spec is inp
+        let iWatches := (Indexed.liveLru is'.watches is'.lruFront is'.lruBack).filterMap fun (_, k) =>
+          (is'.watches.get? k).map (Indexed.toWatch k)
+        let ok' := ok && os == oi && iWatches == s'.watches
+          && is'.log == s'.log && is'.lost == s'.lost
+          && is'.heardSince == s'.heardSince && is'.dropped == s'.dropped
+        (ok', s', is')) (true, {}, {})
+      runBoth.1)]
 
 /-- The scenarios, each checked over every run: what they reach together, and the first that fails. -/
 def check (scenarios : List (String × Bounds)) : List (String × Result) :=

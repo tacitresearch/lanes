@@ -79,12 +79,46 @@ def pruneInterval : Nat := 256
 def shouldPrune (writes : Nat) : Bool :=
   writes > 0 && writes % pruneInterval == 0
 
-/-- Delete the oldest rows past `keep`, so `table` stays bounded even when no listener runs.
+/-- Snapshot-safe excess-row prune: deletes oldest rows past `keep` only when strictly below
+`pg_snapshot_xmin(pg_current_snapshot())` (so no active snapshot or long-running transaction can
+lose unseen rows) and atomically inserts an `unread` tombstone at `pg_current_xact_id()` whenever
+any row is deleted so lagging readers observe `lost` instead of silently missing invalidations.
 Must run outside any `SERIALIZABLE` transaction (in autocommit `READ COMMITTED`). -/
 def pruneExcess (keep : Nat := announced_max) : Statement :=
-  { sql := s!"DELETE FROM {table} WHERE xid <= (SELECT xid FROM {table} ORDER BY xid DESC OFFSET $1::bigint LIMIT 1)"
+  { sql :=
+      s!"WITH over AS (SELECT 1 FROM {table} ORDER BY xid DESC OFFSET $1::bigint LIMIT 1), \
+         doomed AS (DELETE FROM {table} \
+         WHERE EXISTS (SELECT 1 FROM over) \
+         AND xid <= (SELECT xid FROM {table} ORDER BY xid DESC OFFSET GREATEST($1::bigint - 1, 0) LIMIT 1) \
+         AND xid < pg_snapshot_xmin(pg_current_snapshot()) \
+         RETURNING xid) \
+         INSERT INTO {table} (xid, changes) \
+         SELECT pg_current_xact_id(), '{unread}' WHERE EXISTS (SELECT 1 FROM doomed)"
     params := [some (toString keep)]
     prepare := true }
+
+/-- One row in `lanes_announced`, used to specify and prove snapshot-safe excess pruning. -/
+structure AnnouncedRow where
+  xid : Nat
+  changes : String
+  deriving DecidableEq, Repr
+
+/-- Pure model of `pruneExcess`: when `rows.length > keep`, deletes only rows at or below the
+`keep`-th newest `xid` that are strictly older than `snapXmin`, and inserts an `unread` tombstone
+at `curXid` whenever at least one row is deleted. -/
+def pruneExcessModel (keep snapXmin curXid : Nat) (rows : List AnnouncedRow) :
+    List AnnouncedRow :=
+  if rows.length ≤ keep then rows
+  else
+    let sorted := rows.mergeSort (fun a b => decide (a.xid ≥ b.xid))
+    let cutoff? := sorted[keep - 1]?.map (·.xid)
+    let isDoomed (r : AnnouncedRow) : Bool :=
+      match cutoff? with
+      | some cut => decide (r.xid ≤ cut) && decide (r.xid < snapXmin)
+      | none => false
+    let kept := rows.filter (!isDoomed ·)
+    if rows.any isDoomed then kept ++ [{ xid := curXid, changes := unread }]
+    else rows
 
 structure Reader.Config where
   /-- How often an instance reads `table`. -/

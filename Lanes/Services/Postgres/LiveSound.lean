@@ -6,9 +6,10 @@ module
 
 public import Lanes.Services.Postgres.Live
 public import Lanes.Web.Http.LiveWireSound
+public import Lanes.Db.VersionSound
 public import Lanes.Proof.Utf8
 
-/-! # Soundness of PostgreSQL live change announcements: exact roundtrip within `changes_max`, span-preserving coarsening above it, and `unread` turning into `lost` -/
+/-! # Soundness of PostgreSQL live change announcements: exact roundtrip within `changes_max`, span-preserving coarsening above it, `unread` turning into `lost`, and snapshot-safe pruning -/
 
 @[expose] public section
 
@@ -260,6 +261,8 @@ theorem touches_table_coarsen {cs : List Change} {spans : List Span}
       simp only [Change.meets, Bool.and_eq_true, beq_iff_eq] at hmeets ⊢
       refine ⟨hmeets.1, ?_⟩
       simp [Change.cell]
+    | wholeTable t =>
+      exact hmeets
 
 /-- Past `changes_max` for the full encoding, if the table list fits, the announced row decodes to
 the coarsened table-level changes. -/
@@ -361,5 +364,96 @@ theorem Reader.heard_unread_lost (cfg : Reader.Config) (r : Reader) (now_ms : Na
   unfold Reader.heard
   rw [mapM_none_of_mem changes? hun changes?_unread]
   simp
+
+/-! ## Snapshot-safe excess-row pruning soundness -/
+
+/-- When `rows` is already within `keep`, `pruneExcessModel` leaves the table untouched. -/
+theorem pruneExcessModel_idempotent_within_keep (keep snapXmin curXid : Nat)
+    {rows : List AnnouncedRow} (hle : rows.length ≤ keep) :
+    pruneExcessModel keep snapXmin curXid rows = rows := by
+  simp [pruneExcessModel, hle]
+
+/-- **No silent drops**: for every row `r ∈ rows`, either `r` remains in `pruneExcessModel` OR
+(`r.xid < snapXmin` AND the `unread` tombstone `{ xid := curXid, changes := unread }` is present in
+the post-prune table). -/
+theorem pruneExcessModel_no_silent_drop (keep snapXmin curXid : Nat)
+    {rows : List AnnouncedRow} {r : AnnouncedRow} (hmem : r ∈ rows) :
+    r ∈ pruneExcessModel keep snapXmin curXid rows ∨
+      (r.xid < snapXmin ∧
+        { xid := curXid, changes := unread } ∈ pruneExcessModel keep snapXmin curXid rows) := by
+  unfold pruneExcessModel
+  by_cases hle : rows.length ≤ keep
+  · left; simp [hle, hmem]
+  · simp only [hle, ↓reduceIte]
+    let sorted := rows.mergeSort (fun a b => decide (a.xid ≥ b.xid))
+    let cutoff? := sorted[keep - 1]?.map (·.xid)
+    let isDoomed (x : AnnouncedRow) : Bool :=
+      match cutoff? with
+      | some cut => decide (x.xid ≤ cut) && decide (x.xid < snapXmin)
+      | none => false
+    by_cases hdoom : isDoomed r = true
+    · have hany : rows.any isDoomed = true := List.any_eq_true.mpr ⟨r, hmem, hdoom⟩
+      have hlt : r.xid < snapXmin := by
+        dsimp only [isDoomed] at hdoom
+        cases hcut : cutoff? with
+        | none => simp [hcut] at hdoom
+        | some cut =>
+          rw [hcut] at hdoom
+          simp only [Bool.and_eq_true, decide_eq_true_eq] at hdoom
+          exact hdoom.2
+      right
+      refine ⟨hlt, ?_⟩
+      change { xid := curXid, changes := unread } ∈
+        if rows.any isDoomed then rows.filter (!isDoomed ·) ++ [{ xid := curXid, changes := unread }] else rows
+      simp [hany]
+    · left
+      have hnd : (!isDoomed r) = true := by
+        cases hd : isDoomed r with
+        | false => rfl
+        | true => exact absurd hd hdoom
+      change r ∈
+        if rows.any isDoomed then rows.filter (!isDoomed ·) ++ [{ xid := curXid, changes := unread }] else rows
+      by_cases hany : rows.any isDoomed = true
+      · simp only [hany, ↓reduceIte]
+        exact List.mem_append_left _ (List.mem_filter.mpr ⟨hmem, hnd⟩)
+      · simp [hany, hmem]
+
+/-- **Snapshot safety of `pruneExcessModel`**: no row with `snapXmin ≤ r.xid` (i.e., any row that
+could still be unseen by an in-progress transaction `T_slow` whose snapshot has `xmin ≥ snapXmin`)
+is ever deleted by `pruneExcessModel`. -/
+theorem pruneExcessModel_preserves_in_progress (keep snapXmin curXid : Nat)
+    {rows : List AnnouncedRow} {r : AnnouncedRow} (hmem : r ∈ rows) (hge : snapXmin ≤ r.xid) :
+    r ∈ pruneExcessModel keep snapXmin curXid rows := by
+  rcases pruneExcessModel_no_silent_drop keep snapXmin curXid hmem with hin | ⟨hlt, _⟩
+  · exact hin
+  · omega
+
+/-- **End-to-end reader soundness under excess pruning**: if `pruneExcessModel` drops any row
+`r ∈ rows`, then any reader scanning the post-prune table whose prior snapshot `v_last` did not see
+the prune transaction `curXid` (`v_last.sees curXid = false`) observes `unread` and emits
+`[.lost v_now]` (forcing resync rather than silently dropping invalidations). -/
+theorem pruneExcessModel_reader_sound (cfg : Reader.Config) (reader : Reader)
+    (now_ms keep snapXmin curXid : Nat) (v_last v_now : Version)
+    {rows : List AnnouncedRow} {r : AnnouncedRow}
+    (hmem : r ∈ rows)
+    (hpruned : r ∉ pruneExcessModel keep snapXmin curXid rows)
+    (hunseen : v_last.sees curXid = false) :
+    let post := pruneExcessModel keep snapXmin curXid rows
+    let scanned := (post.filter fun row => !v_last.sees row.xid).map (·.changes)
+    Reader.heard cfg reader now_ms v_now scanned = [.lost v_now] := by
+  have hnd := pruneExcessModel_no_silent_drop keep snapXmin curXid hmem
+  have htomb : { xid := curXid, changes := unread } ∈ pruneExcessModel keep snapXmin curXid rows :=
+    (hnd.resolve_left hpruned).2
+  apply Reader.heard_unread_lost
+  refine List.mem_map.mpr ⟨{ xid := curXid, changes := unread }, ?_, rfl⟩
+  exact List.mem_filter.mpr ⟨htomb, by simp [hunseen]⟩
+
+/-- **Freshness safety of `Reader.prune`**: every row `k` deleted by `Reader.prune m`
+(`m.sees k = true`) is already seen by every version `v` at least `m` (`v.atLeast m = true`), so
+fresh readers never lose unseen commits to `Reader.prune`. -/
+theorem Reader.prune_safe_for_fresh {m v : Version} {k : Nat}
+    (hle : v.atLeast m = true) (hseen : m.sees k = true) :
+    v.sees k = true :=
+  Version.atLeast_sees hle hseen
 
 end Lanes.Postgres.Live
