@@ -135,10 +135,27 @@ def splitTopCommas (s : String) : List String := Id.run do
   parts := parts.push (String.ofList cur.toList)
   return parts.toList
 
+/-- Strip a top-level type ascription `p : T` (ignoring `::` list cons) and outer parens. -/
+def stripTypeAscription (s : String) : String := Id.run do
+  let cur := stripOuterParens s
+  let cs := cur.toList.toArray
+  let mut depth : Nat := 0
+  for h : i in [0:cs.size] do
+    let c := cs[i]
+    if c == '(' || c == '⟨' then depth := depth + 1
+    else if c == ')' || c == '⟩' then depth := depth - 1
+    else if c == ':' && depth == 0 then
+      let prevColon := i > 0 && cs[i - 1]! == ':'
+      let nextColon := i + 1 < cs.size && cs[i + 1]! == ':'
+      if !prevColon && !nextColon then
+        return stripOuterParens (String.ofList (cs.extract 0 i).toList)
+  return cur
+
 /-- A pattern that takes every value: holes, in any tuple or anonymous constructor, or names a
-match binds (`| x =>`, `| (x) =>`, `| a, b =>`) that are no constructor of `constructors`. -/
+match binds (`| x =>`, `| (x) =>`, `| (x : Foo) =>`, `| a, b =>`) that are no constructor of
+`constructors`. -/
 def catchAllPattern (pattern : String) : Bool :=
-  let bare := (splitTopCommas pattern).map stripOuterParens
+  let bare := (splitTopCommas pattern).map stripTypeAscription
   let leaves := (String.ofList (pattern.toList.filter fun c => !"()⟨⟩".contains c)).splitOn ","
     |>.map (·.trimAscii.toString)
   leaves.all isHole || bare.all fun p => isHole p || (isName p && !constructors.contains p)

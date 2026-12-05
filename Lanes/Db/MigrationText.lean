@@ -15,6 +15,7 @@ namespace Lanes.Db.MigrationText
 private inductive Mode where
   | code
   | singleQuote
+  | escapeQuote
   | doubleQuote
   | lineComment
   | blockComment (depth : Nat)
@@ -22,6 +23,9 @@ private inductive Mode where
 
 private def isTagChar (c : Char) : Bool :=
   c.isAlphanum || c == '_'
+
+private def isIdentChar (c : Char) : Bool :=
+  c.isAlphanum || c == '_' || c == '$'
 
 private def dollarTag : List Char → Option (List Char × List Char)
   | [] => none
@@ -84,6 +88,12 @@ private def splitGo (mode : Mode) (hasCode : Bool) (cur : List Char) (done : Lis
         splitGo .lineComment hasCode cur done rest'
       | '/', '*' :: rest' =>
         splitGo (.blockComment 1) hasCode cur done rest'
+      | 'E', '\'' :: rest' | 'e', '\'' :: rest' =>
+        let precededByIdent := match cur with
+          | prev :: _ => isIdentChar prev
+          | [] => false
+        let nextMode := if precededByIdent then Mode.singleQuote else .escapeQuote
+        splitGo nextMode true ('\'' :: c :: cur) done rest'
       | '\'', rest =>
         splitGo .singleQuote true ('\'' :: cur) done rest
       | '"', rest =>
@@ -97,7 +107,7 @@ private def splitGo (mode : Mode) (hasCode : Bool) (cur : List Char) (done : Lis
         | none =>
           splitGo .code true ('$' :: cur) done rest
       | ';', rest =>
-        let done := flush (';' :: cur) true done
+        let done := if hasCode then flush (';' :: cur) true done else done
         splitGo .code false [] done rest
       | c, rest =>
         if c.isWhitespace then
@@ -126,6 +136,16 @@ private def splitGo (mode : Mode) (hasCode : Bool) (cur : List Char) (done : Lis
         splitGo .code true ('\'' :: cur) done rest
       | c, rest =>
         splitGo .singleQuote true (c :: cur) done rest
+    | .escapeQuote =>
+      match c, rest with
+      | '\\', next :: rest' =>
+        splitGo .escapeQuote true (next :: '\\' :: cur) done rest'
+      | '\'', '\'' :: rest' =>
+        splitGo .escapeQuote true ('\'' :: '\'' :: cur) done rest'
+      | '\'', rest =>
+        splitGo .code true ('\'' :: cur) done rest
+      | c, rest =>
+        splitGo .escapeQuote true (c :: cur) done rest
     | .doubleQuote =>
       match c, rest with
       | '"', '"' :: rest' =>
