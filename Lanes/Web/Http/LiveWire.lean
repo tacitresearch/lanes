@@ -107,15 +107,20 @@ structure Watch where
   spans : List Span
   deriving DecidableEq, Repr
 
+/-- Version tag of `Watch.encodeText`, so future wire formats fail closed instead of misparsing. -/
+def watchVersion : String := "v1"
+
 /-- The raw text encoding of `w` before encryption. -/
 def Watch.encodeText (w : Watch) : String :=
-  "~".intercalate ([b64 w.route.toUTF8, Live.version w.version] ++ w.spans.map span)
+  "~".intercalate ([watchVersion, b64 w.route.toUTF8, Live.version w.version] ++ w.spans.map span)
 
 def Watch.decodeText? (text : String) : Option Watch := do
   match splitChar text '~' with
-  | route :: v :: spans =>
-    some { route := ← String.fromUTF8? (← Base64.decode .rawUrl route), version := ← version? v
-           spans := ← spans.mapM span? }
+  | ver :: route :: v :: spans =>
+    if ver == watchVersion then
+      some { route := ← String.fromUTF8? (← Base64.decode .rawUrl route), version := ← version? v
+             spans := ← spans.mapM span? }
+    else none
   | _ => none
 
 /-- The route goes in base64 too, since a route may hold `~`. -/

@@ -59,12 +59,26 @@ def router (origin : String := "http://127.0.0.1:8080") : Http.Router Unit Reque
       .ok (.increment, onResult fun r => Http.Response.view ctx.request Page (CounterView r))
   ]
 
+/-- Resolve the public origin for same-origin CSRF checks. When `server.port` is `0` (ephemeral),
+the bound port is unknown before listening, so callers must pass an explicit `origin` instead of
+building an unusable `http://<host>:0` origin. -/
+def defaultOrigin (server : Http.ServerConfig) (origin : Option String) : Except String String :=
+  match origin with
+  | some o => .ok o
+  | none =>
+    if server.port == 0 then
+      .error "origin is required when server.port is 0 (set LANES_ORIGIN or pass origin)"
+    else
+      .ok s!"http://{server.host}:{server.port}"
+
 /-- Serve on `store`, or the problems that stop it: tables other than the ones `schema` declares,
 or what else the store gives. -/
 def start {S : Type} [Http.WebStore S] (store : S) (server : Http.ServerConfig)
     (config : Config := {}) (origin : Option String := none) :
     Async (Except (List String) Http.Running) := do
-  let origin := origin.getD s!"http://{server.host}:{server.port}"
+  let origin ← match defaultOrigin server origin with
+    | .ok o => pure o
+    | .error why => return .error [why]
   match ← Http.start store (program config) with
   | .error problems => return .error problems
   | .ok started => return .ok (← Http.serve (.router started (router origin)) server)

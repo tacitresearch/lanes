@@ -481,7 +481,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 ### The typed store's driver
 
 `Lanes/Services/Postgres/IO/Db.lean`, 358 lines\
-`Lanes/Services/Postgres/IO/Core.lean`, 697 lines\
+`Lanes/Services/Postgres/IO/Core.lean`, 722 lines\
 `Lanes/Services/Postgres/IO/Database.lean`, 157 lines\
 `Lanes/Services/Postgres/IO/Migration.lean`, 52 lines
 
@@ -589,7 +589,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### Live routes served
 
-`Lanes/Web/IO/Live.lean`, 309 lines\
+`Lanes/Web/IO/Live.lean`, 319 lines\
 `Lanes/Web/IO/live.js`, run by the browser, which `lanes lint` does not count
 
 - **Does:** One thread steps the live machine (`Db.Live.step`) on the inputs that wait in one

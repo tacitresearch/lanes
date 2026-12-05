@@ -21,7 +21,6 @@ import sys
 
 KNOWN = {
     "Lanes.Db.Jobs.Config.note_max",
-    "Lanes.Http.Live.Options.inbox_max",
     "Lanes.Http.OpsConfig.requestIdMax",
     "Lanes.Pools.length_max",
     "Lanes.WebSocket.Session.Config.read_max",

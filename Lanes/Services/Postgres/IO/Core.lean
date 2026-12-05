@@ -80,12 +80,14 @@ inductive Want (Q A : Type) where
   /-- Fetch a block of ids, for a call that found none held, after `n` fetches that failed. -/
   | ids (call : Call Q) (n : Nat)
   | attempt (job : Job Q A) (request : Request) (stage : Stage (Answer A))
+  | prune
 
 /-- What a connection is doing, and the number of the request it waits for. -/
 inductive Use (Q A : Type) where
   | idle
   | ids (call : Call Q) (n awaited : Nat)
   | attempt (job : Job Q A) (stage : Stage (Answer A)) (awaited : Nat)
+  | prune (awaited : Nat)
 
 structure Line (Q A : Type) where
   socket : UInt32
@@ -151,6 +153,8 @@ structure Core (Q A : Type) where
   retries : IO.Ref (Array (Nat × Todo Q A))
   supply : IO.Ref Ids.Supply
   todo : IO.Ref (Array (Todo Q A))
+  announcedWrites : IO.Ref Nat
+  pruning : IO.Ref Bool
 
 namespace Core
 
@@ -294,6 +298,11 @@ def run (core : Core Q A) (id : Nat) (line : Line Q A) (actions : List Conn.Acti
               line := { line with use := .idle }
               core.push (.pool (.checkin id line.conn.reusable))
               core.push (.ended job attempt)
+        | .prune awaited =>
+          if replied == awaited then
+            line := { line with use := .idle }
+            core.pruning.set false
+            core.push (.pool (.checkin id line.conn.reusable))
       | .notified .. => pure ()
       | .startTls =>
         let made ← core.session
@@ -312,6 +321,9 @@ def run (core : Core Q A) (id : Nat) (line : Line Q A) (actions : List Conn.Acti
           line := { line with conn }
           todo := more ++ todo
       | .close _ =>
+        if line.use matches .prune _ then
+          line := { line with use := .idle }
+          core.pruning.set false
         line ← core.shut line
         if line.opened then core.push (.pool (.checkin id false))
         else if (← core.opening.modifyGet fun l => (l.contains id, l.erase id)) then
@@ -422,6 +434,7 @@ def checkout (core : Core Q A) (want : Want Q A) : BaseIO Unit := do
 def refused (core : Core Q A) : Want Q A → BaseIO Unit
   | .ids call n => core.push (.undrawn call n)
   | .attempt job _ _ => core.push (.ended job .dropped)
+  | .prune => core.pruning.set false
 
 /-- Tell the pool `event` and do what it answers. -/
 def pooled (core : Core Q A) (event : Lanes.Pool.Event) : BaseIO Unit := do
@@ -437,7 +450,10 @@ def pooled (core : Core Q A) (event : Lanes.Pool.Event) : BaseIO Unit := do
         let sent ← match want, core.store.source.map (·.sequence) with
           | .ids call n, some q => core.submit conn (.statement q.next) (.ids call n)
           | .ids _ _, none => pure false
-          | .attempt job request stage, _ => core.submit conn request (.attempt job stage)
+          | .attempt job request stage, some _
+          | .attempt job request stage, none => core.submit conn request (.attempt job stage)
+          | .prune, some _
+          | .prune, none => core.submit conn (.statement (Live.pruneExcess core.store.announced_max)) .prune
         unless sent do
           core.push (.pool (.checkin conn false))
           core.refused want
@@ -506,6 +522,12 @@ def drain (core : Core Q A) : BaseIO Unit := do
         else
           core.count call.request (·.ended result)
           core.seat.reply { id := call.id, result := answered result }
+          if !core.store.liveTables.isEmpty && (core.store.queries call.request).isNone then
+            if result matches .committed _ then
+              let n ← core.announcedWrites.modifyGet fun k => (k + 1, k + 1)
+              if Live.shouldPrune n then
+                let start ← core.pruning.modifyGet fun busy => if busy then (false, true) else (true, true)
+                if start then core.checkout .prune
 
 /-- Begin a call: with the ids it is given, once it has them. -/
 def call (core : Core Q A) (call : Call Q) : BaseIO Unit := do
@@ -579,10 +601,12 @@ def stop (core : Core Q A) : BaseIO Unit := do
         | .commit _ => .unknown
         | .op .. | .text .. | .announce _ | .rollback _ => .failed .unavailable
       core.finishStopped replied job.call job.live res
+    | .prune _ => core.pruning.set false
   for (_, (want, _)) in (← core.clients.get).toList do
     match want with
     | .ids call _ => core.finishStopped replied call false (.failed .unavailable)
     | .attempt job _ _ => core.finishStopped replied job.call job.live (.failed .unavailable)
+    | .prune => core.pruning.set false
   for (_, item) in ← core.retries.get do core.finishTodo replied item
   for item in ← core.todo.get do core.finishTodo replied item
   for (id, _) in lines do core.drop id
@@ -679,7 +703,8 @@ def Driver.backend {Q A : Type} (st : Driver Q A) (target : Target) : Cores.Back
       counts := ← st.counts.mapM (·.part)
       pool := ← IO.mkRef {}, lines := ← IO.mkRef {}, sockets := ← IO.mkRef {}
       opening := ← IO.mkRef [], clients := ← IO.mkRef {}, fresh := ← IO.mkRef 0
-      retries := ← IO.mkRef #[], supply := ← IO.mkRef {}, todo := ← IO.mkRef #[] }
+      retries := ← IO.mkRef #[], supply := ← IO.mkRef {}, todo := ← IO.mkRef #[]
+      announcedWrites := ← IO.mkRef 0, pruning := ← IO.mkRef false }
     return {
       call := core.call
       watch := some core.watch

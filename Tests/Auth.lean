@@ -386,7 +386,10 @@ def rowTests : List (String × Bool) :=
         return (decide (dbEmpty = start), decide (dbReset ≠ dbOne), decide (dbZero = dbReset), a.failures)
       match check with
       | .ok (true, true, true, 0) => true
-      | _ => false) ]
+      | _ => false),
+    ("auth rows: Failures and Sessions tables name their account column `account`, not SQL reserved `user`",
+      (Rows.Failures.table fcfg).table.columns.map (·.name) == ["account", "failures", "locked"]
+        && (Rows.Sessions.table scfg).table.columns.map (·.name) == ["id", "account", "started_s", "used_s"]) ]
 
 def tests : List (String × Bool) :=
   cookieTests ++ tokenTests ++ loginTests ++ hashTests ++ rowTests ++ holderTests

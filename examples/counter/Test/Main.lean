@@ -115,7 +115,12 @@ def postgresConfig (spec : String) : IO (Except String Postgres.Client.Config) :
           if !url.isEmpty then pure url
           else return .error "LANES_POSTGRES is host:port, a postgresql:// URI, or libpq keyword=value pairs"
         | none => return .error "LANES_POSTGRES is host:port, a postgresql:// URI, or libpq keyword=value pairs"
-  return .ok (← Postgres.Client.fromEnv conninfo)
+  try
+    return .ok (← Postgres.Client.fromEnv conninfo)
+  catch e =>
+    return .error (toString e)
+
+def testOrigin : String := "http://127.0.0.1"
 
 /-- The application on PostgreSQL, from tables that hold nothing: it counts, its metrics page
 shows the store's calls, it refuses to start on a table that differs from the declared one, and a
@@ -133,7 +138,7 @@ def live : IO (List (String × Bool)) := do
   let prepared ← starts.mapM fun t => (IO.wait t : IO _)
   let server : Http.ServerConfig := { port := 0, ops := { metricsPath := some "/metrics" } }
   let db1 ← database pg migrations
-  let .ok first ← (Web.start db1 server config).block
+  let .ok first ← (Web.start db1 server config (origin := some testOrigin)).block
     | do Lanes.block db1.close; return [("counter: the migrations make the declared tables", false)]
   let port := first.port
   for _ in [0:3] do discard <| fetch port .post ["increment"]
@@ -148,7 +153,7 @@ def live : IO (List (String × Bool)) := do
     | .error problems => pure !problems.isEmpty
   Lanes.block db2.close
   let db3 ← database pg migrations
-  let .ok again ← (Web.start db3 server config).block
+  let .ok again ← (Web.start db3 server config (origin := some testOrigin)).block
     | do Lanes.block db3.close; return [("counter: it starts again on the same tables", false)]
   let port := again.port
   let kept ← fetch port .get ["count"]
@@ -171,7 +176,9 @@ store holds no count. -/
 def inMemory : IO (List (String × Bool)) := do
   let store ← Db.Memory.Database.new (counts := some (← Db.Counts.new)) (migrations := migrations)
   let server : Http.ServerConfig := { port := 0, ops := { metricsPath := some "/metrics" } }
-  let .ok running ← (Web.start store server config).block
+  let missingOrigin ← (Web.start store server config).block
+  let badPg ← postgresConfig "port=notanumber"
+  let .ok running ← (Web.start store server config (origin := some testOrigin)).block
     | return [("counter: it starts on the store in memory", false)]
   let port := running.port
   for _ in [0:3] do discard <| fetch port .post ["increment"]
@@ -182,12 +189,17 @@ def inMemory : IO (List (String × Bool)) := do
   let refused ← match ← (Db.Store.start store { program config with schema := [other] }).block with
     | .ok _ => pure false
     | .error problems => pure !problems.isEmpty
-  let .ok fresh ← (Web.start (← Db.Memory.Database.new) server config).block
+  let .ok fresh ← (Web.start (← Db.Memory.Database.new) server config (origin := some testOrigin)).block
     | return [("counter: it starts on a new store in memory", false)]
   let port := fresh.port
   let lost ← fetch port .get ["count"]
   Lanes.block fresh.stop
   return [
+    ("counter: Web.start refuses ephemeral port 0 without an explicit origin",
+      missingOrigin matches .error _
+        && (Web.defaultOrigin { host := "127.0.0.1", port := 8080 } none matches .ok "http://127.0.0.1:8080")),
+    ("counter: postgresConfig returns .error on malformed conninfo instead of throwing",
+      badPg matches .error _),
     ("counter: in memory, three increments with a limit of 2 count to 2", shows counted "Count: 2"),
     ("counter: in memory, the metrics page counts the store's calls by kind",
       shows metrics "lanes_store_calls_ended_total{kind=\"increment\",outcome=\"committed\"} 3\n"),

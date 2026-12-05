@@ -183,34 +183,26 @@ private theorem change_ne_empty {c : Change} (hc : c.table ≠ "") : change c �
     simp only [hcells, List.map_cons, List.intercalate_cons_cons, List.append_eq_nil_iff] at hlen
     exact hc (String.ext (by simpa using hlen.1.1))
 
-theorem changes?_nil : changes? "" = some [] := by
+private theorem changes?_prefixed (body : String) :
+    changes? (changesVersion ++ body) =
+      ((splitChar body ';').filter (!·.isEmpty)).mapM change? := by
+  have hlist : (changesVersion ++ body).toList = 'v' :: '1' :: ':' :: body.toList := by
+    simp [changesVersion]
+  simp only [changes?, hlist, String.ofList_toList]
+
+theorem changes?_nil : changes? changesVersion = some [] := by
   have hsp : splitChar "" ';' = [""] := by
     unfold splitChar
     have : ("" : String).toList.splitOn ';' = [[]] :=
       List.splitOn_eq_singleton (by simp)
     rw [this]; rfl
-  simp [changes?, hsp]
+  have h := changes?_prefixed ""
+  rw [String.append_empty] at h
+  simp [h, hsp]
 
 /-- `unread` never decodes, so a reader turns it into `lost`. -/
 theorem changes?_unread : changes? unread = none := by
-  have hsemi : splitChar unread ';' = [unread] := by
-    unfold splitChar
-    have : unread.toList.splitOn ';' = [unread.toList] :=
-      List.splitOn_eq_singleton (by decide)
-    rw [this]; simp [unread]
-  have hpipe : splitChar unread '|' = ["-", "?"] := by
-    unfold splitChar
-    have : unread.toList.splitOn '|' = [['-'], ['?']] := by
-      have h : unread.toList = ['-'] ++ '|' :: ['?'] := by decide
-      rw [h, List.splitOn_append_cons_self_of_not_mem (by decide) ['?'],
-        List.splitOn_eq_singleton (by decide)]
-    rw [this]; rfl
-  have hne : (!unread.isEmpty) = true := by decide
-  have hcell : cell? "?" = none := by decide
-  rw [changes?, hsemi]
-  simp only [List.filter_cons, hne, ↓reduceIte, List.filter_nil, List.mapM_cons, List.mapM_nil]
-  rw [change?, hpipe]
-  simp [hcell]
+  decide
 
 private theorem intercalate_nil (sep : String) : sep.intercalate [] = "" := by
   apply String.ext
@@ -219,16 +211,16 @@ private theorem intercalate_nil (sep : String) : sep.intercalate [] = "" := by
 
 /-- Within `changes_max`, an announced row decodes back to the exact changes written. -/
 theorem changes?_changes_exact {cs : List Change} (hclean : ∀ c ∈ cs, Clean c)
-    (hfit : (";".intercalate (cs.map change)).utf8ByteSize ≤ changes_max) :
+    (hfit : (changesVersion ++ ";".intercalate (cs.map change)).utf8ByteSize ≤ changes_max) :
     changes? (changes cs) = some cs := by
   unfold changes
   simp only [hfit, ↓reduceIte]
   cases cs with
   | nil =>
-    rw [List.map_nil, intercalate_nil]
+    rw [List.map_nil, intercalate_nil, String.append_empty]
     exact changes?_nil
   | cons c rest =>
-    unfold changes?
+    rw [changes?_prefixed]
     have hno : ∀ s ∈ (c :: rest).map change, ';' ∉ s.toList := by
       intro s hs
       obtain ⟨x, hx, rfl⟩ := List.mem_map.mp hs
@@ -272,8 +264,8 @@ theorem touches_table_coarsen {cs : List Change} {spans : List Span}
 /-- Past `changes_max` for the full encoding, if the table list fits, the announced row decodes to
 the coarsened table-level changes. -/
 theorem changes?_changes_coarsened {cs : List Change} (hclean : ∀ c ∈ cs, Clean c)
-    (hbig : ¬ (";".intercalate (cs.map change)).utf8ByteSize ≤ changes_max)
-    (hfit : (";".intercalate ((cs.map (·.table)).eraseDups)).utf8ByteSize ≤ changes_max) :
+    (hbig : ¬ (changesVersion ++ ";".intercalate (cs.map change)).utf8ByteSize ≤ changes_max)
+    (hfit : (changesVersion ++ ";".intercalate ((cs.map (·.table)).eraseDups)).utf8ByteSize ≤ changes_max) :
     changes? (changes cs) =
       some ((cs.map (·.table)).eraseDups.map fun t => { table := t, cells := [] }) := by
   unfold changes
@@ -289,9 +281,9 @@ theorem changes?_changes_coarsened {cs : List Change} (hclean : ∀ c ∈ cs, Cl
         rw [hemp] at hmem
         cases hmem
     subst hcs
-    rw [List.map_nil, intercalate_nil] at hbig
+    rw [List.map_nil, intercalate_nil, String.append_empty] at hbig
     exact hbig (by decide)
-  unfold changes?
+  rw [changes?_prefixed]
   have hno : ∀ s ∈ (cs.map (·.table)).eraseDups, ';' ∉ s.toList := by
     intro s hs
     obtain ⟨c, hc, rfl⟩ := List.mem_map.mp (List.mem_eraseDups.mp hs)
@@ -332,9 +324,9 @@ theorem changes?_changes_sound {cs : List Change} (hclean : ∀ c ∈ cs, Clean 
       (∃ ds, changes? (changes cs) = some ds ∧
         ∀ spans, Change.touches cs spans = true → Change.touches ds spans = true) ∨
       changes? (changes cs) = none := by
-  by_cases h1 : (";".intercalate (cs.map change)).utf8ByteSize ≤ changes_max
+  by_cases h1 : (changesVersion ++ ";".intercalate (cs.map change)).utf8ByteSize ≤ changes_max
   · exact .inl (changes?_changes_exact hclean h1)
-  · by_cases h2 : (";".intercalate ((cs.map (·.table)).eraseDups)).utf8ByteSize ≤ changes_max
+  · by_cases h2 : (changesVersion ++ ";".intercalate ((cs.map (·.table)).eraseDups)).utf8ByteSize ≤ changes_max
     · exact .inr (.inl ⟨_, changes?_changes_coarsened hclean h1 h2, fun _ ht => touches_table_coarsen ht⟩)
     · refine .inr (.inr ?_)
       unfold changes

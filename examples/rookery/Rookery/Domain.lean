@@ -270,7 +270,7 @@ def act (at_s id : Int64) (n : String) : Action → Txn Reply
 
 /-- An API change, acted on once for its `seq`; the key of the one before is forgotten. -/
 def change (at_s id : Int64) (n : String) (m : Member) (seq : Int64) (op : Action) : Txn Reply := do
-  let (code, number, text) ← keys.once (keyOf n seq) do
+  let (code, number, text) ← keys.once (keyOf n seq) (now_ms := at_s * 1000) do
     let reply ← act config at_s id n op
     if m.lastSeq < seq then
       let _ ← keys.rows.delete [.text (keyOf n m.lastSeq)]

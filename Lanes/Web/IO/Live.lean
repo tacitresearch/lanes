@@ -81,14 +81,18 @@ structure StreamSlot where
   expires_s : Nat := 0
   pending : Pending := {}
 
+/-- Active streams and connections awaiting `.gone` delivery to `Db.Live`, held in one reference
+so `active.size + gone.size ≤ conns_max` and a deferred `.gone` is never dropped. -/
+structure StreamTable where
+  active : Std.HashMap Nat StreamSlot := {}
+  gone : Std.HashSet Nat := ∅
+
 structure Runner where
   inbox : Std.CloseableChannel In
-  /-- Active streams with their lease time, event counter, auth binding, and pending events. -/
-  streams : IO.Ref (Std.HashMap Nat StreamSlot)
+  /-- Active streams and pending `.gone` cleanups (`active.size + gone.size ≤ conns_max`). -/
+  streams : IO.Ref StreamTable
   /-- Newly opened streams waiting to be registered in the timer's local lease heap (bounded by `conns_max`). -/
   newConns : IO.Ref (Std.HashMap Nat Nat)
-  /-- Connections whose `.gone` could not enter a full inbox from a core's thread (bounded by `conns_max`). -/
-  gone : IO.Ref (Std.HashSet Nat)
   nextConn : IO.Ref Nat
   stopping : IO.Ref Bool
   stopListening : IO.Ref (BaseIO Unit)
@@ -129,24 +133,25 @@ where
         else a
       else a
 
+/-- Try to tell the machine that `c` is gone; if its inbox is full, `c` stays in `streams.gone`
+(retaining its `conns_max` slot) until the timer delivers `.gone c` blocking. -/
 def deferGone (r : Runner) (c : Nat) : BaseIO Unit := do
-  unless ← r.inbox.trySend (.gone c) do
-    r.gone.modify fun cs =>
-      if cs.size < r.opts.cfg.conns_max then cs.insert c else cs
+  if ← r.inbox.trySend (.gone c) then
+    r.streams.modify fun st => { st with gone := st.gone.erase c }
 
 /-- Keep an output for its stream's next pull; one for a stream let go of is dropped atomically. -/
 def take (r : Runner) (out : Out) : BaseIO Unit := do
   let c := match out with | .changed c _ | .resync c | .refused c _ | .full c => c
-  r.streams.modify fun m =>
-    match m.get? c with
-    | some slot => m.insert c { slot with pending := slot.pending.add out }
-    | none => m
+  r.streams.modify fun st =>
+    match st.active.get? c with
+    | some slot => { st with active := st.active.insert c { slot with pending := slot.pending.add out } }
+    | none => st
 
 /-- Start the machine, its timer, and a listener of `announcements`. If `announcements.listen`
 throws, stops and joins the background threads before rethrowing. -/
 def start (opts : Options) (keys : Auth.Keys) (announcements : Announcements) : IO Runner := do
   let inbox ← Std.CloseableChannel.new (some (max 1 opts.inbox_max))
-  let r : Runner := { inbox, streams := ← IO.mkRef {}, newConns := ← IO.mkRef {}, gone := ← IO.mkRef ∅
+  let r : Runner := { inbox, streams := ← IO.mkRef {}, newConns := ← IO.mkRef {}
                       nextConn := ← IO.mkRef (((← IO.getRandomBytes 4).foldl (fun n b => 256 * n + b.toNat) 0) + 1)
                       stopping := ← IO.mkRef false, stopListening := ← IO.mkRef (pure ()), opts, keys }
   let machine : IO Unit := do
@@ -164,8 +169,10 @@ def start (opts : Options) (keys : Auth.Keys) (announcements : Announcements) : 
       let jitter := ((← IO.getRandomBytes 2).foldl (fun n b => 256 * n + b.toNat) 0) % (opts.jitter_ms + 1)
       IO.sleep (opts.tick_ms + jitter).toUInt32
       if ← r.stopping.get then break
-      let deferred ← r.gone.modifyGet fun cs => (cs, ∅)
-      deferred.forM fun c => discard <| (inbox.sync.send (.gone c)).toBaseIO
+      let deferred := (← r.streams.get).gone.toArray
+      for c in deferred do
+        if (← (inbox.sync.send (.gone c)).toBaseIO) matches .ok () then
+          r.streams.modify fun st => { st with gone := st.gone.erase c }
       let now ← IO.monoMsNow
       if rechecked_ms + opts.recheck_ms ≤ now then
         if ← inbox.trySend .recheck then rechecked_ms := now
@@ -185,20 +192,22 @@ def start (opts : Options) (keys : Auth.Keys) (announcements : Announcements) : 
           else break
         | none => break
       unless candidates.isEmpty do
-        let (stale, renew) ← r.streams.modifyGet fun m =>
-          let (stale, renew, m') := candidates.foldl (init := (#[], #[], m)) fun (stale, renew, m) c =>
-            match m.get? c with
-            | none => (stale, renew, m)
-            | some slot =>
-              if slot.lastPulled_ms + opts.lease_ms < now then
-                (stale.push c, renew, m.erase c)
-              else
-                (stale, renew.push (slot.lastPulled_ms + opts.lease_ms, c), m)
-          ((stale, renew), m')
+        let (stale, renew) ← r.streams.modifyGet fun st =>
+          let (stale, renew, active', gone') := candidates.foldl (init := (#[], #[], st.active, st.gone))
+            fun (stale, renew, m, g) c =>
+              match m.get? c with
+              | none => (stale, renew, m, g)
+              | some slot =>
+                if slot.lastPulled_ms + opts.lease_ms < now then
+                  (stale.push c, renew, m.erase c, g.insert c)
+                else
+                  (stale, renew.push (slot.lastPulled_ms + opts.lease_ms, c), m, g)
+          ((stale, renew), { active := active', gone := gone' })
         for item in renew do
           leases := heapPush leases item
         for c in stale do
-          discard <| (inbox.sync.send (.gone c)).toBaseIO
+          if (← (inbox.sync.send (.gone c)).toBaseIO) matches .ok () then
+            r.streams.modify fun st => { st with gone := st.gone.erase c }
   let timerTask ← IO.asTask timer (prio := .dedicated)
   -- Sent blocking: an announcement is never dropped for a full inbox; the store holds the rest.
   match ← (announcements.listen fun
@@ -234,18 +243,18 @@ def opened (r : Runner) (head : Request) : BaseIO Response := do
     let c ← r.nextConn.modifyGet fun n => (n, n + 1)
     let now ← IO.monoMsNow
     -- Held before the machine hears of it, so that its first outputs are kept, bounded by conns_max.
-    let taken ← r.streams.modifyGet fun m =>
-      if m.size < r.opts.cfg.conns_max then
-        (true, m.insert c { lastPulled_ms := now, lastEvent := 1, session, expires_s })
-      else (false, m)
+    let taken ← r.streams.modifyGet fun st =>
+      if st.active.size + st.gone.size < r.opts.cfg.conns_max then
+        (true, { st with active := st.active.insert c { lastPulled_ms := now, lastEvent := 1, session, expires_s } })
+      else (false, st)
     unless taken do return event 0 0 "full" "conns_max"
     unless ← r.inbox.trySend (.opened c) do
-      r.streams.modify (·.erase c)
+      r.streams.modify fun st => { st with active := st.active.erase c }
       return event 0 0 "busy" "inbox_max"
     for ((w, _), i) in watches.zipIdx do
       unless ← r.inbox.trySend (.watch c i w.spans w.version) do
-        -- Let go of before `gone` is sent, so that no output for it is kept. Never block the core.
-        r.streams.modify (·.erase c)
+        -- Move `c` from active to gone atomically before trying `.gone`, so no output is kept and no slot leaks.
+        r.streams.modify fun st => { active := st.active.erase c, gone := st.gone.insert c }
         r.deferGone c
         return event 0 0 "busy" "inbox_max"
     r.newConns.modify (·.insert c (now + r.opts.lease_ms))
@@ -257,29 +266,30 @@ inductive PullOutcome where
   | nothing
   | emit (evId : Nat) (name data : String)
 
-/-- A stream's later pull: re-verifies watch token expiry and session identity, then delivers what
-was given for it since the last pull, or nothing yet; an expired, logged-out, or evicted stream
-ends immediately. -/
+/-- A stream's later pull: re-checks watch token expiry and the stateless `sessionOf` identity
+(not database-backed session revocation), then delivers what was given for it since the last pull,
+or nothing yet; a stream whose token expired, whose `sessionOf` changed, or that was evicted ends
+immediately. -/
 def pulled (r : Runner) (request : Request) (after : Option String) : BaseIO Response := do
   match after.bind eventId? with
   | some (c, _) =>
     let now_s := (← Log.wallMs) / 1000
     let session := r.opts.sessionOf request
     let now ← IO.monoMsNow
-    let outcome ← r.streams.modifyGet fun m =>
-      match m.get? c with
-      | none => (PullOutcome.finished, m)
+    let outcome ← r.streams.modifyGet fun st =>
+      match st.active.get? c with
+      | none => (PullOutcome.finished, st)
       | some slot =>
         if !(now_s < slot.expires_s) || session != slot.session then
-          (PullOutcome.denied, m.erase c)
+          (PullOutcome.denied, { active := st.active.erase c, gone := st.gone.insert c })
         else
           match slot.pending.next with
           | none =>
-            (PullOutcome.nothing, m.insert c { slot with lastPulled_ms := now })
+            (PullOutcome.nothing, { st with active := st.active.insert c { slot with lastPulled_ms := now } })
           | some (e, rest) =>
             let nextEv := slot.lastEvent + 1
             (PullOutcome.emit nextEv e.1 e.2,
-              m.insert c { slot with lastPulled_ms := now, lastEvent := nextEv, pending := rest })
+              { st with active := st.active.insert c { slot with lastPulled_ms := now, lastEvent := nextEv, pending := rest } })
     match outcome with
     | .finished => return Response.finished
     | .denied =>
