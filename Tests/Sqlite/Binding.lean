@@ -167,8 +167,28 @@ def confined : IO (List (String × Bool)) := do
   return [("sqlite: a program that does not import the service links none of SQLite",
     !Lanes.Cli.Generated.occursIn symbol child && Lanes.Cli.Generated.occursIn symbol here)]
 
+def utf8AndLargeBounds : IO (List (String × Bool)) := do
+  let c ← Conn.open ":memory:" 0
+  let invalid :=
+    ["FF", "C080", "E08080", "EDA080", "F0808080", "F4908080", "E282", "80"]
+  let mut rejected := true
+  for hex in invalid do
+    let r ← c.exec s!"SELECT CAST(X'{hex}' AS TEXT)"
+    rejected := rejected && codeOf r == some 20
+  let valid ← c.exec "SELECT CAST(X'00C280DFBFE0A080ED9FBFEE8080EFBFBFF0908080F48FBFBF' AS TEXT)"
+  let validOk := match rowsOf valid with
+    | some [[.text s]] => s.toUTF8.size == 25
+    | _ => false
+  let bigBlob ← c.exec "SELECT zeroblob(1000000)" #[] (bytes_max := 100)
+  let bigText ← c.exec "SELECT printf('%.*c', 10000, 'a')" #[] (bytes_max := 100)
+  return [
+    ("sqlite: invalid UTF-8 in a TEXT column is refused with SQLITE_MISMATCH", rejected),
+    ("sqlite: valid UTF-8 boundary sequences and NUL in a TEXT column read back", validOk),
+    ("sqlite: a single blob or text column past bytes_max is refused with SQLITE_TOOBIG",
+      codeOf bigBlob == some SQLITE_TOOBIG && codeOf bigText == some SQLITE_TOOBIG) ]
+
 def live : IO (List (String × Bool)) :=
-  return (← values) ++ (← codes) ++ (← bounds) ++ (← locks) ++ (← threads) ++ (← openFails)
-    ++ (← vendored) ++ (← confined)
+  return (← values) ++ (← codes) ++ (← bounds) ++ (← utf8AndLargeBounds) ++ (← locks) ++ (← threads)
+    ++ (← openFails) ++ (← vendored) ++ (← confined)
 
 end Tests.Sqlite.Binding
