@@ -134,6 +134,68 @@ def exitCode (results : List Result) : UInt32 :=
   else if count results .bounded > 0 then 2
   else 0
 
+theorem count_pos_iff (results : List Result) (s : Status) :
+    count results s > 0 ↔ ∃ r ∈ results, r.status = s := by
+  simp [count, List.countP_pos_iff]
+
+theorem count_eq_zero_iff (results : List Result) (s : Status) :
+    count results s = 0 ↔ ∀ r ∈ results, r.status ≠ s := by
+  simp [count, List.countP_eq_zero]
+
+theorem exitCode_eq_one_iff (results : List Result) :
+    exitCode results = 1 ↔ ∃ r ∈ results, r.status = .failed := by
+  unfold exitCode
+  split
+  · next h => exact ⟨fun _ => (count_pos_iff results .failed).mp h, fun _ => rfl⟩
+  · next h =>
+    have h0 := (count_eq_zero_iff results .failed).mp (Nat.eq_zero_of_not_pos h)
+    split <;> exact ⟨fun heq => absurd heq (by decide), fun ⟨r, hr, hst⟩ => absurd hst (h0 r hr)⟩
+
+theorem exitCode_eq_two_iff (results : List Result) :
+    exitCode results = 2 ↔
+      (∀ r ∈ results, r.status ≠ .failed) ∧ ∃ r ∈ results, r.status = .bounded := by
+  unfold exitCode
+  split
+  · next h =>
+    have ⟨r, hr, hst⟩ := (count_pos_iff results .failed).mp h
+    exact ⟨fun heq => absurd heq (by decide), fun ⟨hall, _⟩ => absurd hst (hall r hr)⟩
+  · next h =>
+    have h0 : count results .failed = 0 := Nat.eq_zero_of_not_pos h
+    split
+    · next hb =>
+      exact ⟨fun _ => ⟨(count_eq_zero_iff results .failed).mp h0, (count_pos_iff results .bounded).mp hb⟩,
+        fun _ => rfl⟩
+    · next hb =>
+      have hb0 : count results .bounded = 0 := Nat.eq_zero_of_not_pos hb
+      refine ⟨fun heq => absurd heq (by decide), fun ⟨_, r, hr, hst⟩ => ?_⟩
+      exact absurd hst ((count_eq_zero_iff results .bounded).mp hb0 r hr)
+
+theorem exitCode_eq_zero_iff (results : List Result) :
+    exitCode results = 0 ↔ ∀ r ∈ results, r.status = .passed ∨ r.status = .skipped := by
+  unfold exitCode
+  split
+  · next h =>
+    have ⟨r, hr, hst⟩ := (count_pos_iff results .failed).mp h
+    refine ⟨fun heq => absurd heq (by decide), fun hall => ?_⟩
+    rcases hall r hr with hp | hs <;> simp_all
+  · next h =>
+    have h0 : count results .failed = 0 := Nat.eq_zero_of_not_pos h
+    split
+    · next hb =>
+      have ⟨r, hr, hst⟩ := (count_pos_iff results .bounded).mp hb
+      refine ⟨fun heq => absurd heq (by decide), fun hall => ?_⟩
+      rcases hall r hr with hp | hs <;> simp_all
+    · next hb =>
+      have hb0 : count results .bounded = 0 := Nat.eq_zero_of_not_pos hb
+      refine ⟨fun _ r hr => ?_, fun _ => rfl⟩
+      have hnf := (count_eq_zero_iff results .failed).mp h0 r hr
+      have hnb := (count_eq_zero_iff results .bounded).mp hb0 r hr
+      cases hst : r.status with
+      | passed => exact .inl rfl
+      | skipped => exact .inr rfl
+      | failed => exact absurd hst hnf
+      | bounded => exact absurd hst hnb
+
 def toJson (results : List Result) : Json :=
   .obj #[("passed", .num (count results .passed)), ("bounded", .num (count results .bounded)),
     ("skipped", .num (count results .skipped)), ("failed", .num (count results .failed)),

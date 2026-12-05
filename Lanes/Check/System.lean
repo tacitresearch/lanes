@@ -4,9 +4,11 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
+public import Lanes.Core.FairScheduler
 public import Lanes.Core.Scheduler
 public import Lanes.Check.Search
 public import Lanes.Check.Fingerprint
+public import Lanes.Check.Lasso
 
 /-!
 # Model checking state-machine systems
@@ -23,6 +25,24 @@ scheduler.
 -/
 
 @[expose] public section
+
+namespace Lanes
+
+variable {σ : Signature} {sys : System σ} {D : Type}
+
+/-- `w` with no messages in flight and no pending outputs. -/
+def World.quiet (w : World sys D) : World sys D :=
+  { w with state := { w.state with net := [], outbox := [] } }
+
+/-- `w` with unordered-link messages and pending outputs reversed, preserving FIFO order on ordered
+links: always `World.Equiv env` to `w` (`World.equiv_flipUnordered`). -/
+def World.flipUnordered (env : EnvModel σ) (w : World sys D) : World sys D :=
+  let ordered := w.state.net.filter fun e => (env.link e.src e.dst).ordered
+  let unordered := w.state.net.filter fun e => !(env.link e.src e.dst).ordered
+  { w with state := { w.state with net := ordered ++ unordered.reverse,
+                                   outbox := w.state.outbox.reverse } }
+
+end Lanes
 
 namespace Lanes.Check
 
@@ -183,6 +203,62 @@ def Report.render {S L : Type} (showState : S → String) (showLabel : L → Str
 `Inspect`. -/
 def Report.renderSystem [σ.Inspect] [sys.Inspect]
     (r : Report (World sys D) (Event σ)) : String :=
+  r.render (fun w => w.state.render) Event.render
+
+/-- An `always` property evaluated on `w.quiet`, so it ignores message order in `net` and `outbox`
+and satisfies the `World.Equiv` invariance premise of `Check.system_sound` by construction. -/
+def Property.alwaysQuiet (name : String) (p : World sys D → Bool) : Property (World sys D) :=
+  .always name fun w => p w.quiet
+
+/-- A `sometimes` property evaluated on `w.quiet`, ignoring message order in `net` and `outbox`. -/
+def Property.sometimesQuiet (name : String) (p : World sys D → Bool) : Property (World sys D) :=
+  .sometimes name fun w => p w.quiet
+
+/-- A `LeadsTo` property evaluated on `w.quiet`, so both `p` and `q` ignore message order in `net`
+and `outbox` and satisfy `Check.liveSystem_sound` by construction. -/
+def LeadsTo.quiet (name : String) (p q : World sys D → Bool) : LeadsTo (World sys D) :=
+  { name, p := fun w => p w.quiet, q := fun w => q w.quiet }
+
+/-- Checks that `prop` returns the same value on `w` and `w.flipUnordered env`, catching
+properties that accidentally depend on list order in unordered links or `outbox`. -/
+def Property.equivCheck (env : EnvModel σ) (prop : Property (World sys D)) :
+    Property (World sys D) :=
+  .always s!"{prop.name} (respects World.Equiv)" fun w =>
+    prop.holds w == prop.holds (w.flipUnordered env)
+
+/-- Appends an `equivCheck` for each property in `props`. -/
+def withEquivChecks (env : EnvModel σ) (props : List (Property (World sys D))) :
+    List (Property (World sys D)) :=
+  props ++ props.map (Property.equivCheck env)
+
+/-- The leads-to properties of `liveSystem`, stated over its nodes. -/
+def Node.leadsTo {env : EnvModel σ} [Enum σ.Id] (props : List (LeadsTo (World sys D))) :
+    List (LeadsTo (Node sys env D)) :=
+  props.map fun prop =>
+    { name := prop.name, p := fun n => prop.p n.world, q := fun n => prop.q n.world }
+
+/-- Weak fairness of a `System` under `env`: the obligations are the system's owed events
+(`SysState.owed`), and a step restarts any timer it arms (`SysState.arms`), matching
+`FairScheduler` and `System.Run.Fair`. -/
+def systemFairness [Enum σ.Id] (env : EnvModel σ) :
+    Fairness (Node sys env D) (Event σ) (Event σ) where
+  due n := ((n.world.state.maybeOwed Enum.all).filter (n.world.state.owed env)).eraseDups
+  takes ev o := ev == o
+  restarts n ev o := (n.world.state.arms ev).contains o
+
+/-- Search a `System` instance for weakly-fair liveness counterexamples (lassos) using
+`Check.live` and `systemFairness`. A complete PASS rules out any constrained fair run violating
+the checked `LeadsTo` properties (`Check.liveSystem_sound_of_respects`). -/
+def liveSystem [σ.Inspect] (sys : System σ) [sys.Inspect] {D : Type} [BEq D] [Hashable D]
+    (sc : Scenario σ D) (props : List (LeadsTo (World sys D)))
+    (opts : Options (World sys D) := {}) : LiveReport (World sys D) (Event σ) :=
+  (live (model sys sc) (systemFairness sc.env) (Node.leadsTo props) (Node.options opts)).map
+    (·.world)
+
+/-- `render` for a report of `Check.liveSystem`, which prints states and events through
+`Inspect`. -/
+def LiveReport.renderSystem [σ.Inspect] [sys.Inspect]
+    (r : LiveReport (World sys D) (Event σ)) : String :=
   r.render (fun w => w.state.render) Event.render
 
 end Lanes.Check

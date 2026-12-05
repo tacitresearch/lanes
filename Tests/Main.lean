@@ -96,6 +96,7 @@ import Tests.Oidc.GitHub
 import Tests.TypedDb
 import Tests.DbCheck
 import Tests.Lasso
+import Tests.Checker
 import Tests.Adversarial
 import Tests.StoreParity
 
@@ -179,7 +180,7 @@ def pure (_ : Unit) : List (String × Bool) :=
   let work : List (Unit → List (String × Bool)) :=
     [ Tests.HttpClient.tests, Tests.DbCheck.tests, Tests.Accept.tests, Tests.Offload.tests,
       Tests.Sequenced.tests, Tests.Channel.tests, Tests.Crypto.tests, Tests.Outside.tests,
-      Tests.Contract.tests, Tests.WallClock.tests ]
+      Tests.Contract.tests, Tests.WallClock.tests, Tests.Lasso.systemTests, Tests.Checker.tests ]
     ++ Tests.Worker.pureTasks ++ Tests.JobContract.pureTasks
     ++ Tests.Todo.pureTasks ++ Checks.Refresh.pureTasks
   let spawned := work.map Task.spawn

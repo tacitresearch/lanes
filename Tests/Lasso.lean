@@ -96,4 +96,118 @@ def tests : List (String × Bool) :=
     ("lasso: non-lawful EquivBEq model collapses tags and passes with complete certificate",
       rEquiv.ok && rEquiv.states == 3) ]
 
+lanes_data inductive ActorId where
+  | client
+  | worker
+  deriving DecidableEq, Repr, Hashable, Enum
+
+inductive ClientMsg where
+  | start
+  | reply
+  | ping
+  | retry
+  deriving DecidableEq, Repr, Hashable
+
+inductive WorkerMsg where
+  | req
+  | heartbeat
+  deriving DecidableEq, Repr, Hashable
+
+inductive ClientPhase where
+  | idle
+  | waiting
+  | done
+  deriving DecidableEq, Repr, Hashable
+
+inductive Mode where
+  | ok
+  | dropReply
+  | spinTimer
+  deriving DecidableEq
+
+abbrev sysSig : Signature where
+  Id := ActorId
+  Msg
+    | .client => ClientMsg
+    | .worker => WorkerMsg
+  In := Unit
+  Out := Unit
+  decEqMsg
+    | .client => inferInstance
+    | .worker => inferInstance
+
+instance : sysSig.Inspect where
+  reprMsg
+    | .client => inferInstance
+    | .worker => inferInstance
+  hashMsg
+    | .client => inferInstance
+    | .worker => inferInstance
+
+private def clientMachine (mode : Mode) : sysSig.Machine .client ClientPhase where
+  init := .idle
+  step st msg :=
+    match mode, st, msg with
+    | .ok, .idle, .start => (.waiting, [.send .worker .req, .after 100 .retry])
+    | .ok, .waiting, .retry => (.waiting, [.send .worker .req, .after 100 .retry])
+    | .ok, .waiting, .reply => (.done, [.cancel .retry, .emit ()])
+    | .dropReply, .idle, .start => (.waiting, [.send .worker .req])
+    | .dropReply, .waiting, .reply => (.done, [.emit ()])
+    | .spinTimer, .idle, .start => (.waiting, [.send .worker .heartbeat, .after 100 .retry])
+    | .spinTimer, .waiting, .ping => (.waiting, [.send .worker .heartbeat, .after 100 .retry])
+    | .spinTimer, .waiting, .retry => (.done, [.emit ()])
+    | _, _, _ => (st, [])
+
+private def workerMachine (mode : Mode) : sysSig.Machine .worker Unit where
+  init := ()
+  step _ msg :=
+    match mode, msg with
+    | .ok, .req => ((), [.send .client .reply])
+    | .dropReply, .req => ((), [])
+    | .spinTimer, .heartbeat => ((), [.send .client .ping])
+    | _, _ => ((), [])
+
+abbrev reqSystem (mode : Mode) : System sysSig where
+  State
+    | .client => ClientPhase
+    | .worker => Unit
+  machine
+    | .client => clientMachine mode
+    | .worker => workerMachine mode
+  accept _ := ⟨.client, .start⟩
+
+instance (mode : Mode) : (reqSystem mode).Inspect where
+  beqState
+    | .client => inferInstance
+    | .worker => inferInstance
+  reprState
+    | .client => inferInstance
+    | .worker => inferInstance
+  hashState
+    | .client => inferInstance
+    | .worker => inferInstance
+
+private def unorderedEnv : EnvModel sysSig where
+  link _ _ := Link.unordered
+
+private def clientProp (mode : Mode) : LeadsTo (World (reqSystem mode) (List Unit)) :=
+  LeadsTo.quiet "client reaches done"
+    (fun w => w.state.state .client == .waiting)
+    (fun w => w.state.state .client == .done)
+
+set_option compiler.extract_closed false in
+def systemTests (_ : Unit) : List (String × Bool) :=
+  let sc : Scenario sysSig (List Unit) := { env := unorderedEnv, driver := Driver.script [()] }
+  let rOk := Check.liveSystem (reqSystem .ok) sc [clientProp .ok]
+    { constraint := fun w => w.state.net.length ≤ 3 }
+  let rDrop := Check.liveSystem (reqSystem .dropReply) sc [clientProp .dropReply]
+  let rSpin := Check.liveSystem (reqSystem .spinTimer) sc [clientProp .spinTimer]
+    { constraint := fun w => w.state.net.length ≤ 2 }
+  [ ("liveSystem: multi-actor request/reply with unordered links passes with complete certificate",
+      rOk.ok && rOk.failure.isNone && rOk.complete && rOk.states > 3),
+    ("liveSystem: dropped reply reports a checked stuttering starving lasso",
+      match rDrop.failure with | some (.starved "client reaches done" x) => x.loop.isEmpty | _ => false),
+    ("liveSystem: timer-restarting ping/heartbeat cycle reports a checked non-empty starving lasso",
+      match rSpin.failure with | some (.starved "client reaches done" x) => !x.loop.isEmpty | _ => false) ]
+
 end Tests.Lasso

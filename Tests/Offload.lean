@@ -94,36 +94,70 @@ def reached (w : World) : Event → Nat
   | .expire id => if (w.pool.flying.lookup id).isSome then expired else 0
   | .stop => if !w.pool.flying.isEmpty then atStop else 0
 
-def all : Nat := atBound ||| afterStop ||| stale ||| late ||| done ||| failed
-  ||| expired ||| atStop ||| byOthers ||| waitsThread ||| skippedStopped ||| skippedExpired
-  ||| skippedLate
+private instance : BEq (Pool Nat) where
+  beq a b := a.next == b.next && a.flying == b.flying
 
-/-- Whether every state of every sequence of `depth` events is `ok`, none is delivered after the
-stop and every thread's start is one `begins` allows, and the witnesses the sequences reach. -/
-def explore : Nat → World → Bool × Nat
-  | 0, w => (ok w, 0)
-  | depth + 1, w =>
-    events.foldl (init := (ok w, 0)) fun (good, seen) event =>
-      let w' := step max threads w event
-      let (good', seen') := explore depth w'
-      (good && good' && (!w.stopped || w'.delivered == w.delivered) && begins w w',
-        seen ||| reached w event ||| seen')
+private instance : Hashable (Pool Nat) where
+  hash p := mixHash (hash p.next) (hash p.flying)
+
+private instance : Hashable (Outcome Unit) where
+  hash
+    | .done () => 1
+    | .failed => 2
+
+private instance : BEq World where
+  beq a b := a.pool == b.pool && a.running == b.running && a.queued == b.queued
+    && a.started == b.started && a.landed == b.landed && a.stopped == b.stopped
+    && a.arrived == b.arrived && a.refused == b.refused && a.delivered == b.delivered
+    && a.expired == b.expired && a.dropped == b.dropped && a.served == b.served
+
+private instance : Hashable World where
+  hash w := mixHash (hash w.pool) <| mixHash (hash w.running) <| mixHash (hash w.queued) <|
+    mixHash (hash w.started) <| mixHash (hash w.landed) <| mixHash (hash w.stopped) <|
+    mixHash (hash w.arrived) <| mixHash (hash w.refused) <| mixHash (hash w.delivered) <|
+    mixHash (hash w.expired) <| mixHash (hash w.dropped) (hash w.served)
+
+private structure State where
+  world : World
+  stepOk : Bool := true
+  deriving BEq, Hashable
+
+private def model : Lanes.Check.Model State Event where
+  init := [{ world := {} }]
+  next s := events.map fun ev =>
+    let w' := step max threads s.world ev
+    let good := s.stepOk && (!s.world.stopped || w'.delivered == s.world.delivered)
+      && begins s.world w'
+    (ev, { world := w', stepOk := good })
+
+private def witnesses : List (String × Nat) :=
+  [ ("refusal at bound", atBound), ("refusal after stop", afterStop),
+    ("stale done", stale), ("late landed result", late), ("done outcome", done),
+    ("failed outcome", failed), ("expired call", expired), ("dropped at stop", atStop),
+    ("refusal filled by other cores", byOthers), ("call waits for thread", waitsThread),
+    ("skipped after stop", skippedStopped), ("skipped after expiry", skippedExpired),
+    ("skipped late thread", skippedLate) ]
+
+private def props : List (Lanes.Check.Property State) :=
+  .always "offload invariants and transition rules" (fun s => ok s.world && s.stepOk)
+    :: witnesses.map fun (name, bit) =>
+      .sometimes name fun s => events.any fun ev => (reached s.world ev &&& bit) != 0
 
 set_option compiler.extract_closed false in
 def tests (_ : Unit) : List (String × Bool) :=
-  let (good, seen) := explore 6 {}
-  [ ("offload: over every 6 events of a core with room for 2 calls and 1 thread, with any outcome "
+  let report := Lanes.Check.search model props { constraint := fun s => s.world.arrived ≤ 3 }
+  [ ("offload: over every reachable run of up to 3 arrivals on a core with room for 2 calls and 1 thread, with any outcome "
       ++ "or expiry for any number and a stop at any moment, the calls stay within the bound and "
       ++ "their work within the threads, each waits for a thread or runs, every request is counted, "
       ++ "each call keeps its own number, each request is served once at most and with its own "
       ++ "call's result, none waits after the stop and none is delivered, no thread starts work "
       ++ "after the stop or for a request that no longer waits, and the end of every call's work "
-      ++ "frees every slot", good),
+      ++ "frees every slot", report.ok),
     ("offload: the sequences reach a refusal at the bound, one while the other cores' calls fill "
       ++ "it, and one after the stop, a delivery for no call running and a result whose request "
       ++ "was answered, each outcome, an expiry, requests answered at the stop, a call that waits "
       ++ "for a thread, and calls skipped after the stop, after their request expired and when the thread was late",
-      seen == all),
+      report.witnesses.length == witnesses.length),
     ("offload: a call is taken below the bound, and at it, past it and after the stop refused",
       take false 2 1 == some 2 && take false 2 2 == none && take false 2 3 == none
         && take false 0 0 == none && take true 2 0 == none),
