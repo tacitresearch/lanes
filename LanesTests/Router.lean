@@ -341,7 +341,7 @@ def tests : List (String × Bool) :=
       let delPlain := Form.form delRoute 7 (csrf := some "t2") (htmx := false) (csrfField := "_csrf")
       let getPlain := Form.form getRoute () (htmx := false)
       delHtmx.render == "<form hx-delete=\"/items/7\"><input type=\"hidden\" name=\"_csrf\" value=\"t1\"></form>"
-        && delPlain.render == "<form method=\"post\" action=\"/items/7\"><input type=\"hidden\" name=\"_csrf\" value=\"t2\"></form>"
+        && delPlain.render == "<form method=\"post\" action=\"/items/7\"><input type=\"hidden\" name=\"_csrf\" value=\"t2\"><input type=\"hidden\" name=\"_method\" value=\"DELETE\"></form>"
         && getPlain.render == "<form method=\"get\" action=\"/search\"></form>"),
     ("form: Form.int64 accepts Int64 bounds and rejects overflow/underflow without wraparound",
       let run (v : String) := Form.runData (Form.int64 "n") (Form.Data.ofFields [("n", v)])
