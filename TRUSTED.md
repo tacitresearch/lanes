@@ -253,8 +253,8 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### TLS
 
-`native/tls.c`, 422 lines\
-`Lanes/Lib/Net/IO/Tls.lean`, 206 lines
+`native/tls.c`, 573 lines\
+`Lanes/Lib/Net/IO/Tls.lean`, 195 lines
 
 - **Does:** The C binds OpenSSL's TLS. A session does no IO: it is fed the bytes that arrived
   and gives the bytes to send.
@@ -273,8 +273,12 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     flag of `require` is given, SNI, at least TLS 1.2, the ALPN offer.
   - The server's certificate is verified against the certificates of one file: the one given,
     else the one `SSL_CERT_FILE` names, which is trusted as the environment sets it, else the
-    first of `Tls.systemFiles` there is. `Tls.Trusted` reads that file once, and its sessions
-    share what it read, on any thread, as OpenSSL shares a context.
+    first of `Tls.systemFiles` there is. `lanes_tls_trusted` caches up to 32 client `SSL_CTX`
+    contexts keyed by path and file stamp (`stat` / `GetFileAttributesExA`) under a mutex
+    (`pthread_mutex_t` / `SRWLOCK`), sharing each via `SSL_CTX_up_ref` on any thread and
+    evicting stale entries when the file changes.
+  - Host names, IP addresses, and PEM paths containing embedded NUL bytes are rejected before
+    calling OpenSSL.
   - The certificate must be for the name called, without partial wildcards, or for the IPv4 or
     IPv6 address called. A name is sent as SNI, never an address.
   - Only `Tls.Session.startChain`, which the PostgreSQL client's `require` uses, leaves the
@@ -477,7 +481,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 ### The typed store's driver
 
 `Lanes/Services/Postgres/IO/Db.lean`, 358 lines\
-`Lanes/Services/Postgres/IO/Core.lean`, 697 lines\
+`Lanes/Services/Postgres/IO/Core.lean`, 722 lines\
 `Lanes/Services/Postgres/IO/Database.lean`, 157 lines\
 `Lanes/Services/Postgres/IO/Migration.lean`, 52 lines
 
@@ -585,7 +589,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### Live routes served
 
-`Lanes/Web/IO/Live.lean`, 309 lines\
+`Lanes/Web/IO/Live.lean`, 319 lines\
 `Lanes/Web/IO/live.js`, run by the browser, which `lanes lint` does not count
 
 - **Does:** One thread steps the live machine (`Db.Live.step`) on the inputs that wait in one

@@ -104,12 +104,13 @@ def transactionTests : List (String × Bool) :=
     queue.finishAll cfg 5 [⟨0, 1, .ok⟩, ⟨1, 7, .ok⟩, ⟨9, 1, .ok⟩, ⟨1, 1, .ok⟩, ⟨0, 1, .ok⟩]).run start
   let keys : Keys Nat := { name := "done_keys", payload := natPayload }
   let once := (do
-    let first ← keys.once "charge-1" (do discard <| queue.enqueue 0 "charge-1" "charge" 0; pure 7)
-    let again ← keys.once "charge-1" (do discard <| queue.enqueue 1 "charge-1b" "charge" 0; pure 8)
-    pure (first, again)).run (Db.empty [queue.table, keys.table])
-  [ ("acts once: a second run under a key answers the first's and runs nothing",
+    let first ← keys.once "charge-1" (do discard <| queue.enqueue 0 "charge-1" "charge" 0; pure 7) 1234
+    let again ← keys.once "charge-1" (do discard <| queue.enqueue 1 "charge-1b" "charge" 0; pure 8) 9999
+    let stored ← keys.rows.get [.text "charge-1"]
+    pure (first, again, stored)).run (Db.empty [queue.table, keys.table])
+  [ ("acts once: a second run under a key answers the first's, runs nothing, and keeps created_at_ms",
       match once with
-      | .ok ((7, 7), db) => (jobsOf db).length == 1
+      | .ok ((7, 7, some ("charge-1", 7, 1234)), db) => (jobsOf db).length == 1
       | _ => false),
     ("jobs: a key already held makes an enqueue a no-op",
       match enqueued with

@@ -511,7 +511,8 @@ def found (rows_max work_max : Nat) : Find.Report :=
       schema (pools := pools) (now_ms := [0])
       (only := [("charges", [("key", []), ("work", works), ("status", [.int 0, .int 2]), ("lease", [.int 0]),
         ("attempts", [.int 0]), ("every_ms", [.int 0]), ("due_ms", [.int 0]), ("note", [.text ""]),
-        ("created_at_ms", [.int 0])]), ("placed", [("answer", [.text "1"])])])
+        ("created_at_ms", [.int 0])]),
+        ("placed", [("answer", [.text "1"]), ("created_at_ms", [.int 0])])])
       (isQuery := fun q => (storeQueries config q).isSome) with rows_max, work_max }
 
 /-- `lake exe check find` runs these alone (`Find.command`). -/

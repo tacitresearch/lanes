@@ -166,4 +166,14 @@ every context. -/
 abbrev Queries {Q A : Type} (h : Handler Q A) : Type :=
   (q : Q) → Option { r : Query A // ∀ c, h.txnAt c q = r.txn }
 
+/-- Combine the read-only query declarations of two handlers composed with `Handler.sum`. -/
+def Queries.sum {Q₁ A₁ Q₂ A₂ : Type} {h₁ : Handler Q₁ A₁} {h₂ : Handler Q₂ A₂}
+    (q₁ : Queries h₁) (q₂ : Queries h₂) : Queries (h₁.sum h₂)
+  | .inl q => (q₁ q).map fun r =>
+    ⟨.inl <$> r.val, fun c => by
+      rw [Query.txn_map, ← r.property (c.take h₁.ids (Nat.le_max_left _ _))]; rfl⟩
+  | .inr q => (q₂ q).map fun r =>
+    ⟨.inr <$> r.val, fun c => by
+      rw [Query.txn_map, ← r.property (c.take h₂.ids (Nat.le_max_right _ _))]; rfl⟩
+
 end Lanes.Db

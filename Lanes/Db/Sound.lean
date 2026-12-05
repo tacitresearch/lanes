@@ -162,6 +162,30 @@ theorem interp_apply {α : Type} (t : Txn α) (db : Db) :
 
 end Txn
 
+/-- A handler that preserves `I` and `J` preserves their conjunction. -/
+theorem Preserves.and {h : Handler Q A} {I J : Db → Prop}
+    (hI : Preserves h I) (hJ : Preserves h J) : Preserves h (fun db => I db ∧ J db) :=
+  fun c q db a db' ⟨hi, hj⟩ hrun => ⟨hI c q db a db' hi hrun, hJ c q db a db' hj hrun⟩
+
+/-- Two handlers that each preserve `I` compose via `Handler.sum` into one that preserves `I`. -/
+theorem Preserves.sum {Q₁ A₁ Q₂ A₂ : Type} {h₁ : Handler Q₁ A₁} {h₂ : Handler Q₂ A₂}
+    {I : Db → Prop} (hp₁ : Preserves h₁ I) (hp₂ : Preserves h₂ I) :
+    Preserves (h₁.sum h₂) I := by
+  intro c q db a db' hI hrun
+  cases q with
+  | inl q₁ =>
+    simp only [Handler.sum, Functor.map] at hrun
+    obtain ⟨a₁, db₁, hr₁, hp⟩ := Txn.run_bind_ok_inv hrun
+    simp only [Function.comp, Txn.run_pure, Except.ok.injEq, Prod.mk.injEq] at hp
+    rw [← hp.2]
+    exact hp₁ _ q₁ db a₁ db₁ hI hr₁
+  | inr q₂ =>
+    simp only [Handler.sum, Functor.map] at hrun
+    obtain ⟨a₂, db₁, hr₂, hp⟩ := Txn.run_bind_ok_inv hrun
+    simp only [Function.comp, Txn.run_pure, Except.ok.injEq, Prod.mk.injEq] at hp
+    rw [← hp.2]
+    exact hp₂ _ q₂ db a₂ db₁ hI hr₂
+
 /-! ## Operations -/
 
 theorem lookup_replace (l : List (String × List Row)) (n m : String) (rows : List Row) :

@@ -290,7 +290,9 @@ def live : IO (List (String × Bool)) := do
   let refused ← (writeInQuery cfg).block
   let (refusedFirst, addedAfter) ← (refusedFirst pool).block
   let inTurn ← (inTurn cfg).block
-  let (large, largeCounted) ← (kept cfg cfg.conn.replyBytes_max [600000, 16, 16]).block
+  let (large, largeCounted) ←
+    (kept { cfg with conn := { cfg.conn with message_max := 2048 } } cfg.conn.replyBytes_max [1500, 16, 16]).block
+  let (overRow, overRowCounted) ← (kept cfg cfg.conn.replyBytes_max [600000, 17]).block
   let (long, longCounted) ← (kept cfg 8 [32, 32]).block
   let uniqueLocks ← (uniqueLocks cfg).block
   let counted ← counts.read
@@ -321,6 +323,9 @@ def live : IO (List (String × Bool)) := do
     ("postgres store: a statement past message_max fails its call with 54000 after one attempt, and the next call on the connection commits",
       large == [.failed (.error "54000"), .committed true, .committed false]
         && largeCounted == { calls := 3, attempts := 3, committed := 2, errors := 1 }),
+    ("postgres store: a row past Table.rowBytes_max aborts before sending, and the next call commits",
+      (overRow matches [.failed (.aborted _), .committed true])
+        && overRowCounted == { calls := 2, attempts := 2, committed := 1, aborted := 1 }),
     ("postgres store: a reply past replyBytes_max fails its call with 54000 after one attempt, and the connection answers the next",
       long == [.failed (.error "54000"), .failed (.error "54000")]
         && longCounted == { calls := 2, attempts := 2, errors := 2 }),

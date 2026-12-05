@@ -123,6 +123,11 @@ structure Ctx (ids : Nat) extends Moment where
 
 def Ctx.id {ids : Nat} (c : Ctx ids) (i : Nat) (h : i < ids := by decide) : Int64 := c.block[i]
 
+def Ctx.take {ids : Nat} (n : Nat) (h : n ≤ ids) (c : Ctx ids) : Ctx n :=
+  { toMoment := c.toMoment
+    block := Vector.ofFn fun i => c.block[i.val]'(Nat.lt_of_lt_of_le i.isLt h)
+    order := c.order }
+
 end Handler
 
 /-- A request handler: one transaction per request, and nothing else. Every store runs `txnAt`.
@@ -132,6 +137,14 @@ structure Handler (Q A : Type) where
   ids : Nat := 0
   txn : Q → Txn A := fun q => txnAt {} q
   txnAt : Handler.Ctx ids → Q → Txn A := fun _ => txn
+
+/-- Combine two handlers on one database, taking `max h₁.ids h₂.ids` fresh ids per call. -/
+def Handler.sum {Q₁ A₁ Q₂ A₂ : Type} (h₁ : Handler Q₁ A₁) (h₂ : Handler Q₂ A₂) :
+    Handler (Q₁ ⊕ Q₂) (A₁ ⊕ A₂) where
+  ids := max h₁.ids h₂.ids
+  txnAt c
+    | .inl q => .inl <$> h₁.txnAt (c.take h₁.ids (Nat.le_max_left _ _)) q
+    | .inr q => .inr <$> h₂.txnAt (c.take h₂.ids (Nat.le_max_right _ _)) q
 
 /-- A Lean type stored in a table. -/
 structure TableOf (α : Type) where

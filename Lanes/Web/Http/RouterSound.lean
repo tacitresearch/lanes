@@ -243,4 +243,55 @@ theorem endpoint_static_readOnly (assets : List Static.Asset) (req : Request)
   obtain ⟨resp, _, rfl⟩ := hm
   rfl
 
+/-- `Action.map` preserves read-only classification. -/
+theorem action_map_readOnly {Q₁ A₁ Q₂ A₂ : Type} (toQ : Q₁ → Q₂) (fromA : A₂ → Option A₁)
+    (a : Action Q₁ A₁) : (a.map toQ fromA).isReadOnly = a.isReadOnly := by
+  cases a <;> rfl
+
+/-- `Endpoint.stripPrefix` succeeds iff the request path begins with `segs`. -/
+theorem stripPrefix_eq_some (segs path rest : List String) :
+    Endpoint.stripPrefix segs path = some rest ↔ path = segs ++ rest := by
+  induction segs generalizing path with
+  | nil => simp [Endpoint.stripPrefix, eq_comm]
+  | cons s segs ih =>
+    cases path with
+    | nil => simp [Endpoint.stripPrefix]
+    | cons p ps =>
+      simp only [Endpoint.stripPrefix, List.cons_append, List.cons.injEq]
+      by_cases h : s = p
+      · subst h; simp [ih]
+      · have hbeq : (s == p) = false := beq_eq_false_iff_ne.mpr h
+        simp [hbeq, Ne.symm h]
+
+/-- `Endpoint.prefixPath` matches iff the request path starts with `segs` and `ep` matches the
+remaining segments. -/
+theorem endpoint_prefixPath_match?_iff (segs : List String) (ep : Endpoint U Q A) (req : Request)
+    (fn : Ctx U → Option (AuthenticatedAs U) → Action Q A) :
+    (ep.prefixPath segs).match? req = some fn ↔
+      ∃ rest, req.path = segs ++ rest ∧ ep.match? { req with path := rest } = some fn := by
+  simp only [Endpoint.prefixPath, Option.bind_eq_some_iff, stripPrefix_eq_some]
+
+/-- `Endpoint.prefixPath` preserves read-only endpoints. -/
+theorem endpoint_prefixPath_readOnly (segs : List String) (ep : Endpoint U Q A)
+    (hro : ∀ r fn ctx auth, ep.match? r = some fn → (fn ctx auth).isReadOnly = true)
+    (req : Request) {fn : Ctx U → Option (AuthenticatedAs U) → Action Q A}
+    (hm : (ep.prefixPath segs).match? req = some fn)
+    (ctx : Ctx U) (auth : Option (AuthenticatedAs U)) :
+    (fn ctx auth).isReadOnly = true := by
+  obtain ⟨rest, _, hmatch⟩ := (endpoint_prefixPath_match?_iff segs ep req fn).mp hm
+  exact hro { req with path := rest } fn ctx auth hmatch
+
+/-- `Endpoint.map` preserves read-only endpoints. -/
+theorem endpoint_map_readOnly {Q₁ A₁ Q₂ A₂ : Type} (toQ : Q₁ → Q₂) (fromA : A₂ → Option A₁)
+    (ep : Endpoint U Q₁ A₁)
+    (hro : ∀ r fn ctx auth, ep.match? r = some fn → (fn ctx auth).isReadOnly = true)
+    (req : Request) {fn : Ctx U → Option (AuthenticatedAs U) → Action Q₂ A₂}
+    (hm : (ep.map toQ fromA).match? req = some fn)
+    (ctx : Ctx U) (auth : Option (AuthenticatedAs U)) :
+    (fn ctx auth).isReadOnly = true := by
+  simp only [Endpoint.map, Option.map_eq_some_iff] at hm
+  obtain ⟨fn₁, hmatch, rfl⟩ := hm
+  rw [action_map_readOnly]
+  exact hro req fn₁ ctx auth hmatch
+
 end Lanes.Http.Router

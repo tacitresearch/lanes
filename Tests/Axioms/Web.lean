@@ -1133,6 +1133,21 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Http.Router.checkCsrf_cookie_none_keys' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Router.checkCsrf_cookie_none_keys
 
+/-- info: 'Lanes.Http.Router.action_map_readOnly' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.Http.Router.action_map_readOnly
+
+/-- info: 'Lanes.Http.Router.stripPrefix_eq_some' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.stripPrefix_eq_some
+
+/-- info: 'Lanes.Http.Router.endpoint_prefixPath_match?_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.endpoint_prefixPath_match?_iff
+
+/-- info: 'Lanes.Http.Router.endpoint_prefixPath_readOnly' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.endpoint_prefixPath_readOnly
+
+/-- info: 'Lanes.Http.Router.endpoint_map_readOnly' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.endpoint_map_readOnly
+
 -- Lanes.Web.Http.CorsSound
 /-- info: 'Lanes.Http.Cors.never_wildcard_with_credentials' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Cors.never_wildcard_with_credentials

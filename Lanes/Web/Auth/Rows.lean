@@ -58,7 +58,7 @@ variable (cfg : Config)
 
 def table : TableOf AttemptsRow where
   table := { name := cfg.name, key := 1,
-             columns := [{ name := "user", ty := .text }, { name := "failures", ty := .int }, { name := "locked", ty := .bool }] }
+             columns := [{ name := "account", ty := .text }, { name := "failures", ty := .int }, { name := "locked", ty := .bool }] }
   toRow r := [.text r.user, .int r.failures, .bool r.locked]
   ofRow
     | [.text user, .int failures, .bool locked] => some { user, failures, locked }
@@ -119,7 +119,7 @@ def byUser : Index := { name := "by_user", columns := [1] }
 
 def table : TableOf SessionRow where
   table := { name := cfg.name, key := 1,
-             columns := [{ name := "id", ty := .int }, { name := "user", ty := .text },
+             columns := [{ name := "id", ty := .int }, { name := "account", ty := .text },
                          { name := "started_s", ty := .int }, { name := "used_s", ty := .int }],
              indexes := [byUser] }
   toRow r := [.int r.id, .text r.user, .int r.started_s, .int r.used_s]

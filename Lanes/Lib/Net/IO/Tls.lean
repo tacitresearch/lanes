@@ -5,7 +5,6 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Std.Async
-public import Std.Sync.Mutex
 public import Lanes.Lib.Net.Ip
 
 /-!
@@ -14,8 +13,8 @@ to `feed`, and what `take` gives is sent to it, so they sit under any socket. A 
 (`Session.start`) always verifies the server's certificate, and the name it is for, except by
 `Session.startChain`, which PostgreSQL's `require` asks for. It may offer ALPN protocols, and
 gives the server's certificate for channel binding. A client's session started from `Trusted`,
-certificates read once, reads no file. A server's session (`Session.accept`)
-presents an `Identity` and answers ALPN with `http/1.1` only. TLS 1.2 or 1.3.
+certificates read once and cached per trust store, reads no file on cache hit. A server's session
+(`Session.accept`) presents an `Identity` and answers ALPN with `http/1.1` only. TLS 1.2 or 1.3.
 -/
 
 @[expose] public section
@@ -71,8 +70,13 @@ instance : Nonempty Trusted := TrustedImpl.property
 @[extern "lanes_tls_trusted"]
 private opaque trusted (path : @& String) : IO Trusted
 
-/-- Read the certificates `trust` names. It throws, with OpenSSL's reason, when there is no such
-file or it holds no certificate. -/
+/-- Whether two `Trusted` handles share the same cached OpenSSL context. -/
+@[extern "lanes_tls_trusted_same"]
+opaque Trusted.same (a b : @& Trusted) : IO Bool
+
+/-- Read the certificates `trust` names, reusing the cached context when the trust store file has
+not changed. It throws, with OpenSSL's reason, when there is no such file or it holds no
+certificate. -/
 @[no_expose]
 def Trusted.load (trust : Trust) : IO Trusted := do
   trusted (← trust.path).toString
@@ -101,24 +105,9 @@ def Session.startTrusted (trusted : Trusted) (host : String) (alpn : List String
   let some protocols := alpnWire alpn | throw (.userError "tls: an ALPN protocol is empty or too long")
   new trusted host (isAddress host) (!chainOnly) protocols
 
-initialize systemTrustedCache : Std.Mutex (Option Trusted) ← Std.Mutex.new none
-
-@[no_expose]
-private def loadTrusted (trust : Trust) : IO Trusted := do
-  match trust with
-  | .system =>
-    systemTrustedCache.atomically do
-      match ← get with
-      | some t => return t
-      | none =>
-        let t ← Trusted.load .system
-        set (some t)
-        return t
-  | .file _ => Trusted.load trust
-
 @[no_expose]
 private def begin (trust : Trust) (host : String) (check : Bool) (alpn : List String) : IO Session := do
-  Session.startTrusted (← loadTrusted trust) host alpn (!check)
+  Session.startTrusted (← Trusted.load trust) host alpn (!check)
 
 /-- A session with the server `host`, a name or an IP address, whose certificate must chain to
 `trust` and be for `host`, offering the ALPN protocols `alpn`. A name is also sent as SNI. -/

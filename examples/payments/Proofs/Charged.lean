@@ -124,7 +124,7 @@ theorem placed_keeps {op : Op} (hname : op.table.name = placed.name) {db : Db} {
 
 /-- A run under a key keeps every order charged, if its body does. -/
 theorem once_keeps {A : Type} {k : Keys A} (hk : k.name = placed.name) (key : String) {body : Txn A}
-    (hbody : KeepsI Charged body) : KeepsI Charged (k.once key body) := by
+    {now_ms : Int64} (hbody : KeepsI Charged body) : KeepsI Charged (k.once key body now_ms) := by
   have hop : ∀ o : Op, o.table.name = k.name → ∀ db r db', Charged db → o.apply db = .ok (r, db') → Charged db' :=
     fun o ho _ _ _ h ha => placed_keeps (ho.trans hk) h ha
   unfold Keys.once

@@ -21,7 +21,8 @@ CREATE UNIQUE INDEX charges_by_key ON charges (key);
 CREATE INDEX charges_by_due ON charges (status, due_ms, id);
 CREATE TABLE placed (
   key text COLLATE "C" NOT NULL PRIMARY KEY,
-  answer text COLLATE "C" NOT NULL
+  answer text COLLATE "C" NOT NULL,
+  created_at_ms bigint NOT NULL
 );
 -- The charges' ids (`Shop.Serve.ids`). Each instance takes 1024 at a time.
 CREATE SEQUENCE lanes_ids AS bigint INCREMENT BY 1024 MINVALUE 1 NO CYCLE;

@@ -425,9 +425,9 @@ theorem logIn_against (at_s id : Int64) (n : String) (checked : Checked) {db db'
 /-! ## A change sent again -/
 
 /-- Under a key the database holds, `once` reads, and writes nothing. -/
-theorem once_held {A : Type} (k : Keys A) (key : String) (body : Txn A) {db : Db}
+theorem once_held {A : Type} (k : Keys A) (key : String) (body : Txn A) {now_ms : Int64} {db : Db}
     (held : ∃ x ∈ db.rows k.name, k.table.keyOf x = [.text key]) {a : A} {db' : Db}
-    (h : (k.once key body).run db = .ok (a, db')) : db' = db := by
+    (h : (k.once key body now_ms).run db = .ok (a, db')) : db' = db := by
   unfold Keys.once at h
   obtain ⟨found, db₁, h₁, h₂⟩ := Txn.run_bind_ok_inv h
   have hdb₁ := (TableOf.get_reads _ _).run h₁

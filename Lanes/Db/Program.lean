@@ -29,4 +29,21 @@ structure Program (Q A : Type) where
   /-- The requests whose calls are given an order (`Handler.Ctx.order`), for `Sequenced.insert`. -/
   ordered : Q → Bool := fun _ => false
 
+/-- Compose two programs on one database, deduplicating shared schema tables and live table names. -/
+def Program.combine {Q₁ A₁ Q₂ A₂ : Type} (p₁ : Program Q₁ A₁) (p₂ : Program Q₂ A₂) :
+    Program (Q₁ ⊕ Q₂) (A₁ ⊕ A₂) where
+  schema := p₁.schema ++ p₂.schema.filter fun t => !p₁.schema.any (·.name == t.name)
+  handler := p₁.handler.sum p₂.handler
+  queries := Queries.sum p₁.queries p₂.queries
+  kind
+    | .inl q => p₁.kind q
+    | .inr q => p₂.kind q
+  live
+    | .inl q => p₁.live q
+    | .inr q => p₂.live q
+  liveTables := p₁.liveTables ++ p₂.liveTables.filter (!p₁.liveTables.contains ·)
+  ordered
+    | .inl q => p₁.ordered q
+    | .inr q => p₂.ordered q
+
 end Lanes.Db

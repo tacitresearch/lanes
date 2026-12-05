@@ -38,18 +38,19 @@ CREATE SEQUENCE lanes_ids AS bigint INCREMENT BY 1024 MINVALUE 1 NO CYCLE;
 -- The API changes acted on (`Lanes.Db.Keys`): at most one a member.
 CREATE TABLE api_keys (
   key text COLLATE "C" NOT NULL PRIMARY KEY,
-  answer text COLLATE "C" NOT NULL
+  answer text COLLATE "C" NOT NULL,
+  created_at_ms bigint NOT NULL
 );
 -- Failed log-ins and open sessions (`Lanes/Web/Auth/Rows.lean`).
 CREATE TABLE login_attempts (
-  "user" text COLLATE "C" NOT NULL PRIMARY KEY,
+  account text COLLATE "C" NOT NULL PRIMARY KEY,
   failures bigint NOT NULL,
   locked boolean NOT NULL
 );
 CREATE TABLE sessions (
   id bigint NOT NULL PRIMARY KEY,
-  "user" text COLLATE "C" NOT NULL,
+  account text COLLATE "C" NOT NULL,
   started_s bigint NOT NULL,
   used_s bigint NOT NULL
 );
-CREATE INDEX sessions_by_user ON sessions ("user");
+CREATE INDEX sessions_by_user ON sessions (account);

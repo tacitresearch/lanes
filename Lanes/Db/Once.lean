@@ -35,26 +35,29 @@ namespace Keys
 variable {A : Type} (k : Keys A)
 
 def table : Table :=
-  { name := k.name, key := 1, columns := [{ name := "key", ty := .text }, { name := "answer", ty := .text }] }
+  { name := k.name, key := 1,
+    columns := [{ name := "key", ty := .text }, { name := "answer", ty := .text },
+                { name := "created_at_ms", ty := .int }] }
 
-def ofRow : Row → Option (String × A)
-  | [.text key, .text answer] => (k.payload.decode answer).map (key, ·)
+def ofRow : Row → Option (String × A × Int64)
+  | [.text key, .text answer, .int created_at_ms] => (k.payload.decode answer).map (key, ·, created_at_ms)
   | _ => none
 
-def rows : TableOf (String × A) where
+def rows : TableOf (String × A × Int64) where
   table := k.table
-  toRow p := [.text p.1, .text (k.payload.encode p.2)]
+  toRow p := [.text p.1, .text (k.payload.encode p.2.1), .int p.2.2]
   ofRow := k.ofRow
   ofRow_toRow p := by simp [ofRow, k.payload.decode_encode]
 
-/-- Run `body` once under `key`: a key already stored answers what it was given, and runs
-nothing. -/
-def once (key : String) (body : Txn A) : Txn A := do
+/-- Run `body` once under `key`, recording `now_ms`: a key already stored answers what it was
+given, and runs nothing. -/
+def once (key : String) (body : Txn A) (now_ms : Int64 := 0) : Txn A := do
   match ← k.rows.get [.text key] with
-  | some (_, a) => pure a
+  | some (_, a, _) => pure a
   | none =>
     let a ← body
-    if ← k.rows.insert (key, a) then pure a else .abort s!"the key {key} was taken in its own transaction"
+    if ← k.rows.insert (key, a, now_ms) then pure a
+    else .abort s!"the key {key} was taken in its own transaction"
 
 end Keys
 

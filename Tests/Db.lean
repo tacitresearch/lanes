@@ -83,7 +83,54 @@ def meaningTests : List (String × Bool) :=
         .scan { table := kv, index := some nowhere, limit := 5 },
         .scan { table := kv, index := other.indexes[0]?, limit := 5 },
         .scan { table := kv, index := kv.indexes[0]?, limit := 5 }]
-        == ["true", "error", "error", "error", s!"{repr [row 1 "a"]}"]) ]
+        == ["true", "error", "error", "error", s!"{repr [row 1 "a"]}"])
+    , ("typed store: Table.admits bounds row wire bytes (text and hex-encoded bytes) at Table.rowBytes_max",
+        let textTbl : Table :=
+          { name := "texts", key := 1,
+            columns := [{ name := "k", ty := .int }, { name := "body", ty := .text }] }
+        let bytesTbl : Table :=
+          { name := "blobs", key := 1,
+            columns := [{ name := "k", ty := .int }, { name := "body", ty := .bytes }] }
+        let okText : Row := [.int 1, .text (String.ofList (List.replicate (Table.rowBytes_max - 52) 'a'))]
+        let bigText : Row := [.int 1, .text (String.ofList (List.replicate (Table.rowBytes_max - 51) 'a'))]
+        let okBytes : Row := [.int 1, .bytes ⟨Array.replicate ((Table.rowBytes_max - 54) / 2) 0⟩]
+        let bigBytes : Row := [.int 1, .bytes ⟨Array.replicate ((Table.rowBytes_max - 54) / 2 + 1) 0⟩]
+        textTbl.admits okText && !textTbl.admits bigText
+          && bytesTbl.admits okBytes && !bytesTbl.admits bigBytes
+          && !Op.valid (.insert bytesTbl bigBytes) && !Op.valid (.update bytesTbl bigBytes)
+          && !Op.valid (.upsert bytesTbl bigBytes)
+          && ((Op.insert textTbl bigText).apply (Db.empty [textTbl]) matches .error _))
+    , ("typed store: Table.admits bounds primary key, composite key, and secondary index bytes at Table.indexBytes_max",
+        let pkText : Table :=
+          { name := "pk_t", key := 1,
+            columns := [{ name := "k", ty := .text }, { name := "v", ty := .int }] }
+        let pkBytes : Table :=
+          { name := "pk_b", key := 1,
+            columns := [{ name := "k", ty := .bytes }, { name := "v", ty := .int }] }
+        let comp : Table :=
+          { name := "comp", key := 2,
+            columns := [{ name := "a", ty := .text }, { name := "b", ty := .text }] }
+        let plainIdx : Table :=
+          { name := "idx", key := 1,
+            columns := [{ name := "k", ty := .int }, { name := "v", ty := .text }],
+            indexes := [{ name := "by_v", columns := [1], unique := false }] }
+        let s2692 := String.ofList (List.replicate 2692 'a')
+        let s2693 := String.ofList (List.replicate 2693 'a')
+        let b2692 : ByteArray := ⟨Array.replicate 2692 0x5a⟩
+        let b2693 : ByteArray := ⟨Array.replicate 2693 0x5a⟩
+        let s1000 := String.ofList (List.replicate 1000 'a')
+        let s1684 := String.ofList (List.replicate 1684 'b')
+        let s1685 := String.ofList (List.replicate 1685 'b')
+        pkText.admits [.text s2692, .int 1] && !pkText.admits [.text s2693, .int 1]
+          && pkBytes.admits [.bytes b2692, .int 1] && !pkBytes.admits [.bytes b2693, .int 1]
+          && comp.admits [.text s1000, .text s1684] && !comp.admits [.text s1000, .text s1685]
+          && kv.admits (row 1 s2692) && !kv.admits (row 1 s2693)
+          && plainIdx.admits [.int 1, .text s2692] && !plainIdx.admits [.int 1, .text s2693]
+          && answers [.insert kv (row 1 s2693), .update kv (row 1 s2693), .upsert kv (row 1 s2693)]
+            == ["error", "error", "error"]
+          && pkText.admitsKey [.text s2693]
+          && !pkText.admitsKey [.text (String.ofList (List.replicate Table.rowBytes_max 'a'))]
+          && !Scan.valid { table := pkText, eq := [.text (String.ofList (List.replicate Table.rowBytes_max 'a'))], limit := 1 }) ]
 
 def sqlTests : List (String × Bool) :=
   let ins := Lanes.Postgres.Sql.statement (.insert kv (row 1 "a" (some (-5))))
@@ -158,9 +205,9 @@ def retryTests : List (String × Bool) :=
       Lanes.Postgres.Sql.committed () .unknown == .unknown
         && Lanes.Postgres.Sql.committed () (.error (fields "40001")) == .conflict),
     ("typed store retry: a statement past message_max is refused unsent, and is the error 54000: rolled back, not tried again",
-      let big : Op := .insert blobs [.int 1, .bytes ⟨Array.replicate 600000 0⟩]
+      let big : Op := .insert blobs [.int 1, .bytes ⟨Array.replicate 200 0⟩]
       let request := Lanes.Postgres.Request.statement (Lanes.Postgres.Sql.statement big)
-      let refused := (Lanes.Postgres.Conn.submit { user := "u", database := "d" } 1 request { phase := .ready }).2
+      let refused := (Lanes.Postgres.Conn.submit { user := "u", database := "d", message_max := 256 } 1 request { phase := .ready }).2
       big.valid && refused == [.reply 1 (.refused .invalid)]
         && (match Lanes.Postgres.Sql.reply (A := Unit) big (.refused .invalid) with
           | .error stop => stop == .error "54000"
