@@ -78,6 +78,15 @@ def migrationSteps (hashColumn : Bool) (rows : Array (Array Value)) (files : Lis
             ++ [(name, s!"INSERT INTO {migrationsTable} (name, sha256) VALUES (?1, ?2)",
               #[.text name, .text (Sha256.hexOf text)])])
 
+/-- Compile typed `Migration`s (including `Migration.ofOps`) into `(name, sqliteSqlText)` files
+in name-sorted order, threading the evolving `Schema` through each migration. -/
+def migrationFiles (ms : List Migration) (before : Schema := []) : List (String × String) :=
+  let sorted := ms.mergeSort fun a b => decide (a.name ≤ b.name)
+  let rec go (schema : Schema) : List Migration → List (String × String)
+    | [] => []
+    | m :: rest => m.sqliteFile schema :: go (m.schema schema) rest
+  go before sorted
+
 /-! ## Ids -/
 
 def idsTable : Table :=
@@ -239,6 +248,56 @@ def indexesDiff (schema : Schema) (held : List HeldIndex) : List String :=
         some s!"unique index not declared: {t.name}.{h.name} ({", ".intercalate h.columns}){detail}"
     missing ++ extraUniques
 
+/-- Foreign keys of every table in the catalog (`PRAGMA foreign_key_list`). -/
+def foreignKeysQuery : String :=
+  "SELECT m.name, f.id, f.seq, f.\"table\", f.\"from\", f.\"to\", f.on_delete FROM sqlite_schema AS m JOIN pragma_foreign_key_list(m.name) AS f WHERE m.type = 'table' ORDER BY m.name, f.id, f.seq"
+
+/-- One foreign-key constraint read from `pragma_foreign_key_list`. -/
+structure HeldForeignKey where
+  table : String
+  id : Int64
+  refTable : String
+  columns : List String
+  refColumns : List String
+  onDelete : String
+  deriving DecidableEq, Repr
+
+/-- Group catalog foreign-key rows into one `HeldForeignKey` per `(table, id)`. -/
+def readForeignKeys (rows : Array (Array Value)) : Option (List HeldForeignKey) := do
+  let entries ← rows.toList.mapM fun row => match row.toList with
+    | [.text table, .int id, .int _, .text refTable, .text fromCol, .text toCol, .text onDel] =>
+      some (table, id, refTable, fromCol, toCol, onDel)
+    | _ => none
+  let rec group (acc : List HeldForeignKey) :
+      List (String × Int64 × String × String × String × String) → List HeldForeignKey
+    | [] => acc.reverse
+    | (table, id, refTable, fromCol, toCol, onDel) :: rest =>
+      match acc with
+      | cur :: more =>
+        if cur.table == table && cur.id == id then
+          group ({ cur with columns := cur.columns ++ [fromCol],
+                            refColumns := cur.refColumns ++ [toCol] } :: more) rest
+        else
+          group ({ table, id, refTable, columns := [fromCol], refColumns := [toCol],
+                   onDelete := onDel } :: acc) rest
+      | [] =>
+        group [{ table, id, refTable, columns := [fromCol], refColumns := [toCol],
+                 onDelete := onDel }] rest
+  return group [] entries
+
+/-- Verify declared foreign keys of `schema` against `PRAGMA foreign_key_list` metadata. -/
+def foreignKeysDiff (schema : Schema) (held : List HeldForeignKey) : List String :=
+  schema.flatMap fun t =>
+    let ours := held.filter (·.table == t.name)
+    t.foreignKeys.filterMap fun fk =>
+      let wantCols := fk.columns.map fun n => (t.columns[n]?.map (·.name)).getD ""
+      let wantDel := Ddl.onDeleteSql fk.onDelete
+      let matched := ours.any fun h =>
+        h.refTable == fk.refTable && h.columns == wantCols && h.refColumns == fk.refColumns
+          && h.onDelete.toUpper == wantDel
+      if matched then none
+      else some s!"foreign key missing: {t.name} ({", ".intercalate wantCols}) -> {fk.refTable} ({", ".intercalate fk.refColumns}) ON DELETE {wantDel}"
+
 /-- Each table's `WITHOUT ROWID` and `STRICT` flags together with its `CREATE TABLE` SQL. -/
 def tableDefsQuery : String :=
   "SELECT l.name, l.wr, l.strict, m.sql FROM pragma_table_list AS l JOIN sqlite_schema AS m ON m.type = 'table' AND m.name = l.name WHERE l.schema = 'main' AND l.type = 'table' ORDER BY l.name"
@@ -257,211 +316,83 @@ def readTables (rows : Array (Array Value)) : Option (List HeldTable) :=
       some { table, withoutRowid := wr != 0, strict := strict != 0, sql }
     | _ => none
 
-inductive SqlTok where
-  | ident (raw : String) (quoted : Bool)
-  | lparen
-  | rparen
-  | comma
-  | other (raw : String)
-  deriving DecidableEq, Repr, Inhabited
-
-/-- Tokenize a SQLite `CREATE TABLE` DDL string, skipping comments and opaque string literals. -/
-def tokenizeSql (sql : String) : List SqlTok := Id.run do
+/-- Normalize a SQLite DDL snippet: strip comments and identifier quotes, space punctuation, and
+collapse whitespace so canonical clauses (matching `Ddl.sqliteColumn`) compare directly. -/
+def normSqlWords (sql : String) : List String := Id.run do
   let cs := sql.toList.toArray
-  let mut toks : Array SqlTok := #[]
+  let mut words : Array String := #[]
+  let mut buf : Array Char := #[]
   let mut i := 0
+  let flush (w : Array String) (b : Array Char) :=
+    if b.isEmpty then (w, b) else (w.push (String.ofList b.toList), #[])
   while i < cs.size do
     let c := cs[i]!
-    if c.isWhitespace then
-      i := i + 1
-    else if c == '-' && cs[i + 1]? == some '-' then
-      i := i + 2
+    if c == '-' && cs[i + 1]? == some '-' then
+      (words, buf) := flush words buf; i := i + 2
       while i < cs.size && cs[i]! != '\n' do i := i + 1
     else if c == '/' && cs[i + 1]? == some '*' then
-      i := i + 2
+      (words, buf) := flush words buf; i := i + 2
       while i + 1 < cs.size && !(cs[i]! == '*' && cs[i + 1]! == '/') do i := i + 1
       i := i + 2
     else if c == '\'' then
-      i := i + 1
+      (words, buf) := flush words buf; i := i + 1
       while i < cs.size do
         if cs[i]! == '\'' then
-          if cs[i + 1]? == some '\'' then i := i + 2
-          else i := i + 1; break
+          if cs[i + 1]? == some '\'' then i := i + 2 else i := i + 1; break
         else i := i + 1
-      toks := toks.push (.other "''")
-    else if c == '"' || c == '`' then
-      let q := c
-      i := i + 1
-      let mut buf : Array Char := #[]
-      while i < cs.size do
-        if cs[i]! == q then
-          if cs[i + 1]? == some q then
-            buf := buf.push q
-            i := i + 2
-          else
-            i := i + 1
-            break
-        else
-          buf := buf.push cs[i]!
-          i := i + 1
-      toks := toks.push (.ident (String.ofList buf.toList) true)
-    else if c == '[' then
-      i := i + 1
-      let mut buf : Array Char := #[]
-      while i < cs.size && cs[i]! != ']' do
-        buf := buf.push cs[i]!
-        i := i + 1
-      if i < cs.size then i := i + 1
-      toks := toks.push (.ident (String.ofList buf.toList) true)
-    else if c == '(' then
-      toks := toks.push .lparen
-      i := i + 1
-    else if c == ')' then
-      toks := toks.push .rparen
-      i := i + 1
-    else if c == ',' then
-      toks := toks.push .comma
-      i := i + 1
-    else if c.isAlphanum || c == '_' || c == '$' then
-      let start := i
-      while i < cs.size && (cs[i]!.isAlphanum || cs[i]! == '_' || cs[i]! == '$') do
-        i := i + 1
-      toks := toks.push (.ident (String.ofList (cs.extract start i).toList) false)
+      words := words.push "''"
+    else if c == '(' || c == ')' || c == ',' || c == '=' then
+      (words, buf) := flush words buf; words := words.push (String.singleton c); i := i + 1
+    else if c.isWhitespace || c == '"' || c == '`' || c == '[' || c == ']' then
+      (words, buf) := flush words buf; i := i + 1
     else
-      toks := toks.push (.other (String.singleton c))
-      i := i + 1
-  return toks.toList
+      buf := buf.push c; i := i + 1
+  (words, buf) := flush words buf
+  return words.toList
 
-/-- Top-level comma-separated items inside the outer `(...)` of a `CREATE TABLE` DDL statement. -/
-def tableItems (sql : String) : List (List SqlTok) := Id.run do
-  let toks := (tokenizeSql sql).dropWhile (· != .lparen)
-  let body := match toks with | .lparen :: rest => rest | _ => []
-  let mut items : Array (List SqlTok) := #[]
-  let mut cur : Array SqlTok := #[]
-  let mut depth : Nat := 0
-  for tok in body do
-    match tok with
-    | .lparen =>
-      depth := depth + 1
-      cur := cur.push tok
-    | .rparen =>
-      if depth == 0 then
-        items := items.push cur.toList
-        cur := #[]
-        break
-      else
-        depth := depth - 1
-        cur := cur.push tok
-    | .comma =>
-      if depth == 0 then
-        items := items.push cur.toList
-        cur := #[]
-      else
-        cur := cur.push tok
-    | _ => cur := cur.push tok
+/-- Split top-level comma-separated clauses inside the outer `(...)` of a `CREATE TABLE` DDL. -/
+def tableClauses (sql : String) : List (List String) := Id.run do
+  let body := (normSqlWords sql).dropWhile (· != "(") |>.drop 1
+  let mut items : Array (List String) := #[]
+  let mut cur : Array String := #[]
+  let mut depth := 0
+  for w in body do
+    if w == "(" then depth := depth + 1; cur := cur.push w
+    else if w == ")" then
+      if depth == 0 then items := items.push cur.toList; break
+      else depth := depth - 1; cur := cur.push w
+    else if w == "," && depth == 0 then items := items.push cur.toList; cur := #[]
+    else cur := cur.push w
   return items.toList
 
-def isTableConstraintHead : SqlTok → Bool
-  | .ident w false => ["CONSTRAINT", "PRIMARY", "UNIQUE", "CHECK", "FOREIGN"].contains w.toUpper
-  | _ => false
-
-/-- Strip matched outer parentheses from a token sequence. -/
-def unwrapSqlParens (toks : List SqlTok) : List SqlTok := Id.run do
-  let mut cur := toks.toArray
-  while cur.size ≥ 2 && cur[0]! == .lparen && cur[cur.size - 1]! == .rparen do
-    let mut depth : Nat := 0
-    let mut wrapsAll := true
-    for h : i in [0:cur.size] do
-      match cur[i] with
-      | .lparen => depth := depth + 1
-      | .rparen => depth := depth - 1
-      | _ => pure ()
-      if depth == 0 && i + 1 < cur.size then
-        wrapsAll := false
-        break
-    if wrapsAll && depth == 0 then
-      cur := cur.extract 1 (cur.size - 1)
-    else
-      break
-  return cur.toList
-
-/-- Whether `expr` is a boolean `CHECK` predicate restricting `col` to `0` or `1`. -/
-def isBoolCheckExpr (col : String) (expr : List SqlTok) : Bool :=
-  let sameCol : SqlTok → Bool
-    | .ident n _ => n.toLower == col.toLower
-    | _ => false
-  let isKw (kw : String) : SqlTok → Bool
-    | .ident n false => n.toUpper == kw
-    | _ => false
-  let isBit (v : String) : SqlTok → Bool
-    | .ident n false => n == v
-    | _ => false
-  match unwrapSqlParens expr with
-  | [c, kwIn, .lparen, v1, .comma, v2, .rparen] =>
-    sameCol c && isKw "IN" kwIn && ((isBit "0" v1 && isBit "1" v2) || (isBit "1" v1 && isBit "0" v2))
-  | [c1, .other "=", v1, kwOr, c2, .other "=", v2] =>
-    sameCol c1 && sameCol c2 && isKw "OR" kwOr
-      && ((isBit "0" v1 && isBit "1" v2) || (isBit "1" v1 && isBit "0" v2))
-  | _ => false
-
-/-- Whether the `CREATE TABLE` SQL contains a `CHECK` constraint restricting `col` to `0` or `1`. -/
+/-- Whether `sql` contains a boolean `CHECK` constraint for `col` (matching `Ddl.sqliteColumn`). -/
 def hasBoolCheck (sql col : String) : Bool :=
-  (tableItems sql).any fun item => Id.run do
-    let arr := item.toArray
-    let mut i := 0
-    while i + 1 < arr.size do
-      match arr[i]!, arr[i + 1]! with
-      | .ident kw false, .lparen =>
-        if kw.toUpper == "CHECK" then
-          let mut j := i + 2
-          let mut depth := 1
-          let mut inner : Array SqlTok := #[]
-          while j < arr.size && depth > 0 do
-            match arr[j]! with
-            | .lparen => depth := depth + 1; inner := inner.push .lparen
-            | .rparen =>
-              depth := depth - 1
-              if depth > 0 then inner := inner.push .rparen
-            | t => inner := inner.push t
-            j := j + 1
-          if depth == 0 && isBoolCheckExpr col inner.toList then return true
-          i := j
-        else i := i + 1
-      | _, _ => i := i + 1
-    return false
+  let flat := " ".intercalate ((normSqlWords sql).map String.toUpper)
+  let c := col.toUpper
+  let pats := [
+    s!"CHECK ( {c} IN ( 0 , 1 ) )", s!"CHECK ( {c} IN ( 1 , 0 ) )",
+    s!"CHECK ( ( {c} IN ( 0 , 1 ) ) )", s!"CHECK ( ( {c} IN ( 1 , 0 ) ) )",
+    s!"CHECK ( {c} = 0 OR {c} = 1 )", s!"CHECK ( {c} = 1 OR {c} = 0 )" ]
+  pats.any fun p => (flat.splitOn p).length > 1
 
-/-- If column `col` in `sql` declares a collation other than `BINARY`, return that collation name. -/
+/-- If column `col` in `sql` declares a top-level collation other than `BINARY`, return it. -/
 def nonBinaryCollation (sql col : String) : Option String :=
-  match (tableItems sql).find? fun item =>
-      match item with
-      | first :: _ =>
-        !isTableConstraintHead first &&
-          match first with
-          | .ident n _ => n.toLower == col.toLower
-          | _ => false
+  let heads := ["CONSTRAINT", "PRIMARY", "UNIQUE", "CHECK", "FOREIGN"]
+  match (tableClauses sql).find? fun
+      | first :: _ => !heads.contains first.toUpper && first.toUpper == col.toUpper
       | [] => false with
   | none => none
   | some (_ :: rest) => Id.run do
     let arr := rest.toArray
-    let mut depth : Nat := 0
+    let mut depth := 0
     let mut lastColl : Option String := none
-    let mut i := 0
-    while i < arr.size do
-      match arr[i]! with
-      | .lparen => depth := depth + 1; i := i + 1
-      | .rparen => depth := depth - 1; i := i + 1
-      | .ident kw false =>
-        if depth == 0 && kw.toUpper == "COLLATE" then
-          match arr[i + 1]? with
-          | some (.ident collName _) =>
-            lastColl := some collName
-            i := i + 2
-          | _ => i := i + 1
-        else i := i + 1
-      | _ => i := i + 1
-    match lastColl with
-    | some coll => if coll.toUpper != "BINARY" then some coll else none
-    | none => none
+    for h : i in [0:arr.size] do
+      let w := arr[i]
+      if w == "(" then depth := depth + 1
+      else if w == ")" then depth := depth - 1
+      else if depth == 0 && w.toUpper == "COLLATE" then
+        if let some name := arr[i + 1]? then lastColl := some name
+    lastColl.filter (·.toUpper != "BINARY")
   | some [] => none
 
 /-- Verify table options (`STRICT`, `WITHOUT ROWID`), boolean `CHECK` constraints, and `TEXT`
