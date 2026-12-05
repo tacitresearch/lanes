@@ -3,6 +3,8 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
+import Tests.Live
+import Tests.Tls
 
 /-!
 The HTTP client adapter: the wire format as pure functions, a caller model-checked against what
@@ -504,9 +506,128 @@ def check (_ : Unit) :=
       .sometimes "a fetch succeeds and another finds no service" fun w =>
         w.driver.1.2.any (·.2 == some 200) && w.driver.1.2.any (·.2 == none) ]
 
+def proxyTests : List (String × Bool) :=
+  [ ("http proxy: Proxy.parse? parses http URLs with/without port, bare host:port, IPv6, and Basic auth credentials",
+      Client.Proxy.parse? "http://proxy.example.com:8080"
+          == some { host := "proxy.example.com", port := 8080 }
+        && Client.Proxy.parse? "http://proxy.example.com:8080/"
+          == some { host := "proxy.example.com", port := 8080 }
+        && Client.Proxy.parse? "HTTP://127.0.0.1:3128"
+          == some { host := "127.0.0.1", port := 3128 }
+        && Client.Proxy.parse? "http://proxy.example.com"
+          == some { host := "proxy.example.com", port := 80 }
+        && Client.Proxy.parse? "proxy.example.com:8080"
+          == some { host := "proxy.example.com", port := 8080 }
+        && Client.Proxy.parse? "http://[::1]:8080"
+          == some { host := "::1", port := 8080 }
+        && Client.Proxy.parse? "[::1]:8080"
+          == some { host := "::1", port := 8080 }
+        && Client.Proxy.parse? "http://[2001:db8::1]"
+          == some { host := "2001:db8::1", port := 80 }
+        && Client.Proxy.parse? "http://alice:secret@proxy.example.com:8080"
+          == some { host := "proxy.example.com", port := 8080,
+                    credentials := some { username := "alice", password := ⟨"secret"⟩ } }
+        && Client.Proxy.parse? "http://alice:p:a:s:s@proxy.example.com:8080"
+          == some { host := "proxy.example.com", port := 8080,
+                    credentials := some { username := "alice", password := ⟨"p:a:s:s"⟩ } }
+        && Client.Proxy.parse? "http://a%40b:p%3Ass%201@proxy.example.com:8080"
+          == some { host := "proxy.example.com", port := 8080,
+                    credentials := some { username := "a@b", password := ⟨"p:ss 1"⟩ } }
+        && Client.Proxy.parse? "http://token@proxy.example.com:8080"
+          == some { host := "proxy.example.com", port := 8080,
+                    credentials := some { username := "token", password := ⟨""⟩ } }
+        && (let p : Client.Proxy := {
+              host := "proxy", port := 8080,
+              credentials := some { username := "alice", password := ⟨"supersecret"⟩ } }
+            ((toString (repr p)).splitOn "supersecret").length == 1)),
+    ("http proxy: Proxy.parse? rejects unsupported schemes, paths, queries, bad ports, and control/CRLF injection",
+      ["", "   ", "https://proxy:8443", "socks5://127.0.0.1:1080", "ftp://proxy:21",
+        "http://", "http://:8080", "http://proxy:0", "http://proxy:65536", "http://proxy:",
+        "http://proxy:abc", "http://proxy:8080/path", "http://proxy:8080?q=1",
+        "http://proxy:8080#frag", "http://proxy\r\n:8080", "http://u%0d%0a:p@proxy:8080",
+        "http://u%3Aser:p@proxy:8080", "not a url"].all fun s =>
+          (Client.Proxy.parse? s).isNone),
+    ("http proxy: Proxy.ofVars? reads HTTPS_PROXY/https_proxy and NO_PROXY/no_proxy with uppercase precedence",
+      Client.Proxy.ofVars? [("HTTPS_PROXY", "http://upper:8080"), ("https_proxy", "http://lower:3128"),
+          ("NO_PROXY", "localhost, .internal"), ("no_proxy", "ignored")]
+          == some { host := "upper", port := 8080, noProxy := ["localhost", ".internal"] }
+        && Client.Proxy.ofVars? [("HTTPS_PROXY", ""), ("https_proxy", "http://lower:3128"),
+          ("no_proxy", " 127.0.0.1 , ::1 ")]
+          == some { host := "lower", port := 3128, noProxy := ["127.0.0.1", "::1"] }
+        && (Client.Proxy.ofVars? [("HTTPS_PROXY", "socks5://bad:1080")]).isNone
+        && (Client.Proxy.ofVars? []).isNone),
+    ("http proxy: noProxy handles exact, suffix, domain, IP, port-qualified, and wildcard rules, and route applies only to https",
+      let p : Client.Proxy := {
+        host := "proxy.corp", port := 8080
+        noProxy := ["localhost", ".corp.internal", "example.org", "127.0.0.1", "::1", "app.local:8443", "[::1]:9443"] }
+      let wild : Client.Proxy := { host := "proxy.corp", port := 8080, noProxy := ["*"] }
+      p.bypasses "localhost"
+        && p.bypasses "LOCALHOST"
+        && !p.bypasses "evil-localhost"
+        && !p.bypasses "localhost.evil"
+        && p.bypasses "api.corp.internal"
+        && p.bypasses "a.b.corp.internal"
+        && !p.bypasses "corp.internal"
+        && !p.bypasses "notcorp.internal"
+        && p.bypasses "example.org"
+        && p.bypasses "sub.example.org"
+        && !p.bypasses "notexample.org"
+        && p.bypasses "127.0.0.1"
+        && !p.bypasses "127.0.0.2"
+        && p.bypasses "::1"
+        && p.bypasses "0:0:0:0:0:0:0:1"
+        && p.bypasses "app.local" 8443
+        && !p.bypasses "app.local" 443
+        && wild.bypasses "anywhere.example.com"
+        && Client.Proxy.route (some p) .https "public.example.com" 443 == some p
+        && Client.Proxy.route (some p) .https "api.corp.internal" 443 == none
+        && Client.Proxy.route (some p) .http "public.example.com" 80 == none),
+    ("http proxy: connectRequest formats authority-form (including IPv6 brackets and Basic auth) and rejects CRLF/injection",
+      Client.Proxy.connectRequest "example.com" 443 none
+          == some (bytes "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n")
+        && Client.Proxy.connectRequest "::1" 8443 none
+          == some (bytes "CONNECT [::1]:8443 HTTP/1.1\r\nHost: [::1]:8443\r\n\r\n")
+        && Client.Proxy.connectRequest "[::1]" 8443 none
+          == some (bytes "CONNECT [::1]:8443 HTTP/1.1\r\nHost: [::1]:8443\r\n\r\n")
+        && Client.Proxy.connectRequest "example.com" 443 (some { username := "alice", password := ⟨"secret"⟩ })
+          == some (bytes ("CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n"
+            ++ "Proxy-Authorization: Basic YWxpY2U6c2VjcmV0\r\n\r\n"))
+        && (["", "evil.com\r\nX-Injected: 1", "evil.com\nX: 1", "evil.com\rX: 1",
+            "evil.com HTTP/1.1", "evil.com/path", "user@evil.com", "evil.com?q=1",
+            "evil.com#f", "evil.com:80", "[::1", "a]b", "evil\x00.com"].all fun h =>
+              (Client.Proxy.connectRequest h 443 none).isNone)
+        && (Client.Proxy.connectRequest "example.com" 0 none).isNone
+        && ([{ username := "a\r\nb", password := ⟨"p"⟩ },
+             { username := "a", password := ⟨"p\r\nX: 1"⟩ },
+             { username := "a:b", password := ⟨"p"⟩ },
+             { username := "a", password := ⟨"p\x00q"⟩ }].all fun c =>
+              (Client.Proxy.connectRequest "example.com" 443 (some c)).isNone)),
+    ("http proxy: readConnectResponse handles 200 (with extra bytes and incremental chunks), 407, 502, malformed, and limit",
+      let ok200 := bytes "HTTP/1.1 200 Connection Established\r\n\r\n"
+      let incremental := (List.range ok200.size).all fun n =>
+        Client.Proxy.readConnectResponse 4096 (ok200.extract 0 n) false == .more
+          && Client.Proxy.readConnectResponse 4096 (ok200.extract 0 n) true == .done .malformed
+      incremental
+        && Client.Proxy.readConnectResponse 4096 ok200 false == .done (.established 200 .empty)
+        && Client.Proxy.readConnectResponse 4096
+            (bytes "HTTP/1.1 200 OK\r\nContent-Length: 99\r\n\r\nEXTRA") false
+            == .done (.established 200 (bytes "EXTRA"))
+        && Client.Proxy.readConnectResponse 4096
+            (bytes "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic\r\n\r\n") false
+            == .done (.rejected 407)
+        && Client.Proxy.readConnectResponse 4096
+            (bytes "HTTP/1.1 502 Bad Gateway\r\n\r\n") false
+            == .done (.rejected 502)
+        && Client.Proxy.readConnectResponse 4096
+            (bytes "SSH-2.0-OpenSSH\r\n\r\n") false == .done .malformed
+        && Client.Proxy.readConnectResponse 4096
+            (bytes "HTTP/1.1 200 O\rK\r\n\r\n") false == .done .malformed
+        && Client.Proxy.readConnectResponse (ok200.size - 1) ok200 false == .done .malformed
+        && Client.Proxy.readConnectResponse 10 (ok200.extract 0 11) false == .done .malformed) ]
+
 set_option compiler.extract_closed false in
 def tests (_ : Unit) : List (String × Bool) :=
-  requestTests ++ responseTests ++ readingTests ++ resumeTests () ++ roundTripTests ++
+  requestTests ++ responseTests ++ readingTests ++ resumeTests () ++ roundTripTests ++ proxyTests ++
   [ ("http client: a caller is right against everything a service may do, answers or not",
       (check ()).ok),
     ("http client: a call takes the application's idempotency key, unless it has one",
@@ -764,6 +885,201 @@ def poolTest : Async (List (String × Bool)) := do
     (s!"http client pool: per-call deadline aborts silent server ({elapsed} ms) and close refuses new calls",
       !timedOut.isOk && 120 ≤ elapsed && elapsed < 1500 && !afterClose.isOk) ]
 
+inductive TestProxyMode where
+  | tunnel (forwardPort : UInt16) (requiredAuth : Option String) (seenTargets : IO.Ref (List String))
+  | reject (status : Nat) (reason : String)
+
+def pumpSocket (src dst : TCP.Socket.Client) : Async Unit := do
+  try
+    repeat
+      let some more ← src.recv? 65536 | break
+      dst.send more
+  catch _ => pure ()
+  discard dst.close.toBaseIO
+
+def runTunnel (client : TCP.Socket.Client) (forwardPort : UInt16) (extra : ByteArray) :
+    Async Unit := do
+  let up ← TCP.Socket.Client.mk
+  try
+    up.connect (.v4 ⟨.ofParts 127 0 0 1, forwardPort⟩)
+    client.send (bytes "HTTP/1.1 200 Connection Established\r\n\r\n")
+    unless extra.isEmpty do up.send extra
+    background (pumpSocket up client)
+    pumpSocket client up
+  catch _ => pure ()
+  discard up.close.toBaseIO
+  discard client.close.toBaseIO
+
+def handleProxyClient (mode : TestProxyMode) (client : TCP.Socket.Client) : Async Unit := do
+  let _ ← observing do
+    let mut buf := ByteArray.empty
+    let mut stop? : Option Nat := none
+    for _ in [0:64] do
+      if let some s := headEnd buf then
+        stop? := some s
+        break
+      let some chunk ← client.recv? 4096 | break
+      buf := buf ++ chunk
+      if buf.size > 16384 then break
+    if let some stop := stop? then
+      let headText := (String.fromUTF8? (buf.extract 0 (stop - 4))).getD ""
+      let lines := headText.splitOn "\r\n"
+      let reqParts := (lines.headD "").splitOn " "
+      match mode with
+      | .reject status reason =>
+        client.send (bytes s!"HTTP/1.1 {status} {reason}\r\nContent-Length: 0\r\n\r\n")
+      | .tunnel forwardPort requiredAuth seenTargets =>
+        let method := reqParts.headD ""
+        let targetAuth := (reqParts.drop 1).headD ""
+        if method != "CONNECT" || targetAuth.isEmpty then
+          client.send (bytes "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")
+        else
+          let authOk := match requiredAuth with
+            | none => true
+            | some wantAuth =>
+              (lines.drop 1).any fun l =>
+                l.toLower == ("proxy-authorization: " ++ wantAuth).toLower
+          if !authOk then
+            client.send (bytes "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic\r\n\r\n")
+          else
+            seenTargets.modify (· ++ [targetAuth])
+            runTunnel client forwardPort (buf.extract stop buf.size)
+  discard client.close.toBaseIO
+
+/-- Minimal in-process local TCP HTTP `CONNECT` proxy for live end-to-end TLS tunneling tests. -/
+def connectProxy (mode : TestProxyMode) : Async (TCP.Socket.Server × UInt16 × IO.Ref Nat) := do
+  let server ← TCP.Socket.Server.mk
+  server.bind (.v4 ⟨.ofParts 127 0 0 1, 0⟩)
+  server.listen 128
+  let proxyPort := (← server.getSockName).port
+  let accepts ← IO.mkRef 0
+  background do
+    try
+      repeat
+        let client ← server.accept
+        accepts.modify (· + 1)
+        background (handleProxyClient mode client)
+    catch _ => pure ()
+  return (server, proxyPort, accepts)
+
+def proxyTest : Async (List (String × Bool)) := do
+  unless ← Tests.Tls.hasOpenssl do
+    return ← Lanes.Testing.skip "http client proxy" .openssl
+  let dir ← Tests.Live.scratch "http-client-proxy"
+  IO.FS.createDirAll dir
+  try
+    IO.FS.writeFile (dir / "ca.cnf") Tests.Tls.config
+    Tests.Tls.authority dir "ca"
+    Tests.Tls.leaf dir "target" "ca" "DNS:target.example"
+    Tests.Tls.leaf dir "local" "ca" "DNS:localhost,IP:127.0.0.1"
+    let trust := Tls.Trust.file (dir / "ca.pem")
+    let targetSrv ← Http.serve (.respond fun _ => .text "proxied-ok")
+      { port := 0, tls := some { cert := dir / "target.pem", key := dir / "target.key" } }
+    let localSrv ← Http.serve (.respond fun _ => .text "local-ok")
+      { port := 0, tls := some { cert := dir / "local.pem", key := dir / "local.key" } }
+    let seenTargets ← IO.mkRef ([] : List String)
+    let wantBasic := "Basic YWxpY2U6c2VjcmV0"
+    let (okProxy, okProxyPort, okProxyAccepts) ←
+      connectProxy (.tunnel targetSrv.port (some wantBasic) seenTargets)
+    let mismatchTargets ← IO.mkRef ([] : List String)
+    let (mismatchProxy, mismatchProxyPort, _) ←
+      connectProxy (.tunnel localSrv.port none mismatchTargets)
+    let (reject502, reject502Port, reject502Accepts) ←
+      connectProxy (.reject 502 "Bad Gateway")
+    let creds : Client.Proxy.Credentials := { username := "alice", password := ⟨"secret"⟩ }
+    let goodProxyCfg : Client.Proxy := {
+      host := "127.0.0.1", port := okProxyPort, credentials := some creds }
+    let targetCall : Client.Call := {
+      host := "target.example", port := targetSrv.port, scheme := .https, request := get [] }
+    let pool ← Client.Pool.new {
+      perHost := { max := 2, waiting_max := 8 }
+      idle_ms := 60000
+      client := { timeout_ms := 5000, trust, proxy := some goodProxyCfg } }
+    let mut pooledOk := true
+    for _ in [0:5] do
+      match ← pool.exchangeExplained targetCall with
+      | .ok r => pooledOk := pooledOk && r.status == 200 && String.fromUTF8? r.body == some "proxied-ok"
+      | .error _ => pooledOk := false
+    let pooledConnects ← okProxyAccepts.get
+    let seen ← seenTargets.get
+    let oneShot ← Client.exchangeExplained targetCall
+      { timeout_ms := 5000, trust, proxy := some goodProxyCfg }
+    let oneShotOk := match oneShot with
+      | .ok r => r.status == 200 && String.fromUTF8? r.body == some "proxied-ok"
+      | .error _ => false
+    -- Target host is `target.example` while server presents cert for `localhost`/`127.0.0.1` (proxy host).
+    let wrongHostCall : Client.Call := {
+      host := "target.example", port := localSrv.port, scheme := .https, request := get [] }
+    let wrongHostProxy : Client.Proxy := { host := "127.0.0.1", port := mismatchProxyPort }
+    let wrongHostOneShot ← Client.exchangeExplained wrongHostCall
+      { timeout_ms := 5000, trust, proxy := some wrongHostProxy }
+    let wrongHostPool ← Client.Pool.new {
+      client := { timeout_ms := 5000, trust, proxy := some wrongHostProxy } }
+    let wrongHostPooled ← wrongHostPool.exchangeExplained wrongHostCall
+    -- Missing credentials -> proxy replies 407 -> fail closed.
+    let noAuthProxy : Client.Proxy := { host := "127.0.0.1", port := okProxyPort }
+    let rej407OneShot ← Client.exchangeExplained targetCall
+      { timeout_ms := 5000, trust, proxy := some noAuthProxy }
+    let rej407HasCode := match rej407OneShot with
+      | .error e => (e.splitOn "407").length > 1
+      | .ok _ => false
+    let rej407Pool ← Client.Pool.new {
+      client := { timeout_ms := 5000, trust, proxy := some noAuthProxy } }
+    let rej407Pooled ← rej407Pool.exchangeExplained targetCall
+    -- Proxy replies 502 -> fail closed.
+    let badGwProxy : Client.Proxy := { host := "127.0.0.1", port := reject502Port }
+    let rej502OneShot ← Client.exchangeExplained targetCall
+      { timeout_ms := 5000, trust, proxy := some badGwProxy }
+    let rej502HasCode := match rej502OneShot with
+      | .error e => (e.splitOn "502").length > 1
+      | .ok _ => false
+    let rej502Pool ← Client.Pool.new {
+      client := { timeout_ms := 5000, trust, proxy := some badGwProxy } }
+    let rej502Pooled ← rej502Pool.exchangeExplained targetCall
+    let acceptsBeforeBypass ← reject502Accepts.get
+    -- `noProxy` bypasses the 502 proxy and reaches `localSrv` directly over TLS.
+    let bypassProxy : Client.Proxy := {
+      host := "127.0.0.1", port := reject502Port, noProxy := ["localhost"] }
+    let localCall : Client.Call := {
+      host := "localhost", port := localSrv.port, scheme := .https, request := get [] }
+    let bypassOneShot ← Client.exchangeExplained localCall
+      { timeout_ms := 5000, trust, proxy := some bypassProxy }
+    let bypassPool ← Client.Pool.new {
+      client := { timeout_ms := 5000, trust, proxy := some bypassProxy } }
+    let bypassPooled ← bypassPool.exchangeExplained localCall
+    let acceptsAfterBypass ← reject502Accepts.get
+    let bypassOk :=
+      (match bypassOneShot with
+        | .ok r => r.status == 200 && String.fromUTF8? r.body == some "local-ok"
+        | .error _ => false)
+      && (match bypassPooled with
+        | .ok r => r.status == 200 && String.fromUTF8? r.body == some "local-ok"
+        | .error _ => false)
+      && acceptsAfterBypass == acceptsBeforeBypass
+    pool.close
+    wrongHostPool.close
+    rej407Pool.close
+    rej502Pool.close
+    bypassPool.close
+    okProxy.close
+    mismatchProxy.close
+    reject502.close
+    targetSrv.stop
+    localSrv.stop
+    return [
+      (s!"http proxy: 5 pooled HTTPS requests through authenticated CONNECT proxy reuse 1 tunnel (connects={pooledConnects})",
+        pooledOk && pooledConnects == 1 && seen == [s!"target.example:{targetSrv.port}"]),
+      ("http proxy: one-shot HTTPS request succeeds through authenticated CONNECT proxy",
+        oneShotOk),
+      ("http proxy: TLS SNI and hostname verification check target host rather than proxy host",
+        !wrongHostOneShot.isOk && !wrongHostPooled.isOk),
+      ("http proxy: 407 and 502 proxy CONNECT rejections fail closed (one-shot and pooled)",
+        rej407HasCode && !rej407Pooled.isOk && rej502HasCode && !rej502Pooled.isOk),
+      ("http proxy: noProxy bypasses the proxy and connects directly over TLS",
+        bypassOk) ]
+  finally
+    IO.FS.removeDirAll dir
+
 def live : Async (List (String × Bool)) := do
   let server ← Http.serve (.respond fun r => if r.path == ["bad"] then .text "bad\n" 400 else .text "ok")
       { port := 0 }
@@ -789,6 +1105,7 @@ def live : Async (List (String × Bool)) := do
     ("http client: a closed port and a bad address are reported as no answer",
       statuses.lookup 2 == some none && statuses.lookup 3 == some none),
     ("http client: the real service does only what its model allows", world.allows events),
-    ← timedChunks 20000 ] ++ (← framingTest) ++ (← deadlineTest) ++ (← poolTest) ++ (← piecesTest)
+    ← timedChunks 20000 ] ++ (← framingTest) ++ (← deadlineTest) ++ (← poolTest)
+      ++ (← proxyTest) ++ (← piecesTest)
 
 end Tests.HttpClient

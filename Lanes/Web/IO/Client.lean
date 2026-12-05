@@ -7,6 +7,8 @@ module
 public import Std.Async
 public import Lanes.Runtime.IO.Log
 public import Lanes.Outside.Basic
+public import Lanes.Outside.IO.Environment
+public import Lanes.Web.Http.Proxy
 public import Lanes.Web.Http.Sse
 public import Lanes.Lib.Net.IO.Deadline
 public import Lanes.Lib.Net.IO.Resolve
@@ -18,10 +20,11 @@ The HTTP client as an adapter. A system calls another service with an output and
 response, or the news that there is none, as an input. `Client.outside` is what such a service
 may do, which the checker explores; `Client.handler` does it over a socket.
 
-HTTP/1.1, or HTTPS through `Tls.Session`, over IPv4 or IPv6. One-shot calls (`exchange`) use one
-connection per request; `Client.Pool` (`Lanes/Web/IO/ClientPool.lean`) pools keep-alive
-connections per `(scheme, host, port)`. What is sent and what the bytes received mean are the pure
-`Request.wire` / `Request.wireKeepAlive` and `Response.Reader.receive` either way.
+HTTP/1.1, or HTTPS through `Tls.Session` (directly or tunneled via HTTP `CONNECT` proxy), over
+IPv4 or IPv6. One-shot calls (`exchange`) use one connection per request; `Client.Pool`
+(`Lanes/Web/IO/ClientPool.lean`) pools keep-alive connections per `(scheme, host, port, proxy)`.
+What is sent and what the bytes received mean are the pure `Request.wire` / `Request.wireKeepAlive`,
+`Proxy.connectRequest` / `Proxy.readConnectResponse`, and `Response.Reader.receive` either way.
 -/
 
 public section
@@ -31,12 +34,6 @@ namespace Lanes.Http.Client
 open Std Std.Async
 
 variable {σ : Signature}
-
-inductive Scheme where
-  | http
-  /-- HTTP over TLS: the server's certificate is verified, and must be for the call's host. -/
-  | https
-  deriving DecidableEq, Repr, Hashable
 
 structure Call where
   /-- An IPv4 or IPv6 address literal (unbracketed), or a DNS name resolved via `Net.resolve`. -/
@@ -103,12 +100,19 @@ may also never answer, so whoever calls keeps its own deadline. It remembers the
     | some (call, _) => call :: calls
     | none => calls
 
+/-- Read `HTTPS_PROXY` / `https_proxy` and `NO_PROXY` / `no_proxy` from the process environment
+once at startup and pass the result in `Config.proxy` (rule 2.5). -/
+def Proxy.fromEnv : IO (Option Proxy) :=
+  return Proxy.ofVars? (← Environment.vars ["HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy"])
+
 /-- Every limit is explicit (rule 2.6). -/
 structure Config where
   timeout_ms : Nat := 10000
   maxResponseBytes : Nat := 1048576
   /-- What an `https` server's certificate must chain to. -/
   trust : Tls.Trust := .system
+  /-- Optional HTTP `CONNECT` proxy for `https` calls (read once via `Proxy.fromEnv`, rule 2.5). -/
+  proxy : Option Proxy := none
 
 private def onThread {α : Type} (work : IO α) : Async α := do
   -- Lean never updates in place a value held across an `await`, as an `Async` loop's state is.
@@ -146,14 +150,35 @@ private def converse (socket : TCP.Socket.Client) (address : Std.Net.SocketAddre
         return answer
     return none
 
-/-- Over TLS: the handshake, the request, then what is decrypted until the answer is whole. Only
-the server's `close_notify` ends the response: a connection that ends without it may have been
-cut by an attacker, so a response framed by its end is then no answer. -/
-private def converseTls (socket : TCP.Socket.Client) (address : Std.Net.SocketAddress)
+/-- Send `CONNECT` over a connected TCP socket and read the proxy's response head on the current
+OS thread (inside `onThread`). Returns any bytes received past `\r\n\r\n`. -/
+def establishTunnelIO (socket : TCP.Socket.Client) (connectBytes : ByteArray)
+    (limit : Nat) : IO ByteArray := do
+  sendNow socket connectBytes
+  let mut received := ByteArray.empty
+  repeat
+    let arrived ← recvNow socket
+    let ended := arrived.isNone
+    if let some chunk := arrived then
+      received := received ++ chunk
+    match Proxy.readConnectResponse limit received ended with
+    | .more => pure ()
+    | .done (.established _ rest) => return rest
+    | .done (.rejected status) =>
+      throw (IO.userError s!"proxy CONNECT rejected with status {status}")
+    | .done .malformed =>
+      throw (IO.userError "proxy CONNECT response was malformed")
+  throw (IO.userError "proxy CONNECT ended without response")
+
+/-- Over TLS on an already-connected socket: the handshake, the request, then what is decrypted
+until the answer is whole. Only the server's `close_notify` ends the response: a connection that
+ends without it may have been cut by an attacker, so a response framed by its end is then no
+answer. -/
+private def converseTlsConnected (socket : TCP.Socket.Client) (initial : ByteArray)
     (request : ByteArray) (session : Tls.Session)
     (read : Response.Reader → ByteArray → Bool → Reading Response × Response.Reader) :
     Async (Option Response) := do
-  socket.connect address
+  unless initial.isEmpty do session.feed initial
   let flush : Async Unit := do
     let out ← session.take
     unless out.isEmpty do socket.send out
@@ -181,25 +206,46 @@ private def converseTls (socket : TCP.Socket.Client) (address : Std.Net.SocketAd
       if arrived.isNone then return none
     return none
 
-private def resolve (call : Call) : Async (Option Std.Net.SocketAddress) :=
-  Net.resolve call.host call.port
+private def converseTls (socket : TCP.Socket.Client) (address : Std.Net.SocketAddress)
+    (request : ByteArray) (session : Tls.Session)
+    (read : Response.Reader → ByteArray → Bool → Reading Response × Response.Reader) :
+    Async (Option Response) := do
+  socket.connect address
+  converseTlsConnected socket .empty request session read
 
 /-- Make one call: its response, or why there is none by the deadline (the address not found, the
-connection or handshake refused, with OpenSSL's reason, no whole answer, or the time run out).
-The socket is closed whoever wins (`Async.within`): that fails what a call given up on still
-waits for, and ends its task. -/
+connection, proxy tunnel, or handshake refused, with OpenSSL's reason, no whole answer, or the
+time run out). The socket is closed whoever wins (`Async.within`): that fails what a call given up
+on still waits for, and ends its task. -/
 def exchangeExplained (call : Call) (config : Config) : Async (Except String Response) := do
   let wire := if call.headOnly then call.request.wireHead else call.request.wire
   let some request := wire call.authority | return .error "the request cannot be written"
+  let activeProxy := Proxy.route config.proxy call.scheme call.host call.port
+  let connectBytes? ← match activeProxy with
+    | none => pure none
+    | some proxy =>
+      match Proxy.connectRequest call.host call.port proxy.credentials with
+      | some bytes => pure (some (proxy, bytes))
+      | none => return .error "the proxy CONNECT request cannot be written"
   let read := Response.Reader.receive (!call.headOnly) config.maxResponseBytes
   let socket ← TCP.Socket.Client.mk
   let attempt : Async (Except String Response) := do
     let res ← observing do
-      let some address ← resolve call | return .error s!"no address for {call.host}"
-      let answer ← match call.scheme with
-        | .http => converse socket address request read
-        | .https =>
-          converseTls socket address request (← Tls.Session.start config.trust call.host) read
+      let answer ← match connectBytes? with
+        | some (proxy, connectBytes) =>
+          let some address ← Net.resolve proxy.host proxy.port
+            | return .error s!"no address for proxy {proxy.host}"
+          socket.connect address
+          let limit := min config.maxResponseBytes Proxy.connectMaxHeadBytes
+          let leftover ← onThread (establishTunnelIO socket connectBytes limit)
+          converseTlsConnected socket leftover request (← Tls.Session.start config.trust call.host) read
+        | none =>
+          let some address ← Net.resolve call.host call.port
+            | return .error s!"no address for {call.host}"
+          match call.scheme with
+          | .http => converse socket address request read
+          | .https =>
+            converseTls socket address request (← Tls.Session.start config.trust call.host) read
       return match answer with
         | none => .error "the connection ended without a whole answer"
         | some r => .ok r
