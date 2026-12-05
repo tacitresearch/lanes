@@ -47,21 +47,9 @@ def problems (vars : Vars) : List Problem :=
 def valid : Vars := [("APP_PORT", "8080"), ("APP_DB_PASSWORD", "hunter2hunter2")]
 
 /-- A counter that stops at the limit its configuration gives. -/
-abbrev countSig : Signature where
-  Id := Unit
-  Msg _ := Unit
-  In := Unit
-  Out := Nat
-
-abbrev counter (cfg : Config) : System countSig where
-  State _ := Nat
-  machine _ :=
-    { init := 0
-      step := fun n () => if n < cfg.limit then (n + 1, [.emit (n + 1)]) else (n, []) }
-  accept x := ⟨(), x⟩
-
-instance : countSig.Inspect := {}
-instance (cfg : Config) : (counter cfg).Inspect := {}
+def counter (cfg : Config) : Lanes.Model.Process Nat Unit Nat where
+  init := 0
+  step n _ := if n < cfg.limit then (n + 1, [n + 1]) else (n, [])
 
 /-- The counter under the configuration `vars` gives, model-checked: it never passes its limit
 and reaches it. -/
@@ -69,9 +57,12 @@ def checkUnder (vars : Vars) : Bool :=
   match read config vars with
   | .error _ => false
   | .ok cfg =>
-    (Check.system (counter cfg) { driver := Driver.script (List.replicate 12 ()) }
-      [ .always "the count stays within the limit" fun w => w.state.state () ≤ cfg.limit,
-        .sometimes "the count reaches the limit" fun w => w.state.state () == cfg.limit ]).ok
+    let script : Outside Unit Nat Nat :=
+      { init := 12, allow := fun n _ => if n > 0 then some (n - 1) else none }
+    let fcfg : Lanes.Model.Process.FaultConfig := { mayCrash := false }
+    (Check.search ((counter cfg).withOutsideModel script fcfg fun _ => [()])
+      [ .always "the count stays within the limit" fun w => w.1.state ≤ cfg.limit,
+        .sometimes "the count reaches the limit" fun w => w.1.state == cfg.limit ]).ok
 
 def tests : List (String × Bool) :=
   let bad : Vars := [("APP_PORT", "http"), ("APP_DB_PASSWORD", ""), ("APP_LIMIT", "0"),

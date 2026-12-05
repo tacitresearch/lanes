@@ -83,11 +83,11 @@ abbrev Answer (R : Type) : Type := Effects.Answer R Status
 
 abbrev Webhook (R P : Type) : Type := Report R Status P
 
-variable {σ : Signature} {K R P : Type} [DecidableEq K] [DecidableEq R] [DecidableEq P]
+variable {In Out K R P : Type} [DecidableEq K] [DecidableEq R] [DecidableEq P]
 
 /-- What a payment service may do, its webhooks each delivered at most `maxDeliveries` times. -/
-def outside (port : Rpc.Port σ (Idempotent.Keyed K P) (Answer R) (Webhook R P))
-    (maxDeliveries : Nat) : Outside σ (Rpc.State (Model K R Status P)) :=
+def outside (port : Rpc.Port In Out (Idempotent.Keyed K P) (Answer R) (Webhook R P))
+    (maxDeliveries : Nat) : Outside In Out (Rpc.State (Model K R Status P)) :=
   Effects.outside port lifecycle maxDeliveries
 
 end Shop.Payments

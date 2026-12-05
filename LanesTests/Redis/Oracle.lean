@@ -115,54 +115,53 @@ def answer? (j : Json) : Option (Rpc.Reply Answer) := do
   | "unexpected" => return .answer .unexpected
   | _ => none
 
-def eventJ : Lanes.Event sig → Option Json
-  | .output (Out.call c) => some (Json.mkObj [("call", c.id), ("deadline_ms", c.deadline_ms),
+def eventJ : TraceItem → Option Json
+  | .inl (Out.call c) => some (Json.mkObj [("call", c.id), ("deadline_ms", c.deadline_ms),
       ("request", requestJ c.request)])
-  | .input (In.reply id r) => some (Json.mkObj [("reply", id), ("answer", answerJ r)])
-  | .output (Out.publish c) => some (Json.mkObj [("publish", c.id), ("deadline_ms", c.deadline_ms),
+  | .inr (In.reply id r) => some (Json.mkObj [("reply", id), ("answer", answerJ r)])
+  | .inl (Out.publish c) => some (Json.mkObj [("publish", c.id), ("deadline_ms", c.deadline_ms),
       ("channel", hexJ c.request.channel), ("message", hexJ c.request.payload)])
-  | .input (In.published id r) => some (Json.mkObj [("published", id),
+  | .inr (In.published id r) => some (Json.mkObj [("published", id),
       ("answer", match r with | .answer n => .str (toString n) | .unknown => "unknown")])
-  | .input (In.delivered m) => some (Json.mkObj [("delivered", hexJ m.payload), ("channel", hexJ m.channel)])
-  | .input In.gap => some (Json.mkObj [("gap", true)])
-  | .input In.opening => some (Json.mkObj [("opening", true)])
-  | _ => none
+  | .inr (In.delivered m) => some (Json.mkObj [("delivered", hexJ m.payload), ("channel", hexJ m.channel)])
+  | .inr In.gap => some (Json.mkObj [("gap", true)])
+  | .inr In.opening => some (Json.mkObj [("opening", true)])
 
-def event? (j : Json) : Option (Lanes.Event sig) :=
+def event? (j : Json) : Option (TraceItem) :=
   if let some id := nat? j "call" then do
-    return .output (Out.call ⟨id, ← nat? j "deadline_ms", ← request? (← field? j "request")⟩)
+    return .inl (Out.call ⟨id, ← nat? j "deadline_ms", ← request? (← field? j "request")⟩)
   else if let some id := nat? j "reply" then do
-    return .input (In.reply id (← answer? (← field? j "answer")))
+    return .inr (In.reply id (← answer? (← field? j "answer")))
   else if let some id := nat? j "publish" then do
-    return .output (Out.publish ⟨id, ← nat? j "deadline_ms", ⟨← bytes? j "channel", ← bytes? j "message"⟩⟩)
+    return .inl (Out.publish ⟨id, ← nat? j "deadline_ms", ⟨← bytes? j "channel", ← bytes? j "message"⟩⟩)
   else if let some id := nat? j "published" then do
-    let r ← match ← str? j "answer" with
-      | "unknown" => some (Rpc.Reply.unknown : Rpc.Reply Nat)
+    let r : Rpc.Reply Nat ← match ← str? j "answer" with
+      | "unknown" => some .unknown
       | n => n.toNat?.map .answer
-    return .input (In.published id r)
+    return .inr (In.published id r)
   else if let some m := bytes? j "delivered" then do
-    return .input (In.delivered ⟨← bytes? j "channel", m⟩)
-  else if (field? j "gap").isSome then some (.input In.gap)
-  else if (field? j "opening").isSome then some (.input In.opening)
+    return .inr (In.delivered ⟨← bytes? j "channel", m⟩)
+  else if (field? j "gap").isSome then some (.inr In.gap)
+  else if (field? j "opening").isSome then some (.inr In.opening)
   else none
 
 /-! ## The runs -/
 
 structure Log where
-  events : IO.Ref (Array (Lanes.Event sig))
+  events : IO.Ref (Array (TraceItem))
   next : IO.Ref Nat
 
 def Log.new : BaseIO Log := return ⟨← IO.mkRef #[], ← IO.mkRef 0⟩
 
-def Log.add (l : Log) (e : Lanes.Event sig) : BaseIO Unit := l.events.modify (·.push e)
+def Log.add (l : Log) (e : TraceItem) : BaseIO Unit := l.events.modify (·.push e)
 
 /-- One call through the pool, recorded. -/
 def Log.exec (l : Log) (pool : Pool) (r : Request) (deadline_ms : Nat := 1000) :
     Async (Rpc.Reply Answer) := do
   let id ← l.next.modifyGet fun n => (n, n + 1)
-  l.add (.output (Out.call ⟨id, deadline_ms, r⟩))
+  l.add (.inl (Out.call ⟨id, deadline_ms, r⟩))
   let reply := Pool.callReply r (← pool.exec deadline_ms r)
-  l.add (.input (In.reply id reply))
+  l.add (.inr (In.reply id reply))
   return reply
 
 def admin (cfg : Client.Config) (command : List String) (timeout_ms : Nat := 3000) : Async Conn.Reply := do
@@ -174,7 +173,7 @@ def admin (cfg : Client.Config) (command : List String) (timeout_ms : Nat := 300
 def b (s : String) : ByteArray := s.toUTF8
 
 /-- The run of the commands, with each fault in turn; the reload, which loses writes, is last. -/
-def commands (cfg : Client.Config) : Async (List (Lanes.Event sig) × Nat) := do
+def commands (cfg : Client.Config) : Async (List (TraceItem) × Nat) := do
   let l ← Log.new
   let pool ← Pool.new cfg { max := 4 }
   let x (r : Request) (deadline_ms : Nat := 1000) := discard <| l.exec pool r deadline_ms
@@ -249,16 +248,16 @@ def toCacheAnswer : Rpc.Reply Answer → Rpc.Reply (Lanes.Cache.Answer ByteArray
   | .answer (.error _) | .answer .unexpected | .unknown => .unknown
 
 /-- The calls the Cache model has, and their replies. -/
-def cacheView (events : List (Lanes.Event sig)) : List (Lanes.Event sig) :=
+def cacheView (events : List (TraceItem)) : List (TraceItem) :=
   let ids := events.filterMap fun
-    | .output (Out.call c) => (toCache c.request).map fun _ => c.id
+    | .inl (Out.call c) => (toCache c.request).map fun _ => c.id
     | _ => none
   events.filter fun
-    | .output (Out.call c) => ids.contains c.id
-    | .input (In.reply id _) => ids.contains id
+    | .inl (Out.call c) => ids.contains c.id
+    | .inr (In.reply id _) => ids.contains id
     | _ => false
 
-def cachePort : Rpc.Port sig CacheRequest (Lanes.Cache.Answer ByteArray) Unit where
+def cachePort : Rpc.Port In Out CacheRequest (Lanes.Cache.Answer ByteArray) Unit where
   called | Out.call c => (toCache c.request).map fun r => ⟨c.id, c.deadline_ms, r⟩ | _ => none
   replied | In.reply id r => some (id, toCacheAnswer r) | _ => none
 
@@ -269,14 +268,14 @@ def cacheModel (stale : Bool) := Rpc.outside cachePort (Lanes.Cache.server { sta
 def channel := b "live"
 
 /-- A subscriber and a publisher; the subscriber's connection is killed between publishes. -/
-def pubsubRun (cfg : Client.Config) : Async (List (Lanes.Event sig)) := do
+def pubsubRun (cfg : Client.Config) : Async (List (TraceItem)) := do
   let l ← Log.new
   let pool ← Pool.new cfg
   let gaps ← IO.mkRef 0
   let h ← Subscriber.start cfg { channels := [channel], retry_ms := 400 } fun
-    | .opening => l.add (.input In.opening)
-    | .gap => do l.add (.input In.gap); gaps.modify (· + 1)
-    | .message m => l.add (.input (In.delivered ⟨m.channel, m.payload⟩))
+    | .opening => l.add (.inr In.opening)
+    | .gap => do l.add (.inr In.gap); gaps.modify (· + 1)
+    | .message m => l.add (.inr (In.delivered ⟨m.channel, m.payload⟩))
   let waitGaps (n : Nat) : Async Unit := do
     for _ in [0:300] do
       if (← gaps.get) ≥ n then break
@@ -284,11 +283,11 @@ def pubsubRun (cfg : Client.Config) : Async (List (Lanes.Event sig)) := do
   let publish (text : String) : Async Unit := do
     let id ← l.next.modifyGet fun n => (n, n + 1)
     let m : PubSub.Message ByteArray ByteArray := ⟨channel, b text⟩
-    l.add (.output (Out.publish ⟨id, 1000, m⟩))
+    l.add (.inl (Out.publish ⟨id, 1000, m⟩))
     let reply : Rpc.Reply Nat := match ← pool.exec 1000 (Request.publish channel m.payload) with
       | .value (.int n) => .answer n.toNat
       | _ => .unknown
-    l.add (.input (In.published id reply))
+    l.add (.inr (In.published id reply))
   waitGaps 1
   for t in ["1", "2", "3"] do publish t
   IO.sleep 100
@@ -304,53 +303,53 @@ def pubsubRun (cfg : Client.Config) : Async (List (Lanes.Event sig)) := do
 
 /-! ## The checks -/
 
-def lines (events : List (Lanes.Event sig)) : List Json := events.filterMap eventJ
+def lines (events : List (TraceItem)) : List Json := events.filterMap eventJ
 
-def read (ls : List Json) : Option (List (Lanes.Event sig)) := ls.mapM event?
+def read (ls : List Json) : Option (List (TraceItem)) := ls.mapM event?
 
-def isReloadStart : Lanes.Event sig → Bool
-  | .output (Out.call c) => c.request == .set (b "c:f") (b "old") none .always
+def isReloadStart : TraceItem → Bool
+  | .inl (Out.call c) => c.request == .set (b "c:f") (b "old") none .always
   | _ => false
 
 /-- A get of a key with no time to live, set for the eviction, found it gone. -/
-def evicted (events : List (Lanes.Event sig)) : Bool :=
+def evicted (events : List (TraceItem)) : Bool :=
   let ids := events.filterMap fun
-    | .output (Out.call c) => match c.request with
+    | .inl (Out.call c) => match c.request with
       | .get k => if (String.fromUTF8? k).any (·.startsWith "c:e:") then some c.id else none
       | _ => none
     | _ => none
   events.any fun
-    | .input (In.reply id (.answer (.value none))) => ids.contains id
+    | .inr (In.reply id (.answer (.value none))) => ids.contains id
     | _ => false
 
 /-- The run without the gets of the keys set for the eviction, and their replies. -/
-def withoutEvictionReads (events : List (Lanes.Event sig)) : List (Lanes.Event sig) :=
+def withoutEvictionReads (events : List (TraceItem)) : List (TraceItem) :=
   let ids := events.filterMap fun
-    | .output (Out.call c) => match c.request with
+    | .inl (Out.call c) => match c.request with
       | .get k => if (String.fromUTF8? k).any (·.startsWith "c:e:") then some c.id else none
       | _ => none
     | _ => none
   events.filter fun
-    | .output (Out.call c) => !ids.contains c.id
-    | .input (In.reply id _) => !ids.contains id
+    | .inl (Out.call c) => !ids.contains c.id
+    | .inr (In.reply id _) => !ids.contains id
     | _ => true
 
 /-- The reply to the first call of `r`. -/
-def replyTo (events : List (Lanes.Event sig)) (r : Request) : Option (Rpc.Reply Answer) :=
-  let id := events.findSome? fun | .output (Out.call c) => if c.request == r then some c.id else none | _ => none
-  id.bind fun id => events.findSome? fun | .input (In.reply i a) => if i == id then some a else none | _ => none
+def replyTo (events : List (TraceItem)) (r : Request) : Option (Rpc.Reply Answer) :=
+  let id := events.findSome? fun | .inl (Out.call c) => if c.request == r then some c.id else none | _ => none
+  id.bind fun id => events.findSome? fun | .inr (In.reply i a) => if i == id then some a else none | _ => none
 
 /-- `events` with `e` put in after the `n`th gap. -/
-def afterGap (events : List (Lanes.Event sig)) (n : Nat) (e : Lanes.Event sig) : List (Lanes.Event sig) :=
-  let rec go : Nat → List (Lanes.Event sig) → List (Lanes.Event sig)
+def afterGap (events : List (TraceItem)) (n : Nat) (e : TraceItem) : List (TraceItem) :=
+  let rec go : Nat → List (TraceItem) → List (TraceItem)
     | k, x :: rest =>
-      if x matches .input In.gap then
+      if x matches .inr In.gap then
         if k + 1 = n then x :: e :: rest else x :: go (k + 1) rest
       else x :: go k rest
     | _, [] => []
   go 0 events
 
-def commandChecks (events : List (Lanes.Event sig)) : List (String × Bool) :=
+def commandChecks (events : List (TraceItem)) : List (String × Bool) :=
   let before := events.takeWhile (!isReloadStart ·)
   [("redis oracle: the run is one the model allows, with eviction and failover",
       (model {}).allows events),
@@ -363,23 +362,23 @@ def commandChecks (events : List (Lanes.Event sig)) : List (String × Bool) :=
       replyTo events (.set (b "c:slow") (b "late") none .always) matches some .unknown
         && replyTo events (.get (b "c:slow")) matches some (.answer (.value (some _)))
         && (let ids := events.filterMap fun
-              | .output (Out.call c) => if c.request == .get (b "c:k") then some c.id else none
+              | .inl (Out.call c) => if c.request == .get (b "c:k") then some c.id else none
               | _ => none
-            events.any fun | .input (In.reply i .unknown) => ids.contains i | _ => false)),
+            events.any fun | .inr (In.reply i .unknown) => ids.contains i | _ => false)),
     ("redis oracle: the Cache model allows its gets, sets and deletes only with stale",
       (cacheModel true).allows (cacheView events) && !(cacheModel false).allows (cacheView events))]
 
-def pubsubChecks (events : List (Lanes.Event sig)) : List (String × Bool) :=
-  let delivered := events.filterMap fun | .input (In.delivered m) => some m.payload | _ => none
-  let gaps := events.countP fun | .input In.gap => true | _ => false
+def pubsubChecks (events : List (TraceItem)) : List (String × Bool) :=
+  let delivered := events.filterMap fun | .inr (In.delivered m) => some m.payload | _ => none
+  let gaps := events.countP fun | .inr In.gap => true | _ => false
   [("redis pubsub oracle: the run is one the pub/sub model allows", pubsub.allows events),
     ("redis pubsub oracle: the subscriber opened and said gap twice, and a message was lost across it",
       gaps == 2 && delivered == [b "1", b "2", b "3", b "5", b "6"]),
     ("redis pubsub oracle: the model refuses the lost message told after the opening, and a message told twice",
-      !pubsub.allows (afterGap events 2 (.input (In.delivered ⟨channel, b "4"⟩)))
-        && !pubsub.allows (events ++ [.input (In.delivered ⟨channel, b "6"⟩)]))]
+      !pubsub.allows (afterGap events 2 (.inr (In.delivered ⟨channel, b "4"⟩)))
+        && !pubsub.allows (events ++ [.inr (In.delivered ⟨channel, b "6"⟩)]))]
 
-def replayWith (checks : List (Lanes.Event sig) → List (String × Bool)) (name : String) (ls : List Json) :
+def replayWith (checks : List (TraceItem) → List (String × Bool)) (name : String) (ls : List Json) :
     List (String × Bool) :=
   match read ls with
   | some events => checks events

@@ -26,7 +26,7 @@ owners can be broken between their steps, so what an invariant mentions has one 
   order of them one at a time, so the database is one owner with a large step, without running
   one step at a time.
 - A connection owns one socket's protocol state. Its step is an I/O event.
-- A pure transition machine (`Lanes/Core/`) models workers, protocols, and external services for
+- A pure transition process (`Lanes/Model/`) models workers, protocols, and external services for
   model checking and proofs.
 
 An application is a stateless process that keeps nothing it cannot lose.
@@ -177,12 +177,12 @@ Several instances share only the database.
 Each item is an area of `docs/CLAIMS.md`, in its order: what the piece is, where it lives, and
 the axiom gate that lists its theorems.
 
-- **Specification model and semantics**: pure transition systems, `SysState.step`, and environment
-  models for checking handlers beside external service models. `Lanes/Core/`, `Lanes/Proof/`.
-  Gates: `LanesTests/Axioms/Core.lean`, `LanesTests/Axioms/Proof.lean`.
-- **Composition: joins**: `System.join` makes two systems one, routing an output of one to the
-  other as a message. `Lanes/Core/Join.lean`, `Lanes/Proof/{JoinSound,MapIOSound}.lean`. Gate:
-  `LanesTests/Axioms/Proof.lean`.
+- **Specification model and semantics**: pure transition processes (`Process`), specs (`Spec`),
+  refinement (`Refines`), weak-fairness liveness (`LeadsTo`), and `Outside` composition for
+  checking handlers beside external service models. `Lanes/Model/`. Gate: `LanesTests/Axioms/Model.lean`.
+- **Composition: parallel processes**: `Process.par` composes independent processes on disjoint
+  inputs and outputs, preserving invariants of each side. `Lanes/Model/Process.lean`. Gate:
+  `LanesTests/Axioms/Model.lean`.
 - **The gate and the HTTP server**: the gate decodes each request into an input, arms its
   deadline, and answers with the store's response or `504`. Connections, streams, WebSockets,
   `Http.Hub`, TLS and the operators' pages are around it. `Lanes/Web/Http/`, `Lanes/Web/IO/`.
@@ -191,8 +191,8 @@ the axiom gate that lists its theorems.
   signed tokens, password hashes, sessions, and sign-in by OAuth 2.0 and OpenID Connect.
   `Lanes/Web/Http/{Route,Cookie}.lean`, `Lanes/Web/Html/`, `Lanes/Web/Auth/`,
   `Lanes/Web/IO/SignIn.lean`. Gate: `LanesTests/Axioms/Web.lean`.
-- **Adapters and models of external services**: what a system does not contain reaches it
-  through outputs and inputs. An adapter is a model of the outside (`Outside`) and a handler that
+- **Adapters and models of external services**: what a process does not contain reaches it
+  through outputs and inputs. An adapter is a model of the outside (`Outside`) and an IO shell that
   only performs. `Lanes/Outside/`, `Lanes/Web/IO/Client.lean`,
   `Lanes/Web/Http/Wire.lean`. Gate: `LanesTests/Axioms/Outside.lean`.
 - **The core and the services**: the core is what `import Lanes` gives. A service is a universal
@@ -228,14 +228,15 @@ the axiom gate that lists its theorems.
   transaction and claims each job by its id in a transaction of its own, so workers of several
   instances share one table. Acting once is a key stored in the transaction. `Lanes/Db/{Jobs,Worker,Once}.lean`, `Lanes/Web/IO/Jobs.lean`.
   The contract of jobs, that a job committed is attempted at least once, is
-  `Lanes/Semantics/JobContract.lean`. Gates: `LanesTests/Axioms/Db.lean`, `LanesTests/Axioms/Semantics.lean`.
-- **The checker**: `Check.search` and `Check.system` explore every interleaving of a small
-  instance, `Lanes/Check/Lasso.lean` (`Check.live`, `Check.liveSystem`) searches for fair liveness
-  counterexamples, and `Lanes/Check/Dst.lean` (`Check.dst`, `Check.dstSystem`, `Check.shrinkTrace`)
-  runs seeded weighted/swarm deterministic simulation with trace shrinking for instances too large
-  for exhaustive BFS. `Lanes/Check/`. Gate: `LanesTests/Axioms/Check.lean`.
-- **The proof layer**: refinement to a spec, liveness over fair runs, and the jobs contract.
-  Nothing executable imports it. `Lanes/Semantics/`. Gate: `LanesTests/Axioms/Semantics.lean`.
+  `Lanes/Db/JobsContract.lean`. Gate: `LanesTests/Axioms/Db.lean`.
+- **The checker**: `Check.search` explores every interleaving of a small instance,
+  `Lanes/Check/Lasso.lean` (`Check.live`) searches for fair liveness counterexamples, and
+  `Lanes/Check/Dst.lean` (`Check.dst`, `Check.dstWithRole`, `Check.dstWithPolicy`,
+  `Check.shrinkTrace`) runs seeded weighted/swarm deterministic simulation with trace shrinking for
+  instances too large for exhaustive BFS. `Lanes/Check/`. Gate: `LanesTests/Axioms/Check.lean`.
+- **The proof layer**: `Lanes.Proofs` and `Lanes.Semantics` re-export soundness theorems,
+  refinement, liveness, and the jobs contract. Nothing executable imports them. `Lanes/Proofs.lean`,
+  `Lanes/Semantics.lean`. Gates: `LanesTests/Axioms/Model.lean`, `LanesTests/Axioms/Db.lean`.
 - **Data and the standard library**: `Enum`, `Sample`, `lanes_data` and the queue, then encodings,
   addresses, URLs, time, metrics, rate limits and logs, all total and `Std`-only.
   `Lanes/Data/`, `Lanes/Lib/`, `oracles/`. Gate: `LanesTests/Axioms/Lib.lean`.

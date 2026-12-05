@@ -9,20 +9,13 @@ public import Lanes.Lib.Time.IO.Clock
 public import Lanes.Outside.Clock
 
 /-!
-The clock as an adapter, and the shape every adapter has. A system asks the time with an output
-and is told with an input, so `step` stays pure and the checker can give it any time the model
-allows. The adapter is two things that must agree: `Clock.outside`, what a clock may do
-(`Lanes/Outside/Clock.lean`), which the checker explores; and `Clock.handler`, what this clock
-does, in IO. A test records a real run and checks it against the model (`Outside.allows`).
+Monotonic wall clock IO (`Clock.Wall`): remembers the last reading so NTP step-backs never move
+the clock backwards (`Clock.outside` in `Lanes/Outside/Clock.lean`).
 -/
 
 @[expose] public section
 
 namespace Lanes.Clock
-
-open Std.Async
-
-variable {σ : Signature}
 
 /-- Remembers the last time given: the wall clock may be set back, and this clock may not go
 back. -/
@@ -37,12 +30,5 @@ structure Wall where
 @[no_expose] def Wall.now (clock : Wall) : IO Nat := do
   let wall ← Clock.wallMs
   clock.last.modifyGet fun last => (max last wall, max last wall)
-
-/-- An answer that finds the inbox full is dropped, which the model allows: whoever asks must
-be able to do without. -/
-def handler (clock : Wall) (port : Port σ) (input : σ.In → BaseIO Bool)
-    (out : σ.Out) : Async Unit := do
-  if let some question := port.asked out then
-    discard <| input (port.tell question (← clock.now))
 
 end Lanes.Clock

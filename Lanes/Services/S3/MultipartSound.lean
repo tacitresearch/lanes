@@ -25,80 +25,84 @@ private def isRejected : Rpc.Reply (Multipart.Answer V T) → Bool
   | .answer .rejected => true
   | _ => false
 
-private def completeId? {σ : Signature}
-    (port : Rpc.Port σ (Multipart.Request K V T) (Multipart.Answer V T) Empty) :
-    Event σ → Option Nat
-  | .output out => (port.called out).bind fun c =>
+private def completeId? {In Out : Type}
+    (port : Rpc.Port In Out (Multipart.Request K V T) (Multipart.Answer V T) Empty) :
+    Out ⊕ In → Option Nat
+  | .inl out => (port.called out).bind fun c =>
     if isComplete c.request then some c.id else none
-  | _ => none
+  | .inr _ => none
 
-private def rejectedId? {σ : Signature}
-    (port : Rpc.Port σ (Multipart.Request K V T) (Multipart.Answer V T) Empty) :
-    Event σ → Option Nat
-  | .input x => (port.replied x).bind fun r =>
+private def rejectedId? {In Out : Type}
+    (port : Rpc.Port In Out (Multipart.Request K V T) (Multipart.Answer V T) Empty) :
+    Out ⊕ In → Option Nat
+  | .inr x => (port.replied x).bind fun r =>
     if isRejected r.2 then some r.1 else none
-  | _ => none
+  | .inl _ => none
 
 private theorem option_cases {α : Type} (x : Option α) : x = none ∨ ∃ a, x = some a := by
   cases x with
   | none => exact .inl rfl
   | some a => exact .inr ⟨a, rfl⟩
 
-private theorem completeIds_length {σ : Signature}
-    (port : Rpc.Port σ (Multipart.Request K V T) (Multipart.Answer V T) Empty)
-    (events : List (Event σ)) :
-    (events.filterMap (completeId? port)).length = Multipart.completesCalled port events := by
-  induction events with
+private theorem completeIds_length {In Out : Type}
+    (port : Rpc.Port In Out (Multipart.Request K V T) (Multipart.Answer V T) Empty)
+    (tr : List (Out ⊕ In)) :
+    (tr.filterMap (completeId? port)).length = Multipart.completesCalled port tr := by
+  induction tr with
   | nil => rfl
-  | cons ev rest ih =>
+  | cons item rest ih =>
     simp only [Multipart.completesCalled, List.filterMap_cons, List.countP_cons] at ih ⊢
-    cases ev with
-    | output o =>
+    cases item with
+    | inl o =>
       rcases option_cases (port.called o) with h | ⟨⟨cid, dl, req⟩, h⟩
       · simp [completeId?, h, ih]
       · cases req <;> simp [completeId?, isComplete, h, ih]
-    | _ => simp [completeId?, ih]
+    | inr _ => simp [completeId?, ih]
 
-private theorem rejectedIds_length {σ : Signature}
-    (port : Rpc.Port σ (Multipart.Request K V T) (Multipart.Answer V T) Empty)
-    (events : List (Event σ)) :
-    (events.filterMap (rejectedId? port)).length = Multipart.rejections port events := by
-  induction events with
+private theorem rejectedIds_length {In Out : Type}
+    (port : Rpc.Port In Out (Multipart.Request K V T) (Multipart.Answer V T) Empty)
+    (tr : List (Out ⊕ In)) :
+    (tr.filterMap (rejectedId? port)).length = Multipart.rejections port tr := by
+  induction tr with
   | nil => rfl
-  | cons ev rest ih =>
+  | cons item rest ih =>
     simp only [Multipart.rejections, List.filterMap_cons, List.countP_cons] at ih ⊢
-    cases ev with
-    | input y =>
+    cases item with
+    | inr y =>
       rcases option_cases (port.replied y) with h | ⟨⟨cid, reply⟩, h⟩
       · simp [rejectedId?, h, ih]
       · cases reply with
         | unknown => simp [rejectedId?, isRejected, h, ih]
         | answer a => cases a <;> simp [rejectedId?, isRejected, h, ih]
-    | _ => simp [rejectedId?, ih]
+    | inl _ => simp [rejectedId?, ih]
 
-private theorem completeIds_count_le {σ : Signature}
-    (port : Rpc.Port σ (Multipart.Request K V T) (Multipart.Answer V T) Empty)
-    (events : List (Event σ)) (id : Nat) :
-    (events.filterMap (completeId? port)).count id ≤ Rpc.called port id events := by
-  induction events with
-  | nil => simp [Rpc.called]
-  | cons ev rest ih =>
-    simp only [Rpc.called, List.filterMap_cons, List.countP_cons] at ih ⊢
-    cases ev with
-    | output o =>
+private theorem completeIds_count_le {In Out : Type}
+    (port : Rpc.Port In Out (Multipart.Request K V T) (Multipart.Answer V T) Empty)
+    (tr : List (Out ⊕ In)) (id : Nat) :
+    (tr.filterMap (completeId? port)).count id ≤ Rpc.called port id tr := by
+  induction tr with
+  | nil => simp [Rpc.called, Model.Rpc.called, Model.Rpc.Port.trace]
+  | cons item rest ih =>
+    simp only [Rpc.called, Model.Rpc.called, Model.Rpc.Port.trace, List.filterMap_cons] at ih ⊢
+    cases item with
+    | inl o =>
       rcases option_cases (port.called o) with h | ⟨⟨cid, dl, req⟩, h⟩
       · simpa [completeId?, h] using ih
       · cases req with
         | complete _ _ _ =>
-          simp only [completeId?, h, Option.bind_some, isComplete, ↓reduceIte, List.count_cons, Option.any_some]
+          simp only [completeId?, h, Option.bind_some, isComplete, ↓reduceIte, List.count_cons,
+            Option.map_some, List.countP_cons]
           by_cases hcid : cid = id
           · subst hcid; simp only [beq_self_eq_true, ↓reduceIte]; omega
           · have hne : (cid == id) = false := beq_false_of_ne hcid
             simp only [hne, Bool.false_eq_true, ↓reduceIte]; omega
         | _ =>
-          simp only [completeId?, h, Option.bind_some, isComplete, Bool.false_eq_true, ↓reduceIte, Option.any_some]
+          simp only [completeId?, h, Option.bind_some, isComplete, Bool.false_eq_true, ↓reduceIte,
+            Option.map_some, List.countP_cons]
           split <;> omega
-    | _ => simpa [completeId?] using ih
+    | inr y =>
+      simp only [completeId?]
+      cases port.inEvent y <;> simpa using ih
 
 private theorem nodup_of_count_le_one :
     ∀ {l : List Nat}, (∀ a ∈ l, l.count a ≤ 1) → l.Nodup
@@ -133,35 +137,35 @@ private theorem length_le_of_nodup_subset :
 object read in a run where the flow's calls are the only ones, each Complete call carries its own
 id, and a Complete refused for good by the flow (`Rejects`) is answered `rejected` by the store,
 was there before the run. -/
-theorem failed_makes_nothing [DecidableEq K] [DecidableEq V] [DecidableEq T] {σ : Signature}
-    (port : Rpc.Port σ (Multipart.Request K V T) (Multipart.Answer V T) Empty) (tag : V → T)
+theorem failed_makes_nothing [DecidableEq K] [DecidableEq V] [DecidableEq T] {In Out : Type}
+    (port : Rpc.Port In Out (Multipart.Request K V T) (Multipart.Answer V T) Empty) (tag : V → T)
     (present : List (K × List V)) (request : Step → Multipart.Request K V T)
     (hrequest : ∀ step key upload listing, request step = .complete key upload listing →
       ∃ id m, step = .complete id m)
     {f : Flow} {answers : List (Option Answer)} {why : String}
     (hfailed : (answers.foldl answer f).phase = .failed why)
-    {events : List (Event σ)} {d : Rpc.State (Multipart.State K V T)}
-    (hcalls : ∀ out, Event.output out ∈ events → ∀ call, port.called out = some call →
+    {tr : List (Out ⊕ In)} {d : Rpc.State (Multipart.State K V T)}
+    (hcalls : ∀ out, Sum.inl out ∈ tr → ∀ call, port.called out = some call →
       (∃ key, call.request = .get key) ∨ ∃ before later step, answers = before ++ later
         ∧ (before.foldl answer f).next = some step ∧ call.request = request step)
-    (hreplies : ∀ out, Event.output out ∈ events → ∀ call, port.called out = some call →
+    (hreplies : ∀ out, Sum.inl out ∈ tr → ∀ call, port.called out = some call →
       ∀ key upload listing, call.request = .complete key upload listing →
-        Rpc.called port call.id events ≤ 1
+        Rpc.called port call.id tr ≤ 1
           ∧ ∀ before a rest id m, answers = before ++ a :: rest →
             (before.foldl answer f).next = some (.complete id m) →
             Rejects a →
-            ∃ x, Event.input x ∈ events ∧ port.replied x = some (call.id, .answer .rejected))
-    (h : (Rpc.outside port (Multipart.server tag present)).after events = some d) :
+            ∃ x, Sum.inr x ∈ tr ∧ port.replied x = some (call.id, .answer .rejected))
+    (h : (Rpc.outside port (Multipart.server tag present)).after tr = some d) :
     ∀ key vs, (key, vs) ∈ d.server.read → (key, vs) ∈ present := by
   refine Multipart.read_rejected port tag present ?_ h
-  rw [← completeIds_length port events, ← rejectedIds_length port events]
-  have hmem_complete : ∀ cid ∈ events.filterMap (completeId? port),
-      ∃ out call key upload listing, Event.output out ∈ events ∧ port.called out = some call
+  rw [← completeIds_length port tr, ← rejectedIds_length port tr]
+  have hmem_complete : ∀ cid ∈ tr.filterMap (completeId? port),
+      ∃ out call key upload listing, Sum.inl out ∈ tr ∧ port.called out = some call
         ∧ call.request = .complete key upload listing ∧ call.id = cid := by
     intro cid hcid
-    obtain ⟨ev, hev, hmap⟩ := List.mem_filterMap.mp hcid
-    cases ev with
-    | output out =>
+    obtain ⟨item, hitem, hmap⟩ := List.mem_filterMap.mp hcid
+    cases item with
+    | inl out =>
       simp only [completeId?] at hmap
       cases hcall : port.called out with
       | none => simp [hcall] at hmap
@@ -170,22 +174,22 @@ theorem failed_makes_nothing [DecidableEq K] [DecidableEq V] [DecidableEq T] {σ
         cases hreq : call.request with
         | complete key upload listing =>
           simp only [hreq, isComplete, ↓reduceIte, Option.some.injEq] at hmap
-          exact ⟨out, call, key, upload, listing, hev, hcall, hreq, hmap⟩
+          exact ⟨out, call, key, upload, listing, hitem, hcall, hreq, hmap⟩
         | _ => simp [hreq, isComplete] at hmap
-    | _ => simp [completeId?] at hmap
+    | inr _ => simp [completeId?] at hmap
   refine length_le_of_nodup_subset ?_ ?_
   · refine nodup_of_count_le_one fun cid hcid => ?_
-    obtain ⟨out, call, key, upload, listing, hev, hcall, hreq, rfl⟩ := hmem_complete cid hcid
-    exact Nat.le_trans (completeIds_count_le port events call.id)
-      (hreplies out hev call hcall key upload listing hreq).1
+    obtain ⟨out, call, key, upload, listing, hitem, hcall, hreq, rfl⟩ := hmem_complete cid hcid
+    exact Nat.le_trans (completeIds_count_le port tr call.id)
+      (hreplies out hitem call hcall key upload listing hreq).1
   · intro cid hcid
-    obtain ⟨out, call, key, upload, listing, hev, hcall, hreq, rfl⟩ := hmem_complete cid hcid
-    rcases hcalls out hev call hcall with ⟨_, hg⟩ | ⟨before, later, step, hans, hnext, hstep⟩
+    obtain ⟨out, call, key, upload, listing, hitem, hcall, hreq, rfl⟩ := hmem_complete cid hcid
+    rcases hcalls out hitem call hcall with ⟨_, hg⟩ | ⟨before, later, step, hans, hnext, hstep⟩
     · rw [hg] at hreq; cases hreq
     · obtain ⟨id, m, rfl⟩ := hrequest step key upload listing (hstep.symm.trans hreq)
       obtain ⟨-, a, rest, rfl, hrej⟩ := failed_unsent (hans ▸ hfailed) hnext
-      obtain ⟨x, hx, hrep⟩ := (hreplies out hev call hcall key upload listing hreq).2
+      obtain ⟨x, hx, hrep⟩ := (hreplies out hitem call hcall key upload listing hreq).2
         before a rest id m hans hnext hrej
-      exact List.mem_filterMap.mpr ⟨.input x, hx, by simp [rejectedId?, isRejected, hrep]⟩
+      exact List.mem_filterMap.mpr ⟨.inr x, hx, by simp [rejectedId?, isRejected, hrep]⟩
 
 end Lanes.S3.Multipart.Flow

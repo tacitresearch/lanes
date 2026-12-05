@@ -212,7 +212,7 @@ def main (args : List String) : IO UInt32 := do
   let report := check
   Testing.report args
     ([.check "the counter beside the store's model, with a limit of 2 and three increments" report
-        report.renderSystem]
+        (report.renderModel (fun _ => "") reprStr)]
     ++ searches.map (·.result)
     ++ [← Testing.build "the proofs and their axiom gate" ["Proofs.Axioms"]]
     ++ Testing.Result.tests (loopback ++ (← inMemory) ++ (← live)))

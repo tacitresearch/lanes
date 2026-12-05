@@ -348,4 +348,94 @@ theorem endpoint_map_readOnly {Q₁ A₁ Q₂ A₂ : Type} (toQ : Q₁ → Q₂)
   rw [action_map_readOnly]
   exact hro req fn₁ ctx auth hmatch
 
+/-- Any endpoint returned by `Router.findEndpoint` belongs to `router.endpoints` and matched
+either `request` directly or `{ request with method := .get }` for a `HEAD` fallback. -/
+theorem findEndpoint_mem (router : Router U Q A) (request : Request)
+    {ep : Endpoint U Q A} {run : Ctx U → Option (AuthenticatedAs U) → Action Q A}
+    (h : router.findEndpoint request = some (ep, run)) :
+    ep ∈ router.endpoints ∧ ∃ req', ep.match? req' = some run := by
+  have ofFind : ∀ (r : Request),
+      (router.endpoints.findSome? fun e => (e.match? r).map (e, ·)) = some (ep, run) →
+      ep ∈ router.endpoints ∧ ∃ req', ep.match? req' = some run := by
+    intro r hf
+    rw [List.findSome?_eq_some_iff] at hf
+    obtain ⟨_, ep', _, hsplit, hmap, _⟩ := hf
+    simp only [Option.map_eq_some_iff] at hmap
+    obtain ⟨run', hmatch, heq⟩ := hmap
+    cases heq
+    exact ⟨hsplit ▸ List.mem_append_right _ List.mem_cons_self, r, hmatch⟩
+  unfold findEndpoint at h
+  cases hf : router.endpoints.findSome? fun e => (e.match? request).map (e, ·) with
+  | some hit =>
+    simp only [hf, Option.some.injEq] at h
+    subst h
+    exact ofFind request hf
+  | none =>
+    simp only [hf] at h
+    split at h
+    · exact ofFind { request with method := .get } h
+    · cases h
+
+/-- **Universal route-property combinator (`Router.forall_endpoints`)**: if `P` holds on every
+immediate `.respond` action, is preserved by `Action.mapResponse`, and holds for every matched
+endpoint in `router.endpoints` (under `guard` or bypass), then `P (router.decide request)` holds. -/
+theorem forall_endpoints (router : Router U Q A) (request : Request)
+    (P : Action Q A → Prop)
+    (hrespond : ∀ resp, P (.respond resp))
+    (hmap : ∀ f a, P a → P (a.mapResponse f))
+    (hroutes : ∀ ep ∈ router.endpoints, ∀ req' run,
+      ep.match? req' = some run →
+      P (if ep.bypassContext && ep.policy.auth == .any && !ep.policy.csrf && ep.policy.maxBodyBytes.isNone then
+          run { request, arrived_ms := request.arrived_ms, auth := none } none
+        else
+          let ctx := router.auth.context request
+          guard router.auth ep.policy ctx (run ctx))) :
+    P (router.decide request) := by
+  unfold decide
+  cases hpre : router.cors.bind (·.preflight? request) with
+  | some resp => exact hrespond resp
+  | none =>
+    dsimp only
+    have hbody : P (match router.findEndpoint request with
+        | none => .respond (router.unmatchedResponse request)
+        | some (ep, run) =>
+          if ep.bypassContext && ep.policy.auth == .any && !ep.policy.csrf && ep.policy.maxBodyBytes.isNone then
+            run { request, arrived_ms := request.arrived_ms, auth := none } none
+          else
+            let ctx := router.auth.context request
+            guard router.auth ep.policy ctx (run ctx)) := by
+      cases hf : router.findEndpoint request with
+      | none => exact hrespond _
+      | some pair =>
+        rcases pair with ⟨ep, run⟩
+        obtain ⟨hmem, req', hmatch⟩ := findEndpoint_mem router request hf
+        exact hroutes ep hmem req' run hmatch
+    cases hcors : router.cors with
+    | none => exact hbody
+    | some cfg => exact hmap (cfg.apply request) _ hbody
+
+/-- When no endpoint matches `request` (and it is not a CORS preflight), if `allowedMethods` is
+non-empty then `router.decide` answers `onMethodNotAllowed` (`405` + `Allow`) without touching
+the database. -/
+theorem decide_methodNotAllowed (router : Router U Q A) (request : Request)
+    (hnone : router.findEndpoint request = none)
+    (hallowed : (router.allowedMethods request.path).isEmpty = false)
+    (hnotPre : router.cors.bind (·.preflight? request) = none := by rfl) :
+    router.decide request =
+      .respond (Cors.applyOpt router.cors request
+        (router.onMethodNotAllowed (router.allowedMethods request.path) request)) := by
+  simp only [decide, hnotPre, hnone, unmatchedResponse, hallowed, Bool.false_eq_true, ↓reduceIte]
+  cases router.cors <;> rfl
+
+/-- `RateLimitPolicy.check` keeps the token-bucket table bounded by `rl.config.maxKeys`. -/
+theorem rateLimit_check_bounded (rl : RateLimitPolicy) (proxy : TrustedProxyConfig)
+    {tab : RateLimit.Table String} (h : tab.buckets.size ≤ rl.config.maxKeys) (req : Request) :
+    (rl.check proxy tab req).2.buckets.size ≤ rl.config.maxKeys := by
+  unfold RateLimitPolicy.check
+  dsimp only
+  split
+  · exact h
+  · next key _ =>
+    split <;> exact RateLimit.Table.size_allow_le rl.config h key req.arrived_ms rl.cost
+
 end Lanes.Http.Router

@@ -29,8 +29,6 @@ namespace Lanes.Http.Client
 
 open Std Std.Async
 
-variable {σ : Signature}
-
 /-- Read `HTTPS_PROXY` / `https_proxy` and `NO_PROXY` / `no_proxy` from the process environment
 once at startup and pass the result in `Config.proxy`. Returns `.error` if a proxy
 variable is set to a malformed or unsupported URL instead of silently bypassing. -/
@@ -192,30 +190,6 @@ def exchangeExplained (call : Call) (config : Config) : Async (Except String Res
 /-- Make one call: its response, or `none` if there is none by the deadline. -/
 def exchange (call : Call) (config : Config) : Async (Option Response) :=
   (·.toOption) <$> exchangeExplained call config
-
-/-- Makes the call on a task of its own, so the worker that put the output out does not wait for
-the network, and hands the answer back as an input. An answer that finds the inbox full is dropped. -/
-def handler (port : Port σ) (config : Config := {})
-    (input : σ.In → BaseIO Bool) (out : σ.Out) : Async Unit := do
-  if let some (id, call) := port.called out then
-    background do
-      let answer ← match ← observing (exchange call config) with
-        | .ok a => pure a
-        | .error _ => pure none
-      discard <| input (port.reply id answer)
-
-/-- `handler`, with the idempotency key the application gives for each output (`Call.keyed`). -/
-def handlerKeyed (port : Port σ) (key : σ.Out → Option String)
-    (config : Config := {}) (input : σ.In → BaseIO Bool) (out : σ.Out) : Async Unit := do
-  if let some (id, call) := port.called out then
-    let call := match key out with
-      | some k => call.keyed k
-      | none => call
-    background do
-      let answer ← match ← observing (exchange call config) with
-        | .ok a => pure a
-        | .error _ => pure none
-      discard <| input (port.reply id answer)
 
 /-! ## Bounded per-origin HTTP/1.1 keep-alive connection pool -/
 
@@ -465,28 +439,6 @@ def exchangeExplained (pool : Pool) (call : Call) (timeout_ms : Option Nat := no
 def exchange (pool : Pool) (call : Call) (timeout_ms : Option Nat := none) :
     Async (Option Response) :=
   (·.toOption) <$> pool.exchangeExplained call timeout_ms
-
-/-- Adapter handler backed by a keep-alive `Pool`. -/
-def handler (pool : Pool) (port : Port σ) (input : σ.In → BaseIO Bool) (out : σ.Out) : Async Unit := do
-  if let some (id, call) := port.called out then
-    background do
-      let answer ← match ← observing (pool.exchange call) with
-        | .ok a => pure a
-        | .error _ => pure none
-      discard <| input (port.reply id answer)
-
-/-- Adapter handler backed by a keep-alive `Pool` with idempotency keys (`Call.keyed`). -/
-def handlerKeyed (pool : Pool) (port : Port σ) (key : σ.Out → Option String)
-    (input : σ.In → BaseIO Bool) (out : σ.Out) : Async Unit := do
-  if let some (id, call) := port.called out then
-    let call := match key out with
-      | some k => call.keyed k
-      | none => call
-    background do
-      let answer ← match ← observing (pool.exchange call) with
-        | .ok a => pure a
-        | .error _ => pure none
-      discard <| input (port.reply id answer)
 
 end Pool
 

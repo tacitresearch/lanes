@@ -12,7 +12,7 @@ The S3 client: the XML reader on ListObjectsV2 and error documents as S3 writes 
 what it must refuse; the calls built for each operation and each way of naming a bucket; what a
 response means; the model of an object store; and the client against the test kit's fake S3
 (`Lanes/Services/S3/Testing.lean`), over plain HTTP, which checks each signature as S3 would. A system
-calling the fake through `S3.handler` is checked against the model. Nothing here calls AWS.
+calling the fake through `S3.call` is checked against the model. Nothing here calls AWS.
 -/
 
 namespace LanesTests.S3
@@ -252,34 +252,10 @@ inductive Out where
   | done (id : Nat) (answer : Rpc.Reply Answer)
   deriving DecidableEq, Repr, Hashable
 
-abbrev storeSig : Signature where
-  Id := Unit
-  Msg _ := In
-  In := In
-  Out := Out
-
-abbrev callerWithin (deadline_ms : Nat) : System storeSig where
-  State _ := Unit
-  machine _ :=
-    { init := ()
-      step := fun s msg =>
-        match msg with
-        | .ask id op => (s, [.emit (.call ⟨id, deadline_ms, op⟩)])
-        | .reply id answer => (s, [.emit (.done id answer)])
-      recover := fun s => (s, []) }
-  accept x := ⟨(), x⟩
-
-abbrev caller : System storeSig := callerWithin 3000
-
-instance : storeSig.Inspect := {}
-instance : caller.Inspect := {}
-
-def s3Port : S3.Port storeSig where
-  called | .call c => some c | .done .. => none
-  reply id answer := .reply id answer
+abbrev TraceItem := Out ⊕ In
 
 /-- The store's model sees the calls and answers it has a request and an answer for. -/
-def modelPort : Rpc.Port storeSig (ObjectStore.Request String ByteArray)
+def modelPort : Rpc.Port In Out (ObjectStore.Request String ByteArray)
     (ObjectStore.Answer ByteArray) Empty where
   called
     | .call c => c.request.modelled.map fun r => ⟨c.id, c.deadline_ms, r⟩
@@ -289,17 +265,17 @@ def modelPort : Rpc.Port storeSig (ObjectStore.Request String ByteArray)
     | .reply id (.answer a) => a.modelled.map fun a => (id, .answer a)
     | .ask .. => none
 
-def world := Outside.any.both (Rpc.outside modelPort ObjectStore.server) fun x => x matches .ask ..
+def world := (Outside.any In Out).combine (Rpc.outside modelPort ObjectStore.server) fun x => x matches .ask ..
 
 def store := Rpc.outside modelPort ObjectStore.server
 
-def run (events : List (Event storeSig)) : Bool := store.allows events
+def run (events : List TraceItem) : Bool := store.allows events
 
-def out (c : Nat) (op : Op) : Event storeSig := .output (.call ⟨c, 3000, op⟩)
+def out (c : Nat) (op : Op) : TraceItem := .inl (.call ⟨c, 3000, op⟩)
 
-def answered (c : Nat) (a : Answer) : Event storeSig := .input (.reply c (.answer a))
+def answered (c : Nat) (a : Answer) : TraceItem := .inr (.reply c (.answer a))
 
-def timedOut (c : Nat) : Event storeSig := .input (.reply c .unknown)
+def timedOut (c : Nat) : TraceItem := .inr (.reply c .unknown)
 
 def obj (body : String) : Answer := .object { size := body.length } (bytes body)
 
@@ -452,16 +428,16 @@ def conformance : Async (List (String × Bool)) := do
   let k := key "k"
   let steps : List Op := [.get k, .put k (bytes "one"), .get k, .put k (bytes "two"), .get k,
     .delete k, .get k]
-  let mut events : List (Event storeSig) := []
+  let mut events : List TraceItem := []
   let mut answers : List (Nat × Rpc.Reply Answer) := []
   for (op, id) in steps.zipIdx do
     let call : Rpc.Call Op := ⟨id, 3000, op⟩
-    events := events ++ [.input (.ask id op), .output (.call call)]
+    events := events ++ [.inr (.ask id op), .inl (.call call)]
     let reply : Rpc.Reply Answer := match ← S3.exchange b creds op config with
       | some a => .answer a
       | none => .unknown
     answers := answers ++ [(id, reply)]
-    events := events ++ [.input (.reply id reply), .output (.done id reply)]
+    events := events ++ [.inr (.reply id reply), .inl (.done id reply)]
   store.stop
   return [
     ("s3 client: each call answered, in the order made",

@@ -56,17 +56,17 @@ structure Reply (A : Type) where
   deriving DecidableEq, Repr, Hashable
 
 /-- Which outputs are calls to the store and which inputs answer them. -/
-structure Port (σ : Signature) (Q A : Type) where
-  call : σ.Out → Option (Call Q)
-  reply : Reply A → σ.In
-  replied : σ.In → Option (Reply A)
+structure Port (In Out Q A : Type) where
+  call : Out → Option (Call Q)
+  reply : Reply A → In
+  replied : In → Option (Reply A)
 
 /-- Every call that leaves through `port` is followed by a reply under its id: committed, failed
 or unknown. `seen n` is what crosses the system's boundary at position `n` of an endless run. -/
-def Answers {σ : Signature} {Q A : Type} (port : Port σ Q A)
-    (seen : Nat → Option (Visible σ.In σ.Out)) : Prop :=
-  ∀ n out c, seen n = some (.output out) → port.call out = some c →
-    ∃ m result, n < m ∧ seen m = some (.input (port.reply { id := c.id, result }))
+def Answers {In Out Q A : Type} (port : Port In Out Q A)
+    (seen : Nat → Option (Out ⊕ In)) : Prop :=
+  ∀ n out c, seen n = some (.inl out) → port.call out = some c →
+    ∃ m result, n < m ∧ seen m = some (.inr (port.reply { id := c.id, result }))
 
 /-- Every limit is explicit. -/
 structure Config where
@@ -164,8 +164,8 @@ def State.run (s : State Q A) : List (Call Q ⊕ Reply A) → Option (State Q A)
 omit ctxs in
 /-- The typed store, from the database `start`, with the handler `h`, each call taking effect at
 one of the contexts `ctxs` gives it. -/
-def outside {σ : Signature} (start : Db) (port : Port σ Q A)
-    (ctxs : Call Q → List (Handler.Ctx h.ids) := fun _ => [{}]) : Outside σ (State Q A) where
+def outside {In Out : Type} (start : Db) (port : Port In Out Q A)
+    (ctxs : Call Q → List (Handler.Ctx h.ids) := fun _ => [{}]) : Outside In Out (State Q A) where
   init := { worlds := [{ db := start }] }
   allow s x := (port.replied x).bind (s.allow h ctxs)
   observe s out := match port.call out with
@@ -183,8 +183,8 @@ def ownIds (c : Call Q) : List (Handler.Ctx h.ids) := [ownCtx h c]
 omit ctxs in
 /-- The replies the store may give now, as the checker samples them; `failures` adds a failure
 to each call not taken effect, `losses` an unknown to each call outstanding. -/
-def samples {σ : Signature} (port : Port σ Q A) (failures losses : Bool) (s : State Q A)
-    (ctxs : Call Q → List (Handler.Ctx h.ids) := fun _ => [{}]) : List σ.In :=
+def samples {In Out : Type} [BEq In] (port : Port In Out Q A) (failures losses : Bool) (s : State Q A)
+    (ctxs : Call Q → List (Handler.Ctx h.ids) := fun _ => [{}]) : List In :=
   List.eraseDups (s.worlds.flatMap fun w => (w.expand h ctxs w.fuel).flatMap fun w =>
     let done := w.done.flatMap fun (id, a) =>
       ([Result.committed a] ++ (if losses then [Result.unknown] else [])).map fun result => (id, result)

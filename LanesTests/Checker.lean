@@ -4,12 +4,12 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
 
-/-! Runtime and differential tests for `Check.fingerprint`, `Check.systemFingerprinted`,
-`Hashable Node` clock hashing, and `World.Equiv` property guards. -/
+/-! Runtime and differential tests for `Check.fingerprint` vs exact `Check.search` on plain models
+and `Lanes.Model.Process` models. -/
 
 namespace LanesTests.Checker
 
-open Lanes Lanes.Check
+open Lanes Lanes.Check Lanes.Model
 
 private def gridModel (side : Nat) : Model (Nat × Nat) String where
   init := [(0, 0)]
@@ -31,84 +31,35 @@ private def sameReport {S L : Type} [BEq S] [BEq L] (a b : Report S L) : Bool :=
   sameFail && sameWit && a.states == b.states && a.transitions == b.transitions
     && a.depth == b.depth && a.complete == b.complete && a.coverage == b.coverage
 
-lanes_data inductive NodeId where
-  | sender
-  | receiver
-  deriving DecidableEq, Repr, Hashable, Enum
-
-inductive RecvMsg where
+private inductive ProcIn where
   | a
   | b
   deriving DecidableEq, Repr, Hashable
 
-abbrev bagSig : Signature where
-  Id := NodeId
-  Msg
-    | .sender => Unit
-    | .receiver => RecvMsg
-  In := Unit
-  Out := Nat
-  decEqMsg
-    | .sender => inferInstance
-    | .receiver => inferInstance
+private structure ProcState where
+  seenA : Bool := false
+  seenB : Bool := false
+  count : Nat := 0
+  deriving DecidableEq, Repr, Hashable
 
-instance : bagSig.Inspect where
-  reprMsg
-    | .sender => inferInstance
-    | .receiver => inferInstance
-  hashMsg
-    | .sender => inferInstance
-    | .receiver => inferInstance
-
-private def senderMachine (buggy : Bool) : bagSig.Machine .sender Nat where
-  init := 0
-  step st _ :=
-    if st == 0 then
-      (1, [.send .receiver .a, .send .receiver .b, .emit 1, .emit 2])
-    else if buggy then (99, [])
-    else (st, [])
-
-private def receiverMachine (buggy : Bool) : bagSig.Machine .receiver Nat where
-  init := 0
+private def bagProcess (buggy : Bool) : Process ProcState ProcIn Nat where
+  init := {}
   step st
-    | .a => (if buggy && st == 1 then 99 else st + 1, [])
-    | .b => (st + 1, [])
+    | .a =>
+      if st.seenA then (st, [])
+      else if buggy && st.seenB then ({ st with seenA := true, count := 99 }, [99])
+      else ({ st with seenA := true, count := st.count + 1 }, [1])
+    | .b =>
+      if st.seenB then (st, [])
+      else ({ st with seenB := true, count := st.count + 1 }, [2])
 
-abbrev bagSystem (buggy : Bool) : System bagSig where
-  State
-    | .sender => Nat
-    | .receiver => Nat
-  machine
-    | .sender => senderMachine buggy
-    | .receiver => receiverMachine buggy
-  accept _ := ⟨.sender, ()⟩
-
-instance (buggy : Bool) : (bagSystem buggy).Inspect where
-  beqState
-    | .sender => inferInstance
-    | .receiver => inferInstance
-  reprState
-    | .sender => inferInstance
-    | .receiver => inferInstance
-  hashState
-    | .sender => inferInstance
-    | .receiver => inferInstance
-
-private def bagEnv : EnvModel bagSig where
-  link _ _ := Link.unordered
-
-private def sameSystemReport {buggy : Bool}
-    (a b : Report (World (bagSystem buggy) (List Unit)) (Event bagSig)) : Bool :=
-  let sameFail := match a.failure, b.failure with
-    | none, none => true
-    | some (.violated n₁ t₁), some (.violated n₂ t₂) =>
-      n₁ == n₂ && t₁.steps.length == t₂.steps.length
-    | some (.deadlock t₁), some (.deadlock t₂) => t₁.steps.length == t₂.steps.length
-    | some (.unreached u₁), some (.unreached u₂) => u₁ == u₂
-    | _, _ => false
-  sameFail && a.witnesses.length == b.witnesses.length && a.states == b.states
-    && a.transitions == b.transitions && a.depth == b.depth && a.complete == b.complete
-    && a.coverage == b.coverage
+private def bagModel (buggy : Bool) :
+    Model (Process.World ProcState ProcIn Nat × List ProcIn) (Process.Event ProcIn Nat) :=
+  let driver : Outside ProcIn Nat (List ProcIn) :=
+    { init := [.a, .b]
+      allow := fun d x => if x ∈ d then some (d.erase x) else none
+      observe := fun d _ => d }
+  (bagProcess buggy).withOutsideModel driver { mayCrash := false, mayReorder := true } id
 
 set_option compiler.extract_closed false in
 def tests (_ : Unit) : List (String × Bool) :=
@@ -147,49 +98,22 @@ def tests (_ : Unit) : List (String × Bool) :=
   let exactCap := Check.search small [] capOpts id ["right", "down"]
   let fpCap := Check.fingerprint small [] capOpts id ["right", "down"]
 
-  -- 2. `Hashable Node` includes `world.state.clock`, so `systemFingerprinted` explores ticks.
-  let clockSc : Scenario bagSig (List Unit) :=
-    { env := bagEnv
-      driver := Driver.script [()]
-      moments := [{ now_ms := 10 }, { now_ms := 20 }] }
-  let w0 := World.init (bagSystem false) clockSc
-  let w1 := { w0 with state := { w0.state with clock := { now_ms := 10 } } }
-  let n0 : Node (bagSystem false) clockSc.env (List Unit) := Node.of w0
-  let n1 : Node (bagSystem false) clockSc.env (List Unit) := Node.of w1
-  let clockHashDiff := hash n0 != hash n1
-  let clockProps : List (Property (World (bagSystem false) (List Unit))) :=
-    [ Property.alwaysQuiet "receiver bounded" fun w => w.state.state .receiver ≤ 2,
-      Property.sometimesQuiet "clock reaches 20ms" fun w => w.state.clock.now_ms == 20 ]
-  let clockExact := Check.system (bagSystem false) clockSc clockProps
-  let clockFp := Check.systemFingerprinted (bagSystem false) clockSc clockProps
-
-  -- 3. `Check.systemFingerprinted` vs `Check.system` on a real System (passing and buggy).
-  let sc : Scenario bagSig (List Unit) := { env := bagEnv, driver := Driver.script [()] }
-  let sysProps (buggy : Bool) : List (Property (World (bagSystem buggy) (List Unit))) :=
-    [ Property.alwaysQuiet "receiver bounded" fun w => w.state.state .receiver ≤ 2,
-      Property.sometimesQuiet "receiver processed both" fun w => w.state.state .receiver == 2 ]
-  let sysExactOk := Check.system (bagSystem false) sc (sysProps false)
-  let sysFpOk := Check.systemFingerprinted (bagSystem false) sc (sysProps false)
-  let sysExactBug := Check.system (bagSystem true) sc (sysProps true)
-  let sysFpBug := Check.systemFingerprinted (bagSystem true) sc (sysProps true)
-  let fpBugReplays := match sysFpBug.failure with
-    | some (.violated "receiver bounded" t) =>
-      match (SysState.init (bagSystem true) sc.env).run sc.env t.labels with
-      | some final => final.state .receiver == 99
-      | none => false
+  -- 2. Fingerprint vs exact search on a Process.withOutsideModel (passing and buggy, reordered inbox).
+  let procProps : List (Property (Process.World ProcState ProcIn Nat × List ProcIn)) :=
+    [ .always "count bounded" fun w => w.1.state.count ≤ 2,
+      .sometimes "processed both" fun w => w.1.state.count == 2 ]
+  let procExactOk := Check.search (bagModel false) procProps
+  let procFpOk := Check.fingerprint (bagModel false) procProps
+  let procExactBug := Check.search (bagModel true) procProps
+  let procFpBug := Check.fingerprint (bagModel true) procProps
+  let fpBugReplays := match procFpBug.failure with
+    | some (.violated "count bounded" t) =>
+      let final := t.steps.foldl (fun w (ev, _) =>
+        match (bagModel true).next w |>.find? (·.1 == ev) with
+        | some (_, w') => w'
+        | none => w) t.init
+      final.1.state.count == 99
     | _ => false
-
-  -- 4. Quiet properties and `Check.withEquivChecks` (`World.flipUnordered`).
-  let orderSensitive : Property (World (bagSystem false) (List Unit)) :=
-    .always "first message is not b" fun w =>
-      match w.state.net.head? with
-      | some e => !(e == ⟨some .sender, .receiver, .b⟩)
-      | none => true
-  let orderInsensitive : Property (World (bagSystem false) (List Unit)) :=
-    .always "at most two messages in flight" fun w => w.state.net.length ≤ 2
-  let rCaught := Check.system (bagSystem false) sc (Check.withEquivChecks sc.env [orderSensitive])
-  let rSafe := Check.system (bagSystem false) sc
-    (Check.withEquivChecks sc.env (orderInsensitive :: sysProps false))
 
   [ ("fingerprint: matches exact search on passing model, marked fingerprinted (verdict bounded, exitCode 2)",
       exactOk.ok && !fpOk.ok && fpOk.passed && fpOk.fingerprinted
@@ -205,17 +129,9 @@ def tests (_ : Unit) : List (String × Bool) :=
         && sameReport exactUnreach fpUnreach
         && !exactDepth.complete && sameReport exactDepth fpDepth
         && !exactCap.complete && exactCap.states == 20 && sameReport exactCap fpCap),
-    ("Hashable Node: hashes world.state.clock so systemFingerprinted explores tick states identically to system",
-      clockHashDiff && clockExact.ok && clockFp.passed && sameSystemReport clockExact clockFp),
-    ("systemFingerprinted: matches Check.system on passing and buggy systems, and violation replays",
-      sysExactOk.ok && sysFpOk.passed && sysFpOk.fingerprinted && sameSystemReport sysExactOk sysFpOk
-        && (sysExactBug.failure matches some (.violated "receiver bounded" _))
-        && sameSystemReport sysExactBug sysFpBug && fpBugReplays),
-    ("withEquivChecks: catches a property that inspects list order on an unordered link",
-      match rCaught.failure with
-      | some (.violated name _) => name == "first message is not b (respects World.Equiv)"
-      | _ => false),
-    ("withEquivChecks: passes quiet properties and order-insensitive net properties",
-      rSafe.ok && rSafe.failure.isNone) ]
+    ("fingerprint: matches exact search on passing and buggy Process models with reordered delivery, and violation replays",
+      procExactOk.ok && procFpOk.passed && procFpOk.fingerprinted && sameReport procExactOk procFpOk
+        && (procExactBug.failure matches some (.violated "count bounded" _))
+        && sameReport procExactBug procFpBug && fpBugReplays) ]
 
 end LanesTests.Checker

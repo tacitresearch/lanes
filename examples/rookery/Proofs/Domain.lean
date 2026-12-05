@@ -387,15 +387,15 @@ theorem bounded_empty : Bounded config (Db.empty (schema config)) :=
   ⟨windows.every_empty _ _, (failuresT config).every_empty _ _⟩
 
 /-- **Every bound of a member's window and failed log-ins holds** in every database the store
-may hold after any run of the relay beside the store's model: with lost `COMMIT`s, failures,
-calls taking effect late, restarts, every call still outstanding taking effect, and whatever ids
-the calls are given (`ctxs`). -/
-theorem bounded_always (cfg : Db.Config) (ctxs : Call Ask → List (Handler.Ctx (handler config).ids))
-    {events : List (Event (Relay.sig Ask Response))} {s : Db.State Ask Response}
-    (hrun : (Db.outside cfg (handler config) (Db.empty (schema config))
-      (Relay.port Ask Response) ctxs).after events = some s) :
+may hold after any run beside the store's model: with lost `COMMIT`s, failures, calls taking
+effect late, restarts, every call still outstanding taking effect, and whatever ids the calls
+are given (`ctxs`). -/
+theorem bounded_always {In Out : Type} (cfg : Db.Config) (port : Db.Port In Out Ask Response)
+    (ctxs : Call Ask → List (Handler.Ctx (handler config).ids))
+    {tr : List (Out ⊕ In)} {s : Db.State Ask Response}
+    (hrun : (Db.outside cfg (handler config) (Db.empty (schema config)) port ctxs).after tr = some s) :
     ∀ w ∈ s.worlds, ∀ w' ∈ w.expand (handler config) ctxs w.fuel, Bounded config w'.db :=
-  Db.invariant cfg _ (bounded_empty config) (preserves config) hrun
+  Db.invariant cfg port (bounded_empty config) (preserves config) hrun
 
 /-- **A response names the account the request was made as**, the only one the router signs a
 session or a token for. -/

@@ -63,15 +63,6 @@ def callReply (r : Request) : Conn.Reply → Rpc.Reply Answer
   | .refused .invalid => .answer (.error "lanes: not sent: a command with no name")
   | .unknown => .unknown
 
-/-- The adapter: each call on a task of its own, its reply handed back as an input. -/
-def handler {σ : Signature} (port : Rpc.Port σ Request Answer Unit) (p : Pool)
-    (replied : Nat → Rpc.Reply Answer → σ.In) (input : σ.In → BaseIO Bool) (out : σ.Out) :
-    Async Unit := do
-  if let some call := port.called out then
-    background do
-      let reply ← p.exec call.deadline_ms call.request
-      discard <| input (replied call.id (callReply call.request reply))
-
 end Pool
 
 end Lanes.Redis

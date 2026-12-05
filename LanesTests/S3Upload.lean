@@ -342,13 +342,9 @@ inductive In where
   | reply (call : Nat) (r : Rpc.Reply (Lanes.Multipart.Answer ByteArray String))
   deriving DecidableEq, Repr, Hashable
 
-abbrev runSig : Signature where
-  Id := Unit
-  Msg _ := In
-  In := In
-  Out := Rpc.Call Request
+abbrev TraceItem := Rpc.Call Request ⊕ In
 
-def runPort : Rpc.Port runSig Request (Lanes.Multipart.Answer ByteArray String) Empty where
+def runPort : Rpc.Port In (Rpc.Call Request) Request (Lanes.Multipart.Answer ByteArray String) Empty where
   called c := some c
   replied | .reply call r => some (call, r)
 
@@ -371,13 +367,13 @@ def answerOf : Option Answer → Rpc.Reply (Lanes.Multipart.Answer ByteArray Str
 
 /-- `S3.upload`'s loop, with its calls and answers kept as events for the model. -/
 def recorded (b : Bucket) (flow : Multipart.Flow) (body : ByteArray) :
-    Async (Multipart.Phase × List (Event runSig)) := do
+    Async (Multipart.Phase × List TraceItem) := do
   let mut f := flow
   let mut events := #[]
   for i in [0:flow.bound] do
     let some step := f.next | break
     let answer ← try exchange b creds (f.op body step) config catch _ => pure none
-    events := events.push (.output ⟨i, 1000, modelled body step⟩) |>.push (.input (.reply i (answerOf answer)))
+    events := events.push (.inl ⟨i, 1000, modelled body step⟩) |>.push (.inr (.reply i (answerOf answer)))
     f := f.answer answer
   return (f.phase, events.toList)
 

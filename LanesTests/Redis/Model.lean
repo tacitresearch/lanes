@@ -27,13 +27,9 @@ inductive Out where
   | publish (c : Rpc.Call (PubSub.Message ByteArray ByteArray))
   deriving DecidableEq
 
-abbrev sig : Signature where
-  Id := Unit
-  Msg _ := Unit
-  In := In
-  Out := Out
+abbrev TraceItem := Out ⊕ In
 
-def port : Rpc.Port sig Request Answer Unit where
+def port : Rpc.Port In Out Request Answer Unit where
   called | Out.call c => some c | Out.publish _ => none
   replied | In.reply id r => some (id, r) | _ => none
 
@@ -41,20 +37,20 @@ def model (cfg : Model.Config) := Rpc.outside port (Model.server cfg)
 
 def b (s : String) : ByteArray := s.toUTF8
 
-def call (id : Nat) (r : Request) : Lanes.Event sig := .output (Out.call ⟨id, 1000, r⟩)
+def call (id : Nat) (r : Request) : TraceItem := .inl (Out.call ⟨id, 1000, r⟩)
 
-def ans (id : Nat) (a : Answer) : Lanes.Event sig := .input (In.reply id (.answer a))
+def ans (id : Nat) (a : Answer) : TraceItem := .inr (In.reply id (.answer a))
 
-def lost (id : Nat) : Lanes.Event sig := .input (In.reply id .unknown)
+def lost (id : Nat) : TraceItem := .inr (In.reply id .unknown)
 
 def exact : Model.Config := { evicts := false, failover := false }
 
 def k := b "k"
 
-def setK (id : Nat) (v : String) (e : Option Expiry := none) : List (Lanes.Event sig) :=
+def setK (id : Nat) (v : String) (e : Option Expiry := none) : List TraceItem :=
   [call id (.set k (b v) e .always), ans id (.stored true)]
 
-def getK (id : Nat) (v : Option String) : List (Lanes.Event sig) :=
+def getK (id : Nat) (v : Option String) : List TraceItem :=
   [call id (.get k), ans id (.value (v.map b))]
 
 def modelTests : List (String × Bool) :=
@@ -111,7 +107,7 @@ def modelTests : List (String × Bool) :=
 
 /-! ## Pub/sub -/
 
-def pubPort : Rpc.Port sig (PubSub.Message ByteArray ByteArray) Nat (PubSub.Event ByteArray ByteArray) where
+def pubPort : Rpc.Port In Out (PubSub.Message ByteArray ByteArray) Nat (PubSub.Event ByteArray ByteArray) where
   called | Out.publish c => some c | Out.call _ => none
   replied | In.published id r => some (id, r) | _ => none
   notified
@@ -124,15 +120,15 @@ def pubsub := Rpc.outside pubPort PubSub.server
 
 def msg (s : String) : PubSub.Message ByteArray ByteArray := ⟨b "c", b s⟩
 
-def pub (id : Nat) (s : String) : Lanes.Event sig := .output (Out.publish ⟨id, 1000, msg s⟩)
+def pub (id : Nat) (s : String) : TraceItem := .inl (Out.publish ⟨id, 1000, msg s⟩)
 
-def puback (id : Nat) : Lanes.Event sig := .input (In.published id (.answer 1))
+def puback (id : Nat) : TraceItem := .inr (In.published id (.answer 1))
 
-def got (s : String) : Lanes.Event sig := .input (In.delivered (msg s))
+def got (s : String) : TraceItem := .inr (In.delivered (msg s))
 
-def opening : Lanes.Event sig := .input In.opening
+def opening : TraceItem := .inr In.opening
 
-def gap : Lanes.Event sig := .input In.gap
+def gap : TraceItem := .inr In.gap
 
 def pubsubTests : List (String × Bool) :=
   [("pubsub model: a message published is told at most once, and one never published never",
@@ -152,8 +148,8 @@ def pubsubTests : List (String × Bool) :=
     ("pubsub model: a call id used again does not make an answered message deliverable again",
       !pubsub.allows [opening, gap, pub 0 "a", puback 0, opening, gap, pub 0 "b", got "a"]),
     ("pubsub model: a publish answered with no subscriber was told to none",
-      !pubsub.allows [opening, gap, .output (Out.publish ⟨0, 1000, msg "a"⟩),
-          .input (In.published 0 (.answer 0)), got "a"])]
+      !pubsub.allows [opening, gap, .inl (Out.publish ⟨0, 1000, msg "a"⟩),
+          .inr (In.published 0 (.answer 0)), got "a"])]
 
 def tests : List (String × Bool) := modelTests ++ pubsubTests
 

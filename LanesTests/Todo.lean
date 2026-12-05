@@ -21,9 +21,6 @@ namespace LanesTests.Todo
 
 open Lanes LanesTests.Fixtures.Todo
 
-instance : sig.Inspect := {}
-instance (cfg : LanesTests.Fixtures.Todo.Config) : (system cfg).Inspect := {}
-
 /-- The user: the requests still to send, and what the system answered. -/
 structure User where
   toSend : List (Nat × Request)
@@ -33,7 +30,7 @@ structure User where
 
 instance : BEq User := instBEqOfDecidableEq
 
-def user (requests : List (Nat × Request)) : Outside sig User where
+def user (requests : List (Nat × Request)) : Lanes.Model.Outside In Out User where
   init := { toSend := requests }
   allow d
     | .request n r => if (n, r) ∈ d.toSend then some { d with toSend := d.toSend.erase (n, r) } else none
@@ -50,28 +47,29 @@ given two ids, or the same one. -/
 def ctxs (_ : Db.Call Request) : List (Db.Handler.Ctx 1) := [{ block := #v[0] }, { block := #v[1] }]
 
 def world (cfg : LanesTests.Fixtures.Todo.Config) (requests : List (Nat × Request)) :=
-  (user requests).both (Db.outside {} (handler cfg.checked) (Db.Db.empty schema) port ctxs)
+  (user requests).combine (Db.outside {} (handler cfg.checked) (Db.Db.empty schema) port ctxs)
     fun x => x matches .request ..
 
-abbrev W (cfg : LanesTests.Fixtures.Todo.Config) := World (system cfg) D
+abbrev W := Lanes.Model.Process.World State In Out × D
 
 def samples (cfg : LanesTests.Fixtures.Todo.Config) (failures : Bool) (d : D) : List In :=
   d.1.toSend.map (fun (n, r) => .request n r) ++ Db.samples (handler cfg.checked) port failures true d.2 ctxs
 
 /-- No user has two to-dos with one title, in any database the store may be in. -/
-def unique (w : W cfg) : Bool :=
-  w.driver.2.worlds.all fun db =>
+def unique (w : W) : Bool :=
+  w.2.2.worlds.all fun db =>
     let titles := (db.db.rows todos.table.name).map todos.byTitle.project
     titles.eraseDups.length == titles.length
 
 def check (cfg : LanesTests.Fixtures.Todo.Config) (requests : List (Nat × Request)) (failures : Bool) :=
-  Check.system (system cfg) { driver := (world cfg requests).driver (samples cfg failures) }
+  let fcfg : Lanes.Model.Process.FaultConfig := { mayCrash := false }
+  Check.search ((app cfg).withOutsideModel (world cfg requests) fcfg (samples cfg failures))
     [ .always "no user has two to-dos with one title" unique,
-      .sometimes "a to-do is added" fun w => w.driver.1.answered.any fun | (_, .added _) => true | _ => false,
-      .sometimes "an answer is lost" fun w => w.driver.2.worlds.any fun db => !db.lost.isEmpty ]
+      .sometimes "a to-do is added" fun w => w.2.1.answered.any fun | (_, .added _) => true | _ => false,
+      .sometimes "an answer is lost" fun w => w.2.2.worlds.any fun db => !db.lost.isEmpty ]
     {}
 
-def duplicate (r : Check.Report (W cfg) (Event sig)) : Bool :=
+def duplicate (r : Check.Report W (Lanes.Model.Process.Event In Out)) : Bool :=
   match r.failure with
   | some (.violated p _) => p == "no user has two to-dos with one title"
   | _ => false

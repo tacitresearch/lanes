@@ -3,13 +3,11 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import LanesTests.Axioms.Check
-import LanesTests.Axioms.Core
 import LanesTests.Axioms.Data
 import LanesTests.Axioms.Db
 import LanesTests.Axioms.Lib
+import LanesTests.Axioms.Model
 import LanesTests.Axioms.Outside
-import LanesTests.Axioms.Proof
-import LanesTests.Axioms.Semantics
 import LanesTests.Axioms.Services
 import LanesTests.Axioms.Testing
 import LanesTests.Axioms.Tests

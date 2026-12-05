@@ -20,7 +20,9 @@ Pure HTTP client data types and outside model: `Call`, `Scheme` (from `Proxy`), 
 
 namespace Lanes.Http.Client
 
-variable {σ : Signature}
+open Lanes.Model
+
+variable {In Out : Type}
 
 structure Call where
   /-- An IPv4 or IPv6 address literal (unbracketed), or a DNS name resolved via `Net.resolve`. -/
@@ -77,14 +79,14 @@ def Call.keyed (key : String) (call : Call) (header := "Idempotency-Key") : Call
 
 /-- Which outputs are calls and which inputs answer them. `none` for a response means there was
 none: the service could not be reached, took too long, or answered what is not HTTP. -/
-structure Port (σ : Signature) where
-  called : σ.Out → Option (Nat × Call)
-  reply : (call : Nat) → Option Response → σ.In
-  replied : σ.In → Option Nat
+structure Port (In Out : Type) where
+  called : Out → Option (Nat × Call)
+  reply : (call : Nat) → Option Response → In
+  replied : In → Option Nat
 
 /-- What a service may do: answer a call that is open, once, with any response or with none. It
 may also never answer, so whoever calls keeps its own deadline. It remembers the open calls. -/
-def outside (port : Port σ) : Outside σ (List Nat) where
+def outside (port : Port In Out) : Outside In Out (List Nat) where
   init := []
   allow calls x :=
     match port.replied x with

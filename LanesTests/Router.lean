@@ -430,7 +430,452 @@ def tests : List (String × Bool) :=
         && resLeft.status == 200 && (bodyText resLeft).startsWith "L:"
         && resUnauth.status == 303
         && resAuth.status == 200 && bodyText resAuth == "R:bot:7"
-        && resAsset.status == 200 && bodyText resAsset == "body{color:#111}") ]
+        && resAsset.status == 200 && bodyText resAsset == "body{color:#111}") ] ++ p2cTests
+where
+  p2cTests : List (String × Bool) :=
+    -- 1. TrustedProxyConfig CIDR resolution & spoof resistance
+    let fallbackCidr : Ip.Cidr := ⟨Ip.Addr.localhost, 32, by decide⟩
+    let proxyCidr : Ip.Cidr := (Ip.Prefix.parse "10.0.0.0/8").getD fallbackCidr
+    let proxyCfg : TrustedProxyConfig := {
+      trustedCidrs := [proxyCidr]
+      trustForwardedProto := true
+      trustForwardedHost := false }
+    let peerUntrusted := (Ip.parse "198.51.100.42").getD Ip.Addr.localhost
+    let peerTrusted := (Ip.parse "10.2.3.4").getD Ip.Addr.localhost
+    let realClient := (Ip.parse "203.0.113.9").getD Ip.Addr.localhost
+    let spoofedReq : Request := {
+      method := .get, path := []
+      peerAddr := some peerUntrusted
+      headers := [("host", "real.example"), ("x-forwarded-for", "1.2.3.4"),
+        ("x-forwarded-proto", "https"), ("x-forwarded-host", "evil.example")] }
+    let proxiedReq : Request := {
+      method := .get, path := []
+      peerAddr := some peerTrusted
+      headers := [("host", "internal.local"),
+        ("x-forwarded-for", "198.51.100.7, 203.0.113.9, 10.9.8.7"),
+        ("x-forwarded-proto", "https"), ("x-forwarded-host", "public.example")] }
+    let noPeerReq : Request := {
+      method := .get, path := []
+      headers := [("host", "real.example"), ("x-forwarded-for", "1.2.3.4"),
+        ("x-forwarded-proto", "https")] }
+    let resSpoof := spoofedReq.resolveClient proxyCfg
+    let resProxied := proxiedReq.resolveClient proxyCfg
+    let resHostTrusted := proxiedReq.resolveClient { proxyCfg with trustForwardedHost := true }
+    let resNoPeer := noPeerReq.resolveClient proxyCfg
+
+    -- 2. Single-pass Request.parseMultipart
+    let mpParts : List Multipart.Part := [
+      { headers := [("content-disposition", "form-data; name=\"csrf\"")], body := "tok1".toUTF8 },
+      { headers := [("content-disposition", "form-data; name=\"avatar\"; filename=\"a.png\""),
+                    ("content-type", "image/png")], body := "PNGDATA".toUTF8 } ]
+    let mpReq : Request := {
+      method := .post, path := ["upload"]
+      headers := [("content-type", "multipart/form-data; boundary=\"b1\"")]
+      body := Multipart.write "b1" mpParts }
+    let mpParsed := mpReq.parseMultipart
+    let mpZeroBody := { mpParsed with body := .empty }
+    let mpSinglePassOk :=
+      mpParsed.parsedMultipart.isSome
+        && mpZeroBody.field? "csrf" == some "tok1"
+        && (mpZeroBody.file? "avatar").map (·.body) == some "PNGDATA".toUTF8
+
+    -- 3. Path.int64, RoutePath.catchAll, Route.under, TypedRoute.under, QuerySpec, TrailingSlashPolicy
+    let int64Route : TypedRoute Int64 Unit := .get ("posts" /> .int64)
+    let int64Cases : List Int64 := [0, 42, -7, Int64.maxValue, Int64.minValue]
+    let int64RoundTrip := int64Cases.all fun n =>
+      Path.parseInt64? (Path.printInt64 n) == some n
+        && (int64Route.match? { method := .get, path := ["posts", Path.printInt64 n] }).isSome
+    let int64Rejects :=
+      ["007", "+5", "-0", "9223372036854775808", "-9223372036854775809", "abc"].all fun s =>
+        (Path.parseInt64? s).isNone
+    let filesRoute : TypedRoute (Unit × List Slug) Unit := .catchAllGet (.seg "files")
+    let sAssets : Slug := ⟨"assets", by decide⟩
+    let sLogo : Slug := ⟨"logo.png", by decide⟩
+    let filesLink := filesRoute.link ((), [sAssets, sLogo])
+    let filesMatched := filesRoute.match? { method := .get, path := ["files", "assets", "logo.png"] }
+    let filesTraversal := filesRoute.match? { method := .get, path := ["files", "..", "etc"] }
+    let mountedBase : Route Int64 := .get ("items" /> .int64)
+    let mountedPrefixed := mountedBase.under ["api", "v1"]
+    let qSpec := QuerySpec.both (QuerySpec.reqString "q")
+      (QuerySpec.both (QuerySpec.optInt64 "cursor")
+        (QuerySpec.both (QuerySpec.flag "draft" false)
+          (QuerySpec.both (QuerySpec.manyString "tag") (QuerySpec.manyInt64 "id"))))
+    let qGood := qSpec.parse [("q", "lean"), ("cursor", "-5"), ("draft", "yes"),
+      ("tag", "a"), ("tag", "b"), ("id", "10"), ("id", "20")]
+    let qBad := qSpec.parse [("q", "lean"), ("cursor", "not-a-num")]
+    let qMissing := qSpec.parse [("cursor", "1")]
+    let tsRedir := TrailingSlashPolicy.redirect.redirectTarget? {
+      method := .get, path := ["posts", ""], query := [("page", "2")] }
+
+    -- 4. 405 + Allow & Accept negotiation on Router
+    let lbBase := RouterLoopback.start appRouter handler (Db.empty schema) (now_ms := 200_000)
+    let (_, r405Text) := lbBase.send { method := .delete, path := ["items"] }
+    let (_, r405Json) := lbBase.send {
+      method := .delete, path := ["items"], headers := [("accept", "application/json")] }
+    let (_, r404Json) := lbBase.send {
+      method := .get, path := ["nope"], headers := [("accept", "application/json")] }
+    let (_, r404HtmlPref) := lbBase.send {
+      method := .get, path := ["nope"]
+      headers := [("accept", "text/html;q=0.9, application/json;q=0.5")] }
+    let (_, r404JsonZero) := lbBase.send {
+      method := .get, path := ["nope"]
+      headers := [("accept", "application/json;q=0")] }
+
+    -- 5. RouterLoopback.program enforcing Program.queries, Program.live, Program.liveTables + RateLimit
+    let strictRouter : Router String Req Ans := {
+      endpoints := [
+        .query (.get (.seg "ok-q")) (fun () _ => .ok (.list, fun _ => Response.text "ok-q" 200)),
+        .query (.get (.seg "bad-q")) (fun () _ => .ok (.add "x" "y", fun _ => Response.text "bad" 200)),
+        .liveQuery (.get (.seg "ok-live")) (fun () _ =>
+          .ok (.list, fun _ tok => Response.text s!"live:{tok.isSome}" 200)),
+        .liveQuery (.get (.seg "bad-live")) (fun () _ =>
+          .ok (.add "x" "y", fun _ _ => Response.text "bad-live" 200)) ] }
+    let lbStrict := RouterLoopback.program strictRouter program (now_ms := 1000)
+    let (lbStrict1, resOkQ) := lbStrict.send { method := .get, path := ["ok-q"] }
+    let (lbStrict2, resBadQ) := lbStrict1.send { method := .get, path := ["bad-q"] }
+    let (lbStrict3, resOkLive) := lbStrict2.send { method := .get, path := ["ok-live"] }
+    let (lbStrict4, resBadLive) := lbStrict3.send { method := .get, path := ["bad-live"] }
+    let badTablesProg : Program Req Ans := { program with liveTables := [] }
+    let (_, resUndeclaredTable) :=
+      (RouterLoopback.program strictRouter badTablesProg (now_ms := 1000)).send {
+        method := .get, path := ["ok-live"] }
+    let rlPolicy : RateLimitPolicy := {
+      config := { bucket := { count := 1, period_ms := 1000, burst := 2 }, maxKeys := 16, sweep_ms := 5000 } }
+    let rlRouter : Router String Req Ans := {
+      proxy := proxyCfg
+      rateLimit := some rlPolicy
+      endpoints := [.pure (.get (.seg "ping")) (fun () _ => Response.text "pong" 200)] }
+    let lbRl0 := RouterLoopback.start rlRouter handler (Db.empty schema) (now_ms := 10_000)
+    let rlReq1 : Request := {
+      method := .get, path := ["ping"], peerAddr := some peerTrusted
+      headers := [("x-forwarded-for", "203.0.113.9"), ("accept", "application/json")] }
+    let rlReqOther : Request := {
+      method := .get, path := ["ping"], peerAddr := some peerUntrusted }
+    let (lbRl1, rl1) := lbRl0.send rlReq1
+    let (lbRl2, rl2) := lbRl1.send rlReq1
+    let (lbRl3, rl3) := lbRl2.send rlReq1
+    let (lbRl4, rlOther) := lbRl3.send rlReqOther
+    let (_, rlRefilled) := (lbRl4.atTime 12_000).send rlReq1
+
+    -- 6. EffectRouter end-to-end: Argon2id + checkDb revocation + mounted SubRouters + AuthZ + WS + RateLimit
+    let effScenarioOk : Bool :=
+      open Effect in
+      let usersDb : List (String × String × Bool) := []
+      let sessionsDb : List (String × String × Bool) := []
+      let initialDb : (List (String × String × Bool) × List (String × String × Bool)) :=
+        (usersDb, sessionsDb)
+      let rSignUp : TypedRoute Unit Unit := .post (.seg "signup")
+      let rLogin : TypedRoute Unit Unit := .post (.seg "login")
+      let rFiles : TypedRoute (Unit × List Slug) Unit := .catchAllGet (.seg "files")
+      let rStream : TypedRoute Unit Unit := .get (.seg "stream")
+      let rOauth : TypedRoute Unit Unit := .get (.seg "oauth")
+      let rSearch : TypedRoute Unit (Option Int64) :=
+        (TypedRoute.get (.seg "search")).withQuery (QuerySpec.optInt64 "limit")
+      let rAppProfile : TypedRoute Unit Unit := .get (.seg "profile")
+      let rAppAdmin : TypedRoute Unit Unit := .get (.seg "admin")
+      let rAppLogout : TypedRoute Unit Unit := .post (.seg "logout")
+      let rAppWs : TypedRoute Unit Unit := .get (.seg "ws")
+      let rApiItems : TypedRoute Unit Unit := .post (.seg "items")
+      -- Use a small pure query/cmd pair over `initialDb`
+      let qFn := fun (α : Type) => (List (String × String × Bool) × List (String × String × Bool)) → Except String α
+      let checkSession : (String × Bool) → String → qFn (Option (String × Bool)) :=
+        fun _ tok (_, sess) =>
+          match sess.find? (fun (t, _, rev) => t == tok && !rev) with
+          | some (_, u, _) =>
+            let isAdm := u == "admin"
+            .ok (some (u, isAdm))
+          | none => .ok none
+      let publicSub : SubRouter qFn (fun R =>
+          (List (String × String × Bool) × List (String × String × Bool)) →
+            Except String (R × (List (String × String × Bool) × List (String × String × Bool)) × Nat)) Unit := {
+        endpoints := [
+          .eff "signup" rSignUp (RoutePolicy.api) fun () () ctx => do
+            let raw := (ctx.request.text?.getD "").splitOn ":"
+            let uname := raw.headD ""
+            let pw := raw.getD 1 ""
+            let hashed ← RouteEff.hashPw pw
+            let _ ← RouteEff.randBytes 16
+            let res ← RouteEff.runTxn (fun (us, ss) =>
+              .ok ((), ((uname, hashed, uname == "admin") :: us, ss), 1))
+            match res with
+            | .ok () => return Response.text s!"created:{uname}" 201
+            | .error e => return Response.text e 500,
+          .eff "login" rLogin (RoutePolicy.api) fun () () ctx => do
+            let raw := (ctx.request.text?.getD "").splitOn ":"
+            let uname := raw.headD ""
+            let pw := raw.getD 1 ""
+            let found ← RouteEff.runQuery (fun (us, _) => .ok (us.find? (·.1 == uname)))
+            match found with
+            | .ok (some (_, storedHash, _)) =>
+              let ok ← RouteEff.verifyPw pw storedHash
+              if !ok then return Response.text "bad password\n" 401
+              let tok := s!"tok-{uname}"
+              let _ ← RouteEff.runTxn (fun (us, ss) => .ok ((), (us, (tok, uname, false) :: ss), 1))
+              return (Response.text "ok\n" 200).withHeader "set-cookie" s!"sid={uname}:{tok}"
+            | _ => return Response.text "no user\n" 401,
+          .eff "files" rFiles (RoutePolicy.api) fun ((), slugs) () _ =>
+            RouteEff.respond (Response.text ("/" ++ "/".intercalate (slugs.map (·.text))) 200),
+          .eff "stream" rStream (RoutePolicy.api) fun () () _ =>
+            RouteEff.streamResp 200 [("content-type", "text/plain")] ["hello ".toUTF8, "world".toUTF8],
+          .eff "oauth" rOauth (RoutePolicy.api) fun () () _ => do
+            let res ← RouteEff.fetch { url := "https://idp.example/userinfo" }
+            match res with
+            | .ok r => return Response.text s!"idp:{r.status}" 200
+            | .error e => return Response.text e 502,
+          .eff "search" rSearch (RoutePolicy.api) fun () lim _ =>
+            RouteEff.respond (Response.text s!"lim={lim.map Path.printInt64 |>.getD "none"}" 200) ] }
+      let appSub : SubRouter qFn _ (String × Bool) := {
+        prefixSegs := ["app"]
+        auth := {
+          verify := fun _ req =>
+            match req.cookie? "sid" with
+            | some v =>
+              match v.splitOn ":" with
+              | [u, tok] => some ((u, u == "admin"), tok, true)
+              | _ => none
+            | none => none
+          checkDb := some checkSession
+          origin := some "https://app.example"
+          checkCsrf := fun req auth =>
+            match auth with
+            | some a => req.header? "x-csrf-token" == some ("csrf-" ++ a.sessionKey)
+            | none => false }
+        middleware := fun _ resp => resp.withHeader "x-sub" "app"
+        endpoints := [
+          .effAuth "profile" rAppProfile (policy := { auth := .required, csrf := false })
+            fun () () _ me => do
+              let (res, tok?) ← RouteEff.runLiveQuery (fun (us, _) => .ok us.length) "profile"
+              match res, tok? with
+              | .ok n, some tok =>
+                return Response.text s!"user={me.user.1}:n={n}:v={tok.version}" 200
+              | _, _ => return Response.text "err" 500,
+          .effRole "admin" rAppAdmin (fun (u, isAdm) => if isAdm then some u else none)
+            (policy := { auth := .required, csrf := false })
+            fun () () _ adminMe =>
+              RouteEff.respond (Response.text s!"admin={adminMe.user}" 200),
+          .effAuth "logout" rAppLogout (policy := { auth := .required, csrf := true })
+            fun () () _ me => do
+              let _ ← RouteEff.runTxn (fun (us, ss) =>
+                .ok ((), (us, ss.map fun (t, u, rev) => (t, u, rev || t == me.sessionKey)), 0))
+              return Response.text "bye\n" 200,
+          .wsAuth "ws" rAppWs (policy := { auth := .required, csrf := false })
+            fun () () _ me => {
+              subprotocol := some "lanes.v1"
+              origin := .inherit
+              gate := { maxPending := 2, requestTimeout_ms := 1000 }
+              onConnect := fun (_, sess) =>
+                if sess.any (fun (t, _, rev) => t == me.sessionKey && !rev) then
+                  .ok (some s!"ws:{me.user.1}")
+                else .ok none
+              onMessage := fun tag msg =>
+                match msg with
+                | .text "count" =>
+                  [.query 10 (fun (us, _) => .ok us.length) fun
+                    | .ok n => [.text s!"{tag}:count={n}"]
+                    | .error e => [.text e]]
+                | .text "sub" => [.subscribe "room:1", .send (.text "subscribed")]
+                | _ => [.send (.text "echo")] } ] }
+      let apiSub : SubRouter qFn _ String := {
+        prefixSegs := ["api"]
+        auth := {
+          verify := fun _ req =>
+            if req.header? "authorization" == some "Bearer api-key" then some ("bot", "bot", false)
+            else none
+          onUnauthenticated := fun _ => Response.json "{\"error\":\"api unauthorized\"}" 401
+          onForbidden := fun _ => Response.json "{\"error\":\"api forbidden\"}" 403 }
+        cors := some { origins := .allowList ["https://client.example"] }
+        rateLimit := some {
+          config := { bucket := { count := 1, period_ms := 1000, burst := 1 }, maxKeys := 8, sweep_ms := 5000 }
+          keyOf := fun _ _ => some "api-global" }
+        endpoints := [
+          .effAuth "api-items" rApiItems (policy := RoutePolicy.api .required)
+            fun () () _ me => RouteEff.respond (Response.json s!"\{\"bot\":\"{me.user}\"}" 201) ] }
+      let effRouter : EffectRouter qFn _ :=
+        (EffectRouter.empty (proxy := proxyCfg) (trailingSlash := .redirect))
+          |>.mount publicSub
+          |>.mount appSub
+          |>.mount apiSub
+      let lb0 : Loopback qFn _ _ := {
+        router := effRouter
+        runQuery := fun _ db q => q db
+        runCmd := fun _ _ db c => c db
+        db := initialDb
+        httpMock := fun req =>
+          if req.url == "https://idp.example/userinfo" then .ok { status := 200 }
+          else .error "unexpected url" }
+      let (lb1, rSu1) := lb0.send { method := .post, path := ["signup"], body := "alice:pw1".toUTF8 }
+      let (lb2, rSu2) := lb1.send { method := .post, path := ["signup"], body := "admin:pw2".toUTF8 }
+      let (lb3, rLiAlice) := lb2.send { method := .post, path := ["login"], body := "alice:pw1".toUTF8 }
+      let (lb4, rLiAdmin) := lb3.send { method := .post, path := ["login"], body := "admin:pw2".toUTF8 }
+      let aliceCookie := (rLiAlice.header? "set-cookie").getD ""
+      let adminCookie := (rLiAdmin.header? "set-cookie").getD ""
+      let (lb5, rProf) := lb4.send { method := .get, path := ["app", "profile"], headers := [("cookie", aliceCookie)] }
+      let (lb6, rAdminDeny) := lb5.send { method := .get, path := ["app", "admin"], headers := [("cookie", aliceCookie)] }
+      let (lb7, rAdminOk) := lb6.send { method := .get, path := ["app", "admin"], headers := [("cookie", adminCookie)] }
+      -- WS checks: unauth 401, bad origin 403, valid origin + auth opens session & runs correlated query + Gate.Pending cap/timeout
+      let (_, wsUnauth) := lb7.send { method := .get, path := ["app", "ws"] }
+      let (_, wsBadOrigin) := lb7.send {
+        method := .get, path := ["app", "ws"]
+        headers := [("cookie", aliceCookie), ("origin", "https://evil.example")] }
+      let wsSessionOk : Bool :=
+        match lb7.openWs {
+          method := .get, path := ["app", "ws"]
+          headers := [("cookie", aliceCookie), ("origin", "https://app.example")] } with
+        | .error _ => false
+        | .ok (lbWs, sess0) =>
+          let (lbWs1, sess1) := lbWs.sendWsMessage sess0 (.text "count")
+          let (lbWs2, sess2) := lbWs1.sendWsMessage sess1 (.text "sub")
+          let (adm1, sess3) := lbWs2.admitWsCall sess2 101
+          let (adm2, sess4) := lbWs2.admitWsCall sess3 102
+          let (adm3Cap, sess5) := lbWs2.admitWsCall sess4 103
+          let (expired, sess6) := (lbWs2.atTime (lbWs2.now_ms + 2000)).expireWsCalls sess5
+          let (lateDelivered, _) := Loopback.completeWsCall sess6 101 [.text "too-late"]
+          let sentOk := match sess1.sent with
+            | [.text s] => s == "ws:alice:count=2"
+            | _ => false
+          sentOk
+            && sess2.subscriptions == ["room:1"]
+            && adm1 && adm2 && !adm3Cap
+            && expired.contains 101 && expired.contains 102
+            && !lateDelivered
+      -- Logout revokes session in DB -> subsequent profile AND ws fail with 401
+      let (lb8, rLogout) := lb7.send {
+        method := .post, path := ["app", "logout"]
+        headers := [("cookie", aliceCookie), ("x-csrf-token", "csrf-tok-alice")] }
+      let (lb9, rRevoked) := lb8.send { method := .get, path := ["app", "profile"], headers := [("cookie", aliceCookie)] }
+      let (_, rWsRevoked) := lb9.send {
+        method := .get, path := ["app", "ws"]
+        headers := [("cookie", aliceCookie), ("origin", "https://app.example")] }
+      -- API sub-router: JSON 401, CORS, per-sub-router RateLimit 429
+      let (lb10, rApiUnauth) := lb9.send { method := .post, path := ["api", "items"] }
+      let (lb11, rApiOk) := (lb10.atTime (lb10.now_ms + 2000)).send {
+        method := .post, path := ["api", "items"]
+        headers := [("authorization", "Bearer api-key"), ("origin", "https://client.example")] }
+      let (lb12, rApi429) := lb11.send {
+        method := .post, path := ["api", "items"]
+        headers := [("authorization", "Bearer api-key"), ("accept", "application/json")] }
+      -- Stream, outbound HTTP, typed query 400, trailing slash 308, catchAll, 405 + Allow, mounted link
+      let (_, rStr) := lb12.send { method := .get, path := ["stream"] }
+      let (_, rOau) := lb12.send { method := .get, path := ["oauth"] }
+      let (_, rQOk) := lb12.send { method := .get, path := ["search"], query := [("limit", "25")] }
+      let (_, rQBad) := lb12.send { method := .get, path := ["search"], query := [("limit", "abc")] }
+      let (_, r308) := lb12.send { method := .get, path := ["stream", ""], query := [("x", "1")] }
+      let (_, rFile) := lb12.send { method := .get, path := ["files", "assets", "logo.png"] }
+      let (_, rEff405) := lb12.send { method := .delete, path := ["signup"] }
+      let appProfileLink := (appSub.under rAppProfile).link ()
+      rSu1.status == 201 && rSu2.status == 201
+        && rLiAlice.status == 200 && rLiAdmin.status == 200
+        && rProf.status == 200 && bodyText rProf == "user=alice:n=2:v=1"
+        && rProf.header? "x-sub" == some "app"
+        && rAdminDeny.status == 403 && rAdminOk.status == 200 && bodyText rAdminOk == "admin=admin"
+        && wsUnauth.status == 401 && wsBadOrigin.status == 403 && wsSessionOk
+        && rLogout.status == 200 && rRevoked.status == 401 && rWsRevoked.status == 401
+        && rApiUnauth.status == 401 && rApiUnauth.header? "content-type" == some "application/json"
+        && rApiOk.status == 201 && rApiOk.header? "access-control-allow-origin" == some "https://client.example"
+        && rApi429.status == 429 && rApi429.header? "content-type" == some "application/json"
+        && rStr.status == 200 && bodyText rStr == "hello world"
+        && rOau.status == 200 && bodyText rOau == "idp:200"
+        && rQOk.status == 200 && bodyText rQOk == "lim=25" && rQBad.status == 400
+        && r308.status == 308 && r308.header? "location" == some "/stream?x=1"
+        && rFile.status == 200 && bodyText rFile == "/assets/logo.png"
+        && rEff405.status == 405 && rEff405.header? "allow" == some "POST"
+        && appProfileLink == "/app/profile"
+
+    -- 7. Static completeness: MIME types (.wasm/.pdf/.mp4/.avif/.webp/.woff2/.mjs), Range 206/416,
+    --    Last-Modified/If-Modified-Since 304, Accept-Encoding gzip/br
+    let staticMimeOk :=
+      Static.contentTypeOf "mod.wasm" == "application/wasm"
+        && Static.contentTypeOf "doc.pdf" == "application/pdf"
+        && Static.contentTypeOf "clip.mp4" == "video/mp4"
+        && Static.contentTypeOf "pic.avif" == "image/avif"
+        && Static.contentTypeOf "pic.webp" == "image/webp"
+        && Static.contentTypeOf "font.woff2" == "font/woff2"
+        && Static.contentTypeOf "mod.mjs" == "text/javascript; charset=utf-8"
+    let lmUnix : Int := 1_700_000_000
+    let lmHttpDate := (TimeFormat.printHttpDate? (Civil.DateTime.ofUnix lmUnix)).getD ""
+    let olderHttpDate := (TimeFormat.printHttpDate? (Civil.DateTime.ofUnix (lmUnix - 3600))).getD ""
+    let wasmAsset : Static.Asset :=
+      (Static.Asset.ofBytes ["static", "app.wasm"] "0123456789".toUTF8)
+        |>.withLastModifiedUnix lmUnix
+        |>.withEncoding "gzip" "GZIPBYTES".toUTF8
+    let stFull := Static.respond wasmAsset { method := .get, path := ["static", "app.wasm"] }
+    let stRange := Static.respond wasmAsset {
+      method := .get, path := ["static", "app.wasm"], headers := [("range", "bytes=2-5")] }
+    let stOpenRange := Static.respond wasmAsset {
+      method := .get, path := ["static", "app.wasm"], headers := [("range", "bytes=7-")] }
+    let stSuffixRange := Static.respond wasmAsset {
+      method := .get, path := ["static", "app.wasm"], headers := [("range", "bytes=-3")] }
+    let st416 := Static.respond wasmAsset {
+      method := .get, path := ["static", "app.wasm"], headers := [("range", "bytes=50-60")] }
+    let st416Zero := Static.respond wasmAsset {
+      method := .get, path := ["static", "app.wasm"], headers := [("range", "bytes=-0")] }
+    let stIms304 := Static.respond wasmAsset {
+      method := .get, path := ["static", "app.wasm"], headers := [("if-modified-since", lmHttpDate)] }
+    let stImsOlder := Static.respond wasmAsset {
+      method := .get, path := ["static", "app.wasm"], headers := [("if-modified-since", olderHttpDate)] }
+    let stInmPrecedence := Static.respond wasmAsset {
+      method := .get, path := ["static", "app.wasm"]
+      headers := [("if-none-match", "\"different\""), ("if-modified-since", lmHttpDate)] }
+    let stGzip := Static.respond wasmAsset {
+      method := .get, path := ["static", "app.wasm"]
+      headers := [("accept-encoding", "deflate, gzip;q=0.8")] }
+    let stGzipZero := Static.respond wasmAsset {
+      method := .get, path := ["static", "app.wasm"]
+      headers := [("accept-encoding", "gzip;q=0")] }
+
+    [ ("trusted proxy: untrusted or absent peer ignores X-Forwarded-*, trusted CIDR walks XFF right-to-left",
+        resSpoof.clientIp == some peerUntrusted && resSpoof.proto == "http" && resSpoof.host == some "real.example"
+          && resProxied.clientIp == some realClient && resProxied.proto == "https" && resProxied.host == some "internal.local"
+          && resHostTrusted.host == some "public.example"
+          && resNoPeer.clientIp == none && resNoPeer.proto == "http"),
+      ("multipart: Request.parseMultipart parses once and caches parts for field? and file?",
+        mpSinglePassOk),
+      ("routes: Path.int64, RoutePath.catchAll, Route.under, QuerySpec, and TrailingSlashPolicy round-trip and reject invalid input",
+        int64RoundTrip && int64Rejects
+          && filesLink == "/files/assets/logo.png"
+          && (match filesMatched with | some (((), [a, b]), .ok ()) => a == sAssets && b == sLogo | _ => false)
+          && filesTraversal.isNone
+          && mountedPrefixed.link 99 == "/api/v1/items/99"
+          && (mountedPrefixed.match? { method := .get, path := ["api", "v1", "items", "99"] }) == some 99
+          && (match qGood with | .ok v => v == ("lean", (some (-5), (true, (["a", "b"], [10, 20])))) | .error _ => false)
+          && (qBad matches .error _) && (qMissing matches .error _)
+          && tsRedir == some "/posts?page=2"),
+      ("router: 405 Method Not Allowed emits Allow header and Accept negotiates JSON vs text framework errors",
+        r405Text.status == 405 && r405Text.header? "allow" == some "POST"
+          && r405Text.header? "content-type" == some "text/plain; charset=utf-8"
+          && r405Json.status == 405 && r405Json.header? "allow" == some "POST"
+          && r405Json.header? "content-type" == some "application/json"
+          && (bodyText r405Json).contains "\"status\":405"
+          && r404Json.status == 404 && r404Json.header? "content-type" == some "application/json"
+          && r404HtmlPref.status == 404 && r404HtmlPref.header? "content-type" == some "text/plain; charset=utf-8"
+          && r404JsonZero.status == 404 && r404JsonZero.header? "content-type" == some "text/plain; charset=utf-8"),
+      ("loopback: RouterLoopback.program enforces Program.queries, Program.live, Program.liveTables and RateLimitPolicy",
+        resOkQ.status == 200 && resBadQ.status == 503 && (lbStrict2.db.rows notes.table.name).isEmpty
+          && resOkLive.status == 200 && bodyText resOkLive == "live:true"
+          && resBadLive.status == 503 && (lbStrict4.db.rows notes.table.name).isEmpty
+          && resUndeclaredTable.status == 503
+          && rl1.status == 200 && rl2.status == 200
+          && rl3.status == 429 && rl3.header? "content-type" == some "application/json"
+          && rlOther.status == 200 && rlRefilled.status == 200),
+      ("effect router: unified RouteEff, mounted SubRouters, checkDb revocation, AuthZ, CORS, RateLimit, and first-class WS with Gate.Pending",
+        effScenarioOk),
+      ("static: .wasm/.pdf/.mp4/.avif MIME types, Range 206/416, Last-Modified/If-Modified-Since 304, and Accept-Encoding negotiation",
+        staticMimeOk
+          && stFull.status == 200 && stFull.header? "content-type" == some "application/wasm"
+          && stFull.header? "accept-ranges" == some "bytes"
+          && stFull.header? "last-modified" == some lmHttpDate
+          && stFull.header? "vary" == some "Accept-Encoding"
+          && stRange.status == 206 && bodyText stRange == "2345"
+          && stRange.header? "content-range" == some "bytes 2-5/10"
+          && stOpenRange.status == 206 && bodyText stOpenRange == "789"
+          && stSuffixRange.status == 206 && bodyText stSuffixRange == "789"
+          && st416.status == 416 && st416.body.isEmpty && st416.header? "content-range" == some "bytes */10"
+          && st416Zero.status == 416 && st416Zero.body.isEmpty
+          && stIms304.status == 304 && stIms304.body.isEmpty
+          && stImsOlder.status == 200 && stInmPrecedence.status == 200
+          && stGzip.status == 200 && stGzip.header? "content-encoding" == some "gzip"
+          && bodyText stGzip == "GZIPBYTES"
+          && stGzipZero.status == 200 && (stGzipZero.header? "content-encoding").isNone) ]
 
 def liveTests : IO (List (String × Bool)) := Lanes.block do
   let mem ← Db.Memory.Database.new (begin := some ⟨0, by decide⟩)
