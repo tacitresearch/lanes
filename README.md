@@ -78,21 +78,19 @@ A Lanes application is a **stateless native binary** with a hard boundary betwee
 edge, pure verified application logic, and a durable database:
 
 ```
-  TRUSTED EDGE (IO / C)          PURE CORE (proved & checked)          DURABLE STATE
-  ─────────────────────          ────────────────────────────          ─────────────
-  HTTP / WS / CLI ──parse──►  Router · Handler · Txn / Query  ──SERIALIZABLE──►  PostgreSQL /
-  (per-core loop,             • auth, CSRF, body limits         (auto-retry      SQLite / Memory
-   TLS, bounded gate)         • zero IO, total functions         on conflict)          │
-                              • proved invariants (txn_wp)                             │ commit
-                                                                   ┌───────────────────┴───────────────────┐
-                                                                   ▼                                       ▼
-                                                            Outbox Job Rows                        Commit Footprints
-                                                                   │                                       │
-                                                          Jobs Worker (leases,                     Live Watches (SSE)
-                                                          idempotency keys)                        (tells clients to refetch)
-                                                                   ▼
-                                                      External Services (HTTP, S3,
-                                                       Redis, webhooks, payments)
+┌────────┐       ┌─────────────────────────────────┐       ┌──────────────┐
+│        │ HTTP/ │          Lanes Process          │       │   Database   │
+│ Client │ HTML/ │ ┌────────────┐   ┌────────────┐ │ Txn / │  PostgreSQL  │
+│Browser │◄─────►│ │ Trusted IO │◄─►│ Pure Core  │ │◄─────►│   / SQLite   │
+│ or API │ JSON/ │ │ loop · TLS │   │ (zero IO)  │ │ Query │ SERIALIZABLE │
+│        │ WS/SSE│ │ gate · SSE │   │ Router·Txn │ │       │  (retried)   │
+└────────┘       │ │            │   │ HTML·proved│ │       └──────┬───────┘
+                 │ └────────────┘   └────────────┘ │              │ outbox
+                 └─────────────────────────────────┘              ▼
+                          ┌────────────────────────┐       ┌──────────────┐
+                          │   External Services    │◄──────┤ Outbox Worker│
+                          │  HTTP · S3 · Redis     │       │ leases·keys  │
+                          └────────────────────────┘       └──────────────┘
 ```
 
 - **One `SERIALIZABLE` transaction, zero IO in logic:** Every write is one pure `Db.Txn` over typed
