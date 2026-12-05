@@ -2,11 +2,11 @@
 Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
-import Lanes.Semantics.JobContract
+import Lanes.Db.JobsContract
 import LanesTests.Worker
 
 /-!
-The contract of jobs (`Lanes/Semantics/JobContract.lean`) checked on the worker beside the store's
+The contract of jobs (`Lanes/Db/JobsContract.lean`) checked on the worker beside the store's
 model and a service that honours keys: a job committed at the start is attempted, or given up
 with its attempts spent. Until the last tick the worker may crash, in one check, the process may
 restart, in another, or the store may lose answers, in a third. From the last tick on none of it
@@ -39,35 +39,36 @@ structure Faults where
 three for a job to be given up after two answers lost. -/
 def ticks (f : Faults) : List Int64 := if f.losses then [0, 100, 200] else [0, 100]
 
-def worldLive (f : Faults) (callsMax : Nat) : Outside wsig D :=
-  ((driver (ticks f) []).both (Db.outside { calls_max := callsMax } handler (startWith 1) Worker.storePort (Db.ownIds handler))
-    fun x => x matches .tick .. | .submit _).both service fun x => !(x matches .ran ..)
+def worldLive (f : Faults) (callsMax : Nat) : Lanes.Model.Outside WIn WOut D :=
+  Lanes.Db.Worker.world (driver (ticks f) []) { calls_max := callsMax } handler (startWith 1)
+    (Idempotent.server inner fun _ => false) (ctxs := Db.ownIds handler)
 
 /-- The store loses answers, if `losses`, while ticks are to come, and not after. When `restart`
 is true, each tick carries a salt of its own; otherwise the process's salt stays `0`. -/
 def samplesLive (losses restart : Bool) (d : D) : List WIn :=
-  d.1.1.ticks.head?.toList.map (.tick · (if restart then d.1.1.ticks.length else 0))
+  d.1.1.ticks.head?.toList.map (fun t => .inl (.tick t (if restart then d.1.1.ticks.length else 0)))
     ++ Db.samples handler Worker.storePort false (losses && !d.1.1.ticks.isEmpty) d.1.2 (Db.ownIds handler)
-    ++ d.1.1.attempts.map fun (id, lease) => .ran id lease (.answer true)
+    ++ d.1.1.attempts.map fun (id, lease) => .inl (.ran id lease (.answer true))
 
 /-- Nothing is in flight, no answer of the store is to come, and every attempt is answered. -/
 def ended (w : W) : Bool :=
-  w.driver.1.1.ticks.isEmpty && w.state.net.isEmpty && w.state.outbox.isEmpty && w.driver.2.pending.isEmpty
-    && w.driver.1.2.worlds.all fun world => world.pending.isEmpty && world.done.isEmpty && world.refused.isEmpty
+  w.world.2.1.1.ticks.isEmpty && w.world.1.inbox.isEmpty && w.world.1.outbox.isEmpty
+    && w.world.2.2.pending.isEmpty
+    && w.world.2.1.2.worlds.all fun world => world.pending.isEmpty && world.done.isEmpty && world.refused.isEmpty
 
 /-- The worker took the last tick and kept what it made of it: it did not crash after it. -/
 def steady (f : Faults) (w : W) : Bool :=
-  w.state.up () && (w.state.state ()).now_ms == (ticks f).getLast?.getD 0
-    && 0 < (w.state.state ()).turn
+  w.world.1.up && w.world.1.state.1.now_ms == (ticks f).getLast?.getD 0
+    && 0 < w.world.1.state.1.turn
 
-def attemptedJob (w : W) (k : Int64) : Bool := w.driver.1.1.attempts.any (·.1 == k)
+def attemptedJob (w : W) (k : Int64) : Bool := w.world.2.1.1.attempts.any (·.1 == k)
 
 def givenUpJob (w : W) (k : Int64) : Bool :=
-  w.driver.1.2.worlds.all fun world => Contract.givenUpIn queue (config).jobs k world.db
+  w.world.2.1.2.worlds.all fun world => Contract.givenUpIn queue (config).jobs k world.db
 
 def attempted (w : W) : Bool := attemptedJob w job
 
-def attemptedAt (w : W) (lease : Int64) : Bool := w.driver.1.1.attempts.contains (job, lease)
+def attemptedAt (w : W) (lease : Int64) : Bool := w.world.2.1.1.attempts.contains (job, lease)
 
 def givenUp (w : W) : Bool := givenUpJob w job
 
@@ -98,10 +99,9 @@ set_option compiler.extract_closed false in
 /-- One job committed at the start, the faults `f` until the last tick, and at most `callsMax`
 calls out to the store. -/
 def check (f : Faults) (callsMax : Nat := 8) :=
-  Check.system (worker 1000)
-    { env := { mayCrash := fun _ => f.crash, mayRestart := f.restart }
-      driver := (worldLive f callsMax).driver (samplesLive f.losses f.restart)
-      maxCrashes := if f.crash then 1 else 0, maxRestarts := if f.restart then 1 else 0 }
+  let fcfg : Lanes.Model.Process.FaultConfig := { mayCrash := f.crash || f.restart }
+  let base := (worker 1000).withOutsideModel (worldLive f callsMax) fcfg (samplesLive f.losses f.restart)
+  Check.search (withFaults base (if f.crash then 1 else 0) (if f.restart then 1 else 0))
     (props f) { maxStates := 20000000 }
 
 def report (name : String) (f : Faults) (callsMax : Nat := 8) : String × Bool :=

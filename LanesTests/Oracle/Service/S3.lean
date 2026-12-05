@@ -16,39 +16,18 @@ namespace LanesTests.Oracle.Service.S3
 
 open Lanes Lanes.S3 Lanes.Http Std Std.Async LanesTests.S3
 
-/-! ## A caller whose asks carry their deadline -/
+/-! ## The trace events and object-store model -/
 
 inductive In where
   | ask (c : Rpc.Call Op)
   | reply (id : Nat) (answer : Rpc.Reply Answer)
   deriving DecidableEq, Repr, Hashable
 
-abbrev sig : Signature where
-  Id := Unit
-  Msg _ := In
-  In := In
-  Out := LanesTests.S3.Out
-
-abbrev caller : System sig where
-  State _ := Unit
-  machine _ :=
-    { init := ()
-      step := fun s msg =>
-        match msg with
-        | .ask c => (s, [.emit (.call c)])
-        | .reply id answer => (s, [.emit (.done id answer)])
-      recover := fun s => (s, []) }
-  accept x := ⟨(), x⟩
-
-instance : sig.Inspect := {}
-instance : caller.Inspect := {}
-
-def port : S3.Port sig where
-  called | .call c => some c | .done .. => none
-  reply id answer := .reply id answer
+abbrev TraceItem := LanesTests.S3.Out ⊕ In
 
 /-- What the store's model sees: as `LanesTests.S3.modelPort` sees it. -/
-def modelPort : Rpc.Port sig (ObjectStore.Request String ByteArray) (ObjectStore.Answer ByteArray) Empty where
+def modelPort : Rpc.Port In LanesTests.S3.Out (ObjectStore.Request String ByteArray)
+    (ObjectStore.Answer ByteArray) Empty where
   called
     | .call c => c.request.modelled.map fun r => ⟨c.id, c.deadline_ms, r⟩
     | .done .. => none
@@ -107,18 +86,18 @@ def readAnswer (j : Json) : Option (Rpc.Reply Answer) := do
   | _ => none
 
 /-- The events the store's model sees, as lines: a call made, or a call answered. -/
-def eventJson : Event sig → Option Json
-  | .output (.call c) => (opJson c.request).map fun op =>
+def eventJson : TraceItem → Option Json
+  | .inl (.call c) => (opJson c.request).map fun op =>
       Json.mkObj [("call", c.id), ("deadline_ms", c.deadline_ms), ("request", op)]
-  | .input (.reply id r) => some (Json.mkObj [("reply", id), ("answer", answerJson r)])
+  | .inr (.reply id r) => some (Json.mkObj [("reply", id), ("answer", answerJson r)])
   | _ => none
 
-def readEvent (j : Json) : Option (Event sig) :=
+def readEvent (j : Json) : Option TraceItem :=
   match nat? j "call", nat? j "reply" with
   | some id, _ => do
     let op ← readOp (← (j.getObjVal? "request").toOption)
-    return .output (.call ⟨id, ← nat? j "deadline_ms", op⟩)
-  | none, some id => do return .input (.reply id (← readAnswer (← (j.getObjVal? "answer").toOption)))
+    return .inl (.call ⟨id, ← nat? j "deadline_ms", op⟩)
+  | none, some id => do return .inr (.reply id (← readAnswer (← (j.getObjVal? "answer").toOption)))
   | none, none => none
 
 /-! ## Against moto -/
@@ -160,7 +139,7 @@ def exercise (b : Bucket) : Async (List (String × Bool) × List Json) := do
   let status := made.map fun (r : Lanes.Http.Response) => r.status
   unless status == some 200 do
     return ([(s!"s3 on moto: the bucket is made, {status}", false)], [])
-  let eventsRef ← IO.mkRef (#[] : Array (Event sig))
+  let eventsRef ← IO.mkRef (#[] : Array TraceItem)
   let mut id := 0
   for ask in script do
     let ops := match ask with
@@ -171,27 +150,27 @@ def exercise (b : Bucket) : Async (List (String × Bool) × List Json) := do
       let call : Rpc.Call Op := ⟨id, deadline, op⟩
       let curId := id
       id := id + 1
-      eventsRef.modify (·.push (.output (.call call)))
+      eventsRef.modify (·.push (.inl (.call call)))
       tasks := tasks.push (← async do
         let reply : Rpc.Reply Answer := match ← S3.exchange b creds op { timeout_ms := deadline } with
           | some a => .answer a
           | none => .unknown
-        eventsRef.modify (·.push (.input (.reply curId reply))))
+        eventsRef.modify (·.push (.inr (.reply curId reply))))
     for t in tasks do await t
   -- The put that timed out may still land: wait, then read once more.
   Async.sleep 300
   let finalOp := Op.get (k "videos/a b/ሴ.mp4")
   let finalCall : Rpc.Call Op := ⟨id, 3000, finalOp⟩
-  eventsRef.modify (·.push (.output (.call finalCall)))
+  eventsRef.modify (·.push (.inl (.call finalCall)))
   let finalReply : Rpc.Reply Answer := match ← S3.exchange b creds finalOp { timeout_ms := 3000 } with
     | some a => .answer a
     | none => .unknown
-  eventsRef.modify (·.push (.input (.reply id finalReply)))
-  let events : List (Event sig) := (← eventsRef.get).toList
+  eventsRef.modify (·.push (.inr (.reply id finalReply)))
+  let events : List TraceItem := (← eventsRef.get).toList
   let seen := events.filterMap eventJson
   let run := seen.filterMap readEvent
-  let made := run.countP fun (e : Event sig) => match e with | .output _ => true | _ => false
-  let replies := run.countP fun (e : Event sig) => match e with | .input _ => true | _ => false
+  let made := run.countP fun (e : TraceItem) => match e with | .inl _ => true | _ => false
+  let replies := run.countP fun (e : TraceItem) => match e with | .inr _ => true | _ => false
   return ([
     (s!"s3 on moto: {made} calls through S3.exchange, {replies} answered or unknown",
       made == id + 1 && replies == made && run.length == seen.length),

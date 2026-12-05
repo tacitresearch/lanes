@@ -871,10 +871,10 @@ name are on that table, every database the store may hold, after every run and o
 still outstanding or lost takes effect, has no two jobs of distinct ids under one key: at most
 one job, and so at most one current attempt (`finish_stale`), per key. -/
 theorem one_per_key [DecidableEq W] {Q A : Type} [DecidableEq Q] [DecidableEq A] {app : Handler Q A}
-    (happ : ∀ c x, (app.txnAt c x).All q.OnTable) (cfg : Config) {σ : Signature} (dbcfg : Db.Config)
-    (port : Db.Port σ (Q ⊕ Req) (A ⊕ Ans W)) {start : Db} (hstart : q.KeyUnique start)
-    {ctxs : Call (Q ⊕ Req) → List (Handler.Ctx app.ids)} {events : List (Event σ)} {s : Db.State (Q ⊕ Req) (A ⊕ Ans W)}
-    (hrun : (Db.outside dbcfg (beside app (q.handler cfg)) start port ctxs).after events = some s) :
+    (happ : ∀ c x, (app.txnAt c x).All q.OnTable) (cfg : Config) {In Out : Type} (dbcfg : Db.Config)
+    (port : Db.Port In Out (Q ⊕ Req) (A ⊕ Ans W)) {start : Db} (hstart : q.KeyUnique start)
+    {ctxs : Call (Q ⊕ Req) → List (Handler.Ctx app.ids)} {tr : List (Out ⊕ In)} {s : Db.State (Q ⊕ Req) (A ⊕ Ans W)}
+    (hrun : (Db.outside dbcfg (beside app (q.handler cfg)) start port ctxs).after tr = some s) :
     ∀ w ∈ s.worlds, ∀ w' ∈ w.expand (beside app (q.handler cfg)) ctxs w.fuel,
       ∀ j ∈ q.jobs w'.db, ∀ j' ∈ q.jobs w'.db, j.key = j'.key → j.id = j'.id := by
   have hP : Preserves (beside app (q.handler cfg)) q.KeyUnique := by
@@ -1344,26 +1344,26 @@ def reqBumps {Q : Type} : Q ⊕ Req → Nat
   | .inr (.claim _ _) => 1
   | .inr (.finish _ os) => os.length
 
-/-- Upper bound on lease increments contributed by one event of a run. -/
-def eventBumps {σ : Signature} {Q A : Type} (port : Db.Port σ (Q ⊕ Req) (A ⊕ Ans W)) : Event σ → Nat
-  | .output out => match port.call out with
+/-- Upper bound on lease increments contributed by one trace item of a run. -/
+def eventBumps {In Out Q A : Type} (port : Db.Port In Out (Q ⊕ Req) (A ⊕ Ans W)) : Out ⊕ In → Nat
+  | .inl out => match port.call out with
     | some c => reqBumps c.request
     | none => 0
-  | _ => 0
+  | .inr _ => 0
 
-/-- Total lease increments budgeted by all store calls sent in `events`. -/
-def totalBumps {σ : Signature} {Q A : Type} (port : Db.Port σ (Q ⊕ Req) (A ⊕ Ans W))
-    (events : List (Event σ)) : Nat :=
-  (events.map (eventBumps port)).sum
+/-- Total lease increments budgeted by all store calls sent in `tr`. -/
+def totalBumps {In Out Q A : Type} (port : Db.Port In Out (Q ⊕ Req) (A ⊕ Ans W))
+    (tr : List (Out ⊕ In)) : Nat :=
+  (tr.map (eventBumps port)).sum
 
-/-- The `(job.id, lease)` pairs delivered by committed claim replies in `events`. -/
-def claimedReplies {σ : Signature} {Q A : Type} (port : Db.Port σ (Q ⊕ Req) (A ⊕ Ans W))
-    (events : List (Event σ)) : List (Int64 × Int64) :=
-  events.filterMap fun
-    | .input x => match port.replied x with
+/-- The `(job.id, lease)` pairs delivered by committed claim replies in `tr`. -/
+def claimedReplies {In Out Q A : Type} (port : Db.Port In Out (Q ⊕ Req) (A ⊕ Ans W))
+    (tr : List (Out ⊕ In)) : List (Int64 × Int64) :=
+  tr.filterMap fun
+    | .inr x => match port.replied x with
       | some ⟨_, .committed (.inr (.claimed (some j)))⟩ => some (j.id, j.lease)
       | _ => none
-    | _ => none
+    | .inl _ => none
 
 /-- The `(job.id, lease)` pairs of committed claims waiting to be answered in `World.done`. -/
 def doneClaims {A : Type} (done : List (Nat × (A ⊕ Ans W))) : List (Int64 × Int64) :=
@@ -1597,25 +1597,25 @@ private theorem doneClaims_sub_erase {A : Type} [BEq (Nat × (A ⊕ Ans W))]
 room for all calls still pending or lost, no duplicate `(job.id, lease)` across delivered and
 in-flight committed claims, and every such `(job.id, lease)` is bounded by the job's current
 lease in `w.db`. -/
-private def ClaimsWorld {σ : Signature} {Q A : Type} (q : Queue W)
-    (port : Db.Port σ (Q ⊕ Req) (A ⊕ Ans W)) (M₀ : Nat) (events : List (Event σ))
+private def ClaimsWorld {In Out Q A : Type} (q : Queue W)
+    (port : Db.Port In Out (Q ⊕ Req) (A ⊕ Ans W)) (M₀ : Nat) (tr : List (Out ⊕ In))
     (w : Db.World (Q ⊕ Req) (A ⊕ Ans W)) : Prop :=
   q.Functional w.db ∧ q.KeyUnique w.db ∧
-  (worldBudget w ≤ M₀ + totalBumps port events ∧
-    ∀ j ∈ q.jobs w.db, 0 ≤ j.lease.toInt ∧ j.lease.toInt + worldBudget w ≤ M₀ + totalBumps port events) ∧
-  (claimedReplies port events ++ doneClaims w.done).Nodup ∧
-  ∀ p ∈ claimedReplies port events ++ doneClaims w.done,
+  (worldBudget w ≤ M₀ + totalBumps port tr ∧
+    ∀ j ∈ q.jobs w.db, 0 ≤ j.lease.toInt ∧ j.lease.toInt + worldBudget w ≤ M₀ + totalBumps port tr) ∧
+  (claimedReplies port tr ++ doneClaims w.done).Nodup ∧
+  ∀ p ∈ claimedReplies port tr ++ doneClaims w.done,
     ∃ j ∈ q.jobs w.db, j.id = p.1 ∧ p.2.toInt ≤ j.lease.toInt
 
-private theorem claimsWorld_effects {σ : Signature} {Q A : Type} [DecidableEq Q] [DecidableEq A]
+private theorem claimsWorld_effects {In Out Q A : Type} [DecidableEq Q] [DecidableEq A]
     [DecidableEq W] {app : Handler Q A}
     (happ : ∀ c x, (app.txnAt c x).All (q.Adds fun j => j.lease = 0))
-    (cfg : Config) (port : Db.Port σ (Q ⊕ Req) (A ⊕ Ans W))
-    {ctxs : Call (Q ⊕ Req) → List (Handler.Ctx app.ids)} {M₀ : Nat} {events : List (Event σ)}
-    (hfit : M₀ + totalBumps port events < 2 ^ 63)
-    {w w' : Db.World (Q ⊕ Req) (A ⊕ Ans W)} (hw : ClaimsWorld q port M₀ events w)
+    (cfg : Config) (port : Db.Port In Out (Q ⊕ Req) (A ⊕ Ans W))
+    {ctxs : Call (Q ⊕ Req) → List (Handler.Ctx app.ids)} {M₀ : Nat} {tr : List (Out ⊕ In)}
+    (hfit : M₀ + totalBumps port tr < 2 ^ 63)
+    {w w' : Db.World (Q ⊕ Req) (A ⊕ Ans W)} (hw : ClaimsWorld q port M₀ tr w)
     (heff : w' ∈ w.effects (beside app (q.handler cfg)) ctxs) :
-    ClaimsWorld q port M₀ events w' := by
+    ClaimsWorld q port M₀ tr w' := by
   obtain ⟨hF, hU, ⟨hwb_le, hB⟩, hnd, hle⟩ := hw
   have hkeeps : ∀ c x, q.Keeps (app.txnAt c x) := fun c x => keeps_of_adds (happ c x)
   have honTable : ∀ c x, (app.txnAt c x).All q.OnTable := fun c x => onTable_of_adds (happ c x)
@@ -1630,9 +1630,9 @@ private theorem claimsWorld_effects {σ : Signature} {Q A : Type} [DecidableEq Q
       (hbudget : reqBumps c.request ≤ worldBudget w),
       ((beside app (q.handler cfg)).txnAt x c.request).run w.db = .ok (a, db') →
       q.Functional db' ∧ q.KeyUnique db' ∧
-      (worldBudget w - reqBumps c.request ≤ M₀ + totalBumps port events ∧
+      (worldBudget w - reqBumps c.request ≤ M₀ + totalBumps port tr ∧
         ∀ j ∈ q.jobs db', 0 ≤ j.lease.toInt ∧
-          j.lease.toInt + ↑(worldBudget w - reqBumps c.request) ≤ M₀ + totalBumps port events) ∧
+          j.lease.toInt + ↑(worldBudget w - reqBumps c.request) ≤ M₀ + totalBumps port tr) ∧
       q.LeaseMono w.db db' ∧
       (∀ j', a = .inr (.claimed (some j')) →
         (∃ j ∈ q.jobs w.db, j.id = j'.id ∧ j'.lease.toInt = j.lease.toInt + 1) ∧
@@ -1640,10 +1640,10 @@ private theorem claimsWorld_effects {σ : Signature} {Q A : Type} [DecidableEq Q
     intro c x a db' hbudget hrun
     have hF' := (keeps_beside hkeeps cfg x c.request w.db a db' hF hrun).1
     have hU' := hPkey x c.request w.db a db' hU hrun
-    have hBw : q.LeaseBound (M₀ + totalBumps port events - worldBudget w) w.db := fun j hj => by
+    have hBw : q.LeaseBound (M₀ + totalBumps port tr - worldBudget w) w.db := fun j hj => by
       have ⟨h1, h2⟩ := hB j hj
       exact ⟨h1, by omega⟩
-    have hfit_req : (M₀ + totalBumps port events - worldBudget w) + reqBumps c.request < 2 ^ 63 := by
+    have hfit_req : (M₀ + totalBumps port tr - worldBudget w) + reqBumps c.request < 2 ^ 63 := by
       omega
     cases hreq : c.request with
     | inl qx =>
@@ -1766,15 +1766,15 @@ private theorem claimsWorld_effects {σ : Signature} {Q A : Type} [DecidableEq Q
     obtain ⟨j₁, hj₁, hid₁, hle₁⟩ := hM j hj
     exact ⟨j₁, hj₁, hid₁.trans hid, Int.le_trans hle₀ hle₁⟩
 
-private theorem claimsWorld_expand {σ : Signature} {Q A : Type} [DecidableEq Q] [DecidableEq A]
+private theorem claimsWorld_expand {In Out Q A : Type} [DecidableEq Q] [DecidableEq A]
     [DecidableEq W] {app : Handler Q A}
     (happ : ∀ c x, (app.txnAt c x).All (q.Adds fun j => j.lease = 0))
-    (cfg : Config) (port : Db.Port σ (Q ⊕ Req) (A ⊕ Ans W))
-    {ctxs : Call (Q ⊕ Req) → List (Handler.Ctx app.ids)} {M₀ : Nat} {events : List (Event σ)}
-    (hfit : M₀ + totalBumps port events < 2 ^ 63) :
+    (cfg : Config) (port : Db.Port In Out (Q ⊕ Req) (A ⊕ Ans W))
+    {ctxs : Call (Q ⊕ Req) → List (Handler.Ctx app.ids)} {M₀ : Nat} {tr : List (Out ⊕ In)}
+    (hfit : M₀ + totalBumps port tr < 2 ^ 63) :
     ∀ (fuel : Nat) (w : Db.World (Q ⊕ Req) (A ⊕ Ans W)),
-      ClaimsWorld q port M₀ events w →
-      ∀ w' ∈ w.expand (beside app (q.handler cfg)) ctxs fuel, ClaimsWorld q port M₀ events w'
+      ClaimsWorld q port M₀ tr w →
+      ∀ w' ∈ w.expand (beside app (q.handler cfg)) ctxs fuel, ClaimsWorld q port M₀ tr w'
   | 0, w, hw, w', hw' => by
     simp only [Db.World.expand, List.mem_singleton] at hw'
     exact hw' ▸ hw
@@ -1785,18 +1785,18 @@ private theorem claimsWorld_expand {σ : Signature} {Q A : Type} [DecidableEq Q]
     · exact claimsWorld_expand happ cfg port hfit fuel v
         (claimsWorld_effects happ cfg port hfit hw hv) w' hw'
 
-private theorem claimsWorld_answer {σ : Signature} {Q A : Type} [DecidableEq Q] [DecidableEq A]
-    [DecidableEq W] (port : Db.Port σ (Q ⊕ Req) (A ⊕ Ans W)) {M₀ : Nat} {events : List (Event σ)}
-    {x : σ.In} {r : Db.Reply (A ⊕ Ans W)} (hrep : port.replied x = some r)
-    {w w' : Db.World (Q ⊕ Req) (A ⊕ Ans W)} (hw : ClaimsWorld q port M₀ events w)
-    (hans : w' ∈ w.answer r) : ClaimsWorld q port M₀ (events ++ [.input x]) w' := by
+private theorem claimsWorld_answer {In Out Q A : Type} [DecidableEq Q] [DecidableEq A]
+    [DecidableEq W] (port : Db.Port In Out (Q ⊕ Req) (A ⊕ Ans W)) {M₀ : Nat} {tr : List (Out ⊕ In)}
+    {x : In} {r : Db.Reply (A ⊕ Ans W)} (hrep : port.replied x = some r)
+    {w w' : Db.World (Q ⊕ Req) (A ⊕ Ans W)} (hw : ClaimsWorld q port M₀ tr w)
+    (hans : w' ∈ w.answer r) : ClaimsWorld q port M₀ (tr ++ [.inr x]) w' := by
   letI : BEq (A ⊕ Ans W) := instBEqOfDecidableEq
   obtain ⟨hF, hU, hB, hnd, hle⟩ := hw
   rcases r with ⟨rid, rres⟩
-  have hbumps : totalBumps port (events ++ [.input x]) = totalBumps port events := by
+  have hbumps : totalBumps port (tr ++ [.inr x]) = totalBumps port tr := by
     simp [totalBumps, eventBumps]
   have hreplies_other : (∀ j, rres ≠ .committed (.inr (.claimed (some j)))) →
-      claimedReplies port (events ++ [.input x]) = claimedReplies port events := by
+      claimedReplies port (tr ++ [.inr x]) = claimedReplies port tr := by
     intro hne
     simp only [claimedReplies, List.filterMap_append, List.filterMap_cons, List.filterMap_nil, hrep]
     cases rres with
@@ -1859,13 +1859,13 @@ private theorem claimsWorld_answer {σ : Signature} {Q A : Type} [DecidableEq Q]
               · exact hle p (List.mem_append_left _ hp)
               · exact hle p (List.mem_append_right _ (hsub p hp))
           | some j =>
-            have hcr : claimedReplies port (events ++ [.input x]) =
-                claimedReplies port events ++ [(j.id, j.lease)] := by
+            have hcr : claimedReplies port (tr ++ [.inr x]) =
+                claimedReplies port tr ++ [(j.id, j.lease)] := by
               simp [claimedReplies, hrep]
             obtain ⟨l₁, l₂, hdone, herase⟩ := erase_split hmem
-            have hperm : (claimedReplies port (events ++ [.input x]) ++
+            have hperm : (claimedReplies port (tr ++ [.inr x]) ++
                 doneClaims (w.done.erase (rid, .inr (.claimed (some j))))).Perm
-                (claimedReplies port events ++ doneClaims w.done) := by
+                (claimedReplies port tr ++ doneClaims w.done) := by
               rw [hcr, herase, hdone]
               simp only [doneClaims, List.filterMap_append, List.filterMap_cons, List.append_assoc,
                 List.cons_append, List.nil_append]
@@ -1939,15 +1939,15 @@ with `lease = 0`, below `2 ^ 63` total lease increments, no two committed claim 
 same `(job.id, lease)`. -/
 theorem claims_nodup [DecidableEq W] {Q A : Type} [DecidableEq Q] [DecidableEq A]
     {app : Handler Q A} (happ : ∀ c x, (app.txnAt c x).All (q.Adds fun j => j.lease = 0))
-    (cfg : Config) {σ : Signature} (dbcfg : Db.Config)
-    (port : Db.Port σ (Q ⊕ Req) (A ⊕ Ans W)) {start : Db} (hF : q.Functional start)
+    (cfg : Config) {In Out : Type} (dbcfg : Db.Config)
+    (port : Db.Port In Out (Q ⊕ Req) (A ⊕ Ans W)) {start : Db} (hF : q.Functional start)
     (hU : q.KeyUnique start) {M₀ : Nat}
     (hlease : ∀ j ∈ q.jobs start, 0 ≤ j.lease.toInt ∧ j.lease.toInt ≤ M₀)
-    {ctxs : Call (Q ⊕ Req) → List (Handler.Ctx app.ids)} {events : List (Event σ)}
-    (hfit : M₀ + totalBumps port events < 2 ^ 63)
+    {ctxs : Call (Q ⊕ Req) → List (Handler.Ctx app.ids)} {tr : List (Out ⊕ In)}
+    (hfit : M₀ + totalBumps port tr < 2 ^ 63)
     {s : Db.State (Q ⊕ Req) (A ⊕ Ans W)}
-    (hrun : (Db.outside dbcfg (beside app (q.handler cfg)) start port ctxs).after events = some s) :
-    (claimedReplies port events).Nodup := by
+    (hrun : (Db.outside dbcfg (beside app (q.handler cfg)) start port ctxs).after tr = some s) :
+    (claimedReplies port tr).Nodup := by
   have hall := (Db.outside dbcfg (beside app (q.handler cfg)) start port ctxs).after_induction
     (P := fun evs st => M₀ + totalBumps port evs < 2 ^ 63 →
       ∀ w ∈ st.worlds, ∀ w' ∈ w.expand (beside app (q.handler cfg)) ctxs w.fuel,
@@ -1961,22 +1961,14 @@ theorem claims_nodup [DecidableEq W] {Q A : Type} [DecidableEq Q] [DecidableEq A
       have ⟨h1, h2⟩ := hlease j hj
       simp only [worldBudget, totalBumps, List.map_nil, List.sum_nil, Nat.add_zero]
       exact ⟨h1, by omega⟩)
-    (fun evs st ev st' ih hsee hfit' => by
+    (fun evs st item st' ih hsee hfit' => by
       have hfit_prev : M₀ + totalBumps port evs < 2 ^ 63 := by
         simp only [totalBumps, List.map_append, List.sum_append] at hfit' ⊢
         omega
       have ih := ih hfit_prev
-      have hsilent : ∀ (hcr : claimedReplies port (evs ++ [ev]) = claimedReplies port evs)
-          (htb : totalBumps port (evs ++ [ev]) = totalBumps port evs) (hst : st' = st),
-          ∀ w ∈ st'.worlds, ∀ w' ∈ w.expand (beside app (q.handler cfg)) ctxs w.fuel,
-            ClaimsWorld q port M₀ (evs ++ [ev]) w' := by
-        intro hcr htb hst w hw w' hw'
-        subst hst
-        obtain ⟨hFw, hUw, hBw, hndw, hlew⟩ := ih w hw w' hw'
-        exact ⟨hFw, hUw, by simpa only [htb] using hBw, by rwa [hcr], by rwa [hcr]⟩
-      cases ev with
-      | input x =>
-        simp only [Outside.see, Db.outside, Option.bind_eq_some_iff] at hsee
+      cases item with
+      | inr x =>
+        simp only [Model.Outside.see, Db.outside, Option.bind_eq_some_iff] at hsee
         obtain ⟨r, hrep, hallow⟩ := hsee
         simp only [Db.State.allow] at hallow
         split at hallow
@@ -1989,21 +1981,21 @@ theorem claims_nodup [DecidableEq W] {Q A : Type} [DecidableEq Q] [DecidableEq A
           obtain ⟨v, hv, u, hu, hans⟩ := hw
           exact claimsWorld_expand happ cfg port hfit' _ w
             (claimsWorld_answer port hrep (ih v hv u hu) hans) w' hw'
-      | output out =>
-        simp only [Outside.see, Db.outside, Option.some.injEq] at hsee
+      | inl out =>
+        simp only [Model.Outside.see, Db.outside, Option.some.injEq] at hsee
         subst hsee
-        have hcr : claimedReplies port (evs ++ [.output out]) = claimedReplies port evs := by
+        have hcr : claimedReplies port (evs ++ [.inl out]) = claimedReplies port evs := by
           simp [claimedReplies]
         cases hcall : port.call out with
         | none =>
-          have htb : totalBumps port (evs ++ [.output out]) = totalBumps port evs := by
+          have htb : totalBumps port (evs ++ [.inl out]) = totalBumps port evs := by
             simp [totalBumps, eventBumps, hcall]
           intro w hw w' hw'
           obtain ⟨hFw, hUw, hBw, hndw, hlew⟩ := ih w hw w' hw'
           exact ⟨hFw, hUw, by simpa only [htb] using hBw, by rwa [hcr], by rwa [hcr]⟩
         | some c =>
           simp only [Db.State.observe]
-          have htb : totalBumps port (evs ++ [.output out]) =
+          have htb : totalBumps port (evs ++ [.inl out]) =
               totalBumps port evs + reqBumps c.request := by
             simp [totalBumps, eventBumps, hcall]
           intro w hw w' hw'
@@ -2025,10 +2017,7 @@ theorem claims_nodup [DecidableEq W] {Q A : Type} [DecidableEq Q] [DecidableEq A
             · have h1 := hBv.1; simp only [worldBudget, htb] at h1 ⊢; omega
             · have ⟨h1, h2⟩ := hBv.2 j hj
               simp only [worldBudget, htb] at h2 ⊢
-              exact ⟨h1, by omega⟩
-      | deliver _ | duplicate _ | drop _ | timeout _ _ | start _ | crash _ | restart | tick _ =>
-        simp only [Outside.see, Option.some.injEq] at hsee
-        exact hsilent (by simp [claimedReplies]) (by simp [totalBumps, eventBumps]) hsee.symm)
+              exact ⟨h1, by omega⟩)
     hrun hfit
   obtain ⟨w, hw⟩ := List.exists_mem_of_ne_nil _ (Db.worlds_ne_nil dbcfg port hrun)
   have hcw := hall w hw w (expand_self w _)

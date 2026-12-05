@@ -54,7 +54,7 @@ def searches : List Find.Search :=
 def main (args : List String) : IO UInt32 := do
   if let some find := Find.command args searches then return ← find
   let json := Testing.wantsJson args
-  let results : List (String × Check.Report W (Event (Relay.sig Ask Response))) :=
+  let results : List (String × Check.Report W (Lanes.Model.Process.Event RIn ROut)) :=
     [ ("posts, a follow, a timeline after a delete, a delete by another", check social socialClaims),
       ("a bot's token, a post retried with its seq, an older seq, the window full, a seq reused",
         check bots botClaims),
@@ -63,15 +63,16 @@ def main (args : List String) : IO UInt32 := do
       ("a log-in checked against a hash stored again since", check stale staleClaims),
       ("a post retried with its seq, answers lost and the process restarting",
         check lost lostClaims (losses := true) (restarts := 1)) ]
+  let showW : W → String := fun _ => ""
   let checks := results.map fun (name, r) =>
-    Testing.Result.check s!"rookery beside the store's model: {name}" r r.renderSystem
+    Testing.Result.check s!"rookery beside the store's model: {name}" r (r.renderModel showW reprStr)
   let dst := dstCheck 120
   let dstResult := Testing.Result.ofBool .check
     "rookery (DST): combined social, bot retries, network faults, lost answers, and restarts"
-    dst.ok (if dst.ok then "" else dst.renderSystem)
+    dst.ok (if dst.ok then "" else dst.renderModel showW reprStr)
   unless json do
-    for (name, r) in results do IO.println s!"== {name}\n{r.renderSystem}"
-    IO.println s!"== combined (DST)\n{dst.renderSystem}"
+    for (name, r) in results do IO.println s!"== {name}\n{r.renderModel showW reprStr}"
+    IO.println s!"== combined (DST)\n{dst.renderModel showW reprStr}"
   Testing.report args (checks ++ [dstResult] ++ searches.map (·.result)
     ++ [← Testing.build "the proofs and their axiom gate" ["Proofs.Axioms"]]
     ++ Testing.Result.tests RouterTests.tests ++ Testing.Result.tests (← live))

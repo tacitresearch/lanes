@@ -16,117 +16,103 @@ replica or a failover does, breaks that too, and the checker finds it.
 
 namespace LanesTests.Cache
 
-open Lanes
+open Lanes Lanes.Model
 
 abbrev Request := Lanes.Cache.Request Unit Nat
 
 abbrev Answer := Lanes.Cache.Answer Nat
 
-lanes_data inductive Id where
-  | reader (i : Fin 2)
-  | writer
-  | db
-  deriving DecidableEq, Repr, Hashable, Enum
-
-inductive DbMsg where
-  | read (who : Fin 2)
-  | write (value : Nat)
-  deriving DecidableEq, Repr, Hashable
-
-inductive ClientMsg where
-  | start
-  | cache (reply : Rpc.Reply Answer)
-  /-- The store's value, to a reader; that the write is done, to the writer. -/
-  | value (v : Nat)
-  deriving DecidableEq, Repr, Hashable
-
-abbrev Msg : Id → Type
-  | .db => DbMsg
-  | _ => ClientMsg
-
-instance : ∀ i, DecidableEq (Msg i)
-  | .db => inferInstance
-  | .reader _ | .writer => inferInstance
-
 inductive In where
   | read (i : Fin 2)
   | update
   | reply (call : Nat) (reply : Rpc.Reply Answer)
+  | dbReadDone (who : Fin 2) (value : Nat)
+  | dbWriteDone
   deriving DecidableEq, Repr, Hashable
 
 inductive Out where
   | cache (c : Rpc.Call Request)
+  | dbRead (who : Fin 2)
+  | dbWrite (value : Nat)
   | result (i : Fin 2) (v : Nat)
   | updated
   deriving DecidableEq, Repr, Hashable
 
-abbrev sig : Signature where
-  Id := Id
-  Msg := Msg
-  In := In
-  Out := Out
+abbrev TraceItem := Out ⊕ In
 
-instance : sig.Inspect where
-  reprMsg | .db => inferInstance | .reader _ | .writer => inferInstance
-  hashMsg | .db => inferInstance | .reader _ | .writer => inferInstance
+def ask (id : Nat) (request : Request) : Out := .cache ⟨id, 1000, request⟩
 
-def ask (id : Nat) (request : Request) : Effect sig i := .emit (.cache ⟨id, 1000, request⟩)
+/-- Per-reader lease token (`Fin 2 → Option Nat`, stored as a pair). -/
+structure Tokens where
+  r0 : Option Nat := none
+  r1 : Option Nat := none
+  deriving DecidableEq, Repr, Hashable
+
+def Tokens.get (t : Tokens) : Fin 2 → Option Nat
+  | ⟨0, _⟩ => t.r0
+  | ⟨1, _⟩ => t.r1
+
+def Tokens.set (t : Tokens) (i : Fin 2) (v : Option Nat) : Tokens :=
+  match i with
+  | ⟨0, _⟩ => { t with r0 := v }
+  | ⟨1, _⟩ => { t with r1 := v }
 
 /-- `lease` off seeds the bug: on a miss the reader sets the key to what it read. -/
-def reader (lease : Bool) (i : Fin 2) : sig.Machine (.reader i) (Option Nat) where
-  init := none
-  step token
-    | .start => (token, [ask (10 * i.val) (if lease then .lease () else .get ())])
-    | .cache (.answer (.hit v)) => (token, [.emit (.result i v)])
-    | .cache (.answer (.miss t)) => (t, [.send .db (.read i)])
-    | .cache _ => (token, [])
-    | .value v =>
-      (token, .emit (.result i v) ::
-        if lease then token.toList.map fun t => ask (10 * i.val + 1) (.fill () t v)
-        else [ask (10 * i.val + 1) (.set () v)])
-  recover token := (token, [])
-
-def writer : sig.Machine .writer Unit where
-  init := ()
-  step _
-    | .start => ((), [.send .db (.write 1)])
-    | .value _ => ((), [ask 20 (.delete ())])
-    | .cache (.answer .deleted) => ((), [.emit .updated])
-    | .cache _ => ((), [])
-  recover _ := ((), [])
-
-def db : sig.Machine .db Nat where
-  init := 0
-  step value
-    | .read who => (value, [.send (.reader who) (.value value)])
-    | .write v => (v, [.send .writer (.value v)])
-  recover value := (value, [])
-
-abbrev system (lease : Bool) : System sig where
-  State
-    | .reader _ => Option Nat
-    | .writer => Unit
-    | .db => Nat
-  machine
-    | .reader i => reader lease i
-    | .writer => writer
-    | .db => db
-  accept
-    | .read i => ⟨.reader i, .start⟩
-    | .update => ⟨.writer, .start⟩
+def proc (lease : Bool) : Process Tokens In Out where
+  init := {}
+  step t
+    | .read i => (t, [ask (10 * i.val) (if lease then .lease () else .get ())])
+    | .update => (t, [.dbWrite 1])
     | .reply call r =>
-      if call < 10 then ⟨.reader 0, .cache r⟩
-      else if call < 20 then ⟨.reader 1, .cache r⟩
-      else ⟨.writer, .cache r⟩
+      if call < 10 then
+        match r with
+        | .answer (.hit v) => (t, [.result 0 v])
+        | .answer (.miss tok) => (t.set 0 tok, [.dbRead 0])
+        | _ => (t, [])
+      else if call < 20 then
+        match r with
+        | .answer (.hit v) => (t, [.result 1 v])
+        | .answer (.miss tok) => (t.set 1 tok, [.dbRead 1])
+        | _ => (t, [])
+      else
+        match r with
+        | .answer .deleted => (t, [.updated])
+        | _ => (t, [])
+    | .dbReadDone who v =>
+      let tok := t.get who
+      (t, .result who v ::
+        if lease then tok.toList.map fun tk => ask (10 * who.val + 1) (.fill () tk v)
+        else [ask (10 * who.val + 1) (.set () v)])
+    | .dbWriteDone => (t, [ask 20 (.delete ())])
+  recover t := (t, [])
 
-instance (lease : Bool) : (system lease).Inspect where
-  beqState | .reader _ => inferInstance | .writer => inferInstance | .db => inferInstance
-  reprState | .reader _ => inferInstance | .writer => inferInstance | .db => inferInstance
-  hashState | .reader _ => inferInstance | .writer => inferInstance | .db => inferInstance
-
-def port : Rpc.Port sig Request Answer Unit where
+def port : Rpc.Port In Out Request Answer Unit where
   called | .cache c => some c | _ => none
   replied | .reply id r => some (id, r) | _ => none
+
+/-- Async backing store modeled as an `Outside`: reads and writes may interleave arbitrarily. -/
+structure DbState where
+  value : Nat := 0
+  pendingReads : List (Fin 2) := []
+  pendingWrites : List Nat := []
+  deriving DecidableEq, Repr, Hashable
+
+def dbOutside : Outside In Out DbState where
+  init := {}
+  allow d
+    | .dbReadDone who v =>
+      if who ∈ d.pendingReads && v == d.value then
+        some { d with pendingReads := d.pendingReads.erase who }
+      else none
+    | .dbWriteDone =>
+      match d.pendingWrites with
+      | v :: rest => some { d with value := v, pendingWrites := rest }
+      | [] => none
+    | _ => none
+  observe d
+    | .dbRead who => { d with pendingReads := d.pendingReads ++ [who] }
+    | .dbWrite v => { d with pendingWrites := d.pendingWrites ++ [v] }
+    | _ => d
 
 /-- Who has been asked to read, whether the update was asked for and has been done, the reads
 begun after it was done, and whether one of those gave the old value. -/
@@ -139,13 +125,13 @@ structure Clients where
   stale : Bool := false
   deriving DecidableEq, Repr, Hashable
 
-def clients : Outside sig Clients where
+def clients : Outside In Out Clients where
   init := {}
   allow d
     | .read i => if i ∈ d.asked then none
       else some { d with asked := i :: d.asked, late := if d.updated then i :: d.late else d.late }
     | .update => if d.updating then none else some { d with updating := true }
-    | .reply .. => none
+    | _ => none
   observe d
     | .updated => { d with updated := true }
     | .result i v =>
@@ -155,7 +141,9 @@ def clients : Outside sig Clients where
 abbrev Model := Rpc.State (Lanes.Cache.State Unit Nat)
 
 def world (stale : Bool) :=
-  clients.both (Rpc.outside port (Lanes.Cache.server { stale })) fun x => !(x matches .reply ..)
+  (clients.combine dbOutside fun x => x matches .read _ | .update).combine
+    (Rpc.outside port (Lanes.Cache.server { stale }))
+    fun x => !(x matches .reply ..)
 
 def answers (granted : List Nat) : Request → List Answer
   | .get _ => [.hit 0, .hit 1, .miss none]
@@ -164,27 +152,30 @@ def answers (granted : List Nat) : Request → List Answer
   | .fill .. => [.stored, .refused]
   | .delete _ => [.deleted]
 
-def samples (d : Clients × Model) : List In :=
-  [.read 0, .read 1, .update] ++ d.2.server.core.open_.flatMap fun p =>
-    (answers d.2.server.core.granted p.request).map (.reply p.call ∘ .answer)
+def samples (d : (Clients × DbState) × Model) : List In :=
+  [.read 0, .read 1, .update]
+    ++ d.1.2.pendingReads.map (fun who => .dbReadDone who d.1.2.value)
+    ++ (if d.1.2.pendingWrites.isEmpty then [] else [.dbWriteDone])
+    ++ d.2.server.core.open_.flatMap fun p =>
+      (answers d.2.server.core.granted p.request).map (.reply p.call ∘ .answer)
 
 def check (lease stale : Bool) :=
-  Check.system (system lease) { driver := (world stale).driver samples }
-    [ .always "a read begun after the update gives the new value" fun w => !w.driver.1.stale,
-      .sometimes "a read begun after the update is answered" (·.driver.1.lateAnswered) ]
+  let fcfg : Process.FaultConfig := { mayCrash := false, mayReorder := true }
+  Check.search ((proc lease).withOutsideModel (world stale) fcfg samples)
+    [ .always "a read begun after the update gives the new value" fun w => !w.2.1.1.stale,
+      .sometimes "a read begun after the update is answered" (·.2.1.1.lateAnswered) ]
 
 def steps {S L : Type} : Option (Check.Failure S L) → Nat
   | some (.violated _ t) => t.steps.length
   | _ => 0
 
-def call (id : Nat) (r : Request) : Lanes.Event sig := .output (.cache ⟨id, 1000, r⟩)
+def call (id : Nat) (r : Request) : TraceItem := .inl (.cache ⟨id, 1000, r⟩)
 
-def answer (id : Nat) (a : Answer) : Lanes.Event sig := .input (.reply id (.answer a))
+def answer (id : Nat) (a : Answer) : TraceItem := .inr (.reply id (.answer a))
 
 def model (stale : Bool := false) := Rpc.outside port (Lanes.Cache.server { stale })
 
-/-- The model checks, run by `lanesCheck`: the fixed one explores about a hundred thousand
-states. -/
+/-- The model checks, run by `lanesCheck`. -/
 def checks : IO (List (String × Bool)) := do
   let buggy := check false false
   let fixed := check true false
@@ -226,7 +217,7 @@ def tests : List (String × Bool) :=
       (get s.init (.miss none)).any (·.core.open_.isEmpty)
         && (stored.bind (get · (.hit 3))).any (·.core.open_.isEmpty)),
     ("cache model: a write whose answer was lost may land later",
-      (model).allows [call 0 (.set () 3), .input (.reply 0 .unknown), call 1 (.get ()),
+      (model).allows [call 0 (.set () 3), .inr (.reply 0 .unknown), call 1 (.get ()),
         answer 1 (.hit 3)]),
     ("cache model: a fill after a delete of its key is refused, and one before it is overwritten",
       !(model).allows [call 0 (.lease ()), answer 0 (.miss (some 5)), call 1 (.delete ()),

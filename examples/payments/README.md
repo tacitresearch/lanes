@@ -87,7 +87,7 @@ not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER
 - Proved (`Proofs/Charged.lean`): an order in every database
   the store may hold has its charge attempted at Stripe under the order's id, or given up
   (`Shop.charged_at_least_once`), from the proved contract of jobs
-  (`Lanes/Semantics/JobContract.lean`, `Lanes.Db.Jobs.Contract.worker_atLeastOnce`). An order is
+  (`Lanes/Db/JobsContract.lean`, `Lanes.Db.Jobs.Contract.worker_atLeastOnce`). An order is
   placed with the charge of its id or not at all (`Shop.charged_preserves`).
 - Checked (`Tests/Main.lean`, with fake Stripe in `Tests/Fakes/Stripe.lean`): beside the store's model and the payment model, no order is charged
   twice, an order paid has a payment that succeeded, and an order is paid. A charge is failed

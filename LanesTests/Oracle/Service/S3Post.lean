@@ -36,13 +36,9 @@ inductive In where
   | reply (id : Nat) (answer : Rpc.Reply Ans)
   deriving DecidableEq, Repr, Hashable
 
-abbrev sig : Signature where
-  Id := Unit
-  Msg _ := In
-  In := In
-  Out := Rpc.Call Req
+abbrev TraceItem := Rpc.Call Req ⊕ In
 
-def port : Rpc.Port sig Req Ans Empty where
+def port : Rpc.Port In (Rpc.Call Req) Req Ans Empty where
   called c := some c
   replied | .reply id r => some (id, r)
 
@@ -131,17 +127,17 @@ def judge (u : Upload) : String × Bool :=
 
 /-! ## The record -/
 
-def readEvent (j : Json) : Option (Event sig) :=
+def readEvent (j : Json) : Option TraceItem :=
   match readUpload j, nat? j "call", nat? j "reply" with
-  | some u, _, _ => some (.output ⟨u.call, 0, .granted u.key u.file⟩)
+  | some u, _, _ => some (.inl ⟨u.call, 0, .granted u.key u.file⟩)
   | none, some id, _ => do
     let op ← readOp (← (j.getObjVal? "request").toOption)
-    return .output ⟨id, ← nat? j "deadline_ms", ← op.modelled⟩
+    return .inl ⟨id, ← nat? j "deadline_ms", ← op.modelled⟩
   | none, none, some id => do
     let r ← readAnswer (← (j.getObjVal? "answer").toOption)
     match r with
-    | .unknown => return .input (.reply id .unknown)
-    | .answer a => return .input (.reply id (.answer (← a.modelled)))
+    | .unknown => return .inr (.reply id .unknown)
+    | .answer a => return .inr (.reply id (.answer (← a.modelled)))
   | none, none, none => none
 
 def checks (lines : List Json) : List (String × Bool) :=
@@ -152,8 +148,8 @@ def checks (lines : List Json) : List (String × Bool) :=
     :: uploads.map judge
     ++ [("s3 post on moto: the run is one the object store's model allows", model.allows events),
       ("s3 post on moto: and not with a read of an object no form sent",
-        !model.allows (events ++ [.output ⟨1000000, 0, .get "up/within.txt"⟩,
-          .input (.reply 1000000 (.answer (.found "never sent".toUTF8)))]))]
+        !model.allows (events ++ [.inl ⟨1000000, 0, .get "up/within.txt"⟩,
+          .inr (.reply 1000000 (.answer (.found "never sent".toUTF8)))]))]
 
 /-! ## Against moto -/
 

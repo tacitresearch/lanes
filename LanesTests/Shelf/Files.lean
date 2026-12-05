@@ -9,8 +9,8 @@ import Lanes
 
 The tables, the transactions, and which requests only read. Members put files on a shared shelf
 and take their own off.
-This file is logic only: no IO, and no theorems. The system is the library's
-relay (`Db.Relay.system Request Answer`).
+This file is logic only: no IO, and no theorems. The model check runs beside
+`Db.checkProcess Request Answer`.
 -/
 
 namespace Shelf

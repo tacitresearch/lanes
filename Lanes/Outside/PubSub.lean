@@ -109,9 +109,9 @@ theorem find_mem {d : State C M} {m : Message C M} {s : Sent C M} (h : d.find m 
   exact ⟨List.mem_reverse.mp hmem, hp.1⟩
 
 /-- A message is told only if a publish sent it, in every run the model allows. -/
-theorem delivered_sent {σ : Signature} (port : Rpc.Port σ (Message C M) Nat (Event C M))
-    {events : List (Lanes.Event σ)} {d : Rpc.State (State C M)}
-    (h : (Rpc.outside port server).after events = some d) :
+theorem delivered_sent {In Out : Type} (port : Rpc.Port In Out (Message C M) Nat (Event C M))
+    {tr : List (Out ⊕ In)} {d : Rpc.State (State C M)}
+    (h : (Rpc.outside port server).after tr = some d) :
     ∀ m ∈ d.server.delivered, ∃ s ∈ d.server.sent, s.message = m := by
   refine Rpc.server_invariant port _ (fun _ => True)
     (fun d => ∀ m ∈ d.delivered, ∃ s ∈ d.sent, s.message = m)

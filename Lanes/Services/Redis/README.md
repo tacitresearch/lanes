@@ -18,9 +18,9 @@ Status: **checked: model plus oracle**, for Redis 6 and later and for Valkey.
   `EXPIRE` and `PEXPIRE`, `MGET`, `PUBLISH`, `PING`, and `countWindow`, a Lua script that counts a
   key up and gives it a time to live when it was not there, for rate limits. `Request.answer`
   names every shape of reply.
-- **Pool and adapter**: `IO/Pool.lean`, on `Lanes/Lib/Pool.lean`'s policy, which sends only
-  `Request`s; `Pool.handler` runs each `Rpc.Call` within its deadline, answers `unknown` when no
-  reply came and an error when the call was refused unsent.
+- **Pool**: `IO/Pool.lean`, on `Lanes/Lib/Pool.lean`'s policy, which sends only `Request`s within
+  each call's deadline, answers `unknown` when no reply came, and fails when the call was refused
+  unsent.
 - **Pub/sub**: `Subscriber.lean`, pure, and `IO/Subscriber.lean`: a connection of its own,
   opened again after a delay that doubles while it fails. Each time it opens it says `opening`
   and subscribes, and once Redis confirms it says `gap`, since a message published while it was

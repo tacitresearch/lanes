@@ -352,8 +352,8 @@ Check every proved change against the four places bugs hide beside passing proof
   `lake exe rookeryCheck find`; `Find.command`). A counterexample shows the invariant is not
   inductive; a pass covers only the tried bounds (`docs/CLAIMS.md` lists limits) and is not a
   proof; hitting a bound or running below declared bounds exits `2`.
-- **State machines:** Prove `Core.Machine` invariants (e.g., `Db.Worker`) with
-  `machine_invariant [myMachine]` and lift across fault models via `System.invariant_of_machine`.
+- **Processes:** Prove `Model.Process` invariants (e.g., `Db.Worker`) with
+  `Process.invariant_of_inductive` and lift across fault models via `Process.lift_invariant`.
 - **Transactions:** Prove `Preserves` with `Preserves.of_wp` (or `Preserves.of_queries`), split on
   the request, and run `txn_wp [handler]` to reduce postconditions to row goals closed by `grind`
   (split `match`es on read results by hand and re-run `txn_wp`). Use `txn_all [defs] using
@@ -362,11 +362,9 @@ Check every proved change against the four places bugs hide beside passing proof
   these locations before writing new lemmas:
   - lists: `Lanes/Proof/List/` (`Erase`, `Prefix`, `Fold`, `Basic`);
   - strings and byte arrays: `Lanes/Proof/Utf8.lean`, `Lanes/Proof/ByteArray.lean`;
-  - `update`, `SysState`, `run`, `Reachable`: `Lanes/Core/World.lean`;
-  - closed-form steps/runs: `Lanes/Core/Run.lean`;
-  - `NetEquiv` and `SysState.Equiv`: `Lanes/Proof/Equiv.lean`.
-- **Monotone proofs:** Add layers reading states/in-flight messages with `Monotone.and_net` /
-  `Monotone.and_state`, or use a structure with `Monotone.of_iff` beyond two layers.
+  - transition specs, refinement, weak-fairness liveness: `Lanes/Model/Spec.lean`;
+  - pure processes, `Process.par`, faulty execution: `Lanes/Model/Process.lean`;
+  - external service composition (`Outside`): `Lanes/Model/Outside.lean`.
 - **Refactor long proofs:** Extract named lemmas once a proof passes ~30 tactic lines; proof pain
   signals a design issue.
 - **Axiom gates:** Add new gates to `LanesTests/Axioms/<Area>.lean` under the module's heading.

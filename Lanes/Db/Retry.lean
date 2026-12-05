@@ -50,6 +50,11 @@ inductive Result (A : Type) where
   | unknown
   deriving DecidableEq, Repr, Hashable
 
+def Result.map {A B : Type} (f : A → B) : Result A → Result B
+  | .committed a => .committed (f a)
+  | .failed why => .failed why
+  | .unknown => .unknown
+
 /-- How one attempt ended. -/
 inductive Attempt (A : Type) where
   | committed (a : A)

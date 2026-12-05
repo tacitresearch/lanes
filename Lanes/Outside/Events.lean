@@ -34,7 +34,7 @@ structure State (S E : Type) where
   delivered : List (E × Nat)
   deriving DecidableEq, Repr, Hashable
 
-variable {σ : Signature} {S Q A E : Type} [DecidableEq E]
+variable {In Out S Q A E : Type} [DecidableEq E]
 
 def count (delivered : List (E × Nat)) (e : E) : Nat := (delivered.lookup e).getD 0
 
@@ -70,29 +70,29 @@ theorem count_bump_of_ne (delivered : List (E × Nat)) {e e' : E} (h : e' ≠ e)
       simp [List.lookup, hne, ih]
     · cases hp' : e' == a <;> simp [ha, List.lookup, hp', ih]
 
-/-- How often `events` deliver `e`. -/
-def deliveries (port : Rpc.Port σ Q A E) (e : E) (events : List (Event σ)) : Nat :=
-  events.countP fun
-    | .input x => port.reported x == some e
-    | _ => false
+/-- How often `tr` delivers `e`. -/
+def deliveries (port : Rpc.Port In Out Q A E) (e : E) (tr : List (Out ⊕ In)) : Nat :=
+  tr.countP fun
+    | .inr x => Rpc.Port.reported port x == some e
+    | .inl _ => false
 
 /-- Each event is delivered at most `maxDeliveries` times, in every run the model allows. -/
-theorem deliveries_le (port : Rpc.Port σ Q A E) (maxDeliveries : Nat)
-    (inner : Rpc.Server S Q A E) {events : List (Event σ)} {d : Rpc.State (State S E)}
-    (h : (Rpc.outside port (bounded maxDeliveries inner)).after events = some d) (e : E) :
-    deliveries port e events ≤ maxDeliveries := by
-  suffices hc : deliveries port e events = count d.server.delivered e ∧
+theorem deliveries_le (port : Rpc.Port In Out Q A E) (maxDeliveries : Nat)
+    (inner : Rpc.Server S Q A E) {tr : List (Out ⊕ In)} {d : Rpc.State (State S E)}
+    (h : (Rpc.outside port (bounded maxDeliveries inner)).after tr = some d) (e : E) :
+    deliveries port e tr ≤ maxDeliveries := by
+  suffices hc : deliveries port e tr = count d.server.delivered e ∧
       count d.server.delivered e ≤ maxDeliveries by omega
   refine (Rpc.outside port (bounded maxDeliveries inner)).after_induction
-    (P := fun events d => deliveries port e events = count d.server.delivered e ∧
+    (P := fun tr d => deliveries port e tr = count d.server.delivered e ∧
       count d.server.delivered e ≤ maxDeliveries)
-    (by simp [deliveries, count, Rpc.outside, bounded]) ?_ h
-  intro events d event d' ⟨ih, hle⟩ hsee
-  cases event with
-  | input x =>
-    simp only [Outside.see] at hsee
+    (by simp [deliveries, count, Rpc.outside, Model.Rpc.Port.outside, Model.Rpc.Server.toOutside, bounded]) ?_ h
+  intro tr d item d' ⟨ih, hle⟩ hsee
+  cases item with
+  | inr x =>
+    simp only [Model.Outside.see] at hsee
     simp only [deliveries, List.countP_append] at ih ⊢
-    cases hrep : port.reported x with
+    cases hrep : Rpc.Port.reported port x with
     | some e' =>
       obtain ⟨s, hs, rfl⟩ := Rpc.allow_reported hrep hsee
       simp only [bounded] at hs
@@ -117,15 +117,11 @@ theorem deliveries_le (port : Rpc.Port σ Q A E) (maxDeliveries : Nat)
           obtain ⟨s, -, hs⟩ := Option.map_eq_some_iff.mp hans
           rw [← hs]
       simp [hrep, hd, ih, hle]
-  | output out =>
-    simp only [Outside.see, Rpc.outside, Option.some.injEq] at hsee
+  | inl out =>
+    simp only [Model.Outside.see, Rpc.outside, Model.Rpc.Port.outside, Model.Rpc.Server.toOutside,
+      Option.some.injEq] at hsee
     subst hsee
     simp only [deliveries, List.countP_append] at ih ⊢
     split <;> simp [bounded, ih, hle]
-  | _ =>
-    simp only [Outside.see, Option.some.injEq] at hsee
-    subst hsee
-    simp only [deliveries, List.countP_append] at ih ⊢
-    simp [ih, hle]
 
 end Lanes.Events

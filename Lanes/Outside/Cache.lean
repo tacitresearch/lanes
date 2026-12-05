@@ -219,9 +219,9 @@ theorem fill_unleased (config : Config) {d : State K V} {call : Nat} {p : Pendin
 
 /-- A get is answered only with a value a write sent under its key, in every run the model
 allows: the cache invents nothing, whatever was lost or stale. -/
-theorem read_sent (config : Config) {σ : Signature} (port : Rpc.Port σ (Request K V) (Answer V) Unit)
-    {events : List (Event σ)} {d : Rpc.State (State K V)}
-    (h : (Rpc.outside port (server config)).after events = some d) :
+theorem read_sent (config : Config) {In Out : Type} (port : Rpc.Port In Out (Request K V) (Answer V) Unit)
+    {tr : List (Out ⊕ In)} {d : Rpc.State (State K V)}
+    (h : (Rpc.outside port (server config)).after tr = some d) :
     ∀ kv ∈ d.server.read, kv ∈ d.server.sent := by
   refine Rpc.server_invariant port _ (fun _ => True) (fun d => ∀ kv ∈ d.read, kv ∈ d.sent)
     (by simp [server]) ?_ ?_ (fun _ _ _ _ h => by simp only [server] at h; cases h) (fun _ _ _ _ => trivial) h

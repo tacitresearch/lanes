@@ -123,25 +123,6 @@ def upload (b : Bucket) (creds : SigV4.Source) (flow : Multipart.Flow) (body : B
   finally
     if ownedPool then activePool.close
 
-/-- Which outputs are calls to the store, and the input that answers one. -/
-structure Port (σ : Signature) where
-  called : σ.Out → Option (Rpc.Call Op)
-  reply : (call : Nat) → Rpc.Reply Answer → σ.In
-
-/-- Makes the call on a task of its own, waiting for the call's deadline or the client's timeout,
-whichever is shorter, and hands the answer back as an input, or `unknown`. Uses `pool` when
-provided. An answer that finds the inbox full is dropped. -/
-def handler {σ : Signature} (port : Port σ) (b : Bucket)
-    (creds : SigV4.Source) (config : Client.Config := {}) (input : σ.In → BaseIO Bool) (out : σ.Out)
-    (pool : Option Client.Pool := none) : Async Unit := do
-  if let some call := port.called out then
-    background do
-      let client := { config with timeout_ms := min config.timeout_ms call.deadline_ms }
-      let answer ← exchange b creds call.request client (pool := pool)
-      discard <| input (port.reply call.id (match answer with
-        | some a => .answer a
-        | none => .unknown))
-
 /-- A pooled S3 client owning an `Http.Client.Pool` for connection reuse across calls and uploads. -/
 structure Client where
   bucket : Bucket
@@ -167,10 +148,5 @@ def upload (c : Client) (flow : Multipart.Flow) (body : ByteArray)
     (backoff_ms : Nat := 100) (backoffMax_ms : Nat := 2000) : Async Multipart.Phase :=
   S3.upload c.bucket c.creds flow body c.pool.config.client backoff_ms backoffMax_ms (pool := some c.pool)
 
-def handler {σ : Signature} (c : Client) (port : Port σ) (input : σ.In → BaseIO Bool)
-    (out : σ.Out) : Async Unit :=
-  S3.handler port c.bucket c.creds c.pool.config.client input out (pool := some c.pool)
-
 end Client
-
 end Lanes.S3

@@ -175,12 +175,12 @@ theorem holds_answer {good : Option K × Q → Prop} (inner : Rpc.Server S Q A E
 
 /-- What holds of the keys and requests of the slots, in every run whose calls `good`
 admits. -/
-theorem holds (port : Rpc.Port σ (Keyed K Q) A E) (inner : Rpc.Server S Q A E)
-    (refusal : A → Bool) (good : Option K × Q → Prop) {events : List (Event σ)}
-    (hgood : ∀ out, Event.output out ∈ events → ∀ call, port.called out = some call →
+theorem holds {In Out : Type} (port : Rpc.Port In Out (Keyed K Q) A E) (inner : Rpc.Server S Q A E)
+    (refusal : A → Bool) (good : Option K × Q → Prop) {tr : List (Out ⊕ In)}
+    (hgood : ∀ out, Sum.inl out ∈ tr → ∀ call, port.called out = some call →
       good (call.request.key, call.request.request))
     {d : Rpc.State (State K Q A S)}
-    (h : (Rpc.outside port (server inner refusal)).after events = some d) :
+    (h : (Rpc.outside port (server inner refusal)).after tr = some d) :
     Holds good d.server :=
   Rpc.server_invariant port _ (fun call => good (call.request.key, call.request.request))
     (Holds good) (by simp [Holds, requests, server])
@@ -192,9 +192,9 @@ theorem holds (port : Rpc.Port σ (Keyed K Q) A E) (inner : Rpc.Server S Q A E)
     hgood h
 
 /-- No two effects the service may have had share a key, in every run the model allows. -/
-theorem keys_nodup (port : Rpc.Port σ (Keyed K Q) A E) (inner : Rpc.Server S Q A E)
-    (refusal : A → Bool) {events : List (Event σ)} {d : Rpc.State (State K Q A S)}
-    (h : (Rpc.outside port (server inner refusal)).after events = some d) :
+theorem keys_nodup {In Out : Type} (port : Rpc.Port In Out (Keyed K Q) A E) (inner : Rpc.Server S Q A E)
+    (refusal : A → Bool) {tr : List (Out ⊕ In)} {d : Rpc.State (State K Q A S)}
+    (h : (Rpc.outside port (server inner refusal)).after tr = some d) :
     (d.server.slots.filterMap (·.key)).Nodup := by
   have := (holds port inner refusal (fun _ => True) (fun _ _ _ _ => trivial) h).1
   simpa [requests, List.filterMap_map, Function.comp_def] using this
@@ -202,12 +202,12 @@ theorem keys_nodup (port : Rpc.Port σ (Keyed K Q) A E) (inner : Rpc.Server S Q 
 /-- A request that is always sent under one key has its effect at most once: if every call
 whose request `p` picks carries key `k`, at most one effect the service may have had is of a
 request `p` picks, in every run the model allows. -/
-theorem at_most_once (port : Rpc.Port σ (Keyed K Q) A E) (inner : Rpc.Server S Q A E)
-    (refusal : A → Bool) (p : Q → Bool) (k : K) {events : List (Event σ)}
-    (hkey : ∀ out, Event.output out ∈ events → ∀ call, port.called out = some call →
+theorem at_most_once {In Out : Type} (port : Rpc.Port In Out (Keyed K Q) A E) (inner : Rpc.Server S Q A E)
+    (refusal : A → Bool) (p : Q → Bool) (k : K) {tr : List (Out ⊕ In)}
+    (hkey : ∀ out, Sum.inl out ∈ tr → ∀ call, port.called out = some call →
       p call.request.request = true → call.request.key = some k)
     {d : Rpc.State (State K Q A S)}
-    (h : (Rpc.outside port (server inner refusal)).after events = some d) :
+    (h : (Rpc.outside port (server inner refusal)).after tr = some d) :
     (d.server.slots.filter (p ·.request)).length ≤ 1 := by
   obtain ⟨hnodup, hgood⟩ := holds port inner refusal (fun r => p r.2 = true → r.1 = some k)
     (fun out hout call hcall => hkey out hout call hcall) h

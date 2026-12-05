@@ -340,10 +340,10 @@ theorem sound_answer (tag : V → T) (present : List (K × List V)) (d : State K
           simp only [Bool.and_eq_true] at hv
           exact sound_reject ⟨hread, hcomp⟩ hv.2 _ rfl rfl rfl rfl)
 
-theorem sound_after {σ : Signature} (port : Rpc.Port σ (Request K V T) (Answer V T) Empty)
-    (tag : V → T) (present : List (K × List V)) {events : List (Event σ)}
+theorem sound_after {In Out : Type} (port : Rpc.Port In Out (Request K V T) (Answer V T) Empty)
+    (tag : V → T) (present : List (K × List V)) {tr : List (Out ⊕ In)}
     {d : Rpc.State (State K V T)}
-    (h : (Rpc.outside port (server tag present)).after events = some d) :
+    (h : (Rpc.outside port (server tag present)).after tr = some d) :
     Sound tag present d.server :=
   Rpc.server_invariant port (server tag present) (fun _ => True) (Sound tag present)
     ⟨by simp [server], by simp [server]⟩ (fun s c hs _ => sound_receive tag present s c hs)
@@ -353,30 +353,30 @@ theorem sound_after {σ : Signature} (port : Rpc.Port σ (Request K V T) (Answer
 some Complete of its key listed, in order: each the part sent under that number of that upload,
 with the tag listed. In every run the model allows, whatever was lost, retried, sent out of order
 or completed twice. -/
-theorem read_listed {σ : Signature} (port : Rpc.Port σ (Request K V T) (Answer V T) Empty)
-    (tag : V → T) (present : List (K × List V)) {events : List (Event σ)}
+theorem read_listed {In Out : Type} (port : Rpc.Port In Out (Request K V T) (Answer V T) Empty)
+    (tag : V → T) (present : List (K × List V)) {tr : List (Out ⊕ In)}
     {d : Rpc.State (State K V T)}
-    (h : (Rpc.outside port (server tag present)).after events = some d) :
+    (h : (Rpc.outside port (server tag present)).after tr = some d) :
     ∀ key vs, (key, vs) ∈ d.server.read → (key, vs) ∈ present ∨ Listed d.server tag key vs :=
   (sound_after port tag present h).1
 
 /-- A Complete is answered `completed` only for a listing whose every part was sent under its
 upload with the tag listed. -/
-theorem completed_sent {σ : Signature} (port : Rpc.Port σ (Request K V T) (Answer V T) Empty)
-    (tag : V → T) (present : List (K × List V)) {events : List (Event σ)}
+theorem completed_sent {In Out : Type} (port : Rpc.Port In Out (Request K V T) (Answer V T) Empty)
+    (tag : V → T) (present : List (K × List V)) {tr : List (Out ⊕ In)}
     {d : Rpc.State (State K V T)}
-    (h : (Rpc.outside port (server tag present)).after events = some d) :
+    (h : (Rpc.outside port (server tag present)).after tr = some d) :
     ∀ u listing, (u, listing) ∈ d.server.completed → Sent d.server tag u listing :=
   (sound_after port tag present h).2
 
 /-- Where no Complete was sent, every object read was there before the run, whatever else was
 sent, lost or answered. -/
-theorem read_unsent {σ : Signature} (port : Rpc.Port σ (Request K V T) (Answer V T) Empty)
-    (tag : V → T) (present : List (K × List V)) {events : List (Event σ)}
+theorem read_unsent {In Out : Type} (port : Rpc.Port In Out (Request K V T) (Answer V T) Empty)
+    (tag : V → T) (present : List (K × List V)) {tr : List (Out ⊕ In)}
     {d : Rpc.State (State K V T)}
-    (hunsent : ∀ out, Event.output out ∈ events → ∀ call, port.called out = some call →
+    (hunsent : ∀ out, Sum.inl out ∈ tr → ∀ call, port.called out = some call →
       ∀ key upload listing, call.request ≠ .complete key upload listing)
-    (h : (Rpc.outside port (server tag present)).after events = some d) :
+    (h : (Rpc.outside port (server tag present)).after tr = some d) :
     ∀ key vs, (key, vs) ∈ d.server.read → (key, vs) ∈ present := by
   have hnone : d.server.completions = [] :=
     Rpc.server_invariant port (server tag present)
@@ -402,19 +402,19 @@ theorem read_unsent {σ : Signature} (port : Rpc.Port σ (Request K V T) (Answer
   · exact hp
   · simp [hnone] at hc
 
-/-- How many Completes were called among `events`. -/
-def completesCalled {σ : Signature} (port : Rpc.Port σ (Request K V T) (Answer V T) Empty)
-    (events : List (Event σ)) : Nat :=
-  events.countP fun
-    | .output out => (port.called out).any (fun c => c.request matches .complete ..)
-    | _ => false
+/-- How many Completes were called among `tr`. -/
+def completesCalled {In Out : Type} (port : Rpc.Port In Out (Request K V T) (Answer V T) Empty)
+    (tr : List (Out ⊕ In)) : Nat :=
+  tr.countP fun
+    | .inl out => (port.called out).any (fun c => c.request matches .complete ..)
+    | .inr _ => false
 
-/-- How many answers among `events` were `rejected`. -/
-def rejections {σ : Signature} (port : Rpc.Port σ (Request K V T) (Answer V T) Empty)
-    (events : List (Event σ)) : Nat :=
-  events.countP fun
-    | .input x => (port.replied x).any (fun r => r.2 matches .answer .rejected)
-    | _ => false
+/-- How many answers among `tr` were `rejected`. -/
+def rejections {In Out : Type} (port : Rpc.Port In Out (Request K V T) (Answer V T) Empty)
+    (tr : List (Out ⊕ In)) : Nat :=
+  tr.countP fun
+    | .inr x => (port.replied x).any (fun r => r.2 matches .answer .rejected)
+    | .inl _ => false
 
 theorem receive_completions (tag : V → T) (present : List (K × List V)) (d : State K V T)
     (call : Rpc.Call (Request K V T)) :
@@ -439,47 +439,53 @@ theorem answer_completions {tag : V → T} {present : List (K × List V)} {d d' 
         simp; omega)
 
 /-- Completes called, less those `rejected`, bound the Completes that may take effect. -/
-theorem completions_le {σ : Signature} (port : Rpc.Port σ (Request K V T) (Answer V T) Empty)
-    (tag : V → T) (present : List (K × List V)) {events : List (Event σ)}
+theorem completions_le {In Out : Type} (port : Rpc.Port In Out (Request K V T) (Answer V T) Empty)
+    (tag : V → T) (present : List (K × List V)) {tr : List (Out ⊕ In)}
     {d : Rpc.State (State K V T)}
-    (h : (Rpc.outside port (server tag present)).after events = some d) :
-    d.server.completions.length + rejections port events ≤ completesCalled port events := by
+    (h : (Rpc.outside port (server tag present)).after tr = some d) :
+    d.server.completions.length + rejections port tr ≤ completesCalled port tr := by
   refine (Rpc.outside port (server tag present)).after_induction
-    (P := fun events d => d.server.completions.length + rejections port events
-      ≤ completesCalled port events) (by simp [Rpc.outside, server, rejections, completesCalled]) ?_ h
-  intro events d event d' ih hsee
+    (P := fun tr d => d.server.completions.length + rejections port tr
+      ≤ completesCalled port tr)
+    (by simp [Rpc.outside, Model.Rpc.Port.outside, Model.Rpc.Server.toOutside, server, rejections, completesCalled]) ?_ h
+  intro tr d item d' ih hsee
   simp only [rejections, completesCalled, List.countP_append] at ih ⊢
-  cases event with
-  | input x =>
-    simp only [Outside.see, Rpc.outside] at hsee
-    split at hsee
-    · next c reply hr =>
+  cases item with
+  | inr x =>
+    simp only [Model.Outside.see, Rpc.outside, Model.Rpc.Port.outside, Model.Rpc.Port.inEvent,
+      Model.Rpc.Server.toOutside] at hsee
+    cases hr : port.replied x with
+    | some pair =>
+      rcases pair with ⟨c, reply⟩
+      simp only [hr] at hsee
       split at hsee
-      · split at hsee
-        · next a =>
+      · cases reply with
+        | answer a =>
           obtain ⟨s, hs, rfl⟩ := Option.map_eq_some_iff.mp hsee
           have := answer_completions hs
           cases a <;> simp_all <;> omega
-        · cases hsee; simp_all
+        | unknown =>
+          cases hsee; simp_all
       · cases hsee
-    · split at hsee
-      · next e _ => exact e.elim
-      · cases hsee
-  | output out =>
-    simp only [Outside.see, Rpc.outside] at hsee
+    | none =>
+      simp only [hr] at hsee
+      cases hn : port.notified x with
+      | some e => exact e.elim
+      | none => simp [hn] at hsee
+  | inl out =>
+    simp only [Model.Outside.see, Rpc.outside, Model.Rpc.Port.outside, Model.Rpc.Server.toOutside] at hsee
     cases hsee
     split
     · next call hc =>
       have := receive_completions tag present d.server call
       split at this <;> simp_all <;> omega
     · simp_all
-  | _ => cases hsee; simp_all
 
 /-- Where every Complete called was `rejected`, every object read was there before the run. -/
-theorem read_rejected {σ : Signature} (port : Rpc.Port σ (Request K V T) (Answer V T) Empty)
-    (tag : V → T) (present : List (K × List V)) {events : List (Event σ)}
-    {d : Rpc.State (State K V T)} (hrejected : completesCalled port events ≤ rejections port events)
-    (h : (Rpc.outside port (server tag present)).after events = some d) :
+theorem read_rejected {In Out : Type} (port : Rpc.Port In Out (Request K V T) (Answer V T) Empty)
+    (tag : V → T) (present : List (K × List V)) {tr : List (Out ⊕ In)}
+    {d : Rpc.State (State K V T)} (hrejected : completesCalled port tr ≤ rejections port tr)
+    (h : (Rpc.outside port (server tag present)).after tr = some d) :
     ∀ key vs, (key, vs) ∈ d.server.read → (key, vs) ∈ present := by
   have hle := completions_le port tag present h
   have hnone : d.server.completions = [] := List.eq_nil_of_length_eq_zero (by omega)

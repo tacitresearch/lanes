@@ -445,25 +445,15 @@ inductive Out where
   | done (id : Nat) (status : Option Nat)
   deriving DecidableEq, Repr, Hashable
 
-abbrev callerSig : Signature where
-  Id := Unit
-  Msg _ := In
-  In := In
-  Out := Out
-
 /-- The state is how many calls are open. -/
-abbrev caller : System callerSig where
-  State _ := Nat
-  machine _ :=
-    { init := 0
-      step := fun calls msg =>
-        match msg with
-        | .fetch id target => (calls + 1, [.emit (.call id target)])
-        | .reply id response => (calls - 1, [.emit (.done id (response.map (·.status)))])
-      recover := fun s => (s, []) }
-  accept x := ⟨(), x⟩
+def caller : Lanes.Model.Process Nat In Out where
+  init := 0
+  step calls
+    | .fetch id target => (calls + 1, [.call id target])
+    | .reply id response => (calls - 1, [.done id (response.map (·.status))])
+  recover s := (s, [])
 
-def port : Client.Port callerSig where
+def port : Client.Port In Out where
   called
     | .call id target => some (id, target)
     | .done .. => none
@@ -473,7 +463,7 @@ def port : Client.Port callerSig where
     | .fetch .. => none
 
 /-- Clients ask for each fetch once and remember what they were told. -/
-def clients : Outside callerSig (List Nat × List (Nat × Option Nat)) where
+def clients : Lanes.Model.Outside In Out (List Nat × List (Nat × Option Nat)) where
   init := ([], [])
   allow d x :=
     match x with
@@ -484,28 +474,26 @@ def clients : Outside callerSig (List Nat × List (Nat × Option Nat)) where
     | .done id status => (d.1, (id, status) :: d.2)
     | .call .. => d
 
-def world := clients.both (Client.outside port) fun x => x matches .fetch ..
-
-instance : callerSig.Inspect := {}
-instance : caller.Inspect := {}
+def world := clients.combine (Client.outside port) fun x => x matches .fetch ..
 
 def target (tcpPort : UInt16) (path : List String := []) : Client.Call :=
   { host := "127.0.0.1", port := tcpPort, request := { method := .get, path } }
 
 set_option compiler.extract_closed false in
 def check (_ : Unit) :=
-  Check.system caller
-    { driver := world.driver fun d =>
-        [.fetch 0 (target 80), .fetch 1 (target 80)] ++ d.2.flatMap fun id =>
-          [.reply id (some { status := 200 }), .reply id none] }
+  let fcfg : Lanes.Model.Process.FaultConfig := { mayCrash := false }
+  Check.search
+    (caller.withOutsideModel world fcfg fun d =>
+      [.fetch 0 (target 80), .fetch 1 (target 80)] ++ d.2.flatMap fun id =>
+        [.reply id (some { status := 200 }), .reply id none])
     [ .always "nothing is reported that was not asked for" fun w =>
-        w.driver.1.2.all fun (id, _) => id ∈ w.driver.1.1,
+        w.2.1.2.all fun (id, _) => id ∈ w.2.1.1,
       .always "no fetch is reported twice" fun w =>
-        (w.driver.1.2.map (·.1)).eraseDups.length == w.driver.1.2.length,
+        (w.2.1.2.map (·.1)).eraseDups.length == w.2.1.2.length,
       .always "the caller knows how many calls are open" fun w =>
-        w.state.state () ≥ w.driver.2.length,
+        w.1.state ≥ w.2.2.length,
       .sometimes "a fetch succeeds and another finds no service" fun w =>
-        w.driver.1.2.any (·.2 == some 200) && w.driver.1.2.any (·.2 == none) ]
+        w.2.1.2.any (·.2 == some 200) && w.2.1.2.any (·.2 == none) ]
 
 def proxyTests : List (String × Bool) :=
   [ ("http proxy: Proxy.parse? parses http URLs with/without port, bare host:port, IPv6, and Basic auth credentials",
@@ -1107,13 +1095,13 @@ def live : Async (List (String × Bool)) := do
     (3, { (target tcpPort) with host := "not an address" })
   ]
   let mut statuses : List (Nat × Option Nat) := []
-  let mut events : List (Event callerSig) := []
+  let mut events : List (Out ⊕ In) := []
   for (id, call) in calls do
-    events := events ++ [.input (.fetch id call), .output (.call id call)]
+    events := events ++ [.inr (.fetch id call), .inl (.call id call)]
     let resp ← Client.exchange call { timeout_ms := 3000 }
     let status := resp.map (·.status)
     statuses := statuses ++ [(id, status)]
-    events := events ++ [.input (.reply id resp), .output (.done id status)]
+    events := events ++ [.inr (.reply id resp), .inl (.done id status)]
   server.stop
   return [
     ("http client: a real call brings back the server's answer",

@@ -96,118 +96,77 @@ def tests : List (String × Bool) :=
     ("lasso: non-lawful EquivBEq model collapses tags and passes with complete certificate",
       rEquiv.ok && rEquiv.states == 3) ]
 
-lanes_data inductive MachineId where
-  | client
-  | worker
-  deriving DecidableEq, Repr, Hashable, Enum
-
-inductive ClientMsg where
+private inductive ClientIn where
   | start
   | reply
   | ping
   | retry
   deriving DecidableEq, Repr, Hashable
 
-inductive WorkerMsg where
-  | req
-  | heartbeat
-  deriving DecidableEq, Repr, Hashable
-
-inductive ClientPhase where
+private inductive ClientPhase where
   | idle
   | waiting
   | done
   deriving DecidableEq, Repr, Hashable
 
-inductive Mode where
+private inductive Mode where
   | ok
   | dropReply
   | spinTimer
   deriving DecidableEq
 
-abbrev sysSig : Signature where
-  Id := MachineId
-  Msg
-    | .client => ClientMsg
-    | .worker => WorkerMsg
-  In := Unit
-  Out := Unit
-  decEqMsg
-    | .client => inferInstance
-    | .worker => inferInstance
-
-instance : sysSig.Inspect where
-  reprMsg
-    | .client => inferInstance
-    | .worker => inferInstance
-  hashMsg
-    | .client => inferInstance
-    | .worker => inferInstance
-
-private def clientMachine (mode : Mode) : sysSig.Machine .client ClientPhase where
+private def clientProcess (mode : Mode) : Lanes.Model.Process ClientPhase ClientIn Unit where
   init := .idle
   step st msg :=
     match mode, st, msg with
-    | .ok, .idle, .start => (.waiting, [.send .worker .req, .after 100 .retry])
-    | .ok, .waiting, .retry => (.waiting, [.send .worker .req, .after 100 .retry])
-    | .ok, .waiting, .reply => (.done, [.cancel .retry, .emit ()])
-    | .dropReply, .idle, .start => (.waiting, [.send .worker .req])
-    | .dropReply, .waiting, .reply => (.done, [.emit ()])
-    | .spinTimer, .idle, .start => (.waiting, [.send .worker .heartbeat, .after 100 .retry])
-    | .spinTimer, .waiting, .ping => (.waiting, [.send .worker .heartbeat, .after 100 .retry])
-    | .spinTimer, .waiting, .retry => (.done, [.emit ()])
+    | .ok, .idle, .start => (.waiting, [])
+    | .ok, .waiting, .retry => (.waiting, [])
+    | .ok, .waiting, .reply => (.done, [()])
+    | .dropReply, .idle, .start => (.waiting, [])
+    | .dropReply, .waiting, .reply => (.done, [()])
+    | .spinTimer, .idle, .start => (.waiting, [])
+    | .spinTimer, .waiting, .ping => (.waiting, [])
+    | .spinTimer, .waiting, .retry => (.done, [()])
     | _, _, _ => (st, [])
 
-private def workerMachine (mode : Mode) : sysSig.Machine .worker Unit where
-  init := ()
-  step _ msg :=
-    match mode, msg with
-    | .ok, .req => ((), [.send .client .reply])
-    | .dropReply, .req => ((), [])
-    | .spinTimer, .heartbeat => ((), [.send .client .ping])
-    | _, _ => ((), [])
+private def clientModel (mode : Mode) :
+    Model (Lanes.Model.Process.World ClientPhase ClientIn Unit)
+          (Lanes.Model.Process.Event ClientIn Unit) :=
+  let inputs : Lanes.Model.Process.World ClientPhase ClientIn Unit → List ClientIn := fun w =>
+    match mode, w.state with
+    | _, .idle => if w.inbox.isEmpty then [.start] else []
+    | .ok, .waiting => [.reply, .retry].filter (!w.inbox.contains ·)
+    | .dropReply, .waiting => []
+    | .spinTimer, .waiting => [.ping, .retry].filter (!w.inbox.contains ·)
+    | _, .done => []
+  (clientProcess mode).model { mayCrash := false, mayReorder := true, maxInbox := some 2 } inputs
 
-abbrev reqSystem (mode : Mode) : System sysSig where
-  State
-    | .client => ClientPhase
-    | .worker => Unit
-  machine
-    | .client => clientMachine mode
-    | .worker => workerMachine mode
-  accept _ := ⟨.client, .start⟩
+private def clientFairness (mode : Mode) :
+    Fairness (Lanes.Model.Process.World ClientPhase ClientIn Unit)
+             (Lanes.Model.Process.Event ClientIn Unit) ClientIn where
+  due w :=
+    match mode, w.state with
+    | .ok, .waiting => [.reply]
+    | .spinTimer, .waiting => [.retry]
+    | _, _ => []
+  takes ev o := ev == .deliver o
+  restarts _ ev o := mode == .spinTimer && ev == .deliver .ping && o == .retry
 
-instance (mode : Mode) : (reqSystem mode).Inspect where
-  beqState
-    | .client => inferInstance
-    | .worker => inferInstance
-  reprState
-    | .client => inferInstance
-    | .worker => inferInstance
-  hashState
-    | .client => inferInstance
-    | .worker => inferInstance
-
-private def unorderedEnv : EnvModel sysSig where
-  link _ _ := Link.unordered
-
-private def clientProp (mode : Mode) : LeadsTo (World (reqSystem mode) (List Unit)) :=
-  LeadsTo.quiet "client reaches done"
-    (fun w => w.state.state .client == .waiting)
-    (fun w => w.state.state .client == .done)
+private def clientProp : LeadsTo (Lanes.Model.Process.World ClientPhase ClientIn Unit) where
+  name := "client reaches done"
+  p w := w.state == .waiting
+  q w := w.state == .done
 
 set_option compiler.extract_closed false in
 def systemTests (_ : Unit) : List (String × Bool) :=
-  let sc : Scenario sysSig (List Unit) := { env := unorderedEnv, driver := Driver.script [()] }
-  let rOk := Check.liveSystem (reqSystem .ok) sc [clientProp .ok]
-    { constraint := fun w => w.state.net.length ≤ 3 }
-  let rDrop := Check.liveSystem (reqSystem .dropReply) sc [clientProp .dropReply]
-  let rSpin := Check.liveSystem (reqSystem .spinTimer) sc [clientProp .spinTimer]
-    { constraint := fun w => w.state.net.length ≤ 2 }
-  [ ("liveSystem: two-machine request/reply with unordered links passes with complete certificate",
+  let rOk := Check.live (clientModel .ok) (clientFairness .ok) [clientProp]
+  let rDrop := Check.live (clientModel .dropReply) (clientFairness .dropReply) [clientProp]
+  let rSpin := Check.live (clientModel .spinTimer) (clientFairness .spinTimer) [clientProp]
+  [ ("live: request/reply Process model with weak fairness passes with complete certificate",
       rOk.ok && rOk.failure.isNone && rOk.complete && rOk.states > 3),
-    ("liveSystem: dropped reply reports a checked stuttering starving lasso",
+    ("live: dropped reply Process model reports a checked stuttering starving lasso",
       match rDrop.failure with | some (.starved "client reaches done" x) => x.loop.isEmpty | _ => false),
-    ("liveSystem: timer-restarting ping/heartbeat cycle reports a checked non-empty starving lasso",
+    ("live: timer-restarting ping cycle Process model reports a checked non-empty starving lasso",
       match rSpin.failure with | some (.starved "client reaches done" x) => !x.loop.isEmpty | _ => false) ]
 
 end LanesTests.Lasso

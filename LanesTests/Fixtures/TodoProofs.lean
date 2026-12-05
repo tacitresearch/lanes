@@ -144,10 +144,10 @@ theorem unique_empty : Unique (Db.empty schema) := by
 run the store model allows at `SERIALIZABLE` with the checked handler: lost `COMMIT`s, failures,
 calls taking effect late, every call still outstanding taking effect, and whatever ids the calls
 are given. -/
-theorem unique_always {σ : Lanes.Signature} (cfg : Lanes.Db.Config) (port : Port σ Request Answer)
-    (ctxs : Call Request → List (Handler.Ctx (handler true).ids)) {events : List (Lanes.Event σ)}
+theorem unique_always {In Out : Type} (cfg : Lanes.Db.Config) (port : Port In Out Request Answer)
+    (ctxs : Call Request → List (Handler.Ctx (handler true).ids)) {tr : List (Out ⊕ In)}
     {s : Lanes.Db.State Request Answer}
-    (hrun : (outside cfg (handler true) (Db.empty schema) port ctxs).after events = some s) :
+    (hrun : (outside cfg (handler true) (Db.empty schema) port ctxs).after tr = some s) :
     ∀ w ∈ s.worlds, ∀ w' ∈ w.expand (handler true) ctxs w.fuel, Unique w'.db :=
   invariant cfg port unique_empty preserves hrun
 

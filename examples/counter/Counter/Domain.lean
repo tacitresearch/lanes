@@ -7,9 +7,8 @@ The domain: the table, one transaction per request, which requests only read, an
 This file has no IO, no HTTP/HTML, and no theorems, so `Tests/Main.lean` and
 `Main.lean` build while a proof is broken. The theorems live in `Proofs/Domain.lean`.
 
-The process keeps nothing: the count is a row of the table `counts`. The system is the library's
-relay (`Db.Relay.system Request Response`), which sends each request to the store and answers
-with what the store answered.
+The process keeps nothing: the count is a row of the table `counts`. `Tests/Main.lean` checks
+the handler directly beside the store's model (`Db.checkModel`).
 -/
 
 namespace Counter

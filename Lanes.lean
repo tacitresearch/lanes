@@ -1,22 +1,9 @@
 module
 
-public import Lanes.Check.Complete
 public import Lanes.Check.Dst
-public import Lanes.Check.EquivDecide
 public import Lanes.Check.Fingerprint
 public import Lanes.Check.Lasso
 public import Lanes.Check.Search
-public import Lanes.Check.System
-public import Lanes.Check.WorldEquiv
-public import Lanes.Core.Machine
-public import Lanes.Core.FairScheduler
-public import Lanes.Core.Inspect
-public import Lanes.Core.Join
-public import Lanes.Core.Run
-public import Lanes.Core.Scheduler
-public import Lanes.Core.Step
-public import Lanes.Core.System
-public import Lanes.Core.World
 public import Lanes.Data.Declare
 public import Lanes.Data.Enum
 public import Lanes.Data.Sample
@@ -41,7 +28,6 @@ public import Lanes.Db.Once
 public import Lanes.Db.Program
 public import Lanes.Db.Query
 public import Lanes.Db.ReadOnly
-public import Lanes.Db.Relay
 public import Lanes.Db.Retry
 public import Lanes.Db.Store
 public import Lanes.Db.Txn
@@ -81,6 +67,7 @@ public import Lanes.Lib.Time.Civil
 public import Lanes.Lib.Time.Format
 public import Lanes.Lib.Time.IO.Clock
 public import Lanes.Lib.TimerQueue
+public import Lanes.Model
 public import Lanes.Outside.Basic
 public import Lanes.Outside.Cache
 public import Lanes.Outside.PubSub
@@ -93,12 +80,7 @@ public import Lanes.Outside.IO.Environment
 public import Lanes.Outside.Idempotent
 public import Lanes.Outside.ObjectStore
 public import Lanes.Outside.Rpc
-public import Lanes.Proof.Deed
-public import Lanes.Proof.Equiv
-public import Lanes.Proof.Lift
 public import Lanes.Proof.List
-public import Lanes.Proof.Monotone
-public import Lanes.Proof.Outputs
 public import Lanes.Runtime.IO.Log
 public import Lanes.Runtime.IO.Signal
 public import Lanes.Web.Auth.Callback
