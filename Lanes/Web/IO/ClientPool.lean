@@ -13,10 +13,10 @@ public import Lanes.Web.IO.Client
 
 /-!
 Bounded per-origin HTTP/1.1 keep-alive connection pool (`Http.Client.Pool`), built on the proved
-`Lanes.Pool.Runner` and `Deadline.Watch`. Supports both plain TCP and TLS over IPv4 or IPv6,
-enforces per-call deadlines without racing `Tls.Session`, checks response keep-alive framing via
-`Response.Reader.receiveKeepAlive`, and transparently redials stale idle sockets once for safe
-requests (`GET`, `OPTIONS`, `HEAD`) only.
+`Lanes.Pool.Runner` and `Deadline.Watch`. Supports plain TCP, direct TLS, and HTTPS tunneled via
+HTTP `CONNECT` proxy over IPv4 or IPv6, enforces per-call deadlines without racing `Tls.Session`,
+checks response keep-alive framing via `Response.Reader.receiveKeepAlive`, and transparently
+redials stale idle sockets once for safe requests (`GET`, `OPTIONS`, `HEAD`) only.
 -/
 
 public section
@@ -25,22 +25,24 @@ namespace Lanes.Http.Client
 
 open Std Std.Async
 
-/-- Pool key identifying one origin `(scheme, host, port)`. -/
+/-- Pool key identifying one origin `(scheme, host, port)` and its effective `CONNECT` proxy, so
+tunneled and direct connections never share a pool. -/
 structure EndpointKey where
   scheme : Scheme
   host : String
   port : UInt16
+  proxy : Option Proxy := none
   deriving DecidableEq, Hashable, Repr
 
 /-- Explicit bounds for `Http.Client.Pool` (rule 2.6). -/
 structure PoolConfig where
   /-- Per-origin connection pool limits (`max`, `waiting_max`). -/
   perHost : Lanes.Pool.Config := { max := 8, waiting_max := 64 }
-  /-- Maximum distinct `(scheme, host, port)` origin pools kept at once (oldest evicted). -/
+  /-- Maximum distinct `(scheme, host, port, proxy)` origin pools kept at once (oldest evicted). -/
   hosts_max : Nat := 64
   /-- Idle connection lifetime in milliseconds; older connections are discarded before reuse. -/
   idle_ms : Nat := 60000
-  /-- Per-request timeout, response byte limit, and TLS trust store. -/
+  /-- Per-request timeout, response byte limit, TLS trust store, and optional HTTPS proxy. -/
   client : Config := {}
 
 private inductive Transport where
@@ -136,6 +138,18 @@ private def loadTrusted (pool : Pool) : IO Tls.Trusted :=
       set (some t)
       return t
 
+private def handshakeTls (socket : TCP.Socket.Client) (session : Tls.Session)
+    (initial : ByteArray) : Async Unit :=
+  onThread do
+    unless initial.isEmpty do session.feed initial
+    repeat
+      let done ← session.handshake
+      sendNow socket (← session.take)
+      if done then break
+      let some arrived ← recvNow socket
+        | throw (IO.userError "connection closed during TLS handshake")
+      session.feed arrived
+
 private def openConn (pool : Pool) (key : EndpointKey) : Async (Option PooledConn) := do
   let cfg := pool.config.client
   let socket ← TCP.Socket.Client.mk
@@ -146,23 +160,30 @@ private def openConn (pool : Pool) (key : EndpointKey) : Async (Option PooledCon
     closeSocket socket
   armDeadline watch cfg.timeout_ms wake
   let opened ← observing do
-    let some address ← Net.resolve key.host key.port
-      | throw (IO.userError s!"no address for {key.host}")
-    socket.connect address
-    match key.scheme with
-    | .http => return Transport.plain socket
-    | .https =>
+    match key.proxy with
+    | some proxy =>
+      let some connectBytes := Proxy.connectRequest key.host key.port proxy.credentials
+        | throw (IO.userError s!"cannot write proxy CONNECT for {key.host}:{key.port}")
+      let some address ← Net.resolve proxy.host proxy.port
+        | throw (IO.userError s!"no address for proxy {proxy.host}")
+      socket.connect address
+      let limit := min cfg.maxResponseBytes Proxy.connectMaxHeadBytes
+      let leftover ← onThread (establishTunnelIO socket connectBytes limit)
       let trusted ← loadTrusted pool
       let session ← Tls.Session.startTrusted trusted key.host
-      onThread do
-        repeat
-          let done ← session.handshake
-          sendNow socket (← session.take)
-          if done then break
-          let some arrived ← recvNow socket
-            | throw (IO.userError "connection closed during TLS handshake")
-          session.feed arrived
+      handshakeTls socket session leftover
       return Transport.tls socket session
+    | none =>
+      let some address ← Net.resolve key.host key.port
+        | throw (IO.userError s!"no address for {key.host}")
+      socket.connect address
+      match key.scheme with
+      | .http => return Transport.plain socket
+      | .https =>
+        let trusted ← loadTrusted pool
+        let session ← Tls.Session.startTrusted trusted key.host
+        handshakeTls socket session .empty
+        return Transport.tls socket session
   clearDeadline watch
   match opened with
   | .ok transport =>
@@ -341,7 +362,15 @@ for safe requests (`GET`, `OPTIONS`, `HEAD`). -/
 def exchangeExplained (pool : Pool) (call : Call) : Async (Except String Response) := do
   let wire := if call.headOnly then call.request.wireHeadKeepAlive else call.request.wireKeepAlive
   let some wireBytes := wire call.authority | return .error "the request cannot be written"
-  let key : EndpointKey := { scheme := call.scheme, host := call.host, port := call.port }
+  let activeProxy := Proxy.route pool.config.client.proxy call.scheme call.host call.port
+  if let some proxy := activeProxy then
+    if (Proxy.connectRequest call.host call.port proxy.credentials).isNone then
+      return .error "the proxy CONNECT request cannot be written"
+  let key : EndpointKey := {
+    scheme := call.scheme
+    host := call.host
+    port := call.port
+    proxy := activeProxy }
   let some runner ← runnerFor pool key | return .error "connection pool is closed"
   match ← runFresh pool runner wireBytes (!call.headOnly) with
   | .ok resp => return .ok resp

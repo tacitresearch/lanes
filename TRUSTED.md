@@ -174,8 +174,8 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The HTTP client adapter's handler
 
-`Lanes/Web/IO/Client.lean`, 287 lines\
-`Lanes/Web/IO/ClientPool.lean`, 387 lines
+`Lanes/Web/IO/Client.lean`, 333 lines\
+`Lanes/Web/IO/ClientPool.lean`, 416 lines
 
 - **Trusted:**
   - Over `https` an answer is ended only by the server's `close_notify`, never by the end of
@@ -188,6 +188,10 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     returns `true`, discards connections past `idle_ms`, bounds origin pools by `hosts_max`, and
     retries a peer-closed reused socket at most once and only for safe methods (`GET`, `OPTIONS`,
     `HEAD`).
+  - When `Config.proxy` routes an `https` call through an HTTP `CONNECT` proxy (`Proxy.route`),
+    `Client` and `Client.Pool` connect TCP to the proxy, perform the bounded `CONNECT` handshake
+    (`establishTunnelIO`), feed any trailing bytes into the TLS session, and verify SNI and the
+    server certificate against the target host (`call.host`), never the proxy host.
 - **Not tested:** A connection that never opens.
 
 ### A deadline, resolver, and connection pool on network work

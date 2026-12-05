@@ -1145,3 +1145,19 @@ import Lanes.Web.Http.WebSocketSessionSound
 
 /-- info: 'Lanes.Http.Response.keepAlive_not_toEnd' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Response.keepAlive_not_toEnd
+
+-- Lanes.Web.Http.Proxy
+/-- info: 'Lanes.Http.Client.Proxy.connectAuthority_visible' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Client.Proxy.connectAuthority_visible
+
+/-- info: 'Lanes.Http.Client.Proxy.connectLines_plain' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Client.Proxy.connectLines_plain
+
+/-- info: 'Lanes.Http.Client.Proxy.readConnectResponse_ended' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Client.Proxy.readConnectResponse_ended
+
+/-- info: 'Lanes.Http.Client.Proxy.readConnectResponse_established_2xx' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Client.Proxy.readConnectResponse_established_2xx
+
+/-- info: 'Lanes.Http.Client.Proxy.readConnectResponse_limit' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Client.Proxy.readConnectResponse_limit
