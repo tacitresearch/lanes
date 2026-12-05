@@ -197,20 +197,16 @@ value is never shown. `Environment.describe setup` lists the variables, each wit
   (`ServerConfig.offloadThreads`, 1 by default): give it as many as queries should run at once.
 - The process says which on standard error at its start: `lanes: serving on 8 loops`, and if
   the store's calls run on offload threads, why.
-- **Connections**: a `Postgres.Database` keeps two pools when serving on per-core loops alongside
-  task-based callers: the per-core loop pools (`Lanes/Services/Postgres/IO/Core.lean`, totaling up
-  to `Pool.Config.max` connections across the cores) and the shared task-based `Postgres.Pool`
-  (`Lanes/Services/Postgres/IO/Db.lean`, up to `Pool.Config.max` connections, used by live-route
-  polling, jobs workers, sequencers, `EdgeRoute`s, and offloaded stores), plus one dedicated
-  connection per `Postgres.Listen` session (e.g. for `Db.Sequenced` `NOTIFY`). Each process can
-  therefore open up to `2 × Pool.Config.max + listeners` connections; keep
-  `processes × (2 × Pool.Config.max + listeners)` under PostgreSQL's `max_connections` (100 by
-  default), with room for whatever else connects. With the default `max` of 10, a process using
-  both pools can open up to 20 connections (plus listeners), so 8 processes can open 160.
-- PostgreSQL is reached in the clear or with TLS, at an address or a name, which is looked up
-  again every `Client.Config.resolve_ms` off the loops (sharing one resolver thread per host
-  across the cores). With several hosts or `targetSessionAttrs`, each call runs on an offload
-  thread, and the server starts at least `offload_max` of them (64 by default).
+- **Connections**: a `Postgres.Database` enforces `Pool.Config.max` across the whole process via a
+  shared `Engine.Budget` (`Lanes/Services/Postgres/IO/Engine.lean`), shared by all per-core HTTP
+  loops (`Lanes/Services/Postgres/IO/Core.lean`) and the single background `Loop` thread (`BgLoop`,
+  used by live-route polling, jobs workers, sequencers, `EdgeRoute`s, and `TypedStore`), plus one
+  connection per `Postgres.Listen` session (e.g. for `Db.Sequenced` `NOTIFY`). Each process opens
+  at most `Pool.Config.max + listeners` connections; keep `processes × (Pool.Config.max + listeners)`
+  under PostgreSQL's `max_connections` (100 by default), with room for whatever else connects.
+- PostgreSQL is reached directly on the loops in the clear or with TLS, at an address or a name
+  (refreshed every `Client.Config.resolve_ms` off the loops, sharing one resolver thread per host),
+  including multi-host failover and `targetSessionAttrs`.
 
 `bench/README.md` has what one process serves on each, against Go, with the machine and the
 settings measured.

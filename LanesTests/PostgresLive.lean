@@ -2,7 +2,7 @@
 Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
-import Lanes.Services.Postgres.IO.Client
+import Lanes.Services.Postgres.IO.Engine
 import Lanes.Services.Postgres.Sql
 import LanesTests.Live
 
@@ -265,6 +265,37 @@ def options (port : UInt16) : IO (List (String × Bool)) := do
       readWrite == some "here" && primary == some "here" && standby.isNone
         && preferStandby == some "here") ]
 
+/-- Verify `bytea_output = hex` is pinned on startup and `CancelRequest` actually cancels a timed-out
+backend query (`pg_stat_activity` no longer shows the `pg_sleep` query active). -/
+def cancelAndByteaLive (cfg : Client.Config) : IO (List (String × Bool)) := do
+  let .ok obs ← (connect cfg).block | return [("postgres live: observer connects", false)]
+  let byteaOut ← (obs.exec (.statement { sql := "SHOW bytea_output" })).block
+  let byteaHex := match byteaOut with
+    | .rows r => r.rows == [[some "hex"]]
+    | _ => false
+  let shortCfg := { cfg with timeout_ms := 250 }
+  let .ok victim ← (connect shortCfg).block
+    | do obs.close.block; return [("postgres live: cancel victim connects", false)]
+  let key ← victim.backendKey
+  let victimPid := key.map (·.1)
+  let reply ← (victim.exec (.statement { sql := "SELECT pg_sleep(10)::text" })).block
+  victim.close.block
+  let mut cancelled := false
+  if let some pid := victimPid then
+    for _ in [0:20] do
+      let check ← (obs.exec (.statement {
+        sql := "SELECT count(*)::text FROM pg_stat_activity WHERE pid = $1::int AND state = 'active' AND query LIKE '%pg_sleep(10)%'"
+        params := [some (toString pid)] })).block
+      if check matches .rows { rows := [[some "0"]], .. } then
+        cancelled := true
+        break
+      IO.sleep 50
+  obs.close.block
+  return [
+    ("postgres live: startup pins bytea_output=hex on every session", byteaHex),
+    ("postgres live: BackendKeyData is retained and query timeout sends CancelRequest cancelling the backend query",
+      key.isSome && reply == .unknown && cancelled) ]
+
 def live : IO (List (String × Bool)) := do
   let some (host, port) ← server | return ← Lanes.Testing.skip "postgres live" .postgres
   let trust := config host port "lanes_trust" none
@@ -296,6 +327,7 @@ def live : IO (List (String × Bool)) := do
   let batched ← batches trust
   let prepared ← prepares trust
   let stale ← stales trust
+  let cancelBytea ← cancelAndByteaLive trust
   let zero := match boom with
     | .error fields => fields.any (·.value == "22012")
     | _ => false
@@ -309,6 +341,6 @@ def live : IO (List (String × Bool)) := do
       rows == .rows { columns := ["a", "b", "c"], rows := [[some "x", none, some "é"]], tag := "SELECT 1" }
         && zero),
     ("postgres live: a failed transaction's COMMIT is rolled back", failedCommit == .rolledBack) ]
-    ++ named ++ withOptions ++ timed ++ batched ++ prepared ++ stale
+    ++ named ++ withOptions ++ timed ++ batched ++ prepared ++ stale ++ cancelBytea
 
 end LanesTests.PostgresLive

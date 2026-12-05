@@ -68,6 +68,7 @@ def read (t : Db.Table) : Statement := Sql.statement (.scan (scanAll t))
 
 def ran (what : String) : Reply → Except String Rows
   | .rows r => .ok r
+  | .batchRows _ => .error s!"{what}: unexpected batch reply"
   | .error fields => .error s!"{what}: refused, {Sql.sqlstate fields}"
   | .committed => .error s!"{what}: committed, in the run's transaction"
   | .rolledBack => .error s!"{what}: rolled back"

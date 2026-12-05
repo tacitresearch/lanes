@@ -3,6 +3,7 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes.Services.Postgres.Conn
+import Lanes.Services.Postgres.Attempt
 import Lanes.Lib.Crypto.Certificate
 import LanesTests.Live
 
@@ -213,7 +214,103 @@ def replyTests : List (String × Bool) :=
         && replyTo tight ["a"] == ([.reply 1 (rows ["a"])], true)),
     ("postgres: a reply of more rows than rows_max is too large",
       replyTo cfg ["a", "b", "c"] == ([.reply 1 (rows ["a", "b", "c"])], true)
-        && replyTo cfg ["a", "b", "c", "d"] == ([.reply 1 .tooLarge], true)) ]
+        && replyTo cfg ["a", "b", "c", "d"] == ([.reply 1 .tooLarge], true)),
+    ("postgres: startup pins bytea_output=hex alongside client_encoding=UTF8",
+      match Conn.startup cfg with
+      | .startup params => params.contains ("bytea_output", "hex") && params.contains ("client_encoding", "UTF8")
+      | _ => false),
+    ("postgres: BackendKeyData is retained and cancelBytes builds a 16-byte CancelRequest",
+      let (c, _) := Conn.start cfg
+      let (c, _) := Conn.step cfg c (.received (Backend.authOk.encode
+        ++ (Backend.backendKeyData 12345 67890).encode
+        ++ (Backend.readyForQuery .idle).encode))
+      let expected := cancelRequest 12345 67890
+      c.backendKey == some (12345, 67890)
+        && c.cancelBytes == some expected
+        && expected.size == 16
+        && expected.data.toList.take 8 == [0, 0, 0, 16, 4, 210, 22, 46]),
+    ("postgres: NegotiateProtocolVersion round-trips and is accepted during auth",
+      let npv := Backend.negotiateProtocolVersion 196608 ["_pq_.foo", "_pq_.bar"]
+      let wire := npv.encode
+      let rt := match Frame.read 4096 wire 0 with
+        | .done tag body _ => Backend.decode tag body == some npv
+        | _ => false
+      let (c, _) := Conn.start cfg
+      let (c, a) := Conn.step cfg c (.received (npv.encode ++ Backend.authOk.encode
+        ++ (Backend.readyForQuery .idle).encode))
+      rt && c.phase == .ready && a.contains .opened),
+    ("postgres: ParameterStatus is accepted across auth phases without closing",
+      let ps := (Backend.parameterStatus "server_version" "16.4").encode
+      let authCfg : Conn.Config := { cfg with password := some ⟨"pw"⟩, requireScram := false, allowCleartext := true }
+      let (c, _) := Conn.start authCfg
+      let (c, _) := Conn.step authCfg c (.received (ps ++ Backend.authCleartext.encode))
+      let (c, a) := Conn.step authCfg c (.received (ps ++ Backend.authOk.encode ++ (Backend.readyForQuery .idle).encode))
+      c.phase == .ready && a.contains .opened),
+    ("postgres: PortalSuspended answers tooLarge and keeps connection synced and reusable",
+      let (c, _) := Conn.submit cfg 1 (.statement { sql := "SELECT v FROM t" }) { phase := .ready }
+      let bytes := [Backend.dataRow [some "a".toUTF8], .portalSuspended, .readyForQuery .idle].foldl
+        (fun acc m => acc ++ m.encode) .empty
+      let (c, a) := Conn.step cfg c (.received bytes)
+      a == [.reply 1 .tooLarge] && c.reusable),
+    ("postgres: cleartext password containing NUL byte is refused with closing invalid",
+      let badCfg : Conn.Config := { cfg with password := some ⟨"ab\x00cd"⟩, allowCleartext := true, requireScram := false }
+      let (c, _) := Conn.start badCfg
+      let (c, a) := Conn.step badCfg c (.received Backend.authCleartext.encode)
+      c.phase == .closed && a == [.close .invalid]),
+    ("postgres: SCRAM SASLprep (RFC 4013) normalizes non-ASCII and verify accepts trailing extensions",
+      let prepOk := Scram.saslPrep "ascii-123!" == "ascii-123!"
+        && Scram.saslPrep "I\u00ADX" == "IX"
+        && Scram.saslPrep "a\u00A0b" == "a b"
+        && Scram.saslPrep "\u2168" == "IX"
+        && Scram.saslPrep "\uFF21\uFF22" == "AB"
+        && Scram.saslPrep "e\u0301" == "é"
+      let serverFirst := "r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096"
+      let extOk := match Scram.respond .none "user" "pencil" "rOprNGfwEbeRWgbNEkqO" serverFirst 4096 with
+        | .ok (_, sig) => Scram.verify sig "v=6rriTRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G4=,ext=foo"
+        | .error _ => false
+      prepOk && extOk),
+    ("postgres: LRU prepared-statement cache promotes hits and evicts the least-recently-used entry",
+      let lruCfg : Conn.Config := { cfg with prepared_max := 2 }
+      let stA : Statement := { sql := "SELECT 1", prepare := true }
+      let stB : Statement := { sql := "SELECT 2", prepare := true }
+      let stC : Statement := { sql := "SELECT 3", prepare := true }
+      let okReply := [Backend.parseComplete, .bindComplete, .noData, .commandComplete "SELECT 1", .readyForQuery .idle].foldl
+        (fun acc m => acc ++ m.encode) .empty
+      let c0 : Conn := { phase := .ready }
+      let (c1, _) := Conn.step lruCfg c0 (.submit 1 (.statement stA))
+      let (c1, _) := Conn.step lruCfg c1 (.received okReply)
+      let (c2, _) := Conn.step lruCfg c1 (.submit 2 (.statement stB))
+      let (c2, _) := Conn.step lruCfg c2 (.received okReply)
+      -- Reuse A: promotes A to MRU so B becomes LRU (at head).
+      let (c3, _) := Conn.step lruCfg c2 (.submit 3 (.statement stA))
+      let hitReply := [Backend.bindComplete, .noData, .commandComplete "SELECT 1", .readyForQuery .idle].foldl
+        (fun acc m => acc ++ m.encode) .empty
+      let (c3, _) := Conn.step lruCfg c3 (.received hitReply)
+      -- Next uncached statement C must evict B (LRU), NOT A!
+      c2.prepared.map (·.1) == ["SELECT 1", "SELECT 2"]
+        && c3.prepared.map (·.1) == ["SELECT 2", "SELECT 1"]
+        && Conn.use lruCfg c3 (.statement stC) == .replace (Conn.statementName "SELECT 2") (Conn.statementName "SELECT 3")),
+    ("postgres: Request.batch pipelines BEGIN + multiple statements in 1 RTT and returns batchRows",
+      let req := Request.batch (some .serializableReadOnly)
+        [{ sql := "SELECT 1" }, { sql := "SELECT 2" }]
+      let (c, qActs) := Conn.submit cfg 7 req { phase := .ready }
+      let wireReply :=
+        [ Backend.parseComplete, .bindComplete, .commandComplete "BEGIN",
+          .parseComplete, .bindComplete, .rowDescription [{ name := "a", type := 25, size := 0, modifier := 0 }], .dataRow [some "1".toUTF8], .commandComplete "SELECT 1",
+          .parseComplete, .bindComplete, .rowDescription [{ name := "b", type := 25, size := 0, modifier := 0 }], .dataRow [some "2".toUTF8], .commandComplete "SELECT 1",
+          .readyForQuery .inTx ].foldl (fun acc m => acc ++ m.encode) .empty
+      let (c, rActs) := Conn.step cfg c (.received wireReply)
+      (qActs matches [.query 7 _])
+        && rActs == [.reply 7 (.batchRows
+            [{ columns := ["a"], rows := [[some "1"]], tag := "SELECT 1" },
+             { columns := ["b"], rows := [[some "2"]], tag := "SELECT 1" }])]
+        && c.status == .inTx),
+    ("postgres: SqlOp.rawRead compiles parameterized statement and decodes rows",
+      let op := Db.SqlOp.rawRead "SELECT id, name FROM t WHERE id > $1" [.int 5]
+      let st := Sql.sqlOpStatement op
+      let decoded := Sql.replySqlOp (A := Unit) op (.rows { columns := ["id", "name"], rows := [[some "7", some "alice"]], tag := "SELECT 1" })
+      st == { sql := "SELECT id, name FROM t WHERE id > $1", params := [some "5"], prepare := true }
+        && (match decoded with | .ok (.rows [[.text "7", .text "alice"]]) => true | _ => false)) ]
 
 /-- This client's session replayed: the server's writes received as they came, and each request
 submitted where the recording has the client send it. What the connection sends, all of it,

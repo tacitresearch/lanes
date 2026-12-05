@@ -519,8 +519,8 @@ def sometimesPrepared : List (Property World) :=
     .sometimes "a statement whose Bind fails after its Parse is held" fun w =>
       w.conn.prepared.map (·.1) == ["rows", "ok"]
         && w.replies.any fun (_, r) => r matches .error [_, { code := 67, value := "22P02" }],
-    .sometimes "with the bound held, another text evicts the oldest via Close and is held" fun w =>
-      w.conn.prepared.map (·.1) == ["ok", "more"]
+    .sometimes "with the bound held, another text evicts the least-recently-used via Close and is held" fun w =>
+      w.conn.prepared.map (·.1) == ["rows", "more"]
         && w.replies.any fun | (id, .rows r) => id == 6 && r.tag == "OK" | _ => false,
     .sometimes "a statement submitted with a request in flight and room left is parsed at its use"
       (·.keptOnce) ]

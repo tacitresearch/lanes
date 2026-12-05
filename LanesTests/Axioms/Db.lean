@@ -3,6 +3,7 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes.Semantics
+import Lanes.Db.CallFlow
 import Lanes.Web.JobsJson
 
 /-! The axiom gate (see `LanesTests/Axioms.lean`) for the theorems of `Lanes/Db/`. -/
@@ -709,3 +710,22 @@ import Lanes.Web.JobsJson
 -- Lanes.Db.OnceSound
 /-- info: 'Lanes.Db.Keys.pruneBefore_preserves_recent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Keys.pruneBefore_preserves_recent
+
+-- Lanes.Db.CallFlow
+/-- info: 'Lanes.Db.CallFlow.clampUInt32_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.CallFlow.clampUInt32_le
+
+/-- info: 'Lanes.Db.CallFlow.decide_committed' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.Db.CallFlow.decide_committed
+
+/-- info: 'Lanes.Db.CallFlow.decide_unknown' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.Db.CallFlow.decide_unknown
+
+/-- info: 'Lanes.Db.CallFlow.decide_wait_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.CallFlow.decide_wait_le
+
+/-- info: 'Lanes.Db.CallFlow.decide_respects_deadline' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.CallFlow.decide_respects_deadline
+
+/-- info: 'Lanes.Db.CallFlow.takeId_recordId' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.CallFlow.takeId_recordId

@@ -715,6 +715,23 @@ def both {eff : Effect} {Db α β : Type} (left : DbM eff Db α) (right : DbM ef
     DbM eff Db (α × β) :=
   .bothK left right .pure
 
+end DbM
+
+/-- Read-only raw SQL escape hatch strictly on `QueryM` (`eff = .read`, never `TxnM`): executes
+parameterized `$1..$n` SQL inside a `SERIALIZABLE READ ONLY` transaction on SQL backends while
+evaluating `spec db` in pure `DbM.run`/`wp` proofs so `QueryM.preserves_all` stays 100% sound. -/
+def QueryM.rawSql {Db β : Type} (sql : String) (params : List Value)
+    (decode : List Row → Except String β) (spec : Db → β) : QueryM Db β :=
+  .read {
+    sql := .rawRead sql params
+    decode := fun
+      | .rows rs => decode rs
+      | _ => .error "expected rows from rawRead"
+    eval := spec
+  } .pure
+
+namespace DbM
+
 /-! ### Deterministic semantics (`run`), lazy retry-memoized `freshId` (`IdMemo`, `runMemo`),
 and pure SQL execution (`runViaSql`) -/
 
@@ -2694,8 +2711,7 @@ theorem updateWhere_sql_sound [BEq K] [LawfulBEq K] (t : TableRef Db K V)
     change Except.ok (SqlResult.rows (if _ then updated else []),
       raw.setRows t.name (if _ then nextRows else _)) = _
     simp only [table, name] at hok ⊢
-    rw [hok]
-    rfl
+    simp only [hok, ↓reduceIte]
   · simp [updateWhereOp, decodeRowList, hdec]
   · simp only [updateWhereOp, TableRef.get_set]
     rw [rows_setRows_of_holds raw t.name _ hholds]

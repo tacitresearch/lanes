@@ -444,6 +444,9 @@ inductive SqlOp where
   | delete (table : Table) (key : Row) (returning : Bool := false)
   | deleteWhere (table : Table) (conds : List (Nat × SqlCond)) (returning : Bool := false)
       (extraWhere : SqlWhere := .true_)
+  /-- Read-only raw SQL escape hatch (used exclusively by `QueryM.rawSql` inside `READ ONLY`
+  transactions). -/
+  | rawRead (sql : String) (params : List Value)
   deriving DecidableEq, Repr, Hashable
 
 def SqlOp.Ret : SqlOp → Type
@@ -457,14 +460,21 @@ def SqlOp.Ret : SqlOp → Type
   | .update _ _ false | .patch _ _ _ false | .delete _ _ false => Bool
   | .updateWhere _ _ _ true _ | .deleteWhere _ _ true _ => List Row
   | .updateWhere _ _ _ false _ | .deleteWhere _ _ false _ => Nat
+  | .rawRead .. => List Row
 
 def SqlOp.table : SqlOp → Table
   | .get t _ | .getForUpdate t _ _ | .insert t _ | .upsert t _ | .update t _ _
   | .patch t _ _ _ | .updateWhere t _ _ _ _ | .delete t _ _ | .deleteWhere t _ _ _ => t
   | .scan s | .count s | .exists_ s | .aggregate s _ _ => s.table
+  | .rawRead .. => { name := "", key := 0, columns := [] }
+
+/-- Target table of a `SqlOp`, or `none` for `rawRead` (which may span multiple tables). -/
+def SqlOp.table? : SqlOp → Option Table
+  | .rawRead .. => none
+  | o => some o.table
 
 def SqlOp.writes : SqlOp → Bool
-  | .get .. | .getForUpdate .. | .scan _ | .count _ | .exists_ _ | .aggregate .. => false
+  | .get .. | .getForUpdate .. | .scan _ | .count _ | .exists_ _ | .aggregate .. | .rawRead .. => false
   | _ => true
 
 def SqlOp.ofOp : Op → SqlOp
@@ -494,6 +504,10 @@ def SqlOp.valid : SqlOp → Bool
     sc.valid && !sets.isEmpty
       && sets.all (fun (n, v) => t.key ≤ n && t.columns[n]?.any (·.admits v))
   | .deleteWhere t conds _ extraWhere => ({ table := t, conds, where_ := extraWhere } : RichScan).valid
+  | .rawRead sql params =>
+    !sql.isEmpty && !sql.toList.contains '\x00'
+      && params.all (fun v => match v with | .text s => !s.toList.contains '\x00' | _ => true)
+      && (params.map Value.wireBytes).sum ≤ Table.rowBytes_max
 
 def SqlOp.onRows : (o : SqlOp) → List Row → o.Ret × List Row
   | .get t k, rows | .getForUpdate t k _, rows => (rows.find? (t.hasKey k), rows)
@@ -552,12 +566,16 @@ def SqlOp.onRows : (o : SqlOp) → List Row → o.Ret × List Row
     match ret with
     | true => (removed, kept)
     | false => (removed.length, kept)
+  | .rawRead .., rows => ([], rows)
 
 def SqlOp.apply (o : SqlOp) (db : Db) : Except String (o.Ret × Db) :=
-  if o.valid && db.holds o.table.name then
-    let (ret, rows) := o.onRows (db.rows o.table.name)
-    .ok (ret, if o.writes then db.setRows o.table.name rows else db)
-  else .error s!"a SQL operation on {o.table.name} that the schema does not admit"
+  match o with
+  | .rawRead .. => .error "rawRead requires a SQL backend"
+  | o =>
+    if o.valid && db.holds o.table.name then
+      let (ret, rows) := o.onRows (db.rows o.table.name)
+      .ok (ret, if o.writes then db.setRows o.table.name rows else db)
+    else .error s!"a SQL operation on {o.table.name} that the schema does not admit"
 
 def SqlOp.toResult : (o : SqlOp) → o.Ret → SqlResult
   | .get .., r | .getForUpdate .., r => .row r
@@ -570,6 +588,7 @@ def SqlOp.toResult : (o : SqlOp) → o.Ret → SqlResult
   | .update _ _ false, b | .patch _ _ _ false, b | .delete _ _ false, b => .bool b
   | .updateWhere _ _ _ true _, rs | .deleteWhere _ _ true _, rs => .rows rs
   | .updateWhere _ _ _ false _, n | .deleteWhere _ _ false _, n => .count n
+  | .rawRead .., rs => .rows rs
 
 /-- Pure SQL reference evaluator returning uniform `SqlResult` for `DbM.runViaSql` and
 SQL-lowering soundness proofs. -/

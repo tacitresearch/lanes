@@ -593,114 +593,87 @@ Trusted of every C file (`native/`):
 
 ### The PostgreSQL client's IO
 
-`Lanes/Services/Postgres/IO/Client.lean`, 397 lines
+`Lanes/Services/Postgres/IO/Engine.lean`, 1686 lines
+
+Unified non-blocking `Loop`-backed PostgreSQL transport (`Wire`), process-wide connection
+`Budget`, shared DNS `HostBook`, HA multi-host failover (`targetSessionAttrs`), out-of-band
+`CancelRequest`, single refcounted background `Loop` thread (`BgLoop`) with `IO.Promise`
+bridge (`Session`, `Pool`, `BgListenerHandle`), and `Env.io`.
 
 - **Trusted:**
-  - `Session.exec` starts the send and does not wait for it. A send that fails, or cannot
-    start, is told as a broken socket. A send started after another on one socket fails if the
-    earlier one failed, so only the last send started is waited for.
-  - The read is started on the event loop's thread, in the continuation of the send's promise.
-    That thread may take the loop's lock while it holds it, as Lean's runtime does when a
-    callback frees a socket.
-  - A request has `timeout_ms` from its start. The session's watcher (`Deadline.watch`) closes
-    the socket of a request past its deadline. The read or send in progress then fails, the
-    connection is told `broken`, and the request is answered `unknown`. Connecting and
-    authenticating have one deadline, through `Async.within`.
-  - `verifyFull` uses `Tls.Session.start`, and `verifyCa` uses `startChain`. The connection is
-    told `secured` only once the handshake is done, with `Certificate.endPoint` of the
-    session's certificate. From then on every byte goes through the session.
-  - A file's mode is read from the output of `stat -L -c %f` (GNU) or `stat -L -f %p` (BSD),
-    trusted to report what `stat(2)` gives. A file whose mode `stat` cannot give is taken as
-    readable by all.
+  - Every `Session`, `Pool`, and `Listen` runs on the same non-blocking `Loop` transport (`Wire`)
+    as HTTP cores, with at most one shared refcounted `BgLoop` thread for `Async` callers.
+  - `Budget` enforces `Pool.Config.max` process-wide across all HTTP core loops and `BgLoop`;
+    idle connections are shed when another core/pool contends for a slot.
+  - A request has `timeout_ms` from its start; on timeout or `Session.cancel`, `Engine` fires a
+    non-blocking out-of-band `CancelRequest` (`BackendKeyData`) and closes the session as `broken`
+    so the request is answered `unknown`. Connecting and authenticating use `connectTimeout_ms`
+    (defaulting to `timeout_ms`).
+  - `verifyFull` passes `chainOnly := false` to `Tls.Session.startTrusted`, and `verifyCa` passes
+    `chainOnly := true`. The connection is told `secured` only once the handshake is done, with
+    `Certificate.endPoint` of the session's certificate. From then on every byte goes through
+    `Channel.encrypt`/`decrypt`.
+  - `Wire.ready` caps each socket wakeup at `readRoundsMax` (16) rounds and re-queues edge-triggered
+    sockets (`moreReadable`) so large query results cannot starve HTTP connections sharing the loop.
+  - `Pool` numbers connections and clients from one counter (`nextId`), so no number is used twice
+    (the premise of `Pool.never_again`). A connection is reported opened only once it is.
+  - A file's mode is read via C `stat(2)` (`Tls.fileMode`, zero subprocesses). A file whose mode
+    `stat(2)` cannot give is treated as world-readable so a password file is refused rather than
+    read unchecked.
+  - Resolver threads (`SharedResolver`) and `BgLoop` join cleanly via `IO.wait` when released.
 - **Not tested:**
   - A send that fails while its read stays open.
-  - A run in which the event loop's thread could not take its lock again would hang in the
-    first request, and fail no test but the one that names it (`LanesTests/PostgresPool.lean`).
-
-### The PostgreSQL pool's IO
-
-`Lanes/Services/Postgres/IO/Pool.lean`, 65 lines
-
-- **Trusted:**
-  - It numbers connections and clients from one counter, so no number is used twice. This is
-    the premise of `Pool.never_again`.
-  - A connection is reported opened only once it is.
-  - A client given a connection after its deadline passed gets it.
-  - A client answered at once, with a connection or a refusal, has no deadline started. One
-    that waits has its deadline through `Async.within`.
-- **Not tested:** No mutant covers the numbering from one counter. A number given twice
-  replaces one client's promise with another's, and the client whose promise was dropped
-  waits forever. So a run with such a mutant hangs and fails no test.
+  - No mutant covers the numbering from one counter (`nextId`).
 
 ### The PostgreSQL listener
 
-`Lanes/Services/Postgres/IO/Listen.lean`, 155 lines\
+`Lanes/Services/Postgres/IO/Listen.lean`, 80 lines\
 `Lanes/Services/Postgres/IO/Hub.lean`, 58 lines
 
-- **Does:** A session of its own, outside the pool, runs `LISTEN` on one channel and wakes a
-  waiter at each notification, and once it listens, since what was written while it did not
-  goes unannounced. A waiter otherwise comes back after its time. A lost session is taken
-  again `retry_ms` later, until the listener is stopped; why the last one did not listen is
-  kept in `failure` until one does. It sends a probe (`SELECT 1`) and closes the session as
+- **Does:** Registers a `LISTEN` session on the shared `BgLoop` (`Engine.startBgListener`, zero
+  dedicated per-listener threads), outside the pool, and wakes a waiter at each notification and
+  once it listens. A lost session is re-dialed `retry_ms` later until stopped; why the last one
+  did not listen is kept in `failure`. It sends a probe (`SELECT 1`) and closes the session as
   `Listen.Probe.wake` decides (`Lanes/Services/Postgres/Probe.lean`).
 - **Trusted:**
   - A notification is a hint and no more: what was written is read from the rows, and a waiter
-    woken late or not at all only waits for its time. So a hint that comes after a wait's time
-    is dropped, and notifications read with the `LISTEN`'s answer are covered by the hint the
-    `LISTEN` gives.
-  - One read at a time: each read starts after the last has been told, and one loop reads,
-    sends the probe and tells the connection, so the session's TLS and its connection are used
-    by one thread at a time. A read in progress is kept across a sleep, not started again.
-  - Anything read is heard, and the clock it is heard at is read after the read ends.
-  - A read that has ended is told before the probe is decided on, so an answer that came as
-    its time ran out is heard.
-  - One waiter at a time: a second `wait` while one is blocked takes its place.
-  - A hint between the waiter's arrival and its wait is not lost: it is read again once the
-    waiter is set.
-  - A stop while a session opens closes it: the session is kept before `stopped` is read.
-  - `heard` is told each notification's payload in the order the session read them, which is the
-    order their transactions committed, and `listening` is told once a `LISTEN` took effect,
-    before any notification of that session.
-- **Not tested:** The probe over TLS: the live test of a path that dies runs in the clear. A notification that arrives
-  with the session's close in one read is told, and the close found by the next read; no test
-  sends the two together.
+    woken late or not at all only waits for its time.
+  - All socket IO, probing, and notification callbacks run sequentially on `BgLoop`.
+  - `heard` is told each notification's payload in the order the session read them, and
+    `listening` is told once `LISTEN` took effect, before any notification of that session.
+- **Not tested:** The probe over TLS: the live test of a path that dies runs in the clear.
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/Db.lean`, 373 lines\
-`Lanes/Services/Postgres/IO/Core.lean`, 722 lines\
-`Lanes/Services/Postgres/IO/Database.lean`, 161 lines\
+`Lanes/Services/Postgres/IO/Core.lean`, 911 lines\
+`Lanes/Services/Postgres/IO/Database.lean`, 159 lines\
 `Lanes/Services/Postgres/IO/Migration.lean`, 52 lines
 
-`IO/Db.lean` is the driver on tasks, and `IO/Core.lean` the driver on a core's loop. Both run
-an attempt as `Stage.begin` and `Stage.next` say. `IO/Database.lean` is `Postgres.Database`,
-the store `main` chooses, which makes a driver of each program started on it. `IO/Migration.lean`
-runs a migration's SQL from given rows in a transaction it rolls back, for the oracle and an
-application's checks only (`Lanes.Services.Postgres.Testing`).
+`IO/Core.lean` is the unified typed-store driver for both `Async` callers (`Pool` on `BgLoop`,
+supporting legacy `Db.Txn`/`Program`, v0.1 `DbM`/`SqlOp` with 1-RTT `DbM.both` pipelining, and
+`prepare`/`migrate`) and direct HTTP core loops (`Driver.backend` using `Engine.Wire`, sharing
+the pool's process-wide `Budget` and HA multi-host `HostBook`). `IO/Database.lean` is
+`Postgres.Database`, the store `main` chooses. `IO/Migration.lean` runs a migration's SQL from
+given rows in a transaction it rolls back, for the oracle and an application's checks only
+(`Lanes.Services.Postgres.Testing`).
 
 - **Trusted:**
-  - An attempt is `BEGIN ISOLATION LEVEL SERIALIZABLE`, one statement per operation, `COMMIT`,
-    and `ROLLBACK` when it ended otherwise. Each attempt runs from the start, at the call's one
-    context: the wall clock, 8 random bytes and the ids the supply gives.
-  - On a core's loop, TLS to PostgreSQL is OpenSSL's session (`Tls.Session.startTrusted`) on
-    the core's thread, with the certificates read once a core at its start. The socket's bytes go
-    where `Dial.route` says, the phase is `Dial.begin`'s and `Dial.shaken`'s, and `secured` is
-    told only with the session's peer and protocol.
-  - A host given as a name is looked up with `getaddrinfo` as the core starts, then on a thread
-    of its own every `resolve_ms` (at least 100 ms) until the core stops, into one reference the core reads when it opens a
-    connection, as `Dial.resolved` says.
-  - On a core's loop, the driver tells `Lanes.Pool.step` each checkout, opening, failure,
-    checkin and expiry, and does what it answers. A connection's number is never used again. A
-    connection that closed is handed back as not reusable. Each tick it looks at the deadlines
-    of connections that open, of requests without their reply and of calls without a connection.
-  - `BEGIN` goes with the first operation's statement as one request (`Request.beginThen`).
-    After an error in a batch PostgreSQL skips every message up to the `Sync`, so a statement
-    sent with a `BEGIN` that failed is not run. An attempt whose first reply is an error sends
-    `ROLLBACK` whichever of the two failed.
+  - An attempt is `BEGIN ISOLATION LEVEL SERIALIZABLE` (or `SERIALIZABLE READ ONLY` for queries),
+    one statement (or 1-RTT pipelined batch for `DbM.both`) per step, `COMMIT`, and `ROLLBACK`
+    when it ended otherwise. Retry/backoff/deadline/id-memoization follow `Lanes/Db/CallFlow.lean`.
+  - On HTTP core loops, TLS, HA multi-host failover (`targetSessionAttrs`), DNS refresh
+    (`HostBook`), 16-round read caps, and out-of-band `CancelRequest` on query timeout all run
+    directly through `Engine.Wire`.
+  - On HTTP core loops, the driver tells `Lanes.Pool.step` each checkout, opening, failure,
+    checkin and expiry, acquires/releases slots from the shared `Engine.Budget`, and sheds idle
+    connections when another core or `BgLoop` contends for a slot.
+  - `BEGIN` goes with the first operation's statement (or `DbM.both` batch) as one request
+    (`Request.beginThen` / `Request.batch`). After an error in a batch PostgreSQL skips every
+    message up to the `Sync`, so a statement sent with a `BEGIN` that failed is not run.
   - An attempt of a transaction with no operation sends nothing and takes no connection
-    (`Sql.start`). The call's ids are drawn before it, as for any call.
-  - It takes ids only as `Ids.Supply.take` and `Ids.Supply.refill` say, with as many lanes as
-    the pool has connections at most. A `nextval` on a sequence of increment `block` answers a
+    (`Sql.start` / `DbStage.begin`).
+  - It takes ids only as `Ids.Supply.take` and `Ids.Supply.refill` say (and lazy retry-memoized
+    `DbM.IdMemo` for `DbM.freshId`). A `nextval` on a sequence of increment `block` answers a
     value no other caller is given within `block`.
   - A call whose request the program names `ordered` takes no held id: its ids are of a block
     fetched for it, and its order (`Handler.Ctx.order`) is the block's first. `nextval` on a

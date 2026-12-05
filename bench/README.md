@@ -604,5 +604,5 @@ server on 2 cores. Its date and commit were not recorded, so only runs side by s
    the one woken is cold: `tcp` costs 114 µs a request at 16 connections with 32 workers and 23
    with 2.
 
-The PostgreSQL driver's round trip is one call into libuv, for the send, and one task after
-it, with no timer for a request. `Lanes/Services/Postgres/IO/Client.lean` says how.
+The PostgreSQL driver runs directly on the unified `Loop` engine (`Lanes/Services/Postgres/IO/Engine.lean`),
+with direct core-loop execution on HTTP cores and a single background `Loop` thread bridged by `IO.Promise` for `Async` callers.

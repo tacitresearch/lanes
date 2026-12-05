@@ -79,11 +79,10 @@ def paths : List (String × Bool) :=
         && (match Database.address { clear with host := "db.internal" } with
             | .ok (.name n) => n == "db.internal"
             | .ok (.address _) | .error _ => false)),
-    ("path: more hosts are on offload threads",
-      why { clear with moreHosts := [{ host := "10.0.0.6", port := 5432, password := none }] }
-        == some "PostgreSQL has more than one host"),
-    ("path: a kind of server asked for is on offload threads",
-      why { clear with targetSessionAttrs := .readWrite } == some "a kind of PostgreSQL server is asked for") ]
+    ("path: more hosts are on loops via unified HA failover",
+      why { clear with moreHosts := [{ host := "10.0.0.6", port := 5432, password := none }] } == none),
+    ("path: a kind of server asked for (targetSessionAttrs) is on loops",
+      why { clear with targetSessionAttrs := .readWrite } == none) ]
 
 /-- Where nothing listens: a `start` that got past its check of ids would fail to connect. -/
 def nowhere : Postgres.Client.Config := { clear with host := "127.0.0.1", port := 1 }
@@ -105,20 +104,19 @@ def refusesIds (db : Database) (program : Db.Program Unit (List Int64)) : IO Boo
 
 /-- `start` refuses, before it connects, a program whose calls take more ids than a block of the
 store's source: with no source, and with one of a small block. `loops` says why such a program
-does not run on loops, and gives a program that fits at most as many cores as the pool has
-connections. -/
+does not run on loops, and shares the pool's process-wide connection budget across all cores. -/
 def refusals : IO (List (String × Bool)) := do
   let pool ← Pool.new nowhere { max := 3 }
   let noSource ← refusesIds { pool } { schema := [], handler := given }
   let small : Database := { pool, source := some (← Typed.Source.new ids) }
   let smallBlock ← refusesIds small { schema := [], handler := five }
-  let capped := match small.loops ({ schema := [], handler := given } : Db.Program Unit (List Int64)) with
-    | .ok l => l.cores_max == some 3
+  let sharedBudget := match small.loops ({ schema := [], handler := given } : Db.Program Unit (List Int64)) with
+    | .ok l => l.cores_max == none && pool.budget.cap == 3
     | .error _ => false
   return [("database: a program whose calls take ids from no source is refused, and not served", noSource),
     ("database: a program whose calls take more ids than a block of its source is refused, and not served",
       smallBlock),
-    ("database: on loops a program is served on at most as many cores as the pool has connections", capped)]
+    ("database: on loops all cores share the process-wide pool budget without clamping core count", sharedBudget)]
 
 /-- A store that starts on `ready` and runs its loops on `loop`: what the loop alone decides. -/
 structure Split where

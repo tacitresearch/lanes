@@ -12,16 +12,13 @@ public import Lanes.Services.Postgres.Bytes
 The messages of the frontend/backend protocol, version 3.0, that a client of the extended query
 protocol in text format sends (`Frontend`) and receives (`Backend`), as data; their bytes
 (`Frontend.encode`, `Backend.encode`); what bytes are as messages (`Backend.decode`,
-`Frontend.decode`); and the frames they come in, a type byte and a length of four bytes that
-counts itself (`Frame.read`).
+`Frontend.decode`); `CancelRequest` (`cancelRequest`); and the frames they come in, a type byte
+and a length of four bytes that counts itself (`Frame.read`).
 
-`Lanes/Services/Postgres/MessageSound.lean` proves that each decoder reads back what its encoder
-writes of a message within its bounds (`Backend.Ok`, `Frontend.Ok`). The client's own bytes are
-`Frontend.encode`; what a server sends is read by `Frame.read` and `Backend.decode`, and recorded
-exchanges with a real server are replayed through them in `LanesTests/Postgres.lean`.
-
-A frontend `p` message is a password, the first SASL message or a later one, and only the
-exchange so far says which, so `Frontend.decode` is told what to expect (`Frontend.Expect`).
+`Backend.decode` and `Frontend.encode` operate directly on `ByteArray` without intermediate
+`List UInt8` conversions; `Lanes/Services/Postgres/MessageSound.lean` proves equivalence with
+the `List UInt8` specifications (`Backend.decode_eq_decodeBody`, `Frontend.encode_eq_wire`) and
+round trips for every message within its bounds (`Backend.read_encode`, `Frontend.decode_encode`).
 -/
 
 @[expose] public section
@@ -87,6 +84,9 @@ inductive Backend where
   /-- A `NOTIFY` on a channel the session listens on, from the backend `pid`; it may come at any
   moment, between the answers to a request. -/
   | notificationResponse (pid : Nat) (channel payload : String)
+  /-- `NegotiateProtocolVersion` (`'v'`): newest minor protocol version and unrecognized startup
+  options reported by the server. -/
+  | negotiateProtocolVersion (minorVersion : Nat) (unrecognized : List String)
   deriving DecidableEq
 
 inductive Frontend where
@@ -109,6 +109,108 @@ inductive Frontend where
 
 def protocol30 : Nat := 196608
 
+/-- PostgreSQL out-of-band `CancelRequest` magic code (`0x04D2162E`). -/
+def cancelRequestCode : Nat := 80877102
+
+/-! ## Direct `ByteArray` builders & cursor readers -/
+
+def pushU16 (out : ByteArray) (n : Nat) : ByteArray :=
+  (out.push (n / 256 % 256).toUInt8).push (n % 256).toUInt8
+
+def pushU32 (out : ByteArray) (n : Nat) : ByteArray :=
+  (((out.push (n / 16777216 % 256).toUInt8).push (n / 65536 % 256).toUInt8).push
+    (n / 256 % 256).toUInt8).push (n % 256).toUInt8
+
+def pushStr (out : ByteArray) (s : String) : ByteArray :=
+  (out ++ s.toByteArray).push 0
+
+def pushParam (out : ByteArray) (p : String × String) : ByteArray :=
+  pushStr (pushStr out p.1) p.2
+
+def pushValue (out : ByteArray) : Option ByteArray → ByteArray
+  | none => pushU32 out 0xFFFFFFFF
+  | some v => pushU32 out v.size ++ v
+
+def pushList16 {α : Type} (push : ByteArray → α → ByteArray) (out : ByteArray) (as : List α) :
+    ByteArray :=
+  as.foldl push (pushU16 out as.length)
+
+def pushTerminated {α : Type} (push : ByteArray → α → ByteArray) (out : ByteArray) (as : List α) :
+    ByteArray :=
+  (as.foldl push out).push 0
+
+/-- Out-of-band PostgreSQL `CancelRequest`: 16 bytes (length 16, code 80877102, pid, secret). -/
+def cancelRequest (pid secret : Nat) : ByteArray :=
+  pushU32 (pushU32 (pushU32 (pushU32 (ByteArray.emptyWithCapacity 16) 16) cancelRequestCode) pid)
+    secret
+
+abbrev BaRead (α : Type) := ByteArray → Nat → Option (α × Nat)
+
+def baByte : BaRead UInt8 := fun b pos =>
+  (b[pos]?).map fun byte => (byte, pos + 1)
+
+def baU16 : BaRead Nat := fun b pos =>
+  match b[pos]?, b[pos + 1]? with
+  | some a, some c => some (a.toNat * 256 + c.toNat, pos + 2)
+  | _, _ => none
+
+def baU32 : BaRead Nat := fun b pos =>
+  match b[pos]?, b[pos + 1]?, b[pos + 2]?, b[pos + 3]? with
+  | some a, some c, some d, some e =>
+    some (((a.toNat * 256 + c.toNat) * 256 + d.toNat) * 256 + e.toNat, pos + 4)
+  | _, _, _, _ => none
+
+def baFindNul (b : ByteArray) : Nat → Nat → Option Nat
+  | 0, _ => none
+  | fuel + 1, i =>
+    match b[i]? with
+    | none => none
+    | some byte => if byte = 0 then some i else baFindNul b fuel (i + 1)
+
+def baStr : BaRead String := fun b pos => do
+  let nul ← baFindNul b (b.size - pos) pos
+  let s ← String.fromUTF8? (b.extract pos nul)
+  pure (s, nul + 1)
+
+def baParam : BaRead (String × String) := fun b pos => do
+  let (name, pos) ← baStr b pos
+  let (value, pos) ← baStr b pos
+  pure ((name, value), pos)
+
+def baValue : BaRead (Option ByteArray) := fun b pos => do
+  let (n, pos) ← baU32 b pos
+  if n = 0xFFFFFFFF then pure (none, pos)
+  else if pos + n ≤ b.size then pure (some (b.extract pos (pos + n)), pos + n)
+  else none
+
+def baMany {α : Type} (r : BaRead α) : Nat → BaRead (List α)
+  | 0, _, pos => some ([], pos)
+  | n + 1, b, pos => do
+    let (a, pos) ← r b pos
+    let (as, pos) ← baMany r n b pos
+    pure (a :: as, pos)
+
+def baList16 {α : Type} (r : BaRead α) : BaRead (List α) := fun b pos => do
+  let (n, pos) ← baU16 b pos
+  baMany r n b pos
+
+def baTerminated {α : Type} (r : BaRead α) : Nat → BaRead (List α)
+  | 0, _, _ => none
+  | fuel + 1, b, pos =>
+    match b[pos]? with
+    | none => none
+    | some byte =>
+      if byte = 0 then some ([], pos + 1)
+      else do
+        let (a, pos) ← r b pos
+        let (as, pos) ← baTerminated r fuel b pos
+        pure (a :: as, pos)
+
+def baWhole {α : Type} (r : BaRead α) (b : ByteArray) (pos : Nat := 0) : Option α :=
+  match r b pos with
+  | some (a, endPos) => if endPos == b.size then some a else none
+  | none => none
+
 /-! ## Fields -/
 
 def Column.put (c : Column) : List UInt8 :=
@@ -125,6 +227,16 @@ def Column.get : Parse Column := fun bytes => do
   let (format, bytes) ← getU16 bytes
   pure ({ name, table, position, type, size, modifier, format }, bytes)
 
+def Column.baGet : BaRead Column := fun b pos => do
+  let (name, pos) ← baStr b pos
+  let (table, pos) ← baU32 b pos
+  let (position, pos) ← baU16 b pos
+  let (type, pos) ← baU32 b pos
+  let (size, pos) ← baU16 b pos
+  let (modifier, pos) ← baU32 b pos
+  let (format, pos) ← baU16 b pos
+  pure ({ name, table, position, type, size, modifier, format }, pos)
+
 def Column.Ok (c : Column) : Prop :=
   Plain c.name ∧ c.table < 4294967296 ∧ c.position < 65536 ∧ c.type < 4294967296
     ∧ c.size < 65536 ∧ c.modifier < 4294967296 ∧ c.format < 65536
@@ -135,6 +247,11 @@ def Field.get : Parse Field := fun bytes => do
   let (code, bytes) ← byte bytes
   let (value, bytes) ← getStr bytes
   pure ({ code, value }, bytes)
+
+def Field.baGet : BaRead Field := fun b pos => do
+  let (code, pos) ← baByte b pos
+  let (value, pos) ← baStr b pos
+  pure ({ code, value }, pos)
 
 def Field.Ok (f : Field) : Prop := f.code ≠ 0 ∧ Plain f.value
 
@@ -177,6 +294,7 @@ def tag : Backend → UInt8
   | noticeResponse _ => 78
   | parameterDescription _ => 116
   | notificationResponse .. => 65
+  | negotiateProtocolVersion .. => 118
 
 def body : Backend → List UInt8
   | authOk => putU32 0
@@ -195,6 +313,8 @@ def body : Backend → List UInt8
   | errorResponse fields | noticeResponse fields => putTerminated Field.put fields
   | parameterDescription types => putList16 putU32 types
   | notificationResponse pid channel payload => putU32 pid ++ putParam (channel, payload)
+  | negotiateProtocolVersion minor unrecognized =>
+    putU32 minor ++ putU32 unrecognized.length ++ unrecognized.flatMap putStr
 
 def Ok : Backend → Prop
   | authMd5 salt => salt.size = 4
@@ -207,6 +327,8 @@ def Ok : Backend → Prop
   | errorResponse fields | noticeResponse fields => ∀ f ∈ fields, f.Ok
   | parameterDescription types => types.length < 65536 ∧ ∀ t ∈ types, t < 4294967296
   | notificationResponse pid channel payload => pid < 4294967296 ∧ Plain channel ∧ Plain payload
+  | negotiateProtocolVersion minor unrecognized =>
+    minor < 4294967296 ∧ unrecognized.length < 4294967296 ∧ ∀ o ∈ unrecognized, Plain o
   | _ => True
 
 def decodeAuth (bytes : List UInt8) : Option Backend :=
@@ -242,6 +364,12 @@ def decodeBody (tag : UInt8) (bytes : List UInt8) : Option Backend :=
       let (pid, b) ← getU32 b
       let (p, b) ← getParam b
       pure ((pid, p), b)) bytes).map fun (pid, channel, payload) => notificationResponse pid channel payload
+  else if tag = 118 then
+    (whole (fun b => do
+      let (minor, b) ← getU32 b
+      let (count, b) ← getU32 b
+      let (unrecognized, b) ← many getStr count b
+      pure ((minor, unrecognized), b)) bytes).map fun (m, u) => negotiateProtocolVersion m u
   else if bytes = [] then
     if tag = 49 then some parseComplete
     else if tag = 50 then some bindComplete
@@ -252,9 +380,55 @@ def decodeBody (tag : UInt8) (bytes : List UInt8) : Option Backend :=
     else none
   else none
 
-/-- The message in a frame's body. -/
+def decodeAuthBa (b : ByteArray) : Option Backend :=
+  match baU32 b 0 with
+  | some (0, pos) => if pos == b.size then some authOk else none
+  | some (3, pos) => if pos == b.size then some authCleartext else none
+  | some (5, pos) => if b.size - pos == 4 then some (authMd5 (b.extract pos b.size)) else none
+  | some (10, pos) =>
+    (baWhole (baTerminated baStr (b.size - pos)) b pos).map authSasl
+  | some (11, pos) => some (authSaslContinue (b.extract pos b.size))
+  | some (12, pos) => some (authSaslFinal (b.extract pos b.size))
+  | _ => none
+
+/-- The message in a frame's body, decoded directly from `ByteArray` without `List UInt8` conversion. -/
 def decode (tag : UInt8) (body : ByteArray) : Option Backend :=
-  decodeBody tag body.data.toList
+  if tag = 82 then decodeAuthBa body
+  else if tag = 83 then (baWhole baParam body).map fun (n, v) => parameterStatus n v
+  else if tag = 75 then
+    (baWhole (fun b pos => do
+      let (pid, pos) ← baU32 b pos
+      let (secret, pos) ← baU32 b pos
+      pure ((pid, secret), pos)) body).map fun (p, s) => backendKeyData p s
+  else if tag = 90 then
+    if body.size == 1 then (body[0]?).bind fun b => (TxStatus.ofByte b).map readyForQuery
+    else none
+  else if tag = 84 then (baWhole (baList16 Column.baGet) body).map rowDescription
+  else if tag = 68 then (baWhole (baList16 baValue) body).map dataRow
+  else if tag = 67 then (baWhole baStr body).map commandComplete
+  else if tag = 69 then (baWhole (baTerminated Field.baGet body.size) body).map errorResponse
+  else if tag = 78 then (baWhole (baTerminated Field.baGet body.size) body).map noticeResponse
+  else if tag = 116 then (baWhole (baList16 baU32) body).map parameterDescription
+  else if tag = 65 then
+    (baWhole (fun b pos => do
+      let (pid, pos) ← baU32 b pos
+      let (p, pos) ← baParam b pos
+      pure ((pid, p), pos)) body).map fun (pid, channel, payload) => notificationResponse pid channel payload
+  else if tag = 118 then
+    (baWhole (fun b pos => do
+      let (minor, pos) ← baU32 b pos
+      let (count, pos) ← baU32 b pos
+      let (unrecognized, pos) ← baMany baStr count b pos
+      pure ((minor, unrecognized), pos)) body).map fun (m, u) => negotiateProtocolVersion m u
+  else if body.size == 0 then
+    if tag = 49 then some parseComplete
+    else if tag = 50 then some bindComplete
+    else if tag = 51 then some closeComplete
+    else if tag = 110 then some noData
+    else if tag = 115 then some portalSuspended
+    else if tag = 73 then some emptyQuery
+    else none
+  else none
 
 end Backend
 
@@ -305,6 +479,24 @@ def body : Frontend → List UInt8
   | execute portal rows => putStr portal ++ putU32 rows
   | sync | terminate => []
 
+def encodeBody : Frontend → ByteArray
+  | startup params => pushTerminated pushParam (pushU32 .empty protocol30) params
+  | password p => pushStr .empty p
+  | saslInitial mechanism data => pushU32 (pushStr .empty mechanism) data.size ++ data
+  | saslResponse data => data
+  | query sql => pushStr .empty sql
+  | parse statement sql types =>
+    pushList16 pushU32 (pushStr (pushStr .empty statement) sql) types
+  | bind portal statement formats params results =>
+    let b := pushStr (pushStr .empty portal) statement
+    let b := pushList16 pushU16 b formats
+    let b := pushList16 pushValue b params
+    pushList16 pushU16 b results
+  | describe portal name => pushStr ((ByteArray.emptyWithCapacity (name.utf8ByteSize + 2)).push (if portal then 80 else 83)) name
+  | close portal name => pushStr ((ByteArray.emptyWithCapacity (name.utf8ByteSize + 2)).push (if portal then 80 else 83)) name
+  | execute portal rows => pushU32 (pushStr .empty portal) rows
+  | sync | terminate => .empty
+
 def Ok : Frontend → Prop
   | startup params => ∀ p ∈ params, Named p.1 ∧ Plain p.2
   | password p => Plain p
@@ -327,7 +519,19 @@ def wire (m : Frontend) : List UInt8 :=
   | startup _ => putU32 (m.body.length + 4) ++ m.body
   | _ => m.tag :: putU32 (m.body.length + 4) ++ m.body
 
-def encode (m : Frontend) : ByteArray := ⟨m.wire.toArray⟩
+/-- Encode a frontend message directly to `ByteArray` without `List UInt8` conversion. -/
+def encode (m : Frontend) : ByteArray :=
+  let b := m.encodeBody
+  match m with
+  | startup _ => pushU32 (ByteArray.emptyWithCapacity (b.size + 4)) (b.size + 4) ++ b
+  | _ => pushU32 ((ByteArray.emptyWithCapacity (b.size + 5)).push m.tag) (b.size + 4) ++ b
+
+/-- Append an encoded frontend message directly into `out`. -/
+def pushWire (out : ByteArray) (m : Frontend) : ByteArray :=
+  let b := m.encodeBody
+  match m with
+  | startup _ => pushU32 out (b.size + 4) ++ b
+  | _ => pushU32 (out.push m.tag) (b.size + 4) ++ b
 
 def decodeBody (expect : Expect) (tag : UInt8) (bytes : List UInt8) : Option Frontend :=
   match expect with
