@@ -257,7 +257,70 @@ def foreignKeysAndMigrations : IO (List (String × Bool)) := do
     ("sqlite migration ops: compiled MigrationOp sequence executes cleanly and matches applySchemaAll",
       opsOk && afterOpsDiff.isEmpty) ]
 
+def sqlOpAndFkChecks : IO (List (String × Bool)) := do
+  -- 1. PRAGMA foreign_key_list verification in checkTables
+  let s ← Session.open ":memory:" 0
+  let parents : Table :=
+    { name := "fk_p", key := 1, columns := [{ name := "id", ty := .int }] }
+  let child : Table :=
+    { name := "fk_c", key := 1,
+      columns := [{ name := "id", ty := .int }, { name := "pid", ty := .int }],
+      foreignKeys := [{ columns := [1], refTable := "fk_p", refColumns := ["id"], onDelete := .cascade }] }
+  let childWrongDel : Table :=
+    { child with foreignKeys := [{ columns := [1], refTable := "fk_p", refColumns := ["id"], onDelete := .restrict }] }
+  for t in [parents, child] do
+    for sql in Sql.create t do discard <| s.exec (.statement { sql })
+  let fkMatch ← Sqlite.Database.checkTables s [parents, child]
+  let fkMismatch ← Sqlite.Database.checkTables s [parents, childWrongDel]
+  -- 2. LIKE/ILIKE GLOB escaping + NOT on NULL + unique-index guards on patch & updateWhere
+  let s2 ← Session.open ":memory:" 0
+  let items : Table :=
+    { name := "sq_items", key := 1,
+      columns := [{ name := "id", ty := .int }, { name := "name", ty := .text },
+                  { name := "tag", ty := .text }, { name := "note", ty := .text, nullable := true }],
+      indexes := [{ name := "by_tag", columns := [2], unique := true }] }
+  for sql in Sql.create items do discard <| s2.exec (.statement { sql })
+  let runOp (o : SqlOp) : IO (Option SqlResult) := do
+    match ← s2.exec (.statement (Sql.sqlOpStatement o)) with
+    | .rows rs => return (Sql.decodeSqlOp o false rs).map (·.1)
+    | .error _ _ => return none
+  discard <| runOp (.insert items [.int 1, .text "a*b?c[0]", .text "t1", .text "Alpha"])
+  discard <| runOp (.insert items [.int 2, .text "aXbYc0", .text "t2", .null])
+  discard <| runOp (.insert items [.int 3, .text "alpha_row", .text "t3", .text "beta"])
+  -- LIKE must be case-sensitive and escape *, ?, [
+  let likeEsc ← runOp (.scan { table := items, where_ := .atom 1 (.like "a*b?c[0]"), limit := 10 })
+  let likeCase ← runOp (.scan { table := items, where_ := .atom 1 (.like "Alpha%"), limit := 10 })
+  let ilikeCase ← runOp (.scan { table := items, where_ := .atom 1 (.ilike "ALPHA%"), limit := 10 })
+  -- NOT on nullable column must include NULL rows (matching Lean 2-valued !(w.holds r))
+  let notOnNull ← runOp (.scan { table := items, where_ := .not (.atom 3 (.eq (.text "Alpha"))), limit := 10 })
+  -- patch unique clash rejected without modifying row
+  let patchClash ← runOp (.patch items [.int 2] [(2, .text "t1")] true)
+  let patchOk ← runOp (.patch items [.int 2] [(2, .text "t2_new")] true)
+  -- updateWhere unique clash (two rows colliding with each other) rejected cleanly
+  let uwClashBoth ← runOp (.updateWhere items [] [(2, .text "dup")] true (.atom 0 (.anyOf [.int 1, .int 2])))
+  let uwClashOther ← runOp (.updateWhere items [(0, .eq (.int 2))] [(2, .text "t1")] true)
+  let anyStmt := Sql.sqlOpStatement (.scan { table := items, where_ := .atom 0 (.anyOf [.int 1, .int 2]), limit := 10 })
+  let getStmt := Sql.sqlOpStatement (.get items [.int 1])
+  return [
+    ("sqlite checkTables: PRAGMA foreign_key_list verifies declared foreign keys and ON DELETE action",
+      fkMatch.isEmpty && fkMismatch.any (·.contains "foreign key missing")),
+    ("sqlite SqlOp: LIKE is case-sensitive with GLOB escaping (*, ?, [), ILIKE is case-insensitive",
+      (match likeEsc with | some (.rows [r]) => r[0]? == some (.int 1) | _ => false)
+        && (match likeCase with | some (.rows []) => true | _ => false)
+        && (match ilikeCase with | some (.rows [r]) => r[0]? == some (.int 3) | _ => false)),
+    ("sqlite SqlOp: NOT over nullable column matches NULL rows (2-valued parity)",
+      match notOnNull with
+      | some (.rows rs) => rs.map (·[0]?) == [some (.int 2), some (.int 3)]
+      | _ => false),
+    ("sqlite SqlOp: patch and updateWhere reject unique-index clashes without modifying rows",
+      patchClash == some (.row none)
+        && (match patchOk with | some (.row (some r)) => r[2]? == some (.text "t2_new") | _ => false)
+        && uwClashBoth == some (.rows [])
+        && uwClashOther == some (.rows [])),
+    ("sqlite SqlOp: variable-arity anyOf disables statement caching while plain get keeps caching",
+      !anyStmt.prepare && getStmt.prepare) ]
+
 def live : IO (List (String × Bool)) :=
-  return hygiene ++ (← foreignKeysAndMigrations) ++ (← generated) ++ (← tied) ++ (← busy)
+  return hygiene ++ (← foreignKeysAndMigrations) ++ (← sqlOpAndFkChecks) ++ (← generated) ++ (← tied) ++ (← busy)
 
 end LanesTests.Sqlite.Sql

@@ -63,4 +63,42 @@ partial def Session.attempt {α : Type} (s : Session) : Stage.Next α → IO (At
     pure a
   | .send request stage => do s.attempt (stage.next (← s.exec request))
 
+/-- Run a live-tracked legacy `Txn` attempt to its end, capturing exact commit `Change`s. -/
+partial def Session.attemptTracked {α : Type} (s : Session) :
+    TrackedStage.Next α → IO (Attempt (α × List Change))
+  | .done a => do
+    unless ← s.conn.autocommit do throw (IO.userError "sqlite: a transaction is open after its attempt ended")
+    pure a
+  | .send request stage => do s.attemptTracked (stage.next (← s.exec request))
+
+/-- Run a typed `DbM` attempt to its end with lazy retry-memoized `freshId` allocation (`IdMemo`). -/
+partial def Session.attemptDbM {eff : Effect} {S α : Type} (s : Session)
+    (query trackLive : Bool) (moment : Moment)
+    (memo : IO.Ref DbM.IdMemo) (drawOne : BaseIO (Option Int64)) :
+    DbMNext eff S α → IO (DbMOutcome α)
+  | .done a => do
+    unless ← s.conn.autocommit do throw (IO.userError "sqlite: a transaction is open after its attempt ended")
+    pure (.done a)
+  | .needRefill => do
+    unless ← s.conn.autocommit do throw (IO.userError "sqlite: a transaction is open after its attempt ended")
+    pure .needRefill
+  | .needId inTxn k idIdx seen changes spans => do
+    let cur ← memo.get
+    match cur.memo[idIdx]? with
+    | some id =>
+      s.attemptDbM query trackLive moment memo drawOne
+        (DbMStage.advance query trackLive moment inTxn (idIdx + 1) seen changes spans (k id))
+    | none =>
+      match ← drawOne with
+      | some id =>
+        memo.set { cur with memo := cur.memo ++ [id] }
+        s.attemptDbM query trackLive moment memo drawOne
+          (DbMStage.advance query trackLive moment inTxn (idIdx + 1) seen changes spans (k id))
+      | none =>
+        s.attemptDbM query trackLive moment memo drawOne
+          (DbMStage.abortForIds (eff := eff) (S := S) inTxn)
+  | .send request stage => do
+    s.attemptDbM query trackLive moment memo drawOne
+      (stage.next query trackLive moment (← s.exec request))
+
 end Lanes.Sqlite
