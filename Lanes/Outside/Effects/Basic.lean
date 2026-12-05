@@ -170,22 +170,22 @@ def service {K : Type} [DecidableEq K] (lifecycle : Lifecycle St) (maxDeliveries
     Rpc.Server (Model K R St P) (Idempotent.Keyed K P) (Answer R St) (Report R St P) :=
   Idempotent.server (Events.bounded maxDeliveries (server lifecycle)) Answer.isRefused
 
-def outside {σ : Signature} {K : Type} [DecidableEq K]
-    (port : Rpc.Port σ (Idempotent.Keyed K P) (Answer R St) (Report R St P))
+def outside {In Out K : Type} [DecidableEq K]
+    (port : Rpc.Port In Out (Idempotent.Keyed K P) (Answer R St) (Report R St P))
     (lifecycle : Lifecycle St) (maxDeliveries : Nat) :
-    Outside σ (Rpc.State (Model K R St P)) :=
+    Outside In Out (Rpc.State (Model K R St P)) :=
   Rpc.outside port (service lifecycle maxDeliveries)
 
 /-- A request whose parameters `p` picks, always sent under key `k`, has its effect at most
 once in every run the model allows: at most one thing the service may have made is of such a
 request, seen or not. -/
-theorem at_most_once {σ : Signature} {K : Type} [DecidableEq K]
-    (port : Rpc.Port σ (Idempotent.Keyed K P) (Answer R St) (Report R St P))
+theorem at_most_once {In Out K : Type} [DecidableEq K]
+    (port : Rpc.Port In Out (Idempotent.Keyed K P) (Answer R St) (Report R St P))
     (lifecycle : Lifecycle St) (maxDeliveries : Nat) (p : P → Bool) (k : K)
-    {events : List (Event σ)}
-    (hkey : ∀ out, Event.output out ∈ events → ∀ call, port.called out = some call →
+    {tr : List (Out ⊕ In)}
+    (hkey : ∀ out, Sum.inl out ∈ tr → ∀ call, port.called out = some call →
       p call.request.request = true → call.request.key = some k)
-    {d : Rpc.State (Model K R St P)} (h : (outside port lifecycle maxDeliveries).after events = some d) :
+    {d : Rpc.State (Model K R St P)} (h : (outside port lifecycle maxDeliveries).after tr = some d) :
     (d.server.slots.filter (p ·.request)).length ≤ 1 :=
   Idempotent.at_most_once port _ _ p k hkey h
 
@@ -582,15 +582,15 @@ end Sound
 
 section Sound
 
-variable {K : Type} [DecidableEq K] {f : St} {lifecycle : Lifecycle St} {maxDeliveries : Nat}
-  {σ : Signature} {port : Rpc.Port σ (Idempotent.Keyed K P) (Answer R St) (Report R St P)}
+variable {In Out K : Type} [DecidableEq K] {f : St} {lifecycle : Lifecycle St} {maxDeliveries : Nat}
+  {port : Rpc.Port In Out (Idempotent.Keyed K P) (Answer R St) (Report R St P)}
   {d d' : Rpc.State (Model K R St P)}
 
 /-- An input the model allows keeps `Sound` and every thing in `f`. -/
-theorem Sound.allow (hf : lifecycle.Terminal f) (h : Sound f d.server) {x : σ.In}
+theorem Sound.allow (hf : lifecycle.Terminal f) (h : Sound f d.server) {x : In}
     (hallow : (outside port lifecycle maxDeliveries).allow d x = some d') :
     Sound f d'.server ∧ Keeps f d.server.inner.inner d'.server.inner.inner := by
-  cases hrep : port.reported x with
+  cases hrep : Rpc.Port.reported port x with
   | some e =>
     obtain ⟨s, hs, rfl⟩ := Rpc.allow_reported hrep hallow
     exact h.event hf hs
@@ -600,25 +600,25 @@ theorem Sound.allow (hf : lifecycle.Terminal f) (h : Sound f d.server) {x : σ.I
     · exact h.answer hf hs
 
 /-- An output keeps `Sound` and every thing in `f`. -/
-theorem Sound.observe (h : Sound f d.server) (out : σ.Out) :
+theorem Sound.observe (h : Sound f d.server) (out : Out) :
     Sound f ((outside port lifecycle maxDeliveries).observe d out).server ∧
       Keeps f d.server.inner.inner
         ((outside port lifecycle maxDeliveries).observe d out).server.inner.inner := by
-  simp only [outside, Rpc.outside]
+  simp only [outside, Rpc.outside, Model.Rpc.Port.outside, Model.Rpc.Server.toOutside]
   split
   · exact h.receive _
   · exact ⟨h, fun t ht _ => ht⟩
 
 /-- `Sound` holds after every run the model allows. -/
-theorem sound_after (hf : lifecycle.Terminal f) {events : List (Event σ)}
-    (h : (outside port lifecycle maxDeliveries).after events = some d) : Sound f d.server :=
+theorem sound_after (hf : lifecycle.Terminal f) {tr : List (Out ⊕ In)}
+    (h : (outside port lifecycle maxDeliveries).after tr = some d) : Sound f d.server :=
   Rpc.server_invariant port _ (fun _ => True) (Sound f) sound_init
     (fun _ call h _ => (h.receive call).1) (fun _ _ _ _ h ha => (h.answer hf ha).1)
     (fun _ _ _ h he => (h.event hf he).1) (fun _ _ _ _ => trivial) h
 
 /-- An answer the model allows, that the thing of call `call` is in `f`, shows the request of
 the call's slot made a thing in `f`. -/
-theorem Sound.shows_reply (hf : lifecycle.Terminal f) (h : Sound f d.server) {x : σ.In}
+theorem Sound.shows_reply (hf : lifecycle.Terminal f) (h : Sound f d.server) {x : In}
     {call : Nat} {id : R} (hx : port.replied x = some (call, .answer (.made id f)))
     (hallow : (outside port lifecycle maxDeliveries).allow d x = some d') :
     ∃ r, d.server.routes.find? (·.call == call) = some r ∧ r.same = true ∧
@@ -627,8 +627,8 @@ theorem Sound.shows_reply (hf : lifecycle.Terminal f) (h : Sound f d.server) {x 
 
 /-- An event the model allows, that a thing is in `f`, shows a thing of its parameters in
 `f`. -/
-theorem Sound.shows_report (hf : lifecycle.Terminal f) (h : Sound f d.server) {x : σ.In}
-    {e : Report R St P} (hx : port.reported x = some e) (hst : e.state = f)
+theorem Sound.shows_report (hf : lifecycle.Terminal f) (h : Sound f d.server) {x : In}
+    {e : Report R St P} (hx : Rpc.Port.reported port x = some e) (hst : e.state = f)
     (hallow : (outside port lifecycle maxDeliveries).allow d x = some d') :
     Shows d'.server f e.params := by
   obtain ⟨s, hs, rfl⟩ := Rpc.allow_reported hx hallow
@@ -638,8 +638,8 @@ end Sound
 
 section Routes
 
-variable {K : Type} [DecidableEq K] {lifecycle : Lifecycle St} {maxDeliveries : Nat}
-  {σ : Signature} {port : Rpc.Port σ (Idempotent.Keyed K P) (Answer R St) (Report R St P)}
+variable {In Out K : Type} [DecidableEq K] {lifecycle : Lifecycle St} {maxDeliveries : Nat}
+  {port : Rpc.Port In Out (Idempotent.Keyed K P) (Answer R St) (Report R St P)}
 
 theorem answer_requests {d d' : Model K R St P} {call : Nat} {a : Answer R St}
     (ha : (service lifecycle maxDeliveries).answer d call a = some d') :
@@ -662,11 +662,11 @@ theorem answer_requests {d d' : Model K R St P} {call : Nat} {a : Answer R St}
             exact ⟨rfl, fun _ => requests_set hslot⟩
 
 /-- An input the model allows changes no route and no slot's request. -/
-theorem allow_requests {d d' : Rpc.State (Model K R St P)} {x : σ.In}
+theorem allow_requests {d d' : Rpc.State (Model K R St P)} {x : In}
     (hallow : (outside port lifecycle maxDeliveries).allow d x = some d') :
     d'.server.routes = d.server.routes ∧
       ∀ n : Nat, (d'.server.slots[n]?).map (·.request) = (d.server.slots[n]?).map (·.request) := by
-  cases hrep : port.reported x with
+  cases hrep : Rpc.Port.reported port x with
   | some e =>
     obtain ⟨s, hs, rfl⟩ := Rpc.allow_reported hrep hallow
     simp only [service, Idempotent.server] at hs
@@ -679,7 +679,7 @@ theorem allow_requests {d d' : Rpc.State (Model K R St P)} {x : σ.In}
 
 /-- An output keeps every slot, and a call adds its route in front, to a slot of the call's
 request when the route says it is the same. -/
-theorem observe_routes {d d' : Rpc.State (Model K R St P)} {out : σ.Out}
+theorem observe_routes {d d' : Rpc.State (Model K R St P)} {out : Out}
     (hd' : (outside port lifecycle maxDeliveries).observe d out = d') :
     (∀ (n : Nat) slot, d.server.slots[n]? = some slot → d'.server.slots[n]? = some slot) ∧
       (port.called out = none → d'.server.routes = d.server.routes) ∧
@@ -687,7 +687,7 @@ theorem observe_routes {d d' : Rpc.State (Model K R St P)} {out : σ.Out}
         rt.call = call.id ∧
         (rt.same = true → (d'.server.slots[rt.slot]?).map (·.request) = some call.request.request) := by
   subst hd'
-  simp only [outside, Rpc.outside]
+  simp only [outside, Rpc.outside, Model.Rpc.Port.outside, Model.Rpc.Server.toOutside]
   split
   · next call hcall =>
     simp only [service, Idempotent.server]

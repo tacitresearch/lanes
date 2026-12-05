@@ -317,9 +317,9 @@ private theorem held_receive (d : State K V) (call : Rpc.Call (Request K V)) (hd
   simp only [server]
   split <;> first | exact mem_insertNew.mpr (.inr hv) | exact hv
 
-private theorem invariant {σ : Signature} (port : Rpc.Port σ (Request K V) (Answer V) Empty)
-    {events : List (Event σ)} {d : Rpc.State (State K V)}
-    (h : (Rpc.outside port server).after events = some d) : Sound d.server ∧ HeldSent d.server :=
+private theorem invariant {In Out : Type} (port : Rpc.Port In Out (Request K V) (Answer V) Empty)
+    {tr : List (Out ⊕ In)} {d : Rpc.State (State K V)}
+    (h : (Rpc.outside port server).after tr = some d) : Sound d.server ∧ HeldSent d.server :=
   Rpc.server_invariant port server (fun _ => True) (fun d => Sound d ∧ HeldSent d)
     (by simp [Sound, HeldSent, server])
     (fun s c hs _ => ⟨sound_receive s c hs.1, held_receive s c hs.2⟩)
@@ -328,17 +328,17 @@ private theorem invariant {σ : Signature} (port : Rpc.Port σ (Request K V) (An
 
 /-- A get is answered only with an object that a put sent under its key, in every run the model
 allows: the store invents nothing, whatever timed out. -/
-theorem read_sent {σ : Signature} (port : Rpc.Port σ (Request K V) (Answer V) Empty)
-    {events : List (Event σ)} {d : Rpc.State (State K V)}
-    (h : (Rpc.outside port server).after events = some d) :
+theorem read_sent {In Out : Type} (port : Rpc.Port In Out (Request K V) (Answer V) Empty)
+    {tr : List (Out ⊕ In)} {d : Rpc.State (State K V)}
+    (h : (Rpc.outside port server).after tr = some d) :
     ∀ kv ∈ d.server.read, kv ∈ d.server.sent :=
   (invariant port h).1.1
 
 /-- A head says a key holds an object only when a put, the system's or one it let someone else
 make, sent one under it, in every run the model allows. -/
-theorem held_sent {σ : Signature} (port : Rpc.Port σ (Request K V) (Answer V) Empty)
-    {events : List (Event σ)} {d : Rpc.State (State K V)}
-    (h : (Rpc.outside port server).after events = some d) :
+theorem held_sent {In Out : Type} (port : Rpc.Port In Out (Request K V) (Answer V) Empty)
+    {tr : List (Out ⊕ In)} {d : Rpc.State (State K V)}
+    (h : (Rpc.outside port server).after tr = some d) :
     ∀ key ∈ d.server.held, ∃ value, (key, value) ∈ d.server.sent :=
   (invariant port h).2
 

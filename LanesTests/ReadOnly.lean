@@ -121,7 +121,45 @@ def modelTests : List (String × Bool) :=
         && !allows [call 0 .read, reply 0 (.committed 0), call 1 .read, reply 1 .unknown,
           call 2 .read, reply 2 (.failed .conflict), call 3 .add, reply 3 (.committed 2)]) ]
 
-/-! ## The relay beside the model -/
+/-! ## A relay process beside the model -/
+
+inductive RIn where
+  | request (id : Nat) (q : Ask)
+  | store (reply : Db.Reply Int64)
+  deriving DecidableEq, Repr, Hashable
+
+inductive ROut where
+  | call (c : Db.Call Ask)
+  | answered (id : Nat) (a : Int64)
+  deriving DecidableEq, Repr, Hashable
+
+structure RState where
+  open_ : List (Nat × Nat) := []
+  next : Nat := 0
+  deriving DecidableEq, Repr, Hashable
+
+def relayProcess : Lanes.Model.Process RState RIn ROut where
+  init := {}
+  step s
+    | .request id q =>
+      ({ open_ := (s.next, id) :: s.open_, next := s.next + 1 }, [.call { id := s.next, request := q }])
+    | .store r =>
+      match s.open_.find? (·.1 == r.id) with
+      | none => (s, [])
+      | some p =>
+        let s := { s with open_ := s.open_.erase p }
+        match r.result with
+        | .committed a => (s, [.answered p.2 a])
+        | _ => (s, [])
+
+def relayPort : Db.Port RIn ROut Ask Int64 where
+  call
+    | .call c => some c
+    | _ => none
+  reply r := .store r
+  replied
+    | .store r => some r
+    | _ => none
 
 def requests : List (Nat × Ask) := [(1, .add), (2, .read)]
 
@@ -134,9 +172,9 @@ instance : BEq Seen := instBEqOfDecidableEq
 
 abbrev D := Seen × Db.State Ask Int64
 
-def store := Db.outside {} handler start (Relay.port Ask Int64)
+def store := Db.outside {} handler start relayPort
 
-def world : Outside (Relay.sig Ask Int64) D where
+def world : Lanes.Model.Outside RIn ROut D where
   init := ({}, store.init)
   allow d
     | .request id q =>
@@ -149,31 +187,26 @@ def world : Outside (Relay.sig Ask Int64) D where
       | _ => d.1,
      store.observe d.2 out)
 
-def samples (d : D) : List (Relay.In Ask Int64) :=
+def samples (d : D) : List RIn :=
   d.1.toSend.map (fun (id, q) => .request id q)
-    ++ Db.samples handler (Relay.port Ask Int64) true true d.2
-
-def env : EnvModel (Relay.sig Ask Int64) where
-  link _ _ := { ordered := false, lossy := true }
-  mayCrash _ := true
-  mayRestart := true
+    ++ Db.samples handler relayPort true true d.2
 
 /-- The count a world's database holds. -/
 def held (w : World Ask Int64) : Option Int64 := (count.run w.db).toOption
 
 def report :=
-  Check.system (Relay.system Ask Int64)
-    { env, driver := world.driver samples, maxCrashes := 1, maxRestarts := 1 }
+  let fcfg : Lanes.Model.Process.FaultConfig := { mayCrash := true, mayReorder := false }
+  Check.search (relayProcess.withOutsideModel world fcfg samples)
     [ .always "no database holds more than the one write left, whatever the query did" fun w =>
-        w.driver.2.worlds.all fun v => held v == some 0 || held v == some 1,
+        w.2.2.worlds.all fun v => held v == some 0 || held v == some 1,
       .always "the query is answered a count a database held" fun w =>
-        w.driver.1.answered.all fun (id, a) => id != 2 || a == 0 || a == 1,
+        w.2.1.answered.all fun (id, a) => id != 2 || a == 0 || a == 1,
       .sometimes "the query reads the database before the write" fun w =>
-        w.driver.1.answered.contains (2, 0),
+        w.2.1.answered.contains (2, 0),
       .sometimes "the query reads the database after the write" fun w =>
-        w.driver.1.answered.contains (2, 1),
+        w.2.1.answered.contains (2, 1),
       .sometimes "the query was sent, and lost, and the write still commits" fun w =>
-        w.driver.2.worlds.any (fun v => v.lost.any (·.request == .read)) && w.driver.1.answered.contains (1, 1) ]
+        w.2.2.worlds.any (fun v => v.lost.any (·.request == .read)) && w.2.1.answered.contains (1, 1) ]
     {}
 
 def checkTests : List (String × Bool) :=

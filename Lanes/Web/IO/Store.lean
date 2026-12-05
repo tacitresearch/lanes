@@ -57,19 +57,6 @@ def Counts.read (c : Counts) : BaseIO (Tallies c.kinds_max) := do
 def Counts.metrics (c : Counts) : BaseIO (List Metrics.Family) :=
   return (← c.read).families
 
-/-- A program's calls as an adapter: each call on a task of its own, its result handed back as
-an input. A result that finds the inbox full is dropped, which the model allows as a lost
-answer. -/
-def Calls.handler {Q A : Type} {p : Program Q A} (calls : Calls p) {σ : Signature}
-    (port : Port σ Q A) (input : σ.In → BaseIO Bool) (out : σ.Out) :
-    Async Unit := do
-  if let some c := port.call out then
-    background do
-      let result ← match ← observing (calls.call c.request) with
-        | .ok r => pure r
-        | .error _ => pure .unknown
-      discard <| input (port.reply { id := c.id, result })
-
 end Lanes.Db
 
 namespace Lanes.Http

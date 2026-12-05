@@ -84,9 +84,9 @@ def svcServer : Rpc.Server SvcState (Idempotent.Keyed Jobs.Run String) Bool Unit
   Idempotent.server InnerSvc (fun _ => false)
 
 def svcSamples (d : Worker.CheckState AppReq Bool String SvcState) :
-    List (Worker.In AppReq Bool String Bool) :=
+    List (Worker.AppIn AppReq Bool String Bool) :=
   d.1.1.attempts.flatMap fun (id, lease) =>
-    [.ran id lease (.answer true), .ran id lease .unknown]
+    [.inl (.ran id lease (.answer true)), .inl (.ran id lease .unknown)]
 
 def tests (_ : Unit) : List (String × Bool) :=
   let start := Db.empty [counters.table]
@@ -97,14 +97,14 @@ def tests (_ : Unit) : List (String × Bool) :=
   let fuzzBug := Db.fuzzModel buggyCounterHandler start reqs (counterProps 1) (runs := 40) (maxSteps := 30)
   let combined := Jobs.beside appHandler (workQueue.handler workerCfg.jobs)
   let wStart := Db.empty [workQueue.table]
-  let wProps : List (Check.Property (Worker.CheckWorld AppReq Bool String Bool SvcState workerCfg)) :=
+  let wProps : List (Check.Property (Worker.CheckWorld AppReq Bool String Bool SvcState)) :=
     [ .always "at most one recorded effect per job" fun w =>
-        w.driver.2.server.inner ≤ 1,
+        w.service.server.inner ≤ 1,
       .sometimes "worker executes job" fun w =>
-        w.driver.2.server.inner == 1 ]
+        w.service.server.inner == 1 ]
   let wExact := Worker.checkModel workerCfg combined wStart svcServer [0] [.enqueue "k1"] svcSamples wProps
   let wFuzz := Worker.fuzzModel workerCfg combined wStart svcServer [0] [.enqueue "k1"] svcSamples wProps
-    (runs := 40) (maxSteps := 30)
+    (runs := 40) (maxSteps := 60)
   [ ("Db.checkModel: bounded counter passes exhaustively with all witnesses", exactOk.ok),
     ("Db.checkModel: catches counter exceeding limit", exactBug.failure.isSome),
     ("Db.fuzzModel: bounded counter passes and reaches witnesses", fuzzOk.ok),

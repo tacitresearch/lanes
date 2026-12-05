@@ -12,7 +12,7 @@ one of the runs that model allows.
 
 namespace LanesTests.Clock
 
-open Lanes Std.Async
+open Lanes Lanes.Model Std.Async
 
 inductive In where
   | stamp (id : Nat)
@@ -24,27 +24,19 @@ inductive Out where
   | stamped (id time_ms : Nat)
   deriving DecidableEq, Repr, Hashable
 
-abbrev stampSig : Signature where
-  Id := Unit
-  Msg _ := In
-  In := In
-  Out := Out
+abbrev TraceItem := Out ⊕ In
 
 /-- The state is the latest stamp given. `ahead` seeds a bug: a stamp the clock never gave. -/
-abbrev stamper (ahead : Bool := false) : System stampSig where
-  State _ := Nat
-  machine _ :=
-    { init := 0
-      step := fun latest msg =>
-        match msg with
-        | .stamp id => (latest, [.emit (.ask id)])
-        | .time id time_ms =>
-          let stamp := if ahead then max latest time_ms + 1 else max latest time_ms
-          (stamp, [.emit (.stamped id stamp)])
-      recover := fun s => (s, []) }
-  accept x := ⟨(), x⟩
+def stamper (ahead : Bool := false) : Process Nat In Out where
+  init := 0
+  step latest
+    | .stamp id => (latest, [.ask id])
+    | .time id time_ms =>
+      let stamp := if ahead then max latest time_ms + 1 else max latest time_ms
+      (stamp, [.stamped id stamp])
+  recover s := (s, [])
 
-def port : Lanes.Clock.Port stampSig where
+def port : Lanes.Clock.Port In Out where
   asked
     | .ask id => some id
     | .stamped .. => none
@@ -54,7 +46,7 @@ def port : Lanes.Clock.Port stampSig where
     | .stamp _ => none
 
 /-- Clients ask for each stamp once, and remember the stamps they were given, newest first. -/
-def clients : Outside stampSig (List Nat × List Nat) where
+def clients : Outside In Out (List Nat × List Nat) where
   init := ([], [])
   allow d x :=
     match x with
@@ -65,21 +57,16 @@ def clients : Outside stampSig (List Nat × List Nat) where
     | .stamped _ time_ms => (d.1, time_ms :: d.2)
     | .ask _ => d
 
-def world := clients.both (Lanes.Clock.outside port) fun x => x matches .stamp ..
+def world := clients.combine (Lanes.Clock.outside port) fun x => x matches .stamp ..
 
-instance : stampSig.Inspect := {}
-instance (ahead : Bool) : (stamper ahead).Inspect := {}
-
-/-- Two stamps, and a clock that answers each open question with the last time or the next.
-The property is not "stamps arrive in order": outputs may be handed over in any order, and the
-checker says so if that is claimed. -/
+/-- Two stamps, and a clock that answers each open question with the last time or the next. -/
 def check (ahead : Bool) :=
-  Check.system (stamper ahead)
-    { driver := world.driver fun d =>
-        [.stamp 0, .stamp 1] ++ d.2.1.flatMap fun id => [.time id d.2.2, .time id (d.2.2 + 1)] }
-    [ .always "no stamp is ahead of the clock" fun w => w.driver.1.2.all (· ≤ w.driver.2.2),
-      .sometimes "both stamps are given" fun w => w.driver.1.2.length == 2,
-      .sometimes "time passes between two stamps" fun w => w.driver.1.2.contains 2 ]
+  let fcfg : Process.FaultConfig := { mayCrash := false, mayReorder := true }
+  Check.search ((stamper ahead).withOutsideModel world fcfg fun d =>
+      [.stamp 0, .stamp 1] ++ d.2.1.flatMap fun id => [.time id d.2.2, .time id (d.2.2 + 1)])
+    [ .always "no stamp is ahead of the clock" fun w => w.2.1.2.all (· ≤ w.2.2.2),
+      .sometimes "both stamps are given" fun w => w.2.1.2.length == 2,
+      .sometimes "time passes between two stamps" fun w => w.2.1.2.contains 2 ]
 
 def tests : List (String × Bool) :=
   [ ("clock: no stamp is ahead of the clock, against everything a clock may do",
@@ -95,11 +82,11 @@ def future : Nat := 99999999999999
 def live : Async (List (String × Bool)) := do
   let clock ← Lanes.Clock.Wall.start future
   let mut stamps : List Nat := []
-  let mut events : List (Event stampSig) := []
+  let mut events : List TraceItem := []
   for id in [0:20] do
     let t ← clock.now
     stamps := stamps ++ [t]
-    events := events ++ [.input (.stamp id), .output (.ask id), .input (.time id t), .output (.stamped id t)]
+    events := events ++ [.inr (.stamp id), .inl (.ask id), .inr (.time id t), .inl (.stamped id t)]
   return [
     ("clock: the real clock does only what its model allows", world.allows events),
     ("clock: every stamp was given, in non-decreasing order",

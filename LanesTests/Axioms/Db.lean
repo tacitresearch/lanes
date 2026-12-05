@@ -103,22 +103,6 @@ import Lanes.Web.JobsJson
 /-- info: 'Lanes.Db.Retry.half_le_backoff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Retry.half_le_backoff
 
--- Lanes.Db.RelaySound
-/-- info: 'Lanes.Db.Relay.output_relayed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Db.Relay.output_relayed
-
-/-- info: 'Lanes.Db.Relay.call_requested' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Db.Relay.call_requested
-
-/-- info: 'Lanes.Db.Relay.answered_committed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Db.Relay.answered_committed
-
-/-- info: 'Lanes.Db.Relay.failed_replied' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Db.Relay.failed_replied
-
-/-- info: 'Lanes.Db.Relay.unknown_replied' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Db.Relay.unknown_replied
-
 -- Lanes.Db.Sound
 /-- info: 'Lanes.Db.invariant' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.invariant
@@ -422,7 +406,7 @@ import Lanes.Web.JobsJson
 #guard_msgs in #print axioms Lanes.Db.Worker.attemptOf_attemptNumber
 
 -- Lanes.Db.WorkerSound
-/-- info: 'Lanes.Db.Worker.stored_runs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'Lanes.Db.Worker.stored_runs' depends on axioms: [propext, Classical.choice] -/
 #guard_msgs in #print axioms Lanes.Db.Worker.stored_runs
 
 /-- info: 'Lanes.Db.Worker.claimed_runs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -552,3 +536,13 @@ import Lanes.Web.JobsJson
 
 /-- info: 'Lanes.Db.Sequenced.wp_sequence_contiguous' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Sequenced.wp_sequence_contiguous
+
+-- Lanes.Db.JobsContract
+/-- info: 'Lanes.Db.Jobs.Contract.holds_run' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Contract.holds_run
+
+/-- info: 'Lanes.Db.Jobs.Contract.worker_atLeastOnce' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Contract.worker_atLeastOnce
+
+/-- info: 'Lanes.Db.Jobs.Contract.decided_attempted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Contract.decided_attempted

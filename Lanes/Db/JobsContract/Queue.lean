@@ -8,13 +8,14 @@ public import Lanes.Db.JobsSound
 public import Lanes.Db.SequencedSound
 public import Lanes.Db.Worker
 public import Lanes.Db.WorkerSound
-public import Lanes.Semantics.Liveness
 
-/-! # The jobs contract: definitions, steady fairness, and queue ordering helpers -/
+/-! # The jobs contract: definitions, steady fairness over `Process.withOutside`, and queue helpers -/
 
 @[expose] public section
 
 namespace Lanes.Db.Jobs.Contract
+
+open Lanes.Model
 
 variable {W : Type}
 
@@ -42,49 +43,106 @@ def StartReady (q : Queue W) (horizon : Int64) (start : Db) : Prop :=
   q.Functional start ∧ q.KeyUnique start ∧ AllDecodable q start ∧
     (∀ j ∈ q.jobs start, j.status = .pending) ∧ PeriodsFit q horizon start
 
-section Runs
+/-! ## Worker-world specification, fairness, and contract assumptions -/
 
-variable {σ : Signature} {sys : System σ} {env : EnvModel σ}
+variable {Q A R D S E : Type} [DecidableEq Q] [DecidableEq A] [DecidableEq W] [DecidableEq R]
 
-/-- The events a run takes before position `n`. -/
-def taken (r : sys.Run env) (n : Nat) : List (Event σ) := (List.range n).filterMap r.event
+/-- Combined transition system of the worker (beside the application process) and its outside world. -/
+abbrev WorldSpec (cfg : Worker.Config R) (q : Queue W) (app : Handler Q A)
+    (clients : Outside (Worker.AppIn Q A W R) (Worker.AppOut Q W) D) (dbcfg : Db.Config)
+    (start : Db) (svc : Rpc.Server S (Idempotent.Keyed Jobs.Run W) R E) (event : Q → Option E)
+    (ctxs : Db.Call (Q ⊕ Req) → List (Handler.Ctx app.ids)) (fcfg : Process.FaultConfig) :=
+  (Worker.withApp (W := W) cfg Q A).withOutside
+    (Worker.world clients dbcfg (Worker.handler cfg q app) start svc event ctxs) fcfg
 
-/-- What the outside `o` remembers at position `n` of a run, if it allowed every input before. -/
-def seen {D : Type} (o : Outside σ D) (r : sys.Run env) (n : Nat) : Option D := o.after (taken r n)
+/-- An infinite run of the worker beside its outside world. -/
+abbrev Run (cfg : Worker.Config R) (q : Queue W) (app : Handler Q A)
+    (clients : Outside (Worker.AppIn Q A W R) (Worker.AppOut Q W) D) (dbcfg : Db.Config)
+    (start : Db) (svc : Rpc.Server S (Idempotent.Keyed Jobs.Run W) R E) (event : Q → Option E)
+    (ctxs : Db.Call (Q ⊕ Req) → List (Handler.Ctx app.ids)) (fcfg : Process.FaultConfig) :=
+  Lanes.Model.Run (WorldSpec cfg q app clients dbcfg start svc event ctxs fcfg)
 
-end Runs
+/-- Weak fairness obligations for `Process.withOutside`: delivering enabled inbox messages,
+flushing non-empty outboxes, and restarting a crashed process. -/
+inductive Obligation (In : Type) where
+  | deliver (x : In)
+  | emit
+  | restart
 
-variable {Q A R : Type} [DecidableEq Q] [DecidableEq A] [DecidableEq W] [DecidableEq R]
+/-- An obligation is due precisely when its corresponding transition is enabled in `Process.stepWorld`. -/
+def due (fcfg : Process.FaultConfig) {S' In Out D' : Type}
+    (s : Process.World S' In Out × D') : Obligation In → Prop
+  | .deliver x => s.1.up = true ∧ (if fcfg.mayReorder then x ∈ s.1.inbox else s.1.inbox.head? = some x)
+  | .emit => !s.1.outbox.isEmpty
+  | .restart => s.1.up = false
 
-abbrev Run (cfg : Worker.Config R) (env : EnvModel (Worker.sig Q A W R)) :=
-  (Worker.system (Q := Q) (A := A) (W := W) cfg).Run env
+/-- Which transition labels discharge each fairness obligation. -/
+def takes {In Out : Type} : Process.Event In Out → Obligation In → Prop
+  | .deliver y, .deliver x => y = x
+  | .output _, .emit => True
+  | .restart, .restart => True
+  | _, _ => False
 
-variable {cfg : Worker.Config R} {env : EnvModel (Worker.sig Q A W R)}
+/-- Weak fairness on a run of the worker beside its world (`Lanes.Model.FairRun`). -/
+abbrev Fair {cfg : Worker.Config R} {q : Queue W} {app : Handler Q A}
+    {clients : Outside (Worker.AppIn Q A W R) (Worker.AppOut Q W) D} {dbcfg : Db.Config}
+    {start : Db} {svc : Rpc.Server S (Idempotent.Keyed Jobs.Run W) R E} {event : Q → Option E}
+    {ctxs : Db.Call (Q ⊕ Req) → List (Handler.Ctx app.ids)} {fcfg : Process.FaultConfig}
+    (r : Run cfg q app clients dbcfg start svc event ctxs fcfg) : Prop :=
+  Lanes.Model.FairRun (WorldSpec cfg q app clients dbcfg start svc event ctxs fcfg) (due fcfg) takes r
 
-/-- At position `m` an attempt at a run of job `k` is handed to the adapter. Ids are never
-reused, so an attempt at any position is of the job. -/
-def Attempted (r : Run cfg env) (k : Int64) (m : Nat) : Prop :=
-  ∃ run lease deadline_ms w, r.event m = some (.output (.run run lease deadline_ms w)) ∧ run.job = k
+/-- The worker's store call wrapped in the combined DB call namespace (even call id). -/
+abbrev dbCall (c : Db.Call Req) : Db.Call (Q ⊕ Req) :=
+  { id := 2 * c.id, request := .inr c.request }
 
-/-- From position `n₀` on the worker does not crash, the process does not restart, no message is
-dropped or duplicated, and the worker stays below `2 ^ 64` calls. -/
-def Steady (r : Run cfg env) (n₀ : Nat) : Prop :=
-  (∀ m, n₀ ≤ m → r.event m ≠ some (.crash ()) ∧ r.event m ≠ some .restart ∧
-    (∀ e, r.event m ≠ some (.drop e)) ∧ (∀ e, r.event m ≠ some (.duplicate e))) ∧
-  (∀ m, ((r.state m).state ()).nextCall < 2 ^ 64)
+/-- The worker's store reply wrapped in the combined DB reply namespace (even call id). -/
+abbrev dbReply (rep : Db.Reply (Ans W)) : Db.Reply (A ⊕ Ans W) :=
+  { id := 2 * rep.id, result := rep.result.map .inr }
+
+section Assumptions
+
+variable {cfg : Worker.Config R} {q : Queue W} {app : Handler Q A}
+  {clients : Outside (Worker.AppIn Q A W R) (Worker.AppOut Q W) D} {dbcfg : Db.Config}
+  {start : Db} {svc : Rpc.Server S (Idempotent.Keyed Jobs.Run W) R E} {event : Q → Option E}
+  {ctxs : Db.Call (Q ⊕ Req) → List (Handler.Ctx app.ids)} {fcfg : Process.FaultConfig}
+
+/-- The worker's own state at position `m`. -/
+abbrev ws (r : Run cfg q app clients dbcfg start svc event ctxs fcfg) (m : Nat) : Worker.State :=
+  (r.state m).1.state.1
+
+/-- The store state at position `m`. -/
+abbrev storeAt (r : Run cfg q app clients dbcfg start svc event ctxs fcfg) (m : Nat) :
+    Db.State (Q ⊕ Req) (A ⊕ Ans W) :=
+  (r.state m).2.1.2
+
+/-- The RPC adapter state at position `m`. -/
+abbrev rpcAt (r : Run cfg q app clients dbcfg start svc event ctxs fcfg) (m : Nat) : Rpc.State S :=
+  (r.state m).2.2
+
+/-- At position `m` an attempt at a run of job `k` is handed to the adapter. -/
+def Attempted (r : Run cfg q app clients dbcfg start svc event ctxs fcfg) (k : Int64) (m : Nat) : Prop :=
+  ∃ run lease deadline_ms w,
+    r.label m = some (.output (.inl (.run run lease deadline_ms w))) ∧ run.job = k
+
+/-- From position `n₀` on the process does not crash and the worker stays below `2 ^ 64` calls. -/
+def Steady (r : Run cfg q app clients dbcfg start svc event ctxs fcfg) (n₀ : Nat) : Prop :=
+  (∀ m, n₀ ≤ m → r.label m ≠ some .crash) ∧
+  (∀ m, (ws r m).nextCall < 2 ^ 64)
 
 /-- No tick passes `horizon`, and one before position `n₀` leaves room before it for a lease and
 a wait; from `n₀` on ticks never go back, carry one fresh non-zero process salt, and a tick at or
 after every time up to `horizon` comes. -/
-def Clock (r : Run cfg env) (n₀ : Nat) (horizon : Int64) : Prop :=
-  (∀ m t salt, r.event m = some (.input (.tick t salt)) →
+def Clock (r : Run cfg q app clients dbcfg start svc event ctxs fcfg) (n₀ : Nat) (horizon : Int64) : Prop :=
+  (∀ m t salt, r.label m = some (.input (.inl (.tick t salt))) →
     t ≤ horizon ∧ (m < n₀ → t.toInt + cfg.jobs.lease_ms + cfg.claim_ms ≤ horizon.toInt)) ∧
-  (∀ m m' t t' salt salt', n₀ ≤ m → m < m' → r.event m = some (.input (.tick t salt)) →
-    r.event m' = some (.input (.tick t' salt')) → t ≤ t') ∧
-  (∀ n t, n₀ ≤ n → t ≤ horizon → ∃ m t' salt, n ≤ m ∧ t ≤ t' ∧ r.event m = some (.input (.tick t' salt))) ∧
+  (∀ m m' t t' salt salt', n₀ ≤ m → m < m' →
+    r.label m = some (.input (.inl (.tick t salt))) →
+    r.label m' = some (.input (.inl (.tick t' salt'))) → t ≤ t') ∧
+  (∀ n t, n₀ ≤ n → t ≤ horizon →
+    ∃ m t' salt, n ≤ m ∧ t ≤ t' ∧ r.label m = some (.input (.inl (.tick t' salt)))) ∧
   (∃ salt₀, 0 < salt₀ ∧
-    (∀ m t salt, n₀ ≤ m → r.event m = some (.input (.tick t salt)) → salt = salt₀) ∧
-    (∀ m t salt, m < n₀ → r.event m = some (.input (.tick t salt)) → salt ≠ salt₀))
+    (∀ m t salt, n₀ ≤ m → r.label m = some (.input (.inl (.tick t salt))) → salt = salt₀) ∧
+    (∀ m t salt, m < n₀ → r.label m = some (.input (.inl (.tick t salt))) → salt ≠ salt₀))
 
 /-- Every limit the worker needs is positive, and every time it computes up to `horizon` fits an
 `Int64`. -/
@@ -94,19 +152,23 @@ def Fits (cfg : Worker.Config R) (horizon : Int64) : Prop :=
   0 < cfg.jobs.backoff_ms ∧ 0 < cfg.jobs.backoff_max_ms ∧
   horizon.toInt + cfg.jobs.lease_ms + cfg.claim_ms + cfg.jobs.backoff_max_ms + cfg.attempt_ms < 2 ^ 63
 
-/-- From position `n₀` on, each call of the worker that the worker's step puts out is answered,
-committed, under its id, before a tick reaches the worker's time at the step plus `wait_ms`. -/
-def StoreCommits (r : Run cfg env) (n₀ : Nat) (wait_ms : Nat) : Prop :=
-  ∀ n c, n₀ ≤ n → c.request.isRight → .store c ∈ (r.state (n + 1)).outbox → .store c ∉ (r.state n).outbox →
-    ∃ m a, n < m ∧ r.event m = some (.input (.store ⟨c.id, .committed a⟩)) ∧
-      ∀ i t salt, n < i → i < m → r.event i = some (.input (.tick t salt)) →
-        t < ((r.state (n + 1)).state ()).now_ms + Int64.ofNat wait_ms
+/-- From position `n₀` on, each store call the worker's step puts out is answered, committed,
+under its id, before a tick reaches the worker's time at the step plus `wait_ms`. -/
+def StoreCommits (r : Run cfg q app clients dbcfg start svc event ctxs fcfg)
+    (n₀ : Nat) (wait_ms : Nat) : Prop :=
+  ∀ n c, n₀ ≤ n →
+    Sum.inl (Worker.Out.store c) ∈ (r.state (n + 1)).1.outbox →
+    Sum.inl (Worker.Out.store c) ∉ (r.state n).1.outbox →
+    ∃ m a, n < m ∧ r.label m = some (.input (.inl (.store ⟨c.id, .committed a⟩))) ∧
+      ∀ i t salt, n < i → i < m → r.label i = some (.input (.inl (.tick t salt))) →
+        t < (ws r (n + 1)).now_ms + Int64.ofNat wait_ms
 
 /-- From position `n₀` on, each attempt handed to the adapter is answered, as the adapter answers
 `unknown` at the attempt's deadline. -/
-def Answered (r : Run cfg env) (n₀ : Nat) : Prop :=
-  ∀ m run lease deadline_ms w, n₀ ≤ m → r.event m = some (.output (.run run lease deadline_ms w)) →
-    ∃ m' reply, m < m' ∧ r.event m' = some (.input (.ran run.job lease reply))
+def Answered (r : Run cfg q app clients dbcfg start svc event ctxs fcfg) (n₀ : Nat) : Prop :=
+  ∀ m run lease deadline_ms w, n₀ ≤ m →
+    r.label m = some (.output (.inl (.run run lease deadline_ms w))) →
+    ∃ m' reply, m < m' ∧ r.label m' = some (.input (.inl (.ran run.job lease reply)))
 
 /-- From position `n₀` on, every job pending ahead of job `k` in a database the store may hold
 (including after in-flight or lost calls take effect) already had its id in some database the store
@@ -132,299 +194,499 @@ def DueBy (q : Queue W) (horizon : Int64) (k : Int64) (s : Db.State (Q ⊕ Req) 
 
 section SteadyFair
 
-private theorem worker_no_stop :
-    ∀ ctx (s : Worker.State) (msg : Worker.In Q A W R),
-      ((Worker.machine (Q := Q) (A := A) (W := W) cfg).stepAt ctx s msg).2.any Effect.isStop = false := by
-  intro ctx s msg
-  have heff : ∀ e ∈ (Worker.step (Q := Q) (A := A) (W := W) cfg s msg).2, Effect.isStop e = false := by
-    intro e he
-    cases msg with
-    | tick now salt =>
-      simp only [Worker.step, Worker.tick, List.mem_append] at he
-      rcases he with he | he
-      · obtain ⟨_, rfl⟩ := Worker.flush_effects _ e he; rfl
-      · obtain ⟨_, rfl⟩ := Worker.list_effects _ e he; rfl
-    | store r =>
-      rcases Worker.stored_effects s r e he with ⟨_, _, rfl⟩ | ⟨_, rfl⟩ <;> rfl
-    | ran id lease reply =>
-      simp only [Worker.step, Worker.ran] at he
-      split at he
-      · obtain ⟨_, rfl⟩ := Worker.flushReady_effects _ e he; rfl
-      · obtain ⟨_, rfl⟩ := Worker.flushReady_effects _ e he; rfl
-    | submit q =>
-      simp only [Worker.step, Worker.call, List.mem_singleton] at he
-      subst he; rfl
-  simp only [List.any_eq_false]
-  exact fun e he => by simp [heff e he]
+private theorem le_induction {m : Nat} {P : ∀ n, m ≤ n → Prop} (base : P m (Nat.le_refl m))
+    (succ : ∀ n hmn, P n hmn → P (n + 1) (Nat.le_succ_of_le hmn)) : ∀ n hmn, P n hmn := by
+  intro n hmn
+  induction hmn with
+  | refl => exact base
+  | step hmn ih => exact succ _ hmn ih
 
-private theorem worker_recover_no_stop :
-    ∀ t (s : Worker.State),
-      ((Worker.machine (Q := Q) (A := A) (W := W) cfg).recoverAt t s).2.any Effect.isStop = false :=
-  fun _ _ => rfl
+/-- Index of the first element of `l` equal to `x`, or `l.length` if absent. -/
+def indexOf {α : Type} [DecidableEq α] (x : α) : List α → Nat
+  | [] => 0
+  | y :: ys => if y = x then 0 else indexOf x ys + 1
 
-private theorem mem_outbox_of_steady {r : Run cfg env} {n₀ m : Nat} {out : Worker.Out Q W}
-    (hsteady : Steady r n₀) (hm : n₀ ≤ m) (hout : out ∈ (r.state m).outbox)
-    (hnot : r.event m ≠ some (.output out)) : out ∈ (r.state (m + 1)).outbox := by
-  cases hev : r.event m with
-  | none => exact System.Run.step_none hev ▸ hout
+theorem indexOf_lt_of_mem {α : Type} [DecidableEq α] {x : α} :
+    ∀ {l : List α}, x ∈ l → indexOf x l < l.length
+  | [], h => nomatch h
+  | y :: ys, h => by
+    unfold indexOf
+    by_cases hy : y = x
+    · simp [hy]
+    · simp only [hy, ↓reduceIte, List.length_cons]
+      have hx : x ∈ ys := (List.mem_cons.mp h).resolve_left (fun heq => hy heq.symm)
+      have := indexOf_lt_of_mem hx
+      omega
+
+theorem indexOf_append_left {α : Type} [DecidableEq α] {x : α} :
+    ∀ {l₁ : List α} (l₂ : List α), x ∈ l₁ → indexOf x (l₁ ++ l₂) = indexOf x l₁
+  | [], _, h => nomatch h
+  | y :: ys, l₂, h => by
+    simp only [List.cons_append, indexOf]
+    by_cases hy : y = x
+    · simp [hy]
+    · simp only [hy, ↓reduceIte]
+      have hx : x ∈ ys := (List.mem_cons.mp h).resolve_left (fun heq => hy heq.symm)
+      rw [indexOf_append_left l₂ hx]
+
+theorem head_eq_of_indexOf_zero {α : Type} [DecidableEq α] {x : α} :
+    ∀ {l : List α}, x ∈ l → indexOf x l = 0 → l.head? = some x
+  | [], h, _ => nomatch h
+  | y :: ys, _, h0 => by
+    unfold indexOf at h0
+    by_cases hy : y = x
+    · subst hy; rfl
+    · simp [hy] at h0
+
+theorem up_of_steady {r : Run cfg q app clients dbcfg start svc event ctxs fcfg}
+    {n₀ m : Nat} (hsteady : Steady r n₀) (hm : n₀ ≤ m) (hup : (r.state m).1.up = true) :
+    (r.state (m + 1)).1.up = true := by
+  cases hev : r.label m with
+  | none => rw [r.step_none hev]; exact hup
   | some ev =>
-    have hstep := System.Run.step_some hev
-    have hsettle (c : SysState (Worker.system (Q := Q) (A := A) (W := W) cfg))
-        (res : Worker.State × List (Worker.Eff Q A W R)) (hc : out ∈ c.outbox) :
-        out ∈ (c.settle env () res).outbox := by
-      refine SysState.settle_induction (P := fun c' : SysState (Worker.system (Q := Q) (A := A) (W := W) cfg) =>
-        out ∈ c'.outbox) hc ?_ fun _ h => h
-      intro c' eff _ hc'
-      cases eff with
-      | emit out' => exact List.mem_append_left _ hc'
-      | _ => exact hc'
-    have hne : ev ≠ .output out := fun h => hnot (h ▸ hev)
-    cases ev with
-    | input x => rw [SysState.step_input.mp hstep]; exact hout
-    | deliver e => obtain ⟨_, _, hc'⟩ := SysState.step_deliver.mp hstep; rw [hc']; exact hsettle _ _ hout
-    | duplicate e => exact absurd hev ((hsteady.1 m hm).2.2.2 e)
-    | drop e => exact absurd hev ((hsteady.1 m hm).2.2.1 e)
-    | timeout i msg => obtain ⟨_, _, hc'⟩ := SysState.step_timeout.mp hstep; rw [hc']; exact hsettle _ _ hout
-    | output out' =>
-      obtain ⟨_, hc'⟩ := SysState.step_output.mp hstep
-      rw [hc']
-      exact (List.mem_erase_of_ne (fun h => hne (by rw [h]))).mpr hout
-    | crash i => cases i; exact absurd hev (hsteady.1 m hm).1
-    | start i => cases i; obtain ⟨_, _, hc'⟩ := SysState.step_start.mp hstep; rw [hc']; exact hsettle _ _ hout
-    | restart => exact absurd hev (hsteady.1 m hm).2.1
-    | tick _ => rw [SysState.step_tick.mp hstep]; exact hout
-
-/-- In a fair steady run, an emitted output at `n ≥ n₀` is eventually handed over. -/
-theorem output_taken_steady {r : Run cfg env} {n₀ n : Nat} {out : Worker.Out Q W}
-    (hfair : r.Fair) (hsteady : Steady r n₀) (hn : n₀ ≤ n) (hout : out ∈ (r.state n).outbox) :
-    ∃ m, n ≤ m ∧ r.event m = some (.output out) := by
-  refine Classical.byContradiction fun hnever => ?_
-  refine hnever (hfair.taken (ob := .output out) (fun m hm => ?_) fun _ _ ⟨_, _, h⟩ => h)
-  induction m, hm using le_induction with
-  | base => exact hout
-  | succ m hm ih =>
-    exact mem_outbox_of_steady hsteady (by omega) ih fun hev => hnever ⟨m, hm, hev⟩
-
-theorem up_of_steady {r : Run cfg env} {n₀ m : Nat}
-    (hsteady : Steady r n₀) (hm : n₀ ≤ m) (hup : (r.state m).up () = true) :
-    (r.state (m + 1)).up () = true := by
-  cases hev : r.event m with
-  | none => exact System.Run.step_none hev ▸ hup
-  | some ev =>
-    have hstep := System.Run.step_some hev
-    cases ev with
-    | input _ => rw [SysState.step_input.mp hstep]; exact hup
-    | deliver e =>
-      obtain ⟨_, _, hc'⟩ := SysState.step_deliver.mp hstep
-      rw [hc']
-      cases e.dst
-      rw [SysState.handle, SysState.settle_up_of_running (worker_no_stop (cfg := cfg) _ _ _)]
-      exact hup
-    | duplicate e => exact absurd hev ((hsteady.1 m hm).2.2.2 e)
-    | drop e => exact absurd hev ((hsteady.1 m hm).2.2.1 e)
-    | timeout i msg =>
-      cases i
-      obtain ⟨_, _, hc'⟩ := SysState.step_timeout.mp hstep
-      rw [hc', SysState.handle, SysState.settle_up_of_running (worker_no_stop (cfg := cfg) _ _ _)]
-      exact hup
-    | output _ => obtain ⟨_, hc'⟩ := SysState.step_output.mp hstep; rw [hc']; exact hup
-    | crash i => cases i; exact absurd hev (hsteady.1 m hm).1
-    | start i =>
-      cases i
-      obtain ⟨hdown, _, _⟩ := SysState.step_start.mp hstep
-      simp [hup] at hdown
-    | restart => exact absurd hev (hsteady.1 m hm).2.1
-    | tick _ => rw [SysState.step_tick.mp hstep]; exact hup
-
-private theorem step_ahead_steady {r : Run cfg env} {n₀ m : Nat}
-    {e : Envelope (Worker.sig Q A W R)}
-    (hsteady : Steady r n₀) (hm : n₀ ≤ m) (he : e ∈ (r.state m).net)
-    (hup : (r.state (m + 1)).up e.dst = true)
-    (hnot : r.event m ≠ some (.deliver e)) :
-    e ∈ (r.state (m + 1)).net ∧
-      (beforeFirst e (r.state (m + 1)).net).Sublist (beforeFirst e (r.state m).net) := by
-  cases hev : r.event m with
-  | none =>
-    rw [System.Run.step_none hev]
-    exact ⟨he, List.Sublist.refl _⟩
-  | some ev =>
-    have hstep := System.Run.step_some hev
-    have hne : ev ≠ .deliver e := fun h => hnot (h ▸ hev)
+    have hstep := (r.step_some hev).1
     cases ev with
     | input x =>
-      rw [SysState.step_input.mp hstep]
-      exact ⟨List.mem_append_left _ he, by rw [beforeFirst_append he]; exact List.Sublist.refl _⟩
+      simp only [Process.stepWorld] at hstep
+      split at hstep
+      · simp only [Option.some.injEq] at hstep; rw [← hstep]; exact hup
+      · cases hstep
     | deliver x =>
-      obtain ⟨hmem, hsub⟩ := SysState.deliver_ahead hstep (fun h => hne (h ▸ rfl)) he hup
-      exact ⟨hmem, hsub.trans (List.erase_sublist ..)⟩
-    | duplicate x => exact absurd hev ((hsteady.1 m hm).2.2.2 x)
-    | drop x => exact absurd hev ((hsteady.1 m hm).2.2.1 x)
-    | timeout i msg =>
-      obtain ⟨_, _, hc'⟩ := SysState.step_timeout.mp hstep
-      rw [hc'] at hup ⊢
-      exact SysState.settle_ahead (c := { r.state m with timers := _ }) he hup
-    | output _ =>
-      obtain ⟨_, hc'⟩ := SysState.step_output.mp hstep
-      rw [hc']
-      exact ⟨he, List.Sublist.refl _⟩
-    | crash i => cases i; exact absurd hev (hsteady.1 m hm).1
-    | start i =>
-      obtain ⟨_, _, hc'⟩ := SysState.step_start.mp hstep
-      rw [hc'] at hup ⊢
-      exact SysState.settle_ahead (c := { r.state m with up := _ }) he hup
-    | restart => exact absurd hev (hsteady.1 m hm).2.1
-    | tick _ =>
-      rw [SysState.step_tick.mp hstep]
-      exact ⟨he, List.Sublist.refl _⟩
+      simp only [Process.stepWorld] at hstep
+      split at hstep
+      · cases hstep
+      · obtain ⟨rest, -, hst⟩ := Option.map_eq_some_iff.mp hstep
+        rw [← hst]; exact hup
+    | output y =>
+      simp only [Process.stepWorld] at hstep
+      cases ho : (r.state m).1.outbox with
+      | nil => simp [ho] at hstep
+      | cons hd tl =>
+        simp only [ho] at hstep
+        split at hstep
+        · simp only [Option.some.injEq] at hstep; rw [← hstep]; exact hup
+        · cases hstep
+    | crash => exact absurd hev (hsteady.1 m hm)
+    | restart =>
+      simp only [Process.stepWorld] at hstep
+      split at hstep
+      · simp only [Option.some.injEq] at hstep; rw [← hstep]
+      · cases hstep
 
-private theorem mem_net_of_steady {r : Run cfg env} {n₀ m : Nat}
-    {e : Envelope (Worker.sig Q A W R)}
-    (hsteady : Steady r n₀) (hm : n₀ ≤ m) (he : e ∈ (r.state m).net)
-    (hnot : r.event m ≠ some (.deliver e)) : e ∈ (r.state (m + 1)).net := by
-  cases hev : r.event m with
-  | none => exact System.Run.step_none hev ▸ he
-  | some ev =>
-    have hstep := System.Run.step_some hev
-    have hne : ev ≠ .deliver e := fun h => hnot (h ▸ hev)
-    cases ev with
-    | input _ => rw [SysState.step_input.mp hstep]; exact List.mem_append_left _ he
-    | deliver x =>
-      obtain ⟨_, _, hc'⟩ := SysState.step_deliver.mp hstep
-      rw [hc']
-      cases x.dst
-      exact SysState.mem_net_settle ((List.mem_erase_of_ne fun h => hne (by rw [h])).mpr he)
-        fun _ => worker_no_stop (cfg := cfg) _ _ _
-    | duplicate x => exact absurd hev ((hsteady.1 m hm).2.2.2 x)
-    | drop x => exact absurd hev ((hsteady.1 m hm).2.2.1 x)
-    | timeout i msg =>
-      cases i
-      obtain ⟨_, _, hc'⟩ := SysState.step_timeout.mp hstep
-      rw [hc']
-      exact SysState.mem_net_settle (c := { r.state m with timers := _ }) he
-        fun _ => worker_no_stop (cfg := cfg) _ _ _
-    | output _ => obtain ⟨_, hc'⟩ := SysState.step_output.mp hstep; rw [hc']; exact he
-    | crash i => cases i; exact absurd hev (hsteady.1 m hm).1
-    | start i =>
-      cases i
-      obtain ⟨_, _, hc'⟩ := SysState.step_start.mp hstep
-      rw [hc']
-      exact SysState.mem_net_settle (c := { r.state m with up := _ }) he
-        fun _ => worker_recover_no_stop (cfg := cfg) _ _
-    | restart => exact absurd hev (hsteady.1 m hm).2.1
-    | tick _ => rw [SysState.step_tick.mp hstep]; exact he
+theorem up_stays_steady {r : Run cfg q app clients dbcfg start svc event ctxs fcfg}
+    {n₀ m₁ m₂ : Nat} (hsteady : Steady r n₀) (hm₁ : n₀ ≤ m₁) (hm : m₁ ≤ m₂)
+    (hup : (r.state m₁).1.up = true) : (r.state m₂).1.up = true := by
+  induction m₂, hm using le_induction with
+  | base => exact hup
+  | succ m hm ih => exact up_of_steady hsteady (by omega) ih
 
-/-- In a fair steady run, an envelope in flight at `n ≥ n₀` is eventually delivered. -/
-theorem delivered_steady {r : Run cfg env} {n₀ n : Nat}
-    {e : Envelope (Worker.sig Q A W R)}
-    (hfair : r.Fair) (hsteady : Steady r n₀) (hn : n₀ ≤ n)
-    (hup : ∀ m, n ≤ m → (r.state m).up e.dst = true) (he : e ∈ (r.state n).net) :
-    ∃ m, n ≤ m ∧ r.event m = some (.deliver e) := by
-  induction hk : (beforeFirst e (r.state n).net).length using Nat.strongRecOn generalizing n with
+/-- In a fair steady run, from some `m_up ≥ n₀` onward the process is permanently up (and never
+crashes or restarts). -/
+theorem steady_up_after {r : Run cfg q app clients dbcfg start svc event ctxs fcfg}
+    {n₀ : Nat} (hfair : Fair r) (hsteady : Steady r n₀) :
+    ∃ m_up, n₀ ≤ m_up ∧ ∀ m, m_up ≤ m →
+      (r.state m).1.up = true ∧ r.label m ≠ some .crash ∧ r.label m ≠ some .restart := by
+  have hex : ∃ m_up, n₀ ≤ m_up ∧ (r.state m_up).1.up = true := by
+    refine Classical.byContradiction fun hnever => ?_
+    have hdown (m : Nat) (hm : n₀ ≤ m) : (r.state m).1.up = false := by
+      cases hu : (r.state m).1.up
+      · rfl
+      · exact absurd ⟨m, hm, hu⟩ hnever
+    obtain ⟨m, hm, l, hlbl, htakes⟩ := hfair .restart n₀ hdown
+    cases l with
+    | restart =>
+      have hstep := (r.step_some hlbl).1
+      simp only [Process.stepWorld] at hstep
+      split at hstep
+      · simp only [Option.some.injEq] at hstep
+        have hup1 : (r.state (m + 1)).1.up = true := by rw [← hstep]
+        exact absurd ⟨m + 1, by omega, hup1⟩ hnever
+      · cases hstep
+    | input _ | deliver _ | output _ | crash => cases htakes
+  obtain ⟨m_up, hm_up, hup⟩ := hex
+  refine ⟨m_up, hm_up, fun m hm => ?_⟩
+  have hup_m := up_stays_steady hsteady hm_up hm hup
+  refine ⟨hup_m, hsteady.1 m (by omega), fun hres => ?_⟩
+  have hstep := (r.step_some hres).1
+  simp [Process.stepWorld, hup_m] at hstep
+
+/-- In a fair steady run, an output in `outbox` at `n ≥ n₀` is eventually emitted. -/
+theorem output_taken_steady {r : Run cfg q app clients dbcfg start svc event ctxs fcfg}
+    {n₀ n : Nat} {out : Worker.AppOut Q W}
+    (hfair : Fair r) (hsteady : Steady r n₀) (hn : n₀ ≤ n)
+    (hout : out ∈ (r.state n).1.outbox) :
+    ∃ m, n ≤ m ∧ r.label m = some (.output out) := by
+  induction hk : indexOf out (r.state n).1.outbox using Nat.strongRecOn generalizing n with
   | _ k ih =>
   refine Classical.byContradiction fun hnever => ?_
-  have hnot (m : Nat) (hm : n ≤ m) : r.event m ≠ some (.deliver e) := fun h => hnever ⟨m, hm, h⟩
-  have hkeep (m : Nat) (hm : n ≤ m) : e ∈ (r.state m).net ∧
-      (beforeFirst e (r.state m).net).Sublist (beforeFirst e (r.state n).net) := by
+  have hnot (m : Nat) (hm : n ≤ m) : r.label m ≠ some (.output out) := fun h => hnever ⟨m, hm, h⟩
+  have hkeep (m : Nat) (hm : n ≤ m) :
+      out ∈ (r.state m).1.outbox ∧ indexOf out (r.state m).1.outbox ≤ k := by
     induction m, hm using le_induction with
-    | base => exact ⟨he, List.Sublist.refl _⟩
-    | succ m hm ih =>
-      obtain ⟨hmem, hsub⟩ := step_ahead_steady hsteady (by omega) ih.1 (hup (m + 1) (by omega))
-        (hnot m hm)
-      exact ⟨hmem, hsub.trans ih.2⟩
-  have hsame (m : Nat) (hm : n ≤ m) :
-      beforeFirst e (r.state m).net = beforeFirst e (r.state n).net := by
-    refine (hkeep m hm).2.eq_of_length ?_
-    refine Classical.byContradiction fun hlen => ?_
-    have hlt := Nat.lt_of_le_of_ne (hkeep m hm).2.length_le hlen
-    obtain ⟨m', hm', h⟩ :=
-      ih _ (hk ▸ hlt) (by omega) (fun m'' hm'' => hup m'' (by omega)) (hkeep m hm).1 rfl
-    exact hnever ⟨m', by omega, h⟩
-  have hnext (m : Nat) (hm : n ≤ m) :
-      (r.state m).nextOnLink env e = (r.state n).nextOnLink env e := by
-    simp only [SysState.nextOnLink, hsame m hm]
-  obtain ⟨hwhere, hdst, -⟩ := SysState.nextOnLink_spec (env := env) he
-  obtain ⟨m, hm, hev⟩ := hfair.taken (ob := .deliver ((r.state n).nextOnLink env e))
-    (fun m hm => by
-      obtain ⟨-, hdst', hdel⟩ := SysState.nextOnLink_spec (env := env) (hkeep m hm).1
-      rw [hnext m hm] at hdst' hdel
-      exact ⟨hdst' ▸ hup m hm, hdel⟩)
-    (fun _ _ ⟨_, _, h⟩ => h)
-  rcases hwhere with heq | hahead
-  · exact hnot m hm (heq ▸ hev)
-  · have hx : (r.state n).nextOnLink env e ≠ e := fun h => not_mem_beforeFirst _ (h ▸ hahead)
-    obtain ⟨-, hsub⟩ := SysState.deliver_ahead (System.Run.step_some hev) hx (hkeep m hm).1
-      (hup (m + 1) (by omega))
-    rw [hsame m hm, hsame (m + 1) (by omega)] at hsub
-    have := hsub.length_le
-    rw [List.length_erase_of_mem hahead] at this
-    have hpos := List.length_pos_of_mem hahead
-    omega
+    | base => exact ⟨hout, Nat.le_of_eq hk⟩
+    | succ m hm ih' =>
+      cases hev : r.label m with
+      | none => rw [r.step_none hev]; exact ih'
+      | some ev =>
+        have hstep := (r.step_some hev).1
+        cases ev with
+        | input x =>
+          simp only [Process.stepWorld] at hstep
+          split at hstep
+          · simp only [Option.some.injEq] at hstep; rw [← hstep]; exact ih'
+          · cases hstep
+        | deliver x =>
+          simp only [Process.stepWorld] at hstep
+          split at hstep
+          · cases hstep
+          · obtain ⟨rest, -, hst⟩ := Option.map_eq_some_iff.mp hstep
+            rw [← hst]
+            exact ⟨List.mem_append_left _ ih'.1, by rw [indexOf_append_left _ ih'.1]; exact ih'.2⟩
+        | output y =>
+          simp only [Process.stepWorld] at hstep
+          cases ho : (r.state m).1.outbox with
+          | nil => simp [ho] at hstep
+          | cons hd tl =>
+            simp only [ho] at hstep
+            split at hstep
+            · next heq =>
+              simp only [beq_iff_eq] at heq; subst heq
+              simp only [Option.some.injEq] at hstep; rw [← hstep]
+              have hne : hd ≠ out := fun h => hnot m hm (by rw [hev, h])
+              have hmem : out ∈ tl := by
+                have := ih'.1; rw [ho] at this
+                exact (List.mem_cons.mp this).resolve_left (fun h => hne h.symm)
+              have hidx : indexOf out (r.state m).1.outbox = indexOf out tl + 1 := by
+                rw [ho]; simp [indexOf, hne]
+              exact ⟨hmem, by dsimp only; omega⟩
+            · cases hstep
+        | crash => exact absurd hev (hsteady.1 m (by omega))
+        | restart =>
+          simp only [Process.stepWorld] at hstep
+          split at hstep
+          · simp only [Option.some.injEq] at hstep; rw [← hstep]
+            exact ⟨List.mem_append_left _ ih'.1, by rw [indexOf_append_left _ ih'.1]; exact ih'.2⟩
+          · cases hstep
+  obtain ⟨m, hm, l, hlbl, htakes⟩ := hfair .emit n fun m hm => by
+    have hmem := (hkeep m hm).1
+    cases ho : (r.state m).1.outbox with
+    | nil => rw [ho] at hmem; cases hmem
+    | cons _ _ => simp [due, ho]
+  cases l with
+  | output y =>
+    have hstep := (r.step_some hlbl).1
+    simp only [Process.stepWorld] at hstep
+    cases ho : (r.state m).1.outbox with
+    | nil => simp [ho] at hstep
+    | cons hd tl =>
+      simp only [ho] at hstep
+      split at hstep
+      · next heq =>
+        simp only [beq_iff_eq] at heq; subst heq
+        simp only [Option.some.injEq] at hstep
+        by_cases hyeq : hd = out
+        · subst hyeq; exact hnever ⟨m, hm, hlbl⟩
+        · have hmem_tl : out ∈ tl := by
+            have := (hkeep m hm).1; rw [ho] at this
+            exact (List.mem_cons.mp this).resolve_left (fun h => hyeq h.symm)
+          have hidx_lt : indexOf out (r.state (m + 1)).1.outbox < k := by
+            have hle := (hkeep m hm).2
+            rw [← hstep]
+            have hidx_m : indexOf out (r.state m).1.outbox = indexOf out tl + 1 := by
+              rw [ho]; simp [indexOf, hyeq]
+            dsimp only; omega
+          obtain ⟨m', hm', hev'⟩ := ih _ hidx_lt (by omega) (by rw [← hstep]; exact hmem_tl) rfl
+          exact hnever ⟨m', by omega, hev'⟩
+      · cases hstep
+  | input _ | deliver _ | crash | restart => cases htakes
 
-/-- In a fair steady run, any envelope in flight at `n ≥ n₀` is eventually delivered (starting the
-worker first if it is down). -/
-theorem handled_steady {r : Run cfg env} {n₀ n : Nat}
-    {e : Envelope (Worker.sig Q A W R)}
-    (hfair : r.Fair) (hsteady : Steady r n₀) (hn : n₀ ≤ n) (he : e ∈ (r.state n).net) :
-    ∃ m, n ≤ m ∧ r.event m = some (.deliver e) := by
+private theorem mem_inbox_of_steady {r : Run cfg q app clients dbcfg start svc event ctxs fcfg}
+    {n₀ m : Nat} {x : Worker.AppIn Q A W R}
+    (hsteady : Steady r n₀) (hm : n₀ ≤ m) (hx : x ∈ (r.state m).1.inbox)
+    (hnot : r.label m ≠ some (.deliver x)) : x ∈ (r.state (m + 1)).1.inbox := by
+  cases hev : r.label m with
+  | none => rw [r.step_none hev]; exact hx
+  | some ev =>
+    have hstep := (r.step_some hev).1
+    cases ev with
+    | input y =>
+      simp only [Process.stepWorld] at hstep
+      split at hstep
+      · simp only [Option.some.injEq] at hstep; rw [← hstep]; exact List.mem_append_left _ hx
+      · cases hstep
+    | deliver y =>
+      have hne : y ≠ x := fun h => hnot (by rw [hev, h])
+      simp only [Process.stepWorld] at hstep
+      split at hstep
+      · cases hstep
+      · obtain ⟨rest, hrest, hst⟩ := Option.map_eq_some_iff.mp hstep
+        rw [← hst]
+        cases hmr : fcfg.mayReorder
+        · simp only [hmr, Bool.false_eq_true, ↓reduceIte] at hrest
+          cases hi : (r.state m).1.inbox with
+          | nil => simp [hi] at hrest
+          | cons hd tl =>
+            simp only [hi] at hrest
+            split at hrest
+            · next heq =>
+              simp only [beq_iff_eq] at heq; subst heq
+              simp only [Option.some.injEq] at hrest; subst hrest
+              rw [hi] at hx
+              exact (List.mem_cons.mp hx).resolve_left (fun h => hne h.symm)
+            · cases hrest
+        · simp only [hmr, ↓reduceIte] at hrest
+          split at hrest
+          · simp only [Option.some.injEq] at hrest; subst hrest
+            dsimp only
+            exact (@List.mem_erase_of_ne _ instBEqOfDecidableEq _ _ _ _ (fun h => hne h.symm)).mpr hx
+          · cases hrest
+    | output y =>
+      simp only [Process.stepWorld] at hstep
+      cases ho : (r.state m).1.outbox with
+      | nil => simp [ho] at hstep
+      | cons hd tl =>
+        simp only [ho] at hstep
+        split at hstep
+        · simp only [Option.some.injEq] at hstep; rw [← hstep]; exact hx
+        · cases hstep
+    | crash => exact absurd hev (hsteady.1 m hm)
+    | restart =>
+      simp only [Process.stepWorld] at hstep
+      split at hstep
+      · simp only [Option.some.injEq] at hstep; rw [← hstep]; exact hx
+      · cases hstep
+
+/-- In a fair steady run, a message in `inbox` while the process stays up is eventually delivered. -/
+theorem delivered_steady {r : Run cfg q app clients dbcfg start svc event ctxs fcfg}
+    {n₀ n : Nat} {x : Worker.AppIn Q A W R}
+    (hfair : Fair r) (hsteady : Steady r n₀) (hn : n₀ ≤ n)
+    (hup : ∀ m, n ≤ m → (r.state m).1.up = true) (hx : x ∈ (r.state n).1.inbox) :
+    ∃ m, n ≤ m ∧ r.label m = some (.deliver x) := by
+  cases hmr : fcfg.mayReorder with
+  | true =>
+    refine Classical.byContradiction fun hnever => ?_
+    have hkeep (m : Nat) (hm : n ≤ m) : x ∈ (r.state m).1.inbox := by
+      induction m, hm using le_induction with
+      | base => exact hx
+      | succ m hm ih =>
+        exact mem_inbox_of_steady hsteady (by omega) ih fun h => hnever ⟨m, hm, h⟩
+    obtain ⟨m, hm, l, hlbl, htakes⟩ := hfair (.deliver x) n fun m hm => by
+      simp [due, hmr, hup m hm, hkeep m hm]
+    cases l with
+    | deliver y =>
+      simp only [takes] at htakes; subst htakes
+      exact hnever ⟨m, hm, hlbl⟩
+    | input _ | output _ | crash | restart => cases htakes
+  | false =>
+    induction hk : indexOf x (r.state n).1.inbox using Nat.strongRecOn generalizing n with
+    | _ k ih =>
+    refine Classical.byContradiction fun hnever => ?_
+    have hnot (m : Nat) (hm : n ≤ m) : r.label m ≠ some (.deliver x) := fun h => hnever ⟨m, hm, h⟩
+    have hkeep (m : Nat) (hm : n ≤ m) :
+        x ∈ (r.state m).1.inbox ∧ indexOf x (r.state m).1.inbox ≤ k := by
+      induction m, hm using le_induction with
+      | base => exact ⟨hx, Nat.le_of_eq hk⟩
+      | succ m hm ih' =>
+        cases hev : r.label m with
+        | none => rw [r.step_none hev]; exact ih'
+        | some ev =>
+          have hstep := (r.step_some hev).1
+          cases ev with
+          | input y =>
+            simp only [Process.stepWorld] at hstep
+            split at hstep
+            · simp only [Option.some.injEq] at hstep; rw [← hstep]
+              exact ⟨List.mem_append_left _ ih'.1, by rw [indexOf_append_left _ ih'.1]; exact ih'.2⟩
+            · cases hstep
+          | deliver y =>
+            have hne : y ≠ x := fun h => hnot m hm (by rw [hev, h])
+            simp only [Process.stepWorld, hmr, Bool.false_eq_true, ↓reduceIte] at hstep
+            split at hstep
+            · cases hstep
+            · obtain ⟨rest, hrest, hst⟩ := Option.map_eq_some_iff.mp hstep
+              cases hi : (r.state m).1.inbox with
+              | nil => simp [hi] at hrest
+              | cons hd tl =>
+                simp only [hi] at hrest
+                split at hrest
+                · next heq =>
+                  simp only [beq_iff_eq] at heq; subst heq
+                  simp only [Option.some.injEq] at hrest; subst hrest
+                  rw [← hst]
+                  have hmem : x ∈ tl := by
+                    have := ih'.1; rw [hi] at this
+                    exact (List.mem_cons.mp this).resolve_left (fun h => hne h.symm)
+                  have hidx : indexOf x (r.state m).1.inbox = indexOf x tl + 1 := by
+                    rw [hi]; simp [indexOf, hne]
+                  exact ⟨hmem, by dsimp only; omega⟩
+                · cases hrest
+          | output y =>
+            simp only [Process.stepWorld] at hstep
+            cases ho : (r.state m).1.outbox with
+            | nil => simp [ho] at hstep
+            | cons hd tl =>
+              simp only [ho] at hstep
+              split at hstep
+              · simp only [Option.some.injEq] at hstep; rw [← hstep]; exact ih'
+              · cases hstep
+          | crash => exact absurd hev (hsteady.1 m (by omega))
+          | restart =>
+            simp only [Process.stepWorld] at hstep
+            split at hstep
+            · simp only [Option.some.injEq] at hstep; rw [← hstep]; exact ih'
+            · cases hstep
+    cases hi0 : (r.state n).1.inbox with
+    | nil => rw [hi0] at hx; cases hx
+    | cons hd tl =>
+      have hhead (m : Nat) (hm : n ≤ m) : (r.state m).1.inbox.head? = some hd := by
+        induction m, hm using le_induction with
+        | base => simp [hi0]
+        | succ m hm ih_h =>
+          cases hev : r.label m with
+          | none => rw [r.step_none hev]; exact ih_h
+          | some ev =>
+            have hstep := (r.step_some hev).1
+            cases ev with
+            | input y =>
+              simp only [Process.stepWorld] at hstep
+              split at hstep
+              · simp only [Option.some.injEq] at hstep; rw [← hstep]
+                cases hmi : (r.state m).1.inbox with
+                | nil => simp [hmi] at ih_h
+                | cons a as => simp [hmi] at ih_h ⊢; exact ih_h
+              · cases hstep
+            | deliver y =>
+              simp only [Process.stepWorld, hmr, Bool.false_eq_true, ↓reduceIte] at hstep
+              split at hstep
+              · cases hstep
+              · obtain ⟨rest, hrest, hst⟩ := Option.map_eq_some_iff.mp hstep
+                cases hmi : (r.state m).1.inbox with
+                | nil => simp [hmi] at hrest
+                | cons a as =>
+                  simp only [hmi] at hrest
+                  split at hrest
+                  · next heq =>
+                    simp only [beq_iff_eq] at heq; subst heq
+                    simp only [Option.some.injEq] at hrest; subst hrest
+                    by_cases hax : a = x
+                    · subst hax; exact absurd hev (hnot m hm)
+                    · have hmem_as : x ∈ as := by
+                        have := (hkeep m hm).1; rw [hmi] at this
+                        exact (List.mem_cons.mp this).resolve_left (fun h => hax h.symm)
+                      have hidx_lt : indexOf x (r.state (m + 1)).1.inbox < k := by
+                        have hle := (hkeep m hm).2
+                        rw [← hst]
+                        have hidx_m : indexOf x (r.state m).1.inbox = indexOf x as + 1 := by
+                          rw [hmi]; simp [indexOf, hax]
+                        dsimp only; omega
+                      obtain ⟨m', hm', hev'⟩ :=
+                        ih _ hidx_lt (by omega) (fun j hj => hup j (by omega))
+                          (by rw [← hst]; exact hmem_as) rfl
+                      exact absurd ⟨m', by omega, hev'⟩ hnever
+                  · cases hrest
+            | output y =>
+              simp only [Process.stepWorld] at hstep
+              cases ho : (r.state m).1.outbox with
+              | nil => simp [ho] at hstep
+              | cons a as =>
+                simp only [ho] at hstep
+                split at hstep
+                · simp only [Option.some.injEq] at hstep; rw [← hstep]; exact ih_h
+                · cases hstep
+            | crash => exact absurd hev (hsteady.1 m (by omega))
+            | restart =>
+              simp only [Process.stepWorld] at hstep
+              split at hstep
+              · simp only [Option.some.injEq] at hstep; rw [← hstep]; exact ih_h
+              · cases hstep
+      obtain ⟨m, hm, l, hlbl, htakes⟩ := hfair (.deliver hd) n fun m hm => by
+        simp [due, hmr, hup m hm, hhead m hm]
+      cases l with
+      | deliver y =>
+        simp only [takes] at htakes; subst htakes
+        by_cases hdx : y = x
+        · subst hdx; exact hnever ⟨m, hm, hlbl⟩
+        · have hstep := (r.step_some hlbl).1
+          simp only [Process.stepWorld, hmr, Bool.false_eq_true, ↓reduceIte] at hstep
+          split at hstep
+          · cases hstep
+          · obtain ⟨rest, hrest, hst⟩ := Option.map_eq_some_iff.mp hstep
+            cases hmi : (r.state m).1.inbox with
+            | nil => simp [hmi] at hrest
+            | cons a as =>
+              simp only [hmi] at hrest
+              split at hrest
+              · next heq =>
+                simp only [beq_iff_eq] at heq; subst heq
+                simp only [Option.some.injEq] at hrest; subst hrest
+                have hmem_as : x ∈ as := by
+                  have := (hkeep m hm).1; rw [hmi] at this
+                  exact (List.mem_cons.mp this).resolve_left (fun h => hdx h.symm)
+                have hidx_lt : indexOf x (r.state (m + 1)).1.inbox < k := by
+                  have hle := (hkeep m hm).2
+                  rw [← hst]
+                  have hidx_m : indexOf x (r.state m).1.inbox = indexOf x as + 1 := by
+                    rw [hmi]; simp [indexOf, hdx]
+                  dsimp only; omega
+                obtain ⟨m', hm', hev'⟩ :=
+                  ih _ hidx_lt (by omega) (fun j hj => hup j (by omega))
+                    (by rw [← hst]; exact hmem_as) rfl
+                exact hnever ⟨m', by omega, hev'⟩
+              · cases hrest
+      | input _ | output _ | crash | restart => cases htakes
+
+/-- In a fair steady run, any message in `inbox` at `n ≥ n₀` is eventually delivered (restarting
+the process first if it is down). -/
+theorem handled_steady {r : Run cfg q app clients dbcfg start svc event ctxs fcfg}
+    {n₀ n : Nat} {x : Worker.AppIn Q A W R}
+    (hfair : Fair r) (hsteady : Steady r n₀) (hn : n₀ ≤ n) (hx : x ∈ (r.state n).1.inbox) :
+    ∃ m, n ≤ m ∧ r.label m = some (.deliver x) := by
   refine Classical.byContradiction fun hnever => ?_
-  have hnot (m : Nat) (hm : n ≤ m) : r.event m ≠ some (.deliver e) := fun h => hnever ⟨m, hm, h⟩
-  have hkeep (m : Nat) (hm : n ≤ m) : e ∈ (r.state m).net := by
+  have hkeep (m : Nat) (hm : n ≤ m) : x ∈ (r.state m).1.inbox := by
     induction m, hm using le_induction with
-    | base => exact he
-    | succ m hm ih => exact mem_net_of_steady hsteady (by omega) ih (hnot m hm)
-  have hstays (k : Nat) (hk : n ≤ k) (hupk : (r.state k).up () = true) (m : Nat) (hm : k ≤ m) :
-      (r.state m).up () = true := by
-    induction m, hm using le_induction with
-    | base => exact hupk
-    | succ m hm ih => exact up_of_steady hsteady (by omega) ih
-  by_cases hup : ∃ k, n ≤ k ∧ (r.state k).up () = true
-  · obtain ⟨k, hk, hupk⟩ := hup
-    cases hdst : e.dst
-    obtain ⟨m, hm, h⟩ := delivered_steady hfair hsteady (by omega)
-      (fun m hm => hdst ▸ hstays k hk hupk m hm) (hkeep k hk)
-    exact hnever ⟨m, by omega, h⟩
-  · have hdown (m : Nat) (hm : n ≤ m) : (r.state m).up () = false := by
-      simpa using fun h => hup ⟨m, hm, h⟩
-    cases hdst : e.dst
-    obtain ⟨m, hm, hev⟩ := hfair.taken (ob := .start ())
-      (fun m hm => ⟨hdown m hm, List.any_eq_true.mpr ⟨e, hkeep m hm, by simp [hdst]⟩⟩)
-      (fun _ _ ⟨_, _, h⟩ => h)
-    obtain ⟨-, -, hc'⟩ := SysState.step_start.mp (System.Run.step_some hev)
-    have hup' : (r.state (m + 1)).up () = true := by
-      rw [hc', SysState.startMachine,
-        SysState.settle_up_of_running (worker_recover_no_stop (cfg := cfg) _ _)]
-      simp
-    simp [hdown (m + 1) (by omega)] at hup'
+    | base => exact hx
+    | succ m hm ih => exact mem_inbox_of_steady hsteady (by omega) ih fun h => hnever ⟨m, hm, h⟩
+  obtain ⟨m_up, hm_up, hup⟩ := steady_up_after hfair hsteady
+  let k := max n m_up
+  obtain ⟨m, hm, hev⟩ := delivered_steady hfair hsteady (by omega)
+    (fun j hj => (hup j (by omega)).1) (hkeep k (Nat.le_max_left _ _))
+  exact hnever ⟨m, by omega, hev⟩
 
-/-- All envelopes present in a finite list at `n ≥ n₀` are eventually delivered (by some `M ≥ n`). -/
-theorem drain_envelopes {r : Run cfg env} {n₀ n : Nat}
-    (hfair : r.Fair) (hsteady : Steady r n₀) (hn : n₀ ≤ n) :
-    ∀ es : List (Envelope (Worker.sig Q A W R)),
-      (∀ e ∈ es, e ∈ (r.state n).net) →
-      ∃ M, n ≤ M ∧ ∀ e ∈ es, ∃ m, n ≤ m ∧ m < M ∧ r.event m = some (.deliver e)
+/-- All messages present in a finite list in `inbox` at `n ≥ n₀` are eventually delivered. -/
+theorem drain_inbox {r : Run cfg q app clients dbcfg start svc event ctxs fcfg}
+    {n₀ n : Nat} (hfair : Fair r) (hsteady : Steady r n₀) (hn : n₀ ≤ n) :
+    ∀ xs : List (Worker.AppIn Q A W R),
+      (∀ x ∈ xs, x ∈ (r.state n).1.inbox) →
+      ∃ M, n ≤ M ∧ ∀ x ∈ xs, ∃ m, n ≤ m ∧ m < M ∧ r.label m = some (.deliver x)
   | [], _ => ⟨n, Nat.le_refl n, fun _ h => nomatch h⟩
-  | e :: es, hes => by
-    obtain ⟨m₁, hm₁, hev₁⟩ := handled_steady hfair hsteady hn (hes e List.mem_cons_self)
-    obtain ⟨M₂, hM₂, hrest⟩ := drain_envelopes hfair hsteady hn es
-      (fun x hx => hes x (List.mem_cons_of_mem _ hx))
-    refine ⟨max (m₁ + 1) M₂, by omega, fun x hx => ?_⟩
-    rcases List.mem_cons.mp hx with rfl | hx
+  | x :: xs, hxs => by
+    obtain ⟨m₁, hm₁, hev₁⟩ := handled_steady hfair hsteady hn (hxs x List.mem_cons_self)
+    obtain ⟨M₂, hM₂, hrest⟩ := drain_inbox hfair hsteady hn xs
+      (fun y hy => hxs y (List.mem_cons_of_mem _ hy))
+    refine ⟨max (m₁ + 1) M₂, by omega, fun y hy => ?_⟩
+    rcases List.mem_cons.mp hy with rfl | hy
     · exact ⟨m₁, hm₁, by omega, hev₁⟩
-    · obtain ⟨m, hm, hmM, hev⟩ := hrest x hx
+    · obtain ⟨m, hm, hmM, hev⟩ := hrest y hy
       exact ⟨m, hm, by omega, hev⟩
 
-/-- An input delivered at `m ≥ n₀` creates an envelope that is subsequently delivered to the worker. -/
-theorem input_delivered {r : Run cfg env} {n₀ n : Nat} {x : Worker.In Q A W R}
-    (hfair : r.Fair) (hsteady : Steady r n₀) (hn : n₀ ≤ n) (hx : r.event n = some (.input x)) :
-    ∃ m, n < m ∧ r.event m = some (.deliver ⟨none, (), x⟩) := by
-  have hmem : (⟨none, (), x⟩ : Envelope (Worker.sig Q A W R)) ∈ (r.state (n + 1)).net := by
-    have hstep := SysState.step_input.mp (System.Run.step_some hx)
-    rw [hstep]
-    exact List.mem_append_right _ (List.mem_singleton.mpr rfl)
+/-- An input arriving at `n ≥ n₀` enters `inbox` and is subsequently delivered. -/
+theorem input_delivered {r : Run cfg q app clients dbcfg start svc event ctxs fcfg}
+    {n₀ n : Nat} {x : Worker.AppIn Q A W R}
+    (hfair : Fair r) (hsteady : Steady r n₀) (hn : n₀ ≤ n) (hx : r.label n = some (.input x)) :
+    ∃ m, n < m ∧ r.label m = some (.deliver x) := by
+  have hmem : x ∈ (r.state (n + 1)).1.inbox := by
+    have hstep := (r.step_some hx).1
+    simp only [Process.stepWorld] at hstep
+    split at hstep
+    · simp only [Option.some.injEq] at hstep; rw [← hstep]
+      exact List.mem_append_right _ (List.mem_singleton.mpr rfl)
+    · cases hstep
   obtain ⟨m, hm, hdel⟩ := handled_steady hfair hsteady (by omega) hmem
   exact ⟨m, by omega, hdel⟩
 
 end SteadyFair
+
+end Assumptions
 
 /-! ## Queue ordering and well-formedness invariants -/
 

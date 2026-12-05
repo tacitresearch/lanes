@@ -33,7 +33,7 @@ namespace Lanes.Http.Client
 
 open Std Std.Async
 
-variable {σ : Signature}
+variable {In Out : Type}
 
 structure Call where
   /-- An IPv4 or IPv6 address literal (unbracketed), or a DNS name resolved via `Net.resolve`. -/
@@ -82,14 +82,14 @@ def Call.at (url : String) (request : Request) : Option Call := do
 
 /-- Which outputs are calls and which inputs answer them. `none` for a response means there was
 none: the service could not be reached, took too long, or answered what is not HTTP. -/
-structure Port (σ : Signature) where
-  called : σ.Out → Option (Nat × Call)
-  reply : (call : Nat) → Option Response → σ.In
-  replied : σ.In → Option Nat
+structure Port (In Out : Type) where
+  called : Out → Option (Nat × Call)
+  reply : (call : Nat) → Option Response → In
+  replied : In → Option Nat
 
 /-- What a service may do: answer a call that is open, once, with any response or with none. It
 may also never answer, so whoever calls keeps its own deadline. It remembers the open calls. -/
-@[expose] def outside (port : Port σ) : Outside σ (List Nat) where
+@[expose] def outside (port : Port In Out) : Outside In Out (List Nat) where
   init := []
   allow calls x :=
     match port.replied x with
@@ -296,17 +296,6 @@ def events (port : UInt16) (request : Request) (enough : List Sse.Event → Bool
   finally discard socket.close.toBaseIO
   return Sse.received (← received.get)
 
-/-- Makes the call on a task of its own, so the worker that put the output out does not wait for
-the network, and hands the answer back as an input. An answer that finds the inbox full is dropped. -/
-def handler (port : Port σ) (config : Config := {})
-    (input : σ.In → BaseIO Bool) (out : σ.Out) : Async Unit := do
-  if let some (id, call) := port.called out then
-    background do
-      let answer ← match ← observing (exchange call config) with
-        | .ok a => pure a
-        | .error _ => pure none
-      discard <| input (port.reply id answer)
-
 /-- The call with `key` in `header`, by default `Idempotency-Key`, the header Stripe reads,
 unless it has one. A key already in the call comes first: the application chose it from its own
 data, and its own retries, and its own calls made outside the adapter, carry it too. -/
@@ -314,21 +303,5 @@ def Call.keyed (key : String) (call : Call) (header := "Idempotency-Key") : Call
   if (headerValue? call.request.headers header).isSome then call
   else { call with request := { call.request with
     headers := call.request.headers ++ [(header, key)] } }
-
-/-- `handler`, with the idempotency key the application gives for each output (`Call.keyed`):
-a key it chose from its own data, such as the id of the payment, so that a call made again, by
-the application or after a restart, carries the key it carried the first time, and a service
-that takes keys, as Stripe does, has its effect once. With no key, the call is made as it is. -/
-def handlerKeyed (port : Port σ) (key : σ.Out → Option String)
-    (config : Config := {}) (input : σ.In → BaseIO Bool) (out : σ.Out) : Async Unit := do
-  if let some (id, call) := port.called out then
-    let call := match key out with
-      | some k => call.keyed k
-      | none => call
-    background do
-      let answer ← match ← observing (exchange call config) with
-        | .ok a => pure a
-        | .error _ => pure none
-      discard <| input (port.reply id answer)
 
 end Lanes.Http.Client

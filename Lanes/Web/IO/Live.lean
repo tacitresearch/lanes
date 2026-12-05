@@ -10,7 +10,6 @@ public import Lanes.Web.Http.LiveWire
 public import Lanes.Web.Http.Stream
 public import Std.Sync.Channel
 public import Std.Data.HashMap
-public import Lanes.Db.Relay
 public import Lanes.Web.Http.Gate
 public import Lanes.Runtime.IO.Log
 public import Lanes.Web.Http.Static

@@ -193,13 +193,13 @@ def config (claim_ms : Nat := 1000) : Worker.Config Bool :=
     attempt_ms := 50, claim_ms
     classify := fun ok => if ok then .ok else .retry "refused" }
 
-abbrev wsig := Worker.sig String Queue.Enqueued String Bool
+abbrev WIn := Worker.AppIn String Queue.Enqueued String Bool
+abbrev WOut := Worker.AppOut String String
+abbrev WProcState := Worker.State × Nat
 
-instance : wsig.Inspect := {}
-abbrev worker (claim_ms : Nat := 1000) : System wsig :=
-  Worker.system (Q := String) (A := Queue.Enqueued) (W := String) (config claim_ms)
-
-instance (claim_ms : Nat) : (worker claim_ms).Inspect := {}
+def worker (claim_ms : Nat := 1000) :
+    Lanes.Model.Process WProcState WIn WOut :=
+  Worker.withApp (config claim_ms) String Queue.Enqueued
 
 abbrev Handled := Handler (String ⊕ Req) (Queue.Enqueued ⊕ Ans String)
 
@@ -213,7 +213,7 @@ def inner : Rpc.Server Unit String Bool Unit where
 
 abbrev Service := Rpc.State (Idempotent.State Run String Bool Unit)
 
-def service : Outside wsig Service :=
+def service : Lanes.Model.Outside WIn WOut Service :=
   Rpc.outside Worker.runPort (Idempotent.server inner fun _ => false)
 
 /-- The clock and the application: the times still to tick, the keys still to enqueue, and the
@@ -226,86 +226,117 @@ structure Driver where
 
 instance : BEq Driver := instBEqOfDecidableEq
 
-def driver {R : Type} [DecidableEq R] (ticks : List Int64) (keys : List String) :
-    Outside (Worker.sig String Queue.Enqueued String R) Driver where
+def driver {R : Type} (ticks : List Int64) (keys : List String) :
+    Lanes.Model.Outside (Worker.AppIn String Queue.Enqueued String R) WOut Driver where
   init := { ticks, keys }
   allow d
-    | .tick t _ => if d.ticks.head? = some t then some { d with ticks := d.ticks.tail } else none
-    | .submit k => if k ∈ d.keys then some { d with keys := d.keys.erase k } else none
+    | .inl (.tick t _) => if d.ticks.head? = some t then some { d with ticks := d.ticks.tail } else none
+    | .inr (.inl k) => if k ∈ d.keys then some { d with keys := d.keys.erase k } else none
     | _ => none
   observe d
-    | .run run lease _ _ =>
+    | .inl (.run run lease _ _) =>
       if (run.job, lease) ∈ d.attempts then d else { d with attempts := d.attempts ++ [(run.job, lease)] }
     | _ => d
 
 abbrev D := (Driver × Db.State (String ⊕ Req) (Queue.Enqueued ⊕ Ans String)) × Service
 
-def world (ticks : List Int64) (keys : List String) : Outside wsig D :=
-  ((driver ticks keys).both (Db.outside {} handler start Worker.storePort (Db.ownIds handler))
-    fun x => x matches .tick .. | .submit _).both service fun x => !(x matches .ran ..)
+def world (ticks : List Int64) (keys : List String) : Lanes.Model.Outside WIn WOut D :=
+  Lanes.Db.Worker.world (driver ticks keys) {} handler start (Idempotent.server inner fun _ => false)
+    (ctxs := Db.ownIds handler)
 
-def samples (losses : Bool) (d : D) : List (Worker.In String Queue.Enqueued String Bool) :=
-  d.1.1.ticks.head?.toList.map (.tick · 0) ++ d.1.1.keys.map .submit
+def samples (losses : Bool) (d : D) : List WIn :=
+  d.1.1.ticks.head?.toList.map (fun t => .inl (.tick t 0))
+    ++ d.1.1.keys.map (fun k => .inr (.inl k))
     ++ Db.samples handler Worker.storePort false losses d.1.2 (Db.ownIds handler)
     ++ d.1.1.attempts.flatMap fun (id, lease) =>
-      [.ran id lease (.answer true), .ran id lease (.answer false), .ran id lease .unknown]
+      [.inl (.ran id lease (.answer true)), .inl (.ran id lease (.answer false)), .inl (.ran id lease .unknown)]
 
-abbrev W (claim_ms : Nat := 1000) := Lanes.World (worker claim_ms) D
+/-- Wrapper adding bounded worker crashes and full process restarts (resetting `Worker.State` to `{}`)
+onto a `Process` model for exact BFS and DST checks. -/
+structure FaultWorld (D : Type) where
+  world : Lanes.Model.Process.World WProcState WIn WOut × D
+  crashes : Nat := 0
+  restarts : Nat := 0
+  pendingReset : Bool := false
+  deriving DecidableEq, Repr, Hashable
 
-abbrev WIn := Worker.In String Queue.Enqueued String Bool
+instance {D : Type} [BEq D] : BEq (FaultWorld D) where
+  beq a b := a.world.1 == b.world.1 && a.world.2 == b.world.2
+    && a.crashes == b.crashes && a.restarts == b.restarts && a.pendingReset == b.pendingReset
 
-def slots {c : Nat} (w : W c) : List (Idempotent.Slot Run String Bool) := w.driver.2.server.slots
+def withFaults {D : Type}
+    (m : Check.Model (Lanes.Model.Process.World WProcState WIn WOut × D) (Lanes.Model.Process.Event WIn WOut))
+    (maxCrashes maxRestarts : Nat) :
+    Check.Model (FaultWorld D) (Lanes.Model.Process.Event WIn WOut) where
+  init := m.init.map fun w => { world := w }
+  next fw :=
+    (m.next fw.world).flatMap fun (ev, w') =>
+      match ev with
+      | .crash =>
+        (if fw.crashes < maxCrashes then
+          [(ev, { world := w', crashes := fw.crashes + 1, restarts := fw.restarts, pendingReset := false })]
+        else [])
+        ++ (if fw.restarts < maxRestarts then
+          [(ev, { world := w', crashes := fw.crashes, restarts := fw.restarts + 1, pendingReset := true })]
+        else [])
+      | .restart =>
+        let w'' := if fw.pendingReset then ({ w'.1 with state := ({}, w'.1.state.2) }, w'.2) else w'
+        [(ev, { world := w'', crashes := fw.crashes, restarts := fw.restarts, pendingReset := false })]
+      | _ => [(ev, { fw with world := w' })]
+
+abbrev W := FaultWorld D
+
+def slots (w : W) : List (Idempotent.Slot Run String Bool) := w.world.2.2.server.slots
 
 /-- Every attempt the service may have had is of a run of a job, its work that job's, in every
 database the store may hold, and a job that runs once is at that run: no effect is sent for a
 transaction that did not commit. -/
-def committedOnly {c : Nat} (w : W c) : Bool :=
-  (slots w).all fun slot => w.driver.1.2.worlds.all fun world =>
+def committedOnly (w : W) : Bool :=
+  (slots w).all fun slot => w.world.2.1.2.worlds.all fun world =>
     (jobsOf world.db).any fun j => slot.key.any fun run =>
       j.id == run.job && j.work == slot.request && decide (run.number ≤ j.runs)
         && (0 < j.every_ms || j.runs == run.number)
 
 /-- No two effects the service may have had are under the key of one run of a job. -/
-def onceEach {c : Nat} (w : W c) : Bool :=
+def onceEach (w : W) : Bool :=
   let keys := (slots w).filterMap (·.key)
   keys.eraseDups.length == keys.length
 
 /-- A job done in some database the store may hold had an attempt the service took. -/
-def doneTaken {c : Nat} (w : W c) : Bool :=
-  w.driver.1.2.worlds.all fun world => (jobsOf world.db).all fun j =>
+def doneTaken (w : W) : Bool :=
+  w.world.2.1.2.worlds.all fun world => (jobsOf world.db).all fun j =>
     j.status != .done || (slots w).any fun slot => slot.key == some j.run && slot.result == some true
 
-def bounded {c : Nat} (w : W c) : Bool := (w.state.state ()).running.length ≤ (config).jobs.batch_max
+def bounded (w : W) : Bool := w.world.1.state.1.running.length ≤ (config).jobs.batch_max
 
-def retried {c : Nat} : Check.Property (W c) :=
+def retried : Check.Property W :=
   .sometimes "a job is attempted again under its key" fun w =>
-    w.driver.1.1.attempts.any fun (_, lease) => lease ≥ 3
+    w.world.2.1.1.attempts.any fun (_, lease) => lease ≥ 3
 
 /-- An answer the store recorded and did not count: its job's lease had moved on, by an earlier
 record of the same answer or by a later claim. -/
-def notCounted {c : Nat} : Check.Property (W c) :=
+def notCounted : Check.Property W :=
   .sometimes "an answer recorded again, or late, is not counted" fun w =>
-    w.driver.1.2.worlds.any fun world => world.done.any fun (_, a) => a == .inr (.finished [false])
+    w.world.2.1.2.worlds.any fun world => world.done.any fun (_, a) => a == .inr (.finished [false])
 
 /-- A batch of two answers is on its way to the store, in some world. -/
-def batchOfTwo {c : Nat} (w : W c) : Bool :=
-  w.driver.1.2.worlds.any fun world => world.pending.any fun c =>
+def batchOfTwo (w : W) : Bool :=
+  w.world.2.1.2.worlds.any fun world => world.pending.any fun c =>
     match c.request with
     | .inr (.finish _ (_ :: _ :: _)) => true
     | _ => false
 
 def check (ticks : List Int64) (keys : List String) (losses : Bool) (maxCrashes : Nat)
     (maxRestarts : Nat := 0) (claim_ms : Nat := 1000)
-    (sometimes : List (Check.Property (W claim_ms)) := [retried]) :=
-  Check.system (worker claim_ms)
-    { env := { mayCrash := fun _ => true, mayRestart := true }
-      driver := (world ticks keys).driver (samples losses)
-      maxCrashes, maxRestarts }
+    (sometimes : List (Check.Property W) := [retried]) :=
+  let fcfg : Lanes.Model.Process.FaultConfig := { mayCrash := maxCrashes > 0 || maxRestarts > 0 }
+  let base := (worker claim_ms).withOutsideModel (world ticks keys) fcfg (samples losses)
+  Check.search (withFaults base maxCrashes maxRestarts)
     ([ .always "every attempt is of a job of every database the store may hold" committedOnly,
       .always "no two effects under the key of one run of a job" onceEach,
       .always "a job done had an attempt the service took" doneTaken,
       .always "no more attempts out than batch_max" bounded,
-      .sometimes "a job is done" fun w => w.driver.1.2.worlds.any fun world =>
+      .sometimes "a job is done" fun w => w.world.2.1.2.worlds.any fun world =>
         (jobsOf world.db).any (·.status == .done) ] ++ sometimes)
     {}
 
@@ -314,7 +345,7 @@ set_option compiler.extract_closed false in
 done by it. -/
 def batched (_ : Unit) := check [0] ["a", "b"] false 0 0 1000
   [ .sometimes "two answers are recorded in one transaction" batchOfTwo,
-    .sometimes "both jobs are done" fun w => w.driver.1.2.worlds.any fun world =>
+    .sometimes "both jobs are done" fun w => w.world.2.1.2.worlds.any fun world =>
       (jobsOf world.db).length == 2 && (jobsOf world.db).all (·.status == .done) ]
 
 set_option compiler.extract_closed false in
@@ -322,25 +353,24 @@ set_option compiler.extract_closed false in
 transactions with its answer are on their way. -/
 def late (_ : Unit) := check [0, 200] ["a"] false 0 0 50
   [ .sometimes "a batch not answered in time is written again" fun w =>
-      w.driver.1.2.worlds.any fun world =>
+      w.world.2.1.2.worlds.any fun world =>
         (world.pending.filter fun c => c.request matches .inr (.finish ..)).length == 2,
     notCounted ]
 
-def report {sys : System wsig} {D : Type} (name : String)
-    (r : Check.Report (Lanes.World sys D) (Event wsig)) : String :=
+def report {S L : Type} [Repr L] (name : String) (r : Check.Report S L) : String :=
   match r.failure with
   | none => s!"{name}: PASS ({if r.ok then "complete" else "bounded"}, {r.states} states)"
   | some (.violated p t) =>
     s!"{name}: FAIL \"{p}\" after {t.steps.length} steps:\n" ++
-      "\n".intercalate (t.steps.map fun (e, _) => "  " ++ Event.render e)
+      "\n".intercalate (t.steps.map fun (e, _) => "  " ++ reprStr e)
   | some (.unreached ps) => s!"{name}: FAIL never reached {ps}"
   | some (.deadlock _) => s!"{name}: FAIL deadlock"
 
 /-! ## A claim keeps its place, and a failed batch is written again -/
 
 /-- An outside, and what `note` makes of each input it allows, from what it remembered before. -/
-def noting {σ : Signature} {D T : Type} [BEq T] (o : Outside σ D) (note : D → σ.In → List T) :
-    Outside σ (D × List T) where
+def noting {In Out D T : Type} [BEq T] (o : Lanes.Model.Outside In Out D) (note : D → In → List T) :
+    Lanes.Model.Outside In Out (D × List T) where
   init := (o.init, [])
   allow d x := (o.allow d.1 x).map fun d' => (d', d.2 ++ (note d.1 x).filter (!d.2.contains ·))
   observe d out := (o.observe d.1 out, d.2)
@@ -357,9 +387,8 @@ def config1 : Worker.Config Bool :=
     attempt_ms := 50, claim_ms := 50
     classify := fun ok => if ok then .ok else .retry "refused" }
 
-abbrev worker1 : System wsig := Worker.system (Q := String) (A := Queue.Enqueued) (W := String) config1
-
-instance : worker1.Inspect := {}
+def worker1 : Lanes.Model.Process WProcState WIn WOut :=
+  Worker.withApp config1 String Queue.Enqueued
 
 def handler1 : Handled := beside app (queue.handler config1.jobs)
 
@@ -368,91 +397,99 @@ abbrev Claimed := Int64 × Int64 × Nat
 
 abbrev D1 := (Driver × Db.State (String ⊕ Req) (Queue.Enqueued ⊕ Ans String)) × List Claimed
 
-def world1 (jobs : Nat) (ticks : List Int64) : Outside wsig D1 :=
-  noting ((driver ticks []).both (Db.outside {} handler1 (start2 jobs) Worker.storePort)
-      fun x => x matches .tick .. | .submit _)
+def world1 (jobs : Nat) (ticks : List Int64) : Lanes.Model.Outside WIn WOut D1 :=
+  noting ((driver ticks []).combine (Db.outside {} handler1 (start2 jobs) Worker.storePort)
+      Worker.isClient)
     fun d x => match x with
-      | .store ⟨_, .committed (.inr (.claimed (some j)))⟩ => [(j.id, j.lease, d.1.ticks.length)]
+      | .inl (.store ⟨_, .committed (.claimed (some j))⟩) => [(j.id, j.lease, d.1.ticks.length)]
       | _ => []
 
 def samples1 (d : D1) : List WIn :=
-  d.1.1.ticks.head?.toList.map (.tick · 0) ++ Db.samples handler1 Worker.storePort false false d.1.2
+  d.1.1.ticks.head?.toList.map (fun t => .inl (.tick t 0))
+    ++ Db.samples handler1 Worker.storePort false false d.1.2
 
-abbrev W1 := Lanes.World worker1 D1
+abbrev W1 := Lanes.Model.Process.World WProcState WIn WOut × D1
 
 /-- A job the store answered as claimed is attempted, or the answer is on its way to the
 worker: no committed claim is thrown away. -/
 def claimsHeld (w : W1) : Bool :=
-  w.driver.2.all fun (id, lease, _) =>
-    w.driver.1.1.attempts.contains (id, lease)
-      || w.state.outbox.any (fun
-        | .run run lease' _ _ => run.job == id && lease' == lease
+  w.2.2.all fun (id, lease, _) =>
+    w.2.1.1.attempts.contains (id, lease)
+      || w.1.outbox.any (fun
+        | .inl (.run run lease' _ _) => run.job == id && lease' == lease
         | _ => false)
-      || w.state.net.any fun e => match e.msg with
-        | .store ⟨_, .committed (.inr (.claimed (some j)))⟩ => j.id == id && j.lease == lease
+      || w.1.inbox.any fun
+        | .inl (.store ⟨_, .committed (.claimed (some j))⟩) => j.id == id && j.lease == lease
         | _ => false
 
-def within1 (w : W1) : Bool := Worker.held (w.state.state ()) ≤ config1.jobs.batch_max
+def within1 (w : W1) : Bool := Worker.held w.1.state.1 ≤ config1.jobs.batch_max
 
 set_option compiler.extract_closed false in
 /-- Two jobs and one place. The claim of the first is given up on at the tick at 60: before the
 fix of `Worker.claimed` the worker listed again, claimed the second, and dropped whichever
 answer came last. -/
-def held (_ : Unit) := Check.system worker1 { driver := (world1 2 [0, 60]).driver samples1 }
-  [ .always "a job the store answered as claimed is attempted" claimsHeld,
-    .always "the places taken are within batch_max" within1,
-    .sometimes "a claim given up on keeps its place: the tick lists nothing" fun w =>
-      let s := w.state.state ()
-      s.now_ms == 60 && s.claims.length == 1 && s.listing.isNone,
-    .sometimes "a claim answered after it was given up on is attempted" fun w =>
-      w.driver.2.any fun (id, lease, ticks) => ticks == 0 && w.driver.1.1.attempts.contains (id, lease) ]
-  {}
+def held (_ : Unit) :=
+  let fcfg : Lanes.Model.Process.FaultConfig := { mayCrash := false }
+  Check.search (worker1.withOutsideModel (world1 2 [0, 60]) fcfg samples1)
+    [ .always "a job the store answered as claimed is attempted" claimsHeld,
+      .always "the places taken are within batch_max" within1,
+      .sometimes "a claim given up on keeps its place: the tick lists nothing" fun w =>
+        let s := w.1.state.1
+        s.now_ms == 60 && s.claims.length == 1 && s.listing.isNone,
+      .sometimes "a claim answered after it was given up on is attempted" fun w =>
+        w.2.2.any fun (id, lease, ticks) => ticks == 0 && w.2.1.1.attempts.contains (id, lease) ]
+    {}
 
 abbrev DF := D × List Outcome
 
 /-- The worker beside the store, with `jobs` jobs due at the start, and the service, noting the
 answers of each batch the store failed. -/
-def worldF (jobs : Nat) (ticks : List Int64) : Outside wsig DF :=
-  noting (((driver ticks []).both (Db.outside {} handler (start2 jobs) Worker.storePort)
-    fun x => x matches .tick .. | .submit _).both service fun x => !(x matches .ran ..)) fun d x => match x with
-    | .store ⟨id, .failed _⟩ => d.1.2.worlds.flatMap fun world => world.pending.flatMap fun c =>
-      match c.request with
-      | .inr (.finish _ outcomes) => if c.id == id then outcomes else []
+def worldF (jobs : Nat) (ticks : List Int64) : Lanes.Model.Outside WIn WOut DF :=
+  noting (Lanes.Db.Worker.world (driver ticks []) {} handler (start2 jobs)
+      (Idempotent.server inner fun _ => false))
+    fun d x => match x with
+      | .inl (.store ⟨id, .failed _⟩) => d.1.2.worlds.flatMap fun world => world.pending.flatMap fun c =>
+        match c.request with
+        | .inr (.finish _ outcomes) => if c.id == 2 * id then outcomes else []
+        | _ => []
       | _ => []
-    | _ => []
 
 /-- The store may fail any call not taken effect; an attempt is answered `true`. -/
 def samplesF (d : DF) : List WIn :=
-  d.1.1.1.ticks.head?.toList.map (.tick · 0) ++ Db.samples handler Worker.storePort true false d.1.1.2
-    ++ d.1.1.1.attempts.map fun (id, lease) => .ran id lease (.answer true)
+  d.1.1.1.ticks.head?.toList.map (fun t => .inl (.tick t 0))
+    ++ Db.samples handler Worker.storePort true false d.1.1.2
+    ++ d.1.1.1.attempts.map fun (id, lease) => .inl (.ran id lease (.answer true))
 
-abbrev WF := Lanes.World (worker 1000) DF
+abbrev WF := Lanes.Model.Process.World WProcState WIn WOut × DF
 
 /-- An answer of a batch the store failed is still the worker's to write, or the failure is on
 its way to the worker, or the job's lease has moved on in every database the store may hold. -/
 def failedKept (w : WF) : Bool :=
-  let s := w.state.state ()
-  w.driver.2.all fun o =>
+  let s := w.1.state.1
+  w.2.2.all fun o =>
     s.answers.contains o || s.sent.contains o
-      || w.state.net.any (fun e => e.msg matches .store ⟨_, .failed _⟩)
-      || w.driver.1.1.2.worlds.all fun world =>
+      || w.1.inbox.any (fun e => e matches .inl (.store ⟨_, .failed _⟩))
+      || w.2.1.1.2.worlds.all fun world =>
         (jobsOf world.db).any fun j => j.id == o.id && j.lease != o.lease
 
 /-- A batch the store failed is on its way again. -/
 def writtenAgain (w : WF) : Bool :=
-  w.driver.2.any fun o => w.driver.1.1.2.worlds.any fun world => world.pending.any fun c =>
+  w.2.2.any fun o => w.2.1.1.2.worlds.any fun world => world.pending.any fun c =>
     match c.request with
     | .inr (.finish _ outcomes) => outcomes.contains o
     | _ => false
 
 set_option compiler.extract_closed false in
-def failed (_ : Unit) := Check.system (worker 1000) { driver := (worldF 1 [0, 50]).driver samplesF }
-  [ .always "an answer of a batch the store failed is not lost" failedKept,
-    .sometimes "a batch the store failed is written again" writtenAgain,
-    .sometimes "a job whose batch failed is done" fun w =>
-      !w.driver.2.isEmpty && w.driver.1.1.2.worlds.any fun world =>
-        (jobsOf world.db).any (·.status == .done) ]
-  {}
+def failed (_ : Unit) :=
+  letI : BEq (Db.State (String ⊕ Req) (Queue.Enqueued ⊕ Ans String)) := instBEqOfDecidableEq
+  let fcfg : Lanes.Model.Process.FaultConfig := { mayCrash := false }
+  Check.search ((worker 1000).withOutsideModel (worldF 1 [0, 50]) fcfg samplesF)
+    [ .always "an answer of a batch the store failed is not lost" failedKept,
+      .sometimes "a batch the store failed is written again" writtenAgain,
+      .sometimes "a job whose batch failed is done" fun w =>
+        !w.2.2.isEmpty && w.2.1.1.2.worlds.any fun world =>
+          (jobsOf world.db).any (·.status == .done) ]
+    {}
 
 /-! ## A schedule runs again, under another key -/
 
@@ -462,9 +499,8 @@ def startSchedule : Db :=
   | .ok (_, db) => db
   | .error _ => start
 
-def worldSchedule (ticks : List Int64) : Outside wsig D :=
-  ((driver ticks []).both (Db.outside {} handler startSchedule Worker.storePort)
-    fun x => x matches .tick .. | .submit _).both service fun x => !(x matches .ran ..)
+def worldSchedule (ticks : List Int64) : Lanes.Model.Outside WIn WOut D :=
+  Lanes.Db.Worker.world (driver ticks []) {} handler startSchedule (Idempotent.server inner fun _ => false)
 
 /-- Whether the service took an attempt of the schedule's run `number`. -/
 def tookRun (w : W) (number : Int64) : Bool :=
@@ -476,7 +512,7 @@ def scheduleProps : List (Check.Property W) :=
     .always "a run is attempted only once the run before it took effect" fun w =>
       (slots w).all fun slot => slot.key.all fun run => run.number == 0 || tookRun w (run.number - 1),
     .always "a job's run number is counted by its database: the run before it took effect" fun w =>
-      w.driver.1.2.worlds.all fun world => (jobsOf world.db).all fun j =>
+      w.world.2.1.2.worlds.all fun world => (jobsOf world.db).all fun j =>
         j.runs == 0 || tookRun w (j.runs - 1),
     .sometimes "the schedule takes effect at its first run and again at its second" fun w =>
       tookRun w 0 && tookRun w 1,
@@ -486,24 +522,24 @@ def scheduleProps : List (Check.Property W) :=
 set_option compiler.extract_closed false in
 /-- A schedule beside a service that honours keys, answers lost and attempts refused or not
 answered, with no crash: each run takes effect at most once, and the second run takes effect
-after the first. It reaches 63,424 states; the bound turns a worker whose state space has no end
-into a failure, not a run that hangs. -/
+after the first. The bound turns a worker whose state space has no end into a failure, not a run
+that hangs. -/
 def scheduledNoCrash (_ : Unit) :=
-  Check.system (worker 1000) { driver := (worldSchedule [0, 10, 20]).driver (samples true) } scheduleProps
-    { maxStates := 100000 }
+  let fcfg : Lanes.Model.Process.FaultConfig := { mayCrash := false }
+  let base := (worker 1000).withOutsideModel (worldSchedule [0, 10, 20]) fcfg (samples true)
+  Check.search (withFaults base 0 0) scheduleProps { maxStates := 100000 }
 
 set_option compiler.extract_closed false in
 /-- The same with a crash of the worker and a restart of the process, and no answer of the store
 lost. A crash loses the answer the worker holds, and the run is attempted again, under its key,
 once its lease has run out. -/
 def scheduledCrashNoLoss (_ : Unit) :=
-  Check.system (worker 1000)
-    { env := { mayCrash := fun _ => true, mayRestart := true }
-      driver := (worldSchedule [0, 200]).driver (samples false)
-      maxCrashes := 1, maxRestarts := 1 }
+  let fcfg : Lanes.Model.Process.FaultConfig := { mayCrash := true }
+  let base := (worker 1000).withOutsideModel (worldSchedule [0, 200]) fcfg (samples false)
+  Check.search (withFaults base 1 1)
     (scheduleProps ++
       [ .sometimes "after a crash a run is attempted again under its key, which the service took once" fun w =>
-          w.crashes == 1 && w.driver.1.1.attempts.contains (0, 2)
+          w.crashes == 1 && w.world.2.1.1.attempts.contains (0, 2)
             && (slots w).all (fun slot => slot.key == some ⟨0, 0⟩) && tookRun w 0,
         .sometimes "the second run takes effect after a crash" fun w => w.crashes == 1 && tookRun w 1 ])
     {}
@@ -538,21 +574,16 @@ def config2 : Worker.Config Bool :=
     attempt_ms := 50, claim_ms := 50, spread := 2
     classify := fun ok => if ok then .ok else .retry "refused" }
 
-abbrev worker2 : System wsig := Worker.system (Q := String) (A := Queue.Enqueued) (W := String) config2
+abbrev WIn2 := Worker.In String Bool ⊕ Worker.In String Bool
+abbrev WOut2 := Worker.Out String ⊕ Worker.Out String
 
-instance : worker2.Inspect := {}
+def workers : Lanes.Model.Process (Worker.State × Worker.State) WIn2 WOut2 :=
+  (Worker.process (W := String) config2).par (Worker.process (W := String) config2)
 
-abbrev wsig2 := joinSig wsig wsig
-
-abbrev workers : System wsig2 := System.join worker2 worker2
-
-instance : wsig2.Inspect := .join
-instance : workers.Inspect := .join
-
-def handler2 : Handled := beside app (queue.handler config2.jobs)
+def handler2 : Handler Req (Ans String) := { txn := queue.handler config2.jobs }
 
 /-- The store as two workers see it: the left one's calls are the even ones. -/
-def port2 : Db.Port wsig2 (String ⊕ Req) (Queue.Enqueued ⊕ Ans String) where
+def port2 : Db.Port WIn2 WOut2 Req (Ans String) where
   call
     | .inl (.store c) => some ⟨2 * c.id, c.request⟩
     | .inr (.store c) => some ⟨2 * c.id + 1, c.request⟩
@@ -582,7 +613,7 @@ def Driver2.answered (d : Driver2) (side : Bool) (id lease : Int64) : Option Dri
   if (side, id, lease) ∈ d.unanswered then some { d with unanswered := d.unanswered.erase (side, id, lease) }
   else none
 
-def driver2 (left right : List Int64) (salts : Nat × Nat) : Outside wsig2 Driver2 where
+def driver2 (left right : List Int64) (salts : Nat × Nat) : Lanes.Model.Outside WIn2 WOut2 Driver2 where
   init := { left, right, salts }
   allow d
     | .inl (.tick t salt) =>
@@ -597,45 +628,45 @@ def driver2 (left right : List Int64) (salts : Nat × Nat) : Outside wsig2 Drive
     | .inr (.run run lease _ _) => d.ran true run.job lease
     | _ => d
 
-abbrev D2 := Driver2 × Db.State (String ⊕ Req) (Queue.Enqueued ⊕ Ans String)
+abbrev D2 := Driver2 × Db.State Req (Ans String)
 
-def world2 (jobs : Nat) (left right : List Int64) (salts : Nat × Nat) : Outside wsig2 D2 :=
-  (driver2 left right salts).both (Db.outside {} handler2 (start2 jobs) port2)
+def world2 (jobs : Nat) (left right : List Int64) (salts : Nat × Nat) : Lanes.Model.Outside WIn2 WOut2 D2 :=
+  (driver2 left right salts).combine (Db.outside {} handler2 (start2 jobs) port2)
     fun x => !(x matches .inl (.store _) | .inr (.store _))
 
-def samples2 (d : D2) : List (WIn ⊕ WIn) :=
+def samples2 (d : D2) : List WIn2 :=
   d.1.left.head?.toList.map (fun t => .inl (.tick t d.1.salts.1))
     ++ d.1.right.head?.toList.map (fun t => .inr (.tick t d.1.salts.2))
     ++ Db.samples handler2 port2 false false d.2
     ++ d.1.unanswered.map fun (side, id, lease) =>
       if side then .inr (.ran id lease (.answer true)) else .inl (.ran id lease (.answer true))
 
-abbrev W2 := Lanes.World workers D2
+abbrev W2 := Lanes.Model.Process.World (Worker.State × Worker.State) WIn2 WOut2 × D2
 
 /-- No attempt, a job under one lease, is made by both workers. -/
 def oneWorkerEach (w : W2) : Bool :=
-  w.driver.1.attempts.all fun (side, id, lease) => !w.driver.1.attempts.contains (!side, id, lease)
+  w.2.1.attempts.all fun (side, id, lease) => !w.2.1.attempts.contains (!side, id, lease)
 
 /-- Every attempt is of a job, under a lease no later than the job's, in every database the
 store may hold. -/
 def attemptsHeld (w : W2) : Bool :=
-  w.driver.1.attempts.all fun (_, id, lease) => w.driver.2.worlds.all fun world =>
+  w.2.1.attempts.all fun (_, id, lease) => w.2.2.worlds.all fun world =>
     (jobsOf world.db).any fun j => j.id == id && lease ≤ j.lease
 
 /-- A claim answered no job: the job listed was no longer due. -/
 def claimedNone (w : W2) : Bool :=
-  w.driver.2.worlds.any fun world => world.done.any fun (_, a) => a == .inr (.claimed none)
+  w.2.2.worlds.any fun world => world.done.any fun (_, a) => a == .claimed none
 
 def bothRan (w : W2) : Bool :=
-  w.driver.1.attempts.any (·.1) && w.driver.1.attempts.any (!·.1)
+  w.2.1.attempts.any (·.1) && w.2.1.attempts.any (!·.1)
 
 def allDone (w : W2) : Bool :=
-  w.driver.2.worlds.any fun world => (jobsOf world.db).all (·.status == .done)
+  w.2.2.worlds.any fun world => (jobsOf world.db).all (·.status == .done)
 
 def check2 (jobs : Nat) (left right : List Int64) (salts : Nat × Nat)
     (properties : List (Check.Property W2)) :=
-  Check.system workers
-    { driver := (world2 jobs left right salts).driver samples2 }
+  let fcfg : Lanes.Model.Process.FaultConfig := { mayCrash := false }
+  Check.search (workers.withOutsideModel (world2 jobs left right salts) fcfg samples2)
     ([ .always "no attempt is made by both workers" oneWorkerEach,
        .always "every attempt is of a job of every database the store may hold" attemptsHeld ]
       ++ properties)
@@ -656,8 +687,8 @@ def apart (_ : Unit) := check2 2 [0] [0] (0, 1)
 set_option compiler.extract_closed false in
 def again (_ : Unit) := check2 1 [0] [200] (0, 0)
   [ .sometimes "a job is attempted by the other worker once its lease has run out" fun w =>
-      w.driver.1.attempts.any fun (side, id, lease) =>
-        lease == 2 && w.driver.1.attempts.contains (!side, id, 1) ]
+      w.2.1.attempts.any fun (side, id, lease) =>
+        lease == 2 && w.2.1.attempts.contains (!side, id, 1) ]
 
 set_option compiler.extract_closed false in
 def twoWorkerTests (_ : Unit) : List (String × Bool) :=
@@ -676,38 +707,38 @@ def twoWorkerTests (_ : Unit) : List (String × Bool) :=
 
 /-! ## One step at a time -/
 
-/-- The worker stepped on `inputs` from `s`: its state and the effects of the last step. -/
-def stepAll (cfg : Worker.Config Bool) (s : Worker.State) (inputs : List WIn) :
-    Worker.State × List (Worker.Eff String Queue.Enqueued String Bool) :=
+/-- The worker stepped on `inputs` from `s`: its state and the outputs of the last step. -/
+def stepAll (cfg : Worker.Config Bool) (s : Worker.State) (inputs : List (Worker.In String Bool)) :
+    Worker.State × List (Worker.Out String) :=
   inputs.foldl (fun (s, _) i => Worker.step cfg s i) (s, [])
 
-/-- The calls to the store among `effects`. -/
-def storeCalls (effects : List (Worker.Eff String Queue.Enqueued String Bool)) : List (Db.Call (String ⊕ Req)) :=
-  effects.filterMap fun
-    | .emit (.store c) => some c
+/-- The calls to the store among `outs`. -/
+def storeCalls (outs : List (Worker.Out String)) : List (Db.Call Req) :=
+  outs.filterMap fun
+    | .store c => some c
     | _ => none
 
-def listings (effects : List (Worker.Eff String Queue.Enqueued String Bool)) : Nat :=
-  (storeCalls effects).countP (·.request matches .inr (.due ..))
+def listings (outs : List (Worker.Out String)) : Nat :=
+  (storeCalls outs).countP (·.request matches .due ..)
 
 def jobOf (id : Int64) : Job String :=
   { id, key := "k", work := "w", due_ms := 0, status := .pending, attempts := 1, lease := 1 }
 
 def stepTests : List (String × Bool) :=
   let c := config
-  let answer (id : Nat) (a : Ans String) : WIn := .store ⟨id, .committed (.inr a)⟩
+  let answer (id : Nat) (a : Ans String) : Worker.In String Bool := .store ⟨id, .committed a⟩
   let roomless : Worker.State := { claims := [(0, 0), (1, 0)], listed := [7] }
   let (afterFull, _) := stepAll c roomless [answer 0 (.claimed (some (jobOf 5)))]
   [ ("worker step: each call to the store has a number of its own",
-      (storeCalls (stepAll c {} [.submit "a"]).2).map (·.id) == [Worker.callNumber 0 0]
-        && (storeCalls (stepAll c {} [.submit "a", .submit "b"]).2).map (·.id) == [Worker.callNumber 0 1]),
+      (storeCalls (stepAll c {} [.tick 0 0]).2).map (·.id) == [Worker.callNumber 0 0]
+        && (storeCalls (stepAll c {} [.tick 0 0, answer (Worker.callNumber 0 0) (.due [5])]).2).map (·.id)
+          == [Worker.callNumber 0 1]),
     ("worker step: a reply to a call of the process before a restart answers no call of the process "
       ++ "after it, which drew another salt, and a crash keeps the salt",
       let stale := (storeCalls (stepAll c {} [.tick 0 1]).2).map (·.id)
       let (after, _) := stepAll c {} [.tick 0 2]
       let (s, _) := stepAll c after (stale.map fun id => answer id (.due [5]))
-      let crashed := ((Worker.machine (Q := String) (A := Queue.Enqueued) (W := String) c).recover
-        { salt := some 3, nextCall := 2 }).1
+      let crashed := ((Worker.process (W := String) c).recover { salt := some 3, nextCall := 2 }).1
       stale == [Worker.callNumber 1 0] && s.listing.isSome && s.claims.isEmpty
         && crashed.callId == Worker.callNumber 3 2),
     ("worker step: an attempt answer arriving after a restart before the first tick waits for the tick, "
@@ -715,7 +746,7 @@ def stepTests : List (String × Bool) :=
       let (held, before) := stepAll c {} [.ran 1 1 (.answer true)]
       let (_, flushed) := stepAll c held [.tick 10 2]
       (storeCalls before).isEmpty
-        && ((storeCalls flushed).filter (·.request matches .inr (.finish ..))).map (·.id)
+        && ((storeCalls flushed).filter (·.request matches .finish ..)).map (·.id)
           == [Worker.callNumber 2 0]),
     ("worker step: a listing not answered in `claim_ms` is given up on at `claim_ms`, not before",
       listings (stepAll c {} [.tick 0 0]).2 == 1
@@ -727,15 +758,15 @@ def stepTests : List (String × Bool) :=
       let one : Worker.Config Bool := { c with finish_max := 1 }
       let busy : Worker.State := { salt := some 0, running := [⟨1, 1, 0⟩, ⟨2, 1, 0⟩] }
       (storeCalls (stepAll one busy [.ran 1 1 (.answer true)]).2).any
-        (·.request matches .inr (.finish ..))),
+        (·.request matches .finish ..)),
     ("worker step: a batch recorded is over: its answers leave, and its place is free",
       let out : Worker.State := { finish := some (0, 0), sent := [⟨1, 1, .ok⟩], nextCall := 1 }
       let (s, _) := stepAll c out [answer 0 (.finished [true])]
       s.finish.isNone && s.sent.isEmpty),
     ("worker step: a batch is tried again after a conflict, an unavailable store or no answer, never after it committed, aborted or met an error",
-      let again (r : Db.Result (Queue.Enqueued ⊕ Ans String)) : Bool := Lanes.Db.Worker.again r
+      let again (r : Db.Result (Ans String)) : Bool := Lanes.Db.Worker.again r
       again (.failed .conflict) && again (.failed .unavailable) && again .unknown
-        && !again (.committed (.inr (.claimed none))) && !again (.failed (.aborted "no"))
+        && !again (.committed (.claimed none)) && !again (.failed (.aborted "no"))
         && !again (.failed (.error "23505"))),
     ("worker step: a job chosen when there is no room is dropped, not claimed later",
       afterFull.listed.isEmpty
@@ -848,41 +879,6 @@ def liveConfig : Worker.Config Bool :=
     attempt_ms := 1000, claim_ms := 1000
     classify := fun ok => if ok then .ok else .retry "refused" }
 
-/-- A system that asks the store and reports each result with the id it came back under. -/
-inductive AskIn where
-  | ask (c : Db.Call Nat)
-  | answer (r : Db.Reply Nat)
-  deriving DecidableEq, Repr, Hashable
-
-inductive AskOut where
-  | call (c : Db.Call Nat)
-  | done (r : Db.Reply Nat)
-  deriving DecidableEq, Repr, Hashable
-
-abbrev askSig : Signature where
-  Id := Unit
-  Msg _ := AskIn
-  In := AskIn
-  Out := AskOut
-
-abbrev asker : System askSig where
-  State _ := Unit
-  machine _ :=
-    { init := ()
-      step := fun s msg =>
-        match msg with
-        | .ask c => (s, [.emit (.call c)])
-        | .answer r => (s, [.emit (.done r)]) }
-  accept x := ⟨(), x⟩
-
-instance : askSig.Inspect := {}
-instance : asker.Inspect := {}
-
-def askPort : Db.Port askSig Nat Nat where
-  call | .call c => some c | .done _ => none
-  reply r := .answer r
-  replied | .answer r => some r | .ask _ => none
-
 def liveIds : Sql.Sequence := { name := "lanes_outbox_ids" }
 
 /-- The application's enqueue, under an id of the sequence, beside the worker's transactions. -/
@@ -930,7 +926,8 @@ def onPostgres : IO (List (String × Bool)) := do
     deadlines.modify (· ++ [deadline_ms])
     let seen ← performed.modifyGet fun l => ((l.countP (·.2 == work)), l ++ [(run, work)])
     return some (work != "flaky" || seen ≥ 1)
-  let worker ← (Db.Worker.start liveConfig liveQueue store rfl perform (poll_ms := 50)).block
+  let .ok worker ← (Db.Worker.startOnStore db liveConfig liveQueue perform (poll_ms := 50)).block
+    | return [("jobs worker on postgres: the worker starts on the database", false)]
   let mut jobs := []
   for _ in [0:100] do
     if let .committed js ← (reader.call ()).block then

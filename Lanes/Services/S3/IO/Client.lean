@@ -85,23 +85,4 @@ def upload (b : Bucket) (creds : SigV4.Source) (flow : Multipart.Flow) (body : B
     f := f.answer answer
   return f.phase
 
-/-- Which outputs are calls to the store, and the input that answers one. -/
-structure Port (σ : Signature) where
-  called : σ.Out → Option (Rpc.Call Op)
-  reply : (call : Nat) → Rpc.Reply Answer → σ.In
-
-/-- Makes the call on a task of its own, waiting for the call's deadline or the client's timeout,
-whichever is shorter, and hands the answer back as an input, or `unknown`. An answer that finds
-the inbox full is dropped. -/
-def handler {σ : Signature} (port : Port σ) (b : Bucket)
-    (creds : SigV4.Source) (config : Client.Config := {}) (input : σ.In → BaseIO Bool) (out : σ.Out) :
-    Async Unit := do
-  if let some call := port.called out then
-    background do
-      let client := { config with timeout_ms := min config.timeout_ms call.deadline_ms }
-      let answer ← exchange b creds call.request client
-      discard <| input (port.reply call.id (match answer with
-        | some a => .answer a
-        | none => .unknown))
-
 end Lanes.S3

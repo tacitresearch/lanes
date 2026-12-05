@@ -304,7 +304,7 @@ Trusted of every C file (`native/`):
 
 ### Serving with a store
 
-`Lanes/Web/IO/Store.lean`, 135 lines\
+`Lanes/Web/IO/Store.lean`, 122 lines\
 `Lanes/Web/IO/Router.lean`, 437 lines
 
 - **Trusted:** `Db.Calls.handler` runs each call the port reads on a task of its own and hands
@@ -323,7 +323,7 @@ Trusted of every C file (`native/`):
 
 ### Live routes served
 
-`Lanes/Web/IO/Live.lean`, 319 lines\
+`Lanes/Web/IO/Live.lean`, 318 lines\
 `Lanes/Web/IO/live.js`, run by the browser, which `lanes lint` does not count
 
 - **Does:** One thread steps the live machine (`Db.Live.step`) on the inputs that wait in one
@@ -403,7 +403,7 @@ Trusted of every C file (`native/`):
 
 ### The worker of a jobs table
 
-`Lanes/Web/IO/Jobs.lean`, 139 lines
+`Lanes/Web/IO/Jobs.lean`, 131 lines
 
 - **Trusted:**
   - An attempt's answer, or `unknown` when it throws or gives none, is handed back with the
@@ -474,8 +474,8 @@ Trusted of every C file (`native/`):
 
 ### The HTTP client adapter's handler
 
-`Lanes/Web/IO/Client.lean`, 334 lines\
-`Lanes/Web/IO/ClientPool.lean`, 416 lines
+`Lanes/Web/IO/Client.lean`, 307 lines\
+`Lanes/Web/IO/ClientPool.lean`, 394 lines
 
 - **Trusted:**
   - Over `https` an answer is ended only by the server's `close_notify`, never by the end of
@@ -529,7 +529,7 @@ Trusted of every C file (`native/`):
 
 ### The clock adapter's handler
 
-`Lanes/Outside/IO/Clock.lean`, 48 lines
+`Lanes/Outside/IO/Clock.lean`, 33 lines
 
 - **Trusted:** It hands back the wall clock's time, never earlier than one it gave, nor
   earlier than the floor it was started with.
@@ -763,7 +763,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 ### The Redis client's IO
 
 `Lanes/Services/Redis/IO/Client.lean`, 286 lines\
-`Lanes/Services/Redis/IO/Pool.lean`, 77 lines\
+`Lanes/Services/Redis/IO/Pool.lean`, 68 lines\
 `Lanes/Services/Redis/IO/Subscriber.lean`, 143 lines\
 `Lanes/Services/Redis/IO/Hub.lean`, 54 lines
 
@@ -782,8 +782,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
     `host`. From then on every byte goes through the session.
   - The pool numbers connections and clients from one counter, so no number is used twice (the
     premise of `Pool.never_again`). A connection is handed back whatever its command does, and
-    a command is not sent when checking out took the whole deadline. A reply of `Pool.handler` that finds the inbox full is
-    dropped, which the model of a call allows as a lost one.
+    a command is not sent when checking out took the whole deadline.
   - The subscriber's one task reads its connection, sends on it and tells it, so its TLS and its
     `Conn` have one thread. A read in progress is kept across the probe's sleeps, not started
     again. It hands on what the pure subscriber answers, in order, and opens the connection
@@ -799,7 +798,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### The S3 client's IO
 
-`Lanes/Services/S3/IO/Client.lean`, 107 lines
+`Lanes/Services/S3/IO/Client.lean`, 88 lines
 
 - **Trusted:**
   - It formats and logs no secret. `SigV4.Secret` makes that hard (it prints as `<secret>`) but

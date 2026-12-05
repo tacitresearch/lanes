@@ -389,28 +389,6 @@ def exchangeExplained (pool : Pool) (call : Call) : Async (Except String Respons
 def exchange (pool : Pool) (call : Call) : Async (Option Response) :=
   (·.toOption) <$> pool.exchangeExplained call
 
-/-- Adapter handler backed by a keep-alive `Pool`. -/
-def handler (pool : Pool) (port : Port σ) (input : σ.In → BaseIO Bool) (out : σ.Out) : Async Unit := do
-  if let some (id, call) := port.called out then
-    background do
-      let answer ← match ← observing (pool.exchange call) with
-        | .ok a => pure a
-        | .error _ => pure none
-      discard <| input (port.reply id answer)
-
-/-- Adapter handler backed by a keep-alive `Pool` with idempotency keys (`Call.keyed`). -/
-def handlerKeyed (pool : Pool) (port : Port σ) (key : σ.Out → Option String)
-    (input : σ.In → BaseIO Bool) (out : σ.Out) : Async Unit := do
-  if let some (id, call) := port.called out then
-    let call := match key out with
-      | some k => call.keyed k
-      | none => call
-    background do
-      let answer ← match ← observing (pool.exchange call) with
-        | .ok a => pure a
-        | .error _ => pure none
-      discard <| input (port.reply id answer)
-
 end Pool
 
 end Lanes.Http.Client

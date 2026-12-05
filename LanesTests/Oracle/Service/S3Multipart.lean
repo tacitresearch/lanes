@@ -61,13 +61,9 @@ inductive In where
   | reply (id : Nat) (answer : Rpc.Reply Ans)
   deriving DecidableEq, Repr, Hashable
 
-abbrev sig : Signature where
-  Id := Unit
-  Msg _ := In
-  In := In
-  Out := Rpc.Call Req
+abbrev TraceItem := Rpc.Call Req ⊕ In
 
-def port : Rpc.Port sig Req Ans Empty where
+def port : Rpc.Port In (Rpc.Call Req) Req Ans Empty where
   called c := some c
   replied | .reply id r => some (id, r)
 
@@ -131,10 +127,10 @@ def readAnswer (j : Json) : Option (Rpc.Reply Ans) := do
   | "rejected" => return .answer .rejected
   | _ => none
 
-def readEvent (j : Json) : Option (Event sig) :=
+def readEvent (j : Json) : Option TraceItem :=
   match nat? j "call", nat? j "reply" with
-  | some id, _ => do return .output ⟨id, ← nat? j "deadline_ms", ← readRequest (← (j.getObjVal? "request").toOption)⟩
-  | none, some id => do return .input (.reply id (← readAnswer (← (j.getObjVal? "answer").toOption)))
+  | some id, _ => do return .inl ⟨id, ← nat? j "deadline_ms", ← readRequest (← (j.getObjVal? "request").toOption)⟩
+  | none, some id => do return .inr (.reply id (← readAnswer (← (j.getObjVal? "answer").toOption)))
   | none, none => none
 
 /-- A ListParts answer, which the model does not have: the upload, and each part's number, ETag
@@ -147,12 +143,12 @@ def readListed (j : Json) : Option (Nat × List (Nat × String × Nat)) := do
 
 /-- What the run's parts left under each number of `upload`, in order of number: the ETag of the
 last one stored and its size. -/
-def held (events : List (Event sig)) (upload : Nat) : List (Nat × String × Nat) :=
+def held (events : List TraceItem) (upload : Nat) : List (Nat × String × Nat) :=
   let sent := events.filterMap fun
-    | .output ⟨id, _, .part u n v⟩ => if u == upload then some (id, n, v.size) else none
+    | .inl ⟨id, _, .part u n v⟩ => if u == upload then some (id, n, v.size) else none
     | _ => none
   let stored := events.foldl (init := []) fun acc e => match e with
-    | .input (.reply id (.answer (.stored t))) =>
+    | .inr (.reply id (.answer (.stored t))) =>
       match sent.find? (·.1 == id) with
       | some (_, n, size) => (n, t, size) :: acc.filter (·.1 != n)
       | none => acc
@@ -166,8 +162,8 @@ def checks (lines : List Json) : List (String × Bool) :=
       events.length + listed.length == lines.length && !events.isEmpty && !listed.isEmpty),
     ("s3 multipart on moto: the run is one the multipart model allows", model.allows events),
     ("s3 multipart on moto: and not with a read of an object of a part never sent",
-      !model.allows (events ++ [.output ⟨1000000, 0, .get "big/b.bin"⟩,
-        .input (.reply 1000000 (.answer (.found [digest "never sent".toUTF8])))])),
+      !model.allows (events ++ [.inl ⟨1000000, 0, .get "big/b.bin"⟩,
+        .inr (.reply 1000000 (.answer (.found [digest "never sent".toUTF8])))])),
     ("s3 multipart on moto: ListParts gives the last part stored under each number, with its ETag and size",
       listed.all fun (u, parts) => parts == held events u) ]
 

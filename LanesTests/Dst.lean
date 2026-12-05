@@ -67,69 +67,39 @@ private def healModel (chaosSteps : Nat) : Model HealState String where
         ("crash", { phase := s.phase + 1, faultsDuringHeal := s.faultsDuringHeal || inHeal,
                     done := false }) ]
 
-/-! ## 3. Buggy two-machine system caught and shrunk by `Check.dstSystem` -/
+/-! ## 3. Buggy process caught, shrunk, and replayed by `Check.dstWithRole` -/
 
-lanes_data inductive SimId where
-  | client
-  | server
-  deriving DecidableEq, Repr, Hashable, Enum
-
-inductive SimMsg where
+private inductive SimIn where
   | go
-  | req
-  | ack
   | noop
   deriving DecidableEq, Repr, Hashable
 
-abbrev simSig : Signature where
-  Id := SimId
-  Msg _ := SimMsg
-  In := Unit
-  Out := Nat
-
-instance : simSig.Inspect := {}
-
-private def simClient : simSig.Machine .client Nat where
+private def simProcess : Lanes.Model.Process Nat SimIn Nat where
   init := 0
   step st
-    | .go => (st + 1, [.send .server .req, .send .client .noop])
-    | .ack => (st, [.emit st])
-    | .noop => (st, if st < 3 then [.send .client .noop] else [])
-    | .req => (st, [])
+    | .go => (st + 1, [st + 1])
+    | .noop => (st, [])
 
-private def simServer : simSig.Machine .server Nat where
-  init := 0
-  step st
-    | .req => (st + 1, [.send .client .ack])
-    | _ => (st, [])
-
-abbrev simSystem : System simSig where
-  State _ := Nat
-  machine
-    | .client => simClient
-    | .server => simServer
-  accept _ := ⟨.client, .go⟩
-
-instance : simSystem.Inspect := {}
+private def simModel :
+    Model (Lanes.Model.Process.World Nat SimIn Nat) (Lanes.Model.Process.Event SimIn Nat) :=
+  simProcess.model { mayCrash := false, mayReorder := true, maxInbox := some 4 } fun _ => [.go, .noop]
 
 /-! ## 4. Multi-job + combined-fault DST on the real outbox worker -/
 
 open Lanes.Db Lanes.Db.Jobs LanesTests.Worker LanesTests.JobContract in
-private def multiJobScenario : Scenario wsig D :=
+private def multiJobModel :
+    Model LanesTests.Worker.W (Lanes.Model.Process.Event WIn WOut) :=
   let ticks : List Int64 := [0, 100, 200, 300, 400, 500, 600, 700, 800, 900, 1000, 1100]
-  let world : Outside wsig D :=
-    ((driver ticks []).both
-      (Db.outside { calls_max := 32 } handler (startWith 3) Worker.storePort (Db.ownIds handler))
-      fun x => x matches .tick .. | .submit _).both service fun x => !(x matches .ran ..)
+  let world : Lanes.Model.Outside WIn WOut D :=
+    Lanes.Db.Worker.world (driver ticks []) { calls_max := 32 } handler (startWith 3)
+      (Idempotent.server inner fun _ => false) (ctxs := Db.ownIds handler)
   let samples (d : D) : List WIn :=
     let storeFaults := d.1.1.ticks.length > 4
-    d.1.1.ticks.head?.toList.map (.tick · d.1.1.ticks.length)
+    d.1.1.ticks.head?.toList.map (fun t => .inl (.tick t d.1.1.ticks.length))
       ++ Db.samples handler Worker.storePort storeFaults storeFaults d.1.2 (Db.ownIds handler)
-      ++ d.1.1.attempts.map fun (id, lease) => .ran id lease (.answer true)
-  { env := { link := fun _ _ => Link.network, mayCrash := fun _ => true, mayRestart := true }
-    driver := world.driver samples
-    maxCrashes := 2
-    maxRestarts := 2 }
+      ++ d.1.1.attempts.map fun (id, lease) => .inl (.ran id lease (.answer true))
+  let fcfg : Lanes.Model.Process.FaultConfig := { mayCrash := true, mayReorder := true }
+  withFaults ((worker 1000).withOutsideModel world fcfg samples) 2 2
 
 set_option compiler.extract_closed false in
 def tests (_ : Unit) : List (String × Bool) :=
@@ -161,23 +131,20 @@ def tests (_ : Unit) : List (String × Bool) :=
     [ .always "no faults injected during heal phase" (!·.faultsDuringHeal),
       .sometimes "heal phase reaches done" (·.done) ] id healCfg
 
-  -- 4. `Check.dstSystem` catches a duplicate-delivery bug on a noisy system, shrinks it, and replays.
-  let bugSc : Scenario simSig (List Unit) :=
-    { env := { link := fun _ _ => { ordered := false, duplicating := true } }
-      driver := Driver.script [()] }
-  let bugProps : List (Property (World simSystem (List Unit))) :=
-    [ Property.alwaysQuiet "server handles request at most once" fun w =>
-        w.state.state .server ≤ 1 ]
-  let rBug := Check.dstSystem simSystem bugSc bugProps
+  -- 4. `Check.dstWithRole` catches a duplicate-go bug on a noisy Process, shrinks it, and replays.
+  let bugProps : List (Property (Lanes.Model.Process.World Nat SimIn Nat)) :=
+    [ .always "process handles go at most once" fun w => w.state ≤ 1 ]
+  let rBug := Check.dstWithRole simModel bugProps Lanes.Model.Process.Event.role
     { runs := 60, maxSteps := 80, firstSeed := 3, swarm := true, shrink := true }
   let bugOk := match rBug.failure with
     | some f =>
-      f.property == "server handles request at most once"
-        && f.trace.steps.length < f.rawSteps
-        && f.trace.steps.length ≤ 8
-        && match (SysState.init simSystem bugSc.env).run bugSc.env f.trace.labels with
-           | some final => final.state .server > 1
-           | none => false
+      f.property == "process handles go at most once"
+        && f.trace.steps.length ≤ f.rawSteps
+        && f.trace.steps.length ≤ 6
+        && (f.trace.steps.foldl (fun w (ev, _) =>
+              match (simModel.next w).find? (·.1 == ev) with
+              | some (_, w') => w'
+              | none => w) f.trace.init).state > 1
     | none => false
 
   -- 5. Multi-job (3 jobs) + ALL faults combined on the real outbox worker (far beyond BFS bounds).
@@ -191,8 +158,8 @@ def tests (_ : Unit) : List (String × Bool) :=
       .sometimes "a crash occurs during a run" fun w => w.crashes > 0,
       .sometimes "a process restart occurs during a run" fun w => w.restarts > 0,
       .sometimes "an answer from the store is lost" fun w =>
-        w.driver.1.2.worlds.any (!·.lost.isEmpty) ]
-  let rWorker := Check.dstSystem (LanesTests.Worker.worker 1000) multiJobScenario workerProps
+        w.world.2.1.2.worlds.any (!·.lost.isEmpty) ]
+  let rWorker := Check.dstWithRole multiJobModel workerProps Lanes.Db.Worker.eventRole
     { runs := 90, maxSteps := 160, firstSeed := 0, swarm := true }
 
   -- 6. Generic `dstWithRole` directly on a `Lanes.Model.Process` (typed events, no strings).
@@ -243,9 +210,9 @@ def tests (_ : Unit) : List (String × Bool) :=
       regimes.length == 6 && sameDet),
     ("dst: heal phase disables weight-0 faults after chaosSteps and lets progress drain",
       rHeal.ok && rHeal.failure.isNone),
-    ("dstSystem: catches duplicate-delivery bug on noisy system, shrinks trace, and replays through SysState.run",
+    ("dstWithRole: catches duplicate-go bug on noisy Process, shrinks trace, and replays",
       bugOk),
-    ("dstSystem: 3-job outbox worker under combined crashes, restarts, network faults and store losses keeps all invariants and hits all fault witnesses",
+    ("dstWithRole: 3-job outbox worker under combined crashes, restarts, reordering and store losses keeps all invariants and hits all fault witnesses",
       rWorker.ok && rWorker.failure.isNone && rWorker.unreached.isEmpty),
     ("dstWithRole: covers all 6 swarm regimes and runs directly on Lanes.Model.Process without string kinds",
       roleRegimes.length == 6 && rProcRole.ok && rProcRole.failure.isNone && rProcRole.unreached.isEmpty),

@@ -458,9 +458,9 @@ every database the store may hold satisfies `I`, also once any call still outsta
 takes effect. The run may restart the process
 (`Event.restart`): the store is outside it and sees nothing of a restart, and a call the process
 forgot may still take effect. -/
-theorem invariant {σ : Signature} (cfg : Config) (port : Port σ Q A) {start : Db} (hstart : I start)
-    (hI : Preserves h I) {events : List (Event σ)} {s : State Q A}
-    (hrun : (outside cfg h start port ctxs).after events = some s) :
+theorem invariant {In Out : Type} (cfg : Config) (port : Port In Out Q A) {start : Db} (hstart : I start)
+    (hI : Preserves h I) {tr : List (Out ⊕ In)} {s : State Q A}
+    (hrun : (outside cfg h start port ctxs).after tr = some s) :
     ∀ w ∈ s.worlds, ∀ w' ∈ w.expand h ctxs w.fuel, I w'.db := by
   refine (outside cfg h start port ctxs).after_invariant (fun _ => True) (Holds h ctxs I) ?_ ?_ ?_
     (fun _ _ => trivial) hrun
@@ -532,9 +532,9 @@ theorem WorldInv.observe (cfg : Config) (hJ : WorldInv h ctxs J) {s : State Q A}
 /-- **Properties of worlds.** If the start's world satisfies `J`, and every call taking effect,
 every answer and every call sent keeps it, it holds of every world the model allows after every
 run, also once any call still outstanding or lost takes effect. -/
-theorem world_invariant {σ : Signature} (cfg : Config) (port : Port σ Q A) {start : Db}
-    (hJ : WorldInv h ctxs J) (hstart : J { db := start }) {events : List (Event σ)} {s : State Q A}
-    (hrun : (outside cfg h start port ctxs).after events = some s) : WorldHolds h ctxs J s := by
+theorem world_invariant {In Out : Type} (cfg : Config) (port : Port In Out Q A) {start : Db}
+    (hJ : WorldInv h ctxs J) (hstart : J { db := start }) {tr : List (Out ⊕ In)} {s : State Q A}
+    (hrun : (outside cfg h start port ctxs).after tr = some s) : WorldHolds h ctxs J s := by
   refine (outside cfg h start port ctxs).after_invariant (fun _ => True) (WorldHolds h ctxs J) ?_ ?_ ?_
     (fun _ _ => trivial) hrun
   · intro w hw w' hw'
@@ -552,9 +552,9 @@ theorem world_invariant {σ : Signature} (cfg : Config) (port : Port σ Q A) {st
     · exact hd
 
 /-- The model always keeps some world: an answer no world allows is refused. -/
-theorem worlds_ne_nil {σ : Signature} (cfg : Config) (port : Port σ Q A) {start : Db}
-    {events : List (Event σ)} {s : State Q A}
-    (hrun : (outside cfg h start port ctxs).after events = some s) : s.worlds ≠ [] := by
+theorem worlds_ne_nil {In Out : Type} (cfg : Config) (port : Port In Out Q A) {start : Db}
+    {tr : List (Out ⊕ In)} {s : State Q A}
+    (hrun : (outside cfg h start port ctxs).after tr = some s) : s.worlds ≠ [] := by
   refine (outside cfg h start port ctxs).after_invariant (fun _ => True) (fun s => s.worlds ≠ []) ?_ ?_ ?_
     (fun _ _ => trivial) hrun
   · simp [outside]

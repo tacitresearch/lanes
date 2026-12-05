@@ -7,20 +7,20 @@ import Lanes.Semantics
 /-! The axiom gate (see `LanesTests/Axioms.lean`) for the theorems of `Lanes/Outside/`. -/
 
 -- Lanes.Outside.Basic
-/-- info: 'Lanes.Outside.after_invariant' depends on axioms: [propext, Classical.choice] -/
-#guard_msgs in #print axioms Lanes.Outside.after_invariant
+/-- info: 'Lanes.Model.Outside.after_invariant' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Model.Outside.after_invariant
 
 /-- info: 'Lanes.Outside.after_both' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Outside.after_both
 
-/-- info: 'Lanes.Outside.run_induction' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Outside.run_induction
+/-- info: 'Lanes.Model.Outside.run_induction' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Model.Outside.run_induction
 
 -- Lanes.Outside.Rpc
 /-- info: 'Lanes.Rpc.allow_answer' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Rpc.allow_answer
 
-/-- info: 'Lanes.Rpc.server_invariant' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'Lanes.Rpc.server_invariant' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Rpc.server_invariant
 
 /-- info: 'Lanes.Rpc.answered_le_called' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -90,7 +90,7 @@ import Lanes.Semantics
 
 -- Lanes.Outside.PubSub
 
-/-- info: 'Lanes.PubSub.delivered_sent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'Lanes.PubSub.delivered_sent' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.PubSub.delivered_sent
 
 /-- info: 'Lanes.PubSub.opening_answered' depends on axioms: [propext, Quot.sound] -/

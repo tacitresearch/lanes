@@ -116,10 +116,6 @@ instance : DecidablePred IdsUnique := fun _ => inferInstanceAs (Decidable (List.
 
 open Lanes
 
-lanes_data inductive Id where
-  | app
-  deriving DecidableEq, Repr, Hashable, Enum
-
 inductive In where
   /-- A user's request, numbered by the user's client. -/
   | request (n : Nat) (r : Request)
@@ -132,18 +128,6 @@ inductive Out where
   /-- Every attempt failed, or the queue was full. -/
   | gaveUp (n : Nat)
   deriving DecidableEq, Repr, Hashable
-
-abbrev Msg : Id → Type
-  | .app => In
-
-instance : ∀ i, DecidableEq (Msg i)
-  | .app => inferInstance
-
-abbrev sig : Signature where
-  Id := Id
-  Msg := Msg
-  In := In
-  Out := Out
 
 /-- Every limit is explicit. -/
 structure Config where
@@ -166,41 +150,35 @@ structure State where
 
 variable (cfg : Config)
 
-def send (s : State) (n : Nat) (r : Request) (tries : Nat) : State × List (Effect sig .app) :=
+def send (s : State) (n : Nat) (r : Request) (tries : Nat) : State × List Out :=
   ({ pending := s.pending ++ [{ n, request := r, call := s.nextCall, tries }], nextCall := s.nextCall + 1 },
-    [.emit (.call { id := s.nextCall, request := r })])
+    [.call { id := s.nextCall, request := r }])
 
-def replied (s : State) (p : Pending) : Db.Result Answer → State × List (Effect sig .app)
-  | .committed a => ({ s with pending := s.pending.erase p }, [.emit (.answered p.n a)])
+def replied (s : State) (p : Pending) : Db.Result Answer → State × List Out
+  | .committed a => ({ s with pending := s.pending.erase p }, [.answered p.n a])
   | _ =>
     let s := { s with pending := s.pending.erase p }
     if p.tries + 1 < cfg.attempts_max then send s p.n p.request (p.tries + 1)
-    else (s, [.emit (.gaveUp p.n)])
+    else (s, [.gaveUp p.n])
 
-def step (s : State) : In → State × List (Effect sig .app)
+def step (s : State) : In → State × List Out
   | .request n r =>
-    if cfg.inflight_max ≤ s.pending.length then (s, [.emit (.gaveUp n)]) else send s n r 0
+    if cfg.inflight_max ≤ s.pending.length then (s, [.gaveUp n]) else send s n r 0
   | .store reply =>
     match s.pending.find? (·.call == reply.id) with
     | some p => replied cfg s p reply.result
     | none => (s, [])
 
-def app : sig.Machine .app State where
+def app : Lanes.Model.Process State In Out where
   init := {}
   step := step cfg
-
-abbrev system : System sig where
-  State _ := State
-  machine
-    | .app => app cfg
-  accept x := ⟨.app, x⟩
 
 /-- What the to-do list runs on its store. -/
 def program (checked : Bool) : Program Request Answer :=
   { schema, handler := handler checked, queries := queries checked }
 
 /-- How the store sees the system: its calls and the inputs that answer them. -/
-def port : Db.Port sig Request Answer where
+def port : Db.Port In Out Request Answer where
   call
     | .call c => some c
     | _ => none
