@@ -53,7 +53,8 @@ def cases : List Case :=
       migration := jobs.addRuns "runs"
       sql := "ALTER TABLE lanes_mig_jobs ADD COLUMN runs bigint NOT NULL DEFAULT 0;\n"
       only := [(jobs.name, [("work", [.text "w"]), ("due_ms", [.int 5]), ("status", [.int 0, .int 2]),
-        ("attempts", [.int 1]), ("lease", [.int 0]), ("every_ms", [.int 0]), ("note", [.text ""])])]
+        ("attempts", [.int 1]), ("lease", [.int 0]), ("every_ms", [.int 0]), ("note", [.text ""]),
+        ("created_at_ms", [.int 0])])]
       rows_max := 2 },
     { name := "a table made and filled from another", before := [notes]
       migration := { name := "tags", tables := [tags]

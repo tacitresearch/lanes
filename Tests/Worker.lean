@@ -156,7 +156,28 @@ def transactionTests : List (String × Bool) :=
     ("jobs: a cancelled job is not claimed, and its attempt's answer is not counted",
       match cancelled with
       | .ok ((1, true, false, 0), _) => true
-      | _ => false) ]
+      | _ => false),
+    ("jobs: a periodic job at Int64.maxValue runs fails cleanly without wrapping",
+      let maxJob : Job String :=
+        { id := 0, key := "max", work := "sweep", due_ms := 0, status := .pending, attempts := 1,
+          lease := 1, every_ms := 500, runs := Int64.maxValue, created_at_ms := 42 }
+      let after := cfg.finished 100 maxJob .ok
+      after.status == .failed && after.runs == Int64.maxValue && after.lease == 2
+        && after.created_at_ms == 42),
+    ("jobs: created_at_ms is recorded on enqueue and preserved across claim, finish, and cancel",
+      let res := (do
+        let _ ← queue.enqueue 0 "k" "work" 10 (every_ms := 500) (created_at_ms := 12345)
+        let j1 ← queue.claim cfg 0 10
+        let _ ← queue.finish cfg 0 1 11 (.retry "busy")
+        let j2 ← queue.claim cfg 0 5000
+        let _ ← queue.finish cfg 0 3 5001 .ok
+        let j3 ← queue.find "k"
+        let _ ← queue.cancel "k"
+        let j4 ← queue.find "k"
+        pure ([j1, j2, j3, j4].map fun (j : Option (Job String)) => j.map Job.created_at_ms)).run start
+      match res with
+      | .ok (ts, _) => ts == [some 12345, some 12345, some 12345, some 12345]
+      | .error _ => false) ]
 
 /-! ## The worker beside the store and a service -/
 
@@ -241,7 +262,8 @@ transaction that did not commit. -/
 def committedOnly {c : Nat} (w : W c) : Bool :=
   (slots w).all fun slot => w.driver.1.2.worlds.all fun world =>
     (jobsOf world.db).any fun j => slot.key.any fun run =>
-      j.id == run.job && j.work == slot.request && (0 < j.every_ms || j.runs == run.number)
+      j.id == run.job && j.work == slot.request && decide (run.number ≤ j.runs)
+        && (0 < j.every_ms || j.runs == run.number)
 
 /-- No two effects the service may have had are under the key of one run of a job. -/
 def onceEach {c : Nat} (w : W c) : Bool :=

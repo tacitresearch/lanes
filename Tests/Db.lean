@@ -174,7 +174,7 @@ def sqlTests : List (String × Bool) :=
     ("typed store jobs: listDue lists valid due ids even when a row has an undecodable payload",
       let q : Lanes.Db.Jobs.Queue Int64 := { name := "jobs", payload := .int64 }
       let badRow : Row :=
-        [.int 1, .text "bad", .text "not-an-int", .int 0, .int 0, .int 0, .int 0, .int 0, .text "", .int 0]
+        [.int 1, .text "bad", .text "not-an-int", .int 0, .int 0, .int 0, .int 0, .int 0, .text "", .int 0, .int 0]
       let goodRow : Row :=
         q.toRow { id := 2, key := "good", work := 42, due_ms := 0, status := .pending,
                   attempts := 0, lease := 0, every_ms := 0 }

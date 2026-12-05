@@ -118,7 +118,7 @@ theorem charged_at_most_once {D : Type} (clients : Outside sig D) (dbcfg : Db.Co
       ∃ j ∈ charges.jobs w.db, slot.key = some j.run ∧ j.key = chargeKey order := by
     intro slot hslot hord
     obtain ⟨run, hkey, hh⟩ := hslots slot hslot
-    obtain ⟨-, j, hj, hid, hwork, hruns⟩ := hh w hw w hself
+    obtain ⟨-, j, hj, hid, hwork, -, hruns⟩ := hh w hw w hself
     obtain ⟨hk, hevery⟩ := hkeyed w hw w hself j hj
     refine ⟨j, hj, ?_, ?_⟩
     · rw [hkey, Job.run, hid, hruns (by simp [hevery])]

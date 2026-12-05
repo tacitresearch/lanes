@@ -190,6 +190,8 @@ structure Job (W : Type) where
   runs : Int64 := 0
   /-- Why the last attempt failed, if it did. -/
   note : String := ""
+  /-- When the job was enqueued, in milliseconds since the epoch. -/
+  created_at_ms : Int64 := 0
   deriving DecidableEq, Repr, Hashable
 
 /-- One run of a job: what the idempotency key of its attempts names. -/
@@ -274,11 +276,11 @@ theorem Run.sentKey_inj {m n : KeyName} {j k : Option KeyName} {a b : Run}
 theorem Run.key_next_ne (r : Run) (name : KeyName) : r.next.key name ≠ r.key name :=
   fun h => r.next_ne (Run.key_inj h).2
 
-/-- `j'` is `j` after a claim, a finish or a cancel: its id, key, work and period are `j`'s,
-and so is its run if it runs once. -/
+/-- `j'` is `j` after a claim, a finish or a cancel: its id, key, work, period and creation time
+are `j`'s, its run never goes back, and is unchanged if it runs once. -/
 def Job.Same {W : Type} (j j' : Job W) : Prop :=
   j'.id = j.id ∧ j'.key = j.key ∧ j'.work = j.work ∧ j'.every_ms = j.every_ms ∧
-    (¬ 0 < j.every_ms → j'.runs = j.runs)
+    j'.created_at_ms = j.created_at_ms ∧ j.runs ≤ j'.runs ∧ (¬ 0 < j.every_ms → j'.runs = j.runs)
 
 /-- Every limit is explicit (rule 2.6). -/
 structure Config where
@@ -334,11 +336,14 @@ def claimed {W : Type} (now_ms : Int64) (j : Job W) : Job W :=
   if cfg.spent j then { j with status := .failed, lease := j.lease + 1, note := "no answer to the last attempt" }
   else { j with attempts := j.attempts + 1, lease := j.lease + 1, due_ms := now_ms + Int64.ofNat cfg.lease_ms }
 
-/-- A leased job, as the answer to its attempt leaves it. -/
+/-- A leased job, as the answer to its attempt leaves it. A periodic job whose `runs` reached
+`Int64.maxValue` is failed instead of wrapping `runs` around. -/
 def finished {W : Type} (now_ms : Int64) (j : Job W) : Verdict → Job W
   | .ok =>
     if 0 < j.every_ms then
-      { j with lease := j.lease + 1, due_ms := now_ms + j.every_ms, attempts := 0, note := "", runs := j.runs + 1 }
+      if j.runs < Int64.maxValue then
+        { j with lease := j.lease + 1, due_ms := now_ms + j.every_ms, attempts := 0, note := "", runs := j.runs + 1 }
+      else { j with lease := j.lease + 1, status := .failed, note := "the job's runs reached the limit" }
     else { j with lease := j.lease + 1, status := .done, note := "" }
   | .fatal why => { j with lease := j.lease + 1, status := .failed, note := cfg.clean why }
   | .retry why =>
@@ -365,7 +370,7 @@ def columns : List Column :=
   [{ name := "id", ty := .int }, { name := "key", ty := .text }, { name := "work", ty := .text },
    { name := "due_ms", ty := .int }, { name := "status", ty := .int }, { name := "attempts", ty := .int },
    { name := "lease", ty := .int }, { name := "every_ms", ty := .int }, { name := "note", ty := .text },
-   { name := "runs", ty := .int }]
+   { name := "created_at_ms", ty := .int }, { name := "runs", ty := .int }]
 
 namespace Queue
 
@@ -385,13 +390,13 @@ theorem addRuns_tables (name : String) : (q.addRuns name).tables = [q.table] := 
 
 def toRow (j : Job W) : Row :=
   [.int j.id, .text j.key, .text (q.payload.encode j.work), .int j.due_ms, .int j.status.code,
-   .int j.attempts, .int j.lease, .int j.every_ms, .text j.note, .int j.runs]
+   .int j.attempts, .int j.lease, .int j.every_ms, .text j.note, .int j.created_at_ms, .int j.runs]
 
 def ofRow : Row → Option (Job W)
   | [.int id, .text key, .text work, .int due_ms, .int status, .int attempts, .int lease,
-     .int every_ms, .text note, .int runs] => do
+     .int every_ms, .text note, .int created_at_ms, .int runs] => do
     some { id, key, work := ← q.payload.decode work, due_ms, status := ← Status.ofCode status,
-           attempts, lease, every_ms, note, runs }
+           attempts, lease, every_ms, note, created_at_ms, runs }
   | _ => none
 
 /-- The jobs of a table made before `runs`, each read as a job that has not run. -/
@@ -420,9 +425,11 @@ inductive Enqueued where
 
 /-- Add the job `id` under `key`, due at `due_ms`, unless a job holds the key. It aborts if
 another job holds the id. -/
-def enqueue (id : Int64) (key : String) (work : W) (due_ms : Int64) (every_ms : Int64 := 0) :
+def enqueue (id : Int64) (key : String) (work : W) (due_ms : Int64) (every_ms : Int64 := 0)
+    (created_at_ms : Int64 := 0) :
     Txn Enqueued := do
-  let job : Job W := { id, key, work, due_ms, status := .pending, attempts := 0, lease := 0, every_ms }
+  let job : Job W :=
+    { id, key, work, due_ms, status := .pending, attempts := 0, lease := 0, every_ms, created_at_ms }
   -- A lookup first would hold PostgreSQL's lock on the key's index page across a round trip.
   if ← q.rows.insert job then pure (.added id)
   else match ← q.rows.lookup byKey [.text key] 1 with

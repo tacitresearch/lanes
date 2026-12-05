@@ -25,8 +25,9 @@ database at any moment:
   it is made: after a lost answer, a lease that ran out, a restart. Behind
   `Idempotent.server`, no two effects the service may have had are under one run of a job. A
   claim of the worker keeps a job's run, and of the worker's transactions only a counted success
-  of a schedule moves it to the next (`Queue.claimed_run`, `Queue.finish_run`); a transaction of
-  the application may rewrite `runs` (#504). Two runs never share a key (`Run.key_inj`). An adapter's
+  of a schedule moves it to the next (`Queue.claimed_run`, `Queue.finish_run`); `Queue.Has`
+  bounds every attempt's run by the job's current `runs`, so `Queue.Keeps` prevents any
+  transaction from lowering `runs`. Two runs never share a key (`Run.key_inj`). An adapter's
   answers may say more than the model's: `read` says what the model makes of each
   (`Rpc.Server.read`), and is `.answer` for an adapter that answers as the model does.
 
@@ -687,7 +688,7 @@ theorem once_per_job {S' M : Type} [DecidableEq M] (happ : ∀ c x, q.Keeps (app
       q.Functional w.db ∧ ∃ j ∈ q.jobs w.db, j.id = id ∧ slot.key = some j.run := by
     intro slot hslot hid
     obtain ⟨run, hkey, hh⟩ := hslots slot hslot
-    obtain ⟨hF, j, hj, hjob, -, hruns⟩ := hh w hw w hself
+    obtain ⟨hF, j, hj, hjob, -, -, hruns⟩ := hh w hw w hself
     simp only [hkey, Option.any_some, beq_iff_eq] at hid
     have hzero : j.every_ms = 0 := hfixed w hw w hself j hj
     refine ⟨hF, j, hj, hjob.trans hid, ?_⟩
