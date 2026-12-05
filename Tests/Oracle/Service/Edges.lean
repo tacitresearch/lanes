@@ -146,22 +146,26 @@ def longText (unit : String) (n : Nat) : Row :=
 
 def longBytes (n : Nat) : Row := [.int 1, .int 0, .null, .null, .bytes ⟨Array.replicate n 0xa5⟩, .null]
 
-/-- The longest row of the shape `shape` that fits one message is written and read back, and
-PostgreSQL holds the value `stored` builds; one unit longer fails and leaves the table as it
-was. -/
+/-- The longest row of the shape `shape` that `Table.admits` accepts fits one wire message, is
+written and read back, and PostgreSQL holds the value `stored` builds; one unit longer is refused
+by both the model and the driver before anything is sent, and leaves the table as it was. -/
 def atBound (c : Client) (what : String) (shape : Nat → Row) (stored : Nat → String) :
     IO (List (String × Bool)) := do
   empty (← c.connection)
   let conn ← (← c.connection).conn.get
-  let n := largest (fun n => sendable conn (.insert ints (shape n))) 2000000
+  let n := largest (fun n => ints.admits (shape n)) 2000000
   let row := shape n
+  let fitsWire := sendable conn (.insert ints row)
   let written ← c.call [.op (.insert ints row), .op (.get ints (ints.keyOf row))]
-  let over ← c.call [.op (.insert ints (shape (n + 1)))]
+  let overStep : List Step := [.op (.insert ints (shape (n + 1)))]
+  let over ← c.call overStep
   let held ← (← c.connection).rows s!"SELECT count(*)::text, count(*) FILTER (WHERE {stored n})::text FROM pg_ints"
-  return [(s!"edges: {what} of {n} units, the longest whose insert fits a message, is written and read back",
-      written == .committed [.flag true, .row (some row)]),
-    (s!"edges, known: {what} one unit longer, which the model admits, fails, and nothing is written",
-      (over matches .failed _) && held == [[some "1", some "1"]])]
+  let dbAfter := (Db.empty schema).setRows ints.name [row]
+  return [(s!"edges: {what} of {n} units, the longest Table.admits accepts, fits a message and is written and read back",
+      fitsWire && written == .committed [.flag true, .row (some row)]),
+    (s!"edges: {what} one unit longer is refused by Table.admits before sending, matching the model, and nothing is written",
+      !ints.admits (shape (n + 1)) && (over matches .failed (.aborted _))
+        && (compare dbAfter overStep over).isOk && held == [[some "1", some "1"]])]
 
 /-! ## The largest key -/
 
@@ -173,22 +177,23 @@ def noise (n : Nat) : String :=
 
 def keyed (n : Nat) : Row := [.text (noise n), .text "s", .null]
 
-/-- PostgreSQL refuses an index row over a third of a page (`54000`), and the model admits a key
-of any size. The longest key it takes is found, and one longer fails and writes nothing. -/
+/-- `Table.admits` bounds key and index columns to PostgreSQL's B-tree page limit (`BTMaxItemSize`).
+The longest key it admits (2,692 incompressible bytes) is written and read back on PostgreSQL, and
+one byte longer is refused by both the model and the driver before anything is sent. -/
 def atIndexBound (c : Client) : IO (List (String × Bool)) := do
   empty (← c.connection)
-  let mut lo := 0
-  let mut hi := 8000
-  for _ in [0:16] do
-    if lo == hi then break
-    let mid := (lo + hi + 1) / 2
-    if (← c.call [.op (.upsert texts (keyed mid))]) matches .committed _ then lo := mid else hi := mid - 1
-  let over ← c.call [.op (.insert texts (keyed (lo + 1)))]
+  let lo := largest (fun n => texts.admits (keyed n)) 8000
+  let written ← c.call [.op (.upsert texts (keyed lo))]
+  let overStep : List Step := [.op (.insert texts (keyed (lo + 1)))]
+  let over ← c.call overStep
   let read ← c.call [.op (.get texts [.text (noise lo)]), .op (.get texts [.text (noise (lo + 1))])]
-  return [(s!"edges: a key of {lo} bytes that do not compress is the longest PostgreSQL's index takes, and it reads back",
-      2000 ≤ lo && lo ≤ 2704 && read == .committed [.row (some (keyed lo)), .row none]),
-    ("edges, known: a key one byte longer, which the model admits, fails with 54000 and writes nothing",
-      over == .failed (.error "54000"))]
+  let dbAfter := (Db.empty schema).setRows texts.name [keyed lo]
+  return [(s!"edges: a key of {lo} bytes that do not compress is the longest Table.admits accepts, and PostgreSQL writes and reads it back",
+      lo == 2692 && written == .committed [.flag true]
+        && read == .committed [.row (some (keyed lo)), .row none]),
+    ("edges: a key one byte longer is refused by Table.admits before sending, matching the model, and writes nothing",
+      !texts.admits (keyed (lo + 1)) && (over matches .failed (.aborted _))
+        && (compare dbAfter overStep over).isOk)]
 
 /-! ## Settings of the server the model assumes -/
 

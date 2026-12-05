@@ -122,8 +122,9 @@ def valid : Bool :=
     && s.eq.length ≤ s.columns.length
     && ((s.lower.isNone && s.upper.isNone) || s.eq.length < s.columns.length)
     && s.mem.all (fun (n, vs) => s.table.named n && s.table.required n && vs.length ≤ in_max)
-    && s.conds.all fun (n, c) =>
-      c.values.all fun v => v != .null && s.table.columns[n]?.any (·.admits v)
+    && s.conds.all (fun (n, c) =>
+      c.values.all fun v => v != .null && s.table.columns[n]?.any (·.admits v))
+    && ((s.conds.flatMap fun (_, c) => c.values).map Value.wireBytes).sum ≤ Table.rowBytes_max
 
 end Scan
 
