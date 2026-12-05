@@ -220,7 +220,7 @@ Trusted of every C file (`native/`):
 `Lanes/Web/IO/ServerConfig.lean`, 136 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 122 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
-`native/loop.c`, 1097 lines
+`native/loop.c`, 1144 lines
 
 - **Does:** `Http.serveDispatch` serves on threads, each on a CPU of its own with a loop over its
   sockets, and one more that accepts, what stands behind each core's gate (`Cores.Behind`):

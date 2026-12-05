@@ -116,14 +116,17 @@ static SOCKET win_get_sock(uint32_t id) {
     return s;
 }
 
-static uint8_t win_set_interest(uint32_t id, int set_read, uint8_t wr, int set_write, uint8_t ww) {
+static uint8_t win_set_interest(uint32_t id, int check_gen, uint32_t expected_gen,
+                                int set_read, uint8_t wr, int set_write, uint8_t ww) {
     HANDLE ep = NULL;
     SOCKET s = INVALID_SOCKET;
+    uint32_t sgen = 0;
     uint32_t events = 0;
     uint8_t prev_write = 0;
     int changed = 0;
     AcquireSRWLockExclusive(&lanes_table_lock);
-    if (id < lanes_table_cap && lanes_table[id].kind == WIN_SOCKET) {
+    if (id < lanes_table_cap && lanes_table[id].kind == WIN_SOCKET
+        && (!check_gen || lanes_table[id].gen == expected_gen)) {
         win_slot *slot = &lanes_table[id];
         prev_write = slot->want_write;
         uint8_t next_r = set_read ? wr : slot->want_read;
@@ -136,6 +139,7 @@ static uint8_t win_set_interest(uint32_t id, int set_read, uint8_t wr, int set_w
                 && lanes_table[slot->loop_id].gen == slot->loop_gen) {
                 ep = lanes_table[slot->loop_id].ep;
                 s = slot->sock;
+                sgen = slot->gen;
                 if (next_r) events |= EPOLLIN | EPOLLRDHUP;
                 if (next_w) events |= EPOLLOUT;
                 changed = 1;
@@ -147,7 +151,7 @@ static uint8_t win_set_interest(uint32_t id, int set_read, uint8_t wr, int set_w
         struct epoll_event ev;
         memset(&ev, 0, sizeof ev);
         ev.events = events;
-        ev.data.u32 = id;
+        ev.data.u64 = ((uint64_t)sgen << 32) | (uint64_t)id;
         epoll_ctl(ep, EPOLL_CTL_MOD, s, &ev);
     }
     return prev_write;
@@ -388,7 +392,7 @@ LEAN_EXPORT uint32_t lanes_loop_receive(uint32_t pipe) {
         peek = recv(s, (char *)&val, (int)sizeof val, MSG_PEEK);
     } while (peek < 0 && WSAGetLastError() == WSAEINTR);
     if (peek == 0) {
-        win_set_interest(pipe, 1, 0, 0, 0);
+        win_set_interest(pipe, 0, 0, 1, 0, 0, 0);
         return LOOP_ENDED;
     }
     if (peek < (int)sizeof val) return LOOP_FAILED;
@@ -401,7 +405,7 @@ LEAN_EXPORT uint32_t lanes_loop_receive(uint32_t pipe) {
             continue;
         }
         if (n == 0) {
-            win_set_interest(pipe, 1, 0, 0, 0);
+            win_set_interest(pipe, 0, 0, 1, 0, 0, 0);
             return LOOP_ENDED;
         }
         int err = WSAGetLastError();
@@ -465,23 +469,28 @@ LEAN_EXPORT uint8_t lanes_loop_add(uint32_t loop, uint32_t fd) {
         sgen = lanes_table[fd].gen;
         lanes_table[fd].want_read = 1;
         ww = lanes_table[fd].want_write;
+        lanes_table[fd].in_loop = 1;
+        lanes_table[fd].loop_id = loop;
+        lanes_table[fd].loop_gen = lgen;
     }
     ReleaseSRWLockExclusive(&lanes_table_lock);
     if (!ep || s == INVALID_SOCKET) return 0;
     struct epoll_event ev;
     memset(&ev, 0, sizeof ev);
     ev.events = EPOLLIN | EPOLLRDHUP | (ww ? EPOLLOUT : 0u);
-    ev.data.u32 = fd;
+    ev.data.u64 = ((uint64_t)sgen << 32) | (uint64_t)fd;
     if (epoll_ctl(ep, EPOLL_CTL_ADD, s, &ev) != 0) {
-        if (errno != EEXIST || epoll_ctl(ep, EPOLL_CTL_MOD, s, &ev) != 0) return 0;
+        if (errno != EEXIST || epoll_ctl(ep, EPOLL_CTL_MOD, s, &ev) != 0) {
+            AcquireSRWLockExclusive(&lanes_table_lock);
+            if (fd < lanes_table_cap && lanes_table[fd].kind == WIN_SOCKET
+                && lanes_table[fd].gen == sgen && lanes_table[fd].loop_id == loop
+                && lanes_table[fd].loop_gen == lgen) {
+                lanes_table[fd].in_loop = 0;
+            }
+            ReleaseSRWLockExclusive(&lanes_table_lock);
+            return 0;
+        }
     }
-    AcquireSRWLockExclusive(&lanes_table_lock);
-    if (fd < lanes_table_cap && lanes_table[fd].kind == WIN_SOCKET && lanes_table[fd].gen == sgen) {
-        lanes_table[fd].in_loop = 1;
-        lanes_table[fd].loop_id = loop;
-        lanes_table[fd].loop_gen = lgen;
-    }
-    ReleaseSRWLockExclusive(&lanes_table_lock);
     return 1;
 }
 
@@ -495,6 +504,9 @@ LEAN_EXPORT lean_obj_res lanes_loop_close(uint32_t id) {
     SOCKET s = INVALID_SOCKET;
     HANDLE sock_ep = NULL;
     HANDLE close_ep = NULL;
+    SOCKET stack_socks[256];
+    SOCKET *detach = stack_socks;
+    size_t detach_len = 0, detach_cap = 256;
     AcquireSRWLockExclusive(&lanes_table_lock);
     if (id < lanes_table_cap) {
         if (lanes_table[id].kind == WIN_SOCKET) {
@@ -511,16 +523,50 @@ LEAN_EXPORT lean_obj_res lanes_loop_close(uint32_t id) {
             lanes_table[id].want_write = 0;
             lanes_table[id].gen++;
         } else if (lanes_table[id].kind == WIN_LOOP) {
+            uint32_t old_gen = lanes_table[id].gen;
             close_ep = lanes_table[id].ep;
             lanes_table[id].kind = WIN_FREE;
             lanes_table[id].ep = NULL;
             lanes_table[id].gen++;
+            for (size_t i = 1; i < lanes_table_cap; i++) {
+                if (lanes_table[i].kind == WIN_SOCKET && lanes_table[i].in_loop
+                    && lanes_table[i].loop_id == id && lanes_table[i].loop_gen == old_gen) {
+                    lanes_table[i].in_loop = 0;
+                    if (detach_len == detach_cap) {
+                        size_t next_cap = detach_cap * 2;
+                        SOCKET *grown = detach == stack_socks
+                            ? malloc(next_cap * sizeof *grown)
+                            : realloc(detach, next_cap * sizeof *grown);
+                        if (grown) {
+                            if (detach == stack_socks)
+                                memcpy(grown, stack_socks, detach_len * sizeof *grown);
+                            detach = grown;
+                            detach_cap = next_cap;
+                        }
+                    }
+                    if (detach_len < detach_cap) detach[detach_len++] = lanes_table[i].sock;
+                }
+            }
         }
     }
     ReleaseSRWLockExclusive(&lanes_table_lock);
     if (sock_ep && s != INVALID_SOCKET) epoll_ctl(sock_ep, EPOLL_CTL_DEL, s, NULL);
     if (s != INVALID_SOCKET) closesocket(s);
-    if (close_ep) epoll_close(close_ep);
+    if (close_ep) {
+        /* Detach every registered socket and drain cancelled AFD_POLL IRPs through IOCP
+           before epoll_close, so wepoll's port_delete never frees a sock_state while the
+           Windows kernel is still completing NtCancelIoFileEx into its IO_STATUS_BLOCK. */
+        for (size_t i = 0; i < detach_len; i++) {
+            epoll_ctl(close_ep, EPOLL_CTL_DEL, detach[i], NULL);
+        }
+        struct epoll_event drain[LOOP_EVENTS];
+        for (int tries = 0; tries < 8; tries++) {
+            int drained = epoll_wait(close_ep, drain, LOOP_EVENTS, 25);
+            if (drained <= 0) break;
+        }
+        epoll_close(close_ep);
+    }
+    if (detach != stack_socks) free(detach);
     return lean_box(0);
 }
 
@@ -543,14 +589,15 @@ LEAN_EXPORT lean_obj_res lanes_loop_wait(uint32_t loop, lean_obj_arg events, uin
     uint8_t *out = lean_sarray_cptr(events);
     size_t written = 0;
     for (int i = 0; i < n; i++) {
-        uint32_t id = ready[i].data.u32;
+        uint32_t id = (uint32_t)(ready[i].data.u64 & 0xFFFFFFFFu);
+        uint32_t gen = (uint32_t)(ready[i].data.u64 >> 32);
         uint32_t got = ready[i].events;
         uint64_t flags = 0;
         if (got & EPOLLIN) flags |= LOOP_READABLE;
         if (got & (EPOLLRDHUP | EPOLLHUP | EPOLLERR)) flags |= LOOP_READABLE | LOOP_HUNG_UP;
         if (got & EPOLLOUT) flags |= LOOP_WRITABLE;
         if (got & (EPOLLOUT | EPOLLHUP | EPOLLERR)) {
-            uint8_t was_writing = win_set_interest(id, 0, 0, 1, 0);
+            uint8_t was_writing = win_set_interest(id, 1, gen, 0, 0, 1, 0);
             if ((got & (EPOLLHUP | EPOLLERR)) && was_writing) flags |= LOOP_WRITABLE;
         }
         if (flags == 0) continue;
@@ -591,10 +638,10 @@ LEAN_EXPORT lean_obj_res lanes_loop_read(uint32_t id, size_t max) {
     }
     if (n < 0) {
         if (WSAGetLastError() == WSAEWOULDBLOCK) return lean_box(1);
-        win_set_interest(id, 1, 0, 0, 0);
+        win_set_interest(id, 0, 0, 1, 0, 0, 0);
         return lean_box(3);
     }
-    win_set_interest(id, 1, 0, 0, 0);
+    win_set_interest(id, 0, 0, 1, 0, 0, 0);
     return lean_box(2);
 }
 
@@ -607,11 +654,11 @@ LEAN_EXPORT uint64_t lanes_loop_write(uint32_t id, b_lean_obj_arg bytes, size_t 
     int chunk = rem > INT_MAX ? INT_MAX : (int)rem;
     int n = send(s, (const char *)(lean_sarray_cptr(bytes) + from), chunk, 0);
     if (n >= 0) {
-        if ((size_t)n < rem) win_set_interest(id, 0, 0, 1, 1);
+        if ((size_t)n < rem) win_set_interest(id, 0, 0, 0, 0, 1, 1);
         return (uint64_t)n;
     }
     if (WSAGetLastError() == WSAEWOULDBLOCK) {
-        win_set_interest(id, 0, 0, 1, 1);
+        win_set_interest(id, 0, 0, 0, 0, 1, 1);
         return 0;
     }
     return UINT64_MAX;
