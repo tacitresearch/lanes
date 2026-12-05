@@ -714,7 +714,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### SQLite as a store
 
-`Lanes/Services/Sqlite/IO/Database.lean`, 419 lines
+`Lanes/Services/Sqlite/IO/Database.lean`, 426 lines
 
 - **Does:** `Sqlite.Database`, the store an application's `main` gives a server for a `sqlite:`
   URL (`Tests/Sqlite/Todo.lean` chooses it so; what `lanes new` writes refuses it): its connections,

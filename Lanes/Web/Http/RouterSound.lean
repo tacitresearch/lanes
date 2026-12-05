@@ -135,6 +135,25 @@ theorem decide_enforces_csrf (router : Router U Q A) (request : Request)
     Bool.false_eq_true, ↓reduceIte, hguard]
   cases router.cors <;> rfl
 
+/-- A matched route with `maxBodyBytes = some limit` refuses bodies over `limit` with `413` on a
+non-preflight request without touching the database. -/
+theorem decide_enforces_maxBody (router : Router U Q A) (request : Request)
+    {ep : Endpoint U Q A} {run : Ctx U → Option (AuthenticatedAs U) → Action Q A}
+    {limit : Nat}
+    (hfind : router.findEndpoint request = some (ep, run))
+    (hlim : ep.policy.maxBodyBytes = some limit)
+    (hbig : limit < request.body.size)
+    (hnotPre : router.cors.bind (·.preflight? request) = none := by rfl) :
+    router.decide request =
+      .respond (Cors.applyOpt router.cors request (Response.text "request body too large\n" 413)) := by
+  have hguard : guard router.auth ep.policy (router.auth.context request)
+      (run (router.auth.context request)) = .respond (Response.text "request body too large\n" 413) :=
+    guard_maxBody router.auth ep.policy (router.auth.context request)
+      (run (router.auth.context request)) hlim hbig
+  simp only [decide, hnotPre, hfind, hlim, Option.isNone_some, Bool.and_false,
+    Bool.false_eq_true, ↓reduceIte, hguard]
+  cases router.cors <;> rfl
+
 /-- `checkCsrf` fails closed when `AuthScheme.origin` is unset for anonymous or cookie-authenticated
 requests. -/
 theorem checkCsrf_none_origin (scheme : AuthScheme U) (ctx : Ctx U) (h : scheme.origin = none)
@@ -171,6 +190,48 @@ theorem endpoint_liveQuery_readOnly {α : Type} (route : Route α)
   obtain ⟨a, _, rfl⟩ := hm
   dsimp only
   cases handle a ctx <;> rfl
+
+/-- `Endpoint.liveQueryAuth` never produces a `.txn` action. -/
+theorem endpoint_liveQueryAuth_readOnly {α : Type} (route : Route α)
+    (handle : α → Ctx U → AuthenticatedAs U →
+      Except Response (Q × (A → Option (String × String) → Response)))
+    (policy : RoutePolicy) (watchRoute : Option (α → String) := none) (req : Request)
+    {fn : Ctx U → Option (AuthenticatedAs U) → Action Q A}
+    (hm : (Endpoint.liveQueryAuth route handle policy watchRoute).match? req = some fn)
+    (ctx : Ctx U) (auth : Option (AuthenticatedAs U)) :
+    (fn ctx auth).isReadOnly = true := by
+  simp only [Endpoint.liveQueryAuth, Option.map_eq_some_iff] at hm
+  obtain ⟨a, _, rfl⟩ := hm
+  cases auth with
+  | none => rfl
+  | some me => dsimp only; cases handle a ctx me <;> rfl
+
+/-- `Endpoint.query` never produces a `.txn` action. -/
+theorem endpoint_query_readOnly {α : Type} (route : Route α)
+    (handle : α → Ctx U → Except Response (Q × (A → Response)))
+    (policy : RoutePolicy) (req : Request)
+    {fn : Ctx U → Option (AuthenticatedAs U) → Action Q A}
+    (hm : (Endpoint.query route handle policy).match? req = some fn)
+    (ctx : Ctx U) (auth : Option (AuthenticatedAs U)) :
+    (fn ctx auth).isReadOnly = true := by
+  simp only [Endpoint.query, Option.map_eq_some_iff] at hm
+  obtain ⟨a, _, rfl⟩ := hm
+  dsimp only
+  cases handle a ctx <;> rfl
+
+/-- `Endpoint.queryAuth` never produces a `.txn` action. -/
+theorem endpoint_queryAuth_readOnly {α : Type} (route : Route α)
+    (handle : α → Ctx U → AuthenticatedAs U → Except Response (Q × (A → Response)))
+    (policy : RoutePolicy) (req : Request)
+    {fn : Ctx U → Option (AuthenticatedAs U) → Action Q A}
+    (hm : (Endpoint.queryAuth route handle policy).match? req = some fn)
+    (ctx : Ctx U) (auth : Option (AuthenticatedAs U)) :
+    (fn ctx auth).isReadOnly = true := by
+  simp only [Endpoint.queryAuth, Option.map_eq_some_iff] at hm
+  obtain ⟨a, _, rfl⟩ := hm
+  cases auth with
+  | none => rfl
+  | some me => dsimp only; cases handle a ctx me <;> rfl
 
 /-- `Endpoint.static` never produces a database action: every match is `.respond`. -/
 theorem endpoint_static_readOnly (assets : List Static.Asset) (req : Request)

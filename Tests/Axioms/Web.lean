@@ -1085,8 +1085,20 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Http.Router.decide_enforces_csrf' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Router.decide_enforces_csrf
 
+/-- info: 'Lanes.Http.Router.decide_enforces_maxBody' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.decide_enforces_maxBody
+
 /-- info: 'Lanes.Http.Router.endpoint_liveQuery_readOnly' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Router.endpoint_liveQuery_readOnly
+
+/-- info: 'Lanes.Http.Router.endpoint_liveQueryAuth_readOnly' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.endpoint_liveQueryAuth_readOnly
+
+/-- info: 'Lanes.Http.Router.endpoint_query_readOnly' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.endpoint_query_readOnly
+
+/-- info: 'Lanes.Http.Router.endpoint_queryAuth_readOnly' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.endpoint_queryAuth_readOnly
 
 /-- info: 'Lanes.Http.Router.endpoint_static_readOnly' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Router.endpoint_static_readOnly

@@ -138,7 +138,7 @@ def splitComments (src : String) : String × String := Id.run do
         isCode := true
       else
         isCode := true
-    else if c == 's' && next == some '!' && chars[k + 2]? == some '"'
+    else if (c == 's' || c == 'm' || c == 'f') && next == some '!' && chars[k + 2]? == some '"'
         && prev.all (fun p => !(p.isAlphanum || p == '_' || p == '\'')) then
       frames := frames.push .interpString
       skip := 2
@@ -184,8 +184,9 @@ def hasWordWith (wordChar : Char → Bool) (line word : String) : Bool :=
       let before := parts[k]!.toList.getLast?
       let after := parts[k + 1]!.toList.head?
       let startsOk := before.all (!wordChar ·)
-      -- `panic!` ends in `!`, so only letters and digits continue a word here.
-      let endsOk := after.all fun c => !(c.isAlphanum || c == '_')
+      -- `panic!` ends in `!`, so only letters and digits continue it; `panic` must not match `panic!`.
+      let endsOk := after.all fun c =>
+        !(c.isAlphanum || c == '_' || c == '\'' || (!word.endsWith "!" && (c == '!' || c == '?')))
       if startsOk && endsOk then found := true
     return found
 
@@ -245,12 +246,12 @@ def discardedBlocks (code : String) : List Nat := Id.run do
   return found.toList
 
 def trustedWords : List String :=
-  ["partial", "unsafe", "axiom", "panic!", "unreachable!", "implemented_by", "extern",
-    "native_decide", "bv_decide", "+native", "dbg_trace"]
+  ["partial", "unsafe", "axiom", "panic!", "panic", "panicWithPos", "unreachable!", "implemented_by",
+    "extern", "native_decide", "bv_decide", "+native", "dbg_trace", "dbgTrace", "debug.skipKernelTC"]
 
 def strictTrustedWords : List String :=
-  ["panic!", "unreachable!", "native_decide", "bv_decide", "ofReduceBool", "ofReduceNat",
-    "trustCompiler", "dbg_trace"]
+  ["panic!", "panic", "panicWithPos", "unreachable!", "native_decide", "bv_decide", "ofReduceBool",
+    "ofReduceNat", "trustCompiler", "dbg_trace", "dbgTrace", "debug.skipKernelTC"]
 
 def occurs (line part : String) : Bool :=
   (line.splitOn part).length > 1
@@ -623,8 +624,90 @@ def otherForms (text : String) : List Nat :=
     if (occurs code "#print" || occurs code "#guard_msgs")
         && !code.startsWith "#guard_msgs in #print axioms " then some (k + 1) else none
 
+/-- Strip Lean `--` line comments and nested `/- ... -/` block comments while keeping string and
+character literals intact (so quoted module and glob names in lakefiles remain visible). -/
+def stripLeanComments (src : String) : String := Id.run do
+  let mut out : Array Char := #[]
+  let mut depth := 0
+  let mut inLine := false
+  let mut inString := false
+  let mut rawHashes := 0
+  let mut skip := 0
+  let mut skipKeep := false
+  let chars := src.toList.toArray
+  for h : k in [0:chars.size] do
+    let c := chars[k]
+    let next := chars[k + 1]?
+    let prev := if k > 0 then chars[k - 1]? else none
+    let blank := if c == '\n' then '\n' else ' '
+    let mut keep := false
+    if skip > 0 then
+      skip := skip - 1
+      keep := skipKeep
+    else if inLine then
+      if c == '\n' then inLine := false
+    else if depth > 0 then
+      if c == '/' && next == some '-' then
+        depth := depth + 1
+        skip := 1
+        skipKeep := false
+      else if c == '-' && next == some '/' then
+        depth := depth - 1
+        skip := 1
+        skipKeep := false
+    else if rawHashes > 0 then
+      keep := true
+      if c == '"' then
+        let mut closing := true
+        for j in [0:rawHashes] do
+          if chars[k + 1 + j]? != some '#' then closing := false
+        if closing then
+          skip := rawHashes
+          skipKeep := true
+          rawHashes := 0
+    else if inString then
+      keep := true
+      if c == '\\' then
+        skip := 1
+        skipKeep := true
+      else if c == '"' then inString := false
+    else if c == '-' && next == some '-' then
+      inLine := true
+      skip := 1
+      skipKeep := false
+    else if c == '/' && next == some '-' then
+      depth := 1
+      skip := 1
+      skipKeep := false
+    else if c == 'r' && next == some '#'
+        && prev.all (fun p => !(p.isAlphanum || p == '_' || p == '\'')) then
+      let mut hashes := 0
+      while chars[k + 1 + hashes]? == some '#' do
+        hashes := hashes + 1
+      keep := true
+      if chars[k + 1 + hashes]? == some '"' then
+        rawHashes := hashes
+        skip := hashes + 1
+        skipKeep := true
+    else if c == '"' then
+      inString := true
+      keep := true
+    else if c == '\'' && next == some '\\' && chars[k + 3]? == some '\'' then
+      skip := 3
+      skipKeep := true
+      keep := true
+    else if c == '\'' && chars[k + 2]? == some '\'' then
+      skip := 2
+      skipKeep := true
+      keep := true
+    else
+      keep := true
+    out := out.push (if keep then c else blank)
+  return String.ofList out.toList
+
 /-- Whether the lakefile `lakefile` builds `module`: it is a root, or under a glob. -/
 def builds (lakefile module : String) : Bool :=
+  let lakefile := stripLeanComments lakefile
   let parts := module.splitOn "."
   let named := fun (name : String) => ["\"", "`"].any fun quote =>
     ((lakefile.splitOn (quote ++ name)).drop 1).any fun after =>
@@ -645,15 +728,80 @@ def packageOf (root : System.FilePath) (file : String) : IO (Option (String × S
         return some (text, (module.dropSuffix ".lean").toString)
   return none
 
-/-- The backquoted names a line gives as proved: those after each `proved:`, up to the next
-status word. -/
-def provedNames (line : String) : List String :=
-  let pieces := line.splitOn "proved:"
+private def claimStopTags : List String :=
+  ["proved:", "tested:", "checked:", "trusted:", "trusts:", "measured:", "limit:", "not proved"]
+
+private def startsWithAt (chars : Array Char) (idx : Nat) (s : String) : Bool := Id.run do
+  let target := s.toList.toArray
+  if idx + target.size > chars.size then return false
+  for h : j in [0:target.size] do
+    if chars[idx + j]! != target[j] then return false
+  return true
+
+/-- Backquoted theorem names after a `proved:` marker (with 0-based line offsets from the marker),
+scanning across continuation lines until a sentence-ending `.`, another status tag, a blank line,
+or a new Markdown bullet/heading. -/
+private def extractProvedAfter (after : String) : List (Nat × String) := Id.run do
+  let chars := after.toList.toArray
+  let mut names : Array (Nat × String) := #[]
+  let mut inTick := false
+  let mut cur : Array Char := #[]
+  let mut lineOff := 0
+  let mut tickLine := 0
+  let mut i := 0
+  let atStopTag (pos : Nat) : Bool :=
+    claimStopTags.any (startsWithAt chars pos)
+  let skipHSpace (pos : Nat) : Nat := Id.run do
+    let mut j := pos
+    while j < chars.size && (chars[j]! == ' ' || chars[j]! == '\t') do
+      j := j + 1
+    return j
+  if atStopTag (skipHSpace 0) then return []
+  while h : i < chars.size do
+    let c := chars[i]
+    if inTick then
+      if c == '`' then
+        names := names.push (tickLine, String.ofList cur.toList)
+        cur := #[]
+        inTick := false
+      else if c == '\n' then
+        break
+      else
+        cur := cur.push c
+      i := i + 1
+    else if c == '`' then
+      inTick := true
+      tickLine := lineOff
+      cur := #[]
+      i := i + 1
+    else if c == '.' then
+      let next := chars[i + 1]?
+      if next.isNone || next.any Char.isWhitespace then break
+      i := i + 1
+    else if c == '\n' then
+      lineOff := lineOff + 1
+      let nextPos := skipHSpace (i + 1)
+      if nextPos >= chars.size then break
+      let nc := chars[nextPos]!
+      if nc == '\n' || nc == '#' || atStopTag nextPos
+          || ((nc == '-' || nc == '*') && chars[nextPos + 1]? == some ' ') then
+        break
+      i := nextPos
+    else if c == ' ' || c == '\t' then
+      let nextPos := skipHSpace (i + 1)
+      if atStopTag nextPos then break
+      i := i + 1
+    else
+      i := i + 1
+  return names.toList
+
+/-- The backquoted names a claim gives as proved: those after each `proved:`, continuing across
+lines until the next status word, sentence end, blank line, or new bullet/heading. -/
+def provedNames (text : String) : List String :=
+  let pieces := text.splitOn "proved:"
   (pieces.zip (pieces.drop 1)).flatMap fun (before, after) =>
     if before.toList.getLast?.any Char.isAlpha || before.endsWith "not " then [] else
-    let cut := [" tested:", " checked:", " trusted:", " trusts:", " measured:"].foldl
-      (fun s marker => (s.splitOn marker).headD s) after
-    ((cut.splitOn "`").zipIdx.filter fun (_, k) => k % 2 == 1).map (·.1)
+    (extractProvedAfter after).map (·.2)
 
 /-- `proved` or `Proved`, then a backquoted name with no colon between: ``proved `X` ``,
 ``proved by `X` ``. -/
@@ -727,20 +875,32 @@ def checkClaims (root : System.FilePath) (files : Array System.FilePath) : IO (L
           s!"`{module}` is neither a root nor under a glob of its lakefile, so no build checks "
             ++ "its gates"⟩ :: findings
       | none => findings := ⟨relative, 1, "claims", "a gate in no package"⟩ :: findings
-  for (text, k) in (claims.splitOn "\n").zipIdx do
+  let claimLines := claims.splitOn "\n"
+  for (text, k) in claimLines.zipIdx do
     if provedWithoutColon text then
       findings := ⟨claimsDoc, k + 1, "claims", "write `proved:` before a theorem's name"⟩
         :: findings
-    if (text.splitOn "proved:").length > 1 then
-      let names := provedNames text
-      if names.isEmpty then
-        findings := ⟨claimsDoc, k + 1, "claims", "`proved:` names no theorem"⟩ :: findings
-      for name in names do
-        unless gated.contains name do
-          let message := match gated.find? (·.endsWith ("." ++ name)) with
-            | some full => s!"`{name}` is in no axiom gate (`{full}` is)"
-            | none => s!"`{name}` is in no axiom gate"
-          findings := ⟨claimsDoc, k + 1, "claims", message⟩ :: findings
+    let pieces := text.splitOn "proved:"
+    if pieces.length > 1 then
+      let rest := "\n".intercalate (claimLines.drop (k + 1))
+      let pairs := (pieces.zip (pieces.drop 1)).zipIdx
+      let lastIdx := pairs.length - 1
+      let mut anyValid := false
+      let mut entries : List (Nat × String) := []
+      for ((before, after), idx) in pairs do
+        if !(before.toList.getLast?.any Char.isAlpha || before.endsWith "not ") then
+          anyValid := true
+          let fullAfter := if idx == lastIdx && !rest.isEmpty then after ++ "\n" ++ rest else after
+          entries := entries ++ extractProvedAfter fullAfter
+      if anyValid then
+        if entries.isEmpty then
+          findings := ⟨claimsDoc, k + 1, "claims", "`proved:` names no theorem"⟩ :: findings
+        for (lineOff, name) in entries do
+          unless gated.contains name do
+            let message := match gated.find? (·.endsWith ("." ++ name)) with
+              | some full => s!"`{name}` is in no axiom gate (`{full}` is)"
+              | none => s!"`{name}` is in no axiom gate"
+            findings := ⟨claimsDoc, k + 1 + lineOff, "claims", message⟩ :: findings
     if let some headings := trustedHeadings then
       for ref in trustedRefs text do
         unless headings.contains ref do

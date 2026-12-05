@@ -154,9 +154,10 @@ def collationsDiff (schema : Schema) (rows : Array (Array Value)) : List String 
       else none
     | _ => none).eraseDups
 
-/-- Secondary and unique indexes of every table in the catalog (excluding the primary key). -/
+/-- Secondary and unique indexes of every table in the catalog (excluding primary keys, partial
+indexes, and expression indexes). -/
 def indexesQuery : String :=
-  "SELECT m.name, l.name, l.\"unique\", x.seqno, x.name FROM sqlite_schema AS m JOIN pragma_index_list(m.name) AS l JOIN pragma_index_info(l.name) AS x WHERE m.type = 'table' AND l.origin != 'pk' AND x.name IS NOT NULL ORDER BY m.name, l.name, x.seqno"
+  "SELECT m.name, l.name, l.\"unique\", l.partial, x.seqno, x.name FROM sqlite_schema AS m JOIN pragma_index_list(m.name) AS l JOIN pragma_index_info(l.name) AS x WHERE m.type = 'table' AND l.origin != 'pk' AND l.partial = 0 AND x.name IS NOT NULL AND NOT EXISTS (SELECT 1 FROM pragma_index_info(l.name) AS e WHERE e.name IS NULL) ORDER BY m.name, l.name, x.seqno"
 
 /-- One non-primary index read from SQLite's catalog. -/
 structure HeldIndex where
@@ -164,24 +165,25 @@ structure HeldIndex where
   name : String
   unique : Bool
   columns : List String
+  isPartial : Bool := false
   deriving DecidableEq, Repr
 
 /-- Group catalog index column rows into one `HeldIndex` per `(table, index)`. -/
 def readIndexes (rows : Array (Array Value)) : Option (List HeldIndex) := do
   let entries ← rows.toList.mapM fun row => match row.toList with
-    | [.text table, .text name, .int uniq, .int _, .text col] =>
-      some (table, name, uniq != 0, col)
+    | [.text table, .text name, .int uniq, .int part, .int _, .text col] =>
+      some (table, name, uniq != 0, part != 0, col)
     | _ => none
-  let rec group (acc : List HeldIndex) : List (String × String × Bool × String) → List HeldIndex
+  let rec group (acc : List HeldIndex) : List (String × String × Bool × Bool × String) → List HeldIndex
     | [] => acc.reverse
-    | (table, name, unique, col) :: rest =>
+    | (table, name, unique, part, col) :: rest =>
       match acc with
       | cur :: more =>
         if cur.table == table && cur.name == name then
           group ({ cur with columns := cur.columns ++ [col] } :: more) rest
         else
-          group ({ table, name, unique, columns := [col] } :: acc) rest
-      | [] => group [{ table, name, unique, columns := [col] }] rest
+          group ({ table, name, unique, columns := [col], isPartial := part } :: acc) rest
+      | [] => group [{ table, name, unique, columns := [col], isPartial := part }] rest
   return group [] entries
 
 /-- How the secondary and unique indexes `schema` declares differ from those the catalog holds. -/
@@ -191,11 +193,257 @@ def indexesDiff (schema : Schema) (held : List HeldIndex) : List String :=
     t.indexes.filterMap fun i =>
       let wantCols := i.columns.map fun n => (t.columns[n]?.map (·.name)).getD ""
       let matched := ours.any fun h =>
-        h.columns == wantCols && (!i.unique || h.unique)
+        !h.isPartial && h.columns == wantCols && (!i.unique || h.unique)
       if matched then none
       else
         let kind := if i.unique then "unique index" else "index"
         some s!"{kind} missing: {t.name}.{i.name} ({", ".intercalate wantCols})"
+
+/-- Each table's `WITHOUT ROWID` and `STRICT` flags together with its `CREATE TABLE` SQL. -/
+def tableDefsQuery : String :=
+  "SELECT l.name, l.wr, l.strict, m.sql FROM pragma_table_list AS l JOIN sqlite_schema AS m ON m.type = 'table' AND m.name = l.name WHERE l.schema = 'main' AND l.type = 'table' ORDER BY l.name"
+
+/-- Table-level metadata read from `pragma_table_list` and `sqlite_schema`. -/
+structure HeldTable where
+  table : String
+  withoutRowid : Bool
+  strict : Bool
+  sql : String
+  deriving DecidableEq, Repr
+
+def readTables (rows : Array (Array Value)) : Option (List HeldTable) :=
+  rows.toList.mapM fun row => match row.toList with
+    | [.text table, .int wr, .int strict, .text sql] =>
+      some { table, withoutRowid := wr != 0, strict := strict != 0, sql }
+    | _ => none
+
+inductive SqlTok where
+  | ident (raw : String) (quoted : Bool)
+  | lparen
+  | rparen
+  | comma
+  | other (raw : String)
+  deriving DecidableEq, Repr, Inhabited
+
+/-- Tokenize a SQLite `CREATE TABLE` DDL string, skipping comments and opaque string literals. -/
+def tokenizeSql (sql : String) : List SqlTok := Id.run do
+  let cs := sql.toList.toArray
+  let mut toks : Array SqlTok := #[]
+  let mut i := 0
+  while i < cs.size do
+    let c := cs[i]!
+    if c.isWhitespace then
+      i := i + 1
+    else if c == '-' && cs[i + 1]? == some '-' then
+      i := i + 2
+      while i < cs.size && cs[i]! != '\n' do i := i + 1
+    else if c == '/' && cs[i + 1]? == some '*' then
+      i := i + 2
+      while i + 1 < cs.size && !(cs[i]! == '*' && cs[i + 1]! == '/') do i := i + 1
+      i := i + 2
+    else if c == '\'' then
+      i := i + 1
+      while i < cs.size do
+        if cs[i]! == '\'' then
+          if cs[i + 1]? == some '\'' then i := i + 2
+          else i := i + 1; break
+        else i := i + 1
+      toks := toks.push (.other "''")
+    else if c == '"' || c == '`' then
+      let q := c
+      i := i + 1
+      let mut buf : Array Char := #[]
+      while i < cs.size do
+        if cs[i]! == q then
+          if cs[i + 1]? == some q then
+            buf := buf.push q
+            i := i + 2
+          else
+            i := i + 1
+            break
+        else
+          buf := buf.push cs[i]!
+          i := i + 1
+      toks := toks.push (.ident (String.ofList buf.toList) true)
+    else if c == '[' then
+      i := i + 1
+      let mut buf : Array Char := #[]
+      while i < cs.size && cs[i]! != ']' do
+        buf := buf.push cs[i]!
+        i := i + 1
+      if i < cs.size then i := i + 1
+      toks := toks.push (.ident (String.ofList buf.toList) true)
+    else if c == '(' then
+      toks := toks.push .lparen
+      i := i + 1
+    else if c == ')' then
+      toks := toks.push .rparen
+      i := i + 1
+    else if c == ',' then
+      toks := toks.push .comma
+      i := i + 1
+    else if c.isAlphanum || c == '_' || c == '$' then
+      let start := i
+      while i < cs.size && (cs[i]!.isAlphanum || cs[i]! == '_' || cs[i]! == '$') do
+        i := i + 1
+      toks := toks.push (.ident (String.ofList (cs.extract start i).toList) false)
+    else
+      toks := toks.push (.other (String.singleton c))
+      i := i + 1
+  return toks.toList
+
+/-- Top-level comma-separated items inside the outer `(...)` of a `CREATE TABLE` DDL statement. -/
+def tableItems (sql : String) : List (List SqlTok) := Id.run do
+  let toks := (tokenizeSql sql).dropWhile (· != .lparen)
+  let body := match toks with | .lparen :: rest => rest | _ => []
+  let mut items : Array (List SqlTok) := #[]
+  let mut cur : Array SqlTok := #[]
+  let mut depth : Nat := 0
+  for tok in body do
+    match tok with
+    | .lparen =>
+      depth := depth + 1
+      cur := cur.push tok
+    | .rparen =>
+      if depth == 0 then
+        items := items.push cur.toList
+        cur := #[]
+        break
+      else
+        depth := depth - 1
+        cur := cur.push tok
+    | .comma =>
+      if depth == 0 then
+        items := items.push cur.toList
+        cur := #[]
+      else
+        cur := cur.push tok
+    | _ => cur := cur.push tok
+  return items.toList
+
+def isTableConstraintHead : SqlTok → Bool
+  | .ident w false => ["CONSTRAINT", "PRIMARY", "UNIQUE", "CHECK", "FOREIGN"].contains w.toUpper
+  | _ => false
+
+/-- Strip matched outer parentheses from a token sequence. -/
+def unwrapSqlParens (toks : List SqlTok) : List SqlTok := Id.run do
+  let mut cur := toks.toArray
+  while cur.size ≥ 2 && cur[0]! == .lparen && cur[cur.size - 1]! == .rparen do
+    let mut depth : Nat := 0
+    let mut wrapsAll := true
+    for h : i in [0:cur.size] do
+      match cur[i] with
+      | .lparen => depth := depth + 1
+      | .rparen => depth := depth - 1
+      | _ => pure ()
+      if depth == 0 && i + 1 < cur.size then
+        wrapsAll := false
+        break
+    if wrapsAll && depth == 0 then
+      cur := cur.extract 1 (cur.size - 1)
+    else
+      break
+  return cur.toList
+
+/-- Whether `expr` is a boolean `CHECK` predicate restricting `col` to `0` or `1`. -/
+def isBoolCheckExpr (col : String) (expr : List SqlTok) : Bool :=
+  let sameCol : SqlTok → Bool
+    | .ident n _ => n.toLower == col.toLower
+    | _ => false
+  let isKw (kw : String) : SqlTok → Bool
+    | .ident n false => n.toUpper == kw
+    | _ => false
+  let isBit (v : String) : SqlTok → Bool
+    | .ident n false => n == v
+    | _ => false
+  match unwrapSqlParens expr with
+  | [c, kwIn, .lparen, v1, .comma, v2, .rparen] =>
+    sameCol c && isKw "IN" kwIn && ((isBit "0" v1 && isBit "1" v2) || (isBit "1" v1 && isBit "0" v2))
+  | [c1, .other "=", v1, kwOr, c2, .other "=", v2] =>
+    sameCol c1 && sameCol c2 && isKw "OR" kwOr
+      && ((isBit "0" v1 && isBit "1" v2) || (isBit "1" v1 && isBit "0" v2))
+  | _ => false
+
+/-- Whether the `CREATE TABLE` SQL contains a `CHECK` constraint restricting `col` to `0` or `1`. -/
+def hasBoolCheck (sql col : String) : Bool :=
+  (tableItems sql).any fun item => Id.run do
+    let arr := item.toArray
+    let mut i := 0
+    while i + 1 < arr.size do
+      match arr[i]!, arr[i + 1]! with
+      | .ident kw false, .lparen =>
+        if kw.toUpper == "CHECK" then
+          let mut j := i + 2
+          let mut depth := 1
+          let mut inner : Array SqlTok := #[]
+          while j < arr.size && depth > 0 do
+            match arr[j]! with
+            | .lparen => depth := depth + 1; inner := inner.push .lparen
+            | .rparen =>
+              depth := depth - 1
+              if depth > 0 then inner := inner.push .rparen
+            | t => inner := inner.push t
+            j := j + 1
+          if depth == 0 && isBoolCheckExpr col inner.toList then return true
+          i := j
+        else i := i + 1
+      | _, _ => i := i + 1
+    return false
+
+/-- If column `col` in `sql` declares a collation other than `BINARY`, return that collation name. -/
+def nonBinaryCollation (sql col : String) : Option String :=
+  match (tableItems sql).find? fun item =>
+      match item with
+      | first :: _ =>
+        !isTableConstraintHead first &&
+          match first with
+          | .ident n _ => n.toLower == col.toLower
+          | _ => false
+      | [] => false with
+  | none => none
+  | some (_ :: rest) => Id.run do
+    let arr := rest.toArray
+    let mut depth : Nat := 0
+    let mut lastColl : Option String := none
+    let mut i := 0
+    while i < arr.size do
+      match arr[i]! with
+      | .lparen => depth := depth + 1; i := i + 1
+      | .rparen => depth := depth - 1; i := i + 1
+      | .ident kw false =>
+        if depth == 0 && kw.toUpper == "COLLATE" then
+          match arr[i + 1]? with
+          | some (.ident collName _) =>
+            lastColl := some collName
+            i := i + 2
+          | _ => i := i + 1
+        else i := i + 1
+      | _ => i := i + 1
+    match lastColl with
+    | some coll => if coll.toUpper != "BINARY" then some coll else none
+    | none => none
+  | some [] => none
+
+/-- Verify table options (`STRICT`, `WITHOUT ROWID`), boolean `CHECK` constraints, and `TEXT`
+column collations (including non-indexed columns) against `schema`. -/
+def tableDefsDiff (schema : Schema) (held : List HeldTable) : List String :=
+  schema.flatMap fun t =>
+    match held.find? (·.table == t.name) with
+    | none => []
+    | some h =>
+      let optDiffs :=
+        (if h.strict then [] else [s!"table {t.name} is not STRICT"])
+          ++ (if h.withoutRowid then [] else [s!"table {t.name} is not WITHOUT ROWID"])
+      let boolDiffs := t.columns.filterMap fun c =>
+        if c.ty == .bool && !hasBoolCheck h.sql c.name then
+          some s!"boolean column {t.name}.{c.name} lacks CHECK ({c.name} IN (0, 1))"
+        else none
+      let textDiffs := t.columns.filterMap fun c =>
+        if c.ty == .text then
+          (nonBinaryCollation h.sql c.name).map fun coll =>
+            s!"column {t.name}.{c.name} is compared by the collation {coll}, not BINARY"
+        else none
+      optDiffs ++ boolDiffs ++ textDiffs
 
 /-- What a connection to a file is set to before its first call, and the answer each must give:
 write-ahead logging, so that a reader waits for no writer, and every commit on the disk before

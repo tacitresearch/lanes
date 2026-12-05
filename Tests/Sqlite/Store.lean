@@ -74,6 +74,34 @@ def tables : IO (List (String × Bool)) := do
   let nocase ← Sqlite.Database.open (← tempFile "nocase.db")
     [("0001_counts.sql", (migration counts).replace "COLLATE BINARY" "COLLATE NOCASE")]
   let refusedCollation ← started nocase program
+  let noStrict ← Sqlite.Database.open (← tempFile "nostrict.db")
+    [("0001_counts.sql", (migration counts).replace "STRICT, WITHOUT ROWID" "WITHOUT ROWID")]
+  let refusedStrict ← started noStrict program
+  let noWr ← Sqlite.Database.open (← tempFile "nowr.db")
+    [("0001_counts.sql", (migration counts).replace "STRICT, WITHOUT ROWID" "STRICT")]
+  let refusedWr ← started noWr program
+  let tagged : Table :=
+    { name := "tagged", key := 1,
+      columns := [{ name := "id", ty := .int }, { name := "tag", ty := .text }, { name := "ok", ty := .bool }],
+      indexes := [{ name := "by_tag", columns := [1], unique := true }] }
+  let taggedProg : Program Unit Unit := { schema := [tagged], handler := { txn := fun _ => pure () } }
+  let partialDb ← Sqlite.Database.open (← tempFile "partial.db")
+    [("0001_tagged.sql",
+      (Sqlite.Sql.create tagged).headD "" ++ ";\n"
+        ++ "CREATE UNIQUE INDEX \"tagged_by_tag\" ON \"tagged\" (\"tag\") WHERE \"id\" > 0;\n")]
+  let refusedPartial ← started partialDb taggedProg
+  let noBoolCheckDb ← Sqlite.Database.open (← tempFile "nobool.db")
+    [("0001_tagged.sql",
+      (migration tagged).replace " CHECK (\"ok\" IN (0, 1))" "")]
+  let refusedBoolCheck ← started noBoolCheckDb taggedProg
+  let unindexedNocase : Table :=
+    { name := "notes_nc", key := 1,
+      columns := [{ name := "id", ty := .int }, { name := "note", ty := .text }] }
+  let unindexedProg : Program Unit Unit :=
+    { schema := [unindexedNocase], handler := { txn := fun _ => pure () } }
+  let unindexedDb ← Sqlite.Database.open (← tempFile "unindexed_nc.db")
+    [("0001_notes.sql", (migration unindexedNocase).replace "COLLATE BINARY" "COLLATE NOCASE")]
+  let refusedUnindexedNocase ← started unindexedDb unindexedProg
   let pragmas ← (migrated.onConnection fun s => do
     let mode ← s.exec (.statement { sql := "PRAGMA journal_mode" })
     let sync ← s.exec (.statement { sql := "PRAGMA synchronous" })
@@ -99,6 +127,12 @@ def tables : IO (List (String × Bool)) := do
     ("sqlite store: a table held with a column of another nullability is refused", refused refusedNull),
     ("sqlite store: a key compared by another collation than BINARY is refused",
       problemsOf refusedCollation == ["column counts.name is compared by the collation NOCASE, not BINARY"]),
+    ("sqlite store: tables without STRICT, without WITHOUT ROWID, with partial unique index, without bool CHECK, or with non-indexed NOCASE TEXT are refused",
+      problemsOf refusedStrict == ["table counts is not STRICT"]
+        && problemsOf refusedWr == ["table counts is not WITHOUT ROWID"]
+        && problemsOf refusedPartial == ["unique index missing: tagged.by_tag (tag)"]
+        && problemsOf refusedBoolCheck == ["boolean column tagged.ok lacks CHECK (ok IN (0, 1))"]
+        && problemsOf refusedUnindexedNocase == ["column notes_nc.note is compared by the collation NOCASE, not BINARY"]),
     ("sqlite store: a file is in write-ahead logging, every commit on the disk before it is answered",
       match pragmas with
       | some (.rows mode, .rows sync) => mode == #[#[.text "wal"]] && sync == #[#[.int 2]]

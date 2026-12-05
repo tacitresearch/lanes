@@ -276,8 +276,15 @@ def checkTables (s : Session) (schema : Schema) : IO (List String) := do
         | .rows idxRows =>
           match Store.readIndexes idxRows with
           | some idxs =>
-            return Store.tablesDiff schema held ++ Store.collationsDiff schema colls
-              ++ Store.indexesDiff schema idxs
+            match ← s.exec (.statement { sql := Store.tableDefsQuery }) with
+            | .rows defRows =>
+              match Store.readTables defRows with
+              | some defs =>
+                return Store.tablesDiff schema held
+                  ++ (Store.collationsDiff schema colls ++ Store.tableDefsDiff schema defs).eraseDups
+                  ++ Store.indexesDiff schema idxs
+              | none => return ["the catalog's table definitions: an answer not of its shape"]
+            | .error message _ => return [s!"the catalog's table definitions: {message}"]
           | none => return ["the catalog's indexes: an answer not of its shape"]
         | .error message _ => return [s!"the catalog's indexes: {message}"]
       | .error message _ => return [s!"the catalog's collations: {message}"]
