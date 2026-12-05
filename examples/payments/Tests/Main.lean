@@ -236,6 +236,44 @@ def checked (f : Faults) : List Lanes.Testing.Result :=
     .ofBool .check s!"payments, {f.name}: each of {f.fires} fired"
       (f.fires.all fun kind => (report.coverage.lookup kind).any (· > 0)) "" ]
 
+def dstFaults : Faults :=
+  { name := "two orders with crashes, restarts, network faults, store losses, and all Stripe answers"
+    env := { link := fun _ _ => Link.network, mayCrash := fun _ => true, mayRestart := true }
+    maxCrashes := 2, maxRestarts := 2, storeFails := true
+    refusals := everyRefusal, statuses := [.succeeded, .requiresPaymentMethod], fires := [] }
+
+def dstCheck (runs : Nat := 120) :=
+  let ticks : List Int64 := [0, 100, 200, 300, 400, 500, 600, 700, 800, 900]
+  let placed := [.place "k0" 0 5, .place "k1" 1 7]
+  let world := theWorld ticks placed
+  let stepSamples (d : D) :=
+    let f := { dstFaults with storeFails := d.1.1.ticks.length > 3 }
+    samples f d
+  let bothPaid (w : W) : Bool :=
+    w.driver.1.1.2.worlds.any fun world =>
+      let os := ordersOf world.db
+      os.any (fun o => o.id == 0 && o.status == Status.paid)
+        && os.any (fun o => o.id == 1 && o.status == Status.paid)
+  Check.dstSystem (worker config)
+    { env := dstFaults.env
+      driver := owing false (world.driver stepSamples)
+      maxCrashes := dstFaults.maxCrashes, maxRestarts := dstFaults.maxRestarts }
+    [ .always "no order is charged twice" fun w =>
+        chargesFor w.driver.1.2 0 ≤ 1 && chargesFor w.driver.1.2 1 ≤ 1,
+      .always "an order paid has a payment that succeeded" paidSucceeded,
+      .always "an order paid in every database the store may hold stays so" fun w =>
+        !w.driver.2.paid || surelyPaid w.driver.1,
+      .sometimes "both orders are paid in one run" bothPaid,
+      .sometimes "a crash occurs" fun w => w.crashes > 0,
+      .sometimes "a restart occurs" fun w => w.restarts > 0,
+      .sometimes "a call to the store is not answered, and may still take effect" fun w =>
+        w.driver.1.1.2.worlds.any (!·.lost.isEmpty) ]
+    { runs, maxSteps := 180, firstSeed := 0, swarm := true }
+
+def dstChecked (runs : Nat := 120) : Lanes.Testing.Result :=
+  let r := dstCheck runs
+  .ofBool .check s!"payments (DST): {dstFaults.name}" r.ok (if r.ok then "" else r.renderSystem)
+
 /-! ## Over HTTP, on a database in memory -/
 
 open Lanes.Http Shop.Testing.Stripe
@@ -523,8 +561,8 @@ def searches : List Find.Search :=
 
 def main (args : List String) : IO UInt32 := do
   if let some find := Find.command args searches then return ← find
-  if args.contains "--large" then Lanes.Testing.report args (large.flatMap checked)
-  else Lanes.Testing.report args (small.flatMap checked ++ searches.map (·.result)
+  if args.contains "--large" then Lanes.Testing.report args (large.flatMap checked ++ [dstChecked 500])
+  else Lanes.Testing.report args (small.flatMap checked ++ [dstChecked 120] ++ searches.map (·.result)
     ++ [← Lanes.Testing.build "the proofs and their axiom gate" ["Proofs.Axioms"]]
     ++ Lanes.Testing.Result.tests (webTests
       ++ [("payments: the migrations make the declared tables", migrationsDeclared)] ++ (← live)))

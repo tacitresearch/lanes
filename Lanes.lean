@@ -1,6 +1,7 @@
 module
 
 public import Lanes.Check.Complete
+public import Lanes.Check.Dst
 public import Lanes.Check.EquivDecide
 public import Lanes.Check.Fingerprint
 public import Lanes.Check.FuzzModel

@@ -65,9 +65,14 @@ def main (args : List String) : IO UInt32 := do
         check lost lostClaims (losses := true) (restarts := 1)) ]
   let checks := results.map fun (name, r) =>
     Testing.Result.check s!"rookery beside the store's model: {name}" r r.renderSystem
+  let dst := dstCheck 120
+  let dstResult := Testing.Result.ofBool .check
+    "rookery (DST): combined social, bot retries, network faults, lost answers, and restarts"
+    dst.ok (if dst.ok then "" else dst.renderSystem)
   unless json do
     for (name, r) in results do IO.println s!"== {name}\n{r.renderSystem}"
-  Testing.report args (checks ++ searches.map (·.result)
+    IO.println s!"== combined (DST)\n{dst.renderSystem}"
+  Testing.report args (checks ++ [dstResult] ++ searches.map (·.result)
     ++ [← Testing.build "the proofs and their axiom gate" ["Proofs.Axioms"]]
     ++ Testing.Result.tests RouterTests.tests ++ Testing.Result.tests (← live))
 

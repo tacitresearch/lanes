@@ -158,3 +158,16 @@ import Lanes.Semantics
 
 /-- info: 'Lanes.Check.fuzzModel_reached_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Check.fuzzModel_reached_sound
+
+-- Lanes.Check.DstSound
+/-- info: 'Lanes.Check.shrinkTrace_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Check.shrinkTrace_sound
+
+/-- info: 'Lanes.Check.dst_failure_valid' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Check.dst_failure_valid
+
+/-- info: 'Lanes.Check.dst_reached_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Check.dst_reached_sound
+
+/-- info: 'Lanes.Check.dstSystem_failure_valid' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Check.dstSystem_failure_valid

@@ -243,5 +243,31 @@ def staleClaims : List (Check.Property W) :=
     .sometimes "a log-in checked against the hash stored is let in" fun w =>
       replyOf w 4 == some (.loggedIn 4 0) ]
 
+/-- Combined multi-user, bot-retry, delete, and cross-account script exercised under network
+faults, lost store answers, and restarts via `Check.dstSystem`. -/
+def combined : Script :=
+  [ (1, signUp ann, []), (2, signUp bob true, [1]), (3, logIn ann, [2]), (4, logIn bob, [3]),
+    (5, at0 (.newToken bob 4), [4]), (6, web bob 4 (.follow ann), [5]),
+    (7, web ann 3 (.post hi), [6]), (8, web ann 3 (.post yo), [7]),
+    (9, web ann 3 (.delete 7), [8]), (10, web bob 4 (.delete 8), [8]),
+    (11, api bob 1 (.post hi), [5]), (12, api bob 1 (.post hi), [5]),
+    (13, api bob 2 (.post yo), [11, 12]) ]
+
+def combinedClaims : List (Check.Property W) :=
+  [ .always "a member cannot delete another's post" fun w => replyOf w 10 != some .deleted,
+    .always "a bot change sent twice with one seq is acted on once" fun w =>
+      everyDb w fun db => ((rowsOf posts db).filter fun p => p.author == bob.val && p.body == "hi").length ≤ 1,
+    .sometimes "an answer is lost" fun w => w.driver.2.worlds.any (!·.lost.isEmpty),
+    .sometimes "the process restarts" fun w => w.restarts > 0,
+    .sometimes "a post is deleted" fun w => replyOf w 9 == some .deleted,
+    .sometimes "a bot API key is replaced by a later seq" fun w => someDb w replaced ]
+
+def dstCheck (runs : Nat := 120) :=
+  Check.dstSystem (Relay.system Ask Response)
+    { env := { link := fun _ _ => Link.network, mayRestart := true }
+      driver := (world combined).driver (samples true)
+      maxRestarts := 2 }
+    (always ++ combinedClaims)
+    { runs, maxSteps := 160, firstSeed := 0, swarm := true }
 
 end Rookery.Check
