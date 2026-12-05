@@ -169,7 +169,7 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - A multipart upload reaches its end within `Flow.bound` answers, whatever they are, so `S3.upload`'s loop is never cut short. proved: `Lanes.S3.Multipart.Flow.reaches_bound`
 - In every run the model allows where no Complete was sent, or each one sent was refused for good (the model's `rejected`), every object read was there before the run. proved: `Lanes.Multipart.read_unsent`, `Lanes.Multipart.read_rejected`
 - After a multipart upload reported failed, every object read was there before it, with the flow's code beside the model, where a Complete sent before an abort may take effect at any time, its abort answered or not, and S3's refusal for good of a Complete is read as `rejected`. tested: `Tests/Multipart.lean`, `oracles/moto/s3-multipart.jsonl`
-- That a multipart upload reported failed made nothing, joining the flow's theorems to the model's (issue #616). not proved
+- A multipart upload reported failed made nothing, joining the flow's theorems to the model's: every object read in a model run whose calls and Complete replies match the flow's was there before it. proved: `Lanes.S3.Multipart.Flow.failed_makes_nothing`
 - The reader of the XML S3 writes refuses a document type and every entity it does not know, as Go's `encoding/xml` reads. tested: `Tests/Oracle/Xml.lean`
 - A get answered `404` is no such key only with S3's `NoSuchKey` or no code; `NoSuchBucket` and every other code is a refusal. tested: `Tests/S3.lean`
 - limit: A `HEAD` answered `404` is no such key, a bucket that is gone included: its answer has no body to say which.
