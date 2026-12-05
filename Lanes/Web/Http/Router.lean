@@ -4,8 +4,10 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
+public import Lanes.Db.Footprint
 public import Lanes.Db.Memory
 public import Lanes.Db.Program
+public import Lanes.Lib.RateLimit.Table
 public import Lanes.Web.Auth.Token
 public import Lanes.Web.Html.Basic
 public import Lanes.Web.Html.Htmx
@@ -14,9 +16,11 @@ public import Lanes.Web.Http.Cors
 public import Lanes.Web.Http.Flash
 public import Lanes.Web.Http.Gate
 public import Lanes.Web.Http.LiveWire
+public import Lanes.Web.Http.Negotiate
 public import Lanes.Web.Http.Ops
 public import Lanes.Web.Http.Route
 public import Lanes.Web.Http.Static
+public import Lanes.Web.Http.TrustedProxy
 
 /-!
 Route-centric typed web layer (issue #698): pure request context (`Ctx`), capability-typed
@@ -356,6 +360,9 @@ structure Endpoint (U Q A : Type) where
   /-- Whether this endpoint may return `.liveQuery`, allowing the runtime to skip live dispatch on
   non-live routes without re-evaluating `router.decide`. -/
   isLive : Bool := false
+  /-- If `segs` matches this endpoint's path regardless of HTTP method, return its method (used
+  for `405 Method Not Allowed` + `Allow`). -/
+  allowedMethod? : List String → Option Method := fun _ => none
   /-- Match `request` and return a handler receiving the verified `Ctx` and (when authenticated)
   the `AuthenticatedAs U` capability. -/
   match? : Request → Option (Ctx U → Option (AuthenticatedAs U) → Action Q A)
@@ -366,6 +373,7 @@ namespace Endpoint
 def pure {α U Q A : Type} (route : Route α) (handle : α → Ctx U → Response)
     (policy : RoutePolicy := {}) : Endpoint U Q A where
   policy
+  allowedMethod? segs := if (route.matchPath? segs).isSome then some route.method else none
   match? req := (route.match? req).map fun a ctx _ => .respond (handle a ctx)
 
 /-- Authenticated pure route: `handle` receives `AuthenticatedAs U`. -/
@@ -373,6 +381,7 @@ def pureAuth {α U Q A : Type} (route : Route α)
     (handle : α → Ctx U → AuthenticatedAs U → Response)
     (policy : RoutePolicy := {}) : Endpoint U Q A where
   policy := { policy with auth := .required }
+  allowedMethod? segs := if (route.matchPath? segs).isSome then some route.method else none
   match? req := (route.match? req).map fun a ctx auth =>
     match auth with
     | some me => .respond (handle a ctx me)
@@ -383,6 +392,7 @@ def query {α U Q A : Type} (route : Route α)
     (handle : α → Ctx U → Except Response (Q × (A → Response)))
     (policy : RoutePolicy := {}) : Endpoint U Q A where
   policy
+  allowedMethod? segs := if (route.matchPath? segs).isSome then some route.method else none
   match? req := (route.match? req).map fun a ctx _ =>
     match handle a ctx with
     | .error resp => .respond resp
@@ -393,6 +403,7 @@ def queryRaw {α U Q A : Type} (route : Route α)
     (handle : α → Ctx U → Except Response (Q × (Db.Result A → Response)))
     (policy : RoutePolicy := {}) : Endpoint U Q A where
   policy
+  allowedMethod? segs := if (route.matchPath? segs).isSome then some route.method else none
   match? req := (route.match? req).map fun a ctx _ =>
     match handle a ctx with
     | .error resp => .respond resp
@@ -403,6 +414,7 @@ def queryAuth {α U Q A : Type} (route : Route α)
     (handle : α → Ctx U → AuthenticatedAs U → Except Response (Q × (A → Response)))
     (policy : RoutePolicy := {}) : Endpoint U Q A where
   policy := { policy with auth := .required }
+  allowedMethod? segs := if (route.matchPath? segs).isSome then some route.method else none
   match? req := (route.match? req).map fun a ctx auth =>
     match auth with
     | none => .respond (Response.text "unauthorized\n" 401)
@@ -420,6 +432,7 @@ def liveQuery {α U Q A : Type} (route : Route α)
     (policy : RoutePolicy := {}) (watchRoute : Option (α → String) := none) : Endpoint U Q A where
   policy
   isLive := true
+  allowedMethod? segs := if (route.matchPath? segs).isSome then some route.method else none
   match? req := (route.match? req).map fun a ctx _ =>
     match handle a ctx with
     | .error resp => .respond resp
@@ -434,6 +447,7 @@ def liveQueryAuth {α U Q A : Type} (route : Route α)
     (policy : RoutePolicy := {}) (watchRoute : Option (α → String) := none) : Endpoint U Q A where
   policy := { policy with auth := .required }
   isLive := true
+  allowedMethod? segs := if (route.matchPath? segs).isSome then some route.method else none
   match? req := (route.match? req).map fun a ctx auth =>
     match auth with
     | none => .respond (Response.text "unauthorized\n" 401)
@@ -449,6 +463,7 @@ def txn {α U Q A : Type} (route : Route α)
     (handle : α → Ctx U → Except Response (Q × (A → Response)))
     (policy : RoutePolicy := {}) : Endpoint U Q A where
   policy
+  allowedMethod? segs := if (route.matchPath? segs).isSome then some route.method else none
   match? req := (route.match? req).map fun a ctx _ =>
     match handle a ctx with
     | .error resp => .respond resp
@@ -459,6 +474,7 @@ def txnRaw {α U Q A : Type} (route : Route α)
     (handle : α → Ctx U → Except Response (Q × (Db.Result A → Response)))
     (policy : RoutePolicy := {}) : Endpoint U Q A where
   policy
+  allowedMethod? segs := if (route.matchPath? segs).isSome then some route.method else none
   match? req := (route.match? req).map fun a ctx _ =>
     match handle a ctx with
     | .error resp => .respond resp
@@ -469,6 +485,7 @@ def txnAuth {α U Q A : Type} (route : Route α)
     (handle : α → Ctx U → AuthenticatedAs U → Except Response (Q × (A → Response)))
     (policy : RoutePolicy := {}) : Endpoint U Q A where
   policy := { policy with auth := .required }
+  allowedMethod? segs := if (route.matchPath? segs).isSome then some route.method else none
   match? req := (route.match? req).map fun a ctx auth =>
     match auth with
     | none => .respond (Response.text "unauthorized\n" 401)
@@ -482,6 +499,7 @@ def txnAuthRaw {α U Q A : Type} (route : Route α)
     (handle : α → Ctx U → AuthenticatedAs U → Except Response (Q × (Db.Result A → Response)))
     (policy : RoutePolicy := {}) : Endpoint U Q A where
   policy := { policy with auth := .required }
+  allowedMethod? segs := if (route.matchPath? segs).isSome then some route.method else none
   match? req := (route.match? req).map fun a ctx auth =>
     match auth with
     | none => .respond (Response.text "unauthorized\n" 401)
@@ -503,11 +521,13 @@ def stripPrefix : List String → List String → Option (List String)
   | _ :: _, [] => none
 
 /-- Require `segs` at the start of `request.path` before matching `ep` against the remaining
-segments. Preserves `policy`, `bypassContext`, `isLive`, and the full `Ctx` passed to `ep`. -/
+segments. Preserves `policy`, `bypassContext`, `isLive`, `allowedMethod?`, and the full `Ctx`
+passed to `ep`. -/
 def prefixPath {U Q A : Type} (segs : List String) (ep : Endpoint U Q A) : Endpoint U Q A where
   policy := ep.policy
   bypassContext := ep.bypassContext
   isLive := ep.isLive
+  allowedMethod? path := (stripPrefix segs path).bind ep.allowedMethod?
   match? req := (stripPrefix segs req.path).bind fun rest => ep.match? { req with path := rest }
 
 /-- Require one fixed leading path segment `seg` before matching `ep`. -/
@@ -515,12 +535,13 @@ def pre {U Q A : Type} (seg : String) (ep : Endpoint U Q A) : Endpoint U Q A :=
   ep.prefixPath [seg]
 
 /-- Lift an endpoint across store types `(Q₁, A₁) → (Q₂, A₂)`, preserving `policy`,
-`bypassContext`, and `isLive`. -/
+`bypassContext`, `isLive`, and `allowedMethod?`. -/
 def map {U Q₁ A₁ Q₂ A₂ : Type} (toQ : Q₁ → Q₂) (fromA : A₂ → Option A₁)
     (ep : Endpoint U Q₁ A₁) : Endpoint U Q₂ A₂ where
   policy := ep.policy
   bypassContext := ep.bypassContext
   isLive := ep.isLive
+  allowedMethod? := ep.allowedMethod?
   match? req := (ep.match? req).map fun fn ctx auth => (fn ctx auth).map toQ fromA
 
 /-- Embed an endpoint into the left branch of a composed store (`Handler.sum` / `Program.combine`). -/
@@ -533,13 +554,50 @@ def mapRight {U Q₁ A₁ Q₂ A₂ : Type} (ep : Endpoint U Q₂ A₂) : Endpoi
 
 end Endpoint
 
+/-- Pure per-router or per-sub-router rate-limit policy wired to `Lanes.RateLimit.Table`. -/
+structure RateLimitPolicy where
+  config : RateLimit.Table.Config
+  /-- Key extractor over resolved `ClientInfo` and `Request`. Returning `none` exempts the request. -/
+  keyOf : ClientInfo → Request → Option String := fun client _ => client.clientIp.map Ip.print
+  /-- Token cost per request. -/
+  cost : Nat := 1
+  /-- Response when the bucket refuses the request (`429 Too Many Requests`). -/
+  onLimited : Request → Response := fun req =>
+    formatError req 429 "too many requests" [("retry-after", "1")]
+
+/-- Evaluate `rl` against `tab` at `req.arrived_ms`, resolving client IP via `proxy`. Returns
+`some resp` (`429`) when refused and `none` when allowed, along with the updated table. -/
+def RateLimitPolicy.check (rl : RateLimitPolicy) (proxy : TrustedProxyConfig)
+    (tab : RateLimit.Table String) (req : Request) : Option Response × RateLimit.Table String :=
+  let client := req.resolveClient proxy
+  match rl.keyOf client req with
+  | none => (none, tab)
+  | some key =>
+    let (ok, tab') := RateLimit.Table.allow rl.config tab key req.arrived_ms rl.cost
+    if ok then (none, tab') else (some (rl.onLimited req), tab')
+
+/-- Default `405 Method Not Allowed` response with `Allow` header and `Accept` negotiation. -/
+def defaultMethodNotAllowed (allowed : List Method) (req : Request) : Response :=
+  let allow := ", ".intercalate (allowed.map Method.wireName)
+  formatError req 405 "method not allowed" [("allow", allow)]
+
+/-- Deduplicate a list of methods preserving first-seen order. -/
+def dedupMethods (ms : List Method) : List Method :=
+  ms.foldl (init := []) fun acc m => if acc.contains m then acc else acc ++ [m]
+
 /-- A complete typed web router over authentication user `U` and store calls `Q → A`. -/
 structure Router (U Q A : Type) where
   auth : AuthScheme U := {}
   endpoints : List (Endpoint U Q A)
-  notFound : Request → Response := fun _ => Response.text "not found\n" 404
+  notFound : Request → Response := fun req => formatError req 404 "not found"
+  /-- Response when the path matches at least one endpoint with another HTTP method (`405`). -/
+  onMethodNotAllowed : List Method → Request → Response := defaultMethodNotAllowed
   /-- Optional CORS policy applied to preflight requests and all responses. -/
   cors : Option Cors.Config := none
+  /-- Trusted reverse-proxy CIDRs used when resolving client IPs (e.g. for rate limiting). -/
+  proxy : TrustedProxyConfig := {}
+  /-- Optional rate-limit policy wired to `RateLimit.Table`. -/
+  rateLimit : Option RateLimitPolicy := none
 
 namespace Router
 
@@ -553,6 +611,24 @@ def mount {U Q A : Type} (router : Router U Q A) (segs : List String)
     (eps : List (Endpoint U Q A)) : Router U Q A :=
   router.addEndpoints (eps.map (Endpoint.prefixPath segs))
 
+/-- Check `router.rateLimit` (if configured) against `tab`, returning `some 429` when refused. -/
+def checkRateLimit {U Q A : Type} (router : Router U Q A) (tab : RateLimit.Table String)
+    (req : Request) : Option Response × RateLimit.Table String :=
+  match router.rateLimit with
+  | none => (none, tab)
+  | some rl => rl.check router.proxy tab req
+
+/-- Deduplicated HTTP methods allowed on `segs` across `router.endpoints`. -/
+def allowedMethods {U Q A : Type} (router : Router U Q A) (segs : List String) : List Method :=
+  dedupMethods (router.endpoints.filterMap (·.allowedMethod? segs))
+
+/-- Response for a request whose method+path matched no endpoint: `405` with `Allow` if another
+method matches the path, otherwise `router.notFound`. -/
+def unmatchedResponse {U Q A : Type} (router : Router U Q A) (request : Request) : Response :=
+  let allowed := router.allowedMethods request.path
+  if allowed.isEmpty then router.notFound request
+  else router.onMethodNotAllowed allowed request
+
 /-- First endpoint matching `request`, if any. A `HEAD` request matches an explicit `HEAD` route
 first, falling back to a `GET` route so `GET` endpoints answer `HEAD` with identical headers. -/
 def findEndpoint {U Q A : Type} (router : Router U Q A) (request : Request) :
@@ -565,14 +641,14 @@ def findEndpoint {U Q A : Type} (router : Router U Q A) (request : Request) :
       router.endpoints.findSome? fun ep => (ep.match? asGet).map (ep, ·)
     else none
 
-/-- Decide the `Action` for `request`, enforcing CORS preflight and the matched route's
-`RoutePolicy`. -/
+/-- Decide the `Action` for `request`, enforcing CORS preflight, `405 Method Not Allowed`, and
+the matched route's `RoutePolicy`. -/
 def decide {U Q A : Type} (router : Router U Q A) (request : Request) : Action Q A :=
   match router.cors.bind (·.preflight? request) with
   | some resp => .respond resp
   | none =>
     let action := match router.findEndpoint request with
-      | none => .respond (router.notFound request)
+      | none => .respond (router.unmatchedResponse request)
       | some (ep, run) =>
         if ep.bypassContext && ep.policy.auth == .any && !ep.policy.csrf && ep.policy.maxBodyBytes.isNone then
           run { request, arrived_ms := request.arrived_ms, auth := none } none
@@ -587,7 +663,9 @@ end Router
 
 /-! ## Pure in-memory loopback for testing a `Router` without sockets -/
 
-/-- Pure loopback test harness for a `Router` backed by an in-memory `Db.Handler`. -/
+/-- Pure loopback test harness for a `Router` backed by an in-memory `Db.Handler`.
+When constructed with `RouterLoopback.program`, enforces `p.queries` on `.query` actions and
+`p.live` + `p.queries` + `p.liveTables` on `.liveQuery` actions, as well as `router.rateLimit`. -/
 structure RouterLoopback (U Q A : Type) where
   router : Router U Q A
   handler : Db.Handler Q A
@@ -595,6 +673,13 @@ structure RouterLoopback (U Q A : Type) where
   ordered : Q → Bool := fun _ => false
   nextId : ReqId := 0
   now_ms : Nat := 0
+  /-- When set (via `RouterLoopback.program`), runs `.query` strictly through `Program.queries`. -/
+  runDeclaredQuery : Option (Q → Db.Db → Except String A) := none
+  /-- When set (via `RouterLoopback.program`), enforces `Program.live`, `Program.queries`, and
+  `Program.liveTables` on `.liveQuery`. -/
+  runDeclaredLive : Option (Q → Db.Db → Except String (A × List Db.Span)) := none
+  /-- Per-key token-bucket state for `router.rateLimit`. -/
+  rateLimitTable : RateLimit.Table String := {}
 
 namespace RouterLoopback
 
@@ -604,10 +689,34 @@ def start (router : Router U Q A) (handler : Db.Handler Q A) (db : Db.Db)
     (now_ms : Nat := 0) (ordered : Q → Bool := fun _ => false) : RouterLoopback U Q A :=
   { router, handler, db, ordered, now_ms }
 
-/-- Start a loopback directly from a `Db.Program`, wiring its handler, empty schema, and `ordered`. -/
+def spanTable : Db.Span → String
+  | .key t _ => t
+  | .range t _ => t
+
+/-- Start a loopback directly from a `Db.Program`, wiring its handler, empty schema, `ordered`,
+and strict enforcement of `p.queries`, `p.live`, and `p.liveTables`. -/
 def program (router : Router U Q A) (p : Db.Program Q A) (now_ms : Nat := 0) :
     RouterLoopback U Q A :=
-  { router, handler := p.handler, db := Db.empty p.schema, ordered := p.ordered, now_ms }
+  { router
+    handler := p.handler
+    db := Db.empty p.schema
+    ordered := p.ordered
+    now_ms
+    runDeclaredQuery := some fun q db =>
+      match p.queries q with
+      | some rq => rq.val.run db
+      | none => .error "query not declared read-only in Program.queries"
+    runDeclaredLive := some fun q db =>
+      if !p.live q then
+        .error "liveQuery not declared in Program.live"
+      else
+        match p.queries q with
+        | none => .error "liveQuery not declared in Program.queries"
+        | some rq =>
+          let spans := rq.val.reads db
+          match spans.find? fun s => !p.liveTables.contains (spanTable s) with
+          | some bad => .error s!"liveQuery reads table `{spanTable bad}` not in Program.liveTables"
+          | none => (rq.val.run db).map (·, spans) }
 
 /-- Advance the loopback's deterministic clock to `now_ms`. -/
 def atTime (lb : RouterLoopback U Q A) (now_ms : Nat) : RouterLoopback U Q A :=
@@ -619,22 +728,45 @@ def callCtx (lb : RouterLoopback U Q A) (q : Q) (now_ms : Nat) :
   let c := Db.ownCtx lb.handler call { now_ms }
   { c with order := if lb.ordered q then lb.nextId + 1 else 0 }
 
-/-- Run one `Request` purely through `router.decide` and (when needed) `handler.call`. -/
+/-- Run one `Request` purely through `rateLimit`, single-pass `parseMultipart`, `router.decide`,
+and (when needed) `Program.queries` / `Program.live` / `handler.call`. -/
 def send (lb : RouterLoopback U Q A) (request : Request) : RouterLoopback U Q A × Response :=
-  let req := { request with
+  let baseReq : Request := { request with
     headers := request.headers.map fun (k, v) => (k.toLower, v)
     arrived_ms := if request.arrived_ms == 0 then lb.now_ms else request.arrived_ms }
-  match lb.router.decide req with
-  | .respond resp => (lb, resp)
-  | .query q render =>
-    let (res, db) := lb.handler.call (lb.callCtx q req.arrived_ms) q lb.db
-    ({ lb with db, nextId := lb.nextId + 1 }, render res)
-  | .liveQuery q render _ =>
-    let (res, db) := lb.handler.call (lb.callCtx q req.arrived_ms) q lb.db
-    ({ lb with db, nextId := lb.nextId + 1 }, render res none)
-  | .txn q render =>
-    let (res, db) := lb.handler.call (lb.callCtx q req.arrived_ms) q lb.db
-    ({ lb with db, nextId := lb.nextId + 1 }, render res)
+  let req := baseReq.parseMultipart
+  let (limited?, rlTab) := lb.router.checkRateLimit lb.rateLimitTable req
+  let lb := { lb with rateLimitTable := rlTab }
+  match limited? with
+  | some resp => (lb, Cors.applyOpt lb.router.cors req resp)
+  | none =>
+    match lb.router.decide req with
+    | .respond resp => (lb, resp)
+    | .query q render =>
+      match lb.runDeclaredQuery with
+      | some runQ =>
+        let res : Db.Result A := match runQ q lb.db with
+          | .ok a => .committed a
+          | .error e => .failed (.aborted e)
+        ({ lb with nextId := lb.nextId + 1 }, render res)
+      | none =>
+        let (res, db) := lb.handler.call (lb.callCtx q req.arrived_ms) q lb.db
+        ({ lb with db, nextId := lb.nextId + 1 }, render res)
+    | .liveQuery q render _ =>
+      match lb.runDeclaredLive with
+      | some runL =>
+        match runL q lb.db with
+        | .ok (a, _) =>
+          let tok := (s!"live-{lb.nextId}", toString lb.nextId)
+          ({ lb with nextId := lb.nextId + 1 }, render (.committed a) (some tok))
+        | .error e =>
+          ({ lb with nextId := lb.nextId + 1 }, render (.failed (.aborted e)) none)
+      | none =>
+        let (res, db) := lb.handler.call (lb.callCtx q req.arrived_ms) q lb.db
+        ({ lb with db, nextId := lb.nextId + 1 }, render res none)
+    | .txn q render =>
+      let (res, db) := lb.handler.call (lb.callCtx q req.arrived_ms) q lb.db
+      ({ lb with db, nextId := lb.nextId + 1 }, render res)
 
 /-- Send a `GET` request to a typed route. -/
 def get {α : Type} (lb : RouterLoopback U Q A) (route : Route α) (a : α)

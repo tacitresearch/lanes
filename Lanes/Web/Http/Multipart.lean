@@ -40,6 +40,14 @@ structure Part where
   body : ByteArray := .empty
   deriving DecidableEq
 
+instance : Repr Part where
+  reprPrec p prec :=
+    Repr.addAppParen
+      (Std.Format.text s!"\{ headers := {repr p.headers}, body := <{p.body.size} bytes> }") prec
+
+instance : Hashable Part where
+  hash p := mixHash (hash p.headers) (hash p.body)
+
 /-- Every limit is explicit. -/
 structure Limits where
   /-- A larger body is refused. -/
