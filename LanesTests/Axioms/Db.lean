@@ -568,6 +568,38 @@ import Lanes.Web.JobsJson
 /-- info: 'Lanes.Db.Sequenced.wp_sequence_contiguous' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Sequenced.wp_sequence_contiguous
 
+-- Lanes.Db.LiveSound
+/-- info: 'Lanes.Db.Live.Indexed.init_refines' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Live.Indexed.init_refines
+
+/-- info: 'Lanes.Db.Live.Indexed.step_refines' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Live.Indexed.step_refines
+
+/-- info: 'Lanes.Db.Live.Indexed.step_bound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Live.Indexed.step_bound
+
+-- Lanes.Db.FootprintSound
+/-- info: 'Lanes.Db.Db.Changed.rows_eq_of_disjoint_wholeTable' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Db.Changed.rows_eq_of_disjoint_wholeTable
+
+/-- info: 'Lanes.Db.Db.Changed.tables_eq_of_disjoint_wholeTables' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Db.Changed.tables_eq_of_disjoint_wholeTables
+
+/-- info: 'Lanes.Db.Change.meets_shares_bucket' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Change.meets_shares_bucket
+
+/-- info: 'Lanes.Db.Change.touches_shares_bucket' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Change.touches_shares_bucket
+
+/-- info: 'Lanes.Db.Returning.changed_of_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Returning.changed_of_eq
+
+/-- info: 'Lanes.Db.Op.changed_of_returning' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Op.changed_of_returning
+
+/-- info: 'Lanes.Db.Returning.precise_secondary_index' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Returning.precise_secondary_index
+
 -- Lanes.Db.JobsContract
 /-- info: 'Lanes.Db.Jobs.Contract.holds_run' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Jobs.Contract.holds_run

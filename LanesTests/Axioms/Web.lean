@@ -1195,6 +1195,19 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Http.Client.Proxy.readConnectResponse_limit' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Client.Proxy.readConnectResponse_limit
 
+-- Lanes.Web.Http.LiveWireSound
+/-- info: 'Lanes.Http.Live.span?_wholeTable' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Live.span?_wholeTable
+
+/-- info: 'Lanes.Http.Live.subHandle?_valid' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Live.subHandle?_valid
+
+/-- info: 'Lanes.Http.Live.SubRequest.ofJson?_toJson' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Live.SubRequest.ofJson?_toJson
+
+/-- info: 'Lanes.Http.Live.SubResponse.ofJson?_toJson' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Live.SubResponse.ofJson?_toJson
+
 -- Lanes.Web.Http.Basic
 /-- info: 'Lanes.Http.Request.form_parseMultipart' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Request.form_parseMultipart

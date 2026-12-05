@@ -71,6 +71,25 @@ def stream (port : UInt16) (tokens : List String) (enough : List Sse.Event → B
   Client.events port { method := .get, path := Live.streamPath, query := tokens.map ("w", ·) } enough
     (timeout_ms := timeout_ms) (onEvent := onEvent)
 
+def subStream (port : UInt16) (handle : String) (enough : List Sse.Event → Bool)
+    (onEvent : Sse.Event → Async Unit := fun _ => pure ()) (timeout_ms : Nat := 5000) : IO (List Sse.Event) :=
+  Client.events port { method := .get, path := Live.streamPath, query := [("sub", handle)] } enough
+    (timeout_ms := timeout_ms) (onEvent := onEvent)
+
+def postSub (port : UInt16) (req : Live.SubRequest) : IO Response :=
+  Client.fetch port {
+    method := .post
+    path := Live.streamPath
+    headers := [("content-type", "application/json")]
+    body := req.toJson.compress.toUTF8
+  }
+
+def parseSubResp (r : Response) : Option Live.SubResponse :=
+  (String.fromUTF8? r.body).bind fun s =>
+    match Json.parse s with
+    | .ok j => (Live.SubResponse.ofJson? j).toOption
+    | .error _ => none
+
 def named (name : String) (es : List Sse.Event) : List String :=
   (es.filter (·.event == some name)).map (·.data)
 
@@ -100,6 +119,25 @@ def serving {S : Type} [WebStore S] (label : String) (store : S) (settle_ms : Na
   let fresh := ((← get port ["notes", "1"]).header? Live.tokenHeader).getD ""
   let untouched ← stream port [fresh] (fun _ => false) (timeout_ms := 500) fun e => do
     if e.event == some "watching" then discard <| get port ["write", "9", "z"]
+  -- POST subscription handle API: create, attach via ?sub=<handle>, in-place upsert without SSE teardown, remove, close.
+  let subTok1 := ((← get port ["notes", "1"]).header? Live.tokenHeader).getD ""
+  let subTok2 := ((← get port ["notes", "2"]).header? Live.tokenHeader).getD ""
+  let subCreateRes ← postSub port (.create [{ id := 0, token := subTok1 }])
+  let subHandle := match parseSubResp subCreateRes with | some (.subscribed h _ _) => h | _ => ""
+  let subUpserted ← IO.mkRef false
+  let subUpsertOk ← IO.mkRef false
+  let subEvents ← if subHandle.isEmpty then pure [] else
+    subStream port subHandle (fun es => !(named "changed" es).isEmpty) fun e => do
+      if e.event == some "watching" && !(← subUpserted.get) then
+        subUpserted.set true
+        let upRes ← postSub port (.upsert subHandle [{ id := 1, token := subTok2 }])
+        subUpsertOk.set (upRes.status == 200)
+        IO.sleep 50
+        discard <| get port ["write", "2", "post_upsert"]
+  let subRemRes ← if subHandle.isEmpty then pure ({ status := 0 } : Response) else postSub port (.remove subHandle [0])
+  let subCloseRes ← if subHandle.isEmpty then pure ({ status := 0 } : Response) else postSub port (.close subHandle)
+  let subAfterClose ← if subHandle.isEmpty then pure ({ status := 0 } : Response) else postSub port (.upsert subHandle [{ id := 2, token := subTok1 }])
+  let subUpsertWasOk ← subUpsertOk.get
   let forged ← stream port ["x" ++ token] (fun es => !(named "denied" es).isEmpty)
   let many ← stream port (List.replicate (Live.tokens_max + 1) token) (fun es => !(named "denied" es).isEmpty)
   let script ← get port Live.scriptPath
@@ -152,6 +190,28 @@ def serving {S : Type} [WebStore S] (label : String) (store : S) (settle_ms : Na
   let sessTok := ((← get sessPort ["notes", "1"]).header? Live.tokenHeader).getD ""
   let sessEvents ← stream sessPort [sessTok] (fun es => !(named "denied" es).isEmpty) (timeout_ms := 4500)
   sessSrv.stop.block
+  -- DB-backed auth revocation (checkAuth): revoking a session emits `expired` on open SSE and returns 401 on POST.
+  let revokedRef ← IO.mkRef false
+  let revSrv ← Http.serve (.router started router
+      (opts := { live := { keys := [⟨0, Hmac.Key.of key⟩], recheck_ms := 600000, revocationCheck_ms := 80
+                           sessionOf := fun _ => "sess-rev"
+                           checkAuth := some fun sess => do
+                             let rev ← revokedRef.get
+                             pure (!(rev && sess == "sess-rev")) } }))
+    { port := 0, poll_ms := 30 }
+  let revPort := revSrv.port
+  IO.sleep settle_ms.toUInt32
+  let revTok := ((← get revPort ["notes", "1"]).header? Live.tokenHeader).getD ""
+  let revCreate ← postSub revPort (.create [{ id := 0, token := revTok }])
+  let revHandle := match parseSubResp revCreate with | some (.subscribed h _ _) => h | _ => ""
+  let revFlipped ← IO.mkRef false
+  let revEvents ← if revHandle.isEmpty then pure [] else
+    subStream revPort revHandle (fun es => !(named "expired" es).isEmpty) (timeout_ms := 3000) fun e => do
+      if e.event == some "watching" && !(← revFlipped.get) then
+        revFlipped.set true
+        revokedRef.set true
+  let revPostAfter ← postSub revPort (.create [{ id := 0, token := revTok }])
+  revSrv.stop.block
   -- Runner.start cleans up background threads cleanly when announcements.listen throws.
   let failedStart ← (Live.Runner.start { keys := [⟨0, Hmac.Key.of key⟩], tick_ms := 20, jitter_ms := 5 }
     { current := ⟨0, Hmac.Key.of key⟩ }
@@ -203,6 +263,14 @@ def serving {S : Type} [WebStore S] (label : String) (store : S) (settle_ms : Na
       named "watching" told == ["1"] && named "changed" told == ["0"]),
     (s!"{label}: a write to a row a route did not read is not told",
       named "watching" untouched == ["1"] && named "changed" untouched == []),
+    (s!"{label}: POST subscription handle supports create, ?sub= SSE, in-place upsert without teardown, remove, and close",
+      subCreateRes.status == 200 && !subHandle.isEmpty && subUpsertWasOk
+        && named "watching" subEvents == ["1"] && named "changed" subEvents == ["1"]
+        && subRemRes.status == 200 && subCloseRes.status == 200 && subAfterClose.status == 404),
+    (s!"{label}: DB-backed checkAuth revocation emits expired on SSE and rejects POST with 401",
+      revCreate.status == 200 && !revHandle.isEmpty
+        && named "watching" revEvents == ["1"] && !(named "expired" revEvents).isEmpty
+        && revPostAfter.status == 401),
     (s!"{label}: a watch nothing wrote to is told by a re-check, within recheck_ms",
       named "changed" rechecked == ["0"]),
     (s!"{label}: a stream past conns_max receives full",
@@ -307,7 +375,32 @@ def tests : List (String × Bool) :=
         && ({ changed := [0] } : Live.Pending).next == some (("changed", "0"), {})
         && ({ resync := true, refused := [3], changed := [0] } : Live.Pending).next == some (("resync", "all"), { refused := [3] })
         && ({ full := true, changed := [0] } : Live.Pending).next == some (("full", "conns_max"), {})
-        && ({} : Live.Pending).next == none)]
+        && ({} : Live.Pending).next == none),
+    ("live wire: Span.wholeTable roundtrips and covers every key/range span on its table",
+      Live.span? (Live.span (.wholeTable "notes")) == some (.wholeTable "notes")
+        && Live.covered [.wholeTable "notes"] [.key "notes" [.int 1], .range "notes" [(0, .ge (.int 3))]]
+        && !Live.covered [.wholeTable "notes"] [.key "other" [.int 1]]),
+    ("live wire: POST SubRequest/SubResponse JSON roundtrip, handle validation, and Options.token_max bounds",
+      let reqs : List Live.SubRequest :=
+        [.create [{ id := 0, token := "tok_a" }, { id := 7, token := "tok_b" }],
+         .upsert "sub-1_abc" [{ id := 2, token := "tok_c" }],
+         .remove "sub-1_abc" [0, 7],
+         .close "sub-1_abc"]
+      let resps : List Live.SubResponse :=
+        [.subscribed "sub-1_abc" 2 [7],
+         .removed "sub-1_abc" 1,
+         .closed "sub-1_abc",
+         .err "expired" "session revoked"]
+      let goodH := String.ofList (List.replicate Live.subHandle_max 'a')
+      let badH := String.ofList (List.replicate (Live.subHandle_max + 1) 'a')
+      let opts : Live.Options := { token_max := Live.subToken_max }
+      reqs.all (fun r => (Live.SubRequest.ofJson? r.toJson).toOption == some r)
+        && resps.all (fun r => (Live.SubResponse.ofJson? r.toJson).toOption == some r)
+        && Live.subHandle? { method := .get, path := Live.streamPath, query := [("sub", goodH)] } == some goodH
+        && Live.subHandle? { method := .get, path := Live.streamPath, query := [("sub", badH)] } == none
+        && Live.subHandle? { method := .get, path := Live.streamPath, query := [("sub", "bad/handle")] } == none
+        && Live.subWatches_max == 64 && Live.subBody_max == 262144
+        && opts.token_max == Live.subToken_max && ({} : Live.Options).token_max == Live.token_max)]
 
 /-- The machine holding `n` watches of distinct keys, `watches_per_conn_max` a connection, after
 a loss at the version now. -/

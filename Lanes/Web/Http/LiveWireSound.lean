@@ -42,6 +42,11 @@ theorem within_meets {n o : Span} {c : Change} (h : Span.within n o = true) (hn 
         simp only [Option.all_some]
         rw [hcell]
         exact hholds
+    | wholeTable t' =>
+      simp only [Span.within, Span.table, beq_iff_eq] at h
+      subst h
+      simp only [Change.meets, Bool.and_eq_true, beq_iff_eq] at hn ⊢
+      exact hn.1
   | range t cs =>
     cases o with
     | key t' k' => simp [Span.within] at h
@@ -50,6 +55,26 @@ theorem within_meets {n o : Span} {c : Change} (h : Span.within n o = true) (hn 
       obtain ⟨rfl, hd⟩ := h
       simp only [Change.meets, Bool.and_eq_true, beq_iff_eq, List.all_eq_true] at hn ⊢
       exact ⟨hn.1, fun d hdm => hn.2 d (hd d hdm)⟩
+    | wholeTable t' =>
+      simp only [Span.within, Span.table, beq_iff_eq] at h
+      subst h
+      simp only [Change.meets, Bool.and_eq_true, beq_iff_eq] at hn ⊢
+      exact hn.1
+  | wholeTable t =>
+    cases o with
+    | key t' k' => simp [Span.within] at h
+    | range t' ds =>
+      cases ds with
+      | cons _ _ => simp [Span.within] at h
+      | nil =>
+        simp only [Span.within, List.isEmpty_nil, Bool.and_true, beq_iff_eq] at h
+        subst h
+        simp only [Change.meets, Bool.and_eq_true, beq_iff_eq, List.all_nil, and_true] at hn ⊢
+        exact hn
+    | wholeTable t' =>
+      simp only [Span.within, Span.table, beq_iff_eq] at h
+      subst h
+      exact hn
 
 /-- A watch kept because its spans cover what a response read is touched by every commit that
 touches what the response read. -/
@@ -60,6 +85,156 @@ theorem covered_touches {old new : List Span} {cs : List Change} (h : covered ol
   obtain ⟨c, hc, n, hn, hmeets⟩ := ht
   obtain ⟨o, ho, hwithin⟩ := h n hn
   exact ⟨c, hc, o, ho, within_meets hwithin hmeets⟩
+
+/-- A `Span.wholeTable` wire encoding decodes back to itself whenever the table name contains no `'|'`. -/
+theorem span?_wholeTable {t : String} (ht : '|' ∉ t.toList) :
+    span? (span (.wholeTable t)) = some (.wholeTable t) := by
+  unfold span span? splitChar
+  have hmem : ∀ l ∈ (["t", t] : List String).map String.toList, '|' ∉ l := by
+    intro l hl
+    simp only [List.mem_map, List.mem_cons, List.not_mem_nil, or_false] at hl
+    rcases hl with ⟨s, rfl | rfl, rfl⟩
+    · decide
+    · exact ht
+  have hjoin : ("t|" ++ t).toList = List.intercalate ['|'] (["t", t].map String.toList) := by
+    simp [List.intercalate]
+  rw [hjoin, List.splitOn_intercalate '|' hmem (by simp)]
+  simp
+
+/-- Every subscription handle extracted by `subHandle?` satisfies `validHandle`. -/
+theorem subHandle?_valid {r : Request} {h : String} (hs : subHandle? r = some h) :
+    validHandle h = true := by
+  unfold subHandle? at hs
+  cases hm : (r.query.filter (·.1 == "sub")).map (·.2) with
+  | nil => simp [hm] at hs
+  | cons a rest =>
+    cases rest with
+    | cons _ _ => simp [hm] at hs
+    | nil =>
+      rw [hm] at hs
+      dsimp only at hs
+      cases hv : validHandle a with
+      | false => simp [hv] at hs
+      | true =>
+        simp only [hv, ↓reduceIte, Option.some.injEq] at hs
+        subst hs
+        exact hv
+
+private theorem mapM_subWatch_roundtrip (ws : List SubWatch) :
+    (ws.map SubWatch.toJson).mapM SubWatch.ofJson? = .ok ws := by
+  induction ws with
+  | nil => rfl
+  | cons w rest ih =>
+    have hw : SubWatch.ofJson? (SubWatch.toJson w) = .ok w := by
+      cases w with
+      | mk id tok =>
+        have h1 : (Json.obj #[("id", .num id), ("token", .str tok)]).getObjValD "id" = .num id := rfl
+        have h2 : (Json.obj #[("id", .num id), ("token", .str tok)]).getObjValD "token" = .str tok := rfl
+        simp [SubWatch.toJson, SubWatch.ofJson?, Json.getObjValAs?, fromJson?, Json.getNat?,
+          Json.getStr?, h1, h2, Bind.bind, Except.bind, pure, Except.pure]
+    simp only [List.map_cons, List.mapM_cons, hw, ih, Bind.bind, Except.bind, pure, Except.pure]
+
+private theorem mapM_nat_roundtrip (ns : List Nat) :
+    (ns.map (fun n : Nat => Json.num n)).mapM Json.getNat? = .ok ns := by
+  induction ns with
+  | nil => rfl
+  | cons n rest ih =>
+    have hn : Json.getNat? (.num n) = .ok n := by
+      simp [Json.getNat?]
+    simp only [List.map_cons, List.mapM_cons, hn, ih, Bind.bind, Except.bind, pure, Except.pure]
+
+/-- **POST subscription request JSON roundtrip**: every `SubRequest` encodes and decodes back
+losslessly. -/
+theorem SubRequest.ofJson?_toJson (req : SubRequest) :
+    SubRequest.ofJson? (SubRequest.toJson req) = .ok req := by
+  cases req with
+  | create ws =>
+    unfold SubRequest.toJson SubRequest.ofJson?
+    have hop : (Json.obj #[("op", .str "create"), ("watches", .arr (ws.map SubWatch.toJson).toArray)]).getObjValAs? String "op" = .ok "create" := rfl
+    have hws : (Json.obj #[("op", .str "create"), ("watches", .arr (ws.map SubWatch.toJson).toArray)]).getObjVal? "watches" = .ok (.arr (ws.map SubWatch.toJson).toArray) := rfl
+    rw [hop, hws]
+    simp only [Json.getArr?, Bind.bind, Except.bind, pure, Except.pure]
+    change (do let v ← (ws.map SubWatch.toJson).mapM SubWatch.ofJson?; pure (create v)) = .ok (create ws)
+    rw [mapM_subWatch_roundtrip]
+    rfl
+  | upsert h ws =>
+    unfold SubRequest.toJson SubRequest.ofJson?
+    have hop : (Json.obj #[("handle", .str h), ("op", .str "upsert"), ("watches", .arr (ws.map SubWatch.toJson).toArray)]).getObjValAs? String "op" = .ok "upsert" := rfl
+    have hh : (Json.obj #[("handle", .str h), ("op", .str "upsert"), ("watches", .arr (ws.map SubWatch.toJson).toArray)]).getObjValAs? String "handle" = .ok h := rfl
+    have hws : (Json.obj #[("handle", .str h), ("op", .str "upsert"), ("watches", .arr (ws.map SubWatch.toJson).toArray)]).getObjVal? "watches" = .ok (.arr (ws.map SubWatch.toJson).toArray) := rfl
+    rw [hop, hh, hws]
+    simp only [Json.getArr?, Bind.bind, Except.bind, pure, Except.pure]
+    change (do let v ← (ws.map SubWatch.toJson).mapM SubWatch.ofJson?; pure (upsert h v)) = .ok (upsert h ws)
+    rw [mapM_subWatch_roundtrip]
+    rfl
+  | remove h ids =>
+    unfold SubRequest.toJson SubRequest.ofJson?
+    have hop : (Json.obj #[("handle", .str h), ("ids", .arr (ids.map fun n => .num n).toArray), ("op", .str "remove")]).getObjValAs? String "op" = .ok "remove" := rfl
+    have hh : (Json.obj #[("handle", .str h), ("ids", .arr (ids.map fun n => .num n).toArray), ("op", .str "remove")]).getObjValAs? String "handle" = .ok h := rfl
+    have hids : (Json.obj #[("handle", .str h), ("ids", .arr (ids.map fun n => .num n).toArray), ("op", .str "remove")]).getObjVal? "ids" = .ok (.arr (ids.map fun n => .num n).toArray) := rfl
+    rw [hop, hh, hids]
+    simp only [Json.getArr?, Bind.bind, Except.bind, pure, Except.pure]
+    change (do let v ← (ids.map fun n : Nat => Json.num n).mapM Json.getNat?; pure (remove h v)) = .ok (remove h ids)
+    rw [mapM_nat_roundtrip]
+    rfl
+  | close h =>
+    unfold SubRequest.toJson SubRequest.ofJson?
+    have hop : (Json.obj #[("handle", .str h), ("op", .str "close")]).getObjValAs? String "op" = .ok "close" := rfl
+    have hh : (Json.obj #[("handle", .str h), ("op", .str "close")]).getObjValAs? String "handle" = .ok h := rfl
+    simp [hop, hh, Bind.bind, Except.bind, pure, Except.pure]
+
+/-- **POST subscription response JSON roundtrip**: every `SubResponse` encodes and decodes back
+losslessly. -/
+theorem SubResponse.ofJson?_toJson (resp : SubResponse) :
+    SubResponse.ofJson? (SubResponse.toJson resp) = .ok resp := by
+  cases resp with
+  | subscribed h count refused =>
+    unfold SubResponse.toJson SubResponse.ofJson?
+    let j := Json.obj #[("count", .num count), ("handle", .str h), ("ok", .bool true),
+      ("op", .str "subscribed"), ("refused", .arr (refused.map fun n => .num n).toArray)]
+    have hok : j.getObjValAs? Bool "ok" = .ok true := rfl
+    have hop : j.getObjValAs? String "op" = .ok "subscribed" := rfl
+    have hh : j.getObjValAs? String "handle" = .ok h := rfl
+    have hc : j.getObjValAs? Nat "count" = .ok count := by
+      simp [j, Json.getObjValAs?, fromJson?, Json.getNat?,
+        show j.getObjValD "count" = .num count from rfl]
+    have hr : j.getObjVal? "refused" = .ok (.arr (refused.map fun n => .num n).toArray) := rfl
+    dsimp only [j] at hok hop hh hc hr
+    rw [hok, hop, hh, hc, hr]
+    simp only [Json.getArr?, Bind.bind, Except.bind, pure, Except.pure, ↓reduceIte]
+    change (do let v ← (refused.map fun n : Nat => Json.num n).mapM Json.getNat?; pure (subscribed h count v)) = .ok (subscribed h count refused)
+    rw [mapM_nat_roundtrip]
+    rfl
+  | removed h count =>
+    unfold SubResponse.toJson SubResponse.ofJson?
+    let j := Json.obj #[("count", .num count), ("handle", .str h), ("ok", .bool true), ("op", .str "removed")]
+    have hok : j.getObjValAs? Bool "ok" = .ok true := rfl
+    have hop : j.getObjValAs? String "op" = .ok "removed" := rfl
+    have hh : j.getObjValAs? String "handle" = .ok h := rfl
+    have hc : j.getObjValAs? Nat "count" = .ok count := by
+      simp [j, Json.getObjValAs?, fromJson?, Json.getNat?,
+        show j.getObjValD "count" = .num count from rfl]
+    dsimp only [j] at hok hop hh hc
+    rw [hok, hop, hh, hc]
+    rfl
+  | closed h =>
+    unfold SubResponse.toJson SubResponse.ofJson?
+    let j := Json.obj #[("handle", .str h), ("ok", .bool true), ("op", .str "closed")]
+    have hok : j.getObjValAs? Bool "ok" = .ok true := rfl
+    have hop : j.getObjValAs? String "op" = .ok "closed" := rfl
+    have hh : j.getObjValAs? String "handle" = .ok h := rfl
+    dsimp only [j] at hok hop hh
+    rw [hok, hop, hh]
+    rfl
+  | err code message =>
+    unfold SubResponse.toJson SubResponse.ofJson?
+    let j := Json.obj #[("code", .str code), ("error", .str message), ("ok", .bool false)]
+    have hok : j.getObjValAs? Bool "ok" = .ok false := rfl
+    have hc : j.getObjValAs? String "code" = .ok code := rfl
+    have hm : j.getObjValAs? String "error" = .ok message := rfl
+    dsimp only [j] at hok hc hm
+    rw [hok, hc, hm]
+    rfl
 
 theorem mem_addNew {l : List Nat} {q p : Nat} : p ∈ addNew l q ↔ p ∈ l ∨ p = q := by
   unfold addNew

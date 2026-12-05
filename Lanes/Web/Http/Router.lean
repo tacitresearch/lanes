@@ -692,6 +692,7 @@ def start (router : Router U Q A) (handler : Db.Handler Q A) (db : Db.Db)
 def spanTable : Db.Span → String
   | .key t _ => t
   | .range t _ => t
+  | .wholeTable t => t
 
 /-- Start a loopback directly from a `Db.Program`, wiring its handler, empty schema, `ordered`,
 and strict enforcement of `p.queries`, `p.live`, and `p.liveTables`. -/

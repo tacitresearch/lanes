@@ -75,7 +75,33 @@ def unitTests : List (String × Bool) :=
     ("footprint: a change names the key's and the indexes' columns, and a write that did nothing, here "
       ++ "one a unique index refused, changes nothing",
       changes (ins 3 5) base == [{ table := "posts", cells := [some (.int 3), some (.int 5), some (.text "p3")] }]
-        && changes (discard <| Txn.insert posts (row 3 5 "p1")) base == [])]
+        && changes (discard <| Txn.insert posts (row 3 5 "p1")) base == []),
+    ("footprint: Span.wholeTable matches any change on its table and none on another, and shares buckets",
+      let cPost := Change.ofRow posts (row 1 5)
+      let cOther : Change := { table := "other", cells := [some (.int 1)] }
+      cPost.meets (.wholeTable "posts") && !cOther.meets (.wholeTable "posts")
+        && (cPost.buckets.any (Span.wholeTable "posts").buckets.contains)
+        && (cPost.buckets.any (Span.key "posts" [.int 1]).buckets.contains)
+        && !(cOther.buckets.any (Span.key "posts" [.int 1]).buckets.contains)),
+    ("footprint: SQL RETURNING captures exact before/after secondary-index changes without blind-write storms",
+      let updRet : Returning := { before := [row 2 6], after := [row 2 7] }
+      let delRet : Returning := { before := [row 2 6], after := [] }
+      let csUpd := Returning.changes posts updRet
+      let csDel := Returning.changes posts delRet
+      let opUpd := Op.changesReturning (some [row 2 6]) (fun _ => none) (.update posts (row 2 7)) true
+      let opDel := Op.changesReturning (some [row 2 6]) (fun _ => none) (.delete posts [.int 2]) true
+      let opBlind := Op.changesReturning none (fun _ => none) (.delete posts [.int 2]) true
+      Change.touches csUpd (ofAuthor 6 |>.reads base)
+        && Change.touches csUpd (ofAuthor 7 |>.reads base)
+        && !Change.touches csUpd (ofAuthor 5 |>.reads base)
+        && Change.touches csDel (ofAuthor 6 |>.reads base)
+        && !Change.touches csDel (ofAuthor 5 |>.reads base)
+        && Change.touches opUpd (ofAuthor 6 |>.reads base)
+        && Change.touches opUpd (ofAuthor 7 |>.reads base)
+        && !Change.touches opUpd (ofAuthor 5 |>.reads base)
+        && Change.touches opDel (ofAuthor 6 |>.reads base)
+        && !Change.touches opDel (ofAuthor 5 |>.reads base)
+        && Change.touches opBlind (ofAuthor 5 |>.reads base))]
 
 def ids : List Int64 := [1, 2, 3]
 def authors : List Int64 := [5, 6]

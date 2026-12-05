@@ -38,7 +38,7 @@ def atLeast (v w : Version) : Bool :=
 end Version
 
 def Span.table : Span → String
-  | .key t _ | .range t _ => t
+  | .key t _ | .range t _ | .wholeTable t => t
 
 /-- The query, answering also the spans it read. -/
 def Query.withReads {α : Type} : Query α → Query (α × List Span)

@@ -715,4 +715,270 @@ theorem Query.run_after_commits {α : Type} (q : Query α) {db db' : Db} {css : 
     have := ih (fun cs hm => by rw [hreads]; exact hd cs (List.mem_cons_of_mem _ hm))
     exact ⟨this.1.trans hrun, this.2.trans hreads⟩
 
+/-! ## Table-level fallback (`Span.wholeTable`) -/
+
+/-- Any row of `name` is not covered by a change that misses `.wholeTable name`. -/
+theorem Change.not_covers_wholeTable {c : Change} {name : String} {row : Row}
+    (hm : c.meets (.wholeTable name) = false) : c.covers name row = false := by
+  cases hc : c.covers name row
+  · rfl
+  · exfalso
+    simp only [meets, beq_eq_false_iff_ne] at hm
+    exact hm (covers_table hc)
+
+/-- If no change in `cs` meets `.wholeTable name`, every row of `name` is identical in `db'` and `db`. -/
+theorem Db.Changed.rows_eq_of_disjoint_wholeTable {cs : List Change} {db db' : Db}
+    (hc : Db.Changed cs db db') {name : String}
+    (hd : ∀ c ∈ cs, c.meets (.wholeTable name) = false) :
+    db'.rows name = db.rows name := by
+  have hkeep : ∀ r, (!cs.any (·.covers name r)) = true := by
+    intro r
+    simp only [Bool.not_eq_true', List.any_eq_false]
+    intro c hcm
+    simp [Change.not_covers_wholeTable (hd c hcm)]
+  have h := (hc name).2
+  rw [List.filter_eq_self.mpr (fun r _ => hkeep r), List.filter_eq_self.mpr (fun r _ => hkeep r)] at h
+  exact h.symm
+
+/-- Any query, aggregate, or predicate (`LIKE`, `!=`, `EXISTS`, join) depending only on `tables`
+whose `.wholeTable` spans are disjoint from `cs` sees the exact same table contents on `db'` as on `db`. -/
+theorem Db.Changed.tables_eq_of_disjoint_wholeTables {cs : List Change} {db db' : Db}
+    (hc : Db.Changed cs db db') {tables : List String}
+    (hd : Disjoint cs (tables.map Span.wholeTable)) :
+    ∀ name ∈ tables, db'.rows name = db.rows name ∧ db'.holds name = db.holds name := by
+  intro name hn
+  refine ⟨hc.rows_eq_of_disjoint_wholeTable (fun c hcm => hd c hcm (.wholeTable name)
+    (List.mem_map.mpr ⟨name, hn, rfl⟩)), (hc name).1.symm⟩
+
+/-! ## Bucket-index soundness (`SpanBucket`) -/
+
+/-- Whenever a change meets a span, their bucket lists share at least one `SpanBucket`. -/
+theorem Change.meets_shares_bucket {c : Change} {s : Span} (h : c.meets s = true) :
+    ∃ b, b ∈ c.buckets ∧ b ∈ s.buckets := by
+  cases s with
+  | wholeTable t =>
+    simp only [meets, beq_iff_eq] at h
+    subst h
+    unfold Change.buckets Span.buckets
+    cases h0 : c.cell 0 with
+    | none => exact ⟨.tableAll c.table, by simp, by simp⟩
+    | some v0 =>
+      cases h1 : c.cell 1 with
+      | none => exact ⟨.tableRange c.table, by simp, by simp⟩
+      | some v1 => exact ⟨.tableRange c.table, by simp, by simp⟩
+  | range t conds =>
+    simp only [meets, Bool.and_eq_true, beq_iff_eq] at h
+    rcases h with ⟨ht, _⟩
+    subst ht
+    unfold Change.buckets Span.buckets
+    cases h0 : c.cell 0 with
+    | none => exact ⟨.tableAll c.table, by simp, by simp⟩
+    | some v0 =>
+      cases h1 : c.cell 1 with
+      | none => exact ⟨.tableRange c.table, by simp, by simp⟩
+      | some v1 => exact ⟨.tableRange c.table, by simp, by simp⟩
+  | key t k =>
+    simp only [meets, Bool.and_eq_true, beq_iff_eq, List.all_eq_true, List.mem_range] at h
+    obtain ⟨ht, hcells⟩ := h
+    subst ht
+    cases k with
+    | nil =>
+      unfold Change.buckets Span.buckets
+      cases h0 : c.cell 0 with
+      | none => exact ⟨.tableAll c.table, by simp, by simp⟩
+      | some v0 =>
+        cases h1 : c.cell 1 with
+        | none => exact ⟨.tableRange c.table, by simp, by simp⟩
+        | some v1 => exact ⟨.tableRange c.table, by simp, by simp⟩
+    | cons v0 rest =>
+      cases rest with
+      | nil =>
+        unfold Change.buckets Span.buckets
+        cases h0 : c.cell 0 with
+        | none => exact ⟨.tableAll c.table, by simp, by simp⟩
+        | some w0 =>
+          have h0eq : w0 = v0 := by
+            have := hcells 0 (by simp)
+            simp [h0] at this
+            exact this
+          subst h0eq
+          cases h1 : c.cell 1 with
+          | none => exact ⟨.key1 c.table w0, by simp, by simp⟩
+          | some w1 => exact ⟨.key1 c.table w0, by simp, by simp⟩
+      | cons v1 tail =>
+        unfold Change.buckets Span.buckets
+        cases h0 : c.cell 0 with
+        | none => exact ⟨.tableAll c.table, by simp, by simp⟩
+        | some w0 =>
+          have h0eq : w0 = v0 := by
+            have := hcells 0 (by simp)
+            simp [h0] at this
+            exact this
+          subst h0eq
+          cases h1 : c.cell 1 with
+          | none => exact ⟨.key1Wild c.table w0, by simp, by simp⟩
+          | some w1 =>
+            have h1eq : w1 = v1 := by
+              have := hcells 1 (by simp)
+              simp [h1] at this
+              exact this
+            subst h1eq
+            exact ⟨.key2 c.table w0 w1, by simp, by simp⟩
+
+/-- Whenever `Change.touches cs spans = true`, the flattened bucket lists share a `SpanBucket`. -/
+theorem Change.touches_shares_bucket {cs : List Change} {spans : List Span}
+    (h : Change.touches cs spans = true) :
+    ∃ b, b ∈ cs.flatMap Change.buckets ∧ b ∈ spans.flatMap Span.buckets := by
+  simp only [Change.touches, List.any_eq_true] at h
+  obtain ⟨c, hc, s, hs, hmeets⟩ := h
+  obtain ⟨b, hbc, hbs⟩ := Change.meets_shares_bucket hmeets
+  exact ⟨b, List.mem_flatMap.mpr ⟨c, hc, hbc⟩, List.mem_flatMap.mpr ⟨s, hs, hbs⟩⟩
+
+/-! ## SQL `RETURNING` footprint capture soundness and precision -/
+
+/-- Any write on table `t` (single-row or multi-row `INSERT`/`UPDATE`/`DELETE ... RETURNING`) whose
+removed rows are in `ret.before` and written rows are in `ret.after` changes only rows covered by
+`ret.changes t`. -/
+theorem Returning.changed_of_eq {t : Table} {ret : Returning} {db db' : Db}
+    (hholds : ∀ name, db.holds name = db'.holds name)
+    (hother : ∀ name, name ≠ t.name → db.rows name = db'.rows name)
+    (hrows : (db.rows t.name).filter (fun r => !ret.before.contains r) =
+      (db'.rows t.name).filter (fun r => !ret.after.contains r)) :
+    Db.Changed (ret.changes t) db db' := by
+  intro name
+  refine ⟨hholds name, ?_⟩
+  by_cases hn : name = t.name
+  · subst hn
+    have himpBefore : ∀ r, (!(ret.changes t).any (·.covers t.name r)) = true →
+        (!ret.before.contains r) = true := by
+      intro r hr
+      simp only [Bool.not_eq_true', List.any_eq_false] at hr
+      simp only [Bool.not_eq_true']
+      cases hcon : ret.before.contains r with
+      | false => rfl
+      | true =>
+        exfalso
+        have hmem : r ∈ ret.before := List.contains_iff_mem.mp hcon
+        have hcmem : Change.ofRow t r ∈ ret.changes t :=
+          List.mem_append_right _ (List.mem_map.mpr ⟨r, hmem, rfl⟩)
+        exact hr (Change.ofRow t r) hcmem (Change.covers_ofRow t r)
+    have himpAfter : ∀ r, (!(ret.changes t).any (·.covers t.name r)) = true →
+        (!ret.after.contains r) = true := by
+      intro r hr
+      simp only [Bool.not_eq_true', List.any_eq_false] at hr
+      simp only [Bool.not_eq_true']
+      cases hcon : ret.after.contains r with
+      | false => rfl
+      | true =>
+        exfalso
+        have hmem : r ∈ ret.after := List.contains_iff_mem.mp hcon
+        have hcmem : Change.ofRow t r ∈ ret.changes t :=
+          List.mem_append_left _ (List.mem_map.mpr ⟨r, hmem, rfl⟩)
+        exact hr (Change.ofRow t r) hcmem (Change.covers_ofRow t r)
+    rw [filter_of_imp himpBefore, hrows, ← filter_of_imp himpAfter]
+  · rw [hother name hn]
+
+/-- When SQL `RETURNING` supplies all rows of the affected key present before an `Op`,
+`Op.changesReturning` soundly covers the state transition without needing a client `Seen` cache. -/
+theorem Op.changed_of_returning {o : Op} {db db' : Db} {r : o.Ret} {olds : List Row}
+    {before : Row → Option Change}
+    (holds_cover : ∀ x ∈ db.rows o.table.name,
+      (match o with
+        | .update t row | .upsert t row => t.hasKey (t.keyOf row) x
+        | .delete t k => t.hasKey k x
+        | _ => false) = true → x ∈ olds)
+    (h : o.apply db = .ok (r, db')) :
+    Db.Changed (o.changesReturning (some olds) before r) db db' := by
+  unfold Op.apply at h
+  split at h
+  · next hv =>
+    simp only [Except.ok.injEq, Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    split
+    · next hw =>
+      intro name
+      refine ⟨(Db.holds_setRows ..).symm, ?_⟩
+      have held : db.holds o.table.name = true := by simp_all
+      rw [Db.rows_setRows held]
+      by_cases hn : name = o.table.name
+      · subst hn
+        simp only [ite_true]
+        cases o with
+        | get _ _ | getForUpdate _ _ | scan _ | count _ | scanCols _ _ => simp [Op.writes] at hw
+        | insert t row =>
+          simp only [Op.onRows, Op.table]
+          by_cases hc : ((db.rows t.name).any (t.hasKey (t.keyOf row)) || t.clashes (db.rows t.name) row) = true
+          · simp [hc]
+          · simp only [hc, Bool.false_eq_true, ↓reduceIte]
+            exact (filter_insertSorted t (by simp [Op.changesReturning, Change.covers_ofRow]) _).symm
+        | update t row =>
+          simp only [Op.onRows, Op.table]
+          by_cases hc : (!(db.rows t.name).any (t.hasKey (t.keyOf row)) || t.clashes (db.rows t.name) row) = true
+          · simp [hc]
+          · simp only [hc, Bool.false_eq_true, ↓reduceIte]
+            refine (filter_replace t (by simp [Op.changesReturning, Change.covers_ofRow]) _
+              (fun x hx hk => ?_)).symm
+            have hmem : x ∈ olds := holds_cover x hx hk
+            simp only [Op.changesReturning, ↓reduceIte, List.any_cons, Bool.not_eq_false',
+              Bool.or_eq_true, List.any_eq_true]
+            right
+            exact ⟨Change.ofRow t x, List.mem_map.mpr ⟨x, hmem, rfl⟩, Change.covers_ofRow t x⟩
+        | upsert t row =>
+          simp only [Op.onRows, Op.table]
+          by_cases hc : t.clashes (db.rows t.name) row = true
+          · simp [hc]
+          · simp only [hc, Bool.false_eq_true, ↓reduceIte]
+            rw [filter_insertSorted t (by simp [Op.changesReturning, Change.covers_ofRow]),
+              filter_without t _ (fun x hx hk => ?_)]
+            have hmem : x ∈ olds := holds_cover x hx hk
+            simp only [Op.changesReturning, ↓reduceIte, List.any_cons, Bool.not_eq_false',
+              Bool.or_eq_true, List.any_eq_true]
+            right
+            exact ⟨Change.ofRow t x, List.mem_map.mpr ⟨x, hmem, rfl⟩, Change.covers_ofRow t x⟩
+        | delete t k =>
+          simp only [Op.onRows, Op.table]
+          by_cases hk : (db.rows t.name).any (t.hasKey k) = true
+          · simp only [hk]
+            refine (filter_without t _ (fun x hx hxk => ?_)).symm
+            have hmem : x ∈ olds := holds_cover x hx hxk
+            simp only [Op.changesReturning, ↓reduceIte, Bool.not_eq_false', List.any_eq_true]
+            exact ⟨Change.ofRow t x, List.mem_map.mpr ⟨x, hmem, rfl⟩, Change.covers_ofRow t x⟩
+          · have hnone : t.without k (db.rows t.name) = db.rows t.name := by
+              simp only [Table.without]
+              rw [List.filter_eq_self]
+              intro x hx
+              simp only [List.any_eq_true, not_exists, not_and] at hk
+              simpa using hk x hx
+            simp [hk, hnone]
+      · simp [hn]
+    · exact Db.Changed.refl _ _
+  · cases h
+
+/-- Precision witness for SQL `RETURNING`: a blind update or delete whose `RETURNING` rows capture
+named secondary-index column `col` does not touch a secondary-index equality span for any other
+value `vOther` (unlike `Change.ofKey`, which leaves secondary-index columns unknown and causes
+table-wide invalidation). -/
+theorem Returning.precise_secondary_index {t : Table} {ret : Returning} {col : Nat} {vOther : Value}
+    (hnamed : t.named col = true)
+    (hbefore : ∀ r ∈ ret.before, col < r.length ∧ r.getD col .null ≠ vOther)
+    (hafter : ∀ r ∈ ret.after, col < r.length ∧ r.getD col .null ≠ vOther) :
+    Change.touches (ret.changes t) [.range t.name [(col, .eq vOther)]] = false := by
+  simp only [Change.touches, Returning.changes, List.any_eq_false, List.mem_append, List.mem_map,
+    List.mem_singleton, Bool.not_eq_true]
+  intro c hc sp hsp
+  subst hsp
+  have hrow : ∀ r, col < r.length → r.getD col .null ≠ vOther →
+      (Change.ofRow t r).meets (.range t.name [(col, .eq vOther)]) = false := by
+    intro r hlt hne
+    simp only [Change.meets, Change.ofRow, Change.cell, beq_self_eq_true, Bool.true_and,
+      List.all_cons, List.all_nil, Bool.and_true, List.getD_eq_getElem?_getD,
+      List.getElem?_map, List.getElem?_range hlt, Option.map_some, Option.getD_some,
+      hnamed, ↓reduceIte, Option.all_some, Cond.holds]
+    rw [beq_eq_false_iff_ne]
+    intro hcmp
+    exact hne (by simpa [List.getD_eq_getElem?_getD] using (Value.compare_eq_iff _ _).mp hcmp)
+  rcases hc with ⟨r, hr, rfl⟩ | ⟨r, hr, rfl⟩
+  · exact hrow r (hafter r hr).1 (hafter r hr).2
+  · exact hrow r (hbefore r hr).1 (hbefore r hr).2
+
 end Lanes.Db

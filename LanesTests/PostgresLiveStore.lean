@@ -320,10 +320,27 @@ def tests : List (String × Bool) :=
       let st := Live.pruneExcess rCfg.announced_max
       let driverBoundCheck : Typed.Driver Unit Unit → Bool := fun d => d.announced_max == Live.announced_max
       let _ := driverBoundCheck
-      st.prepare && st.params == [some "500"] && (st.sql.splitOn "OFFSET $1::bigint LIMIT 1").length == 2
+      st.prepare && st.params == [some "500"]
+        && (st.sql.splitOn "OFFSET $1::bigint LIMIT 1").length == 2
+        && (st.sql.splitOn "pg_snapshot_xmin(pg_current_snapshot())").length > 1
+        && (st.sql.splitOn "pg_current_xact_id()").length > 1
+        && (st.sql.splitOn Live.unread).length > 1
         && ({} : Live.Reader.Config).announced_max == Live.announced_max
         && !Live.shouldPrune 0 && !Live.shouldPrune 1
-        && Live.shouldPrune Live.pruneInterval && Live.shouldPrune (2 * Live.pruneInterval))] ++ reader
+        && Live.shouldPrune Live.pruneInterval && Live.shouldPrune (2 * Live.pruneInterval)),
+    ("postgres live: pruneExcessModel preserves in-progress xids and emits unread tombstone on drop",
+      let rows : List Live.AnnouncedRow :=
+        [{ xid := 10, changes := "v1:t|i1" }, { xid := 11, changes := "v1:t|i2" },
+         { xid := 20, changes := "v1:t|i3" }, { xid := 25, changes := "v1:t|i4" }]
+      let kept := Live.pruneExcessModel 4 15 30 rows
+      let pruned := Live.pruneExcessModel 2 15 30 rows
+      let vSlow : Version := { xmin := 15, xmax := 22, xip := [15] }
+      let scanned := (pruned.filter fun r => !vSlow.sees r.xid).map (·.changes)
+      kept == rows
+        && pruned.any (·.xid == 20) && pruned.any (·.xid == 25)
+        && !pruned.any (·.xid == 10)
+        && pruned.any (fun r => r.xid == 30 && r.changes == Live.unread)
+        && Live.Reader.heard cfg first 100 at1 scanned == [.lost at1])] ++ reader
 
 def serveMigration : String × String :=
   ("0001_lanes_live_notes.sql",
