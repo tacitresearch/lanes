@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Check.EquivDecide
+public import Lanes.Check.LassoSound
 public import Lanes.Check.SearchSound
 public import Lanes.Check.System
 public import Lanes.Check.WorldEquiv
@@ -357,10 +358,6 @@ theorem SysState.Equiv.hash_eq [σ.Inspect] [sys.Inspect] {env : EnvModel σ} {a
     (h : SysState.Equiv env a b) : a.hash = b.hash := by
   simp only [SysState.hash, h.state, h.up, h.timers, h.clock, h.trafficHash_eq]
 
-/-- `w` with no messages in flight and no pending outputs. -/
-def World.quiet (w : World sys D) : World sys D :=
-  { w with state := { w.state with net := [], outbox := [] } }
-
 namespace World.Equiv
 
 variable [BEq D] {env : EnvModel σ} {a b : World sys D} {α : Type}
@@ -407,6 +404,51 @@ theorem eq_of_quiet [LawfulBEq D] {p : World sys D → α} (hp : ∀ w, p w = p 
   rw [hp a, hp b, hquiet]
 
 end World.Equiv
+
+private theorem perm_filter_partition {α : Type} (p : α → Bool) (xs : List α) :
+    xs.Perm (xs.filter p ++ xs.filter (!p ·)) := by
+  induction xs with
+  | nil => simp
+  | cons x xs ih =>
+    cases hp : p x with
+    | true => simpa [hp] using ih.cons x
+    | false =>
+      simp only [List.filter_cons, hp, Bool.false_eq_true, ↓reduceIte, Bool.not_false]
+      exact (ih.cons x).trans List.perm_middle.symm
+
+/-- Reversing unordered-link messages and pending outputs always yields a `World.Equiv` world. -/
+theorem World.equiv_flipUnordered [BEq D] [ReflBEq D] (env : EnvModel σ) (w : World sys D) :
+    World.Equiv env w (w.flipUnordered env) := by
+  refine ⟨⟨rfl, rfl, rfl, ?_, (List.reverse_perm _).symm, rfl⟩, BEq.rfl, rfl, rfl⟩
+  let ord := fun e : Envelope σ => (env.link e.src e.dst).ordered
+  have hperm : w.state.net.Perm
+      (w.state.net.filter ord ++ (w.state.net.filter (!ord ·)).reverse) :=
+    (perm_filter_partition ord w.state.net).trans
+      (List.Perm.append_left _ (List.reverse_perm _).symm)
+  refine ⟨fun src dst => hperm.filter (onLink src dst), fun src dst ho => ?_⟩
+  simp only [World.flipUnordered, List.filter_append]
+  have h1 : (w.state.net.filter ord).filter (onLink src dst) =
+      w.state.net.filter (onLink src dst) := by
+    rw [List.filter_filter]
+    congr 1; funext e
+    cases hon : onLink src dst e with
+    | false => simp
+    | true =>
+      simp only [onLink, Bool.and_eq_true, decide_eq_true_eq] at hon
+      simp [ord, hon.1, hon.2, ho]
+  have h2 : ((w.state.net.filter (!ord ·)).reverse).filter (onLink src dst) = [] := by
+    rw [List.filter_eq_nil_iff]
+    intro e he
+    have hmem := List.mem_reverse.mp he
+    have hnot : (env.link e.src e.dst).ordered = false := by
+      simpa [ord] using (List.mem_filter.mp hmem).2
+    cases hon : onLink src dst e with
+    | false => simp
+    | true =>
+      simp only [onLink, Bool.and_eq_true, decide_eq_true_eq] at hon
+      rw [hon.1, hon.2, ho] at hnot
+      cases hnot
+  rw [h1, h2, List.append_nil]
 
 namespace Check
 
@@ -667,5 +709,174 @@ theorem reachable_iff_exists_run :
     exact ⟨_, .step hrun (Check.mem_model_next.mp hnext) hc⟩
 
 end Scenario
+
+namespace Check
+
+theorem Property.alwaysQuiet_equiv [BEq D] [LawfulBEq D] {env : EnvModel σ} (name : String)
+    (p : World sys D → Bool) {a b : World sys D} (h : World.Equiv env a b) :
+    (Property.alwaysQuiet name p).holds a = (Property.alwaysQuiet name p).holds b :=
+  h.eq_of_quiet fun _ => rfl
+
+theorem Property.sometimesQuiet_equiv [BEq D] [LawfulBEq D] {env : EnvModel σ} (name : String)
+    (p : World sys D → Bool) {a b : World sys D} (h : World.Equiv env a b) :
+    (Property.sometimesQuiet name p).holds a = (Property.sometimesQuiet name p).holds b :=
+  h.eq_of_quiet fun _ => rfl
+
+theorem LeadsTo.quiet_equiv [BEq D] [LawfulBEq D] {env : EnvModel σ} (name : String)
+    (p q : World sys D → Bool) {a b : World sys D} (h : World.Equiv env a b) :
+    (LeadsTo.quiet name p q).p a = (LeadsTo.quiet name p q).p b ∧
+      (LeadsTo.quiet name p q).q a = (LeadsTo.quiet name p q).q b :=
+  ⟨h.eq_of_quiet fun _ => rfl, h.eq_of_quiet fun _ => rfl⟩
+
+private theorem equiv_deliverable {env : EnvModel σ} {a b : SysState sys}
+    (h : SysState.Equiv env a b) (e : Envelope σ) :
+    a.deliverable env e = b.deliverable env e := by
+  unfold SysState.deliverable
+  split
+  · next ho =>
+    have hlink : e.sameLink = onLink e.src e.dst := by
+      funext x; simp [Envelope.sameLink, onLink, eq_comm]
+    have hf := h.net.ordered e.src e.dst ho
+    rw [hlink, ← List.head?_filter, ← List.head?_filter, hf]
+  · simp [h.net.mem_iff]
+
+private theorem equiv_hasMail {env : EnvModel σ} {a b : SysState sys}
+    (h : SysState.Equiv env a b) (i : σ.Id) : a.hasMail i = b.hasMail i := by
+  apply Bool.eq_iff_iff.mpr
+  simp only [SysState.hasMail, List.any_eq_true, decide_eq_true_eq]
+  exact ⟨fun ⟨e, he, hd⟩ => ⟨e, (h.net.mem_iff e).mp he, hd⟩,
+    fun ⟨e, he, hd⟩ => ⟨e, (h.net.mem_iff e).mpr he, hd⟩⟩
+
+private theorem equiv_owed {env : EnvModel σ} {a b : SysState sys}
+    (h : SysState.Equiv env a b) (ev : Event σ) : a.owed env ev = b.owed env ev := by
+  cases ev with
+  | deliver e => simp [SysState.owed, h.up, equiv_deliverable h e]
+  | timeout i msg => simp [SysState.owed, h.up, h.timers]
+  | start i => simp [SysState.owed, h.up, equiv_hasMail h i]
+  | output out =>
+    apply Bool.eq_iff_iff.mpr
+    simp only [SysState.owed, List.contains_iff_mem]
+    exact h.outbox.mem_iff
+  | input _ | duplicate _ | drop _ | crash _ | restart | tick _ => rfl
+
+private theorem equiv_arms {env : EnvModel σ} {a b : SysState sys}
+    (h : SysState.Equiv env a b) (ev : Event σ) : a.arms ev = b.arms ev := by
+  cases ev <;> simp [SysState.arms, h.state, h.clock]
+
+private theorem mem_due_systemFairness [Enum σ.Id] {env : EnvModel σ} {n : Node sys env D}
+    {o : Event σ} : o ∈ (systemFairness env).due n ↔ n.world.state.owed env o = true := by
+  simp only [systemFairness, List.mem_eraseDups, List.mem_filter]
+  refine ⟨fun h => h.2, fun ho => ⟨?_, ho⟩⟩
+  cases o with
+  | deliver e =>
+    simp only [SysState.owed, Bool.and_eq_true] at ho
+    simp only [SysState.maybeOwed, List.mem_append, List.mem_map]
+    exact .inl (.inl (.inl ⟨e, SysState.mem_of_deliverable ho.2, rfl⟩))
+  | timeout i msg =>
+    simp only [SysState.owed, Bool.and_eq_true, List.contains_iff_mem] at ho
+    simp only [SysState.maybeOwed, List.mem_append, List.mem_flatMap, List.mem_map]
+    exact .inr ⟨i, Enum.complete i, msg, ho.2, rfl⟩
+  | start i =>
+    simp only [SysState.owed, SysState.hasMail, Bool.and_eq_true, List.any_eq_true,
+      decide_eq_true_eq] at ho
+    obtain ⟨_, e, he, hd⟩ := ho
+    simp only [SysState.maybeOwed, List.mem_append, List.mem_map]
+    exact .inl (.inl (.inr ⟨e, he, by simp [hd]⟩))
+  | output out =>
+    simp only [SysState.owed, List.contains_iff_mem] at ho
+    simp only [SysState.maybeOwed, List.mem_append, List.mem_map]
+    exact .inl (.inr ⟨out, ho, rfl⟩)
+  | input _ | duplicate _ | drop _ | crash _ | restart | tick _ => simp [SysState.owed] at ho
+
+theorem model_liveRespects [σ.Inspect] [sys.Inspect] [BEq D] [EquivBEq D]
+    [∀ i, LawfulBEq (sys.State i)] (sc : Scenario σ D) (hdriver : sc.driver.Respects)
+    (props : List (LeadsTo (World sys D))) (opts : Options (World sys D))
+    (hprops : ∀ prop ∈ props, ∀ a b, World.Equiv sc.env a b →
+      prop.p a = prop.p b ∧ prop.q a = prop.q b)
+    (hconstraint : ∀ a b, World.Equiv sc.env a b → opts.constraint a = opts.constraint b) :
+    (model sys sc).LiveRespects (systemFairness sc.env) (fun n => opts.constraint n.world)
+      (Node.leadsTo props) where
+  next a b hab l a' ha' := by
+    have heq := Node.beq_iff_equiv.mp hab
+    obtain ⟨b', hb', hequiv⟩ := heq.next hdriver (mem_model_next.mp ha')
+    exact ⟨l, .of b', mem_model_next.mpr (by simpa using hb'),
+      Node.beq_iff_equiv.mpr (by simpa using hequiv), fun _ => rfl,
+      fun o => by simp [systemFairness, equiv_arms heq.state l]⟩
+  due a b hab o := by
+    rw [mem_due_systemFairness, mem_due_systemFairness]
+    simp [equiv_owed (Node.beq_iff_equiv.mp hab).state o]
+  constraint a b hab := hconstraint _ _ (Node.beq_iff_equiv.mp hab)
+  prop q hq a b hab := by
+    obtain ⟨q', hq', rfl⟩ := List.mem_map.mp hq
+    exact hprops q' hq' _ _ (Node.beq_iff_equiv.mp hab)
+
+/-- A complete PASS of `Check.liveSystem` means no constrained weakly-fair run of the checked
+instance violates any of its `LeadsTo` properties. -/
+theorem liveSystem_sound_of_respects [σ.Inspect] [sys.Inspect] [BEq D] [EquivBEq D] [Hashable D]
+    [∀ i, LawfulBEq (sys.State i)] (sc : Scenario σ D) (hdriver : sc.driver.Respects)
+    (props : List (LeadsTo (World sys D))) (opts : Options (World sys D))
+    (hprops : ∀ prop ∈ props, ∀ a b, World.Equiv sc.env a b →
+      prop.p a = prop.p b ∧ prop.q a = prop.q b)
+    (hconstraint : ∀ a b, World.Equiv sc.env a b → opts.constraint a = opts.constraint b)
+    (hok : (liveSystem sys sc props opts).ok = true)
+    {r : (model sys sc).Run}
+    (hcon : r.Constrained (fun n => opts.constraint n.world))
+    (hfair : r.Fair (systemFairness sc.env)) :
+    ∀ prop ∈ props, ¬ (LeadsTo.mk prop.name (fun n : Node sys sc.env D => prop.p n.world)
+      (fun n => prop.q n.world)).Violated r := by
+  have hok' : (live (model sys sc) (systemFairness sc.env) (Node.leadsTo props)
+      (Node.options opts)).ok = true := by
+    simp only [liveSystem, LiveReport.ok, LiveReport.verdict, LiveReport.map] at hok ⊢
+    cases hf : (live (model sys sc) (systemFairness sc.env) (Node.leadsTo props)
+        (Node.options opts)).failure <;> simp [hf] at hok ⊢
+    cases hc : (live (model sys sc) (systemFairness sc.env) (Node.leadsTo props)
+        (Node.options opts)).complete <;> simp [hc] at hok ⊢
+  have hsound := live_sound (model_liveRespects sc hdriver props opts hprops hconstraint)
+    hok' hcon hfair
+  intro prop hprop
+  exact hsound _ (List.mem_map.mpr ⟨prop, hprop, rfl⟩)
+
+/-- `liveSystem_sound_of_respects` for a driver whose `==` is equality. -/
+theorem liveSystem_sound [σ.Inspect] [sys.Inspect] [BEq D] [LawfulBEq D] [Hashable D]
+    [∀ i, LawfulBEq (sys.State i)] (sc : Scenario σ D)
+    (props : List (LeadsTo (World sys D))) (opts : Options (World sys D))
+    (hprops : ∀ prop ∈ props, ∀ a b, World.Equiv sc.env a b →
+      prop.p a = prop.p b ∧ prop.q a = prop.q b)
+    (hconstraint : ∀ a b, World.Equiv sc.env a b → opts.constraint a = opts.constraint b)
+    (hok : (liveSystem sys sc props opts).ok = true)
+    {r : (model sys sc).Run}
+    (hcon : r.Constrained (fun n => opts.constraint n.world))
+    (hfair : r.Fair (systemFairness sc.env)) :
+    ∀ prop ∈ props, ¬ (LeadsTo.mk prop.name (fun n : Node sys sc.env D => prop.p n.world)
+      (fun n => prop.q n.world)).Violated r :=
+  liveSystem_sound_of_respects sc (.of_lawful _) props opts hprops hconstraint hok hcon hfair
+
+/-- A lasso `Check.liveSystem` reports witnesses an infinite weakly-fair run of the checked
+instance violating the named `LeadsTo` property. -/
+theorem liveSystem_starved_sound [σ.Inspect] [sys.Inspect] [BEq D] [EquivBEq D] [Hashable D]
+    [∀ i, LawfulBEq (sys.State i)] (sc : Scenario σ D) (hdriver : sc.driver.Respects)
+    (props : List (LeadsTo (World sys D))) (opts : Options (World sys D))
+    (hprops : ∀ prop ∈ props, ∀ a b, World.Equiv sc.env a b →
+      prop.p a = prop.p b ∧ prop.q a = prop.q b)
+    (hconstraint : ∀ a b, World.Equiv sc.env a b → opts.constraint a = opts.constraint b)
+    {name : String} {x : Lasso (World sys D) (Event σ)}
+    (h : (liveSystem sys sc props opts).failure = some (.starved name x)) :
+    ∃ prop ∈ props, prop.name = name ∧
+      ∃ r : (model sys sc).Run, r.Fair (systemFairness sc.env) ∧
+        (LeadsTo.mk prop.name (fun n : Node sys sc.env D => prop.p n.world)
+          (fun n => prop.q n.world)).Violated r := by
+  simp only [liveSystem, LiveReport.map, Option.map_eq_some_iff] at h
+  obtain ⟨fail, hfail, hmap⟩ := h
+  cases fail with
+  | unchecked _ | unreached _ => simp at hmap
+  | starved name₀ x₀ =>
+    simp only [LiveFailure.starved.injEq] at hmap
+    obtain ⟨rfl, rfl⟩ := hmap
+    obtain ⟨q, hq, hname, r, hfair, hviol⟩ :=
+      live_starved_sound (model_liveRespects sc hdriver props opts hprops hconstraint) hfail
+    obtain ⟨prop, hprop, rfl⟩ := List.mem_map.mp hq
+    exact ⟨prop, hprop, hname, r, hfair, hviol⟩
+
+end Check
 
 end Lanes

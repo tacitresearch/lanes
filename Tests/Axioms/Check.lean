@@ -127,6 +127,27 @@ import Lanes.Semantics
 /-- info: 'Lanes.Check.system_sound_of_respects' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Check.system_sound_of_respects
 
+/-- info: 'Lanes.World.equiv_flipUnordered' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.World.equiv_flipUnordered
+
+/-- info: 'Lanes.Check.Property.alwaysQuiet_equiv' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Check.Property.alwaysQuiet_equiv
+
+/-- info: 'Lanes.Check.Property.sometimesQuiet_equiv' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Check.Property.sometimesQuiet_equiv
+
+/-- info: 'Lanes.Check.LeadsTo.quiet_equiv' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Check.LeadsTo.quiet_equiv
+
+/-- info: 'Lanes.Check.liveSystem_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Check.liveSystem_sound
+
+/-- info: 'Lanes.Check.liveSystem_sound_of_respects' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Check.liveSystem_sound_of_respects
+
+/-- info: 'Lanes.Check.liveSystem_starved_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Check.liveSystem_starved_sound
+
 -- Lanes.Check.WorldEquiv
 /-- info: 'Lanes.World.Equiv.next' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.World.Equiv.next

@@ -96,6 +96,7 @@ import Tests.Oidc.GitHub
 import Tests.TypedDb
 import Tests.DbCheck
 import Tests.Lasso
+import Tests.Checker
 import Tests.Adversarial
 import Tests.StoreParity
 
@@ -178,7 +179,8 @@ def pure (_ : Unit) : List (String × Bool) :=
     ++ Tests.GatePending.tests
     ++ Tests.Clock.tests ++ Tests.HttpClient.tests () ++ Tests.Tls.tests
     ++ Tests.Signature.tests ++ Tests.OAuth.tests ()
-    ++ Tests.Derive.tests ++ Tests.TypedDb.pureTests ++ Tests.DbCheck.tests () ++ Tests.Lasso.tests
+    ++ Tests.Derive.tests ++ Tests.TypedDb.pureTests ++ Tests.DbCheck.tests ()
+    ++ Tests.Lasso.tests ++ Tests.Lasso.systemTests () ++ Tests.Checker.tests ()
     ++ Tests.Adversarial.tests ++ Tests.StoreParity.tests
     ++ Tests.Accept.tests ++ Tests.Offload.tests () ++ Tests.Footprint.tests ++ Tests.Sequenced.tests () ++ Tests.LiveWatch.tests () ++ Tests.LiveServe.tests ++ Tests.PostgresLiveStore.tests ++ Tests.Channel.tests ++ Tests.Dial.tests
     ++ Tests.Crypto.tests ++ Tests.Aead.tests ++ Tests.Hkdf.tests
