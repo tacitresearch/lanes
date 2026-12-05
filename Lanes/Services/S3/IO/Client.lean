@@ -73,6 +73,8 @@ object's ETag, `failed` when no Complete was sent, or only one, which S3 refused
 def upload (b : Bucket) (creds : SigV4.Source) (flow : Multipart.Flow) (body : ByteArray)
     (config : Client.Config := {}) (backoff_ms : Nat := 100) (backoffMax_ms : Nat := 2000) :
     Async Multipart.Phase := do
+  if body.size != flow.plan.size then
+    return .failed s!"upload body size {body.size} does not match plan size {flow.plan.size}"
   let mut f := flow.checksummed body
   for _ in [0:flow.bound] do
     let some step := f.next | break

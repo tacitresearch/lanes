@@ -27,6 +27,7 @@ structure Runner (S : Type) where
   sessions : IO.Ref (Std.HashMap Nat S)
   clients : IO.Ref (Std.HashMap Nat (IO.Promise (Except Lanes.Pool.Refusal Nat)))
   next : IO.Ref Nat
+  private gate : Std.Mutex Unit
 
 namespace Runner
 
@@ -36,13 +37,16 @@ def new (policy : Lanes.Pool.Config) (openConn : Async (Option S))
     (isReusable : S → BaseIO Bool) (closeConn : S → Async Unit) : BaseIO (Runner S) := do
   return { policy, openConn, isReusable, closeConn
            closed := ← IO.mkRef false, state := ← IO.mkRef {}
-           sessions := ← IO.mkRef {}, clients := ← IO.mkRef {}, next := ← IO.mkRef 0 }
+           sessions := ← IO.mkRef {}, clients := ← IO.mkRef {}, next := ← IO.mkRef 0
+           gate := ← Std.Mutex.new () }
 
 def fresh (p : Runner S) : BaseIO Nat := p.next.modifyGet fun n => (n, n + 1)
 
-def answer (p : Runner S) (client : Nat) (a : Except Lanes.Pool.Refusal Nat) : BaseIO Unit := do
+def answer (p : Runner S) (client : Nat) (a : Except Lanes.Pool.Refusal Nat) : BaseIO Bool := do
   if let some promise ← p.clients.modifyGet fun m => (m[client]?, m.erase client) then
     promise.resolve a
+    return true
+  return false
 
 private def closeSafely (p : Runner S) (s : S) : Async Unit := do
   match ← observing (p.closeConn s) with
@@ -50,9 +54,28 @@ private def closeSafely (p : Runner S) (s : S) : Async Unit := do
 
 /-- Tell the policy `e` and perform the returned actions. -/
 partial def tell (p : Runner S) (e : Lanes.Pool.Event) : Async Unit := do
-  let actions ← p.state.modifyGet fun st =>
-    let (st, actions) := Lanes.Pool.step p.policy st e
-    (actions, st)
+  let actions ← p.gate.atomically do
+    if ← p.closed.get then
+      match e with
+      | .opened conn =>
+        p.state.modify fun st => { st with opening := st.opening - 1 }
+        return [Lanes.Pool.Action.close conn]
+      | .checkin conn _ =>
+        p.state.modify fun st =>
+          { st with busy := st.busy.filter (· ≠ conn), idle := st.idle.filter (· ≠ conn) }
+        return [Lanes.Pool.Action.close conn]
+      | .checkout client =>
+        return [Lanes.Pool.Action.refuse client .unavailable]
+      | .failed =>
+        p.state.modify fun st => { st with opening := st.opening - 1 }
+        return []
+      | .expire client =>
+        p.state.modify fun st => { st with waiting := st.waiting.filter (· ≠ client) }
+        return [Lanes.Pool.Action.refuse client .unavailable]
+    else
+      p.state.modifyGet fun st =>
+        let (st, actions) := Lanes.Pool.step p.policy st e
+        (actions, st)
   for a in actions do
     match a with
     | .connect =>
@@ -73,8 +96,10 @@ partial def tell (p : Runner S) (e : Lanes.Pool.Event) : Async Unit := do
               p.sessions.modify (·.insert id s)
               p.tell (.opened id)
           | none => p.tell .failed
-    | .give client conn => p.answer client (.ok conn)
-    | .refuse client why => p.answer client (.error why)
+    | .give client conn =>
+      if !(← p.answer client (.ok conn)) then
+        p.tell (.checkin conn false)
+    | .refuse client why => discard <| p.answer client (.error why)
     | .close conn =>
       if let some s ← p.sessions.modifyGet fun m => (m[conn]?, m.erase conn) then
         background (p.closeSafely s)
@@ -114,12 +139,13 @@ def withSession {α : Type} (p : Runner S) (deadline_ms : Nat) (work : S → Asy
 /-- Close the pool: refuse waiting and future checkouts, close idle sessions immediately, and
 close any checked-out sessions as they check back in. -/
 def close (p : Runner S) : Async Unit := do
-  p.closed.set true
+  let idle ← p.gate.atomically do
+    p.closed.set true
+    p.state.modifyGet fun st =>
+      (st.idle, { st with idle := [], waiting := [] })
   let waiters ← p.clients.modifyGet fun m => (m.toList, {})
   for (_, promise) in waiters do
     promise.resolve (.error .unavailable)
-  let idle ← p.state.modifyGet fun st =>
-    (st.idle, { st with idle := [], waiting := [] })
   for conn in idle do
     if let some s ← p.sessions.modifyGet fun m => (m[conn]?, m.erase conn) then
       p.closeSafely s

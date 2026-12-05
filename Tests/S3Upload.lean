@@ -445,11 +445,15 @@ def multipartTests : Async (List (String × Bool)) := do
   let byLinks := (manifest [(⟨1, by decide⟩, browserEtag put1), (⟨2, by decide⟩, browserEtag put2)])
   let linked ← ex (.completeUpload k4 id4 byLinks)
   let linkedObject ← ex (.get k4)
+  let shortMismatch ← S3.upload b creds flow (bytes "short") config (backoff_ms := 0)
+  let longMismatch ← S3.upload b creds flow (body ++ bytes "extra") config (backoff_ms := 0)
   store.stop
   return [
     ("s3 fake, multipart: the server's upload of 5 MiB and 3 bytes completes, with the ETag `etagOf` gives its parts",
       phase == .done (Multipart.etagOf (manifest
         [(⟨1, by decide⟩, etag (filled (5 * mib) 97)), (⟨2, by decide⟩, etag (bytes "end"))]))),
+    ("s3 fake, multipart: upload fails immediately when body.size differs from flow.plan.size",
+      (shortMismatch matches .failed _) && (longMismatch matches .failed _)),
     ("s3 fake, multipart: the object is the body, whole and in order",
       match whole with | some (.object _ got) => got == body | _ => false),
     ("s3 fake, multipart: a Complete that took effect, every answer lost, is done by the object's ETag",

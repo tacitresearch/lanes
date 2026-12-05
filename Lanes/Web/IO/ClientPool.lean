@@ -89,22 +89,7 @@ private def closeSocket (socket : TCP.Socket.Client) : BaseIO Unit := do
   match ← socket.close.toBaseIO with
   | .ok () | .error _ => pure ()
 
-private def closeConn (c : PooledConn) : Async Unit := do
-  c.reusable.set false
-  match c.transport with
-  | .plain socket => closeSocket socket
-  | .tls socket session =>
-    match ← observing (onThread do
-        session.shutdown
-        sendNow socket (← session.take)) with
-    | .ok () | .error _ => pure ()
-    closeSocket socket
-
-private def isConnReusable (idle_ms : Nat) (c : PooledConn) : BaseIO Bool := do
-  unless ← c.reusable.get do return false
-  let now ← IO.monoMsNow
-  let last ← c.lastUsed_ms.get
-  return now - last ≤ idle_ms
+private def tlsCloseTimeout_ms : Nat := 300
 
 private def armDeadline (watch : IO.Ref Deadline.Watch) (timeout_ms : Nat)
     (onTimeout : BaseIO Unit) : BaseIO Unit := do
@@ -118,6 +103,29 @@ private def armDeadline (watch : IO.Ref Deadline.Watch) (timeout_ms : Nat)
 
 private def clearDeadline (watch : IO.Ref Deadline.Watch) : BaseIO Unit :=
   watch.modify fun w => w.finish.1
+
+private def closeConn (c : PooledConn) : Async Unit := do
+  c.reusable.set false
+  match c.transport with
+  | .plain socket => closeSocket socket
+  | .tls socket session =>
+    let closed ← IO.mkRef false
+    let closeOnce : BaseIO Unit := do
+      if ← closed.modifyGet fun done => (!done, true) then closeSocket socket
+    let watch ← IO.mkRef (Deadline.Watch.idle false)
+    armDeadline watch tlsCloseTimeout_ms closeOnce
+    match ← observing (onThread do
+        session.shutdown
+        sendNow socket (← session.take)) with
+    | .ok () | .error _ => pure ()
+    clearDeadline watch
+    closeOnce
+
+private def isConnReusable (idle_ms : Nat) (c : PooledConn) : BaseIO Bool := do
+  unless ← c.reusable.get do return false
+  let now ← IO.monoMsNow
+  let last ← c.lastUsed_ms.get
+  return now - last ≤ idle_ms
 
 private def loadTrusted (pool : Pool) : IO Tls.Trusted :=
   pool.trusted.atomically do
