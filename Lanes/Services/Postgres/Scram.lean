@@ -18,7 +18,7 @@ The nonce is drawn by the IO that runs the connection and passed in, so that the
 functions. The client does not trust the server before the server has proved it knows the
 password: `Scram.respond` gives, with the client's last message, the signature the server must
 answer with, and `Scram.verify` compares the two with OpenSSL's comparison. Tested against RFC
-7677's example and against libpq's messages recorded from a real server (`Tests/Postgres.lean`).
+7677's example and against libpq's messages recorded from a real server (`LanesTests/Postgres.lean`).
 -/
 
 @[expose] public section

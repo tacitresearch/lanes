@@ -7,7 +7,7 @@
 # It makes a cluster with scripts/postgres-test-server in a new directory, on a free port, runs
 # the command with LANES_POSTGRES=127.0.0.1:<port>, then stops the cluster and removes it. With
 # --tls the command also gets LANES_POSTGRES_TLS (the same address) and LANES_POSTGRES_CERTS (the
-# directory with the authority, `ca.pem`), which `Tests/PostgresTls.lean` reads.
+# directory with the authority, `ca.pem`), which `LanesTests/PostgresTls.lean` reads.
 # PostgreSQL's binaries must be on PATH or in /usr/lib/postgresql/<version>/bin; run as root, the
 # cluster is made and run by the user postgres. Without PostgreSQL it fails.
 set -euo pipefail

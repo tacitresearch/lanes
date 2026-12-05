@@ -131,7 +131,7 @@ signs for `Response.name`, which `handler_name` proves is the request's.
 
 ## What is checked
 
-`Test/Main.lean` (`Test/Model.lean`), run by `lake test`: the relay beside the store's model, with rookery's own
+`Tests/Main.lean` (`Tests/Model.lean`), run by `lake test`: the relay beside the store's model, with rookery's own
 transactions, two accounts and bounds small enough to reach (one session, two failures, three
 posts kept, one follow, two posts a window, timelines of two). Every order of a script's
 requests, each sent once those it waits for are answered; in the last, answers lost, a lost
@@ -145,7 +145,7 @@ database the store may hold, and every `always` has `sometimes` witnesses beside
 | a lock and its lifting, a session closed by another log-in, a session of another account, a log-out | the above; a locked account refused even the right password; the oldest session closed past `maxSessions`; a session no key to another account; a closed session closed |
 | a post retried with its `seq`, answers lost and the process restarting | a change twice with one `seq` posted once, in every database the store may hold |
 
-Also tested, without a socket (`Test/Web.lean`, `Http.RouterLoopback`): a session cookie makes a request of its
+Also tested, without a socket (`Tests/Web.lean`, `Http.RouterLoopback`): a session cookie makes a request of its
 account whatever the form says; a cookie or a token whose payload is changed does not verify; a
 form token of another session is refused; a session cookie is no API token; an API change
 without `seq` is refused; a sign-up's password enters only as its hash; a log-in's is checked
@@ -154,7 +154,7 @@ hash is read for a log-in only, and a log-in whose hash was not read is answered
 enters holds no password, no cookie and no token; a header the server writes that a client sends
 is dropped.
 
-And over HTTP on PostgreSQL (`Test/Live.lean`, run by `lake test` when `LANES_POSTGRES` names
+And over HTTP on PostgreSQL (`Tests/Live.lean`, run by `lake test` when `LANES_POSTGRES` names
 one, and by CI through `scripts/with-postgres`): sign-up of a person and a bot, posts, follows,
 timelines newest first and on a live route that a post tells, text escaped, a bot posting with a token, a
 retry posted once, a delete gone from every read, another account's delete refused, the rate

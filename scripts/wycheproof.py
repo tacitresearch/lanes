@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Writes `oracles/wycheproof/` from Project Wycheproof's test vectors (C2SP/wycheproof, Apache
-2.0) at the commit pinned below: the files `Tests/Wycheproof.lean` embeds, as upstream has them.
+2.0) at the commit pinned below: the files `LanesTests/Wycheproof.lean` embeds, as upstream has them.
 
     python3 scripts/wycheproof.py            # fetch the pinned commit and write the files
     python3 scripts/wycheproof.py --check    # fail if a file differs from what it writes

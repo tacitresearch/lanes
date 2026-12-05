@@ -39,9 +39,9 @@ lake exe lanes stats       # trusted-line total
   PostgreSQL, `psql`, and `openssl`.
 - **Small bounds on every PR, large bounds on a schedule.** Each example's `lake test` stays under
   a minute, and PR CI under ten minutes. Model checks have a small exact version in `lake test`
-  (still reaching every `sometimes` witness) and a large exact version in `Tests/Large.lean` run
+  (still reaching every `sometimes` witness) and a large exact version in `LanesTests/Large.lean` run
   nightly via `lake exe lanesCheck --large` (`.github/workflows/large.yml`), which also measures
-  each default bound in `Tests/Bounds.lean` (at the bound, past it, and linear up to it).
+  each default bound in `LanesTests/Bounds.lean` (at the bound, past it, and linear up to it).
   `scripts/bounds.py` fails on any bound no test names. Never use fingerprinted mode for PR checks
   or move an over-budget check solely to the schedule—shrink the small version instead.
 - Test binaries print via `Lanes.Testing.report` (`Lanes/Testing/Run.lean`), exiting `1` on
@@ -86,7 +86,7 @@ Lint is text-based (checks requiring the elaborator—`no-io-in-step`, `bounded`
 - `links`: every backticked repository path in `*.md`, `docs/**/*.md`, `README.md` files, and Lean
   comments exists.
 - `claims`: every `proved:` name in `docs/CLAIMS.md` matches a `#guard_msgs in #print axioms` gate
-  in `Tests/Axioms/` or an example's `Proofs/Axioms.lean` (single line before any `#exit`,
+  in `LanesTests/Axioms/` or an example's `Proofs/Axioms.lean` (single line before any `#exit`,
   expecting only the three standard axioms, in a module built by its lakefile), and every quoted
   `trusts:`/`trusted:` title matches a heading or assumption in `TRUSTED.md`.
 - `seams`: files under `IO/` and executable declarations named `classify`, `answer`, `interpret`,
@@ -311,7 +311,7 @@ lanes_data inductive Id (F : Type) where
   history in ghosts with an erasure theorem (`System.Invariant.of_ghost`).
 - **List all trusted code openly.** Every `axiom`, `extern`, `implemented_by`, `unsafe`, and IO
   file has an entry in `TRUSTED.md` stating where, why, and how it is tested. Lint rejects
-  unlisted trusted code, and axiom gates (`Tests/Axioms/`) fail if a `sorry` or non-standard axiom
+  unlisted trusted code, and axiom gates (`LanesTests/Axioms/`) fail if a `sorry` or non-standard axiom
   reaches a headline theorem.
 - **Specify limits and faults.** State behaviour on full queues, timeouts, crashes, and
   partitions, even if only "answers `unavailable`".
@@ -338,13 +338,13 @@ Check every proved change against the four places bugs hide beside passing proof
   constructor with no `_` or `catch _`, in pure code with a theorem or test per case. Pass shared
   values once.
 - **Quantities are measured.** Bound bytes, time, conflicts, and retries in the unit that hurts
-  and measure at the bound on a schedule (`Tests/Large.lean`, `Tests/Bounds.lean`).
+  and measure at the bound on a schedule (`LanesTests/Large.lean`, `LanesTests/Bounds.lean`).
 
 ### Proof tactics and conventions
 
 - **Counterexample search first:** Declare `Find.Problem.of` (handlers) or
   `Lanes/Testing/FindMigration.lean` (migrations) as `Find.Search` via `toSearch` in the app's
-  `Check.lean` (`Test/Main.lean`). `lake test` runs them, or run them directly via
+  `Check.lean` (`Tests/Main.lean`). `lake test` runs them, or run them directly via
   `find [name…] [--rows N] [--work N] [--json]` (`lake exe check find`,
   `lake exe rookeryCheck find`; `Find.command`). A counterexample shows the invariant is not
   inductive; a pass covers only the tried bounds (`docs/CLAIMS.md` lists limits) and is not a
@@ -354,7 +354,7 @@ Check every proved change against the four places bugs hide beside passing proof
 - **Transactions:** Prove `Preserves` with `Preserves.of_wp` (or `Preserves.of_queries`), split on
   the request, and run `txn_wp [handler]` to reduce postconditions to row goals closed by `grind`
   (split `match`es on read results by hand and re-run `txn_wp`). Use `txn_all [defs] using
-  [helpers]` to prove `Txn.All P t` structurally (`Lanes/Db/Wp.lean`, `Tests/Wp.lean`).
+  [helpers]` to prove `Txn.All P t` structurally (`Lanes/Db/Wp.lean`, `LanesTests/Wp.lean`).
 - **Shared lemmas:** Move system-independent helpers out of proof files and check core `List` plus
   these locations before writing new lemmas:
   - lists: `Lanes/Proof/List/` (`Erase`, `Prefix`, `Fold`, `Basic`);
@@ -366,7 +366,7 @@ Check every proved change against the four places bugs hide beside passing proof
   `Monotone.and_state`, or use a structure with `Monotone.of_iff` beyond two layers.
 - **Refactor long proofs:** Extract named lemmas once a proof passes ~30 tactic lines; proof pain
   signals a design issue.
-- **Axiom gates:** Add new gates to `Tests/Axioms/<Area>.lean` under the module's heading.
+- **Axiom gates:** Add new gates to `LanesTests/Axioms/<Area>.lean` under the module's heading.
 
 ## Settled Decisions
 

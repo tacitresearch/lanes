@@ -2,7 +2,7 @@
 
 Applications built on Lanes, each a Lake package of its own that depends on the framework in
 this repository by path, as an application of yours would depend on it by git. They are written
-to be read: copy one to start. `examples/counter` is what `lanes new` writes (`Tests/New.lean`),
+to be read: copy one to start. `examples/counter` is what `lanes new` writes (`LanesTests/New.lean`),
 following the canonical application layout in `docs/APP_LAYOUT.md`.
 The large ones are also here to find out what the framework is missing: anything one of them has
 to work around is a defect of Lanes, and is fixed there. State that must outlive the process, or
@@ -49,10 +49,10 @@ test` runs them beside a PostgreSQL made for the run).
 | An example-local HTTP vendor client behind an outbox, and its fake in the tests (`examples/payments/Shop/Services/Stripe.lean`) | `payments` |
 | Typed `Http.Router`, HTML templates, full-SSR, progressive enhancement | `counter`, `chat`, `rookery` |
 | Sessions and failed log-ins as rows, passwords checked against a stored hash, cookies, tokens | `rookery` |
-| Sign-in with Google or GitHub (OAuth 2.0, OpenID Connect) | `Tests/OAuth.lean`, `Tests/Shelf/` |
+| Sign-in with Google or GitHub (OAuth 2.0, OpenID Connect) | `LanesTests/OAuth.lean`, `LanesTests/Shelf/` |
 | A JSON API and rate limits | `rookery` |
 | Live routes: pages kept current across instances; a sequenced table | `chat`, `rookery` |
-| WebSockets and `Http.Hub`: a request that switches protocols, messages in, broadcasts out | `Tests/WebSocket.lean` |
+| WebSockets and `Http.Hub`: a request that switches protocols, messages in, broadcasts out | `LanesTests/WebSocket.lean` |
 
 ## The serious systems
 
@@ -82,5 +82,5 @@ application's `Http.Router` with no socket: each request runs through `Router.de
 checks (auth, CSRF, body limits, CORS), and the handler's pure transaction against an in-memory
 database, returning the `Http.Response`. It is pure, so a test is a value; the database carries
 over from one exchange to the next, and `lb.advance now_ms` lets time pass between two requests
-(`Tests/Router.lean`). A live test of a process uses `Http.Client.fetch port request`, one request
-on a connection of its own, as `examples/rookery/Test/Live.lean` does.
+(`LanesTests/Router.lean`). A live test of a process uses `Http.Client.fetch port request`, one request
+on a connection of its own, as `examples/rookery/Tests/Live.lean` does.

@@ -20,8 +20,8 @@ name = "Proofs"
 globs = ["Proofs.+"]
 
 [[lean_lib]]
-name = "Test"
-globs = ["Test.+"]
+name = "Tests"
+globs = ["Tests.+"]
 
 # The web application: `chat [--memory] [port]`.
 [[lean_exe]]
@@ -31,4 +31,4 @@ root = "Main"
 # The room's checks: the front, the program on the store in memory, and the room served, run by `lake test`.
 [[lean_exe]]
 name = "check"
-root = "Test.Main"
+root = "Tests.Main"

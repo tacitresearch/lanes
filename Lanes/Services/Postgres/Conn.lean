@@ -63,7 +63,7 @@ and bound to that name at each later use, so that the server parses and plans it
 
 What it promises is proved in `Lanes/Services/Postgres/ConnSound.lean`, and model-checked against a
 server that answers in any pieces and may fail any statement or leave at any moment
-(`Tests/PostgresConn.lean`).
+(`LanesTests/PostgresConn.lean`).
 -/
 
 @[expose] public section

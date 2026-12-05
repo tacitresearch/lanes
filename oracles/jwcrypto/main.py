@@ -1,4 +1,4 @@
-"""JWS in compact form as jwcrypto verifies it, for `Tests/Oracle/Jose.lean`.
+"""JWS in compact form as jwcrypto verifies it, for `LanesTests/Oracle/Jose.lean`.
 
 Reads the cases `lanesOracle` writes, one JSON object per line ({"id", "op", "in": hex}), and
 answers one per line ({"id", "ok", "out"}). Op: verify. The input is {"keys": a JWK Set as text,

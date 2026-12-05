@@ -159,7 +159,7 @@ Trusted of every C file (`native/`):
   - `Session.attempt` is `partial`: each answer moves its stage on, and a transaction has
     finitely many operations.
 - **Not tested:** an answer of `SQLITE_IOERR`, `SQLITE_FULL` or `SQLITE_NOMEM` from a real
-  disk; `Tests/Sqlite/Sql.lean` checks what an attempt does with each at `BEGIN`, at an
+  disk; `LanesTests/Sqlite/Sql.lean` checks what an attempt does with each at `BEGIN`, at an
   operation and at `COMMIT`, as a value. A `ROLLBACK` that fails.
 
 ### SQLite
@@ -344,8 +344,8 @@ Trusted of every C file (`native/`):
   - The relay gives a live query's reply to what waits for its id, once, on the core's thread
     (`Cores.Place.seat`), and the gate of reads answers it as any read.
   - The browser runs `live.js` as written: it keeps the client's rules of `docs/LIVE.md`, which
-    `Tests/LiveWatch.lean` checks as a model, not as this script.
-- **Tested:** `Tests/LiveServe.lean`, on the store in memory and on PostgreSQL: the headers of a
+    `LanesTests/LiveWatch.lean` checks as a model, not as this script.
+- **Tested:** `LanesTests/LiveServe.lean`, on the store in memory and on PostgreSQL: the headers of a
   live route, a write told on the stream and one to another row not told, a re-check, a token
   not signed and too many tokens denied, the script served, and a start with no key refused.
   `scripts/test_live_js.py` runs `live.js` in Node with fake `fetch`, `EventSource` and timers:
@@ -363,12 +363,12 @@ Trusted of every C file (`native/`):
   call numbers fewer than `batch_max`, fails, or `calls_max` calls were made, until it is
   stopped.
 - **Trusted:** `number` is a call of the program's `Sequenced.sequence`, whose numbering the
-  model check of `Tests/Sequenced.lean` covers; the runner decides only when to call it. A call
+  model check of `LanesTests/Sequenced.lean` covers; the runner decides only when to call it. A call
   that fails is said on standard error, at most once a minute. Stopping sets a flag that the
   runner reads before each call, and waits for the runner to end: within `wake_ms`, after the
   call it is making.
-- **Tested:** `Tests/Sequencer.lean`: a turn calls until a batch is not full, at most
-  `calls_max` calls, and `wake_ms` wakes it with no hint. `examples/chat/Test/Main.lean`: a line said
+- **Tested:** `LanesTests/Sequencer.lean`: a turn calls until a batch is not full, at most
+  `calls_max` calls, and `wake_ms` wakes it with no hint. `examples/chat/Tests/Main.lean`: a line said
   is numbered on the store in memory, woken by `Database.written`, and on PostgreSQL, woken by
   the staged table's rule.
 
@@ -398,7 +398,7 @@ Trusted of every C file (`native/`):
     commits at one `get`.
   - A call's order (`Handler.Ctx.order`) is its number plus one, and a call is numbered at its
     step, which is also its commit, so a call that began after another committed has the larger.
-- **Tested:** `Tests/MemoryStore.lean`: tables taken and refused, numbers from the beginning
+- **Tested:** `LanesTests/MemoryStore.lean`: tables taken and refused, numbers from the beginning
   given and apart at random, calls on loops by its driver and on offload threads.
 
 ### The worker of a jobs table
@@ -417,7 +417,7 @@ Trusted of every C file (`native/`):
     after the attempt and before its answer is handed back.
 - **Not tested:** That two workers draw different salts. With one salt they claim the same
   jobs of a listing first, which costs claims that find their job taken and breaks no claim
-  (`Tests/Worker.lean`, two workers with one salt).
+  (`LanesTests/Worker.lean`, two workers with one salt).
 
 ### A hint to wake one waiter
 
@@ -427,7 +427,7 @@ Trusted of every C file (`native/`):
   such as a sequencer (`Lanes/Web/IO/Sequencer.lean`), waits for it or for its time.
 - **Trusted:** `Hint` wakes its one waiter at a hint since its last wait, or after its time; a
   hint between the waiter's arrival and its wait is not lost, and one after its time is dropped.
-- **Tested:** `Tests/Sequencer.lean`: a hint given before the wait is taken, a wait with none
+- **Tested:** `LanesTests/Sequencer.lean`: a hint given before the wait is taken, a wait with none
   ends after its time, and a hint is taken once.
 - **Not tested:** two waiters, which no user of it has.
 
@@ -461,7 +461,7 @@ Trusted of every C file (`native/`):
     restart refuses the callbacks of sign-ins begun before it.
 - **Not tested:** Two callbacks of one state at once, which only the `modifyGet` keeps apart; a
   provider that does not answer; a fetch of the keys that fails while keys are held; a restart
-  between a sign-in's start and its callback. `Tests/OAuth.lean` runs the flow end to end
+  between a sign-in's start and its callback. `LanesTests/OAuth.lean` runs the flow end to end
   against a fake provider, one callback at a time.
 
 ### What the server tells its operators
@@ -577,7 +577,7 @@ Trusted of every C file (`native/`):
 - **Not tested:**
   - A send that fails while its read stays open.
   - A run in which the event loop's thread could not take its lock again would hang in the
-    first request, and fail no test but the one that names it (`Tests/PostgresPool.lean`).
+    first request, and fail no test but the one that names it (`LanesTests/PostgresPool.lean`).
 
 ### The PostgreSQL pool's IO
 
@@ -668,7 +668,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
     fetched for it, and its order (`Handler.Ctx.order`) is the block's first. `nextval` on a
     sequence with `CACHE 1`, which `prepare` requires, answers each caller a larger value than any
     it answered before, so a call that began after another committed has the larger order
-    (`Tests/PostgresSequenced.lean`). Without a source of ids such a call is answered
+    (`LanesTests/PostgresSequenced.lean`). Without a source of ids such a call is answered
     `unavailable`.
   - PostgreSQL at `SERIALIZABLE` behaves like the model (`Lanes/Db/Model.lean`). This is a
     premise of every theorem proved against the model.
@@ -678,7 +678,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
     `Live.announcement` makes of the changes its operations' answers give (`Op.changes`) as one
     statement before `COMMIT`: a row of `Live.table` keyed by `pg_current_xact_id()`, which is
     there exactly when the transaction commits. A snapshot sees a transaction exactly when its id
-    is below `xmin`, or below `xmax` and not in progress (`Tests/PostgresLiveStore.lean`).
+    is below `xmin`, or below `xmax` and not in progress (`LanesTests/PostgresLiveStore.lean`).
   - `Database.listen` runs one read at a time on a thread of its own, each `Live.Reader.read`
     in one statement, so the rows it answers are those of its own snapshot. It tells what
     `Live.Reader.step` heard, in order, timed when the read began, and sends the `DELETE` it
@@ -692,7 +692,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
     they are valid once it has committed.
   - `migrateOnce` runs the pending migrations in one transaction under an advisory lock, and
     does what `Sql.plan` decides: it refuses, rolled back and running nothing, when a recorded
-    migration's text changed (`Tests/PostgresMigrations.lean`).
+    migration's text changed (`LanesTests/PostgresMigrations.lean`).
   - `Database.start` runs a program's calls only after `prepare` found no problem, and only
     when a call takes no more ids than a block of the store's source. Every program started on
     one `Database` draws from its one `Source`.
@@ -704,7 +704,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
     committed.
 - **Not tested:** On a core's loop: a connection lost after `COMMIT` is sent, the deadlines of
   a request and of a connection that opens, the pool's refusal and a checkout that expires, a
-  fetch of ids that fails, and SCRAM. `Tests/PostgresCores.lean` runs only beside a PostgreSQL.
+  fetch of ids that fails, and SCRAM. `LanesTests/PostgresCores.lean` runs only beside a PostgreSQL.
   On tasks, no mutant covers these three.
   - That an attempt is `SERIALIZABLE`. Read committed differs only when two calls interleave so
     that each writes what the other read. A test cannot arrange that through handlers whose
@@ -714,7 +714,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
     `Conn.reusable` refuses, so the pool closes it and no test can tell.
 
   A `BEGIN` that fails with its statement is not tested against PostgreSQL: a primary refuses
-  none the driver sends. `Tests/PostgresConn.lean` checks the connection against a model of
+  none the driver sends. `LanesTests/PostgresConn.lean` checks the connection against a model of
   the server that refuses one.
 
 ### SQLite as a store
@@ -722,7 +722,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 `Lanes/Services/Sqlite/IO/Database.lean`, 426 lines
 
 - **Does:** `Sqlite.Database`, the store an application's `main` gives a server for a `sqlite:`
-  URL (`Tests/Sqlite/Todo.lean` chooses it so; what `lanes new` writes refuses it): its connections,
+  URL (`LanesTests/Sqlite/Todo.lean` chooses it so; what `lanes new` writes refuses it): its connections,
   each attempt on a free one off the thread that asked, its start, its calls and its ids. On
   tasks an attempt runs on a thread of its own; on loops on an offload thread of the server
   (`Cores.Seat.offload`), and the core's driver (`Database.Core`) waits out each backoff.
@@ -805,7 +805,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
   - It formats and logs no secret. `SigV4.Secret` makes that hard (it prints as `<secret>`) but
     does not prevent it.
   - It catches nothing: what reading the source and the client give or throw is a value
-    (`observing`), classed by `SigV4.Outcome.ofSource` and `ofClient` (`Tests/SigV4.lean`).
+    (`observing`), classed by `SigV4.Outcome.ofSource` and `ofClient` (`LanesTests/SigV4.lean`).
 - **Not tested:** A real store (AWS, MinIO).
 
 ### The AWS credentials' IO
@@ -932,7 +932,7 @@ them:
 ## Not trusted
 
 Lean checks database transactions and handlers, the model checker (`Check.search_sound`,
-`Check.system_sound`), the refinement theory and every theorem in `Lanes/`, `Tests/` and
+`Check.system_sound`), the refinement theory and every theorem in `Lanes/`, `LanesTests/` and
 `examples/`.
 
 The checker's theorems hold for states whose `==` is equality, or a driver state whose `==` is

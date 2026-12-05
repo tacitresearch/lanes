@@ -1,4 +1,4 @@
-"""RESP as hiredis reads and writes it, for `Tests/Redis/Resp.lean`.
+"""RESP as hiredis reads and writes it, for `LanesTests/Redis/Resp.lean`.
 
 Reads the cases `lanesOracle` writes, one JSON object per line ({"id", "op", "in": hex}), and
 answers one per line ({"id", "ok", "out"}). hiredis is the C library the hiredis wheel ships,

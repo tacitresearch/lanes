@@ -124,7 +124,7 @@ Verification runs from fastest feedback to strongest guarantee:
    Exhaustively tests transactions, migrations, and outbox interleavings (with lost commits,
    retries, and restarts) and prints failing traces.
 4. **Kernel proofs (`txn_wp`, `Lanes.Proofs`):** Proves invariants for *all* inputs, database
-   sizes, and concurrent `SERIALIZABLE` runs — gated in `Tests/Axioms/` to Lean's three standard
+   sizes, and concurrent `SERIALIZABLE` runs — gated in `LanesTests/Axioms/` to Lean's three standard
    axioms with zero `sorry`.
 
 Every framework claim — with its theorem, check, test, and accepted limits — is one line in
@@ -197,7 +197,7 @@ rules, and `lake exe lanes lint` available immediately. The first build compiles
 (~10 minutes on 4 cores; incremental builds take seconds, and Lake's local artifact cache shares
 outputs across projects on the same machine).
 
-To scaffold a full starter app with `App` / `Proofs` / `Test` libraries, migrations, and a
+To scaffold a full starter app with `App` / `Proofs` / `Tests` libraries, migrations, and a
 Dockerfile directly from the dependency, run `lake exe lanes new my-app --dir ../my-app`.
 
 ### What to import

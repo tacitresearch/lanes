@@ -7,13 +7,13 @@ files, whose name ends in `_max` or holds it (`body_max`, `wait_max_ms`), starts
 its structure's full name and the field (`Lanes.Postgres.Conn.Config.rows_max`), so that two
 structures with a field of the same name are two bounds.
 
-A bound is named by a test when one Lean file of `Tests/` or `examples/` holds both the field's
+A bound is named by a test when one Lean file of `LanesTests/` or `examples/` holds both the field's
 name and a word of its structure: the structure's own name, unless it is one of `GENERIC`, or
 the last part of its namespace. The script fails when a bound no test names is not in `KNOWN`,
 and when a name in `KNOWN` is named by a test now or is no bound.
 
 A name that occurs is not a case at the bound and one past it: a reader decides that.
-`Tests/Bounds.lean` has those cases for the bounds of HTTP requests and of PostgreSQL's replies.
+`LanesTests/Bounds.lean` has those cases for the bounds of HTTP requests and of PostgreSQL's replies.
 """
 import pathlib
 import re
@@ -139,7 +139,7 @@ def main():
         if "Check" not in file.parts and not file.name.endswith("Sound.lean"):
             for structure, name, line in bounds_of(file):
                 bounds.setdefault(f"{structure}.{name}", (f"{file}:{line}", structure, name))
-    tests = [set(re.findall(r"\w+", strip_comments(file.read_text()))) for file in lean_files("Tests", "examples")]
+    tests = [set(re.findall(r"\w+", strip_comments(file.read_text()))) for file in lean_files("LanesTests", "examples")]
     untested = {key for key, (_, structure, name) in bounds.items()
                 if not any(name in words and words & words_of(structure) for words in tests)}
     for key in sorted(untested - KNOWN):

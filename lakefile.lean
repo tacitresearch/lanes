@@ -136,7 +136,7 @@ input_file liveScript where
   path := "Lanes/Web/IO/live.js"
   text := true
 
-/-- The template of `lanes new`, embedded by `LanesCli.New` and `Tests.New`. -/
+/-- The template of `lanes new`, embedded by `LanesCli.New` and `LanesTests.New`. -/
 input_dir templates where
   path := "LanesCli/templates"
   text := true
@@ -146,49 +146,49 @@ input_file leanToolchain where
   path := "lean-toolchain"
   text := true
 
-/-- Google's discovery document and keys as recorded, which `Tests.Oidc.Google` embeds. -/
+/-- Google's discovery document and keys as recorded, which `LanesTests.Oidc.Google` embeds. -/
 input_dir googleRecorded where
   path := "oracles/google"
   text := true
 
-/-- Project Wycheproof's vectors, which `Tests.Wycheproof` embeds. -/
+/-- Project Wycheproof's vectors, which `LanesTests.Wycheproof` embeds. -/
 input_dir wycheproof where
   path := "oracles/wycheproof"
   text := true
 
 @[default_target]
-lean_lib Tests where
-  globs := #[.submodules `Tests]
+lean_lib LanesTests where
+  globs := #[.submodules `LanesTests]
   needs := #[`@/templates, `@/googleRecorded, `@/wycheproof]
 
 @[default_target]
 lean_exe lanesTest where
-  root := `Tests.Main
+  root := `LanesTests.Main
   needs := #[`@/lanesStopChild, `@/lanesSqliteChild]
 
 /-- The process the stop test of `lanesTest` stops: a binary of its own, which imports `Lanes`
 alone, so that each start is not the initialisation of every test module. -/
 lean_exe lanesStopChild where
-  root := `Tests.StopChildMain
+  root := `LanesTests.StopChildMain
 
-/-- A program served on SQLite as an application serves it, which `Tests/Sqlite/Store.lean` runs. -/
+/-- A program served on SQLite as an application serves it, which `LanesTests/Sqlite/Store.lean` runs. -/
 lean_exe lanesSqliteChild where
-  root := `Tests.SqliteChildMain
+  root := `LanesTests.SqliteChildMain
 
 @[default_target]
 lean_exe lanesCheck where
-  root := `Tests.CheckMain
+  root := `LanesTests.CheckMain
 
 /-- The pure oracles (`oracles/README.md`): ours against reference implementations; needs `go` and `python3`. -/
 @[default_target]
 lean_exe lanesOracle where
-  root := `Tests.OracleMain
+  root := `LanesTests.OracleMain
 
 /-- The service oracles (`oracles/README.md`): our clients against real or reference services,
 checked against our models of them; each fails unless its service is named. -/
 @[default_target]
 lean_exe lanesServiceOracle where
-  root := `Tests.ServiceMain
+  root := `LanesTests.ServiceMain
 
 lean_lib LanesCli where
   globs := #[.submodules `LanesCli]

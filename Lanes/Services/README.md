@@ -30,7 +30,7 @@ The rules:
   lifecycle) are core. Universal infrastructure protocols (Postgres, SQLite, S3, Redis, OIDC)
   live here; fast-changing SaaS vendor REST APIs belong in userland or separate packages.
 - A service's fake for tests is in its folder (`Lanes/Services/S3/Testing.lean`), and its tests
-  are in `Tests/` (`Tests/Oidc/`, `Tests/S3.lean`).
+  are in `LanesTests/` (`LanesTests/Oidc/`, `LanesTests/S3.lean`).
 - A service that brings C of its own is a Lake library of its own in this package, which links
   the C, so that only a program importing the service compiles and links it (`LanesSqlite` in
   `lakefile.lean`). `import Lanes.Services` leaves such a service out.

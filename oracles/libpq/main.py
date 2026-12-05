@@ -1,4 +1,4 @@
-"""libpq's reading of connection strings and service files, for `Tests/Oracle/Libpq.lean`.
+"""libpq's reading of connection strings and service files, for `LanesTests/Oracle/Libpq.lean`.
 
 Reads the cases `lanesOracle` writes, one JSON object per line ({"id", "op", "in": hex}), and
 answers one per line ({"id", "ok", "out"}). libpq is the one psycopg-binary's wheel ships,

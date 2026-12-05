@@ -1,5 +1,5 @@
 """A WebSocket server's side as the websockets library's Sans-I/O protocol runs it, for
-`Tests/Oracle/WebSocket.lean`.
+`LanesTests/Oracle/WebSocket.lean`.
 
 Reads the cases `lanesOracle` writes, one JSON object per line ({"id", "op", "in": hex}), and
 answers one per line ({"id", "ok", "out"}). Op: server. The input is the bytes a client sends

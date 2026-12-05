@@ -8,7 +8,7 @@ public import Lanes.Lib.Crypto.Hmac
 
 /-!
 ChaCha20-Poly1305 (RFC 8439) in pure Lean: the reference for OpenSSL's, which programs use
-(`Lanes/Lib/Crypto/Aead.lean`) and `Tests/Aead.lean` compares with it. Its time depends on the
+(`Lanes/Lib/Crypto/Aead.lean`) and `LanesTests/Aead.lean` compares with it. Its time depends on the
 key, so it is not for a program to run.
 -/
 

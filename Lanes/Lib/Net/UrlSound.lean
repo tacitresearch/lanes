@@ -11,7 +11,7 @@ What `Lanes.Url` is proved to do: `print` writes what `parse` reads back (`parse
 `removeDots` leaves no dot segment and changes no path that has none (`dotFree_removeDots`,
 `removeDots_of_dotFree`), resolution keeps an absolute reference and leaves no dot segment
 (`resolve_of_absolute`, `dotFree_resolve`), and `normalize` is idempotent
-(`normalize_normalize`). §5.4's examples are evaluated in `Tests/Oracle/Url.lean`.
+(`normalize_normalize`). §5.4's examples are evaluated in `LanesTests/Oracle/Url.lean`.
 -/
 
 @[expose] public section

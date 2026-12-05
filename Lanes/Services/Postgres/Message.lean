@@ -19,7 +19,7 @@ counts itself (`Frame.read`).
 `Lanes/Services/Postgres/MessageSound.lean` proves that each decoder reads back what its encoder
 writes of a message within its bounds (`Backend.Ok`, `Frontend.Ok`). The client's own bytes are
 `Frontend.encode`; what a server sends is read by `Frame.read` and `Backend.decode`, and recorded
-exchanges with a real server are replayed through them in `Tests/Postgres.lean`.
+exchanges with a real server are replayed through them in `LanesTests/Postgres.lean`.
 
 A frontend `p` message is a password, the first SASL message or a later one, and only the
 exchange so far says which, so `Frontend.decode` is told what to expect (`Frontend.Expect`).

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The request reader's differential test.
 
-Reads the corpus Tests/ReadRequest.corpus, whose verdicts are those of Lanes' Request.read
+Reads the corpus LanesTests/ReadRequest.corpus, whose verdicts are those of Lanes' Request.read
 (`lake test` checks them), and puts each case to other HTTP/1.1 servers: Go's net/http, Node's
 http (llhttp) and Python's h11, each with the limits of Request.Limits. Every disagreement is
 printed with its kind:
@@ -24,7 +24,7 @@ import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-CORPUS = os.path.join(HERE, "..", "..", "..", "Tests", "ReadRequest.corpus")
+CORPUS = os.path.join(HERE, "..", "..", "..", "LanesTests", "ReadRequest.corpus")
 
 
 def unescape(text):

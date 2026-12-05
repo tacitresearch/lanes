@@ -15,7 +15,7 @@ parts percent-decoded (`ConnInfo.uri`); and the group of one service in a servic
 
 A keyword libpq does not know is refused here, as libpq refuses it, and one it knows but the
 client does not support is refused by `Settings.read`, with its name. libpq's answers to the same
-strings and files are the oracle (`Tests/Oracle/Libpq.lean`, `oracles/libpq/main.py`).
+strings and files are the oracle (`LanesTests/Oracle/Libpq.lean`, `oracles/libpq/main.py`).
 -/
 
 @[expose] public section

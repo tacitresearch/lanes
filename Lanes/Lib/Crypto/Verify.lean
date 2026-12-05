@@ -11,7 +11,7 @@ A signature checked under a public key, by OpenSSL's libcrypto (`native/verify.c
 Lean's toolchain ships, as the TLS client uses. Everything but the arithmetic is decided in
 `Lanes/Lib/Crypto/PublicKey.lean`: the key's DER, the signature's, and the size a signature must
 have; RSA's arithmetic has a Lean reference there too, `Rsa.verifyReference`, which
-`Tests/Signature.lean` compares with this.
+`LanesTests/Signature.lean` compares with this.
 -/
 
 @[expose] public section

@@ -45,7 +45,7 @@ FILES = {
 
         theorem step_pos (s : Nat) : 0 < step s := by omega
         """,
-    "Tests/Axioms/A.lean": """\
+    "LanesTests/Axioms/A.lean": """\
         -- A
         #guard_msgs in #print axioms step_pos
         """,
@@ -86,7 +86,7 @@ class Verdicts(unittest.TestCase):
     def test_a_theorem_that_stops_building_is_proved(self):
         out = "error: A.lean:3:47: omega could not prove the goal\nerror: build failed"
         self.assertEqual(self.verdict(f"echo '{out}'; exit 1")[0], "proved")
-        out = "error: ././Tests/Axioms/A.lean:2:0: unexpected axioms"
+        out = "error: ././LanesTests/Axioms/A.lean:2:0: unexpected axioms"
         self.assertEqual(self.verdict(f"echo '{out}'; exit 1")[0], "proved")
 
     def test_its_own_declaration_is_invalid(self):
@@ -243,11 +243,11 @@ class ListedMutants(unittest.TestCase):
 
 
 class AxiomHeaders(unittest.TestCase):
-    """Every module header in `Tests/Axioms/*.lean` is parseable and maps to an existing module."""
+    """Every module header in `LanesTests/Axioms/*.lean` is parseable and maps to an existing module."""
 
     def test_malformed_header_raises(self):
         files = {
-            "Tests/Axioms/Bad.lean": "-- Lanes.Db.SequencedSound (Phase 6a)\n#guard_msgs in #print axioms x\n",
+            "LanesTests/Axioms/Bad.lean": "-- Lanes.Db.SequencedSound (Phase 6a)\n#guard_msgs in #print axioms x\n",
             "TRUSTED.md": "",
             "docs/CLAIMS.md": "",
         }
@@ -262,7 +262,7 @@ class AxiomHeaders(unittest.TestCase):
             claimed = mutants.claimed_files()
             self.assertIn("Lanes/Db/Sequenced.lean", claimed)
             self.assertIn("Lanes/Web/Http/Route.lean", claimed)
-            for gate in sorted(pathlib.Path("Tests/Axioms").glob("*.lean")):
+            for gate in sorted(pathlib.Path("LanesTests/Axioms").glob("*.lean")):
                 for lineno, text in enumerate(gate.read_text().splitlines(), 1):
                     if text.startswith("-- "):
                         m = mutants.re.match(r"^-- ([A-Z][\w.]*)$", text)
