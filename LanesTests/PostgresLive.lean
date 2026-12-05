@@ -33,7 +33,7 @@ def server : IO (Option (String × UInt16)) := do
 def config (host : String) (port : UInt16) (user : String) (password : Option String)
     (allowCleartext : Bool := false) (legacy : Bool := false) : Client.Config :=
   { host, port, sslmode := .disable,
-    conn := { user, database := "lanes_test", password, allowCleartext,
+    conn := { user, database := "lanes_test", password := password.map Secret.mk, allowCleartext,
               allowMd5 := legacy, requireScram := !legacy } }
 
 def opens (cfg : Client.Config) : IO Bool := do
@@ -184,7 +184,7 @@ a password file, which `psql` reads too where there is one. -/
 def byName (port : UInt16) : IO (List (String × Bool)) := do
   let named ← opens
     { host := "localhost", port,
-      conn := { user := "lanes_scram", database := "lanes_test", password := some "scram-pw" } }
+      conn := { user := "lanes_scram", database := "lanes_test", password := some ⟨"scram-pw"⟩ } }
   let dir ← LanesTests.Live.scratch "pgpass"
   IO.FS.createDirAll dir
   let passfile := dir / "pgpass"

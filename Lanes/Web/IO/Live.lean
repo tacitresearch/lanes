@@ -12,6 +12,7 @@ public import Std.Sync.Channel
 public import Std.Data.HashMap
 public import Lanes.Db.Relay
 public import Lanes.Web.Http.Gate
+public import Lanes.Lib.Crypto.Random
 public import Lanes.Runtime.IO.Log
 public import Lanes.Web.Http.Static
 public import Lanes.Web.IO.Cores
@@ -152,7 +153,7 @@ throws, stops and joins the background threads before rethrowing. -/
 def start (opts : Options) (keys : Auth.Keys) (announcements : Announcements) : IO Runner := do
   let inbox ← Std.CloseableChannel.new (some (max 1 opts.inbox_max))
   let r : Runner := { inbox, streams := ← IO.mkRef {}, newConns := ← IO.mkRef {}
-                      nextConn := ← IO.mkRef (((← IO.getRandomBytes 4).foldl (fun n b => 256 * n + b.toNat) 0) + 1)
+                      nextConn := ← IO.mkRef ((← Random.randomNat 4) + 1)
                       stopping := ← IO.mkRef false, stopListening := ← IO.mkRef (pure ()), opts, keys }
   let machine : IO Unit := do
     let mut s : State := {}
@@ -166,7 +167,7 @@ def start (opts : Options) (keys : Auth.Keys) (announcements : Announcements) : 
     let mut rechecked_ms ← IO.monoMsNow
     let mut leases : Array (Nat × Nat) := #[]
     while !(← r.stopping.get) do
-      let jitter := ((← IO.getRandomBytes 2).foldl (fun n b => 256 * n + b.toNat) 0) % (opts.jitter_ms + 1)
+      let jitter := (← Random.randomNat 2) % (opts.jitter_ms + 1)
       IO.sleep (opts.tick_ms + jitter).toUInt32
       if ← r.stopping.get then break
       let deferred := (← r.streams.get).gone.toArray
@@ -230,7 +231,9 @@ def stop (r : Runner) : BaseIO Unit := do
 
 /-- A stream's first pull: its watches, from the tokens of its request; or why it is refused. -/
 def opened (r : Runner) (head : Request) : BaseIO Response := do
-  let now_s := (← Log.wallMs) / 1000
+  let now_s ← match ← Clock.wallMs.toBaseIO with
+    | .ok ms => pure (ms / 1000)
+    | .error _ => return event 0 0 "denied" "wall clock unavailable"
   let session := r.opts.sessionOf head
   match tokens head with
   | .error why => return event 0 0 "denied" why
@@ -273,14 +276,19 @@ immediately. -/
 def pulled (r : Runner) (request : Request) (after : Option String) : BaseIO Response := do
   match after.bind eventId? with
   | some (c, _) =>
-    let now_s := (← Log.wallMs) / 1000
+    let now_s? : Option Nat ← match ← Clock.wallMs.toBaseIO with
+      | .ok ms => pure (some (ms / 1000))
+      | .error _ => pure none
     let session := r.opts.sessionOf request
     let now ← IO.monoMsNow
     let outcome ← r.streams.modifyGet fun st =>
       match st.active.get? c with
       | none => (PullOutcome.finished, st)
       | some slot =>
-        if !(now_s < slot.expires_s) || session != slot.session then
+        let validTime := match now_s? with
+          | some now_s => now_s < slot.expires_s
+          | none => false
+        if !validTime || session != slot.session then
           (PullOutcome.denied, { active := st.active.erase c, gone := st.gone.insert c })
         else
           match slot.pending.next with

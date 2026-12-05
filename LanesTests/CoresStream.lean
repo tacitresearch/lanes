@@ -154,9 +154,9 @@ def live : IO (List (String × Bool)) := do
     { config with pulled := some (opened pulled) }
   let port := server.port
   stopOnThrow server do
-    let before ← Log.wallMs
+    let before ← Clock.wallMs
     let events ← Client.events port { method := .get, path := ["events"] } (·.length ≥ 3)
-    let after ← Log.wallMs
+    let after ← Clock.wallMs
     let download ← Client.fetch port { method := .get, path := ["large"] } { maxResponseBytes := 9000000 }
     let parts := (List.range 8).foldl (fun b i => b ++ large i) ByteArray.empty
     let slow ← (Async.within 20000 (slowly port (parts.size + 1000))).block

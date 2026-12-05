@@ -94,20 +94,24 @@ def parseCookies (header : String) : List (String × String) :=
 namespace Request
 
 def cookies (r : Request) : List (String × String) :=
-  (r.headers.filter (·.1 == "cookie")).flatMap (parseCookies ·.2)
+  (r.headerValues "cookie").flatMap parseCookies
 
 def cookie? (r : Request) (name : String) : Option String :=
   (r.cookies.find? (·.1 == name)).map (·.2)
 
-/-- Whether a request may change something on behalf of whoever the cookies name: `Origin`, when
-present, appears once and equals `origin`; `Sec-Fetch-Site`, when present, appears once and is
-`same-origin` or `none`. Duplicate headers fail closed. -/
+/-- Whether a request may change something on behalf of whoever the cookies name: at least one of
+`Origin` or `Sec-Fetch-Site` must be present; `Origin`, when present, appears once and equals
+`origin`; `Sec-Fetch-Site`, when present, appears once and is `same-origin` or `none`. Missing
+both headers or duplicate headers fail closed. -/
 def sameOrigin (r : Request) (origin : String) : Bool :=
-  (match r.headerValues "origin" with
-   | [] => true
-   | [o] => o == origin
-   | _ => false)
-    && (match r.headerValues "sec-fetch-site" with
+  let origins := r.headerValues "origin"
+  let sites := r.headerValues "sec-fetch-site"
+  (!origins.isEmpty || !sites.isEmpty)
+    && (match origins with
+        | [] => true
+        | [o] => o == origin
+        | _ => false)
+    && (match sites with
         | [] => true
         | [site] => site == "same-origin" || site == "none"
         | _ => false)

@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
+public import Lanes.Lib.Crypto.Random
 public import Lanes.Runtime.IO.Log
 public import Std.Async
 public import Std.Sync
@@ -70,7 +71,7 @@ log. -/
 def refusal (ops : Ops) (status : Nat) : BaseIO Unit := do
   if ops.config.counting then ops.stats.modify (·.refusal status)
   if ops.config.accessLog.isOn then
-    ops.config.accessLog.write (Refused.line { time_ms := ← Log.wallMs, status })
+    ops.config.accessLog.write (Refused.line { time_ms := ← Clock.wallMsOrZero, status })
 
 def health (ops : Ops) (probe : Probe) : BaseIO Health :=
   return { stopping := probe.stopping || (← ops.draining.get) }
@@ -90,7 +91,7 @@ def page (ops : Ops) (probe : Probe) : BaseIO String :=
 
 /-- A new request id, from eight random bytes. -/
 def freshId : BaseIO String := do
-  match ← (IO.getRandomBytes 8).toBaseIO with
+  match ← (Random.randomBytes 8).toBaseIO with
   | .ok bytes => return RequestId.ofBytes bytes.data.toList
   | .error _ => return toString (← IO.monoNanosNow)
 
@@ -120,7 +121,7 @@ def front (ops : Ops) (probe : BaseIO Probe) (peer : Option Ip.Addr)
         ops.stats.modify (·.answered request.method response.status duration_us)
       if config.accessLog.isOn then
         config.accessLog.write <| Access.line {
-          time_ms := ← Log.wallMs, method := request.method, path := request.path
+          time_ms := ← Clock.wallMsOrZero, method := request.method, path := request.path
           status := response.status, duration_us, bytes := response.body.size, requestId := id
           traceparent }
       answer (if config.requestIds then RequestId.tag id response else response)

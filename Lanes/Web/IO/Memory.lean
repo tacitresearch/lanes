@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Db.Memory
+public import Lanes.Lib.Crypto.Random
 public import Lanes.Lib.Log
 public import Lanes.Web.IO.Store
 public import Lanes.Lib.Net.IO.Hint
@@ -58,13 +59,11 @@ namespace Database
 
 /-- The moment of a call: the wall clock and 64 random bits. -/
 def now : IO Moment := do
-  let b ← IO.getRandomBytes 8
-  return { now_ms := ← Log.wallMs, seed := (b.foldl (fun n byte => 256 * n + byte.toNat) 0).toUInt64 }
+  return { now_ms := ← Clock.wallMs, seed := ← Random.randomUInt64 }
 
 /-- A beginning below `begin_max`, from 8 random bytes. -/
 def drawBegin : IO (Fin begin_max) := do
-  let b ← IO.getRandomBytes 8
-  let n := b.foldl (fun n byte => 256 * n + byte.toNat) 0
+  let n ← Random.randomNat 8
   return ⟨n % begin_max, Nat.mod_lt _ (by decide)⟩
 
 /-- A store that holds the tables the migrations make, as their functions leave them

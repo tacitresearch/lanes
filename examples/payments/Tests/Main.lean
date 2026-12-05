@@ -413,7 +413,7 @@ def flow (pg : Postgres.Client.Config) (migrations : List (String × String)) (s
     Lanes.Testing.waitFor 8000 (every_ms := 20) do return (← charged order amount) == 1
   let tell (id : String) (to : Payments.Status) : Async (Nat × String) := do
     let some body ← stripe.move id to | return (0, "the fake does not move the payment so")
-    ask (webhook settings.webhookSecret ((← Lanes.Log.wallMs) / 1000) ["stripe", "webhook"] body)
+    ask (webhook settings.webhookSecret ((← Lanes.Clock.wallMs) / 1000) ["stripe", "webhook"] body)
   let placed ← place "k1" 1 500
   let again ← place "k1" 1 500
   let charged1 ← once 1 500

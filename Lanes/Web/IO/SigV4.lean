@@ -5,7 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Web.Http.SigV4
-public import Lanes.Runtime.IO.Log
+public import Lanes.Lib.Time.IO.Clock
 public import Lanes.Outside.IO.Environment
 
 /-!
@@ -19,7 +19,7 @@ public section
 namespace Lanes.SigV4
 
 /-- The wall clock, to the second, as a signature names it. -/
-def now : IO Civil.DateTime := return Civil.DateTime.ofUnix ((← Log.wallMs) / 1000)
+def now : IO Civil.DateTime := return Civil.DateTime.ofUnix ((← Clock.wallMs) / 1000)
 
 /-- Keys from the process's environment (`credentialsOf?`),
 read once at start and passed on. -/

@@ -8,6 +8,7 @@ public import Lanes.Web.IO.Client
 public import Lanes.Web.IO.Store
 public import Lanes.Db.Jobs
 public import Lanes.Db.Worker
+public import Lanes.Lib.Crypto.Random
 public import Lanes.Outside.IO.Clock
 public import Lanes.Web.IO.Ops
 public import Std.Sync.Channel
@@ -79,7 +80,7 @@ def Worker.start (cfg : Worker.Config R) (_q : Jobs.Queue W) {app : Handler Q A}
     Async (Worker (Q := Q) (A := A) (W := W) cfg) := do
   let clock ← Clock.Wall.start
   let stopping ← IO.mkRef false
-  let salt := (← IO.getRandomBytes 8).foldl (fun n b => 256 * n + b.toNat) 0
+  let salt ← Random.randomNat 8
   let inbox ← Std.CloseableChannel.new (some (max 1 inbox_max))
   let input : Worker.In Q A W R → BaseIO Bool := fun x => inbox.trySend x
   let loop ← IO.asTask (prio := .dedicated) do

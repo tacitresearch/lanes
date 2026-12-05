@@ -245,16 +245,16 @@ def replayExact (cfg : Conn.Config) (writes : List (Bool × ByteArray)) (request
 def recorded (name : String) : IO (List (Bool × ByteArray)) := recording s!"LanesTests/Postgres/{name}.txt"
 
 def scramConfig (nonce : String) : Conn.Config :=
-  { user := "lanes_scram", database := "lanes_test", password := some "scram-pw", nonce }
+  { user := "lanes_scram", database := "lanes_test", password := some ⟨"scram-pw"⟩, nonce }
 
 def scramConfig' (nonce : String) : Conn.Config := { scramConfig nonce with user := "lanes_scram" }
 
 def md5Config : Conn.Config :=
-  { user := "lanes_md5", database := "lanes_test", password := some "md5-pw", allowMd5 := true,
+  { user := "lanes_md5", database := "lanes_test", password := some ⟨"md5-pw"⟩, allowMd5 := true,
     requireScram := false }
 
 def clearConfig (allow : Bool) : Conn.Config :=
-  { user := "lanes_clear", database := "lanes_test", password := some "clear-pw", allowCleartext := allow,
+  { user := "lanes_clear", database := "lanes_test", password := some ⟨"clear-pw"⟩, allowCleartext := allow,
     requireScram := false }
 
 /-- What a connection with a password does when the server answers its start-up with `first`
@@ -272,7 +272,7 @@ def sends (actions : List Conn.Action) : Bool := actions.any fun | .send _ => tr
 send. -/
 def downgradeTests : List (String × Bool) :=
   let cfg : Conn.Config :=
-    { user := "lanes", database := "lanes", password := some "pw", nonce := "abcdefghijklmnop" }
+    { user := "lanes", database := "lanes", password := some ⟨"pw"⟩, nonce := "abcdefghijklmnop" }
   let md5 := Backend.authMd5 ⟨#[1, 2, 3, 4]⟩
   [ ("postgres: with a password, AuthenticationOk before SCRAM closes the connection, unopened",
       let a := afterAuth cfg .authOk
@@ -303,7 +303,7 @@ def downgradeTests : List (String × Bool) :=
 /-- A connection that asks for TLS: what it sends and does as the server answers. -/
 def tlsTests : List (String × Bool) :=
   let cfg : Conn.Config :=
-    { user := "lanes", database := "lanes", password := some "pw", nonce := "abcdefghijklmnop",
+    { user := "lanes", database := "lanes", password := some ⟨"pw"⟩, nonce := "abcdefghijklmnop",
       encryption := .negotiated }
   let (c, first) := Conn.start cfg
   let answer (bytes : List UInt8) := Conn.step cfg c (.received ⟨bytes.toArray⟩)
@@ -455,7 +455,7 @@ def psqlTests : IO (List (String × Bool)) := do
      .commit]
   let lanesScram := replayExact (scramConfig' (← lanesNonce "lanes-scram")) (← recorded "lanes-scram") [who]
   let lanesMd5 := replayExact md5Config (← recorded "lanes-md5") [who]
-  let lanesWrong := replayExact { scramConfig' (← lanesNonce "lanes-scram-wrong") with password := some "wrong" }
+  let lanesWrong := replayExact { scramConfig' (← lanesNonce "lanes-scram-wrong") with password := some ⟨"wrong"⟩ }
     (← recorded "lanes-scram-wrong") []
   return results ++ [
     ("postgres: this client's recorded sessions replayed send exactly the bytes recorded",

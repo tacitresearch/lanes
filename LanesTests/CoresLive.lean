@@ -265,9 +265,9 @@ def arrival : IO (List (String × Bool)) := do
       { port := 0, cores := 1 }
   let port := server.port
   stopOnThrow server do
-    let before ← Log.wallMs
+    let before ← Clock.wallMs
     let plain ← get port "when"
-    let after ← Log.wallMs
+    let after ← Clock.wallMs
     server.stop.block
     return [
       ("cores: a request carries the time its core read it",

@@ -53,6 +53,7 @@ public import Lanes.Lib.Crypto.Md5
 public import Lanes.Lib.Crypto.Native
 public import Lanes.Lib.Crypto.Pbkdf2
 public import Lanes.Lib.Crypto.PublicKey
+public import Lanes.Lib.Crypto.Random
 public import Lanes.Lib.Crypto.Sha256
 public import Lanes.Lib.Crypto.Sha512
 public import Lanes.Lib.Crypto.Verify
@@ -76,6 +77,7 @@ public import Lanes.Lib.RateLimit
 public import Lanes.Lib.RateLimit.Table
 public import Lanes.Lib.Time.Civil
 public import Lanes.Lib.Time.Format
+public import Lanes.Lib.Time.IO.Clock
 public import Lanes.Outside.Basic
 public import Lanes.Outside.Cache
 public import Lanes.Outside.PubSub

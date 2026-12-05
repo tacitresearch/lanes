@@ -80,7 +80,7 @@ structure Browser where
   /-- How many redirects within the site a request follows. -/
   redirects : Nat := 0
   /-- Milliseconds since the epoch, by which cookies expire. -/
-  clock : IO Nat := Log.wallMs
+  clock : IO Nat := Clock.wallMs
 
 def Browser.new (port : UInt16) (origin : String := s!"http://127.0.0.1:{port}")
     (secure : Bool := secureOrigin origin) (redirects : Nat := 0) : IO Browser :=

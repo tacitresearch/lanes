@@ -9,17 +9,17 @@ public import Lanes.Web.IO.Client
 
 /-!
 Sign-in with another service, performed: what `Lanes/Web/Auth/OAuth.lean` and
-`Lanes/Web/Auth/Callback.lean` decide, done where a
-request arrives, before the system sees it (`serve`'s `arrive`). It draws the random bytes and
-the key that tags the browsers' tickets, keeps the states used and the providers' keys, and calls
-the token endpoint, the JWK Set and the user API through the HTTP client. A request to begin is answered here with the redirect; a
-callback enters the system with the identity verified in its headers (`OAuth.identity?`) and
-without its code, or is answered here with the refusal. So no code, token or secret reaches the
-system, and nothing here is printed.
+`Lanes/Web/Auth/Callback.lean` decide, driven by typed `EdgeRoute`s (`OAuth.SignIn.routes` in
+`Lanes/Web/IO/Router.lean`). It draws the random bytes and the key that tags the browsers' tickets,
+claims callback states before contacting the identity provider, caches providers' JWK Sets, and
+calls the token endpoint, the JWK Set and the user API through the HTTP client. Verified
+identities are passed directly as typed `OAuth.Identity` values; no code, token or secret reaches
+the system, and nothing here is printed.
 
-A sign-in begun is kept by the browser, in its cookie. The key and the states used live in
-memory: after a restart the callbacks of sign-ins begun before are refused, as tagged by another
-key, and the user begins again.
+A sign-in begun is kept by the browser, in its cookie. Unless `claimUsed` and `key` are configured
+for a shared store, the key and the states used live in process memory: after a restart the
+callbacks of sign-ins begun before are refused, as tagged by another key, and the user begins
+again.
 -/
 
 public section
@@ -45,7 +45,8 @@ structure SignIn.Config where
   /-- The cookie that binds a sign-in to the browser it was begun in, `__Host-` before it when
   `secure`. -/
   cookie : String := "lanes-sign-in"
-  /-- Whether that cookie is sent over HTTPS only; `false` only to test over plain HTTP. -/
+  /-- Whether HTTPS is required for provider URLs and the binding cookie; `false` only to test
+  against a local HTTP server. -/
   secure : Bool := true
   http : Client.Config := {}
 
@@ -56,7 +57,8 @@ structure SignIn where
   keys : IO.Ref (List (String × Keys) × List (String × IO.Promise (List Jose.Jwk)))
 
 def SignIn.start (config : SignIn.Config) : IO SignIn := do
-  if let some url := (config.providers.flatMap (·.1.called)).find? (Endpoint.parse · |>.isNone) then
+  let urls := config.providers.flatMap fun (p, _) => p.authorize :: p.called
+  if let some url := urls.find? (Endpoint.parse · config.secure |>.isNone) then
     throw (IO.userError s!"sign-in: {url} is not a URL to call")
   if config.key.isSome && config.claimUsed.isNone then
     IO.eprintln "sign-in: shared key configured without claimUsed; OAuth state replay protection is process-local only"
@@ -67,9 +69,9 @@ def SignIn.start (config : SignIn.Config) : IO SignIn := do
 
 namespace SignIn
 
-private def call (config : Client.Config) (url : String) (method : Http.Method)
+private def call (config : Client.Config) (requireHttps : Bool) (url : String) (method : Http.Method)
     (headers : List (String × String)) (body : ByteArray := .empty) : IO (Option Response) := do
-  let some e := Endpoint.parse url | throw (IO.userError s!"sign-in: {url} is not a URL to call")
+  let some e := Endpoint.parse url requireHttps | throw (IO.userError s!"sign-in: {url} is not a URL to call")
   let request : Request := {
     method, path := e.path, query := e.query, body
     headers := headers ++ [("accept", "application/json"), ("user-agent", "lanes")] }
@@ -98,15 +100,19 @@ private def keysFor (s : SignIn) (p : Provider) (jwks : String) (kid : Option St
   | .wait promise => return (← IO.wait promise.result?).getD []
   | .fetch promise =>
     let finish (got : Option Response) : BaseIO (List Jose.Jwk) := do
-      let fetchedAt ← Log.wallMs
-      let keys ← s.keys.modifyGet fun (all, inflight) =>
-        let (ks, all') := Keys.put all p.name fetchedAt got
-        (ks, (all', inflight.filter (·.1 != p.name)))
+      let keys ← match ← Clock.wallMs.toBaseIO with
+        | .ok fetchedAt =>
+          s.keys.modifyGet fun (all, inflight) =>
+            let (ks, all') := Keys.put all p.name fetchedAt got
+            (ks, (all', inflight.filter (·.1 != p.name)))
+        | .error _ =>
+          s.keys.modify fun (all, inflight) => (all, inflight.filter (·.1 != p.name))
+          pure []
       promise.resolve keys
       return keys
     let done ← IO.mkRef false
     try
-      let got ← call s.config.http jwks .get []
+      let got ← call s.config.http s.config.secure jwks .get []
       done.set true
       finish got
     finally
@@ -116,59 +122,39 @@ private def identify (s : SignIn) (p : Provider) (c : Client) (t : Ticket) (now 
     Callback.Ask → IO (Except Refusal Identity)
   | .keys issuers jwks token => do
     let keys ← keysFor s p jwks token.kid now
-    let checkAt ← Log.wallMs
+    let checkAt ← Clock.wallMs
     return Callback.known s.config.settings c s.key t checkAt issuers keys token
   | .users urls read access => do
     let mut answers := []
     for _ in urls do
       let some url := Callback.next urls answers | break
-      let answered ← call s.config.http url .get [("authorization", s!"Bearer {access.reveal}")]
+      let answered ← call s.config.http s.config.secure url .get [("authorization", s!"Bearer {access.reveal}")]
       answers := answers ++ [answered]
     return Callback.told read answers
 
 def finish (s : SignIn) (p : Provider) (c : Client) (r : Request) :
     IO (Except Refusal Identity) := do
-  let now ← Log.wallMs
+  let now ← Clock.wallMs
   let limit := s.config.settings.maxUsed
   let cookie := r.cookie? (hostCookie s.config.cookie s.config.secure)
-  match Callback.arrived s.key limit p.name c (← s.used.get) now cookie r.query with
+  -- Claim state locally and in any shared store before contacting the IdP to prevent replay races.
+  match ← s.used.modifyGet (Callback.claim s.key limit p.name c · now cookie r.query) with
   | .error why => return .error why
   | .ok x =>
-    let answered ← call s.config.http p.token .post
+    if let some claim := s.config.claimUsed then
+      unless ← claim x.ticket.state x.ticket.expires_ms do
+        return .error .used
+    let answered ← call s.config.http s.config.secure p.token .post
       [("content-type", "application/x-www-form-urlencoded")] (encodeForm x.form).toUTF8
     match Callback.exchanged p.source answered with
     | .error why => return .error why
     | .ok ask =>
-      let afterExchange ← Log.wallMs
+      let afterExchange ← Clock.wallMs
       match ← identify s p c x.ticket afterExchange ask with
       | .error why => return .error why
       | .ok id =>
-        let later ← Log.wallMs
-        match ← s.used.modifyGet (Callback.done · limit later x.ticket id) with
-        | .error why => return .error why
-        | .ok accepted =>
-          match s.config.claimUsed with
-          | none => return .ok accepted
-          | some claim =>
-            if ← claim x.ticket.state x.ticket.expires_ms then return .ok accepted
-            else return .error .used
-
-/-- What the server does with a request before it enters the system (`serve`'s `arrive`). -/
-def arrive (s : SignIn) (r : Request) : IO (Except Response Request) := do
-  let r := strip r
-  let provider (name : String) := s.config.providers.find? (·.1.name == name)
-  match route s.config.pathPrefix r with
-  | .other => return .ok r
-  | .begin name =>
-    let some (p, c) := provider name | return .ok r
-    let (url, ticket) := begin s.config.settings s.key p c (← Log.wallMs) (← randomBytes 32)
-    return .error (beginResponse s.config.cookie s.config.secure s.config.settings url ticket)
-  | .callback name =>
-    let some (p, c) := provider name | return .ok r
-    match ← s.finish p c r with
-    | .ok id => return .ok (withIdentity r id)
-    | .error why =>
-      return .error (clearCookieResponse s.config.cookie s.config.secure (refusedResponse why))
+        let later ← Clock.wallMs
+        return Callback.finish later x.ticket id
 
 end SignIn
 

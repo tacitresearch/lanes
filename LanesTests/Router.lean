@@ -247,6 +247,27 @@ def tests : List (String × Bool) :=
     method := .options, path := ["api", "items"]
     headers := [("origin", "https://app.example"), ("origin", "https://evil.example"),
       ("access-control-request-method", "POST")] }
+  let (_, noOriginHdrRes) := lb1.postForm Routes.create () [("body", "hi"), ("csrf", csrf)]
+    [("cookie", s!"sid={sessionCookie "ada" 100}")]
+  let anonCfg : AnonCsrf.Config := { cookie := "csrf", ttl_s := 600, secure := false }
+  let loginRoute : Route Unit := .post (.seg "login")
+  let anonRouter : Router String Req Ans := {
+    auth := { authScheme with anonCsrf := some anonCfg }
+    endpoints := [.pure loginRoute (fun () _ => Response.text "logged in" 200)] }
+  let lbAnon := RouterLoopback.start anonRouter handler (Db.empty schema) (now_ms := 200_000)
+  let (anonTok, anonSetResp) := AnonCsrf.issue testKeys anonCfg 200 "nonce-xyz" (Response.text "form" 200)
+  let anonCookieVal := match anonSetResp.header? "set-cookie" with
+    | some hdr => (((hdr.splitOn ";").headD "").drop ((AnonCsrf.cookieName anonCfg).length + 1)).toString
+    | none => ""
+  let (_, anonNoOrigin) := lbAnon.postForm loginRoute () [("csrf", anonTok)]
+    [("cookie", s!"{AnonCsrf.cookieName anonCfg}={anonCookieVal}")]
+  let (_, anonNoCookie) := lbAnon.postForm loginRoute () [("csrf", anonTok)] [("origin", testOrigin)]
+  let (_, anonBadTok) := lbAnon.postForm loginRoute () [("csrf", "wrong")]
+    [("origin", testOrigin), ("cookie", s!"{AnonCsrf.cookieName anonCfg}={anonCookieVal}")]
+  let (_, anonOk) := lbAnon.postForm loginRoute () [("csrf", anonTok)]
+    [("origin", testOrigin), ("cookie", s!"{AnonCsrf.cookieName anonCfg}={anonCookieVal}")]
+  let (_, anonExpired) := (lbAnon.atTime 900_000).postForm loginRoute () [("csrf", anonTok)]
+    [("origin", testOrigin), ("cookie", s!"{AnonCsrf.cookieName anonCfg}={anonCookieVal}")]
   let (_, bearerMixedCsrf) := lb1.postForm Routes.create () [("body", "via-bearer")]
     [("authorization", "Bearer bot-secret"), ("origin", "https://other.example")]
   let goodTp := "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
@@ -269,8 +290,11 @@ def tests : List (String × Bool) :=
       unauthRes.status == 303 && unauthRes.header? "location" == some "/"
         && unauthHtmx.status == 200 && unauthHtmx.header? "hx-redirect" == some "/"
         && (lb1.db.rows notes.table.name).isEmpty),
-    ("router: mutating browser route refuses missing CSRF token and cross-origin requests with 403",
-      noCsrfRes.status == 403 && badOriginRes.status == 403),
+    ("router: mutating browser route refuses missing CSRF token, cross-origin, and missing Origin/Sec-Fetch-Site with 403",
+      noCsrfRes.status == 403 && badOriginRes.status == 403 && noOriginHdrRes.status == 403),
+    ("router: pre-login AnonCsrf enforces signed cookie + form token + sameOrigin and rejects expired tokens",
+      anonNoOrigin.status == 403 && anonNoCookie.status == 403 && anonBadTok.status == 403
+        && anonOk.status == 200 && anonExpired.status == 403),
     ("router: CSRF fails closed when origin or keys are unset, matches header case-insensitively, and allows cross-origin Bearer",
       noOriginRes.status == 403 && noKeysRes.status == 403 && upperCsrfRes.status == 303
         && bearerMixedCsrf.status == 303),
