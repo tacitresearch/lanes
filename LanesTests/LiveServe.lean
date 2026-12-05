@@ -3,6 +3,7 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
+import Lanes.Testing
 import LanesTests.HttpPieces
 
 /-! Live routes served over HTTP on the store in memory: a live route's token, version and `lanes-rewatch`, the stream that tells a write to what a route read, the stream refused past its bounds or with a token not signed, the client's script, and a program with live routes refused without a key. -/

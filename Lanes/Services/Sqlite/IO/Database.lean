@@ -6,6 +6,7 @@ module
 
 public import Lanes.Services.Sqlite.Store
 public import Lanes.Services.Sqlite.IO.Session
+public import Lanes.Lib.Net.IO.Pool
 public import Lanes.Db.Ids
 public import Lanes.Db.MigrationText
 public import Lanes.Web.IO.Memory
@@ -14,26 +15,22 @@ public import Lanes.Web.IO.Memory
 SQLite as the store `main` chooses (`Http.WebStore`): `Sqlite.Database`, on a file or on a
 database in memory (`:memory:`). It decides nothing: what is sent is
 `Lanes/Services/Sqlite/Store.lean`'s and `Lanes/Services/Sqlite/Attempt.lean`'s, whether to try
-again is `Retry.next`'s, and which ids a call has is `Ids.Supply`'s.
+again is `Retry.next`'s, which ids a call has is `Ids.Supply`'s, and connection pooling is the
+proved `Lanes.Pool.Runner` (`Lanes/Lib/Net/IO/Pool.lean`).
 
-- **Threads.** SQLite's calls block, so an attempt takes a free connection, which no other
-  attempt holds until it is given back, and runs off the thread that asked. On tasks it runs on
-  a thread of its own, and a call waits for a connection without holding a thread, answered
-  `unavailable` when `waiting_max` attempts wait already. On a core's loop it runs on one of the
-  server's offload threads (`Cores.Seat.offload`), within `offload_max` and a deadline of
-  `requestTimeout_ms` from its own start, and waits there for a connection of the pool while
-  every one is held. A database in memory has one connection: each connection to `:memory:` is a
-  database of its own.
+- **Pooling & Threads.** Connections are managed by `Lanes.Pool.Runner` with explicit `connections`,
+  `waiting_max`, and bounded `checkoutTimeout_ms` (no unbounded channel waits, no waiting-counter
+  leaks, and no deficit deadlocks when a poisoned connection is discarded). On tasks, blocking
+  SQLite work runs on Lean's shared task pool (`IO.asTask`) rather than spawning a `.dedicated` OS
+  thread per attempt. On a core's loop it runs synchronously on an offload thread
+  (`Cores.Seat.offload`). A `:memory:` database keeps one persistent connection so its contents
+  survive across calls.
 - **`start`** runs, in one `BEGIN IMMEDIATE` transaction, the migrations not yet run, each
   recorded with the hash of its text, and for a database in memory the program's tables not
   there. A migration that ran and has changed refuses the start, and nothing is run
-  (`Store.migrationSteps`). Then it compares the program's tables with
-  the file's (`Store.tablesDiff`), and refuses a program on any difference, or whose calls take
-  more ids than a block.
-- **Calls** run as PostgreSQL's driver runs them: one context, attempts tried again as
-  `Retry.next` says after `Retry.backoff_ms`. On a loop the core waits out the backoff, holding
-  no thread, and how an attempt off the core ended is `Offloaded.classify`'s: one whose deadline
-  passed or whose server stopped may still run, so it is `unknown` and not tried again.
+  (`Store.migrationSteps`). Then it compares the program's tables with the file's
+  (`Store.tablesDiff`), and refuses a program on any difference, or whose calls take more ids than
+  a block.
 - **Ids** come from `lanes_ids`, a block at a time, in a transaction of their own (`Store.take`),
   so a file gives no id twice in any of its lives. A database in memory begins at random below
   `Memory.begin_max` blocks of `Memory.block`, as the store in memory does.
@@ -49,9 +46,10 @@ open Std.Async Lanes.Db
 structure Config where
   /-- Connections to a file. `:memory:` has one. -/
   connections : Nat := 4
-  /-- On tasks, attempts waiting for a connection, past which a call is answered `unavailable`.
-  On loops the server's `offload_max` bounds them. -/
+  /-- Maximum attempts waiting for a connection before answering `unavailable`. -/
   waiting_max : Nat := 1024
+  /-- Maximum wait for a free connection from the pool before failing the attempt. -/
+  checkoutTimeout_ms : Nat := 5000
   /-- How long a statement waits for a lock another connection holds. -/
   busy_ms : UInt32 := 5000
   /-- Attempts of one call, the first included. -/
@@ -64,18 +62,19 @@ structure Config where
   block : Nat := 1024
   statements_max : Nat := 256
 
-/-- SQLite as an application's store. Every program started on it shares its connections, its
-source of ids and its counts. -/
+private structure PooledSession where
+  session : Session
+  reusable : IO.Ref Bool
+
+/-- SQLite as an application's store. Every program started on it shares its pooled connections,
+its source of ids and its counts. -/
 structure Database where
   private mk ::
   path : String
   cfg : Config
   migrations : List (String × String)
   counts : Option Counts
-  /-- The connections no attempt holds. -/
-  private free : Std.CloseableChannel Session
-  private waiting : IO.Ref Nat
-  private deficits : IO.Ref Nat
+  private pool : Lanes.Pool.Runner PooledSession
   private supply : IO.Ref Ids.Supply
   /-- Where `lanes_ids` begins, if it holds no row. -/
   private first : Nat
@@ -95,69 +94,84 @@ def connect (path : String) (cfg : Config) : IO Session := do
     | .rows _, none => pure ()
   return s
 
-/-- The database at `path`, or one in memory for `:memory:`, its connections opened. It throws
-on an empty path, which SQLite takes as a temporary database of each connection's own, and when the file cannot be opened. `begin` is where a database in memory
-begins its ids, drawn at random unless given. -/
+/-- The database at `path`, or one in memory for `:memory:`, validating that it can be opened and
+configuring its `Lanes.Pool.Runner`. Throws on an empty path or when the file cannot be opened.
+`begin` is where a database in memory begins its ids, drawn at random unless given. -/
 def «open» (path : String) (migrations : List (String × String) := []) (counts : Option Counts := none)
     (cfg : Config := {}) (begin : Option (Fin Memory.begin_max) := none) : IO Database := do
   if path.isEmpty then throw (IO.userError "sqlite: no path: give a file, or :memory:")
-  let free ← Std.CloseableChannel.new
-  for _ in List.range (if memory path then 1 else max 1 cfg.connections) do
-    discard <| free.trySend (← connect path cfg)
-  let first ← if memory path then
+  let initial ← connect path cfg
+  let prefetched ← IO.mkRef (some initial)
+  let isMem := memory path
+  let policy : Lanes.Pool.Config := {
+    max := if isMem then 1 else max 1 cfg.connections
+    waiting_max := cfg.waiting_max }
+  let openConn : Async (Option PooledSession) := do
+    if let some s ← prefetched.modifyGet fun cur => (cur, none) then
+      return some { session := s, reusable := ← IO.mkRef true }
+    if isMem then
+      return none
+    match ← Async.ofIOTask (IO.asTask (connect path cfg)) with
+    | .ok s => return some { session := s, reusable := ← IO.mkRef true }
+    | .error _ => return none
+  let isReusable (ps : PooledSession) : BaseIO Bool :=
+    if isMem then pure true else ps.reusable.get
+  let pool ← Lanes.Pool.Runner.new policy openConn isReusable (fun _ => pure ())
+  let first ← if isMem then
       pure (1 + (← match begin with | some b => pure b | none => Memory.Database.drawBegin).val * Memory.block)
     else pure 1
-  return { path, cfg, migrations, counts, free, waiting := ← IO.mkRef 0, deficits := ← IO.mkRef 0,
-           supply := ← IO.mkRef {}, first }
+  return { path, cfg, migrations, counts, pool, supply := ← IO.mkRef {}, first }
 
-/-- If a prior poisoned connection could not be replaced, attempt to open a replacement now. -/
-private def replenish (db : Database) : BaseIO Unit := do
-  let taken ← db.deficits.modifyGet fun n => if n > 0 then (true, n - 1) else (false, 0)
-  if taken then
-    match ← (connect db.path db.cfg).toBaseIO with
-    | .ok fresh => discard <| db.free.trySend fresh
-    | .error _ => db.deficits.modify (· + 1)
-
-/-- What `job`, which held connection `s` alone, gave; `none` if it threw. A job that threw may
-leave a transaction open: its connection is rolled back and given back if that ends it.
-Otherwise a file's connection is replaced by a new one (or recorded as a deficit to replenish
-later, never returned poisoned); a database in memory keeps its one connection, which is the
-database, and its later calls fail. -/
-def giveBack {α : Type} (db : Database) (s : Session) (result : Except IO.Error α) :
-    BaseIO (Option α) := do
+/-- Settle a session after `job` ran on it. A job that threw may leave a transaction open: roll it
+back and mark a file-backed connection non-reusable if rollback does not restore autocommit, so
+`Lanes.Pool.Runner` closes it and dials a fresh replacement automatically. A `:memory:` database
+keeps its one connection. -/
+private def finishSession {α : Type} (db : Database) (ps : PooledSession)
+    (result : Except IO.Error α) : BaseIO (Option α) := do
   match result with
-  | .ok a =>
-    discard <| db.free.trySend s
-    return some a
+  | .ok a => return some a
   | .error _ =>
-    discard <| (s.exec .rollback).toBaseIO
-    let ended ← (s.conn.autocommit).toBaseIO
+    discard <| (ps.session.exec .rollback).toBaseIO
+    let ended ← (ps.session.conn.autocommit).toBaseIO
     match ended, memory db.path with
-    | .ok true, _ | .ok false, true | .error _, true => discard <| db.free.trySend s
-    | .ok false, false | .error _, false =>
-      match ← (connect db.path db.cfg).toBaseIO with
-      | .ok fresh => discard <| db.free.trySend fresh
-      | .error _ => db.deficits.modify (· + 1)
+    | .ok true, _ | .ok false, true | .error _, true => pure ()
+    | .ok false, false | .error _, false => ps.reusable.set false
     return none
 
-/-- Run `job` on a free connection, on a thread of its own; `none` if `waiting_max` jobs wait
-already, or it threw (`giveBack`). -/
+/-- Run `job` on a pooled connection on Lean's shared task pool within `checkoutTimeout_ms`;
+`none` if the pool is full, timed out, closed, or `job` threw. Always checks the session back in
+via `try/finally`. -/
 def onConnection {α : Type} (db : Database) (job : Session → IO α) : Async (Option α) := do
-  let admitted ← db.waiting.modifyGet fun n => if n < db.cfg.waiting_max then (true, n + 1) else (false, n)
-  if !admitted then return none
-  db.replenish
-  let taken ← await (← db.free.recv)
-  db.waiting.modify (· - 1)
-  let some s := taken | return none
-  -- Given back only once the job has ended, so that no two attempts share a connection.
-  db.giveBack s (← await (← IO.asTask (prio := .dedicated) (job s)))
+  match ← db.pool.checkout db.cfg.checkoutTimeout_ms with
+  | .error _ => return none
+  | .ok (connId, ps) =>
+    let settled ← IO.mkRef false
+    try
+      let res ← Async.ofIOTask (IO.asTask (job ps.session))
+      let out ← db.finishSession ps res
+      settled.set true
+      return out
+    finally
+      unless ← settled.get do
+        unless memory db.path do ps.reusable.set false
+      db.pool.checkin connId ps
 
-/-- Run `job` on a free connection on this thread, waiting while every one is held: an attempt
-an offload thread of a core runs. `none` if it threw (`giveBack`). -/
+/-- Run `job` on a pooled connection on this thread (for a core's offload thread), waiting up to
+`checkoutTimeout_ms`; `none` if the pool is full, timed out, closed, or `job` threw. -/
 def onConnectionHere {α : Type} (db : Database) (job : Session → IO α) : BaseIO (Option α) := do
-  db.replenish
-  let some s ← db.free.sync.recv | return none
-  db.giveBack s (← (job s).toBaseIO)
+  let checkedOut ← match ← (db.pool.checkout db.cfg.checkoutTimeout_ms).asTask.toBaseIO with
+    | .error _ => return none
+    | .ok task =>
+      match ← IO.wait task with
+      | .ok (.ok pair) => pure (some pair)
+      | .ok (.error _) | .error _ => pure none
+  let some (connId, ps) := checkedOut | return none
+  let res ← (job ps.session).toBaseIO
+  let out ← db.finishSession ps res
+  match ← (db.pool.checkin connId ps).asTask.toBaseIO with
+  | .ok t => discard <| IO.wait t
+  | .error _ => pure ()
+  return out
 
 def count {Q : Type} (db : Database) (kind : Q → String) (q : Q) (f : Tally → Tally) : BaseIO Unit := do
   if let some c := db.counts then c.count (kind q) f
@@ -409,9 +423,11 @@ def loops {Q A : Type} (db : Database) (p : Program Q A) : Except String (Http.L
   else if p.handler.ids ≤ db.cfg.block then .ok { backend := db.backend p }
   else .error (db.tooManyIds p)
 
-/-- Close the database's free connection channel so idle handles are released and waiting callers stop. -/
-def close (db : Database) : IO Unit :=
-  db.free.close
+/-- Close the database's connection pool so idle handles are released and waiting callers stop. -/
+def close (db : Database) : IO Unit := do
+  match ← db.pool.close.asTask.toBaseIO with
+  | .ok t => discard <| IO.wait t
+  | .error _ => pure ()
 
 end Database
 

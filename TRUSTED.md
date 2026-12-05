@@ -56,7 +56,7 @@ Trusted of every C file (`native/`):
 ### TLS
 
 `native/tls.c`, 573 lines\
-`Lanes/Lib/Net/IO/Tls.lean`, 195 lines
+`Lanes/Lib/Net/IO/Tls.lean`, 174 lines
 
 - **Does:** The C binds OpenSSL's TLS. A session does no IO: it is fed the bytes that arrived
   and gives the bytes to send.
@@ -421,15 +421,15 @@ Trusted of every C file (`native/`):
 
 ### A hint to wake one waiter
 
-`Lanes/Lib/Net/IO/Hint.lean`, 48 lines
+`Lanes/Lib/Net/IO/Hint.lean`, 68 lines
 
-- **Does:** The store in memory's `written` and PostgreSQL's listener give a hint, and one waiter,
-  such as a sequencer (`Lanes/Web/IO/Sequencer.lean`), waits for it or for its time.
-- **Trusted:** `Hint` wakes its one waiter at a hint since its last wait, or after its time; a
-  hint between the waiter's arrival and its wait is not lost, and one after its time is dropped.
+- **Does:** The store in memory's `written`, PostgreSQL's listener, S3 credential refresh, and
+  Redis subscribers give a hint, and a waiter waits for it or for a cancellable timeout.
+- **Trusted:** `Hint` wakes its waiter on a hint given before or during `wait`, or after its
+  timeout; one atomic `IO.Ref` prevents lost hints and concurrent-waiter clobbering, and a
+  cancellable `Std.Internal.UV.Timer` leaves no sleeping timer behind.
 - **Tested:** `LanesTests/Sequencer.lean`: a hint given before the wait is taken, a wait with none
-  ends after its time, and a hint is taken once.
-- **Not tested:** two waiters, which no user of it has.
+  ends after its time, a hint is taken once, and concurrent waiters both wake without clobbering.
 
 ### The sign-in's IO
 
@@ -474,17 +474,17 @@ Trusted of every C file (`native/`):
 
 ### The HTTP client adapter's handler
 
-`Lanes/Web/IO/Client.lean`, 334 lines\
-`Lanes/Web/IO/ClientPool.lean`, 416 lines
+`Lanes/Web/IO/Client.lean`, 491 lines
 
 - **Trusted:**
-  - Over `https` an answer is ended only by the server's `close_notify`, never by the end of
-    the connection, which an attacker can cause.
-  - A call given up on leaves no socket, task or thread behind. Each call reads its response on
-    a thread of its own, blocked on one read at a time. This rests on `close` failing the read
-    still pending, which is `Std`'s.
-  - `Client.Pool` uses per-call `Deadline.Watch` closing only the underlying socket on timeout
-    (never racing `Tls.Session`), reuses a connection only when `Response.Reader.receiveKeepAlive`
+  - Over `https`, `Net.Transport` ends an answer only on the server's `close_notify`, never on
+    a plain TCP EOF, which an attacker can cause.
+  - A call given up on leaves no socket, timer, or task behind: each call uses a cancellable
+    `Deadline.Slot` that closes only the underlying socket on timeout (never racing `Tls.Session`
+    or spawning a dedicated OS thread). This rests on `close` failing the read still pending,
+    which is `Std`'s.
+  - `Client.Pool` bounds the whole call (checkout, idle checks, exchange, and safe stale retry)
+    by one total `timeout_ms`, reuses a connection only when `Response.Reader.receiveKeepAlive`
     returns `true`, discards connections past `idle_ms`, bounds origin pools by `hosts_max`, and
     retries a peer-closed reused socket at most once and only for safe methods (`GET`, `OPTIONS`,
     `HEAD`).
@@ -498,20 +498,23 @@ Trusted of every C file (`native/`):
 
 ### A deadline, resolver, and connection pool on network work
 
-`Lanes/Lib/Net/IO/Deadline.lean`, 51 lines\
-`Lanes/Lib/Net/IO/Resolve.lean`, 60 lines\
-`Lanes/Lib/Net/IO/Pool.lean`, 155 lines
+`Lanes/Lib/Net/IO/Deadline.lean`, 175 lines\
+`Lanes/Lib/Net/IO/Resolve.lean`, 49 lines\
+`Lanes/Lib/Net/IO/Transport.lean`, 159 lines\
+`Lanes/Lib/Net/IO/Pool.lean`, 175 lines
 
 - **Trusted:**
-  - `Async.within` rests on `Std`'s race and sleep. The loser is left running, so each caller
-    closes what the work holds, whoever wins.
+  - `Async.within` and `Deadline.Slot` use cancellable `Std.Internal.UV.Timer` timers stopped in
+    `finally`, so a finished wait leaves no sleeping timer behind.
   - `Deadline.watch`, the one watcher of a connection's requests, sleeps no shorter than asked.
   - `Net.resolve` and `Net.resolveBytes` delegate IP literals to `Net.Address.of` and hostnames
     to `Std.Async.DNS.getAddrInfo`, picking via `Net.Address.preferred`.
+  - `Net.Transport` wraps a TCP socket with optional OpenSSL `Tls.Session`, checking
+    `session.closed` (`close_notify`) on TLS EOF and failing on truncation.
   - `Pool.Runner` numbers connections and clients from one counter (the premise of
     `Pool.never_again`), reports a connection opened only once it is, and on `close` refuses new
-    and waiting checkouts and closes idle and returned connections.
-    A timer that cannot be had closes the connection.
+    and waiting checkouts, closes idle and returned connections, and joins tracked connect/close
+    tasks. A timer that cannot be had closes the connection.
 
 ### Waiting for a stop signal
 
@@ -719,24 +722,24 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### SQLite as a store
 
-`Lanes/Services/Sqlite/IO/Database.lean`, 426 lines
+`Lanes/Services/Sqlite/IO/Database.lean`, 442 lines
 
 - **Does:** `Sqlite.Database`, the store an application's `main` gives a server for a `sqlite:`
-  URL (`LanesTests/Sqlite/Todo.lean` chooses it so; what `lanes new` writes refuses it): its connections,
-  each attempt on a free one off the thread that asked, its start, its calls and its ids. On
-  tasks an attempt runs on a thread of its own; on loops on an offload thread of the server
-  (`Cores.Seat.offload`), and the core's driver (`Database.Core`) waits out each backoff.
+  URL (`LanesTests/Sqlite/Todo.lean` chooses it so; what `lanes new` writes refuses it): its connections
+  managed by `Lanes.Pool.Runner` (bounded by `checkoutTimeout_ms`), each attempt on a free one off the
+  thread that asked, its start, its calls and its ids. On tasks an attempt runs on Lean's managed task
+  pool; on loops on an offload thread of the server (`Cores.Seat.offload`), and the core's driver
+  (`Database.Core`) waits out each backoff.
 - **Trusted:**
-  - A connection is given back only once its attempt has ended, so no two attempts share one. A
-    file's connection whose attempt threw is replaced by a new one, as it may hold a
-    transaction open.
+  - A connection is given back in `try/finally` only once its attempt has ended, so no two attempts
+    share one. A file's connection whose attempt threw or left a transaction open is returned as
+    not reusable so `Pool.Runner` closes it and opens a fresh one on demand.
   - On loops the core's driver is used by the core's thread alone. An attempt's job writes what
     it ran to a reference of its own before the core is told, and the core reads it only when
     told `done`: what it is told of the attempt is `Offloaded.classify`'s, and an attempt is
     tried again only as `Retry.next` says of that, so one that may still run is never tried
     again. An attempt still queued for a thread past its deadline is skipped and so `unknown`
-    too, though it never ran. An offload thread waits for a connection while every one is held:
-    the holders are attempts, each of which ends.
+    too, though it never ran. Checkout waits are bounded by `checkoutTimeout_ms`.
   - A file is set to write-ahead logging and `synchronous = FULL`, each answer checked at the
     connection's opening, under which SQLite has a
     commit on the disk before it answers it, so a committed write survives a restart and a
@@ -762,24 +765,26 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### The Redis client's IO
 
-`Lanes/Services/Redis/IO/Client.lean`, 286 lines\
+`Lanes/Services/Redis/IO/Client.lean`, 168 lines\
 `Lanes/Services/Redis/IO/Pool.lean`, 77 lines\
-`Lanes/Services/Redis/IO/Subscriber.lean`, 143 lines\
+`Lanes/Services/Redis/IO/Subscriber.lean`, 179 lines\
 `Lanes/Services/Redis/IO/Hub.lean`, 54 lines
 
-- **Does:** A TCP socket, TLS through `Tls.Session` when the configuration names a trust, and
-  the connection (`Redis.Conn.step`), the pool's policy (`Pool.step`) and the subscriber
-  (`Redis.Subscriber.step`) told what happened and obeyed.
+- **Does:** A TCP socket wrapped in `Net.Transport` (TLS through `Tls.Session` when
+  `TlsMode.trustFor` returns a trust: plaintext on loopback, system TLS on remote hosts by
+  default), and the connection (`Redis.Conn.step`), the pool's policy (`Pool.step`) and the
+  subscriber (`Redis.Subscriber.step`) told what happened and obeyed.
 - **Trusted:**
   - A session is used by one task at a time: `Session.exec` sends a command and reads until its
     reply, and nothing else reads the socket meanwhile.
   - Connecting and authenticating have `timeout_ms`, and each command its deadline, through
-    `Async.within`. When one passes, the connection is told `broken`, the socket is closed, and
-    the reply is `unknown`. A pool's command has its call's deadline in all, waiting for a
-    connection included.
-  - A send that fails is told as a broken socket, and so is a read that fails or gives no bytes.
+    cancellable `Deadline.Slot`. When one passes, the connection is told `broken`, the socket is
+    closed, and the reply is `unknown`. A pool's command has its call's deadline in all, waiting
+    for a connection included.
+  - A send that fails is told as a broken socket, and so is a read that fails, gives no bytes,
+    or hits TLS EOF without `close_notify`.
   - TLS uses `Tls.Session.start`: the server's certificate must chain to the trust and be for
-    `host`. From then on every byte goes through the session.
+    `host`. From then on every byte goes through `Net.Transport`.
   - The pool numbers connections and clients from one counter, so no number is used twice (the
     premise of `Pool.never_again`). A connection is handed back whatever its command does, and
     a command is not sent when checking out took the whole deadline. A reply of `Pool.handler` that finds the inbox full is
@@ -787,8 +792,8 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
   - The subscriber's one task reads its connection, sends on it and tells it, so its TLS and its
     `Conn` have one thread. A read in progress is kept across the probe's sleeps, not started
     again. It hands on what the pure subscriber answers, in order, and opens the connection
-    again after the delay it answers, until it is stopped; a stop while a connection opens
-    closes it.
+    again after the delay it answers (via cancellable `Hint.wait`), until `Handle.stop` closes
+    any connecting or active socket and joins the subscriber task.
   - A connection made by `connect` that cannot have a socket, or whose connecting throws, is
     `none`: the pool is told it failed, and the subscriber tries again.
   - `Session.exec` drops the pushes a pooled connection holds: no command the pool sends
@@ -799,8 +804,10 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### The S3 client's IO
 
-`Lanes/Services/S3/IO/Client.lean`, 107 lines
+`Lanes/Services/S3/IO/Client.lean`, 176 lines
 
+- **Does:** Runs signed S3 calls and multipart uploads over `Http.Client.Pool` (caching each
+  multipart part's slice and SHA-256 across retries).
 - **Trusted:**
   - It formats and logs no secret. `SigV4.Secret` makes that hard (it prints as `<secret>`) but
     does not prevent it.
@@ -810,11 +817,15 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### The AWS credentials' IO
 
-`Lanes/Services/S3/IO/Credentials.lean`, 159 lines
+`Lanes/Services/S3/IO/Credentials.lean`, 204 lines
 
 - **Trusted:**
-  - It ticks `S3.Refresh.step` at least once a second, and holds a fetch to its deadline on
-    the monotonic clock, which does not go back.
+  - `start` runs the initial fetch synchronously before returning and then ticks `S3.Refresh.step`
+    at least once a second via cancellable `Hint`, holding each fetch to its deadline on the
+    monotonic clock, which does not go back. `stop` wakes and joins the refresh task (`join` / `close`).
+  - `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE` takes precedence over `AWS_CONTAINER_AUTHORIZATION_TOKEN`
+    on initial load and every refresh, and is read only when a container URI is configured and static
+    keys are absent.
   - It prints nothing and keeps no value in a failure's reason.
   - It catches nothing: what the client gives or throws is a value (`observing`), classed by
     `Imds.classify`. A token file that cannot be read throws from `origin`.
@@ -824,14 +835,14 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
   - That it ticks at least once a second, and that the fetch's deadline is on the monotonic
     clock. These matter only when the wall clock is stepped, which a test cannot do.
   - The jitter it draws, which no test can tell from another draw.
-  - `origin`'s reading of the environment and the token file. A test could see it only in a
-    process started with its own environment.
+  - `origin`'s reading of the environment. A test could see it only in a process started with its
+    own environment.
 
 ## Trusted Lean
 
 ### The HTTP wire format
 
-`Lanes/Web/Http/Wire.lean`, 692 lines\
+`Lanes/Web/Http/Wire.lean`, 694 lines\
 `Lanes/Web/Http/Grammar.lean`, 72 lines
 
 - **Trusted:** This is pure code. These parts of it are tested, not proved, and the rest is

@@ -114,7 +114,7 @@ def live : IO (List (String × Bool)) := do
   discard <| exec s "INSERT INTO lanes_feed_t VALUES (2, 'b')"
   let again ← timed l 5000
   let waiting ← IO.asTask (timed l 5000)
-  let blocked ← (Lanes.Testing.waitFor 30000 do return (← l.hinted.waiter.get).isSome).block
+  let blocked ← (Lanes.Testing.waitFor 30000 l.hinted.hasWaiter).block
   (l.stop).block
   let stopped := blocked && (← IO.wait waiting).toOption.any (· < 3000)
   let .ok raw ← (connect trust).block | return [("postgres listen: connects again", false)]

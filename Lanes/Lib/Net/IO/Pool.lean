@@ -28,6 +28,7 @@ structure Runner (S : Type) where
   clients : IO.Ref (Std.HashMap Nat (IO.Promise (Except Lanes.Pool.Refusal Nat)))
   next : IO.Ref Nat
   private gate : Std.Mutex Unit
+  private tasks : IO.Ref (Std.HashMap Nat (Task (Option Unit)))
 
 namespace Runner
 
@@ -38,7 +39,7 @@ def new (policy : Lanes.Pool.Config) (openConn : Async (Option S))
   return { policy, openConn, isReusable, closeConn
            closed := ← IO.mkRef false, state := ← IO.mkRef {}
            sessions := ← IO.mkRef {}, clients := ← IO.mkRef {}, next := ← IO.mkRef 0
-           gate := ← Std.Mutex.new () }
+           gate := ← Std.Mutex.new (), tasks := ← IO.mkRef {} }
 
 def fresh (p : Runner S) : BaseIO Nat := p.next.modifyGet fun n => (n, n + 1)
 
@@ -51,6 +52,18 @@ def answer (p : Runner S) (client : Nat) (a : Except Lanes.Pool.Refusal Nat) : B
 private def closeSafely (p : Runner S) (s : S) : Async Unit := do
   match ← observing (p.closeConn s) with
   | .ok () | .error _ => pure ()
+
+private def spawnTracked (p : Runner S) (work : Async Unit) : Async Unit := do
+  let tid ← p.fresh
+  let done ← IO.Promise.new
+  p.tasks.modify (·.insert tid done.result?)
+  background do
+    try
+      match ← observing work with
+      | .ok () | .error _ => pure ()
+    finally
+      p.tasks.modify (·.erase tid)
+      done.resolve ()
 
 /-- Tell the policy `e` and perform the returned actions. -/
 partial def tell (p : Runner S) (e : Lanes.Pool.Event) : Async Unit := do
@@ -82,7 +95,7 @@ partial def tell (p : Runner S) (e : Lanes.Pool.Event) : Async Unit := do
       if ← p.closed.get then
         p.tell .failed
       else
-        background do
+        p.spawnTracked do
           let opened ← match ← observing p.openConn with
             | .ok s => pure s
             | .error _ => pure none
@@ -102,7 +115,7 @@ partial def tell (p : Runner S) (e : Lanes.Pool.Event) : Async Unit := do
     | .refuse client why => discard <| p.answer client (.error why)
     | .close conn =>
       if let some s ← p.sessions.modifyGet fun m => (m[conn]?, m.erase conn) then
-        background (p.closeSafely s)
+        p.spawnTracked (p.closeSafely s)
 
 /-- Check out a connection or receive the policy refusal by `deadline_ms`. -/
 def checkout (p : Runner S) (deadline_ms : Nat) : Async (Except Lanes.Pool.Refusal (Nat × S)) := do
@@ -112,7 +125,7 @@ def checkout (p : Runner S) (deadline_ms : Nat) : Async (Except Lanes.Pool.Refus
   p.clients.modify (·.insert client promise)
   p.tell (.checkout client)
   unless ← promise.isResolved do
-    let waited := (← Async.within deadline_ms (await promise.result?)).join
+    let waited := (← Async.within deadline_ms (Net.resolved promise)).join
     if waited.isNone then p.tell (.expire client)
   match ← Net.resolved promise with
   | some (.ok conn) =>
@@ -136,9 +149,9 @@ def withSession {α : Type} (p : Runner S) (deadline_ms : Nat) (work : S → Asy
     try return .ok (← work s)
     finally p.checkin conn s
 
-/-- Close the pool: refuse waiting and future checkouts, close idle sessions immediately, and
-close any checked-out sessions as they check back in. -/
-def close (p : Runner S) : Async Unit := do
+/-- Close the pool: refuse waiting and future checkouts, close idle sessions immediately, close
+any checked-out sessions as they check back in, and join all tracked connect/close tasks. -/
+partial def close (p : Runner S) : Async Unit := do
   let idle ← p.gate.atomically do
     p.closed.set true
     p.state.modifyGet fun st =>
@@ -149,6 +162,13 @@ def close (p : Runner S) : Async Unit := do
   for conn in idle do
     if let some s ← p.sessions.modifyGet fun m => (m[conn]?, m.erase conn) then
       p.closeSafely s
+  let rec joinAll : Async Unit := do
+    let pending ← p.tasks.modifyGet fun m => (m.toList, {})
+    if pending.isEmpty then return
+    for (_, done) in pending do
+      discard <| Async.ofAsyncTask (done.map (sync := true) .ok)
+    joinAll
+  joinAll
 
 end Runner
 

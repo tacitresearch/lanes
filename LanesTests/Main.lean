@@ -100,6 +100,7 @@ import LanesTests.Checker
 import LanesTests.Dst
 import LanesTests.Adversarial
 import LanesTests.StoreParity
+import LanesTests.TimerQueue
 
 /-!
 The test driver behind `lake test`: the pure tests and the live runtime tests (`AGENTS.md`,
@@ -191,7 +192,7 @@ def pure (_ : Unit) : List (String × Bool) :=
       ++ LanesTests.GatePending.tests ++ LanesTests.Clock.tests ++ LanesTests.Tls.tests
       ++ LanesTests.Signature.tests ++ LanesTests.OAuth.unitTests
       ++ LanesTests.Derive.tests ++ LanesTests.TypedDb.pureTests ++ LanesTests.Lasso.tests
-      ++ LanesTests.Adversarial.tests ++ LanesTests.StoreParity.tests
+      ++ LanesTests.Adversarial.tests ++ LanesTests.StoreParity.tests ++ LanesTests.TimerQueue.tests
       ++ LanesTests.Footprint.tests ++ LanesTests.LiveWatch.unitTests ++ LanesTests.LiveServe.tests
       ++ LanesTests.PostgresLiveStore.tests ++ LanesTests.Dial.tests
       ++ LanesTests.Aead.tests ++ LanesTests.Hkdf.tests

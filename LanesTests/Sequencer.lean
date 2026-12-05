@@ -42,8 +42,34 @@ def hints : IO (List (String × Bool)) := do
   h.give
   let once ← (h.wait 1000).block
   let twice ← (h.wait 50).block
-  return [("hint: a hint given before the wait is taken, a wait with none ends after its time, and a hint is taken once",
-    early && !none_ && 90 ≤ waited && once && !twice)]
+  -- Two concurrent waiters: both wake on a single `give` without clobbering each other.
+  let h2 ← Hint.new
+  let w1 ← (h2.wait 2000).asTask
+  let w2 ← (h2.wait 2000).asTask
+  IO.sleep 20
+  let tGive ← IO.monoMsNow
+  h2.give
+  let r1 ← IO.wait w1
+  let r2 ← IO.wait w2
+  let wakeMs := (← IO.monoMsNow) - tGive
+  let bothWoke := (r1 matches .ok true) && (r2 matches .ok true) && wakeMs < 1000
+  -- Cancellable Deadline.Slot: finish cancels firing; expiry triggers callback once.
+  let fired ← IO.mkRef 0
+  let slot ← Deadline.Slot.new
+  let armed1 ← slot.arm 50 (fired.modify (· + 1))
+  let late1 ← slot.finish
+  IO.sleep 90
+  let noFalseFire := armed1 && !late1 && (← fired.get) == 0
+  let armed2 ← slot.arm 40 (fired.modify (· + 1))
+  IO.sleep 100
+  let firedOnce := armed2 && (← fired.get) == 1
+  slot.cancel
+  return [
+    ("hint: a hint given before the wait is taken, a wait with none ends after its time, and a hint is taken once",
+      early && !none_ && 90 ≤ waited && once && !twice),
+    ("hint: concurrent waiters both wake on give without clobbering", bothWoke),
+    ("deadline slot: finish cancels timer and expiry fires callback once",
+      noFalseFire && firedOnce)]
 
 def live : IO (List (String × Bool)) := do
   let full ← turn { batch_max := 2, wake_ms := 60000, calls_max := 64 } [2, 2, 1]

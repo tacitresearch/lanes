@@ -89,12 +89,14 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Lib/Net/Deadline.lean` | | Decisions, not a format: proved (`Deadline.Watch.wake_close`, `Deadline.Watch.wake_sleep`), model-checked (`LanesTests/Deadline.lean`) and tested on PostgreSQL (`LanesTests/PostgresLive.lean`) |
 | `Lanes/Lib/Net/Ip.lean` | `oracles/go/netip` | |
 | `Lanes/Lib/Net/Percent.lean` | `oracles/go/url` | Through the URL's cases, which decode and encode with it (`LanesTests/Oracle/Url.lean`) |
+| `Lanes/Lib/Net/Tls.lean` | `oracles/go/tls` | Pure TLS trust config, ALPN wire list (`alpnWire`), and address classification shared by clients without IO; tested live against `openssl` and Go's `crypto/tls` (`LanesTests/Tls.lean`) |
 | `Lanes/Lib/Net/Url.lean` | `oracles/go/url` | |
 | `Lanes/Lib/Pool.lean` | | Decisions, not a format: proved (`Pool.run_size`, `Pool.never_again`) and model-checked (`LanesTests/PostgresPool.lean`) |
 | `Lanes/Lib/RateLimit.lean` | `oracles/go/rate` | Known: Go's `x/time/rate` sets `lim.last = t` when `t` moves backward, letting a clock step-back mint tokens on later calls; ours keeps `max b.last_ms t_ms` |
 | `Lanes/Lib/RateLimit/Table.lean` | | Not a format: a bucket per key, each `RateLimit.allow`, whose answers are Go's; the bounds are proved (`RateLimit.Table.size_allow_le`, `RateLimit.Table.allowed_le`) and its dropping and refusing tested (`LanesTests/Oracle/RateLimit.lean`) |
 | `Lanes/Lib/Time/Civil.lean` | `oracles/go/time` | Through the formats, whose dates it computes |
 | `Lanes/Lib/Time/Format.lean` | `oracles/go/time` | |
+| `Lanes/Lib/TimerQueue.lean` | | Data structure, not a format: binary min-heap proved to preserve heap order, multiset of entries, and sorted due draining (`TimerQueue.WellFormed.push`, `TimerQueue.WellFormed.pop?`, `TimerQueue.popDue_spec`) |
 | `Lanes/Web/Auth/Callback.lean` | | Not a format: the order of a callback's decisions, proved (`OAuth.Callback.accepted`) and model-checked (`LanesTests/OAuth.lean`) |
 | `Lanes/Web/Auth/IdToken.lean` | | The claims of an ID token, decided and proved (`OAuth.IdToken.verify_accepted`); its JWS is `Jose`'s |
 | `Lanes/Web/Auth/Jose.lean` | `oracles/jwcrypto` | |
@@ -111,6 +113,7 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Web/Html/Syntax.lean` | | The template syntax, elaborated to `Html.Basic`'s values |
 | `Lanes/Web/Html/Unescape.lean` | `oracles/go/html` | Known: Go reads `&#x;` as U+FFFD and keeps a decimal reference of one digit without `;`, where the WHATWG standard keeps the first as written and reads the second |
 | `Lanes/Web/Http/Basic.lean` | | HTTP as data, not text |
+| `Lanes/Web/Http/Client.lean` | | Pure HTTP client request/config/pool-key types (`Call`, `Config`, `EndpointKey`, `PoolConfig`), not a wire format; its bytes are `Wire`'s and `Proxy`'s |
 | `Lanes/Web/Http/Conn.lean` | | A connection's decisions, proved (`Lanes/Web/Http/ConnSound.lean`); its bytes are `Wire`'s and `ReadRequest`'s |
 | `Lanes/Web/Http/Cookie.lean` | `oracles/go/cookie` | A `Cookie` header against `http.ParseCookie`, and the `Set-Cookie` header it writes as `http.ParseSetCookie` reads it (`LanesTests/Oracle/Cookie.lean`); also proved to read back what it writes (`Lanes/Web/Http/CookieSound.lean`). Known: Go refuses a whole `Cookie` header for one piece RFC 6265 4.2.1 does not allow (no `=`, an empty piece, a name that is not a token, a value outside cookie-octet), where ours drops a piece with no `=` or no name and keeps the others as written; Go leaves a `Max-Age` past 2^63 - 1 unparsed |
 | `Lanes/Web/Http/Cors.lean` | | Pure CORS policy and preflight decisions over `Http.Basic`, not a format of its own; proved (`Lanes/Web/Http/CorsSound.lean`) and tested (`LanesTests/Router.lean`) |
@@ -298,6 +301,7 @@ Each service's protocol modules and models (`Lanes/Services/README.md`).
 | `Lanes/Services/Redis/Model.lean` | `oracles/redis/redis.jsonl` | With eviction, a time to live passing, a command held past its deadline by `DEBUG SLEEP`, `CLIENT KILL` and `DEBUG RELOAD NOSAVE`; each fault the run shows is refused with it turned off (`LanesTests/Redis/Oracle.lean`). Not run against a failover between replicas, which the reload stands in for |
 | `Lanes/Services/Redis/Request.lean` | | Commands and the meaning of their replies, not a format: every command live against `redis-server` (`LanesTests/Redis/Client.lean`) |
 | `Lanes/Services/Redis/Subscriber.lean` | | Decisions, not a format: tested pure and live across a killed connection (`LanesTests/Redis/Client.lean`) |
+| `Lanes/Services/Redis/Tls.lean` | | Policy, not a format: proved (`Redis.TlsMode.trustFor_default_loopback`, `Redis.TlsMode.trustFor_default_remote`, `Redis.TlsMode.trustFor_default_none`) and tested (`LanesTests/Redis/Client.lean`) |
 | `Lanes/Services/Redis/Resp.lean` | `oracles/hiredis` | Every whole value read from the front of generated inputs and how the reader stops, and a command's bytes (`LanesTests/Redis/Resp.lean`); proved to read back what it writes (`Redis.Value.read_encode`). Known: hiredis reads a double as C's `strtod` does and refuses one `strtod` reads as infinite; takes a simple string, an error or a verbatim string's format that is not UTF-8, a big number with zeros in front, `-0` or no digits, and an attribute; waits for a bulk string or an aggregate past `Limits` |
 | `Lanes/Services/S3.lean` | | Imports the modules below |
 | `Lanes/Services/S3/Basic.lean` | `oracles/moto`, `oracles/botocore` | Its calls signed as botocore signs, and run against moto |

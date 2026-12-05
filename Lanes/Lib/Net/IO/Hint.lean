@@ -7,7 +7,7 @@ module
 public import Lanes.Lib.Net.IO.Deadline
 public import Lanes.Lib.Net.IO.Resolve
 
-/-! # Hint: that something may have changed, for one waiter that otherwise wakes after its time -/
+/-! # Hint: that something may have changed, for waiters that otherwise wake after their time -/
 
 @[expose] public section
 
@@ -15,33 +15,53 @@ namespace Lanes
 
 open Std.Async
 
-/-- One waiter at a time: a second `wait` while one is blocked takes its place. -/
+private structure HintState where
+  hinted : Bool := false
+  nextId : Nat := 0
+  waiters : List (Nat × IO.Promise Unit) := []
+
+/-- Notification primitive waking waiting tasks when `give` is called, or after a timeout.
+Supports concurrent waiters without clobbering and never loses a hint across `wait` boundaries. -/
 structure Hint where
-  hinted : IO.Ref Bool
-  waiter : IO.Ref (Option (IO.Promise Unit))
+  private state : IO.Ref HintState
 
 namespace Hint
 
-def new : BaseIO Hint := return ⟨← IO.mkRef false, ← IO.mkRef none⟩
+@[no_expose] def new : BaseIO Hint := return ⟨← IO.mkRef {}⟩
 
-def give (h : Hint) : BaseIO Unit := do
-  h.hinted.set true
-  if let some p ← h.waiter.modifyGet fun w => (w, none) then p.resolve ()
+@[no_expose] def give (h : Hint) : BaseIO Unit := do
+  let wake ← h.state.modifyGet fun s =>
+    if s.waiters.isEmpty then
+      ([], { s with hinted := true })
+    else
+      (s.waiters, { s with hinted := false, waiters := [] })
+  for (_, p) in wake do
+    p.resolve ()
 
 /-- Until a hint has come since the last wait, or `timeout_ms` has passed: whether one came. -/
-def wait (h : Hint) (timeout_ms : Nat) : Async Bool := do
-  if ← h.hinted.modifyGet fun x => (x, false) then return true
+@[no_expose] def wait (h : Hint) (timeout_ms : Nat) : Async Bool := do
   let p ← IO.Promise.new
-  h.waiter.set (some p)
-  -- Read after the waiter is set, so a hint between the two is not lost.
-  if ← h.hinted.get then p.resolve ()
-  let came ← Lanes.Async.within timeout_ms (Net.resolved p)
-  h.waiter.set none
-  if came.isSome then
-    h.hinted.set false
-    return true
-  else
-    h.hinted.modifyGet fun x => (x, false)
+  let registered ← h.state.modifyGet fun s =>
+    if s.hinted then
+      (none, { s with hinted := false })
+    else
+      let id := s.nextId
+      (some id, { s with nextId := id + 1, waiters := (id, p) :: s.waiters })
+  let some id := registered | return true
+  let removed ← IO.mkRef false
+  let came ← try
+      Lanes.Async.within timeout_ms (Net.resolved p)
+    finally
+      let stillThere ← h.state.modifyGet fun s =>
+        let had := s.waiters.any (·.1 == id)
+        (had, { s with waiters := s.waiters.filter (·.1 != id) })
+      removed.set stillThere
+  -- If `id` was already popped by `give` before `finally`, a hint arrived for us even if the timer raced.
+  return came.isSome || !(← removed.get)
+
+/-- Whether at least one task is currently waiting on `h`. -/
+@[no_expose] def hasWaiter (h : Hint) : BaseIO Bool := do
+  return !(← h.state.get).waiters.isEmpty
 
 end Hint
 

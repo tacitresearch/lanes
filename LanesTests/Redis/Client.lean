@@ -163,7 +163,15 @@ def subscriberTests : List (String × Bool) :=
       let (_, w4) := p3.wake cfg 1300
       let (_, w5) := (p3.heard 1250).wake cfg 1300
       w1 matches .sleep 600 && w2 matches .ask && w3 matches .sleep 100 && w4 matches .dead
-        && w5 matches .sleep 950)]
+        && w5 matches .sleep 950),
+    ("redis tls: default uses plaintext on loopback and system TLS on remote hosts",
+      TlsMode.default.trustFor "127.0.0.1" == none
+        && TlsMode.default.trustFor "::1" == none
+        && TlsMode.default.trustFor "localhost" == none
+        && TlsMode.default.trustFor "redis.example.com" == some .system
+        && TlsMode.default.trustFor "10.0.0.5" == some .system
+        && (TlsMode.require .system).trustFor "127.0.0.1" == some .system
+        && TlsMode.disable.trustFor "redis.example.com" == none)]
 
 /-! ## Generated runs -/
 
@@ -309,12 +317,12 @@ def tlsTest : Async (List (String × Bool)) := do
       "--tls-key-file", (dir / "good.key").toString, "--tls-auth-clients", "no"]
     try
       let cfg : Client.Config :=
-        { server := { host := "127.0.0.1", port := server.port, tls := some (.file (dir / "ca.pem")) } }
+        { server := { host := "127.0.0.1", port := server.port, tls := .require (.file (dir / "ca.pem")) } }
       let ok ← match ← connect cfg with
         | some s => do let a ← exec s .ping; s.close; pure (a == some .pong)
         | none => pure false
       LanesTests.Tls.authority dir "other"
-      let wrong ← connect { cfg with server := { cfg.server with tls := some (.file (dir / "other.pem")) } }
+      let wrong ← connect { cfg with server := { cfg.server with tls := .require (.file (dir / "other.pem")) } }
       return [("redis live: over TLS, a certificate of the trust is taken and one of another refused",
         ok && wrong.isNone)]
     finally server.stop

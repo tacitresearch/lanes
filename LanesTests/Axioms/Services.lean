@@ -479,3 +479,21 @@ import Lanes.Services.Sqlite.Attempt
 /-- info: 'Lanes.Sqlite.Sql.decodeRow_param' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Sqlite.Sql.decodeRow_param
 
+-- Lanes.Services.Redis.Tls
+
+/-- info: 'Lanes.Redis.TlsMode.trustFor_default_loopback' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Redis.TlsMode.trustFor_default_loopback
+
+/-- info: 'Lanes.Redis.TlsMode.trustFor_default_remote' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Redis.TlsMode.trustFor_default_remote
+
+/-- info: 'Lanes.Redis.TlsMode.trustFor_default_none' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Redis.TlsMode.trustFor_default_none
+
+/-- info: 'Lanes.Redis.TlsMode.trustFor_require' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Redis.TlsMode.trustFor_require
+
+/-- info: 'Lanes.Redis.TlsMode.trustFor_disable' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Redis.TlsMode.trustFor_disable
+
+

@@ -165,6 +165,18 @@ def tied : IO (List (String × Bool)) := do
   for seed in [0:10] do ok := ok && (← ties seed 60)
   return [("sqlite sql: 600 operations on a table whose non-unique index repeats answer what Op.apply answers, ties ordered by the key", ok)]
 
-def live : IO (List (String × Bool)) := return (← generated) ++ (← tied) ++ (← busy)
+def hygiene : List (String × Bool) :=
+  let quoted := Sqlite.Sql.quote "a\"b"
+  let tbl : Table := { name := "t\"1", key := 1, columns := [{ name := "k", ty := .int }] }
+  let stmt := Sqlite.Sql.statement (.scan { table := tbl, limit := 5 })
+  let clamped := Sqlite.Sql.statement (.scan { table := tbl, limit := 2 ^ 64 })
+  [ ("sqlite sql: quote escapes embedded double quotes as doubled quotes",
+      quoted == "\"a\"\"b\""),
+    ("sqlite sql: scanOrderSql parameterizes LIMIT and clamps Nat past Int64 max",
+      stmt.sql.contains "LIMIT ?"
+        && stmt.params == #[Sqlite.Value.int 5]
+        && clamped.params == #[Sqlite.Value.int (Int64.ofNat (2 ^ 63 - 1))]) ]
+
+def live : IO (List (String × Bool)) := return hygiene ++ (← generated) ++ (← tied) ++ (← busy)
 
 end LanesTests.Sqlite.Sql
