@@ -77,7 +77,8 @@ def gcmTests : List (String × Bool) :=
     (s!"aes-256-gcm: the GCM specification's test case {name}, encrypted and decrypted",
       (do let k ← key .aes256Gcm k
           let n ← nonce n
-          pure (Bytes.hex (Aead.encrypt k n (unhex ad) (unhex msg)) == sealed
+          let out ← Aead.encrypt? k n (unhex ad) (unhex msg)
+          pure (Bytes.hex out == sealed
             && Aead.decrypt k n (unhex ad) (unhex sealed) == some (unhex msg))) == some true)
 
 structure Input (cipher : Aead.Cipher) where
@@ -99,17 +100,19 @@ def flip (bytes : ByteArray) (i : Nat) : ByteArray := bytes.set! i (bytes[i]! ^^
 /-- What every cipher must do with an input: decrypt what it encrypted, 16 bytes longer, and
 nothing after a change to the key, the nonce, the associated data, the ciphertext or the tag. -/
 def holds {cipher : Aead.Cipher} (i : Input cipher) : Bool :=
-  let sealed := Aead.encrypt i.key i.nonce i.ad i.msg
-  let other : Option Bool := do
-    let key : Aead.Key cipher ← Aead.Key.ofBytes? (flip i.key.bytes 31)
-    let nonce ← Aead.Nonce.ofBytes? (flip i.nonce.bytes 0)
-    pure (Aead.decrypt key i.nonce i.ad sealed == none && Aead.decrypt i.key nonce i.ad sealed == none)
-  sealed.size == i.msg.size + 16 && Aead.decrypt i.key i.nonce i.ad sealed == some i.msg
-    && other == some true
-    && Aead.decrypt i.key i.nonce (i.ad.push 0) sealed == none
-    && Aead.decrypt i.key i.nonce i.ad (flip sealed 0) == none
-    && Aead.decrypt i.key i.nonce i.ad (flip sealed (sealed.size - 1)) == none
-    && Aead.decrypt i.key i.nonce i.ad (sealed.extract 0 (sealed.size - 1)) == none
+  match Aead.encrypt? i.key i.nonce i.ad i.msg with
+  | none => false
+  | some sealed =>
+    let other : Option Bool := do
+      let key : Aead.Key cipher ← Aead.Key.ofBytes? (flip i.key.bytes 31)
+      let nonce ← Aead.Nonce.ofBytes? (flip i.nonce.bytes 0)
+      pure (Aead.decrypt key i.nonce i.ad sealed == none && Aead.decrypt i.key nonce i.ad sealed == none)
+    sealed.size == i.msg.size + 16 && Aead.decrypt i.key i.nonce i.ad sealed == some i.msg
+      && other == some true
+      && Aead.decrypt i.key i.nonce (i.ad.push 0) sealed == none
+      && Aead.decrypt i.key i.nonce i.ad (flip sealed 0) == none
+      && Aead.decrypt i.key i.nonce i.ad (flip sealed (sealed.size - 1)) == none
+      && Aead.decrypt i.key i.nonce i.ad (sealed.extract 0 (sealed.size - 1)) == none
 
 def generatedTests : List (String × Bool) :=
   let chaCha := generated .chaCha20Poly1305 11
@@ -134,8 +137,8 @@ def generatedTests : List (String × Bool) :=
         && (Aead.Key.ofBytes? (cipher := .chaCha20Poly1305) ⟨Array.replicate 33 0⟩).isNone
         && (Aead.Nonce.ofBytes? ⟨Array.replicate 8 0⟩).isNone
         && (Aead.Nonce.ofBytes? ⟨Array.replicate 16 0⟩).isNone),
-    ("aead: encrypt? matches encrypt for both AES-256-GCM and ChaCha20-Poly1305",
-      (aes.head?.map fun i => Aead.encrypt? i.key i.nonce i.ad i.msg == some (Aead.encrypt i.key i.nonce i.ad i.msg))
+    ("aead: encrypt? succeeds for AES-256-GCM and matches encrypt for ChaCha20-Poly1305",
+      (aes.head?.map fun i => (Aead.encrypt? i.key i.nonce i.ad i.msg).isSome)
         == some true
       && (chaCha.head?.map fun i => Aead.encrypt? i.key i.nonce i.ad i.msg == some (Aead.encrypt i.key i.nonce i.ad i.msg))
         == some true) ]

@@ -514,6 +514,52 @@ def loops (db : Database) {Q A : Type} (p : Program Q A) : Except String (Http.L
   if fits : p.handler.ids ≤ block then .ok { backend := db.backend p fits }
   else .error (tooManyIds p)
 
+/-- Per-core on-loop `Http.Cores.EffectBackend` running `QueryME`, `watchQuery`, and `TxnME`
+directly on each HTTP core's thread with zero offload hops. -/
+def effectBackendTxnME (db : Database) (S E : Type) (liveTables : List String := []) :
+    Http.Cores.EffectBackend (QueryME S E) (TxnME S E) E where
+  State := Option Counts
+  openCore := fun _ => db.counts.mapM (·.part)
+  driver := fun counts => {
+    query := fun _ _ q onDone => do
+      onDone (← db.runQuery q "query" counts)
+    watchQuery := some fun _ _ q onDone => do
+      onDone (← db.watchQuery q liveTables "watch")
+    txn := fun _ _ t onDone => do
+      onDone (← db.runTxn t "txn" liveTables counts)
+  }
+
+/-- Per-core on-loop `Http.Cores.EffectBackend` running `QueryM`, `watchQuery`, and `TxnM` directly
+on each HTTP core's thread with zero offload hops. -/
+def effectBackendTxnM (db : Database) (S : Type) (liveTables : List String := []) :
+    Http.Cores.EffectBackend (QueryM S) (TxnM S) String :=
+  db.effectBackendTxnME S String liveTables
+
+/-- Per-core on-loop `Http.Cores.EffectBackend` running `QueryME`, `watchQuery`, and a `CmdHandlerE`
+directly on each HTTP core's thread with zero offload hops. -/
+def effectBackendE (db : Database) {S E : Type} {Cmd : Type → Type}
+    (handler : CmdHandlerE S E Cmd) (liveTables : List String := [])
+    (cmdKind : ∀ {R : Type}, Cmd R → String := fun _ => "cmd") :
+    Http.Cores.EffectBackend (QueryME S E) Cmd E where
+  State := Option Counts
+  openCore := fun _ => db.counts.mapM (·.part)
+  driver := fun counts => {
+    query := fun _ _ q onDone => do
+      onDone (← db.runQuery q "query" counts)
+    watchQuery := some fun _ _ q onDone => do
+      onDone (← db.watchQuery q liveTables "watch")
+    txn := fun _ _ cmd onDone => do
+      onDone (← db.runTxn (handler.run cmd) (cmdKind cmd) liveTables counts)
+  }
+
+/-- Per-core on-loop `Http.Cores.EffectBackend` running `QueryM`, `watchQuery`, and a `CmdHandler`
+directly on each HTTP core's thread with zero offload hops. -/
+def effectBackend (db : Database) {S : Type} {Cmd : Type → Type}
+    (handler : CmdHandler S Cmd) (liveTables : List String := [])
+    (cmdKind : ∀ {R : Type}, Cmd R → String := fun _ => "cmd") :
+    Http.Cores.EffectBackend (QueryM S) Cmd String :=
+  db.effectBackendE handler liveTables cmdKind
+
 end Database
 
 instance : Http.WebStore Database where

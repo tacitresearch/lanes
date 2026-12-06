@@ -8,6 +8,7 @@ public import Lanes.Db.Version
 public import Lanes.Lib.Encoding.Base64
 public import Lanes.Lib.Encoding.Json
 public import Lanes.Web.Auth.Token
+public import Lanes.Web.Http.Cookie
 public import Lanes.Web.Http.Sse
 public import Lanes.Db.Live
 
@@ -297,11 +298,110 @@ inductive SubRequest where
 
 /-- JSON response returned by `POST /_lanes/live`. -/
 inductive SubResponse where
-  | subscribed (handle : String) (count : Nat) (refused : List Nat := [])
-  | removed (handle : String) (count : Nat)
+  | subscribed (handle : String) (count : Nat) (refused : List Nat := []) (token : Option String := none)
+  | removed (handle : String) (count : Nat) (token : Option String := none)
   | closed (handle : String)
   | err (code : String) (message : String)
   deriving DecidableEq, Repr
+
+/-- Validated `(id, watch, expires_s)` entry carried inside a stateless subscription token. -/
+structure StatelessWatch where
+  id : Nat
+  watch : Watch
+  expires_s : Nat
+  deriving DecidableEq, Repr
+
+/-- Stateless multi-instance live subscription payload: encodes the handle and full validated watch
+set under `Auth.box` so any instance sharing `Auth.Keys` can open `GET /_lanes/live` with zero
+shared RAM and zero sticky sessions. -/
+structure StatelessSub where
+  handle : String
+  watches : List StatelessWatch
+  deriving DecidableEq, Repr
+
+/-- Cookie name carrying the stateless subscription token, strictly scoped to `Path=/_lanes/live`. -/
+def subCookieName : String := "__lanes_live"
+
+/-- Dedicated cryptographic purpose separating stateless subscription cookies from single-watch tokens. -/
+def subCookiePurpose : Auth.Purpose := { name := "lanes-live-sub" }
+
+/-- Maximum byte length of a stateless subscription cookie value (fits comfortably inside 4 KiB). -/
+def subCookie_max : Nat := 3800
+
+/-- Wire version tag of `StatelessSub.encodeText`. -/
+def statelessSubVersion : String := "s1"
+
+def StatelessWatch.encodeText (w : StatelessWatch) : String :=
+  s!"{w.id}:{w.expires_s}:{b64 w.watch.encodeText.toUTF8}"
+
+def StatelessWatch.decodeText? (s : String) : Option StatelessWatch := do
+  match splitChar s ':' with
+  | [idStr, expStr, watchB64] =>
+    let id ← idStr.toNat?
+    let expires_s ← expStr.toNat?
+    let raw ← Base64.decode .rawUrl watchB64
+    let text ← String.fromUTF8? raw
+    let watch ← Watch.decodeText? text
+    some { id, watch, expires_s }
+  | _ => none
+
+def StatelessSub.encodeText (sub : StatelessSub) : String :=
+  statelessSubVersion ++ ";" ++ sub.handle ++ ";"
+    ++ ",".intercalate (sub.watches.map StatelessWatch.encodeText)
+
+def StatelessSub.decodeText? (text : String) : Option StatelessSub := do
+  match splitChar text ';' with
+  | [ver, handle, wsStr] =>
+    if ver != statelessSubVersion || !validHandle handle then none
+    else if wsStr.isEmpty then some { handle, watches := [] }
+    else
+      let watches ← (splitChar wsStr ',').mapM StatelessWatch.decodeText?
+      if watches.length ≤ subWatches_max then some { handle, watches } else none
+  | _ => none
+
+/-- Coarsen every watch's spans in `sub` to table-level ranges, preserving full coverage. -/
+def StatelessSub.coarsen (sub : StatelessSub) : StatelessSub :=
+  { sub with watches := sub.watches.map fun w =>
+      { w with watch := { w.watch with spans := Live.coarsen w.watch.spans } } }
+
+/-- Encrypt and authenticate `sub` under `keys` bound to `session`, valid until `expires_s`.
+Coarsens spans if the fine-grained encoding exceeds `maxBytes`; returns `none` if even that does. -/
+def StatelessSub.token (sub : StatelessSub) (keys : Auth.Keys) (expires_s : Nat)
+    (session : String := "") (maxBytes : Nat := subCookie_max) : Option String :=
+  let t := Auth.box keys subCookiePurpose expires_s sub.encodeText.toUTF8 session
+  if t.utf8ByteSize ≤ maxBytes then some t
+  else
+    let coarse := Auth.box keys subCookiePurpose expires_s sub.coarsen.encodeText.toUTF8 session
+    if coarse.utf8ByteSize ≤ maxBytes then some coarse else none
+
+/-- Decrypt, authenticate, and validate a stateless subscription token under `keys` for `session`
+at `now_s`. Fails closed if tampered, wrong session, expired, or any individual watch expired. -/
+def StatelessSub.ofToken? (keys : Auth.Keys) (now_s : Nat) (token : String)
+    (session : String := "") (maxBytes : Nat := subCookie_max) : Option StatelessSub := do
+  if token.utf8ByteSize > maxBytes then none
+  let bs ← Auth.unbox? keys subCookiePurpose now_s token session
+  let text ← String.fromUTF8? bs
+  let sub ← StatelessSub.decodeText? text
+  if sub.watches.all (fun w => now_s < w.expires_s) then some sub else none
+
+/-- Build the `Set-Cookie` for a stateless live subscription, strictly scoped to `Path=/_lanes/live`
+so watch state is NEVER sent on normal application requests. -/
+def subCookie (token : String) (maxAge_s : Option Nat := none) (secure : Bool := false) : Cookie :=
+  { name := subCookieName
+    value := token
+    path := "/_lanes/live"
+    maxAge_s := maxAge_s
+    httpOnly := true
+    secure := secure
+    sameSite := .lax }
+
+/-- Build an expired `Set-Cookie` clearing `subCookieName` on `Path=/_lanes/live`. -/
+def clearSubCookie (secure : Bool := false) : Cookie :=
+  (subCookie "" (some 0) secure).expired
+
+/-- Extract the stateless subscription cookie from `GET /_lanes/live` or `POST /_lanes/live`. -/
+def subCookie? (r : Request) : Option String :=
+  r.cookie? subCookieName
 
 def SubWatch.toJson (w : SubWatch) : Json :=
   .obj #[("id", .num w.id), ("token", .str w.token)]
@@ -373,11 +473,17 @@ def SubRequest.parseBody (body : ByteArray) : Except String SubRequest := do
       else .ok (.close h)
 
 def SubResponse.toJson : SubResponse → Json
-  | .subscribed h count refused =>
+  | .subscribed h count refused none =>
     .obj #[("count", .num count), ("handle", .str h), ("ok", .bool true), ("op", .str "subscribed"),
            ("refused", .arr (refused.map fun n => .num n).toArray)]
-  | .removed h count =>
+  | .subscribed h count refused (some tok) =>
+    .obj #[("count", .num count), ("handle", .str h), ("ok", .bool true), ("op", .str "subscribed"),
+           ("refused", .arr (refused.map fun n => .num n).toArray), ("token", .str tok)]
+  | .removed h count none =>
     .obj #[("count", .num count), ("handle", .str h), ("ok", .bool true), ("op", .str "removed")]
+  | .removed h count (some tok) =>
+    .obj #[("count", .num count), ("handle", .str h), ("ok", .bool true), ("op", .str "removed"),
+           ("token", .str tok)]
   | .closed h =>
     .obj #[("handle", .str h), ("ok", .bool true), ("op", .str "closed")]
   | .err code message =>
@@ -388,6 +494,9 @@ def SubResponse.ofJson? (j : Json) : Except String SubResponse := do
   if ok then
     let op ← j.getObjValAs? String "op"
     let h ← j.getObjValAs? String "handle"
+    let tok := match j.getObjValAs? String "token" with
+      | .ok s => some s
+      | .error _ => none
     match op with
     | "subscribed" =>
       let count ← j.getObjValAs? Nat "count"
@@ -396,10 +505,10 @@ def SubResponse.ofJson? (j : Json) : Except String SubResponse := do
           let arr ← rj.getArr?
           arr.toList.mapM Json.getNat?
         | .error _ => .ok []
-      return .subscribed h count refused
+      return .subscribed h count refused tok
     | "removed" =>
       let count ← j.getObjValAs? Nat "count"
-      return .removed h count
+      return .removed h count tok
     | "closed" => return .closed h
     | other => .error s!"unknown live subscription response op: {other}"
   else
@@ -407,10 +516,15 @@ def SubResponse.ofJson? (j : Json) : Except String SubResponse := do
     let msg ← j.getObjValAs? String "error"
     return .err code msg
 
-def SubResponse.toHttpResponse (status : Nat) (resp : SubResponse) : Response :=
-  { status
+def SubResponse.toHttpResponse (status : Nat) (resp : SubResponse) (cookie : Option Cookie := none) :
+    Response :=
+  let base : Response := {
+    status
     headers := [("content-type", "application/json; charset=utf-8"), ("cache-control", "no-store")]
     body := (Json.compress resp.toJson).toUTF8 }
+  match cookie with
+  | some c => base.setCookie c
+  | none => base
 
 /-- The tokens a legacy stream's request names, or why it is refused: none, or more than `tokens_max`. -/
 def tokens (r : Request) : Except String (List String) :=

@@ -849,6 +849,156 @@ def close (db : Database) : IO Unit := do
   | .ok t => discard <| IO.wait t
   | .error _ => pure ()
 
+/-- Per-core `Http.Cores.EffectBackend` for SQLite running `QueryME`, `watchQuery`, and `TxnME`
+through cancellable offload workers (SQLite's C API is blocking). -/
+def effectBackendTxnME (db : Database) (S E : Type) (liveTables : List String := []) :
+    Http.Cores.EffectBackend (QueryME S E) (TxnME S E) E where
+  State := Http.Cores.Place × IO.Ref (Std.HashMap Http.ReqId (BaseIO Unit))
+  openCore := fun place => do
+    let cancels ← IO.mkRef ({} : Std.HashMap Http.ReqId (BaseIO Unit))
+    return (place, cancels)
+  driver := fun (place, cancels) => {
+    query := fun id _ q onDone => do
+      let outRef ← IO.mkRef (none : Option (Outcome E _))
+      let cancelFn ← place.offloadCancellable (do
+        let res ← IO.wait (← (db.runQuery q).asTask)
+        match res with
+        | .ok r => outRef.set (some r)
+        | .error _ => outRef.set (some (.failed (Outcome.failureMessage .unavailable)))) fun told => do
+        cancels.modify (·.erase id)
+        match told with
+        | .done () =>
+          match ← outRef.get with
+          | some r => onDone r
+          | none => onDone (.failed "query produced no result")
+        | .failed => onDone (.failed "query failed")
+        | .expired => onDone (.unknown "query timed out")
+        | .stopped | .refused => onDone (.failed "server busy")
+      cancels.modify (·.insert id cancelFn)
+    watchQuery := some fun id _ q onDone => do
+      let outRef ← IO.mkRef (none : Option (Outcome E _))
+      let cancelFn ← place.offloadCancellable (do
+        let res ← IO.wait (← (db.watchQuery q liveTables).asTask)
+        match res with
+        | .ok r => outRef.set (some r)
+        | .error _ => outRef.set (some (.failed (Outcome.failureMessage .unavailable)))) fun told => do
+        cancels.modify (·.erase id)
+        match told with
+        | .done () =>
+          match ← outRef.get with
+          | some r => onDone r
+          | none => onDone (.failed "watchQuery produced no result")
+        | .failed => onDone (.failed "watchQuery failed")
+        | .expired => onDone (.unknown "watchQuery timed out")
+        | .stopped | .refused => onDone (.failed "server busy")
+      cancels.modify (·.insert id cancelFn)
+    txn := fun id _ t onDone => do
+      let outRef ← IO.mkRef (none : Option (Outcome E _))
+      let cancelFn ← place.offloadCancellable (do
+        let res ← IO.wait (← (db.runTxn t "txn" liveTables).asTask)
+        match res with
+        | .ok r => outRef.set (some r)
+        | .error _ => outRef.set (some (.failed (Outcome.failureMessage .unavailable)))) fun told => do
+        cancels.modify (·.erase id)
+        match told with
+        | .done () =>
+          match ← outRef.get with
+          | some r => onDone r
+          | none => onDone (.failed "transaction produced no result")
+        | .failed => onDone (.failed "transaction failed")
+        | .expired => onDone (.unknown "transaction timed out")
+        | .stopped | .refused => onDone (.failed "server busy")
+      cancels.modify (·.insert id cancelFn)
+    cancel := fun id => do
+      if let some fn ← cancels.modifyGet fun m => (m[id]?, m.erase id) then fn
+    stop := do
+      let all ← cancels.modifyGet fun m => (m.toList, {})
+      for (_, fn) in all do fn
+  }
+
+/-- Per-core `Http.Cores.EffectBackend` for SQLite running `QueryM`, `watchQuery`, and `TxnM`
+through cancellable offload workers (SQLite's C API is blocking). -/
+def effectBackendTxnM (db : Database) (S : Type) (liveTables : List String := []) :
+    Http.Cores.EffectBackend (QueryM S) (TxnM S) String :=
+  db.effectBackendTxnME S String liveTables
+
+/-- Per-core `Http.Cores.EffectBackend` for SQLite running `QueryME`, `watchQuery`, and a
+`CmdHandlerE`. -/
+def effectBackendE (db : Database) {S E : Type} {Cmd : Type → Type}
+    (handler : CmdHandlerE S E Cmd) (liveTables : List String := [])
+    (cmdKind : ∀ {R : Type}, Cmd R → String := fun _ => "cmd") :
+    Http.Cores.EffectBackend (QueryME S E) Cmd E where
+  State := Http.Cores.Place × IO.Ref (Std.HashMap Http.ReqId (BaseIO Unit))
+  openCore := fun place => do
+    let cancels ← IO.mkRef ({} : Std.HashMap Http.ReqId (BaseIO Unit))
+    return (place, cancels)
+  driver := fun (place, cancels) => {
+    query := fun id _ q onDone => do
+      let outRef ← IO.mkRef (none : Option (Outcome E _))
+      let cancelFn ← place.offloadCancellable (do
+        let res ← IO.wait (← (db.runQuery q).asTask)
+        match res with
+        | .ok r => outRef.set (some r)
+        | .error _ => outRef.set (some (.failed (Outcome.failureMessage .unavailable)))) fun told => do
+        cancels.modify (·.erase id)
+        match told with
+        | .done () =>
+          match ← outRef.get with
+          | some r => onDone r
+          | none => onDone (.failed "query produced no result")
+        | .failed => onDone (.failed "query failed")
+        | .expired => onDone (.unknown "query timed out")
+        | .stopped | .refused => onDone (.failed "server busy")
+      cancels.modify (·.insert id cancelFn)
+    watchQuery := some fun id _ q onDone => do
+      let outRef ← IO.mkRef (none : Option (Outcome E _))
+      let cancelFn ← place.offloadCancellable (do
+        let res ← IO.wait (← (db.watchQuery q liveTables).asTask)
+        match res with
+        | .ok r => outRef.set (some r)
+        | .error _ => outRef.set (some (.failed (Outcome.failureMessage .unavailable)))) fun told => do
+        cancels.modify (·.erase id)
+        match told with
+        | .done () =>
+          match ← outRef.get with
+          | some r => onDone r
+          | none => onDone (.failed "watchQuery produced no result")
+        | .failed => onDone (.failed "watchQuery failed")
+        | .expired => onDone (.unknown "watchQuery timed out")
+        | .stopped | .refused => onDone (.failed "server busy")
+      cancels.modify (·.insert id cancelFn)
+    txn := fun id _ cmd onDone => do
+      let outRef ← IO.mkRef (none : Option (Outcome E _))
+      let cancelFn ← place.offloadCancellable (do
+        let res ← IO.wait (← (db.runTxn (handler.run cmd) (cmdKind cmd) liveTables).asTask)
+        match res with
+        | .ok r => outRef.set (some r)
+        | .error _ => outRef.set (some (.failed (Outcome.failureMessage .unavailable)))) fun told => do
+        cancels.modify (·.erase id)
+        match told with
+        | .done () =>
+          match ← outRef.get with
+          | some r => onDone r
+          | none => onDone (.failed "transaction produced no result")
+        | .failed => onDone (.failed "transaction failed")
+        | .expired => onDone (.unknown "transaction timed out")
+        | .stopped | .refused => onDone (.failed "server busy")
+      cancels.modify (·.insert id cancelFn)
+    cancel := fun id => do
+      if let some fn ← cancels.modifyGet fun m => (m[id]?, m.erase id) then fn
+    stop := do
+      let all ← cancels.modifyGet fun m => (m.toList, {})
+      for (_, fn) in all do fn
+  }
+
+/-- Per-core `Http.Cores.EffectBackend` for SQLite running `QueryM`, `watchQuery`, and a
+`CmdHandler`. -/
+def effectBackend (db : Database) {S : Type} {Cmd : Type → Type}
+    (handler : CmdHandler S Cmd) (liveTables : List String := [])
+    (cmdKind : ∀ {R : Type}, Cmd R → String := fun _ => "cmd") :
+    Http.Cores.EffectBackend (QueryM S) Cmd String :=
+  db.effectBackendE handler liveTables cmdKind
+
 end Database
 
 instance : Http.WebStore Database where

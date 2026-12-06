@@ -1312,16 +1312,16 @@ info: 'Lanes.Http.TrustedProxyConfig.resolveClient_empty_trusted_ignores_xff' de
 #guard_msgs in #print axioms Lanes.Http.Router.rateLimit_check_bounded
 
 -- Lanes.Web.Http.EffectRouter
-/-- info: 'Lanes.Http.Effect.guard_maxBody' depends on axioms: [propext, Classical.choice] -/
+/-- info: 'Lanes.Http.Effect.guard_maxBody' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Effect.guard_maxBody
 
-/-- info: 'Lanes.Http.Effect.guard_auth' depends on axioms: [propext, Classical.choice] -/
+/-- info: 'Lanes.Http.Effect.guard_auth' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Effect.guard_auth
 
-/-- info: 'Lanes.Http.Effect.guard_csrf' depends on axioms: [propext, Classical.choice] -/
+/-- info: 'Lanes.Http.Effect.guard_csrf' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Effect.guard_csrf
 
-/-- info: 'Lanes.Http.Effect.guard_authz' depends on axioms: [propext, Classical.choice] -/
+/-- info: 'Lanes.Http.Effect.guard_authz' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Effect.guard_authz
 
 -- Lanes.Web.Http.EffectRouterSound
@@ -1357,3 +1357,7 @@ info: 'Lanes.Http.TrustedProxyConfig.resolveClient_empty_trusted_ignores_xff' de
 
 /-- info: 'Lanes.Http.Effect.EffectRouter.forall_routes_auth_pure' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Effect.EffectRouter.forall_routes_auth_pure
+
+-- Lanes.Web.Http.LiveWireSound
+/-- info: 'Lanes.Http.Live.subCookie_scoped' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.Http.Live.subCookie_scoped

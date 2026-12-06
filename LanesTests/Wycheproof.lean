@@ -48,23 +48,24 @@ def tally (cases : List Case) (verdict : Case → Option Bool) : Tally :=
 
 /-- A valid vector encrypts to its ciphertext and tag and decrypts back; an invalid one does
 not decrypt. -/
-def sealed (encrypt : ByteArray → ByteArray → ByteArray) (decrypt : ByteArray → ByteArray → Option ByteArray)
+def sealed (encrypt : ByteArray → ByteArray → Option ByteArray) (decrypt : ByteArray → ByteArray → Option ByteArray)
     (c : Case) : Option Bool := do
   let ad ← c.bytes? "aad"
   let msg ← c.bytes? "msg"
   let sealed := (← c.bytes? "ct") ++ (← c.bytes? "tag")
-  if c.is "valid" then encrypt ad msg == sealed && decrypt ad sealed == some msg
+  if c.is "valid" then encrypt ad msg == some sealed && decrypt ad sealed == some msg
   else decrypt ad sealed == none
 
 def aead (cipher : Aead.Cipher) (c : Case) : Option Bool := do
   let key : Aead.Key cipher ← (c.bytes? "key").bind Aead.Key.ofBytes?
   let nonce ← (c.bytes? "iv").bind Aead.Nonce.ofBytes?
-  sealed (Aead.encrypt key nonce) (Aead.decrypt key nonce) c
+  sealed (Aead.encrypt? key nonce) (Aead.decrypt key nonce) c
 
 def chaChaReference (c : Case) : Option Bool := do
   let key ← (c.bytes? "key").filter (·.size == 32)
   let nonce ← (c.bytes? "iv").filter (·.size == 12)
-  sealed (ChaCha20Poly1305.encryptReference key nonce) (ChaCha20Poly1305.decryptReference key nonce) c
+  sealed (fun ad msg => some (ChaCha20Poly1305.encryptReference key nonce ad msg))
+    (ChaCha20Poly1305.decryptReference key nonce) c
 
 def hkdf (c : Case) : Option Bool := do
   let size ← (c.test.getObjValD "size").getNat?.toOption

@@ -72,6 +72,8 @@ structure Line where
   proto : Option ReqId := none
   /-- The head id of the active streamed response (SSE/chunked), if any, for push wakes & cleanup. -/
   streamId : Option ReqId := none
+  /-- Accepted TCP peer IP address, populated onto every incoming `Request.peerAddr`. -/
+  peer : Option Ip.Addr := none
 
 /-- A protocol after `101`: its state, and the generational handle of its connection. -/
 structure Proto (S : Type) where
@@ -363,15 +365,15 @@ def syncStream (core : Core α up) (socket : UInt32) (line : Line) : BaseIO Line
 def broke (core : Core α up) (line : Line) : BaseIO Line := do
   if let some hid := line.streamId then core.closeStream hid
   if line.switched then return ← core.protoBroken { line with streamId := none }
-  let ⟨conn, use, front, tls, farewell, _, _, _, _, hungUp, ended, _, _, heads, _, proto, _⟩ := line
+  let ⟨conn, use, front, tls, farewell, _, _, _, _, hungUp, ended, _, _, heads, _, proto, _, peer⟩ := line
   let (conn, actions) := Conn.step core.conn (← core.now_ms.get) conn .broken
   for action in actions do
     match Streaming.ask heads action with
     | .notify request =>
-      discard <| core.enter { request with arrived_ms := ← core.wall_ms.get } fun _ => pure ()
+      discard <| core.enter { request with arrived_ms := ← core.wall_ms.get, peerAddr := peer } fun _ => pure ()
     | .front .. | .enter .. | .write _ | .close => pure ()
   return { conn, use, front, tls, farewell, readable := hungUp && !ended, hungUp, ended,
-           closing := true, proto, streamId := none }
+           closing := true, proto, streamId := none, peer }
 
 /-- Extract `(head, after)` directly from the front `Conn.Slot.stream` without colon-header parsing. -/
 private def frontStreamHead (conn : Conn) (fallback : Request) : Request × Option String :=
@@ -385,7 +387,7 @@ flow through `Ops.observe` so they receive real access logs, request IDs, and me
 pulls use typed `onPull` without colon-header parsing. -/
 def step (core : Core α up) (socket : UInt32) (line : Line) (event : Conn.Event) : BaseIO Line := do
   let ⟨conn, use, front, tls, farewell, out, sent, waiting_ms, readable, hungUp, ended, closing,
-       lingerUntil_ms, heads, _, proto, streamId⟩ := line
+       lingerUntil_ms, heads, _, proto, streamId, peer⟩ := line
   let (_, date) ← core.date.get
   let before := conn.refused
   let now ← core.now_ms.get
@@ -405,17 +407,17 @@ def step (core : Core α up) (socket : UInt32) (line : Line) (event : Conn.Event
     match Streaming.ask heads action with
     | .front seq request =>
       let who : Who := { handle, seq, kind := .whole }
-      front { request with arrived_ms := ← core.wall_ms.get } fun response =>
+      front { request with arrived_ms := ← core.wall_ms.get, peerAddr := peer } fun response =>
         core.todo (.answer who response)
     | .enter seq kind request =>
       let arrived ← core.wall_ms.get
-      let request := { request with arrived_ms := arrived }
+      let request := { request with arrived_ms := arrived, peerAddr := peer }
       let who : Who := { handle, seq, kind }
       let answered ← match kind with
         | .pull index =>
           let (rawHead, after) := frontStreamHead conn request
           let headId := (heads.lookup seq).getD 0
-          let headWithTime := { rawHead with arrived_ms := arrived }
+          let headWithTime := { rawHead with arrived_ms := arrived, peerAddr := peer }
           match core.config.onPull with
           | some pullFn =>
             match ← pullFn headWithTime headId index after with
@@ -453,21 +455,21 @@ def step (core : Core α up) (socket : UInt32) (line : Line) (event : Conn.Event
       heads := heads.after conn.written id (.enter seq kind request)
       if wants then proto := some id
     | .notify request =>
-      discard <| core.enter { request with arrived_ms := ← core.wall_ms.get } fun _ => pure ()
+      discard <| core.enter { request with arrived_ms := ← core.wall_ms.get, peerAddr := peer } fun _ => pure ()
     | .write b => bytes := if bytes.isEmpty then b else bytes ++ b
     | .close => closing := true
   let line : Line ← if bytes.isEmpty then
       pure { conn, use, front, tls, farewell, out, sent, waiting_ms, readable, hungUp, ended,
-             closing, lingerUntil_ms, heads, proto, streamId }
+             closing, lingerUntil_ms, heads, proto, streamId, peer }
     else match ← Channel.encrypt tls bytes with
-      | none => core.broke { conn, use, front, tls, farewell, hungUp, ended, proto, streamId }
+      | none => core.broke { conn, use, front, tls, farewell, hungUp, ended, proto, streamId, peer }
       | some sealed =>
         match ← push socket out sent sealed with
         | some (out, sent) =>
           let waiting_ms := if out.size ≤ sent then 0 else if waiting_ms == 0 then now else waiting_ms
           pure { conn, use, front, tls, farewell, out, sent, waiting_ms, readable, hungUp, ended,
-                 closing, lingerUntil_ms, heads, proto, streamId }
-        | none => core.broke { conn, use, front, tls, farewell, hungUp, ended, proto, streamId }
+                 closing, lingerUntil_ms, heads, proto, streamId, peer }
+        | none => core.broke { conn, use, front, tls, farewell, hungUp, ended, proto, streamId, peer }
   let line ← core.syncStream socket line
   match switchTo with
   | some rest => if line.closing then return line else core.adopt socket line rest
@@ -673,10 +675,11 @@ def admitSocket (core : Core α up) (socket : UInt32) : BaseIO Unit := do
   else
     let use ← core.uses.modifyGet fun n => (n + 1, n + 1)
     core.active.modify (·.insert socket use)
-    let peer ← if core.config.ops.active then peerOf <$> Loop.peer socket else pure none
+    let peer := peerOf (← Loop.peer socket)
     let line : Line :=
       { conn := { since_ms := ← core.now_ms.get }, use
-        front := core.ops.frontOffloaded core.probe peer core.submit core.offloadMetrics }
+        front := core.ops.frontOffloaded core.probe peer core.submit core.offloadMetrics
+        peer }
     match core.shared.identity with
     | none => core.settle socket (← core.pump socket line)
     | some identity =>

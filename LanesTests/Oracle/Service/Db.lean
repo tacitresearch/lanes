@@ -440,6 +440,7 @@ def ids (cfg : Lanes.Postgres.Client.Config) : IO (List (String × Bool)) := do
   let tasks ← (stores.flatMap fun st => List.replicate 24 st).mapM fun st =>
     IO.asTask (st ()).block
   let results ← tasks.mapM fun t => IO.ofExcept t.get
+  pool.close.block
   let given := results.flatMap fun | .committed (given, true) => given | _ => []
   for e in errors ++ declared do IO.println s!"  {e}"
   return [("typed store ids: a sequence that is not there is found", missing.length == 1),
@@ -559,6 +560,7 @@ def run (host : String) (tcpPort : UInt16) : IO (List (String × Bool) × List J
   checks := checks ++ [(s!"typed store on postgres, {claimBesideDeleteName}: one of the two commits, and the model allows the run",
     claimRunCommitted events == 1 && allows events)]
   lines := lines ++ [runJson claimBesideDeleteName events]
+  st.pool.close.block
   return (checks, lines)
 
 def readRun (j : Json) : Option (String × List Event) := do

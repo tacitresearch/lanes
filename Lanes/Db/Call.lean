@@ -62,18 +62,26 @@ inductive Outcome (E α : Type) where
   | unknown (why : String)
   deriving DecidableEq, Repr, Hashable
 
-namespace Outcome
-
-def failureMessage : Failure → String
+def Failure.describe : Failure → String
   | .conflict => "serialization conflict"
   | .unavailable => "database unavailable"
   | .aborted why => why
   | .error code => if code.isEmpty then "database error" else s!"database error ({code})"
 
+namespace Outcome
+
+def failureMessage : Failure → String := Failure.describe
+
 def ofResult {E α : Type} : Result (Except E α) → Outcome E α
   | .committed (.ok a) => .ok a
   | .committed (.error e) => .aborted e
-  | .failed why => .failed (failureMessage why)
+  | .failed why => .failed why.describe
+  | .unknown => .unknown "commit outcome unknown"
+
+def ofStringResult {α : Type} : Result α → Outcome String α
+  | .committed a => .ok a
+  | .failed (.aborted why) => .aborted why
+  | .failed why => .failed why.describe
   | .unknown => .unknown "commit outcome unknown"
 
 def map {E α β : Type} (f : α → β) : Outcome E α → Outcome E β

@@ -65,6 +65,21 @@ def tooManyIds (db : Database) {Q A : Type} (p : Program Q A) : String :=
   s!"a call takes {p.handler.ids} ids, more than a block of the store's source gives: \
     {Source.block db.source}"
 
+/-- Ensure the live-announcement table `lanes_announced` exists under an advisory transaction lock. -/
+def ensureLiveTable (db : Database) : Async (Except String Unit) := do
+  let created ← db.pool.withSession db.checkout_ms fun s => do
+    let began ← s.exec (.begin .readCommitted)
+    unless (Sql.rowsOf began).isSome do return false
+    let locked ← s.exec (.statement { sql := s!"SELECT pg_advisory_xact_lock({migrationsLock})" })
+    unless (Sql.rowsOf locked).isSome do
+      discard <| s.exec .rollback
+      return false
+    let made ← s.exec (.statement Live.create)
+    let ended ← s.exec .commit
+    return (Sql.rowsOf made).isSome && ended == .committed
+  if created matches .ok true then return .ok ()
+  else return .error s!"cannot create {Live.table}"
+
 def start (db : Database) {Q A : Type} (p : Program Q A) : Async (Except (List String) (Calls p)) := do
   if h : p.handler.ids ≤ Source.block db.source then
     let problems ← prepare db.pool.cfg p.schema db.migrations (db.source.map (·.sequence)).toList
@@ -73,18 +88,9 @@ def start (db : Database) {Q A : Type} (p : Program Q A) : Async (Except (List S
     let announcedWrites ←
       if p.liveTables.isEmpty then pure none
       else
-        let created ← db.pool.withSession db.checkout_ms fun s => do
-          let began ← s.exec (.begin .readCommitted)
-          unless (Sql.rowsOf began).isSome do return false
-          let locked ← s.exec (.statement { sql := s!"SELECT pg_advisory_xact_lock({migrationsLock})" })
-          unless (Sql.rowsOf locked).isSome do
-            discard <| s.exec .rollback
-            return false
-          let made ← s.exec (.statement Live.create)
-          let ended ← s.exec .commit
-          return (Sql.rowsOf made).isSome && ended == .committed
-        unless created matches .ok true do return .error [s!"cannot create {Live.table}"]
-        pure (some (← IO.mkRef 0))
+        match ← db.ensureLiveTable with
+        | .ok () => pure (some (← IO.mkRef 0))
+        | .error why => return .error [why]
     let drv := db.driver p h announcedWrites
     return .ok { call := drv.call, watch := some drv.watch }
   else return .error [db.tooManyIds p]
@@ -96,31 +102,87 @@ def «open» (cfg : Client.Config) (policy : Lanes.Pool.Config := {})
   let source ← Source.new sequence
   return { pool, migrations, source := some source }
 
-/-- Run migrations and verify `schema` against the database before calling `typedStore`. -/
-def prepareSchema (db : Database) (schema : Schema) : Async (List String) :=
-  prepare db.pool.cfg schema db.migrations (db.source.map (·.sequence)).toList
+/-- Run migrations and verify `schema` against the database before calling `typedStore` or
+`effectBackend`. When `liveTables` is non-empty, also ensures `lanes_announced` exists. -/
+def prepareSchema (db : Database) (schema : Schema) (liveTables : List String := []) :
+    Async (List String) := do
+  let problems ← prepare db.pool.cfg schema db.migrations (db.source.map (·.sequence)).toList
     db.allowExtraColumns
+  unless problems.isEmpty do return problems
+  if liveTables.isEmpty then return []
+  match ← db.ensureLiveTable with
+  | .ok () => return []
+  | .error why => return [why]
 
-/-- Build a v0.1 `Db.TypedStoreE Db E Cmd` backed by the unified `Loop` PostgreSQL driver
-(with 1-RTT `DbM.both` pipelining, lazy `IdMemo`, `CallFlow`, and `Counts`). Requires a
-non-optional `Source` by type so `DbM.freshId` can never silently reset. -/
-def typedStoreE (db : Database) {Db E : Type} {Cmd : Type → Type} (handler : CmdHandlerE Db E Cmd)
-    (source : Source) : TypedStoreE Db E Cmd :=
-  let flowCfg : CallFlow.Config := {
-    attempts_max := db.attempts_max, backoff_ms := db.backoff_ms, backoffMax_ms := db.backoffMax_ms }
-  Typed.typedStoreE db.pool handler source db.counts flowCfg db.checkout_ms
+def flowConfig (db : Database) : CallFlow.Config :=
+  { attempts_max := db.attempts_max, backoff_ms := db.backoff_ms, backoffMax_ms := db.backoffMax_ms }
 
-/-- Build a v0.1 `Db.TypedStore Db Cmd` backed by the unified `Loop` PostgreSQL driver. -/
-def typedStore (db : Database) {Db : Type} {Cmd : Type → Type} (handler : CmdHandler Db Cmd)
-    (source : Source) : TypedStore Db Cmd :=
-  db.typedStoreE handler source
+/-- Execute a read-only `QueryME` directly over `db`. -/
+def runQuery (db : Database) {S E α : Type} (q : QueryME S E α) (kind : String := "query") :
+    Async (Outcome E α) :=
+  Typed.runDbM db.pool db.source db.counts kind db.flowConfig db.checkout_ms q
+
+/-- Execute a write `TxnME` directly over `db`, announcing changes touching `liveTables` to
+`lanes_announced` inside the same `SERIALIZABLE` transaction before `COMMIT`. -/
+def runTxn (db : Database) {S E α : Type} (t : TxnME S E α) (kind : String := "txn")
+    (liveTables : List String := []) (announcedWrites : Option (IO.Ref Nat) := none) :
+    Async (Outcome E α) :=
+  Typed.runDbM db.pool db.source db.counts kind db.flowConfig db.checkout_ms t
+    liveTables announcedWrites db.live.announced_max
+
+/-- Watch a live `QueryME` directly over `db`, returning `(answer, snapshotVersion, spans)`
+verified against `liveTables`. -/
+def watchQuery (db : Database) {S E α : Type} (q : QueryME S E α) (liveTables : List String)
+    (kind : String := "watch") : Async (Outcome E (α × Version × List Span)) :=
+  Typed.watchDbM db.pool db.counts kind db.flowConfig db.checkout_ms liveTables q
 
 /-- Execute a standalone read-only `RawQuery` inside a `SERIALIZABLE READ ONLY` transaction. -/
 def runRawQuery (db : Database) {Db E α : Type} (q : RawQuery Db E α)
     (kind : String := "rawQuery") : Async (Outcome E α) :=
-  let flowCfg : CallFlow.Config := {
-    attempts_max := db.attempts_max, backoff_ms := db.backoff_ms, backoffMax_ms := db.backoffMax_ms }
-  Typed.runRawQuery db.pool db.counts kind flowCfg db.checkout_ms q
+  Typed.runRawQuery db.pool db.counts kind db.flowConfig db.checkout_ms q
+
+/-- Build a v0.1 `Db.TypedStoreE Db E Cmd` backed by the unified `Loop` PostgreSQL driver
+(with 1-RTT `DbM.both` pipelining, lazy `IdMemo`, `CallFlow`, live announcements, and `Counts`).
+Requires a non-optional `Source` by type so `DbM.freshId` can never silently reset. -/
+def typedStoreE (db : Database) {Db E : Type} {Cmd : Type → Type} (handler : CmdHandlerE Db E Cmd)
+    (source : Source) (liveTables : List String := [])
+    (announcedWrites : Option (IO.Ref Nat) := none) : TypedStoreE Db E Cmd :=
+  Typed.typedStoreE db.pool handler source db.counts db.flowConfig db.checkout_ms
+    liveTables announcedWrites db.live.announced_max
+
+/-- Build a v0.1 `Db.TypedStore Db Cmd` backed by the unified `Loop` PostgreSQL driver. -/
+def typedStore (db : Database) {Db : Type} {Cmd : Type → Type} (handler : CmdHandler Db Cmd)
+    (source : Source) (liveTables : List String := [])
+    (announcedWrites : Option (IO.Ref Nat) := none) : TypedStore Db Cmd :=
+  db.typedStoreE handler source liveTables announcedWrites
+
+/-- Real on-loop `Http.Cores.EffectBackend` for PostgreSQL running `QueryME`, `watchQuery`, and
+`TxnME` directly on each HTTP core's event loop with zero offload threads. -/
+def effectBackendTxnME (db : Database) (S E : Type) (liveTables : List String := []) :
+    Http.Cores.EffectBackend (QueryME S E) (TxnME S E) E :=
+  Typed.dbmBackendTxnME S E db.pool db.source db.counts liveTables db.flowConfig db.checkout_ms
+    db.live.announced_max
+
+/-- Real on-loop `Http.Cores.EffectBackend` for PostgreSQL running `QueryM`, `watchQuery`, and
+`TxnM` directly on each HTTP core's event loop with zero offload threads. -/
+def effectBackendTxnM (db : Database) (S : Type) (liveTables : List String := []) :
+    Http.Cores.EffectBackend (QueryM S) (TxnM S) String :=
+  db.effectBackendTxnME S String liveTables
+
+/-- Real on-loop `Http.Cores.EffectBackend` for PostgreSQL running `QueryME`, `watchQuery`, and a
+`CmdHandlerE` directly on each HTTP core's event loop with zero offload threads. -/
+def effectBackendE (db : Database) {S E : Type} {Cmd : Type → Type} (handler : CmdHandlerE S E Cmd)
+    (liveTables : List String := []) (cmdKind : ∀ {R : Type}, Cmd R → String := fun _ => "cmd") :
+    Http.Cores.EffectBackend (QueryME S E) Cmd E :=
+  Typed.dbmBackendE db.pool handler db.source db.counts liveTables db.flowConfig db.checkout_ms
+    db.live.announced_max cmdKind
+
+/-- Real on-loop `Http.Cores.EffectBackend` for PostgreSQL running `QueryM`, `watchQuery`, and a
+`CmdHandler` directly on each HTTP core's event loop with zero offload threads. -/
+def effectBackend (db : Database) {S : Type} {Cmd : Type → Type} (handler : CmdHandler S Cmd)
+    (liveTables : List String := []) (cmdKind : ∀ {R : Type}, Cmd R → String := fun _ => "cmd") :
+    Http.Cores.EffectBackend (QueryM S) Cmd String :=
+  db.effectBackendE handler liveTables cmdKind
 
 /-- A statement's rows, on a session of the pool; none if it did not run. -/
 def exec (db : Database) (st : Statement) : Async (Option (List (List (Option String)))) := do

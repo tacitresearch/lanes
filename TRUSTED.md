@@ -214,17 +214,17 @@ Trusted of every C file (`native/`):
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 245 lines\
+`Lanes/Web/IO/Cores.lean`, 249 lines\
 `Lanes/Web/IO/Cores/LogRing.lean`, 98 lines\
 `Lanes/Web/IO/Cores/Offload.lean`, 168 lines\
 `Lanes/Web/IO/Cores/Types.lean`, 87 lines\
 `Lanes/Web/IO/Cores/Acceptor.lean`, 116 lines\
-`Lanes/Web/IO/Cores/Loop.lean`, 1020 lines\
+`Lanes/Web/IO/Cores/Loop.lean`, 1023 lines\
 `Lanes/Web/IO/Hub.lean`, 239 lines\
 `Lanes/Web/IO/WebSocket.lean`, 330 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 130 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
-`native/loop.c`, 1183 lines
+`native/loop.c`, 1220 lines
 
 - **Does:** `Http.serveDispatch` serves on threads, each on a CPU of its own with a loop over its
   sockets, and one more that accepts, what stands behind each core's gate (`Cores.Behind`):
@@ -328,7 +328,7 @@ Trusted of every C file (`native/`):
 ### Serving with a store
 
 `Lanes/Web/IO/Store.lean`, 133 lines\
-`Lanes/Web/IO/Router.lean`, 844 lines
+`Lanes/Web/IO/Router.lean`, 1069 lines
 
 - **Trusted:** `Db.Calls.handler` runs each call the port reads on a task of its own and hands
   its result back as an input, once. A call that throws is answered unknown. `Http.App.router`
@@ -346,7 +346,7 @@ Trusted of every C file (`native/`):
 
 ### Live routes served
 
-`Lanes/Web/IO/Live.lean`, 333 lines\
+`Lanes/Web/IO/Live.lean`, 407 lines\
 `Lanes/Web/IO/live.js`, run by the browser, which `lanes lint` does not count
 
 - **Does:** One thread steps the live machine (`Db.Live.step`) on the inputs that wait in one
@@ -397,7 +397,7 @@ Trusted of every C file (`native/`):
 
 ### The store in memory
 
-`Lanes/Web/IO/Memory.lean`, 528 lines
+`Lanes/Web/IO/Memory.lean`, 574 lines
 
 - **Trusted:**
   - Each call and each start of a program is one `modifyGet` of the one reference, of
@@ -597,7 +597,7 @@ Trusted of every C file (`native/`):
 
 ### The PostgreSQL client's IO
 
-`Lanes/Services/Postgres/IO/Engine.lean`, 1149 lines
+`Lanes/Services/Postgres/IO/Engine.lean`, 1150 lines
 
 Unified non-blocking `Loop`-backed PostgreSQL transport (`Wire`), process-wide connection
 `Budget`, shared DNS `HostBook`, HA multi-host failover (`targetSessionAttrs`), out-of-band
@@ -649,8 +649,8 @@ bridge (`Session`, `Pool`, `BgListenerHandle`), and `Env.io`.
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/Core.lean`, 861 lines\
-`Lanes/Services/Postgres/IO/Database.lean`, 179 lines\
+`Lanes/Services/Postgres/IO/Core.lean`, 1462 lines\
+`Lanes/Services/Postgres/IO/Database.lean`, 241 lines\
 `Lanes/Services/Postgres/IO/Migration.lean`, 52 lines
 
 `IO/Core.lean` is the unified typed-store driver for both `Async` callers (`Pool` on `BgLoop`,
@@ -734,7 +734,7 @@ given rows in a transaction it rolls back, for the oracle and an application's c
 
 ### SQLite as a store
 
-`Lanes/Services/Sqlite/IO/Database.lean`, 863 lines
+`Lanes/Services/Sqlite/IO/Database.lean`, 1013 lines
 
 - **Does:** `Sqlite.Database`, the store an application's `main` gives a server for a `sqlite:`
   URL (`LanesTests/Sqlite/Todo.lean` chooses it so; what `lanes new` writes refuses it): its connections

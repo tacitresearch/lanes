@@ -314,17 +314,18 @@ inductive Use where
   /-- Evict the least-recently-used prepared statement (`evict`) via `Close`, then parse under `name`. -/
   | replace (evict name : String)
   | prepared (name : String)
-  /-- Per-statement prepared names for a `Request.batch` (`none` = parse unnamed, `some name` = bind cached). -/
-  | batch (names : List (Option String))
+  /-- Per-statement prepared names for a `Request.batch` (`none` = parse unnamed, `some name` = bind
+  cached), plus an optional `(idx, name)` for one newly prepared statement when the queue is empty. -/
+  | batch (names : List (Option String)) (prep : Option (Nat × String) := none)
   deriving DecidableEq, Repr, Hashable
 
 def Use.name : Use → String
-  | .once | .batch _ => ""
+  | .once | .batch _ _ => ""
   | .prepare name | .replace _ name | .prepared name => name
 
 def Use.evict? : Use → Option String
   | .replace evict _ => some evict
-  | .once | .prepare _ | .prepared _ | .batch _ => none
+  | .once | .prepare _ | .prepared _ | .batch _ _ => none
 
 def Use.parses : Use → Bool
   | .prepared _ => false
@@ -333,7 +334,7 @@ def Use.parses : Use → Bool
 def Use.usesNamed : Use → Bool
   | .once => false
   | .prepare _ | .replace .. | .prepared _ => true
-  | .batch names => names.any Option.isSome
+  | .batch names prep => names.any Option.isSome || prep.isSome
 
 /-- Move the first entry matching `sql` to the most-recently-used end of `prepared`. -/
 def touchPrepared (sql : String) : List (String × String) → List (String × String)
@@ -351,14 +352,18 @@ def Statement.messages (s : Statement) (u : Use := .once) : List Frontend :=
 def beginMessages (isolation : Isolation) : List Frontend :=
   [.parse "" (beginSql isolation) [], .bind "" "" [] [] [], .execute "" 0]
 
-def Request.messagesBatch (iso : Option Isolation) (stmts : List Statement) (names : List (Option String)) :
-    List Frontend :=
-  let uses := names.map fun
-    | some name => Use.prepared name
-    | none => Use.once
-  (match iso with | some i => beginMessages i | none => [])
-    ++ (stmts.zip uses).flatMap (fun (s, u) => Statement.messages s u)
-    ++ [.sync]
+def batchStmtUse (names : List (Option String)) (prep : Option (Nat × String)) (i : Nat) : Use :=
+  match prep with
+  | some (idx, name) =>
+    if idx == i then .prepare name
+    else match names[i]? with | some (some n) => .prepared n | _ => .once
+  | none =>
+    match names[i]? with | some (some n) => .prepared n | _ => .once
+
+def Request.messagesBatch (iso : Option Isolation) (stmts : List Statement)
+    (names : List (Option String)) (prep : Option (Nat × String) := none) : List Frontend :=
+  let body := (stmts.zipIdx).flatMap fun (s, i) => Statement.messages s (batchStmtUse names prep i)
+  (match iso with | some i => beginMessages i | none => []) ++ body ++ [.sync]
 
 def Request.messages (r : Request) (u : Use := .once) : List Frontend :=
   match r with
@@ -369,8 +374,8 @@ def Request.messages (r : Request) (u : Use := .once) : List Frontend :=
   | .beginThen isolation first => beginMessages isolation ++ Statement.messages first u ++ [.sync]
   | .batch iso stmts =>
     match u with
-    | .batch names => Request.messagesBatch iso stmts names
-    | _ => Request.messagesBatch iso stmts (stmts.map fun _ => none)
+    | .batch names prep => Request.messagesBatch iso stmts names prep
+    | _ => Request.messagesBatch iso stmts (stmts.map fun _ => none) none
 
 def Request.statement? : Request → Option Statement
   | .statement s | .beginThen _ s => some s
@@ -382,9 +387,9 @@ def parses (ms : List Frontend) : List (String × String) :=
     | _ => none
 
 def Request.preparing (r : Request) (u : Use) : Option Preparing :=
-  match r with
-  | .batch .. => none
-  | _ =>
+  match r, u with
+  | .batch _ _, .batch _ none => none
+  | _, _ =>
     let ps := parses (Request.messages r u)
     (ps.findIdx? (·.1 != "")).bind fun n => ps[n]?.map fun p => { sql := p.2, parsesBefore := n }
 
@@ -417,11 +422,18 @@ def valid (r : Request) (u : Use := .once) : Bool :=
 def use (c : Conn) (r : Request) : Use :=
   match r with
   | .batch _ stmts =>
-    .batch (stmts.map fun s =>
+    let names := stmts.map fun s =>
       if !s.prepare then none
       else match c.prepared.lookup s.sql with
         | some name => if c.queue.any (·.closing == some name) then none else some name
-        | none => none)
+        | none => none
+    let prep :=
+      if c.queue.isEmpty && c.prepared.length < cfg.prepared_max then
+        match stmts.zipIdx.find? fun (s, _) => s.prepare && (c.prepared.lookup s.sql).isNone with
+        | some (s, idx) => some (idx, statementName s.sql)
+        | none => none
+      else none
+    .batch names prep
   | _ =>
     match Request.statement? r with
     | some s =>
@@ -690,7 +702,7 @@ def receive (bytes : ByteArray) (c : Conn) : Conn :=
 
 def touchFor (r : Request) (u : Use) (prepared : List (String × String)) : List (String × String) :=
   match r, u with
-  | .batch _ stmts, .batch names =>
+  | .batch _ stmts, .batch names _ =>
     (stmts.zip names).foldl (fun p (s, n) =>
       match n with | some _ => touchPrepared s.sql p | none => p) prepared
   | _, .prepared _ =>
