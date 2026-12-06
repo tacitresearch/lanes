@@ -11,8 +11,8 @@ with warnings as errors so any `sorry` or non-standard axiom fails the run.
 - `op_runViaSql_preserves`: whole-program SQL simulation (`DbM.runViaSql_eq_run`) tying the typed
   `TableMap` proof to raw `SqlOp` execution.
 - `first_keeps`: the empty `CounterDb` satisfies `Within` and represents `Db.empty CounterDb.schema`.
-- `within_always`: all-runs store-level preservation across any sequence of committed, aborted,
-  failed, or unknown `DbM` store steps.
+- `within_always`: end-to-end SQL store-level all-runs preservation via `DbM.Store.invariant_sql`
+  across arbitrary concurrency, retries, typed aborts, lost `COMMIT`s, and crashes/restarts.
 - `Web.router_enforces_csrf` & `Web.router_method_not_allowed`: `EffectRouterSound` security proofs.
 -/
 
@@ -153,32 +153,25 @@ theorem first_keeps :
         CounterDb.schema, Db.Db.empty, Db.Db.rows, CounterDb.countsRef]
   }
 
-/-- One step of a `SERIALIZABLE` store executing `Op` calls under all four `Db.Outcome` outcomes
-(committed, aborted, failed, or unknown — where unknown may leave the state unchanged or commit). -/
-inductive StoreStep (config : Config) : CounterDb → CounterDb → Prop where
-  | committed {db db' : CounterDb} {op : Op} {m : Moment} {ids : Nat → Int64} {i i' : Nat} {a : Count} :
-      (op.txn config).run m ids i db = .ok (a, db', i') → StoreStep config db db'
-  | aborted {db : CounterDb} {op : Op} {m : Moment} {ids : Nat → Int64} {i : Nat} {e : CounterError} :
-      (op.txn config).run m ids i db = .error e → StoreStep config db db
-  | failed (db : CounterDb) : StoreStep config db db
-  | unknownUnchanged (db : CounterDb) : StoreStep config db db
-  | unknownCommitted {db db' : CounterDb} {op : Op} {m : Moment} {ids : Nat → Int64} {i i' : Nat} {a : Count} :
-      (op.txn config).run m ids i db = .ok (a, db', i') → StoreStep config db db'
+/-- Indexed command GADT wrapping `Op` for `DbM.Store.sqlSpec` / `DbM.Store.invariant_sql`. -/
+inductive StoreCmd : Type → Type where
+  | op (o : Op) : StoreCmd Count
 
-/-- Multi-step reachability of `CounterDb` from `CounterDb.empty`. -/
-inductive Reachable (config : Config) : CounterDb → Prop where
-  | init : Reachable config CounterDb.empty
-  | step {db db' : CounterDb} : Reachable config db → StoreStep config db db' → Reachable config db'
+def storeHandler (config : Config) : CmdHandlerE CounterDb CounterError StoreCmd where
+  run
+    | .op o => o.txn config
 
-/-- **The count never passes the limit** in any `CounterDb` reachable across any sequence of
-committed, aborted, failed, or unknown `DbM` store steps starting from the empty schema. -/
-theorem within_always {db : CounterDb} (hr : Reachable config db) : Within config db := by
-  induction hr with
-  | init => exact (first_keeps (config := config)).1
-  | step _ hstep ih =>
-    cases hstep with
-    | committed hrun | unknownCommitted hrun => exact (preserves _).run_ok ih hrun
-    | aborted _ | failed | unknownUnchanged => exact ih
+/-- **The count never passes the limit** in EVERY raw SQL database state reachable by
+`DbM.Store.sqlSpec` across arbitrary interleaved `Op` commands, serialization retries/failures,
+typed aborts, lost `COMMIT`s, and crashes/restarts. -/
+theorem within_always :
+    (DbM.Store.sqlSpec (storeHandler config) (Db.Db.empty CounterDb.schema)).Invariant
+      (fun w => ∃ db : CounterDb, CounterDb.countsRef.Represents db w.db ∧ Within config db) :=
+  DbM.Store.invariant_sql
+    (first_keeps (config := config)).2
+    (first_keeps (config := config)).1
+    (fun | .op o => preserves o)
+    (fun | .op o => op_sql_sound o)
 
 namespace Web
 

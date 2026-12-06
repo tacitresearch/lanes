@@ -21,7 +21,7 @@ root = "TcpHello"
 name = "benchLanes"
 root = "LanesHello"
 
-# `Http.App.router` on `Postgres.Database`: each request is one transaction of the typed store on PostgreSQL.
+# `Http.App.serveEffect` on `Postgres.Database`: each request is one `DbM` query/transaction on PostgreSQL.
 [[lean_exe]]
 name = "benchDb"
 root = "LanesDb"

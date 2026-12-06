@@ -7,15 +7,14 @@ import Lanes
 /-!
 # A shelf of files
 
-The tables, the transactions, and which requests only read. Members put files on a shared shelf
-and take their own off.
-This file is logic only: no IO, and no theorems. The model check runs beside
-`Db.checkProcess Request Answer`.
+Typed schema (`lanes_data schema ShelfDb`), `TableMap`, and pure `QueryM` / `TxnM` operations.
+Members put files on a shared shelf and take their own off.
+This file is logic only: no IO, and no theorems.
 -/
 
 namespace Shelf
 
-open Lanes Lanes.Db
+open Lanes Lanes.Db Lanes.Db.DbM
 
 /-- Who signed in, as the router names an identity the sign-in verified. -/
 abbrev Member := String
@@ -30,7 +29,14 @@ lanes_data structure Upload where
   deriving DecidableEq, Repr, Hashable
   table uploads key owner, id
 
-def schema : Schema := [uploads.table]
+lanes_data schema ShelfDb where
+  uploads : (String × Int64) => Upload := uploads
+
+instance : Hashable ShelfDb where
+  hash db := hash db.uploads
+
+abbrev ShelfQuery := QueryM ShelfDb
+abbrev ShelfTxn := TxnM ShelfDb
 
 inductive Request where
   | list (who : String) (at_s : Nat)
@@ -60,46 +66,34 @@ def Request.who : Request → Member
   | .list who _ | .begin who _ | .seen who .. | .delete who _ => who
 
 /-- The uploads on the shelf, at most `maxFiles`. -/
-def onShelf (config : Config) : Query (List Upload) :=
-  uploads.query.scan { table := uploads.table, limit := config.maxFiles }
+def onShelf (config : Config) : ShelfQuery (List Upload) :=
+  ShelfDb.uploadsRef.scanWhere .true_ .pk config.maxFiles
 
-def list (config : Config) (who : String) (at_s : Nat) : Query Answer := do
+def list (config : Config) (who : String) (at_s : Nat) : ShelfQuery Answer := do
   return .shelf who ((← onShelf config).filter (·.size.isSome)) at_s
 
 /-- What each request does. A `begin` past `maxFiles` is refused with `full`; its upload's id is
-the call's fresh id, and a `begin` given an id the member's uploads hold aborts. A file is
-listed only once the store said it holds it, and only its uploader can have it listed or take
-it off: both name the upload by its key, which starts with the member. -/
-def handler (config : Config) : Handler Request Answer where
-  ids := 1
-  txnAt c
-    | .list who at_s => (list config who at_s).txn
-    | .begin who at_s => do
-      if config.maxFiles ≤ (← (onShelf config).txn).length then return .full
-      if ← uploads.insert { owner := who, id := c.id 0, size := none } then return .form who (c.id 0) at_s
-      else .abort "the upload's id is taken"
-    | .seen who file size =>
-      match size with
-      | some n => do
-        if ← uploads.update { owner := who, id := file, size := some (Int64.ofNat n) } then
-          return .listed file
-        else return .notSeen file
-      | none => return .notSeen file
-    | .delete who file => do
-      if ← uploads.delete [.text who, .int file] then return .deleted file else return .refused file
-
-def queries (config : Config) : Queries (handler config)
-  | .list who at_s => some ⟨list config who at_s, fun _ => rfl⟩
-  | _ => none
-
-/-- The name a request's calls are counted under on the metrics page. -/
-def Request.kind : Request → String
-  | .list .. => "list"
-  | .begin .. => "begin"
-  | .seen .. => "seen"
-  | .delete .. => "delete"
-
-def program (config : Config) : Db.Program Request Answer :=
-  { schema, handler := handler config, queries := queries config, kind := Request.kind }
+allocated via `DbM.freshId`, and a `begin` given an id the member's uploads hold aborts. A file is
+listed only once the store said it holds it, and only its uploader can have it listed or take it
+off: both name the upload by its key, which starts with the member. -/
+def exec (config : Config) : Request → ShelfTxn Answer
+  | .list who at_s => DbM.liftQuery (list config who at_s)
+  | .begin who at_s => do
+    if config.maxFiles ≤ (← DbM.liftQuery (onShelf config)).length then return .full
+    let id ← DbM.freshId
+    if ← ShelfDb.uploadsRef.insert { owner := who, id, size := none } then
+      return .form who id at_s
+    else
+      DbM.abort "the upload's id is taken"
+  | .seen who file size =>
+    match size with
+    | some n => do
+      if ← ShelfDb.uploadsRef.replace { owner := who, id := file, size := some (Int64.ofNat n) } then
+        return .listed file
+      else return .notSeen file
+    | none => return .notSeen file
+  | .delete who file => do
+    if ← ShelfDb.uploadsRef.delete (who, file) then return .deleted file
+    else return .refused file
 
 end Shelf
