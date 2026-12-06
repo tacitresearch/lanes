@@ -21,9 +21,9 @@ through the workflow.
   requests (`StdHello.lean`).
 - `std-unlimited`: `std` with no limit of requests per connection.
 - `lanes`: `Lanes.Http.App.respond` answering each request with `hello\n`, on one loop (`LanesHello.lean`).
-- `lanes-handler`: `Http.App.router` on `Postgres.Database` with a handler whose transaction has no operation
-  (`LanesDb.lean`). It is the path of the database servers with nothing sent to PostgreSQL, on
-  loops (`Http.Cores.serveDispatch`), `CORES` of them.
+- `lanes-handler`: `Http.App.serveEffect` on `Postgres.Database.effectBackendTxnM` with an empty
+  `DbM` transaction (`LanesDb.lean`). It is the path of the database servers with nothing sent to
+  PostgreSQL, on loops (`Http.Cores.serveDispatch`), `CORES` of them.
 - `lanes-handler-arrive`: `lanes-handler` with an `arrive` that does nothing, run off the core's
   thread for every request, on `OFFLOAD` threads (1, the default, or as many as the cores when 0): the
   cost of work in IO before a request. On the bench machine (64 CPUs, 32 cores for the server),
@@ -44,9 +44,9 @@ through the workflow.
 The database servers answer each request with one transaction on PostgreSQL at `SERIALIZABLE`.
 `run.sh` runs them when they are named, and starts a PostgreSQL for them.
 
-- `lanes-db-read`: `Http.App.router`, on loops (`CORES` of them), and one `get` of
-  the connection's own row (`LanesDb.lean`).
-- `lanes-db-write`: a `get` and an `upsert` of the connection's own row.
+- `lanes-db-read`: `Http.App.serveEffect`, on loops (`CORES` of them), and one `DbM` `QueryM`
+  `get` of the connection's own row (`LanesDb.lean`).
+- `lanes-db-write`: a `DbM` `TxnM` `get` and `upsert` of the connection's own row.
 - `lanes-db-contend`: `lanes-db-write` with one row for every connection.
 - `lanes-db-read-live`: `lanes-db-read` as a live route (`docs/LIVE.md`): each read also reads
   its snapshot and encrypts a watch token, on the core's loop.
@@ -60,7 +60,7 @@ The database servers answer each request with one transaction on PostgreSQL at `
 - `go-db-read-begin`, `go-db-write-begin`: `go-db-*` with `BEGIN` sent with the first statement.
   These match Lanes' driver round trips and prepared statements (2 round trips a read and 3 a
   write), except that `go/db/main.go` runs `BEGIN ISOLATION LEVEL SERIALIZABLE` (read-write) for
-  both reads and writes, whereas `lanes-db-read` declares `.read` in `Program.queries` and runs
+  both reads and writes, whereas `lanes-db-read` uses read-only `QueryM` and runs
   `BEGIN ISOLATION LEVEL SERIALIZABLE READ ONLY`. `pg_stat_statements` does not count a `BEGIN`
   that pgx runs as a prepared statement in a batch, so these rows show 2.00 and 3.00 statements
   and no attempts; the transaction is open and serializable all the same.
@@ -86,7 +86,7 @@ What the Lanes servers are given:
 
 - `CORES` is 0 by default, as many loops as the process has CPUs. `servers.sh` reads it from the
   environment.
-- The database application declares `queries` for `.read` (`LanesDb.lean`), so `lanes-db-read` and
+- The database application uses `QueryM` for `.read` (`LanesDb.lean`), so `lanes-db-read` and
   `lanes-db-read-live` run `BEGIN ISOLATION LEVEL SERIALIZABLE READ ONLY` (whereas `go/db/main.go`
   uses read-write `SERIALIZABLE` transactions for both reads and writes). It has no `counts` and
   no access log.
@@ -578,12 +578,57 @@ failed at 256, and p99 at 256. Run 46401527432, at commit 83ee55fc5, gave the sa
 - One call at a time a key (`hot`) is bounded by one transaction's round trips at a time, about
   880 a second, and queues the rest: p99 295 ms at 256 connections.
 
+### v0.1 unified `Loop` + prepared `DbM` + `EffectRouter` apples-to-apples (1 server CPU devbox)
+
+2026-12-06, commit `19d92b2e98a1` (clean-slate v0.1 stack: unified `Loop` PostgreSQL `Engine.Wire`,
+prepared statements with `BEGIN` pipelined on the first statement, `DbM`, and `EffectRouter` via
+`App.serveEffect`), on a 2-vCPU KVM VM (`Intel(R) Xeon(R) CPU @ 2.30GHz`, Linux 6.18.65,
+PostgreSQL 16.15, Go 1.24.3 with `pgxpool` v5.8.0, Lean `v4.37.0-rc1`). The server is pinned to
+CPU 0 (1 loop), while the load generator and PostgreSQL share CPU 1; `POOL=64`, 3 runs of 3 s
+after a 1 s warm-up, medians, zero errors, zero reconnects, zero rollbacks, and zero disturbed
+runs across all 99 runs. Because this is a 2-vCPU machine rather than the 64-vCPU runner, treat
+ratios, context switches/req, and PostgreSQL CPU/req as the apples-to-apples signal and re-run
+`.github/workflows/bench.yml` on the warm 64-vCPU machine for multi-core ceilings.
+
+Requests a second at 1 / 16 / 64 connections, and per-request costs at 64 connections:
+
+| server | req/s (1 / 16 / 64 conns) | server CPU µs/req (64) | server ctx switches/req (64) | PostgreSQL CPU µs/req (64) | PostgreSQL ctx switches/req (64) | statements/req |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `go` | 2,093 / 16,020 / 25,447 | 28.6 | 0.2 | | | |
+| `lanes` | 2,306 / 13,101 / 20,640 | 39.7 | 0.0 | | | |
+| `lanes-handler` | 1,714 / 5,076 / 5,113 | 176.8 | 0.2 | | | |
+| `go-db-read` | 552 / 2,866 / 4,152 | 149.0 | 1.3 | 163.3 | 3.3 | 3.00 |
+| `go-db-read-begin` | 691 / 4,517 / 5,366 | 125.4 | 1.2 | 120.5 | 2.1 | 2.00 |
+| `lanes-db-read` | 676 / 3,121 / 3,680 | 242.7 | 0.3 | 146.7 | 2.1 | 3.00 |
+| `lanes-db-read-live` | 496 / 2,119 / 2,570 | 344.2 | 1.0 | 233.7 | 3.2 | 4.01 |
+| `go-db-write` | 219 / 1,560 / 2,472 | 202.2 | 2.0 | 320.9 | 6.8 | 4.00 |
+| `go-db-write-begin` | 237 / 1,747 / 2,578 | 188.5 | 1.9 | 307.4 | 5.8 | 3.01 |
+| `lanes-db-write` | 229 / 1,365 / 1,694 | 297.0 | 0.4 | 329.2 | 6.1 | 4.00 |
+| `lanes-db-write-live` | 195 / 1,066 / 1,289 | 385.1 | 1.6 | 593.4 | 7.4 | 5.02 |
+
+- **Server context switches:** Running HTTP and PostgreSQL on the same per-core `Loop` cuts
+  server context switches by **4× on reads** (`0.3` vs `1.3` switches/req) and **5× on writes**
+  (`0.4` vs `2.0` switches/req) compared to Go `net/http` + `pgxpool`, and drops pure HTTP
+  (`lanes`) to `0.0` switches/req at 64 connections.
+- **Prepared + `BEGIN`-pipelined PostgreSQL cost:** `lanes-db-read` beats standard `go-db-read`
+  at 1 and 16 connections (`676` vs `552`, `3,121` vs `2,866` req/s) and uses **10% less
+  PostgreSQL CPU** (`146.7` vs `163.3 µs/req`) and **36% fewer PostgreSQL context switches**
+  (`2.1` vs `3.3` switches/req) at 64 connections.
+- **Live routes overhead:** Adding live snapshot reads + AEAD watch-token encryption
+  (`lanes-db-read-live`) retains 70% of non-live read throughput (`2,570` vs `3,680` req/s at 64
+  connections), and adding `lanes_announced` commit rows + 50 ms reader polling
+  (`lanes-db-write-live`) retains 76% of non-live write throughput (`1,289` vs `1,694` req/s) with
+  zero conflicts.
+- **Single-core CPU floor:** On 1 core at 64 connections, `lanes-handler` (`EffectRouter.decide`
+  + empty `DbM` txn dispatch) spends `176.8 µs/req` compared to `39.7 µs/req` for raw `lanes`
+  (`App.respond`), pointing directly to where future single-core `EffectRouter` / `DbM` dispatch
+  optimization pays off.
+
 ### What has no result
 
-- `lanes-db-contend` and `go-db-contend` on the driver as it is.
-- The hello-world servers on loops.
-- A round trip's cost with no runtime behind the gate, and on the warm machine.
-- `benchMixed`.
+- `lanes-db-contend` and `go-db-contend` on the unified v0.1 driver.
+- Multi-core 64-vCPU runner numbers on the v0.1 `EffectRouter` + `DbM` stack (re-run
+  `.github/workflows/bench.yml` on the warm machine before tagging `v0.1.0`).
 
 ## Why a request wakes more threads in Lean than in Go
 

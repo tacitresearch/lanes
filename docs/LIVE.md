@@ -1,104 +1,118 @@
 # Live routes
 
 A live route is a route whose page stays current. The server tells a client that what the
-route read may have changed, and the client fetches the route again. The server pushes no data
-of its own: a refetch goes through the same handler, session check and encoding as the first
-fetch.
+route read may have changed, and the client fetches the route again (or dispatches a
+`lanes:changed` event for HTMX). The server pushes no data of its own: a refetch goes through
+the same `EffectRouter` endpoint, session check, and encoding as the first fetch.
 
 ## The pieces
 
-- `Db.Live` (`Lanes/Db/Live.lean`) is the pure machine of an instance's watches, model-checked
-  in `LanesTests/LiveWatch.lean`.
-- A store answers a live query (`Program.live`) with the version it read at and the spans it
-  read (`Calls.watch`), and announces each commit's changes to the tables a live query may read
-  (`Program.liveTables`, `Store.announcements`).
-- `Lanes/Web/IO/Live.lean` runs the machine beside `Http.App.router`, which starts it when the
-  program names a live table.
-- `Lanes/Web/Http/LiveWire.lean` holds the text of versions, spans and tokens, the stream's
-  paths, headers and bounds.
-- `Lanes/Web/IO/live.js` is the browser's client, served at `/_lanes/live.js`.
+- `Db.Live` (`Lanes/Db/Live.lean`) is the pure indexed machine of an instance's watches,
+  model-checked in `LanesTests/LiveWatch.lean`.
+- A store answers a live query (`Effect.RouteEff.runLiveQuery` via `Cores.EffectDriver.liveQuery`)
+  with the version it read at and the spans it read (`SqlOp.spans`), and announces each commit's
+  changes to the declared `liveTables` (`Db.Announcements`).
+- `Lanes/Web/IO/Live.lean` (backed by pure `Lanes/Web/LiveState.lean`) runs the live machine
+  beside `Http.App.serveEffect`, which starts it when `EffectOptions.live.keys` and
+  `EffectOptions.announcements` are configured.
+- `Lanes/Web/Http/LiveWire.lean` holds the wire format of versions, spans, encrypted tokens, and
+  `POST /_lanes/live` subscription handles, paths, headers, and bounds.
+- `Lanes/Web/IO/live.js` is the browser's client, served at `/_lanes/live.js` with SHA-256 ETag.
 
 ## Declaring one
 
 ```lean
-def program : Program Req Answer :=
-  { schema := [notes.table], handler, queries
-    live := fun | .read _ => true | _ => false
-    liveTables := ["notes"] }
+-- In Domain.lean: declare which tables announce commits
+def liveTables : List String := [counts.table.name]
 
-Http.serve (.router started router (opts := { live := { keys := [⟨1, Hmac.Key.of key⟩] } }))
+-- In Web.lean: run a live query inside an EffectRouter endpoint
+.eff "count" Routes.count { csrf := false } fun () () _ => do
+  let (res, tok?) ← Http.Effect.RouteEff.runLiveQuery readCount (Routes.count.link ())
+  return withLiveHeaders (render res tok?) tok?
+
+-- In Main.lean / Serve.lean: pass live keys and store announcements
+let opts : Http.EffectOptions :=
+  { live := { keys := [⟨1, Hmac.Key.of key⟩] }
+    announcements := some { listen := db.listen } }
+Http.serve (Http.App.serveEffect router (db.effectBackendTxnM AppDb liveTables) opts) serverConfig
 ```
 
-- A request is a live route's query when `Program.live` says so. Its response carries a token.
-- A live query that reads a table not in `liveTables` fails at the store.
-- `App.Store.live.keys` are `Auth.Signer`s, a key under an id: the first encrypts and
+- A route becomes live by calling `Effect.RouteEff.runLiveQuery` and attaching the returned
+  `LiveToken` headers (`lanes-live`, `lanes-version`) and/or SSR `Hx.liveRegion` attributes.
+- On PostgreSQL, pass `liveTables` to `db.prepareSchema AppDb.schema liveTables` and
+  `db.effectBackendTxnM AppDb liveTables` so writes touching those tables announce to
+  `lanes_announced`.
+- `EffectOptions.live.keys` are `Auth.Signer`s, a key under an id: the first encrypts and
   authenticates new tokens, and a token is decrypted and verified with the key of the id it names.
-  A program with live tables refuses to start with no key, on a store with no `Calls.watch`
-  (SQLite, a store of one's own), or on one that announces nothing.
-- A live query is served on the core's loop like any other read: the router dispatches each
-  request on the core, and one `Program.live` names runs on the core's driver
-  (`Cores.Driver.watch`), whose reply is finalized with its token (`Http.finishLive`). The script
-  is answered there too.
+  `App.serveEffect` enables `/_lanes/live` only when both `live.keys` and `announcements` are
+  present (SQLite serves no live routes).
+- A live query runs directly on the core's loop like any other read: the router dispatches each
+  request on the core, and `runLiveQuery` runs on the core's `EffectDriver` with its token
+  encrypted there. `/_lanes/live.js` is answered inline on the core too.
 
 ## A live route's response
 
-The response to a live query carries three headers:
+The response to a live query carries up to three headers:
 
 | Header | Value |
 | --- | --- |
 | `lanes-version` | the version it read at, `xmin:xmax:xip,…` |
-| `lanes-live` | the watch's token |
-| `lanes-rewatch` | `1` or `0` |
+| `lanes-live` | the encrypted watch token |
+| `lanes-rewatch` | `1` or `0` (when `lanes-watching` was sent) |
 
-- The token holds the route as fetched, the version and the spans read, encrypted and
-  authenticated with `Auth.box` under the server's first key for `token_s` (a day). If
-  fine-grained spans would exceed `token_max` (480 bytes), `Live.Watch.token` coarsens them to
-  table-level ranges (`Live.coarsen`); only if even the coarsened token passes `token_max` is no
-  token given, in which case the response has no `lanes-live` and no `lanes-rewatch`, and the
-  client stops watching the route.
+- The token holds the route as fetched, the version, and the spans read, encrypted and
+  authenticated with `Auth.box` (ChaCha20-Poly1305 AEAD) under the server's first key for
+  `token_s` (a day). For `POST /_lanes/live` subscriptions, watch tokens may be up to
+  `subToken_max` (16,384 bytes) before coarsening to table-level ranges (`Live.coarsen`); URL-sized
+  tokens use `token_max` (480 bytes). Only if even the coarsened token passes the budget is no
+  token given, in which case the client stops watching the route.
 - A client fetching the route again sends the token it watches it under in `lanes-watching`.
   `lanes-rewatch` is `0` when that token is of the same route and its spans cover what the
-  response read, so the stream need not be opened again; else `1`.
+  response read, so the subscription need not be updated; else `1`.
 - A span covers a key that it holds or whose cells its conditions admit, and a range whose every
   condition is one of its own. Then every commit that touches what the response read touches
   the watch (`Lanes.Http.Live.covered_touches`). A range whose bounds moved is watched again.
-- A token is encrypted and authenticated with `Auth.box` (ChaCha20-Poly1305 AEAD), so its payload
-  (route, version, and read spans) cannot be decoded from a log of the stream's URL. When
-  `Live.Options.sessionOf` is configured (as `Http.App.router` wires automatically from the
-  router's session), the caller's session identity is bound as associated data so a leaked token
-  cannot be replayed by another session, and open streams re-check both the stateless `sessionOf`
-  identity and token expiry on each pull (not database-backed session revocation). When `sessionOf`
-  returns `""` (public routes), the token is a bearer credential until it expires, though its
-  payload remains encrypted.
+- When `Live.Options.sessionOf` is configured (as `Http.App.serveEffect` wires automatically from
+  the router's session), the caller's session identity is bound as AEAD associated data so a leaked
+  token cannot be replayed by another session. Open streams re-check both the stateless `sessionOf`
+  identity and token expiry on each pull, and when `Live.Options.checkAuth` is configured, also
+  poll DB-backed session revocation (emitting `expired` immediately on revocation). When
+  `sessionOf` returns `""` (public routes), the token is a bearer credential until it expires,
+  though its payload remains encrypted.
 
-## The stream
+## Stateless subscriptions and the SSE stream
 
-`GET /_lanes/live?w=<token>&w=<token>…` opens a stream of events (Server-Sent Events). The
-watches ride on the URL, so any instance behind a load balancer can take the stream.
+Watch tokens stay **off the URL**. Clients negotiate subscriptions over `POST /_lanes/live` (JSON
+actions `create`, `upsert`, `remove`, `close`, body bounded by `subBody_max`, 256 KiB) and stream
+Server-Sent Events over `GET /_lanes/live?sub=<handle>`:
 
-- At most `tokens_max` (16) tokens. More, or a token that does not decrypt and verify under the
-  server's keys or that has expired, is answered with one `denied` event and no watch, never a
-  stream cut short. If a page watches more than 16 routes with tokens, `live.js` watches only the
-  first 16 and logs a console warning. Sixteen tokens at `token_max` fit the 8,192 bytes of a
-  request line, Lanes' default and nginx's (`Lanes.Http.Live.stream_fits`).
-- A watch the runner's full inbox cannot take ends the stream as `busy`, and the client opens
-  another.
+- `POST /_lanes/live` validates every watch token (up to `subWatches_max` = 64 watches per
+  subscription), registers the handle in the instance's `StreamTable`, and returns an `HttpOnly`,
+  `SameSite=Lax`, `Path=/_lanes/live`-scoped encrypted cookie (`__lanes_live`) containing the
+  `StatelessSub` snapshot.
+- Because the cookie is strictly scoped to `/_lanes/live` and encrypted under the shared
+  `Auth.Keys`, **any replica behind a load balancer** receiving `GET /_lanes/live?sub=<handle>`
+  (or `POST /_lanes/live` `upsert`/`remove`) transparently hydrates the watches from the cookie
+  with zero shared RAM and zero sticky-session requirement.
+- Missing, forged, expired, or session-mismatched handles/tokens fail closed with `403` on `POST`
+  or a single `denied` event on `GET`.
+- When a commit touches a watch, the live machine wakes the stream's owning core loop immediately
+  via `Shared.wakeStream` for push-on-notify SSE delivery.
 - Each event's id is `conn:n`, the connection and the event's number on it.
 
 | Event | Data | The client |
 | --- | --- | --- |
-| `watching` | the number of watches | fetches every route again (except freshly hydrated SSR routes) |
-| `changed` | the indexes, in the URL's order, separated by spaces | fetches those routes again |
-| `resync` | `all` | fetches every route again |
-| `refused` | indexes | fetches those again and stops watching them until the page loads again |
-| `denied` | why | drops its tokens, fetches every route again, and opens a stream later |
-| `full`, `busy` | `conns_max`, `inbox_max` | opens a stream later, with backoff |
+| `watching` | the number of watches | refetches routes when reconnecting after a drop (skipped for freshly hydrated SSR routes) |
+| `changed` | the watch ids, separated by spaces | dispatches `lanes:changed` and refetches those routes (unless handled by HTMX/listener) |
+| `resync` | `all` | refetches every watched route |
+| `refused` | watch ids | refetches those routes and stops watching them until the page reloads |
+| `denied` | why | drops tokens, refetches routes, and re-subscribes |
+| `expired` | redirect URL or reason | closes stream, dispatches cancelable `lanes:expired`, and reloads/redirects |
+| `full`, `busy` | `conns_max`, `inbox_max` | retries subscription with exponential backoff |
 
-- A stream not pulled for `lease_ms` (30 s) is gone: the machine forgets its watches. An open
-  connection pulls every `poll_ms`, which keeps its stream.
-- A pull of a stream the instance does not hold ends it. The browser opens another, which is
-  told `watching`. A pull whose token expired or whose `sessionOf` changed ends with a `denied`
-  event.
+- A stream not pulled for `lease_ms` (30 s) expires and releases its watches. When a client
+  disconnects, `Runner.disconnect` detaches its socket immediately while keeping its POST handle
+  valid until explicit `close` or lease expiry.
 - What waits for a pull is kept once per kind and per route, and a pull sends one event: a
   connection refused ends the rest, `resync` covers what changed, and a refusal covers the
   changes of the routes it names. What a pull does not send waits for the next
@@ -113,41 +127,42 @@ watches ride on the URL, so any instance behind a load balancer can take the str
 ## The client's rules
 
 `lanesLive.watch(url, render, initial)` fetches `url`, calls `render(body, response)` with each
-response it takes, and fetches again when told. `lanesLive.unwatch(url)` stops. Passing
-`initial` (`{ token, version }`) hydrates a server-rendered snapshot already on screen: the
-client opens the stream immediately without an initial fetch and skips the first `watching`
-refetch for that route (subsequent reconnects still refetch).
+response it takes, and fetches again when told. `lanesLive.unwatch(url)` stops and sends a
+`remove` update to the active subscription handle without reconnecting the SSE stream. Passing
+`initial` (`{ token, version }`) hydrates a server-rendered snapshot already on screen: the client
+subscribes immediately without an initial fetch and skips the first `watching` refetch for that
+route (subsequent reconnects still refetch).
 
 - It never takes a response whose version is older than the one it shows (`Version.atLeast`).
-- After a stream opens (`watching`), it fetches every route again (other than freshly hydrated SSR
-  routes on their first `watching` event): what it was told on the last stream may be lost. A
-  route with a fetch out is fetched again once that fetch is answered.
-- It opens a new stream when a response says `lanes-rewatch: 1`, with every route's latest
-  token.
-- A response with no token stops the route's watch, and the client opens a stream without it.
+- When a response says `lanes-rewatch: 1`, it sends an in-place `upsert` to `POST /_lanes/live`
+  rather than tearing down the SSE connection.
+- A response with no token stops the route's watch and removes it from the subscription.
 - A `503`, `504`, or network error is not rendered: the client keeps what it shows and retries the
   route with exponential backoff (500 ms up to 30 s).
-- Any other non-2xx response (`status < 200` or `>= 300`), a redirected response
-  (`res.redirected`), or a response with an `hx-redirect` header (for example, `401`, `403`, or a
-  login redirect after session expiry) is not rendered either: the client keeps what it shows,
-  drops the route's token (stopping its watch), and reopens the stream without it. Only
-  non-redirected `2xx` responses without `hx-redirect` are rendered.
-- Watching a URL it watches already renders with the new function and fetches it again.
-- An element with `data-lanes-live="<url>"` is watched when the page loads (and may also carry
-  `data-lanes-token` and `data-lanes-version` for SSR hydration). For `text/html` responses
-  (which the server writes and escapes), `live.js` morphs the element's DOM children in place
-  (`lanesLive.morph`, preserving focused inputs, open `<details>`/`<dialog>`, and elements keyed
-  by `id`), calls `window.htmx.process(el)` when present, and dispatches a bubbling
-  `lanes:updated` `CustomEvent`; for other content types it sets `textContent`. A page needs no
-  script of its own. An element added later is watched once `lanesLive.bind(element)` is called.
+- A `401`, redirected response (`res.redirected`), or `hx-redirect` triggers `lanes:expired` (and
+  navigates/reloads unless canceled); other non-2xx responses drop the route's token without
+  overwriting the DOM.
+- An element with `data-lanes-live="<url>"` (emitted by `Hx.liveRegion`) is watched automatically
+  on page load, with `data-lanes-token` and `data-lanes-version` for SSR hydration. A
+  `MutationObserver` automatically unwatches elements removed from the DOM.
+- **HTMX composition (`lanes:changed`):** Before refetching a changed `data-lanes-live` element,
+  `live.js` dispatches a bubbling, cancelable `lanes:changed` `CustomEvent` (`detail: { path, id }`).
+  Elements declaring `hx-trigger="lanes:changed"` or `data-lanes-event-only` (or calling
+  `event.preventDefault()`) skip `live.js`'s built-in fetch so HTMX handles the swap directly.
+- Otherwise, for `text/html` responses (written and escaped by the server), `live.js` morphs the
+  element's DOM children in place (`lanesLive.morph`, preserving focused inputs, open
+  `<details>`/`<dialog>`, and elements keyed by `id`), calls `window.htmx.process(el)` when
+  present, and dispatches a bubbling `lanes:updated` `CustomEvent`.
 
-These are the client's actions in `LanesTests/LiveWatch.lean`, which checks them against the
-machine.
+These rules are model-checked in `LanesTests/LiveWatch.lean`, unit-tested in Node
+(`scripts/test_live_js.py`), and verified end-to-end across two PostgreSQL-backed Lanes instances
+in real Chromium (`scripts/live_browser_test.py`).
 
 ## Timing
 
-- A tick, every `tick_ms` (50) plus up to `jitter_ms` (25), tells the watches that a commit
-  marked.
+- A tick, every `tick_ms` (50) plus up to `jitter_ms` (25), flushes any remaining marked watches;
+  commits arriving on the live machine flush immediately and wake owning core loops via
+  `Shared.wakeStream`.
 - A re-check, every `recheck_ms` (30 s), marks the `Config.recheck_max` (16) watches told least
   recently, whether or not anything changed. Every watch is told within `Config.interval`
   re-checks, whatever the store announced. A re-check the runner's full inbox cannot take is
@@ -159,9 +174,8 @@ machine.
   - with 16 watches or fewer, each client refetches each route every `recheck_ms`;
   - at `watches_max` (10,000), each watch is re-checked every 625 re-checks, about 5 hours at
     30 s, and the instance answers about one refetch every 2 s for them.
-- A pull is answered with what was told since the last. A change reaches the client within a
-  tick and a `ServerConfig.poll_ms` (1 s by default) of its announcement, which on PostgreSQL
-  is up to a `Reader.Config.poll_ms` (50) after its commit.
+- On PostgreSQL, a change reaches an instance within `Reader.Config.poll_ms` (50 ms) of commit and
+  is pushed to subscribed clients immediately on wake.
 
 ## On PostgreSQL
 
@@ -186,6 +200,7 @@ a `NOTIFY` until its transaction has committed, so the commits that notify run o
 - A read is bounded in bytes: at most `rows_max` (4,096) rows of at most `changes_max` (7,900)
   bytes each, and at most `told_max` (65,536) bytes of serialized changes told before coarsening
   to table names.
-- `Database.start` creates the table for a program with live tables, so its role needs `CREATE`
-  on the schema once, as for `lanes_migrations`, and `INSERT`, `SELECT` and `DELETE` on the table.
-  Other instances need no `LISTEN` connection: each reads the table.
+- `Postgres.Database.prepareSchema` creates `lanes_announced` when `liveTables` is non-empty, so
+  the database role needs `CREATE` on the schema once (as for `lanes_migrations`), plus `INSERT`,
+  `SELECT`, and `DELETE` on `lanes_announced`. Instances need no `LISTEN` connection: each polls
+  the table on `BgLoop`.

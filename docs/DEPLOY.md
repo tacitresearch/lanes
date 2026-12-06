@@ -47,25 +47,22 @@ What a page on another instance must see goes through the database, never from i
   to every page showing the room over `data-lanes-live`. `examples/rookery`'s timeline is a live
   route over posts and follows.
 - **Cost.** Each write to a live table inserts one row into `lanes_announced` before `COMMIT`
-  (polled by each instance every `Reader.Config.poll_ms`, with no `NOTIFY` lock serialization);
-  a write to a sequenced table's staged table sends one `NOTIFY` by its rule.
-  A page told refetches its route: one query. Sequencers of several instances take turns at the
-  table's last number, and all but one find nothing or are tried again.
+  (polled by each instance every `Reader.Config.poll_ms`, with no `NOTIFY` lock serialization).
+  A page told refetches its route: one read-only `QueryME`.
 
 ## Live routes need one key on every instance
 
-A live route's token is encrypted and authenticated with `Auth.box` by the instance that answered
-the route and decrypted by whichever instance takes the stream (`docs/LIVE.md`).
+A live route's watch tokens and stateless `/_lanes/live` subscription cookies are encrypted and
+authenticated with `Auth.box` by whichever instance answers the request and decrypted by whichever
+instance takes `POST /_lanes/live` or `GET /_lanes/live` (`docs/LIVE.md`).
 
-- `App.Store.live.keys` comes from the secret store, the same on every instance, like a cookie's
-  key.
+- `EffectOptions.live.keys` comes from the secret store, the same on every instance, like a
+  cookie's key.
 - To rotate, put the new key first under a new id, and keep the old one after it under its own
   id for a day (`Live.Options.token_s`): a token names the id of the key that encrypted it.
-- A stream's URL holds its tokens, up to 8 KB. A proxy in front needs a request line at least
-  that long (nginx's default `large_client_header_buffers` is 8 KB), and should keep the query
-  of `/_lanes/live` out of its access log: while `Auth.box` keeps the payload (route, version,
-  and read spans) encrypted, public-route tokens remain bearer credentials until they expire
-  (`docs/LIVE.md`).
+- Watch tokens ride in `POST /_lanes/live` bodies and an `HttpOnly`, `SameSite=Lax`,
+  `Path=/_lanes/live`-scoped cookie (`__lanes_live`) rather than URL query strings, keeping tokens
+  out of proxy access logs and eliminating sticky-session requirements across replicas.
 - **HTTP/1.1 SSE connection limit and proxy buffering:** Lanes serves HTTP/1.1 only, and each
   browser tab with live routes holds one open `EventSource` connection. Browsers cap HTTP/1.1
   connections per origin at 6, so terminating HTTP/2 at the load balancer or reverse proxy in front
@@ -76,6 +73,14 @@ the route and decrypted by whichever instance takes the stream (`docs/LIVE.md`).
 - On PostgreSQL each write to a live table inserts a row of `lanes_announced` before `COMMIT`,
   and each instance polls it on its own schedule without holding a `LISTEN` connection
   (`docs/LIVE.md`, "On PostgreSQL").
+
+## Supported platforms
+
+- **Linux and macOS** are primary deployment and development platforms (full pure, PostgreSQL,
+  SQLite, TLS, and Redis suites run in CI).
+- **Windows (`wepoll`) is experimental:** Lanes builds and passes its pure suite plus a live
+  HTTP/SSE smoke test on Windows CI, while PostgreSQL, TLS, and SQLite live suites are tested on
+  Linux and macOS. Deploy production services on Linux containers.
 
 ## The image
 
@@ -124,7 +129,7 @@ instance that must hold the certificate. Set `ServerConfig.tls` to the certifica
 key, PEM files, the key unencrypted:
 
 ```lean
-server ← Http.serve (.router started router)
+server ← Http.serve (Http.App.serveEffect router backend opts)
   { host := "0.0.0.0", port := 443,
     tls := some { cert := "/etc/myapp/tls/fullchain.pem", key := "/etc/myapp/tls/privkey.pem" } }
 ```
@@ -189,10 +194,10 @@ value is never shown. `Environment.describe setup` lists the variables, each wit
 - **Connections**: a `Postgres.Database` enforces `Pool.Config.max` across the whole process via a
   shared `Engine.Budget` (`Lanes/Services/Postgres/IO/Engine.lean`), shared by all per-core HTTP
   loops (`Lanes/Services/Postgres/IO/Core.lean`) and the single background `Loop` thread (`BgLoop`,
-  used by live-route polling, jobs workers, sequencers, `EdgeRoute`s, and `TypedStore`), plus one
-  connection per `Postgres.Listen` session (e.g. for `Db.Sequenced` `NOTIFY`). Each process opens
-  at most `Pool.Config.max + listeners` connections; keep `processes × (Pool.Config.max + listeners)`
-  under PostgreSQL's `max_connections` (100 by default), with room for whatever else connects.
+  used by live-route polling, jobs workers, and `TypedStoreE`), plus one connection per
+  `Postgres.Listen` session. Each process opens at most `Pool.Config.max + listeners` connections;
+  keep `processes × (Pool.Config.max + listeners)` under PostgreSQL's `max_connections` (100 by
+  default), with room for whatever else connects.
 - PostgreSQL is reached directly on the loops in the clear or with TLS, at an address or a name
   (refreshed every `Client.Config.resolve_ms` off the loops, sharing one resolver thread per host),
   including multi-host failover and `targetSessionAttrs`.
@@ -222,13 +227,14 @@ Not measured: Lanes behind a pooler.
 
 ## Migrations, at the start
 
-Migrations are plain SQL files in `migrations/`, applied in the order of their names. At its
-start every instance runs `Postgres.Typed.prepare`, which:
+Migrations are plain SQL files in `migrations/` (or schema-generated DDL via
+`<Schema>.postgresDdl`), applied in the order of their names. At its start every instance runs
+`Postgres.Database.prepareSchema`, which:
 
 1. runs the migrations that the table `lanes_migrations` does not record, in one transaction
    under an advisory lock, and records each with the SHA-256 of its text: instances started at
    once run each migration once, and a migration that fails leaves nothing of the run;
-2. compares the tables the application declares (`lanes_data … table …`) with the database's
+2. compares the tables the application declares (`lanes_data schema`) with the database's
    catalog: columns, types, nullability, text's collation, primary keys, and declared secondary
    and unique indexes;
 3. compares the sequence its ids come from, if it declares one (`Postgres.Sql.Sequence`), with
@@ -263,10 +269,9 @@ The server answers `ServerConfig.ops`'s paths: `/readyz` for the load balancer, 
 log goes to stderr.
 
 The metrics page shows which requests conflict in the database when the store counts its calls.
-Make the counts with `Db.Counts.new` and give them to `Postgres.Database` as `counts`:
-`Http.App.router` adds them to the metrics page. The program's `kind` names each request,
-with a name of the application's and never the request's data. The page then holds,
-for each kind:
+Make the counts with `Db.Counts.new`, pass them to `Postgres.Database` as `counts`, and wire
+`EffectOptions.metrics := counts.metrics` so `Http.App.serveEffect` exposes them on `/metrics`.
+The page then holds, for each kind:
 
 - `lanes_store_calls_total`: calls begun.
 - `lanes_store_attempts_total`: attempts, each a transaction.

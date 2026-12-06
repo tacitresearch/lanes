@@ -114,7 +114,7 @@ Lint is text-based (checks requiring the elaborator—`no-io-in-step`, `bounded`
 
 ### Front-end tests and proof tooling
 
-- Drive front ends purely with `Http.RouterLoopback` (no socket) and live processes with
+- Drive front ends purely with `Effect.Loopback` (no socket) and live processes with
   `Http.Client.fetch` (`examples/README.md`, "Testing a front end"). Never craft raw HTTP by hand.
 - `scripts/lean-goals` queries a persistent Lean LSP for diagnostics and proof goals at
   `LINE[:COL]` (1-indexed line, 0-indexed column) without rebuilding:
@@ -135,7 +135,7 @@ Lint is text-based (checks requiring the elaborator—`no-io-in-step`, `bounded`
   interface that cannot be specified is not ready.
 - **Deep modules, narrow interfaces.** Prefer a few functions over an opaque state and a small
   state machine over thin forwarding layers.
-- **Don't complect.** Keep values apart from identity, `Handler`/`step` apart from scheduling, and
+- **Don't complect.** Keep values apart from identity, `DbM`/`step` apart from scheduling, and
   policy apart from mechanism. A function that decides and performs is two functions.
 - **End-to-end checks at the ends.** Duplicate suppression, ordering, and recovery belong at the
   endpoints (request ids, idempotency keys, the spec's operation); transport retries are only an
@@ -165,13 +165,14 @@ Lint is text-based (checks requiring the elaborator—`no-io-in-step`, `bounded`
 - **Make illegal states unrepresentable.** Use sum types carrying their own data instead of record
   flags, and subtypes/`Fin` for bounds. A state ruled out by types needs no invariant proof.
 - **Parse, don't validate.** Adapters and routers turn bytes into typed requests once at the edge;
-  pure logic (`Handler`, `Router`, `step`) never sees raw strings or unchecked numbers.
+  pure logic (`DbM`, `EffectRouter`, `step`) never sees raw strings or unchecked numbers.
 - **Data, calculations, actions.** Requests, transactions, messages, and effects are data; pure
-  logic (`Handler`, `step`, helpers) is pure and total; only the runtime and adapters perform IO.
-- **Pure logic never runs IO.** A `Handler` returns a `Db.Txn` or `Db.Query`, and a protocol or
-  worker `step` returns effects as data. External work is written as an outbox row or handed to an
-  adapter whose result returns as an input, keeping the semantics a plain transition system so
-  checks and proofs run the real code.
+  logic (`DbM`, `EffectRouter`, `step`, helpers) is pure and total; only the runtime and adapters
+  perform IO.
+- **Pure logic never runs IO.** Transactions are pure `TxnME`/`QueryME` (`DbM`) values, and a
+  protocol or worker `step` returns effects as data. External work is written as an outbox row or
+  handed to an adapter whose result returns as an input, keeping the semantics a plain transition
+  system so checks and proofs run the real code.
 - **Explicit options.** Pass one `structure Config` with named fields at startup—no global
   settings or environment lookups inside logic.
 - **Bound everything.** Every queue, map, retry, and batch carries a maximum in its type or
@@ -185,7 +186,7 @@ Lint is text-based (checks requiring the elaborator—`no-io-in-step`, `bounded`
 - **Outbound requests have an id and a deadline.** Any retryable request is idempotent or its spec
   defines repeat semantics.
 - **One transaction, one atomic transition.** Multi-row or multi-table updates run in one
-  `SERIALIZABLE` `Db.Txn`, never split across requests or shared mutable memory.
+  `SERIALIZABLE` `DbM` transaction (`TxnME`), never split across requests or shared mutable memory.
 - **Batch at the edges.** Adapters batch wire IO, pool queries, and worker rounds while pure
   handlers and steps process one request or event at a time.
 - **Back-pressure with bounded gates and queues.** Each core's gate (`maxPending`), offload queue
@@ -194,13 +195,13 @@ Lint is text-based (checks requiring the elaborator—`no-io-in-step`, `bounded`
 - **An adapter decides nothing in IO.** Split every adapter into a pure function or machine that
   decides, a model of the outside (`Outside`), and an IO shell that only performs.
 - **Process memory is a cache.** Anything that must outlive a restart or be shared across
-  instances lives in the database (`docs/DEPLOY.md`), updated in one pure `Handler` transaction,
+  instances lives in the database (`docs/DEPLOY.md`), updated in one pure `DbM` transaction,
   with external effects written to an outbox row in the same transaction. Applications refuse to
-  start if database tables differ from their declared schema (`Postgres.Typed.prepare`).
+  start if database tables differ from their declared schema (`Postgres.Database.prepareSchema`).
 
 ## Code & Style
 
-### Inside `Handler`, `Router`, `step`, and their helpers
+### Inside `DbM`, `EffectRouter`, `step`, and their helpers
 
 - Express pre/postconditions via types (subtypes, `Fin`), a theorem beside the function, or a spec
   invariant; use `assert!` only at untrusted adapter boundaries.
@@ -217,7 +218,8 @@ Lint is text-based (checks requiring the elaborator—`no-io-in-step`, `bounded`
 
 - Library files use the module system: `module`, `public import`, then `@[expose] public section`.
   Mark definitions that reference private helpers `@[no_expose]`.
-- Define concrete systems with `abbrev` so typeclass resolution sees their `State`.
+- Define concrete schemas and handlers with `lanes_data schema` / `abbrev` so typeclass resolution
+  sees their underlying `TableMap` fields.
 - Template syntax is scoped (`open scoped Lanes.Html`): `<tag>` has no space after `<`, while
   `a < b` is comparison. Keep views and `main` on `import Lanes` so external syntax (e.g., Mathlib
   tokens) cannot collide with HTML tags.
@@ -227,9 +229,6 @@ Lint is text-based (checks requiring the elaborator—`no-io-in-step`, `bounded`
   moves to the task system. Keep hot state on one thread in an `IO.Ref` accessed via `modifyGet`.
 - Destructure pairs by pattern (`let (a, b) := f x`) when updating large state in the first
   component; projections (`.1`, `.2`) keep the pair and old state alive.
-- Abstract signature instances (e.g., `[σ.Inspect] : (joinSig σ τ).Inspect`) will not fire for a
-  concrete `abbrev` signature that unfolds during search; provide a named definition and a
-  one-line concrete instance (`instance : (joinSig a b).Inspect := .join`).
 
 ### Comments
 
@@ -311,16 +310,16 @@ lanes_data inductive Id (F : Type) where
   clause.
 - **Vacuity check every invariant.** Pair every `always` property with a `sometimes` witness
   showing the guarded state is reachable.
-- **Keep abstractions boring.** Use a short total projection or relation for refinement maps; keep
-  history in ghosts with an erasure theorem (`System.Invariant.of_ghost`).
+- **Keep abstractions boring.** Use a short total projection or relation for refinement maps
+  (`Model.Refines.of_map`), and keep history in ghosts when needed.
 - **List all trusted code openly.** Every `axiom`, `extern`, `implemented_by`, `unsafe`, and IO
   file has an entry in `TRUSTED.md` stating where, why, and how it is tested. Lint rejects
   unlisted trusted code, and axiom gates (`LanesTests/Axioms/`) fail if a `sorry` or non-standard axiom
   reaches a headline theorem.
 - **Specify limits and faults.** State behaviour on full queues, timeouts, crashes, and
   partitions, even if only "answers `unavailable`".
-- **Design liveness in.** State the fairness assumption (`System.Run.Fair`) and measure before
-  writing code.
+- **Design liveness in.** State the fairness assumption (`Model.FairRun` / `Model.LeadsTo` or
+  `Check.live` `Lasso` obligations) and measure before writing code.
 - **Everything is proved.** Every definition Lanes ships and every example in `examples/` is
   proved against a spec, or listed in `TRUSTED.md`. Passing a model check finds bugs; a theorem is
   the evidence.
@@ -346,9 +345,9 @@ Check every proved change against the four places bugs hide beside passing proof
 
 ### Proof tactics and conventions
 
-- **Counterexample search first:** Declare `Find.Problem.of` (handlers) or
-  `Lanes/Testing/FindMigration.lean` (migrations) as `Find.Search` via `toSearch` in the app's
-  `Check.lean` (`Tests/Main.lean`). `lake test` runs them, or run them directly via
+- **Counterexample search first:** Declare `Find.Typed.Problem` (`Lanes/Testing/FindDb.lean`) or
+  `Find.Migration.Problem` (`Lanes/Testing/FindMigration.lean`) as `Find.Search` via `toSearch` in
+  the app's `Tests/Main.lean`. `lake test` runs them, or run them directly via
   `find [name…] [--rows N] [--work N] [--json]` (`lake exe check find`,
   `lake exe rookeryCheck find`; `Find.command`). A counterexample shows the invariant is not
   inductive; a pass covers only the tried bounds (`docs/CLAIMS.md` lists limits) and is not a

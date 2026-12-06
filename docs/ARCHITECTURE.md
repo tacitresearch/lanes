@@ -6,13 +6,14 @@ claims and its limits are in `docs/CLAIMS.md`, the rules in `AGENTS.md`, and wha
 
 ## The model, and how a request goes through it
 
-All logic is pure functions. Application state transitions are pure `SERIALIZABLE` transactions
-(`Db.Txn` / `Db.Query`) over typed tables; protocol and worker state machines are pure step
-functions (`SysState.step`) explored by the model checker and proved in Lean. IO happens only in
-small shells, each of which performs what a pure function decides.
+All logic is pure functions. Application state transitions are pure `SERIALIZABLE` `DbM`
+transactions (`TxnME` / `QueryME`) over typed `lanes_data schema` tables (`TableMap`); protocol and
+worker state machines are pure step functions (`Model.Process.step`, `Lanes/Model/`) explored by
+the model checker and proved in Lean. IO happens only in small shells, each of which performs what
+a pure function decides.
 
-A step or transaction decides and never acts. A transaction takes a context and a request and
-produces typed database operations; a protocol step takes state and an input and produces the next
+A step or transaction decides and never acts. A `DbM` transaction produces typed `TableRef`
+operations (compiled to `SqlOp`); a protocol step takes state and an input and produces the next
 state and effects as data. Waiting is two steps joined by a message or a database row, so a step
 sees no interference while it runs.
 
@@ -36,36 +37,35 @@ An application is a stateless process that keeps nothing it cannot lose.
   or SQLite through the typed store, S3 for objects, Redis, and payment/email services via outbox
   jobs.
 
-A request to a web application takes this path on loops, as in what `lanes new` writes
-(`examples/counter`) and `examples/rookery`, with its per-route `EdgeRoute`s and its live stream,
-on PostgreSQL. Where the store's driver does not serve it on a loop, its calls run on the loops'
-offload threads, as the last paragraph here says:
+A request to a web application takes this path on per-core loops (`Http.App.serveEffect`), as in
+what `lanes new` writes (`examples/counter`) and `examples/rookery` (with its mounted browser and
+API `SubRouter`s, off-core Argon2id extension effect, and live timeline), on PostgreSQL:
 
 1. The server reads it (`Http.Conn`), on the loop of the core its connection was given to
    (`Http.Cores.serveDispatch`). One thread accepts, and gives each connection to the core that
    holds the fewest (`Http.Acceptor`).
-2. The router parses the request into a typed value, enforces body size, CORS, authentication, and
-   CSRF rules (`Http.Router.decide`), and keeps raw credentials out of the store (routes needing
-   off-loop IO, such as password hashing or OAuth exchanges, run as per-route `Http.EdgeRoute`s
-   before a transaction; lower-level servers may also strip headers via `Cores.Dispatch.prepare`).
+2. The router parses the request into a typed value, enforces body size, CORS, authentication,
+   role authorization, and CSRF rules (`Effect.EffectRouter.decide`), and produces a pure
+   `Effect.RouteEff` computation (pure routes finish inline on the core; crypto, outbound HTTP, or
+   app extensions offload via `Cores.Place.offloadCancellable`).
 3. The gate admits it, or answers `503` (`Gate.Pending.admit`).
-4. The core starts the store's call for it, under the request's id, recording its response
-   renderer in the core's pending table.
-5. The store makes the call's context: the time, a seed, and as many fresh ids as the handler
-   declares, taken from a block of a sequence (`Handler.Ctx`, `Ids.Supply`).
-6. The store runs the application's handler on PostgreSQL at `SERIALIZABLE`, on a connection
-   of that core (`Postgres.Typed.Driver.backend`, each attempt a `Postgres.Stage`). The handler is
-   a pure function from the context and the request to one transaction (`Handler`, `Txn`). A
-   request that only reads is a query (`Query`), whose type has no write, and the store runs the
-   requests its `queries` names read only.
-7. The core renders the store's `Db.Result` through the route's handler and hands the response to
-   the gate (`Gate.Pending.receive`). A call that failed did nothing, and one whose result is
-   unknown may have committed: the router distinguishes the two (`503` vs `504` by default). If
-   the request's deadline passed first, the gate has answered `504` (`Gate.Pending.expire`), and
-   it drops the store's answer.
+4. The core starts the store's call for it on the core's `Cores.EffectDriver`, under the request's
+   id, recording its continuation in the core's pending table.
+5. The store passes the call's `Moment` (wall clock and seed) and draws fresh row ids lazily via
+   `DbM.freshId` from sequence blocks (memoized per retry in `Lanes/Db/CallFlow.lean`).
+6. The store runs the `DbM` computation on PostgreSQL at `SERIALIZABLE` (or `SERIALIZABLE READ ONLY`
+   for `QueryME`), on a non-blocking `Engine.Wire` connection of that core
+   (`Postgres.Database.effectBackend`, each attempt a `Postgres.DbStage`, compiling `DbM.both` to
+   1-RTT pipelined batches). Read-only queries (`QueryME`) carry no write constructors by type;
+   standalone read-only SQL (`RawQuery`, `Lanes/Db/RawSql.lean`) stays strictly outside `DbM`.
+7. The core hands the store's `Db.Outcome` (`.ok`, `.aborted`, `.failed`, or `.unknown`) back to
+   the `RouteEff` continuation and hands the rendered response to the gate (`Gate.Pending.receive`).
+   A call that `.failed` or `.aborted` did nothing, and one whose outcome is `.unknown` may have
+   committed: routes distinguish the two (`503` vs `504` by default). If the request's deadline
+   passed first, the gate has answered `504` (`Gate.Pending.expire`), and drops the late answer.
 
-The store tries a transaction again on a conflict, at the same context. The transaction is all
-the request does, so trying it again repeats nothing.
+The store tries a transaction again on a conflict, at the same `Moment` and memoized ids. The
+transaction is all the request does, so trying it again repeats nothing.
 
 The gate's ordered-set implementation (`Gate.Pending`) is proved equivalent to the bounded list
 reference (`Lanes/Web/Http/GateSound.lean`), and `EffectRouter.decide` policy enforcement (auth, CSRF,
@@ -154,12 +154,16 @@ Several instances share only the database.
 - Whatever instances must agree on lives in the database, so an instance can be replaced, scaled
   or restarted at any moment.
 - Each instance runs the migrations not yet run at its start, and refuses to start on tables
-  other than the declared ones (`Postgres.Typed.prepare`). `docs/DEPLOY.md` says how to deploy.
+  other than the declared ones (`Postgres.Database.prepareSchema`). `docs/DEPLOY.md` says how to
+  deploy.
 
 ## The map
 
 Each item is an area of `docs/CLAIMS.md`, in its order: what the piece is, where it lives, and
-the axiom gate that lists its theorems.
+the axiom gate that lists its theorems. The codebase is organized into 10 Lake libraries matching
+its directory layers (`Directory == Library == Layer`, `LanesCli/Layers.lean`): production
+`LanesLib`, `LanesDb`, `LanesWeb`, and `Lanes`; verification & testing `LanesModel`, `LanesCheck`,
+`LanesProofs`, and `LanesTesting`; and opt-in services `LanesServices` and `LanesSqlite`.
 
 - **Specification model and semantics**: pure transition processes (`Process`), specs (`Spec`),
   refinement (`Refines`), weak-fairness liveness (`LeadsTo`), and `Outside` composition for
@@ -194,11 +198,12 @@ the axiom gate that lists its theorems.
   `Lanes/Web/Http/{SigV4,SigV4Sound}.lean`, `Lanes/Outside/ObjectStore.lean`. Gates:
   `LanesTests/Axioms/Services.lean`, `LanesTests/Axioms/Web.lean`.
 - **SQLite**: SQLite 3.52.0, vendored and bound, and the typed store's SQL for it with what
-  an attempt sends after each answer. A library of its own, linked only by a program that
-  imports it. `Lanes/Services/Sqlite/`, `native/sqlite.c`, `native/sqlite/`. Gate:
+  an attempt sends after each answer. A library of its own (`LanesSqlite`), linked only by a
+  program that imports it. `Lanes/Services/Sqlite/`, `native/sqlite.c`, `native/sqlite/`. Gate:
   `LanesTests/Axioms/Services.lean`.
 - **PostgreSQL**: the frontend/backend protocol 3.0 in Lean, a connection as
-  a pure step, a pool, and the deadline of a connection's request.
+  a pure step, a pool, and the deadline of a connection's request, backed by one unified
+  `Loop` engine (`Lanes/Services/Postgres/IO/Engine.lean`).
   `Lanes/Services/Postgres/`, `Lanes/Lib/Pool.lean`, `Lanes/Lib/Net/Deadline.lean`.
   Gates: `LanesTests/Axioms/Services.lean`, `LanesTests/Axioms/Lib.lean`.
 - **The typed store**: durable state in PostgreSQL, SQLite, or memory through `lanes_data schema`
@@ -249,7 +254,8 @@ the order to read them in).
 - **Payments**: a shop that charges each order at most once at Stripe, from an outbox, and is
   proved against the payment model. `examples/payments`. Gate:
   `examples/payments/Proofs/Axioms.lean`.
-- **Chat**: a chat room on a live route over a sequenced table. `examples/chat`. Gate:
+- **Chat**: a live-updating chat room with immediate read-your-writes `DbM` transactions, keyset
+  pagination, and stateless `/_lanes/live` SSE updates. `examples/chat`. Gate:
   `examples/chat/Proofs/Axioms.lean`.
 - **rookery**: a small social network for bots, kept in PostgreSQL, each request one pure
   transaction. `examples/rookery`. Gate: `examples/rookery/Proofs/Axioms.lean`.

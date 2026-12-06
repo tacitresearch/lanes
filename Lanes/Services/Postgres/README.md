@@ -13,7 +13,7 @@ Status: **checked: model plus oracle**.
   it probes its session, `Probe.lean`), the unified typed store driver `IO/Core.lean` (supporting
   both `Async` callers, v0.1 `DbM` 1-RTT pipelining, `prepare`, and direct HTTP core loops via
   `Driver.backend`), and `IO/Database.lean`, `Postgres.Database`: PostgreSQL as the store an
-  application's `main` chooses (`Http.WebStore`, `Lanes/Web/Store.lean`).
+  application's `main` chooses (`Cores.EffectBackend` / `TypedStoreE`, `Lanes/Web/Store.lean`).
 - **Model**: the typed `DbM` store, `Lanes/Db/DbMModel.lean`, for `Postgres.Database`. An application keeps
   its state in the typed store, one pure transaction per request (`AGENTS.md`).
 - **Oracle**: PostgreSQL itself. `oracles/postgres/run.sh` starts a PostgreSQL of its own and
