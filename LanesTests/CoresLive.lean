@@ -680,51 +680,50 @@ def scalingReuseAndLogRing : IO (List (String × Bool)) := do
     ("cores: /metrics renders off the core loop and LogRing drains access logs bounded by ServerConfig.logRing_max",
       metricsOk && logsOk) ]
 
-/-- `App.effectRouterEx` serves pure, `.query`, `.hashPassword`/`.verifyPassword`, custom `Ext`,
+/-- `App.effectRouter` serves pure, `.query`, `.hashPassword`/`.verifyPassword`, custom `Ext`,
 chunked `.stream`, pull-based `O(1)`-RAM `.streamPull`, and stateful `.ws` routes (with typed
-state `S` and `onDisconnect`), recording real `Ops` access logs and metrics for HTTP, streams, and
-WebSockets. -/
+state `S` and `onDisconnect`), applying CORS/security headers uniformly and recording real `Ops`
+access logs and metrics for HTTP, streams, and WebSockets. -/
 def effectRouterLive : IO (List (String × Bool)) := do
   let logged ← IO.mkRef (#[] : Array String)
   let disconnected ← IO.mkRef (none : Option String)
-  let sub : Effect.SubRouterEx (fun α => Unit → α) (fun α => Unit → α) (fun α => IO α) Unit := {
+  let sub : Effect.SubRouter (fun α => Unit → α) (fun α => Unit → α) Unit (fun α => IO α) := {
     prefixSegs := []
     auth := { origin := some "https://eff.example" }
+    cors := some { origins := .allowList ["https://eff.example"] }
     endpoints := [
-      Effect.EndpointEx.eff "ping" (.get (.seg "ping")) { csrf := false, securityHeaders := false }
+      Effect.Endpoint.eff "ping" (.get (.seg "ping")) { csrf := false, securityHeaders := false }
         fun () () _ => .pure (.text "pong\n"),
-      Effect.EndpointEx.eff "item" (.get (.seg "item")) { csrf := false, securityHeaders := false }
+      Effect.Endpoint.eff "item" (.get (.seg "item")) { csrf := false, securityHeaders := false }
         fun () () _ => do
-          let r ← Effect.RouteEffEx.runQuery (fun () => "from-query")
-          match r with
-          | .ok s => return .text (s ++ "\n")
-          | .error e => return .text e 500,
-      Effect.EndpointEx.eff "ext" (.get (.seg "ext")) { csrf := false, securityHeaders := false }
+          let r ← Effect.RouteEff.runQuery (fun () => "from-query")
+          return r.toResponse (fun s => .text (s ++ "\n")) (fun e => .text e 400),
+      Effect.Endpoint.eff "ext" (.get (.seg "ext")) { csrf := false, securityHeaders := false }
         fun () () _ => do
-          let v ← Effect.RouteEffEx.runExt (pure "from-ext\n")
+          let v ← Effect.RouteEff.runExt (pure "from-ext\n")
           return .text v,
-      Effect.EndpointEx.eff "pw" (.post (.seg "pw")) { csrf := false, securityHeaders := false }
+      Effect.Endpoint.eff "pw" (.post (.seg "pw")) { csrf := false, securityHeaders := false }
         fun () () _ => do
-          let h ← Effect.RouteEffEx.hashPw "secret"
-          let ok ← Effect.RouteEffEx.verifyPw "secret" h
-          let bad ← Effect.RouteEffEx.verifyPw "wrong" h
+          let h ← Effect.RouteEff.hashPw "secret"
+          let ok ← Effect.RouteEff.verifyPw "secret" h
+          let bad ← Effect.RouteEff.verifyPw "wrong" h
           return .text (if ok && !bad then "pw-ok\n" else "pw-bad\n"),
-      Effect.EndpointEx.eff "stream" (.get (.seg "stream")) { csrf := false, securityHeaders := false }
+      Effect.Endpoint.eff "stream" (.get (.seg "stream")) { csrf := false, securityHeaders := true }
         fun () () _ =>
-          Effect.RouteEffEx.streamResp 200 [("content-type", "text/plain")]
+          Effect.RouteEff.streamResp 200 [("content-type", "text/html; charset=utf-8")]
             ["part1-".toUTF8, "part2".toUTF8],
-      Effect.EndpointEx.eff "pull" (.get (.seg "pull")) { csrf := false, securityHeaders := false }
+      Effect.Endpoint.eff "pull" (.get (.seg "pull")) { csrf := false, securityHeaders := true }
         fun () () _ =>
-          Effect.RouteEffEx.streamPullResp 200 [("content-type", "text/plain")] {
+          Effect.RouteEff.streamPullResp 200 [("content-type", "text/html; charset=utf-8")] {
             State := Nat
             init := 0
             step := fun n =>
               if n < 3 then
                 .ext (pure s!"c{n}-") fun s => .yield s.toUTF8 (n + 1)
               else .done },
-      Effect.EndpointEx.eff "ws" (.get (.seg "ws")) { csrf := false, securityHeaders := false }
+      Effect.Endpoint.eff "ws" (.get (.seg "ws")) { csrf := false, securityHeaders := false }
         fun () () _ =>
-          Effect.RouteEffEx.wsUpgrade (S := String × Nat) {
+          Effect.RouteEff.wsUpgrade (S := String × Nat) {
             origin := .allowAny
             onConnect := fun () => some ("user-1", 0)
             onMessage := fun (tag, n) msg =>
@@ -736,9 +735,9 @@ def effectRouterLive : IO (List (String × Bool)) := do
               [.query 1 (fun () => s!"{tag}:{n}") fun _ => []] }
     ]
   }
-  let effRouter : Effect.EffectRouterEx (fun α => Unit → α) (fun α => Unit → α) (fun α => IO α) :=
+  let effRouter : Effect.EffectRouter (fun α => Unit → α) (fun α => Unit → α) (fun α => IO α) :=
     { endpoints := sub.mount }
-  let exec : EffectExecutorEx (fun α => Unit → α) (fun α => Unit → α) (fun α => IO α) := {
+  let exec : EffectExecutor (fun α => Unit → α) (fun α => Unit → α) (fun α => IO α) := {
     runQuery := fun _ q => do
       let res := q ()
       return .ok res
@@ -746,19 +745,19 @@ def effectRouterLive : IO (List (String × Bool)) := do
     runExt := fun op => op
     password := { cost := { ops := 1, mem_kib := 64 } } }
   -- Also verify onDisconnect fires cleanly using a hub topic publish.
-  let discSub : Effect.SubRouterEx (fun α => Unit → α) (fun α => Unit → α) (fun α => IO α) Unit := {
+  let discSub : Effect.SubRouter (fun α => Unit → α) (fun α => Unit → α) Unit (fun α => IO α) := {
     prefixSegs := ["disc"]
     endpoints := [
-      Effect.EndpointEx.eff "ws-disc" (.get (.seg "ws")) { csrf := false, securityHeaders := false }
+      Effect.Endpoint.eff "ws-disc" (.get (.seg "ws")) { csrf := false, securityHeaders := false }
         fun () () _ =>
-          Effect.RouteEffEx.wsUpgrade (S := Nat) {
+          Effect.RouteEff.wsUpgrade (S := Nat) {
             origin := .allowAny
             onConnect := fun () => some 7
             onMessage := fun n _ => (n + 1, [.send (.text s!"count={n + 1}")])
             onDisconnect := fun n => [.publish "disc-topic" (.text s!"final={n}")] }
     ]
   }
-  let fullRouter : Effect.EffectRouterEx (fun α => Unit → α) (fun α => Unit → α) (fun α => IO α) :=
+  let fullRouter : Effect.EffectRouter (fun α => Unit → α) (fun α => Unit → α) (fun α => IO α) :=
     { endpoints := effRouter.endpoints ++ discSub.mount }
   let discBridge : Hub.Bridge := {
     publish := fun topic m => do
@@ -769,7 +768,7 @@ def effectRouterLive : IO (List (String × Bool)) := do
       return true
     listen := fun _ _ => return pure () }
   let hub ← Hub.new {} (some discBridge)
-  let server ← Http.serve (.effectRouterEx fullRouter { exec with hub := some hub }) {
+  let server ← Http.serve (.effectRouter fullRouter { exec with hub := some hub }) {
     port := 0, cores := 1
     ops := { metricsPath := some "/metrics"
              accessLog := .call fun line => logged.modify (·.push line) } }
@@ -779,8 +778,8 @@ def effectRouterLive : IO (List (String × Bool)) := do
     let rItem ← get port "item"
     let rExt ← get port "ext"
     let rPw ← Client.fetch port { method := .post, path := ["pw"] }
-    let rStream ← get port "stream"
-    let rPull ← get port "pull"
+    let rStream ← Client.fetch port { method := .get, path := ["stream"], headers := [("origin", "https://eff.example")] }
+    let rPull ← Client.fetch port { method := .get, path := ["pull"], headers := [("origin", "https://eff.example")] }
     -- Exercise stateful WS endpoint: send 2 masked text frames and decode server frames.
     let sock ← (connect port).block
     let hs :=
@@ -859,8 +858,95 @@ def effectRouterLive : IO (List (String × Bool)) := do
           && rStream.status == 200 && String.fromUTF8? rStream.body == some "part1-part2"
           && rPull.status == 200 && String.fromUTF8? rPull.body == some "c0-c1-c2-"
           && ws101 && wsEcho && discVal == some "final=8"),
+      ("effectRouter: production .stream and .streamPull apply CORS and security headers matching Loopback",
+        rStream.header? "access-control-allow-origin" == some "https://eff.example"
+          && (rStream.header? "x-content-type-options").isSome
+          && rPull.header? "access-control-allow-origin" == some "https://eff.example"
+          && (rPull.header? "x-content-type-options").isSome),
       ("effectRouter: Ops.front records access logs and metrics for HTTP, streams, and WebSockets",
         hasWsLog && hasStreamLog && (mBody.splitOn "lanes_http_requests_total").length > 1) ]
+
+/-- Live regressions for Track F2:
+1. `Request.peerAddr` is populated on real TCP (`127.0.0.1`) and IP `RateLimit` fires on `.pure`
+   routes mounted under a `SubRouter`.
+2. `lanes_loop_close(0)` never closes stdin.
+3. On-loop `App.serveEffect` with `Memory.Database.effectBackendTxnM` runs DB `.query` and `.txn`
+   routes directly on the core loop with `offload_max := 0` (zero offload threads). -/
+def f2LiveRegressions : IO (List (String × Bool)) := do
+  -- 1. lanes_loop_close(0) guard: calling Loop.close 0 must be a no-op (not close stdin).
+  Loop.close 0
+  let stdinAlive ← do
+    let l ← Loop.new
+    let ok := l != 0 && l != Loop.failed
+    if l != Loop.failed then Loop.close l
+    pure ok
+  -- 2. Request.peerAddr populated on real TCP + SubRouter.rateLimit enforced on .pure routes
+  let rlSub : Effect.SubRouter (Db.QueryM Db.Schema) (Db.TxnM Db.Schema) Unit := {
+    prefixSegs := ["rl"]
+    rateLimit := some {
+      config := { bucket := { count := 2, period_ms := 60000, burst := 2 }, maxKeys := 16, sweep_ms := 60000 }
+      keyOf := fun info _ => info.clientIp.map Ip.print }
+    endpoints := [
+      Effect.Endpoint.eff "peer" (.get (.seg "peer")) { csrf := false, securityHeaders := false }
+        fun () () ctx =>
+          .pure (.text (ctx.request.peerAddr.map Ip.print |>.getD "none"))
+    ]
+  }
+  -- 3. On-loop Memory.Database.effectBackendTxnM with offload_max := 0
+  let kvTbl : Db.TableOf (Int64 × String) := {
+    table := { name := "f2_kv", key := 1
+               columns := [{ name := "id", ty := .int }, { name := "val", ty := .text }] }
+    toRow := fun (k, v) => [.int k, .text v]
+    ofRow := fun | [.int k, .text v] => some (k, v) | _ => none
+    ofRow_toRow := fun _ => rfl }
+  let mem ← Db.Memory.Database.new (begin := some ⟨0, by decide⟩)
+  discard <| mem.declareSchema [kvTbl.table]
+  let putKv (k : Int64) (v : String) : Db.TxnM Db.Schema Bool :=
+    Db.DbM.write rfl {
+      sql := .upsert kvTbl.table (kvTbl.toRow (k, v))
+      decode := fun | .bool b => .ok b | _ => .error "expected bool"
+      eval := fun s => (true, s) } .pure
+  let getKv (k : Int64) : Db.QueryM Db.Schema (Option (Int64 × String)) :=
+    Db.DbM.read {
+      sql := .get kvTbl.table [.int k]
+      decode := fun
+        | .row (some r) => .ok (kvTbl.ofRow r)
+        | .row none => .ok none
+        | _ => .error "expected row"
+      eval := fun _ => none } .pure
+  let dbSub : Effect.SubRouter (Db.QueryM Db.Schema) (Db.TxnM Db.Schema) Unit := {
+    endpoints := [
+      Effect.Endpoint.eff "put" (.post ("kv" /> .int64)) { csrf := false, securityHeaders := false }
+        fun k () ctx => do
+          let body := ctx.request.text?.getD ""
+          let res ← Effect.RouteEff.runTxn (putKv k body)
+          return res.toResponse (fun _ => .text "stored" 201) (fun e => .text e 400),
+      Effect.Endpoint.eff "get" (.get ("kv" /> .int64)) { csrf := false, securityHeaders := false }
+        fun k () _ => do
+          let res ← Effect.RouteEff.runQuery (getKv k)
+          return res.toResponse (fun v => .text (v.map (·.2) |>.getD "missing")) (fun e => .text e 400)
+    ]
+  }
+  let router : Effect.EffectRouter (Db.QueryM Db.Schema) (Db.TxnM Db.Schema) :=
+    { endpoints := rlSub.mount ++ dbSub.mount }
+  let server ← Http.serve (App.serveEffect router (mem.effectBackendTxnM Db.Schema))
+    { port := 0, cores := 1, offload_max := 0 }
+  let port := server.port
+  stopOnThrow server do
+    let p1 ← Client.fetch port { method := .get, path := ["rl", "peer"] }
+    let p2 ← Client.fetch port { method := .get, path := ["rl", "peer"] }
+    let p3 ← Client.fetch port { method := .get, path := ["rl", "peer"] }
+    let wRes ← Client.fetch port { method := .post, path := ["kv", "7"], body := "on-loop".toUTF8 }
+    let rRes ← Client.fetch port { method := .get, path := ["kv", "7"] }
+    server.stop.block
+    return [
+      ("loop: lanes_loop_close(0) guards stdin from accidental closure", stdinAlive),
+      ("cores: Request.peerAddr is populated on real TCP and SubRouter.rateLimit triggers 429 on .pure routes",
+        p1.status == 200 && String.fromUTF8? p1.body == some "127.0.0.1"
+          && p2.status == 200
+          && p3.status == 429),
+      ("effectRouter: on-loop App.serveEffect runs DB .query/.txn with Memory.Database.effectBackendTxnM and offload_max := 0",
+        wRes.status == 201 && rRes.status == 200 && String.fromUTF8? rRes.body == some "on-loop") ]
 
 /-- `Conn.receive` compacts lazily (`pos * 2 ≥ size`), and `WebSocket.Session.fragments` chunks
 large payloads linearly without quadratic re-copying. -/
@@ -898,6 +984,6 @@ def live : IO (List (String × Bool)) :=
     ++ (← arrival) ++ (← fullPipe) ++ (← stopPiped) ++ (← unaccepted) ++ (← haltedCore)
     ++ (← expiredCleanup) ++ (← placed) ++ (← unstarted)
     ++ (← driverCancelOn504) ++ (← shutdownAndHaltOrder) ++ (← scalingReuseAndLogRing)
-    ++ (← effectRouterLive)
+    ++ (← effectRouterLive) ++ (← f2LiveRegressions)
 
 end LanesTests.CoresLive

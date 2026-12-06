@@ -389,16 +389,40 @@ def App.routerBackend {U Q A : Type} (router : Router U Q A) (backend : Cores.Ba
       let driver ← backend seat
       return behindRouter isLiveQuery router place driver pending waits none) config
 
-/-! ## First-class `EffectRouterEx` / `EffectRouter` serving path (`App.effectRouterEx` / `App.effectRouter`) -/
+/-! ## First-class unified `EffectRouter` on-loop serving engine (`App.effectRouterOnLoops` / `App.effectRouter` / `App.serveEffect`) -/
 
-/-- Runtime interpreter hooks for serving an extensible `Effect.EffectRouterEx Q Cmd Ext` on
-per-core event loops. `runExt` executes custom `Ext` effects off the core loop. -/
-structure EffectExecutorEx (Q : Type → Type) (Cmd : Type → Type) (Ext : Type → Type) where
-  runQuery : ∀ {β : Type}, Moment → Q β → IO (Except String β)
-  runLiveQuery : ∀ {β : Type}, Moment → Q β → String → IO (Except String β × Option Effect.LiveToken) :=
+universe u v
+
+/-- Runtime options for serving an `Effect.EffectRouter Q Cmd Ext E` on per-core event loops.
+DB `.query`, `.liveQuery`, and `.txn` run directly on each core's `Cores.EffectDriver` (zero
+offload hop); only `.hashPassword`, `.verifyPassword`, `.httpCall`, `.ext`, and `.ext`-bearing
+`StreamSource` pulls offload off the core thread. -/
+structure EffectOptions (Ext : Type → Type := Effect.NoExt) where
+  runExt : ∀ {β : Type}, Ext β → IO β := fun _ => throw (IO.userError "unhandled external effect")
+  password : Auth.Password := { cost := { ops := 3, mem_kib := 65536 } }
+  httpConfig : Client.Config := {}
+  hub : Option Hub := none
+  hubConfig : Hub.Config := {}
+  onStart : Hub → BaseIO Unit := fun _ => pure ()
+  wsConfig : WebSocket.Session.Config := {}
+  /-- Optional live subscription options (requires `announcements` to enable `/_lanes/live`). -/
+  live : Live.Options := {}
+  /-- Store commit announcements feeding `/_lanes/live` when `live.keys` is non-empty. -/
+  announcements : Option Db.Announcements := none
+  /-- Additional metrics families reported on `/metrics`. -/
+  metrics : BaseIO (List Metrics.Family) := pure []
+
+/-- Blocking-IO adapter hooks for serving an `Effect.EffectRouter Q Cmd Ext E` when a store does
+not provide a native on-loop `Cores.EffectBackend`. Prefer `App.effectRouterOnLoops` /
+`App.serveEffect` with a native on-loop `EffectBackend` (`Postgres.Database.effectBackend`,
+`Memory.Database.effectBackend`, `Sqlite.Database.effectBackend`) for zero-offload DB serving. -/
+structure EffectExecutor (Q : Type → Type u) (Cmd : Type → Type v)
+    (Ext : Type → Type := Effect.NoExt) (E : Type := String) : Type (max 1 u v) where
+  runQuery : ∀ {β : Type}, Moment → Q β → IO (Db.Outcome E β)
+  runLiveQuery : ∀ {β : Type}, Moment → Q β → String → IO (Db.Outcome E β × Option Effect.LiveToken) :=
     fun m q _ => do return (← runQuery m q, none)
-  runTxn : ∀ {R : Type}, Moment → Cmd R → IO (Except String R)
-  runExt : ∀ {β : Type}, Ext β → IO β
+  runTxn : ∀ {R : Type}, Moment → Cmd R → IO (Db.Outcome E R)
+  runExt : ∀ {β : Type}, Ext β → IO β := fun _ => throw (IO.userError "unhandled external effect")
   password : Auth.Password := { cost := { ops := 3, mem_kib := 65536 } }
   httpConfig : Client.Config := {}
   hub : Option Hub := none
@@ -406,32 +430,61 @@ structure EffectExecutorEx (Q : Type → Type) (Cmd : Type → Type) (Ext : Type
   onStart : Hub → BaseIO Unit := fun _ => pure ()
   wsConfig : WebSocket.Session.Config := {}
 
-/-- Zero-boilerplate runtime interpreter hooks for `Effect.EffectRouter Q Cmd` (`Ext = NoExt`,
-defaulting `runExt` to `Empty.elim`). -/
-structure EffectExecutor (Q : Type → Type) (Cmd : Type → Type) where
-  runQuery : ∀ {β : Type}, Moment → Q β → IO (Except String β)
-  runLiveQuery : ∀ {β : Type}, Moment → Q β → String → IO (Except String β × Option Effect.LiveToken) :=
-    fun m q _ => do return (← runQuery m q, none)
-  runTxn : ∀ {R : Type}, Moment → Cmd R → IO (Except String R)
-  password : Auth.Password := { cost := { ops := 3, mem_kib := 65536 } }
-  httpConfig : Client.Config := {}
-  hub : Option Hub := none
-  hubConfig : Hub.Config := {}
-  onStart : Hub → BaseIO Unit := fun _ => pure ()
-  wsConfig : WebSocket.Session.Config := {}
+/-- Adapt an off-loop `EffectExecutor` into a cancellable `Cores.EffectBackend`. -/
+def EffectExecutor.toBackend {Q : Type → Type u} {Cmd : Type → Type v}
+    {Ext : Type → Type} {E : Type} (exec : EffectExecutor Q Cmd Ext E) :
+    Cores.EffectBackend Q Cmd E where
+  State := Cores.Place × IO.Ref (Std.HashMap ReqId (BaseIO Unit))
+  openCore := fun place => do
+    let cancels ← IO.mkRef ({} : Std.HashMap ReqId (BaseIO Unit))
+    return (place, cancels)
+  driver := fun (place, cancels) => {
+    query := fun id moment q onDone => do
+      let outRef ← IO.mkRef (none : Option (Db.Outcome E _))
+      let cancelFn ← place.offloadCancellable (do
+        let r ← exec.runQuery moment q
+        outRef.set (some r)) fun told => do
+        cancels.modify (·.erase id)
+        match told with
+        | .done () =>
+          match ← outRef.get with
+          | some r => onDone r
+          | none => onDone (.failed "query produced no result")
+        | .failed => onDone (.failed "query failed")
+        | .expired => onDone (.unknown "query timed out")
+        | .stopped | .refused => onDone (.failed "server busy")
+      cancels.modify (·.insert id cancelFn)
+    txn := fun id moment c onDone => do
+      let outRef ← IO.mkRef (none : Option (Db.Outcome E _))
+      let cancelFn ← place.offloadCancellable (do
+        let r ← exec.runTxn moment c
+        outRef.set (some r)) fun told => do
+        cancels.modify (·.erase id)
+        match told with
+        | .done () =>
+          match ← outRef.get with
+          | some r => onDone r
+          | none => onDone (.failed "transaction produced no result")
+        | .failed => onDone (.failed "transaction failed")
+        | .expired => onDone (.unknown "transaction timed out")
+        | .stopped | .refused => onDone (.failed "server busy")
+      cancels.modify (·.insert id cancelFn)
+    cancel := fun id => do
+      if let some fn ← cancels.modifyGet fun m => (m[id]?, m.erase id) then fn
+    stop := do
+      let all ← cancels.modifyGet fun m => (m.toList, {})
+      for (_, fn) in all do fn
+  }
 
-def EffectExecutor.toEx {Q : Type → Type} {Cmd : Type → Type}
-    (e : EffectExecutor Q Cmd) : EffectExecutorEx Q Cmd Effect.NoExt where
-  runQuery := e.runQuery
-  runLiveQuery := e.runLiveQuery
-  runTxn := e.runTxn
-  runExt := fun op => Empty.elim op
-  password := e.password
-  httpConfig := e.httpConfig
-  hub := e.hub
-  hubConfig := e.hubConfig
-  onStart := e.onStart
-  wsConfig := e.wsConfig
+def EffectExecutor.toOptions {Q : Type → Type u} {Cmd : Type → Type v}
+    {Ext : Type → Type} {E : Type} (exec : EffectExecutor Q Cmd Ext E) : EffectOptions Ext where
+  runExt := exec.runExt
+  password := exec.password
+  httpConfig := exec.httpConfig
+  hub := exec.hub
+  hubConfig := exec.hubConfig
+  onStart := exec.onStart
+  wsConfig := exec.wsConfig
 
 private def defaultEffectHttpCall (cfg : Client.Config) (req : Effect.OutboundHttpReq) :
     IO (Except String Effect.OutboundHttpResp) := do
@@ -482,122 +535,125 @@ private partial def evalPullStepIO {Ext : Type → Type} {S : Type}
     let r ← runExt op
     evalPullStepIO runExt (k r)
 
-/-- Build a `Type 0` pull closure for a `StreamSource Ext` keeping its state at `rc = 1` by
-taking it out of the ref before stepping and restoring the updated state. -/
+private inductive StreamPullResult where
+  | chunk (bytes : ByteArray)
+  | eof
+
+private structure StreamPuller where
+  pull : BaseIO Response
+  cancel : BaseIO Unit
+
+/-- Build a non-blocking `O(1)`-RAM puller for `StreamSource Ext`: pure `.yield`/`.done` steps
+execute inline on the core loop with zero offload; `.ext` steps offload cleanly via
+`place.offloadCancellable`, return `Response.nothing` immediately so the core epoll thread never
+blocks, and wake the stream via `place.wakeStream` when the chunk arrives. -/
 private def makeStreamPuller {Ext : Type → Type}
-    (runExt : ∀ {β : Type}, Ext β → IO β) (src : Effect.StreamSource Ext) :
-    BaseIO (IO (Option ByteArray)) := do
+    (runExt : ∀ {β : Type}, Ext β → IO β) (place : Cores.Place) (headId : ReqId)
+    (src : Effect.StreamSource Ext) : BaseIO StreamPuller := do
   let stRef ← IO.mkRef (some src.init)
-  return do
+  let readyRef ← IO.mkRef (none : Option StreamPullResult)
+  let inflightRef ← IO.mkRef (none : Option (BaseIO Unit))
+  let pull : BaseIO Response := do
+    if let some res ← readyRef.modifyGet fun r => (r, none) then
+      match res with
+      | .chunk bs => return Response.part bs
+      | .eof => return Response.finished
+    if (← inflightRef.get).isSome then
+      return Response.nothing
     let cur? ← stRef.modifyGet fun s => (s, none)
     match cur? with
-    | none => return none
+    | none => return Response.finished
     | some st =>
-      match ← evalPullStepIO runExt (src.step st) with
-      | some (chunk, next) =>
+      match src.step st with
+      | .done => return Response.finished
+      | .yield chunk next =>
         stRef.set (some next)
-        return some chunk
-      | none => return none
+        return Response.part chunk
+      | step@(.ext _ _) =>
+        let resRef ← IO.mkRef (none : Option (Option (ByteArray × src.State)))
+        let cancelFn ← place.offloadCancellable (do
+          let r ← evalPullStepIO runExt step
+          resRef.set (some r)) fun told => do
+          inflightRef.set none
+          match told with
+          | .done () =>
+            match ← resRef.get with
+            | some (some (chunk, next)) =>
+              stRef.set (some next)
+              readyRef.set (some (.chunk chunk))
+            | some none | none =>
+              readyRef.set (some .eof)
+          | .failed | .expired | .stopped | .refused =>
+            readyRef.set (some .eof)
+          place.wakeStream headId
+        inflightRef.set (some cancelFn)
+        return Response.nothing
+  let cancel : BaseIO Unit := do
+    stRef.set none
+    readyRef.set none
+    if let some fn ← inflightRef.modifyGet fun c => (c, none) then fn
+  return { pull, cancel }
 
 private structure EffectWsHandlers where
   onMsg : WebSocket.Message → BaseIO Unit
   onClose : BaseIO Unit
 
-private inductive EffectStepResult where
-  | response (resp : Response)
-  | stream (status : Nat) (headers : List (String × String)) (pull : IO (Option ByteArray))
-  | wsAccepted (handlers : EffectWsHandlers) (resp : Response)
-
-private partial def execRouteEff {Q : Type → Type} {Cmd : Type → Type} {Ext : Type → Type}
-    (exec : EffectExecutorEx Q Cmd Ext)
-    (runWsActions : ReqId → List (Effect.WsAction Q Cmd) → BaseIO Unit)
-    (sockId : ReqId) (now_ms : Nat) :
-    Effect.RouteEffEx Q Cmd Ext Response → IO EffectStepResult
-  | .pure resp => return .response resp
-  | .query q k => do
-    let seed ← Random.randomNat 8
-    let r ← exec.runQuery { now_ms, seed := UInt64.ofNat seed } q
-    execRouteEff exec runWsActions sockId now_ms (k r)
-  | .liveQuery q topic k => do
-    let seed ← Random.randomNat 8
-    let (r, tok) ← exec.runLiveQuery { now_ms, seed := UInt64.ofNat seed } q topic
-    execRouteEff exec runWsActions sockId now_ms (k r tok)
-  | .txn c k => do
-    let seed ← Random.randomNat 8
-    let r ← exec.runTxn { now_ms, seed := UInt64.ofNat seed } c
-    execRouteEff exec runWsActions sockId now_ms (k r)
-  | .hashPassword pw k => do
-    let h ← hashPasswordIO exec.password pw
-    execRouteEff exec runWsActions sockId now_ms (k h)
-  | .verifyPassword pw stored k => do
-    let ok ← verifyPasswordIO exec.password pw stored
-    execRouteEff exec runWsActions sockId now_ms (k ok)
-  | .randomBytes n k => do
-    let bs ← Random.randomBytes n.toUSize
-    execRouteEff exec runWsActions sockId now_ms (k bs)
-  | .httpCall req k => do
-    let r ← defaultEffectHttpCall exec.httpConfig req
-    execRouteEff exec runWsActions sockId now_ms (k r)
-  | .stream status headers chunks _ => do
-    let pull ← makeStreamPuller exec.runExt (Effect.StreamSource.ofList chunks)
-    return .stream status headers pull
-  | .streamPull status headers src _ => do
-    let pull ← makeStreamPuller exec.runExt src
-    return .stream status headers pull
-  | .ws handler _ => do
-    let seed ← Random.randomNat 8
-    match ← exec.runQuery { now_ms, seed := UInt64.ofNat seed } handler.onConnect with
-    | .ok (some initState) =>
-      -- Take state out of `stRef` on each message so `rc = 1` enables in-place updates of `S`.
-      let stRef ← IO.mkRef (some initState)
-      let handlers : EffectWsHandlers := {
-        onMsg := fun m => do
-          let cur? ← stRef.modifyGet fun s => (s, none)
-          match cur? with
-          | none => pure ()
-          | some st =>
-            let (st', actions) := handler.onMessage st m
-            stRef.set (some st')
-            runWsActions sockId actions
-        onClose := do
-          let cur? ← stRef.modifyGet fun s => (s, none)
-          match cur? with
-          | none => pure ()
-          | some st => runWsActions sockId (handler.onDisconnect st) }
-      return .wsAccepted handlers (WebSocket.accept handler.subprotocol)
-    | .ok none => return .response (Response.text "ws rejected\n" 403)
-    | .error msg => return .response (Response.text msg 500)
-  | .ext op k => do
-    let r ← exec.runExt op
-    execRouteEff exec runWsActions sockId now_ms (k r)
-
 private def isWsUpgradeRequest (req : Request) : Bool :=
   req.method == .get && (req.header? "upgrade").any (·.toLower == "websocket")
 
-/-- Serve an extensible `Effect.EffectRouterEx Q Cmd Ext` directly on per-core event loops:
-- Pure `.pure` responses answer inline on the core loop with zero offload overhead.
-- Single-pass `parseMultipart` + top-level and sub-router `RateLimit.Table` enforced per core.
-- DB queries/txns, Argon2id password hashing/verification, CSPRNG, outbound HTTP, and custom `Ext`
-  effects run via cancellable off-core jobs (`#323`).
-- `.stream` and pull-based `.streamPull` responses stream in `O(1)` RAM via typed `onPull` pullers
-  (zero colon headers).
-- `.ws` endpoints upgrade via typed `Upgrade.Incoming`/`Upgrade.Push`, per-connection typed state
-  `S` kept at `rc = 1`, `onDisconnect` cleanup, and sharded `Http.Hub`. -/
-def App.effectRouterEx {Q : Type → Type} {Cmd : Type → Type} {Ext : Type → Type}
-    (router : Effect.EffectRouterEx Q Cmd Ext) (exec : EffectExecutorEx Q Cmd Ext) : App where
+private def mintEffectLiveToken (liveRunner : Option Live.Runner) (req : Request) (topic : String)
+    (v : Db.Version) (spans : List Db.Span) : BaseIO Effect.LiveToken := do
+  match liveRunner with
+  | none =>
+    return { topic, version := v.xmax, versionHeader := some (Live.version v) }
+  | some runner =>
+    let now_s ← match ← Clock.wallMs.toBaseIO with
+      | .ok ms => pure (ms / 1000)
+      | .error _ => pure 0
+    let session := runner.opts.sessionOf req
+    let route := Live.Runner.route req
+    let w : Live.Watch := { route, version := v, spans }
+    let tok := w.tokenWithMax runner.keys (now_s + runner.opts.token_s) session runner.opts.token_max
+    return { topic, version := v.xmax, token := tok, versionHeader := some (Live.version v) }
+
+/-- Serve a unified `Effect.EffectRouter Q Cmd Ext E` directly on per-core event loops using an
+on-loop `Cores.EffectBackend Q Cmd E`:
+- Pure `.pure` responses (without rate limits) answer inline on the core loop with zero offload.
+- DB `.query`, `.liveQuery`, `.txn`, and WS `.onConnect`/`.query`/`.txn` execute directly on the
+  core's `EffectDriver` with **zero blocking offload hop**!
+- Only `.hashPassword`, `.verifyPassword`, `.httpCall`, `.ext`, and `.ext`-bearing `StreamSource`
+  pulls offload off the core loop.
+- Gate `504` timeout invokes BOTH `driver.cancel id` (firing PostgreSQL `CancelRequest`) and any
+  in-flight offload cancellation.
+- Single-pass `EffectRouter.prepareRequest` (lowercase headers, `parseMultipart`,
+  `Form.overrideMethod`), top-level AND sub-router `RateLimit.Table` (including on `.pure` routes),
+  and terminal `.stream`/`.streamPull`/`.ws` headers match `Loopback` 100%. -/
+def App.effectRouterOnLoops {Q : Type → Type u} {Cmd : Type → Type v}
+    {Ext : Type → Type} {E : Type}
+    (router : Effect.EffectRouter Q Cmd Ext E) (backend : Cores.EffectBackend Q Cmd E)
+    (opts : EffectOptions Ext := {}) : App where
   run config := do
-    let hub ← match exec.hub with
+    let liveRunner : Option Live.Runner ←
+      match opts.live.signing, opts.announcements with
+      | some keys, some heard => pure (some (← Live.Runner.start opts.live keys heard))
+      | some _, none | none, some _ | none, none => pure none
+    let hub ← match opts.hub with
       | some h => pure h
-      | none => Hub.new exec.hubConfig
-    let streamPullers ← IO.mkRef ({} : Std.HashMap ReqId (IO (Option ByteArray)))
+      | none => Hub.new opts.hubConfig
+    let streamPullers ← IO.mkRef ({} : Std.HashMap ReqId StreamPuller)
     let prevOnPull := config.onPull
     let prevOnClose := config.onStreamClose
     let prevStreams := config.streams
+    let prevArrive := config.arrive
+    let prevArrives := config.arrives
+    let prevMetrics := config.ops.metrics
     let upgradeOpt : Option Upgrade :=
-      some ({ wants := isWsUpgradeRequest, config := exec.wsConfig : WebSocket.Server }.upgrade)
+      some ({ wants := isWsUpgradeRequest, config := opts.wsConfig : WebSocket.Server }.upgrade)
+    let hasLive := liveRunner.isSome
     let cfg : ServerConfig := { config with
       streams := some fun r =>
-        (match router.findEndpoint r with
+        (hasLive && r.method == .get && r.path == Live.streamPath)
+        || (match router.findEndpoint r with
           | some (_, .stream ..) | some (_, .streamPull ..) => true
           | some (_, .query ..) | some (_, .liveQuery ..) | some (_, .txn ..)
           | some (_, .hashPassword ..) | some (_, .verifyPassword ..) | some (_, .randomBytes ..)
@@ -605,24 +661,66 @@ def App.effectRouterEx {Q : Type → Type} {Cmd : Type → Type} {Ext : Type →
           | some (_, .pure _) | some (_, .ws ..) | none => false)
         || match prevStreams with | some f => f r | none => false
       onPull := some fun head headId index after => do
-        match (← streamPullers.get)[headId]? with
-        | some pullOne =>
-          match ← pullOne.toBaseIO with
-          | .ok (some chunk) => return some (Response.part chunk)
-          | .ok none | .error _ =>
-            streamPullers.modify (·.erase headId)
-            return some Response.finished
+        match liveRunner with
+        | some runner =>
+          match ← runner.pullTyped head headId index after with
+          | some resp => return some resp
+          | none =>
+            match (← streamPullers.get)[headId]? with
+            | some puller =>
+              let resp ← puller.pull
+              if resp == Response.finished then
+                streamPullers.modify (·.erase headId)
+              return some resp
+            | none =>
+              match prevOnPull with
+              | some f => f head headId index after
+              | none => return none
         | none =>
-          match prevOnPull with
-          | some f => f head headId index after
-          | none => return none
+          match (← streamPullers.get)[headId]? with
+          | some puller =>
+            let resp ← puller.pull
+            if resp == Response.finished then
+              streamPullers.modify (·.erase headId)
+            return some resp
+          | none =>
+            match prevOnPull with
+            | some f => f head headId index after
+            | none => return none
       onStreamClose := some fun headId => do
-        streamPullers.modify (·.erase headId)
-        if let some cb := prevOnClose then cb headId }
+        if let some runner := liveRunner then runner.disconnect headId
+        if let some puller ← streamPullers.modifyGet fun m => (m[headId]?, m.erase headId) then
+          puller.cancel
+        if let some cb := prevOnClose then cb headId
+      arrive := match liveRunner with
+        | some runner => some fun req => do
+          if Live.isSubRequest req then
+            return .error (Cors.applyOpt router.cors req (← runner.handleSub req))
+          else match prevArrive with
+            | some f => f req
+            | none => return .ok req
+        | none => prevArrive
+      arrives := match liveRunner with
+        | some _ => fun req => Live.isSubRequest req || (prevArrive.isSome && prevArrives req)
+        | none => prevArrives
+      ops := { config.ops with metrics := return (← prevMetrics) ++ (← opts.metrics) } }
     let dispatch : Cores.Dispatch (ReqId × Request) := {
-      prepare := fun req => req.parseMultipart
+      prepare := Effect.EffectRouter.prepareRequest
       decode := fun id req =>
-        if router.rateLimit.isNone then
+        if hasLive && req.method == .get && req.path == Live.streamPath then
+          .error (Response.events [])
+        else if hasLive then
+          match Live.scriptResponse? req with
+          | some resp => .error resp
+          | none =>
+            if !router.hasRateLimitFor req then
+              match router.decide req with
+              | .pure resp => .error resp
+              | .query .. | .liveQuery .. | .txn .. | .hashPassword .. | .verifyPassword ..
+              | .randomBytes .. | .httpCall .. | .stream .. | .streamPull .. | .ws .. | .ext .. =>
+                .ok (id, req)
+            else .ok (id, req)
+        else if !router.hasRateLimitFor req then
           match router.decide req with
           | .pure resp => .error resp
           | .query .. | .liveQuery .. | .txn .. | .hashPassword .. | .verifyPassword ..
@@ -630,8 +728,12 @@ def App.effectRouterEx {Q : Type → Type} {Cmd : Type → Type} {Ext : Type →
             .ok (id, req)
         else .ok (id, req)
     }
-    let running ← try
-      serveDispatch dispatch (config := cfg) (upgrade := upgradeOpt) fun wakes => do
+    let stopAll : BaseIO Unit := do
+      if let some runner := liveRunner then runner.stop
+      hub.stop
+    let startCores :=
+      serveDispatchWith dispatch (config := cfg) (upgrade := upgradeOpt) fun wakes wakeStream => do
+        if let some runner := liveRunner then runner.attachWake wakeStream
         let mailboxes ← wakes.mapM fun _ =>
           IO.mkRef (Hub.Mailboxes.empty : Hub.Mailboxes ReqId Upgrade.Push)
         let sendPush : ReqId → Upgrade.Push → BaseIO Hub.EnqueueResult := fun sockId payload => do
@@ -641,14 +743,24 @@ def App.effectRouterEx {Q : Type → Type} {Cmd : Type → Type} {Ext : Type →
           wake
           return res
         hub.attach wakes.size sendPush
-        exec.onStart hub
+        opts.onStart hub
         return fun place => do
+          let backendSt ← backend.openCore place
+          let driver := backend.driver backendSt
           let topRl ← IO.mkRef ({} : RateLimit.Table String)
           let subRls ← IO.mkRef ({} : Std.HashMap String (RateLimit.Table String))
           let wsStates ← IO.mkRef ({} : Std.HashMap ReqId EffectWsHandlers)
+          let activeReqs ← IO.mkRef ({} : Std.HashSet ReqId)
           let cancels ← IO.mkRef ({} : Std.HashMap ReqId (BaseIO Unit))
+          let wsCallSeq ← IO.mkRef ((place.index + 1) * Cores.idSpan - 1)
           let mineMb := mailboxes[place.index]?
-          let runWsActions (sockId : ReqId) (actions : List (Effect.WsAction Q Cmd)) : BaseIO Unit := do
+          let nextMoment : BaseIO Moment := do
+            let now ← place.wall_ms
+            let seed := match ← (Random.randomUInt64).toBaseIO with
+              | .ok s => s
+              | .error _ => 0
+            return { now_ms := now, seed }
+          let runWsActions (sockId : ReqId) (actions : List (Effect.WsAction Q Cmd E)) : BaseIO Unit := do
             for a in actions do
               match a with
               | .send m => discard <| hub.send sockId m
@@ -657,27 +769,167 @@ def App.effectRouterEx {Q : Type → Type} {Cmd : Type → Type} {Ext : Type →
               | .unsubscribe topic => hub.unsubscribe topic sockId
               | .publish topic m => discard <| hub.publish topic m
               | .query _ q onRes =>
-                let now ← place.wall_ms
-                let outRef ← IO.mkRef ([] : List WebSocket.Message)
-                place.offload (do
-                  let seed ← Random.randomNat 8
-                  let res ← exec.runQuery { now_ms := now, seed := UInt64.ofNat seed } q
-                  outRef.set (onRes res)) fun told => do
-                  match told with
-                  | .done () =>
-                    for m in ← outRef.get do discard <| hub.send sockId m
-                  | .failed | .expired | .stopped | .refused => pure ()
+                let callId ← wsCallSeq.modifyGet fun n => (n, n - 1)
+                let mom ← nextMoment
+                driver.query callId mom q fun res => do
+                  for m in onRes res do discard <| hub.send sockId m
               | .txn _ c onRes =>
-                let now ← place.wall_ms
-                let outRef ← IO.mkRef ([] : List WebSocket.Message)
-                place.offload (do
-                  let seed ← Random.randomNat 8
-                  let res ← exec.runTxn { now_ms := now, seed := UInt64.ofNat seed } c
-                  outRef.set (onRes res)) fun told => do
+                let callId ← wsCallSeq.modifyGet fun n => (n, n - 1)
+                let mom ← nextMoment
+                driver.txn callId mom c fun res => do
+                  for m in onRes res do discard <| hub.send sockId m
+          let rec stepEff (id : ReqId) (req : Request) :
+              Effect.RouteEff Q Cmd Ext E Response → BaseIO Unit
+            | .pure resp => do
+              activeReqs.modify (·.erase id)
+              place.answer (id, resp)
+            | .stream status headers chunks => do
+              activeReqs.modify (·.erase id)
+              let puller ← makeStreamPuller opts.runExt place id (Effect.StreamSource.ofList chunks)
+              streamPullers.modify (·.insert id puller)
+              place.answer (id, Response.stream status headers)
+            | .streamPull status headers src => do
+              activeReqs.modify (·.erase id)
+              let puller ← makeStreamPuller opts.runExt place id src
+              streamPullers.modify (·.insert id puller)
+              place.answer (id, Response.stream status headers)
+            | .randomBytes n k => do
+              if n ≤ 4096 then
+                match ← (Random.randomBytes n.toUSize).toBaseIO with
+                | .ok bs =>
+                  if (← activeReqs.get).contains id then stepEff id req (k bs)
+                | .error _ =>
+                  activeReqs.modify (·.erase id)
+                  place.answer (id, Response.text "csprng unavailable\n" 503)
+              else
+                let outRef ← IO.mkRef (none : Option ByteArray)
+                let cancelFn ← place.offloadCancellable (do
+                  let bs ← Random.randomBytes n.toUSize
+                  outRef.set (some bs)) fun told => do
+                  cancels.modify (·.erase id)
+                  if (← activeReqs.get).contains id then
+                    match told with
+                    | .done () =>
+                      match ← outRef.get with
+                      | some bs => stepEff id req (k bs)
+                      | none => activeReqs.modify (·.erase id); place.answer (id, Response.text "internal error\n" 500)
+                    | .failed => activeReqs.modify (·.erase id); place.answer (id, Response.text "internal error\n" 500)
+                    | .expired => activeReqs.modify (·.erase id); place.answer (id, timedOut)
+                    | .stopped | .refused => activeReqs.modify (·.erase id); place.answer (id, busy)
+                cancels.modify (·.insert id cancelFn)
+            | .query q k => do
+              let mom ← nextMoment
+              driver.query id mom q fun outcome => do
+                if (← activeReqs.get).contains id then stepEff id req (k outcome)
+            | .liveQuery q topic k => do
+              let mom ← nextMoment
+              match driver.watchQuery with
+              | some wq =>
+                wq id mom q fun outcome => do
+                  if (← activeReqs.get).contains id then
+                    match outcome with
+                    | .ok (a, v, spans) =>
+                      let tok ← mintEffectLiveToken liveRunner req topic v spans
+                      stepEff id req (k (.ok a) (some tok))
+                    | .aborted e => stepEff id req (k (.aborted e) none)
+                    | .failed why => stepEff id req (k (.failed why) none)
+                    | .unknown why => stepEff id req (k (.unknown why) none)
+              | none =>
+                driver.query id mom q fun outcome => do
+                  if (← activeReqs.get).contains id then stepEff id req (k outcome none)
+            | .txn c k => do
+              let mom ← nextMoment
+              driver.txn id mom c fun outcome => do
+                if (← activeReqs.get).contains id then stepEff id req (k outcome)
+            | .ws handler post => do
+              let mom ← nextMoment
+              driver.query id mom handler.onConnect fun outcome => do
+                if ← activeReqs.modifyGet fun s => (s.contains id, s.erase id) then
+                  match Effect.wsConnectOutcome post outcome with
+                  | .error resp => place.answer (id, resp)
+                  | .ok initState =>
+                    -- Take state out of `stRef` on each message so `rc = 1` enables in-place updates of `S`.
+                    let stRef ← IO.mkRef (some initState)
+                    let handlers : EffectWsHandlers := {
+                      onMsg := fun m => do
+                        let cur? ← stRef.modifyGet fun s => (s, none)
+                        match cur? with
+                        | none => pure ()
+                        | some st =>
+                          let (st', actions) := handler.onMessage st m
+                          stRef.set (some st')
+                          runWsActions id actions
+                      onClose := do
+                        let cur? ← stRef.modifyGet fun s => (s, none)
+                        match cur? with
+                        | none => pure ()
+                        | some st => runWsActions id (handler.onDisconnect st) }
+                    wsStates.modify (·.insert id handlers)
+                    place.answer (id, Effect.wsAcceptResponse handler post)
+            | .hashPassword pw k => do
+              let outRef ← IO.mkRef (none : Option String)
+              let cancelFn ← place.offloadCancellable (do
+                let h ← hashPasswordIO opts.password pw
+                outRef.set (some h)) fun told => do
+                cancels.modify (·.erase id)
+                if (← activeReqs.get).contains id then
                   match told with
                   | .done () =>
-                    for m in ← outRef.get do discard <| hub.send sockId m
-                  | .failed | .expired | .stopped | .refused => pure ()
+                    match ← outRef.get with
+                    | some h => stepEff id req (k h)
+                    | none => activeReqs.modify (·.erase id); place.answer (id, Response.text "internal error\n" 500)
+                  | .failed => activeReqs.modify (·.erase id); place.answer (id, Response.text "internal error\n" 500)
+                  | .expired => activeReqs.modify (·.erase id); place.answer (id, timedOut)
+                  | .stopped | .refused => activeReqs.modify (·.erase id); place.answer (id, busy)
+              cancels.modify (·.insert id cancelFn)
+            | .verifyPassword pw stored k => do
+              let outRef ← IO.mkRef (none : Option Bool)
+              let cancelFn ← place.offloadCancellable (do
+                let ok ← verifyPasswordIO opts.password pw stored
+                outRef.set (some ok)) fun told => do
+                cancels.modify (·.erase id)
+                if (← activeReqs.get).contains id then
+                  match told with
+                  | .done () =>
+                    match ← outRef.get with
+                    | some ok => stepEff id req (k ok)
+                    | none => activeReqs.modify (·.erase id); place.answer (id, Response.text "internal error\n" 500)
+                  | .failed => activeReqs.modify (·.erase id); place.answer (id, Response.text "internal error\n" 500)
+                  | .expired => activeReqs.modify (·.erase id); place.answer (id, timedOut)
+                  | .stopped | .refused => activeReqs.modify (·.erase id); place.answer (id, busy)
+              cancels.modify (·.insert id cancelFn)
+            | .httpCall outReq k => do
+              let outRef ← IO.mkRef (none : Option (Except String Effect.OutboundHttpResp))
+              let cancelFn ← place.offloadCancellable (do
+                let r ← defaultEffectHttpCall opts.httpConfig outReq
+                outRef.set (some r)) fun told => do
+                cancels.modify (·.erase id)
+                if (← activeReqs.get).contains id then
+                  match told with
+                  | .done () =>
+                    match ← outRef.get with
+                    | some r => stepEff id req (k r)
+                    | none => activeReqs.modify (·.erase id); place.answer (id, Response.text "internal error\n" 500)
+                  | .failed => activeReqs.modify (·.erase id); place.answer (id, Response.text "internal error\n" 500)
+                  | .expired => activeReqs.modify (·.erase id); place.answer (id, timedOut)
+                  | .stopped | .refused => activeReqs.modify (·.erase id); place.answer (id, busy)
+              cancels.modify (·.insert id cancelFn)
+            | .ext op k => do
+              let outRef ← IO.mkRef (none : Option _)
+              let cancelFn ← place.offloadCancellable (do
+                let r ← opts.runExt op
+                outRef.set (some r)) fun told => do
+                cancels.modify (·.erase id)
+                if (← activeReqs.get).contains id then
+                  match told with
+                  | .done () =>
+                    match ← outRef.get with
+                    | some r => stepEff id req (k r)
+                    | none => activeReqs.modify (·.erase id); place.answer (id, Response.text "internal error\n" 500)
+                  | .failed => activeReqs.modify (·.erase id); place.answer (id, Response.text "internal error\n" 500)
+                  | .expired => activeReqs.modify (·.erase id); place.answer (id, timedOut)
+                  | .stopped | .refused => activeReqs.modify (·.erase id); place.answer (id, busy)
+              cancels.modify (·.insert id cancelFn)
           return {
             forward := fun (id, req) => do
               if let some rl := router.rateLimit then
@@ -696,44 +948,9 @@ def App.effectRouterEx {Q : Type → Type} {Cmd : Type → Type} {Ext : Type →
                     place.answer (id, Cors.applyOpt router.cors req resp)
                     return true
               let eff := router.decide req
-              match eff with
-              | .pure resp =>
-                place.answer (id, resp)
-                return true
-              | .stream status headers chunks _ =>
-                let pull ← makeStreamPuller exec.runExt (Effect.StreamSource.ofList chunks)
-                streamPullers.modify (·.insert id pull)
-                place.answer (id, Response.stream status headers)
-                return true
-              | .streamPull status headers src _ =>
-                let pull ← makeStreamPuller exec.runExt src
-                streamPullers.modify (·.insert id pull)
-                place.answer (id, Response.stream status headers)
-                return true
-              | .query .. | .liveQuery .. | .txn .. | .hashPassword .. | .verifyPassword ..
-              | .randomBytes .. | .httpCall .. | .ws .. | .ext .. =>
-                let now ← place.wall_ms
-                let resRef ← IO.mkRef (none : Option EffectStepResult)
-                let cancelFn ← place.offloadCancellable (do
-                  let r ← execRouteEff exec runWsActions id now eff
-                  resRef.set (some r)) fun told => do
-                  cancels.modify (·.erase id)
-                  match told with
-                  | .done () =>
-                    match ← resRef.get with
-                    | some (.response resp) => place.answer (id, resp)
-                    | some (.stream status headers pull) =>
-                      streamPullers.modify (·.insert id pull)
-                      place.answer (id, Response.stream status headers)
-                    | some (.wsAccepted handlers resp) =>
-                      wsStates.modify (·.insert id handlers)
-                      place.answer (id, resp)
-                    | none => place.answer (id, Response.text "internal error\n" 500)
-                  | .failed => place.answer (id, Response.text "internal error\n" 500)
-                  | .expired => place.answer (id, timedOut)
-                  | .stopped | .refused => place.answer (id, busy)
-                cancels.modify (·.insert id cancelFn)
-                return true
+              activeReqs.modify (·.insert id)
+              stepEff id req eff
+              return true
             onUpgrade := fun sockId msg reply => do
               match msg with
               | .text s =>
@@ -754,7 +971,7 @@ def App.effectRouterEx {Q : Type → Type} {Cmd : Type → Type} {Ext : Type →
                 hub.leave sockId
                 if let some mb := mineMb then mb.modify (·.remove sockId)
                 reply .taken
-            ready := fun _ _ => pure ()
+            ready := driver.ready
             turn := do
               if let some mb := mineMb then
                 let (batches, overflowed) ← mb.modifyGet fun m =>
@@ -766,28 +983,36 @@ def App.effectRouterEx {Q : Type → Type} {Cmd : Type → Type} {Ext : Type →
                 for sockId in overflowed do
                   place.lost sockId
               return false
-            tick := pure ()
-            wakeAt := pure none
+            tick := driver.tick
+            wakeAt := driver.wakeAt
             stop := do
+              activeReqs.set {}
               let all ← cancels.modifyGet fun m => (m.toList, {})
               for (_, fn) in all do fn
               wsStates.set {}
+              driver.stop
             cancel := fun id => do
+              activeReqs.modify (·.erase id)
+              driver.cancel id
               if let some fn ← cancels.modifyGet fun m => (m[id]?, m.erase id) then fn
           }
+    try return (← startCores).alsoStop stopAll
     catch e =>
-      hub.stop
+      stopAll
       throw e
-    return running.alsoStop hub.stop
 
-/-- Serve a standard `Effect.EffectRouter Q Cmd` (`Ext = NoExt`) on per-core event loops. -/
-def App.effectRouter {Q : Type → Type} {Cmd : Type → Type}
-    (router : Effect.EffectRouter Q Cmd) (exec : EffectExecutor Q Cmd) : App :=
-  App.effectRouterEx router exec.toEx
+/-- Serve an `Effect.EffectRouter Q Cmd Ext E` using a blocking-IO `EffectExecutor` (offloading DB
+steps through the cancellable offload pool). For zero-offload per-core DB serving, prefer
+`App.effectRouterOnLoops` / `App.serveEffect`. -/
+def App.effectRouter {Q : Type → Type u} {Cmd : Type → Type v}
+    {Ext : Type → Type} {E : Type}
+    (router : Effect.EffectRouter Q Cmd Ext E) (exec : EffectExecutor Q Cmd Ext E) : App :=
+  App.effectRouterOnLoops router exec.toBackend exec.toOptions
 
-/-- Alias for `App.effectRouter`. -/
-abbrev App.serveEffect {Q : Type → Type} {Cmd : Type → Type} :=
-  @App.effectRouter Q Cmd
+/-- Primary v0.1 alias for serving an `Effect.EffectRouter` directly on per-core event loops. -/
+abbrev App.serveEffect {Q : Type → Type u} {Cmd : Type → Type v}
+    {Ext : Type → Type} {E : Type} :=
+  @App.effectRouterOnLoops Q Cmd Ext E
 
 end Lanes.Http
 

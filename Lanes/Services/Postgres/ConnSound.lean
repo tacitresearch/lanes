@@ -609,12 +609,13 @@ theorem statement_ends (s : Statement) (u : Use) :
     · simp at hm
   all_goals subst h; rfl
 
-theorem messagesBatch_ends (iso : Option Isolation) (stmts : List Statement) (names : List (Option String)) :
-    ∃ batch last, Request.messagesBatch iso stmts names = batch ++ [last] ∧ Frontend.ends last = true
+theorem messagesBatch_ends (iso : Option Isolation) (stmts : List Statement)
+    (names : List (Option String)) (prep : Option (Nat × String) := none) :
+    ∃ batch last, Request.messagesBatch iso stmts names prep = batch ++ [last] ∧ Frontend.ends last = true
       ∧ ∀ m ∈ batch, Frontend.ends m = false := by
   refine ⟨(match iso with | some i => beginMessages i | none => [])
-      ++ (stmts.zip (names.map fun | some name => Use.prepared name | none => Use.once)).flatMap
-          (fun (s, u) => Statement.messages s u), .sync, rfl, rfl, ?_⟩
+      ++ (stmts.zipIdx).flatMap (fun (s, i) => Statement.messages s (batchStmtUse names prep i)),
+      .sync, rfl, rfl, ?_⟩
   intro m hm
   rcases List.mem_append.mp hm with h | h
   · cases iso with
@@ -623,8 +624,8 @@ theorem messagesBatch_ends (iso : Option Isolation) (stmts : List Statement) (na
       simp only [beginMessages, List.mem_cons, List.not_mem_nil, or_false] at h
       rcases h with h | h | h <;> subst h <;> rfl
   · rw [List.mem_flatMap] at h
-    obtain ⟨⟨s, u⟩, _, hmem⟩ := h
-    exact statement_ends s u m hmem
+    obtain ⟨⟨s, i⟩, _, hmem⟩ := h
+    exact statement_ends s (batchStmtUse names prep i) m hmem
 
 /-- The last of a request's messages is the only one the server answers with `ReadyForQuery`,
 so it answers the request once, and skips to that message after an error in a batch. -/
@@ -645,8 +646,8 @@ theorem messages_ends (r : Request) (u : Use) :
     · exact statement_ends first u m h
   | batch iso stmts =>
     cases u with
-    | batch names => exact messagesBatch_ends iso stmts names
-    | _ => exact messagesBatch_ends iso stmts (stmts.map fun _ => none)
+    | batch names prep => exact messagesBatch_ends iso stmts names prep
+    | _ => exact messagesBatch_ends iso stmts (stmts.map fun _ => none) none
 
 /-- A `BEGIN` sent with a statement is `BEGIN`'s `Parse`, `Bind` and `Execute`, then the
 statement as it is sent alone, with its one `Sync`. -/
@@ -751,23 +752,106 @@ theorem use_replace {c : Conn} {r : Request} {evict name : String}
           · nomatch h
     · cases h
 
+theorem use_batch_prepare {c : Conn} {r : Request} {names : List (Option String)} {idx : Nat}
+    {name : String} (h : use cfg c r = .batch names (some (idx, name))) :
+    c.queue = [] ∧ c.prepared.length < cfg.prepared_max := by
+  unfold use at h
+  cases r with
+  | batch iso stmts =>
+    simp only [Use.batch.injEq] at h
+    have hp := h.2
+    split at hp
+    · rename_i hcond
+      simp only [Bool.and_eq_true, List.isEmpty_iff, decide_eq_true_eq] at hcond
+      exact hcond
+    · cases hp
+  | begin _ | commit | rollback => simp [Request.statement?] at h
+  | statement _ | beginThen _ _ =>
+    simp only [Request.statement?] at h
+    split at h
+    · cases h
+    · split at h
+      · split at h <;> cases h
+      · split at h
+        · split at h
+          · cases h
+          · split at h
+            · split at h <;> cases h
+            · cases h
+        · cases h
+
+private theorem parses_messagesBatch_none (iso : Option Isolation) (stmts : List Statement)
+    (names : List (Option String)) :
+    ∀ p ∈ parses (Request.messagesBatch iso stmts names none), p.1 = "" := by
+  intro p hp
+  simp only [Request.messagesBatch, parses, List.mem_filterMap] at hp
+  obtain ⟨m, hm, hpm⟩ := hp
+  rcases List.mem_append.mp hm with hm | hm
+  · rcases List.mem_append.mp hm with h1 | h2
+    · cases iso with
+      | none => simp at h1
+      | some i =>
+        simp only [beginMessages, List.mem_cons, List.not_mem_nil, or_false] at h1
+        rcases h1 with rfl | rfl | rfl <;> simp at hpm
+        rw [← hpm]
+    · rw [List.mem_flatMap] at h2
+      obtain ⟨⟨s, i⟩, _, hsm⟩ := h2
+      unfold batchStmtUse at hsm
+      cases hn : names[i]? with
+      | none =>
+        simp [hn, Statement.messages, Use.evict?, Use.parses, Use.name] at hsm
+        rcases hsm with rfl | rfl | rfl | rfl <;> simp at hpm
+        rw [← hpm]
+      | some opt =>
+        cases opt with
+        | none =>
+          simp [hn, Statement.messages, Use.evict?, Use.parses, Use.name] at hsm
+          rcases hsm with rfl | rfl | rfl | rfl <;> simp at hpm
+          rw [← hpm]
+        | some n =>
+          simp [hn, Statement.messages, Use.evict?, Use.parses, Use.name] at hsm
+          rcases hsm with rfl | rfl | rfl <;> simp at hpm
+  · simp at hm; subst hm; simp at hpm
+
+private theorem findIdx?_none_of_all_empty {l : List (String × String)} (h : ∀ p ∈ l, p.1 = "") :
+    l.findIdx? (·.1 != "") = none := by
+  induction l with
+  | nil => rfl
+  | cons a rest ih =>
+    have ha : a.1 = "" := h a List.mem_cons_self
+    simp [List.findIdx?_cons, ha, ih (fun p hp => h p (List.mem_cons_of_mem _ hp))]
+
 theorem preparing_use {r : Request} {u : Use} (h : (Request.preparing r u).isSome = true) :
-    (∃ name, u = .prepare name) ∨ ∃ evict name, u = .replace evict name := by
+    (∃ name, u = .prepare name) ∨ (∃ evict name, u = .replace evict name)
+      ∨ ∃ names idx name, u = .batch names (some (idx, name)) := by
   cases u with
   | prepare name => exact .inl ⟨name, rfl⟩
-  | replace evict name => exact .inr ⟨evict, name, rfl⟩
+  | replace evict name => exact .inr (.inl ⟨evict, name, rfl⟩)
   | once =>
-    cases r <;>
+    cases r with
+    | batch iso stmts =>
+      simp only [Request.preparing, Request.messages] at h
+      rw [findIdx?_none_of_all_empty (parses_messagesBatch_none iso stmts _)] at h
+      simp at h
+    | begin _ | commit | rollback | statement _ | beginThen _ _ =>
       simp [Request.preparing, Request.messages, Statement.messages, beginMessages, parses,
         Use.evict?, Use.parses, Use.name, List.findIdx?_cons] at h
   | prepared name =>
-    cases r <;>
+    cases r with
+    | batch iso stmts =>
+      simp only [Request.preparing, Request.messages] at h
+      rw [findIdx?_none_of_all_empty (parses_messagesBatch_none iso stmts _)] at h
+      simp at h
+    | begin _ | commit | rollback | statement _ | beginThen _ _ =>
       simp [Request.preparing, Request.messages, Statement.messages, beginMessages, parses,
         Use.evict?, Use.parses, Use.name, List.findIdx?_cons] at h
-  | batch names =>
-    cases r <;>
-      simp [Request.preparing, Request.messages, Statement.messages, beginMessages, parses,
-        Use.evict?, Use.parses, Use.name, List.findIdx?_cons] at h
+  | batch names prep =>
+    cases prep with
+    | some p => exact .inr (.inr ⟨names, p.1, p.2, rfl⟩)
+    | none =>
+      cases r <;>
+        simp [Request.preparing, Request.messages, Statement.messages, beginMessages, parses,
+          Use.evict?, Use.parses, Use.name, List.findIdx?_cons] at h
 
 theorem closing_replace {r : Request} {u : Use} {name : String}
     (h : Request.closing r u = some name) :
@@ -776,7 +860,7 @@ theorem closing_replace {r : Request} {u : Use} {name : String}
   | replace evict newName =>
     cases r <;> simp [Request.closing, Request.statement?, Use.evict?] at h
     all_goals exact ⟨newName, by rw [h]⟩
-  | once | prepare _ | prepared _ | batch _ =>
+  | once | prepare _ | prepared _ | batch _ _ =>
     cases r <;> simp [Request.closing, Request.statement?, Use.evict?] at h
 
 /-- The statements held and those being parsed without a pending eviction are within `prepared_max`;
@@ -953,7 +1037,7 @@ theorem touchFor_length (r : Request) (u : Use) (l : List (String × String)) :
     (touchFor r u l).length = l.length := by
   unfold touchFor
   split
-  · rename_i stmts names
+  · rename_i stmts names _
     generalize stmts.zip names = pairs
     induction pairs generalizing l with
     | nil => rfl
@@ -971,7 +1055,7 @@ theorem touchFor_mem (r : Request) (u : Use) (l : List (String × String)) {p : 
     (hp : p ∈ touchFor r u l) : p ∈ l := by
   unfold touchFor at hp
   split at hp
-  · rename_i stmts names
+  · rename_i stmts names _
     generalize stmts.zip names = pairs at hp
     induction pairs generalizing l with
     | nil => exact hp
@@ -1044,7 +1128,7 @@ theorem touchFor_use_head (c : Conn) (r : Request) {sql0 name : String} {tail : 
         · cases hu
         · cases hu
       exact ⟨touchPrepared s.sql tail, touchPrepared_head s.sql sql0 name tail hne⟩
-    | once | prepare _ | replace _ _ | batch _ =>
+    | once | prepare _ | replace _ _ | batch _ _ =>
       exact ⟨tail, by simp [touchFor, hprep]⟩
 
 theorem step_room (c : Conn) (e : Event) (h : Room cfg c) : Room cfg (step cfg c e).1 := by
@@ -1074,13 +1158,15 @@ theorem step_room (c : Conn) (e : Event) (h : Room cfg c) : Room cfg (step cfg c
             split
             · rename_i hpc
               simp only [Bool.and_eq_true, Option.isNone_iff_eq_none] at hpc
-              rcases preparing_use hpc.1 with ⟨name, hu⟩ | ⟨evict, name, hu⟩
+              rcases preparing_use hpc.1 with ⟨name, hu⟩ | ⟨evict, name, hu⟩ | ⟨names, idx, name, hu⟩
               · obtain ⟨hq, hroom, -⟩ := use_prepare cfg hu
                 simp [hq]; omega
               · obtain ⟨-, -, -, s, hs, -⟩ := use_replace cfg hu
                 have : Request.closing r (use cfg c r) = some evict := by
                   simp [Request.closing, hs, hu, Use.evict?]
                 rw [hpc.2] at this; cases this
+              · obtain ⟨hq, hroom⟩ := use_batch_prepare cfg hu
+                simp [hq]; omega
             · omega
           · intro q hq' name hcn
             rcases List.mem_append.mp hq' with hm | hm

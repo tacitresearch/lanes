@@ -62,22 +62,26 @@ namespace BudgetState
 
 variable {W : Type}
 
-/-- Reserve a connection slot if below `cap`; otherwise record shedding demand and queue `wake`. -/
-def tryAcquire (cap : Nat) (wake : Option W) (st : BudgetState W) : Bool × BudgetState W :=
+/-- Reserve a connection slot if below `cap`; otherwise record shedding demand (capped at `cap`,
+only when `requestShed` is true so periodic retry ticks do not inflate `wantShed`) and queue `wake`. -/
+def tryAcquire (cap : Nat) (wake : Option W) (st : BudgetState W) (requestShed : Bool := true) :
+    Bool × BudgetState W :=
   if st.openCount < cap then
-    (true, { st with openCount := st.openCount + 1 })
+    (true, { st with openCount := st.openCount + 1, wantShed := st.wantShed - 1 })
   else
     let waiters := match wake with
       | some w => if st.waiters.size < maxBudgetWaiters then st.waiters.push w else st.waiters
       | none => st.waiters
-    (false, { st with wantShed := st.wantShed + 1, waiters })
+    let wantShed := if requestShed then min cap (st.wantShed + 1) else min cap st.wantShed
+    (false, { st with wantShed, waiters })
 
 /-- Release one connection slot and drain waiting callbacks when count drops below `cap`. -/
 def release (cap : Nat) (st : BudgetState W) : Array W × BudgetState W :=
   let openCount := st.openCount - 1
   let ws := if openCount < cap then st.waiters else #[]
   let waiters := if openCount < cap then #[] else st.waiters
-  (ws, { st with openCount, waiters })
+  let wantShed := if openCount < cap then st.wantShed - 1 else st.wantShed
+  (ws, { st with openCount, wantShed, waiters })
 
 /-- Claim one pending shed request if another core/pool is waiting for a connection slot. -/
 def takeShed (st : BudgetState W) : Bool × BudgetState W :=
@@ -691,7 +695,9 @@ def nextTimeoutMs (listenerTiming : LSpec → Client.Config × Nat × Nat) (now 
       | .sleep ms => best := min best ms
   return clampWaitMs best
 
-/-- Whether `BgLoop` has no active work or pending timers and may park its worker thread. -/
+/-- Whether `BgLoop` has no active work, open sessions, or pending timers and may park its worker
+thread. Holding any open session prevents parking so idle pool connections can still shed on budget
+pressure and detect server disconnects promptly. -/
 def canPark
     (st : St (S := S) (ConnRef := ConnRef) (PConn := PConn) (PReply := PReply)
       (PNotify := PNotify) (PCheck := PCheck) (BudgetH := BudgetH) (Trust := Trust)
@@ -699,9 +705,8 @@ def canPark
   st.cancels.isEmpty
     && st.listeners.isEmpty
     && st.moreReadable.isEmpty
+    && st.sessions.isEmpty
     && st.pools.toList.all (fun (_, p) => p.waiters.isEmpty && p.deferredOpens == 0)
-    && st.sessions.toList.all (fun (_, bs) =>
-      bs.line.opened && bs.inflight.isNone && bs.notifyWaiter.isNone && bs.connectPromise.isNone)
 
 end BgStateOf
 

@@ -189,6 +189,31 @@ structure Behind (α : Type) where
   /-- Cancel an in-flight request (`id`) when the gate times out (`504`) or stops (`#323`). -/
   cancel : ReqId → BaseIO Unit := fun _ => pure ()
 
+/-- Per-core non-blocking store driver for `Effect.EffectRouter Q Cmd Ext E`.
+Made on the core's thread and used by no other. DB `.query`, `.liveQuery`, and `.txn` steps run
+directly on the core's event loop with zero blocking offload hop; `cancel` aborts queued or
+in-flight calls (firing PostgreSQL `CancelRequest` on Gate `504`). -/
+structure EffectDriver (Q : Type → Type u) (Cmd : Type → Type v) (E : Type := String) :
+    Type (max 1 u v) where
+  query : {β : Type} → ReqId → Moment → Q β → (Db.Outcome E β → BaseIO Unit) → BaseIO Unit
+  watchQuery : Option ({β : Type} → ReqId → Moment → Q β →
+    (Db.Outcome E (β × Db.Version × List Db.Span) → BaseIO Unit) → BaseIO Unit) := none
+  txn : {R : Type} → ReqId → Moment → Cmd R → (Db.Outcome E R → BaseIO Unit) → BaseIO Unit
+  cancel : ReqId → BaseIO Unit := fun _ => pure ()
+  ready : UInt32 → UInt64 → BaseIO Unit := fun _ _ => pure ()
+  tick : BaseIO Unit := pure ()
+  wakeAt : BaseIO (Option Nat) := pure none
+  stop : BaseIO Unit := pure ()
+
+/-- Per-core factory attaching an `EffectDriver` directly to an HTTP core's `Place`.
+`State` lives in `Type 0` so `openCore` runs in `IO` even when `Q` or `Cmd` lives in `Type 1`
+(such as `Db.QueryM` and `Db.TxnM`). -/
+structure EffectBackend (Q : Type → Type u) (Cmd : Type → Type v) (E : Type := String) :
+    Type (max 1 u v) where
+  State : Type
+  openCore : Place → IO State
+  driver : State → EffectDriver Q Cmd E
+
 /-- The id the requests of core `index` start from: a request's core is its id's quotient by
 it (`coreOf`). -/
 def idSpan : Nat := 2 ^ 48

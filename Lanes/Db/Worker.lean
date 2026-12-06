@@ -74,11 +74,11 @@ structure State where
   claims : List (Nat × Int64) := []
   running : List Attempt := []
   /-- The answers not yet sent to the store. -/
-  answers : List Outcome := []
+  answers : List Jobs.Outcome := []
   /-- The batch of answers out, if any: its call and when it was sent. -/
   finish : Option (Nat × Int64) := none
   /-- The answers of the batch out. -/
-  sent : List Outcome := []
+  sent : List Jobs.Outcome := []
   nextCall : Nat := 0
   /-- The listings answered. -/
   turn : Nat := 0

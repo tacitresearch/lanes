@@ -50,4 +50,34 @@ def ownCtx {Q A : Type} (h : Handler Q A) (c : Call Q) (moment : Moment := {}) :
     Handler.Ctx h.ids :=
   Ids.context moment (c.id * h.ids) h.ids
 
+/-- Outcome of executing a `DbM` query or transaction with typed abort error `E`. -/
+inductive Outcome (E α : Type) where
+  /-- The query or transaction committed with `value`. -/
+  | ok (value : α)
+  /-- The query or transaction cleanly rolled back with typed domain error `err`. -/
+  | aborted (err : E)
+  /-- The database call failed before commit (retryable, HTTP 503). -/
+  | failed (why : String)
+  /-- Outcome is unknown (timeout or disconnect after commit may have happened, HTTP 504). -/
+  | unknown (why : String)
+  deriving DecidableEq, Repr
+
+def Failure.describe : Failure → String
+  | .conflict => "serialization conflict"
+  | .unavailable => "database unavailable"
+  | .aborted why => why
+  | .error code => s!"database error ({code})"
+
+def Outcome.ofResult {E α : Type} : Result (Except E α) → Outcome E α
+  | .committed (.ok a) => .ok a
+  | .committed (.error e) => .aborted e
+  | .failed why => .failed why.describe
+  | .unknown => .unknown "request outcome unknown"
+
+def Outcome.ofStringResult {α : Type} : Result α → Outcome String α
+  | .committed a => .ok a
+  | .failed (.aborted why) => .aborted why
+  | .failed why => .failed why.describe
+  | .unknown => .unknown "request outcome unknown"
+
 end Lanes.Db

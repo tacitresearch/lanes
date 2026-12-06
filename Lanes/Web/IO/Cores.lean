@@ -62,8 +62,8 @@ and background thread on startup failure with zero leaks. -/
 def serveDispatchWith {α : Type} [DecidableEq α] (dispatch : Cores.Dispatch α)
     (setup : Array (BaseIO Unit) → (ReqId → BaseIO Unit) → IO (Cores.Place → IO (Cores.Behind α)))
     (config : ServerConfig := {}) (upgrade : Option Upgrade := none) : IO Running := do
-  let some (.v4 address) := Ip.parse config.host
-    | throw (IO.userError s!"lanes: {config.host} is not an IPv4 address")
+  let some bindIp := Ip.parse config.host
+    | throw (IO.userError s!"lanes: {config.host} is not an IP address")
   let identity ← config.tls.mapM fun tls => do IO.mkRef (← Tls.Identity.load tls.cert tls.key)
   Loop.files
   let cores ← Cores.count config
@@ -113,7 +113,9 @@ def serveDispatchWith {α : Type} [DecidableEq α] (dispatch : Cores.Dispatch α
       throw e
   let reuseListeners ←
     if config.reusePort then
-      Acceptor.openReusePortListeners address.val.toUInt32 config.port cores 1024
+      match bindIp with
+      | .v4 address => Acceptor.openReusePortListeners address.val.toUInt32 config.port cores 1024
+      | .v6 _ => pure none
     else pure none
   let ends : Vector (Cores.Feed × UInt32) cores ← (Vector.range cores).mapM fun c =>
     let pipe : UInt64 := pipes.toArray[c]!
@@ -192,7 +194,9 @@ def serveDispatchWith {α : Type} [DecidableEq α] (dispatch : Cores.Dispatch α
   | none =>
     if let some e := failure then abortThreads true; throw e
     let loop ← Loop.new
-    let listener ← Loop.listen address.val.toUInt32 config.port 1024
+    let listener ← match bindIp with
+      | .v4 address => Loop.listen address.val.toUInt32 config.port 1024
+      | .v6 _ => Loop.listenAddr bindIp.toBytes config.port 1024
     if listener == Loop.failed || loop == Loop.failed || !(← Loop.add loop listener) then
       let err := if listener == Loop.failed then
           IO.userError s!"lanes: cannot listen on {config.host}:{config.port}"

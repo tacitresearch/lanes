@@ -48,6 +48,8 @@ structure Options where
   checkAuth : Option (String → IO Bool) := none
   /-- How often the background timer polls `checkAuth` for active sessions. -/
   revocationCheck_ms : Nat := 1000
+  /-- Whether to set the `Secure` attribute on the `Path=/_lanes/live` stateless subscription cookie. -/
+  cookieSecure : Bool := false
 
 def Options.signing (o : Options) : Option Auth.Keys :=
   match o.keys with
@@ -73,8 +75,8 @@ def indexSpec : Db.Live.IndexSpec Version Version (List Change) (List Span) Span
   writeBuckets cs := (cs.flatMap Change.buckets).eraseDups
 
 /-- Per-stream lease timestamp, event counter, session binding, watch expiry, revocation flag,
-optional POST subscription handle, watch-id expiry table, and pending events stored atomically
-together so eviction, auth re-check, and delivery cannot race. -/
+optional POST subscription handle, watch table `(watchId → (Watch, expires_s))`, and pending events
+stored atomically together so eviction, auth re-check, and delivery cannot race. -/
 structure StreamSlot where
   lastPulled_ms : Nat
   lastEvent : Nat
@@ -83,7 +85,7 @@ structure StreamSlot where
   pending : Pending := {}
   revoked : Bool := false
   handle : Option String := none
-  watches : Std.HashMap Nat Nat := {}
+  watches : Std.HashMap Nat (Watch × Nat) := {}
   /-- Owning HTTP stream `headId` on its core loop, used for <1ms push wake-pipe delivery (#647). -/
   headId : Option ReqId := none
 
@@ -148,8 +150,8 @@ where
       | none => (acc, h)
 
 /-- Compute the earliest expiry timestamp across a watch map, or `fallback` if empty. -/
-def minExpiry (ws : Std.HashMap Nat Nat) (fallback : Nat) : Nat :=
-  match ws.fold (init := (none : Option Nat)) fun acc _ exp =>
+def minExpiry (ws : Std.HashMap Nat (Watch × Nat)) (fallback : Nat) : Nat :=
+  match ws.fold (init := (none : Option Nat)) fun acc _ (_, exp) =>
     match acc with
     | none => some exp
     | some cur => some (min cur exp) with
@@ -169,9 +171,15 @@ def verifySubWatches (keys : Auth.Keys) (now_s : Nat) (session : String) (maxTok
     (Watch.ofTokenWithExpiryMax? keys now_s sw.token session maxTokBytes).map fun (w, exp) =>
       (sw.id, w, exp)
 
-/-- Build the `watchId → expires_s` map from verified POST watch entries. -/
-def watchExpiryMap (verified : List (Nat × Watch × Nat)) : Std.HashMap Nat Nat :=
-  verified.foldl (init := ({} : Std.HashMap Nat Nat)) fun m (id, _, exp) => m.insert id exp
+/-- Build the `watchId → (Watch, expires_s)` map from verified POST watch entries. -/
+def watchExpiryMap (verified : List (Nat × Watch × Nat)) : Std.HashMap Nat (Watch × Nat) :=
+  verified.foldl (init := ({} : Std.HashMap Nat (Watch × Nat))) fun m (id, w, exp) =>
+    m.insert id (w, exp)
+
+/-- Build a `StatelessSub` snapshot from a handle and its validated watch map. -/
+def statelessSubOf (handle : String) (ws : Std.HashMap Nat (Watch × Nat)) : StatelessSub :=
+  { handle
+    watches := ws.toList.map fun (id, (watch, expires_s)) => { id, watch, expires_s } }
 
 /-- Whether an input to `Db.Live.Indexed.step` should trigger immediate coalescing and `.tick` flush. -/
 def needsFlush (x : In) (s : IndexedState) : Bool :=
@@ -286,7 +294,7 @@ def expireCandidates (st : StreamTable) (candidates : Array Nat) (lease_ms now :
 
 /-- Reserve a POST subscription slot if below `conns_max` and `handle` is unused. -/
 def createSub (st : StreamTable) (conns_max c : Nat) (handle session : String)
-    (now expires_s : Nat) (watchMap : Std.HashMap Nat Nat) : Bool × StreamTable :=
+    (now expires_s : Nat) (watchMap : Std.HashMap Nat (Watch × Nat)) : Bool × StreamTable :=
   if st.active.size + st.gone.size < conns_max && !st.handles.contains handle then
     let slot : StreamSlot := {
       lastPulled_ms := now, lastEvent := 0, session, expires_s,
@@ -297,41 +305,65 @@ def createSub (st : StreamTable) (conns_max c : Nat) (handle session : String)
 def rollbackSub (st : StreamTable) (c : Nat) (handle : String) : StreamTable :=
   { st with active := st.active.erase c, handles := st.handles.erase handle }
 
-/-- Insert or update watches on an existing POST subscription handle. -/
+/-- Hydrate a verified stateless subscription onto this instance (zero shared RAM across replicas). -/
+def hydrateStateless (st : StreamTable) (conns_max c : Nat) (sub : StatelessSub)
+    (session : String) (now now_s token_s : Nat) (headId : Option ReqId) : Bool × StreamTable :=
+  if st.active.size + st.gone.size < conns_max then
+    let watchMap := sub.watches.foldl (init := ({} : Std.HashMap Nat (Watch × Nat)))
+      fun m sw => m.insert sw.id (sw.watch, sw.expires_s)
+    let expires_s := minExpiry watchMap (now_s + token_s)
+    let byHead' := match headId with
+      | some hid => st.byHead.insert hid c
+      | none => st.byHead
+    let lastEvent := if headId.isSome then 1 else 0
+    let slot : StreamSlot := {
+      lastPulled_ms := now, lastEvent, session, expires_s,
+      handle := some sub.handle, watches := watchMap, headId }
+    let handles' := if st.handles.contains sub.handle then st.handles else st.handles.insert sub.handle c
+    (true, { st with active := st.active.insert c slot, handles := handles', byHead := byHead' })
+  else (false, st)
+
+/-- Insert or update watches on an existing POST subscription handle, returning the updated
+`(StatelessSub, expires_s)` snapshot on success for minting a fresh stateless cookie. -/
 def upsertSub (st : StreamTable) (watches_max token_s now now_s : Nat)
-    (handle session : String) (verified : List (Nat × Watch × Nat)) : SubLookup × StreamTable :=
+    (handle session : String) (verified : List (Nat × Watch × Nat)) :
+    (SubLookup × Option (StatelessSub × Nat)) × StreamTable :=
   match st.handles.get? handle with
-  | none => (.missing, st)
+  | none => ((.missing, none), st)
   | some c =>
     match st.active.get? c with
-    | none => (.missing, { st with handles := st.handles.erase handle })
+    | none => ((.missing, none), { st with handles := st.handles.erase handle })
     | some slot =>
-      if slot.revoked then (.revoked c, st.evict c)
-      else if slot.session != session then (.mismatch, st)
+      if slot.revoked then ((.revoked c, none), st.evict c)
+      else if slot.session != session then ((.mismatch, none), st)
       else
-        let watches' := verified.foldl (init := slot.watches) fun m (id, _, exp) => m.insert id exp
-        if watches'.size > watches_max then (.limit, st)
+        let watches' := verified.foldl (init := slot.watches) fun m (id, w, exp) => m.insert id (w, exp)
+        if watches'.size > watches_max then ((.limit, none), st)
         else
           let expires_s := minExpiry watches' (now_s + token_s)
           let slot' := { slot with lastPulled_ms := now, watches := watches', expires_s }
-          (.ok c watches'.size, { st with active := st.active.insert c slot' })
+          ((.ok c watches'.size, some (statelessSubOf handle watches', expires_s)),
+            { st with active := st.active.insert c slot' })
 
-/-- Remove watch ids from an existing POST subscription handle. -/
+/-- Remove watch ids from an existing POST subscription handle, returning the updated
+`(StatelessSub, expires_s)` snapshot on success for minting a fresh stateless cookie. -/
 def removeSub (st : StreamTable) (token_s now now_s : Nat)
-    (handle session : String) (ids : List Nat) : SubLookup × StreamTable :=
+    (handle session : String) (ids : List Nat) :
+    (SubLookup × Option (StatelessSub × Nat)) × StreamTable :=
   match st.handles.get? handle with
-  | none => (.missing, st)
+  | none => ((.missing, none), st)
   | some c =>
     match st.active.get? c with
-    | none => (.missing, { st with handles := st.handles.erase handle })
+    | none => ((.missing, none), { st with handles := st.handles.erase handle })
     | some slot =>
-      if slot.revoked then (.revoked c, st.evict c)
-      else if slot.session != session then (.mismatch, st)
+      if slot.revoked then ((.revoked c, none), st.evict c)
+      else if slot.session != session then ((.mismatch, none), st)
       else
         let watches' := ids.foldl (init := slot.watches) fun m id => m.erase id
         let expires_s := minExpiry watches' (now_s + token_s)
         let slot' := { slot with lastPulled_ms := now, watches := watches', expires_s }
-        (.ok c watches'.size, { st with active := st.active.insert c slot' })
+        ((.ok c watches'.size, some (statelessSubOf handle watches', expires_s)),
+          { st with active := st.active.insert c slot' })
 
 /-- Close a POST subscription handle if owned by `session` or already revoked. -/
 def closeSub (st : StreamTable) (handle session : String) : Option Nat × StreamTable :=

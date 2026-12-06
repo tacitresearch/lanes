@@ -40,11 +40,11 @@ typedef struct {
     uint8_t in_loop;
     uint8_t want_read;
     uint8_t want_write;
+    uint8_t pipe_busy;
 } win_slot;
 
 static INIT_ONCE lanes_wsa_once = INIT_ONCE_STATIC_INIT;
 static SRWLOCK lanes_table_lock = SRWLOCK_INIT;
-static SRWLOCK lanes_pipe_lock = SRWLOCK_INIT;
 static win_slot *lanes_table = NULL;
 static size_t lanes_table_cap = 0;
 
@@ -103,6 +103,7 @@ static uint32_t win_alloc_socket(SOCKET s, uint8_t want_write) {
         lanes_table[id].in_loop = 0;
         lanes_table[id].want_read = 1;
         lanes_table[id].want_write = want_write;
+        lanes_table[id].pipe_busy = 0;
     }
     ReleaseSRWLockExclusive(&lanes_table_lock);
     return id;
@@ -300,8 +301,10 @@ LEAN_EXPORT uint32_t lanes_loop_accept(uint32_t listener) {
         }
         int err = WSAGetLastError();
         if (err == WSAEINTR || err == WSAECONNRESET) continue;
+        win_set_interest(listener, 0, 0, 1, 1, 0, 0);
         return err == WSAEWOULDBLOCK ? LOOP_FAILED : LOOP_UNACCEPTED;
     }
+    win_set_interest(listener, 0, 0, 1, 1, 0, 0);
     return LOOP_UNACCEPTED;
 }
 
@@ -357,12 +360,33 @@ LEAN_EXPORT uint64_t lanes_loop_pipe(void) {
 }
 
 LEAN_EXPORT uint8_t lanes_loop_give(uint32_t pipe, uint32_t socket_id) {
-    SOCKET s = win_get_sock(pipe);
-    if (s == INVALID_SOCKET) return 0;
+    SOCKET s = INVALID_SOCKET;
+    uint32_t gen = 0;
+    for (;;) {
+        AcquireSRWLockExclusive(&lanes_table_lock);
+        if (pipe >= lanes_table_cap || lanes_table[pipe].kind != WIN_SOCKET) {
+            ReleaseSRWLockExclusive(&lanes_table_lock);
+            return 0;
+        }
+        if (!lanes_table[pipe].pipe_busy) {
+            lanes_table[pipe].pipe_busy = 1;
+            s = lanes_table[pipe].sock;
+            gen = lanes_table[pipe].gen;
+            ReleaseSRWLockExclusive(&lanes_table_lock);
+            break;
+        }
+        ReleaseSRWLockExclusive(&lanes_table_lock);
+        SwitchToThread();
+    }
+    if (s == INVALID_SOCKET) {
+        AcquireSRWLockExclusive(&lanes_table_lock);
+        if (pipe < lanes_table_cap && lanes_table[pipe].gen == gen) lanes_table[pipe].pipe_busy = 0;
+        ReleaseSRWLockExclusive(&lanes_table_lock);
+        return 0;
+    }
     const char *p = (const char *)&socket_id;
     int sent = 0;
     int timeouts = 0;
-    AcquireSRWLockExclusive(&lanes_pipe_lock);
     while (sent < (int)sizeof socket_id) {
         int n = send(s, p + sent, (int)sizeof socket_id - sent, 0);
         if (n > 0) {
@@ -388,7 +412,9 @@ LEAN_EXPORT uint8_t lanes_loop_give(uint32_t pipe, uint32_t socket_id) {
     if (sent > 0 && sent < (int)sizeof socket_id) {
         shutdown(s, SD_BOTH);
     }
-    ReleaseSRWLockExclusive(&lanes_pipe_lock);
+    AcquireSRWLockExclusive(&lanes_table_lock);
+    if (pipe < lanes_table_cap && lanes_table[pipe].gen == gen) lanes_table[pipe].pipe_busy = 0;
+    ReleaseSRWLockExclusive(&lanes_table_lock);
     return (uint8_t)(sent == (int)sizeof socket_id);
 }
 
@@ -404,7 +430,10 @@ LEAN_EXPORT uint32_t lanes_loop_receive(uint32_t pipe) {
         win_set_interest(pipe, 0, 0, 1, 0, 0, 0);
         return LOOP_ENDED;
     }
-    if (peek < (int)sizeof val) return LOOP_FAILED;
+    if (peek < (int)sizeof val) {
+        win_set_interest(pipe, 0, 0, 1, 1, 0, 0);
+        return LOOP_FAILED;
+    }
     char *p = (char *)&val;
     int got = 0;
     while (got < (int)sizeof val) {
@@ -530,6 +559,7 @@ LEAN_EXPORT lean_obj_res lanes_loop_close(uint32_t id) {
             lanes_table[id].in_loop = 0;
             lanes_table[id].want_read = 0;
             lanes_table[id].want_write = 0;
+            lanes_table[id].pipe_busy = 0;
             lanes_table[id].gen++;
         } else if (lanes_table[id].kind == WIN_LOOP) {
             uint32_t old_gen = lanes_table[id].gen;
@@ -605,8 +635,10 @@ LEAN_EXPORT lean_obj_res lanes_loop_wait(uint32_t loop, lean_obj_arg events, uin
         if (got & EPOLLIN) flags |= LOOP_READABLE;
         if (got & (EPOLLRDHUP | EPOLLHUP | EPOLLERR)) flags |= LOOP_READABLE | LOOP_HUNG_UP;
         if (got & EPOLLOUT) flags |= LOOP_WRITABLE;
-        if (got & (EPOLLOUT | EPOLLHUP | EPOLLERR)) {
-            uint8_t was_writing = win_set_interest(id, 1, gen, 0, 0, 1, 0);
+        int clr_r = (got & (EPOLLIN | EPOLLRDHUP | EPOLLHUP | EPOLLERR)) != 0;
+        int clr_w = (got & (EPOLLOUT | EPOLLHUP | EPOLLERR)) != 0;
+        if (clr_r || clr_w) {
+            uint8_t was_writing = win_set_interest(id, 1, gen, clr_r, 0, clr_w, 0);
             if ((got & (EPOLLHUP | EPOLLERR)) && was_writing) flags |= LOOP_WRITABLE;
         }
         if (flags == 0) continue;
@@ -646,7 +678,10 @@ LEAN_EXPORT lean_obj_res lanes_loop_read(uint32_t id, size_t max) {
         return r;
     }
     if (n < 0) {
-        if (WSAGetLastError() == WSAEWOULDBLOCK) return lean_box(1);
+        if (WSAGetLastError() == WSAEWOULDBLOCK) {
+            win_set_interest(id, 0, 0, 1, 1, 0, 0);
+            return lean_box(1);
+        }
         win_set_interest(id, 0, 0, 1, 0, 0, 0);
         return lean_box(3);
     }
@@ -1068,12 +1103,14 @@ LEAN_EXPORT uint8_t lanes_loop_add(uint32_t loop, uint32_t fd) {
 
 /* No more is written to the socket: its peer reads the end after what was written. */
 LEAN_EXPORT lean_obj_res lanes_loop_shutdown(uint32_t fd) {
+    if (fd == 0 || fd == LOOP_FAILED) return lean_box(0);
     shutdown((int)fd, SHUT_WR);
     return lean_box(0);
 }
 
 /* Closing a socket takes it out of its loop. */
 LEAN_EXPORT lean_obj_res lanes_loop_close(uint32_t fd) {
+    if (fd == 0 || fd == LOOP_FAILED) return lean_box(0);
     close((int)fd);
     return lean_box(0);
 }

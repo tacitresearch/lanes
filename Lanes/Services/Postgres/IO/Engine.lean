@@ -71,8 +71,9 @@ namespace Budget
 def new (cap : Nat) : BaseIO Budget :=
   return { cap := max 1 cap, mu := ← Std.Mutex.new {} }
 
-def tryAcquire (b : Budget) (wake : Option (BaseIO Unit) := none) : BaseIO Bool :=
-  b.mu.atomically (modifyGet (BudgetState.tryAcquire b.cap wake))
+def tryAcquire (b : Budget) (wake : Option (BaseIO Unit) := none) (requestShed : Bool := true) :
+    BaseIO Bool :=
+  b.mu.atomically (modifyGet fun st => BudgetState.tryAcquire b.cap wake st requestShed)
 
 def release (b : Budget) : BaseIO Unit := do
   let toWake ← b.mu.atomically (modifyGet (BudgetState.release b.cap))

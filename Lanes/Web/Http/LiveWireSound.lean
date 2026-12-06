@@ -188,43 +188,83 @@ losslessly. -/
 theorem SubResponse.ofJson?_toJson (resp : SubResponse) :
     SubResponse.ofJson? (SubResponse.toJson resp) = .ok resp := by
   cases resp with
-  | subscribed h count refused =>
-    unfold SubResponse.toJson SubResponse.ofJson?
-    let j := Json.obj #[("count", .num count), ("handle", .str h), ("ok", .bool true),
-      ("op", .str "subscribed"), ("refused", .arr (refused.map fun n => .num n).toArray)]
-    have hok : j.getObjValAs? Bool "ok" = .ok true := rfl
-    have hop : j.getObjValAs? String "op" = .ok "subscribed" := rfl
-    have hh : j.getObjValAs? String "handle" = .ok h := rfl
-    have hc : j.getObjValAs? Nat "count" = .ok count := by
-      simp [j, Json.getObjValAs?, fromJson?, Json.getNat?,
-        show j.getObjValD "count" = .num count from rfl]
-    have hr : j.getObjVal? "refused" = .ok (.arr (refused.map fun n => .num n).toArray) := rfl
-    dsimp only [j] at hok hop hh hc hr
-    rw [hok, hop, hh, hc, hr]
-    simp only [Json.getArr?, Bind.bind, Except.bind, pure, Except.pure, ↓reduceIte]
-    change (do let v ← (refused.map fun n : Nat => Json.num n).mapM Json.getNat?; pure (subscribed h count v)) = .ok (subscribed h count refused)
-    rw [mapM_nat_roundtrip]
-    rfl
-  | removed h count =>
-    unfold SubResponse.toJson SubResponse.ofJson?
-    let j := Json.obj #[("count", .num count), ("handle", .str h), ("ok", .bool true), ("op", .str "removed")]
-    have hok : j.getObjValAs? Bool "ok" = .ok true := rfl
-    have hop : j.getObjValAs? String "op" = .ok "removed" := rfl
-    have hh : j.getObjValAs? String "handle" = .ok h := rfl
-    have hc : j.getObjValAs? Nat "count" = .ok count := by
-      simp [j, Json.getObjValAs?, fromJson?, Json.getNat?,
-        show j.getObjValD "count" = .num count from rfl]
-    dsimp only [j] at hok hop hh hc
-    rw [hok, hop, hh, hc]
-    rfl
+  | subscribed h count refused tok =>
+    cases tok with
+    | none =>
+      unfold SubResponse.toJson SubResponse.ofJson?
+      let j := Json.obj #[("count", .num count), ("handle", .str h), ("ok", .bool true),
+        ("op", .str "subscribed"), ("refused", .arr (refused.map fun n => .num n).toArray)]
+      have hok : j.getObjValAs? Bool "ok" = .ok true := rfl
+      have hop : j.getObjValAs? String "op" = .ok "subscribed" := rfl
+      have hh : j.getObjValAs? String "handle" = .ok h := rfl
+      have ht : j.getObjValAs? String "token" = .error "string expected" := rfl
+      have hc : j.getObjValAs? Nat "count" = .ok count := by
+        simp [j, Json.getObjValAs?, fromJson?, Json.getNat?,
+          show j.getObjValD "count" = .num count from rfl]
+      have hr : j.getObjVal? "refused" = .ok (.arr (refused.map fun n => .num n).toArray) := rfl
+      dsimp only [j] at hok hop hh ht hc hr
+      rw [hok, hop, hh, ht, hc, hr]
+      simp only [Json.getArr?, Bind.bind, Except.bind, pure, Except.pure, ↓reduceIte]
+      change (do let v ← (refused.map fun n : Nat => Json.num n).mapM Json.getNat?; pure (subscribed h count v none)) = .ok (subscribed h count refused none)
+      rw [mapM_nat_roundtrip]
+      rfl
+    | some t =>
+      unfold SubResponse.toJson SubResponse.ofJson?
+      let j := Json.obj #[("count", .num count), ("handle", .str h), ("ok", .bool true),
+        ("op", .str "subscribed"), ("refused", .arr (refused.map fun n => .num n).toArray),
+        ("token", .str t)]
+      have hok : j.getObjValAs? Bool "ok" = .ok true := rfl
+      have hop : j.getObjValAs? String "op" = .ok "subscribed" := rfl
+      have hh : j.getObjValAs? String "handle" = .ok h := rfl
+      have ht : j.getObjValAs? String "token" = .ok t := rfl
+      have hc : j.getObjValAs? Nat "count" = .ok count := by
+        simp [j, Json.getObjValAs?, fromJson?, Json.getNat?,
+          show j.getObjValD "count" = .num count from rfl]
+      have hr : j.getObjVal? "refused" = .ok (.arr (refused.map fun n => .num n).toArray) := rfl
+      dsimp only [j] at hok hop hh ht hc hr
+      rw [hok, hop, hh, ht, hc, hr]
+      simp only [Json.getArr?, Bind.bind, Except.bind, pure, Except.pure, ↓reduceIte]
+      change (do let v ← (refused.map fun n : Nat => Json.num n).mapM Json.getNat?; pure (subscribed h count v (some t))) = .ok (subscribed h count refused (some t))
+      rw [mapM_nat_roundtrip]
+      rfl
+  | removed h count tok =>
+    cases tok with
+    | none =>
+      unfold SubResponse.toJson SubResponse.ofJson?
+      let j := Json.obj #[("count", .num count), ("handle", .str h), ("ok", .bool true), ("op", .str "removed")]
+      have hok : j.getObjValAs? Bool "ok" = .ok true := rfl
+      have hop : j.getObjValAs? String "op" = .ok "removed" := rfl
+      have hh : j.getObjValAs? String "handle" = .ok h := rfl
+      have ht : j.getObjValAs? String "token" = .error "string expected" := rfl
+      have hc : j.getObjValAs? Nat "count" = .ok count := by
+        simp [j, Json.getObjValAs?, fromJson?, Json.getNat?,
+          show j.getObjValD "count" = .num count from rfl]
+      dsimp only [j] at hok hop hh ht hc
+      rw [hok, hop, hh, ht, hc]
+      rfl
+    | some t =>
+      unfold SubResponse.toJson SubResponse.ofJson?
+      let j := Json.obj #[("count", .num count), ("handle", .str h), ("ok", .bool true),
+        ("op", .str "removed"), ("token", .str t)]
+      have hok : j.getObjValAs? Bool "ok" = .ok true := rfl
+      have hop : j.getObjValAs? String "op" = .ok "removed" := rfl
+      have hh : j.getObjValAs? String "handle" = .ok h := rfl
+      have ht : j.getObjValAs? String "token" = .ok t := rfl
+      have hc : j.getObjValAs? Nat "count" = .ok count := by
+        simp [j, Json.getObjValAs?, fromJson?, Json.getNat?,
+          show j.getObjValD "count" = .num count from rfl]
+      dsimp only [j] at hok hop hh ht hc
+      rw [hok, hop, hh, ht, hc]
+      rfl
   | closed h =>
     unfold SubResponse.toJson SubResponse.ofJson?
     let j := Json.obj #[("handle", .str h), ("ok", .bool true), ("op", .str "closed")]
     have hok : j.getObjValAs? Bool "ok" = .ok true := rfl
     have hop : j.getObjValAs? String "op" = .ok "closed" := rfl
     have hh : j.getObjValAs? String "handle" = .ok h := rfl
-    dsimp only [j] at hok hop hh
-    rw [hok, hop, hh]
+    have ht : j.getObjValAs? String "token" = .error "string expected" := rfl
+    dsimp only [j] at hok hop hh ht
+    rw [hok, hop, hh, ht]
     rfl
   | err code message =>
     unfold SubResponse.toJson SubResponse.ofJson?
@@ -235,6 +275,14 @@ theorem SubResponse.ofJson?_toJson (resp : SubResponse) :
     dsimp only [j] at hok hc hm
     rw [hok, hc, hm]
     rfl
+
+/-- Stateless live subscription cookies are strictly scoped to `Path=/_lanes/live` (`HttpOnly`,
+`SameSite=Lax`) so they are never sent on normal application requests. -/
+theorem subCookie_scoped (token : String) (maxAge_s : Option Nat) (secure : Bool) :
+    (subCookie token maxAge_s secure).path = "/_lanes/live"
+      ∧ (subCookie token maxAge_s secure).httpOnly = true
+      ∧ (subCookie token maxAge_s secure).sameSite = .lax := by
+  exact ⟨rfl, rfl, rfl⟩
 
 theorem mem_addNew {l : List Nat} {q p : Nat} : p ∈ addNew l q ↔ p ∈ l ∨ p = q := by
   unfold addNew

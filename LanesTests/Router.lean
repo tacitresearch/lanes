@@ -577,7 +577,7 @@ where
       let rAppWs : TypedRoute Unit Unit := .get (.seg "ws")
       let rApiItems : TypedRoute Unit Unit := .post (.seg "items")
       -- Use a small pure query/cmd pair over `initialDb`
-      let qFn := fun (α : Type) => (List (String × String × Bool) × List (String × String × Bool)) → Except String α
+      let qFn := fun (α : Type) => (List (String × String × Bool) × List (String × String × Bool)) → Db.Outcome String α
       let checkSession : (String × Bool) → String → qFn (Option (String × Bool)) :=
         fun _ tok (_, sess) =>
           match sess.find? (fun (t, _, rev) => t == tok && !rev) with
@@ -587,7 +587,7 @@ where
           | none => .ok none
       let publicSub : SubRouter qFn (fun R =>
           (List (String × String × Bool) × List (String × String × Bool)) →
-            Except String (R × (List (String × String × Bool) × List (String × String × Bool)) × Nat)) Unit := {
+            Db.Outcome String (R × (List (String × String × Bool) × List (String × String × Bool)) × Nat)) Unit := {
         endpoints := [
           .eff "signup" rSignUp (RoutePolicy.api) fun () () ctx => do
             let raw := (ctx.request.text?.getD "").splitOn ":"
@@ -599,7 +599,9 @@ where
               .ok ((), ((uname, hashed, uname == "admin") :: us, ss), 1))
             match res with
             | .ok () => return Response.text s!"created:{uname}" 201
-            | .error e => return Response.text e 500,
+            | .aborted e => return Response.text e 400
+            | .failed e => return Response.text e 503
+            | .unknown e => return Response.text e 504,
           .eff "login" rLogin (RoutePolicy.api) fun () () ctx => do
             let raw := (ctx.request.text?.getD "").splitOn ":"
             let uname := raw.headD ""
@@ -672,7 +674,7 @@ where
                   | .text "count" =>
                     [.query 10 (fun (us, _) => .ok us.length) fun
                       | .ok n => [.text s!"{tag}:count={n}"]
-                      | .error e => [.text e]]
+                      | .aborted e | .failed e | .unknown e => [.text e]]
                   | .text "sub" => [.subscribe "room:1", .send (.text "subscribed")]
                   | _ => [.send (.text "echo")]) } ] }
       let apiSub : SubRouter qFn _ String := {
@@ -859,26 +861,27 @@ where
           && rlOther.status == 200 && rlRefilled.status == 200),
       ("effect router: unified RouteEff, mounted SubRouters, checkDb revocation, AuthZ, CORS, RateLimit, and first-class WS with Gate.Pending",
         effScenarioOk),
-      ("effect router: extensible Ext functor, O(1)-RAM StreamSource pull streaming, and stateful WsEndpoint with onDisconnect",
+      ("effect router: extensible Ext functor, O(1)-RAM StreamSource pull streaming, terminal CORS/security headers, and stateful WsEndpoint with onDisconnect",
         let effExOk : Bool :=
-          let extSub : Effect.SubRouterEx (fun α => Unit → α) (fun α => Unit → α) (fun α => String → α) Unit := {
+          let extSub : Effect.SubRouter (fun α => Unit → α) (fun α => Unit → α) Unit (fun α => String → α) := {
+            cors := some { origins := .allowList ["https://stream.example"] }
             endpoints := [
-              Effect.EndpointEx.eff "ext-echo" (.get (.seg "ext")) { csrf := false, securityHeaders := false }
+              Effect.Endpoint.eff "ext-echo" (.get (.seg "ext")) { csrf := false, securityHeaders := false }
                 fun () () _ => do
-                  let v ← Effect.RouteEffEx.runExt (fun prefixStr => prefixStr ++ ":ok")
+                  let v ← Effect.RouteEff.runExt (fun prefixStr => prefixStr ++ ":ok")
                   return Response.text v 200,
-              Effect.EndpointEx.eff "pull" (.get (.seg "pull")) { csrf := false, securityHeaders := false }
+              Effect.Endpoint.eff "pull" (.get (.seg "pull")) { csrf := false, securityHeaders := true }
                 fun () () _ =>
-                  Effect.RouteEffEx.streamPullResp 200 [("content-type", "text/plain")] {
+                  Effect.RouteEff.streamPullResp 200 [("content-type", "text/html; charset=utf-8")] {
                     State := Nat
                     init := 0
                     step := fun n =>
                       if n < 3 then
                         .ext (fun p => s!"{p}{n};") fun s => .yield s.toUTF8 (n + 1)
                       else .done },
-              Effect.EndpointEx.eff "ws-state" (.get (.seg "ws-state")) { csrf := false, securityHeaders := false }
+              Effect.Endpoint.eff "ws-state" (.get (.seg "ws-state")) { csrf := false, securityHeaders := false }
                 fun () () _ =>
-                  Effect.RouteEffEx.wsUpgrade (S := Nat) {
+                  Effect.RouteEff.wsUpgrade (S := Nat) {
                     origin := .allowAny
                     onConnect := fun () => some 10
                     onMessage := fun count msg =>
@@ -889,16 +892,16 @@ where
                       [.publish "audit" (.text s!"bye:{finalCount}")] }
             ]
           }
-          let extRouter : Effect.EffectRouterEx (fun α => Unit → α) (fun α => Unit → α) (fun α => String → α) :=
+          let extRouter : Effect.EffectRouter (fun α => Unit → α) (fun α => Unit → α) (fun α => String → α) :=
             { endpoints := extSub.mount }
-          let lb : Effect.LoopbackEx (fun α => Unit → α) (fun α => Unit → α) (fun α => String → α) Unit := {
+          let lb : Effect.Loopback (fun α => Unit → α) (fun α => Unit → α) Unit (fun α => String → α) := {
             router := extRouter
             runQuery := fun _ _ q => .ok (q ())
             runCmd := fun _ _ _ c => .ok (c (), (), 0)
             runExt := fun op => op "redis"
             db := () }
           let (_, rExt) := lb.send { method := .get, path := ["ext"] }
-          let (_, rPull) := lb.send { method := .get, path := ["pull"] }
+          let (_, rPull) := lb.send { method := .get, path := ["pull"], headers := [("origin", "https://stream.example")] }
           let wsOk := match lb.openWs { method := .get, path := ["ws-state"] } with
             | .error _ => false
             | .ok (lb1, s0) =>
@@ -914,8 +917,106 @@ where
               msgsOk && discOk
           rExt.status == 200 && bodyText rExt == "redis:ok"
             && rPull.status == 200 && bodyText rPull == "redis0;redis1;redis2;"
+            && rPull.header? "access-control-allow-origin" == some "https://stream.example"
+            && (rPull.header? "x-content-type-options").isSome
             && wsOk
         effExOk),
+      ("effect router: universe-polymorphic QueryM/TxnM, typed domain abort E (4xx/503/504), finalizeResponse, Form.overrideMethod, and TypedRoute HTML helpers",
+        let polyAndParityOk : Bool :=
+          -- 1. Universe-polymorphic QueryM/TxnM (Type -> Type 1) pass directly into EffectRouter
+          let rRead : TypedRoute Unit Unit := .get (.seg "notes")
+          let rDel : TypedRoute Int64 Unit := .delete ("notes" /> .int64)
+          let rPage : TypedRoute Unit Unit := .get (.seg "page")
+          let scanNotes : Db.QueryM Schema (List Db.Row) :=
+            DbM.read {
+              sql := .scan { table := notes.table, limit := 10 }
+              decode := fun | .rows rs => .ok rs | _ => .error "expected rows"
+              eval := fun _ => [] } .pure
+          let typedSub : Effect.SubRouter (Db.QueryM Schema) (Db.TxnM Schema) Unit := {
+            auth := { flash := some flashCfg, keys := some testKeys }
+            endpoints := [
+              Effect.Endpoint.eff "read" rRead { csrf := false, securityHeaders := false } fun () () _ => do
+                let res ← Effect.RouteEff.runQuery scanNotes
+                return res.toResponse (fun ns => Response.text s!"count={ns.length}")
+                  (fun e => Response.text e 422),
+              Effect.Endpoint.eff "del" rDel { csrf := false, securityHeaders := false } fun nid () _ =>
+                Effect.RouteEff.respond (Response.text s!"deleted={nid.toInt}" 200),
+              Effect.Endpoint.eff "page" rPage { csrf := false, securityHeaders := true } fun () () _ =>
+                Effect.RouteEff.respond (Response.html "<p>hi</p>" 200)
+            ]
+          }
+          let typedRouter : Effect.EffectRouter (Db.QueryM Schema) (Db.TxnM Schema) :=
+            { endpoints := typedSub.mount }
+          let lbTyped : Effect.Loopback (Db.QueryM Schema) (Db.TxnM Schema) Db.Db := {
+            router := typedRouter
+            runQuery := fun m db q =>
+              match Db.Memory.runDbMTracked false m (fun _ => 0) q 0 db with
+              | .ok (a, _, _, _, _) => .ok a
+              | .error e => .aborted e
+            runCmd := fun m _ db t =>
+              match Db.Memory.runDbMTracked false m (fun _ => 0) t 0 db with
+              | .ok (a, db', _, _, _) => .ok (a, db', 1)
+              | .error e => .aborted e
+            db := Db.empty schema }
+          let (_, rCount) := lbTyped.send { method := .get, path := ["notes"] }
+          -- Form.overrideMethod turns POST _method=DELETE into DELETE /notes/42
+          let (_, rOverDel) := lbTyped.send {
+            method := .post, path := ["notes", "42"]
+            headers := [("content-type", "application/x-www-form-urlencoded")]
+            body := "_method=DELETE".toUTF8 }
+          -- finalizeResponse adds HTML security headers and clears flash cookie on 2xx HTML
+          let flashAt_s := lbTyped.now_ms / 1000
+          let signedFlashResp := Flash.set testKeys flashCfg flashAt_s "hello-flash" (Response.empty 303)
+          let signedFlashPair := ((signedFlashResp.header? "set-cookie").getD "").splitOn ";" |>.headD ""
+          let (_, rPageRes) := lbTyped.send {
+            method := .get, path := ["page"]
+            headers := [("cookie", signedFlashPair)] }
+          -- Typed domain abort E (non-String) preserved across EffectRouter + Db.Outcome.toResponse
+          let rDom : TypedRoute Slug Unit := .get ("dom" /> .slug)
+          let domSub : Effect.SubRouter (fun α => String → Db.Outcome Nat α)
+              (fun α => String → Db.Outcome Nat α) Unit Effect.NoExt Nat := {
+            endpoints := [
+              Effect.Endpoint.eff "dom" rDom { csrf := false, securityHeaders := false } fun slug () _ => do
+                let kind := slug.text
+                let res ← Effect.RouteEff.runQuery (fun _ =>
+                  if kind == "ok" then .ok "good"
+                  else if kind == "abort" then .aborted 409
+                  else if kind == "fail" then .failed "pool busy"
+                  else .unknown "commit timeout")
+                return res.toResponse (fun s => Response.text s 200)
+                  (fun code => Response.text s!"domain:{code}" code)
+            ]
+          }
+          let lbDom : Effect.Loopback (fun α => String → Db.Outcome Nat α)
+              (fun α => String → Db.Outcome Nat α) Unit Effect.NoExt Nat := {
+            router := { endpoints := domSub.mount }
+            runQuery := fun _ _ q => q ""
+            runCmd := fun _ _ _ c => match c "" with
+              | .ok a => .ok (a, (), 0)
+              | .aborted e => .aborted e
+              | .failed w => .failed w
+              | .unknown w => .unknown w
+            db := () }
+          let (_, dOk) := lbDom.send { method := .get, path := ["dom", "ok"] }
+          let (_, dAbort) := lbDom.send { method := .get, path := ["dom", "abort"] }
+          let (_, dFail) := lbDom.send { method := .get, path := ["dom", "fail"] }
+          let (_, dUnk) := lbDom.send { method := .get, path := ["dom", "unk"] }
+          -- TypedRoute directly accepted by Form.form and Hx.* helpers
+          let trForm := (Form.form rDel 42 (htmx := true)).render
+          let trHx := (<div {Hx.request rRead () ++ Hx.liveRegion rPage () (some "tok") (some "1")}></div>).render
+          let trRedir := (Response.empty 200).hxRedirect rRead ()
+          rCount.status == 200 && bodyText rCount == "count=0"
+            && rOverDel.status == 200 && bodyText rOverDel == "deleted=42"
+            && rPageRes.status == 200
+            && (rPageRes.header? "x-content-type-options").isSome
+            && (rPageRes.header? "set-cookie").any (fun c => c.contains (Flash.cookieName flashCfg) && c.contains "Max-Age=0")
+            && dOk.status == 200 && bodyText dOk == "good"
+            && dAbort.status == 409 && bodyText dAbort == "domain:409"
+            && dFail.status == 503 && dUnk.status == 504
+            && trForm.contains "hx-delete=\"/notes/42\""
+            && trHx.contains "hx-get=\"/notes\"" && trHx.contains "data-lanes-live=\"/page\""
+            && trRedir.header? "hx-redirect" == some "/notes"
+        polyAndParityOk),
       ("static: .wasm/.pdf/.mp4/.avif MIME types, Range 206/416, Last-Modified/If-Modified-Since 304, and Accept-Encoding negotiation",
         staticMimeOk
           && stFull.status == 200 && stFull.header? "content-type" == some "application/wasm"

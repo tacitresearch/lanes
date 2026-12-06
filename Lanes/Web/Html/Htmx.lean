@@ -20,6 +20,24 @@ Routes.transfer ()} {Hx.target "#result"}>`.
 
 @[expose] public section
 
+namespace Lanes.Http
+
+/-- Unified typed route target satisfied by both `Route α` and `TypedRoute α β`, allowing HTML
+forms, htmx attributes, and redirects to target either directly. -/
+class RouteTarget (R : Type) (α : outParam Type) where
+  method : R → Method
+  link : R → α → String
+
+instance {α : Type} : RouteTarget (Route α) α where
+  method := Route.method
+  link := Route.link
+
+instance {α β : Type} : RouteTarget (TypedRoute α β) α where
+  method := TypedRoute.method
+  link := TypedRoute.link
+
+end Lanes.Http
+
 namespace Lanes.Hx
 
 open Lanes.Http
@@ -33,8 +51,8 @@ def methodAttr : Method → String
   | .delete => "hx-delete"
   | .options => "hx-options"
 
-def request {α : Type} (route : Route α) (a : α) : List Html.Attr :=
-  [⟨methodAttr route.method, some (route.link a)⟩]
+def request {R α : Type} [RouteTarget R α] (route : R) (a : α) : List Html.Attr :=
+  [⟨methodAttr (RouteTarget.method route), some (RouteTarget.link route a)⟩]
 
 /-- A CSS selector, or one of htmx's `this`, `closest …`, `find …`, `next …`, `previous …`. -/
 def target (selector : String) : List Html.Attr :=
@@ -108,14 +126,14 @@ def indicator (selector : String) : List Html.Attr :=
 
 /-- The element's content is each event of the stream at `route`, as it comes (htmx's `sse`
 extension, whose script the page loads). -/
-def events {α : Type} (route : Route α) (a : α) : List Html.Attr :=
-  [⟨"hx-ext", some "sse"⟩, ⟨"sse-connect", some (route.link a)⟩, ⟨"sse-swap", some "message"⟩]
+def events {R α : Type} [RouteTarget R α] (route : R) (a : α) : List Html.Attr :=
+  [⟨"hx-ext", some "sse"⟩, ⟨"sse-connect", some (RouteTarget.link route a)⟩, ⟨"sse-swap", some "message"⟩]
 
 /-- Mark a container as a live-updating region backed by `route`, optionally carrying the initial
 watch token and snapshot version from SSR so `live.js` subscribes without an extra initial fetch. -/
-def liveRegion {α : Type} (route : Route α) (a : α)
+def liveRegion {R α : Type} [RouteTarget R α] (route : R) (a : α)
     (token : Option String := none) (version : Option String := none) : List Html.Attr :=
-  ⟨"data-lanes-live", some (route.link a)⟩
+  ⟨"data-lanes-live", some (RouteTarget.link route a)⟩
     :: (token.map fun t => ⟨"data-lanes-token", some t⟩).toList
     ++ (version.map fun v => ⟨"data-lanes-version", some v⟩).toList
 
@@ -132,8 +150,8 @@ def Response.trigger (r : Response) (event : String) : Response :=
   r.withHeader "hx-trigger" (Hx.eventName event)
 
 /-- Make the browser go to `route`, as a redirect does for a request htmx did not make. -/
-def Response.hxRedirect {α : Type} (r : Response) (route : Route α) (a : α) : Response :=
-  r.withHeader "hx-redirect" (route.link a)
+def Response.hxRedirect {R α : Type} [RouteTarget R α] (r : Response) (route : R) (a : α) : Response :=
+  r.withHeader "hx-redirect" (RouteTarget.link route a)
 
 /-- Redirect to `location`: sends `HX-Redirect` (`200`) for htmx requests and a standard redirect
 (`303` by default) for full browser navigations. -/
@@ -143,9 +161,9 @@ def Response.redirectPathFor (request : Request) (location : String) (status : N
   else Response.redirect location status
 
 /-- Redirect to a typed `route`: sends `HX-Redirect` for htmx requests and `303` otherwise. -/
-def Response.redirectFor {α : Type} (request : Request) (route : Route α) (a : α)
+def Response.redirectFor {R α : Type} [RouteTarget R α] (request : Request) (route : R) (a : α)
     (status : Nat := 303) : Response :=
-  Response.redirectPathFor request (route.link a) status
+  Response.redirectPathFor request (RouteTarget.link route a) status
 
 /-- Render `fragment` directly for htmx requests, or wrapped in `layout` as a full HTML document
 for normal browser navigation, with default security headers attached. -/
