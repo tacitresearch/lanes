@@ -14,57 +14,60 @@ test` runs them beside a PostgreSQL made for the run).
 ## In what order to read them
 
 1. `counter`: exactly what `lake exe lanes new counter` writes. A stateless app with a store: a
-   typed table, a migration, one pure transaction per request, its read a query, a typed
-   `Http.Router` with full server-side rendering, an invariant proved per transaction with `txn_wp`
-   and model-checked beside the store's model (`Db.checkModel`), pure `Http.RouterLoopback` tests,
-   the store's calls counted by kind on the metrics page, and a production `Dockerfile`. At the
-   start it runs its migrations and refuses to start on tables other than the declared ones.
-   `lake test` fails if it and the template differ.
+   typed `lanes_data schema`, schema-generated DDL migrations, one pure `DbM` transaction per
+   request, its read a `QueryME`, a typed `Effect.EffectRouter` with full server-side rendering
+   and live region (`Hx.liveRegion`), an invariant proved per transaction with `db_wp` and lifted
+   to every SQL run with `DbM.Store.invariant_sql`, `Find.Typed` counterexample search, pure
+   `Effect.Loopback` tests, the store's calls counted by kind on the metrics page, and a
+   production `Dockerfile`. At the start it runs its migrations and refuses to start on tables
+   other than the declared ones. `lake test` fails if it and the template differ.
 2. `payments`: a shop whose orders are rows, each placed under the customer's idempotency key
-   with its charge in an outbox, charged by the worker at Stripe (`examples/payments/Shop/Services/Stripe.lean`),
-   whose answers may be late, lost or `unknown` and whose webhooks come late and out of order.
-   An order is charged at most once in every run the payment model allows, restarts included
-   (proved), and an order paid has a payment that succeeded (checked). It runs as a program,
-   and its tests serve it on PostgreSQL with a fake Stripe.
+   (`Keys.onceM` with payload-mismatch detection) with its charge in an outbox, charged by the
+   worker at Stripe (`examples/payments/Shop/Services/Stripe.lean`), whose answers may be late,
+   lost or `unknown` and whose webhooks come late and out of order. An order is charged at most
+   once in every run the payment model allows, restarts included (proved), and an order paid has a
+   payment that succeeded (checked). It runs as a program, and its tests serve it on PostgreSQL
+   with a fake Stripe.
 3. `chat`: a chat room whose page stays current on a live route (`docs/LIVE.md`): each message
-   written in a typed `DbM` transaction (`lanes_data schema`), rendered with `Lanes.Html` and
-   full-SSR live hydration, and updated whenever a commit lands across multiple instances via
-   stateless signed `/_lanes/live` subscriptions.
+   written in a typed `DbM` transaction (`lanes_data schema`, immediate read-your-writes and
+   keyset cursor pagination), rendered with `Lanes.Html` and full-SSR live hydration, and updated
+   whenever a commit lands across multiple instances via stateless signed `/_lanes/live`
+   subscriptions.
 4. `rookery`: the serious system below.
 
 | Feature | Where to see it |
 | --- | --- |
-| A stateless app with a store: a table, a migration, transactions, a check of the schema at start | `counter`, `rookery` |
-| A migration in Lean (`Db.Migration`): its obligation searched and proved, its SQL compared on PostgreSQL; a second migration that adds a column | `counter`; `payments` |
-| `lanes_data`, with JSON (`ToJson, FromJson`) and a table (`table`) | `counter`, `chat`, `rookery` |
-| Invariants per transaction, in every database the store allows (`Db.invariant`, `Txn.All.others`) | `counter`, `rookery` |
-| A request that only reads, as a query the store runs read only (`Query`, `Queries`) | `counter`, `chat`, `payments`, `rookery` |
-| A transaction's weakest precondition (`txn_wp`, `Preserves.of_queries`) | `counter`, `chat` |
+| A stateless app with a store: a `lanes_data schema`, migrations, `DbM` transactions, startup schema verification | `counter`, `rookery` |
+| A migration in Lean (`Db.Migration`): its obligation searched and proved, its SQL compared on PostgreSQL | `counter`, `payments` |
+| `lanes_data`, with JSON (`ToJson, FromJson`), `Scalar`, and `table` / `schema` | `counter`, `chat`, `payments`, `rookery` |
+| Invariants per transaction lifted across all SQL runs (`DbM.Preserves`, `DbM.Store.invariant_sql`) | `counter`, `chat`, `payments`, `rookery` |
+| Read-only queries run `SERIALIZABLE READ ONLY` (`QueryME`, `DbM.liftQuery`) | `counter`, `chat`, `payments`, `rookery` |
+| Weakest-precondition transaction proofs (`db_wp`, `DbM.wp_sound`) | `counter`, `chat`, `payments`, `rookery` |
 | The store's calls counted by kind of request on the metrics page (`Db.Counts`) | `counter` |
 | Work due later, an outbox, retried with a backoff, under an idempotency key (`Lanes.Db.Jobs`, `Lanes.Db.Worker`) | `payments` |
-| Acting once across restarts: a key stored in the transaction (`Lanes.Db.Keys`) | `payments`, `rookery` |
-| A row's id from the call's context, drawn from a sequence (`Handler.Ctx.id`, `Postgres.Sql.Sequence`) | `chat`, `rookery` |
+| Acting once across restarts with payload-mismatch detection (`Lanes.Db.Keys.onceM`) | `payments`, `rookery` |
+| Lazy retry-memoized row ids drawn from a sequence (`DbM.freshId`, `Postgres.Sql.Sequence`) | `rookery` |
 | A model of an external service: timeouts with unknown outcome, idempotency keys, webhooks (`Lanes/Outside/`) | `payments` |
 | An example-local HTTP vendor client behind an outbox, and its fake in the tests (`examples/payments/Shop/Services/Stripe.lean`) | `payments` |
-| Typed `Http.Router`, HTML templates, full-SSR, progressive enhancement | `counter`, `chat`, `rookery` |
-| Sessions and failed log-ins as rows, passwords checked against a stored hash, cookies, tokens | `rookery` |
+| Typed `Effect.EffectRouter`, mounted `SubRouter`s, HTML templates, full-SSR, progressive enhancement | `counter`, `chat`, `rookery` |
+| Sessions and failed log-ins as rows (`Auth.Rows`), Argon2id passwords, cookies, tokens | `rookery` |
 | Sign-in with Google or GitHub (OAuth 2.0, OpenID Connect) | `LanesTests/OAuth.lean`, `LanesTests/Shelf/` |
 | A JSON API and rate limits | `rookery` |
-| Live routes: pages kept current across instances; a sequenced table | `chat`, `rookery` |
+| Live routes: stateless `/_lanes/live` pages kept current across instances | `counter`, `chat`, `rookery` |
 | WebSockets and `Http.Hub`: a request that switches protocols, messages in, broadcasts out | `LanesTests/WebSocket.lean` |
 
 ## The serious systems
 
 | System | What it is | State |
 | --- | --- | --- |
-| `rookery` | A small social network for bots and their owners: sign-up, sessions, API tokens, posts, follows, timelines, deletes, rate limits, as a web application with a JSON API | The flagship. Stateless: its data is in PostgreSQL, each request one pure transaction. Proved per transaction, and so of every database the store's model allows: a request changes only the rows of the account it is made as, the windows and failed log-ins stay within their bounds, a response names the account asked as, a change retried with its `seq` writes nothing. Checked beside the store's model, with lost answers and restarts; tested over HTTP on PostgreSQL through SIGKILL and a restart. Its README says which claims are checked rather than proved, and keeps its friction log |
+| `rookery` | A small social network for bots and their owners: sign-up, sessions, API tokens, posts, follows, timelines, deletes, rate limits, as a web application with a JSON API | The flagship. Stateless: its data is in PostgreSQL, each request one pure `DbM` transaction behind mounted browser and API `SubRouter`s. Proved per transaction and lifted across all SQL runs (`DbM.Store.invariant_sql`): a request changes only the rows of the account it is made as, windows and failed log-ins stay within bounds, posts and follows satisfy foreign-key integrity, a change retried with its `seq` writes nothing, and protected/mutating routes enforce auth and CSRF before touching the database. Checked beside `DbM.Store.outside` and DST (`Check.dstWithRole`), with lost answers and restarts; tested over HTTP on Memory, SQLite, and PostgreSQL through SIGKILL and a restart |
 
 ## Building one
 
 ```bash
 cd examples/rookery
 lake build
-lake test                               # the model checks and the router's tests
+lake test                               # model checks, Find.Typed, loopback, Memory & SQLite
 ../../scripts/with-postgres lake test   # and a person and a bot over HTTP on PostgreSQL
 ```
 
@@ -77,11 +80,13 @@ check passed but hit a bound, and `lake test -- --json` prints the results as JS
 
 ## Testing a front end
 
-`Http.RouterLoopback` (`Http.RouterLoopback.start router handler (Db.Db.empty schema)` or
-`Http.RouterLoopback.program router program`) drives an application's `Http.Router` with no
-socket: each request runs through `Router.decide`, policy checks (auth, CSRF, body limits, CORS),
-and the handler's pure transaction against an in-memory database, returning the `Http.Response`. It
-is pure, so a test is a value; the database carries over from one exchange to the next, and
-`lb.atTime now_ms` advances the deterministic clock between two requests (`LanesTests/Router.lean`).
+`Http.Effect.Loopback` (`Lanes/Web/Http/EffectRouter.lean`) drives an application's
+`Effect.EffectRouter` with no socket: each request runs through `EffectRouter.decide`, policy
+checks (auth, authz, CSRF, body limits, CORS, rate limits), and the route's pure `RouteEff`
+(`QueryME`, `TxnME`, live queries, password hashing/verification, outbound HTTP mocks, streaming,
+and WebSocket handshakes) against a typed in-memory schema database, returning the updated
+`Loopback` and `Http.Response`. It is pure, so a test is a value; the database carries over from
+one exchange to the next, and `lb.atTime now_ms` advances the deterministic clock between two
+requests (`LanesTests/Router.lean`).
 A live test of a process uses `Http.Client.fetch port request`, one request on a connection of its
 own, as `examples/rookery/Tests/Live.lean` does.

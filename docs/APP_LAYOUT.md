@@ -17,30 +17,30 @@ Split every application into three top-level Lake libraries beside `Main.lean`, 
 my-app/
 ├── MyApp/                  # Production library only (linked into the binary)
 │   ├── Config.lean         # (optional) typed Config structs and Environment.Reader
-│   ├── Schema.lean         # lanes_data tables, domain subtypes, Db.Migration defs
-│   ├── Domain.lean         # (or Domain/*.lean) pure Query/Txn logic — zero IO, zero HTML
-│   ├── Jobs.lean           # (or Jobs/*.lean, optional) outbox workers, cron, Sequencer
+│   ├── Schema.lean         # lanes_data schema tables, domain subtypes, Db.Migration defs
+│   ├── Domain.lean         # (or Domain/*.lean) pure QueryME/TxnME logic — zero IO, zero HTML
+│   ├── Jobs.lean           # (or Jobs/*.lean, optional) outbox workers, cron loops
 │   ├── Services/           # (optional) external API/vendor clients (e.g. Stripe.lean)
-│   ├── Web.lean            # (or Web/*.lean, optional) pure Http.Router, Auth, HTML/JSON
+│   ├── Web.lean            # (or Web/*.lean, optional) pure EffectRouter, Auth, HTML/JSON
 │   │   ├── Auth.lean       #   AuthScheme, session/token helpers, Route definitions
 │   │   ├── Layout.lean     #   base HTML shell, nav, static assets (include_str)
 │   │   ├── Components/     #   reusable Lanes.Html fragments (optional)
 │   │   ├── Pages/          #   HTML page handlers / endpoints (optional)
 │   │   ├── Api/            #   JSON API endpoints (optional)
-│   │   └── Router.lean     #   root Http.Router assembling mounted sub-endpoints
-│   └── Serve.lean          # (optional) thin store-generic IO wiring (serve, workers)
+│   │   └── Router.lean     #   root EffectRouter assembling mounted SubRouters
+│   └── Serve.lean          # (optional) thin store-generic IO wiring (App.serveEffect, workers)
 ├── Main.lean               # CLI entrypoint: env/flags → DB driver → Serve
-├── migrations/             # Plain SQL migrations run once in filename order
+├── migrations/             # Plain SQL migrations (or schema-generated DDL) run in order
 ├── assets/                 # (optional) static CSS/JS/images embedded via include_str
 ├── Proofs/                 # Separate Lake library (imports MyApp + Lanes.Semantics)
 │   ├── Invariants.lean     # (optional) shared state and authorization predicates
 │   ├── Domain.lean         # (or Proofs/*.lean mirroring MyApp/Domain/)
-│   ├── Web.lean            # (optional) router policy, auth, and CSRF proofs
+│   ├── Web.lean            # (optional) EffectRouterSound policy, auth, and CSRF proofs
 │   └── Axioms.lean         # Single #guard_msgs #print axioms gate for headline theorems
 ├── Tests/                  # Separate test library/exe (imports MyApp + Lanes.Testing)
 │   ├── Fakes/              # (optional) test fakes for MyApp/Services/
-│   ├── Model.lean          # (optional) Db.checkModel and Find counterexample searches
-│   ├── Web.lean            # (optional) pure Http.RouterLoopback tests
+│   ├── Model.lean          # (optional) DbM.checkModel / DST and Find.Typed searches
+│   ├── Web.lean            # (optional) pure Effect.Loopback tests
 │   ├── Live.lean           # (optional) live HTTP / PostgreSQL / restart tests
 │   └── Main.lean           # `lake test` entrypoint (`check`)
 ├── lakefile.toml
@@ -68,16 +68,16 @@ and full-stack web apps without empty folders or web-framework boilerplate:
 | What you are adding | Where it goes |
 | --- | --- |
 | Typed `Config` or `Environment.Reader` | `MyApp/Config.lean` (or `MyApp/Schema.lean` / `Main.lean` in small apps) |
-| Table (`lanes_data`), domain subtype, `Db.Migration` | `MyApp/Schema.lean` (or `MyApp/Domain.lean` in small apps) + `migrations/000N_*.sql` |
-| Business transaction (`Txn`) or read-only query (`Query`) | `MyApp/Domain.lean` or `MyApp/Domain/<Feature>.lean` |
-| Outbox worker, cron loop, verdict classifier, `Sequencer` | `MyApp/Jobs.lean` or `MyApp/Jobs/<Worker>.lean` |
+| Schema (`lanes_data schema`), domain subtype, `Db.Migration` | `MyApp/Schema.lean` (or `MyApp/Domain.lean` in small apps) + `migrations/000N_*.sql` |
+| Business transaction (`TxnME`) or read-only query (`QueryME`) | `MyApp/Domain.lean` or `MyApp/Domain/<Feature>.lean` |
+| Outbox worker, cron loop, verdict classifier | `MyApp/Jobs.lean` or `MyApp/Jobs/<Worker>.lean` |
 | External API client (e.g. Stripe) | `MyApp/Services/<Vendor>.lean` (its fake goes in `Tests/Fakes/<Vendor>.lean`) |
-| Route, `AuthScheme`, `Cors`, HTML view, JSON endpoint | `MyApp/Web.lean` or `MyApp/Web/{Auth,Layout,Views,Pages,Api,Router}.lean` |
+| Route, `AuthScheme`, `Cors`, HTML view, JSON endpoint, `SubRouter` | `MyApp/Web.lean` or `MyApp/Web/{Auth,Layout,Views,Pages,Api,Router}.lean` |
 | Static CSS, JS, or small embedded assets | `assets/<file>` loaded via `Static.Asset` + `include_str` (with `[[input_dir]]` in `lakefile.toml`) |
-| `EdgeRoute`, `Http.serve`, worker startup wiring | `MyApp/Serve.lean` (store-generic: `[Http.WebStore S]`, no DB driver import) |
+| `Http.App.serveEffect`, `Http.serve`, worker startup wiring | `MyApp/Serve.lean` (store-generic over `Cores.EffectBackend` / `TypedStoreE`, no DB driver import) |
 | Environment loading, DB driver choice, `main` | `Main.lean` |
-| Theorem (`Preserves`, `Migration.Keeps`, router policy) | `Proofs/<Feature>.lean` + one gate line in `Proofs/Axioms.lean` |
-| Model check, `Find` search, loopback test, live test | `Tests/Main.lean` or `Tests/{Model,Web,Live}.lean` |
+| Theorem (`DbM.Preserves`, `DbM.Store.invariant_sql`, `Migration.Keeps`, `EffectRouterSound`) | `Proofs/<Feature>.lean` + one gate line in `Proofs/Axioms.lean` |
+| Model check, `Find.Typed` search, `Effect.Loopback` test, live test | `Tests/Main.lean` or `Tests/{Model,Web,Live}.lean` |
 
 ## Static assets and Lake's artifact cache
 
@@ -123,13 +123,13 @@ MyApp.Config / MyApp.Schema → MyApp.Domain → MyApp.Jobs / MyApp.Web → MyAp
   or `Lanes.Testing`.** Because `MyApp`, `Proofs`, and `Tests` are separate `[[lean_lib]]` targets
   in `lakefile.toml`, the production binary links no proofs and no test fakes.
 - **Pure domain code (`MyApp/Schema.lean`, `MyApp/Domain.lean`, `MyApp/Domain/*`) never imports
-  `MyApp.Web`, `MyApp.Serve`, IO code, or a database driver (`Lanes.Services.Postgres`,
+  `MyApp.Web`, `MyApp/Serve`, IO code, or a database driver (`Lanes.Services.Postgres`,
   `Lanes.Services.Sqlite`).** Keep worker wiring and vendor HTTP clients in `MyApp/Jobs.lean` and
   `MyApp/Services/`.
-- **Store-generic wiring (`MyApp/Serve.lean`) is polymorphic in `[Http.WebStore S]`** and never
-  imports a concrete database driver. Only `Main.lean` and `Tests/` import `Lanes.Services.Postgres`
-  or `Lanes.Services.Sqlite`, so every server and worker runs identically on the in-memory store
-  and on PostgreSQL.
+- **Store-generic wiring (`MyApp/Serve.lean`) takes a `Cores.EffectBackend` (or `TypedStoreE`)**
+  and never imports a concrete database driver. Only `Main.lean` and `Tests/` import
+  `Lanes.Services.Postgres` or `Lanes.Services.Sqlite`, so every server and worker runs identically
+  on the in-memory store, SQLite, and PostgreSQL.
 - **Theorems live only in `Proofs/`**, never mixed into executable modules under `MyApp/`. Keeping
   proofs separate means a broken proof never blocks `lake test` from running model checks, and
   iterating on one feature's proofs only recompiles that proof file.
@@ -139,8 +139,8 @@ MyApp.Config / MyApp.Schema → MyApp.Domain → MyApp.Jobs / MyApp.Web → MyAp
 
 Start with the minimal layout generated by `lake exe lanes new my-app` (see `examples/counter`):
 
-- `MyApp/Domain.lean` (schema + queries + handler + migrations in one file)
-- `MyApp/Web.lean` (routes + views + router + `start`)
+- `MyApp/Domain.lean` (schema + `QueryME`/`TxnME` + migrations in one file)
+- `MyApp/Web.lean` (routes + views + `EffectRouter` + `start`)
 - `Proofs/Domain.lean` and `Proofs/Axioms.lean`
 - `Tests/Main.lean` and `Main.lean`
 
@@ -150,17 +150,16 @@ boundary:
 1. Extract `MyApp/Schema.lean` (and `MyApp/Config.lean` if config grows) when tables and domain
    types grow.
 2. Split `MyApp/Domain.lean` into feature modules (`MyApp/Domain/{Auth,Posts,...}.lean`), each
-   exposing its own `Db.Program Qᵢ Aᵢ`, and compose them in `MyApp/Domain.lean` with
-   `Db.Program.combine` (backed by `Handler.sum` and `Queries.sum`). In `Proofs/`, prove each
-   feature's invariant independently and combine them with `Db.Preserves.sum` and
-   `Db.Preserves.and`.
+   writing typed `QueryME`/`TxnME` functions over the shared `lanes_data schema` (or an indexed
+   command GADT `CmdHandlerE` for store-level proofs). In `Proofs/`, prove each feature's
+   `DbM.Preserves` independently and lift them across all SQL runs with `DbM.Store.invariant_sql`.
 3. Extract background workers, outbox consumers, and service bridges into `MyApp/Jobs.lean` (or
    `MyApp/Jobs/*.lean`) so `MyApp/Domain.lean` stays focused on core state transitions and queries
    (see `examples/payments/Shop/Jobs.lean`).
 4. Split `MyApp/Web.lean` into `MyApp/Web/{Auth,Layout,Views,Router}.lean` (or `Pages/` and `Api/`)
-   plus `MyApp/Serve.lean`. Lift feature endpoints into a combined store with `Endpoint.mapLeft` /
-   `Endpoint.mapRight` (or `Endpoint.map`) and mount prefixed sub-routers with `Router.mount` (or
-   `Route.pre` when typed `Route.link` values must carry the prefix).
+   plus `MyApp/Serve.lean`. Organize route groups as independent `Effect.SubRouter`s (each with its
+   own `prefixSegs`, `AuthScheme`, and error formatting) and assemble them with
+   `EffectRouter.mount` (using `Route.under` when typed `Route.link` values carry the prefix).
 5. Split `Proofs/Domain.lean` into `Proofs/{Invariants,Domain,Web}.lean` mirroring the feature
    modules, all gated from `Proofs/Axioms.lean`.
 6. Split `Tests/Main.lean` into `Tests/{Model,Web,Live}.lean` + `Tests/Fakes/` as needed.

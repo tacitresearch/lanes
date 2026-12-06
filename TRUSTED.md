@@ -208,6 +208,9 @@ Trusted of every C file (`native/`):
   Windows, vendored as released at tag `v1.5.8` (commit `0598a791bf9cbbf480793d778930fc635b044980`)
   and not counted in the trusted lines. Compiled and linked only on Windows (`target wepoll` in
   `lakefile.lean`). `lake test` checks both files against these checksums.
+- **Status (experimental):** Windows (`wepoll`) support is **experimental**. CI builds Lanes on
+  Windows and runs the pure test suite plus a live HTTP/SSE smoke test; PostgreSQL, TLS, and SQLite
+  live suites are tested on Linux and macOS.
 - **Trusted:** `wepoll` reports socket readiness via Windows IOCP as its `epoll_*` API specifies.
 
 ## Web and runtime IO
@@ -228,15 +231,16 @@ Trusted of every C file (`native/`):
 
 - **Does:** `Http.serveDispatch` serves on threads, each on a CPU of its own with a loop over its
   sockets, and one more that accepts, what stands behind each core's gate (`Cores.Behind`):
-  typed routers (`Http.App.router`, `Http.App.routerBackend`), WebSocket connections with
-  `Http.Hub` (`Http.App.websocket`, `Http.App.routerWebsocket`), and pure request handlers
-  (`Http.App.respond`). The C binds
-  non-blocking TCP sockets, their readiness (epoll, kqueue, or wepoll/IOCP on Windows) and a wake pipe. The Lean does what
-  `Acceptor.next`, `Acceptor.decide`, `Acceptor.offered`, `Acceptor.settle`, `Conn.step`,
-  `Gate.Pending.admit`, `Gate.Pending.receive`, `Gate.Pending.expire`, `Router.decide`,
-  `Ops.front`, `Streaming.ask`, `Streaming.sentDue` and `Offload`'s functions
-  return, and reads and ends a
-  connection, in the clear or through its TLS session, as `Channel.next`, `Channel.drained` and `Channel.settle` return.
+  typed `EffectRouter`s (`Http.App.serveEffect`, `Http.App.effectRouterOnLoops`,
+  `Http.App.effectRouter`), WebSocket connections with `Http.Hub` (`Http.App.websocket`, and
+  first-class WebSocket routes inside `Http.App.serveEffect`), and pure request handlers
+  (`Http.App.respond`). The C binds non-blocking TCP sockets, their readiness (epoll, kqueue, or
+  experimental wepoll/IOCP on Windows) and a wake pipe. The Lean does what `Acceptor.next`,
+  `Acceptor.decide`, `Acceptor.offered`, `Acceptor.settle`, `Conn.step`, `Gate.Pending.admit`,
+  `Gate.Pending.receive`, `Gate.Pending.expire`, `EffectRouter.decide`, `Ops.front`,
+  `Streaming.ask`, `Streaming.sentDue` and `Offload`'s functions return, and reads and ends a
+  connection, in the clear or through its TLS session, as `Channel.next`, `Channel.drained` and
+  `Channel.settle` return.
 - **Trusted:**
   - *The C.* It reads and writes the bytes it is given, and reports a socket each time it
     becomes readable or writable. A socket that failed or hung up is reported readable.
@@ -289,8 +293,8 @@ Trusted of every C file (`native/`):
     session has nothing to give. Without `tls` nothing of TLS is loaded or called.
   - *The path.* Each core has its own gate, with an equal share of `maxPending`, and its own
     request ids, a stride of 2^48 apart (`Cores.idSpan`). Each call it starts is the one
-    `Router.decide` returned, and each reply it hands the gate is rendered once for that call's
-    id.
+    `EffectRouter.decide` returned, and each reply it hands the gate is rendered once for that
+    call's id.
   - *Refused.* An input that what stands behind the gate refuses is answered `503`: the gate
     arms a request right after it forwards its input, and the core answers that request.
   - *Wake.* Each core has a pipe made before any core starts, which wakes its loop from any
@@ -330,53 +334,53 @@ Trusted of every C file (`native/`):
 `Lanes/Web/IO/Store.lean`, 44 lines\
 `Lanes/Web/IO/Router.lean`, 670 lines
 
-- **Trusted:** `Db.Calls.handler` runs each call the port reads on a task of its own and hands
-  its result back as an input, once. A call that throws is answered unknown. `Http.App.router`
-  serves by the store's driver on loops exactly when the store's `WebStore.loops` says a loop
-  does all that is asked, and else with `Http.Cores.offloaded`: each call's work, the call
-  run to its end on an offload thread, writes its result to a reference that the core reads
-  once it is told what became of the work, and answers as `Offloaded.result` decides. `Postgres.Typed.Driver.call` throws only
-  between attempts: what an attempt throws, and what making the call's context throws, it
-  catches itself ("The typed store's driver"). `Http.start` prints `Lifetime.notice` of the store's lifetime on standard error. `Db.Counts` applies `Tally` to its references
-  with `modify`, which Lean makes atomic: a store's driver on a core writes that core's own
-  (`Counts.part`), the offload threads of offloaded calls write one together, and `read` adds
-  them. With `OpsConfig.telemetry`, `Cores.traced` records a span for a call the core started for
-  a request that carries one, from the call to its reply, and hands the reply on unchanged; at
-  most `open_max` are open on a core, and only that core's thread reads or writes them.
+- **Trusted:** `Http.App.serveEffect` / `Http.App.effectRouterOnLoops` run pure `RouteEff`
+  branches inline on the core loop, dispatch `.query`, `.liveQuery`, and `.txn` directly to each
+  core's `Cores.EffectDriver`, and offload `.hashPassword`, `.verifyPassword`, `.httpCall`, `.ext`,
+  and `.ext`-bearing streaming pulls via `Cores.Place.offloadCancellable`. `Http.App.effectRouter`
+  adapts a blocking `EffectExecutor` via `EffectExecutor.toBackend` onto the same cancellable
+  offload pool, mapping timeouts to `.unknown` and refusals to `.failed`. `Db.Counts` applies
+  `Tally` to its references with `modify`, which Lean makes atomic: a store's driver on a core
+  writes that core's own (`Counts.part`), offloaded callers write one together, and `read` adds
+  them.
 
 ### Live routes served
 
 `Lanes/Web/IO/Live.lean`, 377 lines\
 `Lanes/Web/IO/live.js`, run by the browser, which `lanes lint` does not count
 
-- **Does:** One thread steps the live machine (`Db.Live.step`) on the inputs that wait in one
-  queue of at most `inbox_max`: the store's announcements, a stream's opening and watches, a
-  tick every `tick_ms` and up to `jitter_ms` more, a re-check every `recheck_ms`, and a stream
-  gone when it was not pulled for `lease_ms`. Each output waits for its stream's next pull,
-  which `Live.render` answers. A live query is answered on the core's loop by the core's
-  driver (`Cores.Driver.watch`), with the headers of `docs/LIVE.md` (`Live.Runner.watching`).
+- **Does:** One dedicated machine thread steps the indexed live machine (`Db.Live.Indexed.step`)
+  on the inputs that wait in one bounded queue (`inbox_max`): the store's announcements, stream
+  openings and watches, ticks, re-checks, and disconnected/expired streams. A second dedicated
+  timer thread maintains the lease heap, periodic ticks/re-checks, and optional DB-backed session
+  revocation polling (`checkAuth`). `POST /_lanes/live` creates/updates/removes/closes handles and
+  mints an `HttpOnly`, `SameSite=Lax`, `Path=/_lanes/live`-scoped encrypted `StatelessSub` cookie
+  so any replica sharing `Auth.Keys` can hydrate `GET /_lanes/live?sub=<handle>` with zero shared
+  RAM. Outputs wake the stream's owning core loop immediately via `Shared.wakeStream`. A live query
+  runs on the core's loop by the core's `EffectDriver.liveQuery`, with the headers of
+  `docs/LIVE.md`.
 - **Trusted:**
   - The machine's state is on its thread alone, and each input is one step.
   - An announcement is sent blocking, so none is dropped for a full queue. A stream's opening, a
-    watch, a tick and a re-check are refused when it is full: an opening or a watch ends the
-    stream as `busy`, after `gone` is sent for it if it had opened; a tick waits for the next;
-    and a re-check is sent again at the next tick.
+    watch, a tick and a re-check are refused when it is full: an opening or a watch returns `503`
+    on `POST` or ends the stream as `busy` on `GET`, after `gone` is sent for it if it had opened;
+    a tick waits for the next; and a re-check is sent again at the next tick.
   - An output is kept for a stream the runner holds, and dropped for one it has let go of; a
     stream is held before the machine hears it opened, and let go of before `gone` is sent.
   - The tokens' keys are the application's, the same on every instance (`docs/DEPLOY.md`).
-  - The relay gives a live query's reply to what waits for its id, once, on the core's thread
-    (`Cores.Place.seat`), and the gate of reads answers it as any read.
   - The browser runs `live.js` as written: it keeps the client's rules of `docs/LIVE.md`, which
     `LanesTests/LiveWatch.lean` checks as a model, not as this script.
-- **Tested:** `LanesTests/LiveServe.lean`, on the store in memory and on PostgreSQL: the headers of a
-  live route, a write told on the stream and one to another row not told, a re-check, a token
-  not signed and too many tokens denied, the script served, and a start with no key refused.
-  `scripts/test_live_js.py` runs `live.js` in Node with fake `fetch`, `EventSource` and timers:
-  network error retries, `503`/`504` backoff and `unwatch` timer cancellation, `lanes-rewatch`
-  backoff, the 16-token cap, `refused` stream reopening, empty `changed` payloads, `onerror`
-  reconnection, snapshot monotonicity and `data-lanes-live` binding.
-- **Not tested:** A full queue, a lease that ends, and `live.js` in a real browser. A full queue
-  depends on how fast the machine's thread takes its inputs, which a test cannot fix.
+- **Tested:** `LanesTests/LiveServe.lean`, on the store in memory and on PostgreSQL: live query
+  headers, `POST /_lanes/live` create/upsert/remove/close and cross-instance stateless cookie
+  hydration, writes told on the stream and writes to other rows not told, re-checks, forged/expired
+  and session-mismatched tokens denied, `/_lanes/live.js` served with ETag, and immediate session
+  revocation (`expired`). `scripts/test_live_js.py` runs `live.js` in Node with fake `fetch`,
+  `EventSource`, DOM, and timers (network error retries, `503`/`504` backoff, `unwatch` timer
+  cancellation, `lanes:changed` HTMX composition, `lanes:expired`, `MutationObserver` cleanup,
+  DOM morphing, and snapshot monotonicity). `scripts/live_browser_test.py` drives two live
+  PostgreSQL-backed `examples/chat` instances in real Chromium.
+- **Not tested:** A full queue and a lease that ends under live load. A full queue depends on how
+  fast the machine's thread takes its inputs, which a test cannot fix.
 
 ### The store in memory
 
@@ -631,12 +635,11 @@ bridge (`Session`, `Pool`, `BgListenerHandle`), and `Env.io`.
 `Lanes/Services/Postgres/IO/Migration.lean`, 52 lines
 
 `IO/Core.lean` is the unified typed-store driver for both `Async` callers (`Pool` on `BgLoop`,
-supporting legacy `Db.Txn`/`Program`, v0.1 `DbM`/`SqlOp` with 1-RTT `DbM.both` pipelining, and
-`prepare`/`migrate`) and direct HTTP core loops (`Driver.backend` using `Engine.Wire`, sharing
-the pool's process-wide `Budget` and HA multi-host `HostBook`). `IO/Database.lean` is
-`Postgres.Database`, the store `main` chooses. `IO/Migration.lean` runs a migration's SQL from
-given rows in a transaction it rolls back, for the oracle and an application's checks only
-(`Lanes.Services.Postgres.Testing`).
+running `DbM`/`SqlOp` with 1-RTT `DbM.both` pipelining, `prepare`/`migrate`, and `TypedStoreE`)
+and direct HTTP core loops (`Driver.backend` using `Engine.Wire`, sharing the pool's process-wide
+`Budget` and HA multi-host `HostBook`). `IO/Database.lean` is `Postgres.Database`, the store
+`main` chooses. `IO/Migration.lean` runs a migration's SQL from given rows in a transaction it
+rolls back, for the oracle and an application's checks only (`Lanes.Services.Postgres.Testing`).
 
 - **Trusted:**
   - An attempt is `BEGIN ISOLATION LEVEL SERIALIZABLE` (or `SERIALIZABLE READ ONLY` for queries),
@@ -722,20 +725,14 @@ given rows in a transaction it rolls back, for the oracle and an application's c
     connection's opening, under which SQLite has a
     commit on the disk before it answers it, so a committed write survives a restart and a
     loss of power (contract 4).
-  - Every attempt of a call runs at the call's one context: the wall clock, 8 random bytes and
-    the ids the supply gives. A block of ids is used only once the transaction that moved
-    `lanes_ids` past it is answered committed, so the blocks given are disjoint in every life
-    of a file (the premise of `Ids.Supply.given_nodup`). A database in memory begins at
-    random below `Memory.begin_max` blocks of `Memory.block`, as the store in memory does, and
-    trusts what it trusts for that (`hapart`, `hfew` of `Lanes.Db.Memory.keeps`, which is not
-    proved of this store): its ids advance `Config.block` at a time, so two lives of n blocks meet
-    with a chance of about n · `Config.block` / 256 in 2^43, four times the store in memory's by
-    default.
-  - A call whose request the program names `ordered` takes no held id: its ids, and its order,
-    are of a block it takes, and blocks are taken in transactions on the one file, so a call that
-    began after another committed has the larger order. Each such call uses a block, so the chance
-    above counts one block for each, and what was held of a lane is let go.
-  - `start` runs the migrations and makes the store's tables in one `BEGIN IMMEDIATE`
+  - Every attempt of a call runs at the call's one `Moment` (wall clock and 8 random bytes) with
+    lazy retry-memoized ids (`Lanes/Db/CallFlow.lean`). A block of ids is used only once the
+    transaction that moved `lanes_ids` past it is answered committed, so the blocks given are
+    disjoint in every life of a file. A database in memory begins at random below
+    `Memory.begin_max` blocks of `Memory.block`, as the store in memory does: its ids advance
+    `Config.block` at a time, so two lives of n blocks meet with a chance of about n ·
+    `Config.block` / 256 in 2^43.
+  - `prepareSchema` runs the migrations and checks declared tables in one `BEGIN IMMEDIATE`
     transaction, so instances started at once on one file run each migration once. It reads
     the migrations recorded, with their hashes, in that transaction, and sends what
     `Store.migrationSteps` gives, in order, or nothing when it refuses.
