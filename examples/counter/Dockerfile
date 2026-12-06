@@ -24,7 +24,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /app
 COPY --from=builder /app/.lake/build/bin/counter /usr/local/bin/counter
-COPY --from=builder /app/migrations ./migrations
 
 USER app
 ENV LANES_HOST=0.0.0.0
