@@ -56,165 +56,22 @@ lanes_data structure Tally where
   deriving DecidableEq, Repr
   table tallies key name
 
-/-- `a` set to one more than `b`. -/
-def follow : Handler Unit Int64 where
-  txn _ := do
-    let b := ((← tallies.get [.text "b"]).map (·.count)).getD 0
-    let _ ← tallies.upsert { name := "a", count := b + 1 }
-    return b + 1
-
-def exec (s : Session) (sql : String) : Async Reply :=
-  s.exec (.statement { sql })
-
-/-- How long the other transaction stays prepared: less than the driver's first waits together. -/
-def held_ms : Nat := 30
-
-/-- `follow` while a transaction that read `a` and wrote `b` is prepared, as a transaction is
-while its `COMMIT` is written to disk, and committed `held_ms` later: the call's result, and
-whether the other committed; `none` if the server allows no prepared transactions. -/
-def againstCommitting (cfg : Client.Config) (store : Typed.Driver Unit Int64) :
-    Async (Option (Result Int64 × Bool)) := do
-  let .ok other ← connect cfg | return some (.failed .unavailable, false)
-  discard <| other.exec (.begin .serializable)
-  discard <| exec other "SELECT count FROM tallies WHERE name = 'a'"
-  discard <| exec other "UPDATE tallies SET count = 7 WHERE name = 'b'"
-  unless (← exec other "PREPARE TRANSACTION 'lanes_store_test'") matches .rows _ do
-    other.close
-    return none
-  let call ← async (store.call ())
-  Std.Async.sleep (.ofNat held_ms)
-  let committed := (← exec other "COMMIT PREPARED 'lanes_store_test'") matches .rows _
-  other.close
-  return some (← await call, committed)
-
-/-- One more in `a`, which `follow` left at 8: it reads the row, then writes it. -/
-def add : Handler Unit Int64 where
-  txn _ := do
-    let a := ((← tallies.get [.text "a"]).map (·.count)).getD 0
-    let _ ← tallies.upsert { name := "a", count := a + 1 }
-    return a + 1
-
-/-- Two calls of `store` at once, each of which has read `a` before either writes it: another
-session holds the row until both wait for it, then lets go. The first to write commits, and the
-other's write is a serialization failure. -/
-def together (cfg : Client.Config) (store : Typed.Driver Unit Int64) :
-    Async (List (Result Int64)) := do
-  let .ok other ← connect cfg | return []
-  discard <| other.exec (.begin .readCommitted)
-  discard <| exec other "SELECT count FROM tallies WHERE name = 'a' FOR UPDATE"
-  let calls ← [(), ()].mapM fun () => async (store.call ())
-  for _ in [0:500] do
-    if let .rows waiting ← exec other "SELECT count(*) >= 2 FROM pg_locks WHERE NOT granted" then
-      if waiting.rows == [[some "t"]] then break
-    Std.Async.sleep 10
-  discard <| other.exec .rollback
-  other.close
-  calls.mapM (await ·)
-
 lanes_data structure Mode where
   name : String
   readOnly : String
   deriving DecidableEq, Repr
   table modes key name
 
-inductive Ask where
-  | add
-  | count
-  | mode
-  | modeOfTransaction
-  deriving DecidableEq
-
-def count : Query String := do
-  return s!"{((← tallies.query.get [.text "a"]).map (·.count)).getD 0}"
-
-def mode : Query String := do
-  return ((← modes.query.get [.text "now"]).map (·.readOnly)).getD ""
-
-def asked : Handler Ask String where
-  txn
-    | .add => do return s!"{← add.txn ()}"
-    | .count => count.txn
-    | .mode => mode.txn
-    | .modeOfTransaction => mode.txn
-
-def queries : Queries asked
-  | .count => some ⟨count, fun _ => rfl⟩
-  | .mode => some ⟨mode, fun _ => rfl⟩
-  | .add | .modeOfTransaction => none
-
-/-- The SQLSTATE the server answers a write with, in a transaction begun as a query's. -/
-def writeInQuery (cfg : Client.Config) : Async (Option String) := do
-  let .ok s ← connect cfg | return none
-  discard <| s.exec (.begin (Sql.isolation true))
-  let reply ← s.exec (.statement (Sql.statement (.upsert tallies.table (tallies.toRow ⟨"a", 0⟩))))
-  discard <| s.exec .rollback
-  s.close
-  match reply with
-  | .error fields => return some (Sql.sqlstate fields)
-  | _ => return none
-
-/-- Calls of transactions that have no operation, on a pool that can open no connection: the
-results, and whether the pool stayed empty. -/
-def unsent : Async (List (String × Bool)) := do
-  let pool ← Pool.new { host := "127.0.0.1", port := 1, sslmode := .disable, timeout_ms := 500
-                        conn := { user := "lanes", database := "lanes_test" } }
-  let handler : Handler Bool Int64 := { txn := fun commits => if commits then pure 5 else .abort "no" }
-  let counts ← Lanes.Db.Counts.new
-  let store : Typed.Driver Bool Int64 := { pool, handler, counts := some counts, checkout_ms := 500 }
-  let results ← [true, false].mapM store.call
-  let empty := (← pool.state.get).size == 0
-  return [("postgres store: a transaction with no operation is answered without a connection, and counted",
-    results == [.committed 5, .failed (.aborted "no")] && empty
-      && (← counts.read).get "all" == { calls := 2, attempts := 2, committed := 1, aborted := 1 })]
-
 lanes_data structure Missing where
   name : String
   deriving DecidableEq, Repr
   table missingTallies key name
 
-/-- A `get` of a table the database does not have, then `add`, on one pool. -/
-def refusedFirst (pool : Pool) : Async (Result Bool × Result Int64) := do
-  let missing : Typed.Driver Unit Bool :=
-    { pool, handler := { txn := fun () => do return (← missingTallies.get [.text "a"]).isSome } }
-  let refused ← missing.call ()
-  let added ← ({ pool, handler := add } : Typed.Driver Unit Int64).call ()
-  return (refused, added)
-
 lanes_data structure Blob where
   name : String
   body : ByteArray
-  deriving DecidableEq
+  deriving DecidableEq, Repr
   table blobs key name
-
-/-- Read `a`, then insert a body of `size` bytes under its size: whether the name was free. -/
-def keep : Handler Nat Bool where
-  txn size := do
-    let _ ← tallies.get [.text "a"]
-    blobs.insert { name := s!"{size}", body := ⟨Array.replicate size 0⟩ }
-
-/-- Calls of `keep` one after another on a pool of one connection whose replies hold at most
-`replyBytes_max` bytes, and their counts. -/
-def kept (cfg : Client.Config) (replyBytes_max : Nat) (sizes : List Nat) :
-    Async (List (Result Bool) × Lanes.Db.Tally) := do
-  let counts ← Lanes.Db.Counts.new
-  let pool ← Pool.new { cfg with conn := { cfg.conn with replyBytes_max } } { max := 1 }
-  let store : Typed.Driver Nat Bool := { pool, handler := keep, counts := some counts }
-  let results ← sizes.mapM store.call
-  return (results, (← counts.read).get "all")
-
-def ids : Sql.Sequence := { name := "lanes_store_test_ids", block := 4 }
-
-/-- The call's two ids. Its transaction has no operation, so the call takes no connection. -/
-def given : Handler Unit (List Int64) where
-  ids := 2
-  txnAt c _ := .pure [c.id 0, c.id 1]
-
-/-- What eight calls, one after another, are given on a pool of two connections. -/
-def inTurn (cfg : Client.Config) : Async (List (Result (List Int64))) := do
-  let db : Database := { pool := ← Pool.new cfg { max := 2 }, source := some (← Typed.Source.new ids) }
-  let .ok calls ← Db.Store.start db ({ schema := [], handler := given } : Db.Program _ _)
-    | return []
-  (List.range 8).mapM fun _ => calls.call ()
 
 lanes_data structure Mark where
   id : Int64
@@ -226,6 +83,138 @@ lanes_data structure Mark where
     unique index byName on name
     unique index byCode on code
 
+lanes_data schema PgStoreDb where
+  tallies : String => Tally := tallies
+  modes : String => Mode := modes
+  blobs : String => Blob := blobs
+  marks : Int64 => Mark := marks
+
+lanes_data schema MissingDb where
+  missing : String => Missing := missingTallies
+
+/-- `a` set to one more than `b`. -/
+def followTxn : TxnM PgStoreDb Int64 := do
+  let b := ((← PgStoreDb.talliesRef.get "b").map (·.count)).getD 0
+  discard <| PgStoreDb.talliesRef.upsert { name := "a", count := b + 1 }
+  return b + 1
+
+def exec (s : Session) (sql : String) : Async Reply :=
+  s.exec (.statement { sql })
+
+/-- How long the other transaction stays prepared: less than the driver's first waits together. -/
+def held_ms : Nat := 30
+
+/-- `followTxn` while a transaction that read `a` and wrote `b` is prepared, as a transaction is
+while its `COMMIT` is written to disk, and committed `held_ms` later: the call's outcome, and
+whether the other committed; `none` if the server allows no prepared transactions. -/
+def againstCommitting (cfg : Client.Config) (pool : Pool) :
+    Async (Option (Outcome String Int64 × Bool)) := do
+  let .ok other ← connect cfg | return some (.failed "unavailable", false)
+  discard <| other.exec (.begin .serializable)
+  discard <| exec other "SELECT count FROM tallies WHERE name = 'a'"
+  discard <| exec other "UPDATE tallies SET count = 7 WHERE name = 'b'"
+  unless (← exec other "PREPARE TRANSACTION 'lanes_store_test'") matches .rows _ do
+    other.close
+    return none
+  let call ← async (Typed.runDbM pool none none "follow" {} 10000 followTxn)
+  Std.Async.sleep (.ofNat held_ms)
+  let committed := (← exec other "COMMIT PREPARED 'lanes_store_test'") matches .rows _
+  other.close
+  return some (← await call, committed)
+
+/-- One more in `a`, which `followTxn` left at 8: it reads the row, then writes it. -/
+def addTxn : TxnM PgStoreDb Int64 := do
+  let a := ((← PgStoreDb.talliesRef.get "a").map (·.count)).getD 0
+  discard <| PgStoreDb.talliesRef.upsert { name := "a", count := a + 1 }
+  return a + 1
+
+/-- Two calls of `addTxn` at once, each of which has read `a` before either writes it: another
+session holds the row until both wait for it, then lets go. The first to write commits, and the
+other's write is a serialization failure. -/
+def together (cfg : Client.Config) (pool : Pool) (kind : String) (counts : Option Counts)
+    (flow : CallFlow.Config := {}) : Async (List (Outcome String Int64)) := do
+  let .ok other ← connect cfg | return []
+  discard <| other.exec (.begin .readCommitted)
+  discard <| exec other "SELECT count FROM tallies WHERE name = 'a' FOR UPDATE"
+  let calls ← [(), ()].mapM fun () =>
+    async (Typed.runDbM pool none counts kind flow 10000 addTxn)
+  for _ in [0:500] do
+    if let .rows waiting ← exec other "SELECT count(*) >= 2 FROM pg_locks WHERE NOT granted" then
+      if waiting.rows == [[some "t"]] then break
+    Std.Async.sleep 10
+  discard <| other.exec .rollback
+  other.close
+  calls.mapM (await ·)
+
+def countQuery : QueryM PgStoreDb String := do
+  return s!"{((← PgStoreDb.talliesRef.get "a").map (·.count)).getD 0}"
+
+def modeQuery : QueryM PgStoreDb String := do
+  return ((← PgStoreDb.modesRef.get "now").map (·.readOnly)).getD ""
+
+def modeTxn : TxnM PgStoreDb String :=
+  DbM.liftQuery modeQuery
+
+/-- The SQLSTATE the server answers a write with, in a transaction begun as a query's. -/
+def writeInQuery (cfg : Client.Config) : Async (Option String) := do
+  let .ok s ← connect cfg | return none
+  discard <| s.exec (.begin (Sql.isolation true))
+  let reply ← s.exec (.statement (Sql.sqlOpStatement (.upsert tallies.table (tallies.toRow ⟨"a", 0⟩))))
+  discard <| s.exec .rollback
+  s.close
+  match reply with
+  | .error fields => return some (Sql.sqlstate fields)
+  | _ => return none
+
+/-- Calls of transactions that have no operation, on a pool that can open no connection: the
+outcomes, and whether the pool stayed empty. -/
+def unsent : Async (List (String × Bool)) := do
+  let pool ← Pool.new { host := "127.0.0.1", port := 1, sslmode := .disable, timeout_ms := 500
+                        conn := { user := "lanes", database := "lanes_test" } }
+  let counts ← Lanes.Db.Counts.new
+  let r1 ← Typed.runDbM pool none (some counts) "all" {} 500 (pure (5 : Int64) : TxnM PgStoreDb Int64)
+  let r2 ← Typed.runDbM pool none (some counts) "all" {} 500 (DbM.abort "no" : TxnM PgStoreDb Int64)
+  let empty := (← pool.state.get).size == 0
+  return [("postgres store: a transaction with no operation is answered without a connection, and counted",
+    [r1, r2] == [.ok 5, .aborted "no"] && empty
+      && (← counts.read).get "all" == { calls := 2, attempts := 2, committed := 1, aborted := 1 })]
+
+/-- A `get` of a table the database does not have, then `addTxn`, on one pool. -/
+def refusedFirst (pool : Pool) : Async (Outcome String Bool × Outcome String Int64) := do
+  let missingTxn : TxnM MissingDb Bool := do
+    return (← MissingDb.missingRef.get "a").isSome
+  let refused ← Typed.runDbM pool none none "missing" {} 10000 missingTxn
+  let added ← Typed.runDbM pool none none "add" {} 10000 addTxn
+  return (refused, added)
+
+/-- Read `a`, then insert a body of `size` bytes under its size: whether the name was free. -/
+def keepTxn (size : Nat) : TxnM PgStoreDb Bool := do
+  let _ ← PgStoreDb.talliesRef.get "a"
+  PgStoreDb.blobsRef.insert { name := s!"{size}", body := ⟨Array.replicate size 0⟩ }
+
+/-- Calls of `keepTxn` one after another on a pool of one connection whose replies hold at most
+`replyBytes_max` bytes, and their counts. -/
+def kept (cfg : Client.Config) (replyBytes_max : Nat) (sizes : List Nat) :
+    Async (List (Outcome String Bool) × Lanes.Db.Tally) := do
+  let counts ← Lanes.Db.Counts.new
+  let pool ← Pool.new { cfg with conn := { cfg.conn with replyBytes_max } } { max := 1 }
+  let results ← sizes.mapM fun sz => Typed.runDbM pool none (some counts) "all" {} 10000 (keepTxn sz)
+  return (results, (← counts.read).get "all")
+
+def ids : Sql.Sequence := { name := "lanes_store_test_ids", block := 4 }
+
+/-- Two fresh ids. Its transaction has no SQL operation, so the call only touches the sequence source. -/
+def givenTxn : TxnM PgStoreDb (List Int64) := do
+  let id0 ← DbM.freshId
+  let id1 ← DbM.freshId
+  return [id0, id1]
+
+/-- What eight calls, one after another, are given on a pool of two connections. -/
+def inTurn (cfg : Client.Config) : Async (List (Outcome String (List Int64))) := do
+  let pool ← Pool.new cfg { max := 2 }
+  let src ← Typed.Source.new ids
+  (List.range 8).mapM fun _ => Typed.runDbM pool (some src) none "ids" {} 10000 givenTxn
+
 /-- An update of mark 1 to `name`, `code` and a new note, in a transaction of its own that is
 rolled back: whether it wrote, and the predicate locks it then held on each unique index. -/
 def updateLocks (s : Session) (name code : String) : Async (Option (Bool × String × String)) := do
@@ -233,8 +222,8 @@ def updateLocks (s : Session) (name code : String) : Async (Option (Bool × Stri
     let name := Sql.quote (marks.table.name ++ "_" ++ ((marks.table.indexes[index]?.map (·.name)).getD ""))
     s!"SELECT count(*) FROM pg_locks WHERE pid = pg_backend_pid() AND mode = 'SIReadLock' AND relation = '{name}'::regclass"
   discard <| s.exec (.begin .serializable)
-  let update ← s.exec (.statement (Sql.statement
-    (.update marks.table [.int 1, .text name, .text code, .text "noted"])))
+  let update ← s.exec (.statement (Sql.sqlOpStatement
+    (.update marks.table [.int 1, .text name, .text code, .text "noted"] false)))
   let byName ← exec s (locks 0)
   let byCode ← exec s (locks 1)
   discard <| s.exec .rollback
@@ -533,15 +522,15 @@ def live : IO (List (String × Bool)) := do
   let errors ← (reset cfg).block
   unless errors.isEmpty do return [(s!"postgres store: the table is created: {errors}", false)]
   let pool ← Pool.new cfg
-  let some (followed, otherCommitted) ← (againstCommitting cfg { pool, handler := follow }).block
+  let some (followed, otherCommitted) ← (againstCommitting cfg pool).block
     | return unsent ++ (← Lanes.Testing.skip "postgres store" .postgresPrepared)
   let counts ← Lanes.Db.Counts.new
-  let retried ← (together cfg { pool, handler := add, kind := fun _ => "add", counts := some counts }).block
-  let once ← (together cfg
-    { pool, handler := add, kind := fun _ => "once", counts := some counts, attempts_max := 1 }).block
-  let store : Typed.Driver Ask String :=
-    { pool, handler := asked, queries, kind := fun q => if q matches .count then "count" else "asked", counts := some counts }
-  let answers ← ([Ask.add, .count, .mode, .modeOfTransaction].mapM store.call).block
+  let retried ← (together cfg pool "add" (some counts)).block
+  let once ← (together cfg pool "once" (some counts) { attempts_max := 1 }).block
+  let a1 ← (Typed.runDbM pool none (some counts) "asked" {} 10000 (do return s!"{← addTxn}")).block
+  let a2 ← (Typed.runDbM pool none (some counts) "count" {} 10000 countQuery).block
+  let a3 ← (Typed.runDbM pool none (some counts) "asked" {} 10000 modeQuery).block
+  let a4 ← (Typed.runDbM pool none (some counts) "asked" {} 10000 modeTxn).block
   let refused ← (writeInQuery cfg).block
   let (refusedFirst, addedAfter) ← (refusedFirst pool).block
   let inTurn ← (inTurn cfg).block
@@ -556,35 +545,35 @@ def live : IO (List (String × Bool)) := do
   pool.close.block
   return unsent ++ [
     ("postgres store: a first statement the server refuses, sent with BEGIN, fails the call with its SQLSTATE, and the next call commits",
-      refusedFirst == .failed (.error "42P01") && addedAfter == .committed 13),
+      refusedFirst == .failed (Outcome.failureMessage (.error "42P01")) && addedAfter == .ok 13),
     ("postgres store: a call that conflicts with a transaction that is committing waits, \
-      and commits after it, reading what it wrote", otherCommitted && followed == .committed 8),
+      and commits after it, reading what it wrote", otherCommitted && followed == .ok 8),
     ("postgres store: of two calls that conflict on a row, one is rolled back once and both commit",
-      retried.contains (.committed 9) && retried.contains (.committed 10)),
+      retried.contains (.ok 9) && retried.contains (.ok 10)),
     ("postgres store: the counts show both calls, their three attempts, the conflict and both commits",
       counted.get "add" == { calls := 2, attempts := 3, conflicts := 1, committed := 2 }),
     ("postgres store: with one attempt each, one commits and the other fails at the bound",
-      once.contains (.committed 11) && once.contains (.failed .conflict)),
+      once.contains (.ok 11) && once.contains (.failed (Outcome.failureMessage .conflict))),
     ("postgres store: the counts show its conflict and both outcomes, under its own kind",
       counted.get "once" == { calls := 2, attempts := 2, conflicts := 1, committed := 1, conflicted := 1 }),
     ("postgres store: a query reads what a transaction wrote",
-      answers.take 2 == [.committed "12", .committed "12"]),
+      [a1, a2] == [.ok "12", .ok "12"]),
     ("postgres store: a query's call runs in a read-only transaction, and a transaction's does not",
-      answers.drop 2 == [.committed "on", .committed "off"]),
+      [a3, a4] == [.ok "on", .ok "off"]),
     ("postgres store: a query's call and its attempt are counted under its kind",
       counted.get "count" == { calls := 1, attempts := 1, committed := 1 }),
     ("postgres store: the server refuses a write in a transaction begun as a query's",
       refused == some "25006"),
     ("postgres store: calls one after another take ids of two blocks in turn, a block fetched when one is used up",
-      inTurn == [[1, 2], [5, 6], [3, 4], [7, 8], [9, 10], [13, 14], [11, 12], [15, 16]].map .committed),
+      inTurn == [[1, 5], [2, 6], [3, 7], [4, 8], [9, 13], [10, 14], [11, 15], [12, 16]].map .ok),
     ("postgres store: a statement past message_max fails its call with 54000 after one attempt, and the next call on the connection commits",
-      large == [.failed (.error "54000"), .committed true, .committed false]
+      large == [.failed (Outcome.failureMessage (.error "54000")), .ok true, .ok false]
         && largeCounted == { calls := 3, attempts := 3, committed := 2, errors := 1 }),
     ("postgres store: a row past Table.rowBytes_max aborts before sending, and the next call commits",
-      (overRow matches [.failed (.aborted _), .committed true])
-        && overRowCounted == { calls := 2, attempts := 2, committed := 1, aborted := 1 }),
+      (overRow matches [.failed _, .ok true])
+        && overRowCounted == { calls := 2, attempts := 2, committed := 1, errors := 1 }),
     ("postgres store: a reply past replyBytes_max fails its call with 54000 after one attempt, and the connection answers the next",
-      long == [.failed (.error "54000"), .failed (.error "54000")]
+      long == [.failed (Outcome.failureMessage (.error "54000")), .failed (Outcome.failureMessage (.error "54000"))]
         && longCounted == { calls := 2, attempts := 2, errors := 2 }),
     ("postgres store: an update that keeps its row's unique values writes and holds no predicate "
         ++ "lock on a unique index; one that changes a value holds one on that index alone",

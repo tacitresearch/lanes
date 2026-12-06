@@ -22,7 +22,8 @@ namespace LanesTests.Oracle.Service.Pg
 
 open Lanes.Db
 open Lanes (Json)
-open LanesTests.Oracle.Service.Typed (Out Gen valueJson readValue rowJson readRow boundJson readBound)
+open LanesTests.Oracle.Service.Typed (Bound Out Gen valueJson readValue rowJson readRow boundJson readBound
+  runGet runScan runWriteBool outcomeJson readOutcome)
 
 /-! ## The schema -/
 
@@ -63,6 +64,69 @@ def tables : List Table := [ints, texts, blobs, mixed, uniques]
 
 def schema : Schema := tables ++ [queue.table]
 
+/-! ## Oracle scan & operation AST (compiled to v0.1 `SqlOp` / `DbM`) -/
+
+structure Scan where
+  table : Table
+  index : Option Index := none
+  eq : Row := []
+  lower : Option Bound := none
+  upper : Option Bound := none
+  order : Order := .asc
+  limit : Nat
+  deriving DecidableEq, Repr
+
+def Scan.columns (s : Scan) : List Nat :=
+  match s.index with
+  | some ix => ix.columns
+  | none => List.range s.table.key
+
+def Scan.toRichScan (s : Scan) : RichScan :=
+  let cols := s.columns
+  let eqConds := (cols.take s.eq.length).zip s.eq |>.map fun (c, v) => SqlWhere.atom c (.eq v)
+  let loCond := match cols[s.eq.length]?, s.lower with
+    | some c, some b => [SqlWhere.atom c (if b.inclusive then .ge b.value else .gt b.value)]
+    | _, _ => []
+  let hiCond := match cols[s.eq.length]?, s.upper with
+    | some c, some b => [SqlWhere.atom c (if b.inclusive then .le b.value else .lt b.value)]
+    | _, _ => []
+  let where_ := (eqConds ++ loCond ++ hiCond).foldl SqlWhere.and .true_
+  let keyTail := (List.range s.table.key).filter (!cols.contains ·)
+  let orderBy := (cols ++ keyTail).map fun c => { column := c, order := s.order }
+  { table := s.table, where_, orderBy, limit := s.limit }
+
+def Scan.valid (s : Scan) : Bool :=
+  s.index.all (s.table.indexes.contains ·)
+    && s.eq.length ≤ s.columns.length
+    && (s.lower.isNone && s.upper.isNone || s.eq.length < s.columns.length)
+    && (SqlOp.scan s.toRichScan).valid
+
+inductive Op where
+  | get (table : Table) (key : Row)
+  | getForUpdate (table : Table) (key : Row)
+  | scan (s : Scan)
+  | count (s : Scan)
+  | scanCols (s : Scan) (cols : List Nat)
+  | insert (table : Table) (row : Row)
+  | update (table : Table) (row : Row)
+  | upsert (table : Table) (row : Row)
+  | delete (table : Table) (key : Row)
+  deriving DecidableEq, Repr
+
+def Op.writes : Op → Bool
+  | .get .. | .scan _ | .count _ | .scanCols .. => false
+  | .getForUpdate .. | .insert .. | .update .. | .upsert .. | .delete .. => true
+
+def Op.valid : Op → Bool
+  | .get t k => (SqlOp.get t k).valid
+  | .getForUpdate t k => (SqlOp.getForUpdate t k false).valid
+  | .scan s | .count s => s.valid
+  | .scanCols s cols => s.valid && cols.all (· < s.table.columns.length)
+  | .insert t r => (SqlOp.insert t r).valid
+  | .update t r => (SqlOp.update t r false).valid
+  | .upsert t r => (SqlOp.upsert t r).valid
+  | .delete t k => (SqlOp.delete t k false).valid
+
 /-! ## Steps -/
 
 inductive JobStep where
@@ -84,47 +148,125 @@ inductive Step where
   | job (j : JobStep)
   deriving DecidableEq, Repr
 
-def Out.of : (o : Op) → o.Ret → Out
-  | .get .., r | .getForUpdate .., r => .row r
-  | .scan _, rs | .scanCols .., rs => .rows rs
-  | .count _, n => .row (some [.int (Int64.ofNat n)])
-  | .insert .., b | .update .., b | .upsert .., b | .delete .., b => .flag b
-
-def runOp (o : Op) : Txn Out := .op o fun r => .pure (Out.of o r)
+def runOp : Op → TxnM Db Out
+  | .get t k => .row <$> runGet t k
+  | .getForUpdate t k =>
+    let sql := SqlOp.getForUpdate t k false
+    if sql.valid then
+      DbM.write rfl {
+        sql, decode := fun | .row r => .ok r | _ => .error "row"
+        eval := fun db => (sql.onRows (db.rows t.name)).1 |> fun r => (r, db) } fun r => .pure (.row r)
+    else DbM.abort s!"a SQL operation on {t.name} that the schema does not admit"
+  | .scan s =>
+    if s.valid then .rows <$> runScan s.toRichScan
+    else DbM.abort s!"a SQL operation on {s.table.name} that the schema does not admit"
+  | .count s =>
+    if s.valid then
+      let sql := SqlOp.count s.toRichScan
+      DbM.read {
+        sql, decode := fun | .count n => .ok n | _ => .error "count"
+        eval := fun db => (sql.onRows (db.rows s.table.name)).1 } fun n =>
+        .pure (.row (some [.int (Int64.ofNat n)]))
+    else DbM.abort s!"a SQL operation on {s.table.name} that the schema does not admit"
+  | .scanCols s cols =>
+    if s.valid && cols.all (· < s.table.columns.length) then do
+      let rs ← runScan s.toRichScan
+      return .rows (rs.map fun r => cols.map fun c => r.getD c .null)
+    else DbM.abort s!"a SQL operation on {s.table.name} that the schema does not admit"
+  | .insert t r => .flag <$> runWriteBool (.insert t r) rfl
+  | .update t r => .flag <$> runWriteBool (.update t r false) rfl
+  | .upsert t r => .flag <$> runWriteBool (.upsert t r) rfl
+  | .delete t k => .flag <$> runWriteBool (.delete t k false) rfl
 
 def intRow (key a : Int64) : Row := [.int key, .int a, .null, .null, .null, .null]
 
-def JobStep.run : JobStep → Txn (List Out)
+def JobStep.run : JobStep → TxnM Db (List Out)
   | .enqueue id key due_ms => do
-    match ← queue.enqueue id key "w" due_ms with
-    | .added i => return [.row (some [.int i, .bool true])]
-    | .already i => return [.row (some [.int i, .bool false])]
-  | .due now_ms limit => do return [.rows ((← (queue.listDue now_ms limit).txn).map fun i => [.int i])]
-  | .claim id now_ms => do return [.row ((← queue.claim jobs id now_ms).map queue.toRow)]
+    let job : Jobs.Job String :=
+      { id, key, work := "w", due_ms, status := .pending, attempts := 0, lease := 0 }
+    if queue.fitsHeadroom job then
+      if ← runWriteBool (.insert queue.table (queue.toRow job)) rfl then
+        return [.row (some [.int id, .bool true])]
+      else
+        let sc : RichScan :=
+          { table := queue.table, where_ := SqlWhere.atom 1 (.eq (.text key)),
+            orderBy := [{ column := 0, order := .asc }], limit := 1 }
+        match ← runScan sc with
+        | r :: _ => return [.row (some [r.getD 0 (.int 0), .bool false])]
+        | [] => DbM.abort "the job's id is taken"
+    else DbM.abort "the job row leaves no headroom for a failure note"
+  | .due now_ms limit => do
+    let sc : RichScan :=
+      { table := queue.table
+        where_ := (SqlWhere.atom 4 (.eq (.int Jobs.Status.pending.code))).and
+          (SqlWhere.atom 3 (.le (.int now_ms)))
+        orderBy := [{ column := 3, order := .asc }, { column := 0, order := .asc }]
+        limit := min limit Lanes.Db.Scan.limit_max }
+    let rs ← runScan sc
+    return [.rows (rs.map fun r => [r.getD 0 (.int 0)])]
+  | .claim id now_ms => do
+    match ← runGet queue.table [.int id] with
+    | none => return [.row none]
+    | some raw =>
+      match queue.ofRow raw with
+      | some j =>
+        if j.status == .pending && j.due_ms ≤ now_ms then
+          let j' := jobs.claimedSafe now_ms j
+          discard <| runWriteBool (.update queue.table (queue.toRow j') false) rfl
+          return [.row (if j'.status == .pending then some (queue.toRow j') else none)]
+        else return [.row none]
+      | none => return [.row none]
   | .finish id lease now_ms ok => do
-    return [.flag (← queue.finish jobs id lease now_ms (if ok then .ok else .retry "no"))]
-  | .cancel key => do return [.flag (← queue.cancel key)]
+    match ← runGet queue.table [.int id] with
+    | none => return [.flag false]
+    | some raw =>
+      match queue.ofRow raw with
+      | none => return [.flag false]
+      | some j =>
+        if j.status == .pending && j.lease == lease then
+          let j' := jobs.finishedSafe now_ms j (if ok then .ok else .retry "no")
+          return [.flag (← runWriteBool (.update queue.table (queue.toRow j') false) rfl)]
+        else return [.flag false]
+  | .cancel key => do
+    let sc : RichScan :=
+      { table := queue.table, where_ := .atom 1 (.eq (.text key)),
+        orderBy := [{ column := 0, order := .asc }], limit := 1 }
+    match ← runScan sc with
+    | r :: _ =>
+      match queue.ofRow r with
+      | some j =>
+        if j.status == .pending then
+          let j' := { j with status := .cancelled }
+          return [.flag (← runWriteBool (.update queue.table (queue.toRow j') false) rfl)]
+        else return [.flag false]
+      | none => return [.flag false]
+    | [] => return [.flag false]
 
-def Step.run : Step → Txn (List Out)
+def Step.run : Step → TxnM Db (List Out)
   | .op o => do return [← runOp o]
   | .incr key => do
-    match ← Txn.get ints [.int key] with
+    match ← runGet ints [.int key] with
     | some r =>
       let a := match r[1]? with
         | some (Value.int a) => a + 1
         | _ => 0
-      return [.row (some r), .flag (← Txn.update ints (r.set 1 (.int a)))]
-    | none => return [.row none, .flag (← Txn.insert ints (intRow key 0))]
+      return [.row (some r), .flag (← runWriteBool (.update ints (r.set 1 (.int a)) false) rfl)]
+    | none => return [.row none, .flag (← runWriteBool (.insert ints (intRow key 0)) rfl)]
   | .tally s key => do
-    let rows ← Txn.scan s
-    return [.rows rows, .flag (← Txn.upsert ints (intRow key (Int64.ofNat rows.length)))]
+    if !s.valid then
+      DbM.abort s!"a SQL operation on {s.table.name} that the schema does not admit"
+    let rows ← runScan s.toRichScan
+    return [.rows rows, .flag (← runWriteBool (.upsert ints (intRow key (Int64.ofNat rows.length))) rfl)]
   | .branch first expect second => do
     let a ← runOp first
     if a == .flag expect then return [a, ← runOp second] else return [a]
   | .job j => j.run
 
-def handler : Handler (List Step) (List Out) where
-  txn steps := List.flatten <$> steps.mapM Step.run
+def stepsTxn (steps : List Step) : TxnM Db (List Out) :=
+  List.flatten <$> steps.mapM Step.run
+
+def runSteps (steps : List Step) (db : Db) : Except String (List Out × Db) :=
+  ((stepsTxn steps).run {} (fun _ => 0) 0 db).map fun (outs, db', _) => (outs, db')
 
 /-- Whether every step only reads, so that its call may run read only. -/
 def Step.reads : Step → Bool
@@ -341,14 +483,26 @@ def readStep (j : Json) : Option Step := do
 
 abbrev Event := Call (List Step) ⊕ Reply (List Out)
 
+def resultToOutcome : Result (List Out) → Outcome String (List Out)
+  | .committed a => .ok a
+  | .failed (.aborted why) => .aborted why
+  | .failed why => .failed (Outcome.failureMessage why)
+  | .unknown => .unknown "unknown"
+
+def outcomeToResult : Outcome String (List Out) → Result (List Out)
+  | .ok a => .committed a
+  | .aborted why => .failed (.aborted why)
+  | .failed _ => .failed .unavailable
+  | .unknown _ => .unknown
+
 def eventJson : Event → Json
   | .inl c => Json.mkObj [("call", c.id), ("steps", .arr (c.request.map stepJson).toArray)]
-  | .inr r => Json.mkObj [("reply", r.id), ("result", Typed.resultJson r.result)]
+  | .inr r => Json.mkObj [("reply", r.id), ("result", outcomeJson (resultToOutcome r.result))]
 
 def readEvent (j : Json) : Option Event :=
   match nat? j "call", nat? j "reply" with
   | some id, _ => do return .inl { id, request := ← (← (j.getObjVal? "steps" >>= Json.getArr?).toOption).toList.mapM readStep }
-  | none, some id => do return .inr { id, result := ← obj j "result" >>= Typed.readResult }
+  | none, some id => do return .inr { id, result := outcomeToResult (← obj j "result" >>= readOutcome) }
   | none, none => none
 
 def runJson (name : String) (events : List Event) : Json :=
@@ -359,8 +513,17 @@ def readRun (j : Json) : Option (String × List Event) := do
 
 /-- Whether the model allows the run, from the database `start`. -/
 def allowsFrom (start : Db) (events : List Event) : Bool :=
-  (({ worlds := [{ db := start }] } : State (List Step) (List Out)).run { calls_max := 4 } handler
-    (fun _ => [{}]) events).isSome
+  let init : DbM.Store.State Db String (List Step) (List Out) := { worlds := [{ db := start }] }
+  let model : DbM.Store.Config := { calls_max := 4 }
+  (events.foldlM (init := init) fun (st : DbM.Store.State Db String (List Step) (List Out)) (ev : Event) =>
+    match ev with
+    | Sum.inl c => some (st.observe model c)
+    | Sum.inr r =>
+      let outcome : Outcome String (List Out) := match r.result with
+        | .committed a => .ok a
+        | .failed _ => .failed "unavailable"
+        | .unknown => .unknown "unknown"
+      st.allow stepsTxn (fun _ => [{}]) { id := r.id, outcome }).isSome
 
 /-- Whether the model allows the run, from the empty tables. -/
 def allows (events : List Event) : Bool := allowsFrom (Db.empty schema) events
@@ -385,53 +548,46 @@ def fill (w : Wire) : IO Unit := do
   discard <| w.rows s!"INSERT INTO pg_uniques (k, u, v, w, x) SELECT 10 * g + 5, 'f' || g, int4send(g), true, g % 7 FROM {series}"
 
 /-- Every row of every table, by its key. -/
-def everything : List Step := schema.map fun t => .op (.scan { table := t, limit := Scan.limit_max })
+def everything : List Step := schema.map fun t => .op (.scan { table := t, limit := Lanes.Db.Scan.limit_max })
 
-/-! ## A call on a wire, one round trip at a time -/
+/-! ## A call on a wire, one round trip at a time (`DbStage`) -/
 
-open Lanes.Postgres (Request Reply Sql.start Sql.reply Sql.committed Sql.statement Sql.isolation)
+def typedToAttempt : TypedAttempt String (List Out) → Attempt (List Out)
+  | .committed a => .committed a
+  | .abortedE e => .aborted e
+  | .aborted e => .aborted e
+  | .conflict => .conflict
+  | .dropped => .dropped
+  | .unknown => .unknown
+  | .error c => .error c
 
-/-- What the reply awaited is to. -/
-inductive Stage where
-  | op (o : Op) (k : o.Ret → Txn (List Out))
-  | commit (outs : List Out)
-  | rollback (stop : Attempt (List Out))
-
-/-- What an attempt does next: a request and what its reply is to, or how it ended. -/
-inductive Next where
-  | send (r : Request) (stage : Stage)
+/-- Type-erased `DbStage` stepper (`Type 0`) so `Client` can hold it in an `IO.Ref`. -/
+inductive WireStep where
+  | send (request : Lanes.Postgres.Request) (onReply : Lanes.Postgres.Reply → WireStep) (isCommit : Bool)
   | ended (a : Attempt (List Out))
 
-/-- How an attempt begins: at the driver's isolation (`Sql.isolation`), or at `weaker`, for the
-runs that show the checks refuse a server that is not serializable. -/
-def Next.begin (readOnly : Bool) (t : Txn (List Out)) (weaker : Option Lanes.Postgres.Isolation := none) : Next :=
-  match Sql.start t with
-  | .done a => .ended a
-  | .first o k => .send (.beginThen (weaker.getD (Sql.isolation readOnly)) (Sql.statement o)) (.op o k)
+def eraseStep (iso : Lanes.Postgres.Isolation) :
+    Nat → Lanes.Postgres.DbStage.Step .write Db String (List Out) → WireStep
+  | 0, _ => .ended (.aborted "step fuel exhausted")
+  | _fuel + 1, .done a => .ended (typedToAttempt a)
+  | fuel + 1, .needId _ k inTx =>
+    eraseStep iso fuel (Lanes.Postgres.DbStage.advance iso {} inTx 0 (k 0))
+  | fuel + 1, .send req stage =>
+    let isCommit := match stage with | .commit _ => true | _ => false
+    .send req (fun reply => eraseStep iso fuel (stage.next iso {} reply)) isCommit
 
-def Next.within : Txn (List Out) → Next
-  | .pure outs => .send .commit (.commit outs)
-  | .abort why => .send .rollback (.rollback (.aborted why))
-  | .op o k =>
-    if o.valid then .send (.statement (Sql.statement o)) (.op o k)
-    else .send .rollback (.rollback (.aborted s!"an operation on {o.table.name} that the schema does not admit"))
-
-def Stage.next : Stage → Reply → Next
-  | .op o k, r =>
-    match Sql.reply o r with
-    | .ok ret => Next.within (k ret)
-    | .error .dropped => .ended .dropped
-    | .error stop => .send .rollback (.rollback stop)
-  | .commit outs, r => .ended (Sql.committed outs r)
-  | .rollback stop, _ => .ended stop
+def beginStep (readOnly : Bool) (steps : List Step)
+    (weaker : Option Lanes.Postgres.Isolation := none) : WireStep :=
+  let iso := weaker.getD (if readOnly then .serializableReadOnly else .serializable)
+  eraseStep iso 1024 (Lanes.Postgres.DbStage.begin iso {} (stepsTxn steps))
 
 inductive Doing where
   | idle
-  | ready (r : Request) (stage : Stage)
-  | sent (id : Nat) (stage : Stage)
+  | ready (r : Lanes.Postgres.Request) (onReply : Lanes.Postgres.Reply → WireStep) (isCommit : Bool)
+  | sent (id : Nat) (onReply : Lanes.Postgres.Reply → WireStep) (isCommit : Bool)
 
 structure Running where
-  txn : Txn (List Out)
+  steps : List Step
   readOnly : Bool
   attempts_max : Nat
   attempt : Nat := 0
@@ -466,7 +622,7 @@ def connection (c : Client) : IO Wire := do
   return w
 
 def start (c : Client) (steps : List Step) (readOnly : Bool := false) (attempts_max : Nat := 1) : IO Unit :=
-  c.running.set (some { txn := handler.txn steps, readOnly, attempts_max })
+  c.running.set (some { steps, readOnly, attempts_max })
 
 def result (c : Client) : IO (Option (Result (List Out))) := return (← c.running.get).bind (·.result)
 
@@ -489,20 +645,20 @@ def send (c : Client) : IO Unit := do
   -- Only an attempt's first request may open a connection: a later one sent on a new
   -- connection would run outside the attempt's transaction.
   let next ← match r.doing with
-    | .idle => pure (some (Next.begin r.readOnly r.txn c.weaker, ← c.connection))
-    | .ready request stage => pure ((← c.wire.get).map fun w => (.send request stage, w))
+    | .idle => pure (some (beginStep r.readOnly r.steps c.weaker, ← c.connection))
+    | .ready request onReply isCommit => pure ((← c.wire.get).map fun w => (.send request onReply isCommit, w))
     | .sent .. => pure none
   match next with
   | none => pure ()
   | some (.ended a, _) => c.attempted r a
-  | some (.send request stage, w) =>
+  | some (.send request onReply isCommit, w) =>
     let id ← w.submit request
-    c.running.set (some { r with doing := .sent id stage, sent := r.sent + 1 })
+    c.running.set (some { r with doing := .sent id onReply isCommit, sent := r.sent + 1 })
 
 /-- Take the reply to the request in flight, waited for at most `wait_ms`. -/
 def receive (c : Client) (wait_ms : Nat) : IO Unit := do
   let some r ← c.running.get | return
-  let .sent id stage := r.doing | return
+  let .sent id onReply _ := r.doing | return
   let some w ← c.wire.get | return
   let some reply ← w.await id wait_ms | return
   let kind := match reply with
@@ -519,8 +675,9 @@ def receive (c : Client) (wait_ms : Nat) : IO Unit := do
   let r := match reply with
     | .error fields => { r with met := r.met ++ [Lanes.Postgres.Sql.sqlstate fields] }
     | _ => r
-  match stage.next reply with
-  | .send request stage => c.running.set (some { r with doing := .ready request stage })
+  match onReply reply with
+  | .send request onReply' isCommit' =>
+    c.running.set (some { r with doing := .ready request onReply' isCommit' })
   | .ended a => c.attempted r a
 
 /-- One round trip of the call, or less if its reply does not come within `wait_ms`. -/

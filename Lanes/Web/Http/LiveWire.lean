@@ -56,24 +56,34 @@ def change? (s : String) : Option Change :=
   | table :: cells => do some { table, cells := ← cells.mapM cell? }
   | [] => none
 
-def cond : Cond → String
+def cond : SqlCond → String
   | .eq v => "e" ++ value v
+  | .ne v => "N" ++ value v
   | .gt v => "g" ++ value v
   | .ge v => "G" ++ value v
   | .lt v => "l" ++ value v
   | .le v => "L" ++ value v
-  | .mem vs => "m" ++ ",".intercalate (vs.map value)
+  | .isNull => "Z"
+  | .isNotNull => "z"
+  | .like p => "k" ++ b64 p.toUTF8
+  | .ilike p => "K" ++ b64 p.toUTF8
+  | .anyOf vs => "m" ++ ",".intercalate (vs.map value)
 
-def cond? (s : String) : Option Cond :=
+def cond? (s : String) : Option SqlCond :=
   match s.toList with
   | 'e' :: v => .eq <$> value? (String.ofList v)
+  | 'N' :: v => .ne <$> value? (String.ofList v)
   | 'g' :: v => .gt <$> value? (String.ofList v)
   | 'G' :: v => .ge <$> value? (String.ofList v)
   | 'l' :: v => .lt <$> value? (String.ofList v)
   | 'L' :: v => .le <$> value? (String.ofList v)
+  | ['Z'] => some .isNull
+  | ['z'] => some .isNotNull
+  | 'k' :: rest => do some (.like (← String.fromUTF8? (← Base64.decode .rawUrl (String.ofList rest))))
+  | 'K' :: rest => do some (.ilike (← String.fromUTF8? (← Base64.decode .rawUrl (String.ofList rest))))
   | 'm' :: rest =>
-    if rest.isEmpty then some (.mem [])
-    else .mem <$> (splitChar (String.ofList rest) ',').mapM value?
+    if rest.isEmpty then some (.anyOf [])
+    else .anyOf <$> (splitChar (String.ofList rest) ',').mapM value?
   | _ => none
 
 def span : Span → String
@@ -235,8 +245,8 @@ theorem covered_coarsen (spans : List Span) : covered (coarsen spans) spans = tr
 
 /-! ## The stream and POST subscription handle protocol -/
 
-/-- `GET /_lanes/live?sub=<handle>` (preferred) or legacy `GET /_lanes/live?w=…`, and
-`POST /_lanes/live` to create/update/remove/close server-side subscriptions off the URL. -/
+/-- `GET /_lanes/live?sub=<handle>` (or stateless `__lanes_live` cookie), and `POST /_lanes/live`
+to create/update/remove/close live subscriptions off the URL. -/
 def streamPath : List String := ["_lanes", "live"]
 
 def scriptPath : List String := ["_lanes", "live.js"]
@@ -250,14 +260,6 @@ def watchingHeader : String := "lanes-watching"
 /-- The response header that says whether the client must watch the route again: `1` when what
 it read is not covered by the token it sent, else `0`. -/
 def rewatchHeader : String := "lanes-rewatch"
-
-/-- The most tokens of one legacy `GET /_lanes/live?w=…` stream. -/
-def tokens_max : Nat := 16
-
-/-- A legacy stream's request line, its tokens at their longest, fits in the 8,192 bytes of
-`Request.Limits.line_max` by default, which is nginx's default too. -/
-theorem stream_fits : streamPath.length + tokens_max * (token_max + 3) + 64 ≤ 8192 := by
-  decide
 
 /-- Whether a character is valid in an opaque subscription handle (URL-safe base64 / hex). -/
 def isHandleChar (c : Char) : Bool :=
@@ -525,13 +527,6 @@ def SubResponse.toHttpResponse (status : Nat) (resp : SubResponse) (cookie : Opt
   match cookie with
   | some c => base.setCookie c
   | none => base
-
-/-- The tokens a legacy stream's request names, or why it is refused: none, or more than `tokens_max`. -/
-def tokens (r : Request) : Except String (List String) :=
-  let ts := (r.query.filter (·.1 == "w")).map (·.2)
-  if ts.isEmpty then .error "a stream watches at least one route"
-  else if ts.length ≤ tokens_max then .ok ts
-  else .error s!"a stream watches at most {tokens_max} routes, and this one names {ts.length}"
 
 /-- An event's id: the connection, and the number of the event on it. -/
 def eventId (conn n : Nat) : String := s!"{conn}:{n}"

@@ -58,14 +58,16 @@ def problem (m : Db.Migration) (reaches : List (Clause Db) := [aNote]) : Migrati
 def kept : Report := (problem addStars).run
 
 def negative : Report :=
-  (problem { addStars with rows := Db.mapRows "notes" (· ++ [.int (-1)]) }).run
+  (problem { addStars with ops := [.addColumn notesV1.name { name := "stars", ty := .int } (.int (-1))] }).run
 
 /-- Every note given the id 0, which PostgreSQL refuses for a key taken twice. -/
 def oneKey : Report :=
-  (problem { addStars with rows := Db.mapRows "notes" fun r => .int 0 :: r.drop 1 ++ [.int 0] }).run
+  (problem { addStars with
+    ops := [.addColumn notesV1.name { name := "stars", ty := .int } (.int 0),
+            .transformRows notesV1.name (fun r => .int 0 :: r.drop 1) "" ""] }).run
 
 /-- A migration that changes no row of a database the old invariant holds of. -/
-def nothing : Report := (Migration.Problem.of { addStars with tables := [], rows := id } [before] [before] [notesV1]).run
+def nothing : Report := (Migration.Problem.of { name := addStars.name, tables := [] } [before] [before] [notesV1]).run
 
 def unreached : Report :=
   (problem addStars [{ name := "nine notes", holds := fun db => (db.rows "notes").length ≥ 9 }]).run
@@ -79,16 +81,21 @@ def uniqueBodies : Clause Db where
 
 /-- A unique index added to bodies that are unique. -/
 def indexed : Report :=
-  (Migration.Problem.of { name := "0003_index.sql", tables := [notesUnique] } [before, uniqueBodies]
-    [uniqueBodies] [notesV1] (rewrites := false)).run
+  (Migration.Problem.of
+    (Db.Migration.ofOps "0003_index.sql"
+      [.addIndex notesV1.name { name := "by_body", columns := [1], unique := true }] [notesV1])
+    [before, uniqueBodies] [uniqueBodies] [notesV1] (rewrites := false)).run
 
 /-- The same, from bodies that may repeat: the rows then do not fit the index. -/
 def indexedRepeats : Report :=
-  (Migration.Problem.of { name := "0003_index.sql", tables := [notesUnique] } [before] []
-    [notesV1] (rewrites := false)).run
+  (Migration.Problem.of
+    (Db.Migration.ofOps "0003_index.sql"
+      [.addIndex notesV1.name { name := "by_body", columns := [1], unique := true }] [notesV1])
+    [before] [] [notesV1] (rewrites := false)).run
 
 /-- A column added to the table, and none to its rows. -/
-def unchanged : Report := (problem { addStars with rows := id }).run
+def unchanged : Report :=
+  (problem (Db.Migration.ofOps addStars.name [.createTable notesV2] [notesV1])).run
 
 /-- Six columns of integers: more databases than the work allowed. -/
 def wide : Table :=
@@ -123,9 +130,9 @@ def strayTable : Report :=
       rewrites := false }
   p.run
 
-def notesFirst : Db.Migration := { name := "0001_notes.sql", tables := [notesV1] }
+def notesFirst : Db.Migration := Db.Migration.ofOps "0001_notes.sql" [.createTable notesV1]
 
-def migrated : Memory.Held := Memory.Held.migrate [addStars] { state := { db := {}, next := 0 } }
+def migrated : Memory.Held := Memory.Held.migrate [notesFirst, addStars] { state := { db := {}, next := 0 } }
 
 def migratedBoth : Memory.Held := Memory.Held.migrate [addStars, notesFirst] { state := { db := {}, next := 0 } }
 
@@ -166,8 +173,9 @@ def tests : List (String × Bool) :=
     ("migration: the database after holds the tables it made, and the rows it changed",
       (addStars.apply { tables := [("notes", [[.int 1, .text "a"]])] }).rows "notes"
           == [[.int 1, .text "a", .int 0]]
-        && (({ name := "0001_tags.sql", tables := [{ name := "tags", key := 1, columns := [{ name := "id", ty := .int }] }] }
-            : Db.Migration).apply {}).holds "tags"),
+        && ((Db.Migration.ofOps "0001_tags.sql"
+              [.createTable { name := "tags", key := 1, columns := [{ name := "id", ty := .int }] }]).apply {}
+            |>.holds "tags")),
     ("memory store: the migrations' functions run, and their tables are taken",
       migrated.tables == [notesV2] && migrated.state.db.holds "notes"
         && (migrated.declare [notesV2]).1.isEmpty),

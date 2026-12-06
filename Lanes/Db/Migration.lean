@@ -344,18 +344,15 @@ theorem holds_applyAll (before : Schema) (ops : List MigrationOp) (db : Db) (nam
 
 end MigrationOp
 
-/-- A migration as Lean sees it. -/
+/-- A typed migration backed by a sequence of `MigrationOp`s as the single source of truth
+for PostgreSQL SQL, SQLite SQL, and pure Lean `Db` transitions/proofs. -/
 structure Migration where
   /-- The name of its file, which a store records it under. -/
   name : String
-  /-- The tables it makes or changes, as they are after it (or the schema before, when `ops` is set). -/
+  /-- Schema before this migration runs (used when compiling column/index ops and `apply`). -/
   tables : Schema := []
-  /-- The rows of each table after it, from the database before it, which holds each table of
-  `tables`, empty if it did not hold it. -/
-  rows : Db → Db := id
-  /-- Optional typed operations (`MigrationOp`) this migration runs. When `some os`, `apply`,
-  `schema`, PostgreSQL SQL, and SQLite SQL all derive from `os`. -/
-  ops : Option (List MigrationOp) := none
+  /-- Typed operations (`MigrationOp`) this migration runs. -/
+  ops : List MigrationOp := []
 
 namespace Migration
 
@@ -364,7 +361,7 @@ variable (m : Migration)
 /-- Construct a `Migration` from a typed list of `MigrationOp`s as the single source of truth
 for PostgreSQL SQL, SQLite SQL, and Lean proofs/in-memory runs. -/
 def ofOps (name : String) (ops : List MigrationOp) (before : Schema := []) : Migration :=
-  { name, tables := before, ops := some ops }
+  { name, tables := before, ops }
 
 /-- Alias for `ofOps`: build a migration from a typed `MigrationOp` sequence. -/
 abbrev fromOps := @ofOps
@@ -375,20 +372,13 @@ def ofRawSql (name pgSql sqSql : String) (leanStep : Db → Db := id) (before : 
     Migration :=
   ofOps name [.rawSql pgSql sqSql leanStep] before
 
-/-- Canonical `MigrationOp` representation of any `Migration` (preserving `ops` directly when set,
-or lowering legacy `{ tables, rows }` shims into `.createTable` + `.rawSql`). -/
-def toOps : List MigrationOp :=
-  match m.ops with
-  | some os => os
-  | none => m.tables.map .createTable ++ [.rawSql "" "" m.rows]
-
 /-- Compile a migration to PostgreSQL SQL through `MigrationOp.compilePostgres`. -/
 def postgresCompiled (before : Schema := m.tables) : CompiledSql :=
-  MigrationOp.compilePostgres m.toOps before
+  MigrationOp.compilePostgres m.ops before
 
 /-- Compile a migration to SQLite SQL through `MigrationOp.compileSqlite`. -/
 def sqliteCompiled (before : Schema := m.tables) : CompiledSql :=
-  MigrationOp.compileSqlite m.toOps before
+  MigrationOp.compileSqlite m.ops before
 
 /-- Pair `(name, postgresSqlText)` ready to pass to `Postgres.Typed.migrateOnce` / `prepare`. -/
 def postgresFile (before : Schema := m.tables) : String × String :=
@@ -400,26 +390,15 @@ def sqliteFile (before : Schema := m.tables) : String × String :=
 
 /-- The layout effect of `m` on the tables held by `db`. -/
 def applyLayout (db : Db) : Db :=
-  match m.ops with
-  | none => db.create m.tables
-  | some os => MigrationOp.applyLayoutAll os db
+  MigrationOp.applyLayoutAll m.ops db
 
-/-- The database after the migration: the tables of the database before, with those it makes
-(or drops/renames via `ops`), each holding the rows `rows` or `ops` gives it. -/
+/-- The database after the migration. -/
 def apply (db : Db) : Db :=
-  match m.ops with
-  | none =>
-    let made := db.create m.tables
-    { tables := made.tables.map fun (name, _) => (name, (m.rows made).rows name) }
-  | some os =>
-    MigrationOp.applyAll m.tables os db
+  MigrationOp.applyAll m.tables m.ops db
 
-/-- The schema after the migration: for classic migrations, the tables of `before` it does not
-name then its own; for `ofOps` migrations, `MigrationOp.applySchemaAll`. -/
+/-- The schema after the migration. -/
 def schema (before : Schema) : Schema :=
-  match m.ops with
-  | none => before.filter (fun t => !m.tables.any (·.name == t.name)) ++ m.tables
-  | some os => MigrationOp.applySchemaAll os before
+  MigrationOp.applySchemaAll m.ops before
 
 /-- Compile a sequence of `Migration`s into `(name, postgresSqlText)` pairs, threading the
 evolving schema from `before`. -/
@@ -440,18 +419,11 @@ def Keeps (before after : Db → Prop) : Prop := ∀ db, before db → after (m.
 /-- The migration that adds the column `c` to the table `before`, after its columns, holding
 `value` in every row: `ALTER TABLE … ADD COLUMN … DEFAULT …`. -/
 def addColumn (name : String) (before : Table) (c : Column) (value : Value) : Migration :=
-  { name, tables := [{ before with columns := before.columns ++ [c] }]
-    rows := Db.mapRows before.name (· ++ [value]) }
+  ofOps name [.addColumn before.name c value] [before]
 
 theorem holds_apply (db : Db) (name : String) :
-    (m.apply db).holds name = (m.applyLayout db).holds name := by
-  cases hm : m.ops with
-  | none =>
-    simp only [apply, applyLayout, hm, Db.holds, List.any_map]
-    rfl
-  | some os =>
-    simp only [apply, applyLayout, hm]
-    exact MigrationOp.holds_applyAll m.tables os db name
+    (m.apply db).holds name = (m.applyLayout db).holds name :=
+  MigrationOp.holds_applyAll m.tables m.ops db name
 
 /-! ## The plan of a start -/
 

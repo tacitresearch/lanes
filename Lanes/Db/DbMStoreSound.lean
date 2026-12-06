@@ -165,7 +165,14 @@ private theorem world_expand_invariant {S E Q A : Type}
     · exact hI
     · exact world_expand_invariant hpres fuel (world_effects_invariant hpres hI hw₁) hw'
 
-private theorem world_answer_db {S E Q A : Type}
+theorem world_expand_self {S E Q A : Type}
+    [DecidableEq S] [DecidableEq E] [DecidableEq Q] [DecidableEq A]
+    {exec : Q → TxnME S E A} {ctxs : Call Q → List CallCtx}
+    (w : World S E Q A) : ∀ fuel, w ∈ w.expand exec ctxs fuel
+  | 0 => List.mem_singleton_self w
+  | _ + 1 => List.mem_cons_self
+
+theorem world_answer_db {S E Q A : Type}
     [DecidableEq S] [DecidableEq E] [DecidableEq Q] [DecidableEq A]
     {w w' : World S E Q A} {r : Reply E A} (hmem : w' ∈ w.answer r) : w'.db = w.db := by
   unfold World.answer at hmem
@@ -196,6 +203,155 @@ private theorem world_answer_db {S E Q A : Type}
       · simp only [List.mem_singleton] at hmem; rw [hmem]
       · cases hmem
 
+theorem world_answer_done {S E Q A : Type}
+    [DecidableEq S] [DecidableEq E] [DecidableEq Q] [DecidableEq A]
+    {w w' : World S E Q A} {r : Reply E A} (hmem : w' ∈ w.answer r) :
+    ∀ p ∈ w'.done, p ∈ w.done := by
+  unfold World.answer at hmem
+  cases h : r.outcome with
+  | ok a =>
+    simp only [h] at hmem
+    split at hmem
+    · simp only [List.mem_singleton] at hmem; subst hmem
+      intro p hp; exact List.mem_of_mem_erase hp
+    · cases hmem
+  | aborted e =>
+    simp only [h] at hmem
+    split at hmem
+    · simp only [List.mem_singleton] at hmem; subst hmem
+      intro p hp; exact List.mem_of_mem_erase hp
+    · cases hmem
+  | failed why =>
+    simp only [h] at hmem
+    split at hmem
+    · simp only [List.mem_singleton] at hmem; subst hmem; exact fun _ hp => hp
+    · split at hmem
+      · simp only [List.mem_singleton] at hmem; subst hmem; exact fun _ hp => hp
+      · cases hmem
+  | unknown why =>
+    simp only [h] at hmem
+    split at hmem
+    · simp only [List.mem_singleton] at hmem; subst hmem; exact fun _ hp => hp
+    · simp only [List.mem_singleton] at hmem; subst hmem
+      intro p hp; exact List.mem_of_mem_erase hp
+    · split at hmem
+      · simp only [List.mem_singleton] at hmem; subst hmem; exact fun _ hp => hp
+      · cases hmem
+
+theorem world_answer_ok {S E Q A : Type}
+    [DecidableEq S] [DecidableEq E] [DecidableEq Q] [DecidableEq A]
+    {w w' : World S E Q A} {id : Nat} {a : A}
+    (hmem : w' ∈ w.answer ⟨id, .ok a⟩) : (id, Outcome.ok a) ∈ w.done ∧ w'.db = w.db := by
+  unfold World.answer at hmem
+  dsimp only at hmem
+  split at hmem
+  · next hcon =>
+    simp only [List.mem_singleton] at hmem
+    exact ⟨List.contains_iff_mem.mp hcon, by rw [hmem]⟩
+  · cases hmem
+
+theorem world_send_done {S E Q A : Type} (cfg : Config) (w : World S E Q A) (c : Call Q) :
+    (w.send cfg c).db = w.db ∧ (w.send cfg c).done = w.done := by
+  unfold World.send
+  split <;> exact ⟨rfl, rfl⟩
+
+/-- A world-level invariant preserved by serial effects, reply matching, and call submission. -/
+structure WorldInv {S E Q A : Type} [DecidableEq S] [DecidableEq E] [DecidableEq Q] [DecidableEq A]
+    (exec : Q → TxnME S E A) (ctxs : Call Q → List CallCtx) (P : World S E Q A → Prop) : Prop where
+  effects : ∀ w, P w → ∀ w' ∈ w.effects exec ctxs, P w'
+  answer : ∀ w r, P w → ∀ w' ∈ w.answer r, P w'
+  send : ∀ cfg w c, P w → P (w.send cfg c)
+
+theorem world_expand_inv {S E Q A : Type}
+    [DecidableEq S] [DecidableEq E] [DecidableEq Q] [DecidableEq A]
+    {exec : Q → TxnME S E A} {ctxs : Call Q → List CallCtx} {P : World S E Q A → Prop}
+    (hinv : WorldInv exec ctxs P) :
+    ∀ (fuel : Nat) (w : World S E Q A), P w → ∀ w' ∈ w.expand exec ctxs fuel, P w'
+  | 0, w, hw, w', hm => by simp only [World.expand, List.mem_singleton] at hm; exact hm ▸ hw
+  | fuel + 1, w, hw, w', hm => by
+    simp only [World.expand, List.mem_cons, List.mem_flatMap] at hm
+    rcases hm with rfl | ⟨w₁, hw₁, hw'⟩
+    · exact hw
+    · exact world_expand_inv hinv fuel w₁ (hinv.effects w hw w₁ hw₁) w' hw'
+
+/-- Every world in `s.worlds`, and every world reachable from it via `expand`, satisfies `P`. -/
+def WorldHolds {S E Q A : Type} [DecidableEq S] [DecidableEq E] [DecidableEq Q] [DecidableEq A]
+    (exec : Q → TxnME S E A) (ctxs : Call Q → List CallCtx) (P : World S E Q A → Prop)
+    (s : State S E Q A) : Prop :=
+  ∀ w ∈ s.worlds, ∀ w' ∈ w.expand exec ctxs w.fuel, P w'
+
+/-- Every world in `s.worlds`, and every world reachable from it via `expand`, has `I w'.db`. -/
+def Holds {S E Q A : Type} [DecidableEq S] [DecidableEq E] [DecidableEq Q] [DecidableEq A]
+    (exec : Q → TxnME S E A) (ctxs : Call Q → List CallCtx) (I : S → Prop)
+    (s : State S E Q A) : Prop :=
+  WorldHolds exec ctxs (fun w => I w.db) s
+
+theorem worldInv_allow {S E Q A : Type}
+    [DecidableEq S] [DecidableEq E] [DecidableEq Q] [DecidableEq A]
+    {exec : Q → TxnME S E A} {ctxs : Call Q → List CallCtx} {P : World S E Q A → Prop}
+    (hinv : WorldInv exec ctxs P) {s s' : State S E Q A} {r : Reply E A}
+    (hs : WorldHolds exec ctxs P s) (hall : s.allow exec ctxs r = some s') :
+    WorldHolds exec ctxs P s' := by
+  unfold State.allow at hall
+  dsimp only at hall
+  split at hall
+  · cases hall
+  · simp only [Option.some.injEq] at hall
+    subst hall
+    intro w hw w' hw'
+    have hw := List.mem_eraseDups.mp hw
+    simp only [List.mem_flatMap] at hw
+    obtain ⟨w₀, hw₀, w₁, hw₁, hans⟩ := hw
+    exact world_expand_inv hinv w.fuel w (hinv.answer w₁ r (hs w₀ hw₀ w₁ hw₁) w hans) w' hw'
+
+theorem worldInv_observe {S E Q A : Type}
+    [DecidableEq S] [DecidableEq E] [DecidableEq Q] [DecidableEq A]
+    {exec : Q → TxnME S E A} {ctxs : Call Q → List CallCtx} {P : World S E Q A → Prop}
+    (hinv : WorldInv exec ctxs P) (cfg : Config) {s : State S E Q A} (c : Call Q)
+    (hs : WorldHolds exec ctxs P s) : WorldHolds exec ctxs P (s.observe cfg c) := by
+  intro w hw w' hw'
+  simp only [State.observe, List.mem_map] at hw
+  obtain ⟨w₀, hw₀, rfl⟩ := hw
+  exact world_expand_inv hinv _ _ (hinv.send cfg w₀ c (hs w₀ hw₀ w₀ (world_expand_self w₀ _))) w' hw'
+
+theorem dbInv_worldInv {S E Q A : Type}
+    [DecidableEq S] [DecidableEq E] [DecidableEq Q] [DecidableEq A]
+    {exec : Q → TxnME S E A} {ctxs : Call Q → List CallCtx} {I : S → Prop}
+    (hpres : ∀ q m db, I db → (exec q).wp (fun _ db' => I db') m db) :
+    WorldInv exec ctxs (fun w => I w.db) where
+  effects _ hw _ hm := world_effects_invariant hpres hw hm
+  answer _ _ hw _ hm := world_answer_db hm ▸ hw
+  send cfg w c hw := (world_send_done cfg w c).1 ▸ hw
+
+theorem worlds_ne_nil {In Out S E Q A : Type}
+    [DecidableEq S] [DecidableEq E] [DecidableEq Q] [DecidableEq A]
+    {cfg : Config} {exec : Q → TxnME S E A} {start : S}
+    {port : Port In Out E Q A} {ctxs : Call Q → List CallCtx}
+    {tr : List (Out ⊕ In)} {s : State S E Q A}
+    (ha : (Store.outside cfg exec start port ctxs).after tr = some s) :
+    s.worlds ≠ [] := by
+  apply Outside.after_invariant (o := Store.outside cfg exec start port ctxs)
+    (good := fun _ => True) (P := fun st => st.worlds ≠ [])
+  · simp [outside]
+  · intro st x st' _ hall
+    simp only [outside, Option.bind_eq_some_iff] at hall
+    obtain ⟨r, _, hallow⟩ := hall
+    unfold State.allow at hallow
+    dsimp only at hallow
+    split at hallow
+    · cases hallow
+    · next hne =>
+      simp only [Option.some.injEq] at hallow
+      subst hallow
+      simpa using hne
+  · intro st y hst _
+    simp only [outside]
+    split
+    · simp [State.observe, hst]
+    · exact hst
+  · intro _ _; trivial
+  · exact ha
+
 /-- **Executable `Store.outside` all-worlds invariant theorem.**
 Every world `w` consistent with any trace accepted by `Store.outside` — and every world reachable
 from `w` by letting remaining pending or lost calls commit in any order — satisfies `I w.db`. -/
@@ -208,40 +364,24 @@ theorem outside_invariant {In Out S E Q A : Type}
     {tr : List (Out ⊕ In)} {s : State S E Q A}
     (ha : (Store.outside cfg exec start port ctxs).after tr = some s) :
     ∀ w ∈ s.worlds, ∀ w' ∈ w.expand exec ctxs w.fuel, I w'.db := by
-  have hworlds : ∀ w ∈ s.worlds, I w.db := by
-    apply Outside.after_invariant (o := Store.outside cfg exec start port ctxs)
-      (good := fun _ => True) (P := fun st => ∀ w ∈ st.worlds, I w.db)
-    · intro w hw
+  have hinv := dbInv_worldInv (ctxs := ctxs) hpres
+  exact Outside.after_invariant (o := Store.outside cfg exec start port ctxs)
+    (good := fun _ => True) (P := WorldHolds exec ctxs (fun w => I w.db))
+    (fun w hw w' hw' => by
       simp only [outside, List.mem_singleton] at hw
-      exact hw ▸ hinit
-    · intro st x st' hst hall
+      subst hw
+      exact world_expand_inv hinv _ _ hinit w' hw')
+    (fun st x st' hst hall => by
       simp only [outside, Option.bind_eq_some_iff] at hall
       obtain ⟨r, _, hallow⟩ := hall
-      unfold State.allow at hallow
-      dsimp only at hallow
-      split at hallow
-      · cases hallow
-      · simp only [Option.some.injEq] at hallow
-        subst hallow
-        intro w hw
-        have hw' := List.mem_eraseDups.mp hw
-        simp only [List.mem_flatMap] at hw'
-        obtain ⟨w₀, hw₀, w₁, hw₁, hans⟩ := hw'
-        rw [world_answer_db hans]
-        exact world_expand_invariant hpres w₀.fuel (hst w₀ hw₀) hw₁
-    · intro st y hst _
+      exact worldInv_allow hinv hst hallow)
+    (fun st y hst _ => by
       simp only [outside]
       split
-      · intro w hw
-        simp only [State.observe, List.mem_map] at hw
-        obtain ⟨w₀, hw₀, rfl⟩ := hw
-        unfold World.send
-        split <;> exact hst w₀ hw₀
-      · exact hst
-    · intro _ _; trivial
-    · exact ha
-  intro w hw w' hw'
-  exact world_expand_invariant hpres w.fuel (hworlds w hw) hw'
+      · exact worldInv_observe hinv cfg _ hst
+      · exact hst)
+    (fun _ _ => trivial)
+    ha
 
 end Store
 

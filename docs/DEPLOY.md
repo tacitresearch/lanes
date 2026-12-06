@@ -239,11 +239,10 @@ migrations and code disagree fails at its first instance, before it serves a req
 its transactions were not written for. Give each application a database of its own:
 `lanes_migrations` names migrations by file, for every application that shares it.
 
-An application whose handler asks for ids (`Handler.ids`) creates the sequence in a migration:
+An application that calls `DbM.freshId` creates the sequence in a migration:
 `CREATE SEQUENCE lanes_ids AS bigint INCREMENT BY 1024 MINVALUE 1 NO CYCLE;`. Each instance
-takes 1024 ids in one round trip and gives them to its calls, so instances share no row for ids.
-It holds what is left of as many blocks as its pool has connections, and its calls take from
-them in turn (`Lanes/Db/Ids.lean`).
+takes 1024 ids in one round trip and gives them lazily to its calls (memoized per retry in
+`Lanes/Db/CallFlow.lean`), so instances share no row for ids.
 
 A migration that ran may not change. If the text of a recorded migration is not the text that
 ran, by its SHA-256, every instance refuses to start, names the migration and runs nothing

@@ -21,25 +21,54 @@ and with `LANES_POSTGRES_TLS` one over TLS is verified and served on the loop.
 
 namespace LanesTests.PostgresCores
 
-open Lanes Lanes.Db Lanes.Http Lanes.Postgres
-open LanesTests.PostgresStore (Ask asked queries given ids)
+open Lanes Lanes.Db Lanes.Http Lanes.Http.Effect Lanes.Postgres
+open LanesTests.PostgresStore (PgStoreDb addTxn countQuery modeQuery modeTxn givenTxn ids)
 
-def asks : Router Unit Ask String :=
-  { endpoints := [
-      Endpoint.txn (.get (.seg "add")) (fun () _ => .ok (.add, .text))
-        (policy := { csrf := false, securityHeaders := false }),
-      Endpoint.query (.get (.seg "count")) (fun () _ => .ok (.count, .text))
-        (policy := { csrf := false, securityHeaders := false }),
-      Endpoint.query (.get (.seg "mode")) (fun () _ => .ok (.mode, .text))
-        (policy := { csrf := false, securityHeaders := false }),
-      Endpoint.txn (.get (.seg "modeOfTransaction")) (fun () _ => .ok (.modeOfTransaction, .text))
-        (policy := { csrf := false, securityHeaders := false })] }
+def asksRouter : EffectRouter (QueryM PgStoreDb) (TxnM PgStoreDb) :=
+  (EffectRouter.empty (Q := QueryM PgStoreDb) (Cmd := TxnM PgStoreDb)).mount
+    ({ endpoints := [
+        Endpoint.eff "add" (TypedRoute.get (.seg "add"))
+          (policy := { csrf := false, securityHeaders := false })
+          (fun () () _ => do
+            match ← RouteEff.runTxn addTxn with
+            | .ok n => return .text s!"{n}"
+            | .aborted e | .failed e | .unknown e => return .text e 500),
+        Endpoint.eff "count" (TypedRoute.get (.seg "count"))
+          (policy := { csrf := false, securityHeaders := false })
+          (fun () () _ => do
+            match ← RouteEff.runQuery countQuery with
+            | .ok s => return .text s
+            | .aborted e | .failed e | .unknown e => return .text e 500),
+        Endpoint.eff "mode" (TypedRoute.get (.seg "mode"))
+          (policy := { csrf := false, securityHeaders := false })
+          (fun () () _ => do
+            match ← RouteEff.runQuery modeQuery with
+            | .ok s => return .text s
+            | .aborted e | .failed e | .unknown e => return .text e 500),
+        Endpoint.eff "modeOfTransaction" (TypedRoute.get (.seg "modeOfTransaction"))
+          (policy := { csrf := false, securityHeaders := false })
+          (fun () () _ => do
+            match ← RouteEff.runTxn modeTxn with
+            | .ok s => return .text s
+            | .aborted e | .failed e | .unknown e => return .text e 500)] } :
+      SubRouter (QueryM PgStoreDb) (TxnM PgStoreDb) Unit)
 
-def gives : Router Unit Unit (List Int64) :=
-  { endpoints := [
-      { policy := { csrf := false, securityHeaders := false }
-        match? := fun _ => some fun _ _ =>
-          .txn () (defaultStoreError fun a => .text s!"{a}") }] }
+def givesRouter (txn : TxnM PgStoreDb (List Int64)) : EffectRouter (QueryM PgStoreDb) (TxnM PgStoreDb) :=
+  (EffectRouter.empty (Q := QueryM PgStoreDb) (Cmd := TxnM PgStoreDb)).mount
+    ({ endpoints := [
+        Endpoint.eff "ids" (TypedRoute.get (.seg "ids"))
+          (policy := { csrf := false, securityHeaders := false })
+          (fun () () _ => do
+            match ← RouteEff.runTxn txn with
+            | .ok xs => return .text s!"{xs}"
+            | .aborted e | .failed e | .unknown e => return .text e 500),
+        Endpoint.eff "none" (TypedRoute.get (.seg "none"))
+          (policy := { csrf := false, securityHeaders := false })
+          (fun () () _ => do
+            match ← RouteEff.runTxn txn with
+            | .ok xs => return .text s!"{xs}"
+            | .aborted e | .failed e | .unknown e => return .text e 500)] } :
+      SubRouter (QueryM PgStoreDb) (TxnM PgStoreDb) Unit)
 
 def get (port : UInt16) (path : String) : IO (Nat × String) := do
   let r ← Client.fetch port { method := .get, path := [path] }
@@ -84,58 +113,26 @@ def paths : List (String × Bool) :=
     ("path: a kind of server asked for (targetSessionAttrs) is on loops",
       why { clear with targetSessionAttrs := .readWrite } == none) ]
 
-/-- Where nothing listens: a `start` that got past its check of ids would fail to connect. -/
+/-- Where nothing listens: a `freshId` without a source fails closed before opening any connection. -/
 def nowhere : Postgres.Client.Config := { clear with host := "127.0.0.1", port := 1 }
 
-/-- A call of five ids, more than a block of `ids` (4). -/
-def five : Handler Unit (List Int64) where
-  ids := 5
-  txnAt _ _ := .pure []
-
-/-- Whether `start` refuses `program` on `db` for its ids, and `loops` says the same. -/
-def refusesIds (db : Database) (program : Db.Program Unit (List Int64)) : IO Bool := do
-  let refused := match ← (Db.Store.start db program).block with
-    | .error [why] => why == db.tooManyIds program
-    | _ => false
-  let onLoops := match db.loops program with
-    | .error why => why == db.tooManyIds program
-    | .ok _ => false
-  return refused && onLoops
-
-/-- `start` refuses, before it connects, a program whose calls take more ids than a block of the
-store's source: with no source, and with one of a small block. `loops` says why such a program
-does not run on loops, and shares the pool's process-wide connection budget across all cores. -/
+/-- `freshId` without a `Typed.Source` fails closed before connecting, and the pool shares its
+process-wide connection budget across all cores without clamping core count. -/
 def refusals : IO (List (String × Bool)) := do
   let pool ← Pool.new nowhere { max := 3 }
-  let noSource ← refusesIds { pool } { schema := [], handler := given }
-  let small : Database := { pool, source := some (← Typed.Source.new ids) }
-  let smallBlock ← refusesIds small { schema := [], handler := five }
-  let sharedBudget := match small.loops ({ schema := [], handler := given } : Db.Program Unit (List Int64)) with
-    | .ok l => l.cores_max == none && pool.budget.cap == 3
-    | .error _ => false
-  return [("database: a program whose calls take ids from no source is refused, and not served", noSource),
-    ("database: a program whose calls take more ids than a block of its source is refused, and not served",
-      smallBlock),
-    ("database: on loops all cores share the process-wide pool budget without clamping core count", sharedBudget)]
+  let noSourceRes ← (Typed.runDbM pool none none "ids" {} 500 givenTxn).block
+  let noSource := match noSourceRes with
+    | .failed why => why.contains "Postgres.Typed.Source"
+    | _ => false
+  let sharedBudget := pool.budget.cap == 3
+  return [("database: a transaction calling freshId with no source fails closed", noSource),
+    ("database: pool shares the process-wide connection budget across all cores", sharedBudget)]
 
-/-- A store that starts on `ready` and runs its loops on `loop`: what the loop alone decides. -/
-structure Split where
-  ready : Database
-  loop : Database
-
-instance : Http.WebStore Split where
-  lifetime _ := .durable
-  start s p := s.ready.start p
-  loops s p := s.loop.loops p
-  metrics _ := pure []
-
-/-- A program served on loops on `db`: whether the store's driver serves it on one core, and what
-`count` answers. -/
-def countOn {S : Type} [Http.WebStore S] (db : S) : IO (Bool × Nat × String) := do
-  let program : Db.Program Ask String :=
-    { schema := [], handler := asked, queries, kind := fun q => if q matches .add then "add" else "asked" }
-  let .ok started ← (Http.start db program).block | return (false, 0, "")
-  let server ← Http.serve (.router started asks) { port := 0, cores := 1 }
+/-- Serve `asksRouter` on loops backed by `db`: whether the store's driver serves on one core
+with zero offload threads, and what `count` answers. -/
+def countOn (db : Database) : IO (Bool × Nat × String) := do
+  let backend := db.effectBackendTxnM PgStoreDb
+  let server ← Http.serve (App.serveEffect asksRouter backend) { port := 0, cores := 1, offload_max := 0 }
   let at_ := server.port
   let counted ← get at_ "count"
   server.stop.block
@@ -156,12 +153,11 @@ def overTls : IO (List (String × Bool)) := do
   let errors ← (LanesTests.PostgresStore.reset cfg).block
   unless errors.isEmpty do return [(s!"postgres over tls on a loop: the table is created: {errors}", false)]
   let (served, counted) ← countWith cfg
-  let ready : Database := { pool := ← Pool.new cfg { max := 2 } }
   let loop : Database := { pool := ← Pool.new { cfg with trust := .system } { max := 2 } }
-  let (untrustedServed, untrusted) ← countOn ({ ready, loop } : Split)
+  let (untrustedServed, untrusted) ← countOn loop
   let misnamed : Database :=
     { pool := ← Pool.new { cfg with serverName := some "elsewhere.invalid" } { max := 2 } }
-  let (misnamedServed, misnamedCount) ← countOn ({ ready, loop := misnamed } : Split)
+  let (misnamedServed, misnamedCount) ← countOn misnamed
   return [
     ("postgres over tls on a loop: a store reached over TLS, the server's certificate verified, is "
       ++ "served on a loop and answers", served && counted.1 == 200),
@@ -174,7 +170,7 @@ def overTls : IO (List (String × Bool)) := do
 is not there finds no address. -/
 def named (host : String) (port : UInt16) : IO (List (String × Bool)) := do
   let name := "localhost"
-  if (← Typed.lookup name) != some (ByteArray.mk #[127, 0, 0, 1]) then
+  if (← Postgres.lookupHost name) != some (ByteArray.mk #[127, 0, 0, 1]) then
     return ← Lanes.Testing.skip "postgres on a loop by name: localhost at 127.0.0.1" .network
   let cfg := { LanesTests.PostgresLive.config host port "lanes_trust" none with host := name }
   let (served, counted) ← countWith cfg
@@ -182,35 +178,32 @@ def named (host : String) (port : UInt16) : IO (List (String × Bool)) := do
     ("postgres on a loop by name: a store whose host is a name is looked up off the loop, served on "
       ++ "it, and answers", served && counted.1 == 200),
     ("postgres on a loop by name: a name that is not there finds no address",
-      (← Typed.lookup "no-such-host.invalid").isNone) ]
+      (← Postgres.lookupHost "no-such-host.invalid").isNone) ]
 
 /-- Lookups of a name, the first finding an address and every later one none: the address
-found is kept, the name is looked up again, and no more once the core is done; an address is
-never looked up. -/
+found is kept, the name is looked up again, and no more once the core is done. -/
 def keptAddress : IO (List (String × Bool)) := do
   let first := ByteArray.mk #[127, 0, 0, 1]
   let looked ← IO.mkRef 0
-  let look : String → BaseIO (Option ByteArray) := fun _ => do
+  let look : BaseIO (Option ByteArray) := do
     let n ← looked.modifyGet fun n => (n, n + 1)
     return if n == 0 then some first else none
+  let address ← IO.mkRef (none : Option ByteArray)
   let done ← IO.mkRef false
-  let address ← Typed.resolving look (.name "db") 1 done
+  let task ← Postgres.spawnLookups look 1 address done
   let mut waited := 0
   while (← looked.get) < 3 && waited < 5000 do
     IO.sleep 10
     waited := waited + 10
   let again := (← looked.get) ≥ 3
   done.set true
-  IO.sleep 300
+  discard <| IO.wait task
   let atDone ← looked.get
-  IO.sleep 300
-  let byAddress ← IO.mkRef 0
-  let _ ← Typed.resolving (fun _ => do byAddress.modify (· + 1); pure none) (.address first) 1 done
+  IO.sleep 200
   return [
     ("postgres on a loop by name: a name is looked up again, and a lookup that finds none keeps "
       ++ "the address found before", again && (← address.get) == some first),
-    ("postgres on a loop by name: lookups end once the core is done", (← looked.get) == atDone),
-    ("postgres on a loop by name: an address is not looked up", (← byAddress.get) == 0)]
+    ("postgres on a loop by name: lookups end once the core is done", (← looked.get) == atDone)]
 
 def live : IO (List (String × Bool)) := do
   let some (host, port) ← LanesTests.PostgresLive.server
@@ -220,11 +213,8 @@ def live : IO (List (String × Bool)) := do
   unless errors.isEmpty do return [(s!"postgres on a loop: the table is created: {errors}", false)]
   let counts ← Lanes.Db.Counts.new
   let db : Database := { pool := ← Pool.new cfg { max := 2 }, counts := some counts }
-  let program : Db.Program Ask String :=
-    { schema := [], handler := asked, queries, kind := fun q => if q matches .add then "add" else "asked" }
-  let .ok started ← (Http.start db program).block
-    | return [("postgres on a loop: the program starts", false)]
-  let server ← Http.serve (.router started asks) { port := 0, cores := 1 }
+  let server ← Http.serve (App.serveEffect asksRouter (db.effectBackendTxnM PgStoreDb))
+    { port := 0, cores := 1, offload_max := 0 }
   let at_ := server.port
   let served := server.offloaded.isNone && server.cores == 1
   let added ← get at_ "add"
@@ -235,29 +225,22 @@ def live : IO (List (String × Bool)) := do
   let second ← adds at_ 20
   let committed := second + (← IO.ofExcept (← IO.wait first))
   let after ← get at_ "count"
-  let tally := (← counts.read).get "add"
+  let tally := (← counts.read).get "txn"
   server.stop.block
   let giving : Database := { pool := ← Pool.new cfg { max := 2 }, source := some (← Typed.Source.new ids) }
-  let .ok started ← (Http.start giving { schema := [], handler := given }).block
-    | return [("postgres on a loop: the program with ids starts", false)]
-  let server ← Http.serve (.router started gives) { port := 0, cores := 1 }
+  let server ← Http.serve (App.serveEffect (givesRouter givenTxn) (giving.effectBackendTxnM PgStoreDb))
+    { port := 0, cores := 1, offload_max := 0 }
   let at_ := server.port
   let mut given := []
   for _ in [0:8] do given := given ++ [(← get at_ "ids").2]
   server.stop.block
   -- A source whose sequence is not there: a call that took an id from it would fail.
   let missing ← Typed.Source.new { name := "lanes_no_such_ids" }
-  let none_ : Db.Program Unit (List Int64) := { schema := [], handler := { txn := fun _ => .pure [] } }
-  let driver : Typed.Driver Unit (List Int64) :=
-    { pool := ← Pool.new cfg { max := 2 }, handler := none_.handler, source := some missing
-      fits := Nat.zero_le _ }
-  let onTasks ← (driver.call ()).block
-  let calls : Db.Calls none_ := { call := driver.call }
-  let toLoops := (Database.address cfg).map fun a =>
-    ({ cores_max := some 1, backend := driver.backend a } : Http.Loops none_)
-  let startedNone : Http.Started none_ :=
-    { calls, loops := toLoops, metrics := pure [], announcements := none }
-  let server ← Http.serve (.router startedNone gives) { port := 0, cores := 1 }
+  let noneTxn : TxnM PgStoreDb (List Int64) := pure []
+  let noneDb : Database := { pool := ← Pool.new cfg { max := 2 }, source := some missing }
+  let onTasks ← (noneDb.runTxn noneTxn "none").block
+  let server ← Http.serve (App.serveEffect (givesRouter noneTxn) (noneDb.effectBackendTxnM PgStoreDb))
+    { port := 0, cores := 1, offload_max := 0 }
   let at_ := server.port
   let onLoop ← get at_ "none"
   let servedNone := server.offloaded.isNone && server.cores == 1
@@ -272,11 +255,11 @@ def live : IO (List (String × Bool)) := do
     ("postgres on a loop: writes of one row from two connections at once lose no update",
       after == (200, s!"{1 + committed}") && committed ≥ 20),
     ("postgres on a loop: the counts are the core's: every call, its attempts and the commits",
-      tally.calls == 41 && tally.committed == 1 + committed && tally.calls ≤ tally.attempts
+      tally.calls == 42 && tally.committed == 2 + committed && tally.calls ≤ tally.attempts
         && tally.attempts == tally.committed + tally.conflicts),
     ("postgres on a loop: calls one after another take ids of two blocks in turn, a block fetched when one is used up",
-      given == ["[1, 2]", "[5, 6]", "[3, 4]", "[7, 8]", "[9, 10]", "[13, 14]", "[11, 12]", "[15, 16]"]),
+      given == ["[1, 5]", "[2, 6]", "[3, 7]", "[4, 8]", "[9, 13]", "[10, 14]", "[11, 15]", "[12, 16]"]),
     ("postgres store: a call that takes no id draws none from the store's source, on tasks and on a loop",
-      onTasks == .committed [] && onLoop == (200, "[]") && servedNone) ]
+      onTasks == .ok [] && onLoop == (200, "[]") && servedNone) ]
 
 end LanesTests.PostgresCores

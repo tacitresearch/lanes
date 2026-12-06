@@ -23,8 +23,8 @@ namespace LanesTests.JobContract
 open Lanes Lanes.Db Lanes.Db.Jobs LanesTests.Worker
 
 /-- The table with `n` jobs due at 0, ids from 100. -/
-def startWith (n : Nat) : Db :=
-  match ((List.range n).mapM fun i => queue.enqueue (100 + Int64.ofNat i) s!"k{i}" s!"k{i}" 0).run start with
+def startWith (n : Nat) : JDb :=
+  match runTxn0 ((List.range n).mapM fun i => enq (100 + Int64.ofNat i) s!"k{i}" s!"k{i}" 0) with
   | .ok (_, db) => db
   | .error _ => start
 
@@ -44,13 +44,13 @@ def ticks (f : Faults) : List Int64 := if f.losses then [0, 100, 200] else [0, 1
 
 def worldLive (f : Faults) (callsMax : Nat) : Lanes.Model.Outside WIn WOut D :=
   Lanes.Db.Worker.world (driver (ticks f) []) { calls_max := callsMax } handler (startWith 1)
-    (Idempotent.server inner fun _ => false) (ctxs := Db.ownIds handler)
+    (Idempotent.server inner fun _ => false) (ctxs := DbM.Store.ownCtx)
 
 /-- The store loses answers, if `losses`, while ticks are to come, and not after. When `restart`
 is true, each tick carries a salt of its own; otherwise the process's salt stays `0`. -/
 def samplesLive (losses restart : Bool) (d : D) : List WIn :=
   d.1.1.ticks.head?.toList.map (fun t => .inl (.tick t (if restart then d.1.1.ticks.length else 0)))
-    ++ Db.samples handler Worker.storePort false (losses && !d.1.1.ticks.isEmpty) d.1.2 (Db.ownIds handler)
+    ++ DbM.Store.samples handler Worker.storePort false (losses && !d.1.1.ticks.isEmpty) d.1.2 DbM.Store.ownCtx
     ++ d.1.1.attempts.map fun (id, lease) => .inl (.ran id lease (.answer true))
 
 /-- Nothing is in flight, no answer of the store is to come, and every attempt is answered. -/
@@ -64,7 +64,7 @@ def steady (f : Faults) (w : W) : Bool :=
   w.world.1.up && w.world.1.state.1.now_ms == (ticks f).getLast?.getD 0
     && 0 < w.world.1.state.1.turn
 
-def givenUpIn (jobs : Jobs.Config) (k : Int64) (db : Db) : Bool :=
+def givenUpIn (jobs : Jobs.Config) (k : Int64) (db : JDb) : Bool :=
   (jobsOf db).any fun j => j.id == k && j.status == .failed && jobs.spent j
 
 def pendingJob (w : W) (k : Int64) : Bool :=

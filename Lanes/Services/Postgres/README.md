@@ -14,7 +14,7 @@ Status: **checked: model plus oracle**.
   both `Async` callers, v0.1 `DbM` 1-RTT pipelining, `prepare`, and direct HTTP core loops via
   `Driver.backend`), and `IO/Database.lean`, `Postgres.Database`: PostgreSQL as the store an
   application's `main` chooses (`Http.WebStore`, `Lanes/Web/Store.lean`).
-- **Model**: the typed store, `Lanes/Db/Model.lean`, for `Postgres.Database`. An application keeps
+- **Model**: the typed `DbM` store, `Lanes/Db/DbMModel.lean`, for `Postgres.Database`. An application keeps
   its state in the typed store, one pure transaction per request (`AGENTS.md`).
 - **Oracle**: PostgreSQL itself. `oracles/postgres/run.sh` starts a PostgreSQL of its own and
   compares the models with it: every operation on every column type one call at a time,

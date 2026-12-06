@@ -7,7 +7,7 @@ module
 public import Lanes
 public import Lanes.Testing.FindDb
 
-/-! Stories and the votes on them, whose rows an invariant links: what `LanesTests/Find.lean` searches. -/
+/-! Stories and votes in a `lanes_data schema` with a `DbM` handler: what `LanesTests/Find.lean` searches. -/
 
 @[expose] public section
 
@@ -27,6 +27,10 @@ lanes_data structure Vote where
   deriving DecidableEq, Repr
   table votes key story, voter
 
+lanes_data schema ForumDb where
+  stories : Int64 => Story := stories
+  votes : (Int64 × String) => Vote := votes
+
 lanes_data inductive Request where
   | submit
   | vote (story : Int64) (voter : String)
@@ -41,50 +45,49 @@ inductive Answer where
   deriving DecidableEq, Repr
 
 structure Faults where
-  /-- A vote is added without looking for its story's. -/
+  /-- A vote is counted even when already present. -/
   voteTwice : Bool := false
   /-- A story with votes is removed. -/
   removeVoted : Bool := false
+  /-- A seed-dependent bug sets a negative score. -/
+  seedBug : Bool := false
 
-def submit (id : Int64) : Txn Answer := do
-  if ← stories.insert { id, score := 0 } then return .done else return .refused
+def submit (f : Faults) (m : Moment) : TxnM ForumDb Answer := do
+  let id ← DbM.freshId
+  let score : Int64 := if f.seedBug && m.seed != 0 then -1 else 0
+  if ← ForumDb.storiesRef.insert { id, score } then return .done else return .refused
 
-def vote (f : Faults) (story : Int64) (voter : String) : Txn Answer := do
-  match ← stories.get [.int story] with
+def vote (f : Faults) (story : Int64) (voter : String) : TxnM ForumDb Answer := do
+  match ← ForumDb.storiesRef.get story with
   | none => return .refused
   | some s =>
-    let added ← votes.insert { story, voter }
+    let added ← ForumDb.votesRef.insert { story, voter }
     if !added && !f.voteTwice then return .refused
-    let _ ← stories.update { s with score := s.score + 1 }
+    discard <| ForumDb.storiesRef.replace { s with score := s.score + 1 }
     return .done
 
-def remove (f : Faults) (story : Int64) : Txn Answer := do
-  let found ← votes.scan { table := votes.table, eq := [.int story], limit := 1 }
+def remove (f : Faults) (story : Int64) : TxnM ForumDb Answer := do
+  let found ← ForumDb.votesRef.scanWhere (votes.col.story.eq story) (limit := 1)
   if !found.isEmpty && !f.removeVoted then return .refused
-  if ← stories.delete [.int story] then return .done else return .refused
+  if ← ForumDb.storiesRef.delete story then return .done else return .refused
 
-def handler (f : Faults) : Handler Request Answer where
-  ids := 1
-  txnAt c
-    | .submit => submit (c.id 0)
-    | .vote story voter => vote f story voter
-    | .remove story => remove f story
-    | .front => .front <$> stories.scan { table := stories.table, limit := 10 }
-
-def storiesOf (db : Db) : List Story := (db.rows stories.table.name).filterMap stories.ofRow
-def votesOf (db : Db) : List Vote := (db.rows votes.table.name).filterMap votes.ofRow
+def handler (f : Faults) (m : Moment) : Request → TxnM ForumDb Answer
+  | .submit => submit f m
+  | .vote story voter => vote f story voter
+  | .remove story => remove f story
+  | .front => .front <$> ForumDb.storiesRef.scanWhere WhereClause.true_ (limit := 10)
 
 /-- A vote's story exists. -/
-def Linked : Clause Db where
+def Linked : Clause ForumDb where
   name := "a vote's story exists"
-  holds db := ∀ v ∈ votesOf db, ∃ s ∈ storiesOf db, s.id = v.story
+  holds db := ∀ v ∈ db.votes.rows, ∃ s ∈ db.stories.rows, s.id = v.story
   dec _ := inferInstance
 
 /-- A story's score is the number of its votes. -/
-def Counted : Clause Db where
+def Counted : Clause ForumDb where
   name := "a story's score is the number of its votes"
-  holds db := ∀ s ∈ storiesOf db,
-    s.score = Int64.ofNat ((votesOf db).filter (·.story == s.id)).length
+  holds db := ∀ s ∈ db.stories.rows,
+    s.score = Int64.ofNat (db.votes.rows.filter (·.story == s.id)).length
   dec _ := inferInstance
 
 end LanesTests.Find

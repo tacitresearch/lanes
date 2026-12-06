@@ -4,24 +4,20 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Lanes.Db.Txn
+public import Lanes.Db.Basic
 
 /-!
 # A call, its attempts, and when the driver tries again
 
-A call runs a handler's transaction to its result (`Result`): committed with the handler's
-answer, failed (it did not take effect), or unknown (the connection was lost after `COMMIT` was
-sent). The driver runs it in attempts, each a transaction of its own, and decides after each
-with `Retry.next`, pure, which `Lanes/Services/Postgres/IO/Core.lean` only follows: a conflict (a
-serialization failure, a deadlock, or what `Postgres.Sql.retryable` counts with them), or an
-attempt dropped before `COMMIT` was sent (a connection lost, or a server that could not serve
-now, `Postgres.Sql.unavailable`), did not commit, so it is tried again, up to `attempts_max`
-attempts, after the wait `Retry.backoff_ms` gives; anything else ends the call. A lost `COMMIT`
-is never tried again: it may have committed.
-
-`Served` is what the server did with an attempt, for the theorem that a call that committed
-after retries is one run of its transaction against the state it committed against
-(`Retry.loop_committed`, `Lanes/Db/Sound.lean`).
+A call runs a transaction to its result (`Result`): committed with its answer, failed (it did not
+take effect), or unknown (the connection was lost after `COMMIT` was sent). The driver runs it in
+attempts, each a transaction of its own, and decides after each with `Retry.next`, pure, which
+`Lanes/Services/Postgres/IO/Core.lean` only follows: a conflict (a serialization failure, a
+deadlock, or what `Postgres.Sql.retryable` counts with them), or an attempt dropped before
+`COMMIT` was sent (a connection lost, or a server that could not serve now,
+`Postgres.Sql.unavailable`), did not commit, so it is tried again, up to `attempts_max` attempts,
+after the wait `Retry.backoff_ms` gives; anything else ends the call. A lost `COMMIT` is never
+tried again: it may have committed.
 -/
 
 @[expose] public section
@@ -138,22 +134,5 @@ def loop {A : Type} (attempts_max : Nat) (n : Nat) : List (Attempt A) → Result
     | none => loop attempts_max (n + 1) rest
 
 end Retry
-
-/-- What the server did with one attempt: rolled it back for a conflict or lost its connection
-before `COMMIT`, or ran it as one serializable transaction against the database `db`. -/
-inductive Served where
-  | conflict
-  | dropped
-  | against (db : Db)
-
-/-- The outcome the driver sees of an attempt the server served so: its answer and the state
-it committed, when it ran against a database. -/
-def Served.attempt {A : Type} (t : Txn A) : Served → Attempt (A × Db)
-  | .conflict => .conflict
-  | .dropped => .dropped
-  | .against db =>
-    match t.run db with
-    | .ok r => .committed r
-    | .error e => .aborted e
 
 end Lanes.Db

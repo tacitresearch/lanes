@@ -21,37 +21,49 @@ open Lanes Lanes.Http
 abbrev Q := Bool
 abbrev A := Nat
 
-def renderResult : Db.Result A → Response
-  | .committed a => .text s!"{a}\n"
-  | .failed _ => .text "failed\n" 503
-  | .unknown => .text "unknown\n" 504
+abbrev CoreQ : Type → Type := fun _ => Empty
 
-def router : Router Unit Q A :=
-  { endpoints := [
-      Endpoint.txnRaw (.get (.seg "commit")) (fun () _ => .ok (true, renderResult))
-        (policy := { csrf := false, securityHeaders := false }),
-      Endpoint.txnRaw (.get (.seg "abort")) (fun () _ => .ok (false, renderResult))
-        (policy := { csrf := false, securityHeaders := false })] }
+inductive CoreCmd : Type → Type where
+  | call (commit : Q) : CoreCmd A
+
+def renderResult : Db.Outcome String A → Response
+  | .ok a => .text s!"{a}\n"
+  | .aborted _ | .failed _ => .text "failed\n" 503
+  | .unknown _ => .text "unknown\n" 504
+
+def router : Effect.EffectRouter CoreQ CoreCmd :=
+  Effect.EffectRouter.empty.mount (U := Unit) {
+    endpoints := [
+      Effect.Endpoint.eff "commit" (Route.get (.seg "commit")).toTyped
+        (policy := { csrf := false, securityHeaders := false })
+        (fun _ _ _ => .txn (.call true) fun o => .pure (renderResult o)),
+      Effect.Endpoint.eff "abort" (Route.get (.seg "abort")).toTyped
+        (policy := { csrf := false, securityHeaders := false })
+        (fun _ _ _ => .txn (.call false) fun o => .pure (renderResult o))] }
 
 def answer (r : Except IO.Error Response) : Option (Nat × String) :=
   r.toOption.map fun resp => (resp.status, (String.fromUTF8? resp.body).getD "")
 
 /-- A call for `true` ends committed at the first tick after `held` is resolved, and a call for
 `false` ends at once, unknown. `calls` notes the calls made. -/
-def backend (calls : IO.Ref (List Q)) (held : IO.Promise Unit) : Cores.Backend Q A := fun seat => do
-  let waiting ← IO.mkRef ([] : List (Db.Call Q))
-  return {
-    call := fun c => do
-      calls.modify (· ++ [c.request])
-      if c.request then waiting.modify (c :: ·)
-      else seat.reply { id := c.id, result := .unknown }
-    ready := fun _ _ => pure ()
+def backend (calls : IO.Ref (List Q)) (held : IO.Promise Unit) :
+    Cores.EffectBackend CoreQ CoreCmd String := {
+  State := IO.Ref (List (Db.Outcome String A → BaseIO Unit))
+  openCore := fun _ => IO.mkRef []
+  driver := fun waiting => {
+    query := fun _ _ q _ => nomatch q
+    txn := fun _ _ c onDone =>
+      match c with
+      | .call commit => do
+        calls.modify (· ++ [commit])
+        if commit then waiting.modify (onDone :: ·)
+        else onDone (.unknown "unknown")
     tick := do
       if ← held.isResolved then
-        for c in ← waiting.modifyGet fun w => (w, []) do
-          seat.reply { id := c.id, result := .committed 7 }
-    wakeAt := pure none
-    stop := pure () }
+        for reply in ← waiting.modifyGet fun w => (w, []) do
+          reply (.ok 7)
+  }
+}
 
 def get (port : UInt16) (path : String) : IO Response :=
   Client.fetch port { method := .get, path := [path] }
@@ -108,7 +120,7 @@ def gated : IO (List (String × Bool)) := do
   let calls ← IO.mkRef ([] : List Q)
   let held : IO.Promise Unit ← IO.Promise.new
   let lines ← IO.mkRef #[]
-  let server ← Http.serve (.routerBackend router (backend calls held))
+  let server ← Http.serve (App.serveEffect router (backend calls held))
       { port := 0, cores := 1, gate := { maxPending := 1, requestTimeout_ms := 5000 }
         ops := LanesTests.Ops.opsConfig lines }
   let port := server.port
@@ -160,7 +172,7 @@ def spread : IO (List (String × Bool)) := do
   let calls ← IO.mkRef ([] : List Q)
   let held : IO.Promise Unit ← IO.Promise.new
   let lines ← IO.mkRef #[]
-  let server ← Http.serve (.routerBackend router (backend calls held))
+  let server ← Http.serve (App.serveEffect router (backend calls held))
       { port := 0, cores := 2, ops := LanesTests.Ops.opsConfig lines }
   let port := server.port
   stopOnThrow server do
@@ -200,7 +212,7 @@ def placed : IO (List (String × Bool)) := do
   let calls ← IO.mkRef ([] : List Q)
   let held : IO.Promise Unit ← IO.Promise.new
   let lines ← IO.mkRef #[]
-  let server ← Http.serve (.routerBackend router (backend calls held))
+  let server ← Http.serve (App.serveEffect router (backend calls held))
       { port := 0, cores := 4, connections_max := 6, ops := LanesTests.Ops.opsConfig lines }
   let port := server.port
   stopOnThrow server do
@@ -249,11 +261,14 @@ def placed : IO (List (String × Bool)) := do
 
 /-- A server one of whose cores cannot start does not start, and says why. -/
 def unstarted : IO (List (String × Bool)) := do
-  let failing : Cores.Backend Q A := fun seat => do
-    if seat.index == 1 then throw (IO.userError "no store on core 1")
-    return { call := fun _ => pure (), ready := fun _ _ => pure (), tick := pure ()
-             wakeAt := pure none, stop := pure () }
-  let started ← (Http.serve (.routerBackend router failing) { port := 0, cores := 3 }).toBaseIO
+  let failing : Cores.EffectBackend CoreQ CoreCmd String := {
+    State := Unit
+    openCore := fun place => do
+      if place.index == 1 then throw (IO.userError "no store on core 1")
+      return ()
+    driver := fun () => { query := fun _ _ q _ => (nomatch q), txn := fun _ _ _ _ => pure () }
+  }
+  let started ← (Http.serve (App.serveEffect router failing) { port := 0, cores := 3 }).toBaseIO
   return [
     ("cores: a server with a core that cannot start throws what the core threw",
       match started with
@@ -387,12 +402,16 @@ def unaccepted : IO (List (String × Bool)) := do
 def stopPiped : IO (List (String × Bool)) := do
   let calls ← IO.mkRef ([] : List Q)
   let held : IO.Promise Unit ← IO.Promise.new
-  let busy : Cores.Backend Q A := fun seat => do
-    let store ← backend calls held seat
-    return { store with call := fun c => do
-      store.call c
-      discard <| IO.wait held.result? }
-  let server ← Http.serve (.routerBackend router busy) { port := 0, cores := 1 }
+  let busy : Cores.EffectBackend CoreQ CoreCmd String := {
+    State := (backend calls held).State
+    openCore := (backend calls held).openCore
+    driver := fun st =>
+      let d := (backend calls held).driver st
+      { d with txn := fun id m c onDone => do
+          d.txn id m c onDone
+          discard <| IO.wait held.result? }
+  }
+  let server ← Http.serve (App.serveEffect router busy) { port := 0, cores := 1 }
   let port := server.port
   stopOnThrow server (release := held.resolve ()) do
     let waiting ← IO.asTask (prio := .dedicated) (get port "commit")
@@ -558,15 +577,16 @@ direct `Cores.Driver` and via `Cores.offloaded`. -/
 def driverCancelOn504 : IO (List (String × Bool)) := do
   let cancelled ← IO.mkRef (#[] : Array ReqId)
   let called ← IO.mkRef (#[] : Array ReqId)
-  let drvBackend : Cores.Backend Q A := fun _seat =>
-    return {
-      call := fun c => called.modify (·.push c.id)
-      ready := fun _ _ => pure ()
-      tick := pure ()
-      wakeAt := pure none
-      stop := pure ()
-      cancel := fun id => cancelled.modify (·.push id) }
-  let server ← Http.serve (.routerBackend router drvBackend)
+  let drvBackend : Cores.EffectBackend CoreQ CoreCmd String := {
+    State := Unit
+    openCore := fun _ => pure ()
+    driver := fun () => {
+      query := fun _ _ q _ => nomatch q
+      txn := fun id _ _ _ => called.modify (·.push id)
+      cancel := fun id => cancelled.modify (·.push id)
+    }
+  }
+  let server ← Http.serve (App.serveEffect router drvBackend)
     { port := 0, cores := 1, tick_ms := 20, gate := { requestTimeout_ms := 120 } }
   let port := server.port
   let directOk ← stopOnThrow server do

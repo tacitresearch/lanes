@@ -57,12 +57,18 @@ def cases : List Case :=
         ("created_at_ms", [.int 0])])]
       rows_max := 2 },
     { name := "a table made and filled from another", before := [notes]
-      migration := { name := "tags", tables := [tags]
-                     rows := fun db => db.setRows tags.name (db.rows notes.name) }
+      migration := Migration.ofOps "tags"
+        [.createTable tags,
+         .rawSql "INSERT INTO lanes_tags (id, label) SELECT id, body FROM lanes_notes;"
+                 "INSERT INTO lanes_tags (id, label) SELECT id, body FROM lanes_notes;"
+                 (fun db => db.setRows tags.name (db.rows notes.name))] [notes]
       sql := "CREATE TABLE lanes_tags (id bigint NOT NULL PRIMARY KEY, label text COLLATE \"C\" NOT NULL);\n\
         INSERT INTO lanes_tags (id, label) SELECT id, body FROM lanes_notes;\n" },
     { name := "rows rewritten where a condition holds", before := [notes]
-      migration := { name := "exclaim", tables := [notes], rows := Db.mapRows notes.name exclaim }
+      migration := Migration.ofOps "exclaim"
+        [.transformRows notes.name exclaim
+          "UPDATE lanes_notes SET body = body || '!' WHERE id > 0;"
+          "UPDATE lanes_notes SET body = body || '!' WHERE id > 0;"] [notes]
       sql := "UPDATE lanes_notes SET body = body || '!' WHERE id > 0;\n" } ]
 
 def Case.after (c : Case) : Schema := c.migration.schema c.before
@@ -120,9 +126,12 @@ def live (host : String) (port : UInt16) : IO (List (String × Bool) × List Jso
   return (checks, lines)
 
 def everywhere : Db.Migration :=
-  { name := "exclaim", tables := [notes], rows := Db.mapRows notes.name fun
-      | [.int i, .text b] => [.int i, .text (b ++ "!")]
-      | r => r }
+  Migration.ofOps "exclaim"
+    [.transformRows notes.name (fun
+        | [.int i, .text b] => [.int i, .text (b ++ "!")]
+        | r => r)
+      "UPDATE lanes_notes SET body = body || '!';"
+      "UPDATE lanes_notes SET body = body || '!';"] [notes]
 
 def refutes (m : Db.Migration) (j : Json) : Bool :=
   match (j.getObjVal? "before").toOption >>= readTables, (j.getObjVal? "after").toOption >>= readTables with

@@ -10,10 +10,10 @@ The typed store on SQLite (`Sqlite.Database`) against the SQLite it links (`orac
 `LanesTests/Oracle/Service/Db.lean`'s transactions, over its two tables, run through the store on a
 file with four connections.
 
-- **One call at a time**, every answer is compared with the Lean meaning (`Txn.run`) on the
+- **One call at a time**, every answer is compared with the Lean meaning (`DbM.run`) on the
   database the earlier calls left, a last call reads every row, and the model allows the run.
 - **Three calls at once**, on the same few keys, and the run is checked against the model
-  (`State.run`, what `Db.outside` allows).
+  (`DbM.Store.State`, what `DbM.Store.outside` allows).
 
 Each run is kept in `oracles/sqlite/sqlite.jsonl`, one run a line, and `lake test` checks the record
 against the model again, and makes a smaller run of its own.
@@ -24,38 +24,36 @@ namespace LanesTests.Oracle.Service.SqliteStore
 open Lanes Lanes.Db
 open LanesTests.Oracle.Service.Typed
 
-def program : Program (List Step) (List Out) := { schema, handler }
-
-def store : IO (Calls program) := do
+def openDb : IO Sqlite.Database := do
   let path := (← IO.FS.createTempDir) / "oracle.db"
   let migration := String.intercalate ";\n" (schema.flatMap Sqlite.Sql.create) ++ ";\n"
   let db ← Sqlite.Database.open path.toString [("0001_tables.sql", migration)] (cfg := { attempts_max := 20 })
-  match ← (Db.Store.start db program).block with
-  | .ok calls => return calls
-  | .error e => throw (IO.userError s!"sqlite oracle: the program starts: {e}")
+  match ← (db.prepareSchema schema).block with
+  | [] => return db
+  | e => throw (IO.userError s!"sqlite oracle: the schema starts: {e}")
 
 /-- One call at a time, each answer compared with the meaning; the run, and the calls whose
 answers differ. -/
 def sequential (seed calls : Nat) : IO (List Event × List String) := do
-  let st ← store
+  let dbStore ← openDb
   let g : Gen := { gen := ← IO.mkRef (mkStdGen seed) }
   let mut db := Db.empty schema
   let mut events : List Event := []
   let mut wrong : List String := []
   for id in [0:calls + 1] do
     let steps ← if id == calls then pure everything else g.call
-    let result ← (st.call steps).block
-    events := events ++ [.inl { id, request := steps }, .inr { id, result }]
-    match (handler.txn steps).run db, result with
-    | .ok (outs, db'), .committed outs' =>
+    let outcome ← (dbStore.runTxn (stepsTxn steps) "oracle").block
+    events := events ++ [.inl { id, request := steps }, .inr { id, outcome }]
+    match (stepsTxn steps).run {} (fun i => Int64.ofNat i) 0 db, outcome with
+    | .ok (outs, db', _), .ok outs' =>
       if outs == outs' then db := db' else wrong := wrong ++ [s!"{repr steps}: {repr outs'}, not {repr outs}"]
-    | .error _, .failed (.aborted _) => pure ()
-    | expected, _ => wrong := wrong ++ [s!"{repr steps}: {repr result}, not {repr (expected.map (·.1))}"]
+    | .error _, .aborted _ => pure ()
+    | expected, _ => wrong := wrong ++ [s!"{repr steps}: {repr outcome}, not {repr (expected.map (·.1))}"]
   return (events, wrong)
 
 /-- Rounds of three calls at once on the same few keys. -/
 def concurrent (seed rounds : Nat) : IO (List Event) := do
-  let st ← store
+  let dbStore ← openDb
   let g : Gen := { gen := ← IO.mkRef (mkStdGen seed) }
   let events ← IO.mkRef ([] : List Event)
   for round in [0:rounds] do
@@ -64,8 +62,8 @@ def concurrent (seed rounds : Nat) : IO (List Event) := do
       let steps ← g.call
       events.modify (· ++ [.inl { id, request := steps }])
       IO.asTask do
-        let result ← (st.call steps).block
-        events.modify (· ++ [.inr { id, result }])
+        let outcome ← (dbStore.runTxn (stepsTxn steps) "oracle").block
+        events.modify (· ++ [.inr { id, outcome }])
     for t in tasks do discard <| IO.wait t
   events.get
 
@@ -82,9 +80,9 @@ def runs (sequentialSeeds concurrentSeeds : Nat) : IO (List (String × Bool) × 
     let events ← concurrent seed 8
     let ok := allows events
     unless ok do IO.println s!"  not allowed: {(runJson "" events).compress}"
-    let committed := events.countP fun | .inr { result := .committed _, .. } => true | _ => false
+    let committed := events.countP fun | .inr { outcome := .ok _, .. } => true | _ => false
     let ended := events.countP fun
-      | .inr { result := .committed _, .. } | .inr { result := .failed (.aborted _), .. } => true
+      | .inr { outcome := .ok _, .. } | .inr { outcome := .aborted _, .. } => true
       | _ => false
     checks := checks ++ [(s!"typed store on sqlite, three at once, seed {seed}: {committed} of 24 committed, the rest aborted, and the model allows the run",
       ok && ended == 24)]

@@ -58,7 +58,7 @@ structure Outcome where
 
 def atCommit (c : Client) : IO Bool := do
   let some r ← c.running.get | return false
-  return r.doing matches .sent _ (.commit _)
+  return r.doing matches .sent _ _ true
 
 def gone (admin : Wire) (pid : String) : IO Unit := do
   for _ in [0:5000] do
@@ -112,11 +112,11 @@ def faulted (host : String) (port : UInt16) (keeper : Client) (seed : Nat) : IO 
      .inl { id := 2, request := everything }, .inr { id := 2, result := after }]
   let tookEffect := match before with
     | .committed _ => do
-      let (_, start) ← ((handler.txn setup).run (Db.empty schema)).toOption
-      let (_, ended) ← ((handler.txn steps).run start).toOption
+      let (_, start) ← (runSteps setup (Db.empty schema)).toOption
+      let (_, ended) ← (runSteps steps start).toOption
       if start == ended then none
       else match after with
-        | .committed rows => some (some rows == ((handler.txn everything).run ended).toOption.map (·.1))
+        | .committed rows => some (some rows == (runSteps everything ended).toOption.map (·.1))
         | _ => none
     | _ => none
   return { events, result, happened, atCommit := lostCommit, tookEffect, how, fault, steps }

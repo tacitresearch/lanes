@@ -50,22 +50,33 @@ def request (b : String) (parts : List Part) : Request :=
   { method := .post, path := ["upload"], body := write b parts
     headers := [("content-type", s!"multipart/form-data; boundary=\"{b}\"")] }
 
-def uploadRoute : Route Unit := .post (.seg "upload")
+def uploadRoute : TypedRoute Unit := TypedRoute.post (.seg "upload")
 
 /-- Answers a form with its text fields and the name, type and size of its file. -/
-def formRouter : Router Unit Unit Unit :=
-  { endpoints := [Endpoint.pure uploadRoute (fun () ctx =>
-      let file := (ctx.request.file? "upload").map fun p =>
-        s!"{p.filename?.getD "?"} {p.contentType?.getD "?"} {p.body.size}"
-      .text s!"{ctx.request.form} {file}")
-      (policy := { csrf := false, securityHeaders := false })] }
+def formRouter : Http.Effect.EffectRouter (Db.QueryM Unit) (Db.TxnM Unit) :=
+  (Http.Effect.EffectRouter.empty (Q := Db.QueryM Unit) (Cmd := Db.TxnM Unit)).mount
+    ({ endpoints := [
+        Http.Effect.Endpoint.eff "upload" uploadRoute
+          (policy := { csrf := false, securityHeaders := false })
+          (fun () () ctx =>
+            let file := (ctx.request.file? "upload").map fun p =>
+              s!"{p.filename?.getD "?"} {p.contentType?.getD "?"} {p.body.size}"
+            .pure (.text s!"{ctx.request.form} {file}"))] } :
+      Http.Effect.SubRouter (Db.QueryM Unit) (Db.TxnM Unit) Unit)
 
 def tests : List (String × Bool) :=
   let chromeParts := parse {} chromeBoundary chrome
-  let lb := RouterLoopback.start formRouter { txn := fun () => .pure () } (Db.Db.empty [])
-  let (lb, posted) := lb.postParts uploadRoute ()
-    [Part.field "title" "Hi", Part.file "upload" "a.bin" "application/octet-stream" ⟨#[0, 1, 2]⟩]
-  let (_, plain) := lb.postForm uploadRoute () [("title", "plain & simple")]
+  let lb : Http.Effect.Loopback (Db.QueryM Unit) (Db.TxnM Unit) Unit :=
+    { router := formRouter
+      runQuery := fun m db q => match q.runQuery m db with | .ok a => .ok a | .error e => .aborted e
+      runCmd := fun m ids db t => match t.run m ids 0 db with | .ok a => .ok a | .error e => .aborted e
+      db := () }
+  let (lb, posted) := lb.send (request "LanesTestBoundary"
+    [Part.field "title" "Hi", Part.file "upload" "a.bin" "application/octet-stream" ⟨#[0, 1, 2]⟩])
+  let (_, plain) := lb.send
+    { method := .post, path := ["upload"]
+      headers := [("content-type", "application/x-www-form-urlencoded")]
+      body := (Http.encodeForm [("title", "plain & simple")]).toUTF8 }
   [ ("form-data: a form as Chrome posts it, with a preamble, padding and an epilogue",
       match chromeParts with
       | .ok ps =>

@@ -52,6 +52,9 @@ lanes_data structure ParityItem where
     index byOwner on owner, score
     unique index byTag on tag
 
+lanes_data schema ParityItemsDb where
+  items : Int64 => ParityItem := parity_items
+
 inductive ParityReq where
   | insert (item : ParityItem)
   | update (item : ParityItem)
@@ -76,39 +79,34 @@ inductive ParityAns where
   | notes (ns : List (Option String))
   deriving DecidableEq, Repr
 
-def parityHandler : Handler ParityReq ParityAns where
-  txn
-    | .insert item => .bool <$> parity_items.insert item
-    | .update item => .bool <$> parity_items.update item
-    | .upsert item => .bool <$> parity_items.upsert item
-    | .get id => .opt <$> parity_items.key.get id
-    | .getForUpdate id => .opt <$> parity_items.key.getForUpdate id
-    | .getMany ids => .rows <$> parity_items.key.getMany ids
-    | .delete id => .bool <$> parity_items.key.delete id
-    | .scanAsc owner lo hi limit =>
-      .rows <$> parity_items.scan {
-        table := parity_items.table, index := some parity_items.byOwner
-        eq := [.text owner]
-        lower := lo.map fun v => { value := .int v, inclusive := true }
-        upper := hi.map fun v => { value := .int v, inclusive := true }
-        limit }
-    | .scanDesc owner limit =>
-      .rows <$> parity_items.scan {
-        table := parity_items.table, index := some parity_items.byOwner
-        eq := [.text owner], order := .desc, limit }
-    | .lookupTag tag => .rows <$> parity_items.byTagKey.lookup tag 10
-    | .countOwner owner =>
-      .nat <$> Txn.count {
-        table := parity_items.table, index := some parity_items.byOwner
-        eq := [.text owner], limit := 1 }
-    | .scanInOwners owners => .rows <$> parity_items.byOwnerKey.scanIn owners 10
-    | .scanNotes owner =>
-      .notes <$> parity_items.scanCol parity_items.col.note {
-        table := parity_items.table, index := some parity_items.byOwner
-        eq := [.text owner], limit := 10 }
-
-def parityProgram : Program ParityReq ParityAns :=
-  { schema := [parity_items.table], handler := parityHandler }
+def parityTxn : ParityReq → TxnM ParityItemsDb ParityAns
+  | .insert item => .bool <$> ParityItemsDb.itemsRef.insert item
+  | .update item => .bool <$> ParityItemsDb.itemsRef.replace item
+  | .upsert item => .bool <$> ParityItemsDb.itemsRef.upsert item
+  | .get id => .opt <$> ParityItemsDb.itemsRef.get id
+  | .getForUpdate id =>
+    .opt <$> (·.head?) <$> ParityItemsDb.itemsRef.forUpdateSkipLocked (parity_items.col.id.eq id) parity_items.col.id.asc 1
+  | .getMany ids => .rows <$> ParityItemsDb.itemsRef.getMany ids
+  | .delete id => .bool <$> ParityItemsDb.itemsRef.delete id
+  | .scanAsc owner lo hi limit =>
+    let w := parity_items.col.owner.eq owner
+    let w := match lo with | some v => w.and (parity_items.col.score.ge v) | none => w
+    let w := match hi with | some v => w.and (parity_items.col.score.le v) | none => w
+    .rows <$> ParityItemsDb.itemsRef.scanWhere w (parity_items.col.score.asc ++ parity_items.col.id.asc) limit
+  | .scanDesc owner limit =>
+    .rows <$> ParityItemsDb.itemsRef.scanWhere (parity_items.col.owner.eq owner)
+      (parity_items.col.score.desc ++ parity_items.col.id.desc) limit
+  | .lookupTag tag =>
+    .rows <$> ParityItemsDb.itemsRef.scanWhere (parity_items.col.tag.eq tag) parity_items.col.id.asc 10
+  | .countOwner owner =>
+    .nat <$> ParityItemsDb.itemsRef.countWhere (parity_items.col.owner.eq owner)
+  | .scanInOwners owners =>
+    .rows <$> ParityItemsDb.itemsRef.scanWhere (parity_items.col.owner.anyOf owners)
+      (parity_items.col.owner.asc ++ parity_items.col.score.asc ++ parity_items.col.id.asc) 10
+  | .scanNotes owner => do
+    let rs ← ParityItemsDb.itemsRef.scanWhere (parity_items.col.owner.eq owner)
+      (parity_items.col.score.asc ++ parity_items.col.id.asc) 10
+    return .notes (rs.map (·.note))
 
 def parityScript : List ParityReq :=
   let a1 : ParityItem := { id := 1, owner := "alice", score := 10, tag := "t1", note := some "first" }
@@ -145,48 +143,17 @@ def parityScript : List ParityReq :=
     .countOwner "alice",
     .getMany [1, 2, 3, 4] ]
 
-def runScript (call : ParityReq → IO (Result ParityAns)) : IO (List (Result ParityAns)) :=
+def runScript (call : ParityReq → IO (Outcome String ParityAns)) : IO (List (Outcome String ParityAns)) :=
   parityScript.mapM call
-
-/-! ## `ordered = true` with `ids = 0` parity program -/
-
-inductive OrderReq where
-  | ordered
-  | plain
-  deriving DecidableEq, Repr
-
-def orderHandler : Handler OrderReq Nat where
-  ids := 0
-  txnAt ctx
-    | .ordered => pure ctx.order
-    | .plain => pure ctx.order
-
-def orderProgram : Program OrderReq Nat :=
-  { schema := [], handler := orderHandler
-    ordered := fun | .ordered => true | .plain => false }
-
-def strictlyIncreasing : List Nat → Bool
-  | [] | [_] => true
-  | a :: b :: rest => a < b && strictlyIncreasing (b :: rest)
-
-def checkOrderedZeroIds (call : OrderReq → IO (Result Nat)) : IO Bool := do
-  let mut orders : List Nat := []
-  for i in [0:10] do
-    let req := if i % 2 == 0 then OrderReq.ordered else OrderReq.plain
-    match ← call req with
-    | .committed v =>
-      if req == .ordered then orders := orders ++ [v]
-    | .failed _ | .unknown => return false
-  return orders.length == 5 && orders.all (· > 0) && strictlyIncreasing orders
 
 /-! ## Pure service hardening checks -/
 
 def postgresHardeningTests : List (String × Bool) :=
-  let commitStage : Lanes.Postgres.Stage Unit := .commit ()
-  let rbStage : Lanes.Postgres.Stage Unit := .rollback (.aborted "x")
-  let annStage : Lanes.Postgres.Stage Unit := .announce ()
-  let opStage : Lanes.Postgres.Stage Unit :=
-    .op (.get parity_items.table [.int 1]) (fun _ => pure ()) (fun _ => none) [] none
+  let commitStage : Lanes.Postgres.Typed.DbMLiveStage .write Unit String Unit := .commit () [] none
+  let rbStage : Lanes.Postgres.Typed.DbMLiveStage .write Unit String Unit := .rollback (.aborted "x")
+  let annStage : Lanes.Postgres.Typed.DbMLiveStage .write Unit String Unit := .announce () [] none
+  let opStage : Lanes.Postgres.Typed.DbMLiveStage .write Unit String Unit :=
+    .single (.get parity_items.table [.int 1]) (.get parity_items.table [.int 1]) (fun _ => .ok (pure ())) 0 [] none [] none
   let compTable : Table :=
     { name := "pairs", key := 2,
       columns := [{ name := "a", ty := .int }, { name := "b", ty := .text }, { name := "v", ty := .bool }] }
@@ -198,12 +165,12 @@ def postgresHardeningTests : List (String × Bool) :=
     [some "lanes_announced", some "changes", some "text", some "NO", none, some "UTF8"] ]
   let announcedKeys := compKeysGood ++ [[some "lanes_announced", some "xid"]]
   let pgIdxSql := Lanes.Postgres.Sql.indexesQuery.sql
-  [ ("postgres: attemptError classifies IO failure during COMMIT as unknown",
-      Lanes.Postgres.Typed.attemptError commitStage == .unknown),
-    ("postgres: attemptError preserves prior outcome during ROLLBACK and returns dropped otherwise",
-      Lanes.Postgres.Typed.attemptError rbStage == .aborted "x"
-        && Lanes.Postgres.Typed.attemptError annStage == .dropped
-        && Lanes.Postgres.Typed.attemptError opStage == .dropped),
+  [ ("postgres: DbMLiveStage.stageError classifies IO failure during COMMIT as unknown",
+      commitStage.stageError == .unknown),
+    ("postgres: DbMLiveStage.stageError preserves prior outcome during ROLLBACK and returns dropped otherwise",
+      rbStage.stageError == .aborted "x"
+        && annStage.stageError == .dropped
+        && opStage.stageError == .dropped),
     ("postgres: Hub.payload_max_bytes fits within PostgreSQL 8000-byte NOTIFY limit",
       Lanes.Postgres.Hub.payload_max_bytes == 7999),
     ("postgres: catalogDiff rejects reversed composite primary-key column order",
@@ -245,10 +212,9 @@ def sqliteHardeningTests : List (String × Bool) :=
   let nocaseTextDef : Lanes.Sqlite.Store.HeldTable :=
     { table := "flags", withoutRowid := true, strict := true,
       sql := goodSql.replace "COLLATE BINARY" "COLLATE NOCASE" }
-  let inOp : Op := .scan {
-    table := t, index := some parity_items.byOwner
-    mem := some (0, [.text "a", .text "b"]), limit := 10 }
-  let getOp : Op := .get t [.int 1]
+  let inOp : SqlOp := .scan {
+    table := t, where_ := .atom 1 (.anyOf [.text "a", .text "b"]), limit := 10 }
+  let getOp : SqlOp := .get t [.int 1]
   [ ("sqlite: indexesDiff passes when all secondary and unique indexes match",
       (Lanes.Sqlite.Store.indexesDiff [t] good).isEmpty),
     ("sqlite: indexesDiff catches missing indexes and non-unique index where unique is required",
@@ -266,7 +232,7 @@ def sqliteHardeningTests : List (String × Bool) :=
         && Lanes.Sqlite.Store.tableDefsDiff [boolTextTable] [nocaseTextDef]
           == ["column flags.note is compared by the collation NOCASE, not BINARY"]),
     ("sqlite: variable-arity IN statements disable prepared statement caching",
-      !(Lanes.Sqlite.Sql.statement inOp).prepare && (Lanes.Sqlite.Sql.statement getOp).prepare) ]
+      !(Lanes.Sqlite.Sql.sqlOpStatement inOp).prepare && (Lanes.Sqlite.Sql.sqlOpStatement getOp).prepare) ]
 
 def s3HardeningTests : List (String × Bool) :=
   let k : Lanes.S3.Key := (Lanes.S3.Key.of? "bucket-key").getD ⟨"k", by decide⟩
@@ -505,8 +471,7 @@ def dbmParityLive : IO (List (String × Bool)) := do
   let liveTables := [dbm_accounts.table.name]
   -- A. Memory store initialized via Migration.ofOps
   let memStore ← Memory.Database.new (migrations := migs)
-  let some memAnn := Store.announcements memStore
-    | return [("dbm parity: memory announcements", false)]
+  let memAnn := memStore.announcements
   let (memTrace, memLiveOk) ← runWorkload
     (fun q => memStore.runQuery q)
     (fun t => memStore.runTxn t "txn" liveTables)
@@ -517,8 +482,7 @@ def dbmParityLive : IO (List (String × Bool)) := do
   -- B. SQLite :memory: store
   let sqMemStore ← Sqlite.Database.open ":memory:"
   let sqMemProbs ← (sqMemStore.prepareSchema ParityDb.schema).block
-  let some sqMemAnn := Store.announcements sqMemStore
-    | return [("dbm parity: sqlite :memory: announcements", false)]
+  let sqMemAnn := sqMemStore.announcements
   let (sqMemTrace, sqMemLiveOk) ← runWorkload
     (fun q => (sqMemStore.runQuery q).block)
     (fun t => (sqMemStore.runTxn t "txn" liveTables).block)
@@ -530,8 +494,7 @@ def dbmParityLive : IO (List (String × Bool)) := do
   let sqFilePath ← LanesTests.Sqlite.Store.tempFile "dbm_parity.db"
   let sqFileStore ← Sqlite.Database.openMigrations sqFilePath migs
   let sqFileProbs ← (sqFileStore.prepareSchema ParityDb.schema).block
-  let some sqFileAnn := Store.announcements sqFileStore
-    | return [("dbm parity: sqlite file announcements", false)]
+  let sqFileAnn := sqFileStore.announcements
   let (sqFileTrace, sqFileLiveOk) ← runWorkload
     (fun q => (sqFileStore.runQuery q).block)
     (fun t => (sqFileStore.runTxn t "txn" liveTables).block)
@@ -550,45 +513,27 @@ def dbmParityLive : IO (List (String × Bool)) := do
 def live : IO (List (String × Bool)) := do
   -- 1. Memory baseline
   let memDb ← Memory.Database.new
-  let .ok memCalls ← (Store.start memDb parityProgram).block
+  let .ok () ← memDb.declareSchema ParityItemsDb.schema
     | return [("store parity: memory starts", false)]
-  let memTrace ← runScript (fun q => (memCalls.call q).block)
-  let .ok memOrder ← (Store.start memDb orderProgram).block
-    | return [("store parity: memory order starts", false)]
-  let memOrderedOk ← checkOrderedZeroIds (fun q => (memOrder.call q).block)
+  let memTrace ← runScript (fun q => memDb.runTxn (parityTxn q))
 
   -- 2. SQLite in-memory + file-backed parity
   let sqMem ← Sqlite.Database.open ":memory:"
-  let .ok sqMemCalls ← (Store.start sqMem parityProgram).block
-    | return [("store parity: sqlite :memory: starts", false)]
-  let sqMemTrace ← runScript (fun q => (sqMemCalls.call q).block)
-  let .ok sqMemOrder ← (Store.start sqMem orderProgram).block
-    | return [("store parity: sqlite order starts", false)]
-  let sqOrderedOk ← checkOrderedZeroIds (fun q => (sqMemOrder.call q).block)
+  unless (← (sqMem.prepareSchema ParityItemsDb.schema).block).isEmpty do
+    return [("store parity: sqlite :memory: starts", false)]
+  let sqMemTrace ← runScript (fun q => (sqMem.runTxn (parityTxn q)).block)
 
   let sqPath ← LanesTests.Sqlite.Store.tempFile "parity.db"
   let sqFile ← Sqlite.Database.open sqPath [("0001_parity.sql", sqliteMigration parity_items.table)]
-  let .ok sqFileCalls ← (Store.start sqFile parityProgram).block
-    | return [("store parity: sqlite file starts", false)]
-  let sqFileTrace ← runScript (fun q => (sqFileCalls.call q).block)
+  unless (← (sqFile.prepareSchema ParityItemsDb.schema).block).isEmpty do
+    return [("store parity: sqlite file starts", false)]
+  let sqFileTrace ← runScript (fun q => (sqFile.runTxn (parityTxn q)).block)
 
-  -- 3. SQLite IO hardening checks: missing secondary index refused, liveTables refused, unterminated /* rejected
+  -- 3. SQLite IO hardening checks: missing secondary index refused, unterminated /* rejected
   let noIdxPath ← LanesTests.Sqlite.Store.tempFile "parity_noidx.db"
   let tableOnlySql := (Lanes.Sqlite.Sql.create parity_items.table).head! ++ ";\n"
   let noIdxDb ← Sqlite.Database.open noIdxPath [("0001_table_only.sql", tableOnlySql)]
-  let missingIdxRefused ← match ← (Store.start noIdxDb parityProgram).block with
-    | .error probs => pure (probs.length == 2)
-    | .ok _ => pure false
-
-  let liveProg : Program ParityReq ParityAns :=
-    { parityProgram with liveTables := [parity_items.table.name] }
-  let liveStartOk ← match ← (Store.start sqMem liveProg).block with
-    | .ok c => pure c.watch.isSome
-    | .error _ => pure false
-  let liveLoopsOk := match Http.WebStore.loops sqMem liveProg with
-    | .ok _ => true
-    | .error _ => false
-  let liveAnnOk := (Store.announcements sqMem).isSome
+  let missingIdxRefused := (← (noIdxDb.prepareSchema ParityItemsDb.schema).block).length == 2
 
   let rawSess ← Sqlite.Session.open ":memory:" 0
   let commentRejected ← match ← rawSess.exec (.statement { sql := "SELECT 1; /* unterminated" }) with
@@ -618,12 +563,8 @@ def live : IO (List (String × Bool)) := do
       sqMemTrace == memTrace && memTrace.length == parityScript.length),
     ("store parity: SQLite file matches Memory across all store operations",
       sqFileTrace == memTrace),
-    ("store parity: ordered=true with ids=0 draws strictly increasing order keys on Memory and SQLite",
-      memOrderedOk && sqOrderedOk),
     ("sqlite hardening: file missing secondary/unique indexes is refused at start",
       missingIdxRefused),
-    ("sqlite live: program declaring liveTables is accepted by start, loops, watch, and announcements",
-      liveStartOk && liveLoopsOk && liveAnnOk),
     ("sqlite hardening: unterminated /* comment is rejected by sqlite_prepare",
       commentRejected),
     ("s3 hardening: Credentials.refreshSource re-reads rotated token file and errors when missing",
@@ -646,16 +587,11 @@ def live : IO (List (String × Bool)) := do
       pool := ← Lanes.Postgres.Pool.new cfg { max := 2 }
       migrations := [mig]
       source := some (← Lanes.Postgres.Typed.Source.new seq) }
-    let .ok pgCalls ← (Store.start pgDb parityProgram).block
-      | return base ++ [("store parity: PostgreSQL starts", false)]
-    let pgTrace ← runScript (fun q => (pgCalls.call q).block)
-    let .ok pgOrder ← (Store.start pgDb orderProgram).block
-      | return base ++ [("store parity: PostgreSQL order starts", false)]
-    let pgOrderedOk ← checkOrderedZeroIds (fun q => (pgOrder.call q).block)
+    unless (← (pgDb.prepareSchema ParityItemsDb.schema).block).isEmpty do
+      return base ++ [("store parity: PostgreSQL starts", false)]
+    let pgTrace ← runScript (fun q => (pgDb.runTxn (parityTxn q)).block)
     return base ++ [
       ("store parity: PostgreSQL matches Memory across all store operations",
-        pgTrace == memTrace),
-      ("store parity: ordered=true with ids=0 draws strictly increasing order keys on PostgreSQL",
-        pgOrderedOk) ]
+        pgTrace == memTrace) ]
 
 end LanesTests.StoreParity

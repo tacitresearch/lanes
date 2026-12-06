@@ -359,20 +359,7 @@ def replyTests : List (String × Bool) :=
           names[0]? == some (some (Conn.statementName "SELECT 1"))
             && name == Conn.statementName "SELECT 2"
         | _ => false
-      preparesFirst && reusesFirstAndPreparesSecond),
-    ("postgres: Core.filterTodoForCancel purges queued work for cancelled reqId while keeping pool events and other reqIds",
-      let c1 : Db.Call Unit := { id := 10, request := () }
-      let c2 : Db.Call Unit := { id := 20, request := () }
-      let items : Array (Typed.Core.Todo Unit Unit) :=
-        #[.pool (.opened 1), .start c1 0, .draw c1 {}, .start c2 0, .result c1 (.failed .unavailable) false]
-      let filtered := Typed.Core.filterTodoForCancel 10 items
-      let firstOk := match filtered[0]? with
-        | some (Typed.Core.Todo.pool (.opened 1)) => true
-        | _ => false
-      let secondOk := match filtered[1]? with
-        | some (Typed.Core.Todo.start c _) => c.id == 20
-        | _ => false
-      filtered.size == 2 && firstOk && secondOk) ]
+      preparesFirst && reusesFirstAndPreparesSecond) ]
 
 /-- This client's session replayed: the server's writes received as they came, and each request
 submitted where the recording has the client send it. What the connection sends, all of it,
@@ -616,7 +603,24 @@ def psqlTests : IO (List (String × Bool)) := do
   let lanesMd5 := replayExact md5Config (← recorded "lanes-md5") [who]
   let lanesWrong := replayExact { scramConfig' (← lanesNonce "lanes-scram-wrong") with password := some ⟨"wrong"⟩ }
     (← recorded "lanes-scram-wrong") []
+  let rs1 ← IO.mkRef ({} : Db.CallFlow.RetryState)
+  let rs2 ← IO.mkRef ({} : Db.CallFlow.RetryState)
+  let mkJob (id : Http.ReqId) (rs : IO.Ref Db.CallFlow.RetryState) : Typed.DbMCore.Job :=
+    { reqId := id, kind := "q", writesLive := false
+      startStep := pure (.done .dropped (pure ()))
+      onFinalFailure := fun _ => pure (), rstate := rs }
+  let j1 := mkJob 10 rs1
+  let j2 := mkJob 20 rs2
+  let items : Array Typed.DbMCore.Todo :=
+    #[.pool (.opened 1), .start j1, .step j1 (.done .dropped (pure ())), .start j2,
+      .ended j1 .dropped (pure ())]
+  let filtered := Typed.DbMCore.filterTodoForCancel 10 items
+  let cancelFilterOk := filtered.size == 2
+    && (match filtered[0]? with | some (Typed.DbMCore.Todo.pool (.opened 1)) => true | _ => false)
+    && (match filtered[1]? with | some (Typed.DbMCore.Todo.start j) => j.reqId == 20 | _ => false)
   return results ++ [
+    ("postgres: DbMCore.filterTodoForCancel purges queued work for cancelled reqId while keeping pool events and other reqIds",
+      cancelFilterOk),
     ("postgres: this client's recorded sessions replayed send exactly the bytes recorded",
       lanesTrust && lanesScram && lanesMd5 && lanesWrong),
     ("postgres: the MD5 answer is libpq's", md5Right),

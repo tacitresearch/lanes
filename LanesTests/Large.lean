@@ -5,7 +5,6 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import LanesTests.Bounds
 import LanesTests.LiveWatch
 import LanesTests.LiveServe
-import LanesTests.Sequenced
 import LanesTests.JobContract
 
 /-! The large versions of the model checks, and the measurements at the bounds:
@@ -24,7 +23,6 @@ def tests : IO (List (String × Bool)) := do
   let live ← timed "live" fun _ => LanesTests.LiveWatch.report " (large)" (LanesTests.LiveWatch.check LanesTests.LiveWatch.largeScenarios)
   let liveCost ← LanesTests.LiveServe.tickCost
   let jobs ← timed "jobs contract" LanesTests.JobContract.large
-  let sequenced ← timed "sequenced" fun _ => LanesTests.Sequenced.report " (large)" LanesTests.Sequenced.large
-  return bounds ++ live ++ liveCost ++ jobs ++ sequenced
+  return bounds ++ live ++ liveCost ++ jobs
 
 end LanesTests.Large

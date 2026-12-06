@@ -175,13 +175,6 @@ def tests (_ : Unit) : List (String × Bool) :=
         && (classify .refused : Act Nat String) == .refuse),
     ("offload: the calls past their deadline are those due at or before now",
       overdue 10 ({ flying := [(0, ((), 9)), (1, ((), 10)), (2, ((), 11))] } : Pool (Unit × Nat))
-        == [0, 1]),
-    ("offload: Offloaded.result classifies each outcome of a store call off the core",
-      Lanes.Http.Offloaded.result (some (.committed (7 : Nat))) (.done ()) == .committed 7
-        && Lanes.Http.Offloaded.result (none : Option (Lanes.Db.Result Nat)) (.done ()) == .unknown
-        && Lanes.Http.Offloaded.result (some (.committed (7 : Nat))) .failed == .unknown
-        && Lanes.Http.Offloaded.result (some (.committed (7 : Nat))) .expired == .unknown
-        && Lanes.Http.Offloaded.result (some (.committed (7 : Nat))) .stopped == .unknown
-        && Lanes.Http.Offloaded.result (none : Option (Lanes.Db.Result Nat)) .refused == .failed .unavailable) ]
+        == [0, 1]) ]
 
 end LanesTests.Offload

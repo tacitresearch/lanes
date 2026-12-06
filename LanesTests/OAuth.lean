@@ -610,22 +610,57 @@ def tests (_ : Unit) : List (String × Bool) :=
 open Lanes.Testing
 open Lanes.Testing.OAuth (Fake Token User)
 
-def noopProgram : Db.Program Unit Unit where
-  schema := []
-  handler := { ids := 0, txnAt := fun _ _ => pure () }
+lanes_data structure OAuthDummyRow where
+  id : Int64
+  deriving DecidableEq, Repr
+  table oauth_dummy key id
 
-def oauthRouter : Http.Router Unit Unit Unit :=
-  { auth := {}
-    endpoints := [.pure (.get .root) (fun _ _ => .text "who?" 401)] }
+lanes_data schema OAuthDummyDb where
+  dummy : Int64 => OAuthDummyRow := oauth_dummy
+
+inductive OAuthExt : Type → Type where
+  | begin (name : String) : OAuthExt Http.Response
+  | callback (name : String) (req : Http.Request) :
+      OAuthExt (Except OAuth.Refusal Identity × (Http.Response → Http.Response))
+
+def oauthRouter : Http.Effect.EffectRouter (Db.QueryM OAuthDummyDb) (Db.TxnM OAuthDummyDb) OAuthExt :=
+  open Http Http.Effect in
+  let openPolicy : RoutePolicy := { csrf := false, securityHeaders := false }
+  let sub : SubRouter (Db.QueryM OAuthDummyDb) (Db.TxnM OAuthDummyDb) Unit OAuthExt := {
+    endpoints := [
+      .eff "root" (TypedRoute.get .root) openPolicy (fun () () _ => .pure (.text "who?" 401)),
+      .eff "begin" (TypedRoute.get ("sign-in" /> .slug)) openPolicy fun slug () _ =>
+        RouteEff.runExt (OAuthExt.begin slug.text),
+      .eff "callback" (TypedRoute.get ("sign-in" /> .slug </ "callback")) openPolicy fun slug () ctx => do
+        let (res, clear) ← RouteEff.runExt (OAuthExt.callback slug.text ctx.request)
+        match res with
+        | .error why => return clear (OAuth.refusedResponse why)
+        | .ok id =>
+          return clear (.text s!"{id.issuer} {id.subject} {id.email} {id.emailVerified} \
+            name={(id.name.map (·.val)).getD "-"}")
+    ]
+  }
+  EffectRouter.empty.mount sub
+
+def runOAuthExt (signIn : SignIn) : ∀ {β : Type}, OAuthExt β → IO β
+  | _, .begin name => do
+    match signIn.config.providers.find? (·.1.name == name) with
+    | some (p, c) =>
+      let (url, ticket) := OAuth.begin signIn.config.settings signIn.key p c (← Clock.wallMs) (← randomBytes 32)
+      return OAuth.beginResponse signIn.config.cookie signIn.config.secure signIn.config.settings url ticket
+    | none => return Http.Response.text "not found\n" 404
+  | _, .callback name req => do
+    let clear := OAuth.clearCookieResponse signIn.config.cookie signIn.config.secure
+    match signIn.config.providers.find? (·.1.name == name) with
+    | some (p, c) => return (← signIn.finish p c req, clear)
+    | none => return (.error .unknownProvider, clear)
 
 def serveOAuth (signIn : SignIn) : Async Http.Running := do
   let mem ← Db.Memory.Database.new
-  let .ok started ← Http.start mem noopProgram
-    | throw (IO.userError "oauth test: failed to start memory store")
-  let edges := signIn.routes (U := Unit) (Q := Unit) (A := Unit) fun id _ =>
-    .ok ((), fun _ => .text s!"{id.issuer} {id.subject} {id.email} {id.emailVerified} \
-      name={(id.name.map (·.val)).getD "-"}")
-  Http.serve (App.router started oauthRouter edges) { port := 0, cores := 1 }
+  Http.serve
+    (Http.App.serveEffect oauthRouter (mem.effectBackendTxnM (S := OAuthDummyDb))
+      (opts := { runExt := runOAuthExt signIn }))
+    { port := 0, cores := 1 }
 
 def origin : String := "http://app.example"
 

@@ -195,9 +195,9 @@ def layerTests (root : System.FilePath) : IO (List (String × Bool)) := do
       Layers.home? "Lanes/Lib/Environment.lean" == some .lib
         && Layers.home? "Lanes/Runtime/IO/Environment.lean" == some .web
         && Layers.home? "Lanes/Web/Http/Basic.lean" == some .web
-        && Layers.home? "Lanes/Db/Txn.lean" == some .db
-        && Layers.home? "Lanes/Db/Model.lean" == some .model
-        && Layers.home? "Lanes/Db/Check.lean" == some .check
+        && Layers.home? "Lanes/Db/DbM.lean" == some .db
+        && Layers.home? "Lanes/Db/DbMModel.lean" == some .model
+        && Layers.home? "Lanes/Db/DbMCheck.lean" == some .check
         && Layers.home? "Lanes/Web/Http/WireSound.lean" == some .proofs
         && Layers.home? "Lanes/Services/Postgres/Conn.lean" == some .services
         && Layers.home? "Lanes/Services/S3/Testing.lean" == some .testing

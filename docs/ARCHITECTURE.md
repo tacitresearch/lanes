@@ -68,29 +68,24 @@ The store tries a transaction again on a conflict, at the same context. The tran
 the request does, so trying it again repeats nothing.
 
 The gate's ordered-set implementation (`Gate.Pending`) is proved equivalent to the bounded list
-reference (`Lanes/Web/Http/GateSound.lean`), and `Router.decide` policy enforcement (auth, CSRF,
-body limits, CORS, security headers) is proved in `Lanes/Web/Http/RouterSound.lean` and
+reference (`Lanes/Web/Http/GateSound.lean`), and `EffectRouter.decide` policy enforcement (auth, CSRF,
+body limits, CORS, security headers) is proved in `Lanes/Web/Http/EffectRouterSound.lean` and
 `Lanes/Web/Http/CorsSound.lean`. `docs/CLAIMS.md` gives every claim and its premises. A core has
 a gate, a share of the pool and connections of its own, and nothing a request touches leaves its
 thread.
 
 Every application is served by one function, `Http.serve` (`Lanes/Web/IO/Cores.lean`), given an
-`Http.App`: `App.router` (a typed `Http.Router` over a store, started with `Http.start`),
-`App.routerWebsocket` (a typed router paired with a WebSocket `Http.Hub`), `App.routerBackend`
-(a typed router over a custom `Cores.Backend`), `App.websocket` (WebSockets and `Http.Hub`), or
-`App.respond` (a pure handler). `ServerConfig` holds the server options, `arrive` among them.
+`Http.App`: `App.serveEffect` (an `Effect.EffectRouter` over a per-core `Cores.EffectBackend`),
+`App.effectRouter` (over a blocking `EffectExecutor`), `App.websocket` (WebSockets and `Http.Hub`),
+or `App.respond` (a pure handler). `ServerConfig` holds the server options, `arrive` among them.
 `serve` says on standard error where it serves (`Ops.startNotice`).
-
-A handler's application whose store no loop drives, a store that is a function or PostgreSQL with
-several hosts or `targetSessionAttrs` (`WebStore.loops`), is served on loops too: `Http.App.router`
-runs each call on an offload thread (`Http.Cores.offloaded`).
 
 A transaction's effects leave after its commit: as jobs, and as what live routes tell their pages.
 
 | Kind of thing | What it is | In Lanes |
 | --- | --- | --- |
-| Pure code | decides | an application's functions, handlers, routers and protocol steps |
-| Rows | what a transaction writes | jobs, sequenced rows, keys |
+| Pure code | decides | an application's functions, `DbM` transactions, `EffectRouter` endpoints, and protocol steps |
+| Rows | what a transaction writes | jobs, idempotency keys, domain tables (`lanes_data schema`) |
 | In-memory owners | live state of one process | connections, live watches, WebSocket hubs |
 | Adapters | the IO at the edge | the HTTP server, the PostgreSQL/SQLite/Redis/S3 clients, `LISTEN/NOTIFY` |
 
@@ -105,7 +100,7 @@ transaction ── writes, in its commit ──┬── a job ─────�
 - A job is a row of an outbox, written by the request's transaction (`Lanes/Db/Jobs.lean`). A
   worker performs it under its run, the row's id and the number of its runs that succeeded, as
   the idempotency key (`Lanes/Web/IO/Jobs.lean`).
-- A key a client sends to act once is a row too (`Keys.once`).
+- A key a client sends to act once is a row too (`Keys.onceM`).
 - So an effect is performed only for a transaction that committed, where the application's
   transactions keep every job of the table (`docs/CLAIMS.md`, "Jobs, the outbox and acting
   once", has the claim and its premise).
@@ -114,54 +109,43 @@ transaction ── writes, in its commit ──┬── a job ─────�
   so that a lost notification costs at most `Config.interval` re-checks.
 - What a query reads and what a transaction writes are defined from their typed operations
   (`Lanes/Db/Footprint.lean`): a query reads keys and index ranges, and a commit whose changes
-  meet none of them leaves its answer as it was. A store answers a live query (`Program.live`)
-  with its version (`Db.Version`, PostgreSQL's snapshot) and spans (`Calls.watch`), and announces
-  each commit's changes to live tables (`Store.announcements`): in memory in process, on
+  meet none of them leaves its answer as it was. A store answers a live query (`Effect.RouteEff.liveQuery`)
+  with its version (`Db.Version`, PostgreSQL's snapshot) and spans (`SqlOp.spans`), and announces
+  each commit's changes to live tables (`Db.Announcements`): in memory in process, on
   PostgreSQL as a row of a table each instance reads (`Lanes/Services/Postgres/Live.lean`).
-- `Http.App.router` serves a program's live routes beside its calls (`Lanes/Web/IO/Live.lean`,
+- `App.serveEffect` serves live routes beside regular endpoints (`Lanes/Web/IO/Live.lean`,
   `docs/LIVE.md`): a live query's response carries an encrypted and authenticated token of what it
-  read, and a stream of events whose URL names the tokens tells the client which routes to fetch
-  again.
-- A sequenced table (`Lanes/Db/Sequenced.lean`) stages each row under its call's order
-  (`Handler.Ctx.order`), which the store gives a request its program names `ordered`, and numbers
-  rows once committed, in that order, keeping the last `retain_max`. A reader behind them is told
-  to start over. `Sequencer.start` runs the numbering (`Lanes/Web/IO/Sequencer.lean`).
+  read, and stateless POST `/_lanes/live` subscriptions tell clients which routes to refetch.
 
 Invariants are proved per transaction.
 
-- What is claimed of an application's data is proved of each transaction (`Db.invariant`,
-  `Txn.All.others`).
-- A transaction's proof is a weakest precondition, which `txn_wp` rewrites to a goal about rows
-  (`Lanes/Db/Wp.lean`).
+- What is claimed of an application's data is proved per `DbM` transaction (`DbM.wp_sound` / `db_wp`,
+  `Lanes/Db/DbMSound.lean`) and lifted across all concurrent histories by `DbM.Store.invariant_sql`
+  (`Lanes/Db/DbMStoreSound.lean`).
 - That PostgreSQL behaves like the model is a premise, checked against runs recorded from
   PostgreSQL (`oracles/postgres/`).
 
 A store is behind an interface.
 
-- What an application gives a store is a `Program` (`Lanes/Db/Program.lean`): its tables, its
-  handler, its queries and the kinds of its requests.
-- `Db.Store` (`Lanes/Db/Store.lean`) starts a program, whose calls then run as tasks. A store
-  has one source of ids, which its programs share. A worker needs no more.
-- `Http.WebStore` (`Lanes/Web/Store.lean`) is a store that also says how its calls run
-  on loops, and gives their counts. `Http.start` starts a program on one, and `Http.App.router`
-  serves it (`Lanes/Web/IO/Router.lean`, `Lanes/Web/IO/Store.lean`); `Db.Worker.start` runs a
-  jobs table's worker on a program's calls (`Lanes/Web/IO/Jobs.lean`).
+- An application declares its tables with `lanes_data schema` and writes pure `QueryME`/`TxnME`
+  computations (`Lanes/Db/DbM.lean`) executed against a `TypedStoreE` (`Lanes/Db/Store.lean`) or
+  per-core `Cores.EffectBackend` (`Lanes/Web/CoresTypes.lean`).
+- `App.serveEffect` serves an `Effect.EffectRouter` directly on per-core event loops
+  (`Lanes/Web/IO/Router.lean`, `Lanes/Web/IO/Store.lean`); `Db.Worker.startDbMWith` runs a
+  jobs table's worker on a `TypedStoreE` (`Lanes/Web/IO/Jobs.lean`).
 - An application is generic in its store, and only its `main` names one.
-- Its contract (`Db.Keeps`, `Lanes/Db/Contract.lean`) is stated over the store's model, of the
-  record of every caller and every process.
-- A migration takes the tables of an earlier version to the declared ones. In Lean it is the
-  tables it makes or changes and a pure function of the rows (`Db.Migration`,
-  `Lanes/Db/Migration.lean`), whose obligation is that the new invariant holds of every database
-  the old one held of, migrated (`Migration.Keeps`). Each store runs its own text for it, found
-  by its name: PostgreSQL a SQL file, the store in memory the function. Rows an application needs
-  at its start are written by a transaction.
+- Its store contract is stated over `DbM.Store.State` (`Lanes/Db/DbMModel.lean`) and proved in
+  `Lanes/Db/DbMStoreSound.lean`.
+- A migration takes the tables of an earlier version to the declared ones via a typed `MigrationOp`
+  AST (`Db.Migration`, `Lanes/Db/Migration.lean`), compiling from one source of truth to PostgreSQL
+  SQL, SQLite SQL, and pure Lean `Db` transitions (`Migration.Keeps`).
 - PostgreSQL implements it: `Postgres.Database` (`Lanes/Services/Postgres/IO/Database.lean`).
 - The store in memory implements it: `Db.Memory.Database` (`Lanes/Web/IO/Memory.lean`), one
-  reference that each call steps (`Lanes/Db/Memory.lean`). It takes and refuses a program's
+  reference that each call steps (`Lanes/Db/Memory.lean`). It takes and refuses a schema's
   tables as PostgreSQL's start compares them, its columns in order. Its rows end with the process.
 - SQLite implements it: `Sqlite.Database` (`Lanes/Services/Sqlite/IO/Database.lean`), a file
   or `:memory:`, its calls on a core's loop, each attempt on an offload thread of the server
-  (`Cores.Seat.offload`) and a free connection of a pool.
+  (`Cores.Place.offloadCancellable`) and a free connection of a pool.
 - `main` chooses: the store in memory with `--memory`, SQLite with a `sqlite:` URL, else a
   database when one is named, and none or two refused (`Db.Choice.of`).
 
@@ -217,14 +201,14 @@ the axiom gate that lists its theorems.
   a pure step, a pool, and the deadline of a connection's request.
   `Lanes/Services/Postgres/`, `Lanes/Lib/Pool.lean`, `Lanes/Lib/Net/Deadline.lean`.
   Gates: `LanesTests/Axioms/Services.lean`, `LanesTests/Axioms/Lib.lean`.
-- **The typed store**: durable state in PostgreSQL through typed tables and pure transactions,
-  a `Handler Q A`, run at `SERIALIZABLE` with retries, its calls counted by kind of request. A
-  row's id is an input: a fresh id of the call's context, from a sequence
-  (`Lanes/Db/Ids.lean`). A transaction that can only read is a `Query`
-  (`Lanes/Db/ReadOnly.lean`), run read only. `Lanes/Db/`,
-  `Lanes/Web/Store.lean`, `Lanes/Db/Counts.lean`, `Lanes/Services/Postgres/Sql.lean`,
-  `Lanes/Services/Postgres/IO/Engine.lean`, `Lanes/Services/Postgres/IO/Core.lean`, `Lanes/Services/Postgres/IO/Database.lean`. Gates:
-  `LanesTests/Axioms/Db.lean`, `LanesTests/Axioms/Services.lean`.
+- **The typed store**: durable state in PostgreSQL, SQLite, or memory through `lanes_data schema`
+  and pure `DbM` transactions (`QueryME` / `TxnME`), run at `SERIALIZABLE` with retries, its calls
+  counted by kind of request. Fresh row ids are drawn lazily and memoized per retry
+  (`Lanes/Db/CallFlow.lean`), and read-only queries (`QueryME`) run `SERIALIZABLE READ ONLY`.
+  `Lanes/Db/`, `Lanes/Web/Store.lean`, `Lanes/Db/Counts.lean`, `Lanes/Services/Postgres/Sql.lean`,
+  `Lanes/Services/Postgres/IO/Engine.lean`, `Lanes/Services/Postgres/IO/Core.lean`,
+  `Lanes/Services/Postgres/IO/Database.lean`. Gates: `LanesTests/Axioms/Db.lean`,
+  `LanesTests/Axioms/Services.lean`.
 - **Jobs, the outbox and acting once**: work that must outlive the process is a row of a jobs
   table, performed by a worker under the row's id. A worker lists the jobs due in a read-only
   transaction and claims each job by its id in a transaction of its own, so workers of several

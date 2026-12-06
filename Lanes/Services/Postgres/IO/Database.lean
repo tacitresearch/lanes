@@ -7,9 +7,9 @@ module
 public import Lanes.Services.Postgres.IO.Core
 
 /-!
-PostgreSQL as the store `main` chooses (`Http.WebStore`): `Database`. Runs both legacy `Db.Program`
-and v0.1 `DbM` / `TypedStore` over the unified `Loop`-backed PostgreSQL driver (`Engine.lean` +
-`Core.lean`), supporting HA multi-host failover and `targetSessionAttrs` directly on HTTP core loops.
+PostgreSQL database handle (`Postgres.Database`): runs v0.1 `DbM` / `TypedStore` /
+`EffectBackend` over the unified `Loop`-backed PostgreSQL driver (`Engine.lean` + `Core.lean`),
+supporting HA multi-host failover and `targetSessionAttrs` directly on HTTP core loops.
 -/
 
 public section
@@ -24,9 +24,9 @@ structure Database where
   /-- Each a file's name and its text, run once each, in the order of their names
   (`Typed.migrateOnce`). -/
   migrations : List (String × String) := []
-  /-- Where every program started on it draws its ids, if any asks for them. -/
+  /-- Where transactions draw fresh ids (`DbM.freshId`). -/
   source : Option Source := none
-  /-- Where the calls of every program started on it are counted, if anywhere. -/
+  /-- Where calls are counted, if anywhere. -/
   counts : Option Counts := none
   /-- Attempts of one call, the first included. -/
   attempts_max : Nat := 5
@@ -52,19 +52,6 @@ def address (cfg : Client.Config) : Except String Typed.Target :=
   | .ip (.v6 n) => .ok (.address ⟨((Digits.split 256 16 n.val).map Nat.toUInt8).toArray⟩)
   | .name name => .ok (.name name)
 
-/-- The driver of `p`'s calls on the database. -/
-def driver (db : Database) {Q A : Type} (p : Program Q A)
-    (fits : p.handler.ids ≤ Source.block db.source)
-    (announcedWrites : Option (IO.Ref Nat) := none) : Typed.Driver Q A :=
-  { pool := db.pool, handler := p.handler, source := db.source, fits, queries := p.queries
-    kind := p.kind, liveTables := p.liveTables, live := p.live, ordered := p.ordered, counts := db.counts,
-    attempts_max := db.attempts_max, checkout_ms := db.checkout_ms, backoff_ms := db.backoff_ms,
-    backoffMax_ms := db.backoffMax_ms, announced_max := db.live.announced_max, announcedWrites }
-
-def tooManyIds (db : Database) {Q A : Type} (p : Program Q A) : String :=
-  s!"a call takes {p.handler.ids} ids, more than a block of the store's source gives: \
-    {Source.block db.source}"
-
 /-- Ensure the live-announcement table `lanes_announced` exists under an advisory transaction lock. -/
 def ensureLiveTable (db : Database) : Async (Except String Unit) := do
   let created ← db.pool.withSession db.checkout_ms fun s => do
@@ -79,21 +66,6 @@ def ensureLiveTable (db : Database) : Async (Except String Unit) := do
     return (Sql.rowsOf made).isSome && ended == .committed
   if created matches .ok true then return .ok ()
   else return .error s!"cannot create {Live.table}"
-
-def start (db : Database) {Q A : Type} (p : Program Q A) : Async (Except (List String) (Calls p)) := do
-  if h : p.handler.ids ≤ Source.block db.source then
-    let problems ← prepare db.pool.cfg p.schema db.migrations (db.source.map (·.sequence)).toList
-      db.allowExtraColumns
-    unless problems.isEmpty do return .error problems
-    let announcedWrites ←
-      if p.liveTables.isEmpty then pure none
-      else
-        match ← db.ensureLiveTable with
-        | .ok () => pure (some (← IO.mkRef 0))
-        | .error why => return .error [why]
-    let drv := db.driver p h announcedWrites
-    return .ok { call := drv.call, watch := some drv.watch }
-  else return .error [db.tooManyIds p]
 
 /-- Open a `Postgres.Database` with a configured pool and default sequence `Source`. -/
 def «open» (cfg : Client.Config) (policy : Lanes.Pool.Config := {})
@@ -215,27 +187,19 @@ def listen (db : Database) (hear : Heard → BaseIO Unit) : IO (BaseIO Unit) := 
     stopped.set true
     discard <| IO.wait task
 
-def loops (db : Database) {Q A : Type} (p : Program Q A) : Except String (Http.Loops p) :=
-  if h : p.handler.ids ≤ Source.block db.source then
-    (address db.pool.cfg).map fun addr =>
-      -- All cores share `db.pool.budget` (capped at `Pool.Config.max`), so no artificial
-      -- `cores_max` cap is required; idle cores shed connections on demand for busy cores.
-      { cores_max := none, backend := (db.driver p h).backend addr }
-  else .error (db.tooManyIds p)
+/-- Live commit announcements for `EffectOptions.announcements`. -/
+def announcements (db : Database) : Announcements := { listen := db.listen }
+
+/-- Store call metrics families for `EffectOptions.metrics`. -/
+def metrics (db : Database) : BaseIO (List Metrics.Family) :=
+  match db.counts with
+  | some c => c.metrics
+  | none => pure []
 
 /-- Close the database's connection pool cleanly. -/
 def close (db : Database) : Async Unit :=
   db.pool.close
 
 end Database
-
-instance : Http.WebStore Database where
-  lifetime _ := .durable
-  start db p := db.start p
-  loops db p := db.loops p
-  announcements db := some { listen := db.listen }
-  metrics db := match db.counts with
-    | some c => c.metrics
-    | none => pure []
 
 end Lanes.Postgres

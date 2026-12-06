@@ -54,23 +54,6 @@ def Session.open (path : String) (busy_ms : UInt32) (statements_max : Nat := 256
   | .rows _ => return s
   | .error message _ => throw (IO.userError s!"sqlite: PRAGMA foreign_keys = ON: {message}")
 
-/-- Run an attempt to its end, from what it does first. It throws when a transaction is still
-open once the attempt has ended, as after a `ROLLBACK` that failed; its caller then uses the
-session no more. -/
-partial def Session.attempt {α : Type} (s : Session) : Stage.Next α → IO (Attempt α)
-  | .done a => do
-    unless ← s.conn.autocommit do throw (IO.userError "sqlite: a transaction is open after its attempt ended")
-    pure a
-  | .send request stage => do s.attempt (stage.next (← s.exec request))
-
-/-- Run a live-tracked legacy `Txn` attempt to its end, capturing exact commit `Change`s. -/
-partial def Session.attemptTracked {α : Type} (s : Session) :
-    TrackedStage.Next α → IO (Attempt (α × List Change))
-  | .done a => do
-    unless ← s.conn.autocommit do throw (IO.userError "sqlite: a transaction is open after its attempt ended")
-    pure a
-  | .send request stage => do s.attemptTracked (stage.next (← s.exec request))
-
 /-- Run `action` under `PRAGMA query_only = ON` and unconditionally restore `PRAGMA query_only = OFF`
 on exit; throws if either pragma fails so the pool discards a poisoned connection. -/
 def Session.withQueryOnly {α : Type} (s : Session) (action : IO α) : IO α := do

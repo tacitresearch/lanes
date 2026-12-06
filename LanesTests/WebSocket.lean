@@ -592,49 +592,57 @@ def lostPush : Async (List (String × Bool)) := do
 
 /-- `App.routerWebsocket` serves typed `Http.Router` routes and WebSockets with `.call` over one
 in-memory `Started` store on one port. -/
+lanes_data structure WsHitRow where
+  id : Int64
+  n : Int64
+  deriving DecidableEq, Repr
+  table hits key id
+
+lanes_data schema WsHitDb where
+  hits : Int64 => WsHitRow := hits
+
+def wsHitRead : Db.QueryM WsHitDb Int64 := do
+  return (← WsHitDb.hitsRef.get 1).map (·.n) |>.getD 0
+
+def wsHitInc : Db.TxnM WsHitDb Int64 := do
+  let cur := (← WsHitDb.hitsRef.get 1).map (·.n) |>.getD 0
+  let next := cur + 1
+  discard <| WsHitDb.hitsRef.upsert { id := 1, n := next }
+  return next
+
 def storeWs : Async (List (String × Bool)) := do
-  let tbl : Db.Table := {
-    name := "hits"
-    columns := [{ name := "id", ty := .int }, { name := "n", ty := .int }]
-    key := 1
-  }
-  let prog : Db.Program Bool Int64 := {
-    schema := [tbl]
-    handler := {
-      txn := fun inc => do
-        let cur ← match ← Db.Txn.get tbl [.int 1] with
-          | some [_, .int n] => pure n
-          | _ => pure 0
-        let next := if inc then cur + 1 else cur
-        if inc then discard <| Db.Txn.upsert tbl [.int 1, .int next]
-        return next
-    }
-  }
   let mem ← Db.Memory.Database.new
-  let .ok started ← Http.start mem prog
-    | return [("websocket store: starts in-memory store", false)]
-  let httpRouter : Http.Router Unit Bool Int64 := {
-    endpoints := [
-      .query (Http.Route.get (Http.Path.seg "count")) fun () _ =>
-        .ok (false, fun n => .text (toString n))
-    ]
-  }
-  let wsHandler : WebSocket.Handler Unit Bool Int64 := {
-    wants := (·.path == ["ws"])
-    config := { close_ms := 500 }
-    origin := .allowAny
-    onOpen := fun _ _ => .ok { state := (), actions := [.subscribe "counter"] }
-    onMessage := fun _ _ m =>
-      match m with
-      | .text "inc" => .ok ((), [.call true])
-      | _ => .error (.text "bad" 400)
-    onResult := fun _ _ res =>
-      match res with
-      | .committed n => ((), [.publish "counter" (.text s!"count={n}")])
-      | _ => ((), [.send (.text "err")])
-  }
-  let running ← Http.serve (.routerWebsocket started httpRouter wsHandler) { port := 0, cores := 8 }
-  let name := "websocket store: HTTP and WebSocket .call share one store and Hub across 8 cores"
+  let .ok () ← mem.declareSchema WsHitDb.schema
+    | return [("websocket store: declares schema on in-memory store", false)]
+  let hub ← Http.Hub.new
+  let router : Http.Effect.EffectRouter (Db.QueryM WsHitDb) (Db.TxnM WsHitDb) :=
+    (Http.Effect.EffectRouter.empty (Q := Db.QueryM WsHitDb) (Cmd := Db.TxnM WsHitDb)).mount
+      ({ endpoints := [
+          Http.Effect.Endpoint.eff "count" (Http.TypedRoute.get (.seg "count"))
+            (policy := { csrf := false, securityHeaders := false })
+            (fun () () _ => do
+              match ← Http.Effect.RouteEff.runQuery wsHitRead with
+              | .ok n => return .text (toString n)
+              | .aborted e | .failed e | .unknown e => return .text e 500),
+          Http.Effect.Endpoint.eff "ws" (Http.TypedRoute.get (.seg "ws"))
+            (policy := { csrf := false, securityHeaders := false })
+            (fun () () _ =>
+              Http.Effect.RouteEff.ws
+                { config := { close_ms := 500 }
+                  origin := .allowAny
+                  onConnect := pure (some ())
+                  onMessage := fun () m =>
+                    match m with
+                    | .text "inc" =>
+                      ((), [.txn 1 wsHitInc fun
+                        | .ok n => [.text s!"count={n}"]
+                        | _ => [.text "err"]])
+                    | _ => ((), [.close 1003 "bad"]) } id)] } :
+        Http.Effect.SubRouter (Db.QueryM WsHitDb) (Db.TxnM WsHitDb) Unit)
+  let running ← Http.serve
+    (Http.App.serveEffect router (mem.effectBackendTxnM WsHitDb) (opts := { hub := some hub }))
+    { port := 0, cores := 8 }
+  let name := "websocket store: HTTP and WebSocket .txn share one DbM store across 8 cores"
   let port := running.port
   try
     let (p1, _) ← openPeer port (handshake (path := "/ws"))
@@ -732,59 +740,55 @@ def hardeningLive : Async (List (String × Bool)) := do
     discard <| within 10000 running.stop
     throw e
 
-/-- `App.routerWebsocket` serves a typed `Http.Router`, live query, `EdgeRoute`, and
-`WebSocket.Handler` on one port, sharing the store driver across cores and inheriting
-`router.auth.origin` for WebSocket CSWSH protection. -/
+/-- `App.serveEffect` serves typed HTTP routes, `liveQuery`, and `WsEndpoint` on one port, sharing
+the `DbM` store across cores and inheriting `subRouter.auth.origin` for WebSocket CSWSH protection. -/
 def routerWsLive : Async (List (String × Bool)) := do
-  let tbl : Db.Table :=
-    { name := "rw_counter", columns := [{ name := "id", ty := .int }, { name := "n", ty := .int }], key := 1 }
-  let readQ : Db.Query Int64 := do
-    match ← Db.Query.get tbl [.int 0] with
-    | some [_, .int n] => return n
-    | _ => return 0
-  let handler : Db.Handler Bool Int64 := {
-    txn
-      | false => readQ.txn
-      | true => do
-        let n ← readQ.txn
-        let n' := n + 1
-        let _ ← Db.Txn.upsert tbl [.int 0, .int n']
-        return n'
-  }
-  let program : Db.Program Bool Int64 :=
-    { schema := [tbl], handler, queries := fun | false => some ⟨readQ, fun _ => rfl⟩ | true => none
-      live := fun b => !b, liveTables := [tbl.name] }
   let mem ← Db.Memory.Database.new
-  let .ok started ← Http.start mem program
-    | return [("router+websocket: store starts", false)]
-  let rCount : Http.Route Unit := .get (.seg "count")
-  let rEdge : Http.Route Unit := .post (.seg "edge-inc")
-  let router : Http.Router Unit Bool Int64 := {
-    auth := { origin := some "https://ws.example" }
-    endpoints := [
-      .liveQuery rCount fun () _ =>
-        .ok (false, fun n _ => Http.Response.text s!"{n.toInt}")
-    ]
-  }
-  let edge : Http.EdgeRoute Unit Bool Int64 :=
-    Http.EdgeRoute.txn rEdge (policy := { csrf := false })
-      (edge := fun () _ => pure (.ok ()))
-      (handle := fun () _ () => .ok (true, fun n => Http.Response.text s!"edge={n.toInt}"))
-  let wsHandler : WebSocket.Handler Unit Bool Int64 := {
-    wants := (·.path == ["ws"])
-    onOpen := fun _ _ => .ok { state := (), actions := [.subscribe "rw"] }
-    onMessage := fun _ _ m =>
-      match m with
-      | .text "inc" => .ok ((), [.call true])
-      | _ => .error (.text "bad" 400)
-    onResult := fun _ _ res =>
-      match res with
-      | .committed n => ((), [.publish "rw" (.text s!"ws={n.toInt}")])
-      | _ => ((), [.send (.text "err")])
-  }
+  let .ok () ← mem.declareSchema WsHitDb.schema
+    | return [("router+websocket: schema declares", false)]
+  let router : Http.Effect.EffectRouter (Db.QueryM WsHitDb) (Db.TxnM WsHitDb) :=
+    (Http.Effect.EffectRouter.empty (Q := Db.QueryM WsHitDb) (Cmd := Db.TxnM WsHitDb)).mount
+      ({ auth := { origin := some "https://ws.example" }
+         endpoints := [
+          Http.Effect.Endpoint.eff "count" (Http.TypedRoute.get (.seg "count"))
+            (policy := { csrf := false, securityHeaders := false })
+            (fun () () _ => do
+              let (res, tok?) ← Http.Effect.RouteEff.runLiveQuery wsHitRead "counter"
+              match res with
+              | .ok n =>
+                let r := Http.Response.text s!"{n.toInt}"
+                let r := match tok?.bind (·.token) with
+                  | some t => r.withHeader Http.Live.tokenHeader t
+                  | none => r
+                return r
+              | .aborted e | .failed e | .unknown e => return Http.Response.text e 500),
+          Http.Effect.Endpoint.eff "edge-inc" (Http.TypedRoute.post (.seg "edge-inc"))
+            (policy := { csrf := false, securityHeaders := false })
+            (fun () () _ => do
+              match ← Http.Effect.RouteEff.runTxn wsHitInc with
+              | .ok n => return Http.Response.text s!"edge={n.toInt}"
+              | .aborted e | .failed e | .unknown e => return Http.Response.text e 500),
+          Http.Effect.Endpoint.eff "ws" (Http.TypedRoute.get (.seg "ws"))
+            (policy := { csrf := false, securityHeaders := false })
+            (fun () () ctx =>
+              let wsEp : Http.Effect.WsEndpoint (Db.QueryM WsHitDb) (Db.TxnM WsHitDb) Unit := {
+                onConnect := pure (some ())
+                onMessage := fun () m =>
+                  match m with
+                  | .text "inc" =>
+                    ((), [.txn 1 wsHitInc fun
+                      | .ok n => [.text s!"ws={n.toInt}"]
+                      | _ => [.text "err"]])
+                  | _ => ((), [.close 1003 "bad"]) }
+              if wsEp.checkOrigin ctx.routerOrigin ctx.request then
+                Http.Effect.RouteEff.wsUpgrade wsEp
+              else
+                .pure (Http.formatError ctx.request 403 "websocket origin forbidden"))] } :
+        Http.Effect.SubRouter (Db.QueryM WsHitDb) (Db.TxnM WsHitDb) Unit)
   let liveKey := (Auth.Keys.of (.of "router-ws-live-key-0123456789012".toUTF8)).current
   let running ← Http.serve
-    (.routerWebsocket started router wsHandler [edge] { live := { keys := [liveKey] } })
+    (Http.App.serveEffect router (mem.effectBackendTxnM WsHitDb [hits.table.name])
+      (opts := { live := { keys := [liveKey] }, announcements := some mem.announcements }))
     { port := 0, cores := 4 }
   let port := running.port
   try
@@ -800,7 +804,7 @@ def routerWsLive : Async (List (String × Bool)) := do
     let countResp ← Http.Client.fetch port { method := .get, path := ["count"] }
     p.send .close (closePayload 1000 "done")
     discard <| within 10000 running.stop
-    return [("router+websocket: Router, liveQuery, EdgeRoute, and WebSocket share one store and inherit router.auth.origin",
+    return [("router+websocket: EffectRouter, liveQuery, and WsEndpoint share one DbM store and inherit auth.origin",
       missingOrigHead.startsWith "HTTP/1.1 403" && head.startsWith "HTTP/1.1 101" && got1.isSome
         && edgeResp.status == 200 && String.fromUTF8? edgeResp.body == some "edge=2"
         && countResp.status == 200 && String.fromUTF8? countResp.body == some "2"

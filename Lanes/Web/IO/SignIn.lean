@@ -9,8 +9,8 @@ public import Lanes.Web.IO.Client
 
 /-!
 Sign-in with another service, performed: what `Lanes/Web/Auth/OAuth.lean` and
-`Lanes/Web/Auth/Callback.lean` decide, driven by typed `EdgeRoute`s (`OAuth.SignIn.routes` in
-`Lanes/Web/IO/Router.lean`). It draws the random bytes and the key that tags the browsers' tickets,
+`Lanes/Web/Auth/Callback.lean` decide, driven by `EffectRouter` endpoints (`RouteEff.runExt`).
+It draws the random bytes and the key that tags the browsers' tickets,
 claims callback states before contacting the identity provider, caches providers' JWK Sets, and
 calls the token endpoint, the JWK Set and the user API through the HTTP client. Verified
 identities are passed directly as typed `OAuth.Identity` values; no code, token or secret reaches

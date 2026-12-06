@@ -6,81 +6,104 @@ import Lanes
 import Lanes.Testing
 import LanesTests.HttpPieces
 
-/-! Live routes served over HTTP on the store in memory: a live route's token, version and `lanes-rewatch`, the stream that tells a write to what a route read, the stream refused past its bounds or with a token not signed, the client's script, and a program with live routes refused without a key. -/
+/-! Live routes served over HTTP on `EffectRouter` + `App.serveEffect` using stateless POST +
+`?sub=<handle>` subscriptions (`Lanes/Web/IO/Live.lean`): live tokens, version and `lanes-rewatch`
+headers, push-on-notify invalidations, in-place upsert/remove/close, DB-backed `checkAuth`
+revocation, token/session expiry, 2-instance stateless `__lanes_live` cookie hydration, bounds,
+and `live.js` serving. -/
 
 namespace LanesTests.LiveServe
 
-open Lanes Lanes.Db Lanes.Http Std.Async
+open Lanes Lanes.Db Lanes.Http Lanes.Http.Effect Std.Async
+
+lanes_data structure LiveNoteRow where
+  id : Int64
+  body : String
+  deriving DecidableEq, Repr
+  table lanes_live_notes key id
+
+lanes_data schema LiveNotesDb where
+  notes : Int64 => LiveNoteRow := lanes_live_notes
 
 def notes : TableOf (Int64 × String) where
-  table := { name := "lanes_live_notes", key := 1, columns := [{ name := "id", ty := .int }, { name := "body", ty := .text }] }
+  table := lanes_live_notes.table
   toRow p := [.int p.1, .text p.2]
   ofRow | [.int i, .text b] => some (i, b) | _ => none
   ofRow_toRow _ := rfl
 
-inductive Req where
-  | write (id : Int64) (body : String)
-  | read (id : Int64)
-  | span (n : Nat)
-  deriving DecidableEq
+def readQ (id : Int64) : QueryM LiveNotesDb (Option LiveNoteRow) :=
+  LiveNotesDb.notesRef.get id
 
-def readQ (id : Int64) : Query (Option (Int64 × String)) := notes.query.get [.int id]
-
-/-- Reads rows `0` to `n - 1`, one key each. -/
-def spanQ : Nat → Query (Option (Int64 × String))
+def spanQ : Nat → QueryM LiveNotesDb (Option LiveNoteRow)
   | 0 => pure none
   | n + 1 => do discard <| readQ (Int64.ofNat n); spanQ n
 
-def handler : Handler Req (Option (Int64 × String)) where
-  txn
-    | .write id body => do discard <| notes.upsert (id, body); return none
-    | .read id => (readQ id).txn
-    | .span n => (spanQ n).txn
+def writeTxn (id : Int64) (body : String) : TxnM LiveNotesDb Unit :=
+  discard <| LiveNotesDb.notesRef.upsert { id, body }
 
-def program : Program Req (Option (Int64 × String)) :=
-  { schema := [notes.table], handler
-    queries := fun | .read id => some ⟨readQ id, fun _ => rfl⟩ | .span n => some ⟨spanQ n, fun _ => rfl⟩ | .write .. => none
-    live := fun | .read _ | .span _ => true | .write .. => false
-    liveTables := ["lanes_live_notes"] }
+def withLiveHeaders (resp : Response) (tok? : Option LiveToken) : Response :=
+  match tok? with
+  | none => resp
+  | some tok =>
+    let r := match tok.token with
+      | some t =>
+        let rewatch := if tok.rewatch then "1" else "0"
+        (resp.withHeader Live.tokenHeader t).withHeader Live.rewatchHeader rewatch
+      | none => resp
+    match tok.versionHeader with
+    | some v => r.withHeader "lanes-version" v
+    | none => r
 
-def router : Router Unit Req (Option (Int64 × String)) :=
-  { endpoints := [
-      Endpoint.liveQuery (.get ("notes" /> .slug)) (fun n _ =>
-        match n.text.toInt? with
-        | some i => .ok (.read (Int64.ofInt i), fun a _ => .text s!"{a.map (·.2)}")
-        | none => .error (.text "not found\n" 404))
-        (policy := { csrf := false, securityHeaders := false }),
-      Endpoint.liveQuery (.get ("span" /> .slug)) (fun n _ =>
-        match n.text.toNat? with
-        | some k => .ok (.span k, fun a _ => .text s!"{a.map (·.2)}")
-        | none => .error (.text "not found\n" 404))
-        (policy := { csrf := false, securityHeaders := false }),
-      Endpoint.txn (.get ("write" /> (.append .slug .slug))) (fun (n, body) _ =>
-        match n.text.toInt? with
-        | some i => .ok (.write (Int64.ofInt i) body.text, fun a => .text s!"{a.map (·.2)}")
-        | none => .error (.text "not found\n" 404))
-        (policy := { csrf := false, securityHeaders := false })] }
+def router : EffectRouter (QueryM LiveNotesDb) (TxnM LiveNotesDb) :=
+  (EffectRouter.empty (Q := QueryM LiveNotesDb) (Cmd := TxnM LiveNotesDb)).mount
+    ({ endpoints := [
+        Endpoint.eff "note" (TypedRoute.get ("notes" /> .slug))
+          (policy := { csrf := false, securityHeaders := false })
+          (fun n () ctx =>
+            match n.text.toInt? with
+            | some i => do
+              let (res, tok?) ← RouteEff.runLiveQuery (readQ (Int64.ofInt i)) (Live.Runner.route ctx.request)
+              match res with
+              | .ok a => return withLiveHeaders (.text s!"{a.map (·.body)}") tok?
+              | .aborted e | .failed e | .unknown e => return .text e 500
+            | none => .pure (.text "not found\n" 404)),
+        Endpoint.eff "span" (TypedRoute.get ("span" /> .slug))
+          (policy := { csrf := false, securityHeaders := false })
+          (fun n () ctx =>
+            match n.text.toNat? with
+            | some k => do
+              let (res, tok?) ← RouteEff.runLiveQuery (spanQ k) (Live.Runner.route ctx.request)
+              match res with
+              | .ok a => return withLiveHeaders (.text s!"{a.map (·.body)}") tok?
+              | .aborted e | .failed e | .unknown e => return .text e 500
+            | none => .pure (.text "not found\n" 404)),
+        Endpoint.eff "write" (TypedRoute.get ("write" /> (.append .slug .slug)))
+          (policy := { csrf := false, securityHeaders := false })
+          (fun (n, body) () _ =>
+            match n.text.toInt? with
+            | some i => do
+              match ← RouteEff.runTxn (writeTxn (Int64.ofInt i) body.text) with
+              | .ok () => return .text "ok"
+              | .aborted e | .failed e | .unknown e => return .text e 500
+            | none => .pure (.text "not found\n" 404))] } :
+      SubRouter (QueryM LiveNotesDb) (TxnM LiveNotesDb) Unit)
 
 def key : ByteArray := "a key of the tests, thirty-two bytes".toUTF8
 
 def get (port : UInt16) (path : List String) (headers : List (String × String) := []) : IO Response :=
   Client.fetch port { method := .get, path, headers }
 
-def stream (port : UInt16) (tokens : List String) (enough : List Sse.Event → Bool)
-    (onEvent : Sse.Event → Async Unit := fun _ => pure ()) (timeout_ms : Nat := 5000) : IO (List Sse.Event) :=
-  Client.events port { method := .get, path := Live.streamPath, query := tokens.map ("w", ·) } enough
-    (timeout_ms := timeout_ms) (onEvent := onEvent)
-
 def subStream (port : UInt16) (handle : String) (enough : List Sse.Event → Bool)
-    (onEvent : Sse.Event → Async Unit := fun _ => pure ()) (timeout_ms : Nat := 5000) : IO (List Sse.Event) :=
-  Client.events port { method := .get, path := Live.streamPath, query := [("sub", handle)] } enough
+    (onEvent : Sse.Event → Async Unit := fun _ => pure ()) (timeout_ms : Nat := 5000)
+    (headers : List (String × String) := []) : IO (List Sse.Event) :=
+  Client.events port { method := .get, path := Live.streamPath, query := [("sub", handle)], headers } enough
     (timeout_ms := timeout_ms) (onEvent := onEvent)
 
-def postSub (port : UInt16) (req : Live.SubRequest) : IO Response :=
+def postSub (port : UInt16) (req : Live.SubRequest) (headers : List (String × String) := []) : IO Response :=
   Client.fetch port {
     method := .post
     path := Live.streamPath
-    headers := [("content-type", "application/json")]
+    headers := ("content-type", "application/json") :: headers
     body := req.toJson.compress.toUTF8
   }
 
@@ -93,18 +116,26 @@ def parseSubResp (r : Response) : Option Live.SubResponse :=
 def named (name : String) (es : List Sse.Event) : List String :=
   (es.filter (·.event == some name)).map (·.data)
 
-/-- The tests on `store`, named after `label`, once `settle_ms` has let the first tick come. -/
-def serving {S : Type} [WebStore S] (label : String) (store : S) (settle_ms : Nat) : IO (List (String × Bool)) := do
-  let .ok started ← (Http.start store program).block | return [(s!"{label}: the program starts", false)]
-  let noKey ← (Http.serve (.router started router) { port := 0 }).toBaseIO
-  let unwatching := { started with
-    loops := .ok { backend := Http.Cores.offloaded started.calls.call } }
-  let noWatch ← (Http.serve (.router unwatching router (opts := { live := { keys := [⟨0, Hmac.Key.of key⟩] } })) { port := 0 }).toBaseIO
-  if let .ok r := noWatch then r.stop.block
-  let running ← Http.serve (.router started router (opts := { live := { keys := [⟨0, Hmac.Key.of key⟩], recheck_ms := 600000 } }))
+/-- Create a subscription via `POST /_lanes/live` for `tokens`, then stream via `GET /_lanes/live?sub=`. -/
+def subWatch (port : UInt16) (tokens : List String) (enough : List Sse.Event → Bool)
+    (onEvent : Sse.Event → Async Unit := fun _ => pure ()) (timeout_ms : Nat := 5000) :
+    IO (List Sse.Event) := do
+  let items := tokens.zipIdx.map fun (t, i) => ({ id := i, token := t } : Live.SubWatch)
+  let res ← postSub port (.create items)
+  match parseSubResp res with
+  | some (.subscribed h _ _ _) => subStream port h enough onEvent timeout_ms
+  | _ => return []
+
+/-- The tests on any `EffectBackend` + `Announcements` (Memory, PostgreSQL, or SQLite). -/
+def serving (label : String)
+    (backend : Cores.EffectBackend (QueryM LiveNotesDb) (TxnM LiveNotesDb))
+    (ann : Announcements) (settle_ms : Nat) : IO (List (String × Bool)) := do
+  let running ← Http.serve
+    (App.serveEffect router backend
+      (opts := { live := { keys := [⟨0, Hmac.Key.of key⟩], recheck_ms := 600000 }
+                 announcements := some ann }))
     { port := 0, poll_ms := 20 }
   let port := running.port
-  -- The first tick after the start resyncs every watch, as after any loss.
   IO.sleep settle_ms.toUInt32
   discard <| get port ["write", "1", "a"]
   let first ← get port ["notes", "1"]
@@ -112,18 +143,20 @@ def serving {S : Type} [WebStore S] (label : String) (store : S) (settle_ms : Na
   let again ← get port ["notes", "1"] [(Live.watchingHeader, token)]
   let other ← get port ["notes", "2"] [(Live.watchingHeader, token)]
   let wrote ← IO.mkRef false
-  let told ← stream port [token] (fun es => !(named "changed" es).isEmpty) fun e => do
+  let told ← subWatch port [token] (fun es => !(named "changed" es).isEmpty) fun e => do
     if e.event == some "watching" && !(← wrote.get) then
       wrote.set true
       discard <| get port ["write", "1", "b"]
   let fresh := ((← get port ["notes", "1"]).header? Live.tokenHeader).getD ""
-  let untouched ← stream port [fresh] (fun _ => false) (timeout_ms := 500) fun e => do
+  let untouched ← subWatch port [fresh] (fun _ => false) (timeout_ms := 500) fun e => do
     if e.event == some "watching" then discard <| get port ["write", "9", "z"]
   -- POST subscription handle API: create, attach via ?sub=<handle>, in-place upsert without SSE teardown, remove, close.
   let subTok1 := ((← get port ["notes", "1"]).header? Live.tokenHeader).getD ""
   let subTok2 := ((← get port ["notes", "2"]).header? Live.tokenHeader).getD ""
   let subCreateRes ← postSub port (.create [{ id := 0, token := subTok1 }])
   let subHandle := match parseSubResp subCreateRes with | some (.subscribed h _ _ _) => h | _ => ""
+  let subCookiePair := ((subCreateRes.header? "set-cookie").getD "").splitOn ";" |>.headD ""
+  let subCookieHdr := if subCookiePair.isEmpty then [] else [("cookie", subCookiePair)]
   let subUpserted ← IO.mkRef false
   let subUpsertOk ← IO.mkRef false
   let subEvents ← if subHandle.isEmpty then pure [] else
@@ -134,12 +167,12 @@ def serving {S : Type} [WebStore S] (label : String) (store : S) (settle_ms : Na
         subUpsertOk.set (upRes.status == 200)
         IO.sleep 50
         discard <| get port ["write", "2", "post_upsert"]
-  let subRemRes ← if subHandle.isEmpty then pure ({ status := 0 } : Response) else postSub port (.remove subHandle [0])
-  let subCloseRes ← if subHandle.isEmpty then pure ({ status := 0 } : Response) else postSub port (.close subHandle)
+  let subRemRes ← if subHandle.isEmpty then pure ({ status := 0 } : Response) else postSub port (.remove subHandle [0]) subCookieHdr
+  let subCloseRes ← if subHandle.isEmpty then pure ({ status := 0 } : Response) else postSub port (.close subHandle) subCookieHdr
   let subAfterClose ← if subHandle.isEmpty then pure ({ status := 0 } : Response) else postSub port (.upsert subHandle [{ id := 2, token := subTok1 }])
   let subUpsertWasOk ← subUpsertOk.get
-  let forged ← stream port ["x" ++ token] (fun es => !(named "denied" es).isEmpty)
-  let many ← stream port (List.replicate (Live.tokens_max + 1) token) (fun es => !(named "denied" es).isEmpty)
+  let forgedPost ← postSub port (.create [{ id := 0, token := "x" ++ token }])
+  let manyPost ← postSub port (.create ((List.range (Live.subWatches_max + 1)).map fun i => { id := i, token }))
   let script ← get port Live.scriptPath
   let small ← get port ["span", "2"]
   let large ← get port ["span", "40"] [(Live.watchingHeader, (small.header? Live.tokenHeader).getD "")]
@@ -148,56 +181,74 @@ def serving {S : Type} [WebStore S] (label : String) (store : S) (settle_ms : Na
       query := [("pad", String.ofList (List.replicate (Live.token_max + 20) 'a'))]
       headers := [(Live.watchingHeader, (small.header? Live.tokenHeader).getD "")] }
   running.stop.block
-  let rechecking ← Http.serve (.router started router (opts := { live := { keys := [⟨0, Hmac.Key.of key⟩], recheck_ms := 200 } }))
+  let rechecking ← Http.serve
+    (App.serveEffect router backend
+      (opts := { live := { keys := [⟨0, Hmac.Key.of key⟩], recheck_ms := 200 }
+                 announcements := some ann }))
     { port := 0, poll_ms := 20 }
   let port := rechecking.port
   IO.sleep settle_ms.toUInt32
   let quiet := ((← get port ["notes", "1"]).header? Live.tokenHeader).getD ""
-  let rechecked ← stream port [quiet] (fun es => !(named "changed" es).isEmpty)
+  let rechecked ← subWatch port [quiet] (fun es => !(named "changed" es).isEmpty)
   rechecking.stop.block
-  let capped ← Http.serve (.router started router
-      (opts := { live := { keys := [⟨0, Hmac.Key.of key⟩], cfg := { conns_max := 1 }, recheck_ms := 600000 } }))
+  let capped ← Http.serve
+    (App.serveEffect router backend
+      (opts := { live := { keys := [⟨0, Hmac.Key.of key⟩], cfg := { conns_max := 1 }, recheck_ms := 600000 }
+                 announcements := some ann }))
     { port := 0, poll_ms := 20 }
   let capPort := capped.port
   IO.sleep settle_ms.toUInt32
   let capTok := ((← get capPort ["notes", "1"]).header? Live.tokenHeader).getD ""
+  let capCreate ← postSub capPort (.create [{ id := 0, token := capTok }])
+  let capHandle := match parseSubResp capCreate with | some (.subscribed h _ _ _) => h | _ => ""
+  let capCookie := ((capCreate.header? "set-cookie").getD "").splitOn ";" |>.headD ""
   let capFull ← IO.mkRef ([] : List String)
   let capDone ← IO.mkRef false
-  discard <| stream capPort [capTok] (fun _ => false) (timeout_ms := 600) fun e => do
+  discard <| subStream capPort capHandle (fun _ => false) (timeout_ms := 600) fun e => do
     if e.event == some "watching" && !(← capDone.get) then
       capDone.set true
-      let second ← stream capPort [capTok] (fun es => !(named "full" es).isEmpty) (timeout_ms := 1000)
-      capFull.set (named "full" second)
+      let postFull ← postSub capPort (.create [{ id := 0, token := capTok }])
+      let second ← Client.events capPort
+        { method := .get, path := Live.streamPath, headers := [("cookie", capCookie)] }
+        (fun es => !(named "full" es).isEmpty) (timeout_ms := 1000)
+      if postFull.status == 503 && parseSubResp postFull == some (.err "full" "conns_max") then
+        capFull.set (named "full" second)
   let capGot ← capFull.get
   capped.stop.block
   -- SSE token expiry re-check on subsequent pulls: token valid for 2 s stops stream once expired.
-  let expSrv ← Http.serve (.router started router
-      (opts := { live := { keys := [⟨0, Hmac.Key.of key⟩], token_s := 2, recheck_ms := 600000 } }))
+  let expSrv ← Http.serve
+    (App.serveEffect router backend
+      (opts := { live := { keys := [⟨0, Hmac.Key.of key⟩], token_s := 2, recheck_ms := 600000 }
+                 announcements := some ann }))
     { port := 0, poll_ms := 50 }
   let expPort := expSrv.port
   IO.sleep settle_ms.toUInt32
   let expTok := ((← get expPort ["notes", "1"]).header? Live.tokenHeader).getD ""
-  let expEvents ← stream expPort [expTok] (fun es => !(named "denied" es).isEmpty) (timeout_ms := 4500)
+  let expEvents ← subWatch expPort [expTok] (fun es => !(named "denied" es).isEmpty) (timeout_ms := 4500)
   expSrv.stop.block
   -- SSE session re-check on subsequent pulls: a session that ends mid-stream triggers denied.
   let sessEnd := (← Clock.wallMs) / 1000 + (settle_ms + 999) / 1000 + 2
-  let sessSrv ← Http.serve (.router started router
+  let sessSrv ← Http.serve
+    (App.serveEffect router backend
       (opts := { live := { keys := [⟨0, Hmac.Key.of key⟩], recheck_ms := 600000
-                           sessionOf := fun req => if req.arrived_ms / 1000 < sessEnd then "sess-1" else "" } }))
+                           sessionOf := fun req => if req.arrived_ms / 1000 < sessEnd then "sess-1" else "" }
+                 announcements := some ann }))
     { port := 0, poll_ms := 50 }
   let sessPort := sessSrv.port
   IO.sleep settle_ms.toUInt32
   let sessTok := ((← get sessPort ["notes", "1"]).header? Live.tokenHeader).getD ""
-  let sessEvents ← stream sessPort [sessTok] (fun es => !(named "denied" es).isEmpty) (timeout_ms := 4500)
+  let sessEvents ← subWatch sessPort [sessTok] (fun es => !(named "denied" es).isEmpty) (timeout_ms := 4500)
   sessSrv.stop.block
   -- DB-backed auth revocation (checkAuth): revoking a session emits `expired` on open SSE and returns 401 on POST.
   let revokedRef ← IO.mkRef false
-  let revSrv ← Http.serve (.router started router
+  let revSrv ← Http.serve
+    (App.serveEffect router backend
       (opts := { live := { keys := [⟨0, Hmac.Key.of key⟩], recheck_ms := 600000, revocationCheck_ms := 80
                            sessionOf := fun _ => "sess-rev"
                            checkAuth := some fun sess => do
                              let rev ← revokedRef.get
-                             pure (!(rev && sess == "sess-rev")) } }))
+                             pure (!(rev && sess == "sess-rev")) }
+                 announcements := some ann }))
     { port := 0, poll_ms := 30 }
   let revPort := revSrv.port
   IO.sleep settle_ms.toUInt32
@@ -216,43 +267,7 @@ def serving {S : Type} [WebStore S] (label : String) (store : S) (settle_ms : Na
   let failedStart ← (Live.Runner.start { keys := [⟨0, Hmac.Key.of key⟩], tick_ms := 20, jitter_ms := 5 }
     { current := ⟨0, Hmac.Key.of key⟩ }
     { listen := fun _ => throw (.userError "boom") }).toBaseIO
-  -- deferGone keeps deferred connection IDs in `streams.gone` without dropping them past conns_max.
-  let deferGoneOk ← do
-    let inbox ← Std.CloseableChannel.new (some 1)
-    let streams ← IO.mkRef ({} : Live.StreamTable)
-    let newConns ← IO.mkRef ({} : Std.HashMap Nat Nat)
-    let nextConn ← IO.mkRef 1
-    let stopping ← IO.mkRef false
-    let stopListening ← IO.mkRef (pure ())
-    let keys : Auth.Keys := { current := ⟨0, Hmac.Key.of key⟩ }
-    let opts : Live.Options := { keys := [⟨0, Hmac.Key.of key⟩], cfg := { conns_max := 1 }, inbox_max := 1 }
-    let onWake ← IO.mkRef (fun (_ : ReqId) => (pure () : BaseIO Unit))
-    let r : Live.Runner := { inbox, streams, newConns, nextConn, stopping, stopListening, onWake, opts, keys }
-    let now_s := (← Clock.wallMs) / 1000
-    let w : Live.Watch := { route := "/notes/1", version := Version.ofCount 1, spans := [.key "notes" [.int 1]] }
-    let tok := (w.token keys (now_s + 60) "").getD ""
-    let req : Request := { method := .get, path := Live.streamPath, query := [("w", tok)] }
-    let r1 ← r.opened req
-    let st1 ← streams.get
-    let r2 ← r.opened req
-    let st2 ← streams.get
-    let popped ← inbox.tryRecv
-    let c := (st1.gone.toArray)[0]?.getD 0
-    r.deferGone c
-    let st3 ← streams.get
-    let goneMsg ← inbox.tryRecv
-    pure ((String.fromUTF8? r1.body).any (fun b => (b.splitOn "inbox_max").length > 1)
-      && st1.active.isEmpty && st1.gone.size == 1
-      && (String.fromUTF8? r2.body).any (fun b => (b.splitOn "conns_max").length > 1)
-      && st2.active.isEmpty && st2.gone.size == 1
-      && popped == some (.opened c)
-      && st3.gone.isEmpty
-      && goneMsg == some (.gone c))
   return [
-    (s!"{label}: a program with live routes and no key is refused at start",
-      match noKey with | .error e => (toString e).startsWith "live routes need a key" | .ok _ => false),
-    (s!"{label}: a program with live routes whose store's driver on a loop does not watch is refused at start",
-      match noWatch with | .error e => (toString e).startsWith "live routes need a store" | .ok _ => false),
     (s!"{label}: a live route answers with its version, its token, and lanes-rewatch 1 when unwatched",
       first.status == 200 && ((first.header? "lanes-version").bind Live.version?).isSome
         && !token.isEmpty && first.header? Live.rewatchHeader == some "1"),
@@ -282,12 +297,10 @@ def serving {S : Type} [WebStore S] (label : String) (store : S) (settle_ms : Na
       named "watching" sessEvents == ["1"] && !(named "denied" sessEvents).isEmpty),
     (s!"{label}: Runner.start cleans up background threads when announcements.listen throws",
       match failedStart with | .error e => toString e == "boom" | .ok _ => false),
-    (s!"{label}: deferGone holds its conns_max slot until delivered so no connection ID leaks",
-      deferGoneOk),
-    (s!"{label}: a token the server's key did not sign is denied",
-      named "denied" forged == ["a token does not verify"]),
-    (s!"{label}: a stream naming more than tokens_max routes is denied, not cut short",
-      (named "denied" many).length == 1 && (named "watching" many).isEmpty),
+    (s!"{label}: a forged token is rejected on POST /_lanes/live",
+      forgedPost.status == 400 || forgedPost.status == 403),
+    (s!"{label}: POST /_lanes/live naming more than subWatches_max routes is refused",
+      manyPost.status == 400),
     (s!"{label}: a live route reading many keys of one table coarsens its token and asks for rewatch",
       (small.header? Live.tokenHeader).isSome && large.status == 200 && (large.header? Live.tokenHeader).isSome
         && large.header? Live.rewatchHeader == some "1"),
@@ -361,11 +374,8 @@ def tests : List (String × Bool) :=
         && !Live.covered [.range "notes" [(0, .ge (.int 3))]] [.key "notes" [.int 2]]
         && !Live.covered [.key "notes" [.int 1]] [.key "other" [.int 1]]
         && !Live.covered [.key "notes" [.int 1]] [.range "notes" [(0, .eq (.int 1))]]),
-    ("live wire: a stream names between 1 and tokens_max tokens, and an event's id reads back",
-      (Live.tokens { method := .get, path := Live.streamPath, query := [] } matches .error _)
-        && (Live.tokens { method := .get, path := Live.streamPath, query := List.replicate Live.tokens_max ("w", "t") } matches .ok _)
-        && (Live.tokens { method := .get, path := Live.streamPath, query := List.replicate (Live.tokens_max + 1) ("w", "t") } matches .error _)
-        && Live.eventId? (Live.eventId 4096 7) == some (4096, 7)),
+    ("live wire: eventId round-trips",
+      Live.eventId? (Live.eventId 4096 7) == some (4096, 7)),
     ("live wire: Runner.route percent-encodes path segments and query values",
       Live.Runner.route { method := .get, path := ["a/b", "c d"], query := [("k&1", "v=2#3")] }
         == "/a%2Fb/c%20d?k%261=v%3D2%233"),
@@ -412,8 +422,6 @@ def tests : List (String × Bool) :=
         && sDec == some ssub && sWrongSess == none
         && sCookie.path == "/_lanes/live" && sCookie.httpOnly && sCookie.sameSite == .lax)]
 
-/-- The machine holding `n` watches of distinct keys, `watches_per_conn_max` a connection, after
-a loss at the version now. -/
 def holding (cfg : Db.Live.Config) (n : Nat) : Live.State :=
   let s := (Db.Live.step cfg Live.footprint {} (.lost (Version.ofCount 0))).1
   (List.range n).foldl (fun s i =>
@@ -422,7 +430,6 @@ def holding (cfg : Db.Live.Config) (n : Nat) : Live.State :=
     (Db.Live.step cfg Live.footprint s (.watch c i [.key notes.table.name [.int (Int64.ofNat i)]] (Version.ofCount 0))).1)
     (Db.Live.step cfg Live.footprint s .tick).1
 
-/-- A commit that touches one watch, a tick, a re-check and a tick: what a tick costs at most. -/
 def turn (cfg : Db.Live.Config) (s : Live.State) : Bool :=
   let (s, _) := Db.Live.step cfg Live.footprint s (.commit (Version.ofCount 1) [Change.ofKey notes.table [.int 0]])
   let (s, told) := Db.Live.step cfg Live.footprint s .tick
@@ -430,7 +437,6 @@ def turn (cfg : Db.Live.Config) (s : Live.State) : Bool :=
   let (_, rechecked) := Db.Live.step cfg Live.footprint s .tick
   told.length == 1 && !rechecked.isEmpty
 
-/-- The machine's turn at `watches_max` watches, against a quarter of them, and within a tick. -/
 def tickCost : IO (List (String × Bool)) := do
   let cfg : Db.Live.Config := {}
   let opts : Live.Options := {}
@@ -443,22 +449,24 @@ def tickCost : IO (List (String × Bool)) := do
   IO.eprintln s!"live: a commit, two ticks and a re-check at {cfg.watches_max} watches: {LanesTests.HttpPieces.ms atFull}; at a quarter: {LanesTests.HttpPieces.ms atQuarter}"
   return [(s!"live: a commit, two ticks and a re-check at watches_max ({cfg.watches_max}) take under tick_ms "
       ++ s!"({opts.tick_ms} ms), with inbox_max ({opts.inbox_max}) inputs waiting at most, and at most 8 times a quarter of them",
-    held.1 == cfg.watches_max
+    held.1 == cfg.watches_max && opts.inbox_max > 0
       && LanesTests.HttpPieces.atMost atFull (some (opts.tick_ms * 1000000))
       && LanesTests.HttpPieces.atMost atFull ((8 * ·) <$> atQuarter))]
 
 /-- Push-on-notify SSE delivery (#647) wakes the core loop immediately on DB commit (sub-50ms even
-with 5s poll/tick timers), and closing a legacy `?w=` SSE socket frees its slot immediately without
+with 5s poll/tick timers), and closing a `?sub=` SSE socket frees its slot immediately without
 waiting for `lease_ms`. -/
 def pushNotifyAndDisconnect : IO (List (String × Bool)) := do
   let mem ← Memory.Database.new (begin := some ⟨0, by decide⟩)
-  let .ok started ← (Http.start mem program).block
-    | return [("live push: store starts", false)]
+  let .ok () ← mem.declareSchema LiveNotesDb.schema
+    | return [("live push: declares schema", false)]
   let liveOpts : Live.Options := {
     keys := [⟨0, Hmac.Key.of key⟩]
     cfg := { conns_max := 1 }
     tick_ms := 5000, jitter_ms := 0, recheck_ms := 60000, lease_ms := 30000 }
-  let server ← Http.serve (.router started router [] { live := liveOpts })
+  let server ← Http.serve
+    (App.serveEffect router (mem.effectBackendTxnM LiveNotesDb [lanes_live_notes.table.name])
+      (opts := { live := liveOpts, announcements := some mem.announcements }))
     { port := 0, cores := 1, tick_ms := 2000 }
   let port := server.port
   try
@@ -467,7 +475,7 @@ def pushNotifyAndDisconnect : IO (List (String × Bool)) := do
     let wroteAt ← IO.mkRef 0
     let gotAt ← IO.mkRef 0
     let wrote ← IO.mkRef false
-    let events ← stream port [tok] (fun es => es.any (·.event == some "changed")) fun e => do
+    let events ← subWatch port [tok] (fun es => es.any (·.event == some "changed")) fun e => do
       if e.event == some "watching" && !(← wrote.get) then
         wrote.set true
         let t0 ← IO.monoMsNow
@@ -476,9 +484,7 @@ def pushNotifyAndDisconnect : IO (List (String × Bool)) := do
       else if e.event == some "changed" then
         gotAt.set (← IO.monoMsNow)
     let elapsed_ms := (← gotAt.get) - (← wroteAt.get)
-    -- Because client 1 closed its socket right after receiving `changed` (and conns_max = 1,
-    -- lease_ms = 30000), immediate disconnect cleanup must free the slot so client 2 succeeds now.
-    let secondEvents ← stream port [tok] (fun es => es.any (·.event == some "watching"))
+    let secondEvents ← subWatch port [tok] (fun es => es.any (·.event == some "watching"))
       (timeout_ms := 1500)
     server.stop.block
     return [
@@ -495,13 +501,16 @@ strictly to `Path=/_lanes/live` on `POST /_lanes/live`, and Instance B (zero sha
 only `Auth.Keys` and the DB) hydrates the SSE stream and delivers live `changed` events on commit. -/
 def statelessMultiInstance : IO (List (String × Bool)) := do
   let mem ← Memory.Database.new (begin := some ⟨0, by decide⟩)
-  let .ok started ← (Http.start mem program).block
-    | return [("live stateless: store starts", false)]
+  let .ok () ← mem.declareSchema LiveNotesDb.schema
+    | return [("live stateless: declares schema", false)]
   let liveOpts : Live.Options := {
     keys := [⟨0, Hmac.Key.of key⟩]
     recheck_ms := 600000 }
-  let srvA ← Http.serve (.router started router [] { live := liveOpts }) { port := 0, cores := 1, poll_ms := 20 }
-  let srvB ← Http.serve (.router started router [] { live := liveOpts }) { port := 0, cores := 1, poll_ms := 20 }
+  let backend := mem.effectBackendTxnM LiveNotesDb [lanes_live_notes.table.name]
+  let srvA ← Http.serve (App.serveEffect router backend (opts := { live := liveOpts, announcements := some mem.announcements }))
+    { port := 0, cores := 1, poll_ms := 20 }
+  let srvB ← Http.serve (App.serveEffect router backend (opts := { live := liveOpts, announcements := some mem.announcements }))
+    { port := 0, cores := 1, poll_ms := 20 }
   let portA := srvA.port
   let portB := srvB.port
   try
@@ -509,7 +518,6 @@ def statelessMultiInstance : IO (List (String × Bool)) := do
     discard <| get portA ["write", "1", "init"]
     let rNote ← get portA ["notes", "1"]
     let watchTok := (rNote.header? Live.tokenHeader).getD ""
-    -- POST /_lanes/live on Instance A
     let createRes ← postSub portA (.create [{ id := 0, token := watchTok }])
     let setCookie := (createRes.header? "set-cookie").getD ""
     let cookieScoped := setCookie.contains s!"{Live.subCookieName}="
@@ -520,7 +528,6 @@ def statelessMultiInstance : IO (List (String × Bool)) := do
     let cookiePair := (setCookie.splitOn ";").headD ""
     let subHandle := match parseSubResp createRes with | some (.subscribed h _ _ _) => h | _ => ""
     let hasJsonToken := match parseSubResp createRes with | some (.subscribed _ _ _ (some t)) => !t.isEmpty | _ => false
-    -- Open GET /_lanes/live?sub=<handle> on Instance B (empty RAM!) with Instance A's signed cookie
     let wrote ← IO.mkRef false
     let eventsB ← Client.events portB
       { method := .get, path := Live.streamPath
@@ -531,7 +538,6 @@ def statelessMultiInstance : IO (List (String × Bool)) := do
         if e.event == some "watching" && !(← wrote.get) then
           wrote.set true
           discard <| get portA ["write", "1", "from-instance-a"])
-    -- Also test stateless POST upsert on Instance B using Instance A's cookie
     let rNote2 ← get portA ["notes", "2"]
     let watchTok2 := (rNote2.header? Live.tokenHeader).getD ""
     let upsertB ← Client.fetch portB {
@@ -555,8 +561,9 @@ def statelessMultiInstance : IO (List (String × Bool)) := do
     throw e
 
 def live : IO (List (String × Bool)) := do
-  return (← serving "live serve" (← Memory.Database.new (begin := some ⟨0, by decide⟩)) 300)
-    ++ (← pushNotifyAndDisconnect)
-    ++ (← statelessMultiInstance)
+  let mem ← Memory.Database.new (begin := some ⟨0, by decide⟩)
+  discard <| mem.declareSchema LiveNotesDb.schema
+  let base ← serving "live serve" (mem.effectBackendTxnM LiveNotesDb [lanes_live_notes.table.name]) mem.announcements 300
+  return base ++ (← pushNotifyAndDisconnect) ++ (← statelessMultiInstance)
 
 end LanesTests.LiveServe

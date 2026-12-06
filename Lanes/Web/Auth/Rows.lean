@@ -4,27 +4,25 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Lanes.Db.Txn
-public import Lanes.Db.ReadOnly
 public import Lanes.Db.DbM
 public import Lanes.Web.Auth.Login
 
 /-!
-# Failed log-ins and sessions, as rows
+# Failed log-ins and sessions, as rows (`DbM` / `TableRef`)
 
 Process memory is lost at a restart, and two things
 an application that lets users log in keeps must not be:
 
 - **Failed log-ins.** A count kept in memory starts again from zero at each restart, so an
   attacker who can make the process restart guesses without a lock. `Failures` keeps them in a
-  row per user, each transaction applying the pure `Auth.Attempts.fail` and `succeed`;
-  `Lanes/Web/Auth/RowsSound.lean` proves every row within its limit (`Failures.bounded`) and
-  the row after a failure (`Failures.failed_run`).
+  row per user, each `DbM` transaction applying the pure `Auth.Attempts.fail` and `succeed`;
+  `Lanes/Web/Auth/RowsSound.lean` proves every row within its limit (`Failures.boundedM`) and
+  lockout invariants.
 - **Sessions.** A signed token (`Lanes/Web/Auth/Token.lean`) needs no state to be checked. What
   the server must remember of a session is whether it was closed before its token expired:
   `Sessions` keeps a row per open session, which a log-out deletes, and so does a refusal for
   its age, so that a session closed or over stays so across a restart
-  (`Sessions.closed_run`, `Sessions.over_refused`).
+  (`Sessions.closeM_denies`, `Sessions.acceptsM_expired_closes`).
 -/
 
 @[expose] public section
@@ -95,37 +93,6 @@ def succeedRow (user : String) (r : AttemptsRow) (now_s : Int64) : AttemptsRow :
   else
     AttemptsRow.of user Auth.Attempts.unlock 0
 
-/-- A user's raw attempt row: zeroed and unlocked if there is no row. -/
-def readRow (user : String) : Txn AttemptsRow := do
-  return ((← (table cfg).get [.text user]).map fun r => { r with user }).getD (AttemptsRow.of user {})
-
-/-- A user's failed log-ins: none if there is no row. -/
-def read (user : String) : Txn Attempts := do
-  return (← readRow cfg user).attempts
-
-def writeRow (r : AttemptsRow) : Txn Unit := discard <| (table cfg).upsert r
-
-def write (user : String) (a : Attempts) (lockedAt_s : Int64 := 0) : Txn Unit :=
-  writeRow cfg (AttemptsRow.of user a lockedAt_s)
-
-/-- A failed log-in at `now_s`: the count after it. -/
-def failed (user : String) (now_s : Int64) : Txn Attempts := do
-  let r := failRow cfg user (← readRow cfg user) now_s
-  writeRow cfg r
-  return r.attempts
-
-def succeeded (user : String) (now_s : Int64) : Txn Unit := do
-  let r ← readRow cfg user
-  let next := succeedRow cfg user r now_s
-  if r != next then
-    writeRow cfg next
-
-def unlock (user : String) : Txn Unit := write cfg user Auth.Attempts.unlock
-
-/-- Whether `user` is actively locked at `now_s` (automatically false once `lockout_s` has elapsed). -/
-def locked (user : String) (now_s : Int64) : Txn Bool := do
-  return isLocked cfg (← readRow cfg user) now_s
-
 end Failures
 
 /-! ## Sessions -/
@@ -146,7 +113,7 @@ structure Config where
   /-- How long a session lasts after it was last used, and after it began. -/
   idle_s : Nat := 86400
   absolute_s : Nat := 2592000
-  /-- How far a use must be past the last one written for `accepts` to write it. Uses closer
+  /-- How far a use must be past the last one written for `acceptsM` to write it. Uses closer
   than that write nothing, so that requests of one session at once do not write its row and
   conflict, and each wait and retry; a session may end up to `touch_s` before `idle_s` after
   its last use, never after. -/
@@ -170,42 +137,6 @@ def table : TableOf SessionRow where
 
 def SessionRow.live (r : SessionRow) (now_s : Int64) : Bool :=
   now_s.toInt < r.used_s.toInt + cfg.idle_s && now_s.toInt < r.started_s.toInt + cfg.absolute_s
-
-/-- Open a session under an id its token will carry; `false` if the id is taken. -/
-def «open» (id : Int64) (user : String) (now_s : Int64) : Txn Bool :=
-  (table cfg).insert { id, user, started_s := now_s, used_s := now_s }
-
-/-- Close a session: its token lets nobody in again. -/
-def close (id : Int64) : Txn Unit := discard <| (table cfg).delete [.int id]
-
-/-- The user of a session that is open and not over at `now_s`, which it marks used when that is
-more than `touch_s` past the use last written (`Config.touch_s`). A session that is over is
-closed, when the transaction that refuses it commits. A time before the session was last used
-is judged as that time, and leaves it: a clock that steps back or another instance's that lags
-does not end a session. -/
-def accepts (id : Int64) (now_s : Int64) : Txn (Option String) := do
-  match ← (table cfg).get [.int id] with
-  | some r =>
-    let t := max now_s r.used_s
-    if SessionRow.live cfg r t then
-      if r.used_s.toInt + cfg.touch_s < now_s.toInt then
-        discard <| (table cfg).update { r with used_s := t }
-      return some r.user
-    else
-      close cfg id
-      return none
-  | none => return none
-
-/-- The user of a session open and not over at `now_s`, as `accepts` judges it, for a request
-that only reads: it marks nothing used and closes nothing. -/
-def holder (id : Int64) (now_s : Int64) : Query (Option String) := do
-  match ← (table cfg).query.get [.int id] with
-  | some r => return if SessionRow.live cfg r (max now_s r.used_s) then some r.user else none
-  | none => return none
-
-/-- A user's open sessions, at most `limit`, by id. -/
-def ofUser (user : String) (limit : Nat) : Txn (List SessionRow) :=
-  (table cfg).lookup byUser [.text user] limit
 
 /-! ### Native `DbM` / `TableRef` API for `Sessions` -/
 

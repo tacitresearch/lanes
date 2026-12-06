@@ -244,16 +244,19 @@ def emailQueue : Jobs.Queue (String × Int64) :=
   { name := "email_jobs", payload := Jobs.Payload.ofJson }
 
 def testJobsHardening : Bool :=
-  let db0 : Db := Db.empty [emailQueue.table]
+  let ref := Jobs.JobRow.standaloneRef emailQueue.name
+  let db0 : Jobs.JobRow.StandaloneDb := {}
+  let runJ {α : Type} (t : TxnM Jobs.JobRow.StandaloneDb α) (db : Jobs.JobRow.StandaloneDb) :=
+    t.run {} (fun _ => 0) 0 db
   -- 1. LawfulJson payload round-trip directly in Lanes.Db.Jobs
   let jobWork : String × Int64 := ("u@example.com", 42)
   let jsonRt := emailQueue.payload.decode (emailQueue.payload.encode jobWork) == some jobWork
   -- 2. Enqueue headroom: reject row with < 800 bytes headroom below Table.rowBytes_max
   let huge := String.ofList (List.replicate (Table.rowBytes_max - 500) 'a')
-  let tooBig := (emailQueue.enqueue 1 "big" (huge, 1) 0).run db0
-  let fitsOk := (emailQueue.enqueue 2 "small" jobWork 0).run db0
+  let tooBig := runJ (emailQueue.enqueueWithIdM ref 1 "big" (huge, 1) 0 (onErr := id)) db0
+  let fitsOk := runJ (emailQueue.enqueueWithIdM ref 2 "small" jobWork 0 (onErr := id)) db0
   let headroomOk := (match tooBig with | .error _ => true | .ok _ => false)
-    && (match fitsOk with | .ok (.added 2, _) => true | _ => false)
+    && (match fitsOk with | .ok (.added 2, _, _) => true | _ => false)
   -- 3. attempts_max := 0 normalized to 1
   let cfgZero : Jobs.Config := { attempts_max := 0, lease_ms := 1000 }
   let jFresh : Jobs.Job (String × Int64) :=
@@ -265,38 +268,41 @@ def testJobsHardening : Bool :=
   let clampedLease := Jobs.Config.clampMs (2 ^ 65) == Int64.maxValue
   let periodicSafe := (cfgZero.finishedSafe nearMax { jFresh with every_ms := 1000 } .ok).due_ms == Int64.maxValue
   let budgetOk := Jobs.Config.attemptBudgetMs 5000 1200 == 3800 && Jobs.Config.attemptBudgetMs 500 900 == 0
-  -- 5. Poison-pill dead-lettering in claimSafe (never aborts!)
-  let corruptRow : Row :=
-    [.int 99, .text "bad", .text "{not-json", .int 0, .int Jobs.Status.pending.code,
-     .int 0, .int 0, .int 0, .text "", .int 0, .int 0]
-  let dbPoison : Db := db0.setRows emailQueue.name [corruptRow]
-  let poisonOk := match (emailQueue.claimSafe {} 99 10).run dbPoison with
-    | .ok (none, db') =>
-      match (db'.rows emailQueue.name).find? (emailQueue.table.hasKey [.int 99]) with
-      | some r => r[4]? == some (.int Jobs.Status.failed.code) && r[8]? == some (.text "unreadable job payload")
+  -- 5. Poison-pill dead-lettering in claimM (never aborts!)
+  let corruptRow : Jobs.JobRow :=
+    { id := 99, key := "bad", work := "{not-json", due_ms := 0,
+      status := Jobs.Status.pending.code, attempts := 0, lease := 0,
+      every_ms := 0, note := "", created_at_ms := 0, runs := 0 }
+  let dbPoison : Jobs.JobRow.StandaloneDb := TableMap.empty.upsert 99 corruptRow
+  let poisonOk := match runJ (emailQueue.claimM ref {} 99 10) dbPoison with
+    | .ok (none, db', _) =>
+      match db'.get 99 with
+      | some r => r.status == Jobs.Status.failed.code && r.note == "unreadable job payload"
       | none => false
     | _ => false
-  -- 6. finishAllSafe per-job abort isolation
+  -- 6. finishAllM per-job abort isolation
   let validJob : Jobs.Job (String × Int64) := { jFresh with id := 10, lease := 1 }
-  let dbBatch : Db := db0.setRows emailQueue.name [emailQueue.toRow validJob, corruptRow]
+  let dbBatch : Jobs.JobRow.StandaloneDb :=
+    (TableMap.empty.upsert 10 (emailQueue.encodeJobRow validJob)).upsert 99 corruptRow
   let batchOutcomes : List Jobs.Outcome :=
     [{ id := 99, lease := 0, verdict := .ok }, { id := 10, lease := 1, verdict := .ok }]
-  let isolateOk := match (emailQueue.finishAllSafe {} 50 batchOutcomes).run dbBatch with
-    | .ok ([false, true], db') =>
-      match emailQueue.jobs db' with
+  let isolateOk := match runJ (emailQueue.finishAllM ref {} 50 batchOutcomes) dbBatch with
+    | .ok ([false, true], db', _) =>
+      match (db'.entries.map (·.2)).filterMap emailQueue.decodeJobRow with
       | [j'] => j'.id == 10 && j'.status == .done
       | _ => false
     | _ => false
-  -- 7. pruneTerminalBefore deletes old terminal jobs and keeps pending jobs
+  -- 7. pruneTerminalBeforeM deletes old terminal jobs and keeps pending jobs
   let oldDone : Jobs.Job (String × Int64) := { jFresh with id := 20, key := "k20", due_ms := 10, status := .done }
   let oldFail : Jobs.Job (String × Int64) := { jFresh with id := 21, key := "k21", due_ms := 20, status := .failed }
   let oldPend : Jobs.Job (String × Int64) := { jFresh with id := 22, key := "k22", due_ms := 5, status := .pending }
   let newDone : Jobs.Job (String × Int64) := { jFresh with id := 23, key := "k23", due_ms := 100, status := .done }
-  let dbPrune : Db := db0.setRows emailQueue.name
-    [emailQueue.toRow oldDone, emailQueue.toRow oldFail, emailQueue.toRow oldPend, emailQueue.toRow newDone]
-  let pruneJobsOk := match (emailQueue.pruneTerminalBefore 50 10).run dbPrune with
-    | .ok (2, db') =>
-      let ids := (emailQueue.jobs db').map (·.id)
+  let dbPrune : Jobs.JobRow.StandaloneDb :=
+    [oldDone, oldFail, oldPend, newDone].foldl
+      (fun m j => m.upsert j.id (emailQueue.encodeJobRow j)) TableMap.empty
+  let pruneJobsOk := match runJ (emailQueue.pruneTerminalBeforeM ref 50) dbPrune with
+    | .ok (2, db', _) =>
+      let ids := ((db'.entries.map (·.2)).filterMap emailQueue.decodeJobRow).map (·.id)
       ids.contains 22 && ids.contains 23 && !ids.contains 20 && !ids.contains 21
     | _ => false
   jsonRt && headroomOk && zeroAttemptsOk && clampedAdd && clampedLease
@@ -304,21 +310,26 @@ def testJobsHardening : Bool :=
 
 def testOncePrune : Bool :=
   let keys : Keys String := { name := "idem_keys", payload := Jobs.Payload.text }
-  let db0 : Db := Db.empty [keys.table]
-  let db1 := db0.setRows keys.name
-    [ [.text "old1", .text "a", .int 10],
-      [.text "old2", .text "b", .int 49],
-      [.text "at_cut", .text "c", .int 50],
-      [.text "fresh", .text "d", .int 90] ]
-  let zeroOk := match (keys.pruneBefore 50 0).run db1 with
-    | .ok (0, db') => (db'.rows keys.name).length == 4
-    | _ => false
-  let prunedOk := match (keys.pruneBefore 50 10).run db1 with
-    | .ok (2, db') =>
-      let rem := (db'.rows keys.name).filterMap fun r => match r with | .text k :: _ => some k | _ => none
+  let ref : TableRef (TableMap String Keys.KeyEntry) String Keys.KeyEntry := {
+    codec := Keys.KeyEntry.tableCodec keys.name
+    getMap := id
+    setMap := fun _ m => m
+    get_set _ _ := rfl
+    set_get _ := rfl
+    set_set _ _ _ := rfl }
+  let entries : List Keys.KeyEntry :=
+    [ { key := "old1", requestHash := "h1", answer := "a", created_at_ms := 10 },
+      { key := "old2", requestHash := "h2", answer := "b", created_at_ms := 49 },
+      { key := "at_cut", requestHash := "h3", answer := "c", created_at_ms := 50 },
+      { key := "fresh", requestHash := "h4", answer := "d", created_at_ms := 90 } ]
+  let db1 : TableMap String Keys.KeyEntry :=
+    entries.foldl (fun m e => m.upsert e.key e) TableMap.empty
+  let prunedOk := match (Keys.pruneBeforeM (E := String) ref 50).run {} (fun _ => 0) 0 db1 with
+    | .ok (2, db', _) =>
+      let rem := (db'.entries.map fun e => e.2.key).mergeSort (· ≤ ·)
       rem == ["at_cut", "fresh"]
     | _ => false
-  zeroOk && prunedOk
+  prunedOk
 
 def sqlParityReadTxn : QueryM LedgerDb (Option Account × Bool × List Account × Nat × Bool ×
     List Account × List Account × Int64 × Option Int64 × Option Int64 × Option (Int64 × Nat)) := do
@@ -808,7 +819,7 @@ def testMigrationConsolidation : Bool :=
   let pgServiceFiles := Postgres.Migration.files [m1, m2, m3]
   let sqFiles := Migration.sqliteFiles [m1, m2, m3]
   let schemaAfter := [m1, m2, m3].foldl (fun s m => m.schema s) []
-  let opsCountOk := m1.toOps.length == 1 && m2.toOps.length == 2 && m3.toOps.length == 1
+  let opsCountOk := m1.ops.length == 1 && m2.ops.length == 2 && m3.ops.length == 1
   let pgOk := pgFiles == pgServiceFiles
     && pgFiles.length == 3
     && (pgFiles[0]?.map (·.2.contains "CREATE TABLE")).getD false

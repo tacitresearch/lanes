@@ -55,7 +55,7 @@ def differing (w : Wire) (db : Db) : IO (List String) :=
 record keeps of a failure only that it is one, so a record is compared with `recorded`. -/
 def compare (db : Db) (steps : List Step) (result : Result (List Out)) (recorded : Bool := false) :
     Except String Db :=
-  match (handler.txn steps).run db, result with
+  match runSteps steps db, result with
   | .ok (outs, db'), .committed outs' =>
     if outs == outs' then .ok db' else .error s!"{repr steps}: {repr outs'}, not {repr outs}"
   | .error _, .failed (.aborted _) => .ok db
@@ -136,9 +136,20 @@ def largest (fits : Nat → Bool) (most : Nat) : Nat := Id.run do
 
 /-- Whether the connection sends the operation as a transaction's first statement: a statement
 it keeps parsed is bound by its name, which is part of the message. -/
+def toSqlOp : Op → SqlOp
+  | .get t k => .get t k
+  | .getForUpdate t k => .getForUpdate t k false
+  | .scan s => .scan s.toRichScan
+  | .count s => .count s.toRichScan
+  | .scanCols s _ => .scan s.toRichScan
+  | .insert t r => .insert t r
+  | .update t r => .update t r false
+  | .upsert t r => .upsert t r
+  | .delete t k => .delete t k false
+
 def sendable (conn : Lanes.Postgres.Conn) (o : Op) : Bool :=
   let cfg : Lanes.Postgres.Conn.Config := { user := "", database := "" }
-  let request := Lanes.Postgres.Request.beginThen (Lanes.Postgres.Sql.isolation false) (Lanes.Postgres.Sql.statement o)
+  let request := Lanes.Postgres.Request.beginThen .serializable (Lanes.Postgres.Sql.sqlOpStatement (toSqlOp o))
   Lanes.Postgres.Conn.valid cfg request (Lanes.Postgres.Conn.use cfg conn request)
 
 def longText (unit : String) (n : Nat) : Row :=
@@ -216,7 +227,7 @@ def otherEncoding (host : String) (port : UInt16) (ours : Client) : IO (List (St
   c.close
   return [("edges: in a database encoded in EUC_JP a scan orders text by that encoding's bytes, and not as the model does",
       errors.isEmpty && result == .committed [.flag true, .flag true, .rows [second, first]]
-        && ((handler.txn steps).run (Db.empty schema)).toOption.map (·.1) == some [.flag true, .flag true, .rows [first, second]]),
+        && (runSteps steps (Db.empty schema)).toOption.map (·.1) == some [.flag true, .flag true, .rows [first, second]]),
     ("edges: the catalog's comparison with the schema refuses that database, and takes the one encoded in UTF-8",
       diff.any (· == "column not declared: pg_texts, k, text, NO, C, EUC_JP") && (← catalogDiff (← ours.connection)).isEmpty)]
 
