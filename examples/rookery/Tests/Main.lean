@@ -10,46 +10,97 @@ namespace Rookery.Check
 
 open Lanes Lanes.Db Rookery
 
-/-! ## Running them -/
+def liveEmbedded : IO (List (String × Bool)) := do
+  let dir : System.FilePath := ".lake/live-embedded"
+  if ← dir.pathExists then IO.FS.removeDirAll dir
+  IO.FS.createDirAll dir
+  Rookery.Live.runEmbedded dir
 
-def live : IO (List (String × Bool)) := do
+def livePostgres : IO (List (String × Bool)) := do
   let some spec ← IO.getEnv "LANES_POSTGRES"
     | return ← Lanes.Testing.skip "rookery on PostgreSQL" .postgres
   let [host, portText] := spec.splitOn ":" | return [("LANES_POSTGRES is host:port", false)]
   let pg : Postgres.Client.Config :=
     { host, port := (portText.toNat?.getD 5432).toUInt16, sslmode := .disable,
       conn := { user := "lanes_trust", database := "lanes_test" } }
-  let dir : System.FilePath := ".lake/live"
+  let dir : System.FilePath := ".lake/live-pg"
   if ← dir.pathExists then IO.FS.removeDirAll dir
   IO.FS.createDirAll dir
   Rookery.Live.run dir pg
 
-/-- The invariant, tried from every small database that satisfies it, reachable or not. Columns
-that no transaction decides by take one value. The bounds are 1, where the model check's are 2,
-so that a database of two rows can already be at a bound: a third post in a window, or a second
-failed log-in, is then a step from it. -/
-def found (rows_max work_max : Nat) : Find.Report :=
-  let config : Config := { config with
-    maxPerWindow := 1, maxPerWindow_lt := by decide, maxFailures := 1, maxFailures_lt := by decide }
-  let zero : List Value := [.int 0]
-  let problem := Find.Problem.of (handler config)
-    [{ name := "no window holds more than maxPerWindow posts", holds := WindowsWithin config },
-      { name := "no account has more than maxFailures failed log-ins, and one with that many is locked",
-        holds := FailuresBounded config },
-      { name := "every API change remembered is its member's last", holds := fun db => lastKey db = true }]
-    (schema config) (pools := { ints := [0, 1] }) (now_ms := [0]) (seeds := [0]) (orders := [0])
-    (only := [("members", [("hash", [.text "a"]), ("bot", [.bool true]), ("last_seq", zero), ("locked_at_s", zero)]),
-      ("posts", [("body", [.text "a"]), ("posted_s", zero)]), ("windows", [("start_s", zero)]),
-      ("counters", [("name", [.text "members"])]), ("api_keys", [("created_at_ms", zero)]),
-      ("sessions", [("started_s", zero), ("used_s", zero)])])
-    (isQuery := fun q => (queries config q).isSome)
-  Find.Problem.run { problem with
-    kinds := Sample.kinds Request, kind := fun q => Sample.kind q.request, rows_max, work_max }
+/-- Typed counterexample search (`Find.Typed`) over `RookeryDb` and `Rookery.run`: checks
+`WindowsWithin`, `FailuresBounded`, `PostsForeignKey`, `FollowsForeignKey`, and `lastKey` from
+small valid states across all request kinds. -/
+def findProblem : Find.Typed.Problem RookeryDb Ask Reply RookeryError :=
+  let cfg : Config :=
+    { config with
+      maxPerWindow := 1, maxPerWindow_lt := by decide
+      maxFailures := 1, maxFailures_lt := by decide }
+  let memberRows : List (String × Member) :=
+    [ ("ann", { name := "ann", hash := "h", bot := false, token := 1, lastSeq := 0, lockedAt_s := 0 }),
+      ("bob", { name := "bob", hash := "h", bot := true, token := 1, lastSeq := 1, lockedAt_s := 0 }) ]
+  let postRows : List ((String × Int64) × Post) :=
+    [ (("ann", 1), { author := "ann", id := 1, body := "hi", posted_s := 0 }) ]
+  let followRows : List ((String × String) × Follow) :=
+    [ (("bob", "ann"), { follower := "bob", followee := "ann" }),
+      (("ann", "bob"), { follower := "ann", followee := "bob" }) ]
+  let winRows : List (String × Window) :=
+    [ ("ann", { name := "ann", start_s := 0, count := 1 }) ]
+  let failRows : List (String × Auth.Rows.AttemptsRow) :=
+    [ ("ann", { user := "ann", failures := 0, locked := false, lockedAt_s := 0 }),
+      ("ann", { user := "ann", failures := 1, locked := true, lockedAt_s := 0 }) ]
+  let sessRows : List (Int64 × Auth.Rows.SessionRow) :=
+    [ (1, { id := 1, user := "ann", started_s := 0, used_s := 0 }) ]
+  let keyRows : List (String × Keys.KeyEntry) :=
+    [ (keyOf "bob" 1,
+        { key := keyOf "bob" 1, requestHash := (Action.post hi).text,
+          answer := apiKeysCodec.payload.encode (1, 1), created_at_ms := 0 }) ]
+  let dbs : List RookeryDb :=
+    (Find.Typed.tableMaps memberRows 2).flatMap fun members =>
+    (Find.Typed.tableMaps postRows 1).flatMap fun posts =>
+    (Find.Typed.tableMaps followRows 1).flatMap fun follows =>
+    (Find.Typed.tableMaps winRows 1).flatMap fun windows =>
+    (Find.Typed.tableMaps failRows 1).flatMap fun failures =>
+    (Find.Typed.tableMaps sessRows 1).flatMap fun sessions =>
+    (Find.Typed.tableMaps keyRows 1).map fun apiKeys =>
+      { members, posts, follows, windows, counters := TableMap.empty, apiKeys, failures, sessions }
+  let requests : List Ask :=
+    [ at0 (.signUp ann "h" false), at0 (.signUp bob "h" true),
+      at0 (.logIn ann (.right "h" none)), at0 (.logIn ann (.wrong (some "h"))),
+      at0 (.logOut ann 1), at0 (.newToken ann 1),
+      at0 (.web ann 1 (.post hi)), at0 (.web ann 1 (.delete 1)),
+      at0 (.web ann 1 (.follow bob)), at0 (.web ann 1 (.unfollow bob)),
+      at0 (.web ann 1 (.timeline none)),
+      at0 (.api bob 1 1 (.post hi)), at0 (.api bob 1 2 (.post yo)),
+      at0 (.api bob 1 2 (.delete 1)), at0 (.api bob 1 2 (.follow ann)),
+      at0 (.api bob 1 2 (.unfollow ann)), at0 (.api bob 1 2 (.timeline none)),
+      at0 (.profile ann none), at0 (.watch ann 1 none) ]
+  let allKinds : List String :=
+    [ "signup", "login", "logout", "token",
+      "web.post", "web.delete", "web.follow", "web.unfollow", "web.timeline",
+      "api.post", "api.delete", "api.follow", "api.unfollow", "api.timeline",
+      "profile", "watch" ]
+  { handler := fun _ a => run cfg a.at_s a.request
+    clauses :=
+      [ { name := "no window holds more than maxPerWindow posts", holds := WindowsWithin cfg },
+        { name := "no account has more than maxFailures failed log-ins", holds := FailuresBounded cfg },
+        { name := "every post's author exists in members", holds := PostsForeignKey },
+        { name := "both endpoints of every follow exist in members", holds := FollowsForeignKey },
+        { name := "every remembered API key is its member's last", holds := fun db => lastKey db = true } ]
+    dbs
+    requests
+    moments := [{ now_ms := 0, seed := 0 }]
+    idStreams := [[2, 3]]
+    kinds := allKinds
+    kind := fun a => a.request.kind
+    isQuery := fun a =>
+      a.request.kind == "web.timeline" || a.request.kind == "api.timeline"
+        || a.request.kind == "profile" || a.request.kind == "watch"
+    work_max := 200000 }
 
-/-- `lake exe rookeryCheck find` runs these alone (`Find.command`). -/
 def searches : List Find.Search :=
-  [{ name := "every transaction keeps the bounds, and each API change remembered its member's last", bounds := { rows_max := some 2, work_max := 300000 }
-     run := fun b => found (b.rows_max.getD 2) b.work_max }]
+  [findProblem.toSearch
+    "every transaction keeps bounds, foreign keys, and each remembered API key"]
 
 def main (args : List String) : IO UInt32 := do
   if let some find := Find.command args searches then return ← find
@@ -65,7 +116,7 @@ def main (args : List String) : IO UInt32 := do
         check lost lostClaims (losses := true) (restarts := 1)) ]
   let showW : W → String := fun _ => ""
   let checks := results.map fun (name, r) =>
-    Testing.Result.check s!"rookery beside the store's model: {name}" r (r.renderModel showW reprStr)
+    Testing.Result.check s!"rookery beside the DbM store model: {name}" r (r.renderModel showW reprStr)
   let dst := dstCheck 120
   let dstResult := Testing.Result.ofBool .check
     "rookery (DST): combined social, bot retries, network faults, lost answers, and restarts"
@@ -75,7 +126,9 @@ def main (args : List String) : IO UInt32 := do
     IO.println s!"== combined (DST)\n{dst.renderModel showW reprStr}"
   Testing.report args (checks ++ [dstResult] ++ searches.map (·.result)
     ++ [← Testing.build "the proofs and their axiom gate" ["Proofs.Axioms"]]
-    ++ Testing.Result.tests RouterTests.tests ++ Testing.Result.tests (← live))
+    ++ Testing.Result.tests RouterTests.tests
+    ++ Testing.Result.tests (← liveEmbedded)
+    ++ Testing.Result.tests (← livePostgres))
 
 end Rookery.Check
 

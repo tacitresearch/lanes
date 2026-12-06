@@ -1,372 +1,572 @@
-import Rookery.Schema
+import Lanes
 
-/-! # rookery's queries, transactions, handler, and invariants -/
+/-!
+# Rookery domain
+
+Typed schema (`lanes_data schema RookeryDb`), schema-generated DDL (`RookeryDb.postgresDdl` /
+`RookeryDb.sqliteDdl` / `Migration.ofOps`), pure `QueryME`/`TxnME` operations with typed domain
+aborts (`RookeryError`), 1-RTT `DbM.both` pipelining, SQL `= ANY` + `ORDER BY` + `KeysetCursor`
+timelines, native `DbM` `Auth.Rows`/`Keys.onceM`, and decidable invariants.
+-/
 
 namespace Rookery
 
-open Lanes Lanes.Db
+open Lanes Lanes.Db Lanes.Db.DbM
 
-/-! ## Requests and replies -/
+/-! ## Refined domain types -/
+
+/-- An account name: 1–20 lowercase letters, digits, or `_`. -/
+def Name.valid (s : String) : Bool :=
+  0 < s.length && s.length ≤ 20 && s.toList.all fun c => c.isLower || c.isDigit || c == '_'
+
+abbrev Name := { s : String // Name.valid s }
+
+def Name.ofString? (s : String) : Option Name :=
+  if h : Name.valid s then some ⟨s, h⟩ else none
+
+/-- Post body: 1–280 characters. -/
+def Body.valid (s : String) : Bool :=
+  0 < s.length && s.length ≤ 280
+
+abbrev Body := { s : String // Body.valid s }
+
+def Body.ofString? (s : String) : Option Body :=
+  if h : Body.valid s then some ⟨s, h⟩ else none
+
+/-! ## Tables and schema -/
+
+lanes_data structure Member where
+  name : String
+  hash : String
+  bot : Bool
+  token : Int64
+  lastSeq : Int64
+  lockedAt_s : Int64
+  deriving DecidableEq, Repr, Hashable
+  table members key name
+
+lanes_data structure Post where
+  author : String
+  id : Int64
+  body : String
+  posted_s : Int64
+  deriving DecidableEq, Repr, Hashable
+  table posts key author, id
+    index byTime on author, posted_s
+
+lanes_data structure Follow where
+  follower : String
+  followee : String
+  deriving DecidableEq, Repr, Hashable
+  table follows key follower, followee
+
+lanes_data structure Window where
+  name : String
+  start_s : Int64
+  count : Int64
+  deriving DecidableEq, Repr, Hashable
+  table windows key name
+
+lanes_data structure Counter where
+  name : String
+  next : Int64
+  deriving DecidableEq, Repr, Hashable
+  table counters key name
+
+lanes_data schema RookeryDb where
+  members : String => Member := members
+  posts : (String × Int64) => Post := posts
+  follows : (String × String) => Follow := follows
+  windows : String => Window := windows
+  counters : String => Counter := counters
+  apiKeys : String => Keys.KeyEntry := (Keys.KeyEntry.tableCodec "api_keys")
+  failures : String => Auth.Rows.AttemptsRow := (Auth.Rows.Failures.tableCodec {})
+  sessions : Int64 => Auth.Rows.SessionRow := (Auth.Rows.Sessions.tableCodec {})
+
+deriving instance Hashable for RookeryDb
+
+/-- Declarative initial schema migration compiled via `Migration.ofOps`. -/
+def initialMigration : Migration :=
+  Migration.ofOps "0001_rookery.sql"
+    (RookeryDb.schema.map MigrationOp.createTable)
+
+/-- Schema-generated PostgreSQL initial migration including the `lanes_ids` block sequence. -/
+def postgresMigrations : List (String × String) :=
+  [("0001_rookery.sql", RookeryDb.postgresDdl (sequences := [("lanes_ids", 1024)]))]
+
+/-- Schema-generated SQLite initial migration. -/
+def sqliteMigrations : List (String × String) :=
+  [("0001_rookery.sql", RookeryDb.sqliteDdl)]
+
+/-- Tables watched by live timeline queries and announced on commit. -/
+def liveTables : List String :=
+  [posts.table.name, follows.table.name, (Auth.Rows.Sessions.table {}).table.name]
+
+/-! ## Idempotency codec & configuration -/
+
+/-- Encoded bot API reply `(code, number)`; request fingerprinting lives in `Keys.KeyEntry.requestHash`. -/
+abbrev Remembered := Int64 × Int64
+
+def apiKeysCodec : Keys Remembered :=
+  { name := "api_keys"
+    payload := .pair .int64 .int64 Jobs.Payload.int64_colon }
+
+/-- Key of an account's API change numbered `seq`. -/
+def keyOf (n : String) (seq : Int64) : String :=
+  n ++ "/" ++ toString seq.toInt
+
+structure Config where
+  maxAccounts : Nat := 1000
+  maxSessions : Nat := 4
+  maxFailures : Nat := 5
+  maxFailures_lt : maxFailures < 2 ^ 63 := by decide
+  maxPerWindow : Nat := 10
+  maxPerWindow_lt : maxPerWindow < 2 ^ 63 := by decide
+  timelineMax : Nat := 50
+  window_s : Nat := 60
+  lockout_s : Nat := 300
+  idle_s : Nat := 86400
+  absolute_s : Nat := 2592000
+
+def Config.failures (config : Config) : Auth.Rows.Failures.Config :=
+  { limit := config.maxFailures, limit_lt := config.maxFailures_lt, lockout_s := config.lockout_s }
+
+def Config.sessions (config : Config) : Auth.Rows.Sessions.Config :=
+  { idle_s := config.idle_s, absolute_s := config.absolute_s }
+
+/-! ## Typed errors, actions, and replies -/
+
+inductive RookeryError where
+  | nameTaken
+  | accountsFull
+  | staleHash
+  | locked
+  | badToken
+  | staleSeq
+  | reusedSeq
+  | idCollision
+  deriving DecidableEq, Repr, Hashable
+
+abbrev RookeryQuery := QueryME RookeryDb RookeryError
+abbrev RookeryTxn := TxnME RookeryDb RookeryError
+
+structure TimelineCursor where
+  posted_s : Int64
+  id : Int64
+  deriving DecidableEq, Repr, Hashable
 
 lanes_data inductive Action where
-  | post (body : {s : String // Body.valid s})
+  | post (body : { s : String // Body.valid s })
   | delete (post : Int64)
-  | follow (whom : {s : String // Name.valid s})
-  | unfollow (whom : {s : String // Name.valid s})
-  | timeline
-  deriving DecidableEq, Repr, Hashable, Sample
+  | follow (whom : { s : String // Name.valid s })
+  | unfollow (whom : { s : String // Name.valid s })
+  | timeline (cursor? : Option TimelineCursor := none)
+  deriving DecidableEq, Repr, Hashable
 
-/-- A change as the API's memo compares it. -/
 def Action.text : Action → String
   | .post body => "post " ++ body.val
   | .delete id => "delete " ++ toString id.toInt
   | .follow whom => "follow " ++ whom.val
   | .unfollow whom => "unfollow " ++ whom.val
-  | .timeline => "timeline"
+  | .timeline _ => "timeline"
 
-/-- A log-in's password, checked by the server before the request enters (`Web.check`) against
-`stored`, the hash read for the name then, `none` if no member had the name: wrong, or right,
-with a new hash to store when the stored one is not as the deployment makes one now. -/
+def Action.kind : Action → String
+  | .post _ => "post"
+  | .delete _ => "delete"
+  | .follow _ => "follow"
+  | .unfollow _ => "unfollow"
+  | .timeline _ => "timeline"
+
 lanes_data inductive Checked where
   | wrong (stored : Option String)
   | right (stored : String) (rehash : Option String)
-  deriving DecidableEq, Repr, Hashable, Sample
+  deriving DecidableEq, Repr, Hashable
 
 def Checked.stored : Checked → Option String
   | .wrong stored => stored
   | .right stored _ => some stored
 
-/-- `name` is never read from a request's body: the bridge takes it from a session cookie or an
-API token it has verified, or from the form of a sign-up or a log-in. No request carries a
-password: a sign-up carries its hash, a log-in what checking it gave and the hash it was checked
-against. -/
-lanes_data inductive Request where
-  | signUp (name : {s : String // Name.valid s}) (hash : String) (bot : Bool)
-  | logIn (name : {s : String // Name.valid s}) (checked : Checked)
-  | logOut (name : {s : String // Name.valid s}) (session : Int64)
-  /-- A new API token; every earlier one stops working. -/
-  | newToken (name : {s : String // Name.valid s}) (session : Int64)
-  | web (name : {s : String // Name.valid s}) (session : Int64) (op : Action)
-  /-- `token` is the generation of the token the request carried; `seq` its sequence number. -/
-  | api (name : {s : String // Name.valid s}) (token : Int64) (seq : Int64) (op : Action)
-  /-- A member's posts, newest first, which anyone may read. -/
-  | profile (name : {s : String // Name.valid s})
-  /-- The browser's timeline as its live route reads it: the session is checked, not marked used. -/
-  | watch (name : {s : String // Name.valid s}) (session : Int64)
-  deriving DecidableEq, Repr, Hashable, Sample
-
-/-- A request, and when it arrived, in seconds. -/
-lanes_data structure Ask where
-  at_s : Int64
-  request : Request
-  deriving DecidableEq, Repr, Hashable, Sample
-
-namespace Action
-
-def kind : Action → String
-  | .post _ => "post"
-  | .delete _ => "delete"
-  | .follow _ => "follow"
-  | .unfollow _ => "unfollow"
-  | .timeline => "timeline"
-
-end Action
-
-namespace Request
-
-/-- The account the request is made as, or, for `profile`, the account it reads. -/
-def name : Request → Name
-  | .signUp n .. | .logIn n .. | .logOut n .. | .newToken n .. | .web n .. | .api n ..
-  | .profile n | .watch n _ => n
-
-def kind : Request → String
-  | .signUp .. => "signup"
-  | .logIn .. => "login"
-  | .logOut .. => "logout"
-  | .newToken .. => "token"
-  | .web _ _ op => "web." ++ op.kind
-  | .api _ _ _ op => "api." ++ op.kind
-  | .profile _ => "profile"
-  | .watch .. => "watch"
-
-end Request
-
-/-- No reply carries a password, a hash or another account's name: a session or a token is
-signed by the router for the name of the response (`Response.name`), which is the request's. -/
-inductive Reply where
-  | signedUp
-  | nameTaken
-  | full
-  /-- A session opened at `at_s`, when its cookie is signed. -/
+inductive LogInResult where
   | loggedIn (session : Int64) (at_s : Int64)
-  /-- Wrong name or wrong password: which one is not said. -/
   | refused
-  | locked
-  | loggedOut
-  | noSession
-  /-- A new API token, signed at `at_s`. -/
-  | token (generation : Int64) (at_s : Int64)
-  | badToken
-  | stale
-  /-- The sequence number was used for another change. -/
-  | reused
+  deriving DecidableEq, Repr, Hashable
+
+inductive ActReply where
   | posted (post : Int64)
   | rateLimited
-  | tooManyPosts
   | deleted
-  /-- The account has no post with that id. -/
   | notYours
   | followed
   | unfollowed
   | noSuchAccount
-  | tooManyFollows
-  /-- Posts, newest first. -/
   | feed (posts : List Post)
   deriving DecidableEq, Repr, Hashable
 
-/-- What an API change is remembered by: a code and a number. -/
-def Reply.code : Reply → Int64 × Int64
+def ActReply.code : ActReply → Int64 × Int64
   | .posted id => (1, id)
   | .deleted => (2, 0)
   | .notYours => (3, 0)
   | .followed => (4, 0)
   | .unfollowed => (5, 0)
   | .noSuchAccount => (6, 0)
-  | .tooManyFollows => (7, 0)
   | .rateLimited => (8, 0)
-  | .tooManyPosts => (9, 0)
-  | _ => (0, 0)
+  | .feed _ => (0, 0)
 
-def Reply.ofCode : Int64 × Int64 → Reply
+def ActReply.ofCode : Int64 × Int64 → ActReply
   | (1, id) => .posted id
   | (2, _) => .deleted
   | (3, _) => .notYours
   | (4, _) => .followed
   | (5, _) => .unfollowed
   | (6, _) => .noSuchAccount
-  | (7, _) => .tooManyFollows
   | (8, _) => .rateLimited
-  | (9, _) => .tooManyPosts
-  | _ => .reused
+  | _ => .noSuchAccount
 
-structure Response where
-  /-- The account the request was made as. -/
-  name : Name
-  reply : Reply
+inductive Request where
+  | signUp (name : Name) (hash : String) (bot : Bool)
+  | logIn (name : Name) (checked : Checked)
+  | logOut (name : Name) (session : Int64)
+  | newToken (name : Name) (session : Int64)
+  | web (name : Name) (session : Int64) (op : Action)
+  | api (name : Name) (token : Int64) (seq : Int64) (op : Action)
+  | profile (name : Name) (cursor? : Option TimelineCursor := none)
+  | watch (name : Name) (session : Int64) (cursor? : Option TimelineCursor := none)
   deriving DecidableEq, Repr, Hashable
 
-/-- The response to a request: it names the account the request was made as. -/
-def Response.of (request : Request) (reply : Reply) : Response :=
-  { name := request.name, reply }
+def Request.name : Request → Name
+  | .signUp n .. | .logIn n .. | .logOut n .. | .newToken n .. | .web n .. | .api n ..
+  | .profile n _ | .watch n .. => n
 
-/-! ## The transactions -/
+def Request.kind : Request → String
+  | .signUp .. => "signup"
+  | .logIn .. => "login"
+  | .logOut .. => "logout"
+  | .newToken .. => "token"
+  | .web _ _ op => "web." ++ op.kind
+  | .api _ _ _ op => "api." ++ op.kind
+  | .profile .. => "profile"
+  | .watch .. => "watch"
+
+inductive Reply where
+  | signedUp
+  | loggedIn (session : Int64) (at_s : Int64)
+  | refused
+  | loggedOut
+  | noSession
+  | token (generation : Int64) (at_s : Int64)
+  | act (reply : ActReply)
+  | profile (member : Option Member) (posts : List Post)
+  deriving DecidableEq, Repr, Hashable
+
+/-! ## Pure `QueryME` queries -/
 
 variable (config : Config)
 
-def signUp (n : String) (hash : String) (bot : Bool) : Txn Reply := do
-  match ← members.key.get n with
-  | some _ => return .nameTaken
-  | none =>
-    let count := ((← counters.key.get "members").map (·.next)).getD 0
-    if config.maxAccounts ≤ count.toInt.toNat then return .full
-    let _ ← members.insert { name := n, hash, bot, token := 0, lastSeq := 0, lockedAt_s := 0 }
-    let _ ← counters.upsert { name := "members", next := count + 1 }
-    return .signedUp
+def postOrder : OrderBy posts :=
+  posts.col.posted_s.desc ++ posts.col.id.desc
 
-/-- Whether `a` is not newer than `b`: by time, then by id. -/
+/-- Member's stored password hash (same `EffectBackend`, no separate program). -/
+def storedHashQuery (n : String) : RookeryQuery (Option String) := do
+  return (← RookeryDb.membersRef.get n).map (·.hash)
+
+/-- Member `n` when `token` matches its current non-zero API token generation. -/
+def bearerQuery (n : String) (token : Int64) : RookeryQuery (Option Member) := do
+  return (← RookeryDb.membersRef.get n).filter fun m => m.token ≠ 0 ∧ token = m.token
+
+/-- Newest posts of `n`, ordered in SQL by `posted_s DESC, id DESC` with optional `KeysetCursor`. -/
+def postsOf (n : String) (cursor? : Option TimelineCursor := none) : RookeryQuery (List Post) :=
+  let keyset? := cursor?.map fun c =>
+    KeysetCursor.of2 posts.col.posted_s c.posted_s posts.col.id c.id .desc
+  RookeryDb.postsRef.scanKeyset (posts.col.author.eq n) postOrder keyset? config.timelineMax
+
+/-- Posts of `n` and the accounts `n` follows, ordered in SQL with `= ANY`, `ORDER BY`,
+optional `KeysetCursor`, and `LIMIT timelineMax` (zero in-memory sort, zero post/follow caps). -/
+def timelineQuery (n : String) (cursor? : Option TimelineCursor := none) : RookeryQuery (List Post) := do
+  let following ← RookeryDb.followsRef.scanWhere (follows.col.follower.eq n) .pk (Scan.in_max - 1)
+  let authors := n :: following.map (·.followee)
+  let keyset? := cursor?.map fun c =>
+    KeysetCursor.of2 posts.col.posted_s c.posted_s posts.col.id c.id .desc
+  RookeryDb.postsRef.scanKeyset (posts.col.author.anyOf authors) postOrder keyset? config.timelineMax
+
+/-- Member row and newest posts pipelined in 1 RTT via `DbM.both`. -/
+def profileQuery (n : String) (cursor? : Option TimelineCursor := none) :
+    RookeryQuery (Option Member × List Post) :=
+  DbM.both (RookeryDb.membersRef.get n) (postsOf config n cursor?)
+
+/-- Read-only live timeline: checks session via `Auth.Rows.Sessions.holderM` without touching the row. -/
+def watchTimelineQuery (at_s : Int64) (n : String) (sid : Int64)
+    (cursor? : Option TimelineCursor := none) : RookeryQuery (Option (List Post)) := do
+  if (← Auth.Rows.Sessions.holderM config.sessions RookeryDb.sessionsRef sid at_s) == some n then
+    return some (← timelineQuery config n cursor?)
+  else
+    return none
+
+/-- Bot timeline: verifies token generation and reads SQL-ordered timeline. -/
+def apiTimelineQuery (n : String) (token : Int64)
+    (cursor? : Option TimelineCursor := none) : RookeryQuery (List Post) := do
+  match ← bearerQuery n token with
+  | none => DbM.abort .badToken
+  | some _ => timelineQuery config n cursor?
+
+/-! ## Pure `TxnME` transactions -/
+
+def signUpTxn (n : String) (hash : String) (bot : Bool) : RookeryTxn Unit := do
+  let (existing?, counter?) ← DbM.liftQuery
+    (DbM.both (RookeryDb.membersRef.get n) (RookeryDb.countersRef.get "members"))
+  if existing?.isSome then DbM.abort .nameTaken
+  let count := (counter?.map (·.next)).getD 0
+  if config.maxAccounts ≤ count.toInt.toNat then DbM.abort .accountsFull
+  discard <| RookeryDb.membersRef.insert
+    { name := n, hash, bot, token := 0, lastSeq := 0, lockedAt_s := 0 }
+  discard <| RookeryDb.countersRef.upsert { name := "members", next := count + 1 }
+
+/-- Whether `(t₁, id₁)` is no newer than `(t₂, id₂)`. -/
 def older (a b : Int64 × Int64) : Bool :=
   a.1.toInt < b.1.toInt || (a.1 == b.1 && a.2.toInt ≤ b.2.toInt)
 
-/-- Open the session `id` for `n`, and close the oldest beyond `maxSessions`. It aborts if a
-session holds the id. -/
-def openSession (at_s id : Int64) (n : String) : Txn Reply := do
-  if !(← Auth.Rows.Sessions.open config.sessions id n at_s) then .abort "the session's id is taken"
-  let open_ ← Auth.Rows.Sessions.ofUser config.sessions n (config.maxSessions + 1)
+def closeSessions : List Auth.Rows.SessionRow → RookeryTxn Unit
+  | [] => DbM.pure ()
+  | s :: rest => do
+    Auth.Rows.Sessions.closeM RookeryDb.sessionsRef s.id
+    closeSessions rest
+
+/-- Allocate a fresh session id via `DbM.freshId`, open it for `n`, and close the oldest beyond
+`maxSessions`. -/
+def openSessionTxn (at_s : Int64) (n : String) : RookeryTxn Int64 := do
+  let id ← DbM.freshId
+  if !(← Auth.Rows.Sessions.openM RookeryDb.sessionsRef id n at_s) then
+    DbM.abort .idCollision
+  let open_ ← Auth.Rows.Sessions.ofUserM RookeryDb.sessionsRef n (config.maxSessions + 1)
   let oldest := open_.mergeSort fun a b => older (a.started_s, a.id) (b.started_s, b.id)
-  let _ ← (oldest.take (open_.length - config.maxSessions)).mapM fun s =>
-    Auth.Rows.Sessions.close config.sessions s.id
-  return .loggedIn id at_s
+  closeSessions (oldest.take (open_.length - config.maxSessions))
+  return id
 
-/-- The member `n`, where the hash stored for it is `stored`, the one a password was checked
-against. It aborts where another is stored: the check says nothing of that one. -/
-def memberWith (n : String) (stored : Option String) : Txn (Option Member) := do
-  let found ← members.key.get n
-  if found.map (·.hash) = stored then return found else .abort "the stored hash is not the one checked"
+/-- Verify the stored hash still equals what the password was checked against; abort with
+`.staleHash` otherwise so stale checks never open a session. -/
+def memberWithTxn (n : String) (stored : Option String) : RookeryTxn (Option Member) := do
+  let found ← RookeryDb.membersRef.get n
+  if found.map (·.hash) = stored then return found else DbM.abort .staleHash
 
-def logIn (at_s id : Int64) (n : String) (checked : Checked) : Txn Reply := do
-  match ← memberWith n checked.stored with
+def logInTxn (at_s : Int64) (n : String) (checked : Checked) : RookeryTxn LogInResult := do
+  match ← memberWithTxn n checked.stored with
   | none => return .refused
   | some m =>
-    if ← Auth.Rows.Failures.locked config.failures n at_s then return .locked
+    if ← Auth.Rows.Failures.lockedM config.failures RookeryDb.failuresRef n at_s then
+      DbM.abort .locked
     match checked with
     | .wrong _ =>
-      let a ← Auth.Rows.Failures.failed config.failures n at_s
+      let a ← Auth.Rows.Failures.failedM config.failures RookeryDb.failuresRef n at_s
       if a.locked then
-        let _ ← members.update { m with name := n, lockedAt_s := at_s }
+        discard <| RookeryDb.membersRef.replace { m with name := n, lockedAt_s := at_s }
       return .refused
     | .right _ rehash =>
-      Auth.Rows.Failures.succeeded config.failures n at_s
+      Auth.Rows.Failures.succeededM config.failures RookeryDb.failuresRef n at_s
       if let some hash := rehash then
-        let _ ← members.update { m with name := n, hash }
-      openSession config at_s id n
+        discard <| RookeryDb.membersRef.replace { m with name := n, hash }
+      let sid ← openSessionTxn config at_s n
+      return .loggedIn sid at_s
 
-/-- Whether a session lets `n` in, open and not over at `at_s`; it is marked used. -/
-def session (at_s : Int64) (n : String) (sid : Int64) : Txn Bool := do
-  return (← Auth.Rows.Sessions.accepts config.sessions sid at_s) == some n
+def sessionTxn (at_s : Int64) (n : String) (sid : Int64) : RookeryTxn Bool := do
+  return (← Auth.Rows.Sessions.acceptsM config.sessions RookeryDb.sessionsRef sid at_s) == some n
 
-/-- Post under `id`. It aborts if a post of `n` holds the id. -/
-def post (at_s id : Int64) (n : String) (body : String) : Txn Reply := do
-  let w := (← windows.key.get n).getD { name := n, start_s := at_s, count := 0 }
+def logOutTxn (at_s : Int64) (n : String) (sid : Int64) : RookeryTxn Bool := do
+  if ← sessionTxn config at_s n sid then
+    Auth.Rows.Sessions.closeM RookeryDb.sessionsRef sid
+    return true
+  else
+    return false
+
+def newTokenTxn (at_s : Int64) (n : String) (sid : Int64) : RookeryTxn (Option Int64) := do
+  if ← sessionTxn config at_s n sid then
+    match ← RookeryDb.membersRef.get n with
+    | some m =>
+      let next := m.token + 1
+      discard <| RookeryDb.membersRef.replace { m with name := n, token := next }
+      return some next
+    | none => return none
+  else
+    return none
+
+/-- Post under a lazy `DbM.freshId`. Reads `members` and `windows` in 1 RTT via `DbM.both`,
+enforcing the `postsForeignKey` and per-window rate limit without any artificial total-post cap. -/
+def postTxn (at_s : Int64) (n : String) (body : String) : RookeryTxn ActReply := do
+  let (member?, win?) ← DbM.liftQuery
+    (DbM.both (RookeryDb.membersRef.get n) (RookeryDb.windowsRef.get n))
+  if member?.isNone then return .noSuchAccount
+  let w := win?.getD { name := n, start_s := at_s, count := 0 }
   let (start_s, count) :=
-    if w.start_s.toInt + config.window_s ≤ at_s.toInt then (at_s, 0) else (w.start_s, w.count.toInt.toNat)
+    if w.start_s.toInt + config.window_s ≤ at_s.toInt then (at_s, 0)
+    else (w.start_s, w.count.toInt.toNat)
   if config.maxPerWindow ≤ count then return .rateLimited
-  let kept ← posts.count { table := posts.table, eq := [.text n], limit := 0 }
-  if config.maxPosts ≤ kept then return .tooManyPosts
-  if ← posts.insert { author := n, id, body, posted_s := at_s } then
-    let _ ← windows.upsert { name := n, start_s, count := Int64.ofNat (count + 1) }
+  let id ← DbM.freshId
+  if ← RookeryDb.postsRef.insert { author := n, id, body, posted_s := at_s } then
+    discard <| RookeryDb.windowsRef.upsert { name := n, start_s, count := Int64.ofNat (count + 1) }
     return .posted id
-  else .abort "the post's id is taken"
+  else
+    DbM.abort .idCollision
 
-def follow (_id : Int64) (n whom : String) : Txn Reply := do
+def deleteTxn (n : String) (postId : Int64) : RookeryTxn ActReply := do
+  if ← RookeryDb.postsRef.delete (n, postId) then return .deleted
+  else return .notYours
+
+/-- Follow `whom` after checking both accounts and existing follow in 1 RTT via `DbM.both`. -/
+def followTxn (n whom : String) : RookeryTxn ActReply := do
   if whom = n then return .followed
-  if (← follows.key.get (n, whom)).isSome then return .followed
-  if (← members.key.get whom).isNone then return .noSuchAccount
-  let following ← follows.count { table := follows.table, eq := [.text n], limit := 0 }
-  if config.maxFollows ≤ following then return .tooManyFollows
-  let _ ← follows.insert { follower := n, followee := whom }
+  let ((me?, target?), existing?) ← DbM.liftQuery
+    (DbM.both (DbM.both (RookeryDb.membersRef.get n) (RookeryDb.membersRef.get whom))
+      (RookeryDb.followsRef.get (n, whom)))
+  if existing?.isSome then return .followed
+  if me?.isNone || target?.isNone then return .noSuchAccount
+  discard <| RookeryDb.followsRef.insert { follower := n, followee := whom }
   return .followed
 
-/-- The newest posts of a member, at most `timelineMax`: by time, then by id. -/
-def postsOf (n : String) : Query (List Post) :=
-  posts.query.scan { table := posts.table, index := some posts.byTime, eq := [.text n], order := .desc,
-                     limit := config.timelineMax }
+def unfollowTxn (n whom : String) : RookeryTxn ActReply := do
+  discard <| RookeryDb.followsRef.delete (n, whom)
+  return .unfollowed
 
-/-- The posts of `n` and of the accounts it follows, newest first, at most `timelineMax`,
-fetched in a single `IN` query rather than one query per followee. -/
-def timeline (n : String) : Query (List Post) := do
-  let following ← follows.query.scan { table := follows.table, eq := [.text n], limit := config.maxFollows }
-  let all ← posts.byTimeKey.queryScanIn (n :: following.map (·.followee))
-    (config.maxPosts * (config.maxFollows + 1)) .desc
-  return (all.mergeSort fun x y => older (y.posted_s, y.id) (x.posted_s, x.id)).take
-    config.timelineMax
+def actTxn (at_s : Int64) (n : String) : Action → RookeryTxn ActReply
+  | .post body => postTxn config at_s n body.val
+  | .delete postId => deleteTxn n postId
+  | .follow whom => followTxn n whom.val
+  | .unfollow whom => unfollowTxn n whom.val
+  | .timeline cursor? => ActReply.feed <$> DbM.liftQuery (timelineQuery config n cursor?)
 
-def timelineReply (n : String) : Query Reply := do
-  return .feed (← timeline config n)
+def webActTxn (at_s : Int64) (n : String) (sid : Int64) (op : Action) :
+    RookeryTxn (Option ActReply) := do
+  if ← sessionTxn config at_s n sid then
+    return some (← actTxn config at_s n op)
+  else
+    return none
 
-/-- What `n`, signed in, asks. `id` is the call's fresh id. -/
-def act (at_s id : Int64) (n : String) : Action → Txn Reply
-  | .post body => post config at_s id n body.val
-  | .delete post => do
-    if ← posts.key.delete (n, post) then return .deleted
-    else return .notYours
-  | .follow whom => follow config id n whom.val
-  | .unfollow whom => do
-    discard <| follows.key.delete (n, whom.val)
-    return .unfollowed
-  | .timeline => (timelineReply config n).txn
-
-/-- An API change, acted on once for its `seq`; the key of the one before is forgotten. -/
-def change (at_s id : Int64) (n : String) (m : Member) (seq : Int64) (op : Action) : Txn Reply := do
-  let (code, number, text) ← keys.once (keyOf n seq) (now_ms := at_s * 1000) do
-    let reply ← act config at_s id n op
+/-- Bot API mutation guarded by F3's `Keys.onceM`: same `(n, seq)` + same action replays the
+recorded answer without writing; same `(n, seq)` + different action aborts `.reusedSeq`. -/
+def apiChangeTxn (at_s : Int64) (n : String) (m : Member) (seq : Int64) (op : Action) :
+    RookeryTxn ActReply := do
+  let remembered ← apiKeysCodec.onceM RookeryDb.apiKeysRef (keyOf n seq) op.text (do
+    let reply ← actTxn config at_s n op
     if m.lastSeq < seq then
-      let _ ← keys.rows.delete [.text (keyOf n m.lastSeq)]
-      let _ ← members.update { m with name := n, lastSeq := seq }
-    return ((reply.code.1, reply.code.2, op.text) : Remembered)
-  return if text = op.text then Reply.ofCode (code, number) else .reused
+      discard <| RookeryDb.apiKeysRef.delete (keyOf n m.lastSeq)
+      discard <| RookeryDb.membersRef.replace { m with name := n, lastSeq := seq }
+    return reply.code) .reusedSeq
+  return ActReply.ofCode remembered
 
-/-- The member `n`, if `token` is the generation of its newest API token. -/
-def bearer (n : String) (token : Int64) : Query (Option Member) := do
-  return (← members.key.queryGet n).filter fun m => m.token ≠ 0 ∧ token = m.token
+def apiTxn (at_s : Int64) (n : String) (token seq : Int64) (op : Action) : RookeryTxn ActReply :=
+  match op with
+  | .timeline cursor? => ActReply.feed <$> DbM.liftQuery (apiTimelineQuery config n token cursor?)
+  | _ => do
+    match ← DbM.liftQuery (bearerQuery n token) with
+    | none => DbM.abort .badToken
+    | some m =>
+      if seq < m.lastSeq then DbM.abort .staleSeq
+      else apiChangeTxn config at_s n m seq op
 
-def api (at_s id : Int64) (n : String) (token seq : Int64) (op : Action) : Txn Reply := do
-  match ← (bearer n token).txn with
-  | none => return .badToken
-  | some m => if seq < m.lastSeq then return .stale else change config at_s id n m seq op
+/-! ## Unified request dispatch (`run` & `CmdHandlerE`) -/
 
-/-- A bot's timeline, which needs no `seq`: it changes nothing. -/
-def apiTimeline (n : String) (token : Int64) : Query Reply := do
-  match ← bearer n token with
-  | none => return .badToken
-  | some _ => timelineReply config n
-
-def profile (n : String) : Query Reply := do return .feed (← postsOf config n)
-
-/-- The timeline of `n` if `sid` is a session of `n`'s open at `at_s`, which it leaves unmarked. -/
-def watchTimeline (at_s : Int64) (n : String) (sid : Int64) : Query Reply := do
-  if (← Auth.Rows.Sessions.holder config.sessions sid at_s) == some n then timelineReply config n
-  else return .noSession
-
-def run (at_s id : Int64) : Request → Txn Reply
-  | .signUp n hash bot => signUp config n.val hash bot
-  | .logIn n checked => logIn config at_s id n.val checked
+def run (at_s : Int64) : Request → RookeryTxn Reply
+  | .signUp n hash bot => do signUpTxn config n.val hash bot; return .signedUp
+  | .logIn n checked => do
+    match ← logInTxn config at_s n.val checked with
+    | .loggedIn sid t => return .loggedIn sid t
+    | .refused => return .refused
   | .logOut n sid => do
-    if ← session config at_s n.val sid then
-      Auth.Rows.Sessions.close config.sessions sid
-      return .loggedOut
-    else return .noSession
+    if ← logOutTxn config at_s n.val sid then return .loggedOut else return .noSession
   | .newToken n sid => do
-    if ← session config at_s n.val sid then
-      match ← members.key.get n.val with
-      | some m =>
-        let _ ← members.update { m with name := n.val, token := m.token + 1 }
-        return .token (m.token + 1) at_s
-      | none => return .noSession
-    else return .noSession
+    match ← newTokenTxn config at_s n.val sid with
+    | some gen => return .token gen at_s
+    | none => return .noSession
   | .web n sid op => do
-    if ← session config at_s n.val sid then act config at_s id n.val op else return .noSession
-  | .api n token _ .timeline => (apiTimeline config n.val token).txn
-  | .api n token seq op => api config at_s id n.val token seq op
-  | .profile n => (profile config n.val).txn
-  | .watch n sid => (watchTimeline config at_s n.val sid).txn
+    match ← webActTxn config at_s n.val sid op with
+    | some r => return .act r
+    | none => return .noSession
+  | .api n token seq op => Reply.act <$> apiTxn config at_s n.val token seq op
+  | .profile n cursor? => do
+    let (m?, ps) ← DbM.liftQuery (profileQuery config n.val cursor?)
+    return .profile m? ps
+  | .watch n sid cursor? => do
+    match ← DbM.liftQuery (watchTimelineQuery config at_s n.val sid cursor?) with
+    | some ps => return .act (.feed ps)
+    | none => return .noSession
 
-/-- Each request is this one transaction. The response names the account the request was made
-as, which the router signs a session or a token for. A call is given one fresh id
-(`Handler.ids`), which a post or a log-in takes. -/
-def handler : Handler Ask Response where
-  ids := 1
-  txnAt c a := .of a.request <$> run config a.at_s (c.id 0) a.request
+structure Ask where
+  at_s : Int64
+  request : Request
+  deriving DecidableEq, Repr, Hashable
 
-/-- The requests that only read: a profile, a bot's timeline, and the live timeline. -/
-def queries : Queries (handler config)
-  | ⟨_, .api n token seq .timeline⟩ =>
-    some ⟨.of (.api n token seq .timeline) <$> apiTimeline config n.val token, fun _ => (Query.txn_map _ _).symm⟩
-  | ⟨_, .profile n⟩ =>
-    some ⟨.of (.profile n) <$> profile config n.val, fun _ => (Query.txn_map _ _).symm⟩
-  | ⟨at_s, .watch n sid⟩ =>
-    some ⟨.of (.watch n sid) <$> watchTimeline config at_s n.val sid, fun _ => (Query.txn_map _ _).symm⟩
-  | _ => none
+inductive Cmd : Type → Type where
+  | exec (ask : Ask) : Cmd Reply
 
-/-! ## The invariant -/
+def cmdHandler : CmdHandlerE RookeryDb RookeryError Cmd where
+  run
+    | .exec a => run config a.at_s a.request
 
-/-- A window holds no more than `maxPerWindow` posts. -/
+/-! ## Domain invariants (decidable for `Find.Typed` & proved in `Proofs/Domain.lean`) -/
+
+/-- A rate-limit window holds at most `maxPerWindow` posts. -/
 def Window.Within (w : Window) : Prop := w.count.toInt ≤ config.maxPerWindow
 
-instance : DecidablePred (Window.Within config) := fun _ => inferInstanceAs (Decidable (_ ≤ _))
+instance : DecidablePred (Window.Within config) :=
+  fun _ => inferInstanceAs (Decidable (_ ≤ _))
 
-/-- No window holds more than `maxPerWindow` posts. -/
-def WindowsWithin (db : Db) : Prop := windows.Every (Window.Within config) db
+/-- No rate-limit window holds more than `maxPerWindow` posts. -/
+def WindowsWithin (db : RookeryDb) : Prop :=
+  ∀ k w, db.windows.get k = some w → Window.Within config w
 
-/-- No account has more than `maxFailures` failed log-ins, and one with that many is locked. -/
-def FailuresBounded (db : Db) : Prop :=
-  (Auth.Rows.Failures.table config.failures).Every
-    (fun a => Auth.Attempts.Bounded config.maxFailures a.attempts) db
+/-- No account holds more than `maxFailures` failed log-ins, and reaching the limit sets `locked`. -/
+def FailuresBounded (db : RookeryDb) : Prop :=
+  ∀ u r, db.failures.get u = some r → Auth.Attempts.Bounded config.maxFailures r.attempts
 
-instance : DecidablePred (WindowsWithin config) :=
-  fun db => inferInstanceAs (Decidable (windows.Every (Window.Within config) db))
+/-- Every post's author exists in `members`. -/
+def PostsForeignKey (db : RookeryDb) : Prop :=
+  ∀ k p, db.posts.get k = some p → (db.members.get p.author).isSome = true
 
-instance : DecidablePred (FailuresBounded config) := fun _ =>
-  have : DecidablePred fun a : Auth.Rows.AttemptsRow => Auth.Attempts.Bounded config.maxFailures a.attempts :=
+/-- Both follower and followee of every follow edge exist in `members`. -/
+def FollowsForeignKey (db : RookeryDb) : Prop :=
+  ∀ k f, db.follows.get k = some f →
+    (db.members.get f.follower).isSome = true ∧ (db.members.get f.followee).isSome = true
+
+/-- Combined rate-limit and failed-login bounds. -/
+def Bounded (db : RookeryDb) : Prop :=
+  WindowsWithin config db ∧ FailuresBounded config db
+
+/-- Full domain invariant: bounds plus `posts` and `follows` foreign keys. -/
+def Valid (db : RookeryDb) : Prop :=
+  Bounded config db ∧ PostsForeignKey db ∧ FollowsForeignKey db
+
+private theorem tableMap_forall_iff {K V : Type} [DecidableEq K] (m : TableMap K V) (P : V → Prop) :
+    (∀ k v, m.get k = some v → P v) ↔ ∀ kv ∈ m.entries, P kv.2 := by
+  constructor
+  · intro h kv hmem
+    exact h kv.1 kv.2 ((TableMap.get_some_iff_mem m kv.1 kv.2).mpr hmem)
+  · intro h k v hg
+    exact h (k, v) ((TableMap.get_some_iff_mem m k v).mp hg)
+
+instance : DecidablePred (WindowsWithin config) := fun db =>
+  decidable_of_iff (∀ kv ∈ db.windows.entries, Window.Within config kv.2)
+    (tableMap_forall_iff db.windows (Window.Within config)).symm
+
+instance : DecidablePred (FailuresBounded config) := fun db =>
+  have : DecidablePred (fun r : Auth.Rows.AttemptsRow =>
+      Auth.Attempts.Bounded config.maxFailures r.attempts) :=
     fun _ => inferInstanceAs (Decidable (_ ∧ _))
-  TableOf.decidableEvery _ _ _
+  decidable_of_iff
+    (∀ kv ∈ db.failures.entries, Auth.Attempts.Bounded config.maxFailures kv.2.attempts)
+    (tableMap_forall_iff db.failures (fun r => Auth.Attempts.Bounded config.maxFailures r.attempts)).symm
 
-/-! `Tests/Model.lean` checks `handler` beside the store's model using `Db.checkProcess Ask Response`. -/
+instance : DecidablePred PostsForeignKey := fun db =>
+  decidable_of_iff (∀ kv ∈ db.posts.entries, (db.members.get kv.2.author).isSome = true)
+    (tableMap_forall_iff db.posts (fun p => (db.members.get p.author).isSome = true)).symm
 
-/-- What rookery runs on its store. -/
-def program : Program Ask Response :=
-  { schema := schema config, handler := handler config, queries := queries config
-    kind := fun a => a.request.kind
-    live := fun a => a.request matches .watch ..
-    liveTables := [posts.table.name, follows.table.name, (Auth.Rows.Sessions.table config.sessions).table.name] }
+instance : DecidablePred FollowsForeignKey := fun db =>
+  decidable_of_iff
+    (∀ kv ∈ db.follows.entries,
+      (db.members.get kv.2.follower).isSome = true ∧ (db.members.get kv.2.followee).isSome = true)
+    (tableMap_forall_iff db.follows (fun f =>
+      (db.members.get f.follower).isSome = true ∧ (db.members.get f.followee).isSome = true)).symm
+
+instance : DecidablePred (Bounded config) :=
+  fun _ => inferInstanceAs (Decidable (_ ∧ _))
+
+instance : DecidablePred (Valid config) :=
+  fun _ => inferInstanceAs (Decidable (_ ∧ _))
 
 end Rookery

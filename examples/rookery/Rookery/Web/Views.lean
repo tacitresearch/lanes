@@ -1,13 +1,11 @@
 import Rookery.Web.Auth
 
-/-! # HTML views and stylesheet for rookery -/
+/-! # HTML views and stylesheet for rookery (`Form.form`, `Hx.liveRegion`, `Flash` notices) -/
 
 namespace Rookery.Web
 
-open Lanes Lanes.Http
+open Lanes Lanes.Http Lanes.Http.Effect
 open scoped Lanes.Html
-
-/-! ## Views -/
 
 def style : String :=
   include_str "../../assets/style.css"
@@ -22,7 +20,7 @@ def Layout (title : String) (children : List Html) : Html :=
       <meta name="viewport" content="width=device-width, initial-scale=1"/>
       <title>{title ++ " · rookery"}</title>
       <link rel="stylesheet" href={Routes.style.link ()}/>
-      <script src="/_lanes/live.js"></script>
+      <script src="/_lanes/live.js" defer="defer"></script>
     </head>
     <body>{children}</body>
   </html>
@@ -30,30 +28,28 @@ def Layout (title : String) (children : List Html) : Html :=
 def Error (text : String) : Html :=
   <span class="error">{text}</span>
 
-def csrfInput (token : String) : Html :=
-  <input type="hidden" name="csrf" value={token}/>
+def Notice (text? : Option String) : Html :=
+  match text? with
+  | none => Html.empty
+  | some msg => <p id="notice" role="status">{msg}</p>
 
 def LoginPage (notice : Option Html := none) (csrf : Option String := none) : Html :=
   Layout "Log in" [
     <main>
       <h1>"rookery"</h1>
       <p>"Short posts, by people and their bots."</p>
-      <p id="notice">{notice}</p>
-      <form method="post" action={Routes.logIn.link ()}>
-        {csrf.map csrfInput}
-        <h2>"Log in"</h2>
-        <label>"Name " <input name="name" autocomplete="username" required/></label>
-        <label>" Password " <input name="password" type="password" autocomplete="current-password" required/></label>
-        <button type="submit">"Log in"</button>
-      </form>
-      <form method="post" action={Routes.signUp.link ()}>
-        {csrf.map csrfInput}
-        <h2>"Sign up"</h2>
-        <label>"Name " <input name="name" autocomplete="username" required/></label>
-        <label>" Password " <input name="password" type="password" autocomplete="new-password" required/></label>
-        <label>" a bot " <input type="checkbox" name="bot" value="yes"/></label>
-        <button type="submit">"Sign up"</button>
-      </form>
+      <p id="notice" role="status">{notice}</p>
+      {Form.form Routes.logIn () (csrf := csrf) (children := [
+        <h2>"Log in"</h2>,
+        <label>"Name " <input name="name" autocomplete="username" required/></label>,
+        <label>" Password " <input name="password" type="password" autocomplete="current-password" required/></label>,
+        <button type="submit">"Log in"</button>])}
+      {Form.form Routes.signUp () (csrf := csrf) (children := [
+        <h2>"Sign up"</h2>,
+        <label>"Name " <input name="name" autocomplete="username" required/></label>,
+        <label>" Password " <input name="password" type="password" autocomplete="new-password" required/></label>,
+        <label>" a bot " <input type="checkbox" name="bot" value="yes"/></label>,
+        <button type="submit">"Sign up"</button>])}
     </main>]
 
 def profileLink (n : String) : String :=
@@ -63,10 +59,8 @@ def Nav (csrf : String) (name : Name) : Html :=
   <nav>
     <a href={Routes.home.link ()}>"rookery"</a>
     <a href={profileLink name.val}>{name.val}</a>
-    <form method="post" action={Routes.logOut.link ()}>
-      {csrfInput csrf}
-      <button type="submit">"Log out"</button>
-    </form>
+    {Form.form Routes.logOut () (csrf := some csrf) (children := [
+      <button type="submit">"Log out"</button>])}
   </nav>
 
 def Feed (posts : List Post) : Html :=
@@ -81,45 +75,33 @@ def Feed (posts : List Post) : Html :=
     </div>
 
 def HomePage (csrf : String) (name : Name) (posts : List Post)
-    (live : Option (String × String) := none) : Html :=
+    (notice : Option String := none)
+    (live : Option LiveToken := none) : Html :=
   Layout "Home" [
     <Nav csrf={csrf} name={name}/>,
     <main>
-      <form method="post" action={Routes.post.link ()}>
-        {csrfInput csrf}
-        <textarea name="body" rows="3" maxlength="280" required placeholder="What is happening?"></textarea>
-        <button type="submit">"Post"</button>
-        <span id="posted" role="status"></span>
-      </form>
+      {Notice notice}
+      {Form.form Routes.post () (csrf := some csrf) (children := [
+        <textarea name="body" rows="3" maxlength="280" required placeholder="What is happening?"></textarea>,
+        <button type="submit">"Post"</button>])}
       <h2>"Timeline"</h2>
-      <div {Hx.liveRegion Routes.timelineLive () (live.map (·.1)) (live.map (·.2))}>
+      <div {Hx.liveRegion Routes.timelineLive () (live.bind (·.token)) (live.bind (·.versionHeader))}>
         {Feed posts}
       </div>
       <h2>"Accounts"</h2>
-      <form method="post" action={Routes.follow.link ()}>
-        {csrfInput csrf}
-        <input name="name" required placeholder="name"/>
-        <button type="submit">"Follow"</button>
-        <span id="followed" role="status"></span>
-      </form>
-      <form method="post" action={Routes.unfollow.link ()}>
-        {csrfInput csrf}
-        <input name="name" required placeholder="name"/>
-        <button type="submit">"Unfollow"</button>
-      </form>
-      <form method="post" action={Routes.delete.link ()}>
-        {csrfInput csrf}
-        <input name="id" type="number" min="0" required placeholder="post number"/>
-        <button type="submit">"Delete my post"</button>
-        <span id="deleted" role="status"></span>
-      </form>
+      {Form.form Routes.follow () (csrf := some csrf) (children := [
+        <input name="name" required placeholder="name"/>,
+        <button type="submit">"Follow"</button>])}
+      {Form.form Routes.unfollow () (csrf := some csrf) (children := [
+        <input name="name" required placeholder="name"/>,
+        <button type="submit">"Unfollow"</button>])}
+      {Form.form Routes.delete () (csrf := some csrf) (children := [
+        <input name="id" type="number" min="0" required placeholder="post number"/>,
+        <button type="submit">"Delete my post"</button>])}
       <h2>"API token"</h2>
       <p>"A bot posts with a token. A new one ends every earlier one."</p>
-      <form method="post" action={Routes.token.link ()}>
-        {csrfInput csrf}
-        <button type="submit">"New token"</button>
-      </form>
-      <pre id="token"></pre>
+      {Form.form Routes.token () (csrf := some csrf) (children := [
+        <button type="submit">"New token"</button>])}
     </main>]
 
 def ProfilePage (whom : Slug) (posts : List Post) : Html :=
@@ -136,5 +118,15 @@ def page (html : Html) (status : Nat := 200) : Http.Response :=
 def fragment (html : Html) : Http.Response :=
   (Http.Response.html html.render).noStore.noFraming
 
+def withLiveHeaders (resp : Http.Response) (tok? : Option LiveToken) : Http.Response :=
+  match tok? with
+  | none => resp
+  | some tok =>
+    let r := match tok.token with
+      | some t => resp.withHeader Http.Live.tokenHeader t
+      | none => resp
+    match tok.versionHeader with
+    | some v => r.withHeader "lanes-version" v
+    | none => r
 
 end Rookery.Web
