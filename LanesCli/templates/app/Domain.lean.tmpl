@@ -1,71 +1,76 @@
 import Lanes
 
 /-!
-# A counter, kept in PostgreSQL
+# {{Name}} domain
 
-The domain: the table, one transaction per request, which requests only read, and the invariant.
-This file has no IO, no HTTP/HTML, and no theorems, so `Tests/Main.lean` and
-`Main.lean` build while a proof is broken. The theorems live in `Proofs/Domain.lean`.
-
-The process keeps nothing: the count is a row of the table `counts`. `Tests/Main.lean` checks
-the handler directly beside the store's model (`Db.checkModel`).
+Typed schema (`lanes_data schema`), pure `QueryME` / `TxnME` operations with typed domain aborts
+(`CounterError`), and the `Within` invariant. Pure: no IO, no HTTP/HTML, and no theorems.
 -/
 
 namespace {{Name}}
 
-open Lanes Lanes.Db
+open Lanes Lanes.Db Lanes.Db.DbM
 
 lanes_data structure Count where
   name : String
   value : Int64
-  deriving DecidableEq, Repr, Hashable
+  deriving DecidableEq, Repr, Hashable, ToJson, FromJson
   table counts key name
 
-def schema : Schema := [counts.table]
+lanes_data schema CounterDb where
+  counts : String => Count := counts
 
-/-- The table as `migrations/0001_counts.sql` makes it, holding nothing. -/
-def first : Db.Migration := { name := "0001_counts.sql", tables := [counts.table] }
-
-/-- The migrations of `migrations/`, as Lean sees them. -/
-def migrations : List Db.Migration := [first]
-
-lanes_data inductive Request where
-  | increment
-  | read
-  deriving DecidableEq, Repr, Hashable, Sample
-
-structure Response where
-  value : Int64
-  /-- An increment at the limit is not applied. -/
-  applied : Bool
-  deriving DecidableEq, Repr, Hashable
+inductive CounterError where
+  | outOfBounds (current : Int64) (limit : Nat)
+  deriving DecidableEq, Repr
 
 structure Config where
   limit : Nat := 1000
   limit_lt : limit < 2 ^ 63 := by decide
 
+abbrev CounterQuery := QueryME CounterDb CounterError
+abbrev CounterTxn := TxnME CounterDb CounterError
+
 def counterName : String := "main"
 
-def current : Query Count := do
-  return (← counts.key.queryGet counterName).getD { name := counterName, value := 0 }
+/-- Schema-generated PostgreSQL initial migration (`CounterDb.postgresDdl`). -/
+def postgresMigrations : List (String × String) :=
+  [("0001_schema.sql", CounterDb.postgresDdl)]
 
-def read : Query Response := do
-  return ⟨(← current).value, true⟩
+/-- Schema-generated SQLite initial migration (`CounterDb.sqliteDdl`). -/
+def sqliteMigrations : List (String × String) :=
+  [("0001_schema.sql", CounterDb.sqliteDdl)]
 
-def handler (config : Config) : Handler Request Response where
-  txn
-    | .increment => do
-      let c ← current.txn
-      if c.value.toInt.toNat < config.limit then
-        let c := { c with value := Int64.ofNat (c.value.toInt.toNat + 1) }
-        let _ ← counts.upsert c
-        return ⟨c.value, true⟩
-      else return ⟨c.value, false⟩
-    | .read => read.txn
+/-- Tables watched by live queries and announced on commit. -/
+def liveTables : List String := [counts.table.name]
 
-def queries (config : Config) : Queries (handler config)
-  | .read => some ⟨read, fun _ => rfl⟩
-  | .increment => none
+/-- Read the counter row, defaulting to `0` when absent. -/
+def readCount : CounterQuery Count := do
+  return (← CounterDb.countsRef.get counterName).getD { name := counterName, value := 0 }
+
+/-- Increment the counter while strictly below `config.limit`; otherwise abort cleanly with
+`CounterError.outOfBounds` (rolling back the transaction). -/
+def incrementTxn (config : Config) : CounterTxn Count := do
+  let c ← DbM.liftQuery readCount
+  if c.value.toInt.toNat < config.limit then
+    let next : Count := { name := counterName, value := Int64.ofNat (c.value.toInt.toNat + 1) }
+    let _ ← CounterDb.countsRef.upsert next
+    return next
+  else
+    DbM.abort (.outOfBounds c.value config.limit)
+
+inductive Op where
+  | read
+  | increment
+  deriving DecidableEq, Repr
+
+def Op.txn (config : Config) : Op → CounterTxn Count
+  | .read => DbM.liftQuery readCount
+  | .increment => incrementTxn config
+
+def Op.kind : Op → String
+  | .read => "read"
+  | .increment => "increment"
 
 /-- A count is between zero and the limit. -/
 def Count.Within (config : Config) (c : Count) : Prop :=
@@ -74,19 +79,16 @@ def Count.Within (config : Config) (c : Count) : Prop :=
 instance (config : Config) : DecidablePred (Count.Within config) :=
   fun _ => inferInstanceAs (Decidable (_ ∧ _))
 
-/-- Every count of the table is between zero and the limit. -/
-def Within (config : Config) (db : Db) : Prop :=
-  counts.Every (Count.Within config) db
+/-- Every count in `CounterDb` is between zero and the limit. -/
+def Within (config : Config) (db : CounterDb) : Prop :=
+  ∀ k c, db.counts.get k = some c → Count.Within config c
 
-instance (config : Config) : DecidablePred (Within config) :=
-  fun db => inferInstanceAs (Decidable (counts.Every (Count.Within config) db))
-
-/-- The name a request's calls are counted under on the metrics page. -/
-def Request.kind : Request → String
-  | .increment => "increment"
-  | .read => "read"
-
-def program (config : Config) : Program Request Response :=
-  { schema, handler := handler config, queries := queries config, kind := Request.kind }
+instance (config : Config) : DecidablePred (Within config) := fun db =>
+  decidable_of_iff (∀ kv ∈ db.counts.entries, Count.Within config kv.2) <| by
+    constructor
+    · intro h k c hg
+      exact h (k, c) ((TableMap.get_some_iff_mem db.counts k c).mp hg)
+    · intro h kv hmem
+      exact h kv.1 kv.2 ((TableMap.get_some_iff_mem db.counts kv.1 kv.2).mpr hmem)
 
 end {{Name}}

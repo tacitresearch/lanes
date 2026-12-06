@@ -111,7 +111,6 @@ def files : List (String × String) :=
     ("{{Name}}/Web.lean", include_str "templates/app/Web.lean.tmpl"),
     ("Proofs/Domain.lean", include_str "templates/app/Proofs.lean.tmpl"),
     ("Proofs/Axioms.lean", include_str "templates/app/Axioms.lean.tmpl"),
-    ("migrations/0001_counts.sql", include_str "templates/app/migration.sql.tmpl"),
     ("Tests/Main.lean", include_str "templates/app/Check.lean.tmpl"),
     ("Main.lean", include_str "templates/app/Main.lean.tmpl"),
     ("AGENTS.md", include_str "templates/app/AGENTS.md.tmpl"),
