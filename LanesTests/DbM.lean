@@ -52,7 +52,7 @@ def readBalance (acctId : Int64) : QueryM LedgerDb (Option Int64) := do
 
 def depositTxn (acctId amount : Int64) : TxnM LedgerDb Bool := do
   if amount.toInt ≤ 0 then return false
-  let (acct?, nowMs) ← DbM.both (DbM.liftQuery (LedgerDb.accountsRef.get acctId)) DbM.now
+  let (acct?, nowMs) ← DbM.liftQuery (DbM.both (LedgerDb.accountsRef.get acctId) DbM.nowMs)
   match acct? with
   | none => return false
   | some acct =>
@@ -62,6 +62,19 @@ def depositTxn (acctId amount : Int64) : TxnM LedgerDb Bool := do
     let _ ← LedgerDb.entriesRef.upsert
       { id := eid, account := acctId, delta := amount, createdAt := nowMs }
     return true
+
+/-- error: Application type mismatch: The argument
+  LedgerDb.accountsRef.insert { id := 1, name := "x", balance := 0 }
+has type
+  TxnME LedgerDb String Bool
+but is expected to have type
+  QueryME LedgerDb String Bool
+in the application
+  both (LedgerDb.accountsRef.insert { id := 1, name := "x", balance := 0 }) -/
+#guard_msgs in
+example : QueryM LedgerDb (Bool × Option Account) :=
+  DbM.both (LedgerDb.accountsRef.insert (E := String) { id := 1, name := "x", balance := 0 })
+    (LedgerDb.accountsRef.get 1)
 
 def ledgerHandler : CmdHandler LedgerDb LedgerCmd where
   run
@@ -176,7 +189,7 @@ def testDbMAndMemo : Bool :=
     | .ok (true, db1, 1), .ok (true, db2, 1), .ok (true, db3, 1) =>
       db1 == db2 && db2 == db3
         && (db1.accounts.get 1).map (·.balance) == some 150
-        && (db1.entries.get 1000).map (·.createdAt) == some 12
+        && (db1.entries.get 1000).map (·.createdAt) == some 12345
         && memo1.memo == [1000]
     | _, _, _ => false
   let q := readBalance 1
@@ -427,37 +440,152 @@ def testCallFlow : Bool :=
     && ({} : CallFlow.Config).backoffMax_ms == 200
   ok1 && ok2 && okBound && okCap && okExp && okDone && okMemo && okSqlState && okClamp && defaultBounds
 
-def rawTotalQuery : QueryM LedgerDb Int64 :=
-  QueryM.rawSql
-    "SELECT COALESCE(SUM(balance), 0) FROM accounts WHERE balance >= $1"
-    [.int 100]
-    (fun rows =>
-      match rows with
-      | [[.int total]] => .ok total
-      | _ => .error "expected single int row")
-    (fun db => (db.accounts.rows.filter (·.balance ≥ 100)).foldl (fun acc a => acc + a.balance) 0)
-
-theorem rawTotalQuery_preserves_any (P : LedgerDb → Prop) :
-    rawTotalQuery.Preserves P :=
-  QueryM.preserves_all rawTotalQuery P
+def rawTotalQuery : RawQuery LedgerDb String Int64 where
+  tables := [accounts.table.name]
+  sql := "SELECT COALESCE(SUM(balance), 0) FROM accounts WHERE balance >= $1"
+  params := [.int 100]
+  decode rows :=
+    match rows with
+    | [[.int total]] => .ok total
+    | _ => .error "expected single int row"
+  spec db :=
+    .ok ((db.accounts.rows.filter (·.balance ≥ 100)).foldl (fun acc a => acc + a.balance) 0)
 
 def testRawSql : Bool :=
   let init : LedgerDb := { accounts := sampleMap, entries := {} }
   let rawInit : Db := LedgerDb.toRawDb init
-  let m : Moment := { now_ms := 1, seed := 2 }
-  let pureRes := match rawTotalQuery.runQuery m init with
+  let pureRes := match rawTotalQuery.spec init with
     | .ok 750 => true
     | _ => false
-  let opValid := (SqlOp.rawRead "SELECT 1" []).valid
-    && !(SqlOp.rawRead "" []).valid
-    && !(SqlOp.rawRead "SELECT '\x00'" []).valid
-    && !(SqlOp.rawRead "SELECT $1" [.text "a\x00b"]).valid
-  let opMeta := (SqlOp.rawRead "SELECT 1" []).table? == none
-    && !(SqlOp.rawRead "SELECT 1" []).writes
-  let execErr := match SqlOp.exec rawInit (.rawRead "SELECT 1" []) with
+  let opValid := (SqlOp.rawRead ["accounts"] "SELECT 1" []).valid
+    && !(SqlOp.rawRead ["BadTable"] "SELECT 1" []).valid
+    && !(SqlOp.rawRead ["accounts"] "" []).valid
+    && !(SqlOp.rawRead ["accounts"] "SELECT '\x00'" []).valid
+    && !(SqlOp.rawRead ["accounts"] "SELECT $1" [.text "a\x00b"]).valid
+  let opMeta := (SqlOp.rawRead ["accounts"] "SELECT 1" []).table? == none
+    && !(SqlOp.rawRead ["accounts"] "SELECT 1" []).writes
+  let execErr := match SqlOp.exec rawInit (.rawRead ["accounts"] "SELECT 1" []) with
     | .error _ => true
     | .ok _ => false
   pureRes && opValid && opMeta && execErr
+
+/-! ## Typed abort `E` (`TxnME`, `wpResult`, `mapError`, `TypedRunnerE`) -/
+
+inductive TransferErr where
+  | missingAccount (id : Int64)
+  | insufficientFunds (have_ need : Int64)
+  deriving DecidableEq, Repr
+
+def withdrawTxn (acctId amount : Int64) : TxnME LedgerDb TransferErr Int64 := do
+  match ← LedgerDb.accountsRef.get acctId with
+  | none => DbM.abort (.missingAccount acctId)
+  | some acct =>
+    let _ ← LedgerDb.accountsRef.patch acctId (accounts.col.balance.setCol (acct.balance - amount))
+    if acct.balance.toInt < amount.toInt then
+      DbM.abort (.insufficientFunds acct.balance amount)
+    return acct.balance - amount
+
+theorem withdrawTxn_wpResult (acctId amount : Int64) (m : Moment) (db : LedgerDb) :
+    (withdrawTxn acctId amount).wpResult
+      (fun bal db' => (db'.accounts.get acctId).map (·.balance) = some bal)
+      (fun err => err = .missingAccount acctId ∨ ∃ a, db.accounts.get acctId = some a ∧ err = .insufficientFunds a.balance amount)
+      m db := by
+  unfold withdrawTxn
+  db_wp
+  cases hget : (LedgerDb.accountsRef.getMap db).get acctId with
+  | none =>
+    db_wp
+    exact Or.inl trivial
+  | some acct =>
+    db_wp
+    refine (TableRef.wpResult_patch ..).mpr ?_
+    refine ⟨fun _ => Or.inr ⟨acct, hget, rfl⟩, fun _ => ?_⟩
+    rw [LedgerDb.accountsRef_getMap] at hget
+    unfold TableRef.patchMap
+    simp only [TableRef.clashes_eq_false_of_no_unique (t := LedgerDb.accountsRef) (by decide),
+      Bool.false_eq_true, ↓reduceIte, LedgerDb.accountsRef_setMap, LedgerDb.accountsRef_getMap,
+      hget, TableMap.get_upsert, beq_self_eq_true, Option.map_some]
+    rfl
+
+inductive TransferCmd : Type → Type where
+  | withdraw (acctId amount : Int64) : TransferCmd Int64
+
+def testTypedAbort : Bool :=
+  let init : LedgerDb := { accounts := sampleMap, entries := {} }
+  let m : Moment := { now_ms := 100, seed := 1 }
+  let runner : TypedRunnerE LedgerDb TransferErr TransferCmd :=
+    { handler := { run := fun | .withdraw id amt => withdrawTxn id amt }, db := init }
+  let (out1, r1) := runner.exec m (.withdraw 1 500)
+  let (out2, r2) := r1.exec m (.withdraw 999 10)
+  let (out3, r3) := r2.exec m (.withdraw 1 40)
+  let mapped := ((withdrawTxn 1 500).mapError (fun e => s!"err:{reprStr e}")).run m (fun _ => 0) 0 init
+  out1 == .aborted (.insufficientFunds 100 500)
+    && r1.db == init
+    && out2 == .aborted (.missingAccount 999)
+    && r2.db == init
+    && out3 == .ok 60
+    && (r3.db.accounts.get 1).map (·.balance) == some 60
+    && (match mapped with | .error s => s.contains "insufficientFunds" | .ok _ => false)
+
+/-! ## Unique secondary-index parity (`DbM.run` ≡ `DbM.runViaSql`), ReDoS-free `LIKE`, nullable keyset, `anyOf` cap -/
+
+lanes_data structure UniqUser where
+  id : Int64
+  email : String
+  role : String
+  deriving DecidableEq, Repr
+  table uniq_users key id
+    unique index byEmail on email
+
+lanes_data schema UniqDb where
+  users : Int64 => UniqUser := uniq_users
+
+def uniqClashTxn : TxnM UniqDb (Bool × Bool × Bool × Bool × Option UniqUser × Bool × Option UniqUser × List UniqUser × Nat) := do
+  let u := UniqDb.usersRef
+  let i1 ← u.insert { id := 1, email := "a@x", role := "user" }
+  let i2 ← u.insert { id := 2, email := "b@x", role := "user" }
+  let iClash ← u.insert { id := 3, email := "a@x", role := "user" }
+  let upClash ← u.upsert { id := 2, email := "a@x", role := "admin" }
+  let repClash ← u.replaceReturning { id := 2, email := "a@x", role := "admin" }
+  let patClash ← u.patch 2 (uniq_users.col.email.setCol "a@x")
+  let patRetClash ← u.patchReturning 2 (uniq_users.col.email.setCol "a@x")
+  let uwClash ← u.updateWhere (uniq_users.col.role.eq "user") (uniq_users.col.email.setCol "dup@x")
+  let uwCntClash ← u.updateWhereCount (uniq_users.col.role.eq "user") (uniq_users.col.email.setCol "dup@x")
+  return (i1 && i2, iClash, upClash, false, repClash, patClash, patRetClash, uwClash, uwCntClash)
+
+def testAuditRegressions : Bool :=
+  -- 1. Unique secondary index enforcement matches identically between DbM.run and DbM.runViaSql
+  let uInit : UniqDb := { users := {} }
+  let uRaw : Db := UniqDb.toRawDb uInit
+  let m : Moment := { now_ms := 1, seed := 1 }
+  let rPure := uniqClashTxn.run m (fun _ => 0) 0 uInit
+  let rSql := uniqClashTxn.runViaSql m (fun _ => 0) 0 uRaw
+  let uniqParity := match rPure, rSql with
+    | .ok (resP, dbP, _), .ok (resS, rawS, _) =>
+      resP == resS
+        && resP == (true, false, false, false, none, false, none, [], 0)
+        && sameRowSet ((UniqDb.toRawDb dbP).rows "uniq_users") (rawS.rows "uniq_users")
+    | _, _ => false
+  -- 2. Linear-time DP matchLikeChars does not blow up on adversarial repeated-% pattern
+  let adversarialText := String.ofList (List.replicate 80 'a')
+  let adversarialPat := String.join (List.replicate 25 "%a") ++ "%b"
+  let likeLinear := !sqlLike adversarialText adversarialPat
+    && sqlLike "hello_world" "hello\\_world" == false
+    && sqlLike "hello\\world" "hello\\world" == true
+  -- 3. RichScan.valid rejects nullable columns in KeysetBound while accepting non-null columns
+  let ksNullBad : RichScan :=
+    { table := accounts.table, keyset := some { columns := [3], values := [.text "vip"] }, limit := 10 }
+  let ksNonNullOk : RichScan :=
+    { table := accounts.table, keyset := some { columns := [2], values := [.int 50] }, limit := 10 }
+  let keysetValidOk := !ksNullBad.valid && ksNonNullOk.valid
+  -- 4. ColOf.anyOf caps to Scan.in_max (512) so SqlWhere.valid holds
+  let bigIds := (List.range 600).map Int64.ofNat
+  let bigClause := accounts.col.id.anyOf bigIds
+  let anyOfCapOk := bigClause.sql.valid accounts.table
+    && bigClause.eval { id := 0, name := "", balance := 0 }
+    && bigClause.eval { id := 511, name := "", balance := 0 }
+    && !bigClause.eval { id := 512, name := "", balance := 0 }
+  uniqParity && likeLinear && keysetValidOk && anyOfCapOk
 
 def tests : List (String × Bool) :=
   [ ("TableMap: relational ops, predicates, aggregates, keyset, skipLocked, returning", testTableMap),
@@ -465,7 +593,9 @@ def tests : List (String × Bool) :=
     ("DbM.runViaSql parity: SQL-executable ReadOp/WriteOp matches TableMap semantics", testRunViaSqlParity),
     ("SqlOp & Columns: rich SQL predicates, orderBy, keyset, returning, aggregates, nullable index", testRichSqlOp),
     ("CallFlow: retry/backoff/deadline/IdMemo/clampUInt32 and attempts_max/backoffMax_ms bounds", testCallFlow),
-    ("QueryM.rawSql: strictly read-only SQL escape hatch with pure spec and preserves_all", testRawSql),
+    ("RawQuery: standalone read-only SQL escape hatch with mandatory table list and pure spec", testRawSql),
+    ("DbM typed abort E: TxnME/wpResult/mapError/TypedRunnerE roll back cleanly with domain error", testTypedAbort),
+    ("DbM audit regressions: unique secondary index parity, DP LIKE, nullable keyset guard, anyOf 512 cap", testAuditRegressions),
     ("Jobs hardening: LawfulJson payload, headroom, attemptsMax, saturating Int64, poison-pill, isolation, prune",
       testJobsHardening),
     ("Once.Keys: byCreated secondary index and pruneBefore TTL retention", testOncePrune) ]

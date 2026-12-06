@@ -6,6 +6,7 @@ module
 
 public import Lanes.Db.Memory
 public import Lanes.Db.DbM
+public import Lanes.Db.RawSql
 public import Lanes.Lib.Crypto.Random
 public import Lanes.Lib.Log
 public import Lanes.Web.IO.Store
@@ -119,16 +120,17 @@ private def simpleSqlWhere : SqlWhere → Option (List (Nat × Cond))
   | .and a b => do return (← simpleSqlWhere a) ++ (← simpleSqlWhere b)
   | .or .. | .not _ => none
 
-/-- Read footprint `Span` covered by a `SqlOp` (for live `DbM` watching). -/
-def sqlOpSpan : SqlOp → Option Span
-  | .get t k | .getForUpdate t k _ => some (.key t.name k)
+/-- Read footprint `Span`s covered by a `SqlOp` (for live `DbM` watching). -/
+def sqlOpSpans : SqlOp → List Span
+  | .get t k | .getForUpdate t k _ => [.key t.name k]
   | .scan s | .count s =>
     match s.keyset, s.conds.mapM (fun (n, c) => (simpleSqlCond c).map (n, ·)), simpleSqlWhere s.where_ with
-    | none, some cs1, some cs2 => some (.range s.table.name (cs1 ++ cs2))
-    | some _, _, _ | none, none, _ | none, some _, none => some (.wholeTable s.table.name)
-  | .exists_ s | .aggregate s _ _ => some (.wholeTable s.table.name)
+    | none, some cs1, some cs2 => [.range s.table.name (cs1 ++ cs2)]
+    | some _, _, _ | none, none, _ | none, some _, none => [.wholeTable s.table.name]
+  | .exists_ s | .aggregate s _ _ => [.wholeTable s.table.name]
+  | .rawRead tables _ _ => tables.map Span.wholeTable
   | .insert .. | .upsert .. | .update .. | .patch .. | .updateWhere ..
-  | .delete .. | .deleteWhere .. | .rawRead .. => none
+  | .delete .. | .deleteWhere .. => []
 
 /-- Exact `Change`s produced by one `SqlOp` on pre-state `db` (using before/after rows). -/
 def sqlOpChanges (db : Db) (o : SqlOp) (res : SqlResult) : List Change :=
@@ -180,41 +182,53 @@ def sqlOpChanges (db : Db) (o : SqlOp) (res : SqlResult) : List Change :=
 
 /-- Execute a `DbM` purely through `op.sql` + `op.decode` in one pass, capturing exact live
 `Change`s and read `Span`s along with the number of `freshId`s consumed. -/
-def runDbMTracked {eff : Effect} {S α : Type} (trackChanges : Bool) (moment : Moment)
-    (ids : Nat → Int64) :
-    DbM eff S α → Nat → Db → Except String (α × Db × Nat × List Change × List Span)
+def runDbMTracked {eff : Effect} {S E α : Type} (trackChanges : Bool) (fromRaw? : Option (Db → S))
+    (moment : Moment) (ids : Nat → Int64) :
+    DbM eff S E α → Nat → Db → Except (SqlError E) (α × Db × Nat × List Change × List Span)
   | .pure a, i, db => .ok (a, db, i, [], [])
-  | .abort why, _, _ => .error why
-  | .moment k, i, db => runDbMTracked trackChanges moment ids (k moment) i db
-  | .freshIdK _ k, i, db => runDbMTracked trackChanges moment ids (k (ids i)) (i + 1) db
+  | .abort e, _, _ => .error (.aborted e)
+  | .moment k, i, db => runDbMTracked trackChanges fromRaw? moment ids (k moment) i db
+  | .freshIdK _ k, i, db => runDbMTracked trackChanges fromRaw? moment ids (k (ids i)) (i + 1) db
   | .read op k, i, db =>
-    match op.sql.exec db with
-    | .error e => .error e
-    | .ok (res, _) =>
-      match op.decode res with
-      | .error e => .error e
-      | .ok v =>
-        let sp := (sqlOpSpan op.sql).toList
-        (runDbMTracked trackChanges moment ids (k v) i db).map fun (a, db', i', cs, sps) =>
+    match op.sql with
+    | .rawRead tables _ _ =>
+      match fromRaw? with
+      | some decodeDb =>
+        let v := op.eval (decodeDb db)
+        let sp := tables.map Span.wholeTable
+        (runDbMTracked trackChanges fromRaw? moment ids (k v) i db).map fun (a, db', i', cs, sps) =>
           (a, db', i', cs, sp ++ sps)
+      | none => .error (.sql "rawRead on Memory requires a FromRawDb instance")
+    | .get .. | .getForUpdate .. | .scan _ | .count _ | .exists_ _ | .aggregate ..
+    | .insert .. | .upsert .. | .update .. | .patch .. | .updateWhere ..
+    | .delete .. | .deleteWhere .. =>
+      match op.sql.exec db with
+      | .error e => .error (.sql e)
+      | .ok (res, _) =>
+        match op.decode res with
+        | .error e => .error (.sql e)
+        | .ok v =>
+          let sp := sqlOpSpans op.sql
+          (runDbMTracked trackChanges fromRaw? moment ids (k v) i db).map fun (a, db', i', cs, sps) =>
+            (a, db', i', cs, sp ++ sps)
   | .write _ op k, i, db =>
     match op.sql.exec db with
-    | .error e => .error e
+    | .error e => .error (.sql e)
     | .ok (res, db') =>
       match op.decode res with
-      | .error e => .error e
+      | .error e => .error (.sql e)
       | .ok v =>
         let cs0 := if trackChanges then sqlOpChanges db op.sql res else []
-        (runDbMTracked trackChanges moment ids (k v) i db').map fun (a, db'', i', cs, sps) =>
+        (runDbMTracked trackChanges fromRaw? moment ids (k v) i db').map fun (a, db'', i', cs, sps) =>
           (a, db'', i', cs0 ++ cs, sps)
-  | .bothK l r k, i, db =>
-    match runDbMTracked trackChanges moment ids l i db with
+  | .bothK _ l r k, i, db =>
+    match runDbMTracked trackChanges fromRaw? moment ids l i db with
     | .error e => .error e
     | .ok (a, db₁, i₁, cs₁, sp₁) =>
-      match runDbMTracked trackChanges moment ids r i₁ db₁ with
+      match runDbMTracked trackChanges fromRaw? moment ids r i₁ db₁ with
       | .error e => .error e
       | .ok (b, db₂, i₂, cs₂, sp₂) =>
-        (runDbMTracked trackChanges moment ids (k (a, b)) i₂ db₂).map fun (c, db₃, i₃, cs₃, sp₃) =>
+        (runDbMTracked trackChanges fromRaw? moment ids (k (a, b)) i₂ db₂).map fun (c, db₃, i₃, cs₃, sp₃) =>
           (c, db₃, i₃, cs₁ ++ cs₂ ++ cs₃, sp₁ ++ sp₂ ++ sp₃)
 
 namespace Database
@@ -279,83 +293,138 @@ def call (db : Database) {Q A : Type} (p : Program Q A) (fits : p.handler.ids �
   db.notifyIf announced
   return result
 
-/-- Execute a read-only `QueryM` directly via `op.sql` + `op.decode` on the in-memory store. -/
-def runQuery (db : Database) {S α : Type} (q : QueryM S α) (kind : String := "query")
-    (counts : Option Counts := db.counts) : BaseIO (Result α) := do
+private def outcomeLiveChecked {E α : Type} (liveTables : List String)
+    (r : Outcome E (α × Version × List Span)) : Outcome E (α × Version × List Span) :=
+  match r with
+  | .ok (a, v, spans) =>
+    if spans.all fun sp => liveTables.contains sp.table then .ok (a, v, spans)
+    else .failed "a live query read a table that the program does not name live"
+  | .aborted e => .aborted e
+  | .failed why => .failed why
+  | .unknown why => .unknown why
+
+/-- Execute a read-only `QueryME` directly via `op.sql` + `op.decode` on the in-memory store. -/
+def runQuery (db : Database) {S E α : Type} [FromRawDb S] (q : QueryME S E α)
+    (kind : String := "query") (counts : Option Counts := db.counts) : BaseIO (Outcome E α) := do
   if let some c := counts then c.count kind Tally.called
   let (result, attempted) ← match ← db.moment.toBaseIO with
     | .ok moment => do
       let st ← db.held.get
-      let r := match runDbMTracked false moment (fun _ => 0) q 0 st.held.state.db with
-        | .ok (a, _, _, _, _) => .committed a
-        | .error why => .failed (.aborted why)
+      let r : Outcome E α := match runDbMTracked false FromRawDb.fromRaw? moment (fun _ => 0) q 0 st.held.state.db with
+        | .ok (a, _, _, _, _) => .ok a
+        | .error (.aborted e) => .aborted e
+        | .error (.sql why) => .failed why
       pure (r, true)
-    | .error _ => pure (.failed .unavailable, false)
+    | .error _ => pure (.failed (Outcome.failureMessage .unavailable), false)
   if let some c := counts then
-    if attempted then c.count kind (Tally.attempted (attemptOf result))
-    c.count kind (Tally.ended result)
+    let tr := result.toTallyResult
+    if attempted then c.count kind (Tally.attempted (attemptOf tr))
+    c.count kind (Tally.ended tr)
   return result
 
-/-- Execute a write `TxnM` atomically in one `modifyGet` via `op.sql` + `op.decode`, with lazy
+/-- Execute a write `TxnME` atomically in one `modifyGet` via `op.sql` + `op.decode`, with lazy
 `freshId` allocation and live announcement capture. -/
-def runTxn (db : Database) {S α : Type} (t : TxnM S α) (kind : String := "txn")
-    (liveTables : List String := []) (counts : Option Counts := db.counts) : BaseIO (Result α) := do
+def runTxn (db : Database) {S E α : Type} [FromRawDb S] (t : TxnME S E α) (kind : String := "txn")
+    (liveTables : List String := []) (counts : Option Counts := db.counts) : BaseIO (Outcome E α) := do
   if let some c := counts then c.count kind Tally.called
   let trackChanges := !liveTables.isEmpty || !(← db.listeners.get).isEmpty
   let (result, attempted, announced) ← match ← db.moment.toBaseIO with
     | .ok moment => db.held.modifyGet fun ⟨held, commits, heard, heardHead⟩ =>
         let s := held.state
         let idAt (idx : Nat) : Int64 := Int64.ofNat (first (s.next + idx / block) + idx % block)
-        match runDbMTracked trackChanges moment idAt t 0 s.db with
-        | .error why =>
-          ((.failed (.aborted why), true, false), ⟨held, commits, heard, heardHead⟩)
+        match runDbMTracked trackChanges FromRawDb.fromRaw? moment idAt t 0 s.db with
+        | .error (.aborted e) =>
+          ((.aborted e, true, false), ⟨held, commits, heard, heardHead⟩)
+        | .error (.sql why) =>
+          ((.failed why, true, false), ⟨held, commits, heard, heardHead⟩)
         | .ok (a, db', idsUsed, cs, _) =>
           let blocksUsed := if idsUsed == 0 then 0 else (idsUsed + block - 1) / block
           if s.next + blocksUsed ≤ next_max then
             let held' : Held := { held with state := { db := db', next := s.next + blocksUsed } }
             let filteredCs := if liveTables.isEmpty then cs else cs.filter fun ch => liveTables.contains ch.table
             if filteredCs.isEmpty then
-              ((.committed a, true, false), ⟨held', commits, heard, heardHead⟩)
+              ((.ok a, true, false), ⟨held', commits, heard, heardHead⟩)
             else
               let k := commits + 1
               let (heard, heardHead) := pushHeard heard heardHead db.heard_max (k, filteredCs)
-              ((.committed a, true, true), ⟨held', k, heard, heardHead⟩)
+              ((.ok a, true, true), ⟨held', k, heard, heardHead⟩)
           else
-            ((.failed .unavailable, true, false), ⟨held, commits, heard, heardHead⟩)
-    | .error _ => pure (.failed .unavailable, false, false)
+            ((.failed (Outcome.failureMessage .unavailable), true, false), ⟨held, commits, heard, heardHead⟩)
+    | .error _ => pure (.failed (Outcome.failureMessage .unavailable), false, false)
   if let some c := counts then
-    if attempted then c.count kind (Tally.attempted (attemptOf result))
-    c.count kind (Tally.ended result)
+    let tr := result.toTallyResult
+    if attempted then c.count kind (Tally.attempted (attemptOf tr))
+    c.count kind (Tally.ended tr)
   db.notifyIf announced
   return result
 
-/-- Watch a live `QueryM`, answering with the commit version it read at and its footprint spans;
+/-- Watch a live `QueryME`, answering with the commit version it read at and its footprint spans;
 fails if the query reads any table not listed in `liveTables`. -/
-def watchQuery (db : Database) {S α : Type} (q : QueryM S α) (liveTables : List String)
-    (kind : String := "watch") : BaseIO (Result (α × Version × List Span)) := do
+def watchQuery (db : Database) {S E α : Type} [FromRawDb S] (q : QueryME S E α)
+    (liveTables : List String) (kind : String := "watch") :
+    BaseIO (Outcome E (α × Version × List Span)) := do
   if let some c := db.counts then c.count kind Tally.called
   let (result, attempted) ← match ← db.moment.toBaseIO with
     | .ok moment => do
       let st ← db.held.get
-      let r := match runDbMTracked false moment (fun _ => 0) q 0 st.held.state.db with
-        | .error why => .failed (.aborted why)
-        | .ok (a, _, _, _, spans) => liveChecked liveTables (.committed (a, Version.ofCount st.commits, spans))
+      let r : Outcome E (α × Version × List Span) :=
+        match runDbMTracked false FromRawDb.fromRaw? moment (fun _ => 0) q 0 st.held.state.db with
+        | .error (.aborted e) => .aborted e
+        | .error (.sql why) => .failed why
+        | .ok (a, _, _, _, spans) =>
+          outcomeLiveChecked liveTables (.ok (a, Version.ofCount st.commits, spans))
       pure (r, true)
-    | .error _ => pure (.failed .unavailable, false)
+    | .error _ => pure (.failed (Outcome.failureMessage .unavailable), false)
   if let some c := db.counts then
-    if attempted then c.count kind (Tally.attempted (attemptOf result))
-    c.count kind (Tally.ended result)
+    let tr := result.toTallyResult
+    if attempted then c.count kind (Tally.attempted (attemptOf tr))
+    c.count kind (Tally.ended tr)
   return result
 
-/-- Build a typed `DbM` `TypedStore` backed by `db`. Call `db.declareSchema schema` at startup
+/-- Execute a standalone read-only `RawQuery` on the in-memory store by evaluating `q.spec` on the
+decoded typed state (`FromRawDb S`, derived automatically by `lanes_data schema`). -/
+def runRawQuery (db : Database) {S E α : Type} [FromRawDb S] (q : RawQuery S E α)
+    (kind : String := "rawQuery") (counts : Option Counts := db.counts) : BaseIO (Outcome E α) := do
+  if let some c := counts then c.count kind Tally.called
+  let st ← db.held.get
+  let result : Outcome E α := match FromRawDb.fromRaw? (Db := S) with
+    | some decodeDb =>
+      match q.spec (decodeDb st.held.state.db) with
+      | .ok a => .ok a
+      | .error e => .aborted e
+    | none => .failed "runRawQuery on Memory requires a FromRawDb instance (generated by lanes_data schema)"
+  if let some c := counts then
+    let tr := result.toTallyResult
+    c.count kind (Tally.attempted (attemptOf tr))
+    c.count kind (Tally.ended tr)
+  return result
+
+/-- Watch a standalone read-only `RawQuery` on the in-memory store, checking its declared `tables`
+footprint against `liveTables`. -/
+def watchRawQuery (db : Database) {S E α : Type} [FromRawDb S] (q : RawQuery S E α)
+    (liveTables : List String) (kind : String := "watchRaw") :
+    BaseIO (Outcome E (α × Version × List Span)) := do
+  let st ← db.held.get
+  let spans := q.tables.map Span.wholeTable
+  let res ← db.runRawQuery q kind
+  return outcomeLiveChecked liveTables (res.map fun a => (a, Version.ofCount st.commits, spans))
+
+/-- Build a typed `DbM` `TypedStoreE` backed by `db`. Call `db.declareSchema schema` at startup
 to verify and create tables before serving. -/
-def typedStore (db : Database) {S : Type} {Cmd : Type → Type}
-    (handler : CmdHandler S Cmd) (liveTables : List String := [])
+def typedStoreE (db : Database) {S E : Type} [FromRawDb S] {Cmd : Type → Type}
+    (handler : CmdHandlerE S E Cmd) (liveTables : List String := [])
     (cmdKind : ∀ {R : Type}, Cmd R → String := fun _ => "cmd") :
-    TypedStore S Cmd where
+    TypedStoreE S E Cmd where
   lifetime := .process
   query q := db.runQuery q
   exec cmd := db.runTxn (handler.run cmd) (cmdKind cmd) liveTables
+
+/-- Build a typed `DbM` `TypedStore` backed by `db`. -/
+def typedStore (db : Database) {S : Type} [FromRawDb S] {Cmd : Type → Type}
+    (handler : CmdHandler S Cmd) (liveTables : List String := [])
+    (cmdKind : ∀ {R : Type}, Cmd R → String := fun _ => "cmd") :
+    TypedStore S Cmd :=
+  db.typedStoreE handler liveTables cmdKind
 
 /-- A live query's answer, with the version it read at and its spans; it fails for a query the
 program does not name live, or one that reads a table it does not name live. -/

@@ -65,12 +65,11 @@ structure Index where
   unique : Bool := false
   deriving DecidableEq, Repr, Hashable
 
-/-- Action taken on child rows when a referenced parent row is deleted. -/
+/-- Action taken on child rows when a referenced parent row is deleted.
+v0.1 restricts foreign keys to `RESTRICT` so deleting from a parent table never silently mutates
+child tables and invalidates `lanes_data schema`'s disjoint-table frame lemmas. -/
 inductive OnDelete where
   | restrict
-  | cascade
-  | setNull
-  | noAction
   deriving DecidableEq, Repr, Hashable
 
 /-- A foreign key constraint referencing another table's columns. -/
@@ -228,8 +227,7 @@ def foreignKeyValid (fk : ForeignKey) : Bool :=
   !fk.columns.isEmpty && fk.columns.length == fk.refColumns.length
     && fk.columns.eraseDups.length == fk.columns.length
     && fk.refColumns.eraseDups.length == fk.refColumns.length
-    && fk.columns.all (fun n => n < t.columns.length
-        && (fk.onDelete != .setNull || t.columns[n]?.any (·.nullable)))
+    && fk.columns.all (fun n => n < t.columns.length)
     && identifier fk.refTable && fk.refColumns.all identifier
     && fk.name.all identifier
 

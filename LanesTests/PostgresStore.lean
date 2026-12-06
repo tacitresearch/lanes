@@ -280,25 +280,43 @@ lanes_data structure Widget where
   table widgets key id
     index byTag on tag, id
 
+lanes_data structure WidgetCode where
+  id : Int64
+  code : String
+  grp : String
+  deriving DecidableEq, Repr
+  table widget_codes key id
+    unique index byCode on code
+
 lanes_data schema WidgetDb where
   widgets : Int64 => Widget := widgets
+  codes : Int64 => WidgetCode := widget_codes
+
+inductive WidgetErr where
+  | rejected (code : Nat)
+  deriving DecidableEq, Repr
 
 def widgetSeq : Sql.Sequence := { name := "lanes_widget_ids", block := 4 }
 
 /-- Live v0.1 `DbM` / `TypedStore` suite against real PostgreSQL 16:
-`DbM.both` 1-RTT pipelining, `RETURNING`, `= ANY`, tuple keyset scan, `FOR UPDATE SKIP LOCKED`,
-aggregates, lazy `freshId`, strictly read-only `QueryM.rawSql`, `bytea_output=hex`, and `Budget`. -/
+`DbM.both` 1-RTT pipelining, `NULLS FIRST/LAST`, unique secondary-index guards on all writes
+including `updateWhere`, duplicate-col `SetClause`, `LIKE`/`ILIKE` `ESCAPE ''`, typed abort `E`,
+`RETURNING`, `= ANY`, tuple keyset scan, `FOR UPDATE SKIP LOCKED`, aggregates, non-deadlocking
+`freshId` refill with `Pool.Config.max = 1`, standalone read-only `RawQuery`, `bytea_output=hex`,
+`pg_constraint` FK verification, and `Budget`. -/
 def dbmLive (cfg : Client.Config) : Async (List (String × Bool)) := do
   let pool ← Pool.new cfg { max := 2, waiting_max := 8 }
   let setupOk ← pool.withSession 10000 fun s => do
-    discard <| s.exec (.statement { sql := "DROP TABLE IF EXISTS widgets; DROP SEQUENCE IF EXISTS lanes_widget_ids" })
-    let errs ← Typed.create s [widgets.table] [widgetSeq]
+    discard <| s.exec (.statement {
+      sql := "DROP TABLE IF EXISTS widget_codes; DROP TABLE IF EXISTS widgets; DROP SEQUENCE IF EXISTS lanes_widget_ids" })
+    let errs ← Typed.create s [widgets.table, widget_codes.table] [widgetSeq]
     return errs.isEmpty
   unless setupOk matches .ok true do
     pool.close
     return [("postgres dbm: schema created", false)]
   let src ← Typed.Source.new widgetSeq
   let w := WidgetDb.widgetsRef
+  let wc := WidgetDb.codesRef
   let counts ← Lanes.Db.Counts.new
   -- 1. freshId + insert + bytea_output=hex round-trip + = ANY with quotes/braces/empty.
   let seedTxn : TxnM WidgetDb (Int64 × Int64 × Int64) := do
@@ -307,95 +325,203 @@ def dbmLive (cfg : Client.Config) : Async (List (String × Bool)) := do
     let id3 ← DbM.freshId
     let _ ← w.insert { id := id1, tag := "a\"b,c{d}", score := 10, raw := ⟨#[0, 1, 255, 0xde, 0xad]⟩, note := some "n1" }
     let _ ← w.insert { id := id2, tag := "vip", score := 30, raw := ⟨#[0x41, 0x42]⟩, note := none }
-    let _ ← w.insert { id := id3, tag := "vip", score := 50, raw := .empty, note := some "n3" }
+    let _ ← w.insert { id := id3, tag := "vip\\", score := 50, raw := .empty, note := some "n3" }
     return (id1, id2, id3)
   let seeded ← Typed.runDbM pool (some src) (some counts) "seed" {} 10000 seedTxn
-  let .committed (id1, id2, id3) := seeded
+  let .ok (id1, id2, id3) := seeded
     | do pool.close; return [("postgres dbm: freshId + insert + bytea committed", false)]
   let idsDistinct := id1 != id2 && id2 != id3 && id1 != id3 && 0 < id1 && 0 < id2 && 0 < id3
   let minId := min id1 (min id2 id3)
   let afterMin := ([id1, id2, id3].filter (· != minId)).mergeSort (· ≤ ·)
   let top2Ids := ([id1, id2, id3].mergeSort (· ≤ ·)).take 2
-  -- 2. DbM.both 1-RTT extended-query pipelining + = ANY + keyset + aggregates.
+  -- 2. DbM.both 1-RTT extended-query pipelining (check frontier batches 2 ops) + NULLS FIRST/LAST + LIKE trailing \.
+  let pairQ : QueryM WidgetDb (Option Widget × Option Widget) :=
+    DbM.both (w.get id1) (w.get id2)
+  let frontierBatched :=
+    match Lanes.Postgres.DbFrontier.collect { now_ms := 0, seed := 0 } pairQ with
+    | .batch ops _ => ops.length == 2
+    | _ => false
   let readQ : QueryM WidgetDb
-      (Option Widget × List Widget × List Widget × Nat × Bool × Int64 × Option Int64 × Option Int64 × Option (Int64 × Nat) × List Widget) := do
+      (Option Widget × List Widget × List Widget × Nat × Bool × Int64 × Option Int64 × Option Int64
+        × Option (Int64 × Nat) × List Widget × List Widget × List Widget × List Widget × List Widget) := do
     let (g1, many) ← DbM.both (w.get id1) (w.getMany [id1, id3])
-    let (emptyMany, cnt) ← DbM.both (w.getMany []) (w.countWhere (widgets.col.tag.eq "vip"))
+    let (emptyMany, cnt) ← DbM.both (w.getMany []) (w.countWhere (widgets.col.tag.like "vip%"))
     let (ex, tot) ← DbM.both (w.existsWhere (widgets.col.score.ge 50))
-      (w.sumWhere (widgets.col.tag.eq "vip") widgets.col.score)
+      (w.sumWhere (widgets.col.tag.like "vip%") widgets.col.score)
     let (mn, mx) ← DbM.both (w.minWhere WhereClause.true_ widgets.col.score)
       (w.maxWhere WhereClause.true_ widgets.col.score)
-    let (av, pg) ← DbM.both (w.avgWhere (widgets.col.tag.eq "vip") widgets.col.score)
+    let (av, pg) ← DbM.both (w.avgWhere (widgets.col.tag.like "vip%") widgets.col.score)
       (w.scanKeyset WhereClause.true_ widgets.col.id.asc (some (KeysetCursor.of1 widgets.col.id minId)) 2)
-    return (g1, many, emptyMany, cnt, ex, tot, mn, mx, av, pg)
+    let (nullAsc, nullDesc) ← DbM.both
+      (w.scanWhere WhereClause.true_ widgets.col.note.asc 10)
+      (w.scanWhere WhereClause.true_ widgets.col.note.desc 10)
+    let (likeSlash, ilikeSlash) ← DbM.both
+      (w.scanWhere (widgets.col.tag.like "vip\\") widgets.col.id.asc 10)
+      (w.scanWhere (widgets.col.tag.ilike "VIP\\") widgets.col.id.asc 10)
+    return (g1, many, emptyMany, cnt, ex, tot, mn, mx, av, pg, nullAsc, nullDesc, likeSlash, ilikeSlash)
   let readRes ← Typed.runDbM pool (some src) (some counts) "read" {} 10000 readQ
   let readOk := match readRes with
-    | .committed (g1, many, emptyMany, cnt, ex, tot, mn, mx, av, pg) =>
-      idsDistinct
+    | .ok (g1, many, emptyMany, cnt, ex, tot, mn, mx, av, pg, nullAsc, nullDesc, likeSlash, ilikeSlash) =>
+      frontierBatched && idsDistinct
         && g1 == some { id := id1, tag := "a\"b,c{d}", score := 10, raw := ⟨#[0, 1, 255, 0xde, 0xad]⟩, note := some "n1" }
         && many.length == 2 && emptyMany.isEmpty
         && cnt == 2 && ex == true && tot == 80
         && mn == some 10 && mx == some 50 && av == some (80, 2)
         && pg.map (·.id) == afterMin
+        && nullAsc.map (·.id) == [id2, id1, id3]
+        && nullDesc.map (·.id) == [id3, id1, id2]
+        && likeSlash.map (·.id) == [id3]
+        && ilikeSlash.map (·.id) == [id3]
     | _ => false
-  -- 3. = ANY on text with quotes/commas/braces + RETURNING (replace, patch, updateWhere, delete) + FOR UPDATE SKIP LOCKED.
+  -- 3. = ANY on text + duplicate-col SetClause + RETURNING + write-then-liftQuery(both) + FOR UPDATE SKIP LOCKED.
   let writeTxn : TxnM WidgetDb
-      (List Widget × Option Widget × Option Widget × List Widget × List Widget × Option Widget × Nat) := do
+      (List Widget × Option Widget × Option Widget × Option Widget × List Widget × List Widget × Option Widget × Nat) := do
     let anyText ← w.scanWhere (widgets.col.tag.anyOf ["a\"b,c{d}", "missing"]) widgets.col.id.asc 10
     let rep ← w.replaceReturning { id := id1, tag := "a\"b,c{d}", score := 15, raw := ⟨#[0, 255]⟩, note := some "rep" }
-    let pat ← w.patchReturning id2 (widgets.col.score.setCol 35 ++ widgets.col.note.setCol (some "patched"))
-    let upd ← w.updateWhere (widgets.col.tag.eq "vip") (widgets.col.tag.setCol "gold")
+    -- Duplicate-column SetClause (score set twice, last write wins: 35)
+    let pat ← w.patchReturning id2
+      (widgets.col.score.setCol 1 ++ widgets.col.score.setCol 35 ++ widgets.col.note.setCol (some "patched"))
+    -- Read after write via liftQuery (both ...) must observe the updated row!
+    let (seenAfterWrite, _) ← DbM.liftQuery (DbM.both (w.get id2) DbM.nowMs)
+    let upd ← w.updateWhere (widgets.col.tag.like "vip%")
+      (widgets.col.tag.setCol "temp" ++ widgets.col.tag.setCol "gold")
     let locked ← w.forUpdateSkipLocked (widgets.col.score.ge 15) widgets.col.id.asc 2
     let del ← w.deleteReturning id3
     let delCnt ← w.deleteWhereCount (widgets.col.score.le 15)
-    return (anyText, rep, pat, upd, locked, del, delCnt)
+    return (anyText, rep, pat, seenAfterWrite, upd, locked, del, delCnt)
   let writeRes ← Typed.runDbM pool (some src) (some counts) "write" {} 10000 writeTxn
   let writeOk := match writeRes with
-    | .committed (anyText, rep, pat, upd, locked, del, delCnt) =>
+    | .ok (anyText, rep, pat, seenAfterWrite, upd, locked, del, delCnt) =>
       anyText.map (·.id) == [id1]
         && rep.map (·.score) == some 15
+        && pat.map (·.score) == some 35
         && pat.map (·.note) == some (some "patched")
+        && seenAfterWrite == pat
         && upd.length == 2 && upd.all (·.tag == "gold")
         && locked.map (·.id) == top2Ids
         && del.map (·.id) == some id3
         && delCnt == 1
     | _ => false
-  -- 4. QueryM.rawSql: complex read query works AND a write inside QueryM.rawSql is refused by READ ONLY (25006).
-  let rawOkQ : QueryM WidgetDb (String × String) :=
-    QueryM.rawSql
-      "SELECT tag, SUM(score)::text FROM widgets WHERE score >= $1 GROUP BY tag ORDER BY tag"
-      [.int 1]
-      (fun rows =>
+  -- 4. Unique secondary index conflict on insert, upsert, replace, patch, updateWhere (1 attempt, zero 23505 retries!)
+  let uniqTxn : TxnM WidgetDb (Bool × Bool × Bool × Bool × Bool × List WidgetCode × Nat) := do
+    let ok1 ← wc.insert { id := 1, code := "C1", grp := "g" }
+    let ok2 ← wc.insert { id := 2, code := "C2", grp := "g" }
+    let insClash ← wc.insert { id := 3, code := "C1", grp := "g" }
+    let upClash ← wc.upsert { id := 2, code := "C1", grp := "g" }
+    let repClash ← wc.replace { id := 2, code := "C1", grp := "g" }
+    let patClash ← wc.patch 2 (widget_codes.col.code.setCol "C1")
+    let uwClash ← wc.updateWhere (widget_codes.col.grp.eq "g") (widget_codes.col.code.setCol "DUP")
+    let uwCntClash ← wc.updateWhereCount (widget_codes.col.grp.eq "g") (widget_codes.col.code.setCol "DUP")
+    return (ok1 && ok2, insClash, upClash, repClash, patClash, uwClash, uwCntClash)
+  let uniqRes ← Typed.runDbM pool (some src) (some counts) "uniq" {} 10000 uniqTxn
+  let uniqTally := (← counts.read).get "uniq"
+  let uniqOk := (match uniqRes with
+      | .ok (true, false, false, false, false, [], 0) => true
+      | _ => false)
+    && uniqTally.attempts == 1 && uniqTally.conflicts == 0
+  -- 5. Typed abort E rolls back earlier write cleanly on PostgreSQL 16
+  let abortTxn : TxnME WidgetDb WidgetErr Unit := do
+    discard <| w.patch id2 (widgets.col.score.setCol 99999)
+    DbM.abort (.rejected 42)
+  let abortRes ← Typed.runDbM pool (some src) (some counts) "abortE" {} 10000 abortTxn
+  let afterAbort ← Typed.runDbM pool (some src) none "afterAbort" {} 10000
+    (w.get id2 : QueryM WidgetDb (Option Widget))
+  let abortOk := abortRes == .aborted (.rejected 42)
+    && (match afterAbort with | .ok (some row) => row.score == 35 | _ => false)
+  -- 6. Standalone RawQuery: read works AND write inside RawQuery is refused by READ ONLY (25006).
+  let rawOkQ : RawQuery WidgetDb String (String × String) :=
+    { tables := [widgets.table.name]
+      sql := "SELECT tag, SUM(score)::text FROM widgets WHERE score >= $1 GROUP BY tag ORDER BY tag"
+      params := [.int 1]
+      decode := fun rows =>
         match rows with
         | [[.text tag, .text sumStr]] => .ok (tag, sumStr)
-        | _ => .error s!"unexpected rawSql rows: {repr rows}")
-      (fun _ => ("gold", "35"))
-  let rawRes ← Typed.runDbM pool (some src) (some counts) "raw" {} 10000 rawOkQ
-  let rawWriteQ : QueryM WidgetDb Nat :=
-    QueryM.rawSql "DELETE FROM widgets" [] (fun _ => .ok 0) (fun _ => 0)
-  let rawWriteRes ← Typed.runDbM pool (some src) (some counts) "rawWrite" {} 10000 rawWriteQ
-  let rawOk := rawRes == .committed ("gold", "35") && rawWriteRes == .failed (.error "25006")
-  -- 5. Strict process-wide Budget (`Pool.Config.max = 2`) under 4 concurrent queries.
+        | _ => .error s!"unexpected rawSql rows: {repr rows}"
+      spec := fun _ => .ok ("gold", "35") }
+  let rawRes ← Typed.runRawQuery pool (some counts) "raw" {} 10000 rawOkQ
+  let rawWriteQ : RawQuery WidgetDb String Nat :=
+    { tables := [widgets.table.name]
+      sql := "DELETE FROM widgets"
+      params := []
+      decode := fun _ => .ok 0
+      spec := fun _ => .ok 0 }
+  let rawWriteRes ← Typed.runRawQuery pool (some counts) "rawWrite" {} 10000 rawWriteQ
+  let rawOk := rawRes == .ok ("gold", "35")
+    && (match rawWriteRes with | .failed why => why.contains "25006" | _ => false)
+  -- 7. freshId refill with Pool.Config.max = 1 and block = 2 does NOT deadlock + source = none fails closed!
+  let pool1 ← Pool.new cfg { max := 1, waiting_max := 4 }
+  let seqSmall : Sql.Sequence := { name := "lanes_widget_small_ids", block := 2 }
+  discard <| pool1.withSession 10000 fun s => do
+    discard <| s.exec (.statement { sql := "DROP SEQUENCE IF EXISTS lanes_widget_small_ids" })
+    discard <| s.exec (.statement seqSmall.create)
+    return ()
+  let srcSmall ← Typed.Source.new seqSmall
+  let fiveIdsTxn : TxnM WidgetDb (List Int64) := do
+    let a ← DbM.freshId
+    discard <| w.insert { id := a, tag := "s1", score := 1, raw := .empty }
+    let b ← DbM.freshId
+    let c ← DbM.freshId
+    let d ← DbM.freshId
+    let e ← DbM.freshId
+    discard <| w.insert { id := e, tag := "s5", score := 5, raw := .empty }
+    return [a, b, c, d, e]
+  let fiveRes ← Typed.runDbM pool1 (some srcSmall) none "refill1" {} 10000 fiveIdsTxn
+  let noSrcRes ← Typed.runDbM pool1 none none "noSrc" {} 10000 (DbM.freshId : TxnM WidgetDb Int64)
+  pool1.close
+  let freshRefillOk :=
+    (match fiveRes with | .ok xs => xs.length == 5 && xs.eraseDups.length == 5 && xs.all (0 < ·) | _ => false)
+    && (match noSrcRes with | .failed why => why.contains "sequence Source" | _ => false)
+  -- 8. Live PostgreSQL 16 pg_constraint FK verification in Typed.checkTables
+  let fkParent : Table := { name := "pg_fk_p", key := 1, columns := [{ name := "id", ty := .int }] }
+  let fkChild : Table :=
+    { name := "pg_fk_c", key := 1,
+      columns := [{ name := "id", ty := .int }, { name := "pid", ty := .int }],
+      foreignKeys := [{ columns := [1], refTable := "pg_fk_p", refColumns := ["id"], onDelete := .restrict }] }
+  let fkOk ← pool.withSession 10000 fun s => do
+    discard <| s.exec (.statement { sql := "DROP TABLE IF EXISTS pg_fk_c; DROP TABLE IF EXISTS pg_fk_p" })
+    for sql in Ddl.postgresTableStmts fkParent ++ Ddl.postgresTableStmts fkChild do
+      discard <| s.exec (.statement { sql })
+    let goodDiff ← Typed.checkTables s [fkParent, fkChild]
+    -- Replace RESTRICT FK with ON DELETE CASCADE and verify checkTables rejects it
+    discard <| s.exec (.statement { sql := "DROP TABLE pg_fk_c" })
+    discard <| s.exec (.statement {
+      sql := "CREATE TABLE \"pg_fk_c\" (\"id\" bigint NOT NULL, \"pid\" bigint NOT NULL, PRIMARY KEY (\"id\"), FOREIGN KEY (\"pid\") REFERENCES \"pg_fk_p\" (\"id\") ON DELETE CASCADE)" })
+    let cascDiff ← Typed.checkTables s [fkParent, fkChild]
+    discard <| s.exec (.statement { sql := "DROP TABLE IF EXISTS pg_fk_c; DROP TABLE IF EXISTS pg_fk_p" })
+    return goodDiff.isEmpty && cascDiff.any (·.contains "mutating foreign key")
+  -- 9. Strict process-wide Budget (`Pool.Config.max = 2`) under 4 concurrent queries.
   let maxSeen ← IO.mkRef 0
-  let slowQ : QueryM WidgetDb Int64 :=
-    QueryM.rawSql "SELECT (pg_sleep(0.05) IS NOT NULL)::int" [] (fun _ => .ok 1) (fun _ => 1)
+  let slowQ : RawQuery WidgetDb String Int64 :=
+    { tables := []
+      sql := "SELECT (pg_sleep(0.05) IS NOT NULL)::int"
+      params := []
+      decode := fun _ => .ok 1
+      spec := fun _ => .ok 1 }
   let tasks ← (List.range 4).mapM fun _ => (do
-    let r ← Typed.runDbM pool none none "conc" {} 10000 slowQ
+    let r ← Typed.runRawQuery pool none "conc" {} 10000 slowQ
     let cur ← pool.openConnections
     maxSeen.modify (max · cur)
     return r).asTask
   let concRes ← tasks.mapM fun t => Std.Async.await t
   let openedEnd ← pool.openConnections
   let peak := max (← maxSeen.get) openedEnd
-  let budgetOk := concRes.all (· == .committed 1) && peak ≤ 2
+  let budgetOk := concRes.all (· == .ok 1) && peak ≤ 2
   pool.close
   return [
-    ("postgres dbm: 1-RTT both pipelining, = ANY, keyset, aggregates, freshId, and bytea_output=hex",
+    ("postgres dbm: 1-RTT both pipelining, NULLS FIRST/LAST, LIKE ESCAPE '', = ANY, keyset, aggregates, freshId, bytea_output=hex",
       readOk),
-    ("postgres dbm: RETURNING (replace/patch/updateWhere/delete), = ANY text escaping, FOR UPDATE SKIP LOCKED",
+    ("postgres dbm: RETURNING, duplicate-col SetClause dedup, write-then-liftQuery(both), FOR UPDATE SKIP LOCKED",
       writeOk),
-    ("postgres dbm: QueryM.rawSql runs parameterized SQL read-only and PostgreSQL refuses writes (25006)",
+    ("postgres dbm: unique secondary index conflicts on insert/upsert/replace/patch/updateWhere return cleanly in 1 attempt",
+      uniqOk),
+    ("postgres dbm: typed abort E rolls back earlier writes and returns Outcome.aborted",
+      abortOk),
+    ("postgres dbm: standalone RawQuery runs parameterized SQL read-only and PostgreSQL refuses writes (25006)",
       rawOk),
+    ("postgres dbm: freshId refills across block boundaries with Pool.Config.max=1 without deadlock and fails closed when source=none",
+      freshRefillOk),
+    ("postgres dbm: Typed.checkTables verifies pg_constraint FKs and rejects ON DELETE CASCADE",
+      fkOk matches .ok true),
     ("postgres dbm: unified Pool Budget strictly caps concurrent connections at Pool.Config.max",
       budgetOk) ]
 

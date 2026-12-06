@@ -306,7 +306,7 @@ def replyTests : List (String × Bool) :=
              { columns := ["b"], rows := [[some "2"]], tag := "SELECT 1" }])]
         && c.status == .inTx),
     ("postgres: SqlOp.rawRead compiles parameterized statement and decodes rows",
-      let op := Db.SqlOp.rawRead "SELECT id, name FROM t WHERE id > $1" [.int 5]
+      let op := Db.SqlOp.rawRead ["t"] "SELECT id, name FROM t WHERE id > $1" [.int 5]
       let st := Sql.sqlOpStatement op
       let decoded := Sql.replySqlOp (A := Unit) op (.rows { columns := ["id", "name"], rows := [[some "7", some "alice"]], tag := "SELECT 1" })
       st == { sql := "SELECT id, name FROM t WHERE id > $1", params := [some "5"], prepare := true }

@@ -132,7 +132,7 @@ def typedRef : TableRef (TableMap Int64 Story) Int64 Story where
   set_get _ := rfl
   set_set _ _ _ := rfl
 
-def typedHandler (buggy : Bool) : Moment → Request → DbM .write (TableMap Int64 Story) Answer :=
+def typedHandler (buggy : Bool) : Moment → Request → DbM .write (TableMap Int64 Story) String Answer :=
   fun m req => match req with
     | .submit => do
       let id ← DbM.freshId

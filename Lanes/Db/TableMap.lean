@@ -19,16 +19,28 @@ namespace Lanes.Db
 
 /-! ## SQL pattern predicates (`LIKE` / `ILIKE` / `IS NULL` / `!=` / `= ANY`) -/
 
-def matchLikeChars : List Char → List Char → Bool
-  | [], [] => true
-  | '%' :: ps, cs =>
-    matchLikeChars ps cs ||
-      match cs with
-      | [] => false
-      | _ :: rest => matchLikeChars ('%' :: ps) rest
-  | '_' :: ps, _ :: rest => matchLikeChars ps rest
-  | p :: ps, c :: rest => p == c && matchLikeChars ps rest
-  | _, _ => false
+/-- Polynomial-time (`O(|pat| * |text|)`) DP matcher for SQL `LIKE` (`%` and `_` wildcards),
+avoiding exponential backtracking on repeated `%` patterns. -/
+def matchLikeChars (pat text : List Char) : Bool := Id.run do
+  let p := pat.toArray
+  let m := p.size
+  let mut dp := Array.replicate (m + 1) false
+  dp := dp.setIfInBounds 0 true
+  for j in [:m] do
+    if dp.getD j false && p.getD j '\x00' == '%' then
+      dp := dp.setIfInBounds (j + 1) true
+  for c in text do
+    let mut next := Array.replicate (m + 1) false
+    for j in [:m] do
+      let pj := p.getD j '\x00'
+      let matched :=
+        if pj == '%' then next.getD j false || dp.getD (j + 1) false
+        else if pj == '_' || pj == c then dp.getD j false
+        else false
+      if matched then
+        next := next.setIfInBounds (j + 1) true
+    dp := next
+  return dp.getD m false
 
 /-- SQL `LIKE` pattern match (`%` matches any substring, `_` matches any single character). -/
 def sqlLike (text pat : String) : Bool :=

@@ -21,6 +21,7 @@ public import Lanes.Db.MigrationText
 public import Lanes.Db.Once
 public import Lanes.Db.Program
 public import Lanes.Db.Query
+public import Lanes.Db.RawSql
 public import Lanes.Db.ReadOnly
 public import Lanes.Db.Retry
 public import Lanes.Db.Sequenced

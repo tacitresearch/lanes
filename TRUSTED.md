@@ -875,6 +875,16 @@ given rows in a transaction it rolls back, for the oracle and an application's c
 - **Trusted:** It produces the `Html` element the template shows. What it produces is
   type-checked, but this is not proved.
 
+### Standalone raw SQL queries
+
+`Lanes/Db/RawSql.lean`, 48 lines
+
+- **Does:** Standalone read-only raw SQL query descriptor (`RawQuery Db E α`), kept strictly
+  outside `DbM` so `DbM.liftQuery` cannot lift it into a writable `TxnM`.
+- **Trusted:** The application-supplied `spec` and `tables` footprint are trusted to match what
+  the raw SQL string computes and reads; SQL backends enforce read-only execution
+  (`BEGIN READ ONLY` on PostgreSQL, `PRAGMA query_only = ON` on SQLite).
+
 ### What pure code decides is not listed
 
 The decisions the entries above perform are pure Lean, proved or tested, so no entry holds

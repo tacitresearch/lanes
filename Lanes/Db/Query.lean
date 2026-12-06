@@ -186,6 +186,18 @@ def clashes (rows : List Row) (row : Row) : Bool :=
   t.indexes.any fun i => i.unique &&
     rows.any fun r => t.keyOf r != t.keyOf row && i.project r == i.project row
 
+@[simp] theorem clashes_eq_false_of_no_unique (t : Table) (h : t.indexes.filter (·.unique) = [])
+    (rows : List Row) (row : Row) : t.clashes rows row = false := by
+  unfold clashes
+  cases ha : t.indexes.any _ with
+  | false => rfl
+  | true =>
+    obtain ⟨i, hi, hiu⟩ := List.any_eq_true.mp ha
+    simp only [Bool.and_eq_true] at hiu
+    have hmem : i ∈ t.indexes.filter (·.unique) := List.mem_filter.mpr ⟨hi, hiu.1⟩
+    rw [h] at hmem
+    cases hmem
+
 /-- Insert by key into rows sorted by key. -/
 def insertSorted (row : Row) : List Row → List Row
   | [] => [row]
@@ -384,7 +396,7 @@ def valid (s : RichScan) : Bool :=
     && s.keyset.all (fun kb =>
       !kb.columns.isEmpty && kb.columns.length == kb.values.length
         && (kb.columns.zip kb.values).all fun (n, v) =>
-          v != .null && s.table.columns[n]?.any (·.admits v))
+          v != .null && s.table.columns[n]?.any (fun c => !c.nullable && c.admits v))
     && s.conds.all (fun (n, c) => SqlWhere.condValid s.table n c)
     && s.where_.valid s.table
     && ((s.conds.flatMap fun (_, c) => c.values).map Value.wireBytes).sum
@@ -445,8 +457,8 @@ inductive SqlOp where
   | deleteWhere (table : Table) (conds : List (Nat × SqlCond)) (returning : Bool := false)
       (extraWhere : SqlWhere := .true_)
   /-- Read-only raw SQL escape hatch (used exclusively by `QueryM.rawSql` inside `READ ONLY`
-  transactions). -/
-  | rawRead (sql : String) (params : List Value)
+  transactions). `tables` names every table the query reads for live-query invalidation footprints. -/
+  | rawRead (tables : List String) (sql : String) (params : List Value)
   deriving DecidableEq, Repr, Hashable
 
 def SqlOp.Ret : SqlOp → Type
@@ -504,8 +516,9 @@ def SqlOp.valid : SqlOp → Bool
     sc.valid && !sets.isEmpty
       && sets.all (fun (n, v) => t.key ≤ n && t.columns[n]?.any (·.admits v))
   | .deleteWhere t conds _ extraWhere => ({ table := t, conds, where_ := extraWhere } : RichScan).valid
-  | .rawRead sql params =>
+  | .rawRead tables sql params =>
     !sql.isEmpty && !sql.toList.contains '\x00'
+      && tables.all identifier
       && params.all (fun v => match v with | .text s => !s.toList.contains '\x00' | _ => true)
       && (params.map Value.wireBytes).sum ≤ Table.rowBytes_max
 

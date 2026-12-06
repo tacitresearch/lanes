@@ -89,18 +89,38 @@ def start (db : Database) {Q A : Type} (p : Program Q A) : Async (Except (List S
     return .ok { call := drv.call, watch := some drv.watch }
   else return .error [db.tooManyIds p]
 
+/-- Open a `Postgres.Database` with a configured pool and default sequence `Source`. -/
+def «open» (cfg : Client.Config) (policy : Lanes.Pool.Config := {})
+    (migrations : List (String × String) := []) (sequence : Sql.Sequence := {}) : IO Database := do
+  let pool ← Pool.new cfg policy
+  let source ← Source.new sequence
+  return { pool, migrations, source := some source }
+
 /-- Run migrations and verify `schema` against the database before calling `typedStore`. -/
 def prepareSchema (db : Database) (schema : Schema) : Async (List String) :=
   prepare db.pool.cfg schema db.migrations (db.source.map (·.sequence)).toList
     db.allowExtraColumns
 
-/-- Build a v0.1 `Db.TypedStore Db Cmd` backed by the unified `Loop` PostgreSQL driver
-(with 1-RTT `DbM.both` pipelining, lazy `IdMemo`, `CallFlow`, and `Counts`). -/
-def typedStore (db : Database) {Db : Type} {Cmd : Type → Type} (handler : CmdHandler Db Cmd) :
-    TypedStore Db Cmd :=
+/-- Build a v0.1 `Db.TypedStoreE Db E Cmd` backed by the unified `Loop` PostgreSQL driver
+(with 1-RTT `DbM.both` pipelining, lazy `IdMemo`, `CallFlow`, and `Counts`). Requires a
+non-optional `Source` by type so `DbM.freshId` can never silently reset. -/
+def typedStoreE (db : Database) {Db E : Type} {Cmd : Type → Type} (handler : CmdHandlerE Db E Cmd)
+    (source : Source) : TypedStoreE Db E Cmd :=
   let flowCfg : CallFlow.Config := {
     attempts_max := db.attempts_max, backoff_ms := db.backoff_ms, backoffMax_ms := db.backoffMax_ms }
-  Typed.typedStore db.pool handler db.source db.counts flowCfg db.checkout_ms
+  Typed.typedStoreE db.pool handler source db.counts flowCfg db.checkout_ms
+
+/-- Build a v0.1 `Db.TypedStore Db Cmd` backed by the unified `Loop` PostgreSQL driver. -/
+def typedStore (db : Database) {Db : Type} {Cmd : Type → Type} (handler : CmdHandler Db Cmd)
+    (source : Source) : TypedStore Db Cmd :=
+  db.typedStoreE handler source
+
+/-- Execute a standalone read-only `RawQuery` inside a `SERIALIZABLE READ ONLY` transaction. -/
+def runRawQuery (db : Database) {Db E α : Type} (q : RawQuery Db E α)
+    (kind : String := "rawQuery") : Async (Outcome E α) :=
+  let flowCfg : CallFlow.Config := {
+    attempts_max := db.attempts_max, backoff_ms := db.backoff_ms, backoffMax_ms := db.backoffMax_ms }
+  Typed.runRawQuery db.pool db.counts kind flowCfg db.checkout_ms q
 
 /-- A statement's rows, on a session of the pool; none if it did not run. -/
 def exec (db : Database) (st : Statement) : Async (Option (List (List (Option String)))) := do

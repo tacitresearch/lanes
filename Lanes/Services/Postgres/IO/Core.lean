@@ -8,13 +8,14 @@ public import Lanes.Services.Postgres.IO.Engine
 public import Lanes.Services.Postgres.Attempt
 public import Lanes.Services.Postgres.Live
 public import Lanes.Db.Ids
+public import Lanes.Db.RawSql
 public import Lanes.Db.ReadOnly
 public import Lanes.Web.IO.Store
 
 /-!
 Unified typed PostgreSQL store driver (`Source`, `Driver`, `Core`, `Driver.backend`, `runDbM`,
-`typedStore`, migrations, and schema verification), running over one `Loop`-backed `Wire` engine
-both directly on HTTP core loops and via `BgLoop`'s `IO.Promise` bridge (`Engine.lean`).
+`runRawQuery`, `typedStore`, migrations, and schema verification), running over one `Loop`-backed
+`Wire` engine both directly on HTTP core loops and via `BgLoop`'s `IO.Promise` bridge (`Engine.lean`).
 -/
 
 public section
@@ -50,6 +51,21 @@ def Source.draw (source : Option Source) (n : Nat) (pool : Pool) (checkout_ms : 
     src.held.modify (·.refill pool.policy.max first src.sequence.block used)
     return some first
   | .error _ => return none
+
+/-- Take one cached id from `src.held` without acquiring a pool session (non-blocking). -/
+def Source.takeHeld (src : Source) (pool : Pool) : BaseIO (Option Nat) :=
+  src.held.modifyGet (·.take pool.policy.max 1)
+
+/-- Fetch one fresh sequence block from PostgreSQL into `src.held` outside any transaction. -/
+def Source.refill (src : Source) (pool : Pool) (checkout_ms : Nat) : Async Bool := do
+  match ← pool.withSession checkout_ms fun s => s.exec (.statement src.sequence.next) with
+  | .ok reply =>
+    match (Sql.rowsOf reply).bind Sql.Sequence.fetched with
+    | some first =>
+      src.held.modify (·.refill pool.policy.max first src.sequence.block 0)
+      return true
+    | none => return false
+  | .error _ => return false
 
 /-! ## Legacy `Driver` (for `Db.Program` / `Handler` / `Txn`) -/
 
@@ -176,74 +192,102 @@ def Driver.watch {Q A : Type} (st : Driver Q A) (q : Q) : Async (Result (A × Ve
 
 /-! ## v0.1 `DbM` execution (1-RTT `both` pipelining + lazy retry-memoized `freshId` + `CallFlow`) -/
 
-def dbStageError {eff : Effect} {S α : Type} : DbStage eff S α → Attempt α
+def dbStageError {eff : Effect} {S E α : Type} : DbStage eff S E α → TypedAttempt E α
   | .commit _ => .unknown
   | .rollback ended => ended
   | .single .. | .batch .. => .dropped
 
-private def drawOneId (pool : Pool) (source : Option Source) (checkout_ms : Nat)
-    (rstate : IO.Ref CallFlow.RetryState) (slot : Nat) : Async (Option Int64) := do
-  if let some cached := CallFlow.takeId (← rstate.get) slot then
-    return some cached
-  let drawn ← match source with
-    | some _ => Source.draw source 1 pool checkout_ms false
-    | none =>
-      let fallback ← rstate.modifyGet fun st =>
-        let (id, memo') := st.memo.take slot
-        (some id, { st with memo := memo' })
-      return fallback
-  match drawn with
-  | some n =>
-    let id := Int64.ofNat n
-    rstate.modify (CallFlow.recordId · id)
-    return some id
-  | none => return none
+private inductive DbRunStep (E α : Type) where
+  | done (attempt : TypedAttempt E α)
+  | needRefill (src : Source)
 
-private partial def runDbStage {eff : Effect} {S α : Type} (pool : Pool) (source : Option Source)
-    (checkout_ms : Nat) (iso : Isolation) (moment : Moment) (rstate : IO.Ref CallFlow.RetryState)
-    (s : Session) : DbStage.Step eff S α → Async (Attempt α)
-  | .done a => pure a
+private def decideTyped {E α : Type} (cfg : CallFlow.Config) (st : CallFlow.RetryState)
+    (now_ms jitter : Nat) : TypedAttempt E α → Except (Outcome E α) (Nat × CallFlow.RetryState)
+  | .committed a => .error (.ok a)
+  | .abortedE e => .error (.aborted e)
+  | .aborted why => .error (.failed why)
+  | .error code => .error (.failed (Outcome.failureMessage (.error code)))
+  | .unknown => .error (.unknown "commit outcome unknown")
+  | .conflict =>
+    match CallFlow.decide cfg st now_ms jitter (.conflict : Attempt α) with
+    | .done (.committed a) => .error (.ok a)
+    | .done (.failed why) => .error (.failed (Outcome.failureMessage why))
+    | .done .unknown => .error (.unknown "commit outcome unknown")
+    | .retry wait next => .ok (wait, next)
+  | .dropped =>
+    match CallFlow.decide cfg st now_ms jitter (.dropped : Attempt α) with
+    | .done (.committed a) => .error (.ok a)
+    | .done (.failed why) => .error (.failed (Outcome.failureMessage why))
+    | .done .unknown => .error (.unknown "commit outcome unknown")
+    | .retry wait next => .ok (wait, next)
+
+private def takeHeldOrMemo (pool : Pool) (source : Option Source)
+    (rstate : IO.Ref CallFlow.RetryState) (slot : Nat) :
+    BaseIO (Except (Option Source) Int64) := do
+  if let some cached := CallFlow.takeId (← rstate.get) slot then
+    return .ok cached
+  match source with
+  | none => return .error none
+  | some src =>
+    match ← src.takeHeld pool with
+    | some n =>
+      let id := Int64.ofNat n
+      rstate.modify (CallFlow.recordId · id)
+      return .ok id
+    | none => return .error (some src)
+
+private partial def runDbStage {eff : Effect} {S E α : Type} (pool : Pool) (source : Option Source)
+    (iso : Isolation) (moment : Moment) (rstate : IO.Ref CallFlow.RetryState)
+    (s : Session) : DbStage.Step eff S E α → Async (DbRunStep E α)
+  | .done a => pure (.done a)
   | .needId slot k inTx => do
-    match ← drawOneId pool source checkout_ms rstate slot with
-    | some id =>
-      runDbStage pool source checkout_ms iso moment rstate s
+    match ← takeHeldOrMemo pool source rstate slot with
+    | .ok id =>
+      runDbStage pool source iso moment rstate s
         (DbStage.advance iso moment inTx (slot + 1) (k id))
-    | none =>
+    | .error (some src) =>
+      -- Release the pool session before refilling `src.held` so `Pool.Config.max = 1` never deadlocks.
       if inTx then
         discard <| observing (s.exec .rollback)
-      return .dropped
+      return .needRefill src
+    | .error none =>
+      if inTx then
+        discard <| observing (s.exec .rollback)
+      return .done (.aborted "freshId requires a configured Postgres.Typed.Source")
   | .send request stage => do
     match ← observing (s.exec request) with
     | .ok reply =>
-      runDbStage pool source checkout_ms iso moment rstate s (stage.next iso moment reply)
-    | .error _ => return dbStageError stage
+      runDbStage pool source iso moment rstate s (stage.next iso moment reply)
+    | .error _ => return .done (dbStageError stage)
 
-private partial def runDbAttempt {eff : Effect} {S α : Type} (pool : Pool) (source : Option Source)
+private partial def runDbAttempt {eff : Effect} {S E α : Type} (pool : Pool) (source : Option Source)
     (checkout_ms : Nat) (iso : Isolation) (moment : Moment) (rstate : IO.Ref CallFlow.RetryState) :
-    DbStage.Step eff S α → Async (Attempt α)
-  | .done a => return a
+    DbStage.Step eff S E α → Async (DbRunStep E α)
+  | .done a => return .done a
   | .needId slot k false => do
-    match ← drawOneId pool source checkout_ms rstate slot with
-    | some id =>
+    match ← takeHeldOrMemo pool source rstate slot with
+    | .ok id =>
       runDbAttempt pool source checkout_ms iso moment rstate
         (DbStage.advance iso moment false (slot + 1) (k id))
-    | none => return .dropped
+    | .error (some src) => return .needRefill src
+    | .error none => return .done (.aborted "freshId requires a configured Postgres.Typed.Source")
   | step@(.needId _ _ true) | step@(.send _ _) => do
-    let ran ← IO.mkRef (none : Option (Attempt α))
+    let ran ← IO.mkRef (none : Option (DbRunStep E α))
     match ← observing (pool.withSession checkout_ms fun s => do
-        let res ← runDbStage pool source checkout_ms iso moment rstate s step
+        let res ← runDbStage pool source iso moment rstate s step
         ran.set (some res)
         return res) with
     | .ok (.ok a) => return a
-    | .ok (.error _) => return .dropped
-    | .error _ => return (← ran.get).getD .dropped
+    | .ok (.error _) => return .done .dropped
+    | .error _ => return (← ran.get).getD (.done .dropped)
 
-/-- Execute a v0.1 `DbM eff S α` over `pool` with 1-RTT extended-query `both` pipelining,
-lazy retry-memoized `freshId`, `CallFlow` serialization retry/backoff/deadline, and optional `Counts`. -/
-def runDbM {eff : Effect} {S α : Type} (pool : Pool) (source : Option Source := none)
+/-- Execute a v0.1 `DbM eff S E α` over `pool` with 1-RTT extended-query `both` pipelining,
+lazy retry-memoized `freshId` (refilling outside open transactions so `Pool.Config.max = 1` never
+self-deadlocks), `CallFlow` serialization retry/backoff/deadline, and optional `Counts`. -/
+def runDbM {eff : Effect} {S E α : Type} (pool : Pool) (source : Option Source := none)
     (counts : Option Counts := none) (kind : String := "dbm")
     (flowCfg : CallFlow.Config := {}) (checkout_ms : Nat := 10000)
-    (t : DbM eff S α) : Async (Result α) := do
+    (t : DbM eff S E α) : Async (Outcome E α) := do
   if let some c := counts then c.count kind Tally.called
   let iso : Isolation := match eff with
     | .read => .serializableReadOnly
@@ -252,33 +296,116 @@ def runDbM {eff : Effect} {S α : Type} (pool : Pool) (source : Option Source :=
     | .ok s => pure s
     | .error _ =>
       if let some c := counts then c.count kind (Tally.ended (.failed .unavailable : Result α))
-      return .failed .unavailable
+      return .failed (Outcome.failureMessage .unavailable)
   let moment : Moment := { now_ms := ← Clock.wallMs, seed }
   let rstateRef ← IO.mkRef ({ started_ms := ← IO.monoMsNow } : CallFlow.RetryState)
-  let mut result : Result α := .failed .unavailable
+  let maxRefills := 64
+  let mut refills := 0
+  let mut n := 0
+  let mut result : Outcome E α := .failed (Outcome.failureMessage .unavailable)
+  while n < flowCfg.attempts_max do
+    match ← runDbAttempt pool source checkout_ms iso moment rstateRef (DbStage.begin iso moment t) with
+    | .needRefill src =>
+      if refills ≥ maxRefills then
+        result := .failed (Outcome.failureMessage .unavailable)
+        break
+      refills := refills + 1
+      unless ← src.refill pool checkout_ms do
+        result := .failed (Outcome.failureMessage .unavailable)
+        break
+    | .done a =>
+      if let some c := counts then c.count kind (Tally.attempted a.toAttempt)
+      let jitter := match ← (Random.randomNat 4).toBaseIO with
+        | .ok j => j
+        | .error _ => 0
+      match decideTyped flowCfg (← rstateRef.get) (← IO.monoMsNow) jitter a with
+      | .error out =>
+        result := out
+        break
+      | .ok (wait, next) =>
+        rstateRef.set next
+        Std.Async.sleep (.ofNat wait)
+        n := n + 1
+  if let some c := counts then c.count kind (Tally.ended result.toTallyResult)
+  return result
+
+/-- Execute a standalone read-only `RawQuery` inside a `SERIALIZABLE READ ONLY` transaction on
+PostgreSQL. Kept outside `DbM` so raw SQL can never be lifted into a writable `TxnM`. -/
+def runRawQuery {S E α : Type} (pool : Pool) (counts : Option Counts := none)
+    (kind : String := "rawQuery") (flowCfg : CallFlow.Config := {}) (checkout_ms : Nat := 10000)
+    (q : RawQuery S E α) : Async (Outcome E α) := do
+  if let some c := counts then c.count kind Tally.called
+  let op := q.toSqlOp
+  unless op.valid do
+    let out : Outcome E α := .failed "invalid raw SQL query"
+    if let some c := counts then c.count kind (Tally.ended out.toTallyResult)
+    return out
+  let stmt := Sql.sqlOpStatement op
+  let rstateRef ← IO.mkRef ({ started_ms := ← IO.monoMsNow } : CallFlow.RetryState)
+  let mut result : Outcome E α := .failed (Outcome.failureMessage .unavailable)
   for _ in [0:flowCfg.attempts_max] do
-    let a ← runDbAttempt pool source checkout_ms iso moment rstateRef (DbStage.begin iso moment t)
+    let a : Attempt α ← match ← observing (pool.withSession checkout_ms fun s => do
+        match ← observing (s.exec (.beginThen .serializableReadOnly stmt)) with
+        | .error _ => return .dropped
+        | .ok reply =>
+          match Sql.replySqlOp (A := α) op reply with
+          | .error ended =>
+            match ended with
+            | .dropped => return .dropped
+            | .committed _ | .aborted _ | .conflict | .unknown | .error _ =>
+              discard <| observing (s.exec .rollback)
+              return ended
+          | .ok res =>
+            match res with
+            | .rows rs =>
+              match q.decode rs with
+              | .ok a =>
+                match ← observing (s.exec .commit) with
+                | .ok creply => return Sql.committed a creply
+                | .error _ => return .unknown
+              | .error why =>
+                discard <| observing (s.exec .rollback)
+                return .aborted why
+            | .row _ | .count _ | .bool _ | .agg _ | .unit =>
+              discard <| observing (s.exec .rollback)
+              return .aborted "expected rows from rawRead") with
+      | .ok (.ok a) => pure a
+      | .ok (.error _) => pure .dropped
+      | .error _ => pure .dropped
     if let some c := counts then c.count kind (Tally.attempted a)
     let jitter := match ← (Random.randomNat 4).toBaseIO with
       | .ok j => j
       | .error _ => 0
     match CallFlow.decide flowCfg (← rstateRef.get) (← IO.monoMsNow) jitter a with
-    | .done r =>
-      result := r
+    | .done (.committed v) =>
+      result := .ok v
+      break
+    | .done (.failed why) =>
+      result := .failed (Outcome.failureMessage why)
+      break
+    | .done .unknown =>
+      result := .unknown "commit outcome unknown"
       break
     | .retry wait next =>
       rstateRef.set next
       Std.Async.sleep (.ofNat wait)
-  if let some c := counts then c.count kind (Tally.ended result)
+  if let some c := counts then c.count kind (Tally.ended result.toTallyResult)
   return result
+
+/-- Construct a v0.1 `Db.TypedStoreE Db E Cmd` backed by the unified `Loop` PostgreSQL `Pool`.
+Requires a non-optional `Source` by type so `DbM.freshId` can never silently reset. -/
+def typedStoreE {Db E : Type} {Cmd : Type → Type} (pool : Pool) (handler : CmdHandlerE Db E Cmd)
+    (source : Source) (counts : Option Counts := none)
+    (flowCfg : CallFlow.Config := {}) (checkout_ms : Nat := 10000) : TypedStoreE Db E Cmd where
+  lifetime := .durable
+  query q := runDbM pool (some source) counts "query" flowCfg checkout_ms q
+  exec cmd := runDbM pool (some source) counts "exec" flowCfg checkout_ms (handler.run cmd)
 
 /-- Construct a v0.1 `Db.TypedStore Db Cmd` backed by the unified `Loop` PostgreSQL `Pool`. -/
 def typedStore {Db : Type} {Cmd : Type → Type} (pool : Pool) (handler : CmdHandler Db Cmd)
-    (source : Option Source := none) (counts : Option Counts := none)
-    (flowCfg : CallFlow.Config := {}) (checkout_ms : Nat := 10000) : TypedStore Db Cmd where
-  lifetime := .durable
-  query q := runDbM pool source counts "query" flowCfg checkout_ms q
-  exec cmd := runDbM pool source counts "exec" flowCfg checkout_ms (handler.run cmd)
+    (source : Source) (counts : Option Counts := none)
+    (flowCfg : CallFlow.Config := {}) (checkout_ms : Nat := 10000) : TypedStore Db Cmd :=
+  typedStoreE pool handler source counts flowCfg checkout_ms
 
 /-! ## Direct HTTP core-loop driver (`Core`, `Driver.backend`) -/
 
@@ -885,20 +1012,26 @@ def checkSchema (s : Session) (schema : Schema) (allowExtraColumns : Bool := fal
   let a ← s.exec (.statement Sql.columnsQuery)
   let b ← s.exec (.statement Sql.keysQuery)
   let c ← s.exec (.statement Sql.indexesQuery)
+  let d ← s.exec (.statement Sql.foreignKeysQuery)
   let some columns := Sql.rowsOf a | return [s!"the catalog columns: {repr a}"]
   let some keys := Sql.rowsOf b | return [s!"the catalog keys: {repr b}"]
   let some indexes := Sql.rowsOf c | return [s!"the catalog indexes: {repr c}"]
+  let some fks := Sql.rowsOf d | return [s!"the catalog foreign keys: {repr d}"]
   return Sql.catalogDiff schema columns.rows keys.rows (some indexes.rows) allowExtraColumns
+    (some fks.rows)
 
 def checkTables (s : Session) (schema : Schema) (allowExtraColumns : Bool := false) :
     Async (List String) := do
   let a ← s.exec (.statement Sql.columnsQuery)
   let b ← s.exec (.statement Sql.keysQuery)
   let c ← s.exec (.statement Sql.indexesQuery)
+  let d ← s.exec (.statement Sql.foreignKeysQuery)
   let some columns := Sql.rowsOf a | return [s!"the catalog columns: {repr a}"]
   let some keys := Sql.rowsOf b | return [s!"the catalog keys: {repr b}"]
   let some indexes := Sql.rowsOf c | return [s!"the catalog indexes: {repr c}"]
+  let some fks := Sql.rowsOf d | return [s!"the catalog foreign keys: {repr d}"]
   return Sql.tablesDiff schema columns.rows keys.rows (some indexes.rows) allowExtraColumns
+    (some fks.rows)
 
 def checkSequences (s : Session) (sequences : List Sql.Sequence) : Async (List String) := do
   if sequences.isEmpty then return []

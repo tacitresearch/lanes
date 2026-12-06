@@ -468,9 +468,9 @@ def richWhereParts (t : Table) (pre : String) (conds : List (Nat × SqlCond))
 
 def richOrderSql (s : RichScan) : Build String := do
   let specs := s.orderBy.map fun sp =>
-    let dir := match sp.order with | .asc => "ASC" | .desc => "DESC"
+    let dir := match sp.order with | .asc => "ASC NULLS FIRST" | .desc => "DESC NULLS LAST"
     s!"{colName s.table sp.column} {dir}"
-  let pkTie := (keyCols s.table).map fun n => s!"{colName s.table n} ASC"
+  let pkTie := (keyCols s.table).map fun n => s!"{colName s.table n} ASC NULLS FIRST"
   let lim ← argNat s.limit
   return s!" ORDER BY {", ".intercalate (specs ++ pkTie)} LIMIT {lim}"
 
@@ -575,7 +575,7 @@ def sqlOpSql (o : SqlOp) (trackLive : Bool := false) : Build String :=
     let parts ← richWhereParts t "" conds extraWhere
     let retClause := if returning || trackLive then columnList t else "1"
     return s!"DELETE FROM {quote t.name}{whereClause parts} RETURNING {retClause}"
-  | .rawRead sql params => do
+  | .rawRead _ sql params => do
     for v in params do discard <| arg v
     return sql
 
@@ -766,15 +766,16 @@ def simpleSqlWhere : SqlWhere → Option (List (Nat × Cond))
   | .and a b => do return (← simpleSqlWhere a) ++ (← simpleSqlWhere b)
   | .or .. | .not _ => none
 
-/-- Read footprint `Span` covered by a read `SqlOp` (for live query watching). -/
-def sqlOpSpan : SqlOp → Option Span
-  | .get t k | .getForUpdate t k _ => some (.key t.name k)
+/-- Read footprint `Span`s covered by a read `SqlOp` (for live query watching). -/
+def sqlOpSpans : SqlOp → List Span
+  | .get t k | .getForUpdate t k _ => [.key t.name k]
   | .scan s | .count s =>
     match s.keyset, s.conds.mapM (fun (n, c) => (simpleSqlCond c).map (n, ·)), simpleSqlWhere s.where_ with
-    | none, some cs1, some cs2 => some (.range s.table.name (cs1 ++ cs2))
-    | _, _, _ => some (.wholeTable s.table.name)
-  | .exists_ s | .aggregate s _ _ => some (.wholeTable s.table.name)
+    | none, some cs1, some cs2 => [.range s.table.name (cs1 ++ cs2)]
+    | _, _, _ => [.wholeTable s.table.name]
+  | .exists_ s | .aggregate s _ _ => [.wholeTable s.table.name]
+  | .rawRead tables _ _ => tables.map Span.wholeTable
   | .insert .. | .upsert .. | .update .. | .patch .. | .updateWhere ..
-  | .delete .. | .deleteWhere .. | .rawRead .. => none
+  | .delete .. | .deleteWhere .. => []
 
 end Lanes.Sqlite.Sql
