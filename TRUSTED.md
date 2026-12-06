@@ -146,7 +146,7 @@ Trusted of every C file (`native/`):
 
 `native/sqlite.c`, 360 lines\
 `Lanes/Services/Sqlite/IO/Binding.lean`, 69 lines\
-`Lanes/Services/Sqlite/IO/Session.lean`, 117 lines
+`Lanes/Services/Sqlite/IO/Session.lean`, 100 lines
 
 - **Does:** `native/sqlite.c` binds a connection, a statement prepared on it and a run of the
   statement. `IO/Session.lean` keeps a connection's statements prepared and runs an attempt as
@@ -221,7 +221,7 @@ Trusted of every C file (`native/`):
 `Lanes/Web/IO/Cores/Acceptor.lean`, 116 lines\
 `Lanes/Web/IO/Cores/Loop.lean`, 1023 lines\
 `Lanes/Web/IO/Hub.lean`, 239 lines\
-`Lanes/Web/IO/WebSocket.lean`, 330 lines\
+`Lanes/Web/IO/WebSocket.lean`, 210 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 130 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
 `native/loop.c`, 1220 lines
@@ -327,8 +327,8 @@ Trusted of every C file (`native/`):
 
 ### Serving with a store
 
-`Lanes/Web/IO/Store.lean`, 133 lines\
-`Lanes/Web/IO/Router.lean`, 1069 lines
+`Lanes/Web/IO/Store.lean`, 44 lines\
+`Lanes/Web/IO/Router.lean`, 670 lines
 
 - **Trusted:** `Db.Calls.handler` runs each call the port reads on a task of its own and hands
   its result back as an input, once. A call that throws is answered unknown. `Http.App.router`
@@ -346,7 +346,7 @@ Trusted of every C file (`native/`):
 
 ### Live routes served
 
-`Lanes/Web/IO/Live.lean`, 407 lines\
+`Lanes/Web/IO/Live.lean`, 377 lines\
 `Lanes/Web/IO/live.js`, run by the browser, which `lanes lint` does not count
 
 - **Does:** One thread steps the live machine (`Db.Live.step`) on the inputs that wait in one
@@ -378,55 +378,28 @@ Trusted of every C file (`native/`):
 - **Not tested:** A full queue, a lease that ends, and `live.js` in a real browser. A full queue
   depends on how fast the machine's thread takes its inputs, which a test cannot fix.
 
-### The sequencer of a sequenced table
-
-`Lanes/Web/IO/Sequencer.lean`, 86 lines
-
-- **Does:** One thread waits for a hint of `wait`, or `wake_ms`, then calls `number` until a
-  call numbers fewer than `batch_max`, fails, or `calls_max` calls were made, until it is
-  stopped.
-- **Trusted:** `number` is a call of the program's `Sequenced.sequence`, whose numbering the
-  model check of `LanesTests/Sequenced.lean` covers; the runner decides only when to call it. A call
-  that fails is said on standard error, at most once a minute. Stopping sets a flag that the
-  runner reads before each call, and waits for the runner to end: within `wake_ms`, after the
-  call it is making.
-- **Tested:** `LanesTests/Sequencer.lean`: a turn calls until a batch is not full, at most
-  `calls_max` calls, and `wake_ms` wakes it with no hint. `examples/chat/Tests/Main.lean`: a line said
-  is numbered on the store in memory, woken by `Database.written`, and on PostgreSQL, woken by
-  the staged table's rule.
-
 ### The store in memory
 
-`Lanes/Web/IO/Memory.lean`, 574 lines
+`Lanes/Web/IO/Memory.lean`, 457 lines
 
 - **Trusted:**
-  - Each call and each start of a program is one `modifyGet` of the one reference, of
-    `Memory.Held.call` or `Memory.Held.declare`. Lean's `modifyGet` takes the value, applies
-    the function and puts the result back; a thread that finds it taken waits. So each step is
-    made alone, which `Lanes.Db.Memory.keeps` takes as its `Busy` events.
+  - Each `DbM` transaction, query, live watch, and schema declaration is one `modifyGet` of the one
+    reference (`Memory.Held`). Lean's `modifyGet` takes the value, applies the function and puts the
+    result back; a thread that finds it taken waits, so each transaction runs atomically.
   - A store's beginning is drawn from 8 bytes of `IO.getRandomBytes`, below
-    `Memory.begin_max`, and drawing fails the start if they cannot be read. That two
-    processes' calls do not meet (`hapart` of `keeps`) rests on it: two lives of n calls meet
-    with a chance of about n in 2^43.
-  - A process makes at most 2^55 − 2^44 − 7 calls (`hfew` of `keeps`: its beginning, below
-    2^44, and its calls end by `Memory.next_max`, 2^55 − 8): a year at a billion a second.
+    `Memory.begin_max`, and drawing fails the start if they cannot be read.
   - A call's seed is 8 bytes of `IO.getRandomBytes`. A call whose bytes cannot be read is
-    answered `unavailable` before it is stepped, so it changes nothing and draws no number.
-  - `written` is given after each call that committed and changed something (`Memory.changes`),
-    so that a sequencer whose call numbered nothing is not woken by it.
+    answered unavailable before it is stepped, so it changes nothing and draws no number.
   - A commit that changed something is numbered, and announced with its changes, in the same
     `modifyGet` as its call, so listeners hear commits in their order; a listener more than
     `heard_max` behind hears `lost`. A listener stopped is taken out of the list, which holds
-    at most `listeners_max`. A live query reads the tables and the count of
-    commits at one `get`.
-  - A call's order (`Handler.Ctx.order`) is its number plus one, and a call is numbered at its
-    step, which is also its commit, so a call that began after another committed has the larger.
-- **Tested:** `LanesTests/MemoryStore.lean`: tables taken and refused, numbers from the beginning
-  given and apart at random, calls on loops by its driver and on offload threads.
+    at most `listeners_max`. A live query reads the tables and the count of commits at one `get`.
+- **Tested:** `LanesTests/MemoryStore.lean`: tables taken and refused, `DbM` queries and
+  transactions, live commit announcements, and calls on loops by its `EffectBackend`.
 
 ### The worker of a jobs table
 
-`Lanes/Web/IO/Jobs.lean`, 330 lines
+`Lanes/Web/IO/Jobs.lean`, 262 lines
 
 - **Trusted:**
   - An attempt's answer, or `unknown` when it throws or gives none, is handed back with the
@@ -450,13 +423,13 @@ Trusted of every C file (`native/`):
 
 `Lanes/Lib/Net/IO/Hint.lean`, 68 lines
 
-- **Does:** The store in memory's `written`, PostgreSQL's listener, S3 credential refresh, and
+- **Does:** The store in memory, PostgreSQL's listener, S3 credential refresh, jobs workers, and
   Redis subscribers give a hint, and a waiter waits for it or for a cancellable timeout.
 - **Trusted:** `Hint` wakes its waiter on a hint given before or during `wait`, or after its
   timeout; one atomic `IO.Ref` prevents lost hints and concurrent-waiter clobbering, and a
   cancellable `Std.Internal.UV.Timer` leaves no sleeping timer behind.
-- **Tested:** `LanesTests/Sequencer.lean`: a hint given before the wait is taken, a wait with none
-  ends after its time, a hint is taken once, and concurrent waiters both wake without clobbering.
+- **Tested:** `LanesTests/Worker.lean` and `LanesTests/PostgresListen.lean`: hints wake sleeping
+  loops immediately on work arrival or commit notifications.
 
 ### The sign-in's IO
 
@@ -653,8 +626,8 @@ bridge (`Session`, `Pool`, `BgListenerHandle`), and `Env.io`.
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/Core.lean`, 1462 lines\
-`Lanes/Services/Postgres/IO/Database.lean`, 241 lines\
+`Lanes/Services/Postgres/IO/Core.lean`, 974 lines\
+`Lanes/Services/Postgres/IO/Database.lean`, 205 lines\
 `Lanes/Services/Postgres/IO/Migration.lean`, 52 lines
 
 `IO/Core.lean` is the unified typed-store driver for both `Async` callers (`Pool` on `BgLoop`,
@@ -679,22 +652,16 @@ given rows in a transaction it rolls back, for the oracle and an application's c
     (`Request.beginThen` / `Request.batch`). After an error in a batch PostgreSQL skips every
     message up to the `Sync`, so a statement sent with a `BEGIN` that failed is not run.
   - An attempt of a transaction with no operation sends nothing and takes no connection
-    (`Sql.start` / `DbStage.begin`).
-  - It takes ids only as `Ids.Supply.take` and `Ids.Supply.refill` say (and lazy retry-memoized
-    `DbM.IdMemo` for `DbM.freshId`). A `nextval` on a sequence of increment `block` answers a
-    value no other caller is given within `block`.
-  - A call whose request the program names `ordered` takes no held id: its ids are of a block
-    fetched for it, and its order (`Handler.Ctx.order`) is the block's first. `nextval` on a
-    sequence with `CACHE 1`, which `prepare` requires, answers each caller a larger value than any
-    it answered before, so a call that began after another committed has the larger order
-    (`LanesTests/PostgresSequenced.lean`). Without a source of ids such a call is answered
-    `unavailable`.
-  - PostgreSQL at `SERIALIZABLE` behaves like the model (`Lanes/Db/Model.lean`). This is a
-    premise of every theorem proved against the model.
+    (`DbStage.begin` / `DbMLiveStage.begin`).
+  - It takes ids lazily per transaction via `DbM.freshId` with retry-memoization (`CallFlow.IdMemo`)
+    from `Source`'s sequence blocks. A `nextval` on a sequence of increment `block` answers a value
+    no other caller is given within `block`.
+  - PostgreSQL at `SERIALIZABLE` behaves like the `DbM` store model (`Lanes/Db/DbMModel.lean`).
+    This is a premise of every theorem proved against the model.
   - A live query's attempt sends `SELECT pg_current_snapshot()` with `BEGIN`, so its text is the
     snapshot every later statement of the attempt reads at, since the attempt runs at
-    `REPEATABLE READ` or above (`Sql.isolation true`). A write's attempt sends what
-    `Live.announcement` makes of the changes its operations' answers give (`Op.changes`) as one
+    `SERIALIZABLE READ ONLY` (`isolationOf .read`). A write's attempt sends what
+    `Live.announcement` makes of the changes its operations' answers give (`sqlOpChanges`) as one
     statement before `COMMIT`: a row of `Live.table` keyed by `pg_current_xact_id()`, which is
     there exactly when the transaction commits. A snapshot sees a transaction exactly when its id
     is below `xmin`, or below `xmax` and not in progress (`LanesTests/PostgresLiveStore.lean`).
@@ -704,23 +671,18 @@ given rows in a transaction it rolls back, for the oracle and an application's c
     chooses. A snapshot sees every transaction an earlier one saw, so a row let go of was seen
     by a read that began within half of `keep_ms`; this holds across instances whose clocks
     drift by less than half of `keep_ms` over it. Stopping waits for the read in flight.
-  - `Database.start` creates `Live.table` for a program with live tables, under the lock of the
-    migrations, before any of its calls runs.
-  - An attempt begins `READ ONLY` when `Sql.isolation` says so. PostgreSQL gives such a
-    transaction the reads the model gives a transaction that only reads. By its documentation
-    they are valid once it has committed.
+  - `prepare` creates `Live.table` when live tables are declared, under the lock of the
+    migrations, before serving starts.
+  - An attempt begins `READ ONLY` when `isolationOf .read` says so (`QueryME`). PostgreSQL gives
+    such a transaction the reads the model gives a read-only query. By its documentation they are
+    valid once it has committed.
   - `migrateOnce` runs the pending migrations in one transaction under an advisory lock, and
     does what `Sql.plan` decides: it refuses, rolled back and running nothing, when a recorded
     migration's text changed (`LanesTests/PostgresMigrations.lean`).
-  - `Database.start` runs a program's calls only after `prepare` found no problem, and only
-    when a call takes no more ids than a block of the store's source. Every program started on
-    one `Database` draws from its one `Source`.
+  - `Database.prepare` runs migrations and checks declared tables/sequences before serving.
   - Nothing in an attempt throws once its `COMMIT` has been sent: `Session.exec` answers a
     reply that is lost as `unknown`, and handing the connection back (`Pool.withSession`)
-    does not throw. `Driver.attempts` catches whatever an attempt throws and takes the attempt
-    as one that did not commit (`Attempt.dropped`), which `Retry.next` tries again. So an
-    exception thrown after `COMMIT` was sent would run again a transaction that may have
-    committed.
+    does not throw.
 - **Not tested:** On a core's loop: a connection lost after `COMMIT` is sent, the deadlines of
   a request and of a connection that opens, the pool's refusal and a checkout that expires, a
   fetch of ids that fails, and SCRAM. `LanesTests/PostgresCores.lean` runs only beside a PostgreSQL.
@@ -738,10 +700,10 @@ given rows in a transaction it rolls back, for the oracle and an application's c
 
 ### SQLite as a store
 
-`Lanes/Services/Sqlite/IO/Database.lean`, 1013 lines
+`Lanes/Services/Sqlite/IO/Database.lean`, 745 lines
 
 - **Does:** `Sqlite.Database`, the store an application's `main` gives a server for a `sqlite:`
-  URL (`LanesTests/Sqlite/Todo.lean` chooses it so; what `lanes new` writes refuses it): its connections
+  URL (`LanesTests/Sqlite/Store.lean` exercises it; what `lanes new` writes refuses it): its connections
   managed by `Lanes.Pool.Runner` (bounded by `checkoutTimeout_ms`), each attempt on a free one off the
   thread that asked, its start, its calls and its ids. On tasks an attempt runs on Lean's managed task
   pool; on loops on an offload thread of the server (`Cores.Seat.offload`), and the core's driver
@@ -891,9 +853,9 @@ given rows in a transaction it rolls back, for the oracle and an application's c
 ### Unproved runtime and PostgreSQL state-machine modules
 
 `Lanes/Services/Postgres/EngineState.lean`, 713 lines\
-`Lanes/Services/Postgres/CoreState.lean`, 619 lines\
-`Lanes/Web/LiveState.lean`, 474 lines\
-`Lanes/Web/CoresTypes.lean`, 225 lines\
+`Lanes/Services/Postgres/CoreState.lean`, 400 lines\
+`Lanes/Web/LiveState.lean`, 444 lines\
+`Lanes/Web/CoresTypes.lean`, 226 lines\
 `Lanes/Web/ServerConfig.lean`, 124 lines
 
 - **Does:** Pure state structures, step transitions, and configuration types extracted from the

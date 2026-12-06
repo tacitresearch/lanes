@@ -158,12 +158,6 @@ def minExpiry (ws : Std.HashMap Nat (Watch × Nat)) (fallback : Nat) : Nat :=
   | some m => m
   | none => fallback
 
-/-- Earliest expiry timestamp across verified legacy `?w=` watches, or `0` if empty. -/
-def minLegacyExpiry (watches : List (Watch × Nat)) : Nat :=
-  match watches with
-  | [] => 0
-  | (_, exp0) :: rest => rest.foldl (fun acc (_, exp) => min acc exp) exp0
-
 /-- Verify all POST subscription watch tokens against `keys`, `now_s`, `session`, and `maxTokBytes`. -/
 def verifySubWatches (keys : Auth.Keys) (now_s : Nat) (session : String) (maxTokBytes : Nat)
     (ws : List SubWatch) : Option (List (Nat × Watch × Nat)) :=
@@ -400,22 +394,6 @@ def attachSub (st : StreamTable) (handle session : String) (now now_s : Nat)
         (.ok c nextEv slot.watches.size,
           { st with active := st.active.insert c slot', byHead := byHead' })
 
-/-- Reserve a legacy `?w=` stream slot if below `conns_max`. -/
-def openLegacy (st : StreamTable) (conns_max c now expires_s : Nat) (session : String)
-    (headId : Option ReqId) : Bool × StreamTable :=
-  if st.active.size + st.gone.size < conns_max then
-    let byHead' := match headId with
-      | some hid => st.byHead.insert hid c
-      | none => st.byHead
-    (true, { st with
-      active := st.active.insert c { lastPulled_ms := now, lastEvent := 1, session, expires_s, headId }
-      byHead := byHead' })
-  else (false, st)
-
-def rollbackLegacy (st : StreamTable) (c : Nat) (headId : Option ReqId) : StreamTable :=
-  let byHead' := match headId with | some hid => st.byHead.erase hid | none => st.byHead
-  { st with active := st.active.erase c, byHead := byHead' }
-
 /-- Process a subsequent SSE pull on connection `c`: validate revocation/expiry/session, refresh
 lease + `headId`, and dequeue the next pending event if any. -/
 def pull (st : StreamTable) (c now : Nat) (now_s? : Option Nat) (session : String)
@@ -453,21 +431,13 @@ def pull (st : StreamTable) (c now : Nat) (now_s? : Option Nat) (session : Strin
                                                        pending := rest, headId := slotHead }
               byHead := byHead' })
 
-/-- Handle SSE socket disconnect for `headId`: evict legacy streams immediately (`some c`) or
-detach the socket from POST handles (`none`). -/
+/-- Handle SSE socket disconnect for `headId`: evict the live stream immediately so closing an SSE
+socket frees its `conns_max` slot without waiting `lease_ms` (stateless signed cookies re-hydrate
+seamlessly on any reconnect or subsequent `POST /_lanes/live`). -/
 def disconnect (st : StreamTable) (headId : ReqId) : Option Nat × StreamTable :=
   match st.byHead.get? headId with
   | none => (none, st)
-  | some c =>
-    match st.active.get? c with
-    | none => (none, { st with byHead := st.byHead.erase headId })
-    | some slot =>
-      match slot.handle with
-      | none => (some c, st.evict c)
-      | some _ =>
-        (none, { st with
-          active := st.active.insert c { slot with headId := none }
-          byHead := st.byHead.erase headId })
+  | some c => (some c, st.evict c)
 
 end StreamTable
 

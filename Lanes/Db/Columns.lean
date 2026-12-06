@@ -4,7 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Lanes.Db.ReadOnly
+public import Lanes.Db.Query
 
 /-!
 # A Lean type as columns
@@ -15,10 +15,10 @@ isomorphic types thereof (such as finite enums), never `NULL`, or `Option` of on
 `none` as `NULL`. A structure is its fields' columns, one after another (`Columns`), and each
 piece carries both laws, so a derived table has both by construction: a value reads back from its
 row (`TableOf.ofRow_toRow`), and a row that reads back is the row of what it read
-(`Columns.toRow_of_ofRow`), which a proof about what a scan found uses.
+(`Columns.toRow_of_ofRow`).
 
-`KeyOf` and `IndexOf` wrap a table's primary key and secondary indexes with their Lean types so
-`get`, `getForUpdate`, `delete`, `lookup`, `count`, and `IN` scans are type-checked at compile time.
+`KeyOf` and `IndexOf` wrap a table's primary key and secondary indexes with their Lean types;
+`TableCodec` pairs `TableOf`, `KeyOf`, and row-decode injectivity for `DbM` `TableRef` lenses.
 
 `Int` and `Nat` have no column: a column holds 64 bits, and a value that does not fit would not
 read back.
@@ -27,6 +27,25 @@ read back.
 @[expose] public section
 
 namespace Lanes.Db
+
+/-- A Lean type stored in a table. -/
+structure TableOf (α : Type) where
+  table : Table
+  toRow : α → Row
+  ofRow : Row → Option α
+  ofRow_toRow : ∀ a, ofRow (toRow a) = some a
+
+namespace TableOf
+
+/-- Every row of the table that reads back is a value `P` admits. -/
+def Every {α : Type} (t : TableOf α) (P : α → Prop) (db : Db) : Prop :=
+  ∀ x ∈ db.rows t.table.name, ∀ a, t.ofRow x = some a → P a
+
+instance decidableEvery {α : Type} (t : TableOf α) (P : α → Prop) [DecidablePred P] :
+    DecidablePred (t.Every P) :=
+  fun db => decidable_of_iff (∀ x ∈ db.rows t.table.name, ∀ a ∈ t.ofRow x, P a) Iff.rfl
+
+end TableOf
 
 /-- A type stored in one column that is never `NULL`.
 Core v0.1 maps onto `Ty` (`int`, `bytes`, `text`, `bool`); v0.2 types (e.g. `timestamptz`,
@@ -218,26 +237,6 @@ def of {α β : Type} [ColumnOf β] (t : TableOf α) (index : Nat)
 
 end ColOf
 
-/-- Project a single typed column from a scan in a transaction. -/
-def TableOf.scanCol {α β : Type} (t : TableOf α) (col : ColOf t β) (s : Scan) :
-    Txn (List β) := do
-  (← t.scanCols s [col.index]).mapM fun
-    | [v] =>
-      match col.read v with
-      | some b => .pure b
-      | none => .abort s!"column {col.index} of {t.table.name} does not decode"
-    | _ => .abort s!"column {col.index} of {t.table.name} returned wrong width"
-
-/-- Project a single typed column from a scan in a read-only query. -/
-def QueryOf.scanCol {α β : Type} (t : QueryOf α) (col : ColOf t.of β) (s : Scan) :
-    Query (List β) := do
-  (← t.scanCols s [col.index]).mapM fun
-    | [v] =>
-      match col.read v with
-      | some b => .pure b
-      | none => .abort s!"column {col.index} of {t.of.table.name} does not decode"
-    | _ => .abort s!"column {col.index} of {t.of.table.name} returned wrong width"
-
 /-- Columns of a table, and a type written as their values, in order: a row, or its start. -/
 structure Columns (α : Type) where
   columns : List Column
@@ -356,34 +355,12 @@ namespace KeyOf
 
 variable {α κ : Type} {t : TableOf α} (k : KeyOf t κ)
 
-def get (key : κ) : Txn (Option α) := t.get (k.encode key)
-
-def getForUpdate (key : κ) : Txn (Option α) := t.getForUpdate (k.encode key)
-
-def delete (key : κ) : Txn Bool := t.delete (k.encode key)
-
-def queryGet (key : κ) : Query (Option α) := t.query.get (k.encode key)
-
 /-- The single column values of `keys` encoded by `k`, if `t` has a one-column primary key and
 each key encodes to one value. -/
 def singleValues (k : KeyOf t κ) (keys : List κ) : Option (List Value) :=
   if t.table.key == 1 then
     keys.mapM fun key => match k.encode key with | [v] => some v | _ => none
   else none
-
-/-- Fetch up to `limit` rows whose single-column primary key is in `keys`, in one `IN` query. -/
-def getMany [Scalar κ] (k : KeyOf t κ) (keys : List κ) (limit : Nat := min keys.length Scan.in_max)
-    (order : Order := .asc) : Txn (List α) :=
-  match k.singleValues keys with
-  | some vs => t.scan { table := t.table, mem := some (0, vs), order, limit }
-  | none => .abort s!"table {t.table.name} does not have a single-column primary key"
-
-/-- Read-only version of `getMany` for single-column primary keys. -/
-def queryGetMany [Scalar κ] (k : KeyOf t κ) (keys : List κ)
-    (limit : Nat := min keys.length Scan.in_max) (order : Order := .asc) : Query (List α) :=
-  match k.singleValues keys with
-  | some vs => t.query.scan { table := t.table, mem := some (0, vs), order, limit }
-  | none => .abort s!"table {t.table.name} does not have a single-column primary key"
 
 end KeyOf
 
@@ -417,42 +394,6 @@ structure IndexOf {α : Type} (t : TableOf α) (κ : Type) (lead : Type := κ) w
   encodeLead : lead → Value
   decode_encode : ∀ k, decode (encode k) = some k
   encode_decode : ∀ {r k}, decode r = some k → encode k = r
-
-namespace IndexOf
-
-variable {α κ lead : Type} {t : TableOf α} (idx : IndexOf t κ lead)
-
-def lookup (vals : κ) (limit : Nat) : Txn (List α) :=
-  t.lookup idx.index (idx.encode vals) limit
-
-def count (vals : κ) : Txn Nat :=
-  t.count { table := t.table, index := some idx.index, eq := idx.encode vals, limit := 0 }
-
-def queryLookup (vals : κ) (limit : Nat) : Query (List α) :=
-  t.query.lookup idx.index (idx.encode vals) limit
-
-def queryCount (vals : κ) : Query Nat :=
-  t.query.count { table := t.table, index := some idx.index, eq := idx.encode vals, limit := 0 }
-
-/-- Scan rows where the first column of `idx` is in `vals`, ordered by primary key (or `orderIndex`). -/
-def scanIn (vals : List lead) (limit : Nat) (order : Order := .asc)
-    (orderIndex : Option Index := none) : Txn (List α) :=
-  match idx.index.columns.head? with
-  | some col =>
-    t.scan { table := t.table, index := orderIndex, mem := some (col, vals.map idx.encodeLead),
-             order, limit }
-  | none => .abort s!"index {idx.index.name} of {t.table.name} has no columns"
-
-/-- Read-only version of `scanIn`. -/
-def queryScanIn (vals : List lead) (limit : Nat) (order : Order := .asc)
-    (orderIndex : Option Index := none) : Query (List α) :=
-  match idx.index.columns.head? with
-  | some col =>
-    t.query.scan { table := t.table, index := orderIndex, mem := some (col, vals.map idx.encodeLead),
-                   order, limit }
-  | none => .abort s!"index {idx.index.name} of {t.table.name} has no columns"
-
-end IndexOf
 
 /-- Build an `IndexOf` from the index's `Columns` and leading-column type (scalar or nullable). -/
 def Columns.indexOf {α κ : Type} (lead : Type) [ColumnOf lead] (t : TableOf α) (index : Index)

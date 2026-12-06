@@ -5,7 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Web.Http.EffectRouter
-public import Lanes.Web.Http.RouterSound
+public import Lanes.Web.Http.RouteSound
 
 /-!
 Soundness theorems for `Lanes.Http.Effect.EffectRouter`:
@@ -314,5 +314,117 @@ theorem forall_routes_auth_pure (router : EffectRouter Q Cmd Ext E) (req : Reque
     rfl
 
 end EffectRouter
+
+/-! ## Shared CSRF, anonymous CSRF, prefix stripping, and rate-limit policy soundness -/
+
+section SharedPolicy
+
+variable {U : Type}
+
+/-- `checkCsrf` fails closed when `AuthScheme.origin` is unset for anonymous or cookie-authenticated
+requests. -/
+theorem checkCsrf_none_origin (scheme : Http.AuthScheme U) (ctx : Http.Ctx U) (h : scheme.origin = none)
+    (hnotBearer : ctx.auth.all (·.viaCookie) = true) :
+    scheme.checkCsrf ctx = false := by
+  cases ha : ctx.auth with
+  | none => simp [Http.AuthScheme.checkCsrf, ha, h]
+  | some a =>
+    simp only [ha, Option.all_some] at hnotBearer
+    simp [Http.AuthScheme.checkCsrf, ha, hnotBearer, h]
+
+/-- Non-cookie credentials (`viaCookie = false`, e.g. Bearer tokens) are not subject to browser
+CSRF checks. -/
+theorem checkCsrf_bearer (scheme : Http.AuthScheme U) (ctx : Http.Ctx U) {a : AuthenticatedAs U}
+    (ha : ctx.auth = some a) (hbearer : a.viaCookie = false) :
+    scheme.checkCsrf ctx = true := by
+  simp [Http.AuthScheme.checkCsrf, ha, hbearer]
+
+/-- `checkCsrf` fails closed for cookie-authenticated requests when `AuthScheme.keys` is unset. -/
+theorem checkCsrf_cookie_none_keys (scheme : Http.AuthScheme U) (ctx : Http.Ctx U) {a : AuthenticatedAs U}
+    (ha : ctx.auth = some a) (hcookie : a.viaCookie = true) (hk : scheme.keys = none) :
+    scheme.checkCsrf ctx = false := by
+  simp [Http.AuthScheme.checkCsrf, ha, hcookie, hk]
+
+/-- `checkCsrf` fails closed for anonymous and cookie-authenticated requests when both `Origin`
+and `Sec-Fetch-Site` headers are absent. -/
+theorem checkCsrf_missing_origin_headers (scheme : Http.AuthScheme U) (ctx : Http.Ctx U)
+    (hnotBearer : ctx.auth.all (·.viaCookie) = true)
+    (ho : ctx.request.headerValues "origin" = [])
+    (hs : ctx.request.headerValues "sec-fetch-site" = []) :
+    scheme.checkCsrf ctx = false := by
+  have hsame : ∀ origin, ctx.request.sameOrigin origin = false := fun origin => by
+    simp [Request.sameOrigin, ho, hs]
+  cases ha : ctx.auth with
+  | none =>
+    cases horg : scheme.origin <;> simp [Http.AuthScheme.checkCsrf, ha, horg, hsame]
+  | some a =>
+    simp only [ha, Option.all_some] at hnotBearer
+    cases horg : scheme.origin <;> simp [Http.AuthScheme.checkCsrf, ha, hnotBearer, horg, hsame]
+
+/-- `checkCsrf` fails closed for anonymous requests when `anonCsrf` is configured without signing
+`keys`. -/
+theorem checkCsrf_anon_none_keys (scheme : Http.AuthScheme U) (ctx : Http.Ctx U) {cfg : AnonCsrf.Config}
+    (ha : ctx.auth = none) (hcfg : scheme.anonCsrf = some cfg) (hk : scheme.keys = none) :
+    scheme.checkCsrf ctx = false := by
+  simp [Http.AuthScheme.checkCsrf, ha, hcfg, hk]
+
+/-- `checkCsrf` fails closed for anonymous requests when `anonCsrf` is configured and the request
+lacks the anonymous CSRF cookie. -/
+theorem checkCsrf_anon_missing_cookie (scheme : Http.AuthScheme U) (ctx : Http.Ctx U) {cfg : AnonCsrf.Config}
+    (ha : ctx.auth = none) (hcfg : scheme.anonCsrf = some cfg)
+    (hnoCookie : ctx.request.cookie? (AnonCsrf.cookieName cfg) = none) :
+    scheme.checkCsrf ctx = false := by
+  simp only [Http.AuthScheme.checkCsrf, ha, hcfg]
+  cases hk : scheme.keys with
+  | none => simp
+  | some keys =>
+    simp only
+    cases hsup : (ctx.request.header? scheme.csrfHeader.toLower).orElse (fun _ => ctx.request.field? scheme.csrfField) with
+    | none => simp
+    | some tok => simp [AnonCsrf.verify, hnoCookie]
+
+/-- An anonymous CSRF cookie and form token verify before expiry. -/
+theorem anonCsrf_verify_valid (keys : Auth.Keys) (cfg : AnonCsrf.Config)
+    {issued_s now_s : Nat} (h : now_s < issued_s + cfg.ttl_s) (nonce : String)
+    (req : Request) (hcookie : req.cookie? (AnonCsrf.cookieName cfg) =
+      some (Auth.sign keys AnonCsrf.purpose (issued_s + cfg.ttl_s) nonce)) :
+    AnonCsrf.verify keys cfg now_s req (Auth.formToken keys nonce) = true := by
+  simp [AnonCsrf.verify, hcookie, Auth.verify_sign keys AnonCsrf.purpose h, Auth.checkForm_formToken]
+
+/-- An expired anonymous CSRF cookie is refused even with the matching form token. -/
+theorem anonCsrf_verify_expired (keys : Auth.Keys) (cfg : AnonCsrf.Config)
+    {issued_s now_s : Nat} (h : issued_s + cfg.ttl_s ≤ now_s) (nonce : String)
+    (req : Request) (hcookie : req.cookie? (AnonCsrf.cookieName cfg) =
+      some (Auth.sign keys AnonCsrf.purpose (issued_s + cfg.ttl_s) nonce)) :
+    AnonCsrf.verify keys cfg now_s req (Auth.formToken keys nonce) = false := by
+  simp [AnonCsrf.verify, hcookie, Auth.sign, Auth.verify_expired keys keys.current AnonCsrf.purpose h]
+
+/-- `Endpoint.stripPrefix` succeeds iff the request path begins with `segs`. -/
+theorem stripPrefix_eq_some (segs path rest : List String) :
+    Endpoint.stripPrefix segs path = some rest ↔ path = segs ++ rest := by
+  induction segs generalizing path with
+  | nil => simp [Endpoint.stripPrefix, eq_comm]
+  | cons s segs ih =>
+    cases path with
+    | nil => simp [Endpoint.stripPrefix]
+    | cons p ps =>
+      simp only [Endpoint.stripPrefix, List.cons_append, List.cons.injEq]
+      by_cases h : s = p
+      · subst h; simp [ih]
+      · have hbeq : (s == p) = false := beq_eq_false_iff_ne.mpr h
+        simp [hbeq, Ne.symm h]
+
+/-- `RateLimitPolicy.check` keeps the token-bucket table bounded by `rl.config.maxKeys`. -/
+theorem rateLimit_check_bounded (rl : RateLimitPolicy) (proxy : TrustedProxyConfig)
+    {tab : RateLimit.Table String} (h : tab.buckets.size ≤ rl.config.maxKeys) (req : Request) :
+    (rl.check proxy tab req).2.buckets.size ≤ rl.config.maxKeys := by
+  unfold RateLimitPolicy.check
+  dsimp only
+  split
+  · exact h
+  · next key _ =>
+    split <;> exact RateLimit.Table.size_allow_le rl.config h key req.arrived_ms rl.cost
+
+end SharedPolicy
 
 end Lanes.Http.Effect

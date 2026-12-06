@@ -53,38 +53,6 @@ def rows : TableOf (String × A × Int64) where
   ofRow := k.ofRow
   ofRow_toRow p := by simp [ofRow, k.payload.decode_encode]
 
-/-- Run `body` once under `key`, recording `now_ms`: a key already stored answers what it was
-given, and runs nothing. -/
-def once (key : String) (body : Txn A) (now_ms : Int64 := 0) : Txn A := do
-  match ← k.rows.get [.text key] with
-  | some (_, a, _) => pure a
-  | none =>
-    let a ← body
-    if ← k.rows.insert (key, a, now_ms) then pure a
-    else .abort s!"the key {key} was taken in its own transaction"
-
-/-- Delete rows whose keys are listed, returning how many were removed. -/
-def deleteKeys : List Row → Txn Nat
-  | [] => pure 0
-  | r :: rs => do
-    let n ← match r with
-      | [.text key] => do if ← Txn.delete k.table [.text key] then pure 1 else pure 0
-      | _ => pure 0
-    return n + (← deleteKeys rs)
-
-/-- Delete up to `limit` idempotency keys strictly older than `cutoff_ms` (`created_at_ms < cutoff_ms`),
-returning how many rows were removed. Scans only the key column so unreadable answers cannot block
-pruning. -/
-def pruneBefore (cutoff_ms : Int64) (limit : Nat) : Txn Nat := do
-  if limit == 0 then pure 0
-  else
-    let scan : Scan :=
-      { table := k.table, index := some byCreated,
-        upper := some { value := .int cutoff_ms, inclusive := false },
-        limit := min limit Scan.limit_max }
-    let keys ← Txn.scanCols scan [0]
-    k.deleteKeys keys
-
 /-! ## Native `DbM` / `TableRef` idempotency keys with payload-mismatch detection -/
 
 /-- Typed idempotency-key row for `DbM` / `TableRef`, storing the request fingerprint

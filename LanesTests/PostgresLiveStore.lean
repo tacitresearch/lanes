@@ -11,60 +11,67 @@ import LanesTests.LiveServe
 
 namespace LanesTests.PostgresLiveStore
 
-open Lanes Lanes.Db Lanes.Postgres Lanes.Http Std.Async LanesTests.PostgresLive
+open Lanes Lanes.Db Lanes.Postgres Lanes.Http Lanes.Http.Effect Std.Async LanesTests.PostgresLive
 
-def byBody : Index := { name := "lanes_notes_by_body", columns := [1] }
+lanes_data structure PgNoteRow where
+  id : Int64
+  body : String
+  deriving DecidableEq, Repr
+  table lanes_notes key id
+    index lanes_notes_by_body on body
+
+lanes_data structure PgSecretRow where
+  id : Int64
+  body : String
+  deriving DecidableEq, Repr
+  table lanes_secrets key id
+
+lanes_data schema PgLiveDb where
+  notes : Int64 => PgNoteRow := lanes_notes
+  secrets : Int64 => PgSecretRow := lanes_secrets
 
 def notes : TableOf (Int64 × String) where
-  table := { name := "lanes_notes", key := 1, indexes := [byBody]
-             columns := [{ name := "id", ty := .int }, { name := "body", ty := .text }] }
+  table := lanes_notes.table
   toRow p := [.int p.1, .text p.2]
   ofRow | [.int i, .text b] => some (i, b) | _ => none
   ofRow_toRow _ := rfl
 
 def secrets : TableOf (Int64 × String) where
-  table := { name := "lanes_secrets", key := 1, columns := [{ name := "id", ty := .int }, { name := "body", ty := .text }] }
+  table := lanes_secrets.table
   toRow p := [.int p.1, .text p.2]
   ofRow | [.int i, .text b] => some (i, b) | _ => none
   ofRow_toRow _ := rfl
 
-inductive Req where
-  | write (id : Int64) (body : String)
-  | many (n : Nat)
-  | hide (id : Int64)
-  | read (id : Int64)
-  | look (id : Int64)
-  deriving DecidableEq
+def readQ (id : Int64) : QueryM PgLiveDb (Option PgNoteRow) :=
+  PgLiveDb.notesRef.get id
 
-def readQ (id : Int64) : Query (Option (Int64 × String)) := notes.query.get [.int id]
+def writeTxn (id : Int64) (body : String) : TxnM PgLiveDb Unit :=
+  discard <| PgLiveDb.notesRef.upsert { id, body }
 
-def handler : Handler Req (Option (Int64 × String)) where
-  txn
-    | .write id body => do discard <| notes.upsert (id, body); return none
-    | .many n => do
-      for k in List.range n do discard <| notes.upsert (Int64.ofNat (1000 + k), String.ofList (List.replicate 200 'x') ++ toString k)
-      return none
-    | .hide id => do discard <| secrets.upsert (id, "x"); return none
-    | .read id => (readQ id).txn
-    | .look id => (readQ id).txn
+def manyTxn (n : Nat) : TxnM PgLiveDb Unit := do
+  for k in List.range n do
+    discard <| PgLiveDb.notesRef.upsert
+      { id := Int64.ofNat (1000 + k), body := String.ofList (List.replicate 200 'x') ++ toString k }
 
-def program : Program Req (Option (Int64 × String)) :=
-  { schema := [notes.table, secrets.table], handler
-    queries := fun | .read id | .look id => some ⟨readQ id, fun _ => rfl⟩ | .write .. | .many _ | .hide _ => none
-    live := fun | .read _ => true | .write .. | .many _ | .hide _ | .look _ => false
-    liveTables := ["lanes_notes"] }
+def hideTxn (id : Int64) : TxnM PgLiveDb Unit :=
+  discard <| PgLiveDb.secretsRef.upsert { id, body := "x" }
 
 def migration : String × String :=
   ("0001_lanes_notes.sql",
     "CREATE TABLE lanes_notes (id bigint NOT NULL PRIMARY KEY, body text COLLATE \"C\" NOT NULL);\n"
-    ++ "CREATE INDEX lanes_notes_by_body ON lanes_notes (body);\n"
+    ++ "CREATE INDEX lanes_notes_lanes_notes_by_body ON lanes_notes (body);\n"
     ++ "CREATE TABLE lanes_secrets (id bigint NOT NULL PRIMARY KEY, body text COLLATE \"C\" NOT NULL);\n")
 
-def router : Router Unit Req (Option (Int64 × String)) :=
-  { endpoints := [
-      Endpoint.txn (.get ("write" /> .slug)) (fun n _ =>
-        .ok (.write (Int64.ofNat n.text.toNat!) "loop", fun _ => .text "ok"))
-        (policy := { csrf := false, securityHeaders := false })] }
+def router : EffectRouter (QueryM PgLiveDb) (TxnM PgLiveDb) :=
+  (EffectRouter.empty (Q := QueryM PgLiveDb) (Cmd := TxnM PgLiveDb)).mount
+    ({ endpoints := [
+        Endpoint.eff "write" (TypedRoute.get ("write" /> .slug))
+          (policy := { csrf := false, securityHeaders := false })
+          (fun n () _ => do
+            match ← RouteEff.runTxn (writeTxn (Int64.ofNat n.text.toNat!) "loop") with
+            | .ok () => return .text "ok"
+            | .aborted e | .failed e | .unknown e => return .text e 500)] } :
+      SubRouter (QueryM PgLiveDb) (TxnM PgLiveDb) Unit)
 
 def within (ms : Nat) (p : IO Bool) : IO Bool := do
   for _ in [0:ms / 10] do
@@ -75,36 +82,43 @@ def within (ms : Nat) (p : IO Bool) : IO Bool := do
 def live : IO (List (String × Bool)) := do
   let some (host, port) ← server | return ← Lanes.Testing.skip "postgres live store" .postgres
   let cfg := config host port "lanes_trust" none
-  let errors ← (Typed.reset cfg program.schema [migration.1] []).block
+  let errors ← (Typed.reset cfg PgLiveDb.schema [migration.1] []).block
   unless errors.isEmpty do return [(s!"postgres live store: reset: {errors}", false)]
+  let liveTables := [notes.table.name]
   let db : Database := { pool := ← Pool.new cfg, migrations := [migration] }
-  let .ok calls ← (Store.start db program).block | return [("postgres live store: the program starts", false)]
-  let some watch := calls.watch | return [("postgres live store: the store watches", false)]
-  let some ann := Store.announcements db | return [("postgres live store: the store announces", false)]
+  let prepErrs ← (db.prepareSchema PgLiveDb.schema liveTables).block
+  unless prepErrs.isEmpty do return [(s!"postgres live store: prepareSchema: {prepErrs}", false)]
+  let ann := db.announcements
   let heard ← IO.mkRef (#[] : Array Heard)
   let stop ← ann.listen fun h => heard.modify (·.push h)
   let listening ← within 5000 do return (← heard.get).size ≥ 1
-  let before ← (watch (.read 1)).block
-  discard <| (calls.call (.write 1 "a")).block
+  let before ← (db.watchQuery (readQ 1) liveTables).block
+  discard <| (db.runTxn (writeTxn 1 "a") "write" liveTables).block
   let one ← within 5000 do return (← heard.get).size ≥ 2
-  let after ← (watch (.read 1)).block
-  discard <| (calls.call (.hide 1)).block
-  discard <| (calls.call (.many 60)).block
+  let after ← (db.watchQuery (readQ 1) liveTables).block
+  discard <| (db.runTxn (hideTxn 1) "hide" liveTables).block
+  discard <| (db.runTxn (manyTxn 60) "many" liveTables).block
   let many ← within 5000 do return (← heard.get).size ≥ 3
   IO.sleep 300
-  let .ok started ← (Http.start db program).block | return [("postgres live store: started on loops", false)]
-  let server ← Http.serve (.router started router (opts := { live := { keys := [⟨0, Hmac.Key.of LanesTests.LiveServe.key⟩] } })) { port := 0, cores := 1 }
-  let at_ := server.port
+  let srv ← Http.serve
+    (App.serveEffect router (db.effectBackendTxnM PgLiveDb liveTables)
+      (opts := { live := { keys := [⟨0, Hmac.Key.of LanesTests.LiveServe.key⟩] }
+                 announcements := some ann }))
+    { port := 0, cores := 1 }
+  let at_ := srv.port
   let r ← Http.Client.fetch at_ { method := .get, path := ["write", "7"] }
   let onLoop ← within 5000 do return (← heard.get).size ≥ 4
-  server.stop.block
+  srv.stop.block
   stop
   -- Verify the per-core loop driver periodically prunes `lanes_announced` to `announced_max`.
   let dbPrune : Database := { pool := ← Pool.new cfg, migrations := [migration], live := { announced_max := 5 } }
-  let .ok startedPrune ← (Http.start dbPrune program).block
-    | return [("postgres live store: prune program starts", false)]
-  let pruneSrv ← Http.serve (.router startedPrune router
-      (opts := { live := { keys := [⟨0, Hmac.Key.of LanesTests.LiveServe.key⟩] } })) { port := 0, cores := 1 }
+  let prunePrep ← (dbPrune.prepareSchema PgLiveDb.schema liveTables).block
+  unless prunePrep.isEmpty do return [(s!"postgres live store: prune prepareSchema: {prunePrep}", false)]
+  let pruneSrv ← Http.serve
+    (App.serveEffect router (dbPrune.effectBackendTxnM PgLiveDb liveTables)
+      (opts := { live := { keys := [⟨0, Hmac.Key.of LanesTests.LiveServe.key⟩] }
+                 announcements := some dbPrune.announcements }))
+    { port := 0, cores := 1 }
   let prunePort := pruneSrv.port
   for k in [0:Live.pruneInterval] do
     discard <| Http.Client.fetch prunePort { method := .get, path := ["write", toString (100 + k)] }
@@ -118,10 +132,9 @@ def live : IO (List (String × Bool)) := do
   let h0 : Option Heard := hs[0]?
   let h1 : Option Heard := hs[1]?
   let h2 : Option Heard := hs[2]?
-  let versionOf : Result (Option (Int64 × String) × Version × List Span) → Option Version
-    | .committed (_, v, _) => some v
-    | .failed _ | .unknown => none
-  let unwatched ← (watch (.look 1)).block
+  let versionOf : Outcome String (Option PgNoteRow × Version × List Span) → Option Version
+    | .ok (_, v, _) => some v
+    | .aborted _ | .failed _ | .unknown _ => none
   let seen := match h1 with | some (.commit v _) => some v | _ => none
   return [
     ("postgres live store: a listener hears lost with a snapshot first", listening && h0 matches some (.lost _)),
@@ -139,8 +152,6 @@ def live : IO (List (String × Bool)) := do
       many && match h2 with
         | some (.commit _ cs) => cs == [{ table := "lanes_notes", cells := [] }]
         | _ => false),
-    ("postgres live store: a query its program does not name live is not watched",
-      match unwatched with | .failed (.aborted _) => true | _ => false),
     ("postgres live store: a write served by the driver on a core's loop is announced too",
       r.status == 200 && onLoop && match looped with
         | some (.commit _ cs) => cs == [Change.ofRow notes.table [.int 7, .text "loop"], Change.ofKey notes.table [.int 7]]
@@ -153,21 +164,23 @@ rows hears `lost`, one within it each commit's changes, and rows a snapshot `kee
 def reader_live : IO (List (String × Bool)) := do
   let some (host, port) ← server | return ← Lanes.Testing.skip "postgres live reader" .postgres
   let cfg := config host port "lanes_trust" none
-  let errors ← (Typed.reset cfg program.schema [migration.1] []).block
+  let errors ← (Typed.reset cfg PgLiveDb.schema [migration.1] []).block
   unless errors.isEmpty do return [(s!"postgres live reader: reset: {errors}", false)]
+  let liveTables := [notes.table.name]
   let db : Database := { pool := ← Pool.new cfg, migrations := [migration]
                          live := { poll_ms := 300, keep_ms := 1200, rows_max := 2 } }
-  let .ok calls ← (Store.start db program).block | return [("postgres live reader: the program starts", false)]
+  let prepErrs ← (db.prepareSchema PgLiveDb.schema liveTables).block
+  unless prepErrs.isEmpty do return [(s!"postgres live reader: prepareSchema: {prepErrs}", false)]
   discard <| db.exec { sql := s!"DELETE FROM {Live.table}" } |>.block
-  let some ann := Store.announcements db | return [("postgres live reader: the store announces", false)]
+  let ann := db.announcements
   let heard ← IO.mkRef (#[] : Array Heard)
   let stop ← ann.listen fun h => heard.modify (·.push h)
   let started ← within 3000 do return (← heard.get).size ≥ 1
   IO.sleep 350
-  for k in [0:3] do discard <| (calls.call (.write (Int64.ofNat (20 + k)) "r")).block
+  for k in [0:3] do discard <| (db.runTxn (writeTxn (Int64.ofNat (20 + k)) "r") "write" liveTables).block
   let over ← within 3000 do return (← heard.get).size ≥ 2
   IO.sleep 350
-  discard <| (calls.call (.write 30 "s")).block
+  discard <| (db.runTxn (writeTxn 30 "s") "write" liveTables).block
   let one ← within 3000 do return (← heard.get).size ≥ 3
   IO.sleep 2800
   let left ← db.exec { sql := s!"SELECT count(*)::text FROM {Live.table}" } |>.block
@@ -190,23 +203,25 @@ def tricky : List Change :=
       some (.bool true), some (.bool false), some (.bytes ⟨#[0, 255, 124]⟩)] },
    { table := "u", cells := [] }]
 
-/-- What an attempt announces before its `COMMIT`, given `replies` in turn. -/
-def announced : Stage.Next Unit → List Reply → Option String
-  | .send (.statement st) (.announce _), _ => some st.sql
-  | .send _ stage, r :: rest => announced (stage.next r) rest
+/-- What a `DbMLiveStage` attempt announces before its `COMMIT`, given `replies` in turn. -/
+def announced (iso : Isolation) (liveTables : List String) :
+    Typed.DbMLiveStage.Step .write PgLiveDb String Unit → List Reply → Option String
+  | .send (.statement st) (.announce ..), _ => some ((st.params[0]?.join).getD st.sql)
+  | .send _ stage, r :: rest => announced iso liveTables (stage.next iso {} liveTables true false r) rest
   | _, _ => none
 
-def attempt (t : Txn Unit) (replies : List Reply) (isolation : Isolation := .serializable) : Option String :=
-  announced (Stage.begin isolation t fun cs => some { sql := Live.changes cs }) replies
+def attempt (t : TxnM PgLiveDb Unit) (replies : List Reply) (isolation : Isolation := .serializable) :
+    Option String :=
+  announced isolation [notes.table.name] (Typed.DbMLiveStage.begin isolation {} [notes.table.name] t) replies
 
 def found (cells : List String) : Reply := .rows { rows := [cells.map some] }
 
 def empty : Reply := .rows { rows := [] }
 
-def noteRow (id : Int64) (body : String) : Row := [.int id, .text body]
+def noteRow (id : Int64) (body : String) : PgNoteRow := { id, body }
 
-def readThenWrite (write : Txn Unit) : Txn Unit := do
-  discard <| Txn.get notes.table [.int 1]
+def readThenWrite (write : TxnM PgLiveDb Unit) : TxnM PgLiveDb Unit := do
+  discard <| PgLiveDb.notesRef.get 1
   write
 
 def cfg : Live.Reader.Config := { keep_ms := 1000, rows_max := 2, told_max := 8 }
@@ -260,35 +275,30 @@ def reader : List (String × Bool) :=
 
 def tests : List (String × Bool) :=
   [("postgres live: an update or a delete names the row before when the attempt read it, by its key "
-      ++ "or a scan, or wrote it, and its key alone when it did neither or under READ COMMITTED",
+      ++ "or a scan, or wrote it, and its key alone when it did neither",
       let t := notes.table
-      let u := secrets.table
       let one := found ["1"]
       let read := found ["1", "a"]
-      attempt (readThenWrite (discard <| Txn.update t (noteRow 1 "b"))) [read, one]
-          == some (Live.changes [.ofRow t (noteRow 1 "b"), .ofRow t (noteRow 1 "a")])
-        && attempt (readThenWrite (discard <| Txn.update t (noteRow 1 "b"))) [read, one] .readCommitted
-            == some (Live.changes [.ofRow t (noteRow 1 "b"), .ofKey t [.int 1]])
-        && attempt (do discard <| Txn.lookup t byBody [.text "a"] 10; discard <| Txn.delete t [.int 1])
-            [read, one] == some (Live.changes [.ofRow t (noteRow 1 "a")])
-        && attempt (readThenWrite do discard <| Txn.upsert t (noteRow 2 "c"); discard <| Txn.delete t [.int 1])
-            [read, one, one]
-            == some (Live.changes [.ofRow t (noteRow 2 "c"), .ofKey t [.int 2], .ofRow t (noteRow 1 "a")])
-        && attempt (readThenWrite do discard <| Txn.upsert t (noteRow 1 "b"); discard <| Txn.delete t [.int 1])
-            [read, one, one]
-            == some (Live.changes [.ofRow t (noteRow 1 "b"), .ofRow t (noteRow 1 "a"), .ofRow t (noteRow 1 "b")])
-        && attempt (do
-              discard <| Txn.insert t (noteRow 1 "a")
-              discard <| Txn.update t (noteRow 1 "b")
-              discard <| Txn.delete t [.int 1]) [one, one, one]
-            == some (Live.changes [.ofRow t (noteRow 1 "a"), .ofRow t (noteRow 1 "b"),
-              .ofRow t (noteRow 1 "a"), .ofRow t (noteRow 1 "b")])
-        && attempt (do discard <| Txn.insert t (noteRow 1 "bad"); discard <| Txn.delete t [.int 1])
-            [empty, one] == some (Live.changes [.ofKey t [.int 1]])
-        && attempt (do discard <| Txn.get u [.int 1]; discard <| Txn.delete t [.int 1])
-            [read, one] == some (Live.changes [.ofKey t [.int 1]])
-        && attempt (discard <| Txn.update t (noteRow 1 "b")) [one]
-            == some (Live.changes [.ofRow t (noteRow 1 "b"), .ofKey t [.int 1]])),
+      let delRet := found ["1", "a"]
+      let r1a : Row := [.int 1, .text "a"]
+      let r1b : Row := [.int 1, .text "b"]
+      let r2c : Row := [.int 2, .text "c"]
+      attempt (readThenWrite (discard <| PgLiveDb.notesRef.replace (noteRow 1 "b"))) [read, one]
+          == some (Live.changes [.ofRow t r1b, .ofRow t r1a])
+        && attempt (do discard <| PgLiveDb.notesRef.scanWhere (lanes_notes.col.body.eq "a") (limit := 10)
+                       discard <| PgLiveDb.notesRef.delete 1)
+            [read, delRet] == some (Live.changes [.ofRow t r1a, .ofRow t r1a])
+        && attempt (readThenWrite do discard <| PgLiveDb.notesRef.upsert (noteRow 2 "c")
+                                     discard <| PgLiveDb.notesRef.delete 1)
+            [read, one, delRet]
+            == some (Live.changes [.ofRow t r2c, .ofKey t [.int 2], .ofRow t r1a, .ofRow t r1a])
+        && attempt (do discard <| PgLiveDb.notesRef.insert (noteRow 1 "bad")
+                       discard <| PgLiveDb.notesRef.delete 1)
+            [empty, delRet] == some (Live.changes [.ofRow t r1a, .ofKey t [.int 1]])
+        && attempt (do discard <| PgLiveDb.secretsRef.get 1; discard <| PgLiveDb.notesRef.delete 1)
+            [read, delRet] == some (Live.changes [.ofRow t r1a, .ofKey t [.int 1]])
+        && attempt (discard <| PgLiveDb.notesRef.replace (noteRow 1 "b")) [one]
+            == some (Live.changes [.ofRow t r1b, .ofKey t [.int 1]])),
     ("postgres live: a row reads back as its changes, whatever their text, and requires the v1: version prefix",
       (Live.changes tricky).startsWith Live.changesVersion
         && Live.changes? (Live.changes tricky) == some tricky
@@ -318,8 +328,6 @@ def tests : List (String × Bool) :=
     ("postgres live: excess-row pruning bounds lanes_announced periodically when no listener runs",
       let rCfg : Live.Reader.Config := { announced_max := 500 }
       let st := Live.pruneExcess rCfg.announced_max
-      let driverBoundCheck : Typed.Driver Unit Unit → Bool := fun d => d.announced_max == Live.announced_max
-      let _ := driverBoundCheck
       st.prepare && st.params == [some "500"]
         && (st.sql.splitOn "OFFSET $1::bigint LIMIT 1").length == 2
         && (st.sql.splitOn "pg_snapshot_xmin(pg_current_snapshot())").length > 1
@@ -354,13 +362,13 @@ def serveMigration : String × String :=
 def onLoopEffectAndDbMLive : IO (List (String × Bool)) := do
   let some (host, port) ← server | return ← Lanes.Testing.skip "postgres dbm live & on-loop serveEffect" .postgres
   let cfg := config host port "lanes_trust" none
-  let errors ← (Typed.reset cfg program.schema [migration.1] []).block
+  let errors ← (Typed.reset cfg PgLiveDb.schema [migration.1] []).block
   unless errors.isEmpty do return [(s!"postgres dbm on-loop: reset: {errors}", false)]
   let db : Database := {
     pool := ← Pool.new cfg (policy := { max := 2, waiting_max := 16 })
     migrations := [migration]
     live := { poll_ms := 30 } }
-  let prepErrs ← (db.prepareSchema program.schema [notes.table.name]).block
+  let prepErrs ← (db.prepareSchema PgLiveDb.schema [notes.table.name]).block
   unless prepErrs.isEmpty do return [(s!"postgres dbm on-loop: prepareSchema: {prepErrs}", false)]
   let getNote (k : Int64) : QueryM Schema (Option (Int64 × String)) :=
     DbM.read {
@@ -433,7 +441,7 @@ def onLoopEffectAndDbMLive : IO (List (String × Bool)) := do
   let liveOpts : Live.Options := { keys := [⟨0, Hmac.Key.of LanesTests.LiveServe.key⟩], recheck_ms := 600000 }
   let srv ← Http.serve
     (App.serveEffect effRouter (db.effectBackendTxnM Schema [notes.table.name])
-      { live := liveOpts, announcements := Store.announcements db })
+      { live := liveOpts, announcements := some db.announcements })
     { port := 0, cores := 1, offload_max := 0, gate := { requestTimeout_ms := 300 }, poll_ms := 20 }
   let p := srv.port
   try
@@ -446,7 +454,7 @@ def onLoopEffectAndDbMLive : IO (List (String × Bool)) := do
     let liveTok := (rLive.header? Live.tokenHeader).getD ""
     let wroteLive ← IO.mkRef false
     let sseEvents ← if liveTok.isEmpty then pure [] else
-      LanesTests.LiveServe.stream p [liveTok]
+      LanesTests.LiveServe.subWatch p [liveTok]
         (fun es => !(LanesTests.LiveServe.named "changed" es).isEmpty)
         (timeout_ms := 5000) fun e => do
           if e.event == some "watching" && !(← wroteLive.get) then
@@ -480,9 +488,14 @@ def onLoopEffectAndDbMLive : IO (List (String × Bool)) := do
 def serve : IO (List (String × Bool)) := do
   let some (host, port) ← server | return ← Lanes.Testing.skip "postgres live serve" .postgres
   let cfg := config host port "lanes_trust" none
-  let errors ← (Typed.reset cfg LanesTests.LiveServe.program.schema [serveMigration.1] []).block
+  let errors ← (Typed.reset cfg LanesTests.LiveServe.LiveNotesDb.schema [serveMigration.1] []).block
   unless errors.isEmpty do return [(s!"postgres live serve: reset: {errors}", false)]
-  let base ← LanesTests.LiveServe.serving "postgres live serve" ({ pool := ← Pool.new cfg, migrations := [serveMigration] } : Database) 1500
+  let db : Database := { pool := ← Pool.new cfg, migrations := [serveMigration] }
+  let liveTables := [LanesTests.LiveServe.notes.table.name]
+  let prep ← (db.prepareSchema LanesTests.LiveServe.LiveNotesDb.schema liveTables).block
+  unless prep.isEmpty do return [(s!"postgres live serve: prepareSchema: {prep}", false)]
+  let backend := db.effectBackendTxnM LanesTests.LiveServe.LiveNotesDb liveTables
+  let base ← LanesTests.LiveServe.serving "postgres live serve" backend db.announcements 1500
   let f2 ← onLoopEffectAndDbMLive
   return base ++ f2
 

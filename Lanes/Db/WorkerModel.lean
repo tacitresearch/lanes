@@ -5,13 +5,14 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Db.Worker
-public import Lanes.Db.Model
+public import Lanes.Db.DbMModel
 public import Lanes.Outside.Idempotent
 
 /-!
 Process and `Outside` verification model for the jobs worker (`Lanes/Db/Worker.lean`): `process`,
-parallel composition with an application submitter (`withApp`), ports, and `world`. Kept separate
-from `Lanes/Db/Worker.lean` so serving binaries need no `Lanes.Model` or `Lanes.Outside` imports.
+parallel composition with an application submitter (`withApp`), ports into `DbM.Store.outside`,
+and `world`. Kept separate from `Lanes/Db/Worker.lean` so serving binaries need no `Lanes.Model`
+or `Lanes.Outside` imports.
 -/
 
 @[expose] public section
@@ -50,14 +51,28 @@ theorem attemptOf_attemptNumber (id lease : Int64) :
     rw [Nat.add_comm, Nat.add_mul_mod_self_right, Nat.mod_eq_of_lt h]
   simp [attemptOf, attemptNumber, hd, hm]
 
-/-- Standalone store port for a worker without application transactions. -/
-def standaloneStorePort : Db.Port (In W R) (Out W) Req (Ans W) where
+/-- Convert a `Db.Outcome` from `DbM.Store.outside` into a worker `Db.Result`. -/
+def outcomeToResult {A : Type} : Db.Outcome String A → Db.Result A
+  | .ok a => .committed a
+  | .aborted why => .failed (.aborted why)
+  | .failed _ => .failed .unavailable
+  | .unknown _ => .unknown
+
+/-- Convert a worker `Db.Result` into a `Db.Outcome` for `DbM.Store.outside`. -/
+def resultToOutcome {A : Type} : Db.Result A → Db.Outcome String A
+  | .committed a => .ok a
+  | .failed (.aborted why) => .aborted why
+  | .failed why => .failed why.describe
+  | .unknown => .unknown "commit outcome unknown"
+
+/-- Standalone `DbM` store port for a worker without application transactions. -/
+def standaloneStorePort : DbM.Store.Port (In W R) (Out W) String Req (Ans W) where
   call
     | .store c => some c
     | .run .. => none
-  reply r := .store r
+  reply r := .store ⟨r.id, outcomeToResult r.outcome⟩
   replied
-    | .store r => some r
+    | .store r => some ⟨r.id, resultToOutcome r.result⟩
     | .tick .. | .ran .. => none
 
 /-- Standalone RPC port for a worker's attempts. -/
@@ -90,26 +105,37 @@ abbrev AppOut (Q W : Type) := Out W ⊕ Db.Call Q
 def withApp (Q A : Type) : Process (State × Nat) (AppIn Q A W R) (AppOut Q W) :=
   (process cfg).par (appProcess Q A)
 
-/-- How the shared store sees `withApp`: worker calls take even ids (`2 * id`) and application
-calls take odd ids (`2 * id + 1`). -/
-def storePort {Q A : Type} : Db.Port (AppIn Q A W R) (AppOut Q W) (Q ⊕ Req) (A ⊕ Ans W) where
+/-- Combine an application `DbM` transaction handler and a worker `Req` handler into one
+sum-typed `TxnM` handler for `DbM.Store.outside`. -/
+def besideM {S Q A : Type} (app : Q → TxnM S A) (worker : Req → TxnM S (Ans W)) :
+    Q ⊕ Req → TxnM S (A ⊕ Ans W)
+  | .inl q => .inl <$> app q
+  | .inr r => .inr <$> worker r
+
+/-- How the shared `DbM` store sees `withApp`: worker calls take even ids (`2 * id`) and
+application calls take odd ids (`2 * id + 1`). -/
+def storePort {Q A : Type} :
+    DbM.Store.Port (AppIn Q A W R) (AppOut Q W) String (Q ⊕ Req) (A ⊕ Ans W) where
   call
     | .inl (.store c) => some ⟨2 * c.id, .inr c.request⟩
     | .inl (.run ..) => none
     | .inr c => some ⟨2 * c.id + 1, .inl c.request⟩
   reply r :=
-    match r.result with
-    | .committed (.inl a) => .inr (.inr ⟨r.id / 2, .committed a⟩)
-    | .committed (.inr a) => .inl (.store ⟨r.id / 2, .committed a⟩)
-    | .failed why =>
-      if r.id % 2 == 0 then .inl (.store ⟨r.id / 2, .failed why⟩)
-      else .inr (.inr ⟨r.id / 2, .failed why⟩)
-    | .unknown =>
+    match r.outcome with
+    | .ok (.inl a) => .inr (.inr ⟨r.id / 2, .committed a⟩)
+    | .ok (.inr a) => .inl (.store ⟨r.id / 2, .committed a⟩)
+    | .aborted why =>
+      if r.id % 2 == 0 then .inl (.store ⟨r.id / 2, .failed (.aborted why)⟩)
+      else .inr (.inr ⟨r.id / 2, .failed (.aborted why)⟩)
+    | .failed _ =>
+      if r.id % 2 == 0 then .inl (.store ⟨r.id / 2, .failed .unavailable⟩)
+      else .inr (.inr ⟨r.id / 2, .failed .unavailable⟩)
+    | .unknown _ =>
       if r.id % 2 == 0 then .inl (.store ⟨r.id / 2, .unknown⟩)
       else .inr (.inr ⟨r.id / 2, .unknown⟩)
   replied
-    | .inl (.store r) => some ⟨2 * r.id, r.result.map .inr⟩
-    | .inr (.inr r) => some ⟨2 * r.id + 1, r.result.map .inl⟩
+    | .inl (.store r) => some ⟨2 * r.id, (resultToOutcome r.result).map .inr⟩
+    | .inr (.inr r) => some ⟨2 * r.id + 1, (resultToOutcome r.result).map .inl⟩
     | .inl (.tick ..) | .inl (.ran ..) | .inr (.inl _) => none
 
 /-- How the external adapter sees `withApp`: worker attempts are calls under their run key, and
@@ -138,16 +164,17 @@ def isStored {Q A E : Type} (event : Q → Option E) : AppIn Q A W R → Bool
   | .inr (.inl q) => (event q).isNone
   | .inl (.tick ..) | .inl (.store _) | .inr (.inr _) => true
 
-/-- The composed outside of `withApp`: clients (clock + application), the shared database store
+/-- The composed outside of `withApp`: clients (clock + application), the shared `DbM` store
 with the application's transactions beside the worker's, and the external service. -/
-def world {Q A D S E : Type} [DecidableEq Q] [DecidableEq A] [DecidableEq W]
-    (clients : Outside (AppIn Q A W R) (AppOut Q W) D) (dbcfg : Db.Config)
-    (h : Handler (Q ⊕ Req) (A ⊕ Ans W)) (start : Db)
+def world {S' Q A D S E : Type} [DecidableEq S'] [DecidableEq Q] [DecidableEq A] [DecidableEq W]
+    (clients : Outside (AppIn Q A W R) (AppOut Q W) D) (dbcfg : DbM.Store.Config)
+    (exec : Q ⊕ Req → TxnM S' (A ⊕ Ans W)) (start : S')
     (svc : Rpc.Server S (Idempotent.Keyed Jobs.Run W) R E)
     (event : Q → Option E := fun _ => none)
-    (ctxs : Db.Call (Q ⊕ Req) → List (Handler.Ctx h.ids) := fun _ => [{}]) :
-    Outside (AppIn Q A W R) (AppOut Q W) ((D × Db.State (Q ⊕ Req) (A ⊕ Ans W)) × Rpc.State S) :=
-  (clients.combine (Db.outside dbcfg h start storePort ctxs) isClient).combine
+    (ctxs : Db.Call (Q ⊕ Req) → List DbM.Store.CallCtx := DbM.Store.ownCtx) :
+    Outside (AppIn Q A W R) (AppOut Q W)
+      ((D × DbM.Store.State S' String (Q ⊕ Req) (A ⊕ Ans W)) × Rpc.State S) :=
+  (clients.combine (DbM.Store.outside dbcfg exec start storePort ctxs) isClient).combine
     (Rpc.outside (runPort event) svc) (isStored event)
 
 end Lanes.Db.Worker

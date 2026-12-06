@@ -38,7 +38,7 @@ def serve (held : IO.Promise Unit) (started : IO.Ref Nat) (offload_max : Nat)
     (tick_ms : Nat := 25) (cores : Nat := 1) (requestTimeout_ms : Nat := 5000)
     (calls : Option (IO.Ref (List Q)) := none) (offloadThreads : Nat := 8)
     (gate : Option (IO.Promise Unit) := none) : IO Running := do
-  Http.serve (.routerBackend router (backend (← calls.getDM (IO.mkRef [])) (← IO.Promise.new)))
+  Http.serve (App.serveEffect router (backend (← calls.getDM (IO.mkRef [])) (← IO.Promise.new)))
       { port := 0, cores, offload_max, offloadThreads, tick_ms, gate := { requestTimeout_ms }, arrive := some (arrive held started (← gate.getDM IO.Promise.new)) }
 
 def untilStarted (started : IO.Ref Nat) (n : Nat) : IO Bool := do

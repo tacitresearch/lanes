@@ -60,11 +60,11 @@ def leftOver (r : Rows) : Bool := r.rows != [[some "0"]]
 
 def seed (before : Schema) (db : Db) : List Statement :=
   before.flatMap Sql.create ++ before.flatMap fun t =>
-    (db.rows t.name).map fun r => Sql.statement (.insert t r)
+    (db.rows t.name).map fun r => Sql.sqlOpStatement (.insert t r)
 
-def scanAll (t : Db.Table) : Scan := { table := t, limit := Scan.limit_max }
+def scanAll (t : Db.Table) : RichScan := { table := t, limit := Scan.limit_max }
 
-def read (t : Db.Table) : Statement := Sql.statement (.scan (scanAll t))
+def read (t : Db.Table) : Statement := Sql.sqlOpStatement (.scan (scanAll t))
 
 def ran (what : String) : Reply → Except String Rows
   | .rows r => .ok r
@@ -77,7 +77,10 @@ def ran (what : String) : Reply → Except String Rows
   | .stale fields => .error s!"{what}: stale, {Sql.sqlstate fields}"
   | .unknown => .error s!"{what}: the connection ended"
 
-def rowsOf (t : Db.Table) (r : Rows) : Option (List Row) := Sql.answer (.scan (scanAll t)) r
+def rowsOf (t : Db.Table) (r : Rows) : Option (List Row) :=
+  match Sql.sqlOpAnswer (.scan (scanAll t)) r with
+  | some (.rows rs) => some rs
+  | _ => none
 
 def sorted (t : Db.Table) (rows : List Row) : List Row :=
   rows.mergeSort fun a b => compareRows (t.keyOf a) (t.keyOf b) != .gt

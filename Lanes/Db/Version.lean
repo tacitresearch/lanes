@@ -40,12 +40,6 @@ end Version
 def Span.table : Span → String
   | .key t _ | .range t _ | .wholeTable t => t
 
-/-- The query, answering also the spans it read. -/
-def Query.withReads {α : Type} : Query α → Query (α × List Span)
-  | .pure a => .pure (a, [])
-  | .abort why => .abort why
-  | .read r k => .read r fun x => (fun (a, spans) => (a, r.span :: spans)) <$> (k x).withReads
-
 /-- A live query's answer, failed when it read a table the program does not name live. -/
 def liveChecked {A : Type} (liveTables : List String) :
     Result (A × Version × List Span) → Result (A × Version × List Span)

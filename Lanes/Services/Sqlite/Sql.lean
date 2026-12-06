@@ -108,17 +108,6 @@ def eqs (t : Table) (pre : String) (cols : List Nat) (vals : Row) : Build String
   let parts ← (cols.zip vals).mapM fun (n, v) => do return s!"{pre}{colName t n} = {← arg v}"
   return " AND ".intercalate parts
 
-def condSql (t : Table) : Nat × Cond → Build String
-  | (n, .mem vs) => do
-    if vs.isEmpty then return "0 = 1"
-    let ps ← vs.mapM arg
-    return s!"{colName t n} IN ({", ".intercalate ps})"
-  | (n, c) => do
-    let (op, v) := match c with
-      | .eq v => ("=", v) | .gt v => (">", v) | .ge v => (">=", v)
-      | .lt v => ("<", v) | .le v => ("<=", v) | .mem _ => ("=", .null)
-    return s!"{colName t n} {op} {← arg v}"
-
 def whereClause (parts : List String) : String :=
   if parts.isEmpty then "" else " WHERE " ++ " AND ".intercalate parts
 
@@ -137,47 +126,7 @@ def selectSql (t : Table) (conds : List String) (suffix : String) : String :=
 def argNat (n : Nat) : Build String :=
   arg (.int (Int64.ofNat (min n (2 ^ 63 - 1))))
 
-def scanOrderSql (s : Scan) : Build String := do
-  let dir := match s.order with | .asc => "ASC" | .desc => "DESC"
-  let order := (s.columns ++ keyCols s.table).map fun n => s!"{colName s.table n} {dir}"
-  let lim ← argNat s.limit
-  return s!" ORDER BY {", ".intercalate order} LIMIT {lim}"
-
-def scanSql (s : Scan) : Build String := do
-  let conds ← s.conds.mapM (condSql s.table)
-  return selectSql s.table conds (← scanOrderSql s)
-
 def values (row : Row) : Build (List String) := row.mapM arg
-
-def opSql : Op → Build String
-  | .get t k | .getForUpdate t k => do return selectSql t [← eqs t "" (keyCols t) k] ""
-  | .scan s => scanSql s
-  | .count s => do
-    let conds ← s.conds.mapM (condSql s.table)
-    return s!"SELECT COUNT(*) FROM {quote s.table.name}{whereClause conds}"
-  | .scanCols s cols => do
-    let conds ← s.conds.mapM (condSql s.table)
-    let proj := ", ".intercalate (cols.map (colName s.table))
-    return s!"SELECT {proj} FROM {quote s.table.name}{whereClause conds}{← scanOrderSql s}"
-  | .insert t r => do
-    let vals ← values r
-    let free := s!"NOT EXISTS (SELECT 1 FROM {quote t.name} WHERE {← eqs t "" (keyCols t) (t.keyOf r)})"
-    let guards ← noClash t r
-    return s!"INSERT INTO {quote t.name} ({columnList t}) SELECT {", ".intercalate vals}{whereClause (free :: guards)} RETURNING 1"
-  | .update t r => do
-    let cols := (List.range t.columns.length).drop t.key
-    let sets ← if cols.isEmpty then pure [s!"{colName t 0} = {colName t 0}"]
-      else cols.mapM fun n => do return s!"{colName t n} = {← arg (r.getD n .null)}"
-    let key ← eqs t "" (keyCols t) (t.keyOf r)
-    let guards ← noClash t r
-    return s!"UPDATE {quote t.name} SET {", ".intercalate sets}{whereClause (key :: guards)} RETURNING 1"
-  | .upsert t r => do
-    let vals ← values r
-    let guards ← noClash t r
-    let sets := t.columns.map fun c => s!"{quote c.name} = excluded.{quote c.name}"
-    let keys := ", ".intercalate ((keyCols t).map (colName t))
-    return s!"INSERT INTO {quote t.name} ({columnList t}) SELECT {", ".intercalate vals}{whereClause guards} ON CONFLICT ({keys}) DO UPDATE SET {", ".intercalate sets} RETURNING 1"
-  | .delete t k => do return s!"DELETE FROM {quote t.name}{whereClause [← eqs t "" (keyCols t) k]} RETURNING 1"
 
 /-- A statement's text, its parameters, and whether the session should cache its prepared handle. -/
 structure Statement where
@@ -185,11 +134,6 @@ structure Statement where
   params : Array Sqlite.Value := #[]
   prepare : Bool := true
   deriving Inhabited
-
-/-- The statement a valid operation is sent as. -/
-def statement (o : Op) : Statement :=
-  let (sql, params) := (opSql o).run #[]
-  { sql, params, prepare := !o.hasMem }
 
 /-- A table's `CREATE TABLE` (with any foreign keys), then a `CREATE INDEX` for each of its
 indexes; with `ifAbsent`, each made only if it is not there. -/
@@ -201,30 +145,6 @@ def ddl (schema : Schema) (ifAbsent : Bool := false) : String :=
   Db.Ddl.sqliteSchemaDdl schema ifAbsent
 
 /-! ## Answers -/
-
-/-- What an answer to an operation's statement means; `none` if it is not one that statement
-gives. -/
-def answer : (o : Op) → Array (Array Sqlite.Value) → Option o.Ret
-  | .get t _, rows | .getForUpdate t _, rows =>
-    match rows.toList with
-    | [] => some none
-    | [row] => (decodeRow t row).map some
-    | _ :: _ :: _ => none
-  | .scan s, rows => if rows.size ≤ s.limit then rows.toList.mapM (decodeRow s.table) else none
-  | .count _, rows =>
-    match rows.toList with
-    | [row] =>
-      match row.toList with
-      | [.int i] => if 0 ≤ i.toInt then some i.toInt.toNat else none
-      | [] | [.null] | [.text _] | [.blob _] | _ :: _ :: _ => none
-    | [] | _ :: _ :: _ => none
-  | .scanCols s cols, rows =>
-    if rows.size ≤ s.limit then rows.toList.mapM (decodeCols s.table cols) else none
-  | .insert .., rows | .update .., rows | .upsert .., rows | .delete .., rows =>
-    match rows.toList with
-    | [] => some false
-    | [_] => some true
-    | _ :: _ :: _ => none
 
 /-- Another connection holds the lock past the wait: tried again. -/
 def busy (code : UInt32) : Bool := primary code == SQLITE_BUSY
@@ -249,32 +169,6 @@ def classify : Answer → Verdict
     else if unavailable code then .dropped
     else .error (toString code.toNat)
 
-/-- How an attempt goes on after the answer to an operation's statement: the operation's
-answer, or how the attempt ends. -/
-def reply {A : Type} (o : Op) (r : Answer) : Except (Attempt A) o.Ret :=
-  match classify r with
-  | .rows rows =>
-    match answer o rows with
-    | some ret => .ok ret
-    | none => .error (.error "")
-  | .conflict => .error .conflict
-  | .dropped => .error .dropped
-  | .error code => .error (.error code)
-
-/-- How an attempt begins. -/
-inductive Start (A : Type) where
-  /-- The transaction has no operation: nothing is sent, and the attempt ends so. -/
-  | done (attempt : Attempt A)
-  /-- `BEGIN` is sent, then the statement of `o`, whose answer `k` takes. -/
-  | first (o : Op) (k : o.Ret → Txn A)
-
-def start {A : Type} : Txn A → Start A
-  | .pure a => .done (.committed a)
-  | .abort why => .done (.aborted why)
-  | .op o k =>
-    if o.valid then .first o k
-    else .done (.aborted s!"an operation on {o.table.name} that the schema does not admit")
-
 /-- How an attempt whose transaction answered `a` ended, by the answer to its `COMMIT`. -/
 def committed {A : Type} (a : A) : Answer → Attempt A
   | .rows _ => .committed a
@@ -292,58 +186,6 @@ theorem committed_retried {A : Type} {a : A} {r : Answer} {attempts_max n : Nat}
     split at h
     · assumption
     · simp [Retry.next] at h
-
-/-! ## An attempt that sends nothing -/
-
-/-- An attempt that sends nothing ends committed or aborted. -/
-theorem start_done {A : Type} {t : Txn A} {a : Attempt A} (h : start t = .done a) :
-    (∃ x, a = .committed x) ∨ ∃ why, a = .aborted why := by
-  cases t with
-  | pure x => exact .inl ⟨x, by simpa [start] using h.symm⟩
-  | abort why => exact .inr ⟨why, by simpa [start] using h.symm⟩
-  | op o k =>
-    simp only [start] at h
-    split at h
-    · cases h
-    · exact .inr ⟨_, by simpa using h.symm⟩
-
-/-- An attempt that sends nothing and commits is the transaction's run on any database, which
-it leaves as it was. -/
-theorem start_committed {A : Type} {t : Txn A} {a : A} (h : start t = .done (.committed a))
-    (db : Db) : t.run db = .ok (a, db) := by
-  cases t with
-  | pure x => simp only [start, Start.done.injEq, Attempt.committed.injEq] at h; simp [Txn.run, h]
-  | abort why => simp [start] at h
-  | op o k => simp only [start] at h; split at h <;> simp at h
-
-/-- An attempt that sends nothing and aborts is the transaction's run on any database. -/
-theorem start_aborted {A : Type} {t : Txn A} {why : String} (h : start t = .done (.aborted why))
-    (db : Db) : t.run db = .error why := by
-  cases t with
-  | pure x => simp [start] at h
-  | abort w => simp only [start, Start.done.injEq, Attempt.aborted.injEq] at h; simp [Txn.run, h]
-  | op o k =>
-    simp only [start] at h
-    split at h
-    · cases h
-    · rename_i hv
-      simp only [Start.done.injEq, Attempt.aborted.injEq] at h
-      simp [Txn.run, Op.apply, hv, h]
-
-/-- An attempt sends a statement first only for the transaction's first operation, and only if
-the schema admits it. -/
-theorem start_first {A : Type} {t : Txn A} {o : Op} {k : o.Ret → Txn A}
-    (h : start t = .first o k) : t = .op o k ∧ o.valid = true := by
-  cases t with
-  | pure x => simp [start] at h
-  | abort why => simp [start] at h
-  | op o' k' =>
-    simp only [start] at h
-    split at h
-    · rename_i hv
-      cases h
-      exact ⟨rfl, hv⟩
-    · cases h
 
 /-! ## A value reads back from its parameter -/
 
@@ -373,37 +215,6 @@ theorem decodeRow_param (t : Table) (r : Row) (h : t.admits r = true) :
     decodeRow t (r.map param).toArray = some r := by
   simp only [Table.admits, Bool.and_eq_true, beq_iff_eq] at h
   simp [decodeRow, h.1.1, mapM_decode t.columns r h.1.1 h.1.2]
-
-/-! ## Live `Op` statement (`RETURNING` on `DELETE`) -/
-
-/-- Like `statement`, except `DELETE` returns the full deleted row so live announcements capture
-exact secondary-index values without blind-write coarsening. -/
-def statementForLive (o : Op) : Statement :=
-  match o with
-  | .delete t k =>
-    let (sql, params) := (do
-      return s!"DELETE FROM {quote t.name}{whereClause [← eqs t "" (keyCols t) k]} RETURNING {columnList t}").run #[]
-    { sql, params, prepare := true }
-  | .get .. | .getForUpdate .. | .scan _ | .count _ | .scanCols ..
-  | .insert .. | .update .. | .upsert .. => statement o
-
-/-- Decode the answer to `statementForLive o`, returning `(ret, oldRows?)` where `oldRows?` is
-`some [deletedRow]` for a live `DELETE` that removed a row. -/
-def replyLive {A : Type} : (o : Op) → Answer → Except (Attempt A) (o.Ret × Option (List Row))
-  | .delete t _, r =>
-    match classify r with
-    | .rows rows =>
-      match rows.toList with
-      | [] => .ok (false, some [])
-      | [row] =>
-        match decodeRow t row with
-        | some decoded => .ok (true, some [decoded])
-        | none => .error (.error "")
-      | _ :: _ :: _ => .error (.error "")
-    | .conflict => .error .conflict
-    | .dropped => .error .dropped
-    | .error code => .error (.error code)
-  | o, r => (reply o r).map (·, none)
 
 /-! ## Rich v0.1 `SqlOp` compilation and decoding -/
 
@@ -543,8 +354,17 @@ def sqlOpSql (o : SqlOp) (trackLive : Bool := false) : Build String :=
       | .max => s!"MAX({colS})"
       | .avg => s!"SUM({colS}), COUNT({colS})"
     return s!"SELECT {sel} FROM {quote s.table.name}{whereClause parts}"
-  | .insert t r => opSql (.insert t r)
-  | .upsert t r => opSql (.upsert t r)
+  | .insert t r => do
+    let vals ← values r
+    let free := s!"NOT EXISTS (SELECT 1 FROM {quote t.name} WHERE {← eqs t "" (keyCols t) (t.keyOf r)})"
+    let guards ← noClash t r
+    return s!"INSERT INTO {quote t.name} ({columnList t}) SELECT {", ".intercalate vals}{whereClause (free :: guards)} RETURNING 1"
+  | .upsert t r => do
+    let vals ← values r
+    let guards ← noClash t r
+    let sets := t.columns.map fun c => s!"{quote c.name} = excluded.{quote c.name}"
+    let keys := ", ".intercalate ((keyCols t).map (colName t))
+    return s!"INSERT INTO {quote t.name} ({columnList t}) SELECT {", ".intercalate vals}{whereClause guards} ON CONFLICT ({keys}) DO UPDATE SET {", ".intercalate sets} RETURNING 1"
   | .update t r returning => do
     let cols := (List.range t.columns.length).drop t.key
     let sets ← if cols.isEmpty then pure [s!"{colName t 0} = {colName t 0}"]
@@ -750,32 +570,5 @@ def sqlOpChanges (seen : Seen) (o : SqlOp) (res : SqlResult) (retRows : List Row
       | .bool false | .row none | .rows _ | .count _ | .agg _ | .unit => []
   | .deleteWhere t _ _ _ =>
     retRows.map (Change.ofRow t)
-
-def simpleSqlCond : SqlCond → Option Cond
-  | .eq v => some (.eq v)
-  | .gt v => some (.gt v)
-  | .ge v => some (.ge v)
-  | .lt v => some (.lt v)
-  | .le v => some (.le v)
-  | .anyOf vs => some (.mem vs)
-  | .ne _ | .isNull | .isNotNull | .like _ | .ilike _ => none
-
-def simpleSqlWhere : SqlWhere → Option (List (Nat × Cond))
-  | .true_ => some []
-  | .atom n c => (simpleSqlCond c).map fun c' => [(n, c')]
-  | .and a b => do return (← simpleSqlWhere a) ++ (← simpleSqlWhere b)
-  | .or .. | .not _ => none
-
-/-- Read footprint `Span`s covered by a read `SqlOp` (for live query watching). -/
-def sqlOpSpans : SqlOp → List Span
-  | .get t k | .getForUpdate t k _ => [.key t.name k]
-  | .scan s | .count s =>
-    match s.keyset, s.conds.mapM (fun (n, c) => (simpleSqlCond c).map (n, ·)), simpleSqlWhere s.where_ with
-    | none, some cs1, some cs2 => [.range s.table.name (cs1 ++ cs2)]
-    | _, _, _ => [.wholeTable s.table.name]
-  | .exists_ s | .aggregate s _ _ => [.wholeTable s.table.name]
-  | .rawRead tables _ _ => tables.map Span.wholeTable
-  | .insert .. | .upsert .. | .update .. | .patch .. | .updateWhere ..
-  | .delete .. | .deleteWhere .. => []
 
 end Lanes.Sqlite.Sql

@@ -26,11 +26,10 @@ test` runs them beside a PostgreSQL made for the run).
    An order is charged at most once in every run the payment model allows, restarts included
    (proved), and an order paid has a payment that succeeded (checked). It runs as a program,
    and its tests serve it on PostgreSQL with a fake Stripe.
-3. `chat`: a chat room whose page stays current on a live route (`docs/LIVE.md`): each line said
-   staged under its call's order in a sequenced table (`Lanes.Db.Sequenced`), numbered by the
-   decoupled library sequencer (`Sequencer.startOnStore`, `Lanes/Web/IO/Sequencer.lean`),
-   rendered with `Lanes.Html` and full-SSR live hydration, and updated whenever a commit numbers
-   more, on every instance.
+3. `chat`: a chat room whose page stays current on a live route (`docs/LIVE.md`): each message
+   written in a typed `DbM` transaction (`lanes_data schema`), rendered with `Lanes.Html` and
+   full-SSR live hydration, and updated whenever a commit lands across multiple instances via
+   stateless signed `/_lanes/live` subscriptions.
 4. `rookery`: the serious system below.
 
 | Feature | Where to see it |

@@ -260,7 +260,7 @@ class AxiomHeaders(unittest.TestCase):
         os.chdir(HERE.parent)
         try:
             claimed = mutants.claimed_files()
-            self.assertIn("Lanes/Db/Sequenced.lean", claimed)
+            self.assertIn("Lanes/Db/DbM.lean", claimed)
             self.assertIn("Lanes/Web/Http/Route.lean", claimed)
             for gate in sorted(pathlib.Path("LanesTests/Axioms").glob("*.lean")):
                 for lineno, text in enumerate(gate.read_text().splitlines(), 1):

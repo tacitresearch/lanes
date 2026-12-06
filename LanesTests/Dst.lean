@@ -5,7 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import Lanes
 import Lanes.Model
 import Lanes.Check
-import Lanes.Db.Check
+import Lanes.Db.DbMCheck
 import LanesTests.JobContract
 
 /-! Tests for lightweight deterministic simulation testing (`Lanes/Check/Dst.lean`):
@@ -94,14 +94,23 @@ private def multiJobModel :
   let ticks : List Int64 := [0, 100, 200, 300, 400, 500, 600, 700, 800, 900, 1000, 1100]
   let world : Lanes.Model.Outside WIn WOut D :=
     Lanes.Db.Worker.world (driver ticks []) { calls_max := 32 } handler (startWith 3)
-      (Idempotent.server inner fun _ => false) (ctxs := Db.ownIds handler)
+      (Idempotent.server inner fun _ => false) (ctxs := DbM.Store.ownCtx)
   let samples (d : D) : List WIn :=
     let storeFaults := d.1.1.ticks.length > 4
     d.1.1.ticks.head?.toList.map (fun t => .inl (.tick t d.1.1.ticks.length))
-      ++ Db.samples handler Worker.storePort storeFaults storeFaults d.1.2 (Db.ownIds handler)
+      ++ DbM.Store.samples handler Worker.storePort storeFaults storeFaults d.1.2 DbM.Store.ownCtx
       ++ d.1.1.attempts.map fun (id, lease) => .inl (.ran id lease (.answer true))
   let fcfg : Lanes.Model.Process.FaultConfig := { mayCrash := true, mayReorder := true }
   withFaults ((worker 1000).withOutsideModel world fcfg samples) 2 2
+
+private def workerEventRole : Lanes.Model.Process.Event LanesTests.Worker.WIn LanesTests.Worker.WOut → Dst.Role
+  | .crash | .restart => .fault
+  | .deliver _ | .output _ => .progress
+  | .input (.inl (.store ⟨_, .unknown⟩)) => .fault
+  | .input (.inl (.store ⟨_, .failed _⟩)) => .fault
+  | .input (.inl (.ran _ _ .unknown)) => .fault
+  | .input (.inl (.tick ..)) => .clock
+  | .input _ => .input
 
 set_option compiler.extract_closed false in
 def tests (_ : Unit) : List (String × Bool) :=
@@ -161,7 +170,7 @@ def tests (_ : Unit) : List (String × Bool) :=
       .sometimes "a process restart occurs during a run" fun w => w.restarts > 0,
       .sometimes "an answer from the store is lost" fun w =>
         w.world.2.1.2.worlds.any (!·.lost.isEmpty) ]
-  let rWorker := Check.dstWithRole multiJobModel workerProps Lanes.Db.Worker.eventRole
+  let rWorker := Check.dstWithRole multiJobModel workerProps workerEventRole
     { runs := 90, maxSteps := 160, firstSeed := 0, swarm := true }
 
   -- 6. Generic `dstWithRole` directly on a `Lanes.Model.Process` (typed events, no strings).

@@ -29,27 +29,31 @@ def plain : String := String.ofList (List.replicate 4000 'a')
 
 /-- A request that streams is answered directly, except a part of `called` and the head
 of `upload`, which are calls to the store. -/
-def answering : Router Unit Q A :=
-  { endpoints := [
-      { policy := { csrf := false, securityHeaders := false }
+def answering : Effect.EffectRouter CoreQ CoreCmd :=
+  Effect.EffectRouter.empty.mount (U := Unit) {
+    endpoints := [
+      { name := "stream"
+        method := .get
+        policy := { csrf := false, securityHeaders := false }
+        matchPath := fun _ => true
         match? := fun r =>
           match Stream.msg? r, r.path with
-          | none, ["events"] | none, ["endless"] => some fun _ _ => .respond Response.events
-          | none, ["large"] | none, ["called"] | none, ["texts"] => some fun _ _ => .respond Response.stream
-          | none, ["upload"] => some fun _ _ => .txn true renderResult
+          | none, ["events"] | none, ["endless"] => some fun _ _ => .pure Response.events
+          | none, ["large"] | none, ["called"] | none, ["texts"] => some fun _ _ => .pure Response.stream
+          | none, ["upload"] => some fun _ _ => .txn (.call true) fun o => .pure (renderResult o)
           | some (.pull _ index _), ["events"] => some fun ctx _ =>
-            if index < 3 then .respond (Sse.Event.response { data := toString ctx.request.arrived_ms, id := some (toString index) })
-            else .respond Response.finished
+            if index < 3 then .pure (Sse.Event.response { data := toString ctx.request.arrived_ms, id := some (toString index) })
+            else .pure Response.finished
           | some (.pull _ index _), ["large"] => some fun _ _ =>
-            if index < 8 then .respond (Response.part (large index)) else .respond Response.finished
+            if index < 8 then .pure (Response.part (large index)) else .pure Response.finished
           | some (.pull _ index _), ["called"] => some fun _ _ =>
-            if index < 1 then .txn true renderResult else .respond Response.finished
+            if index < 1 then .txn (.call true) fun o => .pure (renderResult o) else .pure Response.finished
           | some (.pull _ index _), ["texts"] => some fun _ _ =>
-            if index < 1 then .respond (.text plain) else .respond Response.finished
-          | some (.pull _ _ _), ["endless"] => some fun _ _ => .respond Response.nothing
-          | some (.piece _ _ _ _), ["upload"] => some fun _ _ => .respond Response.taken
-          | _, ["commit"] => some fun _ _ => .txn true renderResult
-          | _, ["abort"] => some fun _ _ => .txn false renderResult
+            if index < 1 then .pure (.text plain) else .pure Response.finished
+          | some (.pull _ _ _), ["endless"] => some fun _ _ => .pure Response.nothing
+          | some (.piece _ _ _ _), ["upload"] => some fun _ _ => .pure Response.taken
+          | _, ["commit"] => some fun _ _ => .txn (.call true) fun o => .pure (renderResult o)
+          | _, ["abort"] => some fun _ _ => .txn (.call false) fun o => .pure (renderResult o)
           | _, _ => none }] }
 
 def config : ServerConfig :=
@@ -85,7 +89,7 @@ def hooked : IO (List (String × Bool)) := do
   let calls ← IO.mkRef []
   let held ← IO.Promise.new
   held.resolve ()
-  let server ← Http.serve (.routerBackend answering (backend calls held))
+  let server ← Http.serve (App.serveEffect answering (backend calls held))
       { config with pulled := some hook }
   let port := server.port
   stopOnThrow server do
@@ -103,31 +107,40 @@ def opened (pulled : IO.Ref Bool) (r : Request) : BaseIO (Option Response) := do
   if r.path == ["endless"] && Stream.msg? r matches some (.pull ..) then pulled.set true
   return none
 
-def abortRouter : Router Unit (Option Nat) Nat :=
-  { endpoints := [
-      { policy := { csrf := false, securityHeaders := false }
+inductive AbortCmd : Type → Type where
+  | event (head : Option Nat) : AbortCmd Nat
+
+def abortRouter : Effect.EffectRouter CoreQ AbortCmd :=
+  Effect.EffectRouter.empty.mount (U := Unit) {
+    endpoints := [
+      { name := "upload"
+        method := .put
+        policy := { csrf := false, securityHeaders := false }
+        matchPath := fun _ => true
         match? := fun r =>
           match Stream.msg? r, r.path with
-          | none, ["upload"] => some fun _ _ => .txn none (defaultStoreError fun _ => .text "ok\n")
-          | some (.piece ..), ["upload"] => some fun _ _ => .respond Response.taken
-          | some (.abort head), ["upload"] => some fun _ _ => .txn (some head) (defaultStoreError fun _ => .text "ok\n")
+          | none, ["upload"] => some fun _ _ => .txn (.event none) fun _ => .pure (.text "ok\n")
+          | some (.piece ..), ["upload"] => some fun _ _ => .pure Response.taken
+          | some (.abort head), ["upload"] => some fun _ _ => .txn (.event (some head)) fun _ => .pure (.text "ok\n")
           | _, _ => none }] }
 
 def abortOnDisconnect : IO (List (String × Bool)) := do
   let started ← IO.mkRef ([] : List Nat)
   let aborted ← IO.mkRef ([] : List Nat)
-  let drv : Cores.Backend (Option Nat) Nat := fun seat => return {
-    call := fun c => do
-      match c.request with
-      | none => started.modify (c.id :: ·)
-      | some head =>
-        aborted.modify (head :: ·)
-        seat.reply { id := c.id, result := .committed 0 }
-    ready := fun _ _ => pure ()
-    tick := pure ()
-    wakeAt := pure none
-    stop := pure () }
-  let server ← Http.serve (.routerBackend abortRouter drv) config
+  let drv : Cores.EffectBackend CoreQ AbortCmd String := {
+    State := Unit
+    openCore := fun _ => pure ()
+    driver := fun () => {
+      query := fun _ _ q _ => (nomatch q)
+      txn := fun id _ c onDone =>
+        match c with
+        | .event none => started.modify (id :: ·)
+        | .event (some head) => do
+          aborted.modify (head :: ·)
+          onDone (.ok 0)
+    }
+  }
+  let server ← Http.serve (App.serveEffect abortRouter drv) config
   let port := server.port
   stopOnThrow server do
     let sendPartial : Std.Async.Async Unit := do
@@ -150,7 +163,7 @@ def live : IO (List (String × Bool)) := do
   let held ← IO.Promise.new
   held.resolve ()
   let pulled ← IO.mkRef false
-  let server ← Http.serve (.routerBackend answering (backend calls held))
+  let server ← Http.serve (App.serveEffect answering (backend calls held))
     { config with pulled := some (opened pulled) }
   let port := server.port
   stopOnThrow server do

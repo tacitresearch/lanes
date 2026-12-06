@@ -355,10 +355,9 @@ Check every proved change against the four places bugs hide beside passing proof
   proof; hitting a bound or running below declared bounds exits `2`.
 - **Processes:** Prove `Model.Process` invariants (e.g., `Db.Worker`) with
   `Process.invariant_of_inductive` and lift across fault models via `Process.lift_invariant`.
-- **Transactions:** Prove `Preserves` with `Preserves.of_wp` (or `Preserves.of_queries`), split on
-  the request, and run `txn_wp [handler]` to reduce postconditions to row goals closed by `grind`
-  (split `match`es on read results by hand and re-run `txn_wp`). Use `txn_all [defs] using
-  [helpers]` to prove `Txn.All P t` structurally (`Lanes/Db/Wp.lean`, `LanesTests/Wp.lean`).
+- **Transactions:** Prove `DbM` invariants with `DbM.wp_sound` / `db_wp` (`Lanes/Db/DbMSound.lean`,
+  `LanesTests/DbM.lean`) and lift per-transaction preservation to all store histories via
+  `DbM.Store.invariant_sql` (`Lanes/Db/DbMStoreSound.lean`).
 - **Shared lemmas:** Move system-independent helpers out of proof files and check core `List` plus
   these locations before writing new lemmas:
   - lists: `Lanes/Proof/List/` (`Erase`, `Prefix`, `Fold`, `Basic`);

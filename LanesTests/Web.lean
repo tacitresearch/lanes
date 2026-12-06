@@ -6,11 +6,11 @@ import Lanes
 import Lanes.Testing
 import LanesTests.Live
 
-/-! End-to-end tests of the HTTP adapter over a real socket. -/
+/-! End-to-end tests of the HTTP adapter over a real socket using `EffectRouter` and `App.serveEffect`. -/
 
 namespace LanesTests.Web
 
-open Lanes Lanes.Db Lanes.Http Std Std.Async LanesTests.Live
+open Lanes Lanes.Db Lanes.Http Lanes.Http.Effect Std Std.Async LanesTests.Live
 
 /-- Std has no HTTP client, so this speaks HTTP/1.1 over a TCP socket. -/
 def fetch (port : UInt16) (path : String) (method : String := "GET") (body : String := "")
@@ -28,35 +28,35 @@ def fetch (port : UInt16) (path : String) (method : String := "GET") (body : Str
   socket.close
   return (String.fromUTF8? received).getD ""
 
-/-- Start a pure `Db.Handler` on a fresh `Db.Memory.Database`. -/
-def startMemory {Q A : Type} [DecidableEq Q] [DecidableEq A] (schema : Db.Schema)
-    (handler : Db.Handler Q A) : Async (Http.Started ({ schema, handler } : Db.Program Q A)) := do
-  let db ← Db.Memory.Database.new
-  match ← Http.start db ({ schema, handler } : Db.Program Q A) with
-  | .ok started => return started
-  | .error errs => throw (IO.userError (", ".intercalate errs))
+lanes_data structure WebCounterRow where
+  id : Int64
+  n : Int64
+  deriving DecidableEq, Repr
+  table counters key id
 
-/-- A single-row counter table in memory, incremented once per admitted request. -/
-def counterTable : Db.Table :=
-  { name := "counters", key := 1,
-    columns := [{ name := "id", ty := .int }, { name := "n", ty := .int }] }
+lanes_data schema WebCounterDb where
+  counters : Int64 => WebCounterRow := counters
 
-def counterHandler : Db.Handler Unit Nat where
-  txn _ := do
-    let row ← Db.Txn.get counterTable [.int 0]
-    let cur : Int64 := match row with
-      | some [_, .int k] => k
-      | _ => 0
-    let next := cur + 1
-    discard <| Db.Txn.upsert counterTable [.int 0, .int next]
-    return next.toNatClampNeg
+def incCounterTxn : TxnM WebCounterDb Nat := do
+  let cur := (← WebCounterDb.countersRef.get 0).map (·.n) |>.getD 0
+  let next := cur + 1
+  discard <| WebCounterDb.countersRef.upsert { id := 0, n := next }
+  return next.toNatClampNeg
 
-def counterRouter : Router Unit Unit Nat :=
-  { endpoints := [
-      { policy := { csrf := false, securityHeaders := false }
-        match? := fun r => some fun _ _ =>
-          if r.path == ["bad"] then .respond (.text "bad" 400)
-          else .txn () (defaultStoreError fun n => .text s!"{n}") }] }
+def counterRouter : EffectRouter (QueryM WebCounterDb) (TxnM WebCounterDb) :=
+  (EffectRouter.empty (Q := QueryM WebCounterDb) (Cmd := TxnM WebCounterDb)).mount
+    ({ endpoints := [
+        { name := "counter"
+          method := .get
+          policy := { csrf := false, securityHeaders := false }
+          matchPath := fun _ => true
+          match? := fun r => some fun _ _ =>
+            if r.path == ["bad"] then .pure (.text "bad" 400)
+            else do
+              match ← RouteEff.runTxn incCounterTxn with
+              | .ok n => return .text s!"{n}"
+              | .aborted e | .failed e | .unknown e => return .text e 500 }] } :
+      SubRouter (QueryM WebCounterDb) (TxnM WebCounterDb) Unit)
 
 def serveTest : Async (List (String × Bool)) := do
   let echo := Http.App.respond fun r =>
@@ -72,8 +72,9 @@ def serveTest : Async (List (String × Bool)) := do
   let trace ← fetch port "/" (method := "TRACE")
   let left ← server.inFlight
   server.stop
-  let started ← startMemory [counterTable] counterHandler
-  let counting ← Http.serve (.router started counterRouter) { port := 0 }
+  let mem ← Db.Memory.Database.new
+  discard <| mem.declareSchema WebCounterDb.schema
+  let counting ← Http.serve (App.serveEffect counterRouter (mem.effectBackendTxnM WebCounterDb)) { port := 0 }
   let countPort := counting.port
   discard <| fetch countPort "/bad"
   let counted ← Async.concurrentlyAll ((List.range 50).toArray.map fun _ => fetch countPort "/")
@@ -107,26 +108,35 @@ the server's reader, must match the route it came from with the value it was pri
 def echoSlug : Route Slug := .get ("echo" /> .slug)
 
 /-- Answers a slug route itself and lets everything else wait for a backend that never answers. -/
-def slugRouter : Router Unit Unit Unit :=
-  { endpoints := [
-      { policy := { csrf := false, securityHeaders := false }
-        match? := fun request => some fun _ _ =>
-          match echoSlug.match? request with
-          | some slug => .respond (.text slug.text)
-          | none => .txn () (defaultStoreError fun _ => .text "ok") }] }
+def slugRouter : EffectRouter (QueryM Unit) (TxnM Unit) :=
+  (EffectRouter.empty (Q := QueryM Unit) (Cmd := TxnM Unit)).mount
+    ({ endpoints := [
+        { name := "slug-or-hang"
+          method := .get
+          policy := { csrf := false, securityHeaders := false }
+          matchPath := fun _ => true
+          match? := fun request => some fun _ _ =>
+            match echoSlug.match? request with
+            | some slug => .pure (.text slug.text)
+            | none => do
+              match ← RouteEff.runTxn (pure () : TxnM Unit Unit) with
+              | .ok () => return .text "ok"
+              | .aborted e | .failed e | .unknown e => return .text e 500 }] } :
+      SubRouter (QueryM Unit) (TxnM Unit) Unit)
 
-def muteBackend : Cores.Backend Unit Unit := fun _ => return {
-  call := fun _ => pure ()
-  ready := fun _ _ => pure ()
-  tick := pure ()
-  wakeAt := pure none
-  stop := pure () }
+def muteEffectBackend : Cores.EffectBackend (QueryM Unit) (TxnM Unit) where
+  State := Unit
+  openCore _ := pure ()
+  driver _ := {
+    query := fun _ _ _ _ => pure ()
+    txn := fun _ _ _ _ => pure ()
+  }
 
 def edgeSegments : List String :=
   ["plain", "a b", "a%b", "a+b", "%41", "é", "a?b", "a#b", "a.b", "...", "a&b=c", "\"q\""]
 
 def linkTest : Async (List (String × Bool)) := do
-  let server ← Http.serve (.routerBackend slugRouter muteBackend)
+  let server ← Http.serve (App.serveEffect slugRouter muteEffectBackend)
       { port := 0, maxBodyBytes := 16 }
   let port := server.port
   let echoed ← edgeSegments.mapM fun text => do
@@ -147,7 +157,7 @@ def linkTest : Async (List (String × Bool)) := do
       unanswered && abandoned.any (·.startsWith "HTTP/1.1 503")) ]
 
 def deadlineTest : Async (List (String × Bool)) := do
-  let server ← Http.serve (.routerBackend slugRouter muteBackend)
+  let server ← Http.serve (App.serveEffect slugRouter muteEffectBackend)
       { port := 0, gate := { requestTimeout_ms := 50 } }
   let port := server.port
   let answers ← Async.concurrentlyAll ((List.range 10).toArray.map fun _ => fetch port "/never")
@@ -159,58 +169,57 @@ def deadlineTest : Async (List (String × Bool)) := do
 
 /-! A tiny in-memory bank over HTTP: stop the server, start another. -/
 
-def acctTable : Db.Table :=
-  { name := "accounts", key := 1,
-    columns := [{ name := "id", ty := .int }, { name := "balance", ty := .int }] }
-
-inductive BankQ where
-  | balance (id : Nat)
-  | transfer (src dst amount : Nat)
+lanes_data structure BankAcct where
+  id : Int64
+  balance : Int64
   deriving DecidableEq, Repr
+  table accounts key id
 
-inductive BankA where
-  | ok (balance : Nat)
-  | err (msg : String)
-  deriving DecidableEq, Repr
+lanes_data schema BankDb where
+  accounts : Int64 => BankAcct := accounts
 
-def bankHandler : Db.Handler BankQ BankA where
-  txn q := do
-    let getBal (k : Nat) : Db.Txn Nat := do
-      match ← Db.Txn.get acctTable [.int (Int64.ofNat k)] with
-      | some [_, .int b] => return b.toNatClampNeg
-      | _ => return 100
-    match q with
-    | .balance id => return .ok (← getBal id)
-    | .transfer src dst amount =>
-      let sb ← getBal src
-      if sb < amount then return .err "insufficient"
-      let db ← getBal dst
-      discard <| Db.Txn.upsert acctTable [.int (Int64.ofNat src), .int (Int64.ofNat (sb - amount))]
-      discard <| Db.Txn.upsert acctTable [.int (Int64.ofNat dst), .int (Int64.ofNat (db + amount))]
-      return .ok (sb - amount)
+def getBalTxn (k : Nat) : TxnM BankDb Nat := do
+  return (← BankDb.accountsRef.get (Int64.ofNat k)).map (·.balance.toNatClampNeg) |>.getD 100
 
-def bankRender : BankA → Response
-  | .ok b => .text s!"<span>{b}</span>"
-  | .err msg => .text msg
+def transferTxn (src dst amount : Nat) : TxnM BankDb (Except String Nat) := do
+  let sb ← getBalTxn src
+  if sb < amount then return .error "insufficient"
+  let db ← getBalTxn dst
+  discard <| BankDb.accountsRef.upsert { id := Int64.ofNat src, balance := Int64.ofNat (sb - amount) }
+  discard <| BankDb.accountsRef.upsert { id := Int64.ofNat dst, balance := Int64.ofNat (db + amount) }
+  return .ok (sb - amount)
 
-def bankRouter : Router Unit BankQ BankA :=
-  { endpoints := [
-      Endpoint.txn (.get ("accounts" /> .slug)) (fun k _ =>
-        match k.text.toNat? with
-        | some n => .ok (.balance n, bankRender)
-        | none => .error (.text "bad" 400))
-        (policy := { csrf := false, securityHeaders := false }),
-      Endpoint.txn (.post (.seg "transfer")) (fun () ctx =>
-        match (ctx.request.field? "src").bind String.toNat?, (ctx.request.field? "dst").bind String.toNat?,
-            (ctx.request.field? "amount").bind String.toNat? with
-        | some s, some d, some a => .ok (.transfer s d a, bankRender)
-        | _, _, _ => .error (.text "bad" 400))
-        (policy := { csrf := false, securityHeaders := false })] }
+def bankRouter : EffectRouter (QueryM BankDb) (TxnM BankDb) :=
+  (EffectRouter.empty (Q := QueryM BankDb) (Cmd := TxnM BankDb)).mount
+    ({ endpoints := [
+        Endpoint.eff "account" (TypedRoute.get ("accounts" /> .slug))
+          (policy := { csrf := false, securityHeaders := false })
+          (fun k () _ =>
+            match k.text.toNat? with
+            | some n => do
+              match ← RouteEff.runTxn (getBalTxn n) with
+              | .ok b => return .text s!"<span>{b}</span>"
+              | .aborted e | .failed e | .unknown e => return .text e 500
+            | none => .pure (.text "bad" 400)),
+        Endpoint.eff "transfer" (TypedRoute.post (.seg "transfer"))
+          (policy := { csrf := false, securityHeaders := false })
+          (fun () () ctx =>
+            match (ctx.request.field? "src").bind String.toNat?,
+                  (ctx.request.field? "dst").bind String.toNat?,
+                  (ctx.request.field? "amount").bind String.toNat? with
+            | some s, some d, some a => do
+              match ← RouteEff.runTxn (transferTxn s d a) with
+              | .ok (.ok b) => return .text s!"<span>{b}</span>"
+              | .ok (.error msg) => return .text msg
+              | .aborted e | .failed e | .unknown e => return .text e 500
+            | _, _, _ => .pure (.text "bad" 400))] } :
+      SubRouter (QueryM BankDb) (TxnM BankDb) Unit)
 
 def restartTest : Async (List (String × Bool)) := do
   let start : Async Running := do
-    let started ← startMemory [acctTable] bankHandler
-    Http.serve (.router started bankRouter) { port := 0 }
+    let mem ← Db.Memory.Database.new
+    discard <| mem.declareSchema BankDb.schema
+    Http.serve (App.serveEffect bankRouter (mem.effectBackendTxnM BankDb)) { port := 0 }
   let server ← start
   let port := server.port
   let moved ← fetch port "/transfer" (method := "POST") (body := "src=0&dst=1&amount=30")
@@ -220,8 +229,9 @@ def restartTest : Async (List (String × Bool)) := do
   let port := server.port
   let after ← fetch port "/accounts/1"
   let taken ← try
-      let started ← startMemory [acctTable] bankHandler
-      discard <| Http.serve (.router started bankRouter) { port }
+      let mem ← Db.Memory.Database.new
+      discard <| mem.declareSchema BankDb.schema
+      discard <| Http.serve (App.serveEffect bankRouter (mem.effectBackendTxnM BankDb)) { port }
       pure false
     catch _ => pure true
   server.stop
@@ -261,7 +271,7 @@ def arriveTest : Async (List (String × Bool)) := do
     entered.resolve ()
     let _ ← IO.wait release.result?
     return .error (.text "worked")
-  let server ← Http.serve (.routerBackend slugRouter muteBackend)
+  let server ← Http.serve (App.serveEffect slugRouter muteEffectBackend)
       { port := 0, offload_max := 1, arrive := some work }
   let port := server.port
   let first ← IO.Promise.new
@@ -270,7 +280,6 @@ def arriveTest : Async (List (String × Bool)) := do
     release.resolve ()
     server.stop
     return [("web: a request whose work is in IO begins it", false)]
-  -- Let in, it would wait for the release.
   let second ← within 5000 (fetch port "/b")
   release.resolve ()
   let first ← await first
@@ -281,11 +290,8 @@ def arriveTest : Async (List (String × Bool)) := do
       second.any (·.startsWith "HTTP/1.1 503") && first.endsWith "worked"
         && third.endsWith "worked") ]
 
-/-! The connection loop over a real socket: the bytes as a client sends them, in pieces, pipelined,
-slowly or too many, and connections kept, left idle, beyond the bound and open at `stop`. -/
+/-! The connection loop over a real socket. -/
 
-/-- Write `pieces` with `gap_ms` between them, wait `wait_ms`, then read until the server closes
-or three seconds pass; `none` if the connection was reset. -/
 def exchange (port : UInt16) (pieces : List String) (gap_ms : Nat := 0) (wait_ms : Nat := 0) :
     Async (Option String) := do
   let socket ← TCP.Socket.Client.mk
@@ -377,14 +383,11 @@ def wireTest : Async (List (String × Bool)) := do
     ("web: stop closes a connection kept open, after its response",
       (first.bind String.fromUTF8?).any (·.endsWith "kept") && stopped && after == none) ]
 
-/-! Requests that stream, over a real socket: uploads far larger than a piece, framed by their
-length and in chunks, a streamed response, a stream of events, one resumed after the event the
-client last read, and `stop` with a stream of events open. -/
+/-! Streaming uploads & SSE over a real socket. -/
 
 def letters (n : Nat) : ByteArray :=
   ByteArray.mk ((Array.range n).map fun k => (k % 26 + 97).toUInt8)
 
-/-- Adler-32 over `bytes`, starting from `(s1, s2)` (defaults `(1, 0)`). -/
 def adlerStep (s1 s2 : Nat) (bytes : ByteArray) : Nat × Nat := Id.run do
   let mut a := s1
   let mut b := s2
@@ -414,10 +417,16 @@ def chunked (bytes : ByteArray) (size : Nat) : ByteArray := Id.run do
 def uploadStreams (r : Request) : Bool :=
   r.path == ["upload"] || r.path == ["count"] || r.path == ["later"] || r.path == ["events"]
 
-def uploadTable : Db.Table :=
-  { name := "uploads", key := 1,
-    columns := [{ name := "id", ty := .int }, { name := "size", ty := .int },
-                { name := "s1", ty := .int }, { name := "s2", ty := .int }] }
+lanes_data structure UploadRow where
+  id : Int64
+  size : Int64
+  s1 : Int64
+  s2 : Int64
+  deriving DecidableEq, Repr
+  table uploads key id
+
+lanes_data schema UploadDb where
+  uploads : Int64 => UploadRow := uploads
 
 inductive UploadQ where
   | start
@@ -431,26 +440,24 @@ inductive UploadA where
   | done (head : ReqId) (total sum : Nat)
   deriving DecidableEq, Repr
 
-def uploadHandler : Db.Handler UploadQ UploadA where
-  txn
-    | .start => return .silent
-    | .abort head => do
-      discard <| Db.Txn.delete uploadTable [.int (Int64.ofNat head)]
+def uploadTxn : UploadQ → TxnM UploadDb UploadA
+  | .start => return .silent
+  | .abort head => do
+    discard <| UploadDb.uploadsRef.delete (Int64.ofNat head)
+    return .taken
+  | .piece head bytes last => do
+    let (size0, s1, s2) := match ← UploadDb.uploadsRef.get (Int64.ofNat head) with
+      | some u => (u.size.toNatClampNeg, u.s1.toNatClampNeg, u.s2.toNatClampNeg)
+      | none => (0, 1, 0)
+    let (a, b) := adlerStep s1 s2 bytes
+    let total := size0 + bytes.size
+    if last then
+      discard <| UploadDb.uploadsRef.delete (Int64.ofNat head)
+      return .done head total (b * 65536 + a)
+    else
+      discard <| UploadDb.uploadsRef.upsert
+        { id := Int64.ofNat head, size := Int64.ofNat total, s1 := Int64.ofNat a, s2 := Int64.ofNat b }
       return .taken
-    | .piece head bytes last => do
-      let (size0, s1, s2) := match ← Db.Txn.get uploadTable [.int (Int64.ofNat head)] with
-        | some [_, .int sz, .int a, .int b] => (sz.toNatClampNeg, a.toNatClampNeg, b.toNatClampNeg)
-        | _ => (0, 1, 0)
-      let (a, b) := adlerStep s1 s2 bytes
-      let total := size0 + bytes.size
-      if last then
-        discard <| Db.Txn.delete uploadTable [.int (Int64.ofNat head)]
-        return .done head total (b * 65536 + a)
-      else
-        discard <| Db.Txn.upsert uploadTable
-          [.int (Int64.ofNat head), .int (Int64.ofNat total),
-           .int (Int64.ofNat a), .int (Int64.ofNat b)]
-        return .taken
 
 def uploadDispatch : Cores.Dispatch (ReqId × UploadQ) where
   decode id r :=
@@ -478,43 +485,30 @@ def uploadDispatch : Cores.Dispatch (ReqId × UploadQ) where
       else if r.path == ["events"] then .error Response.events
       else .error (.text "no" 404)
 
-def uploadApp {p : Db.Program UploadQ UploadA} (started : Started p) : Http.App where
+def uploadApp (mem : Db.Memory.Database) : Http.App where
   run config :=
-    let backend := match started.loops with
-      | .ok l => l.backend
-      | .error _ => Cores.offloaded started.calls.call started.calls.watch
-    serveDispatch uploadDispatch (fun _ => return fun place => do
-      let seat : Cores.Seat UploadA := {
-        index := place.index, cores := place.cores
-        watch := place.watch, close := place.close
-        now_ms := place.now_ms, wall_ms := place.wall_ms
-        offload := place.offload
-        reply := fun r => match r.result with
-          | .committed .silent => pure ()
-          | .committed .taken => place.answer (r.id, Response.taken)
-          | .committed (.done head total sum) =>
-            place.answer (head, .text s!"{total} bytes, Adler-32 {sum}\n")
-          | .failed _ => place.answer (r.id, .text "failed" 503)
-          | .unknown => place.answer (r.id, .text "unknown" 504)
-        watched := fun _ => pure () }
-      let driver ← backend seat
-      return {
-        forward := fun (id, q) => do driver.call { id, request := q }; return true
-        ready := driver.ready
-        turn := pure false
-        tick := driver.tick
-        wakeAt := driver.wakeAt
-        stop := driver.stop }) config
+    serveDispatch uploadDispatch (fun _ => return fun place => return {
+      forward := fun (id, q) => do
+        match ← mem.runTxn (uploadTxn q) with
+        | .ok .silent => pure ()
+        | .ok .taken => place.answer (id, Response.taken)
+        | .ok (.done head total sum) =>
+          place.answer (head, .text s!"{total} bytes, Adler-32 {sum}\n")
+        | .aborted _ | .failed _ => place.answer (id, .text "failed" 503)
+        | .unknown _ => place.answer (id, .text "unknown" 504)
+        return true
+      ready := fun _ _ => pure ()
+      turn := pure false
+      tick := pure ()
+      wakeAt := pure none
+      stop := pure () }) config
 
-/-- Answers a stream of events, and every pull of it with nothing: a stream that never ends. -/
 def endlessApp : Http.App :=
   Http.App.respond fun r =>
     if r.path == ["events"] then
       if (Stream.msg? r).isSome then Response.nothing else Response.events
     else .text "no" 404
 
-/-- Says when each request arrived: a plain one in its answer, and a stream of events in the
-events its first and third pulls give. The stream opens only for a head that has a time. -/
 def timedHandle (r : Request) : Response :=
   match Stream.msg? r with
   | some (.pull _ index _) =>
@@ -528,8 +522,6 @@ def timedHandle (r : Request) : Response :=
     else if r.arrived_ms == 0 then .text "no time" 500
     else Response.events
 
-/-- Every request the server hands on carries the time it was read, also a stream's head and
-each of its pulls. -/
 def arrivalTest : Async (List (String × Bool)) := do
   let server ← Http.serve (.respond timedHandle)
       { port := 0, streams := some (·.path == ["events"]), poll_ms := 20 }
@@ -550,8 +542,9 @@ def arrivalTest : Async (List (String × Bool)) := do
       | _ => false) ]
 
 def streamTest : Async (List (String × Bool)) := do
-  let started ← startMemory [uploadTable] uploadHandler
-  let server ← Http.serve (uploadApp started)
+  let mem ← Db.Memory.Database.new
+  discard <| mem.declareSchema UploadDb.schema
+  let server ← Http.serve (uploadApp mem)
       { port := 0, streams := some uploadStreams, piece_max := 8192, poll_ms := 20 }
   let port := server.port
   let large := uploadBody 1000000
@@ -602,41 +595,35 @@ def streamTest : Async (List (String × Bool)) := do
       resumed.map (·.data) == ["e2"]),
     ("web: stop ends a stream of events that is open", stopped) ]
 
-/-! A stream of events whose client sent `Connection: close`, as `Client.events` does, and left
-without a write failing: the server hears it leave and stops pulling the backend. -/
-
-def tallyRender : Option Nat → Response
-  | none => Response.nothing
-  | some n => .text s!"{n}"
-
-def tallyRouter : Router Unit Bool (Option Nat) :=
-  { endpoints := [
-      { policy := { csrf := false, securityHeaders := false }
-        match? := fun r =>
-          if r.path == ["events"] then
-            some fun _ _ =>
-              if (Stream.msg? r).isSome then .txn true (defaultStoreError tallyRender)
-              else .respond Response.events
-          else if r.path == ["pulls"] then
-            some fun _ _ => .txn false (defaultStoreError tallyRender)
-          else none }] }
-
 def hangUpTest : Async (List (String × Bool)) := do
   let poll_ms := 10
   let count ← IO.mkRef 0
-  let backend : Cores.Backend Bool (Option Nat) := fun seat => return {
-    call := fun call => do
-      if call.request then
-        count.modify (· + 1)
-        seat.reply { id := call.id, result := .committed none }
-      else
-        let n ← count.get
-        seat.reply { id := call.id, result := .committed (some n) }
-    ready := fun _ _ => pure ()
-    tick := pure ()
-    wakeAt := pure none
-    stop := pure () }
-  let server ← Http.serve (.routerBackend tallyRouter backend)
+  let tallyDispatch : Cores.Dispatch (ReqId × Bool) := {
+    decode := fun id r =>
+      if r.path == ["events"] then
+        if (Stream.msg? r).isSome then .ok (id, true)
+        else .error Response.events
+      else if r.path == ["pulls"] then .ok (id, false)
+      else .error (.text "no" 404)
+  }
+  let tallyApp : Http.App := {
+    run := fun config =>
+      serveDispatch tallyDispatch (fun _ => return fun place => return {
+        forward := fun (id, isPull) => do
+          if isPull then
+            count.modify (· + 1)
+            place.answer (id, Response.nothing)
+          else
+            let n ← count.get
+            place.answer (id, .text s!"{n}")
+          return true
+        ready := fun _ _ => pure ()
+        turn := pure false
+        tick := pure ()
+        wakeAt := pure none
+        stop := pure () }) config
+  }
+  let server ← Http.serve tallyApp
       { port := 0, streams := some (·.path == ["events"]), poll_ms, heartbeat_ms := 600000 }
   let port := server.port
   let pulls : Async Nat := do

@@ -278,42 +278,6 @@ import Lanes.Services.Sqlite.Attempt
 #guard_msgs in #print axioms Lanes.Postgres.PassFile.ownerOnly_bits
 
 -- Lanes.Services.Postgres.Sql
-/-- info: 'Lanes.Postgres.Stage.next_committed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Postgres.Stage.next_committed
-
-/-- info: 'Lanes.Postgres.Stage.next_open' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Postgres.Stage.next_open
-
-/-- info: 'Lanes.Postgres.Stage.begin_open' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Postgres.Stage.begin_open
-
-/-- info: 'Lanes.Postgres.Stage.beginWith_open' depends on axioms: [propext, Classical.choice] -/
-#guard_msgs in #print axioms Lanes.Postgres.Stage.beginWith_open
-
-/-- info: 'Lanes.Postgres.Stage.advance_commit' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Postgres.Stage.advance_commit
-
-/-- info: 'Lanes.Postgres.Stage.advance_announce' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Postgres.Stage.advance_announce
-
-/-- info: 'Lanes.Postgres.Stage.next_commit' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Postgres.Stage.next_commit
-
-/-- info: 'Lanes.Postgres.Sql.start_done' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Postgres.Sql.start_done
-
-/-- info: 'Lanes.Postgres.Sql.start_committed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Postgres.Sql.start_committed
-
-/-- info: 'Lanes.Postgres.Sql.start_aborted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Postgres.Sql.start_aborted
-
-/-- info: 'Lanes.Postgres.Sql.start_first' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Postgres.Sql.start_first
-
-/-- info: 'Lanes.Postgres.Sql.committed_retried' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Postgres.Sql.committed_retried
-
 /-- info: 'Lanes.Postgres.Sql.decode_param' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Postgres.Sql.decode_param
 
@@ -464,29 +428,11 @@ import Lanes.Services.Sqlite.Attempt
 
 -- Lanes.Services.Sqlite.Attempt
 
-/-- info: 'Lanes.Sqlite.Stage.next_committed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Sqlite.Stage.next_committed
-
-/-- info: 'Lanes.Sqlite.Stage.next_open' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Sqlite.Stage.next_open
-
-/-- info: 'Lanes.Sqlite.Stage.begin_open' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Sqlite.Stage.begin_open
-
 /-- info: 'Lanes.Sqlite.Offloaded.classify_committed' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Lanes.Sqlite.Offloaded.classify_committed
 
 /-- info: 'Lanes.Sqlite.Offloaded.classify_dropped' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Lanes.Sqlite.Offloaded.classify_dropped
-
-/-- info: 'Lanes.Sqlite.TrackedStage.next_open' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Sqlite.TrackedStage.next_open
-
-/-- info: 'Lanes.Sqlite.TrackedStage.begin_open' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Sqlite.TrackedStage.begin_open
-
-/-- info: 'Lanes.Sqlite.TrackedStage.next_committed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Sqlite.TrackedStage.next_committed
 
 /-- info: 'Lanes.Sqlite.DbMStage.next_open' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Sqlite.DbMStage.next_open
@@ -498,18 +444,6 @@ import Lanes.Services.Sqlite.Attempt
 #guard_msgs in #print axioms Lanes.Sqlite.DbMStage.next_committed
 
 -- Lanes.Services.Sqlite.Sql
-
-/-- info: 'Lanes.Sqlite.Sql.start_done' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Sqlite.Sql.start_done
-
-/-- info: 'Lanes.Sqlite.Sql.start_committed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Sqlite.Sql.start_committed
-
-/-- info: 'Lanes.Sqlite.Sql.start_aborted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Sqlite.Sql.start_aborted
-
-/-- info: 'Lanes.Sqlite.Sql.start_first' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Sqlite.Sql.start_first
 
 /-- info: 'Lanes.Sqlite.Sql.committed_retried' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Sqlite.Sql.committed_retried

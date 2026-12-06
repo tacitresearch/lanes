@@ -5,7 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Services.Sqlite.Sql
-public import Lanes.Db.Txn
+public import Lanes.Db.DbM
 public import Lanes.Db.Migration
 public import Lanes.Lib.Crypto.Digest
 
@@ -93,20 +93,32 @@ def idsTable : Table :=
   { name := "lanes_ids", key := 1, columns := [{ name := "id", ty := .int }, { name := "next", ty := .int }] }
 
 /-- Put the first id at `first`, if the table holds no row. -/
-def seed (first : Nat) : Txn Unit := do
-  discard <| Txn.insert idsTable [.int 0, .int (Int64.ofNat first)]
+def seed (first : Nat) : TxnM Unit Unit :=
+  DbM.write rfl
+    { sql := .insert idsTable [.int 0, .int (Int64.ofNat first)]
+      decode := fun | .bool b => .ok b | _ => .error "expected bool from ids insert"
+      eval := fun s => (true, s) }
+    fun _ => pure ()
 
 /-- Take `block` ids: the first of them, the row moved past them. It aborts when the row is not
 there, or when the ids would pass `Int64.maxValue`. -/
-def take (block : Nat) : Txn Nat := do
-  match ← Txn.get idsTable [.int 0] with
-  | some [.int 0, .int next] =>
-    if 0 < next.toInt ∧ next.toInt + block ≤ Int64.maxValue.toInt then
-      if ← Txn.update idsTable [.int 0, .int (Int64.ofInt (next.toInt + block))] then
-        return next.toInt.toNat
-      else Txn.abort "the source of ids was not moved"
-    else Txn.abort "the source of ids is spent"
-  | _ => Txn.abort "the source of ids holds no row"
+def take (block : Nat) : TxnM Unit Nat :=
+  DbM.read
+    { sql := .get idsTable [.int 0]
+      decode := fun | .row r => .ok r | _ => .error "expected row from ids get"
+      eval := fun _ => none }
+    fun
+      | some [.int 0, .int next] =>
+        if 0 < next.toInt ∧ next.toInt + block ≤ Int64.maxValue.toInt then
+          DbM.write rfl
+            { sql := .update idsTable [.int 0, .int (Int64.ofInt (next.toInt + block))] false
+              decode := fun | .bool b => .ok b | _ => .error "expected bool from ids update"
+              eval := fun s => (true, s) }
+            fun updated =>
+              if updated then pure next.toInt.toNat
+              else DbM.abort "the source of ids was not moved"
+        else DbM.abort "the source of ids is spent"
+      | _ => DbM.abort "the source of ids holds no row"
 
 /-! ## The tables -/
 

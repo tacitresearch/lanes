@@ -8,6 +8,7 @@ public import Lanes.Services.Postgres.Conn
 public import Lanes.Lib.Crypto.Hmac
 public import Lanes.Lib.Crypto.Digest
 public import Lanes.Db.Migration
+public import Lanes.Db.Query
 public import Lanes.Lib.Encoding.Digits
 public import Lanes.Db.Retry
 public import Lanes.Db.MigrationText
@@ -41,8 +42,8 @@ decides nothing.
   same at every use, and `statement` asks the connection to keep it parsed (`Statement.prepare`).
 - **Conflicts.** A row that a transaction the statement could not see wrote first is a
   serialization failure or a unique violation, and the driver retries both.
-- **Queries.** `isolation` says how an attempt begins: read only for a request that is a query
-  (`Lanes/Db/ReadOnly.lean`).
+- **Queries.** `isolationOf` says how an attempt begins: read only for a `QueryME`
+  (`Lanes/Db/DbM.lean`, `Lanes/Services/Postgres/CoreState.lean`).
 - **Replies.** `classify` says what a reply means for an attempt, an error by its SQLSTATE:
   - rows;
   - a conflict (`retryable`), which is rolled back and tried again;
@@ -146,17 +147,6 @@ def eqs (t : Table) (pre : String) (cols : List Nat) (vals : Row) : Build String
 
 def keyCols (t : Table) : List Nat := List.range t.key
 
-def condSql (t : Table) : Nat × Cond → Build String
-  | (n, .mem vs) => do
-    if vs.isEmpty then return "FALSE"
-    let ps ← vs.mapM (arg (colTy t n))
-    return s!"{colName t n} IN ({", ".intercalate ps})"
-  | (n, c) => do
-    let (op, v) := match c with
-      | .eq v => ("=", v) | .gt v => (">", v) | .ge v => (">=", v)
-      | .lt v => ("<", v) | .le v => ("<=", v) | .mem _ => ("=", .null)
-    return s!"{colName t n} {op} {← arg (colTy t n) v}"
-
 def whereClause (parts : List String) : String :=
   if parts.isEmpty then "" else " WHERE " ++ " AND ".intercalate parts
 
@@ -183,55 +173,8 @@ def keepsOrNoClash (t : Table) (row : Row) : Build (List String) :=
 def selectSql (t : Table) (conds : List String) (suffix : String) : String :=
   s!"SELECT {columnList t} FROM {quote t.name}{whereClause conds}{suffix}"
 
-def scanOrderSql (s : Scan) : Build String := do
-  let dir := match s.order with | .asc => "ASC NULLS FIRST" | .desc => "DESC NULLS LAST"
-  let order := (s.columns ++ keyCols s.table).map fun n => s!"{colName s.table n} {dir}"
-  let lim ← argNat s.limit
-  return s!" ORDER BY {", ".intercalate order} LIMIT {lim}"
-
-def scanSql (s : Scan) : Build String := do
-  let conds ← s.conds.mapM (condSql s.table)
-  return selectSql s.table conds (← scanOrderSql s)
-
 def values (t : Table) (row : Row) : Build (List String) :=
   (t.columns.zip row).mapM fun (c, v) => arg c.ty v
-
-def opSql : Op → Build String
-  | .get t k => do return selectSql t [← eqs t "" (keyCols t) k] ""
-  | .getForUpdate t k => do return selectSql t [← eqs t "" (keyCols t) k] " FOR UPDATE"
-  | .scan s => scanSql s
-  | .count s => do
-    let conds ← s.conds.mapM (condSql s.table)
-    return s!"SELECT COUNT(*)::text FROM {quote s.table.name}{whereClause conds}"
-  | .scanCols s cols => do
-    let conds ← s.conds.mapM (condSql s.table)
-    let proj := ", ".intercalate (cols.map (colName s.table))
-    return s!"SELECT {proj} FROM {quote s.table.name}{whereClause conds}{← scanOrderSql s}"
-  | .insert t r => do
-    let vals ← values t r
-    let free := s!"NOT EXISTS (SELECT 1 FROM {quote t.name} WHERE {← eqs t "" (keyCols t) (t.keyOf r)})"
-    let guard ← noClash t r
-    return s!"INSERT INTO {quote t.name} ({columnList t}) SELECT {", ".intercalate vals}{whereClause (free :: guard.toList)} RETURNING 1"
-  | .update t r => do
-    let cols := (List.range t.columns.length).drop t.key
-    let sets ← if cols.isEmpty then pure [s!"{colName t 0} = {colName t 0}"]
-      else cols.mapM fun n => do return s!"{colName t n} = {← arg (colTy t n) (r.getD n .null)}"
-    let key ← eqs t "" (keyCols t) (t.keyOf r)
-    -- PostgreSQL runs the subquery after `OR` only when the row's own values differ.
-    let guards ← keepsOrNoClash t r
-    return s!"UPDATE {quote t.name} SET {", ".intercalate sets}{whereClause (key :: guards)} RETURNING 1"
-  | .upsert t r => do
-    let vals ← values t r
-    let guard ← noClash t r
-    let sets := t.columns.map fun c => s!"{quote c.name} = EXCLUDED.{quote c.name}"
-    let keys := ", ".intercalate ((keyCols t).map (colName t))
-    return s!"INSERT INTO {quote t.name} ({columnList t}) SELECT {", ".intercalate vals}{whereClause guard.toList} ON CONFLICT ({keys}) DO UPDATE SET {", ".intercalate sets} RETURNING 1"
-  | .delete t k => do return s!"DELETE FROM {quote t.name}{whereClause [← eqs t "" (keyCols t) k]} RETURNING 1"
-
-/-- The statement a valid operation is sent as. -/
-def statement (o : Op) : Statement :=
-  let (sql, params) := (opSql o).run []
-  { sql, params, prepare := !o.hasMem }
 
 /-- A table's `CREATE TABLE` (with any foreign keys), then a `CREATE INDEX` for each of its
 indexes. -/
@@ -549,27 +492,6 @@ def sequencesDiff (declared : List Sequence) (rows : List (List (Option String))
 
 /-! ## Replies -/
 
-/-- What a reply to an operation's statement means; `none` if it is not one that statement
-gives. -/
-def answer : (o : Op) → Rows → Option o.Ret
-  | .get t _, r | .getForUpdate t _, r =>
-    match r.rows with
-    | [] => some none
-    | [row] => (decodeRow t row).map some
-    | _ :: _ :: _ => none
-  | .scan s, r => if r.rows.length ≤ s.limit then r.rows.mapM (decodeRow s.table) else none
-  | .count _, r =>
-    match r.rows with
-    | [[some n]] => n.toNat?
-    | [] | [[]] | [[none]] | [_ :: _ :: _] | _ :: _ :: _ => none
-  | .scanCols s cols, r =>
-    if r.rows.length ≤ s.limit then r.rows.mapM (decodeCols s.table cols) else none
-  | .insert .., r | .update .., r | .upsert .., r | .delete .., r =>
-    match r.rows with
-    | [] => some false
-    | [_] => some true
-    | _ :: _ :: _ => none
-
 def sqlstate (fields : List Field) : String :=
   ((fields.find? (·.code == 'C'.toNat.toUInt8)).map (·.value)).getD ""
 
@@ -618,32 +540,6 @@ def rowsOf (r : Reply) : Option Rows :=
   match classify r with
   | .rows rows => some rows
   | .conflict | .dropped | .error _ => none
-
-/-- How an attempt goes on after the reply to an operation's statement, sent alone or with
-`BEGIN`: the operation's answer, or how the attempt ends. -/
-def reply {A : Type} (o : Op) (r : Reply) : Except (Attempt A) o.Ret :=
-  match classify r with
-  | .rows rows =>
-    match answer o rows with
-    | some ret => .ok ret
-    | none => .error (.error "")
-  | .conflict => .error .conflict
-  | .dropped => .error .dropped
-  | .error code => .error (.error code)
-
-/-- How an attempt begins. -/
-inductive Start (A : Type) where
-  /-- The transaction has no operation: nothing is sent, and the attempt ends so. -/
-  | done (attempt : Attempt A)
-  /-- `BEGIN` is sent with the statement of `o`, and `k` takes its answer. -/
-  | first (o : Op) (k : o.Ret → Txn A)
-
-def start {A : Type} : Txn A → Start A
-  | .pure a => .done (.committed a)
-  | .abort why => .done (.aborted why)
-  | .op o k =>
-    if o.valid then .first o k
-    else .done (.aborted s!"an operation on {o.table.name} that the schema does not admit")
 
 /-- How an attempt whose transaction answered `a` ended, by the reply to its `COMMIT`. A
 `COMMIT` refused was not sent. -/
@@ -804,8 +700,17 @@ def sqlOpSql : SqlOp → Build String
       | .max => s!"MAX({c})::text"
       | .avg => s!"SUM({c})::bigint::text, COUNT({c})::text"
     return s!"SELECT {proj} FROM {quote s.table.name}{whereClause parts}"
-  | .insert t r => opSql (.insert t r)
-  | .upsert t r => opSql (.upsert t r)
+  | .insert t r => do
+    let vals ← values t r
+    let free := s!"NOT EXISTS (SELECT 1 FROM {quote t.name} WHERE {← eqs t "" (keyCols t) (t.keyOf r)})"
+    let guard ← noClash t r
+    return s!"INSERT INTO {quote t.name} ({columnList t}) SELECT {", ".intercalate vals}{whereClause (free :: guard.toList)} RETURNING 1"
+  | .upsert t r => do
+    let vals ← values t r
+    let guard ← noClash t r
+    let sets := t.columns.map fun c => s!"{quote c.name} = EXCLUDED.{quote c.name}"
+    let keys := ", ".intercalate ((keyCols t).map (colName t))
+    return s!"INSERT INTO {quote t.name} ({columnList t}) SELECT {", ".intercalate vals}{whereClause guard.toList} ON CONFLICT ({keys}) DO UPDATE SET {", ".intercalate sets} RETURNING 1"
   | .update t r returning => do
     let cols := (List.range t.columns.length).drop t.key
     let sets ← if cols.isEmpty then pure [s!"{colName t 0} = {colName t 0}"]
@@ -926,58 +831,6 @@ def replyBatch {A : Type} (ops : List SqlOp) (r : Reply) : Except (Attempt A) (L
   | .unknown | .stale _ | .refused .notReady | .refused .busy => .error .dropped
   | .tooLarge | .refused .invalid => .error (.error "54000")
   | .rows _ | .committed | .rolledBack => .error (.error "")
-
-/-! ## An attempt that sends nothing -/
-
-/-- An attempt that sends nothing ends committed or aborted. -/
-theorem start_done {A : Type} {t : Txn A} {a : Attempt A} (h : start t = .done a) :
-    (∃ x, a = .committed x) ∨ ∃ why, a = .aborted why := by
-  cases t with
-  | pure x => exact .inl ⟨x, by simpa [start] using h.symm⟩
-  | abort why => exact .inr ⟨why, by simpa [start] using h.symm⟩
-  | op o k =>
-    simp only [start] at h
-    split at h
-    · cases h
-    · exact .inr ⟨_, by simpa using h.symm⟩
-
-/-- An attempt that sends nothing and commits is the transaction's run on any database, which
-it leaves as it was. -/
-theorem start_committed {A : Type} {t : Txn A} {a : A} (h : start t = .done (.committed a))
-    (db : Db) : t.run db = .ok (a, db) := by
-  cases t with
-  | pure x => simp only [start, Start.done.injEq, Attempt.committed.injEq] at h; simp [Txn.run, h]
-  | abort why => simp [start] at h
-  | op o k => simp only [start] at h; split at h <;> simp at h
-
-/-- An attempt that sends nothing and aborts is the transaction's run on any database. -/
-theorem start_aborted {A : Type} {t : Txn A} {why : String} (h : start t = .done (.aborted why))
-    (db : Db) : t.run db = .error why := by
-  cases t with
-  | pure x => simp [start] at h
-  | abort w => simp only [start, Start.done.injEq, Attempt.aborted.injEq] at h; simp [Txn.run, h]
-  | op o k =>
-    simp only [start] at h
-    split at h
-    · cases h
-    · rename_i hv
-      simp only [Start.done.injEq, Attempt.aborted.injEq] at h
-      simp [Txn.run, Op.apply, hv, h]
-
-/-- An attempt sends `BEGIN` with a statement only for the transaction's first operation, and
-only if the schema admits it. -/
-theorem start_first {A : Type} {t : Txn A} {o : Op} {k : o.Ret → Txn A}
-    (h : start t = .first o k) : t = .op o k ∧ o.valid = true := by
-  cases t with
-  | pure x => simp [start] at h
-  | abort why => simp [start] at h
-  | op o' k' =>
-    simp only [start] at h
-    split at h
-    · rename_i hv
-      cases h
-      exact ⟨rfl, hv⟩
-    · cases h
 
 /-! ## A value reads back from its parameter -/
 

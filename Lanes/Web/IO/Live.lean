@@ -324,33 +324,9 @@ def openedSub (r : Runner) (head : Request) (handle : String) (now_s : Nat) (ses
     if let some c := evicted? then r.newConns.modify (·.erase c); r.deferGone c
     return resp
 
-def openedLegacy (r : Runner) (head : Request) (now_s : Nat) (session : String)
-    (headId : Option ReqId := none) : BaseIO Response := do
-  match tokens head with
-  | .error why => return event 0 0 "denied" why
-  | .ok ts =>
-    let some watches := ts.mapM (Watch.ofTokenWithExpiry? r.keys now_s · session)
-      | return event 0 0 "denied" "a token does not verify"
-    let expires_s := minLegacyExpiry watches
-    let c ← r.nextConn.modifyGet fun n => (n, n + 1)
-    let now ← IO.monoMsNow
-    -- Held before the machine hears of it, so that its first outputs are kept, bounded by conns_max.
-    unless ← r.streams.modifyGet (·.openLegacy r.opts.cfg.conns_max c now expires_s session headId) do
-      return event 0 0 "full" "conns_max"
-    unless ← r.inbox.trySend (.opened c) do
-      r.streams.modify (·.rollbackLegacy c headId)
-      return event 0 0 "busy" "inbox_max"
-    for ((w, _), i) in watches.zipIdx do
-      unless ← r.inbox.trySend (.watch c i w.spans w.version) do
-        -- Move `c` from active to gone atomically before trying `.gone`, so no output is kept and no slot leaks.
-        r.streams.modify (·.evict c); r.deferGone c
-        return event 0 0 "busy" "inbox_max"
-    r.newConns.modify (·.insert c (now + r.opts.lease_ms))
-    return event c 1 "watching" (toString watches.length)
-
 /-- A stream's first pull: attaches to a POST-negotiated subscription handle (`?sub=<handle>` with
-stateless cookie fallback across instances), hydrates directly from the `Path=/_lanes/live`
-stateless cookie, or falls back to legacy `?w=…` URL tokens. -/
+stateless cookie fallback across instances) or hydrates directly from the `Path=/_lanes/live`
+stateless cookie. Fails closed with `denied` if neither is present. -/
 def opened (r : Runner) (head : Request) (headId : Option ReqId := none) : BaseIO Response := do
   let now_s ← match ← Clock.wallMs.toBaseIO with
     | .ok ms => pure (ms / 1000)
@@ -364,7 +340,7 @@ def opened (r : Runner) (head : Request) (headId : Option ReqId := none) : BaseI
       match StatelessSub.ofToken? r.keys now_s tok session with
       | some sub => r.openedStateless sub now_s session headId
       | none => return event 0 0 "denied" "subscription token does not verify"
-    | none => r.openedLegacy head now_s session headId
+    | none => return event 0 0 "denied" "missing live subscription handle or cookie"
 
 /-- A stream's later pull: checks DB-backed session revocation (`expired`), watch token expiry,
 and stateless `sessionOf` identity (`denied`), then delivers pending events or nothing yet. -/
@@ -389,18 +365,12 @@ def pullTyped (r : Runner) (head : Request) (headId : ReqId) (index : Nat) (afte
   else return some (← r.pulled head after (some headId))
 
 /-- Immediate disconnect cleanup when a live SSE client disconnects (`Conn.step .ended`, #647):
-evicts and unwatches legacy `?w=` streams immediately; detaches socket `headId` on POST handles
-so the handle remains valid until explicit `close` or lease expiry. -/
+detaches socket `headId` on POST handles so the handle remains valid until explicit `close` or
+lease expiry. -/
 def disconnect (r : Runner) (headId : ReqId) : BaseIO Unit := do
   if let some c ← r.streams.modifyGet (·.disconnect headId) then
     r.newConns.modify (·.erase c)
     r.deferGone c
-
-/-- Legacy pull entry point taking a `Stream.tag`-encoded `Request`. -/
-def pull (r : Runner) (request : Request) : BaseIO (Option Response) := do
-  match Stream.msg? request with
-  | some (.pull headId index after) => r.pullTyped request headId index after
-  | some (.piece ..) | some (.abort _) | none => return none
 
 end Runner
 

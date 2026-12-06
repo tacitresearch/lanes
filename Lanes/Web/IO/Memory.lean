@@ -7,8 +7,11 @@ module
 public import Lanes.Db.Memory
 public import Lanes.Db.DbM
 public import Lanes.Db.RawSql
+public import Lanes.Db.Store
 public import Lanes.Lib.Crypto.Random
 public import Lanes.Lib.Log
+public import Lanes.Runtime.IO.Clock
+public import Lanes.Web.IO.Cores
 public import Lanes.Web.IO.Store
 public import Lanes.Lib.Net.IO.Hint
 
@@ -75,62 +78,6 @@ def attemptOf {A : Type} : Result A → Attempt A
   | .failed .unavailable => .dropped
   | .failed (.error code) => .error code
   | .unknown => .unknown
-
-/-- Execute one legacy `Program` call in a single pass, returning `(result, nextHeld, changes)`
-without evaluating write transactions twice. -/
-def stepWithChanges {Q A : Type} (h : Handler Q A) (_fits : h.ids ≤ block) (queries : Queries h)
-    (moment : Moment) (q : Q) (held : Held) (ordered : Q → Bool) (trackChanges : Bool) :
-    Result A × Held × List Change :=
-  let s := held.state
-  if s.next < next_max then
-    match queries q with
-    | some r =>
-      match r.val.run s.db with
-      | .ok a => (.committed a, { held with state := { s with next := s.next + 1 } }, [])
-      | .error why => (.failed (.aborted why), { held with state := { s with next := s.next + 1 } }, [])
-    | none =>
-      let txn := h.txnAt (context moment s.next h.ids (ordered q)) q
-      if trackChanges then
-        match txn.runChanges s.db with
-        | .ok (a, db', cs) =>
-          (.committed a, { held with state := { db := db', next := s.next + 1 } }, cs)
-        | .error why =>
-          (.failed (.aborted why), { held with state := { s with next := s.next + 1 } }, [])
-      else
-        match txn.run s.db with
-        | .ok (a, db') =>
-          (.committed a, { held with state := { db := db', next := s.next + 1 } }, [])
-        | .error why =>
-          (.failed (.aborted why), { held with state := { s with next := s.next + 1 } }, [])
-  else
-    (.failed .unavailable, { held with state := { s with next := s.next + 1 } }, [])
-
-private def simpleSqlCond : SqlCond → Option Cond
-  | .eq v => some (.eq v)
-  | .gt v => some (.gt v)
-  | .ge v => some (.ge v)
-  | .lt v => some (.lt v)
-  | .le v => some (.le v)
-  | .anyOf vs => some (.mem vs)
-  | .ne _ | .isNull | .isNotNull | .like _ | .ilike _ => none
-
-private def simpleSqlWhere : SqlWhere → Option (List (Nat × Cond))
-  | .true_ => some []
-  | .atom n c => (simpleSqlCond c).map fun c' => [(n, c')]
-  | .and a b => do return (← simpleSqlWhere a) ++ (← simpleSqlWhere b)
-  | .or .. | .not _ => none
-
-/-- Read footprint `Span`s covered by a `SqlOp` (for live `DbM` watching). -/
-def sqlOpSpans : SqlOp → List Span
-  | .get t k | .getForUpdate t k _ => [.key t.name k]
-  | .scan s | .count s =>
-    match s.keyset, s.conds.mapM (fun (n, c) => (simpleSqlCond c).map (n, ·)), simpleSqlWhere s.where_ with
-    | none, some cs1, some cs2 => [.range s.table.name (cs1 ++ cs2)]
-    | some _, _, _ | none, none, _ | none, some _, none => [.wholeTable s.table.name]
-  | .exists_ s | .aggregate s _ _ => [.wholeTable s.table.name]
-  | .rawRead tables _ _ => tables.map Span.wholeTable
-  | .insert .. | .upsert .. | .update .. | .patch .. | .updateWhere ..
-  | .delete .. | .deleteWhere .. => []
 
 /-- Exact `Change`s produced by one `SqlOp` on pre-state `db` (using before/after rows). -/
 def sqlOpChanges (db : Db) (o : SqlOp) (res : SqlResult) : List Change :=
@@ -208,7 +155,7 @@ def runDbMTracked {eff : Effect} {S E α : Type} (trackChanges : Bool) (fromRaw?
         match op.decode res with
         | .error e => .error (.sql e)
         | .ok v =>
-          let sp := sqlOpSpans op.sql
+          let sp := op.sql.spans
           (runDbMTracked trackChanges fromRaw? moment ids (k v) i db).map fun (a, db', i', cs, sps) =>
             (a, db', i', cs, sp ++ sps)
   | .write _ op k, i, db =>
@@ -267,31 +214,9 @@ def declareSchema (db : Database) (schema : Schema) : BaseIO (Except (List Strin
     (problems, { st with held })
   if problems.isEmpty then return .ok () else return .error problems
 
-def tooManyIds {Q A : Type} (p : Program Q A) : String :=
-  s!"a call takes {p.handler.ids} ids, more than a block of the store gives: {block}"
-
 private def notifyIf (db : Database) (announced : Bool) : BaseIO Unit := do
   if announced then db.written.give
   if announced then for (_, l) in ← db.listeners.get do discard <| l.trySend ()
-
-def call (db : Database) {Q A : Type} (p : Program Q A) (fits : p.handler.ids ≤ block)
-    (counts : Option Counts) (q : Q) : BaseIO (Result A) := do
-  if let some c := counts then c.count (p.kind q) Tally.called
-  let trackChanges := !p.liveTables.isEmpty || !(← db.listeners.get).isEmpty
-  let (result, attempted, announced) ← match ← db.moment.toBaseIO with
-    | .ok moment => db.held.modifyGet fun ⟨held, commits, heard, heardHead⟩ =>
-        let (r, held, cs) := stepWithChanges p.handler fits p.queries moment q held p.ordered trackChanges
-        if cs.isEmpty then ((r, true, false), ⟨held, commits, heard, heardHead⟩)
-        else
-          let k := commits + 1
-          let (heard, heardHead) := pushHeard heard heardHead db.heard_max (k, cs)
-          ((r, true, true), ⟨held, k, heard, heardHead⟩)
-    | .error _ => pure (.failed .unavailable, false, false)
-  if let some c := counts then
-    if attempted then c.count (p.kind q) (Tally.attempted (attemptOf result))
-    c.count (p.kind q) (Tally.ended result)
-  db.notifyIf announced
-  return result
 
 private def outcomeLiveChecked {E α : Type} (liveTables : List String)
     (r : Outcome E (α × Version × List Span)) : Outcome E (α × Version × List Span) :=
@@ -426,23 +351,6 @@ def typedStore (db : Database) {S : Type} [FromRawDb S] {Cmd : Type → Type}
     TypedStore S Cmd :=
   db.typedStoreE handler liveTables cmdKind
 
-/-- A live query's answer, with the version it read at and its spans; it fails for a query the
-program does not name live, or one that reads a table it does not name live. -/
-def watch (db : Database) {Q A : Type} (p : Program Q A) (q : Q) : BaseIO (Result (A × Version × List Span)) := do
-  match p.queries q with
-  | none => return .failed (.aborted "a live route's request is not a query")
-  | some r =>
-    if !p.live q then return .failed (.aborted "the program does not name this query live")
-    if let some c := db.counts then c.count (p.kind q) Tally.called
-    let st ← db.held.get
-    let result := match r.val.withReads.run st.held.state.db with
-      | .error why => .failed (.aborted why)
-      | .ok (a, spans) => liveChecked p.liveTables (.committed (a, Version.ofCount st.commits, spans))
-    if let some c := db.counts then
-      c.count (p.kind q) (Tally.attempted (attemptOf result))
-      c.count (p.kind q) (Tally.ended result)
-    return result
-
 /-- Listen from the commit after `cursor`: tell `hear` each commit kept since, or `lost` when some
 were let go. -/
 def catchUp (db : Database) (hear : Heard → BaseIO Unit) (cursor : Nat) : BaseIO Nat := do
@@ -489,30 +397,14 @@ def listen (db : Database) (hear : Heard → BaseIO Unit) : IO (BaseIO Unit) := 
     db.listeners.modify (·.filter (·.1 != n))
     discard woken.close.toBaseIO
 
-def start (db : Database) {Q A : Type} (p : Program Q A) : Async (Except (List String) (Calls p)) := do
-  if fits : p.handler.ids ≤ block then
-    let problems ← db.held.modifyGet fun st =>
-      let (problems, held) := Held.declare p.schema st.held
-      (problems, { st with held })
-    unless problems.isEmpty do return .error problems
-    return .ok { call := fun q => db.call p fits db.counts q, watch := some fun q => db.watch p q }
-  else return .error [tooManyIds p]
+/-- Live commit announcements for `EffectOptions.announcements`. -/
+def announcements (db : Database) : Announcements := { listen := db.listen }
 
-/-- Each core calls the store on its own thread, counting in a part of its own. -/
-def backend (db : Database) {Q A : Type} (p : Program Q A) (fits : p.handler.ids ≤ block) :
-    Http.Cores.Backend Q A := fun seat => do
-  let counts ← db.counts.mapM (·.part)
-  return {
-    call := fun c => do seat.reply { id := c.id, result := ← db.call p fits counts c.request }
-    watch := some fun c => do seat.watched { id := c.id, result := ← db.watch p c.request }
-    ready := fun _ _ => pure ()
-    tick := pure ()
-    wakeAt := pure none
-    stop := pure () }
-
-def loops (db : Database) {Q A : Type} (p : Program Q A) : Except String (Http.Loops p) :=
-  if fits : p.handler.ids ≤ block then .ok { backend := db.backend p fits }
-  else .error (tooManyIds p)
+/-- Store call metrics families for `EffectOptions.metrics`. -/
+def metrics (db : Database) : BaseIO (List Metrics.Family) :=
+  match db.counts with
+  | some c => c.metrics
+  | none => pure []
 
 /-- Per-core on-loop `Http.Cores.EffectBackend` running `QueryME`, `watchQuery`, and `TxnME`
 directly on each HTTP core's thread with zero offload hops. -/
@@ -561,14 +453,5 @@ def effectBackend (db : Database) {S : Type} {Cmd : Type → Type}
   db.effectBackendE handler liveTables cmdKind
 
 end Database
-
-instance : Http.WebStore Database where
-  lifetime _ := .process
-  start db p := db.start p
-  loops db p := db.loops p
-  announcements db := some { listen := db.listen }
-  metrics db := match db.counts with
-    | some c => c.metrics
-    | none => pure []
 
 end Lanes.Db.Memory

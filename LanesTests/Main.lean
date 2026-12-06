@@ -6,8 +6,6 @@ import LanesTests.Live
 import LanesTests.Sqlite.Binding
 import LanesTests.Sqlite.Sql
 import LanesTests.Sqlite.Store
-import LanesTests.Sqlite.Todo
-import LanesTests.Sqlite.Sequenced
 import LanesTests.Oracle.Service.Sqlite
 import LanesTests.Json
 import LanesTests.Html
@@ -29,7 +27,6 @@ import LanesTests.Offload
 import LanesTests.LiveWatch
 import LanesTests.LiveStore
 import LanesTests.LiveServe
-import LanesTests.Sequencer
 import LanesTests.PostgresLiveStore
 import LanesTests.Footprint
 import LanesTests.Channel
@@ -50,7 +47,6 @@ import LanesTests.CoresTls
 import LanesTests.CoresOffload
 import LanesTests.PostgresCores
 import LanesTests.Find
-import LanesTests.ReadOnly
 import LanesTests.Shelf
 import LanesTests.Oracle.All
 import LanesTests.Redis.Client
@@ -72,14 +68,9 @@ import LanesTests.ListenProbe
 import LanesTests.PostgresSettings
 import LanesTests.PostgresLive
 import LanesTests.PostgresListen
-import LanesTests.PostgresSequenced
-import LanesTests.Sequenced
 import LanesTests.Migration
 import LanesTests.PostgresMigrations
 import LanesTests.PostgresStore
-import LanesTests.PostgresTodo
-import LanesTests.Todo
-import LanesTests.Contract
 import LanesTests.Memory
 import LanesTests.MemoryStore
 import LanesTests.Db
@@ -144,25 +135,21 @@ def live : IO (List (String × Bool)) := do
     ++ (← safely "postgres" LanesTests.PostgresLive.live)
     ++ (← safely "redis" LanesTests.Redis.Client.live)
     ++ (← safely "postgres listen" LanesTests.PostgresListen.live)
-    ++ (← safely "postgres sequenced" LanesTests.PostgresSequenced.live)
     ++ (← safely "postgres tls" LanesTests.PostgresTls.live)
     ++ (← safely "postgres pool" LanesTests.PostgresPool.live)
     ++ (← safely "postgres store" LanesTests.PostgresStore.live)
-    ++ (← safely "postgres to-dos" LanesTests.PostgresTodo.live)
     ++ (← safely "postgres migrations" LanesTests.PostgresMigrations.live)
     ++ (← safely "s3" LanesTests.S3.live) ++ (← safely "s3 uploads" LanesTests.S3Upload.live)
     ++ (← safely "websocket" LanesTests.WebSocket.live)
     ++ (← safely "test kit" LanesTests.Testing.live)
     ++ (← safely "shelf" LanesTests.Shelf.live)
     ++ (← safely "memory store" LanesTests.MemoryStore.live) ++ (← safely "live store" LanesTests.LiveStore.live)
-    ++ (← safely "live serve" LanesTests.LiveServe.live) ++ (← safely "sequencer" LanesTests.Sequencer.live)
+    ++ (← safely "live serve" LanesTests.LiveServe.live)
     ++ (← safely "postgres live store" LanesTests.PostgresLiveStore.live)
     ++ (← safely "postgres live reader" LanesTests.PostgresLiveStore.reader_live)
     ++ (← safely "postgres live serve" LanesTests.PostgresLiveStore.serve)
     ++ (← safely "sqlite" LanesTests.Sqlite.Binding.live) ++ (← safely "sqlite sql" LanesTests.Sqlite.Sql.live)
     ++ (← safely "sqlite store" LanesTests.Sqlite.Store.live)
-    ++ (← safely "sqlite to-dos" LanesTests.Sqlite.Todo.live)
-    ++ (← safely "sequenced stores" LanesTests.Sqlite.Sequenced.live)
     ++ (← safely "sqlite oracle" LanesTests.Oracle.Service.SqliteStore.live)
     ++ (← safely "cores" LanesTests.CoresLive.live) ++ (← safely "cores stream" LanesTests.CoresStream.live) ++ (← safely "cores tls" LanesTests.CoresTls.live)
     ++ (← safely "cores offload" LanesTests.CoresOffload.live)
@@ -183,11 +170,11 @@ def pure (_ : Unit) : List (String × Bool) :=
   let liveWatchTasks := LanesTests.LiveWatch.spawnChecks LanesTests.LiveWatch.scenarios
   let work : List (Unit → List (String × Bool)) :=
     [ LanesTests.HttpClient.tests, LanesTests.DbCheck.tests, LanesTests.Accept.tests, LanesTests.Offload.tests,
-      LanesTests.Sequenced.tests, LanesTests.Channel.tests, LanesTests.Crypto.tests, LanesTests.Outside.tests,
-      LanesTests.Contract.tests, LanesTests.WallClock.tests, LanesTests.Lasso.systemTests, LanesTests.Checker.tests,
+      LanesTests.Channel.tests, LanesTests.Crypto.tests, LanesTests.Outside.tests,
+      LanesTests.WallClock.tests, LanesTests.Lasso.systemTests, LanesTests.Checker.tests,
       LanesTests.Dst.tests ]
     ++ LanesTests.Worker.pureTasks ++ LanesTests.JobContract.pureTasks
-    ++ LanesTests.Todo.pureTasks ++ Checks.Refresh.pureTasks
+    ++ Checks.Refresh.pureTasks
   let spawned := work.map Task.spawn
   let unit :=
     LanesTests.Json.tests ++ LanesTests.Html.tests ++ LanesTests.Router.tests
@@ -208,7 +195,7 @@ def pure (_ : Unit) : List (String × Bool) :=
       ++ LanesTests.PostgresSettings.tests ++ LanesTests.Db.tests ++ LanesTests.DbM.tests
       ++ LanesTests.PostgresMigrations.tests
       ++ LanesTests.Memory.tests ++ LanesTests.MemoryStore.tests
-      ++ LanesTests.PostgresCores.paths ++ LanesTests.Find.tests ++ LanesTests.Migration.tests ++ LanesTests.ReadOnly.tests
+      ++ LanesTests.PostgresCores.paths ++ LanesTests.Find.tests ++ LanesTests.Migration.tests
       ++ LanesTests.Ops.tests ++ LanesTests.SigV4.tests ++ LanesTests.S3.tests ++ LanesTests.MultipartModel.tests
       ++ LanesTests.S3Upload.tests ++ LanesTests.Testing.tests ++ LanesTests.Cache.tests
       ++ Checks.Imds.unitTests ++ Checks.Imds.chainTests ++ Checks.Google.tests ++ Checks.GitHub.tests

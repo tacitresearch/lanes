@@ -6,9 +6,9 @@ import Lanes
 import Lanes.Testing
 
 /-!
-Tests of the route-centric typed web layer (`Lanes/Web/Http/Router.lean`, `Lanes/Web/IO/Router.lean`),
-flash cookies (`Flash.lean`), static assets (`Static.lean`), typed forms (`Form.lean`),
-`Dispatch.prepare` single-execution (`#698`), and live SSR hydration (`live.js`).
+Tests of the route-centric typed web layer (`Lanes/Web/Http/EffectRouter.lean`,
+`Lanes/Web/IO/Router.lean`), flash cookies (`Flash.lean`), static assets (`Static.lean`),
+typed forms (`Form.lean`), `Dispatch.prepare` single-execution (`#698`), and live SSR hydration (`live.js`).
 -/
 
 namespace LanesTests.Router
@@ -23,41 +23,19 @@ lanes_data structure Note where
   deriving DecidableEq, Repr, Hashable
   table notes key id
 
-def schema : Schema := [notes.table]
+lanes_data schema NotesDb where
+  notes : Int64 => Note := notes
 
-inductive Req where
-  | list
-  | add (author body : String)
-  deriving DecidableEq, Repr
+def schema : Schema := NotesDb.schema
 
-inductive Ans where
-  | listed (items : List Note)
-  | added (note : Note)
-  deriving DecidableEq, Repr
+def listQuery : QueryM NotesDb (List Note) :=
+  NotesDb.notesRef.scanWhere .true_ (limit := 50)
 
-def listQuery : Query Ans := do
-  return .listed (← notes.query.scan { table := notes.table, limit := 50 })
-
-def handler : Handler Req Ans where
-  ids := 1
-  txnAt ctx
-    | .list => listQuery.txn
-    | .add author body => do
-      let id := ctx.id 0
-      let note : Note := { id, author, body }
-      let _ ← notes.upsert note
-      return .added note
-
-def queries : Queries handler
-  | .list => some ⟨listQuery, fun _ => rfl⟩
-  | .add .. => none
-
-def live : Req → Bool
-  | .list => true
-  | .add .. => false
-
-def program : Program Req Ans :=
-  { schema, handler, queries, live, liveTables := [notes.table.name] }
+def addTxn (author body : String) : TxnM NotesDb Note := do
+  let id ← DbM.freshId
+  let note : Note := { id, author, body }
+  discard <| NotesDb.notesRef.upsert note
+  return note
 
 def testKeys : Auth.Keys := .of (.of "router-test-secret-key-0123456789".toUTF8)
 def testOrigin : String := "http://router.test"
@@ -65,19 +43,20 @@ def flashCfg : Flash.Config := { secure := false }
 def cssAsset : Static.Asset := Static.Asset.ofText ["static", "app.css"] "body{color:#111}"
 
 namespace Routes
-def home : Route Unit := .get .root
-def itemsLive : Route Unit := .get ("items" /> .seg "live")
-def create : Route Unit := .post (.seg "items")
-def apiCreate : Route Unit := .post ("api" /> .seg "items")
-def userPosts : Route Slug := .get ("u" /> .slug </ "posts")
-def edgeAdd : Route Unit := .post (.seg "edge-add")
-def flashGo : Route Unit := .post (.seg "flash-go")
+def home : TypedRoute Unit Unit := .get .root
+def itemsLive : TypedRoute Unit Unit := .get ("items" /> .seg "live")
+def create : TypedRoute Unit Unit := .post (.seg "items")
+def apiCreate : TypedRoute Unit Unit := .post ("api" /> .seg "items")
+def userPosts : TypedRoute Slug Unit := .get ("u" /> .slug </ "posts")
+def edgeAdd : TypedRoute Unit Unit := .post (.seg "edge-add")
+def edgeSecret : TypedRoute Unit Unit := .get (.seg "edge-secret")
+def flashGo : TypedRoute Unit Unit := .post (.seg "flash-go")
 end Routes
 
 def sessionCookie (user : String) (at_s : Nat := 100) : String :=
   Auth.sign testKeys { name := "session" } (at_s + 3600) user
 
-def authScheme : AuthScheme String where
+def authScheme : Effect.AuthScheme (QueryM NotesDb) String where
   verify now_s req :=
     if let some tok := req.cookie? "sid" then
       (Auth.verify testKeys { name := "session" } now_s tok).map fun u => (u, u, true)
@@ -92,80 +71,160 @@ def authScheme : AuthScheme String where
 def Page (title : String) (body : Html) : Html :=
   <html lang="en"><head><title>{title}</title></head><body>{body}</body></html>
 
-def appRouter : Router String Req Ans where
-  auth := authScheme
+def withLiveHeaders (resp : Response) (tok? : Option Effect.LiveToken) : Response :=
+  match tok? with
+  | none => resp
+  | some tok =>
+    let r := match tok.token with
+      | some t =>
+        let rewatch := if tok.rewatch then "1" else "0"
+        (resp.withHeader Live.tokenHeader t).withHeader Live.rewatchHeader rewatch
+      | none => resp
+    match tok.versionHeader with
+    | some v => r.withHeader "lanes-version" v
+    | none => r
+
+inductive RouterExt : Type → Type where
+  | edgeCompute : RouterExt String
+  | oauthBegin (name : String) : RouterExt Response
+  | oauthCallback (name : String) (req : Request) :
+      RouterExt (Except OAuth.Refusal OAuth.Identity × (Response → Response))
+
+def appSub (scheme : Effect.AuthScheme (QueryM NotesDb) String := authScheme) :
+    Effect.SubRouter (QueryM NotesDb) (TxnM NotesDb) String RouterExt where
+  auth := scheme
   endpoints := [
-    .static [cssAsset],
-    .liveQuery Routes.home (watchRoute := some Routes.itemsLive.link) fun () ctx =>
-      .ok (.list, fun ans live =>
-        match ans with
-        | .listed ns =>
-          let (tok, ver) := match live with
-            | some (t, v) => (some t, some v)
-            | none => (none, none)
-          let content : Html :=
-            <div>
-              {match ctx.flash with | some f => <p class="flash">{f}</p> | none => Html.empty}
-              <ul {Hx.liveRegion Routes.itemsLive () tok ver}>
-                {ns.map fun n => <li id={s!"n-{n.id.toInt}"}>{n.author}": "{n.body}</li>}
-              </ul>
-            </div>
-          Response.view ctx.request (Page "Home") content
-        | .added _ => Response.text "unexpected" 500),
-    .liveQuery Routes.itemsLive fun () _ =>
-      .ok (.list, fun ans _ =>
-        match ans with
-        | .listed ns =>
-          Response.html (Html.fragment (ns.map fun n => <li>{n.author}": "{n.body}</li>)).render
-        | .added _ => Response.text "unexpected" 500),
-    .liveQuery (.get (.seg "nonlive-fallback")) fun () _ =>
-      .ok (.add "fb" "ok", fun ans live =>
-        match ans with
-        | .added n => Response.text s!"fb:{n.author}:{live.isSome}"
-        | .listed _ => Response.text "unexpected" 500),
-    .txnAuth Routes.create (policy := { maxBodyBytes := some 256 }) fun () ctx me =>
+    Effect.Endpoint.static "css" [cssAsset],
+    Effect.Endpoint.eff "home" Routes.home {} fun () () ctx => do
+      let (res, tok?) ← Effect.RouteEff.runLiveQuery listQuery (Routes.itemsLive.link ())
+      match res with
+      | .ok ns =>
+        let tok := tok?.bind (·.token)
+        let ver := tok?.bind (·.versionHeader)
+        let content : Html :=
+          <div>
+            {match ctx.flash with | some f => <p class="flash">{f}</p> | none => Html.empty}
+            <ul {Hx.liveRegion Routes.itemsLive () tok ver}>
+              {ns.map fun n => <li id={s!"n-{n.id.toInt}"}>{n.author}": "{n.body}</li>}
+            </ul>
+          </div>
+        return withLiveHeaders (Response.view ctx.request (Page "Home") content) tok?
+      | .aborted e | .failed e | .unknown e => return Response.text e 500,
+    Effect.Endpoint.eff "items-live" Routes.itemsLive {} fun () () _ => do
+      let (res, tok?) ← Effect.RouteEff.runLiveQuery listQuery (Routes.itemsLive.link ())
+      match res with
+      | .ok ns =>
+        let resp := Response.html (Html.fragment (ns.map fun n => <li>{n.author}": "{n.body}</li>)).render
+        return withLiveHeaders resp tok?
+      | .aborted e | .failed e | .unknown e => return Response.text e 500,
+    Effect.Endpoint.effAuth "create" Routes.create
+        (policy := { auth := .required, maxBodyBytes := some 256 }) fun () () ctx me =>
       let parse : Form.Parser String := do
         let body ← Form.required "body" "body is required"
         let _ ← Form.check "body" (body.length ≤ 40) "too long"
         return body
       match Form.run parse ctx.request with
       | .error data =>
-        .error (Response.html (<p>{Form.fieldError data "body"}"|"{data.value "body"}</p>).render 422)
-      | .ok body =>
-        .ok (.add me.user body, fun
-          | .added n =>
-            let resp := Response.redirectFor ctx.request Routes.home ()
-            Flash.set testKeys flashCfg ctx.arrived_s s!"Added #{n.id.toInt}" resp
-          | .listed _ => Response.text "unexpected" 500),
-    .txnAuth Routes.apiCreate (policy := RoutePolicy.api .required) fun () ctx me =>
+        .pure (Response.html (<p>{Form.fieldError data "body"}"|"{data.value "body"}</p>).render 422)
+      | .ok body => do
+        match ← Effect.RouteEff.runTxn (addTxn me.user body) with
+        | .ok n =>
+          let resp := Response.redirectFor ctx.request Routes.home ()
+          return Flash.set testKeys flashCfg ctx.arrived_s s!"Added #{n.id.toInt}" resp
+        | .aborted e | .failed e | .unknown e => return Response.text e 500,
+    Effect.Endpoint.effAuth "api-create" Routes.apiCreate
+        (policy := RoutePolicy.api .required) fun () () ctx me =>
       match ctx.request.text? with
-      | some body =>
-        .ok (.add me.user body, fun
-          | .added n => Response.json s!"\{\"id\":{n.id.toInt},\"author\":\"{n.author}\"}" 201
-          | .listed _ => Response.text "unexpected" 500)
-      | none => .error (Response.text "bad utf8" 400),
-    .pure Routes.userPosts fun slug _ => Response.text s!"posts:{slug.text}",
-    .pure Routes.flashGo (policy := { csrf := false }) fun () ctx =>
-      Flash.set testKeys flashCfg ctx.arrived_s "Saved!" (Response.redirectFor ctx.request Routes.home ())
+      | some body => do
+        match ← Effect.RouteEff.runTxn (addTxn me.user body) with
+        | .ok n => return Response.json s!"\{\"id\":{n.id.toInt},\"author\":\"{n.author}\"}" 201
+        | .aborted e | .failed e | .unknown e => return Response.text e 500
+      | none => .pure (Response.text "bad utf8" 400),
+    Effect.Endpoint.eff "user-posts" Routes.userPosts {} fun slug () _ =>
+      .pure (Response.text s!"posts:{slug.text}"),
+    Effect.Endpoint.eff "flash-go" Routes.flashGo (policy := { csrf := false }) fun () () ctx =>
+      .pure (Flash.set testKeys flashCfg ctx.arrived_s "Saved!" (Response.redirectFor ctx.request Routes.home ())),
+    Effect.Endpoint.eff "edge-add" Routes.edgeAdd (policy := { csrf := false }) fun () () _ => do
+      let tag ← Effect.RouteEff.runExt RouterExt.edgeCompute
+      match ← Effect.RouteEff.runTxn (addTxn "edge" tag) with
+      | .ok n => return Response.text s!"edge:{n.author}:{n.body}" 201
+      | .aborted e | .failed e | .unknown e => return Response.text e 500,
+    Effect.Endpoint.effAuth "edge-secret" Routes.edgeSecret
+        (policy := { auth := .required }) fun () () _ _ =>
+      .pure (Response.text "secret"),
+    Effect.Endpoint.eff "oauth-begin" (TypedRoute.get ("sign-in" /> .slug))
+        (policy := { csrf := false, securityHeaders := false }) fun slug () _ =>
+      Effect.RouteEff.runExt (RouterExt.oauthBegin slug.text),
+    Effect.Endpoint.eff "oauth-cb" (TypedRoute.get ("sign-in" /> .slug </ "callback"))
+        (policy := { csrf := false, securityHeaders := false }) fun slug () ctx => do
+      let (res, clear) ← Effect.RouteEff.runExt (RouterExt.oauthCallback slug.text ctx.request)
+      match res with
+      | .error why => return clear (OAuth.refusedResponse why)
+      | .ok id =>
+        match ← Effect.RouteEff.runTxn (addTxn id.subject (id.email.getD "none")) with
+        | .ok n => return clear (Response.text s!"oauth:{n.author}:{n.body}" 200)
+        | .aborted e | .failed e | .unknown e => return clear (Response.text e 500)
   ]
+
+def appRouter : Effect.EffectRouter (QueryM NotesDb) (TxnM NotesDb) RouterExt :=
+  (Effect.EffectRouter.empty (Q := QueryM NotesDb) (Cmd := TxnM NotesDb) (Ext := RouterExt)).mount (appSub authScheme)
+
+def runQueryNotes (m : Moment) (db : NotesDb) (q : QueryM NotesDb β) : Db.Outcome String β :=
+  match q.runQuery m db with
+  | .ok a => .ok a
+  | .error e => .aborted e
+
+def runCmdNotes (m : Moment) (ids : Nat → Int64) (db : NotesDb) (t : TxnM NotesDb R) :
+    Db.Outcome String (R × NotesDb × Nat) :=
+  match t.run m ids 0 db with
+  | .ok (r, db', used) => .ok (r, db', used)
+  | .error e => .aborted e
+
+def mockRouterExt : ∀ {β : Type}, RouterExt β → β
+  | _, .edgeCompute => "mock-edge"
+  | _, .oauthBegin _ => Response.text "mock" 200
+  | _, .oauthCallback _ _ => (.error .unknownProvider, id)
+
+abbrev NotesLoopback := Effect.Loopback (QueryM NotesDb) (TxnM NotesDb) NotesDb RouterExt
+
+def startNotesLb (router : Effect.EffectRouter (QueryM NotesDb) (TxnM NotesDb) RouterExt)
+    (now_ms : Nat := 200_000) : NotesLoopback :=
+  { router
+    runQuery := fun m db q => runQueryNotes m db q
+    runCmd := fun m ids db t => runCmdNotes m ids db t
+    runExt := mockRouterExt
+    db := NotesDb.empty
+    now_ms }
+
+def lbGet (lb : NotesLoopback) (r : TypedRoute α Unit) (a : α)
+    (headers : List (String × String) := []) : NotesLoopback × Response :=
+  lb.send { method := .get, path := r.path.print a, headers }
+
+def lbPostForm (lb : NotesLoopback) (r : TypedRoute α Unit) (a : α)
+    (fields : List (String × String)) (headers : List (String × String) := []) :
+    NotesLoopback × Response :=
+  lb.send {
+    method := .post, path := r.path.print a
+    headers := ("content-type", "application/x-www-form-urlencoded") :: headers
+    body := (encodeForm fields).toUTF8 }
 
 def bodyText (r : Response) : String := (String.fromUTF8? r.body).getD ""
 
 def tests : List (String × Bool) :=
-  let lb0 := RouterLoopback.start appRouter handler (Db.empty schema) (now_ms := 200_000)
+  let lb0 := startNotesLb appRouter (now_ms := 200_000)
   let cookieHdr := [("cookie", s!"sid={sessionCookie "ada" 100}"), ("origin", testOrigin)]
   let csrf := Auth.formToken testKeys "ada"
-  let (lb1, homeRes) := lb0.get Routes.home ()
-  let (_, unauthRes) := lb1.postForm Routes.create () [("body", "hi")]
-  let (_, unauthHtmx) := lb1.postForm Routes.create () [("body", "hi")] [("hx-request", "true")]
-  let (_, noCsrfRes) := lb1.postForm Routes.create () [("body", "hi")] cookieHdr
-  let (_, badOriginRes) := lb1.postForm Routes.create () [("body", "hi"), ("csrf", csrf)]
+  let (lb1, homeRes) := lbGet lb0 Routes.home ()
+  let (_, unauthRes) := lbPostForm lb1 Routes.create () [("body", "hi")]
+  let (_, unauthHtmx) := lbPostForm lb1 Routes.create () [("body", "hi")] [("hx-request", "true")]
+  let (_, noCsrfRes) := lbPostForm lb1 Routes.create () [("body", "hi")] cookieHdr
+  let (_, badOriginRes) := lbPostForm lb1 Routes.create () [("body", "hi"), ("csrf", csrf)]
     [("cookie", s!"sid={sessionCookie "ada" 100}"), ("origin", "http://evil.test")]
-  let (_, tooBigRes) := lb1.postForm Routes.create () [("body", String.ofList (List.replicate 300 'a')), ("csrf", csrf)] cookieHdr
-  let (_, badFormRes) := lb1.postForm Routes.create () [("body", "   "), ("csrf", csrf)] cookieHdr
-  let (lb2, okCreate) := lb1.postForm Routes.create () [("body", "hello"), ("csrf", csrf)] cookieHdr
-  let (_, homeAfter) := lb2.get Routes.home ()
-  let (_, fragAfter) := lb2.get Routes.home () [("hx-request", "true")]
+  let (_, tooBigRes) := lbPostForm lb1 Routes.create () [("body", String.ofList (List.replicate 300 'a')), ("csrf", csrf)] cookieHdr
+  let (_, badFormRes) := lbPostForm lb1 Routes.create () [("body", "   "), ("csrf", csrf)] cookieHdr
+  let (lb2, okCreate) := lbPostForm lb1 Routes.create () [("body", "hello"), ("csrf", csrf)] cookieHdr
+  let (_, homeAfter) := lbGet lb2 Routes.home ()
+  let (_, fragAfter) := lbGet lb2 Routes.home () [("hx-request", "true")]
   let (lb3, apiRes) := lb2.send {
     method := .post, path := ["api", "items"]
     headers := [("authorization", "Bearer bot-secret")], body := "from-bot".toUTF8 }
@@ -175,14 +234,14 @@ def tests : List (String × Bool) :=
     headers := [("if-none-match", cssAsset.etag)] }
   let (_, cssPost) := lb3.send { method := .post, path := ["static", "app.css"] }
   let slug : Slug := ⟨"ada", by decide⟩
-  let (_, suffixRes) := lb3.get Routes.userPosts slug
+  let (_, suffixRes) := lbGet lb3 Routes.userPosts slug
   let (_, flashSet) := lb3.send { method := .post, path := ["flash-go"] }
   let flashCookieVal :=
     match flashSet.header? "set-cookie" with
     | some hdr => (((hdr.splitOn ";").headD "").drop ((Flash.cookieName flashCfg).length + 1)).toString
     | none => ""
-  let (_, withFlash) := lb3.get Routes.home () [("cookie", s!"{Flash.cookieName flashCfg}={flashCookieVal}")]
-  let (_, expiredFlash) := (lb3.atTime 900_000).get Routes.home ()
+  let (_, withFlash) := lbGet lb3 Routes.home () [("cookie", s!"{Flash.cookieName flashCfg}={flashCookieVal}")]
+  let (_, expiredFlash) := lbGet (lb3.atTime 900_000) Routes.home ()
     [("cookie", s!"{Flash.cookieName flashCfg}={flashCookieVal}")]
   let (_, cssWithFlash) := lb3.send {
     method := .get, path := ["static", "app.css"]
@@ -195,13 +254,13 @@ def tests : List (String × Bool) :=
     headers := [("authorization", "Bearer bot-secret"),
       ("cookie", s!"{Flash.cookieName flashCfg}={flashCookieVal}")]
     body := "keep-flash".toUTF8 }
-  let (_, upperCsrfRes) := lb1.postForm Routes.create () [("body", "via-hdr")]
+  let (_, upperCsrfRes) := lbPostForm lb1 Routes.create () [("body", "via-hdr")]
     [("cookie", s!"sid={sessionCookie "ada" 100}"), ("origin", testOrigin), ("X-Csrf-Token", csrf)]
-  let noOriginRouter : Router String Req Ans := { appRouter with auth := { authScheme with origin := none } }
-  let (_, noOriginRes) := (RouterLoopback.start noOriginRouter handler (Db.empty schema) (now_ms := 200_000)).postForm
+  let noOriginRouter := Effect.EffectRouter.empty.mount (appSub { authScheme with origin := none })
+  let (_, noOriginRes) := lbPostForm (startNotesLb noOriginRouter 200_000)
     Routes.create () [("body", "hi"), ("csrf", csrf)] cookieHdr
-  let noKeysRouter : Router String Req Ans := { appRouter with auth := { authScheme with keys := none } }
-  let (_, noKeysRes) := (RouterLoopback.start noKeysRouter handler (Db.empty schema) (now_ms := 200_000)).postForm
+  let noKeysRouter := Effect.EffectRouter.empty.mount (appSub { authScheme with keys := none })
+  let (_, noKeysRes) := lbPostForm (startNotesLb noKeysRouter 200_000)
     Routes.create () [("body", "hi"), ("csrf", csrf)] cookieHdr
   let formHtml := Form.form Routes.create () (csrf := some "tok123") (htmx := true)
     (children := [<button>"Go"</button>])
@@ -211,8 +270,8 @@ def tests : List (String × Bool) :=
     allowHeaders := ["content-type", "authorization"]
     exposeHeaders := ["x-request-id"]
     maxAge_s := some 600 }
-  let corsRouter : Router String Req Ans := { appRouter with cors := some corsAllowCfg }
-  let lbCors := RouterLoopback.start corsRouter handler (Db.empty schema) (now_ms := 200_000)
+  let corsRouter := { appRouter with cors := some corsAllowCfg }
+  let lbCors := startNotesLb corsRouter (now_ms := 200_000)
   let (_, preOk) := lbCors.send {
     method := .options, path := ["api", "items"]
     headers := [("origin", "https://app.example"), ("access-control-request-method", "POST"),
@@ -235,8 +294,8 @@ def tests : List (String × Bool) :=
     method := .post, path := ["api", "items"]
     headers := [("origin", "https://evil.example"), ("authorization", "Bearer bot-secret")]
     body := "cors-no".toUTF8 }
-  let corsAnyRouter : Router String Req Ans := { appRouter with cors := some { origins := .any } }
-  let (_, corsAnyRes) := (RouterLoopback.start corsAnyRouter handler (Db.empty schema) (now_ms := 200_000)).send {
+  let corsAnyRouter := { appRouter with cors := some { origins := .any } }
+  let (_, corsAnyRes) := (startNotesLb corsAnyRouter 200_000).send {
     method := .get, path := [], headers := [("origin", "https://any.example")] }
   let (_, corsDupOrigin) := lbCors.send {
     method := .post, path := ["api", "items"]
@@ -247,28 +306,28 @@ def tests : List (String × Bool) :=
     method := .options, path := ["api", "items"]
     headers := [("origin", "https://app.example"), ("origin", "https://evil.example"),
       ("access-control-request-method", "POST")] }
-  let (_, noOriginHdrRes) := lb1.postForm Routes.create () [("body", "hi"), ("csrf", csrf)]
+  let (_, noOriginHdrRes) := lbPostForm lb1 Routes.create () [("body", "hi"), ("csrf", csrf)]
     [("cookie", s!"sid={sessionCookie "ada" 100}")]
   let anonCfg : AnonCsrf.Config := { cookie := "csrf", ttl_s := 600, secure := false }
-  let loginRoute : Route Unit := .post (.seg "login")
-  let anonRouter : Router String Req Ans := {
+  let loginRoute : TypedRoute Unit Unit := .post (.seg "login")
+  let anonSub : Effect.SubRouter (QueryM NotesDb) (TxnM NotesDb) String RouterExt := {
     auth := { authScheme with anonCsrf := some anonCfg }
-    endpoints := [.pure loginRoute (fun () _ => Response.text "logged in" 200)] }
-  let lbAnon := RouterLoopback.start anonRouter handler (Db.empty schema) (now_ms := 200_000)
+    endpoints := [Effect.Endpoint.eff "login" loginRoute {} (fun () () _ => .pure (Response.text "logged in" 200))] }
+  let lbAnon := startNotesLb (Effect.EffectRouter.empty.mount anonSub) (now_ms := 200_000)
   let (anonTok, anonSetResp) := AnonCsrf.issue testKeys anonCfg 200 "nonce-xyz" (Response.text "form" 200)
   let anonCookieVal := match anonSetResp.header? "set-cookie" with
     | some hdr => (((hdr.splitOn ";").headD "").drop ((AnonCsrf.cookieName anonCfg).length + 1)).toString
     | none => ""
-  let (_, anonNoOrigin) := lbAnon.postForm loginRoute () [("csrf", anonTok)]
+  let (_, anonNoOrigin) := lbPostForm lbAnon loginRoute () [("csrf", anonTok)]
     [("cookie", s!"{AnonCsrf.cookieName anonCfg}={anonCookieVal}")]
-  let (_, anonNoCookie) := lbAnon.postForm loginRoute () [("csrf", anonTok)] [("origin", testOrigin)]
-  let (_, anonBadTok) := lbAnon.postForm loginRoute () [("csrf", "wrong")]
+  let (_, anonNoCookie) := lbPostForm lbAnon loginRoute () [("csrf", anonTok)] [("origin", testOrigin)]
+  let (_, anonBadTok) := lbPostForm lbAnon loginRoute () [("csrf", "wrong")]
     [("origin", testOrigin), ("cookie", s!"{AnonCsrf.cookieName anonCfg}={anonCookieVal}")]
-  let (_, anonOk) := lbAnon.postForm loginRoute () [("csrf", anonTok)]
+  let (_, anonOk) := lbPostForm lbAnon loginRoute () [("csrf", anonTok)]
     [("origin", testOrigin), ("cookie", s!"{AnonCsrf.cookieName anonCfg}={anonCookieVal}")]
-  let (_, anonExpired) := (lbAnon.atTime 900_000).postForm loginRoute () [("csrf", anonTok)]
+  let (_, anonExpired) := lbPostForm (lbAnon.atTime 900_000) loginRoute () [("csrf", anonTok)]
     [("origin", testOrigin), ("cookie", s!"{AnonCsrf.cookieName anonCfg}={anonCookieVal}")]
-  let (_, bearerMixedCsrf) := lb1.postForm Routes.create () [("body", "via-bearer")]
+  let (_, bearerMixedCsrf) := lbPostForm lb1 Routes.create () [("body", "via-bearer")]
     [("authorization", "Bearer bot-secret"), ("origin", "https://other.example")]
   let goodTp := "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
   let ctxWithTrace : Http.Ctx String := {
@@ -289,7 +348,7 @@ def tests : List (String × Bool) :=
     ("router: unauthenticated request to auth route is redirected (303 or HX-Redirect) without touching DB",
       unauthRes.status == 303 && unauthRes.header? "location" == some "/"
         && unauthHtmx.status == 200 && unauthHtmx.header? "hx-redirect" == some "/"
-        && (lb1.db.rows notes.table.name).isEmpty),
+        && lb1.db.notes.rows.isEmpty),
     ("router: mutating browser route refuses missing CSRF token, cross-origin, and missing Origin/Sec-Fetch-Site with 403",
       noCsrfRes.status == 403 && badOriginRes.status == 403 && noOriginHdrRes.status == 403),
     ("router: pre-login AnonCsrf enforces signed cookie + form token + sameOrigin and rejects expired tokens",
@@ -359,8 +418,8 @@ def tests : List (String × Bool) :=
     ("form: Form.form renders typed htmx action and hidden CSRF field",
       formHtml.render == "<form hx-post=\"/items\"><input type=\"hidden\" name=\"csrf\" value=\"tok123\"><button>Go</button></form>"),
     ("form: Form.form supports custom csrfField and non-GET/POST methods for htmx and plain HTML",
-      let delRoute : Route Nat := .delete ("items" /> .nat)
-      let getRoute : Route Unit := .get (.seg "search")
+      let delRoute : TypedRoute Nat Unit := .delete ("items" /> .nat)
+      let getRoute : TypedRoute Unit Unit := .get (.seg "search")
       let delHtmx := Form.form delRoute 7 (csrf := some "t1") (htmx := true) (csrfField := "_csrf")
       let delPlain := Form.form delRoute 7 (csrf := some "t2") (htmx := false) (csrfField := "_csrf")
       let getPlain := Form.form getRoute () (htmx := false)
@@ -382,51 +441,45 @@ def tests : List (String × Bool) :=
         && (run [("pw", " ")]).toOption == some " "
         && (run [("pw", "")] matches .error _)
         && (run [] matches .error _)),
-    ("compose: Program.combine + Handler.sum + Queries.sum + Router.mount run end-to-end through RouterLoopback",
-      let pLeft : Db.Program Unit Int64 := {
-        schema := [notes.table]
-        handler := { ids := 1, txnAt := fun c () => pure (c.id 0) }
-        kind := fun () => "left"
-        liveTables := ["notes"] }
-      let pRight : Db.Program Unit Nat := {
-        schema := [notes.table]
-        handler := { ids := 2, txnAt := fun _ () => (Db.Query.pure 7).txn }
-        queries := fun () => some ⟨Db.Query.pure 7, fun _ => rfl⟩
-        kind := fun () => "right"
-        live := fun () => true
-        liveTables := ["notes", "other"]
-        ordered := fun () => true }
-      let combined := pLeft.combine pRight
-      let rPing : Route Unit := .get (.seg "ping")
-      let rPrefixed := rPing.pre "v1"
-      let leftEp : Endpoint String Unit Int64 :=
-        Endpoint.txn (.post (.seg "id")) (fun () _ => .ok ((), fun n => Response.text s!"L:{n}" 200))
-          RoutePolicy.api
-      let rightEp : Endpoint String Unit Nat :=
-        Endpoint.queryAuth rPing (fun () _ me => .ok ((), fun n => Response.text s!"R:{me.user}:{n}" 200))
-          RoutePolicy.api
-      let baseRouter : Router String (Unit ⊕ Unit) (Int64 ⊕ Nat) := { auth := authScheme, endpoints := [] }
-      let mounted := baseRouter
-        |>.mount ["a"] [leftEp.mapLeft]
-        |>.mount ["b", "v1"] [rightEp.mapRight]
-        |>.mount ["assets"] [Endpoint.static [cssAsset]]
-      let lb0 := RouterLoopback.program mounted combined (now_ms := 1000)
-      let (lb1, resLeft) := lb0.send { method := .post, path := ["a", "id"] }
-      let (lb2, resUnauth) := lb1.send { method := .get, path := ["b", "v1", "ping"] }
-      let (lb3, resAuth) := lb2.send {
+    ("compose: SubRouter.mount composes prefix-mounted sub-routers with distinct auth policies",
+      let rPing : TypedRoute Unit Unit := .get (.seg "ping")
+      let subA : Effect.SubRouter (QueryM NotesDb) (TxnM NotesDb) String RouterExt := {
+        prefixSegs := ["a"]
+        auth := authScheme
+        endpoints := [
+          Effect.Endpoint.eff "id" (.post (.seg "id")) RoutePolicy.api fun () () _ => do
+            match ← Effect.RouteEff.runTxn DbM.freshId with
+            | .ok n => return Response.text s!"L:{n}" 200
+            | .aborted e | .failed e | .unknown e => return Response.text e 500
+        ]
+      }
+      let subB : Effect.SubRouter (QueryM NotesDb) (TxnM NotesDb) String RouterExt := {
+        prefixSegs := ["b", "v1"]
+        auth := authScheme
+        endpoints := [
+          Effect.Endpoint.effAuth "ping" rPing (RoutePolicy.api .required) fun () () _ me => do
+            match ← Effect.RouteEff.runQuery (pure (7 : Nat)) with
+            | .ok n => return Response.text s!"R:{me.user}:{n}" 200
+            | .aborted e | .failed e | .unknown e => return Response.text e 500
+        ]
+      }
+      let subAssets : Effect.SubRouter (QueryM NotesDb) (TxnM NotesDb) Unit RouterExt := {
+        prefixSegs := ["assets"]
+        endpoints := [Effect.Endpoint.static "css" [cssAsset]]
+      }
+      let mounted := Effect.EffectRouter.empty
+        |>.mount subA
+        |>.mount subB
+        |>.mount subAssets
+      let lbM0 := startNotesLb mounted (now_ms := 1000)
+      let (lbM1, resLeft) := lbM0.send { method := .post, path := ["a", "id"] }
+      let (lbM2, resUnauth) := lbM1.send { method := .get, path := ["b", "v1", "ping"] }
+      let (lbM3, resAuth) := lbM2.send {
         method := .get, path := ["b", "v1", "ping"]
         headers := [("authorization", "Bearer bot-secret")] }
-      let (_, resAsset) := lb3.send { method := .get, path := ["assets", "static", "app.css"] }
-      combined.schema.length == 1
-        && combined.handler.ids == 2
-        && (combined.queries (.inl ())).isNone
-        && (combined.queries (.inr ())).isSome
-        && combined.kind (.inl ()) == "left" && combined.kind (.inr ()) == "right"
-        && !combined.live (.inl ()) && combined.live (.inr ())
-        && combined.liveTables == ["notes", "other"]
-        && !combined.ordered (.inl ()) && combined.ordered (.inr ())
-        && rPrefixed.link () == "/v1/ping"
-        && (rPrefixed.match? { method := .get, path := ["v1", "ping"] }).isSome
+      let (_, resAsset) := lbM3.send { method := .get, path := ["assets", "static", "app.css"] }
+      (subB.under rPing).link () == "/b/v1/ping"
+        && ((subB.under rPing).match? { method := .get, path := ["b", "v1", "ping"] }).isSome
         && resLeft.status == 200 && (bodyText resLeft).startsWith "L:"
         && resUnauth.status == 303
         && resAuth.status == 200 && bodyText resAuth == "R:bot:7"
@@ -507,8 +560,8 @@ where
     let tsRedir := TrailingSlashPolicy.redirect.redirectTarget? {
       method := .get, path := ["posts", ""], query := [("page", "2")] }
 
-    -- 4. 405 + Allow & Accept negotiation on Router
-    let lbBase := RouterLoopback.start appRouter handler (Db.empty schema) (now_ms := 200_000)
+    -- 4. 405 + Allow & Accept negotiation on EffectRouter
+    let lbBase := startNotesLb appRouter (now_ms := 200_000)
     let (_, r405Text) := lbBase.send { method := .delete, path := ["items"] }
     let (_, r405Json) := lbBase.send {
       method := .delete, path := ["items"], headers := [("accept", "application/json")] }
@@ -521,31 +574,14 @@ where
       method := .get, path := ["nope"]
       headers := [("accept", "application/json;q=0")] }
 
-    -- 5. RouterLoopback.program enforcing Program.queries, Program.live, Program.liveTables + RateLimit
-    let strictRouter : Router String Req Ans := {
-      endpoints := [
-        .query (.get (.seg "ok-q")) (fun () _ => .ok (.list, fun _ => Response.text "ok-q" 200)),
-        .query (.get (.seg "bad-q")) (fun () _ => .ok (.add "x" "y", fun _ => Response.text "bad" 200)),
-        .liveQuery (.get (.seg "ok-live")) (fun () _ =>
-          .ok (.list, fun _ tok => Response.text s!"live:{tok.isSome}" 200)),
-        .liveQuery (.get (.seg "bad-live")) (fun () _ =>
-          .ok (.add "x" "y", fun _ _ => Response.text "bad-live" 200)) ] }
-    let lbStrict := RouterLoopback.program strictRouter program (now_ms := 1000)
-    let (lbStrict1, resOkQ) := lbStrict.send { method := .get, path := ["ok-q"] }
-    let (lbStrict2, resBadQ) := lbStrict1.send { method := .get, path := ["bad-q"] }
-    let (lbStrict3, resOkLive) := lbStrict2.send { method := .get, path := ["ok-live"] }
-    let (lbStrict4, resBadLive) := lbStrict3.send { method := .get, path := ["bad-live"] }
-    let badTablesProg : Program Req Ans := { program with liveTables := [] }
-    let (_, resUndeclaredTable) :=
-      (RouterLoopback.program strictRouter badTablesProg (now_ms := 1000)).send {
-        method := .get, path := ["ok-live"] }
+    -- 5. RateLimitPolicy on EffectRouter + Effect.Loopback
     let rlPolicy : RateLimitPolicy := {
       config := { bucket := { count := 1, period_ms := 1000, burst := 2 }, maxKeys := 16, sweep_ms := 5000 } }
-    let rlRouter : Router String Req Ans := {
-      proxy := proxyCfg
-      rateLimit := some rlPolicy
-      endpoints := [.pure (.get (.seg "ping")) (fun () _ => Response.text "pong" 200)] }
-    let lbRl0 := RouterLoopback.start rlRouter handler (Db.empty schema) (now_ms := 10_000)
+    let rlSub : Effect.SubRouter (QueryM NotesDb) (TxnM NotesDb) Unit RouterExt := {
+      endpoints := [Effect.Endpoint.eff "ping" (.get (.seg "ping")) {} (fun () () _ => .pure (Response.text "pong" 200))] }
+    let rlRouter : Effect.EffectRouter (QueryM NotesDb) (TxnM NotesDb) RouterExt :=
+      { (Effect.EffectRouter.empty.mount rlSub) with proxy := proxyCfg, rateLimit := some rlPolicy }
+    let lbRl0 := startNotesLb rlRouter (now_ms := 10_000)
     let rlReq1 : Request := {
       method := .get, path := ["ping"], peerAddr := some peerTrusted
       headers := [("x-forwarded-for", "203.0.113.9"), ("accept", "application/json")] }
@@ -638,7 +674,7 @@ where
             | none => none
           checkDb := some checkSession
           origin := some "https://app.example"
-          checkCsrf := fun req auth =>
+          customCheckCsrf := some fun req auth =>
             match auth with
             | some a => req.header? "x-csrf-token" == some ("csrf-" ++ a.sessionKey)
             | none => false }
@@ -851,12 +887,8 @@ where
           && r404Json.status == 404 && r404Json.header? "content-type" == some "application/json"
           && r404HtmlPref.status == 404 && r404HtmlPref.header? "content-type" == some "text/plain; charset=utf-8"
           && r404JsonZero.status == 404 && r404JsonZero.header? "content-type" == some "text/plain; charset=utf-8"),
-      ("loopback: RouterLoopback.program enforces Program.queries, Program.live, Program.liveTables and RateLimitPolicy",
-        resOkQ.status == 200 && resBadQ.status == 503 && (lbStrict2.db.rows notes.table.name).isEmpty
-          && resOkLive.status == 200 && bodyText resOkLive == "live:true"
-          && resBadLive.status == 503 && (lbStrict4.db.rows notes.table.name).isEmpty
-          && resUndeclaredTable.status == 503
-          && rl1.status == 200 && rl2.status == 200
+      ("loopback: Effect.Loopback enforces RateLimitPolicy per trusted client IP with JSON 429 and refill",
+        rl1.status == 200 && rl2.status == 200
           && rl3.status == 429 && rl3.header? "content-type" == some "application/json"
           && rlOther.status == 200 && rlRefilled.status == 200),
       ("effect router: unified RouteEff, mounted SubRouters, checkDb revocation, AuthZ, CORS, RateLimit, and first-class WS with Gate.Pending",
@@ -1037,24 +1069,40 @@ where
           && bodyText stGzip == "GZIPBYTES"
           && stGzipZero.status == 200 && (stGzipZero.header? "content-encoding").isNone) ]
 
+def runRouterExt (edgeHits : IO.Ref Nat) (signIn? : Option OAuth.SignIn) :
+    ∀ {β : Type}, RouterExt β → IO β
+  | _, .edgeCompute => do
+    edgeHits.modify (· + 1)
+    return "computed-off-loop"
+  | _, .oauthBegin name => do
+    match signIn? with
+    | some signIn =>
+      match signIn.config.providers.find? (·.1.name == name) with
+      | some (p, c) =>
+        let (url, ticket) := OAuth.begin signIn.config.settings signIn.key p c (← Clock.wallMs) (← randomBytes 32)
+        return OAuth.beginResponse signIn.config.cookie signIn.config.secure signIn.config.settings url ticket
+      | none => return Response.text "not found\n" 404
+    | none => return Response.text "not found\n" 404
+  | _, .oauthCallback name req => do
+    match signIn? with
+    | some signIn =>
+      let clear := OAuth.clearCookieResponse signIn.config.cookie signIn.config.secure
+      match signIn.config.providers.find? (·.1.name == name) with
+      | some (p, c) => return (← signIn.finish p c req, clear)
+      | none => return (.error .unknownProvider, clear)
+    | none => return (.error .unknownProvider, id)
+
 def liveTests : IO (List (String × Bool)) := Lanes.block do
   let mem ← Db.Memory.Database.new (begin := some ⟨0, by decide⟩)
-  let .ok started ← Http.start mem program
-    | return [("router live: store starts", false)]
+  discard <| mem.declareSchema NotesDb.schema
+  let backend := mem.effectBackendTxnM (S := NotesDb) [notes.table.name]
+  let ann := mem.announcements
   let edgeHits ← IO.mkRef 0
-  let edgeRoute : EdgeRoute String Req Ans :=
-    EdgeRoute.txn Routes.edgeAdd (policy := { csrf := false })
-      (edge := fun () _ => do
-        edgeHits.modify (· + 1)
-        return .ok "computed-off-loop")
-      (handle := fun () _ tag =>
-        .ok (.add "edge" tag, fun
-          | .added n => Response.text s!"edge:{n.author}:{n.body}" 201
-          | .listed _ => Response.text "unexpected" 500))
-  let secretRoute : EdgeRoute String Req Ans :=
-    EdgeRoute.ioAuth (.get (.seg "edge-secret")) (fun () _ _ => pure (Response.text "secret"))
   let server ← Http.serve
-    (App.router started appRouter [edgeRoute, secretRoute] { live := { keys := [testKeys.current] } })
+    (App.serveEffect appRouter backend
+      (opts := { live := { keys := [testKeys.current] }
+                 announcements := some ann
+                 runExt := runRouterExt edgeHits none }))
     { port := 0, cores := 1
       arrives := fun r => r.path == ["custom-arrive"]
       arrive := some fun r =>
@@ -1082,7 +1130,6 @@ def liveTests : IO (List (String × Bool)) := Lanes.block do
   let edgeBody := bodyText edgeResp
   let hitsAfterEdge ← edgeHits.get
   let customArriveResp ← Client.fetch port { method := .get, path := ["custom-arrive"] }
-  let nonLiveResp ← Client.fetch port { method := .get, path := ["nonlive-fallback"] }
   let secretResp ← Client.fetch port { method := .get, path := ["edge-secret"] }
   let cssResp ← Client.fetch port { method := .get, path := ["static", "app.css"] }
   let css304 ← Client.fetch port {
@@ -1114,22 +1161,21 @@ def liveTests : IO (List (String × Bool)) := Lanes.block do
           providers := [(provider.oidc "id", provider.client testOrigin "id")]
           key := some (Hmac.Key.of "shared-oauth-cluster-key".toUTF8)
           secure := false, http := { timeout_ms := 5000 } }
-        let oauthEdges := signIn.routes fun id _ =>
-          .ok (.add id.subject (id.email.getD "none"), fun
-            | .added n => Response.text s!"oauth:{n.author}:{n.body}" 200
-            | .listed _ => Response.text "unexpected" 500)
         let oServer ← Http.serve
-          (App.router started appRouter oauthEdges { live := { keys := [testKeys.current] } })
+          (App.serveEffect appRouter backend
+            (opts := { live := { keys := [testKeys.current] }
+                       announcements := some ann
+                       runExt := runRouterExt edgeHits (some signIn) }))
           { port := 0, cores := 1 }
         let b ← Testing.Browser.new oServer.port testOrigin
         let res ← Testing.OAuth.signIn b provider "id" { subject := "sub-42", email := some "ada@test" }
         oServer.stop
-        pure [("router live: OAuth.SignIn.routes delivers typed Identity into txn and clears sign-in cookie",
+        pure [("router live: OAuth callback via RouteEff.runExt delivers typed Identity into txn and clears sign-in cookie",
           Testing.status res == 200 && Testing.text res == "oauth:sub-42:ada@test"
             && (res.bind (·.header? "set-cookie")).any (fun c => c.contains "lanes-sign-in=" && c.contains "Max-Age=0"))]
       finally provider.stop
-    else Lanes.Testing.skip "router live: OAuth.SignIn.routes" .openssl
-  let corsLiveRouter : Router String Req Ans := {
+    else Lanes.Testing.skip "router live: OAuth callback via RouteEff.runExt" .openssl
+  let corsLiveRouter : Effect.EffectRouter (QueryM NotesDb) (TxnM NotesDb) RouterExt := {
     appRouter with
     cors := some {
       origins := .allowList ["https://app.example"] (credentials := true)
@@ -1137,7 +1183,10 @@ def liveTests : IO (List (String × Bool)) := Lanes.block do
       allowHeaders := ["content-type", "authorization"] }
   }
   let corsServer ← Http.serve
-    (App.router started corsLiveRouter [edgeRoute, secretRoute] { live := { keys := [testKeys.current] } })
+    (App.serveEffect corsLiveRouter backend
+      (opts := { live := { keys := [testKeys.current] }
+                 announcements := some ann
+                 runExt := runRouterExt edgeHits none }))
     { port := 0, cores := 1 }
   let cPort := corsServer.port
   let livePreOk ← Client.fetch cPort {
@@ -1166,16 +1215,14 @@ def liveTests : IO (List (String × Bool)) := Lanes.block do
       noRewatch),
     ("router live: /_lanes/live.js serves morphing, htmx.process, and SSR hydration",
       scriptOk),
-    ("router live: per-route EdgeRoute runs off-loop only for matching route and chains with caller arrive",
+    ("router live: RouteEff.runExt runs off-loop only for matching route and chains with caller arrive",
       edgeResp.status == 201 && edgeBody == "edge:edge:computed-off-loop"
         && hitsAfterEdge == 1 && customArriveResp.status == 200 && bodyText customArriveResp == "custom-ok"),
-    ("router live: non-live query on liveQuery endpoint falls back cleanly without failing watch",
-      nonLiveResp.status == 200 && bodyText nonLiveResp == "fb:fb:false"),
-    ("router live: EdgeRoute enforces auth policy via onUnauthenticated redirect",
+    ("router live: EffectRouter enforces auth policy via onUnauthenticated redirect",
       secretResp.status == 303 && secretResp.header? "location" == some "/"),
     ("router live: static asset serves 200 and 304 over live HTTP",
       cssResp.status == 200 && css304.status == 304),
-    ("router live: CORS preflight (204/403) and CORS headers on 404, static, and EdgeRoute work on live server",
+    ("router live: CORS preflight (204/403) and CORS headers on 404, static, and Ext route work on live server",
       livePreOk.status == 204
         && livePreOk.header? "access-control-allow-origin" == some "https://app.example"
         && livePreBad.status == 403 && (livePreBad.header? "access-control-allow-origin").isNone

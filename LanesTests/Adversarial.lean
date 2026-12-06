@@ -70,35 +70,31 @@ private def jobsBackoffAndSpentTest : Bool :=
 
 private def listDueSkipsCorruptPayloadTest : Bool :=
   let q : Jobs.Queue Int64 := { name := "adv_jobs", payload := Jobs.Payload.int64 }
-  let db0 := Db.empty [q.table]
-  let goodRow := q.toRow { id := 1, key := "k1", work := 42, due_ms := 5, status := .pending, attempts := 0, lease := 0 }
-  let badRow : Row := [.int 2, .text "k2", .text "not-an-int", .int 10, .int 0, .int 0, .int 0, .int 0, .text "", .int 0, .int 0]
-  let db1 := db0.setRows q.name [goodRow, badRow]
-  ((q.listDue 100 10).run db1).toOption == some [1, 2]
+  let ref := Jobs.JobRow.standaloneRef q.name
+  let goodRow : Jobs.JobRow :=
+    { id := 1, key := "k1", work := "42", due_ms := 5, status := 0,
+      attempts := 0, lease := 0, every_ms := 0, note := "", created_at_ms := 0, runs := 0 }
+  let badRow : Jobs.JobRow :=
+    { id := 2, key := "k2", work := "not-an-int", due_ms := 10, status := 0,
+      attempts := 0, lease := 0, every_ms := 0, note := "", created_at_ms := 0, runs := 0 }
+  let db1 : Jobs.JobRow.StandaloneDb := (TableMap.empty.upsert 1 goodRow).upsert 2 badRow
+  ((q.listDueM (E := String) ref 100 10).runQuery {} db1).toOption == some [1, 2]
 
-private def scanAndScanColsValidationTest : Bool :=
+private def richScanValidationTest : Bool :=
   let t := pairRows.table
-  let okPk : Scan := { table := t, eq := [.int 1], upper := some { value := .int 5 }, limit := 10 }
-  let extraEq : Scan := { table := t, eq := [.int 1, .int 2, .int 3], limit := 10 }
-  let ignoredUpper : Scan := { table := t, eq := [.int 1, .int 2], upper := some { value := .int 5 }, limit := 10 }
-  let ignoredLower : Scan := {
+  let okScan : RichScan := { table := t, conds := [(0, .eq (.int 1)), (1, .le (.int 5))], limit := 10 }
+  let oobCol : RichScan := { table := t, conds := [(3, .eq (.int 1))], limit := 10 }
+  let tooBigLimit : RichScan := { table := t, limit := Scan.limit_max + 1 }
+  let badOrder : RichScan := { table := t, orderBy := [{ column := 9 }], limit := 10 }
+  let okAny : RichScan := {
     table := t
-    index := some pairRows.byNote
-    eq := [.text "a"]
-    lower := some { value := .text "b" }
+    conds := [(0, .anyOf ((List.range Scan.in_max).map fun n => .int (Int64.ofNat n)))]
     limit := 10 }
-  let okIdxRange : Scan := {
+  let overAny : RichScan := {
     table := t
-    index := some pairRows.byNote
-    lower := some { value := .text "a" }
+    conds := [(0, .anyOf ((List.range (Scan.in_max + 1)).map fun n => .int (Int64.ofNat n)))]
     limit := 10 }
-  let validProj := Op.valid (.scanCols okPk [0, 2])
-  let dupProj := Op.valid (.scanCols okPk [0, 0])
-  let emptyProj := Op.valid (.scanCols okPk [])
-  let oobProj := Op.valid (.scanCols okPk [3])
-  let tooManyProj := Op.valid (.scanCols okPk [0, 1, 2, 0])
-  okPk.valid && !extraEq.valid && !ignoredUpper.valid && !ignoredLower.valid && okIdxRange.valid
-    && validProj && !dupProj && !emptyProj && !oobProj && !tooManyProj
+  okScan.valid && !oobCol.valid && !tooBigLimit.valid && !badOrder.valid && okAny.valid && !overAny.valid
 
 private def xssAndCrlfTest : Bool :=
   let policy : Html.Policy := {
@@ -200,13 +196,20 @@ private def rfcHeadSseDefaultsTest : Bool :=
     method := .options, path := ["items"],
     headers := [("origin", "https://example.com"), ("access-control-request-method", "HEAD")] }
   let preResp := corsCfg.preflight? preReq
-  let getRoute : Route Unit := .get (.seg "items")
-  let router : Router Unit Unit Unit := {
-    cors := some corsCfg
-    endpoints := [
-      Endpoint.pure getRoute (fun () _ => Response.text "hello") (policy := { csrf := false }),
-      Endpoint.static [Static.Asset.ofText ["static", "app.js"] "console.log(1);"] ] }
-  let lb := RouterLoopback.start router { txn := fun () => .pure () } (Db.Db.empty [])
+  let getRoute : TypedRoute Unit := TypedRoute.get (.seg "items")
+  let router : Http.Effect.EffectRouter (Db.QueryM Unit) (Db.TxnM Unit) :=
+    ({ Http.Effect.EffectRouter.empty (Q := Db.QueryM Unit) (Cmd := Db.TxnM Unit) with cors := some corsCfg }).mount
+      ({ endpoints := [
+          Http.Effect.Endpoint.eff "items" getRoute (policy := { csrf := false })
+            (fun () () _ => .pure (Response.text "hello")),
+          Http.Effect.Endpoint.static "static"
+            [Static.Asset.ofText ["static", "app.js"] "console.log(1);"]] } :
+        Http.Effect.SubRouter (Db.QueryM Unit) (Db.TxnM Unit) Unit)
+  let lb : Http.Effect.Loopback (Db.QueryM Unit) (Db.TxnM Unit) Unit :=
+    { router
+      runQuery := fun m db q => match q.runQuery m db with | .ok a => .ok a | .error e => .aborted e
+      runCmd := fun m ids db t => match t.run m ids 0 db with | .ok a => .ok a | .error e => .aborted e
+      db := () }
   let (_, headGet) := lb.send { method := .head, path := ["items"] }
   let (_, headStatic) := lb.send { method := .head, path := ["static", "app.js"] }
   let emptyEv := Sse.Event.response { data := "" }
@@ -233,10 +236,10 @@ def tests : List (String × Bool) :=
     ("adversarial: LiveWatch handles 10,000 watches + .lost + .tick linearly", liveWatch10kTest),
     ("adversarial: Jobs.Config.backoff caps exponent and Config.spent rejects negative Int64",
       jobsBackoffAndSpentTest),
-    ("adversarial: Jobs.Queue.listDue projects column 0 and skips corrupt payloads",
+    ("adversarial: Jobs.Queue.listDueM skips corrupt payloads",
       listDueSkipsCorruptPayloadTest),
-    ("adversarial: Scan.valid and Op.scanCols reject extra eq, ignored bounds, and duplicate/OOB cols",
-      scanAndScanColsValidationTest),
+    ("adversarial: RichScan.valid rejects OOB cols, over-limit, bad order, and over-in_max",
+      richScanValidationTest),
     ("adversarial: Html.sanitize blocks srcdoc/on*/javascript: and Response/WS reject CRLF headers",
       xssAndCrlfTest),
     ("adversarial: Int64/Fin 2^63 and port numeric boundary checks", numericBoundsTest),

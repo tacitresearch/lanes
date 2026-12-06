@@ -106,17 +106,15 @@ lean_lib LanesWeb where
   globs := #[.submodules `Lanes.Runtime, .submodules `Lanes.Web]
   needs := #[`@/liveScript]
 
-/-- Unified verification kernel, outside models, and co-located `*Model` / `Contract` modules
-(`Lanes/Model/`, `Lanes/Outside/`, plus `*Model.lean` and `Lanes/Db/Contract.lean`). -/
+/-- Unified verification kernel, outside models, and co-located `*Model` modules
+(`Lanes/Model/`, `Lanes/Outside/`, plus `*Model.lean`). -/
 @[default_target]
 lean_lib LanesModel where
   roots := #[`Lanes.Model, `Lanes.Outside]
   globs := #[
     .andSubmodules `Lanes.Model,
     .submodules `Lanes.Outside,
-    .one `Lanes.Db.Model,
     .one `Lanes.Db.DbMModel,
-    .one `Lanes.Db.Contract,
     .one `Lanes.Db.WorkerModel,
     .one `Lanes.Web.Http.ClientModel
   ]
@@ -127,11 +125,10 @@ lean_lib LanesCheck where
   roots := #[`Lanes.Check]
   globs := #[
     .andSubmodules `Lanes.Check,
-    .one `Lanes.Db.Check,
     .one `Lanes.Db.DbMCheck
   ]
 
-/-- Shared proof helpers, framework proof/semantics umbrellas, and all co-located `*Sound` / `Wp`
+/-- Shared proof helpers, framework proof/semantics umbrellas, and all co-located `*Sound`
 modules (matching `LanesCli/Layers.lean`). Declared after `LanesLib`/`LanesDb`/`LanesWeb`/
 `LanesModel`/`LanesCheck` so `Package.findModule?` assigns every `*Sound` module to `LanesProofs`. -/
 @[default_target]
@@ -146,22 +143,15 @@ lean_lib LanesProofs where
     .one `Lanes.Check.FingerprintSound,
     .one `Lanes.Check.LassoSound,
     .one `Lanes.Check.SearchSound,
-    .one `Lanes.Db.ContractSound,
     .one `Lanes.Db.DbMSound,
     .one `Lanes.Db.DbMStoreSound,
     .one `Lanes.Db.FootprintSound,
     .one `Lanes.Db.JobsSound,
     .one `Lanes.Db.LiveSound,
-    .one `Lanes.Db.MemoryLiveSound,
-    .one `Lanes.Db.MemorySound,
     .one `Lanes.Db.MigrationSound,
     .one `Lanes.Db.OnceSound,
-    .one `Lanes.Db.ReadOnlySound,
-    .one `Lanes.Db.SequencedSound,
-    .one `Lanes.Db.Sound,
     .one `Lanes.Db.VersionSound,
     .one `Lanes.Db.WorkerSound,
-    .one `Lanes.Db.Wp,
     .one `Lanes.Lib.Encoding.CsvSound,
     .one `Lanes.Lib.Encoding.DerSound,
     .one `Lanes.Lib.Encoding.Json.BasicSound,
@@ -191,7 +181,6 @@ lean_lib LanesProofs where
     .one `Lanes.Web.Http.OpsSound,
     .one `Lanes.Web.Http.ReadRequestSound,
     .one `Lanes.Web.Http.RouteSound,
-    .one `Lanes.Web.Http.RouterSound,
     .one `Lanes.Web.Http.SigV4Sound,
     .one `Lanes.Web.Http.SseSound,
     .one `Lanes.Web.Http.StreamingSound,

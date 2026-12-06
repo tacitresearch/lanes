@@ -19,7 +19,7 @@ attempt does when SQLite answers busy at `BEGIN`, at an operation and at `COMMIT
 namespace LanesTests.Sqlite.Sql
 
 open Lanes Lanes.Db Lanes.Sqlite
-open LanesTests.Oracle.Service.Typed (Step Out handler schema everything Gen)
+open LanesTests.Oracle.Service.Typed (Step Out stepsTxn schema everything Gen)
 
 def fresh (path : String := ":memory:") : IO Session := do
   let s ← Session.open path 0
@@ -29,8 +29,20 @@ def fresh (path : String := ":memory:") : IO Session := do
       let .rows _ ← s.exec (.statement { sql }) | throw (IO.userError s!"sqlite: {sql}")
   return s
 
-def attempt (s : Session) (steps : List Step) : IO (Attempt (List Out)) :=
-  s.attempt (Stage.begin false (handler.txn steps))
+def attemptTxn {α : Type} (s : Session) (t : TxnM Db α) : IO (TypedAttempt String α) := do
+  let memo ← IO.mkRef ({} : DbM.IdMemo)
+  match ← s.attemptDbM false false {} memo (pure none) (DbMStage.begin false false {} t) with
+  | .done (.committed (a, _, _)) => return .committed a
+  | .done (.abortedE e) => return .abortedE e
+  | .done (.aborted why) => return .aborted why
+  | .done .conflict => return .conflict
+  | .done .dropped => return .dropped
+  | .done (.error code) => return .error code
+  | .done .unknown => return .unknown
+  | .needRefill => return .dropped
+
+def attempt (s : Session) (steps : List Step) : IO (TypedAttempt String (List Out)) :=
+  attemptTxn s (stepsTxn steps)
 
 /-- One attempt a call, each answer compared with the meaning; the calls whose answers differ. -/
 def sequential (seed calls : Nat) : IO (List String) := do
@@ -41,10 +53,10 @@ def sequential (seed calls : Nat) : IO (List String) := do
   for id in [0:calls + 1] do
     let steps ← if id == calls then pure everything else g.call
     let got ← attempt s steps
-    match (handler.txn steps).run db, got with
-    | .ok (outs, db'), .committed outs' =>
+    match (stepsTxn steps).run {} (fun i => Int64.ofNat i) 0 db, got with
+    | .ok (outs, db', _), .committed outs' =>
       if outs == outs' then db := db' else wrong := wrong ++ [s!"{repr steps}: {repr outs'}, not {repr outs}"]
-    | .error _, .aborted _ => pure ()
+    | .error _, .abortedE _ | .error _, .aborted _ => pure ()
     | expected, _ => wrong := wrong ++ [s!"{repr steps}: {repr got}, not {repr (expected.map (·.1))}"]
     unless ← s.conn.autocommit do wrong := wrong ++ [s!"{repr steps}: a transaction is left open"]
   return wrong
@@ -67,31 +79,40 @@ def notes : Table :=
 def note (g : Gen) : IO Row := do
   return [.int (Int64.ofNat (← g.below 6)), .int (Int64.ofNat (← g.below 2)), .text (← g.pick ["a", "b", "c", "d"])]
 
-def noteOp (g : Gen) : IO Op := do
+def noteOp (g : Gen) : IO SqlOp := do
   let r ← note g
   match ← g.below 6 with
   | 0 => return .insert notes r
-  | 1 => return .update notes r
+  | 1 => return .update notes r false
   | 2 => return .upsert notes r
-  | 3 => return .delete notes (r.take 1)
+  | 3 => return .delete notes (r.take 1) false
   | _ =>
     let byOwner := (← g.below 3) != 0
-    let index : Option Index := if byOwner then notes.indexes[0]? else none
-    let eq : Row := if (← g.below 2) == 0 then [] else [r.getD (if byOwner then 1 else 0) .null]
+    let col := if byOwner then 1 else 0
+    let where_ : SqlWhere := if (← g.below 2) == 0 then .true_ else .atom col (.eq (r.getD col .null))
     let order : Order := if (← g.below 2) == 0 then .asc else .desc
-    return .scan { table := notes, index, eq, order, limit := ← g.below 7 }
+    let orderBy : List OrderSpec :=
+      if byOwner then [{ column := 1, order }, { column := 0, order }] else [{ column := 0, order }]
+    return .scan { table := notes, where_, orderBy, limit := ← g.below 7 }
 
-/-- An operation as a transaction answering its answer's text. -/
-def opTxn : Op → Txn String
-  | .get t k => (fun r => (repr r).pretty) <$> Txn.get t k
-  | .getForUpdate t k => (fun r => (repr r).pretty) <$> Txn.getForUpdate t k
-  | .scan sc => (fun r => (repr r).pretty) <$> Txn.scan sc
-  | .count sc => toString <$> Txn.count sc
-  | .scanCols sc cs => (fun r => (repr r).pretty) <$> Txn.scanCols sc cs
-  | .insert t r => toString <$> Txn.insert t r
-  | .update t r => toString <$> Txn.update t r
-  | .upsert t r => toString <$> Txn.upsert t r
-  | .delete t k => toString <$> Txn.delete t k
+/-- A `SqlOp` as a `TxnM Db String` answering its result's text. -/
+def opTxn (o : SqlOp) : TxnM Db String :=
+  if o.valid then
+    if o.writes then
+      DbM.write rfl {
+        sql := o
+        decode := fun res => .ok (reprStr res)
+        eval := fun db =>
+          let (r, rows') := o.onRows (db.rows o.table.name)
+          (reprStr (o.toResult r), db.setRows o.table.name rows') } .pure
+    else
+      DbM.read {
+        sql := o
+        decode := fun res => .ok (reprStr res)
+        eval := fun db =>
+          let (r, _) := o.onRows (db.rows o.table.name)
+          reprStr (o.toResult r) } .pure
+  else DbM.abort "invalid op"
 
 /-- Operations on `notes`, one a transaction, each answer compared with its meaning. -/
 def ties (seed n : Nat) : IO Bool := do
@@ -102,12 +123,12 @@ def ties (seed n : Nat) : IO Bool := do
   let mut same := true
   for _ in [0:n] do
     let o ← noteOp g
-    let got ← s.attempt (Stage.begin false (opTxn o))
-    match (opTxn o).run db with
-    | .ok (r, db') =>
+    let got ← attemptTxn s (opTxn o)
+    match (opTxn o).run {} (fun i => Int64.ofNat i) 0 db with
+    | .ok (r, db', _) =>
       same := same && got == .committed r
       db := db'
-    | .error _ => same := same && got matches .aborted _
+    | .error _ => same := same && (got matches .abortedE _ || got matches .aborted _)
   return same
 
 def ofAnswer : Answer → Bool
@@ -128,22 +149,26 @@ def busy : IO (List (String × Bool)) := do
   discard <| r.exec (.begin true)
   discard <| r.exec (.statement { sql := "SELECT count(*) FROM lanes_pairs" })
   let wrote ← attempt s [.insert 1 [.int 2, .text "a", .null]]
-  let late ← r.exec (.statement (Sql.statement (.insert LanesTests.Oracle.Service.Typed.pairs [.int 3, .text "a", .null])))
+  let late ← r.exec (.statement (Sql.sqlOpStatement (.insert LanesTests.Oracle.Service.Typed.pairs [.int 3, .text "a", .null])))
   discard <| r.exec .rollback
   -- A statement answered busy inside a transaction is rolled back, and the attempt is a conflict.
-  let midway := Stage.next (A := List Out) (.op (.get LanesTests.Oracle.Service.Typed.pairs [.int 1, .text "a"]) fun _ => .pure [])
-    (.error "database is locked" 5)
-  let get1 : Op := .get LanesTests.Oracle.Service.Typed.pairs [.int 1, .text "a"]
+  let get1 : SqlOp := .get LanesTests.Oracle.Service.Typed.pairs [.int 1, .text "a"]
+  let decRow : SqlResult → Except String (Option Row) := fun | .row r => .ok r | _ => .error "row"
+  let kDone : Option Row → TxnM Db (List Out) := fun _ => .pure []
+  let opStage : DbMStage .write Db String (List Out) := .op get1 decRow kDone 0 [] [] []
+  let begunStage : DbMStage .write Db String (List Out) := .begun get1 decRow kDone 0 [] [] []
+  let midway := opStage.next false false {} (.error "database is locked" 5)
   let unavailableCodes : List UInt32 := [10, 13, 7, 14, 15, 266]
   let opDropped := unavailableCodes.all fun code =>
-    Stage.next (A := List Out) (.op get1 fun _ => .pure []) (.error "" code) matches .send .rollback (.rollback .dropped)
+    opStage.next false false {} (.error "" code) matches .send .rollback (.rollback .dropped)
   let beginDropped := unavailableCodes.all fun code =>
-    Stage.next (A := List Out) (.begun get1 fun _ => .pure []) (.error "" code) matches .done .dropped
-  let beginBusy := Stage.next (A := List Out) (.begun get1 fun _ => .pure []) (.error "" 5) matches .done .conflict
-  let opError := Stage.next (A := List Out) (.op get1 fun _ => .pure []) (.error "no such table" 1)
+    begunStage.next false false {} (.error "" code) matches .done .dropped
+  let beginBusy := begunStage.next false false {} (.error "" 5) matches .done .conflict
+  let opError := opStage.next false false {} (.error "no such table" 1)
     matches .send .rollback (.rollback (.error "1"))
-  let atCommit := Stage.next (A := Nat) (.commit 1) (.error "database is locked" 5)
-  let lostCommit := Stage.next (A := Nat) (.commit 1) (.error "disk I/O error" 10)
+  let commitStage : DbMStage .write Db String Nat := .commit 1 [] []
+  let atCommit := commitStage.next false false {} (.error "database is locked" 5)
+  let lostCommit := commitStage.next false false {} (.error "disk I/O error" 10)
   return [("sqlite attempt: BEGIN answered busy is a conflict, and leaves no transaction open",
       ofAnswer held && atBegin matches .conflict && open1),
     ("sqlite attempt: a write from a snapshot older than the last commit is answered busy",
@@ -164,13 +189,13 @@ def busy : IO (List (String × Bool)) := do
 def tied : IO (List (String × Bool)) := do
   let mut ok := true
   for seed in [0:10] do ok := ok && (← ties seed 60)
-  return [("sqlite sql: 600 operations on a table whose non-unique index repeats answer what Op.apply answers, ties ordered by the key", ok)]
+  return [("sqlite sql: 600 operations on a table whose non-unique index repeats answer what SqlOp.exec answers, ties ordered by the key", ok)]
 
 def hygiene : List (String × Bool) :=
   let quoted := Sqlite.Sql.quote "a\"b"
   let tbl : Table := { name := "t\"1", key := 1, columns := [{ name := "k", ty := .int }] }
-  let stmt := Sqlite.Sql.statement (.scan { table := tbl, limit := 5 })
-  let clamped := Sqlite.Sql.statement (.scan { table := tbl, limit := 2 ^ 64 })
+  let stmt := Sqlite.Sql.sqlOpStatement (.scan { table := tbl, limit := 5 })
+  let clamped := Sqlite.Sql.sqlOpStatement (.scan { table := tbl, limit := 2 ^ 64 })
   [ ("sqlite sql: quote escapes embedded double quotes as doubled quotes",
       quoted == "\"a\"\"b\""),
     ("sqlite sql: scanOrderSql parameterizes LIMIT and clamps Nat past Int64 max",

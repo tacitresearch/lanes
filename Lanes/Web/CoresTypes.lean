@@ -9,6 +9,7 @@ public import Lanes.Web.Http.Gate
 public import Lanes.Web.Http.Offload
 public import Lanes.Web.Http.Upgrade
 public import Lanes.Web.ServerConfig
+public import Lanes.Data.Moment
 public import Lanes.Db.Store
 public import Lanes.Db.Version
 

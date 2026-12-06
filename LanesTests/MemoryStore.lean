@@ -7,26 +7,59 @@ import Lanes.Testing
 import LanesTests.Memory
 
 /-!
-The store in memory as `main` chooses it (`Lanes/Web/IO/Memory.lean`): the tables it takes and
-refuses, an operation on a table it does not hold, where its calls are numbered from, its calls
-served over HTTP on loops, by its driver and on offload threads, and the choice of a store from `--memory`.
+The store in memory (`Lanes/Web/IO/Memory.lean`): typed `DbM` transactions, queries, `watchQuery`,
+`runRawQuery`, schema declaration & drift rejection, non-monotonic `freshId` blocks, on-loop
+HTTP serving via `EffectRouter`, `Counts` tallies, and `Choice.of` / `Lifetime` parsing.
 -/
 
 namespace LanesTests.MemoryStore
 
-open Lanes Lanes.Db Lanes.Http
-open LanesTests.Contract (counts flags Ask handler)
+open Lanes Lanes.Db Lanes.Http Lanes.Http.Effect
 
-def program : Program Ask Int64 :=
-  { schema := [counts.table], handler, queries := LanesTests.Memory.queries
-    kind := fun q => if q matches .add then "add" else "other" }
+lanes_data structure CountRow where
+  name : String
+  value : Int64
+  deriving DecidableEq, Repr
+  table counts key name
 
-def router : Router Unit Ask Int64 :=
-  { endpoints := [
-      Endpoint.txn (.get (.seg "add")) (fun () _ => .ok (.add, fun a => .text s!"{a}"))
-        (policy := { csrf := false, securityHeaders := false }),
-      Endpoint.query (.get (.seg "read")) (fun () _ => .ok (.read, fun a => .text s!"{a}"))
-        (policy := { csrf := false, securityHeaders := false })] }
+lanes_data structure FlagRow where
+  name : String
+  on : Bool
+  deriving DecidableEq, Repr
+  table flags key name
+
+lanes_data schema StoreSchema where
+  counts : String => CountRow := counts
+
+def addTxn : TxnM StoreSchema Int64 := do
+  let cur := (← StoreSchema.countsRef.get "n").map (·.value) |>.getD 0
+  let next := cur + 1
+  discard <| StoreSchema.countsRef.upsert { name := "n", value := next }
+  return next
+
+def readQuery : QueryM StoreSchema Int64 := do
+  return (← StoreSchema.countsRef.get "n").map (·.value) |>.getD 0
+
+def failTxn : TxnM StoreSchema Int64 := do
+  discard <| StoreSchema.countsRef.upsert { name := "n", value := 999 }
+  DbM.abort "no"
+
+def router : EffectRouter (QueryM StoreSchema) (TxnM StoreSchema) :=
+  (EffectRouter.empty (Q := QueryM StoreSchema) (Cmd := TxnM StoreSchema)).mount
+    ({ endpoints := [
+        Endpoint.eff "add" (TypedRoute.get (.seg "add"))
+          (policy := { csrf := false, securityHeaders := false })
+          (fun () () _ => do
+            match ← RouteEff.runTxn addTxn with
+            | .ok n => return .text s!"{n}"
+            | .aborted e | .failed e | .unknown e => return .text e 500),
+        Endpoint.eff "read" (TypedRoute.get (.seg "read"))
+          (policy := { csrf := false, securityHeaders := false })
+          (fun () () _ => do
+            match ← RouteEff.runQuery readQuery with
+            | .ok n => return .text s!"{n}"
+            | .aborted e | .failed e | .unknown e => return .text e 500)] } :
+      SubRouter (QueryM StoreSchema) (TxnM StoreSchema) Unit)
 
 def get (port : UInt16) (path : String) : IO (Nat × String) := do
   let r ← Client.fetch port { method := .get, path := [path] }
@@ -34,95 +67,81 @@ def get (port : UInt16) (path : String) : IO (Nat × String) := do
 
 def at0 : Fin Memory.begin_max := ⟨0, by decide⟩
 
-def started {Q A : Type} (store : Memory.Database) (p : Program Q A) : IO Bool := do
-  return (← (Db.Store.start store p).block) matches .ok _
-
-def call {Q A : Type} (store : Memory.Database) (p : Program Q A) (q : Q) :
-    IO (Option (Result A)) := do
-  match ← (Db.Store.start store p).block with
-  | .ok calls => return some (← (calls.call q).block)
-  | .error _ => return none
-
-/-- A handler that writes a table its program does not declare. -/
-def stray : Program Ask Int64 := { program with schema := [] }
-
 def tables : IO (List (String × Bool)) := do
   let store ← Memory.Database.new (begin := some at0)
-  let .ok calls ← (Db.Store.start store program).block
-    | return [("memory store: a program starts on a store that holds nothing", false)]
-  let added ← (calls.call .add).block
-  let read ← (calls.call .read).block
-  let aborted ← (calls.call .fail).block
-  let again ← call store program .read
+  let .ok () ← store.declareSchema StoreSchema.schema
+    | return [("memory store: schema declares cleanly on fresh store", false)]
+  let added ← store.runTxn addTxn "add"
+  let read ← store.runQuery readQuery "read"
+  let aborted ← store.runTxn failTxn "fail"
+  let afterAbort ← store.runQuery readQuery "read"
   let wider := { counts.table with columns := counts.table.columns ++ [{ name := "extra", ty := .int }] }
   let rekeyed := { counts.table with key := 2 }
-  let refusedWider ← (Db.Store.start store { program with schema := [wider] }).block
-  let refusedKey ← (Db.Store.start store { program with schema := [rekeyed] }).block
-  let refusedOne ← (Db.Store.start store { program with schema := [flags.table, wider] }).block
-  let kept ← (calls.call .read).block
-  let flagsFresh ← started store { program with schema := [flags.table] }
-  let indexed ← started store
-    { program with schema := [{ counts.table with indexes := [{ name := "by_value", columns := [1] }] }] }
+  let refusedWider ← store.declareSchema [wider]
+  let refusedKey ← store.declareSchema [rekeyed]
+  let refusedOne ← store.declareSchema [flags.table, wider]
+  let kept ← store.runQuery readQuery "read"
+  let flagsFresh ← store.declareSchema [flags.table]
+  let indexed ← store.declareSchema
+    [{ counts.table with indexes := [{ name := "by_value", columns := [1] }] }]
   let other ← Memory.Database.new (begin := some at0)
-  let strayed ← call other stray .add
-  let afterStray ← call other program .read
+  let strayed ← other.runTxn addTxn "stray"
   let reads ← IO.mkRef 0
   let once : IO Moment := do
     if (← reads.modifyGet fun n => (n, n + 1)) == 0 then throw (IO.userError "no clock")
     Memory.Database.now
   let blind ← Memory.Database.new (begin := some at0) (moment := once)
-  let unread ← call blind program .add
-  let afterUnread ← call blind program .read
-  let tooMany ← (Db.Store.start store
-    ({ schema := [], handler := LanesTests.Memory.giving (Memory.block + 1) } : Program Unit (List Int64))).block
+  discard <| blind.declareSchema StoreSchema.schema
+  let unread ← blind.runTxn addTxn "add"
+  let afterUnread ← blind.runQuery readQuery "read"
   let refused {α : Type} : Except (List String) α → Bool
     | .error problems => !problems.isEmpty
     | .ok _ => false
   return [
-    ("memory store: a program's call commits, a query reads it, and a call that aborts fails",
-      added == .committed 1 && read == .committed 1 && aborted == .failed (.aborted "no")),
-    ("memory store: a program started again on the same store reads what was committed",
-      again == some (.committed 1)),
-    ("memory store: a table the store holds with another column, or another key, is refused, as on PostgreSQL",
+    ("memory store: runTxn commits, runQuery reads it, and abort rolls back",
+      added == .ok 1 && read == .ok 1 && aborted == .aborted "no" && afterAbort == .ok 1),
+    ("memory store: a table the store holds with another column or key is refused",
       refused refusedWider && refused refusedKey),
-    ("memory store: a refused program leaves the store as it was: its new table is not taken, the rows are kept",
-      refused refusedOne && kept == .committed 1 && flagsFresh),
-    ("memory store: a table of a new name is taken, and one held with the same columns and key is taken whatever its indexes",
-      flagsFresh && indexed),
-    ("memory store: an operation on a table the store does not hold fails, and makes no table",
-      (strayed matches some (.failed (.aborted _))) && afterStray == some (.committed 0)),
-    ("memory store: a program whose calls take more ids than a block is refused", refused tooMany),
-    ("memory store: a call whose moment cannot be read is answered unavailable and changes nothing",
-      unread == some (.failed .unavailable) && afterUnread == some (.committed 0)),
-    ("memory store: its lifetime is the process, which the server says at the start",
-      Db.Store.lifetime store == .process && (Db.Store.lifetime store).notice.isSome) ]
+    ("memory store: a refused schema leaves the store unchanged",
+      refused refusedOne && kept == .ok 1 && (flagsFresh matches .ok ())),
+    ("memory store: a new table is accepted, and an existing table with extra indexes is accepted",
+      (flagsFresh matches .ok ()) && (indexed matches .ok ())),
+    ("memory store: an operation on an undeclared table fails cleanly",
+      strayed matches .failed _),
+    ("memory store: a call whose moment cannot be read fails unavailable and changes nothing",
+      (unread matches .failed _) && afterUnread == .ok 0) ]
 
 def ids : IO (List (String × Bool)) := do
-  let giving : Program Unit (List Int64) := { schema := [], handler := LanesTests.Memory.giving 2 }
-  let first ← call (← Memory.Database.new (begin := some at0)) giving ()
-  let late ← call (← Memory.Database.new (begin := some ⟨Memory.begin_max - 1, by decide⟩)) giving ()
-  let drawn ← (List.range 4).mapM fun _ => do return (← call (← Memory.Database.new) giving ())
+  let draw2 : TxnM StoreSchema (List Int64) := do
+    let a ← DbM.freshId
+    let b ← DbM.freshId
+    return [a, b]
+  let first ← (← Memory.Database.new (begin := some at0)).runTxn draw2 "ids"
+  let late ← (← Memory.Database.new (begin := some ⟨Memory.begin_max - 1, by decide⟩)).runTxn draw2 "ids"
+  let drawn ← (List.range 4).mapM fun _ => do return (← (← Memory.Database.new).runTxn draw2 "ids")
   let firsts := drawn.filterMap fun
-    | some (.committed (id :: _)) => some id
+    | .ok (id :: _) => some id
     | _ => none
   return [
-    ("memory store: calls are numbered from the beginning given",
-      first == some (.committed [Int64.ofNat (Memory.first 0), Int64.ofNat (Memory.first 0 + 1)])),
-    ("memory store: a store that begins as late as it may gives ids exact as JSON numbers",
+    ("memory store: freshId draws from the configured beginning block",
+      first == .ok [Int64.ofNat (Memory.first 0), Int64.ofNat (Memory.first 0 + 1)]),
+    ("memory store: a store beginning at begin_max - 1 gives JSON-exact Int64 ids",
       match late with
-      | some (.committed l) => l.all fun id => 0 < id && id < 9007199254740992
+      | .ok l => l.all fun id => 0 < id && id < 9007199254740992
       | _ => false),
-    ("memory store: stores drawn at random begin apart, below the last beginning",
+    ("memory store: stores drawn at random begin apart, below begin_max",
       firsts.length == 4 && firsts.eraseDups.length == 4
         && firsts.all fun id => 0 < id && id.toNatClampNeg < Memory.first Memory.begin_max) ]
 
 def served : IO (List (String × Bool)) := do
   let counts ← Counts.new
   let store ← Memory.Database.new (begin := some at0) (counts := some counts)
-  let .ok started ← (Http.start store program).block
-    | return [("memory store: the program starts", false)]
+  let .ok () ← store.declareSchema StoreSchema.schema
+    | return [("memory store: schema declares for serving", false)]
   let family (name : String) : Metrics.Family := { name, help := name, series := .gauge [([], 1)] }
-  let loops ← Http.serve (.router started router (opts := { metrics := pure [family "test_extra"] }))
+  let loops ← Http.serve
+    (App.serveEffect router (store.effectBackendTxnM StoreSchema)
+      (opts := { metrics := do return (← store.metrics) ++ [family "test_extra"] }))
     { port := 0, cores := 2
       ops := { metricsPath := some "/metrics", metrics := pure [family "test_given"] } }
   let onLoops := loops.port
@@ -133,41 +152,13 @@ def served : IO (List (String × Bool)) := do
   let at_ (name : String) : Nat := ((page.splitOn name).headD page).length
   let ordered := page.length > 0 && at_ "test_given" < at_ "lanes_store_calls_total"
     && at_ "lanes_store_calls_total" < at_ "test_extra" && at_ "test_extra" < page.length
-  let offloaded ← Http.serve
-    (.router { started with loops := .error "the test asks for offload threads" } router)
-    { port := 0, cores := 1 }
-  let onThreads := offloaded.port
-  let addedOnThreads ← get onThreads "add"
-  let tally := (← counts.read).get "add"
-  offloaded.stop.block
-  -- A driver of the test's: a call reaches it, and not the store's calls.
-  let viaDriver ← IO.mkRef 0
-  let recording : Cores.Backend _ _ := fun seat => return {
-    call := fun c => do
-      viaDriver.modify (· + 1)
-      seat.reply { id := c.id, result := .unknown }
-    ready := fun _ _ => pure ()
-    tick := pure ()
-    wakeAt := pure none
-    stop := pure () }
-  let driven ← Http.serve (.router { started with loops := .ok { backend := recording } } router)
-    { port := 0, cores := 1 }
-  let onDriver := driven.port
-  discard <| get onDriver "add"
-  driven.stop.block
-  let throughDriver := (← viaDriver.get) == 1 && driven.offloaded.isNone
-    && ((← counts.read).get "add").calls == tally.calls
+  let tally := (← counts.read).get "txn"
   return [
-    ("memory store: a program whose store gives a driver is served by it, not on offload threads",
-      throughDriver),
-    ("memory store: served on loops, a core each",
+    ("memory store: served on loops via EffectRouter, a core each",
       loops.cores == 2 && loops.offloaded.isNone && addedOnLoops == (200, "1") && readOnLoops == (200, "1")),
-    ("memory store: the metrics page shows the configuration's families, the store's counts, then "
-        ++ "the application's", ordered),
-    ("memory store: its calls served on offload threads are calls of the same store",
-      offloaded.cores == 1 && offloaded.offloaded.isSome && addedOnThreads == (200, "2")),
-    ("memory store: its counts are every core's and every offloaded call's",
-      tally.calls == 2 && tally.attempts == 2 && tally.committed == 2) ]
+    ("memory store: metrics page shows config families, store counts, then app families", ordered),
+    ("memory store: counts record core transactions accurately",
+      tally.calls == 1 && tally.attempts == 1 && tally.committed == 1) ]
 
 lanes_data structure MemDbmRow where
   name : String
@@ -178,45 +169,25 @@ lanes_data structure MemDbmRow where
 lanes_data schema MemDbmSchema where
   rows : String => MemDbmRow := mem_dbm_rows
 
-/-- Regression tests for `Memory.lean`'s `Tally.attempted` accounting, single-pass
-`stepWithChanges` (no double write-txn execution), and typed `DbM` + `MigrationOp` execution. -/
-def tallyAndSinglePass : IO (List (String × Bool)) := do
-  -- 1. Tally.attempted recorded on commit, abort, query, and watch; NOT recorded when moment fails
+def tallyAndWatch : IO (List (String × Bool)) := do
   let countsRef ← Counts.new
-  let liveProg : Program Ask Int64 :=
-    { program with
-      live := fun | .read => true | .add | .fail => false
-      liveTables := [counts.table.name] }
   let store ← Memory.Database.new (begin := some at0) (counts := some countsRef)
-  let .ok calls ← (Db.Store.start store liveProg).block
-    | return [("memory store tally: live program starts", false)]
-  let some watch := calls.watch
-    | return [("memory store tally: live program has watch", false)]
-  let rAdd ← (calls.call .add).block
-  let rFail ← (calls.call .fail).block
-  let rRead ← (calls.call .read).block
-  let rWatch ← (watch .read).block
+  let .ok () ← store.declareSchema StoreSchema.schema
+    | return [("memory store tally: schema declares", false)]
+  let rAdd ← store.runTxn addTxn "add" [counts.table.name]
+  let rFail ← store.runTxn failTxn "other" [counts.table.name]
+  let rRead ← store.runQuery readQuery "other"
+  let rWatch ← store.watchQuery readQuery [counts.table.name] "other"
   let tAdd := (← countsRef.read).get "add"
   let tOther := (← countsRef.read).get "other"
   -- Moment failure: called == 1, attempts == 0, unavailable == 1
   let badCounts ← Counts.new
   let badStore ← Memory.Database.new (begin := some at0)
     (moment := throw (IO.userError "clock down")) (counts := some badCounts)
-  let .ok badCalls ← (Db.Store.start badStore program).block
-    | return [("memory store tally: bad moment store starts", false)]
-  let rBad ← (badCalls.call .add).block
+  discard <| badStore.declareSchema StoreSchema.schema
+  let rBad ← badStore.runTxn addTxn "add"
   let tBad := (← badCounts.read).get "add"
-  -- 2. Single-pass stepWithChanges agrees identically with Held.call + Memory.changes
-  let (_, held0) := Memory.Held.declare [counts.table] { state := { db := {}, next := 0 } }
-  let mom : Moment := { now_ms := 1000, seed := 9 }
-  let fits : program.handler.ids ≤ Memory.block := by decide
-  let (r1, h1) := Memory.Held.call program.handler fits program.queries mom .add held0 program.ordered
-  let cs1 := Memory.changes program.handler program.queries mom .add held0.state r1 program.ordered
-  let (r2, h2, cs2) := Memory.stepWithChanges program.handler fits program.queries mom .add held0 program.ordered true
-  let (rf1, hf1) := Memory.Held.call program.handler fits program.queries mom .fail h1 program.ordered
-  let csF1 := Memory.changes program.handler program.queries mom .fail h1.state rf1 program.ordered
-  let (rf2, hf2, csF2) := Memory.stepWithChanges program.handler fits program.queries mom .fail h2 program.ordered true
-  -- 3. Typed DbM + Migration.ofOps + Tally.attempted on Memory.Database
+  -- Typed DbM + Migration.ofOps + RawQuery
   let mig := Migration.ofOps "0001_rows" [.createTable mem_dbm_rows.table]
   let dbmCounts ← Counts.new
   let dbmStore ← Memory.Database.new (begin := some at0) (counts := some dbmCounts) (migrations := [mig])
@@ -238,16 +209,13 @@ def tallyAndSinglePass : IO (List (String × Bool)) := do
   let tIns := (← dbmCounts.read).get "ins"
   let tGet := (← dbmCounts.read).get "get"
   return [
-    ("memory store: Tally.attempted counts every attempted call and watch (commit, abort, query)",
-      rAdd == .committed 1 && rFail == .failed (.aborted "no")
-        && rRead == .committed 1 && (rWatch matches .committed (1, _, _))
+    ("memory store: Tally.attempted counts every attempted txn, query, and watch",
+      rAdd == .ok 1 && rFail == .aborted "no"
+        && rRead == .ok 1 && (rWatch matches .ok (1, _, _))
         && tAdd.calls == 1 && tAdd.attempts == 1 && tAdd.committed == 1
         && tOther.calls == 3 && tOther.attempts == 3 && tOther.aborted == 1 && tOther.committed == 2),
     ("memory store: Tally.attempted does not increment when reading moment fails before attempt",
-      rBad == .failed .unavailable && tBad.calls == 1 && tBad.attempts == 0 && tBad.unavailable == 1),
-    ("memory store: single-pass stepWithChanges matches Held.call and Memory.changes identically",
-      r1 == r2 && h1.state.db == h2.state.db && h1.state.next == h2.state.next && cs1 == cs2 && !cs2.isEmpty
-        && rf1 == rf2 && hf1.state.db == hf2.state.db && csF1 == csF2 && csF2.isEmpty),
+      (rBad matches .failed _) && tBad.calls == 1 && tBad.attempts == 0 && tBad.unavailable == 1),
     ("memory store: typed DbM runTxn/runQuery/runRawQuery with Migration.ofOps executes and records Tally.attempted",
       insRes == .ok true && getRes == .ok (some { name := "k", value := 7 })
         && rawRes == .ok (some 7)
@@ -255,7 +223,7 @@ def tallyAndSinglePass : IO (List (String × Bool)) := do
         && tGet.calls == 1 && tGet.attempts == 1 && tGet.committed == 1) ]
 
 def live : IO (List (String × Bool)) :=
-  return (← tables) ++ (← ids) ++ (← served) ++ (← tallyAndSinglePass)
+  return (← tables) ++ (← ids) ++ (← served) ++ (← tallyAndWatch)
 
 def naming : String := "a database"
 

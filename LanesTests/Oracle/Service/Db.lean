@@ -4,20 +4,20 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import LanesTests.Oracle.Service.Basic
 import LanesTests.PostgresLive
-import Lanes.Db.Model
+import Lanes.Db.DbMModel
 import Lanes.Services.Postgres.IO.Database
 
 /-!
 The typed store against a real PostgreSQL (`oracles/postgres`): transactions generated at random
 over two tables that use every column type, nullable columns, a composite primary key, and a
-unique and a non-unique index, run through the driver (`Lanes/Services/Postgres/IO/Core.lean`).
+unique and a non-unique index, run through `Postgres.Typed.runDbM`.
 
-- **One call at a time**, every answer is compared with the Lean meaning (`Txn.run`) on the
+- **One call at a time**, every answer is compared with the Lean meaning (`DbM.run`) on the
   database the earlier calls left, and a last call reads every row of both tables, so the two
   databases are compared too.
 - **Three calls at once**, on the same few keys, so that PostgreSQL meets serialization failures
-  and the driver retries; the run is checked against the model (`State.run`, what
-  `Db.outside` allows).
+  and the driver retries; the run is checked against the model (`DbM.Store.State`, what
+  `DbM.Store.outside` allows).
 - **An insert that finds its key, beside a delete of its row** (`claimBesideDelete`). One call
   inserts an item that is there and records that it is. Another reads no such record and
   deletes the item. Their transactions are open at once, so no order of the two gives both
@@ -29,7 +29,7 @@ unique and a non-unique index, run through the driver (`Lanes/Services/Postgres/
 Each run is kept in `oracles/postgres/db.jsonl`, one run a line, and `lake test` checks the
 record against the model again.
 
-A call is a list of steps (`Step`), each an operation of the query subset or `bump`, which reads
+A call is a list of steps (`Step`), each an operation of `SqlOp` or `bump`, which reads
 a row and writes what depends on what it read.
 -/
 
@@ -55,6 +55,11 @@ def schema : Schema := [items, pairs]
 
 def table (n : Nat) : Table := if n == 0 then items else pairs
 
+structure Bound where
+  value : Value
+  inclusive : Bool := true
+  deriving DecidableEq, Repr
+
 inductive Step where
   | get (tbl : Nat) (key : Row)
   | scan (tbl : Nat) (index : Option Nat) (eq : Row) (lower upper : Option Bound) (desc : Bool) (limit : Nat)
@@ -68,10 +73,27 @@ inductive Step where
   | claim (id : Int64)
   deriving DecidableEq, Repr
 
+def Step.scanCols (tbl : Nat) (index : Option Nat) : List Nat :=
+  match index.bind fun n => (table tbl).indexes[n]? with
+  | some ix => ix.columns
+  | none => List.range (table tbl).key
+
 def Step.scanOf (tbl : Nat) (index : Option Nat) (eq : Row) (lower upper : Option Bound) (desc : Bool)
-    (limit : Nat) : Scan :=
-  { table := table tbl, index := index.bind fun n => (table tbl).indexes[n]?, eq, lower, upper,
-    order := if desc then .desc else .asc, limit }
+    (limit : Nat) : RichScan :=
+  let t := table tbl
+  let cols := Step.scanCols tbl index
+  let ord : Order := if desc then .desc else .asc
+  let eqConds := (cols.take eq.length).zip eq |>.map fun (c, v) => SqlWhere.atom c (.eq v)
+  let loCond := match cols[eq.length]?, lower with
+    | some c, some b => [SqlWhere.atom c (if b.inclusive then .ge b.value else .gt b.value)]
+    | _, _ => []
+  let hiCond := match cols[eq.length]?, upper with
+    | some c, some b => [SqlWhere.atom c (if b.inclusive then .le b.value else .lt b.value)]
+    | _, _ => []
+  let where_ := (eqConds ++ loCond ++ hiCond).foldl SqlWhere.and .true_
+  let keyTail := (List.range t.key).filter (!cols.contains ·)
+  let orderBy := (cols ++ keyTail).map fun c => { column := c, order := ord }
+  { table := t, where_, orderBy, limit }
 
 /-- The record that the item `id` was there. -/
 def taken (id : Int64) : Row := [.int id, .text "taken", .null]
@@ -82,28 +104,54 @@ inductive Out where
   | flag (b : Bool)
   deriving DecidableEq, Repr
 
-def Step.run : Step → Txn Out
-  | .get t k => .row <$> Txn.get (table t) k
-  | .scan t i eq lo hi desc limit => .rows <$> Txn.scan (Step.scanOf t i eq lo hi desc limit)
-  | .insert t r => .flag <$> Txn.insert (table t) r
-  | .update t r => .flag <$> Txn.update (table t) r
-  | .upsert t r => .flag <$> Txn.upsert (table t) r
-  | .delete t k => .flag <$> Txn.delete (table t) k
+def runGet (t : Table) (k : Row) : TxnM Db (Option Row) :=
+  let sql := SqlOp.get t k
+  if sql.valid then
+    DbM.read {
+      sql, decode := fun | .row r => .ok r | _ => .error "row"
+      eval := fun db => (sql.onRows (db.rows t.name)).1 } .pure
+  else DbM.abort s!"a SQL operation on {t.name} that the schema does not admit"
+
+def runScan (sc : RichScan) : TxnM Db (List Row) :=
+  let sql := SqlOp.scan sc
+  if sql.valid then
+    DbM.read {
+      sql, decode := fun | .rows rs => .ok rs | _ => .error "rows"
+      eval := fun db => (sql.onRows (db.rows sc.table.name)).1 } .pure
+  else DbM.abort s!"a SQL operation on {sc.table.name} that the schema does not admit"
+
+def runWriteBool (sql : SqlOp) (hRet : sql.Ret = Bool) : TxnM Db Bool :=
+  if sql.valid then
+    DbM.write rfl {
+      sql, decode := fun | .bool b => .ok b | _ => .error "bool"
+      eval := fun db =>
+        let (r, rows') := sql.onRows (db.rows sql.table.name)
+        (hRet ▸ r, db.setRows sql.table.name rows') } .pure
+  else DbM.abort s!"a SQL operation on {sql.table.name} that the schema does not admit"
+
+def Step.run : Step → TxnM Db Out
+  | .get t k => .row <$> runGet (table t) k
+  | .scan t i eq lo hi desc limit => .rows <$> runScan (Step.scanOf t i eq lo hi desc limit)
+  | .insert t r => .flag <$> runWriteBool (.insert (table t) r) rfl
+  | .update t r => .flag <$> runWriteBool (.update (table t) r false) rfl
+  | .upsert t r => .flag <$> runWriteBool (.upsert (table t) r) rfl
+  | .delete t k => .flag <$> runWriteBool (.delete (table t) k false) rfl
   | .bump id => do
-    match ← Txn.get items [.int id] with
+    match ← runGet items [.int id] with
     | some r =>
       let flag := match r[4]? with
         | some (Value.bool b) => !b
         | _ => true
-      .flag <$> Txn.update items (r.set 4 (.bool flag))
-    | none => .flag <$> Txn.insert items [.int id, .text s!"b{id}", .int 0, .null, .null, .null]
+      .flag <$> runWriteBool (.update items (r.set 4 (.bool flag)) false) rfl
+    | none => .flag <$> runWriteBool (.insert items [.int id, .text s!"b{id}", .int 0, .null, .null, .null]) rfl
   | .claim id => do
-    if ← Txn.insert items [.int id, .text s!"c{id}", .int 0, .null, .null, .null] then return .flag true
-    discard <| Txn.upsert pairs (taken id)
+    if ← runWriteBool (.insert items [.int id, .text s!"c{id}", .int 0, .null, .null, .null]) rfl then
+      return .flag true
+    discard <| runWriteBool (.upsert pairs (taken id)) rfl
     return .flag false
 
-def handler : Handler (List Step) (List Out) where
-  txn steps := steps.mapM Step.run
+def stepsTxn (steps : List Step) : TxnM Db (List Out) :=
+  steps.mapM Step.run
 
 /-! ## Calls at random -/
 
@@ -144,7 +192,7 @@ def Gen.step (g : Gen) : IO Step := do
   | 0 => return .get tbl key
   | 1 | 2 =>
     let index ← if tbl == 0 then g.pick [none, some 0, some 1] else pure none
-    let cols := (Step.scanOf tbl index [] none none false 0).columns
+    let cols := Step.scanCols tbl index
     let n ← g.below (cols.length + 1)
     let eq := (cols.take n).map (row.getD · .null)
     let next := cols[n]?.map (row.getD · .null)
@@ -250,38 +298,43 @@ def readOut (j : Json) : Option Out :=
   | _, _, .ok (.bool b) => some (.flag b)
   | _, _, _ => none
 
-abbrev Event := Call (List Step) ⊕ Reply (List Out)
+abbrev Event := Call (List Step) ⊕ DbM.Store.Reply String (List Out)
 
-def resultJson : Result (List Out) → Json
-  | .committed outs => Json.mkObj [("committed", .arr (outs.map outJson).toArray)]
-  | .failed why => Json.mkObj [("failed", toString (repr why))]
-  | .unknown => Json.mkObj [("unknown", true)]
+def outcomeJson : Outcome String (List Out) → Json
+  | .ok outs => Json.mkObj [("committed", .arr (outs.map outJson).toArray)]
+  | .aborted e => Json.mkObj [("failed", s!"aborted {e}")]
+  | .failed why => Json.mkObj [("failed", why)]
+  | .unknown _ => Json.mkObj [("unknown", true)]
 
-def readResult (j : Json) : Option (Result (List Out)) :=
+def readOutcome (j : Json) : Option (Outcome String (List Out)) :=
   match j.getObjVal? "committed", j.getObjVal? "failed", j.getObjVal? "unknown" with
-  | .ok outs, _, _ => do return .committed (← (← outs.getArr?.toOption).toList.mapM readOut)
-  | _, .ok _, _ => some (.failed .unavailable)
-  | _, _, .ok _ => some .unknown
+  | .ok outs, _, _ => do return .ok (← (← outs.getArr?.toOption).toList.mapM readOut)
+  | _, .ok _, _ => some (.failed "unavailable")
+  | _, _, .ok _ => some (.unknown "unknown")
   | _, _, _ => none
 
 def eventJson : Event → Json
   | .inl c => Json.mkObj [("call", c.id), ("steps", .arr (c.request.map stepJson).toArray)]
-  | .inr r => Json.mkObj [("reply", r.id), ("result", resultJson r.result)]
+  | .inr r => Json.mkObj [("reply", r.id), ("result", outcomeJson r.outcome)]
 
 def readEvent (j : Json) : Option Event :=
   match nat? j "call", nat? j "reply" with
   | some id, _ => do return .inl { id, request := ← (← (j.getObjVal? "steps" >>= Json.getArr?).toOption).toList.mapM readStep }
-  | none, some id => do return .inr { id, result := ← readResult (← (j.getObjVal? "result").toOption) }
+  | none, some id => do return .inr { id, outcome := ← readOutcome (← (j.getObjVal? "result").toOption) }
   | none, none => none
 
 def runJson (name : String) (events : List Event) : Json :=
   Json.mkObj [("run", name), ("events", .arr (events.map eventJson).toArray)]
 
-def model : Config := { calls_max := 4 }
+def model : DbM.Store.Config := { calls_max := 4 }
 
 /-- Whether the model allows the run, from the empty tables. -/
 def allows (events : List Event) : Bool :=
-  (({ worlds := [{ db := Db.empty schema }] } : State (List Step) (List Out)).run model handler (fun _ => [{}]) events).isSome
+  let init : DbM.Store.State Db String (List Step) (List Out) := { worlds := [{ db := Db.empty schema }] }
+  (events.foldlM (init := init) fun (st : DbM.Store.State Db String (List Step) (List Out)) ev =>
+    match ev with
+    | Sum.inl c => some (st.observe model c)
+    | Sum.inr r => st.allow stepsTxn (fun _ => [{}]) r).isSome
 
 /-! ## Against PostgreSQL -/
 
@@ -297,7 +350,7 @@ def everything : List Step := [.scan 0 none [] none none false 100, .scan 1 none
 
 /-- One call at a time, each answer compared with the meaning; the run, and the calls whose
 answers differ. -/
-def sequential (st : Lanes.Postgres.Typed.Driver (List Step) (List Out)) (seed calls : Nat) :
+def sequential (pool : Lanes.Postgres.Pool) (seed calls : Nat) :
     IO (List Event × List String) := do
   let g : Gen := { gen := ← IO.mkRef (mkStdGen seed) }
   let mut db := Db.empty schema
@@ -305,17 +358,17 @@ def sequential (st : Lanes.Postgres.Typed.Driver (List Step) (List Out)) (seed c
   let mut wrong : List String := []
   for id in [0:calls + 1] do
     let steps ← if id == calls then pure everything else g.call
-    let result ← (st.call steps).block
-    events := events ++ [.inl { id, request := steps }, .inr { id, result }]
-    match (handler.txn steps).run db, result with
-    | .ok (outs, db'), .committed outs' =>
+    let outcome ← (Lanes.Postgres.Typed.runDbM pool none none "oracle" { attempts_max := 20 } 10000 (stepsTxn steps)).block
+    events := events ++ [.inl { id, request := steps }, .inr { id, outcome }]
+    match (stepsTxn steps).run {} (fun i => Int64.ofNat i) 0 db, outcome with
+    | .ok (outs, db', _), .ok outs' =>
       if outs == outs' then db := db' else wrong := wrong ++ [s!"{repr steps}: {repr outs'}, not {repr outs}"]
-    | .error _, .failed (.aborted _) => pure ()
-    | expected, _ => wrong := wrong ++ [s!"{repr steps}: {repr result}, not {repr (expected.map (·.1))}"]
+    | .error _, .aborted _ => pure ()
+    | expected, _ => wrong := wrong ++ [s!"{repr steps}: {repr outcome}, not {repr (expected.map (·.1))}"]
   return (events, wrong)
 
 /-- Rounds of three calls at once on the same few keys. -/
-def concurrent (st : Lanes.Postgres.Typed.Driver (List Step) (List Out)) (seed rounds : Nat) : IO (List Event) := do
+def concurrent (pool : Lanes.Postgres.Pool) (seed rounds : Nat) : IO (List Event) := do
   let g : Gen := { gen := ← IO.mkRef (mkStdGen seed) }
   let events ← IO.mkRef ([] : List Event)
   for round in [0:rounds] do
@@ -324,35 +377,55 @@ def concurrent (st : Lanes.Postgres.Typed.Driver (List Step) (List Out)) (seed r
       let steps ← g.call
       events.modify (· ++ [.inl { id, request := steps }])
       IO.asTask do
-        let result ← (st.call steps).block
-        events.modify (· ++ [.inr { id, result }])
+        let outcome ← (Lanes.Postgres.Typed.runDbM pool none none "oracle" { attempts_max := 20 } 10000 (stepsTxn steps)).block
+        events.modify (· ++ [.inr { id, outcome }])
     for t in tasks do discard <| IO.wait t
   events.get
+
+/-- Run `DbStage` until `COMMIT` (holding the open transaction) and return an IO action that
+sends the final `COMMIT`, closes the session, and returns the `Outcome`. -/
+def stepUntilCommit (s : Lanes.Postgres.Session) :
+    Nat → Lanes.Postgres.DbStage.Step .write Db String (List Out) →
+    IO (IO (Outcome String (List Out)))
+  | 0, next => finish s next
+  | _ + 1, next@(.send _ (.commit _)) => finish s next
+  | _ + 1, next@(.done _) => finish s next
+  | _ + 1, next@(.needId ..) => finish s next
+  | fuel + 1, .send request stage => do
+    let reply ← (s.exec request).block
+    stepUntilCommit s fuel (stage.next .serializable {} reply)
+where
+  finish (s : Lanes.Postgres.Session)
+      (next : Lanes.Postgres.DbStage.Step .write Db String (List Out)) :
+      IO (IO (Outcome String (List Out))) :=
+    return do
+      let attempt : TypedAttempt String (List Out) ← match next with
+        | .send request stage =>
+          match stage.next .serializable {} (← (s.exec request).block) with
+          | .done attempt => pure attempt
+          | .send .. | .needId .. => pure .dropped
+        | .done attempt => pure attempt
+        | .needId .. => pure .dropped
+      (s.close).block
+      return match attempt with
+        | .committed a => .ok a
+        | .abortedE e => .aborted e
+        | .aborted why => .aborted why
+        | .conflict => .failed "conflict"
+        | .dropped => .failed "unavailable"
+        | .error code => .failed code
+        | .unknown => .unknown "unknown"
 
 /-- One attempt of each of two calls, in transactions open at once: the statements of the
 first, those of the second, then each `COMMIT`. A call makes one operation a step. -/
 def overlapping (cfg : Lanes.Postgres.Client.Config) (first second : List Step) :
-    IO (Result (List Out) × Result (List Out)) := do
+    IO (Outcome String (List Out) × Outcome String (List Out)) := do
   let begun := fun (steps : List Step) => do
     let .ok s ← (Lanes.Postgres.connect cfg).block | throw (IO.userError "no connection")
-    let mut next := Lanes.Postgres.Stage.begin .serializable (handler.txn steps)
-    for _ in [0:steps.length + 1] do
-      match next with
-      | .send _ (.commit _) | .done _ => break
-      | .send request stage => next := stage.next (← (s.exec request).block)
-    return (s, next)
-  let ended := fun ((s, next) : Lanes.Postgres.Session × Lanes.Postgres.Stage.Next (List Out)) => do
-    let attempt ← match next with
-      | .send request stage =>
-        match stage.next (← (s.exec request).block) with
-        | .done attempt => pure attempt
-        | .send .. => pure .dropped
-      | .done attempt => pure attempt
-    (s.close).block
-    return Retry.loop 1 0 [attempt]
-  let a ← begun first
-  let b ← begun second
-  return (← ended a, ← ended b)
+    stepUntilCommit s (steps.length + 1) (Lanes.Postgres.DbStage.begin .serializable {} (stepsTxn steps))
+  let finishA ← begun first
+  let finishB ← begun second
+  return (← finishA, ← finishB)
 
 def claimBesideDeleteName : String := "an insert that finds its key, beside a delete of its row"
 
@@ -360,27 +433,27 @@ def unclaim (id : Int64) : List Step := [.get 1 ((taken id).take 2), .delete 0 [
 
 /-- The item 1 made, then a call that claims it and one that reads whether it was claimed and
 deletes it, both asked before either is answered. -/
-def claimRun (made claimed deleted : Result (List Out)) : List Event :=
-  [.inl { id := 0, request := [.claim 1] }, .inr { id := 0, result := made },
+def claimRun (made claimed deleted : Outcome String (List Out)) : List Event :=
+  [.inl { id := 0, request := [.claim 1] }, .inr { id := 0, outcome := made },
    .inl { id := 1, request := [.claim 1] }, .inl { id := 2, request := unclaim 1 },
-   .inr { id := 1, result := claimed }, .inr { id := 2, result := deleted }]
+   .inr { id := 1, outcome := claimed }, .inr { id := 2, outcome := deleted }]
 
 /-- How many of the two calls of `claimRun` that were open at once committed. -/
 def claimRunCommitted (events : List Event) : Nat :=
   events.countP fun
-    | .inr { id, result := .committed _ } => id == 1 || id == 2
+    | .inr { id, outcome := .ok _ } => id == 1 || id == 2
     | _ => false
 
 /-- What a PostgreSQL commits that takes no predicate lock on the row an insert finds. -/
 def claimSkew : List Event :=
-  claimRun (.committed [.flag true]) (.committed [.flag false]) (.committed [.row none, .flag true])
+  claimRun (.ok [.flag true]) (.ok [.flag false]) (.ok [.row none, .flag true])
 
 def claimBesideDelete (cfg : Lanes.Postgres.Client.Config)
-    (st : Lanes.Postgres.Typed.Driver (List Step) (List Out)) : IO (List Event) := do
-  let made ← (st.call [.claim 1]).block
+    (pool : Lanes.Postgres.Pool) : IO (List Event) := do
+  let made ← (Lanes.Postgres.Typed.runDbM pool none none "claim" { attempts_max := 20 } 10000 (stepsTxn [.claim 1])).block
   let (claimed, deleted) ← overlapping cfg [.claim 1] (unclaim 1)
-  let after ← (st.call everything).block
-  return claimRun made claimed deleted ++ [.inl { id := 3, request := everything }, .inr { id := 3, result := after }]
+  let after ← (Lanes.Postgres.Typed.runDbM pool none none "after" { attempts_max := 20 } 10000 (stepsTxn everything)).block
+  return claimRun made claimed deleted ++ [.inl { id := 3, request := everything }, .inr { id := 3, outcome := after }]
 
 def migrations : List System.FilePath :=
   ["LanesTests/Fixtures/migrations/0001_items.sql", "LanesTests/Fixtures/migrations/0002_pairs.sql"]
@@ -408,15 +481,23 @@ def migrated (cfg : Lanes.Postgres.Client.Config) : IO (List (String × Bool)) :
 
 def idsSequence : Lanes.Postgres.Sql.Sequence := { name := "lanes_test_ids", block := 8 }
 
-def marks : Table := { name := "lanes_marks", key := 1, columns := [{ name := "id", ty := .int }] }
+lanes_data structure MarkRow where
+  id : Int64
+  deriving DecidableEq, Repr
+  table lanes_marks key id
+
+lanes_data schema MarksDb where
+  marks : Int64 => MarkRow := lanes_marks
+
+def marks : Table := lanes_marks.table
 
 /-- Insert a row under each of the call's two ids: the ids, and whether both were free. -/
-def mark : Handler Unit (List Int64 × Bool) where
-  ids := 2
-  txnAt c _ := do
-    let first ← Txn.insert marks [.int (c.id 0)]
-    let second ← Txn.insert marks [.int (c.id 1)]
-    return ([c.id 0, c.id 1], first && second)
+def markTxn : TxnM MarksDb (List Int64 × Bool) := do
+  let id0 ← DbM.freshId
+  let id1 ← DbM.freshId
+  let first ← MarksDb.marksRef.insert { id := id0 }
+  let second ← MarksDb.marksRef.insert { id := id1 }
+  return ([id0, id1], first && second)
 
 /-- The sequence checked against the catalog, then two stores on it, as two processes are, each
 with 24 calls at once, 4 to a block: every call's ids were free. -/
@@ -432,16 +513,13 @@ def ids (cfg : Lanes.Postgres.Client.Config) : IO (List (String × Bool)) := do
   (s.close).block
   let pool ← Lanes.Postgres.Pool.new cfg
   let stores ← (List.range 2).mapM fun _ => do
-    let db : Lanes.Postgres.Database :=
-      { pool, attempts_max := 20, source := some (← Lanes.Postgres.Typed.Source.new idsSequence) }
-    match ← (Lanes.Db.Store.start db ({ schema := [marks], handler := mark } : Lanes.Db.Program _ _)).block with
-    | .ok calls => return calls.call
-    | .error e => throw (IO.userError s!"typed store ids: the program starts: {e}")
+    let src ← Lanes.Postgres.Typed.Source.new idsSequence
+    return (Lanes.Postgres.Typed.runDbM pool (some src) none "ids" { attempts_max := 20 } 10000 markTxn).block
   let tasks ← (stores.flatMap fun st => List.replicate 24 st).mapM fun st =>
-    IO.asTask (st ()).block
+    IO.asTask st
   let results ← tasks.mapM fun t => IO.ofExcept t.get
   pool.close.block
-  let given := results.flatMap fun | .committed (given, true) => given | _ => []
+  let given := results.flatMap fun | .ok (given, true) => given | _ => []
   for e in errors ++ declared do IO.println s!"  {e}"
   return [("typed store ids: a sequence that is not there is found", missing.length == 1),
     ("typed store ids: the sequence created is the one declared", errors.isEmpty && declared.isEmpty),
@@ -537,30 +615,30 @@ def run (host : String) (tcpPort : UInt16) : IO (List (String × Bool) × List J
   let errors ← reset cfg
   unless errors.isEmpty do
     return ([(s!"typed store on postgres: the schema is created: {errors}", false)], [])
-  let st : Lanes.Postgres.Typed.Driver (List Step) (List Out) := { pool := ← Lanes.Postgres.Pool.new cfg, handler, attempts_max := 20 }
+  let pool ← Lanes.Postgres.Pool.new cfg
   let mut checks := checks
   let mut lines := []
   for seed in [0:20] do
     discard <| reset cfg
-    let (events, wrong) ← sequential st seed 25
+    let (events, wrong) ← sequential pool seed 25
     for w in wrong do IO.println s!"  differs: {w}"
     checks := checks ++ [(s!"typed store on postgres, one call at a time, seed {seed}: every answer is the meaning's", wrong.isEmpty),
       (s!"typed store on postgres, one call at a time, seed {seed}: the model allows the run", allows events)]
     lines := lines ++ [runJson s!"one at a time, seed {seed}" events]
   for seed in [0:10] do
     discard <| reset cfg
-    let events ← concurrent st seed 8
+    let events ← concurrent pool seed 8
     let ok := allows events
     unless ok do IO.println s!"  not allowed: {(runJson "" events).compress}"
-    let committed := events.countP fun | .inr { result := .committed _, .. } => true | _ => false
+    let committed := events.countP fun | .inr { outcome := .ok _, .. } => true | _ => false
     checks := checks ++ [(s!"typed store on postgres, three at once, seed {seed}: {committed} committed, and the model allows the run", ok)]
     lines := lines ++ [runJson s!"three at once, seed {seed}" events]
   discard <| reset cfg
-  let events ← claimBesideDelete cfg st
+  let events ← claimBesideDelete cfg pool
   checks := checks ++ [(s!"typed store on postgres, {claimBesideDeleteName}: one of the two commits, and the model allows the run",
     claimRunCommitted events == 1 && allows events)]
   lines := lines ++ [runJson claimBesideDeleteName events]
-  st.pool.close.block
+  pool.close.block
   return (checks, lines)
 
 def readRun (j : Json) : Option (String × List Event) := do

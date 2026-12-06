@@ -14,14 +14,23 @@ namespace LanesTests.StopChild
 
 open Lanes Lanes.Http Std Std.Async
 
-def slowRouter : Router Unit Unit Unit :=
-  { endpoints := [
-      { policy := { csrf := false, securityHeaders := false }
+abbrev SlowQ : Type → Type := fun _ => Empty
+
+inductive SlowCmd : Type → Type where
+  | wait : SlowCmd Unit
+
+def slowRouter : Effect.EffectRouter SlowQ SlowCmd :=
+  Effect.EffectRouter.empty.mount (U := Unit) {
+    endpoints := [
+      { name := "slow"
+        method := .get
+        policy := { csrf := false, securityHeaders := false }
+        matchPath := fun _ => true
         match? := fun _ => some fun _ _ =>
-          .txn () fun
-            | .committed () => .text "done\n"
-            | .failed _ => .text "failed\n" 503
-            | .unknown => .text "unknown\n" 504 }] }
+          .txn .wait fun
+            | .ok () => .pure (.text "done\n")
+            | .aborted _ | .failed _ => .pure (.text "failed\n" 503)
+            | .unknown _ => .pure (.text "unknown\n" 504) }] }
 
 /-- A server whose work is done when a line arrives on standard input, and never if it ends
 first, stopped by a signal. It says on standard output when it is listening and when work has
@@ -31,20 +40,24 @@ def run (drain_ms : Nat) (tls : Option TlsConfig := none) : IO Unit := do
   let say (line : String) : IO Unit := do
     out.putStrLn line
     out.flush
-  let backend : Cores.Backend Unit Unit := fun seat => return {
-    call := fun c => do
-      discard <| (say "working").toBaseIO
-      let got ← IO.mkRef false
-      seat.offload (do
-        let line ← (← IO.getStdin).getLine
-        unless line.isEmpty do got.set true) fun _ => do
-        if ← got.get then seat.reply { id := c.id, result := .committed () }
-    ready := fun _ _ => pure ()
-    tick := pure ()
-    wakeAt := pure none
-    stop := pure () }
+  let backend : Cores.EffectBackend SlowQ SlowCmd String := {
+    State := Cores.Place
+    openCore := pure
+    driver := fun place => {
+      query := fun _ _ q _ => nomatch q
+      txn := fun _ _ c onDone =>
+        match c with
+        | .wait => do
+          discard <| (say "working").toBaseIO
+          let got ← IO.mkRef false
+          discard <| place.offloadCancellable (do
+            let line ← (← IO.getStdin).getLine
+            unless line.isEmpty do got.set true) fun _ => do
+            if ← got.get then onDone (.ok ())
+    }
+  }
   Lanes.block do
-    let server ← Http.serve (.routerBackend slowRouter backend)
+    let server ← Http.serve (App.serveEffect slowRouter backend)
         { port := 0, ops := { readinessPath := some "/readyz" }, tls }
     server.stopOnSignal drain_ms (listening := say s!"listening {server.port}")
 

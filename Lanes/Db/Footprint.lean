@@ -4,7 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Lanes.Db.ReadOnly
+public import Lanes.Db.Query
 
 /-! # Footprints: what a query reads, as keys and index ranges, and what a transaction's writes may have changed, from its typed operations -/
 
@@ -13,10 +13,10 @@ public import Lanes.Db.ReadOnly
 namespace Lanes.Db
 
 /-- What one read of a query covers: the row of a key, the rows a scan's conditions admit, or a
-conservative whole-table fallback for complex predicates (`LIKE`, `!=`, aggregates, `EXISTS`). -/
+conservative whole-table fallback for complex predicates (`OR`, `NOT`, keyset cursors, aggregates, `EXISTS`). -/
 inductive Span where
   | key (table : String) (key : Row)
-  | range (table : String) (conds : List (Nat × Cond))
+  | range (table : String) (conds : List (Nat × SqlCond))
   | wholeTable (table : String)
   deriving DecidableEq, Repr, Hashable
 
@@ -82,18 +82,27 @@ def Table.only (t : Table) (rows : List Row) (key : Row) : Option Row :=
   | [r] => some r
   | _ => none
 
-def Read.span : Read → Span
-  | .get t k => .key t.name k
-  | .scan s | .count s | .scanCols s _ => .range s.table.name s.conds
+/-- Flatten a conjunctive `SqlWhere` (no `OR`/`NOT`) into column conditions for `Span.range`. -/
+def SqlWhere.conjuncts? : SqlWhere → Option (List (Nat × SqlCond))
+  | .true_ => some []
+  | .atom n c => some [(n, c)]
+  | .and a b => do return (← a.conjuncts?) ++ (← b.conjuncts?)
+  | .or .. | .not _ => none
 
-/-- What a write that answered `done` may have changed: the row it writes, and the row of its key
-before, as `before` knows it; nothing, if it did nothing. -/
-def Op.changes (before : Row → Option Change) : (o : Op) → o.Ret → List Change
-  | .get .., _ | .getForUpdate .., _ | .scan _, _ | .count _, _ | .scanCols .., _ => []
-  | .insert t r, done => if (show Bool from done) then [.ofRow t r] else []
-  | .update t r, done | .upsert t r, done =>
-    if (show Bool from done) then [.ofRow t r, .before t (before (t.keyOf r)) (t.keyOf r)] else []
-  | .delete t k, done => if (show Bool from done) then [.before t (before k) k] else []
+/-- Read footprint `Span`s covered by a `SqlOp` (shared by PostgreSQL, SQLite, and Memory drivers).
+Typed reads yield exact `.key`/`.range`/`.wholeTable` spans; `.rawRead` invalidates every declared
+table (or `liveTables` when `tables` is empty). -/
+def SqlOp.spans (liveTables : List String := []) : SqlOp → List Span
+  | .get t k | .getForUpdate t k _ => [.key t.name k]
+  | .scan s | .count s =>
+    match s.keyset, s.where_.conjuncts? with
+    | none, some cs2 => [.range s.table.name (s.conds ++ cs2)]
+    | some _, _ | none, none => [.wholeTable s.table.name]
+  | .exists_ s | .aggregate s _ _ => [.wholeTable s.table.name]
+  | .rawRead tables _ _ =>
+    (if tables.isEmpty then liveTables else tables).map Span.wholeTable
+  | .insert .. | .upsert .. | .update .. | .patch .. | .updateWhere ..
+  | .delete .. | .deleteWhere .. => []
 
 /-- Rows captured directly by a SQL `RETURNING` clause on a write (`INSERT`, `UPDATE`, `DELETE`). -/
 structure Returning where
@@ -105,25 +114,6 @@ structure Returning where
 the client `Seen` cache or blind-write table-wide invalidation. -/
 def Returning.changes (t : Table) (ret : Returning) : List Change :=
   ret.after.map (Change.ofRow t) ++ ret.before.map (Change.ofRow t)
-
-/-- Exact `Change`s for a typed `Op` when SQL `RETURNING` supplies the old row(s) replaced or
-deleted (`oldRows`), falling back to `before` only when `RETURNING` rows are unavailable. -/
-def Op.changesReturning (oldRows : Option (List Row)) (before : Row → Option Change) :
-    (o : Op) → o.Ret → List Change
-  | .get .., _ | .getForUpdate .., _ | .scan _, _ | .count _, _ | .scanCols .., _ => []
-  | .insert t r, done => if (show Bool from done) then [.ofRow t r] else []
-  | .update t r, done | .upsert t r, done =>
-    if (show Bool from done) then
-      match oldRows with
-      | some olds => .ofRow t r :: olds.map (Change.ofRow t)
-      | none => [.ofRow t r, .before t (before (t.keyOf r)) (t.keyOf r)]
-    else []
-  | .delete t k, done =>
-    if (show Bool from done) then
-      match oldRows with
-      | some olds => olds.map (Change.ofRow t)
-      | none => [.before t (before k) k]
-    else []
 
 /-- Maximum rows remembered during one transaction. -/
 def Seen.seen_max : Nat := 128
@@ -140,34 +130,7 @@ def change (s : Seen) (t : Table) (key : Row) : Option Change :=
 def entry (t : Table) (r : Row) : String × Row × Change :=
   (t.name, t.keyOf r, Change.ofRow t r)
 
-def after (s : Seen) : (o : Op) → o.Ret → Seen
-  | .get t _, found | .getForUpdate t _, found => ((show Option Row from found).toList.map (entry t) ++ s).take seen_max
-  | .scan sc, rows => ((show List Row from rows).map (entry sc.table) ++ s).take seen_max
-  | .count _, _ | .scanCols .., _ => s
-  | .insert t r, done | .update t r, done | .upsert t r, done =>
-    if (show Bool from done) then (entry t r :: s).take seen_max else s
-  | .delete .., _ => s
-
 end Seen
-
-/-- What the query reads on `db`: a span for each read it makes there. -/
-def Query.reads {α : Type} : Query α → Db → List Span
-  | .pure _, _ | .abort _, _ => []
-  | .read r k, db =>
-    match r.op.apply db with
-    | .ok (x, _) => r.span :: (k x).reads db
-    | .error _ => [r.span]
-
-/-- The transaction's run, with what its writes may have changed. -/
-def Txn.runChanges {α : Type} : Txn α → Db → Except String (α × Db × List Change)
-  | .pure a, db => .ok (a, db, [])
-  | .abort why, _ => .error why
-  | .op o k, db =>
-    match o.apply db with
-    | .ok (r, db') =>
-      ((k r).runChanges db').map fun (a, db'', cs) =>
-        (a, db'', o.changes (fun key => (o.table.only (db.rows o.table.name) key).map (Change.ofRow o.table)) r ++ cs)
-    | .error e => .error e
 
 /-- `db'` differs from `db` only in rows some change covers: the same tables, and in each the
 same rows no change covers, in the same order. -/

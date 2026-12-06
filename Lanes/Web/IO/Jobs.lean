@@ -248,25 +248,6 @@ def Worker.startDbM {S E : Type}
   Worker.startDbMWith cfg q ref store WorkerCmd.req perform poll_ms inbox_max
     hdueGet hdueSet hdueValid hstGet hstSet hstValid
 
-/-- Start a worker on any `Program Req (Ans W)` (such as `Queue.workerProgram` or
-`Queue.workerProgramWith` with an atomic `onFinish` transaction hook). -/
-def Worker.startWith (cfg : Worker.Config R) {p : Program Req (Ans W)} (calls : Calls p)
-    (perform : Jobs.Run → Nat → W → Async (Option R)) (poll_ms : Nat := 1000)
-    (inbox_max : Nat := 4096) :
-    Async (Worker (W := W) cfg) :=
-  Worker.startLoop cfg calls.call perform poll_ms inbox_max
-
-/-- Start the worker of the table `q` on the calls of a program whose handler is `q.handler cfg.jobs`.
-`perform run deadline_ms work` does one attempt of `run` through its adapter, with the run as the
-idempotency key (`Run.key`), and answers by `deadline_ms`, or with `none`. -/
-def Worker.start (cfg : Worker.Config R) (_q : Jobs.Queue W)
-    {p : Program Req (Ans W)} (calls : Calls p)
-    (_same : p.handler = { txn := _q.handler cfg.jobs })
-    (perform : Jobs.Run → Nat → W → Async (Option R)) (poll_ms : Nat := 1000)
-    (inbox_max : Nat := 4096) :
-    Async (Worker (W := W) cfg) :=
-  Worker.startWith cfg calls perform poll_ms inbox_max
-
 /-- Stop the worker cleanly: wake and join the ticker thread, wait for all in-flight HTTP/DB tasks
 so their results reach the state machine, then close the inbox and flush all buffered answers. -/
 def Worker.stop {cfg : Worker.Config R} (w : Worker (W := W) cfg) : Async Unit := do
@@ -277,54 +258,5 @@ def Worker.stop {cfg : Worker.Config R} (w : Worker (W := W) cfg) : Async Unit :
   drainActive w.active
   discard <| w.inbox.close.toBaseIO
   discard <| await w.loop
-
-/-- A standalone `Program` for running a jobs worker on any `Store`. -/
-def Jobs.Queue.workerProgram {W : Type} (q : Jobs.Queue W) (cfg : Jobs.Config) :
-    Program Req (Ans W) where
-  schema := [q.table]
-  handler := { txn := q.handler cfg }
-  queries := fun r => (q.queries cfg r).map fun x => ⟨x.val, fun _ => x.property⟩
-  kind r := r.kind
-
-/-- A standalone `Program` for running a jobs worker with an atomic `onFinish` transaction hook
-executed in the same `SERIALIZABLE` transaction as each counted job completion. `extraSchema`
-declares any application tables updated by `onFinish`, and `ids` reserves fresh IDs per call. -/
-def Jobs.Queue.workerProgramWith {W : Type} (q : Jobs.Queue W) (cfg : Jobs.Config)
-    (ids : Nat := 0) (onFinish : Handler.Ctx ids → Job W → Verdict → Txn Unit)
-    (extraSchema : List Table := []) :
-    Program Req (Ans W) where
-  schema := q.table :: extraSchema
-  handler := q.handlerWithCtx cfg ids onFinish
-  queries
-    | .due now_ms limit => some ⟨Ans.due <$> q.listDue now_ms limit, fun _ => rfl⟩
-    | .claim .. | .finish .. => none
-  kind r := r.kind
-
-/-- Start a jobs worker directly on `store`, completely decoupled from the application's HTTP
-`Program Q A`. -/
-def Worker.startOnStore {S W R : Type} [Store S]
-    (store : S) (cfg : Worker.Config R) (q : Jobs.Queue W)
-    (perform : Jobs.Run → Nat → W → Async (Option R)) (poll_ms : Nat := 1000)
-    (inbox_max : Nat := 4096) :
-    Async (Except (List String) (Worker (W := W) cfg)) := do
-  match ← Store.start store (q.workerProgram cfg.jobs) with
-  | .error errs => return .error errs
-  | .ok calls =>
-    return .ok (← Worker.start cfg q calls rfl perform poll_ms inbox_max)
-
-/-- Start a jobs worker directly on `store` with an atomic `onFinish` transaction hook that runs in
-the same `SERIALIZABLE` transaction as `Jobs.Queue.finish` (zero crash window for multi-step
-sagas). -/
-def Worker.startOnStoreWith {S W R : Type} [Store S]
-    (store : S) (cfg : Worker.Config R) (q : Jobs.Queue W)
-    (ids : Nat := 0) (onFinish : Handler.Ctx ids → Job W → Verdict → Txn Unit)
-    (perform : Jobs.Run → Nat → W → Async (Option R))
-    (extraSchema : List Table := [])
-    (poll_ms : Nat := 1000) (inbox_max : Nat := 4096) :
-    Async (Except (List String) (Worker (W := W) cfg)) := do
-  match ← Store.start store (q.workerProgramWith cfg.jobs ids onFinish extraSchema) with
-  | .error errs => return .error errs
-  | .ok calls =>
-    return .ok (← Worker.startWith cfg calls perform poll_ms inbox_max)
 
 end Lanes.Db

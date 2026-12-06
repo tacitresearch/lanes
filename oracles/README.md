@@ -135,7 +135,6 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Web/Http/Proxy.lean` | | Pure HTTP `CONNECT` proxy config, `NO_PROXY` matching, request formatting, and bounded response reading over `Url`, `Ip`, `Base64`, and `Wire`: proved (`Proxy.connectAuthority_visible`, `Proxy.connectLines_plain`, `Proxy.readConnectResponse_ended`, `Proxy.readConnectResponse_established_2xx`, `Proxy.readConnectResponse_limit`) and tested end to end against a live `CONNECT` tunnel and TLS server (`LanesTests/HttpClient.lean`) |
 | `Lanes/Web/Http/ReadRequest.lean` | `oracles/go/requests` | Go's, Node's and h11's servers on `LanesTests/ReadRequest.corpus`, by hand and not in CI; `lake test` replays the corpus against the reader's own verdicts |
 | `Lanes/Web/Http/Route.lean` | | Routes as values, proved (`Lanes/Web/Http/RouteSound.lean`) |
-| `Lanes/Web/Http/Router.lean` | | Route-centric dispatch and policy enforcement (`Ctx`, `AuthenticatedAs`, CSRF, body limits, `405`, rate limiting), not a format: proved (`Lanes/Web/Http/RouterSound.lean`) and tested (`LanesTests/Router.lean`) |
 | `Lanes/Web/Http/Shutdown.lean` | | When a draining server stops, not a format or a service: proved (`Shutdown.step_stop`), and run with a real SIGTERM in `LanesTests/Ops.lean` |
 | `Lanes/Web/Http/SigV4.lean` | `oracles/botocore` | |
 | `Lanes/Web/Http/Sse.lean` | | Proved to read what it writes against a model of the WHATWG reader (`Lanes/Web/Http/SseSound.lean`); a comparison with another reader, a browser's, is owed |
@@ -168,13 +167,13 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Outside/ObjectStore.lean` | `oracles/moto/s3.jsonl`, `oracles/moto/s3-post.jsonl` | `POST` uploads as writes granted to a browser |
 | `Lanes/Outside/PubSub.lean` | `oracles/redis/redis-pubsub.jsonl` | Through Redis's pub/sub, with the subscriber's connection killed between publishes; runs written by hand (`LanesTests/Redis/Model.lean`). PostgreSQL's `NOTIFY` is not checked against it |
 | `Lanes/Outside/Rpc.lean` | `oracles/moto/s3.jsonl` | The calls the object store model is made of |
-| `Lanes/Db/Model.lean` | `oracles/postgres/db.jsonl`, `oracles/postgres/histories.jsonl`, `oracles/postgres/faults.jsonl` | "The typed store against PostgreSQL" |
+| `Lanes/Db/DbMModel.lean` | `oracles/postgres/db.jsonl`, `oracles/postgres/histories.jsonl`, `oracles/postgres/faults.jsonl` | "The typed store against PostgreSQL" |
 | `Lanes/Db/Migration.lean` | `oracles/postgres/migrations.jsonl` | It has no SQL: the oracle compares five migrations' SQL, written in the test, with their functions; "The typed store against PostgreSQL" |
 
 ## The typed store against PostgreSQL
 
 Every proof about an application's data is a proof against the model of the store
-(`Lanes/Db/Query.lean`, `Lanes/Db/Model.lean`). These oracles compare the model with PostgreSQL.
+(`Lanes/Db/Query.lean`, `Lanes/Db/DbMModel.lean`). These oracles compare the model with PostgreSQL.
 
 - Nightly CI runs them on the distribution's PostgreSQL 16 and on 16.16, 17.12 and 18.7
   (`.github/workflows/services.yml`).
