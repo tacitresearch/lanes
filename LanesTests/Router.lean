@@ -950,13 +950,15 @@ where
           let lbTyped : Effect.Loopback (Db.QueryM Schema) (Db.TxnM Schema) Db.Db := {
             router := typedRouter
             runQuery := fun m db q =>
-              match Db.Memory.runDbMTracked false m (fun _ => 0) q 0 db with
+              match Db.Memory.runDbMTracked false none m (fun _ => 0) q 0 db with
               | .ok (a, _, _, _, _) => .ok a
-              | .error e => .aborted e
+              | .error (.aborted e) => .aborted e
+              | .error (.sql why) => .failed why
             runCmd := fun m _ db t =>
-              match Db.Memory.runDbMTracked false m (fun _ => 0) t 0 db with
+              match Db.Memory.runDbMTracked false none m (fun _ => 0) t 0 db with
               | .ok (a, db', _, _, _) => .ok (a, db', 1)
-              | .error e => .aborted e
+              | .error (.aborted e) => .aborted e
+              | .error (.sql why) => .failed why
             db := Db.empty schema }
           let (_, rCount) := lbTyped.send { method := .get, path := ["notes"] }
           -- Form.overrideMethod turns POST _method=DELETE into DELETE /notes/42

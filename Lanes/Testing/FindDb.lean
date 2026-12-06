@@ -501,7 +501,8 @@ def idStream (ids : List Int64) : Nat → Int64 :=
 
 /-- A concrete typed database satisfying `cs` on which a `DbM .write` handler commits a post-state
 violating `cs`. -/
-structure Counterexample {S Q A : Type} (h : Moment → Q → DbM .write S A) (cs : List (Clause S)) where
+structure Counterexample {S E Q A : Type} (h : Moment → Q → DbM .write S E A)
+    (cs : List (Clause S)) where
   before : S
   moment : Moment
   ids : List Int64
@@ -535,8 +536,8 @@ def sampleMoments (now_ms : List Nat := [0, 1]) (seeds : List UInt64 := [0, 1]) 
     { now_ms := now_ms[i]?.getD (now_ms.headD 0), seed := seeds[i]?.getD (seeds.headD 0) }
 
 /-- A counterexample search for a typed `DbM .write` handler over concrete `TableMap`-based state `S`. -/
-structure Problem (S Q A : Type) where
-  handler : Moment → Q → DbM .write S A
+structure Problem (S Q A : Type) (E : Type := String) where
+  handler : Moment → Q → DbM .write S E A
   clauses : List (Clause S)
   dbs : List S
   requests : List Q
@@ -550,7 +551,7 @@ structure Problem (S Q A : Type) where
 
 namespace Problem
 
-variable {S Q A : Type} (p : Problem S Q A)
+variable {S Q A E : Type} (p : Problem S Q A E)
 
 abbrev Found := Tally (Counterexample p.handler p.clauses)
 

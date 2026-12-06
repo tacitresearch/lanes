@@ -386,9 +386,9 @@ def onLoopEffectAndDbMLive : IO (List (String × Bool)) := do
   stopListen
   let h1 : Option Heard := (← heard.get)[1]?
   let dbmLiveOk :=
-    listReady && heardWrite && (wRes matches .committed true)
+    listReady && heardWrite && (wRes matches .ok true)
       && match h1, wBefore, wAfter with
-        | some (.commit commitVer cs), .committed (none, v0, sp0), .committed (some (1, "dbm-live"), v1, _) =>
+        | some (.commit commitVer cs), .ok (none, v0, sp0), .ok (some (1, "dbm-live"), v1, _) =>
           !v0.atLeast commitVer && v1.atLeast commitVer
             && sp0 == [.key notes.table.name [.int 1]]
             && cs == [Change.ofRow notes.table [.int 1, .text "dbm-live"], Change.ofKey notes.table [.int 1]]
@@ -420,8 +420,12 @@ def onLoopEffectAndDbMLive : IO (List (String × Bool)) := do
             | none => resp) (fun e => Response.text e 400),
       Effect.Endpoint.eff "slow" (.get (.seg "slow")) { csrf := false, securityHeaders := false }
         fun () () _ => do
-          let res ← Effect.RouteEff.runQuery (show QueryM Schema (List Row) from
-            QueryM.rawSql "SELECT pg_sleep(5)::text" [] (fun rs => .ok rs) (fun _ => []))
+          let sleepQ : QueryM Schema (List Row) :=
+            DbM.read {
+              sql := .rawRead [] "SELECT pg_sleep(5)::text" []
+              decode := fun | .rows rs => .ok rs | _ => .error "expected rows"
+              eval := fun _ => [] } .pure
+          let res ← Effect.RouteEff.runQuery sleepQ
           return res.toResponse (fun _ => Response.text "slept") (fun e => Response.text e 400)
     ]
   }

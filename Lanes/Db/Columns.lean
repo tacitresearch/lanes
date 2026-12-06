@@ -28,7 +28,9 @@ read back.
 
 namespace Lanes.Db
 
-/-- A type stored in one column that is never `NULL`. -/
+/-- A type stored in one column that is never `NULL`.
+Core v0.1 maps onto `Ty` (`int`, `bytes`, `text`, `bool`); v0.2 types (e.g. `timestamptz`,
+`uuid`, `jsonb`, `numeric`) extend `Ty`/`Value` additively without changing existing constructors. -/
 class Scalar (α : Type) where
   ty : Ty
   toValue : α → Value

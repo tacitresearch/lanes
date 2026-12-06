@@ -220,8 +220,21 @@ def tallyAndSinglePass : IO (List (String × Bool)) := do
   let mig := Migration.ofOps "0001_rows" [.createTable mem_dbm_rows.table]
   let dbmCounts ← Counts.new
   let dbmStore ← Memory.Database.new (begin := some at0) (counts := some dbmCounts) (migrations := [mig])
-  let insRes ← dbmStore.runTxn (MemDbmSchema.rowsRef.insert { name := "k", value := 7 }) "ins" [mem_dbm_rows.table.name]
-  let getRes ← dbmStore.runQuery (MemDbmSchema.rowsRef.get "k") "get"
+  let insRes ← dbmStore.runTxn
+    (MemDbmSchema.rowsRef.insert (E := String) { name := "k", value := 7 })
+    "ins" [mem_dbm_rows.table.name]
+  let getRes ← dbmStore.runQuery
+    (MemDbmSchema.rowsRef.get (E := String) "k") "get"
+  let rawQ : RawQuery MemDbmSchema String (Option Int64) :=
+    { tables := [mem_dbm_rows.table.name]
+      sql := "SELECT value FROM mem_dbm_rows WHERE name = $1"
+      params := [.text "k"]
+      decode := fun
+        | [[.int v]] => .ok (some v)
+        | [] => .ok none
+        | _ => .error "bad"
+      spec := fun db => .ok ((db.rows.get "k").map (·.value)) }
+  let rawRes ← dbmStore.runRawQuery rawQ "raw"
   let tIns := (← dbmCounts.read).get "ins"
   let tGet := (← dbmCounts.read).get "get"
   return [
@@ -235,8 +248,9 @@ def tallyAndSinglePass : IO (List (String × Bool)) := do
     ("memory store: single-pass stepWithChanges matches Held.call and Memory.changes identically",
       r1 == r2 && h1.state.db == h2.state.db && h1.state.next == h2.state.next && cs1 == cs2 && !cs2.isEmpty
         && rf1 == rf2 && hf1.state.db == hf2.state.db && csF1 == csF2 && csF2.isEmpty),
-    ("memory store: typed DbM runTxn/runQuery with Migration.ofOps executes and records Tally.attempted",
-      insRes == .committed true && getRes == .committed (some { name := "k", value := 7 })
+    ("memory store: typed DbM runTxn/runQuery/runRawQuery with Migration.ofOps executes and records Tally.attempted",
+      insRes == .ok true && getRes == .ok (some { name := "k", value := 7 })
+        && rawRes == .ok (some 7)
         && tIns.calls == 1 && tIns.attempts == 1 && tIns.committed == 1
         && tGet.calls == 1 && tGet.attempts == 1 && tGet.committed == 1) ]
 

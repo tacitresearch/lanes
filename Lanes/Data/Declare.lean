@@ -808,14 +808,25 @@ meta def schemaCmd (doc : Option (TSyntax `Lean.Parser.Command.docComment)) (T :
           ($ref₁).getMap (($ref₂).setMap db m) = db.$f₁:ident := rfl))
   let schemaName := mkIdentFrom T (T.getId ++ `schema)
   let toRawDbName := mkIdentFrom T (T.getId ++ `toRawDb)
+  let fromRawDbName := mkIdentFrom T (T.getId ++ `fromRawDb)
   let pgDdlName := mkIdentFrom T (T.getId ++ `postgresDdl)
   let sqDdlName := mkIdentFrom T (T.getId ++ `sqliteDdl)
   let tableExprs ← codecIdents.mapM fun cid => `(($cid).of.table)
   let rawEntries ← (fields.zip codecIdents).mapM fun (f, cid) =>
     `((($cid).of.table.name, (db.$f:ident).entries.map fun kv => ($cid).of.toRow kv.2))
+  let rawDbVar := mkIdent (← Macro.addMacroScope `db)
+  let decodeExprs ← (fields.zip codecIdents).mapM fun (_, cid) =>
+    `((($rawDbVar).rows ($cid).of.table.name).foldl
+      (fun m r => match ($cid).of.ofRow r with
+        | some v => m.upsert (($cid).key.keyOf v) v
+        | none => m)
+      _root_.Lanes.Db.TableMap.empty)
+  let fromRawBody ← `({ $[$fields:ident := $decodeExprs],* })
   cmds := cmds ++ #[
     ← `(def $schemaName : _root_.Lanes.Db.Schema := [$[$tableExprs],*]),
     ← `(def $toRawDbName (db : $T) : _root_.Lanes.Db.Db := { tables := [$[$rawEntries],*] }),
+    ← `(def $fromRawDbName ($rawDbVar : _root_.Lanes.Db.Db) : $T := $fromRawBody),
+    ← `(instance : _root_.Lanes.Db.FromRawDb $T := ⟨some $fromRawDbName⟩),
     ← `(def $pgDdlName (sequences : List (String × Nat) := [])
         (includeAnnounced : Bool := false) (ifAbsent : Bool := false) : String :=
       _root_.Lanes.Db.Ddl.postgresSchemaDdl $schemaName sequences includeAnnounced ifAbsent),

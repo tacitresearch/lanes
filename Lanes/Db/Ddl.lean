@@ -29,9 +29,6 @@ def hexBytes (b : ByteArray) : String :=
 /-- SQL `ON DELETE` action clause for a foreign key. -/
 def onDeleteSql : OnDelete → String
   | .restrict => "RESTRICT"
-  | .cascade => "CASCADE"
-  | .setNull => "SET NULL"
-  | .noAction => "NO ACTION"
 
 def colName (t : Table) (n : Nat) : String :=
   quote ((t.columns[n]?.map (·.name)).getD "")

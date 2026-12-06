@@ -60,24 +60,48 @@ inductive Outcome (E α : Type) where
   | failed (why : String)
   /-- Outcome is unknown (timeout or disconnect after commit may have happened, HTTP 504). -/
   | unknown (why : String)
-  deriving DecidableEq, Repr
+  deriving DecidableEq, Repr, Hashable
 
 def Failure.describe : Failure → String
   | .conflict => "serialization conflict"
   | .unavailable => "database unavailable"
   | .aborted why => why
-  | .error code => s!"database error ({code})"
+  | .error code => if code.isEmpty then "database error" else s!"database error ({code})"
 
-def Outcome.ofResult {E α : Type} : Result (Except E α) → Outcome E α
+namespace Outcome
+
+def failureMessage : Failure → String := Failure.describe
+
+def ofResult {E α : Type} : Result (Except E α) → Outcome E α
   | .committed (.ok a) => .ok a
   | .committed (.error e) => .aborted e
   | .failed why => .failed why.describe
-  | .unknown => .unknown "request outcome unknown"
+  | .unknown => .unknown "commit outcome unknown"
 
-def Outcome.ofStringResult {α : Type} : Result α → Outcome String α
+def ofStringResult {α : Type} : Result α → Outcome String α
   | .committed a => .ok a
   | .failed (.aborted why) => .aborted why
   | .failed why => .failed why.describe
-  | .unknown => .unknown "request outcome unknown"
+  | .unknown => .unknown "commit outcome unknown"
+
+def map {E α β : Type} (f : α → β) : Outcome E α → Outcome E β
+  | .ok a => .ok (f a)
+  | .aborted e => .aborted e
+  | .failed why => .failed why
+  | .unknown why => .unknown why
+
+def mapError {E E' α : Type} (f : E → E') : Outcome E α → Outcome E' α
+  | .ok a => .ok a
+  | .aborted e => .aborted (f e)
+  | .failed why => .failed why
+  | .unknown why => .unknown why
+
+def toTallyResult {E α : Type} : Outcome E α → Result α
+  | .ok a => .committed a
+  | .aborted _ => .failed (.aborted "aborted")
+  | .failed why => .failed (.error why)
+  | .unknown _ => .unknown
+
+end Outcome
 
 end Lanes.Db

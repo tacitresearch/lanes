@@ -440,6 +440,7 @@ def ids (cfg : Lanes.Postgres.Client.Config) : IO (List (String × Bool)) := do
   let tasks ← (stores.flatMap fun st => List.replicate 24 st).mapM fun st =>
     IO.asTask (st ()).block
   let results ← tasks.mapM fun t => IO.ofExcept t.get
+  pool.close.block
   let given := results.flatMap fun | .committed (given, true) => given | _ => []
   for e in errors ++ declared do IO.println s!"  {e}"
   return [("typed store ids: a sequence that is not there is found", missing.length == 1),
@@ -467,7 +468,7 @@ def dbmParity (cfg : Lanes.Postgres.Client.Config) : IO (List (String × Bool)) 
       Lanes.Db.TxnM Unit β :=
     Lanes.Db.DbM.write rfl { sql, decode, eval } .pure
   let rOp {eff : Lanes.Db.Effect} {β : Type} (sql : SqlOp) (decode : SqlResult → Except String β) (eval : Unit → β) :
-      Lanes.Db.DbM eff Unit β :=
+      Lanes.Db.DbM eff Unit String β :=
     Lanes.Db.DbM.read { sql, decode, eval } .pure
   let writeProg : Lanes.Db.TxnM Unit
       (Bool × Bool × Bool × Option Row × Option Row × List Row × List Row × Option Row × Nat) := do
@@ -507,27 +508,28 @@ def dbmParity (cfg : Lanes.Postgres.Client.Config) : IO (List (String × Bool)) 
   let wRef := writeProg.runViaSql m (fun i => Int64.ofNat i) 0 initRaw
   let wPg ← (Lanes.Postgres.Typed.runDbM pool none none "oracle-dbm-write" {} 10000 writeProg).block
   let (writeMatch, afterRaw) := match wRef, wPg with
-    | .ok (aRef, raw1, _), .committed aPg => (aRef == aPg, raw1)
+    | .ok (aRef, raw1, _), .ok aPg => (aRef == aPg, raw1)
     | _, _ => (false, initRaw)
   let rRef := readProg.runQueryViaSql m afterRaw
   let rPg ← (Lanes.Postgres.Typed.runDbM pool none none "oracle-dbm-read" {} 10000 readProg).block
   let readMatch := match rRef, rPg with
-    | .ok aRef, .committed aPg => aRef == aPg
+    | .ok aRef, .ok aPg => aRef == aPg
     | _, _ => false
-  let rawQ : Lanes.Db.QueryM Unit String :=
-    Lanes.Db.QueryM.rawSql
-      "SELECT SUM(owner)::text FROM lanes_items WHERE owner >= $1" [.int 1]
-      (fun | [[.text s]] => .ok s | _ => .error "expected 1 cell")
-      (fun _ => "27")
-  let rawPg ← (Lanes.Postgres.Typed.runDbM pool none none "oracle-dbm-raw" {} 10000 rawQ).block
+  let rawQ : Lanes.Db.RawQuery Unit String String :=
+    { tables := [items.name]
+      sql := "SELECT SUM(owner)::text FROM lanes_items WHERE owner >= $1"
+      params := [.int 1]
+      decode := fun | [[.text s]] => .ok s | _ => .error "expected 1 cell"
+      spec := fun _ => .ok "27" }
+  let rawPg ← (Lanes.Postgres.Typed.runRawQuery pool none "oracle-dbm-raw" {} 10000 rawQ).block
   pool.close.block
   return [
     ("typed store dbm oracle: write ops (insert, RETURNING update/patch/updateWhere/delete, skipLocked) match DbM.runViaSql",
       writeMatch),
     ("typed store dbm oracle: 1-RTT both read ops (= ANY, count, exists, sum, tuple keyset) match DbM.runViaSql",
       readMatch),
-    ("typed store dbm oracle: QueryM.rawSql runs parameterized read-only SQL",
-      rawPg == .committed "27") ]
+    ("typed store dbm oracle: standalone RawQuery runs parameterized read-only SQL",
+      rawPg == .ok "27") ]
 
 def run (host : String) (tcpPort : UInt16) : IO (List (String × Bool) × List Json) := do
   let cfg := LanesTests.PostgresLive.config host tcpPort "lanes_trust" none
@@ -558,6 +560,7 @@ def run (host : String) (tcpPort : UInt16) : IO (List (String × Bool) × List J
   checks := checks ++ [(s!"typed store on postgres, {claimBesideDeleteName}: one of the two commits, and the model allows the run",
     claimRunCommitted events == 1 && allows events)]
   lines := lines ++ [runJson claimBesideDeleteName events]
+  st.pool.close.block
   return (checks, lines)
 
 def readRun (j : Json) : Option (String × List Event) := do

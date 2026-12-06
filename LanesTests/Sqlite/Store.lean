@@ -575,13 +575,29 @@ def dbmIdMemo : IO (List (String × Bool)) := do
     discard <| ref.insert { id := id5, v := "e" }
     return [id1, id2, id3, id4, id5]
   let fiveRes ← (memDb.runTxn fiveIdsTxn).block
-  let got5 ← (memDb.runQuery (ref.get (match fiveRes with | .committed [_, _, _, _, i5] => i5 | _ => 0))).block
+  let got5 ← (memDb.runQuery (ref.get (E := String) (match fiveRes with | .ok [_, _, _, _, i5] => i5 | _ => 0))).block
+  -- 1b. PRAGMA query_only = ON blocks mutating RawQuery on SQLite while read-only RawQuery succeeds
+  let rawReadQ : RawQuery SqIdSchema String Nat :=
+    { tables := [id_items.table.name]
+      sql := "SELECT count(*) FROM id_items"
+      params := []
+      decode := fun | [[.int n]] => .ok n.toInt.toNat | _ => .error "bad"
+      spec := fun db => .ok db.items.size }
+  let rawWriteQ : RawQuery SqIdSchema String Unit :=
+    { tables := [id_items.table.name]
+      sql := "DELETE FROM id_items"
+      params := []
+      decode := fun _ => .ok ()
+      spec := fun _ => .ok () }
+  let rawReadBefore ← (memDb.runRawQuery rawReadQ).block
+  let rawWriteBlocked ← (memDb.runRawQuery rawWriteQ).block
+  let rawReadAfter ← (memDb.runRawQuery rawReadQ).block
   -- 2. Lazy: a TxnM without freshId does not advance lanes_ids
   let path ← tempFile "idmemo_lazy.db"
   let mig := Migration.ofOps "0001_id_items" [.createTable id_items.table]
   let fileDb ← Sqlite.Database.openMigrations path [mig] (cfg := { block := 4, busy_ms := 0, attempts_max := 20, backoff_ms := 10, backoffMax_ms := 20 })
   let fProbs ← (fileDb.prepareSchema [id_items.table]).block
-  let noIdRes ← (fileDb.runTxn (ref.insert { id := 999, v := "manual" })).block
+  let noIdRes ← (fileDb.runTxn (ref.insert (E := String) { id := 999, v := "manual" })).block
   let nextBefore ← (fileDb.onConnection fun s => s.exec (.statement { sql := "SELECT next FROM lanes_ids WHERE id = 0" })).block
   -- 3. Retry-memoized freshId across SQLITE_BUSY conflict
   let holder ← Sqlite.Session.open path 0
@@ -595,19 +611,23 @@ def dbmIdMemo : IO (List (String × Bool)) := do
   discard <| holder.exec .rollback
   let retriedRes ← IO.ofExcept task.get
   let nextAfter ← (fileDb.onConnection fun s => s.exec (.statement { sql := "SELECT next FROM lanes_ids WHERE id = 0" })).block
-  let gotRetried ← (fileDb.runQuery (ref.get (match retriedRes with | .committed id => id | _ => 0))).block
+  let gotRetried ← (fileDb.runQuery (ref.get (E := String) (match retriedRes with | .ok id => id | _ => 0))).block
   return [
     ("sqlite DbM: freshId refills cleanly across block boundaries on :memory: without deadlock",
       probs.isEmpty
-        && (match fiveRes with | .committed ids => ids.length == 5 && ids.eraseDups.length == 5 && ids.all (0 < ·) | _ => false)
-        && (match got5 with | .committed (some r) => r.v == "e" | _ => false)),
+        && (match fiveRes with | .ok ids => ids.length == 5 && ids.eraseDups.length == 5 && ids.all (0 < ·) | _ => false)
+        && (match got5 with | .ok (some r) => r.v == "e" | _ => false)),
+    ("sqlite DbM: PRAGMA query_only = ON blocks mutating RawQuery while read-only RawQuery succeeds",
+      rawReadBefore == .ok 2
+        && (match rawWriteBlocked with | .failed _ => true | _ => false)
+        && rawReadAfter == .ok 2),
     ("sqlite DbM: write txn without freshId lazily leaves lanes_ids untouched",
-      fProbs.isEmpty && noIdRes == .committed true
-        && (match nextBefore with | some (.rows rows) => rows == #[#[.int 1]] | _ => false)),
+      fProbs.isEmpty && noIdRes == .ok true
+        && (match nextBefore with | some (.rows rows) => rows == #[#[Sqlite.Value.int 1]] | _ => false)),
     ("sqlite DbM: freshId is retry-memoized across SQLITE_BUSY conflicts and draws only one block",
-      retriedRes == .committed 1
-        && gotRetried == .committed (some { id := 1, v := "retried" })
-        && (match nextAfter with | some (.rows rows) => rows == #[#[.int 5]] | _ => false)) ]
+      retriedRes == .ok 1
+        && gotRetried == .ok (some { id := 1, v := "retried" })
+        && (match nextAfter with | some (.rows rows) => rows == #[#[Sqlite.Value.int 5]] | _ => false)) ]
 
 def live : IO (List (String × Bool)) :=
   return (← tables) ++ (← ids) ++ (← locked) ++ (← bounds) ++ (← served) ++ (← retriedOnLoops)

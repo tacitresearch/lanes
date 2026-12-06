@@ -157,7 +157,7 @@ def sqlTests : List (String × Bool) :=
     ("typed store sql: a scan parameterizes LIMIT so varying limits share prepared statements",
       let scan50 := Lanes.Postgres.Sql.statement (.scan { table := kv, eq := [.int 1], order := .desc, limit := 50 })
       scan.sql ==
-        "SELECT \"k\", \"v\", \"n\" FROM \"kv\" WHERE \"k\" = $1::bigint ORDER BY \"k\" DESC, \"k\" DESC LIMIT $2::bigint"
+        "SELECT \"k\", \"v\", \"n\" FROM \"kv\" WHERE \"k\" = $1::bigint ORDER BY \"k\" DESC NULLS LAST, \"k\" DESC NULLS LAST LIMIT $2::bigint"
         && scan.params == [some "1", some "3"]
         && scan50.sql == scan.sql && scan50.params == [some "1", some "50"]),
     ("typed store sql: the table and its index", (Lanes.Postgres.Sql.create kv).map (·.sql) ==

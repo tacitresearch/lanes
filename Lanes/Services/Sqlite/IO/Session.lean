@@ -71,11 +71,24 @@ partial def Session.attemptTracked {α : Type} (s : Session) :
     pure a
   | .send request stage => do s.attemptTracked (stage.next (← s.exec request))
 
+/-- Run `action` under `PRAGMA query_only = ON` and unconditionally restore `PRAGMA query_only = OFF`
+on exit; throws if either pragma fails so the pool discards a poisoned connection. -/
+def Session.withQueryOnly {α : Type} (s : Session) (action : IO α) : IO α := do
+  match ← s.exec (.statement { sql := "PRAGMA query_only = ON", prepare := false }) with
+  | .rows _ => pure ()
+  | .error message _ => throw (IO.userError s!"sqlite: PRAGMA query_only = ON: {message}")
+  try
+    action
+  finally
+    match ← s.exec (.statement { sql := "PRAGMA query_only = OFF", prepare := false }) with
+    | .rows _ => pure ()
+    | .error message _ => throw (IO.userError s!"sqlite: PRAGMA query_only = OFF: {message}")
+
 /-- Run a typed `DbM` attempt to its end with lazy retry-memoized `freshId` allocation (`IdMemo`). -/
-partial def Session.attemptDbM {eff : Effect} {S α : Type} (s : Session)
+partial def Session.attemptDbM {eff : Effect} {S E α : Type} (s : Session)
     (query trackLive : Bool) (moment : Moment)
     (memo : IO.Ref DbM.IdMemo) (drawOne : BaseIO (Option Int64)) :
-    DbMNext eff S α → IO (DbMOutcome α)
+    DbMNext eff S E α → IO (DbMOutcome E α)
   | .done a => do
     unless ← s.conn.autocommit do throw (IO.userError "sqlite: a transaction is open after its attempt ended")
     pure (.done a)
@@ -96,7 +109,7 @@ partial def Session.attemptDbM {eff : Effect} {S α : Type} (s : Session)
           (DbMStage.advance query trackLive moment inTxn (idIdx + 1) seen changes spans (k id))
       | none =>
         s.attemptDbM query trackLive moment memo drawOne
-          (DbMStage.abortForIds (eff := eff) (S := S) inTxn)
+          (DbMStage.abortForIds (eff := eff) (S := S) (E := E) inTxn)
   | .send request stage => do
     s.attemptDbM query trackLive moment memo drawOne
       (stage.next query trackLive moment (← s.exec request))

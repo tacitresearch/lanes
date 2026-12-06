@@ -31,10 +31,30 @@ def attemptError {α : Type} : Stage α → Attempt α
   | .rollback ended => ended
   | .op .. | .text .. | .announce _ => .dropped
 
-def dbStageError {eff : Effect} {S α : Type} : DbStage eff S α → Attempt α
+def dbStageError {eff : Effect} {S E α : Type} : DbStage eff S E α → TypedAttempt E α
   | .commit _ => .unknown
   | .rollback ended => ended
   | .single .. | .batch .. => .dropped
+
+def decideTyped {E α : Type} (cfg : CallFlow.Config) (st : CallFlow.RetryState)
+    (now_ms jitter : Nat) : TypedAttempt E α → Except (Outcome E α) (Nat × CallFlow.RetryState)
+  | .committed a => .error (.ok a)
+  | .abortedE e => .error (.aborted e)
+  | .aborted why => .error (.failed why)
+  | .error code => .error (.failed (Outcome.failureMessage (.error code)))
+  | .unknown => .error (.unknown "commit outcome unknown")
+  | .conflict =>
+    match CallFlow.decide cfg st now_ms jitter (.conflict : Attempt α) with
+    | .done (.committed a) => .error (.ok a)
+    | .done (.failed why) => .error (.failed (Outcome.failureMessage why))
+    | .done .unknown => .error (.unknown "commit outcome unknown")
+    | .retry wait next => .ok (wait, next)
+  | .dropped =>
+    match CallFlow.decide cfg st now_ms jitter (.dropped : Attempt α) with
+    | .done (.committed a) => .error (.ok a)
+    | .done (.failed why) => .error (.failed (Outcome.failureMessage why))
+    | .done .unknown => .error (.unknown "commit outcome unknown")
+    | .retry wait next => .ok (wait, next)
 
 def isolationOf : Effect → Isolation
   | .read => .serializableReadOnly
@@ -265,7 +285,7 @@ def simpleSqlWhere : SqlWhere → Option (List (Nat × Cond))
   | .or .. | .not _ => none
 
 /-- Read footprint `Span`s covered by a `SqlOp`. Typed reads yield exact `.key`/`.range`/`.wholeTable`
-spans; `.rawRead` conservatively invalidates every table in `liveTables`. -/
+spans; `.rawRead` invalidates every declared table (or `liveTables` if empty). -/
 def sqlOpSpans (liveTables : List String) : SqlOp → List Span
   | .get t k | .getForUpdate t k _ => [.key t.name k]
   | .scan s | .count s =>
@@ -273,7 +293,8 @@ def sqlOpSpans (liveTables : List String) : SqlOp → List Span
     | none, some cs1, some cs2 => [.range s.table.name (cs1 ++ cs2)]
     | some _, _, _ | none, none, _ | none, some _, none => [.wholeTable s.table.name]
   | .exists_ s | .aggregate s _ _ => [.wholeTable s.table.name]
-  | .rawRead .. => liveTables.map Span.wholeTable
+  | .rawRead tables _ _ =>
+    (if tables.isEmpty then liveTables else tables).map Span.wholeTable
   | .insert .. | .upsert .. | .update .. | .patch .. | .updateWhere ..
   | .delete .. | .deleteWhere .. => []
 
@@ -356,50 +377,50 @@ def foldSqlBatch (liveTables : List String) (trackChanges trackSpans : Bool)
       (proj :: ps, cs', sn', sps')
   (projsRev.reverse, csRev.reverse, seen', spRev.reverse)
 
-/-- Live-capable `DbM` attempt stage: supports both regular `QueryM`/`TxnM` (announcing writes
+/-- Live-capable `DbM` attempt stage: supports both regular `QueryME`/`TxnME` (announcing writes
 touching `liveTables` into `lanes_announced` before `COMMIT`) and `watchQuery` (capturing
-`pg_current_snapshot()` at `BEGIN` and read `Span`s). -/
-inductive DbMLiveStage (eff : Effect) (S α : Type) where
-  | snapshot (t : DbM eff S α)
-  | single (orig execOp : SqlOp) (resume : List SqlResult → Except String (DbM eff S α))
+`pg_current_snapshot()` at `BEGIN` and read `Span`s) with typed domain abort `E`. -/
+inductive DbMLiveStage (eff : Effect) (S E α : Type) where
+  | snapshot (t : DbM eff S E α)
+  | single (orig execOp : SqlOp) (resume : List SqlResult → Except String (DbM eff S E α))
       (slot : Nat) (changed : List Change) (seen : Option Seen) (spans : List Span)
       (version : Option Version)
-  | batch (ops : List (SqlOp × SqlOp)) (resume : List SqlResult → Except String (DbM eff S α))
+  | batch (ops : List (SqlOp × SqlOp)) (resume : List SqlResult → Except String (DbM eff S E α))
       (slot : Nat) (changed : List Change) (seen : Option Seen) (spans : List Span)
       (version : Option Version)
   | announce (a : α) (spans : List Span) (version : Option Version)
   | commit (a : α) (spans : List Span) (version : Option Version)
-  | rollback (ended : Attempt (α × Option Version × List Span))
+  | rollback (ended : TypedAttempt E (α × Option Version × List Span))
 
 namespace DbMLiveStage
 
-inductive Step (eff : Effect) (S α : Type) where
-  | send (request : Request) (stage : DbMLiveStage eff S α)
-  | needId (slot : Nat) (k : Int64 → DbM eff S α) (inTx : Bool)
+inductive Step (eff : Effect) (S E α : Type) where
+  | send (request : Request) (stage : DbMLiveStage eff S E α)
+  | needId (slot : Nat) (k : Int64 → DbM eff S E α) (inTx : Bool)
       (changed : List Change) (seen : Option Seen) (spans : List Span) (version : Option Version)
-  | done (attempt : Attempt (α × Option Version × List Span))
+  | done (attempt : TypedAttempt E (α × Option Version × List Span))
 
-def stageError {eff : Effect} {S α : Type} :
-    DbMLiveStage eff S α → Attempt (α × Option Version × List Span)
+def stageError {eff : Effect} {S E α : Type} :
+    DbMLiveStage eff S E α → TypedAttempt E (α × Option Version × List Span)
   | .commit .. => .unknown
   | .rollback ended => ended
   | .snapshot _ | .single .. | .batch .. | .announce .. => .dropped
 
-def isCommit {eff : Effect} {S α : Type} : DbMLiveStage eff S α → Bool
+def isCommit {eff : Effect} {S E α : Type} : DbMLiveStage eff S E α → Bool
   | .commit .. => true
   | .snapshot _ | .single .. | .batch .. | .announce .. | .rollback _ => false
 
-def stopped {eff : Effect} {S α : Type} (inTx : Bool)
-    (ended : Attempt (α × Option Version × List Span)) : Step eff S α :=
+def stopped {eff : Effect} {S E α : Type} (inTx : Bool)
+    (ended : TypedAttempt E (α × Option Version × List Span)) : Step eff S E α :=
   if !inTx then .done ended
   else match ended with
     | .dropped => .done .dropped
     | ended => .send .rollback (.rollback ended)
 
-def advance {eff : Effect} {S α : Type} (iso : Isolation) (m : Moment)
+def advance {eff : Effect} {S E α : Type} (iso : Isolation) (m : Moment)
     (liveTables : List String) (trackChanges : Bool) (inTx : Bool) (slot : Nat)
     (changed : List Change) (seen : Option Seen) (spans : List Span) (version : Option Version)
-    (t : DbM eff S α) : Step eff S α :=
+    (t : DbM eff S E α) : Step eff S E α :=
   match DbFrontier.collect m t with
   | .done (.ok a) =>
     if !inTx then .done (.committed (a, version, spans))
@@ -407,7 +428,7 @@ def advance {eff : Effect} {S α : Type} (iso : Isolation) (m : Moment)
       match if trackChanges then Live.announcement liveTables changed else none with
       | some stmt => .send (.statement stmt) (.announce a spans version)
       | none => .send .commit (.commit a spans version)
-  | .done (.error why) => stopped inTx (.aborted why)
+  | .done (.error e) => stopped inTx (.abortedE e)
   | .needId k => .needId slot k inTx changed seen spans version
   | .batch ops resume =>
     match ops.find? (!·.valid) with
@@ -425,25 +446,25 @@ def advance {eff : Effect} {S α : Type} (iso : Isolation) (m : Moment)
         let req := .batch (if inTx then none else some iso) (pairs.map fun (_, e) => Sql.sqlOpStatement e)
         .send req (.batch pairs resume slot changed seen spans version)
 
-def begin {eff : Effect} {S α : Type} (iso : Isolation) (m : Moment)
-    (liveTables : List String) (t : DbM eff S α) : Step eff S α :=
+def begin {eff : Effect} {S E α : Type} (iso : Isolation) (m : Moment)
+    (liveTables : List String) (t : DbM eff S E α) : Step eff S E α :=
   let trackChanges := iso == .serializable && !liveTables.isEmpty
   let seen : Option Seen := if trackChanges then some [] else none
   advance iso m liveTables trackChanges false 0 [] seen [] none t
 
-def beginWatch {S α : Type} (t : QueryM S α) : Step .read S α :=
+def beginWatch {S E α : Type} (t : QueryME S E α) : Step .read S E α :=
   .send (.beginThen .serializableReadOnly Live.snapshot) (.snapshot t)
 
-def next {eff : Effect} {S α : Type} (iso : Isolation) (m : Moment)
+def next {eff : Effect} {S E α : Type} (iso : Isolation) (m : Moment)
     (liveTables : List String) (trackChanges trackSpans : Bool) :
-    DbMLiveStage eff S α → Reply → Step eff S α
+    DbMLiveStage eff S E α → Reply → Step eff S E α
   | .snapshot t, reply =>
     match Stage.oneText (A := α × Option Version × List Span) reply with
     | .ok snap =>
       match Http.Live.version? snap with
       | some ver => advance iso m liveTables false true 0 [] none [] (some ver) t
       | none => stopped true (.aborted s!"the snapshot {snap} does not read")
-    | .error ended => stopped true ended
+    | .error ended => stopped true (TypedAttempt.ofAttempt ended)
   | .single orig execOp resume slot changed seen spans version, reply =>
     match Sql.replySqlOp (A := α × Option Version × List Span) execOp reply with
     | .ok res =>
@@ -453,7 +474,7 @@ def next {eff : Effect} {S α : Type} (iso : Isolation) (m : Moment)
       | .ok t' =>
         advance iso m liveTables trackChanges true slot (changed ++ newCs) seen' (spans ++ newSps) version t'
       | .error why => stopped true (.aborted why)
-    | .error ended => stopped true ended
+    | .error ended => stopped true (TypedAttempt.ofAttempt ended)
   | .batch pairs resume slot changed seen spans version, reply =>
     match Sql.replyBatch (A := α × Option Version × List Span) (pairs.map (·.2)) reply with
     | .ok ress =>
@@ -464,12 +485,13 @@ def next {eff : Effect} {S α : Type} (iso : Isolation) (m : Moment)
       | .ok t' =>
         advance iso m liveTables trackChanges true slot (changed ++ newCs) seen' (spans ++ newSps) version t'
       | .error why => stopped true (.aborted why)
-    | .error ended => stopped true ended
+    | .error ended => stopped true (TypedAttempt.ofAttempt ended)
   | .announce a spans version, reply =>
     match Stage.through (A := α × Option Version × List Span) reply with
     | .ok () => .send .commit (.commit a spans version)
-    | .error ended => stopped true ended
-  | .commit a spans version, reply => .done (Sql.committed (a, version, spans) reply)
+    | .error ended => stopped true (TypedAttempt.ofAttempt ended)
+  | .commit a spans version, reply =>
+    .done (TypedAttempt.ofAttempt (Sql.committed (a, version, spans) reply))
   | .rollback ended, _ => .done ended
 
 end DbMLiveStage

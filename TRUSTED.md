@@ -146,7 +146,7 @@ Trusted of every C file (`native/`):
 
 `native/sqlite.c`, 360 lines\
 `Lanes/Services/Sqlite/IO/Binding.lean`, 69 lines\
-`Lanes/Services/Sqlite/IO/Session.lean`, 104 lines
+`Lanes/Services/Sqlite/IO/Session.lean`, 117 lines
 
 - **Does:** `native/sqlite.c` binds a connection, a statement prepared on it and a run of the
   statement. `IO/Session.lean` keeps a connection's statements prepared and runs an attempt as
@@ -397,7 +397,7 @@ Trusted of every C file (`native/`):
 
 ### The store in memory
 
-`Lanes/Web/IO/Memory.lean`, 491 lines
+`Lanes/Web/IO/Memory.lean`, 574 lines
 
 - **Trusted:**
   - Each call and each start of a program is one `modifyGet` of the one reference, of
@@ -649,8 +649,8 @@ bridge (`Session`, `Pool`, `BgListenerHandle`), and `Env.io`.
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/Core.lean`, 1315 lines\
-`Lanes/Services/Postgres/IO/Database.lean`, 209 lines\
+`Lanes/Services/Postgres/IO/Core.lean`, 1462 lines\
+`Lanes/Services/Postgres/IO/Database.lean`, 241 lines\
 `Lanes/Services/Postgres/IO/Migration.lean`, 52 lines
 
 `IO/Core.lean` is the unified typed-store driver for both `Async` callers (`Pool` on `BgLoop`,
@@ -734,7 +734,7 @@ given rows in a transaction it rolls back, for the oracle and an application's c
 
 ### SQLite as a store
 
-`Lanes/Services/Sqlite/IO/Database.lean`, 899 lines
+`Lanes/Services/Sqlite/IO/Database.lean`, 1013 lines
 
 - **Does:** `Sqlite.Database`, the store an application's `main` gives a server for a `sqlite:`
   URL (`LanesTests/Sqlite/Todo.lean` chooses it so; what `lanes new` writes refuses it): its connections
@@ -873,6 +873,16 @@ given rows in a transaction it rolls back, for the oracle and an application's c
 
 - **Trusted:** It produces the `Html` element the template shows. What it produces is
   type-checked, but this is not proved.
+
+### Standalone raw SQL queries
+
+`Lanes/Db/RawSql.lean`, 49 lines
+
+- **Does:** Standalone read-only raw SQL query descriptor (`RawQuery Db E α`), kept strictly
+  outside `DbM` so `DbM.liftQuery` cannot lift it into a writable `TxnM`.
+- **Trusted:** The application-supplied `spec` and `tables` footprint are trusted to match what
+  the raw SQL string computes and reads; SQL backends enforce read-only execution
+  (`BEGIN READ ONLY` on PostgreSQL, `PRAGMA query_only = ON` on SQLite).
 
 ### What pure code decides is not listed
 

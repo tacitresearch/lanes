@@ -350,7 +350,7 @@ theorem search_none (hfound : p.search.found = none) (hstop : p.search.stopped =
 end Problem
 
 /-- **A typed counterexample is a real one**: the `DbM` handler does not preserve the invariant. -/
-theorem Typed.Counterexample.refutes {S Q A : Type} {h : Moment → Q → DbM .write S A}
+theorem Typed.Counterexample.refutes {S E Q A : Type} {h : Moment → Q → DbM .write S E A}
     {cs : List (Clause S)} (e : Typed.Counterexample h cs) :
     ¬ ∀ m q db ids i a db' i', All cs db → (h m q).run m ids i db = .ok (a, db', i') → All cs db' :=
   fun hp => e.breaks (hp e.moment e.request e.before (Typed.idStream e.ids) 0 e.answer e.after e.nextId e.holds e.runs)
