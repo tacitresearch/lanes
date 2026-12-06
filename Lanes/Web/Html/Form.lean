@@ -286,23 +286,24 @@ def fieldError (d : Data) (field : String) : Html :=
   | some msg => .element "span" [⟨"class", some "error"⟩, ⟨"role", some "alert"⟩] [.text msg]
   | none => .empty
 
-/-- Build a `<form>` targeting a typed `route`, automatically setting `method`/`action` (or
-`Hx.request` when `htmx := true`), prepending `csrfField` on non-`GET` routes when `csrf` is
-provided (never on `GET`, which would leak tokens into URLs/logs/history), and adding a hidden
-`_method` input for `PUT`/`PATCH`/`DELETE` routes when `htmx := false`. -/
-def form {α : Type} (route : Route α) (a : α) (csrf : Option String := none)
+/-- Build a `<form>` targeting a typed `route` (`Route α` or `TypedRoute α β`), automatically
+setting `method`/`action` (or `Hx.request` when `htmx := true`), prepending `csrfField` on non-`GET`
+routes when `csrf` is provided (never on `GET`, which would leak tokens into URLs/logs/history), and
+adding a hidden `_method` input for `PUT`/`PATCH`/`DELETE` routes when `htmx := false`. -/
+def form {R α : Type} [RouteTarget R α] (route : R) (a : α) (csrf : Option String := none)
     (htmx : Bool := false) (attrs : List Html.Attr := []) (children : List Html := [])
     (csrfField : String := "csrf") (methodField : String := "_method") : Html :=
-  let methodStr := match route.method with | .get => "get" | _ => "post"
+  let m := RouteTarget.method route
+  let methodStr := match m with | .get => "get" | _ => "post"
   let targetAttrs :=
     if htmx then Hx.request route a
-    else [⟨"method", some methodStr⟩, ⟨"action", some (route.link a)⟩]
+    else [⟨"method", some methodStr⟩, ⟨"action", some (RouteTarget.link route a)⟩]
   let csrfNodes :=
-    if route.method == .get then []
+    if m == .get then []
     else (csrf.map fun t => Lanes.Form.csrfField t csrfField).toList
   let methodNodes :=
     if htmx then []
-    else ((methodOverride? route.method).map fun m => Lanes.Form.methodField m methodField).toList
+    else ((methodOverride? m).map fun mv => Lanes.Form.methodField mv methodField).toList
   .element "form" (targetAttrs ++ attrs) (csrfNodes ++ methodNodes ++ children)
 
 /-- `runData` succeeds with `a` only when no validation errors were recorded. -/

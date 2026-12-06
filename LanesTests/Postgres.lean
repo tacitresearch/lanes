@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes.Services.Postgres.Conn
 import Lanes.Services.Postgres.Attempt
+import Lanes.Services.Postgres.CoreState
 import Lanes.Lib.Crypto.Certificate
 import LanesTests.Live
 
@@ -310,7 +311,68 @@ def replyTests : List (String × Bool) :=
       let st := Sql.sqlOpStatement op
       let decoded := Sql.replySqlOp (A := Unit) op (.rows { columns := ["id", "name"], rows := [[some "7", some "alice"]], tag := "SELECT 1" })
       st == { sql := "SELECT id, name FROM t WHERE id > $1", params := [some "5"], prepare := true }
-        && (match decoded with | .ok (.rows [[.text "7", .text "alice"]]) => true | _ => false)) ]
+        && (match decoded with | .ok (.rows [[.text "7", .text "alice"]]) => true | _ => false)),
+    ("postgres: BudgetState.tryAcquire caps wantShed at cap and ignores retry inflation",
+      let b0 : BudgetState Unit := { openCount := 2, wantShed := 0 }
+      let (ok1, b1) := BudgetState.tryAcquire 2 none b0 true
+      let (ok2, b2) := BudgetState.tryAcquire 2 none b1 true
+      let (ok3, b3) := BudgetState.tryAcquire 2 none b2 true
+      let (okRetry, bRetry) := BudgetState.tryAcquire 2 none b0 false
+      let (_, bRel) := BudgetState.release 2 b3
+      !ok1 && !ok2 && !ok3 && b1.wantShed == 1 && b2.wantShed == 2 && b3.wantShed == 2
+        && !okRetry && bRetry.wantShed == 0
+        && bRel.openCount == 1 && bRel.wantShed == 1),
+    ("postgres: BgStateOf.canPark refuses parking when sessions are open and allows when empty",
+      let dummyLine : Wire.LineOf Unit := {
+        socket := 1, peerAddr := .empty, peerPort := 5432
+        target := { host := "127.0.0.1", port := 5432, password := none }, want := .any, dialRest := []
+        cfg := cfg, conn := {}, since_ms := 0, budgetHeld := false }
+      let dummySess : BgSessionOf Unit Unit Unit Unit Unit Unit Unit := {
+        cfg := { host := "127.0.0.1", conn := cfg }
+        trusted := (), hosts := (), line := dummyLine, connRef := () }
+      let emptyBg : BgStateOf Unit Unit Unit Unit Unit Unit Unit Unit Unit Unit Unit :=
+        { loopFd := 1, pipeRead := 2, pipeWrite := 3 }
+      let busyBg : BgStateOf Unit Unit Unit Unit Unit Unit Unit Unit Unit Unit Unit :=
+        { loopFd := 1, pipeRead := 2, pipeWrite := 3
+          sessions := Std.HashMap.emptyWithCapacity.insert 1 dummySess }
+      emptyBg.canPark && !busyBg.canPark),
+    ("postgres: Request.batch prepares statements on empty queue and reuses cached prepared names",
+      let prepCfg : Conn.Config := { cfg with prepared_max := 4 }
+      let st1 : Statement := { sql := "SELECT 1", prepare := true }
+      let st2 : Statement := { sql := "SELECT 2", prepare := true }
+      let req := Request.batch (some .serializableReadOnly) [st1, st2]
+      let c0 : Conn := { phase := .ready }
+      let u1 := Conn.use prepCfg c0 req
+      let (c1, _) := Conn.submit prepCfg 1 req c0
+      let batchWire :=
+        [ Backend.parseComplete, .bindComplete, .commandComplete "BEGIN",
+          .parseComplete, .bindComplete, .commandComplete "SELECT 1",
+          .parseComplete, .bindComplete, .commandComplete "SELECT 1",
+          .readyForQuery .inTx ].foldl (fun acc m => acc ++ m.encode) .empty
+      let (c2, _) := Conn.step prepCfg c1 (.received batchWire)
+      let u2 := Conn.use prepCfg c2 req
+      let preparesFirst := match u1 with
+        | .batch _ (some (0, name)) => name == Conn.statementName "SELECT 1"
+        | _ => false
+      let reusesFirstAndPreparesSecond := match u2 with
+        | .batch names (some (1, name)) =>
+          names[0]? == some (some (Conn.statementName "SELECT 1"))
+            && name == Conn.statementName "SELECT 2"
+        | _ => false
+      preparesFirst && reusesFirstAndPreparesSecond),
+    ("postgres: Core.filterTodoForCancel purges queued work for cancelled reqId while keeping pool events and other reqIds",
+      let c1 : Db.Call Unit := { id := 10, request := () }
+      let c2 : Db.Call Unit := { id := 20, request := () }
+      let items : Array (Typed.Core.Todo Unit Unit) :=
+        #[.pool (.opened 1), .start c1 0, .draw c1 {}, .start c2 0, .result c1 (.failed .unavailable) false]
+      let filtered := Typed.Core.filterTodoForCancel 10 items
+      let firstOk := match filtered[0]? with
+        | some (Typed.Core.Todo.pool (.opened 1)) => true
+        | _ => false
+      let secondOk := match filtered[1]? with
+        | some (Typed.Core.Todo.start c _) => c.id == 20
+        | _ => false
+      filtered.size == 2 && firstOk && secondOk) ]
 
 /-- This client's session replayed: the server's writes received as they came, and each request
 submitted where the recording has the client send it. What the connection sends, all of it,

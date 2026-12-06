@@ -69,12 +69,12 @@ def encrypt? {cipher : Cipher} (key : Key cipher) (nonce : Nonce) (ad msg : Byte
   | .aes256Gcm => aesEncryptNative key.bytes nonce.bytes ad msg
   | .chaCha20Poly1305 => some (chaChaEncrypt key.bytes nonce.bytes ad msg)
 
-/-- The ciphertext of `msg`, as long as it, then the tag over it and `ad`. -/
+/-- The ciphertext of `msg`, as long as it, then the tag over it and `ad`. Restricted to
+ChaCha20-Poly1305, which has a total proved Lean reference; AES-256-GCM must use `encrypt?` and
+fail closed on `none`. -/
 @[no_expose]
-def encrypt {cipher : Cipher} (key : Key cipher) (nonce : Nonce) (ad msg : ByteArray) : ByteArray :=
-  match cipher with
-  | .aes256Gcm => (aesEncryptNative key.bytes nonce.bytes ad msg).getD .empty
-  | .chaCha20Poly1305 => chaChaEncrypt key.bytes nonce.bytes ad msg
+def encrypt (key : Key .chaCha20Poly1305) (nonce : Nonce) (ad msg : ByteArray) : ByteArray :=
+  chaChaEncrypt key.bytes nonce.bytes ad msg
 
 /-- The message `sealed` holds, if its tag is the one of its ciphertext and `ad` under the key
 and the nonce. -/
