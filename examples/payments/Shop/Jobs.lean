@@ -3,10 +3,12 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Shop.Domain
-import Shop.Services.Stripe
-import Lanes.Db.WorkerModel
 
-/-! The shop's outbox worker, Stripe verdict classification, and store/world wiring. -/
+/-!
+The shop's outbox worker configuration, Stripe verdict classification, atomic `onChargeFinished`
+saga hook, and unified `ShopCmd` / `cmdHandler` shared by HTTP, `Worker.startDbMWith`, proofs,
+and DST. Pure production code: zero `Model`/`Outside`/`Check` imports.
+-/
 
 namespace Shop
 
@@ -64,45 +66,50 @@ account's endpoint is sent every payment's events, another shop's among them. -/
 def Config.hook? (config : Config) (e : Stripe.Event) : Option Webhook :=
   (config.charge? e).map (⟨e.intent, e.status, ·⟩)
 
-/-- The store's handler: the shop's transactions and the worker's. -/
-def store (config : Config) : Handler (Action ⊕ Req) (Reply ⊕ Ans Charge) :=
-  beside handler (charges.handler config.jobs)
+/-- Atomic `onFinish` saga hook: marks the charge job done and saves `stripe_charge_id` on the
+order row in the SAME `SERIALIZABLE` `TxnME` (`Queue.finishWithM`). -/
+def onChargeFinished (config : Config) (j : Job Charge) : Verdict → ShopTxn Unit
+  | .ok => do
+    match ← ShopDb.ordersRef.get j.work.order with
+    | some o =>
+      if o.stripeChargeId.isNone then
+        discard <| ShopDb.ordersRef.replace
+          { o with stripeChargeId := some (Stripe.jobKey config.name j.run) }
+    | none => pure ()
+  | .retry _ | .fatal _ => pure ()
 
-def storeQueries (config : Config) : Queries (store config) :=
-  besideQueries queries (charges.queries config.jobs)
+/-- Unified indexed command GADT shared by the HTTP router (`EffectRouter`), the background jobs
+worker (`Worker.startDbMWith`), and store proofs. -/
+inductive ShopCmd : Type → Type where
+  | place (key : String) (order amount : Int64) : ShopCmd Reply
+  | webhook (w : Webhook) : ShopCmd Reply
+  | worker (req : Jobs.Req) : ShopCmd (Jobs.Ans Charge)
 
-/-- What the shop runs on its store. -/
-def program (config : Config) : Program (Action ⊕ Req) (Reply ⊕ Ans Charge) :=
-  { schema, handler := store config, queries := storeQueries config }
+def ShopCmd.kind : ∀ {R : Type}, ShopCmd R → String
+  | _, .place .. => "place"
+  | _, .webhook _ => "webhook"
+  | _, .worker r => r.kind
 
-/-- The transactions that carry an event of the payment service: webhooks. -/
-def event : Action → Option Webhook
-  | .webhook w => some w
-  | _ => none
+/-- Single unified `CmdHandlerE` executing both HTTP mutations and the single safe `DbM` jobs
+handler with the atomic `onChargeFinished` saga hook. -/
+def cmdHandler (config : Config) : CmdHandlerE ShopDb ShopError ShopCmd where
+  run
+    | .place key order amount => placeOrder key order amount
+    | .webhook w => webhookTxn w
+    | .worker req =>
+      (charges.handlerWithM ShopDb.chargesRef config.jobs (onChargeFinished config)) req
 
-abbrev ShopIn := Worker.AppIn Action Reply Charge Stripe.Answer
-abbrev ShopOut := Worker.AppOut Action Charge
+/-- Flat sum-typed store request/answer for `DbM.Store.outside` / `DbM.dstWithOutside`. -/
+abbrev StoreReq := Action ⊕ Jobs.Req
+abbrev StoreAns := Reply ⊕ Jobs.Ans Charge
 
-def worker (config : Config) : Lanes.Model.Process (Worker.State × Nat) ShopIn ShopOut :=
-  Worker.withApp config.worker Action Reply
-
-/-- The payment service behind keys, each webhook delivered at most `maxDeliveries` times. -/
-def service (maxDeliveries : Nat) :
-    Rpc.Server (Effects.Model Jobs.Run IntentId Payments.Status Charge) (Idempotent.Keyed Jobs.Run Charge)
-      Answer Webhook :=
-  Effects.service Payments.lifecycle maxDeliveries
-
-/-- The worker's outsides: any clients, the store with the shop's transactions, each call at one
-of the contexts `ctxs` gives it, and the payment service, which sends the webhooks and reads
-what Stripe answered as `Stripe.Answer.modelled` says. -/
-def world {D : Type} (clients : Outside ShopIn ShopOut D) (dbcfg : Db.Config) (config : Config) (start : Db)
-    (maxDeliveries : Nat)
-    (ctxs : Db.Call (Action ⊕ Req) → List (Handler.Ctx (store config).ids) := fun _ => [{}]) :=
-  Worker.world clients dbcfg (store config) start ((service maxDeliveries).read Stripe.Answer.modelled)
-    event ctxs
-
-/-- The payments the service may have made for `order`, seen by the shop or not. -/
-def chargesFor {S : Type} (held : Rpc.State (Idempotent.State Jobs.Run Charge Answer S)) (order : Int64) : Nat :=
-  (held.server.slots.filter (·.request.order == order)).length
+/-- Unified `DbM` store transition function executing every shop action and every safe worker
+request (including the atomic `onChargeFinished` hook). -/
+def execStore (config : Config) : StoreReq → ShopTxn StoreAns
+  | .inl (.place key order amount) => .inl <$> placeOrder key order amount
+  | .inl (.webhook w) => .inl <$> webhookTxn w
+  | .inl (.status order) => .inl <$> DbM.liftQuery (statusQuery order)
+  | .inr req =>
+    .inr <$> (charges.handlerWithM ShopDb.chargesRef config.jobs (onChargeFinished config)) req
 
 end Shop

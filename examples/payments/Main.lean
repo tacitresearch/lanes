@@ -2,13 +2,12 @@ import Shop.Serve
 import Lanes.Services.Postgres
 
 /-!
-`shop [port]`. Orders and the outbox of their charges are kept in PostgreSQL, connected as
-libpq's variables say (`PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`, `PGDATABASE`), in the tables
-`migrations/` makes: at the start the migrations not yet run are run, and it refuses to start on
-other tables. Each charge is a PaymentIntent made at Stripe with the account's secret key
-(`STRIPE_SECRET_KEY`), and an order is paid when Stripe's webhook, signed with the endpoint's
-secret (`STRIPE_WEBHOOK_SECRET`), says so. `setup` reads the environment once, at the start,
-and the process refuses to start with a list of every variable that is not valid.
+`shop [port]`. Orders, idempotency keys, and the outbox of charges are kept in PostgreSQL,
+connected as libpq's variables say (`PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`, `PGDATABASE`),
+using schema-generated DDL (`Shop.postgresMigrations`): at startup the migration runs if needed,
+and it refuses to start on any table differing from `ShopDb.schema`. Each charge is a PaymentIntent
+made at Stripe with the account's secret key (`STRIPE_SECRET_KEY`), and an order is paid when
+Stripe's webhook, signed with the endpoint's secret (`STRIPE_WEBHOOK_SECRET`), says so.
 -/
 
 open Lanes Shop
@@ -21,7 +20,6 @@ structure Setup where
   currency : String
   method : String
   customer : Option String
-  migrations : String
 
 open Environment in
 def setup : Environment.Reader Setup := do
@@ -47,13 +45,10 @@ def setup : Environment.Reader Setup := do
     (doc := "The payment method every order is charged to: a test method, or one saved to \
       SHOP_CUSTOMER.")
   let customer ← opt "SHOP_CUSTOMER" (doc := "The customer the payment method is saved to.")
-  let migrations ← get "LANES_MIGRATIONS" "migrations"
-    (doc := "The directory of the .sql files each run once, in the order of their names, at the start.")
   let stripe : Stripe.Account := match at_ with
     | some c => { secret := key, host := c.host, port := c.port, scheme := c.scheme }
     | none => { secret := key }
-  return { host, stripe, webhookSecret, name := name.getD ⟨"shop", by decide⟩, currency, method, customer
-           migrations }
+  return { host, stripe, webhookSecret, name := name.getD ⟨"shop", by decide⟩, currency, method, customer }
 
 def main (args : List String) : IO UInt32 := do
   let port ← match args.head? with
@@ -71,16 +66,20 @@ def main (args : List String) : IO UInt32 := do
       server := { host := s.host, port := port.toUInt16 } }
   let database : Postgres.Database :=
     { pool := ← Postgres.Pool.new (← Postgres.Client.fromEnv)
-      migrations := ← Postgres.Typed.readMigrations s.migrations }
-  match ← (Serve.start database d).block with
-  | .error problems =>
+      migrations := postgresMigrations }
+  let problems ← (database.prepareSchema ShopDb.schema).block
+  unless problems.isEmpty do
     Lanes.block database.close
     IO.eprintln "shop: not started: the database is not ready, or not as declared:"
     for p in problems do IO.eprintln s!"  {p}"
     return 1
-  | .ok running =>
-    IO.println s!"shop listening on http://{s.host}:{running.port}"
-    (← IO.getStdout).flush
-    Lanes.block (running.stopOnSignal 10000)
-    Lanes.block database.close
-    return 0
+  let handler := cmdHandler d.config
+  let source ← Postgres.Typed.Source.new {}
+  let backend := database.effectBackendE handler (cmdKind := ShopCmd.kind)
+  let store := database.typedStoreE handler source
+  let running ← (Serve.start backend store d).block
+  IO.println s!"shop listening on http://{s.host}:{running.port}"
+  (← IO.getStdout).flush
+  Lanes.block (running.stopOnSignal 10000)
+  Lanes.block database.close
+  return 0

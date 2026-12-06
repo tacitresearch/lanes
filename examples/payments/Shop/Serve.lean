@@ -3,12 +3,9 @@ import Shop.Web
 /-!
 # Serving the shop
 
-The shop's typed router behind the gate (`Http.App.router`), each request's transaction run on the
-store `main` chose (`webProgram`), and the decoupled outbox worker beside it
-(`Db.Worker.startOnStore`), whose attempts are payments at Stripe (`Stripe.perform`): the payment
-`Config.create` makes of the charge, under the shop's name and the job's run, the same at every
-attempt, cut off at the attempt's deadline, and not sent once the order is
-`Config.key_ms` old. This file only performs.
+The shop's `EffectRouter` served directly on per-core event loops (`Http.App.serveEffect`), paired
+with F3's single safe `DbM` jobs worker (`Db.Worker.startDbMWith`) sharing the exact same
+`ShopCmd` handler (and atomic `onChargeFinished` saga hook). This file only performs.
 -/
 
 namespace Shop.Serve
@@ -49,21 +46,20 @@ def stripePerform {W : Type} (render : W → Stripe.Create) (made_ms : W → Nat
     else
       return some (.rejected 400 "idempotency_key_expired")
 
-/-- Start the shop's HTTP router and decoupled worker on `store`; or the problems that stop it. -/
-def start {S : Type} [WebStore S] (store : S) (d : Deployment) :
-    Async (Except (List String) Running) := do
-  let started ← match ← Http.start store webProgram with
-    | .ok started => pure started
-    | .error problems => return .error problems
-  let worker ← match ← Db.Worker.startOnStore store d.config.worker charges
-      (stripePerform d.config.create (·.placed_ms.toNatClampNeg) d.stripe d.config.name d.config.key_ms
-        d.http) d.poll_ms with
-    | .ok worker => pure worker
-    | .error problems => return .error problems
+/-- Start the shop's on-loop `EffectRouter` and `DbM` outbox worker (`Worker.startDbMWith`) sharing
+the same `ShopCmd` handler and atomic `onChargeFinished` saga hook. -/
+def start (backend : Http.Cores.EffectBackend ShopQuery ShopCmd ShopError)
+    (store : Db.TypedStoreE ShopDb ShopError ShopCmd) (d : Deployment) :
+    Async Running := do
+  let worker ← Db.Worker.startDbMWith d.config.worker charges ShopDb.chargesRef store
+    ShopCmd.worker
+    (stripePerform d.config.create (·.placed_ms.toNatClampNeg) d.stripe d.config.name
+      d.config.key_ms d.http)
+    d.poll_ms
   try
-    let server ← serve (.router started (Web.router d.config d.web)) d.server
-    return .ok { port := server.port, stop := do worker.stop; server.stop
-                 stopOnSignal := fun drain_ms => do server.stopOnSignal drain_ms; worker.stop }
+    let server ← Http.serve (Http.App.serveEffect (Web.router d.config d.web) backend) d.server
+    return { port := server.port, stop := do worker.stop; server.stop
+             stopOnSignal := fun drain_ms => do server.stopOnSignal drain_ms; worker.stop }
   catch e =>
     worker.stop
     throw e

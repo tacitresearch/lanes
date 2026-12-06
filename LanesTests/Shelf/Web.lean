@@ -7,15 +7,13 @@ import LanesTests.Shelf.Files
 import Lanes.Services.S3
 
 /-!
-The edge of the shelf: the sign-in, the session cookie, the pages, the forms for the store and
-the server. `arrive` is the only IO of its own: the sign-in, the time, and asking the store for
-an upload. The calls of the relay to the database are run by whatever `start` is given:
-PostgreSQL in `main`, the test kit's store in memory in the test.
+The edge of the shelf: typed `EffectRouter` with `ShelfExt` for S3 `HEAD` and OAuth sign-in,
+served on per-core event loops via `Http.App.serveEffect`.
 -/
 
 namespace Shelf
 
-open Lanes Lanes.Http Std.Async
+open Lanes Lanes.Db Lanes.Db.DbM Lanes.Http Std.Async
 open scoped Lanes.Html
 
 structure Settings where
@@ -42,12 +40,13 @@ def Settings.objectKey (_ : Settings) (file : Int64) : String := s!"files/{file.
 
 namespace Routes
 
-def home : Route Unit := .get .root
-def script : Route Unit := .get (.seg "upload.js")
-def begin : Route Unit := .post (.seg "files")
-def uploaded : Route (Nat × Unit) := .post ("files" /> .append .nat (.seg "uploaded"))
-def delete : Route (Nat × Unit) := .post ("files" /> .append .nat (.seg "delete"))
-def callback : Route (Slug × Unit) := .get ("sign-in" /> .append .slug (.seg "callback"))
+def home : TypedRoute Unit Unit := .get .root
+def script : TypedRoute Unit Unit := .get (.seg "upload.js")
+def begin : TypedRoute Unit Unit := .post (.seg "files")
+def uploaded : TypedRoute (Nat × Unit) Unit := .post ("files" /> .append .nat (.seg "uploaded"))
+def delete : TypedRoute (Nat × Unit) Unit := .post ("files" /> .append .nat (.seg "delete"))
+def signInBegin : TypedRoute Slug Unit := .get ("sign-in" /> .slug)
+def signInCallback : TypedRoute (Slug × Unit) Unit := .get ("sign-in" /> .append .slug (.seg "callback"))
 
 end Routes
 
@@ -62,25 +61,11 @@ def Settings.cookieName (s : Settings) : String := hostCookie "shelf-session" s.
 def cookie (s : Settings) (value : String) : Cookie :=
   { name := s.cookieName, value, secure := s.secure, sameSite := .lax }
 
-/-- The headers the server writes. One a client sends is dropped. -/
-def memberHeader : String := "shelf-member"
-def arrivedHeader : String := "shelf-arrived"
+/-- Legacy header name tested by `EndToEnd.lean` to confirm client-sent headers are ignored. -/
 def storedHeader : String := "shelf-stored"
 
-/-- When the request arrived, in seconds, as `arrive` stamped it. -/
-def arrived (r : Http.Request) : Nat := ((r.header? arrivedHeader).bind String.toNat?).getD 0
-
-/-- What the server makes of a request before the system sees it: the member its cookie names,
-if the cookie is signed with a key of the site's and has not expired when the request arrived,
-and no cookie, so none enters the system. -/
-def prepare (s : Settings) (r : Http.Request) : Http.Request :=
-  let kept := r.headers.filter fun (name, _) => name != "cookie" && name != memberHeader
-  let member := (r.cookie? s.cookieName).bind (Auth.verify s.keys { name := "session" } (arrived r))
-  { r with headers := kept ++ (member.map (memberHeader, ·)).toList }
-
-def member? (r : Http.Request) : Option Member := r.header? memberHeader
-
-def stored? (r : Http.Request) : Option Nat := (r.header? storedHeader).bind String.toNat?
+def member? (s : Settings) (r : Http.Request) : Option Member :=
+  (r.cookie? s.cookieName).bind (Auth.verify s.keys { name := "session" } (r.arrived_ms / 1000))
 
 /-! ## The store -/
 
@@ -164,71 +149,84 @@ def UploadPage (s : Settings) (who : Member) (file : Int64) (at_s : Nat) : Html 
 
 def Message (title text : String) : Html := Layout [<h2>{title}</h2>, <p>{text}</p>]
 
-/-! ## The bridge -/
+/-! ## `EffectRouter` & external effects -/
+
+inductive ShelfExt : Type → Type where
+  | headObject (file : Nat) : ShelfExt (Option Nat)
+  | oauthBegin (provider : String) : ShelfExt Http.Response
+  | oauthCallback (provider : String) (req : Http.Request) :
+      ShelfExt (Except OAuth.Refusal OAuth.Identity × (Http.Response → Http.Response))
 
 def page (html : Html) (status : Nat := 200) : Http.Response :=
   (Http.Response.html html.document status).noStore.noFraming
 
-def home : Http.Response := .redirect (Routes.home.link ())
-
-def notFound : Http.Response := page (Message "Not found" "There is no such page.") 404
-
-/-- A form that changes something: from a member, with the member's form token, from this
-origin. -/
-def signed (s : Settings) (r : Http.Request) (f : Member → Request) : Except Http.Response Request :=
-  match member? r with
-  | none => .error home
-  | some who =>
-    if r.sameOrigin s.origin && (r.field? "csrf").any (Auth.checkForm s.keys who) then .ok (f who)
-    else .error (.text "forbidden\n" 403)
-
-def request (s : Settings) (r : Http.Request) : Except Http.Response Request :=
-  (dispatch [
-    Routes.home.handle fun () r => match member? r with
-      | some who => .ok (.list who (arrived r))
-      | none => .error (page (SignedOut s)),
-    Routes.script.handle fun () _ => .error (Http.Response.ofText "text/javascript" script),
-    Routes.begin.handle fun () r => signed s r fun who => .begin who (arrived r),
-    Routes.uploaded.handle fun (file, ()) r =>
-      signed s r fun who => .seen who (Int64.ofNat file) (stored? r),
-    Routes.delete.handle fun (file, ()) r => signed s r fun who => .delete who (Int64.ofNat file)
-  ] r).getD (.error notFound)
+def homeResp : Http.Response := .redirect (Routes.home.link ())
 
 def encode (s : Settings) : Answer → Http.Response
   | .shelf who files at_s => page (ShelfPage s who files at_s)
   | .form who file at_s => page (UploadPage s who file at_s)
-  | .listed _ | .deleted _ => home
+  | .listed _ | .deleted _ => homeResp
   | .notSeen _ => page (Message "Not uploaded" "The store does not hold this file yet.") 409
   | .refused _ => page (Message "Not yours" "Only its uploader can delete a file.") 403
   | .full => page (Message "Full" "The shelf holds as many files as it may.") 503
 
-def router (s : Settings) : Router Unit Request Answer :=
-  { endpoints := [
-      { policy := { csrf := false, securityHeaders := false }
-        match? := fun _ => some fun ctx _ =>
-          match request s (prepare s ctx.request) with
-          | .error resp => .respond resp
-          | .ok q => .txn q fun
-            | .committed a => encode s a
-            | .failed _ => page (Message "Not now" "Nothing was changed. Try again.") 503
-            | .unknown =>
-              page (Message "Not known" "The shelf may or may not have changed. Look at it before trying again.") 504 }] }
+def onOutcome (s : Settings) : Db.Outcome String Answer → Http.Response
+  | .ok a => encode s a
+  | .aborted _ | .failed _ => page (Message "Not now" "Nothing was changed. Try again.") 503
+  | .unknown _ =>
+    page (Message "Not known" "The shelf may or may not have changed. Look at it before trying again.") 504
 
-/-! ## Where a request arrives -/
+def checkSigned (s : Settings) (r : Http.Request) : Except Http.Response Member :=
+  match member? s r with
+  | none => .error homeResp
+  | some who =>
+    if r.sameOrigin s.origin && (r.field? "csrf").any (Auth.checkForm s.keys who) then .ok who
+    else .error (.text "forbidden\n" 403)
 
-/-- The request with the time it arrived, and no header of the server's that a client sent. -/
-def stamp (now_s : Nat) (r : Http.Request) : Http.Request :=
-  { r with headers := r.headers.filter (fun (n, _) => n != arrivedHeader && n != storedHeader)
-      ++ [(arrivedHeader, toString now_s)] }
+def router (s : Settings) (config : Config := {}) :
+    Http.Effect.EffectRouter ShelfQuery ShelfTxn ShelfExt String :=
+  let openPolicy : Http.RoutePolicy := { csrf := false, securityHeaders := false }
+  let sub : Http.Effect.SubRouter ShelfQuery ShelfTxn Unit ShelfExt String := {
+    endpoints := [
+      .eff "home" Routes.home openPolicy fun () () ctx => do
+        match member? s ctx.request with
+        | some who =>
+          let res ← Http.Effect.RouteEff.runQuery (list config who ctx.arrived_s)
+          return onOutcome s res
+        | none => return page (SignedOut s),
+      .eff "script" Routes.script openPolicy fun () () _ =>
+        pure (Http.Response.ofText "text/javascript" script),
+      .eff "begin" Routes.begin openPolicy fun () () ctx => do
+        match checkSigned s ctx.request with
+        | .error resp => return resp
+        | .ok who =>
+          return onOutcome s (← Http.Effect.RouteEff.runTxn (exec config (.begin who ctx.arrived_s))),
+      .eff "uploaded" Routes.uploaded openPolicy fun (file, ()) () ctx => do
+        match checkSigned s ctx.request with
+        | .error resp => return resp
+        | .ok who =>
+          let size ← Http.Effect.RouteEff.runExt (ShelfExt.headObject file)
+          return onOutcome s (← Http.Effect.RouteEff.runTxn (exec config (.seen who (Int64.ofNat file) size))),
+      .eff "delete" Routes.delete openPolicy fun (file, ()) () ctx => do
+        match checkSigned s ctx.request with
+        | .error resp => return resp
+        | .ok who =>
+          return onOutcome s (← Http.Effect.RouteEff.runTxn (exec config (.delete who (Int64.ofNat file)))),
+      .eff "oauthBegin" Routes.signInBegin openPolicy fun slug () _ =>
+        Http.Effect.RouteEff.runExt (ShelfExt.oauthBegin slug.text),
+      .eff "oauthCallback" Routes.signInCallback openPolicy fun (slug, ()) () ctx => do
+        let (res, clear) ← Http.Effect.RouteEff.runExt (ShelfExt.oauthCallback slug.text ctx.request)
+        match res with
+        | .error why => return clear (OAuth.refusedResponse why)
+        | .ok who =>
+          let tok := Auth.sign s.keys { name := "session" } (ctx.arrived_s + s.session_s) (memberOf who)
+          return clear (homeResp.setCookie (cookie s tok))
+    ]
+  }
+  Http.Effect.EffectRouter.empty.mount sub
 
-/-- The request with the size the store gave for its file, if the store has it. -/
-def withStored (size : Option Nat) (r : Http.Request) : Http.Request :=
-  match size with
-  | some n => { r with headers := r.headers ++ [(storedHeader, toString n)] }
-  | none => r
+/-! ## External effect runner -/
 
-/-- What the store says of `file`: its size, or `none` when it has no such object or does not
-answer in time. -/
 def head (s : Settings) (file : Nat) : IO (Option Nat) := do
   let some key := S3.Key.of? (s.objectKey (Int64.ofNat file)) | return none
   let answer ← try (S3.exchange s.bucket s.creds (.head key) { timeout_ms := 5000 }).block
@@ -237,15 +235,21 @@ def head (s : Settings) (file : Nat) : IO (Option Nat) := do
   | some (.found info) => return some info.size
   | _ => return none
 
-def nowSeconds : IO Nat :=
-  return (← Clock.wallMs) / 1000
-
-def arrive (s : Settings) (r : Http.Request) :
-    IO (Except Http.Response Http.Request) := do
-  let r := stamp (← nowSeconds) r
-  match Routes.uploaded.match? r with
-  | some (file, ()) => return .ok (withStored (← head s file) r)
-  | none => return .ok r
+def runExt (s : Settings) (signIn : OAuth.SignIn) : ∀ {β : Type}, ShelfExt β → IO β
+  | _, .headObject file => head s file
+  | _, .oauthBegin name => do
+    match signIn.config.providers.find? (·.1.name == name) with
+    | some (p, c) =>
+      let (url, ticket) := OAuth.begin signIn.config.settings signIn.key p c (← Clock.wallMs) (← randomBytes 32)
+      return OAuth.beginResponse signIn.config.cookie signIn.config.secure signIn.config.settings url ticket
+    | none => return Http.Response.text "not found\n" 404
+  | _, .oauthCallback name req => do
+    let clear := OAuth.clearCookieResponse signIn.config.cookie signIn.config.secure
+    match signIn.config.providers.find? (·.1.name == name) with
+    | some (p, c) =>
+      let res ← signIn.finish p c req
+      return (res, clear)
+    | none => return (.error .unknownProvider, clear)
 
 structure Deployment where
   settings : Settings
@@ -253,18 +257,11 @@ structure Deployment where
   server : Http.ServerConfig
   signIn : OAuth.SignIn.Config
 
-/-- Serve the shelf on the store `main` chose; or the problems that stop it. -/
-def start {S : Type} [Http.WebStore S] (store : S) (d : Deployment) :
+/-- Serve the shelf on any `EffectBackend` (Memory, SQLite, or PostgreSQL). -/
+def start (backend : Http.Cores.EffectBackend ShelfQuery ShelfTxn String) (d : Deployment) :
     Async (Except (List String) Http.Running) := do
   let signIn ← OAuth.SignIn.start d.signIn
-  let oauthEdges := signIn.routes (U := Unit) (Q := Request) (A := Answer) fun who ctx =>
-    .error (home.setCookie
-      (cookie d.settings (Auth.sign d.settings.keys { name := "session" }
-        (ctx.arrived_s + d.settings.session_s) (memberOf who))))
-  match ← Http.start store (program d.config) with
-  | .error problems => return .error problems
-  | .ok started =>
-    return .ok (← Http.serve (.router started (router d.settings) oauthEdges)
-      { d.server with arrive := some (arrive d.settings) })
+  let opts : Http.EffectOptions ShelfExt := { runExt := runExt d.settings signIn }
+  return .ok (← Http.serve (Http.App.serveEffect (router d.settings d.config) backend opts) d.server)
 
 end Shelf

@@ -39,24 +39,13 @@ What a page on another instance must see goes through the database, never from i
   Each write to a table a live query may read announces its changes, which every instance hears
   and tells the pages whose last read they touch. The page fetches the route again, through the
   same handler and session check. Nothing is pushed but "may have changed".
-- **Order.** Rows that readers must see in one order, such as a room's lines, go in a sequenced
-  table (`Db.Sequenced`). A writer stages its row under its call's order, sharing no row with
-  another writer, and `Sequencer.start` (`Lanes/Web/IO/Sequencer.lean`) numbers committed rows
-  one after another, woken by a hint and every `wake_ms`:
-  - On PostgreSQL, the staged table carries a rule, and each instance listens on a session of
-    its own (`Postgres.Listen`), as `examples/chat/migrations/0001_lines.sql` and
-    `examples/chat/Main.lean` do:
-
-    ```sql
-    CREATE RULE lines_staged_notify AS ON INSERT TO lines_staged DO ALSO NOTIFY lines_staged;
-    ```
-
-  - On the store in memory, `Database.written` hints it after each call that commits and is not
-    a query.
-  - At least one instance runs a sequencer, or nothing is numbered.
-- **Example.** `examples/chat` does both: a line said is staged, numbered by the sequencer, and
-  the commit that numbers it tells every page showing the room. `examples/rookery`'s timeline is
-  a live route over posts and follows.
+- **Order.** Rows that readers must see in one order, such as a room's lines, are numbered directly
+  inside the writer's `SERIALIZABLE` `DbM` transaction (as `examples/chat/Chat/Domain.lean` does by
+  reading the current maximum id and inserting the next in one transaction), giving immediate
+  read-your-writes and keyset pagination without staging tables or background sequencers.
+- **Example.** `examples/chat` writes each line in one `SERIALIZABLE` transaction and pushes updates
+  to every page showing the room over `data-lanes-live`. `examples/rookery`'s timeline is a live
+  route over posts and follows.
 - **Cost.** Each write to a live table inserts one row into `lanes_announced` before `COMMIT`
   (polled by each instance every `Reader.Config.poll_ms`, with no `NOTIFY` lock serialization);
   a write to a sequenced table's staged table sends one `NOTIFY` by its rule.

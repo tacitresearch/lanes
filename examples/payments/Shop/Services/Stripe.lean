@@ -3,19 +3,16 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
-import Lanes.Outside.Effects.Basic
 
 /-!
-Example-local Stripe PaymentIntents client, webhook verifier, and abstract payment lifecycle
-model for the `payments` example. Demonstrates building a verified, idempotent vendor integration
-directly on top of `Lanes.Http.Client`, `Lanes.Db.Jobs`, `Lanes.Hmac`, and `Lanes.Outside.Effects`.
+Example-local Stripe PaymentIntents client and webhook verifier for the `payments` example.
+Pure production code (`import Lanes` only — zero `Model`/`Outside`/`Proof` imports). The abstract
+payment lifecycle model lives in `Proofs/Stripe.lean`.
 -/
 
 open Lanes
 
 namespace Shop.Payments
-
-open Effects
 
 /-- Stripe's `status` of a PaymentIntent, without `requires_capture` (capture is not modelled:
 a payment is captured when it succeeds). -/
@@ -42,14 +39,6 @@ def next : Status → Status → Bool
   | .processing, .requiresPaymentMethod | .processing, .succeeded => true
   | _, _ => false
 
-/-- No status is final but `succeeded` and `canceled`. A payment that fails goes back to
-`requiresPaymentMethod`, and the event says so (`payment_intent.payment_failed`). -/
-def phase : Status → Phase
-  | .requiresPaymentMethod | .requiresConfirmation => .created
-  | .requiresAction | .processing => .pending
-  | .succeeded => .succeeded
-  | .canceled => .canceled
-
 /-- The webhook sent when a payment enters a status, if any. -/
 def event : Status → Option String
   | .requiresPaymentMethod => some "payment_intent.payment_failed"
@@ -72,24 +61,12 @@ def ofWire? (s : String) : Option Status := (Enum.all (α := Status)).find? (wir
 
 end Status
 
-/-- A payment just made may be in any status but `canceled`: declined (`requiresPaymentMethod`),
-not yet confirmed, waiting for the customer, processing or already succeeded. -/
-def lifecycle : Lifecycle Status where
-  first st := st != .canceled
-  next := Status.next
-  phase := Status.phase
-  reported st := (Status.event st).isSome
-
-abbrev Answer (R : Type) : Type := Effects.Answer R Status
-
-abbrev Webhook (R P : Type) : Type := Report R Status P
-
-variable {In Out K R P : Type} [DecidableEq K] [DecidableEq R] [DecidableEq P]
-
-/-- What a payment service may do, its webhooks each delivered at most `maxDeliveries` times. -/
-def outside (port : Rpc.Port In Out (Idempotent.Keyed K P) (Answer R) (Webhook R P))
-    (maxDeliveries : Nat) : Outside In Out (Rpc.State (Model K R Status P)) :=
-  Effects.outside port lifecycle maxDeliveries
+/-- A verified payment status report (webhook) carrying the payment id, status, and parameters. -/
+structure Webhook (R P : Type) where
+  id : R
+  state : Status
+  params : P
+  deriving DecidableEq, Repr, Hashable
 
 end Shop.Payments
 
@@ -225,12 +202,6 @@ def interpret (r : Response) : Answer :=
     match error? r with
     | some (error, type) => failure r.status error type
     | none => .uncertain r.status ""
-
-def Answer.modelled : Answer → Rpc.Reply (Payments.Answer String)
-  | .made id status => .answer (.made id status)
-  | .refused .. => .answer .refused
-  | .rejected .. => .unknown
-  | .uncertain .. => .unknown
 
 /-! ## Webhooks -/
 

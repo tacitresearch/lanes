@@ -476,16 +476,17 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 ## Payments
 
 - The service makes at most one payment for each order, in every run, under every fault the payment model allows, with retries, lost commits and process restarts. proved: `Shop.charged_at_most_once`. trusts: "Models of external services"
-- Every order has the charge of its id in every database the store may hold, from one where every order has: an order is placed with its charge, or not at all. proved: `Shop.charged_preserves`
+- Every order has the charge of its id in every database the store may hold, across all store and outside runs: an order is placed with its charge, or not at all. proved: `Shop.charged_preserves`, `Shop.charged_store_always`, `Shop.charged_outside_always`
+- Replaying `placeOrder` under the same `Idempotency-Key` and payload is idempotent, reusing a key with a different payload aborts with `ShopError.keyPayloadMismatch`, and an abort in `onChargeFinished` rolls back the enclosing job finish atomically. proved: `Shop.placeOrder_idempotent`, `Shop.placeOrder_payload_mismatch`, `Shop.onChargeFinished_atomic`
 - At-least-once charge delivery under weak fairness is model-checked on `Jobs.Worker` (`LanesTests/JobContract.lean`) and on the shop's combined model (`examples/payments/Tests/Main.lean`); not proved.
-- limit: A charge's id is its order's, and it is due when its order is placed. A database made when charges took ids from a sequence has orders whose charges have other ids; there, an order whose id an older charge holds is answered `503` every time and never placed.
-- Its migrations keep every charge under its order's key: the first makes the outbox with no charge, the second adds `runs`. The second is searched first, and each one's SQL is compared with its function on PostgreSQL. proved: `Shop.first_keeps`, `Shop.runs_keeps`. tested: `examples/payments/Tests/Main.lean`
+- limit: A charge's id is its order's, and it is due when its order is placed. A database made when charges took ids from a sequence has orders whose charges have other ids; there, an order whose id an older charge holds is answered `409` every time and never placed.
+- Its schema-generated migration makes `ShopDb.schema` with every table empty (satisfying `AllKeyed ∧ Charged`), and its SQL makes on PostgreSQL what the migration's function gives. proved: `Shop.first_keeps`. tested: `examples/payments/Tests/Main.lean`
 - A charge is failed at once when Stripe rejected it with a status other than `429`, and only then, and its job's note is the status and Stripe's error code; a `429`, a repeat refused and an uncertain answer are tried again. proved: `Shop.classify_rejected`, `Shop.classify_fatal`. tested: `examples/payments/Tests/Main.lean`
 - A charge failed by a rejection may have its order paid, and the shop's model reaches both. checked: `examples/payments/Tests/Main.lean`
-- On one order, no order is charged twice, an order paid has a payment that succeeded, and an order paid in every database the store may hold stays paid: with a restart only; with a crash, a restart and messages lost and reordered; with a message handed over twice and messages reordered; and with a restart and calls to the store failed and not answered. Each check is exact, fails unless its faults fired, and reaches a witness of each fault: a webhook that overtakes the answer that made its payment, a call to the store answered failed, one not answered, and a declined webhook that comes to an order paid. checked: `examples/payments/Tests/Main.lean`
-- limit: The shop's checks take one fault family each, with one tick of the clock, so no charge is tried again in them; `Shop.charged_at_most_once` covers retries. One message at most is handed over twice, on a link that loses nothing, since the checker has no bound on duplicates.
+- On one order, no order is charged twice, every order has its charge job, an order paid has a payment that succeeded, and an order paid in every database the store may hold stays paid: with a restart only; with a crash, a restart and messages lost and reordered; with reordered delivery; and with a restart and calls to the store failed and not answered. Each check is exact, fails unless its faults fired, and reaches a witness of each fault: a webhook that overtakes the answer that made its payment, a call to the store answered failed, one not answered, and a declined webhook that comes to an order paid. Generic `DbM.dstWithOutside` chaos→heal DST checks two orders under crashes, restarts, reordering, store losses, and all Stripe answers. checked: `examples/payments/Tests/Main.lean`
+- limit: The shop's exact checks take one fault family each, with one tick of the clock, so no charge is tried again in them; `Shop.charged_at_most_once` covers retries.
 - A webhook about the payment the shop made for a charge names that charge; one about another shop's payment, or without the shop's name, says nothing; and a webhook changes only an order of its payment's amount. proved: `Shop.hook?_create`, `Shop.hook?_other`, `Shop.hook?_named`, `Shop.settle_amount`
-- Served on PostgreSQL with a fake Stripe, an order is charged once, under one key, when the first attempt is refused and when its answer is lost, is paid by the webhook alone, and is not charged once its key's time is past. tested: `examples/payments/Tests/Main.lean`
+- Served on PostgreSQL with a fake Stripe, an order is charged once, under one key, `onChargeFinished` records `stripe_charge_id` on `orders` before any webhook arrives, retries on `429` and lost answer reuse the same key, an order is paid by the webhook alone, and an expired charge is not sent. tested: `examples/payments/Tests/Main.lean`
 - limit: `Shop.charged_at_most_once` is of the model, whose keys do not expire. At Stripe it holds while wall clocks are right to within the 12 hours between `Config.key_ms` and Stripe's 24.
 
 ## To-do list
@@ -498,11 +499,10 @@ The to-do list is a fixture of the root tests (`LanesTests/Fixtures/Todo.lean`).
 
 ## Chat
 
-- A line said leaves the numbered lines, which the page's live route reads, as they were: it is shown only once the sequencer numbers it. proved: `Chat.say_unseen`
-- A line is at most `line_max` bytes, on one line: a request with another is refused. tested: `examples/chat/Tests/Main.lean`
-- A line said is shown only once numbered, then in the order said; over HTTP a line said is numbered by the sequencer and told on the page's live route, which then shows it, on the store in memory and from one instance of one PostgreSQL to the other. tested: `examples/chat/Tests/Main.lean`
-- limit: The page shows the last `shown_max` lines, and the store keeps the last `retain_max`.
-- limit: A line is numbered only while some instance runs its sequencer, woken by the staged table's rule or every `wake_ms`.
+- Every stored line is at most `line_max` UTF-8 bytes with no newline or NUL byte, in every database the SQL-executing store may hold, and saying a line inserts it immediately (read-your-writes) in one `SERIALIZABLE` transaction with no staging table or sequencer. proved: `Chat.preserves`, `Chat.say_visible`, `Chat.valid_always`, `Chat.first_keeps`. trusts: PostgreSQL at `SERIALIZABLE` behaves like the store's model
+- A line is at most `line_max` bytes, on one line, with no NUL byte: a request with another is refused. tested: `examples/chat/Tests/Main.lean`
+- Over HTTP on-loop (`App.serveEffect`), a line said is immediately readable on `GET /lines` (and keyset-paginated via `GET /lines?after=<cursor>`) and pushed over `data-lanes-live` / `live.js` on the store in memory and from one instance of one PostgreSQL to another. tested: `examples/chat/Tests/Main.lean`, `scripts/live_browser_test.py`
+- limit: The page shows the last `shown_max` lines, and the store trims to `retain_max` lines when saying a line.
 
 ## rookery
 

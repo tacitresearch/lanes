@@ -15,7 +15,7 @@ defines `main`, so it is built, not imported.
 namespace LanesTests.Shelf
 
 def tests : IO (List (String × Bool)) := do
-  let fixed := report Shelf.handler
+  let fixed := report Shelf.exec
   let bug := report buggy
   return [("shelf: the shelf passes its check", fixed.ok),
       ("shelf: its seeded bug fails it", !bug.passed)]

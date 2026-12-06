@@ -8,37 +8,17 @@ import Shop.Services.Stripe
 /-!
 # A shop that charges each order once
 
-The shop keeps its orders in PostgreSQL through the typed store (`Lanes/Db/`), and charges each
-through a payment service (`Shop/Services/Stripe.lean`) from an outbox (`Lanes/Db/Jobs.lean`):
-
-- **Placing an order** is one transaction under the customer's idempotency key
-  (`Keys.once`): it adds the order and, in the same transaction, a charge to the outbox: the
-  job of the order's id, under the key `charge-<order>`, due at once. If the charge cannot be
-  added, the transaction aborts. A request that arrives twice, or whose `COMMIT` was lost and that
-  runs again, places the order once; an order placed twice under two keys is refused the second
-  time.
-- **The worker** (`Lanes/Db/Worker.lean`) makes each charge with the job's run as the payment's
-  idempotency key, again after a backoff while the service refuses for now or does not answer,
-  and again under the same key after a restart. A charge Stripe rejects (a `401`, a `400`) is
-  failed at once, and its job's note is the status and Stripe's error code (`classify`). A
-  charge failed so is not an order unpaid: an earlier attempt may have made the payment, and
-  only a webhook says what became of it. Its
-  attempt is named by the job and its lease, not by a counter that a restart sets back. The payment is a PaymentIntent at Stripe
-  (`Config.create`), with the shop's name, the order and when it was placed in its metadata.
-  A charge is sent only within `Config.key_ms` of its order's placing (`Stripe.sendable`):
-  Stripe forgets a key after 24 hours, and a charge that old is left failed, for a person to
-  resolve, since a repeat would be a second payment.
-- **An order is paid** only by a webhook's transaction that says its payment succeeded; a
-  webhook that says it was declined declines an order not yet paid. The answer to a charge says
-  only that the payment exists. A webhook counts only when its payment carries this shop's name
-  (`Config.hook?`), and only for an order of the payment's amount (`settle`): Stripe sends an
-  endpoint the events of every payment of the account.
-- **An order's status** is read by a query (`status`, named in `queries`).
-
-`Shop/Web.lean` is the shop over HTTP and `Shop/Serve.lean` runs it on PostgreSQL and Stripe.
-
-`Proofs/Domain.lean` proves that the service makes at most one payment for each order, in every
-run, with restarts (`Shop.charged_at_most_once`).
+Typed schema (`lanes_data schema ShopDb`), `TableMap`, and pure `QueryME` / `TxnME` operations:
+- **Placing an order** (`placeOrder`) uses `Once.Keys.onceM` with `requestHash` payload-mismatch
+  detection: adds the order and enqueues its charge job (`Jobs.Payload.ofJson`) in one
+  `SERIALIZABLE` `TxnME`. Reusing an `Idempotency-Key` with a different `(order, amount)` aborts
+  with `ShopError.keyPayloadMismatch`.
+- **The outbox worker** (`Shop/Jobs.lean`) runs `Jobs.Queue.handlerWithM` with an atomic
+  `onChargeFinished` saga hook that marks the charge job done and saves `stripe_charge_id` on
+  `orders` in one `SERIALIZABLE` transaction.
+- **Webhooks** (`webhookTxn`) settle orders matching the shop's name and amount; `paid` is terminal.
+- **DDL** is generated directly from `ShopDb.schema` via `Migration.ofOps` (no hand-written SQL
+  or unused `lanes_ids` sequence).
 -/
 
 namespace Shop
@@ -52,12 +32,9 @@ lanes_data structure Charge where
   amount : Int64
   /-- When the order was placed, in milliseconds since the epoch. -/
   placed_ms : Int64
-  deriving DecidableEq, Repr, Hashable, Sample
+  deriving DecidableEq, Repr, Hashable, ToJson, FromJson
 
-def chargePayload : Payload Charge :=
-  (Payload.pair Payload.int64 (Payload.pair Payload.int64 Payload.int64 Payload.int64_colon)
-    Payload.int64_colon).iso (fun c => (c.order, c.amount, c.placed_ms)) (fun p => ⟨p.1, p.2.1, p.2.2⟩)
-    (fun _ => rfl)
+def chargePayload : Payload Charge := Payload.ofJson
 
 /-- The outbox of charges. -/
 def charges : Queue Charge := { name := "charges", payload := chargePayload }
@@ -75,38 +52,48 @@ lanes_data structure Order where
   id : Int64
   amount : Int64
   status : Status
+  stripeChargeId : Option String := none
   deriving DecidableEq, Repr, Hashable
   table orders key id
 
-def boolPayload : Payload Bool where
-  encode b := if b then "1" else "0"
-  decode s := if s = "1" then some true else if s = "0" then some false else none
-  decode_encode b := by cases b <;> rfl
+/-- The customers' idempotency keys (`Once.Keys` `*M` with `requestHash` mismatch detection). -/
+def placed : Keys Bool := { name := "placed", payload := Payload.bool }
 
-/-- The customers' idempotency keys, with whether the order was placed. -/
-def placed : Keys Bool := { name := "placed", payload := boolPayload }
+lanes_data schema ShopDb where
+  orders : Int64 => Order := orders
+  charges : Int64 => Jobs.JobRow := Jobs.JobRow.tableCodec "charges"
+  placed : String => Keys.KeyEntry := Keys.KeyEntry.tableCodec "placed"
 
-def schema : Schema := [orders.table, charges.table, placed.table]
+instance : Hashable ShopDb where
+  hash db := mixHash (hash db.orders) (mixHash (hash db.charges) (hash db.placed))
 
-/-- The tables as `migrations/0001_shop.sql` makes them, before `runs`. -/
+/-- Initial migration generated directly from `ShopDb.schema` via `Migration.ofOps` (zero unused
+`lanes_ids` sequence). -/
 def first : Db.Migration :=
-  { name := "0001_shop.sql", tables := [orders.table, charges.tableBeforeRuns, placed.table] }
+  Db.Migration.ofOps "0001_shop.sql" (ShopDb.schema.map .createTable)
 
-def runs : Db.Migration := charges.addRuns "0002_runs.sql"
+def migrations : List Db.Migration := [first]
 
-/-- The migrations of `migrations/`, as Lean sees them (`Shop.first_keeps`, `Shop.runs_keeps`). -/
-def migrations : List Db.Migration := [first, runs]
-
-abbrev Answer := Payments.Answer IntentId
+def postgresMigrations : List (String × String) :=
+  Db.Migration.postgresFiles migrations
 
 abbrev Webhook := Payments.Webhook IntentId Charge
 
-lanes_data inductive Action where
+inductive ShopError where
+  | chargeTaken (order : Int64)
+  | keyPayloadMismatch (key : String)
+  | jobError (msg : String)
+  deriving DecidableEq, Repr, Hashable
+
+abbrev ShopQuery := QueryME ShopDb ShopError
+abbrev ShopTxn := TxnME ShopDb ShopError
+
+inductive Action where
   /-- Place an order, under the customer's idempotency key. -/
   | place (key : String) (order amount : Int64)
   | webhook (w : Webhook)
   | status (order : Int64)
-  deriving DecidableEq, Repr, Hashable, Sample
+  deriving DecidableEq, Repr, Hashable
 
 inductive Reply where
   | placed
@@ -116,68 +103,74 @@ inductive Reply where
   | noted
   deriving DecidableEq, Repr, Hashable
 
+/-- Deterministic payload fingerprint for `Idempotency-Key` mismatch detection. -/
+def placeHash (order amount : Int64) : String :=
+  s!"{order.toInt}:{amount.toInt}"
+
 /-- Add the order and its charge, the job of the order's id due when it is placed, unless the
 order is there. A charge that cannot be added aborts the transaction. -/
-def add (now_ms order amount : Int64) : Txn Bool := do
-  match ← orders.key.get order with
+def addOrder (now_ms order amount : Int64) : ShopTxn Bool := do
+  match ← ShopDb.ordersRef.get order with
   | some _ => pure false
   | none =>
-    if ← orders.insert { id := order, amount, status := .placed } then
-      match ← charges.enqueue order (chargeKey order) { order, amount, placed_ms := now_ms } now_ms (created_at_ms := now_ms) with
+    if ← ShopDb.ordersRef.insert { id := order, amount, status := .placed, stripeChargeId := none } then
+      match ← charges.enqueueWithIdM ShopDb.chargesRef order (chargeKey order)
+          { order, amount, placed_ms := now_ms } now_ms 0 now_ms ShopError.jobError with
       | .added _ => pure true
-      | .already _ => .abort "the order's charge is taken"
+      | .already _ => DbM.abort (.chargeTaken order)
     else pure false
 
-def place (now_ms : Int64) (key : String) (order amount : Int64) : Txn Reply := do
-  if ← placed.once key (add now_ms order amount) now_ms then pure .placed else pure .refused
+/-- Place an order under `key`, rejecting reuse of `key` with a different `(order, amount)`. -/
+def placeOrder (key : String) (order amount : Int64) : ShopTxn Reply := do
+  let added ← placed.onceM ShopDb.placedRef key (placeHash order amount)
+    (do let now_ms ← DbM.nowMs; addOrder now_ms order amount)
+    (.keyPayloadMismatch key)
+  return if added then .placed else .refused
 
 /-- What a webhook about a payment of `amount` says of its order: nothing unless the order is
 of that amount; paid once the payment succeeded, which nothing undoes; declined if not paid
 yet. -/
-def settle (o : Order) (amount : Int64) (status : Payments.Status) : Option Order :=
+def settle (o : Order) (amount : Int64) (status : Payments.Status)
+    (intentId : Option String := none) : Option Order :=
   if o.amount = amount then
+    let cid := intentId.orElse fun _ => o.stripeChargeId
     match status with
-    | .succeeded => if o.status = .paid then none else some { o with status := .paid }
-    | .requiresPaymentMethod => if o.status = .placed then some { o with status := .declined } else none
+    | .succeeded => if o.status = .paid then none else some { o with status := .paid, stripeChargeId := cid }
+    | .requiresPaymentMethod =>
+      if o.status = .placed then some { o with status := .declined, stripeChargeId := cid } else none
     | _ => none
   else none
 
-def webhook (w : Webhook) : Txn Reply := do
-  match ← orders.key.get w.params.order with
+def webhookTxn (w : Webhook) : ShopTxn Reply := do
+  match ← ShopDb.ordersRef.get w.params.order with
   | some o =>
-    match settle o w.params.amount w.state with
-    | some o' => discard <| orders.update o'
+    match settle o w.params.amount w.state (some w.id) with
+    | some o' => discard <| ShopDb.ordersRef.replace o'
     | none => pure ()
     pure .noted
   | none => pure .noted
 
-def status (order : Int64) : Query Reply := do
-  return .status ((← orders.key.queryGet order).map (·.status))
+def statusQuery (order : Int64) : ShopQuery Reply := do
+  return .status ((← ShopDb.ordersRef.get order).map (·.status))
 
-/-- The charge of an order is the job of the order's id, so a call takes no fresh id. -/
-def handler : Handler Action Reply where
-  ids := 0
-  txnAt c
-    | .place key order amount => place (Int64.ofNat c.now_ms) key order amount
-    | .webhook w => webhook w
-    | .status order => (status order).txn
-
-def queries : Queries handler
-  | .status order => some ⟨status order, fun _ => rfl⟩
-  | _ => none
-
-def Action.kind : Action → String
-  | .place .. => "place"
-  | .webhook _ => "webhook"
-  | .status _ => "status"
-
-/-- The HTTP edge's program, decoupled from the background worker (`Worker.startOnStore`). -/
-def webProgram : Program Action Reply :=
-  { schema, handler, queries, kind := Action.kind }
+def orderQuery (order : Int64) : ShopQuery (Option Order) :=
+  ShopDb.ordersRef.get order
 
 /-- The job is under its order's key, and runs once. -/
 def Keyed (j : Job Charge) : Prop := j.key = chargeKey j.work.order ∧ j.every_ms = 0
 
 instance : DecidablePred Keyed := fun _ => inferInstanceAs (Decidable (_ = _ ∧ _ = _))
+
+/-- Every row in `ShopDb.charges` is stored under its own `r.id`, and every decoded job is under
+its order's key, runs once, and carries its own order/table id. -/
+def AllKeyed (db : ShopDb) : Prop :=
+  ∀ id r, db.charges.get id = some r →
+    r.id = id ∧ ∀ j, charges.decodeJobRow r = some j → Keyed j ∧ j.id = id ∧ j.work.order = id
+
+/-- Every order in `ShopDb.orders` has its corresponding charge row in `ShopDb.charges`. -/
+def Charged (db : ShopDb) : Prop :=
+  ∀ id o, db.orders.get id = some o →
+    ∃ r j, db.charges.get id = some r ∧ charges.decodeJobRow r = some j ∧
+      j.id = id ∧ j.work.order = id
 
 end Shop
