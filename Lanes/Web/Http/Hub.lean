@@ -6,11 +6,13 @@ module
 
 public import Std.Data.HashMap
 public import Std.Data.HashSet
+public import Lanes.Web.Http.Upgrade
+public import Lanes.Web.Http.WebSocket
 
 /-!
 Bounded pub/sub hub state for WebSocket topics: subscriptions per topic, reverse membership for
-O(topics) disconnect cleanup, and explicit bounds on topics, per-topic subscribers, and total
-subscriptions.
+O(topics) disconnect cleanup, explicit bounds on topics, per-topic subscribers, and total
+subscriptions, plus `Hub.Bridge`, resharding, and publish outcome helpers.
 -/
 
 @[expose] public section
@@ -181,6 +183,66 @@ def leave (id : Id) (s : State Id) : State Id :=
   | none => s
   | some ts => ts.toList.foldl (fun acc topic => acc.unsubscribe topic id) s
 
+/-- Topics `id` is currently subscribed to. -/
+def memberTopics (id : Id) (s : State Id) : List String :=
+  match s.members[id]? with
+  | some ts => ts.toList
+  | none => []
+
 end State
+
+/-- Cross-instance transport for a `Hub`: publishes local topic messages in FIFO order to peer
+instances and delivers peer messages + gap notices back to local subscribers. -/
+structure Bridge where
+  /-- Publish `m` on `topic` to peer instances (runs sequentially on the hub's bridge worker).
+  Returns `false` if dropped (e.g. transport error or payload limit exceeded). -/
+  publish : String → Lanes.WebSocket.Message → BaseIO Bool
+  /-- Start receiving peer messages (`deliver topic m`) and gap notices (`onGap topic?`).
+  Returns a stop action. -/
+  listen : (String → Lanes.WebSocket.Message → BaseIO Unit) → (Option String → BaseIO Unit) → IO (BaseIO Unit)
+  /-- Optional hook invoked when the first local subscriber joins `topic` (for per-topic channels). -/
+  onSubscribe : String → BaseIO Unit := fun _ => pure ()
+  /-- Optional hook invoked when the last local subscriber leaves `topic`. -/
+  onUnsubscribe : String → BaseIO Unit := fun _ => pure ()
+  /-- Optional transport payload byte limit (e.g. 7999 bytes for PostgreSQL `NOTIFY`). -/
+  payload_max : Option Nat := none
+
+def messageByteSize : Lanes.WebSocket.Message → Nat
+  | .text s => s.utf8ByteSize
+  | .binary b => b.size
+
+def messageToPush : Lanes.WebSocket.Message → Upgrade.Push
+  | .text s => .text s
+  | .binary b => .binary b
+
+def shardIndex (coreIdx shardCount : Nat) : Nat :=
+  coreIdx % max 1 shardCount
+
+/-- Re-partition an array of shard states into `max 1 cores` shards keyed by `coreOf`. -/
+def reshard {SubId : Type} [BEq SubId] [Hashable SubId] (cfg : Config) (coreOf : SubId → Nat)
+    (cores : Nat) (states : Array (State SubId)) : Array (State SubId) := Id.run do
+  let n := max 1 cores
+  let mut fresh : Array (State SubId) := Array.replicate n .empty
+  for st in states do
+    for (topic, subs) in st.topics.toList do
+      for id in subs.toList do
+        let idx := shardIndex (coreOf id) n
+        if h : idx < fresh.size then
+          fresh := fresh.set idx (fresh[idx].subscribe cfg topic id).2
+  return fresh
+
+/-- Count distinct topics across all shard states. -/
+def distinctTopicCount {SubId : Type} [BEq SubId] [Hashable SubId]
+    (states : Array (State SubId)) : Nat := Id.run do
+  let mut seen : Std.HashSet String := ∅
+  for st in states do
+    for (t, _) in st.topics.toList do
+      seen := seen.insert t
+  return seen.size
+
+/-- Classify local + bridge delivery counts into a `PublishOutcome`. -/
+def publishOutcome (delivered dropped : Nat) (bridgeOk : Bool) : PublishOutcome :=
+  if dropped == 0 && bridgeOk then .ok delivered
+  else .partialDrop delivered dropped (!bridgeOk)
 
 end Lanes.Http.Hub

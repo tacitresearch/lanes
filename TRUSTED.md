@@ -214,15 +214,14 @@ Trusted of every C file (`native/`):
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 253 lines\
+`Lanes/Web/IO/Cores.lean`, 245 lines\
 `Lanes/Web/IO/Cores/LogRing.lean`, 98 lines\
 `Lanes/Web/IO/Cores/Offload.lean`, 168 lines\
-`Lanes/Web/IO/Cores/Types.lean`, 268 lines\
+`Lanes/Web/IO/Cores/Types.lean`, 87 lines\
 `Lanes/Web/IO/Cores/Acceptor.lean`, 116 lines\
 `Lanes/Web/IO/Cores/Loop.lean`, 1020 lines\
-`Lanes/Web/IO/Hub.lean`, 289 lines\
+`Lanes/Web/IO/Hub.lean`, 239 lines\
 `Lanes/Web/IO/WebSocket.lean`, 330 lines\
-`Lanes/Web/IO/ServerConfig.lean`, 153 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 130 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
 `native/loop.c`, 1183 lines
@@ -347,7 +346,7 @@ Trusted of every C file (`native/`):
 
 ### Live routes served
 
-`Lanes/Web/IO/Live.lean`, 698 lines\
+`Lanes/Web/IO/Live.lean`, 333 lines\
 `Lanes/Web/IO/live.js`, run by the browser, which `lanes lint` does not count
 
 - **Does:** One thread steps the live machine (`Db.Live.step`) on the inputs that wait in one
@@ -493,7 +492,7 @@ Trusted of every C file (`native/`):
 
 ### What the server tells its operators
 
-`Lanes/Web/IO/Ops.lean`, 167 lines
+`Lanes/Web/IO/Ops.lean`, 155 lines
 
 - **Trusted:** `front` answers an operator's request without handing it on, and hands every
   other request on unchanged. With nothing configured it returns what it was given, so a
@@ -598,7 +597,7 @@ Trusted of every C file (`native/`):
 
 ### The PostgreSQL client's IO
 
-`Lanes/Services/Postgres/IO/Engine.lean`, 1686 lines
+`Lanes/Services/Postgres/IO/Engine.lean`, 1149 lines
 
 Unified non-blocking `Loop`-backed PostgreSQL transport (`Wire`), process-wide connection
 `Budget`, shared DNS `HostBook`, HA multi-host failover (`targetSessionAttrs`), out-of-band
@@ -650,7 +649,7 @@ bridge (`Session`, `Pool`, `BgListenerHandle`), and `Env.io`.
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/Core.lean`, 939 lines\
+`Lanes/Services/Postgres/IO/Core.lean`, 743 lines\
 `Lanes/Services/Postgres/IO/Database.lean`, 159 lines\
 `Lanes/Services/Postgres/IO/Migration.lean`, 52 lines
 

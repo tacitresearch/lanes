@@ -144,8 +144,11 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Web/Http/TrustedProxy.lean` | | Pure trusted-proxy CIDR resolution for `X-Forwarded-For`/`Proto`/`Host` over `Ip.Cidr` and `Http.Basic`, proved (`TrustedProxyConfig.resolveClient_untrusted_ignores_xff`, `resolveClient_none_peer_ignores_xff`, `resolveClient_empty_trusted_ignores_xff`) and tested (`LanesTests/Router.lean`) |
 | `Lanes/Web/Http/Upgrade.lean` | | The interface of a protocol a connection switches to, not a format |
 | `Lanes/Web/Http/Waiting.lean` | | Request ids, not a format |
-| `Lanes/Web/Store.lean` | | An interface, not a format |
+| `Lanes/Web/CoresTypes.lean` | | Pure server/core interface records (`Running`, `ConnHandle`, `Seat`, `Driver`, `Place`, `Dispatch`, `Behind`) and request-id core partitioning, not a wire format |
 | `Lanes/Web/JobsJson.lean` | | JSON job payload wrapper proved round-trip via `Json.parse_compress` (`Lanes/Lib/Encoding/Json/ParserSound.lean`), not a wire format of its own |
+| `Lanes/Web/LiveState.lean` | `LanesTests/LiveServe.lean` | Pure live-route subscription table state machine, lease heap, revocation/expiry, and pull/disconnect transitions (`Lanes/Web/IO/Live.lean`), not a wire format of its own |
+| `Lanes/Web/ServerConfig.lean` | | Pure HTTP server configuration (`TlsConfig`, `ServerConfig`) and per-core gate budgeting, not a wire format |
+| `Lanes/Web/Store.lean` | | An interface, not a format |
 | `Lanes/Web/Http/Hub.lean` | | Bounded pub/sub topic membership, not a format: bounds and membership consistency proved (`Lanes/Web/Http/HubSound.lean`) |
 | `Lanes/Web/Http/WebSocket.lean` | `oracles/websockets` | Its frames proved to read back (`WebSocket.decode_encode`); RFC 6455's examples (`LanesTests/Oracle/WebSocket.lean`). Known: websockets' Sans-I/O layer leaves a text's UTF-8 to the layer above, fails a close inside a fragmented message, and counts a control frame against a fragmented message's limit |
 | `Lanes/Web/Http/WebSocketHandler.lean` | | WebSocket handler interface and JSON hub bridge envelope, not a format of its own; its frames are `WebSocket`'s and JSON is `Json`'s |
@@ -293,6 +296,8 @@ Each service's protocol modules and models (`Lanes/Services/README.md`).
 | `Lanes/Services/Postgres/Bytes.lean` | `LanesTests/Postgres.lean`, `oracles/postgres` | The fields of the messages, in the sessions recorded from PostgreSQL 16 and psql 16 (`LanesTests/Postgres/`) |
 | `Lanes/Services/Postgres/ConnInfo.lean` | `oracles/libpq` | Connection strings and URIs against `PQconninfoParse`, and service files against what `PQconnectStartParams` takes from them (`LanesTests/Oracle/Libpq.lean`). Known: libpq keeps percent-decoded bytes that are not UTF-8, which a Lean string cannot hold |
 | `Lanes/Services/Postgres/Conn.lean` | `LanesTests/Postgres.lean`, `oracles/postgres` | A state machine, not a format: the recorded sessions, and the live runs |
+| `Lanes/Services/Postgres/CoreState.lean` | `LanesTests/PostgresStore.lean`, `LanesTests/PostgresCores.lean` | Pure typed-store core state, reply/stop/cancel/deadline planners, and DDL builders (`Lanes/Services/Postgres/IO/Core.lean`), not a wire format |
+| `Lanes/Services/Postgres/EngineState.lean` | `LanesTests/PostgresLive.lean`, `LanesTests/PostgresCores.lean` | Pure connection budget accounting, resolver refcount table, HA wire failover/handshake decisions, and `BgLoop` state machine (`Lanes/Services/Postgres/IO/Engine.lean`), not a wire format |
 | `Lanes/Services/Postgres/Live.lean` | `LanesTests/PostgresLiveStore.lean` | A snapshot as PostgreSQL 16 writes it, read with `Lanes/Web/Http/LiveWire.lean`, and whether it sees a transaction PostgreSQL notified, against the server; the payload is a format of our own between instances, which reads back what it wrote (`LanesTests/PostgresLiveStore.lean`) |
 | `Lanes/Services/Postgres/Message.lean` | `LanesTests/Postgres.lean`, `oracles/postgres`, `LanesTests/PostgresListen.lean` | The messages, in the recorded sessions; written and read again against a live server; notifications as a live server sends them |
 | `Lanes/Services/Postgres/Scram.lean` | `LanesTests/Postgres.lean`, `LanesTests/PostgresTls.lean` | RFC 7677's example and libpq's recorded session; with channel binding, Python's `hashlib` and PostgreSQL 16 with TLS |

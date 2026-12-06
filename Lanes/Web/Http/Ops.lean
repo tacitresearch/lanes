@@ -540,6 +540,27 @@ def Refused.json (a : Refused) : Json :=
 def Refused.line (a : Refused) : String :=
   Log.render a.record
 
+/-- What the server reads of itself when an operator asks. -/
+structure Probe where
+  stopping : Bool
+  connections : Nat
+  inflight : Nat
+
+/-- Convert a server probe and readiness flag into metrics gauges. -/
+def Probe.gauges (probe : Probe) (ready : Bool) : Gauges :=
+  { connections := probe.connections, inflight := probe.inflight, ready }
+
+/-- Extract a validated W3C `traceparent` header when `traceContext` is enabled. -/
+def traceParentOf? (config : OpsConfig) (request : Request) : Option String :=
+  if config.traceContext then (request.header? "traceparent").bind TraceParent.accept? else none
+
+/-- Build a JSON access log line for a completed request. -/
+def accessLine (time_ms : Nat) (request : Request) (response : Response) (duration_us : Nat)
+    (requestId : String) (traceparent : Option String) : String :=
+  Access.line {
+    time_ms, method := request.method, path := request.path
+    status := response.status, duration_us, bytes := response.body.size, requestId, traceparent }
+
 end Ops
 
 end Lanes.Http
