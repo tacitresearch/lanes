@@ -229,15 +229,15 @@ the axiom gate that lists its theorems.
   table, performed by a worker under the row's id. A worker lists the jobs due in a read-only
   transaction and claims each job by its id in a transaction of its own, so workers of several
   instances share one table. Acting once is a key stored in the transaction. `Lanes/Db/{Jobs,Worker,Once}.lean`, `Lanes/Web/IO/Jobs.lean`.
-  The contract of jobs, that a job committed is attempted at least once, is
-  `Lanes/Db/JobsContract.lean`. Gate: `LanesTests/Axioms/Db.lean`.
+  Safety theorems live in `Lanes/Db/{JobsSound,WorkerSound,OnceSound}.lean`; fair-liveness is
+  model-checked with `Check.live` (`Lasso`) in `LanesTests/JobContract.lean`. Gate: `LanesTests/Axioms/Db.lean`.
 - **The checker**: `Check.search` explores every interleaving of a small instance,
   `Lanes/Check/Lasso.lean` (`Check.live`) searches for fair liveness counterexamples, and
   `Lanes/Check/Dst.lean` (`Check.dst`, `Check.dstWithRole`, `Check.dstWithPolicy`,
   `Check.shrinkTrace`) runs seeded weighted/swarm deterministic simulation with trace shrinking for
   instances too large for exhaustive BFS. `Lanes/Check/`. Gate: `LanesTests/Axioms/Check.lean`.
 - **The proof layer**: `Lanes.Proofs` and `Lanes.Semantics` re-export soundness theorems,
-  refinement, liveness, and the jobs contract. Nothing executable imports them. `Lanes/Proofs.lean`,
+  `DbM` store-level invariants, refinement, and liveness. Nothing executable imports them. `Lanes/Proofs.lean`,
   `Lanes/Semantics.lean`. Gates: `LanesTests/Axioms/Model.lean`, `LanesTests/Axioms/Db.lean`.
 - **Data and the standard library**: `Enum`, `Sample`, `lanes_data` and the queue, then encodings,
   addresses, URLs, time, metrics, rate limits and logs, all total and `Std`-only.

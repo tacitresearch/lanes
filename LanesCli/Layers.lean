@@ -16,7 +16,7 @@ Lanes is built in one-way layers matching `lakefile.lean`'s libraries:
 - Verification layers (never imported by production):
   - `model` (`LanesModel`: `Lanes/Model/`, `Lanes/Outside/`, plus `*Model.lean` and `Lanes/Db/Contract.lean`)
   - `check` (`LanesCheck`: `Lanes/Check/`, plus `*Check.lean`)
-  - `proofs` (`LanesProofs`: `Lanes/Proof/`, `Lanes/Proofs.lean`, `Lanes/Semantics.lean`, plus `*Sound.lean`, `Wp`, `JobsContract`, `JobsJson`)
+  - `proofs` (`LanesProofs`: `Lanes/Proof/`, `Lanes/Proofs.lean`, `Lanes/Semantics.lean`, plus `*Sound.lean`, `Wp`)
 - Services & Testing:
   - `services` (`LanesServices` / `LanesSqlite`: `Lanes/Services/`)
   - `testing` (`LanesTesting`: `Lanes/Testing/`, plus service `*/Testing.lean` fakes)
@@ -105,8 +105,8 @@ def baseHome? (path : String) : Option Package :=
     | none => some (start, p)) none).map (·.2)
 
 /-- The package of the module at `path`, relative to the root of Lanes. Co-located verification
-siblings (`*Sound.lean`, `*Model.lean`, `*Check.lean`, `*/Testing.lean`, `Wp`, `JobsContract`,
-`Contract`, `JobsJson`) are classified by role without file-level production overrides. -/
+siblings (`*Sound.lean`, `*Model.lean`, `*Check.lean`, `*/Testing.lean`, `Wp`, `Contract`) are
+classified by role without file-level production overrides. -/
 def home? (path : String) : Option Package :=
   match baseHome? path with
   | none => none
@@ -114,10 +114,7 @@ def home? (path : String) : Option Package :=
     if path.endsWith "/Testing.lean" then some .testing
     else if base == .services || base == .testing then some base
     else if path.endsWith "Sound.lean"
-        || path == "Lanes/Db/Wp.lean"
-        || path == "Lanes/Db/JobsContract.lean"
-        || path.startsWith "Lanes/Db/JobsContract/"
-        || path == "Lanes/Web/JobsJson.lean" then
+        || path == "Lanes/Db/Wp.lean" then
       some .proofs
     else if path.endsWith "Check.lean" then some .check
     else if path.endsWith "Model.lean" || path == "Lanes/Db/Contract.lean" then some .model

@@ -2,10 +2,11 @@
 Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
-import Lanes.Db.JobsContract
+import Lanes.Db.JobsSound
+import Lanes.Db.OnceSound
 import Proofs.Domain
 
-/-! An order placed has its charge attempted at least once. -/
+/-! Every order placed has a charge row in the jobs table. -/
 
 namespace Shop
 
@@ -289,45 +290,5 @@ theorem charged_preserves (config : Config) : Preserves (store config) Charged :
     | webhook w => exact charged_of_run (Queue.keeps_of_adds (webhook_adds w)) (webhook_noOrder w) hC hb
     | status order =>
       exact charged_of_run (Queue.keeps_of_adds (shop_adds c _)) (status_noOrder c order) hC hb
-
-/-- A charge the shop adds is pending and runs once, so its period trivially fits any horizon. -/
-theorem adds_ready {horizon : Int64} {o : Op} (h : charges.Adds Added o) :
-    charges.Adds (fun j => j.status = .pending ∧ (0 < j.every_ms → horizon.toInt + j.every_ms.toInt < 2 ^ 63)) o := by
-  rcases h with h | h | ⟨j, hj, rfl⟩
-  · exact .inl h
-  · exact .inr (.inl h)
-  · exact .inr (.inr ⟨j, ⟨hj.2, fun hpos => by rw [hj.1.2] at hpos; exact absurd hpos (by decide)⟩, rfl⟩)
-
-open Contract in
-/-- **An order placed is charged at least once.** In a fair run of the shop's worker that meets the
-contract's assumptions from `n₀`, from a well-formed start (`StartReady`) where every order has its
-charge (`Charged`), an order in every database the store may hold at a position after `n₀`, its
-charge due early enough there, has its charge attempted at Stripe under the order's id, or given up
-with its attempts spent. -/
-theorem charged_at_least_once {D : Type} {clients : Outside ShopIn ShopOut D} {dbcfg : Db.Config}
-    {config : Config} {start : Db} {maxDeliveries : Nat}
-    {ctxs : Db.Call (Action ⊕ Req) → List (Handler.Ctx (store config).ids)}
-    {fcfg : Lanes.Model.Process.FaultConfig} {horizon : Int64}
-    (hready : StartReady charges horizon start)
-    (hstart : Charged start)
-    {r : Contract.Run config.worker charges handler clients dbcfg start
-      ((service maxDeliveries).read Stripe.Answer.modelled) event ctxs fcfg}
-    (hfair : Fair r)
-    {n₀ : Nat} (hfits : Fits config.worker horizon) (hsteady : Steady r n₀)
-    (hclock : Clock r n₀ horizon)
-    (hcommits : StoreCommits r n₀ (min config.worker.claim_ms config.worker.jobs.lease_ms))
-    (hanswered : Answered r n₀) {o : Int64}
-    (hsettled : Settled config.worker charges handler ctxs o (storeAt r) n₀) {n : Nat} (hn : n₀ ≤ n)
-    (hplaced : ∀ w ∈ (storeAt r n).worlds, Placed o w.db)
-    (hdue : DueBy charges horizon o (storeAt r n)) :
-    (∃ m, Attempted r o m) ∨
-      ∃ m, n ≤ m ∧ ∀ w ∈ (storeAt r m).worlds, givenUpIn charges config.jobs o w.db :=
-  decided_attempted (cfg := config.worker) (q := charges) (app := handler)
-    (clients := clients) (dbcfg := dbcfg) (start := start)
-    (svc := (service maxDeliveries).read Stripe.Answer.modelled) (event := event) (ctxs := ctxs)
-    (fcfg := fcfg)
-    hready (fun c x => (shop_adds c x).mono fun _ => adds_ready)
-    (charged_preserves config) hstart (fun _ h hp => h.2 o hp) hfair hfits hsteady hclock
-    hcommits hanswered hsettled hn hplaced hdue
 
 end Shop

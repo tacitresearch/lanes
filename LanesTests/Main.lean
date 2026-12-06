@@ -173,6 +173,7 @@ def live : IO (List (String × Bool)) := do
     ++ (← safely "credentials" Checks.Imds.live)
     ++ (← safely "router" LanesTests.Router.liveTests)
     ++ (← safely "typed-db" LanesTests.TypedDb.live)
+    ++ (← safely "dbm jobs worker" LanesTests.DbM.live)
     ++ (← safely "store parity" LanesTests.StoreParity.live)
 
 set_option compiler.extract_closed false in

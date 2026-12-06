@@ -145,7 +145,6 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Web/Http/Upgrade.lean` | | The interface of a protocol a connection switches to, not a format |
 | `Lanes/Web/Http/Waiting.lean` | | Request ids, not a format |
 | `Lanes/Web/CoresTypes.lean` | | Pure server/core interface records (`Running`, `ConnHandle`, `Seat`, `Driver`, `Place`, `Dispatch`, `Behind`) and request-id core partitioning, not a wire format |
-| `Lanes/Web/JobsJson.lean` | | JSON job payload wrapper proved round-trip via `Json.parse_compress` (`Lanes/Lib/Encoding/Json/ParserSound.lean`), not a wire format of its own |
 | `Lanes/Web/LiveState.lean` | `LanesTests/LiveServe.lean` | Pure live-route subscription table state machine, lease heap, revocation/expiry, and pull/disconnect transitions (`Lanes/Web/IO/Live.lean`), not a wire format of its own |
 | `Lanes/Web/ServerConfig.lean` | | Pure HTTP server configuration (`TlsConfig`, `ServerConfig`) and per-core gate budgeting, not a wire format |
 | `Lanes/Web/Store.lean` | | An interface, not a format |

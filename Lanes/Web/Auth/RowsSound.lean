@@ -7,6 +7,7 @@ module
 public import Lanes.Db.JobsSound
 public import Lanes.Db.OnceSound
 public import Lanes.Db.Wp
+public import Lanes.Db.DbMSound
 public import Lanes.Web.Auth.Rows
 
 /-!
@@ -690,6 +691,101 @@ theorem wp_other_table (user : String) (now_s : Int64) {name : String}
   exact ⟨Txn.wp_of_others_table hf db, Txn.wp_of_others_table hs db,
     Txn.wp_of_others_table hu db, Txn.wp_of_others_table hl db⟩
 
+private theorem dbm_run_bind {eff : Effect} {S E α β : Type} :
+    (t : DbM eff S E α) → (f : α → DbM eff S E β) → (m : Moment) → (ids : Nat → Int64) →
+    (i : Nat) → (db : S) →
+    (t.bind f).run m ids i db =
+      match t.run m ids i db with
+      | .error e => .error e
+      | .ok (a, db', i') => (f a).run m ids i' db'
+  | .pure _, _, _, _, _, _ => rfl
+  | .abort _, _, _, _, _, _ => rfl
+  | .moment k, f, m, ids, i, db => dbm_run_bind (k m) f m ids i db
+  | .freshIdK _ k, f, m, ids, i, db => dbm_run_bind (k (ids i)) f m ids (i + 1) db
+  | .read op k, f, m, ids, i, db => dbm_run_bind (k (op.eval db)) f m ids i db
+  | .write _ op k, f, m, ids, i, db => dbm_run_bind (k (op.eval db).1) f m ids i (op.eval db).2
+  | .bothK _ l r k, f, m, ids, i, db => by
+    simp only [DbM.bind, DbM.run]
+    cases hl : l.run m ids i db with
+    | error e => rfl
+    | ok resl =>
+      rcases resl with ⟨a, db₁, i₁⟩
+      simp only []
+      cases hr' : r.run m ids i₁ db₁ with
+      | error e => simp only []
+      | ok resr =>
+        rcases resr with ⟨b, db₂, i₂⟩
+        exact dbm_run_bind (k (a, b)) f m ids i₂ db₂
+
+/-- **Failed log-ins stay within their limit (`DbM`).** Every row in `ref.getMap db` satisfies
+`Auth.Attempts.Bounded cfg.limit`. -/
+def BoundedM {S : Type} (cfg : Config) (ref : TableRef S String AttemptsRow) (db : S) : Prop :=
+  ∀ u r, (ref.getMap db).get u = some r → Auth.Attempts.Bounded cfg.limit r.attempts
+
+private theorem run_discard_upsert {S E α : Type} (ref : TableRef S String AttemptsRow) (r : AttemptsRow)
+    (k : Unit → TxnME S E α) (m : Moment) (ids : Nat → Int64) (i : Nat) (db : S) :
+    ((discard (ref.upsert r) : TxnME S E Unit) >>= k).run m ids i db =
+      (k ()).run m ids i ((ref.upsertOp r).eval db).2 := by
+  rw [DbM.bind_eq, dbm_run_bind]
+  change (match ((ref.upsert r).bind fun _ => DbM.pure ()).run m ids i db with
+    | Except.error e => Except.error e
+    | Except.ok (a, db', i') => (k a).run m ids i' db') = _
+  rw [dbm_run_bind]
+  rfl
+
+theorem failedM_bounded {S E : Type} (cfg : Config) (ref : TableRef S String AttemptsRow)
+    (hkey : ∀ r : AttemptsRow, ref.codec.key.keyOf r = r.user)
+    (user : String) (now_s : Int64)
+    (m : Moment) (ids : Nat → Int64) (i : Nat) {db db' : S} {a : Attempts} {i' : Nat}
+    (hB : BoundedM cfg ref db)
+    (hrun : (failedM (E := E) cfg ref user now_s).run m ids i db = .ok (a, db', i')) :
+    BoundedM cfg ref db' := by
+  unfold failedM readRowM at hrun
+  rw [DbM.bind_eq, dbm_run_bind, DbM.bind_eq, dbm_run_bind] at hrun
+  simp only [TableRef.get, TableRef.getOp, DbM.pure_eq, DbM.run] at hrun
+  rw [run_discard_upsert] at hrun
+  simp only [TableRef.upsertOp, DbM.run] at hrun
+  split at hrun
+  · simp only [Except.ok.injEq, Prod.mk.injEq] at hrun
+    obtain ⟨-, rfl, -⟩ := hrun
+    exact hB
+  · simp only [Except.ok.injEq, Prod.mk.injEq] at hrun
+    obtain ⟨-, rfl, -⟩ := hrun
+    intro u r hu
+    rw [TableRef.get_set, hkey, TableMap.get_upsert] at hu
+    by_cases husr : u = user
+    · subst husr
+      simp only [failRow, AttemptsRow.of, beq_self_eq_true, ↓reduceIte, Option.some.injEq] at hu
+      subst hu
+      exact failRow_bounded cfg u _ now_s
+    · simp only [failRow, AttemptsRow.of, beq_eq_false_iff_ne.mpr husr, Bool.false_eq_true,
+        ↓reduceIte] at hu
+      exact hB u r hu
+
 end Failures
+
+namespace Sessions
+
+/-- **A closed session is refused (`DbM`).** After `closeM ref id` commits, `acceptsM` and
+`holderM` both return `none` for `id` at any timestamp `now_s` and leave `db'` untouched. -/
+theorem closeM_refuses {S E : Type} (cfg : Config) (ref : TableRef S Int64 SessionRow)
+    (id now_s : Int64) (m m' : Moment) (ids ids' : Nat → Int64) (i i' i₂ : Nat) {db db' : S}
+    (hclose : (closeM (E := E) ref id).run m ids i db = .ok ((), db', i')) :
+    (acceptsM (E := E) cfg ref id now_s).run m' ids' i₂ db' = .ok (none, db', i₂) ∧
+    (holderM (E := E) (eff := .read) cfg ref id now_s).run m' ids' i₂ db' = .ok (none, db', i₂) := by
+  unfold closeM at hclose
+  change ((ref.delete id).bind fun _ => DbM.pure ()).run m ids i db = _ at hclose
+  rw [Failures.dbm_run_bind] at hclose
+  simp only [TableRef.delete, TableRef.deleteOp, DbM.run, Except.ok.injEq, Prod.mk.injEq] at hclose
+  obtain ⟨-, rfl, -⟩ := hclose
+  constructor
+  · unfold acceptsM
+    rw [DbM.bind_eq, Failures.dbm_run_bind]
+    simp [TableRef.get, TableRef.getOp, DbM.pure_eq, DbM.run, TableRef.get_set]
+  · unfold holderM
+    rw [DbM.bind_eq, Failures.dbm_run_bind]
+    simp [TableRef.get, TableRef.getOp, DbM.pure_eq, DbM.run, TableRef.get_set]
+
+end Sessions
 
 end Lanes.Auth.Rows

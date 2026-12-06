@@ -9,5 +9,6 @@ public import Lanes.Check.Fingerprint
 public import Lanes.Check.Lasso
 public import Lanes.Check.Dst
 public import Lanes.Check.Bridge
+public import Lanes.Db.DbMCheck
 
-/-! Umbrella module for the model checker: exhaustive BFS, fingerprinting, liveness lasso, DST, and `Process` bridges. -/
+/-! Umbrella module for the model checker: exhaustive BFS, fingerprinting, liveness lasso, DST, `Process` bridges, and `DbM` store checking/DST. -/

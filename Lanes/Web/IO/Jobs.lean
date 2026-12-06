@@ -9,6 +9,7 @@ public import Lanes.Web.IO.Store
 public import Lanes.Db.Jobs
 public import Lanes.Db.Worker
 public import Lanes.Lib.Crypto.Random
+public import Lanes.Lib.Net.IO.Hint
 public import Lanes.Runtime.IO.Clock
 public import Lanes.Web.IO.Ops
 public import Std.Sync.Channel
@@ -17,13 +18,15 @@ public import Std.Sync.Channel
 The worker of a jobs table (`Lanes/Db/Worker.lean`) on a store, and an attempt whose work is a
 call to another service.
 
-`Worker.start` runs `Worker.step` directly on a bounded channel and performs what it emits: a store
-call goes directly to `calls.call`, and an attempt goes to `perform` on a tracked task of its own,
-handing the answer (or `unknown`) back as `Worker.In.ran`. A clock ticks every `poll_ms` with
-`Clock.Wall` and the worker's salt (8 random bytes drawn at startup).
+`Worker.startDbM`, `Worker.startDbMWith`, and `Worker.startWith` run `Worker.step` directly on a
+bounded channel and perform what it emits: a store call goes to the `TypedStoreE` (`DbM`) or
+`Calls`, and an attempt goes to `perform` on a tracked task of its own, handing the answer (or
+`unknown`) back as `Worker.In.ran`. A ticker waits on a cancellable `Hint` up to `poll_ms` and
+wakes immediately whenever a batch finishes or frees slots after work was found, avoiding the
+~16 jobs/s sleep cap while staying idle when the queue is empty.
 
-`Worker.stop` stops the ticker promptly (interruptible sleep + join), drains and joins every
-in-flight HTTP/DB task, and flushes all buffered `state.answers` to the store before returning.
+`Worker.stop` wakes and joins the ticker immediately, drains and joins every in-flight HTTP/DB
+task, and flushes all buffered `state.answers` to the store before returning.
 
 `Jobs.http` is an attempt through the HTTP client: the run's key (`Run.sentKey`) goes in `header`,
 the same for every attempt of the run.
@@ -60,6 +63,7 @@ open Std Std.Async Lanes.Db.Jobs
 structure Worker {W R : Type} (cfg : Worker.Config R) where
   private inbox : Std.CloseableChannel (Worker.In W R)
   private stopping : IO.Ref Bool
+  private wake : Lanes.Hint
   private active : IO.Ref (Std.HashMap Nat (Option (AsyncTask Unit)))
   private ticker : Task (Except IO.Error Unit)
   private loop : Task (Except IO.Error Unit)
@@ -79,16 +83,9 @@ private def drainActive (active : IO.Ref (Std.HashMap Nat (Option (AsyncTask Uni
       | none => pure ()
     unless waited do Std.Async.sleep 1
 
-private def sleepInterruptible (stopping : IO.Ref Bool) (total_ms : Nat) : BaseIO Unit := do
-  let mut rem := total_ms
-  while rem > 0 do
-    if ← stopping.get then break
-    let step := min rem 25
-    IO.sleep (Http.clampUInt32 step)
-    rem := rem - step
-
-private def flushRemaining {p : Program Req (Ans W)} (cfg : Worker.Config R)
-    (calls : Calls p) (clock : Clock.Wall) (state : Worker.State) : IO Unit := do
+private def flushRemainingFn (cfg : Worker.Config R)
+    (callStore : Req → Async (Db.Result (Ans W))) (clock : Clock.Wall) (state : Worker.State) :
+    IO Unit := do
   let pending := state.sent ++ state.answers
   if pending.isEmpty then return
   let now_ms := Int64.ofNat (← clock.now)
@@ -97,17 +94,42 @@ private def flushRemaining {p : Program Req (Ans W)} (cfg : Worker.Config R)
     let batch := rest.take cfg.finish_max.val
     rest := rest.drop cfg.finish_max.val
     let work : Async Unit := do
-      discard <| observing (calls.call (.finish now_ms batch))
+      discard <| observing (callStore (.finish now_ms batch))
     discard <| IO.wait (← work.asTask)
 
-/-- Start a worker on any `Program Req (Ans W)` (such as `Queue.workerProgram` or
-`Queue.workerProgramWith` with an atomic `onFinish` transaction hook). -/
-def Worker.startWith (cfg : Worker.Config R) {p : Program Req (Ans W)} (calls : Calls p)
+private def outcomeToResult {E α : Type} : Db.Outcome E α → Db.Result α
+  | .ok a => .committed a
+  | .aborted _ => .failed (.aborted "aborted")
+  | .failed why => .failed (.aborted why)
+  | .unknown _ => .unknown
+
+private def shouldRePoll (cfg : Worker.Config R) (hadWork : Bool) (state : Worker.State) : Bool :=
+  hadWork && Worker.free cfg state > 0 && state.listing.isNone
+    && state.claims.isEmpty && state.listed.isEmpty
+
+private def inputHadWork (x : Worker.In W R) : Bool :=
+  match x with
+  | .store r =>
+    match r.result with
+    | .committed (.due ids) => !ids.isEmpty
+    | .committed (.claimed (some _)) => true
+    | .committed (.claimed none) => false
+    | .committed (.finished counted) => counted.any id
+    | .failed _ | .unknown => false
+  | .ran .. => true
+  | .tick .. => false
+
+/-- Core worker runner over any store dispatch function `callStore : Req → Async (Db.Result (Ans W))`.
+Wakes immediately via `Hint` to re-poll when work was found and free slots open up, removing the
+artificial `batch_max / poll_ms` throughput cap while sleeping `poll_ms` when idle. -/
+def Worker.startLoop (cfg : Worker.Config R)
+    (callStore : Req → Async (Db.Result (Ans W)))
     (perform : Jobs.Run → Nat → W → Async (Option R)) (poll_ms : Nat := 1000)
     (inbox_max : Nat := 4096) :
     Async (Worker (W := W) cfg) := do
   let clock ← Clock.Wall.start
   let stopping ← IO.mkRef false
+  let wake ← Lanes.Hint.new
   let salt ← Random.randomNat 8
   let inbox ← Std.CloseableChannel.new (some (max 1 inbox_max))
   let active ← IO.mkRef ({} : Std.HashMap Nat (Option (AsyncTask Unit)))
@@ -123,8 +145,19 @@ def Worker.startWith (cfg : Worker.Config R) {p : Program Req (Ans W)} (calls : 
     active.modify fun m => if m.contains tid then m.insert tid (some task) else m
   let loop ← IO.asTask (prio := .dedicated) do
     let mut state : Worker.State := {}
+    let mut sawWork := false
     repeat
       let some x ← inbox.sync.recv | break
+      if inputHadWork x then
+        sawWork := true
+      else
+        match x with
+        | .store r =>
+          match r.result with
+          | .committed (.due []) => sawWork := false
+          | .committed (.due (_ :: _)) | .committed (.claimed _) | .committed (.finished _)
+          | .failed _ | .unknown => pure ()
+        | .tick .. | .ran .. => pure ()
       let (next, outs) := Worker.step cfg state x
       state := next
       let isStopping ← stopping.get
@@ -137,7 +170,7 @@ def Worker.startWith (cfg : Worker.Config R) {p : Program Req (Ans W)} (calls : 
             | .due .. | .claim .. => false
           if allow then
             track do
-              let result ← match ← observing (calls.call c.request) with
+              let result ← match ← observing (callStore c.request) with
                 | .ok r => pure r
                 | .error _ => pure .unknown
               discard <| input (.store { id := c.id, result })
@@ -150,16 +183,78 @@ def Worker.startWith (cfg : Worker.Config R) {p : Program Req (Ans W)} (calls : 
               discard <| input (.ran run.job lease (match answer with
                 | some r => .answer r
                 | none => .unknown))
+      if !isStopping && shouldRePoll cfg sawWork state then
+        wake.give
     -- Wait for any `.finish` tasks spawned during drain, then flush remaining `state.answers`.
     let drainWork : Async Unit := drainActive active
     discard <| IO.wait (← drainWork.asTask)
-    flushRemaining cfg calls clock state
+    flushRemainingFn cfg callStore clock state
   let ticker ← IO.asTask (prio := .dedicated) do
     repeat
       if ← stopping.get then break
       discard <| inbox.trySend (.tick (Int64.ofNat (← clock.now)) salt)
-      sleepInterruptible stopping poll_ms
-  return { inbox, stopping, active, ticker, loop }
+      if ← stopping.get then break
+      let waitWork : Async Bool := wake.wait poll_ms
+      discard <| IO.wait (← waitWork.asTask)
+  return { inbox, stopping, wake, active, ticker, loop }
+
+/-- Start a worker directly on a `DbM` `TypedStoreE` using an application command lift
+`liftReq : Jobs.Req → Cmd (Jobs.Ans W)` (for sharing one `TypedStoreE` and running atomic
+`onFinish` saga hooks via `Queue.handlerWithM`). `.due` listings run as read-only queries via
+`store.query`. -/
+def Worker.startDbMWith {S E : Type} {Cmd : Type → Type}
+    (cfg : Worker.Config R) (q : Jobs.Queue W) (ref : TableRef S Int64 JobRow)
+    (store : TypedStoreE S E Cmd) (liftReq : Req → Cmd (Ans W))
+    (perform : Jobs.Run → Nat → W → Async (Option R)) (poll_ms : Nat := 1000)
+    (inbox_max : Nat := 4096)
+    (hdueGet : ∀ r, (ref.codec.of.toRow r).getD 3 .null = .int r.due_ms := by intro r; rfl)
+    (hdueSet : ∀ r d, (ref.codec.of.toRow r).set 3 (.int d) =
+      ref.codec.of.toRow { r with due_ms := d } := by intro r d; rfl)
+    (hdueValid : 3 < ref.table.columns.length := by decide)
+    (hstGet : ∀ r, (ref.codec.of.toRow r).getD 4 .null = .int r.status := by intro r; rfl)
+    (hstSet : ∀ r s, (ref.codec.of.toRow r).set 4 (.int s) =
+      ref.codec.of.toRow { r with status := s } := by intro r s; rfl)
+    (hstValid : 4 < ref.table.columns.length := by decide) :
+    Async (Worker (W := W) cfg) :=
+  let callStore : Req → Async (Db.Result (Ans W))
+    | .due now_ms limit => do
+      let res ← store.query (q.listDueM ref now_ms limit hdueGet hdueSet hdueValid hstGet hstSet hstValid)
+      return match outcomeToResult res with
+        | .committed ids => .committed (.due ids)
+        | .failed why => .failed why
+        | .unknown => .unknown
+    | req@(.claim ..) => do
+      return outcomeToResult (← store.exec (liftReq req))
+    | req@(.finish ..) => do
+      return outcomeToResult (← store.exec (liftReq req))
+  Worker.startLoop cfg callStore perform poll_ms inbox_max
+
+/-- Start a standalone `DbM` jobs worker directly on a `TypedStoreE S E (Jobs.WorkerCmd W)`
+backed by `Queue.workerCmdHandler` or `Queue.workerCmdHandlerWith`. -/
+def Worker.startDbM {S E : Type}
+    (cfg : Worker.Config R) (q : Jobs.Queue W) (ref : TableRef S Int64 JobRow)
+    (store : TypedStoreE S E (WorkerCmd W))
+    (perform : Jobs.Run → Nat → W → Async (Option R)) (poll_ms : Nat := 1000)
+    (inbox_max : Nat := 4096)
+    (hdueGet : ∀ r, (ref.codec.of.toRow r).getD 3 .null = .int r.due_ms := by intro r; rfl)
+    (hdueSet : ∀ r d, (ref.codec.of.toRow r).set 3 (.int d) =
+      ref.codec.of.toRow { r with due_ms := d } := by intro r d; rfl)
+    (hdueValid : 3 < ref.table.columns.length := by decide)
+    (hstGet : ∀ r, (ref.codec.of.toRow r).getD 4 .null = .int r.status := by intro r; rfl)
+    (hstSet : ∀ r s, (ref.codec.of.toRow r).set 4 (.int s) =
+      ref.codec.of.toRow { r with status := s } := by intro r s; rfl)
+    (hstValid : 4 < ref.table.columns.length := by decide) :
+    Async (Worker (W := W) cfg) :=
+  Worker.startDbMWith cfg q ref store WorkerCmd.req perform poll_ms inbox_max
+    hdueGet hdueSet hdueValid hstGet hstSet hstValid
+
+/-- Start a worker on any `Program Req (Ans W)` (such as `Queue.workerProgram` or
+`Queue.workerProgramWith` with an atomic `onFinish` transaction hook). -/
+def Worker.startWith (cfg : Worker.Config R) {p : Program Req (Ans W)} (calls : Calls p)
+    (perform : Jobs.Run → Nat → W → Async (Option R)) (poll_ms : Nat := 1000)
+    (inbox_max : Nat := 4096) :
+    Async (Worker (W := W) cfg) :=
+  Worker.startLoop cfg calls.call perform poll_ms inbox_max
 
 /-- Start the worker of the table `q` on the calls of a program whose handler is `q.handler cfg.jobs`.
 `perform run deadline_ms work` does one attempt of `run` through its adapter, with the run as the
@@ -172,10 +267,11 @@ def Worker.start (cfg : Worker.Config R) (_q : Jobs.Queue W)
     Async (Worker (W := W) cfg) :=
   Worker.startWith cfg calls perform poll_ms inbox_max
 
-/-- Stop the worker cleanly: join the ticker thread, wait for all in-flight HTTP/DB tasks so
-their results reach the state machine, then close the inbox and flush all buffered answers. -/
+/-- Stop the worker cleanly: wake and join the ticker thread, wait for all in-flight HTTP/DB tasks
+so their results reach the state machine, then close the inbox and flush all buffered answers. -/
 def Worker.stop {cfg : Worker.Config R} (w : Worker (W := W) cfg) : Async Unit := do
   w.stopping.set true
+  w.wake.give
   discard <| await w.ticker
   -- Drain all currently in-flight tasks so their `.ran`/`.store` messages enqueue before close.
   drainActive w.active

@@ -27,7 +27,9 @@ public import Lanes.Db.Contract
 public import Lanes.Db.WorkerModel
 public import Lanes.Db.Sound
 public import Lanes.Db.ContractSound
+public import Lanes.Db.DbMModel
 public import Lanes.Db.DbMSound
+public import Lanes.Db.DbMStoreSound
 public import Lanes.Db.LiveSound
 public import Lanes.Db.FootprintSound
 public import Lanes.Db.VersionSound

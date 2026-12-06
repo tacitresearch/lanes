@@ -3,7 +3,6 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
-import Lanes.Web.JobsJson
 import Lanes.Services.Postgres
 import Lanes.Services.Sqlite.IO.Database
 
@@ -199,40 +198,7 @@ def pureTests : List (String × Bool) :=
 
     ("typed-db: Jobs.Payload.json and primitive payload combinators round-trip",
       let pj : Jobs.Payload (List Int64) := Jobs.Payload.json
-      let po : Jobs.Payload (Option State) :=
-        Jobs.Payload.option (Jobs.Payload.jsonOf
-          (fun s => by
-            cases s with
-            | open_ =>
-              have h : toJson State.open_ = .str "open_" := by
-                simp [toJson, State.jsonCodec, Json.Codec.ofAlts, Lanes.Alts.map,
-                  Lanes.Alts.sum, Json.Alts.ctor, Lanes.Fields.unit, Json.Fields.object,
-                  Json.mkObj, Json.sortFields, Json.dedupFields, Json.tag]
-              rw [h]
-              have hn : (Json.str "open_").normalize = .str "open_" := by simp [Json.normalize]
-              rw [hn, ← h, LawfulJson.fromJson?_toJson]
-            | closed =>
-              have h : toJson State.closed = .str "closed" := by
-                simp [toJson, State.jsonCodec, Json.Codec.ofAlts, Lanes.Alts.map,
-                  Lanes.Alts.sum, Json.Alts.ctor, Lanes.Fields.unit, Json.Fields.object,
-                  Json.mkObj, Json.sortFields, Json.dedupFields, Json.tag]
-              rw [h]
-              have hn : (Json.str "closed").normalize = .str "closed" := by simp [Json.normalize]
-              rw [hn, ← h, LawfulJson.fromJson?_toJson])
-          (fun s => by
-            cases s with
-            | open_ =>
-              have h : toJson State.open_ = .str "open_" := by
-                simp [toJson, State.jsonCodec, Json.Codec.ofAlts, Lanes.Alts.map,
-                  Lanes.Alts.sum, Json.Alts.ctor, Lanes.Fields.unit, Json.Fields.object,
-                  Json.mkObj, Json.sortFields, Json.dedupFields, Json.tag]
-              rw [h]; simp [Json.NoExponent]
-            | closed =>
-              have h : toJson State.closed = .str "closed" := by
-                simp [toJson, State.jsonCodec, Json.Codec.ofAlts, Lanes.Alts.map,
-                  Lanes.Alts.sum, Json.Alts.ctor, Lanes.Fields.unit, Json.Fields.object,
-                  Json.mkObj, Json.sortFields, Json.dedupFields, Json.tag]
-              rw [h]; simp [Json.NoExponent]))
+      let po : Jobs.Payload (Option State) := Jobs.Payload.option Jobs.Payload.ofJson
       let ps : Jobs.Payload (Bool ⊕ Nat) := Jobs.Payload.sum .bool .nat
       pj.decode (pj.encode [1, -2, 3]) == some [1, -2, 3]
         && po.decode (po.encode none) == some none

@@ -8,10 +8,10 @@ public import Lanes
 public import Lanes.Proofs
 public import Lanes.Testing
 public import Lanes.Db.CallFlow
-public import Lanes.Web.JobsJson
+public import Lanes.Services.Postgres.Migration
 
-/-! Unit tests and `db_wp` proofs for `TableMap`, `DbM`, `lanes_data schema`, rich `SqlOp`,
-`Jobs` hardening, and `Once.Keys.pruneBefore`. -/
+/-! Unit tests, model checks, DST, live worker throughput test, and `db_wp` proofs for `TableMap`,
+`DbM`, `lanes_data schema`, rich `SqlOp`, `Jobs`/`Once`/`Auth.Rows` `DbM` APIs, and `MigrationOp`. -/
 
 @[expose] public section
 
@@ -587,6 +587,291 @@ def testAuditRegressions : Bool :=
     && !bigClause.eval { id := 512, name := "", balance := 0 }
   uniqParity && likeLinear && keysetValidOk && anyOfCapOk
 
+/-! ## Track F3: `DbM` `Jobs`, `Once`, `Auth.Rows`, `DbM.checkModel`/`DbM.dst`, `MigrationOp`, live `Worker.startDbM` -/
+
+lanes_data structure MailJob where
+  recipient : String
+  priority : Int64
+  note : Option String := none
+  deriving DecidableEq, Repr, ToJson, FromJson
+
+def mailQueue : Jobs.Queue MailJob :=
+  { name := "mail_jobs", payload := Jobs.Payload.ofJson }
+
+def mailRef : TableRef Jobs.JobRow.StandaloneDb Int64 Jobs.JobRow :=
+  Jobs.JobRow.standaloneRef mailQueue.name
+
+def testJobsDbM : Bool :=
+  let cfg : Jobs.Config := { attempts_max := 2, lease_ms := 100, backoff_ms := 10 }
+  let m : Moment := { now_ms := 50, seed := 1 }
+  let ids : Nat → Int64 := fun i => Int64.ofNat (100 + i)
+  let work1 : MailJob := { recipient := "a@x", priority := 1, note := some "welcome" }
+  let work2 : MailJob := { recipient := "b@x", priority := 2 }
+  let enqTxn : TxnM Jobs.JobRow.StandaloneDb
+      (Jobs.Queue.Enqueued × Jobs.Queue.Enqueued × Jobs.Queue.Enqueued) := do
+    let e1 ← mailQueue.enqueueM mailRef "k1" work1 10
+    let e2 ← mailQueue.enqueueM mailRef "k1" work2 5
+    let e3 ← mailQueue.enqueueM mailRef "k2" work2 20
+    return (e1, e2, e3)
+  match enqTxn.run m ids 0 {} with
+  | .error _ => false
+  | .ok ((e1, e2, e3), db1, _) =>
+    let enqOk := e1 == .added 100 && e2 == .already 100 && e3 == .added 102
+    let dueOk := match (mailQueue.listDueM (E := String) mailRef 25 10).runQuery m db1 with
+      | .ok [100, 102] => true
+      | _ => false
+    let findOk := match (mailQueue.findM (E := String) mailRef "k1").runQuery m db1 with
+      | .ok (some j) => j.work == work1 && j.created_at_ms == 50
+      | _ => false
+    -- Poison pill row dead-lettered cleanly by claimM (never aborts!)
+    let poisonRow : Jobs.JobRow :=
+      { id := 999, key := "bad", work := "{not-json", due_ms := 0,
+        status := Jobs.Status.pending.code, attempts := 0, lease := 0 }
+    let dbPoison := mailRef.setMap db1 ((mailRef.getMap db1).upsert 999 poisonRow)
+    let poisonOk := match (mailQueue.claimM (E := String) mailRef cfg 999 25).run m ids 0 dbPoison with
+      | .ok (none, dbP', _) =>
+        match (mailRef.getMap dbP').get 999 with
+        | some r => r.status == Jobs.Status.failed.code && r.note == "unreadable job payload"
+        | none => false
+      | _ => false
+    -- Claim 100, then verify finishWithM rolls back cleanly when onFinish aborts, and commits on ok
+    let claimFinishOk := match (mailQueue.claimM (E := String) mailRef cfg 100 25).run m ids 0 db1 with
+      | .ok (some j100, dbClaimed, _) =>
+        let abortHook : Jobs.Job MailJob → Jobs.Verdict → TxnME Jobs.JobRow.StandaloneDb String Unit :=
+          fun _ _ => .abort "saga rollback"
+        let rolledBack := match (mailQueue.finishWithM mailRef cfg abortHook j100.id j100.lease 30 .ok).run m ids 0 dbClaimed with
+          | .error "saga rollback" => true
+          | _ => false
+        let finished := match (mailQueue.finishAllM (E := String) mailRef cfg 30
+            [⟨j100.id, j100.lease, .ok⟩, ⟨999, 0, .ok⟩]).run m ids 0 dbClaimed with
+          | .ok ([true, false], dbDone, _) =>
+            let cancelled := match (mailQueue.cancelM (E := String) mailRef "k2").run m ids 0 dbDone with
+              | .ok (true, dbCan, _) =>
+                match (mailQueue.pruneTerminalBeforeM (E := String) mailRef 200).run m ids 0 dbCan with
+                | .ok (2, dbPruned, _) => (mailRef.getMap dbPruned).size == 0
+                | _ => false
+              | _ => false
+            cancelled
+          | _ => false
+        j100.lease == 1 && rolledBack && finished
+      | _ => false
+    -- Saturating lease arithmetic near Int64.maxValue never wraps negative
+    let satOk := match (mailQueue.claimM (E := String) mailRef cfg 100 (Int64.maxValue - 5)).run m ids 0 db1 with
+      | .ok (some jSat, _, _) => jSat.due_ms == Int64.maxValue
+      | _ => false
+    enqOk && dueOk && findOk && poisonOk && claimFinishOk && satOk
+
+def testOnceAndAuthDbM : Bool :=
+  let m : Moment := { now_ms := 1000, seed := 1 }
+  let ids : Nat → Int64 := fun i => Int64.ofNat i
+  -- 1. Once.Keys DbM API
+  let keys : Keys String := { name := "idem_m", payload := Jobs.Payload.text }
+  let keyRef : TableRef (TableMap String Keys.KeyEntry) String Keys.KeyEntry :=
+    { codec := Keys.KeyEntry.tableCodec keys.name
+      getMap := id, setMap := fun _ x => x
+      get_set := fun _ _ => rfl, set_get := fun _ => rfl, set_set := fun _ _ _ => rfl }
+  let onceTxn : TxnME (TableMap String Keys.KeyEntry) String (String × String × Keys.CheckResult String) := do
+    let r1 ← keys.onceM keyRef "req-1" "hash-A" (DbM.pure "ans-1") "mismatch"
+    let r2 ← keys.onceM keyRef "req-1" "hash-A" (DbM.pure "SHOULD-NOT-RUN") "mismatch"
+    let chk ← keys.checkM keyRef "req-1" "hash-B"
+    return (r1, r2, chk)
+  let onceOk := match onceTxn.run m ids 0 {} with
+    | .ok (("ans-1", "ans-1", .mismatch), dbK, _) =>
+      let misAbort := match (keys.onceM keyRef "req-1" "hash-B" (DbM.pure "bad") "payload-mismatch").run m ids 0 dbK with
+        | .error "payload-mismatch" => true
+        | _ => false
+      let pruneOk :=
+        match (keys.recordM (E := String) keyRef "req-old" "h" "old" 100).run m ids 0 dbK with
+        | .ok (true, dbK2, _) =>
+          match (Keys.pruneBeforeM (E := String) keyRef 500).run m ids 0 dbK2 with
+          | .ok (1, dbK3, _) => dbK3.contains "req-1" && !dbK3.contains "req-old"
+          | _ => false
+        | _ => false
+      misAbort && pruneOk
+    | _ => false
+  -- 2. Auth.Rows.Sessions DbM API
+  let sCfg : Auth.Rows.Sessions.Config := { idle_s := 60, absolute_s := 300, touch_s := 10 }
+  let sessRef : TableRef (TableMap Int64 Auth.Rows.SessionRow) Int64 Auth.Rows.SessionRow :=
+    { codec := Auth.Rows.Sessions.tableCodec sCfg
+      getMap := id, setMap := fun _ x => x
+      get_set := fun _ _ => rfl, set_get := fun _ => rfl, set_set := fun _ _ _ => rfl }
+  let sessTxn : TxnM (TableMap Int64 Auth.Rows.SessionRow)
+      (Bool × Bool × Option String × Option String × Nat × Option String) := do
+    let o1 ← Auth.Rows.Sessions.openM sessRef 1 "alice" 100
+    let oDup ← Auth.Rows.Sessions.openM sessRef 1 "bob" 100
+    let h1 ← Auth.Rows.Sessions.holderM sCfg sessRef 1 105
+    let a1 ← Auth.Rows.Sessions.acceptsM sCfg sessRef 1 120
+    let mine ← Auth.Rows.Sessions.ofUserM sessRef "alice" 10
+    Auth.Rows.Sessions.closeM sessRef 1
+    let afterClose ← Auth.Rows.Sessions.acceptsM sCfg sessRef 1 125
+    return (o1, oDup, h1, a1, mine.length, afterClose)
+  let sessOk := match sessTxn.run m ids 0 {} with
+    | .ok ((true, false, some "alice", some "alice", 1, none), dbS, _) => dbS.size == 0
+    | _ => false
+  -- 3. Auth.Rows.Failures DbM API
+  let fCfg : Auth.Rows.Failures.Config := { limit := 2, lockout_s := 120 }
+  let failRef : TableRef (TableMap String Auth.Rows.AttemptsRow) String Auth.Rows.AttemptsRow :=
+    { codec := Auth.Rows.Failures.tableCodec fCfg
+      getMap := id, setMap := fun _ x => x
+      get_set := fun _ _ => rfl, set_get := fun _ => rfl, set_set := fun _ _ _ => rfl }
+  let failTxn : TxnM (TableMap String Auth.Rows.AttemptsRow) (Bool × Bool × Bool × Bool × Bool) := do
+    let l0 ← Auth.Rows.Failures.lockedM fCfg failRef "alice" 10
+    let _ ← Auth.Rows.Failures.failedM fCfg failRef "alice" 10
+    let l1 ← Auth.Rows.Failures.lockedM fCfg failRef "alice" 11
+    let _ ← Auth.Rows.Failures.failedM fCfg failRef "alice" 12
+    let l2 ← Auth.Rows.Failures.lockedM fCfg failRef "alice" 15
+    Auth.Rows.Failures.succeededM fCfg failRef "alice" 15
+    let l2Still ← Auth.Rows.Failures.lockedM fCfg failRef "alice" 15
+    Auth.Rows.Failures.unlockM failRef "alice"
+    let l3 ← Auth.Rows.Failures.lockedM fCfg failRef "alice" 16
+    return (l0, l1, l2, l2Still, l3)
+  let failOk := match failTxn.run m ids 0 {} with
+    | .ok ((false, false, true, true, false), _, _) => true
+    | _ => false
+  onceOk && sessOk && failOk
+
+lanes_data structure MiniAccount where
+  id : Int64
+  balance : Int64
+  deriving DecidableEq, Repr, Hashable
+  table mini_accounts key id
+
+abbrev MiniDb := TableMap Int64 MiniAccount
+
+def miniRef : TableRef MiniDb Int64 MiniAccount where
+  codec := mini_accounts.codec
+  getMap := id
+  setMap _ m := m
+  get_set _ _ := rfl
+  set_get _ := rfl
+  set_set _ _ _ := rfl
+
+def miniDbNonNeg (db : MiniDb) : Bool :=
+  db.rows.all fun a => 0 ≤ a.balance.toInt
+
+def testDbMCheckAndDst : Bool :=
+  let init : MiniDb := TableMap.ofList [(1, { id := 1, balance := 10 })]
+  let soundExec : Int64 → TxnM MiniDb Bool := fun delta => do
+    if delta.toInt < 0 then return false
+    match ← miniRef.get 1 with
+    | none => return false
+    | some a =>
+      let _ ← miniRef.upsert { a with balance := a.balance + delta }
+      return true
+  let buggyExec : Int64 → TxnM MiniDb Bool := fun delta => do
+    match ← miniRef.get 1 with
+    | none => return false
+    | some a =>
+      let _ ← miniRef.upsert { a with balance := a.balance + delta }
+      return true
+  let prop : Check.Property (DbM.CheckWorld MiniDb String Int64 Bool) :=
+    .always "balances non-negative" fun w => w.dbs.all miniDbNonNeg
+  let cfg : DbM.CheckConfig := {
+    store := { calls_max := 2 }
+    fault := { mayCrash := true }
+    storeFails := true
+    storeUnknown := true }
+  let rep := DbM.checkModel soundExec init [(0, 5), (1, -3)] [prop] cfg { maxStates := 5000 }
+  let dstOk := (DbM.dst soundExec init [(0, 5), (1, -3)] [prop] cfg { runs := 40, maxSteps := 20 }).ok
+  let dstBug := !(DbM.dst buggyExec init [(0, -25)] [prop] cfg { runs := 40, maxSteps := 20 }).ok
+  -- Compose with an external Outside service via DbM.dstWithOutside
+  let extOut : Model.Outside (DbM.CheckIn String Int64 Bool) (DbM.CheckOut String Int64 Bool) Nat := {
+    init := 0
+    allow := fun n x =>
+      match x with
+      | .request id _ => if id == n && n < 2 then some (n + 1) else none
+      | .store _ => none
+    observe := fun n _ => n }
+  let extSamples : DbM.OutsideDriver MiniDb String Int64 Bool Nat → List (DbM.CheckIn String Int64 Bool) :=
+    fun d => if d.2 < 2 then [.request d.2 5] else []
+  let outProp : Check.Property (DbM.OutsideWorld Unit (DbM.CheckIn String Int64 Bool)
+      (DbM.CheckOut String Int64 Bool) MiniDb String Int64 Bool Nat) :=
+    .always "outside balances non-negative" fun w => w.dbs.all miniDbNonNeg
+  let dstExtOk := (DbM.dstWithOutside (DbM.checkProcess String Int64 Bool) soundExec init
+    (DbM.checkStorePort String Int64 Bool) extOut extSamples [outProp] cfg
+    (opts := { runs := 30, maxSteps := 20 })).ok
+  rep.ok && dstOk && dstBug && dstExtOk
+
+def testMigrationConsolidation : Bool :=
+  let t0 : Table := {
+    name := "widgets"
+    key := 1
+    columns := [{ name := "id", ty := .int }, { name := "name", ty := .text }] }
+  let m1 := Migration.fromOps "0001_create_widgets" [.createTable t0]
+  let m2 := Migration.fromOps "0002_add_note"
+    [ .addColumn "widgets" { name := "note", ty := .text, nullable := true } .null,
+      .addIndex "widgets" { name := "by_name", columns := [1] } ]
+  let m3 := Migration.ofRawSql "0003_raw_comment"
+    "COMMENT ON TABLE \"widgets\" IS 'v1';"
+    "SELECT 1;"
+  let pgFiles := Migration.postgresFiles [m1, m2, m3]
+  let pgServiceFiles := Postgres.Migration.files [m1, m2, m3]
+  let sqFiles := Migration.sqliteFiles [m1, m2, m3]
+  let schemaAfter := [m1, m2, m3].foldl (fun s m => m.schema s) []
+  let opsCountOk := m1.toOps.length == 1 && m2.toOps.length == 2 && m3.toOps.length == 1
+  let pgOk := pgFiles == pgServiceFiles
+    && pgFiles.length == 3
+    && (pgFiles[0]?.map (·.2.contains "CREATE TABLE")).getD false
+    && (pgFiles[1]?.map (·.2.contains "ADD COLUMN")).getD false
+    && (pgFiles[1]?.map (·.2.contains "CREATE INDEX")).getD false
+    && (pgFiles[2]?.map (·.2.contains "COMMENT ON TABLE")).getD false
+  let sqOk := sqFiles.length == 3
+    && (sqFiles[0]?.map (·.2.contains "CREATE TABLE")).getD false
+    && (sqFiles[2]?.map (·.2.contains "SELECT 1")).getD false
+  let schemaOk := match schemaAfter with
+    | [t] => t.name == "widgets" && t.columns.length == 3 && t.indexes.length == 1
+    | _ => false
+  opsCountOk && pgOk && sqOk && schemaOk
+
+/-- Live `Worker.startDbM` throughput test: with `poll_ms := 1000` and `batch_max := 4`, enqueuing
+32 jobs must finish in well under `1500ms` (proving the old ~16 jobs/s sleep-between-batches cap
+is removed via immediate `Lanes.Hint` re-polling). -/
+def live : IO (List (String × Bool)) := do
+  let mem ← Db.Memory.Database.new
+  let .ok () ← mem.declareSchema [mailQueue.table]
+    | return [("jobs worker DbM: declareSchema", false)]
+  let cfg : Db.Worker.Config Bool := {
+    jobs := { attempts_max := 2, lease_ms := 5000, batch_max := 4 }
+    finish_max := ⟨4, by decide⟩
+    classify := fun
+      | true => .ok
+      | false => .retry "retry" }
+  let store := mem.typedStore (mailQueue.workerCmdHandler mailRef cfg.jobs)
+  let totalJobs : Nat := 32
+  let mut enqOk := true
+  for i in [:totalJobs] do
+    let w : MailJob := { recipient := s!"u{i}@example.com", priority := Int64.ofNat i }
+    let res ← mem.runTxn (mailQueue.enqueueM mailRef s!"job-{i}" w 0)
+    match res with
+    | .ok (.added _) => pure ()
+    | _ => enqOk := false
+  let doneCount ← IO.mkRef 0
+  let perform (_run : Jobs.Run) (_deadline_ms : Nat) (_work : MailJob) :
+      Std.Async.Async (Option Bool) := do
+    doneCount.modify (· + 1)
+    return some true
+  let t0 ← IO.monoMsNow
+  let .ok worker ← IO.wait (← (Db.Worker.startDbM cfg mailQueue mailRef store perform (poll_ms := 1000)).asTask)
+    | return [("jobs worker DbM: starts worker", false)]
+  let finishedInTime ← do
+    let mut ok := false
+    for _ in [:75] do
+      if (← doneCount.get) ≥ totalJobs then
+        ok := true
+        break
+      IO.sleep 20
+    pure ok
+  let elapsed_ms := (← IO.monoMsNow) - t0
+  let _ ← IO.wait (← worker.stop.asTask)
+  let finalDone ← doneCount.get
+  let remainingDue ← mem.runQuery (mailQueue.listDueM (E := String) mailRef 9999999999999 64)
+  let noneDue := match remainingDue with
+    | .ok [] => true
+    | _ => false
+  return [
+    ("jobs worker DbM: Worker.startDbM drains 32 jobs with poll_ms=1000 in <1500ms (no 16 jobs/s cap)",
+      enqOk && finishedInTime && finalDone == totalJobs && noneDue && elapsed_ms < 1500) ]
+
 def tests : List (String × Bool) :=
   [ ("TableMap: relational ops, predicates, aggregates, keyset, skipLocked, returning", testTableMap),
     ("DbM & lanes_data schema: pipelined both, freshId retry memoization, query & DDL", testDbMAndMemo),
@@ -598,6 +883,14 @@ def tests : List (String × Bool) :=
     ("DbM audit regressions: unique secondary index parity, DP LIKE, nullable keyset guard, anyOf 512 cap", testAuditRegressions),
     ("Jobs hardening: LawfulJson payload, headroom, attemptsMax, saturating Int64, poison-pill, isolation, prune",
       testJobsHardening),
-    ("Once.Keys: byCreated secondary index and pruneBefore TTL retention", testOncePrune) ]
+    ("Once.Keys: byCreated secondary index and pruneBefore TTL retention", testOncePrune),
+    ("Jobs DbM: lanes_data ToJson/FromJson payload, enqueueM/listDueM/claimM/poison-pill/finishWithM/pruneTerminalBeforeM",
+      testJobsDbM),
+    ("Once & Auth.Rows DbM: requestHash mismatch, replay, pruneBeforeM, Sessions & Failures TableRef APIs",
+      testOnceAndAuthDbM),
+    ("DbM.checkModel & DbM.dst: model checking, reproducible DST shrinking, and dstWithOutside composition",
+      testDbMCheckAndDst),
+    ("Migration consolidation: MigrationOp single source of truth for Postgres/SQLite SQL & schema",
+      testMigrationConsolidation) ]
 
 end LanesTests.DbM

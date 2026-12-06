@@ -95,6 +95,9 @@ instance [DecidableEq K] [DecidableEq V] : DecidableEq (TableMap K V) :=
 instance [Repr K] [Repr V] : Repr (TableMap K V) where
   reprPrec m p := Repr.addAppParen ("TableMap " ++ reprArg m.entries) p
 
+instance [Hashable K] [Hashable V] : Hashable (TableMap K V) where
+  hash m := hash m.entries
+
 def empty : TableMap K V := ⟨[], List.nodup_nil⟩
 
 instance : EmptyCollection (TableMap K V) := ⟨empty⟩
