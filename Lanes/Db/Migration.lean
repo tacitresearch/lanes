@@ -366,17 +366,29 @@ for PostgreSQL SQL, SQLite SQL, and Lean proofs/in-memory runs. -/
 def ofOps (name : String) (ops : List MigrationOp) (before : Schema := []) : Migration :=
   { name, tables := before, ops := some ops }
 
-/-- Compile a migration built with `ofOps` (or from `tables`) to PostgreSQL SQL. -/
-def postgresCompiled (before : Schema := m.tables) : CompiledSql :=
-  match m.ops with
-  | some os => MigrationOp.compilePostgres os before
-  | none => { statements := m.tables.flatMap Ddl.postgresTableStmts }
+/-- Alias for `ofOps`: build a migration from a typed `MigrationOp` sequence. -/
+abbrev fromOps := @ofOps
 
-/-- Compile a migration built with `ofOps` (or from `tables`) to SQLite SQL. -/
-def sqliteCompiled (before : Schema := m.tables) : CompiledSql :=
+/-- Escape hatch: build a migration from raw PostgreSQL and SQLite SQL statements plus an optional
+pure Lean `Db → Db` step via `MigrationOp.rawSql`. -/
+def ofRawSql (name pgSql sqSql : String) (leanStep : Db → Db := id) (before : Schema := []) :
+    Migration :=
+  ofOps name [.rawSql pgSql sqSql leanStep] before
+
+/-- Canonical `MigrationOp` representation of any `Migration` (preserving `ops` directly when set,
+or lowering legacy `{ tables, rows }` shims into `.createTable` + `.rawSql`). -/
+def toOps : List MigrationOp :=
   match m.ops with
-  | some os => MigrationOp.compileSqlite os before
-  | none => { statements := m.tables.flatMap Ddl.sqliteTableStmts }
+  | some os => os
+  | none => m.tables.map .createTable ++ [.rawSql "" "" m.rows]
+
+/-- Compile a migration to PostgreSQL SQL through `MigrationOp.compilePostgres`. -/
+def postgresCompiled (before : Schema := m.tables) : CompiledSql :=
+  MigrationOp.compilePostgres m.toOps before
+
+/-- Compile a migration to SQLite SQL through `MigrationOp.compileSqlite`. -/
+def sqliteCompiled (before : Schema := m.tables) : CompiledSql :=
+  MigrationOp.compileSqlite m.toOps before
 
 /-- Pair `(name, postgresSqlText)` ready to pass to `Postgres.Typed.migrateOnce` / `prepare`. -/
 def postgresFile (before : Schema := m.tables) : String × String :=
@@ -408,6 +420,18 @@ def schema (before : Schema) : Schema :=
   match m.ops with
   | none => before.filter (fun t => !m.tables.any (·.name == t.name)) ++ m.tables
   | some os => MigrationOp.applySchemaAll os before
+
+/-- Compile a sequence of `Migration`s into `(name, postgresSqlText)` pairs, threading the
+evolving schema from `before`. -/
+def postgresFiles : List Migration → (before : Schema := []) → List (String × String)
+  | [], _ => []
+  | m :: ms, before => m.postgresFile before :: postgresFiles ms (m.schema before)
+
+/-- Compile a sequence of `Migration`s into `(name, sqliteSqlText)` pairs, threading the
+evolving schema from `before`. -/
+def sqliteFiles : List Migration → (before : Schema := []) → List (String × String)
+  | [], _ => []
+  | m :: ms, before => m.sqliteFile before :: sqliteFiles ms (m.schema before)
 
 /-- **The obligation of a migration.** Every database `before` holds of, migrated, is one
 `after` holds of. -/

@@ -106,23 +106,99 @@ lean_lib LanesWeb where
   globs := #[.submodules `Lanes.Runtime, .submodules `Lanes.Web]
   needs := #[`@/liveScript]
 
-/-- Unified verification kernel and outside service/platform models (`Lanes/Model/`, `Lanes/Outside/`). -/
+/-- Unified verification kernel, outside models, and co-located `*Model` / `Contract` modules
+(`Lanes/Model/`, `Lanes/Outside/`, plus `*Model.lean` and `Lanes/Db/Contract.lean`). -/
 @[default_target]
 lean_lib LanesModel where
   roots := #[`Lanes.Model, `Lanes.Outside]
-  globs := #[.andSubmodules `Lanes.Model, .submodules `Lanes.Outside]
+  globs := #[
+    .andSubmodules `Lanes.Model,
+    .submodules `Lanes.Outside,
+    .one `Lanes.Db.Model,
+    .one `Lanes.Db.DbMModel,
+    .one `Lanes.Db.Contract,
+    .one `Lanes.Db.WorkerModel,
+    .one `Lanes.Web.Http.ClientModel
+  ]
 
-/-- Model checker, lasso liveness, DST, and `Process` bridges (`Lanes/Check/`). -/
+/-- Model checker, lasso liveness, DST, `Process` bridges, and co-located `*Check` modules. -/
 @[default_target]
 lean_lib LanesCheck where
   roots := #[`Lanes.Check]
-  globs := #[.andSubmodules `Lanes.Check]
+  globs := #[
+    .andSubmodules `Lanes.Check,
+    .one `Lanes.Db.Check,
+    .one `Lanes.Db.DbMCheck
+  ]
 
-/-- Shared proof helpers and framework proof/semantics umbrellas (`Lanes/Proof/`, `Lanes.Proofs`, `Lanes.Semantics`). -/
+/-- Shared proof helpers, framework proof/semantics umbrellas, and all co-located `*Sound` / `Wp`
+modules (matching `LanesCli/Layers.lean`). Declared after `LanesLib`/`LanesDb`/`LanesWeb`/
+`LanesModel`/`LanesCheck` so `Package.findModule?` assigns every `*Sound` module to `LanesProofs`. -/
 @[default_target]
 lean_lib LanesProofs where
   roots := #[`Lanes.Proofs, `Lanes.Semantics, `Lanes.Proof]
-  globs := #[.one `Lanes.Proofs, .one `Lanes.Semantics, .submodules `Lanes.Proof]
+  globs := #[
+    .one `Lanes.Proofs,
+    .one `Lanes.Semantics,
+    .submodules `Lanes.Proof,
+    .one `Lanes.Check.BridgeSound,
+    .one `Lanes.Check.DstSound,
+    .one `Lanes.Check.FingerprintSound,
+    .one `Lanes.Check.LassoSound,
+    .one `Lanes.Check.SearchSound,
+    .one `Lanes.Db.ContractSound,
+    .one `Lanes.Db.DbMSound,
+    .one `Lanes.Db.DbMStoreSound,
+    .one `Lanes.Db.FootprintSound,
+    .one `Lanes.Db.JobsSound,
+    .one `Lanes.Db.LiveSound,
+    .one `Lanes.Db.MemoryLiveSound,
+    .one `Lanes.Db.MemorySound,
+    .one `Lanes.Db.MigrationSound,
+    .one `Lanes.Db.OnceSound,
+    .one `Lanes.Db.ReadOnlySound,
+    .one `Lanes.Db.SequencedSound,
+    .one `Lanes.Db.Sound,
+    .one `Lanes.Db.VersionSound,
+    .one `Lanes.Db.WorkerSound,
+    .one `Lanes.Db.Wp,
+    .one `Lanes.Lib.Encoding.CsvSound,
+    .one `Lanes.Lib.Encoding.DerSound,
+    .one `Lanes.Lib.Encoding.Json.BasicSound,
+    .one `Lanes.Lib.Encoding.Json.ParserSound,
+    .one `Lanes.Lib.Encoding.Json.PrinterSound,
+    .one `Lanes.Lib.Encoding.Json.SafeSound,
+    .one `Lanes.Lib.LogSound,
+    .one `Lanes.Lib.Net.ChannelSound,
+    .one `Lanes.Lib.Net.DialSound,
+    .one `Lanes.Lib.Net.UrlSound,
+    .one `Lanes.Web.Auth.RowsSound,
+    .one `Lanes.Web.Auth.TokenSound,
+    .one `Lanes.Web.Html.BasicSound,
+    .one `Lanes.Web.Html.HtmxSound,
+    .one `Lanes.Web.Html.SanitizeSound,
+    .one `Lanes.Web.Http.AcceptSound,
+    .one `Lanes.Web.Http.ConnSound,
+    .one `Lanes.Web.Http.CookieSound,
+    .one `Lanes.Web.Http.CorsSound,
+    .one `Lanes.Web.Http.EffectRouterSound,
+    .one `Lanes.Web.Http.GateSound,
+    .one `Lanes.Web.Http.HubSound,
+    .one `Lanes.Web.Http.LiveWireSound,
+    .one `Lanes.Web.Http.MediaTypeSound,
+    .one `Lanes.Web.Http.MultipartSound,
+    .one `Lanes.Web.Http.OffloadSound,
+    .one `Lanes.Web.Http.OpsSound,
+    .one `Lanes.Web.Http.ReadRequestSound,
+    .one `Lanes.Web.Http.RouteSound,
+    .one `Lanes.Web.Http.RouterSound,
+    .one `Lanes.Web.Http.SigV4Sound,
+    .one `Lanes.Web.Http.SseSound,
+    .one `Lanes.Web.Http.StreamingSound,
+    .one `Lanes.Web.Http.WebSocketSessionSound,
+    .one `Lanes.Web.Http.WebSocketSound,
+    .one `Lanes.Web.Http.WireSound
+  ]
 
 /-- Testing kit and counterexample search (`Lanes/Testing/`), never linked in serving binaries. -/
 @[default_target]

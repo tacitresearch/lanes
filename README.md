@@ -132,10 +132,10 @@ Verification runs from fastest feedback to strongest guarantee:
 Every framework claim — with its theorem, check, test, and accepted limits — is one line in
 `docs/CLAIMS.md`. In short:
 
-- **Proved in Lanes itself:** Store-contract lifting (`Memory.keeps`, `Db.invariant`), outbox
-  at-least-once delivery under fairness and steady store/clock assumptions
-  (`Jobs.Contract.worker_atLeastOnce`), multi-worker lease mutual exclusion
-  (`Worker.two_workers_mutex`), live-route bounded recheck liveness
+- **Proved in Lanes itself:** Store-contract lifting (`DbM.Store.invariant`, `DbM.Store.invariant_sql`,
+  `Memory.keeps`, `Db.invariant`), multi-worker lease mutual exclusion and outbox safety
+  (`Worker.two_workers_mutex`, `Worker.once_each`, `Queue.claimM_deadLetters_poison`,
+  `Keys.onceM_mismatch`), live-route bounded recheck liveness
   (`Live.recheck_notifies_within_interval`), contiguous sequenced tables
   (`Sequenced.wp_sequence_contiguous`), HTML escaping and URL sanitization (`Html.lex_render`,
   `Html.safeUrl_scheme`), route round-trips and router body/auth/CSRF guards (`Route.match?_link`,
@@ -148,7 +148,7 @@ Every framework claim — with its theorem, check, test, and accepted limits —
 - **Checked against oracles & mutants:** Parsers and service models are fuzzed and replayed against
   Go, Python, real PostgreSQL, Redis, and Moto/S3 (`oracles/README.md`), and nightly mutation runs
   (`scripts/mutants.py`) verify claims catch injected bugs.
-- **Trusted computing base:** The IO adapters, per-core event loop, and C bindings — about 16,000 lines as `lake exe lanes stats` prints it —
+- **Trusted computing base:** The IO adapters, per-core event loop, and C bindings — about 18,000 lines as `lake exe lanes stats` prints it —
   plus PostgreSQL and SQLite matching their store models. Every trusted file, why it is trusted,
   and how it is tested is listed in `TRUSTED.md`.
 

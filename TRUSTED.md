@@ -426,7 +426,7 @@ Trusted of every C file (`native/`):
 
 ### The worker of a jobs table
 
-`Lanes/Web/IO/Jobs.lean`, 234 lines
+`Lanes/Web/IO/Jobs.lean`, 330 lines
 
 - **Trusted:**
   - An attempt's answer, or `unknown` when it throws or gives none, is handed back with the
@@ -434,6 +434,10 @@ Trusted of every C file (`native/`):
   - An input that finds the inbox full is dropped, which the model allows. A job whose answer
     is lost is due again when its lease runs out.
   - Every tick carries the worker's salt, 8 random bytes drawn once at its start.
+  - When work was found and free slots open up, the loop wakes the ticker immediately via `Hint`
+    instead of waiting out `poll_ms`; when a listing returns empty, it sleeps `poll_ms`.
+  - `Worker.startDbM` and `Worker.startDbMWith` dispatch `.due` listings as read-only queries via
+    `store.query` and `.claim`/`.finish` via `store.exec`, mapping `Db.Outcome` to `Db.Result`.
   - An attempt over HTTP (`Jobs.http`) carries `Run.sentKey` in a header, in place of any
     value the call has there.
   - With `telemetry`, an attempt whose work names a span (`trace`) is recorded as its child,
@@ -883,6 +887,22 @@ given rows in a transaction it rolls back, for the oracle and an application's c
 - **Trusted:** The application-supplied `spec` and `tables` footprint are trusted to match what
   the raw SQL string computes and reads; SQL backends enforce read-only execution
   (`BEGIN READ ONLY` on PostgreSQL, `PRAGMA query_only = ON` on SQLite).
+
+### Unproved runtime and PostgreSQL state-machine modules
+
+`Lanes/Services/Postgres/EngineState.lean`, 713 lines\
+`Lanes/Services/Postgres/CoreState.lean`, 619 lines\
+`Lanes/Web/LiveState.lean`, 474 lines\
+`Lanes/Web/CoresTypes.lean`, 225 lines\
+`Lanes/Web/ServerConfig.lean`, 124 lines
+
+- **Does:** Pure state structures, step transitions, and configuration types extracted from the
+  PostgreSQL engine/core loops, live-route server hub, and per-core HTTP runtime (`IO/` shells).
+- **Trusted:** These modules have no proved soundness theorems yet; they are exercised by the live
+  PostgreSQL, live-route, and per-core HTTP test suites (`LanesTests/PostgresStore.lean`,
+  `LanesTests/PostgresCores.lean`, `LanesTests/LiveServe.lean`, `LanesTests/CoresLive.lean`).
+- **Not tested:** Formal invariants over arbitrary interleavings of `EngineState`, `CoreState`, and
+  `LiveState` transitions.
 
 ### What pure code decides is not listed
 

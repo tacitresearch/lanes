@@ -2,17 +2,20 @@
 Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
-import Lanes.Db.JobsContract
+import Lanes.Check
 import LanesTests.Worker
 
 /-!
-The contract of jobs (`Lanes/Db/JobsContract.lean`) checked on the worker beside the store's
-model and a service that honours keys: a job committed at the start is attempted, or given up
-with its attempts spent. Until the last tick the worker may crash, in one check, the process may
-restart, in another, or the store may lose answers, in a third. From the last tick on none of it
-happens, as the contract assumes from `n₀` on. A run ends when nothing is in flight, no answer of
-the store is to come, and the service has answered every attempt (`Contract.Answered`). Each tick
-gives a salt of its own, so the process after a restart draws one the process before did not.
+The liveness and safety contract of jobs checked on `Jobs.Worker` beside the store's model and a
+service that honours idempotency keys: a job committed at the start is attempted, or given up with
+its attempts spent.
+
+- Exhaustive reachability checks (`Check.search`): until the last tick the worker may crash, the
+  process may restart, or the store may lose answers; from the last tick on none of it happens.
+- Fair-liveness model checks (`Check.live` / `Lasso`, `Lanes/Check/Lasso.lean`): under weak
+  fairness (restarts, inbox/outbox progress, store replies, attempt replies, and ticks), every
+  enqueued pending job leads to `attempted || givenUp` with zero starving lassos (plus a negative
+  check verifying that dropping tick fairness produces a `.starved` lasso).
 -/
 
 namespace LanesTests.JobContract
@@ -61,10 +64,17 @@ def steady (f : Faults) (w : W) : Bool :=
   w.world.1.up && w.world.1.state.1.now_ms == (ticks f).getLast?.getD 0
     && 0 < w.world.1.state.1.turn
 
+def givenUpIn (jobs : Jobs.Config) (k : Int64) (db : Db) : Bool :=
+  (jobsOf db).any fun j => j.id == k && j.status == .failed && jobs.spent j
+
+def pendingJob (w : W) (k : Int64) : Bool :=
+  w.world.2.1.2.worlds.all fun world =>
+    (jobsOf world.db).any fun j => j.id == k && j.status == .pending
+
 def attemptedJob (w : W) (k : Int64) : Bool := w.world.2.1.1.attempts.any (·.1 == k)
 
 def givenUpJob (w : W) (k : Int64) : Bool :=
-  w.world.2.1.2.worlds.all fun world => Contract.givenUpIn queue (config).jobs k world.db
+  w.world.2.1.2.worlds.all fun world => givenUpIn config.jobs k world.db
 
 def attempted (w : W) : Bool := attemptedJob w job
 
@@ -108,10 +118,82 @@ def report (name : String) (f : Faults) (callsMax : Nat := 8) : String × Bool :
   let r := check f callsMax
   (LanesTests.Worker.report name r, r.ok && r.witnesses.length == (props f).length - 3)
 
+/-! ## `Lasso` (`Check.live`) fair-liveness model checks for `Jobs.Worker` -/
+
+inductive FairObligation where
+  | restart
+  | inbox
+  | outbox
+  | storeReply
+  | attempt
+  | tick
+  deriving DecidableEq, Repr, Hashable
+
+/-- Weak-fairness obligations for a live `Jobs.Worker`: a crashed worker restarts, queued
+inbox/outbox events progress, in-flight store calls and job attempts get answered, and remaining
+clock ticks arrive. -/
+def workerFairness (includeTick : Bool := true) :
+    Check.Fairness W (Lanes.Model.Process.Event WIn WOut) FairObligation where
+  due w :=
+    (if !w.world.1.up then [.restart] else [])
+    ++ (if w.world.1.up && !w.world.1.inbox.isEmpty then [.inbox] else [])
+    ++ (if w.world.1.up && !w.world.1.outbox.isEmpty then [.outbox] else [])
+    ++ (if w.world.2.1.2.worlds.any fun world =>
+          !world.pending.isEmpty || !world.done.isEmpty || !world.refused.isEmpty
+        then [.storeReply] else [])
+    ++ (if !w.world.2.2.pending.isEmpty then [.attempt] else [])
+    ++ (if includeTick && !w.world.2.1.1.ticks.isEmpty then [.tick] else [])
+  takes ev o :=
+    match ev, o with
+    | .restart, .restart => true
+    | .deliver _, .inbox => true
+    | .output _, .outbox => true
+    | .input (.inl (.store _)), .storeReply => true
+    | .input (.inl (.ran ..)), .attempt => true
+    | .input (.inl (.tick ..)), .tick => true
+    | _, _ => false
+
+/-- Fault wrapper allowing crashes/restarts only before the last tick (modeling recovery into a
+steady period where the final tick arrives while the worker is up). -/
+def withFaultsBeforeLastTick (f : Faults) (callsMax : Nat := 8) :
+    Check.Model W (Lanes.Model.Process.Event WIn WOut) :=
+  let fcfg : Lanes.Model.Process.FaultConfig := { mayCrash := f.crash || f.restart }
+  let base := (worker 1000).withOutsideModel (worldLive f callsMax) fcfg (samplesLive f.losses f.restart)
+  let m := withFaults base (if f.crash then 1 else 0) (if f.restart then 1 else 0)
+  { init := m.init
+    next := fun fw =>
+      (m.next fw).filter fun (ev, _) =>
+        match ev with
+        | .crash => !fw.world.2.1.1.ticks.isEmpty
+        | _ => true }
+
+def jobLeadsTo : Check.LeadsTo W where
+  name := "every committed pending job leads to attempted or given-up"
+  p w := pendingJob w job
+  q w := attempted w || givenUp w
+
 set_option compiler.extract_closed false in
-/-- A crash and answers lost together. -/
+def lassoReport (name : String) (f : Faults) (callsMax : Nat := 8) : String × Bool :=
+  let r := Check.live (withFaultsBeforeLastTick f callsMax) (workerFairness true) [jobLeadsTo]
+    { maxStates := 5000000 }
+  (s!"{name}: {r.states} states, {r.transitions} transitions, {if r.ok then "PASS" else "FAIL"}",
+   r.ok)
+
+set_option compiler.extract_closed false in
+def lassoNegativeReport : String × Bool :=
+  let r := Check.live (withFaultsBeforeLastTick ⟨false, false, false⟩ 6) (workerFairness false)
+    [jobLeadsTo] { maxStates := 500000 }
+  let caught := match r.failure with
+    | some (.starved _ _) => true
+    | _ => false
+  (s!"jobs lasso negative: dropping tick fairness yields a starving lasso ({r.states} states)",
+   caught)
+
+set_option compiler.extract_closed false in
+/-- A crash and answers lost together, plus larger Lasso fair-liveness bounds. -/
 def large (_ : Unit) : List (String × Bool) :=
-  [report "jobs: a job committed is attempted at least once, or given up, with a crash and answers lost" ⟨true, true, false⟩]
+  [ report "jobs: a job committed is attempted at least once, or given up, with a crash and answers lost" ⟨true, true, false⟩,
+    lassoReport "jobs lasso (large): fair liveness with crash before last tick" ⟨true, false, false⟩ 6 ]
 
 set_option compiler.extract_closed false in
 def pureTasks : List (Unit → List (String × Bool)) :=
@@ -119,7 +201,11 @@ def pureTasks : List (Unit → List (String × Bool)) :=
     fun _ => [report "jobs: a job committed is attempted at least once, or given up, with answers lost until the last tick"
       ⟨false, true, false⟩],
     fun _ => [report "jobs: a job committed is attempted at least once, with a restart of the process until the last tick"
-      ⟨false, false, true⟩] ]
+      ⟨false, false, true⟩],
+    fun _ => [lassoReport "jobs lasso: fair liveness with crash before last tick" ⟨true, false, false⟩ 5,
+              lassoReport "jobs lasso: fair liveness with restart before last tick" ⟨false, false, true⟩ 4,
+              lassoNegativeReport],
+    fun _ => [lassoReport "jobs lasso: fair liveness with lost store answers before last tick" ⟨false, true, false⟩ 4] ]
 
 set_option compiler.extract_closed false in
 def tests (_ : Unit) : List (String × Bool) :=

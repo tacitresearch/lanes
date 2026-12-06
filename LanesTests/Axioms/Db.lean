@@ -4,7 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes.Semantics
 import Lanes.Db.CallFlow
-import Lanes.Web.JobsJson
+import Lanes.Lib.Encoding.Json.SafeSound
 
 /-! The axiom gate (see `LanesTests/Axioms.lean`) for the theorems of `Lanes/Db/`. -/
 
@@ -497,7 +497,7 @@ import Lanes.Web.JobsJson
 /-- info: 'Lanes.Db.Txn.wp_scanCols' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Txn.wp_scanCols
 
--- Lanes.Web.JobsJson
+-- Lanes.Lib.Encoding.Json.SafeSound
 /-- info: 'Lanes.Json.depth_le_compress_length' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Json.depth_le_compress_length
 
@@ -601,16 +601,7 @@ import Lanes.Web.JobsJson
 /-- info: 'Lanes.Db.Returning.precise_secondary_index' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Returning.precise_secondary_index
 
--- Lanes.Db.JobsContract
-/-- info: 'Lanes.Db.Jobs.Contract.holds_run' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Db.Jobs.Contract.holds_run
-
-/-- info: 'Lanes.Db.Jobs.Contract.worker_atLeastOnce' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Db.Jobs.Contract.worker_atLeastOnce
-
-/-- info: 'Lanes.Db.Jobs.Contract.decided_attempted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Db.Jobs.Contract.decided_attempted
-
+-- Lanes.Db.JobsSound
 /-- info: 'Lanes.Db.Jobs.Queue.finishWith_abort' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Jobs.Queue.finishWith_abort
 
@@ -787,3 +778,46 @@ import Lanes.Web.JobsJson
 
 /-- info: 'Lanes.Db.TableRef.modifyReturning_sql_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.TableRef.modifyReturning_sql_sound
+
+-- Lanes.Db.DbMStoreSound
+/-- info: 'Lanes.Db.DbM.Store.invariant' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Db.DbM.Store.invariant
+
+/-- info: 'Lanes.Db.DbM.Store.invariant_sql' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.DbM.Store.invariant_sql
+
+/-- info: 'Lanes.Db.DbM.Store.outside_invariant' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.DbM.Store.outside_invariant
+
+-- Lanes.Db.Jobs
+/-- info: 'Lanes.Db.Jobs.Payload.JsonWire.decodeJson_encodeJson' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Payload.JsonWire.decodeJson_encodeJson
+
+-- Lanes.Db.JobsSound
+/-- info: 'Lanes.Db.Jobs.Queue.claimM_deadLetters_poison' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.claimM_deadLetters_poison
+
+/-- info: 'Lanes.Db.Jobs.Queue.claimM_stale' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.claimM_stale
+
+/-- info: 'Lanes.Db.Jobs.Queue.claimM_leases_no_wrap' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.claimM_leases_no_wrap
+
+/-- info: 'Lanes.Db.Jobs.Queue.finishWithM_abort' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.finishWithM_abort
+
+/-- info: 'Lanes.Db.Jobs.Queue.finishM_once' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.finishM_once
+
+/-- info: 'Lanes.Db.Jobs.Queue.pruneTerminalBeforeM_preserves_pending' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.pruneTerminalBeforeM_preserves_pending
+
+-- Lanes.Db.OnceSound
+/-- info: 'Lanes.Db.Keys.onceM_replay' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Keys.onceM_replay
+
+/-- info: 'Lanes.Db.Keys.onceM_mismatch' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Keys.onceM_mismatch
+
+/-- info: 'Lanes.Db.Keys.pruneBeforeM_preserves_recent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Keys.pruneBeforeM_preserves_recent

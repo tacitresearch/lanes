@@ -66,3 +66,15 @@ import Lanes.Semantics
 
 /-- info: 'Lanes.Model.Process.withOutsideModel_refines' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Model.Process.withOutsideModel_refines
+
+/-- info: 'Lanes.Model.Process.spec_refines_model' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Model.Process.spec_refines_model
+
+/-- info: 'Lanes.Model.Process.withOutside_refines_model' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Model.Process.withOutside_refines_model
+
+/-- info: 'Lanes.Model.Process.withOutside_invariant_of_model' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Model.Process.withOutside_invariant_of_model
+
+/-- info: 'Lanes.Model.Process.withOutside_invariant_of_search' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Model.Process.withOutside_invariant_of_search

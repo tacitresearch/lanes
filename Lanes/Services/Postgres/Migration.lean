@@ -92,4 +92,9 @@ def differs (m : Db.Migration) (db : Db) (got : List (Db.Table × Option (List R
       if sorted t rows == want then none
       else some s!"{t.name}: PostgreSQL holds {repr rows}, the function gives {repr want}"
 
+/-- Compile a sequence of `Db.Migration`s (`MigrationOp`-backed) into `(name, sql)` pairs ready
+for `Postgres.Typed.migrateOnce` / `Postgres.Typed.prepare`. -/
+def files (ms : List Db.Migration) (before : Schema := []) : List (String × String) :=
+  Db.Migration.postgresFiles ms before
+
 end Lanes.Postgres.Migration

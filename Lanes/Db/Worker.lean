@@ -23,8 +23,9 @@ The worker has `batch_max` places (`held`, `Within`), batches answers up to `fin
 listings across `spread` partitions starting from its `salt`, and keeps nothing across crashes that
 a restart may not lose (`now_ms`, `nextCall`, `salt`).
 
-Its `Lanes.Model.Process` and `Outside` composition live in `Lanes/Db/WorkerModel.lean`. Theorems:
-`Lanes/Db/WorkerSound.lean` and `Lanes/Db/JobsContract.lean`.
+Its `Lanes.Model.Process` and `Outside` composition live in `Lanes/Db/WorkerModel.lean`. Safety
+theorems live in `Lanes/Db/WorkerSound.lean`; fair-liveness is checked with `Check.live` (`Lasso`)
+in `LanesTests/JobContract.lean`.
 -/
 
 @[expose] public section
