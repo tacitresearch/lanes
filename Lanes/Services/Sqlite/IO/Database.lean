@@ -526,7 +526,9 @@ def runRawQuery {S E α : Type} (db : Database) (q : RawQuery S E α)
             | .row _ | .count _ | .bool _ | .agg _ | .unit =>
               discard <| s.exec .rollback
               return .aborted "expected rows from rawRead"
-        | verdict => return Stage.refused verdict) with
+        | .conflict => return .conflict
+        | .dropped => return .dropped
+        | .error code => return .error code) with
       | some a => pure a
       | none => pure .dropped
     if let some c := db.counts then c.count kind (Tally.attempted a)

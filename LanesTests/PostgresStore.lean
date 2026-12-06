@@ -470,7 +470,7 @@ def dbmLive (cfg : Client.Config) : Async (List (String × Bool)) := do
   pool1.close
   let freshRefillOk :=
     (match fiveRes with | .ok xs => xs.length == 5 && xs.eraseDups.length == 5 && xs.all (0 < ·) | _ => false)
-    && (match noSrcRes with | .failed why => why.contains "sequence Source" | _ => false)
+    && (match noSrcRes with | .failed why => why.contains "Postgres.Typed.Source" | _ => false)
   -- 8. Live PostgreSQL 16 pg_constraint FK verification in Typed.checkTables
   let fkParent : Table := { name := "pg_fk_p", key := 1, columns := [{ name := "id", ty := .int }] }
   let fkChild : Table :=
@@ -488,7 +488,7 @@ def dbmLive (cfg : Client.Config) : Async (List (String × Bool)) := do
       sql := "CREATE TABLE \"pg_fk_c\" (\"id\" bigint NOT NULL, \"pid\" bigint NOT NULL, PRIMARY KEY (\"id\"), FOREIGN KEY (\"pid\") REFERENCES \"pg_fk_p\" (\"id\") ON DELETE CASCADE)" })
     let cascDiff ← Typed.checkTables s [fkParent, fkChild]
     discard <| s.exec (.statement { sql := "DROP TABLE IF EXISTS pg_fk_c; DROP TABLE IF EXISTS pg_fk_p" })
-    return goodDiff.isEmpty && cascDiff.any (·.contains "mutating foreign key")
+    return goodDiff.isEmpty && cascDiff.any (·.contains "foreign key mutating action")
   -- 9. Strict process-wide Budget (`Pool.Config.max = 2`) under 4 concurrent queries.
   let maxSeen ← IO.mkRef 0
   let slowQ : RawQuery WidgetDb String Int64 :=

@@ -62,11 +62,11 @@ private def validationTests : List (String × Bool) :=
       columns := [{ name := "id", ty := .int }, { name := "pid", ty := .text }],
       foreignKeys := [{ columns := [1], refTable := "members", refColumns := ["id"], onDelete := .restrict }] }
   let goodFks : List (List (Option String)) :=
-    [ [some "posts", some "author_id", some "members", some "id", some "r"],
-      [some "posts", some "parent_id", some "posts", some "id", some "r"] ]
+    [ [some "posts", some "posts_author_id_fkey", some "members", some "author_id", some "id", some "r"],
+      [some "posts", some "posts_parent_id_fkey", some "posts", some "parent_id", some "id", some "r"] ]
   let cascadeFks : List (List (Option String)) :=
-    [ [some "posts", some "author_id", some "members", some "id", some "c"],
-      [some "posts", some "parent_id", some "posts", some "id", some "r"] ]
+    [ [some "posts", some "posts_author_id_fkey", some "members", some "author_id", some "id", some "c"],
+      [some "posts", some "posts_parent_id_fkey", some "posts", some "parent_id", some "id", some "r"] ]
   [ ("table valid: rejects Postgres system columns xmin/xmax/ctid/cmin/cmax/tableoid", sysColBad),
     ("table valid: rejects combined table_name + '_' + index_name > 63 bytes", !tooLongIdxTbl.valid),
     ("table valid: validates foreign keys and rejects out-of-bounds columns",
@@ -79,7 +79,7 @@ private def validationTests : List (String × Bool) :=
       (Lanes.Postgres.Sql.foreignKeysDiff [membersTbl, postsTbl] goodFks).isEmpty
         && !(Lanes.Postgres.Sql.foreignKeysDiff [membersTbl, postsTbl] []).isEmpty
         && (Lanes.Postgres.Sql.foreignKeysDiff [membersTbl, postsTbl] cascadeFks).any
-            (·.contains "mutating foreign key")) ]
+            (·.contains "foreign key mutating action")) ]
 
 private def ddlTests : List (String × Bool) :=
   let pgDdl := Ddl.postgresSchemaDdl [membersTbl, postsTbl] [("lanes_ids", 1024)]
