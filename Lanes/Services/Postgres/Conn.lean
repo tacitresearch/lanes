@@ -403,11 +403,8 @@ def Frontend.ends : Frontend → Bool
   | .query _ | .sync => true
   | _ => false
 
-private def encodeMessages (ms : List Frontend) : ByteArray :=
-  ms.foldl Frontend.pushWire .empty
-
-@[no_expose] def Request.encode (r : Request) (u : Use := .once) : ByteArray :=
-  encodeMessages (Request.messages r u)
+def Request.encode (r : Request) (u : Use := .once) : ByteArray :=
+  (Request.messages r u).foldl Frontend.pushWire .empty
 
 /-- Out-of-band `CancelRequest` payload for this connection, if `BackendKeyData` was received. -/
 def cancelBytes (c : Conn) : Option ByteArray :=
