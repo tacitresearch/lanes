@@ -222,7 +222,7 @@ Trusted of every C file (`native/`):
 `Lanes/Web/IO/Cores/Offload.lean`, 168 lines\
 `Lanes/Web/IO/Cores/Types.lean`, 87 lines\
 `Lanes/Web/IO/Cores/Acceptor.lean`, 116 lines\
-`Lanes/Web/IO/Cores/Loop.lean`, 994 lines\
+`Lanes/Web/IO/Cores/Loop.lean`, 992 lines\
 `Lanes/Web/IO/Hub.lean`, 240 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 130 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 70 lines\
@@ -332,7 +332,7 @@ Trusted of every C file (`native/`):
 ### Serving with a store
 
 `Lanes/Web/IO/Store.lean`, 44 lines\
-`Lanes/Web/IO/Router.lean`, 615 lines
+`Lanes/Web/IO/Router.lean`, 617 lines
 
 - **Trusted:** `Http.App.serve` runs pure `RouteEff` branches inline on the core loop, dispatch `.query`, `.liveQuery`, and `.txn` directly to each
   core's `Cores.EffectDriver`, and offload `.hashPassword`, `.verifyPassword`, `.httpCall`, `.ext`,
@@ -345,7 +345,7 @@ Trusted of every C file (`native/`):
 
 ### Live routes served
 
-`Lanes/Web/IO/Live.lean`, 377 lines\
+`Lanes/Web/IO/Live.lean`, 384 lines\
 `Lanes/Web/IO/live.js`, run by the browser, which `lanes lint` does not count
 
 - **Does:** One dedicated machine thread steps the indexed live machine (`Db.Live.Indexed.step`)
@@ -576,7 +576,7 @@ Trusted of every C file (`native/`):
 
 ### The PostgreSQL client's IO
 
-`Lanes/Services/Postgres/IO/Engine.lean`, 1116 lines
+`Lanes/Services/Postgres/IO/Engine.lean`, 1151 lines
 
 Unified non-blocking `Loop`-backed PostgreSQL transport (`Wire`), process-wide connection
 `Budget`, shared DNS `HostBook`, HA multi-host failover (`targetSessionAttrs`), out-of-band
@@ -602,9 +602,9 @@ bridge (`Session`, `Pool`, `BgListenerHandle`), and `Env.io`.
     (the premise of `Pool.never_again`). A connection is reported opened only once it is.
     The engine tells `Lanes.Pool.step` each checkout, opening, failure, checkin, expiry, idle
     connection it sheds and the pool's close, and performs what it answers. At the close it tells
-    `failed` for each open put off and for each connection still being opened, which it drops.
-    A connection handed back after `Pool.close` is not told: it stays open until the engine's
-    loop ends.
+    `failed` for each open put off and for each connection still being opened, which it drops, and
+    keeps its handle to the engine until every connection in a client's hands is handed back so
+    `Pool.step` closes each one.
   - A file's mode is read via C `stat(2)` (`Tls.fileMode`, zero subprocesses). A file whose mode
     `stat(2)` cannot give is treated as world-readable so a password file is refused rather than
     read unchecked.
@@ -633,7 +633,7 @@ bridge (`Session`, `Pool`, `BgListenerHandle`), and `Env.io`.
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/Core.lean`, 858 lines\
+`Lanes/Services/Postgres/IO/Core.lean`, 864 lines\
 `Lanes/Services/Postgres/IO/Database.lean`, 155 lines\
 `Lanes/Services/Postgres/IO/Migration.lean`, 52 lines
 
@@ -652,10 +652,9 @@ rolls back, for the oracle and an application's checks only (`Lanes.Services.Pos
     (`HostBook`), 16-round read caps, and out-of-band `CancelRequest` on query timeout all run
     directly through `Postgres.Wire`.
   - On HTTP core loops, the driver tells `Lanes.Pool.step` each checkout, opening, failure,
-    checkin, expiry and idle connection it sheds (`Pool.Event.shed`), acquires/releases slots
-    from the shared `Postgres.Budget`, and sheds when another core or `BgLoop` contends for a slot.
-    When the core stops it drops every connection and resets the pool's state without telling
-    `Pool.step`.
+    checkin, expiry, idle connection it sheds (`Pool.Event.shed`), and its close (`Pool.Event.close`)
+    at core stop, acquires/releases slots from the shared `Postgres.Budget`, and sheds when another
+    core or `BgLoop` contends for a slot.
   - `BEGIN` goes with the first operation's statement (or `DbM.both` batch) as one request
     (`Request.beginThen` / `Request.batch`). After an error in a batch PostgreSQL skips every
     message up to the `Sync`, so a statement sent with a `BEGIN` that failed is not run.

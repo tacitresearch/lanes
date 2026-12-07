@@ -532,17 +532,19 @@ def App.serveBackend {Q : Type → Type u} {Cmd : Type → Type v}
                   place.answer (id, Cors.applyOpt router.cors req resp)
                   return true
               if let some rl := router.rateLimit then
-                let lim? ← topRl.modifyGet fun tab => rl.check router.proxy tab req
+                let rlCore := rl.forCore place.cores
+                let lim? ← topRl.modifyGet fun tab => rlCore.check router.proxy tab req
                 if let some resp := lim? then
                   place.answer (id, Cors.applyOpt router.cors req resp)
                   return true
               let routed := router.route req
               if let some ep := routed.endpoint then
                 if let some rl := ep.rateLimit then
+                  let rlCore := rl.forCore place.cores
                   let key := "/" ++ "/".intercalate ep.prefixSegs
                   let lim? ← subRls.modifyGet fun m =>
                     let tab := m[key]?.getD {}
-                    let (res, tab') := rl.check router.proxy tab req
+                    let (res, tab') := rlCore.check router.proxy tab req
                     (res, m.insert key tab')
                   if let some resp := lim? then
                     place.answer (id, Cors.applyOpt router.cors req resp)

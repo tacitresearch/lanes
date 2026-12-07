@@ -703,11 +703,17 @@ def stop (core : DbMCore) : BaseIO Unit := do
   for (job, res) in finishes do
     core.count job.kind (·.ended res)
     job.onFinalFailure res
-  for (id, _) in lines do core.drop id
+  core.clients.set {}
+  core.push (.pool .close)
+  let deferred ← core.deferredOpens.modifyGet fun n => (n, 0)
+  for _ in [0:deferred] do core.push (.pool .failed)
+  let opening ← core.opening.modifyGet fun xs => (xs, [])
+  for _ in opening do core.push (.pool .failed)
+  core.drain
+  for (id, _) in (← core.lines.get).toList do core.drop id
   for (sock, _) in (← core.cancels.get).toList do core.place.close sock
-  core.cancels.set {}; core.moreReadable.set #[]; core.deferredOpens.set 0
-  core.todo.set #[]; core.retries.set #[]; core.clients.set {}
-  core.opening.set []; core.poolState.set {}
+  core.cancels.set {}; core.moreReadable.set #[]
+  core.todo.set #[]; core.retries.set #[]
   core.hosts.release
 
 def openOnPlace (pool : Pool) (source : Option Source) (counts : Option Counts)
