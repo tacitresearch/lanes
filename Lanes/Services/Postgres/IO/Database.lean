@@ -76,7 +76,7 @@ def «open» (cfg : Client.Config) (policy : Lanes.Pool.Config := {})
 
 /-- Run migrations and verify `schema` against the database before calling `store`. When
 `liveTables` is non-empty, also ensures `lanes_announced` exists. -/
-@[no_expose] def prepareSchema (db : Database) (schema : Schema) (liveTables : List String := []) :
+def prepareSchema (db : Database) (schema : Schema) (liveTables : List String := []) :
     Async (List String) := do
   let problems ← prepare db.pool.cfg schema db.migrations (db.source.map (·.sequence)).toList
     db.allowExtraColumns

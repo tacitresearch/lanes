@@ -141,7 +141,7 @@ structure HostBook where
 
 namespace HostBook
 
-@[no_expose] def acquire (table : ResolverTable) (cfg : Client.Config) : BaseIO HostBook := do
+def acquire (table : ResolverTable) (cfg : Client.Config) : BaseIO HostBook := do
   let mut entries : Std.HashMap String (IO.Ref (Option ByteArray)) := {}
   let mut acquired : List (String × SharedResolver) := []
   for t in cfg.targets do
@@ -488,8 +488,6 @@ private abbrev BgSession :=
     (IO.Promise Reply) (IO.Promise (Option (String × String))) (Option Tls.Trusted) HostBook
 
 private abbrev BgListenPhase := BgListenPhaseOf Tls.Session
-
-private abbrev BgListener := BgListenerOf Tls.Session ListenSpec (Option Tls.Trusted) HostBook
 
 private abbrev BgState :=
   BgStateOf Tls.Session (IO.Ref Conn) (IO.Promise (Except (Option Closing) Session))
@@ -1055,7 +1053,7 @@ structure Pool where
 
 namespace Pool
 
-@[no_expose] def new (cfg : Client.Config) (policy : Lanes.Pool.Config := {}) : BaseIO Pool :=
+def new (cfg : Client.Config) (policy : Lanes.Pool.Config := {}) : BaseIO Pool :=
   return {
     cfg, policy
     state := ← IO.mkRef {}

@@ -32,7 +32,8 @@ written definition of the prefix that another definition of the prefix calls.
 `apply` edits the sources at the line numbers of the data, so it runs once per `uses.sh` run:
 rebuild and run `uses.sh` again before a second wave. `imports` reads a build log and gives each
 failing module `import all` of the modules it imports whose changed names its source has; an
-`import all` of a module that is not imported is removed. What is left is by hand: a
+`import all` of a module that is not imported is removed, and so is an `@[no_expose]` the log
+says has no effect (the module does not expose its bodies). What is left is by hand: a
 `theorem … := rfl` about a definition that is no longer exposed needs `:= by rfl`, and a private
 helper under a public function that importers specialise fails downstream with
 `Unknown constant _private…` and stays public.
@@ -331,6 +332,7 @@ def imported(module):
 
 def imports(log_path):
     todo = json.load(open(f"{CACHE}/plan.json"))
+    log = open(log_path).read()
     changed = collections.defaultdict(set)
     for name in todo["private"] + todo["no_expose"]:
         changed[todo["at"][name][0]].add(name.split(".")[-1])
@@ -343,7 +345,13 @@ def imports(log_path):
                 text = text.replace(f"import all {m}\n", "")
             open(path, "w").write(text)
             print(f"{path}: removed import all of {stray}, which it does not import")
-    failed = sorted(set(re.findall(r"^error: ((?:Lanes|LanesTests)/[\w/]+\.lean):\d", open(log_path).read(), re.M)))
+    for path, line in sorted(set(re.findall(r"^warning: ([\w/.]+\.lean):(\d+):\d+: `@\[no_expose\]` has no effect", log, re.M))):
+        lines = open(path).read().split("\n")
+        i = int(line) - 1
+        lines[i] = lines[i].replace("@[no_expose] ", "", 1).replace(", no_expose]", "]", 1)
+        open(path, "w").write("\n".join(lines))
+        print(f"{path}:{line}: removed @[no_expose], which has no effect there")
+    failed = sorted(set(re.findall(r"^error: ((?:Lanes|LanesTests)/[\w/]+\.lean):\d", log, re.M)))
     for path in failed:
         text = open(path).read()
         if not re.search(r"^module\s*$", text, re.M):

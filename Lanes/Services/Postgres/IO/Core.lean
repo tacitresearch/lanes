@@ -484,7 +484,7 @@ private def runSignals (core : DbMCore) (id : Nat) (line : Line) (sigs : Array W
     BaseIO Line :=
   handleSignals core id line sigs
 
-@[no_expose] def keep (core : DbMCore) (id : Nat) (line : Line) : BaseIO Unit := do
+def keep (core : DbMCore) (id : Nat) (line : Line) : BaseIO Unit := do
   unless line.wire.closed && !line.wire.opened do core.putLine id line
 
 private def open_ (core : DbMCore) (retry : Bool := false) : BaseIO Unit := do
@@ -540,7 +540,7 @@ def refused (core : DbMCore) : Want → BaseIO Unit
   | .ids job .. | .attempt job .. => core.push (.ended job .dropped (pure ()))
   | .prune => core.pruning.set false
 
-@[no_expose] def pooled (core : DbMCore) (event : Lanes.Pool.Event) : BaseIO Unit := do
+def pooled (core : DbMCore) (event : Lanes.Pool.Event) : BaseIO Unit := do
   let actions ← core.poolState.modifyGet fun state =>
     let (state, actions) := Lanes.Pool.step core.policy state event
     (actions, state)
@@ -604,7 +604,7 @@ def ended (core : DbMCore) (job : Job) (attempt : Attempt Unit Unit) (deliver : 
     job.rstate.set next
     core.retries.modify (·.push (now + wait, .start job))
 
-@[no_expose] def drain (core : DbMCore) : BaseIO Unit := do
+def drain (core : DbMCore) : BaseIO Unit := do
   repeat
     let todo ← core.todo.modifyGet fun t => (t, #[])
     if todo.isEmpty then break
@@ -655,7 +655,7 @@ def txn {S E R : Type} [Tables S] (core : DbMCore) (reqId : ReqId) (kind : Strin
     (fun e => onDone (.aborted e))
     (fun outcome => onDone (unanswered outcome))
 
-@[no_expose] def tick (core : DbMCore) : BaseIO Unit := do
+def tick (core : DbMCore) : BaseIO Unit := do
   let now ← core.place.now_ms
   for (sock, flags) in ← core.moreReadable.modifyGet fun a => (a, #[]) do core.ready sock flags
   for _ in [0:(← core.deferredOpens.modifyGet fun n => (n, 0))] do core.open_ true
@@ -699,7 +699,7 @@ def cancel (core : DbMCore) (reqId : ReqId) : BaseIO Unit := do
   for line in activeLinesMatchingReq reqId (← core.lines.get) do core.fireCancel line
   unless waiting.isEmpty do core.drain
 
-@[no_expose] def stop (core : DbMCore) : BaseIO Unit := do
+def stop (core : DbMCore) : BaseIO Unit := do
   let lines := (← core.lines.get).toList
   let (finishes, clearedPrune) := collectStopFinishes lines (← core.clients.get).toList
     (← core.retries.get) (← core.todo.get)
@@ -839,7 +839,7 @@ private def checkDeclared (s : Session) (schema : Schema) (sequences : List Sql.
     (allowExtraColumns : Bool := false) : Async (List String) := do
   return (← checkTables s schema allowExtraColumns) ++ (← checkSequences s sequences)
 
-@[no_expose] def prepare (cfg : Client.Config) (schema : Schema) (files : List (String × String))
+def prepare (cfg : Client.Config) (schema : Schema) (files : List (String × String))
     (sequences : List Sql.Sequence := []) (allowExtraColumns : Bool := false) : Async (List String) := do
   match ← connect cfg with
   | .error _ => return [s!"cannot connect to PostgreSQL at {cfg.host}:{cfg.port}"]

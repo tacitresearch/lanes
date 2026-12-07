@@ -80,7 +80,7 @@ private def Provider.join (p : Provider) : Async Unit :=
   discard <| Net.resolved p.done
 
 /-- Stop the background refresh loop and wait for it to finish. -/
-@[no_expose] def Provider.close (p : Provider) : Async Unit := do
+def Provider.close (p : Provider) : Async Unit := do
   p.stop
   p.join
 
@@ -168,7 +168,7 @@ def originFrom (vars : Environment.Vars) : IO (Imds.Origin × Option String) := 
 private def originWithTokenFile : IO (Imds.Origin × Option String) := do
   originFrom (← Environment.vars chainVariables)
 
-@[no_expose] def origin : IO Imds.Origin := do
+def origin : IO Imds.Origin := do
   return (← originWithTokenFile).1
 
 /-- What a process signs with, found as `origin` says. -/
@@ -195,7 +195,7 @@ provider started on a container's endpoint or the instance's metadata service, w
 them synchronously before returning and again before they expire (re-reading
 `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE` on each refresh). `none` when there are no keys and the
 metadata service is turned off. -/
-@[no_expose] def find (config : Refresh.Config := {}) (client : Client.Config := {}) : Async (Option Found) := do
+def find (config : Refresh.Config := {}) (client : Client.Config := {}) : Async (Option Found) := do
   match ← originWithTokenFile with
   | (.keys creds, _) => return some (.keys creds)
   | (.role source, tokenFile) => return some (.role (← start source config client tokenFile))

@@ -480,7 +480,7 @@ def checkTables (s : Session) (schema : Schema) (allowExtraColumns : Bool := fal
 
 /-- Run pending migrations, verify `schema` (tables, indexes, foreign keys, collations, options),
 and seed `lanes_ids`. Returns `[]` on success or the list of startup problems. -/
-@[no_expose] def prepareSchema (db : Database) (schema : Schema) : Async (List String) := do
+def prepareSchema (db : Database) (schema : Schema) : Async (List String) := do
   let prepared ← db.onConnection fun s => do
     let errors ← db.prepareTables s schema
     if !errors.isEmpty then return errors
