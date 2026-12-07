@@ -32,6 +32,10 @@ At each limit and fault:
 - **An announcement lost.** A listener that fell behind hears `lost`, and every watch of its
   instance is told (`resync`). One lost with nothing to say so is told only by a re-check
   ("Timing"), which no fair run owes: without one the subscriber stays behind.
+- **A commit heard late.** An instance does not keep a watch's version. A watch made at a version
+  that saw a commit its instance has not yet heard is told when the instance hears it, if the
+  commit wrote what the watch reads: a refetch that finds nothing new, within
+  `Reader.Config.poll_ms` of the commit on PostgreSQL.
 - **Several instances.** Each hears the store's announcements itself, through the database, so a
   subscriber is told by its own instance of a write any instance made.
 
