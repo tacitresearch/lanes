@@ -1135,14 +1135,6 @@ def findEndpoint {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → T
       router.endpoints.findSome? fun ep => (ep.run router.proxy asGet).map (ep, ·)
     else none
 
-/-- Whether `req` is governed by a top-level or mounted sub-router `RateLimitPolicy`. -/
-def hasRateLimitFor {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E : Type}
-    (router : EffectRouter Q Cmd Ext E) (req : Request) : Bool :=
-  router.rateLimit.isSome ||
-    match router.findEndpoint req with
-    | some (ep, _) => ep.rateLimit.isSome
-    | none => false
-
 /-- Deduplicated HTTP methods allowed on `segs` across all mounted sub-routers. -/
 def allowedMethods {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E : Type}
     (router : EffectRouter Q Cmd Ext E) (segs : List String) : List Method :=
@@ -1156,30 +1148,50 @@ def subPreflight? {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → 
   router.endpoints.findSome? fun ep =>
     if ep.matchPath normSegs then ep.cors.bind (·.preflight? req) else none
 
-/-- Decide the `RouteEff` for `req`: enforces top-level/sub-router CORS preflight, trailing-slash
-redirect (`308`), mounted endpoint policies, `405 Method Not Allowed` (`Allow`), and `404`. -/
-def decide {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E : Type}
-    (router : EffectRouter Q Cmd Ext E) (req : Request) : RouteEff Q Cmd Ext E Response :=
-  match router.cors.bind (·.preflight? req) with
-  | some resp => .pure resp
-  | none =>
-    match router.trailingSlash.redirectTarget? req with
-    | some target =>
-      .pure (Cors.applyOpt router.cors req (Response.redirect target 308))
-    | none =>
-      match router.subPreflight? req with
+/-- What the router makes of a request: the endpoint that matched it, if one did, and the effect. -/
+structure Routed (Q : Type → Type u) (Cmd : Type → Type v) (Ext : Type → Type) (E : Type) :
+    Type (max 1 u v) where
+  endpoint : Option (MountedEndpoint Q Cmd Ext E)
+  eff : RouteEff Q Cmd Ext E Response
+
+/-- Match `req` once and decide its `RouteEff`: enforces top-level/sub-router CORS preflight,
+trailing-slash redirect (`308`), mounted endpoint policies, `405 Method Not Allowed` (`Allow`),
+and `404`. -/
+def route {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E : Type}
+    (router : EffectRouter Q Cmd Ext E) (req : Request) : Routed Q Cmd Ext E :=
+  let hit := router.findEndpoint req
+  { endpoint := hit.map (·.1)
+    eff :=
+      match router.cors.bind (·.preflight? req) with
       | some resp => .pure resp
       | none =>
-        let eff :=
-          match router.findEndpoint req with
-          | some (_, e) => e
+        match router.trailingSlash.redirectTarget? req with
+        | some target =>
+          .pure (Cors.applyOpt router.cors req (Response.redirect target 308))
+        | none =>
+          match router.subPreflight? req with
+          | some resp => .pure resp
           | none =>
-            let allowed := router.allowedMethods req.path
-            if allowed.isEmpty then .pure (router.notFound req)
-            else .pure (router.onMethodNotAllowed allowed req)
-        match router.cors with
-        | none => eff
-        | some cfg => eff.mapResponse (cfg.apply req)
+            let eff :=
+              match hit with
+              | some (_, e) => e
+              | none =>
+                let allowed := router.allowedMethods req.path
+                if allowed.isEmpty then .pure (router.notFound req)
+                else .pure (router.onMethodNotAllowed allowed req)
+            match router.cors with
+            | none => eff
+            | some cfg => eff.mapResponse (cfg.apply req) }
+
+/-- The `RouteEff` for `req`. -/
+def decide {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E : Type}
+    (router : EffectRouter Q Cmd Ext E) (req : Request) : RouteEff Q Cmd Ext E Response :=
+  (router.route req).eff
+
+/-- Whether the request is governed by a top-level or mounted sub-router `RateLimitPolicy`. -/
+def Routed.rateLimited {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E : Type}
+    (routed : Routed Q Cmd Ext E) (router : EffectRouter Q Cmd Ext E) : Bool :=
+  router.rateLimit.isSome || routed.endpoint.any (·.rateLimit.isSome)
 
 end EffectRouter
 
@@ -1278,10 +1290,11 @@ def execEff {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} 
     execEff request lb (k (lb.runExt op))
 
 def checkSubRateLimit {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E Db : Type}
-    (lb : Loopback Q Cmd Db Ext E) (req : Request) : Option Response × Loopback Q Cmd Db Ext E :=
-  match lb.router.findEndpoint req with
+    (lb : Loopback Q Cmd Db Ext E) (endpoint : Option (MountedEndpoint Q Cmd Ext E))
+    (req : Request) : Option Response × Loopback Q Cmd Db Ext E :=
+  match endpoint with
   | none => (none, lb)
-  | some (ep, _) =>
+  | some ep =>
     match ep.rateLimit with
     | none => (none, lb)
     | some rl =>
@@ -1292,7 +1305,7 @@ def checkSubRateLimit {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type 
 
 /-- Send one `Request` through shared `EffectRouter.prepareRequest` (lowercase headers, single-pass
 `parseMultipart`, `Form.overrideMethod`), top-level and sub-router `RateLimitPolicy` checks,
-`router.decide`, and `execEff`. -/
+`router.route`, and `execEff`. -/
 def send {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E Db : Type}
     (lb : Loopback Q Cmd Db Ext E) (request : Request) : Loopback Q Cmd Db Ext E × Response :=
   let baseReq : Request := { request with
@@ -1305,10 +1318,11 @@ def send {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E 
   match topLim? with
   | some resp => (lb, Cors.applyOpt lb.router.cors req resp)
   | none =>
-    let (subLim?, lb) := lb.checkSubRateLimit req
+    let routed := lb.router.route req
+    let (subLim?, lb) := lb.checkSubRateLimit routed.endpoint req
     match subLim? with
     | some resp => (lb, Cors.applyOpt lb.router.cors req resp)
-    | none => lb.execEff req (lb.router.decide req)
+    | none => lb.execEff req routed.eff
 
 /-- Run a socket's actions: each correlated `.query`/`.txn` is admitted and completed through
 `WsCalls`, and one not admitted is answered `wsBusy`. -/

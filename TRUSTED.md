@@ -332,7 +332,7 @@ Trusted of every C file (`native/`):
 ### Serving with a store
 
 `Lanes/Web/IO/Store.lean`, 44 lines\
-`Lanes/Web/IO/Router.lean`, 626 lines
+`Lanes/Web/IO/Router.lean`, 622 lines
 
 - **Trusted:** `Http.App.serveEffect` runs pure `RouteEff` branches inline on the core loop, dispatch `.query`, `.liveQuery`, and `.txn` directly to each
   core's `Cores.EffectDriver`, and offload `.hashPassword`, `.verifyPassword`, `.httpCall`, `.ext`,

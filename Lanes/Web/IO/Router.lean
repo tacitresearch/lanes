@@ -282,6 +282,15 @@ def App.serveBackend {Q : Type → Type u} {Cmd : Type → Type v}
           else prevArrives
         | none => prevArrives
       ops := { config.ops with metrics := return (← prevMetrics) ++ (← opts.metrics) } }
+    let inline (id : ReqId) (req : Request) : Except Response (ReqId × Request) :=
+      let routed := router.route req
+      if routed.rateLimited router then .ok (id, req)
+      else
+        match routed.eff with
+        | .pure resp => .error resp
+        | .query .. | .liveQuery .. | .txn .. | .hashPassword .. | .verifyPassword ..
+        | .randomBytes .. | .httpCall .. | .stream .. | .streamPull .. | .ws .. | .ext .. =>
+          .ok (id, req)
     let dispatch : Cores.Dispatch (ReqId × Request) := {
       prepare := Effect.EffectRouter.prepareRequest
       decode := fun id req =>
@@ -292,21 +301,8 @@ def App.serveBackend {Q : Type → Type u} {Cmd : Type → Type v}
         else if hasLive then
           match Live.scriptResponse? req with
           | some resp => .error resp
-          | none =>
-            if !router.hasRateLimitFor req then
-              match router.decide req with
-              | .pure resp => .error resp
-              | .query .. | .liveQuery .. | .txn .. | .hashPassword .. | .verifyPassword ..
-              | .randomBytes .. | .httpCall .. | .stream .. | .streamPull .. | .ws .. | .ext .. =>
-                .ok (id, req)
-            else .ok (id, req)
-        else if !router.hasRateLimitFor req then
-          match router.decide req with
-          | .pure resp => .error resp
-          | .query .. | .liveQuery .. | .txn .. | .hashPassword .. | .verifyPassword ..
-          | .randomBytes .. | .httpCall .. | .stream .. | .streamPull .. | .ws .. | .ext .. =>
-            .ok (id, req)
-        else .ok (id, req)
+          | none => inline id req
+        else inline id req
     }
     let stopAll : BaseIO Unit := do
       if let some runner := liveRunner then runner.stop
@@ -547,7 +543,8 @@ def App.serveBackend {Q : Type → Type u} {Cmd : Type → Type v}
                 if let some resp := lim? then
                   place.answer (id, Cors.applyOpt router.cors req resp)
                   return true
-              if let some (ep, _) := router.findEndpoint req then
+              let routed := router.route req
+              if let some ep := routed.endpoint then
                 if let some rl := ep.rateLimit then
                   let key := "/" ++ "/".intercalate ep.prefixSegs
                   let lim? ← subRls.modifyGet fun m =>
@@ -557,9 +554,8 @@ def App.serveBackend {Q : Type → Type u} {Cmd : Type → Type v}
                   if let some resp := lim? then
                     place.answer (id, Cors.applyOpt router.cors req resp)
                     return true
-              let eff := router.decide req
               activeReqs.modify (·.insert id)
-              stepEff id req eff
+              stepEff id req routed.eff
               return true
             onUpgrade := fun sockId msg reply => do
               match msg with
