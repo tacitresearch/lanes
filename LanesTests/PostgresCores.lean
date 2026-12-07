@@ -137,8 +137,7 @@ def refusals : IO (List (String × Bool)) := do
 /-- Serve `asksRouter` on loops backed by `db`: whether the store's driver serves on one core
 with zero offload threads, and what `count` answers. -/
 def countOn (db : Database) : IO (Bool × Nat × String) := do
-  let backend := (db.store PgStoreDb String).backend id
-  let server ← Http.serve (App.serveEffect asksRouter backend) { port := 0, cores := 1, offload_max := 0 }
+  let server ← Http.serve (App.serveEffect asksRouter (db.store PgStoreDb String) id) { port := 0, cores := 1, offload_max := 0 }
   let at_ := server.port
   let counted ← get at_ "count"
   server.stop.block
@@ -219,7 +218,7 @@ def live : IO (List (String × Bool)) := do
   unless errors.isEmpty do return [(s!"postgres on a loop: the table is created: {errors}", false)]
   let counts ← Lanes.Db.Counts.new
   let db : Database := { pool := ← Pool.new cfg { max := 2 }, counts := some counts }
-  let server ← Http.serve (App.serveEffect asksRouter ((db.store PgStoreDb String).backend id))
+  let server ← Http.serve (App.serveEffect asksRouter (db.store PgStoreDb String) id)
     { port := 0, cores := 1, offload_max := 0 }
   let at_ := server.port
   let served := server.cores == 1
@@ -234,7 +233,7 @@ def live : IO (List (String × Bool)) := do
   let tally := (← counts.read).get "txn"
   server.stop.block
   let giving : Database := { pool := ← Pool.new cfg { max := 2 }, source := some (← Typed.Source.new ids) }
-  let server ← Http.serve (App.serveEffect (givesRouter givenTxn) ((giving.store PgStoreDb String).backend id))
+  let server ← Http.serve (App.serveEffect (givesRouter givenTxn) (giving.store PgStoreDb String) id)
     { port := 0, cores := 1, offload_max := 0 }
   let at_ := server.port
   let mut given := []
@@ -245,7 +244,7 @@ def live : IO (List (String × Bool)) := do
   let noneTxn : TxnM PgStoreDb (List Int64) := pure []
   let noneDb : Database := { pool := ← Pool.new cfg { max := 2 }, source := some missing }
   let onTasks ← ((noneDb.store _ _).txn "none" noneTxn).block
-  let server ← Http.serve (App.serveEffect (givesRouter noneTxn) ((noneDb.store PgStoreDb String).backend id))
+  let server ← Http.serve (App.serveEffect (givesRouter noneTxn) (noneDb.store PgStoreDb String) id)
     { port := 0, cores := 1, offload_max := 0 }
   let at_ := server.port
   let onLoop ← get at_ "none"

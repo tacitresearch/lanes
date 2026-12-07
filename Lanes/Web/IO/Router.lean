@@ -13,7 +13,7 @@ public import Lanes.Web.IO.Store
 
 /-!
 Serving typed `Effect.EffectRouter` on per-core event loops (`Lanes/Web/IO/Cores.lean`):
-`App.serveEffect` executes pure routes inline on the core loop, DB `.query`/`.liveQuery`/`.txn` directly on each core's `Cores.EffectDriver`,
+`App.serveEffect` serves a router on a `Db.Store` (`App.serveBackend` on the store's per-core drivers). It executes pure routes inline on the core loop, DB `.query`/`.liveQuery`/`.txn` directly on each core's `Cores.EffectDriver`,
 crypto/HTTP/extension effects on offload threads, chunked streaming via typed `onPull`, live
 subscriptions via `Live.Runner`, and first-class WebSockets via typed `Upgrade` + sharded `Hub`.
 -/
@@ -24,7 +24,7 @@ namespace Lanes.Http
 
 open Lanes.Db Std.Async
 
-/-! ## Serving an `EffectRouter` on loops (`App.serveEffect`) -/
+/-! ## Serving an `EffectRouter` on loops (`App.serveEffect`, `App.serveBackend`) -/
 
 universe u v
 
@@ -180,7 +180,7 @@ private def mintEffectLiveToken (liveRunner : Option Live.Runner) (req : Request
     return Live.Runner.mint runner.opts runner.keys now_s req topic v spans
 
 /-- Serve an `Effect.EffectRouter Q Cmd Ext E` directly on per-core event loops using an on-loop
-`Cores.EffectBackend Q Cmd E`:
+`Cores.EffectBackend Q Cmd E`, which `App.serveEffect` makes of a store:
 - Pure `.pure` responses (without rate limits) answer inline on the core loop with zero offload.
 - DB `.query`, `.liveQuery`, `.txn`, and WS `.onConnect`/`.query`/`.txn` execute directly on the
   core's `EffectDriver` with **zero blocking offload hop**!
@@ -194,7 +194,7 @@ private def mintEffectLiveToken (liveRunner : Option Live.Runner) (req : Request
 - A socket's correlated `.query`/`.txn` calls are admitted, completed and expired by
   `Effect.WsCalls` under its endpoint's `gate`, as in `Loopback`: one not admitted is answered
   `Effect.wsBusy`, and one past its deadline is cancelled and its result dropped. -/
-def App.serveEffect {Q : Type → Type u} {Cmd : Type → Type v}
+def App.serveBackend {Q : Type → Type u} {Cmd : Type → Type v}
     {Ext : Type → Type} {E : Type}
     (router : Effect.EffectRouter Q Cmd Ext E) (backend : Cores.EffectBackend Q Cmd E)
     (opts : EffectOptions Ext := {}) : App where
@@ -275,6 +275,15 @@ def App.serveEffect {Q : Type → Type u} {Cmd : Type → Type v}
           else prevArrives
         | none => prevArrives
       ops := { config.ops with metrics := return (← prevMetrics) ++ (← opts.metrics) } }
+    let inline (id : ReqId) (req : Request) : Except Response (ReqId × Request) :=
+      let routed := router.route req
+      if routed.rateLimited router then .ok (id, req)
+      else
+        match routed.eff with
+        | .pure resp => .error resp
+        | .query .. | .liveQuery .. | .txn .. | .hashPassword .. | .verifyPassword ..
+        | .randomBytes .. | .httpCall .. | .stream .. | .streamPull .. | .ws .. | .ext .. =>
+          .ok (id, req)
     let dispatch : Cores.Dispatch (ReqId × Request) := {
       prepare := Effect.EffectRouter.prepareRequest
       decode := fun id req =>
@@ -285,21 +294,8 @@ def App.serveEffect {Q : Type → Type u} {Cmd : Type → Type v}
         else if hasLive then
           match Live.scriptResponse? req with
           | some resp => .error resp
-          | none =>
-            if !router.hasRateLimitFor req then
-              match router.decide req with
-              | .pure resp => .error resp
-              | .query .. | .liveQuery .. | .txn .. | .hashPassword .. | .verifyPassword ..
-              | .randomBytes .. | .httpCall .. | .stream .. | .streamPull .. | .ws .. | .ext .. =>
-                .ok (id, req)
-            else .ok (id, req)
-        else if !router.hasRateLimitFor req then
-          match router.decide req with
-          | .pure resp => .error resp
-          | .query .. | .liveQuery .. | .txn .. | .hashPassword .. | .verifyPassword ..
-          | .randomBytes .. | .httpCall .. | .stream .. | .streamPull .. | .ws .. | .ext .. =>
-            .ok (id, req)
-        else .ok (id, req)
+          | none => inline id req
+        else inline id req
     }
     let stopAll : BaseIO Unit := do
       if let some runner := liveRunner then runner.stop
@@ -540,7 +536,8 @@ def App.serveEffect {Q : Type → Type u} {Cmd : Type → Type v}
                 if let some resp := lim? then
                   place.answer (id, Cors.applyOpt router.cors req resp)
                   return true
-              if let some (ep, _) := router.findEndpoint req then
+              let routed := router.route req
+              if let some ep := routed.endpoint then
                 if let some rl := ep.rateLimit then
                   let key := "/" ++ "/".intercalate ep.prefixSegs
                   let lim? ← subRls.modifyGet fun m =>
@@ -550,9 +547,8 @@ def App.serveEffect {Q : Type → Type u} {Cmd : Type → Type v}
                   if let some resp := lim? then
                     place.answer (id, Cors.applyOpt router.cors req resp)
                     return true
-              let eff := router.decide req
               activeReqs.modify (·.insert id)
-              stepEff id req eff
+              stepEff id req routed.eff
               return true
             onUpgrade := fun sockId msg reply => do
               match msg with
@@ -606,5 +602,14 @@ def App.serveEffect {Q : Type → Type u} {Cmd : Type → Type v}
     catch e =>
       stopAll
       throw e
+
+/-- Serve `router` on per-core event loops over `store`: `run` gives each command its
+transaction, counted under its `kind`. -/
+def App.serveEffect {S E : Type} [Db.Tables S] {Cmd : Type → Type v} {Ext : Type → Type}
+    (router : Effect.EffectRouter (Db.QueryME S E) Cmd Ext E) (store : Db.Store S E)
+    (run : {R : Type} → Cmd R → Db.TxnME S E R)
+    (kind : {R : Type} → Cmd R → String := fun _ => "txn")
+    (opts : EffectOptions Ext := {}) : App :=
+  App.serveBackend router (store.onCores.mapCmd fun c => (kind c, run c)) opts
 
 end Lanes.Http

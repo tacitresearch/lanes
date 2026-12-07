@@ -596,7 +596,7 @@ theorem cmdHandler_safe (config : Config) {R : Type} (cmd : ShopCmd R) :
   exact ⟨⟨hK', hC'⟩, idWell_of_allKeyed hK', fun run w h =>
     (hasM_iff hK' run w).mpr (hH run w ((hasM_iff hK run w).mp h))⟩
 
-private theorem onChargeFinished_charges (config : Config) (j : Job Charge) (v : Verdict)
+theorem onChargeFinished_charges (config : Config) (j : Job Charge) (v : Verdict)
     (m : Moment) (db : ShopDb) :
     (onChargeFinished config j v).wp (fun _ db' => db'.charges = db.charges) m db := by
   cases v with

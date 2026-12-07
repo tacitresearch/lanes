@@ -141,9 +141,8 @@ def main (args : List String) : IO UInt32 := do
       { live := { keys := [⟨0, Hmac.Key.of "benchDb".toUTF8⟩] }
         announcements := some { listen := db.listen } }
     else {}
-  let backend := (db.store BenchDb String liveTables).backend id
   let server : Http.Running ←
-    Http.serve (Http.App.serveEffect (router live) backend opts) { config with arrive }
+    Http.serve (Http.App.serveEffect (router live) (db.store BenchDb String liveTables) id (opts := opts)) { config with arrive }
   IO.println s!"listening on {server.port}"
   (← IO.getStdout).flush
   Lanes.block server.wait

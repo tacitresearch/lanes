@@ -3,6 +3,7 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Proofs.Domain
+import Proofs.Leases
 
 /-!
 The axiom gate: each headline theorem depends only on Lean's three standard
@@ -56,3 +57,21 @@ axioms. If a `sorry` or a new axiom reaches one, this file stops compiling.
 
 /-- info: 'Shop.onChargeFinished_atomic' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shop.onChargeFinished_atomic
+
+/-- info: 'Shop.charges_oneLease' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shop.charges_oneLease
+
+/-- info: 'Shop.charges_doneAnswered' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shop.charges_doneAnswered
+
+/-- info: 'Shop.request_leaseKeeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shop.request_leaseKeeps
+
+/-- info: 'Shop.request_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shop.request_keeps
+
+/-- info: 'Shop.onChargeFinished_leases' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shop.onChargeFinished_leases
+
+/-- info: 'Shop.stripe_records' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shop.stripe_records
