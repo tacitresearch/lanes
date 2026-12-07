@@ -1,0 +1,128 @@
+# Verification run 2 on `main` after PRs #859–#891
+
+VERDICT-PLACEHOLDER
+
+Commit verified: `d5193e7` (merge of #891), the head of `main` when the run began. No library,
+test or workflow file was changed; this branch adds only this file. Raw logs were kept in the
+session's scratch directory and are quoted where they matter.
+
+Machine: 4 cores, 15 GB, Linux, Lean `v4.37.0-rc1` (Lake 5.0.0), PostgreSQL 16.15, Redis 7.0.15,
+Go 1.24.7, Python 3.13.18. No Docker daemon.
+
+## Summary
+
+SUMMARY-PLACEHOLDER
+
+## 1. Clean build from source
+
+| Command | Wall time | Result |
+| --- | --- | --- |
+| `rm -rf .lake/build && LAKE_CACHE_DIR= lake build --wfail` | 385.4 s | pass, exit 0 |
+
+- `Build completed successfully (1509 jobs)`. 978 jobs printed `Built`, none `Replayed`, and the
+  log holds no `warning`. The job times add to 975 s over the 4 cores.
+- Slowest jobs: `LanesReach.Graph` 35 s, `Lanes.Services.S3.Multipart` 26 s, `Lanes.Lib.Net.Ip`
+  22 s, the SQLite amalgamation 22 s.
+
+## 2. Tests
+
+ITEM2-PLACEHOLDER
+
+## 3. Model checks
+
+ITEM3-PLACEHOLDER
+
+## 4. Lint, scripts and bounds
+
+ITEM4-PLACEHOLDER
+
+## 5. Examples, a generated app and `bench/`
+
+ITEM5-PLACEHOLDER
+
+## 6. Oracles
+
+ITEM6-PLACEHOLDER
+
+## 7. Mutants
+
+ITEM7-PLACEHOLDER
+
+## 8. Reach reports
+
+ITEM8-PLACEHOLDER
+
+## 9. Stale references
+
+Method, three passes:
+
+1. `grep -rnE` for each of the fourteen names the task gave, case-sensitive and then
+   case-insensitive, over `*.md`, `*.lean`, `*.py`, `*.txt`, `*.yml`.
+2. Every declaration name in the tree at `dac16a1` (the parent of #859) that is no longer declared
+   at `d5193e7`, searched for in the same files.
+3. Every backticked dotted name in every tracked `*.md` (1,248 distinct), looked up in an
+   environment that imports every module of `Lanes/` plus `LanesTests.Axioms` and
+   `LanesTests.Main`. A name passes when it is a contiguous part of a constant's full name, so
+   `Stage.next` would pass for `Lanes.Sqlite.Stage.next`. Names of the examples' own namespaces
+   were set aside.
+
+### The fourteen named names
+
+None is left as a reference to the removed declaration. `runMemo`, `Runner.exec`,
+`serveEffect`, `TxnME`, `TypedRunner`, `standaloneRef`, `Offload.overdue`, `Count.stopping`,
+`Url.resolveExamples` and `payloadHashHex` have no hit at all.
+
+| Name | Hits | Stale? |
+| --- | --- | --- |
+| `finishM` | `Lanes/Db/Lease.lean:64` and its theorems, `docs/CLAIMS.md:344` | No: `Lease.finishM` is live code. Nothing names a `finishM` of `Jobs.Queue` (the queue has `finishWithM`) |
+| `QueryME`, `TypedStoreE` | `LanesReach/Main.lean:291`–`302` | No: the text of the `twins` check's own fixture |
+| `EffectRouter` | no hit as a type. Test names keep the word: `LanesTests/CoresLive.lean:778` (`def effectRouterLive`), `:944`, `:952`, `:957`, `:1039`, `:1078`; `LanesTests/PostgresLiveStore.lean:513`, `:519` (labels `"effectRouter: …"`, `"postgres effectRouter: …"`) | Stale wording: no `EffectRouter` exists |
+| `IdMemo` | `LanesTests/Sqlite/Store.lean:524` (`def dbmIdMemo`), `:557` (`idmemo_lazy.db`), `:596` | Stale wording: a test named after the removed `IdMemo` |
+
+### Names in documents and comments that name nothing
+
+Each of these does not resolve in the built library. "Now" is the nearest declaration found.
+
+| Name as written | Where | Now |
+| --- | --- | --- |
+| `Http.Cores.serveDispatch`, `Cores.serveDispatch` | `TRUSTED.md:249`, `TRUSTED.md:325`, `TRUSTED.md:874`, `docs/CLAIMS.md:69`, `docs/ARCHITECTURE.md:46`, `bench/README.md:26` | `Lanes.Http.serveDispatch` (`Lanes/Web/IO/Cores.lean:62`) |
+| `Cores.unpulled`, `Cores.untaken` | `TRUSTED.md:266` | private `Lanes.Http.Cores.Core.unpulled`, `.untaken` (`Lanes/Web/IO/Cores/Loop.lean:365`, `:368`) |
+| `Cores.EffectDriver.liveQuery`, `EffectDriver.liveQuery` | `docs/LIVE.md:49`, `TRUSTED.md:359` | `Lanes.Http.Cores.EffectDriver` has no `liveQuery`; the only one is `Lanes.Http.Effect.RouteEff.liveQuery` |
+| `Engine.Wire` | `README.md:196`, `TRUSTED.md:637`, `TRUSTED.md:648`, `docs/ARCHITECTURE.md:58`, `bench/README.md:583` | no `Engine` namespace; the only constant named `Wire` is `LanesTests.Oracle.Service.Wire` |
+| `Engine.Budget` | `TRUSTED.md:650`, `docs/DEPLOY.md:210` | `Lanes.Postgres.Budget` |
+| `Engine.startBgListener` | `TRUSTED.md:616` | `Lanes.Postgres.startBgListener` |
+| `BgListener` | `Lanes/Services/Postgres/EngineState.lean:394` (docstring) | `BgListenerOf` |
+| `Driver.backend` | `TRUSTED.md:637`, `Lanes/Services/Postgres/README.md:15` | no `backend` in `Lanes/` (only `LanesTests.CoresLive.backend`) |
+| `Db.Answers` | `TRUSTED.md:877` | no declaration named `Answers` |
+| `DbM.Store.State` | `docs/ARCHITECTURE.md:143` | no `State` in `Lanes/Db/DbMModel.lean` |
+| `Database.Core`, `Database.prepare` | `TRUSTED.md:713`, `TRUSTED.md:683` | no such constants (`Lanes.Postgres.Typed.prepare`, `Lanes.Http.Cores.Core` exist) |
+| `Session.attempt` | `TRUSTED.md:167`, `TRUSTED.md:188` | no `Sqlite.Session.attempt` (only `LanesTests.Sqlite.Sql.attempt`) |
+| `Stage.begin`, `Stage.next`, `Sqlite.Stage.next_committed` | `TRUSTED.md:153`, `oracles/README.md:327` | `Lanes.Sqlite.DbMStage.begin`, `.next`, `.next_committed` |
+| `Sql.start`, `Sql.reply` | `oracles/README.md:192` | no such constants |
+| `Txn.run`, `State.run` | `oracles/README.md:204`, `oracles/README.md:227`, `oracles/README.md:255` | no such constants |
+| `Op.apply` | `oracles/README.md:330`, `Lanes/Services/Sqlite/README.md:5` | `SqlOp.apply` (`Lanes/Db/Query.lean:388`) |
+| `Postgres.Typed.serve` | `bench/README.md:492` | no such constant |
+| `SignIn.routes` | `TRUSTED.md:445` | no such constant (`Lanes.OAuth.SignIn.start` exists) |
+| `SigV4.Secret` | `TRUSTED.md:786` | `Lanes.Secret` |
+| `Crypto.randomBytes` | `docs/CLAIMS.md:147` | `Lanes.Random.randomBytes` |
+| `EffectOptions.live.keys` | `docs/DEPLOY.md:74`, `docs/LIVE.md:53`, `docs/LIVE.md:83` | `Lanes.Http.EffectOptions.live` exists; `.keys` under it did not resolve |
+| `Router.Loopback` | `examples/counter/AGENTS.md:40` | `Lanes.Http.Effect.Loopback` |
+| `Lanes.Postgres.Conn.encodeMessages` | `scripts/visibility/services-candidates.txt:85` | gone (the other 2,889 names of `scripts/visibility/*-candidates.txt` resolve) |
+
+- Some of these may be shorthand the authors intend (`Stage.next` for `DbMStage.next`). They are
+  listed because the name as written is not a declaration.
+- Not checked: names of the examples' own namespaces (`Shop.`, `Chat.`, `Counter.`, `Rookery.`)
+  beyond a text search for a declaration with the same last part, which each has.
+
+### A module the documents tell applications to import does not exist
+
+`import Lanes.Services.Sqlite` fails: `object file '.lake/build/lib/lean/Lanes/Services/Sqlite.olean'
+of module Lanes.Services.Sqlite does not exist`. There is no `Lanes/Services/Sqlite.lean`;
+`lakefile.lean:234` names it as a root, and the library builds through its `globs`. Every
+import in the tree is of a submodule (`Lanes.Services.Sqlite.IO.Database`, `.Store`, …).
+
+- `AGENTS.md:188` lists it among the production service umbrellas.
+- `docs/DEPLOY.md:179`, `docs/APP_LAYOUT.md:127`, `docs/APP_LAYOUT.md:131`, `docs/CLAIMS.md:136`
+  and `docs/CLAIMS.md:315` tell an application to import it.
+- The file is not in the 273 commits of history this checkout holds, so this is older than the
+  cleanup.
