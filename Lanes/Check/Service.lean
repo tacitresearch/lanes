@@ -208,16 +208,19 @@ def commit {β : Type} (c : TxnME S E β) (s : State X S A R D) : State X S A R 
   | .ok (_, db, used) => { s with db, nextId := s.nextId + Int64.ofNat used, commits := s.commits + 1 }
   | .error _ => s
 
-/-- What a live query sees now: the store's own attempt on the raw tables gives the spans. -/
+/-- The spans a live query reads of `db` after `commits` commits: those of the store's own
+attempt on the raw tables, none when they do not answer it. -/
+def reads {β : Type} (q : QueryME S E β) (moment : Moment) (db : S) (commits : Nat) :
+    Option (List Span) :=
+  match app.raw with
+  | none => some []
+  | some raw =>
+    match liveChecked app.liveTables (Retry.loop 1 0 [Memory.watched q moment (raw db) commits]) with
+    | .ok (_, _, spans) => some spans
+    | .aborted _ | .failed _ | .unknown _ => none
+
 def watched {β : Type} (q : QueryME S E β) (s : State X S A R D) : Seen S A :=
-  .watched s.db (app.moment s) (Version.ofCount s.commits)
-    (match app.raw with
-      | none => some []
-      | some raw =>
-        match liveChecked app.liveTables
-            (Retry.loop 1 0 [Memory.watched q (app.moment s) (raw s.db) s.commits]) with
-        | .ok (_, _, spans) => some spans
-        | .aborted _ | .failed _ | .unknown _ => none)
+  .watched s.db (app.moment s) (Version.ofCount s.commits) (app.reads q (app.moment s) s.db s.commits)
 
 def left (r : Running X S A) : Program S E Q A R := rest r.seen (app.task r.start)
 

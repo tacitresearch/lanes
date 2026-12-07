@@ -12,10 +12,11 @@ def routes : Service.Routes ChatQuery ChatCmd Http.Effect.NoExt ChatDb ChatError
   cmd c := cmdHandler.run c
   ext op := nomatch op
 
-/-- A request to the room as a task: the router's own decision. -/
-def route {R : Type} (observe : Http.Response → R) (request : Http.Request) :
-    Program ChatDb ChatError Unit Unit R :=
-  routes.decide Web.router observe request
+/-- A request to the room as a task: the router's own decision. With keys, its live queries are
+given the token a server with those keys mints. -/
+def route {R : Type} (observe : Http.Response → R) (request : Http.Request)
+    (keys : Option Auth.Keys := none) : Program ChatDb ChatError Unit Unit R :=
+  ((keys.map fun keys => routes.serving {} keys 0 request).getD routes).decide Web.router observe request
 
 /-- **Every stored line is valid, whatever is asked.** In every state `Check.Service.model`
 reaches of an application that starts on the empty room and whose every task is a request
@@ -24,11 +25,11 @@ byte. Every interleaving of the requests' steps is a run, with crashes, store ca
 not answered that commit late or never, and moves of the clock. -/
 theorem valid_served {X R D OE : Type} [BEq X]
     (app : Service.App X ChatDb ChatError Unit Unit R D OE) (hdb : app.db = ChatDb.empty)
-    (htask : ∀ x, ∃ observe request, app.task x = route observe request) :
+    (htask : ∀ x, ∃ observe request keys, app.task x = route observe request keys) :
     (Service.model app).toSpec.Invariant fun s => ValidDb s.db :=
   Service.invariant app (hdb ▸ first_keeps) fun x => by
-    obtain ⟨observe, request, h⟩ := htask x
+    obtain ⟨observe, request, keys, h⟩ := htask x
     rw [h]
-    exact routes.task_keeps observe (fun c => preserves c) _
+    cases keys <;> exact Service.Routes.task_keeps _ observe (fun c => preserves c) _
 
 end Chat
