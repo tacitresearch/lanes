@@ -584,9 +584,7 @@ private partial def bgLoopMain (rt : BgRuntime) (sendCmd : BgCmd → BaseIO Unit
       onPoolEvent (.opened connId)
   let dialPoolConn (onPoolEvent : Lanes.Pool.Event → BaseIO Unit) (pid : Nat) : BaseIO Unit := do
     let some pool := (← stRef.get).pools[pid]? | return
-    if pool.closed then
-      onPoolEvent .failed
-    else if ← pool.budget.tryAcquire (some (sendCmd (.poolWake pid))) then
+    if ← pool.budget.tryAcquire (some (sendCmd (.poolWake pid))) then
       match ← Wire.dialPlan watch closeSock (← IO.monoMsNow) pool.cfg pool.hosts pool.cfg.dialPlan true with
       | none =>
         pool.budget.release
@@ -607,10 +605,7 @@ private partial def bgLoopMain (rt : BgRuntime) (sendCmd : BgCmd → BaseIO Unit
         let (line', sigs) ← Wire.run watch closeSock IO.monoMsNow pool.cfg pool.trusted pool.hosts line initActs
         handlePoolSignalsWith onPoolEvent pid connId sid line' sigs
     else
-      stRef.modify fun st =>
-        match st.pools[pid]? with
-        | some p => { st with pools := st.pools.insert pid { p with deferredOpens := p.deferredOpens + 1 } }
-        | none => st
+      stRef.modify (BgStateOf.deferPoolOpen pid)
   let rec poolStep (pid : Nat) (event : Lanes.Pool.Event) : BaseIO Unit := do
     let some pool := (← stRef.get).pools[pid]? | return
     let actions ← pool.stateRef.modifyGet fun s =>
@@ -775,8 +770,7 @@ private partial def bgLoopMain (rt : BgRuntime) (sendCmd : BgCmd → BaseIO Unit
       stRef.modify fun st =>
         { st with pools := st.pools.insert pid { pid, cfg, policy, budget, trusted, hosts, stateRef } }
     | .poolCheckout pid deadline_ms prom =>
-      let some pool := (← stRef.get).pools[pid]? | do prom.resolve (.error .unavailable); return
-      if pool.closed then prom.resolve (.error .unavailable); return
+      unless (← stRef.get).pools.contains pid do prom.resolve (.error .unavailable); return
       let clientId ← freshId
       let due := (← IO.monoMsNow) + deadline_ms
       stRef.modify fun st =>
@@ -789,7 +783,7 @@ private partial def bgLoopMain (rt : BgRuntime) (sendCmd : BgCmd → BaseIO Unit
       let some pool := st.pools[pid]? | return
       let reusable ← match pool.conns[connId]?.bind fun sid => st.sessions[sid]? with
         | some bs =>
-          if pool.closed || !bs.line.conn.reusable then pure false
+          if (← pool.stateRef.get).closed || !bs.line.conn.reusable then pure false
           else if ← pool.budget.takeShed then pure false
           else pure true
         | none => pure false
@@ -798,25 +792,15 @@ private partial def bgLoopMain (rt : BgRuntime) (sendCmd : BgCmd → BaseIO Unit
       let deferred ← stRef.modifyGet (BgStateOf.takeDeferredOpens pid)
       for _ in [0:deferred] do dialPoolConn (poolStep pid) pid
     | .poolClose pid done =>
-      let pool? ← stRef.modifyGet fun st =>
-        match st.pools[pid]? with
-        | some p =>
-          (some p, { st with pools := st.pools.insert pid { p with closed := true, deferredOpens := 0, waiters := {} } })
-        | none => (none, st)
-      if let some p := pool? then
-        for (_, (prom, _)) in p.waiters.toList do prom.resolve (.error .unavailable)
-        let idle := (← p.stateRef.modifyGet fun s => (s.idle, { s with idle := [], waiting := [] }))
-        for connId in idle do
-          if let some (_, _, some bs) ← stRef.modifyGet (BgStateOf.takePoolConn pid connId) then
-            stopAndDropPoolSession p.budget bs
-        let remainingConns := ((← stRef.get).pools[pid]?.map (·.conns.toList)).getD []
-        for (connId, sid) in remainingConns do
-          if let some bs := (← stRef.get).sessions[sid]? then
-            if !bs.line.opened then
-              discard <| stRef.modifyGet (BgStateOf.takePoolConn pid connId)
-              let line' ← Wire.shutSocket closeSock bs.line
-              discard <| releaseBudget p.budget line'
-              bs.connRef.set line'.conn
+      if let some p := (← stRef.get).pools[pid]? then
+        poolStep pid .close
+        for _ in [0:← stRef.modifyGet (BgStateOf.takeDeferredOpens pid)] do poolStep pid .failed
+        for connId in BgStateOf.openingPoolConns pid (← stRef.get) do
+          if let some (budget, _, some bs) ← stRef.modifyGet (BgStateOf.takePoolConn pid connId) then
+            let line' ← Wire.shutSocket closeSock bs.line
+            discard <| releaseBudget budget line'
+            bs.connRef.set line'.conn
+            poolStep pid .failed
         p.hosts.release
       done.resolve ()
     | .addListener lid spec trusted hosts =>
@@ -870,13 +854,7 @@ private partial def bgLoopMain (rt : BgRuntime) (sendCmd : BgCmd → BaseIO Unit
     for (pid, pool) in (← stRef.get).pools.toList do
       for cid in BgStateOf.duePoolWaiters pool now do poolStep pid (.expire cid)
       for connId in (← pool.stateRef.get).idle do
-        if ← pool.budget.takeShed then
-          let removed ← pool.stateRef.modifyGet fun s =>
-            if s.idle.contains connId then (true, { s with idle := s.idle.erase connId })
-            else (false, s)
-          if removed then
-            if let some (_, _, some bs) ← stRef.modifyGet (BgStateOf.takePoolConn pid connId) then
-              stopAndDropPoolSession pool.budget bs
+        if ← pool.budget.takeShed then poolStep pid (.shed connId)
     for ⟨sid, poolOwner, hasInflight⟩ in BgStateOf.dueSessionTimeouts now (← stRef.get) do
       if let some bs := (← stRef.get).sessions[sid]? then
         if hasInflight then fireCancel bs.line

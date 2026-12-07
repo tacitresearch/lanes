@@ -812,9 +812,11 @@ private def halt (core : Core α up) : BaseIO Unit := do
     cancelled.set true
     stopped
   let waiters ← core.waiting.modifyGet (·.drain)
-  core.pending.set {}
+  let acts ← core.pending.modifyGet fun pending =>
+    let (pending, acts) := Gate.Pending.stop (α := α) Gate.acts pending
+    (acts, pending)
+  discard <| core.perform acts
   core.deadlines.set .empty
-  core.deadlineAt.set {}
   for (id, waiter) in waiters do
     core.behind.cancel id
     waiter busy

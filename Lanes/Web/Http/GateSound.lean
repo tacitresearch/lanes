@@ -78,6 +78,17 @@ theorem expire_holds (does : Gate.Effects α E) {set : Gate.Pending} {pending : 
   · simp only [mt (h.2.2 _).1 hin, hin, ↓reduceIte]
     exact ⟨trivial, h⟩
 
+/-- When the core stops the set disarms the deadlines the gate disarms on the list it holds, in
+its own order, and both are left empty. -/
+theorem stop_holds (does : Gate.Effects α E) {set : Gate.Pending} {pending : List ReqId}
+    (h : Holds set pending) :
+    (stop does set).2.Perm (Gate.stop does pending).2
+      ∧ Holds (stop does set).1 (Gate.stop does pending).1 := by
+  refine ⟨List.Perm.map _ ?_, holds_empty⟩
+  have hnodup : set.toList.Nodup :=
+    Std.TreeSet.distinct_toList.imp fun hne heq => hne (Nat.compare_eq_eq.mpr heq)
+  exact (List.perm_ext_iff_of_nodup hnodup h.1).2 fun a => by rw [Std.TreeSet.mem_toList, h.2.2 a]
+
 /-- A set that holds a list within `maxPending` holds no more ids than that. -/
 theorem Holds.size_le {set : Gate.Pending} {pending : List ReqId} (h : Holds set pending)
     {config : GateConfig} (hle : pending.length ≤ config.maxPending) : set.size ≤ config.maxPending :=

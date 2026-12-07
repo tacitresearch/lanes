@@ -157,6 +157,7 @@ def live : IO (List (String × Bool)) := do
     ++ (← safely "cores" LanesTests.CoresLive.live) ++ (← safely "cores stream" LanesTests.CoresStream.live) ++ (← safely "cores tls" LanesTests.CoresTls.live)
     ++ (← safely "cores offload" LanesTests.CoresOffload.live)
     ++ (← safely "postgres on a loop" LanesTests.PostgresCores.live)
+    ++ (← safely "postgres pool on a server" LanesTests.PostgresCores.pooled)
     ++ (← safely "postgres over tls on a loop" LanesTests.PostgresCores.overTls)
     ++ (← safely "postgres on a loop by name: lookups again" LanesTests.PostgresCores.keptAddress)
     ++ (← safely "database refusals" LanesTests.PostgresCores.refusals)

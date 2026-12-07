@@ -479,6 +479,47 @@ def haltedCore : IO (List (String × Bool)) := do
     ("cores: a core that has seen the stop closes a connection it finds in its pipe",
       result.toOption == some (true, true)) ]
 
+/-- A core that sees the stop with a request behind its gate. On a thread of its own, which
+`Cores.start` pins. -/
+def haltedGate : IO (List (String × Bool)) := do
+  let (a, reading, _) ← alone 9 9
+  let shared : Cores.Shared :=
+    { phase := a.phase, feeds := a.feeds.toArray, inflight := #[← IO.mkRef 0]
+      offloaded := ← IO.mkRef 0, jobs := ← Cores.JobQueue.new 1 1
+      reuseConns := ← IO.mkRef {} }
+  let root ← Ops.new {}
+  let wake ← Loop.pipe
+  let cancelled ← IO.mkRef ([] : List ReqId)
+  let answers ← IO.mkRef ([] : List (ReqId × Nat))
+  let make : Cores.Place → IO (Cores.Behind ReqId) := fun _ =>
+    return {
+      forward := fun _ => pure true
+      ready := fun _ _ => pure ()
+      turn := pure false
+      tick := pure ()
+      wakeAt := pure none
+      stop := pure ()
+      cancel := fun id => cancelled.modify (id :: ·) }
+  let work ← IO.asTask (prio := .dedicated) do
+    let core ← Cores.start 0 1 { port := 0 } { decode := fun id _ => .ok id } none make shared root reading none a.feeds[0].dealt a.feeds[0].left none
+      wake.toUInt32 (wake >>> 32).toUInt32 (← IO.mkRef 1)
+    let id ← core.enterPrepared { method := .get, path := ["held"] }
+      fun id response => answers.modify ((id, response.status) :: ·)
+    let waits := (← core.pending.get).contains id && (← core.deadlineAt.get).contains id
+    core.shared.phase.set 1
+    core.tick
+    let forgot := (← core.pending.get).isEmpty && (← core.deadlineAt.get).isEmpty
+      && (← core.deadlines.get).nextDue?.isNone
+    Loop.close core.loop
+    Cores.releaseWake core.holders core.wake core.waker
+    return (waits, forgot, (← answers.get) == [(id, 503)], (← cancelled.get) == [id])
+  let result ← IO.wait work
+  shut a reading
+  return [
+    ("cores: a core that stops answers the request behind its gate 503, cancels it, and its gate "
+      ++ "waits on nothing and holds no deadline",
+      result.toOption == some (true, true, true, true)) ]
+
 /-- When a request times out at the gate (`504`), `Behind.cancel` is invoked immediately so
 in-flight backend work and per-request closures are cancelled/released without waiting for a late
 backend reply. -/
@@ -1072,7 +1113,7 @@ def linearCopiesChecks : List (String × Bool) :=
 
 def live : IO (List (String × Bool)) :=
   return loopEventBounds ++ linearCopiesChecks ++ (← loopEdgeCases) ++ (← gated) ++ (← spread)
-    ++ (← arrival) ++ (← fullPipe) ++ (← stopPiped) ++ (← unaccepted) ++ (← haltedCore)
+    ++ (← arrival) ++ (← fullPipe) ++ (← stopPiped) ++ (← unaccepted) ++ (← haltedCore) ++ (← haltedGate)
     ++ (← expiredCleanup) ++ (← placed) ++ (← unstarted)
     ++ (← driverCancelOn504) ++ (← shutdownAndHaltOrder) ++ (← scalingReuseAndLogRing)
     ++ (← acceptBurst) ++ (← ownListenersBound) ++ (← effectRouterLive) ++ (← f2LiveRegressions)

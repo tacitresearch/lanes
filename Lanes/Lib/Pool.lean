@@ -23,7 +23,9 @@ broke, or is in a state the next client must not see) is closed and never handed
 before. A connection is opened only for a client waiting that no connection being opened will
 serve, so a failing server is not asked again and again: each failure refuses the oldest client
 waiting. A connection idle in the pool is not watched; one that broke there is found when it
-is used, handed back as not reusable, and closed. A pool told `close` refuses who waits and
+is used, handed back as not reusable, and closed. An idle connection the IO sheds, to make
+room for a connection elsewhere, is closed and leaves the pool (`Pool.shed_idle`); one in a
+client's hands is not shed. A pool told `close` refuses who waits and
 whoever asks from then on, hands out and opens nothing more (`Pool.closed_quiet`), and closes
 its idle connections and each connection that opens or is handed back after.
 -/
@@ -54,6 +56,8 @@ inductive Event where
   | checkin (conn : Nat) (reusable : Bool)
   /-- The client's deadline passed. -/
   | expire (client : Nat)
+  /-- The connection is given up to make room for one elsewhere. -/
+  | shed (conn : Nat)
   /-- The pool is closed, for good. -/
   | close
   deriving DecidableEq, Repr
@@ -128,6 +132,10 @@ private def onExpire (p : State) (w : Nat) : State × List Action :=
   if w ∈ p.waiting then ({ p with waiting := p.waiting.filter (· ≠ w) }, [.refuse w .timeout])
   else (p, [])
 
+/-- Only an idle connection is shed: one in a client's hands stays there. -/
+private def onShed (p : State) (c : Nat) : State × List Action :=
+  if c ∈ p.idle then ({ p with idle := p.idle.filter (· ≠ c) }, [.close c]) else (p, [])
+
 private def onClose (p : State) : State × List Action :=
   ({ p with closed := true, idle := [], waiting := [] },
     p.waiting.map (.refuse · .unavailable) ++ p.idle.map .close)
@@ -141,6 +149,7 @@ private def whenClosed (p : State) : Event → State × List Action
   | .failed => ({ p with opening := p.opening - 1 }, [])
   | .checkin c _ =>
     ({ p with busy := p.busy.filter (· ≠ c), idle := p.idle.filter (· ≠ c) }, [.close c])
+  | .shed c => onShed p c
   | .close => onClose p
 
 private def whileOpen (p : State) : Event → State × List Action
@@ -149,6 +158,7 @@ private def whileOpen (p : State) : Event → State × List Action
   | .failed => onFailed cfg p
   | .checkin c reusable => onCheckin cfg p c reusable
   | .expire w => onExpire p w
+  | .shed c => onShed p c
   | .close => onClose p
 
 @[no_expose] def step (p : State) (e : Event) : State × List Action :=
@@ -200,6 +210,10 @@ private theorem whenClosed_size (p : State) (e : Event) : (whenClosed p e).1.siz
   | expire w =>
     simp only [whenClosed, onExpire]
     split <;> simp [State.size]
+  | shed c =>
+    have := length_filter_le p.idle c
+    simp only [whenClosed, onShed]
+    split <;> simp only [State.size] <;> omega
   | checkout | opened | failed | close =>
     simp only [whenClosed, onClose, State.size, List.length_nil] <;> omega
 
@@ -259,6 +273,13 @@ theorem step_size (p : State) (e : Event) (h : p.size ≤ cfg.max) :
     split
     · exact h
     · exact h
+  | shed c =>
+    have := length_filter_le p.idle c
+    simp only [whileOpen, onShed]
+    split
+    · simp only [State.size] at h ⊢
+      omega
+    · exact h
 
 /-- At most `max` connections are ever open or being opened. -/
 theorem run_size (p : State) (events : List Event) (h : p.size ≤ cfg.max) :
@@ -277,6 +298,9 @@ theorem step_waiting (p : State) (e : Event) (h : p.waiting.length ≤ cfg.waiti
       split
       · exact Nat.le_trans (length_filter_le _ _) h
       · exact h
+    | shed c =>
+      simp only [whenClosed, onShed]
+      split <;> exact h
     | checkout | opened | failed | checkin | close => first | exact h | simp [whenClosed, onClose]
   cases e with
   | close => simp [whileOpen, onClose]
@@ -333,6 +357,9 @@ theorem step_waiting (p : State) (e : Event) (h : p.waiting.length ≤ cfg.waiti
     split
     · exact Nat.le_trans (length_filter_le _ _) h
     · exact h
+  | shed c =>
+    simp only [whileOpen, onShed]
+    split <;> exact h
 
 /-- At most `waiting_max` clients ever wait. -/
 theorem run_waiting (p : State) (events : List Event) (h : p.waiting.length ≤ cfg.waiting_max) :
@@ -360,6 +387,9 @@ theorem step_out (p : State) (e : Event) {c : Nat} (h : Out p c) (he : e ≠ .op
   · cases e with
     | expire w =>
       simp only [whenClosed, onExpire]
+      split <;> simp_all [Out]
+    | shed d =>
+      simp only [whenClosed, onShed]
       split <;> simp_all [Out]
     | checkout | opened | failed | checkin | close => simp_all [whenClosed, onClose, Out]
   cases e with
@@ -406,6 +436,9 @@ theorem step_out (p : State) (e : Event) {c : Nat} (h : Out p c) (he : e ≠ .op
   | expire w =>
     simp only [whileOpen, onExpire]
     split <;> simp_all [Out]
+  | shed d =>
+    simp only [whileOpen, onShed]
+    split <;> simp_all [Out]
 
 /-- A connection handed back as not reusable is out of the pool. -/
 theorem checkin_out (p : State) (c : Nat) : Out (step cfg p (.checkin c false)).1 c := by
@@ -450,6 +483,27 @@ theorem never_again (p : State) (c : Nat) (rest : List Event) (he : ∀ e ∈ re
     · simp at hw
   · exact run_out cfg _ rest (checkin_out cfg p c) he w hw
 
+/-! ## An idle connection shed -/
+
+/-- A connection shed is idle no more, and is closed if it was idle; one that was not idle is
+left where it is, and nothing else of the pool changes. -/
+theorem shed_idle (p : State) (c : Nat) :
+    (step cfg p (.shed c)).1 = { p with idle := p.idle.filter (· ≠ c) }
+      ∧ (step cfg p (.shed c)).2 = if c ∈ p.idle then [.close c] else [] := by
+  have hstep : step cfg p (.shed c) = onShed p c := by
+    unfold step
+    split <;> rfl
+  rw [hstep]
+  unfold onShed
+  by_cases h : c ∈ p.idle
+  · simp [h]
+  · have hkeep : p.idle.filter (· ≠ c) = p.idle :=
+      List.filter_eq_self.mpr fun a ha => by
+        have : a ≠ c := fun hac => h (hac ▸ ha)
+        simpa using this
+    rw [hkeep]
+    simp [h]
+
 /-! ## A closed pool -/
 
 /-- A closed pool stays closed, and hands out and opens nothing. -/
@@ -464,6 +518,9 @@ theorem step_closed (p : State) (e : Event) (h : p.closed = true) :
     · exact .inr ⟨c, rfl⟩
   | expire w =>
     simp only [whenClosed, onExpire]
+    split <;> simp [h]
+  | shed c =>
+    simp only [whenClosed, onShed]
     split <;> simp [h]
   | checkout | opened | failed | checkin => simp [whenClosed, h]
 

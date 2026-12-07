@@ -289,7 +289,6 @@ structure BgPoolOf (PCheck BudgetH Trust Hosts PoolRef : Type) where
   trusted : Trust
   hosts : Hosts
   stateRef : PoolRef
-  closed : Bool := false
   /-- Pool connId → BgSession sid. -/
   conns : Std.HashMap Nat Nat := {}
   /-- Waiting checkout clientId → (promise, deadline_ms). -/
@@ -630,10 +629,32 @@ def takeDeferredOpens (pid : Nat)
         (Hosts := Hosts) (PoolRef := PoolRef) (LSpec := LSpec) :=
   match st.pools[pid]? with
   | some p =>
-    if p.deferredOpens > 0 && !p.closed then
+    if p.deferredOpens > 0 then
       (p.deferredOpens, { st with pools := st.pools.insert pid { p with deferredOpens := 0 } })
     else (0, st)
   | none => (0, st)
+
+def deferPoolOpen (pid : Nat)
+    (st : St (S := S) (ConnRef := ConnRef) (PConn := PConn) (PReply := PReply)
+      (PNotify := PNotify) (PCheck := PCheck) (BudgetH := BudgetH) (Trust := Trust)
+      (Hosts := Hosts) (PoolRef := PoolRef) (LSpec := LSpec)) :
+    St (S := S) (ConnRef := ConnRef) (PConn := PConn) (PReply := PReply)
+      (PNotify := PNotify) (PCheck := PCheck) (BudgetH := BudgetH) (Trust := Trust)
+      (Hosts := Hosts) (PoolRef := PoolRef) (LSpec := LSpec) :=
+  match st.pools[pid]? with
+  | some p => { st with pools := st.pools.insert pid { p with deferredOpens := p.deferredOpens + 1 } }
+  | none => st
+
+/-- The pool's connections that are dialed and not yet open. -/
+def openingPoolConns (pid : Nat)
+    (st : St (S := S) (ConnRef := ConnRef) (PConn := PConn) (PReply := PReply)
+      (PNotify := PNotify) (PCheck := PCheck) (BudgetH := BudgetH) (Trust := Trust)
+      (Hosts := Hosts) (PoolRef := PoolRef) (LSpec := LSpec)) : List Nat :=
+  match st.pools[pid]? with
+  | some p =>
+    p.conns.toList.filterMap fun (connId, sid) =>
+      st.sessions[sid]?.bind fun bs => if bs.line.opened then none else some connId
+  | none => []
 
 def dueCancels (now : Nat)
     (st : St (S := S) (ConnRef := ConnRef) (PConn := PConn) (PReply := PReply)

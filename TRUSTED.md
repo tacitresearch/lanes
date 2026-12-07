@@ -222,7 +222,7 @@ Trusted of every C file (`native/`):
 `Lanes/Web/IO/Cores/Offload.lean`, 168 lines\
 `Lanes/Web/IO/Cores/Types.lean`, 87 lines\
 `Lanes/Web/IO/Cores/Acceptor.lean`, 116 lines\
-`Lanes/Web/IO/Cores/Loop.lean`, 992 lines\
+`Lanes/Web/IO/Cores/Loop.lean`, 994 lines\
 `Lanes/Web/IO/Hub.lean`, 240 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 130 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 70 lines\
@@ -234,7 +234,7 @@ Trusted of every C file (`native/`):
   pure request handlers (`Http.App.respond`). The C binds non-blocking TCP sockets, their readiness (epoll, kqueue, or
   experimental wepoll/IOCP on Windows) and a wake pipe. The Lean does what `Acceptor.next`,
   `Acceptor.decide`, `Acceptor.offered`, `Acceptor.settle`, `Conn.step`, `Gate.Pending.admit`,
-  `Gate.Pending.receive`, `Gate.Pending.expire`, `Router.decide`, `Ops.front`,
+  `Gate.Pending.receive`, `Gate.Pending.expire`, `Gate.Pending.stop`, `Router.decide`, `Ops.front`,
   `Streaming.ask`, `Streaming.sentDue` and `Offload`'s functions return, and reads and ends a
   connection, in the clear or through its TLS session, as `Channel.next`, `Channel.drained` and
   `Channel.settle` return.
@@ -576,7 +576,7 @@ Trusted of every C file (`native/`):
 
 ### The PostgreSQL client's IO
 
-`Lanes/Services/Postgres/IO/Engine.lean`, 1138 lines
+`Lanes/Services/Postgres/IO/Engine.lean`, 1116 lines
 
 Unified non-blocking `Loop`-backed PostgreSQL transport (`Wire`), process-wide connection
 `Budget`, shared DNS `HostBook`, HA multi-host failover (`targetSessionAttrs`), out-of-band
@@ -600,6 +600,11 @@ bridge (`Session`, `Pool`, `BgListenerHandle`), and `Env.io`.
     sockets (`moreReadable`) so large query results cannot starve HTTP connections sharing the loop.
   - `Pool` numbers connections and clients from one counter (`nextId`), so no number is used twice
     (the premise of `Pool.never_again`). A connection is reported opened only once it is.
+    The engine tells `Lanes.Pool.step` each checkout, opening, failure, checkin, expiry, idle
+    connection it sheds and the pool's close, and performs what it answers. At the close it tells
+    `failed` for each open put off and for each connection still being opened, which it drops.
+    A connection handed back after `Pool.close` is not told: it stays open until the engine's
+    loop ends.
   - A file's mode is read via C `stat(2)` (`Tls.fileMode`, zero subprocesses). A file whose mode
     `stat(2)` cannot give is treated as world-readable so a password file is refused rather than
     read unchecked.
@@ -628,7 +633,7 @@ bridge (`Session`, `Pool`, `BgListenerHandle`), and `Env.io`.
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/Core.lean`, 864 lines\
+`Lanes/Services/Postgres/IO/Core.lean`, 860 lines\
 `Lanes/Services/Postgres/IO/Database.lean`, 155 lines\
 `Lanes/Services/Postgres/IO/Migration.lean`, 52 lines
 
@@ -647,8 +652,10 @@ rolls back, for the oracle and an application's checks only (`Lanes.Services.Pos
     (`HostBook`), 16-round read caps, and out-of-band `CancelRequest` on query timeout all run
     directly through `Engine.Wire`.
   - On HTTP core loops, the driver tells `Lanes.Pool.step` each checkout, opening, failure,
-    checkin and expiry, acquires/releases slots from the shared `Engine.Budget`, and sheds idle
-    connections when another core or `BgLoop` contends for a slot.
+    checkin, expiry and idle connection it sheds (`Pool.Event.shed`), acquires/releases slots
+    from the shared `Engine.Budget`, and sheds when another core or `BgLoop` contends for a slot.
+    When the core stops it drops every connection and resets the pool's state without telling
+    `Pool.step`.
   - `BEGIN` goes with the first operation's statement (or `DbM.both` batch) as one request
     (`Request.beginThen` / `Request.batch`). After an error in a batch PostgreSQL skips every
     message up to the `Sync`, so a statement sent with a `BEGIN` that failed is not run.
@@ -850,7 +857,7 @@ rolls back, for the oracle and an application's checks only (`Lanes.Services.Pos
 
 ### Unproved runtime and PostgreSQL state-machine modules
 
-`Lanes/Services/Postgres/EngineState.lean`, 711 lines\
+`Lanes/Services/Postgres/EngineState.lean`, 732 lines\
 `Lanes/Services/Postgres/CoreState.lean`, 183 lines\
 `Lanes/Web/LiveState.lean`, 458 lines\
 `Lanes/Web/CoresTypes.lean`, 191 lines\
@@ -881,7 +888,7 @@ against their RFCs' vectors and libpq's answers, not proved.
   more than the difference it may be, and the idempotency key makes the second attempt take no
   effect.
 - **The gate.** The theorems in `Lanes/Web/Http/Gate.lean` and `Lanes/Web/Http/GateSound.lean`
-  are about `Gate.admit`, `Gate.receive`, `Gate.expire`, and their ordered-set implementation
+  are about `Gate.admit`, `Gate.receive`, `Gate.expire`, `Gate.stop`, and their ordered-set implementation
   `Gate.Pending`. They hold of the server as far as the entry "The server on loops" does.
 - **Cryptography.**
   - Tested, not proved: that the references in `Lanes/Lib/Crypto/Sha256.lean`,

@@ -336,6 +336,26 @@ def replyTests : List (String × Bool) :=
         { loopFd := 1, pipeRead := 2, pipeWrite := 3
           sessions := Std.HashMap.emptyWithCapacity.insert 1 dummySess }
       emptyBg.canPark && !busyBg.canPark),
+    ("postgres: BgStateOf: an open put off is counted and taken once, and openingPoolConns names the pool's connections not yet open",
+      let line (opened : Bool) : Wire.LineOf Unit := {
+        socket := 1, peerAddr := .empty, peerPort := 5432
+        target := { host := "127.0.0.1", port := 5432, password := none }, want := .any, dialRest := []
+        cfg := cfg, conn := {}, since_ms := 0, budgetHeld := false, opened }
+      let sess (opened : Bool) : BgSessionOf Unit Unit Unit Unit Unit Unit Unit := {
+        cfg := { host := "127.0.0.1", conn := cfg }
+        trusted := (), hosts := (), line := line opened, connRef := () }
+      let pool : BgPoolOf Unit Unit Unit Unit Unit := {
+        pid := 4, cfg := { host := "127.0.0.1", conn := cfg }, policy := {}, budget := ()
+        trusted := (), hosts := (), stateRef := ()
+        conns := (Std.HashMap.emptyWithCapacity.insert 10 20).insert 11 21 |>.insert 12 22 }
+      let bg : BgStateOf Unit Unit Unit Unit Unit Unit Unit Unit Unit Unit Unit :=
+        { loopFd := 1, pipeRead := 2, pipeWrite := 3
+          pools := Std.HashMap.emptyWithCapacity.insert 4 pool
+          sessions := (Std.HashMap.emptyWithCapacity.insert 20 (sess true)).insert 21 (sess false) }
+      let put := (bg.deferPoolOpen 4).deferPoolOpen 4
+      let (taken, rest) := put.takeDeferredOpens 4
+      taken == 2 && (rest.takeDeferredOpens 4).1 == 0 && ((bg.deferPoolOpen 5).takeDeferredOpens 5).1 == 0
+        && bg.openingPoolConns 4 == [11] && bg.openingPoolConns 5 == []),
     ("postgres: a dial past its deadline is due and its connection, told `.deadline`, asks to close: failed with no target left, dialled again with one; a request is due at its own deadline, an idle or closed connection never",
       let dial : Wire.LineOf Unit := {
         socket := 1, peerAddr := .empty, peerPort := 5432

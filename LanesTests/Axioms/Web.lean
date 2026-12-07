@@ -338,6 +338,9 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Http.Gate.Pending.expire_holds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Gate.Pending.expire_holds
 
+/-- info: 'Lanes.Http.Gate.Pending.stop_holds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Gate.Pending.stop_holds
+
 /-- info: 'Lanes.Http.Gate.Pending.Holds.size_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Gate.Pending.Holds.size_le
 

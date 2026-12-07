@@ -20,6 +20,8 @@ inductive Op where
   | arrive (id : ReqId) (ok : Bool)
   | receive (id : ReqId)
   | expire (id : ReqId)
+  | stop
+  deriving BEq
 
 instance : BEq (Gate.Act ReqId) where
   beq
@@ -32,19 +34,21 @@ def config : GateConfig := { maxPending := 2 }
 
 def ops : List Op :=
   (List.range 3).flatMap fun id =>
-    [.arrive id true, .arrive id false, .receive id, .expire id]
+    [.arrive id true, .arrive id false, .receive id, .expire id, .stop]
 
 def onListOp (pending : List ReqId) : Op → List ReqId × List (Gate.Act ReqId)
   | .arrive id ok =>
     Gate.admit config Gate.acts pending id (if ok then .ok id else .error (.text "bad\n" 400))
   | .receive id => Gate.receive Gate.acts pending (id, .text "ok")
   | .expire id => Gate.expire Gate.acts pending id
+  | .stop => Gate.stop Gate.acts pending
 
 def onSetOp (set : Gate.Pending) : Op → Gate.Pending × List (Gate.Act ReqId)
   | .arrive id ok =>
     Gate.Pending.admit config Gate.acts set id (if ok then .ok id else .error (.text "bad\n" 400))
   | .receive id => Gate.Pending.receive Gate.acts set (id, .text "ok")
   | .expire id => Gate.Pending.expire Gate.acts set id
+  | .stop => Gate.Pending.stop Gate.acts set
 
 def holds (set : Gate.Pending) (pending : List ReqId) : Bool :=
   set.size == pending.length && pending.all (set.contains ·)
@@ -57,11 +61,15 @@ def agree : Nat → Gate.Pending → List ReqId → Bool
     ops.all fun op =>
       let (set', did) := onSetOp set op
       let (pending', does) := onListOp pending op
-      did == does && holds set' pending' && agree depth set' pending'
+      (did == does || (op == .stop && did.isPerm does)) && holds set' pending' && agree depth set' pending'
 
 def tests : List (String × Bool) :=
-  [ ("gate pending: on every 5 arrivals, answers and deadlines of 3 ids with room for 2, the set "
-      ++ "decides what the gate decides on its list", agree 5 {} []),
+  [ ("gate pending: on every 5 arrivals, answers, deadlines and stops of 3 ids with room for 2, the "
+      ++ "set decides what the gate decides on its list", agree 5 {} []),
+    ("gate pending: a stop disarms every deadline and leaves no request waiting",
+      let (set, acts) := Gate.Pending.stop (α := ReqId) Gate.acts (.ofList [1, 0])
+      set.isEmpty && acts == [.disarm 0, .disarm 1]
+        && Gate.stop (α := ReqId) Gate.acts [1, 0] == ([], [.disarm 1, .disarm 0])),
     ("gate pending: the sequences fill the gate and answer a request busy",
       (onSetOp (.ofList [0, 1]) (.arrive 2 true)).2 == [.respond 2 busy]) ]
 

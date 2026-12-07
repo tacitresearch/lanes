@@ -267,4 +267,62 @@ def live : IO (List (String × Bool)) := do
     ("postgres store: a call that takes no id draws none from the store's source, on tasks and on a loop",
       onTasks == .ok [] && onLoop == (200, "[]") && servedNone) ]
 
+/-- The pool on a server, with room for one connection: an idle connection is shed when another
+user of the budget asks for one, on the engine's loop and on a core's, and a pool is closed with
+a connection idle, and with one out and a client waiting. -/
+def pooled : IO (List (String × Bool)) := do
+  let some (host, port) ← LanesTests.PostgresLive.server
+    | return ← Lanes.Testing.skip "postgres pool on a server" .postgres
+  let cfg := LanesTests.PostgresLive.config host port "lanes_trust" none
+  let errors ← (LanesTests.PostgresStore.reset cfg).block
+  unless errors.isEmpty do return [(s!"postgres pool on a server: the table is created: {errors}", false)]
+  let eventually (done : IO Bool) : IO Bool := do
+    for _ in [0:300] do
+      if ← done then return true
+      IO.sleep 10
+    return false
+  let pool ← Pool.new cfg { max := 1, waiting_max := 2 }
+  let .ok (conn, s) ← (pool.checkout 5000).block
+    | return [("postgres pool on a server: a connection opens", false)]
+  (pool.checkin conn s).block
+  let idle ← eventually (return (← pool.state.get).idle == [conn])
+  let room ← pool.budget.tryAcquire
+  let shed ← eventually (return (← pool.state.get).idle.isEmpty && (← pool.openConnections) == 0)
+  let .ok (next, s) ← (pool.checkout 5000).block
+    | return [("postgres pool on a server: a connection opens after one was shed", false)]
+  (pool.checkin next s).block
+  let idleAgain ← eventually (return (← pool.state.get).idle == [next])
+  pool.close.block
+  let closedIdle := (← pool.state.get) == { closed := true } && (← pool.openConnections) == 0
+  let out ← Pool.new cfg { max := 1, waiting_max := 2 }
+  let held ← (out.checkout 5000).block
+  let waiter ← IO.asTask (prio := .dedicated) (out.checkout 5000).block
+  let waits ← eventually (return (← out.state.get).waiting.length == 1)
+  out.close.block
+  let refused := match ← IO.wait waiter with
+    | .ok (.error .unavailable) => true
+    | .ok (.error .full) | .ok (.error .timeout) | .ok (.ok _) | .error _ => false
+  let left ← out.state.get
+  let closedOut := (match held with | .ok _ => true | .error _ => false) && waits && refused
+    && left.closed && left.waiting.isEmpty && left.idle.isEmpty && left.busy.length == 1
+  let both ← Pool.new cfg { max := 1, waiting_max := 2 }
+  let server ← Http.serve (App.serve asksRouter (({ pool := both } : Database).store PgStoreDb String) id)
+    { port := 0, cores := 1, offload_max := 0 }
+  let onCore ← get server.port "count"
+  let onEngine ← (both.checkout 5000).block
+  let coreShed := match onEngine with | .ok _ => true | .error _ => false
+  if let .ok (conn, s) := onEngine then (both.checkin conn s).block
+  let onCoreAgain ← (get server.port "count").toBaseIO
+  server.stop.block
+  both.close.block
+  return [
+    ("postgres pool on a server: an idle connection of the engine is shed when the budget is asked for one, and the next client's is opened",
+      idle && !room && shed && idleAgain && next != conn),
+    ("postgres pool on a server: close closes the idle connection and gives its room back",
+      closedIdle),
+    ("postgres pool on a server: close refuses the client waiting and leaves the connection in a client's hands",
+      closedOut),
+    ("postgres pool on a server: a core sheds its idle connection for the engine, and the engine its for the core",
+      onCore.1 == 200 && coreShed && (onCoreAgain.toOption.map (·.1)) == some 200) ]
+
 end LanesTests.PostgresCores
