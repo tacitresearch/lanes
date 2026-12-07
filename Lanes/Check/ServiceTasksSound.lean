@@ -335,7 +335,8 @@ theorem Holds.stepTask (h : p.Holds s) {i : Nat} {r : Running X S A} {l : Label 
       | ok res =>
         obtain ⟨a, db', used⟩ := res
         have hcommit : app.commit c s =
-            { s with db := db', nextId := s.nextId + Int64.ofNat used, commits := s.commits + 1 } := by
+            { s with db := db', nextId := s.nextId + Int64.ofNat used
+                     commits := app.counted c s } := by
           simp [App.commit, hrun]
         rw [hcommit] at hfits ⊢
         have hleft : app.left { r with seen := r.seen ++ [.ran s.db (app.moment s) s.nextId] } = k (.ok a) :=
@@ -467,7 +468,7 @@ theorem Holds.next (h : p.Holds s) {l : Label X A OE} (hstep : (l, s') ∈ app.n
         obtain ⟨a, db', used⟩ := res
         have hcommit : app.commit c { s with lost := s.lost.eraseIdx i } =
             { s with lost := s.lost.eraseIdx i, db := db', nextId := s.nextId + Int64.ofNat used
-                     commits := s.commits + 1 } := by
+                     commits := app.counted c { s with lost := s.lost.eraseIdx i } } := by
           simp only [App.commit]; rw [show app.moment { s with lost := s.lost.eraseIdx i } = app.moment s from rfl, hrun]
         rw [hcommit] at hfits ⊢
         obtain ⟨hworld, hstable, hlate⟩ := p.commit htxn h.world hrun hfits

@@ -92,15 +92,10 @@ def safety (faults : Service.Faults := faults) (said : List Said := [.made])
     (extra : List (Check.Property W) := witnesses) :=
   Check.search (Service.model (app faults said)) (invariants ++ extra) {} Service.Label.kind
 
-/-- The model with the count of commits left out of its states. Only a live query reads the
-count, and a round that finds nothing due commits: with the count, rounds started with nothing
-due never come back to a state. -/
-def uncounted (model : Check.Model W L) : Check.Model W L :=
-  { model with next := fun w => (model.next w).map fun (l, w') => (l, { w' with commits := 0 }) }
-
-/-- Rounds started whether or not a job is due. -/
+/-- Rounds started whether or not a job is due: one that finds nothing due writes nothing, and
+its commit is not counted, so the search comes back to its states. -/
 def idle (faults : Service.Faults) :=
-  Check.search (uncounted (Service.model (app faults (idleRounds := true))))
+  Check.search (Service.model (app faults (idleRounds := true)))
     (invariants ++ witnesses ++
       [ .sometimes "a round is in flight with the job done" fun w =>
           (job w).any (·.status == .done) && w.tasks.any fun r => r.start matches .inr (_, .round _) ])

@@ -134,7 +134,7 @@ def offline : Async (List (String × Bool)) := do
       ("postgres tls: a certificate from an authority not trusted is refused",
         isTls (closedWith untrusted)),
       ("postgres tls: direct TLS with ALPN postgresql sends the start-up through TLS",
-        closedWith direct == none && direct matches .error _
+        closedWith direct == some .deadline
           && contains heard "user".toUTF8 && contains heard "lanes_test".toUTF8) ]
   finally
     for child in ← children.get do

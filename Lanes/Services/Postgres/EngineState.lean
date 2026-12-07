@@ -349,9 +349,12 @@ def release (st : BgManagerOf Rt) : Option Rt × BgManagerOf Rt :=
 
 end BgManagerOf
 
-inductive SessionTimeoutAction (S : Type) where
-  | failDirect (sid : Nat) (poolOwner : Option (Nat × Nat)) (line' : Wire.LineOf S)
-  | cancelAndBreak (sid : Nat) (poolOwner : Option (Nat × Nat)) (hasInflight : Bool)
+/-- A session past its deadline: its request is cancelled, and its connection told `.deadline`. -/
+structure SessionTimeout where
+  sid : Nat
+  poolOwner : Option (Nat × Nat)
+  hasInflight : Bool
+  deriving DecidableEq, Repr
 
 inductive ListenReplyOutcome (S : Type) where
   | subscribed (phase : BgListenPhaseOf S)
@@ -675,17 +678,13 @@ def dueSessionTimeouts (now : Nat)
     (st : St (S := S) (ConnRef := ConnRef) (PConn := PConn) (PReply := PReply)
       (PNotify := PNotify) (PCheck := PCheck) (BudgetH := BudgetH) (Trust := Trust)
       (Hosts := Hosts) (PoolRef := PoolRef) (LSpec := LSpec)) :
-    List (SessionTimeoutAction S) := Id.run do
-  let mut out : List (SessionTimeoutAction S) := []
-  for (sid, bs) in st.sessions.toList do
+    List SessionTimeout :=
+  st.sessions.toList.filterMap fun (sid, bs) =>
     let allowed := Wire.allowedTimeoutMs bs.cfg bs.line.opened
     let waits := !bs.line.opened || bs.inflight.isSome
     if !bs.line.closed && waits && bs.line.since_ms + allowed ≤ now then
-      if !bs.line.opened && bs.line.dialRest.isEmpty then
-        out := out ++ [.failDirect sid bs.poolOwner (Wire.stepConn bs.line .broken).1]
-      else
-        out := out ++ [.cancelAndBreak sid bs.poolOwner bs.inflight.isSome]
-  return out
+      some ⟨sid, bs.poolOwner, bs.inflight.isSome⟩
+    else none
 
 /-- Pure `Loop.wait` timeout computation across pools, sessions, listeners, and `moreReadable`. -/
 def nextTimeoutMs (listenerTiming : LSpec → Client.Config × Nat × Nat) (now : Nat)

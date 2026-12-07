@@ -191,3 +191,9 @@ import Lanes.Semantics
 
 /-- info: 'Lanes.Check.Service.Live.recorded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Check.Service.Live.recorded
+
+/-- info: 'Lanes.Check.Service.run_of_not_wrote' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Check.Service.run_of_not_wrote
+
+/-- info: 'Lanes.Check.Service.commit_store' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Check.Service.commit_store

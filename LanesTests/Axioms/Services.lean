@@ -342,6 +342,12 @@ import Lanes.Services.Sqlite.Attempt
 /-- info: 'Lanes.S3.Imds.chain_instance' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.S3.Imds.chain_instance
 
+/-- info: 'Lanes.S3.Imds.Flow.ends' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.S3.Imds.Flow.ends
+
+/-- info: 'Lanes.S3.Imds.Flow.turn_call' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.S3.Imds.Flow.turn_call
+
 -- Lanes.Services.S3.Multipart
 /-- info: 'Lanes.S3.Multipart.Plan.count_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.S3.Multipart.Plan.count_le
@@ -443,6 +449,12 @@ import Lanes.Services.Sqlite.Attempt
 
 /-- info: 'Lanes.S3.Refresh.currentHeld_creds' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Lanes.S3.Refresh.currentHeld_creds
+
+/-- info: 'Lanes.S3.Refresh.State.wait_ms_bounds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.S3.Refresh.State.wait_ms_bounds
+
+/-- info: 'Lanes.S3.Refresh.State.wait_ms_wake' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.S3.Refresh.State.wait_ms_wake
 
 -- Lanes.Services.Sqlite.Attempt
 

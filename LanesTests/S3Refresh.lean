@@ -176,7 +176,15 @@ def pureTasks : List (Unit → List (String × Bool)) :=
         | some (.violated "once credentials are held, some are handed out at every moment" _) => true
         | _ => false
       [("refresh: with the margin shorter than the deadline, the checker finds a moment without them",
-        gap && decide small.Valid && !decide tight.Valid)] ]
+        gap && decide small.Valid && !decide tight.Valid)],
+    fun _ =>
+      let waiting (wake_ms : Nat) : State Nat := { phase := .waiting wake_ms }
+      let fetching (giveUp_ms : Nat) : State Nat := { phase := .fetching 0 giveUp_ms }
+      [("refresh: the edge waits until the wake or the fetch's end, a millisecond at least and a second at most",
+        (waiting 5300).wait_ms 5000 == 300 && (fetching 5300).wait_ms 5000 == 300
+          && (waiting 5000).wait_ms 5000 == 1 && (waiting 4000).wait_ms 5000 == 1
+          && (waiting 6000).wait_ms 5000 == 1000 && (waiting 6001).wait_ms 5000 == 1000
+          && (waiting 3600000).wait_ms 5000 == poll_max_ms)] ]
 
 set_option compiler.extract_closed false in
 def tests (_ : Unit) : List (String × Bool) :=

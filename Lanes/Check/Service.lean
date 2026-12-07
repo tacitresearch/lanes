@@ -138,7 +138,8 @@ structure State (X S A R D : Type) where
   now_ms : Nat
   nextId : Int64
   nextCall : Nat := 0
-  /-- The transactions committed: a live query's version is their count. -/
+  /-- The commits that changed the database or announced a change: a live query's version is
+  their count. -/
   commits : Nat := 0
   todo : List X
   tasks : List (Running X S A) := []
@@ -187,6 +188,16 @@ def Label.kind {X A OE : Type} : Label X A OE → String
 
 section Model
 
+/-- Whether the run of `t` reaches a write: one that does not leaves the database as it was
+(`run_of_not_wrote`). -/
+def wrote {eff : Effect} {S E α : Type} [Tables S] :
+    DbM eff S E α → Moment → (Nat → Int64) → Nat → S → Bool
+  | .pure _, _, _, _, _ | .abort _, _, _, _, _ | .bothK .., _, _, _, _ => false
+  | .moment k, m, ids, i, db => wrote (k m) m ids i db
+  | .freshIdK _ k, m, ids, i, db => wrote (k (ids i)) m ids (i + 1) db
+  | .read op k, m, ids, i, db => wrote (k (op.eval db)) m ids i db
+  | .write .., _, _, _, _ => true
+
 variable {X S E Q A R D OE : Type} [Tables S] [BEq X]
 
 namespace App
@@ -203,9 +214,27 @@ def init : State X S A R D where
 
 def moment (s : State X S A R D) : Moment := { now_ms := s.now_ms, seed := app.seed }
 
+/-- What a commit of `c` on `s` announces: the changes the store's tracked run gives of the raw
+tables, or every live table when they do not answer it. -/
+def changes {β : Type} (c : TxnM S E β) (s : State X S A R D) : List Change :=
+  match app.raw with
+  | none => []
+  | some raw =>
+    match Memory.runDbMTracked true (app.moment s) (ids s.nextId) c 0 (raw s.db) with
+    | .ok (_, _, _, cs, _) => Memory.announced app.liveTables cs
+    | .error _ => app.liveTables.map fun table => { table, cells := [] }
+
+/-- The count after a commit of `c` on `s`: one more, unless its run wrote nothing and it
+announces nothing. Such a commit is none to a live query, and the stores count only the commits
+they announce (`Lanes/Web/IO/Memory.lean`, `runTxn`). -/
+def counted {β : Type} (c : TxnM S E β) (s : State X S A R D) : Nat :=
+  if wrote c (app.moment s) (ids s.nextId) 0 s.db || !(app.changes c s).isEmpty then s.commits + 1
+  else s.commits
+
 def commit {β : Type} (c : TxnM S E β) (s : State X S A R D) : State X S A R D :=
   match c.run (app.moment s) (ids s.nextId) 0 s.db with
-  | .ok (_, db, used) => { s with db, nextId := s.nextId + Int64.ofNat used, commits := s.commits + 1 }
+  | .ok (_, db, used) =>
+    { s with db, nextId := s.nextId + Int64.ofNat used, commits := app.counted c s }
   | .error _ => s
 
 /-- The spans a live query reads of `db` after `commits` commits: those of the store's own

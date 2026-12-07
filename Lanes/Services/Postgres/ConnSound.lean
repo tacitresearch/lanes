@@ -1362,12 +1362,14 @@ theorem step_closed (c : Conn) (e : Event) (h : c.phase = .closed) :
   | submit i r => simp [step, submit, h]
   | _ => simp [step, h]
 
-/-- A connection that ends or breaks answers every request in flight `unknown`, and closes. -/
+/-- A connection that ends, breaks or passes its deadline answers every request in flight
+`unknown`, and closes. -/
 theorem step_lost (c : Conn) (h : c.phase ≠ .closed) (e : Event) (why : Closing)
-    (he : e = .ended ∧ why = .ended ∨ e = .broken ∧ why = .broken) :
+    (he : e = .ended ∧ why = .ended ∨ e = .broken ∧ why = .broken
+      ∨ e = .deadline ∧ why = .deadline) :
     (step cfg c e).1.phase = .closed ∧ (step cfg c e).1.queue = [] ∧
       (step cfg c e).2 = c.queue.map (fun p => .reply p.id .unknown) ++ [.close why] := by
-  rcases he with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> simp [step, h, fail]
+  rcases he with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> simp [step, h, fail]
 
 /-! ## Bounds -/
 

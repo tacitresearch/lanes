@@ -17,7 +17,8 @@ that every client is answered once; with a connection shed at any moment, that o
 one is closed and that it is never handed out again; and, with the pool closed at any moment, that from then on
 it gives and opens nothing (`Pool.closed_quiet`), has answered every client, and has closed
 every connection not in a client's hands. Then the pool's IO against a server that takes the
-connection and never answers: a client is refused at its own deadline, not the connection's.
+connection and never answers: a client is refused at its own deadline, not the connection's, and
+a dial fails at its own, closed by its deadline.
 -/
 
 namespace LanesTests.PostgresPool
@@ -176,6 +177,11 @@ def live : Async (List (String × Bool)) := do
   pool.close
   let closed ← pool.state.get
   let afterClose ← pool.checkout 200
+  let dialStart ← IO.monoMsNow
+  let dialled ← Postgres.connect { host := "127.0.0.1", port, sslmode := .disable, timeout_ms := 3000
+                                   connectTimeout_ms := some 200
+                                   conn := { user := "lanes", database := "lanes_test" } }
+  let dialTook := (← IO.monoMsNow) - dialStart
   server.close
   -- Generic closeable Pool.Runner: closes idle and returned connections, refuses new checkouts.
   let closedIds ← IO.mkRef ([] : List Nat)
@@ -238,6 +244,9 @@ def live : Async (List (String × Bool)) := do
       closed == { closed := true }),
     ("postgres pool: checkout after close is refused immediately",
       match afterClose with | .error .unavailable => true | _ => false),
+    ("postgres client: a dial the server never answers fails at its deadline, and says so",
+      (match dialled with | .error (some .deadline) => true | _ => false)
+        && 200 ≤ dialTook && dialTook < 1500),
     ("pool runner: close shuts idle sessions, closes checked-out sessions on checkin, refuses new checkouts",
       runnerOk),
     ("pool runner: a client waiting past its deadline for the one connection is refused at it",

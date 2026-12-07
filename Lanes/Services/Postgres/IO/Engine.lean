@@ -855,19 +855,13 @@ private partial def bgLoopMain (rt : BgRuntime) (sendCmd : BgCmd → BaseIO Unit
       for cid in BgStateOf.duePoolWaiters pool now do poolStep pid (.expire cid)
       for connId in (← pool.stateRef.get).idle do
         if ← pool.budget.takeShed then poolStep pid (.shed connId)
-    for act in BgStateOf.dueSessionTimeouts now (← stRef.get) do
-      match act with
-      | .failDirect sid poolOwner line' =>
+    for ⟨sid, poolOwner, hasInflight⟩ in BgStateOf.dueSessionTimeouts now (← stRef.get) do
+      if let some bs := (← stRef.get).sessions[sid]? then
+        if hasInflight then fireCancel bs.line
+        let (line', sigs) ← Wire.tell watch closeSock IO.monoMsNow bs.cfg bs.trusted bs.hosts bs.line .deadline
         match poolOwner with
-        | some (pid, connId) => handlePoolSignals pid connId sid line' #[.failed none]
-        | none => handleStandaloneSignals sid line' #[.failed none]
-      | .cancelAndBreak sid poolOwner hasInflight =>
-        if let some bs := (← stRef.get).sessions[sid]? then
-          if hasInflight then fireCancel bs.line
-          let (line', sigs) ← Wire.tell watch closeSock IO.monoMsNow bs.cfg bs.trusted bs.hosts bs.line .broken
-          match poolOwner with
-          | some (pid, connId) => handlePoolSignals pid connId sid line' sigs
-          | none => handleStandaloneSignals sid line' sigs
+        | some (pid, connId) => handlePoolSignals pid connId sid line' sigs
+        | none => handleStandaloneSignals sid line' sigs
     for (lid, ls) in (← stRef.get).listeners.toList do
       let setPhase (p : BgListenPhase) : BaseIO Unit :=
         stRef.modify fun st => { st with listeners := st.listeners.insert lid { ls with phase := p } }

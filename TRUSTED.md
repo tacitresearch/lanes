@@ -576,7 +576,7 @@ Trusted of every C file (`native/`):
 
 ### The PostgreSQL client's IO
 
-`Lanes/Services/Postgres/IO/Engine.lean`, 1122 lines
+`Lanes/Services/Postgres/IO/Engine.lean`, 1116 lines
 
 Unified non-blocking `Loop`-backed PostgreSQL transport (`Wire`), process-wide connection
 `Budget`, shared DNS `HostBook`, HA multi-host failover (`targetSessionAttrs`), out-of-band
@@ -798,12 +798,13 @@ rolls back, for the oracle and an application's checks only (`Lanes.Services.Pos
 
 ### The AWS credentials' IO
 
-`Lanes/Services/S3/IO/Credentials.lean`, 204 lines
+`Lanes/Services/S3/IO/Credentials.lean`, 202 lines
 
 - **Trusted:**
   - `start` runs the initial fetch synchronously before returning and then ticks `S3.Refresh.step`
-    at least once a second via cancellable `Hint`, holding each fetch to its deadline on the
-    monotonic clock, which does not go back. `stop` wakes and joins the refresh task (`join` / `close`).
+    after each wait `S3.Refresh.State.wait_ms` gives, on a cancellable `Hint`, and makes the calls
+    `S3.Imds.Flow.turn` gives at the monotonic clock's reading, which does not go back. `stop` wakes
+    and joins the refresh task (`join` / `close`).
   - `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE` takes precedence over `AWS_CONTAINER_AUTHORIZATION_TOKEN`
     on initial load and every refresh, and is read only when a container URI is configured and static
     keys are absent.
@@ -856,7 +857,7 @@ rolls back, for the oracle and an application's checks only (`Lanes.Services.Pos
 
 ### Unproved runtime and PostgreSQL state-machine modules
 
-`Lanes/Services/Postgres/EngineState.lean`, 733 lines\
+`Lanes/Services/Postgres/EngineState.lean`, 732 lines\
 `Lanes/Services/Postgres/CoreState.lean`, 183 lines\
 `Lanes/Web/LiveState.lean`, 458 lines\
 `Lanes/Web/CoresTypes.lean`, 191 lines\
