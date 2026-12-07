@@ -1,12 +1,17 @@
 import Chat.Serve
 import Lanes.Services.Postgres
 import Lanes.Testing
+import Tests.Service
 
 /-!
-Run by `lake test`: pure `EffectRouter.Loopback` tests, the proofs and their axiom gate, immediate
-read-your-writes & keyset cursor pagination on Memory, and the room served over HTTP on-loop
-(`App.serveEffect`) with full-SSR live hydration and live SSE updates (on Memory and across two
-independent instances of PostgreSQL when `LANES_POSTGRES` names one).
+`lake test`.
+
+1. The proofs and their axiom gate.
+2. The room in `Check.Service.model` (`Tests/Service.lean`): requests through its router, with
+   a crash and store calls failed and not answered.
+3. The room over `Http.Effect.Loopback` (no socket).
+4. The room served in memory, and on two instances of one PostgreSQL when `LANES_POSTGRES` names
+   it: a line said on one is told on the other's live route.
 -/
 
 open Lanes Lanes.Db Chat Chat.Web
@@ -15,25 +20,19 @@ def text (r : Http.Response) : String := (String.fromUTF8? r.body).getD ""
 
 def shows (haystack needle : String) : Bool := (haystack.splitOn needle).length > 1
 
-def line (s : String) : Line :=
-  if h : s.utf8ByteSize ≤ line_max ∧ '\n' ∉ s.toList ∧ '\x00' ∉ s.toList then ⟨s, h⟩ else ⟨"", by decide⟩
-
 def makeLoopback :
-    Http.Effect.Loopback ChatQuery ChatTxn ChatDb Http.Effect.NoExt ChatError where
+    Http.Effect.Loopback ChatQuery ChatCmd ChatDb Http.Effect.NoExt ChatError where
   router := Web.router
   runQuery m db q :=
     match q.runQuery m db with
     | .ok a => .ok a
     | .error e => .aborted e
-  runCmd m ids db t :=
-    match t.run m ids 0 db with
+  runCmd m ids db c :=
+    match (cmdHandler.run c).run m ids 0 db with
     | .ok res => .ok res
     | .error e => .aborted e
   db := ChatDb.empty
 
-/-- Pure front-end tests through `Http.Effect.Loopback`, with no socket: validation, HTML escaping,
-immediate read-your-writes, keyset cursor pagination, form vs raw POST, security headers, and
-full-SSR page rendering. -/
 def front : List (String × Bool) :=
   let lb0 := makeLoopback
   let (lb1, home0) := lb0.send { method := .get, path := [] }
@@ -122,7 +121,7 @@ def servedInMemory : IO (List (String × Bool)) := do
   let db ← Memory.Database.new
   let .ok () ← db.declareSchema ChatDb.schema
     | return [("chat: memory schema declared", false)]
-  let server ← serve (db.effectBackendTxnME ChatDb ChatError liveTables) [key]
+  let server ← serve (db.effectBackendE cmdHandler liveTables) [key]
     { listen := db.listen } { port := 0, cores := 1, poll_ms := 20 }
   let port := server.port
   IO.sleep 100
@@ -130,7 +129,6 @@ def servedInMemory : IO (List (String × Bool)) := do
   let hydrated := (home0.header? Http.Live.tokenHeader).isSome
     && shows (text home0) "data-lanes-token=\""
   let r ← say port "hi"
-  -- Immediate read-your-writes: no sequencer polling delay needed.
   let linesNow ← get port ["lines"]
   let firstId :=
     match (text linesNow).splitOn "id=\"line-" with
@@ -166,7 +164,7 @@ def onPostgres : IO (List (String × Bool)) := do
     unless ps.isEmpty do
       Lanes.block db.close
       return none
-    let server ← serve (db.effectBackendTxnME ChatDb ChatError liveTables) [key]
+    let server ← serve (db.effectBackendE cmdHandler liveTables) [key]
       { listen := db.listen } { port := 0, cores := 1, poll_ms := 20 }
     return some (server.port, do server.stop; db.close)
   let instA ← startInstance
@@ -186,5 +184,6 @@ def onPostgres : IO (List (String × Bool)) := do
 
 def main (args : List String) : IO UInt32 := do
   Lanes.Testing.report args
-    ([← Lanes.Testing.build "the proofs and their axiom gate" ["Proofs.Axioms"]]
+    ([← Lanes.Testing.build "the proofs and their axiom gate" ["Proofs.Axioms"],
+      Chat.ServiceTests.result]
       ++ Lanes.Testing.Result.tests (front ++ (← servedInMemory) ++ (← onPostgres)))

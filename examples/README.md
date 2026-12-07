@@ -32,7 +32,8 @@ test` runs them beside a PostgreSQL made for the run).
    written in a typed `DbM` transaction (`lanes_data schema`, immediate read-your-writes and
    keyset cursor pagination), rendered with `Lanes.Html` and full-SSR live hydration, and updated
    whenever a commit lands across multiple instances via stateless signed `/_lanes/live`
-   subscriptions.
+   subscriptions. Every line stored is valid whatever is asked through its router,
+   crashes and store faults included (proved over `Check.Service.model`).
 4. `rookery`: the serious system below.
 
 | Feature | Where to see it |

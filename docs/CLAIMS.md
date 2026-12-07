@@ -437,10 +437,12 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 
 ## Chat
 
-- Every stored line is at most `line_max` UTF-8 bytes with no newline or NUL byte, in every database the SQL-executing store may hold, and saying a line inserts it immediately (read-your-writes) in one `SERIALIZABLE` transaction with no staging table or sequencer. proved: `Chat.preserves`, `Chat.say_visible`, `Chat.valid_always`, `Chat.first_keeps`. trusts: PostgreSQL at `SERIALIZABLE` behaves like the store's model
+- Every stored line is at most `line_max` UTF-8 bytes with no newline or NUL byte: in every state `Check.Service.model` reaches of the empty room under any requests through `Web.router`, with crashes and store calls failed or not answered, and in every database the SQL-executing store may hold running the room's commands (`Chat.cmdHandler`, which the served backend runs). Saying a line stores it in the same `SERIALIZABLE` transaction. proved: `Chat.valid_served`, `Chat.valid_always`, `Chat.preserves`, `Chat.say_visible`, `Chat.first_keeps`. trusts: PostgreSQL at `SERIALIZABLE` behaves like the store's model
+- With requests sent through `Web.router` in `Check.Service.model`, a crash, a store call failed and one not answered: every stored line is valid, a line answered as said is stored, and a line is stored under its id. The search is exact and reaches two lines said, a line on two lines and one past `line_max` refused, a say the store fails, a say not answered that commits late and one that never commits, and a say cut by a crash after it commits. checked: `examples/chat/Tests/Service.lean`. not proved over the model: that a line answered as said is stored (`Chat.say_visible` is of the one transaction).
+- limit: The live stream is not modelled. `Check.Service.Routes.task` runs a live query as a query with a fixed token; subscriptions on `/_lanes/live` and what a commit announces are served by `Http.App.serveEffect` outside the router and are tested, not in the model.
 - A line is at most `line_max` bytes, on one line, with no NUL byte: a request with another is refused. tested: `examples/chat/Tests/Main.lean`
 - Over HTTP on-loop (`App.serveEffect`), a line said is immediately readable on `GET /lines` (and keyset-paginated via `GET /lines?after=<cursor>`) and pushed over `data-lanes-live` / `live.js` on the store in memory and from one instance of one PostgreSQL to another. tested: `examples/chat/Tests/Main.lean`, `scripts/live_browser_test.py`
-- limit: The page shows the last `shown_max` lines, and the store trims to `retain_max` lines when saying a line.
+- limit: The page shows the last `shown_max` lines; the store keeps every line.
 
 ## rookery
 
