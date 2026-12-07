@@ -3,10 +3,12 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import LanesTests.HttpPieces
+import LanesTests.Oracle.Service.Pg
 import LanesTests.Postgres
 
 /-! The default byte and row bounds of an HTTP connection and of PostgreSQL's driver: a case at
-each bound, one past it, and the time at the bound against the time at a quarter of it. -/
+each bound, one past it, and the time at the bound against the time at a quarter of it. And the
+time to replay a recorded run against the service model, for each state searched. -/
 
 namespace LanesTests.Bounds
 
@@ -145,8 +147,35 @@ def replies : List Case :=
     { name := "postgres: a message, 128 bytes at a time", bound := config.message_max
       takes n := rowsTaken [value (n - 10)] 128, refuses n := closes [value (n - 10)] 128 } ]
 
+/-! ## A recorded run against the service model -/
+
+open LanesTests.Oracle.Service in
+/-- `n` calls open at once, each adding a row of its own to tables of `Pg.fillerRows` rows, and
+answered in the order called: the model runs them in every order. -/
+def openAtOnce (n : Nat) : List Pg.Event :=
+  let ids := List.range n
+  ids.map (fun id => .inl { id, request := [.incr (Int64.ofNat id)] })
+    ++ ids.map fun id => .inr { id, outcome := .ok [.row none, .flag true] }
+
+open LanesTests.Oracle.Service in
+/-- The states searched to replay `openAtOnce n`, and the nanoseconds of the fastest of three
+replays; `none` if the model refused one. -/
+def replayCost (n : Nat) : IO (Nat × Option Nat) := do
+  let events := openAtOnce n
+  let cost ← fastest fun _ => Pg.allowsFrom Pg.filler events
+  return ((StoreTrace.search Pg.stepsTxn Pg.filler events).states, cost)
+
+def replay : IO (List (String × Bool)) := do
+  let (few, fewCost) ← replayCost 3
+  let (many, manyCost) ← replayCost 5
+  IO.eprintln s!"bounds: a recorded run of 5 calls open at once: {many} states in {ms manyCost}; of 3: {few} states in {ms fewCost}"
+  -- Twenty times the states: comparing each with every other is twenty times the time for each.
+  return [(s!"bounds: a recorded run against the service model costs time linear in the states searched, up to {many}",
+    few < many && atMost ((· * few) <$> manyCost) ((8 * · * many) <$> fewCost))]
+
 def tests : IO (List (String × Bool)) := do
   return (← (requests ++ replies).mapM (·.run)).flatten
+    ++ (← replay)
     ++ [("bounds: a reader that takes quadratic time is found", !(← quadratic.linear))]
 
 end LanesTests.Bounds
