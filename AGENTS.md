@@ -289,7 +289,8 @@ lanes_data inductive Id (F : Type) where
   deriving DecidableEq, Repr, Hashable, Enum
 ```
 
-- `ToJson, FromJson` (always paired) generate `LawfulJson` and `NonNullJson`. Structures encode as
+- `ToJson, FromJson` (always paired) generate `LawfulJson` and `NonNullJson`, and `PlainJson` (what
+  `Jobs.Payload.json` asks) when every field's type has it. Structures encode as
   objects omitting `null` fields; constructors encode as their name or a single-field object.
   Field types need all three classes (`Option α` needs `NonNullJson α`).
 - `table` declares a `TableOf` (`todos`) with its laws and each index (`todos.byOwner`). Columns

@@ -12,6 +12,7 @@ public import Lanes.Lib.Encoding.Json.PlainSound
 /-!
 Soundness theorems for `Lanes/Db/Jobs.lean` over `DbM` and `TableRef S Int64 JobRow`:
 
+- A JSON payload of a plain type reads back what it wrote (`Payload.json_lawful`).
 - Pure overflow-safe lease/retry arithmetic (`clampMs_nonneg`, `addMsSat_ge`, `addMsSat_gt`,
   `spent_zero_attempts_false`, `claimed_no_wrap`, `finished_no_wrap`,
   `claimed_same`, `finished_same`).
