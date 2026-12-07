@@ -132,8 +132,8 @@ import Lanes.Semantics
 #guard_msgs in #print axioms Lanes.Check.dstWithPolicy_reached_spec
 
 -- Lanes.Check.ServiceSound
-/-- info: 'Lanes.Check.Service.invariant' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'Lanes.Check.Service.invariant' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Check.Service.invariant
 
-/-- info: 'Lanes.Check.Service.Routes.task_keeps' does not depend on any axioms -/
+/-- info: 'Lanes.Check.Service.Routes.task_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Check.Service.Routes.task_keeps

@@ -15,13 +15,13 @@ namespace Lanes.Db
 
 /-- The program of a task over database `S`: its outside calls ask `Q` and are answered `A`, and
 it ends with `R`. What a task holds between steps is process memory, lost in a crash. -/
-inductive Program (S E Q A R : Type) : Type 1 where
+inductive Program (S : Type) [Tables S] (E Q A R : Type) : Type 1 where
   | done (result : R)
   | query {β : Type} (q : QueryME S E β) (k : Outcome E β → Program S E Q A R)
   | txn {β : Type} (t : TxnME S E β) (k : Outcome E β → Program S E Q A R)
   | call (request : Q) (deadline_ms : Nat) (k : Rpc.Reply A → Program S E Q A R)
 
-def Program.map {S E Q A R R' : Type} (f : R → R') : Program S E Q A R → Program S E Q A R'
+def Program.map {S E Q A R R' : Type} [Tables S] (f : R → R') : Program S E Q A R → Program S E Q A R'
   | .done result => .done (f result)
   | .query q k => .query q fun o => (k o).map f
   | .txn t k => .txn t fun o => (k o).map f

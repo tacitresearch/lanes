@@ -15,7 +15,7 @@ namespace Lanes.Check.Service
 
 open Lanes.Db
 
-variable {X S E Q A R D OE : Type}
+variable {X S E Q A R D OE : Type} [Tables S]
 
 /-- Every transaction the program can come to, whatever it is answered, preserves `I`. -/
 def Keeps (I : S → Prop) : Program S E Q A R → Prop
@@ -43,6 +43,7 @@ theorem commit_db {β : Type} {c : TxnME S E β} (hc : c.Preserves I) {s : State
   · next hrun => exact hc.run_ok hs hrun
   · exact hs
 
+omit [Tables S] in
 theorem storeFaults_db {s s' : State X S A R D} {i : Nat} {r : Running X S A}
     {lose : State X S A R D → State X S A R D} {l : Label X A OE}
     (hlose : ∀ s, (lose s).db = s.db) (h : (l, s') ∈ App.storeFaults s i r lose) : s'.db = s.db := by

@@ -16,7 +16,7 @@ namespace Lanes.Db.Lease
 open Lanes.Db.Jobs
 open Lanes.Check (Service.Keeps)
 
-variable {W Db E A : Type} (q : Queue W) (ref : TableRef Db Int64 JobRow) (cfg : Config A)
+variable {W Db E A : Type} [Tables Db] (q : Queue W) (ref : TableRef Db Int64 JobRow) (cfg : Config A)
   (onFinish : Job W → Verdict → TxnME Db E Unit) {I : Db → Prop}
 
 theorem finish_keeps

@@ -29,7 +29,7 @@ inductive Seen (S A : Type) where
 
 def ids (firstId : Int64) (n : Nat) : Int64 := firstId + Int64.ofNat n
 
-def said {eff : Effect} {S E β : Type} (t : DbM eff S E β) (db : S) (moment : Moment)
+def said {eff : Effect} {S E β : Type} [Tables S] (t : DbM eff S E β) (db : S) (moment : Moment)
     (firstId : Int64) : Outcome E β :=
   match t.run moment (ids firstId) 0 db with
   | .ok (a, _, _) => .ok a
@@ -38,7 +38,7 @@ def said {eff : Effect} {S E β : Type} (t : DbM eff S E β) (db : S) (moment : 
 def failedWhy : String := Failure.conflict.describe
 def unknownWhy : String := "commit outcome unknown"
 
-def rest {S E Q A R : Type} : List (Seen S A) → Program S E Q A R → Program S E Q A R
+def rest {S E Q A R : Type} [Tables S] : List (Seen S A) → Program S E Q A R → Program S E Q A R
   | [], t => t
   | saw :: seen, t =>
     match t, saw with
@@ -72,7 +72,7 @@ structure Faults where
 
 /-- An application as the model runs it: the program of each start `X`, its database, and the
 outside it calls. -/
-structure App (X S E Q A R D OE : Type) where
+structure App (X S : Type) [Tables S] (E Q A R D OE : Type) where
   task : X → Program S E Q A R
   /-- The tasks a finished task starts. -/
   follow : X → R → List X := fun _ _ => []
@@ -154,7 +154,7 @@ def Label.kind {X A OE : Type} : Label X A OE → String
 
 section Model
 
-variable {X S E Q A R D OE : Type} [BEq X]
+variable {X S E Q A R D OE : Type} [Tables S] [BEq X]
 
 namespace App
 
@@ -315,7 +315,8 @@ universe u v
 
 /-- How the model runs what a route asks for besides its queries and transactions: as
 `Effect.Loopback` does, but an outbound HTTP request may be an outside call. -/
-structure Routes (Q : Type → Type u) (Cmd : Type → Type v) (Ext : Type → Type) (S E OQ OA : Type) where
+structure Routes (Q : Type → Type u) (Cmd : Type → Type v) (Ext : Type → Type) (S : Type) [Tables S]
+    (E OQ OA : Type) where
   query : ∀ {β : Type}, Q β → QueryME S E β
   cmd : ∀ {β : Type}, Cmd β → TxnME S E β
   ext : ∀ {β : Type}, Ext β → β
@@ -328,7 +329,7 @@ structure Routes (Q : Type → Type u) (Cmd : Type → Type v) (Ext : Type → T
   streamMaxChunks : Nat := 100000
 
 def Routes.task {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {S E OQ OA R : Type}
-    (rt : Routes Q Cmd Ext S E OQ OA) (observe : Response → R) :
+    [Tables S]     (rt : Routes Q Cmd Ext S E OQ OA) (observe : Response → R) :
     RouteEff Q Cmd Ext E Response → Program S E OQ OA R
   | .pure resp => .done (observe resp)
   | .query q k => .query (rt.query q) fun o => task rt observe (k o)
@@ -355,7 +356,7 @@ def Routes.task {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Ty
   | .ext op k => task rt observe (k (rt.ext op))
 
 def Routes.decide {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {S E OQ OA R : Type}
-    (rt : Routes Q Cmd Ext S E OQ OA) (router : EffectRouter Q Cmd Ext E) (observe : Response → R)
+    [Tables S]     (rt : Routes Q Cmd Ext S E OQ OA) (router : EffectRouter Q Cmd Ext E) (observe : Response → R)
     (request : Request) : Program S E OQ OA R :=
   rt.task observe (router.decide (EffectRouter.prepareRequest request))
 

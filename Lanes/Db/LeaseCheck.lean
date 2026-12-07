@@ -31,7 +31,7 @@ structure View (W M : Type) where
   attempts : List (Job W)
   slots : List (Idempotent.Slot Run W M)
 
-variable {W S E A M D OE : Type} [DecidableEq W]
+variable {W S E A M D OE : Type} [Tables S] [DecidableEq W]
 
 def keyed (server : Model.Rpc.Server D (Idempotent.Keyed Run W) A OE) :
     Model.Rpc.Server D (Call W) A OE where

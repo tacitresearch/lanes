@@ -42,7 +42,7 @@ inductive Result (W : Type) where
 
 section Transactions
 
-variable {W Db E : Type} (q : Queue W) (ref : TableRef Db Int64 JobRow) (cfg : Jobs.Config)
+variable {W Db E : Type} [Tables Db] (q : Queue W) (ref : TableRef Db Int64 JobRow) (cfg : Jobs.Config)
 
 def claimEachM (now_ms : Int64) : List Int64 → TxnME Db E (List (Job W))
   | [] => pure []
@@ -76,7 +76,7 @@ end Transactions
 
 section Programs
 
-variable {W Db E A : Type} (q : Queue W) (ref : TableRef Db Int64 JobRow) (cfg : Config A)
+variable {W Db E A : Type} [Tables Db] (q : Queue W) (ref : TableRef Db Int64 JobRow) (cfg : Config A)
   (onFinish : Job W → Verdict → TxnME Db E Unit)
 
 def finish (job : Job W) (verdict : Verdict) : Nat → Program Db E (Call W) A (Result W)

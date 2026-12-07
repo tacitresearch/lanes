@@ -24,14 +24,15 @@ def classify : Said → Jobs.Verdict
   | .rejected => .fatal "rejected"
 
 def q : Queue String := { name := "jobs", payload := .text }
-def ref : TableRef JobRow.StandaloneDb Int64 JobRow := JobRow.standaloneRef "jobs"
+abbrev JDb := JobRow.StandaloneDb q.name
+def ref : TableRef JDb Int64 JobRow := JobRow.standaloneRef q.name
 
 def jobsCfg : Jobs.Config := { batch_max := 1, attempts_max := 2, lease_ms := 100, backoff_ms := 10 }
 
 def cfg : Lease.Config Said := { jobs := jobsCfg, attempt_ms := 50, finish_retries_max := 1, classify }
 
 /-- The table with a job of each id, due at 0. -/
-def table (ids : List Int64) : JobRow.StandaloneDb :=
+def table (ids : List Int64) : JDb :=
   ids.foldl (init := TableMap.empty) fun db id =>
     match (q.enqueueWithIdM (E := String) ref id s!"k{id.toInt}" "w" 0 0 0 (fun why => why)).run {} (fun _ => 0) 0 db with
     | .ok (_, db', _) => db'
@@ -43,7 +44,7 @@ def effects : Lanes.Model.Rpc.Server Nat String Said Empty where
   receive n _ := n + 1
   answer n _ _ := some n
 
-abbrev W := Lease.World String JobRow.StandaloneDb Said Said Nat
+abbrev W := Lease.World String JDb Said Said Nat
 abbrev L := Service.Label (Lease.Of String) Said Empty
 
 instance : BEq W := instBEqOfDecidableEq
