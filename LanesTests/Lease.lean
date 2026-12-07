@@ -88,9 +88,22 @@ def faults : Service.Faults := { crashes := 1, storeUnknowns := 1, callUnknowns 
 def allFaults : Service.Faults := { faults with storeFails := 1 }
 
 def safety (faults : Service.Faults := faults) (said : List Said := [.made])
-    (extra : List (Check.Property W) := witnesses) (idleRounds : Bool := false) :=
-  Check.search (Service.model (app faults said (idleRounds := idleRounds))) (invariants ++ extra) {}
-    Service.Label.kind
+    (extra : List (Check.Property W) := witnesses) :=
+  Check.search (Service.model (app faults said)) (invariants ++ extra) {} Service.Label.kind
+
+/-- The model with the count of commits left out of its states. Only a live query reads the
+count, and a round that finds nothing due commits: with the count, rounds started with nothing
+due never come back to a state. -/
+def uncounted (model : Check.Model W L) : Check.Model W L :=
+  { model with next := fun w => (model.next w).map fun (l, w') => (l, { w' with commits := 0 }) }
+
+/-- Rounds started whether or not a job is due. -/
+def idle (faults : Service.Faults) :=
+  Check.search (uncounted (Service.model (app faults (idleRounds := true))))
+    (invariants ++ witnesses ++
+      [ .sometimes "a round is in flight with the job done" fun w =>
+          (job w).any (·.status == .done) && w.tasks.any fun r => r.start matches .inr (_, .round _) ])
+    {} Service.Label.kind
 
 /-- Without keys, a second attempt of a run is a second effect. -/
 def unkeyed :=
@@ -176,6 +189,7 @@ def tests (_ : Unit) : List (String × Bool) :=
             (job w).any fun j => j.status == .failed && j.note == "rejected",
           .sometimes "a repeat refused is tried again, and the job fails with its attempts used"
             fun w => (job w).any fun j => j.status == .failed && j.note == "busy" ]).ok),
+    ("lease worker: two workers, a crash, rounds started with nothing due", (idle { crashes := 1 }).ok),
     ("lease worker: without idempotency keys a run has two effects", unkeyed.failure.isSome),
     ("lease worker: a round starts with room for what batch_max leaves, and none at batch_max or beside a round",
       let cfg := { jobsCfg with batch_max := 2 }
@@ -206,7 +220,7 @@ every fault. -/
 def large (_ : Unit) : List (String × Bool) :=
   [ ("lease worker (large): two workers, every fault at once", (safety allFaults).ok),
     ("lease worker (large): two workers, rounds started with nothing due",
-      (safety faults (idleRounds := true)).ok),
+      (idle faults).ok),
     ("lease worker (large): a pending job is in time done or failed, with every fault",
       (liveness allFaults [.made, .busy, .rejected]).ok) ]
 

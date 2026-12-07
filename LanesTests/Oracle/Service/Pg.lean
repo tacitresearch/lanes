@@ -655,15 +655,46 @@ def receive (c : Client) (wait_ms : Nat) : IO Unit := do
     c.running.set (some { r with doing := .ready request onReply' isCommit' })
   | .ended a => c.attempted r a
 
-/-- One round trip of the call, or less if its reply does not come within `wait_ms`. -/
-def advance (c : Client) (wait_ms : Nat) : IO Unit := do
+/-- Whether the server holds the client's request behind a lock of another transaction, asked on
+the connection `control`. -/
+def blocked (c : Client) (control : Wire) : IO Bool := do
+  let some w ← c.wire.get | return false
+  let some pid ← w.backendPid | return false
+  return !(← control.rows "SELECT 1 WHERE cardinality(pg_blocking_pids($1::int)) > 0" [some (toString pid)]).isEmpty
+
+def inFlight (c : Client) : IO (Option Nat) := do
+  let some r ← c.running.get | return none
+  let .sent id _ _ := r.doing | return none
+  return some id
+
+def answer_ms : Nat := 60000
+
+/-- Wait until the reply to the request in flight has come or the server holds the request
+behind a lock: whichever, it is the server's word, and no time passed decides it. -/
+def settle (c : Client) (control : Wire) : IO Unit := do
+  let some id ← c.inFlight | return
+  let some w ← c.wire.get | return
+  let start ← IO.monoNanosNow
+  repeat
+    if ← w.arrived id then return
+    let waited := (← IO.monoNanosNow) - start
+    if 1000000 ≤ waited then
+      if ← c.blocked control then return
+      if answer_ms * 1000000 ≤ waited then
+        throw (IO.userError "a request was neither answered nor held behind a lock")
+      IO.sleep 1
+
+/-- One round trip of the call, or less if the server holds its request behind a lock. -/
+def advance (c : Client) (control : Wire) : IO Unit := do
   c.send
-  c.receive wait_ms
+  c.settle control
+  c.receive 0
 
 def finish (c : Client) : IO (Outcome String (List Out)) := do
   repeat
     if let some result ← c.result then return result
-    c.advance 60000
+    c.send
+    c.receive answer_ms
   return .unknown Outcome.lostCommit
 
 def call (c : Client) (steps : List Step) (readOnly : Bool := false) (attempts_max : Nat := 1) :
