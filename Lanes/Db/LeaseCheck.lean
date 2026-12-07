@@ -102,6 +102,13 @@ def beside (front : F → Program S E (Call W) A R) (workers : Nat) (cfg : Confi
   clock := wake q ref
   faults
 
+/-- The greatest lease of a row in the runs `OneLease` is proved of: a round may raise a lease
+by one for each id of its listing without passing `Int64.maxValue`. -/
+def lease_max : Nat := 2 ^ 63 - 2 - Scan.limit_max
+
+/-- No lease of the table is past `lease_max`. -/
+def fits (db : S) : Bool := (ref.getMap db).rows.all fun r => decide (r.lease.toInt ≤ lease_max)
+
 def World.view (w : World F W S A R M D) : View W M where
   jobs := jobs q ref w.db
   attempts := w.tasks.filterMap fun r => match r.start with
@@ -115,6 +122,10 @@ end
 def OneLease (v : View W M) : Bool :=
   v.jobs.all fun j =>
     (v.attempts.filter fun a => a.id == j.id && a.lease == j.lease && j.status == .pending).length ≤ 1
+
+/-- No two attempts in flight are of one job under one lease. -/
+def LeasesApart (v : View W M) : Bool :=
+  v.attempts.all fun a => (v.attempts.filter fun b => b.id == a.id && b.lease == a.lease).length ≤ 1
 
 /-- Every call the outside received is for a job of the table, with the job's work, under one of
 its runs so far. -/
@@ -135,6 +146,7 @@ def DoneAnswered (v : View W M) : Bool :=
 
 def invariants {St : Type} (view : St → View W M) : List (Check.Property St) :=
   [ .always "at most one attempt in flight holds the lease its job's row has" (OneLease <| view ·),
+    .always "no two attempts in flight are of one job under one lease" (LeasesApart <| view ·),
     .always "every call the outside received is for a job of the table, under one of its runs"
       (ClaimedOnly <| view ·),
     .always "the outside had at most one effect for each run of a job" (OncePerRun <| view ·),

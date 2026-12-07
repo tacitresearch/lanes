@@ -158,6 +158,177 @@ theorem finishM_keeps (onFinish : Job W → Verdict → TxnME S E Unit)
 
 end Keeps
 
+/-! ## The leases a round claims -/
+
+section Leases
+
+variable {W S E : Type} [Tables S] (q : Queue W) (ref : TableRef S Int64 JobRow)
+  (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = r.id)
+  (hclash_same : ∀ m id raw r' v, m.get id = some raw → r'.id = raw.id → r'.key = raw.key →
+    ref.clashes (m.update id (fun _ => r')).2 v = ref.clashes m v)
+  (cfg : Jobs.Config)
+
+/-- Two jobs held at once are not one job under one lease. -/
+def LeaseApart (a b : Job W) : Prop := a.id = b.id → a.lease ≠ b.lease
+
+/-- The job's row is in the table, its lease not behind the job's. -/
+def Leased (db : S) (j : Job W) : Prop :=
+  ∃ raw, (ref.getMap db).get j.id = some raw ∧ j.lease.toInt ≤ raw.lease.toInt
+
+variable {ref} in
+theorem Leased.mono {db db' : S} {j : Job W} (hmono : Queue.LeaseMonoM ref db db')
+    (h : Leased ref db j) : Leased ref db' j :=
+  let ⟨raw, hget, hle⟩ := h
+  let ⟨raw', hget', hle'⟩ := hmono _ raw hget
+  ⟨raw', hget', Int.le_trans hle hle'⟩
+
+/-- A transaction keeps the ids, the keys apart and every lease from going back, of a table
+whose leases are within `lease_max`. -/
+def LeaseSafe {β : Type} (t : TxnME S E β) : Prop :=
+  ∀ m ids i db a db' i', Queue.IdWell ref db → Queue.KeyNoClashM ref db →
+    Queue.LeaseBoundM ref lease_max db → t.run m ids i db = .ok (a, db', i') →
+    Queue.IdWell ref db' ∧ Queue.KeyNoClashM ref db' ∧ Queue.LeaseNonNegM ref db' ∧
+      Queue.LeaseMonoM ref db db'
+
+variable {ref} in
+theorem LeaseSafe.of_keeps {β : Type} {t : TxnME S E β} (h : Queue.LeaseKeepsM ref t) :
+    LeaseSafe ref t := fun m ids i db a db' i' hwell hnc hlb hrun =>
+  h m ids i db a db' i' hwell hnc (fun id raw hget => (hlb id raw hget).1) hrun
+
+theorem lease_max_room : lease_max + Scan.limit_max + 1 < 2 ^ 63 := by decide
+
+variable {ref} in
+/-- Leases that are not negative, in a table that fits, are within `lease_max`. -/
+theorem leaseBound_of_fits {db : S} (hnn : Queue.LeaseNonNegM ref db) (hfits : fits ref db = true) :
+    Queue.LeaseBoundM ref lease_max db := fun id raw hget =>
+  ⟨hnn id raw hget, by
+    have hmem : raw ∈ (ref.getMap db).rows :=
+      List.mem_map.mpr ⟨_, (TableMap.get_some_iff_mem _ _ _).mp hget, rfl⟩
+    simpa using List.all_eq_true.mp hfits raw hmem⟩
+
+include hkey hclash_same in
+/-- **Every job a round claims is under a lease no earlier claim gave.** Each is under its
+row's lease or one behind it, past the lease its row had before the round, and no two are one
+job under one lease; the leases of the table never go back. Of a table whose leases have room
+for one increment for each id. -/
+theorem claimEachM_leases (now_ms : Int64) (m : Moment) (fresh : Nat → Int64) :
+    ∀ (ids : List Int64) {i : Nat} {db db' : S} {jobs : List (Job W)} {i' B : Nat},
+      Queue.IdWell ref db → Queue.KeyNoClashM ref db → Queue.LeaseBoundM ref B db →
+      B + ids.length < 2 ^ 63 →
+      (claimEachM (E := E) q ref cfg now_ms ids).run m fresh i db = .ok (jobs, db', i') →
+      Queue.IdWell ref db' ∧ Queue.KeyNoClashM ref db' ∧ Queue.LeaseBoundM ref (B + ids.length) db' ∧
+        Queue.LeaseMonoM ref db db' ∧
+        (∀ j ∈ jobs, Leased ref db' j ∧
+          ∀ raw, (ref.getMap db).get j.id = some raw → raw.lease.toInt < j.lease.toInt) ∧
+        jobs.Pairwise LeaseApart
+  | [], _, _, _, _, _, _, hwell, hnc, hlb, _, hrun => by
+    simp only [claimEachM, DbM.pure_eq, DbM.run, Except.ok.injEq, Prod.mk.injEq] at hrun
+    obtain ⟨rfl, rfl, -⟩ := hrun
+    exact ⟨hwell, hnc, hlb, Queue.LeaseMonoM.refl ref _, (fun _ hj => by cases hj), List.Pairwise.nil⟩
+  | id :: ids, i, db, db', jobs, i', B, hwell, hnc, hlb, hroom, hrun => by
+    unfold claimEachM at hrun
+    rw [DbM.bind_eq, Queue.dbm_run_bind] at hrun
+    cases hclaim : (q.claimM (E := E) ref cfg id now_ms).run m fresh i db with
+    | error e => rw [hclaim] at hrun; cases hrun
+    | ok res =>
+      obtain ⟨job, db₁, i₁⟩ := res
+      rw [hclaim] at hrun
+      simp only [] at hrun
+      rw [DbM.bind_eq, Queue.dbm_run_bind] at hrun
+      cases hrest : (claimEachM (E := E) q ref cfg now_ms ids).run m fresh i₁ db₁ with
+      | error e => rw [hrest] at hrun; cases hrun
+      | ok res =>
+        obtain ⟨rest, db₂, i₂⟩ := res
+        rw [hrest] at hrun
+        simp only [DbM.pure_eq, DbM.run, Except.ok.injEq, Prod.mk.injEq] at hrun
+        obtain ⟨rfl, rfl, -⟩ := hrun
+        simp only [List.length_cons] at hroom
+        obtain ⟨hwell₁, hnc₁, hlb₁, hmono₁, hjob⟩ :=
+          q.claimM_lease_step ref hkey hclash_same cfg id now_ms m fresh i hwell hnc hlb
+            (by omega) hclaim
+        obtain ⟨hwell₂, hnc₂, hlb₂, hmono₂, hrests, hpair⟩ :=
+          claimEachM_leases now_ms m fresh ids hwell₁ hnc₁ hlb₁ (by omega) hrest
+        refine ⟨hwell₂, hnc₂, ?_, hmono₁.trans hmono₂, fun j hj => ?_, ?_⟩
+        · rw [List.length_cons, show B + (ids.length + 1) = B + 1 + ids.length by omega]
+          exact hlb₂
+        · rcases List.mem_append.mp hj with hj | hj
+          · obtain rfl : job = some j := by cases job <;> simp_all
+            obtain ⟨⟨raw', hget', hlease'⟩, hpast⟩ := hjob j rfl
+            exact ⟨Leased.mono hmono₂ ⟨raw', hget', by rw [hlease']; exact Int.le_refl _⟩, hpast⟩
+          · refine ⟨(hrests j hj).1, fun raw hget => ?_⟩
+            obtain ⟨raw₁, hget₁, hle₁⟩ := hmono₁ _ raw hget
+            exact Int.lt_of_le_of_lt hle₁ ((hrests j hj).2 raw₁ hget₁)
+        · refine List.pairwise_append.mpr ⟨?_, hpair, fun a ha b hb hid hlease => ?_⟩
+          · cases job <;> simp
+          · obtain rfl : job = some a := by cases job <;> simp_all
+            obtain ⟨⟨raw', hget', hlease'⟩, -⟩ := hjob a rfl
+            have := (hrests b hb).2 raw' (hid ▸ hget')
+            rw [hlease', hlease] at this
+            exact Int.lt_irrefl _ this
+
+variable (hdueGet : ∀ r, (ref.codec.of.toRow r).getD 3 .null = .int r.due_ms)
+  (hdueSet : ∀ r d, (ref.codec.of.toRow r).set 3 (.int d) = ref.codec.of.toRow { r with due_ms := d })
+  (hdueValid : 3 < ref.table.columns.length)
+  (hstGet : ∀ r, (ref.codec.of.toRow r).getD 4 .null = .int r.status)
+  (hstSet : ∀ r s, (ref.codec.of.toRow r).set 4 (.int s) = ref.codec.of.toRow { r with status := s })
+  (hstValid : 4 < ref.table.columns.length)
+
+/-- A round is the claims of a listing no longer than one scan holds, at the moment's time. -/
+theorem claimDueM_run (limit : Nat) {m : Moment} {fresh : Nat → Int64} {i : Nat} {db db' : S}
+    {jobs : List (Job W)} {i' : Nat}
+    (hrun : (claimDueM (E := E) q ref cfg limit hdueGet hdueSet hdueValid hstGet hstSet hstValid).run
+      m fresh i db = .ok (jobs, db', i')) :
+    ∃ ids i₁, ids.length ≤ Scan.limit_max ∧
+      (claimEachM (E := E) q ref cfg (Int64.ofNat m.now_ms) ids).run m fresh i₁ db =
+        .ok (jobs, db', i') := by
+  unfold claimDueM at hrun
+  rw [DbM.bind_eq, Queue.dbm_run_bind] at hrun
+  simp only [DbM.nowMs, DbM.run] at hrun
+  rw [DbM.bind_eq, Queue.dbm_run_bind] at hrun
+  cases hlist : (q.listDueM (eff := .write) (E := E) ref (Int64.ofNat m.now_ms) (min limit cfg.batch_max)
+      hdueGet hdueSet hdueValid hstGet hstSet hstValid).run m fresh i db with
+  | error e => rw [hlist] at hrun; cases hrun
+  | ok res =>
+    obtain ⟨ids, db₁, i₁⟩ := res
+    rw [hlist] at hrun
+    obtain ⟨rfl, hlen⟩ := q.listDueM_run ref _ _ hdueGet hdueSet hdueValid hstGet hstSet hstValid hlist
+    exact ⟨ids, i₁, hlen, hrun⟩
+
+include hkey hclash_same in
+/-- **A round's claims are under leases no earlier claim gave** (`claimEachM_leases`), in a
+table whose leases are within `lease_max`. -/
+theorem claimDueM_leases (limit : Nat) {m : Moment} {fresh : Nat → Int64} {i : Nat} {db db' : S}
+    {jobs : List (Job W)} {i' : Nat} (hwell : Queue.IdWell ref db) (hnc : Queue.KeyNoClashM ref db)
+    (hlb : Queue.LeaseBoundM ref lease_max db)
+    (hrun : (claimDueM (E := E) q ref cfg limit hdueGet hdueSet hdueValid hstGet hstSet hstValid).run
+      m fresh i db = .ok (jobs, db', i')) :
+    Queue.IdWell ref db' ∧ Queue.KeyNoClashM ref db' ∧ Queue.LeaseNonNegM ref db' ∧
+      Queue.LeaseMonoM ref db db' ∧
+      (∀ j ∈ jobs, Leased ref db' j ∧
+        ∀ raw, (ref.getMap db).get j.id = some raw → raw.lease.toInt < j.lease.toInt) ∧
+      jobs.Pairwise LeaseApart := by
+  obtain ⟨ids, i₁, hlen, hrun⟩ :=
+    claimDueM_run q ref cfg hdueGet hdueSet hdueValid hstGet hstSet hstValid limit hrun
+  have hroom := lease_max_room
+  obtain ⟨hwell', hnc', hlb', hmono, hjobs, hpair⟩ :=
+    claimEachM_leases q ref hkey hclash_same cfg _ m fresh ids hwell hnc hlb (by omega) hrun
+  exact ⟨hwell', hnc', fun id raw hget => (hlb' id raw hget).1, hmono, hjobs, hpair⟩
+
+include hkey hclash_same in
+/-- A finish keeps the leases from going back, when its hook does. -/
+theorem finishM_leaseSafe (onFinish : Job W → Verdict → TxnME S E Unit)
+    (honFinish : ∀ j v, Queue.LeaseKeepsM ref (onFinish j v)) (id lease : Int64) (verdict : Verdict) :
+    LeaseSafe ref (finishM q ref cfg onFinish id lease verdict) := by
+  intro m ids i db a db' i' hwell hnc hlb hrun
+  unfold finishM at hrun
+  rw [DbM.bind_eq, Queue.dbm_run_bind] at hrun
+  simp only [DbM.nowMs, DbM.run] at hrun
+  have hroom := lease_max_room
+  exact q.finishWithM_lease_step ref hkey hclash_same cfg onFinish honFinish id lease _ verdict m ids i
+    hwell hnc hlb (by omega) hrun
+
+end Leases
+
 /-! ## A proof about workers beside an application's tasks -/
 
 section Beside
@@ -609,6 +780,81 @@ theorem calls_claimed [q.payload.Lawful] [BEq (F ⊕ Of W)] [LawfulBEq (F ⊕ Of
     ((claimed I hkey hI hwell hslotted hfront hclaim hfinish honFinish).tasks.invariant_all
       (fun _ => rfl) s hs).world
 
+/-- A transaction that commits from a table within `lease_max` to one that fits leaves it
+within `lease_max`, with every job held still not ahead of its row. -/
+theorem leaseSafe_commit {β : Type} {t : TxnME S E β} {db db' : S} {moment : Moment}
+    {ids : Nat → Int64} {a : β} {used : Nat} (htxn : LeaseSafe ref t)
+    (hworld : Queue.IdWell ref db ∧ Queue.KeyNoClashM ref db ∧ Queue.LeaseBoundM ref lease_max db)
+    (hrun : t.run moment ids 0 db = .ok (a, db', used)) (hfits : fits ref db' = true) :
+    (Queue.IdWell ref db' ∧ Queue.KeyNoClashM ref db' ∧ Queue.LeaseBoundM ref lease_max db') ∧
+      (∀ j : Job W, Leased ref db j → Leased ref db' j) ∧
+      ∀ (_ : Job W) (_ : Verdict), True → True :=
+  have h := htxn _ _ _ _ _ _ _ hworld.1 hworld.2.1 hworld.2.2 hrun
+  ⟨⟨h.1, h.2.1, leaseBound_of_fits h.2.2.1 hfits⟩, fun _ hj => hj.mono h.2.2.2, fun _ _ hm => hm⟩
+
+/-- A job claimed past its row's earlier lease is apart from every job that was not ahead of
+its row. -/
+theorem apart_of_past {db : S} {j j₀ : Job W}
+    (hpast : ∀ raw, (ref.getMap db).get j.id = some raw → raw.lease.toInt < j.lease.toInt)
+    (hheld : Leased ref db j₀) : LeaseApart j j₀ := fun hid hlease => by
+  obtain ⟨raw, hget, hle⟩ := hheld
+  have := hpast raw (hid ▸ hget)
+  rw [hlease] at this
+  omega
+
+/-- The proof that no two jobs held are one job under one lease. The application's transactions
+and the finish's hook keep the ids, the keys apart and every lease from going back
+(`Queue.LeaseKeepsM`); the runs are those whose leases stay within `lease_max` (`fits`). -/
+def leased (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = r.id)
+    (hclash_same : ∀ m id raw r' v, m.get id = some raw → r'.id = raw.id → r'.key = raw.key →
+      ref.clashes (m.update id (fun _ => r')).2 v = ref.clashes m v)
+    (hwell : Queue.IdWell ref db) (hnc : Queue.KeyNoClashM ref db)
+    (hlb : Queue.LeaseBoundM ref lease_max db)
+    (hfront : ∀ f, Service.Front (fun {_} t => Queue.LeaseKeepsM ref t) (front f))
+    (honFinish : ∀ j v, Queue.LeaseKeepsM ref (onFinish j v)) :
+    Proof q ref front cfg onFinish db outside hdueGet hdueSet hdueValid hstGet hstSet hstValid where
+  World db _ _ := Queue.IdWell ref db ∧ Queue.KeyNoClashM ref db ∧ Queue.LeaseBoundM ref lease_max db
+  Claimed db _ j := Leased ref db j
+  Pair := LeaseApart
+  Txn t := LeaseSafe ref t
+  fits := fits ref
+  symm h hid hlease := h hid.symm hlease.symm
+  init := ⟨hwell, hnc, hlb⟩
+  fronts f := (hfront f).imp fun _ ht => .of_keeps ht
+  claims limit := fun _ _ _ _ _ _ _ hwell hnc hlb hrun =>
+    have h := claimDueM_leases q ref hkey hclash_same cfg.jobs
+      hdueGet hdueSet hdueValid hstGet hstSet hstValid limit hwell hnc hlb hrun
+    ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1⟩
+  commit htxn hworld hrun hfits := leaseSafe_commit htxn hworld hrun hfits
+  finish _ hworld hrun hfits :=
+    leaseSafe_commit (finishM_leaseSafe q ref hkey hclash_same cfg.jobs onFinish honFinish _ _ _)
+      hworld hrun hfits
+  claim hworld hrun _ :=
+    have h := claimDueM_leases q ref hkey hclash_same cfg.jobs
+      hdueGet hdueSet hdueValid hstGet hstSet hstValid _ hworld.1 hworld.2.1 hworld.2.2 hrun
+    ⟨fun j hj => ⟨(h.2.2.2.2.1 j hj).1, fun _ hheld => apart_of_past (h.2.2.2.2.1 j hj).2 hheld⟩,
+      h.2.2.2.2.2⟩
+  send hworld _ := ⟨hworld, trivial, fun _ h => h, fun _ _ h => h, fun _ _ h => h⟩
+  answer hworld _ _ _ := ⟨hworld, trivial, fun _ h => h, fun _ _ h => h, fun _ _ h => h⟩
+  unanswered _ _ := trivial
+  event hworld _ := ⟨hworld, fun _ h => h, fun _ _ h => h, fun _ _ h => h⟩
+
+/-- Of jobs no two of which are one job under one lease, at most one is of a given job under a
+given lease. -/
+theorem apart_filter {l : List (Job W)} (h : l.Pairwise LeaseApart) (p : Job W → Bool)
+    (hp : ∀ a b, p a = true → p b = true → a.id = b.id ∧ a.lease = b.lease) :
+    (l.filter p).length ≤ 1 := by
+  have hf := h.sublist (List.filter_sublist (p := p))
+  match hl : l.filter p with
+  | [] => simp
+  | [_] => simp
+  | a :: b :: rest =>
+    rw [hl] at hf
+    have ha : p a = true := (List.mem_filter.mp (hl ▸ List.mem_cons_self)).2
+    have hb : p b = true :=
+      (List.mem_filter.mp (hl ▸ List.mem_cons_of_mem _ List.mem_cons_self)).2
+    exact absurd (hp a b ha hb).2 ((List.pairwise_cons.mp hf).1 b List.mem_cons_self (hp a b ha hb).1)
+
 section Views
 
 variable [DecidableEq W]
@@ -663,6 +909,54 @@ theorem claimedOnly_oncePerRun [q.payload.Lawful] [BEq (F ⊕ Of W)] [LawfulBEq 
           List.replicate_succ, ih fun y hy => this y (List.mem_cons_of_mem _ hy)]
     rw [hall] at hnd
     exact decide_eq_true (List.nodup_replicate.mp hnd)
+
+omit [DecidableEq W] in
+/-- **`OneLease` holds of the workers: no two attempts in flight are of one job under one
+lease.** In every state of workers beside an application whose transactions keep the ids, the
+keys apart and every lease from going back, reached by runs whose leases stay within
+`lease_max`: at most one attempt in flight holds the lease its job's pending row has, and no
+two hold one lease of one job, whatever the row has. -/
+theorem oneLease [BEq (F ⊕ Of W)] [LawfulBEq (F ⊕ Of W)]
+    (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = r.id)
+    (hclash_same : ∀ m id raw r' v, m.get id = some raw → r'.id = raw.id → r'.key = raw.key →
+      ref.clashes (m.update id (fun _ => r')).2 v = ref.clashes m v)
+    (hwell : Queue.IdWell ref db) (hnc : Queue.KeyNoClashM ref db)
+    (hlb : Queue.LeaseBoundM ref lease_max db)
+    (hfront : ∀ f, Service.Front (fun {_} t => Queue.LeaseKeepsM ref t) (front f))
+    (honFinish : ∀ j v, Queue.LeaseKeepsM ref (onFinish j v)) :
+    ((Service.model (theApp)).toSpecWith fun s => fits ref s.db).Invariant fun s =>
+      OneLease (World.view q ref s) = true ∧ LeasesApart (World.view q ref s) = true := by
+  intro s hs
+  have hholds := ((leased (front := front) (cfg := cfg) (outside := outside) hkey hclash_same hwell
+    hnc hlb hfront honFinish).tasks (workers := workers) (answers := answers) (todo := todo)
+    (events := events) (faults := faults) (idleRounds := idleRounds)
+    (tasks_max := tasks_max)).invariant s hs
+  have hapart : (World.view q ref s).attempts.Pairwise LeaseApart := by
+    refine List.Pairwise.filterMap _ (fun r r' hrr a ha b hb => ?_) hholds.apart
+    have hstart : ∀ (r : Service.Running (F ⊕ Of W) S A) (j : Job W),
+        (match r.start with
+          | .inr (_, .attempt job) => some job
+          | .inr (_, .round _) | .inl _ => none) = some j →
+        j ∈ held ((theApp).seat r) := by
+      intro r j hj
+      unfold Service.App.seat held
+      split at hj
+      · obtain rfl := Option.some.inj hj
+        simp_all
+      · cases hj
+      · cases hj
+    exact hrr a (hstart r a ha) b (hstart r' b hb)
+  refine ⟨?_, ?_⟩
+  · simp only [OneLease, List.all_eq_true, decide_eq_true_eq]
+    intro j _
+    refine apart_filter hapart _ fun a b ha hb => ?_
+    simp only [Bool.and_eq_true, beq_iff_eq] at ha hb
+    exact ⟨ha.1.1.trans hb.1.1.symm, ha.1.2.trans hb.1.2.symm⟩
+  · simp only [LeasesApart, List.all_eq_true, decide_eq_true_eq]
+    intro a _
+    refine apart_filter hapart _ fun b c hb hc => ?_
+    simp only [Bool.and_eq_true, beq_iff_eq] at hb hc
+    exact ⟨hb.1.trans hc.1.symm, hb.2.trans hc.2.symm⟩
 
 end Views
 
