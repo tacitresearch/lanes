@@ -9,9 +9,8 @@ public import Lanes.Db.DbM
 /-!
 Soundness proofs and verification toolkit for `DbM`: retry-memoized `freshId` equivalence
 (`DbM.runMemo_eq_run`), partial/total/typed-outcome weakest preconditions (`wp`, `wpTotal`,
-`wpResult`, `commits`), `QueryM.preserves_all`, `db_wp`, SQL-lowering soundness for all 24
-primitive `TableRef` operations (with unique secondary-index enforcement and exact equality), and
-the whole-program SQL simulation theorem (`DbM.runViaSql_eq_run`).
+`wpResult`, `commits`), `QueryM.preserves_all`, `db_wp`, and the whole-program SQL simulation
+theorem for every `DbM` term (`DbM.refused`, `DbM.runViaSql_eq_run`).
 -/
 
 @[expose] public section

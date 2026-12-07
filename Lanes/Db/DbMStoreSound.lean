@@ -14,9 +14,9 @@ Bridges per-command `DbM.wp` proofs (`DbM.CmdPreserves`) to:
 - `DbM.Store.invariant`: `I` holds in EVERY database state reachable by `Store.spec h initDb`
   across arbitrary interleaved commands, serialization retries/failures, typed aborts, lost
   `COMMIT`s (`Outcome.unknown`), and crashes/restarts.
-- `DbM.Store.invariant_sql`: combining `DbM.Store.invariant` with `DbM.runViaSql_eq_run`, `I`
-  and schema representation `Rep` hold in EVERY raw SQL database state reachable by
-  `Store.sqlSpec h initRaw` executing transactions purely via `DbM.runViaSql`.
+- `DbM.Store.sqlSpec_refines`: the store running SQL (`Store.sqlSpec`) refines `Store.spec`.
+- `DbM.Store.invariant_sql`: so EVERY raw SQL database state reachable by `Store.sqlSpec h initRaw`
+  stores (`Tables.Rep`) a typed state satisfying `I`.
 - `DbM.Store.outside_invariant`: `I` holds in EVERY world the executable `Store.outside` model
   may hold after any accepted trace (and across all `expand` worlds of pending/lost calls).
 -/

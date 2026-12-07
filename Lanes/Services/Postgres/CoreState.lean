@@ -85,7 +85,7 @@ def liveSqlOp (liveTables : List String) (o : SqlOp) : SqlOp :=
       if liveTables.contains t.name then .delete t k true else o
     | .deleteWhere t conds false extra =>
       if liveTables.contains t.name then .deleteWhere t conds true extra else o
-    | .get .. | .getForUpdate .. | .scan _ | .count _ | .exists_ _ | .aggregate ..
+    | .get .. | .scan _ | .count _ | .exists_ _ | .aggregate ..
     | .insert .. | .upsert .. | .update .. | .patch _ _ _ true
     | .updateWhere _ _ _ true _ | .delete _ _ true | .deleteWhere _ _ true _ | .rawRead .. => o
 
@@ -103,7 +103,7 @@ def projectLiveSqlResult (orig : SqlOp) (res : SqlResult) : SqlResult :=
 /-- Update transaction `Seen` row cache after a `SqlOp` executes under `SERIALIZABLE`. -/
 def seenAfterSqlOp (s : Seen) (o : SqlOp) (res : SqlResult) : Seen :=
   match o, res with
-  | .get t _, .row (some r) | .getForUpdate t _ _, .row (some r) =>
+  | .get t _, .row (some r) =>
     (Seen.entry t r :: s).take Seen.seen_max
   | .scan sc, .rows rs =>
     (rs.map (Seen.entry sc.table) ++ s).take Seen.seen_max

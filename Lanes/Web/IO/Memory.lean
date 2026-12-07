@@ -82,7 +82,7 @@ def attemptOf {A : Type} : Result A → Attempt A
 /-- Exact `Change`s produced by one `SqlOp` on pre-state `db` (using before/after rows). -/
 def sqlOpChanges (db : Db) (o : SqlOp) (res : SqlResult) : List Change :=
   match o with
-  | .get .. | .getForUpdate .. | .scan _ | .count _ | .exists_ _ | .aggregate .. | .rawRead .. => []
+  | .get .. | .scan _ | .count _ | .exists_ _ | .aggregate .. | .rawRead .. => []
   | .insert t r =>
     match res with
     | .bool true => [Change.ofRow t r]
@@ -146,7 +146,7 @@ def runDbMTracked {eff : Effect} {S E α : Type} [Tables S] (trackChanges : Bool
         (runDbMTracked trackChanges fromRaw? moment ids (k v) i db).map fun (a, db', i', cs, sps) =>
           (a, db', i', cs, sp ++ sps)
       | none => .error (.sql "rawRead on Memory requires a FromRawDb instance")
-    | .get .. | .getForUpdate .. | .scan _ | .count _ | .exists_ _ | .aggregate ..
+    | .get .. | .scan _ | .count _ | .exists_ _ | .aggregate ..
     | .insert .. | .upsert .. | .update .. | .patch .. | .updateWhere ..
     | .delete .. | .deleteWhere .. =>
       match op.sql.exec db with

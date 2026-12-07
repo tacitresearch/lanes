@@ -16,9 +16,9 @@ and failures (`Outcome.failed`), typed domain aborts (`Outcome.aborted`), lost `
 (`Outcome.unknown` that may take effect late or never), and crash/restart recovery preserving the
 durable committed state.
 
-- `Store.spec` and `Store.sqlSpec` operate directly on any indexed GADT `CmdHandlerE S E Cmd`
-  (respectively via pure `DbM.run` and via raw SQL execution `DbM.runViaSql`), for store-level
-  all-runs invariant proofs (`Lanes/Db/DbMStoreSound.lean`).
+- `Store.spec` and `Store.sqlSpec` are one step relation (`Store.Step`) over how a command of
+  `CmdHandlerE S E Cmd` runs (`Store.leanExec` by `DbM.run`, `Store.sqlExec` by `DbM.runViaSql`),
+  for store-level all-runs invariant proofs (`Lanes/Db/DbMStoreSound.lean`).
 - `Store.outside` and `Store.samples` provide the executable `Outside` environment for exhaustive
   model checking and reproducible DST with shrinking (`Lanes/Db/DbMCheck.lean`).
 -/

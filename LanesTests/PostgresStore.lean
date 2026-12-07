@@ -290,7 +290,7 @@ def widgetSeq : Sql.Sequence := { name := "lanes_widget_ids", block := 4 }
 /-- Live v0.1 `DbM` / `TypedStore` suite against real PostgreSQL 16:
 `DbM.both` 1-RTT pipelining, `NULLS FIRST/LAST`, unique secondary-index guards on all writes
 including `updateWhere`, duplicate-col `SetClause`, `LIKE`/`ILIKE` `ESCAPE ''`, typed abort `E`,
-`RETURNING`, `= ANY`, tuple keyset scan, `FOR UPDATE SKIP LOCKED`, aggregates, non-deadlocking
+`RETURNING`, `= ANY`, tuple keyset scan, aggregates, non-deadlocking
 `freshId` refill with `Pool.Config.max = 1`, standalone read-only `RawQuery`, `bytea_output=hex`,
 `pg_constraint` FK verification, and `Budget`. -/
 def dbmLive (cfg : Client.Config) : Async (List (String × Bool)) := do
@@ -362,7 +362,7 @@ def dbmLive (cfg : Client.Config) : Async (List (String × Bool)) := do
         && likeSlash.map (·.id) == [id3]
         && ilikeSlash.map (·.id) == [id3]
     | _ => false
-  -- 3. = ANY on text + duplicate-col SetClause + RETURNING + write-then-liftQuery(both) + FOR UPDATE SKIP LOCKED.
+  -- 3. = ANY on text + duplicate-col SetClause + RETURNING + write-then-liftQuery(both).
   let writeTxn : TxnM WidgetDb
       (List Widget × Option Widget × Option Widget × Option Widget × List Widget × List Widget × Option Widget × Nat) := do
     let anyText ← w.scanWhere (widgets.col.tag.anyOf ["a\"b,c{d}", "missing"]) widgets.col.id.asc 10
@@ -499,7 +499,7 @@ def dbmLive (cfg : Client.Config) : Async (List (String × Bool)) := do
   return [
     ("postgres dbm: 1-RTT both pipelining, NULLS FIRST/LAST, LIKE ESCAPE '', = ANY, keyset, aggregates, freshId, bytea_output=hex",
       readOk),
-    ("postgres dbm: RETURNING, duplicate-col SetClause dedup, write-then-liftQuery(both), FOR UPDATE SKIP LOCKED",
+    ("postgres dbm: RETURNING, duplicate-col SetClause dedup, write-then-liftQuery(both)",
       writeOk),
     ("postgres dbm: unique secondary index conflicts on insert/upsert/replace/patch/updateWhere return cleanly in 1 attempt",
       uniqOk),

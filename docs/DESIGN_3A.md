@@ -24,7 +24,6 @@ This document locks the v0.1 API and proof architecture for Track 3A (`P2-A`..`P
 | Predicates | `Pred.eq`, `Pred.ne`, `Pred.like`, `Pred.ilike`, `Pred.anyOf`, `existsWhere` | `=`, `<>`, `LIKE`, `ILIKE` (PG) / `LOWER(..) LIKE LOWER(..)` (SQLite), `= ANY($1::type[])`, `EXISTS (...)` |
 | Aggregates | `countWhere`, `sumWhere`, `minWhere`, `maxWhere`, `avgWhere : Option (Int64 × Nat)` | `COUNT`, `SUM`, `MIN`, `MAX`, exact `(SUM, COUNT)` (no floating-point nondeterminism) |
 | Ordering & keyset | `scanInOrder`, `scanKeyset` (decoupled from `IN` / `= ANY`) | `ORDER BY (c1, c2) DESC` + tuple comparison `(c1, c2) < ($1, $2) LIMIT $k` |
-| Queue claiming | `forUpdateSkipLocked` (`.write` only) | `SELECT ... FOR UPDATE SKIP LOCKED` (PG); `SERIALIZABLE` / write-lock sequential semantics (SQLite) |
 | Partial/bulk DML & `RETURNING` | `updateReturning`, `deleteReturning`, `updateWhere`, `deleteWhere` | `UPDATE`/`DELETE ... WHERE ... RETURNING *` (also feeds exact secondary-index footprints in `P2-D`) |
 | Foreign keys (`P2-B`) | Schema-declared `FOREIGN KEY` edges (`ON DELETE RESTRICT` / `CASCADE`) | Generated in PG & SQLite DDL; SQLite connections run `PRAGMA foreign_keys = ON` on open |
 | Pipelining (`P3-A`) | `DbM.both'` | Extended-query pipeline flush in 1 RTT on PG; sequential on SQLite |

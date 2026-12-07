@@ -12,12 +12,13 @@ public import Lanes.Db.TableMap
 
 /-!
 Production single effect-indexed database monad `DbM (.read | .write) Db E α` (`QueryME`, `TxnME`, `QueryM`, `TxnM`)
-with genuinely SQL-executable steps (`ReadOp`, `WriteOp`, `SqlOp`, `SqlResult`, `DbM.runViaSql`),
-typed SQL clause ASTs (`WhereClause`, `OrderBy`, `SetClause`, `KeysetCursor`) built from `ColOf`,
-concrete `TableRef` lenses carrying `TableCodec` with unique secondary-index enforcement,
-`Moment`/`nowMs`, lazy retry-memoized `freshId`, read-only applicative `both` pipelining, and
-indexed write interface (`CmdHandlerE`, `TypedStoreE`, `TypedRunnerE`). Weakest preconditions,
-`db_wp`, and SQL-lowering soundness theorems live in `Lanes/Db/DbMSound.lean`.
+over a state stored as tables (`Tables`), whose steps (`ReadOp`, `WriteOp`) carry the proof that
+their SQL agrees with their Lean semantics (`ReadSpec.Sound`, `WriteSpec.Sound`); typed SQL clause
+ASTs (`WhereClause`, `OrderBy`, `SetClause`, `KeysetCursor`) built from `ColOf`, `TableRef` lenses
+carrying `TableCodec` and their place in `Tables.Rep`, `Moment`/`nowMs`, lazy retry-memoized
+`freshId`, read-only applicative `both` pipelining, and the indexed write interface
+(`CmdHandlerE`, `TypedStoreE`, `TypedRunnerE`). `Lanes/Db/DbM.lean` builds the operations;
+weakest preconditions, `db_wp` and `DbM.runViaSql_eq_run` live in `Lanes/Db/DbMSound.lean`.
 -/
 
 @[expose] public section
@@ -595,7 +596,7 @@ def setCol {V β : Type} {t : TableOf V} (col : ColOf t β) (val : β)
 
 end ColOf
 
-/-! ## SQL-executable step descriptors (`ReadOp`, `WriteOp`), `FromRawDb`, & `DbM (.read | .write) Db E` -/
+/-! ## State stored as tables (`Tables`), steps (`ReadOp`, `WriteOp`), `FromRawDb`, & `DbM (.read | .write) Db E` -/
 
 /-- Optional decoder from raw `Lanes.Db.Db` rows into a typed schema `Db`, used by the in-memory
 store to evaluate standalone `RawQuery` specs without a SQL engine. `lanes_data schema` derives

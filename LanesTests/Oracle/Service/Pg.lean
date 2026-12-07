@@ -120,7 +120,7 @@ def Op.writes : Op → Bool
 
 def Op.valid : Op → Bool
   | .get t k => (SqlOp.get t k).valid
-  | .getForUpdate t k => (SqlOp.getForUpdate t k false).valid
+  | .getForUpdate t k => (SqlOp.get t k).valid
   | .scan s | .count s => s.valid
   | .scanCols s cols => s.valid && cols.all (· < s.table.columns.length)
   | .insert t r => (SqlOp.insert t r).valid
@@ -152,7 +152,7 @@ inductive Step where
 def runOp : Op → TxnM Db Out
   | .get t k => .row <$> runGet t k
   | .getForUpdate t k =>
-    let sql := SqlOp.getForUpdate t k false
+    let sql := SqlOp.get t k
     if sql.valid then
       DbM.write rfl (.unstored {
         sql, decode := fun | .row r => .ok r | _ => .error "row"

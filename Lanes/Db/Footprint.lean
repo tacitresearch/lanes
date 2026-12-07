@@ -93,7 +93,7 @@ def SqlWhere.conjuncts? : SqlWhere → Option (List (Nat × SqlCond))
 Typed reads yield exact `.key`/`.range`/`.wholeTable` spans; `.rawRead` invalidates every declared
 table (or `liveTables` when `tables` is empty). -/
 def SqlOp.spans (liveTables : List String := []) : SqlOp → List Span
-  | .get t k | .getForUpdate t k _ => [.key t.name k]
+  | .get t k => [.key t.name k]
   | .scan s | .count s =>
     match s.keyset, s.where_.conjuncts? with
     | none, some cs2 => [.range s.table.name (s.conds ++ cs2)]

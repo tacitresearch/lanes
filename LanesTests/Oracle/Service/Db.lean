@@ -531,7 +531,7 @@ def ids (cfg : Lanes.Postgres.Client.Config) : IO (List (String × Bool)) := do
     ("typed store ids: every id is positive", given.all (0 < ·))]
 
 /-- Compare v0.1 `DbM` / `SqlOp` execution on real PostgreSQL (1-RTT `DbM.both`, `RETURNING`,
-`= ANY`, tuple keyset scan, `FOR UPDATE SKIP LOCKED`, aggregates, `patch`, `updateWhere`,
+`= ANY`, tuple keyset scan, aggregates, `patch`, `updateWhere`,
 `deleteWhere`, `QueryM.rawSql`) against Lean's pure `DbM.runViaSql` reference model. -/
 
 local instance (priority := high) : Lanes.Db.Tables Unit := .unstored _
@@ -564,7 +564,7 @@ def dbmParity (cfg : Lanes.Postgres.Client.Config) : IO (List (String × Bool)) 
     let upd ← wOp (.updateWhere items [] [(4, .bool true)] true (.atom 2 (.eq (.int 12))))
       (fun | .rows rs => .ok rs | _ => .error "rows") (fun _ => ([], ()))
     let locked ← rOp
-      (.scan { table := items, where_ := .atom 2 (.ge (.int 12)), orderBy := [{ column := 0 }], limit := 3, forUpdate := true, skipLocked := true })
+      (.scan { table := items, where_ := .atom 2 (.ge (.int 12)), orderBy := [{ column := 0 }], limit := 3 })
       (fun | .rows rs => .ok rs | _ => .error "rows") (fun _ => [])
     let del ← wOp (.delete items [.int 3] true)
       (fun | .row r => .ok r | _ => .error "row") (fun _ => (none, ()))
@@ -606,7 +606,7 @@ def dbmParity (cfg : Lanes.Postgres.Client.Config) : IO (List (String × Bool)) 
   let rawPg ← (Lanes.Postgres.Typed.runRawQuery pool none "oracle-dbm-raw" {} 10000 rawQ).block
   pool.close.block
   return [
-    ("typed store dbm oracle: write ops (insert, RETURNING update/patch/updateWhere/delete, skipLocked) match DbM.runViaSql",
+    ("typed store dbm oracle: write ops (insert, RETURNING update/patch/updateWhere/delete) match DbM.runViaSql",
       writeMatch),
     ("typed store dbm oracle: 1-RTT both read ops (= ANY, count, exists, sum, tuple keyset) match DbM.runViaSql",
       readMatch),
