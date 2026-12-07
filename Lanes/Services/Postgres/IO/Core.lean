@@ -660,11 +660,7 @@ def tick (core : DbMCore) : BaseIO Unit := do
   for (sock, flags) in ← core.moreReadable.modifyGet fun a => (a, #[]) do core.ready sock flags
   for _ in [0:(← core.deferredOpens.modifyGet fun n => (n, 0))] do core.open_ true
   for connId in (← core.poolState.get).idle do
-    if ← core.pool.budget.takeShed then
-      let removed ← core.poolState.modifyGet fun s =>
-        if s.idle.contains connId then (true, { s with idle := s.idle.erase connId })
-        else (false, s)
-      if removed then core.drop connId
+    if ← core.pool.budget.takeShed then core.pooled (.shed connId)
   for sock in DbMCore.collectStaleCancels now (← core.cancels.get) do
     core.cancels.modify (·.erase sock)
     core.place.close sock

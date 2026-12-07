@@ -76,6 +76,11 @@ def Gate.expire {α E : Type} (does : Gate.Effects α E) (pending : List ReqId) 
     List ReqId × List E :=
   if id ∈ pending then (pending.erase id, [does.respond id timedOut]) else (pending, [])
 
+/-- The gate's decision when its core stops: it waits on nothing more, and every deadline is
+disarmed. Who waited is answered by the core (`Waiting.drain`). -/
+def Gate.stop {α E : Type} (does : Gate.Effects α E) (pending : List ReqId) : List ReqId × List E :=
+  ([], pending.map does.disarm)
+
 /-- `Gate.admit` keeps the waiting list within `maxPending` and free of repeats. -/
 theorem Gate.admit_bounded {α E : Type} (config : GateConfig) (does : Gate.Effects α E)
     {pending : List ReqId} (id : ReqId) (decoded : Except Response α)
@@ -176,5 +181,9 @@ def Gate.Pending.receive {α E : Type} (does : Gate.Effects α E) (pending : Gat
 def Gate.Pending.expire {α E : Type} (does : Gate.Effects α E) (pending : Gate.Pending)
     (id : ReqId) : Gate.Pending × List E :=
   if id ∈ pending then (pending.erase id, [does.respond id timedOut]) else (pending, [])
+
+def Gate.Pending.stop {α E : Type} (does : Gate.Effects α E) (pending : Gate.Pending) :
+    Gate.Pending × List E :=
+  ({}, pending.toList.map does.disarm)
 
 end Lanes.Http
