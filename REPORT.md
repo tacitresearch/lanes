@@ -1,17 +1,65 @@
 # Verification run 2 on `main` after PRs #859–#891
 
-VERDICT-PLACEHOLDER
+**Verdict.** `main` at `d5193e7` builds clean from source with no warning, and every check that
+was run to its end on the code as it is passes: `lake test` with and without PostgreSQL (and
+with TLS), 20 repeated runs of the impure and live groups with no failure, `lanesCheck`, the large
+checks (exact, 34 passed, 0 bounded), lint and `lint --fix` (no change), the scripts' tests,
+`bounds.py`, all four examples with their `proved-runs` gates, a generated app, `bench/`, the pure
+oracles at 100,000 cases (0 disagreements), and the PostgreSQL 16, Redis and moto service oracles.
+What does not hold: **8 of the 120 listed mutants are not killed** by `scripts/mutants.py`
+(4 survive, 3 only hang by its verdict, 1 only crashes), so the mutation gate fails on `main`;
+**11 of 127 generated mutants survive** every check, most of them in the schema half of
+`Lanes/Db/Migration.lean` and in `Table.valid`; **one live test failed 1 of 12 runs** made four at
+a time; and the documents name about two dozen declarations, and one module
+(`Lanes.Services.Sqlite`), that do not exist. **Not run:** the PostgreSQL oracle on 17.12 and
+18.7, because this session's network policy refuses the host their source is fetched from; 158 of
+the 285 generated mutants of the priority files, and all 578 of other files.
 
 Commit verified: `d5193e7` (merge of #891), the head of `main` when the run began. No library,
 test or workflow file was changed; this branch adds only this file. Raw logs were kept in the
 session's scratch directory and are quoted where they matter.
 
 Machine: 4 cores, 15 GB, Linux, Lean `v4.37.0-rc1` (Lake 5.0.0), PostgreSQL 16.15, Redis 7.0.15,
-Go 1.24.7, Python 3.13.18. No Docker daemon.
+Go 1.24.7, Python 3.13.18, moto 5.2.6 (installed by `oracles/moto/run.sh`). No Docker daemon.
+Outbound network is limited to an allowlist, which has package registries and not
+`ftp.postgresql.org`.
 
 ## Summary
 
-SUMMARY-PLACEHOLDER
+| # | Item | Result |
+| --- | --- | --- |
+| 1 | Clean build from source, `--wfail` | **pass**: 385 s, 1509 jobs, no warning |
+| 2 | `lake test`; with PostgreSQL; impure and live groups 10 times | **pass**: 2630, 2752 and (with TLS) 2767 passed, 0 failed; 10 of 10 impure and 10 of 10 live runs pass. **Flake under load**: one websocket live test failed 1 of 12 runs made four at a time |
+| 3 | `lanesCheck`, `lanesCheck --large` | **pass**: 16 passed in 12 s; large 34 passed, 0 bounded, 178 s, exact; state counts in section 3 |
+| 4 | lint, `lint --fix`, scripts' tests, `bounds.py` | **pass**: no findings, `--fix` changes nothing, 56 tests OK, `115 bounds, 4 no test names, 4 known` |
+| 5 | Examples, generated app, `bench/` | **pass**: all four build with `--wfail`, pass their tests with and without PostgreSQL, and have 0 `proved-runs` findings; the generated app builds and passes; `bench/` builds |
+| 6 | Oracles | **pass** where run: 20 packages × 100,000 cases, 0 disagreements; PostgreSQL 16.15 at 2000 cases in 704 s; Redis; moto. **Not run**: PostgreSQL 17.12 and 18.7 (source download refused by the network policy) |
+| 7 | Mutants | **fails**: listed, 112 of 120 killed, 4 survive, 3 hang (2 of them only because the script's 360 s limit is too short), 1 crashes. Generated, 127 run: 59 proved, 45 killed, 10 invalid, 11 survive every check, 2 more survive the script's check and are killed only beside PostgreSQL |
+| 8 | Reach reports, public roots | 467 public definitions called by nothing (Lib 85, Data 6, Db 89, Web 191, Runtime 8, Services 88); **0 in a gated statement** and unreached, so no names |
+| 9 | Stale references | none of the fourteen named names is left as a reference; two test names still say `effectRouter` and `IdMemo`; 24 rows of names in documents that name no declaration; `Lanes.Services.Sqlite` is documented and does not exist |
+
+`main` moved during the run: #892, #893 and #894 merged after `d5193e7` (head `8855524` when
+last looked at). They are **not covered**. #892 and #893 touch the S3 credentials' and
+PostgreSQL's deadline code, where three of the listed mutants below are.
+
+Findings that need someone, most important first:
+
+1. **The listed-mutant gate fails on `main`** (section 7): 4 survivors, 3 hangs, 1 crash, each
+   reproduced alone. The nightly `mutants.yml` cannot show this: its last scheduled run failed in
+   `mutants-build`.
+2. **`scripts/mutants.py` calls a kill a hang**: `limit_s` (360 s) is shorter than a `lanesTest`
+   run in which two groups each wait out `GROUP_LIMIT_S` (180 s), and failures are printed only
+   at the end (section 7).
+3. **`verdict_generated` runs no PostgreSQL test**, so a generated mutant of PostgreSQL's SQL
+   text survives it: two did, and both are killed beside PostgreSQL (section 7).
+4. **Eleven generated survivors**, seven of them about a schema's foreign keys and indexes after
+   `dropColumn`, `renameTable` and `dropIndex`, and about `Table.valid` (section 7).
+5. **A live test fails under load**, 1 of 12 (section 2). A loaded mutant shard counts such a
+   failure as a kill: one listed and one generated mutant were "killed" this way and survive
+   alone.
+6. **`import Lanes.Services.Sqlite` does not resolve**, though `AGENTS.md` and four documents
+   name it (section 9).
+7. PostgreSQL 17.12 and 18.7 were not checked by anything in this run (section 6).
 
 ## 1. Clean build from source
 
@@ -46,6 +94,19 @@ SUMMARY-PLACEHOLDER
   `python` test's virtual environment is made by `lanesOracle`; it was run after, and passed
   (section 6).
 - The pure group was run 3 times, inside the three `lake test` runs.
+
+Under load, tests do fail:
+
+| Test | Where it failed | Rate |
+| --- | --- | --- |
+| `websocket live: a peer that closes and shuts its socket with messages unread: the endpoint is handed each, then told it ended (on 2 loops)` (`LanesTests/WebSocket.lean:496`) | the live group run four at a time, three rounds, each run beside its own PostgreSQL, on the code as it is | **1 of 12** runs (the other 11: 718 passed, 0 failed) |
+| `websocket live: publishOthers skips its sender, and a close removes the socket from the hub` (`LanesTests/WebSocket.lean:583`) | once, in a mutant run beside three other jobs (load average 9 to 12), with a mutant of `Lanes/Db/Migration.lean` applied, which no websocket code reads; the same mutant alone passes every test | 1 failure seen; about 250 loaded runs of `lanesTest` in section 7 |
+| `live push: DB commit delivers SSE changed event in < 50ms with 5s tick_ms (#647, actual=0ms)` (`LanesTests/LiveServe.lean:500`) | once, in a mutant run under the same load, with a mutant of `Lanes/Services/Postgres/IO/Core.lean` applied; the same mutant alone passes every test | 1 failure seen. It printed `actual=0ms`, so it was not the 50 ms that failed |
+
+- The last two were seen with a mutant in the tree, so they are not clean evidence about `main`:
+  the first mutant cannot reach the test, the second can.
+- The four-at-a-time command: `LANES_REQUIRE=postgres,psql,openssl scripts/with-postgres
+  ./.lake/build/bin/lanesTest live`, 107.2–109.4 s each.
 
 ## 3. Model checks
 
@@ -157,8 +218,8 @@ the wall times of sections 5, 6 and 8 are those of a busy machine.
 
 Command, in three worktrees of `d5193e7` at once:
 `python3 scripts/mutants.py --all --shard i/3 --json listed-i.json` for `i` = 1, 2, 3. Each
-shard's baseline passed (`lanesTest` and `postgres`: "every test passed"). The shards took about
-3 h 50 min of wall time, with the oracles and the generated mutants on the same 4 cores.
+shard's baseline passed (`lanesTest` and `postgres`: "every test passed"). The shards took
+2 h 27 min of wall time (13:06 to 15:33 UTC), with the oracles and the generated mutants on the same 4 cores.
 
 | Verdict | Mutants |
 | --- | --- |
@@ -343,7 +404,232 @@ longer builds.
 
 ### Generated mutants
 
-ITEM7GEN-PLACEHOLDER
+Run with a driver kept outside the repository that imports `scripts/mutants.py` and uses its
+`generated()`, `mutated()` and `verdict_generated()` unchanged, so each verdict is the script's.
+It differs from `--generated` only in which mutants it takes: those of `Lanes/Db/`,
+`Lanes/Web/Http/Router.lean`, `Lanes/Web/Http/Conn.lean`, `Lanes/Services/Postgres/` and
+`Lanes/Services/S3/`, less the six files #883 ran (`Db/Jobs`, `Db/CallFlow`, `Db/Lease`,
+`Web/Http/Gate`, `Postgres/Attempt`, `Postgres/Probe`), taken a file at a time in turn so that
+every file is sampled. `Lanes/Web/Http/Gate.lean` is the only `Gate*` file with generated
+mutants, and #883 ran all four.
+
+- The script lists 863 generated mutants in 108 files. 285 are in the files above.
+- **127 of the 285 were run**, in 4 h 2 min of mutant time (13:32 to 17:36 UTC), after a baseline
+  that passed. The first 2 h were beside the three listed shards. 158 of the 285, and the 578
+  mutants of other files, were not run.
+
+| Verdict of the script | Mutants |
+| --- | --- |
+| proved: a theorem, an example or a gate no longer builds | 59 |
+| killed by a test that fails | 44 |
+| killed: another definition no longer builds | 2 |
+| invalid: its own declaration does not build | 10 |
+| **survived** | **12** |
+| hung, crashed, error | 0 |
+
+Two corrections to those verdicts, each from a run alone:
+
+- `Lanes/Db/Migration.lean:66` is among the 44 kills, by `websocket live: publishOthers skips
+  its sender, and a close removes the socket from the hub`, which has nothing to do with a
+  migration. Run again alone it **survives**: every test passed. That test failed under load.
+- `verdict_generated` runs `lanesTest` with no PostgreSQL, so the PostgreSQL tests are skipped.
+  Each survivor was run again with the tests beside PostgreSQL
+  (`scripts/with-postgres --tls env LANES_TEST_LIMIT_S=180 ./.lake/build/bin/lanesTest`). The two
+  in `Lanes/Services/Postgres/Live.lean` are then **killed**; the other eleven survive there too.
+
+So **11 generated mutants survive every check here**, and 2 more survive the script's own check.
+
+| File and line | Mutation | Alone, beside PostgreSQL | Claim in `docs/CLAIMS.md` that rests on the file |
+| --- | --- | --- | --- |
+| `Lanes/Db/Ddl.lean:20` | `if n < 10 then Char.ofNat ('0'.toNat + n)` becomes `n ≤ 10` (`hexDigit`: the digit for 10 becomes `:`) | survives | line 233, "DDL generation (`Lanes/Db/Ddl.lean`) emits one `CREATE TABLE` plus one `CREATE INDEX` per declared index…" |
+| `Lanes/Db/Basic.lean:230` | `fk.columns.all (fun n => n < t.columns.length)` becomes `≤` (`Table.valid`) | survives | line 281, "The model orders text as the UTF-8 bytes the driver sends…" (the only claim the script ties to the file; it is not about `valid`) |
+| `Lanes/Db/Basic.lean:238` | `t.name.length + 1 + i.name.length ≤ 63` becomes `<` (`Table.valid`: an index name of exactly 63 bytes) | survives | line 281, as above |
+| `Lanes/Db/Basic.lean:239` | `if i.unique then t.required n else n < t.columns.length` becomes `≤` (`Table.valid`) | survives | line 281, as above |
+| `Lanes/Db/Memory.lean:73` | `ms.mergeSort fun a b => decide (a.name ≤ b.name)` becomes `<` (`Held.migrate`) | survives | line 223, "The store in memory runs each transaction by one pure function…"; line 235, "…runs the migrations it is given in the order of their names" |
+| `Lanes/Db/Migration.lean:66` | dropping a column: `some { i with columns := i.columns.map (shiftColPos pos) }` becomes `some i` (an index's column positions are not shifted) | survives | line 234, "A migration is a list of structured `MigrationOp` operations…"; line 235 |
+| `Lanes/Db/Migration.lean:69` | the same for a foreign key: `some { fk with columns := … }` becomes `some fk` | survives | lines 234, 235 |
+| `Lanes/Db/Migration.lean:86` | renaming a table: `{ fk with refTable := newName }` becomes `fk` | survives | lines 234, 235 |
+| `Lanes/Db/Migration.lean:88` | renaming a table: `else { t with foreignKeys := fks }` becomes `else t` | survives | lines 234, 235 |
+| `Lanes/Db/Migration.lean:101` | `dropIndex`: `{ t with indexes := t.indexes.filter (·.name != name) }` becomes `t` (the index stays in the schema) | survives | lines 234, 235 |
+| `Lanes/Web/Http/Router.lean:1275` | `Loopback`'s `randomBytes`: `{ lb with rngCounter := lb.rngCounter + n + 1 }` becomes `lb` (every draw gives the same bytes) | survives | line 83, "A typed `Effect.Router` enforces per-route body limits…"; line 84, "A router WebSocket's correlated calls…" |
+| `Lanes/Services/Postgres/Live.lean:93` | in the SQL text, `AND xid < pg_snapshot_xmin(…)` becomes `≤` | survives the script's check; **killed** beside PostgreSQL by `postgres live store: the per-core loop driver periodically prunes lanes_announced to announced_max`, and 4 more | line 267, "On PostgreSQL, a row's changes are at most `Live.changes_max` bytes…" |
+| `Lanes/Services/Postgres/Live.lean:170` | in the SQL text, `WHERE xid < $1::xid8` becomes `≤` | survives the script's check; **killed** beside PostgreSQL by `postgres live reader: rows a snapshot keep_ms old saw are let go` | line 267 |
+
+- `Lanes/Db/Memory.lean:73` is probably an equivalent mutant: the two orders differ only for
+  two migrations of the same name. It was not checked whether such a pair can be given.
+- Seven of the eleven are in the schema half of a migration (`Migration.lean`) and in
+  `Table.valid` (`Basic.lean`): foreign keys and indexes after a dropped column, a renamed table
+  or a dropped index. No theorem and no test here looks at a schema's foreign keys or index
+  positions after such an operation.
+- No generated mutant hung, crashed or ended as an error of the run.
+- The other 43 kills by a test were read against their file: each failing test is about the
+  mutated file's subject. They were not run again alone.
+
+By file:
+
+| File | Generated | Run | Proved | Killed by a test | Killed, no build | Invalid | Survived (script) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `Lanes/Db/Basic.lean` | 10 | 9 | 1 | 5 | 0 | 0 | 3 |
+| `Lanes/Db/Counts.lean` | 10 | 9 | 2 | 7 | 0 | 0 | 0 |
+| `Lanes/Db/Ddl.lean` | 1 | 1 | 0 | 0 | 0 | 0 | 1 |
+| `Lanes/Db/Footprint.lean` | 2 | 2 | 0 | 0 | 0 | 2 | 0 |
+| `Lanes/Db/Live.lean` | 33 | 9 | 7 | 0 | 1 | 1 | 0 |
+| `Lanes/Db/Memory.lean` | 3 | 3 | 2 | 0 | 0 | 0 | 1 |
+| `Lanes/Db/Migration.lean` | 11 | 9 | 0 | 5 (4 alone) | 0 | 0 | 4 (5 alone) |
+| `Lanes/Db/Once.lean` | 3 | 3 | 0 | 0 | 0 | 3 | 0 |
+| `Lanes/Db/Retry.lean` | 2 | 2 | 2 | 0 | 0 | 0 | 0 |
+| `Lanes/Db/TableMap.lean` | 2 | 2 | 2 | 0 | 0 | 0 | 0 |
+| `Lanes/Db/TableRefSql.lean` | 2 | 2 | 2 | 0 | 0 | 0 | 0 |
+| `Lanes/Db/Version.lean` | 1 | 1 | 1 | 0 | 0 | 0 | 0 |
+| `Lanes/Services/Postgres/Conn.lean` | 46 | 9 | 5 | 4 | 0 | 0 | 0 |
+| `Lanes/Services/Postgres/Live.lean` | 11 | 9 | 4 | 3 | 0 | 0 | 2 (0 beside PostgreSQL) |
+| `Lanes/Services/Postgres/Message.lean` | 12 | 9 | 6 | 0 | 0 | 3 | 0 |
+| `Lanes/Services/Postgres/Settings.lean` | 2 | 2 | 0 | 2 | 0 | 0 | 0 |
+| `Lanes/Services/S3/Basic.lean` | 1 | 1 | 0 | 1 | 0 | 0 | 0 |
+| `Lanes/Services/S3/Multipart.lean` | 8 | 8 | 7 | 1 | 0 | 0 | 0 |
+| `Lanes/Services/S3/MultipartModel.lean` | 9 | 9 | 1 | 8 | 0 | 0 | 0 |
+| `Lanes/Services/S3/Post.lean` | 2 | 2 | 2 | 0 | 0 | 0 | 0 |
+| `Lanes/Services/S3/Refresh.lean` | 10 | 9 | 9 | 0 | 0 | 0 | 0 |
+| `Lanes/Web/Http/Conn.lean` | 66 | 9 | 4 | 4 | 1 | 0 | 0 |
+| `Lanes/Web/Http/Router.lean` | 38 | 8 | 2 | 4 | 0 | 1 | 1 |
+
+- Least covered here: `Lanes/Web/Http/Conn.lean` (9 of 66), `Lanes/Services/Postgres/Conn.lean`
+  (9 of 46), `Lanes/Web/Http/Router.lean` (8 of 38) and `Lanes/Db/Live.lean` (9 of 33).
+- Every `Lanes/Db/Once.lean` and `Lanes/Db/Footprint.lean` mutant is invalid: the files have
+  generated mutants but none that is a mutant.
+
+Every generated mutant run, with the script's verdict:
+
+| Place | Mutation | Verdict of the script | By what |
+| --- | --- | --- | --- |
+| `Lanes/Db/Basic.lean:175` | ≤ becomes < | killed by a test | typed store: a name of 1 to 63 bytes, and a key of 1 column to every column |
+| `Lanes/Db/Basic.lean:211` | ≤ becomes < | killed by a test | typed store: Table.admits bounds row wire bytes (text and hex-encoded bytes) at Table.r… |
+| `Lanes/Db/Basic.lean:212` | ≤ becomes < | killed by a test | typed store: Table.admits bounds primary key, composite key, and secondary index bytes … |
+| `Lanes/Db/Basic.lean:213` | ≤ becomes < | killed by a test | typed store: Table.admits bounds primary key, composite key, and secondary index bytes … |
+| `Lanes/Db/Basic.lean:230` | < becomes ≤ | SURVIVED | every test passed |
+| `Lanes/Db/Basic.lean:237` | ≤ becomes < | proved | Lanes/Db/TableRefSql.lean:932 does not build |
+| `Lanes/Db/Basic.lean:237` | < becomes ≤ | killed by a test | typed store: a name of 1 to 63 bytes, and a key of 1 column to every column |
+| `Lanes/Db/Basic.lean:238` | ≤ becomes < | SURVIVED | every test passed |
+| `Lanes/Db/Basic.lean:239` | < becomes ≤ | SURVIVED | every test passed |
+| `Lanes/Db/Counts.lean:57` | the update is dropped | killed by a test | typed store counts: a call, its attempts, their conflicts and its outcome are counted u… |
+| `Lanes/Db/Counts.lean:65` | the update is dropped | killed by a test | typed store counts: a call, its attempts, their conflicts and its outcome are counted u… |
+| `Lanes/Db/Counts.lean:66` | the update is dropped | killed by a test | typed store counts: each way a call ends is an outcome of its own, and 3 more |
+| `Lanes/Db/Counts.lean:67` | the update is dropped | killed by a test | typed store counts: a call, its attempts, their conflicts and its outcome are counted u… |
+| `Lanes/Db/Counts.lean:68` | the update is dropped | killed by a test | typed store counts: each way a call ends is an outcome of its own, and 2 more |
+| `Lanes/Db/Counts.lean:69` | the update is dropped | killed by a test | typed store counts: each way a call ends is an outcome of its own, and 1 more |
+| `Lanes/Db/Counts.lean:70` | the update is dropped | killed by a test | typed store counts: each way a call ends is an outcome of its own, and 1 more |
+| `Lanes/Db/Counts.lean:108` | < becomes ≤ | proved | Lanes/Db/Counts.lean:166 does not build |
+| `Lanes/Db/Counts.lean:124` | the update is dropped | proved | Lanes/Db/Counts.lean:153 does not build |
+| `Lanes/Db/Ddl.lean:20` | < becomes ≤ | SURVIVED | every test passed |
+| `Lanes/Db/Footprint.lean:161` | the insert is dropped | invalid | its own declaration does not build |
+| `Lanes/Db/Footprint.lean:185` | the insert is dropped | invalid | its own declaration does not build |
+| `Lanes/Db/Live.lean:105` | ≤ becomes < | proved | Lanes/Db/LiveSound.lean:113 does not build |
+| `Lanes/Db/Live.lean:106` | the update is dropped | proved | Lanes/Db/LiveSound.lean:988 does not build |
+| `Lanes/Db/Live.lean:113` | the update is dropped | proved | Lanes/Db/LiveSound.lean:1022 does not build |
+| `Lanes/Db/Live.lean:114` | ≤ becomes < | proved | Lanes/Db/LiveSound.lean:93 does not build |
+| `Lanes/Db/Live.lean:122` | the update is dropped | killed: another definition does not build | Lanes/Db/Live.lean:161, a def, does not build |
+| `Lanes/Db/Live.lean:288` | the update is dropped | proved | Lanes/Db/LiveSound.lean:990 does not build |
+| `Lanes/Db/Live.lean:298` | the insert is dropped | invalid | its own declaration does not build |
+| `Lanes/Db/Live.lean:300` | the update is dropped | proved | Lanes/Db/LiveSound.lean:1022 does not build |
+| `Lanes/Db/Live.lean:304` | ≤ becomes < | proved | Lanes/Db/LiveSound.lean:1121 does not build |
+| `Lanes/Db/Memory.lean:73` | ≤ becomes < | SURVIVED | every test passed |
+| `Lanes/Db/Memory.lean:74` | the update is dropped | proved | Lanes/Db/MigrationSound.lean:285 does not build |
+| `Lanes/Db/Memory.lean:135` | ≤ becomes < | proved | Lanes/Db/MemorySound.lean:85 does not build |
+| `Lanes/Db/Migration.lean:66` | the update is dropped | killed by a test | websocket live: publishOthers skips its sender, and a close removes the socket from the… |
+| `Lanes/Db/Migration.lean:69` | the update is dropped | SURVIVED | every test passed |
+| `Lanes/Db/Migration.lean:70` | < becomes ≤ | killed by a test | sqlite migration ops: compiled MigrationOp sequence executes cleanly and matches applyS… |
+| `Lanes/Db/Migration.lean:71` | the update is dropped | killed by a test | sqlite migration ops: compiled MigrationOp sequence executes cleanly and matches applyS… |
+| `Lanes/Db/Migration.lean:86` | the update is dropped | SURVIVED | every test passed |
+| `Lanes/Db/Migration.lean:88` | the update is dropped | SURVIVED | every test passed |
+| `Lanes/Db/Migration.lean:90` | the update is dropped | killed by a test | Migration consolidation: MigrationOp single source of truth for Postgres/SQLite SQL & s… |
+| `Lanes/Db/Migration.lean:96` | the update is dropped | killed by a test | Migration consolidation: MigrationOp single source of truth for Postgres/SQLite SQL & s… |
+| `Lanes/Db/Migration.lean:101` | the update is dropped | SURVIVED | every test passed |
+| `Lanes/Db/Once.lean:92` | the update is dropped | invalid | its own declaration does not build |
+| `Lanes/Db/Once.lean:95` | the update is dropped | invalid | its own declaration does not build |
+| `Lanes/Db/Once.lean:150` | the update is dropped | invalid | its own declaration does not build |
+| `Lanes/Db/Retry.lean:116` | < becomes ≤ | proved | Lanes/Db/CallFlow.lean:100 does not build |
+| `Lanes/Db/Retry.lean:117` | < becomes ≤ | proved | Lanes/Db/CallFlow.lean:100 does not build |
+| `Lanes/Db/TableMap.lean:214` | < becomes ≤ | proved | Lanes/Db/TableRefSql.lean:1385 does not build |
+| `Lanes/Db/TableMap.lean:221` | < becomes ≤ | proved | Lanes/Db/TableRefSql.lean:1404 does not build |
+| `Lanes/Db/TableRefSql.lean:418` | < becomes ≤ | proved | Lanes/Db/TableRefSql.lean:427 does not build |
+| `Lanes/Db/TableRefSql.lean:442` | < becomes ≤ | proved | Lanes/Db/TableRefSql.lean:451 does not build |
+| `Lanes/Db/Version.lean:34` | ≤ becomes < | proved | Lanes/Db/VersionSound.lean:24 does not build |
+| `Lanes/Services/Postgres/Conn.lean:303` | ≤ becomes < | killed by a test | postgres: a message of message_max bytes is sent, and bytes up to message_max and one m… |
+| `Lanes/Services/Postgres/Conn.lean:303` | < becomes ≤ | proved | Lanes/Services/Postgres/ConnSound.lean:593 does not build |
+| `Lanes/Services/Postgres/Conn.lean:428` | < becomes ≤ | proved | Lanes/Services/Postgres/ConnSound.lean:777 does not build |
+| `Lanes/Services/Postgres/Conn.lean:444` | < becomes ≤ | proved | Lanes/Services/Postgres/ConnSound.lean:729 does not build |
+| `Lanes/Services/Postgres/Conn.lean:455` | the update is dropped | proved | Lanes/Services/Postgres/ConnSound.lean:109 does not build |
+| `Lanes/Services/Postgres/Conn.lean:541` | the update is dropped | proved | Lanes/Services/Postgres/ConnSound.lean:124 does not build |
+| `Lanes/Services/Postgres/Conn.lean:546` | ≤ becomes < | killed by a test | postgres: SCRAM's nonce is printable ASCII from ! to ~ but the comma (RFC 5802 §7) |
+| `Lanes/Services/Postgres/Conn.lean:570` | the update is dropped | killed by a test | postgres: with requireScram off, trust and an allowed MD5 open as before, and 11 more |
+| `Lanes/Services/Postgres/Conn.lean:576` | the update is dropped | killed by a test | postgres: once a password is sent, the server asking again closes the connection: the p… |
+| `Lanes/Services/Postgres/Live.lean:44` | ≤ becomes < | proved | Lanes/Services/Postgres/Live.lean:51 does not build |
+| `Lanes/Services/Postgres/Live.lean:45` | ≤ becomes < | proved | Lanes/Services/Postgres/Live.lean:53 does not build |
+| `Lanes/Services/Postgres/Live.lean:93` | < becomes ≤ | SURVIVED | every test passed |
+| `Lanes/Services/Postgres/Live.lean:111` | ≤ becomes < | proved | Lanes/Services/Postgres/LiveSound.lean:373 does not build |
+| `Lanes/Services/Postgres/Live.lean:117` | ≤ becomes < | proved | Lanes/Services/Postgres/LiveSound.lean:406 does not build |
+| `Lanes/Services/Postgres/Live.lean:170` | < becomes ≤ | SURVIVED | every test passed |
+| `Lanes/Services/Postgres/Live.lean:175` | ≤ becomes < | killed by a test | postgres live: a read within half of keep_ms hears its rows' changes at its snapshot, a… |
+| `Lanes/Services/Postgres/Live.lean:182` | ≤ becomes < | killed by a test | postgres live: a read within half of keep_ms hears its rows' changes at its snapshot, a… |
+| `Lanes/Services/Postgres/Live.lean:183` | < becomes ≤ | killed by a test | postgres live: a read within half of keep_ms hears its rows' changes at its snapshot, a… |
+| `Lanes/Services/Postgres/Message.lean:118` | the push or erase is dropped | invalid | its own declaration does not build |
+| `Lanes/Services/Postgres/Message.lean:121` | the push or erase is dropped | invalid | its own declaration does not build |
+| `Lanes/Services/Postgres/Message.lean:122` | the push or erase is dropped | invalid | its own declaration does not build |
+| `Lanes/Services/Postgres/Message.lean:125` | the push or erase is dropped | proved | Lanes/Services/Postgres/MessageSound.lean:39 does not build |
+| `Lanes/Services/Postgres/Message.lean:140` | the push or erase is dropped | proved | Lanes/Services/Postgres/MessageSound.lean:70 does not build |
+| `Lanes/Services/Postgres/Message.lean:495` | the push or erase is dropped | proved | Lanes/Services/Postgres/MessageSound.lean:90 does not build |
+| `Lanes/Services/Postgres/Message.lean:496` | the push or erase is dropped | proved | Lanes/Services/Postgres/MessageSound.lean:92 does not build |
+| `Lanes/Services/Postgres/Message.lean:527` | the push or erase is dropped | proved | Lanes/Services/Postgres/MessageSound.lean:109 does not build |
+| `Lanes/Services/Postgres/Message.lean:534` | the push or erase is dropped | proved | Lanes/Services/Postgres/MessageSound.lean:117 does not build |
+| `Lanes/Services/Postgres/Settings.lean:181` | < becomes ≤ | killed by a test | postgres settings: a password file is read as libpq reads it: escapes, *, comments, the… |
+| `Lanes/Services/Postgres/Settings.lean:356` | < becomes ≤ | killed by a test | postgres settings: what the client cannot do is refused: prefer, allow, a socket, a bad… |
+| `Lanes/Services/S3/Basic.lean:216` | the update is dropped | killed by a test | s3 call: virtual-hosted, over https, the range and the payload signed, and 28 more |
+| `Lanes/Services/S3/Multipart.lean:230` | the update is dropped | proved | Lanes/Services/S3/Multipart.lean:425 does not build |
+| `Lanes/Services/S3/Multipart.lean:230` | < becomes ≤ | proved | Lanes/Services/S3/Multipart.lean:550 does not build |
+| `Lanes/Services/S3/Multipart.lean:231` | the update is dropped | proved | Lanes/Services/S3/Multipart.lean:425 does not build |
+| `Lanes/Services/S3/Multipart.lean:233` | the update is dropped | proved | Lanes/Services/S3/Multipart.lean:419 does not build |
+| `Lanes/Services/S3/Multipart.lean:238` | ≤ becomes < | killed by a test | multipart: a 500, a 429, an error in a 200, a credential expired or an operation aborte… |
+| `Lanes/Services/S3/Multipart.lean:245` | < becomes ≤ | proved | Lanes/Services/S3/Multipart.lean:550 does not build |
+| `Lanes/Services/S3/Multipart.lean:277` | ≤ becomes < | proved | Lanes/Services/S3/Multipart.lean:403 does not build |
+| `Lanes/Services/S3/Multipart.lean:277` | < becomes ≤ | proved | Lanes/Services/S3/Multipart.lean:403 does not build |
+| `Lanes/Services/S3/MultipartModel.lean:111` | < becomes ≤ | killed by a test | multipart model: a Complete answered for a part never sent, or out of order, is not all… |
+| `Lanes/Services/S3/MultipartModel.lean:134` | < becomes ≤ | killed by a test | multipart model: gone only after another call's Complete or abort, and a read of nothin… |
+| `Lanes/Services/S3/MultipartModel.lean:140` | the update is dropped | killed by a test | multipart model: parts out of order, completed in order, read back in order, and 11 more |
+| `Lanes/Services/S3/MultipartModel.lean:142` | the update is dropped | killed by a test | multipart model: parts out of order, completed in order, read back in order, and 9 more |
+| `Lanes/Services/S3/MultipartModel.lean:144` | the update is dropped | killed by a test | multipart model: parts out of order, completed in order, read back in order, and 9 more |
+| `Lanes/Services/S3/MultipartModel.lean:145` | the update is dropped | killed by a test | multipart model: gone only after another call's Complete or abort, and a read of nothin… |
+| `Lanes/Services/S3/MultipartModel.lean:149` | the update is dropped | killed by a test | multipart model: a call answered is no longer open |
+| `Lanes/Services/S3/MultipartModel.lean:154` | ≤ becomes < | killed by a test | multipart model: parts out of order, completed in order, read back in order, and 8 more |
+| `Lanes/Services/S3/MultipartModel.lean:174` | the push or erase is dropped | proved | Lanes/Services/S3/MultipartModel.lean:439 does not build |
+| `Lanes/Services/S3/Post.lean:115` | ≤ becomes < | proved | Lanes/Services/S3/PostSound.lean:199 does not build |
+| `Lanes/Services/S3/Post.lean:135` | < becomes ≤ | proved | Lanes/Services/S3/PostSound.lean:179 does not build |
+| `Lanes/Services/S3/Refresh.lean:99` | the update is dropped | proved | Lanes/Services/S3/Refresh.lean:253 does not build |
+| `Lanes/Services/S3/Refresh.lean:109` | < becomes ≤ | proved | Lanes/Services/S3/Refresh.lean:312 does not build |
+| `Lanes/Services/S3/Refresh.lean:110` | the update is dropped | proved | Lanes/Services/S3/Refresh.lean:210 does not build |
+| `Lanes/Services/S3/Refresh.lean:110` | < becomes ≤ | proved | Lanes/Services/S3/Refresh.lean:312 does not build |
+| `Lanes/Services/S3/Refresh.lean:111` | the update is dropped | proved | Lanes/Services/S3/Refresh.lean:211 does not build |
+| `Lanes/Services/S3/Refresh.lean:118` | ≤ becomes < | proved | Lanes/Services/S3/Refresh.lean:300 does not build |
+| `Lanes/Services/S3/Refresh.lean:119` | the update is dropped | proved | Lanes/Services/S3/Refresh.lean:334 does not build |
+| `Lanes/Services/S3/Refresh.lean:122` | ≤ becomes < | proved | Lanes/Services/S3/Refresh.lean:291 does not build |
+| `Lanes/Services/S3/Refresh.lean:135` | < becomes ≤ | proved | Lanes/Services/S3/Refresh.lean:147 does not build |
+| `Lanes/Web/Http/Conn.lean:282` | the update is dropped | proved | Lanes/Web/Http/ConnSound.lean:2213 does not build |
+| `Lanes/Web/Http/Conn.lean:301` | the update is dropped | killed by a test | http conn: a stream that opens after the server stops ends at once, of events with its … |
+| `Lanes/Web/Http/Conn.lean:335` | < becomes ≤ | proved | Lanes/Web/Http/ConnSound.lean:1118 does not build |
+| `Lanes/Web/Http/Conn.lean:347` | the update is dropped | killed by a test | http conn: a request cut short at its deadline is noted as a 408; an idle close is not,… |
+| `Lanes/Web/Http/Conn.lean:350` | ≤ becomes < | killed by a test | http conn: an idle connection is closed at its deadline, with nothing written |
+| `Lanes/Web/Http/Conn.lean:641` | the update is dropped | killed: another definition does not build | Lanes/Web/Http/Conn.lean:655, a def, does not build |
+| `Lanes/Web/Http/Conn.lean:642` | the update is dropped | killed by a test | live serve: the stream opens, and a write to what a route read is told as its index, an… |
+| `Lanes/Web/Http/Conn.lean:643` | the update is dropped | proved | Lanes/Web/Http/ConnSound.lean:1831 does not build |
+| `Lanes/Web/Http/Conn.lean:647` | ≤ becomes < | proved | Lanes/Web/Http/ConnSound.lean:1831 does not build |
+| `Lanes/Web/Http/Router.lean:325` | ≤ becomes < | proved | Lanes/Web/Http/RouterSound.lean:94 does not build |
+| `Lanes/Web/Http/Router.lean:336` | ≤ becomes < | proved | Lanes/Web/Http/RouterSound.lean:132 does not build |
+| `Lanes/Web/Http/Router.lean:583` | the update is dropped | invalid | its own declaration does not build |
+| `Lanes/Web/Http/Router.lean:696` | ≤ becomes < | killed by a test | router: encrypted flash cookie round-trips, clears only on 2xx HTML without new flash, … |
+| `Lanes/Web/Http/Router.lean:1264` | the update is dropped | killed by a test | router: valid cookie + CSRF commits to DB, sets flash cookie, and Response.view negotia… |
+| `Lanes/Web/Http/Router.lean:1275` | the update is dropped | SURVIVED | every test passed |
+| `Lanes/Web/Http/Router.lean:1304` | the update is dropped | killed by a test | effect router: unified RouteEff, mounted SubRouters, checkDb revocation, AuthZ, CORS, R… |
+| `Lanes/Web/Http/Router.lean:1304` | the insert is dropped | killed by a test | effect router: unified RouteEff, mounted SubRouters, checkDb revocation, AuthZ, CORS, R… |
+
 
 ## 8. Reach reports
 
