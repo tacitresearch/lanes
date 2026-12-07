@@ -44,11 +44,11 @@ inductive Part where
 /-- Whether a pull response carries SSE event metadata (`event`, `event-id`, `retry`, or
 `content-type: text/event-stream`), distinguishing an empty-data or retry-only event from
 `Response.nothing`. -/
-def hasEventMeta (r : Response) : Bool :=
+private def hasEventMeta (r : Response) : Bool :=
   (r.header? "event").isSome || (r.header? "event-id").isSome || (r.header? "retry").isSome
     || (r.header? "content-type").any (·.toLower.startsWith "text/event-stream")
 
-def part (r : Response) : Part :=
+@[no_expose] def part (r : Response) : Part :=
   if r.status == 204 then .finish
   else if r.status == 503 || r.status == 504 then .nothing
   else if 200 ≤ r.status && r.status < 300 then

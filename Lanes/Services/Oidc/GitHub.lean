@@ -21,13 +21,13 @@ namespace GitHub
 
 open Lanes Lanes.OAuth
 
-def issuer : String := "https://github.com"
+private def issuer : String := "https://github.com"
 
 /-- Whether a member of an object is `true`; absent or of another type is not. -/
-def yes (j : Json) (key : String) : Bool := (j.getObjValAs? Bool key).toOption == some true
+private def yes (j : Json) (key : String) : Bool := (j.getObjValAs? Bool key).toOption == some true
 
 /-- An identity of the answers of `GET /user` and `GET /user/emails`, in that order. -/
-def read : List Json → Except String Identity
+@[no_expose] def read : List Json → Except String Identity
   | [user, emails] => do
     let id ← user.getObjValAs? Nat "id"
     let all ← emails.getArr?

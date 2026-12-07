@@ -27,14 +27,14 @@ open Http
 
 /-! ## Escapes -/
 
-def upperHex (c : Char) : Bool := ('0' ≤ c && c ≤ '9') || ('A' ≤ c && c ≤ 'F')
+private def upperHex (c : Char) : Bool := ('0' ≤ c && c ≤ '9') || ('A' ≤ c && c ≤ 'F')
 
-def unreservedChar (c : Char) : Bool :=
+private def unreservedChar (c : Char) : Bool :=
   ('0' ≤ c && c ≤ '9') || ('A' ≤ c && c ≤ 'Z') || ('a' ≤ c && c ≤ 'z')
     || c == '-' || c == '.' || c == '_' || c == '~'
 
 /-- One unreserved character, or `%` and two hex digits in capitals. -/
-def chunk : List Char → Bool
+@[no_expose] def chunk : List Char → Bool
   | [c] => unreservedChar c
   | ['%', a, b] => upperHex a && upperHex b
   | _ => false

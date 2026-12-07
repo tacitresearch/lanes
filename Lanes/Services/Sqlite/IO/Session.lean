@@ -6,6 +6,7 @@ module
 
 public import Lanes.Services.Sqlite.Attempt
 public import Lanes.Services.Sqlite.IO.Binding
+public import Lanes.Db.CallFlow
 public import Std.Data.HashMap
 
 /-!
@@ -67,10 +68,11 @@ def Session.withQueryOnly {α : Type} (s : Session) (action : IO α) : IO α := 
     | .rows _ => pure ()
     | .error message _ => throw (IO.userError s!"sqlite: PRAGMA query_only = OFF: {message}")
 
-/-- Run a typed `DbM` attempt to its end with lazy retry-memoized `freshId` allocation (`IdMemo`). -/
+/-- Run a typed `DbM` attempt to its end, its fresh ids those the call's earlier attempts drew
+(`CallFlow.takeId`), then drawn and recorded (`CallFlow.recordId`). -/
 partial def Session.attemptDbM {eff : Effect} {S E α : Type} [Tables S] (s : Session)
     (query trackLive : Bool) (moment : Moment)
-    (memo : IO.Ref DbM.IdMemo) (drawOne : BaseIO (Option Int64)) :
+    (memo : IO.Ref CallFlow.RetryState) (drawOne : BaseIO (Option Int64)) :
     DbMNext eff S E α → IO (DbMOutcome E α)
   | .done a => do
     unless ← s.conn.autocommit do throw (IO.userError "sqlite: a transaction is open after its attempt ended")
@@ -79,15 +81,14 @@ partial def Session.attemptDbM {eff : Effect} {S E α : Type} [Tables S] (s : Se
     unless ← s.conn.autocommit do throw (IO.userError "sqlite: a transaction is open after its attempt ended")
     pure .needRefill
   | .needId inTxn k idIdx seen changes spans => do
-    let cur ← memo.get
-    match cur.memo[idIdx]? with
+    match CallFlow.takeId (← memo.get) idIdx with
     | some id =>
       s.attemptDbM query trackLive moment memo drawOne
         (DbMStage.advance query trackLive moment inTxn (idIdx + 1) seen changes spans (k id))
     | none =>
       match ← drawOne with
       | some id =>
-        memo.set { cur with memo := cur.memo ++ [id] }
+        memo.modify (CallFlow.recordId · id)
         s.attemptDbM query trackLive moment memo drawOne
           (DbMStage.advance query trackLive moment inTxn (idIdx + 1) seen changes spans (k id))
       | none =>

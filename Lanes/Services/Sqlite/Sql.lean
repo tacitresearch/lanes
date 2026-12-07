@@ -93,40 +93,40 @@ def decodeCols (t : Table) (cols : List Nat) (r : Array Sqlite.Value) : Option R
 /-- A statement being written: its parameters so far. -/
 abbrev Build := StateM (Array Sqlite.Value)
 
-def arg (v : Db.Value) : Build String := do
+private def arg (v : Db.Value) : Build String := do
   modify (·.push (param v))
   return s!"?{(← get).size}"
 
-def colName (t : Table) (n : Nat) : String := quote ((t.columns[n]?.map (·.name)).getD "")
+private def colName (t : Table) (n : Nat) : String := quote ((t.columns[n]?.map (·.name)).getD "")
 
-def columnList (t : Table) : String := ", ".intercalate (t.columns.map (quote ·.name))
+private def columnList (t : Table) : String := ", ".intercalate (t.columns.map (quote ·.name))
 
-def keyCols (t : Table) : List Nat := List.range t.key
+private def keyCols (t : Table) : List Nat := List.range t.key
 
 /-- `"c" = ?n AND …` for the columns `cols` and the values `vals`, prefixed by `pre`. -/
-def eqs (t : Table) (pre : String) (cols : List Nat) (vals : Row) : Build String := do
+private def eqs (t : Table) (pre : String) (cols : List Nat) (vals : Row) : Build String := do
   let parts ← (cols.zip vals).mapM fun (n, v) => do return s!"{pre}{colName t n} = {← arg v}"
   return " AND ".intercalate parts
 
-def whereClause (parts : List String) : String :=
+private def whereClause (parts : List String) : String :=
   if parts.isEmpty then "" else " WHERE " ++ " AND ".intercalate parts
 
 /-- `NOT EXISTS` a row of another key with the values of `row` in the unique index `i` of `t`. -/
-def noClashIn (t : Table) (row : Row) (i : Index) : Build String := do
+private def noClashIn (t : Table) (row : Row) (i : Index) : Build String := do
   let sameKey ← eqs t "o." (keyCols t) (t.keyOf row)
   return s!"NOT EXISTS (SELECT 1 FROM {quote t.name} AS o WHERE NOT ({sameKey}) AND ({← eqs t "o." i.columns (i.project row)}))"
 
 /-- `NOT EXISTS` a row of another key with the values of `row` in each unique index of `t`. -/
-def noClash (t : Table) (row : Row) : Build (List String) :=
+private def noClash (t : Table) (row : Row) : Build (List String) :=
   (t.indexes.filter (·.unique)).mapM (noClashIn t row)
 
-def selectSql (t : Table) (conds : List String) (suffix : String) : String :=
+private def selectSql (t : Table) (conds : List String) (suffix : String) : String :=
   s!"SELECT {columnList t} FROM {quote t.name}{whereClause conds}{suffix}"
 
-def argNat (n : Nat) : Build String :=
+private def argNat (n : Nat) : Build String :=
   arg (.int (Int64.ofNat (min n (2 ^ 63 - 1))))
 
-def values (row : Row) : Build (List String) := row.mapM arg
+@[no_expose] def values (row : Row) : Build (List String) := row.mapM arg
 
 /-- A statement's text, its parameters, and whether the session should cache its prepared handle. -/
 structure Statement where
@@ -220,7 +220,7 @@ theorem decodeRow_param (t : Table) (r : Row) (h : t.admits r = true) :
 
 /-- Translate a SQL `LIKE` pattern (`%` / `_`, all other chars literal) into a case-sensitive
 SQLite `GLOB` pattern (`*` / `?`, escaping `*`, `?`, `[`). -/
-def likeToGlob (pat : String) : String :=
+private def likeToGlob (pat : String) : String :=
   String.ofList <| pat.toList.flatMap fun c =>
     match c with
     | '%' => ['*']
@@ -230,7 +230,7 @@ def likeToGlob (pat : String) : String :=
     | '[' => ['[', '[', ']']
     | c => [c]
 
-def sqlCondSql (t : Table) (pre : String) : Nat × SqlCond → Build String
+private def sqlCondSql (t : Table) (pre : String) : Nat × SqlCond → Build String
   | (n, .isNull) => return s!"{pre}{colName t n} IS NULL"
   | (n, .isNotNull) => return s!"{pre}{colName t n} IS NOT NULL"
   | (n, .eq v) => return s!"{pre}{colName t n} = {← arg v}"
@@ -248,14 +248,14 @@ def sqlCondSql (t : Table) (pre : String) : Nat × SqlCond → Build String
 
 /-- Lower `SqlWhere` to SQLite boolean SQL, wrapping `NOT` in `COALESCE(..., 0)` so SQL's
 three-valued `NULL` logic matches Lean's two-valued `!(w.holds r)`. -/
-def sqlWhereSql (t : Table) (pre : String) : SqlWhere → Build String
+private def sqlWhereSql (t : Table) (pre : String) : SqlWhere → Build String
   | .true_ => return "1 = 1"
   | .atom col cond => sqlCondSql t pre (col, cond)
   | .and a b => do return s!"({← sqlWhereSql t pre a} AND {← sqlWhereSql t pre b})"
   | .or a b => do return s!"({← sqlWhereSql t pre a} OR {← sqlWhereSql t pre b})"
   | .not w => do return s!"NOT COALESCE(({← sqlWhereSql t pre w}), 0)"
 
-def keysetSql (t : Table) (pre : String) (kb : KeysetBound) : Build String := do
+private def keysetSql (t : Table) (pre : String) (kb : KeysetBound) : Build String := do
   let op := match kb.order, kb.inclusive with
     | .asc, false => ">"
     | .asc, true => ">="
@@ -268,7 +268,7 @@ def keysetSql (t : Table) (pre : String) (kb : KeysetBound) : Build String := do
     let rhs := ", ".intercalate (← vs.mapM arg)
     return s!"({lhs}) {op} ({rhs})"
 
-def richWhereParts (t : Table) (pre : String) (conds : List (Nat × SqlCond))
+private def richWhereParts (t : Table) (pre : String) (conds : List (Nat × SqlCond))
     (extraWhere : SqlWhere) (keyset : Option KeysetBound := none) : Build (List String) := do
   let mut parts ← conds.mapM (sqlCondSql t pre)
   if extraWhere != .true_ then
@@ -277,7 +277,7 @@ def richWhereParts (t : Table) (pre : String) (conds : List (Nat × SqlCond))
     parts := parts ++ [← keysetSql t pre kb]
   return parts
 
-def richOrderSql (s : RichScan) : Build String := do
+private def richOrderSql (s : RichScan) : Build String := do
   let specs := s.orderBy.map fun sp =>
     let dir := match sp.order with | .asc => "ASC NULLS FIRST" | .desc => "DESC NULLS LAST"
     s!"{colName s.table sp.column} {dir}"
@@ -286,10 +286,10 @@ def richOrderSql (s : RichScan) : Build String := do
   return s!" ORDER BY {", ".intercalate (specs ++ pkTie)} LIMIT {lim}"
 
 /-- Deduplicate column assignments keeping the last write per column (matching `applySets`). -/
-def dedupSets (sets : List (Nat × Db.Value)) : List (Nat × Db.Value) :=
+private def dedupSets (sets : List (Nat × Db.Value)) : List (Nat × Db.Value) :=
   sets.foldl (fun acc (n, v) => (acc.filter (·.1 != n)) ++ [(n, v)]) []
 
-def noClashPatch (t : Table) (k : Row) (eff : List (Nat × Db.Value)) : Build (List String) :=
+private def noClashPatch (t : Table) (k : Row) (eff : List (Nat × Db.Value)) : Build (List String) :=
   let touched := t.indexes.filter fun i => i.unique && i.columns.any fun n => eff.any (·.1 == n)
   touched.mapM fun i => do
     let sameKey ← eqs t "o." (keyCols t) k
@@ -299,7 +299,7 @@ def noClashPatch (t : Table) (k : Row) (eff : List (Nat × Db.Value)) : Build (L
       | none => return s!"o.{colName t n} = {quote t.name}.{colName t n}"
     return s!"NOT EXISTS (SELECT 1 FROM {quote t.name} AS o WHERE NOT ({sameKey}) AND ({" AND ".intercalate colEqs}))"
 
-def noClashUpdateWhere (t : Table) (conds : List (Nat × SqlCond)) (extraWhere : SqlWhere)
+private def noClashUpdateWhere (t : Table) (conds : List (Nat × SqlCond)) (extraWhere : SqlWhere)
     (eff : List (Nat × Db.Value)) : Build (List String) :=
   let touched := t.indexes.filter fun i => i.unique && i.columns.any fun n => eff.any (·.1 == n)
   touched.mapM fun i => do
@@ -317,14 +317,14 @@ def noClashUpdateWhere (t : Table) (conds : List (Nat × SqlCond)) (extraWhere :
       | none => return s!"o1.{colName t n} = o2.{colName t n}"
     return s!"NOT EXISTS (SELECT 1 FROM {quote t.name} AS o1 JOIN {quote t.name} AS o2 ON NOT ({sameKey}) WHERE (({w1}) OR ({w2})) AND ({" AND ".intercalate colEqs}))"
 
-def sqlWhereHasAnyOf : SqlWhere → Bool
+private def sqlWhereHasAnyOf : SqlWhere → Bool
   | .true_ => false
   | .atom _ (.anyOf _) => true
   | .atom _ _ => false
   | .and a b | .or a b => sqlWhereHasAnyOf a || sqlWhereHasAnyOf b
   | .not w => sqlWhereHasAnyOf w
 
-def sqlOpHasAnyOf : SqlOp → Bool
+private def sqlOpHasAnyOf : SqlOp → Bool
   | .scan s | .count s | .exists_ s | .aggregate s _ _ =>
     s.conds.any (·.2 matches .anyOf _) || sqlWhereHasAnyOf s.where_
   | .updateWhere _ conds _ _ extra | .deleteWhere _ conds _ extra =>
@@ -332,7 +332,7 @@ def sqlOpHasAnyOf : SqlOp → Bool
   | .get .. | .insert .. | .upsert .. | .update .. | .patch .. | .delete ..
   | .rawRead .. => false
 
-def sqlOpSql (o : SqlOp) (trackLive : Bool := false) : Build String :=
+private def sqlOpSql (o : SqlOp) (trackLive : Bool := false) : Build String :=
   match o with
   | .get t k => do
     return selectSql t [← eqs t "" (keyCols t) k] ""
@@ -400,15 +400,15 @@ def sqlOpSql (o : SqlOp) (trackLive : Bool := false) : Build String :=
     return sql
 
 /-- Compiled SQLite statement for a valid `SqlOp`. -/
-def sqlOpStatement (o : SqlOp) (trackLive : Bool := false) : Statement :=
+@[no_expose] def sqlOpStatement (o : SqlOp) (trackLive : Bool := false) : Statement :=
   let (sql, params) := (sqlOpSql o trackLive).run #[]
   { sql, params, prepare := !sqlOpHasAnyOf o }
 
-def sortByPk (t : Table) (rows : List Row) : List Row :=
+private def sortByPk (t : Table) (rows : List Row) : List Row :=
   rows.mergeSort fun a b => compareRows (t.keyOf a) (t.keyOf b) != .gt
 
 /-- Decode SQLite rows for `sqlOpStatement o trackLive`, returning `(SqlResult, returnedRows)`. -/
-def decodeSqlOp (o : SqlOp) (trackLive : Bool) (rows : Array (Array Sqlite.Value)) :
+@[no_expose] def decodeSqlOp (o : SqlOp) (trackLive : Bool) (rows : Array (Array Sqlite.Value)) :
     Option (SqlResult × List Row) :=
   match o with
   | .get t _ =>

@@ -24,7 +24,6 @@ Lanes.Db.Db.mapRows
 Lanes.Db.Db.rename
 Lanes.Db.Db.rows
 Lanes.Db.Db.setRows
-Lanes.Db.DbM.IdMemo.take
 Lanes.Db.DbM.Preserves
 Lanes.Db.DbM.Store.leanExec
 Lanes.Db.DbM.Store.sqlExec
@@ -33,7 +32,6 @@ Lanes.Db.DbM.commits
 Lanes.Db.DbM.freshId
 Lanes.Db.DbM.nowMs
 Lanes.Db.DbM.run
-Lanes.Db.DbM.runMemo
 Lanes.Db.DbM.runQuery
 Lanes.Db.DbM.runViaSql
 Lanes.Db.DbM.wp

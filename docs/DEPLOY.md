@@ -31,6 +31,21 @@ may then take it twice.
 the application's own key, which is sent as it is at a job's first run and with `:` and the
 run's number at a later one.
 
+## Finished jobs and idempotency keys are pruned by the application
+
+Nothing in Lanes deletes a job that ended or an idempotency key: a worker's round claims and
+finishes, and `Keys.onceM` only adds. Both tables grow by a row a job and a row a key until the
+application prunes them.
+
+- `Queue.pruneTerminalBeforeM ref cutoff_ms` deletes the jobs done, failed or cancelled whose
+  `due_ms` is before `cutoff_ms`, and no pending job.
+- `Keys.pruneBeforeM ref cutoff_ms` deletes the keys recorded before `cutoff_ms`, and none
+  recorded at or after it. A request repeated under a pruned key runs again, so keep keys for
+  longer than a client retries.
+
+Each is one transaction and deletes every such row at once. Run them from a schedule of the
+application's own, such as the platform's cron calling a route that runs the two transactions.
+
 ## Live features reach every instance through the store
 
 What a page on another instance must see goes through the database, never from instance to instance.

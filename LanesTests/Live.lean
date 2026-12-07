@@ -16,9 +16,43 @@ namespace LanesTests.Live
 
 open Lanes Std Std.Async
 
-def safely (name : String) (test : Async (List (String × Bool))) : IO (List (String × Bool)) := do
-  try test.block
-  catch e => return [(s!"{name}: threw {e}", false)]
+/-- How long a group of tests may run before it counts as hung; `LANES_TEST_LIMIT_S` gives
+another, as `scripts/mutants.py` does. -/
+def group_limit_s : Nat := 600
+
+def groupLimit : IO Nat := do
+  return ((← IO.getEnv "LANES_TEST_LIMIT_S").bind (·.toNat?)).getD group_limit_s
+
+/-- The results of `work`, or one failure under `name` when it throws or has not ended after
+`limit_ms`: the run goes on to the next group and ends, with the group that hangs named. -/
+def bounded (name : String) (work : IO (List (String × Bool))) (limit_ms : Option Nat := none) :
+    IO (List (String × Bool)) := do
+  let limit_ms := limit_ms.getD (1000 * (← groupLimit))
+  let task ← IO.asTask (prio := .dedicated) work
+  let start ← IO.monoMsNow
+  for _ in [0:limit_ms] do
+    if (← IO.hasFinished task) || start + limit_ms ≤ (← IO.monoMsNow) then break
+    IO.sleep 5
+  if ← IO.hasFinished task then
+    match task.get with
+    | .ok results => return results
+    | .error e => return [(s!"{name}: threw {e}", false)]
+  else return [(s!"{name}: not ended after {limit_ms} ms", false)]
+
+def safely (name : String) (test : Async (List (String × Bool))) : IO (List (String × Bool)) :=
+  bounded name test.block
+
+def boundedTests : IO (List (String × Bool)) := do
+  let ended ← bounded "ends" (pure [("a", true)]) (some 1000)
+  let threw ← bounded "throws" (throw (IO.userError "no")) (some 1000)
+  let never : IO.Promise Unit ← IO.Promise.new
+  let hung ← bounded "hangs" (do discard <| IO.wait never.result?; return []) (some 50)
+  never.resolve ()
+  return [
+    ("test groups: a group that ends gives its results, and one that throws is a failure",
+      ended == [("a", true)] && threw == [("throws: threw no", false)]),
+    ("test groups: a group that has not ended at its limit is a failure that names it",
+      hung == [("hangs: not ended after 50 ms", false)]) ]
 
 def throws {α : Type} (action : Async α) : Async Bool := do
   try discard action; return false

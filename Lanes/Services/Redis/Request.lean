@@ -61,21 +61,21 @@ inductive Answer where
   | unexpected
   deriving DecidableEq
 
-def text (s : String) : ByteArray := s.toUTF8
+private def text (s : String) : ByteArray := s.toUTF8
 
-def windowScript : String :=
+private def windowScript : String :=
   "local n = redis.call('INCR', KEYS[1]) if n == 1 then redis.call('PEXPIRE', KEYS[1], ARGV[1]) end return n"
 
-def Expiry.args : Expiry → Command
+private def Expiry.args : Expiry → Command
   | .seconds n _ => [text "EX", text (toString n)]
   | .ms n _ => [text "PX", text (toString n)]
 
-def Condition.args : Condition → Command
+private def Condition.args : Condition → Command
   | .always => []
   | .absent => [text "NX"]
   | .present => [text "XX"]
 
-def Request.command : Request → Command
+@[no_expose] def Request.command : Request → Command
   | .get key => [text "GET", key]
   | .set key value expiry condition =>
     [text "SET", key, value] ++ (expiry.map Expiry.args).getD [] ++ condition.args
@@ -90,45 +90,45 @@ def Request.command : Request → Command
   | .ping => [text "PING"]
 
 /-- A bulk string or a null. -/
-def Value.bulk? : Value → Option (Option ByteArray)
+private def Value.bulk? : Value → Option (Option ByteArray)
   | .bulk b => some (some b)
   | .null => some none
   | .simple _ | .error _ | .int _ | .array _ | .double _ | .bool _ | .bigNumber _
   | .verbatim _ _ | .map _ | .set _ | .push _ => none
 
-def Value.int? : Value → Option Int
+private def Value.int? : Value → Option Int
   | .int n => some n
   | .simple _ | .error _ | .bulk _ | .null | .array _ | .double _ | .bool _ | .bigNumber _
   | .verbatim _ _ | .map _ | .set _ | .push _ => none
 
-def Value.bulks? : Value → Option (List (Option ByteArray))
+private def Value.bulks? : Value → Option (List (Option ByteArray))
   | .array xs => xs.mapM Value.bulk?
   | .simple _ | .error _ | .int _ | .bulk _ | .null | .double _ | .bool _ | .bigNumber _
   | .verbatim _ _ | .map _ | .set _ | .push _ => none
 
 /-- `+OK`, or the null of a `SET` whose condition did not hold. -/
-def Value.stored? : Value → Option Bool
+private def Value.stored? : Value → Option Bool
   | .simple "OK" => some true
   | .null => some false
   | .simple _ | .error _ | .int _ | .bulk _ | .array _ | .double _ | .bool _ | .bigNumber _
   | .verbatim _ _ | .map _ | .set _ | .push _ => none
 
-def Value.pong? : Value → Bool
+private def Value.pong? : Value → Bool
   | .simple "PONG" => true
   | .simple _ | .error _ | .int _ | .bulk _ | .null | .array _ | .double _ | .bool _
   | .bigNumber _ | .verbatim _ _ | .map _ | .set _ | .push _ => false
 
-def Value.error? : Value → Option String
+private def Value.error? : Value → Option String
   | .error s => some s
   | .simple _ | .int _ | .bulk _ | .null | .array _ | .double _ | .bool _ | .bigNumber _
   | .verbatim _ _ | .map _ | .set _ | .push _ => none
 
-def orUnexpected : Option Answer → Answer
+private def orUnexpected : Option Answer → Answer
   | some a => a
   | none => .unexpected
 
 /-- What `v`, the reply to `r`, means. -/
-def Request.answer (r : Request) (v : Value) : Answer :=
+@[no_expose] def Request.answer (r : Request) (v : Value) : Answer :=
   match v.error? with
   | some e => .error e
   | none =>

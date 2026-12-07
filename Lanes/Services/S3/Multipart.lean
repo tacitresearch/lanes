@@ -131,10 +131,10 @@ theorem range_last (p : Plan) : (p.range 0).1 = 0 ∧ (p.range (p.count - 1)).2 
 end Plan
 
 -- Stores differ in whether an ETag is quoted and in the case of its hex.
-def bareEtag (etag : String) : String := (etag.replace "\"" "").toLower
+private def bareEtag (etag : String) : String := (etag.replace "\"" "").toLower
 
 -- S3's ETag of a multipart object is the MD5 of its parts' MD5s, then `-` and their number.
-def etagOf (m : Manifest) : Option String := do
+@[no_expose] def etagOf (m : Manifest) : Option String := do
   let digests ← m.val.mapM fun (_, etag) => Bytes.unhex? (bareEtag etag)
   return "\"" ++ Bytes.hex (Md5.hash (digests.foldl (· ++ ·) .empty)) ++ "-"
     ++ toString m.val.length ++ "\""
@@ -196,7 +196,7 @@ def checksummed (f : Flow) (body : ByteArray) : Flow :=
         Base64.encode .std (Sha256.hash (body.extract first stop)) }
   else f
 
-def confirms (f : Flow) (m : Manifest) (info : Info) : Bool :=
+@[no_expose] def confirms (f : Flow) (m : Manifest) (info : Info) : Bool :=
   let byChecksum := match info.checksum, composite f.digests with
     | some c, some d => f.digests.length == m.val.length
         && (c == d || c == d ++ "-" ++ toString f.digests.length)
@@ -230,7 +230,7 @@ def retry (f : Flow) (otherwise : Phase) : Flow :=
   if f.attempts + 1 < f.maxAttempts then { f with attempts := f.attempts + 1 }
   else { f with phase := otherwise, attempts := 0 }
 
-def moveTo (f : Flow) (phase : Phase) : Flow := { f with phase, attempts := 0 }
+private def moveTo (f : Flow) (phase : Phase) : Flow := { f with phase, attempts := 0 }
 
 /-- An error S3 may give for a call that may succeed if made again: a credential that expired is
 read again for the next call. -/
@@ -241,13 +241,13 @@ def transient : Answer → Bool
   | .stored _ | .object .. | .found _ | .deleted | .listed _ | .started _ | .completed _
   | .parts _ | .missing => false
 
-def uploaded (f : Flow) (id : String) (done : List (PartNumber × String)) : Flow :=
+@[no_expose] def uploaded (f : Flow) (id : String) (done : List (PartNumber × String)) : Flow :=
   if done.length < f.plan.count then f.moveTo (.uploading id done)
   else match Manifest.of? done.reverse with
     | some m => f.moveTo (.completing id m)
     | none => f.moveTo (.aborting id "the parts are out of order" none)
 
-def onCreate (f : Flow) : Option Answer → Flow
+private def onCreate (f : Flow) : Option Answer → Flow
   | some (.started id) => f.moveTo (.uploading id [])
   | some (.refused status code) =>
     if transient (.refused status code) then f.retry (.failed "the upload could not begin")
@@ -256,7 +256,7 @@ def onCreate (f : Flow) : Option Answer → Flow
   | some (.stored _) | some (.object ..) | some (.found _) | some .deleted | some (.listed _)
   | some (.completed _) | some (.parts _) | some .missing => f.moveTo (.failed "the upload was refused")
 
-def onPart (f : Flow) (id : String) (done : List (PartNumber × String)) : Option Answer → Flow
+private def onPart (f : Flow) (id : String) (done : List (PartNumber × String)) : Option Answer → Flow
   | some (.stored (some etag)) =>
     match PartNumber.of? (done.length + 1) with
     | some n => f.uploaded id ((n, etag) :: done)
@@ -269,7 +269,7 @@ def onPart (f : Flow) (id : String) (done : List (PartNumber × String)) : Optio
   | some (.object ..) | some (.found _) | some .deleted | some (.listed _) | some (.started _)
   | some (.completed _) | some (.parts _) | some .missing => f.moveTo (.aborting id "a part was refused" none)
 
-def onComplete (f : Flow) (id : String) (m : Manifest) : Option Answer → Flow
+private def onComplete (f : Flow) (id : String) (m : Manifest) : Option Answer → Flow
   | some (.completed etag) => f.moveTo (.done etag)
   | some (.refused _ "NoSuchUpload") => f.moveTo (.checking m)
   | some (.refused status code) =>
@@ -282,7 +282,7 @@ def onComplete (f : Flow) (id : String) (m : Manifest) : Option Answer → Flow
   | some (.started _) | some (.parts _) | some .missing =>
     f.moveTo (.aborting id "Complete was refused" m)
 
-def onCheck (f : Flow) (m : Manifest) : Option Answer → Flow
+private def onCheck (f : Flow) (m : Manifest) : Option Answer → Flow
   | some (.found info) =>
     f.moveTo (if f.confirms m info then .done info.etag
       else .unknown "a Complete was sent, and the object there is another")
@@ -295,15 +295,15 @@ def onCheck (f : Flow) (m : Manifest) : Option Answer → Flow
   | some (.completed _) | some (.parts _) =>
     f.moveTo (.unknown "a Complete was sent, and the check was refused")
 
-def abortAgain (f : Flow) (why : String) : Option Manifest → Flow
+private def abortAgain (f : Flow) (why : String) : Option Manifest → Flow
   | some m => f.retry (.checking m)
   | none => f.retry (.failed (why ++ "; the abort was not confirmed"))
 
-def abortRefused (f : Flow) (why : String) : Option Manifest → Flow
+private def abortRefused (f : Flow) (why : String) : Option Manifest → Flow
   | some m => f.moveTo (.checking m)
   | none => f.moveTo (.failed (why ++ "; the abort was refused"))
 
-def onAbort (f : Flow) (why : String) (sent : Option Manifest) : Option Answer → Flow
+private def onAbort (f : Flow) (why : String) (sent : Option Manifest) : Option Answer → Flow
   | some .deleted | some (.refused _ "NoSuchUpload") =>
     match sent with
     | some m => f.moveTo (.checking m)
@@ -316,7 +316,7 @@ def onAbort (f : Flow) (why : String) (sent : Option Manifest) : Option Answer �
   | some (.completed _) | some (.parts _) | some .missing => f.abortRefused why sent
 
 /-- What the flow does with the answer to the call `next` gave, or with none by its deadline. -/
-def answer (f : Flow) (a : Option Answer) : Flow :=
+@[no_expose] def answer (f : Flow) (a : Option Answer) : Flow :=
   match f.phase with
   | .creating => f.onCreate a
   | .uploading id done => f.onPart id done a

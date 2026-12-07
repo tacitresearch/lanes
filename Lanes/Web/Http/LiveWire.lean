@@ -44,7 +44,7 @@ def cell? (s : String) : Option (Option Value) :=
 
 def value (v : Value) : String := cell (some v)
 
-def value? (s : String) : Option Value := do (← cell? s)
+private def value? (s : String) : Option Value := do (← cell? s)
 
 def splitChar (s : String) (c : Char) : List String :=
   (s.toList.splitOn c).map String.ofList
@@ -69,7 +69,7 @@ def cond : SqlCond → String
   | .ilike p => "K" ++ b64 p.toUTF8
   | .anyOf vs => "m" ++ ",".intercalate (vs.map value)
 
-def cond? (s : String) : Option SqlCond :=
+@[no_expose] def cond? (s : String) : Option SqlCond :=
   match s.toList with
   | 'e' :: v => .eq <$> value? (String.ofList v)
   | 'N' :: v => .ne <$> value? (String.ofList v)
@@ -91,7 +91,7 @@ def span : Span → String
   | .range t conds => "|".intercalate ("r" :: t :: conds.map fun (n, c) => s!"{n}:{cond c}")
   | .wholeTable t => "t|" ++ t
 
-def span? (s : String) : Option Span :=
+@[no_expose] def span? (s : String) : Option Span :=
   match splitChar s '|' with
   | "k" :: t :: k => do some (.key t (← k.mapM value?))
   | "r" :: t :: conds => do
@@ -261,11 +261,11 @@ it read is not covered by the token it sent, else `0`. -/
 def rewatchHeader : String := "lanes-rewatch"
 
 /-- Whether a character is valid in an opaque subscription handle (URL-safe base64 / hex). -/
-def isHandleChar (c : Char) : Bool :=
+private def isHandleChar (c : Char) : Bool :=
   c.isAlphanum || c == '-' || c == '_'
 
 /-- Whether `h` is a syntactically valid opaque subscription handle. -/
-def validHandle (h : String) : Bool :=
+@[no_expose] def validHandle (h : String) : Bool :=
   0 < h.utf8ByteSize && h.utf8ByteSize ≤ subHandle_max && h.toList.all isHandleChar
 
 /-- Extract the opaque subscription handle from `GET /_lanes/live?sub=<handle>`, if present and valid. -/
@@ -324,18 +324,18 @@ structure StatelessSub where
 def subCookieName : String := "__lanes_live"
 
 /-- Dedicated cryptographic purpose separating stateless subscription cookies from single-watch tokens. -/
-def subCookiePurpose : Auth.Purpose := { name := "lanes-live-sub" }
+private def subCookiePurpose : Auth.Purpose := { name := "lanes-live-sub" }
 
 /-- Maximum byte length of a stateless subscription cookie value (fits comfortably inside 4 KiB). -/
 def subCookie_max : Nat := 3800
 
 /-- Wire version tag of `StatelessSub.encodeText`. -/
-def statelessSubVersion : String := "s1"
+private def statelessSubVersion : String := "s1"
 
-def StatelessWatch.encodeText (w : StatelessWatch) : String :=
+private def StatelessWatch.encodeText (w : StatelessWatch) : String :=
   s!"{w.id}:{w.expires_s}:{b64 w.watch.encodeText.toUTF8}"
 
-def StatelessWatch.decodeText? (s : String) : Option StatelessWatch := do
+private def StatelessWatch.decodeText? (s : String) : Option StatelessWatch := do
   match splitChar s ':' with
   | [idStr, expStr, watchB64] =>
     let id ← idStr.toNat?
@@ -346,11 +346,11 @@ def StatelessWatch.decodeText? (s : String) : Option StatelessWatch := do
     some { id, watch, expires_s }
   | _ => none
 
-def StatelessSub.encodeText (sub : StatelessSub) : String :=
+private def StatelessSub.encodeText (sub : StatelessSub) : String :=
   statelessSubVersion ++ ";" ++ sub.handle ++ ";"
     ++ ",".intercalate (sub.watches.map StatelessWatch.encodeText)
 
-def StatelessSub.decodeText? (text : String) : Option StatelessSub := do
+private def StatelessSub.decodeText? (text : String) : Option StatelessSub := do
   match splitChar text ';' with
   | [ver, handle, wsStr] =>
     if ver != statelessSubVersion || !validHandle handle then none
@@ -361,13 +361,13 @@ def StatelessSub.decodeText? (text : String) : Option StatelessSub := do
   | _ => none
 
 /-- Coarsen every watch's spans in `sub` to table-level ranges, preserving full coverage. -/
-def StatelessSub.coarsen (sub : StatelessSub) : StatelessSub :=
+private def StatelessSub.coarsen (sub : StatelessSub) : StatelessSub :=
   { sub with watches := sub.watches.map fun w =>
       { w with watch := { w.watch with spans := Live.coarsen w.watch.spans } } }
 
 /-- Encrypt and authenticate `sub` under `keys` bound to `session`, valid until `expires_s`.
 Coarsens spans if the fine-grained encoding exceeds `maxBytes`; returns `none` if even that does. -/
-def StatelessSub.token (sub : StatelessSub) (keys : Auth.Keys) (expires_s : Nat)
+@[no_expose] def StatelessSub.token (sub : StatelessSub) (keys : Auth.Keys) (expires_s : Nat)
     (session : String := "") (maxBytes : Nat := subCookie_max) : Option String :=
   let t := Auth.box keys subCookiePurpose expires_s sub.encodeText.toUTF8 session
   if t.utf8ByteSize ≤ maxBytes then some t
@@ -377,7 +377,7 @@ def StatelessSub.token (sub : StatelessSub) (keys : Auth.Keys) (expires_s : Nat)
 
 /-- Decrypt, authenticate, and validate a stateless subscription token under `keys` for `session`
 at `now_s`. Fails closed if tampered, wrong session, expired, or any individual watch expired. -/
-def StatelessSub.ofToken? (keys : Auth.Keys) (now_s : Nat) (token : String)
+@[no_expose] def StatelessSub.ofToken? (keys : Auth.Keys) (now_s : Nat) (token : String)
     (session : String := "") (maxBytes : Nat := subCookie_max) : Option StatelessSub := do
   if token.utf8ByteSize > maxBytes then none
   let bs ← Auth.unbox? keys subCookiePurpose now_s token session
@@ -566,9 +566,9 @@ structure Pending where
   changed : List Nat := []
   deriving DecidableEq, Repr, Hashable
 
-def addNew (l : List Nat) (q : Nat) : List Nat := if l.contains q then l else l ++ [q]
+private def addNew (l : List Nat) (q : Nat) : List Nat := if l.contains q then l else l ++ [q]
 
-def Pending.add (p : Pending) : Db.Live.Out Nat Nat → Pending
+@[no_expose] def Pending.add (p : Pending) : Db.Live.Out Nat Nat → Pending
   | .full _ => { p with full := true }
   | .resync _ => { p with resync := true }
   | .refused _ q => { p with refused := addNew p.refused q }

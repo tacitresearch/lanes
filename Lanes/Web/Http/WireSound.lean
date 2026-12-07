@@ -1843,7 +1843,7 @@ private theorem dechunk_next {x : ByteArray} {pos size start next : Nat}
 
 namespace Response
 
-def Seen.Waits (body : Bool) : Seen → ByteArray → Prop
+private def Seen.Waits (body : Bool) : Seen → ByteArray → Prop
   | .head pos _, b =>
     if body then readFrom b false (b.size + 1) pos = .more
     else readHeadFrom b (b.size + 1) pos = .more
@@ -1852,14 +1852,14 @@ def Seen.Waits (body : Bool) : Seen → ByteArray → Prop
   | .trailer pos _, b => headEnd b pos = none
   | .toEnd, _ => True
 
-def Seen.Scanned : Seen → ByteArray → Prop
+private def Seen.Scanned : Seen → ByteArray → Prop
   | .head pos scanned, b | .trailer pos scanned, b => headEnd b scanned = headEnd b pos
   | _, _ => True
 
 /-- Of the bytes and of all they grow into, with the connection open: the reader needs more from
 their start exactly when it does from where `seen` says, and the blank line `seen` looks for is
 found from where it looked to as from where it looks for it. -/
-def Seen.Holds (body : Bool) (seen : Seen) (bytes : ByteArray) : Prop :=
+@[no_expose] def Seen.Holds (body : Bool) (seen : Seen) (bytes : ByteArray) : Prop :=
   ∀ more, (Seen.start.Waits body (bytes ++ more) ↔ seen.Waits body (bytes ++ more))
     ∧ seen.Scanned (bytes ++ more)
 

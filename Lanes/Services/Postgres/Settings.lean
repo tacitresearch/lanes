@@ -103,7 +103,7 @@ theorem SslMode.defaultForAll_single (host : String) :
 
 /-- libpq's `sslmode`. `require` checks the chain, as libpq's does when it has authorities to
 check it against; `allow` and `prefer` are refused, since they give TLS up. -/
-def SslMode.ofLibpq : String → Except String SslMode
+private def SslMode.ofLibpq : String → Except String SslMode
   | "disable" => .ok .disable
   | "require" | "verify-ca" => .ok .verifyCa
   | "verify-full" => .ok .verifyFull
@@ -196,11 +196,11 @@ where
       else go rest (':' :: field) done
     | c :: rest, field, done => go rest (c :: field) done
 
-def fits (pattern value : String) : Bool := pattern == "*" || pattern == value
+private def fits (pattern value : String) : Bool := pattern == "*" || pattern == value
 
 /-- The password of the first line of a password file, `host:port:database:user:password`, that
 fits the connection; `*` fits anything. Lines that start with `#` are comments. -/
-def find (contents host : String) (port : UInt16) (database user : String) : Option String :=
+@[no_expose] def find (contents host : String) (port : UInt16) (database user : String) : Option String :=
   (contents.splitOn "\n").findSome? fun line =>
     let line := if line.endsWith "\r" then (line.dropEnd 1).toString else line
     if line.startsWith "#" then none
@@ -212,13 +212,13 @@ def find (contents host : String) (port : UInt16) (database user : String) : Opt
       | _ => none
 
 /-- `st_mode`'s bits: what kind of file, and who may read it. -/
-def kind : UInt32 := 0o170000
+private def kind : UInt32 := 0o170000
 def regular : UInt32 := 0o100000
 def groupOrOthers : UInt32 := 0o077
 
 /-- A password file libpq reads: a plain file that no one but its owner may read, write or run
 (`chmod 600`). -/
-def ownerOnly (mode : UInt32) : Bool :=
+@[no_expose] def ownerOnly (mode : UInt32) : Bool :=
   mode &&& kind == regular && mode &&& groupOrOthers == 0
 
 theorem ownerOnly_bits {mode : UInt32} (h : ownerOnly mode) : mode &&& groupOrOthers = 0 := by
@@ -294,14 +294,14 @@ def envNames : String → List String
   | _ => []
 
 /-- The options the client supports. -/
-def supported : List String :=
+private def supported : List String :=
   ["host", "port", "dbname", "user", "password", "passfile", "sslmode", "sslrootcert",
    "sslnegotiation", "channel_binding", "application_name", "fallback_application_name",
    "connect_timeout", "options", "target_session_attrs", "service"]
 
 /-- Options the client leaves to the system, or whose value is what it does anyway, taken and
 not used: TCP keepalives, `gssencmode` short of `require`, `sslsni=1`, `client_encoding` UTF-8. -/
-def harmless : String × String → Bool
+private def harmless : String × String → Bool
   | (k, v) =>
     ["keepalives", "keepalives_idle", "keepalives_interval", "keepalives_count",
       "tcp_user_timeout"].contains k
@@ -310,7 +310,7 @@ def harmless : String × String → Bool
     || (k == "bytea_output" && v.toLower == "hex")
 
 /-- Options libpq knows that the client does not support, refused with their names. -/
-def unsupported (o : Options) : Except String Unit :=
+@[no_expose] def unsupported (o : Options) : Except String Unit :=
   match o.find? fun p => !supported.contains p.1 && !harmless p with
   | some (k, _) => .error s!"the client does not support {k}"
   | none => .ok ()
@@ -365,19 +365,19 @@ def get (env : Env m) (g : Given) (keyword : String) : m (Option String) := do
   if let some v := (g.service.get keyword).filter (!·.isEmpty) then return some v
   first env (envNames keyword)
 
-def portOf (s : String) : Except String UInt16 :=
+private def portOf (s : String) : Except String UInt16 :=
   match s.toNat? with
   | some n => if 0 < n ∧ n < 65536 then .ok n.toUInt16 else .error s!"port {s} is not from 1 to 65535"
   | none => .error s!"port {s} is not a number"
 
-def hostOf (host : String) : Except String String :=
+private def hostOf (host : String) : Except String String :=
   if host.isEmpty then .ok "localhost"
   else if host.startsWith "/" then
     .error s!"host {host} is a directory of Unix sockets: the client connects over TCP only"
   else .ok host
 
 /-- The hosts and their ports: one port for every host, or one each, as libpq pairs them. -/
-def hostsOf (host port : Option String) : Except String (List (String × UInt16)) := do
+@[no_expose] def hostsOf (host port : Option String) : Except String (List (String × UInt16)) := do
   let hosts ← ((host.getD "").splitOn ",").mapM hostOf
   let ports ← ((port.getD "").splitOn ",").mapM fun p => if p.isEmpty then pure 5432 else portOf p
   if ports.length == 1 then return hosts.map (·, ports.headD 5432)
@@ -439,7 +439,7 @@ def rootCertOf (env : Env m) (g : Given) : m (Option String) := do
 /-- TLS as `sslmode` says, else full verification when `sslrootcert` is `system`, as libpq 16
 asks, else `SslMode.defaultForAll` the hosts. With the system's authorities any weaker mode is
 refused, as libpq refuses it: anyone with a certificate from any public authority could answer. -/
-def sslmodeOf (stated rootCert : Option String) (hosts : List String) : Except String SslMode := do
+@[no_expose] def sslmodeOf (stated rootCert : Option String) (hosts : List String) : Except String SslMode := do
   let mode ← match stated with
     | some s => SslMode.ofLibpq s
     | none => pure (if rootCert == some "system" then .verifyFull else SslMode.defaultForAll hosts)

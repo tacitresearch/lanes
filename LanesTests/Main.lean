@@ -206,20 +206,24 @@ def pure (_ : Unit) : List (String × Bool) :=
     ++ LanesTests.LiveWatch.report "" (liveWatchTasks.map fun (name, t) => (name, t.get))
     ++ spawned.flatMap Task.get
 
+def pureBounded : IO (List (String × Bool)) :=
+  LanesTests.Live.bounded "pure tests" (IO.lazyPure pure)
+
 def main (args : List String) : IO UInt32 := do
   let json := Lanes.Testing.wantsJson args
   let impure : IO (List (String × Bool)) := do
     return (← LanesTests.ReadRequest.corpusTests) ++ (← LanesTests.Lint.tests)
       ++ (← LanesTests.New.tests) ++ (← LanesTests.Shelf.tests) ++ (← LanesTests.Oracle.replayAll) ++ (← LanesTests.Oracle.Der.limitTests) ++ (← LanesTests.Oracle.Service.replayAll)
       ++ (← LanesTests.Json.suite) ++ (← LanesTests.HttpConn.checks) ++ (← LanesTests.Streaming.checks) ++ (← LanesTests.Postgres.psqlTests) ++ (← LanesTests.PostgresConn.checks) ++ (← LanesTests.PostgresPool.checks) ++ (← LanesTests.Deadline.checks) ++ (← LanesTests.ListenProbe.checks)
-      ++ (← LanesTests.MultipartModel.checks) ++ (← LanesTests.Testing.runnerTests)
+      ++ (← LanesTests.MultipartModel.checks) ++ (← LanesTests.Testing.runnerTests) ++ (← LanesTests.Live.boundedTests)
+  let impure := LanesTests.Live.bounded "impure tests" impure
   match args.filter (· != "--json") with
   | [] =>
-    let pure := pure () ++ (← impure)
+    let pure := (← pureBounded) ++ (← impure)
     failures json pure
     report args (pure ++ (← live)) pure.length
-  | ["fast"] => report args (pure () ++ (← impure))
-  | ["pure"] => report args (pure ())
+  | ["fast"] => report args ((← pureBounded) ++ (← impure))
+  | ["pure"] => report args (← pureBounded)
   | ["impure"] => report args (← impure)
   | ["live"] => report args (← live)
   | _ =>

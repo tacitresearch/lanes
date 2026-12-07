@@ -41,7 +41,7 @@ def dropped : List String :=
     "select", "option", "head", "base", "link", "meta"]
 
 /-- Elements whose content the tokenizer reads as text up to their end tag. -/
-def rawText : List String :=
+private def rawText : List String :=
   ["script", "style", "xmp", "iframe", "noembed", "noframes", "noscript", "textarea", "title"]
 
 /-- Attributes that hold a URL a browser may follow or load. -/
@@ -126,20 +126,20 @@ inductive Piece where
   | finish (tag : String)
   deriving Repr
 
-def isWs (c : Char) : Bool := c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\x0c'
+private def isWs (c : Char) : Bool := c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\x0c'
 
-def lowerName (cs : List Char) : String := String.ofList (cs.map Char.toLower)
+private def lowerName (cs : List Char) : String := String.ofList (cs.map Char.toLower)
 
-def spanAux (stop : Char → Bool) : List Char → List Char → List Char × List Char
+private def spanAux (stop : Char → Bool) : List Char → List Char → List Char × List Char
   | [], acc => (acc.reverse, [])
   | c :: rest, acc => if stop c then (acc.reverse, c :: rest) else spanAux stop rest (c :: acc)
 
 /-- What a value or a name runs to, and the rest. -/
-def span (stop : Char → Bool) (cs : List Char) : List Char × List Char :=
+private def span (stop : Char → Bool) (cs : List Char) : List Char × List Char :=
   spanAux stop cs []
 
 /-- An attribute's value after `=` and blanks, and the rest; `none` at the end of the text. -/
-def value (cs : List Char) : Option (String × List Char) :=
+@[no_expose] def value (cs : List Char) : Option (String × List Char) :=
   match cs with
   | '"' :: rest =>
     let (v, r) := span (· == '"') rest
@@ -154,7 +154,7 @@ def value (cs : List Char) : Option (String × List Char) :=
 /-- The attributes of a start tag up to its `>`, whether it ended with `/>`, the first of two of
 one name kept, and the rest; `none` at the end of the text, where a browser drops the tag. Each
 round reads a character. -/
-def attrs : Nat → List Char → List Attr → Std.HashSet String → Option (List Attr × Bool × List Char)
+@[no_expose] def attrs : Nat → List Char → List Attr → Std.HashSet String → Option (List Attr × Bool × List Char)
   | 0, _, _, _ => none
   | fuel + 1, cs, acc, seen =>
     match cs.dropWhile isWs with
@@ -179,7 +179,7 @@ def attrs : Nat → List Char → List Attr → Std.HashSet String → Option (L
         attrs fuel r' acc' seen'
 
 /-- The text up to the end tag `</tag` of an element of raw text, and what follows it. -/
-def rawUntil (tag : String) : List Char → List Char → List Char × List Char
+private def rawUntil (tag : String) : List Char → List Char → List Char × List Char
   | [], acc => (acc.reverse, [])
   | '<' :: '/' :: rest, acc =>
     let n := tag.length
@@ -191,18 +191,18 @@ def rawUntil (tag : String) : List Char → List Char → List Char × List Char
   | c :: rest, acc => rawUntil tag rest (c :: acc)
 
 /-- What follows the first `-->`, or nothing. -/
-def afterComment : List Char → List Char
+private def afterComment : List Char → List Char
   | '-' :: '-' :: '>' :: rest => rest
   | _ :: rest => afterComment rest
   | [] => []
 
-def tagName (cs : List Char) : String × List Char :=
+private def tagName (cs : List Char) : String × List Char :=
   let (n, r) := span (fun c => isWs c || c == '/' || c == '>') cs
   (lowerName n, r)
 
 /-- The pieces of a text, newest first. Each round reads at least a character, so `fuel` always
 exceeds the remaining character count and is passed directly to `attrs` in O(1). -/
-def pieces : Nat → List Char → List Piece → List Piece
+@[no_expose] def pieces : Nat → List Char → List Piece → List Piece
   | 0, _, acc => acc
   | _, [], acc => acc
   | fuel + 1, cs, acc =>
@@ -254,21 +254,21 @@ structure Builder where
   /-- An element of `dropped` being skipped, and how many of its name are open. -/
   skip : Option (String × Nat) := none
 
-def Builder.add (b : Builder) (h : Html) : Builder :=
+private def Builder.add (b : Builder) (h : Html) : Builder :=
   match b.stack with
   | o :: rest => { b with stack := { o with children := h :: o.children } :: rest }
   | [] => { b with top := h :: b.top }
 
-def Builder.closeOne (b : Builder) : Builder :=
+private def Builder.closeOne (b : Builder) : Builder :=
   match b.stack with
   | o :: rest => ({ b with stack := rest } : Builder).add (.element o.tag o.attrs o.children.reverse)
   | [] => b
 
-def Builder.closeTo (b : Builder) : Nat → Builder
+private def Builder.closeTo (b : Builder) : Nat → Builder
   | 0 => b
   | n + 1 => (b.closeOne).closeTo n
 
-def Builder.piece (p : Policy) (b : Builder) : Piece → Builder
+@[no_expose] def Builder.piece (p : Policy) (b : Builder) : Piece → Builder
   | .text s =>
     if b.skip.isSome then b else b.add (.text s)
   | .start tag as selfClosing =>
@@ -309,7 +309,7 @@ end Sanitize
 
 open Sanitize in
 /-- `html`, written by a user, as the elements and attributes of `p`. -/
-def sanitize (p : Policy) (html : String) : Html :=
+@[no_expose] def sanitize (p : Policy) (html : String) : Html :=
   let cs := html.toList
   let ps := (pieces (cs.length + 1) cs []).reverse
   let b := ps.foldl (Builder.piece p) {}

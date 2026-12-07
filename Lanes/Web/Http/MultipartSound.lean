@@ -205,11 +205,11 @@ theorem ne_cr_of_mem {s : String} (h : ∀ c ∈ s.toList, c ≠ '\r') : ∀ b �
     exact UInt32.toNat_inj.mp (by simpa using this)))
 
 /-- What a header line must be to read back. -/
-def HeaderOk (h : String × String) : Prop :=
+private def HeaderOk (h : String × String) : Prop :=
   MediaType.isToken h.1 = true ∧ Url.lower h.1.toList = h.1.toList ∧ h.2.toList.all plain = true ∧
     trimOws h.2.toList = h.2.toList
 
-theorem line_ne_cr {h : String × String} (ok : HeaderOk h) :
+private theorem line_ne_cr {h : String × String} (ok : HeaderOk h) :
     ∀ b ∈ bytesOf (h.1 ++ ": " ++ h.2), b ≠ 13 := by
   obtain ⟨hn, -, hv, -⟩ := ok
   apply ne_cr_of_mem
@@ -247,7 +247,7 @@ theorem find_crlf {data : ByteArray} {pos : Nat} {line rest : List UInt8}
     simp at this
     exact hl _ (List.getElem_mem hm) this.symm
 
-theorem headersGo_of {lineMax : Nat} {data : ByteArray} (R : List UInt8) :
+private theorem headersGo_of {lineMax : Nat} {data : ByteArray} (R : List UInt8) :
     (hs : List (String × String)) →
     (∀ h ∈ hs, HeaderOk h ∧ (bytesOf (h.1 ++ ": " ++ h.2)).length ≤ lineMax) →
     ∀ (fuel pos : Nat) (acc : List (String × String)), hs.length ≤ fuel →
@@ -284,7 +284,7 @@ theorem headersGo_of {lineMax : Nat} {data : ByteArray} (R : List UInt8) :
     congr 2
     · omega
 
-theorem headers_of {lineMax : Nat} {data : ByteArray} (R : List UInt8) (hs : List (String × String))
+private theorem headers_of {lineMax : Nat} {data : ByteArray} (R : List UInt8) (hs : List (String × String))
     (hok : ∀ h ∈ hs, HeaderOk h ∧ (bytesOf (h.1 ++ ": " ++ h.2)).length ≤ lineMax)
     (fuel pos : Nat) (hf : hs.length ≤ fuel)
     (hd : data.data.toList.drop pos = bytesOf (headerText hs) ++ [13, 10] ++ R) :
@@ -292,7 +292,7 @@ theorem headers_of {lineMax : Nat} {data : ByteArray} (R : List UInt8) (hs : Lis
   simpa [headers] using headersGo_of R hs hok fuel pos [] hf hd
 
 /-- A part reads back from its bytes. -/
-theorem part_of (limits : Limits) (p : Part)
+private theorem part_of (limits : Limits) (p : Part)
     (ok : ∀ h ∈ p.headers, HeaderOk h ∧ (bytesOf (h.1 ++ ": " ++ h.2)).length ≤ limits.headerLine_max)
     (hl : p.headers.length ≤ limits.headers_max) : part limits p.bytes = .ok p := by
   have hd : p.bytes.data.toList.drop 0
@@ -390,7 +390,7 @@ theorem not_prefix_of_clear {boundary : String} {p : Part} (hc : clear boundary 
 
 /-- What a part needs to read back: its headers read back within `headerLine_max`, the delimiter is
 not in it, and it has no more header lines than the limit. -/
-def Fits (limits : Limits) (boundary : String) (p : Part) : Prop :=
+@[no_expose] def Fits (limits : Limits) (boundary : String) (p : Part) : Prop :=
   (∀ h ∈ p.headers, HeaderOk h ∧ (bytesOf (h.1 ++ ": " ++ h.2)).length ≤ limits.headerLine_max)
     ∧ clear boundary p = true ∧ p.headers.length ≤ limits.headers_max
 
@@ -460,7 +460,7 @@ theorem parts_of (limits : Limits) (boundary : String) (data : ByteArray) (ps : 
     parts limits (delimiter boundary) data fuel pos = .ok ps := by
   simpa [parts] using partsGo_of limits boundary data ps hfit fuel pos [] hf hd
 
-theorem headerOk_of_valid {p : Part} (h : p.valid = true) : ∀ hd ∈ p.headers, HeaderOk hd := by
+private theorem headerOk_of_valid {p : Part} (h : p.valid = true) : ∀ hd ∈ p.headers, HeaderOk hd := by
   intro hd hm
   have := List.all_eq_true.mp h hd hm
   simp only [Bool.and_eq_true, beq_iff_eq] at this

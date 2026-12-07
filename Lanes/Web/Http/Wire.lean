@@ -237,20 +237,20 @@ theorem fieldsKeepAlive_framing (r : Request) (host : String) :
   rw [fieldsKeepAlive, List.filter_append, dropped, List.append_nil]
   simp [frames, toLower_eq_iff]
 
-def headKeepAlive (r : Request) (host : String) : List String :=
+private def headKeepAlive (r : Request) (host : String) : List String :=
   let method := match r.method with
     | .get => "GET" | .head => "HEAD" | .post => "POST" | .put => "PUT" | .patch => "PATCH" | .delete => "DELETE" | .options => "OPTIONS"
   (method ++ " " ++ r.target ++ " HTTP/1.1")
     :: (r.fieldsKeepAlive host).map fun (name, value) => name ++ ": " ++ value
 
 /-- The bytes of a request sent on a pooled HTTP/1.1 keep-alive connection. -/
-def wireKeepAlive (r : Request) (host : String) : Option ByteArray :=
+@[no_expose] def wireKeepAlive (r : Request) (host : String) : Option ByteArray :=
   if host != "" && host.toList.all visible then
     some (("\r\n".intercalate (r.headKeepAlive host) ++ "\r\n\r\n").toUTF8 ++ r.body)
   else none
 
 /-- Every line of a pooled keep-alive head has no control character other than tab. -/
-theorem headKeepAlive_plain (r : Request) (host : String) (sent : (r.wireKeepAlive host).isSome) :
+private theorem headKeepAlive_plain (r : Request) (host : String) (sent : (r.wireKeepAlive host).isSome) :
     ∀ line ∈ r.headKeepAlive host, line.toList.all plain := by
   have h : host.toList.all visible := by
     simp only [wireKeepAlive] at sent
@@ -290,7 +290,7 @@ theorem headKeepAlive_plain (r : Request) (host : String) (sent : (r.wireKeepAli
       plain_of_visible (visible_of_tokenChar (List.all_eq_true.mp htok.2 c mem))
 
 /-- The bytes of `r` sent as `HEAD` on a pooled HTTP/1.1 keep-alive connection. -/
-def wireHeadKeepAlive (r : Request) (host : String) : Option ByteArray :=
+@[no_expose] def wireHeadKeepAlive (r : Request) (host : String) : Option ByteArray :=
   if host != "" && host.toList.all visible then
     let lines := ("HEAD " ++ r.target ++ " HTTP/1.1") :: (r.headKeepAlive host).tail
     some (("\r\n".intercalate lines ++ "\r\n\r\n").toUTF8 ++ r.body)
@@ -609,7 +609,7 @@ def connectionCloses (headers : List (String × String)) : Bool :=
       && (v.splitOn ",").any fun tok => tok.trimAscii.toString.toLower == "close"
 
 /-- Whether the final (non-1xx) response head in `bytes` begins with `HTTP/1.1 `. -/
-def finalHttp11 (bytes : ByteArray) : (fuel pos : Nat) → Bool
+private def finalHttp11 (bytes : ByteArray) : (fuel pos : Nat) → Bool
   | 0, _ => false
   | fuel + 1, pos =>
     match headEnd bytes pos with
@@ -665,7 +665,7 @@ theorem keepAlive_not_toEnd {ended http11 : Bool} {status : Nat}
   cases h2
 
 /-- Incremental reader returning `(response, reusable)` once the response is complete. -/
-def Reader.receiveKeepAlive (body : Bool) (limit : Nat) (reader : Reader) (piece : ByteArray)
+@[no_expose] def Reader.receiveKeepAlive (body : Bool) (limit : Nat) (reader : Reader) (piece : ByteArray)
     (ended : Bool) : Reading (Response × Bool) × Reader :=
   let received := reader.received ++ piece
   match if ended || limit < received.size then none else look body received reader.seen with

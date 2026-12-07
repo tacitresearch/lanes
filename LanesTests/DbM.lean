@@ -9,6 +9,7 @@ public import Lanes.Proofs
 public import Lanes.Testing
 public import Lanes.Db.CallFlow
 public import Lanes.Services.Postgres.Migration
+public import LanesTests.Standalone
 
 /-! Unit tests, model checks, DST, live worker throughput test, and `db_wp` proofs for `TableMap`,
 `DbM`, `lanes_data schema`, rich `SqlOp`, `Jobs`/`Once`/`Auth.Rows` `DbM` APIs, and `MigrationOp`. -/
@@ -176,22 +177,18 @@ def testTableMap : Bool :=
     && delRet.map (·.name) == some "alicia"
     && uwRows.length == 1 && dwRows.length == 1 && m4.size == 2
 
-def testDbMAndMemo : Bool :=
+def testDbMAndSchema : Bool :=
   let init : LedgerDb := { accounts := sampleMap, entries := {} }
   let m : Moment := { now_ms := 12345, seed := 7 }
   let ids : Nat → Int64 := fun i => Int64.ofNat (1000 + i)
   let txn := depositTxn 1 50
   let r1 := txn.run m ids 0 init
-  let (r2, memo1) := txn.runMemo m { next := 1000 } 0 init
-  let (r3, _) := txn.runMemo m memo1 0 init
   let bothOk :=
-    match r1, r2, r3 with
-    | .ok (true, db1, 1), .ok (true, db2, 1), .ok (true, db3, 1) =>
-      db1 == db2 && db2 == db3
-        && (db1.accounts.get 1).map (·.balance) == some 150
+    match r1 with
+    | .ok (true, db1, 1) =>
+      (db1.accounts.get 1).map (·.balance) == some 150
         && (db1.entries.get 1000).map (·.createdAt) == some 12345
-        && memo1.memo == [1000]
-    | _, _, _ => false
+    | _ => false
   let q := readBalance 1
   let qOk := match q.runQuery m init with
     | .ok (some 100) => true
@@ -244,9 +241,9 @@ def emailQueue : Jobs.Queue (String × Int64) :=
   { name := "email_jobs", payload := Jobs.Payload.json }
 
 def testJobsHardening : Bool :=
-  let ref := Jobs.JobRow.standaloneRef emailQueue.name
-  let db0 : (Jobs.JobRow.StandaloneDb emailQueue.name) := {}
-  let runJ {α : Type} (t : TxnM (Jobs.JobRow.StandaloneDb emailQueue.name) String α) (db : (Jobs.JobRow.StandaloneDb emailQueue.name)) :=
+  let ref := LanesTests.Standalone.jobsRef emailQueue.name
+  let db0 : (LanesTests.Standalone.JobsDb emailQueue.name) := {}
+  let runJ {α : Type} (t : TxnM (LanesTests.Standalone.JobsDb emailQueue.name) String α) (db : (LanesTests.Standalone.JobsDb emailQueue.name)) :=
     t.run {} (fun _ => 0) 0 db
   -- 1. LawfulJson payload round-trip directly in Lanes.Db.Jobs
   let jobWork : String × Int64 := ("u@example.com", 42)
@@ -257,6 +254,16 @@ def testJobsHardening : Bool :=
   let fitsOk := runJ (emailQueue.enqueueWithIdM ref 2 "small" jobWork 0 (onErr := id)) db0
   let headroomOk := (match tooBig with | .error _ => true | .ok _ => false)
     && (match fitsOk with | .ok (.added 2, _, _) => true | _ => false)
+  let padded (n : Nat) : String × Int64 := (String.ofList (List.replicate n 'a'), 1)
+  let rowBytes (n : Nat) := emailQueue.table.rowBytes (Jobs.JobRow.toRow (emailQueue.encodeJobRow
+    { id := 3, key := "edge", work := padded n, due_ms := 0, status := .pending, attempts := 0,
+      lease := 0 }))
+  let rowBytes_max := Table.rowBytes_max - 800
+  let pad := rowBytes_max - rowBytes 0
+  let edge (n : Nat) := runJ (emailQueue.enqueueWithIdM ref 3 "edge" (padded n) 0 (onErr := id)) db0
+  let headroomEdge := rowBytes pad == rowBytes_max
+    && (match edge pad with | .ok (.added 3, _, _) => true | _ => false)
+    && (match edge (pad + 1) with | .error _ => true | .ok _ => false)
   -- 3. attempts_max := 0 normalized to 1
   let cfgZero : Jobs.Config := { attempts_max := 0, lease_ms := 1000 }
   let jFresh : Jobs.Job (String × Int64) :=
@@ -272,20 +279,20 @@ def testJobsHardening : Bool :=
     { id := 99, key := "bad", work := "{not-json", due_ms := 0,
       status := Jobs.Status.pending.code, attempts := 0, lease := 0,
       every_ms := 0, note := "", created_at_ms := 0, runs := 0 }
-  let dbPoison : (Jobs.JobRow.StandaloneDb emailQueue.name) := TableMap.empty.upsert 99 corruptRow
+  let dbPoison : (LanesTests.Standalone.JobsDb emailQueue.name) := TableMap.empty.upsert 99 corruptRow
   let poisonOk := match runJ (emailQueue.claimM ref {} 99 10) dbPoison with
     | .ok (none, db', _) =>
       match db'.get 99 with
       | some r => r.status == Jobs.Status.failed.code && r.note == "unreadable job payload"
       | none => false
     | _ => false
-  -- 6. finishM on an unreadable row records nothing, and the next job's finish still counts
+  -- 6. finishWithM on an unreadable row records nothing, and the next job's finish still counts
   let validJob : Jobs.Job (String × Int64) := { jFresh with id := 10, lease := 1 }
-  let dbBatch : (Jobs.JobRow.StandaloneDb emailQueue.name) :=
+  let dbBatch : (LanesTests.Standalone.JobsDb emailQueue.name) :=
     (TableMap.empty.upsert 10 (emailQueue.encodeJobRow validJob)).upsert 99 corruptRow
   let isolateOk := match runJ (do
-      let bad ← emailQueue.finishM ref {} 99 0 50 .ok
-      let good ← emailQueue.finishM ref {} 10 1 50 .ok
+      let bad ← emailQueue.finishWithM ref {} (fun _ _ => Pure.pure ()) 99 0 50 .ok
+      let good ← emailQueue.finishWithM ref {} (fun _ _ => Pure.pure ()) 10 1 50 .ok
       return [bad, good]) dbBatch with
     | .ok ([false, true], db', _) =>
       match (db'.entries.map (·.2)).filterMap emailQueue.decodeJobRow with
@@ -297,7 +304,7 @@ def testJobsHardening : Bool :=
   let oldFail : Jobs.Job (String × Int64) := { jFresh with id := 21, key := "k21", due_ms := 20, status := .failed }
   let oldPend : Jobs.Job (String × Int64) := { jFresh with id := 22, key := "k22", due_ms := 5, status := .pending }
   let newDone : Jobs.Job (String × Int64) := { jFresh with id := 23, key := "k23", due_ms := 100, status := .done }
-  let dbPrune : (Jobs.JobRow.StandaloneDb emailQueue.name) :=
+  let dbPrune : (LanesTests.Standalone.JobsDb emailQueue.name) :=
     [oldDone, oldFail, oldPend, newDone].foldl
       (fun m j => m.upsert j.id (emailQueue.encodeJobRow j)) TableMap.empty
   let pruneJobsOk := match runJ (emailQueue.pruneTerminalBeforeM ref 50) dbPrune with
@@ -305,7 +312,7 @@ def testJobsHardening : Bool :=
       let ids := ((db'.entries.map (·.2)).filterMap emailQueue.decodeJobRow).map (·.id)
       ids.contains 22 && ids.contains 23 && !ids.contains 20 && !ids.contains 21
     | _ => false
-  jsonRt && headroomOk && zeroAttemptsOk && clampedAdd && clampedLease
+  jsonRt && headroomOk && headroomEdge && zeroAttemptsOk && clampedAdd && clampedLease
     && periodicSafe && poisonOk && isolateOk && pruneJobsOk
 
 def testOncePrune : Bool :=
@@ -471,7 +478,10 @@ def testCallFlow : Bool :=
       && (CallFlow.decide cfg s0 1000 0 (.unknown : Attempt String Nat) == .done (.unknown Outcome.lostCommit))
   -- Lazy retry-memoized freshId: record once, replay same id on retry.
   let sRec := CallFlow.recordId s0 42
+  let sRec2 := CallFlow.recordId sRec 43
   let okMemo := (CallFlow.takeId s0 0 == none) && (CallFlow.takeId sRec 0 == some 42)
+    && (CallFlow.takeId sRec 1 == none) && (CallFlow.takeId sRec2 0 == some 42)
+    && (CallFlow.takeId sRec2 1 == some 43)
   let okSqlState := CallFlow.isSerializationFailure "40001"
     && CallFlow.isSerializationFailure "40P01" && !CallFlow.isSerializationFailure "23505"
   let okClamp := CallFlow.clampUInt32 50 == 50 && CallFlow.clampUInt32 (2 ^ 40) == 4294967295
@@ -546,24 +556,22 @@ theorem withdrawTxn_wpResult (acctId amount : Int64) (m : Moment) (db : LedgerDb
       hget, TableMap.get_upsert, beq_self_eq_true, Option.map_some]
     rfl
 
-inductive TransferCmd : Type → Type where
-  | withdraw (acctId amount : Int64) : TransferCmd Int64
-
 def testTypedAbort : Bool :=
   let init : LedgerDb := { accounts := sampleMap, entries := {} }
   let m : Moment := { now_ms := 100, seed := 1 }
-  let runner : Runner LedgerDb TransferErr TransferCmd :=
-    { handler := { run := fun | .withdraw id amt => withdrawTxn id amt }, db := init }
-  let (out1, r1) := runner.exec m (.withdraw 1 500)
-  let (out2, r2) := r1.exec m (.withdraw 999 10)
-  let (out3, r3) := r2.exec m (.withdraw 1 40)
+  let h0 : Memory.Held := { state := { db := LedgerDb.toRawDb init, next := 0 } }
+  let (out1, cs1, h1) := h0.txn true m (withdrawTxn 1 500)
+  let (out2, cs2, h2) := h1.txn true m (withdrawTxn 999 10)
+  let (out3, cs3, h3) := h2.txn true m (withdrawTxn 1 40)
+  let (out4, _, _) := h3.txn true m (withdrawTxn 1 10)
   let mapped := ((withdrawTxn 1 500).mapError (fun e => s!"err:{reprStr e}")).run m (fun _ => 0) 0 init
-  out1 == .aborted (.insufficientFunds 100 500)
-    && r1.db == init
-    && out2 == .aborted (.missingAccount 999)
-    && r2.db == init
-    && out3 == .ok 60
-    && (r3.db.accounts.get 1).map (·.balance) == some 60
+  (match out1 with | .aborted (.insufficientFunds 100 500) => true | _ => false)
+    && cs1.isEmpty && h1.state.db.tables == h0.state.db.tables && h1.state.next == 0
+    && (match out2 with | .aborted (.missingAccount 999) => true | _ => false)
+    && cs2.isEmpty && h2.state.db.tables == h0.state.db.tables
+    && (match out3 with | .committed 60 => true | _ => false)
+    && !cs3.isEmpty && h3.state.db.tables != h0.state.db.tables
+    && (match out4 with | .committed 50 => true | _ => false)
     && (match mapped with | .error s => s.contains "insufficientFunds" | .ok _ => false)
 
 /-! ## Unique secondary-index parity (`DbM.run` ≡ `DbM.runViaSql`), ReDoS-free `LIKE`, nullable keyset, `anyOf` cap -/
@@ -637,8 +645,8 @@ lanes_data structure MailJob where
 def mailQueue : Jobs.Queue MailJob :=
   { name := "mail_jobs", payload := Jobs.Payload.json }
 
-def mailRef : TableRef (Jobs.JobRow.StandaloneDb mailQueue.name) Int64 Jobs.JobRow :=
-  Jobs.JobRow.standaloneRef mailQueue.name
+def mailRef : TableRef (LanesTests.Standalone.JobsDb mailQueue.name) Int64 Jobs.JobRow :=
+  LanesTests.Standalone.jobsRef mailQueue.name
 
 def testJobsDbM : Bool :=
   let cfg : Jobs.Config := { attempts_max := 2, lease_ms := 100, backoff_ms := 10 }
@@ -646,7 +654,7 @@ def testJobsDbM : Bool :=
   let ids : Nat → Int64 := fun i => Int64.ofNat (100 + i)
   let work1 : MailJob := { recipient := "a@x", priority := 1, note := some "welcome" }
   let work2 : MailJob := { recipient := "b@x", priority := 2 }
-  let enqTxn : TxnM (Jobs.JobRow.StandaloneDb mailQueue.name) String
+  let enqTxn : TxnM (LanesTests.Standalone.JobsDb mailQueue.name) String
       (Jobs.Queue.Enqueued × Jobs.Queue.Enqueued × Jobs.Queue.Enqueued) := do
     let e1 ← mailQueue.enqueueM mailRef "k1" work1 10
     let e2 ← mailQueue.enqueueM mailRef "k1" work2 5
@@ -676,14 +684,14 @@ def testJobsDbM : Bool :=
     -- Claim 100, then verify finishWithM rolls back cleanly when onFinish aborts, and commits on ok
     let claimFinishOk := match (mailQueue.claimM (E := String) mailRef cfg 100 25).run m ids 0 db1 with
       | .ok (some j100, dbClaimed, _) =>
-        let abortHook : Jobs.Job MailJob → Jobs.Verdict → TxnM (Jobs.JobRow.StandaloneDb mailQueue.name) String Unit :=
+        let abortHook : Jobs.Job MailJob → Jobs.Verdict → TxnM (LanesTests.Standalone.JobsDb mailQueue.name) String Unit :=
           fun _ _ => .abort "saga rollback"
         let rolledBack := match (mailQueue.finishWithM mailRef cfg abortHook j100.id j100.lease 30 .ok).run m ids 0 dbClaimed with
           | .error "saga rollback" => true
           | _ => false
         let finished := match (do
-            let counted ← mailQueue.finishM (E := String) mailRef cfg j100.id j100.lease 30 .ok
-            let absent ← mailQueue.finishM mailRef cfg 999 0 30 .ok
+            let counted ← mailQueue.finishWithM (E := String) mailRef cfg (fun _ _ => Pure.pure ()) j100.id j100.lease 30 .ok
+            let absent ← mailQueue.finishWithM mailRef cfg (fun _ _ => Pure.pure ()) 999 0 30 .ok
             return [counted, absent] : TxnM _ String _).run m ids 0 dbClaimed with
           | .ok ([true, false], dbDone, _) =>
             let cancelled := match (mailQueue.cancelM (E := String) mailRef "k2").run m ids 0 dbDone with
@@ -898,13 +906,13 @@ def live : IO (List (String × Bool)) := do
 
 def tests : List (String × Bool) :=
   [ ("TableMap: relational ops, predicates, aggregates, keyset, returning", testTableMap),
-    ("DbM & lanes_data schema: pipelined both, freshId retry memoization, query & DDL", testDbMAndMemo),
+    ("DbM & lanes_data schema: pipelined both, freshId, query & DDL", testDbMAndSchema),
     ("DbM.runViaSql parity: SQL-executable ReadOp/WriteOp matches TableMap semantics", testRunViaSqlParity),
     ("DbM.refused: SQL the schema does not admit is refused, at one past each bound and not at it, and not after an abort", testRefused),
     ("SqlOp & Columns: rich SQL predicates, orderBy, keyset, returning, aggregates, nullable index", testRichSqlOp),
-    ("CallFlow: retry/backoff/deadline/IdMemo/clampUInt32 and attempts_max/backoffMax_ms bounds", testCallFlow),
+    ("CallFlow: retry/backoff/deadline/takeId/clampUInt32 and attempts_max/backoffMax_ms bounds", testCallFlow),
     ("RawQuery: standalone read-only SQL escape hatch with mandatory table list and pure spec", testRawSql),
-    ("DbM typed abort E: TxnM/wpResult/mapError/Runner roll back cleanly with domain error", testTypedAbort),
+    ("DbM typed abort E: TxnM/wpResult/mapError/Memory.Held.txn roll back cleanly with domain error", testTypedAbort),
     ("DbM audit regressions: unique secondary index parity, DP LIKE, nullable keyset guard, anyOf 512 cap", testAuditRegressions),
     ("Jobs hardening: LawfulJson payload, headroom, attemptsMax, saturating Int64, poison-pill, isolation, prune",
       testJobsHardening),

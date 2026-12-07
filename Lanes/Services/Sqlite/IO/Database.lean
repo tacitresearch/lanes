@@ -265,12 +265,12 @@ def listen (db : Database) (hear : Heard → BaseIO Unit) : IO (BaseIO Unit) := 
 
 /-- The first of `n` ids no other call is given, of a block the supply holds; `none` if it
 holds none with `n` left. -/
-def held (db : Database) (n : Nat) : BaseIO (Option Nat) :=
+private def held (db : Database) (n : Nat) : BaseIO (Option Nat) :=
   if n = 0 then pure (some 0) else db.supply.modifyGet (·.take 1 n)
 
 /-- Run a `TxnM Store.IdsDb α` that never calls `freshId` (used for `Store.seed` and `Store.take`). -/
 private def runNoIdsTxn {α : Type} (db : Database) (t : TxnM Store.IdsDb String α) : Async (Outcome String α) := do
-  let memo ← IO.mkRef ({} : DbM.IdMemo)
+  let memo ← IO.mkRef ({} : CallFlow.RetryState)
   let moment : Moment := {}
   let noIds : Attempt String α := .refused "unexpected freshId in store id transaction"
   for n in [0:db.cfg.attempts_max] do
@@ -289,7 +289,7 @@ private def runNoIdsTxn {α : Type} (db : Database) (t : TxnM Store.IdsDb String
   return .failed .unavailable
 
 /-- Execute a typed `DbM` program on SQLite with `PRAGMA query_only = ON` on read-only runs,
-lazy retry-memoized `freshId` (`IdMemo`), conflict retry/backoff, and live announcements. -/
+lazy retry-memoized `freshId` (`CallFlow.takeId`), conflict retry/backoff, and live announcements. -/
 private def runDbM {eff : Effect} {S E α : Type} [Tables S] (db : Database) (query : Bool) (t : DbM eff S E α)
     (kind : String) (liveTables : List String) : Async (Outcome E (α × List Span)) := do
   let ended (outcome : Outcome E (α × List Span)) : BaseIO (Outcome E (α × List Span)) := do
@@ -299,7 +299,7 @@ private def runDbM {eff : Effect} {S E α : Type} [Tables S] (db : Database) (qu
   let moment ← match ← Memory.Database.now.toBaseIO with
     | .ok m => pure m
     | .error _ => return ← ended (.failed .unavailable)
-  let memo ← IO.mkRef ({} : DbM.IdMemo)
+  let memo ← IO.mkRef ({} : CallFlow.RetryState)
   let drawOne : BaseIO (Option Int64) := do return (← db.held 1).map Int64.ofNat
   let trackLive := !query && (!liveTables.isEmpty || !(← db.listeners.get).isEmpty)
   let blockSize := max 1 db.cfg.block
@@ -407,7 +407,7 @@ def watchRawQuery {S E α : Type} (db : Database) (q : RawQuery S E α) (liveTab
     (← db.runRawQuery q kind).map fun a => (a, Version.ofCount ver, spans)
 
 /-- Each statement of `sqls`, stopping at the first error. -/
-def execAll (s : Session) (what : String) (sqls : List (String × Array Value)) : IO (List String) := do
+private def execAll (s : Session) (what : String) (sqls : List (String × Array Value)) : IO (List String) := do
   for (sql, params) in sqls do
     if let .error message code ← s.exec (.statement { sql, params }) then
       return [s!"{what}: {sql}: {message} ({code})"]
@@ -416,7 +416,7 @@ def execAll (s : Session) (what : String) (sqls : List (String × Array Value)) 
 /-- In one `BEGIN IMMEDIATE` transaction: the table of migrations, the steps `Store.migrationSteps`
 gives (the start refused if a migration that ran has changed), the table of ids, and for a database in memory the program's tables not there.
 The errors, if any; a transaction with an error is rolled back. -/
-def prepareTables (db : Database) (s : Session) (schema : Schema) : IO (List String) := do
+private def prepareTables (db : Database) (s : Session) (schema : Schema) : IO (List String) := do
   if let .error message _ ← s.exec (.begin false) then return [s!"BEGIN: {message}"]
   let steps ← match ← s.exec (.statement { sql := Store.migrationsCreate }), ← s.exec (.statement { sql := Store.hashColumnQuery }) with
     | .rows _, .rows answer =>

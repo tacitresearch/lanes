@@ -59,10 +59,10 @@ def escapeChar : Char → List Char
   | '\'' => ['&', '#', '3', '9', ';']
   | c => [c]
 
-def needsEscape (c : Char) : Bool :=
+private def needsEscape (c : Char) : Bool :=
   c == '&' || c == '<' || c == '>' || c == '"' || c == '\''
 
-def pushEscapedChar (acc : String) (c : Char) : String :=
+private def pushEscapedChar (acc : String) (c : Char) : String :=
   match c with
   | '&' => acc ++ "&amp;"
   | '<' => acc ++ "&lt;"
@@ -72,12 +72,12 @@ def pushEscapedChar (acc : String) (c : Char) : String :=
   | c => acc.push c
 
 /-- Append escaped `s` directly onto `acc` without intermediate `List Char` allocation. -/
-def escapeTo (acc : String) (s : String) : String :=
+private def escapeTo (acc : String) (s : String) : String :=
   if s.contains needsEscape then s.foldl pushEscapedChar acc else acc ++ s
 
 /-- Escape text for use as HTML text or inside a quoted attribute value. This is the only way
 text enters rendered markup. -/
-def escape (s : String) : String :=
+@[no_expose] def escape (s : String) : String :=
   escapeTo "" s
 
 private theorem pushEscapedChar_toList (acc : String) (c : Char) :
@@ -106,7 +106,7 @@ private theorem flatMap_escapeChar_of_not_needs {cs : List Char}
       split <;> simp_all
     simp [List.flatMap_cons, hesc, hcs]
 
-theorem escapeTo_eq (acc s : String) :
+private theorem escapeTo_eq (acc s : String) :
     escapeTo acc s = acc ++ String.ofList (s.toList.flatMap escapeChar) := by
   apply String.ext
   unfold escapeTo
@@ -244,17 +244,17 @@ def safeUrl (url : String) : String :=
       else blockedUrl
     else url
 
-def isAsciiWs (c : Char) : Bool :=
+private def isAsciiWs (c : Char) : Bool :=
   c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\x0c'
 
-def skipSrcsetDescriptor (parens : Nat) : List Char → List Char
+private def skipSrcsetDescriptor (parens : Nat) : List Char → List Char
   | [] => []
   | ',' :: rest => if parens == 0 then rest else skipSrcsetDescriptor parens rest
   | '(' :: rest => skipSrcsetDescriptor (parens + 1) rest
   | ')' :: rest => skipSrcsetDescriptor (parens - 1) rest
   | _ :: rest => skipSrcsetDescriptor parens rest
 
-def srcsetUrls : Nat → List Char → List String → List String
+private def srcsetUrls : Nat → List Char → List String → List String
   | 0, _, acc => acc.reverse
   | _, [], acc => acc.reverse
   | fuel + 1, cs, acc =>
@@ -272,11 +272,11 @@ def srcsetUrls : Nat → List Char → List String → List String
         srcsetUrls fuel afterDesc (String.ofList urlChars :: acc)
 
 /-- Check every image candidate URL in a `srcset` / `imagesrcset` attribute against `safeUrl`. -/
-def safeSrcset (value : String) : String :=
+@[no_expose] def safeSrcset (value : String) : String :=
   let cs := value.toList
   if (srcsetUrls cs.length cs []).all (fun u => safeUrl u == u) then value else blockedUrl
 
-def splitWsAux : Nat → List Char → List String → List String
+private def splitWsAux : Nat → List Char → List String → List String
   | 0, _, acc => acc.reverse
   | _, [], acc => acc.reverse
   | fuel + 1, cs, acc =>
@@ -288,7 +288,7 @@ def splitWsAux : Nat → List Char → List String → List String
       splitWsAux fuel after (String.ofList tok :: acc)
 
 /-- Check every whitespace-separated URL (such as `ping`) against `safeUrl`. -/
-def safeUrlList (value : String) : String :=
+@[no_expose] def safeUrlList (value : String) : String :=
   let cs := value.toList
   if (splitWsAux cs.length cs []).all (fun u => safeUrl u == u) then value else blockedUrl
 
@@ -304,7 +304,7 @@ def Attr.shown (name value : String) : String :=
 /-- Append `a` rendered onto `acc`. Attributes whose name keeps no character or is blocked
 (`srcdoc`, `on*`, `hx-on*`, `hx-vals`, `hx-headers`, or `hx-trigger` carrying `[expr]`) are
 omitted. -/
-def Attr.renderTo (acc : String) (a : Attr) : String :=
+private def Attr.renderTo (acc : String) (a : Attr) : String :=
   let name := safeName a.name
   if name.isEmpty || blockedAttr name || blockedAttrVal name a.value then acc
   else
@@ -315,10 +315,10 @@ def Attr.renderTo (acc : String) (a : Attr) : String :=
 
 /-- An attribute whose name keeps no character or is blocked (`srcdoc`, `on*`, `hx-on:*`,
 `hx-on-*`) is left out. -/
-def Attr.render (a : Attr) : String :=
+@[no_expose] def Attr.render (a : Attr) : String :=
   a.renderTo ""
 
-theorem Attr.renderTo_eq (acc : String) (a : Attr) : a.renderTo acc = acc ++ a.render := by
+private theorem Attr.renderTo_eq (acc : String) (a : Attr) : a.renderTo acc = acc ++ a.render := by
   unfold Attr.render Attr.renderTo
   dsimp only
   split
@@ -344,10 +344,10 @@ def startTag (tag attrs : String) : String :=
 def endTag (tag : String) : String :=
   "</" ++ tag ++ ">"
 
-def startTagTo (acc : String) (tag : String) (attrs : List Attr) : String :=
+private def startTagTo (acc : String) (tag : String) (attrs : List Attr) : String :=
   (attrs.foldl Attr.renderTo (acc.push '<' ++ tag)).push '>'
 
-def endTagTo (acc : String) (tag : String) : String :=
+private def endTagTo (acc : String) (tag : String) : String :=
   (acc ++ "</" ++ tag).push '>'
 
 private theorem foldl_attr_renderTo (attrs : List Attr) (acc : String) :
@@ -359,14 +359,14 @@ private theorem foldl_attr_renderTo (attrs : List Attr) (acc : String) :
     apply String.ext
     simp [List.append_assoc]
 
-theorem startTagTo_eq (acc tag : String) (attrs : List Attr) :
+private theorem startTagTo_eq (acc tag : String) (attrs : List Attr) :
     startTagTo acc tag attrs = acc ++ startTag tag (String.join (attrs.map Attr.render)) := by
   unfold startTagTo startTag
   rw [foldl_attr_renderTo]
   apply String.ext
   simp [String.toList_push, List.append_assoc]
 
-theorem endTagTo_eq (acc tag : String) : endTagTo acc tag = acc ++ endTag tag := by
+private theorem endTagTo_eq (acc tag : String) : endTagTo acc tag = acc ++ endTag tag := by
   unfold endTagTo endTag
   apply String.ext
   simp [String.toList_push, List.append_assoc]
@@ -387,7 +387,7 @@ def escapeRawChars (tag : List Char) : List Char → List Char
         else '<' :: escapeRawChars tag (d :: r)
     else c :: escapeRawChars tag rest
 
-def pushEscapeRaw (tag : List Char) : List Char → String → String
+private def pushEscapeRaw (tag : List Char) : List Char → String → String
   | [], acc => acc
   | c :: rest, acc =>
     if c == '<' then
@@ -432,13 +432,13 @@ private theorem escapeRawChars_of_no_lt (tag : List Char) :
 
 /-- Append raw-text content onto `acc`, escaping every case-insensitive `</tag` as `<\/tag` so it
 cannot close its enclosing element early. -/
-def escapeRawTo (acc : String) (tag s : String) : String :=
+private def escapeRawTo (acc : String) (tag s : String) : String :=
   if s.contains (· == '<') then pushEscapeRaw tag.toList s.toList acc else acc ++ s
 
-def escapeRaw (tag s : String) : String :=
+@[no_expose] def escapeRaw (tag s : String) : String :=
   escapeRawTo "" tag s
 
-theorem escapeRawTo_eq (acc tag s : String) :
+private theorem escapeRawTo_eq (acc tag s : String) :
     escapeRawTo acc tag s = acc ++ String.ofList (escapeRawChars tag.toList s.toList) := by
   apply String.ext
   unfold escapeRawTo
@@ -453,7 +453,7 @@ theorem escapeRaw_eq (tag s : String) :
     escapeRaw tag s = String.ofList (escapeRawChars tag.toList s.toList) := by
   simpa [escapeRaw] using escapeRawTo_eq "" tag s
 
-def pushJsonScriptChar (acc : String) (c : Char) : String :=
+private def pushJsonScriptChar (acc : String) (c : Char) : String :=
   match c with
   | '<' => acc ++ "\\u003c"
   | '>' => acc ++ "\\u003e"
@@ -462,23 +462,23 @@ def pushJsonScriptChar (acc : String) (c : Char) : String :=
 
 /-- Escape `<`, `>`, and `&` in JSON as `\u003c`, `\u003e`, `\u0026` so JSON embedded in
 `<script type="application/json">` or JSON-LD cannot contain `</script`, `<!--`, or `<script`. -/
-def escapeJsonForScript (s : String) : String :=
+private def escapeJsonForScript (s : String) : String :=
   if s.contains (fun c => c == '<' || c == '>' || c == '&') then s.foldl pushJsonScriptChar "" else s
 
 mutual
 
-def renderTextTo (acc : String) : Html → String
+@[no_expose] def renderTextTo (acc : String) : Html → String
   | .text s => escapeTo acc s
   | .element .. => acc
   | .raw .. => acc
   | .fragment children => renderTextAllTo acc children
 
-def renderTextAllTo (acc : String) : List Html → String
+@[no_expose] def renderTextAllTo (acc : String) : List Html → String
   | [] => acc
   | node :: nodes => renderTextAllTo (renderTextTo acc node) nodes
 
 /-- An element whose name is no tag name renders as its children. -/
-def renderTo (acc : String) : Html → String
+@[no_expose] def renderTo (acc : String) : Html → String
   | .text s => escapeTo acc s
   | .element tag attrs children =>
     let tag := safeName tag
@@ -493,7 +493,7 @@ def renderTo (acc : String) : Html → String
     endTagTo (escapeRawTo (startTagTo acc tag attrs) tag body) tag
   | .fragment children => renderAllTo acc children
 
-def renderAllTo (acc : String) : List Html → String
+@[no_expose] def renderAllTo (acc : String) : List Html → String
   | [] => acc
   | node :: nodes => renderAllTo (renderTo acc node) nodes
 
@@ -597,11 +597,11 @@ def scriptNonce (nonce body : String) (attrs : List Attr := []) : Html :=
   .raw .script (⟨"nonce", some nonce⟩ :: attrs) body
 
 /-- Emit `<script type="application/json">` with `<`, `>`, `&` JSON-escaped as `\u003c` etc. -/
-def scriptJson (json : String) (attrs : List Attr := []) : Html :=
+@[no_expose] def scriptJson (json : String) (attrs : List Attr := []) : Html :=
   .raw .script (⟨"type", some "application/json"⟩ :: attrs) (escapeJsonForScript json)
 
 /-- Emit `<script type="application/ld+json">` with `<`, `>`, `&` JSON-escaped as `\u003c` etc. -/
-def jsonLd (json : String) (attrs : List Attr := []) : Html :=
+@[no_expose] def jsonLd (json : String) (attrs : List Attr := []) : Html :=
   .raw .script (⟨"type", some "application/ld+json"⟩ :: attrs) (escapeJsonForScript json)
 
 /-- Emit an inline `<style>` whose body is escaped against `</style` closing-tag breakout. -/

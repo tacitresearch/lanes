@@ -32,13 +32,13 @@ namespace MediaType
 
 open Http (tokenChar ows isQdtext isQuotable quoted)
 
-def tokenGo (acc : List Char) : List Char → List Char × List Char
+private def tokenGo (acc : List Char) : List Char → List Char × List Char
   | c :: rest => if tokenChar c then tokenGo (c :: acc) rest else (acc.reverse, c :: rest)
   | [] => (acc.reverse, [])
 
-def token (cs : List Char) : List Char × List Char := tokenGo [] cs
+@[no_expose] def token (cs : List Char) : List Char × List Char := tokenGo [] cs
 
-theorem tokenGo_acc (acc : List Char) (cs : List Char) :
+private theorem tokenGo_acc (acc : List Char) (cs : List Char) :
     tokenGo acc cs = (acc.reverse ++ (tokenGo [] cs).1, (tokenGo [] cs).2) := by
   induction cs generalizing acc with
   | nil => simp [tokenGo]
@@ -49,7 +49,7 @@ theorem tokenGo_acc (acc : List Char) (cs : List Char) :
       simp [List.append_assoc]
     · simp
 
-theorem token_nil : token [] = ([], []) := rfl
+theorem token_nil : token [] = ([], []) := by rfl
 
 theorem token_cons (c : Char) (rest : List Char) :
     token (c :: rest) = if tokenChar c then (c :: (token rest).1, (token rest).2) else ([], c :: rest) := by

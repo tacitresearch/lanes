@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import Lanes
 import Lanes.Check
 import Lanes.Proofs
+import LanesTests.Standalone
 
 /-! # The lease worker in the service model: two workers on one table, with crashes and unknown outcomes -/
 
@@ -25,8 +26,8 @@ def classify : Said → Jobs.Verdict
   | .rejected => .fatal "rejected"
 
 def q : Queue String := { name := "jobs", payload := .text }
-abbrev JDb := JobRow.StandaloneDb q.name
-def ref : TableRef JDb Int64 JobRow := JobRow.standaloneRef q.name
+abbrev JDb := LanesTests.Standalone.JobsDb q.name
+def ref : TableRef JDb Int64 JobRow := LanesTests.Standalone.jobsRef q.name
 
 def jobsCfg : Jobs.Config := { batch_max := 1, attempts_max := 2, lease_ms := 100, backoff_ms := 10 }
 
@@ -165,8 +166,8 @@ whatever the faults and the answers. -/
 theorem one_lease (faults : Service.Faults) (said : List Said) :
     ((Service.model (app faults said)).constrainedSpec fun w => Lease.fits ref w.db).Invariant fun w =>
       Lease.OneLease (view w) = true ∧ Lease.LeasesApart (view w) = true :=
-  Lease.oneLease (fun _ => rfl) (Queue.standalone_keyIndexed q.name).clash_same table_idWell
-    ((Queue.standalone_keyIndexed q.name).keyNoClash table_idWell (by decide +kernel))
+  Lease.oneLease (fun _ => rfl) (LanesTests.Standalone.jobs_keyIndexed q.name).clash_same table_idWell
+    ((LanesTests.Standalone.jobs_keyIndexed q.name).keyNoClash table_idWell (by decide +kernel))
     (.of_all (by decide +kernel)) (fun _ => trivial) fun _ _ => Queue.LeaseKeepsM.pure ref ()
 
 /-- `Lease.doneAnswered` of this model: `Idempotent.server` records what `classify` reads as

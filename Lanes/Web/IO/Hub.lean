@@ -78,7 +78,7 @@ private def ensureShards (h : Hub) (cores : Nat) : BaseIO Unit := do
 
 /-- Deliver `m` to local subscribers of `topic` across all core shards, optionally skipping `skip`.
 Surfaces slow-consumer mailbox drops via `h.onEvent` and returns `(delivered, dropped)`. -/
-def deliverLocalDetailed (h : Hub) (topic : String) (m : Message) (skip : Option ReqId := none) :
+private def deliverLocalDetailed (h : Hub) (topic : String) (m : Message) (skip : Option ReqId := none) :
     BaseIO (Option (Nat × Nat)) := do
   if ← h.stopped.get then return none
   let some send ← h.deliver.get | return none
@@ -198,7 +198,7 @@ def publishDetailed (h : Hub) (topic : String) (m : Message) : BaseIO PublishOut
   h.publishCore topic m none
 
 /-- Publish `m` to every subscriber of `topic` except `sender` with explicit outcome. -/
-def publishOthersDetailed (h : Hub) (topic : String) (sender : ReqId) (m : Message) :
+private def publishOthersDetailed (h : Hub) (topic : String) (sender : ReqId) (m : Message) :
     BaseIO PublishOutcome :=
   h.publishCore topic m (some sender)
 
@@ -211,7 +211,7 @@ def publishOthers (h : Hub) (topic : String) (sender : ReqId) (m : Message) : Ba
   PublishOutcome.succeeded <$> h.publishOthersDetailed topic sender m
 
 /-- Push `m` directly to one socket `id` with explicit size-limit and mailbox-drop outcome. -/
-def sendDetailed (h : Hub) (id : ReqId) (m : Message) : BaseIO PublishOutcome := do
+private def sendDetailed (h : Hub) (id : ReqId) (m : Message) : BaseIO PublishOutcome := do
   if ← h.stopped.get then return .stopped
   let bytes := messageByteSize m
   if bytes > h.config.message_bytes_max then

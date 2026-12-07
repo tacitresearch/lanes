@@ -6,6 +6,7 @@ module
 
 public import Lanes.Web.Http.Conn
 public import Lanes.Web.Http.ReadRequestSound
+import all Lanes.Web.Http.Stream
 
 /-!
 What a connection of the HTTP server does (`Lanes.Web.Http.Conn`), for every configuration and every

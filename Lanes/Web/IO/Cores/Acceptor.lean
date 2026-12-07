@@ -40,7 +40,7 @@ namespace Acceptor
 
 variable {cores : Nat}
 
-def unacceptedLog_ms : Nat := 10000
+private def unacceptedLog_ms : Nat := 10000
 
 def accept (a : Acceptor cores) : BaseIO Accepted := do
   let socket ← Loop.accept a.listener

@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Web.Http.LiveWire
+import all Lanes.Web.Http.LiveWire
 
 /-! # Live routes' decisions are sound: a watch kept because it covers what a response read misses no write to it, and a pull loses no change or refusal waiting for its stream -/
 
@@ -284,7 +285,7 @@ theorem subCookie_scoped (token : String) (maxAge_s : Option Nat) (secure : Bool
       ∧ (subCookie token maxAge_s secure).sameSite = .lax := by
   exact ⟨rfl, rfl, rfl⟩
 
-theorem mem_addNew {l : List Nat} {q p : Nat} : p ∈ addNew l q ↔ p ∈ l ∨ p = q := by
+private theorem mem_addNew {l : List Nat} {q p : Nat} : p ∈ addNew l q ↔ p ∈ l ∨ p = q := by
   unfold addNew
   split
   · next h => simp only [List.contains_iff_mem] at h; constructor

@@ -45,7 +45,7 @@ def Credentials.valid (c : Credentials) : Bool :=
 
 /-- Format `Basic <base64(user:pass)>`, or `none` if the credentials contain `:` in the username
 or any control character. -/
-def Credentials.basicHeader? (c : Credentials) : Option String :=
+private def Credentials.basicHeader? (c : Credentials) : Option String :=
   if c.valid then
     let raw := (c.username ++ ":" ++ c.password.reveal).toUTF8
     some ("Basic " ++ Base64.encode .std raw)
@@ -70,16 +70,16 @@ namespace Proxy
 /-- Maximum response head size accepted from a `CONNECT` proxy. -/
 def connectMaxHeadBytes : Nat := 16384
 
-def parsePort? (digits : String) : Option UInt16 :=
+private def parsePort? (digits : String) : Option UInt16 :=
   (decimal? digits).filter (fun n => 0 < n && n < 65536) |>.map (·.toUInt16)
 
-def splitFirstColon (cs : List Char) : List Char × Option (List Char) :=
+private def splitFirstColon (cs : List Char) : List Char × Option (List Char) :=
   let before := cs.takeWhile (· != ':')
   match cs.dropWhile (· != ':') with
   | [] => (before, none)
   | _ :: after => (before, some after)
 
-def parseUserinfo? (info : String) : Option Credentials := do
+private def parseUserinfo? (info : String) : Option Credentials := do
   let (rawUser, rawPass?) := splitFirstColon info.toList
   let username ← percentDecode (String.ofList rawUser) false
   let password ← match rawPass? with
@@ -88,10 +88,10 @@ def parseUserinfo? (info : String) : Option Credentials := do
   let creds : Credentials := { username, password := ⟨password⟩ }
   if creds.valid then some creds else none
 
-def hasSubstr (s sub : String) : Bool :=
+private def hasSubstr (s sub : String) : Bool :=
   (s.splitOn sub).length > 1
 
-def parseHost? : Url.Host → Option String
+private def parseHost? : Url.Host → Option String
   | .ip (.v4 n) => some (String.ofList (Ip.print4 n.val))
   | .ip (.v6 n) => some (String.ofList (Ip.print6 n.val))
   | .name s => if s.isEmpty || s.contains '%' || !s.toList.all visible then none else some s
@@ -99,7 +99,7 @@ def parseHost? : Url.Host → Option String
 /-- Parse an HTTP proxy URL (`http://[user[:pass]@]host[:port][/]` or bare `[user[:pass]@]host[:port]`).
 Rejects non-`http` schemes, paths other than `/`, queries, fragments, invalid ports, control
 characters, and malformed credentials. -/
-def parse? (raw : String) : Option Proxy :=
+@[no_expose] def parse? (raw : String) : Option Proxy :=
   if raw.toList.any (fun c => c.val < 32 || c.val == 127) then none
   else
     let trimmed := raw.trimAscii.toString
@@ -127,12 +127,12 @@ def parse? (raw : String) : Option Proxy :=
             | _, _, _ => none
 
 /-- Split a comma-separated `NO_PROXY` / `no_proxy` list into trimmed non-empty entries. -/
-def parseNoProxy (raw : String) : List String :=
+private def parseNoProxy (raw : String) : List String :=
   (raw.splitOn ",").filterMap fun entry =>
     let t := entry.trimAscii.toString
     if t.isEmpty then none else some t
 
-def normalizeHost (host : String) : String :=
+private def normalizeHost (host : String) : String :=
   let s := host.trimAscii.toString.toLower
   let unbracketed :=
     if s.startsWith "[" && s.endsWith "]" then String.ofList ((s.toList.drop 1).dropLast) else s
@@ -146,7 +146,7 @@ inductive NoProxyRule where
   | host (pattern : String) (port : Option UInt16)
   deriving DecidableEq
 
-def parseNoProxyRule (rule : String) : Option NoProxyRule :=
+private def parseNoProxyRule (rule : String) : Option NoProxyRule :=
   let s := rule.trimAscii.toString.toLower
   if s.isEmpty then none
   else if s == "*" then some (.wildcard none)
@@ -185,7 +185,7 @@ def parseNoProxyRule (rule : String) : Option NoProxyRule :=
 /-- Whether a single `NO_PROXY` entry matches `(host, port)`.
 Supports `*` and `*:port` wildcards, IPv4/IPv6 CIDR prefixes, exact IP/host matching, `.domain`
 suffix matching, `domain` exact-or-subdomain matching, and optional `:port` qualification. -/
-def matchesNoProxyRule (host : String) (port : UInt16) (rule : String) : Bool :=
+private def matchesNoProxyRule (host : String) (port : UInt16) (rule : String) : Bool :=
   match parseNoProxyRule rule with
   | none => false
   | some (.wildcard rulePort?) =>
@@ -217,7 +217,7 @@ def matchesNoProxyRule (host : String) (port : UInt16) (rule : String) : Bool :=
             target == ruleHost || target.endsWith ("." ++ ruleHost)
 
 /-- Whether `host:port` is excluded from proxying by `proxy.noProxy`. -/
-def bypasses (proxy : Proxy) (host : String) (port : UInt16 := 443) : Bool :=
+@[no_expose] def bypasses (proxy : Proxy) (host : String) (port : UInt16 := 443) : Bool :=
   proxy.noProxy.any (matchesNoProxyRule host port)
 
 /-- Pure routing decision: returns `some proxy` only for `.https` calls whose target is not
@@ -232,7 +232,7 @@ def route (proxy : Option Proxy) (scheme : Scheme) (host : String) (port : UInt1
 Uppercase takes precedence over lowercase when both are non-empty. Fails closed with an error if
 `HTTPS_PROXY` / `https_proxy` is set to a malformed or unsupported URL instead of silently
 bypassing the proxy. -/
-def ofVars (vars : Environment.Vars) : Except String (Option Proxy) :=
+@[no_expose] def ofVars (vars : Environment.Vars) : Except String (Option Proxy) :=
   match vars.get "HTTPS_PROXY" <|> vars.get "https_proxy" with
   | none => .ok none
   | some raw =>
@@ -245,12 +245,12 @@ def ofVars (vars : Environment.Vars) : Except String (Option Proxy) :=
       .ok (some { proxy with noProxy })
 
 /-- Characters permitted inside a `CONNECT` target host. -/
-def validAuthorityChar (c : Char) : Bool :=
+private def validAuthorityChar (c : Char) : Bool :=
   visible c && c != '/' && c != '?' && c != '#' && c != '@' && c != '\\'
 
 /-- Format RFC 9110 §9.3.6 `authority-form` (`host:port`, bracketing IPv6 literals).
 Rejects port 0, empty hosts, control characters, whitespace, delimiters, and invalid IPv6 brackets. -/
-def connectAuthority (host : String) (port : UInt16) : Option String :=
+@[no_expose] def connectAuthority (host : String) (port : UInt16) : Option String :=
   if port == 0 || host.isEmpty || !host.toList.all validAuthorityChar then none
   else if host.startsWith "[" && host.endsWith "]" then
     let inner := (host.toList.drop 1).dropLast
@@ -262,7 +262,7 @@ def connectAuthority (host : String) (port : UInt16) : Option String :=
   else some (host ++ ":" ++ toString port.toNat)
 
 /-- Lines of the HTTP/1.1 `CONNECT` request head, or `none` if host, port, or credentials are invalid. -/
-def connectLines (targetHost : String) (targetPort : UInt16)
+@[no_expose] def connectLines (targetHost : String) (targetPort : UInt16)
     (credentials : Option Credentials := none) : Option (List String) := do
   let auth ← connectAuthority targetHost targetPort
   let authHeader ← match credentials with

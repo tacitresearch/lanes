@@ -62,7 +62,7 @@ def trySend (q : JobQueue) (job : Job) (spawn : BaseIO Unit) : BaseIO Bool := do
     else if notify then q.cv.notifyOne
   return accepted
 
-def recv (q : JobQueue) : BaseIO (Option Job) :=
+private def recv (q : JobQueue) : BaseIO (Option Job) :=
   q.mu.atomically do
     let st ← get
     if st.size == 0 && !st.closed then

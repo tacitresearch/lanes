@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import Lanes
 import Lanes.Services.Postgres
 import Lanes.Services.Sqlite.IO.Database
+import LanesTests.Standalone
 
 /-! Tests for typed DB ergonomics on v0.1 (`lanes_data schema`, `TableRef`, `WhereClause`,
 `OrderBy`, `Scalar` subtypes/enums/`ofFin`, `Postgres.Sql.ddl`/`indexesDiff`, `Sqlite.Sql.ddl`,
@@ -177,7 +178,7 @@ def live : IO (List (String × Bool)) := do
     let store ← Memory.Database.new
     let queue : Jobs.Queue Int64 := { name := "jobs", payload := .int64 }
     let .ok () ← store.declareSchema [queue.table] | return false
-    let ref := Jobs.JobRow.standaloneRef queue.name
+    let ref := LanesTests.Standalone.jobsRef queue.name
     let ranRef ← IO.mkRef ([] : List Int64)
     let wcfg : Lease.Config Bool := { classify := fun ok => if ok then .ok else .retry "no" }
     let call (call : Lease.Call Int64) (_ : Nat) : Async (Rpc.Reply Bool) := do

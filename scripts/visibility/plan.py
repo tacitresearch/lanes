@@ -21,16 +21,20 @@ written definition of the prefix that another definition of the prefix calls.
   or the template names it, when it is in the signature of a public type, of a definition that
   is no candidate, or of anything pinned, or when a public definition that importers specialise
   or inline (an instance, an `abbrev`, one with an instance or a function among its arguments)
-  calls it, or when a definition of another module names it. The reason of each is printed.
+  calls it, when a definition of another module names it, or when it is declared in a `mutual`
+  block. The reason of each is printed.
 - A theorem with a private definition in its statement becomes private with it.
 - A public definition whose body calls a private one gets `@[no_expose]`: an exposed body may
-  not name a private declaration.
+  not name a private declaration. For a `where` or `let rec` helper it goes on the written
+  declaration around it, a `mutual` block has it on every definition or on none, and a module
+  with no `@[expose]` section needs none.
 - A module of the prefix that names a private declaration of another gets `import all` of it.
 
 `apply` edits the sources at the line numbers of the data, so it runs once per `uses.sh` run:
 rebuild and run `uses.sh` again before a second wave. `imports` reads a build log and gives each
 failing module `import all` of the modules it imports whose changed names its source has; an
-`import all` of a module that is not imported is removed. What is left is by hand: a
+`import all` of a module that is not imported is removed, and so is an `@[no_expose]` the log
+says has no effect (the module does not expose its bodies). What is left is by hand: a
 `theorem … := rfl` about a definition that is no longer exposed needs `:= by rfl`, and a private
 helper under a public function that importers specialise fails downstream with
 `Unknown constant _private…` and stays public.
@@ -110,6 +114,42 @@ def written(decls, name):
     return found if token and (name == token or name.endswith("." + token)) else None
 
 
+def mutual(decls, name):
+    """Whether `name` is declared in a `mutual` block."""
+    block = False
+    for text in lines_of(decls[name]["mod"])[:decls[name]["line"]]:
+        if re.match(r"\s*mutual\s*$", text):
+            block = True
+        elif re.match(r"\s*end\s*$", text):
+            block = False
+    return block
+
+
+def partners(decls, name):
+    """The written definitions of the `mutual` block of `name`, itself among them."""
+    entry, first = decls[name], None
+    lines = lines_of(entry["mod"])
+    for i, text in enumerate(lines, 1):
+        if re.match(r"\s*mutual\s*$", text):
+            first = i
+        elif first and re.match(r"\s*end\s*$", text):
+            if first < entry["line"] < i:
+                return [n for n, e in decls.items() if e["mod"] == entry["mod"] and first < e["line"] < i
+                        and e["kind"] in ("def", "abbrev") and top(decls, n) and written(decls, n)]
+            first = None
+    return [name]
+
+
+def enclosing(decls, name):
+    """`name`, or the written declaration whose `where` or `let rec` declares it."""
+    parts = name.split(".")
+    for i in range(len(parts), 0, -1):
+        outer = ".".join(parts[:i])
+        if outer in decls and top(decls, outer) and written(decls, outer):
+            return outer if decls[outer]["kind"] in ("def", "abbrev") else name
+    return name
+
+
 def inside(prefix, module):
     return any(module.startswith(p + ".") for p in prefix.split(","))
 
@@ -166,6 +206,8 @@ def plan(prefix, candidates_path):
                 return f"used by {module}"
         if not written(decls, name):
             return "its declaration is not written on its line"
+        if mutual(decls, name):
+            return "it is declared in a mutual block"
         for user, module, tag in decls[name]["users"]:
             owner = parent(decls, user)
             if module != decls[name]["mod"] and owner and decls[owner]["kind"] != "thm":
@@ -229,9 +271,12 @@ def plan(prefix, candidates_path):
             owner = parent(decls, user)
             if tag != "b" or not owner or owner in private or decls[owner]["priv"] or decls[owner]["kind"] == "thm":
                 continue
+            if not any("@[expose]" in line for line in lines_of(decls[owner]["mod"])):
+                continue  # the module exposes no body, and the attribute would warn
             if decls[owner]["kind"] == "abbrev" or is_instance(owner):
                 exposed_anyway.append((name, owner))
-            no_expose.add(owner)
+            no_expose.update(partners(decls, enclosing(decls, owner)))
+    no_expose = {n for n in no_expose if n not in private and not decls[n]["priv"]}
     json.dump(dict(
         private=sorted(private), no_expose=sorted(no_expose),
         import_all={m: sorted(v) for m, v in import_all.items()},
@@ -305,6 +350,7 @@ def imported(module):
 
 def imports(log_path):
     todo = json.load(open(f"{CACHE}/plan.json"))
+    log = open(log_path).read()
     changed = collections.defaultdict(set)
     for name in todo["private"] + todo["no_expose"]:
         changed[todo["at"][name][0]].add(name.split(".")[-1])
@@ -317,7 +363,13 @@ def imports(log_path):
                 text = text.replace(f"import all {m}\n", "")
             open(path, "w").write(text)
             print(f"{path}: removed import all of {stray}, which it does not import")
-    failed = sorted(set(re.findall(r"^error: ((?:Lanes|LanesTests)/[\w/]+\.lean):\d", open(log_path).read(), re.M)))
+    for path, line in sorted(set(re.findall(r"^warning: ([\w/.]+\.lean):(\d+):\d+: `@\[no_expose\]` has no effect", log, re.M))):
+        lines = open(path).read().split("\n")
+        i = int(line) - 1
+        lines[i] = lines[i].replace("@[no_expose] ", "", 1).replace(", no_expose]", "]", 1)
+        open(path, "w").write("\n".join(lines))
+        print(f"{path}:{line}: removed @[no_expose], which has no effect there")
+    failed = sorted(set(re.findall(r"^error: ((?:Lanes|LanesTests)/[\w/]+\.lean):\d", log, re.M)))
     for path in failed:
         text = open(path).read()
         if not re.search(r"^module\s*$", text, re.M):

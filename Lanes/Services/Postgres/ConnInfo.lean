@@ -37,7 +37,7 @@ def Options.settled (o : Options) : Options :=
 namespace ConnInfo
 
 /-- libpq 18's keywords. -/
-def libpqKeywords : List String :=
+private def libpqKeywords : List String :=
   ["service", "user", "password", "passfile", "channel_binding",
    "connect_timeout", "dbname", "host", "hostaddr", "port", "client_encoding", "options",
    "application_name", "fallback_application_name", "keepalives", "keepalives_idle",
@@ -49,10 +49,10 @@ def libpqKeywords : List String :=
    "replication", "target_session_attrs", "load_balance_hosts", "scram_client_key",
    "scram_server_key", "oauth_issuer", "oauth_client_id", "oauth_client_secret", "oauth_scope"]
 
-def known (keyword : String) : Bool := libpqKeywords.contains keyword
+@[no_expose] def known (keyword : String) : Bool := libpqKeywords.contains keyword
 
 /-- C's `isspace`. -/
-def isSpace (c : Char) : Bool :=
+private def isSpace (c : Char) : Bool :=
   c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\x0b' || c == '\x0c'
 
 /-- `requiressl`, which libpq still takes: `sslmode=require` for a value that starts with `1`,
@@ -73,9 +73,9 @@ inductive At where
   | plain (name : String) (acc : List Char) (escaped : Bool)
   | quoted (name : String) (acc : List Char) (escaped : Bool)
 
-def word (acc : List Char) : String := String.ofList acc.reverse
+private def word (acc : List Char) : String := String.ofList acc.reverse
 
-def next (o : Options) : At → Char → Except String (Options × At)
+private def next (o : Options) : At → Char → Except String (Options × At)
   | .between, c =>
     if isSpace c then .ok (o, .between) else if c == '=' then .ok (o, .beforeValue "")
     else .ok (o, .name [c])
@@ -98,7 +98,7 @@ def next (o : Options) : At → Char → Except String (Options × At)
     else if c == '\'' then do return (← store o n (word acc), .between)
     else .ok (o, .quoted n (c :: acc) false)
 
-def finish (o : Options) : At → Except String Options
+@[no_expose] def finish (o : Options) : At → Except String Options
   | .between => .ok o
   | .name acc => .error s!"no = after {word acc}"
   | .afterName n => .error s!"no = after {n}"
@@ -107,7 +107,7 @@ def finish (o : Options) : At → Except String Options
   | .quoted n _ _ => .error s!"the quoted value of {n} does not end"
 
 /-- A string of `keyword=value` pairs, as libpq's `conninfo_parse` reads it. -/
-def keywords (s : String) : Except String Options := do
+private def keywords (s : String) : Except String Options := do
   let (o, at_) ← s.toList.foldlM (fun (o, at_) c => next o at_ c) ([], At.between)
   finish o at_
 
@@ -124,7 +124,7 @@ def decode (s : String) : Except String String :=
       | some t => .ok t
       | none => .error s!"{s} does not decode to UTF-8"
 
-def storeDecoded (o : Options) (keyword raw : String) : Except String Options :=
+private def storeDecoded (o : Options) (keyword raw : String) : Except String Options :=
   if raw.isEmpty then .ok o else do store o keyword (← decode raw)
 
 def split (stop : Char → Bool) (cs : List Char) : List Char × List Char :=
@@ -171,7 +171,7 @@ def query (o : Options) (q : String) : Except String Options := do
     | _ => .error s!"more than one = in {part}"
 
 /-- A URI after its scheme, as libpq's `conninfo_uri_parse_options` reads it. -/
-def authority (cs : List Char) : Except String Options := do
+@[no_expose] def authority (cs : List Char) : Except String Options := do
   let (before, at_) := split (fun c => c == '@' || c == '/') cs
   let (o, cs) ← match at_ with
     | '@' :: after => do
@@ -197,12 +197,12 @@ def authority (cs : List Char) : Except String Options := do
 def schemes : List String := ["postgresql://", "postgres://"]
 
 /-- A URI, `postgresql://` or `postgres://`, as libpq reads it. -/
-def uri (s : String) : Option (Except String Options) :=
+private def uri (s : String) : Option (Except String Options) :=
   schemes.findSome? fun scheme =>
     if s.startsWith scheme then some (authority (s.toList.drop scheme.length)) else none
 
 /-- A connection string: a URI, or `keyword=value` pairs. -/
-def parse (s : String) : Except String Options :=
+@[no_expose] def parse (s : String) : Except String Options :=
   (uri s).getD (keywords s)
 
 end ConnInfo
@@ -210,7 +210,7 @@ end ConnInfo
 namespace ServiceFile
 
 /-- A line without the spaces at its ends, as libpq trims it. -/
-def trim (line : String) : String :=
+private def trim (line : String) : String :=
   String.ofList ((line.toList.dropWhile ConnInfo.isSpace).reverse.dropWhile ConnInfo.isSpace).reverse
 
 /-- Whether a trimmed line opens the group of `service`: `[`, the name, `]`, and anything after,
@@ -225,7 +225,7 @@ inductive At where
   | inside (o : Options)
   | done (o : Options)
 
-def line (service : String) (n : Nat) (at_ : At) (raw : String) : Except String At :=
+private def line (service : String) (n : Nat) (at_ : At) (raw : String) : Except String At :=
   let l := trim raw
   if l.isEmpty || l.startsWith "#" then .ok at_
   else match at_ with
@@ -244,7 +244,7 @@ def line (service : String) (n : Nat) (at_ : At) (raw : String) : Except String 
 
 /-- The options of `service` in a service file, the first of each keyword, as libpq's
 `parseServiceFile` reads them: `none` when the file has no group of that name. -/
-def find (contents service : String) : Except String (Option Options) := do
+@[no_expose] def find (contents service : String) : Except String (Option Options) := do
   let (_, at_) ← (contents.splitOn "\n").foldlM
     (fun (n, at_) raw => do return (n + 1, ← line service n at_ raw)) (1, At.before)
   return match at_ with

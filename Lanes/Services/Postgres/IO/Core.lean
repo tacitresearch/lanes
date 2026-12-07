@@ -51,11 +51,11 @@ def Source.draw (source : Option Source) (n : Nat) (pool : Pool) (checkout_ms : 
   | .error _ => return none
 
 /-- Take one cached id from `src.held` without acquiring a pool session (non-blocking). -/
-def Source.takeHeld (src : Source) (pool : Pool) : BaseIO (Option Nat) :=
+private def Source.takeHeld (src : Source) (pool : Pool) : BaseIO (Option Nat) :=
   src.held.modifyGet (·.take pool.policy.max 1)
 
 /-- Fetch one fresh sequence block from PostgreSQL into `src.held` outside any transaction. -/
-def Source.refill (src : Source) (pool : Pool) (checkout_ms : Nat) : Async Bool := do
+private def Source.refill (src : Source) (pool : Pool) (checkout_ms : Nat) : Async Bool := do
   match ← pool.withSession checkout_ms fun s => s.exec (.statement src.sequence.next) with
   | .ok reply =>
     match (Sql.rowsOf reply).bind Sql.Sequence.fetched with
@@ -349,7 +349,7 @@ def count (core : DbMCore) (kind : String) (f : Tally → Tally) : BaseIO Unit :
 def takeLine (core : DbMCore) (id : Nat) : BaseIO (Option Line) :=
   core.lines.modifyGet fun lines => (lines[id]?, lines.erase id)
 
-def putLine (core : DbMCore) (id : Nat) (line : Line) : BaseIO Unit :=
+private def putLine (core : DbMCore) (id : Nat) (line : Line) : BaseIO Unit :=
   core.lines.modify (·.insert id line)
 
 private def closeSocket (core : DbMCore) (sock : UInt32) : BaseIO Unit := do
@@ -487,7 +487,7 @@ private def runSignals (core : DbMCore) (id : Nat) (line : Line) (sigs : Array W
 def keep (core : DbMCore) (id : Nat) (line : Line) : BaseIO Unit := do
   unless line.wire.closed && !line.wire.opened do core.putLine id line
 
-def open_ (core : DbMCore) (retry : Bool := false) : BaseIO Unit := do
+private def open_ (core : DbMCore) (retry : Bool := false) : BaseIO Unit := do
   if ← core.pool.budget.tryAcquire (requestShed := !retry) then
     let cfg := core.pool.cfg
     match ← Wire.dialPlan core.place.watch (core.closeSocket) (← core.place.now_ms) cfg core.hosts cfg.dialPlan true with
@@ -504,7 +504,7 @@ def open_ (core : DbMCore) (retry : Bool := false) : BaseIO Unit := do
   else
     core.deferredOpens.modify (· + 1)
 
-def drop (core : DbMCore) (id : Nat) : BaseIO Unit := do
+private def drop (core : DbMCore) (id : Nat) : BaseIO Unit := do
   if let some line ← core.takeLine id then
     let (w', _) ← Wire.tell core.place.watch (core.closeSocket) core.place.now_ms
       core.pool.cfg core.trusted core.hosts { line.wire with opened := false } .stop
@@ -567,7 +567,7 @@ def pooled (core : DbMCore) (event : Lanes.Pool.Event) : BaseIO Unit := do
         core.refused want
     | .close conn => core.drop conn
 
-def stepJob (core : DbMCore) (job : Job) (s : Step) : BaseIO Unit := do
+private def stepJob (core : DbMCore) (job : Job) (s : Step) : BaseIO Unit := do
   match s with
   | .done attempt deliver => core.push (.ended job attempt deliver)
   | .send req onReply isCommit => core.checkout (.attempt job req onReply isCommit)
@@ -835,7 +835,7 @@ def checkSequences (s : Session) (sequences : List Sql.Sequence) : Async (List S
   | some r => return Sql.sequencesDiff sequences r.rows
   | none => return [s!"the catalog: {repr reply}"]
 
-def checkDeclared (s : Session) (schema : Schema) (sequences : List Sql.Sequence)
+private def checkDeclared (s : Session) (schema : Schema) (sequences : List Sql.Sequence)
     (allowExtraColumns : Bool := false) : Async (List String) := do
   return (← checkTables s schema allowExtraColumns) ++ (← checkSequences s sequences)
 

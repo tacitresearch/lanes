@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Web.Html.Basic
+import all Lanes.Web.Html.Basic
 
 /-!
 What a browser reads from a rendered page. `lex` is the HTML tokenizer in the states a page of
@@ -74,7 +75,7 @@ def tokensAll : List Html → List Token
 end
 
 /-- The character a reference names, for the five `escape` writes. -/
-def charRef : List Char → Option Char
+private def charRef : List Char → Option Char
   | ['a', 'm', 'p'] => some '&'
   | ['l', 't'] => some '<'
   | ['g', 't'] => some '>'
@@ -104,14 +105,14 @@ inductive Lexer.Mode where
 
 /-- Mode entered immediately after a start tag closes: HTML5 RAWTEXT for `rawTextTags`, `.data`
 otherwise. -/
-def Lexer.afterStart (tag : String) : Lexer.Mode :=
+private def Lexer.afterStart (tag : String) : Lexer.Mode :=
   if rawTextTags.contains tag.toLower then .rawText tag.toLower else .data
 
 structure Lexer where
   mode : Lexer.Mode
   out : List Token
 
-def Lexer.step (l : Lexer) (c : Char) : Lexer :=
+@[no_expose] def Lexer.step (l : Lexer) (c : Char) : Lexer :=
   match l.mode with
   | .data =>
     if c = '<' then ⟨.tagOpen, l.out⟩
@@ -868,13 +869,13 @@ theorem render_void {tag : String} (h : voidTags.contains (safeName tag).toLower
     exact hvoid _ (List.contains_iff_mem.mp h)
   simp [render, renderTo, ht, List.contains_iff_mem.mp h, startTagTo_eq]
 
-def schemeChar (c : Char) : Bool :=
+private def schemeChar (c : Char) : Bool :=
   c.isAlphanum || c == '+' || c == '-' || c == '.'
 
 /-- The scheme a browser reads from the characters of a URL, lowercased: what comes before the
 first `:`, if it is a letter and then letters, digits, `+`, `-` and `.`, as in the URL
 standard's scheme state. Otherwise the URL is relative and has none. -/
-def scheme? (url : List Char) : Option String :=
+@[no_expose] def scheme? (url : List Char) : Option String :=
   match url, url.dropWhile schemeChar with
   | c :: _, ':' :: _ =>
     if c.isAlpha then some (String.ofList ((url.takeWhile schemeChar).map Char.toLower)) else none
