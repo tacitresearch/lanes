@@ -301,3 +301,13 @@ lean_lib LanesCli where
 @[default_target]
 lean_exe lanes where
   root := `LanesCli.Main
+
+/-- `lanesReach` (`LanesReach/Main.lean`): the checks that read the built modules, and so link
+`Lean`. Nothing imports it. -/
+@[default_target]
+lean_lib LanesReach where
+  globs := #[.submodules `LanesReach]
+
+@[default_target]
+lean_exe lanesReach where
+  root := `LanesReach.Main
