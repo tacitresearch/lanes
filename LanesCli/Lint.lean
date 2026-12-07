@@ -7,6 +7,7 @@ import Std.Data.HashSet
 import LanesCli.Generated
 import LanesCli.Layers
 import LanesCli.Seams
+import LanesCli.Twins
 
 /-!
 # `lanes lint`
@@ -46,13 +47,19 @@ Source-level checks of the rules in `AGENTS.md` that can be decided from the tex
   the number `LanesCli/seams-baseline.txt` gives its file; `--fix` lowers the numbers.
 - `block-discarded`: no `.block` is made a `toBaseIO` or a `toIO'`, or sits in a `try` whose
   handler gives `()`: shapes whose wait the compiler can drop (issue #583).
+- `twins`, in Lanes itself: under `Lanes/` and `examples/`, no declaration beside one of its
+  namespace named as its replacement (`step` and `stepTyped`: `LanesCli/Twins.lean` has the
+  affixes) beyond the pairs of `LanesCli/twins-baseline.txt`, and under `Lanes/` no comment with
+  `legacy`, `deprecated` or `kept for` beyond the number `LanesCli/kept-baseline.txt` gives its
+  file; `--fix` removes the pairs that are gone and lowers the numbers.
 - `oracles`, where there is an `oracles/README.md`: its tables name a reference for each folder
   of `oracles/`, and an oracle, or why there is none, for each module of `Lanes/Lib/` and
   `Lanes/Web/`, each model of `Lanes/Outside/` and each module of `Lanes/Services/` that is not a
   proof or IO; every module and path they name exists.
 
-Comments and string literals are ignored. The checks that need the elaborator (`no-io-in-step`,
-`bounded`, `field-leak`) are not implemented yet.
+Comments and string literals are ignored. `proved-runs` reads the built modules, not the text,
+and is `lake exe lanesReach` (`LanesReach/Main.lean`). The other checks that need the
+elaborator (`no-io-in-step`, `bounded`, `field-leak`) are not implemented yet.
 -/
 
 namespace Lanes.Cli.Lint
@@ -502,6 +509,54 @@ def checkSeams (root : System.FilePath) (found : List (String × List Nat)) :
     [⟨Seams.baselinePath, Seams.renderBaseline lower, "seams",
       "a seam has fewer catch-alls than its baseline: run `lake exe lanes lint --fix`"⟩]
   return (bad ++ over, edits)
+
+/-- `twins`: each pair of twins outside the baseline, at the second declaration; each comment that
+says code is kept, in a file with more of them than its baseline. A baseline with a pair that is
+gone, or a number above what its file has, is an edit that drops or lowers it. -/
+def checkTwins (root : System.FilePath) (files : Array System.FilePath) :
+    IO (List Finding × List Generated.Edit) := do
+  let mut declarations := #[]
+  let mut kept : List (String × List Nat) := []
+  for file in files do
+    let relative := relativeTo root file
+    let library := relative.startsWith "Lanes/" || relative == "Lanes.lean"
+    unless library || relative.startsWith "examples/" do continue
+    let (code, comments) := splitComments (← IO.FS.readFile file)
+    for (name, line) in Twins.declarations code do
+      declarations := declarations.push (name, relative, line)
+    let lines := if library then Twins.keptLines comments else []
+    unless lines.isEmpty do kept := (relative, lines) :: kept
+  let found := Twins.pairs declarations.toList
+  let (baseline, unreadable) :=
+    Twins.parseBaseline ((← Generated.readIfExists (root / Twins.baselinePath)).getD "")
+  let (keptBaseline, keptUnreadable) :=
+    Seams.parseBaseline ((← Generated.readIfExists (root / Twins.keptBaselinePath)).getD "")
+  let mut findings : List Finding := unreadable.map fun line =>
+    ⟨Twins.baselinePath, line, "twins", "not `name twin`, or a pair given twice"⟩
+  findings := findings ++ keptUnreadable.map fun line =>
+    ⟨Twins.keptBaselinePath, line, "twins", "not `path count`, or a path given twice"⟩
+  for (name, twin, file, line) in found do
+    unless baseline.contains (name, twin) do
+      findings := findings ++ [⟨file, line, "twins",
+        s!"`{twin}` beside `{name}`: a replacement lands with its predecessor's deletion, and "
+          ++ "what is no replacement takes a name that says how it differs"⟩]
+  for (file, lines) in kept.reverse do
+    let allowed := ((keptBaseline.find? (·.1 == file)).map (·.2)).getD 0
+    if lines.length > allowed then
+      findings := findings ++ lines.map fun line => ⟨file, line, "twins",
+        s!"a comment says code is kept though replaced (`legacy`, `deprecated`, `kept for`): the "
+          ++ s!"file has {lines.length} such, and `{Twins.keptBaselinePath}` allows it {allowed}"⟩
+  let still := baseline.filter fun pair => found.any fun (name, twin, _, _) => (name, twin) == pair
+  let lower := Seams.lowered keptBaseline fun path =>
+    ((kept.find? (·.1 == path)).map (·.2.length)).getD 0
+  let edits :=
+    (if still == baseline || !unreadable.isEmpty then [] else
+      [(⟨Twins.baselinePath, Twins.renderBaseline still, "twins",
+        "a pair of twins is gone from the code: run `lake exe lanes lint --fix`"⟩ : Generated.Edit)])
+    ++ (if lower == keptBaseline || !keptUnreadable.isEmpty then [] else
+      [⟨Twins.keptBaselinePath, Seams.renderBaseline lower, "twins",
+        "a file has fewer such comments than its baseline: run `lake exe lanes lint --fix`"⟩])
+  return (findings, edits)
 
 def sourceFiles (root : System.FilePath) (extension : String := "lean") :
     IO (Array System.FilePath) := do
@@ -1189,7 +1244,9 @@ def lint (root : System.FilePath) (options : Options := {}) : IO Report := do
     unless catchAlls.isEmpty do seams := (path, catchAlls) :: seams
   let (over, lower) ← checkSeams root seams.reverse
   findings := findings ++ over
-  for e in lower do
+  let (twins, fewer) ← if lanesRepo then checkTwins root files else pure ([], [])
+  findings := findings ++ twins
+  for e in lower ++ fewer do
     if options.fix then
       Generated.apply root e
       fixed := fixed ++ [e]

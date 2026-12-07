@@ -104,6 +104,10 @@ jobs:
       # Also fails on a stale generated file (the line counts of TRUSTED.md).
       - name: Lint
         run: lake exe lanes lint
+      # The tests of proved-runs (AGENTS.md, "What `lanesReach` checks") and of twins. The examples'
+      # jobs run the gate on each example.
+      - name: lanesReach's own tests
+        run: lake exe lanesReach --fixture
       - name: lanes lint --fix changes nothing
         run: |
           lake exe lanes lint --fix
@@ -269,6 +273,13 @@ jobs:
             (cd "$package" && lake build --wfail)
             echo "::endgroup::"
           done
+      - name: Each package's theorems are about what its main serves
+        env:
+          PACKAGES: ${{ matrix.packages }}
+        run: |
+          for package in $PACKAGES; do
+            lake exe lanesReach --app "$package"
+          done
       - name: Build the bench
         if: matrix.group == 'core'
         run: cd bench && lake build --wfail
@@ -324,6 +335,9 @@ jobs:
         with:
           path: examples/rookery/.lake/build
           key: ${{ steps.lean.outputs.system-key }}
+      - name: Its theorems are about what its main serves
+        working-directory: ${{ github.workspace }}
+        run: lake exe lanesReach --app examples/rookery
       - name: PostgreSQL (the distribution's version)
         run: |
           if ! ls /usr/lib/postgresql/*/bin/initdb >/dev/null 2>&1; then
