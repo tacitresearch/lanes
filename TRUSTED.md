@@ -217,13 +217,13 @@ Trusted of every C file (`native/`):
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 249 lines\
+`Lanes/Web/IO/Cores.lean`, 243 lines\
 `Lanes/Web/IO/Cores/LogRing.lean`, 98 lines\
 `Lanes/Web/IO/Cores/Offload.lean`, 168 lines\
 `Lanes/Web/IO/Cores/Types.lean`, 87 lines\
 `Lanes/Web/IO/Cores/Acceptor.lean`, 116 lines\
 `Lanes/Web/IO/Cores/Loop.lean`, 993 lines\
-`Lanes/Web/IO/Hub.lean`, 239 lines\
+`Lanes/Web/IO/Hub.lean`, 240 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 130 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
 `native/loop.c`, 1220 lines
