@@ -255,8 +255,7 @@ def served : IO (List (String × Bool)) := do
   let store ← Sqlite.Database.open ":memory:" (counts := some countsRef)
   unless (← prepare store StoreSchema.schema).isEmpty do
     return [("sqlite store: the schema starts", false)]
-  let backend := (store.store StoreSchema String).backend id
-  let running ← Http.serve (App.serveEffect router backend) { port := 0, cores := 2, offloadThreads := 2 }
+  let running ← Http.serve (App.serveEffect router (store.store StoreSchema String) id) { port := 0, cores := 2, offloadThreads := 2 }
   try
     let port := running.port
     let added ← get port "add"
@@ -285,8 +284,7 @@ def onLoops (name : String) (cfg : Sqlite.Config) (config : ServerConfig) :
     (counts := some countsRef) (cfg := cfg)
   match ← prepare store StoreSchema.schema with
   | [] =>
-    let backend := (store.store StoreSchema String).backend id
-    return some (path, countsRef, ← Http.serve (App.serveEffect router backend) config)
+      return some (path, countsRef, ← Http.serve (App.serveEffect router (store.store StoreSchema String) id) config)
   | _ => return none
 
 /-- On loops, a call that meets another writer's lock is tried again once its backoff has
@@ -487,8 +485,8 @@ def liveAnnouncements : IO (List (String × Bool)) := do
   let sqLiveStore ← Sqlite.Database.open ":memory:"
   unless (← prepare sqLiveStore LanesTests.LiveServe.LiveNotesDb.schema).isEmpty do
     return [("sqlite live serve: schema starts", false)]
-  let serveBackend := (sqLiveStore.store LanesTests.LiveServe.LiveNotesDb String [LanesTests.LiveServe.notes.table.name]).backend id
-  let serveResults ← LanesTests.LiveServe.serving "sqlite live serve" serveBackend sqLiveStore.announcements 200
+  let liveStore := sqLiveStore.store LanesTests.LiveServe.LiveNotesDb String [LanesTests.LiveServe.notes.table.name]
+  let serveResults ← LanesTests.LiveServe.serving "sqlite live serve" liveStore sqLiveStore.announcements 200
   return [
     ("sqlite live: watchQuery returns answer with commit version and read spans",
       match first, second with

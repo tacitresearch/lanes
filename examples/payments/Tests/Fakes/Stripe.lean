@@ -3,7 +3,7 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes.Testing
-import Shop.Services.Stripe
+import Proofs.Stripe
 
 /-! Fake HTTP Stripe PaymentIntents server for `examples/payments/Tests/Main.lean`. -/
 

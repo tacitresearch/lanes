@@ -27,18 +27,6 @@ lanes_data inductive Status where
 
 namespace Status
 
-def next : Status → Status → Bool
-  | .requiresPaymentMethod, .requiresConfirmation | .requiresPaymentMethod, .requiresAction
-  | .requiresPaymentMethod, .processing | .requiresPaymentMethod, .succeeded
-  | .requiresPaymentMethod, .canceled => true
-  | .requiresConfirmation, .requiresPaymentMethod | .requiresConfirmation, .requiresAction
-  | .requiresConfirmation, .processing | .requiresConfirmation, .succeeded
-  | .requiresConfirmation, .canceled => true
-  | .requiresAction, .requiresPaymentMethod | .requiresAction, .processing
-  | .requiresAction, .succeeded | .requiresAction, .canceled => true
-  | .processing, .requiresPaymentMethod | .processing, .succeeded => true
-  | _, _ => false
-
 /-- The webhook sent when a payment enters a status, if any. -/
 def event : Status → Option String
   | .requiresPaymentMethod => some "payment_intent.payment_failed"

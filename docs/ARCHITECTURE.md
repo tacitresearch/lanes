@@ -8,8 +8,8 @@ claims and its limits are in `docs/CLAIMS.md`, the rules in `AGENTS.md`, and wha
 
 All logic is pure functions. Application state transitions are pure `SERIALIZABLE` `DbM`
 transactions (`TxnME` / `QueryME`) over typed `lanes_data schema` tables (`TableMap`); protocol and
-worker state machines are pure step functions (`Model.Process.step`, `Lanes/Model/`) explored by
-the model checker and proved in Lean. IO happens only in small shells, each of which performs what
+worker state machines are pure step functions (`WebSocket.Session.stepTyped`, `Db.Lease.next`)
+explored by the model checker and proved in Lean. IO happens only in small shells, each of which performs what
 a pure function decides.
 
 A step or transaction decides and never acts. A `DbM` transaction produces typed `TableRef`
@@ -76,7 +76,9 @@ thread.
 
 Every application is served by one function, `Http.serve` (`Lanes/Web/IO/Cores.lean`), given an
 `Http.App`: `App.serveEffect` (an `Effect.EffectRouter` with its WebSocket routes and `Http.Hub`,
-over a per-core `Cores.EffectBackend`, which `Db.Store.backend` gives) or `App.respond` (a pure handler). `ServerConfig` holds the server options, `arrive` among them.
+over a `Db.Store`) or `App.respond` (a pure handler). `App.serveBackend` is the layer under
+`App.serveEffect`, over per-core `Cores.EffectBackend` drivers; the server's own tests build
+drivers by hand for it. `ServerConfig` holds the server options, `arrive` among them.
 `serve` says on standard error where it serves (`Ops.startNotice`).
 
 A transaction's effects leave after its commit: as jobs, and as what live routes tell their pages.
@@ -170,9 +172,10 @@ its directory layers (`Directory == Library == Layer`, `LanesCli/Layers.lean`): 
 
 - **Specification model and semantics**: pure transition processes (`Process`), specs (`Spec`),
   refinement (`Refines`), weak-fairness liveness (`LeadsTo`), and `Outside` composition for
-  checking adapters beside external service models. A `Process` is a pure adapter or protocol
-  machine (a WebSocket session, a credential refresher), not a request or a job: those are tasks
-  (`Lanes/Db/Program.lean`). `Lanes/Model/`. Gate: `LanesTests/Axioms/Model.lean`.
+  checking adapters beside external service models. A `Process` wraps a pure adapter or
+  protocol machine for a check (a credential refresher, an HTTP caller); no production module
+  imports it, and a machine the server runs (`Lanes/Web/Http/WebSocketSession.lean`) is a plain
+  step function. A request or a job is a task (`Lanes/Db/Program.lean`). `Lanes/Model/`. Gate: `LanesTests/Axioms/Model.lean`.
 - **The gate and the HTTP server**: the gate decodes each request into an input, arms its
   deadline, and answers with the store's response or `504`. Connections, streams, WebSockets,
   `Http.Hub`, TLS and the operators' pages are around it. `Lanes/Web/Http/`, `Lanes/Web/IO/`.
@@ -222,7 +225,7 @@ its directory layers (`Directory == Library == Layer`, `LanesCli/Layers.lean`): 
   under its job's run and records its verdict under its lease, so workers of several instances
   share one table. Acting once is a key stored in the transaction.
   `Lanes/Db/{Jobs,Lease,Program,Once}.lean`; `Lanes/Web/IO/Jobs.lean` performs a worker's steps.
-  Safety theorems live in `Lanes/Db/{JobsSound,LeaseSound,OnceSound}.lean`; the lease invariants
+  Safety theorems live in `Lanes/Db/{JobsSound,LeaseTxnSound,LeaseRecordsSound,LeaseTasksSound,LeaseSound,OnceSound}.lean`; the lease invariants
   and fair liveness are model-checked in `LanesTests/Lease.lean`. Gate: `LanesTests/Axioms/Db.lean`.
 - **The checker**: `Check.search` explores every interleaving of a small instance,
   `Lanes/Check/Lasso.lean` (`Check.live`) searches for fair liveness counterexamples, and

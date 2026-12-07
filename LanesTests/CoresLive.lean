@@ -120,7 +120,7 @@ def gated : IO (List (String × Bool)) := do
   let calls ← IO.mkRef ([] : List Q)
   let held : IO.Promise Unit ← IO.Promise.new
   let lines ← IO.mkRef #[]
-  let server ← Http.serve (App.serveEffect router (backend calls held))
+  let server ← Http.serve (App.serveBackend router (backend calls held))
       { port := 0, cores := 1, gate := { maxPending := 1, requestTimeout_ms := 5000 }
         ops := LanesTests.Ops.opsConfig lines }
   let port := server.port
@@ -172,7 +172,7 @@ def spread : IO (List (String × Bool)) := do
   let calls ← IO.mkRef ([] : List Q)
   let held : IO.Promise Unit ← IO.Promise.new
   let lines ← IO.mkRef #[]
-  let server ← Http.serve (App.serveEffect router (backend calls held))
+  let server ← Http.serve (App.serveBackend router (backend calls held))
       { port := 0, cores := 2, ops := LanesTests.Ops.opsConfig lines }
   let port := server.port
   stopOnThrow server do
@@ -212,7 +212,7 @@ def placed : IO (List (String × Bool)) := do
   let calls ← IO.mkRef ([] : List Q)
   let held : IO.Promise Unit ← IO.Promise.new
   let lines ← IO.mkRef #[]
-  let server ← Http.serve (App.serveEffect router (backend calls held))
+  let server ← Http.serve (App.serveBackend router (backend calls held))
       { port := 0, cores := 4, connections_max := 6, ops := LanesTests.Ops.opsConfig lines }
   let port := server.port
   stopOnThrow server do
@@ -268,7 +268,7 @@ def unstarted : IO (List (String × Bool)) := do
       return ()
     driver := fun () => { query := fun _ _ q _ => (nomatch q), txn := fun _ _ _ _ => pure () }
   }
-  let started ← (Http.serve (App.serveEffect router failing) { port := 0, cores := 3 }).toBaseIO
+  let started ← (Http.serve (App.serveBackend router failing) { port := 0, cores := 3 }).toBaseIO
   return [
     ("cores: a server with a core that cannot start throws what the core threw",
       match started with
@@ -411,7 +411,7 @@ def stopPiped : IO (List (String × Bool)) := do
           d.txn id m c onDone
           discard <| IO.wait held.result? }
   }
-  let server ← Http.serve (App.serveEffect router busy) { port := 0, cores := 1 }
+  let server ← Http.serve (App.serveBackend router busy) { port := 0, cores := 1 }
   let port := server.port
   stopOnThrow server (release := held.resolve ()) do
     let waiting ← IO.asTask (prio := .dedicated) (get port "commit")
@@ -585,7 +585,7 @@ def driverCancelOn504 : IO (List (String × Bool)) := do
       cancel := fun id => cancelled.modify (·.push id)
     }
   }
-  let server ← Http.serve (App.serveEffect router drvBackend)
+  let server ← Http.serve (App.serveBackend router drvBackend)
     { port := 0, cores := 1, tick_ms := 20, gate := { requestTimeout_ms := 120 } }
   let port := server.port
   let directOk ← stopOnThrow server do
@@ -714,7 +714,7 @@ def acceptBurst : IO (List (String × Bool)) := do
         | .call _ => do
           IO.sleep 500
           onDone (.ok 7) } }
-  let server ← Http.serve (.serveEffect router slow)
+  let server ← Http.serve (.serveBackend router slow)
     { port := 0, cores := 1, reusePort := true, accepts_max := 4 }
   let port := server.port
   stopOnThrow server do
@@ -828,7 +828,7 @@ def effectRouterLive : IO (List (String × Bool)) := do
       return true
     listen := fun _ _ => return pure () }
   let hub ← Hub.new {} (some discBridge)
-  let server ← Http.serve (.serveEffect fullRouter backend
+  let server ← Http.serve (.serveBackend fullRouter backend
       { runExt := fun op => op, password := { cost := { ops := 1, mem_kib := 64 } }, hub := some hub }) {
     port := 0, cores := 1
     ops := { metricsPath := some "/metrics"
@@ -990,7 +990,7 @@ def f2LiveRegressions : IO (List (String × Bool)) := do
   }
   let router : Effect.EffectRouter (Db.QueryM Db.Schema) (Db.TxnM Db.Schema) :=
     { endpoints := rlSub.mount ++ dbSub.mount }
-  let server ← Http.serve (App.serveEffect router ((mem.store Db.Schema String).backend id))
+  let server ← Http.serve (App.serveEffect router (mem.store Db.Schema String) id)
     { port := 0, cores := 1, offload_max := 0 }
   let port := server.port
   stopOnThrow server do
@@ -1006,7 +1006,7 @@ def f2LiveRegressions : IO (List (String × Bool)) := do
         p1.status == 200 && String.fromUTF8? p1.body == some "127.0.0.1"
           && p2.status == 200
           && p3.status == 429),
-      ("effectRouter: on-loop App.serveEffect runs DB .query/.txn with Memory.Database.store and offload_max := 0",
+      ("effectRouter: on-loop App.serveBackend runs DB .query/.txn with Memory.Database.store and offload_max := 0",
         wRes.status == 201 && rRes.status == 200 && String.fromUTF8? rRes.body == some "on-loop") ]
 
 /-- `Conn.receive` compacts lazily (`pos * 2 ≥ size`), and `WebSocket.Session.fragments` chunks

@@ -185,14 +185,7 @@ structure Store (S E : Type) [Tables S] where
   query : {β : Type} → String → QueryME S E β → Async (Outcome E β)
   /-- The answer, the version it was read at, and what it read. -/
   watch : {β : Type} → String → QueryME S E β → Async (Outcome E (β × Version × List Span))
-  /-- The same calls on each core's loop, for `Http.App.serveEffect`. -/
+  /-- The same calls on each core's loop (`Http.App.serveEffect`). -/
   onCores : Http.Cores.EffectBackend (QueryME S E) (fun R => String × TxnME S E R) E
-
-/-- The store on each core's loop, for a router whose commands `run` gives their transactions,
-each counted under its `kind`. -/
-def Store.backend {S E : Type} [Tables S] {Cmd : Type → Type v} (store : Store S E)
-    (run : {R : Type} → Cmd R → TxnME S E R) (kind : {R : Type} → Cmd R → String := fun _ => "txn") :
-    Http.Cores.EffectBackend (QueryME S E) Cmd E :=
-  store.onCores.mapCmd fun c => (kind c, run c)
 
 end Lanes.Db

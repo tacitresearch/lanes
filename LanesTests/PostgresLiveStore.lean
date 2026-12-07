@@ -103,7 +103,7 @@ def live : IO (List (String × Bool)) := do
   let many ← within 5000 do return (← heard.get).size ≥ 3
   IO.sleep 300
   let srv ← Http.serve
-    (App.serveEffect router ((db.store PgLiveDb String liveTables).backend id)
+    (App.serveEffect router (db.store PgLiveDb String liveTables) id
       (opts := { live := { keys := [⟨0, Hmac.Key.of LanesTests.LiveServe.key⟩] }
                  announcements := some ann }))
     { port := 0, cores := 1 }
@@ -117,7 +117,7 @@ def live : IO (List (String × Bool)) := do
   let prunePrep ← (dbPrune.prepareSchema PgLiveDb.schema liveTables).block
   unless prunePrep.isEmpty do return [(s!"postgres live store: prune prepareSchema: {prunePrep}", false)]
   let pruneSrv ← Http.serve
-    (App.serveEffect router ((dbPrune.store PgLiveDb String liveTables).backend id)
+    (App.serveEffect router (dbPrune.store PgLiveDb String liveTables) id
       (opts := { live := { keys := [⟨0, Hmac.Key.of LanesTests.LiveServe.key⟩] }
                  announcements := some dbPrune.announcements }))
     { port := 0, cores := 1 }
@@ -442,8 +442,8 @@ def onLoopEffectAndDbMLive : IO (List (String × Bool)) := do
   let effRouter : Effect.EffectRouter (QueryM Schema) (TxnM Schema) := { endpoints := sub.mount }
   let liveOpts : Live.Options := { keys := [⟨0, Hmac.Key.of LanesTests.LiveServe.key⟩], recheck_ms := 600000 }
   let srv ← Http.serve
-    (App.serveEffect effRouter ((db.store Schema String [notes.table.name]).backend id)
-      { live := liveOpts, announcements := some db.announcements })
+    (App.serveEffect effRouter (db.store Schema String [notes.table.name]) id
+      (opts := { live := liveOpts, announcements := some db.announcements }))
     { port := 0, cores := 1, offload_max := 0, gate := { requestTimeout_ms := 300 }, poll_ms := 20 }
   let p := srv.port
   try
@@ -496,8 +496,7 @@ def serve : IO (List (String × Bool)) := do
   let liveTables := [LanesTests.LiveServe.notes.table.name]
   let prep ← (db.prepareSchema LanesTests.LiveServe.LiveNotesDb.schema liveTables).block
   unless prep.isEmpty do return [(s!"postgres live serve: prepareSchema: {prep}", false)]
-  let backend := (db.store LanesTests.LiveServe.LiveNotesDb String liveTables).backend id
-  let base ← LanesTests.LiveServe.serving "postgres live serve" backend db.announcements 1500
+  let base ← LanesTests.LiveServe.serving "postgres live serve" (db.store LanesTests.LiveServe.LiveNotesDb String liveTables) db.announcements 1500
   let f2 ← onLoopEffectAndDbMLive
   return base ++ f2
 
