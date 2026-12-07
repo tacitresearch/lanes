@@ -138,42 +138,31 @@ theorem next_commits {s s' : State X S A R D} {l : Label X A OE} (h : (l, s') �
     obtain ⟨_, -, -, rfl⟩ := h; exact .inl rfl
 
 /-- **The service refines the store.** When every transaction of every task is a command of
-`h`, each step of `Service.model` leaves the database as it was or is a command sent, committed
-and answered in `Store.spec h`: the model reaches no database the store's step relation does
-not. -/
+`h`, each step of `Service.model` leaves the database as it was or is a committed command of
+`Store.spec h`: the model reaches no database the store's step relation does not. -/
 theorem refines_store (h : CmdHandler S E Cmd) (huses : ∀ x, Uses h (app.task x)) :
     Refines (model app).toSpec (Store.spec h app.db)
-      (fun s w => w.db = s.db ∧ w.pending = [] ∧ w.done = []) where
+      (fun s w => w.db = s.db) where
   init s hs := by
     simp only [Model.toSpec, model, List.mem_singleton] at hs
     subst hs
-    exact ⟨{ db := app.db }, rfl, rfl, rfl, rfl⟩
+    exact ⟨{ db := app.db }, rfl, rfl⟩
   step s w l s' hR htr := by
-    obtain ⟨hdb, hpending, hdone⟩ := hR
     rcases next_commits app htr with hsame | ⟨r, β, c, k, a, used, moment, firstId, heq, hrun⟩
-    · exact ⟨[], w, .refl, hdb.trans hsame.symm, hpending, hdone⟩
+    · exact ⟨[], w, .refl, hR.trans hsame.symm⟩
     · have hu : Uses h (app.left r) := Uses.rest r.seen (huses r.start)
       rw [heq] at hu
       obtain ⟨cmd, rfl⟩ := hu.1
       have hexec : Store.leanExec h cmd moment (ids firstId) w.db = some (.ok (a, s'.db)) := by
-        simp [Store.leanExec, hdb, hrun, Except.map]
-      let w₁ : Store.Snapshot S E Cmd := { w with pending := w.pending ++ [.mk 0 cmd] }
-      let w₂ : Store.Snapshot S E Cmd :=
-        { w₁ with db := s'.db, pending := [], done := w₁.done ++ [.mk 0 (.ok a)] }
-      let w₃ : Store.Snapshot S E Cmd := { w₂ with done := [] }
-      have h₁ : (Store.spec h app.db).Tr w (.send 0 cmd) w₁ := Store.Step.send 0 cmd
-      have h₂ : (Store.spec h app.db).Tr w₁ (.commitPending 0 cmd moment (ids firstId)) w₂ :=
-        Store.Step.commitPending (rest := []) (by simp only [w₁, hpending]; exact .head []) hexec
-      have h₃ : (Store.spec h app.db).Tr w₂ (.deliver 0 (.ok a : Outcome E β)) w₃ :=
-        Store.Step.deliver (rest := []) (by simp only [w₂, w₁, hdone]; exact .head [])
-      exact ⟨_, w₃, .step h₁ (.step h₂ (.step h₃ .refl)), rfl, rfl, rfl⟩
+        simp [Store.leanExec, hR, hrun, Except.map]
+      exact ⟨_, { db := s'.db }, .single (.commit hexec), rfl⟩
 
 /-- What every command of `h` preserves holds of the database in every state of a service whose
 transactions are commands of `h`: `Store.invariant`, carried along the refinement. -/
 theorem invariant_of_store (h : CmdHandler S E Cmd) (huses : ∀ x, Uses h (app.task x))
     {I : S → Prop} (hinit : I app.db) (hpres : CmdPreserves h.run I) :
     (model app).toSpec.Invariant fun s => I s.db := fun s hs => by
-  obtain ⟨w, ⟨hdb, -, -⟩, hI⟩ :=
+  obtain ⟨w, hdb, hI⟩ :=
     (refines_store app h huses).preserves_invariant (Store.invariant hinit hpres) s hs
   exact hdb ▸ hI
 
