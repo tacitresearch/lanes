@@ -246,8 +246,8 @@ def tests : List (String × Bool) :=
 /-- info: 'Lanes.Model.Rpc.Port.answered_le_called' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Model.Rpc.Port.answered_le_called
 
-/-- info: 'Lanes.Check.Model.reachable_iff_toSpecWith' does not depend on any axioms -/
-#guard_msgs in #print axioms Lanes.Check.Model.reachable_iff_toSpecWith
+/-- info: 'Lanes.Check.Model.reachable_iff_constrainedSpec' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.Check.Model.reachable_iff_constrainedSpec
 
 /-- info: 'Lanes.Check.Model.reachable_iff_toSpec' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Lanes.Check.Model.reachable_iff_toSpec

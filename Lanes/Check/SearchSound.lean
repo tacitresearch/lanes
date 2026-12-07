@@ -1030,7 +1030,7 @@ end SearchTheorems
 /-! ## Soundness directly over `Lanes.Model.Spec` -/
 
 /-- Constrained reachability of `Check.Model` coincides with `Spec.Reachable` of `constrainedSpec`. -/
-theorem Model.reachable_iff_toSpecWith (m : Model S L) (constraint : S → Bool) (s : S) :
+theorem Model.reachable_iff_constrainedSpec (m : Model S L) (constraint : S → Bool) (s : S) :
     m.Reachable constraint s ↔ (m.constrainedSpec constraint).Reachable s := by
   constructor
   · intro h
@@ -1047,7 +1047,7 @@ theorem Model.reachable_iff_toSpecWith (m : Model S L) (constraint : S → Bool)
 /-- Unconstrained reachability of `Check.Model` coincides with `Spec.Reachable` of `toSpec`. -/
 theorem Model.reachable_iff_toSpec (m : Model S L) (s : S) :
     m.Reachable (fun _ => true) s ↔ m.toSpec.Reachable s := by
-  rw [Model.reachable_iff_toSpecWith]
+  rw [Model.reachable_iff_constrainedSpec]
   constructor
   · rintro ⟨s₀, ls, hinit, hmtr⟩
     refine ⟨s₀, ls, hinit.1, ?_⟩
@@ -1063,7 +1063,7 @@ theorem Model.reachable_iff_toSpec (m : Model S L) (s : S) :
     | step htr _ ih => exact .step ⟨htr, rfl⟩ ih
 
 /-- The constrained spec refines the unconstrained spec identically. -/
-theorem Model.toSpecWith_refines_toSpec (m : Model S L) (constraint : S → Bool) :
+theorem Model.constrainedSpec_refines_toSpec (m : Model S L) (constraint : S → Bool) :
     Lanes.Model.Refines (m.constrainedSpec constraint) m.toSpec Eq where
   init s hs := ⟨s, hs.1, rfl⟩
   step _ _ l s' hR htr := by subst hR; exact ⟨[l], s', .single htr.1, rfl⟩
@@ -1103,7 +1103,7 @@ theorem search_sound_toSpec [BEq S] [LawfulBEq S] [Hashable S]
     {name : String} {p : S → Bool} (hp : .always name p ∈ props) :
     (m.constrainedSpec opts.constraint).Invariant (fun s => p s = true) :=
   fun s hs =>
-    search_sound_of_lawful hfailure hcomplete hp ((m.reachable_iff_toSpecWith opts.constraint s).mpr hs)
+    search_sound_of_lawful hfailure hcomplete hp ((m.reachable_iff_constrainedSpec opts.constraint s).mpr hs)
 
 /-- A complete PASS (`Report.ok = true`) of `Check.search` proves every `always` property as a
 `Lanes.Model.Spec.Invariant` over `m.constrainedSpec opts.constraint`. -/
@@ -1125,7 +1125,7 @@ theorem search_violated_spec [BEq S] [Hashable S]
     t.Valid m ∧ (m.constrainedSpec opts.constraint).Reachable t.last ∧
       ∃ p, .always name p ∈ props ∧ p t.last = false := by
   obtain ⟨hval, hreach, hp⟩ := search_violated h
-  exact ⟨hval, (m.reachable_iff_toSpecWith opts.constraint t.last).mp hreach, hp⟩
+  exact ⟨hval, (m.reachable_iff_constrainedSpec opts.constraint t.last).mp hreach, hp⟩
 
 /-- A witness reported by `Check.search` reaches a witnessing state in
 `m.constrainedSpec opts.constraint`. -/
@@ -1136,6 +1136,6 @@ theorem search_witness_spec [BEq S] [Hashable S]
     t.Valid m ∧ (m.constrainedSpec opts.constraint).Reachable t.last ∧
       ∃ p, .sometimes name p ∈ props ∧ p t.last = true := by
   obtain ⟨hval, hreach, hp⟩ := search_witness h
-  exact ⟨hval, (m.reachable_iff_toSpecWith opts.constraint t.last).mp hreach, hp⟩
+  exact ⟨hval, (m.reachable_iff_constrainedSpec opts.constraint t.last).mp hreach, hp⟩
 
 end Lanes.Check

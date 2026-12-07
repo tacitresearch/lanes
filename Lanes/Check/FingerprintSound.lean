@@ -208,7 +208,7 @@ theorem fingerprint_violated_spec {name : String} {t : Trace S L}
     t.Valid m ∧ (m.constrainedSpec opts.constraint).Reachable t.last ∧
       ∃ p, .always name p ∈ props ∧ p t.last = false := by
   obtain ⟨hval, hreach, hp⟩ := fingerprint_violated h
-  exact ⟨hval, (m.reachable_iff_toSpecWith opts.constraint t.last).mp hreach, hp⟩
+  exact ⟨hval, (m.reachable_iff_constrainedSpec opts.constraint t.last).mp hreach, hp⟩
 
 /-- A deadlock reported by `Check.fingerprint` reaches a deadlocked state in
 `m.constrainedSpec opts.constraint`. -/
@@ -218,7 +218,7 @@ theorem fingerprint_deadlock_spec {t : Trace S L}
       (∀ l s, ¬(m.constrainedSpec opts.constraint).Tr t.last l s) ∧
       opts.terminal t.last = false := by
   obtain ⟨hval, hreach, hstuck, hterm⟩ := fingerprint_deadlock h
-  refine ⟨hval, (m.reachable_iff_toSpecWith opts.constraint t.last).mp hreach, ?_, hterm⟩
+  refine ⟨hval, (m.reachable_iff_constrainedSpec opts.constraint t.last).mp hreach, ?_, hterm⟩
   intro l s htr
   have := hstuck l s htr.1
   rw [htr.2] at this
@@ -231,7 +231,7 @@ theorem fingerprint_witness_spec {name : String} {t : Trace S L}
     t.Valid m ∧ (m.constrainedSpec opts.constraint).Reachable t.last ∧
       ∃ p, .sometimes name p ∈ props ∧ p t.last = true := by
   obtain ⟨hval, hreach, hp⟩ := fingerprint_witness h
-  exact ⟨hval, (m.reachable_iff_toSpecWith opts.constraint t.last).mp hreach, hp⟩
+  exact ⟨hval, (m.reachable_iff_constrainedSpec opts.constraint t.last).mp hreach, hp⟩
 
 /-- Soundness of `Check.fingerprint` directly over `Model.constrainedSpec`: the report is always marked
 `fingerprinted = true` (never claiming an exhaustive pass), and every reported violation, deadlock,
