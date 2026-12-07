@@ -1,7 +1,7 @@
 # Contention under `SERIALIZABLE`: what is measured and what is not
 
-An audit for issue #889, of commit `d5193e781cf8`. It reads the benchmark and the claims. It
-changes no code and runs no benchmark.
+An audit for issue #889, of commit `d5193e781cf8`. It reads the benchmark and the claims and
+changes no code. One small smoke run is under "Smoke test".
 
 ## Headline findings
 
@@ -303,7 +303,31 @@ both tables only grow, so their indexes do too.
 
 ## Smoke test
 
-SMOKE_TEST_PLACEHOLDER
+These are smoke-test numbers, not measurements. They show only that the workloads still build
+and run at commit `d5193e7`. The container is shared and noisy, has 4 CPUs, and runs the load
+generator, the server and PostgreSQL 16.15 together. Each run was made once.
+
+- Built with `go build` in `bench/go` and `lake build benchDb` in `bench/`.
+- Run as root under `scripts/with-postgres`, driving each server by hand: `bench/run.sh` starts a
+  PostgreSQL of its own, which `initdb` refuses as root. So the report of
+  `bench/go/summary/main.go` (attempts and conflicts a request) was not produced. Rollbacks are
+  the `xact_rollback` delta of `pg_stat_database`, warm-up included.
+- Each run: 8 connections, pool of 8, 2 cores, 1 s warm-up, 3 s measured.
+
+| Server | Path | Requests a second | Non-2xx (of requests) | Commits | Rollbacks | p50 / p99 |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| `lanes-db-write` | `/write/{conn}` | 3,872 | 0 of 11,617 | 15,522 | 0 | 1.9 ms / 4.9 ms |
+| `lanes-db-contend` | `/write/0` | 803 | 71 of 2,410 | 3,069 | 1,384 | 1.2 ms / 134 ms |
+| `hot-go-one` | `/hot/0` | 793 | 37 of 2,379 | 3,153 | 1,235 | 1.3 ms / 221 ms |
+
+What the smoke test shows:
+
+- All three workloads start, load their rows and answer after the cleanup. No errors and no
+  reconnects.
+- The write workload on separate rows had no rollback.
+- On one row both the Lanes server and the Go server rolled back and answered some requests
+  `503` at the retry bound. So the conflict and retry path runs end to end on the v0.1 driver.
+- Nothing here says how the rates compare with the recorded ones, or Lanes with Go.
 
 ## What I verified / what I inferred
 
@@ -336,7 +360,7 @@ Inferred, not run:
 
 Not done:
 
-- No benchmark and no build was run. Question 3 of issue #889, whether the recorded numbers
+- No benchmark was run beyond the smoke test above. Question 3 of issue #889, whether the recorded numbers
   still hold after the v0.1 cleanup, is open until `lanes-db-contend` and the write workloads
   run on the warm machine.
 - `bench/profile.sh` and `bench/sample_shares.py` were searched for workloads and hold none;
