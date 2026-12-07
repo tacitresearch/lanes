@@ -150,9 +150,15 @@ def serving (label : String)
     if e.event == some "watching" && !(← wrote.get) then
       wrote.set true
       discard <| get port ["write", "1", "b"]
+  -- `told` may have been told of write "a", heard after its watch; `token` did not see "b", so a watch under it is told once "b" is heard.
+  let heard ← subWatch port [token] (fun es => !(named "changed" es).isEmpty)
   let fresh := ((← get port ["notes", "1"]).header? Live.tokenHeader).getD ""
-  let untouched ← subWatch port [fresh] (fun _ => false) (timeout_ms := 500) fun e => do
-    if e.event == some "watching" then discard <| get port ["write", "9", "z"]
+  let nine := ((← get port ["notes", "9"]).header? Live.tokenHeader).getD ""
+  let wroteNine ← IO.mkRef false
+  let apart ← subWatch port [fresh, nine] (fun es => !(named "changed" es).isEmpty) fun e => do
+    if e.event == some "watching" && !(← wroteNine.get) then
+      wroteNine.set true
+      discard <| get port ["write", "9", "z"]
   -- POST subscription handle API: create, attach via ?sub=<handle>, in-place upsert without SSE teardown, remove, close.
   let subTok1 := ((← get port ["notes", "1"]).header? Live.tokenHeader).getD ""
   let subTok2 := ((← get port ["notes", "2"]).header? Live.tokenHeader).getD ""
@@ -281,7 +287,7 @@ def serving (label : String)
     (s!"{label}: the stream opens, and a write to what a route read is told as its index",
       named "watching" told == ["1"] && named "changed" told == ["0"]),
     (s!"{label}: a write to a row a route did not read is not told",
-      named "watching" untouched == ["1"] && named "changed" untouched == []),
+      named "changed" heard == ["0"] && named "watching" apart == ["2"] && named "changed" apart == ["1"]),
     (s!"{label}: POST subscription handle supports create, ?sub= SSE, in-place upsert without teardown, remove, and close",
       subCreateRes.status == 200 && !subHandle.isEmpty && subUpsertWasOk
         && named "watching" subEvents == ["1"] && named "changed" subEvents == ["1"]
