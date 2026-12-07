@@ -11,8 +11,8 @@ import Lanes.Testing.Unstored
 What the oracles of the typed store's model share (`oracles/postgres`): a schema with every
 column type as a key, an index column and a nullable column; the steps of a call; calls at
 random over values at the edges of each type; a run as JSON; and a call run on a `Wire` one
-round trip at a time, by the pure functions the driver follows (`Sql.start`, `Sql.reply`,
-`Sql.committed`, `Retry.next`).
+round trip at a time, by the pure functions the driver follows (`Typed.DbMLiveStage.begin`,
+`Typed.DbMLiveStage.next`, `Typed.DbMLiveStage.advance`, `Retry.next`).
 
 A call is a list of steps: an operation of the query subset, or a transaction that writes what
 depends on what it read (`incr`, `tally`, `branch`, and the outbox's `enqueue`, `claim`,

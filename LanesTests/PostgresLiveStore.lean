@@ -510,13 +510,13 @@ def onLoopEffectAndDbMLive : IO (List (String × Bool)) := do
     return [
       ("postgres dbm live: watchQuery captures snapshot/spans and runTxn announces RETURNING changes to lanes_announced",
         dbmLiveOk),
-      ("postgres effectRouter: on-loop App.serve runs DbM .query/.txn/.liveQuery with offload_max=0, preserves .aborted (422), and delivers live SSE invalidations",
+      ("postgres App.serve: on-loop App.serve runs DbM .query/.txn/.liveQuery with offload_max=0, preserves .aborted (422), and delivers live SSE invalidations",
         rPut.status == 201
           && rGet.status == 200 && String.fromUTF8? rGet.body == some "on-loop-pg"
           && rAbort.status == 422 && String.fromUTF8? rAbort.body == some "aborted:domain-boom"
           && !liveTok.isEmpty
           && sseEvents.any (·.event == some "changed")),
-      (s!"postgres effectRouter: Gate 504 timeout cancels slow pg_sleep(5) query via CancelRequest (elapsed={slowElapsed}ms)",
+      (s!"postgres App.serve: Gate 504 timeout cancels slow pg_sleep(5) query via CancelRequest (elapsed={slowElapsed}ms)",
         rSlow.status == 504 && slowElapsed < 3000
           && rAfterCancel.status == 200 && String.fromUTF8? rAfterCancel.body == some "updated-pg") ]
   catch e =>

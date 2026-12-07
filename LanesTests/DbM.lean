@@ -713,7 +713,7 @@ def testJobsDbM : Bool :=
 def testOnceAndAuthDbM : Bool :=
   let m : Moment := { now_ms := 1000, seed := 1 }
   let ids : Nat → Int64 := fun i => Int64.ofNat i
-  -- 1. Once.Keys DbM API
+  -- 1. Db.Keys DbM API
   let keys : Keys String := { name := "idem_m", payload := Jobs.Payload.text }
   let keyRef : TableRef (TableMap String Keys.KeyEntry) String Keys.KeyEntry :=
     { codec := Keys.KeyEntry.tableCodec keys.name
@@ -916,7 +916,7 @@ def tests : List (String × Bool) :=
     ("DbM audit regressions: unique secondary index parity, DP LIKE, nullable keyset guard, anyOf 512 cap", testAuditRegressions),
     ("Jobs hardening: LawfulJson payload, headroom, attemptsMax, saturating Int64, poison-pill, isolation, prune",
       testJobsHardening),
-    ("Once.Keys: byCreated secondary index and pruneBefore TTL retention", testOncePrune),
+    ("Db.Keys: byCreated secondary index and pruneBefore TTL retention", testOncePrune),
     ("Jobs DbM: lanes_data ToJson/FromJson payload, enqueueM/listDueM/claimM/poison-pill/finishWithM/pruneTerminalBeforeM",
       testJobsDbM),
     ("Once & Auth.Rows DbM: requestHash mismatch, replay, pruneBeforeM, Sessions & Failures TableRef APIs",

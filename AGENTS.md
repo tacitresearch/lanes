@@ -19,12 +19,14 @@ lake test                  # pure tests and live runtime tests (~2 min)
 lake exe lanesCheck        # larger model checks, random runs, scale checks (~20 s; run once, not in a loop)
 lake exe lanes lint        # static checks below, and that generated files are up to date
 lake exe lanes lint --fix  # rewrite generated files: TRUSTED.md line counts, README total, lowered baselines
-lake exe lanesReach --app examples/<name>  # proved-runs, on a built example (~1 s)
+lake exe lanesReach --app examples/<name>  # proved-runs and names, on a built example (~3 s)
+lake exe lanesReach --names                # the names the documents write (~1 s)
 lake exe lanes stats       # trusted-line total
 ```
 
-- Run `lake build --wfail`, `lake test`, `lake exe lanesCheck`, and `lake exe lanes lint` before
-  calling a task done. CI runs them in that order, checks that `lint --fix` changes nothing,
+- Run `lake build --wfail`, `lake test`, `lake exe lanesCheck`, `lake exe lanes lint`, and
+  `lake exe lanesReach --names` before calling a task done. CI runs them in that order, checks
+  that `lint --fix` changes nothing,
   builds and tests a generated app, checks the examples (each with
   `lake exe lanesReach --app examples/<name>`) and `bench/`, and runs `examples/rookery` in its
   own job. Documentation-only PRs are built and linted and skip the remaining jobs (see the
@@ -79,7 +81,7 @@ Checkouts on the same machine share build outputs via hard links from `.lake/bui
 
 ### What `lanes lint` checks
 
-`lanes lint` is text-based. `lanesReach` reads the built modules (`proved-runs`, below). The other checks requiring the elaborator—`no-io-in-step`, `bounded`, `field-leak`,
+`lanes lint` is text-based. `lanesReach` reads the built modules (`proved-runs` and `names`, below). The other checks requiring the elaborator—`no-io-in-step`, `bounded`, `field-leak`,
 `fn-length`—are not implemented.
 
 - `no-sorry`: no `sorry`, `admit`, or `sorryAx`.
@@ -132,6 +134,14 @@ and types (`LanesReach/Graph.lean` has the spec). Theorems are not followed: a p
 - `--why <name>` prints how a name is reached, `--subjects <theorem>` what a theorem is about,
   `--json` the gate's findings as JSON, and `--fixture` runs the checks' own tests (and those of
   `twins`).
+- `names`: every dotted name a Markdown file writes in backquotes with a capital first
+  (`Http.serveDispatch`) is a run of consecutive parts of a declaration's or a module's full name.
+  `lake exe lanesReach --names` reads the files outside the examples against the built modules of
+  `Lanes/`, `LanesTests/` and `LanesCli/`; an example's gate reads the example's own files against
+  the example and the test kit. A name of an example in a document outside it is written from the
+  example's namespace (`Shop.Web.router`) and is checked against the example's text only.
+- **Not caught by `names`**: single words, names in Lean comments, names that begin in lower
+  case, and a name that still exists and no longer does what the sentence says.
 - **Not caught**: a function `main` reaches that calls dead code only on a path no request takes;
   a definition named only in a reached function's type; two functions that both run, with the
   theorem on the lesser; and an example's theorem about a library definition nothing serves.

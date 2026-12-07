@@ -12,7 +12,7 @@ request is sent, the server's backend is ended (`pg_terminate_backend`) before t
 sent, or it is ended once the request is sent. `COMMIT` is one of the requests.
 
 Once the backend is gone, every row is read, and the run is checked against the model
-(`State.run`): a call answered committed took effect, one answered failed did not, and one
+(`Pg.allows`): a call answered committed took effect, one answered failed did not, and one
 answered unknown did either. A call is answered unknown only when the last request it sent was
 its `COMMIT`, and one whose backend was ended before that `COMMIT` was sent never took effect.
 

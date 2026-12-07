@@ -82,7 +82,6 @@ Lanes.Postgres.Conn.cancelBytes
 Lanes.Postgres.Conn.choose
 Lanes.Postgres.Conn.drain
 Lanes.Postgres.Conn.drainAcc
-Lanes.Postgres.Conn.encodeMessages
 Lanes.Postgres.Conn.fail
 Lanes.Postgres.Conn.fits
 Lanes.Postgres.Conn.ids

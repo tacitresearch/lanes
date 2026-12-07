@@ -23,7 +23,7 @@ through the workflow.
 - `lanes`: `Lanes.Http.App.respond` answering each request with `hello\n`, on one loop (`LanesHello.lean`).
 - `lanes-handler`: `Http.App.serve` on `Postgres.Database.store` with an empty
   `DbM` transaction (`LanesDb.lean`). It is the path of the database servers with nothing sent to
-  PostgreSQL, on loops (`Http.Cores.serveDispatch`), `CORES` of them.
+  PostgreSQL, on loops (`Http.serveDispatch`), `CORES` of them.
 - `lanes-handler-arrive`: `lanes-handler` with an `arrive` that does nothing, run off the core's
   thread for every request, on `OFFLOAD` threads (1, the default, or as many as the cores when 0): the
   cost of work in IO before a request. On the bench machine (64 CPUs, 32 cores for the server),
@@ -489,7 +489,7 @@ with `BEGIN` still sent alone:
 c7a.16xlarge, idle, 2026-11-29, commit 65114ebf1134. The server is pinned to CPUs 0 to 31.
 For hello-world the load generator has 32 to 63. For the database routes it has 32 to 47 and
 PostgreSQL 16.15 has 48 to 63. Three runs of 10 s, medians, `POOL` 64, `WAITING` 8,192.
-`lanes-handler` and `lanes-db-*` are `Postgres.Typed.serve` on 32 loops, each with 2
+`lanes-handler` and `lanes-db-*` run the PostgreSQL store on 32 loops, each with 2
 connections to PostgreSQL. No run was disturbed and no request failed.
 
 Requests a second at 64 / 256 / 1,024 connections. The other columns are at 256.
@@ -580,7 +580,7 @@ failed at 256, and p99 at 256. Run 46401527432, at commit 83ee55fc5, gave the sa
 
 ### v0.1 unified `Loop` + prepared `DbM` + `Router` apples-to-apples (1 server CPU devbox)
 
-2026-12-06, commit `19d92b2e98a1` (clean-slate v0.1 stack: unified `Loop` PostgreSQL `Engine.Wire`,
+2026-12-06, commit `19d92b2e98a1` (clean-slate v0.1 stack: unified `Loop` PostgreSQL `Postgres.Wire`,
 prepared statements with `BEGIN` pipelined on the first statement, `DbM`, and `Router` via
 `App.serve`), on a 2-vCPU KVM VM (`Intel(R) Xeon(R) CPU @ 2.30GHz`, Linux 6.18.65,
 PostgreSQL 16.15, Go 1.24.3 with `pgxpool` v5.8.0, Lean `v4.37.0-rc1`). The server is pinned to

@@ -43,7 +43,7 @@ what `lanes new` writes (`examples/counter`) and `examples/rookery` (with its mo
 API `SubRouter`s, off-core Argon2id extension effect, and live timeline), on PostgreSQL:
 
 1. The server reads it (`Http.Conn`), on the loop of the core its connection was given to
-   (`Http.Cores.serveDispatch`). One thread accepts, and gives each connection to the core that
+   (`Http.serveDispatch`). One thread accepts, and gives each connection to the core that
    holds the fewest (`Http.Acceptor`).
 2. The router parses the request into a typed value, enforces body size, CORS, authentication,
    role authorization, and CSRF rules (`Effect.Router.decide`), and produces a pure
@@ -55,7 +55,7 @@ API `SubRouter`s, off-core Argon2id extension effect, and live timeline), on Pos
 5. The store passes the call's `Moment` (wall clock and seed) and draws fresh row ids lazily via
    `DbM.freshId` from sequence blocks (memoized per retry in `Lanes/Db/CallFlow.lean`).
 6. The store runs the `DbM` computation on PostgreSQL at `SERIALIZABLE` (or `SERIALIZABLE READ ONLY`
-   for `QueryM`), on a non-blocking `Engine.Wire` connection of that core
+   for `QueryM`), on a non-blocking `Postgres.Wire` connection of that core
    (`Postgres.Database.store`, each attempt a `Postgres.Typed.DbMLiveStage`, compiling `DbM.both` to
    1-RTT pipelined batches). Read-only queries (`QueryM`) carry no write constructors by type;
    standalone read-only SQL (`RawQuery`, `Lanes/Db/RawSql.lean`) stays strictly outside `DbM`.
@@ -140,7 +140,7 @@ A store is behind an interface.
   (`Lanes/Web/IO/Router.lean`, `Lanes/Web/IO/Store.lean`); `Db.Worker.start` runs a
   jobs table's lease worker on a store's transactions (`Lanes/Web/IO/Jobs.lean`).
 - An application is generic in its store, and only its `main` names one.
-- Its store contract is stated over `DbM.Store.State` (`Lanes/Db/DbMModel.lean`) and proved in
+- Its store contract is `DbM.Store.spec` (`Lanes/Db/DbMModel.lean`), proved in
   `Lanes/Db/DbMStoreSound.lean`.
 - A migration takes the tables of an earlier version to the declared ones via a typed `MigrationOp`
   AST (`Db.Migration`, `Lanes/Db/Migration.lean`), compiling from one source of truth to PostgreSQL

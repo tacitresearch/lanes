@@ -2,7 +2,7 @@ import Rookery.Web
 import Tests.Model
 import Lanes.Testing
 
-/-! # Pure `Router.Loopback` and Argon2id tests for rookery -/
+/-! # Pure `Effect.Loopback` and Argon2id tests for rookery -/
 
 namespace Rookery.Check
 
@@ -144,7 +144,7 @@ def tests : List (String × Bool) :=
   let (lbS9, apiStale) := lbS8.send (apiReq .post ["post"] bobTok "{\"text\": \"old\", \"seq\": 1}")
   let (_, apiPage1) := lbS9.send (apiReq .get ["timeline"] bobTok)
   let (_, apiPage2) := lbS9.send (apiReq .get ["timeline"] bobTok "" [("before_s", "2001"), ("before_id", "999999")])
-  -- Password rehash through Router.Loopback when stored hash has another cost
+  -- Password rehash through Effect.Loopback when stored hash has another cost
   let dbOther :=
     match (signUpTxn Rookery.Check.config "ann" storedOther false).run {} (fun i => Int64.ofNat i) 0 RookeryDb.empty with
     | .ok (_, d, _) => d

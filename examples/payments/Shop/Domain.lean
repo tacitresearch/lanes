@@ -9,7 +9,7 @@ import Shop.Services.Stripe
 # A shop that charges each order once
 
 Typed schema (`lanes_data schema ShopDb`), `TableMap`, and pure `QueryM` / `TxnM` operations:
-- **Placing an order** (`placeOrder`) uses `Once.Keys.onceM` with `requestHash` payload-mismatch
+- **Placing an order** (`placeOrder`) uses `Keys.onceM` with `requestHash` payload-mismatch
   detection: adds the order and enqueues its charge job (`Jobs.Payload.json`) in one
   `SERIALIZABLE` `TxnM`. Reusing an `Idempotency-Key` with a different `(order, amount)` aborts
   with `ShopError.keyPayloadMismatch`.
@@ -55,7 +55,7 @@ lanes_data structure Order where
   deriving DecidableEq, Repr, Hashable
   table orders key id
 
-/-- The customers' idempotency keys (`Once.Keys` `*M` with `requestHash` mismatch detection). -/
+/-- The customers' idempotency keys (`Keys.onceM` with `requestHash` mismatch detection). -/
 def placed : Keys Bool := { name := "placed", payload := Payload.bool }
 
 lanes_data schema ShopDb where

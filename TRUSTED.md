@@ -150,7 +150,7 @@ Trusted of every C file (`native/`):
 
 - **Does:** `native/sqlite.c` binds a connection, a statement prepared on it and a run of the
   statement. `IO/Session.lean` keeps a connection's statements prepared and runs an attempt as
-  `Stage.begin` and `Stage.next` say (`Lanes/Services/Sqlite/Attempt.lean`).
+  `DbMStage.begin` and `DbMStage.next` say (`Lanes/Services/Sqlite/Attempt.lean`).
 - **Trusted:**
   - The C reads its arguments without taking them over, and frees what it makes. Paths with
     embedded NUL bytes are rejected in `lanes_sqlite_open`. Each prepared statement retains a
@@ -164,7 +164,7 @@ Trusted of every C file (`native/`):
     as its text. It checks `bytes_max` before allocating each value and stops where `Answer.bounded`
     says, past `rows_max` rows or `bytes_max` bytes.
   - One attempt at a time runs on a session.
-  - `Session.attempt` is `partial`: each answer moves its stage on, and a transaction has
+  - `Session.attemptDbM` is `partial`: each answer moves its stage on, and a transaction has
     finitely many operations.
 - **Not tested:** an answer of `SQLITE_IOERR`, `SQLITE_FULL` or `SQLITE_NOMEM` from a real
   disk; `LanesTests/Sqlite/Sql.lean` checks what an attempt does with each at `BEGIN`, at an
@@ -185,7 +185,7 @@ Trusted of every C file (`native/`):
     `SQLITE_BUSY` once the connection's wait is up. A reader of a file in WAL mode reads one
     committed state, and its own write is busy if a commit came after that state.
   - After a `COMMIT` answered busy, the transaction is still open. After any other error the
-    transaction may be open or not. `Session.attempt` throws when one is still open after its
+    transaction may be open or not. `Session.attemptDbM` throws when one is still open after its
     `ROLLBACK`, and its caller uses that connection no more.
   - A `STRICT` table refuses a value of another type. `COLLATE BINARY` compares text as its
     UTF-8 bytes, a `BLOB` compares as its bytes, and an `INTEGER` as a signed 64-bit integer.
@@ -246,7 +246,7 @@ Trusted of every C file (`native/`):
     byte waits for a report that will not come.
   - *One thread.* Every reference a core makes is used by its thread alone. The cores share
     `Cores.Shared` and the parts of `Ops`, which a core reads and writes at its ticks and for
-    its operators, and what `Cores.serveDispatch` was given.
+    its operators, and what `Http.serveDispatch` was given.
   - *The acceptor.* One thread accepts on the one listening socket. It decides on what
     `Feed.held` reads, which counts no core to hold fewer than it does: the acceptor alone
     writes a core's count, `offered` before the pipe has the connection and what `settle`
@@ -263,7 +263,7 @@ Trusted of every C file (`native/`):
     answered by `ServerConfig.onPull`, a piece of a body that streams is taken by
     `ServerConfig.onPiece`, and a body cut short is told to `ServerConfig.onAbort`, each on the
     core's thread; none enters the gate. A pull no hook answers cuts the response short
-    (`Cores.unpulled`), and a piece no hook takes refuses the rest of the body (`Cores.untaken`).
+    (`Cores.Core.unpulled`), and a piece no hook takes refuses the rest of the body (`Cores.Core.untaken`).
     The functions run on the core's thread, so they must not wait: the application's obligation,
     which `BaseIO` does not enforce.
   - *Offload.* Work in IO a core runs off its thread (`Core.offload`, a request's `arrive` and
@@ -322,7 +322,7 @@ Trusted of every C file (`native/`):
     and its ends of the pipes. A core that sees the server stop, at its next tick, answers
     every request in flight `503`, tells every connection, and closes each connection it
     still finds in its pipe. It ends once it has read the pipe's end and holds no connection.
-  - *Start.* `Cores.serveDispatch` listens once every core has started,
+  - *Start.* `Http.serveDispatch` listens once every core has started,
     and throws what a core that could not start threw, after the cores that did have ended.
 - **Not tested:** a client that does not take what is written (`write_ms`), the wait of
   `linger_ms`, a socket still readable after 16 reads in a turn, an answer for an earlier use
@@ -356,7 +356,7 @@ Trusted of every C file (`native/`):
   mints an `HttpOnly`, `SameSite=Lax`, `Path=/_lanes/live`-scoped encrypted `StatelessSub` cookie
   so any replica sharing `Auth.Keys` can hydrate `GET /_lanes/live?sub=<handle>` with zero shared
   RAM. Outputs wake the stream's owning core loop immediately via `Shared.wakeStream`. A live query
-  runs on the core's loop by the core's `EffectDriver.liveQuery`, with the headers of
+  runs on the core's loop by the core's `Cores.EffectDriver.watchQuery`, with the headers of
   `docs/LIVE.md`.
 - **Trusted:**
   - The machine's state is on its thread alone, and each input is one step.
@@ -442,8 +442,8 @@ Trusted of every C file (`native/`):
     Bearer tokens are never sent in cleartext.
   - Its key (unless a shared `key` is configured) and the state of each sign-in begun are 32 random bytes.
   - It calls the URLs of the provider it was configured with.
-  - Verified `OAuth.Identity` values are passed directly to `onIdentity` via `SignIn.routes`
-    (`Lanes/Web/IO/Router.lean`); no authorization code, token or client secret enters the system.
+  - `SignIn.finish` answers its caller a verified `OAuth.Identity` or a `Refusal`; no
+    authorization code, token or client secret enters the system.
   - It gives each stage of `Lanes/Web/Auth/Callback.lean` what the stage before gave and the
     answer of the call it asked for, and decides nothing between them:
     - `claim` the provider's name, the states used as the callback arrives, and the wall-clock time
@@ -618,7 +618,7 @@ bridge (`Session`, `Pool`, `BgListenerHandle`), and `Env.io`.
 `Lanes/Services/Postgres/IO/Listen.lean`, 80 lines\
 `Lanes/Services/Postgres/IO/Hub.lean`, 76 lines
 
-- **Does:** Registers a `LISTEN` session on the shared `BgLoop` (`Engine.startBgListener`, zero
+- **Does:** Registers a `LISTEN` session on the shared `BgLoop` (`Postgres.startBgListener`, zero
   dedicated per-listener threads), outside the pool, and wakes a waiter at each notification and
   once it listens. A lost session is re-dialed `retry_ms` later until stopped; why the last one
   did not listen is kept in `failure`. It sends a probe (`SELECT 1`) and closes the session as
@@ -639,7 +639,7 @@ bridge (`Session`, `Pool`, `BgListenerHandle`), and `Env.io`.
 
 `IO/Core.lean` is the unified typed-store driver for both `Async` callers (`Pool` on `BgLoop`,
 running `DbM`/`SqlOp` with 1-RTT `DbM.both` pipelining, `prepare`/`migrate`, and `Db.Store`)
-and direct HTTP core loops (`Driver.backend` using `Engine.Wire`, sharing the pool's process-wide
+and direct HTTP core loops (`Typed.onCores` using `Postgres.Wire`, sharing the pool's process-wide
 `Budget` and HA multi-host `HostBook`). `IO/Database.lean` is `Postgres.Database`, the store
 `main` chooses. `IO/Migration.lean` runs a migration's SQL from given rows in a transaction it
 rolls back, for the oracle and an application's checks only (`Lanes.Services.Postgres.Testing`).
@@ -650,10 +650,10 @@ rolls back, for the oracle and an application's checks only (`Lanes.Services.Pos
     when it ended otherwise. Retry/backoff/deadline/id-memoization follow `Lanes/Db/CallFlow.lean`.
   - On HTTP core loops, TLS, HA multi-host failover (`targetSessionAttrs`), DNS refresh
     (`HostBook`), 16-round read caps, and out-of-band `CancelRequest` on query timeout all run
-    directly through `Engine.Wire`.
+    directly through `Postgres.Wire`.
   - On HTTP core loops, the driver tells `Lanes.Pool.step` each checkout, opening, failure,
     checkin, expiry and idle connection it sheds (`Pool.Event.shed`), acquires/releases slots
-    from the shared `Engine.Budget`, and sheds when another core or `BgLoop` contends for a slot.
+    from the shared `Postgres.Budget`, and sheds when another core or `BgLoop` contends for a slot.
     When the core stops it drops every connection and resets the pool's state without telling
     `Pool.step`.
   - `BEGIN` goes with the first operation's statement (or `DbM.both` batch) as one request
@@ -687,7 +687,7 @@ rolls back, for the oracle and an application's checks only (`Lanes.Services.Pos
   - `migrateOnce` runs the pending migrations in one transaction under an advisory lock, and
     does what `Sql.plan` decides: it refuses, rolled back and running nothing, when a recorded
     migration's text changed (`LanesTests/PostgresMigrations.lean`).
-  - `Database.prepare` runs migrations and checks declared tables/sequences before serving.
+  - `Database.prepareSchema` runs migrations (`Typed.prepare`) and checks declared tables/sequences before serving.
   - Nothing in an attempt throws once its `COMMIT` has been sent: `Session.exec` answers a
     reply that is lost as `unknown`, and handing the connection back (`Pool.withSession`)
     does not throw.
@@ -716,8 +716,8 @@ rolls back, for the oracle and an application's checks only (`Lanes.Services.Pos
   URL (`LanesTests/Sqlite/Store.lean` exercises it; what `lanes new` writes refuses it): its connections
   managed by `Lanes.Pool.Runner` (bounded by `checkoutTimeout_ms`), each attempt on a free one off the
   thread that asked, its start, its calls and its ids. On tasks an attempt runs on Lean's managed task
-  pool; on loops on an offload thread of the server (`Cores.Place.offloadCancellable`), and the core's driver
-  (`Database.Core`) waits out each backoff.
+  pool; on loops an offload thread of the server waits for each call, its backoffs included
+  (`Cores.Place.offloadCancellable`).
 - **Trusted:**
   - A connection is given back in `try/finally` only once its attempt has ended, so no two attempts
     share one. A file's connection whose attempt threw or left a transaction open is returned as
@@ -790,7 +790,7 @@ rolls back, for the oracle and an application's checks only (`Lanes.Services.Pos
 - **Does:** Runs signed S3 calls and multipart uploads over `Http.Client.Pool` (caching each
   multipart part's slice and SHA-256 across retries).
 - **Trusted:**
-  - It formats and logs no secret. `SigV4.Secret` makes that hard (it prints as `<secret>`) but
+  - It formats and logs no secret. `Lanes.Secret` makes that hard (it prints as `<secret>`) but
     does not prevent it.
   - It catches nothing: what reading the source and the client give or throw is a value
     (`observing`), classed by `SigV4.Outcome.ofSource` and `ofClient` (`LanesTests/SigV4.lean`).
@@ -879,10 +879,9 @@ against their RFCs' vectors and libpq's answers, not proved.
 
 ## Assumptions the runtime makes
 
-- **Progress.** No statement about time is proved. On loops (`Http.Cores.serveDispatch`), it is
+- **Progress.** No statement about time is proved. On loops (`Http.serveDispatch`), it is
   assumed that a core's ticks pass each deadline that stays armed, the gate is given each result
-  of a call, each call is started and each answer written, and the store answers every call
-  (`Db.Answers`).
+  of a call, each call is started and each answer written, and the store answers every call.
 - **A jobs table's time.** Assumed: a lease (`lease_ms`) outlasts an attempt (`attempt_ms`) on
   the worker's clock, so a job is not attempted twice at once. With instances' clocks apart by
   more than the difference it may be, and the idempotency key makes the second attempt take no

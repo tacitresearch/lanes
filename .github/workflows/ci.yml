@@ -108,6 +108,9 @@ jobs:
       # jobs run the gate on each example.
       - name: lanesReach's own tests
         run: lake exe lanesReach --fixture
+      # AGENTS.md, "What `lanesReach` checks": `names`.
+      - name: The documents name declarations that exist
+        run: lake exe lanesReach --names
       - name: lanes lint --fix changes nothing
         run: |
           lake exe lanes lint --fix

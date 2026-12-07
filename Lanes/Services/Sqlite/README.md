@@ -2,7 +2,7 @@
 
 SQLite as a store of the typed store's transactions, in a file or in memory. Status: **checked:
 model plus oracle**: every operation's answer on the SQLite linked is compared with
-`Op.apply` (`LanesTests/Sqlite/Sql.lean`), and the store's runs with the model
+`SqlOp.apply` (`LanesTests/Sqlite/Sql.lean`), and the store's runs with the model
 (`LanesTests/Oracle/Service/Sqlite.lean`).
 
 - **Client.** `IO/Binding.lean` binds `native/sqlite.c`, over SQLite 3.52.0 vendored in

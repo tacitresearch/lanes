@@ -6,13 +6,14 @@ import Lean
 import LanesCli.Lint
 import LanesReach.Baseline
 import LanesReach.Graph
+import LanesReach.Names
 
 /-!
 # `lanesReach`
 
 `proved-runs` (`AGENTS.md`, "What `lanesReach` checks"), decided on the built modules: the gate
 on an example with `--app examples/<name>`, and the library's report, which fails nothing, with
-`--library`.
+`--library`. `--names` is the check of `LanesReach/Names.lean`.
 -/
 
 open Lean Lanes.Cli
@@ -33,18 +34,20 @@ structure Args where
   json : Bool := false
   /-- Run on `LanesReach/Fixture/` and compare with what is expected. -/
   fixture : Bool := false
+  /-- Check the names the Markdown files write. -/
+  names : Bool := false
   /-- Print how each of these names is reached. -/
   why : List String := []
   /-- Print the subjects of each of these theorems. -/
   subjects : List String := []
 
 def usage : String :=
-  "lanesReach --app <dir> [--fix] [--json] [--why <name>]... [--subjects <theorem>]...\n           | --library [--public-roots] [--only <path>] [--unused] [--why <name>]... [--subjects <theorem>]...\n           | --fixture\n"
+  "lanesReach --app <dir> [--fix] [--json] [--why <name>]... [--subjects <theorem>]...\n           | --library [--public-roots] [--only <path>] [--unused] [--why <name>]... [--subjects <theorem>]...\n           | --names\n           | --fixture\n"
 
 def parseArgs : List String → Args → Except String Args
   | [], a =>
-    if a.fixture || a.app.isSome != a.library then .ok a
-    else .error "lanesReach: give one of `--app <dir>`, `--library` and `--fixture`"
+    if a.fixture || a.names || a.app.isSome != a.library then .ok a
+    else .error "lanesReach: give one of `--app <dir>`, `--library`, `--names` and `--fixture`"
   | "--app" :: dir :: rest, a => parseArgs rest { a with app := some dir }
   | "--library" :: rest, a => parseArgs rest { a with library := true }
   | "--public-roots" :: rest, a => parseArgs rest { a with publicRoots := true }
@@ -53,6 +56,7 @@ def parseArgs : List String → Args → Except String Args
   | "--fix" :: rest, a => parseArgs rest { a with fix := true }
   | "--json" :: rest, a => parseArgs rest { a with json := true }
   | "--fixture" :: rest, a => parseArgs rest { a with fixture := true }
+  | "--names" :: rest, a => parseArgs rest { a with names := true }
   | "--why" :: name :: rest, a => parseArgs rest { a with why := a.why ++ [name] }
   | "--subjects" :: name :: rest, a => parseArgs rest { a with subjects := a.subjects ++ [name] }
   | other :: _, _ => .error s!"lanesReach: unknown argument `{other}`"
@@ -400,7 +404,7 @@ def runFixture (root : System.FilePath) : IO UInt32 := do
         && (refs facts.env {} `IO.iterate).contains (Compiler.mkUnsafeRecName `IO.iterate)
         && (refs facts.env (csimpReplacements facts.env) `List.map).contains `List.mapTR)]
     ++ [("the report exits 0 with what it lists", (← report package [site] {}) == 0)]
-    ++ twinsFixture ++ (← lintFixture)
+    ++ twinsFixture ++ (← lintFixture) ++ Names.fixture
   for (name, ok) in results do
     IO.println s!"{if ok then "ok  " else "FAIL"} lanesReach fixture: {name}"
   unless results.all (·.2) do
@@ -419,6 +423,12 @@ def gate (root : System.FilePath) (dir : String) (args : Args) : IO UInt32 := do
   let mut findings : List ListFinding := unreadable.map fun line =>
     ⟨baselinePath, s!"line {line} is not `package name reason`, or gives a name again"⟩
   unless facts.env.contains `main do findings := findings ++ [⟨dir, "it has no `main`"⟩]
+  let docs ← (← Names.markdown (root / dir)).mapM fun (file : String) =>
+    return (s!"{dir}/{file}", ← IO.FS.readFile (root / dir / file))
+  -- The documents of an application name the test kit too, which its `main` does not import.
+  let withKit ← importModules ((package.imports ++ [`Lanes.Testing]).toArray.map ({ module := · })) {}
+  for (file, line, name) in Names.unnamed docs (Names.ofEnv withKit) do
+    findings := findings ++ [⟨file, s!"line {line}: `{name}` names no declaration and no module"⟩]
   for t in package.gated do
     unless facts.env.contains t do
       findings := findings ++ [⟨"Axioms", s!"the gated `{t}` is in no module that was read"⟩]
@@ -448,9 +458,34 @@ def gate (root : System.FilePath) (dir : String) (args : Args) : IO UInt32 := do
       {(← IO.monoMsNow) - start} ms"
   return if failed == 0 then 0 else 1
 
+/-- `names` on the Markdown files outside the examples, against every built module of `Lanes/`,
+`LanesTests/` and `LanesCli/` that is not a program's root, which would declare a second `main`.
+An example's own files are read by its gate. -/
+def names (root : System.FilePath) : IO UInt32 := do
+  let start ← IO.monoMsNow
+  let sources := (← leanFiles root "Lanes") ++ ["Lanes.lean"] ++ (← leanFiles root "LanesTests")
+    ++ (← leanFiles root "LanesCli")
+  let modules := (sources.filter fun f => !f.endsWith "Main.lean").map moduleName
+  initSearchPath (← findSysroot) [root / ".lake" / "build" / "lib" / "lean"]
+  let env ← importModules (modules.toArray.map ({ module := · })) {}
+  let dirs ← examples root
+  let files := (← Names.markdown root).filter fun file => !dirs.any fun dir => file.startsWith s!"{dir}/"
+  let docs ← files.mapM fun (file : String) => return (file, ← IO.FS.readFile (root / file))
+  let written ← dirs.mapM fun (dir : String) => do
+    let mut text := ""
+    for file in ← leanFiles (root / dir) "" do text := text ++ (← IO.FS.readFile (root / dir / file)) ++ "\n"
+    return Names.Example.ofText text
+  let findings := Names.unnamed docs (Names.ofEnv env) written
+  for (file, line, name) in findings do
+    IO.println s!"[names] {file}:{line}: `{name}` names no declaration and no module"
+  IO.println s!"lanesReach: names: {docs.length} files, {findings.length} findings, \
+    {(← IO.monoMsNow) - start} ms"
+  return if findings.isEmpty then 0 else 1
+
 def run (args : Args) : IO UInt32 := do
   let root : System.FilePath := "."
   if args.fixture then return ← runFixture root
+  if args.names then return ← names root
   match args.app with
   | some dir => gate root dir args
   | none => report (← library root) (← (← examples root).mapM (application root)) args

@@ -11,8 +11,8 @@ import Lanes.Testing.Unstored
 The SQL of `Lanes/Services/Sqlite/Sql.lean` against the SQLite it links: the tables `create`
 makes, and transactions generated at random over two tables that use every column type,
 nullable columns, a composite key and a unique and a non-unique index
-(`LanesTests/Oracle/Service/Db.lean`'s), one attempt each (`Session.attempt`). Every answer is
-compared with the Lean meaning (`Txn.run`) on the database the earlier calls left, and a last
+(`LanesTests/Oracle/Service/Db.lean`'s), one attempt each (`Session.attemptDbM`). Every answer is
+compared with the Lean meaning (`DbM.run`) on the database the earlier calls left, and a last
 call reads every row of both tables, so the two databases are compared too. Then what an
 attempt does when SQLite answers busy at `BEGIN`, at an operation and at `COMMIT`.
 -/
