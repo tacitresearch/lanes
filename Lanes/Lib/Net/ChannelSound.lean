@@ -95,6 +95,13 @@ theorem Reading.sound_run (tls : Bool) (events : List ReadEvent) :
   | nil => exact fun _ h => h
   | cons e es ih => exact fun r h => ih _ (r.sound_step e h)
 
+/-- A socket that ends while its session needs bytes is broken, not its peer's end. -/
+theorem classify_ended : classify .ended = .broken := rfl
+
+/-- The session is asked again only once it took bytes of the socket. -/
+theorem classify_retry_iff (fed : Fed) : classify fed = .retry ↔ fed = .taken := by
+  cases fed <;> simp [classify]
+
 /-! ## Ending -/
 
 /-- A closing connection with nothing unsent says the session's end before anything else, over

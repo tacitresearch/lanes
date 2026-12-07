@@ -98,6 +98,10 @@ def tests (_ : Unit) : List (String × Bool) :=
     ("channel: a session's empty read is its peer's end only when the peer said so",
       Decrypted.of .empty true == .closed && Decrypted.of .empty false == .needs
         && next (Decrypted.of (.mk #[1]) true) == .give (.mk #[1])),
+    ("channel: a session that needs bytes is asked again once it took the socket's, waits when "
+      ++ "the socket has none, and is broken by bytes it refuses and by a socket that ended or broke",
+      classify .taken == .retry && classify .again == .again && classify .refused == .broken
+        && classify .ended == .broken && classify .broken == .broken),
     ("channel: a short read shows a socket empty only in the clear and before the peer hung up",
       drained false false 4 3 && !drained true false 4 3 && !drained false true 4 3
         && !drained false false 4 4),
