@@ -23,11 +23,11 @@ namespace Lanes.Pbkdf2
 def xor (a b : ByteArray) : ByteArray :=
   ⟨(a.data.zip b.data).map fun (x, y) => x ^^^ y⟩
 
-def be32 (n : Nat) : ByteArray :=
+private def be32 (n : Nat) : ByteArray :=
   ⟨#[(n >>> 24).toUInt8, (n >>> 16).toUInt8, (n >>> 8).toUInt8, n.toUInt8]⟩
 
 /-- `U_1 ⊕ … ⊕ U_c` for the block numbered `index`, from one; empty when `iterations = 0`. -/
-def block (password salt : ByteArray) (iterations index : Nat) : ByteArray :=
+@[no_expose] def block (password salt : ByteArray) (iterations index : Nat) : ByteArray :=
   match iterations with
   | 0 => .empty
   | n + 1 =>

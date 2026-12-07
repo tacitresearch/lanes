@@ -53,7 +53,7 @@ def nextDue? (q : TimerQueue α) : Option Nat := q.peek?.map (·.due)
 def toList (q : TimerQueue α) : List (Entry α) := q.heap.toList
 
 /-- Sift the element at `i` up towards the root while it has a smaller `due` than its parent. -/
-def siftUp (a : Array (Entry α)) (i : Nat) (hi : i < a.size) : Array (Entry α) :=
+private def siftUp (a : Array (Entry α)) (i : Nat) (hi : i < a.size) : Array (Entry α) :=
   if h0 : 0 < i then
     let p := (i - 1) / 2
     have hp : p < a.size := by omega
@@ -66,16 +66,16 @@ def siftUp (a : Array (Entry α)) (i : Nat) (hi : i < a.size) : Array (Entry α)
 termination_by i
 
 /-- Index of the smaller child of `i` (given its left child exists). -/
-def bestChild (a : Array (Entry α)) (i : Nat) (hl : 2 * i + 1 < a.size) : Nat :=
+private def bestChild (a : Array (Entry α)) (i : Nat) (hl : 2 * i + 1 < a.size) : Nat :=
   if hr : 2 * i + 2 < a.size then
     if a[2 * i + 2].due < a[2 * i + 1].due then 2 * i + 2 else 2 * i + 1
   else 2 * i + 1
 
-theorem bestChild_lt (a : Array (Entry α)) (i : Nat) (hl : 2 * i + 1 < a.size) :
+private theorem bestChild_lt (a : Array (Entry α)) (i : Nat) (hl : 2 * i + 1 < a.size) :
     bestChild a i hl < a.size := by
   unfold bestChild; split <;> (try split) <;> omega
 
-theorem lt_bestChild (a : Array (Entry α)) (i : Nat) (hl : 2 * i + 1 < a.size) :
+private theorem lt_bestChild (a : Array (Entry α)) (i : Nat) (hl : 2 * i + 1 < a.size) :
     i < bestChild a i hl := by
   unfold bestChild; split <;> (try split) <;> omega
 
@@ -106,7 +106,7 @@ private theorem bestChild_le (a : Array (Entry α)) (i : Nat) (hl : 2 * i + 1 < 
     · omega
 
 /-- Sift the element at `i` down while either child has a smaller `due`. -/
-def siftDown (a : Array (Entry α)) (i : Nat) (hi : i < a.size) : Array (Entry α) :=
+private def siftDown (a : Array (Entry α)) (i : Nat) (hi : i < a.size) : Array (Entry α) :=
   if hl : 2 * i + 1 < a.size then
     let best := bestChild a i hl
     have hbest : best < a.size := bestChild_lt a i hl
@@ -121,12 +121,12 @@ decreasing_by
   omega
 
 /-- Insert `(due, value)` in O(log n) time. -/
-def push (q : TimerQueue α) (due : Nat) (value : α) : TimerQueue α :=
+@[no_expose] def push (q : TimerQueue α) (due : Nat) (value : α) : TimerQueue α :=
   let a := q.heap.push ⟨due, value⟩
   ⟨siftUp a q.heap.size (by simp [a])⟩
 
 /-- Remove and return a minimum-deadline entry in O(log n) time, or `none` if empty. -/
-def pop? (q : TimerQueue α) : Option (Entry α × TimerQueue α) :=
+@[no_expose] def pop? (q : TimerQueue α) : Option (Entry α × TimerQueue α) :=
   if h0 : 0 < q.heap.size then
     let top := q.heap[0]
     let last := q.heap.size - 1
@@ -139,7 +139,7 @@ def pop? (q : TimerQueue α) : Option (Entry α × TimerQueue α) :=
       some (top, ⟨siftDown popped 0 hpos⟩)
   else none
 
-theorem size_siftUp (a : Array (Entry α)) (i : Nat) (hi : i < a.size) :
+private theorem size_siftUp (a : Array (Entry α)) (i : Nat) (hi : i < a.size) :
     (siftUp a i hi).size = a.size := by
   induction i using Nat.strongRecOn generalizing a with
   | ind i ih =>
@@ -151,7 +151,7 @@ theorem size_siftUp (a : Array (Entry α)) (i : Nat) (hi : i < a.size) :
       · rfl
     · rfl
 
-theorem size_siftDown (a : Array (Entry α)) (i : Nat) (hi : i < a.size) :
+private theorem size_siftDown (a : Array (Entry α)) (i : Nat) (hi : i < a.size) :
     (siftDown a i hi).size = a.size := by
   suffices ∀ k (a : Array (Entry α)) (i : Nat) (hi : i < a.size),
       a.size - i = k → (siftDown a i hi).size = a.size from this (a.size - i) a i hi rfl
@@ -181,7 +181,7 @@ theorem size_pop? {q q' : TimerQueue α} {e : Entry α} (h : q.pop? = some (e, q
     · cases h; simp [size, size_siftDown]; omega
   · cases h
 
-def popDueAux (now : Nat) (q : TimerQueue α) (acc : List (Entry α)) :
+private def popDueAux (now : Nat) (q : TimerQueue α) (acc : List (Entry α)) :
     List (Entry α) × TimerQueue α :=
   match h : q.pop? with
   | none => (acc.reverse, q)
@@ -194,16 +194,16 @@ def popDueAux (now : Nat) (q : TimerQueue α) (acc : List (Entry α)) :
 termination_by q.size
 
 /-- Drain all entries with `due ≤ now` in non-decreasing `due` order. -/
-def popDue (q : TimerQueue α) (now : Nat) : List (Entry α) × TimerQueue α :=
+@[no_expose] def popDue (q : TimerQueue α) (now : Nat) : List (Entry α) × TimerQueue α :=
   popDueAux now q []
 
 /-! ### Heap invariant and proofs -/
 
 /-- Min-heap property: every non-root node has `due` at least its parent's. -/
-def HeapProp (a : Array (Entry α)) : Prop :=
+private def HeapProp (a : Array (Entry α)) : Prop :=
   ∀ i (hi : i < a.size), 0 < i → (a[(i - 1) / 2]'(by omega)).due ≤ a[i].due
 
-def WellFormed (q : TimerQueue α) : Prop := HeapProp q.heap
+@[no_expose] def WellFormed (q : TimerQueue α) : Prop := HeapProp q.heap
 
 /-- Heap invariant holding everywhere except possibly between `k` and its parent `(k - 1) / 2`. -/
 private def AlmostUp (a : Array (Entry α)) (k : Nat) : Prop :=
@@ -286,7 +286,7 @@ private theorem perm_swap {β : Type} (a : Array β) (i j : Nat) (hi : i < a.siz
   simp only [Array.getElem_toList] at h
   exact h
 
-theorem perm_siftUp (a : Array (Entry α)) (i : Nat) (hi : i < a.size) :
+private theorem perm_siftUp (a : Array (Entry α)) (i : Nat) (hi : i < a.size) :
     (siftUp a i hi).toList.Perm a.toList := by
   induction i using Nat.strongRecOn generalizing a with
   | ind i ih =>
@@ -298,7 +298,7 @@ theorem perm_siftUp (a : Array (Entry α)) (i : Nat) (hi : i < a.size) :
       · exact List.Perm.refl _
     · exact List.Perm.refl _
 
-theorem perm_siftDown (a : Array (Entry α)) (i : Nat) (hi : i < a.size) :
+private theorem perm_siftDown (a : Array (Entry α)) (i : Nat) (hi : i < a.size) :
     (siftDown a i hi).toList.Perm a.toList := by
   suffices ∀ k (a : Array (Entry α)) (i : Nat) (hi : i < a.size),
       a.size - i = k → (siftDown a i hi).toList.Perm a.toList from

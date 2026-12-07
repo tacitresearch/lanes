@@ -37,12 +37,12 @@ def isSubDelim (c : Char) : Bool :=
   c == '!' || c == '$' || c == '&' || c == '\'' || c == '(' || c == ')' || c == '*' || c == '+'
     || c == ',' || c == ';' || c == '='
 
-def isPchar (c : Char) : Bool := isUnreserved c || isSubDelim c || c == ':' || c == '@'
+private def isPchar (c : Char) : Bool := isUnreserved c || isSubDelim c || c == ':' || c == '@'
 
-def isPathChar (c : Char) : Bool := isPchar c || c == '/'
+@[no_expose] def isPathChar (c : Char) : Bool := isPchar c || c == '/'
 
 /-- What a query and a fragment may hold besides percent-encodings. -/
-def isQueryChar (c : Char) : Bool := isPchar c || c == '/' || c == '?'
+@[no_expose] def isQueryChar (c : Char) : Bool := isPchar c || c == '/' || c == '?'
 
 def isUserChar (c : Char) : Bool := isUnreserved c || isSubDelim c || c == ':'
 
@@ -117,14 +117,14 @@ def chars (u : Url) : List Char :=
 def print (u : Url) : String := String.ofList u.chars
 
 /-- Tail-recursive accumulator helper for `cut`. -/
-def cutGo (c : Char) (acc : List Char) : List Char → List Char × Option (List Char)
+private def cutGo (c : Char) (acc : List Char) : List Char → List Char × Option (List Char)
   | [] => (acc.reverse, none)
   | x :: xs => if x = c then (acc.reverse, some xs) else cutGo c (x :: acc) xs
 
 /-- What comes before the first `c`, and what follows it if `c` occurs. -/
-def cut (c : Char) (xs : List Char) : List Char × Option (List Char) := cutGo c [] xs
+@[no_expose] def cut (c : Char) (xs : List Char) : List Char × Option (List Char) := cutGo c [] xs
 
-theorem cutGo_acc (c : Char) (acc xs : List Char) :
+private theorem cutGo_acc (c : Char) (acc xs : List Char) :
     cutGo c acc xs = (acc.reverse ++ (cutGo c [] xs).1, (cutGo c [] xs).2) := by
   induction xs generalizing acc with
   | nil => simp [cutGo]
@@ -135,7 +135,7 @@ theorem cutGo_acc (c : Char) (acc xs : List Char) :
     · rw [ih (x :: acc), ih [x]]
       simp [List.append_assoc]
 
-@[simp] theorem cut_nil (c : Char) : cut c [] = ([], none) := rfl
+@[simp] theorem cut_nil (c : Char) : cut c [] = ([], none) := by rfl
 
 theorem cut_cons (c x : Char) (xs : List Char) :
     cut c (x :: xs) = if x = c then ([], some xs) else (x :: (cut c xs).1, (cut c xs).2) := by
@@ -145,15 +145,15 @@ theorem cut_cons (c x : Char) (xs : List Char) :
   · rw [cutGo_acc]; simp
 
 /-- Tail-recursive accumulator helper for `breakSlash`. -/
-def breakSlashGo (acc : List Char) : List Char → List Char × List Char
+private def breakSlashGo (acc : List Char) : List Char → List Char × List Char
   | [] => (acc.reverse, [])
   | '/' :: rest => (acc.reverse, '/' :: rest)
   | c :: rest => breakSlashGo (c :: acc) rest
 
 /-- The text before the first `/`, and the rest from it. -/
-def breakSlash (xs : List Char) : List Char × List Char := breakSlashGo [] xs
+@[no_expose] def breakSlash (xs : List Char) : List Char × List Char := breakSlashGo [] xs
 
-theorem breakSlashGo_acc (acc xs : List Char) :
+private theorem breakSlashGo_acc (acc xs : List Char) :
     breakSlashGo acc xs = (acc.reverse ++ (breakSlashGo [] xs).1, (breakSlashGo [] xs).2) := by
   induction xs generalizing acc with
   | nil => simp [breakSlashGo]
@@ -164,9 +164,9 @@ theorem breakSlashGo_acc (acc xs : List Char) :
       rw [ih (c :: acc), ih [c]]
       simp [List.append_assoc]
 
-@[simp] theorem breakSlash_nil : breakSlash [] = ([], []) := rfl
+@[simp] theorem breakSlash_nil : breakSlash [] = ([], []) := by rfl
 
-@[simp] theorem breakSlash_slash (rest : List Char) : breakSlash ('/' :: rest) = ([], '/' :: rest) := rfl
+@[simp] theorem breakSlash_slash (rest : List Char) : breakSlash ('/' :: rest) = ([], '/' :: rest) := by rfl
 
 theorem breakSlash_cons_ne {c : Char} (hc : c ≠ '/') (rest : List Char) :
     breakSlash (c :: rest) = (c :: (breakSlash rest).1, (breakSlash rest).2) := by
@@ -174,16 +174,16 @@ theorem breakSlash_cons_ne {c : Char} (hc : c ≠ '/') (rest : List Char) :
   rw [breakSlashGo_acc]; simp
 
 /-- Tail-recursive accumulator helper for `schemeEnd`. -/
-def schemeEndGo (acc : List Char) : List Char → Option (List Char × List Char)
+private def schemeEndGo (acc : List Char) : List Char → Option (List Char × List Char)
   | [] => none
   | ':' :: rest => some (acc.reverse, rest)
   | '/' :: _ => none
   | c :: rest => schemeEndGo (c :: acc) rest
 
 /-- The scheme and what follows its colon, if a colon comes before any `/`. -/
-def schemeEnd (xs : List Char) : Option (List Char × List Char) := schemeEndGo [] xs
+@[no_expose] def schemeEnd (xs : List Char) : Option (List Char × List Char) := schemeEndGo [] xs
 
-theorem schemeEndGo_acc (acc xs : List Char) :
+private theorem schemeEndGo_acc (acc xs : List Char) :
     schemeEndGo acc xs = (schemeEndGo [] xs).map fun (s, r) => (acc.reverse ++ s, r) := by
   induction xs generalizing acc with
   | nil => simp [schemeEndGo]
@@ -196,9 +196,9 @@ theorem schemeEndGo_acc (acc xs : List Char) :
         rw [ih (c :: acc), ih [c]]
         simp [Option.map_map, Function.comp_def, List.append_assoc]
 
-@[simp] theorem schemeEnd_nil : schemeEnd [] = none := rfl
-@[simp] theorem schemeEnd_colon (rest : List Char) : schemeEnd (':' :: rest) = some ([], rest) := rfl
-@[simp] theorem schemeEnd_slash (rest : List Char) : schemeEnd ('/' :: rest) = none := rfl
+@[simp] theorem schemeEnd_nil : schemeEnd [] = none := by rfl
+@[simp] theorem schemeEnd_colon (rest : List Char) : schemeEnd (':' :: rest) = some ([], rest) := by rfl
+@[simp] theorem schemeEnd_slash (rest : List Char) : schemeEnd ('/' :: rest) = none := by rfl
 
 theorem schemeEnd_cons_ne {c : Char} (h1 : c ≠ ':') (h2 : c ≠ '/') (rest : List Char) :
     schemeEnd (c :: rest) = (schemeEnd rest).map fun (s, r) => (c :: s, r) := by
@@ -409,11 +409,11 @@ def normalize (u : Url) : Url where
 
 /-- `application/x-www-form-urlencoded` as Go's `QueryEscape` writes it: unreserved bytes as they
 are, a space as `+`, every other byte percent-encoded. -/
-def queryEscape (s : String) : String :=
+private def queryEscape (s : String) : String :=
   String.ofList (s.toUTF8.data.toList.flatMap fun b =>
     if b == 32 then ['+'] else Http.percentEncodeByte b)
 
-def encodeQuery (params : List (String × String)) : String :=
+@[no_expose] def encodeQuery (params : List (String × String)) : String :=
   "&".intercalate (params.map fun (k, v) => queryEscape k ++ "=" ++ queryEscape v)
 
 /-- A query as `key=value` pairs separated by `&`, `+` read as a space; `none` if an escape is

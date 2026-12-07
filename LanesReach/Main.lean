@@ -23,6 +23,10 @@ structure Args where
   app : Option String := none
   /-- Print the library's report. -/
   library : Bool := false
+  /-- In the report, the roots are the server and what an importer can name. -/
+  publicRoots : Bool := false
+  /-- In the report, list only the definitions of the files under this path. -/
+  only : Option String := none
   /-- In the report, list the unused definitions too. -/
   unused : Bool := false
   fix : Bool := false
@@ -35,7 +39,7 @@ structure Args where
   subjects : List String := []
 
 def usage : String :=
-  "lanesReach --app <dir> [--fix] [--json] [--why <name>]... [--subjects <theorem>]...\n           | --library [--unused] [--why <name>]... [--subjects <theorem>]...\n           | --fixture\n"
+  "lanesReach --app <dir> [--fix] [--json] [--why <name>]... [--subjects <theorem>]...\n           | --library [--public-roots] [--only <path>] [--unused] [--why <name>]... [--subjects <theorem>]...\n           | --fixture\n"
 
 def parseArgs : List String → Args → Except String Args
   | [], a =>
@@ -43,6 +47,8 @@ def parseArgs : List String → Args → Except String Args
     else .error "lanesReach: give one of `--app <dir>`, `--library` and `--fixture`"
   | "--app" :: dir :: rest, a => parseArgs rest { a with app := some dir }
   | "--library" :: rest, a => parseArgs rest { a with library := true }
+  | "--public-roots" :: rest, a => parseArgs rest { a with publicRoots := true }
+  | "--only" :: path :: rest, a => parseArgs rest { a with only := some path }
   | "--unused" :: rest, a => parseArgs rest { a with unused := true }
   | "--fix" :: rest, a => parseArgs rest { a with fix := true }
   | "--json" :: rest, a => parseArgs rest { a with json := true }
@@ -258,17 +264,27 @@ def ListFinding.json (f : ListFinding) : String :=
     ++ s!"\"detail\":{Lint.jsonString s!"{f.path}: {f.message}"}" ++ "}"
 
 /-- The report's lines, and its two counts last. It fails nothing: `main` exits 0 with it. -/
-def Report.lines (r : Report) (env : Environment) (roots : Nat) (unused : Bool) : List String :=
+def Report.lines (r : Report) (env : Environment) (roots : Nat) (args : Args)
+    (rootsOnly : Array (Name × Array Name)) : List String :=
   let file := fun (c : Name) => ((moduleOf env c).map modulePath).getD "?"
-  let proved := r.proved.toList.map fun (v, claims) =>
+  let listed := fun (c : Name) => args.only.all fun path => (file c).startsWith path
+  let proved := (r.proved.toList.filter (listed ·.1.definition)).map fun (v, claims) =>
     s!"[proved, not reached] {v.definition} ({file v.definition}): in the statement of "
       ++ ", ".intercalate (claims.toList.map (·.toString))
       ++ (match v.nearest with | some n => s!" (`{n}` is reached)" | none => "")
-  let listed := if unused then r.unused.toList.map fun c => s!"[unused] {c} ({file c})" else []
-  proved ++ listed ++ [s!"lanesReach: library report, advisory: from {roots} roots (the server and "
-    ++ s!"what the examples call), {r.proved.size} executable definitions in gated statements are "
-    ++ s!"not reached, and {r.unused.size} definitions are unused"
-    ++ (if unused then "" else " (`--unused` lists them)")]
+  let alone := (rootsOnly.toList.filter (listed ·.1)).map fun (c, claims) =>
+    s!"[public, called by nothing] {c} ({file c})"
+      ++ (if claims.isEmpty then "" else ": in the statement of "
+        ++ ", ".intercalate (claims.toList.map (·.toString)))
+  let unused := r.unused.toList.filter listed
+  let from_ := if args.publicRoots then "the server and what an importer can name"
+    else "the server and what the examples call"
+  proved ++ alone ++ (if args.unused then unused.map fun c => s!"[unused] {c} ({file c})" else [])
+    ++ [s!"lanesReach: library report, advisory: from {roots} roots ({from_}), {proved.length} "
+    ++ s!"executable definitions in gated statements are not reached"
+    ++ (if args.publicRoots then s!", {alone.length} public definitions are called by nothing" else "")
+    ++ s!", and {unused.length} definitions are unused"
+    ++ (if args.unused then "" else " (`--unused` lists them)")]
 
 /-- `twins` on text: the affixes of a replacement, in one namespace, and what is none. -/
 def twinsFixture : List (String × Bool) :=
@@ -330,16 +346,25 @@ def explain (args : Args) (facts : Facts) (analysis : Analysis) : IO Unit := do
     IO.println s!"{name}: {(facts.subjects name.toName).toList.map fun d =>
       (d, analysis.reached.contains d)}"
 
-/-- The report on `package`, with what `apps` call of it for roots too: it fails nothing. -/
+/-- The report on `package`, with what `apps` call of it for roots too, or with what an importer
+can name: it fails nothing. -/
 def report (package : Package) (apps : List Package) (args : Args) : IO UInt32 := do
   let mut uses : Std.HashSet Name := {}
   for app in apps do
     uses := uses.insertMany (← load app).uses
   let facts ← load package
-  let roots := package.roots ++ uses.toList.filter facts.judged
+  let roots := package.roots ++ (if args.publicRoots then facts.publicRoots.toList
+    else uses.toList.filter facts.judged)
   let analysis := analyse facts roots package.gated
   explain args facts analysis
-  for line in (facts.report analysis).lines facts.env roots.length args.unused do IO.println line
+  let mut about : Std.HashMap Name (Array Name) := {}
+  if args.publicRoots then
+    for claim in package.gated do
+      for d in facts.subjects claim do about := about.insert d ((about.getD d #[]).push claim)
+  let rootsOnly := if args.publicRoots then
+    (facts.rootsOnly analysis uses).map fun c => (c, about.getD c #[]) else #[]
+  for line in (facts.report analysis).lines facts.env roots.length args rootsOnly do
+    IO.println line
   return 0
 
 /-- The fixture: the gate on its application, and the report on its library. -/

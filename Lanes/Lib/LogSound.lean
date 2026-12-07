@@ -6,6 +6,7 @@ module
 
 public import Lanes.Lib.Encoding.Json.ParserSound
 public import Lanes.Lib.Log
+import all Lanes.Lib.Log
 
 /-!
 What a rendered log line is: one line, since it holds no control character

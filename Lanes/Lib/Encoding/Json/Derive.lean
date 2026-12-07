@@ -132,7 +132,7 @@ def ctor (tag : String) (c : Fields α) (h : c.keys.Nodup) : Alts α where
 end Alts
 
 /-- A constructor's name and the object of its arguments: a name alone stands for no argument. -/
-def untag : Json → Option (String × Json)
+private def untag : Json → Option (String × Json)
   | .str t => some (t, .obj #[])
   | .obj #[(t, args)] => some (t, args)
   | _ => none
@@ -140,14 +140,14 @@ def untag : Json → Option (String × Json)
 def tag (t : String) (args : Json) : Json :=
   if args = .obj #[] then .str t else .obj #[(t, args)]
 
-theorem untag_tag (t : String) (args : Json) : untag (tag t args) = some (t, args) := by
+private theorem untag_tag (t : String) (args : Json) : untag (tag t args) = some (t, args) := by
   unfold tag
   split
   · rename_i h; rw [h]; rfl
   · rfl
 
 /-- An inductive type, written as its constructors. -/
-def Codec.ofAlts {α : Type} (c : Alts α) : Codec α where
+@[no_expose] def Codec.ofAlts {α : Type} (c : Alts α) : Codec α where
   toJson a := tag (c.write a).1 (c.write a).2
   fromJson? j :=
     match untag j with
@@ -191,7 +191,7 @@ theorem Fields.dropNulls_object {α : Type} (c : Fields α) (a : α) :
   dropNulls_mkObj fun p hp => by simpa using (List.mem_filter.mp hp).2
 
 /-- An object's fields after a field `key` that holds `tag`, which reading passes over. -/
-def Fields.tagged {α : Type} (key tag : String) (c : Fields α) : Fields α where
+private def Fields.tagged {α : Type} (key tag : String) (c : Fields α) : Fields α where
   keys := key :: c.keys
   write a := (key, .str tag) :: c.write a
   keys_write a := by simp [c.keys_write]
@@ -211,7 +211,7 @@ namespace Typed
 
 variable {α β : Type}
 
-def ctor (key tag : String) (c : Fields α) (h : (key :: c.keys).Nodup) : Typed α where
+@[no_expose] def ctor (key tag : String) (c : Fields α) (h : (key :: c.keys).Nodup) : Typed α where
   key := key
   alts := Alts.ctor tag (c.tagged key tag) h
   key_tag a := (c.tagged key tag).getObjValD_object h a (key, .str tag) (List.mem_cons_self ..)
@@ -239,18 +239,18 @@ def map (c : Typed β) (to : α → β) (back : β → α) (h : ∀ a, back (to 
   ne_null a := c.ne_null (to a)
   no_nulls a := c.no_nulls (to a)
 
-def read (c : Typed α) (j : Json) : Except String α :=
+private def read (c : Typed α) (j : Json) : Except String α :=
   match j.getObjValD c.key with
   | .str t => if c.alts.tags.contains t then c.alts.read t j else .error s!"no type is named {t.quote}"
   | _ => .error s!"expected an object with a string {c.key.quote}, got '{j}'"
 
-theorem read_write (c : Typed α) (a : α) : c.read (c.alts.write a).2 = .ok a := by
+private theorem read_write (c : Typed α) (a : α) : c.read (c.alts.write a).2 = .ok a := by
   unfold read
   rw [c.key_tag a]
   simp only [List.elem_eq_mem, c.alts.tag_mem a, decide_true, ↓reduceIte, c.alts.read_write]
 
 /-- Whether `j` is what `c` writes of the constructor it reads `j` as. -/
-def exact (c : Typed α) (j : Json) : Bool :=
+@[no_expose] def exact (c : Typed α) (j : Json) : Bool :=
   match c.read j with
   | .ok a => (c.alts.write a).2 == j
   | .error _ => false
@@ -263,7 +263,7 @@ def other (c : Typed α) (j : Json) : Bool :=
     | _ => false)
   && dropNulls j == j && !c.exact j
 
-theorem read_key {c : Typed α} {j : Json} {a : α} (h : c.read j = .ok a) :
+private theorem read_key {c : Typed α} {j : Json} {a : α} (h : c.read j = .ok a) :
     ∃ t, j.getObjValD c.key = .str t := by
   unfold read at h
   split at h
@@ -272,7 +272,7 @@ theorem read_key {c : Typed α} {j : Json} {a : α} (h : c.read j = .ok a) :
 
 end Typed
 
-def Codec.typed {α : Type} (c : Typed α) : Codec α where
+@[no_expose] def Codec.typed {α : Type} (c : Typed α) : Codec α where
   toJson a := (c.alts.write a).2
   fromJson? := c.read
   fromJson?_toJson := c.read_write
@@ -281,7 +281,7 @@ def Codec.typed {α : Type} (c : Typed α) : Codec α where
 /-- An inductive type written as `Codec.typed` writes it, or any other object that names a type
 in the field, kept as it is: a newer constructor, or a known one with a field more. A `null`
 field is read as missing. -/
-def Codec.typedOr {α : Type} (c : Typed α) : Codec (α ⊕ {j : Json // c.other j}) where
+@[no_expose] def Codec.typedOr {α : Type} (c : Typed α) : Codec (α ⊕ {j : Json // c.other j}) where
   toJson
     | .inl a => (c.alts.write a).2
     | .inr j => j.val

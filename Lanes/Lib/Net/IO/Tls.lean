@@ -36,7 +36,7 @@ def systemFiles : List System.FilePath :=
     "/etc/ssl/cert.pem"]
 
 /-- The file of trusted certificates `trust` names. -/
-def Trust.path : Trust → IO System.FilePath
+private def Trust.path : Trust → IO System.FilePath
   | .file path => pure path
   | .system => do
     if let some named ← IO.getEnv "SSL_CERT_FILE" then
@@ -102,7 +102,7 @@ private def evictOldest (entries : Std.HashMap String TrustEntry) : Std.HashMap 
 /-- Read the certificates `trust` names, reusing the cached context when the trust store file has
 not changed. It throws, with OpenSSL's reason, when there is no such file or it holds no
 certificate. -/
-@[no_expose]
+@[no_expose, no_expose]
 def Trusted.load (trust : Trust) : IO Trusted := do
   let path := (← trust.path).toString
   let stamp? ← fileStamp path

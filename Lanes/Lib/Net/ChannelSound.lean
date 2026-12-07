@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Lib.Net.Channel
+import all Lanes.Lib.Net.Channel
 
 /-! Proofs of a connection's reading and ending on a loop (`Lanes/Lib/Net/Channel.lean`). -/
 
@@ -124,7 +125,7 @@ def Ending.Sound (e : Ending) : Prop :=
 theorem Ending.sound_start (tls : Bool) : ({ tls } : Ending).Sound := by
   cases tls <;> simp [Ending.Sound, Ending.Clean, Ending.OneFarewell, Ending.OneShut, Ending.Counted]
 
-theorem Ending.sound_settled (e : Ending) (h : e.Sound) : e.settled.Sound := by
+private theorem Ending.sound_settled (e : Ending) (h : e.Sound) : e.settled.Sound := by
   obtain ⟨clean, ⟨f1, f2, f3⟩, ⟨s1, s2⟩, ⟨c1, c2⟩, fc, lr⟩ := h
   simp only [Ending.Clean] at clean
   unfold Ending.settled Ending.decide Ending.ready Ending.put

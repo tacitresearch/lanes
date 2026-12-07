@@ -18,21 +18,21 @@ namespace Lanes.Csv
 
 /-! ### What `write` writes, as characters -/
 
-def quotedBody (d : Dialect) (cs : List Char) : List Char :=
+private def quotedBody (d : Dialect) (cs : List Char) : List Char :=
   cs.flatMap fun c => if c = d.quote then [c, c] else [c]
 
-def quotedChars (d : Dialect) (cs : List Char) : List Char :=
+private def quotedChars (d : Dialect) (cs : List Char) : List Char :=
   d.quote :: quotedBody d cs ++ [d.quote]
 
-def fieldChars (d : Dialect) (lone : Bool) (f : String) : List Char :=
+private def fieldChars (d : Dialect) (lone : Bool) (f : String) : List Char :=
   if needsQuotes d f || (lone && f.isEmpty) then quotedChars d f.toList else f.toList
 
-def fieldsChars (d : Dialect) (lone : Bool) : List String → List Char
+private def fieldsChars (d : Dialect) (lone : Bool) : List String → List Char
   | [] => []
   | [f] => fieldChars d lone f
   | f :: rest => fieldChars d false f ++ d.delimiter :: fieldsChars d false rest
 
-theorem toList_writeQuoted (d : Dialect) (out f : String) :
+private theorem toList_writeQuoted (d : Dialect) (out f : String) :
     (writeQuoted d out f).toList = out.toList ++ quotedChars d f.toList := by
   have : ∀ (cs : List Char) (o : String),
       (cs.foldl (fun out c => if c = d.quote then (out.push c).push c else out.push c) o).toList
@@ -46,14 +46,14 @@ theorem toList_writeQuoted (d : Dialect) (out f : String) :
       split <;> simp [String.toList_push]
   simp [writeQuoted, String.foldl_eq_foldl_toList, this, quotedChars, String.toList_push]
 
-theorem toList_writeField (d : Dialect) (lone : Bool) (out f : String) :
+private theorem toList_writeField (d : Dialect) (lone : Bool) (out f : String) :
     (writeField d lone out f).toList = out.toList ++ fieldChars d lone f := by
   unfold writeField fieldChars
   split
   · exact toList_writeQuoted d out f
   · simp
 
-theorem toList_writeFields (d : Dialect) (fs : List String) :
+private theorem toList_writeFields (d : Dialect) (fs : List String) :
     ∀ (lone : Bool) (out : String),
       (writeFields d lone out fs).toList = out.toList ++ fieldsChars d lone fs := by
   induction fs with
@@ -67,7 +67,7 @@ theorem toList_writeFields (d : Dialect) (fs : List String) :
       · simp [fieldsChars, toList_writeField, String.toList_push]
       · simp
 
-def recordChars (d : Dialect) (r : Array String) : List Char :=
+@[no_expose] def recordChars (d : Dialect) (r : Array String) : List Char :=
   fieldsChars d true r.toList ++ (lineEnd d).toList
 
 theorem toList_write (d : Dialect) (t : Array (Array String)) :
@@ -174,7 +174,7 @@ theorem foldl_plain {cs : List Char} (hp : ∀ c ∈ cs, Plain d c) :
     rw [addChar_at (by simp at hlen; omega), ih (fun c hc => hp c (by simp [hc])) (by simp at hlen ⊢; omega)]
     simp
 
-theorem foldl_quotedBody {cs : List Char} :
+private theorem foldl_quotedBody {cs : List Char} :
     ∀ {f : List Char} {row recs ln}, f.length + cs.length ≤ l.maxFieldChars →
       ∃ ln', (quotedBody d cs).foldl (State.step l d) (at_ .quoted f row recs ln)
         = at_ .quoted (f ++ cs) row recs ln' := by
@@ -224,7 +224,7 @@ theorem stepMode_start {m : Mode} (hm : Start m) {row recs ln} {c : Char} (hc : 
 
 /-- A field as `write` writes it, read from the start of a field: the field, and the mode it
 ends in. -/
-theorem foldl_field {m : Mode} (hm : Start m) {lone : Bool}
+private theorem foldl_field {m : Mode} (hm : Start m) {lone : Bool}
     {f : String} (hf : f.length ≤ l.maxFieldChars) {row recs ln} :
     ∃ m' ln', (fieldChars d lone f).foldl (State.step l d) (at_ m [] row recs ln)
       = at_ m' f.toList row recs ln'
@@ -329,7 +329,7 @@ theorem foldl_lineEnd {m : Mode} (hm : Ends m) {f : List Char} {row recs ln}
     exact ⟨ln + 1, hlf (by rcases hm with rfl | rfl | rfl <;> simp)⟩
 
 /-- A record's fields as `write` writes them, and its line end. -/
-theorem foldl_fields {fs : List String} (hne : fs ≠ [])
+private theorem foldl_fields {fs : List String} (hne : fs ≠ [])
     (hfs : ∀ f ∈ fs, f.length ≤ l.maxFieldChars) :
     ∀ {m : Mode} {lone : Bool} {row recs ln}, Start m → (m = .recordStart → lone = true) →
       row.size + fs.length ≤ l.maxFields → recs.size < l.maxRecords →

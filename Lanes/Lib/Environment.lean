@@ -178,7 +178,7 @@ Mode := .oneOf [("dev", .dev), ("prod", .prod)]`. -/
 open Reader
 
 /-- Record a problem and go on. -/
-def complain (name : String) (why : Why) : Reader Unit :=
+private def complain (name : String) (why : Why) : Reader Unit :=
   .problem { name, why } (.pure ())
 
 /-- The variable `v` parsed by `parse`, falling back to `v.default` when unset, or `none` when
@@ -220,7 +220,7 @@ def secret (name : String) (doc : String := "") : Reader Secret :=
     | some s => .pure ⟨s⟩
 
 /-- A problem with `name` unless `ok`: a check across values already read. -/
-def check (ok : Bool) (name why : String) : Reader Unit :=
+@[no_expose] def check (ok : Bool) (name why : String) : Reader Unit :=
   if ok then .pure () else complain name (.refused why)
 
 /-! ## What is proved -/

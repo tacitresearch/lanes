@@ -81,27 +81,27 @@ variable (cfg : Config)
 
 /-- One connection more, if a client waits that no connection being opened will serve, and
 there is room. -/
-def refill (p : State) : State × List Action :=
+private def refill (p : State) : State × List Action :=
   if p.opening < p.waiting.length ∧ p.size < cfg.max then ({ p with opening := p.opening + 1 }, [.connect])
   else (p, [])
 
 /-- A connection that may be used: to the oldest client waiting, or idle. -/
-def hand (p : State) (c : Nat) : State × List Action :=
+private def hand (p : State) (c : Nat) : State × List Action :=
   match p.waiting with
   | w :: rest => ({ p with waiting := rest, busy := c :: p.busy }, [.give w c])
   | [] => ({ p with idle := c :: p.idle }, [])
 
-def onCheckout (p : State) (w : Nat) : State × List Action :=
+private def onCheckout (p : State) (w : Nat) : State × List Action :=
   match p.idle with
   | c :: rest => ({ p with idle := rest, busy := c :: p.busy }, [.give w c])
   | [] =>
     if cfg.waiting_max ≤ p.waiting.length then (p, [.refuse w .full])
     else refill cfg { p with waiting := p.waiting ++ [w] }
 
-def onOpened (p : State) (c : Nat) : State × List Action :=
+private def onOpened (p : State) (c : Nat) : State × List Action :=
   if p.opening = 0 then (p, [.close c]) else hand { p with opening := p.opening - 1 } c
 
-def onFailed (p : State) : State × List Action :=
+private def onFailed (p : State) : State × List Action :=
   if p.opening = 0 then (p, [])
   else
     match p.waiting with
@@ -111,7 +111,7 @@ def onFailed (p : State) : State × List Action :=
     | [] => ({ p with opening := p.opening - 1 }, [])
 
 /-- A connection handed back that is not reusable leaves the pool, wherever it was in it. -/
-def onCheckin (p : State) (c : Nat) (reusable : Bool) : State × List Action :=
+private def onCheckin (p : State) (c : Nat) (reusable : Bool) : State × List Action :=
   if reusable then
     if c ∈ p.busy then hand { p with busy := p.busy.filter (· ≠ c) } c else (p, [])
   else if c ∈ p.busy ∨ c ∈ p.idle then
@@ -119,11 +119,11 @@ def onCheckin (p : State) (c : Nat) (reusable : Bool) : State × List Action :=
     (p, .close c :: more)
   else (p, [])
 
-def onExpire (p : State) (w : Nat) : State × List Action :=
+private def onExpire (p : State) (w : Nat) : State × List Action :=
   if w ∈ p.waiting then ({ p with waiting := p.waiting.filter (· ≠ w) }, [.refuse w .timeout])
   else (p, [])
 
-def step (p : State) : Event → State × List Action
+@[no_expose] def step (p : State) : Event → State × List Action
   | .checkout w => onCheckout cfg p w
   | .opened c => onOpened p c
   | .failed => onFailed cfg p
@@ -139,7 +139,7 @@ def run (p : State) : List Event → State × List Action
 
 /-! ## The bound -/
 
-theorem refill_size (p : State) (h : p.size ≤ cfg.max) : (refill cfg p).1.size ≤ cfg.max := by
+private theorem refill_size (p : State) (h : p.size ≤ cfg.max) : (refill cfg p).1.size ≤ cfg.max := by
   unfold refill
   split
   · rename_i hr
@@ -147,15 +147,15 @@ theorem refill_size (p : State) (h : p.size ≤ cfg.max) : (refill cfg p).1.size
     omega
   · exact h
 
-theorem refill_opening (p : State) : (refill cfg p).1.opening ≤ p.opening + 1 := by
+private theorem refill_opening (p : State) : (refill cfg p).1.opening ≤ p.opening + 1 := by
   unfold refill
   split <;> simp
 
-theorem refill_waiting (p : State) : (refill cfg p).1.waiting = p.waiting := by
+private theorem refill_waiting (p : State) : (refill cfg p).1.waiting = p.waiting := by
   unfold refill
   split <;> rfl
 
-theorem hand_size (p : State) (c : Nat) : (hand p c).1.size = p.size + 1 := by
+private theorem hand_size (p : State) (c : Nat) : (hand p c).1.size = p.size + 1 := by
   unfold hand
   split <;> simp [State.size] <;> omega
 
@@ -292,7 +292,7 @@ theorem run_waiting (p : State) (events : List Event) (h : p.waiting.length ≤ 
 /-- The connection `c` is not in the pool. -/
 def Out (p : State) (c : Nat) : Prop := c ∉ p.idle ∧ c ∉ p.busy
 
-theorem refill_out {p : State} {c : Nat} (h : Out p c) :
+private theorem refill_out {p : State} {c : Nat} (h : Out p c) :
     Out (refill cfg p).1 c ∧ ∀ w, .give w c ∉ (refill cfg p).2 := by
   unfold refill
   split <;> simp_all [Out]

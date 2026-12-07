@@ -16,12 +16,12 @@ century, then by four-year cycle, then by year, so that each step divides once.
 
 namespace Lanes.Civil
 
-def isLeap (y : Int) : Bool := y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)
+private def isLeap (y : Int) : Bool := y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)
 
-theorem isLeap_iff (y : Int) : isLeap y = true ↔ y % 4 = 0 ∧ (y % 100 ≠ 0 ∨ y % 400 = 0) := by
+private theorem isLeap_iff (y : Int) : isLeap y = true ↔ y % 4 = 0 ∧ (y % 100 ≠ 0 ∨ y % 400 = 0) := by
   simp [isLeap]
 
-def daysInMonth (y : Int) (m : Nat) : Nat :=
+@[no_expose] def daysInMonth (y : Int) (m : Nat) : Nat :=
   if m = 2 then (if isLeap y then 29 else 28)
   else if m = 4 ∨ m = 6 ∨ m = 9 ∨ m = 11 then 30
   else 31
@@ -40,26 +40,26 @@ instance (y : Int) (m d : Nat) : Decidable (Valid y m d) := by unfold Valid; inf
 def Date.mk? (y : Int) (m d : Nat) : Option Date := if h : Valid y m d then some ⟨y, m, d, h⟩ else none
 
 /-- Months counted from March, so that February, whose length varies, comes last. -/
-def marchMonth (m : Nat) : Nat := (m + 9) % 12
+private def marchMonth (m : Nat) : Nat := (m + 9) % 12
 
-def ofMarchMonth (mp : Nat) : Nat := if mp < 10 then mp + 3 else mp - 9
+private def ofMarchMonth (mp : Nat) : Nat := if mp < 10 then mp + 3 else mp - 9
 
-def daysBefore (mp : Nat) : Nat := (153 * mp + 2) / 5
+private def daysBefore (mp : Nat) : Nat := (153 * mp + 2) / 5
 
 def marchLength (mp : Nat) : Nat :=
   if mp = 11 then 29 else if mp = 1 ∨ mp = 3 ∨ mp = 6 ∨ mp = 8 then 30 else 31
 
 /-- The day of a 400-year era that starts on 1 March of a year divisible by 400. -/
-def dayOfEra (yoe doy : Nat) : Nat := 365 * yoe + yoe / 4 - yoe / 100 + doy
+private def dayOfEra (yoe doy : Nat) : Nat := 365 * yoe + yoe / 4 - yoe / 100 + doy
 
-def daysFrom (year : Int) (m d : Nat) : Int :=
+private def daysFrom (year : Int) (m d : Nat) : Int :=
   let y := if m ≤ 2 then year - 1 else year
   y / 400 * 146097 + dayOfEra (y % 400).toNat (daysBefore (marchMonth m) + d - 1) - 719468
 
-def Date.toDays (d : Date) : Int := daysFrom d.year d.month d.day
+@[no_expose] def Date.toDays (d : Date) : Int := daysFrom d.year d.month d.day
 
 /-- The year of the era and the day of that year (from 1 March). -/
-def yearOfEra (doe : Nat) : Nat × Nat :=
+private def yearOfEra (doe : Nat) : Nat × Nat :=
   let c := min (doe / 36524) 3
   let doc := doe - 36524 * c
   let q := doc / 1461
@@ -67,12 +67,12 @@ def yearOfEra (doe : Nat) : Nat × Nat :=
   let r := min (doq / 365) 3
   (100 * c + 4 * q + r, doq - 365 * r)
 
-def civilOf (era : Int) (yd : Nat × Nat) : Int × Nat × Nat :=
+private def civilOf (era : Int) (yd : Nat × Nat) : Int × Nat × Nat :=
   let mp := (5 * yd.2 + 2) / 153
   let m := ofMarchMonth mp
   (era * 400 + yd.1 + (if m ≤ 2 then 1 else 0), m, yd.2 - daysBefore mp + 1)
 
-def civil (z : Int) : Int × Nat × Nat :=
+private def civil (z : Int) : Int × Nat × Nat :=
   civilOf ((z + 719468) / 146097) (yearOfEra ((z + 719468) % 146097).toNat)
 
 /-! ### The arithmetic -/
@@ -80,7 +80,7 @@ def civil (z : Int) : Int × Nat × Nat :=
 theorem cases12 {mp : Nat} (h : mp ≤ 11) : mp = 0 ∨ mp = 1 ∨ mp = 2 ∨ mp = 3 ∨ mp = 4 ∨ mp = 5 ∨
     mp = 6 ∨ mp = 7 ∨ mp = 8 ∨ mp = 9 ∨ mp = 10 ∨ mp = 11 := by omega
 
-theorem month_of_day (doy : Nat) (h : doy ≤ 365) :
+private theorem month_of_day (doy : Nat) (h : doy ≤ 365) :
     (5 * doy + 2) / 153 ≤ 11 ∧ daysBefore ((5 * doy + 2) / 153) ≤ doy ∧
     doy - daysBefore ((5 * doy + 2) / 153) + 1 ≤ marchLength ((5 * doy + 2) / 153) := by
   have hm : (5 * doy + 2) / 153 ≤ 11 := by omega
@@ -89,20 +89,20 @@ theorem month_of_day (doy : Nat) (h : doy ≤ 365) :
   rcases cases12 hm with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
     simp [marchLength, daysBefore] <;> omega
 
-theorem day_of_month (mp d : Nat) (hm : mp ≤ 11) (hd : 1 ≤ d) (hl : d ≤ marchLength mp) :
+private theorem day_of_month (mp d : Nat) (hm : mp ≤ 11) (hd : 1 ≤ d) (hl : d ≤ marchLength mp) :
     (5 * (daysBefore mp + d - 1) + 2) / 153 = mp ∧ daysBefore mp + d - 1 ≤ 365 := by
   rcases cases12 hm with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
     simp [marchLength, daysBefore] at hl ⊢ <;> omega
 
-theorem marchMonth_ofMarchMonth {mp : Nat} (h : mp ≤ 11) : marchMonth (ofMarchMonth mp) = mp := by
+private theorem marchMonth_ofMarchMonth {mp : Nat} (h : mp ≤ 11) : marchMonth (ofMarchMonth mp) = mp := by
   simp only [marchMonth, ofMarchMonth]; split <;> omega
 
-theorem ofMarchMonth_marchMonth {m : Nat} (h1 : 1 ≤ m) (h2 : m ≤ 12) :
+private theorem ofMarchMonth_marchMonth {m : Nat} (h1 : 1 ≤ m) (h2 : m ≤ 12) :
     ofMarchMonth (marchMonth m) = m := by
   simp only [marchMonth, ofMarchMonth]
   by_cases h : (m + 9) % 12 < 10 <;> simp [h] <;> omega
 
-theorem daysInMonth_ofMarchMonth (y : Int) {mp : Nat} (h : mp ≤ 10) :
+private theorem daysInMonth_ofMarchMonth (y : Int) {mp : Nat} (h : mp ≤ 10) :
     daysInMonth y (ofMarchMonth mp) = marchLength mp := by
   rcases cases12 (show mp ≤ 11 by omega) with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl <;> first | omega | rfl
@@ -116,7 +116,7 @@ theorem quarters {c q r : Nat} (hq : q ≤ 24) (hr : r ≤ 3) :
 in a leap year. -/
 def LongYear (yoe : Nat) : Prop := yoe % 4 = 3 ∧ (yoe % 100 ≠ 99 ∨ yoe = 399)
 
-theorem yearOfEra_spec (doe : Nat) (h : doe ≤ 146096) :
+private theorem yearOfEra_spec (doe : Nat) (h : doe ≤ 146096) :
     (yearOfEra doe).1 ≤ 399 ∧ (yearOfEra doe).2 ≤ 365 ∧
       ((yearOfEra doe).2 = 365 → LongYear (yearOfEra doe).1) ∧
       dayOfEra (yearOfEra doe).1 (yearOfEra doe).2 = doe := by
@@ -132,7 +132,7 @@ theorem yearOfEra_spec (doe : Nat) (h : doe ≤ 146096) :
   rw [h4, h100, m4, m100]
   omega
 
-theorem yearOfEra_dayOfEra {yoe doy : Nat} (hy : yoe ≤ 399) (hd : doy ≤ 365)
+private theorem yearOfEra_dayOfEra {yoe doy : Nat} (hy : yoe ≤ 399) (hd : doy ≤ 365)
     (hl : doy = 365 → LongYear yoe) : yearOfEra (dayOfEra yoe doy) = (yoe, doy) := by
   obtain ⟨c, q, r, rfl, hq, hr, hc⟩ : ∃ c q r, yoe = 100 * c + 4 * q + r ∧ q ≤ 24 ∧ r ≤ 3 ∧ c ≤ 3 :=
     ⟨yoe / 100, yoe % 100 / 4, yoe % 4, by omega, by omega, by omega, by omega⟩
@@ -152,7 +152,7 @@ theorem yearOfEra_dayOfEra {yoe doy : Nat} (hy : yoe ≤ 399) (hd : doy ≤ 365)
   rw [hr']
   omega
 
-theorem dayOfEra_le {yoe doy : Nat} (hy : yoe ≤ 399) (hd : doy ≤ 365)
+private theorem dayOfEra_le {yoe doy : Nat} (hy : yoe ≤ 399) (hd : doy ≤ 365)
     (hl : doy = 365 → LongYear yoe) : dayOfEra yoe doy ≤ 146096 := by
   obtain ⟨c, q, r, rfl, hq, hr, hc⟩ : ∃ c q r, yoe = 100 * c + 4 * q + r ∧ q ≤ 24 ∧ r ≤ 3 ∧ c ≤ 3 :=
     ⟨yoe / 100, yoe % 100 / 4, yoe % 4, by omega, by omega, by omega, by omega⟩
@@ -162,7 +162,7 @@ theorem dayOfEra_le {yoe doy : Nat} (hy : yoe ≤ 399) (hd : doy ≤ 365)
   simp only [dayOfEra]; rw [h4, h100]; omega
 
 /-- February has a 29th exactly when the year it is in, the one after the era's year, is leap. -/
-theorem longYear_iff (era : Int) {yoe : Nat} (hy : yoe ≤ 399) :
+private theorem longYear_iff (era : Int) {yoe : Nat} (hy : yoe ≤ 399) :
     LongYear yoe ↔ isLeap (era * 400 + yoe + 1) = true := by
   rw [isLeap_iff, LongYear]; omega
 
@@ -172,7 +172,7 @@ theorem era_parts (z : Int) : ((z + 719468) % 146097).toNat ≤ 146096 ∧
     (z + 719468) / 146097 * 146097 + ((z + 719468) % 146097).toNat - 719468 = z := by
   omega
 
-theorem civilOf_spec (era : Int) {yoe doy : Nat} (hy : yoe ≤ 399) (hd : doy ≤ 365)
+private theorem civilOf_spec (era : Int) {yoe doy : Nat} (hy : yoe ≤ 399) (hd : doy ≤ 365)
     (hl : doy = 365 → LongYear yoe) :
     Valid (civilOf era (yoe, doy)).1 (civilOf era (yoe, doy)).2.1 (civilOf era (yoe, doy)).2.2 ∧
       daysFrom (civilOf era (yoe, doy)).1 (civilOf era (yoe, doy)).2.1 (civilOf era (yoe, doy)).2.2
@@ -203,7 +203,7 @@ theorem civilOf_spec (era : Int) {yoe doy : Nat} (hy : yoe ≤ 399) (hd : doy �
     · rw [daysInMonth_ofMarchMonth _ (by omega)]
       omega
 
-theorem civil_spec (z : Int) : Valid (civil z).1 (civil z).2.1 (civil z).2.2 ∧
+private theorem civil_spec (z : Int) : Valid (civil z).1 (civil z).2.1 (civil z).2.2 ∧
     daysFrom (civil z).1 (civil z).2.1 (civil z).2.2 = z := by
   obtain ⟨hle, hz⟩ := era_parts z
   unfold civil
@@ -215,7 +215,7 @@ theorem civil_spec (z : Int) : Valid (civil z).1 (civil z).2.1 (civil z).2.2 ∧
   obtain ⟨hv, hdays⟩ := civilOf_spec era hy hd hl
   exact ⟨hv, by rw [hdays, hdoe]; exact hz⟩
 
-def Date.ofDays (z : Int) : Date := ⟨(civil z).1, (civil z).2.1, (civil z).2.2, (civil_spec z).1⟩
+@[no_expose] def Date.ofDays (z : Int) : Date := ⟨(civil z).1, (civil z).2.1, (civil z).2.2, (civil_spec z).1⟩
 
 /-- 1970-01-01 was a Thursday; Sunday is 0. -/
 def Date.weekday (d : Date) : Nat := ((d.toDays + 4) % 7).toNat
@@ -223,7 +223,7 @@ def Date.weekday (d : Date) : Nat := ((d.toDays + 4) % 7).toNat
 theorem toDays_ofDays (z : Int) : (Date.ofDays z).toDays = z := (civil_spec z).2
 
 /-- A valid date read as an era, a year of the era and a day of that year. -/
-theorem daysFrom_parts {y : Int} {m d : Nat} (h : Valid y m d) :
+private theorem daysFrom_parts {y : Int} {m d : Nat} (h : Valid y m d) :
     ∃ era yoe doy, yoe ≤ 399 ∧ doy ≤ 365 ∧ (doy = 365 → LongYear yoe) ∧
       civilOf era (yoe, doy) = (y, m, d) ∧ daysFrom y m d = era * 146097 + dayOfEra yoe doy - 719468 := by
   obtain ⟨hm1, hm2, hd1, hd2⟩ := h
@@ -281,14 +281,14 @@ structure DateTime where
 
 def TimeOfDay.seconds (t : TimeOfDay) : Nat := t.hour.val * 3600 + t.minute.val * 60 + t.second.val
 
-def TimeOfDay.ofSeconds (s : Nat) : TimeOfDay :=
+private def TimeOfDay.ofSeconds (s : Nat) : TimeOfDay :=
   ⟨⟨s / 3600 % 24, Nat.mod_lt _ (by decide)⟩, ⟨s / 60 % 60, Nat.mod_lt _ (by decide)⟩,
     ⟨s % 60, Nat.mod_lt _ (by decide)⟩⟩
 
 /-- Seconds since 1970-01-01T00:00:00, leap seconds not counted (POSIX time). -/
 def DateTime.toUnix (t : DateTime) : Int := t.date.toDays * 86400 + t.time.seconds
 
-def DateTime.ofUnix (s : Int) : DateTime :=
+@[no_expose] def DateTime.ofUnix (s : Int) : DateTime :=
   ⟨Date.ofDays (s / 86400), TimeOfDay.ofSeconds (s % 86400).toNat⟩
 
 theorem toUnix_ofUnix (s : Int) : (DateTime.ofUnix s).toUnix = s := by

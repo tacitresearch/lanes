@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Lib.Net.Url
+import all Lanes.Lib.Net.Url
 
 /-!
 What `Lanes.Url` is proved to do: `print` writes what `parse` reads back (`parse_print`),
@@ -21,31 +22,31 @@ namespace Lanes.Url
 /-! ### Dot segments -/
 
 /-- A segment that is not `.` or `..`. -/
-def NonDot (s : List Char) : Prop := s ≠ ['.'] ∧ s ≠ ['.', '.']
+private def NonDot (s : List Char) : Prop := s ≠ ['.'] ∧ s ≠ ['.', '.']
 
 /-- A path none of whose segments is `.` or `..`. -/
-def DotFree (p : String) : Prop := ∀ s ∈ p.toList.splitOn '/', NonDot s
+@[no_expose] def DotFree (p : String) : Prop := ∀ s ∈ p.toList.splitOn '/', NonDot s
 
-def Good (x : Bool × List Char) : Prop := NonDot x.2 ∧ '/' ∉ x.2
+private def Good (x : Bool × List Char) : Prop := NonDot x.2 ∧ '/' ∉ x.2
 
 /-- The output of `dots`: good pieces, all but the first written (the last of the list) after
 a `/`. -/
-def Stack (out : List (Bool × List Char)) : Prop :=
+private def Stack (out : List (Bool × List Char)) : Prop :=
   (∀ x ∈ out, Good x) ∧ ∀ x ∈ out.dropLast, x.1 = true
 
-def AccOk (acc : List Char) : Prop := acc ≠ [] ∧ NonDot acc ∧ '/' ∉ acc
+private def AccOk (acc : List Char) : Prop := acc ≠ [] ∧ NonDot acc ∧ '/' ∉ acc
 
-def Inv : Dots → List (Bool × List Char) → Prop
+@[no_expose] def Inv : Dots → List (Bool × List Char) → Prop
   | .start, out => out = []
   | .slash, out => Stack out
   | .seg b acc, out => Stack out ∧ (b = false → out = []) ∧ AccOk acc
 
-theorem nonDot_reverse {s : List Char} (h : NonDot s) : NonDot s.reverse := by
+private theorem nonDot_reverse {s : List Char} (h : NonDot s) : NonDot s.reverse := by
   refine ⟨fun e => h.1 ?_, fun e => h.2 ?_⟩
   · simpa using congrArg List.reverse e
   · simpa using congrArg List.reverse e
 
-theorem stack_push {out : List (Bool × List Char)} {s : List Char} (h : Stack out)
+private theorem stack_push {out : List (Bool × List Char)} {s : List Char} (h : Stack out)
     (hs : Good (true, s)) : Stack ((true, s) :: out) := by
   refine ⟨?_, ?_⟩
   · intro x hx
@@ -63,7 +64,7 @@ theorem stack_push {out : List (Bool × List Char)} {s : List Char} (h : Stack o
       · rfl
       · exact h.2 x hx
 
-theorem stack_tail {out : List (Bool × List Char)} (h : Stack out) : Stack out.tail := by
+private theorem stack_tail {out : List (Bool × List Char)} (h : Stack out) : Stack out.tail := by
   refine ⟨fun x hx => h.1 x (List.mem_of_mem_tail hx), fun x hx => ?_⟩
   cases out with
   | nil => simp at hx
@@ -75,14 +76,14 @@ theorem stack_tail {out : List (Bool × List Char)} (h : Stack out) : Stack out.
       rw [List.dropLast_cons_cons]
       exact List.mem_cons_of_mem _ hx
 
-theorem stack_nil : Stack [] := ⟨by simp, by simp⟩
+private theorem stack_nil : Stack [] := ⟨by simp, by simp⟩
 
-theorem stack_one {s : List Char} {b : Bool} (h : Good (b, s)) : Stack [(b, s)] :=
+private theorem stack_one {s : List Char} {b : Bool} (h : Good (b, s)) : Stack [(b, s)] :=
   ⟨by simpa using h, by simp⟩
 
-theorem good_empty : Good (true, []) := ⟨⟨by simp, by simp⟩, by simp⟩
+private theorem good_empty : Good (true, []) := ⟨⟨by simp, by simp⟩, by simp⟩
 
-theorem accOk_cons {c : Char} {acc : List Char} (h : AccOk acc) (hc : c ≠ '/') :
+private theorem accOk_cons {c : Char} {acc : List Char} (h : AccOk acc) (hc : c ≠ '/') :
     AccOk (c :: acc) := by
   obtain ⟨h1, ⟨h2, h3⟩, h4⟩ := h
   refine ⟨by simp, ⟨?_, ?_⟩, ?_⟩
@@ -94,22 +95,22 @@ theorem accOk_cons {c : Char} {acc : List Char} (h : AccOk acc) (hc : c ≠ '/')
     exact h2 e.2
   · simp [Ne.symm hc, h4]
 
-theorem good_of_accOk {b : Bool} {acc : List Char} (h : AccOk acc) : Good (b, acc.reverse) :=
+private theorem good_of_accOk {b : Bool} {acc : List Char} (h : AccOk acc) : Good (b, acc.reverse) :=
   ⟨nonDot_reverse h.2.1, by simpa using h.2.2⟩
 
-theorem stack_push' {out : List (Bool × List Char)} {b : Bool} {s : List Char} (h : Stack out)
+private theorem stack_push' {out : List (Bool × List Char)} {b : Bool} {s : List Char} (h : Stack out)
     (hb : b = false → out = []) (hs : Good (b, s)) : Stack ((b, s) :: out) := by
   cases b with
   | true => exact stack_push h hs
   | false => rw [hb rfl]; exact stack_one hs
 
-theorem accOk_three {c : Char} (hc : c ≠ '/') : AccOk [c, '.', '.'] :=
+private theorem accOk_three {c : Char} (hc : c ≠ '/') : AccOk [c, '.', '.'] :=
   ⟨by simp, ⟨by simp, by simp⟩, by simp [Ne.symm hc]⟩
 
-theorem accOk_two {c : Char} (hc : c ≠ '/') (hd : c ≠ '.') : AccOk [c, '.'] :=
+private theorem accOk_two {c : Char} (hc : c ≠ '/') (hd : c ≠ '.') : AccOk [c, '.'] :=
   ⟨by simp, ⟨by simp, by simp [hd]⟩, by simp [Ne.symm hc]⟩
 
-theorem accOk_one {c : Char} (hc : c ≠ '/') (hd : c ≠ '.') : AccOk [c] :=
+private theorem accOk_one {c : Char} (hc : c ≠ '/') (hd : c ≠ '.') : AccOk [c] :=
   ⟨by simp, ⟨by simp [hd], by simp⟩, by simp [Ne.symm hc]⟩
 
 theorem not_dot {c : Char} {rest : List Char} (h1 : c = '.' → rest = [] → False)
@@ -119,7 +120,7 @@ theorem not_dot {c : Char} {rest : List Char} (h1 : c = '.' → rest = [] → Fa
   | nil => exact h1 e rfl
   | cons d r => exact h2 d r e rfl
 
-theorem stack_dots (m : Dots) (cs : List Char) (out : List (Bool × List Char)) (h : Inv m out) :
+private theorem stack_dots (m : Dots) (cs : List Char) (out : List (Bool × List Char)) (h : Inv m out) :
     Stack (dots m cs out) := by
   fun_induction dots m cs out <;> simp only [Inv] at h
   case case1 ih | case2 ih | case10 ih => exact ih h
@@ -174,14 +175,14 @@ theorem flatten_eq_intercalate {L : List (Bool × List Char)} (h : ∀ x ∈ L.t
     rw [List.map_cons, List.flatten_cons, map_piece h, segs, ← flatten_slashes]
     simp [piece]
 
-theorem join_eq_intercalate {out : List (Bool × List Char)} (h : Stack out) :
+private theorem join_eq_intercalate {out : List (Bool × List Char)} (h : Stack out) :
     join out = ['/'].intercalate (segs out.reverse) := by
   apply flatten_eq_intercalate
   intro x hx
   rw [List.tail_reverse, List.mem_reverse] at hx
   exact h.2 x hx
 
-theorem good_segs {out : List (Bool × List Char)} (h : Stack out) :
+private theorem good_segs {out : List (Bool × List Char)} (h : Stack out) :
     ∀ s ∈ segs out.reverse, NonDot s ∧ '/' ∉ s := by
   have hg : ∀ x ∈ out.reverse, Good x := fun x hx => h.1 x (List.mem_reverse.mp hx)
   have empty : NonDot [] ∧ '/' ∉ ([] : List Char) := ⟨⟨by simp, by simp⟩, by simp⟩
@@ -205,7 +206,7 @@ theorem segs_ne_nil (L : List (Bool × List Char)) : segs L ≠ [] := by
   match L with
   | [] | (false, _) :: _ | (true, _) :: _ => simp [segs]
 
-theorem dotFree_join {out : List (Bool × List Char)} (h : Stack out) :
+private theorem dotFree_join {out : List (Bool × List Char)} (h : Stack out) :
     ∀ s ∈ (join out).splitOn '/', NonDot s := by
   rw [join_eq_intercalate h, List.splitOn_intercalate '/' (fun l hl => (good_segs h l hl).2)
     (segs_ne_nil _)]
@@ -228,7 +229,7 @@ theorem dots_seg_append (b : Bool) (acc s tail : List Char) (out : List (Bool ×
 /-- A tail that ends a segment. -/
 def Ends (tail : List Char) : Prop := tail = [] ∨ ∃ r, tail = '/' :: r
 
-theorem dots_slash_seg {s : List Char} (tail : List Char) (out : List (Bool × List Char))
+private theorem dots_slash_seg {s : List Char} (tail : List Char) (out : List (Bool × List Char))
     (hs : NonDot s) (h : '/' ∉ s) (hne : s ≠ []) :
     dots .slash (s ++ tail) out = dots (.seg true s.reverse) tail out := by
   obtain ⟨c, s', rfl⟩ := List.exists_cons_of_ne_nil hne
@@ -255,7 +256,7 @@ theorem dots_slash_seg {s : List Char} (tail : List Char) (out : List (Bool × L
   · rw [List.cons_append, dots, dots_seg_append _ _ _ _ _ h']
     all_goals simp_all
 
-theorem dots_start_seg {s : List Char} (tail : List Char) (out : List (Bool × List Char))
+private theorem dots_start_seg {s : List Char} (tail : List Char) (out : List (Bool × List Char))
     (hs : NonDot s) (h : '/' ∉ s) (hne : s ≠ []) :
     dots .start (s ++ tail) out = dots (.seg false s.reverse) tail out := by
   obtain ⟨c, s', rfl⟩ := List.exists_cons_of_ne_nil hne
@@ -314,7 +315,7 @@ theorem split_path (cs : List Char) :
   · subst ht e
     exact .inr ⟨r, rfl, List.splitOn_append_cons_self_of_not_mem hs r⟩
 
-theorem join_dots_slash (cs : List Char) (out : List (Bool × List Char))
+private theorem join_dots_slash (cs : List Char) (out : List (Bool × List Char))
     (h : ∀ s ∈ cs.splitOn '/', NonDot s) : join (dots .slash cs out) = join out ++ '/' :: cs := by
   obtain ⟨s, hs, ⟨e, hsplit⟩ | ⟨r, e, hsplit⟩⟩ := split_path cs
   · have hd : NonDot s := h s (by simp [hsplit])
@@ -335,7 +336,7 @@ theorem join_dots_slash (cs : List Char) (out : List (Bool × List Char))
       simp [piece]
 termination_by cs.length
 
-theorem join_dots_start (cs : List Char) (h : ∀ s ∈ cs.splitOn '/', NonDot s) :
+private theorem join_dots_start (cs : List Char) (h : ∀ s ∈ cs.splitOn '/', NonDot s) :
     join (dots .start cs []) = cs := by
   obtain ⟨s, hs, ⟨e, hsplit⟩ | ⟨r, e, hsplit⟩⟩ := split_path cs
   · have hd : NonDot s := h s (by simp [hsplit])
