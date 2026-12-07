@@ -22,18 +22,18 @@ check the unused bits, and reads a last group of one, three or six characters as
 
 namespace Lanes.Base32
 
-def char (v : Nat) : Char := if v < 26 then Char.ofNat (65 + v) else Char.ofNat (24 + v)
+private def char (v : Nat) : Char := if v < 26 then Char.ofNat (65 + v) else Char.ofNat (24 + v)
 
 def value? (c : Char) : Option Nat :=
   if 65 ≤ c.toNat ∧ c.toNat ≤ 90 then some (c.toNat - 65)
   else if 50 ≤ c.toNat ∧ c.toNat ≤ 55 then some (c.toNat - 24)
   else none
 
-theorem value?_char {v : Nat} (h : v < 32) : value? (char v) = some v := by
+private theorem value?_char {v : Nat} (h : v < 32) : value? (char v) = some v := by
   have : ∀ v, v < 32 → value? (char v) = some v := by decide
   exact this v h
 
-theorem char_of_value? {c : Char} {v : Nat} (h : value? c = some v) : char v = c ∧ v < 32 := by
+private theorem char_of_value? {c : Char} {v : Nat} (h : value? c = some v) : char v = c ∧ v < 32 := by
   unfold value? at h
   split at h
   · cases h
@@ -49,22 +49,22 @@ theorem char_of_value? {c : Char} {v : Nat} (h : value? c = some v) : char v = c
       rw [show 24 + (c.toNat - 24) = c.toNat by omega, Char.ofNat_toNat]
     · cases h
 
-theorem char_ne_pad {v : Nat} (h : v < 32) : char v ≠ '=' := by
+private theorem char_ne_pad {v : Nat} (h : v < 32) : char v ≠ '=' := by
   have : ∀ v, v < 32 → char v ≠ '=' := by decide
   exact this v h
 
-def values? : List Char → Option (List Nat)
+private def values? : List Char → Option (List Nat)
   | [] => some []
   | c :: cs => do return (← value? c) :: (← values? cs)
 
-theorem values?_map_char {vs : List Nat} (h : ∀ v ∈ vs, v < 32) : values? (vs.map char) = some vs := by
+private theorem values?_map_char {vs : List Nat} (h : ∀ v ∈ vs, v < 32) : values? (vs.map char) = some vs := by
   induction vs with
   | nil => rfl
   | cons v vs ih =>
     simp only [List.map_cons, values?, value?_char (h v (by simp)),
       ih fun x hx => h x (by simp [hx]), Option.bind_eq_bind, Option.bind_some, pure]
 
-theorem of_values? {cs : List Char} {vs : List Nat} (h : values? cs = some vs) :
+private theorem of_values? {cs : List Char} {vs : List Nat} (h : values? cs = some vs) :
     vs.map char = cs ∧ ∀ v ∈ vs, v < 32 := by
   induction cs generalizing vs with
   | nil => cases h; simp
@@ -86,12 +86,12 @@ def Encoding.std : Encoding := ⟨true⟩
 def Encoding.rawStd : Encoding := ⟨false⟩
 
 /-- The characters of a last group of `k` bytes. -/
-def charCount (k : Nat) : Nat := (8 * k + 4) / 5
+private def charCount (k : Nat) : Nat := (8 * k + 4) / 5
 
 /-- The bits of a last group of `k` bytes that its characters hold beyond its bytes. -/
-def spare (k : Nat) : Nat := 5 * charCount k - 8 * k
+private def spare (k : Nat) : Nat := 5 * charCount k - 8 * k
 
-def byteCount : Nat → Option Nat
+private def byteCount : Nat → Option Nat
   | 2 => some 1
   | 4 => some 2
   | 5 => some 3
@@ -100,11 +100,11 @@ def byteCount : Nat → Option Nat
   | _ => none
 
 /-- A group of one to five bytes, without its padding. -/
-def quantum (bytes : List UInt8) : List Char :=
+private def quantum (bytes : List UInt8) : List Char :=
   (Digits.split 32 (charCount bytes.length)
     (Digits.join 256 (bytes.map UInt8.toNat) * 2 ^ spare bytes.length)).map char
 
-def quantum? (chars : List Char) : Option (List UInt8) := do
+private def quantum? (chars : List Char) : Option (List UInt8) := do
   let k ← byteCount chars.length
   let n := Digits.join 32 (← values? chars)
   if n % 2 ^ spare k = 0 then some ((Digits.split 256 k (n / 2 ^ spare k)).map Nat.toUInt8)
@@ -114,20 +114,20 @@ section
 
 variable (e : Encoding)
 
-def pad (n : Nat) : List Char := if e.padded then List.replicate n '=' else []
+private def pad (n : Nat) : List Char := if e.padded then List.replicate n '=' else []
 
-def encodeList (bytes : List UInt8) : List Char :=
+@[no_expose] def encodeList (bytes : List UInt8) : List Char :=
   if bytes = [] then []
   else if bytes.length ≤ 5 then quantum bytes ++ pad e (8 - charCount bytes.length)
   else quantum (bytes.take 5) ++ encodeList (bytes.drop 5)
 termination_by bytes.length
 decreasing_by simp only [List.length_drop]; omega
 
-def final (chars : List Char) : Option (List UInt8) :=
+private def final (chars : List Char) : Option (List UInt8) :=
   let data := if e.padded then chars.takeWhile (· ≠ '=') else chars
   if data ++ pad e (8 - data.length) = chars then quantum? data else none
 
-def decodeList (chars : List Char) : Option (List UInt8) :=
+@[no_expose] def decodeList (chars : List Char) : Option (List UInt8) :=
   if chars = [] then some []
   else if chars.length ≤ 8 then final e chars
   else do
@@ -144,7 +144,7 @@ their place (`@[csimp]`), take constant stack. -/
 private theorem append_append {α : Type} (acc : Array α) (l₁ l₂ : List α) :
     acc ++ l₁ ++ l₂ = acc ++ (l₁ ++ l₂) := Array.ext' (by simp)
 
-def encodeLoop (e : Encoding) (acc : Array Char) (bytes : List UInt8) : Array Char :=
+private def encodeLoop (e : Encoding) (acc : Array Char) (bytes : List UInt8) : Array Char :=
   match _h : bytes.drop 5 with
   | [] => if bytes = [] then acc else acc ++ (quantum bytes ++ pad e (8 - charCount bytes.length))
   | _ :: _ => encodeLoop e (acc ++ quantum (bytes.take 5)) (bytes.drop 5)
@@ -153,9 +153,9 @@ decreasing_by
   have := congrArg List.length _h
   simp only [List.length_drop, List.length_cons] at this ⊢; omega
 
-def encodeListTR (e : Encoding) (bytes : List UInt8) : List Char := (encodeLoop e #[] bytes).toList
+@[no_expose] def encodeListTR (e : Encoding) (bytes : List UInt8) : List Char := (encodeLoop e #[] bytes).toList
 
-theorem encodeLoop_eq (e : Encoding) (acc : Array Char) (bytes : List UInt8) :
+private theorem encodeLoop_eq (e : Encoding) (acc : Array Char) (bytes : List UInt8) :
     encodeLoop e acc bytes = acc ++ encodeList e bytes := by
   rw [encodeLoop]
   split
@@ -175,7 +175,7 @@ decreasing_by simp only [List.length_drop]; omega
 @[csimp] theorem encodeList_eq_encodeListTR : @encodeList = @encodeListTR := by
   funext e bytes; simp [encodeListTR, encodeLoop_eq]
 
-def decodeLoop (e : Encoding) (acc : Array UInt8) (chars : List Char) : Option (Array UInt8) :=
+private def decodeLoop (e : Encoding) (acc : Array UInt8) (chars : List Char) : Option (Array UInt8) :=
   match _h : chars.drop 8 with
   | [] => if chars = [] then some acc else (final e chars).map fun (bytes : List UInt8) => acc ++ bytes
   | _ :: _ =>
@@ -187,10 +187,10 @@ decreasing_by
   have := congrArg List.length _h
   simp only [List.length_drop, List.length_cons] at this ⊢; omega
 
-def decodeListTR (e : Encoding) (chars : List Char) : Option (List UInt8) :=
+@[no_expose] def decodeListTR (e : Encoding) (chars : List Char) : Option (List UInt8) :=
   (decodeLoop e #[] chars).map Array.toList
 
-theorem decodeLoop_eq (e : Encoding) (acc : Array UInt8) (chars : List Char) :
+private theorem decodeLoop_eq (e : Encoding) (acc : Array UInt8) (chars : List Char) :
     decodeLoop e acc chars = (decodeList e chars).map fun (bytes : List UInt8) => acc ++ bytes := by
   rw [decodeLoop]
   split
@@ -246,16 +246,16 @@ private theorem map_toNat_split (k n : Nat) :
   conv => rhs; rw [← List.map_id (Digits.split 256 k n)]
   exact List.map_congr_left fun d hd => toNat_toUInt8 (Digits.lt_of_mem_split (by decide) hd)
 
-theorem length_quantum (bytes : List UInt8) : (quantum bytes).length = charCount bytes.length := by
+private theorem length_quantum (bytes : List UInt8) : (quantum bytes).length = charCount bytes.length := by
   simp [quantum, Digits.length_split]
 
-theorem char_ne_pad_of_mem_quantum {bytes : List UInt8} {c : Char} (h : c ∈ quantum bytes) :
+private theorem char_ne_pad_of_mem_quantum {bytes : List UInt8} {c : Char} (h : c ∈ quantum bytes) :
     c ≠ '=' := by
   simp only [quantum, List.mem_map] at h
   obtain ⟨v, hv, rfl⟩ := h
   exact char_ne_pad (Digits.lt_of_mem_split (by decide) hv)
 
-theorem quantum?_quantum {bytes : List UInt8} (h1 : 1 ≤ bytes.length) (h5 : bytes.length ≤ 5) :
+private theorem quantum?_quantum {bytes : List UInt8} (h1 : 1 ≤ bytes.length) (h5 : bytes.length ≤ 5) :
     quantum? (quantum bytes) = some bytes := by
   have hlt : Digits.join 256 (bytes.map UInt8.toNat) < 256 ^ bytes.length := by
     have := Digits.join_lt (b := 256) (ds := bytes.map UInt8.toNat)
@@ -278,7 +278,7 @@ theorem quantum?_quantum {bytes : List UInt8} (h1 : 1 ≤ bytes.length) (h5 : by
   conv => rhs; rw [← List.map_id bytes]
   exact congrArg some (List.map_congr_left fun _ _ => UInt8.ofNat_toNat)
 
-theorem of_quantum? {chars : List Char} {bytes : List UInt8} (h : quantum? chars = some bytes) :
+private theorem of_quantum? {chars : List Char} {bytes : List UInt8} (h : quantum? chars = some bytes) :
     quantum bytes = chars ∧ charCount bytes.length = chars.length ∧ 1 ≤ bytes.length ∧
       bytes.length ≤ 5 := by
   simp only [quantum?, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
@@ -300,7 +300,7 @@ theorem of_quantum? {chars : List Char} {bytes : List UInt8} (h : quantum? chars
       Nat.div_mul_cancel (Nat.dvd_of_mod_eq_zero hmod), ← hvl, Digits.split_join hlt, hcs]
   · cases h
 
-theorem quantum_ne_nil {bytes : List UInt8} (h : bytes ≠ []) : quantum bytes ≠ [] := by
+private theorem quantum_ne_nil {bytes : List UInt8} (h : bytes ≠ []) : quantum bytes ≠ [] := by
   have : 1 ≤ bytes.length := List.length_pos_iff.mpr h
   intro hq
   have := length_quantum bytes
@@ -308,7 +308,7 @@ theorem quantum_ne_nil {bytes : List UInt8} (h : bytes ≠ []) : quantum bytes �
   simp at this
   omega
 
-theorem length_pad (e : Encoding) (n : Nat) : (pad e n).length = if e.padded then n else 0 := by
+private theorem length_pad (e : Encoding) (n : Nat) : (pad e n).length = if e.padded then n else 0 := by
   unfold pad; split <;> simp
 
 private theorem data_quantum (e : Encoding) (bytes : List UInt8) (n : Nat) :
@@ -322,7 +322,7 @@ private theorem data_quantum (e : Encoding) (bytes : List UInt8) (n : Nat) :
     rw [List.takeWhile_append_of_pos hall, List.takeWhile_replicate]
     simp
 
-theorem final_quantum (e : Encoding) {bytes : List UInt8} (h1 : 1 ≤ bytes.length)
+private theorem final_quantum (e : Encoding) {bytes : List UInt8} (h1 : 1 ≤ bytes.length)
     (h5 : bytes.length ≤ 5) :
     final e (quantum bytes ++ pad e (8 - charCount bytes.length)) = some bytes := by
   simp only [final, data_quantum, length_quantum, ↓reduceIte]

@@ -23,7 +23,7 @@ def hexValue? (c : Char) : Option Nat :=
   else if 'A' ≤ c ∧ c ≤ 'F' then some (c.toNat - 'A'.toNat + 10)
   else none
 
-def percentDecodeBytesGo (plusIsSpace : Bool) (acc : List UInt8) : List Char → Option (List UInt8)
+private def percentDecodeBytesGo (plusIsSpace : Bool) (acc : List UInt8) : List Char → Option (List UInt8)
   | [] => some acc.reverse
   | '%' :: hi :: lo :: rest =>
     match hexValue? hi, hexValue? lo with
@@ -34,7 +34,7 @@ def percentDecodeBytesGo (plusIsSpace : Bool) (acc : List UInt8) : List Char →
     let bytes := (if c == '+' && plusIsSpace then " " else c.toString).toUTF8.data.toList
     percentDecodeBytesGo plusIsSpace (bytes.reverse ++ acc) rest
 
-def percentDecodeBytes (plusIsSpace : Bool) (cs : List Char) : Option (List UInt8) :=
+@[no_expose] def percentDecodeBytes (plusIsSpace : Bool) (cs : List Char) : Option (List UInt8) :=
   percentDecodeBytesGo plusIsSpace [] cs
 
 /-- `none` if an escape is malformed or the result is not UTF-8. -/

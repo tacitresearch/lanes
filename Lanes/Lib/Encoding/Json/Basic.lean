@@ -141,7 +141,7 @@ written out as total functions.
 
 mutual
 
-protected def beq : Json → Json → Bool
+private protected def beq : Json → Json → Bool
   | .null, .null => true
   | .bool a, .bool b => a == b
   | .num a, .num b => a == b
@@ -151,13 +151,13 @@ protected def beq : Json → Json → Bool
   | _, _ => false
 termination_by structural a => a
 
-protected def beqList : List Json → List Json → Bool
+private protected def beqList : List Json → List Json → Bool
   | [], [] => true
   | a :: as, b :: bs => if Json.beq a b then Json.beqList as bs else false
   | _, _ => false
 termination_by structural a => a
 
-protected def beqFieldList : List (String × Json) → List (String × Json) → Bool
+private protected def beqFieldList : List (String × Json) → List (String × Json) → Bool
   | [], [] => true
   | (ka, va) :: as, (kb, vb) :: bs =>
     if ka == kb && Json.beq va vb then Json.beqFieldList as bs else false
@@ -168,7 +168,7 @@ end
 
 mutual
 
-theorem beq_iff : ∀ (a b : Json), Json.beq a b = true ↔ a = b
+private theorem beq_iff : ∀ (a b : Json), Json.beq a b = true ↔ a = b
   | .null, .null => by simp [Json.beq]
   | .bool a, .bool b => by simp [Json.beq]
   | .num a, .num b => by simp [Json.beq]
@@ -188,7 +188,7 @@ theorem beq_iff : ∀ (a b : Json), Json.beq a b = true ↔ a = b
     by simp [Json.beq]
 termination_by structural a => a
 
-theorem beqList_iff : ∀ (a b : List Json), Json.beqList a b = true ↔ a = b
+private theorem beqList_iff : ∀ (a b : List Json), Json.beqList a b = true ↔ a = b
   | [], [] => by simp [Json.beqList]
   | a :: as, b :: bs => by
     simp only [Json.beqList, List.cons.injEq]
@@ -203,7 +203,7 @@ theorem beqList_iff : ∀ (a b : List Json), Json.beqList a b = true ↔ a = b
   | [], _ :: _ | _ :: _, [] => by simp [Json.beqList]
 termination_by structural a => a
 
-theorem beqFieldList_iff :
+private theorem beqFieldList_iff :
     ∀ (a b : List (String × Json)), Json.beqFieldList a b = true ↔ a = b
   | [], [] => by simp [Json.beqFieldList]
   | (ka, va) :: as, (kb, vb) :: bs => by
@@ -223,26 +223,26 @@ termination_by structural a => a
 
 end
 
-protected def decEq (a b : Json) : Decidable (a = b) :=
+@[no_expose] protected def decEq (a b : Json) : Decidable (a = b) :=
   if h : Json.beq a b then isTrue ((beq_iff a b).mp h)
   else isFalse fun e => h ((beq_iff a b).mpr e)
 
-protected def decEqList (a b : List Json) : Decidable (a = b) :=
+private protected def decEqList (a b : List Json) : Decidable (a = b) :=
   if h : Json.beqList a b then isTrue ((beqList_iff a b).mp h)
   else isFalse fun e => h ((beqList_iff a b).mpr e)
 
-protected def decEqArray (a b : Array Json) : Decidable (a = b) :=
+@[no_expose] protected def decEqArray (a b : Array Json) : Decidable (a = b) :=
   match a, b with
   | ⟨a⟩, ⟨b⟩ =>
     match Json.decEqList a b with
     | isTrue h => isTrue (h ▸ rfl)
     | isFalse h => isFalse fun e => h (Array.mk.inj e)
 
-protected def decEqFieldList (a b : List (String × Json)) : Decidable (a = b) :=
+private protected def decEqFieldList (a b : List (String × Json)) : Decidable (a = b) :=
   if h : Json.beqFieldList a b then isTrue ((beqFieldList_iff a b).mp h)
   else isFalse fun e => h ((beqFieldList_iff a b).mpr e)
 
-protected def decEqFields (a b : Array (String × Json)) : Decidable (a = b) :=
+@[no_expose] protected def decEqFields (a b : Array (String × Json)) : Decidable (a = b) :=
   match a, b with
   | ⟨a⟩, ⟨b⟩ =>
     match Json.decEqFieldList a b with
@@ -363,7 +363,7 @@ theorem dedupFields_cons_cons (a b : String × Json) (rest : List (String × Jso
   · rfl
   · rw [dedupFieldsGo_acc]; simp
 
-def duplicateKey? : List (String × Json) → Option String
+private def duplicateKey? : List (String × Json) → Option String
   | a :: b :: rest => if a.1 = b.1 then some a.1 else duplicateKey? (b :: rest)
   | _ => none
 
@@ -371,7 +371,7 @@ def duplicateKey? : List (String × Json) → Option String
 def mkObj (fields : List (String × Json)) : Json :=
   .obj (dedupFields (sortFields fields)).toArray
 
-def mkObj? (fields : List (String × Json)) : Except String Json :=
+@[no_expose] def mkObj? (fields : List (String × Json)) : Except String Json :=
   let sorted := sortFields fields
   match duplicateKey? sorted with
   | some key => .error s!"duplicate object key {key.quote}"

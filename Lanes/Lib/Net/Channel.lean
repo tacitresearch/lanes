@@ -213,7 +213,7 @@ def Ending.decide (e : Ending) : Settle :=
 
 /-- One settling: the session's end is written and the connection settles again, as
 `Cores.settle` does. -/
-def Ending.settled (e : Ending) : Ending :=
+private def Ending.settled (e : Ending) : Ending :=
   let act (e : Ending) : Settle → Ending
     | .keep | .wait | .farewell => e
     | .leave => { e with closed := true, clean := e.clean && e.ready }
@@ -224,7 +224,7 @@ def Ending.settled (e : Ending) : Ending :=
     act e e.decide
   | d => act e d
 
-def Ending.step (e : Ending) (event : EndEvent) : Ending :=
+@[no_expose] def Ending.step (e : Ending) (event : EndEvent) : Ending :=
   if e.closed then e else
   match event with
   | .write => if e.closing then e else e.put

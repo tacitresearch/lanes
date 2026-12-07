@@ -85,25 +85,25 @@ inductive Der where
 namespace Der
 
 mutual
-def beq : Der → Der → Bool
+private def beq : Der → Der → Bool
   | .prim t c, .prim t' c' => t == t' && c == c'
   | .cons t cs, .cons t' cs' => t == t' && beqAll cs cs'
   | _, _ => false
-def beqAll : List Der → List Der → Bool
+private def beqAll : List Der → List Der → Bool
   | [], [] => true
   | a :: as, b :: bs => if beq a b then beqAll as bs else false
   | _, _ => false
 end
 
 mutual
-theorem beq_iff : ∀ (a b : Der), beq a b = true ↔ a = b
+private theorem beq_iff : ∀ (a b : Der), beq a b = true ↔ a = b
   | .prim t c, .prim t' c' => by simp [beq]
   | .cons t cs, .cons t' cs' => by
     simp only [beq, Bool.and_eq_true, beq_iff_eq, cons.injEq]
     exact and_congr Iff.rfl (beqAll_iff cs cs')
   | .prim .., .cons .. => by simp [beq]
   | .cons .., .prim .. => by simp [beq]
-theorem beqAll_iff : ∀ (as bs : List Der), beqAll as bs = true ↔ as = bs
+private theorem beqAll_iff : ∀ (as bs : List Der), beqAll as bs = true ↔ as = bs
   | [], [] => by simp [beqAll]
   | a :: as, b :: bs => by
     simp only [beqAll, List.cons.injEq]
@@ -119,11 +119,11 @@ theorem beqAll_iff : ∀ (as bs : List Der), beqAll as bs = true ↔ as = bs
   | _ :: _, [] => by simp [beqAll]
 end
 
-def decEq (a b : Der) : Decidable (a = b) :=
+@[no_expose] def decEq (a b : Der) : Decidable (a = b) :=
   if h : beq a b then isTrue ((beq_iff a b).mp h)
   else isFalse fun e => h ((beq_iff a b).mpr e)
 
-def decEqAll (as bs : List Der) : Decidable (as = bs) :=
+@[no_expose] def decEqAll (as bs : List Der) : Decidable (as = bs) :=
   if h : beqAll as bs then isTrue ((beqAll_iff as bs).mp h)
   else isFalse fun e => h ((beqAll_iff as bs).mpr e)
 
@@ -164,7 +164,7 @@ def lengthBytes (n : Nat) : List UInt8 :=
     let digits := (Digits.digits 256 n).map Nat.toUInt8
     (128 + digits.length).toUInt8 :: digits
 
-def length? : List UInt8 → Option (Nat × List UInt8)
+private def length? : List UInt8 → Option (Nat × List UInt8)
   | [] => none
   | b :: rest =>
     let count := if b < 128 then 0 else b.toNat - 128
@@ -203,7 +203,7 @@ theorem writeAll_cons (t : Der) (ts : List Der) :
 
 /-- The tag, whether it is constructed, the content and what follows of the element at the
 front. -/
-def element? : List UInt8 → Option (Tag × Bool × List UInt8 × List UInt8)
+@[no_expose] def element? : List UInt8 → Option (Tag × Bool × List UInt8 × List UInt8)
   | [] => none
   | b :: rest =>
     match Tag.ofByte? b, length? rest with
@@ -211,7 +211,7 @@ def element? : List UInt8 → Option (Tag × Bool × List UInt8 × List UInt8)
       if (rest.take n).length = n then some (tag, constructed, rest.take n, rest.drop n) else none
     | _, _ => none
 
-theorem length_rest_length? {bytes rest : List UInt8} {n : Nat} (h : length? bytes = some (n, rest)) :
+private theorem length_rest_length? {bytes rest : List UInt8} {n : Nat} (h : length? bytes = some (n, rest)) :
     rest.length < bytes.length := by
   cases bytes with
   | nil => simp [length?] at h

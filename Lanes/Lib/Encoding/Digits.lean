@@ -338,13 +338,13 @@ def canonicalDec : List Char → Bool
   | c :: cs => ('1' ≤ c && c ≤ '9') && cs.all fun d => '0' ≤ d && d ≤ '9'
 
 /-- Lexicographical comparison of equal-length ASCII digit lists. -/
-def ltChars : List Char → List Char → Bool
+private def ltChars : List Char → List Char → Bool
   | a :: as, b :: bs => if a == b then ltChars as bs else a < b
   | _, _ => false
 
 /-- Whether `now < n` where `cs` is the canonical decimal text of `n`, in O(len) without
 constructing a bignum. -/
-def ltDec (now : Nat) (cs : List Char) : Bool :=
+@[no_expose] def ltDec (now : Nat) (cs : List Char) : Bool :=
   let a := toChars 10 now
   a.length < cs.length || (a.length == cs.length && ltChars a cs)
 
@@ -582,12 +582,12 @@ def hex (bytes : ByteArray) : String :=
   String.ofList (bytes.data.toList.flatMap fun (b : UInt8) =>
     [Digits.char (b.toNat / 16), Digits.char (b.toNat % 16)])
 
-def nibble? (c : Char) : Option UInt8 :=
+private def nibble? (c : Char) : Option UInt8 :=
   if '0' ≤ c ∧ c ≤ '9' then some (c.toNat - 48).toUInt8
   else if 'a' ≤ c ∧ c ≤ 'f' then some (c.toNat - 87).toUInt8
   else none
 
-def unhexListGo (acc : List UInt8) : List Char → Option (List UInt8)
+private def unhexListGo (acc : List UInt8) : List Char → Option (List UInt8)
   | [] => some acc.reverse
   | hi :: lo :: rest =>
     match nibble? hi, nibble? lo with
@@ -595,10 +595,10 @@ def unhexListGo (acc : List UInt8) : List Char → Option (List UInt8)
     | _, _ => none
   | [_] => none
 
-def unhexList (cs : List Char) : Option (List UInt8) := unhexListGo [] cs
+private def unhexList (cs : List Char) : Option (List UInt8) := unhexListGo [] cs
 
 /-- Lowercase hex only, so that one byte string has one spelling. -/
-def unhex? (s : String) : Option ByteArray :=
+@[no_expose] def unhex? (s : String) : Option ByteArray :=
   (unhexList s.toList).map fun bytes => ⟨bytes.toArray⟩
 
 private theorem nibbles : ∀ b : UInt8, nibble? (Digits.char (b.toNat / 16)) = some (b >>> 4)

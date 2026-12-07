@@ -41,11 +41,11 @@ namespace Histogram
 variable {bounds : List Nat}
 
 /-- Add one to each count whose bound is at least `v`. -/
-def bump (v : Nat) : List Nat → List Nat → List Nat
+private def bump (v : Nat) : List Nat → List Nat → List Nat
   | b :: bs, c :: cs => (if v ≤ b then c + 1 else c) :: bump v bs cs
   | _, _ => []
 
-def observe (v : Nat) (h : Histogram bounds) : Histogram bounds :=
+@[no_expose] def observe (v : Nat) (h : Histogram bounds) : Histogram bounds :=
   { below := bump v bounds h.below, count := h.count + 1, sum := h.sum + v }
 
 def observeAll (bounds : List Nat) (vs : List Nat) : Histogram bounds :=
@@ -55,7 +55,7 @@ def observeAll (bounds : List Nat) (vs : List Nat) : Histogram bounds :=
 def add (a b : Histogram bounds) : Histogram bounds :=
   { below := List.zipWith (· + ·) a.below b.below, count := a.count + b.count, sum := a.sum + b.sum }
 
-theorem bump_zipWith (v : Nat) : ∀ bs as cs : List Nat,
+private theorem bump_zipWith (v : Nat) : ∀ bs as cs : List Nat,
     bump v bs (List.zipWith (· + ·) as cs) = List.zipWith (· + ·) (bump v bs as) cs
   | [], _, _ => by simp [bump]
   | _ :: _, [], _ => by simp [bump]
@@ -73,7 +73,7 @@ theorem observe_add (v : Nat) (a b : Histogram bounds) : (a.observe v).add b = (
 def buckets (h : Histogram bounds) : List Nat :=
   h.below ++ [h.count]
 
-theorem bump_map (v : Nat) (f : Nat → Nat) : ∀ bs : List Nat,
+private theorem bump_map (v : Nat) (f : Nat → Nat) : ∀ bs : List Nat,
     bump v bs (bs.map f) = bs.map fun b => f b + if v ≤ b then 1 else 0
   | [] => rfl
   | b :: bs => by
@@ -120,19 +120,19 @@ end Histogram
 
 /-! ## Escaping -/
 
-def escapeLabelChar (c : Char) : List Char :=
+private def escapeLabelChar (c : Char) : List Char :=
   if c = '\\' then ['\\', '\\'] else if c = '"' then ['\\', '"']
   else if c = '\n' then ['\\', 'n'] else [c]
 
 /-- A label value as the format writes it between quotes. -/
-def escapeLabel (s : String) : String :=
+@[no_expose] def escapeLabel (s : String) : String :=
   String.ofList (s.toList.flatMap escapeLabelChar)
 
-def escapeHelpChar (c : Char) : List Char :=
+private def escapeHelpChar (c : Char) : List Char :=
   if c = '\\' then ['\\', '\\'] else if c = '\n' then ['\\', 'n'] else [c]
 
 /-- Help text as the format writes it, to the end of its line. -/
-def escapeHelp (s : String) : String :=
+@[no_expose] def escapeHelp (s : String) : String :=
   String.ofList (s.toList.flatMap escapeHelpChar)
 
 /-- How a reader of the format takes a label value after its opening quote: the value, and what
@@ -166,7 +166,7 @@ def readHelp : List Char → Option (List Char)
       | [] => none
     else (readHelp rest).map (c :: ·)
 
-theorem readLabelValue_escape (rest : List Char) : ∀ cs : List Char,
+private theorem readLabelValue_escape (rest : List Char) : ∀ cs : List Char,
     readLabelValue (cs.flatMap escapeLabelChar ++ '"' :: rest) = some (cs, rest)
   | [] => by rw [readLabelValue.eq_def]; simp
   | c :: cs => by
@@ -187,7 +187,7 @@ theorem readLabelValue_escapeLabel (s : String) (rest : List Char) :
     readLabelValue ((escapeLabel s).toList ++ '"' :: rest) = some (s.toList, rest) := by
   simpa [escapeLabel] using readLabelValue_escape rest s.toList
 
-theorem readHelp_escape : ∀ cs : List Char, readHelp (cs.flatMap escapeHelpChar) = some cs
+private theorem readHelp_escape : ∀ cs : List Char, readHelp (cs.flatMap escapeHelpChar) = some cs
   | [] => rfl
   | c :: cs => by
     have ih := readHelp_escape cs
@@ -203,13 +203,13 @@ theorem readHelp_escape : ∀ cs : List Char, readHelp (cs.flatMap escapeHelpCha
 theorem readHelp_escapeHelp (s : String) : readHelp (escapeHelp s).toList = some s.toList := by
   simpa [escapeHelp] using readHelp_escape s.toList
 
-theorem not_mem_escapeLabelChar (c : Char) : '\n' ∉ escapeLabelChar c := by
+private theorem not_mem_escapeLabelChar (c : Char) : '\n' ∉ escapeLabelChar c := by
   unfold escapeLabelChar
   repeat' split
   all_goals simp only [List.mem_cons, List.not_mem_nil, or_false]
   all_goals first | decide | exact fun e => ‹¬c = '\n'› e.symm
 
-theorem not_mem_escapeHelpChar (c : Char) : '\n' ∉ escapeHelpChar c := by
+private theorem not_mem_escapeHelpChar (c : Char) : '\n' ∉ escapeHelpChar c := by
   unfold escapeHelpChar
   repeat' split
   all_goals simp only [List.mem_cons, List.not_mem_nil, or_false]
@@ -227,17 +227,17 @@ theorem newline_not_mem_escapeHelp (s : String) : '\n' ∉ (escapeHelp s).toList
 
 /-- A letter, `_`, or, after the first character, a digit: `[a-zA-Z_][a-zA-Z0-9_]*`, which the
 format allows for both metric and label names. -/
-def nameChar (first : Bool) (c : Char) : Bool :=
+private def nameChar (first : Bool) (c : Char) : Bool :=
   ('a' ≤ c && c ≤ 'z') || ('A' ≤ c && c ≤ 'Z') || c == '_' || (!first && '0' ≤ c && c ≤ '9')
 
-def validChars : List Char → Bool
+private def validChars : List Char → Bool
   | [] => false
   | c :: cs => nameChar true c && cs.all (nameChar false)
 
-def valid (s : String) : Bool :=
+@[no_expose] def valid (s : String) : Bool :=
   validChars s.toList
 
-def sanitizeChars (cs : List Char) : List Char :=
+private def sanitizeChars (cs : List Char) : List Char :=
   let cs := cs.map fun c => if nameChar false c then c else '_'
   match cs with
   | c :: _ => if nameChar true c then cs else '_' :: cs
@@ -245,10 +245,10 @@ def sanitizeChars (cs : List Char) : List Char :=
 
 /-- Each character the format does not allow in a name is `_`, and a name that would start with
 a digit, or be empty, starts with `_`. -/
-def sanitize (s : String) : String :=
+@[no_expose] def sanitize (s : String) : String :=
   String.ofList (sanitizeChars s.toList)
 
-theorem nameChar_of_first {c : Char} (h : nameChar true c = true) : nameChar false c = true := by
+private theorem nameChar_of_first {c : Char} (h : nameChar true c = true) : nameChar false c = true := by
   simp only [nameChar, Bool.or_eq_true, Bool.and_eq_true] at h ⊢
   rcases h with ((h | h) | h) | h
   · exact .inl (.inl (.inl h))
@@ -293,11 +293,11 @@ theorem sanitize_of_valid {s : String} (h : valid s = true) : sanitize s = s := 
 
 abbrev Labels := List (String × String)
 
-def trimZeros (cs : List Char) : List Char :=
+private def trimZeros (cs : List Char) : List Char :=
   (cs.reverse.dropWhile (· == '0')).reverse
 
 /-- `n` with `scale` decimal places, without trailing zeros: `decimal 3 2500` is `2.5`. -/
-def decimal (scale n : Nat) : String :=
+@[no_expose] def decimal (scale n : Nat) : String :=
   let unit := 10 ^ scale
   let digits := Nat.toDigits 10 (n % unit)
   let frac := trimZeros (List.replicate (scale - digits.length) '0' ++ digits)
@@ -325,15 +325,15 @@ structure Family where
   scale : Nat := 0
   series : Series
 
-def renderLabels (ls : Labels) : String :=
+private def renderLabels (ls : Labels) : String :=
   if ls.isEmpty then ""
   else "{" ++ ",".intercalate (ls.map fun (k, v) => sanitize k ++ "=\"" ++ escapeLabel v ++ "\"")
     ++ "}"
 
-def sample (name : String) (ls : Labels) (value : String) : String :=
+@[no_expose] def sample (name : String) (ls : Labels) (value : String) : String :=
   name ++ renderLabels ls ++ " " ++ value ++ "\n"
 
-def renderHistogram (name : String) (scale : Nat) {bounds : List Nat} (ls : Labels)
+private def renderHistogram (name : String) (scale : Nat) {bounds : List Nat} (ls : Labels)
     (h : Histogram bounds) : String :=
   String.join ((bounds.zip h.below).map fun (b, n) =>
       sample (name ++ "_bucket") (ls ++ [("le", decimal scale b)]) (toString n))
@@ -341,7 +341,7 @@ def renderHistogram (name : String) (scale : Nat) {bounds : List Nat} (ls : Labe
     ++ sample (name ++ "_sum") ls (decimal scale h.sum)
     ++ sample (name ++ "_count") ls (toString h.count)
 
-def Family.render (f : Family) : String :=
+@[no_expose] def Family.render (f : Family) : String :=
   let name := sanitize f.name
   let body := match f.series with
     | .counter samples =>

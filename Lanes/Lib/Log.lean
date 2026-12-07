@@ -33,20 +33,20 @@ inductive Level where
 namespace Level
 
 /-- As `slog` writes it. -/
-def name : Level → String
+private def name : Level → String
   | .debug => "DEBUG"
   | .info => "INFO"
   | .warn => "WARN"
   | .error => "ERROR"
 
-def rank : Level → Nat
+private def rank : Level → Nat
   | .debug => 0
   | .info => 1
   | .warn => 2
   | .error => 3
 
 /-- Whether a record at `l` is written by a logger at `least`. -/
-def atLeast (l least : Level) : Bool :=
+@[no_expose] def atLeast (l least : Level) : Bool :=
   least.rank ≤ l.rank
 
 end Level
@@ -61,7 +61,7 @@ structure Record where
   deriving DecidableEq, Repr
 
 /-- RFC 3339 in UTC, with milliseconds when there are any. -/
-def time (time_ms : Nat) : String :=
+private def time (time_ms : Nat) : String :=
   let dateTime := Civil.DateTime.ofUnix (time_ms / 1000 : Nat)
   let nanos : Fin 1000000000 := ⟨time_ms % 1000 * 1000000, by omega⟩
   (TimeFormat.printRfc3339? { dateTime, nanos, offset := ⟨0, by decide⟩ }).getD ""
@@ -76,7 +76,7 @@ def dedupAttrs : List (String × Json) → List (String × Json)
 
 /-- The record's fields in `slog`'s order (`time`, `level`, `msg`, non-reserved attributes
 deduplicated keeping the last value, then `request_id` if present), with distinct keys. -/
-def Record.fields (r : Record) : List (String × Json) :=
+@[no_expose] def Record.fields (r : Record) : List (String × Json) :=
   [("time", .str (time r.time_ms)), ("level", .str r.level.name), ("msg", .str r.msg)]
     ++ dedupAttrs (r.attrs.filter fun (k, _) => !reservedKeys.contains k)
     ++ (r.requestId.map fun id => ("request_id", Json.str id)).toList

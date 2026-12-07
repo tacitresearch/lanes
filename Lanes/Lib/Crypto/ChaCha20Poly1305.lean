@@ -16,13 +16,13 @@ key, so it is not for a program to run.
 
 namespace Lanes.ChaCha20Poly1305
 
-def le32 (b : ByteArray) (i : Nat) : UInt32 :=
+private def le32 (b : ByteArray) (i : Nat) : UInt32 :=
   (b[i]?.getD 0).toUInt32 ||| (b[i + 1]?.getD 0).toUInt32 <<< 8
     ||| (b[i + 2]?.getD 0).toUInt32 <<< 16 ||| (b[i + 3]?.getD 0).toUInt32 <<< 24
 
-def rotl (x n : UInt32) : UInt32 := x <<< n ||| x >>> (32 - n)
+private def rotl (x n : UInt32) : UInt32 := x <<< n ||| x >>> (32 - n)
 
-def quarter (s : Vector UInt32 16) (a b c d : Fin 16) : Vector UInt32 16 :=
+@[no_expose] def quarter (s : Vector UInt32 16) (a b c d : Fin 16) : Vector UInt32 16 :=
   let s := s.set a (s[a] + s[b])
   let s := s.set d (rotl (s[d] ^^^ s[a]) 16)
   let s := s.set c (s[c] + s[d])
@@ -32,12 +32,12 @@ def quarter (s : Vector UInt32 16) (a b c d : Fin 16) : Vector UInt32 16 :=
   let s := s.set c (s[c] + s[d])
   s.set b (rotl (s[b] ^^^ s[c]) 7)
 
-def doubleRound (s : Vector UInt32 16) : Vector UInt32 16 :=
+private def doubleRound (s : Vector UInt32 16) : Vector UInt32 16 :=
   let s := quarter (quarter (quarter (quarter s 0 4 8 12) 1 5 9 13) 2 6 10 14) 3 7 11 15
   quarter (quarter (quarter (quarter s 0 5 10 15) 1 6 11 12) 2 7 8 13) 3 4 9 14
 
 /-- RFC 8439 §2.3: the 64 bytes of the block numbered `counter`. -/
-def block (key nonce : ByteArray) (counter : UInt32) : ByteArray :=
+@[no_expose] def block (key nonce : ByteArray) (counter : UInt32) : ByteArray :=
   let start : Vector UInt32 16 :=
     #v[0x61707865, 0x3320646e, 0x79622d32, 0x6b206574,
       le32 key 0, le32 key 4, le32 key 8, le32 key 12,
@@ -47,50 +47,50 @@ def block (key nonce : ByteArray) (counter : UInt32) : ByteArray :=
   ⟨Array.ofFn fun (i : Fin 64) => (words[i.val / 4] >>> (8 * (i.val % 4)).toUInt32).toUInt8⟩
 
 /-- At least `bytes` bytes of the blocks from `counter` on. -/
-def keystream (key nonce : ByteArray) (counter bytes : Nat) : ByteArray :=
+private def keystream (key nonce : ByteArray) (counter bytes : Nat) : ByteArray :=
   (List.range ((bytes + 63) / 64)).foldl
     (fun acc k => acc ++ block key nonce (counter + k).toUInt32) .empty
 
-def xor (data stream : ByteArray) : ByteArray :=
+private def xor (data stream : ByteArray) : ByteArray :=
   ⟨Array.ofFn fun (i : Fin data.size) => data[i] ^^^ stream[i.val]?.getD 0⟩
 
-def littleEndian (b : ByteArray) : Nat := b.data.foldr (fun x acc => acc * 256 + x.toNat) 0
+private def littleEndian (b : ByteArray) : Nat := b.data.foldr (fun x acc => acc * 256 + x.toNat) 0
 
-def bytesOf (count n : Nat) : ByteArray := ⟨Array.ofFn fun (i : Fin count) => (n >>> (8 * i.val)).toUInt8⟩
+private def bytesOf (count n : Nat) : ByteArray := ⟨Array.ofFn fun (i : Fin count) => (n >>> (8 * i.val)).toUInt8⟩
 
 /-- RFC 8439 §2.5: the 16-byte tag of `msg` under a 32-byte one-time key. -/
-def poly1305 (key msg : ByteArray) : ByteArray :=
+@[no_expose] def poly1305 (key msg : ByteArray) : ByteArray :=
   let r := littleEndian (key.extract 0 16) &&& 0x0ffffffc0ffffffc0ffffffc0fffffff
   let acc := (List.range ((msg.size + 15) / 16)).foldl (init := 0) fun acc k =>
     let piece := msg.extract (16 * k) (16 * k + 16)
     (acc + littleEndian piece + 2 ^ (8 * piece.size)) * r % (2 ^ 130 - 5)
   bytesOf 16 (acc + littleEndian (key.extract 16 32))
 
-def pad16 (bytes : ByteArray) : ByteArray := bytes ++ bytesOf ((16 - bytes.size % 16) % 16) 0
+private def pad16 (bytes : ByteArray) : ByteArray := bytes ++ bytesOf ((16 - bytes.size % 16) % 16) 0
 
 /-- RFC 8439 §2.8: the tag of a ciphertext and its associated data. -/
-def tag (key nonce ad ciphertext : ByteArray) : ByteArray :=
+private def tag (key nonce ad ciphertext : ByteArray) : ByteArray :=
   poly1305 ((block key nonce 0).extract 0 32)
     (pad16 ad ++ pad16 ciphertext ++ bytesOf 8 ad.size ++ bytesOf 8 ciphertext.size)
 
-def encryptReference (key nonce ad msg : ByteArray) : ByteArray :=
+@[no_expose] def encryptReference (key nonce ad msg : ByteArray) : ByteArray :=
   let ciphertext := xor msg (keystream key nonce 1 msg.size)
   ciphertext ++ tag key nonce ad ciphertext
 
-def decryptReference (key nonce ad sealed : ByteArray) : Option ByteArray :=
+@[no_expose] def decryptReference (key nonce ad sealed : ByteArray) : Option ByteArray :=
   let ciphertext := sealed.extract 0 (sealed.size - 16)
   if Bytes.sameReference (sealed.extract (sealed.size - 16) sealed.size) (tag key nonce ad ciphertext)
   then some (xor ciphertext (keystream key nonce 1 ciphertext.size))
   else none
 
-theorem size_xor (data stream : ByteArray) : (xor data stream).size = data.size :=
+private theorem size_xor (data stream : ByteArray) : (xor data stream).size = data.size :=
   Array.size_ofFn
 
-theorem getElem_xor (data stream : ByteArray) (i : Nat) (h : i < (xor data stream).size) :
+private theorem getElem_xor (data stream : ByteArray) (i : Nat) (h : i < (xor data stream).size) :
     (xor data stream)[i] = data[i]'(size_xor data stream ▸ h) ^^^ stream[i]?.getD 0 :=
   Array.getElem_ofFn ..
 
-theorem xor_xor (data stream : ByteArray) : xor (xor data stream) stream = data := by
+private theorem xor_xor (data stream : ByteArray) : xor (xor data stream) stream = data := by
   apply ByteArray.ext
   apply Array.ext
   · exact (size_xor _ _).trans (size_xor _ _)
@@ -98,7 +98,7 @@ theorem xor_xor (data stream : ByteArray) : xor (xor data stream) stream = data 
     change (xor (xor data stream) stream)[i]'h₁ = data[i]'h₂
     simp [getElem_xor, UInt8.xor_assoc]
 
-theorem size_tag (key nonce ad ciphertext : ByteArray) : (tag key nonce ad ciphertext).size = 16 :=
+private theorem size_tag (key nonce ad ciphertext : ByteArray) : (tag key nonce ad ciphertext).size = 16 :=
   Array.size_ofFn
 
 theorem size_encryptReference (key nonce ad msg : ByteArray) :

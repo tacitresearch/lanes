@@ -20,7 +20,7 @@ not proved; that a digest is 32 bytes is.
 
 namespace Lanes.Sha256
 
-def roundConstants : Vector UInt32 64 := #v[
+private def roundConstants : Vector UInt32 64 := #v[
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
   0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
   0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
@@ -35,10 +35,10 @@ abbrev State := Vector UInt32 8
 def initial : State := #v[
   0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]
 
-def rotr (x n : UInt32) : UInt32 :=
+private def rotr (x n : UInt32) : UInt32 :=
   (x >>> n) ||| (x <<< (32 - n))
 
-def schedule (block : Vector UInt32 16) : Vector UInt32 64 := Id.run do
+@[no_expose] def schedule (block : Vector UInt32 16) : Vector UInt32 64 := Id.run do
   let mut w : Vector UInt32 64 := Vector.replicate 64 0
   for h : t in [0:16] do
     have : t < 16 := h.upper
@@ -53,7 +53,7 @@ def schedule (block : Vector UInt32 16) : Vector UInt32 64 := Id.run do
     w := w.set t (w[t - 16] + s0 + w[t - 7] + s1)
   return w
 
-def compress (state : State) (block : Vector UInt32 16) : State := Id.run do
+@[no_expose] def compress (state : State) (block : Vector UInt32 16) : State := Id.run do
   let w := schedule block
   let mut a := state[0]
   let mut b := state[1]
@@ -79,11 +79,11 @@ def compress (state : State) (block : Vector UInt32 16) : State := Id.run do
   return #v[state[0] + a, state[1] + b, state[2] + c, state[3] + d, state[4] + e, state[5] + f,
     state[6] + g, state[7] + h]
 
-def wordAt (bytes : ByteArray) (pos : Nat) (h : pos + 4 ≤ bytes.size) : UInt32 :=
+private def wordAt (bytes : ByteArray) (pos : Nat) (h : pos + 4 ≤ bytes.size) : UInt32 :=
   (bytes[pos].toUInt32 <<< 24) ||| (bytes[pos + 1].toUInt32 <<< 16)
     ||| (bytes[pos + 2].toUInt32 <<< 8) ||| bytes[pos + 3].toUInt32
 
-def blockAt (bytes : ByteArray) (pos : Nat) (h : pos + 64 ≤ bytes.size) : Vector UInt32 16 :=
+@[no_expose] def blockAt (bytes : ByteArray) (pos : Nat) (h : pos + 64 ≤ bytes.size) : Vector UInt32 16 :=
   Vector.ofFn fun (t : Fin 16) => wordAt bytes (pos + 4 * t) (by omega)
 
 /-- The bytes `0x80`, zeros, and the length in bits, that make `size` bytes whole blocks. -/
@@ -98,7 +98,7 @@ theorem size_padding (size : Nat) : (size + (padding size).size) % 64 = 0 := by
   omega
 
 /-- Every whole block of `bytes`, from the first. -/
-def absorb (state : State) (bytes : ByteArray) : State := Id.run do
+private def absorb (state : State) (bytes : ByteArray) : State := Id.run do
   let mut s := state
   for h : k in [0:bytes.size / 64] do
     have : k < bytes.size / 64 := h.upper
@@ -107,7 +107,7 @@ def absorb (state : State) (bytes : ByteArray) : State := Id.run do
 
 /-- The hash of `done` bytes already absorbed into `state`, a whole number of blocks, followed by
 `msg`. -/
-def digestFrom (state : State) (done : Nat) (msg : ByteArray) : State :=
+@[no_expose] def digestFrom (state : State) (done : Nat) (msg : ByteArray) : State :=
   absorb state (msg ++ padding (done + msg.size))
 
 def State.bytes (state : State) : ByteArray :=

@@ -46,29 +46,29 @@ inductive PublicKey where
 namespace PublicKey
 
 /-- The bytes a signature has under an RSA modulus: those of the modulus. -/
-def rsaSize (n : ByteArray) : Nat := Bytes.width (Bytes.toNat n)
+private def rsaSize (n : ByteArray) : Nat := Bytes.width (Bytes.toNat n)
 
 /-- Maximum byte length of an 8192-bit RSA modulus (allowing one leading sign byte). -/
-def maxRsaModulusBytes : Nat := 1025
+private def maxRsaModulusBytes : Nat := 1025
 
 /-- Maximum byte length of an RSA public exponent (256 bits). -/
-def maxRsaExponentBytes : Nat := 32
+private def maxRsaExponentBytes : Nat := 32
 
 /-- Prime field modulus `p` of the NIST P-256 curve. -/
-def p256Prime : Nat :=
+private def p256Prime : Nat :=
   0xffffffff00000001000000000000000000000000ffffffffffffffffffffffff
 
 /-- Curve parameter `b` of NIST P-256 (`y² = x³ - 3x + b (mod p)`). -/
-def p256B : Nat :=
+private def p256B : Nat :=
   0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b
 
 /-- Order `n` of the NIST P-256 curve. -/
-def p256Order : Nat :=
+private def p256Order : Nat :=
   0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551
 
 /-- An RSA modulus of 2048 to 8192 bits and an odd exponent above one; or a point on NIST P-256
 given as two 32-byte big-endian coordinates satisfying `y² ≡ x³ - 3x + b (mod p)`. -/
-def valid : PublicKey → Bool
+@[no_expose] def valid : PublicKey → Bool
   | .rsa n e =>
     n.size ≤ maxRsaModulusBytes && e.size ≤ maxRsaExponentBytes
       && 2 ^ 2047 ≤ Bytes.toNat n && Bytes.toNat n < 2 ^ 8192
@@ -82,13 +82,13 @@ def valid : PublicKey → Bool
     else false
 
 /-- `rsaEncryption`, 1.2.840.113549.1.1.1, with its NULL parameters. -/
-def rsaAlgorithm : Der := .sequence [.oid [1, 2, 840, 113549, 1, 1, 1], .null]
+private def rsaAlgorithm : Der := .sequence [.oid [1, 2, 840, 113549, 1, 1, 1], .null]
 
 /-- `id-ecPublicKey`, 1.2.840.10045.2.1, on the curve `prime256v1`, 1.2.840.10045.3.1.7. -/
-def p256Algorithm : Der :=
+private def p256Algorithm : Der :=
   .sequence [.oid [1, 2, 840, 10045, 2, 1], .oid [1, 2, 840, 10045, 3, 1, 7]]
 
-def spki : PublicKey → ByteArray
+@[no_expose] def spki : PublicKey → ByteArray
   | .rsa n e => (Der.sequence [rsaAlgorithm, .bits { bytes :=
       (Der.sequence [.int (Bytes.toNat n), .int (Bytes.toNat e)]).write }]).encode
   | .p256 x y => (Der.sequence [p256Algorithm,
@@ -96,7 +96,7 @@ def spki : PublicKey → ByteArray
 
 /-- The signature as OpenSSL reads it, if it has the size the key's signatures have: under RSA
 as it is, under P-256 its two halves as a DER sequence of two integers in `(0, n)`. -/
-def derSignature (key : PublicKey) (sig : ByteArray) : Option ByteArray :=
+@[no_expose] def derSignature (key : PublicKey) (sig : ByteArray) : Option ByteArray :=
   match key with
   | .rsa n _ => if n.size ≤ maxRsaModulusBytes && sig.size == rsaSize n then some sig else none
   | .p256 .. =>
@@ -147,19 +147,19 @@ where
     rw [Nat.pow_mul, Nat.pow_two]
 
 /-- The DER prefix of a SHA-256 `DigestInfo` (RFC 8017 §9.2, note 1). -/
-def digestInfo : List UInt8 :=
+private def digestInfo : List UInt8 :=
   [0x30, 0x31, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01, 0x05,
     0x00, 0x04, 0x20]
 
 /-- EMSA-PKCS1-v1_5 of `msg` with SHA-256 in `k` bytes (RFC 8017 §9.2). -/
-def encode (msg : ByteArray) (k : Nat) : ByteArray :=
+@[no_expose] def encode (msg : ByteArray) (k : Nat) : ByteArray :=
   ⟨([0x00, 0x01] ++ List.replicate (k - 54) 0xff ++ [0x00] ++ digestInfo
     ++ (Sha256.hash msg).data.toList).toArray⟩
 
 /-- RSASSA-PKCS1-v1_5-VERIFY with SHA-256 (RFC 8017 §8.2.2): the signature has the modulus's
 size `k`, is below the modulus, and raised to the exponent it is the encoding of `msg`, which
 leaves at least eight bytes of padding. -/
-def verifyReference (n e msg sig : ByteArray) : Bool :=
+@[no_expose] def verifyReference (n e msg sig : ByteArray) : Bool :=
   let modulus := Bytes.toNat n
   let k := PublicKey.rsaSize n
   let s := Bytes.toNat sig

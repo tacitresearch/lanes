@@ -65,11 +65,11 @@ instance : Hashable Addr where
 
 def Addr.localhost : Addr := .v4 ⟨0x7f000001, by decide⟩
 
-def octet? (cs : List Char) : Option Nat :=
+private def octet? (cs : List Char) : Option Nat :=
   if cs = [] ∨ 3 < cs.length ∨ (cs.head? = some '0' ∧ 1 < cs.length) then none
   else (ofChars? 10 cs).filter (· < 256)
 
-def parse4 (cs : List Char) : Option (Fin (2 ^ 32)) := do
+@[no_expose] def parse4 (cs : List Char) : Option (Fin (2 ^ 32)) := do
   let fields := cs.splitOn '.'
   if fields.length ≠ 4 then none
   let n := join 256 (← fields.mapM octet?)
@@ -77,11 +77,11 @@ def parse4 (cs : List Char) : Option (Fin (2 ^ 32)) := do
 
 def print4 (n : Nat) : List Char := ['.'].intercalate ((split 256 4 n).map (toChars 10))
 
-def hexGroup? (cs : List Char) : Option Nat :=
+private def hexGroup? (cs : List Char) : Option Nat :=
   if cs = [] ∨ 4 < cs.length then none else ofChars? 16 cs
 
 /-- Hex groups, the last of which may be an IPv4 address standing for two. -/
-def groups? : List (List Char) → Option (List Nat)
+private def groups? : List (List Char) → Option (List Nat)
   | [] => some []
   | [f] =>
     if '.' ∈ f then (parse4 f).map fun x => [x.val / 65536, x.val % 65536]
@@ -89,12 +89,12 @@ def groups? : List (List Char) → Option (List Nat)
   | f :: g :: rest => do return (← hexGroup? f) :: (← groups? (g :: rest))
 
 /-- The groups around a `::`, which stands for at least one zero group. -/
-def expand (l r : List Nat) : Option (List Nat) :=
+private def expand (l r : List Nat) : Option (List Nat) :=
   if l.length + r.length ≤ 7 then some (l ++ List.replicate (8 - l.length - r.length) 0 ++ r)
   else none
 
 /-- The fields between colons: an empty one is where `::` was, two of them at either end. -/
-def fields? (fs : List (List Char)) : Option (List Nat) :=
+private def fields? (fs : List (List Char)) : Option (List Nat) :=
   match fs.splitOn [] with
   | [all] => do
     let g ← groups? all
@@ -105,7 +105,7 @@ def fields? (fs : List (List Char)) : Option (List Nat) :=
   | [[], [], [], []] => expand [] []
   | _ => none
 
-def parse6 (cs : List Char) : Option (Fin (2 ^ 128)) := do
+@[no_expose] def parse6 (cs : List Char) : Option (Fin (2 ^ 128)) := do
   let n := join 65536 (← fields? (cs.splitOn ':'))
   if h : n < 2 ^ 128 then some ⟨n, h⟩ else none
 
@@ -113,11 +113,11 @@ def parse (s : String) : Option Addr :=
   if ':' ∈ s.toList then (parse6 s.toList).map .v6 else (parse4 s.toList).map .v4
 
 /-- The number of zero groups from the start of `g`. -/
-def zeroRun : List Nat → Nat
+private def zeroRun : List Nat → Nat
   | 0 :: rest => zeroRun rest + 1
   | _ => 0
 
-def runAt (g : List Nat) (i : Nat) : Nat := zeroRun (g.drop i)
+@[no_expose] def runAt (g : List Nat) (i : Nat) : Nat := zeroRun (g.drop i)
 
 /-- Where the longest run of two or more zero groups starts and how long it is; the leftmost
 of the longest (RFC 5952 §4.2). -/
@@ -125,22 +125,22 @@ def longestZeroRun (g : List Nat) : Option (Nat × Nat) :=
   (List.range g.length).foldl (init := none) fun best i =>
     if 2 ≤ runAt g i ∧ best.all (·.2 < runAt g i) then some (i, runAt g i) else best
 
-def withEllipsis : List (List Char) → List (List Char) → List (List Char)
+private def withEllipsis : List (List Char) → List (List Char) → List (List Char)
   | [], [] => [[], [], []]
   | [], r => [] :: [] :: r
   | l, [] => l ++ [[], []]
   | l, r => l ++ [] :: r
 
-def hexFields (g : List Nat) : List (List Char) := g.map (toChars 16)
+private def hexFields (g : List Nat) : List (List Char) := g.map (toChars 16)
 
-def fields (g : List Nat) : List (List Char) :=
+@[no_expose] def fields (g : List Nat) : List (List Char) :=
   match longestZeroRun g with
   | none => hexFields g
   | some (i, n) => withEllipsis (hexFields (g.take i)) (hexFields (g.drop (i + n)))
 
-def mappedPrefix : List Nat := [0, 0, 0, 0, 0, 0xffff]
+private def mappedPrefix : List Nat := [0, 0, 0, 0, 0, 0xffff]
 
-def print6 (n : Nat) : List Char :=
+@[no_expose] def print6 (n : Nat) : List Char :=
   if (split 65536 8 n).take 6 = mappedPrefix then
     [':', ':', 'f', 'f', 'f', 'f', ':'] ++ print4 (n % 2 ^ 32)
   else [':'].intercalate (fields (split 65536 8 n))
@@ -151,7 +151,7 @@ def print : Addr → String
 
 /-! ### The run `::` stands for -/
 
-theorem zeroRun_spec (l : List Nat) :
+private theorem zeroRun_spec (l : List Nat) :
     l = List.replicate (zeroRun l) 0 ++ l.drop (zeroRun l) := by
   match l with
   | [] => rfl
@@ -160,7 +160,7 @@ theorem zeroRun_spec (l : List Nat) :
     exact congrArg _ (zeroRun_spec rest)
   | (_ + 1) :: _ => rfl
 
-theorem zeroRun_le (l : List Nat) : zeroRun l ≤ l.length := by
+private theorem zeroRun_le (l : List Nat) : zeroRun l ≤ l.length := by
   match l with
   | [] => exact Nat.le_refl _
   | 0 :: rest => simpa [zeroRun] using zeroRun_le rest
@@ -258,7 +258,7 @@ theorem longestZeroRun_none {g : List Nat} (h : longestZeroRun g = none) : ∀ j
 theorem mem_lower_ne {c : Char} (h : c ∈ lower) : c ≠ ':' ∧ c ≠ '.' ∧ c ≠ '/' := by
   revert c h; decide
 
-theorem octet?_toChars {d : Nat} (hd : d < 256) : octet? (toChars 10 d) = some d := by
+private theorem octet?_toChars {d : Nat} (hd : d < 256) : octet? (toChars 10 d) = some d := by
   have hne := toChars_ne_nil 10 d
   have hlen := length_toChars_le (b := 10) (k := 3) (by omega) (by omega)
     (show d < 10 ^ 3 by omega)
@@ -303,7 +303,7 @@ theorem not_colon_print4 (n : Nat) : ':' ∉ print4 n := by
 theorem dot_print4 (n : Nat) : '.' ∈ print4 n :=
   mem_intercalate_of_two_le (by simp) (by simp [length_split])
 
-theorem hexGroup?_toChars {d : Nat} (hd : d < 65536) : hexGroup? (toChars 16 d) = some d := by
+private theorem hexGroup?_toChars {d : Nat} (hd : d < 65536) : hexGroup? (toChars 16 d) = some d := by
   have hlen := length_toChars_le (b := 16) (k := 4) (by omega) (by omega) (show d < 16 ^ 4 by omega)
   unfold hexGroup?
   rw [ite_eq_right fun h => h.elim (toChars_ne_nil 16 d) (by omega)]
@@ -312,7 +312,7 @@ theorem hexGroup?_toChars {d : Nat} (hd : d < 65536) : hexGroup? (toChars 16 d) 
 theorem not_dot_toChars (d : Nat) : '.' ∉ toChars 16 d :=
   fun h => (mem_lower_ne (mem_toChars (by omega) (by omega) h)).2.1 rfl
 
-theorem groups?_hexFields {g : List Nat} (h : ∀ d ∈ g, d < 65536) : groups? (hexFields g) = some g := by
+private theorem groups?_hexFields {g : List Nat} (h : ∀ d ∈ g, d < 65536) : groups? (hexFields g) = some g := by
   match g with
   | [] => rfl
   | [d] => simp [hexFields, groups?, not_dot_toChars, hexGroup?_toChars (h d (by simp))]
@@ -321,26 +321,26 @@ theorem groups?_hexFields {g : List Nat} (h : ∀ d ∈ g, d < 65536) : groups? 
     simp only [hexFields, List.map_cons] at ih ⊢
     simp [groups?, ih, hexGroup?_toChars (h d (by simp))]
 
-theorem mapM_hexFields {g : List Nat} (h : ∀ d ∈ g, d < 65536) :
+private theorem mapM_hexFields {g : List Nat} (h : ∀ d ∈ g, d < 65536) :
     (hexFields g).mapM hexGroup? = some g := by
   rw [hexFields, List.mapM_map]
   simpa using mapM_some (l := g) (f := hexGroup? ∘ toChars 16) (g := id)
     fun d hd => hexGroup?_toChars (h d hd)
 
-theorem hexFields_ne_nil (g : List Nat) : ∀ f ∈ hexFields g, f ≠ [] := by
+private theorem hexFields_ne_nil (g : List Nat) : ∀ f ∈ hexFields g, f ≠ [] := by
   intro f hf
   simp only [hexFields, List.mem_map] at hf
   obtain ⟨d, _, rfl⟩ := hf
   exact toChars_ne_nil 16 d
 
-theorem nil_not_mem_hexFields (g : List Nat) : [] ∉ hexFields g :=
+private theorem nil_not_mem_hexFields (g : List Nat) : [] ∉ hexFields g :=
   fun h => hexFields_ne_nil g [] h rfl
 
 theorem splitOn_colon {fs : List (List Char)} (h : ∀ f ∈ fs, ':' ∉ f) (hne : fs ≠ []) :
     ([':'].intercalate fs).splitOn ':' = fs :=
   List.splitOn_intercalate ':' h hne
 
-theorem mem_withEllipsis {l r : List (List Char)} {f : List Char} (h : f ∈ withEllipsis l r) :
+private theorem mem_withEllipsis {l r : List (List Char)} {f : List Char} (h : f ∈ withEllipsis l r) :
     f = [] ∨ f ∈ l ∨ f ∈ r := by
   have sub : withEllipsis l r ⊆ [] :: (l ++ r) := by
     intro x hx
@@ -351,13 +351,13 @@ theorem mem_withEllipsis {l r : List (List Char)} {f : List Char} (h : f ∈ wit
       (try (rcases hx with hx | hx | hx <;> exact hx))
   simpa using sub h
 
-theorem withEllipsis_ne_nil (l r : List (List Char)) : withEllipsis l r ≠ [] := by
+private theorem withEllipsis_ne_nil (l r : List (List Char)) : withEllipsis l r ≠ [] := by
   unfold withEllipsis; split <;> simp
 
-theorem two_le_length_withEllipsis (l r : List (List Char)) : 2 ≤ (withEllipsis l r).length := by
+private theorem two_le_length_withEllipsis (l r : List (List Char)) : 2 ≤ (withEllipsis l r).length := by
   rcases l with _ | ⟨a, l⟩ <;> rcases r with _ | ⟨b, r⟩ <;> simp [withEllipsis] <;> omega
 
-theorem fields?_withEllipsis {l r : List (List Char)} (hl : [] ∉ l) (hr : [] ∉ r) :
+private theorem fields?_withEllipsis {l r : List (List Char)} (hl : [] ∉ l) (hr : [] ∉ r) :
     fields? (withEllipsis l r) =
       (l.mapM hexGroup?).bind fun gl => (groups? r).bind fun gr => expand gl gr := by
   have split : ∀ segs : List (List (List Char)), (∀ s ∈ segs, [] ∉ s) → segs ≠ [] →
@@ -387,7 +387,7 @@ theorem fields?_withEllipsis {l r : List (List Char)} (hl : [] ∉ l) (hr : [] �
       simp [withEllipsis, List.intercalate_cons_cons], fields?, this]
     simp
 
-theorem expand_run {g : List Nat} {i n : Nat} (hg : g.length = 8) (hn : 1 ≤ n) (hi : i + n ≤ 8)
+private theorem expand_run {g : List Nat} {i n : Nat} (hg : g.length = 8) (hn : 1 ≤ n) (hi : i + n ≤ 8)
     (hrun : g = g.take i ++ List.replicate n 0 ++ g.drop (i + n)) :
     expand (g.take i) (g.drop (i + n)) = some g := by
   unfold expand
@@ -398,7 +398,7 @@ theorem expand_run {g : List Nat} {i n : Nat} (hg : g.length = 8) (hn : 1 ≤ n)
 theorem split_lt (n : Nat) : ∀ d ∈ split 65536 8 n, d < 65536 :=
   fun _ hd => lt_of_mem_split (by omega) hd
 
-theorem fields?_fields (n : Nat) :
+private theorem fields?_fields (n : Nat) :
     fields? (([':'].intercalate (fields (split 65536 8 n))).splitOn ':') = some (split 65536 8 n) := by
   have hg := length_split 65536 8 n
   have hlt := split_lt n
@@ -429,7 +429,7 @@ theorem fields?_fields (n : Nat) :
       groups?_hexFields fun d hd => hlt d (List.mem_of_mem_drop hd)]
     exact expand_run hg (by omega) hle (hrun ▸ runAt_spec _ i)
 
-theorem split_mapped {x : Nat} (h : (split 65536 8 x).take 6 = mappedPrefix) :
+private theorem split_mapped {x : Nat} (h : (split 65536 8 x).take 6 = mappedPrefix) :
     split 65536 8 x = mappedPrefix ++ [x / 65536 % 65536, x % 65536] := by
   have hs := split_add 65536 6 2 x
   simp only [Nat.reduceAdd] at hs
@@ -500,22 +500,22 @@ def Addr.toNat : Addr → Nat
   | .v6 n => n.val
 
 /-- The first `bits` bits of `n`, out of `w`, and zeros after them. -/
-def mask (w bits n : Nat) : Nat := n / 2 ^ (w - bits) * 2 ^ (w - bits)
+private def mask (w bits n : Nat) : Nat := n / 2 ^ (w - bits) * 2 ^ (w - bits)
 
-theorem mask_le (w bits n : Nat) : mask w bits n ≤ n := Nat.div_mul_le_self n _
+private theorem mask_le (w bits n : Nat) : mask w bits n ≤ n := Nat.div_mul_le_self n _
 
-theorem mask_mask (w bits n : Nat) : mask w bits (mask w bits n) = mask w bits n := by
+private theorem mask_mask (w bits n : Nat) : mask w bits (mask w bits n) = mask w bits n := by
   simp [mask, Nat.mul_div_cancel _ (Nat.two_pow_pos _)]
 
-def Addr.masked (a : Addr) (bits : Nat) : Addr :=
+private def Addr.masked (a : Addr) (bits : Nat) : Addr :=
   match a with
   | .v4 n => .v4 ⟨mask 32 bits n, Nat.lt_of_le_of_lt (mask_le ..) n.isLt⟩
   | .v6 n => .v6 ⟨mask 128 bits n, Nat.lt_of_le_of_lt (mask_le ..) n.isLt⟩
 
-theorem width_masked (a : Addr) (bits : Nat) : (a.masked bits).width = a.width := by
+private theorem width_masked (a : Addr) (bits : Nat) : (a.masked bits).width = a.width := by
   cases a <;> rfl
 
-theorem masked_masked (a : Addr) (bits : Nat) : (a.masked bits).masked bits = a.masked bits := by
+private theorem masked_masked (a : Addr) (bits : Nat) : (a.masked bits).masked bits = a.masked bits := by
   cases a <;> simp [Addr.masked, mask_mask]
 
 structure Prefix where
@@ -530,10 +530,10 @@ instance : Repr Prefix where
 /-- A CIDR network prefix (`Ip.Prefix`). -/
 abbrev Cidr := Prefix
 
-def Prefix.masked (p : Prefix) : Prefix := ⟨p.addr.masked p.bits, p.bits, by
+@[no_expose] def Prefix.masked (p : Prefix) : Prefix := ⟨p.addr.masked p.bits, p.bits, by
   rw [width_masked]; exact p.le⟩
 
-def Prefix.contains (p : Prefix) (a : Addr) : Bool :=
+@[no_expose] def Prefix.contains (p : Prefix) (a : Addr) : Bool :=
   a.width == p.addr.width && a.masked p.bits == p.addr.masked p.bits
 
 theorem Prefix.masked_masked (p : Prefix) : p.masked.masked = p.masked := by
@@ -560,10 +560,10 @@ theorem Prefix.contains_iff (p : Prefix) (a : Addr) : p.contains a ↔
 def Prefix.print (p : Prefix) : String :=
   Ip.print p.addr ++ "/" ++ String.ofList (toChars 10 p.bits)
 
-def decimal? (cs : List Char) : Option Nat :=
+private def decimal? (cs : List Char) : Option Nat :=
   if cs = [] ∨ (cs.head? = some '0' ∧ 1 < cs.length) then none else ofChars? 10 cs
 
-def Prefix.parse (s : String) : Option Prefix :=
+@[no_expose] def Prefix.parse (s : String) : Option Prefix :=
   match s.toList.splitOn '/' with
   | [a, b] => do
     let addr ← Ip.parse (String.ofList a)
@@ -604,7 +604,7 @@ theorem mem_print {a : Addr} {c : Char} (h : c ∈ (print a).toList) :
           · exact .inl (hex hf hc)
           · exact .inl (hex hf hc)
 
-theorem decimal?_toChars (n : Nat) : decimal? (toChars 10 n) = some n := by
+private theorem decimal?_toChars (n : Nat) : decimal? (toChars 10 n) = some n := by
   unfold decimal?
   rw [ite_eq_right]
   · exact ofChars?_toChars (by omega) (by omega) n

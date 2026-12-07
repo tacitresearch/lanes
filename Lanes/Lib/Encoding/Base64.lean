@@ -35,7 +35,7 @@ def Alphabet.code (a : Alphabet) (v : Nat) : Nat :=
 
 def Alphabet.char (a : Alphabet) (v : Fin 64) : Char := Char.ofNat (a.code v.val)
 
-def Alphabet.valueOf (a : Alphabet) (c : Char) : Nat :=
+private def Alphabet.valueOf (a : Alphabet) (c : Char) : Nat :=
   if 65 ≤ c.toNat ∧ c.toNat ≤ 90 then c.toNat - 65
   else if 97 ≤ c.toNat ∧ c.toNat ≤ 122 then c.toNat - 71
   else if 48 ≤ c.toNat ∧ c.toNat ≤ 57 then c.toNat + 4
@@ -43,10 +43,10 @@ def Alphabet.valueOf (a : Alphabet) (c : Char) : Nat :=
   else if c = a.last.2 then 63
   else 64
 
-def Alphabet.value? (a : Alphabet) (c : Char) : Option (Fin 64) :=
+private def Alphabet.value? (a : Alphabet) (c : Char) : Option (Fin 64) :=
   if h : a.valueOf c < 64 then some ⟨a.valueOf c, h⟩ else none
 
-theorem Alphabet.value?_char (a : Alphabet) (v : Fin 64) : a.value? (a.char v) = some v := by
+private theorem Alphabet.value?_char (a : Alphabet) (v : Fin 64) : a.value? (a.char v) = some v := by
   cases a <;> revert v <;> decide
 
 private theorem Alphabet.code_valueOf (a : Alphabet) (c : Char) (h : a.valueOf c < 64) :
@@ -68,7 +68,7 @@ private theorem Alphabet.code_valueOf (a : Alphabet) (c : Char) (h : a.valueOf c
           · rename_i hc; subst hc; simp [code]
           · simp_all
 
-theorem Alphabet.char_of_value? {a : Alphabet} {c : Char} {v : Fin 64}
+private theorem Alphabet.char_of_value? {a : Alphabet} {c : Char} {v : Fin 64}
     (h : a.value? c = some v) : a.char v = c := by
   unfold value? at h
   split at h
@@ -93,7 +93,7 @@ def Encoding.rawUrl : Encoding := ⟨.url, false⟩
 
 def sextet (n : Nat) : Fin 64 := ⟨n % 64, Nat.mod_lt _ (by decide)⟩
 
-def byte (n : Nat) : UInt8 := UInt8.ofNat n
+private def byte (n : Nat) : UInt8 := UInt8.ofNat n
 
 section
 
@@ -116,7 +116,7 @@ def encodeList : List UInt8 → List Char
       :: c (sextet (b1.toNat % 16 * 4 + b2.toNat / 64)) :: c (sextet (b2.toNat % 64))
       :: encodeList rest
 
-def full (c0 c1 c2 c3 : Char) : Option (List UInt8) := do
+private def full (c0 c1 c2 c3 : Char) : Option (List UInt8) := do
   let v0 ← e.alphabet.value? c0
   let v1 ← e.alphabet.value? c1
   let v2 ← e.alphabet.value? c2
@@ -124,19 +124,19 @@ def full (c0 c1 c2 c3 : Char) : Option (List UInt8) := do
   return [byte (v0.val * 4 + v1.val / 16), byte (v1.val % 16 * 16 + v2.val / 4),
     byte (v2.val % 4 * 64 + v3.val)]
 
-def tail1 (c0 c1 : Char) : Option (List UInt8) := do
+private def tail1 (c0 c1 : Char) : Option (List UInt8) := do
   let v0 ← e.alphabet.value? c0
   let v1 ← e.alphabet.value? c1
   if v1.val % 16 = 0 then return [byte (v0.val * 4 + v1.val / 16)] else none
 
-def tail2 (c0 c1 c2 : Char) : Option (List UInt8) := do
+private def tail2 (c0 c1 c2 : Char) : Option (List UInt8) := do
   let v0 ← e.alphabet.value? c0
   let v1 ← e.alphabet.value? c1
   let v2 ← e.alphabet.value? c2
   if v2.val % 4 = 0 then return [byte (v0.val * 4 + v1.val / 16), byte (v1.val % 16 * 16 + v2.val / 4)]
   else none
 
-def decodeList : List Char → Option (List UInt8)
+@[no_expose] def decodeList : List Char → Option (List UInt8)
   | [] => some []
   | [_] => none
   | [c0, c1] => if e.padded then none else tail1 e c0 c1
@@ -157,16 +157,16 @@ their place (`@[csimp]`), take constant stack. -/
 private theorem append_append {α : Type} (acc : Array α) (l₁ l₂ : List α) :
     acc ++ l₁ ++ l₂ = acc ++ (l₁ ++ l₂) := Array.ext' (by simp)
 
-def encodeLoop (e : Encoding) (acc : Array Char) : List UInt8 → Array Char
+private def encodeLoop (e : Encoding) (acc : Array Char) : List UInt8 → Array Char
   | b0 :: b1 :: b2 :: rest =>
     let c := e.alphabet.char
     encodeLoop e (acc ++ [c (sextet (b0.toNat / 4)), c (sextet (b0.toNat % 4 * 16 + b1.toNat / 16)),
       c (sextet (b1.toNat % 16 * 4 + b2.toNat / 64)), c (sextet (b2.toNat % 64))]) rest
   | bytes => acc ++ encodeList e bytes
 
-def encodeListTR (e : Encoding) (bytes : List UInt8) : List Char := (encodeLoop e #[] bytes).toList
+@[no_expose] def encodeListTR (e : Encoding) (bytes : List UInt8) : List Char := (encodeLoop e #[] bytes).toList
 
-theorem encodeLoop_eq (e : Encoding) (acc : Array Char) (bytes : List UInt8) :
+private theorem encodeLoop_eq (e : Encoding) (acc : Array Char) (bytes : List UInt8) :
     encodeLoop e acc bytes = acc ++ encodeList e bytes := by
   unfold encodeLoop
   split
@@ -176,17 +176,17 @@ theorem encodeLoop_eq (e : Encoding) (acc : Array Char) (bytes : List UInt8) :
 @[csimp] theorem encodeList_eq_encodeListTR : @encodeList = @encodeListTR := by
   funext e bytes; simp [encodeListTR, encodeLoop_eq]
 
-def decodeLoop (e : Encoding) (acc : Array UInt8) : List Char → Option (Array UInt8)
+private def decodeLoop (e : Encoding) (acc : Array UInt8) : List Char → Option (Array UInt8)
   | c0 :: c1 :: c2 :: c3 :: c4 :: rest =>
     match full e c0 c1 c2 c3 with
     | some bytes => decodeLoop e (acc ++ bytes) (c4 :: rest)
     | none => none
   | chars => (decodeList e chars).map fun (bytes : List UInt8) => acc ++ bytes
 
-def decodeListTR (e : Encoding) (chars : List Char) : Option (List UInt8) :=
+@[no_expose] def decodeListTR (e : Encoding) (chars : List Char) : Option (List UInt8) :=
   (decodeLoop e #[] chars).map Array.toList
 
-theorem decodeLoop_eq (e : Encoding) (acc : Array UInt8) (chars : List Char) :
+private theorem decodeLoop_eq (e : Encoding) (acc : Array UInt8) (chars : List Char) :
     decodeLoop e acc chars = (decodeList e chars).map fun (bytes : List UInt8) => acc ++ bytes := by
   unfold decodeLoop
   split

@@ -206,7 +206,7 @@ theorem str_complete {p : s.Pos} {cs ds t : List Char} (hc : Chars cs ds)
 /-! ### Numbers -/
 
 /-- What may follow a number: nothing that would continue it. -/
-def NumStop (t : List Char) : Prop :=
+private def NumStop (t : List Char) : Prop :=
   ∀ c, t.head? = some c → ¬IsDigit c ∧ c ≠ '.' ∧ c ≠ 'e' ∧ c ≠ 'E'
 
 theorem digitsFrom_complete {md : Nat} {start p : s.Pos} {hp : start ≤ p} {ds t : List Char}
@@ -288,7 +288,7 @@ theorem fraction_complete {md whole count : Nat} {p : s.Pos} {frac fd t : List C
     simp only [e]
     simp [hd.1]
 
-theorem exponent_complete {md : Nat} {p : s.Pos} {exp ed t : List Char} {e : Int}
+private theorem exponent_complete {md : Nat} {p : s.Pos} {exp ed t : List Char} {e : Int}
     (hx : Exp exp e ed) (h : rest p = exp ++ t) (ht : NumStop t) (hl : ed.length ≤ md)
     (hv : e.natAbs ≤ md) : ∃ q, exponent md p = .ok (e, q) ∧ rest q.1 = t := by
   cases hx with
@@ -345,7 +345,7 @@ theorem exponent_complete {md : Nat} {p : s.Pos} {exp ed t : List Char} {e : Int
 theorem not_digit_e {c : Char} (h : c = 'e' ∨ c = 'E') : ¬IsDigit c ∧ c ≠ '.' := by
   rcases h with rfl | rfl <;> decide
 
-theorem num_complete {md : Nat} {p : s.Pos} {cs t : List Char} {n : JsonNumber}
+private theorem num_complete {md : Nat} {p : s.Pos} {cs t : List Char} {n : JsonNumber}
     (hn : Number md cs n) (h : rest p = cs ++ t) (ht : NumStop t) :
     ∃ q, num md p = .ok (n, q) ∧ rest q.1 = t := by
   cases hn with
@@ -428,7 +428,7 @@ theorem ws_append {w w' : List Char} (h : Ws w) (h' : Ws w') : Ws (w ++ w') := b
   · exact h c hc
   · exact h' c hc
 
-theorem numStop_ws {w r : List Char} {c : Char} (hw : Ws w) (hc : c = ',' ∨ c = ']' ∨ c = '}') :
+private theorem numStop_ws {w r : List Char} {c : Char} (hw : Ws w) (hc : c = ',' ∨ c = ']' ∨ c = '}') :
     NumStop (w ++ c :: r) := by
   cases w with
   | nil =>
@@ -463,7 +463,7 @@ theorem key_complete {p : s.Pos} {cs ds w₁ w₂ t : List Char} (hc : Chars cs 
   simp [e3]
 
 /-- The value an `IH` hypothesis promises the parser reads. -/
-def Reads (md d : Nat) (cs : List Char) (v : Json) : Prop :=
+@[no_expose] def Reads (md d : Nat) (cs : List Char) (v : Json) : Prop :=
   ∀ {p : s.Pos} {t : List Char}, rest p = cs ++ t → NumStop t →
     ∃ q, value d md p = .ok (v.normalize, q) ∧ rest q.1 = t
 
@@ -570,7 +570,7 @@ theorem number_head {md : Nat} {cs : List Char} {n : JsonNumber} (hn : Number md
     · exact ⟨d, int' ++ (frac ++ exp), by simp, .inr (hi.1.2 d (by simp))⟩
     · exact ⟨'-', d :: (int' ++ (frac ++ exp)), by simp, .inl rfl⟩
 
-theorem value_num {md d : Nat} {cs t : List Char} {n : JsonNumber} (hn : Number md cs n)
+private theorem value_num {md d : Nat} {cs t : List Char} {n : JsonNumber} (hn : Number md cs n)
     {p : s.Pos} (h : rest p = cs ++ t) (ht : NumStop t) :
     ∃ q, value d md p = .ok ((Json.num n).normalize, q) ∧ rest q.1 = t := by
   obtain ⟨q, eq, rq⟩ := num_complete hn h ht
@@ -692,7 +692,7 @@ theorem value_complete {md d : Nat} {cs : List Char} {v : Json} (hv : Value md d
     rw [value, e1]
     simp [ha, eq, normalize, Function.comp_def]
 
-theorem numStop_of_ws {w : List Char} (hw : Ws w) : NumStop w := by
+private theorem numStop_of_ws {w : List Char} (hw : Ws w) : NumStop w := by
   cases w with
   | nil => intro c hc; simp at hc
   | cons d w =>

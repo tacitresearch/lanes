@@ -52,12 +52,12 @@ def allow (c : Config) (b : Bucket) (t_ms n : Nat) : Bool × Bucket :=
   else (false, b)
 
 /-- How long, in whole milliseconds, until a credit of `r` is no longer in debt. -/
-def wait (c : Config) (r : Int) : Nat :=
+private def wait (c : Config) (r : Int) : Nat :=
   if 0 ≤ r then 0 else ((-r).toNat + c.count - 1) / c.count
 
 /-- `none` when `period_ms = 0`, `n` is more than the burst, or the rate is zero and the tokens
 are not there. -/
-def reserve (c : Config) (b : Bucket) (t_ms n : Nat) : Option (Nat × Bucket) :=
+@[no_expose] def reserve (c : Config) (b : Bucket) (t_ms n : Nat) : Option (Nat × Bucket) :=
   if c.period_ms == 0 then none
   else
     let r := refill c b t_ms - n * c.period_ms

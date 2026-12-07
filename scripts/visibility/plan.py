@@ -21,7 +21,7 @@ written definition of the prefix that another definition of the prefix calls.
   or the template names it, when it is in the signature of a public type, of a definition that
   is no candidate, or of anything pinned, or when a public definition that importers specialise
   or inline (an instance, an `abbrev`, one with an instance or a function among its arguments)
-  calls it. The reason of each is printed.
+  calls it, or when a definition of another module names it. The reason of each is printed.
 - A theorem with a private definition in its statement becomes private with it.
 - A public definition whose body calls a private one gets `@[no_expose]`: an exposed body may
   not name a private declaration.
@@ -166,6 +166,10 @@ def plan(prefix, candidates_path):
                 return f"used by {module}"
         if not written(decls, name):
             return "its declaration is not written on its line"
+        for user, module, tag in decls[name]["users"]:
+            owner = parent(decls, user)
+            if module != decls[name]["mod"] and owner and decls[owner]["kind"] != "thm":
+                return f"used by the definition {owner} of another module"
         return None
 
     def specialised(name, stack):

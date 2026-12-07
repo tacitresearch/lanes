@@ -20,14 +20,14 @@ real server (`LanesTests/Postgres.lean`). That it is MD5 is not proved; that a d
 
 namespace Lanes.Md5
 
-def shifts : Vector UInt32 64 := #v[
+private def shifts : Vector UInt32 64 := #v[
   7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
   5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
   4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
   6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21]
 
 /-- `⌊2^32 |sin (i + 1)|⌋`. -/
-def sines : Vector UInt32 64 := #v[
+private def sines : Vector UInt32 64 := #v[
   0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
   0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
   0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
@@ -41,17 +41,17 @@ abbrev State := Vector UInt32 4
 
 def initial : State := #v[0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476]
 
-def rotl (x n : UInt32) : UInt32 :=
+private def rotl (x n : UInt32) : UInt32 :=
   (x <<< n) ||| (x >>> (32 - n))
 
 /-- The round function of step `i` and the word of the block it takes. -/
-def mix (i : Nat) (b c d : UInt32) : UInt32 × Nat :=
+private def mix (i : Nat) (b c d : UInt32) : UInt32 × Nat :=
   if i < 16 then ((b &&& c) ||| (~~~b &&& d), i)
   else if i < 32 then ((d &&& b) ||| (~~~d &&& c), (5 * i + 1) % 16)
   else if i < 48 then (b ^^^ c ^^^ d, (3 * i + 5) % 16)
   else (c ^^^ (b ||| ~~~d), (7 * i) % 16)
 
-def compress (state : State) (block : Vector UInt32 16) : State := Id.run do
+@[no_expose] def compress (state : State) (block : Vector UInt32 16) : State := Id.run do
   let mut a := state[0]
   let mut b := state[1]
   let mut c := state[2]
@@ -66,11 +66,11 @@ def compress (state : State) (block : Vector UInt32 16) : State := Id.run do
     b := b + rotl f shifts[i]
   return #v[state[0] + a, state[1] + b, state[2] + c, state[3] + d]
 
-def wordAt (bytes : ByteArray) (pos : Nat) (h : pos + 4 ≤ bytes.size) : UInt32 :=
+private def wordAt (bytes : ByteArray) (pos : Nat) (h : pos + 4 ≤ bytes.size) : UInt32 :=
   bytes[pos].toUInt32 ||| (bytes[pos + 1].toUInt32 <<< 8)
     ||| (bytes[pos + 2].toUInt32 <<< 16) ||| (bytes[pos + 3].toUInt32 <<< 24)
 
-def blockAt (bytes : ByteArray) (pos : Nat) (h : pos + 64 ≤ bytes.size) : Vector UInt32 16 :=
+private def blockAt (bytes : ByteArray) (pos : Nat) (h : pos + 64 ≤ bytes.size) : Vector UInt32 16 :=
   Vector.ofFn fun (t : Fin 16) => wordAt bytes (pos + 4 * t) (by omega)
 
 /-- The bytes `0x80`, zeros, and the length in bits, least significant byte first, that make
@@ -81,7 +81,7 @@ def padding (size : Nat) : ByteArray :=
   ⟨#[(0x80 : UInt8)] ++ Array.replicate zeros (0 : UInt8)
     ++ (List.range 8).toArray.map fun k => (bits >>> (8 * k)).toUInt8⟩
 
-def absorb (state : State) (bytes : ByteArray) : State := Id.run do
+private def absorb (state : State) (bytes : ByteArray) : State := Id.run do
   let mut s := state
   for h : k in [0:bytes.size / 64] do
     have : k < bytes.size / 64 := h.upper
@@ -98,7 +98,7 @@ theorem size_bytes (state : State) : state.bytes.size = 16 := by
   match l, hl with
   | [_, _, _, _], _ => simp [State.bytes, ByteArray.size]
 
-def hash (msg : ByteArray) : ByteArray :=
+@[no_expose] def hash (msg : ByteArray) : ByteArray :=
   (absorb initial (msg ++ padding msg.size)).bytes
 
 theorem size_hash (msg : ByteArray) : (hash msg).size = 16 :=

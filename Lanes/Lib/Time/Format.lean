@@ -6,6 +6,7 @@ module
 
 public import Lanes.Lib.Time.Civil
 public import Lanes.Lib.Encoding.Digits
+import all Lanes.Lib.Time.Civil
 
 /-!
 Timestamps as text: RFC 3339 §5.6 (`2006-01-02T15:04:05.999999999-07:00`) and the HTTP date of
@@ -55,7 +56,7 @@ theorem isDigit_char {d : Nat} (h : d < 10) : (char d).isDigit = true := by
   exact this d h
 
 /-- A fixed number of decimal digits; the callers give the length. -/
-def num? (cs : List Char) : Option Nat := ofChars? 10 cs
+private def num? (cs : List Char) : Option Nat := ofChars? 10 cs
 
 /-- An offset from UTC in minutes, less than a day either way. -/
 abbrev Offset := {m : Int // -1440 < m ∧ m < 1440}
@@ -76,15 +77,15 @@ def d4 (n : Nat) : List Char := fixed 10 4 n
 def clock (t : TimeOfDay) : List Char :=
   d2 t.hour.val ++ ':' :: d2 t.minute.val ++ ':' :: d2 t.second.val
 
-def trimZeros (l : List Char) : List Char := (l.reverse.dropWhile (· == '0')).reverse
+private def trimZeros (l : List Char) : List Char := (l.reverse.dropWhile (· == '0')).reverse
 
-def fractionChars (n : Nat) : List Char := if n = 0 then [] else '.' :: trimZeros (fixed 10 9 n)
+private def fractionChars (n : Nat) : List Char := if n = 0 then [] else '.' :: trimZeros (fixed 10 9 n)
 
-def offsetChars (o : Int) : List Char :=
+private def offsetChars (o : Int) : List Char :=
   if o = 0 then ['Z']
   else (if o < 0 then '-' else '+') :: d2 (o.natAbs / 60) ++ ':' :: d2 (o.natAbs % 60)
 
-def rfc3339Chars (t : Timestamp) : List Char :=
+@[no_expose] def rfc3339Chars (t : Timestamp) : List Char :=
   d4 t.dateTime.date.year.toNat ++ '-' :: d2 t.dateTime.date.month ++ '-' :: d2 t.dateTime.date.day
     ++ 'T' :: clock t.dateTime.time ++ fractionChars t.nanos.val ++ offsetChars t.offset.val
 
@@ -97,20 +98,20 @@ year that four digits cannot write. -/
 def printRfc3339? (t : Timestamp) : Option String :=
   if InRange t.dateTime.date then some (String.ofList (rfc3339Chars t)) else none
 
-def clock? (h1 h2 m1 m2 s1 s2 : Char) : Option TimeOfDay := do
+private def clock? (h1 h2 m1 m2 s1 s2 : Char) : Option TimeOfDay := do
   let h ← num? [h1, h2]
   let m ← num? [m1, m2]
   let s ← num? [s1, s2]
   if hb : h < 24 ∧ m < 60 ∧ s < 60 then some ⟨⟨h, hb.1⟩, ⟨m, hb.2.1⟩, ⟨s, hb.2.2⟩⟩ else none
 
-def fraction? : List Char → Option (Nat × List Char)
+private def fraction? : List Char → Option (Nat × List Char)
   | '.' :: rest =>
     if rest.takeWhile Char.isDigit = [] then none
     else (num? ((rest.takeWhile Char.isDigit ++ List.replicate 9 '0').take 9)).map
       fun n => (n, rest.dropWhile Char.isDigit)
   | rest => some (0, rest)
 
-def offset? : List Char → Option Offset
+private def offset? : List Char → Option Offset
   | ['Z'] | ['z'] => some ⟨0, by decide⟩
   | [s, h1, h2, ':', m1, m2] => do
     let h ← num? [h1, h2]
@@ -122,7 +123,7 @@ def offset? : List Char → Option Offset
     else none
   | _ => none
 
-def parseRfc3339 (s : String) : Option Timestamp :=
+@[no_expose] def parseRfc3339 (s : String) : Option Timestamp :=
   match s.toList with
   | y1 :: y2 :: y3 :: y4 :: '-' :: m1 :: m2 :: '-' :: e1 :: e2 :: t :: h1 :: h2 :: ':' :: n1 :: n2
       :: ':' :: s1 :: s2 :: rest => do
@@ -144,23 +145,23 @@ def longDayNames : List String :=
 def monthNames : List String :=
   ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
-def nameOf? (names : List String) (cs : List Char) : Option Nat :=
+private def nameOf? (names : List String) (cs : List Char) : Option Nat :=
   (List.range names.length).find? fun i => (names.getD i "").toList == cs
 
-def imfChars (t : DateTime) : List Char :=
+private def imfChars (t : DateTime) : List Char :=
   (dayNames.getD t.date.weekday "").toList ++ ',' :: ' ' :: d2 t.date.day ++ ' '
     :: (monthNames.getD (t.date.month - 1) "").toList ++ ' ' :: d4 t.date.year.toNat ++ ' '
     :: clock t.time ++ [' ', 'G', 'M', 'T']
 
 /-- IMF-fixdate, the form RFC 9110 says to send. -/
-def printHttpDate? (t : DateTime) : Option String :=
+@[no_expose] def printHttpDate? (t : DateTime) : Option String :=
   if InRange t.date then some (String.ofList (imfChars t)) else none
 
 def checked (weekday : Nat) (year : Int) (month day : Nat) (time : TimeOfDay) : Option DateTime := do
   let date ← Date.mk? year month day
   if date.weekday = weekday then some ⟨date, time⟩ else none
 
-def imf? : List Char → Option DateTime
+private def imf? : List Char → Option DateTime
   | w1 :: w2 :: w3 :: ',' :: ' ' :: e1 :: e2 :: ' ' :: m1 :: m2 :: m3 :: ' ' :: y1 :: y2 :: y3 :: y4
       :: ' ' :: h1 :: h2 :: ':' :: n1 :: n2 :: ':' :: s1 :: s2 :: [' ', 'G', 'M', 'T'] => do
     checked (← nameOf? dayNames [w1, w2, w3]) (← num? [y1, y2, y3, y4])
@@ -168,9 +169,9 @@ def imf? : List Char → Option DateTime
   | _ => none
 
 /-- RFC 9110: a two-digit year more than 50 years ahead is the century before. -/
-def fullYear (nowYear : Int) (yy : Nat) : Int := nowYear + 50 - (nowYear + 50 - yy) % 100
+private def fullYear (nowYear : Int) (yy : Nat) : Int := nowYear + 50 - (nowYear + 50 - yy) % 100
 
-def rfc850? (nowYear : Int) (cs : List Char) : Option DateTime :=
+private def rfc850? (nowYear : Int) (cs : List Char) : Option DateTime :=
   match cs.dropWhile (· != ',') with
   | ',' :: ' ' :: e1 :: e2 :: '-' :: m1 :: m2 :: m3 :: '-' :: y1 :: y2 :: ' ' :: h1 :: h2 :: ':'
       :: n1 :: n2 :: ':' :: s1 :: s2 :: [' ', 'G', 'M', 'T'] => do
@@ -178,7 +179,7 @@ def rfc850? (nowYear : Int) (cs : List Char) : Option DateTime :=
       ((← nameOf? monthNames [m1, m2, m3]) + 1) (← num? [e1, e2]) (← clock? h1 h2 n1 n2 s1 s2)
   | _ => none
 
-def asctime? : List Char → Option DateTime
+private def asctime? : List Char → Option DateTime
   | w1 :: w2 :: w3 :: ' ' :: m1 :: m2 :: m3 :: ' ' :: e1 :: e2 :: ' ' :: h1 :: h2 :: ':' :: n1 :: n2
       :: ':' :: s1 :: s2 :: [' ', y1, y2, y3, y4] => do
     checked (← nameOf? dayNames [w1, w2, w3]) (← num? [y1, y2, y3, y4])
@@ -187,19 +188,19 @@ def asctime? : List Char → Option DateTime
   | _ => none
 
 /-- `nowYear` places a two-digit year (RFC 850 form); the other forms do not use it. -/
-def parseHttpDate (nowYear : Int) (s : String) : Option DateTime :=
+@[no_expose] def parseHttpDate (nowYear : Int) (s : String) : Option DateTime :=
   (imf? s.toList).orElse fun _ => (rfc850? nowYear s.toList).orElse fun _ => asctime? s.toList
 
 /-! ### Reading back -/
 
-theorem fixed_two (n : Nat) : ∃ a b, d2 n = [a, b] ∧ num? [a, b] = some (n % 100) := by
+private theorem fixed_two (n : Nat) : ∃ a b, d2 n = [a, b] ∧ num? [a, b] = some (n % 100) := by
   have hv : num? (d2 n) = some (n % 100) := ofChars?_fixed (b := 10) (by omega) (by omega) 2 n
   have hl : (d2 n).length = 2 := length_fixed 10 2 n
   generalize d2 n = l at hv hl
   match l, hl with
   | [a, b], _ => exact ⟨a, b, rfl, hv⟩
 
-theorem fixed_four (n : Nat) :
+private theorem fixed_four (n : Nat) :
     ∃ a b c e, d4 n = [a, b, c, e] ∧ num? [a, b, c, e] = some (n % 10000) := by
   have hv : num? (d4 n) = some (n % 10000) := ofChars?_fixed (b := 10) (by omega) (by omega) 4 n
   have hl : (d4 n).length = 4 := length_fixed 10 4 n
@@ -207,7 +208,7 @@ theorem fixed_four (n : Nat) :
   match l, hl with
   | [a, b, c, e], _ => exact ⟨a, b, c, e, rfl, hv⟩
 
-theorem clock_spec (t : TimeOfDay) : ∃ h1 h2 m1 m2 s1 s2, clock t = [h1, h2, ':', m1, m2, ':', s1, s2]
+private theorem clock_spec (t : TimeOfDay) : ∃ h1 h2 m1 m2 s1 s2, clock t = [h1, h2, ':', m1, m2, ':', s1, s2]
     ∧ clock? h1 h2 m1 m2 s1 s2 = some t := by
   obtain ⟨h1, h2, hh, vh⟩ := fixed_two t.hour.val
   obtain ⟨m1, m2, hm, vm⟩ := fixed_two t.minute.val
@@ -221,7 +222,7 @@ theorem clock_spec (t : TimeOfDay) : ∃ h1 h2 m1 m2 s1 s2, clock t = [h1, h2, '
 theorem date_mk? (d : Date) : Date.mk? d.year d.month d.day = some d := by
   simp [Date.mk?, d.valid]
 
-theorem trimZeros_append (l : List Char) :
+private theorem trimZeros_append (l : List Char) :
     trimZeros l ++ List.replicate (l.length - (trimZeros l).length) '0' = l := by
   have h := List.takeWhile_append_dropWhile (p := (· == '0')) (l := l.reverse)
   rw [takeWhile_beq_eq_replicate] at h
@@ -238,7 +239,7 @@ theorem mem_fixed_digit {w n : Nat} {c : Char} (h : c ∈ fixed 10 w n) : c.isDi
   obtain ⟨d, hd, rfl⟩ := h
   exact isDigit_char (lt_of_mem_split (by omega) hd)
 
-theorem mem_trimZeros {l : List Char} {c : Char} (h : c ∈ trimZeros l) : c ∈ l := by
+private theorem mem_trimZeros {l : List Char} {c : Char} (h : c ∈ trimZeros l) : c ∈ l := by
   rw [← trimZeros_append l]; exact List.mem_append_left _ h
 
 theorem split_zero (b k : Nat) : split b k 0 = List.replicate k 0 := by
@@ -250,7 +251,7 @@ theorem ofChars?_zeros (k : Nat) : ofChars? 10 (List.replicate k '0') = some 0 :
   have := ofChars?_fixed (b := 10) (by omega) (by omega) k 0
   rwa [fixed, split_zero, List.map_replicate, show char 0 = '0' by rfl, Nat.zero_mod] at this
 
-theorem take_trimZeros {l : List Char} (hl : l.length = 9) :
+private theorem take_trimZeros {l : List Char} (hl : l.length = 9) :
     (trimZeros l ++ List.replicate 9 '0').take 9 = l := by
   have htrim := trimZeros_append l
   have hlen : (trimZeros l).length ≤ 9 := by
@@ -261,7 +262,7 @@ theorem take_trimZeros {l : List Char} (hl : l.length = 9) :
     Nat.min_eq_left (Nat.sub_le _ _)]
   exact htrim
 
-theorem trimZeros_ne_nil {n : Nat} (hn : n < 1000000000) (h0 : n ≠ 0) :
+private theorem trimZeros_ne_nil {n : Nat} (hn : n < 1000000000) (h0 : n ≠ 0) :
     trimZeros (fixed 10 9 n) ≠ [] := by
   intro h
   have htrim := trimZeros_append (fixed 10 9 n)
@@ -270,7 +271,7 @@ theorem trimZeros_ne_nil {n : Nat} (hn : n < 1000000000) (h0 : n ≠ 0) :
   rw [← htrim, Nat.mod_eq_of_lt (by omega), ofChars?_zeros] at hv
   exact h0 (Option.some.inj hv).symm
 
-theorem fraction?_chars {n : Nat} (hn : n < 1000000000) {rest : List Char}
+private theorem fraction?_chars {n : Nat} (hn : n < 1000000000) {rest : List Char}
     (hr : ∀ c ∈ rest.head?, c.isDigit = false) (hdot : rest.head? ≠ some '.') :
     fraction? (fractionChars n ++ rest) = some (n, rest) := by
   have hnil : rest.takeWhile Char.isDigit = [] := by
@@ -296,7 +297,7 @@ theorem fraction?_chars {n : Nat} (hn : n < 1000000000) {rest : List Char}
       take_trimZeros (length_fixed 10 9 n)]
     simp [num?, ofChars?_fixed (b := 10) (by omega) (by omega), Nat.mod_eq_of_lt hn]
 
-theorem offset?_chars (o : Offset) : offset? (offsetChars o.val) = some o := by
+private theorem offset?_chars (o : Offset) : offset? (offsetChars o.val) = some o := by
   obtain ⟨o, h1, h2⟩ := o
   unfold offsetChars
   split
@@ -316,7 +317,7 @@ theorem offset?_chars (o : Offset) : offset? (offsetChars o.val) = some o := by
     · simp only [hneg, ite_false, ite_true, Option.some.injEq]
       apply Subtype.ext; simp only; omega
 
-theorem head_offsetChars (o : Int) :
+private theorem head_offsetChars (o : Int) :
     (∀ c ∈ (offsetChars o).head?, c.isDigit = false) ∧ (offsetChars o).head? ≠ some '.' := by
   unfold offsetChars
   split
@@ -349,12 +350,12 @@ theorem parseRfc3339_print {t : Timestamp} {s : String} (h : printRfc3339? t = s
     rw [dite_eq_left nanos.isLt]
   · cases h
 
-theorem dayName_spec {i : Nat} (h : i < 7) :
+private theorem dayName_spec {i : Nat} (h : i < 7) :
     ∃ a b c, (dayNames.getD i "").toList = [a, b, c] ∧ nameOf? dayNames [a, b, c] = some i := by
   have : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 ∨ i = 4 ∨ i = 5 ∨ i = 6 := by omega
   rcases this with rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> exact ⟨_, _, _, rfl, by decide⟩
 
-theorem monthName_spec {m : Nat} (h1 : 1 ≤ m) (h2 : m ≤ 12) :
+private theorem monthName_spec {m : Nat} (h1 : 1 ≤ m) (h2 : m ≤ 12) :
     ∃ a b c, (monthNames.getD (m - 1) "").toList = [a, b, c] ∧
       nameOf? monthNames [a, b, c] = some (m - 1) := by
   rcases cases12 (show m - 1 ≤ 11 by omega) with h | h | h | h | h | h | h | h | h | h | h | h <;>

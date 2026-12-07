@@ -27,7 +27,7 @@ inductive Hash where
   | sha512
   deriving DecidableEq, Repr
 
-def Hash.apply : Hash → ByteArray → ByteArray
+private def Hash.apply : Hash → ByteArray → ByteArray
   | .sha256 => Sha256.hash
   | .sha384 => Sha512.hash384
   | .sha512 => Sha512.hash
@@ -56,7 +56,7 @@ def hashOf (oid : List Nat) : Option Hash :=
   else none
 
 /-- The channel binding data of `tls-server-end-point` for the certificate `der`. -/
-def endPoint (der : ByteArray) : Option ByteArray := do
+@[no_expose] def endPoint (der : ByteArray) : Option ByteArray := do
   let hash ← (signatureAlgorithm der).bind hashOf
   pure (hash.apply der)
 

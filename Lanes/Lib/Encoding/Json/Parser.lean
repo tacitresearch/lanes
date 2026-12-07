@@ -353,7 +353,7 @@ def document (s : String) (maxDepth maxDigits : Nat) : Except String Json :=
 
 mutual
 
-def valueUnique (depth maxDigits : Nat) (p : s.Pos) : Except String (Json × { q : s.Pos // p ≤ q }) :=
+private def valueUnique (depth maxDigits : Nat) (p : s.Pos) : Except String (Json × { q : s.Pos // p ≤ q }) :=
   match next? p with
   | some ('[', ⟨p1, h1⟩) =>
     match depth with
@@ -388,7 +388,7 @@ def valueUnique (depth maxDigits : Nat) (p : s.Pos) : Except String (Json × { q
 termination_by (p.remainingBytes, 0)
 decreasing_by all_goals (apply Prod.Lex.left; pos_order)
 
-def elementsUnique (depth maxDigits : Nat) (start p : s.Pos) (h : start < p) (acc : Array Json) :
+private def elementsUnique (depth maxDigits : Nat) (start p : s.Pos) (h : start < p) (acc : Array Json) :
     Except String (Json × { q : s.Pos // start ≤ q }) :=
   match valueUnique depth maxDigits p with
   | .ok (elem, ⟨p1, h1⟩) =>
@@ -407,7 +407,7 @@ decreasing_by
   · apply Prod.Lex.right; decide
   · apply Prod.Lex.left; pos_order
 
-def fieldsUnique (depth maxDigits : Nat) (start p : s.Pos) (h : start < p)
+private def fieldsUnique (depth maxDigits : Nat) (start p : s.Pos) (h : start < p)
     (acc : Array (String × Json)) (seen : Std.HashSet String) :
     Except String (Json × { q : s.Pos // start ≤ q }) :=
   match key p with
@@ -433,7 +433,7 @@ decreasing_by all_goals (apply Prod.Lex.left; pos_order)
 
 end
 
-def documentUnique (s : String) (maxDepth maxDigits : Nat) : Except String Json :=
+private def documentUnique (s : String) (maxDepth maxDigits : Nat) : Except String Json :=
   let ⟨p, _⟩ := skipWs s.startPos
   match valueUnique maxDepth maxDigits p with
   | .ok (result, ⟨p1, _⟩) =>
@@ -456,7 +456,7 @@ def parse (s : String) (maxDepth : Nat := 128) (maxDigits : Nat := 1000) : Excep
 
 /-- Parse a JSON document, rejecting any object containing duplicate member names (for RFC 7515 /
 RFC 7519 JWT headers and payloads). -/
-def parseUnique (s : String) (maxDepth : Nat := 128) (maxDigits : Nat := 1000) : Except String Json :=
+@[no_expose] def parseUnique (s : String) (maxDepth : Nat := 128) (maxDigits : Nat := 1000) : Except String Json :=
   Parser.documentUnique s maxDepth maxDigits
 
 end Lanes.Json

@@ -27,17 +27,17 @@ structure Pads where
   inner : Sha256.State
   outer : Sha256.State
 
-def blockOf (key : ByteArray) (pad : UInt8) : Vector UInt32 16 :=
+private def blockOf (key : ByteArray) (pad : UInt8) : Vector UInt32 16 :=
   let key := if key.size > 64 then Sha256.reference key else key
   let bytes : ByteArray := ⟨Array.ofFn fun (k : Fin 64) => (key[k.val]?.getD 0) ^^^ pad⟩
   have h : bytes.size = 64 := Array.size_ofFn
   Sha256.blockAt bytes 0 (by omega)
 
-def Pads.of (key : ByteArray) : Pads where
+private def Pads.of (key : ByteArray) : Pads where
   inner := Sha256.compress Sha256.initial (blockOf key 0x36)
   outer := Sha256.compress Sha256.initial (blockOf key 0x5c)
 
-def reference (key msg : ByteArray) : ByteArray :=
+@[no_expose] def reference (key msg : ByteArray) : ByteArray :=
   let pads := Pads.of key
   (Sha256.digestFrom pads.outer 64 (Sha256.digestFrom pads.inner 64 msg).bytes).bytes
 

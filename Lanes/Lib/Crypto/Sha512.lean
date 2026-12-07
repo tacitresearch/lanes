@@ -20,7 +20,7 @@ Tested against the NIST examples and against `openssl dgst` (`LanesTests/Crypto.
 
 namespace Lanes.Sha512
 
-def roundConstants : Vector UInt64 80 := #v[
+private def roundConstants : Vector UInt64 80 := #v[
   0x428a2f98d728ae22, 0x7137449123ef65cd, 0xb5c0fbcfec4d3b2f, 0xe9b5dba58189dbbc,
   0x3956c25bf348b538, 0x59f111f1b605d019, 0x923f82a4af194f9b, 0xab1c5ed5da6d8118,
   0xd807aa98a3030242, 0x12835b0145706fbe, 0x243185be4ee4b28c, 0x550c7dc3d5ffb4e2,
@@ -48,14 +48,14 @@ def initial : State := #v[
   0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1,
   0x510e527fade682d1, 0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b, 0x5be0cd19137e2179]
 
-def initial384 : State := #v[
+private def initial384 : State := #v[
   0xcbbb9d5dc1059ed8, 0x629a292a367cd507, 0x9159015a3070dd17, 0x152fecd8f70e5939,
   0x67332667ffc00b31, 0x8eb44a8768581511, 0xdb0c2e0d64f98fa7, 0x47b5481dbefa4fa4]
 
-def rotr (x n : UInt64) : UInt64 :=
+private def rotr (x n : UInt64) : UInt64 :=
   (x >>> n) ||| (x <<< (64 - n))
 
-def schedule (block : Vector UInt64 16) : Vector UInt64 80 := Id.run do
+@[no_expose] def schedule (block : Vector UInt64 16) : Vector UInt64 80 := Id.run do
   let mut w : Vector UInt64 80 := Vector.replicate 80 0
   for h : t in [0:16] do
     have : t < 16 := h.upper
@@ -70,7 +70,7 @@ def schedule (block : Vector UInt64 16) : Vector UInt64 80 := Id.run do
     w := w.set t (w[t - 16] + s0 + w[t - 7] + s1)
   return w
 
-def compress (state : State) (block : Vector UInt64 16) : State := Id.run do
+@[no_expose] def compress (state : State) (block : Vector UInt64 16) : State := Id.run do
   let w := schedule block
   let mut a := state[0]
   let mut b := state[1]
@@ -96,13 +96,13 @@ def compress (state : State) (block : Vector UInt64 16) : State := Id.run do
   return #v[state[0] + a, state[1] + b, state[2] + c, state[3] + d, state[4] + e, state[5] + f,
     state[6] + g, state[7] + h]
 
-def wordAt (bytes : ByteArray) (pos : Nat) (h : pos + 8 ≤ bytes.size) : UInt64 :=
+private def wordAt (bytes : ByteArray) (pos : Nat) (h : pos + 8 ≤ bytes.size) : UInt64 :=
   (bytes[pos].toUInt64 <<< 56) ||| (bytes[pos + 1].toUInt64 <<< 48)
     ||| (bytes[pos + 2].toUInt64 <<< 40) ||| (bytes[pos + 3].toUInt64 <<< 32)
     ||| (bytes[pos + 4].toUInt64 <<< 24) ||| (bytes[pos + 5].toUInt64 <<< 16)
     ||| (bytes[pos + 6].toUInt64 <<< 8) ||| bytes[pos + 7].toUInt64
 
-def blockAt (bytes : ByteArray) (pos : Nat) (h : pos + 128 ≤ bytes.size) : Vector UInt64 16 :=
+private def blockAt (bytes : ByteArray) (pos : Nat) (h : pos + 128 ≤ bytes.size) : Vector UInt64 16 :=
   Vector.ofFn fun (t : Fin 16) => wordAt bytes (pos + 8 * t) (by omega)
 
 /-- The bytes `0x80`, zeros, and the length in bits in sixteen bytes, that make `size` bytes
@@ -113,7 +113,7 @@ def padding (size : Nat) : ByteArray :=
   ⟨#[(0x80 : UInt8)] ++ Array.replicate zeros (0 : UInt8)
     ++ (List.range 16).reverse.toArray.map fun k => (bits >>> (8 * k)).toUInt8⟩
 
-def absorb (state : State) (bytes : ByteArray) : State := Id.run do
+private def absorb (state : State) (bytes : ByteArray) : State := Id.run do
   let mut s := state
   for h : k in [0:bytes.size / 128] do
     have : k < bytes.size / 128 := h.upper
@@ -130,10 +130,10 @@ theorem size_bytes (state : State) : state.bytes.size = 64 := by
   match l, hl with
   | [_, _, _, _, _, _, _, _], _ => simp [State.bytes, ByteArray.size]
 
-def hash (msg : ByteArray) : ByteArray :=
+@[no_expose] def hash (msg : ByteArray) : ByteArray :=
   (absorb initial (msg ++ padding msg.size)).bytes
 
-def hash384 (msg : ByteArray) : ByteArray :=
+@[no_expose] def hash384 (msg : ByteArray) : ByteArray :=
   (absorb initial384 (msg ++ padding msg.size)).bytes.extract 0 48
 
 theorem size_hash (msg : ByteArray) : (hash msg).size = 64 :=

@@ -6,6 +6,8 @@ module
 
 public import Lanes.Lib.Encoding.Der
 import Lanes.Proof.List.Basic
+import all Lanes.Lib.Encoding.Der
+import all Lanes.Lib.Time.Civil
 
 /-!
 The DER reader takes exactly what the writer writes: `Der.read?_eq_some_iff` for the tree, and
@@ -73,7 +75,7 @@ theorem map_toUInt8_toNat {ds : List Nat} (h : ∀ d ∈ ds, d < 256) :
 theorem digits_ne_nil (b n : Nat) : Digits.digits b n ≠ [] := by
   rw [Digits.digits]; split <;> simp
 
-theorem length?_lengthBytes {n : Nat} (h : n < 2 ^ 32) (rest : List UInt8) :
+private theorem length?_lengthBytes {n : Nat} (h : n < 2 ^ 32) (rest : List UInt8) :
     length? (lengthBytes n ++ rest) = some (n, rest) := by
   by_cases hs : n < 128
   · have hlt : n.toUInt8 < 128 := by
@@ -105,7 +107,7 @@ theorem length?_lengthBytes {n : Nat} (h : n < 2 ^ 32) (rest : List UInt8) :
     simp only [length?, ite_eq_right hge, hcount, List.take_left, List.drop_left, hj, hL, and_true,
       ite_eq_left (show ds.length ≤ 4 by omega)]
 
-theorem length?_eq_some {bytes rest : List UInt8} {n : Nat} (h : length? bytes = some (n, rest)) :
+private theorem length?_eq_some {bytes rest : List UInt8} {n : Nat} (h : length? bytes = some (n, rest)) :
     bytes = lengthBytes n ++ rest := by
   cases bytes with
   | nil => simp [length?] at h
