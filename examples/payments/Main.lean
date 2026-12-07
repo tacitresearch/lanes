@@ -73,10 +73,9 @@ def main (args : List String) : IO UInt32 := do
     IO.eprintln "shop: not started: the database is not ready, or not as declared:"
     for p in problems do IO.eprintln s!"  {p}"
     return 1
-  let handler := cmdHandler d.config
-  let source ← Postgres.Typed.Source.new {}
-  let backend := database.effectBackendE handler (cmdKind := ShopCmd.kind)
-  let store := database.typedStoreE handler source
+  let backend := database.effectBackendE (cmdHandler d.config) (cmdKind := ShopCmd.kind)
+  let store : Serve.Store :=
+    { txn := fun kind t => database.runTxn t kind, query := fun kind q => database.runQuery q kind }
   let running ← (Serve.start backend store d).block
   IO.println s!"shop listening on http://{s.host}:{running.port}"
   (← IO.getStdout).flush

@@ -54,7 +54,6 @@ import LanesTests.Redis.Client
 import LanesTests.Redis.Model
 import LanesTests.Oracle.Service.All
 import LanesTests.Worker
-import LanesTests.JobContract
 import LanesTests.Outside
 import LanesTests.Cache
 import LanesTests.WallClock
@@ -88,6 +87,8 @@ import LanesTests.Oidc.Google
 import LanesTests.Oidc.GitHub
 import LanesTests.TypedDb
 import LanesTests.DbCheck
+import LanesTests.Service
+import LanesTests.Lease
 import LanesTests.Lasso
 import LanesTests.Checker
 import LanesTests.Dst
@@ -173,8 +174,8 @@ def pure (_ : Unit) : List (String × Bool) :=
     [ LanesTests.HttpClient.tests, LanesTests.DbCheck.tests, LanesTests.Accept.tests, LanesTests.Offload.tests,
       LanesTests.Channel.tests, LanesTests.Crypto.tests, LanesTests.Outside.tests,
       LanesTests.WallClock.tests, LanesTests.Lasso.systemTests, LanesTests.Checker.tests,
-      LanesTests.Dst.tests ]
-    ++ LanesTests.Worker.pureTasks ++ LanesTests.JobContract.pureTasks
+      LanesTests.Dst.tests, LanesTests.ServiceModel.tests, LanesTests.LeaseModel.tests ]
+    ++ LanesTests.Worker.pureTasks
     ++ Checks.Refresh.pureTasks
   let spawned := work.map Task.spawn
   let unit :=

@@ -13,9 +13,8 @@ Typed schema (`lanes_data schema ShopDb`), `TableMap`, and pure `QueryME` / `Txn
   detection: adds the order and enqueues its charge job (`Jobs.Payload.json`) in one
   `SERIALIZABLE` `TxnME`. Reusing an `Idempotency-Key` with a different `(order, amount)` aborts
   with `ShopError.keyPayloadMismatch`.
-- **The outbox worker** (`Shop/Jobs.lean`) runs `Jobs.Queue.handlerWithM` with an atomic
-  `onChargeFinished` saga hook that marks the charge job done and saves `stripe_charge_id` on
-  `orders` in one `SERIALIZABLE` transaction.
+- **The charge worker** (`Shop/Jobs.lean`) records a charge done and saves its key on the order
+  in one transaction (`onChargeFinished`).
 - **Webhooks** (`webhookTxn`) settle orders matching the shop's name and amount; `paid` is terminal.
 - **DDL** is generated directly from `ShopDb.schema` via `Migration.ofOps` (no hand-written SQL
   or unused `lanes_ids` sequence).

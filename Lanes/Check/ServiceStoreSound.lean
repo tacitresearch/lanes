@@ -1,0 +1,173 @@
+/-
+Copyright (c) 2026 The Lanes Authors. All rights reserved.
+Released under Apache 2.0 license as described in the file LICENSE.
+-/
+module
+
+public import Lanes.Check.ServiceSound
+public import Lanes.Db.DbMStoreSound
+
+/-! `Service.model` refines the store's step relation: every database a service reaches, the store running its commands reaches. -/
+
+@[expose] public section
+
+namespace Lanes.Check.Service
+
+open Lanes.Db Lanes.Db.DbM Lanes.Model
+
+variable {X S E Q A R D OE : Type} [Tables S] {Cmd : Type → Type}
+
+/-- Every transaction the program can come to is a command of `h`. -/
+def Uses (h : CmdHandlerE S E Cmd) : Program S E Q A R → Prop
+  | .done _ => True
+  | .query _ k => ∀ o, Uses h (k o)
+  | .txn t k => (∃ cmd, t = h.run cmd) ∧ ∀ o, Uses h (k o)
+  | .call _ _ k => ∀ reply, Uses h (k reply)
+
+theorem Uses.rest {h : CmdHandlerE S E Cmd} : ∀ (seen : List (Seen S A)) {t : Program S E Q A R},
+    Uses h t → Uses h (rest seen t)
+  | [], _, hu => hu
+  | saw :: seen, t, hu => by
+    cases t <;> cases saw <;> simp only [Service.rest] <;>
+      first
+        | exact hu
+        | exact Uses.rest seen (hu _)
+        | exact Uses.rest seen (hu.2 _)
+
+theorem Uses.map {h : CmdHandlerE S E Cmd} {R' : Type} (f : R → R') :
+    ∀ {t : Program S E Q A R}, Uses h t → Uses h (t.map f)
+  | .done _, _ => trivial
+  | .query _ _, hu => fun o => Uses.map f (hu o)
+  | .txn _ _, hu => ⟨hu.1, fun o => Uses.map f (hu.2 o)⟩
+  | .call .., hu => fun reply => Uses.map f (hu reply)
+
+/-- A program whose transactions are commands of `h` keeps what every command preserves. -/
+theorem Uses.keeps {h : CmdHandlerE S E Cmd} {I : S → Prop} (hpres : CmdPreserves h.run I) :
+    ∀ {t : Program S E Q A R}, Uses h t → Keeps I t
+  | .done _, _ => trivial
+  | .query _ _, hu => fun o => Uses.keeps hpres (hu o)
+  | .txn _ _, hu => ⟨by obtain ⟨cmd, rfl⟩ := hu.1; exact hpres cmd, fun o => Uses.keeps hpres (hu.2 o)⟩
+  | .call .., hu => fun reply => Uses.keeps hpres (hu reply)
+
+variable (app : App X S E Q A R D OE)
+
+/-- The database a step leaves is the one it found, or the one a transaction of a task in
+flight, or of one not answered, commits from it. -/
+theorem stepTask_commits {s s' : State X S A R D} {i : Nat} {r : Running X S A} {l : Label X A OE}
+    (h : (l, s') ∈ app.stepTask s i r) :
+    s'.db = s.db ∨ ∃ (β : Type) (c : TxnME S E β) (k : Outcome E β → Program S E Q A R) (a : β)
+      (used : Nat), app.left r = .txn c k ∧
+        c.run (app.moment s) (ids s.nextId) 0 s.db = .ok (a, s'.db, used) := by
+  unfold App.stepTask at h
+  split at h
+  · simp only [List.mem_singleton, Prod.mk.injEq] at h
+    obtain ⟨-, rfl⟩ := h; exact .inl rfl
+  · simp only [List.mem_cons, Prod.mk.injEq] at h
+    rcases h with ⟨-, rfl⟩ | h
+    · exact .inl rfl
+    · exact .inl (storeFaults_db (fun _ => rfl) h)
+  · next c k heq =>
+    simp only [List.mem_cons, Prod.mk.injEq] at h
+    rcases h with ⟨-, rfl⟩ | h
+    · cases hrun : c.run (app.moment s) (ids s.nextId) 0 s.db with
+      | error e => exact .inl (by simp [App.commit, App.put, hrun])
+      | ok res =>
+        obtain ⟨a, db', used⟩ := res
+        exact .inr ⟨_, c, k, a, used, heq, by simp [App.commit, App.put, hrun]⟩
+    · exact .inl (storeFaults_db (lose := fun s => { s with lost := s.lost ++ [r] }) (fun _ => rfl) h)
+  · split at h
+    · simp only [List.mem_singleton, Prod.mk.injEq] at h
+      obtain ⟨-, rfl⟩ := h; exact .inl rfl
+    · simp only [List.mem_append, List.mem_filterMap, Option.map_eq_some_iff, Prod.mk.injEq] at h
+      rcases h with ⟨_, -, _, -, -, rfl⟩ | h
+      · exact .inl rfl
+      · split at h <;> simp only [List.mem_singleton, Prod.mk.injEq, List.not_mem_nil] at h
+        obtain ⟨-, rfl⟩ := h; exact .inl rfl
+
+variable [BEq X]
+
+theorem next_commits {s s' : State X S A R D} {l : Label X A OE} (h : (l, s') ∈ app.next s) :
+    s'.db = s.db ∨ ∃ (r : Running X S A) (β : Type) (c : TxnME S E β)
+      (k : Outcome E β → Program S E Q A R) (a : β) (used : Nat) (moment : Moment) (firstId : Int64),
+      app.left r = .txn c k ∧ c.run moment (ids firstId) 0 s.db = .ok (a, s'.db, used) := by
+  simp only [App.next, List.mem_append] at h
+  rcases h with ((((h | h) | h) | h) | h) | h
+  · simp only [App.startSteps, List.mem_append, List.mem_map, Prod.mk.injEq] at h
+    rcases h with ⟨_, -, -, rfl⟩ | h
+    · exact .inl rfl
+    · split at h <;> simp only [List.mem_map, Prod.mk.injEq, List.not_mem_nil] at h
+      obtain ⟨_, -, -, rfl⟩ := h; exact .inl rfl
+  · simp only [App.taskSteps, List.mem_flatMap] at h
+    obtain ⟨⟨r, i⟩, -, h⟩ := h
+    rcases stepTask_commits app h with hdb | ⟨β, c, k, a, used, heq, hrun⟩
+    · exact .inl hdb
+    · exact .inr ⟨r, β, c, k, a, used, _, _, heq, hrun⟩
+  · unfold App.crashSteps at h
+    split at h <;> simp only [List.mem_map, Prod.mk.injEq, List.not_mem_nil] at h
+    obtain ⟨_, -, -, rfl⟩ := h; exact .inl rfl
+  · simp only [App.lateSteps, List.mem_map] at h
+    obtain ⟨⟨r, i⟩, -, h⟩ := h
+    split at h
+    · next c k heq =>
+      obtain ⟨-, rfl⟩ := Prod.mk.inj h
+      cases hrun : c.run (app.moment s) (ids s.nextId) 0 s.db with
+      | error e =>
+        refine .inl ?_
+        simp only [App.commit]
+        rw [show app.moment { s with lost := s.lost.eraseIdx i } = app.moment s from rfl, hrun]
+      | ok res =>
+        obtain ⟨a, db', used⟩ := res
+        refine .inr ⟨r, _, c, k, a, used, app.moment s, s.nextId, heq, ?_⟩
+        simp only [App.commit]
+        rw [show app.moment { s with lost := s.lost.eraseIdx i } = app.moment s from rfl, hrun]
+    all_goals obtain ⟨-, rfl⟩ := Prod.mk.inj h; exact .inl rfl
+  · simp only [App.eventSteps, List.mem_filterMap] at h
+    obtain ⟨_, -, h⟩ := h
+    split at h
+    · obtain ⟨_, -, h⟩ := Option.map_eq_some_iff.mp h
+      obtain ⟨-, rfl⟩ := Prod.mk.inj h; exact .inl rfl
+    · simp at h
+  · simp only [App.tickSteps, List.mem_map, Prod.mk.injEq] at h
+    obtain ⟨_, -, -, rfl⟩ := h; exact .inl rfl
+
+/-- **The service refines the store.** When every transaction of every task is a command of
+`h`, each step of `Service.model` leaves the database as it was or is a command sent, committed
+and answered in `Store.spec h`: the model reaches no database the store's step relation does
+not. -/
+theorem refines_store (h : CmdHandlerE S E Cmd) (huses : ∀ x, Uses h (app.task x)) :
+    Refines (model app).toSpec (Store.spec h app.db)
+      (fun s w => w.db = s.db ∧ w.pending = [] ∧ w.done = []) where
+  init s hs := by
+    simp only [Model.toSpec, model, List.mem_singleton] at hs
+    subst hs
+    exact ⟨{ db := app.db }, rfl, rfl, rfl, rfl⟩
+  step s w l s' hR htr := by
+    obtain ⟨hdb, hpending, hdone⟩ := hR
+    rcases next_commits app htr with hsame | ⟨r, β, c, k, a, used, moment, firstId, heq, hrun⟩
+    · exact ⟨[], w, .refl, hdb.trans hsame.symm, hpending, hdone⟩
+    · have hu : Uses h (app.left r) := Uses.rest r.seen (huses r.start)
+      rw [heq] at hu
+      obtain ⟨cmd, rfl⟩ := hu.1
+      have hexec : Store.leanExec h cmd moment (ids firstId) w.db = some (.ok (a, s'.db)) := by
+        simp [Store.leanExec, hdb, hrun, Except.map]
+      let w₁ : Store.Snapshot S E Cmd := { w with pending := w.pending ++ [.mk 0 cmd] }
+      let w₂ : Store.Snapshot S E Cmd :=
+        { w₁ with db := s'.db, pending := [], done := w₁.done ++ [.mk 0 (.ok a)] }
+      let w₃ : Store.Snapshot S E Cmd := { w₂ with done := [] }
+      have h₁ : (Store.spec h app.db).Tr w (.send 0 cmd) w₁ := Store.Step.send 0 cmd
+      have h₂ : (Store.spec h app.db).Tr w₁ (.commitPending 0 cmd moment (ids firstId)) w₂ :=
+        Store.Step.commitPending (rest := []) (by simp only [w₁, hpending]; exact .head []) hexec
+      have h₃ : (Store.spec h app.db).Tr w₂ (.deliver 0 (.ok a : Outcome E β)) w₃ :=
+        Store.Step.deliver (rest := []) (by simp only [w₂, w₁, hdone]; exact .head [])
+      exact ⟨_, w₃, .step h₁ (.step h₂ (.step h₃ .refl)), rfl, rfl, rfl⟩
+
+/-- What every command of `h` preserves holds of the database in every state of a service whose
+transactions are commands of `h`: `Store.invariant`, carried along the refinement. -/
+theorem invariant_of_store (h : CmdHandlerE S E Cmd) (huses : ∀ x, Uses h (app.task x))
+    {I : S → Prop} (hinit : I app.db) (hpres : CmdPreserves h.run I) :
+    (model app).toSpec.Invariant fun s => I s.db := fun s hs => by
+  obtain ⟨w, ⟨hdb, -, -⟩, hI⟩ :=
+    (refines_store app h huses).preserves_invariant (Store.invariant hinit hpres) s hs
+  exact hdb ▸ hI
+
+end Lanes.Check.Service

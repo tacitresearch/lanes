@@ -2,7 +2,7 @@
 
 A shop that charges each order once. An order is a row, placed under the customer's
 idempotency key. Its charge is a job of the order's id, written in the same transaction, and the
-worker beside the application (`Lanes/Db/Worker.lean`) makes it at Stripe
+worker beside the application (`Lanes/Db/Lease.lean`) makes it at Stripe
 (`examples/payments/Shop/Services/Stripe.lean`) under the job's run as the idempotency key. An order is paid when
 Stripe's webhook says its payment succeeded.
 
@@ -63,9 +63,10 @@ not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER
 - `Shop/Domain.lean`: the `lanes_data schema ShopDb` (`orders`, `charges`, `placed`), schema-generated
   DDL (`Shop.first`), `Once.Keys` `*M` with `requestHash` payload-mismatch rejection, and pure `DbM`
   transactions.
-- `Shop/Jobs.lean`: the outbox worker config, Stripe verdict classifier (`classify`), atomic
-  `onChargeFinished` saga hook (persisting `stripe_charge_id` on `orders` in the same `SERIALIZABLE`
-  transaction that finishes the charge job), and `ShopCmd` handler. `Config.create` is the
+- `Shop/Jobs.lean`: the charge worker (`Shop.worker`), how it reads Stripe's answers (`classify`),
+  `onChargeFinished` (saving the charge's key on its order in the transaction that records the
+  charge done), and `ShopCmd`: every transaction the shop commits, the router's and the worker's,
+  run by one handler. `Config.create` is the
   PaymentIntent of a charge, with the shop's name, the order and when it was placed in its metadata.
   `Config.hook?` reads the charge back from a webhook's event, and reads nothing from a payment
   without the shop's name.
@@ -74,30 +75,30 @@ not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER
   (including `409` on `Idempotency-Key` payload mismatch). A webhook is verified (`Stripe.verified`)
   against the time the server stamped on the request.
 - `Shop/Serve.lean` serves `Web.router` directly on per-core loops (`Http.App.serveEffect`) and
-  starts the `DbM` outbox worker (`Db.Worker.startDbMWith`). It decides nothing.
+  starts the charge worker (`Db.Worker.start`). It decides nothing.
 - `Main.lean` reads the environment into `Serve.Deployment`.
 
 ## The claims
 
-- Proved (`Proofs/Domain.lean`, `Proofs/Stripe.lean`, `Proofs/Charged.lean`): the service makes at
-  most one payment for each order, in every run the payment model allows, with retries, lost commits
-  and restarts (`Shop.charged_at_most_once`). Every order is placed with the charge of its id or not
-  at all, across all store and outside runs (`Shop.charged_preserves`, `Shop.charged_store_always`,
-  `Shop.charged_outside_always`). Replaying `placeOrder` with the same key and payload is idempotent
-  (`Shop.placeOrder_idempotent`), reusing a key with a different payload aborts with
-  `ShopError.keyPayloadMismatch` (`Shop.placeOrder_payload_mismatch`), and an abort in
+- Proved (`Proofs/Service.lean`, `Proofs/Charged.lean`, `Proofs/Domain.lean`): the payment service
+  makes at most one payment for each order, in every state `Check.Service.model` reaches of the
+  shop's charge workers beside any request through `Web.router` and the payment model, whatever
+  crashes, fails, is not answered or commits late (`Shop.charged_at_most_once`, `Shop.route_front`).
+  Every order is placed with the charge of its id or not at all (`Shop.charged_preserves`,
+  `Shop.charged_store_always`, `Shop.charged_sql_always`). Replaying `placeOrder` with the same key
+  and payload is idempotent (`Shop.placeOrder_idempotent`), reusing a key with a different payload
+  aborts with `ShopError.keyPayloadMismatch` (`Shop.placeOrder_payload_mismatch`), and an abort in
   `onChargeFinished` rolls back the enclosing job finish atomically (`Shop.onChargeFinished_atomic`).
   A webhook about the payment the shop made for a charge names that charge, another shop's says
   nothing, and a webhook changes only an order of its payment's amount (`Shop.hook?_create`,
   `Shop.hook?_other`, `Shop.hook?_named`, `Shop.settle_amount`). A charge is failed at once when
   Stripe rejected it with a status other than `429`, and only then, and its job's note is the status
   and Stripe's error code (`Shop.classify_rejected`, `Shop.classify_fatal`).
-- Checked (`Tests/Main.lean`, with fake Stripe in `Tests/Fakes/Stripe.lean`): beside `DbM.Store.outside`
-  and the payment model (`DbM.execModelWithOutside`), no order is charged twice, every order has its
-  charge job, an order paid has a payment that succeeded, and an order is paid. A charge is failed by
-  a rejection, and one so failed has its order paid. An order paid in every database the store may
-  hold stays paid. Generic `DbM.dstWithOutside` chaos→heal DST checks two concurrent orders with
-  crashes, restarts, reordering, store losses, and all Stripe answers.
+- Checked (`Tests/Service.lean`): in `Check.Service.model`, with two charge workers, orders and
+  signed webhooks sent through `Web.router`, and the payment model: no order is charged twice,
+  every order has its charge job, an order paid has a payment that succeeded, and an order is paid;
+  with a crash, an attempt not answered, a store call not answered that commits late, and a
+  rejection. Simulated runs take two orders and every fault at once.
 - Tested over HTTP on a database in memory (`Http.Effect.Loopback`): an order placed twice under its
   key, `409` on payload mismatch, refused under another key; webhooks forged, late, repeated, of
   another amount, about no order, and about another shop's payment for an order of the same number.

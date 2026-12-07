@@ -152,6 +152,9 @@ import Lanes.Lib.Encoding.Json.PlainSound
 /-- info: 'Lanes.Db.Jobs.Queue.addMsSat_ge' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Jobs.Queue.addMsSat_ge
 
+/-- info: 'Lanes.Db.Jobs.Queue.finishWithM_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.finishWithM_keeps
+
 /-- info: 'Lanes.Db.Jobs.Queue.spent_zero_attempts_false' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Jobs.Queue.spent_zero_attempts_false
 
@@ -185,20 +188,8 @@ import Lanes.Lib.Encoding.Json.PlainSound
 /-- info: 'Lanes.Db.Jobs.Queue.finishM_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Jobs.Queue.finishM_keeps
 
-/-- info: 'Lanes.Db.Jobs.Queue.finishAllM_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.finishAllM_keeps
-
-/-- info: 'Lanes.Db.Jobs.Queue.handlerM_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.handlerM_keeps
-
 /-- info: 'Lanes.Db.Jobs.Queue.claimM_has' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Jobs.Queue.claimM_has
-
-/-- info: 'Lanes.Db.Jobs.Queue.handlerM_fixed_once' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.handlerM_fixed_once
-
-/-- info: 'Lanes.Db.Jobs.Queue.claims_nodup' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.claims_nodup
 
 -- Lanes.Db.OnceSound
 /-- info: 'Lanes.Db.Keys.onceM_replay' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -209,53 +200,6 @@ import Lanes.Lib.Encoding.Json.PlainSound
 
 /-- info: 'Lanes.Db.Keys.pruneBeforeM_preserves_recent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Keys.pruneBeforeM_preserves_recent
-
--- Lanes.Db.Worker
-/-- info: 'Lanes.Db.Worker.chosen_earliest' depends on axioms: [propext] -/
-#guard_msgs in #print axioms Lanes.Db.Worker.chosen_earliest
-
-/-- info: 'Lanes.Db.Worker.attemptOf_attemptNumber' depends on axioms: [propext] -/
-#guard_msgs in #print axioms Lanes.Db.Worker.attemptOf_attemptNumber
-
--- Lanes.Db.WorkerSound
-/-- info: 'Lanes.Db.Worker.stored_runs' depends on axioms: [propext, Classical.choice] -/
-#guard_msgs in #print axioms Lanes.Db.Worker.stored_runs
-
-/-- info: 'Lanes.Db.Worker.claimed_runs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Db.Worker.claimed_runs
-
-/-- info: 'Lanes.Db.Worker.callNumber_inj' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Db.Worker.callNumber_inj
-
-/-- info: 'Lanes.Db.Worker.step_calls_numbered' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Db.Worker.step_calls_numbered
-
-/-- info: 'Lanes.Db.Worker.recover_keeps_call' depends on axioms: [propext, Classical.choice] -/
-#guard_msgs in #print axioms Lanes.Db.Worker.recover_keeps_call
-
-/-- info: 'Lanes.Db.Worker.within' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Db.Worker.within
-
-/-- info: 'Lanes.Db.Worker.committed_only' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Db.Worker.committed_only
-
-/-- info: 'Lanes.Db.Worker.once_per_job' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Db.Worker.once_per_job
-
-/-- info: 'Lanes.Db.Worker.once_each' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Db.Worker.once_each
-
-/-- info: 'Lanes.Db.Worker.slots_held' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Db.Worker.slots_held
-
-/-- info: 'Lanes.Db.Worker.two_workers_mutex' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Db.Worker.two_workers_mutex
-
-/-- info: 'Lanes.Db.Worker.again_failed' does not depend on any axioms -/
-#guard_msgs in #print axioms Lanes.Db.Worker.again_failed
-
-/-- info: 'Lanes.Db.Worker.again_unknown' does not depend on any axioms -/
-#guard_msgs in #print axioms Lanes.Db.Worker.again_unknown
 
 -- Lanes.Lib.Encoding.Json.PlainSound
 /-- info: 'Lanes.Json.depth_le_compress_length' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -414,8 +358,24 @@ import Lanes.Lib.Encoding.Json.PlainSound
 /-- info: 'Lanes.Db.DbM.Store.invariant_sql' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.DbM.Store.invariant_sql
 
-/-- info: 'Lanes.Db.DbM.Store.worlds_ne_nil' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Db.DbM.Store.worlds_ne_nil
+-- Lanes.Db.LeaseSound
+/-- info: 'Lanes.Db.Lease.program_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Lease.program_keeps
 
-/-- info: 'Lanes.Db.DbM.Store.outside_invariant' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Db.DbM.Store.outside_invariant
+/-- info: 'Lanes.Db.Lease.claimDueM_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Lease.claimDueM_keeps
+
+/-- info: 'Lanes.Db.Lease.claimDueM_has' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Lease.claimDueM_has
+
+/-- info: 'Lanes.Db.Lease.finishM_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Lease.finishM_keeps
+
+/-- info: 'Lanes.Db.Lease.Proof.tasks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Lease.Proof.tasks
+
+/-- info: 'Lanes.Db.Lease.calls_claimed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Lease.calls_claimed
+
+/-- info: 'Lanes.Db.Lease.claimedOnly_oncePerRun' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Lease.claimedOnly_oncePerRun

@@ -1,301 +1,28 @@
 import Lanes
 import Lanes.Check
-import Lanes.Db.DbMCheck
 import Shop.Serve
-import Proofs.Model
 import Lanes.Services.Postgres
 import Lanes.Services.Postgres.Testing
 import Lanes.Testing
 import Tests.Fakes.Stripe
+import Tests.Service
 
 /-!
 `lake test`.
 
-1. Exhaustive exact model checks (`DbM.execModelWithOutside` over `shopProcess`, `execStore`,
-   `shopStorePort`, and `shopExtOutside`): one order under restarts, crashes, reordered delivery,
-   store failures/losses, all Stripe answers (`200`, `401`, `429`, `500`, `unknown`, lost), and
-   webhooks (`succeeded`, `requiresPaymentMethod`, unseen payments). Every check is exact, fails
-   unless every listed fault fired, and reaches every witness.
-2. Generic reproducible DST with automatic trace shrinking (`DbM.dstWithOutside` + `shopEventRole`
-   chaos→heal over two orders, crashes, restarts, reordering, store losses, and all Stripe answers;
-   zero ad-hoc policies or tick hacks).
-3. Pure front-end tests over `Http.Effect.Loopback` (no socket): orders placed under idempotency
-   keys, replay, `409` on `Idempotency-Key` payload mismatch, order conflict, validation, signed /
-   forged / late / future / other-shop / wrong-amount webhooks, and Stripe classification.
-4. Live PostgreSQL + fake Stripe tests when `LANES_POSTGRES=host:port` is set: schema DDL
-   verification against `Shop.first`, `Serve.start` with `effectBackendE` + `typedStoreE` +
-   `Worker.startDbMWith`, atomic `onChargeFinished` saving `stripe_charge_id` on `orders` before
-   any webhook arrives, webhook settlement, retry on `429` and lost answer under the same key,
-   restart idempotence, and expired-key refusal.
+1. The shop in `Check.Service.model` (`Tests/Service.lean`): requests through its router, two
+   charge workers and the payment service, searched exactly and simulated.
+2. The shop over `Http.Effect.Loopback` (no socket): orders placed under idempotency keys, and
+   signed, forged, late and other shops' webhooks.
+3. When `LANES_POSTGRES=host:port` is set: the shop and its worker on PostgreSQL beside a fake
+   Stripe.
 -/
 
-open Lanes Lanes.Db Lanes.Db.DbM Lanes.Db.Jobs Lanes.Model Shop
+open Lanes Lanes.Db Lanes.Db.Jobs Shop
 
 def config : Shop.Config :=
   { jobs := { batch_max := 2, attempts_max := 2, lease_ms := 100, backoff_ms := 10 }
     attempt_ms := 50 }
-
-/-- The clock and the customers: the times still to tick, the orders still to place, and the
-attempts the worker made, which the service may answer. -/
-structure Driver where
-  ticks : List Int64
-  toPlace : List Action
-  attempts : List (Int64 × Int64) := []
-  deriving DecidableEq, Hashable
-
-instance : BEq Driver := instBEqOfDecidableEq
-
-def driver (ticks : List Int64) (toPlace : List Action) : Outside ShopIn ShopOut Driver where
-  init := { ticks, toPlace }
-  allow d
-    | .tick t _ => if d.ticks.head? = some t then some { d with ticks := d.ticks.tail } else none
-    | .action (.webhook _) => none
-    | .action a => if a ∈ d.toPlace then some { d with toPlace := d.toPlace.erase a } else none
-    | .ran .. | .store _ => none
-  observe d
-    | .inl (.run run lease _ _) =>
-      if (run.job, lease) ∈ d.attempts then d else { d with attempts := d.attempts ++ [(run.job, lease)] }
-    | _ => d
-
-abbrev Held := Rpc.State (Effects.Model Jobs.Run IntentId Payments.Status Charge)
-
-abbrev ExtD := Driver × Held
-
-abbrev ShopDriver := DbM.OutsideDriver ShopDb ShopError StoreReq StoreAns ExtD
-
-abbrev ShopOutsideWorld :=
-  DbM.OutsideWorld (Worker.State × Nat) ShopIn ShopOut ShopDb ShopError StoreReq StoreAns ExtD
-
-abbrev ShopEvent := Process.Event ShopIn ShopOut
-
-/-- The faults of one exact check, and how much the outside may say. -/
-structure Faults where
-  name : String
-  maxCrashes : Nat := 0
-  maxRestarts : Nat := 0
-  mayReorder : Bool := false
-  /-- Whether the store may fail a call, and leave one unanswered. -/
-  storeFails : Bool := false
-  /-- What Stripe may answer beside a payment made and nothing. -/
-  refusals : List Stripe.Answer := [.rejected 401 ""]
-  /-- What a webhook may say of a payment the shop has seen. -/
-  statuses : List Payments.Status := [.succeeded]
-  /-- The kinds of event that must each fire. -/
-  fires : List String
-  reorders : Bool := false
-
-def extSamples (f : Faults) (d : ShopDriver) : List ShopIn :=
-  let drv := d.2.1
-  let model := d.2.2.server
-  let things := model.inner.inner.things
-  let fresh := s!"pi_{things.length + 7}"
-  drv.ticks.head?.toList.map (fun t => .tick t 0)
-    ++ drv.toPlace.map ShopIn.action
-    ++ drv.attempts.flatMap (fun (id, lease) =>
-      ((.made fresh .processing :: f.refusals).map fun a => .ran id lease (.answer a))
-        ++ [.ran id lease .unknown])
-    ++ things.flatMap (fun t => f.statuses.map fun st => .action (.webhook ⟨t.id, st, t.params⟩))
-    ++ model.inner.inner.unseen.map fun (_, p) => .action (.webhook ⟨fresh, .succeeded, p⟩)
-
-def ordersOf (db : ShopDb) : List Shop.Order :=
-  db.orders.entries.map (·.2)
-
-def jobsOf (db : ShopDb) : List (Job Charge) :=
-  db.charges.entries.filterMap (fun (_, r) => charges.decodeJobRow r)
-
-def surelyPaid (worlds : List (DbM.Store.World ShopDb ShopError StoreReq StoreAns)) : Bool :=
-  worlds.all fun world => (ordersOf world.db).any (·.status == Status.paid)
-
-instance : DecidableEq Held := inferInstance
-instance : DecidableEq ExtD := inferInstance
-instance : DecidableEq ShopDriver := inferInstance
-instance : DecidableEq ShopOutsideWorld := inferInstance
-
-structure W where
-  base : ShopOutsideWorld
-  crashes : Nat := 0
-  restarts : Nat := 0
-  pendingReset : Bool := false
-  everPaid : Bool := false
-  deriving DecidableEq, Hashable
-
-instance : BEq W := instBEqOfDecidableEq
-
-def W.worlds (w : W) : List (DbM.Store.World ShopDb ShopError StoreReq StoreAns) := w.base.2.1.worlds
-def W.service (w : W) : Held := w.base.2.2.2
-def W.things (w : W) : List (Effects.Thing IntentId Payments.Status Charge) :=
-  w.base.2.2.2.server.inner.inner.things
-
-def eventKind : ShopEvent → String
-  | .input _ => "input"
-  | .deliver _ => "deliver"
-  | .output _ => "output"
-  | .crash => "crash"
-  | .restart => "restart"
-
-def shopCtxs : Db.Call StoreReq → List DbM.Store.CallCtx :=
-  fun _ => [{ moment := { now_ms := 0, seed := 0 }, baseId := 1 }]
-
-def shopModel (ticks : List Int64) (toPlace : List Action) (f : Faults) : Check.Model W ShopEvent :=
-  let cfg : DbM.CheckConfig :=
-    { fault := { mayCrash := f.maxCrashes > 0 || f.maxRestarts > 0, mayReorder := f.mayReorder }
-      storeFails := f.storeFails
-      storeUnknown := f.storeFails }
-  let base := DbM.execModelWithOutside (shopProcess config) (execStore config) ShopDb.empty
-    shopStorePort (shopExtOutside (driver ticks toPlace) 1) (extSamples f) cfg shopCtxs
-  let mk (b : ShopOutsideWorld) (crashes restarts : Nat) (pendingReset everPaid : Bool) : W :=
-    { base := b, crashes, restarts, pendingReset, everPaid := everPaid || surelyPaid b.2.1.worlds }
-  { init := base.init.map fun b => mk b 0 0 false false
-    next := fun w =>
-      (base.next w.base).flatMap fun (ev, b') =>
-        match ev with
-        | .crash =>
-          (if w.crashes < f.maxCrashes then
-            [(ev, mk b' (w.crashes + 1) w.restarts false w.everPaid)]
-          else [])
-          ++ (if w.restarts < f.maxRestarts then
-            [(ev, mk b' w.crashes (w.restarts + 1) true w.everPaid)]
-          else [])
-        | .restart =>
-          let b'' :=
-            if w.pendingReset then ({ b'.1 with state := ({}, b'.1.state.2) }, b'.2) else b'
-          [(ev, mk b'' w.crashes w.restarts false w.everPaid)]
-        | _ => [(ev, mk b' w.crashes w.restarts w.pendingReset w.everPaid)] }
-
-def failedCall (w : W) : Bool :=
-  w.base.1.inbox.any fun
-    | .store ⟨_, .failed _⟩ => true
-    | _ => false
-
--- Unreachable on an ordered inbox: a webhook about a payment is sent only after the answer that made it.
-def overtaken (w : W) : Bool :=
-  w.base.1.inbox.any fun
-    | .ran _ _ (.answer (.made pid _)) =>
-      w.things.any (fun t => t.id == pid && t.state == .succeeded)
-        && w.worlds.any fun world => (ordersOf world.db).any (·.status == Status.paid)
-    | _ => false
-
-def declineAfterPaid (w : W) : Bool :=
-  surelyPaid w.worlds && w.base.1.inbox.any fun
-    | .action (.webhook ⟨_, .requiresPaymentMethod, _⟩) => true
-    | _ => false
-
-def chargedOnce (w : W) : Bool := chargesFor w.service 0 ≤ 1
-
-def paidSucceeded (worlds : List (DbM.Store.World ShopDb ShopError StoreReq StoreAns))
-    (things : List (Effects.Thing IntentId Payments.Status Charge)) : Bool :=
-  worlds.all fun world => (ordersOf world.db).all fun o =>
-    o.status != Status.paid || things.any fun t =>
-      t.params.order == o.id && t.state == .succeeded
-
-def allCharged (worlds : List (DbM.Store.World ShopDb ShopError StoreReq StoreAns)) : Bool :=
-  worlds.all fun world => (ordersOf world.db).all fun o =>
-    (jobsOf world.db).any fun j => j.id == o.id && j.work.order == o.id
-
-/-- Whether, in some database the store may hold, the charge of order 0 is failed with the note
-of a `401`, and `also` holds of that database. -/
-def rejected (w : W) (also : ShopDb → Bool := fun _ => true) : Bool :=
-  w.worlds.any fun world =>
-    (jobsOf world.db).any (fun j => j.status == .failed && j.note == "401 ") && also world.db
-
-def check (f : Faults) :=
-  Check.search (shopModel [0] [.place "k" 0 5] f)
-    ([ .always "no order is charged twice" chargedOnce,
-      .always "every order has its charge job" (fun w => allCharged w.worlds),
-      .always "an order paid has a payment that succeeded" (fun w => paidSucceeded w.worlds w.things),
-      .always "an order paid in every database the store may hold stays so" fun w =>
-        !w.everPaid || surelyPaid w.worlds,
-      .sometimes "an order is paid" fun w => w.worlds.any fun world =>
-        (ordersOf world.db).any (·.status == Status.paid),
-      .sometimes "a charge is failed by a rejection" (rejected ·),
-      .sometimes "a charge is failed by a rejection and its order is paid" (rejected · fun db =>
-        (ordersOf db).any (·.status == Status.paid)) ]
-      ++ (if f.storeFails then
-        [.sometimes "a call to the store is answered failed" failedCall,
-         .sometimes "a call to the store is not answered, and may still take effect" fun w =>
-          w.worlds.any (!·.lost.isEmpty)]
-      else [])
-      ++ (if f.reorders then
-        [.sometimes "a webhook overtakes the answer that made its payment, and pays the order" overtaken]
-      else [])
-      ++ (if f.statuses.contains .requiresPaymentMethod then
-        [.sometimes "a webhook that the payment was declined comes to an order paid" declineAfterPaid]
-      else []))
-    {} eventKind
-
-def everyRefusal : List Stripe.Answer := [.rejected 401 "", .rejected 429 "", .uncertain 500 ""]
-
-def restartOnly : Faults :=
-  { name := "with a restart only, and no crash or failed call"
-    maxRestarts := 1
-    refusals := everyRefusal, statuses := [.succeeded, .requiresPaymentMethod], fires := ["restart"] }
-
-def crashing : Faults :=
-  { name := "with a crash, a restart, and reordered delivery, and no failed call"
-    maxCrashes := 1, maxRestarts := 1, mayReorder := true, refusals := everyRefusal,
-    fires := ["crash", "restart"], reorders := true }
-
-def reordering : Faults :=
-  { name := "with reordered delivery and no crash, restart, or failed call"
-    mayReorder := true, fires := ["deliver", "output"], reorders := true }
-
-def storeFailing : Faults :=
-  { name := "with a restart, and calls to the store failed and not answered, and no crash"
-    maxRestarts := 1, storeFails := true, fires := ["restart"] }
-
-def small : List Faults := [restartOnly, crashing, reordering, storeFailing]
-
-def large : List Faults :=
-  [ { crashing with statuses := [.succeeded, .requiresPaymentMethod] },
-    { reordering with
-        name := "with reordered delivery, all Stripe refusals, and decline webhooks"
-        refusals := everyRefusal, statuses := [.succeeded, .requiresPaymentMethod] },
-    { storeFailing with refusals := everyRefusal } ]
-
-def checked (f : Faults) : List Lanes.Testing.Result :=
-  let report := check f
-  [ .check s!"payments: no order charged twice, and an order paid has a payment that succeeded, {f.name}"
-      report (report.renderModel (fun _ => "") reprStr),
-    .ofBool .check s!"payments, {f.name}: each of {f.fires} fired"
-      (f.fires.all fun kind => (report.coverage.lookup kind).any (· > 0)) "" ]
-
-/-! ## Generic `DbM.dstWithOutside` chaos→heal DST (zero ad-hoc policies) -/
-
-def dstFaults : Faults :=
-  { name := "two orders with crashes, restarts, reordering, store losses, and all Stripe answers"
-    mayReorder := true, storeFails := true
-    refusals := everyRefusal, statuses := [.succeeded, .requiresPaymentMethod], fires := [] }
-
-def dstCheck (runs : Nat := 120) :=
-  let ticks : List Int64 := [0, 100, 200, 300, 400, 500, 600, 700, 800, 900]
-  let toPlace := [.place "k0" 0 5, .place "k1" 1 7]
-  let cfg : DbM.CheckConfig :=
-    { fault := { mayCrash := true, mayReorder := true }
-      storeFails := true
-      storeUnknown := true }
-  let bothPaid (w : ShopOutsideWorld) : Bool :=
-    w.2.1.worlds.any fun world =>
-      let os := ordersOf world.db
-      os.any (fun o => o.id == 0 && o.status == Status.paid)
-        && os.any (fun o => o.id == 1 && o.status == Status.paid)
-  DbM.dstWithOutside (shopProcess config) (execStore config) ShopDb.empty
-    shopStorePort (shopExtOutside (driver ticks toPlace) 1) (extSamples dstFaults)
-    [ .always "no order is charged twice" fun w =>
-        chargesFor w.2.2.2 0 ≤ 1 && chargesFor w.2.2.2 1 ≤ 1,
-      .always "every order has its charge job" fun w => allCharged w.2.1.worlds,
-      .always "an order paid has a payment that succeeded" fun w =>
-        paidSucceeded w.2.1.worlds w.2.2.2.server.inner.inner.things,
-      .sometimes "both orders are paid in one run" bothPaid,
-      .sometimes "a crash occurs" fun w => !w.1.up,
-      .sometimes "a call to the store is not answered, and may still take effect" fun w =>
-        w.2.1.worlds.any (!·.lost.isEmpty) ]
-    cfg shopEventRole
-    { runs, maxSteps := 200, firstSeed := 0 } shopCtxs
-
-def dstChecked (runs : Nat := 120) : Lanes.Testing.Result :=
-  let r := dstCheck runs
-  .ofBool .check s!"payments (DST): {dstFaults.name}" r.ok
-    (if r.ok then "" else r.renderModel (fun _ => "") reprStr)
 
 /-! ## Over HTTP, on a database in memory (`Http.Effect.Loopback`) -/
 
@@ -443,13 +170,12 @@ def startShop (pg : Postgres.Client.Config) (d : Serve.Deployment) :
   unless problems.isEmpty do
     db.close
     return .error s!"prepareSchema failed: {problems}"
-  let handler := cmdHandler d.config
-  let source ← Postgres.Typed.Source.new {}
-  let backend := db.effectBackendE handler (cmdKind := ShopCmd.kind)
-  let store := db.typedStoreE handler source
+  let backend := db.effectBackendE (cmdHandler d.config) (cmdKind := ShopCmd.kind)
+  let store : Serve.Store :=
+    { txn := fun kind t => db.runTxn t kind, query := fun kind q => db.runQuery q kind }
   let running ← Serve.start backend store d
   let getOrder (id : Int64) : Async (Option Shop.Order) := do
-    match ← store.query (orderQuery id) with
+    match ← db.runQuery (orderQuery id) with
     | .ok o => return o
     | _ => return none
   return .ok { db, running, getOrder }
@@ -578,8 +304,11 @@ def live : IO (List (String × Bool)) := do
     return compared :: (← try flow pg stripe finally stripe.stop)
 
 def main (args : List String) : IO UInt32 := do
-  if args.contains "--large" then Lanes.Testing.report args (large.flatMap checked ++ [dstChecked 500])
-  else Lanes.Testing.report args (small.flatMap checked ++ [dstChecked 120]
+  if args.contains "--large" then
+    Lanes.Testing.report args
+      (Shop.ServiceTests.results (Shop.ServiceTests.small ++ Shop.ServiceTests.large)
+        ++ [Shop.ServiceTests.dst 500])
+  else Lanes.Testing.report args (Shop.ServiceTests.results ++ [Shop.ServiceTests.dst 120]
     ++ [← Lanes.Testing.build "the proofs and their axiom gate" ["Proofs.Axioms"]]
     ++ Lanes.Testing.Result.tests (webTests
       ++ [("payments: the migrations make the declared tables", migrationsDeclared)] ++ (← live)))

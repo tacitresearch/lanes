@@ -13,7 +13,7 @@ file with four connections.
 - **One call at a time**, every answer is compared with the Lean meaning (`DbM.run`) on the
   database the earlier calls left, a last call reads every row, and the model allows the run.
 - **Three calls at once**, on the same few keys, and the run is checked against the model
-  (`DbM.Store.State`, what `DbM.Store.outside` allows).
+  (`Check.Service.model`, by `StoreTrace.allows`).
 
 Each run is kept in `oracles/sqlite/sqlite.jsonl`, one run a line, and `lake test` checks the record
 against the model again, and makes a smaller run of its own.

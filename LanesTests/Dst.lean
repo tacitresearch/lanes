@@ -5,13 +5,12 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import Lanes
 import Lanes.Model
 import Lanes.Check
-import Lanes.Db.DbMCheck
-import LanesTests.JobContract
+import LanesTests.Lease
 
 /-! Tests for lightweight deterministic simulation testing (`Lanes/Check/Dst.lean`):
 generic `Dst.Role`, `Dst.Policy`, merged `fuzzModel` edge cases, weighted/swarm fault profiles,
-chaos-to-heal phases, verified trace shrinking, and a multi-job + combined-fault outbox worker
-DST run far beyond exhaustive BFS bounds. -/
+chaos-to-heal phases, verified trace shrinking, and three jobs with every fault on the lease
+worker, far beyond exhaustive bounds. -/
 
 namespace LanesTests.Dst
 
@@ -86,31 +85,12 @@ private def simModel :
     Model (Lanes.Model.Process.World Nat SimIn Nat) (Lanes.Model.Process.Event SimIn Nat) :=
   simProcess.model { mayCrash := false, mayReorder := true, maxInbox := some 4 } fun _ => [.go, .noop]
 
-/-! ## 4. Multi-job + combined-fault DST on the real outbox worker -/
+/-! ## 4. Three jobs and every fault at once on the lease worker -/
 
-open Lanes.Db Lanes.Db.Jobs LanesTests.Worker LanesTests.JobContract in
-private def multiJobModel :
-    Model LanesTests.Worker.W (Lanes.Model.Process.Event WIn WOut) :=
-  let ticks : List Int64 := [0, 100, 200, 300, 400, 500, 600, 700, 800, 900, 1000, 1100]
-  let world : Lanes.Model.Outside WIn WOut D :=
-    Lanes.Db.Worker.world (driver ticks []) { calls_max := 32 } handler (startWith 3)
-      (Idempotent.server inner fun _ => false) (ctxs := DbM.Store.ownCtx)
-  let samples (d : D) : List WIn :=
-    let storeFaults := d.1.1.ticks.length > 4
-    d.1.1.ticks.head?.toList.map (fun t => .inl (.tick t d.1.1.ticks.length))
-      ++ DbM.Store.samples handler Worker.storePort storeFaults storeFaults d.1.2 DbM.Store.ownCtx
-      ++ d.1.1.attempts.map fun (id, lease) => .inl (.ran id lease (.answer true))
-  let fcfg : Lanes.Model.Process.FaultConfig := { mayCrash := true, mayReorder := true }
-  withFaults ((worker 1000).withOutsideModel world fcfg samples) 2 2
-
-private def workerEventRole : Lanes.Model.Process.Event LanesTests.Worker.WIn LanesTests.Worker.WOut → Dst.Role
-  | .crash | .restart => .fault
-  | .deliver _ | .output _ => .progress
-  | .input (.inl (.store ⟨_, .unknown⟩)) => .fault
-  | .input (.inl (.store ⟨_, .failed _⟩)) => .fault
-  | .input (.inl (.ran _ _ .unknown)) => .fault
-  | .input (.inl (.tick ..)) => .clock
-  | .input _ => .input
+open LanesTests.LeaseModel in
+private def multiJobModel : Model LanesTests.LeaseModel.W LanesTests.LeaseModel.L :=
+  Service.model (app { crashes := 2, storeFails := 2, storeUnknowns := 2, callUnknowns := 2 }
+    (ids := [1, 2, 3]))
 
 set_option compiler.extract_closed false in
 def tests (_ : Unit) : List (String × Bool) :=
@@ -159,18 +139,14 @@ def tests (_ : Unit) : List (String × Bool) :=
     | none => false
 
   -- 5. Multi-job (3 jobs) + ALL faults combined on the real outbox worker (far beyond BFS bounds).
-  let workerProps : List (Property LanesTests.Worker.W) :=
-    [ .always "every attempt is of a job of every database the store may hold"
-        LanesTests.Worker.committedOnly,
-      .always "no two effects under the key of one run of a job" LanesTests.Worker.onceEach,
-      .sometimes "all 3 jobs are attempted in one run" fun w =>
-        LanesTests.JobContract.attemptedJob w 100 && LanesTests.JobContract.attemptedJob w 101
-          && LanesTests.JobContract.attemptedJob w 102,
-      .sometimes "a crash occurs during a run" fun w => w.crashes > 0,
-      .sometimes "a process restart occurs during a run" fun w => w.restarts > 0,
-      .sometimes "an answer from the store is lost" fun w =>
-        w.world.2.1.2.worlds.any (!·.lost.isEmpty) ]
-  let rWorker := Check.dstWithRole multiJobModel workerProps workerEventRole
+  let workerProps : List (Property LanesTests.LeaseModel.W) :=
+    Lanes.Db.Lease.invariants LanesTests.LeaseModel.view ++
+    [ .sometimes "all 3 jobs are done in one run" fun w =>
+        (Lanes.Db.Lease.jobs LanesTests.LeaseModel.q LanesTests.LeaseModel.ref w.db).all
+          (·.status == .done),
+      .sometimes "a crash occurs during a run" fun w => w.faults.crashes < 2,
+      .sometimes "an answer from the store is lost" fun w => w.faults.storeUnknowns < 2 ]
+  let rWorker := Check.dstWithRole multiJobModel workerProps Service.Label.role
     { runs := 90, maxSteps := 160, firstSeed := 0, swarm := true }
 
   -- 6. Generic `dstWithRole` directly on a `Lanes.Model.Process` (typed events, no strings).

@@ -36,6 +36,15 @@ import Lanes.Semantics
 /-- info: 'Lanes.Idempotent.at_most_once' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Idempotent.at_most_once
 
+/-- info: 'Lanes.Idempotent.Holds.at_most_once' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Idempotent.Holds.at_most_once
+
+/-- info: 'Lanes.Idempotent.slotted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Idempotent.slotted
+
+/-- info: 'Lanes.Idempotent.Slotted.read' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.Idempotent.Slotted.read
+
 /-- info: 'Lanes.Idempotent.answer_repeat' depends on axioms: [propext, Classical.choice] -/
 #guard_msgs in #print axioms Lanes.Idempotent.answer_repeat
 

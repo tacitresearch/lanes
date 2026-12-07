@@ -44,7 +44,7 @@ test` runs them beside a PostgreSQL made for the run).
 | Read-only queries run `SERIALIZABLE READ ONLY` (`QueryME`, `DbM.liftQuery`) | `counter`, `chat`, `payments`, `rookery` |
 | Weakest-precondition transaction proofs (`db_wp`, `DbM.wp_sound`) | `counter`, `chat`, `payments`, `rookery` |
 | The store's calls counted by kind of request on the metrics page (`Db.Counts`) | `counter` |
-| Work due later, an outbox, retried with a backoff, under an idempotency key (`Lanes.Db.Jobs`, `Lanes.Db.Worker`) | `payments` |
+| Work due later, an outbox, retried with a backoff, under an idempotency key (`Lanes.Db.Jobs`, `Lanes.Db.Lease`) | `payments` |
 | Acting once across restarts with payload-mismatch detection (`Lanes.Db.Keys.onceM`) | `payments`, `rookery` |
 | Lazy retry-memoized row ids drawn from a sequence (`DbM.freshId`, `Postgres.Sql.Sequence`) | `rookery` |
 | A model of an external service: timeouts with unknown outcome, idempotency keys, webhooks (`Lanes/Outside/`) | `payments` |

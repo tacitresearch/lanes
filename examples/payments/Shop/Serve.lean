@@ -1,12 +1,6 @@
 import Shop.Web
 
-/-!
-# Serving the shop
-
-The shop's `EffectRouter` served directly on per-core event loops (`Http.App.serveEffect`), paired
-with F3's single safe `DbM` jobs worker (`Db.Worker.startDbMWith`) sharing the exact same
-`ShopCmd` handler (and atomic `onChargeFinished` saga hook). This file only performs.
--/
+/-! Serving the shop: its router on the per-core loops, and its charge worker beside it. This file only performs. -/
 
 namespace Shop.Serve
 
@@ -33,29 +27,32 @@ def stripeExchange (a : Stripe.Account) (key : String) (c : Stripe.Create)
     (config : Client.Config := {}) : Async (Option Stripe.Answer) := do
   return (← Client.exchange (Stripe.call a key c) config).map Stripe.interpret
 
-/-- An attempt of a job of the outbox: sends the payment under the run's idempotency key while the
-key is within `key_ms` of `made_ms`, and fails fast with a terminal rejection once expired. -/
-def stripePerform {W : Type} (render : W → Stripe.Create) (made_ms : W → Nat) (a : Stripe.Account)
-    (name : Stripe.Name) (key_ms : Fin Stripe.keyLifetime_ms) (config : Client.Config := {}) :
-    Db.Jobs.Run → Nat → W → Async (Option Stripe.Answer) :=
-  fun run deadline_ms work => do
+/-- An attempt of a charge: sends the payment under the run's idempotency key while the key is
+within `key_ms` of when the order was placed, and answers a rejection once it is not. -/
+def stripePerform (config : Config) (a : Stripe.Account) (http : Client.Config := {}) :
+    Db.Lease.Call Charge → Nat → Async (Rpc.Reply Stripe.Answer) :=
+  fun call deadline_ms => do
     let now ← Std.Time.Timestamp.now
-    if Stripe.sendable key_ms (made_ms work) now.toMillisecondsSinceUnixEpoch.toInt.toNat then
-      stripeExchange a (Stripe.jobKey name run) (render work)
-        { config with timeout_ms := min config.timeout_ms deadline_ms }
+    if Stripe.sendable config.key_ms call.work.placed_ms.toNatClampNeg
+        now.toMillisecondsSinceUnixEpoch.toInt.toNat then
+      let answer ← stripeExchange a (Stripe.jobKey config.name call.run) (config.create call.work)
+        { http with timeout_ms := min http.timeout_ms deadline_ms }
+      return match answer with
+        | some answer => .answer answer
+        | none => .unknown
     else
-      return some (.rejected 400 "idempotency_key_expired")
+      return .answer (.rejected 400 "idempotency_key_expired")
 
-/-- Start the shop's on-loop `EffectRouter` and `DbM` outbox worker (`Worker.startDbMWith`) sharing
-the same `ShopCmd` handler and atomic `onChargeFinished` saga hook. -/
-def start (backend : Http.Cores.EffectBackend ShopQuery ShopCmd ShopError)
-    (store : Db.TypedStoreE ShopDb ShopError ShopCmd) (d : Deployment) :
-    Async Running := do
-  let worker ← Db.Worker.startDbMWith d.config.worker charges ShopDb.chargesRef store
-    ShopCmd.worker
-    (stripePerform d.config.create (·.placed_ms.toNatClampNeg) d.stripe d.config.name
-      d.config.key_ms d.http)
-    d.poll_ms
+/-- How the worker reaches the store: a transaction or a query, counted under `kind`. -/
+structure Store where
+  txn : ∀ {β : Type}, String → ShopTxn β → Async (Db.Outcome ShopError β)
+  query : ∀ {β : Type}, String → ShopQuery β → Async (Db.Outcome ShopError β)
+
+/-- Start the router and the charge worker (`Shop.worker`). -/
+def start (backend : Http.Cores.EffectBackend ShopQuery ShopCmd ShopError) (store : Store)
+    (d : Deployment) : Async Running := do
+  let worker ← Db.Worker.start d.config.jobs (Shop.worker d.config)
+    { txn := store.txn, query := store.query, call := stripePerform d.config d.stripe d.http } d.poll_ms
   try
     let server ← Http.serve (Http.App.serveEffect (Web.router d.config d.web) backend) d.server
     return { port := server.port, stop := do worker.stop; server.stop

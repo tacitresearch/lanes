@@ -110,7 +110,7 @@ edge, pure verified application logic, and a durable database:
   `Check.search`, and Lean's kernel (`db_wp`, `DbM.Store.invariant_sql`) all run the exact code
   that serves traffic.
 - **Post-commit effects and stateless live UI:** External side effects (payments, emails, webhooks)
-  are written as outbox job rows (`Lanes/Db/Jobs.lean`, `Lanes/Db/Worker.lean`) in the same
+  are written as outbox job rows (`Lanes/Db/Jobs.lean`, `Lanes/Db/Lease.lean`) in the same
   transaction and executed with leases and idempotency keys. Live routes (`docs/LIVE.md`) broadcast
   commit footprints so watching browsers subscribe via stateless `POST /_lanes/live` handles and
   refetch over SSE (or compose with HTMX via `lanes:changed`) without per-tab server state.
@@ -150,8 +150,8 @@ Every framework claim — with its theorem, check, test, and accepted limits —
 
 - **Proved in Lanes itself:** Whole-program `DbM` SQL simulation and store-contract lifting
   (`DbM.runViaSql_eq_run`, `DbM.Store.invariant`, `DbM.Store.invariant_sql`,
-  `DbM.Store.outside_invariant`), multi-worker lease mutual exclusion and outbox safety
-  (`Worker.two_workers_mutex`, `Worker.once_each`, `Queue.claimM_deadLetters_poison`,
+  `Check.Service.refines_store`), outbox safety
+  (`Lease.calls_claimed`, `Lease.claimedOnly_oncePerRun`, `Queue.claimM_deadLetters_poison`,
   `Keys.onceM_mismatch`), live-route bounded recheck liveness
   (`Live.recheck_notifies_within_interval`), HTML escaping and URL sanitization (`Html.lex_render`,
   `Html.safeUrl_scheme`), route round-trips and `EffectRouter` body/auth/authz/CSRF guards

@@ -37,13 +37,10 @@ The transactions:
 - `finishM` records the answer to one attempt: done, failed, or due again after a backoff. The
   attempt is named by the job's `lease`, which every claim and every finish changes, so an answer
   to an older attempt, or a second answer to this one, changes nothing.
-- `finishAllM` records the answers to several attempts in one transaction, each as `finishM`
-  does: an answer that no longer counts changes nothing and the others are recorded. It records
-  every answer it is given: the worker bounds the batch.
 - `cancelM` stops a job that has not ended.
 
 Each decision is a pure function of the job (`Config.claimed`, `Config.finished`); the
-transactions only read and write rows, and the worker (`Lanes/Db/Worker.lean`) only carries
+transactions only read and write rows, and the worker (`Lanes/Db/Lease.lean`) only carries
 them. Every limit is in `Config`.
 -/
 
@@ -330,7 +327,7 @@ structure Config where
   /-- Attempts of one run, at least one. -/
   attempts_max : Nat := 5
   /-- How long a claimed job is held: it is due again after this if no answer is recorded.
-  Longer than an attempt's deadline (`Worker.Config.attempt_ms`). -/
+  Longer than an attempt's deadline (`Lease.Config.attempt_ms`). -/
   lease_ms : Nat := 60000
   /-- The wait after the first failed attempt; it doubles after each, up to `backoff_max_ms`. -/
   backoff_ms : Nat := 1000
@@ -346,13 +343,6 @@ lanes_data inductive Verdict where
   | retry (why : String)
   /-- A failure no attempt will mend. -/
   | fatal (why : String)
-  deriving DecidableEq, Repr, Hashable, Sample
-
-/-- The answer to the attempt `lease` of job `id`. -/
-lanes_data structure Outcome where
-  id : Int64
-  lease : Int64
-  verdict : Verdict
   deriving DecidableEq, Repr, Hashable, Sample
 
 namespace Config
@@ -442,27 +432,6 @@ variable {W : Type} (q : Queue W)
 def table : Table := { name := q.name, key := 1, columns, indexes := [byKey, byDue] }
 
 end Queue
-
-/-! ## The worker's transactions -/
-
-lanes_data inductive Req where
-  | due (now_ms : Int64) (limit : Nat)
-  | claim (id now_ms : Int64)
-  /-- Every outcome is recorded: its sender bounds the batch (`Worker.Config.finish_max`). -/
-  | finish (now_ms : Int64) (outcomes : List Outcome)
-  deriving DecidableEq, Repr, Hashable, Sample
-
-inductive Ans (W : Type) where
-  | due (ids : List Int64)
-  | claimed (job : Option (Job W))
-  | finished (counted : List Bool)
-  deriving DecidableEq, Repr, Hashable
-
-/-- The kind label for a worker request, for metrics. -/
-def Req.kind : Req → String
-  | .due .. => "jobs.due"
-  | .claim .. => "jobs.claim"
-  | .finish .. => "jobs.finish"
 
 /-! ## Native `DbM` / `TableRef` API (single safe path with poison-pill isolation & clamping) -/
 
@@ -725,20 +694,6 @@ def finishM {Db E : Type} [Tables Db] (ref : TableRef Db Int64 JobRow) (cfg : Co
     (id lease now_ms : Int64) (v : Verdict) : TxnME Db E Bool :=
   q.finishWithM ref cfg (fun _ _ => pure ()) id lease now_ms v
 
-/-- Safe batch finish with per-job abort isolation and atomic `onFinish` hook. -/
-def finishAllWithM {Db E : Type} [Tables Db] (ref : TableRef Db Int64 JobRow) (cfg : Config)
-    (onFinish : Job W → Verdict → TxnME Db E Unit) (now_ms : Int64) :
-    List Outcome → TxnME Db E (List Bool)
-  | [] => pure []
-  | o :: os => do
-    let counted ← q.finishWithM ref cfg onFinish o.id o.lease now_ms o.verdict
-    return counted :: (← finishAllWithM ref cfg onFinish now_ms os)
-
-/-- Safe batch finish with per-job abort isolation. -/
-def finishAllM {Db E : Type} [Tables Db] (ref : TableRef Db Int64 JobRow) (cfg : Config)
-    (now_ms : Int64) : List Outcome → TxnME Db E (List Bool) :=
-  q.finishAllWithM ref cfg (fun _ _ => pure ()) now_ms
-
 /-- Prune all terminal jobs (`.done`, `.failed`, `.cancelled`, including dead-lettered poison-pill
 rows) with `due_ms < cutoff_ms`, leaving every `.pending` job untouched. -/
 def pruneTerminalBeforeM {Db E : Type} [Tables Db] (_q : Queue W) (ref : TableRef Db Int64 JobRow)
@@ -781,71 +736,6 @@ def findM {Db E : Type} [Tables Db] {eff : Effect} (ref : TableRef Db Int64 JobR
   | r :: _ => pure (q.decodeJobRow r)
   | [] => pure none
 
-/-- The ONE safe `DbM` worker request handler with an atomic `onFinish` hook (poison-pill
-dead-lettering, saturating timestamps, per-job batch isolation, and atomic saga rollback). -/
-def handlerWithM {Db E : Type} [Tables Db] (ref : TableRef Db Int64 JobRow) (cfg : Config)
-    (onFinish : Job W → Verdict → TxnME Db E Unit)
-    (hdueGet : ∀ r, (ref.codec.of.toRow r).getD 3 .null = .int r.due_ms := by intro r; rfl)
-    (hdueSet : ∀ r d, (ref.codec.of.toRow r).set 3 (.int d) =
-      ref.codec.of.toRow { r with due_ms := d } := by intro r d; rfl)
-    (hdueValid : 3 < ref.table.columns.length := by decide)
-    (hstGet : ∀ r, (ref.codec.of.toRow r).getD 4 .null = .int r.status := by intro r; rfl)
-    (hstSet : ∀ r s, (ref.codec.of.toRow r).set 4 (.int s) =
-      ref.codec.of.toRow { r with status := s } := by intro r s; rfl)
-    (hstValid : 4 < ref.table.columns.length := by decide) :
-    Req → TxnME Db E (Ans W)
-  | .due now_ms limit =>
-    .due <$> q.listDueM ref now_ms limit hdueGet hdueSet hdueValid hstGet hstSet hstValid
-  | .claim id now_ms =>
-    .claimed <$> q.claimM ref cfg id now_ms
-  | .finish now_ms outcomes =>
-    .finished <$> q.finishAllWithM ref cfg onFinish now_ms outcomes
-
-/-- The ONE safe `DbM` worker request handler (poison-pill dead-lettering, saturating timestamps,
-and per-job batch isolation). -/
-def handlerM {Db E : Type} [Tables Db] (ref : TableRef Db Int64 JobRow) (cfg : Config)
-    (hdueGet : ∀ r, (ref.codec.of.toRow r).getD 3 .null = .int r.due_ms := by intro r; rfl)
-    (hdueSet : ∀ r d, (ref.codec.of.toRow r).set 3 (.int d) =
-      ref.codec.of.toRow { r with due_ms := d } := by intro r d; rfl)
-    (hdueValid : 3 < ref.table.columns.length := by decide)
-    (hstGet : ∀ r, (ref.codec.of.toRow r).getD 4 .null = .int r.status := by intro r; rfl)
-    (hstSet : ∀ r s, (ref.codec.of.toRow r).set 4 (.int s) =
-      ref.codec.of.toRow { r with status := s } := by intro r s; rfl)
-    (hstValid : 4 < ref.table.columns.length := by decide) :
-    Req → TxnME Db E (Ans W) :=
-  q.handlerWithM ref cfg (fun _ _ => pure ()) hdueGet hdueSet hdueValid hstGet hstSet hstValid
-
 end Queue
-
-/-- Standalone write-command GADT for a `DbM` jobs worker (`Worker.startDbM`). -/
-inductive WorkerCmd (W : Type) : Type → Type where
-  | req (r : Req) : WorkerCmd W (Ans W)
-
-def Queue.workerCmdHandlerWith {W Db E : Type} [Tables Db] (q : Queue W) (ref : TableRef Db Int64 JobRow)
-    (cfg : Config) (onFinish : Job W → Verdict → TxnME Db E Unit)
-    (hdueGet : ∀ r, (ref.codec.of.toRow r).getD 3 .null = .int r.due_ms := by intro r; rfl)
-    (hdueSet : ∀ r d, (ref.codec.of.toRow r).set 3 (.int d) =
-      ref.codec.of.toRow { r with due_ms := d } := by intro r d; rfl)
-    (hdueValid : 3 < ref.table.columns.length := by decide)
-    (hstGet : ∀ r, (ref.codec.of.toRow r).getD 4 .null = .int r.status := by intro r; rfl)
-    (hstSet : ∀ r s, (ref.codec.of.toRow r).set 4 (.int s) =
-      ref.codec.of.toRow { r with status := s } := by intro r s; rfl)
-    (hstValid : 4 < ref.table.columns.length := by decide) :
-    CmdHandlerE Db E (WorkerCmd W) where
-  run
-    | .req r => q.handlerWithM ref cfg onFinish hdueGet hdueSet hdueValid hstGet hstSet hstValid r
-
-def Queue.workerCmdHandler {W Db E : Type} [Tables Db] (q : Queue W) (ref : TableRef Db Int64 JobRow)
-    (cfg : Config)
-    (hdueGet : ∀ r, (ref.codec.of.toRow r).getD 3 .null = .int r.due_ms := by intro r; rfl)
-    (hdueSet : ∀ r d, (ref.codec.of.toRow r).set 3 (.int d) =
-      ref.codec.of.toRow { r with due_ms := d } := by intro r d; rfl)
-    (hdueValid : 3 < ref.table.columns.length := by decide)
-    (hstGet : ∀ r, (ref.codec.of.toRow r).getD 4 .null = .int r.status := by intro r; rfl)
-    (hstSet : ∀ r s, (ref.codec.of.toRow r).set 4 (.int s) =
-      ref.codec.of.toRow { r with status := s } := by intro r s; rfl)
-    (hstValid : 4 < ref.table.columns.length := by decide) :
-    CmdHandlerE Db E (WorkerCmd W) :=
-  q.workerCmdHandlerWith ref cfg (fun _ _ => pure ()) hdueGet hdueSet hdueValid hstGet hstSet hstValid
 
 end Lanes.Db.Jobs

@@ -35,12 +35,6 @@ import Lanes.Semantics
 /-- info: 'Lanes.Model.Process.lift_invariant' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Model.Process.lift_invariant
 
-/-- info: 'Lanes.Model.Process.par_refines_fst' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Model.Process.par_refines_fst
-
-/-- info: 'Lanes.Model.Process.par_refines_snd' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Model.Process.par_refines_snd
-
 /-- info: 'Lanes.Model.Process.model_tr_of_next' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Model.Process.model_tr_of_next
 

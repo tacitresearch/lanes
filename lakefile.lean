@@ -115,7 +115,6 @@ lean_lib LanesModel where
     .andSubmodules `Lanes.Model,
     .submodules `Lanes.Outside,
     .one `Lanes.Db.DbMModel,
-    .one `Lanes.Db.WorkerModel,
     .one `Lanes.Web.Http.ClientModel
   ]
 
@@ -125,7 +124,7 @@ lean_lib LanesCheck where
   roots := #[`Lanes.Check]
   globs := #[
     .andSubmodules `Lanes.Check,
-    .one `Lanes.Db.DbMCheck
+    .one `Lanes.Db.LeaseCheck
   ]
 
 /-- Shared proof helpers, framework proof/semantics umbrellas, and all co-located `*Sound`
@@ -143,15 +142,18 @@ lean_lib LanesProofs where
     .one `Lanes.Check.FingerprintSound,
     .one `Lanes.Check.LassoSound,
     .one `Lanes.Check.SearchSound,
+    .one `Lanes.Check.ServiceSound,
+    .one `Lanes.Check.ServiceStoreSound,
+    .one `Lanes.Check.ServiceTasksSound,
     .one `Lanes.Db.DbMSound,
     .one `Lanes.Db.DbMStoreSound,
     .one `Lanes.Db.FootprintSound,
     .one `Lanes.Db.JobsSound,
+    .one `Lanes.Db.LeaseSound,
     .one `Lanes.Db.LiveSound,
     .one `Lanes.Db.MigrationSound,
     .one `Lanes.Db.OnceSound,
     .one `Lanes.Db.VersionSound,
-    .one `Lanes.Db.WorkerSound,
     .one `Lanes.Lib.Encoding.CsvSound,
     .one `Lanes.Lib.Encoding.DerSound,
     .one `Lanes.Lib.Encoding.Json.BasicSound,

@@ -514,17 +514,12 @@ def readRun (j : Json) : Option (String × List Event) := do
 
 /-- Whether the model allows the run, from the database `start`. -/
 def allowsFrom (start : Db) (events : List Event) : Bool :=
-  let init : DbM.Store.State Db String (List Step) (List Out) := { worlds := [{ db := start }] }
-  let model : DbM.Store.Config := { calls_max := 4 }
-  (events.foldlM (init := init) fun (st : DbM.Store.State Db String (List Step) (List Out)) (ev : Event) =>
-    match ev with
-    | Sum.inl c => some (st.observe model c)
-    | Sum.inr r =>
-      let outcome : Outcome String (List Out) := match r.result with
-        | .committed a => .ok a
-        | .failed _ => .failed "unavailable"
-        | .unknown => .unknown "unknown"
-      st.allow stepsTxn (fun _ => [{}]) { id := r.id, outcome }).isSome
+  StoreTrace.allows stepsTxn start <| events.map fun
+    | .inl c => .inl c
+    | .inr r => .inr { id := r.id, outcome := match r.result with
+      | .committed a => .ok a
+      | .failed _ => .failed "unavailable"
+      | .unknown => .unknown "unknown" }
 
 /-- Whether the model allows the run, from the empty tables. -/
 def allows (events : List Event) : Bool := allowsFrom (Db.empty schema) events
