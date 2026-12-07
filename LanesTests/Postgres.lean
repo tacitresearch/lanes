@@ -336,6 +336,29 @@ def replyTests : List (String × Bool) :=
         { loopFd := 1, pipeRead := 2, pipeWrite := 3
           sessions := Std.HashMap.emptyWithCapacity.insert 1 dummySess }
       emptyBg.canPark && !busyBg.canPark),
+    ("postgres: a dial past its deadline is due and its connection, told `.deadline`, asks to close: failed with no target left, dialled again with one; a request is due at its own deadline, an idle or closed connection never",
+      let dial : Wire.LineOf Unit := {
+        socket := 1, peerAddr := .empty, peerPort := 5432
+        target := { host := "127.0.0.1", port := 5432, password := none }, want := .any, dialRest := []
+        cfg := cfg, conn := {}, since_ms := 100, budgetHeld := false }
+      let next : TargetSessionAttrs × Target := (.any, { host := "127.0.0.2", port := 5432, password := none })
+      let due (line : Wire.LineOf Unit) (now : Nat) (inflight : Option (Nat × Unit) := none) :=
+        let sess : BgSessionOf Unit Unit Unit Unit Unit Unit Unit := {
+          cfg := { host := "127.0.0.1", conn := cfg, timeout_ms := 3000, connectTimeout_ms := some 500 }
+          trusted := (), hosts := (), line, connRef := (), inflight }
+        let bg : BgStateOf Unit Unit Unit Unit Unit Unit Unit Unit Unit Unit Unit :=
+          { loopFd := 1, pipeRead := 2, pipeWrite := 3
+            sessions := Std.HashMap.emptyWithCapacity.insert 7 sess }
+        bg.dueSessionTimeouts now
+      let opened := { dial with opened := true }
+      due dial 599 == [] && due dial 600 == [⟨7, none, false⟩]
+        && due { dial with dialRest := [next] } 600 == [⟨7, none, false⟩]
+        && (Wire.stepConn dial .deadline).2 == [.close .deadline]
+        && (Wire.stepClose dial .deadline matches .failed .deadline)
+        && (Wire.stepClose { dial with dialRest := [next] } .deadline matches .redial [_] .deadline)
+        && due opened 100000 == [] && due opened 3099 (some (3, ())) == []
+        && due opened 3100 (some (3, ())) == [⟨7, none, true⟩]
+        && due { dial with closed := true } 100000 == []),
     ("postgres: Request.batch prepares statements on empty queue and reuses cached prepared names",
       let prepCfg : Conn.Config := { cfg with prepared_max := 4 }
       let st1 : Statement := { sql := "SELECT 1", prepare := true }

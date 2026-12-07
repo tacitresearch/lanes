@@ -20,7 +20,11 @@ ListObjectsV2. It takes a browser's `POST` form only with its policy's signature
 expiry, with every condition met and every field named, and refuses as S3 does
 (`EntityTooLarge`, `EntityTooSmall`, `AccessDenied`), and answers one it takes with the redirect
 or the status the form names (`uploaded`). It takes multipart uploads with S3's part
-sizes, part order and ETags, and answers a Complete made twice the same. `Fake.refuse n` has it
+sizes, part order and ETags, and answers a Complete made twice the same. Of an upload begun with
+`x-amz-checksum-algorithm` it wants each part's SHA-256, with the part (`BadDigest` for another,
+`InvalidRequest` for none) and in the Complete (`InvalidPart`, `InvalidRequest`), and answers a
+`HEAD` that asks with the object's, as AWS makes it: the SHA-256 of the parts', `-` and their
+number. `Fake.refuse n` has it
 answer the next `n` signed requests `503 SlowDown`, as S3 does under load, so that a test can
 see a retry. `follow` fetches a link as a browser does, with no credentials, and `postForm`
 posts a form as a browser's `FormData`.
@@ -114,8 +118,9 @@ private def escapeKey (k : String) : String :=
 /-- An object's ETag, as S3 makes one put whole: the MD5 of its body. -/
 def etag (body : ByteArray) : String := "\"" ++ Bytes.hex (Md5.hash body) ++ "\""
 
-/-- What the fake keeps: of each key, the body, the content type and the ETag. -/
-abbrev Objects := List (String × ByteArray × String × String)
+/-- What the fake keeps: of each key, the body, the content type, the ETag, and the SHA-256 of an
+object made of parts sent with theirs. -/
+abbrev Objects := List (String × ByteArray × String × String × Option String)
 
 private def listXml (objects : Objects) (query : List (String × String)) : ByteArray :=
   let keyPrefix := (query.lookup "prefix").getD ""
@@ -132,7 +137,7 @@ private def listXml (objects : Objects) (query : List (String × String)) : Byte
   let truncated := sorted.length > max
   let contents := page.filterMap fun k =>
     if (rolled k).isSome then none
-    else (objects.lookup k).map fun (body, _, e) =>
+    else (objects.lookup k).map fun (body, _, e, _) =>
       s!"<Contents><Key>{escapeKey k}</Key><Size>{body.size}</Size><ETag>{Xml.escape e}</ETag></Contents>"
   let prefixes := (page.filterMap rolled).eraseDups.map fun p =>
     s!"<CommonPrefixes><Prefix>{escapeKey p}</Prefix></CommonPrefixes>"
@@ -170,20 +175,22 @@ def range? (header : String) (size : Nat) : Option (Nat × Nat) :=
         else
           let type := (r.headers.lookup "content-type").getD "binary/octet-stream"
           (answer 200 [("ETag", etag r.body)] .empty,
-            (k, r.body, type, etag r.body) :: objects.filter (·.1 != k))
+            (k, r.body, type, etag r.body, none) :: objects.filter (·.1 != k))
       | "PUT", none =>
         let type := (r.headers.lookup "content-type").getD "binary/octet-stream"
         (answer 200 [("ETag", etag r.body)] .empty,
-          (k, r.body, type, etag r.body) :: objects.filter (·.1 != k))
+          (k, r.body, type, etag r.body, none) :: objects.filter (·.1 != k))
       | "DELETE", _ => (answer 204 [] .empty, objects.filter (·.1 != k))
-      | "GET", some (body, type, e) =>
+      | "GET", some (body, type, e, _) =>
         match (r.headers.lookup "range").map (range? · body.size) with
         | some (some (first, stop)) =>
           (answer 206 [("Content-Type", type)] (body.extract first stop), objects)
         | some none => (failure 416 "InvalidRange", objects)
         | none => (answer 200 [("Content-Type", type), ("ETag", e)] body, objects)
-      | "HEAD", some (body, type, e) =>
-        (answer 200 [("Content-Type", type), ("ETag", e)] body, objects)
+      | "HEAD", some (body, type, e, sum) =>
+        let asked := r.headers.lookup "x-amz-checksum-mode" == some "ENABLED"
+        (answer 200 ([("Content-Type", type), ("ETag", e)]
+          ++ (if asked then (sum.map (("x-amz-checksum-sha256", ·))).toList else [])) body, objects)
       | _, none => (failure 404 "NoSuchKey", objects)
       | _, _ => (failure 405 "MethodNotAllowed", objects)
     | [] => (failure 404 "NoSuchBucket", objects)
@@ -257,7 +264,7 @@ private def servePost (creds : SigV4.Credentials) (bucket : String) (now_s : Int
             | .ok (), some k =>
               let type := (Post.lookup fields "content-type").getD "binary/octet-stream"
               (uploaded fields bucket k (etag file.value),
-                (k, file.value, type, etag file.value) :: objects.filter (·.1 != k))
+                (k, file.value, type, etag file.value, none) :: objects.filter (·.1 != k))
             | .error (.unmet (.length _ max)), _ =>
               if file.value.size > max then refuse 400 "EntityTooLarge" else refuse 400 "EntityTooSmall"
             | .error .unreadable, _ => refuse 400 "InvalidPolicyDocument"
@@ -271,8 +278,10 @@ structure Upload where
   id : String
   key : String
   contentType : String
-  /-- By number: the body and its ETag. -/
-  parts : List (Nat × ByteArray × String)
+  /-- Begun with `x-amz-checksum-algorithm: SHA256`. -/
+  checksummed : Bool
+  /-- By number: the body, its ETag, and the SHA-256 sent with it. -/
+  parts : List (Nat × ByteArray × String × Option String)
 
 /-- What the fake keeps: its objects, the uploads in progress, and those completed. -/
 structure State where
@@ -299,38 +308,43 @@ private def listPartsXml (bucket : String) (u : Upload) (after : Nat) : String :
   let parts := (u.parts.filter (·.1 > after)).mergeSort (fun a b => a.1 ≤ b.1)
   s!"<ListPartsResult><Bucket>{bucket}</Bucket><Key>" ++ Xml.escape u.key ++ "</Key><UploadId>" ++ u.id
     ++ "</UploadId><IsTruncated>false</IsTruncated>"
-    ++ String.join (parts.map fun (n, body, e) => s!"<Part><PartNumber>{n}</PartNumber><ETag>{Xml.escape e}</ETag><Size>{body.size}</Size></Part>")
+    ++ String.join (parts.map fun (n, body, e, _) => s!"<Part><PartNumber>{n}</PartNumber><ETag>{Xml.escape e}</ETag><Size>{body.size}</Size></Part>")
     ++ "</ListPartsResult>"
 
 private def completedXml (bucket k e : String) : String :=
   s!"<CompleteMultipartUploadResult><Location>/{bucket}/" ++ Xml.escape k ++ s!"</Location><Bucket>{bucket}</Bucket><Key>"
     ++ Xml.escape k ++ "</Key><ETag>" ++ Xml.escape e ++ "</ETag></CompleteMultipartUploadResult>"
 
-private def manifest? (body : ByteArray) : Option (List (Nat × String)) := do
+private def manifest? (body : ByteArray) : Option (List ((Nat × String) × Option String)) := do
   let root ← (String.fromUTF8? body).bind Xml.parse
   unless root.name == "CompleteMultipartUpload" do none
-  (root.all "Part").mapM fun p => do return (← decimal? (← p.text? "PartNumber"), ← p.text? "ETag")
+  (root.all "Part").mapM fun p => do
+    return ((← decimal? (← p.text? "PartNumber"), ← p.text? "ETag"), p.text? "ChecksumSHA256")
 
-/-- A Complete of `u` with `listing`: S3 refuses parts out of order, an ETag not the part's, and
-a part but the last under 5 MiB. -/
-@[no_expose] def complete (bucket : String) (st : State) (u : Upload) (listing : List (Nat × String)) :
-    Response × State :=
+/-- A Complete of `u` with `listing` and the SHA-256 it gives each part: S3 refuses parts out of
+order, an ETag not the part's, a part but the last under 5 MiB, and of an upload begun with
+checksums a part listed without its SHA-256 or with another. -/
+@[no_expose] def complete (bucket : String) (st : State) (u : Upload) (listing : List (Nat × String))
+    (sums : List (Option String)) : Response × State :=
   let refuse (status : Nat) (code : String) := (failure status code, st)
   if listing.isEmpty then refuse 400 "MalformedXML"
   else if !decide ((listing.map (·.1)).Pairwise (· < ·)) then refuse 400 "InvalidPartOrder"
   else match listing.mapM fun ((n, e) : Nat × String) =>
-      (u.parts.lookup n).filter fun ((_, held) : ByteArray × String) => unquote held == unquote e with
+      (u.parts.lookup n).filter fun ((_, held, _) : ByteArray × String × Option String) =>
+        unquote held == unquote e with
     | none => refuse 400 "InvalidPart"
     | some held =>
-      if (held.dropLast.any fun ((body, _) : ByteArray × String) =>
-          body.size < Multipart.minPart_bytes) then
+      if (held.dropLast.any fun (body, _, _) => body.size < Multipart.minPart_bytes) then
         refuse 400 "EntityTooSmall"
+      else if u.checksummed && sums.any (·.isNone) then refuse 400 "InvalidRequest"
+      else if u.checksummed && sums != held.map (·.2.2) then refuse 400 "InvalidPart"
       else
         let bodies := held.map (·.1)
         let e := multipartEtag bodies
         let listing := listing.map fun (n, e) => (n, unquote e)
+        let sum := (Multipart.composite (held.filterMap (·.2.2))).map (· ++ s!"-{held.length}")
         (xmlAnswer (completedXml bucket u.key e),
-          { st with objects := (u.key, bodies.foldl (· ++ ·) .empty, u.contentType, e)
+          { st with objects := (u.key, bodies.foldl (· ++ ·) .empty, u.contentType, e, sum)
                       :: st.objects.filter (·.1 != u.key)
                     uploads := st.uploads.filter (·.id != u.id)
                     completed := (u.id, u.key, listing, e) :: st.completed })
@@ -345,12 +359,17 @@ private def serveMultipart (bucket : String) (st : State) (verb : String) (r : R
     let id := s!"upload-{st.next}"
     let type := (r.headers.lookup "content-type").getD "binary/octet-stream"
     some (xmlAnswer s!"<InitiateMultipartUploadResult><Bucket>{bucket}</Bucket><Key>{Xml.escape k}</Key><UploadId>{id}</UploadId></InitiateMultipartUploadResult>",
-      { st with next := st.next + 1, uploads := ⟨id, k, type, []⟩ :: st.uploads })
+      { st with next := st.next + 1
+                uploads := ⟨id, k, type, r.headers.lookup "x-amz-checksum-algorithm" == some "SHA256", []⟩
+                  :: st.uploads })
   | "PUT", _, some _ => some <| match upload, (query.lookup "partNumber").bind String.toNat? with
     | some u, some n =>
+      let sum := r.headers.lookup "x-amz-checksum-sha256"
       if n < 1 || n > 10000 then (failure 400 "InvalidArgument", st)
+      else if sum.isSome != u.checksummed then (failure 400 "InvalidRequest", st)
+      else if sum.any (· != Base64.encode .std (Sha256.hash r.body)) then (failure 400 "BadDigest", st)
       else
-        let u := { u with parts := (n, r.body, etag r.body) :: u.parts.filter (·.1 != n) }
+        let u := { u with parts := (n, r.body, etag r.body, sum) :: u.parts.filter (·.1 != n) }
         (answer 200 [("ETag", etag r.body)] .empty,
           { st with uploads := u :: st.uploads.filter (·.id != u.id) })
     | _, _ => gone
@@ -360,11 +379,11 @@ private def serveMultipart (bucket : String) (st : State) (verb : String) (r : R
         (((query.lookup "part-number-marker").bind String.toNat?).getD 0)), st)
     | none => gone
   | "POST", _, some id => some <| match upload, manifest? r.body with
-    | some u, some listing => complete bucket st u listing
-    | none, some listing =>
+    | some u, some parts => complete bucket st u (parts.map (·.1)) (parts.map (·.2))
+    | none, some parts =>
       match st.completed.find? (·.1 == id) with
       | some (_, k', done, e) =>
-        if done == listing.map (fun (n, e) => (n, unquote e)) then
+        if done == parts.map (fun ((n, e), _) => (n, unquote e)) then
           (xmlAnswer (completedXml bucket k' e), st)
         else gone
       | none => gone
@@ -426,7 +445,7 @@ private def body_max : Nat := 64 * 1024 * 1024
 
 /-- The body and the content type the fake holds under `key`. -/
 def Fake.object? (f : Fake) (key : String) : IO (Option (ByteArray × String)) :=
-  return ((← f.state.get).objects.lookup key).map fun (body, type, _) => (body, type)
+  return ((← f.state.get).objects.lookup key).map fun (body, type, _, _) => (body, type)
 
 def Fake.holds (f : Fake) (key : String) : IO Bool :=
   return (← f.object? key).isSome

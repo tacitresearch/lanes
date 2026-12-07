@@ -19,7 +19,7 @@ Bounded and large uploads: the browser's `POST` under a policy, and multipart up
 - The test kit's fake S3 (`Lanes/Services/S3/Testing.lean`): it takes a `POST` form only with the
   policy's signature, before its expiry, with every condition met and every field named, and
   refuses as S3 does (`EntityTooLarge`, `EntityTooSmall`, `AccessDenied`); and multipart
-  uploads, with S3's part sizes, part order, ETags and a Complete made twice. A server's multipart upload
+  uploads, with S3's part sizes, part order, ETags, checksums and a Complete made twice. A server's multipart upload
   (`S3.upload`), a browser's parts through presigned links with their length signed, and the run
   checked against the multipart model.
 -/
@@ -447,7 +447,30 @@ def multipartTests : Async (List (String × Bool)) := do
   let k5 := key "big/e.mp4"
   let uploaded ← S3.upload b creds (Multipart.Flow.start k5 plan) body config (backoff_ms := 0)
   let uploadedObject ← ex (.get k5)
+  let uploadedHead ← ex (.head k5 true)
+  let plainHead ← ex (.head k5)
+  let sha (part : ByteArray) := Base64.encode .std (Sha256.hash part)
+  -- Parts by hand with their SHA-256: another's, none, and a Complete without them or with another's.
+  let k6 := key "big/f.mp4"
+  let id6 := match ← ex (.createUpload k6 none true) with | some (.started id) => id | _ => ""
+  let badDigest ← follow (presignPart b creds t k6 id6 ⟨1, by decide⟩ ⟨600, by decide⟩) .put first
+    (headers := [("x-amz-checksum-sha256", sha tail)])
+  let badHash ← ex (.uploadPart k6 id6 ⟨1, by decide⟩ first (some (sha tail)))
+  let noDigest ← ex (.uploadPart k6 id6 ⟨1, by decide⟩ first)
+  let c1 ← ex (.uploadPart k6 id6 ⟨1, by decide⟩ first (some (sha first)))
+  let c2 ← ex (.uploadPart k6 id6 ⟨2, by decide⟩ tail (some (sha tail)))
+  let summed := manifest [(⟨1, by decide⟩, etagOf c1), (⟨2, by decide⟩, etagOf c2)]
+  let unsummed ← ex (.completeUpload k6 id6 summed)
+  let swapped ← ex (.completeUpload k6 id6 summed [sha tail, sha first])
+  let summedDone ← ex (.completeUpload k6 id6 summed [sha first, sha tail])
+  let summedHead ← ex (.head k6 true)
+  let unasked ← ex (.uploadPart k2 "upload-none" ⟨1, by decide⟩ tail)
+  let id7 := match ← ex (.createUpload k6) with | some (.started id) => id | _ => ""
+  let unexpected ← ex (.uploadPart k6 id7 ⟨1, by decide⟩ tail (some (sha tail)))
   store.stop
+  let sumOf (a : Option Answer) := match a with | some (.found info) => info.checksum | _ => none
+  let aws (parts : List ByteArray) :=
+    (Multipart.composite (parts.map sha)).map (· ++ s!"-{parts.length}")
   return [
     ("s3 fake, multipart: the server's upload of 5 MiB and 3 bytes completes, with the ETag `etagOf` gives its parts",
       phase == .done (Multipart.etagOf (manifest
@@ -455,6 +478,19 @@ def multipartTests : Async (List (String × Bool)) := do
     ("s3 fake, multipart: `S3.upload` ends done with the ETag of its parts, and the object is the body",
       uploaded == phase && (phase matches .done (some _))
         && (match uploadedObject with | some (.object _ got) => got == body | _ => false)),
+    ("s3 fake, multipart: `S3.upload` sends each part's SHA-256, and a `HEAD` that asks is answered the object's, as AWS makes it",
+      (sumOf uploadedHead).isSome && sumOf uploadedHead == aws [filled (5 * mib) 97, bytes "end"]
+        && sumOf plainHead == none),
+    ("s3 fake, multipart: a part with another's SHA-256 is refused, signed with it or not, and one with none or one unasked for",
+      status badDigest == 400 && code badDigest == "BadDigest"
+        && badHash == some (.refused 403 "SignatureDoesNotMatch")
+        && noDigest == some (.refused 400 "InvalidRequest")
+        && unexpected == some (.refused 400 "InvalidRequest")
+        && unasked == some (.refused 404 "NoSuchUpload")),
+    ("s3 fake, multipart: a Complete without its parts' SHA-256 or with another's is refused, and with them completes",
+      unsummed == some (.refused 400 "InvalidRequest") && swapped == some (.refused 400 "InvalidPart")
+        && (summedDone matches some (.completed (some _)))
+        && (sumOf summedHead).isSome && sumOf summedHead == aws [first, tail]),
     ("s3 fake, multipart: upload fails immediately when body.size differs from flow.plan.size",
       (shortMismatch matches .failed _) && (longMismatch matches .failed _)),
     ("s3 fake, multipart: the object is the body, whole and in order",
