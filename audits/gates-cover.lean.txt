@@ -1,0 +1,80 @@
+import Lean
+open Lean
+
+def moduleOf (env : Environment) (c : Name) : Option Name :=
+  (env.getModuleIdxFor? c).bind fun idx => env.header.moduleNames[idx.toNat]?
+
+def core (env : Environment) (c : Name) : Bool :=
+  match moduleOf env c with
+  | some m => let r := m.getRoot; r == `Lean || r == `Std || r == `Init
+  | none => true
+
+def kindOf : ConstantInfo → String
+  | .defnInfo _ => "def" | .thmInfo _ => "thm" | .opaqueInfo _ => "opaque" | .inductInfo _ => "ind"
+  | .ctorInfo _ => "ctor" | .axiomInfo _ => "axiom" | .recInfo _ => "rec" | .quotInfo _ => "quot"
+
+def bodyOf (info : ConstantInfo) : Array Name :=
+  ((info.value? (allowOpaque := true)).map (·.getUsedConstants)).getD #[]
+
+def readNames (path : String) : IO (Array Name) := do
+  return ((← IO.FS.readFile path).splitOn "\n").toArray.filterMap fun l =>
+    let l := l.trimAscii.toString
+    if l.isEmpty then none else some l.toName
+
+/-- args: search-path gates claims module... ; prints one TSV line per gate found in the env. -/
+def main (args : List String) : IO Unit := do
+  let sp := (args[0]!.splitOn ":").map System.FilePath.mk
+  let gates ← readNames args[1]!
+  let claims ← readNames args[2]!
+  let mods := (args.drop 3).map String.toName
+  initSearchPath (← findSysroot) sp
+  let env ← importModules (mods.toArray.map ({ module := ·, importAll := true })) {}
+  let gateSet : Std.HashSet Name := Std.HashSet.ofArray gates
+  let claimSet : Std.HashSet Name := Std.HashSet.ofArray claims
+  -- direct users of each gate: all declarations whose body names it
+  let mut users : Std.HashMap Name (Array Name) := {}
+  let mut sigUsers : Std.HashMap Name (Array Name) := {}
+  for (c, info) in env.constants.map₁ do
+    if core env c then continue
+    for d in bodyOf info do
+      if gateSet.contains d && d != c then users := users.insert d ((users.getD d #[]).push c)
+    for d in info.type.getUsedConstants do
+      if gateSet.contains d && d != c then sigUsers := sigUsers.insert d ((sigUsers.getD d #[]).push c)
+  -- closure of each root through bodies and types of non-core declarations
+  let closure (root : Name) : Std.HashMap Name Nat := Id.run do
+    let mut seen : Std.HashMap Name Nat := {}
+    let mut frontier : Array Name := #[]
+    if let some info := env.find? root then
+      for d in bodyOf info do
+        if !(core env d) && !seen.contains d && d != root then
+          seen := seen.insert d 1; frontier := frontier.push d
+    let mut depth := 1
+    while !frontier.isEmpty do
+      depth := depth + 1
+      let mut next := #[]
+      for c in frontier do
+        let some info := env.find? c | continue
+        for d in bodyOf info ++ info.type.getUsedConstants do
+          if !(core env d) && !seen.contains d && d != root then
+            seen := seen.insert d depth; next := next.push d
+      frontier := next
+    return seen
+  let mut byClaim : Std.HashMap Name (Array (Name × Nat)) := {}
+  let mut byGate : Std.HashMap Name (Array (Name × Nat)) := {}
+  for r in claims do
+    unless env.contains r do continue
+    for (d, k) in closure r do
+      if gateSet.contains d then byClaim := byClaim.insert d ((byClaim.getD d #[]).push (r, k))
+  for r in gates do
+    unless env.contains r do continue
+    for (d, k) in closure r do
+      if gateSet.contains d then byGate := byGate.insert d ((byGate.getD d #[]).push (r, k))
+  let fmt (xs : Array (Name × Nat)) : String :=
+    ",".intercalate ((xs.qsort (fun a b => a.2 < b.2)).toList.map fun (n, k) => s!"{n}@{k}")
+  for g in gates do
+    let some info := env.find? g | continue
+    let m := (moduleOf env g).getD .anonymous
+    let us := users.getD g #[]
+    let su := sigUsers.getD g #[]
+    let hasBody := (info.value? (allowOpaque := true)).isSome
+    IO.println s!"{g}\t{m}\t{kindOf info}\t{hasBody}\t{claimSet.contains g}\t{fmt (byClaim.getD g #[])}\t{fmt (byGate.getD g #[])}\t{us.size}\t{(us.filter fun u => (env.find? u).any (· matches .thmInfo _)).size}\t{su.size}"
