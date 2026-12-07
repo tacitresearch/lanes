@@ -851,7 +851,7 @@ rolls back, for the oracle and an application's checks only (`Lanes.Services.Pos
 `Lanes/Services/Postgres/EngineState.lean`, 713 lines\
 `Lanes/Services/Postgres/CoreState.lean`, 183 lines\
 `Lanes/Web/LiveState.lean`, 444 lines\
-`Lanes/Web/CoresTypes.lean`, 197 lines\
+`Lanes/Web/CoresTypes.lean`, 198 lines\
 `Lanes/Web/ServerConfig.lean`, 131 lines
 
 - **Does:** Pure state structures, step transitions, and configuration types extracted from the
