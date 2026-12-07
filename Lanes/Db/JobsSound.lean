@@ -367,93 +367,6 @@ theorem finishWithM_abort {S E : Type} [Tables S] (ref : TableRef S Int64 JobRow
   simp only [TableRef.replace, TableRef.replaceOp, DbM.run, hclash, Bool.false_eq_true, ↓reduceIte,
     hrfKey, hupdFst, DbM.bind_eq, dbm_run_bind, habort]
 
-/-- **Only the current attempt counts (`DbM`).** Once `finishM` commits returning `true` on a
-key-consistent row (`raw.id = id`), a second `finishM` with the same `(id, lease)` commits
-returning `false` and leaves `db'` unchanged. -/
-theorem finishM_once [q.payload.Lawful] {S E : Type} [Tables S] (ref : TableRef S Int64 JobRow)
-    (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = r.id)
-    (cfg : Config) (id lease now_ms now_ms' : Int64) (v v' : Verdict)
-    (m m' : Moment) (ids ids' : Nat → Int64) (i i' i₂ : Nat) {db db' : S}
-    (hwell : ∀ r, (ref.getMap db).get id = some r → r.id = id)
-    (h1 : (q.finishM (E := E) ref cfg id lease now_ms v).run m ids i db = .ok (true, db', i')) :
-    (q.finishM (E := E) ref cfg id lease now_ms' v').run m' ids' i₂ db' = .ok (false, db', i₂) := by
-  have hfinished_ne : ∀ (j : Job W), j.lease = lease →
-      (cfg.finished now_ms j v).lease ≠ lease := by
-    intro j hj
-    unfold Config.finished
-    cases v with
-    | ok =>
-      by_cases he : 0 < j.every_ms
-      · simp only [he, ↓reduceIte]
-        by_cases hr : j.runs < Int64.maxValue <;> simp [hr, hj]
-      · simp [he, hj]
-    | retry _ =>
-      by_cases hs : cfg.spent j <;> simp [hs, hj]
-    | fatal _ => simp [hj]
-  have hfinished_id : ∀ (j : Job W), (cfg.finished now_ms j v).id = j.id := by
-    intro j; unfold Config.finished
-    cases v with
-    | ok =>
-      by_cases he : 0 < j.every_ms
-      · simp only [he, ↓reduceIte]
-        by_cases hr : j.runs < Int64.maxValue <;> simp [hr]
-      · simp [he]
-    | retry _ =>
-      by_cases hs : cfg.spent j <;> simp [hs]
-    | fatal _ => rfl
-  unfold finishM finishWithM at h1 ⊢
-  rw [DbM.bind_eq, dbm_run_bind] at h1 ⊢
-  simp only [TableRef.get, TableRef.getOp, DbM.run] at h1 ⊢
-  cases hget : (ref.getMap db).get id with
-  | none => simp [hget, DbM.pure_eq, DbM.run] at h1
-  | some raw =>
-    simp only [hget] at h1
-    have hrawId : raw.id = id := hwell raw hget
-    cases hdec : q.decodeJobRow raw with
-    | none => simp [hdec, DbM.pure_eq, DbM.run] at h1
-    | some j =>
-      simp only [hdec] at h1
-      have hjId : j.id = id := by
-        unfold decodeJobRow at hdec
-        simp only [Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at hdec
-        obtain ⟨_, _, _, _, rfl⟩ := hdec
-        exact hrawId
-      split at h1
-      · next hmatch =>
-        have hstep : ∀ (jnext : Job W), jnext.id = id → jnext.lease ≠ lease →
-            ((ref.replace (E := E) (q.encodeJobRow jnext)) >>= fun ok =>
-              if ok = true then (pure () : TxnM S E Unit) >>= fun _ => pure ok else pure ok).run m ids i db =
-              .ok (true, db', i') →
-            (ref.getMap db').get id = some (q.encodeJobRow jnext) := by
-          intro jnext hnid hnlease hrep
-          rw [DbM.bind_eq, dbm_run_bind] at hrep
-          simp only [TableRef.replace, TableRef.replaceOp, DbM.run] at hrep
-          split at hrep
-          · simp [DbM.pure_eq, DbM.run] at hrep
-          · simp only [DbM.bind_eq, DbM.pure_eq, DbM.bind, DbM.run, ite_self,
-              Except.ok.injEq, Prod.mk.injEq] at hrep
-            obtain ⟨-, rfl, -⟩ := hrep
-            have hk : ref.codec.key.keyOf (q.encodeJobRow jnext) = id := by
-              rw [hkey]; exact hnid
-            rw [TableRef.get_set, hk, TableMap.get_update_snd, hget]
-            simp
-        have hex : ∃ jnext : Job W, jnext.lease ≠ lease ∧
-            (ref.getMap db').get id = some (q.encodeJobRow jnext) := by
-          by_cases ha1 : q.table.admits (JobRow.toRow (q.encodeJobRow (cfg.finished now_ms j v))) = true
-          · simp only [ha1, ↓reduceIte] at h1
-            exact ⟨cfg.finished now_ms j v, hfinished_ne j hmatch.2,
-              hstep _ (by rw [hfinished_id, hjId]) (hfinished_ne j hmatch.2) h1⟩
-          · simp only [ha1, Bool.false_eq_true, ↓reduceIte] at h1
-            by_cases ha2 : q.table.admits (JobRow.toRow (q.encodeJobRow { cfg.finished now_ms j v with note := "" })) = true
-            · simp only [ha2, ↓reduceIte] at h1
-              exact ⟨{ cfg.finished now_ms j v with note := "" },
-                by simpa using hfinished_ne j hmatch.2,
-                hstep _ (by simp [hfinished_id, hjId]) (by simpa using hfinished_ne j hmatch.2) h1⟩
-            · simp [ha2, DbM.pure_eq, DbM.run] at h1
-        obtain ⟨jnext, hnlease, hget'⟩ := hex
-        simp [hget', q.decodeJobRow_encodeJobRow, hnlease, DbM.pure_eq, DbM.run]
-      · simp [DbM.pure_eq, DbM.run] at h1
-
 /-- **Pending jobs survive terminal pruning (`DbM`).** `pruneTerminalBeforeM` leaves every
 `.pending` job row in `ref.getMap db` intact. -/
 theorem pruneTerminalBeforeM_preserves_pending {S E : Type} [Tables S] (ref : TableRef S Int64 JobRow)
@@ -770,12 +683,6 @@ theorem finishWithM_keeps [q.payload.Lawful] {S E : Type} [Tables S] (ref : Tabl
         obtain ⟨-, rfl, -⟩ := hrun
         exact ⟨hwell, fun _ _ h => h⟩
 
-theorem finishM_keeps [q.payload.Lawful] {S E : Type} [Tables S] (ref : TableRef S Int64 JobRow)
-    (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = r.id)
-    (cfg : Config) (id lease now_ms : Int64) (v : Verdict) :
-    q.KeepsM ref (q.finishM (E := E) ref cfg id lease now_ms v) :=
-  q.finishWithM_keeps ref hkey cfg _ (fun _ _ => KeepsM.pure q ref ()) id lease now_ms v
-
 theorem claimed_runs (cfg : Config) (now : Int64) (j : Job W) :
     (cfg.claimed now j).runs = j.runs := by
   unfold Config.claimed; split <;> rfl
@@ -949,11 +856,13 @@ theorem claimM_fixed_once [q.payload.Lawful] {S E : Type} [Tables S] (ref : Tabl
       · simp only [DbM.pure_eq, DbM.run, Except.ok.injEq, Prod.mk.injEq] at hrun
         exact hrun.2.1 ▸ hfixed
 
-theorem finishM_fixed_once [q.payload.Lawful] {S E : Type} [Tables S] (ref : TableRef S Int64 JobRow)
-    (cfg : Config) (id lease now_ms : Int64) (v : Verdict) :
-    q.KeepsFixedM ref Once (q.finishM (E := E) ref cfg id lease now_ms v) := by
+theorem finishWithM_fixed_once [q.payload.Lawful] {S E : Type} [Tables S] (ref : TableRef S Int64 JobRow)
+    (cfg : Config) (onFinish : Job W → Verdict → TxnM S E Unit)
+    (honFinish : ∀ j v, q.KeepsFixedM ref Once (onFinish j v))
+    (id lease now_ms : Int64) (v : Verdict) :
+    q.KeepsFixedM ref Once (q.finishWithM ref cfg onFinish id lease now_ms v) := by
   intro m ids i db a db' i' hfixed hrun
-  unfold finishM finishWithM at hrun
+  unfold finishWithM at hrun
   rw [DbM.bind_eq, dbm_run_bind] at hrun
   simp only [TableRef.get, TableRef.getOp, DbM.run] at hrun
   cases hget : (ref.getMap db).get id with
@@ -971,17 +880,30 @@ theorem finishM_fixed_once [q.payload.Lawful] {S E : Type} [Tables S] (ref : Tab
       split at hrun
       · have hrunRep : ∀ (jnext : Job W), j.Same jnext →
             ((ref.replace (E := E) (q.encodeJobRow jnext)) >>= fun ok =>
-              if ok = true then (pure () : TxnM S E Unit) >>= fun _ => pure ok else pure ok).run m ids i db =
+              if ok = true then onFinish j v >>= fun _ => pure ok else pure ok).run m ids i db =
               .ok (a, db', i') →
             q.FixedM ref Once db' := by
           intro jnext hsame hrep
           rw [DbM.bind_eq, dbm_run_bind] at hrep
           simp only [TableRef.replace, DbM.run] at hrep
-          cases hb : ((ref.replaceOp (q.encodeJobRow jnext)).eval db).1 <;>
-            (simp only [hb, Bool.false_eq_true, ↓reduceIte, DbM.bind_eq, DbM.pure_eq, DbM.run,
+          have hfixed₁ := q.replace_same_fixed_once ref hget hdec hfixed hsame
+          cases hb : ((ref.replaceOp (q.encodeJobRow jnext)).eval db).1 with
+          | false =>
+            simp only [hb, Bool.false_eq_true, ↓reduceIte, DbM.pure_eq, DbM.run,
               Except.ok.injEq, Prod.mk.injEq] at hrep
-             obtain ⟨-, rfl, -⟩ := hrep
-             exact q.replace_same_fixed_once ref hget hdec hfixed hsame)
+            obtain ⟨-, rfl, -⟩ := hrep
+            exact hfixed₁
+          | true =>
+            simp only [hb, ↓reduceIte] at hrep
+            rw [DbM.bind_eq, dbm_run_bind] at hrep
+            cases hhook : (onFinish j v).run m ids i ((ref.replaceOp (q.encodeJobRow jnext)).eval db).2 with
+            | error e => rw [hhook] at hrep; cases hrep
+            | ok res =>
+              obtain ⟨u, db₂, i₂⟩ := res
+              rw [hhook] at hrep
+              simp only [DbM.pure_eq, DbM.run, Except.ok.injEq, Prod.mk.injEq] at hrep
+              obtain ⟨-, rfl, -⟩ := hrep
+              exact honFinish j v m ids i _ u db₂ i₂ hfixed₁ hhook
         by_cases ha1 : q.table.admits (JobRow.toRow (q.encodeJobRow (cfg.finished now_ms j v))) = true
         · simp only [ha1, ↓reduceIte] at hrun
           exact hrunRep _ (finished_same cfg now_ms j v) hrun
@@ -1303,6 +1225,128 @@ theorem finishWithM_lease_step {S E : Type} [Tables S] (ref : TableRef S Int64 J
       · simp only [DbM.pure_eq, DbM.run, Except.ok.injEq, Prod.mk.injEq] at hrun
         obtain ⟨-, rfl, -⟩ := hrun; exact hnoop
 
+/-- A finish that counted left the row's lease past the attempt's. -/
+private theorem finishWithM_lease_past {S E : Type} [Tables S] (ref : TableRef S Int64 JobRow)
+    (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = r.id)
+    (hclash_same : ∀ m id raw r' v, m.get id = some raw → r'.id = raw.id → r'.key = raw.key →
+      ref.clashes (m.update id (fun _ => r')).2 v = ref.clashes m v)
+    (cfg : Config) (onFinish : Job W → Verdict → TxnM S E Unit)
+    (honFinish : ∀ j v, LeaseKeepsM ref (onFinish j v))
+    (id lease now_ms : Int64) (v : Verdict) (m : Moment) (ids : Nat → Int64) (i : Nat)
+    {db db' : S} {i' B : Nat}
+    (hwell : IdWell ref db) (hnc : KeyNoClashM ref db) (hlb : LeaseBoundM ref B db)
+    (hfit : B + 1 < 2 ^ 63)
+    (hrun : (q.finishWithM ref cfg onFinish id lease now_ms v).run m ids i db = .ok (true, db', i')) :
+    ∃ raw', (ref.getMap db').get id = some raw' ∧ lease.toInt < raw'.lease.toInt := by
+  have hfinProps : ∀ {raw : JobRow} {j : Job W}, q.decodeJobRow raw = some j →
+      j.lease = raw.lease ∧
+      (cfg.finished now_ms j v).id = raw.id ∧ (cfg.finished now_ms j v).key = raw.key ∧
+      (cfg.finished now_ms j v).lease = raw.lease + 1 := by
+    intro raw j hdec
+    have hprops : j.id = raw.id ∧ j.key = raw.key ∧ j.lease = raw.lease := by
+      unfold decodeJobRow at hdec
+      simp only [Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at hdec
+      obtain ⟨_, _, _, _, rfl⟩ := hdec
+      exact ⟨rfl, rfl, rfl⟩
+    refine ⟨hprops.2.2, ?_⟩
+    unfold Config.finished
+    cases v with
+    | ok =>
+      by_cases he : 0 < j.every_ms
+      · simp only [he, ↓reduceIte]
+        by_cases hr : j.runs < Int64.maxValue <;> simp [hr, hprops]
+      · simp [he, hprops]
+    | retry _ =>
+      by_cases hs : cfg.spent j <;> simp [hs, hprops]
+    | fatal _ => simp [hprops]
+  unfold finishWithM at hrun
+  rw [DbM.bind_eq, dbm_run_bind] at hrun
+  simp only [TableRef.get, TableRef.getOp, DbM.run] at hrun
+  cases hget : (ref.getMap db).get id with
+  | none => simp [hget, DbM.pure_eq, DbM.run] at hrun
+  | some raw =>
+    simp only [hget] at hrun
+    cases hdec : q.decodeJobRow raw with
+    | none => simp [hdec, DbM.pure_eq, DbM.run] at hrun
+    | some j =>
+      simp only [hdec] at hrun
+      obtain ⟨hjl, hid, hkr, hl⟩ := hfinProps hdec
+      split at hrun
+      · next hmatch =>
+        have hrunRep : ∀ (jnext : Job W), jnext.id = raw.id → jnext.key = raw.key → jnext.lease = raw.lease + 1 →
+            ((ref.replace (E := E) (q.encodeJobRow jnext)) >>= fun ok =>
+              if ok = true then onFinish j v >>= fun _ => pure ok else pure ok).run m ids i db =
+              .ok (true, db', i') →
+            ∃ raw', (ref.getMap db').get id = some raw' ∧ lease.toInt < raw'.lease.toInt := by
+          intro jnext hnid hnkr hnl hrep
+          rw [DbM.bind_eq, dbm_run_bind] at hrep
+          simp only [TableRef.replace, DbM.run] at hrep
+          obtain ⟨a1, a2, a3, -, a5⟩ :=
+            replace_lease_step ref hkey hclash_same (r' := q.encodeJobRow jnext) hwell hnc hlb hfit hget hnid hnkr hnl
+          have hinc : (q.encodeJobRow jnext).lease.toInt = lease.toInt + 1 := by
+            have h : (q.encodeJobRow jnext).lease = raw.lease + 1 := hnl
+            rw [h, lease_inc_int (hlb id raw hget).1 (hlb id raw hget).2 hfit, ← hjl, hmatch.2]
+          cases hb : ((ref.replaceOp (q.encodeJobRow jnext)).eval db).1 with
+          | false =>
+            simp [hb, DbM.pure_eq, DbM.run] at hrep
+          | true =>
+            simp only [hb, ↓reduceIte] at hrep
+            rw [DbM.bind_eq, dbm_run_bind] at hrep
+            cases hhook : (onFinish j v).run m ids i ((ref.replaceOp (q.encodeJobRow jnext)).eval db).2 with
+            | error e => rw [hhook] at hrep; cases hrep
+            | ok res =>
+              obtain ⟨u, db₂, i₂⟩ := res
+              rw [hhook] at hrep
+              simp only [DbM.pure_eq, DbM.run, Except.ok.injEq, Prod.mk.injEq] at hrep
+              obtain ⟨-, rfl, -⟩ := hrep
+              obtain ⟨-, -, -, w4⟩ :=
+                honFinish j v m ids i _ u db₂ i₂ a1 a2 (fun k u hu => (a3 k u hu).1) hhook
+              obtain ⟨raw', hget', hle⟩ := w4 id _ a5
+              exact ⟨raw', hget', by omega⟩
+        by_cases ha1 : q.table.admits (JobRow.toRow (q.encodeJobRow (cfg.finished now_ms j v))) = true
+        · simp only [ha1, ↓reduceIte] at hrun
+          exact hrunRep (cfg.finished now_ms j v) hid hkr hl hrun
+        · simp only [ha1, Bool.false_eq_true, ↓reduceIte] at hrun
+          by_cases ha2 : q.table.admits (JobRow.toRow (q.encodeJobRow { cfg.finished now_ms j v with note := "" })) = true
+          · simp only [ha2, ↓reduceIte] at hrun
+            exact hrunRep { cfg.finished now_ms j v with note := "" } hid hkr hl hrun
+          · simp [ha2, DbM.pure_eq, DbM.run] at hrun
+      · simp [DbM.pure_eq, DbM.run] at hrun
+
+/-- **Only the current attempt counts (`DbM`).** Once `finishWithM` commits returning `true`,
+with a hook that keeps the leases from going back, a second finish under the same `(id, lease)`,
+whatever its verdict and hook, commits returning `false` and leaves `db'` unchanged. -/
+theorem finishWithM_once {S E : Type} [Tables S] (ref : TableRef S Int64 JobRow)
+    (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = r.id)
+    (hclash_same : ∀ m id raw r' v, m.get id = some raw → r'.id = raw.id → r'.key = raw.key →
+      ref.clashes (m.update id (fun _ => r')).2 v = ref.clashes m v)
+    (cfg cfg' : Config) (onFinish onFinish' : Job W → Verdict → TxnM S E Unit)
+    (honFinish : ∀ j v, LeaseKeepsM ref (onFinish j v))
+    (id lease now_ms now_ms' : Int64) (v v' : Verdict)
+    (m m' : Moment) (ids ids' : Nat → Int64) (i i₂ : Nat) {db db' : S} {i' B : Nat}
+    (hwell : IdWell ref db) (hnc : KeyNoClashM ref db) (hlb : LeaseBoundM ref B db)
+    (hfit : B + 1 < 2 ^ 63)
+    (h1 : (q.finishWithM ref cfg onFinish id lease now_ms v).run m ids i db = .ok (true, db', i')) :
+    (q.finishWithM ref cfg' onFinish' id lease now_ms' v').run m' ids' i₂ db' =
+      .ok (false, db', i₂) := by
+  obtain ⟨raw', hget', hlt⟩ :=
+    q.finishWithM_lease_past ref hkey hclash_same cfg onFinish honFinish id lease now_ms v m ids i
+      hwell hnc hlb hfit h1
+  unfold finishWithM
+  rw [DbM.bind_eq, dbm_run_bind]
+  simp only [TableRef.get, TableRef.getOp, DbM.run, hget']
+  cases hdec : q.decodeJobRow raw' with
+  | none => rfl
+  | some j' =>
+    have hjl : j'.lease = raw'.lease := by
+      unfold decodeJobRow at hdec
+      simp only [Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at hdec
+      obtain ⟨_, _, _, _, rfl⟩ := hdec
+      rfl
+    have hne : ¬(j'.status = .pending ∧ j'.lease = lease) := fun h => by
+      rw [← h.2, hjl] at hlt; omega
+    simp [hne, DbM.pure_eq, DbM.run]
+
 /-! ## Only a finish with verdict `ok` records a job done -/
 
 /-- Job `j` is in the table, done. -/
@@ -1595,16 +1639,6 @@ key. -/
 def KeyIndexed {S : Type} [Tables S] (ref : TableRef S Int64 JobRow) : Prop :=
   ∀ (m : TableMap Int64 JobRow) (v : JobRow),
     ref.clashes m v = m.entries.any fun kv => kv.2.id != v.id && kv.2.key == v.key
-
-/-- A jobs table on its own has no unique index but its key. -/
-theorem standalone_keyIndexed (name : String) : KeyIndexed (JobRow.standaloneRef name) := by
-  intro m v
-  simp only [TableRef.clashes, Table.clashes, JobRow.standaloneRef, OneTable.ref, JobRow.tableCodec,
-    JobRow.tableOf, JobRow.table, byKey, byDue, List.any_map, Table.keyOf, JobRow.toRow, Index.project,
-    List.any_cons, List.any_nil, Bool.true_and, Bool.false_and, Bool.or_false]
-  congr 1; funext kv
-  rw [Bool.eq_iff_iff]
-  simp [bne_iff_ne]
 
 /-- A row written again under its id and key clashes with what it clashed with. -/
 theorem KeyIndexed.clash_same {S : Type} [Tables S] {ref : TableRef S Int64 JobRow}

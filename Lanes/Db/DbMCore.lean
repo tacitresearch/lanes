@@ -773,8 +773,7 @@ def both {Db E α β : Type} [Tables Db] (left : QueryM Db E α) (right : QueryM
     QueryM Db E (α × β) :=
   .bothK rfl left right .pure
 
-/-! ### Deterministic semantics (`run`), lazy retry-memoized `freshId` (`IdMemo`, `runMemo`),
-and pure SQL execution (`runViaSql`) -/
+/-! ### Deterministic semantics (`run`) and pure SQL execution (`runViaSql`) -/
 
 /-- Run a `DbM` deterministically over typed state `Db` given a `Moment`, an `Int64` id stream
 `ids`, and an initial `db`. Returns `(result, nextDb, nextIdIndex)` on commit or `.error e` on
@@ -836,86 +835,12 @@ def runQueryViaSql {S E α : Type} [Tables S] (q : QueryM S E α) (m : Moment) (
     Except (SqlError E) α :=
   (q.runViaSql m (fun _ => 0) 0 db).map (·.1)
 
-/-- Pure retry-memoization buffer for `freshId`: allocates lazily on first demand and replays the
-exact same IDs at index `0, 1, …` if a transaction retries after a serialization conflict. -/
-structure IdMemo where
-  /-- Next fresh id to draw from the underlying sequence when a new slot is needed. -/
-  next : Int64 := 1
-  /-- IDs already drawn by earlier attempts of this call, in call order. -/
-  memo : List Int64 := []
-  deriving DecidableEq, Repr
-
-namespace IdMemo
-
-/-- Look up or lazily allocate the `i`-th fresh id of this call. -/
-def take (s : IdMemo) (i : Nat) : Int64 × IdMemo :=
-  match s.memo[i]? with
-  | some id => (id, s)
-  | none => (s.next, { next := s.next + 1, memo := s.memo ++ [s.next] })
-
-/-- The infinite id stream represented by `s` starting at slot `i`: reuses memoized entries
-first, then yields `s.next, s.next + 1, …`. -/
-def stream (s : IdMemo) (idx : Nat) : Int64 :=
-  match s.memo[idx]? with
-  | some id => id
-  | none => s.next + Int64.ofNat (idx - s.memo.length)
-
-end IdMemo
-
-/-- Execute a `DbM` with lazy, retry-memoized `freshId` allocation. Pass the returned `IdMemo` into
-any retry attempt (starting again at slot `0`) so the retry observes the exact same IDs. -/
-def runMemo {eff : Effect} {Db E α : Type} [Tables Db] :
-    DbM eff Db E α → Moment → IdMemo → Nat → Db → Except E (α × Db × Nat) × IdMemo
-  | .pure a, _, memo, i, db => (.ok (a, db, i), memo)
-  | .abort e, _, memo, _, _ => (.error e, memo)
-  | .moment k, m, memo, i, db => (k m).runMemo m memo i db
-  | .freshIdK _ k, m, memo, i, db =>
-    let (id, memo') := memo.take i
-    (k id).runMemo m memo' (i + 1) db
-  | .read op k, m, memo, i, db => (k (op.eval db)).runMemo m memo i db
-  | .write _ op k, m, memo, i, db =>
-    let (r, db') := op.eval db
-    (k r).runMemo m memo i db'
-  | .bothK _ l r k, m, memo, i, db =>
-    match l.runMemo m memo i db with
-    | (.error e, memo₁) => (.error e, memo₁)
-    | (.ok (a, db₁, i₁), memo₁) =>
-      match r.runMemo m memo₁ i₁ db₁ with
-      | (.error e, memo₂) => (.error e, memo₂)
-      | (.ok (b, db₂, i₂), memo₂) => (k (a, b)).runMemo m memo₂ i₂ db₂
-
 end DbM
 
 /-- An indexed write-command interpreter over concrete database `Db`, typed abort error `E`,
 and GADT `Cmd : Type → Type`. -/
 structure CmdHandler (Db E : Type) [Tables Db] (Cmd : Type → Type) where
   run : ∀ {R : Type}, Cmd R → TxnM Db E R
-
-/-- Pure deterministic state of a typed-error store (for tests, loopback, and model checking). -/
-structure Runner (Db E : Type) [Tables Db] (Cmd : Type → Type) where
-  handler : CmdHandler Db E Cmd
-  db : Db
-  nextId : Int64 := 1
-
-namespace Runner
-
-/-- Execute a read-only `QueryM` against `r.db` at `m`. -/
-def runQuery {Db E : Type} [Tables Db] {Cmd : Type → Type} {α : Type} (r : Runner Db E Cmd) (m : Moment)
-    (q : QueryM Db E α) : Outcome E α :=
-  match q.runQuery m r.db with
-  | .ok a => .ok a
-  | .error e => .aborted e
-
-/-- Execute a write `Cmd R` against `r.db` at `m` using lazy `IdMemo` allocation, updating `r.db`
-and `r.nextId` on commit and leaving `r.db` untouched on abort. -/
-def exec {Db E : Type} [Tables Db] {Cmd : Type → Type} {R : Type} (r : Runner Db E Cmd) (m : Moment)
-    (cmd : Cmd R) : Outcome E R × Runner Db E Cmd :=
-  let (res, memo) := (r.handler.run cmd).runMemo m { next := r.nextId } 0 r.db
-  match res with
-  | .ok (a, db', _) => (.ok a, { r with db := db', nextId := memo.next })
-  | .error e => (.aborted e, { r with nextId := memo.next })
-
-end Runner
 
 /-! ## Concrete `TableRef` (Lens + `TableCodec`) & SQL-executable `DbM` operations -/
 

@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import Lanes
 import Lanes.Web.Html.Sanitize
 import Lanes.Web.Http.WebSocketSession
+import LanesTests.Standalone
 
 /-! Adversarial and boundary tests: micro-frame floods, 10k live watches, Int64/Nat bounds,
 corrupted job payloads, strict `Scan.valid` / `Op.scanCols`, XSS sanitization, and CRLF header
@@ -70,14 +71,14 @@ private def jobsBackoffAndSpentTest : Bool :=
 
 private def listDueSkipsCorruptPayloadTest : Bool :=
   let q : Jobs.Queue Int64 := { name := "adv_jobs", payload := Jobs.Payload.int64 }
-  let ref := Jobs.JobRow.standaloneRef q.name
+  let ref := LanesTests.Standalone.jobsRef q.name
   let goodRow : Jobs.JobRow :=
     { id := 1, key := "k1", work := "42", due_ms := 5, status := 0,
       attempts := 0, lease := 0, every_ms := 0, note := "", created_at_ms := 0, runs := 0 }
   let badRow : Jobs.JobRow :=
     { id := 2, key := "k2", work := "not-an-int", due_ms := 10, status := 0,
       attempts := 0, lease := 0, every_ms := 0, note := "", created_at_ms := 0, runs := 0 }
-  let db1 : Jobs.JobRow.StandaloneDb q.name := (TableMap.empty.upsert 1 goodRow).upsert 2 badRow
+  let db1 : LanesTests.Standalone.JobsDb q.name := (TableMap.empty.upsert 1 goodRow).upsert 2 badRow
   ((q.listDueM (E := String) ref 100 10).runQuery {} db1).toOption == some [1, 2]
 
 private def richScanValidationTest : Bool :=

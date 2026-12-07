@@ -30,6 +30,7 @@ public import Lanes.Db.DbMModel
 public import Lanes.Db.DbMSound
 public import Lanes.Db.DbMStoreSound
 public import Lanes.Db.LiveSound
+public import Lanes.Db.MemorySound
 public import Lanes.Db.FootprintSound
 public import Lanes.Db.VersionSound
 public import Lanes.Db.JobsSound

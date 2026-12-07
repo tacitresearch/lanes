@@ -34,7 +34,7 @@ The transactions:
   that it is due again `lease_ms` later if no answer comes, and its attempts are counted. A job
   whose attempts are all used is failed instead of being taken again. A listing may be stale by
   the time of the claim, so the claim reads the job again.
-- `finishM` records the answer to one attempt: done, failed, or due again after a backoff. The
+- `finishWithM` records the answer to one attempt: done, failed, or due again after a backoff. The
   attempt is named by the job's `lease`, which every claim and every finish changes, so an answer
   to an older attempt, or a second answer to this one, changes nothing.
 - `cancelM` stops a job that has not ended.
@@ -521,13 +521,6 @@ def colStatus {t : TableOf JobRow} (layout : Layout t) : ColOf t Int64 :=
   ColOf.of t 4 "status" (·.status) (fun r s => { r with status := s })
     layout.statusGet layout.statusSet layout.statusValid
 
-/-- Standalone single-table schema `Db` holding one `JobRow` `TableMap`, for standalone workers
-and tests. -/
-abbrev StandaloneDb (name : String) := OneTable (tableCodec name)
-
-def standaloneRef (name : String) : TableRef (StandaloneDb name) Int64 JobRow :=
-  OneTable.ref (tableCodec name)
-
 end JobRow
 
 namespace Queue
@@ -683,11 +676,6 @@ def finishWithM {Db E : Type} [Tables Db] (ref : TableRef Db Int64 JobRow) (cfg 
           pure ok
         | none => pure false
       else pure false
-
-/-- Single safe `DbM` finish without an `onFinish` hook. -/
-def finishM {Db E : Type} [Tables Db] (ref : TableRef Db Int64 JobRow) (cfg : Config)
-    (id lease now_ms : Int64) (v : Verdict) : TxnM Db E Bool :=
-  q.finishWithM ref cfg (fun _ _ => pure ()) id lease now_ms v
 
 /-- Prune all terminal jobs (`.done`, `.failed`, `.cancelled`, including dead-lettered poison-pill
 rows) with `due_ms < cutoff_ms`, leaving every `.pending` job untouched. -/
