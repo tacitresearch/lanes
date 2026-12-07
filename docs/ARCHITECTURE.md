@@ -17,19 +17,20 @@ operations (compiled to `SqlOp`); a protocol step takes state and an input and p
 state and effects as data. Waiting is two steps joined by a message or a database row, so a step
 sees no interference while it runs.
 
-State has one owner, and a step is atomic for its owner. A connection takes its steps in turn on
-its core's loop. The store takes many transactions at once and retries one that conflicts, with
-the same result as if each had waited its turn. An invariant that mentions the state of two
-owners can be broken between their steps, so what an invariant mentions has one owner.
+Durable application state lives in the database, and every write is one atomic `SERIALIZABLE`
+transaction. Transactions that run concurrently take effect in some serial order, so invariants
+proved per transaction hold across every concurrent history without running requests one at a
+time.
 
-- The database owns what is durable, shared between instances, or bound by an invariant. Its
-  step is a transaction. `SERIALIZABLE` makes transactions that run at once equivalent to some
-  order of them one at a time, so the database is one owner with a large step, without running
-  one step at a time.
-- A connection owns one socket's protocol state. Its step is an I/O event.
-- A pure transition process (`Lanes/Model/`) models adapters and external services, and
-  `Check.Service.model` (`Lanes/Check/Service.lean`) models requests and jobs as tasks over the
-  store, for model checking and proofs.
+- **Database state:** everything durable, shared across instances, or mentioned by an invariant
+  lives in typed `lanes_data schema` tables updated via `TxnM`.
+- **Per-connection state:** each socket's protocol state (`Http.Conn`, `WebSocket.Session`) steps
+  sequentially on its core's event loop and is lost on disconnect or restart.
+- **Verification models:** `Check.Service.model` (`Lanes/Check/Service.lean`) models requests and
+  jobs as `Db.Program` tasks over the store and external service models (`Lanes/Outside/`).
+- **Extensions as plain data:** features beyond Core (jobs, idempotency keys, `Auth.Rows`,
+  sign-in, live routes, and services) compose as schema fragments, `TxnM` functions with `wp`
+  lemmas, optional mounted `SubRouter`s, and optional `Db.Worker` `Program`s.
 
 An application is a stateless process that keeps nothing it cannot lose.
 

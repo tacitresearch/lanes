@@ -241,10 +241,25 @@ and types (`LanesReach/Graph.lean` has the spec). Theorems are not followed: a p
   `503`.
 - **An adapter decides nothing in IO.** Split every adapter into a pure function or machine that
   decides, a model of the outside (`Outside`), and an IO shell that only performs.
-- **Process memory is a cache.** Anything that must outlive a restart or be shared across
-  instances lives in the database (`docs/DEPLOY.md`), updated in one pure `DbM` transaction,
-  with external effects written to an outbox row in the same transaction. Applications refuse to
-  start if database tables differ from their declared schema (`Postgres.Database.prepareSchema`).
+- **Memory is for state you can lose; what invariants mention lives in the database.** A restart
+  wipes process memory, and each instance has memory of its own. Caches, connections, pools, live
+  watches, rate limits, and per-socket state may live in memory because losing them or reading a
+  stale copy breaks no invariant. Anything durable, shared across instances, or mentioned by an
+  invariant lives in the database (`docs/DEPLOY.md`), updated in one pure `DbM` transaction, with
+  external effects written to an outbox row in the same transaction. Applications refuse to start
+  if database tables differ from their declared schema (`Postgres.Database.prepareSchema`).
+- **Core vs. Extensions.** Core holds `DbM`, PostgreSQL, HTTP, `TypedRoute`, HTML, `Router.decide`
+  (request security policy: auth, CSRF, CORS, body limits), the per-core runtime, and the checker.
+  Extensions (Jobs, Idempotency Keys, `Auth.Rows`/Sign-in, Live, SQLite, S3, Redis) are plain data
+  that plug into Core with zero new framework machinery: tables in `lanes_data schema`, `TxnM`
+  functions with composable `wp` lemmas, optional mounted `SubRouter`s, and optional `Db.Worker`
+  `Program`s. Extensions and services may import Core; Core never imports an extension or service
+  (enforced by `lanes lint`).
+- **Structural anti-actor checks (enforced in reviews and sweeps):**
+  1. Every type parameter has at least two production instances.
+  2. Every free monad has one interpreter, or a theorem tying its interpreters together.
+  3. Every model event has a theorem that uses it.
+  4. Every IO-held `Ref` or queue is either a losable cache or listed as a known limit.
 
 ## Code & Style
 
