@@ -458,20 +458,12 @@ theorem finishM_once [q.payload.Lawful] {S E : Type} [Tables S] (ref : TableRef 
 `.pending` job row in `ref.getMap db` intact. -/
 theorem pruneTerminalBeforeM_preserves_pending {S E : Type} [Tables S] (ref : TableRef S Int64 JobRow)
     (cutoff_ms : Int64)
-    (hdueGet : ∀ r, (ref.codec.of.toRow r).getD 3 .null = .int r.due_ms)
-    (hdueSet : ∀ r d, (ref.codec.of.toRow r).set 3 (.int d) =
-      ref.codec.of.toRow { r with due_ms := d })
-    (hdueValid : 3 < ref.table.columns.length)
-    (hstGet : ∀ r, (ref.codec.of.toRow r).getD 4 .null = .int r.status)
-    (hstSet : ∀ r s, (ref.codec.of.toRow r).set 4 (.int s) =
-      ref.codec.of.toRow { r with status := s })
-    (hstValid : 4 < ref.table.columns.length)
+    (layout : JobRow.Layout ref.codec.of)
     (m : Moment) (ids : Nat → Int64) (i : Nat) {db db' : S} {n : Nat} {i' : Nat}
     {id : Int64} {r : JobRow}
     (hget : (ref.getMap db).get id = some r)
     (hpend : r.status = Status.pending.code)
-    (hrun : (q.pruneTerminalBeforeM (E := E) ref cutoff_ms hdueGet hdueSet hdueValid
-      hstGet hstSet hstValid).run m ids i db = .ok (n, db', i')) :
+    (hrun : (q.pruneTerminalBeforeM (E := E) ref cutoff_ms layout).run m ids i db = .ok (n, db', i')) :
     (ref.getMap db').get id = some r := by
   simp only [pruneTerminalBeforeM, TableRef.deleteWhereCount, TableRef.deleteWhereCountOp,
     DbM.run, Except.ok.injEq, Prod.mk.injEq] at hrun
@@ -602,14 +594,9 @@ private theorem replace_deadLetter_keeps {S : Type} [Tables S] (ref : TableRef S
         exact hg₀
 
 theorem listDueM_keeps {S E : Type} [Tables S] (ref : TableRef S Int64 JobRow) (now_ms : Int64) (limit : Nat)
-    (hdueGet : ∀ r, (ref.codec.of.toRow r).getD 3 .null = .int r.due_ms)
-    (hdueSet : ∀ r d, (ref.codec.of.toRow r).set 3 (.int d) = ref.codec.of.toRow { r with due_ms := d })
-    (hdueValid : 3 < ref.table.columns.length)
-    (hstGet : ∀ r, (ref.codec.of.toRow r).getD 4 .null = .int r.status)
-    (hstSet : ∀ r s, (ref.codec.of.toRow r).set 4 (.int s) = ref.codec.of.toRow { r with status := s })
-    (hstValid : 4 < ref.table.columns.length) :
+    (layout : JobRow.Layout ref.codec.of) :
     q.KeepsM ref (q.listDueM (eff := .write) (E := E) ref now_ms limit
-      hdueGet hdueSet hdueValid hstGet hstSet hstValid) := by
+      layout) := by
   intro m ids i db a db' i' hwell hrun
   unfold listDueM at hrun
   rw [DbM.bind_eq, dbm_run_bind] at hrun
@@ -620,15 +607,10 @@ theorem listDueM_keeps {S E : Type} [Tables S] (ref : TableRef S Int64 JobRow) (
 
 /-- A listing changes nothing, and lists no more than one scan holds. -/
 theorem listDueM_run {S E : Type} [Tables S] (ref : TableRef S Int64 JobRow) (now_ms : Int64) (limit : Nat)
-    (hdueGet : ∀ r, (ref.codec.of.toRow r).getD 3 .null = .int r.due_ms)
-    (hdueSet : ∀ r d, (ref.codec.of.toRow r).set 3 (.int d) = ref.codec.of.toRow { r with due_ms := d })
-    (hdueValid : 3 < ref.table.columns.length)
-    (hstGet : ∀ r, (ref.codec.of.toRow r).getD 4 .null = .int r.status)
-    (hstSet : ∀ r s, (ref.codec.of.toRow r).set 4 (.int s) = ref.codec.of.toRow { r with status := s })
-    (hstValid : 4 < ref.table.columns.length)
+    (layout : JobRow.Layout ref.codec.of)
     {m : Moment} {ids : Nat → Int64} {i : Nat} {db db' : S} {a : List Int64} {i' : Nat}
     (hrun : (q.listDueM (eff := .write) (E := E) ref now_ms limit
-      hdueGet hdueSet hdueValid hstGet hstSet hstValid).run m ids i db = .ok (a, db', i')) :
+      layout).run m ids i db = .ok (a, db', i')) :
     db' = db ∧ a.length ≤ Scan.limit_max := by
   unfold listDueM at hrun
   rw [DbM.bind_eq, dbm_run_bind] at hrun

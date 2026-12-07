@@ -35,17 +35,12 @@ theorem record_keeps
 
 /-- A worker's task keeps what its claim and its finish preserve (`Service.invariant`). -/
 theorem program_keeps (start : Start W)
-    (hdueGet : ∀ r, (ref.codec.of.toRow r).getD 3 .null = .int r.due_ms)
-    (hdueSet : ∀ r d, (ref.codec.of.toRow r).set 3 (.int d) = ref.codec.of.toRow { r with due_ms := d })
-    (hdueValid : 3 < ref.table.columns.length)
-    (hstGet : ∀ r, (ref.codec.of.toRow r).getD 4 .null = .int r.status)
-    (hstSet : ∀ r s, (ref.codec.of.toRow r).set 4 (.int s) = ref.codec.of.toRow { r with status := s })
-    (hstValid : 4 < ref.table.columns.length)
+    (layout : JobRow.Layout ref.codec.of)
     (hclaim : ∀ limit,
-      (claimDueM (E := E) q ref cfg.jobs limit hdueGet hdueSet hdueValid hstGet hstSet hstValid).Preserves I)
+      (claimDueM (E := E) q ref cfg.jobs limit layout).Preserves I)
     (hfinish : ∀ id lease verdict, (finishM q ref cfg.jobs onFinish id lease verdict).Preserves I) :
     Service.Keeps I
-      (program q ref cfg onFinish start hdueGet hdueSet hdueValid hstGet hstSet hstValid) := by
+      (program q ref cfg onFinish start layout) := by
   cases start with
   | round limit =>
     refine ⟨hclaim limit, fun o => ?_⟩
@@ -114,25 +109,20 @@ theorem claimEachM_has (now_ms : Int64) (m : Moment) (fresh : Nat → Int64) :
             _ _ (q.claimM_has ref hkey cfg id now_ms m fresh i hwell hclaim)
         · exact claimEachM_has now_ms m fresh ids hwell₁ hrest j hj
 
-variable (hdueGet : ∀ r, (ref.codec.of.toRow r).getD 3 .null = .int r.due_ms)
-  (hdueSet : ∀ r d, (ref.codec.of.toRow r).set 3 (.int d) = ref.codec.of.toRow { r with due_ms := d })
-  (hdueValid : 3 < ref.table.columns.length)
-  (hstGet : ∀ r, (ref.codec.of.toRow r).getD 4 .null = .int r.status)
-  (hstSet : ∀ r s, (ref.codec.of.toRow r).set 4 (.int s) = ref.codec.of.toRow { r with status := s })
-  (hstValid : 4 < ref.table.columns.length)
+variable (layout : JobRow.Layout ref.codec.of)
 
 include hkey in
 theorem claimDueM_keeps (limit : Nat) :
     q.KeepsM ref
-      (claimDueM (E := E) q ref cfg limit hdueGet hdueSet hdueValid hstGet hstSet hstValid) :=
+      (claimDueM (E := E) q ref cfg limit layout) :=
   Queue.KeepsM.bind q (nowMs_keeps q ref) fun now_ms =>
-    Queue.KeepsM.bind q (q.listDueM_keeps ref now_ms _ hdueGet hdueSet hdueValid hstGet hstSet hstValid)
+    Queue.KeepsM.bind q (q.listDueM_keeps ref now_ms _ layout)
       fun ids => claimEachM_keeps q ref hkey cfg now_ms ids
 
 include hkey in
 theorem claimDueM_has (limit : Nat) {m : Moment} {fresh : Nat → Int64} {i : Nat} {db db' : S}
     {jobs : List (Job W)} {i' : Nat} (hwell : Queue.IdWell ref db)
-    (hrun : (claimDueM (E := E) q ref cfg limit hdueGet hdueSet hdueValid hstGet hstSet hstValid).run
+    (hrun : (claimDueM (E := E) q ref cfg limit layout).run
       m fresh i db = .ok (jobs, db', i')) :
     ∀ j ∈ jobs, q.HasM ref db' j.run j.work := by
   unfold claimDueM at hrun
@@ -140,13 +130,13 @@ theorem claimDueM_has (limit : Nat) {m : Moment} {fresh : Nat → Int64} {i : Na
   simp only [DbM.nowMs, DbM.run] at hrun
   rw [DbM.bind_eq, Queue.dbm_run_bind] at hrun
   cases hlist : (q.listDueM (eff := .write) (E := E) ref (Int64.ofNat m.now_ms) (min limit cfg.batch_max)
-      hdueGet hdueSet hdueValid hstGet hstSet hstValid).run m fresh i db with
+      layout).run m fresh i db with
   | error e => rw [hlist] at hrun; cases hrun
   | ok res =>
     obtain ⟨ids, db₁, i₁⟩ := res
     rw [hlist] at hrun
     exact claimEachM_has q ref hkey cfg _ m fresh ids
-      (q.listDueM_keeps ref _ _ hdueGet hdueSet hdueValid hstGet hstSet hstValid m fresh i db ids db₁ i₁
+      (q.listDueM_keeps ref _ _ layout m fresh i db ids db₁ i₁
         hwell hlist).1 hrun
 
 include hkey in
@@ -266,17 +256,12 @@ theorem claimEachM_leases (now_ms : Int64) (m : Moment) (fresh : Nat → Int64) 
             rw [hlease', hlease] at this
             exact Int.lt_irrefl _ this
 
-variable (hdueGet : ∀ r, (ref.codec.of.toRow r).getD 3 .null = .int r.due_ms)
-  (hdueSet : ∀ r d, (ref.codec.of.toRow r).set 3 (.int d) = ref.codec.of.toRow { r with due_ms := d })
-  (hdueValid : 3 < ref.table.columns.length)
-  (hstGet : ∀ r, (ref.codec.of.toRow r).getD 4 .null = .int r.status)
-  (hstSet : ∀ r s, (ref.codec.of.toRow r).set 4 (.int s) = ref.codec.of.toRow { r with status := s })
-  (hstValid : 4 < ref.table.columns.length)
+variable (layout : JobRow.Layout ref.codec.of)
 
 /-- A round is the claims of a listing no longer than one scan holds, at the moment's time. -/
 theorem claimDueM_run (limit : Nat) {m : Moment} {fresh : Nat → Int64} {i : Nat} {db db' : S}
     {jobs : List (Job W)} {i' : Nat}
-    (hrun : (claimDueM (E := E) q ref cfg limit hdueGet hdueSet hdueValid hstGet hstSet hstValid).run
+    (hrun : (claimDueM (E := E) q ref cfg limit layout).run
       m fresh i db = .ok (jobs, db', i')) :
     ∃ ids i₁, ids.length ≤ Scan.limit_max ∧
       (claimEachM (E := E) q ref cfg (Int64.ofNat m.now_ms) ids).run m fresh i₁ db =
@@ -286,12 +271,12 @@ theorem claimDueM_run (limit : Nat) {m : Moment} {fresh : Nat → Int64} {i : Na
   simp only [DbM.nowMs, DbM.run] at hrun
   rw [DbM.bind_eq, Queue.dbm_run_bind] at hrun
   cases hlist : (q.listDueM (eff := .write) (E := E) ref (Int64.ofNat m.now_ms) (min limit cfg.batch_max)
-      hdueGet hdueSet hdueValid hstGet hstSet hstValid).run m fresh i db with
+      layout).run m fresh i db with
   | error e => rw [hlist] at hrun; cases hrun
   | ok res =>
     obtain ⟨ids, db₁, i₁⟩ := res
     rw [hlist] at hrun
-    obtain ⟨rfl, hlen⟩ := q.listDueM_run ref _ _ hdueGet hdueSet hdueValid hstGet hstSet hstValid hlist
+    obtain ⟨rfl, hlen⟩ := q.listDueM_run ref _ _ layout hlist
     exact ⟨ids, i₁, hlen, hrun⟩
 
 include hkey hclash_same in
@@ -300,7 +285,7 @@ table whose leases are within `lease_max`. -/
 theorem claimDueM_leases (limit : Nat) {m : Moment} {fresh : Nat → Int64} {i : Nat} {db db' : S}
     {jobs : List (Job W)} {i' : Nat} (hwell : Queue.IdWell ref db) (hnc : Queue.KeyNoClashM ref db)
     (hlb : Queue.LeaseBoundM ref lease_max db)
-    (hrun : (claimDueM (E := E) q ref cfg limit hdueGet hdueSet hdueValid hstGet hstSet hstValid).run
+    (hrun : (claimDueM (E := E) q ref cfg limit layout).run
       m fresh i db = .ok (jobs, db', i')) :
     Queue.IdWell ref db' ∧ Queue.KeyNoClashM ref db' ∧ Queue.LeaseNonNegM ref db' ∧
       Queue.LeaseMonoM ref db db' ∧
@@ -308,7 +293,7 @@ theorem claimDueM_leases (limit : Nat) {m : Moment} {fresh : Nat → Int64} {i :
         ∀ raw, (ref.getMap db).get j.id = some raw → raw.lease.toInt < j.lease.toInt) ∧
       jobs.Pairwise LeaseApart := by
   obtain ⟨ids, i₁, hlen, hrun⟩ :=
-    claimDueM_run q ref cfg hdueGet hdueSet hdueValid hstGet hstSet hstValid limit hrun
+    claimDueM_run q ref cfg layout limit hrun
   have hroom := lease_max_room
   obtain ⟨hwell', hnc', hlb', hmono, hjobs, hpair⟩ :=
     claimEachM_leases q ref hkey hclash_same cfg _ m fresh ids hwell hnc hlb (by omega) hrun
@@ -348,21 +333,16 @@ theorem claimEachM_keepsDone (now_ms : Int64) :
     Queue.KeepsDoneM.bind q (q.claimM_keepsDone ref cfg id now_ms) fun _ =>
       Queue.KeepsDoneM.bind q (claimEachM_keepsDone now_ms ids) fun _ => Queue.KeepsDoneM.pure q ref _
 
-variable (hdueGet : ∀ r, (ref.codec.of.toRow r).getD 3 .null = .int r.due_ms)
-  (hdueSet : ∀ r d, (ref.codec.of.toRow r).set 3 (.int d) = ref.codec.of.toRow { r with due_ms := d })
-  (hdueValid : 3 < ref.table.columns.length)
-  (hstGet : ∀ r, (ref.codec.of.toRow r).getD 4 .null = .int r.status)
-  (hstSet : ∀ r s, (ref.codec.of.toRow r).set 4 (.int s) = ref.codec.of.toRow { r with status := s })
-  (hstValid : 4 < ref.table.columns.length)
+variable (layout : JobRow.Layout ref.codec.of)
 
 /-- **No round records a job done.** -/
 theorem claimDueM_keepsDone (limit : Nat) :
     q.KeepsDoneM ref
-      (claimDueM (E := E) q ref cfg limit hdueGet hdueSet hdueValid hstGet hstSet hstValid) :=
+      (claimDueM (E := E) q ref cfg limit layout) :=
   Queue.KeepsDoneM.bind q (nowMs_keepsDone q ref) fun now_ms =>
     Queue.KeepsDoneM.bind q
       (fun m ids i db a db' i' hrun j hj => by
-        obtain ⟨rfl, -⟩ := q.listDueM_run ref _ _ hdueGet hdueSet hdueValid hstGet hstSet hstValid hrun
+        obtain ⟨rfl, -⟩ := q.listDueM_run ref _ _ layout hrun
         exact ⟨j, hj, rfl⟩)
       fun ids => claimEachM_keepsDone q ref cfg now_ms ids
 
@@ -613,16 +593,11 @@ variable (q : Queue W) (ref : TableRef S Int64 JobRow) (front : F → Program S 
   (outside : Model.Rpc.Server (Held W M D) (Idempotent.Keyed Run W) A OE)
   (answers : Held W M D → Nat → List A) (todo : List F) (events : Held W M D → List (OE × List F))
   (faults : Service.Faults) (idleRounds : Bool) (tasks_max : Nat)
-  (hdueGet : ∀ r, (ref.codec.of.toRow r).getD 3 .null = .int r.due_ms)
-  (hdueSet : ∀ r d, (ref.codec.of.toRow r).set 3 (.int d) = ref.codec.of.toRow { r with due_ms := d })
-  (hdueValid : 3 < ref.table.columns.length)
-  (hstGet : ∀ r, (ref.codec.of.toRow r).getD 4 .null = .int r.status)
-  (hstSet : ∀ r s, (ref.codec.of.toRow r).set 4 (.int s) = ref.codec.of.toRow { r with status := s })
-  (hstValid : 4 < ref.table.columns.length)
+  (layout : JobRow.Layout ref.codec.of)
 
 local notation "theApp" =>
   beside q ref front workers cfg onFinish db outside answers todo events faults idleRounds tasks_max
-    hdueGet hdueSet hdueValid hstGet hstSet hstValid
+    layout
 
 /-- A proof about the workers and the application: `World` of the database and the outside,
 `Claimed` of each job a task holds, `Pair` of each two held, `Sent` of the call an attempt waits
@@ -641,7 +616,7 @@ structure Proof where
   init : World db outside.init 0
   fronts : ∀ f, Service.Front Txn (front f)
   claims : ∀ limit,
-    Txn (claimDueM (E := E) q ref cfg.jobs limit hdueGet hdueSet hdueValid hstGet hstSet hstValid)
+    Txn (claimDueM (E := E) q ref cfg.jobs limit layout)
   commit : ∀ {db d n β} {t : TxnME S E β} {moment firstId a db' used}, Txn t → World db d n →
     t.run moment (Service.ids firstId) 0 db = .ok (a, db', used) → fits db' = true →
     World db' d n ∧ (∀ j, Claimed db d j → Claimed db' d j) ∧ ∀ j v, May db d j v → May db' d j v
@@ -651,7 +626,7 @@ structure Proof where
       .ok (counted, db', used) → fits db' = true →
     World db' d n ∧ (∀ j, Claimed db d j → Claimed db' d j) ∧ ∀ j v, May db d j v → May db' d j v
   claim : ∀ {db d n limit moment firstId jobs db' used}, World db d n →
-    (claimDueM (E := E) q ref cfg.jobs limit hdueGet hdueSet hdueValid hstGet hstSet hstValid).run
+    (claimDueM (E := E) q ref cfg.jobs limit layout).run
       moment (Service.ids firstId) 0 db = .ok (jobs, db', used) → fits db' = true →
     (∀ j ∈ jobs, Claimed db' d j ∧ ∀ j₀, Claimed db d j₀ → Pair j j₀) ∧ jobs.Pairwise Pair
   send : ∀ {db d n job deadline_ms}, World db d n → Claimed db d job →
@@ -666,11 +641,11 @@ structure Proof where
     World db d' n ∧ Later Claimed Sent May db d d'
 
 variable {q ref front workers cfg onFinish db outside answers todo events faults idleRounds tasks_max
-  hdueGet hdueSet hdueValid hstGet hstSet hstValid}
+  layout}
 
 namespace Proof
 
-variable (P : Proof q ref front cfg onFinish db outside hdueGet hdueSet hdueValid hstGet hstSet hstValid)
+variable (P : Proof q ref front cfg onFinish db outside layout)
 
 /-- A transaction that may commit, now or late: one `Txn` admits, or the finish of a verdict
 that may be recorded. -/
@@ -694,7 +669,7 @@ def Task (db : S) (d : Held W M D) (seat : Seat F W S E A R) : Prop :=
   | .inl _ => ∃ p, Service.Front (Q := Call W) (A := A) (R := R) P.Txn p ∧ seat.left = p.map .inl
   | .inr (_, .round limit) =>
     seat.left = (program q ref cfg onFinish (.round limit)
-      hdueGet hdueSet hdueValid hstGet hstSet hstValid).map .inr
+      layout).map .inr
     ∨ ∃ jobs, seat.left = .done (.inr (.claimed jobs)) ∧ jobs.Pairwise P.Pair
   | .inr (_, .attempt job) =>
     (seat.left = (attempt q ref cfg onFinish job).map .inr ∧ ∀ id, seat.call = some id → P.Sent d id job)
@@ -988,10 +963,10 @@ def claimed [q.payload.Lawful] (I : S → Prop) (hkey : ∀ r : JobRow, ref.code
     (hwell : Queue.IdWell ref db) (hslotted : Idempotent.Slotted outside)
     (hfront : ∀ f, Service.Front (fun {_} t => Safe I q ref t) (front f))
     (hclaim : ∀ limit, (claimDueM (E := E) q ref cfg.jobs limit
-      hdueGet hdueSet hdueValid hstGet hstSet hstValid).Preserves I)
+      layout).Preserves I)
     (hfinish : ∀ id lease verdict, (finishM q ref cfg.jobs onFinish id lease verdict).Preserves I)
     (honFinish : ∀ j v, q.KeepsM ref (onFinish j v)) :
-    Proof q ref front cfg onFinish db outside hdueGet hdueSet hdueValid hstGet hstSet hstValid where
+    Proof q ref front cfg onFinish db outside layout where
   World db d _ := I db ∧ Queue.IdWell ref db ∧ Idempotent.Holds (ClaimedFor q ref db) d
   Claimed db _ j := q.HasM ref db j.run j.work
   Txn t := Safe I q ref t
@@ -999,14 +974,14 @@ def claimed [q.payload.Lawful] (I : S → Prop) (hkey : ∀ r : JobRow, ref.code
   init := ⟨hI, hwell, by simp [Idempotent.Holds, Idempotent.requests, hslotted.init]⟩
   fronts := hfront
   claims limit := .of_keeps (hclaim limit)
-    (claimDueM_keeps q ref hkey cfg.jobs hdueGet hdueSet hdueValid hstGet hstSet hstValid limit)
+    (claimDueM_keeps q ref hkey cfg.jobs layout limit)
   commit htxn hworld hrun _ := safe_commit htxn hworld hrun
   finish _ hworld hrun _ :=
     safe_commit (.of_keeps (hfinish _ _ _) (finishM_keeps q ref hkey cfg.jobs onFinish honFinish _ _ _))
       hworld hrun
   claim hworld hrun _ :=
     ⟨fun j hj =>
-      ⟨claimDueM_has q ref hkey cfg.jobs hdueGet hdueSet hdueValid hstGet hstSet hstValid _
+      ⟨claimDueM_has q ref hkey cfg.jobs layout _
         hworld.2.1 hrun j hj, fun _ _ => trivial⟩, List.pairwise_of_forall fun _ _ => trivial⟩
   send hworld hjob :=
     ⟨⟨hworld.1, hworld.2.1, hslotted.receive hworld.2.2 ⟨_, rfl, hjob⟩⟩, trivial,
@@ -1027,7 +1002,7 @@ theorem calls_claimed [q.payload.Lawful] [BEq (F ⊕ Of W)] [LawfulBEq (F ⊕ Of
     (hwell : Queue.IdWell ref db) (hslotted : Idempotent.Slotted outside)
     (hfront : ∀ f, Service.Front (fun {_} t => Safe I q ref t) (front f))
     (hclaim : ∀ limit, (claimDueM (E := E) q ref cfg.jobs limit
-      hdueGet hdueSet hdueValid hstGet hstSet hstValid).Preserves I)
+      layout).Preserves I)
     (hfinish : ∀ id lease verdict, (finishM q ref cfg.jobs onFinish id lease verdict).Preserves I)
     (honFinish : ∀ j v, q.KeepsM ref (onFinish j v)) :
     (Service.model (theApp)).toSpec.Invariant fun s =>
@@ -1068,7 +1043,7 @@ def leased (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = r.id)
     (hlb : Queue.LeaseBoundM ref lease_max db)
     (hfront : ∀ f, Service.Front (fun {_} t => Queue.LeaseKeepsM ref t) (front f))
     (honFinish : ∀ j v, Queue.LeaseKeepsM ref (onFinish j v)) :
-    Proof q ref front cfg onFinish db outside hdueGet hdueSet hdueValid hstGet hstSet hstValid where
+    Proof q ref front cfg onFinish db outside layout where
   World db _ _ := Queue.IdWell ref db ∧ Queue.KeyNoClashM ref db ∧ Queue.LeaseBoundM ref lease_max db
   Claimed db _ j := Leased ref db j
   Pair := LeaseApart
@@ -1079,7 +1054,7 @@ def leased (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = r.id)
   fronts f := (hfront f).imp fun _ ht => .of_keeps ht
   claims limit := fun _ _ _ _ _ _ _ hwell hnc hlb hrun =>
     have h := claimDueM_leases q ref hkey hclash_same cfg.jobs
-      hdueGet hdueSet hdueValid hstGet hstSet hstValid limit hwell hnc hlb hrun
+      layout limit hwell hnc hlb hrun
     ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1⟩
   commit htxn hworld hrun hfits := leaseSafe_commit htxn hworld hrun hfits
   finish _ hworld hrun hfits :=
@@ -1087,7 +1062,7 @@ def leased (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = r.id)
       hworld hrun hfits
   claim hworld hrun _ :=
     have h := claimDueM_leases q ref hkey hclash_same cfg.jobs
-      hdueGet hdueSet hdueValid hstGet hstSet hstValid _ hworld.1 hworld.2.1 hworld.2.2 hrun
+      layout _ hworld.1 hworld.2.1 hworld.2.2 hrun
     ⟨fun j hj => ⟨(h.2.2.2.2.1 j hj).1, fun _ hheld => apart_of_past (h.2.2.2.2.1 j hj).2 hheld⟩,
       h.2.2.2.2.2⟩
   send hworld _ := ⟨hworld, trivial, fun _ h => h, fun _ _ h => h, fun _ _ h => h⟩
@@ -1136,7 +1111,7 @@ def answered [q.payload.Lawful] (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = 
     (hfront : ∀ f, Service.Front (fun {_} t => q.KeepsM ref t ∧ q.KeepsDoneM ref t) (front f))
     (honFinish : ∀ j v, q.KeepsM ref (onFinish j v))
     (hhook : ∀ j v, q.KeepsDoneM ref (onFinish j v)) :
-    Proof q ref front cfg onFinish db outside hdueGet hdueSet hdueValid hstGet hstSet hstValid where
+    Proof q ref front cfg onFinish db outside layout where
   World db d n := Queue.IdWell ref db ∧ Below d n ∧ ∀ j, q.DoneM ref db j → Answered d j.run
   Claimed db _ j := q.HasM ref db j.run j.work
   Sent d id j := Routed d id j.run
@@ -1146,8 +1121,8 @@ def answered [q.payload.Lawful] (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = 
   init := ⟨hwell, by simp [Below, hrecords.init], fun j hj => absurd hj (hnone j)⟩
   fronts := hfront
   claims limit :=
-    ⟨claimDueM_keeps q ref hkey cfg.jobs hdueGet hdueSet hdueValid hstGet hstSet hstValid limit,
-      claimDueM_keepsDone q ref cfg.jobs hdueGet hdueSet hdueValid hstGet hstSet hstValid limit⟩
+    ⟨claimDueM_keeps q ref hkey cfg.jobs layout limit,
+      claimDueM_keepsDone q ref cfg.jobs layout limit⟩
   commit htxn hworld hrun _ :=
     answered_commit htxn.1 (fun j hj =>
       let ⟨j₀, hj₀, hsame⟩ := htxn.2 _ _ _ _ _ _ _ hrun j hj
@@ -1159,7 +1134,7 @@ def answered [q.payload.Lawful] (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = 
       | .inr ⟨hv, hsame⟩ => hsame ▸ hmay.2 hv) hworld hrun
   claim hworld hrun _ :=
     ⟨fun j hj =>
-      ⟨claimDueM_has q ref hkey cfg.jobs hdueGet hdueSet hdueValid hstGet hstSet hstValid _
+      ⟨claimDueM_has q ref hkey cfg.jobs layout _
         hworld.1 hrun j hj, fun _ _ => trivial⟩, List.pairwise_of_forall fun _ _ => trivial⟩
   send hworld _ :=
     have h := hrecords.receive hworld.2.1
@@ -1189,7 +1164,7 @@ theorem claimedOnly_oncePerRun [q.payload.Lawful] [BEq (F ⊕ Of W)] [LawfulBEq 
     (hwell : Queue.IdWell ref db) (hslotted : Idempotent.Slotted outside)
     (hfront : ∀ f, Service.Front (fun {_} t => Safe I q ref t) (front f))
     (hclaim : ∀ limit, (claimDueM (E := E) q ref cfg.jobs limit
-      hdueGet hdueSet hdueValid hstGet hstSet hstValid).Preserves I)
+      layout).Preserves I)
     (hfinish : ∀ id lease verdict, (finishM q ref cfg.jobs onFinish id lease verdict).Preserves I)
     (honFinish : ∀ j v, q.KeepsM ref (onFinish j v)) :
     (Service.model (theApp)).toSpec.Invariant fun s =>
