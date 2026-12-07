@@ -43,34 +43,27 @@ def effects : Lanes.Model.Rpc.Server Nat String Said Empty where
   receive n _ := n + 1
   answer n _ _ := some n
 
-abbrev W := Lease.World String JobRow.StandaloneDb Said Nat
+abbrev W := Lease.World String JobRow.StandaloneDb Said Said Nat
 abbrev L := Service.Label (Lease.Of String) Said Empty
 
 instance : BEq W := instBEqOfDecidableEq
 
 def app (faults : Service.Faults) (said : List Said := [.made]) (ids : List Int64 := [1])
-    (cfg : Lease.Config Said := cfg) (keys : Bool := true) :=
-  let app := Lease.app (E := String) q ref 2 cfg (fun _ _ => pure ()) (table ids) effects
-    (· == Said.busy) (fun _ _ => said) faults
-  if keys then app
-  else { app with
-    outside := { app.outside with
-      receive := fun d call =>
-        (Idempotent.server (K := Run) effects (· == Said.busy)).receive d
-          ⟨call.id, call.deadline_ms, ⟨none, call.request.work⟩⟩ } }
+    (cfg : Lease.Config Said := cfg) (keys : Bool := true) (idleRounds : Bool := false) :=
+  let service := Idempotent.server (K := Run) effects (· == Said.busy)
+  let unkeyed := { service with receive := fun d call => service.receive d { call with request.key := none } }
+  Lease.app (E := String) q ref 2 cfg (fun _ _ => pure ()) (table ids)
+    (if keys then service else unkeyed) (fun _ _ => said) faults idleRounds
 
 def job (w : W) (id : Int64 := 1) : Option (Job String) := (Lease.jobs q ref w.db).find? (·.id == id)
 
-def invariants : List (Check.Property W) :=
-  [ .always "at most one attempt in flight holds the lease its job's row has" (Lease.OneLease q ref),
-    .always "every call the outside received is for a claimed job, under one of its runs"
-      (Lease.ClaimedOnly q ref),
-    .always "the outside had at most one effect for each run of a job" (Lease.OncePerRun q ref),
-    .always "a job recorded done had the call of its run answered" (Lease.DoneAnswered q ref) ]
+def view (w : W) : Lease.View String Said := w.view q ref
+
+def invariants : List (Check.Property W) := Lease.invariants view
 
 def witnesses : List (Check.Property W) :=
   [ .sometimes "two attempts of one job are in flight, the lease of one run out" fun w =>
-      (Lease.attempts w).length == 2,
+      (view w).attempts.length == 2,
     .sometimes "two workers each have a round in flight" fun w =>
       (w.tasks.filter fun r => r.start.2 matches .round _).length == 2,
     .sometimes "the job is done after a second call under its run" fun w =>
@@ -92,11 +85,11 @@ def safety (faults : Service.Faults := faults) (said : List Said := [.made])
 /-- Without keys, a second attempt of a run is a second effect. -/
 def unkeyed :=
   Check.search (Service.model (app faults (keys := false)))
-    [.always "the outside had at most one effect for each run of a job" (Lease.OncePerRun q ref)]
+    [.always "the outside had at most one effect for each run of a job" (Lease.OncePerRun <| view ·)]
 
 def liveness (faults : Service.Faults := faults) (said : List Said := [.made, .busy]) :=
   let app := app faults said
-  Check.live (Service.model app) (Service.fairness app) [Lease.finishes q ref 1]
+  Check.live (Service.model app) (Service.fairness app) [Lease.finishes (Lease.jobs q ref ·.db) 1]
 
 /-- With a store that may fail for ever, a fair run never finishes the job. -/
 def starved :=
@@ -104,7 +97,7 @@ def starved :=
   let model := Service.model app
   let forever : Check.Model W L :=
     { model with next := fun w => model.next { w with faults := { w.faults with storeFails := 1 } } }
-  Check.live forever (Service.fairness app) [Lease.finishes q ref 1]
+  Check.live forever (Service.fairness app) [Lease.finishes (Lease.jobs q ref ·.db) 1]
 
 def tests (_ : Unit) : List (String × Bool) :=
   let safe := safety

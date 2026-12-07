@@ -91,8 +91,8 @@ structure App (X S E Q A R D OE : Type) where
   db : S
   /-- Tasks started once each, in any order. -/
   todo : List X := []
-  /-- Tasks that may start now, given the starts of those in flight. -/
-  recur : List X → List X := fun _ => []
+  /-- Tasks that may start now, given the database, the time and the starts of those in flight. -/
+  recur : S → Nat → List X → List X := fun _ _ _ => []
   tasks_max : Nat := 8
   outside : Model.Rpc.Server D Q A OE
   /-- The answers the outside may give to call `id` now. -/
@@ -200,13 +200,13 @@ def put (s : State X S A R D) (i : Nat) (r : Running X S A) : State X S A R D :=
 
 def startable (s : State X S A R D) : List X :=
   s.todo.eraseDups ++
-    (if s.tasks.length < app.tasks_max then app.recur (s.tasks.map (·.start)) else [])
+    (if s.tasks.length < app.tasks_max then app.recur s.db s.now_ms (s.tasks.map (·.start)) else [])
 
 def startSteps (s : State X S A R D) : List (Label X A OE × State X S A R D) :=
   (s.todo.eraseDups.map fun x =>
       (.start x, { s with todo := s.todo.erase x, tasks := s.tasks ++ [{ start := x }] }))
     ++ (if s.tasks.length < app.tasks_max then
-      (app.recur (s.tasks.map (·.start))).map fun x =>
+      (app.recur s.db s.now_ms (s.tasks.map (·.start))).map fun x =>
         (.start x, { s with tasks := s.tasks ++ [{ start := x }] })
     else [])
 

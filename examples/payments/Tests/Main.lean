@@ -7,6 +7,7 @@ import Lanes.Services.Postgres
 import Lanes.Services.Postgres.Testing
 import Lanes.Testing
 import Tests.Fakes.Stripe
+import Tests.Service
 
 /-!
 `lake test`.
@@ -578,8 +579,11 @@ def live : IO (List (String × Bool)) := do
     return compared :: (← try flow pg stripe finally stripe.stop)
 
 def main (args : List String) : IO UInt32 := do
-  if args.contains "--large" then Lanes.Testing.report args (large.flatMap checked ++ [dstChecked 500])
+  if args.contains "--large" then
+    Lanes.Testing.report args (large.flatMap checked ++ [dstChecked 500]
+      ++ Shop.ServiceTests.results Shop.ServiceTests.large)
   else Lanes.Testing.report args (small.flatMap checked ++ [dstChecked 120]
+    ++ Shop.ServiceTests.results
     ++ [← Lanes.Testing.build "the proofs and their axiom gate" ["Proofs.Axioms"]]
     ++ Lanes.Testing.Result.tests (webTests
       ++ [("payments: the migrations make the declared tables", migrationsDeclared)] ++ (← live)))

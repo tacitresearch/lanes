@@ -21,4 +21,10 @@ inductive Program (S E Q A R : Type) : Type 1 where
   | txn {β : Type} (t : TxnME S E β) (k : Outcome E β → Program S E Q A R)
   | call (request : Q) (deadline_ms : Nat) (k : Rpc.Reply A → Program S E Q A R)
 
+def Program.map {S E Q A R R' : Type} (f : R → R') : Program S E Q A R → Program S E Q A R'
+  | .done result => .done (f result)
+  | .query q k => .query q fun o => (k o).map f
+  | .txn t k => .txn t fun o => (k o).map f
+  | .call request deadline_ms k => .call request deadline_ms fun reply => (k reply).map f
+
 end Lanes.Db

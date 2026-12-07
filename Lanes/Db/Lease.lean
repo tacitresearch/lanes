@@ -115,7 +115,7 @@ def attempt (job : Job W) : Program Db E (Call W) A (Result W) :=
     | .unknown =>
       finish q ref cfg onFinish job (.retry "no answer") (cfg.finish_retries_max + 1)
 
-def program
+def program (start : Start W)
     (hdueGet : ∀ r, (ref.codec.of.toRow r).getD 3 .null = .int r.due_ms := by intro r; rfl)
     (hdueSet : ∀ r d, (ref.codec.of.toRow r).set 3 (.int d) =
       ref.codec.of.toRow { r with due_ms := d } := by intro r d; rfl)
@@ -124,7 +124,8 @@ def program
     (hstSet : ∀ r s, (ref.codec.of.toRow r).set 4 (.int s) =
       ref.codec.of.toRow { r with status := s } := by intro r s; rfl)
     (hstValid : 4 < ref.table.columns.length := by decide) :
-    Start W → Program Db E (Call W) A (Result W)
+    Program Db E (Call W) A (Result W) :=
+  match start with
   | .round limit =>
     .txn (claimDueM q ref cfg.jobs limit hdueGet hdueSet hdueValid hstGet hstSet hstValid) fun
       | .ok jobs => .done (.claimed jobs)
