@@ -46,21 +46,7 @@ abbrev Address := Lanes.Net.Address
 
 namespace Address
 
-abbrev ip := Lanes.Net.Address.ip
-abbrev name := Lanes.Net.Address.name
-abbrev localhost := Lanes.Net.Address.localhost
 abbrev of := Lanes.Net.Address.of
-abbrev preferred := @Lanes.Net.Address.preferred
-abbrev loopback := Lanes.Net.Address.loopback
-
-theorem preferred_spec {α : Type} {isV4 : α → Bool} {found : List α} {a : α}
-    (h : preferred isV4 found = some a) :
-    a ∈ found ∧ (isV4 a = true ∨ ∀ b ∈ found, isV4 b = false) :=
-  Lanes.Net.Address.preferred_spec h
-
-theorem preferred_isSome {α : Type} (isV4 : α → Bool) {found : List α} (h : found ≠ []) :
-    (preferred isV4 found).isSome :=
-  Lanes.Net.Address.preferred_isSome isV4 h
 
 end Address
 
@@ -83,7 +69,7 @@ theorem SslMode.defaultFor_disable {host : String} (h : SslMode.defaultFor host 
   · simp [SslMode.defaultFor, hl] at h
   · rfl
 
-theorem Address.name_remote (n : String) : (Address.name n).loopback = false := rfl
+theorem Address.name_remote (n : String) : (Net.Address.name n).loopback = false := rfl
 
 /-- With several hosts: none only when every one is on this machine. -/
 def SslMode.defaultForAll (hosts : List String) : SslMode :=
