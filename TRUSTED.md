@@ -331,7 +331,7 @@ Trusted of every C file (`native/`):
 ### Serving with a store
 
 `Lanes/Web/IO/Store.lean`, 44 lines\
-`Lanes/Web/IO/Router.lean`, 583 lines
+`Lanes/Web/IO/Router.lean`, 585 lines
 
 - **Trusted:** `Http.App.serve` runs pure `RouteEff` branches inline on the core loop, dispatch `.query`, `.liveQuery`, and `.txn` directly to each
   core's `Cores.EffectDriver`, and offload `.hashPassword`, `.verifyPassword`, `.httpCall`, `.ext`,
@@ -575,7 +575,7 @@ Trusted of every C file (`native/`):
 
 ### The PostgreSQL client's IO
 
-`Lanes/Services/Postgres/IO/Engine.lean`, 972 lines
+`Lanes/Services/Postgres/IO/Engine.lean`, 1007 lines
 
 Unified non-blocking `Loop`-backed PostgreSQL transport (`Wire`), process-wide connection
 `Budget`, shared DNS `HostBook`, HA multi-host failover (`targetSessionAttrs`), out-of-band
