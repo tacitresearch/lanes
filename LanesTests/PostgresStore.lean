@@ -287,7 +287,7 @@ inductive WidgetErr where
 
 def widgetSeq : Sql.Sequence := { name := "lanes_widget_ids", block := 4 }
 
-/-- Live v0.1 `DbM` / `TypedStore` suite against real PostgreSQL 16:
+/-- Live `DbM` / `Db.Store` suite against real PostgreSQL 16:
 `DbM.both` 1-RTT pipelining, `NULLS FIRST/LAST`, unique secondary-index guards on all writes
 including `updateWhere`, duplicate-col `SetClause`, `LIKE`/`ILIKE` `ESCAPE ''`, typed abort `E`,
 `RETURNING`, `= ANY`, tuple keyset scan, aggregates, non-deadlocking

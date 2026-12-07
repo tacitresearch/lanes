@@ -494,7 +494,7 @@ Trusted of every C file (`native/`):
     `HEAD`).
   - When `Config.proxy` routes an `https` call through an HTTP `CONNECT` proxy (`Proxy.route`),
     `Client` and `Client.Pool` connect TCP to the proxy, perform the bounded `CONNECT` handshake
-    (`establishTunnelIO`), feed any trailing bytes into the TLS session, and verify SNI and the
+    (`establishTunnel`), feed any trailing bytes into the TLS session, and verify SNI and the
     server certificate against the target host (`call.host`), never the proxy host.
 - **Not tested:** A connection that never opens.
 
@@ -632,7 +632,7 @@ bridge (`Session`, `Pool`, `BgListenerHandle`), and `Env.io`.
 `Lanes/Services/Postgres/IO/Migration.lean`, 52 lines
 
 `IO/Core.lean` is the unified typed-store driver for both `Async` callers (`Pool` on `BgLoop`,
-running `DbM`/`SqlOp` with 1-RTT `DbM.both` pipelining, `prepare`/`migrate`, and `TypedStoreE`)
+running `DbM`/`SqlOp` with 1-RTT `DbM.both` pipelining, `prepare`/`migrate`, and `Db.Store`)
 and direct HTTP core loops (`Driver.backend` using `Engine.Wire`, sharing the pool's process-wide
 `Budget` and HA multi-host `HostBook`). `IO/Database.lean` is `Postgres.Database`, the store
 `main` chooses. `IO/Migration.lean` runs a migration's SQL from given rows in a transaction it
@@ -942,7 +942,7 @@ them:
 ## Not trusted
 
 Lean checks database transactions and handlers, the model checker (`Check.search_sound`,
-`Check.system_sound`), the refinement theory and every theorem in `Lanes/`, `LanesTests/` and
+`Check.search_sound_of_lawful`), the refinement theory and every theorem in `Lanes/`, `LanesTests/` and
 `examples/`.
 
 The checker's theorems hold for states whose `==` is equality, or a driver state whose `==` is

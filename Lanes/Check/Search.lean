@@ -147,7 +147,7 @@ structure Report (S L : Type) where
   fingerprinted : Bool := false
 
 /-- What a search's result says. Only `complete` is what the soundness theorems cover
-(`Check.search_sound`, `Check.system_sound_of_respects`). -/
+(`Check.search_sound`, `Check.search_sound_of_lawful`). -/
 inductive Verdict where
   /-- No property failed, and every reachable state within the constraint was explored. -/
   | complete

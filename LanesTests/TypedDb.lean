@@ -8,7 +8,7 @@ import Lanes.Services.Sqlite.IO.Database
 
 /-! Tests for typed DB ergonomics on v0.1 (`lanes_data schema`, `TableRef`, `WhereClause`,
 `OrderBy`, `Scalar` subtypes/enums/`ofFin`, `Postgres.Sql.ddl`/`indexesDiff`, `Sqlite.Sql.ddl`,
-`Jobs.Payload.json`, and decoupled `Worker.startDbMWith`). -/
+`Jobs.Payload.json`, and decoupled `Worker.start`). -/
 
 namespace LanesTests.TypedDb
 

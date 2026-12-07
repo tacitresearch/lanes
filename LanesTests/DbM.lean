@@ -626,7 +626,7 @@ def testAuditRegressions : Bool :=
     && !bigClause.eval { id := 512, name := "", balance := 0 }
   uniqParity && likeLinear && keysetValidOk && anyOfCapOk
 
-/-! ## Track F3: `DbM` `Jobs`, `Once`, `Auth.Rows`, `DbM.checkModel`/`DbM.dst`, `MigrationOp`, live `Worker.startDbM` -/
+/-! ## `DbM` `Jobs`, `Once`, `Auth.Rows`, `Check.Service.model` under `Check.search`/`Check.dstWithRole`, `MigrationOp`, live `Db.Worker.start` -/
 
 lanes_data structure MailJob where
   recipient : String
@@ -795,7 +795,7 @@ def miniRef : TableRef MiniDb Int64 MiniAccount where
 def miniDbNonNeg (db : MiniDb) : Bool :=
   db.rows.all fun a => 0 ≤ a.balance.toInt
 
-def testDbMCheckAndDst : Bool :=
+def testServiceCheckAndDst : Bool :=
   let init : MiniDb := TableMap.ofList [(1, { id := 1, balance := 10 })]
   let soundExec : Int64 → TxnM MiniDb String Bool := fun delta => do
     if delta.toInt < 0 then return false
@@ -913,8 +913,8 @@ def tests : List (String × Bool) :=
       testJobsDbM),
     ("Once & Auth.Rows DbM: requestHash mismatch, replay, pruneBeforeM, Sessions & Failures TableRef APIs",
       testOnceAndAuthDbM),
-    ("DbM.checkModel & DbM.dst: model checking, reproducible DST shrinking, and dstWithOutside composition",
-      testDbMCheckAndDst),
+    ("Check.Service.model: model checking and reproducible DST with store failures",
+      testServiceCheckAndDst),
     ("Migration consolidation: MigrationOp single source of truth for Postgres/SQLite SQL & schema",
       testMigrationConsolidation) ]
 

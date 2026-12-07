@@ -27,8 +27,9 @@ owners can be broken between their steps, so what an invariant mentions has one 
   order of them one at a time, so the database is one owner with a large step, without running
   one step at a time.
 - A connection owns one socket's protocol state. Its step is an I/O event.
-- A pure transition process (`Lanes/Model/`) models workers, protocols, and external services for
-  model checking and proofs.
+- A pure transition process (`Lanes/Model/`) models adapters and external services, and
+  `Check.Service.model` (`Lanes/Check/Service.lean`) models requests and jobs as tasks over the
+  store, for model checking and proofs.
 
 An application is a stateless process that keeps nothing it cannot lose.
 
