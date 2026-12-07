@@ -140,7 +140,7 @@ def liveSqlOp (liveTables : List String) (o : SqlOp) : SqlOp :=
     | .updateWhere _ _ _ true _ | .delete _ _ true | .deleteWhere _ _ true _ | .rawRead .. => o
 
 /-- Map a `SqlResult` returned by `liveSqlOp liveTables orig` back to the shape `orig` expects. -/
-def projectLiveSqlResult (orig : SqlOp) (res : SqlResult) : SqlResult :=
+private def projectLiveSqlResult (orig : SqlOp) (res : SqlResult) : SqlResult :=
   match orig, res with
   | .patch _ _ _ false, .row (some _) => .bool true
   | .patch _ _ _ false, .row none => .bool false
@@ -151,7 +151,7 @@ def projectLiveSqlResult (orig : SqlOp) (res : SqlResult) : SqlResult :=
   | _, _ => res
 
 /-- Fold a batch of `(origOp, execOp, result)` into `(projectedResults, newChanges, newSeen, newSpans)`. -/
-def foldSqlBatch (liveTables : List String) (trackChanges trackSpans : Bool)
+@[no_expose] def foldSqlBatch (liveTables : List String) (trackChanges trackSpans : Bool)
     (seen : Option Seen) (ops : List (SqlOp × SqlOp × SqlResult)) :
     List SqlResult × List Change × Option Seen × List Span :=
   let (projsRev, csRev, seen', spRev) :=
