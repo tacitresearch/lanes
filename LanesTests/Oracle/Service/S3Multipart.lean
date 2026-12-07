@@ -321,7 +321,7 @@ def exercise (b : Bucket) : Async (List (String × Bool) × List Json) := do
   let late ← r.complete small id3 [(1, etagOf s1), (2, etagOf s2)]
   let abortedAgain ← r.call (.abortUpload (k small) id3) (some (.abort (← r.upload id3)))
   let abortCompleted ← r.call (.abortUpload (k key) id) (some (.abort (← r.upload id)))
-  let head ← r.call (.head (k "big/a.bin")) none
+  let head ← r.call (.head (k "big/a.bin") (checksum := true)) none
   let lines := (← r.lines.get).toList
   return ([
     (s!"s3 multipart on moto: the server's upload of 5 MiB and 3 bytes completes, with the ETag `etagOf` gives its parts: {repr phase}",
