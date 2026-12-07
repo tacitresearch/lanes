@@ -11,7 +11,7 @@ import LanesTests.PostgresTls
 /-!
 The typed store's driver on a core's loop (`Lanes/Services/Postgres/IO/Core.lean`) against a
 live PostgreSQL, with `LANES_POSTGRES` set: the stores of `LanesTests/PostgresStore.lean`, served by
-`Http.start` and `Http.App.router` on `Postgres.Database`, on one loop and asked over HTTP.
+`Http.serve` and `Http.App.serveEffect` on `Postgres.Database`, on one loop and asked over HTTP.
 
 A transaction commits and a query reads it, a query's attempt is read only, calls take ids of
 two blocks in turn, writes of one row from two connections at once lose no update, and the

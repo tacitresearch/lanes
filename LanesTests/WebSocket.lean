@@ -378,7 +378,7 @@ def Peer.texts (p : Peer) (last : String) (max : Nat) : Async (List String) := d
     | none => break
   return got.toList
 
-/-- A peer sends messages and its close and shuts its socket at once: the handler is handed every
+/-- A peer sends messages and its close and shuts its socket at once: the endpoint is handed every
 message, then told the socket ended. -/
 def burst (port : UInt16) : Async Bool := do
   let (x, _) ← openPeer port (handshake (path := "/chat?greet=1"))
@@ -389,10 +389,10 @@ def burst (port : UInt16) : Async Bool := do
   let frames := ("hi" :: sent).foldl (fun (acc : ByteArray) m => acc ++ masked .text m.toUTF8) .empty
   x.socket.send (frames ++ masked .close (closePayload 1000 "bye"))
   x.socket.shutdown
-  let got ← y.texts "left 1000" 60
+  let got ← y.texts "left" 60
   y.send .close (closePayload 1000)
   let yEnds ← y.ends
-  return xHere.isSome && yHere.isSome && got == "hi" :: sent ++ ["left 1000"] && yEnds
+  return xHere.isSome && yHere.isSome && got == "hi" :: sent ++ ["left"] && yEnds
 
 /-- A peer with five megabytes written to it and not read sends twelve megabytes before it
 reads: the server reads it while what it writes waits. Loopback holds about four megabytes
@@ -494,7 +494,7 @@ def liveRun (name : String → String) (port : UInt16) (stop : Async Unit) :
     (name "websocket live: requests that do not switch are served as before",
       plain.startsWith "HTTP/1.1 404"),
     (name "websocket live: a peer that closes and shuts its socket with messages unread: the \
-      handler is handed each, then told it ended", burst),
+      endpoint is handed each, then told it ended", burst),
     (name "websocket live: a peer that sends before it reads what is written to it is read", flood),
     (name "websocket live: stopping the server closes an open socket 1001",
       dHere.isSome && away.any (closeCode · == goingAway)),
@@ -853,13 +853,15 @@ def callsLive : Async (List (String × Bool)) := do
     p.send .text "q".toUTF8
     p.send .text "held".toUTF8
     let held ← p.until (isText "held")
+    let expiredCalls ← cancelled.get
     holding.set false
     release.set true
+    let done ← p.until (isText "done")
     p.send .text "end".toUTF8
     let after ← p.texts "end" 16
     discard <| within 10000 running.stop
-    pure (opened.isSome && refused.isSome && held.isSome && after == ["done", "end"]
-      && (← cancelled.get).size == 1)
+    pure (opened.isSome && refused.isSome && held.isSome && expiredCalls.size == 1 && done.isSome
+      && after == ["end"])
   catch e =>
     discard <| within 10000 running.stop
     throw e

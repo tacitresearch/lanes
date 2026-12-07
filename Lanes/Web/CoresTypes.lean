@@ -88,7 +88,7 @@ structure Place where
   close : UInt32 → BaseIO Unit
   /-- An answer to a request waiting at this core's gate, given it after what the core is doing. -/
   answer : ReqId × Response → BaseIO Unit
-  /-- Deliver a typed push directly to an upgraded protocol (`id`) without colon-header encoding. -/
+  /-- Deliver a push to an upgraded protocol (`id`). -/
   push : ReqId → Upgrade.Push → BaseIO Unit := fun _ _ => pure ()
   /-- Wake a streamed response (`headId`) immediately so it pulls newly ready SSE events (#647). -/
   wakeStream : ReqId → BaseIO Unit := fun _ => pure ()
@@ -111,7 +111,7 @@ handler. Made on the core's thread and used by no other. -/
 structure Behind (α : Type) where
   /-- An input the gate admitted. `false`: it was refused, and its request is answered `503`. -/
   forward : α → BaseIO Bool
-  /-- Typed message delivered from an upgraded protocol (`headId`) without colon-header encoding;
+  /-- A message delivered from an upgraded protocol (`headId`);
   the handler calls `reply` with the acknowledgement (`.taken` or error response). -/
   onUpgrade : ReqId → Upgrade.Incoming → (Response → BaseIO Unit) → BaseIO Unit :=
     fun _ _ reply => reply (.text "no upgrade handler\n" 400)

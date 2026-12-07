@@ -147,8 +147,7 @@ def Watch.ofPayload? (p : String) : Option Watch := do
 
 def purpose : Auth.Purpose := { name := "lanes-live" }
 
-/-- The most bytes of a URL-carried watch token (`GET /_lanes/live?w=…`): one whose spans pass it
-is coarsened or omitted. -/
+/-- The most bytes of a watch token: one whose spans pass it is coarsened or omitted. -/
 def token_max : Nat := 480
 
 /-- The most bytes of a watch token carried in a POST subscription body (`POST /_lanes/live`),

@@ -316,28 +316,25 @@ structure WsCalls where
   /-- `(corrId, deadline_ms)` of each call in flight. -/
   inFlight : List (ReqId × Nat) := []
 
-namespace WsCalls
-
-def has (calls : WsCalls) (corrId : ReqId) : Bool := calls.inFlight.any (·.1 == corrId)
+def WsCalls.has (calls : WsCalls) (corrId : ReqId) : Bool := calls.inFlight.any (·.1 == corrId)
 
 /-- Admit the call `corrId` at `now_ms`. `false`: `gate.maxPending` calls are in flight, or one
 under `corrId` is; the socket is told `wsBusy corrId`. -/
-def admit (gate : GateConfig) (now_ms : Nat) (calls : WsCalls) (corrId : ReqId) : Bool × WsCalls :=
+def WsCalls.admit (gate : GateConfig) (now_ms : Nat) (calls : WsCalls) (corrId : ReqId) :
+    Bool × WsCalls :=
   if calls.has corrId || gate.maxPending ≤ calls.inFlight.length then (false, calls)
   else (true, { inFlight := (corrId, now_ms + gate.requestTimeout_ms) :: calls.inFlight })
 
 /-- The call `corrId` has its result. `false`: it is no longer in flight (it expired), and its
 result is dropped. -/
-def complete (calls : WsCalls) (corrId : ReqId) : Bool × WsCalls :=
+def WsCalls.complete (calls : WsCalls) (corrId : ReqId) : Bool × WsCalls :=
   if calls.has corrId then (true, { inFlight := calls.inFlight.filter (·.1 != corrId) })
   else (false, calls)
 
 /-- The calls whose deadline has passed at `now_ms`, which are in flight no more. -/
-def expire (now_ms : Nat) (calls : WsCalls) : List ReqId × WsCalls :=
+def WsCalls.expire (now_ms : Nat) (calls : WsCalls) : List ReqId × WsCalls :=
   let (due, keep) := calls.inFlight.partition (·.2 ≤ now_ms)
   (due.map (·.1), { inFlight := keep })
-
-end WsCalls
 
 /-- What a socket is sent when its call `corrId` is not admitted. -/
 def wsBusy (corrId : ReqId) : WebSocket.Message := .text s!"ws-busy:{corrId}"

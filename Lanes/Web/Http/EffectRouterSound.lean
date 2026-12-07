@@ -84,8 +84,8 @@ namespace WsCalls
 /-- A socket never has more than `gate.maxPending` calls in flight. -/
 theorem admit_bounded (gate : GateConfig) (now_ms : Nat) (calls : WsCalls) (corrId : ReqId)
     (h : calls.inFlight.length ≤ gate.maxPending) :
-    (admit gate now_ms calls corrId).2.inFlight.length ≤ gate.maxPending := by
-  unfold admit
+    (WsCalls.admit gate now_ms calls corrId).2.inFlight.length ≤ gate.maxPending := by
+  unfold WsCalls.admit
   split
   · exact h
   · next hc =>
@@ -96,20 +96,20 @@ theorem admit_bounded (gate : GateConfig) (now_ms : Nat) (calls : WsCalls) (corr
 /-- With `gate.maxPending` calls in flight, the next is refused and nothing changes. -/
 theorem admit_full (gate : GateConfig) (now_ms : Nat) (calls : WsCalls) (corrId : ReqId)
     (h : gate.maxPending ≤ calls.inFlight.length) :
-    admit gate now_ms calls corrId = (false, calls) := by
-  simp [admit, h]
+    WsCalls.admit gate now_ms calls corrId = (false, calls) := by
+  simp [WsCalls.admit, h]
 
 /-- A call under an id already in flight is refused and nothing changes. -/
 theorem admit_duplicate (gate : GateConfig) (now_ms : Nat) (calls : WsCalls) (corrId : ReqId)
-    (h : calls.has corrId = true) : admit gate now_ms calls corrId = (false, calls) := by
-  simp [admit, h]
+    (h : calls.has corrId = true) : WsCalls.admit gate now_ms calls corrId = (false, calls) := by
+  simp [WsCalls.admit, h]
 
 /-- An admitted call is in flight, due `gate.requestTimeout_ms` after it was admitted. -/
 theorem admit_inFlight (gate : GateConfig) (now_ms : Nat) (calls : WsCalls) (corrId : ReqId)
-    (h : (admit gate now_ms calls corrId).1 = true) :
-    (admit gate now_ms calls corrId).2.inFlight
+    (h : (WsCalls.admit gate now_ms calls corrId).1 = true) :
+    (WsCalls.admit gate now_ms calls corrId).2.inFlight
       = (corrId, now_ms + gate.requestTimeout_ms) :: calls.inFlight := by
-  unfold admit at h ⊢
+  unfold WsCalls.admit at h ⊢
   split
   · simp_all
   · rfl
