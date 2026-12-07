@@ -15,7 +15,8 @@ public import Lanes.Services.Postgres.Live
 public import Lanes.Web.Http.Gate
 public import Lanes.Web.Http.LiveWire
 
-/-! Pure state types, retry decisions, deadline/cancel/stop planners, and schema DDL builders for the typed `DbM` PostgreSQL driver (`Lanes/Services/Postgres/IO/Core.lean`). -/
+/-! Pure state types, retry decisions, deadline/cancel/stop planners, and schema DDL builders for
+the typed `DbM` PostgreSQL driver (`Lanes/Services/Postgres/IO/Core.lean`). -/
 
 @[expose] public section
 

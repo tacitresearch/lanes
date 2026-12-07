@@ -11,7 +11,8 @@ public import Lanes.Db.DbM
 public import Lanes.Db.Version
 public import Lanes.Web.Http.LiveWire
 
-/-! One attempt of a `DbM` transaction on a PostgreSQL connection (`Typed.DbMLiveStage`), which both drivers in `Lanes/Services/Postgres/IO/Core.lean` run. -/
+/-! One attempt of a `DbM` transaction on a PostgreSQL connection (`Typed.DbMLiveStage`), which
+both drivers in `Lanes/Services/Postgres/IO/Core.lean` run. -/
 
 @[expose] public section
 
@@ -405,10 +406,6 @@ theorem advance_begins {iso : Isolation} {m : Moment} {liveTables : List String}
       · simp only [Bool.false_eq_true, ↓reduceIte, Step.send.injEq, and_imp]
         rintro rfl _
         rfl
-
-theorem beginWatch_begins {S E α : Type} (t : QueryME S E α) :
-    ∃ stage, beginWatch t = .send (.beginThen .serializableReadOnly Live.snapshot) stage :=
-  ⟨_, rfl⟩
 
 private theorem oneText_error {A : Type} {r : Reply} {ended : Attempt A}
     (h : Stage.oneText r = .error ended) : ∀ a, ended ≠ .committed a := by
