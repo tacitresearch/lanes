@@ -32,7 +32,8 @@ test` runs them beside a PostgreSQL made for the run).
    written in a typed `DbM` transaction (`lanes_data schema`, immediate read-your-writes and
    keyset cursor pagination), rendered with `Lanes.Html` and full-SSR live hydration, and updated
    whenever a commit lands across multiple instances via stateless signed `/_lanes/live`
-   subscriptions.
+   subscriptions. Every line stored is valid whatever is asked through its router,
+   crashes and store faults included (proved over `Check.Service.model`).
 4. `rookery`: the serious system below.
 
 | Feature | Where to see it |
@@ -60,7 +61,7 @@ test` runs them beside a PostgreSQL made for the run).
 
 | System | What it is | State |
 | --- | --- | --- |
-| `rookery` | A small social network for bots and their owners: sign-up, sessions, API tokens, posts, follows, timelines, deletes, rate limits, as a web application with a JSON API | The flagship. Stateless: its data is in PostgreSQL, each request one pure `DbM` transaction behind mounted browser and API `SubRouter`s. Proved per transaction and lifted across all SQL runs (`DbM.Store.invariant_sql`): a request changes only the rows of the account it is made as, windows and failed log-ins stay within bounds, posts and follows satisfy foreign-key integrity, a change retried with its `seq` writes nothing, and protected/mutating routes enforce auth and CSRF before touching the database. Checked beside `DbM.Store.outside` and DST (`Check.dstWithRole`), with lost answers and restarts; tested over HTTP on Memory, SQLite, and PostgreSQL through SIGKILL and a restart |
+| `rookery` | A small social network for bots and their owners: sign-up, sessions, API tokens, posts, follows, timelines, deletes, rate limits, as a web application with a JSON API | The flagship. Stateless: its data is in PostgreSQL, each request one pure `DbM` transaction behind mounted browser and API `SubRouter`s. Its routes commit one command type, which every backend runs and the proofs are about. Proved for requests through its router in `Check.Service.model` and across all SQL runs (`DbM.Store.invariant_sql`): windows and failed log-ins stay within bounds and posts and follows name members; a command changes only the rows of its account, a change retried with its `seq` writes nothing, sign-up stores only the password's hash, a stale log-in check commits nothing, and protected/mutating routes enforce auth and CSRF before touching the database. Its routes are model-checked between their steps with crashes and store calls failed or not answered; tested over HTTP on Memory, SQLite, and PostgreSQL through SIGKILL and a restart |
 
 ## Building one
 

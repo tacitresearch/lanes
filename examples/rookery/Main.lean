@@ -5,9 +5,9 @@ import Lanes.Services.Sqlite.IO.Database
 /-!
 `rookery [--memory] [port] [secrets] [memory_kib] [maxPerWindow] [lockout_s]`.
 
-Serves on `--memory`, `DATABASE_URL=sqlite:PATH`, or PostgreSQL (`DATABASE_URL` / `PG*` /
-`LANES_DB_*`) using schema-generated DDL (`RookeryDb.postgresDdl` / `RookeryDb.sqliteDdl`),
-verifying `RookeryDb.schema` before listening directly on per-core loops via `App.serveEffect`.
+Serves in memory (`--memory`), on SQLite (`DATABASE_URL=sqlite:PATH`), or on PostgreSQL
+(`DATABASE_URL`, `PG*`, `LANES_DB_*`). It runs the migrations and refuses to start on tables that
+differ from `RookeryDb.schema`.
 -/
 
 open Lanes Rookery

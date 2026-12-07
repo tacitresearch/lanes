@@ -1,9 +1,6 @@
 import Chat.Domain
 
-/-!
-The room's front: typed `EffectRouter`, HTML templates with full-SSR live hydration, keyset cursor
-pagination (`GET /lines?after=<id>`), and `POST /say` with immediate read-your-writes.
--/
+/-! The room over HTTP: its page, `GET /lines` (after a cursor with `?after=<id>`) and `POST /say`, in pure functions. -/
 
 namespace Chat.Web
 
@@ -40,8 +37,6 @@ def Page (ns : List ChatLine) (live : Option Http.Effect.LiveToken := none) : Ht
     </body>
   </html>
 
-/-- Attach live-query token, version, and rewatch headers. Because `recentLines` always watches the
-same full-table span on `lines`, a request that already sent its watch token needs no rewatch. -/
 def withLiveHeaders (req : Http.Request) (resp : Http.Response)
     (tok? : Option Http.Effect.LiveToken) : Http.Response :=
   match tok? with
@@ -49,6 +44,7 @@ def withLiveHeaders (req : Http.Request) (resp : Http.Response)
   | some tok =>
     let r := match tok.token with
       | some t =>
+        -- `recentLines` reads the same span of `lines` every time, so a token sent still covers it.
         let rewatch := if (req.header? Http.Live.watchingHeader).isSome then "0" else "1"
         (resp.withHeader Http.Live.tokenHeader t).withHeader Http.Live.rewatchHeader rewatch
       | none => resp
@@ -56,11 +52,9 @@ def withLiveHeaders (req : Http.Request) (resp : Http.Response)
     | some v => r.withHeader "lanes-version" v
     | none => r
 
-/-- Whether `request` was submitted as a URL-encoded HTML form. -/
 def isForm (request : Http.Request) : Bool :=
   (request.header? "content-type").any (·.toLower.startsWith "application/x-www-form-urlencoded")
 
-/-- A line from a form field (`line`) or raw UTF-8 body: at most `line_max` bytes, on one line. -/
 def line? (request : Http.Request) : Except Http.Response Line := do
   let text ←
     if isForm request then
@@ -97,9 +91,9 @@ def onSayOutcome (req : Http.Request) : Db.Outcome ChatError ChatLine → Http.R
   | .unknown _ => .text "The line may or may not have been said.\n" 504
 
 abbrev Router :=
-  Http.Effect.EffectRouter ChatQuery ChatTxn Http.Effect.NoExt ChatError
+  Http.Effect.EffectRouter ChatQuery ChatCmd Http.Effect.NoExt ChatError
 
-def subRouter : Http.Effect.SubRouter ChatQuery ChatTxn Unit Http.Effect.NoExt ChatError where
+def subRouter : Http.Effect.SubRouter ChatQuery ChatCmd Unit Http.Effect.NoExt ChatError where
   endpoints := [
     .eff "home" Routes.home { csrf := false } fun () () ctx => do
       let (res, tok?) ← Http.Effect.RouteEff.runLiveQuery recentLines (Routes.lines.link ())
@@ -118,7 +112,7 @@ def subRouter : Http.Effect.SubRouter ChatQuery ChatTxn Unit Http.Effect.NoExt C
       match line? ctx.request with
       | .error resp => return resp
       | .ok line =>
-        let res ← Http.Effect.RouteEff.runTxn (sayLine line)
+        let res ← Http.Effect.RouteEff.runTxn (ChatCmd.say line)
         return onSayOutcome ctx.request res
   ]
 

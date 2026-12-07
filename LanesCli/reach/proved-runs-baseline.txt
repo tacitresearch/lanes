@@ -1,9 +1,3 @@
 # package name reason: a definition of an example that its gated theorems are about though its `main` does not reach it. `lake exe lanesReach --fix --app examples/<name>` removes lines; none is added without a reason of its own.
 counter Counter.Op.txn unreviewed: nothing served reached it when the check began
-chat Chat.cmdHandler unreviewed: nothing served reached it when the check began
 payments Shop.Payments.Status.next unreviewed: nothing served reached it when the check began
-rookery Rookery.Request.name unreviewed: nothing served reached it when the check began
-rookery Rookery.Web.checkLogInCredentials unreviewed: nothing served reached it when the check began
-rookery Rookery.Web.hashSignUp unreviewed: nothing served reached it when the check began
-rookery Rookery.cmdHandler unreviewed: nothing served reached it when the check began
-rookery Rookery.run unreviewed: nothing served reached it when the check began

@@ -1,18 +1,11 @@
 import Rookery.Domain
 
-/-!
-# Authentication, typed routes, and password extension effect for rookery
-
-Defines two separate `Effect.AuthScheme`s — `browserAuth` (cookie sessions + CSRF + `Flash`) for
-`browserSubRouter`, and `apiAuthScheme` (Bearer tokens + JSON errors) for `apiSubRouter` under
-`prefixSegs := ["api"]` — eliminating any `req.path.head? == some "api"` dispatch hack.
--/
+/-! # Rookery's settings, routes, the browser's and the bots' authentication, and password work -/
 
 namespace Rookery.Web
 
 open Lanes Lanes.Http Lanes.Http.Effect
 
-/-- Deployment settings for the web layer. -/
 structure Settings where
   keys : Auth.Keys
   session_s : Nat := 30 * 24 * 3600
@@ -68,10 +61,15 @@ structure BotUser where
   generation : Int64
   deriving DecidableEq, Repr
 
-/-- Extension effect for off-loop Argon2id password hashing and verification (with rehash). -/
+/-- Password work, run off the loop: Argon2id is slow by design. -/
 inductive PasswordExt : Type → Type where
   | hash (password : String) : PasswordExt (Option String)
   | check (password : String) (stored : Option String) : PasswordExt Checked
+
+/-- The answer when no salt could be drawn. -/
+def PasswordExt.refused : {β : Type} → PasswordExt β → β
+  | _, .hash _ => none
+  | _, .check _ stored => .wrong stored
 
 /-- Session cookie payload and CSRF binding scope. -/
 def sessionOf (name : Name) (session : Int64) : String :=
@@ -106,7 +104,6 @@ def forbidden : Http.Response :=
 def jsonError (text : String) (status : Nat) : Http.Response :=
   Http.Response.json (Json.mkObj [("error", toJson text)]).compress status
 
-/-- Browser sub-router authentication: signed session cookies, CSRF form tokens, and flash notices. -/
 def browserAuth (s : Settings) : AuthScheme RookeryQuery BrowserUser where
   verify now_s req :=
     (req.cookie? sessionCookie >>= Auth.verify s.keys { name := "session" } now_s >>= numbered?).map
@@ -117,7 +114,6 @@ def browserAuth (s : Settings) : AuthScheme RookeryQuery BrowserUser where
   onUnauthenticated _ := notLoggedIn
   onForbidden _ := forbidden
 
-/-- Bot API sub-router authentication: signed Bearer tokens, JSON errors, no cookies. -/
 def apiAuthScheme (s : Settings) : AuthScheme RookeryQuery BotUser where
   verify now_s req :=
     (bearer? req >>= Auth.verify s.keys { name := "api" } now_s >>= numbered?).map
@@ -127,7 +123,7 @@ def apiAuthScheme (s : Settings) : AuthScheme RookeryQuery BotUser where
   onUnauthenticated _ := jsonError "a token is missing or does not verify" 401
   onForbidden _ := jsonError "forbidden" 403
 
-/-- Pure Argon2id check returning `.right hash (some newHash)` when the stored cost differs. -/
+/-- The password against the stored hash; right at another cost, it is hashed again at this one. -/
 def check (s : Settings) (salt : ByteArray) (h : salt.size = 16) (password : String)
     (stored : Option String) : Checked :=
   match stored, stored >>= Auth.Stored.read? with
@@ -138,9 +134,8 @@ def check (s : Settings) (salt : ByteArray) (h : salt.size = 16) (password : Str
     | .rehash => .right hash ((s.password.hash salt h password).map Auth.Phc.encode)
   | _, _ => .wrong stored
 
-/-- Deterministic interpreter for `PasswordExt` used by `EffectRouter.Loopback` and proofs. -/
-def runPasswordExtPure (s : Settings) (salt : ByteArray) (h : salt.size = 16) :
-    ∀ {β : Type}, PasswordExt β → β
+def runPasswordExt (s : Settings) (salt : ByteArray) (h : salt.size = 16) :
+    {β : Type} → PasswordExt β → β
   | _, .hash password => (s.password.hash salt h password).map Auth.Phc.encode
   | _, .check password stored => check s salt h password stored
 

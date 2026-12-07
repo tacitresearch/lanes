@@ -1,14 +1,16 @@
 import Lanes.Check
 import Lanes.Testing
+import Proofs.Service
 import Tests.Web
 
 /-!
-# Rookery's log-in route between its steps (`Check.Service.model`)
+# Rookery's routes between their steps (`Check.Service.model`)
 
-`POST /login` reads the stored hash, checks the password off the loop, then opens a session in
-a transaction. Two log-ins of an account whose hash has an older cost run here as `Web.router`
-decides them, every way their steps interleave: the first to commit stores the hash again, which
-makes the other's check stale.
+Requests run here as `Web.router` decides them, every way their steps interleave. `POST /login`
+reads the stored hash, checks the password off the loop, then opens a session in a transaction:
+of two log-ins of an account whose hash has an older cost, the first to commit stores the hash
+again, which makes the other's check stale. Posts, a sign-up, a follow and failed log-ins keep
+`Valid` at its bounds.
 -/
 
 namespace Rookery.Check.ServiceTests
@@ -26,24 +28,19 @@ def logIn : Http.Request :=
   webPost "login" [("name", "ann"), ("password", "longenough"),
     ("csrf", Auth.formToken settings.keys "")] none (arrived_ms := 3000 * 1000)
 
-def routes : Service.Routes RookeryQuery RookeryTxn PasswordExt RookeryDb RookeryError Unit Unit where
-  query q := q
-  cmd c := c
-  ext := runPasswordExtPure settings salt rfl
-
 abbrev St := Service.State Nat RookeryDb Unit Nat Unit
 
 instance : BEq St := instBEqOfDecidableEq
 
-def app (requests : List Http.Request) (faults : Service.Faults := {}) :
+def app (db : RookeryDb) (now_ms : Nat) (requests : List Http.Request) (faults : Service.Faults) :
     Service.App Nat RookeryDb RookeryError Unit Unit Nat Unit Empty where
   task i := match requests[i]? with
-    | some request => routes.decide (Web.router config settings) (·.status) request
+    | some request => route config settings (runPasswordExt settings salt rfl) (·.status) request
     | none => .done 0
-  db := start
+  db
   todo := List.range requests.length
   outside := Service.silent Unit Unit
-  now_ms := 3000 * 1000
+  now_ms
   faults
 
 def answered (s : St) (status : Nat) : Nat := (s.results.filter (·.2 == status)).length
@@ -63,7 +60,8 @@ def claims (crashes : Nat) : List (Check.Property St) :=
       !idle s || answered s 504 > 0 || s.results.length < 2 || sessions s == answered s 303 ]
 
 def check (faults : Service.Faults := {}) (extra : List (Check.Property St) := []) :=
-  Check.search (Service.model (app [logIn, logIn] faults)) (claims faults.crashes ++ extra) {} Service.Label.kind
+  Check.search (Service.model (app start (3000 * 1000) [logIn, logIn] faults))
+    (claims faults.crashes ++ extra) {} Service.Label.kind
 
 def interleaved :=
   check {}
@@ -81,10 +79,68 @@ def faulty :=
       .sometimes "a log-in crashes after its session is open" fun s =>
         idle s && s.results.length == 1 && sessions s == 2 ]
 
+/-! ## `Valid` at its bounds -/
+
+def now_ms : Nat := 1500 * 1000
+
+def asAnn (path : String) (fields : List (String × String)) : Http.Request :=
+  webPost path (fields ++ [("csrf", Auth.formToken settings.keys (sessionOf ann 7))])
+    (some (cookieOf ann 7)) (arrived_ms := now_ms)
+
+def anonymous (path : String) (fields : List (String × String)) : Http.Request :=
+  webPost path (fields ++ [("csrf", Auth.formToken settings.keys "")]) none (arrived_ms := now_ms)
+
+def valid : Check.Property St :=
+  .always "no window or account is over its bound, and every post and follow names members"
+    fun s => decide (Valid config s.db)
+
+def faults : Service.Faults := { crashes := 1, storeFails := 1, storeUnknowns := 1 }
+
+def posts :=
+  Check.search
+    (Service.model (app seededDb now_ms
+      [asAnn "post" [("body", "one")], asAnn "post" [("body", "two")], asAnn "post" [("body", "three")]]
+      faults))
+    [ valid,
+      .sometimes "the window is full, and a third post was refused" fun s =>
+        idle s && answered s 303 == 3 && s.db.posts.entries.length == 2
+          && (s.db.windows.get "ann").map (·.count) == some 2 ]
+    {} Service.Label.kind
+
+def follow :=
+  Check.search
+    (Service.model (app seededDb now_ms
+      [anonymous "signup" [("name", "bob"), ("password", "bob password")],
+        asAnn "follow" [("name", "bob")]]
+      faults))
+    [ valid,
+      .sometimes "ann follows bob, signed up beside her" fun s =>
+        (s.db.follows.get ("ann", "bob")).isSome,
+      .sometimes "a follow before the sign-up finds no account" fun s =>
+        idle s && (s.db.members.get "bob").isSome && s.db.follows.entries.isEmpty ]
+    {} Service.Label.kind
+
+def failed :=
+  Check.search
+    (Service.model (app seededDb now_ms
+      [anonymous "login" [("name", "ann"), ("password", "not the one")],
+        anonymous "login" [("name", "ann"), ("password", "nor this one")]]
+      faults))
+    [ valid,
+      .sometimes "ann's failed log-ins are at the bound, and she is locked out" fun s =>
+        (s.db.failures.get "ann").any fun r => r.locked && r.failures == 2 ]
+    {} Service.Label.kind
+
 def results : List Testing.Result :=
   [ .check "rookery's log-in route, two at once: a stale check opens no session" interleaved
       (interleaved.renderModel (fun _ => "") reprStr),
     .check "rookery's log-in route, two at once, with a crash, a failed and an unanswered store call"
-      faulty (faulty.renderModel (fun _ => "") reprStr) ]
+      faulty (faulty.renderModel (fun _ => "") reprStr),
+    .check "rookery's post route, three at once at a window of two, with faults: Valid" posts
+      (posts.renderModel (fun _ => "") reprStr),
+    .check "rookery's sign-up beside a follow of the account, with faults: Valid" follow
+      (follow.renderModel (fun _ => "") reprStr),
+    .check "rookery's log-in route, two failed at a bound of two, with faults: Valid" failed
+      (failed.renderModel (fun _ => "") reprStr) ]
 
 end Rookery.Check.ServiceTests
