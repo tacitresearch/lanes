@@ -39,6 +39,10 @@ lake exe lanes stats       # trusted-line total
   run. Applications declare custom needs with `.own`. CI's `test` jobs require `openssl` (plus
   `redis` in `live`), `rookery` requires `postgres`, and nightly `services.yml` requires
   PostgreSQL, `psql`, and `openssl`.
+- `lanesTest` runs each group of tests under a limit: a group that has not ended after ten minutes,
+  or after `LANES_TEST_LIMIT_S` seconds, is a failure that names the group, and the run goes on
+  (`LanesTests/Live.lean`, `bounded`). A test that waits on something another thread does waits
+  with a deadline of its own and fails by assertion.
 - **Small bounds on every PR, large bounds on a schedule.** Each example's `lake test` stays under
   a minute, and PR CI under ten minutes. Model checks have a small exact version in `lake test`
   (still reaching every `sometimes` witness) and a large exact version in `LanesTests/Large.lean` run
