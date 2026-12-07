@@ -136,11 +136,6 @@ def call (a : Account) (key : String) (c : Create) : Client.Call :=
 def namePayload : Db.Jobs.Payload Name where
   encode name := name.val
   decode := Name.of?
-  decode_encode name := by
-    unfold Name.of?
-    split
-    · rfl
-    · next h => exact absurd name.property h
 
 /-- A name, a colon and a run's key. -/
 def keyPayload : Db.Jobs.Payload (Name × Db.Jobs.Run) :=

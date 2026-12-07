@@ -637,7 +637,7 @@ theorem hook?_create (config : Config) (c : Charge) (h : 0 ≤ c.amount) (intent
     (status : Payments.Status) :
     config.hook? ⟨intent, status, (config.create c).amount, (config.create c).metadata⟩
       = some ⟨intent, status, c⟩ := by
-  simp [Config.hook?, Config.charge?, Config.create, List.lookup, Payload.int64.decode_encode,
+  simp [Config.hook?, Config.charge?, Config.create, List.lookup, Payload.decode_encode (p := Payload.int64),
     Int64.ofNat_toNatClampNeg _ h]
 
 /-- A webhook about a payment another shop of the account made says nothing to this one. -/

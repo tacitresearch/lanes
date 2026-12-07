@@ -333,4 +333,133 @@ def Codec.map {α β : Type} (c : Codec β) (to : α → β) (back : β → α) 
   fromJson?_toJson a := by rw [c.fromJson?_toJson]; simp [Functor.map, Except.map, h]
   toJson_ne_null a := c.toJson_ne_null (to a)
 
+/-! ### Values their text gives back -/
+
+private theorem nodup_dedupFields : ∀ {l : List (String × Json)},
+    l.Pairwise (fun a b => a.1 ≤ b.1) → ((dedupFields l).map Prod.fst).Nodup
+  | [], _ => by simp [dedupFields]
+  | [_], _ => by simp [dedupFields]
+  | a :: b :: bs, hpw => by
+    rw [dedupFields_cons_cons]
+    have hpw_rest := (List.pairwise_cons.mp hpw).2
+    split
+    · exact nodup_dedupFields hpw_rest
+    · rename_i hne
+      rw [List.map_cons, List.nodup_cons]
+      refine ⟨?_, nodup_dedupFields hpw_rest⟩
+      intro hmem
+      obtain ⟨q, hq, hqa⟩ := List.mem_map.mp hmem
+      have hq_in : q ∈ b :: bs := mem_dedupFields hq
+      have hab : a.1 ≤ b.1 := (List.pairwise_cons.mp hpw).1 b (by simp)
+      rcases List.mem_cons.mp hq_in with rfl | hq_bs
+      · exact hne hqa.symm
+      · have hbq : b.1 ≤ q.1 := (List.pairwise_cons.mp hpw_rest).1 q hq_bs
+        exact hne (Std.le_antisymm hab (hqa ▸ hbq))
+
+private theorem pairwise_dedupFields : ∀ {l : List (String × Json)},
+    l.Pairwise (fun a b => a.1 ≤ b.1) → (dedupFields l).Pairwise (fun a b => a.1 ≤ b.1)
+  | [], _ => by simp [dedupFields]
+  | [_], _ => by simp [dedupFields]
+  | a :: b :: bs, hpw => by
+    rw [dedupFields_cons_cons]
+    have hpw_rest := (List.pairwise_cons.mp hpw).2
+    split
+    · exact pairwise_dedupFields hpw_rest
+    · exact List.pairwise_cons.mpr ⟨fun y hy =>
+        (List.pairwise_cons.mp hpw).1 y (mem_dedupFields hy), pairwise_dedupFields hpw_rest⟩
+
+private theorem pairwise_sortFields (fields : List (String × Json)) :
+    (sortFields fields).Pairwise (fun a b => a.1 ≤ b.1) := by
+  have := List.pairwise_mergeSort (le := fun a b : String × Json => decide (a.1 ≤ b.1))
+    (fun a b c h1 h2 => by simp only [decide_eq_true_eq] at *; exact Std.le_trans h1 h2)
+    (fun a b => by rcases Std.le_total (a := a.1) (b := b.1) with h | h <;> simp [h]) fields
+  exact this.imp (by simp)
+
+private theorem dedupFields_of_nodup : ∀ {l : List (String × Json)},
+    (l.map Prod.fst).Nodup → dedupFields l = l
+  | [], _ => rfl
+  | [_], _ => rfl
+  | a :: b :: bs, hnd => by
+    rw [List.map_cons, List.nodup_cons] at hnd
+    have hne : a.1 ≠ b.1 := fun heq => hnd.1 (by simp [heq])
+    rw [dedupFields_cons_cons, ite_eq_right hne, dedupFields_of_nodup hnd.2]
+
+theorem mkObj_dedupFields_sortFields (fields : List (String × Json)) :
+    mkObj (dedupFields (sortFields fields)) = mkObj fields := by
+  have hpw := pairwise_dedupFields (pairwise_sortFields fields)
+  have hsort : sortFields (dedupFields (sortFields fields)) = dedupFields (sortFields fields) :=
+    List.mergeSort_of_pairwise (hpw.imp fun h => by simpa using h)
+  simp only [mkObj, hsort, dedupFields_of_nodup (nodup_dedupFields (pairwise_sortFields fields))]
+
+/-- An object of plain values, built by `mkObj`, is plain. -/
+theorem plain_mkObj {fields : List (String × Json)} (h : ∀ f ∈ fields, f.2.Plain) :
+    (mkObj fields).Plain := by
+  have hmem : ∀ f ∈ dedupFields (sortFields fields), f ∈ fields := fun f hf =>
+    List.mem_mergeSort.mp (mem_dedupFields hf)
+  refine ⟨?_, by simpa [mkObj, NoExponent] using fun k v hf => (h _ (hmem (k, v) hf)).2⟩
+  have hmap : ((dedupFields (sortFields fields)).map fun p => (p.1, p.2.normalize))
+      = dedupFields (sortFields fields) := by
+    conv => rhs; rw [← List.map_id (dedupFields (sortFields fields))]
+    exact List.map_congr_left fun p hp => Prod.ext rfl (h p (hmem p hp)).1
+  have : (mkObj fields).normalize
+      = mkObj ((dedupFields (sortFields fields)).map fun p => (p.1, p.2.normalize)) := by
+    simp [mkObj, normalize]
+  rw [this, hmap, mkObj_dedupFields_sortFields]
+
+theorem plain_tag (t : String) {args : Json} (h : args.Plain) : (tag t args).Plain := by
+  unfold tag
+  split
+  · simp [Plain, normalize, NoExponent]
+  · have := plain_mkObj (fields := [(t, args)]) (by simpa using h)
+    simpa [mkObj, sortFields] using this
+
+/-- Every value the fields write is plain. -/
+class Fields.Plain {α : Type} (c : Fields α) : Prop where
+  plain : ∀ a, ∀ p ∈ c.write a, p.2.Plain
+
+instance : Fields.Plain (Lanes.Fields.unit (V := Json)) := ⟨fun _ _ h => nomatch h⟩
+
+instance {α β : Type} (a : Fields α) (b : Fields β) [Fields.Plain a] [Fields.Plain b] :
+    Fields.Plain (Lanes.Fields.pair a b) :=
+  ⟨fun x p hp => (List.mem_append.mp hp).elim (Fields.Plain.plain x.1 p) (Fields.Plain.plain x.2 p)⟩
+
+instance {α β : Type} (c : Fields β) [Fields.Plain c] (to : α → β) (back : β → α)
+    (h : ∀ a, back (to a) = a) : Fields.Plain (Lanes.Fields.map c to back h) :=
+  ⟨fun a => Fields.Plain.plain (c := c) (to a)⟩
+
+instance (key : String) {β : Type} [ToJson β] [FromJson β] [LawfulJson β] [PlainJson β] :
+    Fields.Plain (Fields.field key (β := β)) :=
+  ⟨fun b p hp => by rw [List.mem_singleton.mp hp]; exact toJson_plain b⟩
+
+theorem Fields.plain_object {α : Type} (c : Fields α) [Fields.Plain c] (a : α) :
+    (c.object a).Plain :=
+  plain_mkObj fun p hp => Fields.Plain.plain a p (List.mem_filter.mp hp).1
+
+/-- Every constructor's arguments are written as a plain value. -/
+class Alts.Plain {α : Type} (c : Alts α) : Prop where
+  plain : ∀ a, (c.write a).2.Plain
+
+instance {α : Type} (tag : String) (c : Fields α) [Fields.Plain c] (h : c.keys.Nodup) :
+    Alts.Plain (Alts.ctor tag c h) :=
+  ⟨c.plain_object⟩
+
+instance {α β : Type} (a : Alts α) (b : Alts β) [Alts.Plain a] [Alts.Plain b]
+    (h : (a.tags.all fun t => !b.tags.contains t) = true) : Alts.Plain (Lanes.Alts.sum a b h) :=
+  ⟨fun | .inl x => Alts.Plain.plain x | .inr y => Alts.Plain.plain y⟩
+
+instance {α β : Type} (c : Alts β) [Alts.Plain c] (to : α → β) (back : β → α)
+    (h : ∀ a, back (to a) = a) : Alts.Plain (Lanes.Alts.map c to back h) :=
+  ⟨fun a => Alts.Plain.plain (c := c) (to a)⟩
+
+/-- Every value the codec writes is plain: what `lanes_data` makes `PlainJson` from. -/
+class Codec.Plain {α : Type} (c : Codec α) : Prop where
+  plain : ∀ a, (c.toJson a).Plain
+
+instance {α : Type} (c : Fields α) [Fields.Plain c] (h : c.keys.Nodup) :
+    Codec.Plain (Codec.object c h) :=
+  ⟨c.plain_object⟩
+
+instance {α : Type} (c : Alts α) [Alts.Plain c] : Codec.Plain (Codec.ofAlts c) :=
+  ⟨fun a => plain_tag _ (Alts.Plain.plain a)⟩
+
 end Lanes.Json

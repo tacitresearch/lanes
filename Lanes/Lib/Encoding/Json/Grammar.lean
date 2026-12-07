@@ -199,4 +199,23 @@ decreasing_by
     simp only [obj.sizeOf_spec]
     omega
 
+/-- No number has a fraction: each is written by its digits alone, which bound its length. -/
+def NoExponent : Json → Prop
+  | .num n => n.exponent = 0
+  | .arr elems => ∀ e ∈ elems.toList, NoExponent e
+  | .obj fields => ∀ f ∈ fields.toList, NoExponent f.2
+  | _ => True
+termination_by j => j
+decreasing_by
+  all_goals first
+    | (have := Array.sizeOf_lt_of_mem (Array.mem_toList_iff.mp ‹_›)
+       simp only [arr.sizeOf_spec]; omega)
+    | (have := sizeOf_field_lt (Array.mem_toList_iff.mp ‹_›)
+       simp only [obj.sizeOf_spec]; omega)
+
+/-- A value its own text gives back, whatever its size: the fields of its objects are sorted with
+no key twice, and its numbers are whole. -/
+def Plain (j : Json) : Prop :=
+  j.normalize = j ∧ NoExponent j
+
 end Lanes.Json

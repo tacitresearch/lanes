@@ -15,6 +15,8 @@ namespace Rookery
 
 open Lanes Lanes.Db Lanes.Db.DbM
 
+instance : apiKeysCodec.payload.Lawful := by unfold apiKeysCodec; infer_instance
+
 variable (config : Config)
 
 /-! ## Per-account isolation and inductive step predicate -/
