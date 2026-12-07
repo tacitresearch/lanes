@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
 import Lanes.Check
+import Lanes.Proofs
 
 /-! # The lease worker in the service model: two workers on one table, with crashes and unknown outcomes -/
 
@@ -139,6 +140,29 @@ def starved :=
   let forever : Check.Model W L :=
     { model with next := fun w => model.next { w with faults := { w.faults with storeFails := 1 } } }
   Check.live forever (Service.fairness app) [Lease.finishes (Lease.jobs q ref ·.db) 1]
+
+/-! ## The theorems, of the model these checks run -/
+
+instance : q.payload.Lawful := inferInstanceAs Payload.text.Lawful
+
+theorem table_idWell : Queue.IdWell ref (table [1]) := .of_all (by decide +kernel)
+
+/-- `Lease.oneLease` of this model: its table, application and hook meet the theorem's premises,
+whatever the faults and the answers. -/
+theorem one_lease (faults : Service.Faults) (said : List Said) :
+    ((Service.model (app faults said)).toSpecWith fun w => Lease.fits ref w.db).Invariant fun w =>
+      Lease.OneLease (view w) = true ∧ Lease.LeasesApart (view w) = true :=
+  Lease.oneLease (fun _ => rfl) (Queue.standalone_clash_same q.name) table_idWell
+    (Queue.standalone_keyNoClash q.name table_idWell (by decide +kernel))
+    (.of_all (by decide +kernel)) (fun _ => trivial) fun _ _ => Queue.LeaseKeepsM.pure ref ()
+
+/-- `Lease.doneAnswered` of this model: `Idempotent.server` records what `classify` reads as
+`ok`, a refusal of a repeat not being one. -/
+theorem done_answered (faults : Service.Faults) (said : List Said) :
+    (Service.model (app faults said)).toSpec.Invariant fun w => Lease.DoneAnswered (view w) = true :=
+  Lease.doneAnswered (fun _ => rfl) table_idWell (q.not_doneM_of_all (by decide +kernel))
+    (Lease.records effects _ _ fun a h => by cases a <;> simp_all [cfg, classify])
+    (fun _ => trivial) (fun _ _ => Queue.KeepsM.pure q ref ()) fun _ _ => Queue.KeepsDoneM.pure q ref ()
 
 def tests (_ : Unit) : List (String × Bool) :=
   let safe := safety

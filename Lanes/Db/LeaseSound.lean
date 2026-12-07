@@ -329,6 +329,253 @@ theorem finishM_leaseSafe (onFinish : Job W → Verdict → TxnME S E Unit)
 
 end Leases
 
+/-! ## Only a finish records a job done -/
+
+section Done
+
+variable {W S E : Type} [Tables S] (q : Queue W) (ref : TableRef S Int64 JobRow) (cfg : Jobs.Config)
+
+theorem nowMs_keepsDone : q.KeepsDoneM ref (DbM.nowMs : TxnME S E Int64) := by
+  intro m ids i db a db' i' hrun j hj
+  simp only [DbM.nowMs, DbM.run, Except.ok.injEq, Prod.mk.injEq] at hrun
+  obtain ⟨-, rfl, -⟩ := hrun
+  exact ⟨j, hj, rfl⟩
+
+theorem claimEachM_keepsDone (now_ms : Int64) :
+    ∀ ids, q.KeepsDoneM ref (claimEachM (E := E) q ref cfg now_ms ids)
+  | [] => Queue.KeepsDoneM.pure q ref []
+  | id :: ids =>
+    Queue.KeepsDoneM.bind q (q.claimM_keepsDone ref cfg id now_ms) fun _ =>
+      Queue.KeepsDoneM.bind q (claimEachM_keepsDone now_ms ids) fun _ => Queue.KeepsDoneM.pure q ref _
+
+variable (hdueGet : ∀ r, (ref.codec.of.toRow r).getD 3 .null = .int r.due_ms)
+  (hdueSet : ∀ r d, (ref.codec.of.toRow r).set 3 (.int d) = ref.codec.of.toRow { r with due_ms := d })
+  (hdueValid : 3 < ref.table.columns.length)
+  (hstGet : ∀ r, (ref.codec.of.toRow r).getD 4 .null = .int r.status)
+  (hstSet : ∀ r s, (ref.codec.of.toRow r).set 4 (.int s) = ref.codec.of.toRow { r with status := s })
+  (hstValid : 4 < ref.table.columns.length)
+
+/-- **No round records a job done.** -/
+theorem claimDueM_keepsDone (limit : Nat) :
+    q.KeepsDoneM ref
+      (claimDueM (E := E) q ref cfg limit hdueGet hdueSet hdueValid hstGet hstSet hstValid) :=
+  Queue.KeepsDoneM.bind q (nowMs_keepsDone q ref) fun now_ms =>
+    Queue.KeepsDoneM.bind q
+      (fun m ids i db a db' i' hrun j hj => by
+        obtain ⟨rfl, -⟩ := q.listDueM_run ref _ _ hdueGet hdueSet hdueValid hstGet hstSet hstValid hrun
+        exact ⟨j, hj, rfl⟩)
+      fun ids => claimEachM_keepsDone q ref cfg now_ms ids
+
+/-- **A finish records a job done only on verdict `ok`, under the attempt's run.** A job done
+after the finish of an attempt whose job the table holds under its run was done before it, or
+is under the attempt's run and the verdict was `ok`. -/
+theorem finishM_done (onFinish : Job W → Verdict → TxnME S E Unit)
+    (honFinish : ∀ j v, q.KeepsDoneM ref (onFinish j v)) (job : Job W) (verdict : Verdict)
+    {m : Moment} {ids : Nat → Int64} {i : Nat} {db db' : S} {counted : Bool} {i' : Nat}
+    (hhas : q.HasM ref db job.run job.work)
+    (hrun : (finishM q ref cfg onFinish job.id job.lease verdict).run m ids i db =
+      .ok (counted, db', i'))
+    {j' : Job W} (hj' : q.DoneM ref db' j') :
+    (∃ j₀, q.DoneM ref db j₀ ∧ j₀.run = j'.run) ∨ (verdict = .ok ∧ job.run = j'.run) := by
+  unfold finishM at hrun
+  rw [DbM.bind_eq, Queue.dbm_run_bind] at hrun
+  simp only [DbM.nowMs, DbM.run] at hrun
+  refine (q.finishWithM_done ref cfg onFinish honFinish _ _ _ verdict hrun hj').imp (fun h => h) ?_
+  rintro ⟨hv, raw, j, hget, hdec, hevery, hjrun⟩
+  obtain ⟨raw₀, j₀, hget₀, hdec₀, hid₀, -, -, hruns₀⟩ := hhas
+  rw [show job.run.job = job.id from rfl, hget, Option.some.injEq] at hget₀
+  subst hget₀
+  rw [hdec, Option.some.injEq] at hdec₀
+  subst hdec₀
+  exact ⟨hv, hjrun ▸ Run.ext hid₀.symm (hruns₀ hevery).symm⟩
+
+end Done
+
+/-! ## An outside that records its answers -/
+
+section Answers
+
+variable {K Q A R D OE : Type}
+
+/-- Call `id` was sent under key `k`: its route is to a slot under `k`. -/
+def Routed (d : Idempotent.State K Q A D) (id : Nat) (k : K) : Prop :=
+  ∃ r slot, d.routes.find? (·.call == id) = some r ∧ d.slots[r.slot]? = some slot ∧ slot.key = some k
+
+/-- The effect under key `k` has been answered. -/
+def Answered (d : Idempotent.State K Q A D) (k : K) : Prop :=
+  ∃ slot ∈ d.slots, slot.key = some k ∧ slot.result.isSome = true
+
+/-- Every route is of a call sent before call `n`. -/
+def Below (d : Idempotent.State K Q A D) (n : Nat) : Prop := ∀ r ∈ d.routes, r.call < n
+
+/-- A server that records the answers `ok` picks, as `Idempotent.server` does those that are
+not refusals: once a call under a key is answered so, the key's effect is answered, for good. -/
+structure Records (srv : Model.Rpc.Server (Idempotent.State K Q A D) (Idempotent.Keyed K Q) R OE)
+    (ok : R → Bool) : Prop where
+  init : srv.init.routes = []
+  receive : ∀ {d n deadline_ms k request}, Below d n →
+    Below (srv.receive d ⟨n, deadline_ms, ⟨some k, request⟩⟩) (n + 1) ∧
+    Routed (srv.receive d ⟨n, deadline_ms, ⟨some k, request⟩⟩) n k ∧
+    (∀ id k', Routed d id k' → Routed (srv.receive d ⟨n, deadline_ms, ⟨some k, request⟩⟩) id k') ∧
+    ∀ k', Answered d k' → Answered (srv.receive d ⟨n, deadline_ms, ⟨some k, request⟩⟩) k'
+  answer : ∀ {d id a d'}, srv.answer d id a = some d' →
+    (∀ n, Below d n → Below d' n) ∧ (∀ id' k, Routed d id' k → Routed d' id' k) ∧
+    (∀ k, Answered d k → Answered d' k) ∧ ∀ k, Routed d id k → ok a = true → Answered d' k
+  event : ∀ {d e d'}, srv.event d e = some d' →
+    (∀ n, Below d n → Below d' n) ∧ (∀ id k, Routed d id k → Routed d' id k) ∧
+    ∀ k, Answered d k → Answered d' k
+
+theorem Routed.below {d : Idempotent.State K Q A D} {id n : Nat} {k : K} (h : Routed d id k)
+    (hbelow : Below d n) : id < n := by
+  obtain ⟨r, -, hfind, -⟩ := h
+  have := hbelow r (List.mem_of_find?_eq_some hfind)
+  have hcall := List.find?_some hfind
+  simp only [beq_iff_eq] at hcall
+  omega
+
+/-- A route added for call `n` leaves the routes of earlier calls, over slots that grew. -/
+theorem Routed.cons {d d' : Idempotent.State K Q A D} {id n : Nat} {k : K} {route : Idempotent.Route}
+    (h : Routed d id k) (hbelow : Below d n) (hcall : route.call = n)
+    (hroutes : d'.routes = route :: d.routes)
+    (hslots : ∀ (i : Nat) slot, d.slots[i]? = some slot → d'.slots[i]? = some slot) : Routed d' id k := by
+  have hlt := h.below hbelow
+  obtain ⟨r, slot, hfind, hslot, hkey⟩ := h
+  refine ⟨r, slot, ?_, hslots _ _ hslot, hkey⟩
+  rw [hroutes, List.find?_cons_of_neg (by simp [hcall]; omega)]
+  exact hfind
+
+variable [DecidableEq K] [DecidableEq Q] [DecidableEq A]
+
+theorem records_receive (inner : Model.Rpc.Server D Q A OE) (refusal : A → Bool)
+    {d : Idempotent.State K Q A D} {n deadline_ms : Nat} {k : K} {request : Q} (hbelow : Below d n) :
+    Below ((Idempotent.server inner refusal).receive d ⟨n, deadline_ms, ⟨some k, request⟩⟩) (n + 1) ∧
+    Routed ((Idempotent.server inner refusal).receive d ⟨n, deadline_ms, ⟨some k, request⟩⟩) n k ∧
+    (∀ id k', Routed d id k' →
+      Routed ((Idempotent.server inner refusal).receive d ⟨n, deadline_ms, ⟨some k, request⟩⟩) id k') ∧
+    ∀ k', Answered d k' →
+      Answered ((Idempotent.server inner refusal).receive d ⟨n, deadline_ms, ⟨some k, request⟩⟩) k' := by
+  have hnext : ∀ (route : Idempotent.Route) (routes : List Idempotent.Route), route.call = n →
+      ∀ r ∈ route :: d.routes, r.call < n + 1 := by
+    intro route _ hcall r hr
+    rcases List.mem_cons.mp hr with rfl | hr
+    · omega
+    · have := hbelow r hr; omega
+  simp only [Idempotent.server]
+  split
+  · next slotAt hholder =>
+    simp only [Idempotent.holder, Option.bind_some] at hholder
+    obtain ⟨hlt, hkey, -⟩ := List.findIdx?_eq_some_iff_getElem.mp hholder
+    refine ⟨hnext _ d.routes rfl, ⟨_, d.slots[slotAt], List.find?_cons_of_pos (by simp), ?_, ?_⟩,
+      fun id k' h => Routed.cons h hbelow rfl rfl fun _ _ hs => hs, fun _ h => h⟩
+    · exact List.getElem?_eq_getElem hlt
+    · simpa using hkey
+  · refine ⟨hnext _ d.routes rfl,
+      ⟨_, ⟨some k, request, none⟩, List.find?_cons_of_pos (by simp), by simp, rfl⟩,
+      fun id k' h => Routed.cons h hbelow rfl rfl fun i slot hs => ?_, fun k' ⟨slot, hmem, h⟩ =>
+        ⟨slot, List.mem_append_left _ hmem, h⟩⟩
+    exact (List.getElem?_append_left (List.getElem?_eq_some_iff.mp hs).1).trans hs
+
+theorem records_answer (inner : Model.Rpc.Server D Q A OE) (refusal : A → Bool) (ok : A → Bool)
+    (hok : ∀ a, refusal a = true → ok a = false) {d d' : Idempotent.State K Q A D} {id : Nat} {a : A}
+    (hanswer : (Idempotent.server inner refusal).answer d id a = some d') :
+    (∀ n, Below d n → Below d' n) ∧ (∀ id' k, Routed d id' k → Routed d' id' k) ∧
+    (∀ k, Answered d k → Answered d' k) ∧ ∀ k, Routed d id k → ok a = true → Answered d' k := by
+  simp only [Idempotent.server] at hanswer
+  split at hanswer
+  · simp at hanswer
+  · next r hroute =>
+    split at hanswer
+    · next hrefused =>
+      obtain rfl := Option.some.inj hanswer
+      refine ⟨fun _ h => h, fun _ _ h => h, fun _ h => h, fun _ _ hpicked => ?_⟩
+      simp only [Bool.and_eq_true] at hrefused
+      rw [hok a hrefused.2] at hpicked
+      cases hpicked
+    · split at hanswer
+      · simp at hanswer
+      · split at hanswer
+        · simp at hanswer
+        · next slot hslot =>
+          have hmine : ∀ k, Routed d id k → slot.key = some k := by
+            rintro k ⟨r', slot', hroute', hslot', hkey'⟩
+            rw [hroute, Option.some.injEq] at hroute'
+            subst hroute'
+            rw [hslot, Option.some.injEq] at hslot'
+            exact hslot' ▸ hkey'
+          split at hanswer
+          · next first hfirst =>
+            split at hanswer
+            · obtain rfl := Option.some.inj hanswer
+              exact ⟨fun _ h => h, fun _ _ h => h, fun _ h => h, fun k hrouted _ =>
+                ⟨slot, List.mem_of_getElem? hslot, hmine k hrouted, by simp [hfirst]⟩⟩
+            · simp at hanswer
+          · next hnone =>
+            obtain ⟨s, -, rfl⟩ := Option.map_eq_some_iff.mp hanswer
+            have hlt : r.slot < d.slots.length := (List.getElem?_eq_some_iff.mp hslot).1
+            refine ⟨fun _ h => h, ?_, ?_, fun k hrouted _ =>
+              ⟨{ slot with result := some a }, List.mem_of_getElem? (List.getElem?_set_self hlt),
+                hmine k hrouted, rfl⟩⟩
+            · rintro id' k ⟨r', slot', hroute', hslot', hkey'⟩
+              by_cases hsame : r.slot = r'.slot
+              · refine ⟨r', { slot with result := some a }, hroute', ?_, ?_⟩
+                · show (d.slots.set r.slot _)[r'.slot]? = _
+                  rw [← hsame]; exact List.getElem?_set_self hlt
+                · rw [← hsame, hslot, Option.some.injEq] at hslot'
+                  exact hslot' ▸ hkey'
+              · refine ⟨r', slot', hroute', ?_, hkey'⟩
+                show (d.slots.set r.slot _)[r'.slot]? = _
+                rw [List.getElem?_set_ne hsame]; exact hslot'
+            · rintro k ⟨slot', hmem, hkey', hresult⟩
+              obtain ⟨j, hj⟩ := List.getElem?_of_mem hmem
+              have hne : r.slot ≠ j := by
+                rintro rfl
+                rw [hslot, Option.some.injEq] at hj
+                subst hj
+                simp [hnone] at hresult
+              exact ⟨slot', List.mem_of_getElem? (i := j) (by
+                show (d.slots.set r.slot _)[j]? = _
+                rw [List.getElem?_set_ne hne]; exact hj), hkey', hresult⟩
+
+/-- **`Idempotent.server` records the answers that are not refusals.** -/
+theorem records (inner : Model.Rpc.Server D Q A OE) (refusal : A → Bool) (ok : A → Bool)
+    (hok : ∀ a, refusal a = true → ok a = false) :
+    Records (K := K) (Idempotent.server inner refusal) ok where
+  init := rfl
+  receive hbelow := records_receive inner refusal hbelow
+  answer hanswer := records_answer inner refusal ok hok hanswer
+  event hevent := by
+    obtain ⟨s, -, rfl⟩ := Option.map_eq_some_iff.mp hevent
+    exact ⟨fun _ h => h, fun _ _ h => h, fun _ h => h⟩
+
+omit [DecidableEq K] [DecidableEq Q] [DecidableEq A] in
+/-- A server read through an adapter records the replies that read as answers it records. -/
+theorem Records.read {T : Type}
+    {srv : Model.Rpc.Server (Idempotent.State K Q A D) (Idempotent.Keyed K Q) A OE} {ok : A → Bool}
+    (h : Records srv ok) (read : T → Model.Rpc.Reply A) (picked : T → Bool)
+    (hpicked : ∀ t, picked t = true → ∃ a, read t = .answer a ∧ ok a = true) :
+    Records (srv.read read) picked where
+  init := h.init
+  receive := h.receive
+  answer := by
+    intro d id t d' hanswer
+    simp only [Lanes.Model.Rpc.Server.read] at hanswer
+    split at hanswer
+    · next a hread =>
+      obtain ⟨hbelow, hrouted, hanswered, hnew⟩ := h.answer hanswer
+      refine ⟨hbelow, hrouted, hanswered, fun k hk ht => hnew k hk ?_⟩
+      obtain ⟨a', hread', hok⟩ := hpicked t ht
+      rw [hread, Model.Rpc.Reply.answer.injEq] at hread'
+      exact hread' ▸ hok
+    · next hread =>
+      obtain rfl := Option.some.inj hanswer
+      refine ⟨fun _ hb => hb, fun _ _ hr => hr, fun _ ha => ha, fun _ _ ht => ?_⟩
+      obtain ⟨a', hread', -⟩ := hpicked t ht
+      rw [hread] at hread'
+      cases hread'
+  event := h.event
+
+end Answers
+
 /-! ## A proof about workers beside an application's tasks -/
 
 section Beside
@@ -855,6 +1102,71 @@ theorem apart_filter {l : List (Job W)} (h : l.Pairwise LeaseApart) (p : Job W �
       (List.mem_filter.mp (hl ▸ List.mem_cons_of_mem _ List.mem_cons_self)).2
     exact absurd (hp a b ha hb).2 ((List.pairwise_cons.mp hf).1 b List.mem_cons_self (hp a b ha hb).1)
 
+/-- A transaction that keeps the jobs and records none done keeps what the outside answered of
+every job done. -/
+theorem answered_commit [q.payload.Lawful] {β : Type} {t : TxnME S E β} {db db' : S} {d : Held W M D}
+    {n : Nat} {moment : Moment} {ids : Nat → Int64} {a : β} {used : Nat}
+    (hkeeps : q.KeepsM ref t)
+    (hdone : ∀ j, q.DoneM ref db' j → Answered d j.run)
+    (hworld : Queue.IdWell ref db ∧ Below d n ∧ ∀ j, q.DoneM ref db j → Answered d j.run)
+    (hrun : t.run moment ids 0 db = .ok (a, db', used)) :
+    (Queue.IdWell ref db' ∧ Below d n ∧ ∀ j, q.DoneM ref db' j → Answered d j.run) ∧
+      (∀ j : Job W, q.HasM ref db j.run j.work → q.HasM ref db' j.run j.work) ∧
+      ∀ (j : Job W) (v : Verdict),
+        q.HasM ref db j.run j.work ∧ (v = .ok → Answered d j.run) →
+        q.HasM ref db' j.run j.work ∧ (v = .ok → Answered d j.run) :=
+  have hk := hkeeps _ _ _ _ _ _ _ hworld.1 hrun
+  ⟨⟨hk.1, hworld.2.1, hdone⟩, fun _ h => hk.2 _ _ h, fun _ _ h => ⟨hk.2 _ _ h.1, h.2⟩⟩
+
+/-- The proof that a job recorded done had the call of its run answered. The application's
+transactions and the finish's hook keep every job of the table and record none done, and the
+outside records the answers the worker reads as `ok` (`Records`). -/
+def answered [q.payload.Lawful] (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = r.id)
+    (hwell : Queue.IdWell ref db) (hnone : ∀ j, ¬ q.DoneM ref db j)
+    (hrecords : Records outside fun a => decide (cfg.classify a = .ok))
+    (hfront : ∀ f, Service.Front (fun {_} t => q.KeepsM ref t ∧ q.KeepsDoneM ref t) (front f))
+    (honFinish : ∀ j v, q.KeepsM ref (onFinish j v))
+    (hhook : ∀ j v, q.KeepsDoneM ref (onFinish j v)) :
+    Proof q ref front cfg onFinish db outside hdueGet hdueSet hdueValid hstGet hstSet hstValid where
+  World db d n := Queue.IdWell ref db ∧ Below d n ∧ ∀ j, q.DoneM ref db j → Answered d j.run
+  Claimed db _ j := q.HasM ref db j.run j.work
+  Sent d id j := Routed d id j.run
+  May db d j v := q.HasM ref db j.run j.work ∧ (v = .ok → Answered d j.run)
+  Txn t := q.KeepsM ref t ∧ q.KeepsDoneM ref t
+  symm _ := trivial
+  init := ⟨hwell, by simp [Below, hrecords.init], fun j hj => absurd hj (hnone j)⟩
+  fronts := hfront
+  claims limit :=
+    ⟨claimDueM_keeps q ref hkey cfg.jobs hdueGet hdueSet hdueValid hstGet hstSet hstValid limit,
+      claimDueM_keepsDone q ref cfg.jobs hdueGet hdueSet hdueValid hstGet hstSet hstValid limit⟩
+  commit htxn hworld hrun _ :=
+    answered_commit htxn.1 (fun j hj =>
+      let ⟨j₀, hj₀, hsame⟩ := htxn.2 _ _ _ _ _ _ _ hrun j hj
+      hsame ▸ hworld.2.2 j₀ hj₀) hworld hrun
+  finish hmay hworld hrun _ :=
+    answered_commit (finishM_keeps q ref hkey cfg.jobs onFinish honFinish _ _ _) (fun j hj =>
+      match finishM_done q ref cfg.jobs onFinish hhook _ _ hmay.1 hrun hj with
+      | .inl ⟨j₀, hj₀, hsame⟩ => hsame ▸ hworld.2.2 j₀ hj₀
+      | .inr ⟨hv, hsame⟩ => hsame ▸ hmay.2 hv) hworld hrun
+  claim hworld hrun _ :=
+    ⟨fun j hj =>
+      ⟨claimDueM_has q ref hkey cfg.jobs hdueGet hdueSet hdueValid hstGet hstSet hstValid _
+        hworld.1 hrun j hj, fun _ _ => trivial⟩, List.pairwise_of_forall fun _ _ => trivial⟩
+  send hworld _ :=
+    have h := hrecords.receive hworld.2.1
+    ⟨⟨hworld.1, h.1, fun j hj => h.2.2.2 _ (hworld.2.2 j hj)⟩, h.2.1, fun _ hj => hj,
+      fun id _ hs => h.2.2.1 id _ hs, fun _ _ hm => ⟨hm.1, fun hv => h.2.2.2 _ (hm.2 hv)⟩⟩
+  answer hworld hjob hsent hanswer :=
+    have h := hrecords.answer hanswer
+    ⟨⟨hworld.1, h.1 _ hworld.2.1, fun j hj => h.2.2.1 _ (hworld.2.2 j hj)⟩,
+      ⟨hjob, fun hv => h.2.2.2 _ hsent (decide_eq_true hv)⟩, fun _ hj => hj,
+      fun id _ hs => h.2.1 id _ hs, fun _ _ hm => ⟨hm.1, fun hv => h.2.2.1 _ (hm.2 hv)⟩⟩
+  unanswered _ hjob := ⟨hjob, fun hv => nomatch hv⟩
+  event hworld hevent :=
+    have h := hrecords.event hevent
+    ⟨⟨hworld.1, h.1 _ hworld.2.1, fun j hj => h.2.2 _ (hworld.2.2 j hj)⟩, fun _ hj => hj,
+      fun id _ hs => h.2.1 id _ hs, fun _ _ hm => ⟨hm.1, fun hv => h.2.2 _ (hm.2 hv)⟩⟩
+
 section Views
 
 variable [DecidableEq W]
@@ -957,6 +1269,34 @@ theorem oneLease [BEq (F ⊕ Of W)] [LawfulBEq (F ⊕ Of W)]
     refine apart_filter hapart _ fun b c hb hc => ?_
     simp only [Bool.and_eq_true, beq_iff_eq] at hb hc
     exact ⟨hb.1.trans hc.1.symm, hb.2.trans hc.2.symm⟩
+
+omit [DecidableEq W] in
+/-- **`DoneAnswered` holds of the workers.** In every state of workers beside an application
+whose transactions keep every job of the table and record none done, with an outside that
+records the answers the worker reads as `ok`: a job recorded done had the call of its run
+answered, whatever crashes, fails, is not answered or commits late. -/
+theorem doneAnswered [q.payload.Lawful] [BEq (F ⊕ Of W)] [LawfulBEq (F ⊕ Of W)]
+    (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = r.id)
+    (hwell : Queue.IdWell ref db) (hnone : ∀ j, ¬ q.DoneM ref db j)
+    (hrecords : Records outside fun a => decide (cfg.classify a = .ok))
+    (hfront : ∀ f, Service.Front (fun {_} t => q.KeepsM ref t ∧ q.KeepsDoneM ref t) (front f))
+    (honFinish : ∀ j v, q.KeepsM ref (onFinish j v))
+    (hhook : ∀ j v, q.KeepsDoneM ref (onFinish j v)) :
+    (Service.model (theApp)).toSpec.Invariant fun s => DoneAnswered (World.view q ref s) = true := by
+  intro s hs
+  have hworld := (((answered (front := front) hkey hwell hnone hrecords hfront honFinish hhook).tasks
+    (workers := workers) (answers := answers) (todo := todo) (events := events) (faults := faults)
+    (idleRounds := idleRounds) (tasks_max := tasks_max)).invariant_all (fun _ => rfl) s hs).world
+  simp only [DoneAnswered, World.view, List.all_eq_true, Bool.or_eq_true, bne_iff_ne, ne_eq,
+    List.any_eq_true, Bool.and_eq_true, beq_iff_eq]
+  intro j hj
+  by_cases hdone : j.status = .done
+  · obtain ⟨raw, hraw, hdec⟩ := List.mem_filterMap.mp hj
+    obtain ⟨⟨id, raw'⟩, hentry, rfl⟩ := List.mem_map.mp hraw
+    obtain ⟨slot, hmem, hkeyed, hresult⟩ :=
+      hworld.2.2 j ⟨id, raw', (TableMap.get_some_iff_mem _ _ _).mpr hentry, hdec, hdone⟩
+    exact .inr ⟨slot, hmem, hkeyed, hresult⟩
+  · exact .inl hdone
 
 end Views
 

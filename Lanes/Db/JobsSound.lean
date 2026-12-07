@@ -1065,7 +1065,7 @@ private theorem lease_inc_int {x : Int64} {B : Nat}
   have h1 : (1 : Int64).toInt = 1 := by decide
   rw [Int64.toInt_add, h1, Int.bmod_eq_of_le (by omega) (by omega)]
 
-theorem replace_lease_step {S : Type} [Tables S] (ref : TableRef S Int64 JobRow)
+private theorem replace_lease_step {S : Type} [Tables S] (ref : TableRef S Int64 JobRow)
     (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = r.id)
     (hclash_same : ∀ m id raw r' v, m.get id = some raw → r'.id = raw.id → r'.key = raw.key →
       ref.clashes (m.update id (fun _ => r')).2 v = ref.clashes m v)
@@ -1561,6 +1561,98 @@ theorem finishWithM_done {S E : Type} [Tables S] (ref : TableRef S Int64 JobRow)
             exact .inl (hsame hrun.2.1.symm)
       · simp only [DbM.pure_eq, DbM.run, Except.ok.injEq, Prod.mk.injEq] at hrun
         exact .inl (hsame hrun.2.1.symm)
+
+/-! ## The premises, read off a table -/
+
+theorem IdWell.of_all {S : Type} [Tables S] {ref : TableRef S Int64 JobRow} {db : S}
+    (h : ((ref.getMap db).entries.all fun kv => kv.2.id == kv.1) = true) : IdWell ref db :=
+  fun id raw hget => by
+    simpa using List.all_eq_true.mp h (id, raw) ((TableMap.get_some_iff_mem _ _ _).mp hget)
+
+theorem LeaseBoundM.of_all {S : Type} [Tables S] {ref : TableRef S Int64 JobRow} {db : S} {B : Nat}
+    (h : ((ref.getMap db).entries.all fun kv =>
+      decide (0 ≤ kv.2.lease.toInt ∧ kv.2.lease.toInt ≤ B)) = true) : LeaseBoundM ref B db :=
+  fun id raw hget => by
+    simpa using List.all_eq_true.mp h (id, raw) ((TableMap.get_some_iff_mem _ _ _).mp hget)
+
+/-- No job is done in a table whose rows are all of another status. -/
+theorem not_doneM_of_all {S : Type} [Tables S] {ref : TableRef S Int64 JobRow} {db : S}
+    (h : ((ref.getMap db).entries.all fun kv => kv.2.status != Status.done.code) = true)
+    (j : Job W) : ¬ q.DoneM ref db j := by
+  rintro ⟨id, raw, hget, hdec, hdone⟩
+  have hne := List.all_eq_true.mp h (id, raw) ((TableMap.get_some_iff_mem _ _ _).mp hget)
+  unfold decodeJobRow at hdec
+  simp only [Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at hdec
+  obtain ⟨_, _, st, hcode, rfl⟩ := hdec
+  subst hdone
+  simp only [Status.ofCode] at hcode
+  split at hcode
+  · cases hcode
+  · split at hcode
+    · next h1 => simp [h1, Status.code] at hne
+    · split at hcode
+      · cases hcode
+      · split at hcode <;> cases hcode
+
+/-- In a jobs table on its own, a row clashes with a row of another id under its key. -/
+theorem standalone_clashes (name : String) (m : TableMap Int64 JobRow) (v : JobRow) :
+    (JobRow.standaloneRef name).clashes m v =
+      m.entries.any fun kv => kv.2.id != v.id && kv.2.key == v.key := by
+  simp only [TableRef.clashes, Table.clashes, JobRow.standaloneRef, OneTable.ref, JobRow.tableCodec,
+    JobRow.tableOf, JobRow.table, byKey, byDue, List.any_map, Table.keyOf, JobRow.toRow, Index.project,
+    List.any_cons, List.any_nil, Bool.true_and, Bool.false_and, Bool.or_false]
+  congr 1; funext kv
+  rw [Bool.eq_iff_iff]
+  simp [bne_iff_ne]
+
+/-- In a jobs table on its own, a row written again under its id and key clashes with what it
+clashed with. -/
+theorem standalone_clash_same (name : String) (m : TableMap Int64 JobRow) (id : Int64)
+    (raw r' v : JobRow) (hget : m.get id = some raw) (hid : r'.id = raw.id) (hkey : r'.key = raw.key) :
+    (JobRow.standaloneRef name).clashes (m.update id (fun _ => r')).2 v =
+      (JobRow.standaloneRef name).clashes m v := by
+  rw [standalone_clashes, standalone_clashes, Bool.eq_iff_iff]
+  simp only [List.any_eq_true]
+  constructor
+  · rintro ⟨⟨k, u⟩, hmem, hp⟩
+    have hu := (TableMap.get_some_iff_mem _ _ _).mpr hmem
+    rw [TableMap.get_update_snd] at hu
+    split at hu
+    · rw [hget, Option.map_some, Option.some.injEq] at hu
+      subst hu
+      exact ⟨(id, raw), (TableMap.get_some_iff_mem _ _ _).mp hget, by simpa [hid, hkey] using hp⟩
+    · exact ⟨(k, u), (TableMap.get_some_iff_mem _ _ _).mp hu, hp⟩
+  · rintro ⟨⟨k, u⟩, hmem, hp⟩
+    have hu := (TableMap.get_some_iff_mem _ _ _).mpr hmem
+    by_cases hk : k = id
+    · subst hk
+      rw [hget, Option.some.injEq] at hu
+      subst hu
+      refine ⟨(k, r'), (TableMap.get_some_iff_mem _ _ _).mp ?_, by simpa [hid, hkey] using hp⟩
+      rw [TableMap.get_update_snd, hget]; simp
+    · refine ⟨(k, u), (TableMap.get_some_iff_mem _ _ _).mp ?_, hp⟩
+      rw [TableMap.get_update_snd]; simp [hk, hu]
+
+/-- A jobs table on its own, with its ids well kept and no two rows under one key, takes a row
+again under its id and key. -/
+theorem standalone_keyNoClash (name : String) {db : JobRow.StandaloneDb name}
+    (hwell : IdWell (JobRow.standaloneRef name) db)
+    (h : (((JobRow.standaloneRef name).getMap db).entries.all fun a =>
+      ((JobRow.standaloneRef name).getMap db).entries.all fun b =>
+        a.1 == b.1 || a.2.key != b.2.key) = true) :
+    KeyNoClashM (JobRow.standaloneRef name) db := by
+  intro id raw r' hget hid hkey
+  rw [standalone_clashes, Bool.eq_false_iff]
+  intro hany
+  obtain ⟨⟨k, u⟩, hmem, hp⟩ := List.any_eq_true.mp hany
+  have hapart := List.all_eq_true.mp (List.all_eq_true.mp h (k, u) hmem) (id, raw)
+    ((TableMap.get_some_iff_mem _ _ _).mp hget)
+  have hk : u.id = k := hwell k u ((TableMap.get_some_iff_mem _ _ _).mpr hmem)
+  have hrid : raw.id = id := hwell id raw hget
+  simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, beq_iff_eq, Bool.or_eq_true] at hp hapart
+  rcases hapart with hsame | hne
+  · exact hp.1 (by rw [hk, hsame, hid, hrid])
+  · exact hne (hp.2.trans hkey)
 
 end Queue
 
