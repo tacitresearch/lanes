@@ -129,6 +129,12 @@ def tests (_ : Unit) : List (String × Bool) :=
   let dst := Check.dstWithRole (Service.model (app [inOne, inOne, readThenWrite] { crashes := 1 }))
     [.always "the counter is at most the requests" fun s => value s ≤ 3]
     Service.Label.role { runs := 40, maxSteps := 40 }
+  let again := Check.search
+    (Service.model
+      { app [] with recur := fun _ _ _ => [0], keep := fun _ => false, tasks_max := 2 })
+    [ .always "at most tasks_max tasks are in flight" fun s => s.tasks.length ≤ 2,
+      .sometimes "tasks_max tasks are in flight" fun s => s.tasks.length == 2 ] {}
+    Service.Label.kind
   [ ("Service.model: a route that reads then writes loses an update between its steps",
       racy.failure.isSome),
     ("Service.model: one transaction for each request counts every request", atomic.ok),
@@ -137,6 +143,8 @@ def tests (_ : Unit) : List (String × Bool) :=
     ("Service.model: every kind of step is taken",
       ["start", "ran", "failed", "unknown", "crash", "late"].all fun kind =>
         (faulty.coverage.lookup kind).any (· > 0)),
+    ("Service.model: a task that may start again is started up to tasks_max, and not past it",
+      again.ok),
     ("Service.model under Check.dstWithRole", dst.ok) ]
 
 end LanesTests.ServiceModel

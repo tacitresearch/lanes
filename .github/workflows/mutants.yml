@@ -8,8 +8,11 @@ name: Mutants
 # theorems (`scripts/mutants.py --generated`), each for at most
 # `generated-minutes`. `theorems-report` prints the mutants no proof and no test noticed, with
 # the claims that rest on their files. It fails when a shard's report is missing or unfinished,
-# when the code as it is does not pass, and on an error of the run (a timeout, a signal, a full
-# disk, a linker error); never on a survivor.
+# when the code as it is does not pass, on an error of the run (a timeout, a signal, a full
+# disk, a linker error), and on a mutant that only hangs; never on a survivor.
+#
+# A schedule gives no inputs, and an expression compares a missing input with a text as numbers
+# (`null != '0'` is `0 != 0`): every condition on an input names its default.
 #
 # Where it runs (.github/runners/README.md): with LANES_AWS_ROLE_ARN, LANES_AWS_REGION and
 # LANES_AWS_INSTANCE_ID set, on the warm runner machine of .github/runners/lanes-ci.yaml, which `start`
@@ -149,7 +152,7 @@ jobs:
       - name: Build what the checks run
         run: lake build lanesTest
       - name: Build the proofs and gates, which the mutants against theorems must fail
-        if: github.event_name != 'pull_request' && inputs.generated-minutes != '0'
+        if: github.event_name != 'pull_request' && (inputs.generated-minutes || '150') != '0'
         run: lake build
       - if: steps.lean.outputs.warm != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -159,7 +162,7 @@ jobs:
 
   shard:
     needs: [plan, mutants-build]
-    if: ${{ !cancelled() && needs.mutants-build.result == 'success' && inputs.listed != 'no' }}
+    if: ${{ !cancelled() && needs.mutants-build.result == 'success' && (inputs.listed || 'yes') != 'no' }}
     runs-on: ${{ fromJSON(needs.plan.outputs.label) }}
     timeout-minutes: 240
     strategy:
@@ -200,7 +203,7 @@ jobs:
   # before it).
   verdict:
     needs: [plan, shard]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && inputs.listed != 'no' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (inputs.listed || 'yes') != 'no' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -225,7 +228,7 @@ jobs:
     needs: [plan, mutants-build]
     if: >-
       !cancelled() && needs.mutants-build.result == 'success' &&
-      github.event_name != 'pull_request' && inputs.generated-minutes != '0'
+      github.event_name != 'pull_request' && (inputs.generated-minutes || '150') != '0'
     runs-on: ${{ fromJSON(needs.plan.outputs.label) }}
     timeout-minutes: 300
     strategy:

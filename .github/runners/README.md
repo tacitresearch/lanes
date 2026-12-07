@@ -101,6 +101,13 @@ On the machine (`.github/runners/ec2-runner.sh`):
   refreshes the warm build from `main`. The runners do not share Lake's artifact cache: each job
   starts an empty one in its work directory (`.github/actions/lean`), because Lake does not
   replay the warnings of a module it takes from the cache, and `--wfail` must see them.
+- **What the jobs need installed.** Jobs run as `runner`, which has no `sudo`, so set up installs
+  what a workflow needs: PostgreSQL's and Redis's binaries for `.github/workflows/mutants.yml`. A
+  machine set up before `.github/runners/ec2-runner.sh` gained a package does not have it, and
+  the jobs that need it fail at their first step and say so. Set the machine up again from a
+  shell on it (Session Manager): `sudo /opt/lanes/ec2-runner.sh warm` fetches `main`, then
+  `sudo bash /opt/lanes/shared/src/.github/runners/ec2-runner.sh` installs what is missing and
+  keeps the runners as they are.
 - **Registration across stops.** The token of step 1 is kept in Secrets Manager. At every boot
   `lanes-register.service` asks GitHub which runners it knows and registers again any it has
   removed (GitHub removes runners offline for 14 days), with a registration token it makes from

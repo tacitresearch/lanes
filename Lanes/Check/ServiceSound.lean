@@ -153,6 +153,289 @@ theorem invariant (hinit : I app.db) (hkeeps : ∀ x, Keeps I (app.task x)) :
   · intro s l s' hs htr
     exact next_db app hkeeps hs htr
 
+/-! ## The bounds of a run: tasks in flight, and faults -/
+
+/-- The tasks still to start are among those the application starts with, and with the tasks in
+flight they are at most `tasks_max` more. -/
+def Within (s : State X S A R D) : Prop :=
+  s.todo.length ≤ app.todo.length ∧
+    s.tasks.length + s.todo.length ≤ app.tasks_max + app.todo.length
+
+/-- What the faults still to come can take: two steps for each fault left, since a transaction
+not answered may commit late, and one for each transaction that may yet commit late. -/
+def owed (s : State X S A R D) : Nat :=
+  2 * (s.faults.crashes + s.faults.storeFails + s.faults.storeUnknowns + s.faults.callUnknowns)
+    + s.lost.length
+
+omit [BEq X] in
+theorem commit_sizes {β : Type} (c : TxnM S E β) (s : State X S A R D) :
+    (app.commit c s).tasks = s.tasks ∧ (app.commit c s).todo = s.todo
+      ∧ (app.commit c s).faults = s.faults ∧ (app.commit c s).lost = s.lost := by
+  unfold App.commit
+  split <;> simp
+
+/-- What a step leaves of the tasks: as many, or one fewer and those the finished one starts. -/
+def Sized (s s' : State X S A R D) : Prop :=
+  s'.todo = s.todo ∧
+    (s'.tasks.length = s.tasks.length ∨
+      ∃ x r, s'.tasks.length + 1 = s.tasks.length + (app.follow x r).length)
+
+omit [BEq X] in
+theorem storeFaults_sized {s s' : State X S A R D} {i : Nat} {r : Running X S A}
+    {lose : State X S A R D → State X S A R D} {l : Label X A OE}
+    (hlose : ∀ s, (lose s).tasks = s.tasks ∧ (lose s).todo = s.todo)
+    (h : (l, s') ∈ App.storeFaults s i r lose) : Sized app s s' := by
+  simp only [App.storeFaults, List.mem_append] at h
+  rcases h with h | h <;> split at h <;> simp only [List.mem_singleton, Prod.mk.injEq,
+    List.not_mem_nil] at h
+  · obtain ⟨-, rfl⟩ := h; exact ⟨rfl, .inl (by simp [App.put])⟩
+  · obtain ⟨-, rfl⟩ := h; exact ⟨by simp [App.put, hlose], .inl (by simp [App.put, hlose])⟩
+
+omit [BEq X] in
+theorem stepTask_sized {s s' : State X S A R D} {i : Nat} {r : Running X S A} {l : Label X A OE}
+    (hi : i < s.tasks.length) (h : (l, s') ∈ app.stepTask s i r) : Sized app s s' := by
+  unfold App.stepTask at h
+  split at h
+  · next result _ =>
+    simp only [List.mem_singleton, Prod.mk.injEq] at h
+    obtain ⟨-, rfl⟩ := h
+    refine ⟨rfl, .inr ⟨r.start, result, ?_⟩⟩
+    simp only [App.finish, List.length_append, List.length_eraseIdx, hi, ite_true, List.length_map]
+    omega
+  · simp only [List.mem_cons, Prod.mk.injEq] at h
+    rcases h with ⟨-, rfl⟩ | h
+    · exact ⟨rfl, .inl (by simp [App.put])⟩
+    · exact storeFaults_sized app (fun _ => ⟨rfl, rfl⟩) h
+  · simp only [List.mem_cons, Prod.mk.injEq] at h
+    rcases h with ⟨-, rfl⟩ | h
+    · exact ⟨by simp [App.put, commit_sizes], .inl (by simp [App.put, commit_sizes])⟩
+    · exact storeFaults_sized app (lose := fun s => { s with lost := s.lost ++ [r] })
+        (fun _ => ⟨rfl, rfl⟩) h
+  · simp only [List.mem_cons, Prod.mk.injEq] at h
+    rcases h with ⟨-, rfl⟩ | h
+    · exact ⟨rfl, .inl (by simp [App.put])⟩
+    · exact storeFaults_sized app (fun _ => ⟨rfl, rfl⟩) h
+  · split at h
+    · simp only [List.mem_singleton, Prod.mk.injEq] at h
+      obtain ⟨-, rfl⟩ := h; exact ⟨rfl, .inl (by simp)⟩
+    · simp only [List.mem_append, List.mem_filterMap, Option.map_eq_some_iff, Prod.mk.injEq] at h
+      rcases h with ⟨_, -, _, -, -, rfl⟩ | h
+      · exact ⟨rfl, .inl (by simp [App.put])⟩
+      · split at h <;> simp only [List.mem_singleton, Prod.mk.injEq, List.not_mem_nil] at h
+        obtain ⟨-, rfl⟩ := h; exact ⟨rfl, .inl (by simp [App.put])⟩
+
+/-- A step keeps the tasks within their bound, where a finished task starts at most one. -/
+theorem next_within [LawfulBEq X] (hfollow : ∀ x r, (app.follow x r).length ≤ 1) {s s' : State X S A R D}
+    {l : Label X A OE} (hs : Within app s) (h : (l, s') ∈ app.next s) : Within app s' := by
+  unfold Within at hs ⊢
+  simp only [App.next, List.mem_append] at h
+  rcases h with ((((h | h) | h) | h) | h) | h
+  · simp only [App.startSteps, List.mem_append, List.mem_map, Prod.mk.injEq] at h
+    rcases h with ⟨x, hx, -, rfl⟩ | h
+    · have hmem : x ∈ s.todo := List.mem_eraseDups.mp hx
+      have hpos : 0 < s.todo.length := List.length_pos_of_mem hmem
+      simp only [List.length_append, List.length_singleton, List.length_erase_of_mem hmem]
+      omega
+    · split at h <;> simp only [List.mem_map, Prod.mk.injEq, List.not_mem_nil] at h
+      obtain ⟨_, -, -, rfl⟩ := h
+      simp only [List.length_append, List.length_singleton]
+      omega
+  · simp only [App.taskSteps, List.mem_flatMap] at h
+    obtain ⟨⟨r, i⟩, hmem, h⟩ := h
+    have hi : i < s.tasks.length := by
+      have := List.mem_zipIdx hmem
+      omega
+    obtain ⟨htodo, hlen | ⟨x, result, hlen⟩⟩ := stepTask_sized app hi h
+    all_goals rw [htodo]
+    · omega
+    · have := hfollow x result
+      omega
+  · unfold App.crashSteps at h
+    split at h <;> simp only [List.mem_map, Prod.mk.injEq, List.not_mem_nil] at h
+    obtain ⟨_, -, -, rfl⟩ := h
+    have := List.length_eraseIdx_le s.tasks ‹_ × _›.2
+    simp only
+    omega
+  · simp only [App.lateSteps, List.mem_map] at h
+    obtain ⟨⟨r, i⟩, -, h⟩ := h
+    split at h
+    · obtain ⟨-, rfl⟩ := Prod.mk.inj h
+      simpa only [commit_sizes] using hs
+    all_goals obtain ⟨-, rfl⟩ := Prod.mk.inj h; exact hs
+  · simp only [App.eventSteps, List.mem_filterMap] at h
+    obtain ⟨⟨e, xs⟩, -, h⟩ := h
+    dsimp only at h
+    split at h
+    · obtain ⟨_, -, h⟩ := Option.map_eq_some_iff.mp h
+      obtain ⟨-, rfl⟩ := Prod.mk.inj h
+      simp only [List.length_append, List.length_map]
+      omega
+    · simp at h
+  · simp only [App.tickSteps, List.mem_map, Prod.mk.injEq] at h
+    obtain ⟨_, -, -, rfl⟩ := h; exact hs
+
+/-- **The tasks stay within their bound.** Where a finished task starts at most one, the tasks in
+flight and those still to start are at most `tasks_max` and the tasks the application starts
+with, in every reachable state of `Service.model`. -/
+theorem within [LawfulBEq X] (hfollow : ∀ x r, (app.follow x r).length ≤ 1) :
+    (model app).toSpec.Invariant (Within app) := by
+  refine Lanes.Model.Spec.Invariant.of_inductive ?_ ?_
+  · intro s hs
+    simp only [Model.toSpec, model, List.mem_singleton] at hs
+    subst hs
+    simp [Within, App.init]
+  · intro s l s' hs htr
+    exact next_within app hfollow hs htr
+
+/-- An application that starts with no task has at most `tasks_max` in flight. -/
+theorem tasks_le [LawfulBEq X] (htodo : app.todo = []) (hfollow : ∀ x r, (app.follow x r).length ≤ 1) :
+    (model app).toSpec.Invariant fun s => s.tasks.length ≤ app.tasks_max := by
+  intro s hs
+  have := (within app hfollow s hs).2
+  simp only [htodo, List.length_nil] at this
+  omega
+
+omit [Tables S] [BEq X] in
+theorem storeFaults_owed {s s' : State X S A R D} {i : Nat} {r : Running X S A}
+    {lose : State X S A R D → State X S A R D} {l : Label X A OE}
+    (hlose : ∀ s, (lose s).faults = s.faults ∧ (lose s).lost.length ≤ s.lost.length + 1)
+    (h : (l, s') ∈ App.storeFaults s i r lose) : owed s' < owed s := by
+  simp only [App.storeFaults, List.mem_append] at h
+  rcases h with h | h <;> split at h <;> simp only [List.mem_singleton, Prod.mk.injEq,
+    List.not_mem_nil] at h
+  · obtain ⟨-, rfl⟩ := h
+    simp only [owed, App.put]
+    omega
+  · obtain ⟨-, rfl⟩ := h
+    obtain ⟨hfaults, hlost⟩ :=
+      hlose { s with faults := { s.faults with storeUnknowns := s.faults.storeUnknowns - 1 } }
+    simp only [owed, App.put, hfaults]
+    dsimp only at hlost ⊢
+    omega
+
+omit [BEq X] in
+theorem stepTask_owed {s s' : State X S A R D} {i : Nat} {r : Running X S A} {l : Label X A OE}
+    (h : (l, s') ∈ app.stepTask s i r) : owed s' ≤ owed s ∧ (l.role = .fault → owed s' < owed s) := by
+  unfold App.stepTask at h
+  split at h
+  · simp only [List.mem_singleton, Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    simp [owed, App.finish, Label.role]
+  · simp only [List.mem_cons, Prod.mk.injEq] at h
+    rcases h with ⟨rfl, rfl⟩ | h
+    · simp [owed, App.put, Label.role]
+    · have := storeFaults_owed (fun _ => ⟨rfl, Nat.le_succ _⟩) h
+      exact ⟨Nat.le_of_lt this, fun _ => this⟩
+  · simp only [List.mem_cons, Prod.mk.injEq] at h
+    rcases h with ⟨rfl, rfl⟩ | h
+    · simp [owed, App.put, commit_sizes, Label.role]
+    · have := storeFaults_owed (lose := fun s => { s with lost := s.lost ++ [r] })
+        (fun _ => ⟨rfl, by simp⟩) h
+      exact ⟨Nat.le_of_lt this, fun _ => this⟩
+  · simp only [List.mem_cons, Prod.mk.injEq] at h
+    rcases h with ⟨rfl, rfl⟩ | h
+    · simp [owed, App.put, Label.role]
+    · have := storeFaults_owed (fun _ => ⟨rfl, Nat.le_succ _⟩) h
+      exact ⟨Nat.le_of_lt this, fun _ => this⟩
+  · split at h
+    · simp only [List.mem_singleton, Prod.mk.injEq] at h
+      obtain ⟨rfl, rfl⟩ := h
+      simp [owed, Label.role]
+    · simp only [List.mem_append, List.mem_filterMap, Option.map_eq_some_iff, Prod.mk.injEq] at h
+      rcases h with ⟨_, -, _, -, rfl, rfl⟩ | h
+      · simp [owed, App.put, Label.role]
+      · split at h <;> simp only [List.mem_singleton, Prod.mk.injEq, List.not_mem_nil] at h
+        obtain ⟨-, rfl⟩ := h
+        simp only [owed, App.put]
+        omega
+
+/-- **The faults of a run are spent.** No step of the model adds to what its faults can still
+take (`owed`), and each fault step, a late commit among them, takes from it: a run has at most
+`owed app.init` fault steps. -/
+theorem next_owed {s s' : State X S A R D} {l : Label X A OE} (h : (l, s') ∈ app.next s) :
+    owed s' ≤ owed s ∧ (l.role = .fault → owed s' < owed s) := by
+  simp only [App.next, List.mem_append] at h
+  rcases h with ((((h | h) | h) | h) | h) | h
+  · simp only [App.startSteps, List.mem_append, List.mem_map, Prod.mk.injEq] at h
+    rcases h with ⟨_, -, rfl, rfl⟩ | h
+    · simp [owed, Label.role]
+    · split at h <;> simp only [List.mem_map, Prod.mk.injEq, List.not_mem_nil] at h
+      obtain ⟨_, -, rfl, rfl⟩ := h
+      simp [owed, Label.role]
+  · simp only [App.taskSteps, List.mem_flatMap] at h
+    obtain ⟨_, -, h⟩ := h
+    exact stepTask_owed app h
+  · unfold App.crashSteps at h
+    split at h <;> simp only [List.mem_map, Prod.mk.injEq, List.not_mem_nil] at h
+    obtain ⟨_, -, -, rfl⟩ := h
+    refine ⟨?_, fun _ => ?_⟩ <;> simp only [owed] <;> omega
+  · simp only [App.lateSteps, List.mem_map] at h
+    obtain ⟨⟨r, i⟩, hmem, h⟩ := h
+    have hi : i < s.lost.length := by
+      have := List.mem_zipIdx hmem
+      omega
+    have : owed s' < owed s := by
+      split at h
+      all_goals obtain ⟨-, rfl⟩ := Prod.mk.inj h
+      all_goals simp only [owed, commit_sizes, List.length_eraseIdx, hi, ite_true]
+      all_goals omega
+    exact ⟨Nat.le_of_lt this, fun _ => this⟩
+  · simp only [App.eventSteps, List.mem_filterMap] at h
+    obtain ⟨_, -, h⟩ := h
+    split at h
+    · obtain ⟨_, -, h⟩ := Option.map_eq_some_iff.mp h
+      obtain ⟨rfl, rfl⟩ := Prod.mk.inj h
+      simp [owed, Label.role]
+    · simp at h
+  · simp only [App.tickSteps, List.mem_map, Prod.mk.injEq] at h
+    obtain ⟨_, -, rfl, rfl⟩ := h
+    simp [owed, Label.role]
+
+/-! ## Which steps there are -/
+
+/-- What fairness owes a start is what a start step starts. -/
+theorem startable_iff {s : State X S A R D} {x : X} :
+    x ∈ app.startable s ↔ ∃ s', (Label.start x, s') ∈ app.startSteps s := by
+  by_cases hlt : s.tasks.length < app.tasks_max
+  · simp only [App.startable, App.startSteps, hlt, ite_true, List.mem_append, List.mem_map,
+      Prod.mk.injEq, Label.start.injEq]
+    constructor
+    · rintro (h | h)
+      · exact ⟨_, .inl ⟨x, h, rfl, rfl⟩⟩
+      · exact ⟨_, .inr ⟨x, h, rfl, rfl⟩⟩
+    · rintro ⟨_, ⟨y, h, rfl, -⟩ | ⟨y, h, rfl, -⟩⟩
+      · exact .inl h
+      · exact .inr h
+  · simp only [App.startable, App.startSteps, hlt, ite_false, List.append_nil, List.mem_map,
+      Prod.mk.injEq, Label.start.injEq]
+    constructor
+    · exact fun h => ⟨_, x, h, rfl, rfl⟩
+    · rintro ⟨_, y, h, rfl, -⟩
+      exact h
+
+omit [BEq X] in
+/-- An event whose tasks leave the tasks in flight at most `tasks_max` is taken. -/
+theorem eventSteps_fits {s : State X S A R D} {e : OE} {xs : List X} {d : D}
+    (hmem : (e, xs) ∈ app.events s.outside) (hfit : s.tasks.length + xs.length ≤ app.tasks_max)
+    (hd : app.outside.event s.outside e = some d) :
+    (Label.event e, { s with outside := d, tasks := s.tasks ++ xs.map ({ start := · }) })
+      ∈ app.eventSteps s := by
+  simp only [App.eventSteps, List.mem_filterMap]
+  exact ⟨(e, xs), hmem, by simp [hfit, hd]⟩
+
+omit [BEq X] in
+/-- The clock moves to each later time the application gives, and only so. -/
+theorem tickSteps_iff {s s' : State X S A R D} {t : Nat} :
+    (Label.tick t, s') ∈ app.tickSteps s
+      ↔ t ∈ app.clock s.db s.now_ms ∧ s.now_ms < t ∧ s' = { s with now_ms := t } := by
+  simp only [App.tickSteps, List.mem_map, List.mem_filter, decide_eq_true_eq, Prod.mk.injEq,
+    Label.tick.injEq]
+  constructor
+  · rintro ⟨_, ⟨hmem, hlt⟩, rfl, rfl⟩
+    exact ⟨hmem, hlt, rfl⟩
+  · rintro ⟨hmem, hlt, rfl⟩
+    exact ⟨t, ⟨hmem, hlt⟩, rfl, rfl⟩
+
 section Routes
 
 open Lanes.Http Lanes.Http.Effect
@@ -212,6 +495,12 @@ theorem Routes.task_front {Q' : Type → Type u} {Cmd : Type → Type v} {Ext : 
     simp only
     split <;> trivial
   | ext _ _ ih => exact ih _
+
+/-- Routes as served mint a live query's token as the server does. -/
+theorem Routes.serving_mint {Q' : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type}
+    {OQ OA : Type} (rt : Routes Q' Cmd Ext S E OQ OA) (opts : Live.Options) (keys : Auth.Keys)
+    (now_s : Nat) (request : Request) :
+    (rt.serving opts keys now_s request).mint = Live.Runner.mint opts keys now_s request := rfl
 
 end Routes
 
