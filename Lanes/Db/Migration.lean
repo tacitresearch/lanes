@@ -363,9 +363,6 @@ for PostgreSQL SQL, SQLite SQL, and Lean proofs/in-memory runs. -/
 def ofOps (name : String) (ops : List MigrationOp) (before : Schema := []) : Migration :=
   { name, tables := before, ops }
 
-/-- Alias for `ofOps`: build a migration from a typed `MigrationOp` sequence. -/
-abbrev fromOps := @ofOps
-
 /-- Escape hatch: build a migration from raw PostgreSQL and SQLite SQL statements plus an optional
 pure Lean `Db → Db` step via `MigrationOp.rawSql`. -/
 def ofRawSql (name pgSql sqSql : String) (leanStep : Db → Db := id) (before : Schema := []) :

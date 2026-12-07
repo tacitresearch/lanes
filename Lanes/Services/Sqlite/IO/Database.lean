@@ -23,7 +23,7 @@ proved `Lanes.Pool.Runner` (`Lanes/Lib/Net/IO/Pool.lean`).
   leaks, and no deficit deadlocks when a poisoned connection is discarded). On tasks, blocking
   SQLite work runs on Lean's shared task pool (`IO.asTask`) rather than spawning a `.dedicated` OS
   thread per attempt. On a core's loop it runs synchronously on an offload thread
-  (`Cores.Seat.offload`). A `:memory:` database keeps one persistent connection so its contents
+  (`Cores.Place.offloadCancellable`). A `:memory:` database keeps one persistent connection so its contents
   survive across calls.
 - **`start`** runs, in one `BEGIN IMMEDIATE` transaction, the migrations not yet run, each
   recorded with the hash of its text, and for a database in memory the program's tables not
@@ -480,7 +480,6 @@ def typedStoreE (db : Database) {S E : Type} {Cmd : Type → Type}
     (handler : CmdHandlerE S E Cmd) (liveTables : List String := [])
     (cmdKind : ∀ {R : Type}, Cmd R → String := fun _ => "cmd") :
     TypedStoreE S E Cmd where
-  lifetime := if memory db.path then .process else .durable
   query q := db.runQuery q
   exec cmd := db.runTxn (handler.run cmd) (cmdKind cmd) liveTables
 

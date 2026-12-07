@@ -16,6 +16,9 @@ Soundness theorems for `Lanes.Http.Effect.EffectRouter`:
 - `methodNotAllowed_405` (`405` + `Allow` on unmatched method with matching path),
 - `trailingSlash_redirect_308` (`308` redirect preserving query under `.redirect` policy),
 - `ws_origin_fail_closed` (browser WebSocket upgrades with `.inherit` and unset origin fail closed),
+- `WsCalls.admit_bounded`, `admit_full`, `admit_duplicate`, `complete_absent`, `expire_kept`,
+  `expire_due` (a socket's correlated DB calls are bounded, refused when full, and dropped once
+  expired),
 - `forall_routes` and `forall_routes_auth_pure` proof combinators eliminating positional `rcases`.
 -/
 
@@ -75,6 +78,72 @@ theorem ws_origin_fail_closed {S : Type} (ep : WsEndpoint Q Cmd S E) (req : Requ
     (hinh : ep.origin = .inherit) :
     ep.checkOrigin none req = false := by
   simp [WsEndpoint.checkOrigin, hinh, WebSocket.OriginPolicy.resolve]
+
+namespace WsCalls
+
+/-- A socket never has more than `gate.maxPending` calls in flight. -/
+theorem admit_bounded (gate : GateConfig) (now_ms : Nat) (calls : WsCalls) (corrId : ReqId)
+    (h : calls.inFlight.length ≤ gate.maxPending) :
+    (WsCalls.admit gate now_ms calls corrId).2.inFlight.length ≤ gate.maxPending := by
+  unfold WsCalls.admit
+  split
+  · exact h
+  · next hc =>
+    simp only [Bool.or_eq_true, decide_eq_true_eq, not_or, Nat.not_le] at hc
+    simp only [List.length_cons]
+    omega
+
+/-- With `gate.maxPending` calls in flight, the next is refused and nothing changes. -/
+theorem admit_full (gate : GateConfig) (now_ms : Nat) (calls : WsCalls) (corrId : ReqId)
+    (h : gate.maxPending ≤ calls.inFlight.length) :
+    WsCalls.admit gate now_ms calls corrId = (false, calls) := by
+  simp [WsCalls.admit, h]
+
+/-- A call under an id already in flight is refused and nothing changes. -/
+theorem admit_duplicate (gate : GateConfig) (now_ms : Nat) (calls : WsCalls) (corrId : ReqId)
+    (h : calls.has corrId = true) : WsCalls.admit gate now_ms calls corrId = (false, calls) := by
+  simp [WsCalls.admit, h]
+
+/-- An admitted call is in flight, due `gate.requestTimeout_ms` after it was admitted. -/
+theorem admit_inFlight (gate : GateConfig) (now_ms : Nat) (calls : WsCalls) (corrId : ReqId)
+    (h : (WsCalls.admit gate now_ms calls corrId).1 = true) :
+    (WsCalls.admit gate now_ms calls corrId).2.inFlight
+      = (corrId, now_ms + gate.requestTimeout_ms) :: calls.inFlight := by
+  unfold WsCalls.admit at h ⊢
+  split
+  · simp_all
+  · rfl
+
+/-- The result of a call not in flight is dropped and nothing changes. -/
+theorem complete_absent (calls : WsCalls) (corrId : ReqId) (h : calls.has corrId = false) :
+    complete calls corrId = (false, calls) := by
+  simp [complete, h]
+
+/-- A call completes once: after its result is delivered it is in flight no more. -/
+theorem complete_once (calls : WsCalls) (corrId : ReqId) :
+    (complete calls corrId).2.has corrId = false := by
+  unfold complete
+  split
+  · simp [has]
+  · next h => simpa using h
+
+/-- Expiry keeps exactly the calls whose deadline has not passed. -/
+theorem expire_kept (now_ms : Nat) (calls : WsCalls) (e : ReqId × Nat) :
+    e ∈ (expire now_ms calls).2.inFlight ↔ e ∈ calls.inFlight ∧ now_ms < e.2 := by
+  simp [expire, List.partition_eq_filter_filter, Nat.not_le]
+
+/-- Expiry names exactly the calls whose deadline has passed. -/
+theorem expire_due (now_ms : Nat) (calls : WsCalls) (corrId : ReqId) :
+    corrId ∈ (expire now_ms calls).1 ↔ ∃ due_ms, (corrId, due_ms) ∈ calls.inFlight ∧ due_ms ≤ now_ms := by
+  simp [expire, List.partition_eq_filter_filter]
+
+/-- Expiry never puts more calls in flight. -/
+theorem expire_bounded (now_ms : Nat) (calls : WsCalls) :
+    (expire now_ms calls).2.inFlight.length ≤ calls.inFlight.length := by
+  simp only [expire, List.partition_eq_filter_filter]
+  exact List.length_filter_le _ _
+
+end WsCalls
 
 namespace EffectRouter
 
@@ -321,67 +390,130 @@ section SharedPolicy
 
 variable {U : Type}
 
-/-- `checkCsrf` fails closed when `AuthScheme.origin` is unset for anonymous or cookie-authenticated
+/-- `defaultCheckCsrf` fails closed when `origin` is unset for anonymous or cookie-authenticated
 requests. -/
-theorem checkCsrf_none_origin (scheme : Http.AuthScheme U) (ctx : Http.Ctx U) (h : scheme.origin = none)
-    (hnotBearer : ctx.auth.all (·.viaCookie) = true) :
-    scheme.checkCsrf ctx = false := by
-  cases ha : ctx.auth with
-  | none => simp [Http.AuthScheme.checkCsrf, ha, h]
+theorem defaultCheckCsrf_none_origin (keys : Option Auth.Keys) (anonCsrf : Option AnonCsrf.Config)
+    (csrfField csrfHeader : String) (req : Request) (auth : Option (AuthenticatedAs U))
+    (hnotBearer : auth.all (·.viaCookie) = true) :
+    defaultCheckCsrf keys none anonCsrf csrfField csrfHeader req auth = false := by
+  cases auth with
+  | none => simp [defaultCheckCsrf]
   | some a =>
-    simp only [ha, Option.all_some] at hnotBearer
-    simp [Http.AuthScheme.checkCsrf, ha, hnotBearer, h]
+    simp only [Option.all_some] at hnotBearer
+    simp [defaultCheckCsrf, hnotBearer]
 
 /-- Non-cookie credentials (`viaCookie = false`, e.g. Bearer tokens) are not subject to browser
 CSRF checks. -/
-theorem checkCsrf_bearer (scheme : Http.AuthScheme U) (ctx : Http.Ctx U) {a : AuthenticatedAs U}
-    (ha : ctx.auth = some a) (hbearer : a.viaCookie = false) :
-    scheme.checkCsrf ctx = true := by
-  simp [Http.AuthScheme.checkCsrf, ha, hbearer]
+theorem defaultCheckCsrf_bearer (keys : Option Auth.Keys) (origin : Option String)
+    (anonCsrf : Option AnonCsrf.Config) (csrfField csrfHeader : String) (req : Request)
+    {a : AuthenticatedAs U} (hbearer : a.viaCookie = false) :
+    defaultCheckCsrf keys origin anonCsrf csrfField csrfHeader req (some a) = true := by
+  simp [defaultCheckCsrf, hbearer]
 
-/-- `checkCsrf` fails closed for cookie-authenticated requests when `AuthScheme.keys` is unset. -/
-theorem checkCsrf_cookie_none_keys (scheme : Http.AuthScheme U) (ctx : Http.Ctx U) {a : AuthenticatedAs U}
-    (ha : ctx.auth = some a) (hcookie : a.viaCookie = true) (hk : scheme.keys = none) :
-    scheme.checkCsrf ctx = false := by
-  simp [Http.AuthScheme.checkCsrf, ha, hcookie, hk]
+/-- `defaultCheckCsrf` fails closed for cookie-authenticated requests when `keys` is unset. -/
+theorem defaultCheckCsrf_cookie_none_keys (origin : Option String)
+    (anonCsrf : Option AnonCsrf.Config) (csrfField csrfHeader : String) (req : Request)
+    {a : AuthenticatedAs U} (hcookie : a.viaCookie = true) :
+    defaultCheckCsrf none origin anonCsrf csrfField csrfHeader req (some a) = false := by
+  simp [defaultCheckCsrf, hcookie]
 
-/-- `checkCsrf` fails closed for anonymous and cookie-authenticated requests when both `Origin`
-and `Sec-Fetch-Site` headers are absent. -/
-theorem checkCsrf_missing_origin_headers (scheme : Http.AuthScheme U) (ctx : Http.Ctx U)
-    (hnotBearer : ctx.auth.all (·.viaCookie) = true)
-    (ho : ctx.request.headerValues "origin" = [])
-    (hs : ctx.request.headerValues "sec-fetch-site" = []) :
-    scheme.checkCsrf ctx = false := by
-  have hsame : ∀ origin, ctx.request.sameOrigin origin = false := fun origin => by
+/-- `defaultCheckCsrf` fails closed for anonymous and cookie-authenticated requests when both
+`Origin` and `Sec-Fetch-Site` headers are absent. -/
+theorem defaultCheckCsrf_missing_origin_headers (keys : Option Auth.Keys) (origin : Option String)
+    (anonCsrf : Option AnonCsrf.Config) (csrfField csrfHeader : String) (req : Request)
+    (auth : Option (AuthenticatedAs U)) (hnotBearer : auth.all (·.viaCookie) = true)
+    (ho : req.headerValues "origin" = []) (hs : req.headerValues "sec-fetch-site" = []) :
+    defaultCheckCsrf keys origin anonCsrf csrfField csrfHeader req auth = false := by
+  have hsame : ∀ o, req.sameOrigin o = false := fun o => by
     simp [Request.sameOrigin, ho, hs]
-  cases ha : ctx.auth with
-  | none =>
-    cases horg : scheme.origin <;> simp [Http.AuthScheme.checkCsrf, ha, horg, hsame]
+  cases auth with
+  | none => cases origin <;> simp [defaultCheckCsrf, hsame]
   | some a =>
-    simp only [ha, Option.all_some] at hnotBearer
-    cases horg : scheme.origin <;> simp [Http.AuthScheme.checkCsrf, ha, hnotBearer, horg, hsame]
+    simp only [Option.all_some] at hnotBearer
+    cases origin <;> simp [defaultCheckCsrf, hnotBearer, hsame]
 
-/-- `checkCsrf` fails closed for anonymous requests when `anonCsrf` is configured without signing
-`keys`. -/
-theorem checkCsrf_anon_none_keys (scheme : Http.AuthScheme U) (ctx : Http.Ctx U) {cfg : AnonCsrf.Config}
-    (ha : ctx.auth = none) (hcfg : scheme.anonCsrf = some cfg) (hk : scheme.keys = none) :
-    scheme.checkCsrf ctx = false := by
-  simp [Http.AuthScheme.checkCsrf, ha, hcfg, hk]
+/-- `defaultCheckCsrf` fails closed for anonymous requests when `anonCsrf` is configured without
+signing `keys`. -/
+theorem defaultCheckCsrf_anon_none_keys (origin : Option String) (cfg : AnonCsrf.Config)
+    (csrfField csrfHeader : String) (req : Request) :
+    defaultCheckCsrf (U := U) none origin (some cfg) csrfField csrfHeader req none = false := by
+  simp [defaultCheckCsrf]
 
-/-- `checkCsrf` fails closed for anonymous requests when `anonCsrf` is configured and the request
-lacks the anonymous CSRF cookie. -/
-theorem checkCsrf_anon_missing_cookie (scheme : Http.AuthScheme U) (ctx : Http.Ctx U) {cfg : AnonCsrf.Config}
-    (ha : ctx.auth = none) (hcfg : scheme.anonCsrf = some cfg)
-    (hnoCookie : ctx.request.cookie? (AnonCsrf.cookieName cfg) = none) :
-    scheme.checkCsrf ctx = false := by
-  simp only [Http.AuthScheme.checkCsrf, ha, hcfg]
-  cases hk : scheme.keys with
+/-- `defaultCheckCsrf` fails closed for anonymous requests when `anonCsrf` is configured and the
+request lacks the anonymous CSRF cookie. -/
+theorem defaultCheckCsrf_anon_missing_cookie (keys : Option Auth.Keys) (origin : Option String)
+    (cfg : AnonCsrf.Config) (csrfField csrfHeader : String) (req : Request)
+    (hnoCookie : req.cookie? (AnonCsrf.cookieName cfg) = none) :
+    defaultCheckCsrf (U := U) keys origin (some cfg) csrfField csrfHeader req none = false := by
+  simp only [defaultCheckCsrf]
+  cases keys with
   | none => simp
   | some keys =>
     simp only
-    cases hsup : (ctx.request.header? scheme.csrfHeader.toLower).orElse (fun _ => ctx.request.field? scheme.csrfField) with
+    cases hsup : (req.header? csrfHeader.toLower).orElse (fun _ => req.field? csrfField) with
     | none => simp
     | some tok => simp [AnonCsrf.verify, hnoCookie]
+
+section Scheme
+
+variable (scheme : AuthScheme Q U) (req : Request)
+
+/-- A scheme without `customCheckCsrf` checks CSRF with `defaultCheckCsrf` over its own fields. -/
+theorem AuthScheme.checkCsrf_eq_default (hc : scheme.customCheckCsrf = none)
+    (auth : Option (AuthenticatedAs U)) :
+    scheme.checkCsrf req auth = defaultCheckCsrf scheme.keys scheme.origin scheme.anonCsrf
+      scheme.csrfField scheme.csrfHeader req auth := by
+  simp [AuthScheme.checkCsrf, hc]
+
+/-- `checkCsrf` fails closed when `AuthScheme.origin` is unset for anonymous or cookie-authenticated
+requests. -/
+theorem checkCsrf_none_origin (hc : scheme.customCheckCsrf = none) (h : scheme.origin = none)
+    (auth : Option (AuthenticatedAs U)) (hnotBearer : auth.all (·.viaCookie) = true) :
+    scheme.checkCsrf req auth = false := by
+  rw [scheme.checkCsrf_eq_default req hc, h]
+  exact defaultCheckCsrf_none_origin _ _ _ _ _ _ hnotBearer
+
+/-- Non-cookie credentials (`viaCookie = false`, e.g. Bearer tokens) are not subject to browser
+CSRF checks. -/
+theorem checkCsrf_bearer (hc : scheme.customCheckCsrf = none) {a : AuthenticatedAs U}
+    (hbearer : a.viaCookie = false) : scheme.checkCsrf req (some a) = true := by
+  rw [scheme.checkCsrf_eq_default req hc]
+  exact defaultCheckCsrf_bearer _ _ _ _ _ _ hbearer
+
+/-- `checkCsrf` fails closed for cookie-authenticated requests when `AuthScheme.keys` is unset. -/
+theorem checkCsrf_cookie_none_keys (hc : scheme.customCheckCsrf = none) {a : AuthenticatedAs U}
+    (hcookie : a.viaCookie = true) (hk : scheme.keys = none) :
+    scheme.checkCsrf req (some a) = false := by
+  rw [scheme.checkCsrf_eq_default req hc, hk]
+  exact defaultCheckCsrf_cookie_none_keys _ _ _ _ _ hcookie
+
+/-- `checkCsrf` fails closed for anonymous and cookie-authenticated requests when both `Origin`
+and `Sec-Fetch-Site` headers are absent. -/
+theorem checkCsrf_missing_origin_headers (hc : scheme.customCheckCsrf = none)
+    (auth : Option (AuthenticatedAs U)) (hnotBearer : auth.all (·.viaCookie) = true)
+    (ho : req.headerValues "origin" = []) (hs : req.headerValues "sec-fetch-site" = []) :
+    scheme.checkCsrf req auth = false := by
+  rw [scheme.checkCsrf_eq_default req hc]
+  exact defaultCheckCsrf_missing_origin_headers _ _ _ _ _ _ _ hnotBearer ho hs
+
+/-- `checkCsrf` fails closed for anonymous requests when `anonCsrf` is configured without signing
+`keys`. -/
+theorem checkCsrf_anon_none_keys (hc : scheme.customCheckCsrf = none) {cfg : AnonCsrf.Config}
+    (hcfg : scheme.anonCsrf = some cfg) (hk : scheme.keys = none) :
+    scheme.checkCsrf req none = false := by
+  rw [scheme.checkCsrf_eq_default req hc, hcfg, hk]
+  exact defaultCheckCsrf_anon_none_keys _ _ _ _ _
+
+/-- `checkCsrf` fails closed for anonymous requests when `anonCsrf` is configured and the request
+lacks the anonymous CSRF cookie. -/
+theorem checkCsrf_anon_missing_cookie (hc : scheme.customCheckCsrf = none) {cfg : AnonCsrf.Config}
+    (hcfg : scheme.anonCsrf = some cfg)
+    (hnoCookie : req.cookie? (AnonCsrf.cookieName cfg) = none) :
+    scheme.checkCsrf req none = false := by
+  rw [scheme.checkCsrf_eq_default req hc, hcfg]
+  exact defaultCheckCsrf_anon_missing_cookie _ _ _ _ _ _ hnoCookie
+
+end Scheme
 
 /-- An anonymous CSRF cookie and form token verify before expiry. -/
 theorem anonCsrf_verify_valid (keys : Auth.Keys) (cfg : AnonCsrf.Config)

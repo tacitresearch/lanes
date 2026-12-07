@@ -7,7 +7,7 @@ module
 public import Lanes.Db.Footprint
 public import Lanes.Proof.List.Basic
 
-/-! # Live change/span soundness: disjointness, table-level fallback, bucket-index coverage, and SQL `RETURNING` precision -/
+/-! # Live change/span soundness: disjointness, table-level fallback, and bucket-index coverage -/
 
 @[expose] public section
 
@@ -285,79 +285,7 @@ theorem Change.touches_shares_bucket {cs : List Change} {spans : List Span}
   obtain ⟨b, hbc, hbs⟩ := Change.meets_shares_bucket hmeets
   exact ⟨b, List.mem_flatMap.mpr ⟨c, hc, hbc⟩, List.mem_flatMap.mpr ⟨s, hs, hbs⟩⟩
 
-/-! ## SQL `RETURNING` footprint capture soundness and precision -/
-
-/-- Any write on table `t` (single-row or multi-row `INSERT`/`UPDATE`/`DELETE ... RETURNING`) whose
-removed rows are in `ret.before` and written rows are in `ret.after` changes only rows covered by
-`ret.changes t`. -/
-theorem Returning.changed_of_eq {t : Table} {ret : Returning} {db db' : Db}
-    (hholds : ∀ name, db.holds name = db'.holds name)
-    (hother : ∀ name, name ≠ t.name → db.rows name = db'.rows name)
-    (hrows : (db.rows t.name).filter (fun r => !ret.before.contains r) =
-      (db'.rows t.name).filter (fun r => !ret.after.contains r)) :
-    Db.Changed (ret.changes t) db db' := by
-  intro name
-  refine ⟨hholds name, ?_⟩
-  by_cases hn : name = t.name
-  · subst hn
-    have himpBefore : ∀ r, (!(ret.changes t).any (·.covers t.name r)) = true →
-        (!ret.before.contains r) = true := by
-      intro r hr
-      simp only [Bool.not_eq_true', List.any_eq_false] at hr
-      simp only [Bool.not_eq_true']
-      cases hcon : ret.before.contains r with
-      | false => rfl
-      | true =>
-        exfalso
-        have hmem : r ∈ ret.before := List.contains_iff_mem.mp hcon
-        have hcmem : Change.ofRow t r ∈ ret.changes t :=
-          List.mem_append_right _ (List.mem_map.mpr ⟨r, hmem, rfl⟩)
-        exact hr (Change.ofRow t r) hcmem (Change.covers_ofRow t r)
-    have himpAfter : ∀ r, (!(ret.changes t).any (·.covers t.name r)) = true →
-        (!ret.after.contains r) = true := by
-      intro r hr
-      simp only [Bool.not_eq_true', List.any_eq_false] at hr
-      simp only [Bool.not_eq_true']
-      cases hcon : ret.after.contains r with
-      | false => rfl
-      | true =>
-        exfalso
-        have hmem : r ∈ ret.after := List.contains_iff_mem.mp hcon
-        have hcmem : Change.ofRow t r ∈ ret.changes t :=
-          List.mem_append_left _ (List.mem_map.mpr ⟨r, hmem, rfl⟩)
-        exact hr (Change.ofRow t r) hcmem (Change.covers_ofRow t r)
-    rw [filter_of_imp himpBefore, hrows, ← filter_of_imp himpAfter]
-  · rw [hother name hn]
-
 theorem Value.compare_eq_iff (a b : Value) : a.compare b = .eq ↔ a = b := by
   cases a <;> cases b <;> simp [Value.compare, Value.rank, Int64.toInt_inj]
-
-/-- Precision witness for SQL `RETURNING`: a blind update or delete whose `RETURNING` rows capture
-named secondary-index column `col` does not touch a secondary-index equality span for any other
-value `vOther` (unlike `Change.ofKey`, which leaves secondary-index columns unknown and causes
-table-wide invalidation). -/
-theorem Returning.precise_secondary_index {t : Table} {ret : Returning} {col : Nat} {vOther : Value}
-    (hnamed : t.named col = true)
-    (hbefore : ∀ r ∈ ret.before, col < r.length ∧ r.getD col .null ≠ vOther)
-    (hafter : ∀ r ∈ ret.after, col < r.length ∧ r.getD col .null ≠ vOther) :
-    Change.touches (ret.changes t) [.range t.name [(col, .eq vOther)]] = false := by
-  simp only [Change.touches, Returning.changes, List.any_eq_false, List.mem_append, List.mem_map,
-    List.mem_singleton, Bool.not_eq_true]
-  intro c hc sp hsp
-  subst hsp
-  have hrow : ∀ r, col < r.length → r.getD col .null ≠ vOther →
-      (Change.ofRow t r).meets (.range t.name [(col, .eq vOther)]) = false := by
-    intro r hlt hne
-    simp only [Change.meets, Change.ofRow, Change.cell, beq_self_eq_true, Bool.true_and,
-      List.all_cons, List.all_nil, Bool.and_true, List.getD_eq_getElem?_getD,
-      List.getElem?_map, List.getElem?_range hlt, Option.map_some, Option.getD_some,
-      hnamed, ↓reduceIte, Option.all_some, SqlCond.holds, Bool.and_eq_false_iff,
-      beq_eq_false_iff_ne]
-    right
-    intro hcmp
-    exact hne (by simpa [List.getD_eq_getElem?_getD] using (Value.compare_eq_iff _ _).mp hcmp)
-  rcases hc with ⟨r, hr, rfl⟩ | ⟨r, hr, rfl⟩
-  · exact hrow r (hafter r hr).1 (hafter r hr).2
-  · exact hrow r (hbefore r hr).1 (hbefore r hr).2
 
 end Lanes.Db

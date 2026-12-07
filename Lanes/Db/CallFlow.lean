@@ -86,18 +86,6 @@ def takeId (st : RetryState) (slot : Nat) : Option Int64 :=
 def recordId (st : RetryState) (id : Int64) : RetryState :=
   { st with memo := { st.memo with memo := st.memo.memo ++ [id] } }
 
-/-- Pure `Tallies` accounting hooks matching `Tally.called`, `Tally.attempted`, and `Tally.ended`. -/
-def onCall {kinds_max : Nat} (kind : String) (t : Tallies kinds_max) : Tallies kinds_max :=
-  t.count kind Tally.called
-
-def onAttempt {kinds_max : Nat} {A : Type} (kind : String) (a : Attempt A)
-    (t : Tallies kinds_max) : Tallies kinds_max :=
-  t.count kind (Tally.attempted a)
-
-def onEnd {kinds_max : Nat} {A : Type} (kind : String) (r : Result A)
-    (t : Tallies kinds_max) : Tallies kinds_max :=
-  t.count kind (Tally.ended r)
-
 theorem clampUInt32_le (n : Nat) : (clampUInt32 n).toNat ≤ n := by
   unfold clampUInt32
   have h : min n 4294967295 < UInt32.size := by

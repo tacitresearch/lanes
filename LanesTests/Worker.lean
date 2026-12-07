@@ -15,7 +15,7 @@ The jobs table and its worker (`Lanes/Db/Jobs.lean`, `Lanes/Db/Worker.lean`) wit
 whose answers may be lost and whose lost `COMMIT`s may take effect late, and beside a service
 that honours idempotency keys (`Idempotent.server`). Then a claim that keeps its place and a
 batch the store failed, two workers beside one store, an attempt over HTTP (`Jobs.http`),
-`Worker.stop` draining, atomic `onFinish` saga, and the worker on live PostgreSQL.
+`Worker.stop` draining, a batch that met a conflict written again, atomic `onFinish` saga, and the worker on live PostgreSQL.
 -/
 
 namespace LanesTests.Worker
@@ -188,7 +188,7 @@ def transactionTests : List (String × Bool) :=
       let maxJob : Job String :=
         { id := 0, key := "max", work := "sweep", due_ms := 0, status := .pending, attempts := 1,
           lease := 1, every_ms := 500, runs := Int64.maxValue, created_at_ms := 42 }
-      let after := cfg.finishedSafe 100 maxJob .ok
+      let after := cfg.finished 100 maxJob .ok
       after.status == .failed && after.runs == Int64.maxValue && after.lease == 2
         && after.created_at_ms == 42),
     ("jobs: created_at_ms is recorded on enqueue and preserved across claim, finish, and cancel",
@@ -548,8 +548,8 @@ def port2 : DbM.Store.Port WIn2 WOut2 String Req (Ans String) where
     | .inr (.store c) => some ⟨2 * c.id + 1, c.request⟩
     | _ => none
   reply r :=
-    if r.id % 2 == 0 then .inl (.store ⟨r.id / 2, Worker.outcomeToResult r.outcome⟩)
-    else .inr (.store ⟨r.id / 2, Worker.outcomeToResult r.outcome⟩)
+    if r.id % 2 == 0 then .inl (.store ⟨r.id / 2, r.outcome.toResult⟩)
+    else .inr (.store ⟨r.id / 2, r.outcome.toResult⟩)
   replied
     | .inl (.store r) => some ⟨2 * r.id, Worker.resultToOutcome r.result⟩
     | .inr (.store r) => some ⟨2 * r.id + 1, Worker.resultToOutcome r.result⟩
@@ -908,6 +908,45 @@ def stopDrainsTasks : IO (List (String × Bool)) := do
       (match enq with | .ok (.added _) => true | _ => false)
         && doneBeforeReturn && isDone && stop_ms < 2000) ]
 
+def failFirstFinish (failed : IO.Ref Nat) (inner : TypedStore JDb (WorkerCmd String)) :
+    TypedStore JDb (WorkerCmd String) where
+  query := inner.query
+  exec cmd := do
+    let isFinish := match cmd with
+      | .req (.finish ..) => true
+      | .req (.due ..) | .req (.claim ..) => false
+    if isFinish then
+      if (← failed.modifyGet fun n => (n, n + 1)) == 0 then
+        return .failed Failure.conflict.describe
+    inner.exec cmd
+
+def finishConflictRetried : IO (List (String × Bool)) := do
+  let mem ← Db.Memory.Database.new
+  let .ok () ← mem.declareSchema [liveQueue.table]
+    | return [("jobs worker conflict: declares schema on memory store", false)]
+  discard <| mem.runTxn (liveQueue.enqueueM liveRef "kept" "kept" 0)
+  let attempts ← IO.mkRef 0
+  let perform (_run : Run) (_deadline_ms : Nat) (_work : String) : Async (Option Bool) := do
+    attempts.modify (· + 1)
+    return some true
+  -- The lease outlasts the test, so only the batch written again can end the job.
+  let cfg : Worker.Config Bool := { liveConfig with jobs := { liveConfig.jobs with lease_ms := 600000 } }
+  let finishes ← IO.mkRef 0
+  let typed := failFirstFinish finishes (mem.typedStore (liveQueue.workerCmdHandler liveRef cfg.jobs))
+  let worker ← (Db.Worker.startDbM cfg liveQueue liveRef typed perform (poll_ms := 20)).block
+  let status : IO (Option Status) := do
+    match ← mem.runQuery (liveQueue.findM (E := String) liveRef "kept") with
+    | .ok (some j) => return some j.status
+    | _ => return none
+  for _ in [0:150] do
+    if (← status) == some .done then break
+    IO.sleep 20
+  let ended ← status
+  (worker.stop).block
+  return [
+    ("jobs worker: a batch of answers that met a serialization conflict is written again, and its job is done after one attempt",
+      ended == some .done && (← finishes.get) ≥ 2 && (← attempts.get) == 1) ]
+
 lanes_data structure SagaOrder where
   id : String
   state : String
@@ -979,6 +1018,6 @@ def onFinishAtomicSaga : IO (List (String × Bool)) := do
       atomicOk) ]
 
 def live : IO (List (String × Bool)) := do
-  return (← overHttp.block) ++ (← stopDrainsTasks) ++ (← onFinishAtomicSaga) ++ (← onPostgres)
+  return (← overHttp.block) ++ (← stopDrainsTasks) ++ (← finishConflictRetried) ++ (← onFinishAtomicSaga) ++ (← onPostgres)
 
 end LanesTests.Worker

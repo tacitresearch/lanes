@@ -6,7 +6,7 @@ module
 
 public import Lanes.Db.Basic
 
-/-! Deterministic PostgreSQL and SQLite DDL generation directly from `Db.Schema`, including foreign keys and built-in framework tables. -/
+/-! Deterministic PostgreSQL and SQLite DDL generation directly from `Db.Schema`, including foreign keys. -/
 
 @[expose] public section
 
@@ -159,71 +159,6 @@ def sqliteSchemaStmts (schema : Schema) (ifAbsent : Bool := false) : List String
 /-- Deterministic SQLite `STRICT, WITHOUT ROWID` DDL script for `schema`. -/
 def sqliteSchemaDdl (schema : Schema) (ifAbsent : Bool := false) : String :=
   renderStmts (sqliteSchemaStmts schema ifAbsent)
-
-/-! ## Built-in framework tables -/
-
-namespace Builtin
-
-/-- Built-in login attempts table matching `Auth.Rows.Failures.table`. -/
-def loginAttempts (name : String := "login_attempts") : Table :=
-  { name, key := 1,
-    columns := [{ name := "account", ty := .text }, { name := "failures", ty := .int },
-                { name := "locked", ty := .bool }, { name := "locked_at_s", ty := .int }] }
-
-/-- Built-in sessions table matching `Auth.Rows.Sessions.table`. -/
-def sessions (name : String := "sessions") : Table :=
-  { name, key := 1,
-    columns := [{ name := "id", ty := .int }, { name := "account", ty := .text },
-                { name := "started_s", ty := .int }, { name := "used_s", ty := .int }],
-    indexes := [{ name := "by_user", columns := [1] }] }
-
-/-- Built-in durable jobs queue table matching `Jobs.Queue.table`. -/
-def jobs (name : String := "jobs") : Table :=
-  { name, key := 1,
-    columns := [{ name := "id", ty := .int }, { name := "key", ty := .text },
-                { name := "work", ty := .text }, { name := "due_ms", ty := .int },
-                { name := "status", ty := .int }, { name := "attempts", ty := .int },
-                { name := "lease", ty := .int }, { name := "every_ms", ty := .int },
-                { name := "note", ty := .text }, { name := "created_at_ms", ty := .int },
-                { name := "runs", ty := .int }],
-    indexes := [{ name := "by_key", columns := [1], unique := true },
-                { name := "by_due", columns := [4, 3, 0] }] }
-
-/-- Built-in idempotency keys table matching `Once.Keys.table`. -/
-def onceKeys (name : String := "once_keys") : Table :=
-  { name, key := 1,
-    columns := [{ name := "key", ty := .text }, { name := "answer", ty := .text },
-                { name := "created_at_ms", ty := .int }],
-    indexes := [{ name := "by_created", columns := [2] }] }
-
-/-- Built-in SQLite sequence table matching `Sqlite.Store.idsTable`. -/
-def sqliteIds : Table :=
-  { name := "lanes_ids", key := 1,
-    columns := [{ name := "id", ty := .int }, { name := "next", ty := .int }] }
-
-/-- Selection of built-in framework tables to include alongside an application schema. -/
-structure Framework where
-  loginAttempts : Option String := none
-  sessions : Option String := none
-  jobs : List String := []
-  onceKeys : List String := []
-  announced : Bool := false
-  sequences : List (String × Nat) := []
-  deriving DecidableEq, Repr
-
-def Framework.tables (f : Framework) : Schema :=
-  f.loginAttempts.toList.map (fun n => Builtin.loginAttempts n)
-    ++ f.sessions.toList.map (fun n => Builtin.sessions n)
-    ++ f.jobs.map (fun n => Builtin.jobs n)
-    ++ f.onceKeys.map (fun n => Builtin.onceKeys n)
-
-def Framework.postgresDdl (f : Framework) (app : Schema := []) (ifAbsent : Bool := false) : String :=
-  postgresSchemaDdl (app ++ f.tables) f.sequences f.announced ifAbsent
-
-def Framework.sqliteDdl (f : Framework) (app : Schema := []) (ifAbsent : Bool := false) : String :=
-  sqliteSchemaDdl (app ++ f.tables) ifAbsent
-
-end Builtin
 
 /-! ## Structural properties -/
 

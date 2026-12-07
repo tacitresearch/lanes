@@ -9,7 +9,7 @@ import LanesTests.Memory
 /-!
 The store in memory (`Lanes/Web/IO/Memory.lean`): typed `DbM` transactions, queries, `watchQuery`,
 `runRawQuery`, schema declaration & drift rejection, non-monotonic `freshId` blocks, on-loop
-HTTP serving via `EffectRouter`, `Counts` tallies, and `Choice.of` / `Lifetime` parsing.
+HTTP serving via `EffectRouter`, `Counts` tallies, and `Choice.of` parsing.
 -/
 
 namespace LanesTests.MemoryStore
@@ -155,7 +155,7 @@ def served : IO (List (String × Bool)) := do
   let tally := (← counts.read).get "txn"
   return [
     ("memory store: served on loops via EffectRouter, a core each",
-      loops.cores == 2 && loops.offloaded.isNone && addedOnLoops == (200, "1") && readOnLoops == (200, "1")),
+      loops.cores == 2 && addedOnLoops == (200, "1") && readOnLoops == (200, "1")),
     ("memory store: metrics page shows config families, store counts, then app families", ordered),
     ("memory store: counts record core transactions accurately",
       tally.calls == 1 && tally.attempts == 1 && tally.committed == 1) ]
@@ -251,9 +251,6 @@ def tests : List (String × Bool) :=
     ("store choice: sqlite: with no path, or with --memory, is refused",
       Choice.of [] "sqlite:" false naming matches .error _
         && Choice.of ["--memory"] "sqlite:x.db" false naming matches .error _
-        && Choice.of ["--memory"] "sqlite:x.db" true naming matches .error _),
-    ("store lifetime: a store whose lifetime is the process says so at the start, and a durable one says nothing",
-      (Lifetime.process.notice.any fun n => (n.splitOn "until this process ends").length > 1)
-        && Lifetime.durable.notice == none) ]
+        && Choice.of ["--memory"] "sqlite:x.db" true naming matches .error _) ]
 
 end LanesTests.MemoryStore

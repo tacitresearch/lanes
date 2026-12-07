@@ -230,12 +230,10 @@ structure Health where
 def Health.ready (h : Health) : Bool :=
   !h.stopping
 
-/-- The line a server writes to standard error as it starts: its loops, and why its store's calls
-run on offload threads, if they do. Operators and scripts read it, so its wording stays. -/
-def startNotice (cores : Nat) (offloaded : Option String) : String :=
-  match offloaded with
-  | none => s!"lanes: serving on {cores} loops"
-  | some why => s!"lanes: serving on {cores} loops, the store's calls on offload threads: {why}"
+/-- The line a server writes to standard error as it starts. Operators and scripts read it, so its
+wording stays. -/
+def startNotice (cores : Nat) : String :=
+  s!"lanes: serving on {cores} loops"
 
 def answer (e : Endpoint) (health : Health) (metrics : String) : Response :=
   match e with

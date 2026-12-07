@@ -86,10 +86,8 @@ def stats : Ops.Stats [1000] :=
 def tests : List (String × Bool) :=
   let page := Metrics.render (Ops.families stats
     { connections := 2, inflight := 1, ready := true })
-  [ ("ops: the start line says the loops, and why the store's calls run on offload threads",
-      Ops.startNotice 4 none == "lanes: serving on 4 loops"
-        && Ops.startNotice 8 (some "several hosts")
-          == "lanes: serving on 8 loops, the store's calls on offload threads: several hosts"),
+  [ ("ops: the start line says the loops",
+      Ops.startNotice 4 == "lanes: serving on 4 loops"),
     ("metrics: a page is rendered in the text format, escaped, as checked by hand",
       Metrics.render sample == sampleText),
     ("metrics: a valid name is left as it is and an invalid one made valid",

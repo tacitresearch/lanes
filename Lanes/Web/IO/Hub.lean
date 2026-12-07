@@ -81,7 +81,7 @@ def deliverLocalDetailed (h : Hub) (topic : String) (m : Message) (skip : Option
     BaseIO (Option (Nat × Nat)) := do
   if ← h.stopped.get then return none
   let some send ← h.deliver.get | return none
-  let push := messageToPush m
+  let push := m.push
   let mut delivered := 0
   let mut dropped := 0
   for shard in ← h.shards.get do
@@ -217,7 +217,7 @@ def sendDetailed (h : Hub) (id : ReqId) (m : Message) : BaseIO PublishOutcome :=
     h.onEvent (.messageTooLarge "" bytes h.config.message_bytes_max)
     return .messageTooLarge bytes h.config.message_bytes_max
   let some push ← h.deliver.get | return .unattached
-  match ← push id (messageToPush m) with
+  match ← push id m.push with
   | .enqueued => return .ok 1
   | .full =>
     h.onEvent (.mailboxFull id h.config.mailbox_max)
