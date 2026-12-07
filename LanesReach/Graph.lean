@@ -22,6 +22,11 @@ are production. The spec, in five lines:
 - `unused`: every definition a person wrote in a production module is reached or anchored,
   unless it is a proposition, which only theorems name, or a subject of a gated theorem, which
   `proved-runs` reports.
+
+What Lean makes is followed like what a person wrote and never reported: `match_1`, the
+`_unsafe_rec` of a `partial def`, the target of `implemented_by` and the replacement a `csimp`
+theorem names run in place of their definition, and equation lemmas (`eq_1`) are theorems. An `extern` ends the search: C is
+`TRUSTED.md`'s.
 -/
 
 open Lean
@@ -43,14 +48,23 @@ structure Scope where
 def moduleOf (env : Environment) (c : Name) : Option Name :=
   (env.getModuleIdxFor? c).bind fun idx => env.header.moduleNames[idx.toNat]?
 
+/-- Each definition a `csimp` theorem has the compiler replace, with what replaces it. -/
+def csimpReplacements (env : Environment) : Std.HashMap Name Name := Id.run do
+  let mut found : Std.HashMap Name Name := {}
+  for idx in [0:env.header.moduleNames.size] do
+    for entry in Compiler.CSimp.ext.ext.getModuleEntries env idx do
+      if let .global e := entry then found := found.insert e.fromDeclName e.toDeclName
+  return found
+
 /-- The definition the compiler runs in place of `c`, where it is another: the body of a
-`partial def` and the target of `implemented_by`. -/
-def runsInstead (env : Environment) (c : Name) : List Name :=
+`partial def`, the target of `implemented_by` and the replacement of a `csimp` theorem. -/
+def runsInstead (env : Environment) (replaced : Std.HashMap Name Name) (c : Name) : List Name :=
   let rec_ := Compiler.mkUnsafeRecName c
   (if env.contains rec_ then [rec_] else []) ++ (Compiler.getImplementedBy? env c).toList
+    ++ replaced[c]?.toList
 
 /-- The constants `c` names: none for a theorem, whose proof does not run. -/
-def refs (env : Environment) (c : Name) : Array Name :=
+def refs (env : Environment) (replaced : Std.HashMap Name Name) (c : Name) : Array Name :=
   match env.find? c with
   | none => #[]
   | some (.thmInfo _) | some (.axiomInfo _) | some (.quotInfo _) | some (.recInfo _) => #[]
@@ -58,7 +72,7 @@ def refs (env : Environment) (c : Name) : Array Name :=
   | some (.ctorInfo v) => v.type.getUsedConstants.push v.induct
   | some info =>
     let value := (info.value? (allowOpaque := true)).map (·.getUsedConstants) |>.getD #[]
-    info.type.getUsedConstants ++ value ++ (runsInstead env c).toArray
+    info.type.getUsedConstants ++ value ++ (runsInstead env replaced c).toArray
       ++ (getInitFnNameFor? env c).toList.toArray
 
 /-- The namespaces of what runs when Lean elaborates: syntax, macros and elaborators. -/
@@ -77,6 +91,7 @@ def runsAtCompileTime (env : Environment) (c : Name) : Bool :=
 
 /-- Each constant reached from `roots`, with the constant it was first reached from. -/
 def reach (env : Environment) (roots : List Name) : Std.HashMap Name Name := Id.run do
+  let replaced := csimpReplacements env
   let mut seen : Std.HashMap Name Name := {}
   let mut work : Array Name := #[]
   for r in roots do
@@ -86,7 +101,7 @@ def reach (env : Environment) (roots : List Name) : Std.HashMap Name Name := Id.
   while !work.isEmpty do
     let c := work.back!
     work := work.pop
-    for d in refs env c do
+    for d in refs env replaced c do
       unless seen.contains d do
         seen := seen.insert d c
         work := work.push d

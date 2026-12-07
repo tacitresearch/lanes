@@ -227,14 +227,15 @@ def Violation.describe : Violation → String
   | .aboutNothing claim => s!"{claim}: its statement names no executable production definition"
   | .unused definition => s!"{definition}: nothing served reaches it"
 
-def Violation.json (package : String) (v : Violation) : String :=
+def Violation.json (package : String) (module : Option Name) (v : Violation) : String :=
   let fields := match v with
     | .notRun claim definition nearest =>
       [("claim", claim.toString), ("definition", definition.toString)]
         ++ (nearest.map fun n => ("nearest", n.toString)).toList
     | .aboutNothing claim => [("claim", claim.toString)]
     | .unused definition => [("definition", definition.toString)]
-  let data := ",".intercalate ((("package", package) :: fields).map fun (k, x) =>
+  let file := (module.map fun m => ("file", modulePath m)).toList
+  let data := ",".intercalate ((("package", package) :: fields ++ file).map fun (k, x) =>
     s!"{Lint.jsonString k}:{Lint.jsonString x}")
   "{" ++ s!"\"name\":{Lint.jsonString v.rule},\"kind\":\"check\",\"status\":\"failed\","
     ++ s!"\"detail\":{Lint.jsonString v.describe},\"data\":\{{data}}" ++ "}"
@@ -343,7 +344,8 @@ def runFixture (root : System.FilePath) : IO UInt32 := do
     ("what a recursive function calls is reached, and the body of a partial definition is what "
       ++ "runs in its place",
       linked.reached.contains (ns ++ `stepTyped)
-        && (refs facts.env `IO.iterate).contains (Compiler.mkUnsafeRecName `IO.iterate))]
+        && (refs facts.env {} `IO.iterate).contains (Compiler.mkUnsafeRecName `IO.iterate)
+        && (refs facts.env (csimpReplacements facts.env) `List.map).contains `List.mapTR)]
     ++ twinsFixture ++ (← lintFixture)
   for (name, ok) in results do
     IO.println s!"{if ok then "ok  " else "FAIL"} lanesReach fixture: {name}"
@@ -378,7 +380,7 @@ def run (args : Args) : IO UInt32 := do
     for (c, _) in facts.env.constants.map₁ do
       let own := (moduleOf facts.env c).any fun m => package.scope.production m && !libraryOwn m
       if own then
-        for d in refs facts.env c do
+        for d in refs facts.env {} c do
           if (moduleOf facts.env d).any libraryProduction && facts.written d then
             used := used.insert d
     for d in Generated.sortStrings (used.toList.map (·.toString)) do IO.println d
@@ -417,7 +419,7 @@ def run (args : Args) : IO UInt32 := do
   let failed := open_.length + findings.length
   let elapsed := (← IO.monoMsNow) - start
   if args.json then
-    IO.println ("[" ++ ",".intercalate (open_.map (·.json package.name) ++ findings.map (·.json)) ++ "]")
+    IO.println ("[" ++ ",".intercalate (open_.map (fun v => v.json package.name (moduleOf facts.env v.key)) ++ findings.map (·.json)) ++ "]")
   else
     for line in fixed do IO.println s!"fixed {line}"
     for v in open_ do IO.println s!"[{v.rule}] {v.describe}"

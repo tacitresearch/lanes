@@ -9,8 +9,6 @@ lanes Lanes.Base32.encode unreviewed: nothing served reached it when the check b
 lanes Lanes.Base32.encodeList unreviewed: nothing served reached it when the check began
 lanes Lanes.Base32.encodeListTR unreviewed: nothing served reached it when the check began
 lanes Lanes.Base32.encodedLength unreviewed: nothing served reached it when the check began
-lanes Lanes.Base64.decodeListTR unreviewed: nothing served reached it when the check began
-lanes Lanes.Base64.encodeListTR unreviewed: nothing served reached it when the check began
 lanes Lanes.Base64.encodedLength unreviewed: nothing served reached it when the check began
 lanes Lanes.Bytes.ofNat unreviewed: nothing served reached it when the check began
 lanes Lanes.Channel.Ending.step unreviewed: nothing served reached it when the check began

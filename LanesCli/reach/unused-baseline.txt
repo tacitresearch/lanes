@@ -30,8 +30,6 @@ lanes Lanes.Base32.spare unreviewed: nothing served reached it when the check be
 lanes Lanes.Base32.value? unreviewed: nothing served reached it when the check began
 lanes Lanes.Base32.values? unreviewed: nothing served reached it when the check began
 lanes Lanes.Base64.Encoding.url unreviewed: nothing served reached it when the check began
-lanes Lanes.Base64.decodeLoop unreviewed: nothing served reached it when the check began
-lanes Lanes.Base64.encodeLoop unreviewed: nothing served reached it when the check began
 lanes Lanes.Bytes.toNat unreviewed: nothing served reached it when the check began
 lanes Lanes.Bytes.width unreviewed: nothing served reached it when the check began
 lanes Lanes.Channel.EndEvent unreviewed: nothing served reached it when the check began
