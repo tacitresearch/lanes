@@ -21,7 +21,7 @@ namespace Lanes.Db
 
 /-- Polynomial-time (`O(|pat| * |text|)`) DP matcher for SQL `LIKE` (`%` and `_` wildcards),
 avoiding exponential backtracking on repeated `%` patterns. -/
-def matchLikeChars (pat text : List Char) : Bool := Id.run do
+private def matchLikeChars (pat text : List Char) : Bool := Id.run do
   let p := pat.toArray
   let m := p.size
   let mut dp := Array.replicate (m + 1) false
@@ -43,7 +43,7 @@ def matchLikeChars (pat text : List Char) : Bool := Id.run do
   return dp.getD m false
 
 /-- SQL `LIKE` pattern match (`%` matches any substring, `_` matches any single character). -/
-def sqlLike (text pat : String) : Bool :=
+@[no_expose] def sqlLike (text pat : String) : Bool :=
   matchLikeChars pat.toList text.toList
 
 /-- Case-insensitive SQL `ILIKE` pattern match. -/

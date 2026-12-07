@@ -567,13 +567,13 @@ inductive Enqueued where
 /-- Headroom reserved below `Table.rowBytes_max` on `enqueue` so a near-1MB job can still fit a
 diagnostic failure `note` (up to `200` 4-byte UTF-8 characters = `800` bytes) when transitioning
 to `.failed`. -/
-def noteHeadroom_bytes : Nat := 800
+private def noteHeadroom_bytes : Nat := 800
 
 /-- Maximum row size accepted by `enqueue`, leaving `noteHeadroom_bytes` below `Table.rowBytes_max`. -/
-def maxEnqueuedRowBytes : Nat := Table.rowBytes_max - noteHeadroom_bytes
+private def maxEnqueuedRowBytes : Nat := Table.rowBytes_max - noteHeadroom_bytes
 
 /-- Whether `j`'s row leaves `noteHeadroom_bytes` below `Table.rowBytes_max`. -/
-@[irreducible] def fitsHeadroom (j : Job W) : Bool :=
+@[irreducible, no_expose] def fitsHeadroom (j : Job W) : Bool :=
   decide (q.table.rowBytes (JobRow.toRow (q.encodeJobRow j)) ≤ maxEnqueuedRowBytes)
 
 /-- Enqueue a job with an explicit `id` inside `TxnM`, reserving `noteHeadroom_bytes` below
