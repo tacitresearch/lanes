@@ -4,7 +4,8 @@ import Lanes
 # Counter domain
 
 Typed schema (`lanes_data schema`), pure `QueryME` / `TxnME` operations with typed domain aborts
-(`CounterError`), and the `Within` invariant. Pure: no IO, no HTTP/HTML, and no theorems.
+(`CounterError`), the commands the store runs (`Cmd`, `cmdHandler`), and the `Within` invariant.
+Pure: no IO, no HTTP/HTML, and no theorems.
 -/
 
 namespace Counter
@@ -59,18 +60,16 @@ def incrementTxn (config : Config) : CounterTxn Count := do
   else
     DbM.abort (.outOfBounds c.value config.limit)
 
-inductive Op where
-  | read
-  | increment
-  deriving DecidableEq, Repr
+/-- What the application writes: the router's routes issue these, and the store runs them. -/
+inductive Cmd : Type → Type where
+  | increment : Cmd Count
 
-def Op.txn (config : Config) : Op → CounterTxn Count
-  | .read => DbM.liftQuery readCount
-  | .increment => incrementTxn config
+def Cmd.kind : ∀ {R : Type}, Cmd R → String
+  | _, .increment => "increment"
 
-def Op.kind : Op → String
-  | .read => "read"
-  | .increment => "increment"
+def cmdHandler (config : Config) : CmdHandlerE CounterDb CounterError Cmd where
+  run
+    | .increment => incrementTxn config
 
 /-- A count is between zero and the limit. -/
 def Count.Within (config : Config) (c : Count) : Prop :=

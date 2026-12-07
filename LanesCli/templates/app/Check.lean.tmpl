@@ -1,12 +1,12 @@
 import Lanes
 import Lanes.Testing
-import {{Name}}.Web
+import Proofs.Domain
 import Lanes.Services.Postgres
 import Lanes.Services.Sqlite.IO.Database
 
 /-!
-`lake test`: typed `Find.Typed` counterexample search, pure `EffectRouter.Loopback` tests, proof &
-axiom gate build, and live HTTP tests on real `App.serveEffect` against Memory, SQLite, and
+`lake test`: the model check of `{{Name}}.service`, typed `Find.Typed` counterexample search, pure
+`EffectRouter.Loopback` tests, proof & axiom gate build, and live HTTP tests on real `App.serveEffect` against Memory, SQLite, and
 PostgreSQL (including 2-instance stateless live query invalidation when `LANES_POSTGRES` is set).
 -/
 
@@ -29,17 +29,36 @@ def candidateDbs : List CounterDb :=
   (Find.Typed.tableMaps candidateRows 2).map fun m => { counts := m }
 
 def searches : List Find.Search :=
-  let problem : Find.Typed.Problem CounterDb Op Count CounterError := {
-    handler := fun _ op => op.txn config
+  let problem : Find.Typed.Problem CounterDb Unit Count CounterError := {
+    handler := fun _ () => (cmdHandler config).run .increment
     clauses := [{ name := "every count is within the limit", holds := Within config }]
     dbs := candidateDbs
-    requests := [.read, .increment]
-    kinds := ["read", "increment"]
-    kind := Op.kind
-    isQuery := fun | .read => true | .increment => false
+    requests := [()]
+    kinds := ["increment"]
+    kind := fun () => "increment"
     showState := fun db => db.counts.entries.map fun (k, c) => s!"{k} = {c.value}"
   }
-  [problem.toSearch "every DbM operation keeps every count within the limit"]
+  [problem.toSearch "every command keeps every count within the limit"]
+
+/-! ## The service model (`Check.Service.model`): requests through `Web.router`, with faults -/
+
+instance : Hashable CounterDb where
+  hash db := hash db.counts
+
+instance : DecidableEq State := Check.Service.instDecidableEqState
+instance : BEq State := instBEqOfDecidableEq
+
+def increment (origin : String) : Http.Request :=
+  { method := .post, path := ["increment"], headers := [("origin", origin)] }
+
+def modelCheck : Testing.Result :=
+  let requests := [increment testOrigin, increment testOrigin, increment testOrigin,
+    increment "https://evil.example", { method := .get, path := [] }]
+  let faults : Check.Service.Faults := { crashes := 1, storeFails := 1, storeUnknowns := 1 }
+  let report := Check.search (Check.Service.model (service config testOrigin requests faults))
+    (properties config) {} Check.Service.Label.kind
+  .check "{{name}} in the service model: no request takes the count past the limit, with a crash \
+    and calls to the store failed and not answered" report (report.renderModel (fun _ => "") reprStr)
 
 /-! ## Pure `EffectRouter.Loopback` front-end tests -/
 
@@ -48,14 +67,14 @@ def text (r : Http.Response) : String := (String.fromUTF8? r.body).getD ""
 def shows (page needle : String) : Bool := (page.splitOn needle).length > 1
 
 def makeLoopback (cfg : Config) (origin : String) :
-    Http.Effect.Loopback CounterQuery CounterTxn CounterDb Http.Effect.NoExt CounterError where
-  router := Web.router cfg origin
+    Http.Effect.Loopback CounterQuery Cmd CounterDb Http.Effect.NoExt CounterError where
+  router := Web.router origin
   runQuery m db q :=
     match q.runQuery m db with
     | .ok a => .ok a
     | .error e => .aborted e
-  runCmd m ids db t :=
-    match t.run m ids 0 db with
+  runCmd m ids db cmd :=
+    match ((cmdHandler cfg).run cmd).run m ids 0 db with
     | .ok res => .ok res
     | .error e => .aborted e
   db := CounterDb.empty
@@ -152,16 +171,16 @@ def inMemory : IO (List (String × Bool)) := do
   let mem ← Db.Memory.Database.new (counts := some counts)
   let decl ← mem.declareSchema CounterDb.schema
   unless decl matches .ok () do return [("{{name}}: memory schema declared", false)]
-  let store := mem.store CounterDb CounterError liveTables
+  let backend := (mem.store CounterDb CounterError liveTables).backend (cmdHandler config).run Cmd.kind
   let liveOpts : Http.Live.Options :=
     { keys := [⟨0, Hmac.Key.of sharedLiveKey⟩], recheck_ms := 600000 }
   let opts : Http.EffectOptions :=
     { live := liveOpts, announcements := some { listen := mem.listen }, metrics := counts.metrics }
   let server : Http.ServerConfig :=
     { port := 0, cores := 1, poll_ms := 20, ops := { metricsPath := some "/metrics" } }
-  let missingOrigin ← Web.start store server config
+  let missingOrigin ← Web.start backend server
   let badPg ← postgresConfig "port=notanumber"
-  let .ok running ← Web.start store server config (origin := some testOrigin) (opts := opts)
+  let .ok running ← Web.start backend server (origin := some testOrigin) (opts := opts)
     | return [("{{name}}: memory server starts", false)]
   let port := running.port
   IO.sleep 100
@@ -179,8 +198,8 @@ def inMemory : IO (List (String × Bool)) := do
     | .error ps => !ps.isEmpty
   let freshMem ← Db.Memory.Database.new
   discard <| freshMem.declareSchema CounterDb.schema
-  let .ok fresh ← Web.start (freshMem.store CounterDb CounterError liveTables)
-      server config (origin := some testOrigin)
+  let .ok fresh ← Web.start ((freshMem.store CounterDb CounterError liveTables).backend (cmdHandler config).run Cmd.kind)
+      server (origin := some testOrigin)
     | return [("{{name}}: fresh memory server starts", false)]
   let lost ← fetch fresh.port .get ["count"]
   Lanes.block fresh.stop
@@ -193,7 +212,7 @@ def inMemory : IO (List (String × Bool)) := do
     ("{{name}}: memory App.serveEffect increments to 2 and aborts third with 422",
       r1.status == 200 && r2.status == 200 && r3.status == 422 && shows (text counted) "Count: 2"),
     ("{{name}}: memory /metrics counts store calls",
-      shows (text metrics) "lanes_store_calls_ended_total{kind=\"txn\",outcome=\"committed\"} 2\n"),
+      shows (text metrics) "lanes_store_calls_ended_total{kind=\"increment\",outcome=\"committed\"} 2\n"),
     ("{{name}}: memory refuses a table differing from the declared schema", refused),
     ("{{name}}: fresh memory store resets to Count: 0", shows (text lost) "Count: 0") ]
 
@@ -212,8 +231,8 @@ def onSqlite : IO (List (String × Bool)) := do
       sq1.close; cleanup
       return [(s!"{{name}}: sqlite prepareSchema: {ps1}", false)]
     let server : Http.ServerConfig := { port := 0, cores := 1, poll_ms := 20 }
-    let .ok srv1 ← Web.start (sq1.store CounterDb CounterError liveTables)
-        server config (origin := some testOrigin)
+    let .ok srv1 ← Web.start ((sq1.store CounterDb CounterError liveTables).backend (cmdHandler config).run Cmd.kind)
+        server (origin := some testOrigin)
       | do sq1.close; cleanup; return [("{{name}}: sqlite server starts", false)]
     let r1 ← fetch srv1.port .post ["increment"] [("origin", testOrigin)]
     let r2 ← fetch srv1.port .post ["increment"] [("origin", testOrigin)]
@@ -223,8 +242,8 @@ def onSqlite : IO (List (String × Bool)) := do
     sq1.close
     let sq2 ← Sqlite.Database.open path sqliteMigrations
     let ps2 ← (sq2.prepareSchema CounterDb.schema).block
-    let .ok srv2 ← Web.start (sq2.store CounterDb CounterError liveTables)
-        server config (origin := some testOrigin)
+    let .ok srv2 ← Web.start ((sq2.store CounterDb CounterError liveTables).backend (cmdHandler config).run Cmd.kind)
+        server (origin := some testOrigin)
       | do sq2.close; cleanup; return [("{{name}}: sqlite restart server starts", false)]
     let kept ← fetch srv2.port .get ["count"]
     Lanes.block srv2.stop
@@ -270,12 +289,12 @@ def onPostgres : IO (List (String × Bool)) := do
     { keys := [⟨0, Hmac.Key.of sharedLiveKey⟩], recheck_ms := 600000 }
   let serverCfg : Http.ServerConfig :=
     { port := 0, cores := 1, poll_ms := 20, ops := { metricsPath := some "/metrics" } }
-  let .ok srvA ← Web.start (dbA.store CounterDb CounterError liveTables)
-      serverCfg config (origin := some testOrigin)
+  let .ok srvA ← Web.start ((dbA.store CounterDb CounterError liveTables).backend (cmdHandler config).run Cmd.kind)
+      serverCfg (origin := some testOrigin)
       (opts := { live := liveOpts, announcements := some { listen := dbA.listen }, metrics := countsA.metrics })
     | do Lanes.block dbA.close; Lanes.block dbB.close; return [("{{name}}: instance A starts", false)]
-  let .ok srvB ← Web.start (dbB.store CounterDb CounterError liveTables)
-      serverCfg config (origin := some testOrigin)
+  let .ok srvB ← Web.start ((dbB.store CounterDb CounterError liveTables).backend (cmdHandler config).run Cmd.kind)
+      serverCfg (origin := some testOrigin)
       (opts := { live := liveOpts, announcements := some { listen := dbB.listen } })
     | do
       Lanes.block srvA.stop; Lanes.block dbA.close; Lanes.block dbB.close
@@ -322,8 +341,8 @@ def onPostgres : IO (List (String × Bool)) := do
   Lanes.block dbDrift.close
   -- Restart persistence: a brand-new instance reads Count: 2 from PostgreSQL.
   let dbC : Postgres.Database := { pool := ← Postgres.Pool.new pg, migrations := postgresMigrations }
-  let .ok srvC ← Web.start (dbC.store CounterDb CounterError liveTables)
-      serverCfg config (origin := some testOrigin)
+  let .ok srvC ← Web.start ((dbC.store CounterDb CounterError liveTables).backend (cmdHandler config).run Cmd.kind)
+      serverCfg (origin := some testOrigin)
     | do Lanes.block dbC.close; return [("{{name}}: restart instance C starts", false)]
   let kept ←
     try fetch srvC.port .get ["count"]
@@ -338,7 +357,7 @@ def onPostgres : IO (List (String × Bool)) := do
     ("{{name}}: on PostgreSQL, increments cap at limit 2 and third aborts with 422",
       inc2.status == 200 && inc3.status == 422 && shows (text inc3) "at its limit"),
     ("{{name}}: /metrics counts PostgreSQL store calls",
-      shows metricsText "lanes_store_calls_ended_total{kind=\"txn\",outcome=\"committed\"} 2\n"),
+      shows metricsText "lanes_store_calls_ended_total{kind=\"increment\",outcome=\"committed\"} 2\n"),
     ("{{name}}: PostgreSQL refuses to start on a table differing from CounterDb.schema",
       !driftErrs.isEmpty),
     ("{{name}}: restart preserves Count: 2 on PostgreSQL",
@@ -347,6 +366,6 @@ def onPostgres : IO (List (String × Bool)) := do
 def main (args : List String) : IO UInt32 := do
   if let some find := Find.command args searches then return ← find
   Testing.report args
-    (searches.map (·.result)
+    (modelCheck :: searches.map (·.result)
     ++ [← Testing.build "the proofs and their axiom gate" ["Proofs.Axioms"]]
     ++ Testing.Result.tests (loopback ++ (← inMemory) ++ (← onSqlite) ++ (← onPostgres)))

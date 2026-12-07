@@ -5,23 +5,23 @@ The axiom gate: each headline theorem depends only on Lean's three standard
 axioms. If a `sorry` or a new axiom reaches one, this file stops compiling.
 -/
 
-/-- info: '{{Name}}.preserves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms {{Name}}.preserves
-
 /-- info: '{{Name}}.within_always' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms {{Name}}.within_always
+
+/-- info: '{{Name}}.within_sql_always' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms {{Name}}.within_sql_always
+
+/-- info: '{{Name}}.cmd_preserves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms {{Name}}.cmd_preserves
 
 /-- info: '{{Name}}.first_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms {{Name}}.first_keeps
 
-/-- info: '{{Name}}.op_runViaSql_preserves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms {{Name}}.op_runViaSql_preserves
+/-- info: '{{Name}}.increment_commits_below' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms {{Name}}.increment_commits_below
 
 /-- info: '{{Name}}.increment_aborts_at_limit' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms {{Name}}.increment_aborts_at_limit
 
 /-- info: '{{Name}}.Web.router_enforces_csrf' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms {{Name}}.Web.router_enforces_csrf
-
-/-- info: '{{Name}}.Web.router_method_not_allowed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms {{Name}}.Web.router_method_not_allowed

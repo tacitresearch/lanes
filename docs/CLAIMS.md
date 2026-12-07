@@ -416,8 +416,10 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 
 ## Counter
 
-- The count never passes its limit, in every database the store may hold. proved: `Counter.within_always`, `Counter.preserves`. trusts: PostgreSQL at `SERIALIZABLE` behaves like the store's model
-- Its migration makes the table with no count in it, so every count is within the limit, and its SQL makes on PostgreSQL what the migration's function gives. proved: `Counter.first_keeps`. tested: `examples/counter/Tests/Main.lean`
+- The count never passes its limit: in every state `Check.Service.model` reaches of any requests through the router as served, with crashes and store calls failed or not answered, and in every database the store may hold running the router's commands as SQL. proved: `Counter.within_always`, `Counter.within_sql_always`, `Counter.cmd_preserves`. tested: `examples/counter/Tests/Main.lean`. trusts: PostgreSQL at `SERIALIZABLE` behaves like the store's model
+- An increment below the limit commits, and one at the limit aborts with the count unchanged. proved: `Counter.increment_commits_below`, `Counter.increment_aborts_at_limit`
+- A request of a state-changing method that is not from the application's origin is answered with no query and no transaction, whatever its path. proved: `Counter.Web.router_enforces_csrf`. tested: `examples/counter/Tests/Main.lean`
+- The database with no count in it has every count within the limit, and at its start the application's migration makes that table. proved: `Counter.first_keeps`. tested: `examples/counter/Tests/Main.lean`
 - limit: An increment whose result is unknown is answered `504` and is not sent again by the application: the count may or may not have changed, and the client looks before it tries again. No idempotency key makes a second try safe.
 
 ## Payments

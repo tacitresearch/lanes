@@ -66,10 +66,10 @@ def onOutcome (render : Count → Http.Response) (onLimit : Int64 → Nat → Ht
     .text "The count may or may not have changed. Look at it before trying again.\n" 504
 
 abbrev Router :=
-  Http.Effect.EffectRouter CounterQuery CounterTxn Http.Effect.NoExt CounterError
+  Http.Effect.EffectRouter CounterQuery Cmd Http.Effect.NoExt CounterError
 
-def subRouter (config : Config := {}) (origin : String := "http://127.0.0.1:8080") :
-    Http.Effect.SubRouter CounterQuery CounterTxn Unit Http.Effect.NoExt CounterError where
+def subRouter (origin : String := "http://127.0.0.1:8080") :
+    Http.Effect.SubRouter CounterQuery Cmd Unit Http.Effect.NoExt CounterError where
   auth := { origin := some origin }
   endpoints := [
     .eff "home" Routes.home { csrf := false } fun () () _ => do
@@ -89,7 +89,7 @@ def subRouter (config : Config := {}) (origin : String := "http://127.0.0.1:8080
             .html (CounterView cur (some s!"The counter is at its limit ({lim}).") tok?).render 422)
           res) tok?,
     .eff "increment" Routes.increment {} fun () () ctx => do
-      let res ← Http.Effect.RouteEff.runTxn (incrementTxn config)
+      let res ← Http.Effect.RouteEff.runTxn Cmd.increment
       return onOutcome
         (fun c => Http.Response.view ctx.request Page (CounterView c.value))
         (fun cur lim => Http.Response.view ctx.request Page
@@ -97,8 +97,8 @@ def subRouter (config : Config := {}) (origin : String := "http://127.0.0.1:8080
         res
   ]
 
-def router (config : Config := {}) (origin : String := "http://127.0.0.1:8080") : Router :=
-  (Http.Effect.EffectRouter.empty).mount (subRouter config origin)
+def router (origin : String := "http://127.0.0.1:8080") : Router :=
+  (Http.Effect.EffectRouter.empty).mount (subRouter origin)
 
 /-- Resolve the public origin for same-origin CSRF checks. Ephemeral port `0` requires an explicit
 `origin` because the bound port is unknown before listening. -/
@@ -112,14 +112,14 @@ def defaultOrigin (server : Http.ServerConfig) (origin : Option String) : Except
       let host := if server.host == "0.0.0.0" || server.host == "::" then "localhost" else server.host
       .ok s!"http://{host}:{server.port}"
 
-/-- Serve `router` directly on per-core event loops over a store (memory, SQLite, or
+/-- Serve `router` directly on per-core event loops over any `EffectBackend` (Memory, SQLite, or
 PostgreSQL). -/
-def start (store : Db.Store CounterDb CounterError)
-    (server : Http.ServerConfig) (config : Config := {}) (origin : Option String := none)
+def start (backend : Http.Cores.EffectBackend CounterQuery Cmd CounterError)
+    (server : Http.ServerConfig) (origin : Option String := none)
     (opts : Http.EffectOptions := {}) : IO (Except (List String) Http.Running) := do
   let origin ← match defaultOrigin server origin with
     | .ok o => pure o
     | .error why => return .error [why]
-  return .ok (← Http.serve (Http.App.serveEffect (router config origin) (store.backend id) opts) server)
+  return .ok (← Http.serve (Http.App.serveEffect (router origin) backend opts) server)
 
 end {{Name}}.Web

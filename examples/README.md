@@ -16,8 +16,10 @@ test` runs them beside a PostgreSQL made for the run).
 1. `counter`: exactly what `lake exe lanes new counter` writes. A stateless app with a store: a
    typed `lanes_data schema`, schema-generated DDL migrations, one pure `DbM` transaction per
    request, its read a `QueryME`, a typed `Effect.EffectRouter` with full server-side rendering
-   and live region (`Hx.liveRegion`), an invariant proved per transaction with `db_wp` and lifted
-   to every SQL run with `DbM.Store.invariant_sql`, `Find.Typed` counterexample search, pure
+   and live region (`Hx.liveRegion`), one command type (`Cmd`, `cmdHandler`) that the router
+   issues and the store runs, an invariant proved per command with `db_wp` and lifted to every
+   state `Check.Service.model` reaches of requests through the router and to every SQL run with
+   `DbM.Store.invariant_sql`, the model check of that service, `Find.Typed` counterexample search, pure
    `Effect.Loopback` tests, the store's calls counted by kind on the metrics page, and a
    production `Dockerfile`. At the start it runs its migrations and refuses to start on tables
    other than the declared ones. `lake test` fails if it and the template differ.
