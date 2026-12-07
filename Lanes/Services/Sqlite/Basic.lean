@@ -47,7 +47,7 @@ def SQLITE_PROTOCOL : UInt32 := 15
 def SQLITE_TOOBIG : UInt32 := 18
 
 /-- The bytes of a value a reply counts against `bytes_max`. -/
-def Value.size : Value → Nat
+private def Value.size : Value → Nat
   | .null => 0
   | .int _ => 8
   | .text s => s.utf8ByteSize
@@ -55,7 +55,7 @@ def Value.size : Value → Nat
 
 /-- What the binding answers for a statement whose rows are `rows`: past `rows_max` rows, or once
 the values read pass `bytes_max` bytes, `SQLITE_TOOBIG`. -/
-def Answer.bounded (rows : List (Array Value)) (rows_max bytes_max : Nat) : Answer :=
+@[no_expose] def Answer.bounded (rows : List (Array Value)) (rows_max bytes_max : Nat) : Answer :=
   go rows #[] 0
 where
   go : List (Array Value) → Array (Array Value) → Nat → Answer

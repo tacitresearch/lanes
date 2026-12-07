@@ -35,12 +35,12 @@ inductive Token where
 def nameChar (c : Char) : Bool := c.isAlphanum || c == '-' || c == '_' || c == '.' || c == ':'
 
 /-- What a name may start with: not a digit, `-` or `.`. -/
-def nameStart (c : Char) : Bool := c.isAlpha || c == '_' || c == ':'
+private def nameStart (c : Char) : Bool := c.isAlpha || c == '_' || c == ':'
 
-def isName (name : List Char) : Bool := name.head?.any nameStart
+private def isName (name : List Char) : Bool := name.head?.any nameStart
 
 /-- XML 1.0's `Char`: what a document may hold, raw or as a reference. -/
-def xmlChar (n : Nat) : Bool :=
+private def xmlChar (n : Nat) : Bool :=
   n == 0x9 || n == 0xA || n == 0xD || (0x20 ≤ n && n ≤ 0xD7FF) || (0xE000 ≤ n && n ≤ 0xFFFD)
     || (0x10000 ≤ n && n ≤ 0x10FFFF)
 
@@ -53,7 +53,7 @@ def after (stop : List Char) : List Char → Option (List Char)
     else after stop rest
 
 /-- The attributes of a start tag, skipped: whether the tag closes itself, and the rest after it. -/
-def skipAttributes (quote : Option Char) : List Char → Option (Bool × List Char)
+private def skipAttributes (quote : Option Char) : List Char → Option (Bool × List Char)
   | [] => none
   | c :: rest =>
     if !xmlChar c.toNat then none
@@ -81,10 +81,10 @@ def codePoint? : List Char → Option Nat
     let significant := digits.dropWhile (· == '0')
     if digits.isEmpty || significant.length > 7 then none else Digits.ofChars? 10 digits
 
-def charRef? (digits : List Char) : Option Char :=
+private def charRef? (digits : List Char) : Option Char :=
   (codePoint? digits).bind fun n => if xmlChar n then some (Char.ofNat n) else none
 
-def entity? (name : List Char) : Option Char :=
+@[no_expose] def entity? (name : List Char) : Option Char :=
   match name with
   | ['l', 't'] => some '<'
   | ['g', 't'] => some '>'
@@ -100,7 +100,7 @@ character XML does not allow. Every call is a tail call, so a text of any length
 A reference's name runs to the next `;`: those characters are consumed when it is one, and the
 text is refused when it is not, so each character is looked at a bounded number of times and the
 time is linear in the text. -/
-def unescape : (fuel : Nat) → List Char → List Char → Option (List Char)
+private def unescape : (fuel : Nat) → List Char → List Char → Option (List Char)
   | 0, _, _ => none
   | _, [], acc => some acc.reverse
   | fuel + 1, '&' :: rest, acc =>
@@ -121,20 +121,20 @@ def escape (s : String) : String :=
     | c => c.toString)
 
 /-- Scan to `?>`, checking every character is an XML `Char`, returning the rest after `?>`. -/
-def skipPi : List Char → Option (List Char)
+private def skipPi : List Char → Option (List Char)
   | '?' :: '>' :: tail => some tail
   | c :: rest => if xmlChar c.toNat then skipPi rest else none
   | [] => none
 
 /-- Scan to `-->`, refusing `--` inside a comment, a trailing `-`, and non-XML characters (§2.5). -/
-def skipComment : List Char → Option (List Char)
+private def skipComment : List Char → Option (List Char)
   | '-' :: '-' :: '>' :: tail => some tail
   | '-' :: '-' :: _ => none
   | c :: rest => if xmlChar c.toNat then skipComment rest else none
   | [] => none
 
 /-- The tokens of a document; `fuel` bounds the steps, one per token or skipped part. -/
-def tokens : (fuel : Nat) → List Char → List Token → Option (List Token)
+@[no_expose] def tokens : (fuel : Nat) → List Char → List Token → Option (List Token)
   | 0, _, _ => none
   | _, [], acc => some acc.reverse
   | fuel + 1, '<' :: '?' :: rest, acc => do
@@ -164,7 +164,7 @@ def tokens : (fuel : Nat) → List Char → List Token → Option (List Token)
 /-- The elements open, innermost first, each with its children so far in reverse. -/
 abbrev Stack := List (String × List Node)
 
-def push (maxDepth : Nat) (stack : Stack) : Token → Option Stack
+private def push (maxDepth : Nat) (stack : Stack) : Token → Option Stack
   | .start name => if stack.length < maxDepth then some ((name, []) :: stack) else none
   | .text s => match stack with
     | (name, children) :: rest => some ((name, .text s :: children) :: rest)
@@ -176,7 +176,7 @@ def push (maxDepth : Nat) (stack : Stack) : Token → Option Stack
     | _ => none
 
 /-- The root element of a document, if it is one this reader understands. -/
-def parse (input : String) (maxDepth : Nat := 16) : Option Node := do
+@[no_expose] def parse (input : String) (maxDepth : Nat := 16) : Option Node := do
   let chars := input.toList
   let ts ← tokens (chars.length + 1) chars []
   -- The root's parent is a sentinel with no name; text around the root is blanks only.

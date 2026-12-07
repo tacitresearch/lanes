@@ -7,6 +7,7 @@ module
 public import Lanes.Services.Postgres.Message
 public import Lanes.Proof.Utf8
 public import Lanes.Proof.ByteArray
+import all Lanes.Services.Postgres.Message
 
 /-!
 The decoders read back what the encoders write: every backend message within its bounds, in a
@@ -540,7 +541,7 @@ theorem Backend.decode_eq_decodeBody (tag : UInt8) (body : ByteArray) :
 
 /-! ## Field round-trip laws -/
 
-theorem Column.inverse : Inverse Column.put Column.get Column.Ok := by
+private theorem Column.inverse : Inverse Column.put Column.get Column.Ok := by
   intro c rest ⟨hname, htable, hpos, htype, hsize, hmod, hformat⟩
   simp only [Column.put, List.append_assoc, Column.get, inverse_str _ _ hname,
     inverse_u32 _ _ htable, inverse_u16 _ _ hpos, inverse_u32 _ _ htype, inverse_u16 _ _ hsize,

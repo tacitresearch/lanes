@@ -52,15 +52,15 @@ structure Session where
 namespace Session
 
 /-- Close the underlying socket at most once. -/
-def closeSocket (s : Session) : BaseIO Unit :=
+private def closeSocket (s : Session) : BaseIO Unit :=
   s.transport.closeSocket
 
-def transmit (s : Session) (bytes : ByteArray) : Async Unit :=
+private def transmit (s : Session) (bytes : ByteArray) : Async Unit :=
   s.transport.send bytes
 
 /-- Bytes from the server, decrypted once TLS is up and bounded by `buffer_max_bytes`; `none` at
 clean EOF (requiring `close_notify` over TLS). -/
-def receive (s : Session) : Async (Option ByteArray) := do
+private def receive (s : Session) : Async (Option ByteArray) := do
   let used := (← s.conn.get).buffer.size
   let room := min (max 1 (s.cfg.buffer_max_bytes + 1 - used)) 65536
   s.transport.recv? room
@@ -86,7 +86,7 @@ end
 
 def closed (s : Session) : BaseIO Bool := return (← s.conn.get).phase == .closed
 
-def take (s : Session) (id : Nat) : BaseIO (Option Conn.Reply) :=
+private def take (s : Session) (id : Nat) : BaseIO (Option Conn.Reply) :=
   s.replies.modifyGet fun rs => ((rs.lookup id), rs.filter (·.1 != id))
 
 /-- Read and tell until `done` holds or the connection has closed. -/
