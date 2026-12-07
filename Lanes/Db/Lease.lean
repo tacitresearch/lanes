@@ -79,19 +79,19 @@ section Programs
 variable {W Db E A : Type} [Tables Db] (q : Queue W) (ref : TableRef Db Int64 JobRow) (cfg : Config A)
   (onFinish : Job W → Verdict → TxnME Db E Unit)
 
-def finish (job : Job W) (verdict : Verdict) : Nat → Program Db E (Call W) A (Result W)
+def record (job : Job W) (verdict : Verdict) : Nat → Program Db E (Call W) A (Result W)
   | 0 => .done .abandoned
   | tries + 1 =>
     .txn (finishM q ref cfg.jobs onFinish job.id job.lease verdict) fun
       | .ok counted => .done (.finished counted)
       | .aborted _ => .done .abandoned
-      | .failed _ | .unknown _ => finish job verdict tries
+      | .failed _ | .unknown _ => record job verdict tries
 
 def attempt (job : Job W) : Program Db E (Call W) A (Result W) :=
   .call ⟨job.run, job.work⟩ cfg.attempt_ms fun
-    | .answer a => finish q ref cfg onFinish job (cfg.classify a) (cfg.finish_retries_max + 1)
+    | .answer a => record q ref cfg onFinish job (cfg.classify a) (cfg.finish_retries_max + 1)
     | .unknown =>
-      finish q ref cfg onFinish job (.retry "no answer") (cfg.finish_retries_max + 1)
+      record q ref cfg onFinish job (.retry "no answer") (cfg.finish_retries_max + 1)
 
 def program (start : Start W)
     (hdueGet : ∀ r, (ref.codec.of.toRow r).getD 3 .null = .int r.due_ms := by intro r; rfl)

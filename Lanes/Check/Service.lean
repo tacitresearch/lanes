@@ -76,7 +76,7 @@ structure App (X S : Type) [Tables S] (E Q A R D OE : Type) where
   task : X → Program S E Q A R
   /-- The tasks a finished task starts. -/
   follow : X → R → List X := fun _ _ => []
-  /-- Whether the result of a task is kept for properties to read. -/
+  /-- Whether properties may read the result of a task. -/
   keep : X → Bool := fun _ => true
   db : S
   /-- Tasks started once each, in any order. -/

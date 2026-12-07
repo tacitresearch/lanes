@@ -20,18 +20,18 @@ open Lanes.Check hiding Verdict
 variable {W Db E A : Type} [Tables Db] (q : Queue W) (ref : TableRef Db Int64 JobRow) (cfg : Config A)
   (onFinish : Job W → Verdict → TxnME Db E Unit) {I : Db → Prop}
 
-theorem finish_keeps
+theorem record_keeps
     (hfinish : ∀ id lease verdict, (finishM q ref cfg.jobs onFinish id lease verdict).Preserves I)
     (job : Job W) (verdict : Verdict) :
-    ∀ tries, Service.Keeps I (finish (A := A) q ref cfg onFinish job verdict tries)
+    ∀ tries, Service.Keeps I (record (A := A) q ref cfg onFinish job verdict tries)
   | 0 => trivial
   | tries + 1 => by
     refine ⟨hfinish _ _ _, fun o => ?_⟩
     cases o
     · trivial
     · trivial
-    · exact finish_keeps hfinish job verdict tries
-    · exact finish_keeps hfinish job verdict tries
+    · exact record_keeps hfinish job verdict tries
+    · exact record_keeps hfinish job verdict tries
 
 /-- A worker's task keeps what its claim and its finish preserve (`Service.invariant`). -/
 theorem program_keeps (start : Start W)
@@ -53,8 +53,8 @@ theorem program_keeps (start : Start W)
   | attempt job =>
     intro reply
     cases reply
-    · exact finish_keeps q ref cfg onFinish hfinish job _ _
-    · exact finish_keeps q ref cfg onFinish hfinish job _ _
+    · exact record_keeps q ref cfg onFinish hfinish job _ _
+    · exact record_keeps q ref cfg onFinish hfinish job _ _
 
 /-! ## What a claim and a finish keep -/
 
@@ -241,7 +241,7 @@ def Task (db : S) (d : Held W M D) (seat : Seat F W S E A R) : Prop :=
     ∨ ∃ jobs, seat.left = .done (.inr (.claimed jobs)) ∧ jobs.Pairwise P.Pair
   | .inr (_, .attempt job) =>
     seat.left = (attempt q ref cfg onFinish job).map .inr
-    ∨ (∃ verdict tries, seat.left = (finish q ref cfg onFinish job verdict tries).map .inr)
+    ∨ (∃ verdict tries, seat.left = (record q ref cfg onFinish job verdict tries).map .inr)
     ∨ ∃ result, seat.left = .done (.inr result) ∧ follow result = []
 
 def Apart (a b : Seat F W S E A R) : Prop := ∀ j ∈ held a, ∀ j' ∈ held b, P.Pair j j'
@@ -363,7 +363,7 @@ def tasks : Service.Tasks (theApp) where
                 (match o with
                   | .ok counted => (.done (.finished counted) : Program S E (Call W) A (Result W))
                   | .aborted _ => .done .abandoned
-                  | .failed _ | .unknown _ => finish q ref cfg onFinish job verdict tries).map .inr⟩ :
+                  | .failed _ | .unknown _ => record q ref cfg onFinish job verdict tries).map .inr⟩ :
                 Seat F W S E A R) := by
             intro db₁ o hjob₁ c'
             refine ⟨fun j hj => ?_, ?_⟩
