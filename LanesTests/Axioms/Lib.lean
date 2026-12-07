@@ -410,6 +410,12 @@ import Lanes.Lib.Crypto.Hkdf
 /-- info: 'Lanes.Channel.of_empty' does not depend on any axioms -/
 #guard_msgs in #print axioms Lanes.Channel.of_empty
 
+/-- info: 'Lanes.Channel.classify_ended' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.Channel.classify_ended
+
+/-- info: 'Lanes.Channel.classify_retry_iff' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Channel.classify_retry_iff
+
 -- Lanes.Lib.Net.DialSound
 /-- info: 'Lanes.Dial.resolved_found' does not depend on any axioms -/
 #guard_msgs in #print axioms Lanes.Dial.resolved_found
