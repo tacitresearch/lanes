@@ -225,7 +225,7 @@ instance {V : Type} {t : TableOf V} : Append (OrderBy t) := ⟨OrderBy.then⟩
 def before {V : Type} {t : TableOf V} (o : OrderBy t) (a b : V) : Bool :=
   ((o.cmp a b).then (compareRows (t.table.keyOf (t.toRow a)) (t.table.keyOf (t.toRow b)))) != .gt
 
-theorem before_eq_richScan {V : Type} {t : TableOf V} (o : OrderBy t) (s : RichScan)
+private theorem before_eq_richScan {V : Type} {t : TableOf V} (o : OrderBy t) (s : RichScan)
     (ht : s.table = t.table) (ho : s.orderBy = o.specs) (a b : V) :
     s.before (t.toRow a) (t.toRow b) = o.before a b := by
   simp only [RichScan.before, ht, ho, RichScan.compareBy_eq_compareSpecs, o.sound, before]
@@ -564,7 +564,7 @@ def like {V : Type} {t : TableOf V} (col : ColOf t String) (pat : String)
       Scalar.toValue_string]
 
 /-- `col ILIKE $1` on a `String` column. -/
-def ilike {V : Type} {t : TableOf V} (col : ColOf t String) (pat : String)
+@[no_expose] def ilike {V : Type} {t : TableOf V} (col : ColOf t String) (pat : String)
     (henc : col.encode = ColumnOf.toValue := by rfl) : WhereClause t where
   sql := .atom col.index (.ilike pat)
   eval v := sqlILike (col.get v) pat
@@ -853,7 +853,7 @@ structure IdMemo where
 namespace IdMemo
 
 /-- Look up or lazily allocate the `i`-th fresh id of this call. -/
-def take (s : IdMemo) (i : Nat) : Int64 × IdMemo :=
+private def take (s : IdMemo) (i : Nat) : Int64 × IdMemo :=
   match s.memo[i]? with
   | some id => (id, s)
   | none => (s.next, { next := s.next + 1, memo := s.memo ++ [s.next] })
@@ -869,7 +869,7 @@ end IdMemo
 
 /-- Execute a `DbM` with lazy, retry-memoized `freshId` allocation. Pass the returned `IdMemo` into
 any retry attempt (starting again at slot `0`) so the retry observes the exact same IDs. -/
-def runMemo {eff : Effect} {Db E α : Type} [Tables Db] :
+@[no_expose] def runMemo {eff : Effect} {Db E α : Type} [Tables Db] :
     DbM eff Db E α → Moment → IdMemo → Nat → Db → Except E (α × Db × Nat) × IdMemo
   | .pure a, _, memo, i, db => (.ok (a, db, i), memo)
   | .abort e, _, memo, _, _ => (.error e, memo)

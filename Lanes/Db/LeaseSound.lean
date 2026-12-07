@@ -7,6 +7,7 @@ module
 public import Lanes.Check.ServiceTasksSound
 public import Lanes.Db.JobsSound
 public import Lanes.Db.LeaseCheck
+import all Lanes.Db.Lease
 
 /-! The lease worker issues two transactions, so an invariant both preserve holds of every state of a service it runs in. -/
 
@@ -20,7 +21,7 @@ open Lanes.Check hiding Verdict
 variable {W Db E A : Type} [Tables Db] (q : Queue W) (ref : TableRef Db Int64 JobRow) (cfg : Config A)
   (onFinish : Job W → Verdict → TxnME Db E Unit) {I : Db → Prop}
 
-theorem record_keeps
+private theorem record_keeps
     (hfinish : ∀ id lease verdict, (finishM q ref cfg.jobs onFinish id lease verdict).Preserves I)
     (job : Job W) (verdict : Verdict) :
     ∀ tries, Service.Keeps I (record (A := A) q ref cfg onFinish job verdict tries)
@@ -688,7 +689,7 @@ theorem Late.mono {db db' : S} {d d' : Held W M D} {β : Type} {t : TxnME S E β
 
 /-- Of a task in flight: the jobs it holds are claimed, and its program is at a step of its
 start's; an attempt that waits on a call sent it, and one that records a verdict may. -/
-def Task (db : S) (d : Held W M D) (seat : Seat F W S E A R) : Prop :=
+@[no_expose] def Task (db : S) (d : Held W M D) (seat : Seat F W S E A R) : Prop :=
   (∀ j ∈ held seat, P.Claimed db d j) ∧
   match seat.start with
   | .inl _ => ∃ p, Service.Front (Q := Call W) (A := A) (R := R) P.Txn p ∧ seat.left = p.map .inl
@@ -847,7 +848,7 @@ theorem task_txn {db : S} {d : Held W M D} {n : Nat} {x : F ⊕ Of W} {c : Optio
     · cases hshape
 
 /-- The proof as one by tasks (`Service.Tasks`). -/
-def tasks : Service.Tasks (theApp) where
+@[no_expose] def tasks : Service.Tasks (theApp) where
   World := P.World
   Task db d _ seat := P.Task db d seat
   Apart := P.Apart

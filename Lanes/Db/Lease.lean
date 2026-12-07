@@ -79,7 +79,7 @@ section Programs
 variable {W Db E A : Type} [Tables Db] (q : Queue W) (ref : TableRef Db Int64 JobRow) (cfg : Config A)
   (onFinish : Job W → Verdict → TxnME Db E Unit)
 
-def record (job : Job W) (verdict : Verdict) : Nat → Program Db E (Call W) A (Result W)
+private def record (job : Job W) (verdict : Verdict) : Nat → Program Db E (Call W) A (Result W)
   | 0 => .done .abandoned
   | tries + 1 =>
     .txn (finishM q ref cfg.jobs onFinish job.id job.lease verdict) fun
@@ -87,13 +87,13 @@ def record (job : Job W) (verdict : Verdict) : Nat → Program Db E (Call W) A (
       | .aborted _ => .done .abandoned
       | .failed _ | .unknown _ => record job verdict tries
 
-def attempt (job : Job W) : Program Db E (Call W) A (Result W) :=
+private def attempt (job : Job W) : Program Db E (Call W) A (Result W) :=
   .call ⟨job.run, job.work⟩ cfg.attempt_ms fun
     | .answer a => record q ref cfg onFinish job (cfg.classify a) (cfg.finish_retries_max + 1)
     | .unknown =>
       record q ref cfg onFinish job (.retry "no answer") (cfg.finish_retries_max + 1)
 
-def program (start : Start W)
+@[no_expose] def program (start : Start W)
     (hdueGet : ∀ r, (ref.codec.of.toRow r).getD 3 .null = .int r.due_ms := by intro r; rfl)
     (hdueSet : ∀ r d, (ref.codec.of.toRow r).set 3 (.int d) =
       ref.codec.of.toRow { r with due_ms := d } := by intro r d; rfl)

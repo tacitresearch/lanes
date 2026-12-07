@@ -23,7 +23,7 @@ namespace DbM
 namespace IdMemo
 
 
-theorem take_eq_stream {s : IdMemo} {i : Nat} (hle : i ≤ s.memo.length) :
+private theorem take_eq_stream {s : IdMemo} {i : Nat} (hle : i ≤ s.memo.length) :
     (s.take i).1 = s.stream i ∧
       (s.take i).2.stream = s.stream ∧
       i + 1 ≤ (s.take i).2.memo.length := by

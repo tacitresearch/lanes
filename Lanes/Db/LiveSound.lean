@@ -53,19 +53,19 @@ theorem length_split (l : List (Watch C Q R)) (p : Watch C Q R → Bool) (f : Wa
     by_cases hp : p w <;> simp_all <;> omega
 
 omit [DecidableEq Q] in
-theorem recheck_count (ws : List (Watch C Q R)) (c : C) :
+private theorem recheck_count (ws : List (Watch C Q R)) (c : C) :
     ((recheck cfg ws).filter (·.conn == c)).length = (ws.filter (·.conn == c)).length := by
   rw [recheck, List.filter_append, List.length_append, count_map _ (fun w => { w with dirty := true }) (fun _ => rfl),
     ← List.length_append,
     ← List.filter_append, List.take_append_drop]
 
 omit [DecidableEq C] [DecidableEq Q] in
-theorem recheck_length (ws : List (Watch C Q R)) : (recheck cfg ws).length = ws.length := by
+private theorem recheck_length (ws : List (Watch C Q R)) : (recheck cfg ws).length = ws.length := by
   simp only [recheck, List.length_append, List.length_map]
   rw [← List.length_append, List.take_append_drop]
 
 omit [DecidableEq Q] in
-theorem tick_bound [Hashable C] {s : State C Q K V W R} (h : Bounded cfg s) : Bounded cfg (tick s).1 := by
+private theorem tick_bound [Hashable C] {s : State C Q K V W R} (h : Bounded cfg s) : Bounded cfg (tick s).1 := by
   dsimp only [tick]
   split
   · exact h
@@ -75,7 +75,7 @@ theorem tick_bound [Hashable C] {s : State C Q K V W R} (h : Bounded cfg s) : Bo
       rw [count_split _ _ (fun w => { w with dirty := false }) (fun _ => rfl)]
       exact h.2.1 c
 
-theorem watch_bound {s : State C Q K V W R} (h : Bounded cfg s) (c : C) (q : Q) (reads : R) (v : V) :
+private theorem watch_bound {s : State C Q K V W R} (h : Bounded cfg s) (c : C) (q : Q) (reads : R) (v : V) :
     Bounded cfg (watch cfg fp s c q reads v).1 := by
   unfold watch
   split

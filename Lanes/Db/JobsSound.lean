@@ -10,6 +10,7 @@ public import Lanes.Db.DbMStoreSound
 public import Lanes.Lib.Encoding.Json.PlainSound
 import all Lanes.Db.DbMCore
 import all Lanes.Db.Query
+import all Lanes.Db.TableMap
 
 /-! What the jobs transactions keep: overflow-safe lease and retry arithmetic, a job's identity, and a lease that every claim and finish increments. -/
 

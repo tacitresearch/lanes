@@ -100,12 +100,12 @@ def missed (s : State C Q K V W R) (reads : R) (v : V) : Bool :=
   s.log.any (fun (k, w) => !fp.sees v k && fp.touches w reads)
     || s.heardSince.all (!fp.atLeast v ·) || s.dropped.any (!fp.sees v ·)
 
-def opened (s : State C Q K V W R) (c : C) : State C Q K V W R × List (Out C Q) :=
+private def opened (s : State C Q K V W R) (c : C) : State C Q K V W R × List (Out C Q) :=
   if s.conns.contains c then (s, [])
   else if cfg.conns_max ≤ s.conns.length then (s, [.full c])
   else ({ s with conns := c :: s.conns }, [])
 
-def watch (s : State C Q K V W R) (c : C) (q : Q) (reads : R) (v : V) :
+private def watch (s : State C Q K V W R) (c : C) (q : Q) (reads : R) (v : V) :
     State C Q K V W R × List (Out C Q) :=
   let dirty := missed fp s reads v
   if s.watches.any (Watch.is c q) then
@@ -123,7 +123,7 @@ def commit (s : State C Q K V W R) (k : K) (writes : W) : State C Q K V W R :=
     log := log.drop cut
     dropped := ((log.take cut).getLast?.map (·.1)).or s.dropped }
 
-def recheck (ws : List (Watch C Q R)) : List (Watch C Q R) :=
+private def recheck (ws : List (Watch C Q R)) : List (Watch C Q R) :=
   (ws.take cfg.recheck).map ({ · with dirty := true }) ++ ws.drop cfg.recheck
 
 def told (s : State C Q K V W R) (w : Watch C Q R) : Bool := w.dirty || s.lost
@@ -145,7 +145,7 @@ def tell [Hashable C] (s : State C Q K V W R) (ws : List (Watch C Q R)) : List (
     revOrder.reverse.map fun c =>
       .changed c (grouped.getD c []).reverse
 
-def tick [Hashable C] (s : State C Q K V W R) : State C Q K V W R × List (Out C Q) :=
+private def tick [Hashable C] (s : State C Q K V W R) : State C Q K V W R × List (Out C Q) :=
   let ws := s.watches
   if !s.lost && !ws.any (·.dirty) then (s, [])
   else
@@ -153,7 +153,7 @@ def tick [Hashable C] (s : State C Q K V W R) : State C Q K V W R × List (Out C
     ({ s with watches := ws.filter (!told s ·) ++ out.map ({ · with dirty := false }), lost := false },
       tell s out)
 
-def step [Hashable C] (s : State C Q K V W R) : In C Q K V W R → State C Q K V W R × List (Out C Q)
+@[no_expose] def step [Hashable C] (s : State C Q K V W R) : In C Q K V W R → State C Q K V W R × List (Out C Q)
   | .opened c => opened cfg s c
   | .watch c q reads v => watch cfg fp s c q reads v
   | .unwatch c q => ({ s with watches := s.watches.filter (!·.is c q) }, [])
@@ -277,17 +277,17 @@ decreasing_by
 def toWatch (k : C × Q) (e : WatchEntry R B) : Watch C Q R :=
   { conn := k.1, query := k.2, reads := e.reads, dirty := e.dirty }
 
-def missed (spec : IndexSpec K V W R B) (s : IndexedState C Q K V W R B) (reads : R) (v : V) : Bool :=
+private def missed (spec : IndexSpec K V W R B) (s : IndexedState C Q K V W R B) (reads : R) (v : V) : Bool :=
   s.log.any (fun (k, w) => !spec.fp.sees v k && spec.fp.touches w reads)
     || s.heardSince.all (!spec.fp.atLeast v ·) || s.dropped.any (!spec.fp.sees v ·)
 
-def opened (cfg : Config) (s : IndexedState C Q K V W R B) (c : C) :
+private def opened (cfg : Config) (s : IndexedState C Q K V W R B) (c : C) :
     IndexedState C Q K V W R B × List (Out C Q) :=
   if s.conns.contains c then (s, [])
   else if cfg.conns_max ≤ s.conns.size then (s, [.full c])
   else ({ s with conns := s.conns.insert c }, [])
 
-@[no_expose] def watch (cfg : Config) (spec : IndexSpec K V W R B) (s : IndexedState C Q K V W R B)
+@[no_expose] private def watch (cfg : Config) (spec : IndexSpec K V W R B) (s : IndexedState C Q K V W R B)
     (c : C) (q : Q) (reads : R) (v : V) : IndexedState C Q K V W R B × List (Out C Q) :=
   let dirty := missed spec s reads v
   let newBuckets := spec.readBuckets reads
@@ -314,7 +314,7 @@ def opened (cfg : Config) (s : IndexedState C Q K V W R B) (c : C) :
           lruBack := (seq, c, q) :: s.lruBack
           nextSeq := seq + 1 }, [])
 
-@[no_expose] def unwatch (s : IndexedState C Q K V W R B) (c : C) (q : Q) : IndexedState C Q K V W R B :=
+@[no_expose] private def unwatch (s : IndexedState C Q K V W R B) (c : C) (q : Q) : IndexedState C Q K V W R B :=
   match s.watches[(c, q)]? with
   | none => s
   | some e =>
@@ -324,13 +324,13 @@ def opened (cfg : Config) (s : IndexedState C Q K V W R B) (c : C) :
         byBucket := removeBuckets s.byBucket (c, q) e.buckets
         dirtySet := s.dirtySet.erase (c, q) }
 
-def gone (s : IndexedState C Q K V W R B) (c : C) : IndexedState C Q K V W R B :=
+private def gone (s : IndexedState C Q K V W R B) (c : C) : IndexedState C Q K V W R B :=
   let s1 := match s.byConn[c]? with
     | none => s
     | some qs => qs.fold (init := s) fun acc q => unwatch acc c q
   { s1 with conns := s1.conns.erase c, byConn := s1.byConn.erase c }
 
-def commit (cfg : Config) (spec : IndexSpec K V W R B) (s : IndexedState C Q K V W R B)
+private def commit (cfg : Config) (spec : IndexSpec K V W R B) (s : IndexedState C Q K V W R B)
     (k : K) (writes : W) : IndexedState C Q K V W R B :=
   let log := s.log ++ [(k, writes)]
   let cut := log.length - cfg.log_max
@@ -352,7 +352,7 @@ def commit (cfg : Config) (spec : IndexSpec K V W R B) (s : IndexedState C Q K V
       log := log.drop cut
       dropped := ((log.take cut).getLast?.map (·.1)).or s.dropped }
 
-@[no_expose] def recheck (cfg : Config) (s : IndexedState C Q K V W R B) : IndexedState C Q K V W R B :=
+@[no_expose] private def recheck (cfg : Config) (s : IndexedState C Q K V W R B) : IndexedState C Q K V W R B :=
   let (taken, f', b') := popLive s.watches cfg.recheck s.lruFront s.lruBack
   let (ws', ds') := taken.foldl (init := (s.watches, s.dirtySet)) fun (ws, ds) (_, c, q) =>
     match ws[(c, q)]? with
@@ -360,7 +360,7 @@ def commit (cfg : Config) (spec : IndexSpec K V W R B) (s : IndexedState C Q K V
     | none => (ws, ds)
   { s with watches := ws', dirtySet := ds', lruFront := taken ++ f', lruBack := b' }
 
-def tick (cfg : Config) (s : IndexedState C Q K V W R B) :
+private def tick (cfg : Config) (s : IndexedState C Q K V W R B) :
     IndexedState C Q K V W R B × List (Out C Q) :=
   if !s.lost && s.dirtySet.isEmpty then (s, [])
   else
@@ -386,7 +386,7 @@ def tick (cfg : Config) (s : IndexedState C Q K V W R B) :
         lruBack := lruBack''
         lost := false }, outs)
 
-def step (cfg : Config) (spec : IndexSpec K V W R B) (s : IndexedState C Q K V W R B) :
+@[no_expose] def step (cfg : Config) (spec : IndexSpec K V W R B) (s : IndexedState C Q K V W R B) :
     In C Q K V W R → IndexedState C Q K V W R B × List (Out C Q)
   | .opened c => opened cfg s c
   | .watch c q reads v => watch cfg spec s c q reads v

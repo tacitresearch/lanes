@@ -201,18 +201,18 @@ inductive Move where
   | fetched (first n : Nat)
 
 /-- The ids a move gives its call, and the supply after it. -/
-def Supply.move (lanes_max block : Nat) (s : Supply) : Move → List Nat × Supply
+private def Supply.move (lanes_max block : Nat) (s : Supply) : Move → List Nat × Supply
   | .held n =>
     match s.take lanes_max n with
     | (some first, s') => (List.range' first n, s')
     | (none, s') => ([], s')
   | .fetched first n => (List.range' first n, s.refill lanes_max first block n)
 
-def Supply.given (lanes_max block : Nat) (s : Supply) : List Move → List Nat
+@[no_expose] def Supply.given (lanes_max block : Nat) (s : Supply) : List Move → List Nat
   | [] => []
   | m :: ms => (s.move lanes_max block m).1 ++ (s.move lanes_max block m).2.given lanes_max block ms
 
-def fetches : List Move → List Nat
+private def fetches : List Move → List Nat
   | [] => []
   | .held _ :: ms => fetches ms
   | .fetched first _ :: ms => first :: fetches ms
@@ -226,21 +226,21 @@ def Fits (block : Nat) : List Move → Prop
   | .held _ :: ms => Fits block ms
   | .fetched _ n :: ms => n ≤ block ∧ Fits block ms
 
-def Lane.ids (l : Lane) : List Nat := List.range' l.next (l.limit - l.next)
+private def Lane.ids (l : Lane) : List Nat := List.range' l.next (l.limit - l.next)
 
-def Supply.ids (s : Supply) : List Nat := s.lanes.flatMap Lane.ids
+@[no_expose] def Supply.ids (s : Supply) : List Nat := s.lanes.flatMap Lane.ids
 
 /-- The ids of every block the moves fetch. -/
-def fetched (block : Nat) (ms : List Move) : List Nat := (fetches ms).flatMap (List.range' · block)
+@[no_expose] def fetched (block : Nat) (ms : List Move) : List Nat := (fetches ms).flatMap (List.range' · block)
 
-theorem Lane.ids_split {l : Lane} {n : Nat} (h : l.next + n ≤ l.limit) :
+private theorem Lane.ids_split {l : Lane} {n : Nat} (h : l.next + n ≤ l.limit) :
     l.ids = List.range' l.next n ++ ({ l with next := l.next + n } : Lane).ids := by
   simp only [Lane.ids]
   rw [List.range'_append_1, show n + (l.limit - (l.next + n)) = l.limit - l.next by omega]
 
 /-- A call that takes of what is held leaves each id given or held no more often than it was
 held. -/
-theorem Supply.held_count (lanes_max block : Nat) (s : Supply) (n x : Nat) :
+private theorem Supply.held_count (lanes_max block : Nat) (s : Supply) (n x : Nat) :
     (s.move lanes_max block (.held n)).1.count x + (s.move lanes_max block (.held n)).2.ids.count x
       ≤ s.ids.count x := by
   simp only [Supply.move, Supply.take]
@@ -291,7 +291,7 @@ theorem Supply.given_count (lanes_max block : Nat) : ∀ (ms : List Move) (s : S
       simp only [fetched, fetches, List.flatMap_cons, List.count_append, Supply.move] at this ⊢
       omega
 
-theorem fetched_nodup {block : Nat} {ms : List Move} (hblocks : (fetches ms).Pairwise (Apart block)) :
+private theorem fetched_nodup {block : Nat} {ms : List Move} (hblocks : (fetches ms).Pairwise (Apart block)) :
     (fetched block ms).Nodup := by
   refine List.pairwise_flatMap.mpr ⟨fun _ _ => List.nodup_range', hblocks.imp fun hapart x hx y hy => ?_⟩
   have := List.mem_range'_1.mp hx
@@ -301,7 +301,7 @@ theorem fetched_nodup {block : Nat} {ms : List Move} (hblocks : (fetches ms).Pai
 /-- **No id twice.** A process that starts with nothing held gives no id to two calls, whatever
 its moves and however many lanes it may hold, when no call takes more than a block and the
 blocks it fetches are disjoint. -/
-theorem Supply.given_nodup (lanes_max block : Nat) (ms : List Move) (hfit : Fits block ms)
+private theorem Supply.given_nodup (lanes_max block : Nat) (ms : List Move) (hfit : Fits block ms)
     (hblocks : (fetches ms).Pairwise (Apart block)) :
     (({} : Supply).given lanes_max block ms).Nodup :=
   List.nodup_iff_count.mpr fun x => Nat.le_trans
@@ -309,7 +309,7 @@ theorem Supply.given_nodup (lanes_max block : Nat) (ms : List Move) (hfit : Fits
     (by simpa [Supply.ids] using List.nodup_iff_count.mp (fetched_nodup hblocks) x)
 
 /-- A move leaves no more than `lanes_max` lanes held. -/
-theorem Supply.move_bounded (lanes_max block : Nat) (s : Supply) (m : Move)
+private theorem Supply.move_bounded (lanes_max block : Nat) (s : Supply) (m : Move)
     (h : s.lanes.length ≤ lanes_max) : (s.move lanes_max block m).2.lanes.length ≤ lanes_max := by
   cases m with
   | held n =>

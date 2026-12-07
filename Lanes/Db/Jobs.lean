@@ -9,6 +9,7 @@ public import Lanes.Data.Declare
 public import Lanes.Db.DbM
 public import Lanes.Lib.Encoding.Json.Classes
 public import Lanes.Lib.Encoding.Json.Parser
+import all Lanes.Db.Basic
 
 /-!
 # Jobs: work in a table, due at a time

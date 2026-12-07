@@ -8,6 +8,7 @@ public import Lanes.Db.Basic
 public import Lanes.Db.Ddl
 public import Lanes.Db.MigrationText
 import all Lanes.Db.Ddl
+import all Lanes.Db.MigrationText
 
 /-! A migration as a step on the rows that exist: typed `MigrationOp` AST compiling to PostgreSQL SQL, SQLite SQL, and pure Lean `Db` transitions, plus `Migration.Keeps` and `Migration.plan`. -/
 
@@ -22,7 +23,7 @@ def create (db : Db) (schema : Schema) : Db :=
   { tables := db.tables ++ ((schema.map (·.name)).eraseDups.filter (!db.holds ·)).map (·, []) }
 
 /-- Each row of the table `name`, changed by `f`. -/
-def mapRows (name : String) (f : Row → Row) (db : Db) : Db :=
+private def mapRows (name : String) (f : Row → Row) (db : Db) : Db :=
   db.setRows name ((db.rows name).map f)
 
 end Db
@@ -78,7 +79,7 @@ private def requiresNoTransaction : MigrationOp → Bool
   | _ => false
 
 /-- Schema resulting from applying one `MigrationOp`. -/
-@[no_expose] def applySchema (schema : Schema) : MigrationOp → Schema
+@[no_expose] private def applySchema (schema : Schema) : MigrationOp → Schema
   | .createTable t => schema.filter (·.name != t.name) ++ [t]
   | .dropTable name => schema.filter (·.name != name)
   | .renameTable oldName newName =>
@@ -104,12 +105,12 @@ private def requiresNoTransaction : MigrationOp → Bool
   | .transformRows .. | .rawSql .. => schema
 
 /-- Schema resulting from applying a sequence of `MigrationOp`s. -/
-def applySchemaAll (ops : List MigrationOp) (before : Schema) : Schema :=
+@[no_expose] def applySchemaAll (ops : List MigrationOp) (before : Schema) : Schema :=
   ops.foldl applySchema before
 
 /-- Layout-only effect of one `MigrationOp` on held table names (`createTable`, `dropTable`,
 `renameTable`). -/
-def applyLayout (db : Db) : MigrationOp → Db
+private def applyLayout (db : Db) : MigrationOp → Db
   | .createTable t => db.create [t]
   | .dropTable name => db.drop name
   | .renameTable oldName newName => db.rename oldName newName
@@ -117,7 +118,7 @@ def applyLayout (db : Db) : MigrationOp → Db
   | .transformRows .. | .rawSql .. => db
 
 /-- Layout-only effect of a sequence of `MigrationOp`s on held table names. -/
-def applyLayoutAll (ops : List MigrationOp) (db : Db) : Db :=
+@[no_expose] def applyLayoutAll (ops : List MigrationOp) (db : Db) : Db :=
   ops.foldl applyLayout db
 
 /-- Pure Lean `Db` transition for one `MigrationOp` given the current `schema`. -/
@@ -136,11 +137,11 @@ private def applyDb (schema : Schema) (db : Db) : MigrationOp → Db
     { tables := db.tables.map fun (n, _) => (n, (leanStep db).rows n) }
 
 /-- Pure Lean `Db` transition for a sequence of `MigrationOp`s, threading the evolving schema. -/
-@[no_expose] def applyAllGo (schema : Schema) (db : Db) : List MigrationOp → Db
+@[no_expose] private def applyAllGo (schema : Schema) (db : Db) : List MigrationOp → Db
   | [] => db
   | op :: rest => applyAllGo (applySchema schema op) (applyDb schema db op) rest
 
-def applyAll (before : Schema) (ops : List MigrationOp) (db : Db) : Db :=
+@[no_expose] def applyAll (before : Schema) (ops : List MigrationOp) (db : Db) : Db :=
   applyAllGo before db ops
 
 private def indexColsSql (schema : Schema) (table : String) (idx : Index) : String :=
@@ -379,7 +380,7 @@ private def sqliteCompiled (before : Schema := m.tables) : CompiledSql :=
   MigrationOp.compileSqlite m.ops before
 
 /-- Pair `(name, postgresSqlText)` ready to pass to `Postgres.Typed.migrateOnce` / `prepare`. -/
-@[no_expose] def postgresFile (before : Schema := m.tables) : String × String :=
+@[no_expose] private def postgresFile (before : Schema := m.tables) : String × String :=
   (m.name, (m.postgresCompiled before).text)
 
 /-- Pair `(name, sqliteSqlText)` ready to pass to `Sqlite.Database.open`. -/
@@ -400,7 +401,7 @@ def schema (before : Schema) : Schema :=
 
 /-- Compile a sequence of `Migration`s into `(name, postgresSqlText)` pairs, threading the
 evolving schema from `before`. -/
-def postgresFiles : List Migration → (before : Schema := []) → List (String × String)
+@[no_expose] def postgresFiles : List Migration → (before : Schema := []) → List (String × String)
   | [], _ => []
   | m :: ms, before => m.postgresFile before :: postgresFiles ms (m.schema before)
 
@@ -438,7 +439,7 @@ def editedMessage (name : String) : String :=
 
 /-- A migration recorded without a hash, by an instance from before hashes were recorded, is
 taken to have run as its text is now. -/
-def plan (digest : String → String) (recorded : List (String × Option String))
+@[no_expose] def plan (digest : String → String) (recorded : List (String × Option String))
     (files : List (String × String)) : Plan :=
   let edited := files.filter fun (name, text) => match recorded.lookup name with
     | some (some hash) => hash != digest text

@@ -8,6 +8,7 @@ public import Lanes.Db.DbMCore
 import all Lanes.Db.Basic
 import all Lanes.Db.DbMCore
 import all Lanes.Db.Query
+import all Lanes.Db.TableMap
 
 /-! Each `TableRef` operation's SQL, run by `SqlOp.exec`, agrees with its `TableMap` semantics. -/
 

@@ -47,7 +47,7 @@ private def matchLikeChars (pat text : List Char) : Bool := Id.run do
   matchLikeChars pat.toList text.toList
 
 /-- Case-insensitive SQL `ILIKE` pattern match. -/
-def sqlILike (text pat : String) : Bool :=
+private def sqlILike (text pat : String) : Bool :=
   sqlLike text.toLower pat.toLower
 
 namespace Pred
@@ -64,7 +64,7 @@ def anyOf {V A : Type} [BEq A] (proj : V → A) (vals : List A) : V → Bool :=
   fun v => vals.contains (proj v)
 def like {V : Type} (proj : V → String) (pat : String) : V → Bool :=
   fun v => sqlLike (proj v) pat
-def ilike {V : Type} (proj : V → String) (pat : String) : V → Bool :=
+@[no_expose] def ilike {V : Type} (proj : V → String) (pat : String) : V → Bool :=
   fun v => sqlILike (proj v) pat
 def andP {V : Type} (p q : V → Bool) : V → Bool := fun v => p v && q v
 def orP {V : Type} (p q : V → Bool) : V → Bool := fun v => p v || q v
@@ -186,15 +186,15 @@ def countWhere (m : TableMap K V) (p : V → Bool) : Nat :=
 def existsWhere (m : TableMap K V) (p : V → Bool) : Bool :=
   m.entries.any (fun kv => p kv.2)
 
-def filter (m : TableMap K V) (p : V → Bool) : List V :=
+private def filter (m : TableMap K V) (p : V → Bool) : List V :=
   (m.entries.filter (fun kv => p kv.2)).map Prod.snd
 
 /-- `SELECT ... WHERE proj = ANY($1::type[])`. -/
-def whereIn {A : Type} [BEq A] (m : TableMap K V) (proj : V → A) (vals : List A) : List V :=
+@[no_expose] def whereIn {A : Type} [BEq A] (m : TableMap K V) (proj : V → A) (vals : List A) : List V :=
   m.filter (Pred.anyOf proj vals)
 
 /-- `SELECT ... WHERE p ORDER BY cmp LIMIT limit` (ordering decoupled from `IN` / `= ANY`). -/
-def scanInOrder (m : TableMap K V) (p : V → Bool) (cmp : V → V → Bool) (limit : Nat) : List V :=
+@[no_expose] def scanInOrder (m : TableMap K V) (p : V → Bool) (cmp : V → V → Bool) (limit : Nat) : List V :=
   ((m.filter p).mergeSort cmp).take limit
 
 /-- Tuple keyset pagination: `SELECT ... WHERE p AND (after? → past cursor) ORDER BY cmp LIMIT limit`. -/
@@ -203,17 +203,17 @@ def scanKeyset {C : Type} (m : TableMap K V) (p : V → Bool) (cmp : V → V →
   let pred v := p v && match after? with | none => true | some c => past c v
   m.scanInOrder pred cmp limit
 
-def sumWhere (m : TableMap K V) (p : V → Bool) (f : V → Int64) : Int64 :=
+@[no_expose] def sumWhere (m : TableMap K V) (p : V → Bool) (f : V → Int64) : Int64 :=
   (m.filter p).foldl (fun acc v => acc + f v) 0
 
-def minWhere (m : TableMap K V) (p : V → Bool) (f : V → Int64) : Option Int64 :=
+@[no_expose] def minWhere (m : TableMap K V) (p : V → Bool) (f : V → Int64) : Option Int64 :=
   (m.filter p).foldl (fun acc v =>
     let x := f v
     match acc with
     | none => some x
     | some cur => some (if x < cur then x else cur)) none
 
-def maxWhere (m : TableMap K V) (p : V → Bool) (f : V → Int64) : Option Int64 :=
+@[no_expose] def maxWhere (m : TableMap K V) (p : V → Bool) (f : V → Int64) : Option Int64 :=
   (m.filter p).foldl (fun acc v =>
     let x := f v
     match acc with
@@ -221,7 +221,7 @@ def maxWhere (m : TableMap K V) (p : V → Bool) (f : V → Int64) : Option Int6
     | some cur => some (if cur < x then x else cur)) none
 
 /-- Exact rational aggregate (`(sum, count)`), avoiding floating-point nondeterminism. -/
-def avgWhere (m : TableMap K V) (p : V → Bool) (f : V → Int64) : Option (Int64 × Nat) :=
+@[no_expose] def avgWhere (m : TableMap K V) (p : V → Bool) (f : V → Int64) : Option (Int64 × Nat) :=
   let xs := m.filter p
   if xs.isEmpty then none
   else some (xs.foldl (fun acc v => acc + f v) 0, xs.length)

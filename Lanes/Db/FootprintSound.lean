@@ -22,20 +22,20 @@ theorem Change.cell_some {c : Change} {n : Nat} {v : Value} (h : c.cell n = some
   · exact hn
   · simp [List.getD_eq_getElem?_getD, List.getElem?_eq_none hn] at h
 
-theorem Change.covers_cell {c : Change} {name : String} {row : Row} (h : c.covers name row = true)
+private theorem Change.covers_cell {c : Change} {name : String} {row : Row} (h : c.covers name row = true)
     {n : Nat} {v : Value} (hv : c.cell n = some v) : v = row.getD n .null := by
   simp only [covers, Bool.and_eq_true, List.all_eq_true, List.mem_range] at h
   have := h.2 n (cell_some hv)
   simp [hv] at this
   exact this
 
-theorem Change.covers_table {c : Change} {name : String} {row : Row} (h : c.covers name row = true) :
+private theorem Change.covers_table {c : Change} {name : String} {row : Row} (h : c.covers name row = true) :
     c.table = name := by
   simp only [covers, Bool.and_eq_true, beq_iff_eq] at h
   exact h.1
 
 /-- A row of the key a span names is not one a change that misses the span covers. -/
-theorem Change.not_covers_key {c : Change} {t : Table} {k row : Row} (hk : (t.keyOf row == k) = true)
+private theorem Change.not_covers_key {c : Change} {t : Table} {k row : Row} (hk : (t.keyOf row == k) = true)
     (hm : c.meets (.key t.name k) = false) : c.covers t.name row = false := by
   cases hc : c.covers t.name row
   · rfl
@@ -55,7 +55,7 @@ theorem Change.not_covers_key {c : Change} {t : Table} {k row : Row} (hk : (t.ke
         simp [hv, this, Table.keyOf, List.getD_eq_getElem?_getD, h1] at hall
 
 /-- A row matching all conditions of a range span is not one a change that misses the span covers. -/
-theorem Change.not_covers_range {c : Change} {t : String} {conds : List (Nat × SqlCond)} {row : Row}
+private theorem Change.not_covers_range {c : Change} {t : String} {conds : List (Nat × SqlCond)} {row : Row}
     (hr : conds.all (fun (n, cond) => cond.holds (row.getD n .null)) = true)
     (hm : c.meets (.range t conds) = false) : c.covers t row = false := by
   cases hc : c.covers t row
@@ -81,7 +81,7 @@ theorem Db.Changed.trans {cs ds : List Change} {db db' db'' : Db} (h1 : Db.Chang
   have e := filter_not_any_append (fun (c : Change) r => c.covers name r) cs ds
   rw [e, e, (h1 name).2, filter_comm, (h2 name).2, filter_comm]
 
-theorem Change.covers_ofRow (t : Table) (r : Row) : (Change.ofRow t r).covers t.name r = true := by
+private theorem Change.covers_ofRow (t : Table) (r : Row) : (Change.ofRow t r).covers t.name r = true := by
   simp only [covers, ofRow, beq_self_eq_true, Bool.true_and, List.all_eq_true, List.mem_range, List.length_map,
     List.length_range]
   intro n hn
@@ -172,7 +172,7 @@ theorem Seen.empty_valid (keyOf : String → Nat) (db : Db) : Seen.Valid keyOf [
 /-! ## Table-level fallback (`Span.wholeTable`) -/
 
 /-- Any row of `name` is not covered by a change that misses `.wholeTable name`. -/
-theorem Change.not_covers_wholeTable {c : Change} {name : String} {row : Row}
+private theorem Change.not_covers_wholeTable {c : Change} {name : String} {row : Row}
     (hm : c.meets (.wholeTable name) = false) : c.covers name row = false := by
   cases hc : c.covers name row
   · rfl

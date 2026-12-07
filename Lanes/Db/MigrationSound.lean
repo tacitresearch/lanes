@@ -96,7 +96,7 @@ theorem Db.rows_create (db : Db) (schema : Schema) (name : String) :
     (db.create schema).rows name = db.rows name :=
   rows_append _ _ _
 
-theorem Db.rows_mapRows {name : String} (f : Row → Row) {db : Db} (hn : db.holds name = true)
+private theorem Db.rows_mapRows {name : String} (f : Row → Row) {db : Db} (hn : db.holds name = true)
     (other : String) :
     (Db.mapRows name f db).rows other = if other = name then (db.rows name).map f else db.rows other :=
   Db.rows_setRows hn other _
@@ -159,7 +159,7 @@ theorem Db.holds_rename (db : Db) (oldName newName name : String) :
 
 namespace MigrationOp
 
-theorem tabled_applyLayout (op : MigrationOp) {schema : Schema} {db : Db}
+private theorem tabled_applyLayout (op : MigrationOp) {schema : Schema} {db : Db}
     (htab : ∀ u ∈ schema, db.holds u.name = true) :
     ∀ u ∈ applySchema schema op, (applyLayout db op).holds u.name = true := by
   intro u hu

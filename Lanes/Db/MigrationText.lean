@@ -179,7 +179,7 @@ identifiers, dollar-quoted blocks, and `--` / `/* */` comments. -/
 
 /-- The migrations, each a name and a text, that `applied` does not name, in the order of their
 names. -/
-def pending (applied : List String) (files : List (String × String)) : List (String × String) :=
+private def pending (applied : List String) (files : List (String × String)) : List (String × String) :=
   (files.mergeSort fun a b => decide (a.1 ≤ b.1)).filter (!applied.contains ·.1)
 
 /-- Canonical header directive marking a migration file for non-transactional execution

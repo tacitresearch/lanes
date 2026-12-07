@@ -33,7 +33,7 @@ namespace Change
 def cell (c : Change) (n : Nat) : Option Value := c.cells.getD n none
 
 /-- Whether `row` of `name` may be the row `c` changed: it agrees with every cell known. -/
-def covers (c : Change) (name : String) (row : Row) : Bool :=
+private def covers (c : Change) (name : String) (row : Row) : Bool :=
   c.table == name && (List.range c.cells.length).all fun n => (c.cell n).all (· == row.getD n .null)
 
 /-- Whether a row the change may have changed is one the span covers. -/
@@ -75,7 +75,7 @@ def Change.ofKey (t : Table) (key : Row) : Change :=
   { table := t.name, cells := key.map some }
 
 /-- The row of `key` a write replaced or deleted: its projected change where the row is known. -/
-def Change.before (t : Table) (old : Option Change) (key : Row) : Change :=
+private def Change.before (t : Table) (old : Option Change) (key : Row) : Change :=
   old.getD (.ofKey t key)
 
 /-- The one row of `key` among `rows`, if there is exactly one. -/
@@ -139,7 +139,7 @@ def SqlResult.returned : SqlResult → List Row
 
 /-- The rows a write on `db` would return with `RETURNING`: the new row of each row a `patch` or
 an `updateWhere` changes, and the old row of each a `delete` or a `deleteWhere` removes. -/
-def SqlOp.returned (db : Db) : SqlOp → List Row
+@[no_expose] def SqlOp.returned (db : Db) : SqlOp → List Row
   | .patch t k sets _ => ((t.only (db.rows t.name) k).map (applySets · sets)).toList
   | .updateWhere t conds sets _ extraWhere =>
     let sc : RichScan := { table := t, conds, where_ := extraWhere }
@@ -191,7 +191,7 @@ write whose rows are not returned changes its whole table. -/
 
 /-- `db'` differs from `db` only in rows some change covers: the same tables, and in each the
 same rows no change covers, in the same order. -/
-def Db.Changed (cs : List Change) (db db' : Db) : Prop :=
+@[no_expose] def Db.Changed (cs : List Change) (db db' : Db) : Prop :=
   ∀ name, db.holds name = db'.holds name ∧
     (db.rows name).filter (fun r => !cs.any (·.covers name r)) =
       (db'.rows name).filter (fun r => !cs.any (·.covers name r))

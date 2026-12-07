@@ -89,18 +89,18 @@ private def postgresColumn (c : Column) : String :=
 def postgresTableStmts (t : Table) (ifAbsent : Bool := false) : List String :=
   postgresCreateTable t ifAbsent :: t.indexes.map (postgresCreateIndex t · ifAbsent)
 
-@[no_expose] def postgresSequence (name : String := "lanes_ids") (block : Nat := 1024) : String :=
+@[no_expose] private def postgresSequence (name : String := "lanes_ids") (block : Nat := 1024) : String :=
   s!"CREATE SEQUENCE {quote name} AS bigint INCREMENT BY {block} MINVALUE 1 NO CYCLE"
 
 /-- PostgreSQL DDL for `lanes_announced`, used by live queries (`Postgres.Live`). -/
-def postgresAnnouncedTable : String :=
+private def postgresAnnouncedTable : String :=
   "CREATE TABLE IF NOT EXISTS lanes_announced (xid xid8 NOT NULL PRIMARY KEY, changes text NOT NULL)"
 
 /-- PostgreSQL DDL for `lanes_migrations`. -/
 def postgresMigrationsTable : String :=
   "CREATE TABLE IF NOT EXISTS lanes_migrations (name text COLLATE \"C\" NOT NULL PRIMARY KEY, sha256 text COLLATE \"C\")"
 
-def postgresSchemaStmts (schema : Schema) (sequences : List (String × Nat) := [])
+@[no_expose] def postgresSchemaStmts (schema : Schema) (sequences : List (String × Nat) := [])
     (includeAnnounced : Bool := false) (ifAbsent : Bool := false) : List String :=
   let tables := schema.flatMap (postgresTableStmts · ifAbsent)
   let seqs := sequences.map fun (name, block) => postgresSequence name block

@@ -6,6 +6,8 @@ module
 
 public import Lanes.Db.Basic
 public import Lanes.Db.TableMap
+import all Lanes.Db.Basic
+import all Lanes.Db.TableMap
 
 /-!
 # The v0.1 SQL IR (`SqlCond`, `SqlWhere`, `RichScan`, `SqlOp`), and pure reference evaluation
@@ -92,7 +94,7 @@ private def SqlCond.values : SqlCond → List Value
   | .like p | .ilike p => [.text p]
   | .anyOf vs => vs
 
-def SqlCond.holds (c : SqlCond) (x : Value) : Bool :=
+@[no_expose] def SqlCond.holds (c : SqlCond) (x : Value) : Bool :=
   match c with
   | .isNull => x == .null
   | .isNotNull => x != .null
@@ -147,7 +149,7 @@ private def condValid (t : Table) (n : Nat) (c : SqlCond) : Bool :=
   | .and a b | .or a b => valid t a && valid t b
   | .not w => valid t w
 
-def ofConds : List (Nat × SqlCond) → SqlWhere
+private def ofConds : List (Nat × SqlCond) → SqlWhere
   | [] => .true_
   | [(n, c)] => .atom n c
   | (n, c) :: rest => .and (.atom n c) (ofConds rest)
@@ -190,7 +192,7 @@ structure RichScan where
 
 namespace RichScan
 
-def «matches» (s : RichScan) (r : Row) : Bool :=
+private def «matches» (s : RichScan) (r : Row) : Bool :=
   s.conds.all (fun (n, c) => c.holds (r.getD n .null))
     && s.where_.holds r
     && s.keyset.all (·.holds r)
@@ -206,10 +208,10 @@ private def compareBy (specs : List OrderSpec) (t : Table) (a b : Row) : Orderin
       dir.then (go rest)
   go specs
 
-@[no_expose] def before (s : RichScan) (a b : Row) : Bool :=
+@[no_expose] private def before (s : RichScan) (a b : Row) : Bool :=
   compareBy s.orderBy s.table a b != .gt
 
-def run (s : RichScan) (rows : List Row) : List Row :=
+private def run (s : RichScan) (rows : List Row) : List Row :=
   ((rows.filter s.matches).mergeSort s.before).take s.limit
 
 @[no_expose] def valid (s : RichScan) : Bool :=
@@ -307,7 +309,7 @@ def SqlOp.writes : SqlOp → Bool
 def applySets (r : Row) (sets : List (Nat × Value)) : Row :=
   sets.foldl (fun acc (n, v) => acc.set n v) r
 
-def SqlOp.valid : SqlOp → Bool
+@[no_expose] def SqlOp.valid : SqlOp → Bool
   | .get t k | .delete t k _ => t.valid && t.admitsKey k
   | .scan s | .count s | .exists_ s => s.valid
   | .aggregate s _ col => s.valid && s.table.columns[col]?.any (·.ty == .int)

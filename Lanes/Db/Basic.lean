@@ -109,7 +109,7 @@ def hasTy : Value → Ty → Bool
 
 /-- Bytes a value takes as a PostgreSQL text parameter, counting its four-byte length:
 bytes are sent as `\x` and hex, and an integer takes at most 20 bytes. -/
-def wireBytes : Value → Nat
+private def wireBytes : Value → Nat
   | .null => 4
   | .int _ => 24
   | .bytes b => 6 + 2 * b.size
@@ -200,7 +200,7 @@ def keyOf (r : Row) : Row := r.take t.key
 
 /-- Upper bound on the parameter wire bytes of writing `r` to `t` (the row, its key, and each
 unique index's guard parameters). -/
-def rowBytes (r : Row) : Nat :=
+private def rowBytes (r : Row) : Nat :=
   let base := (r.map Value.wireBytes).sum
   let key := ((t.keyOf r).map Value.wireBytes).sum
   let uniques := (t.indexes.filter (·.unique)).map fun i =>
@@ -241,7 +241,7 @@ private def foreignKeyValid (fk : ForeignKey) : Bool :=
     && t.foreignKeys.all t.foreignKeyValid
 
 /-- Whether key values have the key columns' types and fit one wire message. -/
-def admitsKey (key : Row) : Bool :=
+@[no_expose] def admitsKey (key : Row) : Bool :=
   key.length == t.key && ((t.columns.take t.key).zip key).all (fun (c, v) => c.admits v)
     && (key.map Value.wireBytes).sum ≤ rowBytes_max
 
