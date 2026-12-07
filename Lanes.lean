@@ -88,8 +88,6 @@ public import Lanes.Web.Http.Cors
 public import Lanes.Web.Http.Router
 public import Lanes.Web.Http.Flash
 public import Lanes.Web.Http.Gate
-public import Lanes.Web.Http.Hub
-public import Lanes.Web.Http.HubFrame
 public import Lanes.Web.Http.MediaType
 public import Lanes.Web.Http.Multipart
 public import Lanes.Web.Http.Negotiate
@@ -112,7 +110,6 @@ public import Lanes.Web.Http.WireSpec
 public import Lanes.Web.CoresTypes
 public import Lanes.Web.IO.Client
 public import Lanes.Web.IO.Cores
-public import Lanes.Web.IO.Hub
 public import Lanes.Web.IO.Jobs
 public import Lanes.Web.IO.Memory
 public import Lanes.Web.IO.Ops

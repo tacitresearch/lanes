@@ -200,19 +200,6 @@ import Lanes.Services.Sqlite.Attempt
 /-- info: 'Lanes.Postgres.Frame.read_done' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Postgres.Frame.read_done
 
--- Lanes.Services.Postgres.Probe
-/-- info: 'Lanes.Postgres.Listen.Probe.wake_dead' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Postgres.Listen.Probe.wake_dead
-
-/-- info: 'Lanes.Postgres.Listen.Probe.wake_ask' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Postgres.Listen.Probe.wake_ask
-
-/-- info: 'Lanes.Postgres.Listen.Probe.wake_sleep' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Postgres.Listen.Probe.wake_sleep
-
-/-- info: 'Lanes.Postgres.Listen.Probe.follow_quiet' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Postgres.Listen.Probe.follow_quiet
-
 -- Lanes.Services.Postgres.Scram
 /-- info: 'Lanes.Postgres.Scram.respond_nonce' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Postgres.Scram.respond_nonce

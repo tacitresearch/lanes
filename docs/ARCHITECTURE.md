@@ -77,7 +77,7 @@ a gate, a share of the pool and connections of its own, and nothing a request to
 thread.
 
 Every application is served by one function, `Http.serve` (`Lanes/Web/IO/Cores.lean`), given an
-`Http.App`: `App.serve` (an `Effect.Router` with its WebSocket routes and `Http.Hub`,
+`Http.App`: `App.serve` (an `Effect.Router` with its WebSocket routes,
 over a `Db.Store`) or `App.respond` (a pure handler). `App.serveBackend` is the layer under
 `App.serve`, over per-core `Cores.EffectBackend` drivers; the server's own tests build
 drivers by hand for it. `ServerConfig` holds the server options, `arrive` among them.
@@ -178,7 +178,7 @@ its directory layers (`Directory == Library == Layer`, `LanesCli/Layers.lean`): 
   (`Lanes/Db/Program.lean`). `Lanes/Model/`. Gate: `LanesTests/Axioms/Model.lean`.
 - **The gate and the HTTP server**: the gate decodes each request into an input, arms its
   deadline, and answers with the store's response or `504`. Connections, streams, WebSockets,
-  `Http.Hub`, TLS and the operators' pages are around it. `Lanes/Web/Http/`, `Lanes/Web/IO/`.
+  TLS and the operators' pages are around it. `Lanes/Web/Http/`, `Lanes/Web/IO/`.
   Gate: `LanesTests/Axioms/Web.lean`.
 - **Pages, sessions and sign-in**: typed routes, forms, HTML with a template macro, cookies,
   signed tokens, password hashes, sessions, and sign-in by OAuth 2.0 and OpenID Connect.

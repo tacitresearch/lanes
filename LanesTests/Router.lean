@@ -720,7 +720,7 @@ where
                       | .ok n => [.text s!"{tag}:count={n}"]
                       | .aborted e | .unknown e => [.text e]
                       | .failed e => [.text e.describe]]
-                  | .text "sub" => [.subscribe "room:1", .send (.text "subscribed")]
+                  | .text "ping" => [.send (.text "pong")]
                   | _ => [.send (.text "echo")]) } ] }
       let apiSub : SubRouter qFn _ String := {
         prefixSegs := ["api"]
@@ -771,18 +771,17 @@ where
         | .error _ => false
         | .ok (lbWs, sess0) =>
           let (lbWs1, sess1) := lbWs.sendWsMessage sess0 (.text "count")
-          let (lbWs2, sess2) := lbWs1.sendWsMessage sess1 (.text "sub")
+          let (lbWs2, sess2) := lbWs1.sendWsMessage sess1 (.text "ping")
           let gate := sess2.endpoint.gate
           let (adm1, calls1) := sess2.calls.admit gate lbWs2.now_ms 101
           let (adm2, calls2) := calls1.admit gate lbWs2.now_ms 102
           let (adm3Cap, calls3) := calls2.admit gate lbWs2.now_ms 103
           let (expired, calls4) := calls3.expire (lbWs2.now_ms + 2000)
           let (lateDelivered, _) := calls4.complete 101
-          let sentOk := match sess1.sent with
-            | [.text s] => s == "ws:alice:count=2"
+          let sentOk := match sess2.sent with
+            | [.text s1, .text s2] => s1 == "ws:alice:count=2" && s2 == "pong"
             | _ => false
           sentOk
-            && sess2.subscriptions == ["room:1"]
             && adm1 && adm2 && !adm3Cap
             && expired.contains 101 && expired.contains 102
             && !lateDelivered
@@ -931,7 +930,7 @@ where
                       | .text "inc" => (count + 1, [.send (.text s!"n={count + 1}")])
                       | _ => (count, [.send (.text s!"n={count}")])
                     onDisconnect := fun finalCount =>
-                      [.publish "audit" (.text s!"bye:{finalCount}")] }
+                      [.send (.text s!"bye:{finalCount}")] }
             ]
           }
           let extRouter : Effect.Router (fun α => Unit → α) (fun α => Unit → α) (fun α => String → α) :=
@@ -953,8 +952,8 @@ where
               let msgsOk := match s2.sent with
                 | [.text "n=11", .text "n=12"] => true
                 | _ => false
-              let discOk := match s3.published with
-                | [("audit", .text "bye:12")] => true
+              let discOk := match s3.sent with
+                | [.text "n=11", .text "n=12", .text "bye:12"] => true
                 | _ => false
               msgsOk && discOk
           rExt.status == 200 && bodyText rExt == "redis:ok"

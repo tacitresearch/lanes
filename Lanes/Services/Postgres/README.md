@@ -9,8 +9,7 @@ Status: **checked: model plus oracle**.
   SQL (`Sql.lean`). IO, which only
   performs: `IO/Engine.lean` (unified `Loop`-backed transport, process-wide `Budget`, HA multi-host
   failover with `targetSessionAttrs`, `CancelRequest`, and single refcounted `BgLoop` with
-  `IO.Promise` bridge for `Session`, `Pool`, and `Listen`), `IO/Listen.lean` (over `BgLoop`, when
-  it probes its session, `Probe.lean`), the unified typed store driver `IO/Core.lean` (supporting
+  `IO.Promise` bridge for `Session` and `Pool`), the unified typed store driver `IO/Core.lean` (supporting
   both `Async` callers, v0.1 `DbM` 1-RTT pipelining, `prepare`, and direct HTTP core loops via
   `Typed.onCores`), and `IO/Database.lean`, `Postgres.Database`: PostgreSQL as the store an
   application's `main` chooses (`Database.store`, a `Db.Store`, `Lanes/Web/CoresTypes.lean`).

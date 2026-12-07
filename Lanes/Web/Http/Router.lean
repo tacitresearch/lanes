@@ -315,11 +315,6 @@ inductive WsAction (Q : Type → Type u) (Cmd : Type → Type v) (E : Type := St
     Type (max 1 u v) where
   | send (msg : WebSocket.Message)
   | close (code : Nat := 1000) (reason : String := "")
-  | subscribe (topic : String)
-  | unsubscribe (topic : String)
-  | publish (topic : String) (msg : WebSocket.Message)
-  /-- Publish to every subscriber of `topic` except this socket. -/
-  | publishOthers (topic : String) (msg : WebSocket.Message)
   | query {β : Type} (corrId : ReqId) (q : Q β) (onResult : Db.Outcome E β → List WebSocket.Message)
   | txn {R : Type} (corrId : ReqId) (c : Cmd R) (onResult : Db.Outcome E R → List WebSocket.Message)
 
@@ -1218,9 +1213,7 @@ structure WsSession (Q : Type → Type u) (Cmd : Type → Type v) (E : Type := S
   state : State
   endpoint : WsEndpoint Q Cmd State E
   calls : WsCalls := {}
-  subscriptions : List String := []
   sent : List WebSocket.Message := []
-  published : List (String × WebSocket.Message) := []
   closed : Option (Nat × String) := none
 
 /-- Unified pure deterministic interpreter for `Router Q Cmd Ext E`, running DB queries and
@@ -1350,13 +1343,6 @@ def execWsActions {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → 
     match act with
     | .send m => (lb, { ws with sent := ws.sent ++ [m] })
     | .close code reason => (lb, { ws with closed := some (code, reason) })
-    | .subscribe topic =>
-      let subs := if ws.subscriptions.contains topic then ws.subscriptions else ws.subscriptions ++ [topic]
-      (lb, { ws with subscriptions := subs })
-    | .unsubscribe topic =>
-      (lb, { ws with subscriptions := ws.subscriptions.filter (· != topic) })
-    | .publish topic m | .publishOthers topic m =>
-      (lb, { ws with published := ws.published ++ [(topic, m)] })
     | .query corrId q onRes =>
       match WsCalls.admit ws.endpoint.gate lb.now_ms ws.calls corrId with
       | (false, _) => (lb, { ws with sent := ws.sent ++ [wsBusy corrId] })

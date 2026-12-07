@@ -223,14 +223,13 @@ Trusted of every C file (`native/`):
 `Lanes/Web/IO/Cores/Types.lean`, 87 lines\
 `Lanes/Web/IO/Cores/Acceptor.lean`, 116 lines\
 `Lanes/Web/IO/Cores/Loop.lean`, 992 lines\
-`Lanes/Web/IO/Hub.lean`, 240 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 130 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 70 lines\
 `native/loop.c`, 1220 lines
 
 - **Does:** `Http.serveDispatch` serves on threads, each on a CPU of its own with a loop over its
   sockets, and one more that accepts, what stands behind each core's gate (`Cores.Behind`):
-  typed `Router`s with their WebSocket routes and `Http.Hub` (`Http.App.serve`), and
+  typed `Router`s with their WebSocket routes (`Http.App.serve`), and
   pure request handlers (`Http.App.respond`). The C binds non-blocking TCP sockets, their readiness (epoll, kqueue, or
   experimental wepoll/IOCP on Windows) and a wake pipe. The Lean does what `Acceptor.next`,
   `Acceptor.decide`, `Acceptor.offered`, `Acceptor.settle`, `Conn.step`, `Gate.Pending.admit`,
@@ -332,7 +331,7 @@ Trusted of every C file (`native/`):
 ### Serving with a store
 
 `Lanes/Web/IO/Store.lean`, 44 lines\
-`Lanes/Web/IO/Router.lean`, 617 lines
+`Lanes/Web/IO/Router.lean`, 583 lines
 
 - **Trusted:** `Http.App.serve` runs pure `RouteEff` branches inline on the core loop, dispatch `.query`, `.liveQuery`, and `.txn` directly to each
   core's `Cores.EffectDriver`, and offload `.hashPassword`, `.verifyPassword`, `.httpCall`, `.ext`,
@@ -429,7 +428,7 @@ Trusted of every C file (`native/`):
 - **Trusted:** `Hint` wakes its waiter on a hint given before or during `wait`, or after its
   timeout; one atomic `IO.Ref` prevents lost hints and concurrent-waiter clobbering, and a
   cancellable `Std.Internal.UV.Timer` leaves no sleeping timer behind.
-- **Tested:** `LanesTests/Worker.lean` and `LanesTests/PostgresListen.lean`: hints wake sleeping
+- **Tested:** `LanesTests/Worker.lean`: hints wake sleeping
   loops immediately on work arrival or commit notifications.
 
 ### The sign-in's IO
@@ -576,15 +575,15 @@ Trusted of every C file (`native/`):
 
 ### The PostgreSQL client's IO
 
-`Lanes/Services/Postgres/IO/Engine.lean`, 1151 lines
+`Lanes/Services/Postgres/IO/Engine.lean`, 972 lines
 
 Unified non-blocking `Loop`-backed PostgreSQL transport (`Wire`), process-wide connection
 `Budget`, shared DNS `HostBook`, HA multi-host failover (`targetSessionAttrs`), out-of-band
 `CancelRequest`, single refcounted background `Loop` thread (`BgLoop`) with `IO.Promise`
-bridge (`Session`, `Pool`, `BgListenerHandle`), and `Env.io`.
+bridge (`Session`, `Pool`), and `Env.io`.
 
 - **Trusted:**
-  - Every `Session`, `Pool`, and `Listen` runs on the same non-blocking `Loop` transport (`Wire`)
+  - Every `Session` and `Pool` runs on the same non-blocking `Loop` transport (`Wire`)
     as HTTP cores, with at most one shared refcounted `BgLoop` thread for `Async` callers.
   - `Budget` enforces `Pool.Config.max` process-wide across all HTTP core loops and `BgLoop`;
     idle connections are shed when another core/pool contends for a slot.
@@ -612,24 +611,6 @@ bridge (`Session`, `Pool`, `BgListenerHandle`), and `Env.io`.
 - **Not tested:**
   - A send that fails while its read stays open.
   - No mutant covers the numbering from one counter (`nextId`).
-
-### The PostgreSQL listener
-
-`Lanes/Services/Postgres/IO/Listen.lean`, 80 lines\
-`Lanes/Services/Postgres/IO/Hub.lean`, 76 lines
-
-- **Does:** Registers a `LISTEN` session on the shared `BgLoop` (`Postgres.startBgListener`, zero
-  dedicated per-listener threads), outside the pool, and wakes a waiter at each notification and
-  once it listens. A lost session is re-dialed `retry_ms` later until stopped; why the last one
-  did not listen is kept in `failure`. It sends a probe (`SELECT 1`) and closes the session as
-  `Listen.Probe.wake` decides (`Lanes/Services/Postgres/Probe.lean`).
-- **Trusted:**
-  - A notification is a hint and no more: what was written is read from the rows, and a waiter
-    woken late or not at all only waits for its time.
-  - All socket IO, probing, and notification callbacks run sequentially on `BgLoop`.
-  - `heard` is told each notification's payload in the order the session read them, and
-    `listening` is told once `LISTEN` took effect, before any notification of that session.
-- **Not tested:** The probe over TLS: the live test of a path that dies runs in the clear.
 
 ### The typed store's driver
 
@@ -748,8 +729,7 @@ rolls back, for the oracle and an application's checks only (`Lanes.Services.Pos
 
 `Lanes/Services/Redis/IO/Client.lean`, 168 lines\
 `Lanes/Services/Redis/IO/Pool.lean`, 68 lines\
-`Lanes/Services/Redis/IO/Subscriber.lean`, 179 lines\
-`Lanes/Services/Redis/IO/Hub.lean`, 65 lines
+`Lanes/Services/Redis/IO/Subscriber.lean`, 179 lines
 
 - **Does:** A TCP socket wrapped in `Net.Transport` (TLS through `Tls.Session` when
   `TlsMode.trustFor` returns a trust: plaintext on loopback, system TLS on remote hosts by
@@ -856,7 +836,7 @@ rolls back, for the oracle and an application's checks only (`Lanes.Services.Pos
 
 ### Unproved runtime and PostgreSQL state-machine modules
 
-`Lanes/Services/Postgres/EngineState.lean`, 732 lines\
+`Lanes/Services/Postgres/EngineState.lean`, 631 lines\
 `Lanes/Services/Postgres/CoreState.lean`, 183 lines\
 `Lanes/Web/LiveState.lean`, 458 lines\
 `Lanes/Web/CoresTypes.lean`, 191 lines\

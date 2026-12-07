@@ -171,8 +171,6 @@ def postgresHardeningTests : List (String × Bool) :=
       rbStage.stageError == .aborted "x"
         && annStage.stageError == .dropped
         && opStage.stageError == .dropped),
-    ("postgres: Hub.payload_max_bytes fits within PostgreSQL 8000-byte NOTIFY limit",
-      Lanes.Postgres.Hub.payload_max_bytes == 7999),
     ("postgres: catalogDiff rejects reversed composite primary-key column order",
       Lanes.Postgres.Sql.catalogDiff [compTable] compCols compKeysGood == []
         && Lanes.Postgres.Sql.catalogDiff [compTable] compCols compKeysReversed
