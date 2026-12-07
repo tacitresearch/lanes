@@ -48,15 +48,77 @@ SUMMARY-PLACEHOLDER
 
 ## 3. Model checks
 
-ITEM3-PLACEHOLDER
+| Command | Wall time | Result |
+| --- | --- | --- |
+| `lake exe lanesCheck` | 12.2 s | pass: 16 passed, 0 bounded, 0 skipped, 0 failed |
+| `lake exe lanesCheck --large` | 178.2 s | pass: 34 passed, 0 bounded, 0 skipped, 0 failed |
+| `lake exe lanesCheck --large --json` (a second run) | 169.3 s | pass: the same 34, `"bounded":0`, `"failed":0` |
+
+The large run is green and exact: no check is `bounded`, and no file on its path uses
+`Check.fingerprint` (`LanesTests/Large.lean`, `LanesTests/LiveWatch.lean`, `LanesTests/Lease.lean`,
+`LanesTests/Bounds.lean`, `LanesTests/LiveServe.lean`).
+
+| Large check | States | Time |
+| --- | --- | --- |
+| live, one client with two faults | 2,070,842 | the three live scenarios together: 118.2 s (111.1 s in the second run) |
+| live, one client with a fault, fetching twice at once | 3,011,319 | |
+| live, two clients over the bounds, two commits | 63,467 | |
+| live: the scenarios reach every witness | — | passed |
+| live: a commit, two ticks and a re-check at `watches_max` (10000) under `tick_ms` | — | 1.54 ms; 0.35 ms at a quarter |
+| lease worker, two workers, every fault at once | 229,118 (752,077 transitions, depth 35, 6 witnesses, `complete`) | 2.8 s |
+| lease worker, rounds started with nothing due | 58,658 (203,699 transitions, depth 27, 7 witnesses, `complete`) | 0.7 s |
+| lease worker, a pending job is in time done or failed, with every fault | 695,184 | 22.6 s |
+| the three lease checks together, as `--large` times them | | 26.1 s (26.7 s in the second run) |
+| bounds: a recorded run of 5 calls open at once | 844 (36 for 3 calls) | 1.98 s |
+| bounds: 26 further checks at HTTP's and PostgreSQL's bounds | — | all passed; the slowest is a PostgreSQL reply of 67,108,864 bytes, 2.27 s |
+
+- `--large` prints the states of the live scenarios and one time for each group. It prints
+  neither states nor a time for each lease check. Those in the table are from a scratch program
+  in a throwaway worktree that evaluates the same three expressions of `LeaseModel.large`
+  (`safety allFaults`, `idle faults`, `liveness allFaults [.made, .busy, .rejected]`) and prints
+  the fields of their reports. Its times are close to the group's 26.1 s.
+- `--json` carries no state count: every `detail` is empty.
+- Not asserted by the run: `LiveWatch.explore` passes when no bad state was found within
+  `levels_max` (1,000,000) levels; its result has no `complete` field. The searches here ended
+  long before that many levels, so this is a remark on the check, not a doubt about the result.
 
 ## 4. Lint, scripts and bounds
 
-ITEM4-PLACEHOLDER
+| Command | Wall time | Result |
+| --- | --- | --- |
+| `lake exe lanes lint` | 6.5 s | pass: `552 files, no findings` |
+| `lake exe lanes lint --fix` | 6.9 s | pass: `552 files, no findings`; `git status` shows no file changed |
+| `python3 -m unittest discover -s scripts -p 'test_*.py'` | 4.0 s | pass: `Ran 56 tests`, `OK` |
+| `python3 scripts/bounds.py` | 0.6 s | pass: `115 bounds, 4 no test names, 4 known` |
+
+- Both lint runs were made with this `REPORT.md` moved out of the tree, since it is not on `main`
+  and cites paths that do not exist.
+- The four bounds no test names are the four of `KNOWN` in `scripts/bounds.py`:
+  `Lanes.Db.Jobs.Config.note_max`, `Lanes.Http.OpsConfig.requestIdMax`, `Lanes.Pools.length_max`,
+  `Lanes.WebSocket.Session.Config.read_max`.
 
 ## 5. Examples, a generated app and `bench/`
 
-ITEM5-PLACEHOLDER
+Each example was built from source: `rm -rf .lake/build`, then `LAKE_CACHE_DIR= lake build --wfail`
+in its directory. The listed mutants (section 7) were running in other worktrees from here on, so
+the wall times of sections 5, 6 and 8 are those of a busy machine.
+
+| Package | `lake build --wfail` | `lake test` | `scripts/with-postgres lake test`, `LANES_REQUIRE=postgres` | `lake exe lanesReach --app` |
+| --- | --- | --- | --- | --- |
+| `examples/counter` | pass, 7.8 s, no warning | pass, 9.9 s: 16 passed, 1 skipped (PostgreSQL) | pass, 5.2 s: 22 passed, 0 skipped | 7 gated theorems, 0 baselined, 0 findings |
+| `examples/chat` | pass, 16.6 s, no warning | pass, 17.5 s: 16 passed, 1 skipped | pass, 21.5 s: 17 passed, 0 skipped | 6 gated theorems, 0 baselined, 0 findings |
+| `examples/payments` | pass, 15.3 s, no warning | pass, 31.6 s: 19 passed, 1 skipped | pass, 34.7 s: 28 passed, 0 skipped | 22 gated theorems, 0 baselined, 0 findings |
+| `examples/rookery` | pass, 17.7 s, no warning | pass, 2.4 s: 25 passed, 1 skipped | pass, 13.7 s: 50 passed, 0 skipped | 15 gated theorems, 0 baselined, 0 findings |
+| generated app | pass, 10.6 s | pass, 11.2 s: 16 passed, 1 skipped | pass, 5.8 s: 22 passed, 0 skipped | not run: the gate is for the examples |
+| `bench/` | pass, 6.8 s, no warning | — | — | — |
+
+- The generated app: `lake exe lanes new demo-app --dir <temp>/demo-app --lanes-path
+  /home/user/lanes` (0.4 s), then `lake build --wfail` and `lake test` there. As CI checks, with
+  no database to reach (`PGHOST=127.0.0.1 PGPORT=1 PGUSER=nobody .lake/build/bin/demo-app 8090`)
+  it prints `demo-app: cannot connect to PostgreSQL at 127.0.0.1:1` and exits 1.
+- `bench/`: `rm -rf .lake/build && LAKE_CACHE_DIR= lake build --wfail`. Only the build was asked
+  for; no benchmark was run.
+- Every example's own test run is well under the minute `AGENTS.md` allows.
 
 ## 6. Oracles
 
@@ -68,7 +130,31 @@ ITEM7-PLACEHOLDER
 
 ## 8. Reach reports
 
-ITEM8-PLACEHOLDER
+Every example was built before these were run. Each command is
+`lake exe lanesReach --library --public-roots --only Lanes/<dir>/`; each exits 0 (the report is
+advisory) and reads its roots as "28942 roots (the server and what an importer can name)".
+
+| Directory | Wall time | Public, called by nothing | In a gated statement, not reached | Unused |
+| --- | --- | --- | --- | --- |
+| `Lanes/Lib/` | 11.3 s | 85 | 0 | 2 |
+| `Lanes/Data/` | 15.3 s | 6 | 0 | 0 |
+| `Lanes/Db/` | 15.8 s | 89 | 0 | 2 |
+| `Lanes/Web/` | 15.3 s | 191 | 0 | 0 |
+| `Lanes/Runtime/` | 14.2 s | 8 | 0 | 0 |
+| `Lanes/Services/` | 13.8 s | 88 | 0 | 1 |
+| all six | | 467 | 0 | 5 |
+
+- **No name is in a gated statement and unreached under public roots**, in any of the six: no
+  `[proved, not reached]` line is printed, so there are no names to list.
+- The six in `Lanes/Data/`: `Lanes.Enum.values`, `Lanes.brief`, `Lanes.lanesDataInductive`,
+  `Lanes.lanesDataSchema`, `Lanes.lanesDataStructure`, `Lean.Parser.Category.lanesDataIndex`. The
+  last four are syntax, which nothing calls by name.
+- For comparison, the report with the server and the examples for roots, `lake exe lanesReach
+  --library --unused` (13.0 s, exit 0): **289** executable definitions in gated statements are
+  not reached from 535 roots (`Lanes/Web/` 103, `Lanes/Lib/` 77, `Lanes/Services/` 70,
+  `Lanes/Db/` 39) and 1,135 definitions are unused (`Lanes/Services/` 410, `Lanes/Web/` 380,
+  `Lanes/Lib/` 202, `Lanes/Db/` 126, `Lanes/Runtime/` 10, `Lanes/Data/` 7). The earlier report had
+  294 and 1,158 at `5a5450d`.
 
 ## 9. Stale references
 
