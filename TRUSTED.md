@@ -578,7 +578,7 @@ Trusted of every C file (`native/`):
 
 ### The PostgreSQL client's IO
 
-`Lanes/Services/Postgres/IO/Engine.lean`, 1150 lines
+`Lanes/Services/Postgres/IO/Engine.lean`, 1146 lines
 
 Unified non-blocking `Loop`-backed PostgreSQL transport (`Wire`), process-wide connection
 `Budget`, shared DNS `HostBook`, HA multi-host failover (`targetSessionAttrs`), out-of-band
@@ -630,7 +630,7 @@ bridge (`Session`, `Pool`, `BgListenerHandle`), and `Env.io`.
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/Core.lean`, 974 lines\
+`Lanes/Services/Postgres/IO/Core.lean`, 965 lines\
 `Lanes/Services/Postgres/IO/Database.lean`, 205 lines\
 `Lanes/Services/Postgres/IO/Migration.lean`, 52 lines
 
@@ -655,7 +655,7 @@ rolls back, for the oracle and an application's checks only (`Lanes.Services.Pos
     (`Request.beginThen` / `Request.batch`). After an error in a batch PostgreSQL skips every
     message up to the `Sync`, so a statement sent with a `BEGIN` that failed is not run.
   - An attempt of a transaction with no operation sends nothing and takes no connection
-    (`DbStage.begin` / `DbMLiveStage.begin`).
+    (`DbMLiveStage.begin`).
   - It takes ids lazily per transaction via `DbM.freshId` with retry-memoization (`CallFlow.IdMemo`)
     from `Source`'s sequence blocks. A `nextval` on a sequence of increment `block` answers a value
     no other caller is given within `block`.
@@ -690,9 +690,11 @@ rolls back, for the oracle and an application's checks only (`Lanes.Services.Pos
   a request and of a connection that opens, the pool's refusal and a checkout that expires, a
   fetch of ids that fails, and SCRAM. `LanesTests/PostgresCores.lean` runs only beside a PostgreSQL.
   On tasks, no mutant covers these three.
-  - That an attempt is `SERIALIZABLE`. Read committed differs only when two calls interleave so
-    that each writes what the other read. A test cannot arrange that through handlers whose
-    transactions run whole, and the oracle's three calls at once find it only by chance.
+  - That a driver gives `isolationOf` of the transaction's effect to `DbMLiveStage`, whose first
+    request then opens at it (`DbMLiveStage.advance_begins`, `LanesTests/PostgresAttempt.lean`).
+    Read committed differs only when two calls interleave so that each writes what the other
+    read. A test cannot arrange that through handlers whose transactions run whole, and the
+    oracle's three calls at once find it only by chance.
   - `migrateOnce`'s advisory lock, which matters only when instances start at once.
   - The `ROLLBACK`. Without it the connection goes back in a failed transaction, which
     `Conn.reusable` refuses, so the pool closes it and no test can tell.
@@ -850,7 +852,7 @@ rolls back, for the oracle and an application's checks only (`Lanes.Services.Pos
 ### Unproved runtime and PostgreSQL state-machine modules
 
 `Lanes/Services/Postgres/EngineState.lean`, 713 lines\
-`Lanes/Services/Postgres/CoreState.lean`, 400 lines\
+`Lanes/Services/Postgres/CoreState.lean`, 193 lines\
 `Lanes/Web/LiveState.lean`, 444 lines\
 `Lanes/Web/CoresTypes.lean`, 226 lines\
 `Lanes/Web/ServerConfig.lean`, 124 lines

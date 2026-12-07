@@ -55,7 +55,7 @@ API `SubRouter`s, off-core Argon2id extension effect, and live timeline), on Pos
    `DbM.freshId` from sequence blocks (memoized per retry in `Lanes/Db/CallFlow.lean`).
 6. The store runs the `DbM` computation on PostgreSQL at `SERIALIZABLE` (or `SERIALIZABLE READ ONLY`
    for `QueryME`), on a non-blocking `Engine.Wire` connection of that core
-   (`Postgres.Database.effectBackend`, each attempt a `Postgres.DbStage`, compiling `DbM.both` to
+   (`Postgres.Database.effectBackend`, each attempt a `Postgres.Typed.DbMLiveStage`, compiling `DbM.both` to
    1-RTT pipelined batches). Read-only queries (`QueryME`) carry no write constructors by type;
    standalone read-only SQL (`RawQuery`, `Lanes/Db/RawSql.lean`) stays strictly outside `DbM`.
 7. The core hands the store's `Db.Outcome` (`.ok`, `.aborted`, `.failed`, or `.unknown`) back to
