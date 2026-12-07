@@ -115,6 +115,8 @@ MUTANTS = [
     ("s3: the answer is taken from another operation", "Lanes/Services/S3/IO/Client.lean",
      "SigV4.Outcome.ofClient (interpret op)",
      "SigV4.Outcome.ofClient (interpret .list)"),
+    ("s3: an upload sends no part's checksum", "Lanes/Services/S3/IO/Client.lean",
+     "    let mut f := flow.checksummed body", "    let mut f := flow"),
     ("tls: the certificate is not verified", "native/tls.c",
      "SSL_set_verify(ssl, SSL_VERIFY_PEER, NULL);", "SSL_set_verify(ssl, 0, NULL);"),
     ("tls: the name the certificate is for is not checked", "native/tls.c",

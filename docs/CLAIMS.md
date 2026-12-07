@@ -169,7 +169,7 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - The S3 client's provider of a role's credentials never hands out credentials within `skew_ms` of their expiry, nor any that no answer gave. proved: `Lanes.S3.Refresh.current_fresh`, `Lanes.S3.Refresh.current_answered`. trusts: "The AWS credentials' IO", and a wall clock right to within `skew_ms`
 - A link or a form signed with credentials that expire ends no later than they do, and no later than asked. proved: `Lanes.S3.expiryWithin_le`. trusts: the source gives the true expiry and the wall clock is right ("The S3 client's IO")
 - limit: Bodies are whole, in memory. A presigned put cannot bound an upload's size; a form under a policy does.
-- limit: Nothing of S3 is run against AWS. The fake checks signatures with the client's own functions, moto checks no signature and no policy, and the metadata service and a container's endpoint are fakes.
+- limit: Nothing of S3 is run against AWS. The fake checks signatures with the client's own functions and refuses a part's or a Complete's SHA-256 with the codes AWS documents, which no recorded run shows; moto checks no signature and no policy, and the metadata service and a container's endpoint are fakes.
 
 ## Redis
 
