@@ -36,7 +36,7 @@ Outbound network is limited to an allowlist, which has package registries and no
 | 6 | Oracles | **pass** where run: 20 packages × 100,000 cases, 0 disagreements; PostgreSQL 16.15 at 2000 cases in 704 s; Redis; moto. **Not run**: PostgreSQL 17.12 and 18.7 (source download refused by the network policy) |
 | 7 | Mutants | **fails**: listed, 112 of 120 killed, 4 survive, 3 hang (2 of them only because the script's 360 s limit is too short), 1 crashes. Generated, 127 run: 59 proved, 45 killed, 10 invalid, 11 survive every check, 2 more survive the script's check and are killed only beside PostgreSQL |
 | 8 | Reach reports, public roots | 467 public definitions called by nothing (Lib 85, Data 6, Db 89, Web 191, Runtime 8, Services 88); **0 in a gated statement** and unreached, so no names |
-| 9 | Stale references | none of the fourteen named names is left as a reference; two test names still say `effectRouter` and `IdMemo`; 24 rows of names in documents that name no declaration; `Lanes.Services.Sqlite` is documented and does not exist |
+| 9 | Stale references | none of the fourteen named names is left as a reference; two test names still say `effectRouter` and `IdMemo`; 23 rows of names in documents that name no declaration; `Lanes.Services.Sqlite` is documented and does not exist |
 
 `main` moved during the run: #892, #893 and #894 merged after `d5193e7` (head `8855524` when
 last looked at). They are **not covered**. #892 and #893 touch the S3 credentials' and
@@ -100,7 +100,7 @@ Under load, tests do fail:
 | Test | Where it failed | Rate |
 | --- | --- | --- |
 | `websocket live: a peer that closes and shuts its socket with messages unread: the endpoint is handed each, then told it ended (on 2 loops)` (`LanesTests/WebSocket.lean:496`) | the live group run four at a time, three rounds, each run beside its own PostgreSQL, on the code as it is | **1 of 12** runs (the other 11: 718 passed, 0 failed) |
-| `websocket live: publishOthers skips its sender, and a close removes the socket from the hub` (`LanesTests/WebSocket.lean:583`) | once, in a mutant run beside three other jobs (load average 9 to 12), with a mutant of `Lanes/Db/Migration.lean` applied, which no websocket code reads; the same mutant alone passes every test | 1 failure seen; about 250 loaded runs of `lanesTest` in section 7 |
+| `websocket live: publishOthers skips its sender, and a close removes the socket from the hub` (`LanesTests/WebSocket.lean:583`) | once, in a mutant run beside three other jobs (load average 9 to 12), with a mutant of `Lanes/Db/Migration.lean` applied, which no websocket code reads; the same mutant alone passes every test | 1 failure seen, among the loaded mutant runs of section 7 |
 | `live push: DB commit delivers SSE changed event in < 50ms with 5s tick_ms (#647, actual=0ms)` (`LanesTests/LiveServe.lean:500`) | once, in a mutant run under the same load, with a mutant of `Lanes/Services/Postgres/IO/Core.lean` applied; the same mutant alone passes every test | 1 failure seen. It printed `actual=0ms`, so it was not the 50 ms that failed |
 
 - The last two were seen with a mutant in the tree, so they are not clean evidence about `main`:
@@ -712,7 +712,6 @@ Each of these does not resolve in the built library. "Now" is the nearest declar
 | `SignIn.routes` | `TRUSTED.md:445` | no such constant (`Lanes.OAuth.SignIn.start` exists) |
 | `SigV4.Secret` | `TRUSTED.md:786` | `Lanes.Secret` |
 | `Crypto.randomBytes` | `docs/CLAIMS.md:147` | `Lanes.Random.randomBytes` |
-| `EffectOptions.live.keys` | `docs/DEPLOY.md:74`, `docs/LIVE.md:53`, `docs/LIVE.md:83` | `Lanes.Http.EffectOptions.live` exists; `.keys` under it did not resolve |
 | `Router.Loopback` | `examples/counter/AGENTS.md:40` | `Lanes.Http.Effect.Loopback` |
 | `Lanes.Postgres.Conn.encodeMessages` | `scripts/visibility/services-candidates.txt:85` | gone (the other 2,889 names of `scripts/visibility/*-candidates.txt` resolve) |
 
