@@ -144,6 +144,7 @@ lanes Lanes.Json.getObj? unreviewed: nothing served reached it when the check be
 lanes Lanes.Json.isNull unreviewed: nothing served reached it when the check began
 lanes Lanes.Json.normalize unreviewed: nothing served reached it when the check began
 lanes Lanes.Json.pretty unreviewed: nothing served reached it when the check began
+lanes Lanes.Json.tag unreviewed: neither public API nor reached from it
 lanes Lanes.JsonNumber.digits unreviewed: nothing served reached it when the check began
 lanes Lanes.Log.Record.json unreviewed: nothing served reached it when the check began
 lanes Lanes.MediaType.format unreviewed: nothing served reached it when the check began
@@ -182,7 +183,6 @@ lanes Lanes.Postgres.Backend.encode unreviewed: nothing served reached it when t
 lanes Lanes.Postgres.Backend.tag unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.Conn.Frontend.ends unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.Conn.run unreviewed: nothing served reached it when the check began
-lanes Lanes.Postgres.DbStage.next unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.Frontend.body unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.Frontend.decode unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.Frontend.expect unreviewed: nothing served reached it when the check began

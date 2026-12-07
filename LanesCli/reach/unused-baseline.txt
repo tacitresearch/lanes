@@ -93,10 +93,6 @@ lanes Lanes.Db.Jobs.JobRow.standaloneRef unreviewed: nothing served reached it w
 lanes Lanes.Db.Jobs.JobRow.table unreviewed: neither public API nor reached from it
 lanes Lanes.Db.Jobs.JobRow.tableCodec unreviewed: neither public API nor reached from it
 lanes Lanes.Db.Jobs.JobRow.tableOf unreviewed: neither public API nor reached from it
-lanes Lanes.Db.Jobs.Payload.JsonWire.encodeArr unreviewed: nothing served reached it when the check began
-lanes Lanes.Db.Jobs.Payload.JsonWire.encodeObj unreviewed: nothing served reached it when the check began
-lanes Lanes.Db.Jobs.Payload.JsonWire.parseArrTail unreviewed: nothing served reached it when the check began
-lanes Lanes.Db.Jobs.Payload.JsonWire.parseObjTail unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.Jobs.Payload.bool unreviewed: neither public API nor reached from it
 lanes Lanes.Db.Jobs.Payload.nat unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.Jobs.Payload.option unreviewed: nothing served reached it when the check began
@@ -521,7 +517,6 @@ lanes Lanes.Json.newline unreviewed: nothing served reached it when the check be
 lanes Lanes.Json.opt unreviewed: nothing served reached it when the check began
 lanes Lanes.Json.prettyTo unreviewed: nothing served reached it when the check began
 lanes Lanes.Json.reprPrec unreviewed: nothing served reached it when the check began
-lanes Lanes.Json.tag unreviewed: nothing served reached it when the check began
 lanes Lanes.Json.untag unreviewed: nothing served reached it when the check began
 lanes Lanes.JsonNumber.toInt? unreviewed: nothing served reached it when the check began
 lanes Lanes.Log.Logger.debug unreviewed: nothing served reached it when the check began
@@ -584,11 +579,6 @@ lanes Lanes.Postgres.Database.runTxn unreviewed: nothing served reached it when 
 lanes Lanes.Postgres.Database.typedStore unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.Database.typedStoreE unreviewed: neither public API nor reached from it
 lanes Lanes.Postgres.Database.watchQuery unreviewed: nothing served reached it when the check began
-lanes Lanes.Postgres.DbStage unreviewed: nothing served reached it when the check began
-lanes Lanes.Postgres.DbStage.Step unreviewed: nothing served reached it when the check began
-lanes Lanes.Postgres.DbStage.advance unreviewed: nothing served reached it when the check began
-lanes Lanes.Postgres.DbStage.begin unreviewed: nothing served reached it when the check began
-lanes Lanes.Postgres.DbStage.stopped unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.Field.get unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.Field.put unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.Frontend.Expect unreviewed: nothing served reached it when the check began
@@ -624,10 +614,8 @@ lanes Lanes.Postgres.Sql.Sequence.create unreviewed: nothing served reached it w
 lanes Lanes.Postgres.Sql.ddl unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.Sql.decodeCols unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.Sql.expectedKeys unreviewed: nothing served reached it when the check began
-lanes Lanes.Postgres.Sql.isolation unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.Sql.tySql unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.TxStatus.byte unreviewed: nothing served reached it when the check began
-lanes Lanes.Postgres.Typed.DbMDbMCore.random unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.Typed.DbMLiveStage.stageError unreviewed: neither public API nor reached from it
 lanes Lanes.Postgres.Typed.Source.block unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.Typed.Source.draw unreviewed: nothing served reached it when the check began
@@ -635,15 +623,14 @@ lanes Lanes.Postgres.Typed.Source.new unreviewed: neither public API nor reached
 lanes Lanes.Postgres.Typed.Source.refill unreviewed: neither public API nor reached from it
 lanes Lanes.Postgres.Typed.Source.takeHeld unreviewed: neither public API nor reached from it
 lanes Lanes.Postgres.Typed.Target unreviewed: nothing served reached it when the check began
+lanes Lanes.Postgres.Typed.again unreviewed: neither public API nor reached from it
 lanes Lanes.Postgres.Typed.create unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.Typed.createStatements unreviewed: nothing served reached it when the check began
-lanes Lanes.Postgres.Typed.dbStageError unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.Typed.dbmBackend unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.Typed.dbmBackendE unreviewed: neither public API nor reached from it
 lanes Lanes.Postgres.Typed.dbmBackendTxnM unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.Typed.decideTyped unreviewed: neither public API nor reached from it
 lanes Lanes.Postgres.Typed.migrate unreviewed: nothing served reached it when the check began
-lanes Lanes.Postgres.Typed.readMigrations unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.Typed.reset unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.Typed.resetStatements unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.Typed.runDbM unreviewed: neither public API nor reached from it
@@ -792,7 +779,6 @@ lanes _private.Lanes.Services.Postgres.IO.Core.0.Lanes.Postgres.Typed.runDbLiveS
 lanes _private.Lanes.Services.Postgres.IO.Core.0.Lanes.Postgres.Typed.runDbMLiveCore unreviewed: neither public API nor reached from it
 lanes _private.Lanes.Services.Postgres.IO.Core.0.Lanes.Postgres.Typed.takeHeldOrMemo unreviewed: neither public API nor reached from it
 lanes _private.Lanes.Services.Postgres.IO.Engine.0.Lanes.Postgres.BgListener unreviewed: nothing served reached it when the check began
-lanes _private.Lanes.Services.Postgres.IO.Engine.0.Lanes.Postgres.BgPool unreviewed: nothing served reached it when the check began
 counter Counter.Op unreviewed: nothing served reached it when the check began
 counter Counter.Op.kind unreviewed: nothing served reached it when the check began
 chat Chat.Op unreviewed: nothing served reached it when the check began
