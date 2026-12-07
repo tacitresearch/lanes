@@ -158,7 +158,7 @@ def modeTxn : TxnM PgStoreDb String :=
 /-- The SQLSTATE the server answers a write with, in a transaction begun as a query's. -/
 def writeInQuery (cfg : Client.Config) : Async (Option String) := do
   let .ok s ← connect cfg | return none
-  discard <| s.exec (.begin (Sql.isolation true))
+  discard <| s.exec (.begin (Typed.isolationOf .read))
   let reply ← s.exec (.statement (Sql.sqlOpStatement (.upsert tallies.table (tallies.toRow ⟨"a", 0⟩))))
   discard <| s.exec .rollback
   s.close

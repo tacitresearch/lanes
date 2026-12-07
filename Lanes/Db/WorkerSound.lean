@@ -616,7 +616,7 @@ private theorem runPreserves_worldInv {S E Q' A' : Type} [Tables S]
   send dbcfg w c hw := (DbM.Store.world_send_done dbcfg w c).1 ▸ hw
 
 omit [DecidableEq S'] [DecidableEq Q] [DecidableEq A] [DecidableEq W] [DecidableEq R] in
-private theorem besideM_keeps (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = r.id)
+private theorem besideM_keeps [q.payload.Lawful] (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = r.id)
     (happ : ∀ x, q.KeepsM ref (app x)) (x : Q ⊕ Req) :
     q.KeepsM ref (handler cfg q ref app hdueGet hdueSet hdueValid hstGet hstSet hstValid x) := by
   intro m ids i db a db' i' hwell hrun
@@ -644,7 +644,7 @@ private theorem besideM_keeps (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = r.
         m ids i db ans db₁ i₁ hwell h
 
 omit [DecidableEq S'] [DecidableEq Q] [DecidableEq A] [DecidableEq W] [DecidableEq R] in
-private theorem besideM_claimed_has (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = r.id)
+private theorem besideM_claimed_has [q.payload.Lawful] (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = r.id)
     (x : Q ⊕ Req) (m : Moment) (ids : Nat → Int64) (i : Nat) {db db' : S'} {j : Job W} {i' : Nat}
     (hwell : Queue.IdWell ref db)
     (hrun : (handler cfg q ref app hdueGet hdueSet hdueValid hstGet hstSet hstValid x).run m ids i db =
@@ -680,7 +680,7 @@ private theorem besideM_claimed_has (hkey : ∀ r : JobRow, ref.codec.key.keyOf 
       | ok res => rw [hf] at hrun; simp [Except.map] at hrun
 
 omit [DecidableEq S'] [DecidableEq Q] [DecidableEq A] [DecidableEq W] [DecidableEq R] in
-theorem holding_preserves (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = r.id)
+theorem holding_preserves [q.payload.Lawful] (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = r.id)
     (happ : ∀ x, q.KeepsM ref (app x)) (id : Jobs.Run) (w : W) :
     RunPreserves (handler cfg q ref app hdueGet hdueSet hdueValid hstGet hstSet hstValid)
       (Holding q ref id w) := by
@@ -689,7 +689,7 @@ theorem holding_preserves (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = r.id)
   exact ⟨hwell', hk id w hh⟩
 
 omit [DecidableEq R] in
-theorem claims_inv (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = r.id)
+theorem claims_inv [q.payload.Lawful] (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = r.id)
     (happ : ∀ x, q.KeepsM ref (app x)) :
     DbM.Store.WorldInv (handler cfg q ref app hdueGet hdueSet hdueValid hstGet hstSet hstValid)
       ctxs (Claims q ref) where
@@ -748,7 +748,7 @@ theorem claims_inv (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = r.id)
 
 omit [DecidableEq R] in
 /-- A committed claim the store's model allows answers a job every world's table holds. -/
-theorem holding_of_allow (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = r.id)
+theorem holding_of_allow [q.payload.Lawful] (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = r.id)
     (happ : ∀ x, q.KeepsM ref (app x))
     {s s' : DbM.Store.State S' String (Q ⊕ Req) (A ⊕ Ans W)}
     {r : DbM.Store.Reply String (A ⊕ Ans W)} {j : Job W}
@@ -860,7 +860,7 @@ theorem holds_observe {I : S' → Prop}
   · exact hd
 
 omit [DecidableEq R] in
-theorem worlds_observe (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = r.id)
+theorem worlds_observe [q.payload.Lawful] (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = r.id)
     (happ : ∀ x, q.KeepsM ref (app x)) (out : AppOut Q W)
     {d : (D × DbM.Store.State S' String (Q ⊕ Req) (A ⊕ Ans W)) × Rpc.State S}
     (hd : DbM.Store.WorldHolds (handler cfg q ref app hdueGet hdueSet hdueValid hstGet hstSet hstValid)
@@ -877,7 +877,7 @@ theorem worlds_observe (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = r.id)
 /-- **No effect for a transaction that did not commit.** In every run of `Worker.withApp` beside
 `Worker.world` under any fault config (crashes, restarts, reordering), every attempt emitted is of
 a job, with that job's work, in every database the store may hold. -/
-theorem committed_only (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = r.id)
+theorem committed_only [q.payload.Lawful] (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = r.id)
     (happ : ∀ x, q.KeepsM ref (app x)) (hstart : Queue.IdWell ref start)
     (fcfg : Process.FaultConfig) {evs : List (Process.Event (AppIn Q A W R) (AppOut Q W))}
     {w : Process.World (State × Nat) (AppIn Q A W R) (AppOut Q W)}
@@ -1050,7 +1050,7 @@ theorem committed_only (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = r.id)
 /-- **What the service may have had, committed.** Behind a service that honours keys, every
 effect the service may have had is under the key of a run of a job, and of that job's work, in
 every database the store may hold. -/
-theorem slots_held {S'' M : Type} [DecidableEq M]
+theorem slots_held [q.payload.Lawful] {S'' M : Type} [DecidableEq M]
     (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = r.id)
     (happ : ∀ x, q.KeepsM ref (app x)) (hstart : Queue.IdWell ref start) (fcfg : Process.FaultConfig)
     {inner : Rpc.Server S'' W M E} {refusal : M → Bool} {read : R → Rpc.Reply M}
@@ -1096,7 +1096,7 @@ theorem slots_held {S'' M : Type} [DecidableEq M]
 
 /-- **At most once for each job.** Where no job of the table runs again (`Queue.Once`), at most
 one effect a service that honours keys may have had is of each job. -/
-theorem once_per_job {S'' M : Type} [DecidableEq M]
+theorem once_per_job [q.payload.Lawful] {S'' M : Type} [DecidableEq M]
     (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = r.id)
     (happ : ∀ x, q.KeepsM ref (app x))
     (honce : ∀ x, q.KeepsFixedM ref Queue.Once (app x))

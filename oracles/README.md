@@ -79,7 +79,7 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Lib/Encoding/Json.lean` | | Imports the modules below |
 | `Lanes/Lib/Encoding/Json/Basic.lean` | | Values, not a format |
 | `Lanes/Lib/Encoding/Json/Classes.lean` | | Typed values to and from `Json`, not text |
-| `Lanes/Lib/Encoding/Json/Derive.lean` | | Typed values to and from `Json`, not text; each reads back (`Json.Fields.readObject_object`, `Json.Codec.ofAlts`), and `LanesTests/Derive.lean` pins the shapes |
+| `Lanes/Lib/Encoding/Json/Derive.lean` | | Typed values to and from `Json`, not text; each reads back (`Json.Fields.readObject_object`, `Json.Codec.ofAlts`) and is plain when its fields are (`Json.plain_mkObj`), and `LanesTests/Derive.lean` pins the shapes |
 | `Lanes/Lib/Encoding/Json/Grammar.lean` | | RFC 8259's grammar, the spec the parser and printers are proved against; JSONTestSuite (`LanesTests/Json.lean`) |
 | `Lanes/Lib/Encoding/Json/Parser.lean` | `oracles/go/json` | |
 | `Lanes/Lib/Encoding/Json/Printer.lean` | `oracles/go/json` | Go parses what the printer writes in the parser's cases; proved to read back (`Json.parse_compress`) |
@@ -290,11 +290,11 @@ Each service's protocol modules and models (`Lanes/Services/README.md`).
 | `Lanes/Services/Oidc/GitHub.lean` | | Client only: GitHub's answers in the shapes its REST documentation gives, written by hand (`LanesTests/Oidc/GitHub.lean`); none is recorded from GitHub |
 | `Lanes/Services/Oidc/Google.lean` | `oracles/google` | The preset's endpoints, issuers and algorithms against Google's discovery document and JWK Set as recorded (`LanesTests/Oidc/Google.lean`) |
 | `Lanes/Services/Postgres.lean` | | Imports the modules below |
-| `Lanes/Services/Postgres/Attempt.lean` | `oracles/postgres/db.jsonl` | An attempt's requests, not a format: the oracle's transactions run through `Stage.next` against PostgreSQL itself (`LanesTests/Oracle/Service/Db.lean`); proved (`Postgres.Stage.next_committed`) |
+| `Lanes/Services/Postgres/Attempt.lean` | `oracles/postgres/db.jsonl` | An attempt's requests, not a format: the oracle's transactions run through `Typed.DbMLiveStage.next`, which the drivers run, against PostgreSQL itself (`LanesTests/Oracle/Service/Db.lean`); proved (`Postgres.Typed.DbMLiveStage.next_committed`) and checked under every reply (`LanesTests/PostgresAttempt.lean`) |
 | `Lanes/Services/Postgres/Bytes.lean` | `LanesTests/Postgres.lean`, `oracles/postgres` | The fields of the messages, in the sessions recorded from PostgreSQL 16 and psql 16 (`LanesTests/Postgres/`) |
 | `Lanes/Services/Postgres/ConnInfo.lean` | `oracles/libpq` | Connection strings and URIs against `PQconninfoParse`, and service files against what `PQconnectStartParams` takes from them (`LanesTests/Oracle/Libpq.lean`). Known: libpq keeps percent-decoded bytes that are not UTF-8, which a Lean string cannot hold |
 | `Lanes/Services/Postgres/Conn.lean` | `LanesTests/Postgres.lean`, `oracles/postgres` | A state machine, not a format: the recorded sessions, and the live runs |
-| `Lanes/Services/Postgres/CoreState.lean` | `LanesTests/PostgresStore.lean`, `LanesTests/PostgresCores.lean` | Pure typed-store core state, reply/stop/cancel/deadline planners, and DDL builders (`Lanes/Services/Postgres/IO/Core.lean`), not a wire format |
+| `Lanes/Services/Postgres/CoreState.lean` | `LanesTests/PostgresStore.lean`, `LanesTests/PostgresCores.lean` | Pure typed-store core state, retry/stop/cancel/deadline planners, and DDL builders (`Lanes/Services/Postgres/IO/Core.lean`), not a wire format |
 | `Lanes/Services/Postgres/EngineState.lean` | `LanesTests/PostgresLive.lean`, `LanesTests/PostgresCores.lean` | Pure connection budget accounting, resolver refcount table, HA wire failover/handshake decisions, and `BgLoop` state machine (`Lanes/Services/Postgres/IO/Engine.lean`), not a wire format |
 | `Lanes/Services/Postgres/Live.lean` | `LanesTests/PostgresLiveStore.lean` | A snapshot as PostgreSQL 16 writes it, read with `Lanes/Web/Http/LiveWire.lean`, and whether it sees a transaction PostgreSQL notified, against the server; the payload is a format of our own between instances, which reads back what it wrote (`LanesTests/PostgresLiveStore.lean`) |
 | `Lanes/Services/Postgres/Message.lean` | `LanesTests/Postgres.lean`, `oracles/postgres`, `LanesTests/PostgresListen.lean` | The messages, in the recorded sessions; written and read again against a live server; notifications as a live server sends them |
