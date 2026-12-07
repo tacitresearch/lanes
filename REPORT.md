@@ -26,7 +26,25 @@ SUMMARY-PLACEHOLDER
 
 ## 2. Tests
 
-ITEM2-PLACEHOLDER
+| Command | Wall time | Result |
+| --- | --- | --- |
+| `lake test` | 138.9 s | pass: 2630 passed, 0 bounded, 15 skipped, 0 failed |
+| `LANES_REQUIRE=postgres,psql,openssl scripts/with-postgres lake test` | 142.8 s | pass: 2752 passed, 0 bounded, 4 skipped, 0 failed |
+| `LANES_REQUIRE=postgres,postgres-tls,psql,openssl scripts/with-postgres --tls lake test` | 150.8 s | pass: 2767 passed, 0 bounded, 2 skipped, 0 failed |
+| `LANES_REQUIRE=postgres,psql,openssl scripts/with-postgres ./.lake/build/bin/lanesTest impure`, 10 times | 35.5–44.0 s each | 10 of 10 pass: 682 passed, 0 skipped, 0 failed each time |
+| `LANES_REQUIRE=postgres,psql,openssl scripts/with-postgres ./.lake/build/bin/lanesTest live`, 10 times | 103.7–107.3 s each | 10 of 10 pass: 717 passed, 4 skipped, 0 failed each time |
+
+- **No test failed in any run: no flake was seen.** Ten runs do not show there is none: a test
+  that fails one run in 30 passes ten in a row 71% of the time.
+- The 20 repeated runs were one after another on an otherwise idle machine, each beside a fresh
+  PostgreSQL 16.15. They were not run under load, the condition under which the earlier report's
+  pool test failed 1 of 12.
+- The 15 skips without PostgreSQL: 12 need `postgres`, 2 need `postgres-tls`,
+  `tls: the call to example.com` needs `network`, and `websocket live: Python's websockets
+  client (on 2 loops)` needs `python`.
+- Still skipped in every run of this section: the `network` test and the `python` test (its
+  virtual environment is made by `lanesOracle`; section 6 says whether it was run after).
+- The pure group was run 3 times, inside the three `lake test` runs.
 
 ## 3. Model checks
 
