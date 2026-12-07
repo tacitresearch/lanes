@@ -928,8 +928,8 @@ private theorem key_cols_nonnull {t : Table} (hvalid : t.valid = true) {key : Ro
   simp only [Table.admitsKey, Bool.and_eq_true, beq_iff_eq, List.all_eq_true] at hadm
   obtain ⟨⟨hlen, hzip⟩, _⟩ := hadm
   refine ⟨hlen, fun i hi => ?_⟩
-  have hreq : t.required i = true := hvalid.1.1.1.2 i (List.mem_range.mpr hi)
-  have hkle : t.key ≤ t.columns.length := of_decide_eq_true hvalid.1.1.1.1.2
+  have hreq : t.required i = true := hvalid.1.1.2 i (List.mem_range.mpr hi)
+  have hkle : t.key ≤ t.columns.length := of_decide_eq_true hvalid.1.1.1.2
   have hcol_lt : i < t.columns.length := Nat.lt_of_lt_of_le hi hkle
   simp only [Table.required, List.getElem?_eq_getElem hcol_lt, Option.any_some, Bool.not_eq_true'] at hreq
   have hi_key : i < key.length := hlen ▸ hi

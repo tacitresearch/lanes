@@ -284,56 +284,6 @@ def indexesDiff (schema : Schema) (held : List HeldIndex) : List String :=
         some s!"unique index not declared: {t.name}.{h.name} ({", ".intercalate h.columns}){detail}"
     missing ++ extraUniques
 
-/-- Foreign keys of every table in the catalog (`PRAGMA foreign_key_list`). -/
-def foreignKeysQuery : String :=
-  "SELECT m.name, f.id, f.seq, f.\"table\", f.\"from\", f.\"to\", f.on_delete FROM sqlite_schema AS m JOIN pragma_foreign_key_list(m.name) AS f WHERE m.type = 'table' ORDER BY m.name, f.id, f.seq"
-
-/-- One foreign-key constraint read from `pragma_foreign_key_list`. -/
-structure HeldForeignKey where
-  table : String
-  id : Int64
-  refTable : String
-  columns : List String
-  refColumns : List String
-  onDelete : String
-  deriving DecidableEq, Repr
-
-/-- Group catalog foreign-key rows into one `HeldForeignKey` per `(table, id)`. -/
-def readForeignKeys (rows : Array (Array Value)) : Option (List HeldForeignKey) := do
-  let entries ← rows.toList.mapM fun row => match row.toList with
-    | [.text table, .int id, .int _, .text refTable, .text fromCol, .text toCol, .text onDel] =>
-      some (table, id, refTable, fromCol, toCol, onDel)
-    | _ => none
-  let rec group (acc : List HeldForeignKey) :
-      List (String × Int64 × String × String × String × String) → List HeldForeignKey
-    | [] => acc.reverse
-    | (table, id, refTable, fromCol, toCol, onDel) :: rest =>
-      match acc with
-      | cur :: more =>
-        if cur.table == table && cur.id == id then
-          group ({ cur with columns := cur.columns ++ [fromCol],
-                            refColumns := cur.refColumns ++ [toCol] } :: more) rest
-        else
-          group ({ table, id, refTable, columns := [fromCol], refColumns := [toCol],
-                   onDelete := onDel } :: acc) rest
-      | [] =>
-        group [{ table, id, refTable, columns := [fromCol], refColumns := [toCol],
-                 onDelete := onDel }] rest
-  return group [] entries
-
-/-- Verify declared foreign keys of `schema` against `PRAGMA foreign_key_list` metadata. -/
-def foreignKeysDiff (schema : Schema) (held : List HeldForeignKey) : List String :=
-  schema.flatMap fun t =>
-    let ours := held.filter (·.table == t.name)
-    t.foreignKeys.filterMap fun fk =>
-      let wantCols := fk.columns.map fun n => (t.columns[n]?.map (·.name)).getD ""
-      let wantDel := Ddl.onDeleteSql fk.onDelete
-      let matched := ours.any fun h =>
-        h.refTable == fk.refTable && h.columns == wantCols && h.refColumns == fk.refColumns
-          && h.onDelete.toUpper == wantDel
-      if matched then none
-      else some s!"foreign key missing: {t.name} ({", ".intercalate wantCols}) -> {fk.refTable} ({", ".intercalate fk.refColumns}) ON DELETE {wantDel}"
-
 /-- Each table's `WITHOUT ROWID` and `STRICT` flags together with its `CREATE TABLE` SQL. -/
 def tableDefsQuery : String :=
   "SELECT l.name, l.wr, l.strict, m.sql FROM pragma_table_list AS l JOIN sqlite_schema AS m ON m.type = 'table' AND m.name = l.name WHERE l.schema = 'main' AND l.type = 'table' ORDER BY l.name"

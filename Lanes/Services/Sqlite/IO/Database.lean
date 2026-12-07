@@ -456,22 +456,15 @@ def checkTables (s : Session) (schema : Schema) (allowExtraColumns : Bool := fal
         | .rows idxRows =>
           match Store.readIndexes idxRows with
           | some idxs =>
-            match ← s.exec (.statement { sql := Store.foreignKeysQuery }) with
-            | .rows fkRows =>
-              match Store.readForeignKeys fkRows with
-              | some fks =>
-                match ← s.exec (.statement { sql := Store.tableDefsQuery }) with
-                | .rows defRows =>
-                  match Store.readTables defRows with
-                  | some defs =>
-                    return Store.tablesDiff schema held allowExtraColumns
-                      ++ (Store.collationsDiff schema colls ++ Store.tableDefsDiff schema defs).eraseDups
-                      ++ Store.indexesDiff schema idxs
-                      ++ Store.foreignKeysDiff schema fks
-                  | none => return ["the catalog's table definitions: an answer not of its shape"]
-                | .error message _ => return [s!"the catalog's table definitions: {message}"]
-              | none => return ["the catalog's foreign keys: an answer not of its shape"]
-            | .error message _ => return [s!"the catalog's foreign keys: {message}"]
+            match ← s.exec (.statement { sql := Store.tableDefsQuery }) with
+            | .rows defRows =>
+              match Store.readTables defRows with
+              | some defs =>
+                return Store.tablesDiff schema held allowExtraColumns
+                  ++ (Store.collationsDiff schema colls ++ Store.tableDefsDiff schema defs).eraseDups
+                  ++ Store.indexesDiff schema idxs
+              | none => return ["the catalog's table definitions: an answer not of its shape"]
+            | .error message _ => return [s!"the catalog's table definitions: {message}"]
           | none => return ["the catalog's indexes: an answer not of its shape"]
         | .error message _ => return [s!"the catalog's indexes: {message}"]
       | .error message _ => return [s!"the catalog's collations: {message}"]

@@ -100,19 +100,24 @@ def patchReturning {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K
 
 /-- Derived SQL-executable read-modify-write for an arbitrary Lean function `f : V → V`: executes
 as `SELECT … WHERE pk = $1` followed by whole-row `UPDATE … WHERE pk = $1` (zero opaque closures
-in SQL). -/
+in SQL). Returns `false` without writing if `f` changes the row's primary key. -/
 def modify {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K) (f : V → V) :
     TxnM Db E Bool := do
   match ← t.get k with
   | none => pure false
-  | some v => t.replace (f v)
+  | some v =>
+    let v' := f v
+    if t.codec.key.keyOf v' == k then t.replace v' else pure false
 
-/-- Derived SQL-executable read-modify-write returning the updated row (`get` + `replaceReturning`). -/
+/-- Derived SQL-executable read-modify-write returning the updated row (`get` + `replaceReturning`).
+Returns `none` without writing if `f` changes the row's primary key. -/
 def modifyReturning {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K) (f : V → V) :
     TxnM Db E (Option V) := do
   match ← t.get k with
   | none => pure none
-  | some v => t.replaceReturning (f v)
+  | some v =>
+    let v' := f v
+    if t.codec.key.keyOf v' == k then t.replaceReturning v' else pure none
 
 /-- Bulk `UPDATE t SET <sets> WHERE <w> RETURNING *` (returned rows sorted deterministically by PK). -/
 def updateWhere {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec.of)

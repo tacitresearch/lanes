@@ -802,27 +802,25 @@ def migrateOnce (s : Session) (files : List (String × String)) : Async (List St
 
 private def checkCatalog (s : Session)
     (diff : List (List (Option String)) → List (List (Option String)) →
-      Option (List (List (Option String))) → Option (List (List (Option String))) → List String) :
+      Option (List (List (Option String))) → List String) :
     Async (List String) := do
   let a ← s.exec (.statement Sql.columnsQuery)
   let b ← s.exec (.statement Sql.keysQuery)
   let c ← s.exec (.statement Sql.indexesQuery)
-  let d ← s.exec (.statement Sql.foreignKeysQuery)
   let some columns := Sql.rowsOf a | return [s!"the catalog columns: {repr a}"]
   let some keys := Sql.rowsOf b | return [s!"the catalog keys: {repr b}"]
   let some indexes := Sql.rowsOf c | return [s!"the catalog indexes: {repr c}"]
-  let some fks := Sql.rowsOf d | return [s!"the catalog foreign keys: {repr d}"]
-  return diff columns.rows keys.rows (some indexes.rows) (some fks.rows)
+  return diff columns.rows keys.rows (some indexes.rows)
 
 def checkSchema (s : Session) (schema : Schema) (allowExtraColumns : Bool := false) :
     Async (List String) :=
-  checkCatalog s (fun cols keys idxs fks =>
-    Sql.catalogDiff schema cols keys idxs allowExtraColumns fks)
+  checkCatalog s (fun cols keys idxs =>
+    Sql.catalogDiff schema cols keys idxs allowExtraColumns)
 
 def checkTables (s : Session) (schema : Schema) (allowExtraColumns : Bool := false) :
     Async (List String) :=
-  checkCatalog s (fun cols keys idxs fks =>
-    Sql.tablesDiff schema cols keys idxs allowExtraColumns fks)
+  checkCatalog s (fun cols keys idxs =>
+    Sql.tablesDiff schema cols keys idxs allowExtraColumns)
 
 def checkSequences (s : Session) (sequences : List Sql.Sequence) : Async (List String) := do
   if sequences.isEmpty then return []

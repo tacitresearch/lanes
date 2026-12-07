@@ -40,10 +40,7 @@ private def postsTbl : Table :=
   { name := "posts", key := 1,
     columns := [{ name := "id", ty := .int }, { name := "author_id", ty := .int },
                 { name := "title", ty := .text }, { name := "parent_id", ty := .int, nullable := true }],
-    indexes := [{ name := "by_author", columns := [1] }],
-    foreignKeys :=
-      [{ columns := [1], refTable := "members", refColumns := ["id"], onDelete := .restrict },
-       { columns := [3], refTable := "posts", refColumns := ["id"], onDelete := .restrict, name := some "fk_posts_parent" }] }
+    indexes := [{ name := "by_author", columns := [1] }] }
 
 private def validationTests : List (String × Bool) :=
   let longName := String.ofList (List.replicate 50 'a')
@@ -53,54 +50,27 @@ private def validationTests : List (String × Bool) :=
       indexes := [{ name := "by_very_long_index", columns := [1] }] }
   let sysColBad := Db.reservedColumns.all fun col =>
     !({ name := "t", key := 1, columns := [{ name := "id", ty := .int }, { name := col, ty := .int }] } : Table).valid
-  let badColIdx : Table :=
-    { name := "child", key := 1,
-      columns := [{ name := "id", ty := .int }, { name := "pid", ty := .int }],
-      foreignKeys := [{ columns := [5], refTable := "members", refColumns := ["id"], onDelete := .restrict }] }
-  let badRefType : Table :=
-    { name := "child", key := 1,
-      columns := [{ name := "id", ty := .int }, { name := "pid", ty := .text }],
-      foreignKeys := [{ columns := [1], refTable := "members", refColumns := ["id"], onDelete := .restrict }] }
-  let goodFks : List (List (Option String)) :=
-    [ [some "posts", some "posts_author_id_fkey", some "members", some "author_id", some "id", some "r"],
-      [some "posts", some "posts_parent_id_fkey", some "posts", some "parent_id", some "id", some "r"] ]
-  let cascadeFks : List (List (Option String)) :=
-    [ [some "posts", some "posts_author_id_fkey", some "members", some "author_id", some "id", some "c"],
-      [some "posts", some "posts_parent_id_fkey", some "posts", some "parent_id", some "id", some "r"] ]
   [ ("table valid: rejects Postgres system columns xmin/xmax/ctid/cmin/cmax/tableoid", sysColBad),
     ("table valid: rejects combined table_name + '_' + index_name > 63 bytes", !tooLongIdxTbl.valid),
-    ("table valid: validates foreign keys and rejects out-of-bounds columns",
-      membersTbl.valid && postsTbl.valid && !badColIdx.valid),
-    ("schema valid: verifies foreign key target table and column types",
-      Schema.valid [membersTbl, postsTbl]
-        && !Schema.valid [postsTbl]
-        && !Schema.valid [membersTbl, badRefType]),
-    ("postgres foreignKeysDiff: accepts matching RESTRICT FKs and rejects missing or CASCADE FKs",
-      (Lanes.Postgres.Sql.foreignKeysDiff [membersTbl, postsTbl] goodFks).isEmpty
-        && !(Lanes.Postgres.Sql.foreignKeysDiff [membersTbl, postsTbl] []).isEmpty
-        && (Lanes.Postgres.Sql.foreignKeysDiff [membersTbl, postsTbl] cascadeFks).any
-            (·.contains "foreign key mutating action")) ]
+    ("table and schema valid: accepts valid tables and schemas",
+      membersTbl.valid && postsTbl.valid && Schema.valid [membersTbl, postsTbl]) ]
 
 private def ddlTests : List (String × Bool) :=
   let pgDdl := Ddl.postgresSchemaDdl [membersTbl, postsTbl] [("lanes_ids", 1024)]
   let sqDdl := Ddl.sqliteSchemaDdl [membersTbl, postsTbl]
   let fwPg := Lanes.Cli.Schema.renderBuiltinDdl .postgres .all
   let fwSq := Lanes.Cli.Schema.renderBuiltinDdl .sqlite .all
-  [ ("ddl: postgres schema DDL includes COLLATE \"C\", NOT NULL, indexes, FOREIGN KEY, sequences, and lanes_announced when live",
+  [ ("ddl: postgres schema DDL includes COLLATE \"C\", NOT NULL, indexes, sequences, and lanes_announced when live",
       pgDdl.contains "CREATE TABLE \"members\""
         && pgDdl.contains "\"handle\" text COLLATE \"C\" NOT NULL"
         && pgDdl.contains "CREATE UNIQUE INDEX \"members_by_handle\" ON \"members\" (\"handle\")"
-        && pgDdl.contains "FOREIGN KEY (\"author_id\") REFERENCES \"members\" (\"id\") ON DELETE RESTRICT"
-        && pgDdl.contains "CONSTRAINT \"fk_posts_parent\" FOREIGN KEY (\"parent_id\") REFERENCES \"posts\" (\"id\") ON DELETE RESTRICT"
         && pgDdl.contains "CREATE SEQUENCE \"lanes_ids\" AS bigint INCREMENT BY 1024 MINVALUE 1 NO CYCLE"
         && pgDdl.contains "CREATE TABLE IF NOT EXISTS lanes_announced"),
-    ("ddl: sqlite schema DDL includes STRICT WITHOUT ROWID, COLLATE BINARY, bool CHECK, indexes, and FOREIGN KEY",
+    ("ddl: sqlite schema DDL includes STRICT WITHOUT ROWID, COLLATE BINARY, bool CHECK, and indexes",
       sqDdl.contains "CREATE TABLE \"members\""
         && sqDdl.contains "\"handle\" TEXT COLLATE BINARY NOT NULL"
         && sqDdl.contains "\"active\" INT NOT NULL CHECK (\"active\" IN (0, 1))"
         && sqDdl.contains ") STRICT, WITHOUT ROWID;"
-        && sqDdl.contains "FOREIGN KEY (\"author_id\") REFERENCES \"members\" (\"id\") ON DELETE RESTRICT"
-        && sqDdl.contains "CONSTRAINT \"fk_posts_parent\" FOREIGN KEY (\"parent_id\") REFERENCES \"posts\" (\"id\") ON DELETE RESTRICT"
         && sqDdl.contains "CREATE INDEX \"posts_by_author\" ON \"posts\" (\"author_id\")"),
     ("ddl: the built-in DDL is of the tables the framework reads and writes",
       Lanes.Cli.Schema.builtinTables .all ==
