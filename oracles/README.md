@@ -143,14 +143,14 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Web/Http/TrustedProxy.lean` | | Pure trusted-proxy CIDR resolution for `X-Forwarded-For`/`Proto`/`Host` over `Ip.Cidr` and `Http.Basic`, proved (`TrustedProxyConfig.resolveClient_untrusted_ignores_xff`, `resolveClient_none_peer_ignores_xff`, `resolveClient_empty_trusted_ignores_xff`) and tested (`LanesTests/Router.lean`) |
 | `Lanes/Web/Http/Upgrade.lean` | | The interface of a protocol a connection switches to, not a format |
 | `Lanes/Web/Http/Waiting.lean` | | Request ids, not a format |
-| `Lanes/Web/CoresTypes.lean` | | Pure server/core interface records (`Running`, `ConnHandle`, `Seat`, `Driver`, `Place`, `Dispatch`, `Behind`) and request-id core partitioning, not a wire format |
+| `Lanes/Web/CoresTypes.lean` | | Pure server/core interface records (`Running`, `ConnHandle`, `Place`, `Dispatch`, `Behind`, `EffectDriver`, `EffectBackend`) and request-id core partitioning, not a wire format |
 | `Lanes/Web/LiveState.lean` | `LanesTests/LiveServe.lean` | Pure live-route subscription table state machine, lease heap, revocation/expiry, and pull/disconnect transitions (`Lanes/Web/IO/Live.lean`), not a wire format of its own |
 | `Lanes/Web/ServerConfig.lean` | | Pure HTTP server configuration (`TlsConfig`, `ServerConfig`) and per-core gate budgeting, not a wire format |
 | `Lanes/Web/Store.lean` | | An interface, not a format |
 | `Lanes/Web/Http/Hub.lean` | | Bounded pub/sub topic membership, not a format: bounds and membership consistency proved (`Lanes/Web/Http/HubSound.lean`) |
 | `Lanes/Web/Http/WebSocket.lean` | `oracles/websockets` | Its frames proved to read back (`WebSocket.decode_encode`); RFC 6455's examples (`LanesTests/Oracle/WebSocket.lean`). Known: websockets' Sans-I/O layer leaves a text's UTF-8 to the layer above, fails a close inside a fragmented message, and counts a control frame against a fragmented message's limit |
-| `Lanes/Web/Http/WebSocketHandler.lean` | | WebSocket handler interface and JSON hub bridge envelope, not a format of its own; its frames are `WebSocket`'s and JSON is `Json`'s |
-| `Lanes/Web/Http/WebSocketSession.lean` | `oracles/websockets` | A socket's decisions behind the gate; its frames are `WebSocket`'s, proved to be ones a client reads back (`WebSocket.Session.step_writes`). Live against websockets' client (`oracles/websockets/live.py`, run by `LanesTests/WebSocket.lean` when the oracle's environment is there) |
+| `Lanes/Web/Http/WebSocketHandler.lean` | | WebSocket origin policy and JSON hub bridge envelope, not a format of its own; JSON is `Json`'s |
+| `Lanes/Web/Http/WebSocketSession.lean` | `oracles/websockets` | A socket's decisions; its frames are `WebSocket`'s, proved to be ones a client reads back (`WebSocket.Session.stepTyped_writes`). Live against websockets' client (`oracles/websockets/live.py`, run by `LanesTests/WebSocket.lean` when the oracle's environment is there) |
 | `Lanes/Web/Http/Wire.lean` | | Owed for `Response.read`: no reference reads generated responses beside it, and `oracles/go/requests` runs the request reader only. The writer is proved against the reader (`Lanes/Web/Http/WireSound.lean`); the responses it reads are those of `openssl s_server` (`LanesTests/Tls.lean`) and moto (`oracles/moto`) |
 | `Lanes/Web/Http/WireSpec.lean` | | The spec the wire format is proved against |
 
@@ -264,7 +264,7 @@ What they run on:
 (`Db.Migration`):
 
 - Five migrations: a column added with a default, a nullable column added, `runs` added to a
-  jobs table (`Jobs.Queue.addRuns`), a table made and filled from another, and rows rewritten
+  jobs table, a table made and filled from another, and rows rewritten
   where a condition holds.
 - From every database of at most three candidate rows of the tables before it (two for two of
   them), keyed, with integers -1, 0, 1 and 2^63 − 1 and texts empty, `a` and `é`, the SQL runs in

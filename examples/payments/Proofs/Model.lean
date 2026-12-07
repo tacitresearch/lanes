@@ -31,13 +31,13 @@ inductive ShopIn where
 application store calls. -/
 abbrev ShopOut := Worker.Out Charge ⊕ Db.Call Action
 
-/-- Map a 4-way `Db.Outcome` of a worker store call to `Worker.step`'s 3-way `Db.Result`. -/
-def workerOutcomeToResult : Db.Outcome ShopError StoreAns → Db.Result (Ans Charge)
-  | .ok (.inr ans) => .committed ans
-  | .ok (.inl _) => .failed (.aborted "unexpected app answer for worker call")
-  | .aborted _ => .failed (.aborted "aborted")
-  | .failed why => .failed (.aborted why)
-  | .unknown _ => .unknown
+/-- A worker store call's outcome as `Worker.step` reads it (`Db.Outcome.toResult`). -/
+def workerOutcomeToResult (outcome : Db.Outcome ShopError StoreAns) : Db.Result (Ans Charge) :=
+  match (outcome.mapError fun _ => "aborted").toResult with
+  | .committed (.inr ans) => .committed ans
+  | .committed (.inl _) => .failed (.aborted "unexpected app answer for worker call")
+  | .failed why => .failed why
+  | .unknown => .unknown
 
 /-- Pure crash-only verification process combining `Worker.step` with the application submitter over
 native `DbM.Store.Reply`. -/

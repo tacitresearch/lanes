@@ -144,17 +144,17 @@ private theorem onChargeFinished_preserves_all (config : Config) (j : Job Charge
       · rw [DbM.pure_eq, DbM.wp_pure]
         exact ⟨hK, hC, fun _ _ h => h⟩
 
-private theorem claimedSafe_fields (cfg : Jobs.Config) (now_ms : Int64) (j : Job Charge) :
-    let j' := cfg.claimedSafe now_ms j
+private theorem claimed_fields (cfg : Jobs.Config) (now_ms : Int64) (j : Job Charge) :
+    let j' := cfg.claimed now_ms j
     j'.id = j.id ∧ j'.key = j.key ∧ j'.work = j.work ∧ j'.every_ms = j.every_ms ∧ j'.runs = j.runs := by
-  unfold Config.claimedSafe
+  unfold Config.claimed
   split <;> simp
 
-private theorem finishedSafe_fields (cfg : Jobs.Config) (now_ms : Int64) (j : Job Charge) (v : Verdict) :
-    let j' := cfg.finishedSafe now_ms j v
+private theorem finished_fields (cfg : Jobs.Config) (now_ms : Int64) (j : Job Charge) (v : Verdict) :
+    let j' := cfg.finished now_ms j v
     j'.id = j.id ∧ j'.key = j.key ∧ j'.work = j.work ∧ j'.every_ms = j.every_ms ∧
       (j.every_ms = 0 → j'.runs = j.runs) := by
-  unfold Config.finishedSafe
+  unfold Config.finished
   cases v with
   | ok =>
     dsimp only
@@ -190,10 +190,10 @@ theorem claimM_preserves_all (config : Config) (id now_ms : Int64) (m : Moment) 
     | some j =>
       dsimp only
       obtain ⟨⟨hjk, hjevery⟩, hjid, hjord⟩ := (hK id raw hget).2 j hdec
-      obtain ⟨hcid, hckey, hcwork, hcev, hcruns⟩ := claimedSafe_fields config.jobs now_ms j
+      obtain ⟨hcid, hckey, hcwork, hcev, hcruns⟩ := claimed_fields config.jobs now_ms j
       split
       · have hbranch (noteVal : String) :
-            let j' := { config.jobs.claimedSafe now_ms j with note := noteVal }
+            let j' := { config.jobs.claimed now_ms j with note := noteVal }
             let r' := charges.encodeJobRow j'
             (DbM.bind (discard <| ShopDb.chargesRef.replace (E := ShopError) r') fun _ =>
                 Pure.pure (if j'.status = Jobs.Status.pending then some j' else none)).wp
@@ -230,7 +230,7 @@ theorem claimM_preserves_all (config : Config) (id now_ms : Int64) (m : Moment) 
             exact hH' j.run j.work hK hhas0
           · cases hjOut
         split
-        · exact hbranch (config.jobs.claimedSafe now_ms j).note
+        · exact hbranch (config.jobs.claimed now_ms j).note
         · split
           · exact hbranch ""
           · rw [DbM.pure_eq, DbM.wp_pure]; exact ⟨hK, hC, fun _ _ h => h, fun _ h => by cases h⟩
@@ -291,10 +291,10 @@ private theorem finishWithM_preserves_all (config : Config) (id lease now_ms : I
     | some j =>
       dsimp only
       obtain ⟨⟨hjk, hjevery⟩, hjid, hjord⟩ := (hK id raw hget).2 j hdec
-      obtain ⟨hfid, hfkey, hfwork, hfev, hfruns⟩ := finishedSafe_fields config.jobs now_ms j v
+      obtain ⟨hfid, hfkey, hfwork, hfev, hfruns⟩ := finished_fields config.jobs now_ms j v
       split
       · have hbranch (noteVal : String) :
-            let j' := { config.jobs.finishedSafe now_ms j v with note := noteVal }
+            let j' := { config.jobs.finished now_ms j v with note := noteVal }
             let r' := charges.encodeJobRow j'
             (DbM.bind (ShopDb.chargesRef.replace (E := ShopError) r') fun ok =>
                 if ok = true then DbM.bind (onChargeFinished config j v) fun _ => DbM.pure ok
@@ -328,12 +328,12 @@ private theorem finishWithM_preserves_all (config : Config) (id lease now_ms : I
                 exact ⟨hK₂, hC₂, fun run work hh => hH₂ run work (hH₁ run work hK hh)⟩
         split
         · next rf hchosen =>
-          by_cases ha1 : charges.table.admits (JobRow.toRow (charges.encodeJobRow (config.jobs.finishedSafe now_ms j v))) = true
+          by_cases ha1 : charges.table.admits (JobRow.toRow (charges.encodeJobRow (config.jobs.finished now_ms j v))) = true
           · simp only [ha1, ↓reduceIte, Option.some.injEq] at hchosen
             subst hchosen
-            exact hbranch (config.jobs.finishedSafe now_ms j v).note
+            exact hbranch (config.jobs.finished now_ms j v).note
           · simp only [ha1, Bool.false_eq_true, ↓reduceIte] at hchosen
-            by_cases ha2 : charges.table.admits (JobRow.toRow (charges.encodeJobRow { config.jobs.finishedSafe now_ms j v with note := "" })) = true
+            by_cases ha2 : charges.table.admits (JobRow.toRow (charges.encodeJobRow { config.jobs.finished now_ms j v with note := "" })) = true
             · simp only [ha2, ↓reduceIte, Option.some.injEq] at hchosen
               subst hchosen
               exact hbranch ""

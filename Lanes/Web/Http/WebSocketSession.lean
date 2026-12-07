@@ -10,26 +10,25 @@ public import Lanes.Web.Http.Upgrade
 public import Lanes.Web.Http.WebSocket
 
 /-!
-WebSockets behind the gate: what the system sees of a socket, and a socket's side of the server,
-as a pure machine the server's loop runs (`Http.Upgrade`).
+A socket's side of the server, as a pure machine the server's loop runs (`Http.Upgrade`).
 
-A request that `Server.wants` opens a socket: the server checks its handshake (`check`), hands
-its head to the system, and the system answers it `accept` (or anything else, which refuses it).
-From then on the socket is known by the id its head entered with:
+A request that `Server.wants` opens a socket: its head is handed to the system, and the system
+answers it `accept` (or anything else, which refuses it). The session checks the handshake
+(`check`) when it starts. From then on the socket is known by the id its head entered with:
 
-- each message received is a request to the system (`Msg.message`), through the gate, repeating
-  the head; the system answers it `Response.taken` once it has taken it, and the next is handed
-  on only then. `503` offers it again later; any other refusal closes the socket.
-- the system sends with outputs that answer the socket's id: `text`, `binary` or `close`.
-- when the socket ends, however it ends, the system is told once (`Msg.closed`), and answers it
-  as it answers a message.
+- each message received is delivered to the system (`Upgrade.Action.deliver`); the system answers
+  it `Response.taken` once it has taken it, and the next is delivered only then. `503` offers it
+  again later; any other refusal closes the socket.
+- the system sends with typed pushes to the socket's id (`Upgrade.Event.push`).
+- when the socket ends, however it ends, the system is told once (`Upgrade.Incoming.closed`), and
+  answers it as it answers a message.
 
 The session answers pings, pings a peer that has been quiet, closes one that stays quiet, waits a
 while for the peer's close after its own, and closes a peer that does not take what is sent: the
 bytes waiting to be written are bounded (`Session.Config.outbox_max`). What it writes are frames
-a client reads (`WebSocket.Session.step_writes`, in `Lanes/Web/Http/WebSocketSessionSound.lean`),
-and it has at most one request with the system at a time, so a socket holds at most one place
-among the gate's pending requests, and only while that request is with the system.
+a client reads (`WebSocket.Session.stepTyped_writes`, in
+`Lanes/Web/Http/WebSocketSessionSound.lean`), and it has at most one delivery with the system at a
+time.
 -/
 
 @[expose] public section
@@ -38,77 +37,15 @@ namespace Lanes.WebSocket
 
 open Http
 
-/-! ### What the system sees -/
-
-def kindName : String := ":websocket"
-def codeName : String := ":code"
-
-/-- A request the server hands the system for the socket whose head entered with the id
-`socket`. -/
-inductive Msg where
-  /-- Message `index` received on the socket. -/
-  | message (socket index : Nat) (m : Message)
-  /-- The socket has ended, with this close code. -/
-  | closed (socket code : Nat)
-  deriving Repr
-
-/-- What a request handed to the system is, if it is one of a socket's. -/
-def msg? (r : Request) : Option Msg := do
-  let socket ← (r.headers.lookup Stream.headName).bind decimal?
-  let index ← (r.headers.lookup Stream.indexName).bind decimal?
-  match r.headers.lookup kindName with
-  | some "text" => return .message socket index (.text (← String.fromUTF8? r.body))
-  | some "binary" => return .message socket index (.binary r.body)
-  | some "closed" => return .closed socket (← (r.headers.lookup codeName).bind decimal?)
-  | _ => none
-
-/-- What the session hands the system. -/
+/-- What the session delivers to the system. -/
 inductive Ask where
   | message (m : Message)
   | closed (code : Nat)
   deriving Repr
 
-/-- The request for `ask`, numbered `index`, repeating the head. -/
-def Ask.request (head : Request) (index : Nat) : Ask → Request
-  | .message (.text s) =>
-    { head with headers := (kindName, "text") :: (Stream.indexName, toString index) :: head.headers
-                body := s.toUTF8 }
-  | .message (.binary b) =>
-    { head with headers := (kindName, "binary") :: (Stream.indexName, toString index) :: head.headers
-                body := b }
-  | .closed code =>
-    { head with headers := (kindName, "closed") :: (Stream.indexName, toString index)
-                  :: (codeName, toString code) :: head.headers
-                body := .empty }
-
 /-- The answer to the head that opens a socket, with the subprotocol chosen, if any. -/
 def accept (protocol : Option String := none) : Response :=
   { status := 101, headers := (protocol.map fun p => [("sec-websocket-protocol", p)]).getD [] }
-
-/-- An output that sends a text to the socket it answers. -/
-def text (s : String) : Response := { headers := [(kindName, "text")], body := s.toUTF8 }
-
-def binary (b : ByteArray) : Response := { headers := [(kindName, "binary")], body := b }
-
-/-- An output that closes the socket it answers. -/
-def close (code : Nat := 1000) (reason : String := "") : Response :=
-  { headers := [(kindName, "close"), (codeName, toString code)], body := reason.toUTF8 }
-
-/-- What the system asks to be done with a socket. -/
-inductive Send where
-  | message (m : Message)
-  | close (code : Nat) (reason : String)
-
-/-- What an output to a socket asks; `none` if it is none of `text`, `binary` and `close`, or a
-close with a code a server may not send. -/
-def Send.ofResponse? (r : Response) : Option Send :=
-  match r.headers.lookup kindName with
-  | some "text" => (String.fromUTF8? r.body).map (.message ∘ .text)
-  | some "binary" => some (.message (.binary r.body))
-  | some "close" => do
-    let code ← (r.headers.lookup codeName).bind decimal?
-    if validCode code then return .close code ((String.fromUTF8? r.body).getD "") else none
-  | _ => none
 
 /-! ### A socket's side of the server -/
 
@@ -283,13 +220,7 @@ def answered (now_ms index : Nat) (r : Response) (s : Session) : Session :=
           { s with inbox := [] }
   | none => s
 
-def pushed (now_ms : Nat) (r : Response) (s : Session) : Session :=
-  match Send.ofResponse? r with
-  | some (.message m) => sendMessage cfg m s
-  | some (.close code reason) => closeWith now_ms code reason s
-  | none => closeWith now_ms internalError "" s
-
-/-- Apply a typed push payload directly without colon-header decoding. -/
+/-- What the system sends: a message, or a close whose code a server may send. -/
 def pushTyped (now_ms : Nat) (p : Http.Upgrade.Push) (s : Session) : Session :=
   match p with
   | .text t => sendMessage cfg (.text t) s
@@ -308,30 +239,17 @@ def tick (now_ms : Nat) (s : Session) : Session :=
     { s with outbox := s.outbox ++ Conn.frameBytes .ping .empty, pinged := true }
   else s
 
+def _root_.Lanes.WebSocket.Message.push : Message → Http.Upgrade.Push
+  | .text s => .text s
+  | .binary b => .binary b
+
 def askToIncoming : Ask → Http.Upgrade.Incoming
   | .message (.text s) => .text s
   | .message (.binary b) => .binary b
   | .closed code => .closed code
 
-/-- Hand the system the next request, if none is with it: a message received, or, once the
-socket has ended and every message is handed on, that it has ended. -/
-def offer (now_ms : Nat) (s : Session) : Session × List Http.Upgrade.Action :=
-  match s.asked with
-  | some (k, ask) =>
-    if s.again.any (· ≤ now_ms) then ({ s with again := none }, [.submit k (ask.request s.head k)])
-    else (s, [])
-  | none =>
-    match s.inbox, s.ended with
-    | m :: rest, _ =>
-      ({ s with inbox := rest, asked := some (s.index, .message m), index := s.index + 1 },
-        [.submit s.index ((Ask.message m).request s.head s.index)])
-    | [], some code =>
-      if s.told then (s, [])
-      else ({ s with asked := some (s.index, .closed code), index := s.index + 1 },
-        [.submit s.index ((Ask.closed code).request s.head s.index)])
-    | [], none => (s, [])
-
-/-- Typed counterpart to `offer`: emits `Upgrade.Action.deliver` directly with zero colon headers. -/
+/-- Deliver the system the next thing, if none is with it: a message received, or, once the
+socket has ended and every message is delivered, that it has ended. -/
 def offerTyped (now_ms : Nat) (s : Session) : Session × List Http.Upgrade.Action :=
   match s.asked with
   | some (k, ask) =>
@@ -358,35 +276,12 @@ def flush (s : Session) : Session × List Http.Upgrade.Action :=
     ({ s with outbox := .empty, writing := true }, [.write s.outbox])
   else (s, [])
 
-def advance (now_ms : Nat) (s : Session) : Session × List Http.Upgrade.Action :=
-  let (s, asks) := offer now_ms s
-  let (s, writes) := flush s
-  (s, asks ++ writes)
-
 def advanceTyped (now_ms : Nat) (s : Session) : Session × List Http.Upgrade.Action :=
   let (s, asks) := offerTyped now_ms s
   let (s, writes) := flush s
   (s, asks ++ writes)
 
 /-- What the session does about one thing that happened at `now_ms`. -/
-def step (now_ms : Nat) (s : Session) : Http.Upgrade.Event → Session × List Http.Upgrade.Action
-  | .attached rest =>
-    if s.attached || s.shut then (s, [])
-    else
-      let (s', actions) :=
-        advance now_ms (receive cfg now_ms rest { s with attached := true, heard_ms := now_ms, writing := true })
-      (s', .write s.hello :: actions)
-  | .received bytes => advance now_ms (receive cfg now_ms bytes s)
-  | .ended | .broken => advance now_ms { s with ended := s.ended <|> some 1006 }
-  | .sent => advance now_ms { s with writing := false }
-  | .tick => advance now_ms (tick cfg now_ms s)
-  | .stop => advance now_ms (closeWith now_ms goingAway "" { s with stopping := true })
-  | .answered index r => advance now_ms (answered cfg now_ms index r s)
-  | .pushed r => advance now_ms (pushed cfg now_ms r s)
-  | .push p => advance now_ms (pushTyped cfg now_ms p s)
-
-/-- Typed session step used by `Server.upgrade`: emits `Upgrade.Action.deliver` and accepts
-`Upgrade.Event.push` with zero colon-header encoding. -/
 def stepTyped (now_ms : Nat) (s : Session) : Http.Upgrade.Event → Session × List Http.Upgrade.Action
   | .attached rest =>
     if s.attached || s.shut then (s, [])
@@ -400,7 +295,6 @@ def stepTyped (now_ms : Nat) (s : Session) : Http.Upgrade.Event → Session × L
   | .tick => advanceTyped now_ms (tick cfg now_ms s)
   | .stop => advanceTyped now_ms (closeWith now_ms goingAway "" { s with stopping := true })
   | .answered index r => advanceTyped now_ms (answered cfg now_ms index r s)
-  | .pushed r => advanceTyped now_ms (pushed cfg now_ms r s)
   | .push p => advanceTyped now_ms (pushTyped cfg now_ms p s)
 
 def wantsInput (s : Session) : Bool :=
@@ -428,7 +322,7 @@ structure Server where
   wants : Request → Bool
   config : Session.Config := {}
 
-/-- The protocol upgrade handler for per-core WebSocket loops (`Lanes/Web/IO/WebSocket.lean`). -/
+/-- The protocol upgrade handler for per-core WebSocket loops (`Lanes/Web/IO/Router.lean`). -/
 def Server.upgrade (ws : Server) : Http.Upgrade where
   wants := ws.wants
   State := Session

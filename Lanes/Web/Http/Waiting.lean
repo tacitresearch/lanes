@@ -12,8 +12,7 @@ request gets, and who waits on which id. A caller keeps one in a mutex
 and resolves the waiters it is handed. `R` is whatever a waiter is: a promise in the server.
 
 Of every sequence of operations from a start (`exec`): ids are handed out in order from the
-start, so never twice, and the id of a request the runtime refused goes to the next request
-(`exec_handed`); a waiter waits on an id handed out to it, until it is answered (`exec_waiting`);
+start, so never twice (`exec_handed`); a waiter waits on an id handed out to it, until it is answered (`exec_waiting`);
 each id is answered at most once, and to the waiter it was handed out to (`exec_answered`); after
 a drain nobody waits and everyone handed an id has been answered (`exec_drain`).
 -/
@@ -36,17 +35,6 @@ def start (next : Nat) : Waiting R := { next }
 def wait (waiter : R) : Waiting R → Nat × Waiting R
   | { next, waiters } => (next, { next := next + 1, waiters := waiters.insert next waiter })
 
-/-- Whether `id` is the id just handed out and still waited on. -/
-def releases (id : Nat) (w : Waiting R) : Bool :=
-  id + 1 == w.next && w.waiters.contains id
-
-/-- The request just given an id was refused by the runtime: its id goes to the next request. -/
-def release (id : Nat) (w : Waiting R) : Waiting R :=
-  if w.releases id then
-    match w with
-    | { waiters, .. } => { next := id, waiters := waiters.erase id }
-  else w
-
 def answer (id : Nat) : Waiting R → Option R × Waiting R
   | { next, waiters } => (waiters[id]?, { next, waiters := waiters.erase id })
 
@@ -55,7 +43,6 @@ def drain : Waiting R → List (Nat × R) × Waiting R
 
 inductive Op (R : Type) where
   | wait (waiter : R)
-  | release (id : Nat)
   | answer (id : Nat)
   | drain
 
@@ -70,9 +57,6 @@ def Trace.apply (t : Trace R) : Op R → Trace R
   | .wait waiter =>
     { t with table := (t.table.wait waiter).2
              handed := t.handed ++ [((t.table.wait waiter).1, waiter)] }
-  | .release id =>
-    { t with table := t.table.release id
-             handed := if t.table.releases id then t.handed.dropLast else t.handed }
   | .answer id =>
     { t with table := (t.table.answer id).2
              answered := t.answered ++ ((t.table.answer id).1.map (id, ·)).toList }
@@ -120,62 +104,6 @@ private theorem inv_wait {n : Nat} {t : Trace R} (h : Inv n t) (waiter : R) :
       simp only [hne, Bool.false_eq_true, ↓reduceIte, hwaiting, List.mem_append, List.mem_singleton,
         Prod.mk.injEq, Ne.symm hid, false_and, or_false]
   · exact fun p hp => List.mem_append_left _ (hanswered p hp)
-
-private theorem below_of_mem_dropLast {n id : Nat} {handed : List (Nat × R)}
-    (hhanded : handed.map (·.1) = List.range' n (id + 1 - n)) (hn : n ≤ id) :
-    ∀ q ∈ handed.dropLast, q.1 < id := fun q hq => by
-  have := List.mem_map_of_mem (f := (·.1)) hq
-  rw [List.map_dropLast, hhanded, show id + 1 - n = (id - n) + 1 by omega,
-    List.range'_1_concat, List.dropLast_concat, List.mem_range'_1] at this
-  omega
-
-private theorem inv_release {n : Nat} {t : Trace R} (h : Inv n t) (id : Nat) :
-    Inv n (t.apply (.release id)) := by
-  obtain ⟨⟨next, waiters⟩, handed, answered⟩ := t
-  have hb : ∀ {id : Nat} {r : R}, (id, r) ∈ handed → n ≤ id ∧ id < next :=
-    fun hp => h.bound hp
-  obtain ⟨hstart, hhanded, hwaiting, hnodup, hanswered⟩ := h
-  simp only at hstart hhanded hwaiting hnodup hanswered hb
-  simp only [Trace.apply, release]
-  by_cases hr : (⟨next, waiters⟩ : Waiting R).releases id
-  · simp only [hr, ↓reduceIte]
-    simp only [releases, Bool.and_eq_true, beq_iff_eq, Std.HashMap.contains_eq_isSome_getElem?,
-      Option.isSome_iff_exists] at hr
-    obtain ⟨rfl, r, hidr⟩ := hr
-    have hheld := (hwaiting id r).mp hidr
-    obtain ⟨hn, -⟩ := hb hheld.1
-    have hfst := below_of_mem_dropLast hhanded hn
-    have hne : handed ≠ [] := by rintro rfl; simp at hheld
-    have hsplit := (List.dropLast_concat_getLast hne).symm
-    have hlast : handed = handed.dropLast ++ [(id, r)] := by
-      have hm := hheld.1
-      rw [hsplit] at hm
-      rcases List.mem_append.mp hm with hm | hm
-      · exact absurd (hfst _ hm) (Nat.lt_irrefl _)
-      · rw [← List.mem_singleton.mp hm] at hsplit; exact hsplit
-    refine ⟨hn, ?_, ?_, hnodup, ?_⟩ <;> simp only
-    · rw [List.map_dropLast, hhanded, show id + 1 - n = (id - n) + 1 by omega,
-        List.range'_1_concat, List.dropLast_concat]
-    · intro j q
-      rw [Std.HashMap.getElem?_erase]
-      by_cases hj : id = j
-      · subst hj
-        simp only [beq_self_eq_true, ↓reduceIte, reduceCtorEq, false_iff, not_and]
-        exact fun hm => absurd (hfst _ hm) (Nat.lt_irrefl _)
-      · have hne : (id == j) = false := by simpa using hj
-        simp only [hne, Bool.false_eq_true, ↓reduceIte, hwaiting]
-        rw [hlast]
-        simp [Ne.symm hj]
-    · intro p hp
-      have hp' := hanswered p hp
-      rw [hlast] at hp'
-      rcases List.mem_append.mp hp' with hm | hm
-      · exact hm
-      · rw [List.mem_singleton] at hm
-        subst hm
-        exact absurd (List.mem_map_of_mem (f := (·.1)) hp) hheld.2
-  · simp only [hr, Bool.false_eq_true, ↓reduceIte]
-    exact ⟨hstart, hhanded, hwaiting, hnodup, hanswered⟩
 
 private theorem inv_answer {n : Nat} {t : Trace R} (h : Inv n t) (id : Nat) :
     Inv n (t.apply (.answer id)) := by
@@ -257,13 +185,11 @@ private theorem inv_exec (n : Nat) (ops : List (Op R)) : Inv n (exec n ops) := b
     apply ih
     cases op with
     | wait waiter => exact inv_wait h waiter
-    | release id => exact inv_release h id
     | answer id => exact inv_answer h id
     | drain => exact (inv_drain h).1
 
 /-- Ids are handed out in order from the start, each once: the ids held are `start`, `start + 1`
-and so on, up to the one the next request gets. An id freed by `release` is handed out again;
-it was never in the system. -/
+and so on, up to the one the next request gets. -/
 theorem exec_handed (start : Nat) (ops : List (Op R)) :
     (exec start ops).handed.map (·.1) = List.range' start ((exec start ops).table.next - start)
       ∧ start ≤ (exec start ops).table.next :=

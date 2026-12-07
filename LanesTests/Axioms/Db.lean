@@ -135,12 +135,6 @@ import Lanes.Lib.Encoding.Json.SafeSound
 /-- info: 'Lanes.Db.Change.touches_shares_bucket' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Change.touches_shares_bucket
 
-/-- info: 'Lanes.Db.Returning.changed_of_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Db.Returning.changed_of_eq
-
-/-- info: 'Lanes.Db.Returning.precise_secondary_index' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Db.Returning.precise_secondary_index
-
 -- Lanes.Db.Jobs
 /-- info: 'Lanes.Db.Jobs.Run.key_inj' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Jobs.Run.key_inj
@@ -161,11 +155,11 @@ import Lanes.Lib.Encoding.Json.SafeSound
 /-- info: 'Lanes.Db.Jobs.Queue.spent_zero_attempts_false' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Jobs.Queue.spent_zero_attempts_false
 
-/-- info: 'Lanes.Db.Jobs.Queue.claimedSafe_no_wrap' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.claimedSafe_no_wrap
+/-- info: 'Lanes.Db.Jobs.Queue.claimed_no_wrap' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.claimed_no_wrap
 
-/-- info: 'Lanes.Db.Jobs.Queue.finishedSafe_no_wrap' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.finishedSafe_no_wrap
+/-- info: 'Lanes.Db.Jobs.Queue.finished_no_wrap' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.finished_no_wrap
 
 /-- info: 'Lanes.Db.Jobs.Queue.claimM_deadLetters_poison' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Jobs.Queue.claimM_deadLetters_poison
@@ -256,6 +250,12 @@ import Lanes.Lib.Encoding.Json.SafeSound
 
 /-- info: 'Lanes.Db.Worker.two_workers_mutex' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Worker.two_workers_mutex
+
+/-- info: 'Lanes.Db.Worker.again_failed' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.Db.Worker.again_failed
+
+/-- info: 'Lanes.Db.Worker.again_unknown' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.Db.Worker.again_unknown
 
 -- Lanes.Lib.Encoding.Json.SafeSound
 /-- info: 'Lanes.Json.depth_le_compress_length' depends on axioms: [propext, Classical.choice, Quot.sound] -/

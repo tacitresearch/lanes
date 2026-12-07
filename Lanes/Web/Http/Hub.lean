@@ -211,10 +211,6 @@ def messageByteSize : Lanes.WebSocket.Message → Nat
   | .text s => s.utf8ByteSize
   | .binary b => b.size
 
-def messageToPush : Lanes.WebSocket.Message → Upgrade.Push
-  | .text s => .text s
-  | .binary b => .binary b
-
 def shardIndex (coreIdx shardCount : Nat) : Nat :=
   coreIdx % max 1 shardCount
 

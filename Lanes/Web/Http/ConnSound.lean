@@ -18,8 +18,7 @@ sequence of events:
   (`Conn.step_submit_read`), and an answer to a request not waiting is ignored
   (`Conn.answer_ignored`);
 - every request handed on, whole or the head of one that streams or switches protocols, has only
-  headers whose names are tokens (`Conn.run_handed`), so none is read as a piece or a pull
-  (`Stream.msg?_of_tokens`), which the server's own are (`Stream.msg?_piece`, `Stream.msg?_pull`);
+  headers whose names are tokens (`Conn.run_handed`);
 - what it remembers of the request it is reading stays true of its bytes (`Conn.Remembers`,
   `Conn.run_remembers`); at the head it looks no further at them exactly when the head is not
   whole, and at a chunked body exactly when the request is not (`Conn.look_more_iff`); where it
@@ -2054,9 +2053,9 @@ part only when nothing written is unsent and no pull is with the system. -/
 theorem flushStream_going {c : Conn} (hc : c.closed = false) {o : Outflow} {rest : List Slot}
     (hs : c.slots = .stream o :: rest) (hst : o.state = .going) :
     (∀ s b, .part s b ∈ (flushStream cfg now c).2 → s = c.written ∧ (b = o.pending ∨ b = heartbeatChunk))
-      ∧ (∀ s k request, .pull s k request ∈ (flushStream cfg now c).2 →
+      ∧ (∀ s k head after, .pull s k head after ∈ (flushStream cfg now c).2 →
           c.unsent = false ∧ o.pending.isEmpty ∧ o.asking = false ∧ s = c.written ∧ k = o.index
-            ∧ request = Stream.pull o.head o.index o.after)
+            ∧ head = o.head ∧ after = o.after)
       ∧ (∀ s b, .write s b ∉ (flushStream cfg now c).2) := by
   unfold flushStream
   cases hp : o.pending.isEmpty <;> cases hu : c.unsent <;> cases ha : o.asking <;>
@@ -2121,15 +2120,14 @@ theorem gather_length {bytes : ByteArray} :
 /-- A piece handed on is the next bytes of the body as `Inflow.gather` reads them at the
 connection's position in its buffer, or the piece the system was too busy to take, offered
 again; one at a time. -/
-theorem pump_piece {c : Conn} {s k : Nat} {request : Request}
-    (h : .piece s k request ∈ (pump cfg now c).2) :
-    ∃ f, c.inflow = some f ∧ s = f.seq ∧ k = f.index
-      ∧ ((f.asked = none ∧ ∃ data stop framing last,
+theorem pump_piece {c : Conn} {s k : Nat} {head : Request} {data : ByteArray} {last : Bool}
+    (h : .piece s k head data last ∈ (pump cfg now c).2) :
+    ∃ f, c.inflow = some f ∧ s = f.seq ∧ k = f.index ∧ head = f.head
+      ∧ ((f.asked = none ∧ ∃ stop framing,
             Inflow.gather cfg c.buffer (max 1 cfg.piece_max) c.pos f.taken f.framing .empty
               = .piece data stop framing last
-            ∧ request = Stream.piece f.head k data last
             ∧ (pump cfg now c).1.inflow.bind (·.asked) = some (data, last))
-        ∨ ∃ data last, f.asked = some (data, last) ∧ request = Stream.piece f.head k data last) := by
+        ∨ f.asked = some (data, last)) := by
   unfold pump at h ⊢
   split at h
   · simp at h
@@ -2140,23 +2138,23 @@ theorem pump_piece {c : Conn} {s k : Nat} {request : Request}
     · split at h
       · simp at h
       · split at h
-        · rename_i data last ha
+        · rename_i data' last' ha
           split at h
           · simp only [List.mem_singleton, Action.piece.injEq] at h
-            obtain ⟨rfl, rfl, rfl⟩ := h
-            exact ⟨rfl, rfl, .inr ⟨data, last, ha, rfl⟩⟩
+            obtain ⟨rfl, rfl, rfl, rfl, rfl⟩ := h
+            exact ⟨rfl, rfl, rfl, .inr ha⟩
           · simp at h
         · rename_i ha
           dsimp only at h ⊢
           split at h
           · split at h <;> simp at h
           · simp at h
-          · rename_i data stop framing last hg
+          · rename_i data' stop framing last' hg
             simp only [List.mem_append, List.mem_ite_nil_right, List.mem_singleton,
               Action.piece.injEq] at h
-            rcases h with ⟨-, h⟩ | ⟨rfl, rfl, rfl⟩
+            rcases h with ⟨-, h⟩ | ⟨rfl, rfl, rfl, rfl, rfl⟩
             · cases h
-            · refine ⟨rfl, rfl, .inl ⟨ha, data, stop, framing, last, hg, rfl, ?_⟩⟩
+            · refine ⟨rfl, rfl, rfl, .inl ⟨ha, stop, framing, hg, ?_⟩⟩
               repeat' split
               all_goals simp_all [settle]
               all_goals (split <;> rfl)
@@ -2251,37 +2249,3 @@ theorem wakeStream_remembers (c : Conn) (h : Remembers cfg c) : Remembers cfg c.
     | _ => exact h
 
 end Lanes.Http.Conn
-
-namespace Lanes.Http.Stream
-
-/-- A request whose headers' names are tokens, as every one a connection hands on from a client
-(`Conn.run_handed`), is no piece and no pull. -/
-theorem msg?_of_tokens {r : Request} (h : r.Tokens) : msg? r = none := by
-  simp [msg?, h.lookup_colon (name := headName) (by decide)]
-
-theorem msg?_piece (head : Request) {id index : Nat} (hid : id < 10 ^ 18)
-    (hindex : index < 10 ^ 18) (data : ByteArray) (last : Bool) :
-    msg? (tag (piece head index data last) id) = some (.piece id index data last) := by
-  have hid : decimal? id.repr = some id := decimal?_toString hid
-  have hindex : decimal? index.repr = some index := decimal?_toString hindex
-  cases last <;> simp [msg?, tag, piece, List.lookup, headName, indexName, kindName, hid, hindex]
-
-/-- A pull the server makes for a head read from a client is read as that pull: the client's
-head names no event to resume after. -/
-theorem msg?_pull {head : Request} (h : head.Tokens) {id index : Nat} (hid : id < 10 ^ 18)
-    (hindex : index < 10 ^ 18) (after : Option String) :
-    msg? (tag (pull head index after) id) = some (.pull id index after) := by
-  have hid : decimal? id.repr = some id := decimal?_toString hid
-  have hindex : decimal? index.repr = some index := decimal?_toString hindex
-  have hafter : head.headers.lookup ":after" = none := h.lookup_colon (by decide)
-  cases after <;>
-    simp [msg?, tag, pull, List.lookup, headName, indexName, kindName, afterName, hid, hindex,
-      hafter]
-
-/-- An abort the server makes for a head entered under `id` reads back as `.abort id`. -/
-theorem msg?_abort (head : Request) {id : Nat} (hid : id < 10 ^ 18) :
-    msg? (tag (abort head) id) = some (.abort id) := by
-  have hid : decimal? id.repr = some id := decimal?_toString hid
-  simp [msg?, tag, abort, List.lookup, headName, kindName, hid]
-
-end Lanes.Http.Stream

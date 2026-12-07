@@ -266,8 +266,7 @@ def testJobsHardening : Bool :=
   let nearMax : Int64 := Int64.maxValue - 10
   let clampedAdd := Jobs.Config.addMsSat nearMax 100 == Int64.maxValue
   let clampedLease := Jobs.Config.clampMs (2 ^ 65) == Int64.maxValue
-  let periodicSafe := (cfgZero.finishedSafe nearMax { jFresh with every_ms := 1000 } .ok).due_ms == Int64.maxValue
-  let budgetOk := Jobs.Config.attemptBudgetMs 5000 1200 == 3800 && Jobs.Config.attemptBudgetMs 500 900 == 0
+  let periodicSafe := (cfgZero.finished nearMax { jFresh with every_ms := 1000 } .ok).due_ms == Int64.maxValue
   -- 5. Poison-pill dead-lettering in claimM (never aborts!)
   let corruptRow : Jobs.JobRow :=
     { id := 99, key := "bad", work := "{not-json", due_ms := 0,
@@ -306,7 +305,7 @@ def testJobsHardening : Bool :=
       ids.contains 22 && ids.contains 23 && !ids.contains 20 && !ids.contains 21
     | _ => false
   jsonRt && headroomOk && zeroAttemptsOk && clampedAdd && clampedLease
-    && periodicSafe && budgetOk && poisonOk && isolateOk && pruneJobsOk
+    && periodicSafe && poisonOk && isolateOk && pruneJobsOk
 
 def testOncePrune : Bool :=
   let keys : Keys String := { name := "idem_keys", payload := Jobs.Payload.text }
@@ -815,8 +814,8 @@ def testMigrationConsolidation : Bool :=
     name := "widgets"
     key := 1
     columns := [{ name := "id", ty := .int }, { name := "name", ty := .text }] }
-  let m1 := Migration.fromOps "0001_create_widgets" [.createTable t0]
-  let m2 := Migration.fromOps "0002_add_note"
+  let m1 := Migration.ofOps "0001_create_widgets" [.createTable t0]
+  let m2 := Migration.ofOps "0002_add_note"
     [ .addColumn "widgets" { name := "note", ty := .text, nullable := true } .null,
       .addIndex "widgets" { name := "by_name", columns := [1] } ]
   let m3 := Migration.ofRawSql "0003_raw_comment"

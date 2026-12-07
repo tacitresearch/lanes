@@ -14,10 +14,9 @@ what the machine answers (`Upgrade.Action`).
 A request the protocol `wants` is handed to the system by its head, and its connection reads
 nothing more until the answer. An answer of `101` switches the connection: the machine starts
 from the head and the answer, and once every earlier response is written it is given the socket
-with the bytes read after the head (`Event.attached`). From then on it hands the system
-requests of its own, through the gate, each tagged with the id the head entered with
-(`Http.Stream.tag`), and the system reaches it with outputs that answer that id
-(`Event.pushed`): the gate takes no answer to an id it has answered, so these come here instead.
+with the bytes read after the head (`Event.attached`). From then on it delivers typed messages to
+the system (`Action.deliver`), each answered by index (`Event.answered`), and the system reaches it
+with typed pushes to the id its head entered with (`Event.push`).
 
 `Upgrade.none` is the default: no request switches, and the server is as it was without it.
 WebSockets are one such protocol (`Lanes.Web.Http.WebSocketSession`).
@@ -29,14 +28,14 @@ namespace Lanes.Http
 
 namespace Upgrade
 
-/-- Typed push payload delivered from the server to an upgraded protocol (no colon-header encoding). -/
+/-- What the server sends an upgraded protocol. -/
 inductive Push where
   | text (s : String)
   | binary (b : ByteArray)
   | close (code : Nat) (reason : String)
   deriving DecidableEq, Repr
 
-/-- Typed message delivered from an upgraded protocol to the server (no colon-header encoding). -/
+/-- What an upgraded protocol delivers to the server. -/
 inductive Incoming where
   | text (s : String)
   | binary (b : ByteArray)
@@ -57,19 +56,14 @@ inductive Event where
   | tick
   /-- The server is stopping. -/
   | stop
-  /-- The system's answer to the request `submit` or `deliver` handed it as `index`. -/
+  /-- The system's answer to what `deliver` handed it as `index`. -/
   | answered (index : Nat) (response : Response)
-  /-- Legacy output answering the head id. -/
-  | pushed (response : Response)
-  /-- Typed push delivered from the server without colon-header encoding. -/
   | push (payload : Push)
   deriving Repr
 
 inductive Action where
   | write (bytes : ByteArray)
-  /-- Legacy request submission (kept for protocol proofs). -/
-  | submit (index : Nat) (request : Request)
-  /-- Typed message delivery to the server without colon-header encoding; answered via `answered index`. -/
+  /-- Deliver a message to the system; answered via `answered index`. -/
   | deliver (index : Nat) (msg : Incoming)
   /-- Close the socket, once what was written is sent. -/
   | close

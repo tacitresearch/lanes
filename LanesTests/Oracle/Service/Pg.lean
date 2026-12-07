@@ -186,7 +186,7 @@ def JobStep.run : JobStep → TxnM Db (List Out)
     let job : Jobs.Job String :=
       { id, key, work := "w", due_ms, status := .pending, attempts := 0, lease := 0 }
     if queue.fitsHeadroom job then
-      if ← runWriteBool (.insert queue.table (queue.toRow job)) rfl then
+      if ← runWriteBool (.insert queue.table (Jobs.JobRow.toRow (queue.encodeJobRow job))) rfl then
         return [.row (some [.int id, .bool true])]
       else
         let sc : RichScan :=
@@ -209,24 +209,24 @@ def JobStep.run : JobStep → TxnM Db (List Out)
     match ← runGet queue.table [.int id] with
     | none => return [.row none]
     | some raw =>
-      match queue.ofRow raw with
+      match (Jobs.JobRow.ofRow raw).bind queue.decodeJobRow with
       | some j =>
         if j.status == .pending && j.due_ms ≤ now_ms then
-          let j' := jobs.claimedSafe now_ms j
-          discard <| runWriteBool (.update queue.table (queue.toRow j') false) rfl
-          return [.row (if j'.status == .pending then some (queue.toRow j') else none)]
+          let j' := jobs.claimed now_ms j
+          discard <| runWriteBool (.update queue.table (Jobs.JobRow.toRow (queue.encodeJobRow j')) false) rfl
+          return [.row (if j'.status == .pending then some (Jobs.JobRow.toRow (queue.encodeJobRow j')) else none)]
         else return [.row none]
       | none => return [.row none]
   | .finish id lease now_ms ok => do
     match ← runGet queue.table [.int id] with
     | none => return [.flag false]
     | some raw =>
-      match queue.ofRow raw with
+      match (Jobs.JobRow.ofRow raw).bind queue.decodeJobRow with
       | none => return [.flag false]
       | some j =>
         if j.status == .pending && j.lease == lease then
-          let j' := jobs.finishedSafe now_ms j (if ok then .ok else .retry "no")
-          return [.flag (← runWriteBool (.update queue.table (queue.toRow j') false) rfl)]
+          let j' := jobs.finished now_ms j (if ok then .ok else .retry "no")
+          return [.flag (← runWriteBool (.update queue.table (Jobs.JobRow.toRow (queue.encodeJobRow j')) false) rfl)]
         else return [.flag false]
   | .cancel key => do
     let sc : RichScan :=
@@ -234,11 +234,11 @@ def JobStep.run : JobStep → TxnM Db (List Out)
         orderBy := [{ column := 0, order := .asc }], limit := 1 }
     match ← runScan sc with
     | r :: _ =>
-      match queue.ofRow r with
+      match (Jobs.JobRow.ofRow r).bind queue.decodeJobRow with
       | some j =>
         if j.status == .pending then
           let j' := { j with status := .cancelled }
-          return [.flag (← runWriteBool (.update queue.table (queue.toRow j') false) rfl)]
+          return [.flag (← runWriteBool (.update queue.table (Jobs.JobRow.toRow (queue.encodeJobRow j')) false) rfl)]
         else return [.flag false]
       | none => return [.flag false]
     | [] => return [.flag false]

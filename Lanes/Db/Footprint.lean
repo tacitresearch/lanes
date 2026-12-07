@@ -104,17 +104,6 @@ def SqlOp.spans (liveTables : List String := []) : SqlOp → List Span
   | .insert .. | .upsert .. | .update .. | .patch .. | .updateWhere ..
   | .delete .. | .deleteWhere .. => []
 
-/-- Rows captured directly by a SQL `RETURNING` clause on a write (`INSERT`, `UPDATE`, `DELETE`). -/
-structure Returning where
-  before : List Row := []
-  after : List Row := []
-  deriving DecidableEq, Repr, Hashable
-
-/-- Exact PK and secondary-index `Change`s computed from SQL `RETURNING` rows without needing
-the client `Seen` cache or blind-write table-wide invalidation. -/
-def Returning.changes (t : Table) (ret : Returning) : List Change :=
-  ret.after.map (Change.ofRow t) ++ ret.before.map (Change.ofRow t)
-
 /-- Maximum rows remembered during one transaction. -/
 def Seen.seen_max : Nat := 128
 

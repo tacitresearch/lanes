@@ -6,7 +6,7 @@ module
 
 public import Lanes.Db.Retry
 
-/-! Pure call/reply/lifetime/outcome data types for the typed store. -/
+/-! Pure call/reply/outcome data types for the typed store. -/
 
 @[expose] public section
 
@@ -22,19 +22,6 @@ structure Reply (A : Type) where
   id : Nat
   result : Result A
   deriving DecidableEq, Repr, Hashable
-
-/-- How long a store keeps what was committed. -/
-inductive Lifetime where
-  /-- Beyond every process: PostgreSQL, a file of SQLite. -/
-  | durable
-  /-- Until the process ends: the store in memory, SQLite's `:memory:`. -/
-  | process
-  deriving DecidableEq, Repr
-
-/-- What a server says on standard error when it starts on a store of this lifetime. -/
-def Lifetime.notice : Lifetime → Option String
-  | .durable => none
-  | .process => some "lanes: the store keeps what it commits only until this process ends"
 
 /-- Outcome of executing a `DbM` query or transaction with typed abort error `E`. -/
 inductive Outcome (E α : Type) where
@@ -58,18 +45,6 @@ namespace Outcome
 
 def failureMessage : Failure → String := Failure.describe
 
-def ofResult {E α : Type} : Result (Except E α) → Outcome E α
-  | .committed (.ok a) => .ok a
-  | .committed (.error e) => .aborted e
-  | .failed why => .failed why.describe
-  | .unknown => .unknown "commit outcome unknown"
-
-def ofStringResult {α : Type} : Result α → Outcome String α
-  | .committed a => .ok a
-  | .failed (.aborted why) => .aborted why
-  | .failed why => .failed why.describe
-  | .unknown => .unknown "commit outcome unknown"
-
 def map {E α β : Type} (f : α → β) : Outcome E α → Outcome E β
   | .ok a => .ok (f a)
   | .aborted e => .aborted e
@@ -89,6 +64,14 @@ def toTallyResult {E α : Type} : Outcome E α → Result α
     if why == Outcome.failureMessage .conflict then .failed .conflict
     else if why == Outcome.failureMessage .unavailable then .failed .unavailable
     else .failed (.error why)
+  | .unknown _ => .unknown
+
+/-- The outcome as a retry decision reads it: a call that failed before commit did not take effect
+and may be made again. -/
+def toResult {α : Type} : Outcome String α → Result α
+  | .ok a => .committed a
+  | .aborted why => .failed (.aborted why)
+  | .failed _ => .failed .unavailable
   | .unknown _ => .unknown
 
 end Outcome

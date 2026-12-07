@@ -51,13 +51,6 @@ theorem attemptOf_attemptNumber (id lease : Int64) :
     rw [Nat.add_comm, Nat.add_mul_mod_self_right, Nat.mod_eq_of_lt h]
   simp [attemptOf, attemptNumber, hd, hm]
 
-/-- Convert a `Db.Outcome` from `DbM.Store.outside` into a worker `Db.Result`. -/
-def outcomeToResult {A : Type} : Db.Outcome String A → Db.Result A
-  | .ok a => .committed a
-  | .aborted why => .failed (.aborted why)
-  | .failed _ => .failed .unavailable
-  | .unknown _ => .unknown
-
 /-- Convert a worker `Db.Result` into a `Db.Outcome` for `DbM.Store.outside`. -/
 def resultToOutcome {A : Type} : Db.Result A → Db.Outcome String A
   | .committed a => .ok a
@@ -70,7 +63,7 @@ def standaloneStorePort : DbM.Store.Port (In W R) (Out W) String Req (Ans W) whe
   call
     | .store c => some c
     | .run .. => none
-  reply r := .store ⟨r.id, outcomeToResult r.outcome⟩
+  reply r := .store ⟨r.id, r.outcome.toResult⟩
   replied
     | .store r => some ⟨r.id, resultToOutcome r.result⟩
     | .tick .. | .ran .. => none

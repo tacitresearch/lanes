@@ -930,7 +930,6 @@ abbrev CmdHandler (Db : Type) [Tables Db] (Cmd : Type → Type) := CmdHandlerE D
 /-- A live typed store over concrete database `Db`, typed abort error `E`, and indexed write
 GADT `Cmd : Type → Type`, returning 4-way `Db.Outcome E α` (`ok`/`aborted`/`failed`/`unknown`). -/
 structure TypedStoreE (Db E : Type) [Tables Db] (Cmd : Type → Type) where
-  lifetime : Lifetime := .process
   query : ∀ {α : Type}, QueryME Db E α → Std.Async.Async (Outcome E α)
   exec : ∀ {R : Type}, Cmd R → Std.Async.Async (Outcome E R)
 

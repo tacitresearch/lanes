@@ -207,7 +207,8 @@ def serveDispatchWith {α : Type} [DecidableEq α] (dispatch : Cores.Dispatch α
       throw err
     let acceptor : Acceptor cores := {
       loop, listener, feeds, phase := shared.phase, connections_max := config.connections_max
-      tick_ms := config.tick_ms, ops := acceptorOps, logged_ms := ← IO.mkRef none }
+      tick_ms := config.tick_ms, ops := acceptorOps, logged_ms := ← IO.mkRef none
+      accepts_max := config.accepts_max }
     let port ← Loop.port listener
     let accepting ← BaseIO.asTask (prio := .dedicated) acceptor.run
     return buildRunning port (threads.push accepting)
@@ -219,8 +220,7 @@ def serveDispatch {α : Type} [DecidableEq α] (dispatch : Cores.Dispatch α)
   serveDispatchWith dispatch (fun wakes _ => setup wakes) config upgrade
 
 /-- An application, as `serve` serves it: what stands behind each core's gate, such as a typed
-router (`App.router`, `App.effectRouter`, `App.routerWebsocket`), a WebSocket handler
-(`App.websocket`), or a pure request handler (`App.respond`). -/
+effect router (`App.serveEffect`) or a pure request handler (`App.respond`). -/
 structure App where
   /-- Serve on loops. -/
   run : ServerConfig → IO Running
@@ -230,7 +230,7 @@ Returns once every core has started and the port is listened on, and throws if a
 start. -/
 def serve (app : App) (config : ServerConfig := {}) : IO Running := do
   let running ← app.run config
-  IO.eprintln (Ops.startNotice running.cores running.offloaded)
+  IO.eprintln (Ops.startNotice running.cores)
   return running
 
 /-- A pure request handler served directly on loops, with no store. -/

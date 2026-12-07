@@ -295,7 +295,6 @@ def typedStoreE {Db E : Type} [Tables Db] {Cmd : Type → Type} (pool : Pool) (h
     (flowCfg : CallFlow.Config := {}) (checkout_ms : Nat := 10000)
     (liveTables : List String := []) (announcedWrites : Option (IO.Ref Nat) := none)
     (announced_max : Nat := Live.announced_max) : TypedStoreE Db E Cmd where
-  lifetime := .durable
   query q := runDbM pool (some source) counts "query" flowCfg checkout_ms q
   exec cmd := runDbM pool (some source) counts "exec" flowCfg checkout_ms (handler.run cmd)
     liveTables announcedWrites announced_max

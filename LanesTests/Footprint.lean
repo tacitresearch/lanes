@@ -76,17 +76,7 @@ def unitTests : List (String × Bool) :=
       cPost.meets (.wholeTable "posts") && !cOther.meets (.wholeTable "posts")
         && (cPost.buckets.any (Span.wholeTable "posts").buckets.contains)
         && (cPost.buckets.any (Span.key "posts" [.int 1]).buckets.contains)
-        && !(cOther.buckets.any (Span.key "posts" [.int 1]).buckets.contains)),
-    ("footprint: SQL RETURNING captures exact before/after secondary-index changes without blind-write storms",
-      let updRet : Returning := { before := [row 2 6], after := [row 2 7] }
-      let delRet : Returning := { before := [row 2 6], after := [] }
-      let csUpd := Returning.changes posts updRet
-      let csDel := Returning.changes posts delRet
-      Change.touches csUpd (ofAuthor 6).spans
-        && Change.touches csUpd (ofAuthor 7).spans
-        && !Change.touches csUpd (ofAuthor 5).spans
-        && Change.touches csDel (ofAuthor 6).spans
-        && !Change.touches csDel (ofAuthor 5).spans)]
+        && !(cOther.buckets.any (Span.key "posts" [.int 1]).buckets.contains))]
 
 def ids : List Int64 := [1, 2, 3]
 def authors : List Int64 := [5, 6]
