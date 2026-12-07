@@ -176,6 +176,12 @@ def live : Async (List (String × Bool)) := do
     let refused ← runner.checkout 50
     runnerOk := closedIdle == [s1] && closedAll.contains s1 && closedAll.contains s2
       && (match refused with | .error .unavailable => true | _ => false)
+  let lone ← Lanes.Pool.Runner.new { max := 1, waiting_max := 2 }
+    (pure (some 7)) (fun _ => pure true) (fun _ => pure ())
+  let held ← lone.checkout 500
+  let late ← Lanes.Async.within 2000 (lone.checkout 50)
+  let lateOk := (match held with | .ok _ => true | .error _ => false)
+    && (match late with | some (.error .timeout) => true | _ => false)
   let openStarted ← IO.Promise.new
   let openGate ← IO.Promise.new
   let raceClosed ← IO.mkRef ([] : List Nat)
@@ -208,6 +214,8 @@ def live : Async (List (String × Bool)) := do
       match afterClose with | .error .unavailable => true | _ => false),
     ("pool runner: close shuts idle sessions, closes checked-out sessions on checkin, refuses new checkouts",
       runnerOk),
+    ("pool runner: a client waiting past its deadline for the one connection is refused at it",
+      lateOk),
     ("pool runner: in-flight openConn completing after close is closed immediately and never idled",
       raceOk),
     ("net resolve: parses IPv4, IPv6, and localhost without DNS", resolveOk)]
