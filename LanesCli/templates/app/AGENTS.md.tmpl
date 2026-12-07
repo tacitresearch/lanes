@@ -29,7 +29,7 @@ Given neither `--memory` nor a database (`DATABASE_URL` or `PG*`), the applicati
   before listening, and wires `--memory`, `sqlite:`, or PostgreSQL (`effectBackendTxnME`) with
   `/readyz`, `/healthz`, `/metrics`, and `/_lanes/live`.
 - **`Proofs/Domain.lean` & `Proofs/Axioms.lean`**: `db_wp` preservation (`preserves`),
-  whole-program SQL simulation (`op_runViaSql_preserves` via `DbM.runViaSql_eq_run`), all-runs
+  what SQL commits keeps the invariant (`op_runViaSql_preserves` via `DbM.run_of_runViaSql_ok`), all-runs
   store preservation (`within_always`), and `EffectRouterSound` security proofs
   (`router_enforces_csrf`, `router_method_not_allowed`), gated on Lean's three standard axioms.
 - **`Tests/Main.lean`**: `Find.Typed` counterexample search, pure `EffectRouter.Loopback` tests,

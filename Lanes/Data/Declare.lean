@@ -766,6 +766,17 @@ meta def schemaCmd (doc : Option (TSyntax `Lean.Parser.Command.docComment)) (T :
     ← `(instance : EmptyCollection $T := ⟨$emptyName⟩),
     ← `(instance : Inhabited $T := ⟨$emptyName⟩)
   ]
+  let repName := mkIdentFrom T (T.getId ++ `Rep)
+  let repMk := mkIdentFrom T (T.getId ++ `Rep ++ `mk)
+  let sVar := mkIdent (← Macro.addMacroScope `s)
+  let rawVar := mkIdent (← Macro.addMacroScope `raw)
+  let repTypes ← (fields.zip codecIdents).mapM fun (f, cid) =>
+    `(_root_.Lanes.Db.TableCodec.Represents $cid ($sVar.$f:ident) $rawVar)
+  cmds := cmds ++ #[
+    ← `(command| structure $repName ($sVar : $T) ($rawVar : _root_.Lanes.Db.Db) : Prop where
+      $[$fields:ident : $repTypes]*),
+    ← `(instance : _root_.Lanes.Db.Tables $T := ⟨$repName⟩)
+  ]
   let mut refIdents : Array Ident := #[]
   for h : i in [0:fields.size] do
     let f := fields[i]
@@ -776,16 +787,26 @@ meta def schemaCmd (doc : Option (TSyntax `Lean.Parser.Command.docComment)) (T :
     refIdents := refIdents.push refIdent
     let dbVar := mkIdent (← Macro.addMacroScope `db)
     let mVar := mkIdent (← Macro.addMacroScope `m)
+    let hVar := mkIdent (← Macro.addMacroScope `h)
+    let hmVar := mkIdent (← Macro.addMacroScope `hm)
+    let hholdsVar := mkIdent (← Macro.addMacroScope `hholds)
+    let hrowsVar := mkIdent (← Macro.addMacroScope `hrows)
     let setVals ← fields.mapM fun g =>
       if g.getId == f.getId then pure (mVar : TSyntax `term) else `($dbVar.$g:ident)
     let setBody ← `({ $[$fields:ident := $setVals],* })
+    let frameVals ← fields.mapM fun g =>
+      if g.getId == f.getId then pure (hmVar : TSyntax `term)
+      else `(_root_.Lanes.Db.TableCodec.Represents.frame ($hVar).$g:ident (by decide) $hholdsVar $hrowsVar)
     cmds := cmds.push (← `(def $refIdent : _root_.Lanes.Db.TableRef $T $k $v where
       codec := $cid
       getMap := fun $dbVar => $dbVar.$f:ident
       setMap := fun $dbVar $mVar => $setBody
       get_set := fun _ _ => rfl
       set_get := fun _ => rfl
-      set_set := fun _ _ _ => rfl))
+      set_set := fun _ _ _ => rfl
+      rep_get := fun _ _ ($hVar : $repName _ _) => ($hVar).$f:ident
+      rep_set := fun _ _ _ _ ($hVar : $repName _ _) $hmVar $hholdsVar $hrowsVar =>
+        $repMk $frameVals*))
     let getMapThm := mkIdentFrom f (T.getId ++ Name.mkSimple (nameString f ++ "Ref_getMap"))
     let setMapThm := mkIdentFrom f (T.getId ++ Name.mkSimple (nameString f ++ "Ref_setMap"))
     let setVals2 ← fields.mapM fun g =>
@@ -837,6 +858,11 @@ meta def schemaCmd (doc : Option (TSyntax `Lean.Parser.Command.docComment)) (T :
     ← `(def $sqDdlName (ifAbsent : Bool := false) : String :=
       _root_.Lanes.Db.Ddl.sqliteSchemaDdl $schemaName ifAbsent)
   ]
+  let repEmptyName := mkIdentFrom T (T.getId ++ `rep_empty)
+  let emptyReps ← codecIdents.mapM fun cid =>
+    `((_root_.Lanes.Db.TableCodec.Represents.empty $cid $schemaName (by decide)))
+  cmds := cmds.push (← `(theorem $repEmptyName :
+      $repName $emptyName (_root_.Lanes.Db.Db.empty $schemaName) := $repMk $emptyReps*))
   return ⟨mkNullNode (cmds.map (·.raw))⟩
 
 end Declare

@@ -329,12 +329,12 @@ def sqlOpHasAnyOf : SqlOp → Bool
     s.conds.any (·.2 matches .anyOf _) || sqlWhereHasAnyOf s.where_
   | .updateWhere _ conds _ _ extra | .deleteWhere _ conds _ extra =>
     conds.any (·.2 matches .anyOf _) || sqlWhereHasAnyOf extra
-  | .get .. | .getForUpdate .. | .insert .. | .upsert .. | .update .. | .patch .. | .delete ..
+  | .get .. | .insert .. | .upsert .. | .update .. | .patch .. | .delete ..
   | .rawRead .. => false
 
 def sqlOpSql (o : SqlOp) (trackLive : Bool := false) : Build String :=
   match o with
-  | .get t k | .getForUpdate t k _ => do
+  | .get t k => do
     return selectSql t [← eqs t "" (keyCols t) k] ""
   | .scan s => do
     let parts ← richWhereParts s.table "" s.conds s.where_ s.keyset
@@ -411,7 +411,7 @@ def sortByPk (t : Table) (rows : List Row) : List Row :=
 def decodeSqlOp (o : SqlOp) (trackLive : Bool) (rows : Array (Array Sqlite.Value)) :
     Option (SqlResult × List Row) :=
   match o with
-  | .get t _ | .getForUpdate t _ _ =>
+  | .get t _ =>
     match rows.toList with
     | [] => some (.row none, [])
     | [row] => (decodeRow t row).map fun r => (.row (some r), [r])
@@ -515,7 +515,7 @@ def replySqlOp {A : Type} (o : SqlOp) (trackLive : Bool) (r : Answer) :
 /-- Update `Seen` after a `SqlOp` completes. -/
 def seenAfterSqlOp (s : Seen) (o : SqlOp) (res : SqlResult) (retRows : List Row) : Seen :=
   match o with
-  | .get t _ | .getForUpdate t _ _ =>
+  | .get t _ =>
     match res with
     | .row (some r) => (Seen.entry t r :: s).take Seen.seen_max
     | .row none | .rows _ | .count _ | .bool _ | .agg _ | .unit => s
@@ -540,7 +540,7 @@ def seenAfterSqlOp (s : Seen) (o : SqlOp) (res : SqlResult) (retRows : List Row)
 /-- Exact live `Change`s produced by one `SqlOp` given `seen` and its decoded `RETURNING` rows. -/
 def sqlOpChanges (seen : Seen) (o : SqlOp) (res : SqlResult) (retRows : List Row) : List Change :=
   match o with
-  | .get .. | .getForUpdate .. | .scan _ | .count _ | .exists_ _ | .aggregate .. | .rawRead .. => []
+  | .get .. | .scan _ | .count _ | .exists_ _ | .aggregate .. | .rawRead .. => []
   | .insert t r => if res == .bool true then [Change.ofRow t r] else []
   | .upsert t r =>
     if res == .bool true then [Change.ofRow t r, Change.before t (seen.change t (t.keyOf r)) (t.keyOf r)]

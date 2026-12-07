@@ -963,18 +963,18 @@ def f2LiveRegressions : IO (List (String × Bool)) := do
   let mem ← Db.Memory.Database.new (begin := some ⟨0, by decide⟩)
   discard <| mem.declareSchema [kvTbl.table]
   let putKv (k : Int64) (v : String) : Db.TxnM Db.Schema Bool :=
-    Db.DbM.write rfl {
+    Db.DbM.write rfl (.unstored {
       sql := .upsert kvTbl.table (kvTbl.toRow (k, v))
       decode := fun | .bool b => .ok b | _ => .error "expected bool"
-      eval := fun s => (true, s) } .pure
+      eval := fun s => (true, s) }) .pure
   let getKv (k : Int64) : Db.QueryM Db.Schema (Option (Int64 × String)) :=
-    Db.DbM.read {
+    Db.DbM.read (.unstored {
       sql := .get kvTbl.table [.int k]
       decode := fun
         | .row (some r) => .ok (kvTbl.ofRow r)
         | .row none => .ok none
         | _ => .error "expected row"
-      eval := fun _ => none } .pure
+      eval := fun _ => none }) .pure
   let dbSub : Effect.SubRouter (Db.QueryM Db.Schema) (Db.TxnM Db.Schema) Unit := {
     endpoints := [
       Effect.Endpoint.eff "put" (.post ("kv" /> .int64)) { csrf := false, securityHeaders := false }

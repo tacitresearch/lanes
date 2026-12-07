@@ -21,7 +21,7 @@ variable {A : Type} (k : Keys A)
 
 /-! ## `DbM` / `TableRef` Idempotency & Payload-Mismatch Safety Theorems -/
 
-private theorem dbm_run_bind {eff : Effect} {S E α β : Type} :
+private theorem dbm_run_bind {eff : Effect} {S E α β : Type} [Tables S] :
     (t : DbM eff S E α) → (f : α → DbM eff S E β) → (m : Moment) → (ids : Nat → Int64) →
     (i : Nat) → (db : S) →
     (t.bind f).run m ids i db =
@@ -47,7 +47,7 @@ private theorem dbm_run_bind {eff : Effect} {S E α β : Type} :
         rcases resr with ⟨b, db₂, i₂⟩
         exact dbm_run_bind (k (a, b)) f m ids i₂ db₂
 
-private theorem checkM_run {S E : Type} {eff : Effect} (ref : TableRef S String KeyEntry)
+private theorem checkM_run {S E : Type} [Tables S] {eff : Effect} (ref : TableRef S String KeyEntry)
     (key reqHash : String) (m : Moment) (ids : Nat → Int64) (i : Nat) (db : S) :
     (k.checkM (E := E) (eff := eff) ref key reqHash).run m ids i db =
       match (ref.getMap db).get key with
@@ -79,7 +79,7 @@ private theorem checkM_run {S E : Type} {eff : Effect} (ref : TableRef S String 
 /-- **Idempotent replay (`DbM`).** Once `onceM ref key reqHash body onMismatch` commits with
 `(a, db')`, any subsequent `onceM ref key reqHash body' onMismatch'` on `db'` returns `a`
 immediately without running `body'` and without mutating `db'`. -/
-theorem onceM_replay [k.payload.Lawful] {S E : Type} (ref : TableRef S String KeyEntry)
+theorem onceM_replay [k.payload.Lawful] {S E : Type} [Tables S] (ref : TableRef S String KeyEntry)
     (hkey : ∀ e : KeyEntry, ref.codec.key.keyOf e = e.key)
     (key reqHash : String) (body body' : TxnME S E A) (onMismatch onMismatch' : E)
     (m m' : Moment) (ids ids' : Nat → Int64) (i i' i₂ : Nat) {db db' : S} {a : A}
@@ -123,7 +123,7 @@ theorem onceM_replay [k.payload.Lawful] {S E : Type} (ref : TableRef S String Ke
 /-- **Payload-mismatch rejection (`DbM`).** Once `onceM ref key reqHash body onMismatch` commits
 with `(a, db')`, replaying the same `key` with a different `reqHash' ≠ reqHash` aborts with
 `onMismatch'` without running `body'`. -/
-theorem onceM_mismatch {S E : Type} (ref : TableRef S String KeyEntry)
+theorem onceM_mismatch {S E : Type} [Tables S] (ref : TableRef S String KeyEntry)
     (hkey : ∀ e : KeyEntry, ref.codec.key.keyOf e = e.key)
     (key reqHash reqHash' : String) (hne : reqHash' ≠ reqHash)
     (body body' : TxnME S E A) (onMismatch onMismatch' : E)
@@ -171,7 +171,7 @@ theorem onceM_mismatch {S E : Type} (ref : TableRef S String KeyEntry)
 
 /-- **Recent idempotency keys survive pruning (`DbM`).** `pruneBeforeM ref cutoff_ms` preserves
 every key whose `created_at_ms ≥ cutoff_ms`. -/
-theorem pruneBeforeM_preserves_recent {S E : Type} (ref : TableRef S String KeyEntry)
+theorem pruneBeforeM_preserves_recent {S E : Type} [Tables S] (ref : TableRef S String KeyEntry)
     (cutoff_ms : Int64)
     (hget : ∀ e, (ref.codec.of.toRow e).getD 3 .null = .int e.created_at_ms)
     (hset : ∀ e ts, (ref.codec.of.toRow e).set 3 (.int ts) =

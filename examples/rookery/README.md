@@ -58,7 +58,7 @@ Proved in `Proofs/Domain.lean` and `Proofs/Web.lean`, for every `Config`, gated 
 | --- | --- |
 | Per-account isolation: every committing request modifies only rows keyed by its account (so only a post's author can delete it) | `others_kept` |
 | All-runs validity across `DbM.Store.spec` and `DbM.Store.outside`: `WindowsWithin`, `FailuresBounded`, `PostsForeignKey`, and `FollowsForeignKey` | `valid_always`, `valid_outside`, `bounded_always`, `postsForeignKey_always`, `followsForeignKey_always` |
-| Whole-program SQL simulation (`DbM.Store.invariant_sql`) preserving `SocialRep` and `Valid` | `social_invariant_sql` |
+| Every command run as SQL keeps `Valid` (`DbM.Store.invariant_sql`) | `social_invariant_sql` |
 | A committing `logInTxn` read the exact hash the password was checked against | `logIn_against` |
 | Idempotent `Keys.onceM` replay (`api_again`) and payload-mismatch abort (`api_reused`) | `api_again`, `api_reused` |
 | Unauthenticated requests to every protected browser or API route return `.pure` (zero DB/ext effects) | `router_requires_auth` |

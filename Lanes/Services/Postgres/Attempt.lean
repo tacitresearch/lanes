@@ -49,7 +49,7 @@ end Stage
 def DbStage.batch_max : Nat := 16
 
 /-- The next executable frontier of a `DbM` computation at a given `Moment`. -/
-inductive DbFrontier (eff : Effect) (S E α : Type) where
+inductive DbFrontier (eff : Effect) (S E α : Type) [Tables S] where
   | done (res : Except E α)
   | needId (k : Int64 → DbM eff S E α)
   | batch (ops : List SqlOp) (resume : List SqlResult → Except String (DbM eff S E α))
@@ -58,7 +58,7 @@ inductive DbFrontier (eff : Effect) (S E α : Type) where
 branches up to `DbStage.batch_max` operations for 1-RTT extended-query pipelining while preserving
 exact left-to-right `freshId` slot ordering and abort precedence. `bothK` is statically restricted
 to `eff = .read`, and batching additionally checks that every op in both branches is read-only. -/
-def DbFrontier.collect {eff : Effect} {S E α : Type} (m : Moment) :
+def DbFrontier.collect {eff : Effect} {S E α : Type} [Tables S] (m : Moment) :
     DbM eff S E α → DbFrontier eff S E α
   | .pure a => .done (.ok a)
   | .abort e => .done (.error e)
@@ -95,7 +95,7 @@ def DbFrontier.collect {eff : Effect} {S E α : Type} (m : Moment) :
         .batch opsL fun rs => (resL rs).map fun l' => .bothK hr l' r k
 
 /-- What a v0.1 `DbM` attempt waits for on a PostgreSQL connection. -/
-inductive DbStage (eff : Effect) (S E α : Type) where
+inductive DbStage (eff : Effect) (S E α : Type) [Tables S] where
   | single (op : SqlOp) (resume : List SqlResult → Except String (DbM eff S E α)) (slot : Nat)
   | batch (ops : List SqlOp) (resume : List SqlResult → Except String (DbM eff S E α)) (slot : Nat)
   | commit (a : α)
@@ -104,12 +104,12 @@ inductive DbStage (eff : Effect) (S E α : Type) where
 namespace DbStage
 
 /-- What a `DbM` attempt does next: send a wire request, obtain a lazy memoized `freshId`, or finish. -/
-inductive Step (eff : Effect) (S E α : Type) where
+inductive Step (eff : Effect) (S E α : Type) [Tables S] where
   | send (request : Request) (stage : DbStage eff S E α)
   | needId (slot : Nat) (k : Int64 → DbM eff S E α) (inTx : Bool)
   | done (attempt : TypedAttempt E α)
 
-def stopped {eff : Effect} {S E α : Type} (inTx : Bool) (ended : TypedAttempt E α) :
+def stopped {eff : Effect} {S E α : Type} [Tables S] (inTx : Bool) (ended : TypedAttempt E α) :
     Step eff S E α :=
   if !inTx then .done ended
   else match ended with
@@ -117,7 +117,7 @@ def stopped {eff : Effect} {S E α : Type} (inTx : Bool) (ended : TypedAttempt E
     | ended => .send .rollback (.rollback ended)
 
 /-- Advance a `DbM` computation to its next wire request, lazy id request, or completion. -/
-def advance {eff : Effect} {S E α : Type} (iso : Isolation) (m : Moment) (inTx : Bool) (slot : Nat)
+def advance {eff : Effect} {S E α : Type} [Tables S] (iso : Isolation) (m : Moment) (inTx : Bool) (slot : Nat)
     (t : DbM eff S E α) : Step eff S E α :=
   match DbFrontier.collect m t with
   | .done (.ok a) =>
@@ -139,11 +139,11 @@ def advance {eff : Effect} {S E α : Type} (iso : Isolation) (m : Moment) (inTx 
         let req := .batch (if inTx then none else some iso) (ops.map Sql.sqlOpStatement)
         .send req (.batch ops resume slot)
 
-def begin {eff : Effect} {S E α : Type} (iso : Isolation) (m : Moment) (t : DbM eff S E α) :
+def begin {eff : Effect} {S E α : Type} [Tables S] (iso : Isolation) (m : Moment) (t : DbM eff S E α) :
     Step eff S E α :=
   advance iso m false 0 t
 
-def next {eff : Effect} {S E α : Type} (iso : Isolation) (m : Moment) :
+def next {eff : Effect} {S E α : Type} [Tables S] (iso : Isolation) (m : Moment) :
     DbStage eff S E α → Reply → Step eff S E α
   | .single o resume slot, reply =>
     match Sql.replySqlOp (A := α) o reply with
@@ -162,22 +162,22 @@ def next {eff : Effect} {S E α : Type} (iso : Isolation) (m : Moment) :
   | .commit a, reply => .done (TypedAttempt.ofAttempt (Sql.committed a reply))
   | .rollback ended, _ => .done ended
 
-def Open {eff : Effect} {S E α : Type} : DbStage eff S E α → Prop
+def Open {eff : Effect} {S E α : Type} [Tables S] : DbStage eff S E α → Prop
   | .rollback (.committed _) => False
   | _ => True
 
-def Step.Open {eff : Effect} {S E α : Type} : Step eff S E α → Prop
+def Step.Open {eff : Effect} {S E α : Type} [Tables S] : Step eff S E α → Prop
   | .send _ stage => stage.Open
   | .needId .. | .done _ => True
 
-theorem stopped_open {eff : Effect} {S E α : Type} {inTx : Bool} {ended : TypedAttempt E α}
+theorem stopped_open {eff : Effect} {S E α : Type} [Tables S] {inTx : Bool} {ended : TypedAttempt E α}
     (h : ∀ a, ended ≠ .committed a) : (stopped (eff := eff) (S := S) inTx ended).Open := by
   unfold stopped
   split
   · trivial
   · cases ended <;> simp_all [Step.Open, Open]
 
-theorem advance_open {eff : Effect} {S E α : Type} (iso : Isolation) (m : Moment) (inTx : Bool)
+theorem advance_open {eff : Effect} {S E α : Type} [Tables S] (iso : Isolation) (m : Moment) (inTx : Bool)
     (slot : Nat) (t : DbM eff S E α) : (advance iso m inTx slot t).Open := by
   unfold advance
   split
@@ -223,7 +223,7 @@ private theorem ofAttempt_ne_committed {E α : Type} {ended : Attempt α}
   | committed b => exact absurd rfl (h b)
   | aborted _ | conflict | dropped | unknown | error _ => simp [TypedAttempt.ofAttempt]
 
-theorem next_open {eff : Effect} {S E α : Type} (iso : Isolation) (m : Moment)
+theorem next_open {eff : Effect} {S E α : Type} [Tables S] (iso : Isolation) (m : Moment)
     (stage : DbStage eff S E α) (reply : Reply) : (stage.next iso m reply).Open := by
   cases stage with
   | single o resume slot =>
@@ -243,12 +243,12 @@ theorem next_open {eff : Effect} {S E α : Type} (iso : Isolation) (m : Moment)
   | commit a => simp [next, Step.Open]
   | rollback ended => simp [next, Step.Open]
 
-private theorem stopped_ne_committed {eff : Effect} {S E α : Type} {ended : TypedAttempt E α}
+private theorem stopped_ne_committed {eff : Effect} {S E α : Type} [Tables S] {ended : TypedAttempt E α}
     (h : ∀ a, ended ≠ .committed a) {a : α} :
     stopped (eff := eff) (S := S) true ended ≠ .done (.committed a) := by
   cases ended <;> simp_all [stopped]
 
-private theorem advance_true_ne_committed {eff : Effect} {S E α : Type} (iso : Isolation) (m : Moment)
+private theorem advance_true_ne_committed {eff : Effect} {S E α : Type} [Tables S] (iso : Isolation) (m : Moment)
     (slot : Nat) (t : DbM eff S E α) {a : α} :
     advance iso m true slot t ≠ .done (.committed a) := by
   unfold advance
@@ -264,7 +264,7 @@ private theorem advance_true_ne_committed {eff : Effect} {S E α : Type} (iso : 
       · simp
 
 /-- A `DbM` attempt ends committed only on reply `committed` to its `COMMIT`. -/
-theorem next_committed {eff : Effect} {S E α : Type} {iso : Isolation} {m : Moment}
+theorem next_committed {eff : Effect} {S E α : Type} [Tables S] {iso : Isolation} {m : Moment}
     {stage : DbStage eff S E α} {reply : Reply} {a : α} (hopen : stage.Open)
     (h : stage.next iso m reply = .done (.committed a)) :
     stage = .commit a ∧ reply = .committed := by

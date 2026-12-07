@@ -268,8 +268,8 @@ holds none with `n` left. -/
 def held (db : Database) (n : Nat) : BaseIO (Option Nat) :=
   if n = 0 then pure (some 0) else db.supply.modifyGet (·.take 1 n)
 
-/-- Run a `TxnM Unit α` that never calls `freshId` (used for `Store.seed` and `Store.take`). -/
-private def runNoIdsTxn {α : Type} (db : Database) (t : TxnM Unit α) : Async (Result α) := do
+/-- Run a `TxnM Store.IdsDb α` that never calls `freshId` (used for `Store.seed` and `Store.take`). -/
+private def runNoIdsTxn {α : Type} (db : Database) (t : TxnM Store.IdsDb α) : Async (Result α) := do
   let memo ← IO.mkRef ({} : DbM.IdMemo)
   let moment : Moment := {}
   let strip (res : TypedAttempt String (α × List Change × List Span)) : Attempt α :=
@@ -307,7 +307,7 @@ private def sqliteLiveChecked {E α : Type} (liveTables : List String)
 
 /-- Execute a typed `DbM` program on SQLite with `PRAGMA query_only = ON` on read-only runs,
 lazy retry-memoized `freshId` (`IdMemo`), conflict retry/backoff, and live announcements. -/
-def runDbM {eff : Effect} {S E α : Type} (db : Database) (query : Bool) (t : DbM eff S E α)
+def runDbM {eff : Effect} {S E α : Type} [Tables S] (db : Database) (query : Bool) (t : DbM eff S E α)
     (kind : String) (liveTables : List String) : Async (Outcome E (α × List Span)) := do
   if let some c := db.counts then c.count kind Tally.called
   let moment ← match ← Memory.Database.now.toBaseIO with
@@ -385,19 +385,19 @@ def runDbM {eff : Effect} {S E α : Type} (db : Database) (query : Bool) (t : Db
   return .failed (Outcome.failureMessage .unavailable)
 
 /-- Execute a read-only `QueryME` on SQLite via `SqlOp` + `decode` under `PRAGMA query_only = ON`. -/
-def runQuery {S E α : Type} (db : Database) (q : QueryME S E α) (kind : String := "query") :
+def runQuery {S E α : Type} [Tables S] (db : Database) (q : QueryME S E α) (kind : String := "query") :
     Async (Outcome E α) := do
   return (← db.runDbM true q kind []).map (·.1)
 
 /-- Execute a write `TxnME` on SQLite via `SqlOp` + `decode` with lazy retry-memoized `freshId`
 and live announcements. -/
-def runTxn {S E α : Type} (db : Database) (t : TxnME S E α) (kind : String := "txn")
+def runTxn {S E α : Type} [Tables S] (db : Database) (t : TxnME S E α) (kind : String := "txn")
     (liveTables : List String := []) : Async (Outcome E α) := do
   return (← db.runDbM false t kind liveTables).map (·.1)
 
 /-- Watch a live `QueryME` on SQLite, returning `(answer, version, spans)` checked against
 `liveTables`. -/
-def watchQuery {S E α : Type} (db : Database) (q : QueryME S E α) (liveTables : List String)
+def watchQuery {S E α : Type} [Tables S] (db : Database) (q : QueryME S E α) (liveTables : List String)
     (kind : String := "watch") : Async (Outcome E (α × Version × List Span)) := do
   -- Read commit version strictly before BEGIN DEFERRED so the snapshot is at least this version.
   let ver := (← db.live.get).commits
@@ -476,7 +476,7 @@ def watchRawQuery {S E α : Type} (db : Database) (q : RawQuery S E α) (liveTab
 
 /-- Build a typed `DbM` `TypedStoreE` backed by `db`. Call `db.prepareSchema schema` at startup
 to run migrations, verify tables, and seed `lanes_ids`. -/
-def typedStoreE (db : Database) {S E : Type} {Cmd : Type → Type}
+def typedStoreE (db : Database) {S E : Type} [Tables S] {Cmd : Type → Type}
     (handler : CmdHandlerE S E Cmd) (liveTables : List String := [])
     (cmdKind : ∀ {R : Type}, Cmd R → String := fun _ => "cmd") :
     TypedStoreE S E Cmd where
@@ -484,7 +484,7 @@ def typedStoreE (db : Database) {S E : Type} {Cmd : Type → Type}
   exec cmd := db.runTxn (handler.run cmd) (cmdKind cmd) liveTables
 
 /-- Build a typed `DbM` `TypedStore` backed by `db`. -/
-def typedStore (db : Database) {S : Type} {Cmd : Type → Type}
+def typedStore (db : Database) {S : Type} [Tables S] {Cmd : Type → Type}
     (handler : CmdHandler S Cmd) (liveTables : List String := [])
     (cmdKind : ∀ {R : Type}, Cmd R → String := fun _ => "cmd") :
     TypedStore S Cmd :=
@@ -583,7 +583,7 @@ def close (db : Database) : IO Unit := do
 
 /-- Per-core `Http.Cores.EffectBackend` for SQLite running `QueryME`, `watchQuery`, and `TxnME`
 through cancellable offload workers (SQLite's C API is blocking). -/
-def effectBackendTxnME (db : Database) (S E : Type) (liveTables : List String := []) :
+def effectBackendTxnME (db : Database) (S E : Type) [Tables S] (liveTables : List String := []) :
     Http.Cores.EffectBackend (QueryME S E) (TxnME S E) E where
   State := Http.Cores.Place × IO.Ref (Std.HashMap Http.ReqId (BaseIO Unit))
   openCore := fun place => do
@@ -650,13 +650,13 @@ def effectBackendTxnME (db : Database) (S E : Type) (liveTables : List String :=
 
 /-- Per-core `Http.Cores.EffectBackend` for SQLite running `QueryM`, `watchQuery`, and `TxnM`
 through cancellable offload workers (SQLite's C API is blocking). -/
-def effectBackendTxnM (db : Database) (S : Type) (liveTables : List String := []) :
+def effectBackendTxnM (db : Database) (S : Type) [Tables S] (liveTables : List String := []) :
     Http.Cores.EffectBackend (QueryM S) (TxnM S) String :=
   db.effectBackendTxnME S String liveTables
 
 /-- Per-core `Http.Cores.EffectBackend` for SQLite running `QueryME`, `watchQuery`, and a
 `CmdHandlerE`. -/
-def effectBackendE (db : Database) {S E : Type} {Cmd : Type → Type}
+def effectBackendE (db : Database) {S E : Type} [Tables S] {Cmd : Type → Type}
     (handler : CmdHandlerE S E Cmd) (liveTables : List String := [])
     (cmdKind : ∀ {R : Type}, Cmd R → String := fun _ => "cmd") :
     Http.Cores.EffectBackend (QueryME S E) Cmd E where
@@ -725,7 +725,7 @@ def effectBackendE (db : Database) {S E : Type} {Cmd : Type → Type}
 
 /-- Per-core `Http.Cores.EffectBackend` for SQLite running `QueryM`, `watchQuery`, and a
 `CmdHandler`. -/
-def effectBackend (db : Database) {S : Type} {Cmd : Type → Type}
+def effectBackend (db : Database) {S : Type} [Tables S] {Cmd : Type → Type}
     (handler : CmdHandler S Cmd) (liveTables : List String := [])
     (cmdKind : ∀ {R : Type}, Cmd R → String := fun _ => "cmd") :
     Http.Cores.EffectBackend (QueryM S) Cmd String :=

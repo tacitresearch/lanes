@@ -92,33 +92,57 @@ def migrationFiles (ms : List Migration) (before : Schema := []) : List (String 
 def idsTable : Table :=
   { name := "lanes_ids", key := 1, columns := [{ name := "id", ty := .int }, { name := "next", ty := .int }] }
 
+structure IdRow where
+  id : Int64
+  next : Int64
+  deriving DecidableEq, Repr
+
+def idsOf : TableOf IdRow where
+  table := idsTable
+  toRow r := [.int r.id, .int r.next]
+  ofRow
+    | [.int id, .int next] => some { id, next }
+    | _ => none
+  ofRow_toRow _ := rfl
+
+def idsKey : KeyOf idsOf Int64 where
+  encode i := [.int i]
+  decode
+    | [.int i] => some i
+    | _ => none
+  keyOf r := r.id
+  decode_encode _ := rfl
+  encode_decode {r k} h := by cases r with | nil => cases h | cons v rs => cases v <;> cases rs <;> simp_all
+  encode_keyOf _ := rfl
+
+def idsCodec : TableCodec Int64 IdRow where
+  of := idsOf
+  key := idsKey
+  toRow_of_ofRow {r v} h := by
+    dsimp only [idsOf] at h
+    split at h
+    · cases h; rfl
+    · cases h
+
+abbrev IdsDb := OneTable idsCodec
+
+def ids : TableRef IdsDb Int64 IdRow := OneTable.ref idsCodec
+
 /-- Put the first id at `first`, if the table holds no row. -/
-def seed (first : Nat) : TxnM Unit Unit :=
-  DbM.write rfl
-    { sql := .insert idsTable [.int 0, .int (Int64.ofNat first)]
-      decode := fun | .bool b => .ok b | _ => .error "expected bool from ids insert"
-      eval := fun s => (true, s) }
-    fun _ => pure ()
+def seed (first : Nat) : TxnM IdsDb Unit := do
+  discard <| ids.insert { id := 0, next := Int64.ofNat first }
 
 /-- Take `block` ids: the first of them, the row moved past them. It aborts when the row is not
 there, or when the ids would pass `Int64.maxValue`. -/
-def take (block : Nat) : TxnM Unit Nat :=
-  DbM.read
-    { sql := .get idsTable [.int 0]
-      decode := fun | .row r => .ok r | _ => .error "expected row from ids get"
-      eval := fun _ => none }
-    fun
-      | some [.int 0, .int next] =>
-        if 0 < next.toInt ∧ next.toInt + block ≤ Int64.maxValue.toInt then
-          DbM.write rfl
-            { sql := .update idsTable [.int 0, .int (Int64.ofInt (next.toInt + block))] false
-              decode := fun | .bool b => .ok b | _ => .error "expected bool from ids update"
-              eval := fun s => (true, s) }
-            fun updated =>
-              if updated then pure next.toInt.toNat
-              else DbM.abort "the source of ids was not moved"
-        else DbM.abort "the source of ids is spent"
-      | _ => DbM.abort "the source of ids holds no row"
+def take (block : Nat) : TxnM IdsDb Nat := do
+  match ← ids.get 0 with
+  | none => DbM.abort "the source of ids holds no row"
+  | some row =>
+    if 0 < row.next.toInt ∧ row.next.toInt + block ≤ Int64.maxValue.toInt then
+      if ← ids.replace { id := 0, next := Int64.ofInt (row.next.toInt + block) } then
+        pure row.next.toInt.toNat
+      else DbM.abort "the source of ids was not moved"
+    else DbM.abort "the source of ids is spent"
 
 /-! ## The tables -/
 

@@ -114,13 +114,13 @@ def pureTests : List (String × Bool) :=
         && (Postgres.Sql.indexesDiff schema missingUniq).length == 1
         && (Postgres.Sql.indexesDiff schema []).length == 2),
 
-    ("typed-db: Postgres SQL generation for SqlOp.getForUpdate, count, scan",
-      let pgForUpd := Postgres.Sql.sqlOpStatement (.getForUpdate items.table [.int 1])
+    ("typed-db: Postgres SQL generation for SqlOp.get, count, scan",
+      let pgGet := Postgres.Sql.sqlOpStatement (.get items.table [.int 1])
       let pgCount := Postgres.Sql.sqlOpStatement
         (.count { table := items.table, conds := [(1, .eq (.int 10))] })
       let pgScan := Postgres.Sql.sqlOpStatement
         (.scan { table := items.table, conds := [(1, .eq (.int 10))], limit := 5 })
-      pgForUpd.sql.endsWith "FOR UPDATE"
+      pgGet.sql.startsWith "SELECT"
         && pgCount.sql.startsWith "SELECT COUNT(*)"
         && pgScan.sql.contains "LIMIT"),
 

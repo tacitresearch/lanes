@@ -199,7 +199,7 @@ def Worker.startLoop (cfg : Worker.Config R)
 `liftReq : Jobs.Req → Cmd (Jobs.Ans W)` (for sharing one `TypedStoreE` and running atomic
 `onFinish` saga hooks via `Queue.handlerWithM`). `.due` listings run as read-only queries via
 `store.query`. -/
-def Worker.startDbMWith {S E : Type} {Cmd : Type → Type}
+def Worker.startDbMWith {S E : Type} [Tables S] {Cmd : Type → Type}
     (cfg : Worker.Config R) (q : Jobs.Queue W) (ref : TableRef S Int64 JobRow)
     (store : TypedStoreE S E Cmd) (liftReq : Req → Cmd (Ans W))
     (perform : Jobs.Run → Nat → W → Async (Option R)) (poll_ms : Nat := 1000)
@@ -225,7 +225,7 @@ def Worker.startDbMWith {S E : Type} {Cmd : Type → Type}
 
 /-- Start a standalone `DbM` jobs worker directly on a `TypedStoreE S E (Jobs.WorkerCmd W)`
 backed by `Queue.workerCmdHandler` or `Queue.workerCmdHandlerWith`. -/
-def Worker.startDbM {S E : Type}
+def Worker.startDbM {S E : Type} [Tables S]
     (cfg : Worker.Config R) (q : Jobs.Queue W) (ref : TableRef S Int64 JobRow)
     (store : TypedStoreE S E (WorkerCmd W))
     (perform : Jobs.Run → Nat → W → Async (Option R)) (poll_ms : Nat := 1000)

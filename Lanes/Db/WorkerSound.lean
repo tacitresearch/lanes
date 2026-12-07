@@ -60,7 +60,7 @@ theorem filter_key_le {S' K : Type} [DecidableEq K] {f : S' → Option K} :
 /-- **At most once.** Beside a service that honours idempotency keys (`Idempotent.server`),
 at most one effect the service may have had is under the key of each run of a job, in every trace
 the model allows. -/
-theorem once_each {S' Q A D S E M : Type} [DecidableEq S'] [DecidableEq Q] [DecidableEq A] [DecidableEq W]
+theorem once_each {S' Q A D S E M : Type} [Tables S'] [DecidableEq S'] [DecidableEq Q] [DecidableEq A] [DecidableEq W]
     [DecidableEq M]
     (clients : Outside (AppIn Q A W R) (AppOut Q W) D) (dbcfg : DbM.Store.Config)
     (exec : Q ⊕ Req → TxnM S' (A ⊕ Ans W)) (start : S') (inner : Rpc.Server S W M E)
@@ -522,7 +522,7 @@ end StepProps
 
 section CommittedOnly
 
-variable {S' Q A : Type} [DecidableEq S'] [DecidableEq Q] [DecidableEq A] [DecidableEq W] [DecidableEq R]
+variable {S' Q A : Type} [Tables S'] [DecidableEq S'] [DecidableEq Q] [DecidableEq A] [DecidableEq W] [DecidableEq R]
 variable (cfg : Config R) (q : Queue W) (ref : TableRef S' Int64 JobRow) (app : Q → TxnM S' A)
 variable (hdueGet : ∀ r, (ref.codec.of.toRow r).getD 3 .null = .int r.due_ms)
 variable (hdueSet : ∀ r d, (ref.codec.of.toRow r).set 3 (.int d) = ref.codec.of.toRow { r with due_ms := d })
@@ -545,7 +545,7 @@ def Claims (wd : DbM.Store.World S' String (Q ⊕ Req) (A ⊕ Ans W)) : Prop :=
 variable {cfg q ref app hdueGet hdueSet hdueValid hstGet hstSet hstValid}
 variable {ctxs : Db.Call (Q ⊕ Req) → List DbM.Store.CallCtx}
 
-private theorem dbm_run_bind {eff : Effect} {S E A' B : Type} :
+private theorem dbm_run_bind {eff : Effect} {S E A' B : Type} [Tables S] :
     (t : DbM eff S E A') → (k : A' → DbM eff S E B) → (m : Moment) → (ids : Nat → Int64) →
     (i : Nat) → (db : S) →
     (t.bind k).run m ids i db =
@@ -571,7 +571,7 @@ private theorem dbm_run_bind {eff : Effect} {S E A' B : Type} :
         rcases resr with ⟨b, db₂, i₂⟩
         exact dbm_run_bind (f (a, b)) k m ids i₂ db₂
 
-private theorem dbm_run_map {eff : Effect} {S E A' B : Type}
+private theorem dbm_run_map {eff : Effect} {S E A' B : Type} [Tables S]
     (g : A' → B) (t : DbM eff S E A') (m : Moment) (ids : Nat → Int64) (i : Nat) (db : S) :
     (g <$> t).run m ids i db =
       (t.run m ids i db).map fun (a, db', i') => (g a, db', i') := by
@@ -580,10 +580,10 @@ private theorem dbm_run_map {eff : Effect} {S E A' B : Type}
   cases t.run m ids i db <;> rfl
 
 /-- A database invariant preserved by every committing transaction of `exec`. -/
-def RunPreserves {S E Q' A' : Type} (exec : Q' → TxnME S E A') (I : S → Prop) : Prop :=
+def RunPreserves {S E Q' A' : Type} [Tables S] (exec : Q' → TxnME S E A') (I : S → Prop) : Prop :=
   ∀ q m ids i db a db' i', I db → (exec q).run m ids i db = .ok (a, db', i') → I db'
 
-private theorem runPreserves_worldInv {S E Q' A' : Type}
+private theorem runPreserves_worldInv {S E Q' A' : Type} [Tables S]
     [DecidableEq S] [DecidableEq E] [DecidableEq Q'] [DecidableEq A']
     {exec : Q' → TxnME S E A'} {ctxs : Db.Call Q' → List DbM.Store.CallCtx} {I : S → Prop}
     (hpres : RunPreserves exec I) :
@@ -1842,7 +1842,7 @@ jobs table through `DbM.Store.outside` (with any port forwarding both workers' s
 intact), beside an application that only adds jobs with `lease = 0`, below `2 ^ 63` total lease
 increments, never both attempt the same job under the same lease — even with crashes, restarts,
 and reordered messages. -/
-theorem two_workers_mutex {S' Q A R₁ R₂ : Type}
+theorem two_workers_mutex {S' Q A R₁ R₂ : Type} [Tables S']
     [DecidableEq S'] [DecidableEq Q] [DecidableEq A] [DecidableEq R₁] [DecidableEq R₂]
     (cfg₁ : Config R₁) (cfg₂ : Config R₂) (jobsCfg : Jobs.Config)
     {q : Queue W} (ref : TableRef S' Int64 JobRow)
