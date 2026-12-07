@@ -15,6 +15,19 @@ namespace Shop.Payments
 
 open Lanes Lanes.Effects
 
+/-- The moves Stripe makes a payment's status take. -/
+def Status.next : Status → Status → Bool
+  | .requiresPaymentMethod, .requiresConfirmation | .requiresPaymentMethod, .requiresAction
+  | .requiresPaymentMethod, .processing | .requiresPaymentMethod, .succeeded
+  | .requiresPaymentMethod, .canceled => true
+  | .requiresConfirmation, .requiresPaymentMethod | .requiresConfirmation, .requiresAction
+  | .requiresConfirmation, .processing | .requiresConfirmation, .succeeded
+  | .requiresConfirmation, .canceled => true
+  | .requiresAction, .requiresPaymentMethod | .requiresAction, .processing
+  | .requiresAction, .succeeded | .requiresAction, .canceled => true
+  | .processing, .requiresPaymentMethod | .processing, .succeeded => true
+  | _, _ => false
+
 /-- No status is final but `succeeded` and `canceled`. A payment that fails goes back to
 `requiresPaymentMethod`, and the event says so (`payment_intent.payment_failed`). -/
 def Status.phase : Status → Phase
