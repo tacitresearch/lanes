@@ -85,7 +85,7 @@ def parityTxn : ParityReq → TxnM ParityItemsDb ParityAns
   | .upsert item => .bool <$> ParityItemsDb.itemsRef.upsert item
   | .get id => .opt <$> ParityItemsDb.itemsRef.get id
   | .getForUpdate id =>
-    .opt <$> (·.head?) <$> ParityItemsDb.itemsRef.forUpdateSkipLocked (parity_items.col.id.eq id) parity_items.col.id.asc 1
+    .opt <$> (·.head?) <$> ParityItemsDb.itemsRef.scanWhere (parity_items.col.id.eq id) parity_items.col.id.asc 1
   | .getMany ids => .rows <$> ParityItemsDb.itemsRef.getMany ids
   | .delete id => .bool <$> ParityItemsDb.itemsRef.delete id
   | .scanAsc owner lo hi limit =>

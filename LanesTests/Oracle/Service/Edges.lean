@@ -138,7 +138,7 @@ def largest (fits : Nat → Bool) (most : Nat) : Nat := Id.run do
 it keeps parsed is bound by its name, which is part of the message. -/
 def toSqlOp : Op → SqlOp
   | .get t k => .get t k
-  | .getForUpdate t k => .getForUpdate t k false
+  | .getForUpdate t k => .get t k
   | .scan s => .scan s.toRichScan
   | .count s => .count s.toRichScan
   | .scanCols s _ => .scan s.toRichScan

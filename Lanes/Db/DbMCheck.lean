@@ -99,7 +99,7 @@ def CheckWorld.clients {S E Q A : Type} (w : CheckWorld S E Q A) : Clients E Q A
 
 /-- Build the executable `Check.Model` for running `exec : Q → TxnME S E A` beside
 `DbM.Store.outside`. -/
-def checkExecModel {S E Q A : Type} [DecidableEq S] [DecidableEq E] [DecidableEq Q] [DecidableEq A]
+def checkExecModel {S E Q A : Type} [Tables S] [DecidableEq S] [DecidableEq E] [DecidableEq Q] [DecidableEq A]
     (exec : Q → TxnME S E A) (start : S) (requests : List (Nat × Q))
     (cfg : CheckConfig := {})
     (ctxs : Call Q → List Store.CallCtx := Store.ownCtx) :
@@ -115,7 +115,7 @@ def checkExecModel {S E Q A : Type} [DecidableEq S] [DecidableEq E] [DecidableEq
 
 /-- Exhaustively model-check a `DbM` handler beside `DbM.Store.outside` under faults (retries,
 aborts, lost commits, crashes). -/
-def checkModel {S E Q A : Type}
+def checkModel {S E Q A : Type} [Tables S]
     [DecidableEq S] [DecidableEq E] [DecidableEq Q] [DecidableEq A]
     [Hashable S] [Hashable E] [Hashable Q] [Hashable A]
     (exec : Q → TxnME S E A) (start : S) (requests : List (Nat × Q))
@@ -129,7 +129,7 @@ def checkModel {S E Q A : Type}
 
 /-- Run reproducible DST with automatic trace shrinking (`Check.dstWithRole`) over a `DbM`
 handler beside `DbM.Store.outside`. -/
-def dst {S E Q A : Type} [DecidableEq S] [DecidableEq E] [DecidableEq Q] [DecidableEq A]
+def dst {S E Q A : Type} [Tables S] [DecidableEq S] [DecidableEq E] [DecidableEq Q] [DecidableEq A]
     (exec : Q → TxnME S E A) (start : S) (requests : List (Nat × Q))
     (props : List (Check.Property (CheckWorld S E Q A)))
     (cfg : CheckConfig := {})
@@ -155,7 +155,7 @@ def OutsideWorld.service {P In Out S E Q A D : Type} (w : OutsideWorld P In Out 
 
 /-- Build the executable `Check.Model` for any `Process P In Out` interacting with both a `DbM`
 store (`Store.outside`) and an external `Outside In Out D` service. -/
-def execModelWithOutside {P In Out S E Q A D : Type}
+def execModelWithOutside {P In Out S E Q A D : Type} [Tables S]
     [DecidableEq In] [DecidableEq Out] [DecidableEq S] [DecidableEq E] [DecidableEq Q] [DecidableEq A]
     (proc : Process P In Out) (exec : Q → TxnME S E A) (start : S)
     (storePort : Store.Port In Out E Q A)
@@ -172,7 +172,7 @@ def execModelWithOutside {P In Out S E Q A D : Type}
 
 /-- Exhaustive model checking of a `Process` talking to a `DbM` store and an external `Outside`
 service. -/
-def checkWithOutside {P In Out S E Q A D : Type}
+def checkWithOutside {P In Out S E Q A D : Type} [Tables S]
     [DecidableEq P] [DecidableEq In] [DecidableEq Out]
     [DecidableEq S] [DecidableEq E] [DecidableEq Q] [DecidableEq A] [DecidableEq D]
     [Hashable P] [Hashable In] [Hashable Out]
@@ -191,7 +191,7 @@ def checkWithOutside {P In Out S E Q A D : Type}
 
 /-- Reproducible DST with automatic trace shrinking (`Check.dstWithRole`) over a `Process`
 interacting with both a `DbM` store and an external `Outside` service (e.g. Stripe). -/
-def dstWithOutside {P In Out S E Q A D : Type}
+def dstWithOutside {P In Out S E Q A D : Type} [Tables S]
     [DecidableEq In] [DecidableEq Out] [DecidableEq S] [DecidableEq E] [DecidableEq Q] [DecidableEq A]
     (proc : Process P In Out) (exec : Q → TxnME S E A) (start : S)
     (storePort : Store.Port In Out E Q A)

@@ -79,7 +79,7 @@ def kept {β : Type} (statements_max : Nat) (m : Std.HashMap String β) (sql : S
 /-! ## Typed `DbM` attempt (`DbMStage`) -/
 
 /-- Eliminate `.bothK` structurally into sequential `DbM.bind` steps for local SQLite execution. -/
-def flattenDbM {eff : Effect} {S E α : Type} : DbM eff S E α → DbM eff S E α
+def flattenDbM {eff : Effect} {S E α : Type} [Tables S] : DbM eff S E α → DbM eff S E α
   | .pure a => .pure a
   | .abort e => .abort e
   | .moment k => .moment fun m => flattenDbM (k m)
@@ -95,7 +95,7 @@ inductive DbMOutcome (E A : Type) where
   | needRefill
 
 /-- What a `DbM` attempt waits for on a SQLite connection. -/
-inductive DbMStage (eff : Effect) (S E A : Type) : Type 1 where
+inductive DbMStage (eff : Effect) (S E A : Type) [Tables S] : Type 1 where
   | begun {β : Type} (sql : SqlOp) (decode : SqlResult → Except String β)
       (k : β → DbM eff S E A) (idIdx : Nat) (seen : Seen) (changes : List Change) (spans : List Span)
   | op {β : Type} (sql : SqlOp) (decode : SqlResult → Except String β)
@@ -105,7 +105,7 @@ inductive DbMStage (eff : Effect) (S E A : Type) : Type 1 where
   | rollbackForIds
 
 /-- Next action for a `DbM` attempt on a SQLite connection. -/
-inductive DbMNext (eff : Effect) (S E A : Type) : Type 1 where
+inductive DbMNext (eff : Effect) (S E A : Type) [Tables S] : Type 1 where
   | send (request : Request) (stage : DbMStage eff S E A)
   | needId (inTxn : Bool) (k : Int64 → DbM eff S E A) (idIdx : Nat)
       (seen : Seen) (changes : List Change) (spans : List Span)
@@ -114,7 +114,7 @@ inductive DbMNext (eff : Effect) (S E A : Type) : Type 1 where
 
 namespace DbMStage
 
-variable {eff : Effect} {S E A : Type}
+variable {eff : Effect} {S E A : Type} [Tables S]
 
 def stopped (inTxn : Bool) (ended : TypedAttempt E (A × List Change × List Span)) :
     DbMNext eff S E A :=

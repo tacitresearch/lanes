@@ -203,11 +203,6 @@ def scanKeyset {C : Type} (m : TableMap K V) (p : V → Bool) (cmp : V → V →
   let pred v := p v && match after? with | none => true | some c => past c v
   m.scanInOrder pred cmp limit
 
-/-- `SELECT ... WHERE p ORDER BY cmp LIMIT limit FOR UPDATE SKIP LOCKED`. -/
-def forUpdateSkipLocked (m : TableMap K V) (p : V → Bool) (cmp : V → V → Bool)
-    (limit : Nat) : List V :=
-  m.scanInOrder p cmp limit
-
 def sumWhere (m : TableMap K V) (p : V → Bool) (f : V → Int64) : Int64 :=
   (m.filter p).foldl (fun acc v => acc + f v) 0
 

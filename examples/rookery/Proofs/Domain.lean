@@ -7,7 +7,7 @@ import Lanes.Proofs
 Proves for every `Config` and across all interleaved `SERIALIZABLE` runs:
 - `others_kept`: every committing request modifies only rows keyed by `req.name.val`.
 - `valid_always` / `valid_outside` / `bounded_always` / `postsForeignKey_always` / `followsForeignKey_always`.
-- `social_invariant_sql`: whole-program SQL simulation (`DbM.Store.invariant_sql`) under `SocialRep`.
+- `social_invariant_sql`: every command run as SQL keeps `Valid` (`DbM.Store.invariant_sql`).
 - `logIn_against`, `api_again`, and `api_reused`.
 -/
 
@@ -71,7 +71,7 @@ private theorem wp_discard {α : Type} (t : RookeryTxn α) (post : Unit → Rook
     (discard t : RookeryTxn Unit).wp post m db ↔ t.wp (fun _ db' => post () db') m db := by
   change ((fun _ => ()) <$> t).wp post m db ↔ _; exact DbM.wp_map _ _ _ _ _
 
-private theorem wp_true_all {eff : Effect} {S E α : Type} (t : DbM eff S E α) (m : Moment) (db : S) :
+private theorem wp_true_all {eff : Effect} {S E α : Type} [Tables S] (t : DbM eff S E α) (m : Moment) (db : S) :
     t.wp (fun _ _ => True) m db := by
   induction t generalizing m db with
   | pure _ | abort _ => trivial
@@ -478,95 +478,12 @@ theorem api_reused (n : String) (seq : Int64) (op op' : Action) (hne : op'.text 
 
 /-! ## Whole-program SQL simulation (`DbM.Store.invariant_sql`) -/
 
-/-- Raw-database representation of Rookery's core social tables for `DbM.Store.invariant_sql`. -/
-def SocialRep (db : RookeryDb) (raw : Db.Db) : Prop :=
-  RookeryDb.membersRef.Represents db raw ∧ RookeryDb.postsRef.Represents db raw ∧
-  RookeryDb.followsRef.Represents db raw ∧ RookeryDb.windowsRef.Represents db raw
-
-inductive DeleteUnfollowCmd : Type → Type where
-  | delete (author : Name) (postId : Int64) : DeleteUnfollowCmd ActReply
-  | unfollow (follower followee : Name) : DeleteUnfollowCmd ActReply
-
-def deleteUnfollowHandler : CmdHandlerE RookeryDb RookeryError DeleteUnfollowCmd where
-  run
-    | .delete a pid => deleteTxn a.val pid
-    | .unfollow f w => unfollowTxn f.val w.val
-
-private theorem name_valid_bytes (n : Name) : n.val.utf8ByteSize ≤ 80 := by
-  have hv := n.property; simp only [Name.valid, Bool.and_eq_true, decide_eq_true_eq] at hv
-  have h1 := Lanes.utf8ByteSize_ofList_le n.val.toList; rw [String.ofList_toList, String.length_toList] at h1; omega
-
-private theorem name_valid_no_nul (n : Name) : (!n.val.toList.contains '\x00') = true := by
-  have hv := n.property; simp only [Name.valid, Bool.and_eq_true, List.all_eq_true, decide_eq_true_eq] at hv
-  cases hc : n.val.toList.contains '\x00' with
-  | false => rfl
-  | true => have := hv.2 '\x00' (List.contains_iff_mem.mp hc); simp at this
-
-private theorem deleteUnfollow_sql_sound : CmdSqlSound deleteUnfollowHandler SocialRep := by
-  intro _ cmd; cases cmd with
-  | delete author pid =>
-    have hnb := name_valid_bytes author; have hnn := name_valid_no_nul author
-    have hval : (RookeryDb.postsRef.deleteOp (author.val, pid)).sql.valid = true := by
-      have htab : RookeryDb.postsRef.table.valid = true := by decide
-      have hkn : RookeryDb.postsRef.table.key = 2 := rfl
-      have htake : RookeryDb.postsRef.table.columns.take 2 = [{ name := "author", ty := .text }, { name := "id", ty := .int }] := by decide
-      have hadm : RookeryDb.postsRef.table.admitsKey [.text author.val, .int pid] = true := by
-        simp only [Table.admitsKey, hkn, htake, Table.rowBytes_max, List.length_cons, List.length_nil,
-          List.zip_cons_cons, List.zip_nil_right, List.all_cons, List.all_nil, List.map_cons, List.map_nil,
-          List.sum_cons, List.sum_nil, Column.admits, Value.hasTy, Value.wireBytes, Bool.and_eq_true, decide_eq_true_eq]
-        exact ⟨⟨rfl, hnn, trivial, trivial⟩, by omega⟩
-      have hkey : RookeryDb.postsRef.codec.key.encode (author.val, pid) = [.text author.val, .int pid] := rfl
-      simp only [TableRef.deleteOp, SqlOp.valid, htab, hkey, hadm, Bool.and_self]
-    have hsound : (RookeryDb.postsRef.deleteOp (author.val, pid)).SqlSound SocialRep := fun s raw ⟨hm, hp, hf, hw⟩ => by
-      obtain ⟨res, raw', _, hsql, hdec, hset, hp', hholds, hrows⟩ := RookeryDb.postsRef.delete_sql_sound (author.val, pid) hval s raw hp
-      refine ⟨res, raw', hsql, hdec, ?_, hp', ?_, ?_⟩ <;> rw [hset]
-      · exact hm.frame (fun _ _ => rfl) (by decide) hholds hrows
-      · exact hf.frame (fun _ _ => rfl) (by decide) hholds hrows
-      · exact hw.frame (fun _ _ => rfl) (by decide) hholds hrows
-    unfold deleteUnfollowHandler deleteTxn
-    exact DbM.allSqlSound_bind ⟨hsound, fun _ => trivial⟩ fun b => by cases b <;> exact DbM.allSqlSound_pure _
-  | unfollow follower followee =>
-    have hfb := name_valid_bytes follower; have hwb := name_valid_bytes followee
-    have hfn := name_valid_no_nul follower; have hwn := name_valid_no_nul followee
-    have hval : (RookeryDb.followsRef.deleteOp (follower.val, followee.val)).sql.valid = true := by
-      have htab : RookeryDb.followsRef.table.valid = true := by decide
-      have hkn : RookeryDb.followsRef.table.key = 2 := rfl
-      have htake : RookeryDb.followsRef.table.columns.take 2 = [{ name := "follower", ty := .text }, { name := "followee", ty := .text }] := by decide
-      have hadm : RookeryDb.followsRef.table.admitsKey [.text follower.val, .text followee.val] = true := by
-        simp only [Table.admitsKey, hkn, htake, Table.rowBytes_max, List.length_cons, List.length_nil,
-          List.zip_cons_cons, List.zip_nil_right, List.all_cons, List.all_nil, List.map_cons, List.map_nil,
-          List.sum_cons, List.sum_nil, Column.admits, Value.hasTy, Value.wireBytes, Bool.and_eq_true, decide_eq_true_eq]
-        exact ⟨⟨rfl, hfn, hwn, trivial⟩, by omega⟩
-      have hkey : RookeryDb.followsRef.codec.key.encode (follower.val, followee.val) = [.text follower.val, .text followee.val] := rfl
-      simp only [TableRef.deleteOp, SqlOp.valid, htab, hkey, hadm, Bool.and_self]
-    have hsound : (RookeryDb.followsRef.deleteOp (follower.val, followee.val)).SqlSound SocialRep := fun s raw ⟨hm, hp, hf, hw⟩ => by
-      obtain ⟨res, raw', _, hsql, hdec, hset, hf', hholds, hrows⟩ := RookeryDb.followsRef.delete_sql_sound (follower.val, followee.val) hval s raw hf
-      refine ⟨res, raw', hsql, hdec, ?_, ?_, hf', ?_⟩ <;> rw [hset]
-      · exact hm.frame (fun _ _ => rfl) (by decide) hholds hrows
-      · exact hp.frame (fun _ _ => rfl) (by decide) hholds hrows
-      · exact hw.frame (fun _ _ => rfl) (by decide) hholds hrows
-    unfold deleteUnfollowHandler unfollowTxn
-    exact DbM.allSqlSound_bind (DbM.allSqlSound_bind ⟨hsound, fun _ => trivial⟩ fun _ => DbM.allSqlSound_pure _) fun _ => DbM.allSqlSound_pure _
-
-theorem socialRep_empty : SocialRep RookeryDb.empty (Db.Db.empty RookeryDb.schema) := by
-  have hm : (Db.Db.empty RookeryDb.schema).rows RookeryDb.membersRef.name = [] := by decide
-  have hp : (Db.Db.empty RookeryDb.schema).rows RookeryDb.postsRef.name = [] := by decide
-  have hf : (Db.Db.empty RookeryDb.schema).rows RookeryDb.followsRef.name = [] := by decide
-  have hw : (Db.Db.empty RookeryDb.schema).rows RookeryDb.windowsRef.name = [] := by decide
-  exact ⟨⟨by decide, fun _ h => by simp [RookeryDb.empty, EmptyCollection.emptyCollection, TableMap.empty] at h, by simp [RookeryDb.empty, EmptyCollection.emptyCollection, TableMap.empty, hm]⟩,
-         ⟨by decide, fun _ h => by simp [RookeryDb.empty, EmptyCollection.emptyCollection, TableMap.empty] at h, by simp [RookeryDb.empty, EmptyCollection.emptyCollection, TableMap.empty, hp]⟩,
-         ⟨by decide, fun _ h => by simp [RookeryDb.empty, EmptyCollection.emptyCollection, TableMap.empty] at h, by simp [RookeryDb.empty, EmptyCollection.emptyCollection, TableMap.empty, hf]⟩,
-         ⟨by decide, fun _ h => by simp [RookeryDb.empty, EmptyCollection.emptyCollection, TableMap.empty] at h, by simp [RookeryDb.empty, EmptyCollection.emptyCollection, TableMap.empty, hw]⟩⟩
-
-/-- Whole-program SQL simulation (`DbM.Store.invariant_sql`) preserving `SocialRep` and `Valid`. -/
+/-- Every raw database the store reaches, running every command of `cmdHandler` as SQL, stores a
+`Valid` `RookeryDb`. -/
 theorem social_invariant_sql :
-    (DbM.Store.sqlSpec deleteUnfollowHandler (Db.Db.empty RookeryDb.schema)).Invariant
-      (fun w => ∃ s : RookeryDb, SocialRep s w.db ∧ Valid config s) :=
-  DbM.Store.invariant_sql socialRep_empty (valid_empty config)
-    (fun {_} cmd m db h => by
-      cases cmd with
-      | delete a pid => exact DbM.wp_mono (deleteTxn_stepOk a.val pid m h) fun _ _ hok => hok.1
-      | unfollow f w => exact DbM.wp_mono (unfollowTxn_stepOk f.val w.val m h) fun _ _ hok => hok.1)
-    deleteUnfollow_sql_sound
+    (DbM.Store.sqlSpec (cmdHandler config) (Db.Db.empty RookeryDb.schema)).Invariant
+      (fun w => ∃ s : RookeryDb, Tables.Rep s w.db ∧ Valid config s) :=
+  DbM.Store.invariant_sql RookeryDb.rep_empty (valid_empty config)
+    (cmdHandler_preserves_valid config)
 
 end Rookery
