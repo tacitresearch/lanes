@@ -155,11 +155,11 @@ import Lanes.Lib.Encoding.Json.SafeSound
 /-- info: 'Lanes.Db.Jobs.Queue.spent_zero_attempts_false' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Jobs.Queue.spent_zero_attempts_false
 
-/-- info: 'Lanes.Db.Jobs.Queue.claimedSafe_no_wrap' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.claimedSafe_no_wrap
+/-- info: 'Lanes.Db.Jobs.Queue.claimed_no_wrap' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.claimed_no_wrap
 
-/-- info: 'Lanes.Db.Jobs.Queue.finishedSafe_no_wrap' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.finishedSafe_no_wrap
+/-- info: 'Lanes.Db.Jobs.Queue.finished_no_wrap' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.finished_no_wrap
 
 /-- info: 'Lanes.Db.Jobs.Queue.claimM_deadLetters_poison' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Jobs.Queue.claimM_deadLetters_poison

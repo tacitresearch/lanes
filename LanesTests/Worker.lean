@@ -188,7 +188,7 @@ def transactionTests : List (String × Bool) :=
       let maxJob : Job String :=
         { id := 0, key := "max", work := "sweep", due_ms := 0, status := .pending, attempts := 1,
           lease := 1, every_ms := 500, runs := Int64.maxValue, created_at_ms := 42 }
-      let after := cfg.finishedSafe 100 maxJob .ok
+      let after := cfg.finished 100 maxJob .ok
       after.status == .failed && after.runs == Int64.maxValue && after.lease == 2
         && after.created_at_ms == 42),
     ("jobs: created_at_ms is recorded on enqueue and preserved across claim, finish, and cancel",

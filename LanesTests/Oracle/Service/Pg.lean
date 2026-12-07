@@ -211,7 +211,7 @@ def JobStep.run : JobStep → TxnM Db (List Out)
       match (Jobs.JobRow.ofRow raw).bind queue.decodeJobRow with
       | some j =>
         if j.status == .pending && j.due_ms ≤ now_ms then
-          let j' := jobs.claimedSafe now_ms j
+          let j' := jobs.claimed now_ms j
           discard <| runWriteBool (.update queue.table (Jobs.JobRow.toRow (queue.encodeJobRow j')) false) rfl
           return [.row (if j'.status == .pending then some (Jobs.JobRow.toRow (queue.encodeJobRow j')) else none)]
         else return [.row none]
@@ -224,7 +224,7 @@ def JobStep.run : JobStep → TxnM Db (List Out)
       | none => return [.flag false]
       | some j =>
         if j.status == .pending && j.lease == lease then
-          let j' := jobs.finishedSafe now_ms j (if ok then .ok else .retry "no")
+          let j' := jobs.finished now_ms j (if ok then .ok else .retry "no")
           return [.flag (← runWriteBool (.update queue.table (Jobs.JobRow.toRow (queue.encodeJobRow j')) false) rfl)]
         else return [.flag false]
   | .cancel key => do
