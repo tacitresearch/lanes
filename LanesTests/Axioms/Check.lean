@@ -154,3 +154,19 @@ import Lanes.Semantics
 
 /-- info: 'Lanes.Check.Service.Tasks.invariant_all' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Check.Service.Tasks.invariant_all
+
+-- Lanes.Check.ServiceLiveSound
+/-- info: 'Lanes.Check.Service.next_stepped' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Check.Service.next_stepped
+
+/-- info: 'Lanes.Check.Service.Live.base_step' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Check.Service.Live.base_step
+
+/-- info: 'Lanes.Check.Service.Live.invariant_of_served' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Check.Service.Live.invariant_of_served
+
+/-- info: 'Lanes.Check.Service.Live.shown_forward' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Check.Service.Live.shown_forward
+
+/-- info: 'Lanes.Check.Service.Live.recorded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Check.Service.Live.recorded

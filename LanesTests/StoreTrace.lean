@@ -44,7 +44,7 @@ def unseen (s : St S E Q A) : List (St S E Q A) :=
   (s.tasks.zipIdx.flatMap fun (r, i) =>
     match app.left r with
     | .done _ => []
-    | .query .. | .txn .. | .call .. => (app.stepTask s i r).map (·.2))
+    | .query .. | .txn .. | .watch .. | .call .. => (app.stepTask s i r).map (·.2))
   ++ (app.lateSteps s).map (·.2)
 
 def called (c : Call Q) (s : St S E Q A) : List (St S E Q A) :=
@@ -55,7 +55,7 @@ def replied (reply : Reply E A) (s : St S E Q A) : List (St S E Q A) :=
     match app.left r with
     | .done outcome =>
       if r.start.id = reply.id ∧ same outcome reply.outcome then (app.stepTask s i r).map (·.2) else []
-    | .query .. | .txn .. | .call .. => []
+    | .query .. | .txn .. | .watch .. | .call .. => []
 
 def closure : Nat → List (St S E Q A) → List (St S E Q A)
   | 0, states => states

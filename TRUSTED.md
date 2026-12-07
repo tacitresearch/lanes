@@ -332,7 +332,7 @@ Trusted of every C file (`native/`):
 ### Serving with a store
 
 `Lanes/Web/IO/Store.lean`, 44 lines\
-`Lanes/Web/IO/Router.lean`, 617 lines
+`Lanes/Web/IO/Router.lean`, 610 lines
 
 - **Trusted:** `Http.App.serveEffect` runs pure `RouteEff` branches inline on the core loop, dispatch `.query`, `.liveQuery`, and `.txn` directly to each
   core's `Cores.EffectDriver`, and offload `.hashPassword`, `.verifyPassword`, `.httpCall`, `.ext`,
@@ -383,7 +383,7 @@ Trusted of every C file (`native/`):
 
 ### The store in memory
 
-`Lanes/Web/IO/Memory.lean`, 310 lines
+`Lanes/Web/IO/Memory.lean`, 263 lines
 
 - **Trusted:**
   - Each `DbM` transaction, query, live watch, and schema declaration is one `modifyGet` of the one
@@ -402,7 +402,7 @@ Trusted of every C file (`native/`):
 
 ### The worker of a jobs table
 
-`Lanes/Web/IO/Jobs.lean`, 116 lines
+`Lanes/Web/IO/Jobs.lean`, 121 lines
 
 - **Does:** Performs the steps of a lease worker's programs (`Lanes/Db/Lease.lean`): a ticker
   starts a round when `Lease.next` allows one, and a task for each start `Lease.follow` gives.
@@ -850,7 +850,7 @@ rolls back, for the oracle and an application's checks only (`Lanes.Services.Pos
 
 `Lanes/Services/Postgres/EngineState.lean`, 713 lines\
 `Lanes/Services/Postgres/CoreState.lean`, 183 lines\
-`Lanes/Web/LiveState.lean`, 444 lines\
+`Lanes/Web/LiveState.lean`, 458 lines\
 `Lanes/Web/CoresTypes.lean`, 198 lines\
 `Lanes/Web/ServerConfig.lean`, 131 lines
 

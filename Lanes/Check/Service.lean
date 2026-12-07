@@ -6,9 +6,10 @@ module
 
 public import Lanes.Check.Dst
 public import Lanes.Check.Lasso
+public import Lanes.Db.Memory
 public import Lanes.Db.Program
 public import Lanes.Model.Rpc
-public import Lanes.Web.Http.EffectRouter
+public import Lanes.Web.LiveState
 
 /-! A service as a transition system: tasks of transactions and outside calls take their steps in any order, crash, and meet a store that fails. -/
 
@@ -22,6 +23,8 @@ open Lanes.Db
 ran is kept as the database it ran on, and its answer computed again from there. -/
 inductive Seen (S A : Type) where
   | ran (db : S) (moment : Moment) (firstId : Int64)
+  /-- A live query that ran at `version`; `spans` is none when the raw tables did not answer it. -/
+  | watched (db : S) (moment : Moment) (version : Version) (spans : Option (List Span))
   | failed
   | unknown
   | replied (reply : Model.Rpc.Reply A)
@@ -35,6 +38,15 @@ def said {eff : Effect} {S E β : Type} [Tables S] (t : DbM eff S E β) (db : S)
   | .ok (a, _, _) => .ok a
   | .error e => .aborted e
 
+/-- A live query's answer: the query's own, with the version and the spans the store read. -/
+def watchSaid {S E β : Type} [Tables S] (q : QueryME S E β) (db : S) (moment : Moment)
+    (version : Version) (spans : Option (List Span)) : Outcome E (β × Version × List Span) :=
+  match said q db moment 0, spans with
+  | .ok a, some spans => .ok (a, version, spans)
+  | .ok _, none => .failed (.refused "the store's tables did not answer the live query")
+  | .aborted e, _ => .aborted e
+  | .failed why, _ => .failed why
+  | .unknown why, _ => .unknown why
 
 def rest {S E Q A R : Type} [Tables S] : List (Seen S A) → Program S E Q A R → Program S E Q A R
   | [], t => t
@@ -46,12 +58,18 @@ def rest {S E Q A R : Type} [Tables S] : List (Seen S A) → Program S E Q A R �
     | .txn c k, .ran db moment firstId => rest seen (k (said c db moment firstId))
     | .txn _ k, .failed => rest seen (k (.failed .conflict))
     | .txn _ k, .unknown => rest seen (k (.unknown Outcome.lostCommit))
+    | .watch q k, .watched db moment version spans =>
+      rest seen (k (watchSaid q db moment version spans))
+    | .watch _ k, .failed => rest seen (k (.failed .conflict))
+    | .watch _ k, .unknown => rest seen (k (.unknown Outcome.lostCommit))
     | .call _ _ k, .replied reply => rest seen (k reply)
     | .done r, _ => .done r
-    | .query q k, .replied _ => .query q k
-    | .txn c k, .replied _ => .txn c k
+    | .query q k, .replied _ | .query q k, .watched .. => .query q k
+    | .txn c k, .replied _ | .txn c k, .watched .. => .txn c k
+    | .watch q k, .replied _ | .watch q k, .ran .. => .watch q k
     | .call request deadline_ms k, .ran .. | .call request deadline_ms k, .failed
-    | .call request deadline_ms k, .unknown => .call request deadline_ms k
+    | .call request deadline_ms k, .unknown | .call request deadline_ms k, .watched .. =>
+      .call request deadline_ms k
 
 structure Running (X S A : Type) where
   start : X
@@ -77,6 +95,11 @@ structure App (X S : Type) [Tables S] (E Q A R D OE : Type) where
   /-- Whether properties may read the result of a task. -/
   keep : X → Bool := fun _ => true
   db : S
+  /-- The tables that store a database, which a live query's spans are read from; with none, a
+  live query is answered with no spans. -/
+  raw : Option (S → Lanes.Db.Db) := none
+  /-- The tables a live query may read (`Db.liveChecked`). -/
+  liveTables : List String := []
   /-- Tasks started once each, in any order. -/
   todo : List X := []
   /-- Tasks that may start now, given the database, the time and the starts of those in flight. -/
@@ -115,6 +138,8 @@ structure State (X S A R D : Type) where
   now_ms : Nat
   nextId : Int64
   nextCall : Nat := 0
+  /-- The transactions committed: a live query's version is their count. -/
+  commits : Nat := 0
   todo : List X
   tasks : List (Running X S A) := []
   /-- Tasks as they were when a transaction of theirs was answered `unknown`: it may commit yet. -/
@@ -180,8 +205,22 @@ def moment (s : State X S A R D) : Moment := { now_ms := s.now_ms, seed := app.s
 
 def commit {β : Type} (c : TxnME S E β) (s : State X S A R D) : State X S A R D :=
   match c.run (app.moment s) (ids s.nextId) 0 s.db with
-  | .ok (_, db, used) => { s with db, nextId := s.nextId + Int64.ofNat used }
+  | .ok (_, db, used) => { s with db, nextId := s.nextId + Int64.ofNat used, commits := s.commits + 1 }
   | .error _ => s
+
+/-- The spans a live query reads of `db` after `commits` commits: those of the store's own
+attempt on the raw tables, none when they do not answer it. -/
+def reads {β : Type} (q : QueryME S E β) (moment : Moment) (db : S) (commits : Nat) :
+    Option (List Span) :=
+  match app.raw with
+  | none => some []
+  | some raw =>
+    match liveChecked app.liveTables (Retry.loop 1 0 [Memory.watched q moment (raw db) commits]) with
+    | .ok (_, _, spans) => some spans
+    | .aborted _ | .failed _ | .unknown _ => none
+
+def watched {β : Type} (q : QueryME S E β) (s : State X S A R D) : Seen S A :=
+  .watched s.db (app.moment s) (Version.ofCount s.commits) (app.reads q (app.moment s) s.db s.commits)
 
 def left (r : Running X S A) : Program S E Q A R := rest r.seen (app.task r.start)
 
@@ -230,6 +269,9 @@ def stepTask (s : State X S A R D) (i : Nat) (r : Running X S A) :
   | .txn c _ =>
     (.step i r.start .ran, put (app.commit c s) i { r with seen := r.seen ++ [ran] })
       :: storeFaults s i r fun s => { s with lost := s.lost ++ [r] }
+  | .watch q _ =>
+    (.step i r.start .ran, put s i { r with seen := r.seen ++ [app.watched q s] })
+      :: storeFaults s i r id
   | .call request deadline_ms _ =>
     match r.call with
     | none =>
@@ -266,7 +308,7 @@ def lateSteps (s : State X S A R D) : List (Label X A OE × State X S A R D) :=
     let s' := { s with lost := s.lost.eraseIdx i }
     match app.left r with
     | .txn c _ => (.late i r.start, app.commit c s')
-    | .done _ | .query .. | .call .. => (.late i r.start, s')
+    | .done _ | .query .. | .watch .. | .call .. => (.late i r.start, s')
 
 def eventSteps (s : State X S A R D) : List (Label X A OE × State X S A R D) :=
   (app.events s.outside).filterMap fun (e, xs) =>
@@ -335,6 +377,25 @@ structure Routes (Q : Type → Type u) (Cmd : Type → Type v) (Ext : Type → T
   http : OutboundHttpReq → Option (OQ × Nat) := fun _ => none
   heard : Model.Rpc.Reply OA → Except String OutboundHttpResp := fun _ => .error "no answer"
   streamMaxChunks : Nat := 100000
+  /-- The token a live query's route is given, as the server gives one with no live keys. -/
+  mint : String → Version → List Span → LiveToken := fun topic v _ =>
+    { topic, version := v.xmax, versionHeader := some (Live.version v) }
+
+/-- The routes as a server with live keys serves `request` at `now_s`: a live query's token is
+the one the server mints (`Live.Runner.mint`). -/
+def Routes.serving {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {S E OQ OA : Type}
+    [Tables S] (rt : Routes Q Cmd Ext S E OQ OA) (opts : Live.Options) (keys : Auth.Keys)
+    (now_s : Nat) (request : Request) : Routes Q Cmd Ext S E OQ OA :=
+  { rt with mint := Live.Runner.mint opts keys now_s request }
+
+/-- What a route is told of its live query: its answer, and a token when it was answered. -/
+def Routes.told {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {S E OQ OA β : Type}
+    [Tables S] (rt : Routes Q Cmd Ext S E OQ OA) (topic : String) :
+    Outcome E (β × Version × List Span) → Outcome E β × Option LiveToken
+  | .ok (a, v, spans) => (.ok a, some (rt.mint topic v spans))
+  | .aborted e => (.aborted e, none)
+  | .failed why => (.failed why, none)
+  | .unknown why => (.unknown why, none)
 
 def Routes.task {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {S E OQ OA R : Type}
     [Tables S]     (rt : Routes Q Cmd Ext S E OQ OA) (observe : Response → R) :
@@ -342,7 +403,7 @@ def Routes.task {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Ty
   | .pure resp => .done (observe resp)
   | .query q k => .query (rt.query q) fun o => task rt observe (k o)
   | .liveQuery q topic k =>
-    .query (rt.query q) fun o => task rt observe (k o (some { topic, version := 0 }))
+    .watch (rt.query q) fun o => task rt observe (k (rt.told topic o).1 (rt.told topic o).2)
   | .txn c k => .txn (rt.cmd c) fun o => task rt observe (k o)
   | .hashPassword pw k => task rt observe (k (rt.hash pw))
   | .verifyPassword pw stored k => task rt observe (k (rt.verify pw stored))

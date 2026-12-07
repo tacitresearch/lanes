@@ -875,6 +875,20 @@ def tasks : Service.Tasks (theApp) where
       · cases hshape
       · cases tries <;> cases hshape
       · cases hshape
+  watch := by
+    intro db d n x c β t k _ ⟨hheld, hshape⟩ o
+    rcases x with f | ⟨worker, limit | job⟩
+    · obtain ⟨p, hfront, hshape⟩ := hshape
+      cases p with
+      | watch t' k' =>
+        cases hshape
+        exact ⟨⟨(fun _ hj => nomatch hj), k' o, hfront o, rfl⟩, fun z _ _ hj => nomatch hj⟩
+      | _ => cases hshape
+    · rcases hshape with hshape | ⟨jobs, hshape, -⟩ <;> cases hshape
+    · rcases hshape with ⟨hshape, -⟩ | ⟨verdict, tries, hshape, -⟩ | ⟨res, hshape, -⟩
+      · cases hshape
+      · cases tries <;> cases hshape
+      · cases hshape
   txn hworld hT := P.task_txn hworld hT
   commit := by
     intro db d n β t moment firstId a db' used htxn hworld hrun hfits

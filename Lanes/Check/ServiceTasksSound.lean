@@ -27,9 +27,14 @@ def Fed : List (Seen S A) → Program S E Q A R → Prop
     | .txn c k, .ran db moment firstId => Fed seen (k (said c db moment firstId))
     | .txn _ k, .failed => Fed seen (k (.failed .conflict))
     | .txn _ k, .unknown => Fed seen (k (.unknown Outcome.lostCommit))
+    | .watch q k, .watched db moment version spans =>
+      Fed seen (k (watchSaid q db moment version spans))
+    | .watch _ k, .failed => Fed seen (k (.failed .conflict))
+    | .watch _ k, .unknown => Fed seen (k (.unknown Outcome.lostCommit))
     | .call _ _ k, .replied reply => Fed seen (k reply)
     | .done _, _ | .query .., .replied _ | .txn .., .replied _ | .call .., .ran ..
-    | .call .., .failed | .call .., .unknown => False
+    | .call .., .failed | .call .., .unknown | .query .., .watched .. | .txn .., .watched ..
+    | .watch .., .replied _ | .watch .., .ran .. | .call .., .watched .. => False
 
 theorem rest_append : ∀ (seen more : List (Seen S A)) {t : Program S E Q A R}, Fed seen t →
     rest (seen ++ more) t = rest more (rest seen t)
@@ -77,6 +82,8 @@ structure Tasks (app : App X S E Q A R D OE) where
     (app.follow x result).Pairwise fun y y' => Apart ⟨y, none, app.task y⟩ ⟨y', none, app.task y'⟩
   query : ∀ {db d n x c β} {q : QueryME S E β} {k}, World db d n → Task db d n ⟨x, c, .query q k⟩ →
     ∀ o, Task db d n ⟨x, c, k o⟩ ∧ ∀ z, Apart ⟨x, c, .query q k⟩ z → Apart ⟨x, c, k o⟩ z
+  watch : ∀ {db d n x c β} {q : QueryME S E β} {k}, World db d n → Task db d n ⟨x, c, .watch q k⟩ →
+    ∀ o, Task db d n ⟨x, c, k o⟩ ∧ ∀ z, Apart ⟨x, c, .watch q k⟩ z → Apart ⟨x, c, k o⟩ z
   txn : ∀ {db d n x c β} {t : TxnME S E β} {k}, World db d n → Task db d n ⟨x, c, .txn t k⟩ →
     Txn db d t ∧
     (∀ o, (∀ a, o ≠ .ok a) → Task db d n ⟨x, c, k o⟩ ∧
@@ -327,7 +334,8 @@ theorem Holds.stepTask (h : p.Holds s) {i : Nat} {r : Running X S A} {l : Label 
           (by rw [heq]; trivial) rfl rfl rfl rfl (.inl rfl) rfl
       | ok res =>
         obtain ⟨a, db', used⟩ := res
-        have hcommit : app.commit c s = { s with db := db', nextId := s.nextId + Int64.ofNat used } := by
+        have hcommit : app.commit c s =
+            { s with db := db', nextId := s.nextId + Int64.ofNat used, commits := s.commits + 1 } := by
           simp [App.commit, hrun]
         rw [hcommit] at hfits ⊢
         have hleft : app.left { r with seen := r.seen ++ [.ran s.db (app.moment s) s.nextId] } = k (.ok a) :=
@@ -348,6 +356,31 @@ theorem Holds.stepTask (h : p.Holds s) {i : Nat} {r : Running X S A} {l : Label 
       · obtain ⟨-, rfl⟩ := hstep
         exact hsaw .unknown (.unknown Outcome.lostCommit) (fun _ h => by cases h) (by rw [heq]; rfl)
           (by rw [heq]; trivial) rfl rfl rfl rfl (.inr rfl) rfl
+  · next β q k heq =>
+    rw [heq] at hT
+    have hsaw : ∀ (saw : Seen S A) (o : Outcome E (β × Version × List Span)),
+        rest [saw] (app.left r) = k o →
+        Fed [saw] (app.left r) → ∀ {s₁ : State X S A R D}, s₁.db = s.db → s₁.outside = s.outside →
+        s₁.nextCall = s.nextCall → s₁.tasks = s.tasks.set i { r with seen := r.seen ++ [saw] } →
+        s₁.lost = s.lost → s₁.todo = s.todo → p.Holds s₁ := by
+      intro saw o hrest hfed' s₁ hdb hout hcall htasks hlost htodo
+      have hleft : app.left { r with seen := r.seen ++ [saw] } = k o := (left_saw hfed).trans hrest
+      obtain ⟨hT', hA⟩ := p.watch h.world hT o
+      refine h.replace p hi htasks (by rw [hdb, hout, hcall]; exact h.world)
+        (fun z hz => by rw [hdb, hout, hcall]; exact hz) ?_ (fun z _ hz => ?_)
+        (Fed.append _ _ hfed hfed') (by rw [hlost, hdb, hout]; exact h.lost) htodo
+      · rw [hdb, hout, hcall]; simpa [App.seat, App.put, hleft] using hT'
+      · simpa [App.seat, App.put, hleft] using hA z (by simpa [App.seat, heq] using hz)
+    simp only [List.mem_cons, Prod.mk.injEq] at hstep
+    rcases hstep with ⟨-, rfl⟩ | hstep
+    · exact hsaw _ _ (by rw [heq]; rfl) (by rw [heq]; trivial) rfl rfl rfl rfl rfl rfl
+    · simp only [App.storeFaults, List.mem_append] at hstep
+      rcases hstep with hstep | hstep <;> split at hstep <;>
+        simp only [List.mem_singleton, Prod.mk.injEq, List.not_mem_nil] at hstep
+      · obtain ⟨-, rfl⟩ := hstep
+        exact hsaw .failed _ (by rw [heq]; rfl) (by rw [heq]; trivial) rfl rfl rfl rfl rfl rfl
+      · obtain ⟨-, rfl⟩ := hstep
+        exact hsaw .unknown _ (by rw [heq]; rfl) (by rw [heq]; trivial) rfl rfl rfl rfl rfl rfl
   · next request deadline_ms k heq =>
     rw [heq] at hT
     split at hstep
@@ -433,7 +466,8 @@ theorem Holds.next (h : p.Holds s) {l : Label X A OE} (hstep : (l, s') ∈ app.n
       | ok res =>
         obtain ⟨a, db', used⟩ := res
         have hcommit : app.commit c { s with lost := s.lost.eraseIdx i } =
-            { s with lost := s.lost.eraseIdx i, db := db', nextId := s.nextId + Int64.ofNat used } := by
+            { s with lost := s.lost.eraseIdx i, db := db', nextId := s.nextId + Int64.ofNat used
+                     commits := s.commits + 1 } := by
           simp only [App.commit]; rw [show app.moment { s with lost := s.lost.eraseIdx i } = app.moment s from rfl, hrun]
         rw [hcommit] at hfits ⊢
         obtain ⟨hworld, hstable, hlate⟩ := p.commit htxn h.world hrun hfits
