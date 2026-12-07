@@ -5,9 +5,9 @@ import Lanes.Services.Sqlite.IO.Database
 /-!
 `rookery [--memory] [port] [secrets] [memory_kib] [maxPerWindow] [lockout_s]`.
 
-Serves on `--memory`, `DATABASE_URL=sqlite:PATH`, or PostgreSQL (`DATABASE_URL` / `PG*` /
-`LANES_DB_*`) using schema-generated DDL (`RookeryDb.postgresDdl` / `RookeryDb.sqliteDdl`),
-verifying `RookeryDb.schema` before listening directly on per-core loops via `App.serveEffect`.
+Serves in memory (`--memory`), on SQLite (`DATABASE_URL=sqlite:PATH`), or on PostgreSQL
+(`DATABASE_URL`, `PG*`, `LANES_DB_*`). It runs the migrations and refuses to start on tables that
+differ from `RookeryDb.schema`.
 -/
 
 open Lanes Rookery
@@ -57,7 +57,7 @@ def fail (ps : List String) : IO UInt32 := do
   return 1
 
 def runDeployment (d : Serve.Deployment) (host : String)
-    (backend : Http.Cores.EffectBackend RookeryQuery RookeryTxn RookeryError)
+    (backend : Http.Cores.EffectBackend RookeryQuery Cmd RookeryError)
     (announcements : Db.Announcements) (counts : Db.Counts) : IO UInt32 := do
   let server ← Serve.start backend d (some announcements) counts.metrics
   IO.println s!"rookery listening on http://{host}:{server.port}"
@@ -106,13 +106,13 @@ def main (args : List String) : IO UInt32 := do
     let mem ← Db.Memory.Database.new (counts := some counts)
     if let .error ps ← mem.declareSchema RookeryDb.schema then return ← fail ps
     runDeployment d e.host
-      (mem.effectBackendTxnME RookeryDb RookeryError liveTables) { listen := mem.listen } counts
+      (mem.effectBackendE (cmdHandler config) liveTables Cmd.kind) { listen := mem.listen } counts
   else if let some path := Db.Choice.sqlite? conninfo then
     let sq ← Sqlite.Database.open path sqliteMigrations (counts := some counts)
     let ps ← (sq.prepareSchema RookeryDb.schema).block
     unless ps.isEmpty do sq.close; return ← fail ps
     let code ← runDeployment d e.host
-      (sq.effectBackendTxnME RookeryDb RookeryError liveTables) { listen := sq.listen } counts
+      (sq.effectBackendE (cmdHandler config) liveTables Cmd.kind) { listen := sq.listen } counts
     sq.close
     return code
   else
@@ -126,6 +126,6 @@ def main (args : List String) : IO UInt32 := do
     let ps ← (pg.prepareSchema RookeryDb.schema liveTables).block
     unless ps.isEmpty do Lanes.block pg.close; return ← fail ps
     let code ← runDeployment d e.host
-      (pg.effectBackendTxnME RookeryDb RookeryError liveTables) { listen := pg.listen } counts
+      (pg.effectBackendE (cmdHandler config) liveTables Cmd.kind) { listen := pg.listen } counts
     Lanes.block pg.close
     return code

@@ -172,7 +172,7 @@ def runEmbedded (dir : System.FilePath) : IO (List (String × Bool)) := Lanes.bl
           origin, secure := false }
       server := { host := "127.0.0.1", port := 0, cores := 1, poll_ms := 20 } }
   let srv ← Serve.start
-    (mem.effectBackendTxnME RookeryDb RookeryError liveTables) d (some { listen := mem.listen }) counts.metrics
+    (mem.effectBackendE (cmdHandler d.config) liveTables Cmd.kind) d (some { listen := mem.listen }) counts.metrics
   let (memOk, memDiag) ← try
       let b ← browser srv.port
       let up ← signUp b "ann" "ann password"
