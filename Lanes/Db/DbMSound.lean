@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Db.DbM
+import all Lanes.Db.DbMCore
 
 /-!
 Soundness proofs and verification toolkit for `DbM`: retry-memoized `freshId` equivalence

@@ -6,6 +6,9 @@ module
 
 public import Lanes.Db.Footprint
 public import Lanes.Proof.List.Basic
+import all Lanes.Db.Basic
+import all Lanes.Db.Query
+import all Lanes.Db.Footprint
 
 /-! # Live change/span soundness: disjointness, table-level fallback, and bucket-index coverage -/
 
@@ -86,7 +89,7 @@ theorem Change.covers_ofRow (t : Table) (r : Row) : (Change.ofRow t r).covers t.
     Option.getD_some]
   split <;> simp
 
-theorem Change.covers_ofKey {t : Table} {k row : Row} (h : t.hasKey k row = true) :
+private theorem Change.covers_ofKey {t : Table} {k row : Row} (h : t.hasKey k row = true) :
     (Change.ofKey t k).covers t.name row = true := by
   have hk : row.take t.key = k := by simpa [Table.hasKey, Table.keyOf] using h
   subst hk
@@ -95,7 +98,7 @@ theorem Change.covers_ofKey {t : Table} {k row : Row} (h : t.hasKey k row = true
   simp only [List.length_take] at hn
   simp [cell, List.getD_eq_getElem?_getD, (Nat.lt_min.mp hn).1, (Nat.lt_min.mp hn).2]
 
-theorem filter_insertSorted (t : Table) {p : Row → Bool} {r : Row} (hr : p r = false) :
+private theorem filter_insertSorted (t : Table) {p : Row → Bool} {r : Row} (hr : p r = false) :
     ∀ rows : List Row, (t.insertSorted r rows).filter p = rows.filter p
   | [] => by simp [Table.insertSorted, hr]
   | x :: rest => by
@@ -104,7 +107,7 @@ theorem filter_insertSorted (t : Table) {p : Row → Bool} {r : Row} (hr : p r =
     · simp [List.filter_cons, hr]
     · by_cases hx : p x <;> simp [hx, filter_insertSorted t hr rest]
 
-theorem filter_without (t : Table) {p : Row → Bool} {k : Row} :
+private theorem filter_without (t : Table) {p : Row → Bool} {k : Row} :
     ∀ rows : List Row, (∀ x ∈ rows, t.hasKey k x = true → p x = false) →
       (t.without k rows).filter p = rows.filter p
   | [], _ => rfl
@@ -115,7 +118,7 @@ theorem filter_without (t : Table) {p : Row → Bool} {k : Row} :
     · simp [h, hk x List.mem_cons_self h, ih]
     · simp [List.filter_cons, h, ih]
 
-theorem filter_replace (t : Table) {p : Row → Bool} {r k : Row} (hr : p r = false) :
+private theorem filter_replace (t : Table) {p : Row → Bool} {r k : Row} (hr : p r = false) :
     ∀ rows : List Row, (∀ x ∈ rows, t.hasKey k x = true → p x = false) →
       (rows.map fun x => if t.hasKey k x then r else x).filter p = rows.filter p
   | [], _ => rfl
@@ -127,7 +130,7 @@ theorem filter_replace (t : Table) {p : Row → Bool} {r k : Row} (hr : p r = fa
 
 /-- Any `before` function that covers every row of key `k` in `rows` yields a `Change.before` that
 covers every such row. -/
-theorem Change.covers_before_of (t : Table) {before : Row → Option Change} {k x : Row}
+private theorem Change.covers_before_of (t : Table) {before : Row → Option Change} {k x : Row}
     (hb : ∀ c, before k = some c → c.covers t.name x = true) (hk : t.hasKey k x = true) :
     (Change.before t (before k) k).covers t.name x = true := by
   unfold Change.before
@@ -136,7 +139,7 @@ theorem Change.covers_before_of (t : Table) {before : Row → Option Change} {k 
   | some c => exact hb c h
 
 /-- The row of a key before a write, as the model knows it, covers every row of that key. -/
-theorem Change.covers_before (t : Table) {rows : List Row} {k x : Row} (hx : x ∈ rows)
+private theorem Change.covers_before (t : Table) {rows : List Row} {k x : Row} (hx : x ∈ rows)
     (hk : t.hasKey k x = true) :
     (Change.before t ((t.only rows k).map (Change.ofRow t)) k).covers t.name x = true := by
   refine Change.covers_before_of t (before := fun k => (t.only rows k).map (Change.ofRow t)) ?_ hk
@@ -153,12 +156,12 @@ theorem Change.covers_before (t : Table) {rows : List Row} {k x : Row} (hx : x �
   · cases hc
 
 /-- Every row of `rows` has a unique key under `t`. -/
-def Table.UniqueKeys (t : Table) (rows : List Row) : Prop :=
+@[no_expose] def Table.UniqueKeys (t : Table) (rows : List Row) : Prop :=
   ∀ x ∈ rows, ∀ y ∈ rows, t.hasKey (t.keyOf x) y = true → x = y
 
 /-- Every entry `Seen.change` finds for a table `t` (with key width `keyOf t.name`) covers every
 row of `t` in `db` with that key. -/
-def Seen.Valid (keyOf : String → Nat) (s : Seen) (db : Db) : Prop :=
+@[no_expose] def Seen.Valid (keyOf : String → Nat) (s : Seen) (db : Db) : Prop :=
   ∀ t k c, t.key = keyOf t.name → s.change t k = some c →
     ∀ x ∈ db.rows t.name, t.hasKey k x = true → c.covers t.name x = true
 

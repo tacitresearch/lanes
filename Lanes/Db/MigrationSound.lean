@@ -7,6 +7,7 @@ module
 public import Lanes.Db.Memory
 public import Lanes.Db.Migration
 public import Lanes.Proof.List.Basic
+import all Lanes.Db.Migration
 
 /-! What a proof of a migration's obligation (`Migration.Keeps`) takes apart, and the store in memory's migrations. -/
 

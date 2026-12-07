@@ -115,12 +115,12 @@ def slot (t : Tallies kinds_max) (kind : String) : String :=
 def get (t : Tallies kinds_max) (kind : String) : Tally :=
   if kind = overflow then t.other else (t.kinds.lookup kind).getD {}
 
-def change (kind : String) (f : Tally → Tally) (l : List (String × Tally)) :
+private def change (kind : String) (f : Tally → Tally) (l : List (String × Tally)) :
     List (String × Tally) :=
   l.map fun (k, c) => if k = kind then (k, f c) else (k, c)
 
 /-- Apply `f` to the tally a call of `kind` is counted in. -/
-def count (kind : String) (f : Tally → Tally) (t : Tallies kinds_max) : Tallies kinds_max :=
+@[no_expose] def count (kind : String) (f : Tally → Tally) (t : Tallies kinds_max) : Tallies kinds_max :=
   if kind = overflow then { t with other := f t.other }
   else if t.kinds.any (·.1 == kind) then
     { t with kinds := change kind f t.kinds
@@ -129,7 +129,7 @@ def count (kind : String) (f : Tally → Tally) (t : Tallies kinds_max) : Tallie
     { t with kinds := t.kinds ++ [(kind, f {})], bounded := by rw [List.length_append]; exact h }
   else { t with other := f t.other }
 
-theorem lookup_change (kind j : String) (f : Tally → Tally) : ∀ l : List (String × Tally),
+private theorem lookup_change (kind j : String) (f : Tally → Tally) : ∀ l : List (String × Tally),
     (change kind f l).lookup j = if j = kind then (l.lookup j).map f else l.lookup j
   | [] => by simp [change]
   | (k, c) :: rest => by

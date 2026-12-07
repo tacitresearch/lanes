@@ -244,23 +244,23 @@ abbrev KeyName := { s : String // ∀ c ∈ s.toList, c ≠ ':' }
 def KeyName.of? (s : String) : Option KeyName :=
   if h : ∀ c ∈ s.toList, c ≠ ':' then some ⟨s, h⟩ else none
 
-def KeyName.payload : Payload KeyName where
+private def KeyName.payload : Payload KeyName where
   encode name := name.val
   decode := KeyName.of?
 
-instance : KeyName.payload.Lawful :=
+private instance : KeyName.payload.Lawful :=
   ⟨fun name => by simpa [KeyName.payload, KeyName.of?] using name.property⟩
 
-theorem KeyName.payload_colon (name : KeyName) :
+private theorem KeyName.payload_colon (name : KeyName) :
     ∀ c ∈ (KeyName.payload.encode name).toList, c ≠ ':' := name.property
 
-def Run.keyPayload : Payload (KeyName × Run) :=
+private def Run.keyPayload : Payload (KeyName × Run) :=
   .pair KeyName.payload Run.payload KeyName.payload_colon
 
-instance : Run.keyPayload.Lawful := by unfold Run.keyPayload; infer_instance
+private instance : Run.keyPayload.Lawful := by unfold Run.keyPayload; infer_instance
 
 /-- The run's idempotency key: `name`, `:`, the job's id, `:`, the run's number. -/
-def Run.key (r : Run) (name : KeyName) : String := Run.keyPayload.encode (name, r)
+@[no_expose] def Run.key (r : Run) (name : KeyName) : String := Run.keyPayload.encode (name, r)
 
 /-- Two runs never share a key, under one name or under two. -/
 theorem Run.key_inj {a b : Run} {m n : KeyName} (h : a.key m = b.key n) : m = n ∧ a = b := by
@@ -559,13 +559,13 @@ inductive Enqueued where
 /-- Headroom reserved below `Table.rowBytes_max` on `enqueue` so a near-1MB job can still fit a
 diagnostic failure `note` (up to `200` 4-byte UTF-8 characters = `800` bytes) when transitioning
 to `.failed`. -/
-def noteHeadroom_bytes : Nat := 800
+private def noteHeadroom_bytes : Nat := 800
 
 /-- Maximum row size accepted by `enqueue`, leaving `noteHeadroom_bytes` below `Table.rowBytes_max`. -/
-def maxEnqueuedRowBytes : Nat := Table.rowBytes_max - noteHeadroom_bytes
+private def maxEnqueuedRowBytes : Nat := Table.rowBytes_max - noteHeadroom_bytes
 
 /-- Whether `j`'s row leaves `noteHeadroom_bytes` below `Table.rowBytes_max`. -/
-@[irreducible] def fitsHeadroom (j : Job W) : Bool :=
+@[irreducible, no_expose] def fitsHeadroom (j : Job W) : Bool :=
   decide (q.table.rowBytes (JobRow.toRow (q.encodeJobRow j)) ≤ maxEnqueuedRowBytes)
 
 /-- Enqueue a job with an explicit `id` inside `TxnME`, reserving `noteHeadroom_bytes` below

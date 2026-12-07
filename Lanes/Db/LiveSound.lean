@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Db.Live
+import all Lanes.Db.Live
 
 /-! # Live watches keep their bounds: at most `conns_max` connections, `watches_max` watches, `watches_per_conn_max` of a connection, and `log_max` commits -/
 

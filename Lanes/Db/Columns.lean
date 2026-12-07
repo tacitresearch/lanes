@@ -357,7 +357,7 @@ variable {α κ : Type} {t : TableOf α} (k : KeyOf t κ)
 
 /-- The single column values of `keys` encoded by `k`, if `t` has a one-column primary key and
 each key encodes to one value. -/
-def singleValues (k : KeyOf t κ) (keys : List κ) : Option (List Value) :=
+private def singleValues (k : KeyOf t κ) (keys : List κ) : Option (List Value) :=
   if t.table.key == 1 then
     keys.mapM fun key => match k.encode key with | [v] => some v | _ => none
   else none

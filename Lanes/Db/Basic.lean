@@ -118,7 +118,7 @@ def wireBytes : Value → Nat
 
 /-- Upper bound on the uncompressed bytes a value takes in a PostgreSQL B-tree index entry,
 counting its varlena header and 8-byte alignment padding. -/
-def indexBytes : Value → Nat
+private def indexBytes : Value → Nat
   | .null => 0
   | .int _ => 8
   | .bytes b => ((b.size + 4 + 7) / 8) * 8
@@ -126,14 +126,14 @@ def indexBytes : Value → Nat
   | .bool _ => 8
 
 /-- The order of kinds, for values of different types, which no valid query compares. -/
-def rank : Value → Nat
+private def rank : Value → Nat
   | .null => 0
   | .int _ => 1
   | .bytes _ => 2
   | .text _ => 3
   | .bool _ => 4
 
-def compare : Value → Value → Ordering
+@[no_expose] def compare : Value → Value → Ordering
   | .int a, .int b => Ord.compare a.toInt b.toInt
   | .bytes a, .bytes b => Ord.compare a b
   | .text a, .text b => Ord.compare a b
@@ -142,7 +142,7 @@ def compare : Value → Value → Ordering
 
 /-- Text is compared as its UTF-8 bytes are, which are the bytes the driver sends. -/
 theorem compare_text (a b : String) :
-    Value.compare (.text a) (.text b) = Ord.compare a.toUTF8 b.toUTF8 := rfl
+    Value.compare (.text a) (.text b) = Ord.compare a.toUTF8 b.toUTF8 := by rfl
 
 /-- Bytes, and so text, are compared as the lists of their bytes are. -/
 theorem compare_bytes (a b : ByteArray) :
@@ -191,7 +191,7 @@ def indexBytes_max : Nat := 2704
 def rowBytes_max : Nat := 1000000
 
 /-- Upper bound on the uncompressed bytes of a B-tree index tuple holding `vals`. -/
-def indexBytes (vals : Row) : Nat :=
+private def indexBytes (vals : Row) : Nat :=
   8 + (vals.map Value.indexBytes).sum
 
 variable (t : Table)
@@ -207,7 +207,7 @@ def rowBytes (r : Row) : Nat :=
     key + 2 * ((i.project r).map Value.wireBytes).sum
   base + key + uniques.sum
 
-def fitsBounds (r : Row) : Bool :=
+@[no_expose] def fitsBounds (r : Row) : Bool :=
   t.rowBytes r ≤ rowBytes_max
     && indexBytes (t.keyOf r) ≤ indexBytes_max
     && t.indexes.all fun i => indexBytes (i.project r) ≤ indexBytes_max
@@ -217,13 +217,13 @@ def admits (r : Row) : Bool :=
     && t.fitsBounds r
 
 /-- Whether the column at position `n` is there and never `NULL`. -/
-def required (n : Nat) : Bool := t.columns[n]?.any (!·.nullable)
+private def required (n : Nat) : Bool := t.columns[n]?.any (!·.nullable)
 
 /-- The cells a scan or a key read may name: the key's and every index's columns. -/
-def named (n : Nat) : Bool := n < t.key || t.indexes.any (·.columns.contains n)
+private def named (n : Nat) : Bool := n < t.key || t.indexes.any (·.columns.contains n)
 
 /-- Whether a foreign key constraint is well-formed against `t`. -/
-def foreignKeyValid (fk : ForeignKey) : Bool :=
+private def foreignKeyValid (fk : ForeignKey) : Bool :=
   !fk.columns.isEmpty && fk.columns.length == fk.refColumns.length
     && fk.columns.eraseDups.length == fk.columns.length
     && fk.refColumns.eraseDups.length == fk.refColumns.length
@@ -231,7 +231,7 @@ def foreignKeyValid (fk : ForeignKey) : Bool :=
     && identifier fk.refTable && fk.refColumns.all identifier
     && fk.name.all identifier
 
-def valid : Bool :=
+@[no_expose] def valid : Bool :=
   identifier t.name && t.columns.all (fun c => identifier c.name && !reservedColumns.contains c.name)
     && (t.columns.map (·.name)).eraseDups.length == t.columns.length
     && 0 < t.key && t.key ≤ t.columns.length && (List.range t.key).all t.required

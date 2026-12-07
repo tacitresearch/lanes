@@ -38,14 +38,14 @@ namespace Table
 
 variable (t : Table)
 
-def hasKey (key : Row) (r : Row) : Bool := t.keyOf r == key
+private def hasKey (key : Row) (r : Row) : Bool := t.keyOf r == key
 
 /-- Whether a row of another key has the values of `row` in a unique index. -/
 def clashes (rows : List Row) (row : Row) : Bool :=
   t.indexes.any fun i => i.unique &&
     rows.any fun r => t.keyOf r != t.keyOf row && i.project r == i.project row
 
-@[simp] theorem clashes_eq_false_of_no_unique (t : Table) (h : t.indexes.filter (·.unique) = [])
+@[simp] private theorem clashes_eq_false_of_no_unique (t : Table) (h : t.indexes.filter (·.unique) = [])
     (rows : List Row) (row : Row) : t.clashes rows row = false := by
   unfold clashes
   cases ha : t.indexes.any _ with
@@ -58,13 +58,13 @@ def clashes (rows : List Row) (row : Row) : Bool :=
     cases hmem
 
 /-- Insert by key into rows sorted by key. -/
-def insertSorted (row : Row) : List Row → List Row
+private def insertSorted (row : Row) : List Row → List Row
   | [] => [row]
   | r :: rest =>
     if compareRows (t.keyOf row) (t.keyOf r) == .lt then row :: r :: rest
     else r :: insertSorted row rest
 
-def without (key : Row) (rows : List Row) : List Row := rows.filter (!t.hasKey key ·)
+private def without (key : Row) (rows : List Row) : List Row := rows.filter (!t.hasKey key ·)
 
 end Table
 
@@ -86,7 +86,7 @@ inductive SqlCond where
   | anyOf (vs : List Value)
   deriving DecidableEq, Repr, Hashable
 
-def SqlCond.values : SqlCond → List Value
+private def SqlCond.values : SqlCond → List Value
   | .eq v | .ne v | .gt v | .ge v | .lt v | .le v => [v]
   | .isNull | .isNotNull => []
   | .like p | .ilike p => [.text p]
@@ -125,13 +125,13 @@ def holds : SqlWhere → Row → Bool
   | .or a b, r => a.holds r || b.holds r
   | .not w, r => !(w.holds r)
 
-def values : SqlWhere → List Value
+private def values : SqlWhere → List Value
   | .true_ => []
   | .atom _ c => c.values
   | .and a b | .or a b => a.values ++ b.values
   | .not w => w.values
 
-def condValid (t : Table) (n : Nat) (c : SqlCond) : Bool :=
+private def condValid (t : Table) (n : Nat) (c : SqlCond) : Bool :=
   n < t.columns.length &&
   match c with
   | .isNull | .isNotNull => true
@@ -141,7 +141,7 @@ def condValid (t : Table) (n : Nat) (c : SqlCond) : Bool :=
     vs.length ≤ Scan.in_max && vs.all fun v => v != .null && t.columns[n]?.any (·.admits v)
   | _ => c.values.all fun v => v != .null && t.columns[n]?.any (·.admits v)
 
-def valid (t : Table) : SqlWhere → Bool
+@[no_expose] def valid (t : Table) : SqlWhere → Bool
   | .true_ => true
   | .atom n c => condValid t n c
   | .and a b | .or a b => valid t a && valid t b
@@ -195,7 +195,7 @@ def «matches» (s : RichScan) (r : Row) : Bool :=
     && s.where_.holds r
     && s.keyset.all (·.holds r)
 
-def compareBy (specs : List OrderSpec) (t : Table) (a b : Row) : Ordering :=
+private def compareBy (specs : List OrderSpec) (t : Table) (a b : Row) : Ordering :=
   let rec go : List OrderSpec → Ordering
     | [] => compareRows (t.keyOf a) (t.keyOf b)
     | sp :: rest =>
@@ -206,13 +206,13 @@ def compareBy (specs : List OrderSpec) (t : Table) (a b : Row) : Ordering :=
       dir.then (go rest)
   go specs
 
-def before (s : RichScan) (a b : Row) : Bool :=
+@[no_expose] def before (s : RichScan) (a b : Row) : Bool :=
   compareBy s.orderBy s.table a b != .gt
 
 def run (s : RichScan) (rows : List Row) : List Row :=
   ((rows.filter s.matches).mergeSort s.before).take s.limit
 
-def valid (s : RichScan) : Bool :=
+@[no_expose] def valid (s : RichScan) : Bool :=
   s.table.valid && s.limit ≤ Scan.limit_max
     && s.orderBy.all (fun sp => sp.column < s.table.columns.length)
     && s.keyset.all (fun kb =>
@@ -326,7 +326,7 @@ def SqlOp.valid : SqlOp → Bool
       && params.all (fun v => match v with | .text s => !s.toList.contains '\x00' | _ => true)
       && (params.map Value.wireBytes).sum ≤ Table.rowBytes_max
 
-def SqlOp.onRows : (o : SqlOp) → List Row → o.Ret × List Row
+@[no_expose] def SqlOp.onRows : (o : SqlOp) → List Row → o.Ret × List Row
   | .get t k, rows => (rows.find? (t.hasKey k), rows)
   | .scan s, rows => (s.run rows, rows)
   | .count s, rows => ((rows.filter s.matches).length, rows)

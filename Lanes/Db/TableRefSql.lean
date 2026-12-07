@@ -5,6 +5,9 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Db.DbMCore
+import all Lanes.Db.Basic
+import all Lanes.Db.DbMCore
+import all Lanes.Db.Query
 
 /-! Each `TableRef` operation's SQL, run by `SqlOp.exec`, agrees with its `TableMap` semantics. -/
 
@@ -512,7 +515,7 @@ theorem Db.rows_setRows_other (db : Db) (name : String) (rows : List Row) {n : S
       · exact ih
       · rfl
 
-theorem Table.clashes_perm (t : Table) {rs₁ rs₂ : List Row} (h : rs₁.Perm rs₂) (r : Row) :
+private theorem Table.clashes_perm (t : Table) {rs₁ rs₂ : List Row} (h : rs₁.Perm rs₂) (r : Row) :
     t.clashes rs₁ r = t.clashes rs₂ r := by
   unfold Table.clashes
   congr 1
@@ -520,7 +523,7 @@ theorem Table.clashes_perm (t : Table) {rs₁ rs₂ : List Row} (h : rs₁.Perm 
   congr 1
   exact h.any_eq
 
-theorem Table.insertSorted_perm (t : Table) (r : Row) (rows : List Row) :
+private theorem Table.insertSorted_perm (t : Table) (r : Row) (rows : List Row) :
     (t.insertSorted r rows).Perm (r :: rows) := by
   induction rows with
   | nil => exact List.Perm.refl _

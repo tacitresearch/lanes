@@ -216,11 +216,11 @@ variable {C Q K V W R B : Type} [DecidableEq C] [Hashable C] [DecidableEq Q] [Ha
 def held (s : IndexedState C Q K V W R B) (c : C) : Nat :=
   (s.byConn[c]?.map (·.size)).getD 0
 
-def addConn (byC : Std.HashMap C (Std.HashSet Q)) (c : C) (q : Q) :
+private def addConn (byC : Std.HashMap C (Std.HashSet Q)) (c : C) (q : Q) :
     Std.HashMap C (Std.HashSet Q) :=
   byC.insert c ((byC[c]?.getD ∅).insert q)
 
-def removeConn (byC : Std.HashMap C (Std.HashSet Q)) (c : C) (q : Q) :
+private def removeConn (byC : Std.HashMap C (Std.HashSet Q)) (c : C) (q : Q) :
     Std.HashMap C (Std.HashSet Q) :=
   match byC[c]? with
   | none => byC
@@ -228,11 +228,11 @@ def removeConn (byC : Std.HashMap C (Std.HashSet Q)) (c : C) (q : Q) :
     let s' := s.erase q
     if s'.isEmpty then byC.erase c else byC.insert c s'
 
-def addBuckets (byB : Std.HashMap B (Std.HashSet (C × Q))) (k : C × Q) (bs : List B) :
+private def addBuckets (byB : Std.HashMap B (Std.HashSet (C × Q))) (k : C × Q) (bs : List B) :
     Std.HashMap B (Std.HashSet (C × Q)) :=
   bs.foldl (init := byB) fun m b => m.insert b ((m[b]?.getD ∅).insert k)
 
-def removeBuckets (byB : Std.HashMap B (Std.HashSet (C × Q))) (k : C × Q) (bs : List B) :
+private def removeBuckets (byB : Std.HashMap B (Std.HashSet (C × Q))) (k : C × Q) (bs : List B) :
     Std.HashMap B (Std.HashSet (C × Q)) :=
   bs.foldl (init := byB) fun m b =>
     match m[b]? with
@@ -241,18 +241,18 @@ def removeBuckets (byB : Std.HashMap B (Std.HashSet (C × Q))) (k : C × Q) (bs 
       let s' := s.erase k
       if s'.isEmpty then m.erase b else m.insert b s'
 
-def isLive (watches : Std.HashMap (C × Q) (WatchEntry R B)) (item : Nat × C × Q) : Bool :=
+private def isLive (watches : Std.HashMap (C × Q) (WatchEntry R B)) (item : Nat × C × Q) : Bool :=
   match watches[(item.2.1, item.2.2)]? with
   | some e => e.seq == item.1
   | none => false
 
-def liveLru (watches : Std.HashMap (C × Q) (WatchEntry R B))
+@[no_expose] def liveLru (watches : Std.HashMap (C × Q) (WatchEntry R B))
     (front back : List (Nat × C × Q)) : List (Nat × C × Q) :=
   (front ++ back.reverse).filter (isLive watches)
 
 /-- Pop up to `n` live `(seq, c, q)` entries from the front of the banker's LRU queue,
 discarding stale entries whose `seq` no longer matches `watches[(c, q)]`. -/
-def popLive (watches : Std.HashMap (C × Q) (WatchEntry R B)) :
+private def popLive (watches : Std.HashMap (C × Q) (WatchEntry R B)) :
     Nat → List (Nat × C × Q) → List (Nat × C × Q) →
     List (Nat × C × Q) × List (Nat × C × Q) × List (Nat × C × Q)
   | 0, front, back => ([], front, back)
@@ -287,7 +287,7 @@ def opened (cfg : Config) (s : IndexedState C Q K V W R B) (c : C) :
   else if cfg.conns_max ≤ s.conns.size then (s, [.full c])
   else ({ s with conns := s.conns.insert c }, [])
 
-def watch (cfg : Config) (spec : IndexSpec K V W R B) (s : IndexedState C Q K V W R B)
+@[no_expose] def watch (cfg : Config) (spec : IndexSpec K V W R B) (s : IndexedState C Q K V W R B)
     (c : C) (q : Q) (reads : R) (v : V) : IndexedState C Q K V W R B × List (Out C Q) :=
   let dirty := missed spec s reads v
   let newBuckets := spec.readBuckets reads
@@ -314,7 +314,7 @@ def watch (cfg : Config) (spec : IndexSpec K V W R B) (s : IndexedState C Q K V 
           lruBack := (seq, c, q) :: s.lruBack
           nextSeq := seq + 1 }, [])
 
-def unwatch (s : IndexedState C Q K V W R B) (c : C) (q : Q) : IndexedState C Q K V W R B :=
+@[no_expose] def unwatch (s : IndexedState C Q K V W R B) (c : C) (q : Q) : IndexedState C Q K V W R B :=
   match s.watches[(c, q)]? with
   | none => s
   | some e =>
@@ -352,7 +352,7 @@ def commit (cfg : Config) (spec : IndexSpec K V W R B) (s : IndexedState C Q K V
       log := log.drop cut
       dropped := ((log.take cut).getLast?.map (·.1)).or s.dropped }
 
-def recheck (cfg : Config) (s : IndexedState C Q K V W R B) : IndexedState C Q K V W R B :=
+@[no_expose] def recheck (cfg : Config) (s : IndexedState C Q K V W R B) : IndexedState C Q K V W R B :=
   let (taken, f', b') := popLive s.watches cfg.recheck s.lruFront s.lruBack
   let (ws', ds') := taken.foldl (init := (s.watches, s.dirtySet)) fun (ws, ds) (_, c, q) =>
     match ws[(c, q)]? with

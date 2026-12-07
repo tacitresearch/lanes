@@ -46,15 +46,15 @@ def isSerializationFailure (sqlstate : String) : Bool :=
 
 /-- Whether a SQLSTATE is safe to retry for a pure transaction: serialization failure, deadlock,
 or unique violation (`23505`). -/
-def isRetryableSqlState (sqlstate : String) : Bool :=
+private def isRetryableSqlState (sqlstate : String) : Bool :=
   isSerializationFailure sqlstate || sqlstate == "23505"
 
 /-- Remaining call deadline budget in milliseconds, or `none` when no overall deadline is set. -/
-def remaining_ms (deadline_ms : Option Nat) (started_ms now_ms : Nat) : Option Nat :=
+private def remaining_ms (deadline_ms : Option Nat) (started_ms now_ms : Nat) : Option Nat :=
   deadline_ms.map fun d => d - (now_ms - started_ms)
 
 /-- Whether the call's overall deadline budget has elapsed. -/
-def expired (deadline_ms : Option Nat) (started_ms now_ms : Nat) : Bool :=
+private def expired (deadline_ms : Option Nat) (started_ms now_ms : Nat) : Bool :=
   match deadline_ms with
   | none => false
   | some d => d ≤ now_ms - started_ms

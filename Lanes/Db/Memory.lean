@@ -22,9 +22,9 @@ def begin_max : Nat := 2 ^ 44
 
 /-- Which block the call numbered `n` has. Calls take the blocks of each eight in reverse, so
 that their ids are in no order of time and are not dense, as those of several instances are. -/
-def slot (n : Nat) : Nat := n / 8 * 8 + (7 - n % 8)
+private def slot (n : Nat) : Nat := n / 8 * 8 + (7 - n % 8)
 
-def first (n : Nat) : Nat := 1 + slot n * block
+@[no_expose] def first (n : Nat) : Nat := 1 + slot n * block
 
 /-- The number of the first call answered `unavailable`: from it on, a call's ids would pass
 2^63 and wrap, as `(next_max + 8) * block = 2^63`. -/
@@ -40,7 +40,7 @@ structure State where
 
 /-- Why the store refuses a table `t`: it holds a table of that name with other columns or
 another key, as PostgreSQL compares them (`Postgres.Sql.tablesDiff`). -/
-def refusal (held : Schema) (t : Table) : Option String :=
+private def refusal (held : Schema) (t : Table) : Option String :=
   match held.find? (·.name == t.name) with
   | none => none
   | some u =>
@@ -57,7 +57,7 @@ namespace Held
 /-- Take a schema's tables: those of a name the store does not hold are made, holding nothing;
 the others must be as the store holds them. The problems, and what the store holds after: as it
 was if there is a problem. -/
-def declare (schema : Schema) (h : Held) : List String × Held :=
+@[no_expose] def declare (schema : Schema) (h : Held) : List String × Held :=
   let problems := schema.filterMap (refusal h.tables)
   let fresh := schema.filter fun t => !h.tables.any (·.name == t.name)
   if problems.isEmpty then

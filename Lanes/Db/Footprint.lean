@@ -5,6 +5,8 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Db.Query
+import all Lanes.Db.Basic
+import all Lanes.Db.Query
 
 /-! # Footprints: what a query reads, as keys and index ranges, and what a transaction's writes may have changed, from its typed operations -/
 
@@ -65,7 +67,7 @@ def Change.buckets (c : Change) : List SpanBucket :=
   | some v0, none => [.key1 c.table v0, .key1Wild c.table v0, .tableRange c.table]
   | some v0, some v1 => [.key1 c.table v0, .key2 c.table v0 v1, .tableRange c.table]
 
-def Change.ofRow (t : Table) (row : Row) : Change :=
+@[no_expose] def Change.ofRow (t : Table) (row : Row) : Change :=
   { table := t.name, cells := (List.range row.length).map fun n => if t.named n then some (row.getD n .null) else none }
 
 /-- The row of a key, nothing else known. -/
@@ -77,13 +79,13 @@ def Change.before (t : Table) (old : Option Change) (key : Row) : Change :=
   old.getD (.ofKey t key)
 
 /-- The one row of `key` among `rows`, if there is exactly one. -/
-def Table.only (t : Table) (rows : List Row) (key : Row) : Option Row :=
+@[no_expose] def Table.only (t : Table) (rows : List Row) (key : Row) : Option Row :=
   match rows.filter (t.hasKey key) with
   | [r] => some r
   | _ => none
 
 /-- Flatten a conjunctive `SqlWhere` (no `OR`/`NOT`) into column conditions for `Span.range`. -/
-def SqlWhere.conjuncts? : SqlWhere → Option (List (Nat × SqlCond))
+private def SqlWhere.conjuncts? : SqlWhere → Option (List (Nat × SqlCond))
   | .true_ => some []
   | .atom n c => some [(n, c)]
   | .and a b => do return (← a.conjuncts?) ++ (← b.conjuncts?)
@@ -92,7 +94,7 @@ def SqlWhere.conjuncts? : SqlWhere → Option (List (Nat × SqlCond))
 /-- Read footprint `Span`s covered by a `SqlOp` (shared by PostgreSQL, SQLite, and Memory drivers).
 Typed reads yield exact `.key`/`.range`/`.wholeTable` spans; `.rawRead` invalidates every declared
 table (or `liveTables` when `tables` is empty). -/
-def SqlOp.spans (liveTables : List String := []) : SqlOp → List Span
+@[no_expose] def SqlOp.spans (liveTables : List String := []) : SqlOp → List Span
   | .get t k => [.key t.name k]
   | .scan s | .count s =>
     match s.keyset, s.where_.conjuncts? with
@@ -116,13 +118,13 @@ namespace Seen
 def change (s : Seen) (t : Table) (key : Row) : Option Change :=
   (s.find? fun (name, k, _) => name == t.name && k == key).map (·.2.2)
 
-def entry (t : Table) (r : Row) : String × Row × Change :=
+private def entry (t : Table) (r : Row) : String × Row × Change :=
   (t.name, t.keyOf r, Change.ofRow t r)
 
 end Seen
 
 /-- Whether a write's answer says it changed a row. -/
-def SqlResult.wrote : SqlResult → Bool
+private def SqlResult.wrote : SqlResult → Bool
   | .bool b => b
   | .row r => r.isSome
   | .rows rs => !rs.isEmpty
@@ -152,7 +154,7 @@ def SqlOp.returned (db : Db) : SqlOp → List Row
 /-- The changes one `SqlOp` made (shared by the PostgreSQL, SQLite and memory drivers), from its
 answer `res`, the rows it returned, and `old`, what is known of the row of a key before it. A
 write whose rows are not returned changes its whole table. -/
-def SqlOp.changes (old : Table → Row → Option Change) (o : SqlOp) (res : SqlResult)
+@[no_expose] def SqlOp.changes (old : Table → Row → Option Change) (o : SqlOp) (res : SqlResult)
     (returned : List Row) : List Change :=
   let before (t : Table) (k : Row) : Change := Change.before t (old t k) k
   if !res.wrote then [] else
@@ -178,7 +180,7 @@ def SqlOp.changes (old : Table → Row → Option Change) (o : SqlOp) (res : Sql
     | rs => rs.map (Change.ofRow t)
 
 /-- The rows seen after a `SqlOp`: those it read, wrote or returned, before those seen. -/
-def Seen.after (s : Seen) (o : SqlOp) (res : SqlResult) (returned : List Row) : Seen :=
+@[no_expose] def Seen.after (s : Seen) (o : SqlOp) (res : SqlResult) (returned : List Row) : Seen :=
   match o with
   | .get t _ => ((res.returned.map (Seen.entry t)) ++ s).take Seen.seen_max
   | .scan sc => ((res.returned.map (Seen.entry sc.table)) ++ s).take Seen.seen_max
