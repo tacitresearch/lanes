@@ -176,17 +176,14 @@ import Lanes.Lib.Encoding.Json.PlainSound
 /-- info: 'Lanes.Db.Jobs.Queue.finishWithM_abort' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Jobs.Queue.finishWithM_abort
 
-/-- info: 'Lanes.Db.Jobs.Queue.finishM_once' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.finishM_once
+/-- info: 'Lanes.Db.Jobs.Queue.finishWithM_once' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.finishWithM_once
 
 /-- info: 'Lanes.Db.Jobs.Queue.pruneTerminalBeforeM_preserves_pending' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Jobs.Queue.pruneTerminalBeforeM_preserves_pending
 
 /-- info: 'Lanes.Db.Jobs.Queue.claimM_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Jobs.Queue.claimM_keeps
-
-/-- info: 'Lanes.Db.Jobs.Queue.finishM_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.finishM_keeps
 
 /-- info: 'Lanes.Db.Jobs.Queue.claimM_has' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Jobs.Queue.claimM_has
@@ -261,6 +258,9 @@ import Lanes.Lib.Encoding.Json.PlainSound
 /-- info: 'Lanes.Db.CallFlow.takeId_recordId' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.CallFlow.takeId_recordId
 
+/-- info: 'Lanes.Db.CallFlow.takeId_recordId_preserved' depends on axioms: [propext, Classical.choice] -/
+#guard_msgs in #print axioms Lanes.Db.CallFlow.takeId_recordId_preserved
+
 -- Lanes.Db.DbMSound
 /-- info: 'Lanes.Db.DbM.wp_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.DbM.wp_sound
@@ -274,14 +274,8 @@ import Lanes.Lib.Encoding.Json.PlainSound
 /-- info: 'Lanes.Db.DbM.QueryM.preserves_all' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.DbM.QueryM.preserves_all
 
-/-- info: 'Lanes.Db.DbM.runMemo_eq_run' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Db.DbM.runMemo_eq_run
-
 /-- info: 'Lanes.Db.DbM.wpResult_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.DbM.wpResult_sound
-
-/-- info: 'Lanes.Db.Runner.exec_abort_preserves_db' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Db.Runner.exec_abort_preserves_db
 
 /-- info: 'Lanes.Db.DbM.runViaSql_eq_run' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.DbM.runViaSql_eq_run
@@ -375,6 +369,19 @@ import Lanes.Lib.Encoding.Json.PlainSound
 
 /-- info: 'Lanes.Db.DbM.Store.invariant_sql' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.DbM.Store.invariant_sql
+
+-- Lanes.Db.MemorySound
+/-- info: 'Lanes.Db.Memory.runDbMTracked_runViaSql' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Memory.runDbMTracked_runViaSql
+
+/-- info: 'Lanes.Db.Memory.Held.txn_kept' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Memory.Held.txn_kept
+
+/-- info: 'Lanes.Db.Memory.Held.txn_committed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Memory.Held.txn_committed
+
+/-- info: 'Lanes.Db.Memory.Held.txn_aborted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Memory.Held.txn_aborted
 
 -- Lanes.Db.LeaseTxnSound
 /-- info: 'Lanes.Db.Lease.program_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/

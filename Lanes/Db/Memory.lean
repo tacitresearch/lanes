@@ -121,6 +121,21 @@ def ended {E α : Type} : Except (SqlError E) α → Attempt E α
   | .error (.aborted e) => .aborted e
   | .error (.sql why) => .refused why
 
+/-- The id a call numbered `next` gives at `idx`: of its block, then of the blocks after. -/
+def idAt (next idx : Nat) : Int64 := Int64.ofNat (first (next + idx / block) + idx % block)
+
+/-- A transaction's one attempt on what the store holds: how it ended, the changes it made, and
+what the store holds after, the call's blocks of ids taken. -/
+def Held.txn {S E α : Type} [Tables S] (trackChanges : Bool) (moment : Moment) (t : TxnM S E α)
+    (h : Held) : Attempt E α × List Change × Held :=
+  match runDbMTracked trackChanges moment (idAt h.state.next) t 0 h.state.db with
+  | .error e => (ended (.error e), [], h)
+  | .ok (a, db', idsUsed, cs, _) =>
+    let blocksUsed := (idsUsed + block - 1) / block
+    if h.state.next + blocksUsed ≤ next_max then
+      (.committed a, cs, { h with state := { db := db', next := h.state.next + blocksUsed } })
+    else (.dropped, [], h)
+
 /-- A live query's one attempt on `db` after `commits` commits: its answer, the count as its
 version, and the spans it read. -/
 def watched {S E α : Type} [Tables S] (q : QueryM S E α) (moment : Moment) (db : Db) (commits : Nat) :

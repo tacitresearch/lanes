@@ -7,9 +7,8 @@ module
 public import Lanes.Db.DbM
 
 /-!
-Soundness proofs and verification toolkit for `DbM`: retry-memoized `freshId` equivalence
-(`DbM.runMemo_eq_run`), partial/total/typed-outcome weakest preconditions (`wp`, `wpTotal`,
-`wpResult`, `commits`), `QueryM.preserves_all`, `db_wp`, and the whole-program SQL simulation
+Soundness proofs and verification toolkit for `DbM`: partial/total/typed-outcome weakest
+preconditions (`wp`, `wpTotal`, `wpResult`, `commits`), `QueryM.preserves_all`, `db_wp`, and the whole-program SQL simulation
 theorem for every `DbM` term (`DbM.refused`, `DbM.runViaSql_eq_run`).
 -/
 
@@ -18,108 +17,6 @@ theorem for every `DbM` term (`DbM.refused`, `DbM.runViaSql_eq_run`).
 namespace Lanes.Db
 
 namespace DbM
-
-namespace IdMemo
-
-
-theorem take_eq_stream {s : IdMemo} {i : Nat} (hle : i ≤ s.memo.length) :
-    (s.take i).1 = s.stream i ∧
-      (s.take i).2.stream = s.stream ∧
-      i + 1 ≤ (s.take i).2.memo.length := by
-  unfold take
-  cases hget : s.memo[i]? with
-  | some id =>
-    have hlt : i < s.memo.length := by
-      cases Nat.lt_or_ge i s.memo.length with
-      | inl h => exact h
-      | inr h => rw [List.getElem?_eq_none h] at hget; cases hget
-    refine ⟨by simp [stream, hget], rfl, by dsimp only; omega⟩
-  | none =>
-    have heq : i = s.memo.length := by
-      have hge : s.memo.length ≤ i := List.getElem?_eq_none_iff.mp hget
-      omega
-    subst heq
-    refine ⟨by simp [stream], ?_, by simp⟩
-    funext j
-    simp only [stream]
-    by_cases hlt : j < s.memo.length
-    · rw [List.getElem?_append_left hlt, List.getElem?_eq_getElem hlt]
-    · by_cases heq : j = s.memo.length
-      · subst heq
-        rw [List.getElem?_append_right (Nat.le_refl _), List.getElem?_eq_none (Nat.le_refl _)]
-        simp
-      · have hgt : s.memo.length < j := by omega
-        have hlen : (s.memo ++ [s.next]).length = s.memo.length + 1 := by simp
-        rw [List.getElem?_eq_none (by omega : s.memo.length ≤ j)]
-        rw [List.getElem?_eq_none (by rw [hlen]; omega : (s.memo ++ [s.next]).length ≤ j)]
-        rw [hlen]
-        have hsub : j - s.memo.length = 1 + (j - (s.memo.length + 1)) := by omega
-        rw [hsub, Int64.ofNat_add, Int64.add_assoc]
-        rfl
-
-end IdMemo
-
-
-/-- Lazy retry-memoized execution (`runMemo`) agrees identically with `run` on `memo.stream`,
-and preserves the stream invariant across steps and retries. -/
-theorem runMemo_eq_run {eff : Effect} {Db E α : Type} [Tables Db] (t : DbM eff Db E α) (m : Moment)
-    (memo : IdMemo) (i : Nat) (db : Db) (hle : i ≤ memo.memo.length) :
-    (t.runMemo m memo i db).1 = t.run m memo.stream i db ∧
-      (t.runMemo m memo i db).2.stream = memo.stream ∧
-      ∀ a db' i', (t.runMemo m memo i db).1 = .ok (a, db', i') →
-        i' ≤ (t.runMemo m memo i db).2.memo.length := by
-  induction t generalizing memo i db with
-  | pure a =>
-    exact ⟨rfl, rfl, fun a' db' i' h => by
-      simp only [runMemo, Except.ok.injEq, Prod.mk.injEq] at h
-      rcases h with ⟨_, _, rfl⟩; exact hle⟩
-  | abort e =>
-    exact ⟨rfl, rfl, fun _ _ _ h => by cases h⟩
-  | moment k ih =>
-    exact ih m memo i db hle
-  | freshIdK _ k ih =>
-    obtain ⟨hid, hst, hle'⟩ := IdMemo.take_eq_stream hle
-    have hih := ih (memo.take i).1 (memo.take i).2 (i + 1) db hle'
-    simp only [runMemo, run]
-    rw [hid]
-    rw [hid, hst] at hih
-    exact hih
-  | read op k ih =>
-    exact ih (op.eval db) memo i db hle
-  | write _ op k ih =>
-    exact ih (op.eval db).1 memo i (op.eval db).2 hle
-  | bothK _ l r k ihl ihr ihk =>
-    simp only [runMemo, run]
-    obtain ⟨hl1, hl2, hl3⟩ := ihl memo i db hle
-    cases hml : l.runMemo m memo i db with
-    | mk res₁ memo₁ =>
-      rw [hml] at hl1 hl2 hl3
-      dsimp only at hl1 hl2 hl3
-      rw [← hl1]
-      cases res₁ with
-      | error e =>
-        exact ⟨rfl, hl2, fun _ _ _ h => by cases h⟩
-      | ok p₁ =>
-        rcases p₁ with ⟨a₁, db₁, i₁⟩
-        dsimp only
-        have hle₁ := hl3 a₁ db₁ i₁ rfl
-        obtain ⟨hr1, hr2, hr3⟩ := ihr memo₁ i₁ db₁ hle₁
-        cases hmr : r.runMemo m memo₁ i₁ db₁ with
-        | mk res₂ memo₂ =>
-          rw [hmr] at hr1 hr2 hr3
-          dsimp only at hr1 hr2 hr3
-          rw [hl2] at hr1
-          rw [← hr1]
-          cases res₂ with
-          | error e =>
-            exact ⟨rfl, hr2.trans hl2, fun _ _ _ h => by cases h⟩
-          | ok p₂ =>
-            rcases p₂ with ⟨b₁, db₂, i₂⟩
-            dsimp only
-            have hle₂ := hr3 b₁ db₂ i₂ rfl
-            obtain ⟨hk1, hk2, hk3⟩ := ihk (a₁, b₁) memo₂ i₂ db₂ hle₂
-            rw [hr2, hl2] at hk1
-            exact ⟨hk1, (hk2.trans hr2).trans hl2, hk3⟩
 
 /-! ### Weakest preconditions (`wp`, `wpTotal`, `wpResult`) & commit-existence (`commits`) -/
 
@@ -786,7 +683,7 @@ theorem wpResult_both {Db E α β : Type} [Tables Db] (l : QueryM Db E α) (r : 
       l.wpResult (fun a db₁ => r.wpResult (fun b db₂ => postOk (a, b) db₂) postErr m db₁)
         postErr m db := .rfl
 
-/-! ### Invariant preservation & indexed write GADT interface (`Cmd`, `Runner`) -/
+/-! ### Invariant preservation & indexed write GADT interface (`Cmd`) -/
 
 /-- A `DbM` preserves `I` when every committed run from an `I`-satisfying `db` ends in one. -/
 def Preserves {eff : Effect} {Db E α : Type} [Tables Db] (t : DbM eff Db E α) (I : Db → Prop) : Prop :=
@@ -814,22 +711,6 @@ def CmdCommits {Db E : Type} [Tables Db] {Cmd : Type → Type}
   ∀ {R} (c : Cmd R) (m : Moment) (db : Db), I db → (runCmd c).commits m db
 
 end DbM
-
-namespace Runner
-
-/-- On typed abort, `Runner.exec` rolls back and preserves `r.db` identically. -/
-theorem exec_abort_preserves_db {Db E : Type} [Tables Db] {Cmd : Type → Type} {R : Type}
-    (r : Runner Db E Cmd) (m : Moment) (cmd : Cmd R) {e : E} {r' : Runner Db E Cmd}
-    (h : r.exec m cmd = (.aborted e, r')) : r'.db = r.db := by
-  unfold exec at h
-  cases hrun : (r.handler.run cmd).runMemo m { next := r.nextId } 0 r.db with
-  | mk res memo =>
-    rw [hrun] at h
-    cases res with
-    | ok _ => cases h
-    | error _ => cases h; rfl
-
-end Runner
 
 namespace TableRef
 

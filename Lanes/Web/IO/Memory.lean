@@ -18,7 +18,7 @@ public import Lanes.Lib.Net.IO.Hint
 /-!
 The store in memory as the store `main` chooses (`Http.WebStore`): `Db.Memory.Database`. What it
 holds is one reference, and each call and each start of a program is one `modifyGet` of a pure
-function of it (`Memory.Held.call`, `Memory.Held.declare`, `DbM`). It decides nothing.
+function of it (`Memory.Held.txn`, `Memory.Held.declare`, `DbM`). It decides nothing.
 
 - `new` runs the migrations it is given as their functions (`Memory.Held.migrate`, including
   `Migration.ofOps`).
@@ -135,23 +135,13 @@ private def runTxn (db : Database) {S E α : Type} [Tables S] (t : TxnM S E α) 
   let trackChanges := !liveTables.isEmpty || !(← db.listeners.get).isEmpty
   let (attempt, announced) ← match ← db.moment.toBaseIO with
     | .ok moment => db.held.modifyGet fun ⟨held, commits, heard, heardHead⟩ =>
-        let s := held.state
-        let idAt (idx : Nat) : Int64 := Int64.ofNat (first (s.next + idx / block) + idx % block)
-        match runDbMTracked trackChanges moment idAt t 0 s.db with
-        | .error e => ((some (ended (.error e)), false), ⟨held, commits, heard, heardHead⟩)
-        | .ok (a, db', idsUsed, cs, _) =>
-          let blocksUsed := if idsUsed == 0 then 0 else (idsUsed + block - 1) / block
-          if s.next + blocksUsed ≤ next_max then
-            let held' : Held := { held with state := { db := db', next := s.next + blocksUsed } }
-            let filteredCs := announced liveTables cs
-            if filteredCs.isEmpty then
-              ((some (.committed a), false), ⟨held', commits, heard, heardHead⟩)
-            else
-              let k := commits + 1
-              let (heard, heardHead) := pushHeard heard heardHead db.heard_max (k, filteredCs)
-              ((some (.committed a), true), ⟨held', k, heard, heardHead⟩)
-          else
-            ((some .dropped, false), ⟨held, commits, heard, heardHead⟩)
+        let (attempt, cs, held) := held.txn trackChanges moment t
+        let filteredCs := announced liveTables cs
+        if filteredCs.isEmpty then ((some attempt, false), ⟨held, commits, heard, heardHead⟩)
+        else
+          let k := commits + 1
+          let (heard, heardHead) := pushHeard heard heardHead db.heard_max (k, filteredCs)
+          ((some attempt, true), ⟨held, k, heard, heardHead⟩)
     | .error _ => pure (none, false)
   let outcome ← finish counts kind attempt
   db.notifyIf announced

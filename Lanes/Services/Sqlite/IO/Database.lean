@@ -270,7 +270,7 @@ def held (db : Database) (n : Nat) : BaseIO (Option Nat) :=
 
 /-- Run a `TxnM Store.IdsDb α` that never calls `freshId` (used for `Store.seed` and `Store.take`). -/
 private def runNoIdsTxn {α : Type} (db : Database) (t : TxnM Store.IdsDb String α) : Async (Outcome String α) := do
-  let memo ← IO.mkRef ({} : DbM.IdMemo)
+  let memo ← IO.mkRef ({} : CallFlow.RetryState)
   let moment : Moment := {}
   let noIds : Attempt String α := .refused "unexpected freshId in store id transaction"
   for n in [0:db.cfg.attempts_max] do
@@ -289,7 +289,7 @@ private def runNoIdsTxn {α : Type} (db : Database) (t : TxnM Store.IdsDb String
   return .failed .unavailable
 
 /-- Execute a typed `DbM` program on SQLite with `PRAGMA query_only = ON` on read-only runs,
-lazy retry-memoized `freshId` (`IdMemo`), conflict retry/backoff, and live announcements. -/
+lazy retry-memoized `freshId` (`CallFlow.takeId`), conflict retry/backoff, and live announcements. -/
 private def runDbM {eff : Effect} {S E α : Type} [Tables S] (db : Database) (query : Bool) (t : DbM eff S E α)
     (kind : String) (liveTables : List String) : Async (Outcome E (α × List Span)) := do
   let ended (outcome : Outcome E (α × List Span)) : BaseIO (Outcome E (α × List Span)) := do
@@ -299,7 +299,7 @@ private def runDbM {eff : Effect} {S E α : Type} [Tables S] (db : Database) (qu
   let moment ← match ← Memory.Database.now.toBaseIO with
     | .ok m => pure m
     | .error _ => return ← ended (.failed .unavailable)
-  let memo ← IO.mkRef ({} : DbM.IdMemo)
+  let memo ← IO.mkRef ({} : CallFlow.RetryState)
   let drawOne : BaseIO (Option Int64) := do return (← db.held 1).map Int64.ofNat
   let trackLive := !query && (!liveTables.isEmpty || !(← db.listeners.get).isEmpty)
   let blockSize := max 1 db.cfg.block
