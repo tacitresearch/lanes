@@ -8,7 +8,7 @@ public import Lanes.Db.Live
 public import Lanes.Db.Store
 public import Lanes.Web.Http.LiveWire
 public import Lanes.Web.Http.Gate
-public import Lanes.Web.Http.EffectRouter
+public import Lanes.Web.Http.Router
 public import Lanes.Lib.Net.Percent
 public import Std.Data.HashMap
 public import Std.Data.HashSet

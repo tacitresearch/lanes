@@ -8,7 +8,7 @@ open Lanes Lanes.Db Lanes.Http Lanes.Http.Effect
 open scoped Lanes.Html
 
 abbrev Router :=
-  EffectRouter RookeryQuery Cmd PasswordExt RookeryError
+  Http.Effect.Router RookeryQuery Cmd PasswordExt RookeryError
 
 abbrev Eff :=
   RouteEff RookeryQuery Cmd PasswordExt RookeryError Http.Response
@@ -351,6 +351,6 @@ def apiSubRouter (config : Config) (s : Settings) :
   ]
 
 def router (config : Config) (s : Settings) : Router :=
-  (EffectRouter.empty).mount (browserSubRouter config s) |>.mount (apiSubRouter config s)
+  (Router.empty).mount (browserSubRouter config s) |>.mount (apiSubRouter config s)
 
 end Rookery.Web

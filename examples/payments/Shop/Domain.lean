@@ -8,10 +8,10 @@ import Shop.Services.Stripe
 /-!
 # A shop that charges each order once
 
-Typed schema (`lanes_data schema ShopDb`), `TableMap`, and pure `QueryME` / `TxnME` operations:
+Typed schema (`lanes_data schema ShopDb`), `TableMap`, and pure `QueryM` / `TxnM` operations:
 - **Placing an order** (`placeOrder`) uses `Once.Keys.onceM` with `requestHash` payload-mismatch
   detection: adds the order and enqueues its charge job (`Jobs.Payload.json`) in one
-  `SERIALIZABLE` `TxnME`. Reusing an `Idempotency-Key` with a different `(order, amount)` aborts
+  `SERIALIZABLE` `TxnM`. Reusing an `Idempotency-Key` with a different `(order, amount)` aborts
   with `ShopError.keyPayloadMismatch`.
 - **The charge worker** (`Shop/Jobs.lean`) records a charge done and saves its key on the order
   in one transaction (`onChargeFinished`).
@@ -84,8 +84,8 @@ inductive ShopError where
   | jobError (msg : String)
   deriving DecidableEq, Repr, Hashable
 
-abbrev ShopQuery := QueryME ShopDb ShopError
-abbrev ShopTxn := TxnME ShopDb ShopError
+abbrev ShopQuery := QueryM ShopDb ShopError
+abbrev ShopTxn := TxnM ShopDb ShopError
 
 inductive Action where
   /-- Place an order, under the customer's idempotency key. -/

@@ -130,8 +130,8 @@ inductive RookeryError where
   | idCollision
   deriving DecidableEq, Repr, Hashable
 
-abbrev RookeryQuery := QueryME RookeryDb RookeryError
-abbrev RookeryTxn := TxnME RookeryDb RookeryError
+abbrev RookeryQuery := QueryM RookeryDb RookeryError
+abbrev RookeryTxn := TxnM RookeryDb RookeryError
 
 structure TimelineCursor where
   posted_s : Int64
@@ -205,7 +205,7 @@ def ActReply.ofCode : Int64 × Int64 → ActReply
   | (8, _) => .rateLimited
   | _ => .noSuchAccount
 
-/-! ## Pure `QueryME` queries -/
+/-! ## Pure `QueryM` queries -/
 
 variable (config : Config)
 
@@ -248,7 +248,7 @@ def apiTimelineQuery (n : String) (token : Int64)
   | none => DbM.abort .badToken
   | some _ => timelineQuery config n cursor?
 
-/-! ## Pure `TxnME` transactions -/
+/-! ## Pure `TxnM` transactions -/
 
 def signUpTxn (n : String) (hash : String) (bot : Bool) : RookeryTxn Unit := do
   let (existing?, counter?) ← DbM.liftQuery
@@ -418,7 +418,7 @@ def Cmd.kind {β : Type} (c : Cmd β) : String :=
   | .web _ _ action => "web." ++ action.kind
   | .api _ _ _ action => "api." ++ action.kind
 
-def cmdHandler : CmdHandlerE RookeryDb RookeryError Cmd where
+def cmdHandler : CmdHandler RookeryDb RookeryError Cmd where
   run c :=
     match c.op with
     | .signUp hash bot => signUpTxn config c.name.val hash bot

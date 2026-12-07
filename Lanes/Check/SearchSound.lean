@@ -340,7 +340,7 @@ theorem mem_successors {v : Visited S L} {step : L × Hashed S} :
 theorem Sound.expand (h : st.Sound m props opts) {v : Visited S L} (hv : v ∈ st.queue) :
     (st.expand m props opts labelName v).Sound m props opts := by
   have hpath := h.queue v hv
-  unfold Search.expand Search.expandWith
+  unfold Search.expand Search.expandGiven
   split
   · exact ⟨h.queue, h.witnesses, h.failure, h.size, h.slots⟩
   · rename_i hdepth
@@ -399,10 +399,10 @@ theorem head_visit (parent : Path S L) (depth : Nat) (step : L × Hashed S) :
   · rfl
   · exact head_add _ _ _
 
-theorem head_expandWith (v : Visited S L) (succs : List (L × Hashed S)) :
-    (st.expandWith props opts labelName v succs).failure.isSome = true ∨
-      (st.expandWith props opts labelName v succs).head = st.head + 1 := by
-  unfold Search.expandWith
+theorem head_expandGiven (v : Visited S L) (succs : List (L × Hashed S)) :
+    (st.expandGiven props opts labelName v succs).failure.isSome = true ∨
+      (st.expandGiven props opts labelName v succs).head = st.head + 1 := by
+  unfold Search.expandGiven
   split
   · exact .inr rfl
   · split
@@ -414,7 +414,7 @@ theorem head_expandWith (v : Visited S L) (succs : List (L × Hashed S)) :
 theorem head_expand (v : Visited S L) :
     (st.expand m props opts labelName v).failure.isSome = true ∨
       (st.expand m props opts labelName v).head = st.head + 1 :=
-  head_expandWith v _
+  head_expandGiven v _
 
 theorem run_of_failure (fuel : Nat) (h : st.failure.isSome = true) :
     st.run m props opts labelName fuel = st := by
@@ -717,7 +717,7 @@ theorem Inv.start (actions : List String) : (start m props opts actions).Inv m p
 theorem Inv.expand (h : st.Inv m props opts) {v : Visited S L}
     (hv : st.queue[st.head]? = some v) :
     (st.expand m props opts labelName v).Inv m props opts := by
-  unfold Search.expand Search.expandWith
+  unfold Search.expand Search.expandGiven
   split
   · exact ⟨⟨h.checked.seen, h.checked.always, h.checked.sometimes⟩,
       fun hlive => absurd hlive.1 (by simp)⟩
@@ -1029,9 +1029,9 @@ end SearchTheorems
 
 /-! ## Soundness directly over `Lanes.Model.Spec` -/
 
-/-- Constrained reachability of `Check.Model` coincides with `Spec.Reachable` of `toSpecWith`. -/
-theorem Model.reachable_iff_toSpecWith (m : Model S L) (constraint : S → Bool) (s : S) :
-    m.Reachable constraint s ↔ (m.toSpecWith constraint).Reachable s := by
+/-- Constrained reachability of `Check.Model` coincides with `Spec.Reachable` of `constrainedSpec`. -/
+theorem Model.reachable_iff_constrainedSpec (m : Model S L) (constraint : S → Bool) (s : S) :
+    m.Reachable constraint s ↔ (m.constrainedSpec constraint).Reachable s := by
   constructor
   · intro h
     induction h with
@@ -1047,7 +1047,7 @@ theorem Model.reachable_iff_toSpecWith (m : Model S L) (constraint : S → Bool)
 /-- Unconstrained reachability of `Check.Model` coincides with `Spec.Reachable` of `toSpec`. -/
 theorem Model.reachable_iff_toSpec (m : Model S L) (s : S) :
     m.Reachable (fun _ => true) s ↔ m.toSpec.Reachable s := by
-  rw [Model.reachable_iff_toSpecWith]
+  rw [Model.reachable_iff_constrainedSpec]
   constructor
   · rintro ⟨s₀, ls, hinit, hmtr⟩
     refine ⟨s₀, ls, hinit.1, ?_⟩
@@ -1063,8 +1063,8 @@ theorem Model.reachable_iff_toSpec (m : Model S L) (s : S) :
     | step htr _ ih => exact .step ⟨htr, rfl⟩ ih
 
 /-- The constrained spec refines the unconstrained spec identically. -/
-theorem Model.toSpecWith_refines_toSpec (m : Model S L) (constraint : S → Bool) :
-    Lanes.Model.Refines (m.toSpecWith constraint) m.toSpec Eq where
+theorem Model.constrainedSpec_refines_toSpec (m : Model S L) (constraint : S → Bool) :
+    Lanes.Model.Refines (m.constrainedSpec constraint) m.toSpec Eq where
   init s hs := ⟨s, hs.1, rfl⟩
   step _ _ l s' hR htr := by subst hR; exact ⟨[l], s', .single htr.1, rfl⟩
 
@@ -1101,41 +1101,41 @@ theorem search_sound_toSpec [BEq S] [LawfulBEq S] [Hashable S]
     (hfailure : (search m props opts labelName actions).failure = none)
     (hcomplete : (search m props opts labelName actions).complete = true)
     {name : String} {p : S → Bool} (hp : .always name p ∈ props) :
-    (m.toSpecWith opts.constraint).Invariant (fun s => p s = true) :=
+    (m.constrainedSpec opts.constraint).Invariant (fun s => p s = true) :=
   fun s hs =>
-    search_sound_of_lawful hfailure hcomplete hp ((m.reachable_iff_toSpecWith opts.constraint s).mpr hs)
+    search_sound_of_lawful hfailure hcomplete hp ((m.reachable_iff_constrainedSpec opts.constraint s).mpr hs)
 
 /-- A complete PASS (`Report.ok = true`) of `Check.search` proves every `always` property as a
-`Lanes.Model.Spec.Invariant` over `m.toSpecWith opts.constraint`. -/
+`Lanes.Model.Spec.Invariant` over `m.constrainedSpec opts.constraint`. -/
 theorem search_ok_spec_invariant [BEq S] [LawfulBEq S] [Hashable S]
     {m : Model S L} {props : List (Property S)} {opts : Options S}
     {labelName : L → String} {actions : List String}
     (hok : (search m props opts labelName actions).ok = true)
     {name : String} {p : S → Bool} (hp : .always name p ∈ props) :
-    (m.toSpecWith opts.constraint).Invariant (fun s => p s = true) := by
+    (m.constrainedSpec opts.constraint).Invariant (fun s => p s = true) := by
   have ⟨hfail, hcomp, _⟩ := (Report.ok_iff _).mp hok
   exact search_sound_toSpec hfail hcomp hp
 
 /-- A violation reported by `Check.search` reaches a violating state in
-`m.toSpecWith opts.constraint`. -/
+`m.constrainedSpec opts.constraint`. -/
 theorem search_violated_spec [BEq S] [Hashable S]
     {m : Model S L} {props : List (Property S)} {opts : Options S}
     {labelName : L → String} {actions : List String} {name : String} {t : Trace S L}
     (h : (search m props opts labelName actions).failure = some (.violated name t)) :
-    t.Valid m ∧ (m.toSpecWith opts.constraint).Reachable t.last ∧
+    t.Valid m ∧ (m.constrainedSpec opts.constraint).Reachable t.last ∧
       ∃ p, .always name p ∈ props ∧ p t.last = false := by
   obtain ⟨hval, hreach, hp⟩ := search_violated h
-  exact ⟨hval, (m.reachable_iff_toSpecWith opts.constraint t.last).mp hreach, hp⟩
+  exact ⟨hval, (m.reachable_iff_constrainedSpec opts.constraint t.last).mp hreach, hp⟩
 
 /-- A witness reported by `Check.search` reaches a witnessing state in
-`m.toSpecWith opts.constraint`. -/
+`m.constrainedSpec opts.constraint`. -/
 theorem search_witness_spec [BEq S] [Hashable S]
     {m : Model S L} {props : List (Property S)} {opts : Options S}
     {labelName : L → String} {actions : List String} {name : String} {t : Trace S L}
     (h : (name, t) ∈ (search m props opts labelName actions).witnesses) :
-    t.Valid m ∧ (m.toSpecWith opts.constraint).Reachable t.last ∧
+    t.Valid m ∧ (m.constrainedSpec opts.constraint).Reachable t.last ∧
       ∃ p, .sometimes name p ∈ props ∧ p t.last = true := by
   obtain ⟨hval, hreach, hp⟩ := search_witness h
-  exact ⟨hval, (m.reachable_iff_toSpecWith opts.constraint t.last).mp hreach, hp⟩
+  exact ⟨hval, (m.reachable_iff_constrainedSpec opts.constraint t.last).mp hreach, hp⟩
 
 end Lanes.Check

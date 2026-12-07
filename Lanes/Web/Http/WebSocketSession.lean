@@ -26,7 +26,7 @@ answers it `accept` (or anything else, which refuses it). The session checks the
 The session answers pings, pings a peer that has been quiet, closes one that stays quiet, waits a
 while for the peer's close after its own, and closes a peer that does not take what is sent: the
 bytes waiting to be written are bounded (`Session.Config.outbox_max`). What it writes are frames
-a client reads (`WebSocket.Session.stepTyped_writes`, in
+a client reads (`WebSocket.Session.step_writes`, in
 `Lanes/Web/Http/WebSocketSessionSound.lean`), and it has at most one delivery with the system at a
 time.
 -/
@@ -221,7 +221,7 @@ def answered (now_ms index : Nat) (r : Response) (s : Session) : Session :=
   | none => s
 
 /-- What the system sends: a message, or a close whose code a server may send. -/
-def pushTyped (now_ms : Nat) (p : Http.Upgrade.Push) (s : Session) : Session :=
+def push (now_ms : Nat) (p : Http.Upgrade.Push) (s : Session) : Session :=
   match p with
   | .text t => sendMessage cfg (.text t) s
   | .binary b => sendMessage cfg (.binary b) s
@@ -250,7 +250,7 @@ def askToIncoming : Ask → Http.Upgrade.Incoming
 
 /-- Deliver the system the next thing, if none is with it: a message received, or, once the
 socket has ended and every message is delivered, that it has ended. -/
-def offerTyped (now_ms : Nat) (s : Session) : Session × List Http.Upgrade.Action :=
+def offer (now_ms : Nat) (s : Session) : Session × List Http.Upgrade.Action :=
   match s.asked with
   | some (k, ask) =>
     if s.again.any (· ≤ now_ms) then ({ s with again := none }, [.deliver k (askToIncoming ask)])
@@ -276,26 +276,26 @@ def flush (s : Session) : Session × List Http.Upgrade.Action :=
     ({ s with outbox := .empty, writing := true }, [.write s.outbox])
   else (s, [])
 
-def advanceTyped (now_ms : Nat) (s : Session) : Session × List Http.Upgrade.Action :=
-  let (s, asks) := offerTyped now_ms s
+def advance (now_ms : Nat) (s : Session) : Session × List Http.Upgrade.Action :=
+  let (s, asks) := offer now_ms s
   let (s, writes) := flush s
   (s, asks ++ writes)
 
 /-- What the session does about one thing that happened at `now_ms`. -/
-def stepTyped (now_ms : Nat) (s : Session) : Http.Upgrade.Event → Session × List Http.Upgrade.Action
+def step (now_ms : Nat) (s : Session) : Http.Upgrade.Event → Session × List Http.Upgrade.Action
   | .attached rest =>
     if s.attached || s.shut then (s, [])
     else
       let (s', actions) :=
-        advanceTyped now_ms (receive cfg now_ms rest { s with attached := true, heard_ms := now_ms, writing := true })
+        advance now_ms (receive cfg now_ms rest { s with attached := true, heard_ms := now_ms, writing := true })
       (s', .write s.hello :: actions)
-  | .received bytes => advanceTyped now_ms (receive cfg now_ms bytes s)
-  | .ended | .broken => advanceTyped now_ms { s with ended := s.ended <|> some 1006 }
-  | .sent => advanceTyped now_ms { s with writing := false }
-  | .tick => advanceTyped now_ms (tick cfg now_ms s)
-  | .stop => advanceTyped now_ms (closeWith now_ms goingAway "" { s with stopping := true })
-  | .answered index r => advanceTyped now_ms (answered cfg now_ms index r s)
-  | .push p => advanceTyped now_ms (pushTyped cfg now_ms p s)
+  | .received bytes => advance now_ms (receive cfg now_ms bytes s)
+  | .ended | .broken => advance now_ms { s with ended := s.ended <|> some 1006 }
+  | .sent => advance now_ms { s with writing := false }
+  | .tick => advance now_ms (tick cfg now_ms s)
+  | .stop => advance now_ms (closeWith now_ms goingAway "" { s with stopping := true })
+  | .answered index r => advance now_ms (answered cfg now_ms index r s)
+  | .push p => advance now_ms (push cfg now_ms p s)
 
 def wantsInput (s : Session) : Bool :=
   s.attached && s.ended.isNone && s.inbox.isEmpty && s.outbox.size ≤ cfg.outbox_max
@@ -327,7 +327,7 @@ def Server.upgrade (ws : Server) : Http.Upgrade where
   wants := ws.wants
   State := Session
   start := Session.start ws.config
-  step := Session.stepTyped ws.config
+  step := Session.step ws.config
   wantsInput := Session.wantsInput ws.config
   room _ := ws.config.read_max
   wakeAt := Session.wakeAt ws.config

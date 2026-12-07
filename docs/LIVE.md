@@ -3,7 +3,7 @@
 A live route is a route whose page stays current. The server tells a client that what the
 route read may have changed, and the client fetches the route again (or dispatches a
 `lanes:changed` event for HTMX). The server pushes no data of its own: a refetch goes through
-the same `EffectRouter` endpoint, session check, and encoding as the first fetch.
+the same `Router` endpoint, session check, and encoding as the first fetch.
 
 ## What a subscriber is promised
 
@@ -32,6 +32,10 @@ At each limit and fault:
 - **An announcement lost.** A listener that fell behind hears `lost`, and every watch of its
   instance is told (`resync`). One lost with nothing to say so is told only by a re-check
   ("Timing"), which no fair run owes: without one the subscriber stays behind.
+- **A commit heard late.** An instance does not keep a watch's version. A watch made at a version
+  that saw a commit its instance has not yet heard is told when the instance hears it, if the
+  commit wrote what the watch reads: a refetch that finds nothing new, within
+  `Reader.Config.poll_ms` of the commit on PostgreSQL.
 - **Several instances.** Each hears the store's announcements itself, through the database, so a
   subscriber is told by its own instance of a write any instance made.
 
@@ -46,7 +50,7 @@ At each limit and fault:
   with the version it read at and the spans it read (`SqlOp.spans`), and announces each commit's
   changes to the declared `liveTables` (`Db.Announcements`).
 - `Lanes/Web/IO/Live.lean` (backed by pure `Lanes/Web/LiveState.lean`) runs the live machine
-  beside `Http.App.serveEffect`, which starts it when `EffectOptions.live.keys` and
+  beside `Http.App.serve`, which starts it when `EffectOptions.live.keys` and
   `EffectOptions.announcements` are configured.
 - `Lanes/Web/Http/LiveWire.lean` holds the wire format of versions, spans, encrypted tokens, and
   `POST /_lanes/live` subscription handles, paths, headers, and bounds.
@@ -58,7 +62,7 @@ At each limit and fault:
 -- In Domain.lean: declare which tables announce commits
 def liveTables : List String := [counts.table.name]
 
--- In Web.lean: run a live query inside an EffectRouter endpoint
+-- In Web.lean: run a live query inside an Router endpoint
 .eff "count" Routes.count { csrf := false } fun () () _ => do
   let (res, tok?) ← Http.Effect.RouteEff.runLiveQuery readCount (Routes.count.link ())
   return withLiveHeaders (render res tok?) tok?
@@ -68,7 +72,7 @@ let opts : Http.EffectOptions :=
   { live := { keys := [⟨1, Hmac.Key.of key⟩] }
     announcements := some { listen := db.listen } }
 let store := db.store AppDb AppError liveTables
-Http.serve (Http.App.serveEffect router store id (opts := opts)) serverConfig
+Http.serve (Http.App.serve router store id (opts := opts)) serverConfig
 ```
 
 - A route becomes live by calling `Effect.RouteEff.runLiveQuery` and attaching the returned
@@ -78,7 +82,7 @@ Http.serve (Http.App.serveEffect router store id (opts := opts)) serverConfig
   `lanes_announced`.
 - `EffectOptions.live.keys` are `Auth.Signer`s, a key under an id: the first encrypts and
   authenticates new tokens, and a token is decrypted and verified with the key of the id it names.
-  `App.serveEffect` enables `/_lanes/live` only when both `live.keys` and `announcements` are
+  `App.serve` enables `/_lanes/live` only when both `live.keys` and `announcements` are
   present (SQLite serves no live routes).
 - A live query runs directly on the core's loop like any other read: the router dispatches each
   request on the core, and `runLiveQuery` runs on the core's `EffectDriver` with its token
@@ -106,7 +110,7 @@ The response to a live query carries up to three headers:
 - A span covers a key that it holds or whose cells its conditions admit, and a range whose every
   condition is one of its own. Then every commit that touches what the response read touches
   the watch (`Lanes.Http.Live.covered_touches`). A range whose bounds moved is watched again.
-- When `Live.Options.sessionOf` is configured (as `Http.App.serveEffect` wires automatically from
+- When `Live.Options.sessionOf` is configured (as `Http.App.serve` wires automatically from
   the router's session), the caller's session identity is bound as AEAD associated data so a leaked
   token cannot be replayed by another session. Open streams re-check both the stateless `sessionOf`
   identity and token expiry on each pull, and when `Live.Options.checkAuth` is configured, also

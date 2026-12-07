@@ -48,7 +48,7 @@ What a page on another instance must see goes through the database, never from i
   route over posts and follows.
 - **Cost.** Each write to a live table inserts one row into `lanes_announced` before `COMMIT`
   (polled by each instance every `Reader.Config.poll_ms`, with no `NOTIFY` lock serialization).
-  A page told refetches its route: one read-only `QueryME`.
+  A page told refetches its route: one read-only `QueryM`.
 
 ## Live routes need one key on every instance
 
@@ -129,7 +129,7 @@ instance that must hold the certificate. Set `ServerConfig.tls` to the certifica
 key, PEM files, the key unencrypted:
 
 ```lean
-server ← Http.serve (Http.App.serveEffect router store run (opts := opts))
+server ← Http.serve (Http.App.serve router store run (opts := opts))
   { host := "0.0.0.0", port := 443,
     tls := some { cert := "/etc/myapp/tls/fullchain.pem", key := "/etc/myapp/tls/privkey.pem" } }
 ```
@@ -271,7 +271,7 @@ log goes to stderr.
 
 The metrics page shows which requests conflict in the database when the store counts its calls.
 Make the counts with `Db.Counts.new`, pass them to `Postgres.Database` as `counts`, and wire
-`EffectOptions.metrics := counts.metrics` so `Http.App.serveEffect` exposes them on `/metrics`.
+`EffectOptions.metrics := counts.metrics` so `Http.App.serve` exposes them on `/metrics`.
 The page then holds, for each kind:
 
 - `lanes_store_calls_total`: calls begun.

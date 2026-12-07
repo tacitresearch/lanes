@@ -180,8 +180,8 @@ theorem dbm_run_map {eff : Effect} {S E α β : Type} [Tables S] (f : α → β)
   cases t.run m ids i db <;> rfl
 
 private theorem run_discard_replace {S E α : Type} [Tables S] (ref : TableRef S Int64 JobRow) (r : JobRow)
-    (k : Unit → TxnME S E α) (m : Moment) (ids : Nat → Int64) (i : Nat) (db : S) :
-    ((discard (ref.replace r) : TxnME S E Unit) >>= k).run m ids i db =
+    (k : Unit → TxnM S E α) (m : Moment) (ids : Nat → Int64) (i : Nat) (db : S) :
+    ((discard (ref.replace r) : TxnM S E Unit) >>= k).run m ids i db =
       (k ()).run m ids i ((ref.replaceOp r).eval db).2 := by
   rw [DbM.bind_eq, dbm_run_bind]
   change (match ((ref.replace r).bind fun _ => DbM.pure ()).run m ids i db with
@@ -218,11 +218,11 @@ theorem claimM_deadLetters_poison {S E : Type} [Tables S] (ref : TableRef S Int6
     rw [DbM.bind_eq, dbm_run_bind]
     simp only [TableRef.get, TableRef.getOp, DbM.run, hget, hbad, hpend, and_self, ↓reduceIte]
     have hstep : (if q.table.admits (JobRow.toRow dl) = true then
-        (discard (ref.replace dl) : TxnME S E Unit) >>= fun _ => (pure none : TxnME S E (Option (Job W)))
+        (discard (ref.replace dl) : TxnM S E Unit) >>= fun _ => (pure none : TxnM S E (Option (Job W)))
       else
         let dlBare := { dl with note := "" }
         if q.table.admits (JobRow.toRow dlBare) = true then
-          (discard (ref.replace dlBare) : TxnME S E Unit) >>= fun _ => (pure none : TxnME S E (Option (Job W)))
+          (discard (ref.replace dlBare) : TxnM S E Unit) >>= fun _ => (pure none : TxnM S E (Option (Job W)))
         else pure none).run m ids i db =
         .ok (none, ref.setMap db ((ref.getMap db).update id (fun _ => dl)).2, i) := by
       have had : q.table.admits (JobRow.toRow dl) = true := hadmit
@@ -258,8 +258,8 @@ theorem claimM_leases_no_wrap {S E : Type} [Tables S] (ref : TableRef S Int64 Jo
       j'.due_ms = Config.addMsSat now_ms (Config.clampMs cfg.lease_ms) := by
   have hextract : ∀ (j : Job W) (note_opt : Option String) (r : JobRow),
       let j1 := match note_opt with | none => cfg.claimed now_ms j | some n => { cfg.claimed now_ms j with note := n }
-      ((discard (ref.replace r) : TxnME S E Unit) >>= fun _ =>
-        (pure (if j1.status = .pending then some j1 else none) : TxnME S E (Option (Job W)))).run m ids i db =
+      ((discard (ref.replace r) : TxnM S E Unit) >>= fun _ =>
+        (pure (if j1.status = .pending then some j1 else none) : TxnM S E (Option (Job W)))).run m ids i db =
         .ok (some j', db', i') →
       j'.status = .pending ∧ j'.attempts.toInt ≤ cfg.attemptsMax ∧
         j'.due_ms = Config.addMsSat now_ms (Config.clampMs cfg.lease_ms) := by
@@ -332,7 +332,7 @@ theorem claimM_leases_no_wrap {S E : Type} [Tables S] (ref : TableRef S Int64 Jo
 partial job-row mutation commits). -/
 theorem finishWithM_abort {S E : Type} [Tables S] (ref : TableRef S Int64 JobRow)
     (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = r.id)
-    (cfg : Config) (onFinish : Job W → Verdict → TxnME S E Unit)
+    (cfg : Config) (onFinish : Job W → Verdict → TxnM S E Unit)
     (id lease now_ms : Int64) (v : Verdict) (m : Moment) (ids : Nat → Int64) (i : Nat)
     (db : S) {raw : JobRow} {j : Job W} {e : E}
     (hget : (ref.getMap db).get id = some raw)
@@ -422,7 +422,7 @@ theorem finishM_once [q.payload.Lawful] {S E : Type} [Tables S] (ref : TableRef 
       · next hmatch =>
         have hstep : ∀ (jnext : Job W), jnext.id = id → jnext.lease ≠ lease →
             ((ref.replace (E := E) (q.encodeJobRow jnext)) >>= fun ok =>
-              if ok = true then (pure () : TxnME S E Unit) >>= fun _ => pure ok else pure ok).run m ids i db =
+              if ok = true then (pure () : TxnM S E Unit) >>= fun _ => pure ok else pure ok).run m ids i db =
               .ok (true, db', i') →
             (ref.getMap db').get id = some (q.encodeJobRow jnext) := by
           intro jnext hnid hnlease hrep
@@ -484,7 +484,7 @@ def HasM {S : Type} [Tables S] (ref : TableRef S Int64 JobRow) (db : S) (run : R
     j.id = run.job ∧ j.work = w ∧ run.number ≤ j.runs ∧ (¬ 0 < j.every_ms → j.runs = run.number)
 
 /-- A `DbM` transaction preserves `IdWell` and every `HasM` job in `ref`. -/
-def KeepsM {S E α : Type} [Tables S] (ref : TableRef S Int64 JobRow) (t : TxnME S E α) : Prop :=
+def KeepsM {S E α : Type} [Tables S] (ref : TableRef S Int64 JobRow) (t : TxnM S E α) : Prop :=
   ∀ m ids i db a db' i', IdWell ref db → t.run m ids i db = .ok (a, db', i') →
     IdWell ref db' ∧ ∀ run w, q.HasM ref db run w → q.HasM ref db' run w
 
@@ -494,7 +494,7 @@ def FixedM {S : Type} [Tables S] (ref : TableRef S Int64 JobRow) (P : Job W → 
 
 /-- A `DbM` transaction preserves `FixedM ref P`. -/
 def KeepsFixedM {S E α : Type} [Tables S] (ref : TableRef S Int64 JobRow) (P : Job W → Prop)
-    (t : TxnME S E α) : Prop :=
+    (t : TxnM S E α) : Prop :=
   ∀ m ids i db a db' i', q.FixedM ref P db → t.run m ids i db = .ok (a, db', i') →
     q.FixedM ref P db'
 
@@ -680,14 +680,14 @@ theorem claimM_keeps [q.payload.Lawful] {S E : Type} [Tables S] (ref : TableRef 
         exact ⟨hwell, fun _ _ h => h⟩
 
 theorem KeepsM.pure {S E α : Type} [Tables S] (ref : TableRef S Int64 JobRow) (a : α) :
-    q.KeepsM ref (Pure.pure a : TxnME S E α) := by
+    q.KeepsM ref (Pure.pure a : TxnM S E α) := by
   intro m ids i db b db' i' hwell hrun
   simp only [DbM.pure_eq, DbM.run, Except.ok.injEq, Prod.mk.injEq] at hrun
   obtain ⟨-, rfl, -⟩ := hrun
   exact ⟨hwell, fun _ _ h => h⟩
 
-theorem KeepsM.bind {S E α β : Type} [Tables S] {ref : TableRef S Int64 JobRow} {t : TxnME S E α}
-    {f : α → TxnME S E β} (ht : q.KeepsM ref t) (hf : ∀ a, q.KeepsM ref (f a)) :
+theorem KeepsM.bind {S E α β : Type} [Tables S] {ref : TableRef S Int64 JobRow} {t : TxnM S E α}
+    {f : α → TxnM S E β} (ht : q.KeepsM ref t) (hf : ∀ a, q.KeepsM ref (f a)) :
     q.KeepsM ref (t >>= f) := by
   intro m ids i db b db' i' hwell hrun
   rw [DbM.bind_eq, dbm_run_bind] at hrun
@@ -703,7 +703,7 @@ theorem KeepsM.bind {S E α β : Type} [Tables S] {ref : TableRef S Int64 JobRow
 /-- A finish keeps every job, when its hook does. -/
 theorem finishWithM_keeps [q.payload.Lawful] {S E : Type} [Tables S] (ref : TableRef S Int64 JobRow)
     (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = r.id)
-    (cfg : Config) (onFinish : Job W → Verdict → TxnME S E Unit)
+    (cfg : Config) (onFinish : Job W → Verdict → TxnM S E Unit)
     (honFinish : ∀ j v, q.KeepsM ref (onFinish j v)) (id lease now_ms : Int64) (v : Verdict) :
     q.KeepsM ref (q.finishWithM ref cfg onFinish id lease now_ms v) := by
   intro m ids i db a db' i' hwell hrun
@@ -793,8 +793,8 @@ theorem claimM_has [q.payload.Lawful] {S E : Type} [Tables S] (ref : TableRef S 
       q.decodeJobRow raw = some j →
       j.Same j1 →
       j1.runs = j.runs →
-      ((discard (ref.replace (q.encodeJobRow j1)) : TxnME S E Unit) >>= fun _ =>
-        (pure (if j1.status = .pending then some j1 else none) : TxnME S E (Option (Job W)))).run m ids i db =
+      ((discard (ref.replace (q.encodeJobRow j1)) : TxnM S E Unit) >>= fun _ =>
+        (pure (if j1.status = .pending then some j1 else none) : TxnM S E (Option (Job W)))).run m ids i db =
         .ok (some j', db', i') →
       q.HasM ref db' j'.run j'.work := by
     intro raw j j1 hget hdec hsame hruns h
@@ -971,7 +971,7 @@ theorem finishM_fixed_once [q.payload.Lawful] {S E : Type} [Tables S] (ref : Tab
       split at hrun
       · have hrunRep : ∀ (jnext : Job W), j.Same jnext →
             ((ref.replace (E := E) (q.encodeJobRow jnext)) >>= fun ok =>
-              if ok = true then (pure () : TxnME S E Unit) >>= fun _ => pure ok else pure ok).run m ids i db =
+              if ok = true then (pure () : TxnM S E Unit) >>= fun _ => pure ok else pure ok).run m ids i db =
               .ok (a, db', i') →
             q.FixedM ref Once db' := by
           intro jnext hsame hrep
@@ -1029,13 +1029,13 @@ theorem LeaseMonoM.trans {S : Type} [Tables S] {ref : TableRef S Int64 JobRow} {
 
 /-- A transaction keeps the ids, the keys apart, and every lease from going back, of a table
 whose leases are not negative. -/
-def LeaseKeepsM {S E α : Type} [Tables S] (ref : TableRef S Int64 JobRow) (t : TxnME S E α) : Prop :=
+def LeaseKeepsM {S E α : Type} [Tables S] (ref : TableRef S Int64 JobRow) (t : TxnM S E α) : Prop :=
   ∀ m ids i db a db' i', IdWell ref db → KeyNoClashM ref db → LeaseNonNegM ref db →
     t.run m ids i db = .ok (a, db', i') →
     IdWell ref db' ∧ KeyNoClashM ref db' ∧ LeaseNonNegM ref db' ∧ LeaseMonoM ref db db'
 
 theorem LeaseKeepsM.pure {S E α : Type} [Tables S] (ref : TableRef S Int64 JobRow) (a : α) :
-    LeaseKeepsM ref (Pure.pure a : TxnME S E α) := by
+    LeaseKeepsM ref (Pure.pure a : TxnM S E α) := by
   intro m ids i db b db' i' hwell hnc hnn hrun
   simp only [DbM.pure_eq, DbM.run, Except.ok.injEq, Prod.mk.injEq] at hrun
   obtain ⟨-, rfl, -⟩ := hrun
@@ -1125,8 +1125,8 @@ theorem claimM_lease_step {S E : Type} [Tables S] (ref : TableRef S Int64 JobRow
       (ref.getMap db).get id = some raw →
       q.decodeJobRow raw = some j →
       j1.id = raw.id → j1.key = raw.key → j1.lease = raw.lease + 1 →
-      ((discard (ref.replace (q.encodeJobRow j1)) : TxnME S E Unit) >>= fun _ =>
-        (pure (if j1.status = .pending then some j1 else none) : TxnME S E (Option (Job W)))).run m ids i db =
+      ((discard (ref.replace (q.encodeJobRow j1)) : TxnM S E Unit) >>= fun _ =>
+        (pure (if j1.status = .pending then some j1 else none) : TxnM S E (Option (Job W)))).run m ids i db =
         .ok (opt, db', i') →
       IdWell ref db' ∧ KeyNoClashM ref db' ∧ LeaseBoundM ref (B + 1) db' ∧ LeaseMonoM ref db db' ∧
         ∀ j', opt = some j' →
@@ -1215,7 +1215,7 @@ theorem finishWithM_lease_step {S E : Type} [Tables S] (ref : TableRef S Int64 J
     (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = r.id)
     (hclash_same : ∀ m id raw r' v, m.get id = some raw → r'.id = raw.id → r'.key = raw.key →
       ref.clashes (m.update id (fun _ => r')).2 v = ref.clashes m v)
-    (cfg : Config) (onFinish : Job W → Verdict → TxnME S E Unit)
+    (cfg : Config) (onFinish : Job W → Verdict → TxnM S E Unit)
     (honFinish : ∀ j v, LeaseKeepsM ref (onFinish j v))
     (id lease now_ms : Int64) (v : Verdict) (m : Moment) (ids : Nat → Int64) (i : Nat)
     {db db' : S} {b : Bool} {i' B : Nat}
@@ -1310,12 +1310,12 @@ def DoneM {S : Type} [Tables S] (ref : TableRef S Int64 JobRow) (db : S) (j : Jo
   ∃ id raw, (ref.getMap db).get id = some raw ∧ q.decodeJobRow raw = some j ∧ j.status = .done
 
 /-- A transaction records no job done: a job done after it was done before it, under its run. -/
-def KeepsDoneM {S E α : Type} [Tables S] (ref : TableRef S Int64 JobRow) (t : TxnME S E α) : Prop :=
+def KeepsDoneM {S E α : Type} [Tables S] (ref : TableRef S Int64 JobRow) (t : TxnM S E α) : Prop :=
   ∀ m ids i db a db' i', t.run m ids i db = .ok (a, db', i') →
     ∀ j, q.DoneM ref db' j → ∃ j₀, q.DoneM ref db j₀ ∧ j₀.run = j.run
 
 theorem KeepsDoneM.pure {S E α : Type} [Tables S] (ref : TableRef S Int64 JobRow) (a : α) :
-    q.KeepsDoneM ref (Pure.pure a : TxnME S E α) := by
+    q.KeepsDoneM ref (Pure.pure a : TxnM S E α) := by
   intro m ids i db b db' i' hrun j hj
   simp only [DbM.pure_eq, DbM.run, Except.ok.injEq, Prod.mk.injEq] at hrun
   obtain ⟨-, rfl, -⟩ := hrun
@@ -1369,8 +1369,8 @@ theorem finished_done (cfg : Config) (now : Int64) (j : Job W) (v : Verdict)
   | retry _ => by_cases hs : cfg.spent j <;> simp [hs, hpending] at h
   | fatal _ => simp at h
 
-theorem KeepsDoneM.bind {S E α β : Type} [Tables S] {ref : TableRef S Int64 JobRow} {t : TxnME S E α}
-    {f : α → TxnME S E β} (ht : q.KeepsDoneM ref t) (hf : ∀ a, q.KeepsDoneM ref (f a)) :
+theorem KeepsDoneM.bind {S E α β : Type} [Tables S] {ref : TableRef S Int64 JobRow} {t : TxnM S E α}
+    {f : α → TxnM S E β} (ht : q.KeepsDoneM ref t) (hf : ∀ a, q.KeepsDoneM ref (f a)) :
     q.KeepsDoneM ref (t >>= f) := by
   intro m ids i db b db' i' hrun j hj
   rw [DbM.bind_eq, dbm_run_bind] at hrun
@@ -1397,8 +1397,8 @@ private theorem decodeJobRow_failed {r' : JobRow} {j : Job W}
 private theorem replace_keepsDone {S E : Type} [Tables S] (ref : TableRef S Int64 JobRow)
     (r' : JobRow) (o : Option (Job W))
     (hnot : ∀ j, q.decodeJobRow r' = some j → j.status ≠ .done) :
-    q.KeepsDoneM ref ((discard (ref.replace r') : TxnME S E Unit) >>= fun _ =>
-      (pure o : TxnME S E (Option (Job W)))) := by
+    q.KeepsDoneM ref ((discard (ref.replace r') : TxnM S E Unit) >>= fun _ =>
+      (pure o : TxnM S E (Option (Job W)))) := by
   intro m ids i db opt db' i' hrun j' hj'
   rw [run_discard_replace] at hrun
   simp only [DbM.pure_eq, DbM.run, Except.ok.injEq, Prod.mk.injEq] at hrun
@@ -1413,14 +1413,14 @@ theorem claimM_keepsDone {S E : Type} [Tables S] (ref : TableRef S Int64 JobRow)
   intro m ids i db opt db' i' hrun j' hj'
   have hsame : db' = db → ∃ j₀, q.DoneM ref db j₀ ∧ j₀.run = j'.run := fun h => ⟨j', h ▸ hj', rfl⟩
   have hjob : ∀ (j1 : Job W) (o : Option (Job W)), j1.status ≠ .done →
-      ((discard (ref.replace (q.encodeJobRow j1)) : TxnME S E Unit) >>= fun _ =>
-        (pure o : TxnME S E (Option (Job W)))).run m ids i db = .ok (opt, db', i') →
+      ((discard (ref.replace (q.encodeJobRow j1)) : TxnM S E Unit) >>= fun _ =>
+        (pure o : TxnM S E (Option (Job W)))).run m ids i db = .ok (opt, db', i') →
       ∃ j₀, q.DoneM ref db j₀ ∧ j₀.run = j'.run := fun j1 o hne h =>
     q.replace_keepsDone ref _ o (fun j hdec => (q.decodeJobRow_encode_status hdec).1 ▸ hne)
       m ids i db opt db' i' h j' hj'
   have hdead : ∀ (r' : JobRow), r'.status = Status.failed.code →
-      ((discard (ref.replace r') : TxnME S E Unit) >>= fun _ =>
-        (pure none : TxnME S E (Option (Job W)))).run m ids i db = .ok (opt, db', i') →
+      ((discard (ref.replace r') : TxnM S E Unit) >>= fun _ =>
+        (pure none : TxnM S E (Option (Job W)))).run m ids i db = .ok (opt, db', i') →
       ∃ j₀, q.DoneM ref db j₀ ∧ j₀.run = j'.run := fun r' hst h =>
     q.replace_keepsDone ref r' none (fun _ hdec => q.decodeJobRow_failed hst hdec)
       m ids i db opt db' i' h j' hj'
@@ -1474,7 +1474,7 @@ private theorem finished_replace_done {S : Type} [Tables S] (ref : TableRef S In
 
 /-- The finish's write of `jnext`, a job with the finished job's status and run, and its hook. -/
 private theorem finished_write_done {S E : Type} [Tables S] (ref : TableRef S Int64 JobRow)
-    (cfg : Config) (onFinish : Job W → Verdict → TxnME S E Unit)
+    (cfg : Config) (onFinish : Job W → Verdict → TxnM S E Unit)
     (honFinish : ∀ j v, q.KeepsDoneM ref (onFinish j v)) (now_ms : Int64)
     {j jnext j' : Job W} {v : Verdict} {m : Moment} {ids : Nat → Int64} {i i' : Nat}
     {db db' : S} {b : Bool} (hpending : j.status = .pending)
@@ -1511,7 +1511,7 @@ private theorem finished_write_done {S E : Type} [Tables S] (ref : TableRef S In
 records none was done before it, or is the finish's own, which runs once and whose verdict was
 `ok`. -/
 theorem finishWithM_done {S E : Type} [Tables S] (ref : TableRef S Int64 JobRow) (cfg : Config)
-    (onFinish : Job W → Verdict → TxnME S E Unit)
+    (onFinish : Job W → Verdict → TxnM S E Unit)
     (honFinish : ∀ j v, q.KeepsDoneM ref (onFinish j v))
     (id lease now_ms : Int64) (v : Verdict) {m : Moment} {ids : Nat → Int64} {i : Nat}
     {db db' : S} {b : Bool} {i' : Nat}

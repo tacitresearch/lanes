@@ -110,17 +110,17 @@ mutating method that fails `sameOrigin origin` is answered without a query or a 
 theorem Web.router_enforces_csrf (origin : String) (req : Request)
     (hmut : req.method.isMutating = true) (hbad : req.sameOrigin origin = false) :
     ((Web.router origin).decide req).isPure = true := by
-  refine EffectRouter.forall_routes _ req (·.isPure = true) (fun _ => rfl)
+  refine Router.forall_routes _ req (·.isPure = true) (fun _ => rfl)
     (fun f e h => by rw [RouteEff.mapResponse_isPure]; exact h) ?_
   intro ep hmem eff hrun
   have hdirect : ep.run (Web.router origin).proxy req = some eff := by
     rcases hrun with hd | ⟨hhead, _⟩
-    · simpa [Web.router, EffectRouter.normalizeReq, EffectRouter.mount, EffectRouter.empty,
+    · simpa [Web.router, Router.normalizeReq, Router.mount, Router.empty,
         TrailingSlashPolicy.normalize] using hd
     · simp [hhead, Method.isMutating] at hmut
   have hmatch : ep.matchesReq req = true := by
     rw [← ep.run_some_iff (Web.router origin).proxy, hdirect]; rfl
-  simp only [Web.router, EffectRouter.mount, EffectRouter.empty, Web.subRouter, SubRouter.mount,
+  simp only [Web.router, Router.mount, Router.empty, Web.subRouter, SubRouter.mount,
     List.nil_append, List.map_cons, List.map_nil, List.mem_cons, List.not_mem_nil, or_false] at hmem
   have hne : req.method ≠ .get := fun hg => by simp [hg, Method.isMutating] at hmut
   rcases hmem with rfl | rfl | rfl

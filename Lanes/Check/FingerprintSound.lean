@@ -17,7 +17,7 @@ the state the replay reaches.
 
 - `fingerprint_violated`, `fingerprint_deadlock`, `fingerprint_witness`: the same statements as
   `search_violated`, `search_deadlock` and `search_witness`, for any hash.
-- `fingerprint_ok_spec`: the combined soundness statement directly over `Model.toSpecWith`.
+- `fingerprint_ok_spec`: the combined soundness statement directly over `Model.constrainedSpec`.
 -/
 
 @[expose] public section
@@ -202,52 +202,52 @@ theorem fingerprint_fingerprinted :
   rfl
 
 /-- A violation reported by `Check.fingerprint` reaches a violating state in
-`m.toSpecWith opts.constraint`. -/
+`m.constrainedSpec opts.constraint`. -/
 theorem fingerprint_violated_spec {name : String} {t : Trace S L}
     (h : (fingerprint m props opts labelName actions).failure = some (.violated name t)) :
-    t.Valid m ∧ (m.toSpecWith opts.constraint).Reachable t.last ∧
+    t.Valid m ∧ (m.constrainedSpec opts.constraint).Reachable t.last ∧
       ∃ p, .always name p ∈ props ∧ p t.last = false := by
   obtain ⟨hval, hreach, hp⟩ := fingerprint_violated h
-  exact ⟨hval, (m.reachable_iff_toSpecWith opts.constraint t.last).mp hreach, hp⟩
+  exact ⟨hval, (m.reachable_iff_constrainedSpec opts.constraint t.last).mp hreach, hp⟩
 
 /-- A deadlock reported by `Check.fingerprint` reaches a deadlocked state in
-`m.toSpecWith opts.constraint`. -/
+`m.constrainedSpec opts.constraint`. -/
 theorem fingerprint_deadlock_spec {t : Trace S L}
     (h : (fingerprint m props opts labelName actions).failure = some (.deadlock t)) :
-    t.Valid m ∧ (m.toSpecWith opts.constraint).Reachable t.last ∧
-      (∀ l s, ¬(m.toSpecWith opts.constraint).Tr t.last l s) ∧
+    t.Valid m ∧ (m.constrainedSpec opts.constraint).Reachable t.last ∧
+      (∀ l s, ¬(m.constrainedSpec opts.constraint).Tr t.last l s) ∧
       opts.terminal t.last = false := by
   obtain ⟨hval, hreach, hstuck, hterm⟩ := fingerprint_deadlock h
-  refine ⟨hval, (m.reachable_iff_toSpecWith opts.constraint t.last).mp hreach, ?_, hterm⟩
+  refine ⟨hval, (m.reachable_iff_constrainedSpec opts.constraint t.last).mp hreach, ?_, hterm⟩
   intro l s htr
   have := hstuck l s htr.1
   rw [htr.2] at this
   cases this
 
 /-- A witness reported by `Check.fingerprint` reaches a witnessing state in
-`m.toSpecWith opts.constraint`. -/
+`m.constrainedSpec opts.constraint`. -/
 theorem fingerprint_witness_spec {name : String} {t : Trace S L}
     (h : (name, t) ∈ (fingerprint m props opts labelName actions).witnesses) :
-    t.Valid m ∧ (m.toSpecWith opts.constraint).Reachable t.last ∧
+    t.Valid m ∧ (m.constrainedSpec opts.constraint).Reachable t.last ∧
       ∃ p, .sometimes name p ∈ props ∧ p t.last = true := by
   obtain ⟨hval, hreach, hp⟩ := fingerprint_witness h
-  exact ⟨hval, (m.reachable_iff_toSpecWith opts.constraint t.last).mp hreach, hp⟩
+  exact ⟨hval, (m.reachable_iff_constrainedSpec opts.constraint t.last).mp hreach, hp⟩
 
-/-- Soundness of `Check.fingerprint` directly over `Model.toSpecWith`: the report is always marked
+/-- Soundness of `Check.fingerprint` directly over `Model.constrainedSpec`: the report is always marked
 `fingerprinted = true` (never claiming an exhaustive pass), and every reported violation, deadlock,
-or witness is genuinely reachable in `m.toSpecWith opts.constraint`. -/
+or witness is genuinely reachable in `m.constrainedSpec opts.constraint`. -/
 theorem fingerprint_ok_spec :
     let r := fingerprint m props opts labelName actions
     r.fingerprinted = true ∧
     (∀ name t, r.failure = some (.violated name t) →
-      t.Valid m ∧ (m.toSpecWith opts.constraint).Reachable t.last ∧
+      t.Valid m ∧ (m.constrainedSpec opts.constraint).Reachable t.last ∧
         ∃ p, .always name p ∈ props ∧ p t.last = false) ∧
     (∀ t, r.failure = some (.deadlock t) →
-      t.Valid m ∧ (m.toSpecWith opts.constraint).Reachable t.last ∧
-        (∀ l s, ¬(m.toSpecWith opts.constraint).Tr t.last l s) ∧
+      t.Valid m ∧ (m.constrainedSpec opts.constraint).Reachable t.last ∧
+        (∀ l s, ¬(m.constrainedSpec opts.constraint).Tr t.last l s) ∧
         opts.terminal t.last = false) ∧
     (∀ name t, (name, t) ∈ r.witnesses →
-      t.Valid m ∧ (m.toSpecWith opts.constraint).Reachable t.last ∧
+      t.Valid m ∧ (m.constrainedSpec opts.constraint).Reachable t.last ∧
         ∃ p, .sometimes name p ∈ props ∧ p t.last = true) :=
   ⟨fingerprint_fingerprinted, fun _ _ h => fingerprint_violated_spec h,
    fun _ h => fingerprint_deadlock_spec h, fun _ _ h => fingerprint_witness_spec h⟩

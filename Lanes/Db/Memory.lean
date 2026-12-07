@@ -123,7 +123,7 @@ def ended {E α : Type} : Except (SqlError E) α → Attempt E α
 
 /-- A live query's one attempt on `db` after `commits` commits: its answer, the count as its
 version, and the spans it read. -/
-def watched {S E α : Type} [Tables S] (q : QueryME S E α) (moment : Moment) (db : Db) (commits : Nat) :
+def watched {S E α : Type} [Tables S] (q : QueryM S E α) (moment : Moment) (db : Db) (commits : Nat) :
     Attempt E (α × Version × List Span) :=
   ended ((runDbMTracked false moment (fun _ => 0) q 0 db).map
     fun (a, _, _, _, spans) => (a, Version.ofCount commits, spans))

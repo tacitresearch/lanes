@@ -9,7 +9,7 @@ public import Lanes.Web.IO.Client
 
 /-!
 Sign-in with another service, performed: what `Lanes/Web/Auth/OAuth.lean` and
-`Lanes/Web/Auth/Callback.lean` decide, driven by `EffectRouter` endpoints (`RouteEff.runExt`).
+`Lanes/Web/Auth/Callback.lean` decide, driven by `Router` endpoints (`RouteEff.runExt`).
 It draws the random bytes and the key that tags the browsers' tickets,
 claims callback states before contacting the identity provider, caches providers' JWK Sets, and
 calls the token endpoint, the JWK Set and the user API through the HTTP client. Verified

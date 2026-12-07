@@ -85,7 +85,7 @@ def props {eff : Effect} {α : Type} (mc : Machine eff α) : List (Property (Lis
       w.step matches .done .unknown ]
 
 /-- Two reads in one batch, an abort of the domain, an id, two writes and their announcement. -/
-def move : TxnM PgLiveDb Unit := do
+def move : TxnM PgLiveDb String Unit := do
   let (one, _) ← DbM.liftQuery (DbM.both (PgLiveDb.notesRef.get 1) (PgLiveDb.notesRef.get 2))
   if one.isNone then DbM.abort "no note"
   let id ← DbM.freshId
@@ -129,7 +129,7 @@ def firstSql {eff : Effect} {α : Type} : DbMLiveStage.Step eff PgLiveDb String 
   | .needId .. | .done _ => none
 
 /-- `n + 1` reads side by side. -/
-def reads : Nat → QueryM PgLiveDb Unit
+def reads : Nat → QueryM PgLiveDb String Unit
   | 0 => discard (PgLiveDb.notesRef.get 0)
   | n + 1 => discard (DbM.both (reads n) (PgLiveDb.notesRef.get (Int64.ofNat (n + 1))))
 

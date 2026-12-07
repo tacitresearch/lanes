@@ -105,7 +105,7 @@ inductive Out where
   | flag (b : Bool)
   deriving DecidableEq, Repr
 
-def runGet (t : Table) (k : Row) : TxnM Db (Option Row) :=
+def runGet (t : Table) (k : Row) : TxnM Db String (Option Row) :=
   let sql := SqlOp.get t k
   if sql.valid then
     DbM.read (.unstored {
@@ -113,7 +113,7 @@ def runGet (t : Table) (k : Row) : TxnM Db (Option Row) :=
       eval := fun db => (sql.onRows (db.rows t.name)).1 }) .pure
   else DbM.abort s!"a SQL operation on {t.name} that the schema does not admit"
 
-def runScan (sc : RichScan) : TxnM Db (List Row) :=
+def runScan (sc : RichScan) : TxnM Db String (List Row) :=
   let sql := SqlOp.scan sc
   if sql.valid then
     DbM.read (.unstored {
@@ -121,7 +121,7 @@ def runScan (sc : RichScan) : TxnM Db (List Row) :=
       eval := fun db => (sql.onRows (db.rows sc.table.name)).1 }) .pure
   else DbM.abort s!"a SQL operation on {sc.table.name} that the schema does not admit"
 
-def runWriteBool (sql : SqlOp) (hRet : sql.Ret = Bool) : TxnM Db Bool :=
+def runWriteBool (sql : SqlOp) (hRet : sql.Ret = Bool) : TxnM Db String Bool :=
   if sql.valid then
     DbM.write rfl (.unstored {
       sql, decode := fun | .bool b => .ok b | _ => .error "bool"
@@ -130,7 +130,7 @@ def runWriteBool (sql : SqlOp) (hRet : sql.Ret = Bool) : TxnM Db Bool :=
         (hRet ▸ r, db.setRows sql.table.name rows') }) .pure
   else DbM.abort s!"a SQL operation on {sql.table.name} that the schema does not admit"
 
-def Step.run : Step → TxnM Db Out
+def Step.run : Step → TxnM Db String Out
   | .get t k => .row <$> runGet (table t) k
   | .scan t i eq lo hi desc limit => .rows <$> runScan (Step.scanOf t i eq lo hi desc limit)
   | .insert t r => .flag <$> runWriteBool (.insert (table t) r) rfl
@@ -151,7 +151,7 @@ def Step.run : Step → TxnM Db Out
     discard <| runWriteBool (.upsert pairs (taken id)) rfl
     return .flag false
 
-def stepsTxn (steps : List Step) : TxnM Db (List Out) :=
+def stepsTxn (steps : List Step) : TxnM Db String (List Out) :=
   steps.mapM Step.run
 
 /-! ## Calls at random -/
@@ -486,7 +486,7 @@ lanes_data schema MarksDb where
 def marks : Table := lanes_marks.table
 
 /-- Insert a row under each of the call's two ids: the ids, and whether both were free. -/
-def markTxn : TxnM MarksDb (List Int64 × Bool) := do
+def markTxn : TxnM MarksDb String (List Int64 × Bool) := do
   let id0 ← DbM.freshId
   let id1 ← DbM.freshId
   let first ← MarksDb.marksRef.insert { id := id0 }
@@ -540,12 +540,12 @@ def dbmParity (cfg : Lanes.Postgres.Client.Config) : IO (List (String × Bool)) 
   let r2 : Row := [.int 2, .text "t2", .int 10, .null, .bool false, .null]
   let r3 : Row := [.int 3, .text "t3", .int 20, .bytes .empty, .bool true, .text "bye"]
   let wOp {β : Type} (sql : SqlOp) (decode : SqlResult → Except String β) (eval : Unit → β × Unit) :
-      Lanes.Db.TxnM Unit β :=
+      Lanes.Db.TxnM Unit String β :=
     Lanes.Db.DbM.write rfl (.unstored { sql, decode, eval }) .pure
   let rOp {eff : Lanes.Db.Effect} {β : Type} (sql : SqlOp) (decode : SqlResult → Except String β) (eval : Unit → β) :
       Lanes.Db.DbM eff Unit String β :=
     Lanes.Db.DbM.read (.unstored { sql, decode, eval }) .pure
-  let writeProg : Lanes.Db.TxnM Unit
+  let writeProg : Lanes.Db.TxnM Unit String
       (Bool × Bool × Bool × Option Row × Option Row × List Row × List Row × Option Row × Nat) := do
     let i1 ← wOp (.insert items r1) (fun | .bool b => .ok b | _ => .error "bool") (fun _ => (true, ()))
     let i2 ← wOp (.insert items r2) (fun | .bool b => .ok b | _ => .error "bool") (fun _ => (true, ()))
@@ -564,7 +564,7 @@ def dbmParity (cfg : Lanes.Postgres.Client.Config) : IO (List (String × Bool)) 
     let delCnt ← wOp (.deleteWhere items [] false (.atom 0 (.eq (.int 999))))
       (fun | .count n => .ok n | _ => .error "count") (fun _ => (0, ()))
     return (i1, i2, i3, rep, pat, upd, locked, del, delCnt)
-  let readProg : Lanes.Db.QueryM Unit (List Row × Nat × Bool × Lanes.Db.AggResult × List Row) := do
+  let readProg : Lanes.Db.QueryM Unit String (List Row × Nat × Bool × Lanes.Db.AggResult × List Row) := do
     let (many, cnt) ← Lanes.Db.DbM.both
       (rOp (.scan { table := items, where_ := .atom 0 (.anyOf [.int 1, .int 2]), orderBy := [{ column := 0 }], limit := 10 })
         (fun | .rows rs => .ok rs | _ => .error "rows") (fun _ => []))

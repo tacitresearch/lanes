@@ -30,7 +30,7 @@ section Beside
 variable {F W S E A R M D OE : Type} [Tables S]
 
 variable (q : Queue W) (ref : TableRef S Int64 JobRow) (front : F → Program S E (Call W) A R)
-  (workers : Nat) (cfg : Config A) (onFinish : Job W → Verdict → TxnME S E Unit) (db : S)
+  (workers : Nat) (cfg : Config A) (onFinish : Job W → Verdict → TxnM S E Unit) (db : S)
   (outside : Model.Rpc.Server (Held W M D) (Idempotent.Keyed Run W) A OE)
   (answers : Held W M D → Nat → List A) (todo : List F) (events : Held W M D → List (OE × List F))
   (faults : Service.Faults) (idleRounds : Bool) (tasks_max : Nat)
@@ -50,16 +50,16 @@ def ClaimedFor (q : Queue W) (ref : TableRef S Int64 JobRow) (db : S) (r : Optio
 
 /-- A transaction keeps `I` and every job of the table, from a database in `I`. -/
 def Safe (I : S → Prop) (q : Queue W) (ref : TableRef S Int64 JobRow) {β : Type}
-    (t : TxnME S E β) : Prop :=
+    (t : TxnM S E β) : Prop :=
   ∀ m ids i db a db' i', I db → Queue.IdWell ref db → t.run m ids i db = .ok (a, db', i') →
     I db' ∧ Queue.IdWell ref db' ∧ ∀ run w, q.HasM ref db run w → q.HasM ref db' run w
 
-theorem Safe.of_keeps {I : S → Prop} {β : Type} {t : TxnME S E β} (hI : t.Preserves I)
+theorem Safe.of_keeps {I : S → Prop} {β : Type} {t : TxnM S E β} (hI : t.Preserves I)
     (hkeeps : q.KeepsM ref t) : Safe I q ref t := fun m ids i db a db' i' hdb hwell hrun =>
   ⟨hI.run_ok hdb hrun, hkeeps m ids i db a db' i' hwell hrun⟩
 
 /-- A `Safe` transaction that commits keeps `I`, the ids, and each call's job in the table. -/
-theorem safe_commit {I : S → Prop} {β : Type} {t : TxnME S E β} {db db' : S} {d : Held W M D}
+theorem safe_commit {I : S → Prop} {β : Type} {t : TxnM S E β} {db db' : S} {d : Held W M D}
     {moment : Moment} {ids : Nat → Int64} {a : β} {used : Nat} (htxn : Safe I q ref t)
     (hworld : I db ∧ Queue.IdWell ref db ∧ Idempotent.Holds (ClaimedFor q ref db) d)
     (hrun : t.run moment ids 0 db = .ok (a, db', used)) :
@@ -128,7 +128,7 @@ theorem calls_claimed [q.payload.Lawful] [BEq (F ⊕ Of W)] [LawfulBEq (F ⊕ Of
 
 /-- A transaction that commits from a table within `lease_max` to one that fits leaves it
 within `lease_max`, with every job held still not ahead of its row. -/
-theorem leaseSafe_commit {β : Type} {t : TxnME S E β} {db db' : S} {moment : Moment}
+theorem leaseSafe_commit {β : Type} {t : TxnM S E β} {db db' : S} {moment : Moment}
     {ids : Nat → Int64} {a : β} {used : Nat} (htxn : LeaseSafe ref t)
     (hworld : Queue.IdWell ref db ∧ Queue.KeyNoClashM ref db ∧ Queue.LeaseBoundM ref lease_max db)
     (hrun : t.run moment ids 0 db = .ok (a, db', used)) (hfits : fits ref db' = true) :
@@ -203,7 +203,7 @@ theorem apart_filter {l : List (Job W)} (h : l.Pairwise LeaseApart) (p : Job W �
 
 /-- A transaction that keeps the jobs and records none done keeps what the outside answered of
 every job done. -/
-theorem answered_commit [q.payload.Lawful] {β : Type} {t : TxnME S E β} {db db' : S} {d : Held W M D}
+theorem answered_commit [q.payload.Lawful] {β : Type} {t : TxnM S E β} {db db' : S} {d : Held W M D}
     {n : Nat} {moment : Moment} {ids : Nat → Int64} {a : β} {used : Nat}
     (hkeeps : q.KeepsM ref t)
     (hdone : ∀ j, q.DoneM ref db' j → Answered d j.run)
@@ -335,7 +335,7 @@ theorem oneLease [BEq (F ⊕ Of W)] [LawfulBEq (F ⊕ Of W)]
     (hlb : Queue.LeaseBoundM ref lease_max db)
     (hfront : ∀ f, Service.Front (fun {_} t => Queue.LeaseKeepsM ref t) (front f))
     (honFinish : ∀ j v, Queue.LeaseKeepsM ref (onFinish j v)) :
-    ((Service.model (theApp)).toSpecWith fun s => fits ref s.db).Invariant fun s =>
+    ((Service.model (theApp)).constrainedSpec fun s => fits ref s.db).Invariant fun s =>
       OneLease (World.view q ref s) = true ∧ LeasesApart (World.view q ref s) = true := by
   intro s hs
   have hholds := ((leased (front := front) (cfg := cfg) (outside := outside) hkey hclash_same hwell

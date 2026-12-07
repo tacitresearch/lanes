@@ -17,7 +17,7 @@ open Lanes.Model
 
 namespace Store
 
-theorem leanExec_ok {S E : Type} [Tables S] {Cmd : Type → Type} {h : CmdHandlerE S E Cmd}
+theorem leanExec_ok {S E : Type} [Tables S] {Cmd : Type → Type} {h : CmdHandler S E Cmd}
     {R : Type} {cmd : Cmd R} {m : Moment} {ids : Nat → Int64} {db db' : S} {a : R}
     (hexec : leanExec h cmd m ids db = some (.ok (a, db'))) :
     ∃ n, (h.run cmd).run m ids 0 db = .ok (a, db', n) := by
@@ -31,12 +31,12 @@ theorem leanExec_ok {S E : Type} [Tables S] {Cmd : Type → Type} {h : CmdHandle
     exact ⟨n, rfl⟩
 
 /-- **Store-level all-runs invariant theorem (`DbM`).**
-If `I initDb` and every command of `h : CmdHandlerE S E Cmd` preserves `I` (`CmdPreserves h.run I`),
+If `I initDb` and every command of `h : CmdHandler S E Cmd` preserves `I` (`CmdPreserves h.run I`),
 then `I` holds in EVERY database state `Store.spec h initDb` can reach across arbitrary interleaved
 commands, retries/failures, typed aborts, lost `COMMIT`s (taking effect late or never), and
 crashes/restarts. -/
 theorem invariant {S E : Type} [Tables S] {Cmd : Type → Type}
-    {h : CmdHandlerE S E Cmd} {initDb : S} {I : S → Prop}
+    {h : CmdHandler S E Cmd} {initDb : S} {I : S → Prop}
     (hinit : I initDb) (hpres : CmdPreserves h.run I) :
     (Store.spec h initDb).Invariant (fun w => I w.db) := by
   apply Spec.Invariant.of_inductive
@@ -69,7 +69,7 @@ def Stores {S E : Type} [Tables S] {Cmd : Type → Type}
 
 /-- What SQL commits, `DbM.run` commits, on the state the raw database stores. -/
 theorem leanExec_of_sqlExec_ok {S E : Type} [Tables S] {Cmd : Type → Type}
-    {h : CmdHandlerE S E Cmd} {R : Type} {cmd : Cmd R} {m : Moment} {ids : Nat → Int64} {s : S}
+    {h : CmdHandler S E Cmd} {R : Type} {cmd : Cmd R} {m : Moment} {ids : Nat → Int64} {s : S}
     {raw raw' : Db} {a : R} (hr : Tables.Rep s raw)
     (hexec : sqlExec h cmd m ids raw = some (.ok (a, raw'))) :
     ∃ s', leanExec h cmd m ids s = some (.ok (a, s')) ∧ Tables.Rep s' raw' := by
@@ -86,7 +86,7 @@ theorem leanExec_of_sqlExec_ok {S E : Type} [Tables S] {Cmd : Type → Type}
 
 /-- A typed abort of the SQL run is the typed abort of `DbM.run`. -/
 theorem leanExec_of_sqlExec_error {S E : Type} [Tables S] {Cmd : Type → Type}
-    {h : CmdHandlerE S E Cmd} {R : Type} {cmd : Cmd R} {m : Moment} {ids : Nat → Int64} {s : S}
+    {h : CmdHandler S E Cmd} {R : Type} {cmd : Cmd R} {m : Moment} {ids : Nat → Int64} {s : S}
     {raw : Db} {e : E} (hr : Tables.Rep s raw)
     (hexec : sqlExec h cmd m ids raw = some (.error e)) :
     leanExec h cmd m ids s = some (.error e) := by
@@ -105,7 +105,7 @@ theorem leanExec_of_sqlExec_error {S E : Type} [Tables S] {Cmd : Type → Type}
 /-- The store running SQL refines the store running `DbM.run`: every raw snapshot it reaches
 stores a typed snapshot `Store.spec` reaches. -/
 theorem sqlSpec_refines {S E : Type} [Tables S] {Cmd : Type → Type}
-    (h : CmdHandlerE S E Cmd) {initDb : S} {initRaw : Db} (hinit : Tables.Rep initDb initRaw) :
+    (h : CmdHandler S E Cmd) {initDb : S} {initRaw : Db} (hinit : Tables.Rep initDb initRaw) :
     Refines (Store.sqlSpec h initRaw) (Store.spec h initDb) Stores where
   init raw hraw := by
     subst hraw
@@ -153,7 +153,7 @@ If the raw database `initRaw` stores `initDb`, `I initDb`, and every command of 
 transaction by `DbM.runViaSql` across arbitrary concurrency, retries, refusals, aborts, lost
 commits, and crashes) stores a typed state satisfying `I`. -/
 theorem invariant_sql {S E : Type} [Tables S] {Cmd : Type → Type}
-    {h : CmdHandlerE S E Cmd} {initDb : S} {initRaw : Db} {I : S → Prop}
+    {h : CmdHandler S E Cmd} {initDb : S} {initRaw : Db} {I : S → Prop}
     (hrep : Tables.Rep initDb initRaw) (hinit : I initDb) (hpres : CmdPreserves h.run I) :
     (Store.sqlSpec h initRaw).Invariant (fun w => ∃ s : S, Tables.Rep s w.db ∧ I s) :=
   ((sqlSpec_refines h hrep).preserves_invariant (invariant hinit hpres)).mono

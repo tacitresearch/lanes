@@ -202,11 +202,11 @@ and types (`LanesReach/Graph.lean` has the spec). Theorems are not followed: a p
 - **Make illegal states unrepresentable.** Use sum types carrying their own data instead of record
   flags, and subtypes/`Fin` for bounds. A state ruled out by types needs no invariant proof.
 - **Parse, don't validate.** Adapters and routers turn bytes into typed requests once at the edge;
-  pure logic (`DbM`, `EffectRouter`, `step`) never sees raw strings or unchecked numbers.
+  pure logic (`DbM`, `Router`, `step`) never sees raw strings or unchecked numbers.
 - **Data, calculations, actions.** Requests, transactions, messages, and effects are data; pure
-  logic (`DbM`, `EffectRouter`, `step`, helpers) is pure and total; only the runtime and adapters
+  logic (`DbM`, `Router`, `step`, helpers) is pure and total; only the runtime and adapters
   perform IO.
-- **Pure logic never runs IO.** Transactions are pure `TxnME`/`QueryME` (`DbM`) values, and a
+- **Pure logic never runs IO.** Transactions are pure `TxnM`/`QueryM` (`DbM`) values, and a
   protocol or worker `step` returns effects as data. External work is written as an outbox row or
   handed to an adapter whose result returns as an input, keeping the semantics a plain transition
   system so checks and proofs run the real code.
@@ -223,7 +223,7 @@ and types (`LanesReach/Graph.lean` has the spec). Theorems are not followed: a p
 - **Outbound requests have an id and a deadline.** Any retryable request is idempotent or its spec
   defines repeat semantics.
 - **One transaction, one atomic transition.** Multi-row or multi-table updates run in one
-  `SERIALIZABLE` `DbM` transaction (`TxnME`), never split across requests or shared mutable memory.
+  `SERIALIZABLE` `DbM` transaction (`TxnM`), never split across requests or shared mutable memory.
 - **Batch at the edges.** Adapters batch wire IO, pool queries, and worker rounds while pure
   handlers and steps process one request or event at a time.
 - **Back-pressure with bounded gates and queues.** Each core's gate (`maxPending`), offload queue
@@ -238,7 +238,7 @@ and types (`LanesReach/Graph.lean` has the spec). Theorems are not followed: a p
 
 ## Code & Style
 
-### Inside `DbM`, `EffectRouter`, `step`, and their helpers
+### Inside `DbM`, `Router`, `step`, and their helpers
 
 - Express pre/postconditions via types (subtypes, `Fin`), a theorem beside the function, or a spec
   invariant; use `assert!` only at untrusted adapter boundaries.
@@ -390,7 +390,7 @@ Check every proved change against the four places bugs hide beside passing proof
   `lake exe rookeryCheck find`; `Find.command`). A counterexample shows the invariant is not
   inductive; a pass covers only the tried bounds (`docs/CLAIMS.md` lists limits) and is not a
   proof; hitting a bound or running below declared bounds exits `2`.
-- **Processes:** Prove `Model.Process` invariants (e.g., `Db.Worker`) with
+- **Processes:** Prove `Model.Process` invariants with
   `Process.invariant_of_inductive` and lift across fault models via `Process.lift_invariant`.
 - **Transactions:** Prove `DbM` invariants with `DbM.wp_sound` / `db_wp` (`Lanes/Db/DbMSound.lean`,
   `LanesTests/DbM.lean`) and lift per-transaction preservation to all store histories via
@@ -400,7 +400,7 @@ Check every proved change against the four places bugs hide beside passing proof
   - lists: `Lanes/Proof/List/` (`Erase`, `Prefix`, `Fold`, `Basic`);
   - strings and byte arrays: `Lanes/Proof/Utf8.lean`, `Lanes/Proof/ByteArray.lean`;
   - transition specs, refinement, weak-fairness liveness: `Lanes/Model/Spec.lean`;
-  - pure processes, `Process.par`, faulty execution: `Lanes/Model/Process.lean`;
+  - pure processes, faulty execution: `Lanes/Model/Process.lean`;
   - external service composition (`Outside`): `Lanes/Model/Outside.lean`.
 - **Refactor long proofs:** Extract named lemmas once a proof passes ~30 tactic lines; proof pain
   signals a design issue.

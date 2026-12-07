@@ -81,7 +81,7 @@ private theorem checkM_run {S E : Type} [Tables S] {eff : Effect} (ref : TableRe
 immediately without running `body'` and without mutating `db'`. -/
 theorem onceM_replay [k.payload.Lawful] {S E : Type} [Tables S] (ref : TableRef S String KeyEntry)
     (hkey : ∀ e : KeyEntry, ref.codec.key.keyOf e = e.key)
-    (key reqHash : String) (body body' : TxnME S E A) (onMismatch onMismatch' : E)
+    (key reqHash : String) (body body' : TxnM S E A) (onMismatch onMismatch' : E)
     (m m' : Moment) (ids ids' : Nat → Int64) (i i' i₂ : Nat) {db db' : S} {a : A}
     (h : (k.onceM ref key reqHash body onMismatch).run m ids i db = .ok (a, db', i')) :
     (k.onceM ref key reqHash body' onMismatch').run m' ids' i₂ db' = .ok (a, db', i₂) := by
@@ -126,7 +126,7 @@ with `(a, db')`, replaying the same `key` with a different `reqHash' ≠ reqHash
 theorem onceM_mismatch {S E : Type} [Tables S] (ref : TableRef S String KeyEntry)
     (hkey : ∀ e : KeyEntry, ref.codec.key.keyOf e = e.key)
     (key reqHash reqHash' : String) (hne : reqHash' ≠ reqHash)
-    (body body' : TxnME S E A) (onMismatch onMismatch' : E)
+    (body body' : TxnM S E A) (onMismatch onMismatch' : E)
     (m m' : Moment) (ids ids' : Nat → Int64) (i i' i₂ : Nat) {db db' : S} {a : A}
     (h : (k.onceM ref key reqHash body onMismatch).run m ids i db = .ok (a, db', i')) :
     (k.onceM ref key reqHash' body' onMismatch').run m' ids' i₂ db' = .error onMismatch' := by
