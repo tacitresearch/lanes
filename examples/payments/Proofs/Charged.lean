@@ -521,7 +521,7 @@ private theorem webhookTxn_preserves_all (w : Webhook) (m : Moment) (db : ShopDb
       rw [DbM.wp_pure, DbM.pure_eq, DbM.wp_pure]
       exact ⟨hK, fun id ox hg => let ⟨o₀, ho₀⟩ := hsub id ox hg; hC id o₀ ho₀, fun _ _ h => h⟩
 
-private theorem wp_map {eff : Effect} {S E α β : Type} (f : α → β) (t : DbM eff S E α)
+private theorem wp_map {eff : Effect} {S E α β : Type} [Tables S] (f : α → β) (t : DbM eff S E α)
     {P : β → S → Prop} {m : Moment} {db : S} (h : t.wp (fun a db' => P (f a) db') m db) :
     (f <$> t).wp P m db := by
   show (DbM.bind t (fun a => DbM.pure (f a))).wp P m db

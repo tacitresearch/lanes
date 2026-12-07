@@ -29,7 +29,7 @@ open Lanes Lanes.Db Lanes.Db.DbM Lanes.Db.Jobs Lanes.Model
 
 /-! ## At-most-once charging across all runs of `shopProcess` + `shopWorld` -/
 
-private theorem world_expand_self {S E Q A : Type}
+private theorem world_expand_self {S E Q A : Type} [Tables S]
     [DecidableEq S] [DecidableEq E] [DecidableEq Q] [DecidableEq A]
     (exec : Q → TxnME S E A) (ctxs : Db.Call Q → List DbM.Store.CallCtx)
     (w : DbM.Store.World S E Q A) : ∀ n, w ∈ w.expand exec ctxs n
@@ -683,7 +683,7 @@ theorem first_keeps :
   simp only [ShopDb.schema, List.mem_cons, List.not_mem_nil, or_false] at ht
   rcases ht with rfl | rfl | rfl <;> decide
 
-private theorem dbm_run_bind {eff : Effect} {S E α β : Type} :
+private theorem dbm_run_bind {eff : Effect} {S E α β : Type} [Tables S] :
     (t : DbM eff S E α) → (f : α → DbM eff S E β) → (m : Moment) → (ids : Nat → Int64) →
     (i : Nat) → (db : S) →
     (DbM.bind t f).run m ids i db =
