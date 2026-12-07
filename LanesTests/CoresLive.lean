@@ -700,7 +700,8 @@ def scalingReuseAndLogRing : IO (List (String × Bool)) := do
       metricsOk && logsOk) ]
 
 /-- A core's own listener (`reusePort`) says once that connections wait. More of them than one
-wake accepts, come while the core was busy, are all accepted, with no later connection to say so. -/
+wake accepts, come while the core was busy, are all accepted at its ticks, with no later
+connection to say so. -/
 def acceptBurst : IO (List (String × Bool)) := do
   let name := "cores: a burst past accepts_max on a core's own listener is all accepted with no later arrival"
   let slow : Cores.EffectBackend CoreQ CoreCmd String := {

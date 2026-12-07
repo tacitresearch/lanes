@@ -111,8 +111,6 @@ structure Core (α : Type) (up : Upgrade) where
   feed : UInt32
   /-- Optional per-core `SO_REUSEPORT` listening socket when `config.reusePort` is active. -/
   listener : Option UInt32 := none
-  /-- The listener may hold more connections than the last `acceptDirect` took. -/
-  acceptMore : IO.Ref Bool
   shared : Shared
   dealt : IO.Ref Nat
   left : IO.Ref Nat
@@ -668,16 +666,15 @@ def fed (core : Core α up) : BaseIO Unit := do
     core.admitSocket socket
 
 /-- Direct `SO_REUSEPORT` acceptance on this core's listener, enforcing `connections_max`: at most
-`ServerConfig.accepts_max` connections. Whether more may wait, which the listener does not say
-again. -/
-def acceptDirect (core : Core α up) (listener : UInt32) : BaseIO Bool := do
+`ServerConfig.accepts_max` connections. -/
+def acceptDirect (core : Core α up) (listener : UInt32) : BaseIO Unit := do
   for _ in [0:core.config.accepts_max] do
-    if ← core.stopped.get then return false
+    if ← core.stopped.get then break
     let socket ← Loop.accept listener
-    if socket == Loop.failed then return false
+    if socket == Loop.failed then break
     if socket == Loop.unaccepted then
       core.ops.unaccepted
-      return false
+      break
     let allowed ← core.shared.reuseConns.modifyGet fun n =>
       if n < core.config.connections_max then (true, n + 1) else (false, n)
     if allowed then
@@ -686,7 +683,6 @@ def acceptDirect (core : Core α up) (listener : UInt32) : BaseIO Bool := do
     else
       core.ops.refused
       Loop.close socket
-  return true
 
 /-! ## Single gate, wake-pipe SSE pushes, and loop execution -/
 
@@ -762,7 +758,7 @@ def drain (core : Core α up) : BaseIO Unit := do
 
 def ready (core : Core α up) (socket : UInt32) (flags : UInt64) : BaseIO Unit := do
   if socket == core.feed then return ← core.fed
-  if core.listener == some socket then return ← core.acceptMore.set (← core.acceptDirect socket)
+  if core.listener == some socket then return ← core.acceptDirect socket
   if socket == core.wake then
     repeat
       let got ← Loop.receive core.wake
@@ -861,8 +857,8 @@ def tick (core : Core α up) : BaseIO Unit := do
     let stillDue ← core.deadlineAt.modifyGet fun m =>
       if m[entry.value]? == some entry.due then (true, m.erase entry.value) else (false, m)
     if stillDue then core.expire entry.value
-  -- The listener is edge-triggered: connections it could not give are asked for again here.
-  if let some listener := core.listener then discard <| core.acceptDirect listener
+  -- The listener is edge-triggered: it does not say again that connections `acceptDirect` left wait.
+  if let some listener := core.listener then core.acceptDirect listener
   unless ← core.stopped.get do core.behind.tick
 
 def clock (core : Core α up) : BaseIO Unit := do
@@ -890,13 +886,10 @@ def run (core : Core α up) : BaseIO Unit := do
     let behindWake := (← core.behind.wakeAt).getD tickAt
     let timerWake := (← core.deadlines.get).nextDue?.getD tickAt
     let wakeAt := min behindWake timerWake
-    let acceptMore ← core.acceptMore.modifyGet fun more => (more, false)
-    let wait := if again.isEmpty && !busy && !acceptMore then min (wakeAt - now) (tickAt - now) else 0
+    let wait := if again.isEmpty && !busy then min (wakeAt - now) (tickAt - now) else 0
     events ← Loop.wait core.loop events (clampUInt32 wait)
     core.clock
     core.closedBatch.set ∅
-    if acceptMore then
-      if let some listener := core.listener then core.acceptMore.set (← core.acceptDirect listener)
     for handle in again do
       core.replayAgain handle
       core.drain
@@ -959,7 +952,7 @@ def start {α : Type} [DecidableEq α] (index cores : Nat) (config : ServerConfi
         wake waker holders }
     let core : Core α (upgrade.getD .none) := {
       index, config, dispatch, loop, feed, listener, shared, dealt, left, slots, work, now_ms, wall_ms
-      active := ← IO.mkRef {}, streams := ← IO.mkRef {}, closedBatch := ← IO.mkRef ∅, acceptMore := ← IO.mkRef false
+      active := ← IO.mkRef {}, streams := ← IO.mkRef {}, closedBatch := ← IO.mkRef ∅
       protos := ← IO.mkRef {}
       conn := config.conn (upgrade.map (·.wants))
       gate := { config.gate with maxPending := config.perCoreMaxPending cores }
