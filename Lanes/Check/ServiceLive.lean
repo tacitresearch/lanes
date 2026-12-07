@@ -81,7 +81,7 @@ def Instance.take (pending : List (Nat × Live.Pending)) (out : Live.Out) : List
   let c := match out with | .changed c _ | .resync c | .refused c _ | .full c => c
   pending.map fun (c', p) => if c' == c then (c', p.add out) else (c', p)
 
-/-- One input to the machine, its outputs kept for their streams. -/
+/-- One input to the machine; each output waits for its stream's pull. -/
 def Instance.feed (cfg : Db.Live.Config) (k : Instance) (x : Live.In) : Instance :=
   let (machine, outs) := Db.Live.step cfg Live.footprint k.machine x
   { k with machine, pending := outs.foldl Instance.take k.pending }
