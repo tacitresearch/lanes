@@ -83,7 +83,7 @@ def Table.only (t : Table) (rows : List Row) (key : Row) : Option Row :=
   | _ => none
 
 /-- Flatten a conjunctive `SqlWhere` (no `OR`/`NOT`) into column conditions for `Span.range`. -/
-def SqlWhere.conjuncts? : SqlWhere → Option (List (Nat × SqlCond))
+private def SqlWhere.conjuncts? : SqlWhere → Option (List (Nat × SqlCond))
   | .true_ => some []
   | .atom n c => some [(n, c)]
   | .and a b => do return (← a.conjuncts?) ++ (← b.conjuncts?)
@@ -92,7 +92,7 @@ def SqlWhere.conjuncts? : SqlWhere → Option (List (Nat × SqlCond))
 /-- Read footprint `Span`s covered by a `SqlOp` (shared by PostgreSQL, SQLite, and Memory drivers).
 Typed reads yield exact `.key`/`.range`/`.wholeTable` spans; `.rawRead` invalidates every declared
 table (or `liveTables` when `tables` is empty). -/
-def SqlOp.spans (liveTables : List String := []) : SqlOp → List Span
+@[no_expose] def SqlOp.spans (liveTables : List String := []) : SqlOp → List Span
   | .get t k => [.key t.name k]
   | .scan s | .count s =>
     match s.keyset, s.where_.conjuncts? with
@@ -105,7 +105,7 @@ def SqlOp.spans (liveTables : List String := []) : SqlOp → List Span
   | .delete .. | .deleteWhere .. => []
 
 /-- Maximum rows remembered during one transaction. -/
-def Seen.seen_max : Nat := 128
+private def Seen.seen_max : Nat := 128
 
 /-- Rows a transaction read or wrote, each as its table name, key, and projected change (key and
 index columns only, latest first), capped at `Seen.seen_max`. -/
@@ -178,7 +178,7 @@ def SqlOp.changes (old : Table → Row → Option Change) (o : SqlOp) (res : Sql
     | rs => rs.map (Change.ofRow t)
 
 /-- The rows seen after a `SqlOp`: those it read, wrote or returned, before those seen. -/
-def Seen.after (s : Seen) (o : SqlOp) (res : SqlResult) (returned : List Row) : Seen :=
+@[no_expose] def Seen.after (s : Seen) (o : SqlOp) (res : SqlResult) (returned : List Row) : Seen :=
   match o with
   | .get t _ => ((res.returned.map (Seen.entry t)) ++ s).take Seen.seen_max
   | .scan sc => ((res.returned.map (Seen.entry sc.table)) ++ s).take Seen.seen_max

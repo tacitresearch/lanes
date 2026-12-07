@@ -351,19 +351,6 @@ structure KeyOf {α : Type} (t : TableOf α) (κ : Type) where
   encode_decode : ∀ {r k}, decode r = some k → encode k = r
   encode_keyOf : ∀ a, encode (keyOf a) = t.table.keyOf (t.toRow a)
 
-namespace KeyOf
-
-variable {α κ : Type} {t : TableOf α} (k : KeyOf t κ)
-
-/-- The single column values of `keys` encoded by `k`, if `t` has a one-column primary key and
-each key encodes to one value. -/
-def singleValues (k : KeyOf t κ) (keys : List κ) : Option (List Value) :=
-  if t.table.key == 1 then
-    keys.mapM fun key => match k.encode key with | [v] => some v | _ => none
-  else none
-
-end KeyOf
-
 /-- Build a `KeyOf` from the key's `Columns` and extractor. -/
 def Columns.keyOf {α κ : Type} (t : TableOf α) (c : Columns κ) (keyOf : α → κ)
     (h : ∀ a, c.write (keyOf a) = t.table.keyOf (t.toRow a)) : KeyOf t κ where
