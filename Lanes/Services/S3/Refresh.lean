@@ -152,6 +152,25 @@ def State.wake (s : State C) : Nat :=
   | .waiting wake => wake
   | .fetching _ giveUp => giveUp
 
+/-- The longest the edge waits between two ticks, so that a step of the wall clock is seen. -/
+def poll_max_ms : Nat := 1000
+
+/-- How long the edge waits at `now` before its next tick: until the wake, at least a
+millisecond and at most `poll_max_ms`. -/
+def State.wait_ms (s : State C) (now : Nat) : Nat :=
+  max 1 (min poll_max_ms (s.wake - now))
+
+theorem State.wait_ms_bounds (s : State C) (now : Nat) :
+    1 ≤ s.wait_ms now ∧ s.wait_ms now ≤ poll_max_ms := by
+  unfold State.wait_ms poll_max_ms
+  omega
+
+/-- The wait ends by the wake, or is the least there is. -/
+theorem State.wait_ms_wake (s : State C) (now : Nat) :
+    now + s.wait_ms now ≤ s.wake ∨ s.wait_ms now = 1 := by
+  unfold State.wait_ms
+  omega
+
 /-- The state after `msgs`, from `s`. -/
 def run (s : State C) (msgs : List (Msg C)) : State C :=
   msgs.foldl (fun s msg => (step cfg s msg).1) s

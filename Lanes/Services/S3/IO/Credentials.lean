@@ -11,10 +11,10 @@ public import Lanes.Lib.Net.IO.Hint
 
 /-!
 The credentials' IO: a task that reads the wall clock, ticks `Refresh.step` with it, makes the
-fetch it says through the HTTP client, the calls `Imds.Flow` names in turn within the fetch's
-deadline on the monotonic clock, and tells it the answer with a jitter drawn here; then waits on a
-cancellable `Hint` until the machine's wake, a second, or `stop`, whichever is sooner. What to
-fetch and when, what an answer means and what may be handed out are pure
+fetch it says through the HTTP client, each call `Imds.Flow.turn` names at the monotonic clock's
+reading, within the time it gives, and tells it the answer with a jitter drawn here; then waits on
+a cancellable `Hint` for `Refresh.State.wait_ms`, or until `stop`. What to fetch and when, when a
+fetch is out of time, how long to wait, what an answer means and what may be handed out are pure
 (`Lanes/Services/S3/Refresh.lean`, `Lanes/Services/S3/Imds.lean`). Nothing here prints or logs a
 secret: why the last fetch failed is kept, and says no value.
 
@@ -32,20 +32,20 @@ open Lanes Lanes.Http Std Std.Async
 /-- The wall clock, against which credentials expire. -/
 def nowMs : IO Nat := Clock.wallMs
 
-/-- One fetch, the calls of the flow made in turn, all within `deadline_ms`, each within the
-client's timeout too. The deadline is measured on the monotonic clock: a step of the wall clock
+/-- One fetch: the turns of the flow (`Imds.Flow.turn`), which ends within `Flow.calls_max` calls
+(`Imds.Flow.ends`). The deadline is measured on the monotonic clock: a step of the wall clock
 would give the fetch more time, or none (`Lanes/Outside/Clock.lean`). -/
 def fetch (source : Imds.Source) (deadline_ms : Nat) (client : Client.Config) :
     Async (Except String (Refresh.Held SigV4.Credentials)) := do
   let start ← IO.monoMsNow
   let mut flow := Imds.Flow.start
-  for _ in [0:3] do
-    let some call := flow.call source | break
-    let left := deadline_ms - ((← IO.monoMsNow) - start)
-    if left == 0 then return .error "no answer by the deadline"
-    let answer ← observing (Client.exchange call { client with timeout_ms := min client.timeout_ms left })
-    flow := flow.next source (Imds.classify answer)
-  return flow.result.getD (.error "the fetch did not end")
+  for _ in [0:Imds.Flow.calls_max] do
+    match flow.turn source deadline_ms ((← IO.monoMsNow) - start) client.timeout_ms with
+    | .done result => return result
+    | .call call timeout_ms =>
+      let answer ← observing (Client.exchange call { client with timeout_ms })
+      flow := flow.next source (Imds.classify answer)
+  return flow.result
 
 structure Provider where
   config : Refresh.Config
@@ -131,9 +131,7 @@ def start (source : Imds.Source) (config : Refresh.Config := {}) (client : Clien
     try
       repeat
         if ← p.stopped.get then break
-        let wakeAt := (← p.state.get).wake
-        let now ← nowMs
-        discard <| p.wake.wait (max 1 (min 1000 (wakeAt - now)))
+        discard <| p.wake.wait ((← p.state.get).wait_ms (← nowMs))
         if ← p.stopped.get then break
         runStep p source tokenFile client
     finally

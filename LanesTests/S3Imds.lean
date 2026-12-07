@@ -63,10 +63,10 @@ def unitTests : List (String × Bool) :=
         && roled.any fun c => c.request.target == "/latest/meta-data/iam/security-credentials/lanes-app"
           && c.request.headers == [("x-aws-ec2-metadata-token", "AQAEAexample==")]),
     ("imds: a refused token, no role, a role IAM would not name, and no answer end the flow",
-      (Flow.start.next src (.ok { status := 401 })).result.any (·.toOption.isNone)
-        && ((Flow.token ⟨"t"⟩).next src (.ok { status := 404 })).result.isSome
-        && ((Flow.token ⟨"t"⟩).next src (.ok (ok "a/b"))).result.isSome
-        && (Flow.start.next src (.error "no answer")).result.isSome),
+      (Flow.start.next src (.ok { status := 401 }) matches .done (.error _))
+        && ((Flow.token ⟨"t"⟩).next src (.ok { status := 404 }) matches .done _)
+        && ((Flow.token ⟨"t"⟩).next src (.ok (ok "a/b")) matches .done _)
+        && (Flow.start.next src (.error "no answer") matches .done _)),
     ("imds: the client's answer is the response, its none no answer by the deadline, and what it throws a call not made",
       (classify (.ok (some (ok "x")))).toOption.any (·.body == "x".toUTF8)
         && (match classify (.ok none) with
@@ -74,20 +74,43 @@ def unitTests : List (String × Bool) :=
         && (match classify (.error (IO.userError "refused")) with
           | .error why => why == "the call could not be made" | .ok _ => false)),
     ("imds: why there is no answer is the flow's result",
-      (Flow.start.next src (.error "why")).result.any fun
+      match (Flow.start.next src (.error "why")).result with
         | .error why => why == "why" | .ok _ => false),
     ("imds: a finished flow, or one a container's source never reaches, makes no call and ends on an answer",
       let c : Source := .container { host := "h", port := 80, request := { method := .get, path := [] } } none
       let done : Flow := .done (.error "x")
       let ended (f : Flow) := match f.result with
-        | some (.error why) => why == "nothing was asked" | _ => false
+        | .error why => why == "nothing was asked" | .ok _ => false
       (done.call src).isNone && (done.call c).isNone && ((Flow.token ⟨"t"⟩).call c).isNone
         && ((Flow.role ⟨"t"⟩ "r").call c).isNone
         && ended (done.next src (.ok (ok "x"))) && ended (done.next c (.ok (ok "x")))
         && ended ((Flow.token ⟨"t"⟩).next c (.ok (ok "x")))
         && ended ((Flow.role ⟨"t"⟩ "r").next c (.ok (ok "x")))
-        && Flow.start.result.isNone && (Flow.token ⟨"t"⟩).result.isNone
-        && (Flow.role ⟨"t"⟩ "r").result.isNone),
+        && [Flow.start, .token ⟨"t"⟩, .role ⟨"t"⟩ "r"].all fun f =>
+          match f.result with
+          | .error why => why == "the fetch did not end" | .ok _ => false),
+    ("imds turn: a call is given what is left of the fetch's deadline, or the client's timeout when that is less",
+      let given (f : Flow) (deadline_ms elapsed_ms timeout_ms : Nat) :=
+        match f.turn src deadline_ms elapsed_ms timeout_ms with
+        | .call c given_ms => if f.call src == some c then some given_ms else none
+        | .done _ => none
+      given .start 1000 0 5000 == some 1000 && given .start 1000 400 5000 == some 600
+        && given (.token ⟨"t"⟩) 1000 999 5000 == some 1 && given (.role ⟨"t"⟩ "r") 1000 400 300 == some 300),
+    ("imds turn: at the deadline and past it the fetch ends with no call, whatever is left to ask",
+      [Flow.start, .token ⟨"t"⟩, .role ⟨"t"⟩ "r"].all fun f => [1000, 1001, 5000].all fun elapsed_ms =>
+        match f.turn src 1000 elapsed_ms 5000 with
+        | .done (.error why) => why == "no answer by the deadline"
+        | .done (.ok _) | .call .. => false),
+    ("imds turn: a flow that is done ends with its result, past the deadline too; one with nothing to ask ends",
+      let c : Source := .container { host := "h", port := 80, request := { method := .get, path := [] } } none
+      let said (s : Source) (f : Flow) (elapsed_ms : Nat) := match f.turn s 1000 elapsed_ms 5000 with
+        | .done (.error why) => why | .done (.ok _) | .call .. => ""
+      said src (.done (.error "x")) 0 == "x" && said src (.done (.error "x")) 2000 == "x"
+        && said c (.token ⟨"t"⟩) 0 == "nothing to ask" && said c (.role ⟨"t"⟩ "r") 0 == "nothing to ask"),
+    ("imds turn: three answers end a fetch, and two may not",
+      let answers := [Except.ok (ok "AQAEAexample=="), .ok (ok "lanes-app\n"), .ok (ok documented)]
+      Flow.calls_max == 3 && (answers.foldl (·.next src) Flow.start matches .done (.ok _))
+        && ((answers.take 2).foldl (·.next src) Flow.start matches .role ..)),
     ("imds: a URL with no scheme, or two, is no endpoint",
       (endpoint? "169.254.170.23/v1").isNone && (endpoint? "http://a://b").isNone
         && (endpoint? "").isNone && (endpoint? "http://127.0.0.1/v1").isSome),
@@ -235,6 +258,15 @@ def outages : Async (List (String × Bool)) := do
   let recovered ← Fake.waitFor 4000 do return (← keyOf p).isSome
   let clean ← p.failure
   p.stop
+  -- One failure: the next fetch comes after the backoff of 100 ms, not at the next second.
+  let once ← Metadata.new 3600 (failures := 1)
+  let (onceServer, oncePort) ← Fake.serve once.handle
+  let r ← Credentials.start (instanceAt oncePort) quick
+  let start ← IO.monoMsNow
+  let again ← Fake.waitFor 4000 do return (← keyOf r).isSome
+  let againTook := (← IO.monoMsNow) - start
+  r.stop
+  onceServer.close
   server.close
   -- A port where nothing listens.
   let (closed, closedPort) ← Fake.serve fun _ => pure (some (Fake.text 200 ""))
@@ -248,6 +280,8 @@ def outages : Async (List (String × Bool)) := do
   return [
     ("imds provider: after three failures it retries with a backoff, and gets credentials",
       failedFirst && recovered && clean.isNone),
+    ("imds provider: after a failure the next fetch is made at the backoff's end, sooner than a second",
+      again && againTook < 950),
     ("imds provider: with no service, no credentials, a reason, and a bounded wait",
       tried && nothing.isNone && why.isSome && state.backoff_ms ≤ quick.maxBackoff_ms) ]
 
@@ -255,20 +289,20 @@ def outages : Async (List (String × Bool)) := do
 timeout is longer, and at the client's timeout when that is shorter. -/
 def silent : Async (List (String × Bool)) := do
   let (server, port) ← Fake.serve fun _ => pure none
-  let p ← Credentials.start (instanceAt port) quick { timeout_ms := 4000 }
   let start ← IO.monoMsNow
+  let p ← Credentials.start (instanceAt port) quick { timeout_ms := 4000 }
   let failed ← Fake.waitFor 3000 do return (← p.failure).isSome
   let took := (← IO.monoMsNow) - start
   p.stop
-  let q ← Credentials.start (instanceAt port) quick { timeout_ms := 100 }
   let start ← IO.monoMsNow
+  let q ← Credentials.start (instanceAt port) quick { timeout_ms := 100 }
   let cut ← Fake.waitFor 3000 do return (← q.failure).isSome
   let tookCut := (← IO.monoMsNow) - start
   q.stop
   server.close
   return [
     ("imds provider: a service that does not answer fails the fetch at its deadline",
-      failed && took < quick.deadline_ms + 1500),
+      failed && quick.deadline_ms ≤ took && took < quick.deadline_ms + 1500),
     ("imds provider: a client's timeout shorter than the fetch's deadline holds",
       cut && tookCut < quick.deadline_ms - 400) ]
 

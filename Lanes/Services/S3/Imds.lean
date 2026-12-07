@@ -10,8 +10,10 @@ public import Lanes.Services.S3.Refresh
 # A role's credentials, from where AWS gives them to a machine
 
 Two sources, each a few HTTP calls whose answers are read here; the edge
-(`Lanes/Services/S3/IO/Credentials.lean`) only makes the calls `Flow.call` names and hands what
-the client gave or threw, as `classify` reads it, to `Flow.next`.
+(`Lanes/Services/S3/IO/Credentials.lean`) reads the clock, makes the call `Flow.turn` names
+within the time it gives, and hands what the client gave or threw, as `classify` reads it, to
+`Flow.next`. `Flow.turn` ends a fetch whose deadline has passed, and a fetch ends within
+`Flow.calls_max` calls (`Flow.ends`).
 
 - **An EC2 instance's metadata service, IMDSv2**: `PUT /latest/api/token` with the token's time
   to live in `X-aws-ec2-metadata-token-ttl-seconds`; then, with the token in
@@ -142,12 +144,94 @@ def classify : Except IO.Error (Option Response) → Except String Response
     | .instance .., .done _ | .container .., .token _ | .container .., .role ..
     | .container .., .done _ => .done (.error "nothing was asked")
 
-/-- The result, once the flow is done: at most three calls are made. -/
-def Flow.result : Flow → Option (Except String (Refresh.Held SigV4.Credentials))
-  | .done result => some result
-  | .start => none
-  | .token _ => none
-  | .role .. => none
+/-- What a fetch does next: a call, answered within `timeout_ms`, or its end. -/
+inductive Turn where
+  | call (call : Client.Call) (timeout_ms : Nat)
+  | done (result : Except String (Refresh.Held SigV4.Credentials))
+
+/-- The turn of a fetch `elapsed_ms` after its start: the flow's result; or, with a call to make,
+the call within what is left of `deadline_ms` and no more than `timeout_ms`, the client's own, or
+the fetch's end once nothing is left. -/
+def Flow.turn (source : Source) (flow : Flow) (deadline_ms elapsed_ms timeout_ms : Nat) : Turn :=
+  match flow with
+  | .done result => .done result
+  | .start | .token _ | .role .. =>
+    match flow.call source with
+    | none => .done (.error "nothing to ask")
+    | some call =>
+      if deadline_ms ≤ elapsed_ms then .done (.error "no answer by the deadline")
+      else .call call (min timeout_ms (deadline_ms - elapsed_ms))
+
+/-- The most calls a fetch makes: the token, the role's name, the credentials. -/
+def Flow.calls_max : Nat := 3
+
+/-- The calls a flow may still make. -/
+def Flow.left : Flow → Nat
+  | .start => 3
+  | .token _ => 2
+  | .role .. => 1
+  | .done _ => 0
+
+theorem Flow.next_left (source : Source) (flow : Flow) (answer : Except String Response) :
+    (flow.next source answer).left ≤ flow.left - 1 := by
+  cases answer with
+  | error why => simp [Flow.next, Flow.left]
+  | ok r =>
+    cases source <;> cases flow <;> simp only [Flow.next]
+    case instance.start =>
+      cases text? r with
+      | error e => simp [Flow.left]
+      | ok text => dsimp only; split <;> simp [Flow.left]
+    case instance.token =>
+      cases text? r with
+      | error e => simp [Flow.left]
+      | ok names => dsimp only; split <;> simp [Flow.left]
+    all_goals simp [Flow.left]
+
+theorem Flow.run_left (source : Source) (answers : List (Except String Response)) (flow : Flow) :
+    (answers.foldl (fun f a => Flow.next source f a) flow).left ≤ flow.left - answers.length := by
+  induction answers generalizing flow with
+  | nil => simp
+  | cons a rest ih =>
+    have h := ih (flow.next source a)
+    have := Flow.next_left source flow a
+    simp only [List.foldl_cons, List.length_cons]
+    omega
+
+/-- What a fetch that made its calls gives. -/
+def Flow.result : Flow → Except String (Refresh.Held SigV4.Credentials)
+  | .done result => result
+  | .start | .token _ | .role .. => .error "the fetch did not end"
+
+/-- A fetch ends: after `calls_max` answers, whatever they are, the flow is done. -/
+theorem Flow.ends (source : Source) (answers : List (Except String Response))
+    (h : Flow.calls_max ≤ answers.length) :
+    ∃ result, answers.foldl (fun f a => Flow.next source f a) Flow.start = Flow.done result := by
+  have hl := Flow.run_left source answers Flow.start
+  generalize answers.foldl (fun f a => Flow.next source f a) Flow.start = flow at hl
+  simp only [Flow.calls_max] at h
+  cases flow with
+  | done result => exact ⟨result, rfl⟩
+  | start | token _ | role _ _ => simp only [Flow.left] at hl; omega
+
+/-- A call is made only before the deadline, and is given no more than what is left of it nor
+than the client's timeout. -/
+theorem Flow.turn_call {source : Source} {flow : Flow} {deadline_ms elapsed_ms timeout_ms : Nat}
+    {call : Client.Call} {given_ms : Nat}
+    (h : flow.turn source deadline_ms elapsed_ms timeout_ms = .call call given_ms) :
+    flow.call source = some call ∧ elapsed_ms + given_ms ≤ deadline_ms ∧ 0 < deadline_ms - elapsed_ms
+      ∧ given_ms ≤ timeout_ms := by
+  unfold Flow.turn at h
+  split at h
+  · cases h
+  all_goals
+    split at h
+    · cases h
+    · rename_i hc
+      split at h
+      · cases h
+      · cases h
+        exact ⟨hc, by omega, by omega, Nat.min_le_left _ _⟩
 
 /-! ## A container's endpoint, from its environment -/
 
