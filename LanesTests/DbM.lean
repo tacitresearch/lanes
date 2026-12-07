@@ -808,8 +808,8 @@ def testMigrationConsolidation : Bool :=
     name := "widgets"
     key := 1
     columns := [{ name := "id", ty := .int }, { name := "name", ty := .text }] }
-  let m1 := Migration.fromOps "0001_create_widgets" [.createTable t0]
-  let m2 := Migration.fromOps "0002_add_note"
+  let m1 := Migration.ofOps "0001_create_widgets" [.createTable t0]
+  let m2 := Migration.ofOps "0002_add_note"
     [ .addColumn "widgets" { name := "note", ty := .text, nullable := true } .null,
       .addIndex "widgets" { name := "by_name", columns := [1] } ]
   let m3 := Migration.ofRawSql "0003_raw_comment"

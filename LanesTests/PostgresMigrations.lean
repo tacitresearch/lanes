@@ -84,14 +84,8 @@ private def validationTests : List (String × Bool) :=
 private def ddlTests : List (String × Bool) :=
   let pgDdl := Ddl.postgresSchemaDdl [membersTbl, postsTbl] [("lanes_ids", 1024)]
   let sqDdl := Ddl.sqliteSchemaDdl [membersTbl, postsTbl]
-  let strPayload : Jobs.Payload String := { encode := id, decode := some, decode_encode := fun _ => rfl }
-  let dummyJobs : Jobs.Queue String := { name := "jobs", payload := strPayload }
-  let dummyOnce : Keys String := { name := "once_keys", payload := strPayload }
-  let fw : Ddl.Builtin.Framework :=
-    { loginAttempts := some "login_attempts", sessions := some "sessions",
-      jobs := ["jobs"], onceKeys := ["once_keys"], announced := true, sequences := [("lanes_ids", 1024)] }
-  let fwPg := fw.postgresDdl
-  let fwSq := fw.sqliteDdl
+  let fwPg := Lanes.Cli.Schema.renderBuiltinDdl .postgres .all
+  let fwSq := Lanes.Cli.Schema.renderBuiltinDdl .sqlite .all
   [ ("ddl: postgres schema DDL includes COLLATE \"C\", NOT NULL, indexes, FOREIGN KEY, sequences, and lanes_announced when live",
       pgDdl.contains "CREATE TABLE \"members\""
         && pgDdl.contains "\"handle\" text COLLATE \"C\" NOT NULL"
@@ -108,19 +102,19 @@ private def ddlTests : List (String × Bool) :=
         && sqDdl.contains "FOREIGN KEY (\"author_id\") REFERENCES \"members\" (\"id\") ON DELETE RESTRICT"
         && sqDdl.contains "CONSTRAINT \"fk_posts_parent\" FOREIGN KEY (\"parent_id\") REFERENCES \"posts\" (\"id\") ON DELETE RESTRICT"
         && sqDdl.contains "CREATE INDEX \"posts_by_author\" ON \"posts\" (\"author_id\")"),
-    ("ddl: built-in framework table descriptors match Auth.Rows, Jobs.Queue, Once.Keys, and Sqlite.Store.idsTable",
-      Ddl.Builtin.loginAttempts "login_attempts" == (Auth.Rows.Failures.table {}).table
-        && Ddl.Builtin.sessions "sessions" == (Auth.Rows.Sessions.table {}).table
-        && Ddl.Builtin.jobs "jobs" == dummyJobs.table
-        && Ddl.Builtin.onceKeys "once_keys" == dummyOnce.table
-        && Ddl.Builtin.sqliteIds == Lanes.Sqlite.Store.idsTable
+    ("ddl: the built-in DDL is of the tables the framework reads and writes",
+      Lanes.Cli.Schema.builtinTables .all ==
+          [(Auth.Rows.Failures.table {}).table, (Auth.Rows.Sessions.table {}).table,
+           Jobs.JobRow.table "jobs", Keys.KeyEntry.table "once_keys"]
+        && (Lanes.Cli.Schema.renderBuiltinDdl .postgres .once).contains "\"request_hash\""
         && fwPg.contains "\"login_attempts\""
         && fwPg.contains "\"sessions\""
         && fwPg.contains "\"jobs\""
         && fwPg.contains "\"once_keys\""
         && fwPg.contains "lanes_announced"
         && fwSq.contains "\"login_attempts\""
-        && fwSq.contains "\"jobs\"") ]
+        && fwSq.contains "\"jobs\""
+        && fwSq.contains "\"request_hash\"") ]
 
 private def migrationOpTests : List (String × Bool) :=
   let v1Tbl : Table :=

@@ -97,11 +97,8 @@ private def flushRemainingFn (cfg : Worker.Config R)
       discard <| observing (callStore (.finish now_ms batch))
     discard <| IO.wait (← work.asTask)
 
-private def outcomeToResult {E α : Type} : Db.Outcome E α → Db.Result α
-  | .ok a => .committed a
-  | .aborted _ => .failed (.aborted "aborted")
-  | .failed why => .failed (.aborted why)
-  | .unknown _ => .unknown
+private def storeResult {E α : Type} (outcome : Db.Outcome E α) : Db.Result α :=
+  (outcome.mapError fun _ => "aborted").toResult
 
 private def shouldRePoll (cfg : Worker.Config R) (hadWork : Bool) (state : Worker.State) : Bool :=
   hadWork && Worker.free cfg state > 0 && state.listing.isNone
@@ -219,14 +216,11 @@ def Worker.startDbMWith {S E : Type} {Cmd : Type → Type}
   let callStore : Req → Async (Db.Result (Ans W))
     | .due now_ms limit => do
       let res ← store.query (q.listDueM ref now_ms limit hdueGet hdueSet hdueValid hstGet hstSet hstValid)
-      return match outcomeToResult res with
-        | .committed ids => .committed (.due ids)
-        | .failed why => .failed why
-        | .unknown => .unknown
+      return (storeResult res).map .due
     | req@(.claim ..) => do
-      return outcomeToResult (← store.exec (liftReq req))
+      return storeResult (← store.exec (liftReq req))
     | req@(.finish ..) => do
-      return outcomeToResult (← store.exec (liftReq req))
+      return storeResult (← store.exec (liftReq req))
   Worker.startLoop cfg callStore perform poll_ms inbox_max
 
 /-- Start a standalone `DbM` jobs worker directly on a `TypedStoreE S E (Jobs.WorkerCmd W)`

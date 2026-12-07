@@ -22,26 +22,26 @@ success. The attempts of one run share an idempotency key and two runs of a job 
 
 The transactions:
 
-- `enqueue` adds a job in the requester's transaction, under an id the requester gives: a fresh
-  one of its handler's context (`Handler.Ctx.id`). A key already in the table makes it a no-op,
+- `enqueueM` adds a job in the requester's transaction, under a fresh id (`DbM.freshId`);
+  `enqueueWithIdM` takes the id from the requester. A key already in the table makes it a no-op,
   which answers the job that holds it: a request that enqueues twice enqueues once. It inserts
   first and looks the key up only when the insert wrote nothing, so that the read of "no job
   holds this key" and the write are one statement.
-- `listDue` reads the ids of the jobs due by `now_ms`, earliest first, at most `limit`. It is a
+- `listDueM` reads the ids of the jobs due by `now_ms`, earliest first, at most `limit`. It is a
   query, so it writes nothing and a driver may run it read only.
-- `claim` takes one job by its id, if it is still pending and due by `now_ms`: it is leased, so
+- `claimM` takes one job by its id, if it is still pending and due by `now_ms`: it is leased, so
   that it is due again `lease_ms` later if no answer comes, and its attempts are counted. A job
   whose attempts are all used is failed instead of being taken again. A listing may be stale by
   the time of the claim, so the claim reads the job again.
-- `finish` records the answer to one attempt: done, failed, or due again after a backoff. The
+- `finishM` records the answer to one attempt: done, failed, or due again after a backoff. The
   attempt is named by the job's `lease`, which every claim and every finish changes, so an answer
   to an older attempt, or a second answer to this one, changes nothing.
-- `finishAll` records the answers to several attempts in one transaction, each as `finish`
+- `finishAllM` records the answers to several attempts in one transaction, each as `finishM`
   does: an answer that no longer counts changes nothing and the others are recorded. It records
   every answer it is given: the worker bounds the batch.
-- `cancel` stops a job that has not ended.
+- `cancelM` stops a job that has not ended.
 
-Each decision is a pure function of the job (`Config.claimed`, `Config.finished`); the
+Each decision is a pure function of the job (`Config.claimedSafe`, `Config.finishedSafe`); the
 transactions only read and write rows, and the worker (`Lanes/Db/Worker.lean`) only carries
 them. Every limit is in `Config`.
 -/
@@ -1029,60 +1029,6 @@ variable {W : Type} (q : Queue W)
 
 def table : Table := { name := q.name, key := 1, columns, indexes := [byKey, byDue] }
 
-/-- The table as the jobs tables of applications made before `runs` declared it. -/
-def tableBeforeRuns : Table := { q.table with columns := columns.dropLast }
-
-/-- The migration, recorded as `name`, that adds `runs` to the table made before it, 0 in every
-job: `ALTER TABLE … ADD COLUMN runs bigint NOT NULL DEFAULT 0`. -/
-def addRuns (name : String) : Migration :=
-  .addColumn name q.tableBeforeRuns { name := "runs", ty := .int } (.int 0)
-
-theorem addRuns_schema (name : String) : (q.addRuns name).schema [q.tableBeforeRuns] = [q.table] := by
-  simp [addRuns, Migration.addColumn, Migration.ofOps, Migration.schema,
-    MigrationOp.applySchemaAll, MigrationOp.applySchema, tableBeforeRuns, table, columns]
-
-def toRow (j : Job W) : Row :=
-  [.int j.id, .text j.key, .text (q.payload.encode j.work), .int j.due_ms, .int j.status.code,
-   .int j.attempts, .int j.lease, .int j.every_ms, .text j.note, .int j.created_at_ms, .int j.runs]
-
-def ofRow : Row → Option (Job W)
-  | [.int id, .text key, .text work, .int due_ms, .int status, .int attempts, .int lease,
-     .int every_ms, .text note, .int created_at_ms, .int runs] => do
-    some { id, key, work := ← q.payload.decode work, due_ms, status := ← Status.ofCode status,
-           attempts, lease, every_ms, note, created_at_ms, runs }
-  | _ => none
-
-/-- The jobs of a table made before `runs`, each read as a job that has not run. -/
-def jobsBeforeRuns (db : Db) : List (Job W) :=
-  (db.rows q.name).filterMap fun r => q.ofRow (r ++ [.int 0])
-
-theorem ofRow_toRow (j : Job W) : q.ofRow (q.toRow j) = some j := by
-  simp [ofRow, toRow, q.payload.decode_encode, Status.ofCode_code]
-
-def rows : TableOf (Job W) where
-  table := q.table
-  toRow := q.toRow
-  ofRow := q.ofRow
-  ofRow_toRow := q.ofRow_toRow
-
-inductive Enqueued where
-  | added (id : Int64)
-  /-- A job holds the key already: nothing was added. -/
-  | already (id : Int64)
-  deriving DecidableEq, Repr, Hashable
-
-/-- Headroom reserved below `Table.rowBytes_max` on `enqueue` so a near-1MB job can still fit a
-diagnostic failure `note` (up to `200` 4-byte UTF-8 characters = `800` bytes) when transitioning
-to `.failed`. -/
-def noteHeadroom_bytes : Nat := 800
-
-/-- Maximum row size accepted by `enqueue`, leaving `noteHeadroom_bytes` below `Table.rowBytes_max`. -/
-def maxEnqueuedRowBytes : Nat := Table.rowBytes_max - noteHeadroom_bytes
-
-/-- Whether `j`'s row leaves `noteHeadroom_bytes` below `Table.rowBytes_max`. -/
-@[irreducible] def fitsHeadroom (j : Job W) : Bool :=
-  decide (q.table.rowBytes (q.toRow j) ≤ maxEnqueuedRowBytes)
-
 end Queue
 
 /-! ## The worker's transactions -/
@@ -1226,6 +1172,24 @@ def decodeJobRow (r : JobRow) : Option (Job W) := do
 
 theorem decodeJobRow_encodeJobRow (j : Job W) : q.decodeJobRow (q.encodeJobRow j) = some j := by
   simp [decodeJobRow, encodeJobRow, q.payload.decode_encode, Status.ofCode_code]
+
+inductive Enqueued where
+  | added (id : Int64)
+  /-- A job holds the key already: nothing was added. -/
+  | already (id : Int64)
+  deriving DecidableEq, Repr, Hashable
+
+/-- Headroom reserved below `Table.rowBytes_max` on `enqueue` so a near-1MB job can still fit a
+diagnostic failure `note` (up to `200` 4-byte UTF-8 characters = `800` bytes) when transitioning
+to `.failed`. -/
+def noteHeadroom_bytes : Nat := 800
+
+/-- Maximum row size accepted by `enqueue`, leaving `noteHeadroom_bytes` below `Table.rowBytes_max`. -/
+def maxEnqueuedRowBytes : Nat := Table.rowBytes_max - noteHeadroom_bytes
+
+/-- Whether `j`'s row leaves `noteHeadroom_bytes` below `Table.rowBytes_max`. -/
+@[irreducible] def fitsHeadroom (j : Job W) : Bool :=
+  decide (q.table.rowBytes (JobRow.toRow (q.encodeJobRow j)) ≤ maxEnqueuedRowBytes)
 
 /-- Enqueue a job with an explicit `id` inside `TxnME`, reserving `noteHeadroom_bytes` below
 `Table.rowBytes_max` and deduplicating on the unique `key`. -/
