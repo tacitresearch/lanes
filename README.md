@@ -47,6 +47,14 @@ def incrementTxn (config : Config) : CounterTxn Count := do
   else
     DbM.abort (.outOfBounds c.value config.limit)
 
+-- The commands the store runs: a route can write only through these.
+inductive Cmd : Type → Type where
+  | increment : Cmd Count
+
+def cmdHandler (config : Config) : CmdHandlerE CounterDb CounterError Cmd where
+  run
+    | .increment => incrementTxn config
+
 -- 2. Typed HTTP edge with XSS-proved HTML and live region (Counter/Web.lean)
 def CounterView (value : Int64) (error : Option String := none)
     (live : Option Http.Effect.LiveToken := none) : Html :=
@@ -58,15 +66,19 @@ def CounterView (value : Int64) (error : Option String := none)
       (children := [<button type="submit">"Add one"</button>])}
   </div>
 
--- 3. Kernel proof over every transaction and every SQL store run (Proofs/Domain.lean)
-theorem preserves (op : Op) : DbM.Preserves (op.txn config) (Within config) := by
-  cases op with
-  | read =>
-    intro m db hinv; unfold Op.txn; db_wp
-    exact QueryM.preserves_all readCount (Within config) m db hinv
-  | increment =>
-    intro m db hinv; unfold Op.txn incrementTxn readCount; db_wp
-    ...
+-- 3. Kernel proof over any requests through the router as served (Proofs/Domain.lean)
+theorem cmd_preserves (config : Config) : CmdPreserves (cmdHandler config).run (Within config) := by
+  intro _ cmd m db hinv
+  cases cmd
+  unfold cmdHandler incrementTxn readCount
+  db_wp
+  ...
+
+theorem within_always (config : Config) (origin : String) (requests : List Http.Request)
+    (faults : Service.Faults) :
+    (Service.model (service config origin requests faults)).toSpec.Invariant fun s =>
+      Within config s.db :=
+  Service.invariant _ first_keeps fun _ => (routes config).task_keeps _ (cmd_preserves config) _
 ```
 
 Before you write a proof, `lake exe check find` searches for counterexamples across databases and
@@ -79,7 +91,7 @@ step: increment, at 0 ms, ids []
 after:
   * counts { name: "main", value: 3 }
 broken: every count is within the limit
-FAIL (check) every transaction keeps every count within the limit
+FAIL (check) every command keeps every count within the limit
 ```
 
 ## Architecture
@@ -249,7 +261,7 @@ order):
 
 | Example | What it shows |
 | --- | --- |
-| `examples/counter` | Minimal starter: `lanes_data schema`, `QueryME`/`TxnME`, `Find.Typed`, `db_wp` & `invariant_sql` proof, `EffectRouter` HTML edge with live updates |
+| `examples/counter` | Minimal starter: `lanes_data schema`, `QueryME`/`TxnME`, one command type run by router, store and proofs, `Check.Service.model` check, `Find.Typed`, `db_wp` & `invariant_sql` proof, `EffectRouter` HTML edge with live updates |
 | `examples/chat` | Live-updating room: immediate read-your-writes `DbM` transactions, keyset pagination, full-SSR `data-lanes-live` across multiple instances |
 | `examples/payments` | Transactional outbox charging Stripe at most once (`Jobs`, `Keys.onceM` payload mismatch, `onChargeFinished` saga), proved against a payment model |
 | `examples/rookery` | Flagship social network: mounted browser HTML + `live.js` timeline & JSON bot API `SubRouter`s, Argon2id, CSRF, rate limits, and proved invariants on PostgreSQL |
