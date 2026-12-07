@@ -184,30 +184,20 @@ def init : State X S A R D where
   clients := lv.subs.map fun _ => {}
   faults := lv.faults
 
-/-- What a commit of `c` on `s` announces: the changes the store's tracked run gives of the raw
-tables, or every live table when they do not answer it. -/
-def changes {β : Type} (c : TxnM S E β) (s : Service.State X S A R D) : List Change :=
-  match lv.app.raw with
-  | none => []
-  | some raw =>
-    match Memory.runDbMTracked true (lv.app.moment s) (ids s.nextId) c 0 (raw s.db) with
-    | .ok (_, _, _, cs, _) => Memory.announced lv.app.liveTables cs
-    | .error _ => lv.app.liveTables.map fun table => { table, cells := [] }
-
 /-- The changes of the transaction a step commits. -/
 def committed (s : Service.State X S A R D) : Service.Label X A OE → List Change
   | .step i _ .ran =>
     match s.tasks[i]? with
     | some r =>
       match lv.served.left r with
-      | .txn c _ => lv.changes c s
+      | .txn c _ => lv.app.changes c s
       | .done _ | .query .. | .watch .. | .call .. => []
     | none => []
   | .late i _ =>
     match s.lost[i]? with
     | some r =>
       match lv.served.left r with
-      | .txn c _ => lv.changes c s
+      | .txn c _ => lv.app.changes c s
       | .done _ | .query .. | .watch .. | .call .. => []
     | none => []
   | .start _ | .step _ _ .failed | .step _ _ .unknown | .step _ _ .sent | .step _ _ (.replied _)

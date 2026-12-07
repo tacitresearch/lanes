@@ -53,6 +53,9 @@ def readThenWrite : Eff := do
 
 def inOne : Eff := do return status (← RouteEff.runTxn add)
 
+/-- A transaction that reads and writes nothing. -/
+def look : Eff := do return status (← RouteEff.runTxn (DbM.liftQuery read))
+
 /-- Asks the outside between two transactions. -/
 def callBetween : Eff := do
   discard <| RouteEff.runTxn add
@@ -135,7 +138,21 @@ def tests (_ : Unit) : List (String × Bool) :=
     [ .always "at most tasks_max tasks are in flight" fun s => s.tasks.length ≤ 2,
       .sometimes "tasks_max tasks are in flight" fun s => s.tasks.length == 2 ] {}
     Service.Label.kind
-  [ ("Service.model: a route that reads then writes loses an update between its steps",
+  let s := (app []).init
+  let quiet := Check.search
+    (Service.model { app [look] with recur := fun _ _ _ => [0], keep := fun _ => false, tasks_max := 2 })
+    [ .always "a transaction that writes nothing is not counted" fun s => s.commits == 0,
+      .sometimes "two of them are in flight" fun s => s.tasks.length == 2 ] {}
+    Service.Label.kind
+  [ ("Service.model: a commit is counted when its run writes, and not when it only reads or aborts",
+      ((app []).commit add s).commits == 1 && ((app []).commit (write 0) s).commits == 1
+        && ((app []).commit (DbM.liftQuery read) s).commits == 0
+        && ((app []).commit (DbM.liftQuery read) s).db == s.db
+        && ((app []).commit (DbM.abort "no" : Cmd Unit) s).commits == 0
+        && ((app []).commit add ((app []).commit add s)).commits == 2),
+    ("Service.model: a transaction that writes nothing, started again without end, comes back to its states",
+      quiet.ok),
+    ("Service.model: a route that reads then writes loses an update between its steps",
       racy.failure.isSome),
     ("Service.model: one transaction for each request counts every request", atomic.ok),
     ("Service.model: failed, unknown and late commits, and a crash between steps", faulty.ok),

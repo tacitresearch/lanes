@@ -17,6 +17,21 @@ open Lanes.Db
 
 variable {X S E Q A R D OE : Type} [Tables S]
 
+/-- A transaction whose run reaches no write leaves the database as it was. -/
+theorem run_of_not_wrote {β : Type} (t : TxnM S E β) (m : Moment) (ids : Nat → Int64) (i : Nat)
+    (db : S) {a : β} {db' : S} {i' : Nat} (h : t.run m ids i db = .ok (a, db', i'))
+    (hw : wrote t m ids i db = false) : db' = db := by
+  induction t generalizing i db db' i' with
+  | pure x =>
+    simp only [DbM.run, Except.ok.injEq, Prod.mk.injEq] at h
+    exact h.2.1.symm
+  | abort _ => cases h
+  | moment k ih => exact ih m i db h hw
+  | freshIdK _ k ih => exact ih (ids i) (i + 1) db h hw
+  | read op k ih => exact ih (op.eval db) i db h hw
+  | write _ _ _ => simp [wrote] at hw
+  | bothK hr _ _ _ => cases hr
+
 /-- What a task after a step saw: nothing, or what a task before it saw and at most one thing
 more, which if a live query's answer is of the database and the commits before the step. -/
 def Grew (s b : State X S A R D) (r' : Running X S A) : Prop :=
@@ -67,7 +82,17 @@ theorem commit_store {β : Type} (c : TxnM S E β) (s : State X S A R D) :
       (app.commit c s).db = s.db) ∨ (app.commit c s).commits = s.commits + 1) := by
   unfold App.commit
   split
-  · exact ⟨rfl, .inr rfl⟩
+  · next heq =>
+    refine ⟨rfl, ?_⟩
+    simp only [App.counted]
+    split
+    · exact .inr rfl
+    · next hquiet =>
+      have hw : wrote c (app.moment s) (ids s.nextId) 0 s.db = false := by
+        cases hw : wrote c (app.moment s) (ids s.nextId) 0 s.db
+        · rfl
+        · simp [hw] at hquiet
+      exact .inl ⟨rfl, run_of_not_wrote c _ _ _ _ heq hw⟩
   · exact ⟨rfl, .inl ⟨rfl, rfl⟩⟩
 
 theorem stepTask_stepped {s b : State X S A R D} {i : Nat} {r : Running X S A} {l : Label X A OE}
