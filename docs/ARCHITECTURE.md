@@ -169,7 +169,9 @@ its directory layers (`Directory == Library == Layer`, `LanesCli/Layers.lean`): 
 
 - **Specification model and semantics**: pure transition processes (`Process`), specs (`Spec`),
   refinement (`Refines`), weak-fairness liveness (`LeadsTo`), and `Outside` composition for
-  checking handlers beside external service models. `Lanes/Model/`. Gate: `LanesTests/Axioms/Model.lean`.
+  checking adapters beside external service models. A `Process` is a pure adapter or protocol
+  machine (a WebSocket session, a credential refresher), not a request or a job: those are tasks
+  (`Lanes/Db/Program.lean`). `Lanes/Model/`. Gate: `LanesTests/Axioms/Model.lean`.
 - **The gate and the HTTP server**: the gate decodes each request into an input, arms its
   deadline, and answers with the store's response or `504`. Connections, streams, WebSockets,
   `Http.Hub`, TLS and the operators' pages are around it. `Lanes/Web/Http/`, `Lanes/Web/IO/`.
