@@ -1590,10 +1590,15 @@ theorem not_doneM_of_all {S : Type} [Tables S] {ref : TableRef S Int64 JobRow} {
       · cases hcode
       · split at hcode <;> cases hcode
 
-/-- In a jobs table on its own, a row clashes with a row of another id under its key. -/
-theorem standalone_clashes (name : String) (m : TableMap Int64 JobRow) (v : JobRow) :
-    (JobRow.standaloneRef name).clashes m v =
-      m.entries.any fun kv => kv.2.id != v.id && kv.2.key == v.key := by
+/-- The key is the table's only unique index: a row clashes with a row of another id under its
+key. -/
+def KeyIndexed {S : Type} [Tables S] (ref : TableRef S Int64 JobRow) : Prop :=
+  ∀ (m : TableMap Int64 JobRow) (v : JobRow),
+    ref.clashes m v = m.entries.any fun kv => kv.2.id != v.id && kv.2.key == v.key
+
+/-- A jobs table on its own has no unique index but its key. -/
+theorem standalone_keyIndexed (name : String) : KeyIndexed (JobRow.standaloneRef name) := by
+  intro m v
   simp only [TableRef.clashes, Table.clashes, JobRow.standaloneRef, OneTable.ref, JobRow.tableCodec,
     JobRow.tableOf, JobRow.table, byKey, byDue, List.any_map, Table.keyOf, JobRow.toRow, Index.project,
     List.any_cons, List.any_nil, Bool.true_and, Bool.false_and, Bool.or_false]
@@ -1601,13 +1606,12 @@ theorem standalone_clashes (name : String) (m : TableMap Int64 JobRow) (v : JobR
   rw [Bool.eq_iff_iff]
   simp [bne_iff_ne]
 
-/-- In a jobs table on its own, a row written again under its id and key clashes with what it
-clashed with. -/
-theorem standalone_clash_same (name : String) (m : TableMap Int64 JobRow) (id : Int64)
+/-- A row written again under its id and key clashes with what it clashed with. -/
+theorem KeyIndexed.clash_same {S : Type} [Tables S] {ref : TableRef S Int64 JobRow}
+    (h : KeyIndexed ref) (m : TableMap Int64 JobRow) (id : Int64)
     (raw r' v : JobRow) (hget : m.get id = some raw) (hid : r'.id = raw.id) (hkey : r'.key = raw.key) :
-    (JobRow.standaloneRef name).clashes (m.update id (fun _ => r')).2 v =
-      (JobRow.standaloneRef name).clashes m v := by
-  rw [standalone_clashes, standalone_clashes, Bool.eq_iff_iff]
+    ref.clashes (m.update id (fun _ => r')).2 v = ref.clashes m v := by
+  rw [h, h, Bool.eq_iff_iff]
   simp only [List.any_eq_true]
   constructor
   · rintro ⟨⟨k, u⟩, hmem, hp⟩
@@ -1629,26 +1633,23 @@ theorem standalone_clash_same (name : String) (m : TableMap Int64 JobRow) (id : 
     · refine ⟨(k, u), (TableMap.get_some_iff_mem _ _ _).mp ?_, hp⟩
       rw [TableMap.get_update_snd]; simp [hk, hu]
 
-/-- A jobs table on its own, with its ids well kept and no two rows under one key, takes a row
-again under its id and key. -/
-theorem standalone_keyNoClash (name : String) {db : JobRow.StandaloneDb name}
-    (hwell : IdWell (JobRow.standaloneRef name) db)
-    (h : (((JobRow.standaloneRef name).getMap db).entries.all fun a =>
-      ((JobRow.standaloneRef name).getMap db).entries.all fun b =>
-        a.1 == b.1 || a.2.key != b.2.key) = true) :
-    KeyNoClashM (JobRow.standaloneRef name) db := by
+/-- A table with its ids well kept and no two rows under one key takes a row again under its id
+and key. -/
+theorem KeyIndexed.keyNoClash {S : Type} [Tables S] {ref : TableRef S Int64 JobRow}
+    (h : KeyIndexed ref) {db : S} (hwell : IdWell ref db)
+    (hapart : ∀ a ∈ (ref.getMap db).entries, ∀ b ∈ (ref.getMap db).entries,
+      a.2.key = b.2.key → a.1 = b.1) :
+    KeyNoClashM ref db := by
   intro id raw r' hget hid hkey
-  rw [standalone_clashes, Bool.eq_false_iff]
+  rw [h, Bool.eq_false_iff]
   intro hany
   obtain ⟨⟨k, u⟩, hmem, hp⟩ := List.any_eq_true.mp hany
-  have hapart := List.all_eq_true.mp (List.all_eq_true.mp h (k, u) hmem) (id, raw)
-    ((TableMap.get_some_iff_mem _ _ _).mp hget)
   have hk : u.id = k := hwell k u ((TableMap.get_some_iff_mem _ _ _).mpr hmem)
   have hrid : raw.id = id := hwell id raw hget
-  simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, beq_iff_eq, Bool.or_eq_true] at hp hapart
-  rcases hapart with hsame | hne
-  · exact hp.1 (by rw [hk, hsame, hid, hrid])
-  · exact hne (hp.2.trans hkey)
+  simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, beq_iff_eq] at hp
+  have hsame : k = id := hapart (k, u) hmem (id, raw) ((TableMap.get_some_iff_mem _ _ _).mp hget)
+    (hp.2.trans hkey)
+  exact hp.1 (by rw [hk, hsame, hid, hrid])
 
 end Queue
 

@@ -203,11 +203,11 @@ import Lanes.Lib.Encoding.Json.PlainSound
 /-- info: 'Lanes.Db.Jobs.Queue.finishWithM_done' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Jobs.Queue.finishWithM_done
 
-/-- info: 'Lanes.Db.Jobs.Queue.standalone_clash_same' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.standalone_clash_same
+/-- info: 'Lanes.Db.Jobs.Queue.KeyIndexed.clash_same' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.KeyIndexed.clash_same
 
-/-- info: 'Lanes.Db.Jobs.Queue.standalone_keyNoClash' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.standalone_keyNoClash
+/-- info: 'Lanes.Db.Jobs.Queue.KeyIndexed.keyNoClash' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.KeyIndexed.keyNoClash
 
 -- Lanes.Db.OnceSound
 /-- info: 'Lanes.Db.Keys.onceM_replay' depends on axioms: [propext, Classical.choice, Quot.sound] -/

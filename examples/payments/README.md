@@ -89,6 +89,9 @@ not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER
   and payload is idempotent (`Shop.placeOrder_idempotent`), reusing a key with a different payload
   aborts with `ShopError.keyPayloadMismatch` (`Shop.placeOrder_payload_mismatch`), and an abort in
   `onChargeFinished` rolls back the enclosing job finish atomically (`Shop.onChargeFinished_atomic`).
+  Beside tasks that commit only an order placed or a webhook, no two attempts in flight are of one
+  charge under one lease, and a charge recorded done had its call answered (`Proofs/Leases.lean`:
+  `Shop.charges_oneLease`, `Shop.charges_doneAnswered`).
   A webhook about the payment the shop made for a charge names that charge, another shop's says
   nothing, and a webhook changes only an order of its payment's amount (`Shop.hook?_create`,
   `Shop.hook?_other`, `Shop.hook?_named`, `Shop.settle_amount`). A charge is failed at once when
