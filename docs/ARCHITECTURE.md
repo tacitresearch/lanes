@@ -76,7 +76,9 @@ thread.
 
 Every application is served by one function, `Http.serve` (`Lanes/Web/IO/Cores.lean`), given an
 `Http.App`: `App.serveEffect` (an `Effect.EffectRouter` with its WebSocket routes and `Http.Hub`,
-over a per-core `Cores.EffectBackend`, which `Db.Store.backend` gives) or `App.respond` (a pure handler). `ServerConfig` holds the server options, `arrive` among them.
+over a `Db.Store`) or `App.respond` (a pure handler). `App.serveBackend` is the layer under
+`App.serveEffect`, over per-core `Cores.EffectBackend` drivers; the server's own tests build
+drivers by hand for it. `ServerConfig` holds the server options, `arrive` among them.
 `serve` says on standard error where it serves (`Ops.startNotice`).
 
 A transaction's effects leave after its commit: as jobs, and as what live routes tell their pages.

@@ -52,8 +52,8 @@ def flow (store : Testing.S3.Fake) (creds : SigV4.Credentials) (provider : Testi
   let rows ← Db.Memory.Database.new (begin := some ⟨0, by decide⟩)
   let .ok () ← rows.declareSchema ShelfDb.schema
     | return [("shelf: schema declared on the store in memory", false)]
-  let backend := (rows.store ShelfDb String).backend id
-  let .ok server ← start backend d | return [("shelf: it starts on the store in memory", false)]
+  let store := rows.store ShelfDb String
+  let .ok server ← start store d | return [("shelf: it starts on the store in memory", false)]
   let a ← Browser.new server.port origin
   let b ← Browser.new server.port origin
   let signedOut ← a.get []
@@ -75,7 +75,7 @@ def flow (store : Testing.S3.Fake) (creds : SigV4.Credentials) (provider : Testi
   let forged ← a.post ["files", fileOf big, "uploaded"] [("csrf", (field big "csrf").getD "")]
     (headers := [(storedHeader, "2048")])
   server.stop
-  let .ok again ← start backend d
+  let .ok again ← start store d
     | return [("shelf: it starts again on the same store in memory", false)]
   let a := a.at again.port
   let afterRestart ← a.get []

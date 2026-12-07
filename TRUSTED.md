@@ -332,7 +332,7 @@ Trusted of every C file (`native/`):
 ### Serving with a store
 
 `Lanes/Web/IO/Store.lean`, 44 lines\
-`Lanes/Web/IO/Router.lean`, 617 lines
+`Lanes/Web/IO/Router.lean`, 626 lines
 
 - **Trusted:** `Http.App.serveEffect` runs pure `RouteEff` branches inline on the core loop, dispatch `.query`, `.liveQuery`, and `.txn` directly to each
   core's `Cores.EffectDriver`, and offload `.hashPassword`, `.verifyPassword`, `.httpCall`, `.ext`,
@@ -851,7 +851,7 @@ rolls back, for the oracle and an application's checks only (`Lanes.Services.Pos
 `Lanes/Services/Postgres/EngineState.lean`, 713 lines\
 `Lanes/Services/Postgres/CoreState.lean`, 183 lines\
 `Lanes/Web/LiveState.lean`, 444 lines\
-`Lanes/Web/CoresTypes.lean`, 198 lines\
+`Lanes/Web/CoresTypes.lean`, 191 lines\
 `Lanes/Web/ServerConfig.lean`, 131 lines
 
 - **Does:** Pure state structures, step transitions, and configuration types extracted from the

@@ -120,6 +120,6 @@ def start (store : Db.Store CounterDb CounterError) (config : Config)
   let origin ← match defaultOrigin server origin with
     | .ok o => pure o
     | .error why => return .error [why]
-  return .ok (← Http.serve (Http.App.serveEffect (router origin) (store.backend (cmdHandler config).run Cmd.kind) opts) server)
+  return .ok (← Http.serve (Http.App.serveEffect (router origin) store (cmdHandler config).run Cmd.kind opts) server)
 
 end {{Name}}.Web

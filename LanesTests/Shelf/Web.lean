@@ -257,11 +257,11 @@ structure Deployment where
   server : Http.ServerConfig
   signIn : OAuth.SignIn.Config
 
-/-- Serve the shelf on any `EffectBackend` (Memory, SQLite, or PostgreSQL). -/
-def start (backend : Http.Cores.EffectBackend ShelfQuery ShelfTxn String) (d : Deployment) :
+/-- Serve the shelf on any store (memory, SQLite, or PostgreSQL). -/
+def start (store : Db.Store ShelfDb String) (d : Deployment) :
     Async (Except (List String) Http.Running) := do
   let signIn ← OAuth.SignIn.start d.signIn
   let opts : Http.EffectOptions ShelfExt := { runExt := runExt d.settings signIn }
-  return .ok (← Http.serve (Http.App.serveEffect (router d.settings d.config) backend opts) d.server)
+  return .ok (← Http.serve (Http.App.serveEffect (router d.settings d.config) store id (opts := opts)) d.server)
 
 end Shelf

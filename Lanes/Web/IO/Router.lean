@@ -13,7 +13,7 @@ public import Lanes.Web.IO.Store
 
 /-!
 Serving typed `Effect.EffectRouter` on per-core event loops (`Lanes/Web/IO/Cores.lean`):
-`App.serveEffect` executes pure routes inline on the core loop, DB `.query`/`.liveQuery`/`.txn` directly on each core's `Cores.EffectDriver`,
+`App.serveEffect` serves a router on a `Db.Store` (`App.serveBackend` on the store's per-core drivers). It executes pure routes inline on the core loop, DB `.query`/`.liveQuery`/`.txn` directly on each core's `Cores.EffectDriver`,
 crypto/HTTP/extension effects on offload threads, chunked streaming via typed `onPull`, live
 subscriptions via `Live.Runner`, and first-class WebSockets via typed `Upgrade` + sharded `Hub`.
 -/
@@ -24,7 +24,7 @@ namespace Lanes.Http
 
 open Lanes.Db Std.Async
 
-/-! ## Serving an `EffectRouter` on loops (`App.serveEffect`) -/
+/-! ## Serving an `EffectRouter` on loops (`App.serveEffect`, `App.serveBackend`) -/
 
 universe u v
 
@@ -187,7 +187,7 @@ private def mintEffectLiveToken (liveRunner : Option Live.Runner) (req : Request
     return { topic, version := v.xmax, token := tok, versionHeader := some (Live.version v), rewatch := again }
 
 /-- Serve an `Effect.EffectRouter Q Cmd Ext E` directly on per-core event loops using an on-loop
-`Cores.EffectBackend Q Cmd E`:
+`Cores.EffectBackend Q Cmd E`, which `App.serveEffect` makes of a store:
 - Pure `.pure` responses (without rate limits) answer inline on the core loop with zero offload.
 - DB `.query`, `.liveQuery`, `.txn`, and WS `.onConnect`/`.query`/`.txn` execute directly on the
   core's `EffectDriver` with **zero blocking offload hop**!
@@ -201,7 +201,7 @@ private def mintEffectLiveToken (liveRunner : Option Live.Runner) (req : Request
 - A socket's correlated `.query`/`.txn` calls are admitted, completed and expired by
   `Effect.WsCalls` under its endpoint's `gate`, as in `Loopback`: one not admitted is answered
   `Effect.wsBusy`, and one past its deadline is cancelled and its result dropped. -/
-def App.serveEffect {Q : Type → Type u} {Cmd : Type → Type v}
+def App.serveBackend {Q : Type → Type u} {Cmd : Type → Type v}
     {Ext : Type → Type} {E : Type}
     (router : Effect.EffectRouter Q Cmd Ext E) (backend : Cores.EffectBackend Q Cmd E)
     (opts : EffectOptions Ext := {}) : App where
@@ -613,5 +613,14 @@ def App.serveEffect {Q : Type → Type u} {Cmd : Type → Type v}
     catch e =>
       stopAll
       throw e
+
+/-- Serve `router` on per-core event loops over `store`: `run` gives each command its
+transaction, counted under its `kind`. -/
+def App.serveEffect {S E : Type} [Db.Tables S] {Cmd : Type → Type v} {Ext : Type → Type}
+    (router : Effect.EffectRouter (Db.QueryME S E) Cmd Ext E) (store : Db.Store S E)
+    (run : {R : Type} → Cmd R → Db.TxnME S E R)
+    (kind : {R : Type} → Cmd R → String := fun _ => "txn")
+    (opts : EffectOptions Ext := {}) : App :=
+  App.serveBackend router (store.onCores.mapCmd fun c => (kind c, run c)) opts
 
 end Lanes.Http
