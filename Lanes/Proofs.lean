@@ -32,7 +32,10 @@ public import Lanes.Db.LiveSound
 public import Lanes.Db.FootprintSound
 public import Lanes.Db.VersionSound
 public import Lanes.Db.JobsSound
+public import Lanes.Db.LeaseRecordsSound
 public import Lanes.Db.LeaseSound
+public import Lanes.Db.LeaseTasksSound
+public import Lanes.Db.LeaseTxnSound
 public import Lanes.Db.MigrationSound
 public import Lanes.Db.OnceSound
 public import Lanes.Lib.Encoding.DerSound

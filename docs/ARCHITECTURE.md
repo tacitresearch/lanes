@@ -225,7 +225,7 @@ its directory layers (`Directory == Library == Layer`, `LanesCli/Layers.lean`): 
   under its job's run and records its verdict under its lease, so workers of several instances
   share one table. Acting once is a key stored in the transaction.
   `Lanes/Db/{Jobs,Lease,Program,Once}.lean`; `Lanes/Web/IO/Jobs.lean` performs a worker's steps.
-  Safety theorems live in `Lanes/Db/{JobsSound,LeaseSound,OnceSound}.lean`; the lease invariants
+  Safety theorems live in `Lanes/Db/{JobsSound,LeaseTxnSound,LeaseRecordsSound,LeaseTasksSound,LeaseSound,OnceSound}.lean`; the lease invariants
   and fair liveness are model-checked in `LanesTests/Lease.lean`. Gate: `LanesTests/Axioms/Db.lean`.
 - **The checker**: `Check.search` explores every interleaving of a small instance,
   `Lanes/Check/Lasso.lean` (`Check.live`) searches for fair liveness counterexamples, and
