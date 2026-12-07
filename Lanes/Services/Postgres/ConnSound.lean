@@ -378,7 +378,7 @@ theorem not_mem_fail_committed {c : Conn} {why : Closing} {id : Nat} :
 `ReadyForQuery` that says idle, the connection is open and the state the last one reported is a
 transaction in progress, and the request at the front of those in flight is a `COMMIT` the
 server answered `COMMIT` without an error. -/
-def Commits (c : Conn) (m : Backend) (id : Nat) : Prop :=
+private def Commits (c : Conn) (m : Backend) (id : Nat) : Prop :=
   c.phase = .ready ∧ m = .readyForQuery .idle ∧ c.status = .inTx ∧
     ∃ p rest, c.queue = p :: rest ∧ p.id = id ∧ p.kind = .commit ∧ p.tag = some "COMMIT"
       ∧ p.error = none
@@ -397,7 +397,7 @@ theorem onReply_committed {c : Conn} {p : Pending} {rest : List Pending} {m : Ba
     obtain ⟨hk, herr, htag, hbefore, hafter⟩ := outcome_committed cfg hout.symm
     exact ⟨by rw [hafter], hbefore, hid.symm, hk, htag, herr⟩
 
-theorem onMessage_committed {c : Conn} {m : Backend} {id : Nat}
+private theorem onMessage_committed {c : Conn} {m : Backend} {id : Nat}
     (h : .reply id .committed ∈ (onMessage cfg c m).2) : Commits c m id := by
   unfold onMessage at h
   split at h
@@ -426,7 +426,7 @@ theorem Reads.trans {a b d : Conn} (h : Reads cfg a b) (h' : Reads cfg b d) : Re
   | message next m _ ih => exact .message next m ih
 
 /-- Some message read, from a connection reached by reading, made it answer `committed`. -/
-def Answered (c : Conn) (id : Nat) : Prop :=
+@[no_expose] def Answered (c : Conn) (id : Nat) : Prop :=
   ∃ c' next m, Reads cfg c c' ∧ Commits { c' with pos := next } m id
 
 theorem drain_committed (fuel : Nat) (c : Conn) {id : Nat}

@@ -72,7 +72,7 @@ def live : IO (List (String × Bool)) := do
       entered.resolve ()
       discard <| IO.wait release.result?
   discard <| ((store.store _ _ liveTables).txn "write" (writeTxn 4 "first")).block
-  discard <| IO.wait entered.result?
+  let entered ← within 5000 entered.isResolved
   for k in [0:store.heard_max + 10] do
     discard <| ((store.store _ _ liveTables).txn "write" (writeTxn 4 s!"{k}")).block
   release.resolve ()
@@ -97,6 +97,7 @@ def live : IO (List (String × Bool)) := do
          .commit (Version.ofCount 3) [Change.ofRow notes.table [.int 2, .text "b"], Change.ofRow notes.table [.int 2, .text "b"]]]),
     ("live store: a listener starts from the version now",
       (← late.get).toList.take 1 == [.lost (Version.ofCount (3 + store.heard_max + 2))]),
+    ("live store: a listener hears a commit within 5 s of it", entered),
     ("live store: a listener left more than heard_max commits behind hears lost", behind),
     ("live store: a listener stopped makes room for another, and one past listeners_max is refused",
       match past with | .error _ => true | .ok _ => false)]

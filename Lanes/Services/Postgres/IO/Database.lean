@@ -53,7 +53,7 @@ def address (cfg : Client.Config) : Except String Typed.Target :=
   | .name name => .ok (.name name)
 
 /-- Ensure the live-announcement table `lanes_announced` exists under an advisory transaction lock. -/
-def ensureLiveTable (db : Database) : Async (Except String Unit) := do
+private def ensureLiveTable (db : Database) : Async (Except String Unit) := do
   let created ← db.pool.withSession db.checkout_ms fun s => do
     let began ← s.exec (.begin .readCommitted)
     unless (Sql.rowsOf began).isSome do return false

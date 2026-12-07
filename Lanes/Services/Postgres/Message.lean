@@ -110,7 +110,7 @@ inductive Frontend where
 def protocol30 : Nat := 196608
 
 /-- PostgreSQL out-of-band `CancelRequest` magic code (`0x04D2162E`). -/
-def cancelRequestCode : Nat := 80877102
+private def cancelRequestCode : Nat := 80877102
 
 /-! ## Direct `ByteArray` builders & cursor readers -/
 
@@ -140,21 +140,21 @@ def pushTerminated {α : Type} (push : ByteArray → α → ByteArray) (out : By
   (as.foldl push out).push 0
 
 /-- Out-of-band PostgreSQL `CancelRequest`: 16 bytes (length 16, code 80877102, pid, secret). -/
-def cancelRequest (pid secret : Nat) : ByteArray :=
+@[no_expose] def cancelRequest (pid secret : Nat) : ByteArray :=
   pushU32 (pushU32 (pushU32 (pushU32 (ByteArray.emptyWithCapacity 16) 16) cancelRequestCode) pid)
     secret
 
 abbrev BaRead (α : Type) := ByteArray → Nat → Option (α × Nat)
 
-def baByte : BaRead UInt8 := fun b pos =>
+private def baByte : BaRead UInt8 := fun b pos =>
   (b[pos]?).map fun byte => (byte, pos + 1)
 
-def baU16 : BaRead Nat := fun b pos =>
+private def baU16 : BaRead Nat := fun b pos =>
   match b[pos]?, b[pos + 1]? with
   | some a, some c => some (a.toNat * 256 + c.toNat, pos + 2)
   | _, _ => none
 
-def baU32 : BaRead Nat := fun b pos =>
+private def baU32 : BaRead Nat := fun b pos =>
   match b[pos]?, b[pos + 1]?, b[pos + 2]?, b[pos + 3]? with
   | some a, some c, some d, some e =>
     some (((a.toNat * 256 + c.toNat) * 256 + d.toNat) * 256 + e.toNat, pos + 4)
@@ -167,30 +167,30 @@ def baFindNul (b : ByteArray) : Nat → Nat → Option Nat
     | none => none
     | some byte => if byte = 0 then some i else baFindNul b fuel (i + 1)
 
-def baStr : BaRead String := fun b pos => do
+private def baStr : BaRead String := fun b pos => do
   let nul ← baFindNul b (b.size - pos) pos
   let s ← String.fromUTF8? (b.extract pos nul)
   pure (s, nul + 1)
 
-def baParam : BaRead (String × String) := fun b pos => do
+private def baParam : BaRead (String × String) := fun b pos => do
   let (name, pos) ← baStr b pos
   let (value, pos) ← baStr b pos
   pure ((name, value), pos)
 
-def baValue : BaRead (Option ByteArray) := fun b pos => do
+private def baValue : BaRead (Option ByteArray) := fun b pos => do
   let (n, pos) ← baU32 b pos
   if n = 0xFFFFFFFF then pure (none, pos)
   else if pos + n ≤ b.size then pure (some (b.extract pos (pos + n)), pos + n)
   else none
 
-def baMany {α : Type} (r : BaRead α) : Nat → BaRead (List α)
+private def baMany {α : Type} (r : BaRead α) : Nat → BaRead (List α)
   | 0, _, pos => some ([], pos)
   | n + 1, b, pos => do
     let (a, pos) ← r b pos
     let (as, pos) ← baMany r n b pos
     pure (a :: as, pos)
 
-def baList16 {α : Type} (r : BaRead α) : BaRead (List α) := fun b pos => do
+private def baList16 {α : Type} (r : BaRead α) : BaRead (List α) := fun b pos => do
   let (n, pos) ← baU16 b pos
   baMany r n b pos
 
@@ -206,7 +206,7 @@ def baTerminated {α : Type} (r : BaRead α) : Nat → BaRead (List α)
         let (as, pos) ← baTerminated r fuel b pos
         pure (a :: as, pos)
 
-def baWhole {α : Type} (r : BaRead α) (b : ByteArray) (pos : Nat := 0) : Option α :=
+private def baWhole {α : Type} (r : BaRead α) (b : ByteArray) (pos : Nat := 0) : Option α :=
   match r b pos with
   | some (a, endPos) => if endPos == b.size then some a else none
   | none => none
@@ -227,7 +227,7 @@ def Column.get : Parse Column := fun bytes => do
   let (format, bytes) ← getU16 bytes
   pure ({ name, table, position, type, size, modifier, format }, bytes)
 
-def Column.baGet : BaRead Column := fun b pos => do
+private def Column.baGet : BaRead Column := fun b pos => do
   let (name, pos) ← baStr b pos
   let (table, pos) ← baU32 b pos
   let (position, pos) ← baU16 b pos
@@ -237,7 +237,7 @@ def Column.baGet : BaRead Column := fun b pos => do
   let (format, pos) ← baU16 b pos
   pure ({ name, table, position, type, size, modifier, format }, pos)
 
-def Column.Ok (c : Column) : Prop :=
+private def Column.Ok (c : Column) : Prop :=
   Plain c.name ∧ c.table < 4294967296 ∧ c.position < 65536 ∧ c.type < 4294967296
     ∧ c.size < 65536 ∧ c.modifier < 4294967296 ∧ c.format < 65536
 
@@ -248,7 +248,7 @@ def Field.get : Parse Field := fun bytes => do
   let (value, bytes) ← getStr bytes
   pure ({ code, value }, bytes)
 
-def Field.baGet : BaRead Field := fun b pos => do
+private def Field.baGet : BaRead Field := fun b pos => do
   let (code, pos) ← baByte b pos
   let (value, pos) ← baStr b pos
   pure ({ code, value }, pos)
@@ -316,7 +316,7 @@ def body : Backend → List UInt8
   | negotiateProtocolVersion minor unrecognized =>
     putU32 minor ++ putU32 unrecognized.length ++ unrecognized.flatMap putStr
 
-def Ok : Backend → Prop
+@[no_expose] def Ok : Backend → Prop
   | authMd5 salt => salt.size = 4
   | authSasl mechanisms => ∀ m ∈ mechanisms, Named m
   | parameterStatus name value => Plain name ∧ Plain value
@@ -380,7 +380,7 @@ def decodeBody (tag : UInt8) (bytes : List UInt8) : Option Backend :=
     else none
   else none
 
-def decodeAuthBa (b : ByteArray) : Option Backend :=
+private def decodeAuthBa (b : ByteArray) : Option Backend :=
   match baU32 b 0 with
   | some (0, pos) => if pos == b.size then some authOk else none
   | some (3, pos) => if pos == b.size then some authCleartext else none
@@ -392,7 +392,7 @@ def decodeAuthBa (b : ByteArray) : Option Backend :=
   | _ => none
 
 /-- The message in a frame's body, decoded directly from `ByteArray` without `List UInt8` conversion. -/
-def decode (tag : UInt8) (body : ByteArray) : Option Backend :=
+@[no_expose] def decode (tag : UInt8) (body : ByteArray) : Option Backend :=
   if tag = 82 then decodeAuthBa body
   else if tag = 83 then (baWhole baParam body).map fun (n, v) => parameterStatus n v
   else if tag = 75 then

@@ -90,22 +90,22 @@ inductive Msg (C : Type) where
 variable {C : Type} (cfg : Config)
 
 /-- The wait after one more failure. -/
-def nextBackoff (backoff_ms : Nat) : Nat :=
+private def nextBackoff (backoff_ms : Nat) : Nat :=
   min cfg.maxBackoff_ms (if backoff_ms = 0 then cfg.backoff_ms else 2 * backoff_ms)
 
 /-- A fetch failed at `now`: wait, longer each time. What is held is kept. -/
-def failed (s : State C) (now : Nat) : State C :=
+@[no_expose] def failed (s : State C) (now : Nat) : State C :=
   let wait := nextBackoff cfg s.backoff_ms
   { s with phase := .waiting (now + wait), backoff_ms := wait }
 
 /-- When credentials `h` are to be fetched again, with jitter `jitter`. -/
-def due (h : Held C) (jitter : Nat) : Nat :=
+private def due (h : Held C) (jitter : Nat) : Nat :=
   h.expires_ms - cfg.margin_ms - min jitter cfg.jitter_ms
 
 /-- An answer with `h` at `now`. Credentials not good for more than `skew_ms` are a failure.
 Credentials good for less than the margin are held, but the next fetch waits as after a failure,
 so a service that keeps giving them is not asked in a loop. -/
-def accept (s : State C) (now : Nat) (h : Held C) (jitter : Nat) : State C :=
+@[no_expose] def accept (s : State C) (now : Nat) (h : Held C) (jitter : Nat) : State C :=
   if now + cfg.skew_ms < h.expires_ms then
     if now < due cfg h jitter then { s with held := some h, phase := .waiting (due cfg h jitter), backoff_ms := 0 }
     else failed cfg { s with held := some h } now
@@ -181,9 +181,9 @@ theorem current_of_fresh {s : State C} {now : Nat} {held : Held C} (hs : s.held 
     (h : now + cfg.skew_ms < held.expires_ms) : current cfg s now = some held.creds := by
   simp [current, hs, h]
 
-theorem nextBackoff_le (b : Nat) : nextBackoff cfg b ≤ cfg.maxBackoff_ms := Nat.min_le_left _ _
+private theorem nextBackoff_le (b : Nat) : nextBackoff cfg b ≤ cfg.maxBackoff_ms := Nat.min_le_left _ _
 
-theorem nextBackoff_pos (hv : cfg.Valid) (b : Nat) : 0 < nextBackoff cfg b := by
+private theorem nextBackoff_pos (hv : cfg.Valid) (b : Nat) : 0 < nextBackoff cfg b := by
   obtain ⟨-, hb, hmax⟩ := hv
   unfold nextBackoff
   split <;> omega
@@ -239,7 +239,7 @@ theorem current_answered (msgs : List (Msg C)) {now : Nat} {c : C}
   · simp at h0
   · exact ⟨held, hm, hc, hf⟩
 
-theorem step_backoff (s : State C) (msg : Msg C) :
+private theorem step_backoff (s : State C) (msg : Msg C) :
     (step cfg s msg).1.backoff_ms = s.backoff_ms ∨ (step cfg s msg).1.backoff_ms = 0 ∨
       (step cfg s msg).1.backoff_ms = nextBackoff cfg s.backoff_ms := by
   cases msg with

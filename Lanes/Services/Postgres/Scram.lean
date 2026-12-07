@@ -41,7 +41,7 @@ def isAsciiPrintable (c : Char) : Bool :=
   0x20 ≤ c.toNat && c.toNat ≤ 0x7E
 
 /-- RFC 3454 Table B.1: commonly mapped to nothing. -/
-def mappedToNothing (cp : Nat) : Bool :=
+private def mappedToNothing (cp : Nat) : Bool :=
   cp == 0x00AD || cp == 0x034F || cp == 0x1806
     || (0x180B ≤ cp && cp ≤ 0x180D)
     || (0x200B ≤ cp && cp ≤ 0x200D)
@@ -50,12 +50,12 @@ def mappedToNothing (cp : Nat) : Bool :=
     || cp == 0xFEFF
 
 /-- RFC 3454 Table C.1.2: non-ASCII space characters mapped to ASCII space (`0x20`). -/
-def nonAsciiSpace (cp : Nat) : Bool :=
+private def nonAsciiSpace (cp : Nat) : Bool :=
   cp == 0x00A0 || cp == 0x1680 || (0x2000 ≤ cp && cp ≤ 0x200B)
     || cp == 0x202F || cp == 0x205F || cp == 0x3000
 
 /-- RFC 4013 §2.3 prohibited code points (C.1.2, C.2.1, C.2.2, C.3, C.4, C.5, C.6, C.7, C.8, C.9). -/
-def saslProhibited (cp : Nat) : Bool :=
+private def saslProhibited (cp : Nat) : Bool :=
   cp ≤ 0x1F || cp == 0x7F
     || (0x80 ≤ cp && cp ≤ 0x9F)
     || cp == 0x06DD || cp == 0x070F || cp == 0x180E || cp == 0x200C || cp == 0x200D
@@ -73,7 +73,7 @@ def saslProhibited (cp : Nat) : Bool :=
 
 /-- NFKC compatibility decompositions for common Unicode characters (RFC 4013 examples,
 fullwidth ASCII, superscripts, Roman numerals, ligatures, and singletons). -/
-def compatDecomp (c : Char) : List Char :=
+private def compatDecomp (c : Char) : List Char :=
   let cp := c.toNat
   if 0xFF01 ≤ cp && cp ≤ 0xFF5E then [Char.ofNat (cp - 0xFEE0)]
   else match cp with
@@ -136,7 +136,7 @@ def compatDecomp (c : Char) : List Char :=
     | _ => [c]
 
 /-- Canonical composition for Latin-1 base + combining diacritic and Hangul Jamo. -/
-def composePair (base comb : Char) : Option Char :=
+private def composePair (base comb : Char) : Option Char :=
   let b := base.toNat
   let c := comb.toNat
   -- Hangul L + V -> LV
@@ -178,7 +178,7 @@ def composePair (base comb : Char) : Option Char :=
     | 0x0079, 0x0301 => some (Char.ofNat 0x00FD) | 0x0079, 0x0308 => some (Char.ofNat 0x00FF)
     | _, _ => none
 
-def composeChars (cs : List Char) : List Char :=
+private def composeChars (cs : List Char) : List Char :=
   go cs []
 where
   go : List Char → List Char → List Char
@@ -192,7 +192,7 @@ where
 /-- Prepare a SCRAM password with SASLprep (RFC 4013): printable ASCII passes through unchanged;
 non-ASCII maps Table B.1 / C.1.2 and applies NFKC normalization, falling back to `s` if the
 result contains prohibited code points (matching PostgreSQL's `pg_saslprep`). -/
-def saslPrep (s : String) : String :=
+@[no_expose] def saslPrep (s : String) : String :=
   if s.all isAsciiPrintable then s
   else
     let mapped := s.toList.flatMap fun c =>
@@ -236,13 +236,13 @@ def Binding.data : Binding → ByteArray
 
 /-- A name in a SCRAM message, with `=` and `,` escaped. PostgreSQL ignores it and uses the
 user of the start-up message, so libpq sends it empty. -/
-def saslName (s : String) : String :=
+private def saslName (s : String) : String :=
   String.join (s.toList.map fun c => if c = '=' then "=3D" else if c = ',' then "=2C" else c.toString)
 
-def firstBare (user nonce : String) : String := "n=" ++ saslName user ++ ",r=" ++ nonce
+private def firstBare (user nonce : String) : String := "n=" ++ saslName user ++ ",r=" ++ nonce
 
 /-- The client's first message: the GS2 header, then the bare part. -/
-def first (binding : Binding) (user nonce : String) : String := binding.header ++ firstBare user nonce
+@[no_expose] def first (binding : Binding) (user nonce : String) : String := binding.header ++ firstBare user nonce
 
 /-- What the server's first message says. -/
 structure ServerFirst where
@@ -280,7 +280,7 @@ inductive Refusal where
 /-- What the client answers to the server's first message `serverFirst`: its last message, and
 the signature the server's last must carry. At most `iterations_max` iterations are computed, so
 that a server cannot make the client work without bound. -/
-def respond (binding : Binding) (user password clientNonce serverFirst : String)
+@[no_expose] def respond (binding : Binding) (user password clientNonce serverFirst : String)
     (iterations_max : Nat) : Except Refusal (String × ByteArray) :=
   match parseServerFirst serverFirst with
   | none => .error .malformed

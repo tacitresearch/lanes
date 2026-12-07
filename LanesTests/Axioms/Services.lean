@@ -245,6 +245,12 @@ import Lanes.Services.Sqlite.Attempt
 /-- info: 'Lanes.Postgres.Typed.DbMLiveStage.advance_begins' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Postgres.Typed.DbMLiveStage.advance_begins
 
+/-- info: 'Lanes.Postgres.DbFrontier.collect_both_fits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.DbFrontier.collect_both_fits
+
+/-- info: 'Lanes.Postgres.DbFrontier.collect_both_over' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.DbFrontier.collect_both_over
+
 -- Lanes.Services.Postgres.ConnSound
 /-- info: 'Lanes.Postgres.Conn.touchPrepared_length' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Postgres.Conn.touchPrepared_length
@@ -498,6 +504,3 @@ import Lanes.Services.Sqlite.Attempt
 
 /-- info: 'Lanes.Postgres.Live.Reader.prune_safe_for_fresh' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Postgres.Live.Reader.prune_safe_for_fresh
-
-
-

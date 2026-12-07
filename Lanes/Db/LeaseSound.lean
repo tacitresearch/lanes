@@ -16,6 +16,15 @@ namespace Lanes.Db.Lease
 open Lanes.Db.Jobs
 open Lanes.Check hiding Verdict
 
+/-- A round a worker starts has room for a job, and for no more than `batch_max`. -/
+theorem next_room {W : Type} {cfg : Jobs.Config} {inFlight : List (Start W)} {start : Start W}
+    (h : next cfg inFlight = some start) : ∃ n, start = .round n ∧ 0 < n ∧ n ≤ cfg.batch_max := by
+  simp only [next] at h
+  split at h
+  · obtain rfl := Option.some.inj h
+    exact ⟨_, rfl, by omega, by omega⟩
+  · cases h
+
 section Beside
 
 variable {F W S E A R M D OE : Type} [Tables S]

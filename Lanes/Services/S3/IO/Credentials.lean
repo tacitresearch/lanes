@@ -76,7 +76,7 @@ def Provider.stop (p : Provider) : IO Unit := do
   p.wake.give
 
 /-- Wait for the background refresh loop to exit after `stop`. -/
-def Provider.join (p : Provider) : Async Unit :=
+private def Provider.join (p : Provider) : Async Unit :=
   discard <| Net.resolved p.done
 
 /-- Stop the background refresh loop and wait for it to finish. -/
@@ -141,7 +141,7 @@ def start (source : Imds.Source) (config : Refresh.Config := {}) (client : Clien
   return p
 
 /-- The variables `Imds.chain` reads, and the one that names the token file. -/
-def chainVariables : List String :=
+private def chainVariables : List String :=
   ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN",
    "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "AWS_CONTAINER_CREDENTIALS_FULL_URI",
    "AWS_CONTAINER_AUTHORIZATION_TOKEN", "AWS_EC2_METADATA_DISABLED",
@@ -165,7 +165,7 @@ def originFrom (vars : Environment.Vars) : IO (Imds.Origin × Option String) := 
     | none => pure none
   return (Imds.chain vars tokenFile, tokenFilePath)
 
-def originWithTokenFile : IO (Imds.Origin × Option String) := do
+private def originWithTokenFile : IO (Imds.Origin × Option String) := do
   originFrom (← Environment.vars chainVariables)
 
 def origin : IO Imds.Origin := do
