@@ -21,7 +21,7 @@ def create (db : Db) (schema : Schema) : Db :=
   { tables := db.tables ++ ((schema.map (·.name)).eraseDups.filter (!db.holds ·)).map (·, []) }
 
 /-- Each row of the table `name`, changed by `f`. -/
-def mapRows (name : String) (f : Row → Row) (db : Db) : Db :=
+private def mapRows (name : String) (f : Row → Row) (db : Db) : Db :=
   db.setRows name ((db.rows name).map f)
 
 end Db
@@ -53,10 +53,10 @@ inductive MigrationOp where
 
 namespace MigrationOp
 
-def shiftColPos (removed : Nat) (n : Nat) : Nat :=
+private def shiftColPos (removed : Nat) (n : Nat) : Nat :=
   if n > removed then n - 1 else n
 
-def dropColumnFromTable (t : Table) (col : String) : Table :=
+@[no_expose] def dropColumnFromTable (t : Table) (col : String) : Table :=
   match t.columns.findIdx? (·.name == col) with
   | none => t
   | some pos =>
@@ -71,7 +71,7 @@ def dropColumnFromTable (t : Table) (col : String) : Table :=
     { t with columns := cols, key, indexes := idxs, foreignKeys := fks }
 
 /-- Whether executing `op` on PostgreSQL requires running outside a transaction block. -/
-def requiresNoTransaction : MigrationOp → Bool
+private def requiresNoTransaction : MigrationOp → Bool
   | .addIndex _ _ true | .dropIndex _ _ true => true
   | .transformRows _ _ pgSql _ | .rawSql pgSql _ _ => MigrationText.noTransaction pgSql
   | _ => false
@@ -108,7 +108,7 @@ def applySchemaAll (ops : List MigrationOp) (before : Schema) : Schema :=
 
 /-- Layout-only effect of one `MigrationOp` on held table names (`createTable`, `dropTable`,
 `renameTable`). -/
-def applyLayout (db : Db) : MigrationOp → Db
+private def applyLayout (db : Db) : MigrationOp → Db
   | .createTable t => db.create [t]
   | .dropTable name => db.drop name
   | .renameTable oldName newName => db.rename oldName newName
@@ -116,11 +116,11 @@ def applyLayout (db : Db) : MigrationOp → Db
   | .transformRows .. | .rawSql .. => db
 
 /-- Layout-only effect of a sequence of `MigrationOp`s on held table names. -/
-def applyLayoutAll (ops : List MigrationOp) (db : Db) : Db :=
+@[no_expose] def applyLayoutAll (ops : List MigrationOp) (db : Db) : Db :=
   ops.foldl applyLayout db
 
 /-- Pure Lean `Db` transition for one `MigrationOp` given the current `schema`. -/
-def applyDb (schema : Schema) (db : Db) : MigrationOp → Db
+private def applyDb (schema : Schema) (db : Db) : MigrationOp → Db
   | .createTable t => db.create [t]
   | .dropTable name => db.drop name
   | .renameTable oldName newName => db.rename oldName newName
@@ -135,20 +135,20 @@ def applyDb (schema : Schema) (db : Db) : MigrationOp → Db
     { tables := db.tables.map fun (n, _) => (n, (leanStep db).rows n) }
 
 /-- Pure Lean `Db` transition for a sequence of `MigrationOp`s, threading the evolving schema. -/
-def applyAllGo (schema : Schema) (db : Db) : List MigrationOp → Db
+@[no_expose] def applyAllGo (schema : Schema) (db : Db) : List MigrationOp → Db
   | [] => db
   | op :: rest => applyAllGo (applySchema schema op) (applyDb schema db op) rest
 
 def applyAll (before : Schema) (ops : List MigrationOp) (db : Db) : Db :=
   applyAllGo before db ops
 
-def indexColsSql (schema : Schema) (table : String) (idx : Index) : String :=
+private def indexColsSql (schema : Schema) (table : String) (idx : Index) : String :=
   match schema.find? (·.name == table) with
   | some t => ", ".intercalate (idx.columns.map (Ddl.colName t))
   | none => ", ".intercalate (idx.columns.map fun n => Ddl.quote s!"col_{n}")
 
 /-- Compile one `MigrationOp` to PostgreSQL SQL statements given the current `schema`. -/
-def postgresStmts (schema : Schema) : MigrationOp → List String
+private def postgresStmts (schema : Schema) : MigrationOp → List String
   | .createTable t => Ddl.postgresTableStmts t
   | .dropTable name => [s!"DROP TABLE {Ddl.quote name}"]
   | .renameTable oldName newName => [s!"ALTER TABLE {Ddl.quote oldName} RENAME TO {Ddl.quote newName}"]
@@ -170,7 +170,7 @@ def postgresStmts (schema : Schema) : MigrationOp → List String
   | .rawSql pgSql _ _ => MigrationText.statements pgSql
 
 /-- Compile one `MigrationOp` to SQLite SQL statements given the current `schema`. -/
-def sqliteStmts (schema : Schema) : MigrationOp → List String
+private def sqliteStmts (schema : Schema) : MigrationOp → List String
   | .createTable t => Ddl.sqliteTableStmts t
   | .dropTable name => [s!"DROP TABLE {Ddl.quote name}"]
   | .renameTable oldName newName => [s!"ALTER TABLE {Ddl.quote oldName} RENAME TO {Ddl.quote newName}"]
@@ -191,7 +191,7 @@ def sqliteStmts (schema : Schema) : MigrationOp → List String
   | .transformRows _ _ _ sqSql => MigrationText.statements sqSql
   | .rawSql _ sqSql _ => MigrationText.statements sqSql
 
-def compileGo (emit : Schema → MigrationOp → List String) (schema : Schema)
+private def compileGo (emit : Schema → MigrationOp → List String) (schema : Schema)
     (acc : List String) (noTx : Bool) : List MigrationOp → CompiledSql
   | [] => { statements := acc, noTransaction := noTx }
   | op :: rest =>
@@ -199,14 +199,14 @@ def compileGo (emit : Schema → MigrationOp → List String) (schema : Schema)
       (noTx || requiresNoTransaction op) rest
 
 /-- Compile a sequence of `MigrationOp`s to PostgreSQL SQL (and non-transactional flag). -/
-def compilePostgres (ops : List MigrationOp) (before : Schema := []) : CompiledSql :=
+@[no_expose] def compilePostgres (ops : List MigrationOp) (before : Schema := []) : CompiledSql :=
   compileGo postgresStmts before [] false ops
 
 /-- Compile a sequence of `MigrationOp`s to SQLite SQL. -/
-def compileSqlite (ops : List MigrationOp) (before : Schema := []) : CompiledSql :=
+@[no_expose] def compileSqlite (ops : List MigrationOp) (before : Schema := []) : CompiledSql :=
   { statements := (compileGo sqliteStmts before [] false ops).statements, noTransaction := false }
 
-theorem holds_applyDb (schema : Schema) (db : Db) (op : MigrationOp) (name : String) :
+private theorem holds_applyDb (schema : Schema) (db : Db) (op : MigrationOp) (name : String) :
     (applyDb schema db op).holds name = (applyLayout db op).holds name := by
   cases op with
   | createTable t => rfl
@@ -370,19 +370,19 @@ def ofRawSql (name pgSql sqSql : String) (leanStep : Db → Db := id) (before : 
   ofOps name [.rawSql pgSql sqSql leanStep] before
 
 /-- Compile a migration to PostgreSQL SQL through `MigrationOp.compilePostgres`. -/
-def postgresCompiled (before : Schema := m.tables) : CompiledSql :=
+private def postgresCompiled (before : Schema := m.tables) : CompiledSql :=
   MigrationOp.compilePostgres m.ops before
 
 /-- Compile a migration to SQLite SQL through `MigrationOp.compileSqlite`. -/
-def sqliteCompiled (before : Schema := m.tables) : CompiledSql :=
+private def sqliteCompiled (before : Schema := m.tables) : CompiledSql :=
   MigrationOp.compileSqlite m.ops before
 
 /-- Pair `(name, postgresSqlText)` ready to pass to `Postgres.Typed.migrateOnce` / `prepare`. -/
-def postgresFile (before : Schema := m.tables) : String × String :=
+private def postgresFile (before : Schema := m.tables) : String × String :=
   (m.name, (m.postgresCompiled before).text)
 
 /-- Pair `(name, sqliteSqlText)` ready to pass to `Sqlite.Database.open`. -/
-def sqliteFile (before : Schema := m.tables) : String × String :=
+@[no_expose] def sqliteFile (before : Schema := m.tables) : String × String :=
   (m.name, (m.sqliteCompiled before).text)
 
 /-- The layout effect of `m` on the tables held by `db`. -/
@@ -399,7 +399,7 @@ def schema (before : Schema) : Schema :=
 
 /-- Compile a sequence of `Migration`s into `(name, postgresSqlText)` pairs, threading the
 evolving schema from `before`. -/
-def postgresFiles : List Migration → (before : Schema := []) → List (String × String)
+@[no_expose] def postgresFiles : List Migration → (before : Schema := []) → List (String × String)
   | [], _ => []
   | m :: ms, before => m.postgresFile before :: postgresFiles ms (m.schema before)
 
