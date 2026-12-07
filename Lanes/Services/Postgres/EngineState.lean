@@ -31,16 +31,16 @@ never starve HTTP connections sharing the same `Loop`. -/
 def readRoundsMax : Nat := 16
 
 /-- Timeout in milliseconds for an out-of-band `CancelRequest` socket. -/
-def cancelTimeout_ms : Nat := 2000
+private def cancelTimeout_ms : Nat := 2000
 
 /-- Idle grace period in milliseconds before `BgLoop` parks its dedicated worker thread. -/
 def bgParkIdle_ms : Nat := 150
 
 /-- Maximum buffered asynchronous notifications per standalone session. -/
-def maxBufferedNotifications : Nat := 64
+private def maxBufferedNotifications : Nat := 64
 
 /-- Maximum queued wake callbacks waiting on a saturated `Budget`. -/
-def maxBudgetWaiters : Nat := 128
+private def maxBudgetWaiters : Nat := 128
 
 /-- Literal address bytes for an IPv4/IPv6 host, or `none` for a DNS hostname. -/
 def literalAddress? (host : String) : Option ByteArray :=
@@ -64,7 +64,7 @@ variable {W : Type}
 
 /-- Reserve a connection slot if below `cap`; otherwise record shedding demand (capped at `cap`,
 only when `requestShed` is true so periodic retry ticks do not inflate `wantShed`) and queue `wake`. -/
-def tryAcquire (cap : Nat) (wake : Option W) (st : BudgetState W) (requestShed : Bool := true) :
+@[no_expose] def tryAcquire (cap : Nat) (wake : Option W) (st : BudgetState W) (requestShed : Bool := true) :
     Bool × BudgetState W :=
   if st.openCount < cap then
     (true, { st with openCount := st.openCount + 1, wantShed := st.wantShed - 1 })
@@ -138,7 +138,7 @@ structure Cancel where
   connected : Bool := false
   since_ms : Nat
 
-def Cancel.timedOut (c : Cancel) (now : Nat) : Bool :=
+@[no_expose] def Cancel.timedOut (c : Cancel) (now : Nat) : Bool :=
   c.since_ms + cancelTimeout_ms ≤ now
 
 /-- One non-blocking PostgreSQL connection on a `Loop`, carrying its HA failover `dialRest`. -/
@@ -487,7 +487,7 @@ def applyPoolSignals (pid connId sid : Nat) (line : Wire.LineOf S) (sigs : Array
     return ({ replies, died := false, openedNow, openedConnRef }, st)
 
 /-- Pure fold of `Wire.Signal`s for a standalone session against `BgStateOf`. -/
-def applyStandaloneSignals (sid : Nat) (line : Wire.LineOf S) (sigs : Array Wire.Signal)
+@[no_expose] def applyStandaloneSignals (sid : Nat) (line : Wire.LineOf S) (sigs : Array Wire.Signal)
     (st : St (S := S) (ConnRef := ConnRef) (PConn := PConn) (PReply := PReply)
       (PNotify := PNotify) (PCheck := PCheck) (BudgetH := BudgetH) (Trust := Trust)
       (Hosts := Hosts) (PoolRef := PoolRef) (LSpec := LSpec)) :

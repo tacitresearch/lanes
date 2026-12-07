@@ -21,10 +21,12 @@ written definition of the prefix that another definition of the prefix calls.
   or the template names it, when it is in the signature of a public type, of a definition that
   is no candidate, or of anything pinned, or when a public definition that importers specialise
   or inline (an instance, an `abbrev`, one with an instance or a function among its arguments)
-  calls it, or when a definition of another module names it. The reason of each is printed.
+  calls it, when a definition of another module names it, or when it is declared in a `mutual`
+  block. The reason of each is printed.
 - A theorem with a private definition in its statement becomes private with it.
 - A public definition whose body calls a private one gets `@[no_expose]`: an exposed body may
-  not name a private declaration.
+  not name a private declaration. For a `where` or `let rec` helper it goes on the written
+  declaration around it.
 - A module of the prefix that names a private declaration of another gets `import all` of it.
 
 `apply` edits the sources at the line numbers of the data, so it runs once per `uses.sh` run:
@@ -110,6 +112,27 @@ def written(decls, name):
     return found if token and (name == token or name.endswith("." + token)) else None
 
 
+def mutual(decls, name):
+    """Whether `name` is declared in a `mutual` block."""
+    block = False
+    for text in lines_of(decls[name]["mod"])[:decls[name]["line"]]:
+        if re.match(r"\s*mutual\s*$", text):
+            block = True
+        elif re.match(r"\s*end\s*$", text):
+            block = False
+    return block
+
+
+def enclosing(decls, name):
+    """`name`, or the written declaration whose `where` or `let rec` declares it."""
+    parts = name.split(".")
+    for i in range(len(parts), 0, -1):
+        outer = ".".join(parts[:i])
+        if outer in decls and top(decls, outer) and written(decls, outer):
+            return outer if decls[outer]["kind"] in ("def", "abbrev") else name
+    return name
+
+
 def inside(prefix, module):
     return any(module.startswith(p + ".") for p in prefix.split(","))
 
@@ -166,6 +189,8 @@ def plan(prefix, candidates_path):
                 return f"used by {module}"
         if not written(decls, name):
             return "its declaration is not written on its line"
+        if mutual(decls, name):
+            return "it is declared in a mutual block"
         for user, module, tag in decls[name]["users"]:
             owner = parent(decls, user)
             if module != decls[name]["mod"] and owner and decls[owner]["kind"] != "thm":
@@ -231,7 +256,8 @@ def plan(prefix, candidates_path):
                 continue
             if decls[owner]["kind"] == "abbrev" or is_instance(owner):
                 exposed_anyway.append((name, owner))
-            no_expose.add(owner)
+            no_expose.add(enclosing(decls, owner))
+    no_expose = {n for n in no_expose if n not in private and not decls[n]["priv"]}
     json.dump(dict(
         private=sorted(private), no_expose=sorted(no_expose),
         import_all={m: sorted(v) for m, v in import_all.items()},

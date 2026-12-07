@@ -68,7 +68,7 @@ structure Budget where
 
 namespace Budget
 
-def new (cap : Nat) : BaseIO Budget :=
+private def new (cap : Nat) : BaseIO Budget :=
   return { cap := max 1 cap, mu := ← Std.Mutex.new {} }
 
 def tryAcquire (b : Budget) (wake : Option (BaseIO Unit) := none) (requestShed : Bool := true) :
@@ -116,7 +116,7 @@ def spawnLookups (look : BaseIO (Option ByteArray)) (every_ms : Nat)
       let found ← look
       address.modify (Dial.resolved · found)
 
-def acquireResolver (table : ResolverTable) (name : String) (every_ms : Nat) :
+private def acquireResolver (table : ResolverTable) (name : String) (every_ms : Nat) :
     BaseIO SharedResolver := do
   if let some r ← table.modifyGet (ResolverMap.lookupAndInc name) then return r
   let addrRef ← IO.mkRef (← lookupHost name)
@@ -129,7 +129,7 @@ def acquireResolver (table : ResolverTable) (name : String) (every_ms : Nat) :
     discard <| IO.wait task
   return chosen
 
-def releaseResolver (table : ResolverTable) (name : String) (r : SharedResolver) : BaseIO Unit := do
+private def releaseResolver (table : ResolverTable) (name : String) (r : SharedResolver) : BaseIO Unit := do
   if ← table.modifyGet (ResolverMap.decAndCheckLast name (·.id) r.id) then
     r.done.set true
     discard <| IO.wait r.task
@@ -141,7 +141,7 @@ structure HostBook where
 
 namespace HostBook
 
-def acquire (table : ResolverTable) (cfg : Client.Config) : BaseIO HostBook := do
+@[no_expose] def acquire (table : ResolverTable) (cfg : Client.Config) : BaseIO HostBook := do
   let mut entries : Std.HashMap String (IO.Ref (Option ByteArray)) := {}
   let mut acquired : List (String × SharedResolver) := []
   for t in cfg.targets do
@@ -1055,7 +1055,7 @@ structure Pool where
 
 namespace Pool
 
-def new (cfg : Client.Config) (policy : Lanes.Pool.Config := {}) : BaseIO Pool :=
+@[no_expose] def new (cfg : Client.Config) (policy : Lanes.Pool.Config := {}) : BaseIO Pool :=
   return {
     cfg, policy
     state := ← IO.mkRef {}

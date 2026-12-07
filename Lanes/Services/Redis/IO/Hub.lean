@@ -23,13 +23,13 @@ namespace Lanes.Redis.Hub
 open Lanes.Http Lanes.WebSocket Std.Async
 
 /-- Per-topic Redis pub/sub channel name `<channelPrefix>:<topic>`. -/
-def topicChannel (channelPrefix topic : String) : ByteArray :=
+private def topicChannel (channelPrefix topic : String) : ByteArray :=
   (s!"{channelPrefix}:{topic}").toUTF8
 
 /-- Build a `Hub.Bridge` backed by a Redis `Pool` (for ordered sequential `PUBLISH` on per-topic
 channels `<channel>:<topic>`) and a dedicated `Redis.Subscriber` on pattern `<channel>:*` plus
 exact `<channel>`. Surfaces reconnect gaps explicitly via `onGap`. -/
-def bridge (pool : Pool) (client : Client.Config) (channel : String) (origin : String)
+@[no_expose] def bridge (pool : Pool) (client : Client.Config) (channel : String) (origin : String)
     (timeout_ms : Nat := 5000) : IO Http.Hub.Bridge := do
   return {
     publish := fun topic message => do

@@ -31,14 +31,14 @@ namespace Lanes.Sqlite.Store
 
 open Lanes.Db
 
-def migrationsTable : String := "lanes_migrations"
+private def migrationsTable : String := "lanes_migrations"
 
-def migrationsCreate : String :=
+@[no_expose] def migrationsCreate : String :=
   s!"CREATE TABLE IF NOT EXISTS {migrationsTable} (name TEXT COLLATE BINARY NOT NULL PRIMARY KEY, sha256 TEXT) STRICT"
 
 /-- Whether the table of migrations has the column of hashes: a file whose migrations ran before
 hashes were recorded has none. -/
-def hashColumnQuery : String :=
+@[no_expose] def hashColumnQuery : String :=
   s!"SELECT count(*) FROM pragma_table_info('{migrationsTable}') WHERE name = 'sha256'"
 
 def hashColumn (rows : Array (Array Value)) : Option Bool :=
@@ -47,12 +47,12 @@ def hashColumn (rows : Array (Array Value)) : Option Bool :=
   | [[Value.int 0]] => some false
   | _ => none
 
-def migrationsRead (hashColumn : Bool) : String :=
+@[no_expose] def migrationsRead (hashColumn : Bool) : String :=
   s!"SELECT name, {if hashColumn then "sha256" else "NULL"} FROM {migrationsTable}"
 
 /-- Each migration recorded, with its hash if one was recorded; `none` if a row is not of that
 shape. -/
-def recordedOf (rows : Array (Array Value)) : Option (List (String × Option String)) :=
+private def recordedOf (rows : Array (Array Value)) : Option (List (String × Option String)) :=
   rows.toList.mapM fun row => match row.toList with
     | [.text name, .text hash] => some (name, some hash)
     | [.text name, .null] => some (name, none)
@@ -61,7 +61,7 @@ def recordedOf (rows : Array (Array Value)) : Option (List (String × Option Str
 /-- What a start sends for its migrations (`Db.Migration.plan`), each statement with what it is
 and its parameters: the column of hashes if it is missing, the hash of each migration recorded
 without one, then each migration not yet run and its record. Or why the start is refused. -/
-def migrationSteps (hashColumn : Bool) (rows : Array (Array Value)) (files : List (String × String)) :
+@[no_expose] def migrationSteps (hashColumn : Bool) (rows : Array (Array Value)) (files : List (String × String)) :
     Except (List String) (List (String × String × Array Value)) :=
   match recordedOf rows with
   | none => .error [s!"{migrationsTable} holds a row not of a name and a hash"]
@@ -97,7 +97,7 @@ structure IdRow where
   next : Int64
   deriving DecidableEq, Repr
 
-def idsOf : TableOf IdRow where
+private def idsOf : TableOf IdRow where
   table := idsTable
   toRow r := [.int r.id, .int r.next]
   ofRow
@@ -105,7 +105,7 @@ def idsOf : TableOf IdRow where
     | _ => none
   ofRow_toRow _ := rfl
 
-def idsKey : KeyOf idsOf Int64 where
+private def idsKey : KeyOf idsOf Int64 where
   encode i := [.int i]
   decode
     | [.int i] => some i
@@ -115,7 +115,7 @@ def idsKey : KeyOf idsOf Int64 where
   encode_decode {r k} h := by cases r with | nil => cases h | cons v rs => cases v <;> cases rs <;> simp_all
   encode_keyOf _ := rfl
 
-def idsCodec : TableCodec Int64 IdRow where
+@[no_expose] def idsCodec : TableCodec Int64 IdRow where
   of := idsOf
   key := idsKey
   toRow_of_ofRow {r v} h := by
@@ -126,15 +126,15 @@ def idsCodec : TableCodec Int64 IdRow where
 
 abbrev IdsDb := OneTable idsCodec
 
-def ids : TableRef IdsDb Int64 IdRow := OneTable.ref idsCodec
+private def ids : TableRef IdsDb Int64 IdRow := OneTable.ref idsCodec
 
 /-- Put the first id at `first`, if the table holds no row. -/
-def seed (first : Nat) : TxnM IdsDb String Unit := do
+@[no_expose] def seed (first : Nat) : TxnM IdsDb String Unit := do
   discard <| ids.insert { id := 0, next := Int64.ofNat first }
 
 /-- Take `block` ids: the first of them, the row moved past them. It aborts when the row is not
 there, or when the ids would pass `Int64.maxValue`. -/
-def take (block : Nat) : TxnM IdsDb String Nat := do
+@[no_expose] def take (block : Nat) : TxnM IdsDb String Nat := do
   match ← ids.get 0 with
   | none => DbM.abort "the source of ids holds no row"
   | some row =>
@@ -354,7 +354,7 @@ def readTables (rows : Array (Array Value)) : Option (List HeldTable) :=
 
 /-- Normalize a SQLite DDL snippet: strip comments and identifier quotes, space punctuation, and
 collapse whitespace so canonical clauses (matching `Ddl.sqliteColumn`) compare directly. -/
-def normSqlWords (sql : String) : List String := Id.run do
+private def normSqlWords (sql : String) : List String := Id.run do
   let cs := sql.toList.toArray
   let mut words : Array String := #[]
   let mut buf : Array Char := #[]
@@ -387,7 +387,7 @@ def normSqlWords (sql : String) : List String := Id.run do
   return words.toList
 
 /-- Split top-level comma-separated clauses inside the outer `(...)` of a `CREATE TABLE` DDL. -/
-def tableClauses (sql : String) : List (List String) := Id.run do
+private def tableClauses (sql : String) : List (List String) := Id.run do
   let body := (normSqlWords sql).dropWhile (· != "(") |>.drop 1
   let mut items : Array (List String) := #[]
   let mut cur : Array String := #[]
@@ -402,7 +402,7 @@ def tableClauses (sql : String) : List (List String) := Id.run do
   return items.toList
 
 /-- Whether `sql` contains a boolean `CHECK` constraint for `col` (matching `Ddl.sqliteColumn`). -/
-def hasBoolCheck (sql col : String) : Bool :=
+private def hasBoolCheck (sql col : String) : Bool :=
   let flat := " ".intercalate ((normSqlWords sql).map String.toUpper)
   let c := col.toUpper
   let pats := [
@@ -412,7 +412,7 @@ def hasBoolCheck (sql col : String) : Bool :=
   pats.any fun p => (flat.splitOn p).length > 1
 
 /-- If column `col` in `sql` declares a top-level collation other than `BINARY`, return it. -/
-def nonBinaryCollation (sql col : String) : Option String :=
+private def nonBinaryCollation (sql col : String) : Option String :=
   let heads := ["CONSTRAINT", "PRIMARY", "UNIQUE", "CHECK", "FOREIGN"]
   match (tableClauses sql).find? fun
       | first :: _ => !heads.contains first.toUpper && first.toUpper == col.toUpper
@@ -433,7 +433,7 @@ def nonBinaryCollation (sql col : String) : Option String :=
 
 /-- Verify table options (`STRICT`, `WITHOUT ROWID`), boolean `CHECK` constraints, and `TEXT`
 column collations (including non-indexed columns) against `schema`. -/
-def tableDefsDiff (schema : Schema) (held : List HeldTable) : List String :=
+@[no_expose] def tableDefsDiff (schema : Schema) (held : List HeldTable) : List String :=
   schema.flatMap fun t =>
     match held.find? (·.table == t.name) with
     | none => []

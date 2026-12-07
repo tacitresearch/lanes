@@ -44,7 +44,7 @@ def failure (status : Nat) (code : String) : Response :=
     s!"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Error><Code>{code}</Code></Error>".toUTF8
 
 /-- `yyyymmddThhmmssZ` as the time it names. -/
-def time? (s : String) : Option Civil.DateTime := do
+private def time? (s : String) : Option Civil.DateTime := do
   let cs := s.toList
   unless cs.length == 16 && cs[8]? == some 'T' && cs[15]? == some 'Z' do none
   let num (from_ n : Nat) := (String.ofList ((cs.drop from_).take n)).toNat?
@@ -52,13 +52,13 @@ def time? (s : String) : Option Civil.DateTime := do
   return Civil.DateTime.ofUnix (date.toDays * 86400 + (← num 9 2) * 3600 + (← num 11 2) * 60
     + (← num 13 2))
 
-def decodePair (pair : String) : Option (String × String) :=
+private def decodePair (pair : String) : Option (String × String) :=
   match pair.splitOn "=" with
   | [k] => (percentDecode k).map (·, "")
   | k :: v => do return (← percentDecode k, ← percentDecode ("=".intercalate v))
   | [] => none
 
-def splitTarget (target : String) : Option (List String × List (String × String)) := do
+private def splitTarget (target : String) : Option (List String × List (String × String)) := do
   let (path, query) := match target.splitOn "?" with
     | [p] => (p, "")
     | p :: q => (p, "?".intercalate q)
@@ -71,13 +71,13 @@ def splitTarget (target : String) : Option (List String × List (String × Strin
   return (segments, query)
 
 /-- The value after `name=` in an `Authorization` header. -/
-def authField (auth name : String) : Option String :=
+private def authField (auth name : String) : Option String :=
   (auth.splitOn (name ++ "="))[1]? |>.map fun rest => (rest.splitOn ",").headD ""
 
 /-- Whether `r`, sent as `verb`, is signed with `creds` for `scope`, in its header or in its
 query, as S3 would check it from the request it read; and the path and query it names. S3 wants
 the payload's hash in `x-amz-content-sha256`; another service hashes the body it received. -/
-def verified (creds : SigV4.Credentials) (scope : SigV4.Scope) (verb : String) (r : Request) :
+@[no_expose] def verified (creds : SigV4.Credentials) (scope : SigV4.Scope) (verb : String) (r : Request) :
     Option (List String × List (String × String)) := do
   let (path, query) := (r.path, r.query)
   let s3 := scope.service == "s3"
@@ -108,7 +108,7 @@ def verified (creds : SigV4.Credentials) (scope : SigV4.Scope) (verb : String) (
     else none
 
 /-- A key as S3 escapes it with `encoding-type=url`: a space as `+`. -/
-def escapeKey (k : String) : String :=
+private def escapeKey (k : String) : String :=
   String.join (k.toList.map fun c => if c == ' ' then "+" else SigV4.encode c.toString)
 
 /-- An object's ETag, as S3 makes one put whole: the MD5 of its body. -/
@@ -117,7 +117,7 @@ def etag (body : ByteArray) : String := "\"" ++ Bytes.hex (Md5.hash body) ++ "\"
 /-- What the fake keeps: of each key, the body, the content type and the ETag. -/
 abbrev Objects := List (String × ByteArray × String × String)
 
-def listXml (objects : Objects) (query : List (String × String)) : ByteArray :=
+private def listXml (objects : Objects) (query : List (String × String)) : ByteArray :=
   let keyPrefix := (query.lookup "prefix").getD ""
   let after := (query.lookup "continuation-token").getD ""
   let max := ((query.lookup "max-keys").bind (·.toNat?)).getD 1000
@@ -150,7 +150,7 @@ def range? (header : String) (size : Nat) : Option (Nat × Nat) :=
   | _, _ => none
 
 /-- What the fake answers, and the objects after, for the bucket `bucket` of `region`. -/
-def serve (creds : SigV4.Credentials) (bucket region : String) (objects : Objects) (verb : String)
+@[no_expose] def serve (creds : SigV4.Credentials) (bucket region : String) (objects : Objects) (verb : String)
     (r : Request) : Response × Objects :=
   match verified creds ⟨region, "s3"⟩ verb r with
   | none => (failure 403 "SignatureDoesNotMatch", objects)
@@ -195,7 +195,7 @@ structure FormPart where
   filename : Option String
   value : ByteArray
 
-def formParts (contentType : String) (body : ByteArray) : Option (List FormPart) := do
+private def formParts (contentType : String) (body : ByteArray) : Option (List FormPart) := do
   let boundary ← Request.boundary?
     { method := .post, path := [], headers := [("content-type", contentType)] }
   let parts ← (Multipart.parse {} boundary body).toOption
@@ -228,7 +228,7 @@ def uploaded (fields : List (String × String)) (bucket key etag : String) : Res
     | _ => answer 204 located .empty
 
 /-- What the fake answers a form posted to `bucket` at `now_s`, and the objects after. -/
-def servePost (creds : SigV4.Credentials) (bucket : String) (now_s : Int) (objects : Objects)
+private def servePost (creds : SigV4.Credentials) (bucket : String) (now_s : Int) (objects : Objects)
     (r : Request) : Response × Objects :=
   let refuse (status : Nat) (code : String) := (failure status code, objects)
   match (r.headers.lookup "content-type").bind (formParts · r.body) with
@@ -284,36 +284,36 @@ structure State where
   /-- The signed requests still to answer `503 SlowDown`. -/
   refusing : Nat := 0
 
-def unquote (s : String) : String := s.replace "\"" ""
+private def unquote (s : String) : String := s.replace "\"" ""
 
 /-- A multipart object's ETag, as S3 makes it: the MD5 of the parts' MD5s, and their number. -/
-def multipartEtag (parts : List ByteArray) : String :=
+private def multipartEtag (parts : List ByteArray) : String :=
   "\"" ++ Bytes.hex (Md5.hash (parts.foldl (fun acc p => acc ++ Md5.hash p) .empty)) ++ "-"
     ++ toString parts.length ++ "\""
 
-def xmlAnswer (body : String) : Response :=
+private def xmlAnswer (body : String) : Response :=
   answer 200 [("Content-Type", "application/xml")]
     ("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" ++ body).toUTF8
 
-def listPartsXml (bucket : String) (u : Upload) (after : Nat) : String :=
+private def listPartsXml (bucket : String) (u : Upload) (after : Nat) : String :=
   let parts := (u.parts.filter (·.1 > after)).mergeSort (fun a b => a.1 ≤ b.1)
   s!"<ListPartsResult><Bucket>{bucket}</Bucket><Key>" ++ Xml.escape u.key ++ "</Key><UploadId>" ++ u.id
     ++ "</UploadId><IsTruncated>false</IsTruncated>"
     ++ String.join (parts.map fun (n, body, e) => s!"<Part><PartNumber>{n}</PartNumber><ETag>{Xml.escape e}</ETag><Size>{body.size}</Size></Part>")
     ++ "</ListPartsResult>"
 
-def completedXml (bucket k e : String) : String :=
+private def completedXml (bucket k e : String) : String :=
   s!"<CompleteMultipartUploadResult><Location>/{bucket}/" ++ Xml.escape k ++ s!"</Location><Bucket>{bucket}</Bucket><Key>"
     ++ Xml.escape k ++ "</Key><ETag>" ++ Xml.escape e ++ "</ETag></CompleteMultipartUploadResult>"
 
-def manifest? (body : ByteArray) : Option (List (Nat × String)) := do
+private def manifest? (body : ByteArray) : Option (List (Nat × String)) := do
   let root ← (String.fromUTF8? body).bind Xml.parse
   unless root.name == "CompleteMultipartUpload" do none
   (root.all "Part").mapM fun p => do return (← decimal? (← p.text? "PartNumber"), ← p.text? "ETag")
 
 /-- A Complete of `u` with `listing`: S3 refuses parts out of order, an ETag not the part's, and
 a part but the last under 5 MiB. -/
-def complete (bucket : String) (st : State) (u : Upload) (listing : List (Nat × String)) :
+@[no_expose] def complete (bucket : String) (st : State) (u : Upload) (listing : List (Nat × String)) :
     Response × State :=
   let refuse (status : Nat) (code : String) := (failure status code, st)
   if listing.isEmpty then refuse 400 "MalformedXML"
@@ -336,7 +336,7 @@ def complete (bucket : String) (st : State) (u : Upload) (listing : List (Nat ×
                     completed := (u.id, u.key, listing, e) :: st.completed })
 
 /-- A request of a multipart upload of `k`, if it is one. -/
-def serveMultipart (bucket : String) (st : State) (verb : String) (r : Request) (k : String)
+private def serveMultipart (bucket : String) (st : State) (verb : String) (r : Request) (k : String)
     (query : List (String × String)) : Option (Response × State) :=
   let upload := (query.lookup "uploadId").bind fun id => st.uploads.find? (·.id == id)
   let gone := (failure 404 "NoSuchUpload", st)
@@ -376,7 +376,7 @@ def serveMultipart (bucket : String) (st : State) (verb : String) (r : Request) 
 
 /-- What the fake answers at `now_s`, and its state after: a form, a multipart upload's
 request, or one `serve` answers. -/
-def serveAll (creds : SigV4.Credentials) (bucket region : String) (now_s : Int) (st : State)
+@[no_expose] def serveAll (creds : SigV4.Credentials) (bucket region : String) (now_s : Int) (st : State)
     (i : Request.Incoming) : Response × State :=
   let r := i.request
   if 0 < st.refusing && (r.headers.lookup "authorization").isSome then
@@ -411,10 +411,10 @@ structure Fake where
   state : IO.Ref State
 
 /-- The most bytes of a body the fake reads: parts of a multipart upload are 5 MiB at least. -/
-def body_max : Nat := 64 * 1024 * 1024
+private def body_max : Nat := 64 * 1024 * 1024
 
 /-- A fake S3 on a local port that checks signatures made with `creds`, on `Testing.serve`. -/
-def Fake.start (creds : SigV4.Credentials) (bucket : String := "test")
+@[no_expose] def Fake.start (creds : SigV4.Credentials) (bucket : String := "test")
     (region : String := "us-east-1") : Async Fake := do
   let state ← IO.mkRef ({} : State)
   let (server, tcpPort) ← Lanes.Testing.serve (limits := { body_max }) fun i => do
@@ -445,7 +445,7 @@ def Fake.refusing (f : Fake) : IO Nat :=
 def Fake.stop (f : Fake) : Async Unit := f.server.close
 
 /-- A link fetched as a browser would: no credentials, the link's own target. -/
-def follow (url : String) (method : Method) (body : ByteArray := .empty)
+@[no_expose] def follow (url : String) (method : Method) (body : ByteArray := .empty)
     (headers : List (String × String) := []) (config : Client.Config := { timeout_ms := 5000 }) :
     Async (Option Response) := do
   let parts := url.splitOn "/"

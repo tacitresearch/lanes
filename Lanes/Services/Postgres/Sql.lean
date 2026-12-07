@@ -78,7 +78,7 @@ def tySql : Ty → String
   | .text => "text COLLATE \"C\""
   | .bool => "boolean"
 
-def tyCast : Ty → String
+private def tyCast : Ty → String
   | .int => "bigint"
   | .bytes => "bytea"
   | .text => "text"
@@ -98,13 +98,13 @@ def decodeInt (s : String) : Option Int64 := do
   if h : Int64.minValue.toInt ≤ n ∧ n ≤ Int64.maxValue.toInt then some (Int64.ofIntLE n h.1 h.2)
   else none
 
-def decodeBytes (s : String) : Option ByteArray :=
+private def decodeBytes (s : String) : Option ByteArray :=
   match s.toList with
   | '\\' :: 'x' :: rest => Bytes.unhex? (String.ofList rest)
   | _ => none
 
 /-- A value of a column, from its text; `none` if it is not one. -/
-def decode (c : Db.Column) : Option String → Option Value
+@[no_expose] def decode (c : Db.Column) : Option String → Option Value
   | none => if c.nullable then some .null else none
   | some s =>
     match c.ty with
@@ -125,39 +125,39 @@ def decodeCols (t : Table) (cols : List Nat) (r : List (Option String)) : Option
 /-- A statement being written: its parameters so far. -/
 abbrev Build := StateM (List (Option String))
 
-def arg (ty : Ty) (v : Value) : Build String := do
+private def arg (ty : Ty) (v : Value) : Build String := do
   modify (· ++ [param v])
   return s!"${(← get).length}::{tyCast ty}"
 
-def argNat (n : Nat) : Build String := do
+private def argNat (n : Nat) : Build String := do
   modify (· ++ [some (toString n)])
   return s!"${(← get).length}::bigint"
 
-def colName (t : Table) (n : Nat) : String := quote ((t.columns[n]?.map (·.name)).getD "")
+private def colName (t : Table) (n : Nat) : String := quote ((t.columns[n]?.map (·.name)).getD "")
 
-def colTy (t : Table) (n : Nat) : Ty := (t.columns[n]?.map (·.ty)).getD .int
+private def colTy (t : Table) (n : Nat) : Ty := (t.columns[n]?.map (·.ty)).getD .int
 
-def columnList (t : Table) : String := ", ".intercalate (t.columns.map (quote ·.name))
+private def columnList (t : Table) : String := ", ".intercalate (t.columns.map (quote ·.name))
 
 /-- `"c" = $n AND …` for the columns `cols` and the values `vals`, prefixed by `pre`. -/
-def eqs (t : Table) (pre : String) (cols : List Nat) (vals : Row) : Build String := do
+private def eqs (t : Table) (pre : String) (cols : List Nat) (vals : Row) : Build String := do
   let parts ← (cols.zip vals).mapM fun (n, v) => do
     return s!"{pre}{colName t n} = {← arg (colTy t n) v}"
   return " AND ".intercalate parts
 
-def keyCols (t : Table) : List Nat := List.range t.key
+private def keyCols (t : Table) : List Nat := List.range t.key
 
-def whereClause (parts : List String) : String :=
+private def whereClause (parts : List String) : String :=
   if parts.isEmpty then "" else " WHERE " ++ " AND ".intercalate parts
 
 /-- `NOT EXISTS` a row of another key with the values of `row` in the unique index `i` of `t`. -/
-def noClashIn (t : Table) (row : Row) (i : Index) : Build String := do
+private def noClashIn (t : Table) (row : Row) (i : Index) : Build String := do
   let sameKey ← eqs t "o." (keyCols t) (t.keyOf row)
   return s!"NOT EXISTS (SELECT 1 FROM {quote t.name} AS o WHERE NOT ({sameKey}) AND ({← eqs t "o." i.columns (i.project row)}))"
 
 /-- `NOT EXISTS` a row of another key with the values of `row` in a unique index of `t`; none if
 `t` has no unique index. -/
-def noClash (t : Table) (row : Row) : Build (Option String) := do
+private def noClash (t : Table) (row : Row) : Build (Option String) := do
   let unique := t.indexes.filter (·.unique)
   if unique.isEmpty then return none
   let sameKey ← eqs t "o." (keyCols t) (t.keyOf row)
@@ -166,14 +166,14 @@ def noClash (t : Table) (row : Row) : Build (Option String) := do
 
 /-- For each unique index of `t`: the row being updated has the values of `row` in it already,
 or no row of another key has them. -/
-def keepsOrNoClash (t : Table) (row : Row) : Build (List String) :=
+private def keepsOrNoClash (t : Table) (row : Row) : Build (List String) :=
   (t.indexes.filter (·.unique)).mapM fun i => do
     return s!"(({← eqs t "" i.columns (i.project row)}) OR {← noClashIn t row i})"
 
-def selectSql (t : Table) (conds : List String) (suffix : String) : String :=
+private def selectSql (t : Table) (conds : List String) (suffix : String) : String :=
   s!"SELECT {columnList t} FROM {quote t.name}{whereClause conds}{suffix}"
 
-def values (t : Table) (row : Row) : Build (List String) :=
+@[no_expose] def values (t : Table) (row : Row) : Build (List String) :=
   (t.columns.zip row).mapM fun (c, v) => arg c.ty v
 
 /-- A table's `CREATE TABLE` (with any foreign keys), then a `CREATE INDEX` for each of its
@@ -199,14 +199,14 @@ def keysQuery : Statement :=
 def indexesQuery : Statement :=
   { sql := "SELECT t.relname::text, i.relname::text, ix.indisunique::text, COALESCE(string_agg(a.attname, ',' ORDER BY k.ord), '')::text, (ix.indpred IS NULL AND ix.indexprs IS NULL AND NOT (0 = ANY(ix.indkey::int2[])))::text FROM pg_index ix JOIN pg_class t ON t.oid = ix.indrelid JOIN pg_class i ON i.oid = ix.indexrelid JOIN pg_namespace n ON n.oid = t.relnamespace LEFT JOIN LATERAL unnest(ix.indkey) WITH ORDINALITY AS k(attnum, ord) ON k.ord <= ix.indnkeyatts AND k.attnum > 0 LEFT JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum WHERE n.nspname = current_schema() AND NOT ix.indisprimary AND ix.indisvalid GROUP BY t.relname, i.relname, ix.indisunique, (ix.indpred IS NULL), (ix.indexprs IS NULL), (0 = ANY(ix.indkey::int2[])) ORDER BY t.relname, i.relname" }
 
-def catalogType : Ty → String
+private def catalogType : Ty → String
   | .int => "bigint"
   | .bytes => "bytea"
   | .text => "text"
   | .bool => "boolean"
 
 /-- What `columnsQuery` answers for the schema, tables sorted by name. -/
-def expectedColumns (schema : Schema) : List (List (Option String)) :=
+@[no_expose] def expectedColumns (schema : Schema) : List (List (Option String)) :=
   ((schema.map (·.name)).mergeSort (fun a b => decide (a ≤ b))).flatMap fun name =>
     ((schema.find? (·.name == name)).map (·.columns)).getD [] |>.map fun c =>
       [some name, some c.name, some (catalogType c.ty), some (if c.nullable then "YES" else "NO"),
@@ -223,7 +223,7 @@ def migrationsTable : String := "lanes_migrations"
 
 /-- The table in which `Postgres.Live` announces committed changes. It belongs to no schema, and
 `catalogDiff` leaves it out. -/
-def announcedTable : String := "lanes_announced"
+private def announcedTable : String := "lanes_announced"
 
 def migrationsCreate : String :=
   s!"CREATE TABLE IF NOT EXISTS {migrationsTable} (name text COLLATE \"C\" NOT NULL PRIMARY KEY, \
@@ -236,7 +236,7 @@ inductive Plan where
   | run (hashColumn : Bool) (fill : List (String × String)) (pending : List (String × String))
   deriving DecidableEq, Repr
 
-def recordedOf (columns : List String) (rows : List (List (Option String))) :
+private def recordedOf (columns : List String) (rows : List (List (Option String))) :
     Option (List (String × Option String)) :=
   let at_ (column : String) (row : List (Option String)) : Option String :=
     (columns.idxOf? column).bind fun i => (row[i]?).join
@@ -244,7 +244,7 @@ def recordedOf (columns : List String) (rows : List (List (Option String))) :
 
 /-- `Db.Migration.plan`, on what `SELECT *` of `lanes_migrations` answered, and whether the table
 has the hash column. -/
-def plan (columns : List String) (rows : List (List (Option String)))
+@[no_expose] def plan (columns : List String) (rows : List (List (Option String)))
     (files : List (String × String)) : Plan :=
   match recordedOf columns rows with
   | none => .refused [s!"{migrationsTable} holds a row without a name"]
@@ -299,7 +299,7 @@ def Plan.units (hashColumn : Bool) (fill pending : List (String × String)) : Li
         go (curTx ++ txStmts) acc rest
   go setup [] pending
 
-def isPgTrue (s : String) : Bool := s == "true" || s == "t"
+private def isPgTrue (s : String) : Bool := s == "true" || s == "t"
 
 structure ParsedIndex where
   table : String
@@ -308,7 +308,7 @@ structure ParsedIndex where
   cols : String
   plain : Bool
 
-def parseIndexRow : List (Option String) → Option ParsedIndex
+private def parseIndexRow : List (Option String) → Option ParsedIndex
   | [some tbl, some idxName, some uniq, some gotCols] =>
     some { table := tbl, name := idxName, unique := isPgTrue uniq, cols := gotCols, plain := true }
   | [some tbl, some idxName, some uniq, some gotCols, some plain] =>
@@ -319,7 +319,7 @@ def parseIndexRow : List (Option String) → Option ParsedIndex
 index with the exact same column order and uniqueness (a `UNIQUE` index does not satisfy a
 declared non-unique index), and no undeclared (including partial or expression) `UNIQUE` index
 may exist on any declared table. -/
-def indexesDiff (schema : Schema) (rows : List (List (Option String))) : List String :=
+@[no_expose] def indexesDiff (schema : Schema) (rows : List (List (Option String))) : List String :=
   let parsed := rows.filterMap parseIndexRow
   schema.flatMap fun t =>
     let ours := parsed.filter (·.table == t.name)
@@ -352,7 +352,7 @@ structure ParsedForeignKey where
   refCols : String
   onDelete : String
 
-def pgConfDelType : String → String
+private def pgConfDelType : String → String
   | "r" => "RESTRICT"
   | "a" => "NO ACTION"
   | "c" => "CASCADE"
@@ -360,7 +360,7 @@ def pgConfDelType : String → String
   | "d" => "SET DEFAULT"
   | other => other.toUpper
 
-def parseForeignKeyRow : List (Option String) → Option ParsedForeignKey
+private def parseForeignKeyRow : List (Option String) → Option ParsedForeignKey
   | [some tbl, some name, some refTbl, some cols, some refCols, some del] =>
     some { table := tbl, name, refTable := refTbl, cols, refCols, onDelete := pgConfDelType del }
   | _ => none
@@ -368,7 +368,7 @@ def parseForeignKeyRow : List (Option String) → Option ParsedForeignKey
 /-- Verify declared foreign keys of `schema` against `pg_constraint`, and reject any cascading
 (`CASCADE` / `SET NULL` / `SET DEFAULT`) foreign key on a declared table that could mutate child
 tables behind `lanes_data schema`'s disjoint-table frame lemmas. -/
-def foreignKeysDiff (schema : Schema) (rows : List (List (Option String))) : List String :=
+@[no_expose] def foreignKeysDiff (schema : Schema) (rows : List (List (Option String))) : List String :=
   let parsed := rows.filterMap parseForeignKeyRow
   schema.flatMap fun t =>
     let ours := parsed.filter (·.table == t.name)
@@ -393,7 +393,7 @@ they agree. The internal tables (`migrationsTable`, `announcedTable`) are left o
 `allowExtraColumns` is true (opt-in for rolling deploys), extra nullable or defaulted columns on
 declared tables are accepted while missing declared columns, type/nullability mismatches, key
 mismatches, index mismatches, and foreign-key mismatches are still refused. -/
-def catalogDiff (schema : Schema) (columns keys : List (List (Option String)))
+@[no_expose] def catalogDiff (schema : Schema) (columns keys : List (List (Option String)))
     (indexes : Option (List (List (Option String))) := none)
     (allowExtraColumns : Bool := false)
     (foreignKeys : Option (List (List (Option String))) := none) : List String :=
@@ -567,7 +567,7 @@ theorem committed_retried {E A : Type} {a : A} {r : Reply} {attempts_max n : Nat
 /-! ## v0.1 Rich `SqlOp` compilation (`RETURNING`, `= ANY`, keyset, aggregates) -/
 
 /-- Encode one non-null `Value` as a PostgreSQL text array element literal. -/
-def pgArrayElement (ty : Ty) (v : Value) : String :=
+private def pgArrayElement (ty : Ty) (v : Value) : String :=
   match ty, v with
   | .int, .int i => i.toInt.repr
   | .bool, .bool b => if b then "t" else "f"
@@ -576,14 +576,14 @@ def pgArrayElement (ty : Ty) (v : Value) : String :=
   | _, _ => ""
 
 /-- Encode a list of non-null values as a PostgreSQL array literal (`{...}`) for `= ANY($n::ty[])`. -/
-def pgArrayParam (ty : Ty) (vs : List Value) : String :=
+private def pgArrayParam (ty : Ty) (vs : List Value) : String :=
   "{" ++ ",".intercalate (vs.map (pgArrayElement ty)) ++ "}"
 
-def argArray (ty : Ty) (vs : List Value) : Build String := do
+private def argArray (ty : Ty) (vs : List Value) : Build String := do
   modify (· ++ [some (pgArrayParam ty vs)])
   return s!"${(← get).length}::{tyCast ty}[]"
 
-def sqlCondSql (t : Table) (pre : String) (n : Nat) : SqlCond → Build String
+private def sqlCondSql (t : Table) (pre : String) (n : Nat) : SqlCond → Build String
   | .eq v => do return s!"{pre}{colName t n} = {← arg (colTy t n) v}"
   | .ne v => do return s!"{pre}{colName t n} <> {← arg (colTy t n) v}"
   | .gt v => do return s!"{pre}{colName t n} > {← arg (colTy t n) v}"
@@ -597,7 +597,7 @@ def sqlCondSql (t : Table) (pre : String) (n : Nat) : SqlCond → Build String
   | .ilike pat => do return s!"{pre}{colName t n} ILIKE {← arg .text (.text pat)} ESCAPE ''"
   | .anyOf vs => do return s!"{pre}{colName t n} = ANY({← argArray (colTy t n) vs})"
 
-def sqlWhereSql (t : Table) (pre : String := "") : SqlWhere → Build String
+private def sqlWhereSql (t : Table) (pre : String := "") : SqlWhere → Build String
   | .true_ => pure "TRUE"
   | .atom col cond => sqlCondSql t pre col cond
   | .and a b => do return s!"({← sqlWhereSql t pre a} AND {← sqlWhereSql t pre b})"
@@ -605,7 +605,7 @@ def sqlWhereSql (t : Table) (pre : String := "") : SqlWhere → Build String
   -- Wrap in COALESCE(..., FALSE) so SQL three-valued NOT matches 2-valued `SqlWhere.holds` on NULLs.
   | .not w => do return s!"NOT COALESCE(({← sqlWhereSql t pre w}), FALSE)"
 
-def keysetSql (t : Table) (pre : String) (kb : KeysetBound) : Build String := do
+private def keysetSql (t : Table) (pre : String) (kb : KeysetBound) : Build String := do
   let lhs := ", ".intercalate (kb.columns.map fun n => s!"{pre}{colName t n}")
   let rhs ← (kb.columns.zip kb.values).mapM fun (n, v) => arg (colTy t n) v
   let op := match kb.order, kb.inclusive with
@@ -615,7 +615,7 @@ def keysetSql (t : Table) (pre : String) (kb : KeysetBound) : Build String := do
     | .desc, true => "<="
   return s!"({lhs}) {op} ({", ".intercalate rhs})"
 
-def richWhereParts (t : Table) (conds : List (Nat × SqlCond)) (extraWhere : SqlWhere)
+private def richWhereParts (t : Table) (conds : List (Nat × SqlCond)) (extraWhere : SqlWhere)
     (keyset : Option KeysetBound := none) (pre : String := "") : Build (List String) := do
   let cs ← conds.mapM fun (n, c) => sqlCondSql t pre n c
   let extra ← match extraWhere with
@@ -626,7 +626,7 @@ def richWhereParts (t : Table) (conds : List (Nat × SqlCond)) (extraWhere : Sql
     | some kb => do pure [← keysetSql t pre kb]
   return cs ++ extra ++ ks
 
-def richOrderLimitSql (s : RichScan) : Build String := do
+private def richOrderLimitSql (s : RichScan) : Build String := do
   let explicit := s.orderBy.map fun sp =>
     s!"{colName s.table sp.column} {if sp.order == .asc then "ASC NULLS FIRST" else "DESC NULLS LAST"}"
   let pkTie := (keyCols s.table).map fun n => s!"{colName s.table n} ASC NULLS FIRST"
@@ -635,10 +635,10 @@ def richOrderLimitSql (s : RichScan) : Build String := do
 
 /-- Deduplicate column assignments keeping the last write per column (matching `applySets` and
 preventing PostgreSQL `42701` duplicate-column assignment errors). -/
-def dedupSets (sets : List (Nat × Value)) : List (Nat × Value) :=
+private def dedupSets (sets : List (Nat × Value)) : List (Nat × Value) :=
   sets.foldl (fun acc (n, v) => (acc.filter (·.1 != n)) ++ [(n, v)]) []
 
-def patchUniqueGuards (t : Table) (setsWithArgs : List (Nat × String)) : List String :=
+private def patchUniqueGuards (t : Table) (setsWithArgs : List (Nat × String)) : List String :=
   let unique := t.indexes.filter fun i =>
     i.unique && i.columns.any fun c => setsWithArgs.any (·.1 == c)
   unique.map fun i =>
@@ -653,7 +653,7 @@ def patchUniqueGuards (t : Table) (setsWithArgs : List (Nat × String)) : List S
 
 /-- Guard bulk `UPDATE ... WHERE` against unique secondary-index collisions (both against unchanged
 rows and between two updated rows), matching `SqlOp.onRows` and SQLite's `noClashUpdateWhere`. -/
-def noClashUpdateWhere (t : Table) (conds : List (Nat × SqlCond)) (extraWhere : SqlWhere)
+private def noClashUpdateWhere (t : Table) (conds : List (Nat × SqlCond)) (extraWhere : SqlWhere)
     (eff : List (Nat × Value)) : Build (List String) :=
   let touched := t.indexes.filter fun i => i.unique && i.columns.any fun n => eff.any (·.1 == n)
   touched.mapM fun i => do
@@ -671,7 +671,7 @@ def noClashUpdateWhere (t : Table) (conds : List (Nat × SqlCond)) (extraWhere :
       | none => return s!"o1.{colName t n} = o2.{colName t n}"
     return s!"NOT EXISTS (SELECT 1 FROM {quote t.name} AS o1 JOIN {quote t.name} AS o2 ON NOT ({sameKey}) WHERE (({w1}) OR ({w2})) AND ({" AND ".intercalate colEqs}))"
 
-def sqlOpSql : SqlOp → Build String
+private def sqlOpSql : SqlOp → Build String
   | .get t k => do return selectSql t [← eqs t "" (keyCols t) k] ""
   | .scan s => do
     let parts ← richWhereParts s.table s.conds s.where_ s.keyset
@@ -738,7 +738,7 @@ def sqlOpSql : SqlOp → Build String
     return sql
 
 /-- Compile a v0.1 `SqlOp` to a prepared PostgreSQL `Statement`. -/
-def sqlOpStatement (o : SqlOp) : Statement :=
+@[no_expose] def sqlOpStatement (o : SqlOp) : Statement :=
   let (sql, params) := (sqlOpSql o).run []
   { sql, params, prepare := true }
 
@@ -832,7 +832,7 @@ theorem decodeInt_repr (i : Int64) : decodeInt i.toInt.repr = some i := by
   simp [Int64.toInt_le]
   omega
 
-theorem decodeBytes_param (b : ByteArray) : decodeBytes ("\\x" ++ Bytes.hex b) = some b := by
+private theorem decodeBytes_param (b : ByteArray) : decodeBytes ("\\x" ++ Bytes.hex b) = some b := by
   simp [decodeBytes, String.toList_append, Bytes.unhex?_hex]
 
 theorem decode_param (c : Db.Column) (v : Value) (h : c.admits v = true) : decode c (param v) = some v := by

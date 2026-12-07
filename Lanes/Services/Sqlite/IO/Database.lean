@@ -265,7 +265,7 @@ def listen (db : Database) (hear : Heard → BaseIO Unit) : IO (BaseIO Unit) := 
 
 /-- The first of `n` ids no other call is given, of a block the supply holds; `none` if it
 holds none with `n` left. -/
-def held (db : Database) (n : Nat) : BaseIO (Option Nat) :=
+private def held (db : Database) (n : Nat) : BaseIO (Option Nat) :=
   if n = 0 then pure (some 0) else db.supply.modifyGet (·.take 1 n)
 
 /-- Run a `TxnM Store.IdsDb α` that never calls `freshId` (used for `Store.seed` and `Store.take`). -/
@@ -407,7 +407,7 @@ def watchRawQuery {S E α : Type} (db : Database) (q : RawQuery S E α) (liveTab
     (← db.runRawQuery q kind).map fun a => (a, Version.ofCount ver, spans)
 
 /-- Each statement of `sqls`, stopping at the first error. -/
-def execAll (s : Session) (what : String) (sqls : List (String × Array Value)) : IO (List String) := do
+private def execAll (s : Session) (what : String) (sqls : List (String × Array Value)) : IO (List String) := do
   for (sql, params) in sqls do
     if let .error message code ← s.exec (.statement { sql, params }) then
       return [s!"{what}: {sql}: {message} ({code})"]
@@ -416,7 +416,7 @@ def execAll (s : Session) (what : String) (sqls : List (String × Array Value)) 
 /-- In one `BEGIN IMMEDIATE` transaction: the table of migrations, the steps `Store.migrationSteps`
 gives (the start refused if a migration that ran has changed), the table of ids, and for a database in memory the program's tables not there.
 The errors, if any; a transaction with an error is rolled back. -/
-def prepareTables (db : Database) (s : Session) (schema : Schema) : IO (List String) := do
+private def prepareTables (db : Database) (s : Session) (schema : Schema) : IO (List String) := do
   if let .error message _ ← s.exec (.begin false) then return [s!"BEGIN: {message}"]
   let steps ← match ← s.exec (.statement { sql := Store.migrationsCreate }), ← s.exec (.statement { sql := Store.hashColumnQuery }) with
     | .rows _, .rows answer =>
@@ -480,7 +480,7 @@ def checkTables (s : Session) (schema : Schema) (allowExtraColumns : Bool := fal
 
 /-- Run pending migrations, verify `schema` (tables, indexes, foreign keys, collations, options),
 and seed `lanes_ids`. Returns `[]` on success or the list of startup problems. -/
-def prepareSchema (db : Database) (schema : Schema) : Async (List String) := do
+@[no_expose] def prepareSchema (db : Database) (schema : Schema) : Async (List String) := do
   let prepared ← db.onConnection fun s => do
     let errors ← db.prepareTables s schema
     if !errors.isEmpty then return errors

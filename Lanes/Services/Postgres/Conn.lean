@@ -34,7 +34,7 @@ inductive Isolation where
   | serializableReadOnly
   deriving DecidableEq, Repr, Hashable
 
-def Isolation.sql : Isolation → String
+private def Isolation.sql : Isolation → String
   | .readCommitted => "READ COMMITTED"
   | .repeatableRead => "REPEATABLE READ"
   | .serializable => "SERIALIZABLE"
@@ -302,7 +302,7 @@ instance : DecidablePred Frontend.Ok
 def fits (cfg : Config) (m : Frontend) : Bool :=
   decide m.Ok && m.encodeBody.size + 4 ≤ cfg.message_max && m.encodeBody.size + 4 < 4294967296
 
-def beginSql (isolation : Isolation) : String := "BEGIN ISOLATION LEVEL " ++ isolation.sql
+@[no_expose] def beginSql (isolation : Isolation) : String := "BEGIN ISOLATION LEVEL " ++ isolation.sql
 
 /-- 24 bytes of the text's SHA-256: PostgreSQL keeps 63 bytes of a name. -/
 def statementName (sql : String) : String :=
@@ -403,10 +403,10 @@ def Frontend.ends : Frontend → Bool
   | .query _ | .sync => true
   | _ => false
 
-def encodeMessages (ms : List Frontend) : ByteArray :=
+private def encodeMessages (ms : List Frontend) : ByteArray :=
   ms.foldl Frontend.pushWire .empty
 
-def Request.encode (r : Request) (u : Use := .once) : ByteArray :=
+@[no_expose] def Request.encode (r : Request) (u : Use := .once) : ByteArray :=
   encodeMessages (Request.messages r u)
 
 /-- Out-of-band `CancelRequest` payload for this connection, if `BackendKeyData` was received. -/
@@ -735,7 +735,7 @@ def startup : Frontend :=
 def sslRequest : ByteArray := pushU32 (pushU32 (ByteArray.emptyWithCapacity 8) 8) 80877103
 
 /-- The ALPN protocol of PostgreSQL. -/
-def alpn : ByteArray := "postgresql".toUTF8
+private def alpn : ByteArray := "postgresql".toUTF8
 
 /-- The connection as it starts: the start-up message, or first `SSLRequest`, or first TLS. -/
 def start : Conn × List Action :=
@@ -758,7 +758,7 @@ def beforeTls (c : Conn) (bytes : ByteArray) : Conn × List Action :=
 
 /-- With direct TLS, the server must have chosen `postgresql`, so that a server of another
 protocol that takes the certificate is not spoken to; otherwise it chose it or none. -/
-def alpnOk (selected : ByteArray) : Bool :=
+@[no_expose] def alpnOk (selected : ByteArray) : Bool :=
   match cfg.encryption with
   | .direct => selected == alpn
   | _ => selected.isEmpty || selected == alpn

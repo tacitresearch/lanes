@@ -114,7 +114,7 @@ def volatileOf : Request → Bool
   | .set _ _ none _ | .get _ | .mget .. | .del .. | .incrBy .. | .publish .. | .ping => false
 
 /-- One of `writes` gives `key` a time to live, after which it is gone. -/
-def expiring (writes : List Request) (key : ByteArray) : Bool :=
+private def expiring (writes : List Request) (key : ByteArray) : Bool :=
   writes.any fun r => volatileOf r && (Request.writes r).contains key
 
 variable (cfg : Config)
@@ -123,7 +123,7 @@ def State.key (d : State) (key : ByteArray) : Key :=
   (d.keys.find? (·.key == key)).getD { key }
 
 /-- What `key` may hold now. -/
-def State.possible (d : State) (key : ByteArray) : List Cell :=
+private def State.possible (d : State) (key : ByteArray) : List Cell :=
   let k := d.key key
   let writes := d.pending.map Prod.snd
   let now := closure writes key k.settled
@@ -134,7 +134,7 @@ def State.setKey (d : State) (k : Key) : State :=
   { d with keys := k :: d.keys.filter (·.key != k.key) }
 
 /-- Every value each key a pending write touches may now hold joins its history. -/
-def State.remember (d : State) : State :=
+private def State.remember (d : State) : State :=
   let touched := (d.pending.flatMap fun (_, r) => r.writes).eraseDups
   touched.foldl (fun d key =>
     let k := d.key key
@@ -142,7 +142,7 @@ def State.remember (d : State) : State :=
 
 /-- What `key` may have held when the call `o` took effect: what it held when `o` was sent,
 with any write pending or answered while `o` was open applied, or what it may hold now. -/
-def State.seen (d : State) (o : Open) (key : ByteArray) : List Cell :=
+private def State.seen (d : State) (o : Open) (key : ByteArray) : List Cell :=
   let rest : State := { d with pending := d.pending.filter (·.1 != o.call) }
   let others := rest.pending.map Prod.snd ++ o.during
   (closure others key ((o.before.lookup key).getD [none]) ++ rest.possible cfg key
@@ -210,14 +210,14 @@ def State.landed (d : State) (call : Nat) (r : Request) (seen : ByteArray → Li
 
 /-- What the model is after the call `o` is answered `a`, if Redis may answer so. A write
 answered with an error may still land, so it stays pending. -/
-def State.reply (d : State) (o : Open) (a : Answer) : Option State :=
+@[no_expose] def State.reply (d : State) (o : Open) (a : Answer) : Option State :=
   let seen := d.seen cfg o
   let others := { d with pending := d.pending.filter (·.1 != o.call) }
   others.landed o.call o.request seen o.during a |>.map fun d' =>
     { d' with pending := d'.pending.filter (·.1 != o.call)
         ++ (if a matches .error _ then d.pending.filter (·.1 == o.call) else []) }
 
-def server : Rpc.Server State Request Answer Unit where
+@[no_expose] def server : Rpc.Server State Request Answer Unit where
   init := {}
   receive d call :=
     let r := call.request

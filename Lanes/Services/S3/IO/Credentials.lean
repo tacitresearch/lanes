@@ -76,11 +76,11 @@ def Provider.stop (p : Provider) : IO Unit := do
   p.wake.give
 
 /-- Wait for the background refresh loop to exit after `stop`. -/
-def Provider.join (p : Provider) : Async Unit :=
+private def Provider.join (p : Provider) : Async Unit :=
   discard <| Net.resolved p.done
 
 /-- Stop the background refresh loop and wait for it to finish. -/
-def Provider.close (p : Provider) : Async Unit := do
+@[no_expose] def Provider.close (p : Provider) : Async Unit := do
   p.stop
   p.join
 
@@ -141,7 +141,7 @@ def start (source : Imds.Source) (config : Refresh.Config := {}) (client : Clien
   return p
 
 /-- The variables `Imds.chain` reads, and the one that names the token file. -/
-def chainVariables : List String :=
+private def chainVariables : List String :=
   ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN",
    "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "AWS_CONTAINER_CREDENTIALS_FULL_URI",
    "AWS_CONTAINER_AUTHORIZATION_TOKEN", "AWS_EC2_METADATA_DISABLED",
@@ -165,10 +165,10 @@ def originFrom (vars : Environment.Vars) : IO (Imds.Origin × Option String) := 
     | none => pure none
   return (Imds.chain vars tokenFile, tokenFilePath)
 
-def originWithTokenFile : IO (Imds.Origin × Option String) := do
+private def originWithTokenFile : IO (Imds.Origin × Option String) := do
   originFrom (← Environment.vars chainVariables)
 
-def origin : IO Imds.Origin := do
+@[no_expose] def origin : IO Imds.Origin := do
   return (← originWithTokenFile).1
 
 /-- What a process signs with, found as `origin` says. -/
@@ -195,7 +195,7 @@ provider started on a container's endpoint or the instance's metadata service, w
 them synchronously before returning and again before they expire (re-reading
 `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE` on each refresh). `none` when there are no keys and the
 metadata service is turned off. -/
-def find (config : Refresh.Config := {}) (client : Client.Config := {}) : Async (Option Found) := do
+@[no_expose] def find (config : Refresh.Config := {}) (client : Client.Config := {}) : Async (Option Found) := do
   match ← originWithTokenFile with
   | (.keys creds, _) => return some (.keys creds)
   | (.role source, tokenFile) => return some (.role (← start source config client tokenFile))

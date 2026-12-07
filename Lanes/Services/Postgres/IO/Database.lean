@@ -53,7 +53,7 @@ def address (cfg : Client.Config) : Except String Typed.Target :=
   | .name name => .ok (.name name)
 
 /-- Ensure the live-announcement table `lanes_announced` exists under an advisory transaction lock. -/
-def ensureLiveTable (db : Database) : Async (Except String Unit) := do
+private def ensureLiveTable (db : Database) : Async (Except String Unit) := do
   let created ← db.pool.withSession db.checkout_ms fun s => do
     let began ← s.exec (.begin .readCommitted)
     unless (Sql.rowsOf began).isSome do return false
@@ -76,7 +76,7 @@ def «open» (cfg : Client.Config) (policy : Lanes.Pool.Config := {})
 
 /-- Run migrations and verify `schema` against the database before calling `store`. When
 `liveTables` is non-empty, also ensures `lanes_announced` exists. -/
-def prepareSchema (db : Database) (schema : Schema) (liveTables : List String := []) :
+@[no_expose] def prepareSchema (db : Database) (schema : Schema) (liveTables : List String := []) :
     Async (List String) := do
   let problems ← prepare db.pool.cfg schema db.migrations (db.source.map (·.sequence)).toList
     db.allowExtraColumns

@@ -152,25 +152,25 @@ def Int64Range (n : Int) : Prop := -9223372036854775808 ≤ n ∧ n < 9223372036
 
 instance (n : Int) : Decidable (Int64Range n) := inferInstanceAs (Decidable (_ ∧ _))
 
-def isDigit (b : UInt8) : Bool := 48 ≤ b && b ≤ 57
+private def isDigit (b : UInt8) : Bool := 48 ≤ b && b ≤ 57
 
-def dropSign : List UInt8 → List UInt8
+private def dropSign : List UInt8 → List UInt8
   | b :: rest => if b = 43 ∨ b = 45 then rest else b :: rest
   | [] => []
 
 /-- One digit or more, and then nothing. -/
-def allDigits (l : List UInt8) : Bool := l ≠ [] && l.all isDigit
+private def allDigits (l : List UInt8) : Bool := l ≠ [] && l.all isDigit
 
-def isExponent : List UInt8 → Bool
+private def isExponent : List UInt8 → Bool
   | [] => true
   | e :: rest => (e = 101 || e = 69) && allDigits (dropSign rest)
 
-def isFraction : List UInt8 → Bool
+private def isFraction : List UInt8 → Bool
   | 46 :: rest => (rest.takeWhile isDigit) ≠ [] && isExponent (rest.dropWhile isDigit)
   | l => isExponent l
 
 /-- RESP3's double: `inf`, `-inf`, `nan`, or a sign, digits, a fraction and an exponent. -/
-def isDouble (l : List UInt8) : Bool :=
+@[no_expose] def isDouble (l : List UInt8) : Bool :=
   l == [105, 110, 102] || l == [45, 105, 110, 102] || l == [110, 97, 110] ||
     (let l := dropSign l
      (l.takeWhile isDigit) ≠ [] && isFraction (l.dropWhile isDigit))
