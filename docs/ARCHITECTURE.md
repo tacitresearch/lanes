@@ -8,8 +8,8 @@ claims and its limits are in `docs/CLAIMS.md`, the rules in `AGENTS.md`, and wha
 
 All logic is pure functions. Application state transitions are pure `SERIALIZABLE` `DbM`
 transactions (`TxnME` / `QueryME`) over typed `lanes_data schema` tables (`TableMap`); protocol and
-worker state machines are pure step functions (`Model.Process.step`, `Lanes/Model/`) explored by
-the model checker and proved in Lean. IO happens only in small shells, each of which performs what
+worker state machines are pure step functions (`WebSocket.Session.stepTyped`, `Db.Lease.next`)
+explored by the model checker and proved in Lean. IO happens only in small shells, each of which performs what
 a pure function decides.
 
 A step or transaction decides and never acts. A `DbM` transaction produces typed `TableRef`
@@ -172,9 +172,10 @@ its directory layers (`Directory == Library == Layer`, `LanesCli/Layers.lean`): 
 
 - **Specification model and semantics**: pure transition processes (`Process`), specs (`Spec`),
   refinement (`Refines`), weak-fairness liveness (`LeadsTo`), and `Outside` composition for
-  checking adapters beside external service models. A `Process` is a pure adapter or protocol
-  machine (a WebSocket session, a credential refresher), not a request or a job: those are tasks
-  (`Lanes/Db/Program.lean`). `Lanes/Model/`. Gate: `LanesTests/Axioms/Model.lean`.
+  checking adapters beside external service models. A `Process` wraps a pure adapter or
+  protocol machine for a check (a credential refresher, an HTTP caller); no production module
+  imports it, and a machine the server runs (`Lanes/Web/Http/WebSocketSession.lean`) is a plain
+  step function. A request or a job is a task (`Lanes/Db/Program.lean`). `Lanes/Model/`. Gate: `LanesTests/Axioms/Model.lean`.
 - **The gate and the HTTP server**: the gate decodes each request into an input, arms its
   deadline, and answers with the store's response or `504`. Connections, streams, WebSockets,
   `Http.Hub`, TLS and the operators' pages are around it. `Lanes/Web/Http/`, `Lanes/Web/IO/`.
