@@ -29,14 +29,37 @@ def livePostgres : IO (List (String × Bool)) := do
   IO.FS.createDirAll dir
   Rookery.Live.run dir pg
 
-/-- Typed counterexample search (`Find.Typed`) over `RookeryDb` and `Rookery.run`: checks
-`WindowsWithin`, `FailuresBounded`, `PostsForeignKey`, `FollowsForeignKey`, and `lastKey` from
-small valid states across all request kinds. -/
-def findProblem : Find.Typed.Problem RookeryDb Ask Reply RookeryError :=
-  let cfg : Config :=
-    { config with
-      maxPerWindow := 1, maxPerWindow_lt := by decide
-      maxFailures := 1, maxFailures_lt := by decide }
+def findConfig : Config :=
+  { config with
+    maxPerWindow := 1, maxPerWindow_lt := by decide
+    maxFailures := 1, maxFailures_lt := by decide }
+
+/-- The commands the search asks: how each is shown, its kind, and its transaction. -/
+def asks : List (String × String × RookeryTxn Unit) :=
+  let ask {β : Type} (shown : String) (name : Name) (op : Op β) :=
+    let c : Cmd β := ⟨name, op⟩
+    (shown, c.kind, discard ((cmdHandler findConfig).run c))
+  [ ask "ann signs up" ann (.signUp "h" false), ask "bob signs up, a bot" bob (.signUp "h" true),
+    ask "ann logs in" ann (.logIn 0 (.right "h" none)),
+    ask "ann logs in, wrong" ann (.logIn 0 (.wrong (some "h"))),
+    ask "ann logs out" ann (.logOut 0 1), ask "ann takes a token" ann (.newToken 0 1),
+    ask "ann posts hi" ann (.web 0 1 (.post hi)), ask "ann deletes 1" ann (.web 0 1 (.delete 1)),
+    ask "ann follows bob" ann (.web 0 1 (.follow bob)),
+    ask "ann unfollows bob" ann (.web 0 1 (.unfollow bob)),
+    ask "ann reads her timeline" ann (.web 0 1 (.timeline none)),
+    ask "bob posts hi, seq 1" bob (.api 0 1 1 (.post hi)),
+    ask "bob posts yo, seq 2" bob (.api 0 1 2 (.post yo)),
+    ask "bob deletes 1, seq 2" bob (.api 0 1 2 (.delete 1)),
+    ask "bob follows ann, seq 2" bob (.api 0 1 2 (.follow ann)),
+    ask "bob unfollows ann, seq 2" bob (.api 0 1 2 (.unfollow ann)),
+    ask "bob reads his timeline" bob (.api 0 1 2 (.timeline none)) ]
+
+abbrev Asked := Fin asks.length
+
+instance : Repr Asked := ⟨fun i _ => asks[i].1⟩
+
+def findProblem : Find.Typed.Problem RookeryDb Asked Unit RookeryError :=
+  let cfg := findConfig
   let memberRows : List (String × Member) :=
     [ ("ann", { name := "ann", hash := "h", bot := false, token := 1, lastSeq := 0, lockedAt_s := 0 }),
       ("bob", { name := "bob", hash := "h", bot := true, token := 1, lastSeq := 1, lockedAt_s := 0 }) ]
@@ -65,23 +88,11 @@ def findProblem : Find.Typed.Problem RookeryDb Ask Reply RookeryError :=
     (Find.Typed.tableMaps sessRows 1).flatMap fun sessions =>
     (Find.Typed.tableMaps keyRows 1).map fun apiKeys =>
       { members, posts, follows, windows, counters := TableMap.empty, apiKeys, failures, sessions }
-  let requests : List Ask :=
-    [ at0 (.signUp ann "h" false), at0 (.signUp bob "h" true),
-      at0 (.logIn ann (.right "h" none)), at0 (.logIn ann (.wrong (some "h"))),
-      at0 (.logOut ann 1), at0 (.newToken ann 1),
-      at0 (.web ann 1 (.post hi)), at0 (.web ann 1 (.delete 1)),
-      at0 (.web ann 1 (.follow bob)), at0 (.web ann 1 (.unfollow bob)),
-      at0 (.web ann 1 (.timeline none)),
-      at0 (.api bob 1 1 (.post hi)), at0 (.api bob 1 2 (.post yo)),
-      at0 (.api bob 1 2 (.delete 1)), at0 (.api bob 1 2 (.follow ann)),
-      at0 (.api bob 1 2 (.unfollow ann)), at0 (.api bob 1 2 (.timeline none)),
-      at0 (.profile ann none), at0 (.watch ann 1 none) ]
   let allKinds : List String :=
     [ "signup", "login", "logout", "token",
       "web.post", "web.delete", "web.follow", "web.unfollow", "web.timeline",
-      "api.post", "api.delete", "api.follow", "api.unfollow", "api.timeline",
-      "profile", "watch" ]
-  { handler := fun _ a => run cfg a.at_s a.request
+      "api.post", "api.delete", "api.follow", "api.unfollow", "api.timeline" ]
+  { handler := fun _ i => asks[i].2.2
     clauses :=
       [ { name := "no window holds more than maxPerWindow posts", holds := WindowsWithin cfg },
         { name := "no account has more than maxFailures failed log-ins", holds := FailuresBounded cfg },
@@ -89,14 +100,12 @@ def findProblem : Find.Typed.Problem RookeryDb Ask Reply RookeryError :=
         { name := "both endpoints of every follow exist in members", holds := FollowsForeignKey },
         { name := "every remembered API key is its member's last", holds := fun db => lastKey db = true } ]
     dbs
-    requests
+    requests := List.finRange asks.length
     moments := [{ now_ms := 0, seed := 0 }]
     idStreams := [[2, 3]]
     kinds := allKinds
-    kind := fun a => a.request.kind
-    isQuery := fun a =>
-      a.request.kind == "web.timeline" || a.request.kind == "api.timeline"
-        || a.request.kind == "profile" || a.request.kind == "watch"
+    kind := fun i => asks[i].2.1
+    isQuery := fun i => asks[i].2.1 == "web.timeline" || asks[i].2.1 == "api.timeline"
     work_max := 200000 }
 
 def searches : List Find.Search :=

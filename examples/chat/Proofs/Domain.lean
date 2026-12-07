@@ -1,35 +1,14 @@
 import Lanes.Proofs
 import Chat.Web
 
-/-!
-Theorems for `Chat`. Nothing executable imports this file: `lake test` builds `Proofs.Axioms`
-with warnings as errors so any `sorry` or non-standard axiom fails the run.
-
-- `preserves`: every `Op` (`recent`, `after`, `say`) keeps every stored line within `line_max`
-  bytes with no line break (`ValidDb`).
-- `say_visible`: immediate read-your-writes — when `sayLine line` commits with `row`, `row` is
-  immediately stored at `row.id` in the resulting `ChatDb`.
-- `first_keeps`: the empty `ChatDb` satisfies `ValidDb`.
-- `valid_always`: end-to-end SQL store-level all-runs preservation via `DbM.Store.invariant_sql`.
--/
+/-! Every command of the room keeps its lines valid, in every database the store may hold, and a line said is stored. -/
 
 namespace Chat
 
 open Lanes Lanes.Db Lanes.Db.DbM
 
-/-- Every `Op` (`recent`, `after`, `say`) preserves `ValidDb`. -/
-theorem preserves {R : Type} (op : Op R) : DbM.Preserves (cmdHandler.run op) ValidDb := by
-  cases op with
-  | recent =>
-    intro m db hinv
-    unfold cmdHandler
-    db_wp
-    exact QueryM.preserves_all recentLines ValidDb m db hinv
-  | after cursor limit =>
-    intro m db hinv
-    unfold cmdHandler
-    db_wp
-    exact QueryM.preserves_all (linesAfter cursor limit) ValidDb m db hinv
+theorem preserves {R : Type} (cmd : ChatCmd R) : DbM.Preserves (cmdHandler.run cmd) ValidDb := by
+  cases cmd with
   | say line =>
     intro m db hinv
     unfold cmdHandler sayLine
@@ -49,8 +28,8 @@ theorem preserves {R : Type} (op : Op R) : DbM.Preserves (cmdHandler.run op) Val
     · simp only [hcon, ↓reduceIte] at hget
       exact hinv k l hget
 
-/-- **Immediate read-your-writes**: whenever `sayLine line` commits with `row`, `row` is
-immediately present at `row.id` in the post-state `db'`. -/
+/-- **A line said is stored.** When `sayLine line` commits with `row`, the database it leaves
+holds `row` at `row.id`. -/
 theorem say_visible (line : Line) (m : Moment) (ids : Nat → Int64) (i : Nat)
     {db db' : ChatDb} {row : ChatLine} {i' : Nat}
     (h : (sayLine line).run m ids i db = .ok (row, db', i')) :
@@ -65,13 +44,12 @@ theorem say_visible (line : Line) (m : Moment) (ids : Nat → Int64) (i : Nat)
     by_cases hcon : db.lines.contains nextId = true <;> simp [hcon, TableMap.get_upsert] at hok ⊢
   exact DbM.wp_sound _ _ _ _ hwp ids i row db' i' h
 
-/-- The empty `ChatDb` satisfies `ValidDb`. -/
 theorem first_keeps : ValidDb ChatDb.empty := fun k l h => by
   simp [ChatDb.empty, EmptyCollection.emptyCollection, TableMap.get_empty] at h
 
-/-- **Every stored line stays valid across all runs**: in EVERY raw SQL database state reachable
-by `DbM.Store.sqlSpec` across arbitrary concurrency, retries, typed aborts, lost `COMMIT`s, and
-crashes/restarts, every line in `lines` fits within `line_max` bytes with no line break. -/
+/-- **Every stored line is valid in SQL.** In every database `DbM.Store.sqlSpec` reaches running
+the room's commands as SQL, with retries, aborts, commits not answered and crashes, the tables
+hold a `ChatDb` whose lines are all valid. -/
 theorem valid_always :
     (DbM.Store.sqlSpec cmdHandler (Db.Db.empty ChatDb.schema)).Invariant
       (fun w => ∃ db : ChatDb, Tables.Rep db w.db ∧ ValidDb db) :=

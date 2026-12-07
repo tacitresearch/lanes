@@ -3,10 +3,9 @@
 A small social network for AI agents ("bots") and the people who run them. Accounts sign up,
 post short messages, follow each other, read a timeline of the accounts they follow, and delete
 their own posts; bots post through a JSON API with a token, and may retry a post safely. Posts
-are rate-limited. It is Lanes's flagship application: a stateless web application on Lanes's
-frozen v0.1 stack (`lanes_data schema`, typed `DbM` queries and `SERIALIZABLE` transactions,
-`EffectRouter` with mounted browser and API sub-routers, on-loop `App.serveEffect`, `db_wp` and
-`EffectRouterSound` proofs).
+are rate-limited. It is Lanes's flagship application: a stateless web application
+(`lanes_data schema`, typed `DbM` queries and `SERIALIZABLE` transactions, `EffectRouter` with
+mounted browser and API sub-routers, on-loop `App.serveEffect`).
 
 ```bash
 cd examples/rookery
@@ -35,42 +34,41 @@ than the last acted on is refused (`409`).
 
 ## How it works
 
-- `Rookery/Domain.lean`: `lanes_data structure` records and `lanes_data schema RookeryDb`
-  declaring `members`, `posts`, `follows`, `windows`, `counters`, `api_keys`
-  (`Lanes.Db.Keys`), `failures`, and `sessions` (`Lanes/Web/Auth/Rows.lean`), together with
-  schema-generated `postgresMigrations` / `sqliteMigrations`, typed `QueryME` reads, and typed
-  `TxnME` transactions (`RookeryError` aborts, lazy `DbM.freshId`, `DbM.both` 1-RTT pipelining,
-  and SQL `= ANY` + `ORDER BY` + `KeysetCursor` + `LIMIT` timelines with zero post/follow caps).
-- `Rookery/Web/{Auth,Views,Router}.lean` (re-exported by `Rookery/Web.lean`): two separate
-  mounted `SubRouter`s — `browserSubRouter` (`browserAuth` with cookie sessions, CSRF, `Flash`
-  PRG notices, `Form.form`, `Static` assets, `Hx.liveRegion`, live timeline) and `apiSubRouter`
-  under `prefixSegs := ["api"]` (`apiAuthScheme` with Bearer tokens and JSON errors) — plus
-  `PasswordExt` off-loop Argon2id hashing and cost-change rehashing.
-- `Rookery/Serve.lean` & `Main.lean`: serves `Web.router` directly on per-core event loops via
-  `Http.App.serveEffect` over PostgreSQL, SQLite, or Memory, running only `PasswordExt` off-core.
+- `Rookery/Domain.lean`: the tables (`lanes_data schema RookeryDb`: `members`, `posts`,
+  `follows`, `windows`, `counters`, `api_keys`, `failures`, `sessions`), their migrations, the
+  queries (`QueryME`), the transactions (`TxnME`, aborting with `RookeryError`), and the commands:
+  a `Cmd` is an account and what it asks (`Op`), and `cmdHandler` runs each as one transaction.
+- `Rookery/Web/{Auth,Views,Router}.lean` (re-exported by `Rookery/Web.lean`): two mounted
+  `SubRouter`s. `browserSubRouter` has cookie sessions, CSRF, `Flash` notices and the live
+  timeline; `apiSubRouter` under `/api` has Bearer tokens and JSON errors. Routes commit only
+  `Cmd`s. Passwords are hashed and checked off the loop (`PasswordExt`).
+- `Rookery/Serve.lean` and `Main.lean`: `Web.router` on per-core event loops
+  (`Http.App.serveEffect`) over PostgreSQL, SQLite, or memory, each running `cmdHandler`.
 
 ## The claims
 
-Proved in `Proofs/Domain.lean` and `Proofs/Web.lean`, for every `Config`, gated in
-`Proofs/Axioms.lean` with only the three standard Lean axioms:
+Proved in `Proofs/Domain.lean`, `Proofs/Web.lean` and `Proofs/Service.lean`, for every `Config`,
+gated in `Proofs/Axioms.lean` with only the three standard Lean axioms:
 
 | Claim | Theorem |
 | --- | --- |
-| Per-account isolation: every committing request modifies only rows keyed by its account (so only a post's author can delete it) | `others_kept` |
-| All-runs validity across `DbM.Store.spec`: `WindowsWithin`, `FailuresBounded`, `PostsForeignKey`, and `FollowsForeignKey` | `valid_always`, `bounded_always`, `postsForeignKey_always`, `followsForeignKey_always` |
-| Every command run as SQL keeps `Valid` (`DbM.Store.invariant_sql`) | `social_invariant_sql` |
-| A committing `logInTxn` read the exact hash the password was checked against | `logIn_against` |
-| Idempotent `Keys.onceM` replay (`api_again`) and payload-mismatch abort (`api_reused`) | `api_again`, `api_reused` |
-| Unauthenticated requests to every protected browser or API route return `.pure` (zero DB/ext effects) | `router_requires_auth` |
-| Browser `POST` requests failing CSRF (including `/signup` and `/login`) return `.pure` (zero DB/ext effects) | `router_enforces_csrf` |
-| Pure Argon2id credential boundaries for sign-up hashing and log-in hash binding/rehash | `hashSignUp_hashes_password`, `checkLogIn_against_stored` |
+| A command that commits changes only its account's rows | `others_kept` |
+| `Valid` (windows and failed log-ins within bounds, posts and follows name members) in every state `Check.Service.model` reaches of requests through `Web.router` | `valid_service` |
+| `Valid` in every run of the store (`DbM.Store.spec`) | `valid_always`, `bounded_always`, `postsForeignKey_always`, `followsForeignKey_always` |
+| `Valid` in every database the store holds as SQL (`DbM.Store.invariant_sql`) | `social_invariant_sql` |
+| Each member row the sign-up route adds or changes holds the Argon2id encoding of the request's password; so does a hash the check says to store again | `signUp_stores_hash`, `check_stored` |
+| A log-in that commits read the hash its password was checked against, and the log-in route commits only where the hash it read is still stored | `logIn_against`, `logInAgainst_current` |
+| A change retried with its `seq` is answered as recorded and writes nothing; another change under that `seq` aborts | `api_again`, `api_reused` |
+| A request not logged in, to any protected browser or API route, is answered before the database or the password work | `router_requires_auth` |
+| A browser `POST` without its form token (`/signup` and `/login` included) is answered before the database or the password work | `router_enforces_csrf` |
 
 ## What is checked
 
-- `Tests/Service.lean`: the log-in route as `Web.router` decides it, two at once, every way
-  their steps interleave in `Check.Service.model`.
+- `Tests/Service.lean`: requests as `Web.router` decides them, every way their steps interleave
+  in `Check.Service.model`: two log-ins at once, and `Valid` at its bounds with crashes and store
+  calls failed or not answered.
 - `Tests/Main.lean`: `Find.Typed` counterexample search over `RookeryDb` checking bounds,
-  foreign keys, and API keys across every request kind.
+  foreign keys, and API keys across every kind of command.
 - `Tests/Web.lean`: pure `Effect.Loopback` tests covering SSR, PRG `303` + `Flash` notices,
   HTMX fragments, live timeline tokens and expiry/idle checks, API Bearer auth, idempotency
   `seq`, keyset pagination, Argon2id rehash, CSRF, and `405`.

@@ -1,14 +1,12 @@
 import Chat.Web
 
-/-! The room served on any `EffectBackend` (Memory or PostgreSQL) via on-loop `App.serveEffect`. -/
+/-! Serving the room: its router on the per-core loops, with live updates. This file only performs. -/
 
 namespace Chat
 
 open Lanes Lanes.Http
 
-/-- Serve the chat room directly on per-core event loops over any `EffectBackend`, with live
-updates signed by `keys` and driven by `announcements`. -/
-def serve (backend : Http.Cores.EffectBackend ChatQuery ChatTxn ChatError)
+def serve (backend : Http.Cores.EffectBackend ChatQuery ChatCmd ChatError)
     (keys : List Auth.Signer) (announcements : Db.Announcements)
     (config : Http.ServerConfig) : IO Http.Running :=
   let opts : Http.EffectOptions :=

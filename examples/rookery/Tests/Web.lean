@@ -21,17 +21,17 @@ def salt : ByteArray := ByteArray.mk (Array.replicate 16 7)
 
 def mkLoopback (db : RookeryDb := RookeryDb.empty) (now_ms : Nat := 1500 * 1000)
     (s : Settings := settings) (cfg : Config := Rookery.Check.config) :
-    Effect.Loopback RookeryQuery RookeryTxn RookeryDb PasswordExt RookeryError :=
+    Effect.Loopback RookeryQuery Cmd RookeryDb PasswordExt RookeryError :=
   { router := Web.router cfg s
     runQuery := fun m d q =>
       match q.run m (fun i => Int64.ofNat i) 0 d with
       | .ok (v, _, _) => .ok v
       | .error e => .aborted e
-    runCmd := fun m ids d t =>
-      match t.run m ids 0 d with
+    runCmd := fun m ids d c =>
+      match ((cmdHandler cfg).run c).run m ids 0 d with
       | .ok r => .ok r
       | .error e => .aborted e
-    runExt := runPasswordExtPure s salt rfl
+    runExt := runPasswordExt s salt rfl
     db, now_ms }
 
 def cookieOf (name : Name) (session : Int64) (at_s : Nat := 1000) : String :=
@@ -69,15 +69,6 @@ def setCookieRaw (resp : Http.Response) (name : String) : Option String :=
   let pref := name ++ "="
   resp.headers.findSome? fun (k, v) =>
     if k.toLower == "set-cookie" && v.startsWith pref then some v else none
-
-def same {α : Type} [DecidableEq α] : Except Http.Response α → Except Http.Response α → Bool
-  | .ok a, .ok b => a == b
-  | .error a, .error b => a == b
-  | _, _ => false
-
-def status {α : Type} : Except Http.Response α → Nat
-  | .ok _ => 0
-  | .error r => r.status
 
 /-- Pre-seeded DB with member `ann` and session 7 opened at 1000s. -/
 def seededDb : RookeryDb :=
@@ -224,26 +215,11 @@ def tests : List (String × Bool) :=
     ("loopback: delete refuses post ids >= 2^63 on both web and API",
       (deleteOp (webPost "delete" [("id", big), ("csrf", csrf)] (some (cookieOf ann 7)))).toOption.isNone
         && apiBigDel.status == 400),
-    ("argon2id: hashSignUp hashes password with salt",
-      same (hashSignUp settings salt rfl (webPost "signup" [("name", "ann"), ("password", "longenough")] none))
-        (.ok (.signUp ann stored false))),
-    ("argon2id: checkLogIn verifies, rejects wrong/missing, rehashes on cost change, and 503s on store error",
-      same (checkLogIn settings salt rfl (.ok (some stored))
-          (webPost "login" [("name", "ann"), ("password", "longenough")] none))
-          (.ok (.logIn ann (.right stored none)))
-        && same (checkLogIn settings salt rfl (.ok (some stored))
-          (webPost "login" [("name", "ann"), ("password", "wrong one")] none))
-          (.ok (.logIn ann (.wrong (some stored))))
-        && same (checkLogIn settings salt rfl (.ok none)
-          (webPost "login" [("name", "ann"), ("password", "longenough")] none))
-          (.ok (.logIn ann (.wrong none)))
-        && same (checkLogIn settings salt rfl (.ok (some storedOther))
-          (webPost "login" [("name", "ann"), ("password", "longenough")] none))
-          (.ok (.logIn ann (.right storedOther (some stored))))
-        && status (checkLogIn settings salt rfl (.failed "unavailable")
-          (webPost "login" [("name", "ann"), ("password", "longenough")] none)) == 503
-        && status (checkLogIn settings salt rfl (.unknown "timeout")
-          (webPost "login" [("name", "ann"), ("password", "longenough")] none)) == 503) ]
+    ("argon2id: the check verifies, refuses a wrong or missing hash, and hashes again at another cost",
+      check settings salt rfl "longenough" (some stored) == .right stored none
+        && check settings salt rfl "wrong one" (some stored) == .wrong (some stored)
+        && check settings salt rfl "longenough" none == .wrong none
+        && check settings salt rfl "longenough" (some storedOther) == .right storedOther (some stored)) ]
 
 end RouterTests
 
