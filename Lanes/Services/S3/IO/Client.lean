@@ -14,8 +14,7 @@ The S3 client's IO: credentials read at each call from a source (`SigV4.Source`)
 sign with (`SigV4.now`), and calls made through `Http.Client.Pool` (or one-shot `Http.Client`).
 A system calls the store with an output and is told the answer, or `unknown`, with an input
 (`S3.handler`); what the answer means and what is signed are the pure `Lanes.Services.S3.Basic`.
-Multipart uploads (`S3.upload`) reuse a pooled HTTP connection and extract and SHA-256 hash each
-part at most once (caching across retries).
+A multipart upload (`S3.upload`) makes the calls `Multipart.Flow` says, on a pooled connection.
 -/
 
 public section
@@ -53,12 +52,12 @@ def Post.formNow (b : Bucket) (creds : SigV4.Source) (p : Post.Policy) : IO (Opt
 /-- Does `op` on `b`: what it came to (`SigV4.Outcome`). Uses `pool` when provided, otherwise a
 one-shot HTTP call. Nothing is sent when the source gives no credentials. -/
 def attempt (b : Bucket) (creds : SigV4.Source) (op : Op) (config : Client.Config := {})
-    (payload : Payload := .signed) (pool : Option Client.Pool := none)
-    (payloadHashHex : Option String := none) : Async (SigV4.Outcome Answer) := do
+    (payload : Payload := .signed) (pool : Option Client.Pool := none) :
+    Async (SigV4.Outcome Answer) := do
   match SigV4.Outcome.ofSource (← observing creds.read) with
   | .error outcome => return outcome
   | .ok creds =>
-    let call := S3.call b creds (← now) op payload payloadHashHex
+    let call := S3.call b creds (← now) op payload
     let resp ← match pool with
       | some p => observing (p.exchange call (some config.timeout_ms))
       | none => observing (Client.exchange call config)
@@ -70,9 +69,9 @@ def exchange (b : Bucket) (creds : SigV4.Source) (op : Op) (config : Client.Conf
     (payload : Payload := .signed) (pool : Option Client.Pool := none) : Async (Option Answer) :=
   SigV4.Outcome.answer? <$> attempt b creds op config payload pool
 
-/-- Uploads `body` to `key` in parts, reusing a keep-alive `Http.Client.Pool` (creating and closing
-one when none is supplied) and extracting + SHA-256 hashing each part at most once (cached across
-retries). Returns where `flow` ended. -/
+/-- Uploads `body` to `key` in parts, as `flow` says, on a keep-alive `Http.Client.Pool` (made
+and closed here when none is given): each part is hashed once (`Flow.checksummed`), each call is
+the one `Flow.op` gives, made after the wait `Flow.wait_ms` gives. Returns where `flow` ended. -/
 def upload (b : Bucket) (creds : SigV4.Source) (flow : Multipart.Flow) (body : ByteArray)
     (config : Client.Config := {}) (backoff_ms : Nat := 100) (backoffMax_ms : Nat := 2000)
     (pool : Option Client.Pool := none) : Async Multipart.Phase := do
@@ -82,42 +81,12 @@ def upload (b : Bucket) (creds : SigV4.Source) (flow : Multipart.Flow) (body : B
     | some p => pure (p, false)
     | none => pure (← Client.Pool.new { client := config }, true)
   try
-    let mut f := flow
-    let mut cachedPart : Option (Nat × ByteArray × Option String × String) := none
+    let mut f := flow.checksummed body
     for _ in [0:flow.bound] do
       let some step := f.next | break
-      if 0 < f.attempts && 0 < backoff_ms then
-        let shift := min (f.attempts - 1) 10
-        Async.sleep (.ofNat (min backoffMax_ms (backoff_ms * 2 ^ shift)))
-      let (op, hashHex?) ← match step with
-        | .create =>
-          cachedPart := none
-          pure (.createUpload f.key f.contentType (f.checksums || !f.digests.isEmpty), none)
-        | .part id n first stop =>
-          let (slice, b64?, hex) ← match cachedPart with
-            | some (cachedN, s, b64, h) =>
-              if cachedN == n.val then pure (s, b64, h)
-              else
-                let s := body.extract first stop
-                let rawHash := Sha256.hash s
-                let h := Bytes.hex rawHash
-                let b64 := if f.checksums then some (Base64.encode .std rawHash) else f.digests[n.val - 1]?
-                pure (s, b64, h)
-            | none =>
-              let s := body.extract first stop
-              let rawHash := Sha256.hash s
-              let h := Bytes.hex rawHash
-              let b64 := if f.checksums then some (Base64.encode .std rawHash) else f.digests[n.val - 1]?
-              pure (s, b64, h)
-          cachedPart := some (n.val, slice, b64?, hex)
-          if f.checksums && f.digests.length < n.val then
-            if let some d := b64? then
-              f := { f with digests := f.digests ++ [d] }
-          pure (.uploadPart f.key id n slice b64?, some hex)
-        | .complete .. | .abort .. | .check =>
-          cachedPart := none
-          pure (f.op .empty step, none)
-      let outcome ← attempt b creds op config (pool := some activePool) (payloadHashHex := hashHex?)
+      let wait_ms := f.wait_ms backoff_ms backoffMax_ms
+      if 0 < wait_ms then Async.sleep (.ofNat wait_ms)
+      let outcome ← attempt b creds (f.op body step) config (pool := some activePool)
       f := f.answer outcome.answer?
     return f.phase
   finally

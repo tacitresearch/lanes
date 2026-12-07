@@ -592,6 +592,17 @@ theorem valid_decode {r : Request} {u : Use} (h : valid cfg r u = true) :
   simp only [fits, Bool.and_eq_true, decide_eq_true_eq, Frontend.size_encodeBody] at this
   exact Frontend.decode_encode m this.1.1 this.2
 
+/-- The bytes sent for a request are its messages' bytes, one after another. -/
+theorem encode_wire (r : Request) (u : Use) :
+    (Request.encode r u).data.toList = (Request.messages r u).flatMap Frontend.wire := by
+  have h : ∀ (ms : List Frontend) (out : ByteArray),
+      (ms.foldl Frontend.pushWire out).data.toList = out.data.toList ++ ms.flatMap Frontend.wire := by
+    intro ms
+    induction ms with
+    | nil => intro out; simp
+    | cons m rest ih => intro out; simp [ih, Frontend.toList_pushWire, List.append_assoc]
+  simpa [Request.encode] using h (Request.messages r u) .empty
+
 theorem statement_ends (s : Statement) (u : Use) :
     ∀ m ∈ Statement.messages s u, Frontend.ends m = false := by
   intro m hm

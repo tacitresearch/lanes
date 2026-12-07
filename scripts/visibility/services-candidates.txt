@@ -400,6 +400,7 @@ Lanes.Postgres.Typed.migrateOnce
 Lanes.Postgres.Typed.migrationsLock
 Lanes.Postgres.Typed.onCores
 Lanes.Postgres.Typed.prepare
+Lanes.Postgres.Typed.projectLiveSqlResult
 Lanes.Postgres.Typed.resetStatements
 Lanes.Postgres.Typed.runDbM
 Lanes.Postgres.Typed.runRawQuery
@@ -876,4 +877,3 @@ Lanes.Testing.S3.verb
 Lanes.Testing.S3.verified
 Lanes.Testing.S3.xmlAnswer
 # Public by hand:
-# Lanes.Postgres.Typed.projectLiveSqlResult # Lanes/Services/Postgres/Attempt.lean is being changed by another branch

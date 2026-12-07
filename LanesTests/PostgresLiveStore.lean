@@ -200,6 +200,44 @@ def reader_live : IO (List (String × Bool)) := do
     ("postgres live reader: rows a snapshot keep_ms old saw are let go",
       left == some [[some "0"]])]
 
+/-- `Live.pruneExcess` on a real PostgreSQL does to the table what `Live.pruneExcessModel` says:
+`old` rows below the snapshot's `xmin` and `ahead` rows far above it, pruned to `keep`. -/
+def prune_live : IO (List (String × Bool)) := do
+  let some (host, port) ← server | return ← Lanes.Testing.skip "postgres live prune" .postgres
+  let cfg := config host port "lanes_trust" none
+  let errors ← (Typed.reset cfg PgLiveDb.schema [migration.1] []).block
+  unless errors.isEmpty do return [(s!"postgres live prune: reset: {errors}", false)]
+  let db : Database := { pool := ← Pool.new cfg, migrations := [migration] }
+  let prepErrs ← (db.prepareSchema PgLiveDb.schema [notes.table.name]).block
+  unless prepErrs.isEmpty do return [(s!"postgres live prune: prepareSchema: {prepErrs}", false)]
+  let byXid (rows : List Live.AnnouncedRow) := rows.mergeSort fun a b => a.xid ≤ b.xid
+  let table : IO (Option (List Live.AnnouncedRow)) := do
+    let rows ← db.exec { sql := s!"SELECT xid::text, changes FROM {Live.table}" } |>.block
+    return rows.bind fun rows => rows.mapM fun
+      | [some xid, some changes] => xid.toNat?.map fun xid => { xid, changes }
+      | _ => none
+  let xmin ← db.exec { sql := "SELECT pg_snapshot_xmin(pg_current_snapshot())::text" } |>.block
+  let some xmin := (match xmin with | some [[some x]] => x.toNat? | _ => none)
+    | return [("postgres live prune: the snapshot's xmin is read", false)]
+  let mut results := []
+  for (keep, old, ahead) in [(4, 3, 1), (2, 4, 0), (2, 3, 2), (1, 1, 3), (2, 0, 4), (0, 2, 0), (3, 3, 0)] do
+    let xids := (List.range old).map (3 + ·) ++ (List.range ahead).map (xmin + 2 ^ 40 + ·)
+    discard <| db.exec { sql := s!"DELETE FROM {Live.table}" } |>.block
+    discard <| db.exec { sql := s!"INSERT INTO {Live.table} (xid, changes) VALUES "
+      ++ ", ".intercalate (xids.map fun x => s!"('{x}'::xid8, 'v1:t')") } |>.block
+    let before ← table
+    discard <| db.exec (Live.pruneExcess keep) |>.block
+    let after ← table
+    let ok := match before, after with
+      | some before, some after =>
+        let cur := ((after.find? (!before.contains ·)).map (·.xid)).getD 0
+        before.length == xids.length
+          && byXid after == byXid (Live.pruneExcessModel keep xmin cur before)
+      | _, _ => false
+    results := results ++
+      [(s!"postgres live prune: {old} rows below xmin and {ahead} above, kept to {keep}, are left as the model says", ok)]
+  return results
+
 def tricky : List Change :=
   [{ table := "t", cells := [some (.int (-5)), some (.text "a|b;c 汉 '"), none, some .null,
       some (.bool true), some (.bool false), some (.bytes ⟨#[0, 255, 124]⟩)] },

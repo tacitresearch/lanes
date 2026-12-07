@@ -330,6 +330,18 @@ def start (key : Key) (plan : Plan) (contentType : Option String := none)
     (maxAttempts : Nat := 3) (checksums : Bool := true) : Flow :=
   { key, plan, contentType, maxAttempts, checksums }
 
+/-- How long the flow waits before the call now due: nothing before a first attempt, then
+`backoff_ms`, doubled with each attempt after it, up to `backoffMax_ms`. -/
+def wait_ms (f : Flow) (backoff_ms backoffMax_ms : Nat) : Nat :=
+  if f.attempts = 0 then 0 else min backoffMax_ms (backoff_ms * 2 ^ min (f.attempts - 1) 10)
+
+theorem wait_ms_le (f : Flow) (backoff_ms backoffMax_ms : Nat) :
+    f.wait_ms backoff_ms backoffMax_ms ≤ backoffMax_ms := by
+  unfold wait_ms
+  split
+  · exact Nat.zero_le _
+  · exact Nat.min_le_left _ _
+
 /-- How many calls the flow makes at most: each part, the create, the complete, a check and an
 abort, each up to `maxAttempts` times. -/
 def bound (f : Flow) : Nat := (f.plan.count + 4) * max 1 f.maxAttempts
@@ -561,20 +573,26 @@ theorem reaches_calls {f : Flow} (hw : f.Within) {answers : List (Option Answer)
       obtain ⟨k, hk, hnext⟩ := ih hw' (by simp at h; omega)
       exact ⟨k + 1, by omega, by simpa using hnext⟩
 
-/-- A flow from its start reaches a phase with no call to make within `bound` answers: the loop
-of `S3.upload` is never cut short. -/
+/-- A flow from its start, its parts hashed, reaches a phase with no call to make within `bound`
+answers: the loop of `S3.upload` is never cut short. -/
 theorem reaches_bound (key : Key) (plan : Plan) (contentType : Option String) (maxAttempts : Nat)
-    (answers : List (Option Answer))
-    (h : (start key plan contentType maxAttempts).bound ≤ answers.length) :
-    ∃ k ≤ (start key plan contentType maxAttempts).bound,
-      ((answers.take k).foldl answer (start key plan contentType maxAttempts)).next = none := by
-  have hle : (start key plan contentType maxAttempts).calls
-      ≤ (start key plan contentType maxAttempts).bound := by
-    simp only [calls, start, ahead, bound, Nat.sub_zero]
+    (checksums : Bool) (body : ByteArray) (answers : List (Option Answer))
+    (h : (start key plan contentType maxAttempts checksums).bound ≤ answers.length) :
+    ∃ k ≤ (start key plan contentType maxAttempts checksums).bound,
+      ((answers.take k).foldl answer
+        ((start key plan contentType maxAttempts checksums).checksummed body)).next = none := by
+  generalize hf : (start key plan contentType maxAttempts checksums).checksummed body = f
+  have hphase : f.phase = .creating ∧ f.attempts = 0 ∧ f.plan = plan ∧ f.maxAttempts = maxAttempts := by
+    subst hf
+    unfold checksummed
+    split <;> simp [start]
+  obtain ⟨hp, ha, hpl, hm⟩ := hphase
+  have hle : f.calls ≤ (start key plan contentType maxAttempts checksums).bound := by
+    simp only [calls, hp, ha, hpl, hm, start, ahead, bound, Nat.sub_zero]
     rw [Nat.add_mul, Nat.add_mul]
     omega
-  obtain ⟨k, hk, hnext⟩ := reaches_calls (f := start key plan contentType maxAttempts)
-    ⟨by simp [start]; omega, by simp [start]⟩ (Nat.le_trans hle h)
+  obtain ⟨k, hk, hnext⟩ := reaches_calls (f := f)
+    ⟨by rw [ha]; omega, by simp [hp]⟩ (Nat.le_trans hle h)
   exact ⟨k, Nat.le_trans hk hle, hnext⟩
 
 end Flow

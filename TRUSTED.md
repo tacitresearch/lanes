@@ -778,7 +778,7 @@ rolls back, for the oracle and an application's checks only (`Lanes.Services.Pos
 
 ### The S3 client's IO
 
-`Lanes/Services/S3/IO/Client.lean`, 152 lines
+`Lanes/Services/S3/IO/Client.lean`, 121 lines
 
 - **Does:** Runs signed S3 calls and multipart uploads over `Http.Client.Pool` (caching each
   multipart part's slice and SHA-256 across retries).
@@ -849,7 +849,7 @@ rolls back, for the oracle and an application's checks only (`Lanes.Services.Pos
 
 ### Unproved runtime and PostgreSQL state-machine modules
 
-`Lanes/Services/Postgres/EngineState.lean`, 713 lines\
+`Lanes/Services/Postgres/EngineState.lean`, 712 lines\
 `Lanes/Services/Postgres/CoreState.lean`, 183 lines\
 `Lanes/Web/LiveState.lean`, 458 lines\
 `Lanes/Web/CoresTypes.lean`, 191 lines\

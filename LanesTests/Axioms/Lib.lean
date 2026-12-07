@@ -366,6 +366,12 @@ import Lanes.Lib.Crypto.Hkdf
 /-- info: 'Lanes.Ip.isLoopback_v6' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Ip.isLoopback_v6
 
+/-- info: 'Lanes.Net.Address.preferred_spec' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Net.Address.preferred_spec
+
+/-- info: 'Lanes.Net.Address.preferred_isSome' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Net.Address.preferred_isSome
+
 /-- info: 'Lanes.Ip.Prefix.masked_masked' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Lanes.Ip.Prefix.masked_masked
 

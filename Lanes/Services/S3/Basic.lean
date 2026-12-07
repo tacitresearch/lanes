@@ -197,18 +197,15 @@ def Bucket.scope (b : Bucket) : Scope := ⟨b.region, "s3"⟩
 /-- The call for `op` on `b`, signed with `creds` at `t`. Reuses a part's precomputed SHA-256
 digest when present so multipart uploads do not hash each part twice. -/
 @[no_expose] def call (b : Bucket) (creds : Credentials) (t : Civil.DateTime) (op : Op)
-    (payload : Payload := .signed) (payloadHashHex : Option String := none) : Client.Call :=
+    (payload : Payload := .signed) : Client.Call :=
   let hash := match payload with
     | .signed =>
-      match payloadHashHex with
-      | some h => h
-      | none =>
-        match op with
-        | .uploadPart _ _ _ _ (some b64) =>
-          match Base64.decode .std b64 with
-          | some raw => if raw.size == 32 then Bytes.hex raw else payloadHash op.body
-          | none => payloadHash op.body
-        | _ => payloadHash op.body
+      match op with
+      | .uploadPart _ _ _ _ (some b64) =>
+        match Base64.decode .std b64 with
+        | some raw => if raw.size == 32 then Bytes.hex raw else payloadHash op.body
+        | none => payloadHash op.body
+      | _ => payloadHash op.body
     | .unsigned => unsignedPayload
   let request : Request :=
     { method := op.method, path := b.path op.segments, query := op.query
