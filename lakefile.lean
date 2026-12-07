@@ -125,7 +125,8 @@ lean_lib LanesCheck where
   roots := #[`Lanes.Check]
   globs := #[
     .andSubmodules `Lanes.Check,
-    .one `Lanes.Db.DbMCheck
+    .one `Lanes.Db.DbMCheck,
+    .one `Lanes.Db.LeaseCheck
   ]
 
 /-- Shared proof helpers, framework proof/semantics umbrellas, and all co-located `*Sound`

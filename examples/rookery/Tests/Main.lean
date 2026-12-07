@@ -1,5 +1,6 @@
 import Tests.Model
 import Tests.Web
+import Tests.Service
 import Tests.Live
 import Lanes.Services.Postgres
 import Lanes.Services.Postgres.Testing
@@ -127,6 +128,7 @@ def main (args : List String) : IO UInt32 := do
   Testing.report args (checks ++ [dstResult] ++ searches.map (·.result)
     ++ [← Testing.build "the proofs and their axiom gate" ["Proofs.Axioms"]]
     ++ Testing.Result.tests RouterTests.tests
+    ++ ServiceTests.results
     ++ Testing.Result.tests (← liveEmbedded)
     ++ Testing.Result.tests (← livePostgres))
 
