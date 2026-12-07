@@ -123,6 +123,8 @@ and types (`LanesReach/Graph.lean` has the spec). Theorems are not followed: a p
   from `Lanes.Http.serve` or from what the examples' production code calls; `--unused` adds the
   definitions nothing reaches. It is advisory, exits 0, and is run by hand after a cleanup wave.
   The library gate turns on once internals are `private` and the public definitions are the roots.
+- `--library --public-roots [--only <path>]` takes the server and every declaration that is not
+  `private` for roots, and lists each public definition that nothing calls; advisory, exits 0.
 - `--why <name>` prints how a name is reached, `--subjects <theorem>` what a theorem is about,
   `--json` the gate's findings as JSON, and `--fixture` runs the checks' own tests (and those of
   `twins`).
