@@ -255,7 +255,7 @@ def served : IO (List (String × Bool)) := do
   let store ← Sqlite.Database.open ":memory:" (counts := some countsRef)
   unless (← prepare store StoreSchema.schema).isEmpty do
     return [("sqlite store: the schema starts", false)]
-  let running ← Http.serve (App.serveEffect router (store.store StoreSchema String) id) { port := 0, cores := 2, offloadThreads := 2 }
+  let running ← Http.serve (App.serve router (store.store StoreSchema String) id) { port := 0, cores := 2, offloadThreads := 2 }
   try
     let port := running.port
     let added ← get port "add"
@@ -275,7 +275,7 @@ def served : IO (List (String × Bool)) := do
     running.stop.block
     throw e
 
-/-- The schema on a file, its counts, served on loops via `App.serveEffect` as `cfg` and `config` say. -/
+/-- The schema on a file, its counts, served on loops via `App.serve` as `cfg` and `config` say. -/
 def onLoops (name : String) (cfg : Sqlite.Config) (config : ServerConfig) :
     IO (Option (String × Counts × Running)) := do
   let path ← tempFile name
@@ -284,7 +284,7 @@ def onLoops (name : String) (cfg : Sqlite.Config) (config : ServerConfig) :
     (counts := some countsRef) (cfg := cfg)
   match ← prepare store StoreSchema.schema with
   | [] =>
-      return some (path, countsRef, ← Http.serve (App.serveEffect router (store.store StoreSchema String) id) config)
+      return some (path, countsRef, ← Http.serve (App.serve router (store.store StoreSchema String) id) config)
   | _ => return none
 
 /-- On loops, a call that meets another writer's lock is tried again once its backoff has

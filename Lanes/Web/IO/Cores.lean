@@ -214,7 +214,7 @@ def serveDispatch {α : Type} [DecidableEq α] (dispatch : Cores.Dispatch α)
     return buildRunning port (threads.push accepting)
 
 /-- An application, as `serve` serves it: what stands behind each core's gate, such as a typed
-effect router (`App.serveEffect`) or a pure request handler (`App.respond`). -/
+effect router (`App.serve`) or a pure request handler (`App.respond`). -/
 structure App where
   /-- Serve on loops. -/
   run : ServerConfig → IO Running

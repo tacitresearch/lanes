@@ -6,7 +6,7 @@ import Lanes
 import Lanes.Testing
 
 /-!
-Tests of the route-centric typed web layer (`Lanes/Web/Http/EffectRouter.lean`,
+Tests of the route-centric typed web layer (`Lanes/Web/Http/Router.lean`,
 `Lanes/Web/IO/Router.lean`), flash cookies (`Flash.lean`), static assets (`Static.lean`),
 typed forms (`Form.lean`), `Dispatch.prepare` single-execution (`#698`), and live SSR hydration (`live.js`).
 -/
@@ -172,8 +172,8 @@ def appSub (scheme : Effect.AuthScheme (QueryM NotesDb String) String := authSch
         | .failed e => return clear (Response.text e.describe 500)
   ]
 
-def appRouter : Effect.EffectRouter (QueryM NotesDb String) (TxnM NotesDb String) RouterExt :=
-  (Effect.EffectRouter.empty (Q := QueryM NotesDb String) (Cmd := TxnM NotesDb String) (Ext := RouterExt)).mount (appSub authScheme)
+def appRouter : Effect.Router (QueryM NotesDb String) (TxnM NotesDb String) RouterExt :=
+  (Effect.Router.empty (Q := QueryM NotesDb String) (Cmd := TxnM NotesDb String) (Ext := RouterExt)).mount (appSub authScheme)
 
 def runQueryNotes (m : Moment) (db : NotesDb) (q : QueryM NotesDb String β) : Db.Outcome String β :=
   match q.runQuery m db with
@@ -193,7 +193,7 @@ def mockRouterExt : ∀ {β : Type}, RouterExt β → β
 
 abbrev NotesLoopback := Effect.Loopback (QueryM NotesDb String) (TxnM NotesDb String) NotesDb RouterExt
 
-def startNotesLb (router : Effect.EffectRouter (QueryM NotesDb String) (TxnM NotesDb String) RouterExt)
+def startNotesLb (router : Effect.Router (QueryM NotesDb String) (TxnM NotesDb String) RouterExt)
     (now_ms : Nat := 200_000) : NotesLoopback :=
   { router
     runQuery := fun m db q => runQueryNotes m db q
@@ -262,10 +262,10 @@ def tests : List (String × Bool) :=
     body := "keep-flash".toUTF8 }
   let (_, upperCsrfRes) := lbPostForm lb1 Routes.create () [("body", "via-hdr")]
     [("cookie", s!"sid={sessionCookie "ada" 100}"), ("origin", testOrigin), ("X-Csrf-Token", csrf)]
-  let noOriginRouter := Effect.EffectRouter.empty.mount (appSub { authScheme with origin := none })
+  let noOriginRouter := Effect.Router.empty.mount (appSub { authScheme with origin := none })
   let (_, noOriginRes) := lbPostForm (startNotesLb noOriginRouter 200_000)
     Routes.create () [("body", "hi"), ("csrf", csrf)] cookieHdr
-  let noKeysRouter := Effect.EffectRouter.empty.mount (appSub { authScheme with keys := none })
+  let noKeysRouter := Effect.Router.empty.mount (appSub { authScheme with keys := none })
   let (_, noKeysRes) := lbPostForm (startNotesLb noKeysRouter 200_000)
     Routes.create () [("body", "hi"), ("csrf", csrf)] cookieHdr
   let formHtml := Form.form Routes.create () (csrf := some "tok123") (htmx := true)
@@ -319,7 +319,7 @@ def tests : List (String × Bool) :=
   let anonSub : Effect.SubRouter (QueryM NotesDb String) (TxnM NotesDb String) String RouterExt := {
     auth := { authScheme with anonCsrf := some anonCfg }
     endpoints := [Effect.Endpoint.eff "login" loginRoute {} (fun () () _ => .pure (Response.text "logged in" 200))] }
-  let lbAnon := startNotesLb (Effect.EffectRouter.empty.mount anonSub) (now_ms := 200_000)
+  let lbAnon := startNotesLb (Effect.Router.empty.mount anonSub) (now_ms := 200_000)
   let (anonTok, anonSetResp) := AnonCsrf.issue testKeys anonCfg 200 "nonce-xyz" (Response.text "form" 200)
   let anonCookieVal := match anonSetResp.header? "set-cookie" with
     | some hdr => (((hdr.splitOn ";").headD "").drop ((AnonCsrf.cookieName anonCfg).length + 1)).toString
@@ -475,7 +475,7 @@ def tests : List (String × Bool) :=
         prefixSegs := ["assets"]
         endpoints := [Effect.Endpoint.static "css" [cssAsset]]
       }
-      let mounted := Effect.EffectRouter.empty
+      let mounted := Effect.Router.empty
         |>.mount subA
         |>.mount subB
         |>.mount subAssets
@@ -568,7 +568,7 @@ where
     let tsRedir := TrailingSlashPolicy.redirect.redirectTarget? {
       method := .get, path := ["posts", ""], query := [("page", "2")] }
 
-    -- 4. 405 + Allow & Accept negotiation on EffectRouter
+    -- 4. 405 + Allow & Accept negotiation on Router
     let lbBase := startNotesLb appRouter (now_ms := 200_000)
     let (_, r405Text) := lbBase.send { method := .delete, path := ["items"] }
     let (_, r405Json) := lbBase.send {
@@ -582,13 +582,13 @@ where
       method := .get, path := ["nope"]
       headers := [("accept", "application/json;q=0")] }
 
-    -- 5. RateLimitPolicy on EffectRouter + Effect.Loopback
+    -- 5. RateLimitPolicy on Router + Effect.Loopback
     let rlPolicy : RateLimitPolicy := {
       config := { bucket := { count := 1, period_ms := 1000, burst := 2 }, maxKeys := 16, sweep_ms := 5000 } }
     let rlSub : Effect.SubRouter (QueryM NotesDb String) (TxnM NotesDb String) Unit RouterExt := {
       endpoints := [Effect.Endpoint.eff "ping" (.get (.seg "ping")) {} (fun () () _ => .pure (Response.text "pong" 200))] }
-    let rlRouter : Effect.EffectRouter (QueryM NotesDb String) (TxnM NotesDb String) RouterExt :=
-      { (Effect.EffectRouter.empty.mount rlSub) with proxy := proxyCfg, rateLimit := some rlPolicy }
+    let rlRouter : Effect.Router (QueryM NotesDb String) (TxnM NotesDb String) RouterExt :=
+      { (Effect.Router.empty.mount rlSub) with proxy := proxyCfg, rateLimit := some rlPolicy }
     let lbRl0 := startNotesLb rlRouter (now_ms := 10_000)
     let rlReq1 : Request := {
       method := .get, path := ["ping"], peerAddr := some peerTrusted
@@ -601,7 +601,7 @@ where
     let (lbRl4, rlOther) := lbRl3.send rlReqOther
     let (_, rlRefilled) := (lbRl4.atTime 12_000).send rlReq1
 
-    -- 6. EffectRouter end-to-end: Argon2id + checkDb revocation + mounted SubRouters + AuthZ + WS + RateLimit
+    -- 6. Router end-to-end: Argon2id + checkDb revocation + mounted SubRouters + AuthZ + WS + RateLimit
     let effScenarioOk : Bool :=
       open Effect in
       let usersDb : List (String × String × Bool) := []
@@ -737,8 +737,8 @@ where
         endpoints := [
           .effAuth "api-items" rApiItems (policy := RoutePolicy.api .required)
             fun () () _ me => RouteEff.respond (Response.json s!"\{\"bot\":\"{me.user}\"}" 201) ] }
-      let effRouter : EffectRouter qFn _ :=
-        (EffectRouter.empty (proxy := proxyCfg) (trailingSlash := .redirect))
+      let effRouter : Router qFn _ :=
+        (Router.empty (proxy := proxyCfg) (trailingSlash := .redirect))
           |>.mount publicSub
           |>.mount appSub
           |>.mount apiSub
@@ -934,7 +934,7 @@ where
                       [.publish "audit" (.text s!"bye:{finalCount}")] }
             ]
           }
-          let extRouter : Effect.EffectRouter (fun α => Unit → α) (fun α => Unit → α) (fun α => String → α) :=
+          let extRouter : Effect.Router (fun α => Unit → α) (fun α => Unit → α) (fun α => String → α) :=
             { endpoints := extSub.mount }
           let lb : Effect.Loopback (fun α => Unit → α) (fun α => Unit → α) Unit (fun α => String → α) := {
             router := extRouter
@@ -965,7 +965,7 @@ where
         effExOk),
       ("effect router: universe-polymorphic QueryM/TxnM, typed domain abort E (4xx/503/504), finalizeResponse, Form.overrideMethod, and TypedRoute HTML helpers",
         let polyAndParityOk : Bool :=
-          -- 1. Universe-polymorphic QueryM/TxnM (Type -> Type 1) pass directly into EffectRouter
+          -- 1. Universe-polymorphic QueryM/TxnM (Type -> Type 1) pass directly into Router
           let rRead : TypedRoute Unit Unit := .get (.seg "notes")
           let rDel : TypedRoute Int64 Unit := .delete ("notes" /> .int64)
           let rPage : TypedRoute Unit Unit := .get (.seg "page")
@@ -987,7 +987,7 @@ where
                 Effect.RouteEff.respond (Response.html "<p>hi</p>" 200)
             ]
           }
-          let typedRouter : Effect.EffectRouter (Db.QueryM Schema String) (Db.TxnM Schema String) :=
+          let typedRouter : Effect.Router (Db.QueryM Schema String) (Db.TxnM Schema String) :=
             { endpoints := typedSub.mount }
           let lbTyped : Effect.Loopback (Db.QueryM Schema String) (Db.TxnM Schema String) Db.Db := {
             router := typedRouter
@@ -1015,7 +1015,7 @@ where
           let (_, rPageRes) := lbTyped.send {
             method := .get, path := ["page"]
             headers := [("cookie", signedFlashPair)] }
-          -- Typed domain abort E (non-String) preserved across EffectRouter + Db.Outcome.toResponse
+          -- Typed domain abort E (non-String) preserved across Router + Db.Outcome.toResponse
           let rDom : TypedRoute Slug Unit := .get ("dom" /> .slug)
           let domSub : Effect.SubRouter (fun α => String → Db.Outcome Nat α)
               (fun α => String → Db.Outcome Nat α) Unit Effect.NoExt Nat := {
@@ -1109,7 +1109,7 @@ def liveTests : IO (List (String × Bool)) := Lanes.block do
   let ann := mem.announcements
   let edgeHits ← IO.mkRef 0
   let server ← Http.serve
-    (App.serveEffect appRouter store id
+    (App.serve appRouter store id
       (opts := { live := { keys := [testKeys.current] }
                  announcements := some ann
                  runExt := runRouterExt edgeHits none }))
@@ -1172,7 +1172,7 @@ def liveTests : IO (List (String × Bool)) := Lanes.block do
           key := some (Hmac.Key.of "shared-oauth-cluster-key".toUTF8)
           secure := false, http := { timeout_ms := 5000 } }
         let oServer ← Http.serve
-          (App.serveEffect appRouter store id
+          (App.serve appRouter store id
             (opts := { live := { keys := [testKeys.current] }
                        announcements := some ann
                        runExt := runRouterExt edgeHits (some signIn) }))
@@ -1185,7 +1185,7 @@ def liveTests : IO (List (String × Bool)) := Lanes.block do
             && (res.bind (·.header? "set-cookie")).any (fun c => c.contains "lanes-sign-in=" && c.contains "Max-Age=0"))]
       finally provider.stop
     else Lanes.Testing.skip "router live: OAuth callback via RouteEff.runExt" .openssl
-  let corsLiveRouter : Effect.EffectRouter (QueryM NotesDb String) (TxnM NotesDb String) RouterExt := {
+  let corsLiveRouter : Effect.Router (QueryM NotesDb String) (TxnM NotesDb String) RouterExt := {
     appRouter with
     cors := some {
       origins := .allowList ["https://app.example"] (credentials := true)
@@ -1193,7 +1193,7 @@ def liveTests : IO (List (String × Bool)) := Lanes.block do
       allowHeaders := ["content-type", "authorization"] }
   }
   let corsServer ← Http.serve
-    (App.serveEffect corsLiveRouter store id
+    (App.serve corsLiveRouter store id
       (opts := { live := { keys := [testKeys.current] }
                  announcements := some ann
                  runExt := runRouterExt edgeHits none }))
@@ -1228,7 +1228,7 @@ def liveTests : IO (List (String × Bool)) := Lanes.block do
     ("router live: RouteEff.runExt runs off-loop only for matching route and chains with caller arrive",
       edgeResp.status == 201 && edgeBody == "edge:edge:computed-off-loop"
         && hitsAfterEdge == 1 && customArriveResp.status == 200 && bodyText customArriveResp == "custom-ok"),
-    ("router live: EffectRouter enforces auth policy via onUnauthenticated redirect",
+    ("router live: Router enforces auth policy via onUnauthenticated redirect",
       secretResp.status == 303 && secretResp.header? "location" == some "/"),
     ("router live: static asset serves 200 and 304 over live HTTP",
       cssResp.status == 200 && css304.status == 304),

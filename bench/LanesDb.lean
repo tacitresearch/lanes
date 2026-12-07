@@ -10,7 +10,7 @@ import Lanes.Services.Postgres
 at `LANES_POSTGRES=host:port` as `scripts/postgres-test-server` makes it. Without
 `LANES_POSTGRES` it starts with no database, for `GET /` alone.
 
-It is served by `Http.App.serveEffect` on `Postgres.Database.store`: on loops, `cores`
+It is served by `Http.App.serve` on `Postgres.Database.store`: on loops, `cores`
 of them, or as many as the process has CPUs and the pool connections. With `arrive=cheap` every
 request has an `arrive` that does nothing, off its core's thread on one of `offload` threads
 (1 by default, as many as the cores when 0): what running work in IO before a request costs. With
@@ -80,7 +80,7 @@ def renderOutcome : Db.Outcome String (Option Int64) → Http.Response
   | .aborted _ | .failed _ => .text "failed\n" 503
   | .unknown _ => .text "unknown\n" 504
 
-def router (live : Bool) : Http.Effect.EffectRouter BenchQuery BenchTxn Http.Effect.NoExt String :=
+def router (live : Bool) : Http.Effect.Router BenchQuery BenchTxn Http.Effect.NoExt String :=
   let p : Http.RoutePolicy := { csrf := false, securityHeaders := false }
   let sub : Http.Effect.SubRouter BenchQuery BenchTxn Unit Http.Effect.NoExt String := {
     endpoints := [
@@ -97,7 +97,7 @@ def router (live : Bool) : Http.Effect.EffectRouter BenchQuery BenchTxn Http.Eff
         return renderOutcome (← Http.Effect.RouteEff.runTxn (writeTxn connection))
     ]
   }
-  Http.Effect.EffectRouter.empty.mount sub
+  Http.Effect.Router.empty.mount sub
 
 /-- The value of `key=N` among the arguments. -/
 def option (args : List String) (key : String) : Option Nat :=
@@ -142,7 +142,7 @@ def main (args : List String) : IO UInt32 := do
         announcements := some { listen := db.listen } }
     else {}
   let server : Http.Running ←
-    Http.serve (Http.App.serveEffect (router live) (db.store BenchDb String liveTables) id (opts := opts)) { config with arrive }
+    Http.serve (Http.App.serve (router live) (db.store BenchDb String liveTables) id (opts := opts)) { config with arrive }
   IO.println s!"listening on {server.port}"
   (← IO.getStdout).flush
   Lanes.block server.wait

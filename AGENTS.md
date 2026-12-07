@@ -198,9 +198,9 @@ and types (`LanesReach/Graph.lean` has the spec). Theorems are not followed: a p
 - **Make illegal states unrepresentable.** Use sum types carrying their own data instead of record
   flags, and subtypes/`Fin` for bounds. A state ruled out by types needs no invariant proof.
 - **Parse, don't validate.** Adapters and routers turn bytes into typed requests once at the edge;
-  pure logic (`DbM`, `EffectRouter`, `step`) never sees raw strings or unchecked numbers.
+  pure logic (`DbM`, `Router`, `step`) never sees raw strings or unchecked numbers.
 - **Data, calculations, actions.** Requests, transactions, messages, and effects are data; pure
-  logic (`DbM`, `EffectRouter`, `step`, helpers) is pure and total; only the runtime and adapters
+  logic (`DbM`, `Router`, `step`, helpers) is pure and total; only the runtime and adapters
   perform IO.
 - **Pure logic never runs IO.** Transactions are pure `TxnM`/`QueryM` (`DbM`) values, and a
   protocol or worker `step` returns effects as data. External work is written as an outbox row or
@@ -234,7 +234,7 @@ and types (`LanesReach/Graph.lean` has the spec). Theorems are not followed: a p
 
 ## Code & Style
 
-### Inside `DbM`, `EffectRouter`, `step`, and their helpers
+### Inside `DbM`, `Router`, `step`, and their helpers
 
 - Express pre/postconditions via types (subtypes, `Fin`), a theorem beside the function, or a spec
   invariant; use `assert!` only at untrusted adapter boundaries.

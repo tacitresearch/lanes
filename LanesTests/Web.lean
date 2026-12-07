@@ -6,7 +6,7 @@ import Lanes
 import Lanes.Testing
 import LanesTests.Live
 
-/-! End-to-end tests of the HTTP adapter over a real socket using `EffectRouter` and `App.serveEffect`. -/
+/-! End-to-end tests of the HTTP adapter over a real socket using `Router` and `App.serve`. -/
 
 namespace LanesTests.Web
 
@@ -43,8 +43,8 @@ def incCounterTxn : TxnM WebCounterDb String Nat := do
   discard <| WebCounterDb.countersRef.upsert { id := 0, n := next }
   return next.toNatClampNeg
 
-def counterRouter : EffectRouter (QueryM WebCounterDb String) (TxnM WebCounterDb String) :=
-  (EffectRouter.empty (Q := QueryM WebCounterDb String) (Cmd := TxnM WebCounterDb String)).mount
+def counterRouter : Router (QueryM WebCounterDb String) (TxnM WebCounterDb String) :=
+  (Router.empty (Q := QueryM WebCounterDb String) (Cmd := TxnM WebCounterDb String)).mount
     ({ endpoints := [
         { name := "counter"
           method := .get
@@ -75,7 +75,7 @@ def serveTest : Async (List (String × Bool)) := do
   server.stop
   let mem ← Db.Memory.Database.new
   discard <| mem.declareSchema WebCounterDb.schema
-  let counting ← Http.serve (App.serveEffect counterRouter (mem.store WebCounterDb String) id) { port := 0 }
+  let counting ← Http.serve (App.serve counterRouter (mem.store WebCounterDb String) id) { port := 0 }
   let countPort := counting.port
   discard <| fetch countPort "/bad"
   let counted ← Async.concurrentlyAll ((List.range 50).toArray.map fun _ => fetch countPort "/")
@@ -109,8 +109,8 @@ the server's reader, must match the route it came from with the value it was pri
 def echoSlug : Route Slug := .get ("echo" /> .slug)
 
 /-- Answers a slug route itself and lets everything else wait for a backend that never answers. -/
-def slugRouter : EffectRouter (QueryM Unit String) (TxnM Unit String) :=
-  (EffectRouter.empty (Q := QueryM Unit String) (Cmd := TxnM Unit String)).mount
+def slugRouter : Router (QueryM Unit String) (TxnM Unit String) :=
+  (Router.empty (Q := QueryM Unit String) (Cmd := TxnM Unit String)).mount
     ({ endpoints := [
         { name := "slug-or-hang"
           method := .get
@@ -191,8 +191,8 @@ def transferTxn (src dst amount : Nat) : TxnM BankDb String (Except String Nat) 
   discard <| BankDb.accountsRef.upsert { id := Int64.ofNat dst, balance := Int64.ofNat (db + amount) }
   return .ok (sb - amount)
 
-def bankRouter : EffectRouter (QueryM BankDb String) (TxnM BankDb String) :=
-  (EffectRouter.empty (Q := QueryM BankDb String) (Cmd := TxnM BankDb String)).mount
+def bankRouter : Router (QueryM BankDb String) (TxnM BankDb String) :=
+  (Router.empty (Q := QueryM BankDb String) (Cmd := TxnM BankDb String)).mount
     ({ endpoints := [
         Endpoint.eff "account" (TypedRoute.get ("accounts" /> .slug))
           (policy := { csrf := false, securityHeaders := false })
@@ -223,7 +223,7 @@ def restartTest : Async (List (String × Bool)) := do
   let start : Async Running := do
     let mem ← Db.Memory.Database.new
     discard <| mem.declareSchema BankDb.schema
-    Http.serve (App.serveEffect bankRouter (mem.store BankDb String) id) { port := 0 }
+    Http.serve (App.serve bankRouter (mem.store BankDb String) id) { port := 0 }
   let server ← start
   let port := server.port
   let moved ← fetch port "/transfer" (method := "POST") (body := "src=0&dst=1&amount=30")
@@ -235,7 +235,7 @@ def restartTest : Async (List (String × Bool)) := do
   let taken ← try
       let mem ← Db.Memory.Database.new
       discard <| mem.declareSchema BankDb.schema
-      discard <| Http.serve (App.serveEffect bankRouter (mem.store BankDb String) id) { port }
+      discard <| Http.serve (App.serve bankRouter (mem.store BankDb String) id) { port }
       pure false
     catch _ => pure true
   server.stop

@@ -22,7 +22,7 @@ inductive Origins where
   | allowList (origins : List String) (credentials : Bool := false)
   deriving DecidableEq, Repr
 
-/-- Cross-Origin Resource Sharing configuration for `Effect.EffectRouter` and its sub-routers. -/
+/-- Cross-Origin Resource Sharing configuration for `Effect.Router` and its sub-routers. -/
 structure Config where
   origins : Origins
   allowMethods : List Method := [.get, .head, .post, .put, .patch, .delete, .options]

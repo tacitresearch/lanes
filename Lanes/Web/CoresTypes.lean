@@ -127,7 +127,7 @@ structure Behind (α : Type) where
   /-- Cancel an in-flight request (`id`) when the gate times out (`504`) or stops (`#323`). -/
   cancel : ReqId → BaseIO Unit := fun _ => pure ()
 
-/-- Per-core non-blocking store driver for `Effect.EffectRouter Q Cmd Ext E`.
+/-- Per-core non-blocking store driver for `Effect.Router Q Cmd Ext E`.
 Made on the core's thread and used by no other. DB `.query`, `.liveQuery`, and `.txn` steps run
 directly on the core's event loop with zero blocking offload hop; `cancel` aborts queued or
 in-flight calls (firing PostgreSQL `CancelRequest` on Gate `504`). -/
@@ -185,7 +185,7 @@ structure Store (S E : Type) [Tables S] where
   query : {β : Type} → String → QueryM S E β → Async (Outcome E β)
   /-- The answer, the version it was read at, and what it read. -/
   watch : {β : Type} → String → QueryM S E β → Async (Outcome E (β × Version × List Span))
-  /-- The same calls on each core's loop (`Http.App.serveEffect`). -/
+  /-- The same calls on each core's loop (`Http.App.serve`). -/
   onCores : Http.Cores.EffectBackend (QueryM S E) (fun R => String × TxnM S E R) E
 
 end Lanes.Db

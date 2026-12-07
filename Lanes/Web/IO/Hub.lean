@@ -5,8 +5,9 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Web.Http.Hub
+public import Lanes.Web.Http.HubFrame
 public import Lanes.Web.Http.Upgrade
-public import Lanes.Web.Http.WebSocketHandler
+public import Lanes.Web.Http.WebSocketSession
 public import Lanes.Web.IO.Cores.Types
 public import Std.Sync.Channel
 

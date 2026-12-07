@@ -9,7 +9,7 @@ import LanesTests.Live
 
 /-!
 WebSockets: the session alone, the bounded pub/sub hub (`Http.Hub`), and a room of sockets served
-over real sockets by a router `WsEndpoint` (`Http.App.serveEffect`) to a client written here, and
+over real sockets by a router `WsEndpoint` (`Http.App.serve`) to a client written here, and
 to Python's `websockets` when its environment is there (`oracles/websockets/live.py`); and that a
 socket's correlated calls are admitted, refused and expired on real sockets as `Loopback` has them.
 -/
@@ -40,8 +40,8 @@ def roomEndpoint (greet : Bool) : Http.Effect.WsEndpoint RoomQ RoomQ Unit where
         else [.publish "chat" (.text text)])
   onDisconnect := fun () => [.publish "chat" (.text "left")]
 
-def roomRouter : Http.Effect.EffectRouter RoomQ RoomQ :=
-  Http.Effect.EffectRouter.empty.mount (U := Unit) {
+def roomRouter : Http.Effect.Router RoomQ RoomQ :=
+  Http.Effect.Router.empty.mount (U := Unit) {
     endpoints := [
       Http.Effect.Endpoint.eff "chat" (Http.TypedRoute.get (.seg "chat"))
         (policy := { csrf := false, securityHeaders := false })
@@ -607,7 +607,7 @@ def lostPush : Async (List (String × Bool)) := do
     discard <| within 10000 running.stop
     throw e
 
-/-- `App.serveEffect` serves typed routes and WebSockets with `.txn` over one in-memory store on one
+/-- `App.serve` serves typed routes and WebSockets with `.txn` over one in-memory store on one
 port. -/
 lanes_data structure WsHitRow where
   id : Int64
@@ -632,8 +632,8 @@ def storeWs : Async (List (String × Bool)) := do
   let .ok () ← mem.declareSchema WsHitDb.schema
     | return [("websocket store: declares schema on in-memory store", false)]
   let hub ← Http.Hub.new
-  let router : Http.Effect.EffectRouter (Db.QueryM WsHitDb String) (Db.TxnM WsHitDb String) :=
-    (Http.Effect.EffectRouter.empty (Q := Db.QueryM WsHitDb String) (Cmd := Db.TxnM WsHitDb String)).mount
+  let router : Http.Effect.Router (Db.QueryM WsHitDb String) (Db.TxnM WsHitDb String) :=
+    (Http.Effect.Router.empty (Q := Db.QueryM WsHitDb String) (Cmd := Db.TxnM WsHitDb String)).mount
       ({ endpoints := [
           Http.Effect.Endpoint.eff "count" (Http.TypedRoute.get (.seg "count"))
             (policy := { csrf := false, securityHeaders := false })
@@ -657,7 +657,7 @@ def storeWs : Async (List (String × Bool)) := do
                     | _ => ((), [.close 1003 "bad"]) } id)] } :
         Http.Effect.SubRouter (Db.QueryM WsHitDb String) (Db.TxnM WsHitDb String) Unit)
   let running ← Http.serve
-    (Http.App.serveEffect router (mem.store WsHitDb String) id
+    (Http.App.serve router (mem.store WsHitDb String) id
       (opts := { hub := some hub, wsConfig := { close_ms := 500 } }))
     { port := 0, cores := 8 }
   let name := "websocket store: HTTP and WebSocket .txn share one DbM store across 8 cores"
@@ -679,8 +679,8 @@ def storeWs : Async (List (String × Bool)) := do
     discard <| within 10000 running.stop
     throw e
 
-def hardRouter (origin : OriginPolicy) : Http.Effect.EffectRouter RoomQ RoomQ :=
-  Http.Effect.EffectRouter.empty.mount (U := Unit) {
+def hardRouter (origin : OriginPolicy) : Http.Effect.Router RoomQ RoomQ :=
+  Http.Effect.Router.empty.mount (U := Unit) {
     endpoints := [
       Http.Effect.Endpoint.eff "ws" (Http.TypedRoute.get (.seg "ws"))
         (policy := { csrf := false, securityHeaders := false })
@@ -766,8 +766,8 @@ def hardeningLive : Async (List (String × Bool)) := do
 
 /-! ### A socket's correlated calls, in `Loopback` and on a loop -/
 
-def callsRouter (gate : Http.GateConfig) : Http.Effect.EffectRouter RoomQ RoomQ :=
-  Http.Effect.EffectRouter.empty.mount (U := Unit) {
+def callsRouter (gate : Http.GateConfig) : Http.Effect.Router RoomQ RoomQ :=
+  Http.Effect.Router.empty.mount (U := Unit) {
     endpoints := [
       Http.Effect.Endpoint.eff "calls" (Http.TypedRoute.get (.seg "calls"))
         (policy := { csrf := false, securityHeaders := false })
@@ -887,14 +887,14 @@ def callsLive : Async (List (String × Bool)) := do
     ("websocket calls: WsCalls decides that same sequence so",
       first && !second && due == [7] && !late && third && delivered && c5.inFlight.isEmpty) ]
 
-/-- `App.serveEffect` serves typed HTTP routes, `liveQuery`, and `WsEndpoint` on one port, sharing
+/-- `App.serve` serves typed HTTP routes, `liveQuery`, and `WsEndpoint` on one port, sharing
 the `DbM` store across cores and inheriting `subRouter.auth.origin` for WebSocket CSWSH protection. -/
 def routerWsLive : Async (List (String × Bool)) := do
   let mem ← Db.Memory.Database.new
   let .ok () ← mem.declareSchema WsHitDb.schema
     | return [("router+websocket: schema declares", false)]
-  let router : Http.Effect.EffectRouter (Db.QueryM WsHitDb String) (Db.TxnM WsHitDb String) :=
-    (Http.Effect.EffectRouter.empty (Q := Db.QueryM WsHitDb String) (Cmd := Db.TxnM WsHitDb String)).mount
+  let router : Http.Effect.Router (Db.QueryM WsHitDb String) (Db.TxnM WsHitDb String) :=
+    (Http.Effect.Router.empty (Q := Db.QueryM WsHitDb String) (Cmd := Db.TxnM WsHitDb String)).mount
       ({ auth := { origin := some "https://ws.example" }
          endpoints := [
           Http.Effect.Endpoint.eff "count" (Http.TypedRoute.get (.seg "count"))
@@ -936,7 +936,7 @@ def routerWsLive : Async (List (String × Bool)) := do
         Http.Effect.SubRouter (Db.QueryM WsHitDb String) (Db.TxnM WsHitDb String) Unit)
   let liveKey := (Auth.Keys.of (.of "router-ws-live-key-0123456789012".toUTF8)).current
   let running ← Http.serve
-    (Http.App.serveEffect router (mem.store WsHitDb String [hits.table.name]) id
+    (Http.App.serve router (mem.store WsHitDb String [hits.table.name]) id
       (opts := { live := { keys := [liveKey] }, announcements := some mem.announcements }))
     { port := 0, cores := 4 }
   let port := running.port
@@ -953,7 +953,7 @@ def routerWsLive : Async (List (String × Bool)) := do
     let countResp ← Http.Client.fetch port { method := .get, path := ["count"] }
     p.send .close (closePayload 1000 "done")
     discard <| within 10000 running.stop
-    return [("router+websocket: EffectRouter, liveQuery, and WsEndpoint share one DbM store and inherit auth.origin",
+    return [("router+websocket: Router, liveQuery, and WsEndpoint share one DbM store and inherit auth.origin",
       missingOrigHead.startsWith "HTTP/1.1 403" && head.startsWith "HTTP/1.1 101" && got1.isSome
         && edgeResp.status == 200 && String.fromUTF8? edgeResp.body == some "edge=2"
         && countResp.status == 200 && String.fromUTF8? countResp.body == some "2"

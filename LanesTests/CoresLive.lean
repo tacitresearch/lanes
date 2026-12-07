@@ -31,8 +31,8 @@ def renderResult : Db.Outcome String A → Response
   | .aborted _ | .failed _ => .text "failed\n" 503
   | .unknown _ => .text "unknown\n" 504
 
-def router : Effect.EffectRouter CoreQ CoreCmd :=
-  Effect.EffectRouter.empty.mount (U := Unit) {
+def router : Effect.Router CoreQ CoreCmd :=
+  Effect.Router.empty.mount (U := Unit) {
     endpoints := [
       Effect.Endpoint.eff "commit" (Route.get (.seg "commit")).toTyped
         (policy := { csrf := false, securityHeaders := false })
@@ -741,7 +741,7 @@ def acceptBurst : IO (List (String × Bool)) := do
     server.stop.block
     return [(name, unwritten.isEmpty && waiting.isEmpty)]
 
-/-- `App.serveEffect` serves pure, `.query`, `.hashPassword`/`.verifyPassword`, custom `Ext`,
+/-- `App.serve` serves pure, `.query`, `.hashPassword`/`.verifyPassword`, custom `Ext`,
 chunked `.stream`, pull-based `O(1)`-RAM `.streamPull`, and stateful `.ws` routes (with typed
 state `S` and `onDisconnect`), applying CORS/security headers uniformly and recording real `Ops`
 access logs and metrics for HTTP, streams, and WebSockets. -/
@@ -796,7 +796,7 @@ def effectRouterLive : IO (List (String × Bool)) := do
               [.query 1 (fun () => s!"{tag}:{n}") fun _ => []] }
     ]
   }
-  let effRouter : Effect.EffectRouter (fun α => Unit → α) (fun α => Unit → α) (fun α => IO α) :=
+  let effRouter : Effect.Router (fun α => Unit → α) (fun α => Unit → α) (fun α => IO α) :=
     { endpoints := sub.mount }
   let backend : Cores.EffectBackend (fun α => Unit → α) (fun α => Unit → α) String := {
     State := Unit
@@ -817,7 +817,7 @@ def effectRouterLive : IO (List (String × Bool)) := do
             onDisconnect := fun n => [.publish "disc-topic" (.text s!"final={n}")] }
     ]
   }
-  let fullRouter : Effect.EffectRouter (fun α => Unit → α) (fun α => Unit → α) (fun α => IO α) :=
+  let fullRouter : Effect.Router (fun α => Unit → α) (fun α => Unit → α) (fun α => IO α) :=
     { endpoints := effRouter.endpoints ++ discSub.mount }
   let discBridge : Hub.Bridge := {
     publish := fun topic m => do
@@ -931,7 +931,7 @@ def effectRouterLive : IO (List (String × Bool)) := do
 1. `Request.peerAddr` is populated on real TCP (`127.0.0.1`) and IP `RateLimit` fires on `.pure`
    routes mounted under a `SubRouter`.
 2. `lanes_loop_close(0)` never closes stdin.
-3. On-loop `App.serveEffect` with `Memory.Database.store` runs DB `.query` and `.txn`
+3. On-loop `App.serve` with `Memory.Database.store` runs DB `.query` and `.txn`
    routes directly on the core loop with `offload_max := 0` (zero offload threads). -/
 def f2LiveRegressions : IO (List (String × Bool)) := do
   -- 1. lanes_loop_close(0) guard: calling Loop.close 0 must be a no-op (not close stdin).
@@ -988,9 +988,9 @@ def f2LiveRegressions : IO (List (String × Bool)) := do
           return res.toResponse (fun v => .text (v.map (·.2) |>.getD "missing")) (fun e => .text e 400)
     ]
   }
-  let router : Effect.EffectRouter (Db.QueryM Db.Schema String) (Db.TxnM Db.Schema String) :=
+  let router : Effect.Router (Db.QueryM Db.Schema String) (Db.TxnM Db.Schema String) :=
     { endpoints := rlSub.mount ++ dbSub.mount }
-  let server ← Http.serve (App.serveEffect router (mem.store Db.Schema String) id)
+  let server ← Http.serve (App.serve router (mem.store Db.Schema String) id)
     { port := 0, cores := 1, offload_max := 0 }
   let port := server.port
   stopOnThrow server do

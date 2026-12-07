@@ -53,8 +53,8 @@ def request (b : String) (parts : List Part) : Request :=
 def uploadRoute : TypedRoute Unit := TypedRoute.post (.seg "upload")
 
 /-- Answers a form with its text fields and the name, type and size of its file. -/
-def formRouter : Http.Effect.EffectRouter (Db.QueryM Unit String) (Db.TxnM Unit String) :=
-  (Http.Effect.EffectRouter.empty (Q := Db.QueryM Unit String) (Cmd := Db.TxnM Unit String)).mount
+def formRouter : Http.Effect.Router (Db.QueryM Unit String) (Db.TxnM Unit String) :=
+  (Http.Effect.Router.empty (Q := Db.QueryM Unit String) (Cmd := Db.TxnM Unit String)).mount
     ({ endpoints := [
         Http.Effect.Endpoint.eff "upload" uploadRoute
           (policy := { csrf := false, securityHeaders := false })

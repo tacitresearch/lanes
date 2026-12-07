@@ -37,7 +37,7 @@ An application is a stateless process that keeps nothing it cannot lose.
   or SQLite through the typed store, S3 for objects, Redis, and payment/email services via outbox
   jobs.
 
-A request to a web application takes this path on per-core loops (`Http.App.serveEffect`), as in
+A request to a web application takes this path on per-core loops (`Http.App.serve`), as in
 what `lanes new` writes (`examples/counter`) and `examples/rookery` (with its mounted browser and
 API `SubRouter`s, off-core Argon2id extension effect, and live timeline), on PostgreSQL:
 
@@ -45,7 +45,7 @@ API `SubRouter`s, off-core Argon2id extension effect, and live timeline), on Pos
    (`Http.Cores.serveDispatch`). One thread accepts, and gives each connection to the core that
    holds the fewest (`Http.Acceptor`).
 2. The router parses the request into a typed value, enforces body size, CORS, authentication,
-   role authorization, and CSRF rules (`Effect.EffectRouter.decide`), and produces a pure
+   role authorization, and CSRF rules (`Effect.Router.decide`), and produces a pure
    `Effect.RouteEff` computation (pure routes finish inline on the core; crypto, outbound HTTP, or
    app extensions offload via `Cores.Place.offloadCancellable`).
 3. The gate admits it, or answers `503` (`Gate.Pending.admit`).
@@ -68,16 +68,16 @@ The store tries a transaction again on a conflict, at the same `Moment` and memo
 transaction is all the request does, so trying it again repeats nothing.
 
 The gate's ordered-set implementation (`Gate.Pending`) is proved equivalent to the bounded list
-reference (`Lanes/Web/Http/GateSound.lean`), and `EffectRouter.decide` policy enforcement (auth, CSRF,
-body limits, CORS, security headers) is proved in `Lanes/Web/Http/EffectRouterSound.lean` and
+reference (`Lanes/Web/Http/GateSound.lean`), and `Router.decide` policy enforcement (auth, CSRF,
+body limits, CORS, security headers) is proved in `Lanes/Web/Http/RouterSound.lean` and
 `Lanes/Web/Http/CorsSound.lean`. `docs/CLAIMS.md` gives every claim and its premises. A core has
 a gate, a share of the pool and connections of its own, and nothing a request touches leaves its
 thread.
 
 Every application is served by one function, `Http.serve` (`Lanes/Web/IO/Cores.lean`), given an
-`Http.App`: `App.serveEffect` (an `Effect.EffectRouter` with its WebSocket routes and `Http.Hub`,
+`Http.App`: `App.serve` (an `Effect.Router` with its WebSocket routes and `Http.Hub`,
 over a `Db.Store`) or `App.respond` (a pure handler). `App.serveBackend` is the layer under
-`App.serveEffect`, over per-core `Cores.EffectBackend` drivers; the server's own tests build
+`App.serve`, over per-core `Cores.EffectBackend` drivers; the server's own tests build
 drivers by hand for it. `ServerConfig` holds the server options, `arrive` among them.
 `serve` says on standard error where it serves (`Ops.startNotice`).
 
@@ -85,7 +85,7 @@ A transaction's effects leave after its commit: as jobs, and as what live routes
 
 | Kind of thing | What it is | In Lanes |
 | --- | --- | --- |
-| Pure code | decides | an application's functions, `DbM` transactions, `EffectRouter` endpoints, and protocol steps |
+| Pure code | decides | an application's functions, `DbM` transactions, `Router` endpoints, and protocol steps |
 | Rows | what a transaction writes | jobs, idempotency keys, domain tables (`lanes_data schema`) |
 | In-memory owners | live state of one process | connections, live watches, WebSocket hubs |
 | Adapters | the IO at the edge | the HTTP server, the PostgreSQL/SQLite/Redis/S3 clients, `LISTEN/NOTIFY` |
@@ -114,7 +114,7 @@ transaction ── writes, in its commit ──┬── a job ─────�
   with its version (`Db.Version`, PostgreSQL's snapshot) and spans (`SqlOp.spans`), and announces
   each commit's changes to live tables (`Db.Announcements`): in memory in process, on
   PostgreSQL as a row of a table each instance reads (`Lanes/Services/Postgres/Live.lean`).
-- `App.serveEffect` serves live routes beside regular endpoints (`Lanes/Web/IO/Live.lean`,
+- `App.serve` serves live routes beside regular endpoints (`Lanes/Web/IO/Live.lean`,
   `docs/LIVE.md`): a live query's response carries an encrypted and authenticated token of what it
   read, and stateless POST `/_lanes/live` subscriptions tell clients which routes to refetch.
 
@@ -135,7 +135,7 @@ A store is behind an interface.
   computations (`Lanes/Db/DbM.lean`) executed against a `Db.Store` (`Lanes/Web/CoresTypes.lean`),
   the one interface the memory, PostgreSQL and SQLite databases each make with `Database.store`.
   Every call ends in a `Db.Outcome` (`Lanes/Db/Retry.lean`).
-- `App.serveEffect` serves an `Effect.EffectRouter` directly on per-core event loops
+- `App.serve` serves an `Effect.Router` directly on per-core event loops
   (`Lanes/Web/IO/Router.lean`, `Lanes/Web/IO/Store.lean`); `Db.Worker.start` runs a
   jobs table's lease worker on a store's transactions (`Lanes/Web/IO/Jobs.lean`).
 - An application is generic in its store, and only its `main` names one.

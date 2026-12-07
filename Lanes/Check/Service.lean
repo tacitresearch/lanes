@@ -425,9 +425,9 @@ def Routes.task {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Ty
   | .ext op k => task rt observe (k (rt.ext op))
 
 def Routes.decide {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {S E OQ OA R : Type}
-    [Tables S]     (rt : Routes Q Cmd Ext S E OQ OA) (router : EffectRouter Q Cmd Ext E) (observe : Response → R)
+    [Tables S]     (rt : Routes Q Cmd Ext S E OQ OA) (router : Router Q Cmd Ext E) (observe : Response → R)
     (request : Request) : Program S E OQ OA R :=
-  rt.task observe (router.decide (EffectRouter.prepareRequest request))
+  rt.task observe (router.decide (Router.prepareRequest request))
 
 end Routes
 

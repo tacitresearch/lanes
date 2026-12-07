@@ -19,8 +19,8 @@ abbrev SlowQ : Type → Type := fun _ => Empty
 inductive SlowCmd : Type → Type where
   | wait : SlowCmd Unit
 
-def slowRouter : Effect.EffectRouter SlowQ SlowCmd :=
-  Effect.EffectRouter.empty.mount (U := Unit) {
+def slowRouter : Effect.Router SlowQ SlowCmd :=
+  Effect.Router.empty.mount (U := Unit) {
     endpoints := [
       { name := "slow"
         method := .get

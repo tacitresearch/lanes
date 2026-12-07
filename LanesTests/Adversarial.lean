@@ -197,8 +197,8 @@ private def rfcHeadSseDefaultsTest : Bool :=
     headers := [("origin", "https://example.com"), ("access-control-request-method", "HEAD")] }
   let preResp := corsCfg.preflight? preReq
   let getRoute : TypedRoute Unit := TypedRoute.get (.seg "items")
-  let router : Http.Effect.EffectRouter (Db.QueryM Unit String) (Db.TxnM Unit String) :=
-    ({ Http.Effect.EffectRouter.empty (Q := Db.QueryM Unit String) (Cmd := Db.TxnM Unit String) with cors := some corsCfg }).mount
+  let router : Http.Effect.Router (Db.QueryM Unit String) (Db.TxnM Unit String) :=
+    ({ Http.Effect.Router.empty (Q := Db.QueryM Unit String) (Cmd := Db.TxnM Unit String) with cors := some corsCfg }).mount
       ({ endpoints := [
           Http.Effect.Endpoint.eff "items" getRoute (policy := { csrf := false })
             (fun () () _ => .pure (Response.text "hello")),

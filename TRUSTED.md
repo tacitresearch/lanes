@@ -230,11 +230,11 @@ Trusted of every C file (`native/`):
 
 - **Does:** `Http.serveDispatch` serves on threads, each on a CPU of its own with a loop over its
   sockets, and one more that accepts, what stands behind each core's gate (`Cores.Behind`):
-  typed `EffectRouter`s with their WebSocket routes and `Http.Hub` (`Http.App.serveEffect`), and
+  typed `Router`s with their WebSocket routes and `Http.Hub` (`Http.App.serve`), and
   pure request handlers (`Http.App.respond`). The C binds non-blocking TCP sockets, their readiness (epoll, kqueue, or
   experimental wepoll/IOCP on Windows) and a wake pipe. The Lean does what `Acceptor.next`,
   `Acceptor.decide`, `Acceptor.offered`, `Acceptor.settle`, `Conn.step`, `Gate.Pending.admit`,
-  `Gate.Pending.receive`, `Gate.Pending.expire`, `EffectRouter.decide`, `Ops.front`,
+  `Gate.Pending.receive`, `Gate.Pending.expire`, `Router.decide`, `Ops.front`,
   `Streaming.ask`, `Streaming.sentDue` and `Offload`'s functions return, and reads and ends a
   connection, in the clear or through its TLS session, as `Channel.next`, `Channel.drained` and
   `Channel.settle` return.
@@ -293,7 +293,7 @@ Trusted of every C file (`native/`):
     session has nothing to give. Without `tls` nothing of TLS is loaded or called.
   - *The path.* Each core has its own gate, with an equal share of `maxPending`, and its own
     request ids, a stride of 2^48 apart (`Cores.idSpan`). Each call it starts is the one
-    `EffectRouter.decide` returned, and each reply it hands the gate is rendered once for that
+    `Router.decide` returned, and each reply it hands the gate is rendered once for that
     call's id.
   - *Refused.* An input that what stands behind the gate refuses is answered `503`: the gate
     arms a request right after it forwards its input, and the core answers that request.
@@ -334,7 +334,7 @@ Trusted of every C file (`native/`):
 `Lanes/Web/IO/Store.lean`, 44 lines\
 `Lanes/Web/IO/Router.lean`, 615 lines
 
-- **Trusted:** `Http.App.serveEffect` runs pure `RouteEff` branches inline on the core loop, dispatch `.query`, `.liveQuery`, and `.txn` directly to each
+- **Trusted:** `Http.App.serve` runs pure `RouteEff` branches inline on the core loop, dispatch `.query`, `.liveQuery`, and `.txn` directly to each
   core's `Cores.EffectDriver`, and offload `.hashPassword`, `.verifyPassword`, `.httpCall`, `.ext`,
   and `.ext`-bearing streaming pulls via `Cores.Place.offloadCancellable`. A socket's correlated
   calls are admitted, completed and expired as `Effect.WsCalls` returns, and a request for a
