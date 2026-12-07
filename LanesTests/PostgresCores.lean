@@ -312,7 +312,7 @@ def pooled : IO (List (String × Bool)) := do
   let onEngine ← (both.checkout 5000).block
   let coreShed := match onEngine with | .ok _ => true | .error _ => false
   if let .ok (conn, s) := onEngine then (both.checkin conn s).block
-  let onCoreAgain ← get server.port "count"
+  let onCoreAgain ← (get server.port "count").toBaseIO
   server.stop.block
   both.close.block
   return [
@@ -323,6 +323,6 @@ def pooled : IO (List (String × Bool)) := do
     ("postgres pool on a server: close refuses the client waiting and leaves the connection in a client's hands",
       closedOut),
     ("postgres pool on a server: a core sheds its idle connection for the engine, and the engine its for the core",
-      onCore.1 == 200 && coreShed && onCoreAgain.1 == 200) ]
+      onCore.1 == 200 && coreShed && (onCoreAgain.toOption.map (·.1)) == some 200) ]
 
 end LanesTests.PostgresCores
