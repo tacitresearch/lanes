@@ -177,14 +177,7 @@ private def mintEffectLiveToken (liveRunner : Option Live.Runner) (req : Request
     let now_s ← match ← Clock.wallMs.toBaseIO with
       | .ok ms => pure (ms / 1000)
       | .error _ => pure 0
-    let session := runner.opts.sessionOf req
-    let route := if topic.startsWith "/" then topic else Live.Runner.route req
-    let w : Live.Watch := { route, version := v, spans }
-    let tok := w.tokenWithMax runner.keys (now_s + runner.opts.token_s) session runner.opts.token_max
-    let old? := (req.header? Live.watchingHeader).bind fun t =>
-      Live.Watch.ofTokenWithMax? runner.keys now_s t session runner.opts.token_max
-    let again := Live.rewatch old? w
-    return { topic, version := v.xmax, token := tok, versionHeader := some (Live.version v), rewatch := again }
+    return Live.Runner.mint runner.opts runner.keys now_s req topic v spans
 
 /-- Serve an `Effect.EffectRouter Q Cmd Ext E` directly on per-core event loops using an on-loop
 `Cores.EffectBackend Q Cmd E`, which `App.serveEffect` makes of a store:

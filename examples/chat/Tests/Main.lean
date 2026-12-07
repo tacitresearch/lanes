@@ -186,4 +186,5 @@ def main (args : List String) : IO UInt32 := do
   Lanes.Testing.report args
     ([← Lanes.Testing.build "the proofs and their axiom gate" ["Proofs.Axioms"],
       Chat.ServiceTests.result]
+      ++ Chat.ServiceTests.liveResults
       ++ Lanes.Testing.Result.tests (front ++ (← servedInMemory) ++ (← onPostgres)))

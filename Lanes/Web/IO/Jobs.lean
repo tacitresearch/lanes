@@ -58,6 +58,11 @@ def Program.perform {S E Q A R : Type} [Tables S] (store : Store S E)
       | .ok o => pure o
       | .error e => pure (.unknown (toString e))
     perform store call kind (k outcome)
+  | .watch q k => do
+    let outcome ← match ← observing (store.watch kind q) with
+      | .ok o => pure o
+      | .error e => pure (.unknown (toString e))
+    perform store call kind (k outcome)
   | .call request deadline_ms k => do
     let reply ← match ← observing (call request deadline_ms) with
       | .ok r => pure r

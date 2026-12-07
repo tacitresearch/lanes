@@ -5,10 +5,43 @@ route read may have changed, and the client fetches the route again (or dispatch
 `lanes:changed` event for HTMX). The server pushes no data of its own: a refetch goes through
 the same `EffectRouter` endpoint, session check, and encoding as the first fetch.
 
+## What a subscriber is promised
+
+A subscriber is a page that shows a live route. `Check.Service.Live.model`
+(`Lanes/Check/ServiceLive.lean`) is the service with its live routes, and states the promise:
+
+- **At a version.** What a subscriber shows is what its route answers on the database the store
+  held at the version shown (`Service.Live.Honest`).
+- **Never back.** The version a subscriber shows never goes back (`Service.Live.shown_forward`).
+- **In time.** A subscriber behind a commit that changed what its watch reads is in time shown an
+  answer at a version that saw the commit, or stops watching (`Service.Live.catchesUp`). This
+  holds of runs weakly fair to the service's tasks, to each instance hearing and telling, and to
+  each subscriber sending its watch and pulling.
+
+At each limit and fault:
+
+- **The store fails or does not answer a fetch.** The response is not rendered: the subscriber
+  keeps what it shows and fetches again. A write not answered that commits late is announced when
+  it commits.
+- **A crash between a commit and its announcement.** There is none to lose: the announcement is
+  part of the commit ("On PostgreSQL"). An instance that starts again holds no watch and hears
+  `lost`; its subscribers' streams end, and each opens a stream, watches and fetches again.
+- **A subscriber cut off.** Its instance lets go of its watches. It opens a stream again and
+  watches under the version it shows, so a commit it missed marks its watch at once
+  (`Db.Live.missed`), and it fetches again.
+- **An announcement lost.** A listener that fell behind hears `lost`, and every watch of its
+  instance is told (`resync`). One lost with nothing to say so is told only by a re-check
+  ("Timing"), which no fair run owes: without one the subscriber stays behind.
+- **Several instances.** Each hears the store's announcements itself, through the database, so a
+  subscriber is told by its own instance of a write any instance made.
+
+`docs/CLAIMS.md` ("The checker", "Chat") says which of these are proved and which model-checked.
+
 ## The pieces
 
 - `Db.Live` (`Lanes/Db/Live.lean`) is the pure indexed machine of an instance's watches,
-  model-checked in `LanesTests/LiveWatch.lean`.
+  model-checked alone in `LanesTests/LiveWatch.lean` and with the service in
+  `Check.Service.Live.model`.
 - A store answers a live query (`Effect.RouteEff.runLiveQuery` via `Cores.EffectDriver.liveQuery`)
   with the version it read at and the spans it read (`SqlOp.spans`), and announces each commit's
   changes to the declared `liveTables` (`Db.Announcements`).

@@ -22,6 +22,7 @@ def Keeps (I : S → Prop) : Program S E Q A R → Prop
   | .done _ => True
   | .query _ k => ∀ o, Keeps I (k o)
   | .txn c k => c.Preserves I ∧ ∀ o, Keeps I (k o)
+  | .watch _ k => ∀ o, Keeps I (k o)
   | .call _ _ k => ∀ reply, Keeps I (k reply)
 
 theorem Keeps.rest {I : S → Prop} : ∀ (seen : List (Seen S A)) {t : Program S E Q A R},
@@ -39,6 +40,7 @@ def Front (Txn : ∀ {β : Type}, TxnME S E β → Prop) : Program S E Q A R →
   | .done _ => True
   | .query _ k => ∀ o, Front Txn (k o)
   | .txn t k => Txn t ∧ ∀ o, Front Txn (k o)
+  | .watch _ k => ∀ o, Front Txn (k o)
   | .call .. => False
 
 theorem Front.imp {Txn Txn' : ∀ {β : Type}, TxnME S E β → Prop}
@@ -47,6 +49,7 @@ theorem Front.imp {Txn Txn' : ∀ {β : Type}, TxnME S E β → Prop}
   | .done _, _ => trivial
   | .query _ _, hp => fun o => Front.imp h (hp o)
   | .txn _ _, hp => ⟨h _ hp.1, fun o => Front.imp h (hp.2 o)⟩
+  | .watch _ _, hp => fun o => Front.imp h (hp o)
   | .call .., hp => hp
 
 variable (app : App X S E Q A R D OE) {I : S → Prop}
@@ -88,6 +91,10 @@ theorem stepTask_db (hkeeps : ∀ x, Keeps I (app.task x)) {s s' : State X S A R
     · have hdb : s'.db = s.db :=
         storeFaults_db (lose := fun s => { s with lost := s.lost ++ [r] }) (fun _ => rfl) h
       exact hdb ▸ hs
+  · simp only [List.mem_cons, Prod.mk.injEq] at h
+    rcases h with ⟨-, rfl⟩ | h
+    · exact hs
+    · exact storeFaults_db (fun _ => rfl) h ▸ hs
   · split at h
     · simp only [List.mem_singleton, Prod.mk.injEq] at h
       obtain ⟨-, rfl⟩ := h; exact hs
@@ -161,7 +168,7 @@ theorem Routes.task_keeps {Q' : Type → Type u} {Cmd : Type → Type v} {Ext : 
   induction e with
   | pure _ => trivial
   | query _ _ ih => exact fun o => ih o
-  | liveQuery _ _ _ ih => exact fun o => ih o _
+  | liveQuery _ _ _ ih => exact fun _ => ih _ _
   | txn c _ ih => exact ⟨hcmd c, fun o => ih o⟩
   | hashPassword _ _ ih => exact ih _
   | verifyPassword _ _ _ ih => exact ih _
@@ -190,7 +197,7 @@ theorem Routes.task_front {Q' : Type → Type u} {Cmd : Type → Type v} {Ext : 
   induction e with
   | pure _ => trivial
   | query _ _ ih => exact fun o => ih o
-  | liveQuery _ _ _ ih => exact fun o => ih o _
+  | liveQuery _ _ _ ih => exact fun _ => ih _ _
   | txn c _ ih => exact ⟨⟨c, rfl⟩, fun o => ih o⟩
   | hashPassword _ _ ih => exact ih _
   | verifyPassword _ _ _ ih => exact ih _

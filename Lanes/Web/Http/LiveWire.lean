@@ -564,7 +564,7 @@ structure Pending where
   resync : Bool := false
   refused : List Nat := []
   changed : List Nat := []
-  deriving DecidableEq, Repr
+  deriving DecidableEq, Repr, Hashable
 
 def addNew (l : List Nat) (q : Nat) : List Nat := if l.contains q then l else l ++ [q]
 

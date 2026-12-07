@@ -236,7 +236,10 @@ its directory layers (`Directory == Library == Layer`, `LanesCli/Layers.lean`): 
   handlers among them, take their steps in any order over one database and one outside service,
   with crashes and a store that fails. It refines the store's step relation
   (`Lanes/Check/ServiceStoreSound.lean`), and a proof about it is given task by task
-  (`Lanes/Check/ServiceTasksSound.lean`). `Lanes/Check/Bridge.lean` is the same search for a
+  (`Lanes/Check/ServiceTasksSound.lean`). `Lanes/Check/ServiceLive.lean`
+  (`Check.Service.Live.model`) is the service with its live routes: the store's announcements,
+  each instance's live machine and subscribers that fetch again when told
+  (`Lanes/Check/ServiceLiveSound.lean`). `Lanes/Check/Bridge.lean` is the same search for a
   `Model.Process`, which adapters' state machines are. `Lanes/Check/`. Gate:
   `LanesTests/Axioms/Check.lean`.
 - **The proof layer**: `Lanes.Proofs` and `Lanes.Semantics` re-export soundness theorems,
