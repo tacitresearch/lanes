@@ -393,7 +393,7 @@ inductive ListenerTickAction (S : Type) where
   | probeAsk (line : Wire.LineOf S) (probe : Listen.Probe)
   | probeSleep (phase : BgListenPhaseOf S)
 
-/-- Pure per-tick decision for a `BgListener` (reconnect, connect/subscribe timeout, or liveness probe). -/
+/-- Pure per-tick decision for a `BgListenerOf` (reconnect, connect/subscribe timeout, or liveness probe). -/
 def BgListenPhaseOf.tick {S : Type} (phase : BgListenPhaseOf S) (client : Client.Config)
     (retry_ms quiet_ms answer_ms now : Nat) : ListenerTickAction S :=
   match phase with

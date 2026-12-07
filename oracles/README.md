@@ -189,8 +189,8 @@ What they run on:
   and ids.
 - `edges`, `histories` and `faults` run on a connection of their own
   (`LanesTests/Oracle/Service/Wire.lean`): a socket and the pure connection, `Postgres.Conn.step`.
-  They follow the same pure functions as the driver (`Sql.start`, `Sql.reply`, `Sql.committed`,
-  `Retry.next`) and use nothing of `Lanes/Services/Postgres/IO/`.
+  They follow the same pure functions as the driver (`Typed.DbMLiveStage.begin`,
+  `Typed.DbMLiveStage.next`, `Typed.DbMLiveStage.advance`, `Retry.next`) and use nothing of `Lanes/Services/Postgres/IO/`.
 - Their schema (`LanesTests/Oracle/Service/Pg.lean`) has each column type as a key, as an index
   column and as a nullable column, a key of four columns, a table of key columns only, two
   unique indexes on one table, and a jobs table.
@@ -201,7 +201,7 @@ What they run on:
 
 `edges` (`LanesTests/Oracle/Service/Edges.lean`), one call at a time:
 
-- 80,000 calls. Every answer is compared with `Txn.run`. After each 40 calls the rows are read
+- 80,000 calls. Every answer is compared with the Lean meaning of its steps (`Pg.runSteps`). After each 40 calls the rows are read
   by SQL the store does not write, text and bytes as hex, and compared with the model's.
 - Every value of the pools is written as a key and as an index value, and each table is scanned
   by its key and by each index, both ways.
@@ -224,7 +224,7 @@ What they run on:
   passed over when PostgreSQL says its request waits for a lock (`pg_blocking_pids`, asked on a
   connection of its own); a reply that is only slow is waited for, so the order is the chosen one
   on a loaded machine too.
-- Each call is recorded when it begins and when its result is known. `State.run` then checks
+- Each call is recorded when it begins and when its result is known. `Pg.allows` then checks
   that some order of the calls, each inside its own span, gives every answer and the rows read
   at the end.
 - A run also fails when a call fails for anything but a conflict or an abort its steps allow,
@@ -252,7 +252,7 @@ What they run on:
 - 2,000 calls of one attempt. At a request chosen at random, `COMMIT` included, the client
   closes its socket once the request is sent, or the backend is ended (`pg_terminate_backend`)
   before or after the request is sent.
-- Once the backend is gone every row is read, and `State.run` checks the run: committed took
+- Once the backend is gone every row is read, and `Pg.allows` checks the run: committed took
   effect, failed did not, unknown did either.
 - A call is answered unknown only when the last request it sent was its `COMMIT`. A call
   whose backend was ended before `COMMIT` was sent never took effect.
@@ -324,7 +324,8 @@ Each service's protocol modules and models (`Lanes/Services/README.md`).
 | `Lanes/Services/S3/Refresh.lean` | | A policy, not a format: proved (`Lanes.S3.Refresh.current_fresh`, `Lanes.S3.Refresh.refresh_in_time`) and model-checked against a model of the metadata service (`LanesTests/S3Refresh.lean`) |
 | `Lanes/Services/S3/Testing.lean` | | A fake for tests, not a client: it checks signatures with the client's own `SigV4`, so the client is compared with moto and botocore, not with it |
 | `Lanes/Services/S3/Xml.lean` | `oracles/go/xml` | |
-| `Lanes/Services/Sqlite/Attempt.lean` | `LanesTests/Sqlite/Sql.lean` | An attempt's requests, not a format: generated transactions run through `Stage.next` against SQLite itself; proved (`Sqlite.Stage.next_committed`) |
+| `Lanes/Services/Sqlite.lean` | | Imports the modules below |
+| `Lanes/Services/Sqlite/Attempt.lean` | `LanesTests/Sqlite/Sql.lean` | An attempt's requests, not a format: generated transactions run through `Sqlite.DbMStage.next` against SQLite itself; proved (`Sqlite.DbMStage.next_committed`) |
 | `Lanes/Services/Sqlite/Basic.lean` | `LanesTests/Sqlite/Binding.lean` | SQLite's values and result codes, as the SQLite linked gives them; where a reply stops against its Lean reference (`Answer.bounded`) |
 | `Lanes/Services/Sqlite/Store.lean` | `oracles/sqlite/sqlite.jsonl` | The store's own tables and the catalog's columns, not a format: against SQLite itself (`LanesTests/Sqlite/Store.lean`) |
-| `Lanes/Services/Sqlite/Sql.lean` | `LanesTests/Sqlite/Sql.lean` | Every answer of 520 generated calls, and the tables after them, against `Op.apply`, on the SQLite linked; a value reads back from its parameter (`Sqlite.Sql.decode_param`) |
+| `Lanes/Services/Sqlite/Sql.lean` | `LanesTests/Sqlite/Sql.lean` | Every answer of 520 generated calls, and the tables after them, against `SqlOp.apply`, on the SQLite linked; a value reads back from its parameter (`Sqlite.Sql.decode_param`) |

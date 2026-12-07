@@ -521,7 +521,7 @@ lanes_data schema SqIdSchema where
   items : Int64 => SqIdItem := id_items
 
 /-- SQLite `DbM` lazy retry-memoized `freshId` (`CallFlow.takeId`) across `block` boundaries and `SQLITE_BUSY`. -/
-def dbmIdMemo : IO (List (String × Bool)) := do
+def freshIdAcrossRetries : IO (List (String × Bool)) := do
   let ref := SqIdSchema.itemsRef
   -- 1. On :memory: with block := 2, a single TxnM allocating 5 freshIds after a write refills without deadlocking
   let memDb ← Sqlite.Database.open ":memory:" (cfg := { block := 2 })
@@ -554,7 +554,7 @@ def dbmIdMemo : IO (List (String × Bool)) := do
   let rawWriteBlocked ← (memDb.runRawQuery rawWriteQ).block
   let rawReadAfter ← (memDb.runRawQuery rawReadQ).block
   -- 2. Lazy: a TxnM without freshId does not advance lanes_ids
-  let path ← tempFile "idmemo_lazy.db"
+  let path ← tempFile "fresh_id_lazy.db"
   let mig := Migration.ofOps "0001_id_items" [.createTable id_items.table]
   let fileDb ← Sqlite.Database.openMigrations path [mig] (cfg := { block := 4, busy_ms := 0, attempts_max := 20, backoff_ms := 10, backoffMax_ms := 20 })
   let fProbs ← (fileDb.prepareSchema [id_items.table]).block
@@ -593,6 +593,6 @@ def dbmIdMemo : IO (List (String × Bool)) := do
 def live : IO (List (String × Bool)) :=
   return (← tables) ++ (← ids) ++ (← locked) ++ (← bounds) ++ (← served) ++ (← retriedOnLoops)
     ++ (← expiredOnLoops) ++ (← child) ++ (← childInMemory) ++ (← hashes)
-    ++ (← liveAnnouncements) ++ (← dbmIdMemo) ++ classified
+    ++ (← liveAnnouncements) ++ (← freshIdAcrossRetries) ++ classified
 
 end LanesTests.Sqlite.Store

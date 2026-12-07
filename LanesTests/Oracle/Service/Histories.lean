@@ -12,7 +12,7 @@ goes on to another client when the server says one waits for a lock (`pg_blockin
 on a connection of its own), so the interleaving is the one `picks` gives however slow a reply.
 Each call is recorded when it begins and
 when its result is known, with every answer, and the run is checked against the model
-(`State.run`): some order of the calls, each inside its own span, one at a time, gives every
+(`Pg.allows`): some order of the calls, each inside its own span, one at a time, gives every
 answer and the rows read at the end.
 
 - **Shapes.** The interleavings known to be delicate (`shapes`), which carry the check. All

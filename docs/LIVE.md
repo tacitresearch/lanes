@@ -46,11 +46,11 @@ At each limit and fault:
 - `Db.Live` (`Lanes/Db/Live.lean`) is the pure indexed machine of an instance's watches,
   model-checked alone in `LanesTests/LiveWatch.lean` and with the service in
   `Check.Service.Live.model`.
-- A store answers a live query (`Effect.RouteEff.runLiveQuery` via `Cores.EffectDriver.liveQuery`)
+- A store answers a live query (`Effect.RouteEff.runLiveQuery` via `Cores.EffectDriver.watchQuery`)
   with the version it read at and the spans it read (`SqlOp.spans`), and announces each commit's
   changes to the declared `liveTables` (`Db.Announcements`).
 - `Lanes/Web/IO/Live.lean` (backed by pure `Lanes/Web/LiveState.lean`) runs the live machine
-  beside `Http.App.serve`, which starts it when `EffectOptions.live.keys` and
+  beside `Http.App.serve`, which starts it when `Live.Options.keys` (`EffectOptions.live`) and
   `EffectOptions.announcements` are configured.
 - `Lanes/Web/Http/LiveWire.lean` holds the wire format of versions, spans, encrypted tokens, and
   `POST /_lanes/live` subscription handles, paths, headers, and bounds.
@@ -80,9 +80,9 @@ Http.serve (Http.App.serve router store id (opts := opts)) serverConfig
 - On PostgreSQL, pass `liveTables` to `db.prepareSchema AppDb.schema liveTables` and
   `db.store AppDb AppError liveTables` so writes touching those tables announce to
   `lanes_announced`.
-- `EffectOptions.live.keys` are `Auth.Signer`s, a key under an id: the first encrypts and
+- `Live.Options.keys` are `Auth.Signer`s, a key under an id: the first encrypts and
   authenticates new tokens, and a token is decrypted and verified with the key of the id it names.
-  `App.serve` enables `/_lanes/live` only when both `live.keys` and `announcements` are
+  `App.serve` enables `/_lanes/live` only when both `keys` and `announcements` are
   present (SQLite serves no live routes).
 - A live query runs directly on the core's loop like any other read: the router dispatches each
   request on the core, and `runLiveQuery` runs on the core's `EffectDriver` with its token

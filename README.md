@@ -193,7 +193,7 @@ apples-to-apples tables in `bench/README.md`):
 | DB writes (`lanes-db-write`) | **32,024 req/s** (4.2 cores) | 32,552 req/s (8.1 cores) | **132.5 µs** vs 249.9 µs (~1.9× less) |
 | Pure HTTP (`lanes-handler`) | **1,330,566 req/s** | 418,808 req/s | **23.8 µs** vs 50.8 µs (~2.1× less) |
 
-On the clean-slate v0.1 stack (unified `Loop` PostgreSQL `Engine.Wire`, prepared statements with
+On the clean-slate v0.1 stack (unified `Loop` PostgreSQL `Postgres.Wire`, prepared statements with
 `BEGIN` pipelining, `DbM`, and `Router` via `App.serve`, measured on 1 server CPU
 against PostgreSQL 16.15 and Go 1.24.3 + `pgxpool`, 3 runs of 3 s, medians in `bench/README.md`),
 Lanes cuts server context switches by **4–5×** (`0.3` vs `1.3` switches/req on reads, `0.4` vs

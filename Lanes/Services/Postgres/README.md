@@ -12,7 +12,7 @@ Status: **checked: model plus oracle**.
   `IO.Promise` bridge for `Session`, `Pool`, and `Listen`), `IO/Listen.lean` (over `BgLoop`, when
   it probes its session, `Probe.lean`), the unified typed store driver `IO/Core.lean` (supporting
   both `Async` callers, v0.1 `DbM` 1-RTT pipelining, `prepare`, and direct HTTP core loops via
-  `Driver.backend`), and `IO/Database.lean`, `Postgres.Database`: PostgreSQL as the store an
+  `Typed.onCores`), and `IO/Database.lean`, `Postgres.Database`: PostgreSQL as the store an
   application's `main` chooses (`Database.store`, a `Db.Store`, `Lanes/Web/CoresTypes.lean`).
 - **Model**: the typed `DbM` store, `Lanes/Db/DbMModel.lean`, for `Postgres.Database`. An application keeps
   its state in the typed store, one pure transaction per request (`AGENTS.md`).

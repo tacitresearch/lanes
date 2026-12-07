@@ -71,7 +71,7 @@ A live route's watch tokens and stateless `/_lanes/live` subscription cookies ar
 authenticated with `Auth.box` by whichever instance answers the request and decrypted by whichever
 instance takes `POST /_lanes/live` or `GET /_lanes/live` (`docs/LIVE.md`).
 
-- `EffectOptions.live.keys` comes from the secret store, the same on every instance, like a
+- `Live.Options.keys` (`EffectOptions.live`) comes from the secret store, the same on every instance, like a
   cookie's key.
 - To rotate, put the new key first under a new id, and keep the old one after it under its own
   id for a day (`Live.Options.token_s`): a token names the id of the key that encrypted it.
@@ -207,7 +207,7 @@ value is never shown. `Environment.describe setup` lists the variables, each wit
 - The process says which on standard error at its start: `lanes: serving on 8 loops`, and if
   the store's calls run on offload threads, why.
 - **Connections**: a `Postgres.Database` enforces `Pool.Config.max` across the whole process via a
-  shared `Engine.Budget` (`Lanes/Services/Postgres/IO/Engine.lean`), shared by all per-core HTTP
+  shared `Postgres.Budget` (`Lanes/Services/Postgres/IO/Engine.lean`), shared by all per-core HTTP
   loops (`Lanes/Services/Postgres/IO/Core.lean`) and the single background `Loop` thread (`BgLoop`,
   used by live-route polling and by `Db.Store.txn` and `Db.Store.query`, which jobs workers
   call), plus one connection per

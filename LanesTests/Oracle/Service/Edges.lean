@@ -9,7 +9,7 @@ Every operation on every column type against a real PostgreSQL, one call at a ti
 (`oracles/postgres`, the oracle `edges`). The schema and the values are
 `LanesTests/Oracle/Service/Pg.lean`'s.
 
-- **Calls at random.** Every answer is compared with the Lean meaning (`Txn.run`) on the
+- **Calls at random.** Every answer is compared with the Lean meaning (`Pg.runSteps`) on the
   database the earlier calls left. After the last call the rows are read by SQL the store does
   not write, text and bytes as the hex of their bytes, and compared with the model's rows.
 - **The largest values.** The longest text and the longest bytes whose insert fits one message

@@ -232,7 +232,7 @@ target sqliteBinding pkg : FilePath := do
 `Package.findModule?` searches `leanLibs` in reverse (`findSomeRev?`). -/
 lean_lib LanesSqlite where
   roots := #[`Lanes.Services.Sqlite]
-  globs := #[.submodules `Lanes.Services.Sqlite]
+  globs := #[.andSubmodules `Lanes.Services.Sqlite]
   moreLinkObjs := #[sqliteBinding, sqliteAmalgamation]
 
 /-! Files that modules embed with `include_str`, which Lake does not track. A library that `needs`

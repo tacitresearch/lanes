@@ -816,7 +816,7 @@ def ownListenersBound : IO (List (String × Bool)) := do
 chunked `.stream`, pull-based `O(1)`-RAM `.streamPull`, and stateful `.ws` routes (with typed
 state `S` and `onDisconnect`), applying CORS/security headers uniformly and recording real `Ops`
 access logs and metrics for HTTP, streams, and WebSockets. -/
-def effectRouterLive : IO (List (String × Bool)) := do
+def appServeLive : IO (List (String × Bool)) := do
   let logged ← IO.mkRef (#[] : Array String)
   let disconnected ← IO.mkRef (none : Option String)
   let sub : Effect.SubRouter (fun α => Unit → α) (fun α => Unit → α) Unit (fun α => IO α) := {
@@ -982,7 +982,7 @@ def effectRouterLive : IO (List (String × Bool)) := do
     let mBody := (String.fromUTF8? m.body).getD ""
     let discVal ← disconnected.get
     return [
-      ("effectRouter: serves pure, query, Ext, password, chunked & O(1)-RAM pull stream, and stateful WS with onDisconnect",
+      ("App.serve: serves pure, query, Ext, password, chunked & O(1)-RAM pull stream, and stateful WS with onDisconnect",
         rPing.status == 200 && String.fromUTF8? rPing.body == some "pong\n"
           && rItem.status == 200 && String.fromUTF8? rItem.body == some "from-query\n"
           && rExt.status == 200 && String.fromUTF8? rExt.body == some "from-ext\n"
@@ -990,12 +990,12 @@ def effectRouterLive : IO (List (String × Bool)) := do
           && rStream.status == 200 && String.fromUTF8? rStream.body == some "part1-part2"
           && rPull.status == 200 && String.fromUTF8? rPull.body == some "c0-c1-c2-"
           && ws101 && wsEcho && discVal == some "final=8"),
-      ("effectRouter: production .stream and .streamPull apply CORS and security headers matching Loopback",
+      ("App.serve: production .stream and .streamPull apply CORS and security headers matching Loopback",
         rStream.header? "access-control-allow-origin" == some "https://eff.example"
           && (rStream.header? "x-content-type-options").isSome
           && rPull.header? "access-control-allow-origin" == some "https://eff.example"
           && (rPull.header? "x-content-type-options").isSome),
-      ("effectRouter: Ops.front records access logs and metrics for HTTP, streams, and WebSockets",
+      ("App.serve: Ops.front records access logs and metrics for HTTP, streams, and WebSockets",
         hasWsLog && hasStreamLog && (mBody.splitOn "lanes_http_requests_total").length > 1) ]
 
 /-- Live regressions for Track F2:
@@ -1077,7 +1077,7 @@ def f2LiveRegressions : IO (List (String × Bool)) := do
         p1.status == 200 && String.fromUTF8? p1.body == some "127.0.0.1"
           && p2.status == 200
           && p3.status == 429),
-      ("effectRouter: on-loop App.serveBackend runs DB .query/.txn with Memory.Database.store and offload_max := 0",
+      ("App.serve: on-loop App.serveBackend runs DB .query/.txn with Memory.Database.store and offload_max := 0",
         wRes.status == 201 && rRes.status == 200 && String.fromUTF8? rRes.body == some "on-loop") ]
 
 /-- `Conn.receive` compacts lazily (`pos * 2 ≥ size`), and `WebSocket.Session.fragments` chunks
@@ -1116,6 +1116,6 @@ def live : IO (List (String × Bool)) :=
     ++ (← arrival) ++ (← fullPipe) ++ (← stopPiped) ++ (← unaccepted) ++ (← haltedCore) ++ (← haltedGate)
     ++ (← expiredCleanup) ++ (← placed) ++ (← unstarted)
     ++ (← driverCancelOn504) ++ (← shutdownAndHaltOrder) ++ (← scalingReuseAndLogRing)
-    ++ (← acceptBurst) ++ (← ownListenersBound) ++ (← effectRouterLive) ++ (← f2LiveRegressions)
+    ++ (← acceptBurst) ++ (← ownListenersBound) ++ (← appServeLive) ++ (← f2LiveRegressions)
 
 end LanesTests.CoresLive

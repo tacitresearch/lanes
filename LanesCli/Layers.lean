@@ -126,7 +126,7 @@ def productionEntries : List String := [
   "Lanes/Services/Redis.lean",
   "Lanes/Services/S3.lean",
   "Lanes/Services/Oidc.lean",
-  "Lanes/Services/Sqlite/IO/Database.lean"
+  "Lanes/Services/Sqlite.lean"
 ]
 
 /-- Whether `path` is a verification (`model`, `check`, `proofs`) or `testing` module that must
