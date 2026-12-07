@@ -43,7 +43,8 @@ sequence of events:
 - a refusal it makes itself is noted with its status (`Conn.take_refused`, `Conn.expire_refused`),
   and once it has stopped reading what it noted stays, so it notes at most one
   (`Conn.step_refused`);
-- no more connections are taken than the bound (`Conn.Count.admit_le`).
+- no more connections are taken than the bound, and one is taken while fewer are open
+  (`Conn.Count.admit_le`, `Conn.Count.admit_iff`).
 -/
 
 @[expose] public section
@@ -2220,14 +2221,16 @@ theorem Count.admit_le {n : Count} {connections_max : Nat} (h : n.count ≤ conn
   unfold Count.admit
   split
   · rename_i hc
-    simp only [Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hc
-    exact hc.2
+    exact hc
   · exact h
 
-/-- None is taken while the server stops. -/
-theorem Count.admit_stopping {n : Count} (h : n.stopping = true) (connections_max : Nat) :
-    (n.admit connections_max).1 = false := by
-  simp [Count.admit, h]
+/-- A connection is taken exactly while fewer than the bound are open, and then it is counted. -/
+theorem Count.admit_iff (n : Count) (connections_max : Nat) :
+    ((n.admit connections_max).1 = true ↔ n.count < connections_max)
+      ∧ (n.admit connections_max).2.count
+        = if n.count < connections_max then n.count + 1 else n.count := by
+  unfold Count.admit
+  split <;> simp_all
 
 /-- Waking a front stream preserves the buffer bound invariant. -/
 theorem wakeStream_bounded (c : Conn) (h : Bounded cfg c) : Bounded cfg c.wakeStream := by

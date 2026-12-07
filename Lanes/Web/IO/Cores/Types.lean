@@ -54,7 +54,7 @@ structure Shared where
   /-- Per-core wake functions (write to core wake pipe). -/
   wakes : Array (BaseIO Unit) := #[]
   /-- Global active connection counter used in `SO_REUSEPORT` mode to enforce `connections_max`. -/
-  reuseConns : IO.Ref Nat
+  reuseConns : IO.Ref Conn.Count
 
 private def Shared.sum (refs : Array (IO.Ref Nat)) : BaseIO Nat :=
   refs.foldlM (fun n r => return n + (← r.get)) 0

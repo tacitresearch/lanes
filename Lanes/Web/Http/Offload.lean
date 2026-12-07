@@ -46,10 +46,6 @@ def finish (id : Nat) (p : Pool α) : Option α × Pool α :=
 def drop (p : Pool α) : List α × Pool α :=
   (p.flying.map (·.2), { p with flying := [] })
 
-/-- The calls whose waiters have waited past their deadline at `now_ms`. -/
-def overdue (now_ms : Nat) (p : Pool (α × Nat)) : List Nat :=
-  (p.flying.filter fun (_, _, due_ms) => due_ms ≤ now_ms).map (·.1)
-
 /-- What a call's work gave. -/
 inductive Outcome (β : Type) where
   | done (result : β)

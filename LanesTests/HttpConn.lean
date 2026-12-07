@@ -371,10 +371,10 @@ def tests : List (String × Bool) :=
     ("http conn: a request read and answered is not noted as refused",
       let (c, _) := steps {} [.received "GET / HTTP/1.1\r\nHost: h\r\n\r\n".toUTF8, .answered 0 {}]
       c.refused == none),
-    ("http conn: no more connections are taken than the bound, and none while stopping",
+    ("http conn: no more connections are taken than the bound, and one is once one leaves",
       let (a, n) := ({} : Count).admit 1
       let (b, n) := n.admit 1
       let (c, _) := n.leave.admit 1
-      a && !b && c && !(({ stopping := true } : Count).admit 5).1) ]
+      a && !b && c) ]
 
 end LanesTests.HttpConn

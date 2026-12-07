@@ -130,7 +130,7 @@ def serveDispatch {α : Type} [DecidableEq α] (dispatch : Cores.Dispatch α)
     offloaded := ← IO.mkRef 0
     jobs := ← Cores.JobQueue.new config.offload_max maxWorkers
     streamWakes, wakes := wakeFns
-    reuseConns := ← IO.mkRef 0 }
+    reuseConns := ← IO.mkRef {} }
   let mut threads := #[]
   let mut failure := none
   let mut starts := #[]
