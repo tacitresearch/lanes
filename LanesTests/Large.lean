@@ -6,6 +6,7 @@ import LanesTests.Bounds
 import LanesTests.LiveWatch
 import LanesTests.LiveServe
 import LanesTests.JobContract
+import LanesTests.Lease
 
 /-! The large versions of the model checks, and the measurements at the bounds:
 `lake exe lanesCheck --large`, run by `.github/workflows/large.yml`. -/
@@ -23,6 +24,7 @@ def tests : IO (List (String × Bool)) := do
   let live ← timed "live" fun _ => LanesTests.LiveWatch.report " (large)" (LanesTests.LiveWatch.check LanesTests.LiveWatch.largeScenarios)
   let liveCost ← LanesTests.LiveServe.tickCost
   let jobs ← timed "jobs contract" LanesTests.JobContract.large
-  return bounds ++ live ++ liveCost ++ jobs
+  let lease ← timed "lease worker" LanesTests.LeaseModel.large
+  return bounds ++ live ++ liveCost ++ jobs ++ lease
 
 end LanesTests.Large

@@ -149,6 +149,7 @@ lean_lib LanesProofs where
     .one `Lanes.Db.DbMStoreSound,
     .one `Lanes.Db.FootprintSound,
     .one `Lanes.Db.JobsSound,
+    .one `Lanes.Db.LeaseSound,
     .one `Lanes.Db.LiveSound,
     .one `Lanes.Db.MigrationSound,
     .one `Lanes.Db.OnceSound,

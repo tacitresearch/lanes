@@ -14,11 +14,13 @@ public import Lanes.Db.DbM
 public import Lanes.Db.Ddl
 public import Lanes.Db.Footprint
 public import Lanes.Db.Jobs
+public import Lanes.Db.Lease
 public import Lanes.Db.Live
 public import Lanes.Db.Memory
 public import Lanes.Db.Migration
 public import Lanes.Db.MigrationText
 public import Lanes.Db.Once
+public import Lanes.Db.Program
 public import Lanes.Db.Query
 public import Lanes.Db.RawSql
 public import Lanes.Db.Retry

@@ -417,3 +417,7 @@ import Lanes.Lib.Encoding.Json.SafeSound
 
 /-- info: 'Lanes.Db.DbM.Store.outside_invariant' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.DbM.Store.outside_invariant
+
+-- Lanes.Db.LeaseSound
+/-- info: 'Lanes.Db.Lease.program_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Lease.program_keeps
