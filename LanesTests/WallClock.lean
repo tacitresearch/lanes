@@ -53,11 +53,6 @@ def step (floor : Bool) (s : Tokens) : In → Tokens × List Out
     | _, some issued => ({ s with verdicts := decide (now - issued < ttl_ms) :: s.verdicts }, [])
     | _, none => (s, [])
 
-def tokens (floor : Bool) : Process Tokens In Out where
-  init := {}
-  step := step floor
-  recover s := (s, [])
-
 def port : Clock.Port In Out where
   asked | .ask question => some question
   tell := .time
@@ -84,20 +79,18 @@ def expiryHolds (s : Tokens) : Bool :=
 
 def times : List Nat := List.range 6
 
-def props {D : Type} : List (Check.Property (Process.World Tokens In Out × D)) :=
-  [ .always "an expired token is never valid again" fun w => expiryHolds w.1.state,
-    .sometimes "a token is found expired" fun w => w.1.state.verdicts.contains false ]
+def props {D : Type} : List (Check.Property (Tokens × D)) :=
+  [ .always "an expired token is never valid again" fun w => expiryHolds w.1,
+    .sometimes "a token is found expired" fun w => w.1.verdicts.contains false ]
 
 def checkWall (floor : Bool) :=
-  let fcfg : Process.FaultConfig := { mayCrash := false, mayReorder := false }
-  Check.search ((tokens floor).withOutsideModel (clients.combine (Clock.wall port skew_ms) mine) fcfg fun d =>
+  Check.search (Check.Model.ofOutside {} (step floor) (clients.combine (Clock.wall port skew_ms) mine) fun d =>
       [.issue] ++ (List.range checks).map .check
         ++ d.2.asked.flatMap fun q => times.map (.time q))
     props
 
 def checkMonotonic (floor : Bool) :=
-  let fcfg : Process.FaultConfig := { mayCrash := false, mayReorder := false }
-  Check.search ((tokens floor).withOutsideModel (clients.combine (Clock.outside port) mine) fcfg fun d =>
+  Check.search (Check.Model.ofOutside {} (step floor) (clients.combine (Clock.outside port) mine) fun d =>
       [.issue] ++ (List.range checks).map .check
         ++ d.2.1.flatMap fun q => times.map (.time q))
     props

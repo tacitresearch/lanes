@@ -116,58 +116,43 @@ private inductive Mode where
   | spinTimer
   deriving DecidableEq
 
-private def clientProcess (mode : Mode) : Lanes.Model.Process ClientPhase ClientIn Unit where
-  init := .idle
-  step st msg :=
-    match mode, st, msg with
-    | .ok, .idle, .start => (.waiting, [])
-    | .ok, .waiting, .retry => (.waiting, [])
-    | .ok, .waiting, .reply => (.done, [()])
-    | .dropReply, .idle, .start => (.waiting, [])
-    | .dropReply, .waiting, .reply => (.done, [()])
-    | .spinTimer, .idle, .start => (.waiting, [])
-    | .spinTimer, .waiting, .ping => (.waiting, [])
-    | .spinTimer, .waiting, .retry => (.done, [()])
-    | _, _, _ => (st, [])
+private def clientModel (mode : Mode) : Model ClientPhase ClientIn where
+  init := [.idle]
+  next
+    | .idle => [(.start, .waiting)]
+    | .waiting =>
+      match mode with
+      | .ok => [(.retry, .waiting), (.reply, .done)]
+      | .dropReply => []
+      | .spinTimer => [(.ping, .waiting), (.retry, .done)]
+    | .done => []
 
-private def clientModel (mode : Mode) :
-    Model (Lanes.Model.Process.World ClientPhase ClientIn Unit)
-          (Lanes.Model.Process.Event ClientIn Unit) :=
-  let inputs : Lanes.Model.Process.World ClientPhase ClientIn Unit → List ClientIn := fun w =>
-    match mode, w.state with
-    | _, .idle => if w.inbox.isEmpty then [.start] else []
-    | .ok, .waiting => [.reply, .retry].filter (!w.inbox.contains ·)
-    | .dropReply, .waiting => []
-    | .spinTimer, .waiting => [.ping, .retry].filter (!w.inbox.contains ·)
-    | _, .done => []
-  (clientProcess mode).model { mayCrash := false, mayReorder := true, maxInbox := some 2 } inputs
+private def clientFairness (mode : Mode) : Fairness ClientPhase ClientIn ClientIn where
+  due
+    | .waiting =>
+      match mode with
+      | .ok => [.reply]
+      | .spinTimer => [.retry]
+      | .dropReply => []
+    | _ => []
+  takes ev o := ev == o
+  restarts _ ev o := mode == .spinTimer && ev == .ping && o == .retry
 
-private def clientFairness (mode : Mode) :
-    Fairness (Lanes.Model.Process.World ClientPhase ClientIn Unit)
-             (Lanes.Model.Process.Event ClientIn Unit) ClientIn where
-  due w :=
-    match mode, w.state with
-    | .ok, .waiting => [.reply]
-    | .spinTimer, .waiting => [.retry]
-    | _, _ => []
-  takes ev o := ev == .deliver o
-  restarts _ ev o := mode == .spinTimer && ev == .deliver .ping && o == .retry
-
-private def clientProp : LeadsTo (Lanes.Model.Process.World ClientPhase ClientIn Unit) where
+private def clientProp : LeadsTo ClientPhase where
   name := "client reaches done"
-  p w := w.state == .waiting
-  q w := w.state == .done
+  p st := st == .waiting
+  q st := st == .done
 
 set_option compiler.extract_closed false in
 def systemTests (_ : Unit) : List (String × Bool) :=
   let rOk := Check.live (clientModel .ok) (clientFairness .ok) [clientProp]
   let rDrop := Check.live (clientModel .dropReply) (clientFairness .dropReply) [clientProp]
   let rSpin := Check.live (clientModel .spinTimer) (clientFairness .spinTimer) [clientProp]
-  [ ("live: request/reply Process model with weak fairness passes with complete certificate",
-      rOk.ok && rOk.failure.isNone && rOk.complete && rOk.states > 3),
-    ("live: dropped reply Process model reports a checked stuttering starving lasso",
+  [ ("live: request/reply model with weak fairness passes with complete certificate",
+      rOk.ok && rOk.failure.isNone && rOk.complete && rOk.states == 3),
+    ("live: dropped reply model reports a checked stuttering starving lasso",
       match rDrop.failure with | some (.starved "client reaches done" x) => x.loop.isEmpty | _ => false),
-    ("live: timer-restarting ping cycle Process model reports a checked non-empty starving lasso",
+    ("live: timer-restarting ping cycle model reports a checked non-empty starving lasso",
       match rSpin.failure with | some (.starved "client reaches done" x) => !x.loop.isEmpty | _ => false) ]
 
 end LanesTests.Lasso

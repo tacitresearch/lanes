@@ -60,33 +60,30 @@ def Tokens.set (t : Tokens) (i : Fin 2) (v : Option Nat) : Tokens :=
   | ⟨1, _⟩ => { t with r1 := v }
 
 /-- `lease` off seeds the bug: on a miss the reader sets the key to what it read. -/
-def proc (lease : Bool) : Process Tokens In Out where
-  init := {}
-  step t
-    | .read i => (t, [ask (10 * i.val) (if lease then .lease () else .get ())])
-    | .update => (t, [.dbWrite 1])
-    | .reply call r =>
-      if call < 10 then
-        match r with
-        | .answer (.hit v) => (t, [.result 0 v])
-        | .answer (.miss tok) => (t.set 0 tok, [.dbRead 0])
-        | _ => (t, [])
-      else if call < 20 then
-        match r with
-        | .answer (.hit v) => (t, [.result 1 v])
-        | .answer (.miss tok) => (t.set 1 tok, [.dbRead 1])
-        | _ => (t, [])
-      else
-        match r with
-        | .answer .deleted => (t, [.updated])
-        | _ => (t, [])
-    | .dbReadDone who v =>
-      let tok := t.get who
-      (t, .result who v ::
-        if lease then tok.toList.map fun tk => ask (10 * who.val + 1) (.fill () tk v)
-        else [ask (10 * who.val + 1) (.set () v)])
-    | .dbWriteDone => (t, [ask 20 (.delete ())])
-  recover t := (t, [])
+def procStep (lease : Bool) (t : Tokens) : In → Tokens × List Out
+  | .read i => (t, [ask (10 * i.val) (if lease then .lease () else .get ())])
+  | .update => (t, [.dbWrite 1])
+  | .reply call r =>
+    if call < 10 then
+      match r with
+      | .answer (.hit v) => (t, [.result 0 v])
+      | .answer (.miss tok) => (t.set 0 tok, [.dbRead 0])
+      | _ => (t, [])
+    else if call < 20 then
+      match r with
+      | .answer (.hit v) => (t, [.result 1 v])
+      | .answer (.miss tok) => (t.set 1 tok, [.dbRead 1])
+      | _ => (t, [])
+    else
+      match r with
+      | .answer .deleted => (t, [.updated])
+      | _ => (t, [])
+  | .dbReadDone who v =>
+    let tok := t.get who
+    (t, .result who v ::
+      if lease then tok.toList.map fun tk => ask (10 * who.val + 1) (.fill () tk v)
+      else [ask (10 * who.val + 1) (.set () v)])
+  | .dbWriteDone => (t, [ask 20 (.delete ())])
 
 def port : Rpc.Port In Out Request Answer Unit where
   called | .cache c => some c | _ => none
@@ -162,8 +159,7 @@ def samples (d : (Clients × DbState) × Model) : List In :=
       (answers d.2.server.core.granted p.request).map (.reply p.call ∘ .answer)
 
 def check (lease stale : Bool) :=
-  let fcfg : Process.FaultConfig := { mayCrash := false, mayReorder := true }
-  Check.search ((proc lease).withOutsideModel (world stale) fcfg samples)
+  Check.search (Check.Model.ofOutside {} (procStep lease) (world stale) samples)
     [ .always "a read begun after the update gives the new value" fun w => !w.2.1.1.stale,
       .sometimes "a read begun after the update is answered" (·.2.1.1.lateAnswered) ]
 

@@ -57,32 +57,6 @@ theorem after_combine (a : Outside In Out D) (b : Outside In Out E) (first : In 
     subst hsee
     simp [List.filter_append, List.filter_cons, List.filter_nil, mine, after_snoc, ha, hb, see]
 
-/-- Induction along a run of a `Process` composed with an `Outside` (`Process.withOutside`). -/
-theorem run_induction [DecidableEq In] [DecidableEq Out]
-    {S : Type} {p : Process S In Out} (o : Outside In Out D) {cfg : Process.FaultConfig}
-    {P : List (Process.Event In Out) → Process.World S In Out → D → Prop}
-    (init : P [] (Process.World.init p) o.init)
-    (step : ∀ evs w d ev w' d',
-      (p.withOutside o cfg).Reachable (w, d) →
-      P evs w d →
-      p.stepWorld cfg w ev = some w' →
-      o.seeEvent d ev = some d' →
-      P (evs ++ [ev]) w' d')
-    {evs : List (Process.Event In Out)} {w : Process.World S In Out} {d : D}
-    (h : (p.withOutside o cfg).MTr (Process.World.init p, o.init) evs (w, d)) : P evs w d := by
-  suffices h' : ∀ (pre rest : List (Process.Event In Out)) (s₀ s₁ : Process.World S In Out × D),
-      (p.withOutside o cfg).Reachable s₀ →
-      P pre s₀.1 s₀.2 →
-      (p.withOutside o cfg).MTr s₀ rest s₁ →
-      P (pre ++ rest) s₁.1 s₁.2 from
-    h' [] evs (Process.World.init p, o.init) (w, d) (.init rfl) init h
-  intro pre rest s₀ s₁ hreach hP hmtr
-  induction hmtr generalizing pre with
-  | refl => simpa using hP
-  | @step s₁ s₂ s₃ ev rest htr _ ih =>
-    have hP' := step pre s₁.1 s₁.2 ev s₂.1 s₂.2 hreach hP htr.1 htr.2
-    simpa [List.append_assoc] using ih (pre ++ [ev]) (hreach.step htr) hP'
-
 end Lanes.Model.Outside
 
 namespace Lanes
@@ -91,8 +65,8 @@ export Lanes.Model (Outside)
 
 namespace Outside
 
-export Lanes.Model.Outside (any heard see seeEvent after allows accepts both combine mine
-  after_nil after_snoc after_induction after_invariant after_combine run_induction)
+export Lanes.Model.Outside (any heard see after allows accepts both combine mine
+  after_nil after_snoc after_induction after_invariant after_combine)
 
 theorem after_both {In Out D E : Type} (a : Outside In Out D) (b : Outside In Out E)
     (first : In → Bool) {tr : List (Out ⊕ In)} {d : D × E}

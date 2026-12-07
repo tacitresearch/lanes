@@ -28,47 +28,9 @@ import Lanes.Semantics
 /-- info: 'Lanes.Model.LeadsTo.induction' depends on axioms: [Classical.choice] -/
 #guard_msgs in #print axioms Lanes.Model.LeadsTo.induction
 
--- Lanes.Model.Process
-/-- info: 'Lanes.Model.Process.invariant_of_inductive' does not depend on any axioms -/
-#guard_msgs in #print axioms Lanes.Model.Process.invariant_of_inductive
-
-/-- info: 'Lanes.Model.Process.lift_invariant' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Model.Process.lift_invariant
-
-/-- info: 'Lanes.Model.Process.model_tr_of_next' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Model.Process.model_tr_of_next
-
 -- Lanes.Model.Outside
 /-- info: 'Lanes.Model.Outside.after_invariant' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Lanes.Model.Outside.after_invariant
 
 /-- info: 'Lanes.Model.Outside.after_both_iff' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Lanes.Model.Outside.after_both_iff
-
-/-- info: 'Lanes.Model.Process.withOutside_refines_process' depends on axioms: [propext] -/
-#guard_msgs in #print axioms Lanes.Model.Process.withOutside_refines_process
-
-/-- info: 'Lanes.Model.Process.withOutside_trace_accepted' depends on axioms: [propext] -/
-#guard_msgs in #print axioms Lanes.Model.Process.withOutside_trace_accepted
-
-/-- info: 'Lanes.Model.Process.withOutside_heard' depends on axioms: [propext] -/
-#guard_msgs in #print axioms Lanes.Model.Process.withOutside_heard
-
--- Lanes.Check.BridgeSound
-/-- info: 'Lanes.Model.Process.model_refines_spec' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Model.Process.model_refines_spec
-
-/-- info: 'Lanes.Model.Process.withOutsideModel_refines' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Model.Process.withOutsideModel_refines
-
-/-- info: 'Lanes.Model.Process.spec_refines_model' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Model.Process.spec_refines_model
-
-/-- info: 'Lanes.Model.Process.withOutside_refines_model' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Model.Process.withOutside_refines_model
-
-/-- info: 'Lanes.Model.Process.withOutside_invariant_of_model' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Model.Process.withOutside_invariant_of_model
-
-/-- info: 'Lanes.Model.Process.withOutside_invariant_of_search' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Model.Process.withOutside_invariant_of_search

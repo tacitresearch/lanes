@@ -13,9 +13,6 @@ import Lanes.Semantics
 /-- info: 'Lanes.Outside.after_both' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Outside.after_both
 
-/-- info: 'Lanes.Model.Outside.run_induction' depends on axioms: [propext] -/
-#guard_msgs in #print axioms Lanes.Model.Outside.run_induction
-
 -- Lanes.Outside.Rpc
 /-- info: 'Lanes.Rpc.allow_answer' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Rpc.allow_answer

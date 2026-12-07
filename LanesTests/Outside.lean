@@ -76,11 +76,6 @@ def payerStep (keyed : Bool) (s : Payer) : In → Payer × List Out
     | none, _ => (s, [])
   | .hook e => (s, [.told e.params e.state])
 
-def payer (keyed : Bool) : Process Payer In Out where
-  init := ⟨0, []⟩
-  step := payerStep keyed
-  recover s := (s, [])
-
 def port : Rpc.Port In Out Keyed PayAnswer Hook where
   called
     | .call c => some c
@@ -118,7 +113,7 @@ def payOutside (maxDeliveries : Nat) := Effects.outside port paySpec maxDeliveri
 
 def world (orders : List Nat) := (customer orders).combine (payOutside 2) (· matches .pay _)
 
-abbrev PayState := Process.World Payer In Out × (Told × Model)
+abbrev PayState := Payer × (Told × Model)
 
 def statuses : List Status := [.processing, .succeeded]
 
@@ -145,9 +140,17 @@ def deliveriesBounded (w : PayState) : Bool :=
   w.2.2.server.inner.delivered.all (·.2 ≤ 2)
 
 def check (keyed : Bool) (orders : List Nat) (mayCrash : Bool := false) :=
-  let fcfg : Process.FaultConfig :=
-    { mayCrash, mayReorder := true, loseInboxOnCrash := false, loseOutboxOnCrash := false }
-  Check.search ((payer keyed).withOutsideModel (world orders) fcfg samples)
+  let o := world orders
+  let m : Check.Model PayState (Option In) := {
+    init := [(⟨0, []⟩, o.init)]
+    next := fun (s, d) =>
+      let ins := (samples d).filterMap fun x =>
+        (o.allow d x).map fun d' =>
+          let (s', outs) := payerStep keyed s x
+          (some x, (s', outs.foldl o.observe d'))
+      let crash := if mayCrash then [(none, (s, d))] else []
+      ins ++ crash }
+  Check.search m
     [ .always "no two effects share a key" keysDistinct,
       .always "each order has at most one effect" onceEach,
       .always "each webhook is delivered at most twice" deliveriesBounded,

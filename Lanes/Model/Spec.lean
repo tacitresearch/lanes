@@ -12,6 +12,11 @@ public import Init
 
 namespace Lanes.Model
 
+instance (priority := low) sumHashable {α β : Type} [Hashable α] [Hashable β] : Hashable (α ⊕ β) where
+  hash
+    | .inl a => mixHash 0 (hash a)
+    | .inr b => mixHash 1 (hash b)
+
 universe u v w u₁ u₂ u₃
 
 /-- A labelled transition system with initial states. -/

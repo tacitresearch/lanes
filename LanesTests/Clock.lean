@@ -29,14 +29,11 @@ inductive Out where
 abbrev TraceItem := Out ⊕ In
 
 /-- The state is the latest stamp given. `ahead` seeds a bug: a stamp the clock never gave. -/
-def stamper (ahead : Bool := false) : Process Nat In Out where
-  init := 0
-  step latest
-    | .stamp id => (latest, [.ask id])
-    | .time id time_ms =>
-      let stamp := if ahead then max latest time_ms + 1 else max latest time_ms
-      (stamp, [.stamped id stamp])
-  recover s := (s, [])
+def stamperStep (ahead : Bool := false) (latest : Nat) : In → Nat × List Out
+  | .stamp id => (latest, [.ask id])
+  | .time id time_ms =>
+    let stamp := if ahead then max latest time_ms + 1 else max latest time_ms
+    (stamp, [.stamped id stamp])
 
 def port : Lanes.Clock.Port In Out where
   asked
@@ -63,8 +60,7 @@ def world := clients.combine (Lanes.Clock.outside port) fun x => x matches .stam
 
 /-- Two stamps, and a clock that answers each open question with the last time or the next. -/
 def check (ahead : Bool) :=
-  let fcfg : Process.FaultConfig := { mayCrash := false, mayReorder := true }
-  Check.search ((stamper ahead).withOutsideModel world fcfg fun d =>
+  Check.search (Check.Model.ofOutside 0 (stamperStep ahead) world fun d =>
       [.stamp 0, .stamp 1] ++ d.2.1.flatMap fun id => [.time id d.2.2, .time id (d.2.2 + 1)])
     [ .always "no stamp is ahead of the clock" fun w => w.2.1.2.all (· ≤ w.2.2.2),
       .sometimes "both stamps are given" fun w => w.2.1.2.length == 2,

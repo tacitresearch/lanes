@@ -415,8 +415,6 @@ Check every proved change against the four places bugs hide beside passing proof
   `lake exe rookeryCheck find`; `Find.command`). A counterexample shows the invariant is not
   inductive; a pass covers only the tried bounds (`docs/CLAIMS.md` lists limits) and is not a
   proof; hitting a bound or running below declared bounds exits `2`.
-- **Processes:** Prove `Model.Process` invariants with
-  `Process.invariant_of_inductive` and lift across fault models via `Process.lift_invariant`.
 - **Transactions:** Prove `DbM` invariants with `DbM.wp_sound` / `db_wp` (`Lanes/Db/DbMSound.lean`,
   `LanesTests/DbM.lean`) and lift per-transaction preservation to all store histories via
   `DbM.Store.invariant_sql` (`Lanes/Db/DbMStoreSound.lean`).
@@ -425,7 +423,6 @@ Check every proved change against the four places bugs hide beside passing proof
   - lists: `Lanes/Proof/List/` (`Erase`, `Prefix`, `Fold`, `Basic`);
   - strings and byte arrays: `Lanes/Proof/Utf8.lean`, `Lanes/Proof/ByteArray.lean`;
   - transition specs, refinement, weak-fairness liveness: `Lanes/Model/Spec.lean`;
-  - pure processes, faulty execution: `Lanes/Model/Process.lean`;
   - external service composition (`Outside`): `Lanes/Model/Outside.lean`.
 - **Refactor long proofs:** Extract named lemmas once a proof passes ~30 tactic lines; proof pain
   signals a design issue.

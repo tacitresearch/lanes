@@ -50,9 +50,8 @@ def problems (vars : Vars) : List Problem :=
 def valid : Vars := [("APP_PORT", "8080"), ("APP_DB_PASSWORD", "hunter2hunter2")]
 
 /-- A counter that stops at the limit its configuration gives. -/
-def counter (cfg : Config) : Lanes.Model.Process Nat Unit Nat where
-  init := 0
-  step n _ := if n < cfg.limit then (n + 1, [n + 1]) else (n, [])
+def counterStep (cfg : Config) (n : Nat) (_ : Unit) : Nat × List Nat :=
+  if n < cfg.limit then (n + 1, [n + 1]) else (n, [])
 
 /-- The counter under the configuration `vars` gives, model-checked: it never passes its limit
 and reaches it. -/
@@ -62,10 +61,9 @@ def checkUnder (vars : Vars) : Bool :=
   | .ok cfg =>
     let script : Outside Unit Nat Nat :=
       { init := 12, allow := fun n _ => if n > 0 then some (n - 1) else none }
-    let fcfg : Lanes.Model.Process.FaultConfig := { mayCrash := false }
-    (Check.search ((counter cfg).withOutsideModel script fcfg fun _ => [()])
-      [ .always "the count stays within the limit" fun w => w.1.state ≤ cfg.limit,
-        .sometimes "the count reaches the limit" fun w => w.1.state == cfg.limit ]).ok
+    (Check.search (Check.Model.ofOutside 0 (counterStep cfg) script fun _ => [()])
+      [ .always "the count stays within the limit" fun w => w.1 ≤ cfg.limit,
+        .sometimes "the count reaches the limit" fun w => w.1 == cfg.limit ]).ok
 
 def tests : List (String × Bool) :=
   let bad : Vars := [("APP_PORT", "http"), ("APP_DB_PASSWORD", ""), ("APP_LIMIT", "0"),

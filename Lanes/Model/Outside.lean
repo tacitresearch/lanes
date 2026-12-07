@@ -4,9 +4,9 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Lanes.Model.Process
+public import Lanes.Model.Spec
 
-/-! Signature-free outside environment models over `List (Out ⊕ In)` traces and process composition. -/
+/-! Signature-free outside environment models over `List (Out ⊕ In)` traces. -/
 
 @[expose] public section
 
@@ -180,120 +180,6 @@ theorem accepts_both_iff (a : Outside I₁ O₁ D₁) (b : Outside I₂ O₂ D�
   · rintro ⟨⟨d₁, ha⟩, ⟨d₂, hb⟩⟩
     exact ⟨(d₁, d₂), (after_both_iff a b tr d₁ d₂).mpr ⟨ha, hb⟩⟩
 
-/-- Advance `o` on a `Process.Event`: inputs check `allow`, outputs call `observe`, internal
-events leave `d` unchanged. -/
-def seeEvent (o : Outside In Out D) (d : D) : Process.Event In Out → Option D
-  | .input x => o.allow d x
-  | .output y => some (o.observe d y)
-  | .deliver _ | .crash | .restart => some d
-
 end Outside
-
-/-! ### Process composed with an Outside environment -/
-
-namespace Process
-
-variable {S In Out D : Type}
-
-/-- Visible trace item of a process event, if any. -/
-def Event.visible? : Event In Out → Option (Out ⊕ In)
-  | .input x => some (.inr x)
-  | .output y => some (.inl y)
-  | .deliver _ | .crash | .restart => none
-
-/-- Extract the visible `Out ⊕ In` trace from a list of process events. -/
-def Event.trace (evs : List (Event In Out)) : List (Out ⊕ In) :=
-  evs.filterMap Event.visible?
-
-/-- Compose a process with an outside environment model under fault config `cfg`. -/
-def withOutside [DecidableEq In] [DecidableEq Out]
-    (p : Process S In Out) (o : Outside In Out D) (cfg : FaultConfig := {}) :
-    Spec (World S In Out × D) (Event In Out) where
-  init wd := wd = (World.init p, o.init)
-  Tr wd ev wd' := p.stepWorld cfg wd.1 ev = some wd'.1 ∧ o.seeEvent wd.2 ev = some wd'.2
-
-/-- Composing with an outside environment refines the unconstrained process spec. -/
-theorem withOutside_refines_process [DecidableEq In] [DecidableEq Out]
-    (p : Process S In Out) (o : Outside In Out D) (cfg : FaultConfig := {}) :
-    Refines (p.withOutside o cfg) (p.spec cfg) (fun wd w => w = wd.1) where
-  init wd h := by subst h; exact ⟨World.init p, rfl, rfl⟩
-  step _ _ ev wd' hR htr := by subst hR; exact ⟨[ev], wd'.1, .single htr.1, rfl⟩
-
-private theorem foldlM_see_of_withOutside [DecidableEq In] [DecidableEq Out]
-    {p : Process S In Out} {o : Outside In Out D} {cfg : FaultConfig}
-    {wd wd' : World S In Out × D} {evs : List (Event In Out)}
-    (h : (p.withOutside o cfg).MTr wd evs wd') :
-    (Event.trace evs).foldlM o.see wd.2 = some wd'.2 := by
-  induction h with
-  | refl => rfl
-  | @step s₁ s₂ s₃ ev evs htr _ ih =>
-    cases ev with
-    | input x =>
-      have h2 : o.allow s₁.2 x = some s₂.2 := htr.2
-      have htr' : Event.trace (.input x :: evs) = .inr x :: Event.trace evs := rfl
-      rw [htr', List.foldlM_cons]
-      simpa [Outside.see, bind, Option.bind, h2] using ih
-    | output y =>
-      have h2 : o.observe s₁.2 y = s₂.2 := Option.some.inj htr.2
-      have htr' : Event.trace (.output y :: evs) = .inl y :: Event.trace evs := rfl
-      rw [htr', List.foldlM_cons]
-      simpa [Outside.see, bind, Option.bind, h2] using ih
-    | deliver x =>
-      have h2 : s₁.2 = s₂.2 := Option.some.inj htr.2
-      have htr' : Event.trace (.deliver x :: evs) = Event.trace evs := rfl
-      rw [htr', h2]; exact ih
-    | crash =>
-      have h2 : s₁.2 = s₂.2 := Option.some.inj htr.2
-      have htr' : Event.trace (.crash :: evs) = Event.trace evs := rfl
-      rw [htr', h2]; exact ih
-    | restart =>
-      have h2 : s₁.2 = s₂.2 := Option.some.inj htr.2
-      have htr' : Event.trace (.restart :: evs) = Event.trace evs := rfl
-      rw [htr', h2]; exact ih
-
-/-- Trace soundness: every run of `p.withOutside o cfg` produces a visible trace accepted by `o`
-ending in the exact outside state `d`. -/
-theorem withOutside_trace_after [DecidableEq In] [DecidableEq Out]
-    {p : Process S In Out} {o : Outside In Out D} {cfg : FaultConfig}
-    {evs : List (Event In Out)} {w : World S In Out} {d : D}
-    (h : (p.withOutside o cfg).MTr (World.init p, o.init) evs (w, d)) :
-    o.after (Event.trace evs) = some d :=
-  foldlM_see_of_withOutside h
-
-theorem withOutside_trace_accepted [DecidableEq In] [DecidableEq Out]
-    {p : Process S In Out} {o : Outside In Out D} {cfg : FaultConfig}
-    {evs : List (Event In Out)} {w : World S In Out} {d : D}
-    (h : (p.withOutside o cfg).MTr (World.init p, o.init) evs (w, d)) :
-    o.accepts (Event.trace evs) :=
-  ⟨d, withOutside_trace_after h⟩
-
-private theorem heard_after_eq (tr : List (Out ⊕ In)) (acc : List In) :
-    tr.foldlM (Outside.heard In Out).see acc = some ((tr.filterMap Sum.getRight?).reverse ++ acc) := by
-  induction tr generalizing acc with
-  | nil => simp [pure]
-  | cons item rest ih =>
-    cases item with
-    | inl y =>
-      have hfm : (Sum.inl y :: rest).filterMap Sum.getRight? = rest.filterMap Sum.getRight? := rfl
-      rw [hfm]
-      simpa [Outside.see, Outside.heard, bind, Option.bind] using ih acc
-    | inr x =>
-      simp only [List.foldlM_cons, Outside.see, Outside.heard, bind, Option.bind,
-        List.filterMap_cons, Sum.getRight?_inr, List.reverse_cons, List.append_assoc,
-        List.singleton_append]
-      exact ih (x :: acc)
-
-/-- Projection lemma for `Outside.heard`: the state tracked by `Outside.heard` along any run is the
-exact reverse list of inputs emitted in the run. -/
-theorem withOutside_heard [DecidableEq In] [DecidableEq Out]
-    {p : Process S In Out} {cfg : FaultConfig}
-    {evs : List (Event In Out)} {w : World S In Out} {xs : List In}
-    (h : (p.withOutside (Outside.heard In Out) cfg).MTr (World.init p, []) evs (w, xs)) :
-    xs = ((Event.trace evs).filterMap Sum.getRight?).reverse := by
-  have ha := withOutside_trace_after h
-  rw [Outside.after, heard_after_eq] at ha
-  simpa [Outside.heard] using (Option.some.inj ha).symm
-
-end Process
 
 end Lanes.Model

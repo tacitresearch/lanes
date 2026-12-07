@@ -31,22 +31,6 @@ import Lanes.Semantics
 /-- info: 'Lanes.Check.live_starved_spec_fair' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Check.live_starved_spec_fair
 
--- Lanes.Check.FingerprintSound
-/-- info: 'Lanes.Check.fingerprint_violated' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.fingerprint_violated
-
-/-- info: 'Lanes.Check.fingerprint_deadlock' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.fingerprint_deadlock
-
-/-- info: 'Lanes.Check.fingerprint_witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.fingerprint_witness
-
-/-- info: 'Lanes.Check.fingerprint_fingerprinted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.fingerprint_fingerprinted
-
-/-- info: 'Lanes.Check.fingerprint_ok_spec' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.fingerprint_ok_spec
-
 -- Lanes.Check.Search
 /-- info: 'Lanes.Check.Report.passed_iff' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Lanes.Check.Report.passed_iff
@@ -106,18 +90,6 @@ import Lanes.Semantics
 
 /-- info: 'Lanes.Check.fuzzModel_reached_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Check.fuzzModel_reached_sound
-
-/-- info: 'Lanes.Check.dst_failure_valid' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.dst_failure_valid
-
-/-- info: 'Lanes.Check.dst_reached_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.dst_reached_sound
-
-/-- info: 'Lanes.Check.dst_sound_spec' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.dst_sound_spec
-
-/-- info: 'Lanes.Check.dst_reached_spec' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.dst_reached_spec
 
 /-- info: 'Lanes.Check.dstWithRole_sound_spec' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Check.dstWithRole_sound_spec
