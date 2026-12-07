@@ -45,6 +45,33 @@ def next : Decrypted α → Next α
   | .closed => .ended
   | .failed => .broken
 
+/-- What a read of the socket gave a session that needs more of its peer's bytes. -/
+inductive Fed where
+  /-- Bytes, which the session took. -/
+  | taken
+  /-- Bytes, which the session refused. -/
+  | refused
+  | again
+  | ended
+  | broken
+  deriving DecidableEq, Repr
+
+/-- What the reader of a session is told after the socket was read for it. -/
+inductive Refill where
+  /-- Ask the session again. -/
+  | retry
+  /-- Nothing is there to read yet. -/
+  | again
+  | broken
+  deriving DecidableEq, Repr
+
+/-- A socket that ends while its session needs bytes was cut short: a peer that closes says so
+first (RFC 8446, section 6.1), which `next` answers with `ended` before the socket is read. -/
+def classify : Fed → Refill
+  | .taken => .retry
+  | .again => .again
+  | .refused | .ended | .broken => .broken
+
 /-- Whether a read of `got` bytes of the `asked` shows that the socket holds no more, so that
 its next bytes are reported. A session may hold more than it gave, and a socket whose peer hung
 up is read to its end. -/

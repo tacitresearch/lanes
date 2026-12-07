@@ -467,6 +467,13 @@ def unitTests : List (String × Bool) :=
       ++ "after one it saw, it is not",
       let heard := Lanes.Db.Live.commit cfg footprint one 3 [.b]
       dirtyAfter heard 2 && !dirtyAfter heard 3),
+    ("live: a commit heard after a watch whose version saw it marks the watch when it wrote what "
+      ++ "the watch reads, and a tick tells it; one that wrote something else does not",
+      let watching := (step cfg footprint one (.watch 1 1 [.b] 3)).1
+      let late := Lanes.Db.Live.commit cfg footprint watching 3 [.b]
+      let apart := Lanes.Db.Live.commit cfg footprint watching 3 [.a]
+      (step cfg footprint late .tick).2 == [.changed 1 [1]]
+        && (step cfg footprint apart .tick).2 == [.changed 0 [0]]),
     ("live: a watch whose version is older than the one read after a loss, or than a commit dropped "
       ++ "from the log, is dirty at once; before any version is read, every one is",
       let s := { one with watches := [] }
