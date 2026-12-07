@@ -232,6 +232,32 @@ theorem keys_nodup {In Out : Type} (port : Rpc.Port In Out (Keyed K Q) A E) (inn
   have := (holds port inner refusal (fun _ => True) (fun _ _ _ _ => trivial) h).1
   simpa [requests, List.filterMap_map, Function.comp_def] using this
 
+omit [DecidableEq K] [DecidableEq Q] [DecidableEq A] in
+/-- At most one slot is of a request `p` picks, when every such request `good` admits is under
+key `k`. -/
+theorem Holds.at_most_once {good : Option K × Q → Prop} {d : State K Q A S} (h : Holds good d)
+    (p : Q → Bool) (k : K) (hk : ∀ r, good r → p r.2 = true → r.1 = some k) :
+    (d.slots.filter (p ·.request)).length ≤ 1 := by
+  obtain ⟨hnodup, hgood⟩ := h
+  let picked := d.slots.filter (p ·.request)
+  have hkeys : picked.filterMap (·.key) = List.replicate picked.length k := by
+    have hall : ∀ slot ∈ picked, slot.key = some k := by
+      intro slot hslot
+      obtain ⟨hmem, hp⟩ := List.mem_filter.mp hslot
+      exact hk _ (hgood (slot.key, slot.request) (List.mem_map.mpr ⟨slot, hmem, rfl⟩)) hp
+    clear_value picked
+    induction picked with
+    | nil => rfl
+    | cons slot rest ih =>
+      simp only [List.filterMap_cons, hall slot List.mem_cons_self, List.length_cons,
+        List.replicate_succ, ih fun s hs => hall s (List.mem_cons_of_mem _ hs)]
+  have hsub : (picked.filterMap (·.key)).Sublist (d.slots.filterMap (·.key)) :=
+    (List.filter_sublist).filterMap _
+  have hn : (picked.filterMap (·.key)).Nodup :=
+    hsub.nodup (by simpa [requests, List.filterMap_map, Function.comp_def] using hnodup)
+  rw [hkeys] at hn
+  exact List.nodup_replicate.mp hn
+
 /-- A request that is always sent under one key has its effect at most once: if every call
 whose request `p` picks carries key `k`, at most one effect the service may have had is of a
 request `p` picks, in every run the model allows. -/
@@ -241,27 +267,9 @@ theorem at_most_once {In Out : Type} (port : Rpc.Port In Out (Keyed K Q) A E) (i
       p call.request.request = true → call.request.key = some k)
     {d : Rpc.State (State K Q A S)}
     (h : (Rpc.outside port (server inner refusal)).after tr = some d) :
-    (d.server.slots.filter (p ·.request)).length ≤ 1 := by
-  obtain ⟨hnodup, hgood⟩ := holds port inner refusal (fun r => p r.2 = true → r.1 = some k)
-    (fun out hout call hcall => hkey out hout call hcall) h
-  let picked := d.server.slots.filter (p ·.request)
-  have hkeys : picked.filterMap (·.key) = List.replicate picked.length k := by
-    have hall : ∀ slot ∈ picked, slot.key = some k := by
-      intro slot hslot
-      obtain ⟨hmem, hp⟩ := List.mem_filter.mp hslot
-      exact hgood (slot.key, slot.request) (List.mem_map.mpr ⟨slot, hmem, rfl⟩) hp
-    clear_value picked
-    induction picked with
-    | nil => rfl
-    | cons slot rest ih =>
-      simp only [List.filterMap_cons, hall slot List.mem_cons_self, List.length_cons,
-        List.replicate_succ, ih fun s hs => hall s (List.mem_cons_of_mem _ hs)]
-  have hsub : (picked.filterMap (·.key)).Sublist (d.server.slots.filterMap (·.key)) :=
-    (List.filter_sublist).filterMap _
-  have hn : (picked.filterMap (·.key)).Nodup :=
-    hsub.nodup (by simpa [requests, List.filterMap_map, Function.comp_def] using hnodup)
-  rw [hkeys] at hn
-  exact List.nodup_replicate.mp hn
+    (d.server.slots.filter (p ·.request)).length ≤ 1 :=
+  (holds port inner refusal (fun r => p r.2 = true → r.1 = some k)
+    (fun out hout call hcall => hkey out hout call hcall) h).at_most_once p k fun _ hr => hr
 
 /-- A repeat is answered as the first was, or refused: an answer the model allows to a call
 whose slot was answered before is that answer, or a refusal of a repeat. -/

@@ -34,6 +34,21 @@ theorem Keeps.rest {I : S → Prop} : ∀ (seen : List (Seen S A)) {t : Program 
         | exact Keeps.rest seen (h _)
         | exact Keeps.rest seen (h.2 _)
 
+/-- A program that calls nothing outside, each of whose transactions `Txn` admits. -/
+def Front (Txn : ∀ {β : Type}, TxnME S E β → Prop) : Program S E Q A R → Prop
+  | .done _ => True
+  | .query _ k => ∀ o, Front Txn (k o)
+  | .txn t k => Txn t ∧ ∀ o, Front Txn (k o)
+  | .call .. => False
+
+theorem Front.imp {Txn Txn' : ∀ {β : Type}, TxnME S E β → Prop}
+    (h : ∀ {β : Type} (t : TxnME S E β), Txn t → Txn' t) :
+    ∀ {p : Program S E Q A R}, Front Txn p → Front Txn' p
+  | .done _, _ => trivial
+  | .query _ _, hp => fun o => Front.imp h (hp o)
+  | .txn _ _, hp => ⟨h _ hp.1, fun o => Front.imp h (hp.2 o)⟩
+  | .call .., hp => hp
+
 variable (app : App X S E Q A R D OE) {I : S → Prop}
 
 theorem commit_db {β : Type} {c : TxnME S E β} (hc : c.Preserves I) {s : State X S A R D}
@@ -156,6 +171,33 @@ theorem Routes.task_keeps {Q' : Type → Type u} {Cmd : Type → Type v} {Ext : 
     split
     · exact fun reply => ih _
     · exact ih _
+  | stream _ _ _ => trivial
+  | streamPull _ _ _ => trivial
+  | ws handler post =>
+    intro o
+    simp only
+    split <;> trivial
+  | ext _ _ ih => exact ih _
+
+/-- A route's task that maps no outbound request to an outside call is the application's own:
+it calls nothing outside, and each of its transactions is a command of the application. -/
+theorem Routes.task_front {Q' : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type}
+    {OQ OA : Type} (rt : Routes Q' Cmd Ext S E OQ OA) (observe : Response → R)
+    (hhttp : ∀ req, rt.http req = none) :
+    ∀ e : RouteEff Q' Cmd Ext E Response,
+      Front (fun {β} t => ∃ c : Cmd β, t = rt.cmd c) (rt.task observe e) := by
+  intro e
+  induction e with
+  | pure _ => trivial
+  | query _ _ ih => exact fun o => ih o
+  | liveQuery _ _ _ ih => exact fun o => ih o _
+  | txn c _ ih => exact ⟨⟨c, rfl⟩, fun o => ih o⟩
+  | hashPassword _ _ ih => exact ih _
+  | verifyPassword _ _ _ ih => exact ih _
+  | randomBytes _ _ ih => exact ih _
+  | httpCall req _ ih =>
+    simp only [Routes.task, hhttp]
+    exact ih _
   | stream _ _ _ => trivial
   | streamPull _ _ _ => trivial
   | ws handler post =>

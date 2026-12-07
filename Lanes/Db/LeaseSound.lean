@@ -163,14 +163,6 @@ section Beside
 
 variable {F W S E A R M D OE : Type} [Tables S]
 
-/-- A program of the application's own: it calls nothing outside, and `Txn` admits each of its
-transactions. -/
-def Front (Txn : ∀ {β : Type}, TxnME S E β → Prop) : Program S E (Call W) A R → Prop
-  | .done _ => True
-  | .query _ k => ∀ o, Front Txn (k o)
-  | .txn t k => Txn t ∧ ∀ o, Front Txn (k o)
-  | .call .. => False
-
 abbrev Seat (F W S E A R : Type) [Tables S] :=
   Service.Seat (F ⊕ Of W) S E (Call W) A (R ⊕ Result W)
 
@@ -209,7 +201,7 @@ structure Proof where
   fits : S → Bool := fun _ => true
   symm : ∀ {a b}, Pair a b → Pair b a
   init : World db outside.init 0
-  fronts : ∀ f, Front (W := W) (A := A) Txn (front f)
+  fronts : ∀ f, Service.Front Txn (front f)
   claims : ∀ limit,
     Txn (claimDueM (E := E) q ref cfg.jobs limit hdueGet hdueSet hdueValid hstGet hstSet hstValid)
   finishes : ∀ id lease verdict, Txn (finishM q ref cfg.jobs onFinish id lease verdict)
@@ -241,7 +233,7 @@ start's. -/
 def Task (db : S) (d : Held W M D) (seat : Seat F W S E A R) : Prop :=
   (∀ j ∈ held seat, P.Claimed db d j) ∧
   match seat.start with
-  | .inl _ => ∃ p, Front (W := W) (A := A) (R := R) P.Txn p ∧ seat.left = p.map .inl
+  | .inl _ => ∃ p, Service.Front (Q := Call W) (A := A) (R := R) P.Txn p ∧ seat.left = p.map .inl
   | .inr (_, .round limit) =>
     seat.left = (program q ref cfg onFinish (.round limit)
       hdueGet hdueSet hdueValid hstGet hstSet hstValid).map .inr
@@ -454,47 +446,69 @@ so far. -/
 def ClaimedFor (q : Queue W) (ref : TableRef S Int64 JobRow) (db : S) (r : Option Run × W) : Prop :=
   ∃ run, r.1 = some run ∧ q.HasM ref db run r.2
 
-/-- The proof that every call the outside received is for a claimed job: the application's
-transactions and the finish's hook keep every job of the table (`Queue.KeepsM`). -/
-def claimed (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = r.id) (hwell : Queue.IdWell ref db)
-    (hslotted : Idempotent.Slotted outside)
-    (hfront : ∀ f, Front (W := W) (A := A) (fun {_} t => q.KeepsM ref t) (front f))
+/-- A transaction keeps `I` and every job of the table, from a database in `I`. -/
+def Safe (I : S → Prop) (q : Queue W) (ref : TableRef S Int64 JobRow) {β : Type}
+    (t : TxnME S E β) : Prop :=
+  ∀ m ids i db a db' i', I db → Queue.IdWell ref db → t.run m ids i db = .ok (a, db', i') →
+    I db' ∧ Queue.IdWell ref db' ∧ ∀ run w, q.HasM ref db run w → q.HasM ref db' run w
+
+theorem Safe.of_keeps {I : S → Prop} {β : Type} {t : TxnME S E β} (hI : t.Preserves I)
+    (hkeeps : q.KeepsM ref t) : Safe I q ref t := fun m ids i db a db' i' hdb hwell hrun =>
+  ⟨hI.run_ok hdb hrun, hkeeps m ids i db a db' i' hwell hrun⟩
+
+/-- The proof that every call the outside received is for a claimed job. The application's
+transactions keep `I` and every job of the table (`Safe`), the claim and the finish keep `I`,
+and the finish's hook keeps every job. -/
+def claimed (I : S → Prop) (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = r.id) (hI : I db)
+    (hwell : Queue.IdWell ref db) (hslotted : Idempotent.Slotted outside)
+    (hfront : ∀ f, Service.Front (fun {_} t => Safe I q ref t) (front f))
+    (hclaim : ∀ limit, (claimDueM (E := E) q ref cfg.jobs limit
+      hdueGet hdueSet hdueValid hstGet hstSet hstValid).Preserves I)
+    (hfinish : ∀ id lease verdict, (finishM q ref cfg.jobs onFinish id lease verdict).Preserves I)
     (honFinish : ∀ j v, q.KeepsM ref (onFinish j v)) :
     Proof q ref front cfg onFinish db outside hdueGet hdueSet hdueValid hstGet hstSet hstValid where
-  World db d _ := Queue.IdWell ref db ∧ Idempotent.Holds (ClaimedFor q ref db) d
+  World db d _ := I db ∧ Queue.IdWell ref db ∧ Idempotent.Holds (ClaimedFor q ref db) d
   Claimed db _ j := q.HasM ref db j.run j.work
-  Txn t := q.KeepsM ref t
+  Txn t := Safe I q ref t
   symm _ := trivial
-  init := ⟨hwell, by simp [Idempotent.Holds, Idempotent.requests, hslotted.init]⟩
+  init := ⟨hI, hwell, by simp [Idempotent.Holds, Idempotent.requests, hslotted.init]⟩
   fronts := hfront
-  claims limit :=
-    claimDueM_keeps q ref hkey cfg.jobs hdueGet hdueSet hdueValid hstGet hstSet hstValid limit
-  finishes id lease verdict := finishM_keeps q ref hkey cfg.jobs onFinish honFinish id lease verdict
+  claims limit := .of_keeps (hclaim limit)
+    (claimDueM_keeps q ref hkey cfg.jobs hdueGet hdueSet hdueValid hstGet hstSet hstValid limit)
+  finishes id lease verdict := .of_keeps (hfinish id lease verdict)
+    (finishM_keeps q ref hkey cfg.jobs onFinish honFinish id lease verdict)
   commit htxn hworld hrun _ :=
-    have hkeep := htxn _ _ _ _ _ _ _ hworld.1 hrun
-    ⟨⟨hkeep.1, hworld.2.1, fun r hr =>
-      let ⟨run, hk, hh⟩ := hworld.2.2 r hr
-      ⟨run, hk, hkeep.2 _ _ hh⟩⟩, fun _ hj => hkeep.2 _ _ hj⟩
+    have hkeep := htxn _ _ _ _ _ _ _ hworld.1 hworld.2.1 hrun
+    ⟨⟨hkeep.1, hkeep.2.1, hworld.2.2.1, fun r hr =>
+      let ⟨run, hk, hh⟩ := hworld.2.2.2 r hr
+      ⟨run, hk, hkeep.2.2 _ _ hh⟩⟩, fun _ hj => hkeep.2.2 _ _ hj⟩
   claim hworld hrun _ :=
     ⟨fun j hj =>
-      ⟨claimDueM_has q ref hkey cfg.jobs hdueGet hdueSet hdueValid hstGet hstSet hstValid _ hworld.1
-        hrun j hj, fun _ _ => trivial⟩, List.pairwise_of_forall fun _ _ => trivial⟩
-  send hworld hjob := ⟨⟨hworld.1, hslotted.receive hworld.2 ⟨_, rfl, hjob⟩⟩, fun _ h => h⟩
-  answer hworld hanswer := ⟨⟨hworld.1, hslotted.answer hworld.2 hanswer⟩, fun _ h => h⟩
-  event hworld hevent := ⟨⟨hworld.1, hslotted.event hworld.2 hevent⟩, fun _ h => h⟩
+      ⟨claimDueM_has q ref hkey cfg.jobs hdueGet hdueSet hdueValid hstGet hstSet hstValid _
+        hworld.2.1 hrun j hj, fun _ _ => trivial⟩, List.pairwise_of_forall fun _ _ => trivial⟩
+  send hworld hjob :=
+    ⟨⟨hworld.1, hworld.2.1, hslotted.receive hworld.2.2 ⟨_, rfl, hjob⟩⟩, fun _ h => h⟩
+  answer hworld hanswer :=
+    ⟨⟨hworld.1, hworld.2.1, hslotted.answer hworld.2.2 hanswer⟩, fun _ h => h⟩
+  event hworld hevent := ⟨⟨hworld.1, hworld.2.1, hslotted.event hworld.2.2 hevent⟩, fun _ h => h⟩
 
 /-- **Every call the outside received is for a claimed job, and no two share a key.** In every
-state of workers beside an application whose transactions keep the jobs of the table, each
-effect the outside may have had is under a key, for a job of the table with that work under one
-of its runs so far, and no two effects are under one key. -/
-theorem calls_claimed [BEq (F ⊕ Of W)] [LawfulBEq (F ⊕ Of W)]
-    (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = r.id) (hwell : Queue.IdWell ref db)
-    (hslotted : Idempotent.Slotted outside)
-    (hfront : ∀ f, Front (W := W) (A := A) (fun {_} t => q.KeepsM ref t) (front f))
+state of workers beside an application whose transactions keep `I` and the jobs of the table:
+`I` holds, each effect the outside may have had is under a key, for a job of the table with that
+work under one of its runs so far, and no two effects are under one key. -/
+theorem calls_claimed [BEq (F ⊕ Of W)] [LawfulBEq (F ⊕ Of W)] (I : S → Prop)
+    (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = r.id) (hI : I db)
+    (hwell : Queue.IdWell ref db) (hslotted : Idempotent.Slotted outside)
+    (hfront : ∀ f, Service.Front (fun {_} t => Safe I q ref t) (front f))
+    (hclaim : ∀ limit, (claimDueM (E := E) q ref cfg.jobs limit
+      hdueGet hdueSet hdueValid hstGet hstSet hstValid).Preserves I)
+    (hfinish : ∀ id lease verdict, (finishM q ref cfg.jobs onFinish id lease verdict).Preserves I)
     (honFinish : ∀ j v, q.KeepsM ref (onFinish j v)) :
     (Service.model (theApp)).toSpec.Invariant fun s =>
-      Queue.IdWell ref s.db ∧ Idempotent.Holds (ClaimedFor q ref s.db) s.outside := fun s hs =>
-  ((claimed hkey hwell hslotted hfront honFinish).tasks.invariant_all (fun _ => rfl) s hs).world
+      I s.db ∧ Queue.IdWell ref s.db ∧ Idempotent.Holds (ClaimedFor q ref s.db) s.outside :=
+  fun s hs =>
+    ((claimed I hkey hI hwell hslotted hfront hclaim hfinish honFinish).tasks.invariant_all
+      (fun _ => rfl) s hs).world
 
 end Beside
 

@@ -4,17 +4,9 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes.Proofs
 import Shop.Jobs
-import Proofs.Model
+import Proofs.Stripe
 
-/-!
-Core `DbM` transaction preservation proofs for `examples/payments`:
-- `AllKeyed` preservation (`shopInv_preserves`)
-- `Charged` preservation (`charged_preserves`)
-- Monotonicity of `HasCharge` (`execStore_preserves_all`) — once a charge job exists in
-  `ShopDb.charges` for `run` and `work`, no transaction of the shop or worker ever removes it or
-  changes its `id`, `work`, or `runs` (since `every_ms = 0`).
-- Store-level all-runs invariants via `DbM.Store.invariant` and `DbM.Store.outside_invariant`.
--/
+/-! Every command of the shop keeps each charge row under its order and each order with its charge, and keeps every job of the charges table. -/
 
 namespace Shop
 
@@ -341,27 +333,6 @@ private theorem finishWithM_preserves_all (config : Config) (id lease now_ms : I
         · rw [DbM.pure_eq, DbM.wp_pure]; exact ⟨hK, hC, fun _ _ h => h⟩
       · rw [DbM.pure_eq, DbM.wp_pure]; exact ⟨hK, hC, fun _ _ h => h⟩
 
-private theorem finishAllWithM_preserves_all (config : Config) (now_ms : Int64) :
-    ∀ (os : List Jobs.Outcome) (m : Moment) (db : ShopDb), AllKeyed db → Charged db →
-      (charges.finishAllWithM (E := ShopError) ShopDb.chargesRef config.jobs
-        (onChargeFinished config) now_ms os).wp
-        (fun _ db' => AllKeyed db' ∧ Charged db' ∧
-          (∀ run work, HasCharge run work db → HasCharge run work db')) m db
-  | [], m, db, hK, hC => by
-    unfold Queue.finishAllWithM
-    db_wp
-    exact ⟨hK, hC, fun _ _ h => h⟩
-  | o :: os, m, db, hK, hC => by
-    unfold Queue.finishAllWithM
-    rw [DbM.bind_eq, DbM.wp_bind]
-    refine DbM.wp_mono (finishWithM_preserves_all config o.id o.lease now_ms o.verdict m db hK hC) ?_
-    intro _ db₁ ⟨hK₁, hC₁, hH₁⟩
-    rw [DbM.bind_eq, DbM.wp_bind]
-    refine DbM.wp_mono (finishAllWithM_preserves_all config now_ms os m db₁ hK₁ hC₁) ?_
-    intro _ db₂ ⟨hK₂, hC₂, hH₂⟩
-    db_wp
-    exact ⟨hK₂, hC₂, fun run work hh => hH₂ run work (hH₁ run work hh)⟩
-
 private theorem addOrder_preserves_all (now_ms order amount : Int64) (m : Moment) (db : ShopDb)
     (hK : AllKeyed db) (hC : Charged db) :
     (addOrder now_ms order amount).wp
@@ -521,118 +492,137 @@ private theorem webhookTxn_preserves_all (w : Webhook) (m : Moment) (db : ShopDb
       rw [DbM.wp_pure, DbM.pure_eq, DbM.wp_pure]
       exact ⟨hK, fun id ox hg => let ⟨o₀, ho₀⟩ := hsub id ox hg; hC id o₀ ho₀, fun _ _ h => h⟩
 
-private theorem wp_map {eff : Effect} {S E α β : Type} [Tables S] (f : α → β) (t : DbM eff S E α)
-    {P : β → S → Prop} {m : Moment} {db : S} (h : t.wp (fun a db' => P (f a) db') m db) :
-    (f <$> t).wp P m db := by
-  show (DbM.bind t (fun a => DbM.pure (f a))).wp P m db
-  rw [DbM.wp_bind]
-  exact DbM.wp_mono h fun a db' ha => by simpa [DbM.wp_pure] using ha
+/-- A round's claims keep the shop's invariant and every charge. -/
+theorem claimEachM_preserves_all (config : Config) (now_ms : Int64) :
+    ∀ (ids : List Int64) (m : Moment) (db : ShopDb), AllKeyed db → Charged db →
+      (Lease.claimEachM (E := ShopError) charges ShopDb.chargesRef config.jobs now_ms ids).wp
+        (fun _ db' => AllKeyed db' ∧ Charged db' ∧
+          (∀ run work, HasCharge run work db → HasCharge run work db')) m db
+  | [], m, db, hK, hC => by
+    unfold Lease.claimEachM
+    rw [DbM.pure_eq, DbM.wp_pure]
+    exact ⟨hK, hC, fun _ _ h => h⟩
+  | id :: ids, m, db, hK, hC => by
+    unfold Lease.claimEachM
+    rw [DbM.bind_eq, DbM.wp_bind]
+    refine DbM.wp_mono (claimM_preserves_all config id now_ms m db hK hC) ?_
+    intro _ db₁ ⟨hK₁, hC₁, hH₁, _⟩
+    rw [DbM.bind_eq, DbM.wp_bind]
+    refine DbM.wp_mono (claimEachM_preserves_all config now_ms ids m db₁ hK₁ hC₁) ?_
+    intro _ db₂ ⟨hK₂, hC₂, hH₂⟩
+    rw [DbM.pure_eq, DbM.wp_pure]
+    exact ⟨hK₂, hC₂, fun run work hh => hH₂ run work (hH₁ run work hh)⟩
 
-/-- **Master preservation theorem**: every shop action and every worker request preserves
-`AllKeyed`, preserves `Charged`, preserves every existing `HasCharge`, and every claimed job
-satisfies `HasCharge` in the resulting database. -/
-theorem execStore_preserves_all (config : Config) (q : StoreReq) (m : Moment) (db : ShopDb)
-    (hK : AllKeyed db) (hC : Charged db) :
-    (execStore config q).wp
-      (fun out db' => AllKeyed db' ∧ Charged db' ∧
-        (∀ run work, HasCharge run work db → HasCharge run work db') ∧
-        (∀ j, out = .inr (.claimed (some j)) → HasCharge j.run j.work db')) m db := by
-  cases q with
-  | inl act =>
-    cases act with
-    | place key order amount =>
-      exact wp_map Sum.inl (placeOrder key order amount) <|
-        DbM.wp_mono (placeOrder_preserves_all key order amount m db hK hC)
-          fun _ _ ⟨hK', hC', hH'⟩ => ⟨hK', hC', hH', fun _ h => by cases h⟩
-    | webhook w =>
-      exact wp_map Sum.inl (webhookTxn w) <|
-        DbM.wp_mono (webhookTxn_preserves_all w m db hK hC)
-          fun _ _ ⟨hK', hC', hH'⟩ => ⟨hK', hC', hH', fun _ h => by cases h⟩
-    | status order =>
-      unfold execStore statusQuery
-      db_wp
-      exact ⟨hK, hC, fun _ _ h => h, fun _ h => by cases h⟩
-  | inr req =>
-    cases req with
-    | due now_ms limit =>
-      exact wp_map Sum.inr _ <| wp_map Ans.due _ <| by
-        unfold Queue.listDueM
-        db_wp
-        exact ⟨hK, hC, fun _ _ h => h, fun _ h => by cases h⟩
-    | claim id now_ms =>
-      exact wp_map Sum.inr _ <| wp_map Ans.claimed _ <|
-        DbM.wp_mono (claimM_preserves_all config id now_ms m db hK hC)
-          fun out db' ⟨hK', hC', hH', hcl⟩ =>
-            ⟨hK', hC', hH', fun j hj => hcl j (by simpa using hj)⟩
-    | finish now_ms outcomes =>
-      exact wp_map Sum.inr _ <| wp_map Ans.finished _ <|
-        DbM.wp_mono (finishAllWithM_preserves_all config now_ms outcomes m db hK hC)
-          fun _ _ ⟨hK', hC', hH'⟩ => ⟨hK', hC', hH', fun _ h => by cases h⟩
-
-/-- Every shop and worker transaction preserves `AllKeyed ∧ Charged`. -/
-theorem shopInv_preserves (config : Config) (q : StoreReq) :
-    DbM.Preserves (execStore config q) ShopInv := fun m db ⟨hK, hC⟩ =>
-  DbM.wp_mono (execStore_preserves_all config q m db hK hC) fun _ _ h => ⟨h.1, h.2.1⟩
-
-/-- **Every order is charged**, in every database the store may hold: every transaction of the
-shop and of the worker preserves `AllKeyed ∧ Charged` (and hence `Charged`). -/
-theorem charged_preserves (config : Config) (q : StoreReq) :
-    ∀ m db, ShopInv db → (execStore config q).wp (fun _ db' => Charged db') m db := fun m db h =>
-  DbM.wp_mono (execStore_preserves_all config q m db h.1 h.2) fun _ _ h' => h'.2.1
-
-/-- Every shop and worker command in `cmdHandler config` preserves `ShopInv`. -/
-theorem cmdHandler_preserves (config : Config) :
-    DbM.CmdPreserves (cmdHandler config).run ShopInv := by
-  intro R cmd m db ⟨hK, hC⟩
+/-- **Every command of the shop keeps its invariant and every charge.** -/
+theorem cmdHandler_preserves_all (config : Config) {R : Type} (cmd : ShopCmd R) (m : Moment)
+    (db : ShopDb) (hK : AllKeyed db) (hC : Charged db) :
+    ((cmdHandler config).run cmd).wp
+      (fun _ db' => AllKeyed db' ∧ Charged db' ∧
+        (∀ run work, HasCharge run work db → HasCharge run work db')) m db := by
   cases cmd with
-  | place key order amount =>
-    exact DbM.wp_mono (placeOrder_preserves_all key order amount m db hK hC)
-      fun _ _ h => ⟨h.1, h.2.1⟩
-  | webhook w =>
-    exact DbM.wp_mono (webhookTxn_preserves_all w m db hK hC)
-      fun _ _ h => ⟨h.1, h.2.1⟩
-  | worker req =>
-    cases req with
-    | due now_ms limit =>
-      exact wp_map Ans.due _ <| by
-        unfold Queue.listDueM
-        db_wp
-        exact ⟨hK, hC⟩
-    | claim id now_ms =>
-      exact wp_map Ans.claimed _ <|
-        DbM.wp_mono (claimM_preserves_all config id now_ms m db hK hC)
-          fun _ _ h => ⟨h.1, h.2.1⟩
-    | finish now_ms outcomes =>
-      exact wp_map Ans.finished _ <|
-        DbM.wp_mono (finishAllWithM_preserves_all config now_ms outcomes m db hK hC)
-          fun _ _ h => ⟨h.1, h.2.1⟩
+  | place key order amount => exact placeOrder_preserves_all key order amount m db hK hC
+  | webhook w => exact webhookTxn_preserves_all w m db hK hC
+  | claim limit =>
+    show (Lease.claimDueM charges ShopDb.chargesRef config.jobs limit).wp _ m db
+    unfold Lease.claimDueM
+    rw [DbM.bind_eq, DbM.wp_bind]
+    simp only [DbM.nowMs, DbM.wp_moment, DbM.wp_pure]
+    rw [DbM.bind_eq, DbM.wp_bind]
+    unfold Queue.listDueM
+    db_wp
+    exact claimEachM_preserves_all config _ _ m db hK hC
+  | finish id lease verdict =>
+    show (Lease.finishM charges ShopDb.chargesRef config.jobs (onChargeFinished config) id lease
+      verdict).wp _ m db
+    unfold Lease.finishM
+    rw [DbM.bind_eq, DbM.wp_bind]
+    simp only [DbM.nowMs, DbM.wp_moment, DbM.wp_pure]
+    exact finishWithM_preserves_all config id lease _ verdict m db hK hC
 
-/-- Initial empty `ShopDb` satisfies `ShopInv` (`AllKeyed ∧ Charged`). -/
+/-- Every command of `cmdHandler config` preserves `ShopInv`. -/
+theorem cmdHandler_preserves (config : Config) :
+    DbM.CmdPreserves (cmdHandler config).run ShopInv := fun cmd m db ⟨hK, hC⟩ =>
+  DbM.wp_mono (cmdHandler_preserves_all config cmd m db hK hC) fun _ _ h => ⟨h.1, h.2.1⟩
+
+/-- **Every order is charged**, in every database a command of the shop leaves. -/
+theorem charged_preserves (config : Config) {R : Type} (cmd : ShopCmd R) :
+    ∀ m db, ShopInv db → ((cmdHandler config).run cmd).wp (fun _ db' => Charged db') m db :=
+  fun m db h => DbM.wp_mono (cmdHandler_preserves_all config cmd m db h.1 h.2) fun _ _ h' => h'.2.1
+
 theorem shopInv_empty : ShopInv ShopDb.empty :=
   ⟨fun _ _ h => by simp [ShopDb.empty, EmptyCollection.emptyCollection, TableMap.get_empty] at h,
    fun _ _ h => by simp [ShopDb.empty, EmptyCollection.emptyCollection, TableMap.get_empty] at h⟩
 
-/-- **All-runs `DbM.Store.spec` invariant**: `AllKeyed ∧ Charged` holds in EVERY database state
-reachable across arbitrary concurrency, retries, typed aborts, lost commits, and crashes. -/
+/-- `AllKeyed ∧ Charged` holds in every database the store reaches, whatever commands interleave,
+fail, abort, are lost and commit late, and across crashes. -/
 theorem charged_store_always (config : Config) :
     (DbM.Store.spec (cmdHandler config) ShopDb.empty).Invariant (fun w => ShopInv w.db) :=
   DbM.Store.invariant shopInv_empty (cmdHandler_preserves config)
 
-/-- **All-runs SQL invariant**: every raw database the store reaches, running every command as
-SQL, stores a `ShopDb` satisfying `AllKeyed ∧ Charged`. -/
+/-- Every raw database the store reaches, running every command as SQL, stores a `ShopDb`
+satisfying `AllKeyed ∧ Charged`. -/
 theorem charged_sql_always (config : Config) :
     (DbM.Store.sqlSpec (cmdHandler config) (Db.Db.empty ShopDb.schema)).Invariant
       (fun w => ∃ db : ShopDb, Tables.Rep db w.db ∧ ShopInv db) :=
   DbM.Store.invariant_sql ShopDb.rep_empty shopInv_empty (cmdHandler_preserves config)
 
-/-- **All-runs `DbM.Store.outside` invariant**: `AllKeyed ∧ Charged` holds in EVERY world
-consistent with any trace accepted by `DbM.Store.outside` (and all its pending/lost expansions). -/
-theorem charged_outside_always {In Out : Type} (cfg : DbM.Store.Config) (config : Config)
-    (port : DbM.Store.Port In Out ShopError StoreReq StoreAns)
-    (ctxs : Db.Call StoreReq → List DbM.Store.CallCtx)
-    {tr : List (Out ⊕ In)} {s : DbM.Store.State ShopDb ShopError StoreReq StoreAns}
-    (ha : (DbM.Store.outside cfg (execStore config) ShopDb.empty port ctxs).after tr = some s) :
-    ∀ w ∈ s.worlds, ∀ w' ∈ w.expand (execStore config) ctxs w.fuel, ShopInv w'.db :=
-  DbM.Store.outside_invariant shopInv_empty (shopInv_preserves config) ha
+/-! ## The jobs of the charges table are kept -/
+
+theorem idWell_of_allKeyed {db : ShopDb} (hK : AllKeyed db) : Queue.IdWell ShopDb.chargesRef db :=
+  fun id raw h => (hK id raw (by simpa [ShopDb.chargesRef_getMap] using h)).1
+
+/-- Under `AllKeyed` a charge runs once, so the table has it under a run exactly when it has it
+at that run. -/
+theorem hasM_iff {db : ShopDb} (hK : AllKeyed db) (run : Jobs.Run) (work : Charge) :
+    charges.HasM ShopDb.chargesRef db run work ↔ HasCharge run work db := by
+  simp only [Queue.HasM, HasCharge, ShopDb.chargesRef_getMap]
+  constructor
+  · rintro ⟨raw, j, hget, hdec, hid, hwork, -, honce⟩
+    have hev := ((hK _ raw hget).2 j hdec).1.2
+    exact ⟨raw, j, hget, hdec, hid, hwork, honce (by rw [hev]; decide)⟩
+  · rintro ⟨raw, j, hget, hdec, hid, hwork, hruns⟩
+    exact ⟨raw, j, hget, hdec, hid, hwork, by rw [hruns]; exact Int64.le_refl _, fun _ => hruns⟩
+
+/-- A command of the shop is `Lease.Safe`: it keeps `ShopInv` and every job of the charges
+table. -/
+theorem cmdHandler_safe (config : Config) {R : Type} (cmd : ShopCmd R) :
+    Lease.Safe ShopInv charges ShopDb.chargesRef ((cmdHandler config).run cmd) := by
+  intro m ids i db a db' i' ⟨hK, hC⟩ _ hrun
+  obtain ⟨hK', hC', hH⟩ := DbM.wp_sound _ _ m db (cmdHandler_preserves_all config cmd m db hK hC)
+    ids i a db' i' hrun
+  exact ⟨⟨hK', hC'⟩, idWell_of_allKeyed hK', fun run w h =>
+    (hasM_iff hK' run w).mpr (hH run w ((hasM_iff hK run w).mp h))⟩
+
+private theorem onChargeFinished_charges (config : Config) (j : Job Charge) (v : Verdict)
+    (m : Moment) (db : ShopDb) :
+    (onChargeFinished config j v).wp (fun _ db' => db'.charges = db.charges) m db := by
+  cases v with
+  | retry _ | fatal _ =>
+    unfold onChargeFinished
+    rw [DbM.pure_eq, DbM.wp_pure]
+  | ok =>
+    unfold onChargeFinished
+    rw [DbM.bind_eq, DbM.wp_bind, TableRef.wp_get, ShopDb.ordersRef_getMap]
+    cases hget : db.orders.get j.work.order with
+    | none =>
+      dsimp only
+      rw [DbM.pure_eq, DbM.wp_pure]
+    | some o =>
+      dsimp only
+      split
+      · show (DbM.bind (ShopDb.ordersRef.replace _) (fun _ => DbM.pure PUnit.unit)).wp _ _ _
+        rw [DbM.wp_bind]
+        refine replace_orders_wp fun _ m' _ => ?_
+        rw [DbM.wp_pure]
+      · rw [DbM.pure_eq, DbM.wp_pure]
+
+/-- Recording a charge finished leaves the charges table as it was. -/
+theorem onChargeFinished_keeps (config : Config) (j : Job Charge) (v : Verdict) :
+    charges.KeepsM ShopDb.chargesRef (onChargeFinished config j v) := by
+  intro m ids i db a db' i' hwell hrun
+  have hsame : db'.charges = db.charges :=
+    DbM.wp_sound _ _ m db (onChargeFinished_charges config j v m db) ids i a db' i' hrun
+  simp only [Queue.IdWell, Queue.HasM, ShopDb.chargesRef_getMap, hsame] at hwell ⊢
+  exact ⟨hwell, fun _ _ h => h⟩
 
 end Shop

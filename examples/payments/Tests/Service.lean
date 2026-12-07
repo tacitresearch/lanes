@@ -1,45 +1,51 @@
 import Lanes
 import Lanes.Check
 import Lanes.Testing
-import Shop.Jobs
-import Proofs.Stripe
+import Proofs.Service
+import Tests.Fakes.Stripe
 
-/-!
-# The shop in the service model (`Check.Service.model`)
-
-The shop's own transactions (`placeOrder`, `webhookTxn`, `onChargeFinished`) and two lease
-workers (`Lanes/Db/Lease.lean`) on its `charges` table, beside the payment service behind
-idempotency keys (`Effects.service`): an order is charged at most once, whichever worker attempts
-it, however often, and whatever crashes or is not answered.
--/
+/-! The shop in `Check.Service.model`: requests through its router, two charge workers and the payment service, with crashes and calls not answered. -/
 
 namespace Shop.ServiceTests
 
-open Lanes Lanes.Db Lanes.Db.Jobs Lanes.Check Shop
+open Lanes Lanes.Db Lanes.Db.Jobs Lanes.Check Shop Shop.Testing.Stripe
 
 def config : Shop.Config :=
   { jobs := { batch_max := 1, attempts_max := 2, lease_ms := 100, backoff_ms := 10 }
     attempt_ms := 50 }
 
-def lease : Lease.Config Stripe.Answer :=
-  { jobs := config.jobs, attempt_ms := config.attempt_ms, finish_retries_max := 1, classify }
+def settings : Web.Settings := { webhookSecret := ⟨"whsec_test"⟩ }
 
-inductive Start where
+/-- What a customer or Stripe asks of the shop over HTTP. -/
+inductive Ask where
   | place (key : String) (order amount : Int64)
   | hook (w : Webhook)
-  | worker (x : Lease.Of Charge)
   deriving DecidableEq, Hashable, Repr
 
-inductive Result where
-  | placed (outcome : Db.Outcome ShopError Reply)
-  | noted
-  | worker (result : Lease.Result Charge)
-  deriving DecidableEq, Hashable, Repr
+def Ask.request : Ask → Http.Request
+  | .place key order amount =>
+    { method := .post, path := ["orders"]
+      headers := [("idempotency-key", key), ("content-type", "application/x-www-form-urlencoded")]
+      body := (Http.encodeForm [("order", toString order.toInt), ("amount", toString amount.toInt)]).toUTF8 }
+  | .hook w =>
+    { webhook settings.webhookSecret 1000 ["stripe", "webhook"]
+        ((eventBody 0 ⟨w.id, w.state, config.create w.params⟩).getD .empty) with
+      arrived_ms := 1000 * 1000 }
 
-abbrev Held := Effects.Model Jobs.Run IntentId Payments.Status Charge
-abbrev Event := Effects.Report IntentId Payments.Status Charge
+/-- The task of a request: what `Web.router` decides, answered with the response's status. -/
+def front (ask : Ask) : Program ShopDb ShopError (Lease.Call Charge) Stripe.Answer Nat :=
+  route config settings (·.status) ask.request
+
+abbrev Start := Ask ⊕ Lease.Of Charge
+abbrev Result := Nat ⊕ Lease.Result Charge
+
+instance : DecidableEq Start := inferInstance
+instance : DecidableEq Result := inferInstance
+instance : DecidableEq Held := inferInstance
+
 abbrev St := Service.State Start ShopDb Stripe.Answer Result Held
 
+instance : DecidableEq St := Service.instDecidableEqState
 instance : BEq St := instBEqOfDecidableEq
 
 /-- What the outside may say and which faults a check has. -/
@@ -48,53 +54,24 @@ structure Faults where
   service : Service.Faults := {}
   refusals : List Stripe.Answer := []
   statuses : List Payments.Status := [.succeeded]
-  places : List Start := [.place "k" 0 5]
-
-def service : Lanes.Model.Rpc.Server Held (Idempotent.Keyed Jobs.Run Charge) Stripe.Answer Event :=
-  (Effects.service Payments.lifecycle 1).read Stripe.Answer.modelled
+  places : List Ask := [.place "k" 0 5]
 
 def fresh (d : Held) : IntentId := s!"pi_{d.inner.inner.things.length + 7}"
 
-def app (f : Faults) : Service.App Start ShopDb ShopError (Lease.Call Charge) Stripe.Answer Result Held Event where
-  task
-    | .place key order amount => .txn (placeOrder key order amount) fun o => .done (.placed o)
-    | .hook w => .txn (webhookTxn w) fun _ => .done .noted
-    | .worker x =>
-      (Lease.program charges ShopDb.chargesRef lease (onChargeFinished config) x.2).map .worker
-  follow
-    | .worker x, .worker result => (Lease.follow result).map fun start => .worker (x.1, start)
-    | .worker _, .placed _ | .worker _, .noted | .place .., _ | .hook _, _ => []
-  keep
-    | .place .. => true
-    | .hook _ | .worker _ => false
-  db := ShopDb.empty
-  todo := f.places
-  recur db now_ms inFlight :=
-    if Lease.due charges ShopDb.chargesRef db now_ms then
-      (Lease.rounds 2 config.jobs (inFlight.filterMap fun
-        | .worker x => some x
-        | .place .. | .hook _ => none)).map .worker
-    else []
-  outside := Lease.keyed service
-  answers d _ := .made (fresh d) .processing :: f.refusals
-  events d :=
-    (d.inner.inner.things.flatMap fun t =>
-      f.statuses.map fun st => (⟨t.id, st, t.params⟩, [.hook ⟨t.id, st, t.params⟩]))
-    ++ d.inner.inner.unseen.map fun (_, p) =>
-      (⟨fresh d, .succeeded, p⟩, [.hook ⟨fresh d, .succeeded, p⟩])
-  clock := Lease.wake charges ShopDb.chargesRef
-  faults := f.service
+def app (f : Faults) :=
+  service config front 2 (fun d _ => .made (fresh d) .processing :: f.refusals) f.places
+    (fun d =>
+      (d.inner.inner.things.flatMap fun t =>
+        f.statuses.map fun st => (⟨t.id, st, t.params⟩, [.hook ⟨t.id, st, t.params⟩]))
+      ++ d.inner.inner.unseen.map fun (_, p) =>
+        (⟨fresh d, .succeeded, p⟩, [.hook ⟨fresh d, .succeeded, p⟩]))
+    f.service (tasks_max := 8)
 
 def orders (s : St) : List Order := s.db.orders.entries.map (·.2)
 def jobs (s : St) : List (Job Charge) := Lease.jobs charges ShopDb.chargesRef s.db
 def things (s : St) := s.outside.inner.inner.things
-
-def view (s : St) : Lease.View Charge (Payments.Answer IntentId) where
-  jobs := jobs s
-  attempts := s.tasks.filterMap fun r => match r.start with
-    | .worker (_, .attempt job) => some job
-    | .worker (_, .round _) | .place .. | .hook _ => none
-  slots := s.outside.slots
+def view (s : St) : Lease.View Charge (Payments.Answer IntentId) :=
+  Lease.World.view charges ShopDb.chargesRef s
 
 def paid (s : St) (order : Int64 := 0) : Bool :=
   (orders s).any fun o => o.id == order && o.status == Status.paid
@@ -126,7 +103,7 @@ def witnesses (f : Faults) : List (Check.Property St) :=
       (jobs s).any fun j => j.status == .failed && j.note == "401 "])
   ++ (if f.places.length > 1 then
     [.sometimes "an order placed twice under its key is answered placed twice, with one charge job"
-      fun s => (s.results.filter (·.2 == .placed (.ok .placed))).length == 2 && (jobs s).length == 1]
+      fun s => (s.results.filter (·.2 == .inl 200)).length == 2 && (jobs s).length == 1]
   else [])
 
 def check (f : Faults) :=
@@ -154,7 +131,28 @@ def large : List Faults :=
 def results (fs : List Faults := small) : List Lanes.Testing.Result :=
   fs.map fun f =>
     let report := check f
-    .check s!"payments in the service model: no order is charged twice by two lease workers, {f.name}"
+    .check s!"payments in the service model: no order is charged twice by two charge workers, {f.name}"
       report (report.renderModel (fun _ => "") reprStr)
+
+/-- Simulated runs of two orders with every fault at once. -/
+def dst (runs : Nat) : Lanes.Testing.Result :=
+  let f : Faults :=
+    { name := "two orders, crashes, rejections, and calls failed and not answered"
+      service := { crashes := 2, storeFails := 2, storeUnknowns := 2, callUnknowns := 2 }
+      refusals := [.rejected 401 "", .rejected 429 ""]
+      statuses := [.succeeded, .requiresPaymentMethod]
+      places := [.place "k" 0 5, .place "l" 1 7] }
+  let report := Check.dstWithRole (Service.model (app f)) (claims ++ [.sometimes "an order is paid" (paid ·)])
+    Service.Label.role { runs, maxSteps := 120, firstSeed := 0, swarm := true }
+  .ofBool .check s!"payments (simulated): {f.name}" (report.failure.isNone && report.unreached.isEmpty)
+    (if report.failure.isNone then s!"unreached: {report.unreached}" else "a property failed")
+
+/-- The theorem `Shop.charged_at_most_once` is of these runs: the requests are tasks of the
+router's. -/
+example (f : Faults) :
+    (Service.model (app f)).toSpec.Invariant fun s =>
+      ∀ order, (s.outside.slots.filter (·.request.order == order)).length ≤ 1 :=
+  charged_at_most_once config front (fun ask => route_front config settings _ ask.request)
+    _ _ _ _ _ _ _ _
 
 end Shop.ServiceTests

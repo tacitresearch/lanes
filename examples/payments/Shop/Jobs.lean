@@ -4,11 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Shop.Domain
 
-/-!
-The shop's outbox worker configuration, Stripe verdict classification, atomic `onChargeFinished`
-saga hook, and unified `ShopCmd` / `cmdHandler` shared by HTTP, `Worker.startDbMWith`, proofs,
-and DST. Pure production code: zero `Model`/`Outside`/`Check` imports.
--/
+/-! The shop's charge worker: its configuration, how it reads Stripe's answers, what it records when a charge is finished, and the shop's commands. -/
 
 namespace Shop
 
@@ -42,8 +38,8 @@ structure Config where
   /-- The customer the method is saved to. -/
   customer : Option String := none
 
-def Config.worker (config : Config) : Worker.Config Stripe.Answer :=
-  { jobs := config.jobs, attempt_ms := config.attempt_ms, claim_ms := config.attempt_ms, classify }
+def Config.lease (config : Config) : Lease.Config Stripe.Answer :=
+  { jobs := config.jobs, attempt_ms := config.attempt_ms, classify }
 
 /-- The payment Stripe is asked to make for a charge. Its metadata names the shop, the order
 and when it was placed. -/
@@ -66,8 +62,7 @@ account's endpoint is sent every payment's events, another shop's among them. -/
 def Config.hook? (config : Config) (e : Stripe.Event) : Option Webhook :=
   (config.charge? e).map (⟨e.intent, e.status, ·⟩)
 
-/-- Atomic `onFinish` saga hook: marks the charge job done and saves `stripe_charge_id` on the
-order row in the SAME `SERIALIZABLE` `TxnME` (`Queue.finishWithM`). -/
+/-- Saves the charge's key on its order, in the transaction that records the charge done. -/
 def onChargeFinished (config : Config) (j : Job Charge) : Verdict → ShopTxn Unit
   | .ok => do
     match ← ShopDb.ordersRef.get j.work.order with
@@ -78,38 +73,31 @@ def onChargeFinished (config : Config) (j : Job Charge) : Verdict → ShopTxn Un
     | none => pure ()
   | .retry _ | .fatal _ => pure ()
 
-/-- Unified indexed command GADT shared by the HTTP router (`EffectRouter`), the background jobs
-worker (`Worker.startDbMWith`), and store proofs. -/
+/-- Every transaction the shop commits: the router's, and the charge worker's claim and finish. -/
 inductive ShopCmd : Type → Type where
   | place (key : String) (order amount : Int64) : ShopCmd Reply
   | webhook (w : Webhook) : ShopCmd Reply
-  | worker (req : Jobs.Req) : ShopCmd (Jobs.Ans Charge)
+  | claim (limit : Nat) : ShopCmd (List (Job Charge))
+  | finish (id lease : Int64) (verdict : Verdict) : ShopCmd Bool
 
 def ShopCmd.kind : ∀ {R : Type}, ShopCmd R → String
   | _, .place .. => "place"
   | _, .webhook _ => "webhook"
-  | _, .worker r => r.kind
+  | _, .claim _ => "jobs.claim"
+  | _, .finish .. => "jobs.finish"
 
-/-- Single unified `CmdHandlerE` executing both HTTP mutations and the single safe `DbM` jobs
-handler with the atomic `onChargeFinished` saga hook. -/
 def cmdHandler (config : Config) : CmdHandlerE ShopDb ShopError ShopCmd where
   run
     | .place key order amount => placeOrder key order amount
     | .webhook w => webhookTxn w
-    | .worker req =>
-      (charges.handlerWithM ShopDb.chargesRef config.jobs (onChargeFinished config)) req
+    | .claim limit => Lease.claimDueM charges ShopDb.chargesRef config.jobs limit
+    | .finish id lease verdict =>
+      Lease.finishM charges ShopDb.chargesRef config.jobs (onChargeFinished config) id lease verdict
 
-/-- Flat sum-typed store request/answer for `DbM.Store.outside` / `DbM.dstWithOutside`. -/
-abbrev StoreReq := Action ⊕ Jobs.Req
-abbrev StoreAns := Reply ⊕ Jobs.Ans Charge
-
-/-- Unified `DbM` store transition function executing every shop action and every safe worker
-request (including the atomic `onChargeFinished` hook). -/
-def execStore (config : Config) : StoreReq → ShopTxn StoreAns
-  | .inl (.place key order amount) => .inl <$> placeOrder key order amount
-  | .inl (.webhook w) => .inl <$> webhookTxn w
-  | .inl (.status order) => .inl <$> DbM.liftQuery (statusQuery order)
-  | .inr req =>
-    .inr <$> (charges.handlerWithM ShopDb.chargesRef config.jobs (onChargeFinished config)) req
+/-- The charge worker's rounds and attempts. Its transactions are `cmdHandler`'s `claim` and
+`finish`. -/
+def worker (config : Config) :
+    Lease.Start Charge → Db.Program ShopDb ShopError (Lease.Call Charge) Stripe.Answer (Lease.Result Charge) :=
+  Lease.program charges ShopDb.chargesRef config.lease (onChargeFinished config)
 
 end Shop
