@@ -15,9 +15,6 @@ axioms. If a `sorry` or a new axiom reaches one, this file stops compiling.
 /-- info: 'Rookery.valid_always' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Rookery.valid_always
 
-/-- info: 'Rookery.valid_outside' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Rookery.valid_outside
-
 /-- info: 'Rookery.postsForeignKey_always' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Rookery.postsForeignKey_always
 

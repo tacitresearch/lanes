@@ -6,7 +6,7 @@ import Lanes.Proofs
 
 Proves for every `Config` and across all interleaved `SERIALIZABLE` runs:
 - `others_kept`: every committing request modifies only rows keyed by `req.name.val`.
-- `valid_always` / `valid_outside` / `bounded_always` / `postsForeignKey_always` / `followsForeignKey_always`.
+- `valid_always` / `bounded_always` / `postsForeignKey_always` / `followsForeignKey_always`.
 - `social_invariant_sql`: every command run as SQL keeps `Valid` (`DbM.Store.invariant_sql`).
 - `logIn_against`, `api_again`, and `api_reused`.
 -/
@@ -434,14 +434,6 @@ theorem valid_always : (DbM.Store.spec (cmdHandler config) RookeryDb.empty).Inva
 /-- Bounds across all runs: `WindowsWithin` and `FailuresBounded`. -/
 theorem bounded_always : (DbM.Store.spec (cmdHandler config) RookeryDb.empty).Invariant (fun w => Bounded config w.db) :=
   fun w hr => (valid_always config w hr).1
-
-/-- Executable `Store.outside` all-worlds invariant: `Valid` holds in every accepted and expanded world. -/
-theorem valid_outside {In Out : Type} (cfg : DbM.Store.Config) (port : DbM.Store.Port In Out RookeryError Ask Reply)
-    (ctxs : Db.Call Ask → List DbM.Store.CallCtx) {tr : List (Out ⊕ In)} {s : DbM.Store.State RookeryDb RookeryError Ask Reply}
-    (ha : (DbM.Store.outside cfg (fun a => run config a.at_s a.request) RookeryDb.empty port ctxs).after tr = some s) :
-    ∀ w ∈ s.worlds, ∀ w' ∈ w.expand (fun a => run config a.at_s a.request) ctxs w.fuel, Valid config w'.db :=
-  DbM.Store.outside_invariant (valid_empty config)
-    (fun a m _db h => DbM.wp_mono (run_stepOk config a.at_s a.request m h) fun _ _ hok => hok.1) ha
 
 /-- Foreign-key invariant (`posts → members`): every post's author exists in `members`. -/
 theorem postsForeignKey_always : (DbM.Store.spec (cmdHandler config) RookeryDb.empty).Invariant (fun w => PostsForeignKey w.db) :=

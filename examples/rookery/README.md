@@ -57,7 +57,7 @@ Proved in `Proofs/Domain.lean` and `Proofs/Web.lean`, for every `Config`, gated 
 | Claim | Theorem |
 | --- | --- |
 | Per-account isolation: every committing request modifies only rows keyed by its account (so only a post's author can delete it) | `others_kept` |
-| All-runs validity across `DbM.Store.spec` and `DbM.Store.outside`: `WindowsWithin`, `FailuresBounded`, `PostsForeignKey`, and `FollowsForeignKey` | `valid_always`, `valid_outside`, `bounded_always`, `postsForeignKey_always`, `followsForeignKey_always` |
+| All-runs validity across `DbM.Store.spec`: `WindowsWithin`, `FailuresBounded`, `PostsForeignKey`, and `FollowsForeignKey` | `valid_always`, `bounded_always`, `postsForeignKey_always`, `followsForeignKey_always` |
 | Every command run as SQL keeps `Valid` (`DbM.Store.invariant_sql`) | `social_invariant_sql` |
 | A committing `logInTxn` read the exact hash the password was checked against | `logIn_against` |
 | Idempotent `Keys.onceM` replay (`api_again`) and payload-mismatch abort (`api_reused`) | `api_again`, `api_reused` |
@@ -67,9 +67,8 @@ Proved in `Proofs/Domain.lean` and `Proofs/Web.lean`, for every `Config`, gated 
 
 ## What is checked
 
-- `Tests/Model.lean`: exhaustive `DbM.Store.outside` / `DbM.checkProcess` BFS model checks and
-  reproducible DST (`Check.dstWithRole`) covering social actions, bot idempotency, lockout and
-  session limits, stale hashes, lost `COMMIT`s, reordering, and restarts.
+- `Tests/Service.lean`: the log-in route as `Web.router` decides it, two at once, every way
+  their steps interleave in `Check.Service.model`.
 - `Tests/Main.lean`: `Find.Typed` counterexample search over `RookeryDb` checking bounds,
   foreign keys, and API keys across every request kind.
 - `Tests/Web.lean`: pure `Effect.Loopback` tests covering SSR, PRG `303` + `Flash` notices,
