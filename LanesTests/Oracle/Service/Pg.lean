@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import LanesTests.Oracle.Service.Db
 import LanesTests.Oracle.Service.Wire
 import Lanes.Db.Jobs
+import Lanes.Testing.Unstored
 
 /-!
 What the oracles of the typed store's model share (`oracles/postgres`): a schema with every
@@ -153,9 +154,9 @@ def runOp : Op → TxnM Db Out
   | .getForUpdate t k =>
     let sql := SqlOp.getForUpdate t k false
     if sql.valid then
-      DbM.write rfl {
+      DbM.write rfl (.unstored {
         sql, decode := fun | .row r => .ok r | _ => .error "row"
-        eval := fun db => (sql.onRows (db.rows t.name)).1 |> fun r => (r, db) } fun r => .pure (.row r)
+        eval := fun db => (sql.onRows (db.rows t.name)).1 |> fun r => (r, db) }) fun r => .pure (.row r)
     else DbM.abort s!"a SQL operation on {t.name} that the schema does not admit"
   | .scan s =>
     if s.valid then .rows <$> runScan s.toRichScan
@@ -163,9 +164,9 @@ def runOp : Op → TxnM Db Out
   | .count s =>
     if s.valid then
       let sql := SqlOp.count s.toRichScan
-      DbM.read {
+      DbM.read (.unstored {
         sql, decode := fun | .count n => .ok n | _ => .error "count"
-        eval := fun db => (sql.onRows (db.rows s.table.name)).1 } fun n =>
+        eval := fun db => (sql.onRows (db.rows s.table.name)).1 }) fun n =>
         .pure (.row (some [.int (Int64.ofNat n)]))
     else DbM.abort s!"a SQL operation on {s.table.name} that the schema does not admit"
   | .scanCols s cols =>

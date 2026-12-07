@@ -8,6 +8,7 @@ import Lanes.Db.WorkerModel
 import Lanes.Services.Postgres
 import LanesTests.PostgresLive
 import LanesTests.Fake
+import Lanes.Testing.Unstored
 
 /-!
 The jobs table and its worker (`Lanes/Db/Jobs.lean`, `Lanes/Db/Worker.lean`) without a server:
@@ -26,7 +27,7 @@ def payload : Payload String := { encode := id, decode := some, decode_encode :=
 
 def queue : Queue String := { name := "outbox", payload }
 
-abbrev JDb := JobRow.StandaloneDb
+abbrev JDb := JobRow.StandaloneDb queue.name
 def jRef : TableRef JDb Int64 JobRow := JobRow.standaloneRef queue.name
 
 def start : JDb := TableMap.empty
@@ -55,6 +56,8 @@ structure OnceJobsDb where
   keys : TableMap String Keys.KeyEntry := TableMap.empty
   deriving DecidableEq, Repr
 
+instance : Tables OnceJobsDb := .unstored _
+
 def onceJobsRef : TableRef OnceJobsDb Int64 JobRow where
   codec := jRef.codec
   getMap := (·.jobs)
@@ -62,6 +65,8 @@ def onceJobsRef : TableRef OnceJobsDb Int64 JobRow where
   get_set _ _ := rfl
   set_get _ := rfl
   set_set _ _ _ := rfl
+  rep_get _ _ h := h.elim
+  rep_set _ _ _ _ h _ _ _ := h.elim
 
 def enq (jobId : Int64) (key work : String) (due_ms : Int64) (every_ms : Int64 := 0)
     (created_at_ms : Int64 := 0) : TxnM JDb Queue.Enqueued :=
@@ -128,7 +133,8 @@ def transactionTests : List (String × Bool) :=
   let keysRef : TableRef OnceJobsDb String Keys.KeyEntry :=
     { codec := Keys.KeyEntry.tableCodec keys.name
       getMap := (·.keys), setMap := fun db m => { db with keys := m }
-      get_set := fun _ _ => rfl, set_get := fun _ => rfl, set_set := fun _ _ _ => rfl }
+      get_set := fun _ _ => rfl, set_get := fun _ => rfl, set_set := fun _ _ _ => rfl
+      rep_get := fun _ _ h => h.elim, rep_set := fun _ _ _ _ h _ _ _ => h.elim }
   let once := ((do
     let first ← keys.onceM keysRef "charge-1" "h1" (do discard <| queue.enqueueWithIdM onceJobsRef 0 "charge-1" "charge" 0 0 0 id; pure 7) "mismatch"
     let again ← keys.onceM keysRef "charge-1" "h1" (do discard <| queue.enqueueWithIdM onceJobsRef 1 "charge-1b" "charge" 0 0 0 id; pure 8) "mismatch"
@@ -809,7 +815,8 @@ def overHttp : Async (List (String × Bool)) := do
 /-! ## On PostgreSQL (`Worker.startDbM`) -/
 
 def liveQueue : Queue String := { name := "lanes_outbox", payload }
-def liveRef : TableRef JDb Int64 JobRow := JobRow.standaloneRef liveQueue.name
+abbrev LiveDb := JobRow.StandaloneDb liveQueue.name
+def liveRef : TableRef LiveDb Int64 JobRow := JobRow.standaloneRef liveQueue.name
 
 def liveConfig : Worker.Config Bool :=
   { jobs := { batch_max := 4, attempts_max := 3, lease_ms := 2000, backoff_ms := 10 }
@@ -919,6 +926,8 @@ structure SagaDb where
   jobs : TableMap Int64 JobRow := TableMap.empty
   deriving DecidableEq, Repr
 
+instance : Tables SagaDb := .unstored _
+
 def sagaOrdersRef : TableRef SagaDb String SagaOrder where
   codec := saga_orders.codec
   getMap := (·.orders)
@@ -926,6 +935,8 @@ def sagaOrdersRef : TableRef SagaDb String SagaOrder where
   get_set _ _ := rfl
   set_get _ := rfl
   set_set _ _ _ := rfl
+  rep_get _ _ h := h.elim
+  rep_set _ _ _ _ h _ _ _ := h.elim
 
 def sagaJobsRef : TableRef SagaDb Int64 JobRow where
   codec := liveRef.codec
@@ -934,6 +945,8 @@ def sagaJobsRef : TableRef SagaDb Int64 JobRow where
   get_set _ _ := rfl
   set_get _ := rfl
   set_set _ _ _ := rfl
+  rep_get _ _ h := h.elim
+  rep_set _ _ _ _ h _ _ _ := h.elim
 
 def onFinishAtomicSaga : IO (List (String × Bool)) := do
   let mem ← Db.Memory.Database.new

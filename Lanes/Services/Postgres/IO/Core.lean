@@ -86,7 +86,7 @@ private def takeHeldOrMemo (pool : Pool) (source : Option Source)
       return .ok id
     | none => return .error (some src)
 
-private partial def runDbLiveStage {eff : Effect} {S E α : Type} (pool : Pool) (source : Option Source)
+private partial def runDbLiveStage {eff : Effect} {S E α : Type} [Tables S] (pool : Pool) (source : Option Source)
     (iso : Isolation) (moment : Moment) (liveTables : List String)
     (trackChanges trackSpans : Bool) (rstate : IO.Ref CallFlow.RetryState)
     (s : Session) : DbMLiveStage.Step eff S E α → Async (DbRunStep E (α × Option Version × List Span))
@@ -113,7 +113,7 @@ private partial def runDbLiveStage {eff : Effect} {S E α : Type} (pool : Pool) 
         (stage.next iso moment liveTables trackChanges trackSpans reply)
     | .error _ => return .done (DbMLiveStage.stageError stage)
 
-private partial def runDbLiveAttempt {eff : Effect} {S E α : Type} (pool : Pool) (source : Option Source)
+private partial def runDbLiveAttempt {eff : Effect} {S E α : Type} [Tables S] (pool : Pool) (source : Option Source)
     (checkout_ms : Nat) (iso : Isolation) (moment : Moment) (liveTables : List String)
     (trackChanges trackSpans : Bool) (rstate : IO.Ref CallFlow.RetryState) :
     DbMLiveStage.Step eff S E α → Async (DbRunStep E (α × Option Version × List Span))
@@ -136,7 +136,7 @@ private partial def runDbLiveAttempt {eff : Effect} {S E α : Type} (pool : Pool
     | .ok (.error _) => return .done .dropped
     | .error _ => return (← ran.get).getD (.done .dropped)
 
-private def runDbMLiveCore {eff : Effect} {S E α : Type} (pool : Pool) (source : Option Source)
+private def runDbMLiveCore {eff : Effect} {S E α : Type} [Tables S] (pool : Pool) (source : Option Source)
     (counts : Option Counts) (kind : String) (flowCfg : CallFlow.Config) (checkout_ms : Nat)
     (liveTables : List String) (trackChanges trackSpans : Bool)
     (startStep : Moment → DbMLiveStage.Step eff S E α) :
@@ -186,7 +186,7 @@ private def runDbMLiveCore {eff : Effect} {S E α : Type} (pool : Pool) (source 
 lazy retry-memoized `freshId` (refilling outside open transactions so `Pool.Config.max = 1` never
 self-deadlocks), `CallFlow` serialization retry/backoff/deadline, live table announcements
 (`lanes_announced` via `RETURNING`), and optional `Counts`. -/
-def runDbM {eff : Effect} {S E α : Type} (pool : Pool) (source : Option Source := none)
+def runDbM {eff : Effect} {S E α : Type} [Tables S] (pool : Pool) (source : Option Source := none)
     (counts : Option Counts := none) (kind : String := "dbm")
     (flowCfg : CallFlow.Config := {}) (checkout_ms : Nat := 10000)
     (t : DbM eff S E α) (liveTables : List String := [])
@@ -208,7 +208,7 @@ def runDbM {eff : Effect} {S E α : Type} (pool : Pool) (source : Option Source 
 
 /-- Watch a live `QueryME S E α` on PostgreSQL, returning `(answer, snapshotVersion, spans)` checked
 against `liveTables`. -/
-def watchDbM {S E α : Type} (pool : Pool) (counts : Option Counts := none)
+def watchDbM {S E α : Type} [Tables S] (pool : Pool) (counts : Option Counts := none)
     (kind : String := "watch") (flowCfg : CallFlow.Config := {}) (checkout_ms : Nat := 10000)
     (liveTables : List String) (q : QueryME S E α) :
     Async (Outcome E (α × Version × List Span)) := do
@@ -290,7 +290,7 @@ def runRawQuery {S E α : Type} (pool : Pool) (counts : Option Counts := none)
 
 /-- Construct a v0.1 `Db.TypedStoreE Db E Cmd` backed by the unified `Loop` PostgreSQL `Pool`.
 Requires a non-optional `Source` by type so `DbM.freshId` can never silently reset. -/
-def typedStoreE {Db E : Type} {Cmd : Type → Type} (pool : Pool) (handler : CmdHandlerE Db E Cmd)
+def typedStoreE {Db E : Type} [Tables Db] {Cmd : Type → Type} (pool : Pool) (handler : CmdHandlerE Db E Cmd)
     (source : Source) (counts : Option Counts := none)
     (flowCfg : CallFlow.Config := {}) (checkout_ms : Nat := 10000)
     (liveTables : List String := []) (announcedWrites : Option (IO.Ref Nat) := none)
@@ -301,7 +301,7 @@ def typedStoreE {Db E : Type} {Cmd : Type → Type} (pool : Pool) (handler : Cmd
     liveTables announcedWrites announced_max
 
 /-- Construct a v0.1 `Db.TypedStore Db Cmd` backed by the unified `Loop` PostgreSQL `Pool`. -/
-def typedStore {Db : Type} {Cmd : Type → Type} (pool : Pool) (handler : CmdHandler Db Cmd)
+def typedStore {Db : Type} [Tables Db] {Cmd : Type → Type} (pool : Pool) (handler : CmdHandler Db Cmd)
     (source : Source) (counts : Option Counts := none)
     (flowCfg : CallFlow.Config := {}) (checkout_ms : Nat := 10000)
     (liveTables : List String := []) (announcedWrites : Option (IO.Ref Nat) := none)
@@ -349,7 +349,7 @@ structure DbMCore where
 
 namespace DbMCore
 
-private partial def eraseStep {eff : Effect} {S E α : Type}
+private partial def eraseStep {eff : Effect} {S E α : Type} [Tables S]
     (iso : Isolation) (m : Moment) (liveTables : List String)
     (trackChanges trackSpans : Bool)
     (onCommit : α × Option Version × List Span → BaseIO Unit)
@@ -664,7 +664,7 @@ def drain (core : DbMCore) : BaseIO Unit := do
       | .step job next => core.stepJob job next
       | .ended job attempt deliver => core.ended job attempt deliver
 
-def enqueue {eff : Effect} {S E α : Type} (core : DbMCore) (reqId : ReqId) (kind : String)
+def enqueue {eff : Effect} {S E α : Type} [Tables S] (core : DbMCore) (reqId : ReqId) (kind : String)
     (moment : Moment) (watch : Bool) (start : DbMLiveStage.Step eff S E α)
     (onCommit : α × Option Version × List Span → BaseIO Unit)
     (onAbort : E → BaseIO Unit)
@@ -679,7 +679,7 @@ def enqueue {eff : Effect} {S E α : Type} (core : DbMCore) (reqId : ReqId) (kin
   core.push (.start { reqId, kind, writesLive := trackChanges, startStep, onFinalFailure, rstate })
   core.drain
 
-def query {S E β : Type} (core : DbMCore) (reqId : ReqId) (moment : Moment) (q : QueryME S E β)
+def query {S E β : Type} [Tables S] (core : DbMCore) (reqId : ReqId) (moment : Moment) (q : QueryME S E β)
     (onDone : Outcome E β → BaseIO Unit) : BaseIO Unit :=
   core.enqueue reqId "query" moment false
     (DbMLiveStage.begin .serializableReadOnly moment core.liveTables q)
@@ -691,7 +691,7 @@ def query {S E β : Type} (core : DbMCore) (reqId : ReqId) (moment : Moment) (q 
       | .failed why => .failed why.describe
       | .unknown => .unknown "database outcome unknown"))
 
-def watchQuery {S E β : Type} (core : DbMCore) (reqId : ReqId) (moment : Moment) (q : QueryME S E β)
+def watchQuery {S E β : Type} [Tables S] (core : DbMCore) (reqId : ReqId) (moment : Moment) (q : QueryME S E β)
     (onDone : Outcome E (β × Version × List Span) → BaseIO Unit) : BaseIO Unit :=
   core.enqueue reqId "watch" moment true (DbMLiveStage.beginWatch q)
     (fun (a, ver?, spans) =>
@@ -709,7 +709,7 @@ def watchQuery {S E β : Type} (core : DbMCore) (reqId : ReqId) (moment : Moment
       | .failed why => .failed why.describe
       | .unknown => .unknown "database outcome unknown"))
 
-def txn {S E R : Type} (core : DbMCore) (reqId : ReqId) (kind : String) (moment : Moment)
+def txn {S E R : Type} [Tables S] (core : DbMCore) (reqId : ReqId) (kind : String) (moment : Moment)
     (t : TxnME S E R) (onDone : Outcome E R → BaseIO Unit) : BaseIO Unit :=
   core.enqueue reqId kind moment false
     (DbMLiveStage.begin .serializable moment core.liveTables t)
@@ -800,7 +800,7 @@ end DbMCore
 
 /-- Real on-loop `Cores.EffectBackend` for PostgreSQL running `QueryME S E`, `watchQuery`, and
 `TxnME S E` directly on each HTTP core's event loop with zero offload threads. -/
-def dbmBackendTxnME (S E : Type) (pool : Pool) (source : Option Source := none)
+def dbmBackendTxnME (S E : Type) [Tables S] (pool : Pool) (source : Option Source := none)
     (counts : Option Counts := none) (liveTables : List String := [])
     (flowCfg : CallFlow.Config := {}) (checkout_ms : Nat := 10000)
     (announced_max : Nat := Live.announced_max) :
@@ -820,7 +820,7 @@ def dbmBackendTxnME (S E : Type) (pool : Pool) (source : Option Source := none)
 
 /-- Real on-loop `Cores.EffectBackend` for PostgreSQL running `QueryM S`, `watchQuery`, and `TxnM S`
 directly on each HTTP core's event loop with zero offload threads. -/
-def dbmBackendTxnM (S : Type) (pool : Pool) (source : Option Source := none)
+def dbmBackendTxnM (S : Type) [Tables S] (pool : Pool) (source : Option Source := none)
     (counts : Option Counts := none) (liveTables : List String := [])
     (flowCfg : CallFlow.Config := {}) (checkout_ms : Nat := 10000)
     (announced_max : Nat := Live.announced_max) :
@@ -829,7 +829,7 @@ def dbmBackendTxnM (S : Type) (pool : Pool) (source : Option Source := none)
 
 /-- Real on-loop `Cores.EffectBackend` for PostgreSQL running `QueryME S E`, `watchQuery`, and a
 `CmdHandlerE S E Cmd` directly on each HTTP core's event loop with zero offload threads. -/
-def dbmBackendE {S E : Type} {Cmd : Type → Type} (pool : Pool) (handler : CmdHandlerE S E Cmd)
+def dbmBackendE {S E : Type} [Tables S] {Cmd : Type → Type} (pool : Pool) (handler : CmdHandlerE S E Cmd)
     (source : Option Source := none) (counts : Option Counts := none)
     (liveTables : List String := []) (flowCfg : CallFlow.Config := {}) (checkout_ms : Nat := 10000)
     (announced_max : Nat := Live.announced_max)
@@ -850,7 +850,7 @@ def dbmBackendE {S E : Type} {Cmd : Type → Type} (pool : Pool) (handler : CmdH
 
 /-- Real on-loop `Cores.EffectBackend` for PostgreSQL running `QueryM S`, `watchQuery`, and a
 `CmdHandler S Cmd` directly on each HTTP core's event loop with zero offload threads. -/
-def dbmBackend {S : Type} {Cmd : Type → Type} (pool : Pool) (handler : CmdHandler S Cmd)
+def dbmBackend {S : Type} [Tables S] {Cmd : Type → Type} (pool : Pool) (handler : CmdHandler S Cmd)
     (source : Option Source := none) (counts : Option Counts := none)
     (liveTables : List String := []) (flowCfg : CallFlow.Config := {}) (checkout_ms : Nat := 10000)
     (announced_max : Nat := Live.announced_max)

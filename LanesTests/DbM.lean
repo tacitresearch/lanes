@@ -162,7 +162,7 @@ def testTableMap : Bool :=
   let ordered := m.scanInOrder (fun _ => true) (fun a b => a.balance ≤ b.balance) 2
   let keyset := m.scanKeyset (fun _ => true) (fun a b => a.balance ≤ b.balance) (some (100 : Int64))
     (fun c a => c < a.balance) 2
-  let locked := m.forUpdateSkipLocked (fun a => a.id != 1 && a.id != 3) (fun a b => a.id ≤ b.id) 2
+  let locked := m.scanInOrder (fun a => a.id != 1 && a.id != 3) (fun a b => a.id ≤ b.id) 2
   let (updRet, m1) := m.updateReturning 2 (fun a => { a with balance := a.balance + 10 })
   let (delRet, m2) := m1.deleteReturning 3
   let (uwRows, m3) := m2.updateWhere (fun a => a.tag == some "vip") (fun a => { a with balance := a.balance + 1 })
@@ -245,8 +245,8 @@ def emailQueue : Jobs.Queue (String × Int64) :=
 
 def testJobsHardening : Bool :=
   let ref := Jobs.JobRow.standaloneRef emailQueue.name
-  let db0 : Jobs.JobRow.StandaloneDb := {}
-  let runJ {α : Type} (t : TxnM Jobs.JobRow.StandaloneDb α) (db : Jobs.JobRow.StandaloneDb) :=
+  let db0 : (Jobs.JobRow.StandaloneDb emailQueue.name) := {}
+  let runJ {α : Type} (t : TxnM (Jobs.JobRow.StandaloneDb emailQueue.name) α) (db : (Jobs.JobRow.StandaloneDb emailQueue.name)) :=
     t.run {} (fun _ => 0) 0 db
   -- 1. LawfulJson payload round-trip directly in Lanes.Db.Jobs
   let jobWork : String × Int64 := ("u@example.com", 42)
@@ -273,7 +273,7 @@ def testJobsHardening : Bool :=
     { id := 99, key := "bad", work := "{not-json", due_ms := 0,
       status := Jobs.Status.pending.code, attempts := 0, lease := 0,
       every_ms := 0, note := "", created_at_ms := 0, runs := 0 }
-  let dbPoison : Jobs.JobRow.StandaloneDb := TableMap.empty.upsert 99 corruptRow
+  let dbPoison : (Jobs.JobRow.StandaloneDb emailQueue.name) := TableMap.empty.upsert 99 corruptRow
   let poisonOk := match runJ (emailQueue.claimM ref {} 99 10) dbPoison with
     | .ok (none, db', _) =>
       match db'.get 99 with
@@ -282,7 +282,7 @@ def testJobsHardening : Bool :=
     | _ => false
   -- 6. finishAllM per-job abort isolation
   let validJob : Jobs.Job (String × Int64) := { jFresh with id := 10, lease := 1 }
-  let dbBatch : Jobs.JobRow.StandaloneDb :=
+  let dbBatch : (Jobs.JobRow.StandaloneDb emailQueue.name) :=
     (TableMap.empty.upsert 10 (emailQueue.encodeJobRow validJob)).upsert 99 corruptRow
   let batchOutcomes : List Jobs.Outcome :=
     [{ id := 99, lease := 0, verdict := .ok }, { id := 10, lease := 1, verdict := .ok }]
@@ -297,7 +297,7 @@ def testJobsHardening : Bool :=
   let oldFail : Jobs.Job (String × Int64) := { jFresh with id := 21, key := "k21", due_ms := 20, status := .failed }
   let oldPend : Jobs.Job (String × Int64) := { jFresh with id := 22, key := "k22", due_ms := 5, status := .pending }
   let newDone : Jobs.Job (String × Int64) := { jFresh with id := 23, key := "k23", due_ms := 100, status := .done }
-  let dbPrune : Jobs.JobRow.StandaloneDb :=
+  let dbPrune : (Jobs.JobRow.StandaloneDb emailQueue.name) :=
     [oldDone, oldFail, oldPend, newDone].foldl
       (fun m j => m.upsert j.id (emailQueue.encodeJobRow j)) TableMap.empty
   let pruneJobsOk := match runJ (emailQueue.pruneTerminalBeforeM ref 50) dbPrune with
@@ -316,7 +316,9 @@ def testOncePrune : Bool :=
     setMap := fun _ m => m
     get_set _ _ := rfl
     set_get _ := rfl
-    set_set _ _ _ := rfl }
+    set_set _ _ _ := rfl
+    rep_get _ _ h := h.elim
+    rep_set _ _ _ _ h _ _ _ := h.elim }
   let entries : List Keys.KeyEntry :=
     [ { key := "old1", requestHash := "h1", answer := "a", created_at_ms := 10 },
       { key := "old2", requestHash := "h2", answer := "b", created_at_ms := 49 },
@@ -363,7 +365,7 @@ def sqlParityWriteTxn : TxnM LedgerDb (Bool × Bool × Option Account × Option 
   let _ ← a.modify 3 fun x => { x with balance := x.balance + 25 }
   let updRet ← a.updateWhere (accounts.col.tag.eqSome "vip") (accounts.col.tag.setCol (some "gold"))
   let delRet ← a.deleteReturning 4
-  let locked ← a.forUpdateSkipLocked (accounts.col.balance.gt 70) accounts.col.id.asc 2
+  let locked ← a.scanWhere (accounts.col.balance.gt 70) accounts.col.id.asc 2
   let delCnt ← a.deleteWhereCount (accounts.col.balance.le 75)
   return (okDep && insNew && !insDup, locked.length == 2, repRet, patRet, updRet, delCnt, delRet,
     locked.length, locked)
@@ -609,7 +611,7 @@ lanes_data structure MailJob where
 def mailQueue : Jobs.Queue MailJob :=
   { name := "mail_jobs", payload := Jobs.Payload.ofJson }
 
-def mailRef : TableRef Jobs.JobRow.StandaloneDb Int64 Jobs.JobRow :=
+def mailRef : TableRef (Jobs.JobRow.StandaloneDb mailQueue.name) Int64 Jobs.JobRow :=
   Jobs.JobRow.standaloneRef mailQueue.name
 
 def testJobsDbM : Bool :=
@@ -618,7 +620,7 @@ def testJobsDbM : Bool :=
   let ids : Nat → Int64 := fun i => Int64.ofNat (100 + i)
   let work1 : MailJob := { recipient := "a@x", priority := 1, note := some "welcome" }
   let work2 : MailJob := { recipient := "b@x", priority := 2 }
-  let enqTxn : TxnM Jobs.JobRow.StandaloneDb
+  let enqTxn : TxnM (Jobs.JobRow.StandaloneDb mailQueue.name)
       (Jobs.Queue.Enqueued × Jobs.Queue.Enqueued × Jobs.Queue.Enqueued) := do
     let e1 ← mailQueue.enqueueM mailRef "k1" work1 10
     let e2 ← mailQueue.enqueueM mailRef "k1" work2 5
@@ -648,7 +650,7 @@ def testJobsDbM : Bool :=
     -- Claim 100, then verify finishWithM rolls back cleanly when onFinish aborts, and commits on ok
     let claimFinishOk := match (mailQueue.claimM (E := String) mailRef cfg 100 25).run m ids 0 db1 with
       | .ok (some j100, dbClaimed, _) =>
-        let abortHook : Jobs.Job MailJob → Jobs.Verdict → TxnME Jobs.JobRow.StandaloneDb String Unit :=
+        let abortHook : Jobs.Job MailJob → Jobs.Verdict → TxnME (Jobs.JobRow.StandaloneDb mailQueue.name) String Unit :=
           fun _ _ => .abort "saga rollback"
         let rolledBack := match (mailQueue.finishWithM mailRef cfg abortHook j100.id j100.lease 30 .ok).run m ids 0 dbClaimed with
           | .error "saga rollback" => true
@@ -680,7 +682,8 @@ def testOnceAndAuthDbM : Bool :=
   let keyRef : TableRef (TableMap String Keys.KeyEntry) String Keys.KeyEntry :=
     { codec := Keys.KeyEntry.tableCodec keys.name
       getMap := id, setMap := fun _ x => x
-      get_set := fun _ _ => rfl, set_get := fun _ => rfl, set_set := fun _ _ _ => rfl }
+      get_set := fun _ _ => rfl, set_get := fun _ => rfl, set_set := fun _ _ _ => rfl
+      rep_get := fun _ _ h => h.elim, rep_set := fun _ _ _ _ h _ _ _ => h.elim }
   let onceTxn : TxnME (TableMap String Keys.KeyEntry) String (String × String × Keys.CheckResult String) := do
     let r1 ← keys.onceM keyRef "req-1" "hash-A" (DbM.pure "ans-1") "mismatch"
     let r2 ← keys.onceM keyRef "req-1" "hash-A" (DbM.pure "SHOULD-NOT-RUN") "mismatch"
@@ -705,7 +708,8 @@ def testOnceAndAuthDbM : Bool :=
   let sessRef : TableRef (TableMap Int64 Auth.Rows.SessionRow) Int64 Auth.Rows.SessionRow :=
     { codec := Auth.Rows.Sessions.tableCodec sCfg
       getMap := id, setMap := fun _ x => x
-      get_set := fun _ _ => rfl, set_get := fun _ => rfl, set_set := fun _ _ _ => rfl }
+      get_set := fun _ _ => rfl, set_get := fun _ => rfl, set_set := fun _ _ _ => rfl
+      rep_get := fun _ _ h => h.elim, rep_set := fun _ _ _ _ h _ _ _ => h.elim }
   let sessTxn : TxnM (TableMap Int64 Auth.Rows.SessionRow)
       (Bool × Bool × Option String × Option String × Nat × Option String) := do
     let o1 ← Auth.Rows.Sessions.openM sessRef 1 "alice" 100
@@ -724,7 +728,8 @@ def testOnceAndAuthDbM : Bool :=
   let failRef : TableRef (TableMap String Auth.Rows.AttemptsRow) String Auth.Rows.AttemptsRow :=
     { codec := Auth.Rows.Failures.tableCodec fCfg
       getMap := id, setMap := fun _ x => x
-      get_set := fun _ _ => rfl, set_get := fun _ => rfl, set_set := fun _ _ _ => rfl }
+      get_set := fun _ _ => rfl, set_get := fun _ => rfl, set_set := fun _ _ _ => rfl
+      rep_get := fun _ _ h => h.elim, rep_set := fun _ _ _ _ h _ _ _ => h.elim }
   let failTxn : TxnM (TableMap String Auth.Rows.AttemptsRow) (Bool × Bool × Bool × Bool × Bool) := do
     let l0 ← Auth.Rows.Failures.lockedM fCfg failRef "alice" 10
     let _ ← Auth.Rows.Failures.failedM fCfg failRef "alice" 10
@@ -756,6 +761,8 @@ def miniRef : TableRef MiniDb Int64 MiniAccount where
   get_set _ _ := rfl
   set_get _ := rfl
   set_set _ _ _ := rfl
+  rep_get _ _ h := h.elim
+  rep_set _ _ _ _ h _ _ _ := h.elim
 
 def miniDbNonNeg (db : MiniDb) : Bool :=
   db.rows.all fun a => 0 ≤ a.balance.toInt
@@ -884,7 +891,7 @@ def live : IO (List (String × Bool)) := do
       enqOk && finishedInTime && finalDone == totalJobs && noneDue && elapsed_ms < 1500) ]
 
 def tests : List (String × Bool) :=
-  [ ("TableMap: relational ops, predicates, aggregates, keyset, skipLocked, returning", testTableMap),
+  [ ("TableMap: relational ops, predicates, aggregates, keyset, returning", testTableMap),
     ("DbM & lanes_data schema: pipelined both, freshId retry memoization, query & DDL", testDbMAndMemo),
     ("DbM.runViaSql parity: SQL-executable ReadOp/WriteOp matches TableMap semantics", testRunViaSqlParity),
     ("SqlOp & Columns: rich SQL predicates, orderBy, keyset, returning, aggregates, nullable index", testRichSqlOp),

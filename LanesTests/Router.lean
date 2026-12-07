@@ -960,10 +960,10 @@ where
           let rDel : TypedRoute Int64 Unit := .delete ("notes" /> .int64)
           let rPage : TypedRoute Unit Unit := .get (.seg "page")
           let scanNotes : Db.QueryM Schema (List Db.Row) :=
-            DbM.read {
+            DbM.read (.unstored {
               sql := .scan { table := notes.table, limit := 10 }
               decode := fun | .rows rs => .ok rs | _ => .error "expected rows"
-              eval := fun _ => [] } .pure
+              eval := fun _ => [] }) .pure
           let typedSub : Effect.SubRouter (Db.QueryM Schema) (Db.TxnM Schema) Unit := {
             auth := { flash := some flashCfg, keys := some testKeys }
             endpoints := [

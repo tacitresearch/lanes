@@ -374,7 +374,7 @@ def dbmLive (cfg : Client.Config) : Async (List (String × Bool)) := do
     let (seenAfterWrite, _) ← DbM.liftQuery (DbM.both (w.get id2) DbM.nowMs)
     let upd ← w.updateWhere (widgets.col.tag.like "vip%")
       (widgets.col.tag.setCol "temp" ++ widgets.col.tag.setCol "gold")
-    let locked ← w.forUpdateSkipLocked (widgets.col.score.ge 15) widgets.col.id.asc 2
+    let locked ← w.scanWhere (widgets.col.score.ge 15) widgets.col.id.asc 2
     let del ← w.deleteReturning id3
     let delCnt ← w.deleteWhereCount (widgets.col.score.le 15)
     return (anyText, rep, pat, seenAfterWrite, upd, locked, del, delCnt)

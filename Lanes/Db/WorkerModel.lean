@@ -107,7 +107,7 @@ def withApp (Q A : Type) : Process (State × Nat) (AppIn Q A W R) (AppOut Q W) :
 
 /-- Combine an application `DbM` transaction handler and a worker `Req` handler into one
 sum-typed `TxnM` handler for `DbM.Store.outside`. -/
-def besideM {S Q A : Type} (app : Q → TxnM S A) (worker : Req → TxnM S (Ans W)) :
+def besideM {S Q A : Type} [Tables S] (app : Q → TxnM S A) (worker : Req → TxnM S (Ans W)) :
     Q ⊕ Req → TxnM S (A ⊕ Ans W)
   | .inl q => .inl <$> app q
   | .inr r => .inr <$> worker r
@@ -166,7 +166,7 @@ def isStored {Q A E : Type} (event : Q → Option E) : AppIn Q A W R → Bool
 
 /-- The composed outside of `withApp`: clients (clock + application), the shared `DbM` store
 with the application's transactions beside the worker's, and the external service. -/
-def world {S' Q A D S E : Type} [DecidableEq S'] [DecidableEq Q] [DecidableEq A] [DecidableEq W]
+def world {S' Q A D S E : Type} [Tables S'] [DecidableEq S'] [DecidableEq Q] [DecidableEq A] [DecidableEq W]
     (clients : Outside (AppIn Q A W R) (AppOut Q W) D) (dbcfg : DbM.Store.Config)
     (exec : Q ⊕ Req → TxnM S' (A ⊕ Ans W)) (start : S')
     (svc : Rpc.Server S (Idempotent.Keyed Jobs.Run W) R E)

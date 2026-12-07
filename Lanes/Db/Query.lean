@@ -363,7 +363,7 @@ def SqlOp.onRows : (o : SqlOp) → List Row → o.Ret × List Row
     | none => match ret with | true => (none, rows) | false => (false, rows)
     | some old =>
       let r' := applySets old sets
-      if !t.admits r' || t.clashes rows r' then
+      if t.clashes rows r' then
         match ret with | true => (none, rows) | false => (false, rows)
       else
         let rows' := rows.map fun x => if t.hasKey k x then r' else x
@@ -372,7 +372,7 @@ def SqlOp.onRows : (o : SqlOp) → List Row → o.Ret × List Row
     let sc : RichScan := { table := t, conds, where_ := extraWhere }
     let nextRows := rows.map fun r => if sc.matches r then applySets r sets else r
     let updated := (rows.filter sc.matches).map (applySets · sets)
-    let ok := updated.all t.admits && !(updated.any fun r => t.clashes nextRows r)
+    let ok := !(updated.any fun r => t.clashes nextRows r)
     let finalRows := if ok then nextRows else rows
     let finalUpdated := if ok then updated else []
     match ret with

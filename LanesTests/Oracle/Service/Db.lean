@@ -6,6 +6,7 @@ import LanesTests.Oracle.Service.Basic
 import LanesTests.PostgresLive
 import Lanes.Db.DbMModel
 import Lanes.Services.Postgres.IO.Database
+import Lanes.Testing.Unstored
 
 /-!
 The typed store against a real PostgreSQL (`oracles/postgres`): transactions generated at random
@@ -107,26 +108,26 @@ inductive Out where
 def runGet (t : Table) (k : Row) : TxnM Db (Option Row) :=
   let sql := SqlOp.get t k
   if sql.valid then
-    DbM.read {
+    DbM.read (.unstored {
       sql, decode := fun | .row r => .ok r | _ => .error "row"
-      eval := fun db => (sql.onRows (db.rows t.name)).1 } .pure
+      eval := fun db => (sql.onRows (db.rows t.name)).1 }) .pure
   else DbM.abort s!"a SQL operation on {t.name} that the schema does not admit"
 
 def runScan (sc : RichScan) : TxnM Db (List Row) :=
   let sql := SqlOp.scan sc
   if sql.valid then
-    DbM.read {
+    DbM.read (.unstored {
       sql, decode := fun | .rows rs => .ok rs | _ => .error "rows"
-      eval := fun db => (sql.onRows (db.rows sc.table.name)).1 } .pure
+      eval := fun db => (sql.onRows (db.rows sc.table.name)).1 }) .pure
   else DbM.abort s!"a SQL operation on {sc.table.name} that the schema does not admit"
 
 def runWriteBool (sql : SqlOp) (hRet : sql.Ret = Bool) : TxnM Db Bool :=
   if sql.valid then
-    DbM.write rfl {
+    DbM.write rfl (.unstored {
       sql, decode := fun | .bool b => .ok b | _ => .error "bool"
       eval := fun db =>
         let (r, rows') := sql.onRows (db.rows sql.table.name)
-        (hRet ▸ r, db.setRows sql.table.name rows') } .pure
+        (hRet ▸ r, db.setRows sql.table.name rows') }) .pure
   else DbM.abort s!"a SQL operation on {sql.table.name} that the schema does not admit"
 
 def Step.run : Step → TxnM Db Out
@@ -532,6 +533,9 @@ def ids (cfg : Lanes.Postgres.Client.Config) : IO (List (String × Bool)) := do
 /-- Compare v0.1 `DbM` / `SqlOp` execution on real PostgreSQL (1-RTT `DbM.both`, `RETURNING`,
 `= ANY`, tuple keyset scan, `FOR UPDATE SKIP LOCKED`, aggregates, `patch`, `updateWhere`,
 `deleteWhere`, `QueryM.rawSql`) against Lean's pure `DbM.runViaSql` reference model. -/
+
+local instance (priority := high) : Lanes.Db.Tables Unit := .unstored _
+
 def dbmParity (cfg : Lanes.Postgres.Client.Config) : IO (List (String × Bool)) := do
   let pool ← Lanes.Postgres.Pool.new cfg
   let initRaw : Lanes.Db.Db := Lanes.Db.Db.empty [items, pairs]
@@ -544,10 +548,10 @@ def dbmParity (cfg : Lanes.Postgres.Client.Config) : IO (List (String × Bool)) 
   let r3 : Row := [.int 3, .text "t3", .int 20, .bytes .empty, .bool true, .text "bye"]
   let wOp {β : Type} (sql : SqlOp) (decode : SqlResult → Except String β) (eval : Unit → β × Unit) :
       Lanes.Db.TxnM Unit β :=
-    Lanes.Db.DbM.write rfl { sql, decode, eval } .pure
+    Lanes.Db.DbM.write rfl (.unstored { sql, decode, eval }) .pure
   let rOp {eff : Lanes.Db.Effect} {β : Type} (sql : SqlOp) (decode : SqlResult → Except String β) (eval : Unit → β) :
       Lanes.Db.DbM eff Unit String β :=
-    Lanes.Db.DbM.read { sql, decode, eval } .pure
+    Lanes.Db.DbM.read (.unstored { sql, decode, eval }) .pure
   let writeProg : Lanes.Db.TxnM Unit
       (Bool × Bool × Bool × Option Row × Option Row × List Row × List Row × Option Row × Nat) := do
     let i1 ← wOp (.insert items r1) (fun | .bool b => .ok b | _ => .error "bool") (fun _ => (true, ()))
