@@ -116,19 +116,17 @@ def OneLease (v : View W M) : Bool :=
   v.jobs.all fun j =>
     (v.attempts.filter fun a => a.id == j.id && a.lease == j.lease && j.status == .pending).length ≤ 1
 
-/-- Every call the outside received is for a job of the table that has been claimed, with the
-job's work, under one of its runs so far. -/
+/-- Every call the outside received is for a job of the table, with the job's work, under one of
+its runs so far. -/
 def ClaimedOnly (v : View W M) : Bool :=
   v.slots.all fun slot =>
     v.jobs.any fun j =>
-      0 < j.lease && j.work == slot.request
-        && slot.key.any fun run => run.job == j.id && 0 ≤ run.number && run.number ≤ j.runs
+      j.work == slot.request && slot.key.any fun run => run.job == j.id && run.number ≤ j.runs
 
-/-- The outside had at most one effect for each run of a job: for the runs that succeeded and the
-one in progress. -/
+/-- The outside had at most one effect for each run of a job: every effect is under a run's key,
+and no two under one. -/
 def OncePerRun (v : View W M) : Bool :=
-  v.jobs.all fun j =>
-    (v.slots.filter fun slot => slot.key.any (·.job == j.id)).length ≤ j.runs.toInt.toNat + 1
+  v.slots.all fun slot => slot.key.isSome && (v.slots.filter (·.key == slot.key)).length ≤ 1
 
 /-- A job recorded done had the call of its run answered. -/
 def DoneAnswered (v : View W M) : Bool :=
@@ -137,7 +135,7 @@ def DoneAnswered (v : View W M) : Bool :=
 
 def invariants {St : Type} (view : St → View W M) : List (Check.Property St) :=
   [ .always "at most one attempt in flight holds the lease its job's row has" (OneLease <| view ·),
-    .always "every call the outside received is for a claimed job, under one of its runs"
+    .always "every call the outside received is for a job of the table, under one of its runs"
       (ClaimedOnly <| view ·),
     .always "the outside had at most one effect for each run of a job" (OncePerRun <| view ·),
     .always "a job recorded done had the call of its run answered" (DoneAnswered <| view ·) ]

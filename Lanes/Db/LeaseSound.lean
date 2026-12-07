@@ -4,7 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Lanes.Check.ServiceTasks
+public import Lanes.Check.ServiceTasksSound
 public import Lanes.Db.JobsSound
 public import Lanes.Db.LeaseCheck
 
@@ -509,6 +509,63 @@ theorem calls_claimed [BEq (F ⊕ Of W)] [LawfulBEq (F ⊕ Of W)] (I : S → Pro
   fun s hs =>
     ((claimed I hkey hI hwell hslotted hfront hclaim hfinish honFinish).tasks.invariant_all
       (fun _ => rfl) s hs).world
+
+section Views
+
+variable [DecidableEq W]
+
+/-- **`ClaimedOnly` and `OncePerRun` hold of the workers.** In every state of workers beside an
+application whose transactions keep `I` and the jobs of the table, every call the outside
+received is for a job of the table under one of its runs so far, and the outside had at most
+one effect for each run. -/
+theorem claimedOnly_oncePerRun [BEq (F ⊕ Of W)] [LawfulBEq (F ⊕ Of W)] (I : S → Prop)
+    (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = r.id) (hI : I db)
+    (hwell : Queue.IdWell ref db) (hslotted : Idempotent.Slotted outside)
+    (hfront : ∀ f, Service.Front (fun {_} t => Safe I q ref t) (front f))
+    (hclaim : ∀ limit, (claimDueM (E := E) q ref cfg.jobs limit
+      hdueGet hdueSet hdueValid hstGet hstSet hstValid).Preserves I)
+    (hfinish : ∀ id lease verdict, (finishM q ref cfg.jobs onFinish id lease verdict).Preserves I)
+    (honFinish : ∀ j v, q.KeepsM ref (onFinish j v)) :
+    (Service.model (theApp)).toSpec.Invariant fun s =>
+      ClaimedOnly (World.view q ref s) = true ∧ OncePerRun (World.view q ref s) = true := by
+  intro s hs
+  obtain ⟨-, -, hnodup, hgood⟩ :=
+    calls_claimed (workers := workers) (answers := answers) (todo := todo) (events := events)
+      (faults := faults) (idleRounds := idleRounds) (tasks_max := tasks_max) I hkey hI hwell
+      hslotted hfront hclaim hfinish honFinish s hs
+  have hslot : ∀ slot ∈ s.outside.slots, ∃ run, slot.key = some run ∧ q.HasM ref s.db run slot.request :=
+    fun slot hmem => hgood (slot.key, slot.request) (List.mem_map.mpr ⟨slot, hmem, rfl⟩)
+  refine ⟨?_, ?_⟩
+  · simp only [ClaimedOnly, World.view, List.all_eq_true, List.any_eq_true]
+    intro slot hmem
+    obtain ⟨run, hkeyed, raw, j, hget, hdec, hid, hwork, hruns, -⟩ := hslot slot hmem
+    refine ⟨j, ?_, ?_⟩
+    · exact List.mem_filterMap.mpr
+        ⟨raw, List.mem_map.mpr ⟨_, (TableMap.get_some_iff_mem _ _ _).mp hget, rfl⟩, hdec⟩
+    · simp [hkeyed, hid, hwork, hruns]
+  · simp only [OncePerRun, World.view, List.all_eq_true, Bool.and_eq_true]
+    intro slot hmem
+    obtain ⟨run, hkeyed, -⟩ := hslot slot hmem
+    refine ⟨by simp [hkeyed], ?_⟩
+    have hsub : ((s.outside.slots.filter (·.key == slot.key)).filterMap (·.key)).Sublist
+        (s.outside.slots.filterMap (·.key)) := (List.filter_sublist).filterMap _
+    have hnd : ((s.outside.slots.filter (·.key == slot.key)).filterMap (·.key)).Nodup :=
+      hsub.nodup (by simpa [Idempotent.requests, List.filterMap_map, Function.comp_def] using hnodup)
+    have hall : (s.outside.slots.filter (·.key == slot.key)).filterMap (·.key) =
+        List.replicate (s.outside.slots.filter (·.key == slot.key)).length run := by
+      have : ∀ x ∈ s.outside.slots.filter (·.key == slot.key), x.key = some run := fun x hx => by
+        have := (List.mem_filter.mp hx).2
+        rw [← hkeyed]; simpa using this
+      generalize s.outside.slots.filter (·.key == slot.key) = picked at this
+      induction picked with
+      | nil => rfl
+      | cons x rest ih =>
+        simp only [List.filterMap_cons, this x List.mem_cons_self, List.length_cons,
+          List.replicate_succ, ih fun y hy => this y (List.mem_cons_of_mem _ hy)]
+    rw [hall] at hnd
+    exact decide_eq_true (List.nodup_replicate.mp hnd)
+
+end Views
 
 end Beside
 
