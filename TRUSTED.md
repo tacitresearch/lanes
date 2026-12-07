@@ -576,7 +576,7 @@ Trusted of every C file (`native/`):
 
 ### The PostgreSQL client's IO
 
-`Lanes/Services/Postgres/IO/Engine.lean`, 1144 lines
+`Lanes/Services/Postgres/IO/Engine.lean`, 1138 lines
 
 Unified non-blocking `Loop`-backed PostgreSQL transport (`Wire`), process-wide connection
 `Budget`, shared DNS `HostBook`, HA multi-host failover (`targetSessionAttrs`), out-of-band
@@ -850,7 +850,7 @@ rolls back, for the oracle and an application's checks only (`Lanes.Services.Pos
 
 ### Unproved runtime and PostgreSQL state-machine modules
 
-`Lanes/Services/Postgres/EngineState.lean`, 712 lines\
+`Lanes/Services/Postgres/EngineState.lean`, 711 lines\
 `Lanes/Services/Postgres/CoreState.lean`, 183 lines\
 `Lanes/Web/LiveState.lean`, 458 lines\
 `Lanes/Web/CoresTypes.lean`, 191 lines\

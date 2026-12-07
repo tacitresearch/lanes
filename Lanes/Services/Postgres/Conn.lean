@@ -102,6 +102,8 @@ inductive Reply where
 inductive Closing where
   | ended
   | broken
+  /-- Its dial, or a request of its, was not answered in the time allowed. -/
+  | deadline
   | stopped
   /-- What the server sent is not what the protocol allows now. -/
   | protocol
@@ -240,6 +242,8 @@ inductive Event where
   | received (bytes : ByteArray)
   | ended
   | broken
+  /-- The dial, or the request in flight, is past its deadline. -/
+  | deadline
   | submit (id : Nat) (request : Request)
   | secured (endPoint : Option ByteArray) (alpn : ByteArray)
   | insecure (why : String)
@@ -790,6 +794,7 @@ def step (c : Conn) (e : Event) : Conn × List Action :=
       drain cfg (c.buffer.size - c.pos + 1) c
   | .ended => if c.phase = .closed then (c, []) else fail c .ended
   | .broken => if c.phase = .closed then (c, []) else fail c .broken
+  | .deadline => if c.phase = .closed then (c, []) else fail c .deadline
   | .secured endPoint selected => if c.phase = .closed then (c, []) else secure cfg c endPoint selected
   | .insecure why => if c.phase = .closed then (c, []) else fail c (.tls why)
   | .stop =>
