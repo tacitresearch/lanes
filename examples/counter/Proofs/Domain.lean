@@ -8,9 +8,8 @@ with warnings as errors so any `sorry` or non-standard axiom fails the run.
 - `preserves`: every `Op` (`read` and `increment`) keeps every count within `[0, config.limit]`.
 - `increment_aborts_at_limit`: incrementing at or above `config.limit` aborts cleanly with
   `CounterError.outOfBounds`, while strictly below `config.limit` it commits.
-- `op_runViaSql_preserves`: whole-program SQL simulation (`DbM.runViaSql_eq_run`) tying the typed
-  `TableMap` proof to raw `SqlOp` execution.
-- `first_keeps`: the empty `CounterDb` satisfies `Within` and represents `Db.empty CounterDb.schema`.
+- `op_runViaSql_preserves`: what an `Op` run as SQL (`DbM.runViaSql`) commits keeps `Within`.
+- `first_keeps`: the empty `CounterDb` satisfies `Within`.
 - `within_always`: end-to-end SQL store-level all-runs preservation via `DbM.Store.invariant_sql`
   across arbitrary concurrency, retries, typed aborts, lost `COMMIT`s, and crashes/restarts.
 - `Web.router_enforces_csrf` & `Web.router_method_not_allowed`: `EffectRouterSound` security proofs.
@@ -79,79 +78,21 @@ theorem increment_aborts_at_limit {m : Moment} {ids : Nat → Int64} {i : Nat} {
         < config.limit := hge
   simp [hge', DbM.run]
 
-private theorem upsertOp_valid (val : Int64) :
-    (CounterDb.countsRef.upsertOp { name := counterName, value := val }).sql.valid = true := by
-  have htab : CounterDb.countsRef.table.valid = true := by decide
-  have hcols : CounterDb.countsRef.table.columns =
-      [{ name := "name", ty := .text }, { name := "value", ty := .int }] := by decide
-  have hkey : CounterDb.countsRef.table.key = 1 := rfl
-  have hidx : CounterDb.countsRef.table.indexes = [] := rfl
-  have hrow : CounterDb.countsRef.codec.of.toRow { name := counterName, value := val } =
-      [.text counterName, .int val] := rfl
-  have hadm : CounterDb.countsRef.table.admits [.text counterName, .int val] = true := by
-    simp [Table.admits, Table.fitsBounds, Table.rowBytes, Table.keyOf, hcols, hkey, hidx,
-      Column.admits, Value.hasTy, Value.wireBytes, Value.indexBytes, Table.indexBytes,
-      counterName, Table.rowBytes_max, Table.indexBytes_max]
-    decide
-  simp [TableRef.upsertOp, SqlOp.valid, htab, hrow, hadm]
+/-- **What SQL commits keeps the invariant**: when any `Op` run as SQL (`DbM.runViaSql`) on a raw
+database storing a `CounterDb` within the limit commits, the raw database it leaves stores a
+`CounterDb` within the limit. Every `TableRef` operation carries its own SQL agreement, so this
+needs no proof about `Op`'s SQL. -/
+theorem op_runViaSql_preserves (op : Op) {m : Moment} {ids : Nat → Int64} {i i' : Nat}
+    {db : CounterDb} {raw raw' : Db.Db} {a : Count}
+    (hinv : Within config db) (hrep : Tables.Rep db raw)
+    (hrun : (op.txn config).runViaSql m ids i raw = .ok (a, raw', i')) :
+    ∃ db', Tables.Rep db' raw' ∧ Within config db' := by
+  obtain ⟨db', hrun', hrep'⟩ := DbM.run_of_runViaSql_ok hrep hrun
+  exact ⟨db', hrep', (preserves op).run_ok hinv hrun'⟩
 
-/-- Both `read` and `increment` are SQL-sound under `CounterDb.countsRef.Represents`. -/
-theorem op_sql_sound (op : Op) :
-    (op.txn config).AllSqlSound CounterDb.countsRef.Represents := by
-  have hread : readCount.AllSqlSound CounterDb.countsRef.Represents := by
-    unfold readCount
-    refine DbM.allSqlSound_bind
-      ⟨CounterDb.countsRef.get_sql_sound counterName (by decide), fun _ => trivial⟩ ?_
-    intro _
-    exact DbM.allSqlSound_pure _
-  cases op with
-  | read => exact DbM.allSqlSound_liftQuery hread
-  | increment =>
-    unfold Op.txn incrementTxn
-    refine DbM.allSqlSound_bind (DbM.allSqlSound_liftQuery hread) fun c => ?_
-    split
-    · refine DbM.allSqlSound_bind
-        ⟨(CounterDb.countsRef.upsert_sql_sound _ (upsertOp_valid _)).toSqlSound, fun _ => trivial⟩ ?_
-      intro _
-      exact DbM.allSqlSound_pure _
-    · exact DbM.allSqlSound_abort _
-
-/-- **Whole-program SQL simulation**: running any `Op` via `DbM.runViaSql` on any raw database
-representing a valid `CounterDb` either aborts with the exact same `CounterError` or commits a
-post-state satisfying `Within config` and represented by the resulting raw database. -/
-theorem op_runViaSql_preserves (op : Op) (m : Moment) (ids : Nat → Int64) (i : Nat)
-    (db : CounterDb) (raw : Db.Db)
-    (hinv : Within config db) (hrep : CounterDb.countsRef.Represents db raw) :
-    match (op.txn config).run m ids i db with
-    | .error e => (op.txn config).runViaSql m ids i raw = .error (.aborted e)
-    | .ok (a, db', i') =>
-        Within config db' ∧
-        ∃ raw', (op.txn config).runViaSql m ids i raw = .ok (a, raw', i') ∧
-          CounterDb.countsRef.Represents db' raw' := by
-  have hsim := DbM.runViaSql_eq_run (op.txn config) (op_sql_sound op) m ids i db raw hrep
-  cases hrun : (op.txn config).run m ids i db with
-  | error e =>
-    simpa [hrun] using hsim
-  | ok res =>
-    rcases res with ⟨a, db', i'⟩
-    rw [hrun] at hsim
-    exact ⟨(preserves op).run_ok hinv hrun, hsim⟩
-
-/-- **Initial schema satisfies the invariant**: the empty `CounterDb` created by `CounterDb`'s
-schema DDL satisfies `Within config` and represents `Db.empty CounterDb.schema`. -/
-theorem first_keeps :
-    Within config CounterDb.empty ∧
-    CounterDb.countsRef.Represents CounterDb.empty (Db.Db.empty CounterDb.schema) := by
-  refine ⟨fun k c h => by
-    simp [CounterDb.empty, EmptyCollection.emptyCollection, TableMap.get_empty] at h, ?_⟩
-  exact {
-    holds := by decide
-    keysMatch := fun kv h => by
-      simp [CounterDb.empty, EmptyCollection.emptyCollection, TableMap.empty] at h
-    rowsPerm := by
-      simp [CounterDb.empty, EmptyCollection.emptyCollection, TableMap.empty,
-        CounterDb.schema, Db.Db.empty, Db.Db.rows, CounterDb.countsRef]
-  }
+/-- The empty `CounterDb` satisfies `Within config`. -/
+theorem first_keeps : Within config CounterDb.empty := fun k c h => by
+  simp [CounterDb.empty, EmptyCollection.emptyCollection, TableMap.get_empty] at h
 
 /-- Indexed command GADT wrapping `Op` for `DbM.Store.sqlSpec` / `DbM.Store.invariant_sql`. -/
 inductive StoreCmd : Type → Type where
@@ -166,12 +107,9 @@ def storeHandler (config : Config) : CmdHandlerE CounterDb CounterError StoreCmd
 typed aborts, lost `COMMIT`s, and crashes/restarts. -/
 theorem within_always :
     (DbM.Store.sqlSpec (storeHandler config) (Db.Db.empty CounterDb.schema)).Invariant
-      (fun w => ∃ db : CounterDb, CounterDb.countsRef.Represents db w.db ∧ Within config db) :=
-  DbM.Store.invariant_sql
-    (first_keeps (config := config)).2
-    (first_keeps (config := config)).1
+      (fun w => ∃ db : CounterDb, Tables.Rep db w.db ∧ Within config db) :=
+  DbM.Store.invariant_sql CounterDb.rep_empty (first_keeps (config := config))
     (fun | .op o => preserves o)
-    (fun | .op o => op_sql_sound o)
 
 namespace Web
 

@@ -107,7 +107,7 @@ inductive CheckResult (A : Type) where
 /-- Check an idempotency key and verify its `requestHash` fingerprint against any stored entry.
 Returns `.fresh` if unused, `.replay a` if the same key and fingerprint were already recorded,
 and `.mismatch` if the key was previously used with a different payload (or corrupt answer). -/
-def checkM {Db E : Type} {eff : Effect} (ref : TableRef Db String KeyEntry)
+def checkM {Db E : Type} [Tables Db] {eff : Effect} (ref : TableRef Db String KeyEntry)
     (key requestHash : String) : DbM eff Db E (CheckResult A) := do
   match ← ref.get key with
   | none => pure .fresh
@@ -121,7 +121,7 @@ def checkM {Db E : Type} {eff : Effect} (ref : TableRef Db String KeyEntry)
 
 /-- Record a fresh idempotency key with its `requestHash`, encoded `answer`, and timestamp.
 Returns `false` without overwriting if the key already exists. -/
-def recordM {Db E : Type} (ref : TableRef Db String KeyEntry)
+def recordM {Db E : Type} [Tables Db] (ref : TableRef Db String KeyEntry)
     (key requestHash : String) (answer : A) (now_ms : Int64) : TxnME Db E Bool :=
   ref.insert { key, requestHash, answer := k.payload.encode answer, created_at_ms := now_ms }
 
@@ -131,7 +131,7 @@ def recordM {Db E : Type} (ref : TableRef Db String KeyEntry)
 - if `key` was already recorded with a different `requestHash`, aborts with `onMismatch`;
 - if `key` is fresh, runs `body` and records `(key, requestHash, answer)` atomically in the same
   `SERIALIZABLE` transaction. -/
-def onceM {Db E : Type} (ref : TableRef Db String KeyEntry)
+def onceM {Db E : Type} [Tables Db] (ref : TableRef Db String KeyEntry)
     (key requestHash : String) (body : TxnME Db E A) (onMismatch : E) : TxnME Db E A := do
   match ← k.checkM ref key requestHash with
   | .replay a => pure a
@@ -144,7 +144,7 @@ def onceM {Db E : Type} (ref : TableRef Db String KeyEntry)
 
 /-- Delete idempotency keys strictly older than `cutoff_ms` (`created_at_ms < cutoff_ms`),
 returning how many entries were removed. -/
-def pruneBeforeM {Db E : Type} (ref : TableRef Db String KeyEntry) (cutoff_ms : Int64)
+def pruneBeforeM {Db E : Type} [Tables Db] (ref : TableRef Db String KeyEntry) (cutoff_ms : Int64)
     (hget : ∀ e, (ref.codec.of.toRow e).getD 3 .null = .int e.created_at_ms := by intro e; rfl)
     (hset : ∀ e ts, (ref.codec.of.toRow e).set 3 (.int ts) =
       ref.codec.of.toRow { e with created_at_ms := ts } := by intro e ts; rfl)

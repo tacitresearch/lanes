@@ -1108,15 +1108,10 @@ def colStatus {t : TableOf JobRow}
 
 /-- Standalone single-table schema `Db` holding one `JobRow` `TableMap`, for standalone workers
 and tests. -/
-abbrev StandaloneDb := TableMap Int64 JobRow
+abbrev StandaloneDb (name : String) := OneTable (tableCodec name)
 
-def standaloneRef (name : String) : TableRef StandaloneDb Int64 JobRow where
-  codec := tableCodec name
-  getMap m := m
-  setMap _ m := m
-  get_set _ _ := rfl
-  set_get _ := rfl
-  set_set _ _ _ := rfl
+def standaloneRef (name : String) : TableRef (StandaloneDb name) Int64 JobRow :=
+  OneTable.ref (tableCodec name)
 
 end JobRow
 
@@ -1167,7 +1162,7 @@ def maxEnqueuedRowBytes : Nat := Table.rowBytes_max - noteHeadroom_bytes
 
 /-- Enqueue a job with an explicit `id` inside `TxnME`, reserving `noteHeadroom_bytes` below
 `Table.rowBytes_max` and deduplicating on the unique `key`. -/
-def enqueueWithIdM {Db E : Type} (ref : TableRef Db Int64 JobRow)
+def enqueueWithIdM {Db E : Type} [Tables Db] (ref : TableRef Db Int64 JobRow)
     (id : Int64) (key : String) (work : W) (due_ms : Int64)
     (every_ms : Int64 := 0) (created_at_ms : Int64 := 0)
     (onErr : String → E)
@@ -1190,7 +1185,7 @@ def enqueueWithIdM {Db E : Type} (ref : TableRef Db Int64 JobRow)
 
 /-- Enqueue a job allocating a fresh `id` via `DbM.freshId` and stamping `created_at_ms` from
 `DbM.nowMs`. -/
-def enqueueM {Db : Type} (ref : TableRef Db Int64 JobRow)
+def enqueueM {Db : Type} [Tables Db] (ref : TableRef Db Int64 JobRow)
     (key : String) (work : W) (due_ms : Int64) (every_ms : Int64 := 0)
     (hkeyGet : ∀ r, (ref.codec.of.toRow r).getD 1 .null = .text r.key := by intro r; rfl)
     (hkeySet : ∀ r k, (ref.codec.of.toRow r).set 1 (.text k) =
@@ -1203,7 +1198,7 @@ def enqueueM {Db : Type} (ref : TableRef Db Int64 JobRow)
 
 /-- Read-only query listing up to `limit` pending job ids due by `now_ms`, earliest first.
 Because `JobRow` keeps `work` as raw text, unreadable poison-pill rows never block listing. -/
-def listDueM {Db E : Type} {eff : Effect} (_q : Queue W) (ref : TableRef Db Int64 JobRow)
+def listDueM {Db E : Type} [Tables Db] {eff : Effect} (_q : Queue W) (ref : TableRef Db Int64 JobRow)
     (now_ms : Int64) (limit : Nat)
     (hdueGet : ∀ r, (ref.codec.of.toRow r).getD 3 .null = .int r.due_ms := by intro r; rfl)
     (hdueSet : ∀ r d, (ref.codec.of.toRow r).set 3 (.int d) =
@@ -1223,7 +1218,7 @@ def listDueM {Db E : Type} {eff : Effect} (_q : Queue W) (ref : TableRef Db Int6
 /-- Single safe `DbM` claim: uses saturating `Int64` lease arithmetic (`claimed`), dead-letters
 unreadable poison-pill rows as `.failed` instead of aborting or starving the queue, and falls back
 to an empty note if a legacy row is near `Table.rowBytes_max`. -/
-def claimM {Db E : Type} (ref : TableRef Db Int64 JobRow) (cfg : Config)
+def claimM {Db E : Type} [Tables Db] (ref : TableRef Db Int64 JobRow) (cfg : Config)
     (id now_ms : Int64) : TxnME Db E (Option (Job W)) := do
   match ← ref.get id with
   | none => pure none
@@ -1261,7 +1256,7 @@ def claimM {Db E : Type} (ref : TableRef Db Int64 JobRow) (cfg : Config)
 arithmetic (`finished`), isolates corrupt or oversize rows without aborting the batch, and
 runs `onFinish j v` atomically in the same `SERIALIZABLE` transaction (if `onFinish` aborts, the
 job row update rolls back too). -/
-def finishWithM {Db E : Type} (ref : TableRef Db Int64 JobRow) (cfg : Config)
+def finishWithM {Db E : Type} [Tables Db] (ref : TableRef Db Int64 JobRow) (cfg : Config)
     (onFinish : Job W → Verdict → TxnME Db E Unit)
     (id lease now_ms : Int64) (v : Verdict) : TxnME Db E Bool := do
   match ← ref.get id with
@@ -1287,12 +1282,12 @@ def finishWithM {Db E : Type} (ref : TableRef Db Int64 JobRow) (cfg : Config)
       else pure false
 
 /-- Single safe `DbM` finish without an `onFinish` hook. -/
-def finishM {Db E : Type} (ref : TableRef Db Int64 JobRow) (cfg : Config)
+def finishM {Db E : Type} [Tables Db] (ref : TableRef Db Int64 JobRow) (cfg : Config)
     (id lease now_ms : Int64) (v : Verdict) : TxnME Db E Bool :=
   q.finishWithM ref cfg (fun _ _ => pure ()) id lease now_ms v
 
 /-- Safe batch finish with per-job abort isolation and atomic `onFinish` hook. -/
-def finishAllWithM {Db E : Type} (ref : TableRef Db Int64 JobRow) (cfg : Config)
+def finishAllWithM {Db E : Type} [Tables Db] (ref : TableRef Db Int64 JobRow) (cfg : Config)
     (onFinish : Job W → Verdict → TxnME Db E Unit) (now_ms : Int64) :
     List Outcome → TxnME Db E (List Bool)
   | [] => pure []
@@ -1301,13 +1296,13 @@ def finishAllWithM {Db E : Type} (ref : TableRef Db Int64 JobRow) (cfg : Config)
     return counted :: (← finishAllWithM ref cfg onFinish now_ms os)
 
 /-- Safe batch finish with per-job abort isolation. -/
-def finishAllM {Db E : Type} (ref : TableRef Db Int64 JobRow) (cfg : Config)
+def finishAllM {Db E : Type} [Tables Db] (ref : TableRef Db Int64 JobRow) (cfg : Config)
     (now_ms : Int64) : List Outcome → TxnME Db E (List Bool) :=
   q.finishAllWithM ref cfg (fun _ _ => pure ()) now_ms
 
 /-- Prune all terminal jobs (`.done`, `.failed`, `.cancelled`, including dead-lettered poison-pill
 rows) with `due_ms < cutoff_ms`, leaving every `.pending` job untouched. -/
-def pruneTerminalBeforeM {Db E : Type} (_q : Queue W) (ref : TableRef Db Int64 JobRow)
+def pruneTerminalBeforeM {Db E : Type} [Tables Db] (_q : Queue W) (ref : TableRef Db Int64 JobRow)
     (cutoff_ms : Int64)
     (hdueGet : ∀ r, (ref.codec.of.toRow r).getD 3 .null = .int r.due_ms := by intro r; rfl)
     (hdueSet : ∀ r d, (ref.codec.of.toRow r).set 3 (.int d) =
@@ -1323,7 +1318,7 @@ def pruneTerminalBeforeM {Db E : Type} (_q : Queue W) (ref : TableRef Db Int64 J
   ref.deleteWhereCount ((colSt.ne Status.pending.code).and (colDue.lt cutoff_ms))
 
 /-- Cancel the pending job under `key`, if any. -/
-def cancelM {Db E : Type} (_q : Queue W) (ref : TableRef Db Int64 JobRow) (key : String)
+def cancelM {Db E : Type} [Tables Db] (_q : Queue W) (ref : TableRef Db Int64 JobRow) (key : String)
     (hkeyGet : ∀ r, (ref.codec.of.toRow r).getD 1 .null = .text r.key := by intro r; rfl)
     (hkeySet : ∀ r k, (ref.codec.of.toRow r).set 1 (.text k) =
       ref.codec.of.toRow { r with key := k } := by intro r k; rfl)
@@ -1337,7 +1332,7 @@ def cancelM {Db E : Type} (_q : Queue W) (ref : TableRef Db Int64 JobRow) (key :
   | [] => pure false
 
 /-- Look up the job under `key`, if any. Works in both `QueryME` and `TxnME`. -/
-def findM {Db E : Type} {eff : Effect} (ref : TableRef Db Int64 JobRow) (key : String)
+def findM {Db E : Type} [Tables Db] {eff : Effect} (ref : TableRef Db Int64 JobRow) (key : String)
     (hkeyGet : ∀ r, (ref.codec.of.toRow r).getD 1 .null = .text r.key := by intro r; rfl)
     (hkeySet : ∀ r k, (ref.codec.of.toRow r).set 1 (.text k) =
       ref.codec.of.toRow { r with key := k } := by intro r k; rfl)
@@ -1349,7 +1344,7 @@ def findM {Db E : Type} {eff : Effect} (ref : TableRef Db Int64 JobRow) (key : S
 
 /-- The ONE safe `DbM` worker request handler with an atomic `onFinish` hook (poison-pill
 dead-lettering, saturating timestamps, per-job batch isolation, and atomic saga rollback). -/
-def handlerWithM {Db E : Type} (ref : TableRef Db Int64 JobRow) (cfg : Config)
+def handlerWithM {Db E : Type} [Tables Db] (ref : TableRef Db Int64 JobRow) (cfg : Config)
     (onFinish : Job W → Verdict → TxnME Db E Unit)
     (hdueGet : ∀ r, (ref.codec.of.toRow r).getD 3 .null = .int r.due_ms := by intro r; rfl)
     (hdueSet : ∀ r d, (ref.codec.of.toRow r).set 3 (.int d) =
@@ -1369,7 +1364,7 @@ def handlerWithM {Db E : Type} (ref : TableRef Db Int64 JobRow) (cfg : Config)
 
 /-- The ONE safe `DbM` worker request handler (poison-pill dead-lettering, saturating timestamps,
 and per-job batch isolation). -/
-def handlerM {Db E : Type} (ref : TableRef Db Int64 JobRow) (cfg : Config)
+def handlerM {Db E : Type} [Tables Db] (ref : TableRef Db Int64 JobRow) (cfg : Config)
     (hdueGet : ∀ r, (ref.codec.of.toRow r).getD 3 .null = .int r.due_ms := by intro r; rfl)
     (hdueSet : ∀ r d, (ref.codec.of.toRow r).set 3 (.int d) =
       ref.codec.of.toRow { r with due_ms := d } := by intro r d; rfl)
@@ -1387,7 +1382,7 @@ end Queue
 inductive WorkerCmd (W : Type) : Type → Type where
   | req (r : Req) : WorkerCmd W (Ans W)
 
-def Queue.workerCmdHandlerWith {W Db E : Type} (q : Queue W) (ref : TableRef Db Int64 JobRow)
+def Queue.workerCmdHandlerWith {W Db E : Type} [Tables Db] (q : Queue W) (ref : TableRef Db Int64 JobRow)
     (cfg : Config) (onFinish : Job W → Verdict → TxnME Db E Unit)
     (hdueGet : ∀ r, (ref.codec.of.toRow r).getD 3 .null = .int r.due_ms := by intro r; rfl)
     (hdueSet : ∀ r d, (ref.codec.of.toRow r).set 3 (.int d) =
@@ -1401,7 +1396,7 @@ def Queue.workerCmdHandlerWith {W Db E : Type} (q : Queue W) (ref : TableRef Db 
   run
     | .req r => q.handlerWithM ref cfg onFinish hdueGet hdueSet hdueValid hstGet hstSet hstValid r
 
-def Queue.workerCmdHandler {W Db E : Type} (q : Queue W) (ref : TableRef Db Int64 JobRow)
+def Queue.workerCmdHandler {W Db E : Type} [Tables Db] (q : Queue W) (ref : TableRef Db Int64 JobRow)
     (cfg : Config)
     (hdueGet : ∀ r, (ref.codec.of.toRow r).getD 3 .null = .int r.due_ms := by intro r; rfl)
     (hdueSet : ∀ r d, (ref.codec.of.toRow r).set 3 (.int d) =

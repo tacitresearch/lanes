@@ -82,7 +82,7 @@ def attemptOf {A : Type} : Result A → Attempt A
 /-- Exact `Change`s produced by one `SqlOp` on pre-state `db` (using before/after rows). -/
 def sqlOpChanges (db : Db) (o : SqlOp) (res : SqlResult) : List Change :=
   match o with
-  | .get .. | .getForUpdate .. | .scan _ | .count _ | .exists_ _ | .aggregate .. | .rawRead .. => []
+  | .get .. | .scan _ | .count _ | .exists_ _ | .aggregate .. | .rawRead .. => []
   | .insert t r =>
     match res with
     | .bool true => [Change.ofRow t r]
@@ -129,7 +129,7 @@ def sqlOpChanges (db : Db) (o : SqlOp) (res : SqlResult) : List Change :=
 
 /-- Execute a `DbM` purely through `op.sql` + `op.decode` in one pass, capturing exact live
 `Change`s and read `Span`s along with the number of `freshId`s consumed. -/
-def runDbMTracked {eff : Effect} {S E α : Type} (trackChanges : Bool) (fromRaw? : Option (Db → S))
+def runDbMTracked {eff : Effect} {S E α : Type} [Tables S] (trackChanges : Bool) (fromRaw? : Option (Db → S))
     (moment : Moment) (ids : Nat → Int64) :
     DbM eff S E α → Nat → Db → Except (SqlError E) (α × Db × Nat × List Change × List Span)
   | .pure a, i, db => .ok (a, db, i, [], [])
@@ -146,7 +146,7 @@ def runDbMTracked {eff : Effect} {S E α : Type} (trackChanges : Bool) (fromRaw?
         (runDbMTracked trackChanges fromRaw? moment ids (k v) i db).map fun (a, db', i', cs, sps) =>
           (a, db', i', cs, sp ++ sps)
       | none => .error (.sql "rawRead on Memory requires a FromRawDb instance")
-    | .get .. | .getForUpdate .. | .scan _ | .count _ | .exists_ _ | .aggregate ..
+    | .get .. | .scan _ | .count _ | .exists_ _ | .aggregate ..
     | .insert .. | .upsert .. | .update .. | .patch .. | .updateWhere ..
     | .delete .. | .deleteWhere .. =>
       match op.sql.exec db with
@@ -229,7 +229,7 @@ private def outcomeLiveChecked {E α : Type} (liveTables : List String)
   | .unknown why => .unknown why
 
 /-- Execute a read-only `QueryME` directly via `op.sql` + `op.decode` on the in-memory store. -/
-def runQuery (db : Database) {S E α : Type} [FromRawDb S] (q : QueryME S E α)
+def runQuery (db : Database) {S E α : Type} [Tables S] [FromRawDb S] (q : QueryME S E α)
     (kind : String := "query") (counts : Option Counts := db.counts) : BaseIO (Outcome E α) := do
   if let some c := counts then c.count kind Tally.called
   let (result, attempted) ← match ← db.moment.toBaseIO with
@@ -249,7 +249,7 @@ def runQuery (db : Database) {S E α : Type} [FromRawDb S] (q : QueryME S E α)
 
 /-- Execute a write `TxnME` atomically in one `modifyGet` via `op.sql` + `op.decode`, with lazy
 `freshId` allocation and live announcement capture. -/
-def runTxn (db : Database) {S E α : Type} [FromRawDb S] (t : TxnME S E α) (kind : String := "txn")
+def runTxn (db : Database) {S E α : Type} [Tables S] [FromRawDb S] (t : TxnME S E α) (kind : String := "txn")
     (liveTables : List String := []) (counts : Option Counts := db.counts) : BaseIO (Outcome E α) := do
   if let some c := counts then c.count kind Tally.called
   let trackChanges := !liveTables.isEmpty || !(← db.listeners.get).isEmpty
@@ -285,7 +285,7 @@ def runTxn (db : Database) {S E α : Type} [FromRawDb S] (t : TxnME S E α) (kin
 
 /-- Watch a live `QueryME`, answering with the commit version it read at and its footprint spans;
 fails if the query reads any table not listed in `liveTables`. -/
-def watchQuery (db : Database) {S E α : Type} [FromRawDb S] (q : QueryME S E α)
+def watchQuery (db : Database) {S E α : Type} [Tables S] [FromRawDb S] (q : QueryME S E α)
     (liveTables : List String) (kind : String := "watch") :
     BaseIO (Outcome E (α × Version × List Span)) := do
   if let some c := db.counts then c.count kind Tally.called
@@ -336,7 +336,7 @@ def watchRawQuery (db : Database) {S E α : Type} [FromRawDb S] (q : RawQuery S 
 
 /-- Build a typed `DbM` `TypedStoreE` backed by `db`. Call `db.declareSchema schema` at startup
 to verify and create tables before serving. -/
-def typedStoreE (db : Database) {S E : Type} [FromRawDb S] {Cmd : Type → Type}
+def typedStoreE (db : Database) {S E : Type} [Tables S] [FromRawDb S] {Cmd : Type → Type}
     (handler : CmdHandlerE S E Cmd) (liveTables : List String := [])
     (cmdKind : ∀ {R : Type}, Cmd R → String := fun _ => "cmd") :
     TypedStoreE S E Cmd where
@@ -344,7 +344,7 @@ def typedStoreE (db : Database) {S E : Type} [FromRawDb S] {Cmd : Type → Type}
   exec cmd := db.runTxn (handler.run cmd) (cmdKind cmd) liveTables
 
 /-- Build a typed `DbM` `TypedStore` backed by `db`. -/
-def typedStore (db : Database) {S : Type} [FromRawDb S] {Cmd : Type → Type}
+def typedStore (db : Database) {S : Type} [Tables S] [FromRawDb S] {Cmd : Type → Type}
     (handler : CmdHandler S Cmd) (liveTables : List String := [])
     (cmdKind : ∀ {R : Type}, Cmd R → String := fun _ => "cmd") :
     TypedStore S Cmd :=
@@ -407,7 +407,7 @@ def metrics (db : Database) : BaseIO (List Metrics.Family) :=
 
 /-- Per-core on-loop `Http.Cores.EffectBackend` running `QueryME`, `watchQuery`, and `TxnME`
 directly on each HTTP core's thread with zero offload hops. -/
-def effectBackendTxnME (db : Database) (S E : Type) (liveTables : List String := []) :
+def effectBackendTxnME (db : Database) (S E : Type) [Tables S] (liveTables : List String := []) :
     Http.Cores.EffectBackend (QueryME S E) (TxnME S E) E where
   State := Option Counts
   openCore := fun _ => db.counts.mapM (·.part)
@@ -422,13 +422,13 @@ def effectBackendTxnME (db : Database) (S E : Type) (liveTables : List String :=
 
 /-- Per-core on-loop `Http.Cores.EffectBackend` running `QueryM`, `watchQuery`, and `TxnM` directly
 on each HTTP core's thread with zero offload hops. -/
-def effectBackendTxnM (db : Database) (S : Type) (liveTables : List String := []) :
+def effectBackendTxnM (db : Database) (S : Type) [Tables S] (liveTables : List String := []) :
     Http.Cores.EffectBackend (QueryM S) (TxnM S) String :=
   db.effectBackendTxnME S String liveTables
 
 /-- Per-core on-loop `Http.Cores.EffectBackend` running `QueryME`, `watchQuery`, and a `CmdHandlerE`
 directly on each HTTP core's thread with zero offload hops. -/
-def effectBackendE (db : Database) {S E : Type} {Cmd : Type → Type}
+def effectBackendE (db : Database) {S E : Type} [Tables S] {Cmd : Type → Type}
     (handler : CmdHandlerE S E Cmd) (liveTables : List String := [])
     (cmdKind : ∀ {R : Type}, Cmd R → String := fun _ => "cmd") :
     Http.Cores.EffectBackend (QueryME S E) Cmd E where
@@ -445,7 +445,7 @@ def effectBackendE (db : Database) {S E : Type} {Cmd : Type → Type}
 
 /-- Per-core on-loop `Http.Cores.EffectBackend` running `QueryM`, `watchQuery`, and a `CmdHandler`
 directly on each HTTP core's thread with zero offload hops. -/
-def effectBackend (db : Database) {S : Type} {Cmd : Type → Type}
+def effectBackend (db : Database) {S : Type} [Tables S] {Cmd : Type → Type}
     (handler : CmdHandler S Cmd) (liveTables : List String := [])
     (cmdKind : ∀ {R : Type}, Cmd R → String := fun _ => "cmd") :
     Http.Cores.EffectBackend (QueryM S) Cmd String :=

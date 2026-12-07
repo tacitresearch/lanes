@@ -9,7 +9,7 @@ import Lanes.Testing.Run
 /-! The axiom gate (see `LanesTests/Axioms.lean`) for the theorems of `Lanes/Testing/`. -/
 
 -- Lanes.Testing.FindSound
-/-- info: 'Lanes.Find.Typed.Counterexample.refutes' depends on axioms: [propext, Classical.choice] -/
+/-- info: 'Lanes.Find.Typed.Counterexample.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Find.Typed.Counterexample.refutes
 
 /-- info: 'Lanes.Find.Typed.Problem.search_none' depends on axioms: [propext, Classical.choice, Quot.sound] -/

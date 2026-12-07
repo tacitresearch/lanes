@@ -178,7 +178,7 @@ structure OrderSpec where
   deriving DecidableEq, Repr, Hashable
 
 /-- Rich v0.1 scan descriptor with arbitrary `SqlCond`s / `SqlWhere`, tuple keyset pagination,
-explicit `orderBy` decoupled from `= ANY`, and `FOR UPDATE SKIP LOCKED`. -/
+and explicit `orderBy` decoupled from `= ANY`. -/
 structure RichScan where
   table : Table
   conds : List (Nat × SqlCond) := []
@@ -186,8 +186,6 @@ structure RichScan where
   keyset : Option KeysetBound := none
   orderBy : List OrderSpec := []
   limit : Nat := Scan.limit_max
-  forUpdate : Bool := false
-  skipLocked : Bool := false
   deriving DecidableEq, Repr, Hashable
 
 namespace RichScan
@@ -216,7 +214,6 @@ def run (s : RichScan) (rows : List Row) : List Row :=
 
 def valid (s : RichScan) : Bool :=
   s.table.valid && s.limit ≤ Scan.limit_max
-    && (!s.skipLocked || s.forUpdate)
     && s.orderBy.all (fun sp => sp.column < s.table.columns.length)
     && s.keyset.all (fun kb =>
       !kb.columns.isEmpty && kb.columns.length == kb.values.length
@@ -257,11 +254,10 @@ inductive SqlResult where
   deriving DecidableEq, Repr
 
 /-- Rich v0.1 SQL operation AST for direct compilation in PostgreSQL (`P3-A`) and SQLite (`P3-C`),
-supporting `RETURNING`, `FOR UPDATE SKIP LOCKED`, `EXISTS`, aggregates, PK partial `patch`,
+supporting `RETURNING`, `EXISTS`, aggregates, PK partial `patch`,
 and bulk `UPDATE`/`DELETE`. -/
 inductive SqlOp where
   | get (table : Table) (key : Row)
-  | getForUpdate (table : Table) (key : Row) (skipLocked : Bool := false)
   | scan (s : RichScan)
   | count (s : RichScan)
   | exists_ (s : RichScan)
@@ -281,7 +277,7 @@ inductive SqlOp where
   deriving DecidableEq, Repr, Hashable
 
 def SqlOp.Ret : SqlOp → Type
-  | .get .. | .getForUpdate .. => Option Row
+  | .get .. => Option Row
   | .scan _ => List Row
   | .count _ => Nat
   | .exists_ _ => Bool
@@ -294,7 +290,7 @@ def SqlOp.Ret : SqlOp → Type
   | .rawRead .. => List Row
 
 def SqlOp.table : SqlOp → Table
-  | .get t _ | .getForUpdate t _ _ | .insert t _ | .upsert t _ | .update t _ _
+  | .get t _ | .insert t _ | .upsert t _ | .update t _ _
   | .patch t _ _ _ | .updateWhere t _ _ _ _ | .delete t _ _ | .deleteWhere t _ _ _ => t
   | .scan s | .count s | .exists_ s | .aggregate s _ _ => s.table
   | .rawRead .. => { name := "", key := 0, columns := [] }
@@ -305,14 +301,14 @@ def SqlOp.table? : SqlOp → Option Table
   | o => some o.table
 
 def SqlOp.writes : SqlOp → Bool
-  | .get .. | .getForUpdate .. | .scan _ | .count _ | .exists_ _ | .aggregate .. | .rawRead .. => false
+  | .get .. | .scan _ | .count _ | .exists_ _ | .aggregate .. | .rawRead .. => false
   | _ => true
 
 def applySets (r : Row) (sets : List (Nat × Value)) : Row :=
   sets.foldl (fun acc (n, v) => acc.set n v) r
 
 def SqlOp.valid : SqlOp → Bool
-  | .get t k | .getForUpdate t k _ | .delete t k _ => t.valid && t.admitsKey k
+  | .get t k | .delete t k _ => t.valid && t.admitsKey k
   | .scan s | .count s | .exists_ s => s.valid
   | .aggregate s _ col => s.valid && s.table.columns[col]?.any (·.ty == .int)
   | .insert t r | .upsert t r | .update t r _ => t.valid && t.admits r
@@ -331,7 +327,7 @@ def SqlOp.valid : SqlOp → Bool
       && (params.map Value.wireBytes).sum ≤ Table.rowBytes_max
 
 def SqlOp.onRows : (o : SqlOp) → List Row → o.Ret × List Row
-  | .get t k, rows | .getForUpdate t k _, rows => (rows.find? (t.hasKey k), rows)
+  | .get t k, rows => (rows.find? (t.hasKey k), rows)
   | .scan s, rows => (s.run rows, rows)
   | .count s, rows => ((rows.filter s.matches).length, rows)
   | .exists_ s, rows => (rows.any s.matches, rows)
@@ -363,7 +359,7 @@ def SqlOp.onRows : (o : SqlOp) → List Row → o.Ret × List Row
     | none => match ret with | true => (none, rows) | false => (false, rows)
     | some old =>
       let r' := applySets old sets
-      if !t.admits r' || t.clashes rows r' then
+      if t.clashes rows r' then
         match ret with | true => (none, rows) | false => (false, rows)
       else
         let rows' := rows.map fun x => if t.hasKey k x then r' else x
@@ -372,7 +368,7 @@ def SqlOp.onRows : (o : SqlOp) → List Row → o.Ret × List Row
     let sc : RichScan := { table := t, conds, where_ := extraWhere }
     let nextRows := rows.map fun r => if sc.matches r then applySets r sets else r
     let updated := (rows.filter sc.matches).map (applySets · sets)
-    let ok := updated.all t.admits && !(updated.any fun r => t.clashes nextRows r)
+    let ok := !(updated.any fun r => t.clashes nextRows r)
     let finalRows := if ok then nextRows else rows
     let finalUpdated := if ok then updated else []
     match ret with
@@ -399,7 +395,7 @@ def SqlOp.apply (o : SqlOp) (db : Db) : Except String (o.Ret × Db) :=
     else .error s!"a SQL operation on {o.table.name} that the schema does not admit"
 
 def SqlOp.toResult : (o : SqlOp) → o.Ret → SqlResult
-  | .get .., r | .getForUpdate .., r => .row r
+  | .get .., r => .row r
   | .scan _, rs => .rows rs
   | .count _, n => .count n
   | .exists_ _, b => .bool b

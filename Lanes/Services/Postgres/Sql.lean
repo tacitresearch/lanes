@@ -564,7 +564,7 @@ theorem committed_retried {A : Type} {a : A} {r : Reply} {attempts_max n : Nat}
     · split at h <;> simp [Retry.next] at h
   | _ => simp [committed, Retry.next] at h
 
-/-! ## v0.1 Rich `SqlOp` compilation (`RETURNING`, `= ANY`, keyset, `SKIP LOCKED`, aggregates) -/
+/-! ## v0.1 Rich `SqlOp` compilation (`RETURNING`, `= ANY`, keyset, aggregates) -/
 
 /-- Encode one non-null `Value` as a PostgreSQL text array element literal. -/
 def pgArrayElement (ty : Ty) (v : Value) : String :=
@@ -631,9 +631,7 @@ def richOrderLimitSql (s : RichScan) : Build String := do
     s!"{colName s.table sp.column} {if sp.order == .asc then "ASC NULLS FIRST" else "DESC NULLS LAST"}"
   let pkTie := (keyCols s.table).map fun n => s!"{colName s.table n} ASC NULLS FIRST"
   let lim ← argNat s.limit
-  let lock := if s.forUpdate then
-    (if s.skipLocked then " FOR UPDATE SKIP LOCKED" else " FOR UPDATE") else ""
-  return s!" ORDER BY {", ".intercalate (explicit ++ pkTie)} LIMIT {lim}{lock}"
+  return s!" ORDER BY {", ".intercalate (explicit ++ pkTie)} LIMIT {lim}"
 
 /-- Deduplicate column assignments keeping the last write per column (matching `applySets` and
 preventing PostgreSQL `42701` duplicate-column assignment errors). -/
@@ -675,9 +673,6 @@ def noClashUpdateWhere (t : Table) (conds : List (Nat × SqlCond)) (extraWhere :
 
 def sqlOpSql : SqlOp → Build String
   | .get t k => do return selectSql t [← eqs t "" (keyCols t) k] ""
-  | .getForUpdate t k skipLocked => do
-    let suffix := if skipLocked then " FOR UPDATE SKIP LOCKED" else " FOR UPDATE"
-    return selectSql t [← eqs t "" (keyCols t) k] suffix
   | .scan s => do
     let parts ← richWhereParts s.table s.conds s.where_ s.keyset
     return selectSql s.table parts (← richOrderLimitSql s)
@@ -751,7 +746,7 @@ def sqlOpStatement (o : SqlOp) : Statement :=
 PostgreSQL's text wire protocol delivers every cell as `Option String` without column OIDs, so
 SQL `NULL` decodes to `Value.null` and non-null cells decode to `Value.text s`. -/
 def sqlOpAnswer : SqlOp → Rows → Option SqlResult
-  | .get t _, r | .getForUpdate t _ _, r =>
+  | .get t _, r =>
     match r.rows with
     | [] => some (.row none)
     | [row] => (decodeRow t row).map (fun d => .row (some d))
