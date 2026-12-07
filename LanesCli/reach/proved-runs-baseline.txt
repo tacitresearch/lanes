@@ -14,7 +14,6 @@ lanes Lanes.Channel.socketRead unreviewed: nothing served reached it when the ch
 lanes Lanes.Db.Change.covers unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.Columns.table unreviewed: its statement named no executable production definition when the check began
 lanes Lanes.Db.DbM.IdMemo.stream unreviewed: nothing served reached it when the check began
-lanes Lanes.Db.DbM.QueryM.preserves_all unreviewed: its statement named no executable production definition when the check began
 lanes Lanes.Db.DbM.runMemo unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.DbM.runQuery unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.DbM.runQueryViaSql unreviewed: nothing served reached it when the check began
@@ -42,12 +41,9 @@ lanes Lanes.Db.TableRef.deleteReturningOp unreviewed: nothing served reached it 
 lanes Lanes.Db.TableRef.deleteWhereCountOp unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.TableRef.deleteWhereOp unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.TableRef.existsWhereOp unreviewed: nothing served reached it when the check began
-lanes Lanes.Db.TableRef.forUpdateSkipLockedOp unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.TableRef.getManyOp unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.TableRef.maxWhereOp unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.TableRef.minWhereOp unreviewed: nothing served reached it when the check began
-lanes Lanes.Db.TableRef.modify unreviewed: nothing served reached it when the check began
-lanes Lanes.Db.TableRef.modifyReturning unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.TableRef.patchOp unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.TableRef.patchReturningOp unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.TableRef.replaceReturningOp unreviewed: nothing served reached it when the check began
@@ -239,19 +235,9 @@ lanes Lanes.fromJson?_toJson_none unreviewed: its statement named no executable 
 lanes Lanes.fromJson?_toJson_option unreviewed: its statement named no executable production definition when the check began
 lanes Lanes.fromJson?_toJson_some unreviewed: its statement named no executable production definition when the check began
 counter Counter.Op.txn unreviewed: nothing served reached it when the check began
-counter Lanes.Db.Db.empty unreviewed: nothing served reached it when the check began
-counter Lanes.Db.TableMap.empty unreviewed: nothing served reached it when the check began
 chat Chat.cmdHandler unreviewed: nothing served reached it when the check began
-chat Lanes.Db.Db.empty unreviewed: nothing served reached it when the check began
-chat Lanes.Db.TableMap.empty unreviewed: nothing served reached it when the check began
-payments Lanes.Db.Db.empty unreviewed: nothing served reached it when the check began
-payments Lanes.Db.Db.rows unreviewed: nothing served reached it when the check began
-payments Lanes.Db.Migration.apply unreviewed: nothing served reached it when the check began
-payments Lanes.Db.TableMap.empty unreviewed: nothing served reached it when the check began
 payments Shop.Payments.Status.next unreviewed: nothing served reached it when the check began
 payments Shop.execStore unreviewed: nothing served reached it when the check began
-rookery Lanes.Db.Db.empty unreviewed: nothing served reached it when the check began
-rookery Lanes.Db.TableMap.empty unreviewed: nothing served reached it when the check began
 rookery Rookery.Request.name unreviewed: nothing served reached it when the check began
 rookery Rookery.Web.checkLogInCredentials unreviewed: nothing served reached it when the check began
 rookery Rookery.Web.hashSignUp unreviewed: nothing served reached it when the check began

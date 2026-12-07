@@ -193,7 +193,6 @@ lanes Lanes.Db.TableMap.avgWhere unreviewed: nothing served reached it when the 
 lanes Lanes.Db.TableMap.countWhere unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.TableMap.deleteWhere unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.TableMap.empty unreviewed: neither public API nor reached from it
-lanes Lanes.Db.TableMap.forUpdateSkipLocked unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.TableMap.getMany unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.TableMap.keys unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.TableMap.maxWhere unreviewed: nothing served reached it when the check began
@@ -213,11 +212,13 @@ lanes Lanes.Db.TableRef.deleteWhere unreviewed: nothing served reached it when t
 lanes Lanes.Db.TableRef.deleteWhereCount unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.TableRef.deleteWhereReturning unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.TableRef.existsWhere unreviewed: nothing served reached it when the check began
-lanes Lanes.Db.TableRef.forUpdateSkipLocked unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.TableRef.getMany unreviewed: nothing served reached it when the check began
+lanes Lanes.Db.TableRef.getManyLimit unreviewed: neither public API nor reached from it
 lanes Lanes.Db.TableRef.keyInWhere unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.TableRef.maxWhere unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.TableRef.minWhere unreviewed: nothing served reached it when the check began
+lanes Lanes.Db.TableRef.modify unreviewed: neither public API nor reached from it
+lanes Lanes.Db.TableRef.modifyReturning unreviewed: neither public API nor reached from it
 lanes Lanes.Db.TableRef.patch unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.TableRef.patchMap unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.TableRef.patchReturning unreviewed: nothing served reached it when the check began
@@ -781,6 +782,8 @@ lanes Lanes.WebSocket.protocols unreviewed: nothing served reached it when the c
 lanes Lanes.block unreviewed: neither public API nor reached from it
 lanes Lanes.brief unreviewed: nothing served reached it when the check began
 lanes Lanes.shortNames unreviewed: nothing served reached it when the check began
+lanes _private.Lanes.Db.TableRefSql.0.Lanes.Db.maxInt64Step unreviewed: neither public API nor reached from it
+lanes _private.Lanes.Db.TableRefSql.0.Lanes.Db.minInt64Step unreviewed: neither public API nor reached from it
 lanes _private.Lanes.Lib.Crypto.Aead.0.Lanes.Aead.aesEncryptNative unreviewed: nothing served reached it when the check began
 lanes _private.Lanes.Services.Postgres.IO.Core.0.Lanes.Postgres.Typed.DbMCore.advanceOnLine unreviewed: nothing served reached it when the check began
 lanes _private.Lanes.Services.Postgres.IO.Core.0.Lanes.Postgres.Typed.DbRunStep unreviewed: neither public API nor reached from it
