@@ -1,0 +1,290 @@
+# package name reason: what is served. The first is the server; the others are the public API, each with who calls it.
+lanes Lanes.Http.serve serves an application
+lanes Lanes.Argon2id used by examples/rookery
+lanes Lanes.Argon2id.maxMem_kib used by examples/rookery
+lanes Lanes.Auth.Attempts used by examples/rookery
+lanes Lanes.Auth.Attempts.Bounded used by examples/rookery
+lanes Lanes.Auth.Keys used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Auth.Keys.of used by examples/rookery
+lanes Lanes.Auth.Password used by examples/rookery
+lanes Lanes.Auth.Password.hash used by examples/rookery
+lanes Lanes.Auth.Password.verify used by examples/rookery
+lanes Lanes.Auth.Phc used by examples/rookery
+lanes Lanes.Auth.Phc.encode used by examples/rookery
+lanes Lanes.Auth.Rows.AttemptsRow used by examples/rookery
+lanes Lanes.Auth.Rows.AttemptsRow.attempts used by examples/rookery
+lanes Lanes.Auth.Rows.Failures.Config used by examples/rookery
+lanes Lanes.Auth.Rows.Failures.failedM used by examples/rookery
+lanes Lanes.Auth.Rows.Failures.lockedM used by examples/rookery
+lanes Lanes.Auth.Rows.Failures.succeededM used by examples/rookery
+lanes Lanes.Auth.Rows.Failures.tableCodec used by examples/rookery
+lanes Lanes.Auth.Rows.SessionRow used by examples/rookery
+lanes Lanes.Auth.Rows.Sessions.Config used by examples/rookery
+lanes Lanes.Auth.Rows.Sessions.acceptsM used by examples/rookery
+lanes Lanes.Auth.Rows.Sessions.closeM used by examples/rookery
+lanes Lanes.Auth.Rows.Sessions.holderM used by examples/rookery
+lanes Lanes.Auth.Rows.Sessions.ofUserM used by examples/rookery
+lanes Lanes.Auth.Rows.Sessions.openM used by examples/rookery
+lanes Lanes.Auth.Rows.Sessions.table used by examples/rookery
+lanes Lanes.Auth.Rows.Sessions.tableCodec used by examples/rookery
+lanes Lanes.Auth.Signer used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Auth.Stored used by examples/rookery
+lanes Lanes.Auth.Stored.read? used by examples/rookery
+lanes Lanes.Auth.Verdict used by examples/rookery
+lanes Lanes.Auth.sign used by examples/rookery
+lanes Lanes.Auth.verify used by examples/rookery
+lanes Lanes.Bytes.hex used by examples/payments, examples/rookery
+lanes Lanes.Bytes.same used by examples/payments
+lanes Lanes.Db.Announcements used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Db.Choice used by examples/counter, examples/chat
+lanes Lanes.Db.Choice.of used by examples/counter, examples/chat
+lanes Lanes.Db.Choice.sqlite? used by examples/counter, examples/chat, examples/rookery
+lanes Lanes.Db.CmdHandlerE used by examples/chat, examples/payments, examples/rookery
+lanes Lanes.Db.ColOf used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Db.ColOf.anyOf used by examples/rookery
+lanes Lanes.Db.ColOf.asc used by examples/chat
+lanes Lanes.Db.ColOf.desc used by examples/chat, examples/rookery
+lanes Lanes.Db.ColOf.eq used by examples/rookery
+lanes Lanes.Db.ColOf.of used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Db.Columns.column used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Db.Columns.indexOf used by examples/rookery
+lanes Lanes.Db.Columns.keyOf used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Db.Columns.map used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Db.Columns.pair used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Db.Columns.table used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Db.Counts used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Db.Counts.metrics used by examples/counter, examples/rookery
+lanes Lanes.Db.Counts.new used by examples/counter, examples/rookery
+lanes Lanes.Db.Db used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Db.Db.rows used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Db.DbM.both used by examples/rookery
+lanes Lanes.Db.DbM.freshId used by examples/rookery
+lanes Lanes.Db.DbM.liftQuery used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Db.DbM.nowMs used by examples/payments
+lanes Lanes.Db.Ddl.postgresSchemaDdl used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Db.Ddl.sqliteSchemaDdl used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Db.FromRawDb used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Db.Index used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Db.IndexOf used by examples/rookery
+lanes Lanes.Db.Jobs.Ans used by examples/payments
+lanes Lanes.Db.Jobs.Config used by examples/payments
+lanes Lanes.Db.Jobs.Job used by examples/payments
+lanes Lanes.Db.Jobs.Job.run used by examples/payments
+lanes Lanes.Db.Jobs.JobRow used by examples/payments
+lanes Lanes.Db.Jobs.JobRow.tableCodec used by examples/payments
+lanes Lanes.Db.Jobs.Payload used by examples/payments
+lanes Lanes.Db.Jobs.Payload.bool used by examples/payments
+lanes Lanes.Db.Jobs.Payload.int64 used by examples/payments, examples/rookery
+lanes Lanes.Db.Jobs.Payload.ofJson used by examples/payments
+lanes Lanes.Db.Jobs.Payload.pair used by examples/payments, examples/rookery
+lanes Lanes.Db.Jobs.Queue used by examples/payments
+lanes Lanes.Db.Jobs.Queue.Enqueued used by examples/payments
+lanes Lanes.Db.Jobs.Queue.decodeJobRow used by examples/payments
+lanes Lanes.Db.Jobs.Queue.enqueueWithIdM used by examples/payments
+lanes Lanes.Db.Jobs.Queue.handlerWithM used by examples/payments
+lanes Lanes.Db.Jobs.Req used by examples/payments
+lanes Lanes.Db.Jobs.Req.kind used by examples/payments
+lanes Lanes.Db.Jobs.Run used by examples/payments
+lanes Lanes.Db.Jobs.Run.payload used by examples/payments
+lanes Lanes.Db.Jobs.Verdict used by examples/payments
+lanes Lanes.Db.KeyOf used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Db.Keys used by examples/payments, examples/rookery
+lanes Lanes.Db.Keys.KeyEntry used by examples/payments, examples/rookery
+lanes Lanes.Db.Keys.KeyEntry.tableCodec used by examples/payments, examples/rookery
+lanes Lanes.Db.Keys.onceM used by examples/payments, examples/rookery
+lanes Lanes.Db.KeysetCursor used by examples/chat, examples/rookery
+lanes Lanes.Db.KeysetCursor.of1 used by examples/chat
+lanes Lanes.Db.KeysetCursor.of2 used by examples/rookery
+lanes Lanes.Db.Memory.Database used by examples/counter, examples/chat, examples/rookery
+lanes Lanes.Db.Memory.Database.declareSchema used by examples/counter, examples/chat, examples/rookery
+lanes Lanes.Db.Memory.Database.effectBackendTxnME used by examples/counter, examples/chat, examples/rookery
+lanes Lanes.Db.Memory.Database.listen used by examples/counter, examples/chat, examples/rookery
+lanes Lanes.Db.Memory.Database.new used by examples/counter, examples/chat, examples/rookery
+lanes Lanes.Db.Memory.Database.now used by examples/counter, examples/chat, examples/rookery
+lanes Lanes.Db.Memory.begin_max used by examples/counter, examples/chat, examples/rookery
+lanes Lanes.Db.Migration used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Db.Migration.ofOps used by examples/payments, examples/rookery
+lanes Lanes.Db.Migration.postgresFiles used by examples/payments
+lanes Lanes.Db.MigrationOp used by examples/payments, examples/rookery
+lanes Lanes.Db.OrderBy used by examples/rookery
+lanes Lanes.Db.OrderBy.pk used by examples/rookery
+lanes Lanes.Db.Outcome used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Db.QueryME used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Db.Row used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Db.Scalar used by examples/payments
+lanes Lanes.Db.Scan.in_max used by examples/rookery
+lanes Lanes.Db.Schema used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Db.Table used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Db.TableCodec used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Db.TableMap used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Db.TableMap.empty used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Db.TableMap.get used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Db.TableMap.upsert used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Db.TableOf used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Db.TableRef used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Db.TableRef.delete used by examples/rookery
+lanes Lanes.Db.TableRef.get used by examples/counter, examples/payments, examples/rookery
+lanes Lanes.Db.TableRef.insert used by examples/chat, examples/payments, examples/rookery
+lanes Lanes.Db.TableRef.replace used by examples/payments, examples/rookery
+lanes Lanes.Db.TableRef.scanKeyset used by examples/chat, examples/rookery
+lanes Lanes.Db.TableRef.scanWhere used by examples/chat, examples/rookery
+lanes Lanes.Db.TableRef.upsert used by examples/counter, examples/rookery
+lanes Lanes.Db.TxnME used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Db.TypedStoreE used by examples/payments
+lanes Lanes.Db.Value used by examples/payments
+lanes Lanes.Db.WhereClause.true_ used by examples/chat
+lanes Lanes.Db.Worker used by examples/payments
+lanes Lanes.Db.Worker.Config used by examples/payments
+lanes Lanes.Db.Worker.Positive used by examples/payments
+lanes Lanes.Db.Worker.startDbMWith used by examples/payments
+lanes Lanes.Db.Worker.stop used by examples/payments
+lanes Lanes.Enum used by examples/payments
+lanes Lanes.Environment.Reader used by examples/counter, examples/payments, examples/rookery
+lanes Lanes.Environment.Var used by examples/payments
+lanes Lanes.Environment.field used by examples/payments
+lanes Lanes.Environment.get used by examples/counter, examples/payments, examples/rookery
+lanes Lanes.Environment.load used by examples/counter, examples/payments, examples/rookery
+lanes Lanes.Environment.opt used by examples/counter, examples/payments
+lanes Lanes.Environment.secret used by examples/payments
+lanes Lanes.Environment.secret? used by examples/counter, examples/rookery
+lanes Lanes.Fields.map used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Fields.pair used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Form.form used by examples/counter, examples/rookery
+lanes Lanes.FromJson used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Hmac.Key.of used by examples/counter, examples/chat, examples/rookery
+lanes Lanes.Html used by examples/counter, examples/chat, examples/rookery
+lanes Lanes.Html.Attr used by examples/counter, examples/chat, examples/rookery
+lanes Lanes.Html.document used by examples/counter, examples/chat, examples/rookery
+lanes Lanes.Html.empty used by examples/counter, examples/rookery
+lanes Lanes.Html.render used by examples/counter, examples/chat, examples/rookery
+lanes Lanes.Http.AnonCsrf.Config used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Http.App.serveEffect used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Http.AuthenticatedAs used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Http.Client.Call used by examples/payments
+lanes Lanes.Http.Client.Call.at used by examples/payments
+lanes Lanes.Http.Client.Config used by examples/payments
+lanes Lanes.Http.Client.Proxy used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Http.Client.Scheme used by examples/payments
+lanes Lanes.Http.Client.exchange used by examples/payments
+lanes Lanes.Http.Cookie used by examples/rookery
+lanes Lanes.Http.Cores.EffectBackend used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Http.Cors.Config used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Http.Effect.AuthScheme used by examples/rookery
+lanes Lanes.Http.Effect.AuthScheme.authenticate used by examples/rookery
+lanes Lanes.Http.Effect.Ctx used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Http.Effect.Ctx.arrived_s used by examples/payments, examples/rookery
+lanes Lanes.Http.Effect.EffectRouter used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Http.Effect.EffectRouter.empty used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Http.Effect.EffectRouter.mount used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Http.Effect.Endpoint used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Http.Effect.Endpoint.eff used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Http.Effect.Endpoint.effAuth used by examples/rookery
+lanes Lanes.Http.Effect.Endpoint.static used by examples/rookery
+lanes Lanes.Http.Effect.LiveToken used by examples/counter, examples/chat, examples/rookery
+lanes Lanes.Http.Effect.NoExt used by examples/counter, examples/chat, examples/payments
+lanes Lanes.Http.Effect.RouteEff used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Http.Effect.RouteEff.runLiveQuery used by examples/counter, examples/chat, examples/rookery
+lanes Lanes.Http.Effect.RouteEff.runQuery used by examples/chat, examples/payments, examples/rookery
+lanes Lanes.Http.Effect.RouteEff.runTxn used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Http.Effect.SubRouter used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Http.EffectOptions used by examples/counter, examples/chat, examples/rookery
+lanes Lanes.Http.Flash.Config used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Http.Flash.set used by examples/rookery
+lanes Lanes.Http.Hub used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Http.Live.rewatchHeader used by examples/chat
+lanes Lanes.Http.Live.subWatches_max used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Http.Live.tokenHeader used by examples/counter, examples/chat, examples/rookery
+lanes Lanes.Http.Live.token_max used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Http.Live.watchingHeader used by examples/chat
+lanes Lanes.Http.Path.nat used by examples/payments
+lanes Lanes.Http.Path.post used by examples/rookery
+lanes Lanes.Http.Path.pre used by examples/payments, examples/rookery
+lanes Lanes.Http.Path.root used by examples/counter, examples/chat, examples/rookery
+lanes Lanes.Http.Path.seg used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Http.Path.slug used by examples/rookery
+lanes Lanes.Http.RateLimitPolicy used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Http.Request used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Http.Request.cookie? used by examples/rookery
+lanes Lanes.Http.Request.field? used by examples/chat, examples/payments, examples/rookery
+lanes Lanes.Http.Request.header? used by examples/chat, examples/payments, examples/rookery
+lanes Lanes.Http.Request.isHtmx used by examples/rookery
+lanes Lanes.Http.Response used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Http.Response.clearCookie used by examples/rookery
+lanes Lanes.Http.Response.html used by examples/counter, examples/chat, examples/rookery
+lanes Lanes.Http.Response.hxRedirect used by examples/rookery
+lanes Lanes.Http.Response.json used by examples/rookery
+lanes Lanes.Http.Response.noFraming used by examples/rookery
+lanes Lanes.Http.Response.noStore used by examples/rookery
+lanes Lanes.Http.Response.redirect used by examples/rookery
+lanes Lanes.Http.Response.redirectFor used by examples/chat
+lanes Lanes.Http.Response.setCookie used by examples/rookery
+lanes Lanes.Http.Response.taken used by examples/chat
+lanes Lanes.Http.Response.text used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Http.Response.view used by examples/counter
+lanes Lanes.Http.Response.withHeader used by examples/counter, examples/chat, examples/rookery
+lanes Lanes.Http.RoutePolicy used by examples/rookery
+lanes Lanes.Http.RoutePolicy.api used by examples/payments, examples/rookery
+lanes Lanes.Http.Running used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Http.Running.port used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Http.Running.stopOnSignal used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Http.ServerConfig used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Http.Slug used by examples/rookery
+lanes Lanes.Http.Slug.ofString? used by examples/rookery
+lanes Lanes.Http.Static.Asset used by examples/rookery
+lanes Lanes.Http.Static.Asset.ofText used by examples/rookery
+lanes Lanes.Http.Static.contentTypeOf used by examples/rookery
+lanes Lanes.Http.TlsConfig used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Http.TypedRoute used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Http.TypedRoute.get used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Http.TypedRoute.link used by examples/counter, examples/chat, examples/rookery
+lanes Lanes.Http.TypedRoute.post used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Http.decimal? used by examples/payments
+lanes Lanes.Http.encodeForm used by examples/payments
+lanes Lanes.Http.formatError used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Hx.liveRegion used by examples/counter, examples/chat, examples/rookery
+lanes Lanes.Hx.swap used by examples/counter
+lanes Lanes.Hx.target used by examples/counter
+lanes Lanes.Ip.Addr used by examples/payments
+lanes Lanes.Ip.Cidr used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Json used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Json.Codec used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Json.Codec.object used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Json.Fields.field used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Json.compress used by examples/rookery
+lanes Lanes.Json.getNat? used by examples/payments
+lanes Lanes.Json.getObjVal? used by examples/payments
+lanes Lanes.Json.getStr? used by examples/payments
+lanes Lanes.Json.mkObj used by examples/rookery
+lanes Lanes.Json.parse used by examples/payments, examples/rookery
+lanes Lanes.JsonNumber used by examples/payments
+lanes Lanes.Metrics.Family used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Multipart.Part used by examples/payments
+lanes Lanes.Postgres.Client.Config used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Postgres.Client.fromEnv used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Postgres.Client.named used by examples/counter, examples/chat
+lanes Lanes.Postgres.Client.naming used by examples/counter, examples/chat
+lanes Lanes.Postgres.Database used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Postgres.Database.close used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Postgres.Database.effectBackendE used by examples/payments
+lanes Lanes.Postgres.Database.effectBackendTxnME used by examples/counter, examples/chat, examples/rookery
+lanes Lanes.Postgres.Database.listen used by examples/counter, examples/chat, examples/rookery
+lanes Lanes.Postgres.Database.prepareSchema used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Postgres.Database.typedStoreE used by examples/payments
+lanes Lanes.Postgres.Live.announced_max used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Postgres.Pool used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Postgres.Pool.new used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Postgres.Sql.Sequence used by examples/rookery
+lanes Lanes.Postgres.Typed.Source used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.Postgres.Typed.Source.new used by examples/payments, examples/rookery
+lanes Lanes.Random.randomBytes used by examples/counter, examples/rookery
+lanes Lanes.Secret used by examples/counter, examples/payments, examples/rookery
+lanes Lanes.Sqlite.Database used by examples/counter, examples/rookery
+lanes Lanes.Sqlite.Database.close used by examples/counter, examples/rookery
+lanes Lanes.Sqlite.Database.effectBackendTxnME used by examples/counter, examples/rookery
+lanes Lanes.Sqlite.Database.listen used by examples/counter, examples/rookery
+lanes Lanes.Sqlite.Database.open used by examples/counter, examples/rookery
+lanes Lanes.Sqlite.Database.prepareSchema used by examples/counter, examples/rookery
+lanes Lanes.ToJson used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.block used by examples/counter, examples/chat, examples/payments, examples/rookery
+lanes Lanes.hmac used by examples/payments
+lanes Lanes.randomBytes used by examples/chat

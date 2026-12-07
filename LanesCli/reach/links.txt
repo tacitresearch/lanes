@@ -1,0 +1,2 @@
+# package definition theorem reason: a reference semantics, and the gated theorem that relates it to what runs.
+lanes Lanes.Db.DbM.run Lanes.Db.DbM.runViaSql_eq_run the pure semantics every invariant is about; the backends run each operation's `sql`, which the theorem relates to it
