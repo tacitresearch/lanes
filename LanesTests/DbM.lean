@@ -372,6 +372,32 @@ def sqlParityWriteTxn : TxnM LedgerDb (Bool × Bool × Option Account × Option 
 def sameRowSet (a b : List Row) : Bool :=
   a.length == b.length && a.all (b.contains ·) && b.all (a.contains ·)
 
+def testRefused : Bool :=
+  let init : LedgerDb := { accounts := sampleMap, entries := {} }
+  let rawInit : Db := LedgerDb.toRawDb init
+  let m : Moment := {}
+  let ids : Nat → Int64 := fun i => Int64.ofNat i
+  let zeroByte : TxnM LedgerDb Bool :=
+    LedgerDb.accountsRef.insert { id := 90, name := "a\x00b", balance := 0 }
+  let keys (n : Nat) : TxnM LedgerDb (List Account) :=
+    LedgerDb.accountsRef.getMany ((List.range n).map Int64.ofNat)
+  let abortsFirst : TxnM LedgerDb Bool := do
+    let (_ : Unit) ← DbM.abort "stop"
+    zeroByte
+  let sqlRefuses {α : Type} : Except (SqlError String) α → Bool
+    | .error (.sql _) => true
+    | _ => false
+  zeroByte.refused m ids 0 init && sqlRefuses (zeroByte.runViaSql m ids 0 rawInit)
+    && (zeroByte.run m ids 0 init).toOption.isSome
+    && (keys (Scan.in_max + 1)).refused m ids 0 init
+    && sqlRefuses ((keys (Scan.in_max + 1)).runViaSql m ids 0 rawInit)
+    && !(keys Scan.in_max).refused m ids 0 init
+    && ((keys Scan.in_max).runViaSql m ids 0 rawInit).toOption.map (·.1.length) == some 4
+    && !abortsFirst.refused m ids 0 init
+    && (match abortsFirst.runViaSql m ids 0 rawInit with
+        | .error (.aborted "stop") => true
+        | _ => false)
+
 def testRunViaSqlParity : Bool :=
   let init : LedgerDb := { accounts := sampleMap, entries := {} }
   let rawInit : Db := LedgerDb.toRawDb init
@@ -893,6 +919,7 @@ def tests : List (String × Bool) :=
   [ ("TableMap: relational ops, predicates, aggregates, keyset, returning", testTableMap),
     ("DbM & lanes_data schema: pipelined both, freshId retry memoization, query & DDL", testDbMAndMemo),
     ("DbM.runViaSql parity: SQL-executable ReadOp/WriteOp matches TableMap semantics", testRunViaSqlParity),
+    ("DbM.refused: SQL the schema does not admit is refused, at one past each bound and not at it, and not after an abort", testRefused),
     ("SqlOp & Columns: rich SQL predicates, orderBy, keyset, returning, aggregates, nullable index", testRichSqlOp),
     ("CallFlow: retry/backoff/deadline/IdMemo/clampUInt32 and attempts_max/backoffMax_ms bounds", testCallFlow),
     ("RawQuery: standalone read-only SQL escape hatch with mandatory table list and pure spec", testRawSql),
