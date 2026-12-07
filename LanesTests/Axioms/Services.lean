@@ -443,8 +443,8 @@ import Lanes.Services.Sqlite.Attempt
 /-- info: 'Lanes.Sqlite.Offloaded.classify_committed' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Lanes.Sqlite.Offloaded.classify_committed
 
-/-- info: 'Lanes.Sqlite.Offloaded.classify_dropped' depends on axioms: [propext] -/
-#guard_msgs in #print axioms Lanes.Sqlite.Offloaded.classify_dropped
+/-- info: 'Lanes.Sqlite.Offloaded.classify_failed' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Sqlite.Offloaded.classify_failed
 
 /-- info: 'Lanes.Sqlite.DbMStage.next_open' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Sqlite.DbMStage.next_open

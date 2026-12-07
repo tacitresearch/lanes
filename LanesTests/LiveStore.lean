@@ -48,19 +48,19 @@ def live : IO (List (String × Bool)) := do
   let ann := store.announcements
   let heard ← IO.mkRef (#[] : Array Heard)
   let stop ← ann.listen fun h => heard.modify (·.push h)
-  discard <| store.runTxn (writeTxn 1 "a") "write" liveTables
-  let first ← store.watchQuery (readQ 1) liveTables
-  discard <| store.runTxn (writeTxn 2 "b") "write" liveTables
-  discard <| store.runTxn (writeTxn 2 "b") "write" liveTables
-  discard <| store.runQuery (readQ 1) "read"
-  let second ← store.watchQuery (readQ 1) liveTables
-  let peeked ← store.watchQuery (peekQ 1) liveTables
+  discard <| ((store.store _ _ liveTables).txn "write" (writeTxn 1 "a")).block
+  let first ← ((store.store _ _ liveTables).watch "watch" (readQ 1)).block
+  discard <| ((store.store _ _ liveTables).txn "write" (writeTxn 2 "b")).block
+  discard <| ((store.store _ _ liveTables).txn "write" (writeTxn 2 "b")).block
+  discard <| ((store.store _ _).query "read" (readQ 1)).block
+  let second ← ((store.store _ _ liveTables).watch "watch" (readQ 1)).block
+  let peeked ← ((store.store _ _ liveTables).watch "watch" (peekQ 1)).block
   let got ← within 2000 do return (← heard.get).size ≥ 4
   stop
   let hs ← heard.get
   let late ← IO.mkRef (#[] : Array Heard)
   for k in [0:store.heard_max + 2] do
-    discard <| store.runTxn (writeTxn 3 s!"{k}") "write" liveTables
+    discard <| ((store.store _ _ liveTables).txn "write" (writeTxn 3 s!"{k}")).block
   let stop2 ← ann.listen fun h => late.modify (·.push h)
   stop2
   let slow ← IO.mkRef (#[] : Array Heard)
@@ -71,10 +71,10 @@ def live : IO (List (String × Bool)) := do
     if (← slow.get).size == 2 then
       entered.resolve ()
       discard <| IO.wait release.result?
-  discard <| store.runTxn (writeTxn 4 "first") "write" liveTables
+  discard <| ((store.store _ _ liveTables).txn "write" (writeTxn 4 "first")).block
   discard <| IO.wait entered.result?
   for k in [0:store.heard_max + 10] do
-    discard <| store.runTxn (writeTxn 4 s!"{k}") "write" liveTables
+    discard <| ((store.store _ _ liveTables).txn "write" (writeTxn 4 s!"{k}")).block
   release.resolve ()
   let behind ← within 5000 do return (← slow.get).toList.drop 1 |>.any (· matches .lost _)
   let past ← (ann.listen fun _ => pure ()).toBaseIO

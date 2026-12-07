@@ -152,7 +152,7 @@ def inMemory : IO (List (String × Bool)) := do
   let mem ← Db.Memory.Database.new (counts := some counts)
   let decl ← mem.declareSchema CounterDb.schema
   unless decl matches .ok () do return [("counter: memory schema declared", false)]
-  let backend := mem.effectBackendTxnME CounterDb CounterError liveTables
+  let backend := (mem.store CounterDb CounterError liveTables).backend id
   let liveOpts : Http.Live.Options :=
     { keys := [⟨0, Hmac.Key.of sharedLiveKey⟩], recheck_ms := 600000 }
   let opts : Http.EffectOptions :=
@@ -179,7 +179,7 @@ def inMemory : IO (List (String × Bool)) := do
     | .error ps => !ps.isEmpty
   let freshMem ← Db.Memory.Database.new
   discard <| freshMem.declareSchema CounterDb.schema
-  let .ok fresh ← Web.start (freshMem.effectBackendTxnME CounterDb CounterError liveTables)
+  let .ok fresh ← Web.start ((freshMem.store CounterDb CounterError liveTables).backend id)
       server config (origin := some testOrigin)
     | return [("counter: fresh memory server starts", false)]
   let lost ← fetch fresh.port .get ["count"]
@@ -212,7 +212,7 @@ def onSqlite : IO (List (String × Bool)) := do
       sq1.close; cleanup
       return [(s!"counter: sqlite prepareSchema: {ps1}", false)]
     let server : Http.ServerConfig := { port := 0, cores := 1, poll_ms := 20 }
-    let .ok srv1 ← Web.start (sq1.effectBackendTxnME CounterDb CounterError liveTables)
+    let .ok srv1 ← Web.start ((sq1.store CounterDb CounterError liveTables).backend id)
         server config (origin := some testOrigin)
       | do sq1.close; cleanup; return [("counter: sqlite server starts", false)]
     let r1 ← fetch srv1.port .post ["increment"] [("origin", testOrigin)]
@@ -223,7 +223,7 @@ def onSqlite : IO (List (String × Bool)) := do
     sq1.close
     let sq2 ← Sqlite.Database.open path sqliteMigrations
     let ps2 ← (sq2.prepareSchema CounterDb.schema).block
-    let .ok srv2 ← Web.start (sq2.effectBackendTxnME CounterDb CounterError liveTables)
+    let .ok srv2 ← Web.start ((sq2.store CounterDb CounterError liveTables).backend id)
         server config (origin := some testOrigin)
       | do sq2.close; cleanup; return [("counter: sqlite restart server starts", false)]
     let kept ← fetch srv2.port .get ["count"]
@@ -270,11 +270,11 @@ def onPostgres : IO (List (String × Bool)) := do
     { keys := [⟨0, Hmac.Key.of sharedLiveKey⟩], recheck_ms := 600000 }
   let serverCfg : Http.ServerConfig :=
     { port := 0, cores := 1, poll_ms := 20, ops := { metricsPath := some "/metrics" } }
-  let .ok srvA ← Web.start (dbA.effectBackendTxnME CounterDb CounterError liveTables)
+  let .ok srvA ← Web.start ((dbA.store CounterDb CounterError liveTables).backend id)
       serverCfg config (origin := some testOrigin)
       (opts := { live := liveOpts, announcements := some { listen := dbA.listen }, metrics := countsA.metrics })
     | do Lanes.block dbA.close; Lanes.block dbB.close; return [("counter: instance A starts", false)]
-  let .ok srvB ← Web.start (dbB.effectBackendTxnME CounterDb CounterError liveTables)
+  let .ok srvB ← Web.start ((dbB.store CounterDb CounterError liveTables).backend id)
       serverCfg config (origin := some testOrigin)
       (opts := { live := liveOpts, announcements := some { listen := dbB.listen } })
     | do
@@ -322,7 +322,7 @@ def onPostgres : IO (List (String × Bool)) := do
   Lanes.block dbDrift.close
   -- Restart persistence: a brand-new instance reads Count: 2 from PostgreSQL.
   let dbC : Postgres.Database := { pool := ← Postgres.Pool.new pg, migrations := postgresMigrations }
-  let .ok srvC ← Web.start (dbC.effectBackendTxnME CounterDb CounterError liveTables)
+  let .ok srvC ← Web.start ((dbC.store CounterDb CounterError liveTables).backend id)
       serverCfg config (origin := some testOrigin)
     | do Lanes.block dbC.close; return [("counter: restart instance C starts", false)]
   let kept ←

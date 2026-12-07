@@ -931,7 +931,7 @@ def effectRouterLive : IO (List (String × Bool)) := do
 1. `Request.peerAddr` is populated on real TCP (`127.0.0.1`) and IP `RateLimit` fires on `.pure`
    routes mounted under a `SubRouter`.
 2. `lanes_loop_close(0)` never closes stdin.
-3. On-loop `App.serveEffect` with `Memory.Database.effectBackendTxnM` runs DB `.query` and `.txn`
+3. On-loop `App.serveEffect` with `Memory.Database.store` runs DB `.query` and `.txn`
    routes directly on the core loop with `offload_max := 0` (zero offload threads). -/
 def f2LiveRegressions : IO (List (String × Bool)) := do
   -- 1. lanes_loop_close(0) guard: calling Loop.close 0 must be a no-op (not close stdin).
@@ -953,7 +953,7 @@ def f2LiveRegressions : IO (List (String × Bool)) := do
           .pure (.text (ctx.request.peerAddr.map Ip.print |>.getD "none"))
     ]
   }
-  -- 3. On-loop Memory.Database.effectBackendTxnM with offload_max := 0
+  -- 3. On-loop Memory.Database.store with offload_max := 0
   let kvTbl : Db.TableOf (Int64 × String) := {
     table := { name := "f2_kv", key := 1
                columns := [{ name := "id", ty := .int }, { name := "val", ty := .text }] }
@@ -990,7 +990,7 @@ def f2LiveRegressions : IO (List (String × Bool)) := do
   }
   let router : Effect.EffectRouter (Db.QueryM Db.Schema) (Db.TxnM Db.Schema) :=
     { endpoints := rlSub.mount ++ dbSub.mount }
-  let server ← Http.serve (App.serveEffect router (mem.effectBackendTxnM Db.Schema))
+  let server ← Http.serve (App.serveEffect router ((mem.store Db.Schema String).backend id))
     { port := 0, cores := 1, offload_max := 0 }
   let port := server.port
   stopOnThrow server do
@@ -1006,7 +1006,7 @@ def f2LiveRegressions : IO (List (String × Bool)) := do
         p1.status == 200 && String.fromUTF8? p1.body == some "127.0.0.1"
           && p2.status == 200
           && p3.status == 429),
-      ("effectRouter: on-loop App.serveEffect runs DB .query/.txn with Memory.Database.effectBackendTxnM and offload_max := 0",
+      ("effectRouter: on-loop App.serveEffect runs DB .query/.txn with Memory.Database.store and offload_max := 0",
         wRes.status == 201 && rRes.status == 200 && String.fromUTF8? rRes.body == some "on-loop") ]
 
 /-- `Conn.receive` compacts lazily (`pos * 2 ≥ size`), and `WebSocket.Session.fragments` chunks

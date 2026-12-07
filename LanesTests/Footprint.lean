@@ -40,7 +40,9 @@ def db (rows : List Row) : Db := (Db.empty [posts]).setRows posts.name rows
 def changesOf (ops : List SqlOp) (d : Db) : List Change × Db :=
   ops.foldl (fun (acc, cur) o =>
     match o.exec cur with
-    | .ok (res, next) => (acc ++ Memory.sqlOpChanges cur o res, next)
+    | .ok (res, next) =>
+      let old (t : Table) (key : Row) := (t.only (cur.rows t.name) key).map (Change.ofRow t)
+      (acc ++ o.changes old res (o.returned cur), next)
     | .error _ => (acc, cur)) ([], d)
 
 def touches (ops : List SqlOp) (q : SqlOp) (d : Db) : Bool :=

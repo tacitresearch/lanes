@@ -53,12 +53,12 @@ def differing (w : Wire) (db : Db) : IO (List String) :=
 
 /-- One call compared with its meaning on `db`: the database after it, or how it differs. A
 record keeps of a failure only that it is one, so a record is compared with `recorded`. -/
-def compare (db : Db) (steps : List Step) (result : Result (List Out)) (recorded : Bool := false) :
+def compare (db : Db) (steps : List Step) (result : Outcome String (List Out)) (recorded : Bool := false) :
     Except String Db :=
   match runSteps steps db, result with
-  | .ok (outs, db'), .committed outs' =>
+  | .ok (outs, db'), .ok outs' =>
     if outs == outs' then .ok db' else .error s!"{repr steps}: {repr outs'}, not {repr outs}"
-  | .error _, .failed (.aborted _) => .ok db
+  | .error _, .aborted _ | .error _, .failed (.refused _) => .ok db
   | .error _, .failed _ => if recorded then .ok db else .error s!"{repr steps}: {repr result}, not aborted"
   | expected, _ => .error s!"{repr steps}: {repr result}, not {repr (expected.map (·.1))}"
 
@@ -66,7 +66,7 @@ def compare (db : Db) (steps : List Step) (result : Result (List Out)) (recorded
 def exact (events : List Event) : Bool :=
   let rec go (db : Db) : List Event → Bool
     | .inl c :: .inr r :: rest =>
-      match compare db c.request r.result (recorded := true) with
+      match compare db c.request r.outcome (recorded := true) with
       | .ok db' => c.id == r.id && go db' rest
       | .error _ => false
     | [] => true
@@ -83,7 +83,7 @@ def sequential (c : Client) (seed calls : Nat) : IO (List Event × List String) 
   for id in [0:calls] do
     let steps ← call g tables
     let result ← c.call steps
-    events := events ++ [.inl { id, request := steps }, .inr { id, result }]
+    events := events ++ [.inl { id, request := steps }, .inr { id, outcome := result }]
     match compare db steps result with
     | .ok db' => db := db'
     | .error e => wrong := wrong ++ [e]
@@ -116,7 +116,7 @@ def allValues (c : Client) : IO (List (String × Bool)) := do
   empty (← c.connection)
   let result ← c.call everyValue
   let rows := match result with
-    | .committed outs => (outs.map fun | .rows rs => rs.length | _ => 0).sum
+    | .ok outs => (outs.map fun | .rows rs => rs.length | _ => 0).sum
     | _ => 0
   return [(s!"edges: every value of the pools is a key and an index value, {textPool.length} texts through U+10FFFF, {bytesPool.length} byte strings and {intPool.length} integers, and scans by key and by index, both ways, answer {rows} rows in the model's order",
     poolsWitnessed && 0 < rows && (compare (Db.empty schema) everyValue result).isOk)]
@@ -173,9 +173,9 @@ def atBound (c : Client) (what : String) (shape : Nat → Row) (stored : Nat →
   let held ← (← c.connection).rows s!"SELECT count(*)::text, count(*) FILTER (WHERE {stored n})::text FROM pg_ints"
   let dbAfter := (Db.empty schema).setRows ints.name [row]
   return [(s!"edges: {what} of {n} units, the longest Table.admits accepts, fits a message and is written and read back",
-      fitsWire && written == .committed [.flag true, .row (some row)]),
+      fitsWire && written == .ok [.flag true, .row (some row)]),
     (s!"edges: {what} one unit longer is refused by Table.admits before sending, matching the model, and nothing is written",
-      !ints.admits (shape (n + 1)) && (over matches .failed (.aborted _))
+      !ints.admits (shape (n + 1)) && (over matches .aborted _ | .failed (.refused _))
         && (compare dbAfter overStep over).isOk && held == [[some "1", some "1"]])]
 
 /-! ## The largest key -/
@@ -200,10 +200,10 @@ def atIndexBound (c : Client) : IO (List (String × Bool)) := do
   let read ← c.call [.op (.get texts [.text (noise lo)]), .op (.get texts [.text (noise (lo + 1))])]
   let dbAfter := (Db.empty schema).setRows texts.name [keyed lo]
   return [(s!"edges: a key of {lo} bytes that do not compress is the longest Table.admits accepts, and PostgreSQL writes and reads it back",
-      lo == 2692 && written == .committed [.flag true]
-        && read == .committed [.row (some (keyed lo)), .row none]),
+      lo == 2692 && written == .ok [.flag true]
+        && read == .ok [.row (some (keyed lo)), .row none]),
     ("edges: a key one byte longer is refused by Table.admits before sending, matching the model, and writes nothing",
-      !texts.admits (keyed (lo + 1)) && (over matches .failed (.aborted _))
+      !texts.admits (keyed (lo + 1)) && (over matches .aborted _ | .failed (.refused _))
         && (compare dbAfter overStep over).isOk)]
 
 /-! ## Settings of the server the model assumes -/
@@ -226,7 +226,7 @@ def otherEncoding (host : String) (port : UInt16) (ours : Client) : IO (List (St
   let diff ← catalogDiff w
   c.close
   return [("edges: in a database encoded in EUC_JP a scan orders text by that encoding's bytes, and not as the model does",
-      errors.isEmpty && result == .committed [.flag true, .flag true, .rows [second, first]]
+      errors.isEmpty && result == .ok [.flag true, .flag true, .rows [second, first]]
         && (runSteps steps (Db.empty schema)).toOption.map (·.1) == some [.flag true, .flag true, .rows [first, second]]),
     ("edges: the catalog's comparison with the schema refuses that database, and takes the one encoded in UTF-8",
       diff.any (· == "column not declared: pg_texts, k, text, NO, C, EUC_JP") && (← catalogDiff (← ours.connection)).isEmpty)]
@@ -242,7 +242,7 @@ def escapedBytes (c : Client) : IO (List (String × Bool)) := do
   discard <| w.rows "RESET bytea_output"
   let again ← c.call [.op (.get blobs (blobs.keyOf row))]
   return [("edges: with bytea_output set to escape a read of bytes fails, and answers no other bytes",
-    written == .committed [.flag true] && (read matches .failed _) && again == .committed [.row (some row)])]
+    written == .ok [.flag true] && (read matches .failed _) && again == .ok [.row (some row)])]
 
 /-! ## The largest scan -/
 

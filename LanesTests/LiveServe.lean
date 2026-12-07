@@ -65,7 +65,8 @@ def router : EffectRouter (QueryM LiveNotesDb) (TxnM LiveNotesDb) :=
               let (res, tok?) ← RouteEff.runLiveQuery (readQ (Int64.ofInt i)) (Live.Runner.route ctx.request)
               match res with
               | .ok a => return withLiveHeaders (.text s!"{a.map (·.body)}") tok?
-              | .aborted e | .failed e | .unknown e => return .text e 500
+              | .aborted e | .unknown e => return .text e 500
+              | .failed e => return .text e.describe 500
             | none => .pure (.text "not found\n" 404)),
         Endpoint.eff "span" (TypedRoute.get ("span" /> .slug))
           (policy := { csrf := false, securityHeaders := false })
@@ -75,7 +76,8 @@ def router : EffectRouter (QueryM LiveNotesDb) (TxnM LiveNotesDb) :=
               let (res, tok?) ← RouteEff.runLiveQuery (spanQ k) (Live.Runner.route ctx.request)
               match res with
               | .ok a => return withLiveHeaders (.text s!"{a.map (·.body)}") tok?
-              | .aborted e | .failed e | .unknown e => return .text e 500
+              | .aborted e | .unknown e => return .text e 500
+              | .failed e => return .text e.describe 500
             | none => .pure (.text "not found\n" 404)),
         Endpoint.eff "write" (TypedRoute.get ("write" /> (.append .slug .slug)))
           (policy := { csrf := false, securityHeaders := false })
@@ -84,7 +86,8 @@ def router : EffectRouter (QueryM LiveNotesDb) (TxnM LiveNotesDb) :=
             | some i => do
               match ← RouteEff.runTxn (writeTxn (Int64.ofInt i) body.text) with
               | .ok () => return .text "ok"
-              | .aborted e | .failed e | .unknown e => return .text e 500
+              | .aborted e | .unknown e => return .text e 500
+              | .failed e => return .text e.describe 500
             | none => .pure (.text "not found\n" 404))] } :
       SubRouter (QueryM LiveNotesDb) (TxnM LiveNotesDb) Unit)
 
@@ -465,7 +468,7 @@ def pushNotifyAndDisconnect : IO (List (String × Bool)) := do
     cfg := { conns_max := 1 }
     tick_ms := 5000, jitter_ms := 0, recheck_ms := 60000, lease_ms := 30000 }
   let server ← Http.serve
-    (App.serveEffect router (mem.effectBackendTxnM LiveNotesDb [lanes_live_notes.table.name])
+    (App.serveEffect router ((mem.store LiveNotesDb String [lanes_live_notes.table.name]).backend id)
       (opts := { live := liveOpts, announcements := some mem.announcements }))
     { port := 0, cores := 1, tick_ms := 2000 }
   let port := server.port
@@ -506,7 +509,7 @@ def statelessMultiInstance : IO (List (String × Bool)) := do
   let liveOpts : Live.Options := {
     keys := [⟨0, Hmac.Key.of key⟩]
     recheck_ms := 600000 }
-  let backend := mem.effectBackendTxnM LiveNotesDb [lanes_live_notes.table.name]
+  let backend := (mem.store LiveNotesDb String [lanes_live_notes.table.name]).backend id
   let srvA ← Http.serve (App.serveEffect router backend (opts := { live := liveOpts, announcements := some mem.announcements }))
     { port := 0, cores := 1, poll_ms := 20 }
   let srvB ← Http.serve (App.serveEffect router backend (opts := { live := liveOpts, announcements := some mem.announcements }))
@@ -563,7 +566,7 @@ def statelessMultiInstance : IO (List (String × Bool)) := do
 def live : IO (List (String × Bool)) := do
   let mem ← Memory.Database.new (begin := some ⟨0, by decide⟩)
   discard <| mem.declareSchema LiveNotesDb.schema
-  let base ← serving "live serve" (mem.effectBackendTxnM LiveNotesDb [lanes_live_notes.table.name]) mem.announcements 300
+  let base ← serving "live serve" ((mem.store LiveNotesDb String [lanes_live_notes.table.name]).backend id) mem.announcements 300
   return base ++ (← pushNotifyAndDisconnect) ++ (← statelessMultiInstance)
 
 end LanesTests.LiveServe

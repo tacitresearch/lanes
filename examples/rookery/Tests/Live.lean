@@ -150,7 +150,7 @@ def nextSecond : Async Unit := Async.sleep 1100
 
 def storedHash (pgCfg : Postgres.Client.Config) (name : String) : Async (Option String) := do
   let pg : Postgres.Database := { pool := ← Postgres.Pool.new pgCfg }
-  let res ← pg.runQuery (storedHashQuery name)
+  let res ← (pg.store _ _).query "query" (storedHashQuery name)
   pg.close
   match res with
   | .ok h => return h
@@ -172,7 +172,7 @@ def runEmbedded (dir : System.FilePath) : IO (List (String × Bool)) := Lanes.bl
           origin, secure := false }
       server := { host := "127.0.0.1", port := 0, cores := 1, poll_ms := 20 } }
   let srv ← Serve.start
-    (mem.effectBackendTxnME RookeryDb RookeryError liveTables) d (some { listen := mem.listen }) counts.metrics
+    ((mem.store RookeryDb RookeryError liveTables).backend id) d (some { listen := mem.listen }) counts.metrics
   let (memOk, memDiag) ← try
       let b ← browser srv.port
       let up ← signUp b "ann" "ann password"

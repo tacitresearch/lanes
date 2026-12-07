@@ -58,7 +58,7 @@ def main (args : List String) : IO UInt32 := do
     if let .error ps ← db.declareSchema ChatDb.schema then
       for p in ps do IO.eprintln s!"chat: {p}"
       return 1
-    run (db.effectBackendTxnME ChatDb ChatError liveTables) { listen := db.listen } rest
+    run ((db.store ChatDb ChatError liveTables).backend id) { listen := db.listen } rest
   | .ok (.database, rest) =>
     let client ← Postgres.Client.fromEnv conninfo
     let db : Postgres.Database :=
@@ -69,4 +69,4 @@ def main (args : List String) : IO UInt32 := do
       IO.eprintln "chat: not started: the store is not ready, or its tables are not as declared:"
       for p in ps do IO.eprintln s!"  {p}"
       return 1
-    run (db.effectBackendTxnME ChatDb ChatError liveTables) { listen := db.listen } rest db.close
+    run ((db.store ChatDb ChatError liveTables).backend id) { listen := db.listen } rest db.close

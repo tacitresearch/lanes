@@ -199,7 +199,7 @@ universe u v
 - `.unknown _` → `504` (outcome unknown; may have committed) -/
 def onDbOutcome {E α : Type} (onOk : α → Response)
     (onAborted : E → Response)
-    (onFailed : String → Response := fun _ => Response.text "temporary error, please try again\n" 503)
+    (onFailed : Db.Failure → Response := fun _ => Response.text "temporary error, please try again\n" 503)
     (onUnknown : String → Response := fun _ => Response.text "request outcome unknown\n" 504) :
     Db.Outcome E α → Response
   | .ok a => onOk a
@@ -210,7 +210,7 @@ def onDbOutcome {E α : Type} (onOk : α → Response)
 /-- Dot-notation helper mapping `Db.Outcome E α` to an HTTP `Response`. -/
 def _root_.Lanes.Db.Outcome.toResponse {E α : Type} (res : Db.Outcome E α)
     (onOk : α → Response) (onAborted : E → Response)
-    (onFailed : String → Response := fun _ => Response.text "temporary error, please try again\n" 503)
+    (onFailed : Db.Failure → Response := fun _ => Response.text "temporary error, please try again\n" 503)
     (onUnknown : String → Response := fun _ => Response.text "request outcome unknown\n" 504) :
     Response :=
   onDbOutcome onOk onAborted onFailed onUnknown res

@@ -44,7 +44,8 @@ structure Tally where
   unavailable : Nat := 0
   /-- Calls whose transaction aborted. -/
   aborted : Nat := 0
-  /-- Calls a statement of which the server refused, or passed the connection's bounds. -/
+  /-- Calls a statement of which the store refused, or passed the connection's bounds, and
+  calls that asked what the schema does not admit. -/
   errors : Nat := 0
   /-- Calls whose `COMMIT` was lost. -/
   unknown : Nat := 0
@@ -55,18 +56,18 @@ namespace Tally
 def called (t : Tally) : Tally :=
   { t with calls := t.calls + 1 }
 
-def attempted {A : Type} (a : Attempt A) (t : Tally) : Tally :=
+def attempted {E A : Type} (a : Attempt E A) (t : Tally) : Tally :=
   { t with attempts := t.attempts + 1
            conflicts := if a matches .conflict then t.conflicts + 1 else t.conflicts }
 
-def ended {A : Type} (r : Result A) (t : Tally) : Tally :=
+def ended {E A : Type} (r : Outcome E A) (t : Tally) : Tally :=
   match r with
-  | .committed _ => { t with committed := t.committed + 1 }
+  | .ok _ => { t with committed := t.committed + 1 }
+  | .aborted _ => { t with aborted := t.aborted + 1 }
   | .failed .conflict => { t with conflicted := t.conflicted + 1 }
   | .failed .unavailable => { t with unavailable := t.unavailable + 1 }
-  | .failed (.aborted _) => { t with aborted := t.aborted + 1 }
-  | .failed (.error _) => { t with errors := t.errors + 1 }
-  | .unknown => { t with unknown := t.unknown + 1 }
+  | .failed (.refused _) | .failed (.error _) => { t with errors := t.errors + 1 }
+  | .unknown _ => { t with unknown := t.unknown + 1 }
 
 /-- The counts of both. -/
 def add (a b : Tally) : Tally where

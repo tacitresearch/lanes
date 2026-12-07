@@ -172,10 +172,10 @@ def startShop (pg : Postgres.Client.Config) (d : Serve.Deployment) :
     return .error s!"prepareSchema failed: {problems}"
   let backend := db.effectBackendE (cmdHandler d.config) (cmdKind := ShopCmd.kind)
   let store : Serve.Store :=
-    { txn := fun kind t => db.runTxn t kind, query := fun kind q => db.runQuery q kind }
+    { txn := fun kind t => (db.store _ _).txn kind t, query := fun kind q => (db.store _ _).query kind q}
   let running ← Serve.start backend store d
   let getOrder (id : Int64) : Async (Option Shop.Order) := do
-    match ← db.runQuery (orderQuery id) with
+    match ← (db.store _ _).query "query" (orderQuery id) with
     | .ok o => return o
     | _ => return none
   return .ok { db, running, getOrder }

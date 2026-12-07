@@ -43,7 +43,7 @@ inductive Fault where
 
 structure Outcome where
   events : List Event
-  result : Result (List Out)
+  result : Lanes.Db.Outcome String (List Out)
   /-- Whether the fault happened: a call of fewer requests ends before it. -/
   happened : Bool
   /-- Whether the last request sent was `COMMIT`. -/
@@ -102,21 +102,21 @@ def faulted (host : String) (port : UInt16) (keeper : Client) (seed : Nat) : IO 
       | .endedBefore => pure ()
     lostCommit ← atCommit victim
     victim.receive 60000
-  let result := (← victim.result).getD .unknown
+  let result := (← victim.result).getD (.unknown Outcome.lostCommit)
   let how := s!"{repr fault} at request {request}, replies: {((← victim.running.get).map (·.replies)).getD []}"
   if happened then gone admin pid else victim.close
   let after ← keeper.call everything
   let events : List Event :=
-    [.inl { id := 0, request := setup }, .inr { id := 0, result := before },
-     .inl { id := 1, request := steps }, .inr { id := 1, result },
-     .inl { id := 2, request := everything }, .inr { id := 2, result := after }]
+    [.inl { id := 0, request := setup }, .inr { id := 0, outcome := before },
+     .inl { id := 1, request := steps }, .inr { id := 1, outcome := result },
+     .inl { id := 2, request := everything }, .inr { id := 2, outcome := after }]
   let tookEffect := match before with
-    | .committed _ => do
+    | .ok _ => do
       let (_, start) ← (runSteps setup (Db.empty schema)).toOption
       let (_, ended) ← (runSteps steps start).toOption
       if start == ended then none
       else match after with
-        | .committed rows => some (some rows == (runSteps everything ended).toOption.map (·.1))
+        | .ok rows => some (some rows == (runSteps everything ended).toOption.map (·.1))
         | _ => none
     | _ => none
   return { events, result, happened, atCommit := lostCommit, tookEffect, how, fault, steps }
@@ -153,17 +153,17 @@ def run (host : String) (port : UInt16) : IO (List (String × Bool) × List Json
       | some false => (n.1, n.2.1 + 1, n.2.2)
       | none => (n.1, n.2.1, n.2.2 + 1)
     match o.result with
-    | .committed _ => committed := committed + 1
-    | .failed why =>
+    | .ok _ => committed := committed + 1
+    | .aborted _ | .failed _ =>
       failed := failed + 1
-      let expected := match why with
-        | .unavailable => o.happened
-        | .aborted _ => o.steps.any aborts
-        | _ => false
+      let expected := match o.result with
+        | .failed .unavailable => o.happened
+        | .aborted _ | .failed (.refused _) => o.steps.any aborts
+        | .failed .conflict | .failed (.error _) | .ok _ | .unknown _ => false
       unless expected do
         odd := odd + 1
-        IO.println s!"  failed, and neither a connection lost nor an abort: seed {seed}, {repr why}, {o.how}"
-    | .unknown =>
+        IO.println s!"  failed, and neither a connection lost nor an abort: seed {seed}, {repr o.result}, {o.how}"
+    | .unknown _ =>
       unless o.atCommit do
         early := early + 1
         IO.println s!"  unknown, and the last request sent was not COMMIT: seed {seed}, {o.how}"
@@ -189,7 +189,7 @@ def run (host : String) (port : UInt16) : IO (List (String × Bool) × List Json
 def replay (lines : List Json) : List (String × Bool) :=
   let read := lines.filterMap readRun
   let unknown := read.filter fun (_, events) => events.any fun
-    | .inr { result := .unknown, .. } => true
+    | .inr { outcome := .unknown _, .. } => true
     | _ => false
   [ (s!"faults, recorded: {read.length} runs read, {unknown.length} with an unknown result",
       read.length == lines.length && !unknown.isEmpty),

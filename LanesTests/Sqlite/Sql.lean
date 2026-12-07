@@ -30,19 +30,13 @@ def fresh (path : String := ":memory:") : IO Session := do
       let .rows _ ← s.exec (.statement { sql }) | throw (IO.userError s!"sqlite: {sql}")
   return s
 
-def attemptTxn {α : Type} (s : Session) (t : TxnM Db α) : IO (TypedAttempt String α) := do
+def attemptTxn {α : Type} (s : Session) (t : TxnM Db α) : IO (Attempt String α) := do
   let memo ← IO.mkRef ({} : DbM.IdMemo)
   match ← s.attemptDbM false false {} memo (pure none) (DbMStage.begin false false {} t) with
-  | .done (.committed (a, _, _)) => return .committed a
-  | .done (.abortedE e) => return .abortedE e
-  | .done (.aborted why) => return .aborted why
-  | .done .conflict => return .conflict
-  | .done .dropped => return .dropped
-  | .done (.error code) => return .error code
-  | .done .unknown => return .unknown
+  | .done a => return a.map (·.1)
   | .needRefill => return .dropped
 
-def attempt (s : Session) (steps : List Step) : IO (TypedAttempt String (List Out)) :=
+def attempt (s : Session) (steps : List Step) : IO (Attempt String (List Out)) :=
   attemptTxn s (stepsTxn steps)
 
 /-- One attempt a call, each answer compared with the meaning; the calls whose answers differ. -/
@@ -57,7 +51,7 @@ def sequential (seed calls : Nat) : IO (List String) := do
     match (stepsTxn steps).run {} (fun i => Int64.ofNat i) 0 db, got with
     | .ok (outs, db', _), .committed outs' =>
       if outs == outs' then db := db' else wrong := wrong ++ [s!"{repr steps}: {repr outs'}, not {repr outs}"]
-    | .error _, .abortedE _ | .error _, .aborted _ => pure ()
+    | .error _, .aborted _ | .error _, .refused _ => pure ()
     | expected, _ => wrong := wrong ++ [s!"{repr steps}: {repr got}, not {repr (expected.map (·.1))}"]
     unless ← s.conn.autocommit do wrong := wrong ++ [s!"{repr steps}: a transaction is left open"]
   return wrong
@@ -129,7 +123,7 @@ def ties (seed n : Nat) : IO Bool := do
     | .ok (r, db', _) =>
       same := same && got == .committed r
       db := db'
-    | .error _ => same := same && (got matches .abortedE _ || got matches .aborted _)
+    | .error _ => same := same && (got matches .aborted _ || got matches .refused _)
   return same
 
 def ofAnswer : Answer → Bool

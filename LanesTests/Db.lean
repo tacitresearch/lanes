@@ -204,15 +204,15 @@ def retryTests : List (String × Bool) :=
             .rolledBack, .tooLarge, .refused .notReady, .refused .busy, .refused .invalid,
             .stale [], .unknown] : List Lanes.Postgres.Reply).all (Lanes.Postgres.Sql.rowsOf · == none)),
     ("typed store retry: a COMMIT whose reply is lost is unknown",
-      Lanes.Postgres.Sql.committed () .unknown == .unknown
-        && Lanes.Postgres.Sql.committed () (.error (fields "40001")) == .conflict),
+      Lanes.Postgres.Sql.committed (E := String) () .unknown == .unknown
+        && Lanes.Postgres.Sql.committed (E := String) () (.error (fields "40001")) == .conflict),
     ("typed store retry: a statement past message_max is refused unsent, and is the error 54000: rolled back, not tried again",
       let big : SqlOp := .insert blobs [.int 1, .bytes ⟨Array.replicate 200 0⟩]
       let request := Lanes.Postgres.Request.statement (Lanes.Postgres.Sql.sqlOpStatement big)
       let refused := (Lanes.Postgres.Conn.submit { user := "u", database := "d", message_max := 256 } 1 request { phase := .ready }).2
       refused == [.reply 1 (.refused .invalid)]
         && Lanes.Postgres.Sql.classify (.refused .invalid) == .error "54000"
-        && Retry.next (A := Unit) 5 0 (.error "54000") == some (.failed (.error "54000"))),
+        && Retry.next (E := String) (A := Unit) 5 0 (.error "54000") == some (.failed (.error "54000"))),
     ("typed store retry: a reply past the connection's bounds is the error 54000; a request not sent for another reason is dropped",
       Lanes.Postgres.Sql.classify .tooLarge == .error "54000"
         && Lanes.Postgres.Sql.classify (.refused .notReady) == .dropped
@@ -225,13 +225,13 @@ def retryTests : List (String × Bool) :=
           (fun code => Lanes.Postgres.Sql.classify (.error (fields code)) == .error code)),
     ("typed store retry: after COMMIT was sent, a server that cannot serve now is unknown, never tried again",
       ["08006", "53100", "57P01", "57P02", "57P03"].all (fun code =>
-          Lanes.Postgres.Sql.committed () (.error (fields code)) == .unknown)
-        && Retry.next (A := Unit) 5 0 .unknown == some .unknown
-        && Lanes.Postgres.Sql.committed () (.error (fields "22012")) == .error "22012"
-        && Lanes.Postgres.Sql.committed () (.refused .notReady) == .dropped),
+          Lanes.Postgres.Sql.committed (E := String) () (.error (fields code)) == .unknown)
+        && Retry.next (E := String) (A := Unit) 5 0 .unknown == some (.unknown Outcome.lostCommit)
+        && Lanes.Postgres.Sql.committed (E := String) () (.error (fields "22012")) == .error "22012"
+        && Lanes.Postgres.Sql.committed (E := String) () (.refused .notReady) == .dropped),
     ("typed store retry: a conflict is tried again until the last attempt, a lost COMMIT never",
-      Retry.next (A := Unit) 3 0 .conflict == none && Retry.next (A := Unit) 3 2 .conflict == some (.failed .conflict)
-        && Retry.next (A := Unit) 3 0 .unknown == some .unknown && Retry.next (A := Unit) 3 1 .dropped == none) ]
+      Retry.next (E := String) (A := Unit) 3 0 .conflict == none && Retry.next (E := String) (A := Unit) 3 2 .conflict == some (.failed .conflict)
+        && Retry.next (E := String) (A := Unit) 3 0 .unknown == some (.unknown Outcome.lostCommit) && Retry.next (E := String) (A := Unit) 3 1 .dropped == none) ]
 
 /-! ## The counts -/
 
@@ -239,7 +239,7 @@ def overflowNamed : Bool :=
   !(({} : Lanes.Db.Tallies 2).named Lanes.Db.overflow) && (({} : Lanes.Db.Tallies 2).named "add")
 
 open Lanes.Db (Tallies) in
-def counted {kinds_max : Nat} (kind : String) (attempts_max : Nat) (attempts : List (Attempt Unit))
+def counted {kinds_max : Nat} (kind : String) (attempts_max : Nat) (attempts : List (Attempt String Unit))
     (t : Tallies kinds_max) : Tallies kinds_max :=
   (attempts.foldl (fun t a => t.count kind (·.attempted a)) (t.count kind (·.called))).count kind
     (·.ended (Retry.loop attempts_max 0 attempts))
@@ -313,7 +313,7 @@ def modelTests : List (String × Bool) :=
     ("store in the service model: a lost COMMIT may take effect later",
       allows [call 0, reply 0 (.unknown "lost"), call 1, reply 1 (.ok 0), call 2, reply 2 (.ok 2)]),
     ("store in the service model: a failed call never took effect",
-      !allows [call 0, reply 0 (.failed "conflict"), call 1, reply 1 (.ok 1)]),
+      !allows [call 0, reply 0 (.failed .conflict), call 1, reply 1 (.ok 1)]),
     ("store in the service model: concurrent calls take effect in either order, each once",
       allows [call 0, call 1, reply 1 (.ok 0), reply 0 (.ok 1)]
         && !allows [call 0, call 1, reply 0 (.ok 0), reply 1 (.ok 0)]) ]

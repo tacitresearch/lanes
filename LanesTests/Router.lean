@@ -109,14 +109,16 @@ def appSub (scheme : Effect.AuthScheme (QueryM NotesDb) String := authScheme) :
             </ul>
           </div>
         return withLiveHeaders (Response.view ctx.request (Page "Home") content) tok?
-      | .aborted e | .failed e | .unknown e => return Response.text e 500,
+      | .aborted e | .unknown e => return Response.text e 500
+      | .failed e => return Response.text e.describe 500,
     Effect.Endpoint.eff "items-live" Routes.itemsLive {} fun () () _ => do
       let (res, tok?) ← Effect.RouteEff.runLiveQuery listQuery (Routes.itemsLive.link ())
       match res with
       | .ok ns =>
         let resp := Response.html (Html.fragment (ns.map fun n => <li>{n.author}": "{n.body}</li>)).render
         return withLiveHeaders resp tok?
-      | .aborted e | .failed e | .unknown e => return Response.text e 500,
+      | .aborted e | .unknown e => return Response.text e 500
+      | .failed e => return Response.text e.describe 500,
     Effect.Endpoint.effAuth "create" Routes.create
         (policy := { auth := .required, maxBodyBytes := some 256 }) fun () () ctx me =>
       let parse : Form.Parser String := do
@@ -131,14 +133,16 @@ def appSub (scheme : Effect.AuthScheme (QueryM NotesDb) String := authScheme) :
         | .ok n =>
           let resp := Response.redirectFor ctx.request Routes.home ()
           return Flash.set testKeys flashCfg ctx.arrived_s s!"Added #{n.id.toInt}" resp
-        | .aborted e | .failed e | .unknown e => return Response.text e 500,
+        | .aborted e | .unknown e => return Response.text e 500
+        | .failed e => return Response.text e.describe 500,
     Effect.Endpoint.effAuth "api-create" Routes.apiCreate
         (policy := RoutePolicy.api .required) fun () () ctx me =>
       match ctx.request.text? with
       | some body => do
         match ← Effect.RouteEff.runTxn (addTxn me.user body) with
         | .ok n => return Response.json s!"\{\"id\":{n.id.toInt},\"author\":\"{n.author}\"}" 201
-        | .aborted e | .failed e | .unknown e => return Response.text e 500
+        | .aborted e | .unknown e => return Response.text e 500
+        | .failed e => return Response.text e.describe 500
       | none => .pure (Response.text "bad utf8" 400),
     Effect.Endpoint.eff "user-posts" Routes.userPosts {} fun slug () _ =>
       .pure (Response.text s!"posts:{slug.text}"),
@@ -148,7 +152,8 @@ def appSub (scheme : Effect.AuthScheme (QueryM NotesDb) String := authScheme) :
       let tag ← Effect.RouteEff.runExt RouterExt.edgeCompute
       match ← Effect.RouteEff.runTxn (addTxn "edge" tag) with
       | .ok n => return Response.text s!"edge:{n.author}:{n.body}" 201
-      | .aborted e | .failed e | .unknown e => return Response.text e 500,
+      | .aborted e | .unknown e => return Response.text e 500
+      | .failed e => return Response.text e.describe 500,
     Effect.Endpoint.effAuth "edge-secret" Routes.edgeSecret
         (policy := { auth := .required }) fun () () _ _ =>
       .pure (Response.text "secret"),
@@ -163,7 +168,8 @@ def appSub (scheme : Effect.AuthScheme (QueryM NotesDb) String := authScheme) :
       | .ok id =>
         match ← Effect.RouteEff.runTxn (addTxn id.subject (id.email.getD "none")) with
         | .ok n => return clear (Response.text s!"oauth:{n.author}:{n.body}" 200)
-        | .aborted e | .failed e | .unknown e => return clear (Response.text e 500)
+        | .aborted e | .unknown e => return clear (Response.text e 500)
+        | .failed e => return clear (Response.text e.describe 500)
   ]
 
 def appRouter : Effect.EffectRouter (QueryM NotesDb) (TxnM NotesDb) RouterExt :=
@@ -450,7 +456,8 @@ def tests : List (String × Bool) :=
           Effect.Endpoint.eff "id" (.post (.seg "id")) RoutePolicy.api fun () () _ => do
             match ← Effect.RouteEff.runTxn DbM.freshId with
             | .ok n => return Response.text s!"L:{n}" 200
-            | .aborted e | .failed e | .unknown e => return Response.text e 500
+            | .aborted e | .unknown e => return Response.text e 500
+            | .failed e => return Response.text e.describe 500
         ]
       }
       let subB : Effect.SubRouter (QueryM NotesDb) (TxnM NotesDb) String RouterExt := {
@@ -460,7 +467,8 @@ def tests : List (String × Bool) :=
           Effect.Endpoint.effAuth "ping" rPing (RoutePolicy.api .required) fun () () _ me => do
             match ← Effect.RouteEff.runQuery (pure (7 : Nat)) with
             | .ok n => return Response.text s!"R:{me.user}:{n}" 200
-            | .aborted e | .failed e | .unknown e => return Response.text e 500
+            | .aborted e | .unknown e => return Response.text e 500
+            | .failed e => return Response.text e.describe 500
         ]
       }
       let subAssets : Effect.SubRouter (QueryM NotesDb) (TxnM NotesDb) Unit RouterExt := {
@@ -636,7 +644,7 @@ where
             match res with
             | .ok () => return Response.text s!"created:{uname}" 201
             | .aborted e => return Response.text e 400
-            | .failed e => return Response.text e 503
+            | .failed e => return Response.text e.describe 503
             | .unknown e => return Response.text e 504,
           .eff "login" rLogin (RoutePolicy.api) fun () () ctx => do
             let raw := (ctx.request.text?.getD "").splitOn ":"
@@ -710,7 +718,8 @@ where
                   | .text "count" =>
                     [.query 10 (fun (us, _) => .ok us.length) fun
                       | .ok n => [.text s!"{tag}:count={n}"]
-                      | .aborted e | .failed e | .unknown e => [.text e]]
+                      | .aborted e | .unknown e => [.text e]
+                      | .failed e => [.text e.describe]]
                   | .text "sub" => [.subscribe "room:1", .send (.text "subscribed")]
                   | _ => [.send (.text "echo")]) } ] }
       let apiSub : SubRouter qFn _ String := {
@@ -983,15 +992,15 @@ where
           let lbTyped : Effect.Loopback (Db.QueryM Schema) (Db.TxnM Schema) Db.Db := {
             router := typedRouter
             runQuery := fun m db q =>
-              match Db.Memory.runDbMTracked false none m (fun _ => 0) q 0 db with
+              match Db.Memory.runDbMTracked false m (fun _ => 0) q 0 db with
               | .ok (a, _, _, _, _) => .ok a
               | .error (.aborted e) => .aborted e
-              | .error (.sql why) => .failed why
+              | .error (.sql why) => .failed (.refused why)
             runCmd := fun m _ db t =>
-              match Db.Memory.runDbMTracked false none m (fun _ => 0) t 0 db with
+              match Db.Memory.runDbMTracked false m (fun _ => 0) t 0 db with
               | .ok (a, db', _, _, _) => .ok (a, db', 1)
               | .error (.aborted e) => .aborted e
-              | .error (.sql why) => .failed why
+              | .error (.sql why) => .failed (.refused why)
             db := Db.empty schema }
           let (_, rCount) := lbTyped.send { method := .get, path := ["notes"] }
           -- Form.overrideMethod turns POST _method=DELETE into DELETE /notes/42
@@ -1016,7 +1025,7 @@ where
                 let res ← Effect.RouteEff.runQuery (fun _ =>
                   if kind == "ok" then .ok "good"
                   else if kind == "abort" then .aborted 409
-                  else if kind == "fail" then .failed "pool busy"
+                  else if kind == "fail" then .failed .unavailable
                   else .unknown "commit timeout")
                 return res.toResponse (fun s => Response.text s 200)
                   (fun code => Response.text s!"domain:{code}" code)
@@ -1096,7 +1105,7 @@ def runRouterExt (edgeHits : IO.Ref Nat) (signIn? : Option OAuth.SignIn) :
 def liveTests : IO (List (String × Bool)) := Lanes.block do
   let mem ← Db.Memory.Database.new (begin := some ⟨0, by decide⟩)
   discard <| mem.declareSchema NotesDb.schema
-  let backend := mem.effectBackendTxnM (S := NotesDb) [notes.table.name]
+  let backend := (mem.store NotesDb String [notes.table.name]).backend id
   let ann := mem.announcements
   let edgeHits ← IO.mkRef 0
   let server ← Http.serve

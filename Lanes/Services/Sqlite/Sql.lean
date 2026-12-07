@@ -170,13 +170,13 @@ def classify : Answer → Verdict
     else .error (toString code.toNat)
 
 /-- How an attempt whose transaction answered `a` ended, by the answer to its `COMMIT`. -/
-def committed {A : Type} (a : A) : Answer → Attempt A
+def committed {E A : Type} (a : A) : Answer → Attempt E A
   | .rows _ => .committed a
   | .error _ code => if busy code then .conflict else .unknown
 
 /-- An attempt whose `COMMIT` was sent is tried again only when SQLite answered it busy. -/
-theorem committed_retried {A : Type} {a : A} {r : Answer} {attempts_max n : Nat}
-    (h : Retry.next attempts_max n (committed a r) = none) :
+theorem committed_retried {E A : Type} {a : A} {r : Answer} {attempts_max n : Nat}
+    (h : Retry.next attempts_max n (committed (E := E) a r) = none) :
     ∃ message code, r = .error message code ∧ busy code = true := by
   cases r with
   | rows _ => simp [committed, Retry.next] at h
@@ -501,8 +501,8 @@ def decodeSqlOp (o : SqlOp) (trackLive : Bool) (rows : Array (Array Sqlite.Value
     some (.rows decoded, [])
 
 /-- Classify and decode a SQLite answer for a `SqlOp`. -/
-def replySqlOp {A : Type} (o : SqlOp) (trackLive : Bool) (r : Answer) :
-    Except (Attempt A) (SqlResult × List Row) :=
+def replySqlOp {E A : Type} (o : SqlOp) (trackLive : Bool) (r : Answer) :
+    Except (Attempt E A) (SqlResult × List Row) :=
   match classify r with
   | .rows rows =>
     match decodeSqlOp o trackLive rows with
@@ -511,64 +511,5 @@ def replySqlOp {A : Type} (o : SqlOp) (trackLive : Bool) (r : Answer) :
   | .conflict => .error .conflict
   | .dropped => .error .dropped
   | .error code => .error (.error code)
-
-/-- Update `Seen` after a `SqlOp` completes. -/
-def seenAfterSqlOp (s : Seen) (o : SqlOp) (res : SqlResult) (retRows : List Row) : Seen :=
-  match o with
-  | .get t _ =>
-    match res with
-    | .row (some r) => (Seen.entry t r :: s).take Seen.seen_max
-    | .row none | .rows _ | .count _ | .bool _ | .agg _ | .unit => s
-  | .scan sc =>
-    match res with
-    | .rows rs => (rs.map (Seen.entry sc.table) ++ s).take Seen.seen_max
-    | .row _ | .count _ | .bool _ | .agg _ | .unit => s
-  | .insert t r | .upsert t r =>
-    if res == .bool true then (Seen.entry t r :: s).take Seen.seen_max else s
-  | .update t r _ =>
-    match res with
-    | .bool true | .row (some _) => (Seen.entry t r :: s).take Seen.seen_max
-    | .bool false | .row none | .rows _ | .count _ | .agg _ | .unit => s
-  | .patch t _ _ _ =>
-    match retRows with
-    | r :: _ => (Seen.entry t r :: s).take Seen.seen_max
-    | [] => s
-  | .updateWhere t _ _ _ _ =>
-    (retRows.map (Seen.entry t) ++ s).take Seen.seen_max
-  | .count _ | .exists_ _ | .aggregate .. | .delete .. | .deleteWhere .. | .rawRead .. => s
-
-/-- Exact live `Change`s produced by one `SqlOp` given `seen` and its decoded `RETURNING` rows. -/
-def sqlOpChanges (seen : Seen) (o : SqlOp) (res : SqlResult) (retRows : List Row) : List Change :=
-  match o with
-  | .get .. | .scan _ | .count _ | .exists_ _ | .aggregate .. | .rawRead .. => []
-  | .insert t r => if res == .bool true then [Change.ofRow t r] else []
-  | .upsert t r =>
-    if res == .bool true then [Change.ofRow t r, Change.before t (seen.change t (t.keyOf r)) (t.keyOf r)]
-    else []
-  | .update t r _ =>
-    match res with
-    | .bool true | .row (some _) =>
-      [Change.ofRow t r, Change.before t (seen.change t (t.keyOf r)) (t.keyOf r)]
-    | .bool false | .row none | .rows _ | .count _ | .agg _ | .unit => []
-  | .patch t k _ _ =>
-    match retRows with
-    | r :: _ => [Change.ofRow t r, Change.before t (seen.change t k) k]
-    | [] =>
-      match res with
-      | .bool true | .row (some _) => [Change.before t (seen.change t k) k]
-      | .bool false | .row none | .rows _ | .count _ | .agg _ | .unit => []
-  | .updateWhere t _ _ _ _ =>
-    if retRows.isEmpty then []
-    else if t.indexes.isEmpty then retRows.map (Change.ofRow t)
-    else retRows.map (Change.ofRow t) ++ retRows.map fun r => Change.ofKey t (t.keyOf r)
-  | .delete t k _ =>
-    match retRows with
-    | old :: _ => [Change.ofRow t old]
-    | [] =>
-      match res with
-      | .bool true | .row (some _) => [Change.before t (seen.change t k) k]
-      | .bool false | .row none | .rows _ | .count _ | .agg _ | .unit => []
-  | .deleteWhere t _ _ _ =>
-    retRows.map (Change.ofRow t)
 
 end Lanes.Sqlite.Sql

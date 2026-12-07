@@ -158,18 +158,18 @@ def live : IO (List (String × Bool)) := do
       discard <| ItemDb.itemsRef.insert (mkItem 1 10 "alpha")
       discard <| ItemDb.itemsRef.insert (mkItem 2 10 "beta")
       discard <| ItemDb.itemsRef.insert (mkItem 3 20 "gamma")
-    let .ok () ← db.runTxn seedTxn | return false
-    let .ok many ← db.runQuery (ItemDb.itemsRef.getMany (E := String) [1, 3, 99]) | return false
+    let .ok () ← (db.store _ _).txn "txn" seedTxn| return false
+    let .ok many ← (db.store _ _).query "query" (ItemDb.itemsRef.getMany (E := String) [1, 3, 99])| return false
     let isOwner10 := items.col.ownerID.eq (10 : Int64)
     let isOwner99 := items.col.ownerID.eq (99 : Int64)
-    let .ok c10 ← db.runQuery (ItemDb.itemsRef.countWhere (E := String) isOwner10) | return false
-    let .ok c99 ← db.runQuery (ItemDb.itemsRef.countWhere (E := String) isOwner99) | return false
+    let .ok c10 ← (db.store _ _).query "query" (ItemDb.itemsRef.countWhere (E := String) isOwner10)| return false
+    let .ok c99 ← (db.store _ _).query "query" (ItemDb.itemsRef.countWhere (E := String) isOwner99)| return false
     let lockAndClose : TxnM ItemDb Bool := do
       match ← ItemDb.itemsRef.get 2 with
       | none => return false
       | some i => ItemDb.itemsRef.replace { i with state := .closed }
-    let .ok true ← db.runTxn lockAndClose | return false
-    let .ok after ← db.runQuery (ItemDb.itemsRef.scanWhere (E := String) isOwner10) | return false
+    let .ok true ← (db.store _ _).txn "txn" lockAndClose| return false
+    let .ok after ← (db.store _ _).query "query" (ItemDb.itemsRef.scanWhere (E := String) isOwner10)| return false
     let closedOk := after.any fun i => i.itemID == 2 && i.state == .closed
     return many.map (·.itemID) == [1, 3] && c10 == 2 && c99 == 0 && closedOk).block
 
@@ -180,13 +180,12 @@ def live : IO (List (String × Bool)) := do
     let ref := Jobs.JobRow.standaloneRef queue.name
     let ranRef ← IO.mkRef ([] : List Int64)
     let wcfg : Lease.Config Bool := { classify := fun ok => if ok then .ok else .retry "no" }
-    let io : Performer _ String (Lease.Call Int64) Bool :=
-      { txn := fun kind t => store.runTxn t kind, query := fun kind q => store.runQuery q kind
-        call := fun call _ => do
-          ranRef.modify (· ++ [call.work])
-          return .answer true }
-    let worker ← Worker.start wcfg.jobs (Lease.program queue ref wcfg fun _ _ => pure ()) io (poll_ms := 20)
-    let .ok (.added _) ← store.runTxn (queue.enqueueM ref "k-77" 77 0) "enq"
+    let call (call : Lease.Call Int64) (_ : Nat) : Async (Rpc.Reply Bool) := do
+      ranRef.modify (· ++ [call.work])
+      return .answer true
+    let worker ← Worker.start wcfg.jobs (Lease.program queue ref wcfg fun _ _ => pure ())
+      (store.store _ String) call (poll_ms := 20)
+    let .ok (.added _) ← (store.store _ _).txn "enq" (queue.enqueueM ref "k-77" 77 0)
       | worker.stop; return false
     let mut done := false
     for _ in [0:40] do

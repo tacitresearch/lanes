@@ -15,7 +15,7 @@ with the answer. An attempt sends `BEGIN IMMEDIATE`, or `BEGIN DEFERRED` for a q
 (`Stage.begin`), then a statement an operation, then `COMMIT`. One that does not commit after
 its `BEGIN` was answered sends `ROLLBACK`, whatever ended it: SQLite keeps a transaction open
 after an error, and after a `COMMIT` answered busy. On a core's loop an attempt runs off the
-core's thread (`Offload`), and how it ended is `Offloaded.classify`'s.
+core's thread (`Offload`), and what the core answers is `Offloaded.classify`'s.
 -/
 
 @[expose] public section
@@ -48,27 +48,31 @@ def Request.prepare : Request → Bool
   | .statement s => s.prepare
   | .begin _ | .commit | .rollback => true
 
-/-- How an attempt run off a core's thread ended, by what the core was told of it and `ran`, what
-it gave if it ran to its end. One whose deadline passed or whose server stopped may still run,
-and commit. -/
-def Offloaded.classify {A : Type} (ran : Attempt A) : Http.Offload.Told Unit → Attempt A
-  | .done () => ran
-  | .failed => .dropped
-  | .expired => .unknown
-  | .stopped => .unknown
-  | .refused => .dropped
+/-- The outcome of a call run off a core's thread, by what the core was told of it and `ran`,
+the outcome it reached if it ran to its end. One whose deadline passed or whose server stopped
+may still run, and commit. -/
+def Offloaded.classify {E A : Type} (ran : Option (Outcome E A)) : Http.Offload.Told Unit → Outcome E A
+  | .done () =>
+    match ran with
+    | some outcome => outcome
+    | none => .unknown "the call ended without its outcome"
+  | .failed => .failed .unavailable
+  | .expired => .unknown "the call's deadline passed while it ran"
+  | .stopped => .unknown "the server stopped while the call ran"
+  | .refused => .failed .unavailable
 
-/-- An attempt run off the core ends committed only when it ran to its end and committed. -/
-theorem Offloaded.classify_committed {A : Type} {ran : Attempt A} {told : Http.Offload.Told Unit}
-    {a : A} (h : Offloaded.classify ran told = .committed a) : told = .done () ∧ ran = .committed a := by
-  cases told <;> simp_all [Offloaded.classify]
+/-- A call run off the core is answered committed only when it ran to its end and committed. -/
+theorem Offloaded.classify_committed {E A : Type} {ran : Option (Outcome E A)}
+    {told : Http.Offload.Told Unit} {a : A} (h : Offloaded.classify ran told = .ok a) :
+    told = .done () ∧ ran = some (.ok a) := by
+  cases told <;> cases ran <;> simp_all [Offloaded.classify]
 
-/-- An attempt run off the core is tried again (`dropped`) only when it was refused, threw, or ran
-to its end dropped: never while it may still run. -/
-theorem Offloaded.classify_dropped {A : Type} {ran : Attempt A} {told : Http.Offload.Told Unit}
-    (h : Offloaded.classify ran told = .dropped) :
-    told = .refused ∨ told = .failed ∨ (told = .done () ∧ ran = .dropped) := by
-  cases told <;> simp_all [Offloaded.classify]
+/-- A call run off the core is answered failed, which says it did not take effect, only when it
+was refused, threw, or ran to its end failed: never while it may still run. -/
+theorem Offloaded.classify_failed {E A : Type} {ran : Option (Outcome E A)}
+    {told : Http.Offload.Told Unit} {why : Failure} (h : Offloaded.classify ran told = .failed why) :
+    told = .refused ∨ told = .failed ∨ (told = .done () ∧ ran = some (.failed why)) := by
+  cases told <;> cases ran <;> simp_all [Offloaded.classify]
 
 /-- The statements a session keeps once `sql` is prepared: those it kept and `sql`, or `sql` alone
 when `statements_max` are kept already. -/
@@ -91,7 +95,7 @@ def flattenDbM {eff : Effect} {S E α : Type} [Tables S] : DbM eff S E α → Db
 
 /-- Result of running a `DbM` attempt on a SQLite session. -/
 inductive DbMOutcome (E A : Type) where
-  | done (attempt : TypedAttempt E (A × List Change × List Span))
+  | done (attempt : Attempt E (A × List Change × List Span))
   | needRefill
 
 /-- What a `DbM` attempt waits for on a SQLite connection. -/
@@ -101,7 +105,7 @@ inductive DbMStage (eff : Effect) (S E A : Type) [Tables S] : Type 1 where
   | op {β : Type} (sql : SqlOp) (decode : SqlResult → Except String β)
       (k : β → DbM eff S E A) (idIdx : Nat) (seen : Seen) (changes : List Change) (spans : List Span)
   | commit (a : A) (changes : List Change) (spans : List Span)
-  | rollback (ended : TypedAttempt E (A × List Change × List Span))
+  | rollback (ended : Attempt E (A × List Change × List Span))
   | rollbackForIds
 
 /-- Next action for a `DbM` attempt on a SQLite connection. -/
@@ -110,13 +114,13 @@ inductive DbMNext (eff : Effect) (S E A : Type) [Tables S] : Type 1 where
   | needId (inTxn : Bool) (k : Int64 → DbM eff S E A) (idIdx : Nat)
       (seen : Seen) (changes : List Change) (spans : List Span)
   | needRefill
-  | done (attempt : TypedAttempt E (A × List Change × List Span))
+  | done (attempt : Attempt E (A × List Change × List Span))
 
 namespace DbMStage
 
 variable {eff : Effect} {S E A : Type} [Tables S]
 
-def stopped (inTxn : Bool) (ended : TypedAttempt E (A × List Change × List Span)) :
+def stopped (inTxn : Bool) (ended : Attempt E (A × List Change × List Span)) :
     DbMNext eff S E A :=
   if inTxn then .send .rollback (.rollback ended) else .done ended
 
@@ -127,7 +131,7 @@ def advance (query trackLive : Bool) (moment : Moment) (inTxn : Bool) (idIdx : N
   | .pure a =>
     if inTxn then .send .commit (.commit a changes spans)
     else .done (.committed (a, changes, spans))
-  | .abort e => stopped inTxn (.abortedE e)
+  | .abort e => stopped inTxn (.aborted e)
   | .moment k => advance query trackLive moment inTxn idIdx seen changes spans (k moment)
   | .freshIdK _ k => .needId inTxn k idIdx seen changes spans
   | .read ro k =>
@@ -138,7 +142,7 @@ def advance (query trackLive : Bool) (moment : Moment) (inTxn : Bool) (idIdx : N
       else
         .send (.begin query) (.begun ro.sql ro.decode k idIdx seen changes spans)
     else
-      stopped inTxn (.aborted s!"a SQL operation on {ro.sql.table.name} that the schema does not admit")
+      stopped inTxn (.refused s!"a SQL operation on {ro.sql.table.name} that the schema does not admit")
   | .write _ wo k =>
     if wo.sql.valid then
       if inTxn then
@@ -147,7 +151,7 @@ def advance (query trackLive : Bool) (moment : Moment) (inTxn : Bool) (idIdx : N
       else
         .send (.begin query) (.begun wo.sql wo.decode k idIdx seen changes spans)
     else
-      stopped inTxn (.aborted s!"a SQL operation on {wo.sql.table.name} that the schema does not admit")
+      stopped inTxn (.refused s!"a SQL operation on {wo.sql.table.name} that the schema does not admit")
   | .bothK .. => stopped inTxn (.error "unflattened DbM.bothK")
 
 /-- Begin a `DbM` attempt (flattening `.bothK` up front). -/
@@ -159,7 +163,7 @@ transaction is open yet). -/
 def abortForIds (inTxn : Bool) : DbMNext eff S E A :=
   if inTxn then .send .rollback .rollbackForIds else .needRefill
 
-def refused : Sql.Verdict → Attempt (A × List Change × List Span)
+def refused : Sql.Verdict → Attempt E (A × List Change × List Span)
   | .rows _ => .error ""
   | .conflict => .conflict
   | .dropped => .dropped
@@ -172,22 +176,22 @@ def next (query trackLive : Bool) (moment : Moment) :
     | .rows _ =>
       .send (.statement (Sql.sqlOpStatement sql trackLive))
         (.op sql decode k idIdx seen changes spans)
-    | verdict => .done (TypedAttempt.ofAttempt (refused verdict))
+    | verdict => .done (refused verdict)
   | .op sql decode k idIdx seen changes spans, answer =>
     match Sql.replySqlOp sql trackLive answer with
     | .ok (res, retRows) =>
       match decode res with
       | .ok v =>
         let spans' := spans ++ SqlOp.spans [] sql
-        let changes' := if trackLive then changes ++ Sql.sqlOpChanges seen sql res retRows else changes
-        let seen' := if trackLive then Sql.seenAfterSqlOp seen sql res retRows else seen
+        let changes' := if trackLive then changes ++ sql.changes seen.change res retRows else changes
+        let seen' := if trackLive then seen.after sql res retRows else seen
         advance query trackLive moment true idIdx seen' changes' spans' (k v)
-      | .error why => stopped true (.aborted why)
-    | .error ended => stopped true (TypedAttempt.ofAttempt ended)
+      | .error why => stopped true (.refused why)
+    | .error ended => stopped true ended
   | .commit a changes spans, answer =>
     match Sql.committed (a, changes, spans) answer with
     | .committed p => .done (.committed p)
-    | ended => stopped true (TypedAttempt.ofAttempt ended)
+    | ended => stopped true ended
   | .rollback ended, _ => .done ended
   | .rollbackForIds, _ => .needRefill
 
@@ -199,7 +203,7 @@ def NextOpen : DbMNext eff S E A → Prop
   | .send _ stage => stage.Open
   | .needId .. | .needRefill | .done _ => True
 
-theorem stopped_open (inTxn : Bool) {ended : TypedAttempt E (A × List Change × List Span)}
+theorem stopped_open (inTxn : Bool) {ended : Attempt E (A × List Change × List Span)}
     (h : ∀ p, ended ≠ .committed p) : NextOpen (stopped (eff := eff) (S := S) inTxn ended) := by
   cases inTxn <;> cases ended <;> simp_all [stopped, NextOpen, Open]
 
@@ -208,23 +212,23 @@ theorem advance_open (query trackLive : Bool) (moment : Moment) (inTxn : Bool) (
     NextOpen (advance query trackLive moment inTxn idIdx seen changes spans t) := by
   induction t with
   | pure a => cases inTxn <;> simp [advance, NextOpen, Open]
-  | abort e => exact stopped_open inTxn (ended := .abortedE e) (by simp)
+  | abort e => exact stopped_open inTxn (ended := .aborted e) (by simp)
   | moment k ih => exact ih moment
   | freshIdK _ _ => simp [advance, NextOpen]
   | read ro k _ =>
     simp only [advance]
     split
     · cases inTxn <;> simp [NextOpen, Open]
-    · exact stopped_open inTxn (ended := .aborted _) (by simp)
+    · exact stopped_open inTxn (ended := .refused _) (by simp)
   | write _ wo k _ =>
     simp only [advance]
     split
     · cases inTxn <;> simp [NextOpen, Open]
-    · exact stopped_open inTxn (ended := .aborted _) (by simp)
+    · exact stopped_open inTxn (ended := .refused _) (by simp)
   | bothK _ _ _ _ _ _ _ => exact stopped_open inTxn (ended := .error _) (by simp)
 
 theorem replySqlOp_error {o : SqlOp} {trackLive : Bool} {r : Answer}
-    {ended : Attempt (A × List Change × List Span)}
+    {ended : Attempt E (A × List Change × List Span)}
     (h : Sql.replySqlOp o trackLive r = .error ended) : ∀ p, ended ≠ .committed p := by
   intro p
   simp only [Sql.replySqlOp] at h
@@ -233,14 +237,6 @@ theorem replySqlOp_error {o : SqlOp} {trackLive : Bool} {r : Answer}
     · cases h
     · cases h; simp
   all_goals (cases h; simp)
-
-private theorem ofAttempt_ne_committed {ended : Attempt (A × List Change × List Span)}
-    (h : ∀ p, ended ≠ .committed p) :
-    ∀ p, TypedAttempt.ofAttempt (E := E) ended ≠ .committed p := by
-  intro p
-  cases ended with
-  | committed q => exact absurd rfl (h q)
-  | aborted _ | conflict | dropped | unknown | error _ => simp [TypedAttempt.ofAttempt]
 
 theorem next_open (query trackLive : Bool) (moment : Moment) (stage : DbMStage eff S E A)
     (answer : Answer) : NextOpen (stage.next query trackLive moment answer) := by
@@ -253,14 +249,14 @@ theorem next_open (query trackLive : Bool) (moment : Moment) (stage : DbMStage e
     split
     · split
       · exact advance_open ..
-      · exact stopped_open true (ended := .aborted _) (by simp)
-    · next h => exact stopped_open true (ofAttempt_ne_committed (replySqlOp_error h))
+      · exact stopped_open true (ended := .refused _) (by simp)
+    · next h => exact stopped_open true (replySqlOp_error h)
   | commit _ _ _ =>
     simp only [next]
     split
     · simp [NextOpen]
     · next ended h =>
-      exact stopped_open true (ofAttempt_ne_committed (fun p => by intro he; exact h p he))
+      exact stopped_open true (fun p => by intro he; exact h p he)
   | rollback _ => simp [next, NextOpen]
   | rollbackForIds => simp [next, NextOpen]
 
@@ -299,7 +295,7 @@ theorem next_committed {query trackLive : Bool} {moment : Moment} {stage : DbMSt
     split at h
     · cases h
     · simp only [DbMNext.done.injEq, refused] at h
-      split at h <;> simp [TypedAttempt.ofAttempt] at h
+      split at h <;> simp at h
   | op _ _ _ _ _ _ _ =>
     simp only [next] at h
     split at h
@@ -311,7 +307,7 @@ theorem next_committed {query trackLive : Bool} {moment : Moment} {stage : DbMSt
     simp only [next] at h
     split at h
     · next p' hc =>
-      simp only [DbMNext.done.injEq, TypedAttempt.committed.injEq] at h
+      simp only [DbMNext.done.injEq, Attempt.committed.injEq] at h
       subst h
       cases answer with
       | rows rows =>

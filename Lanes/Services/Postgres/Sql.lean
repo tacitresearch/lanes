@@ -539,7 +539,7 @@ def rowsOf (r : Reply) : Option Rows :=
 
 /-- How an attempt whose transaction answered `a` ended, by the reply to its `COMMIT`. A
 `COMMIT` refused was not sent. -/
-def committed {A : Type} (a : A) : Reply → Attempt A
+def committed {E A : Type} (a : A) : Reply → Attempt E A
   | .committed => .committed a
   | .error fields =>
     if retryable (sqlstate fields) then .conflict
@@ -551,8 +551,8 @@ def committed {A : Type} (a : A) : Reply → Attempt A
 
 /-- An attempt whose `COMMIT` was sent is tried again only when the server answered it with a
 conflict. -/
-theorem committed_retried {A : Type} {a : A} {r : Reply} {attempts_max n : Nat}
-    (h : Retry.next attempts_max n (committed a r) = none) :
+theorem committed_retried {E A : Type} {a : A} {r : Reply} {attempts_max n : Nat}
+    (h : Retry.next attempts_max n (committed (E := E) a r) = none) :
     (∃ why, r = .refused why) ∨ ∃ fields, r = .error fields ∧ retryable (sqlstate fields) = true := by
   cases r with
   | refused why => exact .inl ⟨why, rfl⟩
@@ -796,7 +796,7 @@ def sqlOpAnswer : SqlOp → Rows → Option SqlResult
     some (.rows decoded)
 
 /-- Classify a `Reply` to a single `SqlOp` statement. -/
-def replySqlOp {A : Type} (o : SqlOp) (r : Reply) : Except (Attempt A) SqlResult :=
+def replySqlOp {E A : Type} (o : SqlOp) (r : Reply) : Except (Attempt E A) SqlResult :=
   match classify r with
   | .rows rows =>
     match sqlOpAnswer o rows with
@@ -807,7 +807,8 @@ def replySqlOp {A : Type} (o : SqlOp) (r : Reply) : Except (Attempt A) SqlResult
   | .error code => .error (.error code)
 
 /-- Classify a `Reply` to a pipelined `Request.batch` of `ops`. -/
-def replyBatch {A : Type} (ops : List SqlOp) (r : Reply) : Except (Attempt A) (List SqlResult) :=
+def replyBatch {E A : Type} (ops : List SqlOp) (r : Reply) :
+    Except (Attempt E A) (List SqlResult) :=
   match r with
   | .batchRows rss =>
     if rss.length != ops.length then .error (.error "")

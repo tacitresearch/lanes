@@ -640,7 +640,8 @@ def storeWs : Async (List (String × Bool)) := do
             (fun () () _ => do
               match ← Http.Effect.RouteEff.runQuery wsHitRead with
               | .ok n => return .text (toString n)
-              | .aborted e | .failed e | .unknown e => return .text e 500),
+              | .aborted e | .unknown e => return .text e 500
+              | .failed e => return .text e.describe 500),
           Http.Effect.Endpoint.eff "ws" (Http.TypedRoute.get (.seg "ws"))
             (policy := { csrf := false, securityHeaders := false })
             (fun () () _ =>
@@ -656,7 +657,7 @@ def storeWs : Async (List (String × Bool)) := do
                     | _ => ((), [.close 1003 "bad"]) } id)] } :
         Http.Effect.SubRouter (Db.QueryM WsHitDb) (Db.TxnM WsHitDb) Unit)
   let running ← Http.serve
-    (Http.App.serveEffect router (mem.effectBackendTxnM WsHitDb)
+    (Http.App.serveEffect router ((mem.store WsHitDb String).backend id)
       (opts := { hub := some hub, wsConfig := { close_ms := 500 } }))
     { port := 0, cores := 8 }
   let name := "websocket store: HTTP and WebSocket .txn share one DbM store across 8 cores"
@@ -778,10 +779,12 @@ def callsRouter (gate : Http.GateConfig) : Http.Effect.EffectRouter RoomQ RoomQ 
             onMessage := fun () m => ((), match m with
               | .text "q" => [.query 7 (fun () => "done") fun
                 | .ok s => [.text s]
-                | .aborted e | .failed e | .unknown e => [.text e]]
+                | .aborted e | .unknown e => [.text e]
+                | .failed e => [.text e.describe]]
               | .text "t" => [.txn 8 (fun () => "stored") fun
                 | .ok s => [.text s]
-                | .aborted e | .failed e | .unknown e => [.text e]]
+                | .aborted e | .unknown e => [.text e]
+                | .failed e => [.text e.describe]]
               | m => [.send m]) }] }
 
 /-- What `Loopback` has a socket of `callsRouter gate` sent for `messages`. -/
@@ -905,13 +908,15 @@ def routerWsLive : Async (List (String × Bool)) := do
                   | some t => r.withHeader Http.Live.tokenHeader t
                   | none => r
                 return r
-              | .aborted e | .failed e | .unknown e => return Http.Response.text e 500),
+              | .aborted e | .unknown e => return Http.Response.text e 500
+              | .failed e => return Http.Response.text e.describe 500),
           Http.Effect.Endpoint.eff "edge-inc" (Http.TypedRoute.post (.seg "edge-inc"))
             (policy := { csrf := false, securityHeaders := false })
             (fun () () _ => do
               match ← Http.Effect.RouteEff.runTxn wsHitInc with
               | .ok n => return Http.Response.text s!"edge={n.toInt}"
-              | .aborted e | .failed e | .unknown e => return Http.Response.text e 500),
+              | .aborted e | .unknown e => return Http.Response.text e 500
+              | .failed e => return Http.Response.text e.describe 500),
           Http.Effect.Endpoint.eff "ws" (Http.TypedRoute.get (.seg "ws"))
             (policy := { csrf := false, securityHeaders := false })
             (fun () () ctx =>
@@ -931,7 +936,7 @@ def routerWsLive : Async (List (String × Bool)) := do
         Http.Effect.SubRouter (Db.QueryM WsHitDb) (Db.TxnM WsHitDb) Unit)
   let liveKey := (Auth.Keys.of (.of "router-ws-live-key-0123456789012".toUTF8)).current
   let running ← Http.serve
-    (Http.App.serveEffect router (mem.effectBackendTxnM WsHitDb [hits.table.name])
+    (Http.App.serveEffect router ((mem.store WsHitDb String [hits.table.name]).backend id)
       (opts := { live := { keys := [liveKey] }, announcements := some mem.announcements }))
     { port := 0, cores := 4 }
   let port := running.port

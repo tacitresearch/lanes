@@ -31,8 +31,8 @@ structure RetryState where
   deriving DecidableEq, Repr
 
 /-- Outcome of deciding what to do after an attempt ends. -/
-inductive Decision (A : Type) where
-  | done (result : Result A)
+inductive Decision (E A : Type) where
+  | done (outcome : Outcome E A)
   | retry (wait_ms : Nat) (next : RetryState)
   deriving DecidableEq, Repr
 
@@ -59,10 +59,10 @@ def expired (deadline_ms : Option Nat) (started_ms now_ms : Nat) : Bool :=
   | none => false
   | some d => d ≤ now_ms - started_ms
 
-/-- Decide whether to finish with a `Result` or wait `wait_ms` and retry with updated `RetryState`,
+/-- Decide whether to finish with an `Outcome` or wait `wait_ms` and retry with updated `RetryState`,
 honoring `attempts_max`, bounded exponential/jitter backoff, and `deadline_ms`. -/
-def decide {A : Type} (cfg : Config) (st : RetryState) (now_ms jitter : Nat) (a : Attempt A) :
-    Decision A :=
+def decide {E A : Type} (cfg : Config) (st : RetryState) (now_ms jitter : Nat) (a : Attempt E A) :
+    Decision E A :=
   match Retry.next cfg.attempts_max st.attempt a with
   | some r => .done r
   | none =>
@@ -73,7 +73,8 @@ def decide {A : Type} (cfg : Config) (st : RetryState) (now_ms jitter : Nat) (a 
     if overBudget then
       match a with
       | .conflict => .done (.failed .conflict)
-      | .dropped | .committed _ | .aborted _ | .unknown | .error _ => .done (.failed .unavailable)
+      | .dropped | .committed _ | .aborted _ | .refused _ | .unknown | .error _ =>
+        .done (.failed .unavailable)
     else
       .retry wait { st with attempt := st.attempt + 1 }
 
@@ -94,14 +95,14 @@ theorem clampUInt32_le (n : Nat) : (clampUInt32 n).toNat ≤ n := by
   rw [Nat.toUInt32, UInt32.toNat_ofNat', Nat.mod_eq_of_lt h]
   exact Nat.min_le_left n 4294967295
 
-theorem decide_committed {A : Type} (cfg : Config) (st : RetryState) (now_ms jitter : Nat) (a : A) :
-    decide cfg st now_ms jitter (.committed a) = .done (.committed a) := rfl
+theorem decide_committed {E A : Type} (cfg : Config) (st : RetryState) (now_ms jitter : Nat) (a : A) :
+    decide (E := E) cfg st now_ms jitter (.committed a) = .done (.ok a) := rfl
 
-theorem decide_unknown {A : Type} (cfg : Config) (st : RetryState) (now_ms jitter : Nat) :
-    decide cfg st now_ms jitter (.unknown : Attempt A) = .done .unknown := rfl
+theorem decide_unknown {E A : Type} (cfg : Config) (st : RetryState) (now_ms jitter : Nat) :
+    decide cfg st now_ms jitter (.unknown : Attempt E A) = .done (.unknown Outcome.lostCommit) := rfl
 
-theorem decide_wait_le {A : Type} {cfg : Config} {st next : RetryState}
-    {now_ms jitter wait : Nat} {a : Attempt A}
+theorem decide_wait_le {E A : Type} {cfg : Config} {st next : RetryState}
+    {now_ms jitter wait : Nat} {a : Attempt E A}
     (h : decide cfg st now_ms jitter a = .retry wait next) :
     wait ≤ cfg.backoffMax_ms ∧ st.attempt + 1 < cfg.attempts_max ∧ next.memo = st.memo := by
   unfold decide at h
@@ -126,8 +127,8 @@ theorem decide_wait_le {A : Type} {cfg : Config} {st next : RetryState}
         subst hwait hst
         exact ⟨Retry.backoff_le .., hlt, rfl⟩
 
-theorem decide_respects_deadline {A : Type} {cfg : Config} {d : Nat}
-    {st next : RetryState} {now_ms jitter wait : Nat} {a : Attempt A}
+theorem decide_respects_deadline {E A : Type} {cfg : Config} {d : Nat}
+    {st next : RetryState} {now_ms jitter wait : Nat} {a : Attempt E A}
     (hd : cfg.deadline_ms = some d)
     (h : decide cfg st now_ms jitter a = .retry wait next) :
     (now_ms - st.started_ms) + wait < d := by
