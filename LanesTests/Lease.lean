@@ -177,6 +177,14 @@ def tests (_ : Unit) : List (String × Bool) :=
           .sometimes "a repeat refused is tried again, and the job fails with its attempts used"
             fun w => (job w).any fun j => j.status == .failed && j.note == "busy" ]).ok),
     ("lease worker: without idempotency keys a run has two effects", unkeyed.failure.isSome),
+    ("lease worker: a round starts with room for what batch_max leaves, and none at batch_max or beside a round",
+      let cfg := { jobsCfg with batch_max := 2 }
+      let attempt : Lease.Start String := .attempt
+        { id := 1, key := "k1", work := "w", due_ms := 0, status := .pending, attempts := 1, lease := 1 }
+      let round : Lease.Start String := .round 2
+      Lease.next cfg ([] : List (Lease.Start String)) == some (.round 2)
+        && Lease.next cfg [attempt] == some (.round 1)
+        && Lease.next cfg [attempt, attempt] == none && Lease.next cfg [round] == none),
     ("lease worker: batch_max 1 leaves a second due job to the other worker",
       (batches 2 1 [.sometimes "each worker attempts one job" fun w =>
         workerAttempts w 0 == 1 && workerAttempts w 1 == 1]).ok),
