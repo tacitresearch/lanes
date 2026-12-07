@@ -24,4 +24,6 @@ theorem run_eq (s : State) : run s = s.count := rfl
 
 theorem runSql_eq_run (s : State) : runSql s = run s := rfl
 
+theorem client_sent (n : Nat) : client n = sent n := rfl
+
 end LanesReach.Fixture

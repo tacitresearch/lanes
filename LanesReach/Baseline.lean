@@ -18,8 +18,9 @@ structure Entry where
 def Entry.render (e : Entry) : String :=
   s!"{e.package} {e.name} {e.reason}\n"
 
-/-- The serving roots and the public API (`roots.txt`). -/
-def rootsPath : String := "LanesCli/reach/roots.txt"
+/-- The library's public API: lines of `name reason`, the reason saying why an application
+calls it. With the server they are the library's roots. -/
+def publicApiPath : String := "LanesCli/reach/public-api.txt"
 /-- Reference semantics, each with the gated theorem that relates it to what runs. -/
 def linksPath : String := "LanesCli/reach/links.txt"
 /-- The definitions gated theorems may be about though nothing served reaches them, and the
@@ -47,6 +48,16 @@ def parse (text : String) : List String × List Entry × List Nat := Id.run do
       else entries := entries.push ⟨package, name, " ".intercalate reason⟩
     | _ => unreadable := unreadable.push (k + 1)
   return (comments.toList, entries.toList, unreadable.toList)
+
+/-- The public API's names, and its lines, from 1, that are not `name reason`, give a name
+again, or give an example for the reason: no example has to call the library's API. -/
+def parseApi (text : String) : List String × List Nat :=
+  let lines := (text.splitOn "\n").map fun line =>
+    if line.isEmpty || line.startsWith "#" then line else "lanes " ++ line
+  let (_, entries, unreadable) := parse ("\n".intercalate lines)
+  let byExample := lines.zipIdx.filterMap fun (line, k) =>
+    if !line.startsWith "#" && (line.splitOn "examples/").length > 1 then some (k + 1) else none
+  (entries.map (·.name), unreadable ++ byExample.filter (!unreadable.contains ·))
 
 def render (comments : List String) (entries : List Entry) : String :=
   String.join (comments.map (· ++ "\n")) ++ String.join (entries.map (·.render))

@@ -8,8 +8,11 @@ import Lean
 # What is served, and what a theorem is about
 
 The decisions of `lanesReach`, over a loaded `Environment` and a `Scope` that says which modules
-are production. The spec, in five lines:
+are production. The spec, in six lines:
 
+- `roots`: of the library, its server and its public API, a list that says of each entry why
+  an application calls it; of an application, its `main`. No application has to call a library
+  definition for it to be a root.
 - `reached`: the least set that holds the roots, the production syntax, macros and elaborators
   (they run when an application is compiled) and, with a constant that is no theorem, every
   constant its type and its body name (and what the compiler runs in its place).
@@ -17,9 +20,10 @@ are production. The spec, in five lines:
   every definition of the checked code that is not one itself (a `Prop`, a type, a model).
 - `anchored`: `reached`, and a definition a declared link (a gated theorem with it and an
   anchored definition among its subjects) relates to it.
-- `proved-runs`: every subject of a gated theorem is anchored; a gated theorem outside the
-  toolkit has a subject.
-- `unused`: every definition a person wrote in a production module is reached or anchored,
+- `proved-runs`: every judged subject of a gated theorem is anchored; a gated theorem outside the
+  toolkit has a subject. The library's run judges the library's definitions, and an
+  application's run the application's own: its theorems may name any library definition.
+- `unused`: every definition a person wrote in a judged module is reached or anchored,
   unless it is a proposition, which only theorems name, or a subject of a gated theorem, which
   `proved-runs` reports.
 
@@ -41,9 +45,9 @@ structure Scope where
   own : Name → Bool
   /-- A module whose theorems are about the means of verification themselves. -/
   toolkit : Name → Bool
-  /-- A production module whose unused definitions are reported: an application's run reports
-  its own, not the library's. -/
-  reported : Name → Bool
+  /-- A production module whose definitions the run judges: an application's run judges its
+  own, not the library's. -/
+  judged : Name → Bool
 
 def moduleOf (env : Environment) (c : Name) : Option Name :=
   (env.getModuleIdxFor? c).bind fun idx => env.header.moduleNames[idx.toNat]?
@@ -289,13 +293,13 @@ def analyse (f : Facts) (roots gated : List Name) (links : List Link)
   let mut violations := #[]
   for (claim, about) in subjects do
     for d in about do
-      unless runs d do
+      unless runs d || !(moduleOf f.env d).any f.scope.judged do
         violations := violations.push (.notRun claim d (nearest candidates d))
     if about.isEmpty && !(moduleOf f.env claim).any f.scope.toolkit then
       violations := violations.push (.aboutNothing claim)
   let mut unused := #[]
   for (c, _) in f.env.constants.map₁ do
-    if (moduleOf f.env c).any f.scope.reported && f.written c && !runs c
+    if (moduleOf f.env c).any f.scope.judged && f.written c && !runs c
         && !claimed.contains c && !f.proposition c then
       unused := unused.push c
   for c in unused.qsort (·.toString < ·.toString) do

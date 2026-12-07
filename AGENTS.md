@@ -114,20 +114,27 @@ code is served (`LanesReach/Graph.lean` has the spec). Run it from the repositor
 `--app examples/<name>` for an example, after building the example.
 
 - **Reached**: everything named, through bodies and types, from the roots. The library's roots
-  are `LanesCli/reach/roots.txt` (the server and the public API, each with who calls it); an
-  application's root is its `main`. Theorems are not followed: a proof does not run.
-- `proved-runs`: every executable production definition in the statement of a gated theorem is
-  reached. The statement is read through `Prop`s, types, models, and instances down to the
-  production functions they name. A gated theorem that names none is a finding too, unless it is
-  declared in the toolkit (`Lanes/Model/`, `Lanes/Check/`, `Lanes/Proof/`, `Lanes/Testing/`,
-  `Lanes/Outside/`, `LanesTests/`).
+  are `Lanes.Http.serve` and its public API, `LanesCli/reach/public-api.txt`: one `name reason`
+  per line, the reason saying why an application calls it. An application's root is its `main`.
+  Theorems are not followed: a proof does not run.
+- `proved-runs`, in the library: every executable production definition in the statement of a
+  gated theorem is public API or reached from the roots. No example has to call it. The statement
+  is read through `Prop`s, types, models, and instances down to the production functions they
+  name. A gated theorem that names none is a finding too, unless it is declared in the toolkit
+  (`Lanes/Model/`, `Lanes/Check/`, `Lanes/Proof/`, `Lanes/Testing/`, `Lanes/Outside/`,
+  `LanesTests/`).
+- `proved-runs`, in an application: every executable definition of the application's own in the
+  statement of one of its gated theorems is reached from its `main`. The library's definitions
+  are not judged there.
 - **Reference semantics**: a definition that never runs but is related to what runs (`DbM.run`)
   has a line in `LanesCli/reach/links.txt` naming a gated theorem whose statement holds it and a
   reached definition. The check verifies the line; a reviewer judges whether the theorem is the
   relation.
 - `unused`: every production definition a person wrote is reached. Propositions and instances are
-  exempt. A new public function is named from what is served, or gets a line in `roots.txt`
-  saying who calls it.
+  exempt. A new public function is named from what is served, or gets a line in
+  `public-api.txt` saying why an application calls it.
+- **Public API entries are checked**: one that names no production definition, or whose reason
+  names an example, is a finding.
 - **Baselines**: `LanesCli/reach/proved-runs-baseline.txt` and
   `LanesCli/reach/unused-baseline.txt`, lines of `package name reason`. `lanesReach --fix` removes
   lines that allow nothing; nothing adds one. A line marked `unreviewed` is work to do: delete the
@@ -137,8 +144,8 @@ code is served (`LanesReach/Graph.lean` has the spec). Run it from the repositor
   the checks' own tests (and those of `twins`).
 - **Not caught**: a served function that calls dead code only on a path no request takes; a
   definition named only in a served function's type; two production functions that both run,
-  with the theorem on the lesser; a root listed in `roots.txt` that no application calls; whether
-  a link's theorem says enough; and IO shells, which no theorem is about (`TRUSTED.md`).
+  with the theorem on the lesser; a `public-api.txt` entry that no application has a use for;
+  whether a link's theorem says enough; and IO shells, which no theorem is about (`TRUSTED.md`).
 
 ### Oracles
 

@@ -1,37 +1,25 @@
-# package name reason: a production definition nothing served reaches. `lake exe lanesReach --fix` removes lines; none is added: name it from what is served, list it in `LanesCli/reach/roots.txt` with why applications call it, or delete it.
-lanes GitHub.issuer unreviewed: nothing served reached it when the check began
-lanes GitHub.provider unreviewed: nothing served reached it when the check began
-lanes GitHub.read unreviewed: nothing served reached it when the check began
-lanes GitHub.yes unreviewed: nothing served reached it when the check began
-lanes Google.issuers unreviewed: nothing served reached it when the check began
-lanes Google.provider unreviewed: nothing served reached it when the check began
+# package name reason: a production definition nothing served reaches. `lake exe lanesReach --fix` removes lines; none is added: name it from what is served, list it in `LanesCli/reach/public-api.txt` with why an application calls it, or delete it.
 lanes Lanes.Aead.Key.ofBytes? unreviewed: nothing served reached it when the check began
 lanes Lanes.Aead.encrypt? unreviewed: nothing served reached it when the check began
 lanes Lanes.Alts unreviewed: nothing served reached it when the check began
 lanes Lanes.Alts.map unreviewed: nothing served reached it when the check began
 lanes Lanes.Alts.sum unreviewed: nothing served reached it when the check began
 lanes Lanes.Argon2id.hash unreviewed: nothing served reached it when the check began
+lanes Lanes.Auth.Rows.Failures.keyOf unreviewed: neither public API nor reached from it
+lanes Lanes.Auth.Rows.Failures.table unreviewed: neither public API nor reached from it
+lanes Lanes.Auth.Rows.Failures.tableCodec unreviewed: neither public API nor reached from it
 lanes Lanes.Auth.Rows.Failures.unlockM unreviewed: nothing served reached it when the check began
+lanes Lanes.Auth.Rows.Sessions.byUser unreviewed: neither public API nor reached from it
+lanes Lanes.Auth.Rows.Sessions.colUser unreviewed: neither public API nor reached from it
+lanes Lanes.Auth.Rows.Sessions.keyOf unreviewed: neither public API nor reached from it
+lanes Lanes.Auth.Rows.Sessions.ofUserM unreviewed: neither public API nor reached from it
+lanes Lanes.Auth.Rows.Sessions.table unreviewed: neither public API nor reached from it
+lanes Lanes.Auth.Rows.Sessions.tableCodec unreviewed: neither public API nor reached from it
 lanes Lanes.Auth.fields unreviewed: nothing served reached it when the check began
 lanes Lanes.Auth.formId unreviewed: nothing served reached it when the check began
-lanes Lanes.Base32.Encoding unreviewed: nothing served reached it when the check began
 lanes Lanes.Base32.Encoding.rawStd unreviewed: nothing served reached it when the check began
 lanes Lanes.Base32.Encoding.std unreviewed: nothing served reached it when the check began
-lanes Lanes.Base32.byteCount unreviewed: nothing served reached it when the check began
-lanes Lanes.Base32.char unreviewed: nothing served reached it when the check began
-lanes Lanes.Base32.charCount unreviewed: nothing served reached it when the check began
-lanes Lanes.Base32.decodeLoop unreviewed: nothing served reached it when the check began
-lanes Lanes.Base32.encodeLoop unreviewed: nothing served reached it when the check began
-lanes Lanes.Base32.final unreviewed: nothing served reached it when the check began
-lanes Lanes.Base32.pad unreviewed: nothing served reached it when the check began
-lanes Lanes.Base32.quantum unreviewed: nothing served reached it when the check began
-lanes Lanes.Base32.quantum? unreviewed: nothing served reached it when the check began
-lanes Lanes.Base32.spare unreviewed: nothing served reached it when the check began
-lanes Lanes.Base32.value? unreviewed: nothing served reached it when the check began
-lanes Lanes.Base32.values? unreviewed: nothing served reached it when the check began
 lanes Lanes.Base64.Encoding.url unreviewed: nothing served reached it when the check began
-lanes Lanes.Bytes.toNat unreviewed: nothing served reached it when the check began
-lanes Lanes.Bytes.width unreviewed: nothing served reached it when the check began
 lanes Lanes.Channel.EndEvent unreviewed: nothing served reached it when the check began
 lanes Lanes.Channel.Ending unreviewed: nothing served reached it when the check began
 lanes Lanes.Channel.Ending.decide unreviewed: nothing served reached it when the check began
@@ -44,48 +32,20 @@ lanes Lanes.Channel.Reading.decrypt unreviewed: nothing served reached it when t
 lanes Lanes.Channel.Reading.feed unreviewed: nothing served reached it when the check began
 lanes Lanes.Civil.marchLength unreviewed: nothing served reached it when the check began
 lanes Lanes.Clock.wallS unreviewed: nothing served reached it when the check began
-lanes Lanes.Csv.Dialect unreviewed: nothing served reached it when the check began
-lanes Lanes.Csv.Error unreviewed: nothing served reached it when the check began
-lanes Lanes.Csv.Limits unreviewed: nothing served reached it when the check began
-lanes Lanes.Csv.Mode unreviewed: nothing served reached it when the check began
-lanes Lanes.Csv.Problem unreviewed: nothing served reached it when the check began
-lanes Lanes.Csv.Reader unreviewed: nothing served reached it when the check began
 lanes Lanes.Csv.Reader.drain unreviewed: nothing served reached it when the check began
 lanes Lanes.Csv.Reader.error? unreviewed: nothing served reached it when the check began
-lanes Lanes.Csv.Reader.feed unreviewed: nothing served reached it when the check began
-lanes Lanes.Csv.Reader.finish unreviewed: nothing served reached it when the check began
-lanes Lanes.Csv.State unreviewed: nothing served reached it when the check began
-lanes Lanes.Csv.State.addChar unreviewed: nothing served reached it when the check began
-lanes Lanes.Csv.State.afterQuote unreviewed: nothing served reached it when the check began
-lanes Lanes.Csv.State.endField unreviewed: nothing served reached it when the check began
-lanes Lanes.Csv.State.endRecord unreviewed: nothing served reached it when the check began
-lanes Lanes.Csv.State.fail unreviewed: nothing served reached it when the check began
-lanes Lanes.Csv.State.finish unreviewed: nothing served reached it when the check began
-lanes Lanes.Csv.State.plainStep unreviewed: nothing served reached it when the check began
-lanes Lanes.Csv.State.result unreviewed: nothing served reached it when the check began
-lanes Lanes.Csv.State.step unreviewed: nothing served reached it when the check began
-lanes Lanes.Csv.State.stepMode unreviewed: nothing served reached it when the check began
-lanes Lanes.Csv.lineEnd unreviewed: nothing served reached it when the check began
-lanes Lanes.Csv.needsQuotes unreviewed: nothing served reached it when the check began
-lanes Lanes.Csv.parseHeader unreviewed: nothing served reached it when the check began
-lanes Lanes.Csv.special unreviewed: nothing served reached it when the check began
-lanes Lanes.Csv.writeField unreviewed: nothing served reached it when the check began
-lanes Lanes.Csv.writeFields unreviewed: nothing served reached it when the check began
-lanes Lanes.Csv.writeHeader unreviewed: nothing served reached it when the check began
-lanes Lanes.Csv.writeQuoted unreviewed: nothing served reached it when the check began
-lanes Lanes.Csv.writeRecord unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.CallFlow.expired unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.CallFlow.isRetryableSqlState unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.CallFlow.isSerializationFailure unreviewed: nothing served reached it when the check began
-lanes Lanes.Db.CallFlow.onAttempt unreviewed: nothing served reached it when the check began
-lanes Lanes.Db.CallFlow.onCall unreviewed: nothing served reached it when the check began
-lanes Lanes.Db.CallFlow.onEnd unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.CallFlow.remaining_ms unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.CmdHandler unreviewed: nothing served reached it when the check began
+lanes Lanes.Db.CmdHandlerE unreviewed: neither public API nor reached from it
+lanes Lanes.Db.ColOf.anyOf unreviewed: neither public API nor reached from it
 lanes Lanes.Db.ColOf.cmpGe unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.ColOf.cmpGt unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.ColOf.cmpLe unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.ColOf.cmpLt unreviewed: nothing served reached it when the check began
+lanes Lanes.Db.ColOf.desc unreviewed: neither public API nor reached from it
 lanes Lanes.Db.ColOf.eqSome unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.ColOf.ge unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.ColOf.gt unreviewed: nothing served reached it when the check began
@@ -97,20 +57,24 @@ lanes Lanes.Db.ColOf.lt unreviewed: nothing served reached it when the check beg
 lanes Lanes.Db.ColOf.ne unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.ColOf.neSome unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.ColOf.setCol unreviewed: nothing served reached it when the check began
+lanes Lanes.Db.Columns unreviewed: neither public API nor reached from it
+lanes Lanes.Db.Columns.column unreviewed: neither public API nor reached from it
+lanes Lanes.Db.Columns.indexOf unreviewed: neither public API nor reached from it
+lanes Lanes.Db.Columns.keyOf unreviewed: neither public API nor reached from it
+lanes Lanes.Db.Columns.map unreviewed: neither public API nor reached from it
+lanes Lanes.Db.Columns.pair unreviewed: neither public API nor reached from it
 lanes Lanes.Db.Columns.unit unreviewed: nothing served reached it when the check began
+lanes Lanes.Db.CompiledSql unreviewed: neither public API nor reached from it
+lanes Lanes.Db.CompiledSql.text unreviewed: neither public API nor reached from it
+lanes Lanes.Db.Counts.metrics unreviewed: neither public API nor reached from it
+lanes Lanes.Db.Counts.read unreviewed: neither public API nor reached from it
 lanes Lanes.Db.Db.empty unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.DbM.IdMemo.take unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.DbM.getMoment unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.DbM.mapError unreviewed: nothing served reached it when the check began
-lanes Lanes.Db.Ddl.Builtin.Framework unreviewed: nothing served reached it when the check began
-lanes Lanes.Db.Ddl.Builtin.Framework.postgresDdl unreviewed: nothing served reached it when the check began
-lanes Lanes.Db.Ddl.Builtin.Framework.sqliteDdl unreviewed: nothing served reached it when the check began
-lanes Lanes.Db.Ddl.Builtin.Framework.tables unreviewed: nothing served reached it when the check began
-lanes Lanes.Db.Ddl.Builtin.jobs unreviewed: nothing served reached it when the check began
-lanes Lanes.Db.Ddl.Builtin.loginAttempts unreviewed: nothing served reached it when the check began
-lanes Lanes.Db.Ddl.Builtin.onceKeys unreviewed: nothing served reached it when the check began
-lanes Lanes.Db.Ddl.Builtin.sessions unreviewed: nothing served reached it when the check began
-lanes Lanes.Db.Ddl.Builtin.sqliteIds unreviewed: nothing served reached it when the check began
+lanes Lanes.Db.Ddl.hexBytes unreviewed: neither public API nor reached from it
+lanes Lanes.Db.Ddl.hexDigit unreviewed: neither public API nor reached from it
+lanes Lanes.Db.Ddl.postgresLiteral unreviewed: neither public API nor reached from it
 lanes Lanes.Db.Ddl.postgresMigrationsTable unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.Ddl.sqliteLiteral unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.Ddl.sqliteMigrationsTable unreviewed: nothing served reached it when the check began
@@ -121,46 +85,43 @@ lanes Lanes.Db.Ids.Supply.ids unreviewed: nothing served reached it when the che
 lanes Lanes.Db.Ids.Supply.move unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.Ids.fetched unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.Ids.fetches unreviewed: nothing served reached it when the check began
-lanes Lanes.Db.Jobs.Config.attemptBudgetMs unreviewed: nothing served reached it when the check began
-lanes Lanes.Db.Jobs.Config.backoff unreviewed: nothing served reached it when the check began
-lanes Lanes.Db.Jobs.Config.claimed unreviewed: nothing served reached it when the check began
-lanes Lanes.Db.Jobs.Config.finished unreviewed: nothing served reached it when the check began
+lanes Lanes.Db.IndexOf unreviewed: neither public API nor reached from it
 lanes Lanes.Db.Jobs.JobRow.StandaloneDb unreviewed: nothing served reached it when the check began
+lanes Lanes.Db.Jobs.JobRow.keyOf unreviewed: neither public API nor reached from it
+lanes Lanes.Db.Jobs.JobRow.ofRow unreviewed: neither public API nor reached from it
 lanes Lanes.Db.Jobs.JobRow.standaloneRef unreviewed: nothing served reached it when the check began
-lanes Lanes.Db.Jobs.KeyName unreviewed: nothing served reached it when the check began
-lanes Lanes.Db.Jobs.KeyName.of? unreviewed: nothing served reached it when the check began
-lanes Lanes.Db.Jobs.KeyName.payload unreviewed: nothing served reached it when the check began
+lanes Lanes.Db.Jobs.JobRow.table unreviewed: neither public API nor reached from it
+lanes Lanes.Db.Jobs.JobRow.tableCodec unreviewed: neither public API nor reached from it
+lanes Lanes.Db.Jobs.JobRow.tableOf unreviewed: neither public API nor reached from it
 lanes Lanes.Db.Jobs.Payload.JsonWire.encodeArr unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.Jobs.Payload.JsonWire.encodeObj unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.Jobs.Payload.JsonWire.parseArrTail unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.Jobs.Payload.JsonWire.parseObjTail unreviewed: nothing served reached it when the check began
-lanes Lanes.Db.Jobs.Payload.json unreviewed: nothing served reached it when the check began
+lanes Lanes.Db.Jobs.Payload.bool unreviewed: neither public API nor reached from it
 lanes Lanes.Db.Jobs.Payload.nat unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.Jobs.Payload.option unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.Jobs.Payload.sum unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.Jobs.Payload.text unreviewed: nothing served reached it when the check began
-lanes Lanes.Db.Jobs.Queue.addRuns unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.Jobs.Queue.cancelM unreviewed: nothing served reached it when the check began
-lanes Lanes.Db.Jobs.Queue.enqueueM unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.Jobs.Queue.findM unreviewed: nothing served reached it when the check began
-lanes Lanes.Db.Jobs.Queue.jobsBeforeRuns unreviewed: nothing served reached it when the check began
-lanes Lanes.Db.Jobs.Queue.ofRow unreviewed: nothing served reached it when the check began
-lanes Lanes.Db.Jobs.Queue.rows unreviewed: nothing served reached it when the check began
-lanes Lanes.Db.Jobs.Queue.tableBeforeRuns unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.Jobs.Queue.workerCmdHandler unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.Jobs.Queue.workerCmdHandlerWith unreviewed: nothing served reached it when the check began
-lanes Lanes.Db.Jobs.Run.keyPayload unreviewed: nothing served reached it when the check began
+lanes Lanes.Db.Jobs.Req.kind unreviewed: neither public API nor reached from it
 lanes Lanes.Db.Jobs.WorkerCmd unreviewed: nothing served reached it when the check began
-lanes Lanes.Db.Jobs.http unreviewed: nothing served reached it when the check began
-lanes Lanes.Db.Jobs.replaceKey unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.KeyOf.singleValues unreviewed: nothing served reached it when the check began
+lanes Lanes.Db.Keys.KeyEntry.byCreated unreviewed: neither public API nor reached from it
 lanes Lanes.Db.Keys.KeyEntry.colCreatedAt unreviewed: nothing served reached it when the check began
-lanes Lanes.Db.Keys.byCreated unreviewed: nothing served reached it when the check began
-lanes Lanes.Db.Keys.ofRow unreviewed: nothing served reached it when the check began
-lanes Lanes.Db.Keys.rows unreviewed: nothing served reached it when the check began
-lanes Lanes.Db.Keys.table unreviewed: nothing served reached it when the check began
+lanes Lanes.Db.Keys.KeyEntry.keyOf unreviewed: neither public API nor reached from it
+lanes Lanes.Db.Keys.KeyEntry.ofRow unreviewed: neither public API nor reached from it
+lanes Lanes.Db.Keys.KeyEntry.table unreviewed: neither public API nor reached from it
+lanes Lanes.Db.Keys.KeyEntry.tableCodec unreviewed: neither public API nor reached from it
+lanes Lanes.Db.Keys.KeyEntry.tableOf unreviewed: neither public API nor reached from it
+lanes Lanes.Db.Keys.KeyEntry.toRow unreviewed: neither public API nor reached from it
+lanes Lanes.Db.KeysetCursor unreviewed: neither public API nor reached from it
+lanes Lanes.Db.KeysetCursor.cmpMatches unreviewed: neither public API nor reached from it
+lanes Lanes.Db.KeysetCursor.of1 unreviewed: neither public API nor reached from it
+lanes Lanes.Db.KeysetCursor.of2 unreviewed: neither public API nor reached from it
 lanes Lanes.Db.KeysetCursor.of3 unreviewed: nothing served reached it when the check began
-lanes Lanes.Db.Lifetime.notice unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.Live.Watch.is unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.Live.accepts unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.Live.commit unreviewed: nothing served reached it when the check began
@@ -171,28 +132,38 @@ lanes Lanes.Db.Live.tick unreviewed: nothing served reached it when the check be
 lanes Lanes.Db.Live.told unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.Live.watch unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.Memory.Database.announcements unreviewed: nothing served reached it when the check began
+lanes Lanes.Db.Memory.Database.catchUp unreviewed: neither public API nor reached from it
+lanes Lanes.Db.Memory.Database.declareSchema unreviewed: neither public API nor reached from it
 lanes Lanes.Db.Memory.Database.effectBackend unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.Memory.Database.effectBackendE unreviewed: nothing served reached it when the check began
-lanes Lanes.Db.Memory.Database.effectBackendTxnM unreviewed: nothing served reached it when the check began
+lanes Lanes.Db.Memory.Database.listen unreviewed: neither public API nor reached from it
 lanes Lanes.Db.Memory.Database.metrics unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.Memory.Database.migrate unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.Memory.Database.runRawQuery unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.Memory.Database.typedStore unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.Memory.Database.typedStoreE unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.Memory.Database.watchRawQuery unreviewed: nothing served reached it when the check began
-lanes Lanes.Db.Migration.fromOps unreviewed: nothing served reached it when the check began
+lanes Lanes.Db.Memory.Held.declare unreviewed: neither public API nor reached from it
+lanes Lanes.Db.Memory.refusal unreviewed: neither public API nor reached from it
+lanes Lanes.Db.Migration.ofOps unreviewed: neither public API nor reached from it
 lanes Lanes.Db.Migration.ofRawSql unreviewed: nothing served reached it when the check began
+lanes Lanes.Db.Migration.postgresCompiled unreviewed: neither public API nor reached from it
+lanes Lanes.Db.Migration.postgresFile unreviewed: neither public API nor reached from it
+lanes Lanes.Db.Migration.postgresFiles unreviewed: neither public API nor reached from it
 lanes Lanes.Db.Migration.sqliteCompiled unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.Migration.sqliteFile unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.Migration.sqliteFiles unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.MigrationOp.applyLayout unreviewed: nothing served reached it when the check began
+lanes Lanes.Db.MigrationOp.compileGo unreviewed: neither public API nor reached from it
+lanes Lanes.Db.MigrationOp.compilePostgres unreviewed: neither public API nor reached from it
 lanes Lanes.Db.MigrationOp.compileSqlite unreviewed: nothing served reached it when the check began
+lanes Lanes.Db.MigrationOp.indexColsSql unreviewed: neither public API nor reached from it
+lanes Lanes.Db.MigrationOp.postgresStmts unreviewed: neither public API nor reached from it
+lanes Lanes.Db.MigrationOp.requiresNoTransaction unreviewed: neither public API nor reached from it
 lanes Lanes.Db.MigrationOp.sqliteStmts unreviewed: nothing served reached it when the check began
+lanes Lanes.Db.MigrationText.noTransactionDirective unreviewed: neither public API nor reached from it
 lanes Lanes.Db.MigrationText.usesConcurrently unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.OrderBy.then unreviewed: nothing served reached it when the check began
-lanes Lanes.Db.Outcome.mapError unreviewed: nothing served reached it when the check began
-lanes Lanes.Db.Outcome.ofResult unreviewed: nothing served reached it when the check began
-lanes Lanes.Db.Outcome.ofStringResult unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.Outcome.toResponse unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.Pred.andP unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.Pred.anyOf unreviewed: nothing served reached it when the check began
@@ -208,15 +179,11 @@ lanes Lanes.Db.Pred.lt unreviewed: nothing served reached it when the check bega
 lanes Lanes.Db.Pred.ne unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.Pred.notP unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.Pred.orP unreviewed: nothing served reached it when the check began
-lanes Lanes.Db.QueryM unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.RawQuery unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.RawQuery.mapError unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.RawQuery.run unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.RawQuery.toSqlOp unreviewed: nothing served reached it when the check began
-lanes Lanes.Db.Result.map unreviewed: nothing served reached it when the check began
-lanes Lanes.Db.Result.toResponse unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.Retry.loop unreviewed: nothing served reached it when the check began
-lanes Lanes.Db.Returning unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.Schema.valid unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.SetClause unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.SetClause.andThen unreviewed: nothing served reached it when the check began
@@ -225,6 +192,7 @@ lanes Lanes.Db.SqlWhere.ofConds unreviewed: nothing served reached it when the c
 lanes Lanes.Db.TableMap.avgWhere unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.TableMap.countWhere unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.TableMap.deleteWhere unreviewed: nothing served reached it when the check began
+lanes Lanes.Db.TableMap.empty unreviewed: neither public API nor reached from it
 lanes Lanes.Db.TableMap.forUpdateSkipLocked unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.TableMap.getMany unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.TableMap.keys unreviewed: nothing served reached it when the check began
@@ -232,6 +200,7 @@ lanes Lanes.Db.TableMap.maxWhere unreviewed: nothing served reached it when the 
 lanes Lanes.Db.TableMap.minWhere unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.TableMap.ofList unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.TableMap.rows unreviewed: nothing served reached it when the check began
+lanes Lanes.Db.TableMap.scanKeyset unreviewed: neither public API nor reached from it
 lanes Lanes.Db.TableMap.size unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.TableMap.sumWhere unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.TableMap.whereIn unreviewed: nothing served reached it when the check began
@@ -253,12 +222,18 @@ lanes Lanes.Db.TableRef.patch unreviewed: nothing served reached it when the che
 lanes Lanes.Db.TableRef.patchMap unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.TableRef.patchReturning unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.TableRef.replaceReturning unreviewed: nothing served reached it when the check began
+lanes Lanes.Db.TableRef.scanKeyset unreviewed: neither public API nor reached from it
 lanes Lanes.Db.TableRef.sumWhere unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.TableRef.updateWhere unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.TableRef.updateWhereClashes unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.TableRef.updateWhereCount unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.TableRef.updateWhereReturning unreviewed: nothing served reached it when the check began
+lanes Lanes.Db.Tallies.all unreviewed: neither public API nor reached from it
+lanes Lanes.Db.Tallies.families unreviewed: neither public API nor reached from it
+lanes Lanes.Db.Tallies.merge unreviewed: neither public API nor reached from it
 lanes Lanes.Db.Tallies.named unreviewed: nothing served reached it when the check began
+lanes Lanes.Db.Tally.add unreviewed: neither public API nor reached from it
+lanes Lanes.Db.Tally.outcomes unreviewed: neither public API nor reached from it
 lanes Lanes.Db.TypedRunner unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.TypedRunner.exec unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.TypedRunner.runQuery unreviewed: nothing served reached it when the check began
@@ -267,17 +242,12 @@ lanes Lanes.Db.TypedRunnerE.runQuery unreviewed: nothing served reached it when 
 lanes Lanes.Db.TypedStore unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.WhereClause.not unreviewed: nothing served reached it when the check began
 lanes Lanes.Db.WhereClause.or unreviewed: nothing served reached it when the check began
+lanes Lanes.Db.WhereClause.true_ unreviewed: neither public API nor reached from it
 lanes Lanes.Db.Worker.startDbM unreviewed: nothing served reached it when the check began
-lanes Lanes.Deadline.Slot.cancel unreviewed: nothing served reached it when the check began
+lanes Lanes.Db.Worker.stop unreviewed: neither public API nor reached from it
 lanes Lanes.Deadline.watch unreviewed: nothing served reached it when the check began
-lanes Lanes.Der.BitString unreviewed: nothing served reached it when the check began
-lanes Lanes.Der.Class.bits unreviewed: nothing served reached it when the check began
-lanes Lanes.Der.Tag.bitString unreviewed: nothing served reached it when the check began
 lanes Lanes.Der.Tag.boolean unreviewed: nothing served reached it when the check began
-lanes Lanes.Der.Tag.byte unreviewed: nothing served reached it when the check began
 lanes Lanes.Der.Tag.generalizedTime unreviewed: nothing served reached it when the check began
-lanes Lanes.Der.Tag.integer unreviewed: nothing served reached it when the check began
-lanes Lanes.Der.Tag.null unreviewed: nothing served reached it when the check began
 lanes Lanes.Der.Tag.octetString unreviewed: nothing served reached it when the check began
 lanes Lanes.Der.Tag.set unreviewed: nothing served reached it when the check began
 lanes Lanes.Der.Tag.utcTime unreviewed: nothing served reached it when the check began
@@ -288,15 +258,12 @@ lanes Lanes.Der.dateTime? unreviewed: nothing served reached it when the check b
 lanes Lanes.Der.depthAll unreviewed: nothing served reached it when the check began
 lanes Lanes.Der.depthAllGo unreviewed: nothing served reached it when the check began
 lanes Lanes.Der.generalizedTimeBytes unreviewed: nothing served reached it when the check began
-lanes Lanes.Der.intBytesOnto unreviewed: nothing served reached it when the check began
 lanes Lanes.Der.intMinimal unreviewed: nothing served reached it when the check began
 lanes Lanes.Der.intOf unreviewed: nothing served reached it when the check began
 lanes Lanes.Der.nat? unreviewed: nothing served reached it when the check began
-lanes Lanes.Der.null unreviewed: nothing served reached it when the check began
 lanes Lanes.Der.ofTwoDigits unreviewed: nothing served reached it when the check began
 lanes Lanes.Der.twoDigits unreviewed: nothing served reached it when the check began
 lanes Lanes.Der.utcTimeBytes unreviewed: nothing served reached it when the check began
-lanes Lanes.Der.write unreviewed: nothing served reached it when the check began
 lanes Lanes.Der.writeAll unreviewed: nothing served reached it when the check began
 lanes Lanes.Der.writeAllGo unreviewed: nothing served reached it when the check began
 lanes Lanes.Dial.DialEvent unreviewed: nothing served reached it when the check began
@@ -305,14 +272,16 @@ lanes Lanes.Dial.Dialing.enter unreviewed: nothing served reached it when the ch
 lanes Lanes.Dial.Lookup unreviewed: nothing served reached it when the check began
 lanes Lanes.Dial.Lookups unreviewed: nothing served reached it when the check began
 lanes Lanes.Digits.lower unreviewed: nothing served reached it when the check began
+lanes Lanes.Enum unreviewed: neither public API nor reached from it
 lanes Lanes.Enum.values unreviewed: nothing served reached it when the check began
-lanes Lanes.Environment.Vars unreviewed: nothing served reached it when the check began
 lanes Lanes.Environment.check unreviewed: nothing served reached it when the check began
 lanes Lanes.Environment.complain unreviewed: nothing served reached it when the check began
-lanes Lanes.Environment.describe unreviewed: nothing served reached it when the check began
 lanes Lanes.Environment.need unreviewed: nothing served reached it when the check began
 lanes Lanes.Environment.read unreviewed: nothing served reached it when the check began
-lanes Lanes.Environment.vars unreviewed: nothing served reached it when the check began
+lanes Lanes.Environment.secret? unreviewed: neither public API nor reached from it
+lanes Lanes.Fields unreviewed: neither public API nor reached from it
+lanes Lanes.Fields.map unreviewed: neither public API nor reached from it
+lanes Lanes.Fields.pair unreviewed: neither public API nor reached from it
 lanes Lanes.Fields.unit unreviewed: nothing served reached it when the check began
 lanes Lanes.Form.Data unreviewed: nothing served reached it when the check began
 lanes Lanes.Form.Data.addError unreviewed: nothing served reached it when the check began
@@ -346,51 +315,16 @@ lanes Lanes.Hint.hasWaiter unreviewed: nothing served reached it when the check 
 lanes Lanes.Hkdf.block unreviewed: nothing served reached it when the check began
 lanes Lanes.Hkdf.derive unreviewed: nothing served reached it when the check began
 lanes Lanes.Hkdf.extract unreviewed: nothing served reached it when the check began
-lanes Lanes.Html.Policy unreviewed: nothing served reached it when the check began
 lanes Lanes.Html.Policy.basic unreviewed: nothing served reached it when the check began
 lanes Lanes.Html.Policy.textOnly unreviewed: nothing served reached it when the check began
-lanes Lanes.Html.Policy.urlOk unreviewed: nothing served reached it when the check began
-lanes Lanes.Html.Sanitize.Builder unreviewed: nothing served reached it when the check began
-lanes Lanes.Html.Sanitize.Builder.add unreviewed: nothing served reached it when the check began
-lanes Lanes.Html.Sanitize.Builder.closeOne unreviewed: nothing served reached it when the check began
-lanes Lanes.Html.Sanitize.Builder.closeTo unreviewed: nothing served reached it when the check began
-lanes Lanes.Html.Sanitize.Builder.piece unreviewed: nothing served reached it when the check began
-lanes Lanes.Html.Sanitize.Open unreviewed: nothing served reached it when the check began
-lanes Lanes.Html.Sanitize.Piece unreviewed: nothing served reached it when the check began
-lanes Lanes.Html.Sanitize.afterComment unreviewed: nothing served reached it when the check began
-lanes Lanes.Html.Sanitize.attrs unreviewed: nothing served reached it when the check began
-lanes Lanes.Html.Sanitize.dropped unreviewed: nothing served reached it when the check began
-lanes Lanes.Html.Sanitize.forbiddenAttr unreviewed: nothing served reached it when the check began
-lanes Lanes.Html.Sanitize.isUrlAttr unreviewed: nothing served reached it when the check began
-lanes Lanes.Html.Sanitize.isWs unreviewed: nothing served reached it when the check began
-lanes Lanes.Html.Sanitize.lowerName unreviewed: nothing served reached it when the check began
-lanes Lanes.Html.Sanitize.nameChar unreviewed: nothing served reached it when the check began
-lanes Lanes.Html.Sanitize.nameOk unreviewed: nothing served reached it when the check began
-lanes Lanes.Html.Sanitize.pieces unreviewed: nothing served reached it when the check began
-lanes Lanes.Html.Sanitize.prune unreviewed: nothing served reached it when the check began
 lanes Lanes.Html.Sanitize.prune.pruneAll unreviewed: nothing served reached it when the check began
-lanes Lanes.Html.Sanitize.rawText unreviewed: nothing served reached it when the check began
-lanes Lanes.Html.Sanitize.rawUntil unreviewed: nothing served reached it when the check began
-lanes Lanes.Html.Sanitize.scheme? unreviewed: nothing served reached it when the check began
-lanes Lanes.Html.Sanitize.span unreviewed: nothing served reached it when the check began
-lanes Lanes.Html.Sanitize.spanAux unreviewed: nothing served reached it when the check began
-lanes Lanes.Html.Sanitize.tagName unreviewed: nothing served reached it when the check began
-lanes Lanes.Html.Sanitize.urlAttributes unreviewed: nothing served reached it when the check began
-lanes Lanes.Html.Sanitize.value unreviewed: nothing served reached it when the check began
 lanes Lanes.Html.classes unreviewed: nothing served reached it when the check began
-lanes Lanes.Html.digitsValue unreviewed: nothing served reached it when the check began
 lanes Lanes.Html.endTag unreviewed: nothing served reached it when the check began
-lanes Lanes.Html.entities unreviewed: nothing served reached it when the check began
-lanes Lanes.Html.entityTable unreviewed: nothing served reached it when the check began
 lanes Lanes.Html.escapeChar unreviewed: nothing served reached it when the check began
 lanes Lanes.Html.escapeJsonForScript unreviewed: nothing served reached it when the check began
 lanes Lanes.Html.escapeRawChars unreviewed: nothing served reached it when the check began
 lanes Lanes.Html.jsonLd unreviewed: nothing served reached it when the check began
-lanes Lanes.Html.longestEntity unreviewed: nothing served reached it when the check began
-lanes Lanes.Html.namedRef unreviewed: nothing served reached it when the check began
 lanes Lanes.Html.noscript unreviewed: nothing served reached it when the check began
-lanes Lanes.Html.numeric unreviewed: nothing served reached it when the check began
-lanes Lanes.Html.numericRef unreviewed: nothing served reached it when the check began
 lanes Lanes.Html.pushJsonScriptChar unreviewed: nothing served reached it when the check began
 lanes Lanes.Html.rawNoscript unreviewed: nothing served reached it when the check began
 lanes Lanes.Html.rawScript unreviewed: nothing served reached it when the check began
@@ -403,9 +337,6 @@ lanes Lanes.Html.renderTextTo unreviewed: nothing served reached it when the che
 lanes Lanes.Html.scriptJson unreviewed: nothing served reached it when the check began
 lanes Lanes.Html.scriptNonce unreviewed: nothing served reached it when the check began
 lanes Lanes.Html.styleNonce unreviewed: nothing served reached it when the check began
-lanes Lanes.Html.unescape unreviewed: nothing served reached it when the check began
-lanes Lanes.Html.unescapeChars unreviewed: nothing served reached it when the check began
-lanes Lanes.Html.windows1252 unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.Acceptor.Core unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.Acceptor.Core.answered unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.Acceptor.Core.estimate unreviewed: nothing served reached it when the check began
@@ -413,21 +344,9 @@ lanes Lanes.Http.Acceptor.Core.open unreviewed: nothing served reached it when t
 lanes Lanes.Http.Acceptor.Event unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.Acceptor.World unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.AnonCsrf.issue unreviewed: nothing served reached it when the check began
-lanes Lanes.Http.App.effectRouter unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.App.respond unreviewed: nothing served reached it when the check began
-lanes Lanes.Http.App.websocket unreviewed: nothing served reached it when the check began
-lanes Lanes.Http.AuthScheme unreviewed: nothing served reached it when the check began
-lanes Lanes.Http.AuthScheme.authenticate unreviewed: nothing served reached it when the check began
-lanes Lanes.Http.AuthScheme.context unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.AuthenticatedAs.narrow unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.Client.Call.keyed unreviewed: nothing served reached it when the check began
-lanes Lanes.Http.Client.EndpointKey unreviewed: nothing served reached it when the check began
-lanes Lanes.Http.Client.Pool unreviewed: nothing served reached it when the check began
-lanes Lanes.Http.Client.Pool.close unreviewed: nothing served reached it when the check began
-lanes Lanes.Http.Client.Pool.exchange unreviewed: nothing served reached it when the check began
-lanes Lanes.Http.Client.Pool.exchangeExplained unreviewed: nothing served reached it when the check began
-lanes Lanes.Http.Client.Pool.new unreviewed: nothing served reached it when the check began
-lanes Lanes.Http.Client.PoolConfig unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.Client.Proxy.fromEnv unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.Client.Proxy.hasSubstr unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.Client.Proxy.ofVars unreviewed: nothing served reached it when the check began
@@ -436,41 +355,23 @@ lanes Lanes.Http.Client.Proxy.parseHost? unreviewed: nothing served reached it w
 lanes Lanes.Http.Client.Proxy.parseNoProxy unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.Client.Proxy.parseUserinfo? unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.Client.Proxy.splitFirstColon unreviewed: nothing served reached it when the check began
-lanes Lanes.Http.Client.isSafeToRetry unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.Conn.Count unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.Conn.Count.leave unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.Conn.upgrading? unreviewed: nothing served reached it when the check began
-lanes Lanes.Http.Cores.Backend unreviewed: nothing served reached it when the check began
-lanes Lanes.Http.Cores.Driver unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.Cores.LogRing.dropped unreviewed: nothing served reached it when the check began
-lanes Lanes.Http.Cores.Place.toSeat unreviewed: nothing served reached it when the check began
-lanes Lanes.Http.Cores.Seat unreviewed: nothing served reached it when the check began
-lanes Lanes.Http.Ctx unreviewed: nothing served reached it when the check began
-lanes Lanes.Http.Ctx.arrived_s unreviewed: nothing served reached it when the check began
-lanes Lanes.Http.Ctx.csrf? unreviewed: nothing served reached it when the check began
-lanes Lanes.Http.Ctx.isHtmx unreviewed: nothing served reached it when the check began
-lanes Lanes.Http.Ctx.requestId? unreviewed: nothing served reached it when the check began
-lanes Lanes.Http.Ctx.traceparent? unreviewed: nothing served reached it when the check began
-lanes Lanes.Http.Ctx.user? unreviewed: nothing served reached it when the check began
+lanes Lanes.Http.Effect.Ctx.arrived_s unreviewed: neither public API nor reached from it
 lanes Lanes.Http.Effect.Ctx.csrf? unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.Effect.Ctx.isHtmx unreviewed: nothing served reached it when the check began
+lanes Lanes.Http.Effect.Ctx.requestId? unreviewed: neither public API nor reached from it
+lanes Lanes.Http.Effect.Ctx.traceparent? unreviewed: neither public API nor reached from it
 lanes Lanes.Http.Effect.Ctx.user? unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.Effect.Endpoint.effRole unreviewed: nothing served reached it when the check began
-lanes Lanes.Http.Effect.Endpoint.wsAuth unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.Effect.Endpoint.wsRole unreviewed: nothing served reached it when the check began
-lanes Lanes.Http.Effect.Loopback unreviewed: nothing served reached it when the check began
-lanes Lanes.Http.Effect.Loopback.admitWsCall unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.Effect.Loopback.atTime unreviewed: nothing served reached it when the check began
-lanes Lanes.Http.Effect.Loopback.checkSubRateLimit unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.Effect.Loopback.closeWs unreviewed: nothing served reached it when the check began
-lanes Lanes.Http.Effect.Loopback.completeWsCall unreviewed: nothing served reached it when the check began
-lanes Lanes.Http.Effect.Loopback.execEff unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.Effect.Loopback.execWsActions unreviewed: nothing served reached it when the check began
-lanes Lanes.Http.Effect.Loopback.expireWsCalls unreviewed: nothing served reached it when the check began
-lanes Lanes.Http.Effect.Loopback.moment unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.Effect.Loopback.openWs unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.Effect.Loopback.openWsEff unreviewed: nothing served reached it when the check began
-lanes Lanes.Http.Effect.Loopback.send unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.Effect.Loopback.sendWsMessage unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.Effect.RouteEff.fetch unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.Effect.RouteEff.hashPw unreviewed: nothing served reached it when the check began
@@ -480,22 +381,13 @@ lanes Lanes.Http.Effect.RouteEff.runExt unreviewed: nothing served reached it wh
 lanes Lanes.Http.Effect.RouteEff.streamPullResp unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.Effect.RouteEff.streamResp unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.Effect.RouteEff.verifyPw unreviewed: nothing served reached it when the check began
-lanes Lanes.Http.Effect.RouteEff.wsUpgrade unreviewed: nothing served reached it when the check began
-lanes Lanes.Http.Effect.StreamSource.drain unreviewed: nothing served reached it when the check began
-lanes Lanes.Http.Effect.StreamSource.drainGo unreviewed: nothing served reached it when the check began
-lanes Lanes.Http.Effect.StreamSource.evalStep unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.Effect.SubRouter.under unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.Effect.WsEndpoint.stateless unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.Effect.WsSession unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.Effect.onDbOutcome unreviewed: nothing served reached it when the check began
-lanes Lanes.Http.Effect.onDbResult unreviewed: nothing served reached it when the check began
-lanes Lanes.Http.EffectExecutor unreviewed: nothing served reached it when the check began
-lanes Lanes.Http.EffectExecutor.toBackend unreviewed: nothing served reached it when the check began
-lanes Lanes.Http.EffectExecutor.toOptions unreviewed: nothing served reached it when the check began
+lanes Lanes.Http.Flash.set unreviewed: neither public API nor reached from it
 lanes Lanes.Http.Hub.State.topicCount unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.Hub.distinctTopicCount unreviewed: nothing served reached it when the check began
-lanes Lanes.Http.Hub.publishOthers unreviewed: nothing served reached it when the check began
-lanes Lanes.Http.Hub.publishOthersDetailed unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.Hub.topicCount unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.Live.State unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.Live.SubWatch.toJson unreviewed: nothing served reached it when the check began
@@ -505,13 +397,19 @@ lanes Lanes.Http.Live.Watch.ofTokenWithExpiry? unreviewed: nothing served reache
 lanes Lanes.Http.Live.Watch.payload unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.Live.Watch.token unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.Live.headers unreviewed: nothing served reached it when the check began
+lanes Lanes.Http.Live.rewatchHeader unreviewed: neither public API nor reached from it
+lanes Lanes.Http.Live.tokenHeader unreviewed: neither public API nor reached from it
 lanes Lanes.Http.Offload.Event unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.Offload.World unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.Offload.overdue unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.Ops.front unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.Path.append unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.Path.int64 unreviewed: nothing served reached it when the check began
-lanes Lanes.Http.Path.prefixList unreviewed: nothing served reached it when the check began
+lanes Lanes.Http.Path.nat unreviewed: neither public API nor reached from it
+lanes Lanes.Http.Path.post unreviewed: neither public API nor reached from it
+lanes Lanes.Http.Path.root unreviewed: neither public API nor reached from it
+lanes Lanes.Http.Path.seg unreviewed: neither public API nor reached from it
+lanes Lanes.Http.Path.slug unreviewed: neither public API nor reached from it
 lanes Lanes.Http.QueryParam unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.QuerySpec.both unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.QuerySpec.flag unreviewed: nothing served reached it when the check began
@@ -527,14 +425,13 @@ lanes Lanes.Http.QuerySpec.reqBool unreviewed: nothing served reached it when th
 lanes Lanes.Http.QuerySpec.reqInt64 unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.QuerySpec.reqNat unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.QuerySpec.reqString unreviewed: nothing served reached it when the check began
-lanes Lanes.Http.Request.headKeepAlive unreviewed: nothing served reached it when the check began
-lanes Lanes.Http.Request.wireHeadKeepAlive unreviewed: nothing served reached it when the check began
-lanes Lanes.Http.Request.wireKeepAlive unreviewed: nothing served reached it when the check began
-lanes Lanes.Http.Response.Reader.receiveKeepAlive unreviewed: nothing served reached it when the check began
-lanes Lanes.Http.Response.finalHttp11 unreviewed: nothing served reached it when the check began
+lanes Lanes.Http.Response.empty unreviewed: neither public API nor reached from it
+lanes Lanes.Http.Response.hxRedirect unreviewed: neither public API nor reached from it
+lanes Lanes.Http.Response.noStore unreviewed: neither public API nor reached from it
 lanes Lanes.Http.Response.parse unreviewed: nothing served reached it when the check began
+lanes Lanes.Http.Response.redirectFor unreviewed: neither public API nor reached from it
+lanes Lanes.Http.Response.redirectPathFor unreviewed: neither public API nor reached from it
 lanes Lanes.Http.Response.trigger unreviewed: nothing served reached it when the check began
-lanes Lanes.Http.Route unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.Route.delete unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.Route.get unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.Route.head unreviewed: nothing served reached it when the check began
@@ -548,7 +445,9 @@ lanes Lanes.Http.Route.toTyped unreviewed: nothing served reached it when the ch
 lanes Lanes.Http.RoutePath.catchAll unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.RoutePath.pre unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.RoutePath.prefixList unreviewed: nothing served reached it when the check began
-lanes Lanes.Http.Running.offloadedFor unreviewed: nothing served reached it when the check began
+lanes Lanes.Http.RoutePolicy.api unreviewed: neither public API nor reached from it
+lanes Lanes.Http.Running.port unreviewed: neither public API nor reached from it
+lanes Lanes.Http.Slug unreviewed: neither public API nor reached from it
 lanes Lanes.Http.Sse.Reader unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.Sse.Reader.field unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.Sse.Reader.lines unreviewed: nothing served reached it when the check began
@@ -562,8 +461,6 @@ lanes Lanes.Http.Static.Asset.url unreviewed: nothing served reached it when the
 lanes Lanes.Http.Static.Asset.withEncoding unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.Static.Asset.withLastModified unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.Static.Asset.withLastModifiedUnix unreviewed: nothing served reached it when the check began
-lanes Lanes.Http.Stream.Event unreviewed: nothing served reached it when the check began
-lanes Lanes.Http.Stream.Msg unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.TrailingSlashPolicy.hasTrailingSlash unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.TypedRoute.catchAllGet unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.TypedRoute.delete unreviewed: nothing served reached it when the check began
@@ -578,11 +475,6 @@ lanes Lanes.Http.TypedRoute.withQuery unreviewed: nothing served reached it when
 lanes Lanes.Http.Waiting.Op unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.Waiting.Trace unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.Waiting.Trace.apply unreviewed: nothing served reached it when the check began
-lanes Lanes.Http.Waiting.release unreviewed: nothing served reached it when the check began
-lanes Lanes.Http.Waiting.releases unreviewed: nothing served reached it when the check began
-lanes Lanes.Http.checkPolicy unreviewed: nothing served reached it when the check began
-lanes Lanes.Http.checkPolicy.checkAuth unreviewed: nothing served reached it when the check began
-lanes Lanes.Http.finalizeResponse unreviewed: nothing served reached it when the check began
 lanes Lanes.Http.serveDispatch unreviewed: nothing served reached it when the check began
 lanes Lanes.Hx.Trigger unreviewed: nothing served reached it when the check began
 lanes Lanes.Hx.boost unreviewed: nothing served reached it when the check began
@@ -592,31 +484,24 @@ lanes Lanes.Hx.indicator unreviewed: nothing served reached it when the check be
 lanes Lanes.Hx.pushUrl unreviewed: nothing served reached it when the check began
 lanes Lanes.Hx.trigger unreviewed: nothing served reached it when the check began
 lanes Lanes.Ip.Addr.localhost unreviewed: nothing served reached it when the check began
-lanes Lanes.Jose.Alg unreviewed: nothing served reached it when the check began
-lanes Lanes.Jose.Compact unreviewed: nothing served reached it when the check began
-lanes Lanes.Jose.Jwk unreviewed: nothing served reached it when the check began
-lanes Lanes.Jose.Jwk.read? unreviewed: nothing served reached it when the check began
-lanes Lanes.Jose.Refusal unreviewed: nothing served reached it when the check began
 lanes Lanes.Jose.bytes? unreviewed: nothing served reached it when the check began
-lanes Lanes.Jose.bytesBounded? unreviewed: nothing served reached it when the check began
-lanes Lanes.Jose.candidates unreviewed: nothing served reached it when the check began
-lanes Lanes.Jose.readKeys unreviewed: nothing served reached it when the check began
-lanes Lanes.Jose.str? unreviewed: nothing served reached it when the check began
 lanes Lanes.Json.Alts unreviewed: nothing served reached it when the check began
 lanes Lanes.Json.Alts.ctor unreviewed: nothing served reached it when the check began
+lanes Lanes.Json.Codec unreviewed: neither public API nor reached from it
 lanes Lanes.Json.Codec.map unreviewed: nothing served reached it when the check began
+lanes Lanes.Json.Codec.object unreviewed: neither public API nor reached from it
 lanes Lanes.Json.Codec.ofAlts unreviewed: nothing served reached it when the check began
 lanes Lanes.Json.Codec.typed unreviewed: nothing served reached it when the check began
 lanes Lanes.Json.Codec.typedOr unreviewed: nothing served reached it when the check began
+lanes Lanes.Json.Fields unreviewed: neither public API nor reached from it
+lanes Lanes.Json.Fields.field unreviewed: neither public API nor reached from it
 lanes Lanes.Json.Fields.tagged unreviewed: nothing served reached it when the check began
 lanes Lanes.Json.Grammar.Member unreviewed: nothing served reached it when the check began
 lanes Lanes.Json.Grammar.Spaced unreviewed: nothing served reached it when the check began
-lanes Lanes.Json.Parser.documentUnique unreviewed: nothing served reached it when the check began
 lanes Lanes.Json.Parser.elements unreviewed: nothing served reached it when the check began
 lanes Lanes.Json.Parser.elementsUnique unreviewed: nothing served reached it when the check began
 lanes Lanes.Json.Parser.fields unreviewed: nothing served reached it when the check began
 lanes Lanes.Json.Parser.fieldsUnique unreviewed: nothing served reached it when the check began
-lanes Lanes.Json.Parser.valueUnique unreviewed: nothing served reached it when the check began
 lanes Lanes.Json.Typed unreviewed: nothing served reached it when the check began
 lanes Lanes.Json.Typed.ctor unreviewed: nothing served reached it when the check began
 lanes Lanes.Json.Typed.exact unreviewed: nothing served reached it when the check began
@@ -624,6 +509,7 @@ lanes Lanes.Json.Typed.map unreviewed: nothing served reached it when the check 
 lanes Lanes.Json.Typed.other unreviewed: nothing served reached it when the check began
 lanes Lanes.Json.Typed.read unreviewed: nothing served reached it when the check began
 lanes Lanes.Json.Typed.sum unreviewed: nothing served reached it when the check began
+lanes Lanes.Json.beq unreviewed: neither public API nor reached from it
 lanes Lanes.Json.beqFieldList unreviewed: nothing served reached it when the check began
 lanes Lanes.Json.beqList unreviewed: nothing served reached it when the check began
 lanes Lanes.Json.dropNulls unreviewed: nothing served reached it when the check began
@@ -632,7 +518,6 @@ lanes Lanes.Json.hash unreviewed: nothing served reached it when the check began
 lanes Lanes.Json.mkObj? unreviewed: nothing served reached it when the check began
 lanes Lanes.Json.newline unreviewed: nothing served reached it when the check began
 lanes Lanes.Json.opt unreviewed: nothing served reached it when the check began
-lanes Lanes.Json.parseUnique unreviewed: nothing served reached it when the check began
 lanes Lanes.Json.prettyTo unreviewed: nothing served reached it when the check began
 lanes Lanes.Json.reprPrec unreviewed: nothing served reached it when the check began
 lanes Lanes.Json.tag unreviewed: nothing served reached it when the check began
@@ -648,7 +533,6 @@ lanes Lanes.MediaType.chars unreviewed: nothing served reached it when the check
 lanes Lanes.MediaType.quote unreviewed: nothing served reached it when the check began
 lanes Lanes.MediaType.valueChars unreviewed: nothing served reached it when the check began
 lanes Lanes.Metrics.validChars unreviewed: nothing served reached it when the check began
-lanes Lanes.Model.Rpc.Call unreviewed: nothing served reached it when the check began
 lanes Lanes.Multipart.Part.bytes unreviewed: nothing served reached it when the check began
 lanes Lanes.Multipart.Part.contentType? unreviewed: nothing served reached it when the check began
 lanes Lanes.Multipart.clear.go unreviewed: nothing served reached it when the check began
@@ -657,69 +541,21 @@ lanes Lanes.Multipart.headerText unreviewed: nothing served reached it when the 
 lanes Lanes.Multipart.param unreviewed: nothing served reached it when the check began
 lanes Lanes.Multipart.safeBoundary unreviewed: nothing served reached it when the check began
 lanes Lanes.Multipart.write? unreviewed: nothing served reached it when the check began
-lanes Lanes.Net.Transport.feedAndRead unreviewed: nothing served reached it when the check began
-lanes Lanes.Net.Transport.readBuffered unreviewed: nothing served reached it when the check began
-lanes Lanes.Net.Transport.upgradeTrusted unreviewed: nothing served reached it when the check began
 lanes Lanes.Net.socketAddress unreviewed: nothing served reached it when the check began
-lanes Lanes.OAuth.Answer unreviewed: nothing served reached it when the check began
-lanes Lanes.OAuth.Callback.Ask unreviewed: nothing served reached it when the check began
-lanes Lanes.OAuth.Callback.Exchange unreviewed: nothing served reached it when the check began
-lanes Lanes.OAuth.Callback.exchanged unreviewed: nothing served reached it when the check began
-lanes Lanes.OAuth.Callback.expect unreviewed: nothing served reached it when the check began
-lanes Lanes.OAuth.Callback.next unreviewed: nothing served reached it when the check began
-lanes Lanes.OAuth.Callback.told unreviewed: nothing served reached it when the check began
-lanes Lanes.OAuth.Client unreviewed: nothing served reached it when the check began
 lanes Lanes.OAuth.Discovery unreviewed: nothing served reached it when the check began
 lanes Lanes.OAuth.Discovery.provider unreviewed: nothing served reached it when the check began
 lanes Lanes.OAuth.Discovery.read unreviewed: nothing served reached it when the check began
-lanes Lanes.OAuth.DisplayName unreviewed: nothing served reached it when the check began
-lanes Lanes.OAuth.DisplayName.clean unreviewed: nothing served reached it when the check began
-lanes Lanes.OAuth.DisplayName.of? unreviewed: nothing served reached it when the check began
-lanes Lanes.OAuth.Endpoint unreviewed: nothing served reached it when the check began
-lanes Lanes.OAuth.Endpoint.parse unreviewed: nothing served reached it when the check began
-lanes Lanes.OAuth.Grant unreviewed: nothing served reached it when the check began
-lanes Lanes.OAuth.IdToken.Claims unreviewed: nothing served reached it when the check began
-lanes Lanes.OAuth.IdToken.Expect unreviewed: nothing served reached it when the check began
-lanes Lanes.OAuth.IdToken.Refusal unreviewed: nothing served reached it when the check began
-lanes Lanes.OAuth.IdToken.audience? unreviewed: nothing served reached it when the check began
-lanes Lanes.OAuth.IdToken.nat? unreviewed: nothing served reached it when the check began
-lanes Lanes.OAuth.IdToken.optional unreviewed: nothing served reached it when the check began
-lanes Lanes.OAuth.IdToken.string? unreviewed: nothing served reached it when the check began
-lanes Lanes.OAuth.Identity unreviewed: nothing served reached it when the check began
-lanes Lanes.OAuth.Keys unreviewed: nothing served reached it when the check began
-lanes Lanes.OAuth.Keys.put unreviewed: nothing served reached it when the check began
-lanes Lanes.OAuth.Lookup unreviewed: nothing served reached it when the check began
-lanes Lanes.OAuth.Provider unreviewed: nothing served reached it when the check began
-lanes Lanes.OAuth.Provider.called unreviewed: nothing served reached it when the check began
-lanes Lanes.OAuth.Refusal unreviewed: nothing served reached it when the check began
 lanes Lanes.OAuth.Refusal.describe unreviewed: nothing served reached it when the check began
 lanes Lanes.OAuth.Route unreviewed: nothing served reached it when the check began
-lanes Lanes.OAuth.Settings unreviewed: nothing served reached it when the check began
-lanes Lanes.OAuth.SignIn unreviewed: nothing served reached it when the check began
-lanes Lanes.OAuth.SignIn.Config unreviewed: nothing served reached it when the check began
-lanes Lanes.OAuth.SignIn.finish unreviewed: nothing served reached it when the check began
-lanes Lanes.OAuth.SignIn.start unreviewed: nothing served reached it when the check began
-lanes Lanes.OAuth.Source unreviewed: nothing served reached it when the check began
-lanes Lanes.OAuth.Ticket unreviewed: nothing served reached it when the check began
-lanes Lanes.OAuth.Ticket.derive unreviewed: nothing served reached it when the check began
 lanes Lanes.OAuth.Ticket.payload unreviewed: nothing served reached it when the check began
-lanes Lanes.OAuth.Ticket.read unreviewed: nothing served reached it when the check began
 lanes Lanes.OAuth.Ticket.toCookie unreviewed: nothing served reached it when the check began
-lanes Lanes.OAuth.Tokens unreviewed: nothing served reached it when the check began
-lanes Lanes.OAuth.Tokens.read unreviewed: nothing served reached it when the check began
-lanes Lanes.OAuth.Used unreviewed: nothing served reached it when the check began
 lanes Lanes.OAuth.authorizeUrl unreviewed: nothing served reached it when the check began
-lanes Lanes.OAuth.b64 unreviewed: nothing served reached it when the check began
 lanes Lanes.OAuth.begin unreviewed: nothing served reached it when the check began
 lanes Lanes.OAuth.beginResponse unreviewed: nothing served reached it when the check began
 lanes Lanes.OAuth.challenge unreviewed: nothing served reached it when the check began
 lanes Lanes.OAuth.clearCookieResponse unreviewed: nothing served reached it when the check began
-lanes Lanes.OAuth.keysAnswer unreviewed: nothing served reached it when the check began
 lanes Lanes.OAuth.refusedResponse unreviewed: nothing served reached it when the check began
 lanes Lanes.OAuth.route unreviewed: nothing served reached it when the check began
-lanes Lanes.OAuth.tokenAnswer unreviewed: nothing served reached it when the check began
-lanes Lanes.OAuth.userAnswer unreviewed: nothing served reached it when the check began
-lanes Lanes.Pool.Runner.withSession unreviewed: nothing served reached it when the check began
 lanes Lanes.Pools unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.Address unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.Address.ip unreviewed: nothing served reached it when the check began
@@ -729,19 +565,23 @@ lanes Lanes.Postgres.Backend.decodeAuth unreviewed: nothing served reached it wh
 lanes Lanes.Postgres.Backend.wire unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.BgListenerHandle unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.BgListenerHandle.stop unreviewed: nothing served reached it when the check began
+lanes Lanes.Postgres.Budget.new unreviewed: neither public API nor reached from it
 lanes Lanes.Postgres.Budget.opened unreviewed: nothing served reached it when the check began
+lanes Lanes.Postgres.Client.named unreviewed: neither public API nor reached from it
+lanes Lanes.Postgres.Client.naming unreviewed: neither public API nor reached from it
 lanes Lanes.Postgres.Column.get unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.Column.put unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.Database.address unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.Database.announcements unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.Database.effectBackend unreviewed: nothing served reached it when the check began
-lanes Lanes.Postgres.Database.effectBackendTxnM unreviewed: nothing served reached it when the check began
+lanes Lanes.Postgres.Database.effectBackendE unreviewed: neither public API nor reached from it
 lanes Lanes.Postgres.Database.metrics unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.Database.open unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.Database.runQuery unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.Database.runRawQuery unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.Database.runTxn unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.Database.typedStore unreviewed: nothing served reached it when the check began
+lanes Lanes.Postgres.Database.typedStoreE unreviewed: neither public API nor reached from it
 lanes Lanes.Postgres.Database.watchQuery unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.DbStage unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.DbStage.Step unreviewed: nothing served reached it when the check began
@@ -765,32 +605,21 @@ lanes Lanes.Postgres.Listen.Listener.stop unreviewed: nothing served reached it 
 lanes Lanes.Postgres.Listen.Listener.wait unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.Listen.start unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.Live.AnnouncedRow unreviewed: nothing served reached it when the check began
-lanes Lanes.Postgres.Migration.controlsTransaction unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.Migration.differs unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.Migration.files unreviewed: nothing served reached it when the check began
-lanes Lanes.Postgres.Migration.leftOver unreviewed: nothing served reached it when the check began
-lanes Lanes.Postgres.Migration.leftOverQuery unreviewed: nothing served reached it when the check began
-lanes Lanes.Postgres.Migration.ran unreviewed: nothing served reached it when the check began
-lanes Lanes.Postgres.Migration.read unreviewed: nothing served reached it when the check began
-lanes Lanes.Postgres.Migration.rowsOf unreviewed: nothing served reached it when the check began
-lanes Lanes.Postgres.Migration.scanAll unreviewed: nothing served reached it when the check began
-lanes Lanes.Postgres.Migration.schemaName unreviewed: nothing served reached it when the check began
-lanes Lanes.Postgres.Migration.seed unreviewed: nothing served reached it when the check began
-lanes Lanes.Postgres.Migration.setup unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.Migration.sorted unreviewed: nothing served reached it when the check began
-lanes Lanes.Postgres.Migration.uncommented unreviewed: nothing served reached it when the check began
-lanes Lanes.Postgres.Migration.uncommented.close unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.Options.settled unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.Parse unreviewed: nothing served reached it when the check began
+lanes Lanes.Postgres.Pool.new unreviewed: neither public API nor reached from it
 lanes Lanes.Postgres.Pool.openConnections unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.Session.backendKey unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.Session.cancel unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.Session.nextNotification unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.Session.reusable unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.Session.tell unreviewed: nothing served reached it when the check began
+lanes Lanes.Postgres.Settings.named unreviewed: neither public API nor reached from it
 lanes Lanes.Postgres.Sql.Plan.steps unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.Sql.Sequence.create unreviewed: nothing served reached it when the check began
-lanes Lanes.Postgres.Sql.create unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.Sql.ddl unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.Sql.decodeCols unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.Sql.expectedKeys unreviewed: nothing served reached it when the check began
@@ -798,123 +627,45 @@ lanes Lanes.Postgres.Sql.isolation unreviewed: nothing served reached it when th
 lanes Lanes.Postgres.Sql.tySql unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.TxStatus.byte unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.Typed.DbMDbMCore.random unreviewed: nothing served reached it when the check began
+lanes Lanes.Postgres.Typed.DbMLiveStage.stageError unreviewed: neither public API nor reached from it
 lanes Lanes.Postgres.Typed.Source.block unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.Typed.Source.draw unreviewed: nothing served reached it when the check began
+lanes Lanes.Postgres.Typed.Source.new unreviewed: neither public API nor reached from it
+lanes Lanes.Postgres.Typed.Source.refill unreviewed: neither public API nor reached from it
+lanes Lanes.Postgres.Typed.Source.takeHeld unreviewed: neither public API nor reached from it
 lanes Lanes.Postgres.Typed.Target unreviewed: nothing served reached it when the check began
-lanes Lanes.Postgres.Typed.checkSchema unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.Typed.create unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.Typed.createStatements unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.Typed.dbStageError unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.Typed.dbmBackend unreviewed: nothing served reached it when the check began
+lanes Lanes.Postgres.Typed.dbmBackendE unreviewed: neither public API nor reached from it
 lanes Lanes.Postgres.Typed.dbmBackendTxnM unreviewed: nothing served reached it when the check began
+lanes Lanes.Postgres.Typed.decideTyped unreviewed: neither public API nor reached from it
 lanes Lanes.Postgres.Typed.migrate unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.Typed.readMigrations unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.Typed.reset unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.Typed.resetStatements unreviewed: nothing served reached it when the check began
-lanes Lanes.Postgres.Typed.runMigration unreviewed: nothing served reached it when the check began
+lanes Lanes.Postgres.Typed.runDbM unreviewed: neither public API nor reached from it
 lanes Lanes.Postgres.Typed.runRawQuery unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.Typed.typedStore unreviewed: nothing served reached it when the check began
+lanes Lanes.Postgres.Typed.typedStoreE unreviewed: neither public API nor reached from it
 lanes Lanes.Postgres.Typed.watchDbM unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.getFields unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.getNames unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.getParam unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.putParam unreviewed: nothing served reached it when the check began
 lanes Lanes.Postgres.startBgListener unreviewed: nothing served reached it when the check began
-lanes Lanes.PublicKey unreviewed: nothing served reached it when the check began
-lanes Lanes.PublicKey.derSignature unreviewed: nothing served reached it when the check began
-lanes Lanes.PublicKey.maxRsaExponentBytes unreviewed: nothing served reached it when the check began
-lanes Lanes.PublicKey.maxRsaModulusBytes unreviewed: nothing served reached it when the check began
-lanes Lanes.PublicKey.p256Algorithm unreviewed: nothing served reached it when the check began
-lanes Lanes.PublicKey.p256B unreviewed: nothing served reached it when the check began
-lanes Lanes.PublicKey.p256Order unreviewed: nothing served reached it when the check began
-lanes Lanes.PublicKey.p256Prime unreviewed: nothing served reached it when the check began
-lanes Lanes.PublicKey.rsaAlgorithm unreviewed: nothing served reached it when the check began
-lanes Lanes.PublicKey.rsaSize unreviewed: nothing served reached it when the check began
-lanes Lanes.PublicKey.spki unreviewed: nothing served reached it when the check began
-lanes Lanes.PublicKey.valid unreviewed: nothing served reached it when the check began
 lanes Lanes.RateLimit.Table.get unreviewed: nothing served reached it when the check began
 lanes Lanes.RateLimit.wait unreviewed: nothing served reached it when the check began
 lanes Lanes.Redis.Answer unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Client.Config unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Command unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Condition unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Condition.args unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Conn unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Conn.Action unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Conn.Auth unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Conn.Closing unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Conn.Config unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Conn.Event unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Conn.Pending unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Conn.Phase unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Conn.Refusal unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Conn.Reply unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Conn.bytes unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Conn.confirms unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Conn.drain unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Conn.failedEvent unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Conn.hello unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Conn.onPush unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Conn.receivedEvent unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Conn.reusable unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Conn.select unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Conn.start unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Conn.step unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Expiry unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Expiry.args unreviewed: nothing served reached it when the check began
 lanes Lanes.Redis.Hub.bridge unreviewed: nothing served reached it when the check began
 lanes Lanes.Redis.Hub.topicChannel unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Limits unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Pool unreviewed: nothing served reached it when the check began
 lanes Lanes.Redis.Pool.callReply unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Pool.checkin unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Pool.checkout unreviewed: nothing served reached it when the check began
 lanes Lanes.Redis.Pool.close unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Pool.exec unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Pool.new unreviewed: nothing served reached it when the check began
 lanes Lanes.Redis.Pool.policy unreviewed: nothing served reached it when the check began
 lanes Lanes.Redis.Pool.state unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Protocol unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Read unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Request unreviewed: nothing served reached it when the check began
 lanes Lanes.Redis.Request.answer unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Request.command unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Server unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Session unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Session.close unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Session.closeSocket unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Session.closed unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Session.exec unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Session.perform unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Session.readUntil unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Session.receive unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Session.subscribe unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Session.take unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Session.takeNotices unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Session.tell unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Session.transmit unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Subscriber.Action unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Subscriber.Config unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Subscriber.Delivery unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Subscriber.Event unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Subscriber.Handle unreviewed: nothing served reached it when the check began
 lanes Lanes.Redis.Subscriber.Handle.stop unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Subscriber.Message unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Subscriber.Probe unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Subscriber.Probe.heard unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Subscriber.Probe.wake unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Subscriber.Push unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Subscriber.State unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Subscriber.Wake unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Subscriber.arrived unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Subscriber.classify unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Subscriber.delay unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Subscriber.listen unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Subscriber.start unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Subscriber.step unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Subscriber.subscriptions unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.TlsMode unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Value unreviewed: nothing served reached it when the check began
 lanes Lanes.Redis.Value.bulk? unreviewed: nothing served reached it when the check began
 lanes Lanes.Redis.Value.bulks? unreviewed: nothing served reached it when the check began
 lanes Lanes.Redis.Value.encodeAll unreviewed: nothing served reached it when the check began
@@ -923,61 +674,17 @@ lanes Lanes.Redis.Value.error? unreviewed: nothing served reached it when the ch
 lanes Lanes.Redis.Value.flattenEach unreviewed: nothing served reached it when the check began
 lanes Lanes.Redis.Value.int? unreviewed: nothing served reached it when the check began
 lanes Lanes.Redis.Value.pong? unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.Value.readAt unreviewed: nothing served reached it when the check began
 lanes Lanes.Redis.Value.readMany unreviewed: nothing served reached it when the check began
 lanes Lanes.Redis.Value.stored? unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.aggregate unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.allDigits unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.bulkValue unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.bytesOf unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.connect unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.connectOn unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.crlf unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.digitByte unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.digitValue? unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.dropSign unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.findCrlf unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.headerOf unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.intText unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.isAggregateType unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.isDigit unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.isExponent unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.isFraction unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.isLineType unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.line unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.lineOf unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.lineText? unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.lineValue unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.natText unreviewed: nothing served reached it when the check began
 lanes Lanes.Redis.orUnexpected unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.pairUp unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.readCount unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.readInt? unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.readNat? unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.resolve unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.text unreviewed: nothing served reached it when the check began
-lanes Lanes.Redis.windowScript unreviewed: nothing served reached it when the check began
 lanes Lanes.Rsa.digestInfo unreviewed: nothing served reached it when the check began
 lanes Lanes.Rsa.encode unreviewed: nothing served reached it when the check began
 lanes Lanes.Rsa.verifyReference unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Addressing unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Answer unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Bucket unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Bucket.host unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Bucket.path unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Bucket.scope unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Bucket.url unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Client unreviewed: nothing served reached it when the check began
 lanes Lanes.S3.Client.attempt unreviewed: nothing served reached it when the check began
 lanes Lanes.S3.Client.close unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Client.exchange unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Client.new unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Client.upload unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Credentials.Found unreviewed: nothing served reached it when the check began
 lanes Lanes.S3.Credentials.Found.close unreviewed: nothing served reached it when the check began
 lanes Lanes.S3.Credentials.Found.source unreviewed: nothing served reached it when the check began
 lanes Lanes.S3.Credentials.Found.stop unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Credentials.Provider unreviewed: nothing served reached it when the check began
 lanes Lanes.S3.Credentials.Provider.close unreviewed: nothing served reached it when the check began
 lanes Lanes.S3.Credentials.Provider.current unreviewed: nothing served reached it when the check began
 lanes Lanes.S3.Credentials.Provider.failure unreviewed: nothing served reached it when the check began
@@ -985,225 +692,59 @@ lanes Lanes.S3.Credentials.Provider.join unreviewed: nothing served reached it w
 lanes Lanes.S3.Credentials.Provider.read unreviewed: nothing served reached it when the check began
 lanes Lanes.S3.Credentials.Provider.source unreviewed: nothing served reached it when the check began
 lanes Lanes.S3.Credentials.Provider.stop unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Credentials.chainVariables unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Credentials.fetch unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Credentials.find unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Credentials.nowMs unreviewed: nothing served reached it when the check began
 lanes Lanes.S3.Credentials.origin unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Credentials.originFrom unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Credentials.originWithTokenFile unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Credentials.refreshSource unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Credentials.start unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Endpoint unreviewed: nothing served reached it when the check began
 lanes Lanes.S3.Endpoint.aws unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Entry unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Imds.Flow unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Imds.Flow.call unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Imds.Flow.next unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Imds.Flow.result unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Imds.Origin unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Imds.Source unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Imds.classify unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Imds.decodePair unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Imds.ecsHost unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Imds.endpoint? unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Imds.metadata unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Imds.millis? unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Imds.plainAllowed unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Imds.readCredentials unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Imds.roleName? unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Imds.rolesPath unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Imds.text? unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Imds.tokenHeader unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Info unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Key unreviewed: nothing served reached it when the check began
 lanes Lanes.S3.Key.of? unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Manifest unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Manifest.of? unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Manifest.xml unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Multipart.Flow unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Multipart.Flow.abortAgain unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Multipart.Flow.abortRefused unreviewed: nothing served reached it when the check began
 lanes Lanes.S3.Multipart.Flow.ahead unreviewed: nothing served reached it when the check began
 lanes Lanes.S3.Multipart.Flow.calls unreviewed: nothing served reached it when the check began
 lanes Lanes.S3.Multipart.Flow.checksummed unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Multipart.Flow.moveTo unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Multipart.Flow.onAbort unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Multipart.Flow.onCheck unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Multipart.Flow.onComplete unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Multipart.Flow.onCreate unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Multipart.Flow.onPart unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Multipart.Flow.op unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Multipart.Flow.retry unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Multipart.Flow.uploaded unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Multipart.PartSize unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Multipart.Phase unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Multipart.Plan unreviewed: nothing served reached it when the check began
 lanes Lanes.S3.Multipart.Plan.auto unreviewed: nothing served reached it when the check began
 lanes Lanes.S3.Multipart.Plan.of? unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Multipart.Step unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Multipart.bareEtag unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Multipart.composite unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Multipart.etagOf unreviewed: nothing served reached it when the check began
 lanes Lanes.S3.Multipart.maxObject_bytes unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Op unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Op.body unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Op.headers unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Op.method unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Op.query unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Op.segments unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Op.verb unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Page unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.PageSize unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Part unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.PartNumber unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.PartNumber.of? unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Parts unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Payload unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Post.Condition unreviewed: nothing served reached it when the check began
 lanes Lanes.S3.Post.Condition.field? unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Post.Condition.json unreviewed: nothing served reached it when the check began
 lanes Lanes.S3.Post.Condition.read? unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Post.Document unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Post.Document.json unreviewed: nothing served reached it when the check began
 lanes Lanes.S3.Post.Document.read? unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Post.Form unreviewed: nothing served reached it when the check began
 lanes Lanes.S3.Post.Form.fields unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Post.KeyRule unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Post.KeyRule.condition unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Post.KeyRule.field unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Post.Length unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Post.Policy unreviewed: nothing served reached it when the check began
 lanes Lanes.S3.Post.Refusal unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Post.SuccessStatus unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Post.SuccessStatus.code unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Post.chosen unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Post.conditions unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Post.credential unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Post.eqs unreviewed: nothing served reached it when the check began
 lanes Lanes.S3.Post.exempt unreviewed: nothing served reached it when the check began
 lanes Lanes.S3.Post.field? unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Post.formNow unreviewed: nothing served reached it when the check began
 lanes Lanes.S3.Post.lookup unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Post.signature unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Post.signer unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Range unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Range.header unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Refresh.Config unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Refresh.Held unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Refresh.Msg unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Refresh.Phase unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Refresh.State unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Refresh.State.wake unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Refresh.due unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Refresh.failed unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Refresh.nextBackoff unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Xml.Node unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Xml.Node.all unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Xml.Node.child? unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Xml.Node.children unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Xml.Node.content unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Xml.Node.name unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Xml.Node.text? unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Xml.Stack unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Xml.Token unreviewed: nothing served reached it when the check began
 lanes Lanes.S3.Xml.after unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Xml.charRef? unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Xml.codePoint? unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Xml.entity? unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Xml.escape unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Xml.isName unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Xml.nameChar unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Xml.nameStart unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Xml.parse unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Xml.push unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Xml.skipAttributes unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Xml.skipComment unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Xml.skipPi unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Xml.space unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Xml.tokens unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Xml.unescape unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.Xml.xmlChar unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.attempt unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.call unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.completed unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.entry? unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.errorCode unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.exchange unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.info unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.interpret unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.now unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.page? unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.part? unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.parts? unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.presign unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.presignNow unreviewed: nothing served reached it when the check began
 lanes Lanes.S3.presignPart unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.refusal unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.root? unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.signing unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.started? unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.unescapeKey unreviewed: nothing served reached it when the check began
-lanes Lanes.S3.upload unreviewed: nothing served reached it when the check began
 lanes Lanes.Sample unreviewed: nothing served reached it when the check began
 lanes Lanes.Sample.lists unreviewed: nothing served reached it when the check began
-lanes Lanes.SigV4.Credentials unreviewed: nothing served reached it when the check began
-lanes Lanes.SigV4.Expiry unreviewed: nothing served reached it when the check began
-lanes Lanes.SigV4.Outcome unreviewed: nothing served reached it when the check began
-lanes Lanes.SigV4.Outcome.answer? unreviewed: nothing served reached it when the check began
-lanes Lanes.SigV4.Outcome.ofClient unreviewed: nothing served reached it when the check began
-lanes Lanes.SigV4.Outcome.ofSource unreviewed: nothing served reached it when the check began
-lanes Lanes.SigV4.Scope unreviewed: nothing served reached it when the check began
-lanes Lanes.SigV4.Source unreviewed: nothing served reached it when the check began
 lanes Lanes.SigV4.Source.fixed unreviewed: nothing served reached it when the check began
-lanes Lanes.SigV4.Source.read unreviewed: nothing served reached it when the check began
-lanes Lanes.SigV4.algorithm unreviewed: nothing served reached it when the check began
-lanes Lanes.SigV4.authorization unreviewed: nothing served reached it when the check began
-lanes Lanes.SigV4.blank unreviewed: nothing served reached it when the check began
-lanes Lanes.SigV4.canonicalRequest unreviewed: nothing served reached it when the check began
-lanes Lanes.SigV4.credentialScope unreviewed: nothing served reached it when the check began
 lanes Lanes.SigV4.credentialsFromEnv unreviewed: nothing served reached it when the check began
-lanes Lanes.SigV4.day unreviewed: nothing served reached it when the check began
-lanes Lanes.SigV4.insertHeader unreviewed: nothing served reached it when the check began
-lanes Lanes.SigV4.now unreviewed: nothing served reached it when the check began
-lanes Lanes.SigV4.payloadHash unreviewed: nothing served reached it when the check began
-lanes Lanes.SigV4.presign unreviewed: nothing served reached it when the check began
-lanes Lanes.SigV4.signature unreviewed: nothing served reached it when the check began
-lanes Lanes.SigV4.signedFields unreviewed: nothing served reached it when the check began
-lanes Lanes.SigV4.signedHeaders unreviewed: nothing served reached it when the check began
-lanes Lanes.SigV4.signingKey unreviewed: nothing served reached it when the check began
-lanes Lanes.SigV4.squeeze unreviewed: nothing served reached it when the check began
-lanes Lanes.SigV4.stamp unreviewed: nothing served reached it when the check began
-lanes Lanes.SigV4.stringToSign unreviewed: nothing served reached it when the check began
-lanes Lanes.SigV4.stripLineBreaks unreviewed: nothing served reached it when the check began
-lanes Lanes.SigV4.trimValue unreviewed: nothing served reached it when the check began
-lanes Lanes.SigV4.unsignedPayload unreviewed: nothing served reached it when the check began
-lanes Lanes.SigV4.verb unreviewed: nothing served reached it when the check began
 lanes Lanes.Sqlite.Answer.bounded unreviewed: nothing served reached it when the check began
 lanes Lanes.Sqlite.Answer.bounded.go unreviewed: nothing served reached it when the check began
 lanes Lanes.Sqlite.Conn.exec unreviewed: nothing served reached it when the check began
+lanes Lanes.Sqlite.Conn.open unreviewed: neither public API nor reached from it
 lanes Lanes.Sqlite.Database.announcements unreviewed: nothing served reached it when the check began
+lanes Lanes.Sqlite.Database.catchUp unreviewed: neither public API nor reached from it
+lanes Lanes.Sqlite.Database.close unreviewed: neither public API nor reached from it
+lanes Lanes.Sqlite.Database.connect unreviewed: neither public API nor reached from it
 lanes Lanes.Sqlite.Database.count unreviewed: nothing served reached it when the check began
 lanes Lanes.Sqlite.Database.effectBackend unreviewed: nothing served reached it when the check began
 lanes Lanes.Sqlite.Database.effectBackendE unreviewed: nothing served reached it when the check began
-lanes Lanes.Sqlite.Database.effectBackendTxnM unreviewed: nothing served reached it when the check began
+lanes Lanes.Sqlite.Database.listen unreviewed: neither public API nor reached from it
 lanes Lanes.Sqlite.Database.metrics unreviewed: nothing served reached it when the check began
 lanes Lanes.Sqlite.Database.onConnectionHere unreviewed: nothing served reached it when the check began
+lanes Lanes.Sqlite.Database.open unreviewed: neither public API nor reached from it
 lanes Lanes.Sqlite.Database.openMigrations unreviewed: nothing served reached it when the check began
 lanes Lanes.Sqlite.Database.runRawQuery unreviewed: nothing served reached it when the check began
 lanes Lanes.Sqlite.Database.typedStore unreviewed: nothing served reached it when the check began
 lanes Lanes.Sqlite.Database.typedStoreE unreviewed: nothing served reached it when the check began
 lanes Lanes.Sqlite.Database.watchRawQuery unreviewed: nothing served reached it when the check began
 lanes Lanes.Sqlite.SQLITE_TOOBIG unreviewed: nothing served reached it when the check began
+lanes Lanes.Sqlite.Session.open unreviewed: neither public API nor reached from it
 lanes Lanes.Sqlite.Sql.ddl unreviewed: nothing served reached it when the check began
 lanes Lanes.Sqlite.Sql.decodeCols unreviewed: nothing served reached it when the check began
 lanes Lanes.Sqlite.Sql.tySql unreviewed: nothing served reached it when the check began
 lanes Lanes.Sqlite.Store.migrationFiles unreviewed: nothing served reached it when the check began
 lanes Lanes.Sqlite.Store.migrationFiles.go unreviewed: nothing served reached it when the check began
+lanes Lanes.Sqlite.Store.pragmas unreviewed: neither public API nor reached from it
 lanes Lanes.Sqlite.Value.size unreviewed: nothing served reached it when the check began
 lanes Lanes.Sqlite.version unreviewed: nothing served reached it when the check began
-lanes Lanes.TimeFormat.fraction? unreviewed: nothing served reached it when the check began
-lanes Lanes.TimeFormat.offset? unreviewed: nothing served reached it when the check began
 lanes Lanes.TimerQueue.isEmpty unreviewed: nothing served reached it when the check began
 lanes Lanes.Tls.Session.readAll unreviewed: nothing served reached it when the check began
 lanes Lanes.Tls.Session.startChain unreviewed: nothing served reached it when the check began
@@ -1232,56 +773,23 @@ lanes Lanes.Url.queryEscape unreviewed: nothing served reached it when the check
 lanes Lanes.Url.relativePath unreviewed: nothing served reached it when the check began
 lanes Lanes.Url.removeDotsChars unreviewed: nothing served reached it when the check began
 lanes Lanes.Url.upperHex unreviewed: nothing served reached it when the check began
-lanes Lanes.WebSocket.Action unreviewed: nothing served reached it when the check began
 lanes Lanes.WebSocket.Conn.send unreviewed: nothing served reached it when the check began
-lanes Lanes.WebSocket.Handler unreviewed: nothing served reached it when the check began
-lanes Lanes.WebSocket.Handler.server unreviewed: nothing served reached it when the check began
 lanes Lanes.WebSocket.HubFrame unreviewed: nothing served reached it when the check began
 lanes Lanes.WebSocket.HubFrame.decode unreviewed: nothing served reached it when the check began
 lanes Lanes.WebSocket.HubFrame.encode unreviewed: nothing served reached it when the check began
-lanes Lanes.WebSocket.Message.toResponse unreviewed: nothing served reached it when the check began
-lanes Lanes.WebSocket.Msg unreviewed: nothing served reached it when the check began
-lanes Lanes.WebSocket.Opened unreviewed: nothing served reached it when the check began
-lanes Lanes.WebSocket.Options unreviewed: nothing served reached it when the check began
-lanes Lanes.WebSocket.OriginPolicy.resolve unreviewed: nothing served reached it when the check began
-lanes Lanes.WebSocket.Session.advance unreviewed: nothing served reached it when the check began
-lanes Lanes.WebSocket.Session.offer unreviewed: nothing served reached it when the check began
-lanes Lanes.WebSocket.binary unreviewed: nothing served reached it when the check began
-lanes Lanes.WebSocket.close unreviewed: nothing served reached it when the check began
 lanes Lanes.WebSocket.protocols unreviewed: nothing served reached it when the check began
-lanes Lanes.WebSocket.text unreviewed: nothing served reached it when the check began
+lanes Lanes.block unreviewed: neither public API nor reached from it
 lanes Lanes.brief unreviewed: nothing served reached it when the check began
 lanes Lanes.shortNames unreviewed: nothing served reached it when the check began
 lanes _private.Lanes.Lib.Crypto.Aead.0.Lanes.Aead.aesEncryptNative unreviewed: nothing served reached it when the check began
-lanes _private.Lanes.Lib.Crypto.Verify.0.Lanes.verifySpki unreviewed: nothing served reached it when the check began
 lanes _private.Lanes.Services.Postgres.IO.Core.0.Lanes.Postgres.Typed.DbMCore.advanceOnLine unreviewed: nothing served reached it when the check began
+lanes _private.Lanes.Services.Postgres.IO.Core.0.Lanes.Postgres.Typed.DbRunStep unreviewed: neither public API nor reached from it
+lanes _private.Lanes.Services.Postgres.IO.Core.0.Lanes.Postgres.Typed.runDbLiveAttempt unreviewed: neither public API nor reached from it
+lanes _private.Lanes.Services.Postgres.IO.Core.0.Lanes.Postgres.Typed.runDbLiveStage unreviewed: neither public API nor reached from it
+lanes _private.Lanes.Services.Postgres.IO.Core.0.Lanes.Postgres.Typed.runDbMLiveCore unreviewed: neither public API nor reached from it
+lanes _private.Lanes.Services.Postgres.IO.Core.0.Lanes.Postgres.Typed.takeHeldOrMemo unreviewed: neither public API nor reached from it
 lanes _private.Lanes.Services.Postgres.IO.Engine.0.Lanes.Postgres.BgListener unreviewed: nothing served reached it when the check began
 lanes _private.Lanes.Services.Postgres.IO.Engine.0.Lanes.Postgres.BgPool unreviewed: nothing served reached it when the check began
-lanes _private.Lanes.Services.S3.IO.Credentials.0.Lanes.S3.Credentials.runStep unreviewed: nothing served reached it when the check began
-lanes _private.Lanes.Web.IO.Client.0.Lanes.Http.Client.Pool.ExchangeOutcome unreviewed: nothing served reached it when the check began
-lanes _private.Lanes.Web.IO.Client.0.Lanes.Http.Client.Pool.closeConn unreviewed: nothing served reached it when the check began
-lanes _private.Lanes.Web.IO.Client.0.Lanes.Http.Client.Pool.exchangeOn unreviewed: nothing served reached it when the check began
-lanes _private.Lanes.Web.IO.Client.0.Lanes.Http.Client.Pool.isConnReusable unreviewed: nothing served reached it when the check began
-lanes _private.Lanes.Web.IO.Client.0.Lanes.Http.Client.Pool.loadTrusted unreviewed: nothing served reached it when the check began
-lanes _private.Lanes.Web.IO.Client.0.Lanes.Http.Client.Pool.openConn unreviewed: nothing served reached it when the check began
-lanes _private.Lanes.Web.IO.Client.0.Lanes.Http.Client.Pool.runFresh unreviewed: nothing served reached it when the check began
-lanes _private.Lanes.Web.IO.Client.0.Lanes.Http.Client.Pool.runOnce unreviewed: nothing served reached it when the check began
-lanes _private.Lanes.Web.IO.Client.0.Lanes.Http.Client.Pool.runnerFor unreviewed: nothing served reached it when the check began
-lanes _private.Lanes.Web.IO.Client.0.Lanes.Http.Client.PooledConn unreviewed: nothing served reached it when the check began
-lanes _private.Lanes.Web.IO.Client.0.Lanes.Http.Client.readResponseKeepAlive unreviewed: nothing served reached it when the check began
-lanes _private.Lanes.Web.IO.SignIn.0.Lanes.OAuth.SignIn.JwksAction unreviewed: nothing served reached it when the check began
-lanes _private.Lanes.Web.IO.SignIn.0.Lanes.OAuth.SignIn.call unreviewed: nothing served reached it when the check began
-lanes _private.Lanes.Web.IO.SignIn.0.Lanes.OAuth.SignIn.identify unreviewed: nothing served reached it when the check began
-lanes _private.Lanes.Web.IO.SignIn.0.Lanes.OAuth.SignIn.keysFor unreviewed: nothing served reached it when the check began
-lanes _private.Lanes.Web.IO.WebSocket.0.Lanes.WebSocket.checkUpgrade unreviewed: nothing served reached it when the check began
-lanes _private.Lanes.Web.IO.WebSocket.0.Lanes.WebSocket.drainMailboxes unreviewed: nothing served reached it when the check began
-lanes _private.Lanes.Web.IO.WebSocket.0.Lanes.WebSocket.handleOpen unreviewed: nothing served reached it when the check began
-lanes _private.Lanes.Web.IO.WebSocket.0.Lanes.WebSocket.handleUpgrade unreviewed: nothing served reached it when the check began
-lanes _private.Lanes.Web.IO.WebSocket.0.Lanes.WebSocket.messageToPush unreviewed: nothing served reached it when the check began
-lanes _private.Lanes.Web.IO.WebSocket.0.Lanes.WebSocket.postTo unreviewed: nothing served reached it when the check began
-lanes _private.Lanes.Web.IO.WebSocket.0.Lanes.WebSocket.runActions unreviewed: nothing served reached it when the check began
-lanes _private.Lanes.Web.IO.WebSocket.0.Lanes.WebSocket.serveStandalone unreviewed: nothing served reached it when the check began
-lanes _private.Lanes.Web.IO.WebSocket.0.Lanes.WebSocket.wsDispatch unreviewed: nothing served reached it when the check began
 counter Counter.Op unreviewed: nothing served reached it when the check began
 counter Counter.Op.kind unreviewed: nothing served reached it when the check began
 chat Chat.Op unreviewed: nothing served reached it when the check began

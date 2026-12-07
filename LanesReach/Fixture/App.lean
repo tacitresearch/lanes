@@ -1,4 +1,4 @@
-/-! A served program with a function its replacement left behind (`LanesReach/Main.lean`, `--fixture`). -/
+/-! A served library with a function its replacement left behind (`LanesReach/Main.lean`, `--fixture`). -/
 
 namespace LanesReach.Fixture
 
@@ -23,6 +23,11 @@ def forgotten (n : Nat) : Nat := n + 1
 def loop (s : State) : Nat → State
   | 0 => s
   | n + 1 => loop (stepTyped s 1) n
+
+def sent (n : Nat) : Nat := n * 2
+
+/-- Public API: the server does not call it, and no application has to. -/
+def client (n : Nat) : Nat := sent n
 
 def serve (n : Nat) : Nat := runSql (loop ⟨0⟩ n)
 

@@ -1,0 +1,13 @@
+import LanesReach.Fixture.Site
+
+/-! Theorems of the application: about what `start` runs, about what it does not, and about the library. -/
+
+namespace LanesReach.Fixture
+
+theorem page_serve (n : Nat) : page n = serve n + 1 := rfl
+
+theorem orphan_eq (n : Nat) : orphan n = n + 2 := rfl
+
+theorem step_zero (s : State) : (step s 0).count = s.count := rfl
+
+end LanesReach.Fixture
