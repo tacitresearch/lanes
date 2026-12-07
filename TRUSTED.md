@@ -222,19 +222,16 @@ Trusted of every C file (`native/`):
 `Lanes/Web/IO/Cores/Offload.lean`, 168 lines\
 `Lanes/Web/IO/Cores/Types.lean`, 87 lines\
 `Lanes/Web/IO/Cores/Acceptor.lean`, 116 lines\
-`Lanes/Web/IO/Cores/Loop.lean`, 1023 lines\
+`Lanes/Web/IO/Cores/Loop.lean`, 993 lines\
 `Lanes/Web/IO/Hub.lean`, 239 lines\
-`Lanes/Web/IO/WebSocket.lean`, 210 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 130 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
 `native/loop.c`, 1220 lines
 
 - **Does:** `Http.serveDispatch` serves on threads, each on a CPU of its own with a loop over its
   sockets, and one more that accepts, what stands behind each core's gate (`Cores.Behind`):
-  typed `EffectRouter`s (`Http.App.serveEffect`, `Http.App.effectRouterOnLoops`,
-  `Http.App.effectRouter`), WebSocket connections with `Http.Hub` (`Http.App.websocket`, and
-  first-class WebSocket routes inside `Http.App.serveEffect`), and pure request handlers
-  (`Http.App.respond`). The C binds non-blocking TCP sockets, their readiness (epoll, kqueue, or
+  typed `EffectRouter`s with their WebSocket routes and `Http.Hub` (`Http.App.serveEffect`), and
+  pure request handlers (`Http.App.respond`). The C binds non-blocking TCP sockets, their readiness (epoll, kqueue, or
   experimental wepoll/IOCP on Windows) and a wake pipe. The Lean does what `Acceptor.next`,
   `Acceptor.decide`, `Acceptor.offered`, `Acceptor.settle`, `Conn.step`, `Gate.Pending.admit`,
   `Gate.Pending.receive`, `Gate.Pending.expire`, `EffectRouter.decide`, `Ops.front`,
@@ -262,12 +259,15 @@ Trusted of every C file (`native/`):
   - *Prepare.* `Cores.Dispatch.prepare` is applied to every request before
     it has an id or reaches what stands behind the gate, a read included, so what it removes (a
     password, a cookie) never enters the system.
-  - *Pulls answered on the core.* A pull of a request that streams that `ServerConfig.pulled`
-    answers is answered so on the core's thread, as the system's answer to it would be, and does
-    not enter the gate. The function runs on the core's thread, so it must not wait: the
-    application's obligation, which `BaseIO` does not enforce.
+  - *Pulls, pieces and aborts answered on the core.* A pull of a response that streams is
+    answered by `ServerConfig.onPull`, a piece of a body that streams is taken by
+    `ServerConfig.onPiece`, and a body cut short is told to `ServerConfig.onAbort`, each on the
+    core's thread; none enters the gate. A pull no hook answers cuts the response short
+    (`Cores.unpulled`), and a piece no hook takes refuses the rest of the body (`Cores.untaken`).
+    The functions run on the core's thread, so they must not wait: the application's obligation,
+    which `BaseIO` does not enforce.
   - *Offload.* Work in IO a core runs off its thread (`Core.offload`, a request's `arrive` and
-    a store's driver through `Cores.Seat.offload` its clients) is a job in one queue of the
+    what stands behind the gate through `Cores.Place.offloadCancellable`) is a job in one queue of the
     cores, `Cores.Shared.jobs`, which `offloadThreads`
     threads take in turn. A job is given the work, a reference for its outcome, the call's
     number and the wake pipe, and none of the core's state: what tells the call's waiter stays
@@ -332,14 +332,13 @@ Trusted of every C file (`native/`):
 ### Serving with a store
 
 `Lanes/Web/IO/Store.lean`, 44 lines\
-`Lanes/Web/IO/Router.lean`, 670 lines
+`Lanes/Web/IO/Router.lean`, 617 lines
 
-- **Trusted:** `Http.App.serveEffect` / `Http.App.effectRouterOnLoops` run pure `RouteEff`
-  branches inline on the core loop, dispatch `.query`, `.liveQuery`, and `.txn` directly to each
+- **Trusted:** `Http.App.serveEffect` runs pure `RouteEff` branches inline on the core loop, dispatch `.query`, `.liveQuery`, and `.txn` directly to each
   core's `Cores.EffectDriver`, and offload `.hashPassword`, `.verifyPassword`, `.httpCall`, `.ext`,
-  and `.ext`-bearing streaming pulls via `Cores.Place.offloadCancellable`. `Http.App.effectRouter`
-  adapts a blocking `EffectExecutor` via `EffectExecutor.toBackend` onto the same cancellable
-  offload pool, mapping timeouts to `.unknown` and refusals to `.failed`. `Db.Counts` applies
+  and `.ext`-bearing streaming pulls via `Cores.Place.offloadCancellable`. A socket's correlated
+  calls are admitted, completed and expired as `Effect.WsCalls` returns, and a request for a
+  socket's route that does not ask to switch is answered `Effect.wsUpgradeRequired`. `Db.Counts` applies
   `Tally` to its references with `modify`, which Lean makes atomic: a store's driver on a core
   writes that core's own (`Counts.part`), offloaded callers write one together, and `read` adds
   them.
@@ -709,7 +708,7 @@ rolls back, for the oracle and an application's checks only (`Lanes.Services.Pos
   URL (`LanesTests/Sqlite/Store.lean` exercises it; what `lanes new` writes refuses it): its connections
   managed by `Lanes.Pool.Runner` (bounded by `checkoutTimeout_ms`), each attempt on a free one off the
   thread that asked, its start, its calls and its ids. On tasks an attempt runs on Lean's managed task
-  pool; on loops on an offload thread of the server (`Cores.Seat.offload`), and the core's driver
+  pool; on loops on an offload thread of the server (`Cores.Place.offloadCancellable`), and the core's driver
   (`Database.Core`) waits out each backoff.
 - **Trusted:**
   - A connection is given back in `try/finally` only once its attempt has ended, so no two attempts
@@ -852,8 +851,8 @@ rolls back, for the oracle and an application's checks only (`Lanes.Services.Pos
 `Lanes/Services/Postgres/EngineState.lean`, 713 lines\
 `Lanes/Services/Postgres/CoreState.lean`, 400 lines\
 `Lanes/Web/LiveState.lean`, 444 lines\
-`Lanes/Web/CoresTypes.lean`, 226 lines\
-`Lanes/Web/ServerConfig.lean`, 124 lines
+`Lanes/Web/CoresTypes.lean`, 161 lines\
+`Lanes/Web/ServerConfig.lean`, 131 lines
 
 - **Does:** Pure state structures, step transitions, and configuration types extracted from the
   PostgreSQL engine/core loops, live-route server hub, and per-core HTTP runtime (`IO/` shells).

@@ -429,19 +429,16 @@ lanes_data schema UploadDb where
   uploads : Int64 => UploadRow := uploads
 
 inductive UploadQ where
-  | start
   | piece (head : ReqId) (bytes : ByteArray) (last : Bool)
   | abort (head : ReqId)
   deriving DecidableEq, Repr
 
 inductive UploadA where
-  | silent
   | taken
-  | done (head : ReqId) (total sum : Nat)
+  | done (total sum : Nat)
   deriving DecidableEq, Repr
 
 def uploadTxn : UploadQ → TxnM UploadDb UploadA
-  | .start => return .silent
   | .abort head => do
     discard <| UploadDb.uploadsRef.delete (Int64.ofNat head)
     return .taken
@@ -453,78 +450,80 @@ def uploadTxn : UploadQ → TxnM UploadDb UploadA
     let total := size0 + bytes.size
     if last then
       discard <| UploadDb.uploadsRef.delete (Int64.ofNat head)
-      return .done head total (b * 65536 + a)
+      return .done total (b * 65536 + a)
     else
       discard <| UploadDb.uploadsRef.upsert
         { id := Int64.ofNat head, size := Int64.ofNat total, s1 := Int64.ofNat a, s2 := Int64.ofNat b }
       return .taken
 
-def uploadDispatch : Cores.Dispatch (ReqId × UploadQ) where
+def uploadDispatch : Cores.Dispatch ReqId where
   decode id r :=
-    match Stream.msg? r with
-    | some (.piece head _ bytes last) =>
-      if r.path == ["upload"] then .ok (id, .piece head bytes last)
-      else .error (.text "no" 404)
-    | some (.abort head) => .ok (id, .abort head)
-    | some (.pull _ index lastId) =>
-      if r.path == ["count"] then
-        .error (if index < 3 then Response.part s!"{index}\n".toUTF8 else Response.finished)
-      else if r.path == ["later"] then
-        .error (match index with
-          | 0 => Response.nothing
-          | 1 => Response.part "late\n".toUTF8
-          | _ => Response.finished)
-      else if r.path == ["events"] then
-        let k := ((lastId.bind String.toNat?).map (· + 1)).getD 0
-        .error (if k < 3 then Sse.Event.response { data := s!"e{k}", id := some s!"{k}" }
-          else Response.finished)
-      else .error (.text "no" 404)
-    | none =>
-      if r.path == ["upload"] then .ok (id, .start)
-      else if r.path == ["count"] || r.path == ["later"] then .error Response.stream
-      else if r.path == ["events"] then .error Response.events
-      else .error (.text "no" 404)
+    if r.path == ["upload"] then .ok id
+    else if r.path == ["count"] || r.path == ["later"] then .error Response.stream
+    else if r.path == ["events"] then .error Response.events
+    else .error (.text "no" 404)
 
+def uploadPull (head : Request) (_headId index : Nat) (lastId : Option String) :
+    BaseIO (Option Response) :=
+  return match head.path with
+    | ["count"] => some (if index < 3 then Response.part s!"{index}\n".toUTF8 else Response.finished)
+    | ["later"] => some (match index with
+      | 0 => Response.nothing
+      | 1 => Response.part "late\n".toUTF8
+      | _ => Response.finished)
+    | ["events"] =>
+      let k := ((lastId.bind String.toNat?).map (· + 1)).getD 0
+      some (if k < 3 then Sse.Event.response { data := s!"e{k}", id := some s!"{k}" }
+        else Response.finished)
+    | _ => none
+
+/-- An upload's head waits at the gate while `onPiece` takes its pieces in one transaction each;
+the last piece answers the head with the size and checksum. -/
 def uploadApp (mem : Db.Memory.Database) : Http.App where
-  run config :=
-    serveDispatch uploadDispatch (fun _ => return fun place => return {
-      forward := fun (id, q) => do
-        match ← mem.runTxn (uploadTxn q) with
-        | .ok .silent => pure ()
-        | .ok .taken => place.answer (id, Response.taken)
-        | .ok (.done head total sum) =>
-          place.answer (head, .text s!"{total} bytes, Adler-32 {sum}\n")
-        | .aborted _ | .failed _ => place.answer (id, .text "failed" 503)
-        | .unknown _ => place.answer (id, .text "unknown" 504)
-        return true
-      ready := fun _ _ => pure ()
-      turn := pure false
-      tick := pure ()
-      wakeAt := pure none
-      stop := pure () }) config
+  run config := do
+    let places ← IO.mkRef ({} : Std.HashMap Nat Cores.Place)
+    serveDispatch uploadDispatch (fun _ => return fun place => do
+      places.modify (·.insert place.index place)
+      return {
+        forward := fun _ => return true
+        ready := fun _ _ => pure ()
+        turn := pure false
+        tick := pure ()
+        wakeAt := pure none
+        stop := pure () })
+      { config with
+        onPull := some uploadPull
+        onPiece := some fun head headId _ data last => do
+          if head.path != ["upload"] then return .text "no" 404
+          match ← mem.runTxn (uploadTxn (.piece headId data last)) with
+          | .ok (.done total sum) =>
+            if let some place := (← places.get)[Cores.coreOf headId]? then
+              place.answer (headId, .text s!"{total} bytes, Adler-32 {sum}\n")
+            return Response.taken
+          | .ok .taken => return Response.taken
+          | .aborted _ | .failed _ => return .text "failed" 500
+          | .unknown _ => return .text "unknown" 504
+        onAbort := some fun headId => discard <| mem.runTxn (uploadTxn (.abort headId)) }
 
 def endlessApp : Http.App :=
   Http.App.respond fun r =>
-    if r.path == ["events"] then
-      if (Stream.msg? r).isSome then Response.nothing else Response.events
-    else .text "no" 404
+    if r.path == ["events"] then Response.events else .text "no" 404
 
 def timedHandle (r : Request) : Response :=
-  match Stream.msg? r with
-  | some (.pull _ index _) =>
-    match index with
-    | 0 | 2 => Sse.Event.response { data := toString r.arrived_ms, id := some s!"{index}" }
+  if r.path != ["events"] then .text (toString r.arrived_ms)
+  else if r.arrived_ms == 0 then .text "no time" 500
+  else Response.events
+
+def timedPull (head : Request) (_headId index : Nat) (_after : Option String) :
+    BaseIO (Option Response) :=
+  return some (match index with
+    | 0 | 2 => Sse.Event.response { data := toString head.arrived_ms, id := some s!"{index}" }
     | 1 => Response.nothing
-    | _ => Response.finished
-  | some (.piece ..) | some (.abort _) => .text "no" 404
-  | none =>
-    if r.path != ["events"] then .text (toString r.arrived_ms)
-    else if r.arrived_ms == 0 then .text "no time" 500
-    else Response.events
+    | _ => Response.finished)
 
 def arrivalTest : Async (List (String × Bool)) := do
   let server ← Http.serve (.respond timedHandle)
-      { port := 0, streams := some (·.path == ["events"]), poll_ms := 20 }
+      { port := 0, streams := some (·.path == ["events"]), poll_ms := 20, onPull := some timedPull }
   let port := server.port
   let before ← Clock.wallMs
   let plain ← (Client.fetch port { method := .get, path := ["when"] } : IO Response)
@@ -561,7 +560,8 @@ def streamTest : Async (List (String × Bool)) := do
     { method := .get, path := ["events"], headers := [("last-event-id", "1")] } (·.length ≥ 1) : IO _)
   server.stop
   let quiet ← Http.serve endlessApp
-      { port := 0, streams := some uploadStreams, poll_ms := 20, heartbeat_ms := 50 }
+      { port := 0, streams := some uploadStreams, poll_ms := 20, heartbeat_ms := 50
+        onPull := some fun _ _ _ _ => return some Response.nothing }
   let quietPort := quiet.port
   background do
     discard <| (Client.events quietPort { method := .get, path := ["events"] } (fun _ => false) 1500 : IO _)
@@ -598,37 +598,15 @@ def streamTest : Async (List (String × Bool)) := do
 def hangUpTest : Async (List (String × Bool)) := do
   let poll_ms := 10
   let count ← IO.mkRef 0
-  let tallyDispatch : Cores.Dispatch (ReqId × Bool) := {
-    decode := fun id r =>
-      if r.path == ["events"] then
-        if (Stream.msg? r).isSome then .ok (id, true)
-        else .error Response.events
-      else if r.path == ["pulls"] then .ok (id, false)
-      else .error (.text "no" 404)
-  }
-  let tallyApp : Http.App := {
-    run := fun config =>
-      serveDispatch tallyDispatch (fun _ => return fun place => return {
-        forward := fun (id, isPull) => do
-          if isPull then
-            count.modify (· + 1)
-            place.answer (id, Response.nothing)
-          else
-            let n ← count.get
-            place.answer (id, .text s!"{n}")
-          return true
-        ready := fun _ _ => pure ()
-        turn := pure false
-        tick := pure ()
-        wakeAt := pure none
-        stop := pure () }) config
-  }
+  let tallyApp : Http.App := .respond fun r =>
+    if r.path == ["events"] then Response.events else .text "no" 404
   let server ← Http.serve tallyApp
-      { port := 0, streams := some (·.path == ["events"]), poll_ms, heartbeat_ms := 600000 }
+      { port := 0, streams := some (·.path == ["events"]), poll_ms, heartbeat_ms := 600000
+        onPull := some fun _ _ _ _ => do
+          count.modify (· + 1)
+          return some Response.nothing }
   let port := server.port
-  let pulls : Async Nat := do
-    let r ← (Client.fetch port { method := .get, path := ["pulls"] } : IO Response)
-    return ((String.fromUTF8? r.body).bind String.toNat?).getD 0
+  let pulls : Async Nat := count.get
   discard <| (Client.events port { method := .get, path := ["events"] } (fun _ => false) 300 : IO _)
   let left ← pulls
   let start ← IO.monoMsNow

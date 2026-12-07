@@ -357,7 +357,7 @@ def pulled (r : Runner) (request : Request) (after : Option String)
     return resp
   | none => return Response.finished
 
-/-- Typed live stream pull called directly by `Cores` without colon-header encoding (#647). -/
+/-- A live stream's pull, called by `Cores` through `ServerConfig.onPull` (#647). -/
 def pullTyped (r : Runner) (head : Request) (headId : ReqId) (index : Nat) (after : Option String) :
     BaseIO (Option Response) := do
   if head.method != .get || head.path != streamPath then return none

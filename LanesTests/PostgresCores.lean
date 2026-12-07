@@ -11,7 +11,7 @@ import LanesTests.PostgresTls
 /-!
 The typed store's driver on a core's loop (`Lanes/Services/Postgres/IO/Core.lean`) against a
 live PostgreSQL, with `LANES_POSTGRES` set: the stores of `LanesTests/PostgresStore.lean`, served by
-`Http.start` and `Http.App.router` on `Postgres.Database`, on one loop and asked over HTTP.
+`Http.serve` and `Http.App.serveEffect` on `Postgres.Database`, on one loop and asked over HTTP.
 
 A transaction commits and a query reads it, a query's attempt is read only, calls take ids of
 two blocks in turn, writes of one row from two connections at once lose no update, and the
@@ -136,7 +136,7 @@ def countOn (db : Database) : IO (Bool × Nat × String) := do
   let at_ := server.port
   let counted ← get at_ "count"
   server.stop.block
-  return (server.offloaded.isNone && server.cores == 1, counted)
+  return (server.cores == 1, counted)
 
 def countWith (cfg : Postgres.Client.Config) : IO (Bool × Nat × String) := do
   countOn ({ pool := ← Pool.new cfg { max := 2 } } : Database)
@@ -216,7 +216,7 @@ def live : IO (List (String × Bool)) := do
   let server ← Http.serve (App.serveEffect asksRouter (db.effectBackendTxnM PgStoreDb))
     { port := 0, cores := 1, offload_max := 0 }
   let at_ := server.port
-  let served := server.offloaded.isNone && server.cores == 1
+  let served := server.cores == 1
   let added ← get at_ "add"
   let counted ← get at_ "count"
   let mode ← get at_ "mode"
@@ -243,7 +243,7 @@ def live : IO (List (String × Bool)) := do
     { port := 0, cores := 1, offload_max := 0 }
   let at_ := server.port
   let onLoop ← get at_ "none"
-  let servedNone := server.offloaded.isNone && server.cores == 1
+  let servedNone := server.cores == 1
   server.stop.block
   return (← named host port) ++ [
     ("postgres on a loop: a store in the clear at an address is served on a loop",

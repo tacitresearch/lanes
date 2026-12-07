@@ -374,7 +374,7 @@ def reload (dir : System.FilePath) (trust next : Tls.Trust) : Async (List (Strin
 
 /-- A WebSocket over TLS: the handshake, a text echoed to its sender, and a close at `stop`. -/
 def webSocket (dir : System.FilePath) (trust : Tls.Trust) : Async (List (String × Bool)) := do
-  let server ← Http.serve (.websocket (LanesTests.WebSocket.roomHandler LanesTests.WebSocket.wsConfig))
+  let server ← Http.serve (LanesTests.WebSocket.roomApp LanesTests.WebSocket.wsConfig)
       { port := 0, tls := some (tlsOf dir "good") }
   let port := server.port
   let .ok p ← dial port trust | do
