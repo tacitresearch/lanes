@@ -164,13 +164,13 @@ def live : IO (List (String × Bool)) := do
     let .ok () ← store.declareSchema [queue.table] | return false
     let ref := Jobs.JobRow.standaloneRef queue.name
     let ranRef ← IO.mkRef ([] : List Int64)
-    let wcfg : Worker.Config Bool := { classify := fun ok => if ok then .ok else .retry "no" }
-    let typed := store.typedStore (queue.workerCmdHandler ref wcfg.jobs)
-    let worker ← Worker.startDbM wcfg queue ref typed
-      (fun _run _deadline work => do
-        ranRef.modify (· ++ [work])
-        return some true)
-      (poll_ms := 20)
+    let wcfg : Lease.Config Bool := { classify := fun ok => if ok then .ok else .retry "no" }
+    let io : Performer _ String (Lease.Call Int64) Bool :=
+      { txn := fun kind t => store.runTxn t kind, query := fun kind q => store.runQuery q kind
+        call := fun call _ => do
+          ranRef.modify (· ++ [call.work])
+          return .answer true }
+    let worker ← Worker.start wcfg.jobs (Lease.program queue ref wcfg fun _ _ => pure ()) io (poll_ms := 20)
     let .ok (.added _) ← store.runTxn (queue.enqueueM ref "k-77" 77 0) "enq"
       | worker.stop; return false
     let mut done := false
@@ -182,6 +182,6 @@ def live : IO (List (String × Bool)) := do
 
   return
     [ ("typed-db live: SQLite runs TableRef getMany, countWhere, replace, and scanWhere", sqliteOk),
-      ("typed-db live: Worker.startDbM runs decoupled from HTTP router", workerOk) ]
+      ("typed-db live: Worker.start runs decoupled from HTTP router", workerOk) ]
 
 end LanesTests.TypedDb

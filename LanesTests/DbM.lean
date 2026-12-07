@@ -279,13 +279,14 @@ def testJobsHardening : Bool :=
       | some r => r.status == Jobs.Status.failed.code && r.note == "unreadable job payload"
       | none => false
     | _ => false
-  -- 6. finishAllM per-job abort isolation
+  -- 6. finishM on an unreadable row records nothing, and the next job's finish still counts
   let validJob : Jobs.Job (String × Int64) := { jFresh with id := 10, lease := 1 }
   let dbBatch : (Jobs.JobRow.StandaloneDb emailQueue.name) :=
     (TableMap.empty.upsert 10 (emailQueue.encodeJobRow validJob)).upsert 99 corruptRow
-  let batchOutcomes : List Jobs.Outcome :=
-    [{ id := 99, lease := 0, verdict := .ok }, { id := 10, lease := 1, verdict := .ok }]
-  let isolateOk := match runJ (emailQueue.finishAllM ref {} 50 batchOutcomes) dbBatch with
+  let isolateOk := match runJ (do
+      let bad ← emailQueue.finishM ref {} 99 0 50 .ok
+      let good ← emailQueue.finishM ref {} 10 1 50 .ok
+      return [bad, good]) dbBatch with
     | .ok ([false, true], db', _) =>
       match (db'.entries.map (·.2)).filterMap emailQueue.decodeJobRow with
       | [j'] => j'.id == 10 && j'.status == .done
@@ -680,8 +681,10 @@ def testJobsDbM : Bool :=
         let rolledBack := match (mailQueue.finishWithM mailRef cfg abortHook j100.id j100.lease 30 .ok).run m ids 0 dbClaimed with
           | .error "saga rollback" => true
           | _ => false
-        let finished := match (mailQueue.finishAllM (E := String) mailRef cfg 30
-            [⟨j100.id, j100.lease, .ok⟩, ⟨999, 0, .ok⟩]).run m ids 0 dbClaimed with
+        let finished := match (do
+            let counted ← mailQueue.finishM (E := String) mailRef cfg j100.id j100.lease 30 .ok
+            let absent ← mailQueue.finishM mailRef cfg 999 0 30 .ok
+            return [counted, absent] : TxnM _ _).run m ids 0 dbClaimed with
           | .ok ([true, false], dbDone, _) =>
             let cancelled := match (mailQueue.cancelM (E := String) mailRef "k2").run m ids 0 dbDone with
               | .ok (true, dbCan, _) =>
@@ -807,33 +810,13 @@ def testDbMCheckAndDst : Bool :=
     | some a =>
       let _ ← miniRef.upsert { a with balance := a.balance + delta }
       return true
-  let prop : Check.Property (DbM.CheckWorld MiniDb String Int64 Bool) :=
-    .always "balances non-negative" fun w => w.dbs.all miniDbNonNeg
-  let cfg : DbM.CheckConfig := {
-    store := { calls_max := 2 }
-    fault := { mayCrash := true }
-    storeFails := true
-    storeUnknown := true }
-  let rep := DbM.checkModel soundExec init [(0, 5), (1, -3)] [prop] cfg { maxStates := 5000 }
-  let dstOk := (DbM.dst soundExec init [(0, 5), (1, -3)] [prop] cfg { runs := 40, maxSteps := 20 }).ok
-  let dstBug := !(DbM.dst buggyExec init [(0, -25)] [prop] cfg { runs := 40, maxSteps := 20 }).ok
-  -- Compose with an external Outside service via DbM.dstWithOutside
-  let extOut : Model.Outside (DbM.CheckIn String Int64 Bool) (DbM.CheckOut String Int64 Bool) Nat := {
-    init := 0
-    allow := fun n x =>
-      match x with
-      | .request id _ => if id == n && n < 2 then some (n + 1) else none
-      | .store _ => none
-    observe := fun n _ => n }
-  let extSamples : DbM.OutsideDriver MiniDb String Int64 Bool Nat → List (DbM.CheckIn String Int64 Bool) :=
-    fun d => if d.2 < 2 then [.request d.2 5] else []
-  let outProp : Check.Property (DbM.OutsideWorld Unit (DbM.CheckIn String Int64 Bool)
-      (DbM.CheckOut String Int64 Bool) MiniDb String Int64 Bool Nat) :=
-    .always "outside balances non-negative" fun w => w.dbs.all miniDbNonNeg
-  let dstExtOk := (DbM.dstWithOutside (DbM.checkProcess String Int64 Bool) soundExec init
-    (DbM.checkStorePort String Int64 Bool) extOut extSamples [outProp] cfg
-    (opts := { runs := 30, maxSteps := 20 })).ok
-  rep.ok && dstOk && dstBug && dstExtOk
+  let prop : Check.Property (Check.Service.State Int64 MiniDb Unit (Outcome String Bool) Unit) :=
+    .always "balances non-negative" fun s => miniDbNonNeg s.db
+  let app exec requests := Check.Service.transactions exec init requests { storeFails := 1, storeUnknowns := 1 }
+  let rep := Check.search (Check.Service.model (app soundExec [5, -3])) [prop] { maxStates := 5000 }
+  let dst exec requests := Check.dstWithRole (Check.Service.model (app exec requests)) [prop]
+    Check.Service.Label.role { runs := 40, maxSteps := 20 }
+  rep.ok && (dst soundExec [5, -3]).failure.isNone && (dst buggyExec [-25]).failure.isSome
 
 def testMigrationConsolidation : Bool :=
   let t0 : Table := {
@@ -866,20 +849,17 @@ def testMigrationConsolidation : Bool :=
     | _ => false
   opsCountOk && pgOk && sqOk && schemaOk
 
-/-- Live `Worker.startDbM` throughput test: with `poll_ms := 1000` and `batch_max := 4`, enqueuing
-32 jobs must finish in well under `1500ms` (proving the old ~16 jobs/s sleep-between-batches cap
-is removed via immediate `Lanes.Hint` re-polling). -/
+/-- With `poll_ms := 1000` and `batch_max := 4`, 32 jobs finish well under 1500 ms: a round that
+found work is followed at once by the next. -/
 def live : IO (List (String × Bool)) := do
   let mem ← Db.Memory.Database.new
   let .ok () ← mem.declareSchema [mailQueue.table]
     | return [("jobs worker DbM: declareSchema", false)]
-  let cfg : Db.Worker.Config Bool := {
+  let cfg : Db.Lease.Config Bool := {
     jobs := { attempts_max := 2, lease_ms := 5000, batch_max := 4 }
-    finish_max := ⟨4, by decide⟩
     classify := fun
       | true => .ok
       | false => .retry "retry" }
-  let store := mem.typedStore (mailQueue.workerCmdHandler mailRef cfg.jobs)
   let totalJobs : Nat := 32
   let mut enqOk := true
   for i in [:totalJobs] do
@@ -889,12 +869,14 @@ def live : IO (List (String × Bool)) := do
     | .ok (.added _) => pure ()
     | _ => enqOk := false
   let doneCount ← IO.mkRef 0
-  let perform (_run : Jobs.Run) (_deadline_ms : Nat) (_work : MailJob) :
-      Std.Async.Async (Option Bool) := do
+  let perform (_ : Db.Lease.Call MailJob) (_ : Nat) : Std.Async.Async (Rpc.Reply Bool) := do
     doneCount.modify (· + 1)
-    return some true
+    return .answer true
+  let io : Db.Performer _ String (Db.Lease.Call MailJob) Bool :=
+    { txn := fun kind t => mem.runTxn t kind, query := fun kind q => mem.runQuery q kind, call := perform }
   let t0 ← IO.monoMsNow
-  let .ok worker ← IO.wait (← (Db.Worker.startDbM cfg mailQueue mailRef store perform (poll_ms := 1000)).asTask)
+  let .ok worker ← IO.wait (← (Db.Worker.start cfg.jobs
+      (Db.Lease.program mailQueue mailRef cfg fun _ _ => return ()) io (poll_ms := 1000)).asTask)
     | return [("jobs worker DbM: starts worker", false)]
   let finishedInTime ← do
     let mut ok := false
@@ -912,7 +894,7 @@ def live : IO (List (String × Bool)) := do
     | .ok [] => true
     | _ => false
   return [
-    ("jobs worker DbM: Worker.startDbM drains 32 jobs with poll_ms=1000 in <1500ms (no 16 jobs/s cap)",
+    ("jobs worker DbM: Worker.start drains 32 jobs with poll_ms=1000 in <1500ms (no 16 jobs/s cap)",
       enqOk && finishedInTime && finalDone == totalJobs && noneDue && elapsed_ms < 1500) ]
 
 def tests : List (String × Bool) :=

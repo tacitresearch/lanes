@@ -5,32 +5,10 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Web.IO.Client
-public import Lanes.Web.IO.Store
-public import Lanes.Db.Jobs
-public import Lanes.Db.Worker
-public import Lanes.Lib.Crypto.Random
+public import Lanes.Db.Lease
 public import Lanes.Lib.Net.IO.Hint
-public import Lanes.Runtime.IO.Clock
-public import Lanes.Web.IO.Ops
-public import Std.Sync.Channel
 
-/-!
-The worker of a jobs table (`Lanes/Db/Worker.lean`) on a store, and an attempt whose work is a
-call to another service.
-
-`Worker.startDbM`, `Worker.startDbMWith`, and `Worker.startWith` run `Worker.step` directly on a
-bounded channel and perform what it emits: a store call goes to the `TypedStoreE` (`DbM`) or
-`Calls`, and an attempt goes to `perform` on a tracked task of its own, handing the answer (or
-`unknown`) back as `Worker.In.ran`. A ticker waits on a cancellable `Hint` up to `poll_ms` and
-wakes immediately whenever a batch finishes or frees slots after work was found, avoiding the
-~16 jobs/s sleep cap while staying idle when the queue is empty.
-
-`Worker.stop` wakes and joins the ticker immediately, drains and joins every in-flight HTTP/DB
-task, and flushes all buffered `state.answers` to the store before returning.
-
-`Jobs.http` is an attempt through the HTTP client: the run's key (`Run.sentKey`) goes in `header`,
-the same for every attempt of the run.
--/
+/-! The lease worker (`Lanes/Db/Lease.lean`) on a store: it performs each step of a round's or an attempt's program, and an attempt over HTTP. -/
 
 public section
 
@@ -43,16 +21,19 @@ def replaceKey (header key : String) (call : Http.Client.Call) : Http.Client.Cal
   { call with request := { call.request with
     headers := call.request.headers.filter (·.1.toLower != header.toLower) ++ [(header, key)] } }
 
-/-- Make the call under its key (`Run.sentKey`), cut off at the attempt's deadline or the
-client's timeout, whichever is shorter: the response, or `none` when there is none. `name`
-makes the key unique beyond the table (the table's name, say). `named` gives a key the
-application chose, from the work, for a job whose calls it also makes itself. -/
+/-- Make the call under its run's key (`Run.sentKey`), cut off at the attempt's deadline or the
+client's timeout, whichever is shorter. `name` makes the key unique beyond the table. `named`
+gives a key the application chose, from the work, for a job whose calls it also makes itself. -/
 def http (config : Http.Client.Config) (name : KeyName) (header : String := "Idempotency-Key")
     (named : Http.Client.Call → Option KeyName := fun _ => none) :
-    Run → Nat → Http.Client.Call → Async (Option Http.Response) :=
-  fun run deadline_ms call =>
-    Http.Client.exchange (replaceKey header (run.sentKey name (named call)) call)
+    Lease.Call Http.Client.Call → Nat → Async (Rpc.Reply Http.Response) :=
+  fun call deadline_ms => do
+    let response ← Http.Client.exchange
+      (replaceKey header (call.run.sentKey name (named call.work)) call.work)
       { config with timeout_ms := min config.timeout_ms deadline_ms }
+    return match response with
+      | some r => .answer r
+      | none => .unknown
 
 end Lanes.Db.Jobs
 
@@ -60,197 +41,79 @@ namespace Lanes.Db
 
 open Std Std.Async Lanes.Db.Jobs
 
-structure Worker {W R : Type} (cfg : Worker.Config R) where
-  private inbox : Std.CloseableChannel (Worker.In W R)
+/-- What performs a program's steps: the store's transactions and queries by kind (as
+`Database.runTxn` and `Database.runQuery` take them), and the outside call under its deadline. -/
+structure Performer (S : Type) [Tables S] (E Q A : Type) where
+  txn : ∀ {β : Type}, String → TxnME S E β → Async (Outcome E β)
+  query : ∀ {β : Type}, String → QueryME S E β → Async (Outcome E β)
+  call : Q → Nat → Async (Rpc.Reply A)
+
+/-- Perform the program's steps in order. A step that throws is answered `unknown`. -/
+def Program.perform {S E Q A R : Type} [Tables S] (io : Performer S E Q A) (kind : String) :
+    Program S E Q A R → Async R
+  | .done result => pure result
+  | .query q k => do
+    let outcome ← match ← observing (io.query kind q) with
+      | .ok o => pure o
+      | .error e => pure (.unknown (toString e))
+    perform io kind (k outcome)
+  | .txn t k => do
+    let outcome ← match ← observing (io.txn kind t) with
+      | .ok o => pure o
+      | .error e => pure (.unknown (toString e))
+    perform io kind (k outcome)
+  | .call request deadline_ms k => do
+    let reply ← match ← observing (io.call request deadline_ms) with
+      | .ok r => pure r
+      | .error _ => pure .unknown
+    perform io kind (k reply)
+
+structure Worker where
   private stopping : IO.Ref Bool
   private wake : Lanes.Hint
-  private active : IO.Ref (Std.HashMap Nat (Option (AsyncTask Unit)))
   private ticker : Task (Except IO.Error Unit)
-  private loop : Task (Except IO.Error Unit)
 
-variable {W R : Type}
+def Lease.Start.kind {W : Type} : Lease.Start W → String
+  | .round _ => "jobs.claim"
+  | .attempt _ => "jobs.finish"
 
-private def drainActive (active : IO.Ref (Std.HashMap Nat (Option (AsyncTask Unit)))) : Async Unit := do
-  repeat
-    let running ← active.get
-    if running.isEmpty then break
-    let mut waited := false
-    for (_, mt) in running.toList do
-      match mt with
-      | some t =>
-        discard <| observing (await t)
-        waited := true
-      | none => pure ()
-    unless waited do Std.Async.sleep 1
-
-private def flushRemainingFn (cfg : Worker.Config R)
-    (callStore : Req → Async (Db.Result (Ans W))) (clock : Clock.Wall) (state : Worker.State) :
-    IO Unit := do
-  let pending := state.sent ++ state.answers
-  if pending.isEmpty then return
-  let now_ms := Int64.ofNat (← clock.now)
-  let mut rest := pending
-  while !rest.isEmpty do
-    let batch := rest.take cfg.finish_max.val
-    rest := rest.drop cfg.finish_max.val
-    let work : Async Unit := do
-      discard <| observing (callStore (.finish now_ms batch))
-    discard <| IO.wait (← work.asTask)
-
-private def storeResult {E α : Type} (outcome : Db.Outcome E α) : Db.Result α :=
-  (outcome.mapError fun _ => "aborted").toResult
-
-private def shouldRePoll (cfg : Worker.Config R) (hadWork : Bool) (state : Worker.State) : Bool :=
-  hadWork && Worker.free cfg state > 0 && state.listing.isNone
-    && state.claims.isEmpty && state.listed.isEmpty
-
-private def inputHadWork (x : Worker.In W R) : Bool :=
-  match x with
-  | .store r =>
-    match r.result with
-    | .committed (.due ids) => !ids.isEmpty
-    | .committed (.claimed (some _)) => true
-    | .committed (.claimed none) => false
-    | .committed (.finished counted) => counted.any id
-    | .failed _ | .unknown => false
-  | .ran .. => true
-  | .tick .. => false
-
-/-- Core worker runner over any store dispatch function `callStore : Req → Async (Db.Result (Ans W))`.
-Wakes immediately via `Hint` to re-poll when work was found and free slots open up, removing the
-artificial `batch_max / poll_ms` throughput cap while sleeping `poll_ms` when idle. -/
-def Worker.startLoop (cfg : Worker.Config R)
-    (callStore : Req → Async (Db.Result (Ans W)))
-    (perform : Jobs.Run → Nat → W → Async (Option R)) (poll_ms : Nat := 1000)
-    (inbox_max : Nat := 4096) :
-    Async (Worker (W := W) cfg) := do
-  let clock ← Clock.Wall.start
+/-- Start a worker of `program` (`Lease.program`): a round whenever `Lease.next` allows one, at
+most every `poll_ms` while rounds find nothing, and a task for each start `Lease.follow` gives. -/
+def Worker.start {S E W A : Type} [Tables S] (cfg : Jobs.Config)
+    (program : Lease.Start W → Program S E (Lease.Call W) A (Lease.Result W))
+    (io : Performer S E (Lease.Call W) A) (poll_ms : Nat := 1000) : Async Worker := do
   let stopping ← IO.mkRef false
   let wake ← Lanes.Hint.new
-  let salt ← Random.randomNat 8
-  let inbox ← Std.CloseableChannel.new (some (max 1 inbox_max))
-  let active ← IO.mkRef ({} : Std.HashMap Nat (Option (AsyncTask Unit)))
-  let nextTaskId ← IO.mkRef (0 : Nat)
-  let input : Worker.In W R → BaseIO Bool := fun x => inbox.trySend x
-  let track (work : Async Unit) : IO Unit := do
-    let tid ← nextTaskId.modifyGet fun n => (n, n + 1)
-    active.modify (·.insert tid none)
-    let wrapped : Async Unit := do
-      try work
-      finally active.modify (·.erase tid)
-    let task ← wrapped.asTask
-    active.modify fun m => if m.contains tid then m.insert tid (some task) else m
-  let loop ← IO.asTask (prio := .dedicated) do
-    let mut state : Worker.State := {}
-    let mut sawWork := false
-    repeat
-      let some x ← inbox.sync.recv | break
-      if inputHadWork x then
-        sawWork := true
-      else
-        match x with
-        | .store r =>
-          match r.result with
-          | .committed (.due []) => sawWork := false
-          | .committed (.due (_ :: _)) | .committed (.claimed _) | .committed (.finished _)
-          | .failed _ | .unknown => pure ()
-        | .tick .. | .ran .. => pure ()
-      let (next, outs) := Worker.step cfg state x
-      state := next
-      let isStopping ← stopping.get
-      for out in outs do
-        match out with
-        | .store c =>
-          -- During shutdown drain, still record `.finish` batches; skip new `.due`/`.claim` work.
-          let allow := !isStopping || match c.request with
-            | .finish .. => true
-            | .due .. | .claim .. => false
-          if allow then
-            track do
-              let result ← match ← observing (callStore c.request) with
-                | .ok r => pure r
-                | .error _ => pure .unknown
-              discard <| input (.store { id := c.id, result })
-        | .run run lease deadline_ms work =>
-          unless isStopping do
-            track do
-              let answer ← match ← observing (perform run deadline_ms work) with
-                | .ok a => pure a
-                | .error _ => pure none
-              discard <| input (.ran run.job lease (match answer with
-                | some r => .answer r
-                | none => .unknown))
-      if !isStopping && shouldRePoll cfg sawWork state then
-        wake.give
-    -- Wait for any `.finish` tasks spawned during drain, then flush remaining `state.answers`.
-    let drainWork : Async Unit := drainActive active
-    discard <| IO.wait (← drainWork.asTask)
-    flushRemainingFn cfg callStore clock state
+  let inFlight ← IO.mkRef ([] : List (Nat × Lease.Start W))
+  let ready ← IO.mkRef ([] : List (Nat × Lease.Start W))
+  let nextId ← IO.mkRef 0
+  -- Entered in `inFlight` before the ended task leaves it, so `Lease.next` counts every attempt.
+  let ended (id : Option Nat) (starts : List (Lease.Start W)) : BaseIO Unit := do
+    let base ← nextId.modifyGet fun n => (n, n + starts.length)
+    let entries := starts.zipIdx.map fun (start, i) => (base + i, start)
+    inFlight.modify fun l => l.filter (some ·.1 != id) ++ entries
+    ready.modify (· ++ entries)
   let ticker ← IO.asTask (prio := .dedicated) do
     repeat
       if ← stopping.get then break
-      discard <| inbox.trySend (.tick (Int64.ofNat (← clock.now)) salt)
-      if ← stopping.get then break
+      if let some round := Lease.next cfg ((← inFlight.get).map (·.2)) then ended none [round]
+      for (id, start) in ← ready.modifyGet fun l => (l, []) do
+        let work : Async Unit := do
+          let followers ← match ← observing ((program start).perform io start.kind) with
+            | .ok result => pure (Lease.follow result)
+            | .error _ => pure []
+          ended (some id) followers
+          if !followers.isEmpty || start matches .attempt _ then wake.give
+        discard <| work.asTask
       let waitWork : Async Bool := wake.wait poll_ms
       discard <| IO.wait (← waitWork.asTask)
-  return { inbox, stopping, wake, active, ticker, loop }
+  return { stopping, wake, ticker }
 
-/-- Start a worker directly on a `DbM` `TypedStoreE` using an application command lift
-`liftReq : Jobs.Req → Cmd (Jobs.Ans W)` (for sharing one `TypedStoreE` and running atomic
-`onFinish` saga hooks via `Queue.handlerWithM`). `.due` listings run as read-only queries via
-`store.query`. -/
-def Worker.startDbMWith {S E : Type} [Tables S] {Cmd : Type → Type}
-    (cfg : Worker.Config R) (q : Jobs.Queue W) (ref : TableRef S Int64 JobRow)
-    (store : TypedStoreE S E Cmd) (liftReq : Req → Cmd (Ans W))
-    (perform : Jobs.Run → Nat → W → Async (Option R)) (poll_ms : Nat := 1000)
-    (inbox_max : Nat := 4096)
-    (hdueGet : ∀ r, (ref.codec.of.toRow r).getD 3 .null = .int r.due_ms := by intro r; rfl)
-    (hdueSet : ∀ r d, (ref.codec.of.toRow r).set 3 (.int d) =
-      ref.codec.of.toRow { r with due_ms := d } := by intro r d; rfl)
-    (hdueValid : 3 < ref.table.columns.length := by decide)
-    (hstGet : ∀ r, (ref.codec.of.toRow r).getD 4 .null = .int r.status := by intro r; rfl)
-    (hstSet : ∀ r s, (ref.codec.of.toRow r).set 4 (.int s) =
-      ref.codec.of.toRow { r with status := s } := by intro r s; rfl)
-    (hstValid : 4 < ref.table.columns.length := by decide) :
-    Async (Worker (W := W) cfg) :=
-  let callStore : Req → Async (Db.Result (Ans W))
-    | .due now_ms limit => do
-      let res ← store.query (q.listDueM ref now_ms limit hdueGet hdueSet hdueValid hstGet hstSet hstValid)
-      return (storeResult res).map .due
-    | req@(.claim ..) => do
-      return storeResult (← store.exec (liftReq req))
-    | req@(.finish ..) => do
-      return storeResult (← store.exec (liftReq req))
-  Worker.startLoop cfg callStore perform poll_ms inbox_max
-
-/-- Start a standalone `DbM` jobs worker directly on a `TypedStoreE S E (Jobs.WorkerCmd W)`
-backed by `Queue.workerCmdHandler` or `Queue.workerCmdHandlerWith`. -/
-def Worker.startDbM {S E : Type} [Tables S]
-    (cfg : Worker.Config R) (q : Jobs.Queue W) (ref : TableRef S Int64 JobRow)
-    (store : TypedStoreE S E (WorkerCmd W))
-    (perform : Jobs.Run → Nat → W → Async (Option R)) (poll_ms : Nat := 1000)
-    (inbox_max : Nat := 4096)
-    (hdueGet : ∀ r, (ref.codec.of.toRow r).getD 3 .null = .int r.due_ms := by intro r; rfl)
-    (hdueSet : ∀ r d, (ref.codec.of.toRow r).set 3 (.int d) =
-      ref.codec.of.toRow { r with due_ms := d } := by intro r d; rfl)
-    (hdueValid : 3 < ref.table.columns.length := by decide)
-    (hstGet : ∀ r, (ref.codec.of.toRow r).getD 4 .null = .int r.status := by intro r; rfl)
-    (hstSet : ∀ r s, (ref.codec.of.toRow r).set 4 (.int s) =
-      ref.codec.of.toRow { r with status := s } := by intro r s; rfl)
-    (hstValid : 4 < ref.table.columns.length := by decide) :
-    Async (Worker (W := W) cfg) :=
-  Worker.startDbMWith cfg q ref store WorkerCmd.req perform poll_ms inbox_max
-    hdueGet hdueSet hdueValid hstGet hstSet hstValid
-
-/-- Stop the worker cleanly: wake and join the ticker thread, wait for all in-flight HTTP/DB tasks
-so their results reach the state machine, then close the inbox and flush all buffered answers. -/
-def Worker.stop {cfg : Worker.Config R} (w : Worker (W := W) cfg) : Async Unit := do
+/-- Stop starting rounds and attempts. Those in flight are left: a job whose attempt is not
+recorded is due again when its lease runs out. -/
+def Worker.stop (w : Worker) : Async Unit := do
   w.stopping.set true
   w.wake.give
   discard <| await w.ticker
-  -- Drain all currently in-flight tasks so their `.ran`/`.store` messages enqueue before close.
-  drainActive w.active
-  discard <| w.inbox.close.toBaseIO
-  discard <| await w.loop
 
 end Lanes.Db

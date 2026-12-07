@@ -115,7 +115,6 @@ lean_lib LanesModel where
     .andSubmodules `Lanes.Model,
     .submodules `Lanes.Outside,
     .one `Lanes.Db.DbMModel,
-    .one `Lanes.Db.WorkerModel,
     .one `Lanes.Web.Http.ClientModel
   ]
 
@@ -125,7 +124,6 @@ lean_lib LanesCheck where
   roots := #[`Lanes.Check]
   globs := #[
     .andSubmodules `Lanes.Check,
-    .one `Lanes.Db.DbMCheck,
     .one `Lanes.Db.LeaseCheck
   ]
 
@@ -154,7 +152,6 @@ lean_lib LanesProofs where
     .one `Lanes.Db.MigrationSound,
     .one `Lanes.Db.OnceSound,
     .one `Lanes.Db.VersionSound,
-    .one `Lanes.Db.WorkerSound,
     .one `Lanes.Lib.Encoding.CsvSound,
     .one `Lanes.Lib.Encoding.DerSound,
     .one `Lanes.Lib.Encoding.Json.BasicSound,

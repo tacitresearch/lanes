@@ -101,6 +101,16 @@ def silent (Q A : Type) : Model.Rpc.Server Unit Q A Empty where
   receive _ _ := ()
   answer _ _ _ := none
 
+/-- Each start a task of one transaction whose outcome is its result: a handler under the
+store's faults alone. -/
+def transactions {S E Q A : Type} [Tables S] (exec : Q → TxnME S E A) (db : S) (todo : List Q)
+    (faults : Faults := {}) : App Q S E Unit Unit (Outcome E A) Unit Empty where
+  task q := .txn (exec q) .done
+  db
+  todo
+  outside := silent Unit Unit
+  faults
+
 structure State (X S A R D : Type) where
   db : S
   outside : D

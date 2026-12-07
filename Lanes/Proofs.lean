@@ -23,7 +23,6 @@ public import Lanes.Outside.ObjectStore
 public import Lanes.Outside.PubSub
 public import Lanes.Outside.Rpc
 public import Lanes.Proof.List
-public import Lanes.Db.WorkerModel
 public import Lanes.Db.DbMModel
 public import Lanes.Db.DbMSound
 public import Lanes.Db.DbMStoreSound
@@ -34,7 +33,6 @@ public import Lanes.Db.JobsSound
 public import Lanes.Db.LeaseSound
 public import Lanes.Db.MigrationSound
 public import Lanes.Db.OnceSound
-public import Lanes.Db.WorkerSound
 public import Lanes.Lib.Encoding.DerSound
 public import Lanes.Lib.Encoding.Json.BasicSound
 public import Lanes.Lib.Encoding.Json.ParserSound

@@ -4,7 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import LanesTests.Oracle.Service.Basic
 import LanesTests.PostgresLive
-import Lanes.Db.DbMModel
+import LanesTests.StoreTrace
 import Lanes.Services.Postgres.IO.Database
 import Lanes.Testing.Unstored
 
@@ -17,8 +17,8 @@ unique and a non-unique index, run through `Postgres.Typed.runDbM`.
   database the earlier calls left, and a last call reads every row of both tables, so the two
   databases are compared too.
 - **Three calls at once**, on the same few keys, so that PostgreSQL meets serialization failures
-  and the driver retries; the run is checked against the model (`DbM.Store.State`, what
-  `DbM.Store.outside` allows).
+  and the driver retries; the run is checked against the model (`Check.Service.model`, by
+  `StoreTrace.allows`).
 - **An insert that finds its key, beside a delete of its row** (`claimBesideDelete`). One call
   inserts an item that is there and records that it is. Another reads no such record and
   deletes the item. Their transactions are open at once, so no order of the two gives both
@@ -299,7 +299,7 @@ def readOut (j : Json) : Option Out :=
   | _, _, .ok (.bool b) => some (.flag b)
   | _, _, _ => none
 
-abbrev Event := Call (List Step) ⊕ DbM.Store.Reply String (List Out)
+abbrev Event := StoreTrace.Event String (List Step) (List Out)
 
 def outcomeJson : Outcome String (List Out) → Json
   | .ok outs => Json.mkObj [("committed", .arr (outs.map outJson).toArray)]
@@ -327,15 +327,8 @@ def readEvent (j : Json) : Option Event :=
 def runJson (name : String) (events : List Event) : Json :=
   Json.mkObj [("run", name), ("events", .arr (events.map eventJson).toArray)]
 
-def model : DbM.Store.Config := { calls_max := 4 }
-
 /-- Whether the model allows the run, from the empty tables. -/
-def allows (events : List Event) : Bool :=
-  let init : DbM.Store.State Db String (List Step) (List Out) := { worlds := [{ db := Db.empty schema }] }
-  (events.foldlM (init := init) fun (st : DbM.Store.State Db String (List Step) (List Out)) ev =>
-    match ev with
-    | Sum.inl c => some (st.observe model c)
-    | Sum.inr r => st.allow stepsTxn (fun _ => [{}]) r).isSome
+def allows (events : List Event) : Bool := StoreTrace.allows stepsTxn (Db.empty schema) events
 
 /-! ## Against PostgreSQL -/
 

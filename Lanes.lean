@@ -27,7 +27,6 @@ public import Lanes.Db.Retry
 public import Lanes.Db.Store
 public import Lanes.Db.TableMap
 public import Lanes.Db.Version
-public import Lanes.Db.Worker
 public import Lanes.Lib.Crypto.Certificate
 public import Lanes.Lib.Crypto.Digest
 public import Lanes.Lib.Crypto.Hmac

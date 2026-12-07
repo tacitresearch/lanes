@@ -53,7 +53,6 @@ import LanesTests.Redis.Client
 import LanesTests.Redis.Model
 import LanesTests.Oracle.Service.All
 import LanesTests.Worker
-import LanesTests.JobContract
 import LanesTests.Outside
 import LanesTests.Cache
 import LanesTests.WallClock
@@ -175,7 +174,7 @@ def pure (_ : Unit) : List (String × Bool) :=
       LanesTests.Channel.tests, LanesTests.Crypto.tests, LanesTests.Outside.tests,
       LanesTests.WallClock.tests, LanesTests.Lasso.systemTests, LanesTests.Checker.tests,
       LanesTests.Dst.tests, LanesTests.ServiceModel.tests, LanesTests.LeaseModel.tests ]
-    ++ LanesTests.Worker.pureTasks ++ LanesTests.JobContract.pureTasks
+    ++ LanesTests.Worker.pureTasks
     ++ Checks.Refresh.pureTasks
   let spawned := work.map Task.spawn
   let unit :=
