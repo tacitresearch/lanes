@@ -384,7 +384,7 @@ Trusted of every C file (`native/`):
 
 ### The store in memory
 
-`Lanes/Web/IO/Memory.lean`, 457 lines
+`Lanes/Web/IO/Memory.lean`, 456 lines
 
 - **Trusted:**
   - Each `DbM` transaction, query, live watch, and schema declaration is one `modifyGet` of the one
@@ -403,7 +403,7 @@ Trusted of every C file (`native/`):
 
 ### The worker of a jobs table
 
-`Lanes/Web/IO/Jobs.lean`, 262 lines
+`Lanes/Web/IO/Jobs.lean`, 256 lines
 
 - **Trusted:**
   - An attempt's answer, or `unknown` when it throws or gives none, is handed back with the
@@ -630,7 +630,7 @@ bridge (`Session`, `Pool`, `BgListenerHandle`), and `Env.io`.
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/Core.lean`, 974 lines\
+`Lanes/Services/Postgres/IO/Core.lean`, 973 lines\
 `Lanes/Services/Postgres/IO/Database.lean`, 205 lines\
 `Lanes/Services/Postgres/IO/Migration.lean`, 52 lines
 
@@ -703,7 +703,7 @@ rolls back, for the oracle and an application's checks only (`Lanes.Services.Pos
 
 ### SQLite as a store
 
-`Lanes/Services/Sqlite/IO/Database.lean`, 745 lines
+`Lanes/Services/Sqlite/IO/Database.lean`, 744 lines
 
 - **Does:** `Sqlite.Database`, the store an application's `main` gives a server for a `sqlite:`
   URL (`LanesTests/Sqlite/Store.lean` exercises it; what `lanes new` writes refuses it): its connections

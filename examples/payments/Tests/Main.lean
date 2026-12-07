@@ -408,7 +408,7 @@ def webTests : List (String × Bool) :=
     ("payments: a 429 before the last attempt leaves the charge due again, one at the last fails it, each with its note",
       let job (attempts : Int64) : Job Charge :=
         { id := 1, key := chargeKey 1, work := ⟨1, 500, 0⟩, due_ms := 0, status := .pending, attempts, lease := 1 }
-      let after (attempts : Int64) (a : Stripe.Answer) := config.jobs.finishedSafe 0 (job attempts) (classify a)
+      let after (attempts : Int64) (a : Stripe.Answer) := config.jobs.finished 0 (job attempts) (classify a)
       (after 1 (.rejected 429 "rate_limit")).status == .pending && (after 1 (.rejected 429 "rate_limit")).note == "429 rate_limit"
         && (after 2 (.rejected 429 "rate_limit")).status == .failed && (after 2 (.rejected 429 "rate_limit")).note == "429 rate_limit"
         && (after 1 (.rejected 401 "invalid_request_error")).status == .failed

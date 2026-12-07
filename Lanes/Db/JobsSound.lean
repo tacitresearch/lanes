@@ -12,8 +12,8 @@ public import Lanes.Db.DbMStoreSound
 Soundness theorems for `Lanes/Db/Jobs.lean` over `DbM` and `TableRef S Int64 JobRow`:
 
 - Pure overflow-safe lease/retry arithmetic (`clampMs_nonneg`, `addMsSat_ge`, `addMsSat_gt`,
-  `attemptBudgetMs_le`, `spent_zero_attempts_false`, `claimedSafe_no_wrap`, `finishedSafe_no_wrap`,
-  `claimedSafe_same`, `finishedSafe_same`).
+  `spent_zero_attempts_false`, `claimed_no_wrap`, `finished_no_wrap`,
+  `claimed_same`, `finished_same`).
 - Per-operation `DbM` safety (`claimM_deadLetters_poison`, `claimM_stale`, `claimM_leases_no_wrap`,
   `finishWithM_abort`, `finishM_once`, `pruneTerminalBeforeM_preserves_pending`).
 - Monotonic job preservation (`handlerM_keeps`, `claimM_has`, `handlerM_fixed_once`) and
@@ -78,10 +78,6 @@ theorem addMsSat_gt (now delta : Int64) (h : 0 < delta.toInt)
     rw [Int64.toInt_add, Int.bmod_eq_of_le (by omega) (by omega)]
     omega
 
-theorem attemptBudgetMs_le (attempt_ms claim_ms : Nat) :
-    Config.attemptBudgetMs attempt_ms claim_ms ≤ attempt_ms :=
-  Nat.sub_le attempt_ms claim_ms
-
 /-- A fresh job with `0` attempts is never considered spent, even if `attempts_max := 0`. -/
 theorem spent_zero_attempts_false (cfg : Config) (j : Job W) (h : j.attempts = 0) :
     cfg.spent j = false := by
@@ -90,24 +86,24 @@ theorem spent_zero_attempts_false (cfg : Config) (j : Job W) (h : j.attempts = 0
   rw [h0]
   omega
 
-/-- Overflow-safe `claimedSafe` never wraps `due_ms` behind `now`. -/
-theorem claimedSafe_no_wrap (cfg : Config) (now : Int64) (j : Job W)
-    (h : (cfg.claimedSafe now j).status = .pending) :
-    now.toInt ≤ (cfg.claimedSafe now j).due_ms.toInt := by
-  unfold Config.claimedSafe at h ⊢
+/-- Overflow-safe `claimed` never wraps `due_ms` behind `now`. -/
+theorem claimed_no_wrap (cfg : Config) (now : Int64) (j : Job W)
+    (h : (cfg.claimed now j).status = .pending) :
+    now.toInt ≤ (cfg.claimed now j).due_ms.toInt := by
+  unfold Config.claimed at h ⊢
   split at h
   · simp at h
   · next hs =>
     simp only [hs, Bool.false_eq_true, ↓reduceIte]
     exact addMsSat_ge now (Config.clampMs cfg.lease_ms) (clampMs_nonneg cfg.lease_ms)
 
-/-- Overflow-safe `finishedSafe` never wraps a rescheduled job's `due_ms` behind `now`. -/
-theorem finishedSafe_no_wrap (cfg : Config) (now : Int64) (j : Job W) (v : Verdict)
-    (h : (cfg.finishedSafe now j v).status = .pending) :
-    now.toInt ≤ (cfg.finishedSafe now j v).due_ms.toInt := by
+/-- Overflow-safe `finished` never wraps a rescheduled job's `due_ms` behind `now`. -/
+theorem finished_no_wrap (cfg : Config) (now : Int64) (j : Job W) (v : Verdict)
+    (h : (cfg.finished now j v).status = .pending) :
+    now.toInt ≤ (cfg.finished now j v).due_ms.toInt := by
   cases v with
   | ok =>
-    unfold Config.finishedSafe at h ⊢
+    unfold Config.finished at h ⊢
     dsimp only at h ⊢
     split at h
     · next hev =>
@@ -120,24 +116,24 @@ theorem finishedSafe_no_wrap (cfg : Config) (now : Int64) (j : Job W) (v : Verdi
       · simp at h
     · simp at h
   | fatal _ =>
-    simp [Config.finishedSafe] at h
+    simp [Config.finished] at h
   | retry _ =>
-    unfold Config.finishedSafe at h ⊢
+    unfold Config.finished at h ⊢
     dsimp only at h ⊢
     split at h
     · simp at h
     · next hs =>
       rw [ite_eq_right hs]
-      exact addMsSat_ge now (cfg.backoffClamped j.attempts) (clampMs_nonneg _)
+      exact addMsSat_ge now (cfg.backoff j.attempts) (clampMs_nonneg _)
 
-theorem claimedSafe_same (cfg : Config) (now : Int64) (j : Job W) :
-    j.Same (cfg.claimedSafe now j) := by
-  unfold Config.claimedSafe
+theorem claimed_same (cfg : Config) (now : Int64) (j : Job W) :
+    j.Same (cfg.claimed now j) := by
+  unfold Config.claimed
   split <;> exact ⟨rfl, rfl, rfl, rfl, rfl, Int64.le_refl _, fun _ => rfl⟩
 
-theorem finishedSafe_same (cfg : Config) (now : Int64) (j : Job W) (v : Verdict) :
-    j.Same (cfg.finishedSafe now j v) := by
-  unfold Config.finishedSafe
+theorem finished_same (cfg : Config) (now : Int64) (j : Job W) (v : Verdict) :
+    j.Same (cfg.finished now j v) := by
+  unfold Config.finished
   split
   · split
     · split
@@ -263,7 +259,7 @@ theorem claimM_leases_no_wrap {S E : Type} (ref : TableRef S Int64 JobRow)
     j'.status = .pending ∧ j'.attempts.toInt ≤ cfg.attemptsMax ∧
       j'.due_ms = Config.addMsSat now_ms (Config.clampMs cfg.lease_ms) := by
   have hextract : ∀ (j : Job W) (note_opt : Option String) (r : JobRow),
-      let j1 := match note_opt with | none => cfg.claimedSafe now_ms j | some n => { cfg.claimedSafe now_ms j with note := n }
+      let j1 := match note_opt with | none => cfg.claimed now_ms j | some n => { cfg.claimed now_ms j with note := n }
       ((discard (ref.replace r) : TxnME S E Unit) >>= fun _ =>
         (pure (if j1.status = .pending then some j1 else none) : TxnME S E (Option (Job W)))).run m ids i db =
         .ok (some j', db', i') →
@@ -277,15 +273,15 @@ theorem claimM_leases_no_wrap {S E : Type} (ref : TableRef S Int64 JobRow)
     · next hp =>
       have hj'eq : j' = j1 := (Option.some.inj hopt).symm
       subst hj'eq
-      have hst : (cfg.claimedSafe now_ms j).status = .pending := by
+      have hst : (cfg.claimed now_ms j).status = .pending := by
         cases note_opt <;> exact hp
       have hnotSpent : ¬ cfg.spent j := by
         intro hsp
-        simp [Config.claimedSafe, hsp] at hst
+        simp [Config.claimed, hsp] at hst
       refine ⟨hp, ?_, ?_⟩
-      · have hle : (cfg.claimedSafe now_ms j).attempts.toInt ≤ cfg.attemptsMax := by
+      · have hle : (cfg.claimed now_ms j).attempts.toInt ≤ cfg.attemptsMax := by
           have hspF : cfg.spent j = false := Bool.eq_false_iff.mpr hnotSpent
-          simp only [Config.claimedSafe, hspF, Bool.false_eq_true, ↓reduceIte]
+          simp only [Config.claimed, hspF, Bool.false_eq_true, ↓reduceIte]
           have hsp := hnotSpent
           unfold Config.spent at hsp
           simp only [decide_eq_true_eq, not_or] at hsp
@@ -302,8 +298,8 @@ theorem claimM_leases_no_wrap {S E : Type} (ref : TableRef S Int64 JobRow)
             omega
           · omega
         cases note_opt <;> exact hle
-      · have hdue : (cfg.claimedSafe now_ms j).due_ms = Config.addMsSat now_ms (Config.clampMs cfg.lease_ms) := by
-          simp [Config.claimedSafe, hnotSpent]
+      · have hdue : (cfg.claimed now_ms j).due_ms = Config.addMsSat now_ms (Config.clampMs cfg.lease_ms) := by
+          simp [Config.claimed, hnotSpent]
         cases note_opt <;> exact hdue
     · cases hopt
   unfold claimM at h
@@ -345,14 +341,14 @@ theorem finishWithM_abort {S E : Type} (ref : TableRef S Int64 JobRow)
     (hdec : q.decodeJobRow raw = some j)
     (hmatch : j.status = .pending ∧ j.lease = lease)
     (hid : j.id = id)
-    (hadmit : q.table.admits (JobRow.toRow (q.encodeJobRow (cfg.finishedSafe now_ms j v))) = true)
-    (hclash : ref.clashes (ref.getMap db) (q.encodeJobRow (cfg.finishedSafe now_ms j v)) = false)
+    (hadmit : q.table.admits (JobRow.toRow (q.encodeJobRow (cfg.finished now_ms j v))) = true)
+    (hclash : ref.clashes (ref.getMap db) (q.encodeJobRow (cfg.finished now_ms j v)) = false)
     (habort : (onFinish j v).run m ids i
-      (ref.setMap db ((ref.getMap db).update id (fun _ => q.encodeJobRow (cfg.finishedSafe now_ms j v))).2) =
+      (ref.setMap db ((ref.getMap db).update id (fun _ => q.encodeJobRow (cfg.finished now_ms j v))).2) =
       .error e) :
     (q.finishWithM ref cfg onFinish id lease now_ms v).run m ids i db = .error e := by
-  have hfinId : (cfg.finishedSafe now_ms j v).id = id := by
-    unfold Config.finishedSafe
+  have hfinId : (cfg.finished now_ms j v).id = id := by
+    unfold Config.finished
     cases v with
     | ok =>
       by_cases he : 0 < j.every_ms
@@ -362,9 +358,9 @@ theorem finishWithM_abort {S E : Type} (ref : TableRef S Int64 JobRow)
     | retry _ =>
       by_cases hs : cfg.spent j <;> simp [hs, hid]
     | fatal _ => simp [hid]
-  have hrfKey : ref.codec.key.keyOf (q.encodeJobRow (cfg.finishedSafe now_ms j v)) = id := by
+  have hrfKey : ref.codec.key.keyOf (q.encodeJobRow (cfg.finished now_ms j v)) = id := by
     rw [hkey]; exact hfinId
-  have hupdFst : ((ref.getMap db).update id (fun _ => q.encodeJobRow (cfg.finishedSafe now_ms j v))).1 = true := by
+  have hupdFst : ((ref.getMap db).update id (fun _ => q.encodeJobRow (cfg.finished now_ms j v))).1 = true := by
     simp [TableMap.update, TableMap.updateReturning, hget]
   unfold finishWithM
   rw [DbM.bind_eq, dbm_run_bind]
@@ -384,9 +380,9 @@ theorem finishM_once {S E : Type} (ref : TableRef S Int64 JobRow)
     (h1 : (q.finishM (E := E) ref cfg id lease now_ms v).run m ids i db = .ok (true, db', i')) :
     (q.finishM (E := E) ref cfg id lease now_ms' v').run m' ids' i₂ db' = .ok (false, db', i₂) := by
   have hfinished_ne : ∀ (j : Job W), j.lease = lease →
-      (cfg.finishedSafe now_ms j v).lease ≠ lease := by
+      (cfg.finished now_ms j v).lease ≠ lease := by
     intro j hj
-    unfold Config.finishedSafe
+    unfold Config.finished
     cases v with
     | ok =>
       by_cases he : 0 < j.every_ms
@@ -396,8 +392,8 @@ theorem finishM_once {S E : Type} (ref : TableRef S Int64 JobRow)
     | retry _ =>
       by_cases hs : cfg.spent j <;> simp [hs, hj]
     | fatal _ => simp [hj]
-  have hfinished_id : ∀ (j : Job W), (cfg.finishedSafe now_ms j v).id = j.id := by
-    intro j; unfold Config.finishedSafe
+  have hfinished_id : ∀ (j : Job W), (cfg.finished now_ms j v).id = j.id := by
+    intro j; unfold Config.finished
     cases v with
     | ok =>
       by_cases he : 0 < j.every_ms
@@ -445,14 +441,14 @@ theorem finishM_once {S E : Type} (ref : TableRef S Int64 JobRow)
             simp
         have hex : ∃ jnext : Job W, jnext.lease ≠ lease ∧
             (ref.getMap db').get id = some (q.encodeJobRow jnext) := by
-          by_cases ha1 : q.table.admits (JobRow.toRow (q.encodeJobRow (cfg.finishedSafe now_ms j v))) = true
+          by_cases ha1 : q.table.admits (JobRow.toRow (q.encodeJobRow (cfg.finished now_ms j v))) = true
           · simp only [ha1, ↓reduceIte] at h1
-            exact ⟨cfg.finishedSafe now_ms j v, hfinished_ne j hmatch.2,
+            exact ⟨cfg.finished now_ms j v, hfinished_ne j hmatch.2,
               hstep _ (by rw [hfinished_id, hjId]) (hfinished_ne j hmatch.2) h1⟩
           · simp only [ha1, Bool.false_eq_true, ↓reduceIte] at h1
-            by_cases ha2 : q.table.admits (JobRow.toRow (q.encodeJobRow { cfg.finishedSafe now_ms j v with note := "" })) = true
+            by_cases ha2 : q.table.admits (JobRow.toRow (q.encodeJobRow { cfg.finished now_ms j v with note := "" })) = true
             · simp only [ha2, ↓reduceIte] at h1
-              exact ⟨{ cfg.finishedSafe now_ms j v with note := "" },
+              exact ⟨{ cfg.finished now_ms j v with note := "" },
                 by simpa using hfinished_ne j hmatch.2,
                 hstep _ (by simp [hfinished_id, hjId]) (by simpa using hfinished_ne j hmatch.2) h1⟩
             · simp [ha2, DbM.pure_eq, DbM.run] at h1
@@ -647,13 +643,13 @@ theorem claimM_keeps {S E : Type} (ref : TableRef S Int64 JobRow)
         · rw [run_discard_replace] at hrun
           simp only [DbM.pure_eq, DbM.run, Except.ok.injEq, Prod.mk.injEq] at hrun
           obtain ⟨-, rfl, -⟩ := hrun
-          exact q.replace_same_keeps ref hkey hwell hget hdec (claimedSafe_same cfg now_ms j)
+          exact q.replace_same_keeps ref hkey hwell hget hdec (claimed_same cfg now_ms j)
         · split at hrun
           · rw [run_discard_replace] at hrun
             simp only [DbM.pure_eq, DbM.run, Except.ok.injEq, Prod.mk.injEq] at hrun
             obtain ⟨-, rfl, -⟩ := hrun
-            have hs : j.Same { cfg.claimedSafe now_ms j with note := "" } := by
-              have h := claimedSafe_same cfg now_ms j
+            have hs : j.Same { cfg.claimed now_ms j with note := "" } := by
+              have h := claimed_same cfg now_ms j
               exact ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.1, h.2.2.2.2.2.1, h.2.2.2.2.2.2⟩
             exact q.replace_same_keeps ref hkey hwell hget hdec hs
           · simp only [DbM.pure_eq, DbM.run, Except.ok.injEq, Prod.mk.injEq] at hrun
@@ -718,14 +714,14 @@ theorem finishM_keeps {S E : Type} (ref : TableRef S Int64 JobRow)
               Except.ok.injEq, Prod.mk.injEq] at hrep
              obtain ⟨-, rfl, -⟩ := hrep
              exact q.replace_same_keeps ref hkey hwell hget hdec hsame)
-        by_cases ha1 : q.table.admits (JobRow.toRow (q.encodeJobRow (cfg.finishedSafe now_ms j v))) = true
+        by_cases ha1 : q.table.admits (JobRow.toRow (q.encodeJobRow (cfg.finished now_ms j v))) = true
         · simp only [ha1, ↓reduceIte] at hrun
-          exact hrunRep _ (finishedSafe_same cfg now_ms j v) hrun
+          exact hrunRep _ (finished_same cfg now_ms j v) hrun
         · simp only [ha1, Bool.false_eq_true, ↓reduceIte] at hrun
-          by_cases ha2 : q.table.admits (JobRow.toRow (q.encodeJobRow { cfg.finishedSafe now_ms j v with note := "" })) = true
+          by_cases ha2 : q.table.admits (JobRow.toRow (q.encodeJobRow { cfg.finished now_ms j v with note := "" })) = true
           · simp only [ha2, ↓reduceIte] at hrun
-            have hs : j.Same { cfg.finishedSafe now_ms j v with note := "" } := by
-              have h := finishedSafe_same cfg now_ms j v
+            have hs : j.Same { cfg.finished now_ms j v with note := "" } := by
+              have h := finished_same cfg now_ms j v
               exact ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.1, h.2.2.2.2.2.1, h.2.2.2.2.2.2⟩
             exact hrunRep _ hs hrun
           · simp only [ha2, Bool.false_eq_true, ↓reduceIte, DbM.pure_eq, DbM.run,
@@ -806,9 +802,9 @@ theorem handlerM_keeps {S E : Type} (ref : TableRef S Int64 JobRow)
       obtain ⟨-, rfl, -⟩ := hrun
       exact q.finishAllM_keeps ref hkey cfg now os m ids i db bs db₁ i₁ hwell h
 
-theorem claimedSafe_runs (cfg : Config) (now : Int64) (j : Job W) :
-    (cfg.claimedSafe now j).runs = j.runs := by
-  unfold Config.claimedSafe; split <;> rfl
+theorem claimed_runs (cfg : Config) (now : Int64) (j : Job W) :
+    (cfg.claimed now j).runs = j.runs := by
+  unfold Config.claimed; split <;> rfl
 
 /-- **A committed `claimM` answers a job the post-state holds (`DbM`).** -/
 theorem claimM_has {S E : Type} (ref : TableRef S Int64 JobRow)
@@ -864,12 +860,12 @@ theorem claimM_has {S E : Type} (ref : TableRef S Int64 JobRow)
       simp only [hdec] at hrun
       split at hrun
       · split at hrun
-        · exact hstep hget hdec (claimedSafe_same cfg now_ms j) (claimedSafe_runs cfg now_ms j) hrun
+        · exact hstep hget hdec (claimed_same cfg now_ms j) (claimed_runs cfg now_ms j) hrun
         · split at hrun
-          · have hs : j.Same { cfg.claimedSafe now_ms j with note := "" } := by
-              have h := claimedSafe_same cfg now_ms j
+          · have hs : j.Same { cfg.claimed now_ms j with note := "" } := by
+              have h := claimed_same cfg now_ms j
               exact ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.1, h.2.2.2.2.2.1, h.2.2.2.2.2.2⟩
-            exact hstep hget hdec hs (claimedSafe_runs cfg now_ms j) hrun
+            exact hstep hget hdec hs (claimed_runs cfg now_ms j) hrun
           · simp [DbM.pure_eq, DbM.run] at hrun
       · simp [DbM.pure_eq, DbM.run] at hrun
 
@@ -947,13 +943,13 @@ theorem claimM_fixed_once {S E : Type} (ref : TableRef S Int64 JobRow)
         · rw [run_discard_replace] at hrun
           simp only [DbM.pure_eq, DbM.run, Except.ok.injEq, Prod.mk.injEq] at hrun
           obtain ⟨-, rfl, -⟩ := hrun
-          exact q.replace_same_fixed_once ref hget hdec hfixed (claimedSafe_same cfg now_ms j)
+          exact q.replace_same_fixed_once ref hget hdec hfixed (claimed_same cfg now_ms j)
         · split at hrun
           · rw [run_discard_replace] at hrun
             simp only [DbM.pure_eq, DbM.run, Except.ok.injEq, Prod.mk.injEq] at hrun
             obtain ⟨-, rfl, -⟩ := hrun
-            have hs : j.Same { cfg.claimedSafe now_ms j with note := "" } := by
-              have h := claimedSafe_same cfg now_ms j
+            have hs : j.Same { cfg.claimed now_ms j with note := "" } := by
+              have h := claimed_same cfg now_ms j
               exact ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.1, h.2.2.2.2.2.1, h.2.2.2.2.2.2⟩
             exact q.replace_same_fixed_once ref hget hdec hfixed hs
           · simp only [DbM.pure_eq, DbM.run, Except.ok.injEq, Prod.mk.injEq] at hrun
@@ -1012,14 +1008,14 @@ theorem finishM_fixed_once {S E : Type} (ref : TableRef S Int64 JobRow)
               Except.ok.injEq, Prod.mk.injEq] at hrep
              obtain ⟨-, rfl, -⟩ := hrep
              exact q.replace_same_fixed_once ref hget hdec hfixed hsame)
-        by_cases ha1 : q.table.admits (JobRow.toRow (q.encodeJobRow (cfg.finishedSafe now_ms j v))) = true
+        by_cases ha1 : q.table.admits (JobRow.toRow (q.encodeJobRow (cfg.finished now_ms j v))) = true
         · simp only [ha1, ↓reduceIte] at hrun
-          exact hrunRep _ (finishedSafe_same cfg now_ms j v) hrun
+          exact hrunRep _ (finished_same cfg now_ms j v) hrun
         · simp only [ha1, Bool.false_eq_true, ↓reduceIte] at hrun
-          by_cases ha2 : q.table.admits (JobRow.toRow (q.encodeJobRow { cfg.finishedSafe now_ms j v with note := "" })) = true
+          by_cases ha2 : q.table.admits (JobRow.toRow (q.encodeJobRow { cfg.finished now_ms j v with note := "" })) = true
           · simp only [ha2, ↓reduceIte] at hrun
-            have hs : j.Same { cfg.finishedSafe now_ms j v with note := "" } := by
-              have h := finishedSafe_same cfg now_ms j v
+            have hs : j.Same { cfg.finished now_ms j v with note := "" } := by
+              have h := finished_same cfg now_ms j v
               exact ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.1, h.2.2.2.2.2.1, h.2.2.2.2.2.2⟩
             exact hrunRep _ hs hrun
           · simp only [ha2, Bool.false_eq_true, ↓reduceIte, DbM.pure_eq, DbM.run,
@@ -1262,13 +1258,13 @@ private theorem claimM_lease_step {S E : Type} (ref : TableRef S Int64 JobRow)
       rw [hlease, hinc]; omega
     · cases hj'
   have hclaimedProps : ∀ {raw : JobRow} {j : Job W}, q.decodeJobRow raw = some j →
-      (cfg.claimedSafe now_ms j).id = raw.id ∧ (cfg.claimedSafe now_ms j).key = raw.key ∧
-      (cfg.claimedSafe now_ms j).lease = raw.lease + 1 := by
+      (cfg.claimed now_ms j).id = raw.id ∧ (cfg.claimed now_ms j).key = raw.key ∧
+      (cfg.claimed now_ms j).lease = raw.lease + 1 := by
     intro raw j hdec
     unfold decodeJobRow at hdec
     simp only [Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at hdec
     obtain ⟨_, _, _, _, rfl⟩ := hdec
-    unfold Config.claimedSafe; split <;> exact ⟨rfl, rfl, rfl⟩
+    unfold Config.claimed; split <;> exact ⟨rfl, rfl, rfl⟩
   unfold claimM at hrun
   rw [DbM.bind_eq, dbm_run_bind] at hrun
   simp only [TableRef.get, TableRef.getOp, DbM.run] at hrun
@@ -1285,9 +1281,9 @@ private theorem claimM_lease_step {S E : Type} (ref : TableRef S Int64 JobRow)
       obtain ⟨hid, hkr, hl⟩ := hclaimedProps hdec
       split at hrun
       · split at hrun
-        · exact hstepJob (j1 := cfg.claimedSafe now_ms j) hget hdec hid hkr hl hrun
+        · exact hstepJob (j1 := cfg.claimed now_ms j) hget hdec hid hkr hl hrun
         · split at hrun
-          · exact hstepJob (j1 := { cfg.claimedSafe now_ms j with note := "" }) hget hdec hid hkr hl hrun
+          · exact hstepJob (j1 := { cfg.claimed now_ms j with note := "" }) hget hdec hid hkr hl hrun
           · simp only [DbM.pure_eq, DbM.run, Except.ok.injEq, Prod.mk.injEq] at hrun
             obtain ⟨rfl, rfl, -⟩ := hrun
             exact ⟨hnoop.1, hnoop.2.1, hnoop.2.2.1, hnoop.2.2.2, fun _ h => by cases h⟩
@@ -1335,15 +1331,15 @@ private theorem finishM_lease_step {S E : Type} (ref : TableRef S Int64 JobRow)
   have hnoop : IdWell ref db ∧ KeyNoClashM ref db ∧ LeaseBoundM ref (B + 1) db ∧ LeaseMonoM ref db db :=
     ⟨hwell, hnc, fun k u hu => by have := hlb k u hu; omega, fun k u hu => ⟨u, hu, Int.le_refl _⟩⟩
   have hfinProps : ∀ {raw : JobRow} {j : Job W}, q.decodeJobRow raw = some j →
-      (cfg.finishedSafe now_ms j v).id = raw.id ∧ (cfg.finishedSafe now_ms j v).key = raw.key ∧
-      (cfg.finishedSafe now_ms j v).lease = raw.lease + 1 := by
+      (cfg.finished now_ms j v).id = raw.id ∧ (cfg.finished now_ms j v).key = raw.key ∧
+      (cfg.finished now_ms j v).lease = raw.lease + 1 := by
     intro raw j hdec
     have hprops : j.id = raw.id ∧ j.key = raw.key ∧ j.lease = raw.lease := by
       unfold decodeJobRow at hdec
       simp only [Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at hdec
       obtain ⟨_, _, _, _, rfl⟩ := hdec
       exact ⟨rfl, rfl, rfl⟩
-    unfold Config.finishedSafe
+    unfold Config.finished
     cases v with
     | ok =>
       by_cases he : 0 < j.every_ms
@@ -1385,13 +1381,13 @@ private theorem finishM_lease_step {S E : Type} (ref : TableRef S Int64 JobRow)
              obtain ⟨a1, a2, a3, a4, -⟩ :=
                replace_lease_step ref hkey hclash_same (r' := q.encodeJobRow jnext) hwell hnc hlb hfit hget hnid hnkr hnl
              exact ⟨a1, a2, a3, a4⟩)
-        by_cases ha1 : q.table.admits (JobRow.toRow (q.encodeJobRow (cfg.finishedSafe now_ms j v))) = true
+        by_cases ha1 : q.table.admits (JobRow.toRow (q.encodeJobRow (cfg.finished now_ms j v))) = true
         · simp only [ha1, ↓reduceIte] at hrun
-          exact hrunRep (cfg.finishedSafe now_ms j v) hid hkr hl hrun
+          exact hrunRep (cfg.finished now_ms j v) hid hkr hl hrun
         · simp only [ha1, Bool.false_eq_true, ↓reduceIte] at hrun
-          by_cases ha2 : q.table.admits (JobRow.toRow (q.encodeJobRow { cfg.finishedSafe now_ms j v with note := "" })) = true
+          by_cases ha2 : q.table.admits (JobRow.toRow (q.encodeJobRow { cfg.finished now_ms j v with note := "" })) = true
           · simp only [ha2, ↓reduceIte] at hrun
-            exact hrunRep { cfg.finishedSafe now_ms j v with note := "" } hid hkr hl hrun
+            exact hrunRep { cfg.finished now_ms j v with note := "" } hid hkr hl hrun
           · simp only [ha2, Bool.false_eq_true, ↓reduceIte, DbM.pure_eq, DbM.run,
               Except.ok.injEq, Prod.mk.injEq] at hrun
             obtain ⟨-, rfl, -⟩ := hrun; exact hnoop
