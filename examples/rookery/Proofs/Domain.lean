@@ -1,15 +1,7 @@
 import Rookery.Domain
 import Lanes.Proofs
 
-/-!
-# Domain proofs for rookery (`db_wp`, `DbM.Store.invariant`, `DbM.Store.invariant_sql`)
-
-Proves for every `Config` and across all interleaved `SERIALIZABLE` runs:
-- `others_kept`: every committing request modifies only rows keyed by `req.name.val`.
-- `valid_always` / `bounded_always` / `postsForeignKey_always` / `followsForeignKey_always`.
-- `social_invariant_sql`: every command run as SQL keeps `Valid` (`DbM.Store.invariant_sql`).
-- `logIn_against`, `api_again`, and `api_reused`.
--/
+/-! # Rookery's commands: each changes only its account's rows and keeps `Valid`, in every run of the store and as SQL -/
 
 namespace Rookery
 
@@ -359,57 +351,67 @@ private theorem apiChangeTxn_stepOk {config} (at_s : Int64) (n : String) (mem : 
       · db_wp; exact False.elim
       · db_wp; exact fun _ => stepOk_refl n h₃.1
 
-/-- Every Rookery request preserves `Valid`, never deletes members, and modifies only `req.name.val`. -/
-theorem run_stepOk (at_s : Int64) (req : Request) (m : Moment) {db : RookeryDb} (h : Valid config db) :
-    (run config at_s req).wp (fun _ db' => StepOk config req.name.val db db') m db := by
-  cases req with
-  | signUp n hash bot =>
-    unfold run; exact wp_stepOk_bind (signUpTxn_stepOk n.val hash bot m h) fun _ _ h₁ => by db_wp; exact stepOk_refl n.val h₁.1
-  | logIn n checked =>
-    unfold run; refine wp_stepOk_bind (logInTxn_stepOk at_s n.val checked m h) fun res _ h₁ => by cases res <;> (db_wp; exact stepOk_refl n.val h₁.1)
-  | logOut n sid =>
-    unfold run logOutTxn
-    refine wp_stepOk_bind (wp_stepOk_bind (sessionTxn_stepOk at_s n.val sid m h) fun ok _ h₁ => by
-      cases ok
-      · simp only [Bool.false_eq_true, ↓reduceIte]; db_wp; exact stepOk_refl n.val h₁.1
-      · simp only [↓reduceIte]; exact wp_stepOk_bind (closeM_stepOk n.val sid m h₁.1) fun _ _ h₂ => by db_wp; exact stepOk_refl n.val h₂.1)
-      fun b _ h₁ => by cases b <;> (simp only [Bool.false_eq_true, ↓reduceIte]; db_wp; exact stepOk_refl n.val h₁.1)
-  | newToken n sid =>
-    unfold run newTokenTxn
-    refine wp_stepOk_bind (wp_stepOk_bind (sessionTxn_stepOk at_s n.val sid m h) fun ok db₁ h₁ => by
-      cases ok
-      · simp only [Bool.false_eq_true, ↓reduceIte]; db_wp; exact stepOk_refl n.val h₁.1
-      · simp only [↓reduceIte]; db_wp [RookeryDb.membersRef_getMap]
-        cases db₁.members.get n.val with
-        | none => db_wp; exact stepOk_refl n.val h₁.1
-        | some _ => db_wp [wp_discard]; exact members_replace_stepOk h₁.1 _)
-      fun opt _ h₁ => by cases opt <;> (db_wp; exact stepOk_refl n.val h₁.1)
-  | web n sid op =>
-    unfold run webActTxn
-    refine wp_stepOk_bind (wp_stepOk_bind (sessionTxn_stepOk at_s n.val sid m h) fun ok _ h₁ => by
-      cases ok
-      · simp only [Bool.false_eq_true, ↓reduceIte]; db_wp; exact stepOk_refl n.val h₁.1
-      · simp only [↓reduceIte]; exact wp_stepOk_bind (actTxn_stepOk at_s n.val op m h₁.1) fun _ _ h₂ => by db_wp; exact stepOk_refl n.val h₂.1)
-      fun opt _ h₁ => by cases opt <;> (db_wp; exact stepOk_refl n.val h₁.1)
-  | api n token seq op =>
-    unfold run; rw [DbM.wp_map]; unfold apiTxn
-    cases op with
-    | timeline cursor? => dsimp only; rw [DbM.wp_map]; exact wp_stepOk_of_query n.val (apiTimelineQuery config n.val token cursor?) h
-    | post _ | delete _ | follow _ | unfollow _ =>
+private theorem logOutTxn_stepOk {config} (at_s : Int64) (n : String) (sid : Int64) (m : Moment)
+    {db : RookeryDb} (h : Valid config db) :
+    (logOutTxn config at_s n sid).wp (fun _ db' => StepOk config n db db') m db := by
+  unfold logOutTxn
+  refine wp_stepOk_bind (sessionTxn_stepOk at_s n sid m h) fun ok _ h₁ => ?_
+  cases ok
+  · simp only [Bool.false_eq_true, ↓reduceIte]; db_wp; exact stepOk_refl n h₁.1
+  · simp only [↓reduceIte]
+    exact wp_stepOk_bind (closeM_stepOk n sid m h₁.1) fun _ _ h₂ => by db_wp; exact stepOk_refl n h₂.1
+
+private theorem newTokenTxn_stepOk {config} (at_s : Int64) (n : String) (sid : Int64) (m : Moment)
+    {db : RookeryDb} (h : Valid config db) :
+    (newTokenTxn config at_s n sid).wp (fun _ db' => StepOk config n db db') m db := by
+  unfold newTokenTxn
+  refine wp_stepOk_bind (sessionTxn_stepOk at_s n sid m h) fun ok db₁ h₁ => ?_
+  cases ok
+  · simp only [Bool.false_eq_true, ↓reduceIte]; db_wp; exact stepOk_refl n h₁.1
+  · simp only [↓reduceIte]; db_wp [RookeryDb.membersRef_getMap]
+    cases db₁.members.get n with
+    | none => db_wp; exact stepOk_refl n h₁.1
+    | some _ => db_wp [wp_discard]; exact members_replace_stepOk h₁.1 _
+
+private theorem webActTxn_stepOk {config} (at_s : Int64) (n : String) (sid : Int64) (op : Action)
+    (m : Moment) {db : RookeryDb} (h : Valid config db) :
+    (webActTxn config at_s n sid op).wp (fun _ db' => StepOk config n db db') m db := by
+  unfold webActTxn
+  refine wp_stepOk_bind (sessionTxn_stepOk at_s n sid m h) fun ok _ h₁ => ?_
+  cases ok
+  · simp only [Bool.false_eq_true, ↓reduceIte]; db_wp; exact stepOk_refl n h₁.1
+  · simp only [↓reduceIte]
+    exact wp_stepOk_bind (actTxn_stepOk at_s n op m h₁.1) fun _ _ h₂ => by db_wp; exact stepOk_refl n h₂.1
+
+private theorem apiTxn_stepOk {config} (at_s : Int64) (n : String) (token seq : Int64) (op : Action)
+    (m : Moment) {db : RookeryDb} (h : Valid config db) :
+    (apiTxn config at_s n token seq op).wp (fun _ db' => StepOk config n db db') m db := by
+  unfold apiTxn
+  cases op with
+  | timeline cursor? =>
+    dsimp only; rw [DbM.wp_map]; exact wp_stepOk_of_query n (apiTimelineQuery config n token cursor?) h
+  | post _ | delete _ | follow _ | unfollow _ =>
+    dsimp only
+    refine wp_stepOk_bind (wp_stepOk_of_query n (bearerQuery n token) h) fun found _ h₁ => ?_
+    cases found with
+    | none => db_wp
+    | some mem =>
       dsimp only
-      refine wp_stepOk_bind (wp_stepOk_of_query n.val (bearerQuery n.val token) h) fun found _ h₁ => ?_
-      cases found with
-      | none => db_wp
-      | some mem =>
-        dsimp only
-        split
-        · db_wp
-        · exact apiChangeTxn_stepOk at_s n.val mem seq _ m h₁.1
-  | profile n cursor? =>
-    unfold run; exact wp_stepOk_bind (wp_stepOk_of_query n.val (profileQuery config n.val cursor?) h) fun _ _ h₁ => by db_wp; exact stepOk_refl n.val h₁.1
-  | watch n sid cursor? =>
-    unfold run; refine wp_stepOk_bind (wp_stepOk_of_query n.val (watchTimelineQuery config at_s n.val sid cursor?) h)
-      fun opt _ h₁ => by cases opt <;> (db_wp; exact stepOk_refl n.val h₁.1)
+      split
+      · db_wp
+      · exact apiChangeTxn_stepOk at_s n mem seq _ m h₁.1
+
+/-- Every command keeps `Valid`, removes no member, and changes only the rows of its account. -/
+theorem cmd_stepOk {β : Type} (c : Cmd β) (m : Moment) {db : RookeryDb} (h : Valid config db) :
+    ((cmdHandler config).run c).wp (fun _ db' => StepOk config c.name.val db db') m db := by
+  obtain ⟨n, op⟩ := c
+  cases op with
+  | signUp hash bot => exact signUpTxn_stepOk n.val hash bot m h
+  | logIn at_s checked => exact logInTxn_stepOk at_s n.val checked m h
+  | logOut at_s sid => exact logOutTxn_stepOk at_s n.val sid m h
+  | newToken at_s sid => exact newTokenTxn_stepOk at_s n.val sid m h
+  | web at_s sid action => exact webActTxn_stepOk at_s n.val sid action m h
+  | api at_s token seq action => exact apiTxn_stepOk at_s n.val token seq action m h
 
 /-! ## Headline domain theorems -/
 
@@ -419,15 +421,15 @@ theorem valid_empty : Valid config RookeryDb.empty :=
    fun _ _ h => by simp [RookeryDb.empty, EmptyCollection.emptyCollection, TableMap.get_empty] at h,
    fun _ _ h => by simp [RookeryDb.empty, EmptyCollection.emptyCollection, TableMap.get_empty] at h⟩
 
-theorem cmdHandler_preserves_valid : CmdPreserves (cmdHandler config).run (Valid config) := by
-  intro _ cmd m db h; cases cmd with
-  | exec a => exact DbM.wp_mono (run_stepOk config a.at_s a.request m h) fun _ _ hok => hok.1
+theorem cmdHandler_preserves_valid : CmdPreserves (cmdHandler config).run (Valid config) :=
+  fun c m _ h => DbM.wp_mono (cmd_stepOk config c m h) fun _ _ hok => hok.1
 
-/-- Per-account isolation: every committing request leaves all other accounts' rows identical. -/
-theorem others_kept (a : Ask) (m : Moment) (ids : Nat → Int64) (i i' : Nat) {db db' : RookeryDb} {r : Reply}
-    (hvalid : Valid config db) (hrun : (run config a.at_s a.request).run m ids i db = .ok (r, db', i')) :
-    SameOthers a.request.name.val db db' :=
-  (DbM.wp_sound _ _ _ _ (run_stepOk config a.at_s a.request m hvalid) ids i r db' i' hrun).2.2
+/-- A command that commits leaves every other account's rows as they were. -/
+theorem others_kept {β : Type} (c : Cmd β) (m : Moment) (ids : Nat → Int64) (i i' : Nat)
+    {db db' : RookeryDb} {r : β} (hvalid : Valid config db)
+    (hrun : ((cmdHandler config).run c).run m ids i db = .ok (r, db', i')) :
+    SameOthers c.name.val db db' :=
+  (DbM.wp_sound _ _ _ _ (cmd_stepOk config c m hvalid) ids i r db' i' hrun).2.2
 
 /-- All-runs domain validity across `DbM.Store.spec`. -/
 theorem valid_always : (DbM.Store.spec (cmdHandler config) RookeryDb.empty).Invariant (fun w => Valid config w.db) :=
@@ -454,6 +456,26 @@ theorem logIn_against (at_s : Int64) (n : String) (checked : Checked) (m : Momen
     unfold logInTxn memberWithTxn; db_wp; intro heq
     exact DbM.wp_mono (wp_true_all _ m db) fun _ _ _ => by simpa [RookeryDb.membersRef_getMap] using heq
   exact DbM.wp_sound _ _ _ _ hwp ids i r db' i' hrun
+
+/-- A sign-up that commits leaves each member row as it was or with the hash it was given. -/
+theorem signUp_hash (n hash : String) (bot : Bool) (m : Moment) (ids : Nat → Int64) (i i' : Nat)
+    {db db' : RookeryDb} (hrun : (signUpTxn config n hash bot).run m ids i db = .ok ((), db', i')) :
+    ∀ k row, db'.members.get k = some row → db.members.get k = some row ∨ row.hash = hash := by
+  have hwp : (signUpTxn config n hash bot).wp (fun _ db' => ∀ k row, db'.members.get k = some row →
+      db.members.get k = some row ∨ row.hash = hash) m db := by
+    unfold signUpTxn
+    db_wp [wp_discard, RookeryDb.membersRef_getMap, RookeryDb.membersRef_setMap,
+      RookeryDb.countersRef_setMap, members_keyOf]
+    intro _ _ k row hget
+    rw [TableMap.get_insert_snd] at hget
+    by_cases hk : k = n
+    · subst hk; simp only [beq_self_eq_true, ↓reduceIte] at hget
+      split at hget
+      · exact .inl hget
+      · simp only [Option.some.injEq] at hget; subst hget; exact .inr rfl
+    · simp only [beq_eq_false_iff_ne.mpr hk, Bool.false_eq_true, ↓reduceIte, ite_self] at hget
+      exact .inl hget
+  exact DbM.wp_sound _ _ _ _ hwp ids i () db' i' hrun
 
 /-- Idempotent API replay: replaying a committed `(n, seq, op)` returns the recorded answer without writes. -/
 theorem api_again (n : String) (seq : Int64) (op : Action) (body body' : RookeryTxn Remembered)

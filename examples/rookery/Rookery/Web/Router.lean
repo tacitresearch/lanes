@@ -1,12 +1,6 @@
 import Rookery.Web.Views
 
-/-!
-# Unified `EffectRouter` for rookery
-
-Mounts `browserSubRouter` (cookie sessions, CSRF, PRG + `Flash`, live timeline, static CSS, and
-off-loop `PasswordExt` Argon2id for `/signup` and `/login`) alongside `apiSubRouter` under
-`prefixSegs := ["api"]` (Bearer tokens, JSON errors, `Keys.onceM` idempotency, keyset pagination).
--/
+/-! # Rookery's router: the browser's routes, and the bots' JSON API under `/api` -/
 
 namespace Rookery.Web
 
@@ -14,10 +8,10 @@ open Lanes Lanes.Db Lanes.Http Lanes.Http.Effect
 open scoped Lanes.Html
 
 abbrev Router :=
-  EffectRouter RookeryQuery RookeryTxn PasswordExt RookeryError
+  EffectRouter RookeryQuery Cmd PasswordExt RookeryError
 
-abbrev BrowserEff :=
-  RouteEff RookeryQuery RookeryTxn PasswordExt RookeryError Http.Response
+abbrev Eff :=
+  RouteEff RookeryQuery Cmd PasswordExt RookeryError Http.Response
 
 /-! ## Pure request parsers -/
 
@@ -32,29 +26,6 @@ def parseCredentials (s : Settings) (r : Http.Request) (csrf : Option String := 
   | _, _ =>
     .error (page (LoginPage (some (Error
       "A name is one to twenty lowercase letters, digits and underscores.")) csrf) 400)
-
-/-- Pure sign-up helper: hashes the password with Argon2id and never exposes raw passwords. -/
-def hashSignUp (s : Settings) (salt : ByteArray) (h : salt.size = 16) (r : Http.Request)
-    (csrf : Option String := none) : Except Http.Response Request := do
-  let (name, password) ← parseCredentials s r csrf
-  match s.password.hash salt h password with
-  | some phc => return .signUp name phc.encode (r.field? "bot" == some "yes")
-  | none => .error (Http.Response.text "rookery is not available; try again.\n" 503)
-
-/-- Pure log-in helper: verifies credentials against the stored hash outcome from `storedHashQuery`. -/
-def checkLogInCredentials (s : Settings) (salt : ByteArray) (h : salt.size = 16)
-    (name : Name) (password : String) (read : Db.Outcome RookeryError (Option String)) :
-    Except Http.Response Request :=
-  match read with
-  | .ok stored => .ok (.logIn name (check s salt h password stored))
-  | .aborted _ | .failed _ | .unknown _ =>
-    .error (Http.Response.text "rookery is not available; try again.\n" 503)
-
-def checkLogIn (s : Settings) (salt : ByteArray) (h : salt.size = 16)
-    (read : Db.Outcome RookeryError (Option String)) (r : Http.Request)
-    (csrf : Option String := none) : Except Http.Response Request := do
-  let (name, password) ← parseCredentials s r csrf
-  checkLogInCredentials s salt h name password read
 
 def parseCursor? (r : Http.Request) : Option TimelineCursor := do
   let s ← (r.query.lookup "before_s").bind String.toInt?
@@ -105,12 +76,14 @@ def prgNotice (s : Settings) (ctx : Effect.Ctx BrowserUser) (target : String) (m
   else
     Flash.set s.keys s.flash ctx.arrived_s msg (Http.Response.redirect target)
 
-def storeErrorHtml : Db.Outcome RookeryError α → Option Http.Response
-  | .ok _ | .aborted _ => none
-  | .failed _ => some (Http.Response.text "Nothing was changed. Try again.\n" 503)
-  | .unknown _ =>
-    some (Http.Response.text
-      "The request may or may not have taken effect. Look before trying again.\n" 504)
+def unchanged : Http.Response :=
+  Http.Response.text "Nothing was changed. Try again.\n" 503
+
+def maybeChanged : Http.Response :=
+  Http.Response.text "The request may or may not have taken effect. Look before trying again.\n" 504
+
+def unavailable : Http.Response :=
+  Http.Response.text "rookery is not available; try again.\n" 503
 
 def encodeActPrg (s : Settings) (ctx : Effect.Ctx BrowserUser) : ActReply → Http.Response
   | .posted id => prgNotice s ctx (Routes.home.link ()) s!"Posted #{id.toInt}."
@@ -187,28 +160,75 @@ def apiAuth (s : Settings) : RoutePolicy :=
 def apiPublic (s : Settings) : RoutePolicy :=
   RoutePolicy.api (auth := .any) (maxBodyBytes := some s.maxBody_bytes)
 
+/-! ## Sign-up and log-in -/
+
+def signedUp (s : Settings) (ctx : Effect.Ctx BrowserUser) (csrf : Option String) :
+    Db.Outcome RookeryError Unit → Http.Response
+  | .ok () =>
+    Flash.set s.keys s.flash ctx.arrived_s "Signed up. Log in."
+      (Http.Response.redirect (Routes.login.link ()))
+  | .aborted .nameTaken => page (LoginPage (some (Error "That name is taken.")) csrf) 409
+  | .aborted .accountsFull =>
+    page (LoginPage (some (Error "No more accounts can be made.")) csrf) 503
+  | .aborted _ | .failed _ => unchanged
+  | .unknown _ => maybeChanged
+
+def signUp (s : Settings) (ctx : Effect.Ctx BrowserUser) : Eff :=
+  let csrf := ctx.auth.map (·.csrfToken)
+  match parseCredentials s ctx.request csrf with
+  | .error resp => .pure resp
+  | .ok (name, password) =>
+    .ext (.hash password) fun
+      | none => .pure unavailable
+      | some hash =>
+        .txn ⟨name, .signUp hash (ctx.request.field? "bot" == some "yes")⟩ fun out =>
+          .pure (signedUp s ctx csrf out)
+
+def loggedIn (s : Settings) (name : Name) (csrf : Option String) :
+    Db.Outcome RookeryError LogInResult → Http.Response
+  | .ok (.loggedIn sid t) =>
+    (Http.Response.redirect (Routes.home.link ())).setCookie
+      (cookie s (sessionToken s name sid t.toInt.toNat))
+  | .ok .refused => page (LoginPage (some (Error "Wrong name or password.")) csrf) 401
+  | .aborted .locked =>
+    page (LoginPage (some (Error "Too many failed log-ins. Try again later.")) csrf) 429
+  | .aborted _ | .failed _ => unchanged
+  | .unknown _ => maybeChanged
+
+/-- The log-in once the stored hash is read: the check, then the transaction. -/
+def logInAgainst (s : Settings) (ctx : Effect.Ctx BrowserUser) (name : Name) (password : String)
+    (stored : Option String) : Eff :=
+  .ext (.check password stored) fun checked =>
+    .txn ⟨name, .logIn (Int64.ofNat ctx.arrived_s) checked⟩ fun out =>
+      .pure (loggedIn s name (ctx.auth.map (·.csrfToken)) out)
+
+def logIn (s : Settings) (ctx : Effect.Ctx BrowserUser) : Eff :=
+  match parseCredentials s ctx.request (ctx.auth.map (·.csrfToken)) with
+  | .error resp => .pure resp
+  | .ok (name, password) =>
+    .query (storedHashQuery name.val) fun
+      | .ok stored => logInAgainst s ctx name password stored
+      | .aborted _ | .failed _ | .unknown _ => .pure unavailable
+
 /-! ## Browser and API sub-routers -/
 
-def browserActionEndpoint (config : Config) (s : Settings) (name : String)
+def browserActionEndpoint (s : Settings) (name : String)
     (route : TypedRoute Unit Unit) (parse : Http.Request → Except String Action) :
-    Endpoint RookeryQuery RookeryTxn BrowserUser PasswordExt RookeryError :=
+    Endpoint RookeryQuery Cmd BrowserUser PasswordExt RookeryError :=
   .effAuth name route (browserWrite s) fun () () ctx me => do
     match parse ctx.request with
     | .error msg => return prgNotice s ctx (Routes.home.link ()) msg true
     | .ok op =>
       let at_s := Int64.ofNat ctx.arrived_s
-      let out ← RouteEff.runTxn (webActTxn config at_s me.user.name.val me.user.session op)
+      let out ← RouteEff.runTxn ⟨me.user.name, .web at_s me.user.session op⟩
       match out with
       | .ok (some r) => return encodeActPrg s ctx r
       | .ok none => return notLoggedIn.clearCookie (cookie s "")
-      | .aborted _ => return Http.Response.text "Nothing was changed. Try again.\n" 503
-      | .failed _ => return Http.Response.text "Nothing was changed. Try again.\n" 503
-      | .unknown _ =>
-        return Http.Response.text
-          "The request may or may not have taken effect. Look before trying again.\n" 504
+      | .aborted _ | .failed _ => return unchanged
+      | .unknown _ => return maybeChanged
 
 def browserSubRouter (config : Config) (s : Settings) :
-    SubRouter RookeryQuery RookeryTxn BrowserUser PasswordExt RookeryError where
+    SubRouter RookeryQuery Cmd BrowserUser PasswordExt RookeryError where
   prefixSegs := []
   auth := browserAuth s
   endpoints := [
@@ -228,91 +248,38 @@ def browserSubRouter (config : Config) (s : Settings) :
             (page (HomePage me.csrfToken me.user.name posts ctx.flash tok?)) tok?
         | .ok none =>
           return (page (LoginPage (ctx.flash.map fun m => <span>{m}</span>))).clearCookie (cookie s "")
-        | .aborted _ | .failed _ =>
-          return Http.Response.text "Nothing was changed. Try again.\n" 503
-        | .unknown _ =>
-          return Http.Response.text
-            "The request may or may not have taken effect. Look before trying again.\n" 504,
+        | .aborted _ | .failed _ => return unchanged
+        | .unknown _ => return maybeChanged,
     .eff "login-page" Routes.login (publicPolicy s) fun () () ctx =>
       return page (LoginPage (ctx.flash.map fun m => <span>{m}</span>) (ctx.auth.map (·.csrfToken))),
-    .eff "signup" Routes.signUp (authFormPolicy s) fun () () ctx => do
-      let csrf := ctx.auth.map (·.csrfToken)
-      let (name, password) ← match parseCredentials s ctx.request csrf with
-        | .ok creds => pure creds
-        | .error resp => return resp
-      let some hash ← RouteEff.ext (PasswordExt.hash password) .pure
-        | return Http.Response.text "rookery is not available; try again.\n" 503
-      let bot := ctx.request.field? "bot" == some "yes"
-      match ← RouteEff.runTxn (signUpTxn config name.val hash bot) with
-      | .ok () =>
-        return Flash.set s.keys s.flash ctx.arrived_s "Signed up. Log in."
-          (Http.Response.redirect (Routes.login.link ()))
-      | .aborted .nameTaken =>
-        return page (LoginPage (some (Error "That name is taken.")) csrf) 409
-      | .aborted .accountsFull =>
-        return page (LoginPage (some (Error "No more accounts can be made.")) csrf) 503
-      | .aborted _ | .failed _ =>
-        return Http.Response.text "Nothing was changed. Try again.\n" 503
-      | .unknown _ =>
-        return Http.Response.text
-          "The request may or may not have taken effect. Look before trying again.\n" 504,
-    .eff "login" Routes.logIn (authFormPolicy s) fun () () ctx => do
-      let csrf := ctx.auth.map (·.csrfToken)
-      let (name, password) ← match parseCredentials s ctx.request csrf with
-        | .ok creds => pure creds
-        | .error resp => return resp
-      let stored ← match ← RouteEff.runQuery (storedHashQuery name.val) with
-        | .ok h => pure h
-        | .aborted _ | .failed _ | .unknown _ =>
-          return Http.Response.text "rookery is not available; try again.\n" 503
-      let checked ← RouteEff.ext (PasswordExt.check password stored) .pure
-      let at_s := Int64.ofNat ctx.arrived_s
-      match ← RouteEff.runTxn (logInTxn config at_s name.val checked) with
-      | .ok (.loggedIn sid t) =>
-        return (Http.Response.redirect (Routes.home.link ())).setCookie
-          (cookie s (sessionToken s name sid t.toInt.toNat))
-      | .ok .refused =>
-        return page (LoginPage (some (Error "Wrong name or password.")) csrf) 401
-      | .aborted .locked =>
-        return page (LoginPage (some (Error "Too many failed log-ins. Try again later.")) csrf) 429
-      | .aborted .staleHash | .aborted _ | .failed _ =>
-        return Http.Response.text "Nothing was changed. Try again.\n" 503
-      | .unknown _ =>
-        return Http.Response.text
-          "The request may or may not have taken effect. Look before trying again.\n" 504,
+    .eff "signup" Routes.signUp (authFormPolicy s) fun () () ctx => signUp s ctx,
+    .eff "login" Routes.logIn (authFormPolicy s) fun () () ctx => logIn s ctx,
     .effAuth "logout" Routes.logOut (browserWrite s) fun () () ctx me => do
       let at_s := Int64.ofNat ctx.arrived_s
-      match ← RouteEff.runTxn (logOutTxn config at_s me.user.name.val me.user.session) with
+      match ← RouteEff.runTxn ⟨me.user.name, .logOut at_s me.user.session⟩ with
       | .ok true =>
         return Flash.set s.keys s.flash ctx.arrived_s "Logged out."
           ((Http.Response.redirect (Routes.login.link ())).clearCookie (cookie s ""))
       | .ok false => return notLoggedIn.clearCookie (cookie s "")
-      | .aborted _ | .failed _ => return Http.Response.text "Nothing was changed. Try again.\n" 503
-      | .unknown _ =>
-        return Http.Response.text
-          "The request may or may not have taken effect. Look before trying again.\n" 504,
+      | .aborted _ | .failed _ => return unchanged
+      | .unknown _ => return maybeChanged,
     .effAuth "token" Routes.token (browserWrite s) fun () () ctx me => do
       let at_s := Int64.ofNat ctx.arrived_s
-      match ← RouteEff.runTxn (newTokenTxn config at_s me.user.name.val me.user.session) with
+      match ← RouteEff.runTxn ⟨me.user.name, .newToken at_s me.user.session⟩ with
       | .ok (some gen) =>
         let tok := apiToken s me.user.name gen ctx.arrived_s
         return prgNotice s ctx (Routes.home.link ()) s!"Authorization: Bearer {tok}"
       | .ok none => return notLoggedIn.clearCookie (cookie s "")
-      | .aborted _ | .failed _ => return Http.Response.text "Nothing was changed. Try again.\n" 503
-      | .unknown _ =>
-        return Http.Response.text
-          "The request may or may not have taken effect. Look before trying again.\n" 504,
+      | .aborted _ | .failed _ => return unchanged
+      | .unknown _ => return maybeChanged,
     .effAuth "timeline" Routes.timeline (browserRead s) fun () () ctx me => do
       let at_s := Int64.ofNat ctx.arrived_s
       let cursor? := parseCursor? ctx.request
-      match ← RouteEff.runTxn (webActTxn config at_s me.user.name.val me.user.session (.timeline cursor?)) with
-      | .ok (some (.feed posts)) => return fragment (Feed posts)
+      match ← RouteEff.runTxn ⟨me.user.name, .web at_s me.user.session (.timeline cursor?)⟩ with
       | .ok (some r) => return encodeActPrg s ctx r
       | .ok none => return notLoggedIn.clearCookie (cookie s "")
-      | .aborted _ | .failed _ => return Http.Response.text "Nothing was changed. Try again.\n" 503
-      | .unknown _ =>
-        return Http.Response.text
-          "The request may or may not have taken effect. Look before trying again.\n" 504,
+      | .aborted _ | .failed _ => return unchanged
+      | .unknown _ => return maybeChanged,
     .effAuth "timeline-live" Routes.timelineLive (browserRead s) fun () () ctx me => do
       let at_s := Int64.ofNat ctx.arrived_s
       let cursor? := parseCursor? ctx.request
@@ -322,14 +289,12 @@ def browserSubRouter (config : Config) (s : Settings) :
       match out with
       | .ok (some posts) => return withLiveHeaders (fragment (Feed posts)) tok?
       | .ok none => return notLoggedIn.clearCookie (cookie s "")
-      | .aborted _ | .failed _ => return Http.Response.text "Nothing was changed. Try again.\n" 503
-      | .unknown _ =>
-        return Http.Response.text
-          "The request may or may not have taken effect. Look before trying again.\n" 504,
-    browserActionEndpoint config s "post" Routes.post bodyOp,
-    browserActionEndpoint config s "delete" Routes.delete deleteOp,
-    browserActionEndpoint config s "follow" Routes.follow (nameOp .follow),
-    browserActionEndpoint config s "unfollow" Routes.unfollow (nameOp .unfollow),
+      | .aborted _ | .failed _ => return unchanged
+      | .unknown _ => return maybeChanged,
+    browserActionEndpoint s "post" Routes.post bodyOp,
+    browserActionEndpoint s "delete" Routes.delete deleteOp,
+    browserActionEndpoint s "follow" Routes.follow (nameOp .follow),
+    browserActionEndpoint s "unfollow" Routes.unfollow (nameOp .unfollow),
     .eff "profile" Routes.profile (publicPolicy s) fun whom () ctx => do
       match Name.ofString? whom.text with
       | none => return page (ProfilePage whom []) 404
@@ -337,10 +302,8 @@ def browserSubRouter (config : Config) (s : Settings) :
         let cursor? := parseCursor? ctx.request
         match ← RouteEff.runQuery (profileQuery config name.val cursor?) with
         | .ok (_, posts) => return page (ProfilePage whom posts)
-        | .aborted _ | .failed _ => return Http.Response.text "Nothing was changed. Try again.\n" 503
-        | .unknown _ =>
-          return Http.Response.text
-            "The request may or may not have taken effect. Look before trying again.\n" 504,
+        | .aborted _ | .failed _ => return unchanged
+        | .unknown _ => return maybeChanged,
     .eff "profile-posts" Routes.profilePosts (publicPolicy s) fun whom () ctx => do
       match Name.ofString? whom.text with
       | none => return fragment <p>"No such account."</p>
@@ -348,25 +311,23 @@ def browserSubRouter (config : Config) (s : Settings) :
         let cursor? := parseCursor? ctx.request
         match ← RouteEff.runQuery (postsOf config name.val cursor?) with
         | .ok posts => return fragment (Feed posts)
-        | .aborted _ | .failed _ => return Http.Response.text "Nothing was changed. Try again.\n" 503
-        | .unknown _ =>
-          return Http.Response.text
-            "The request may or may not have taken effect. Look before trying again.\n" 504
+        | .aborted _ | .failed _ => return unchanged
+        | .unknown _ => return maybeChanged
   ]
 
-def apiMutationEndpoint (config : Config) (s : Settings) (name : String)
+def apiMutationEndpoint (s : Settings) (name : String)
     (route : TypedRoute Unit Unit) (op : Change → Option Action) :
-    Endpoint RookeryQuery RookeryTxn BotUser PasswordExt RookeryError :=
+    Endpoint RookeryQuery Cmd BotUser PasswordExt RookeryError :=
   .effAuth name route (apiAuth s) fun () () ctx me => do
     match parseApiChange ctx.request op with
     | .error resp => return resp
     | .ok (seq, act) =>
       let at_s := Int64.ofNat ctx.arrived_s
-      let out ← RouteEff.runTxn (apiTxn config at_s me.user.name.val me.user.generation seq act)
+      let out ← RouteEff.runTxn ⟨me.user.name, .api at_s me.user.generation seq act⟩
       return onApiOutcome encodeActJson out
 
 def apiSubRouter (config : Config) (s : Settings) :
-    SubRouter RookeryQuery RookeryTxn BotUser PasswordExt RookeryError where
+    SubRouter RookeryQuery Cmd BotUser PasswordExt RookeryError where
   prefixSegs := ["api"]
   auth := apiAuthScheme s
   formatError := fun _ st msg => jsonError msg st
@@ -375,11 +336,11 @@ def apiSubRouter (config : Config) (s : Settings) :
       let cursor? := parseCursor? ctx.request
       let out ← RouteEff.runQuery (apiTimelineQuery config me.user.name.val me.user.generation cursor?)
       return onApiOutcome feedJson out,
-    apiMutationEndpoint config s "api-post" Routes.apiPost (fun c => c.text.map .post),
-    apiMutationEndpoint config s "api-delete" Routes.apiDelete (fun c =>
+    apiMutationEndpoint s "api-post" Routes.apiPost (fun c => c.text.map .post),
+    apiMutationEndpoint s "api-delete" Routes.apiDelete (fun c =>
       c.id.bind fun id => if id < 2 ^ 63 then some (.delete (Int64.ofNat id)) else none),
-    apiMutationEndpoint config s "api-follow" Routes.apiFollow (fun c => c.name.map .follow),
-    apiMutationEndpoint config s "api-unfollow" Routes.apiUnfollow (fun c => c.name.map .unfollow),
+    apiMutationEndpoint s "api-follow" Routes.apiFollow (fun c => c.name.map .follow),
+    apiMutationEndpoint s "api-unfollow" Routes.apiUnfollow (fun c => c.name.map .unfollow),
     .eff "api-profile" Routes.apiProfile (apiPublic s) fun whom () ctx => do
       match Name.ofString? whom.text with
       | none => return jsonError "no such account" 404

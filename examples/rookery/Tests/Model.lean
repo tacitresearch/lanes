@@ -15,8 +15,6 @@ def bob : Name := ⟨"bob", rfl⟩
 def hi : Body := ⟨"hi", rfl⟩
 def yo : Body := ⟨"yo", rfl⟩
 
-def at0 (r : Request) : Ask := { at_s := 0, request := r }
-
 def lastKey (db : RookeryDb) : Bool :=
   db.apiKeys.entries.all fun (k, _) =>
     db.members.entries.any fun (_, m) => k == keyOf m.name m.lastSeq

@@ -1,15 +1,7 @@
 import Rookery.Web
 import Lanes.Proofs
 
-/-!
-# `EffectRouterSound` security proofs for rookery
-
-Proves across both mounted sub-routers (`browserSubRouter` and `apiSubRouter`) via
-`EffectRouter.forall_routes` and `EffectRouter.forall_routes_auth_pure`:
-- `router_requires_auth`: unauthenticated requests to any protected browser or API route return `.pure`.
-- `router_enforces_csrf`: mutating browser requests failing CSRF (including `/signup` and `/login`) return `.pure`.
-- `hashSignUp_hashes_password` & `checkLogIn_against_stored`: pure Argon2id credential boundaries.
--/
+/-! # Rookery's router refuses a request not logged in, or without its form token, before the database -/
 
 namespace Rookery
 
@@ -89,18 +81,18 @@ private theorem match?_static_false {Q : Type → Type u} {Cmd : Type → Type v
   have hs : Http.Endpoint.stripPrefix [] req.path = some req.path := rfl
   simp only [hs, Option.map_some, Option.bind_some, Effect.Endpoint.static, h, Option.map_none, Option.isSome_none]
 
-private theorem match?_browserAction_false {config s name route parse} (req : Http.Request)
+private theorem match?_browserAction_false {s name route parse} (req : Http.Request)
     (h : ((req.method == route.method) && (route.path.parseExact req.path).isSome) = false) :
     (((Http.Endpoint.stripPrefix [] req.path).map fun rest => { req with path := rest }).bind
-      (Web.browserActionEndpoint config s name route parse).match?).isSome = false :=
+      (Web.browserActionEndpoint s name route parse).match?).isSome = false :=
   match?_effAuth_false [] name route (Web.browserWrite s) _ req h
 
-private theorem match?_apiMutation_false {config s name route op} (req : Http.Request)
+private theorem match?_apiMutation_false {s name route op} (req : Http.Request)
     (h : match Http.Endpoint.stripPrefix ["api"] req.path with
       | none => true
       | some rest => ((req.method == route.method) && (route.path.parseExact rest).isSome) = false) :
     (((Http.Endpoint.stripPrefix ["api"] req.path).map fun rest => { req with path := rest }).bind
-      (Web.apiMutationEndpoint config s name route op).match?).isSome = false :=
+      (Web.apiMutationEndpoint s name route op).match?).isSome = false :=
   match?_effAuth_false ["api"] name route (Web.apiAuth s) _ req h
 
 /-! ## Router security theorems -/
@@ -193,59 +185,5 @@ theorem router_enforces_csrf (config : Config) (s : Web.Settings) (r : BrowserWr
   · exfalso; dsimp only at hmatch
     have hno : Http.Endpoint.stripPrefix ["api"] req.path = none := by cases r <;> simp [hp, BrowserWriteRoute.path, Http.Endpoint.stripPrefix]
     simp only [hno, Option.map_none, Option.bind_none, Option.isSome_none] at hmatch; cases hmatch
-
-/-! ## Pure Argon2id credential-boundary theorems -/
-
-/-- `Web.hashSignUp` forwards only Argon2id PHC encodings under the supplied 16-byte salt. -/
-theorem hashSignUp_hashes_password (s : Web.Settings) (salt : ByteArray) (h : salt.size = 16)
-    (req : Http.Request) (csrf : Option String) {out : Request}
-    (hok : Web.hashSignUp s salt h req csrf = .ok out) :
-    ∃ name password phc,
-      s.password.hash salt h password = some phc ∧
-      out = .signUp name phc.encode (req.field? "bot" == some "yes") ∧
-      s.minPassword ≤ password.length := by
-  unfold Web.hashSignUp Web.parseCredentials at hok
-  split at hok
-  · rename_i name password _ _; split at hok
-    · cases hok
-    · rename_i hge; simp only [bind, Except.bind] at hok
-      cases hh : s.password.hash salt h password with
-      | none => simp [hh] at hok
-      | some phc =>
-        simp only [hh, pure, Except.pure, Except.ok.injEq] at hok
-        exact ⟨name, password, phc, hh, hok.symm, Nat.le_of_not_lt hge⟩
-  · cases hok
-
-/-- `Web.checkLogInCredentials` emits `.logIn` only on `.ok stored` with `checked.stored = stored`. -/
-theorem checkLogIn_against_stored (s : Web.Settings) (salt : ByteArray) (h : salt.size = 16)
-    (name : Name) (password : String) (read : Db.Outcome RookeryError (Option String))
-    {out : Request} (hok : Web.checkLogInCredentials s salt h name password read = .ok out) :
-    ∃ stored checked, read = .ok stored ∧ out = .logIn name checked ∧ checked.stored = stored ∧
-      ∀ hash newHash, checked = .right hash (some newHash) →
-        ∃ phc, s.password.hash salt h password = some phc ∧ newHash = phc.encode := by
-  cases read with
-  | aborted _ | failed _ | unknown _ => simp [Web.checkLogInCredentials] at hok
-  | ok stored =>
-    simp only [Web.checkLogInCredentials, Except.ok.injEq] at hok
-    refine ⟨stored, Web.check s salt h password stored, rfl, hok.symm, ?_, ?_⟩
-    · unfold Web.check; cases stored with
-      | none => rfl
-      | some hash =>
-        simp only [bind, Option.bind]; cases Auth.Stored.read? hash with
-        | none => rfl
-        | some st => dsimp only; cases s.password.verify password st <;> simp [Checked.stored]
-    · intro hash newHash hright; unfold Web.check at hright; cases stored with
-      | none => cases hright
-      | some storedHash =>
-        simp only [bind, Option.bind] at hright
-        cases hread : Auth.Stored.read? storedHash with
-        | none => simp [hread] at hright
-        | some st =>
-          simp only [hread] at hright
-          cases hv : s.password.verify password st with
-          | wrong | ok => simp [hv] at hright
-          | rehash =>
-            simp only [hv, Checked.right.injEq, Option.map_eq_some_iff] at hright
-            obtain ⟨_, phc, hh, henc⟩ := hright; exact ⟨phc, hh, henc.symm⟩
 
 end Rookery
