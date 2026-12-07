@@ -383,7 +383,7 @@ Trusted of every C file (`native/`):
 
 ### The store in memory
 
-`Lanes/Web/IO/Memory.lean`, 456 lines
+`Lanes/Web/IO/Memory.lean`, 310 lines
 
 - **Trusted:**
   - Each `DbM` transaction, query, live watch, and schema declaration is one `modifyGet` of the one
@@ -398,11 +398,11 @@ Trusted of every C file (`native/`):
     `heard_max` behind hears `lost`. A listener stopped is taken out of the list, which holds
     at most `listeners_max`. A live query reads the tables and the count of commits at one `get`.
 - **Tested:** `LanesTests/MemoryStore.lean`: tables taken and refused, `DbM` queries and
-  transactions, live commit announcements, and calls on loops by its `EffectBackend`.
+  transactions, live commit announcements, and calls on loops by its `Db.Store`.
 
 ### The worker of a jobs table
 
-`Lanes/Web/IO/Jobs.lean`, 119 lines
+`Lanes/Web/IO/Jobs.lean`, 116 lines
 
 - **Does:** Performs the steps of a lease worker's programs (`Lanes/Db/Lease.lean`): a ticker
   starts a round when `Lease.next` allows one, and a task for each start `Lease.follow` gives.
@@ -627,8 +627,8 @@ bridge (`Session`, `Pool`, `BgListenerHandle`), and `Env.io`.
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/Core.lean`, 964 lines\
-`Lanes/Services/Postgres/IO/Database.lean`, 205 lines\
+`Lanes/Services/Postgres/IO/Core.lean`, 864 lines\
+`Lanes/Services/Postgres/IO/Database.lean`, 155 lines\
 `Lanes/Services/Postgres/IO/Migration.lean`, 52 lines
 
 `IO/Core.lean` is the unified typed-store driver for both `Async` callers (`Pool` on `BgLoop`,
@@ -661,7 +661,7 @@ rolls back, for the oracle and an application's checks only (`Lanes.Services.Pos
   - A live query's attempt sends `SELECT pg_current_snapshot()` with `BEGIN`, so its text is the
     snapshot every later statement of the attempt reads at, since the attempt runs at
     `SERIALIZABLE READ ONLY` (`isolationOf .read`). A write's attempt sends what
-    `Live.announcement` makes of the changes its operations' answers give (`sqlOpChanges`) as one
+    `Live.announcement` makes of the changes its operations' answers give (`SqlOp.changes`) as one
     statement before `COMMIT`: a row of `Live.table` keyed by `pg_current_xact_id()`, which is
     there exactly when the transaction commits. A snapshot sees a transaction exactly when its id
     is below `xmin`, or below `xmax` and not in progress (`LanesTests/PostgresLiveStore.lean`).
@@ -702,7 +702,7 @@ rolls back, for the oracle and an application's checks only (`Lanes.Services.Pos
 
 ### SQLite as a store
 
-`Lanes/Services/Sqlite/IO/Database.lean`, 744 lines
+`Lanes/Services/Sqlite/IO/Database.lean`, 546 lines
 
 - **Does:** `Sqlite.Database`, the store an application's `main` gives a server for a `sqlite:`
   URL (`LanesTests/Sqlite/Store.lean` exercises it; what `lanes new` writes refuses it): its connections
@@ -714,12 +714,12 @@ rolls back, for the oracle and an application's checks only (`Lanes.Services.Pos
   - A connection is given back in `try/finally` only once its attempt has ended, so no two attempts
     share one. A file's connection whose attempt threw or left a transaction open is returned as
     not reusable so `Pool.Runner` closes it and opens a fresh one on demand.
-  - On loops the core's driver is used by the core's thread alone. An attempt's job writes what
-    it ran to a reference of its own before the core is told, and the core reads it only when
-    told `done`: what it is told of the attempt is `Offloaded.classify`'s, and an attempt is
-    tried again only as `Retry.next` says of that, so one that may still run is never tried
-    again. An attempt still queued for a thread past its deadline is skipped and so `unknown`
-    too, though it never ran. Checkout waits are bounded by `checkoutTimeout_ms`.
+  - On loops the core's driver is used by the core's thread alone. A call's job runs its
+    attempts off the core's thread, tried again only as `Retry.next` says, and writes the outcome
+    it reached to a reference of its own before the core is told. The core reads it only when
+    told, and what it answers is `Offloaded.classify`'s, so a call that may still run is answered
+    `unknown`, never `failed`. A call still queued for a thread past its deadline is skipped and
+    so `unknown` too, though it never ran. Checkout waits are bounded by `checkoutTimeout_ms`.
   - A file is set to write-ahead logging and `synchronous = FULL`, each answer checked at the
     connection's opening, under which SQLite has a
     commit on the disk before it answers it, so a committed write survives a restart and a
@@ -849,9 +849,9 @@ rolls back, for the oracle and an application's checks only (`Lanes.Services.Pos
 ### Unproved runtime and PostgreSQL state-machine modules
 
 `Lanes/Services/Postgres/EngineState.lean`, 713 lines\
-`Lanes/Services/Postgres/CoreState.lean`, 194 lines\
+`Lanes/Services/Postgres/CoreState.lean`, 183 lines\
 `Lanes/Web/LiveState.lean`, 444 lines\
-`Lanes/Web/CoresTypes.lean`, 161 lines\
+`Lanes/Web/CoresTypes.lean`, 197 lines\
 `Lanes/Web/ServerConfig.lean`, 131 lines
 
 - **Does:** Pure state structures, step transitions, and configuration types extracted from the

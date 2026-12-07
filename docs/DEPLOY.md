@@ -194,7 +194,8 @@ value is never shown. `Environment.describe setup` lists the variables, each wit
 - **Connections**: a `Postgres.Database` enforces `Pool.Config.max` across the whole process via a
   shared `Engine.Budget` (`Lanes/Services/Postgres/IO/Engine.lean`), shared by all per-core HTTP
   loops (`Lanes/Services/Postgres/IO/Core.lean`) and the single background `Loop` thread (`BgLoop`,
-  used by live-route polling, jobs workers, and `TypedStoreE`), plus one connection per
+  used by live-route polling and by `Db.Store.txn` and `Db.Store.query`, which jobs workers
+  call), plus one connection per
   `Postgres.Listen` session. Each process opens at most `Pool.Config.max + listeners` connections;
   keep `processes × (Pool.Config.max + listeners)` under PostgreSQL's `max_connections` (100 by
   default), with room for whatever else connects.

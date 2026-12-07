@@ -122,7 +122,7 @@ def servedInMemory : IO (List (String × Bool)) := do
   let db ← Memory.Database.new
   let .ok () ← db.declareSchema ChatDb.schema
     | return [("chat: memory schema declared", false)]
-  let server ← serve ((db.store ChatDb ChatError liveTables).backend id) [key]
+  let server ← serve (db.store ChatDb ChatError liveTables) [key]
     { listen := db.listen } { port := 0, cores := 1, poll_ms := 20 }
   let port := server.port
   IO.sleep 100
@@ -166,7 +166,7 @@ def onPostgres : IO (List (String × Bool)) := do
     unless ps.isEmpty do
       Lanes.block db.close
       return none
-    let server ← serve ((db.store ChatDb ChatError liveTables).backend id) [key]
+    let server ← serve (db.store ChatDb ChatError liveTables) [key]
       { listen := db.listen } { port := 0, cores := 1, poll_ms := 20 }
     return some (server.port, do server.stop; db.close)
   let instA ← startInstance

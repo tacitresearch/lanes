@@ -240,7 +240,7 @@ def tests : List (String × Bool) :=
         && same (checkLogIn settings salt rfl (.ok (some storedOther))
           (webPost "login" [("name", "ann"), ("password", "longenough")] none))
           (.ok (.logIn ann (.right storedOther (some stored))))
-        && status (checkLogIn settings salt rfl (.failed "unavailable")
+        && status (checkLogIn settings salt rfl (.failed .unavailable)
           (webPost "login" [("name", "ann"), ("password", "longenough")] none)) == 503
         && status (checkLogIn settings salt rfl (.unknown "timeout")
           (webPost "login" [("name", "ann"), ("password", "longenough")] none)) == 503) ]

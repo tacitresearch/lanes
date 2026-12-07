@@ -24,9 +24,9 @@ Given neither `--memory` nor a database (`DATABASE_URL` or `PG*`), the applicati
   `incrementTxn`), and the `Within` invariant. Pure: no IO, no HTTP/HTML, no theorems.
 - **`Counter/Web.lean`**: typed `EffectRouter` (`TypedRoute`, `SubRouter`, `AuthScheme`), HTML
   views with `Form.form`, `Hx.*`, and a live region (`Hx.liveRegion` / `data-lanes-live`), served
-  directly on per-core event loops via `Http.App.serveEffect` over any `EffectBackend`.
+  directly on per-core event loops via `Http.App.serveEffect` over a `Db.Store`.
 - **`Main.lean`**: reads environment config once (`Environment.load`), verifies `CounterDb.schema`
-  before listening, and wires `--memory`, `sqlite:`, or PostgreSQL (`effectBackendTxnME`) with
+  before listening, and wires `--memory`, `sqlite:`, or PostgreSQL (each database's `store`) with
   `/readyz`, `/healthz`, `/metrics`, and `/_lanes/live`.
 - **`Proofs/Domain.lean` & `Proofs/Axioms.lean`**: `db_wp` preservation (`preserves`),
   what SQL commits keeps the invariant (`op_runViaSql_preserves` via `DbM.run_of_runViaSql_ok`), all-runs

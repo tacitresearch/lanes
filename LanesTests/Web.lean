@@ -499,16 +499,19 @@ def uploadApp (mem : Db.Memory.Database) : Http.App where
         onPull := some uploadPull
         onPiece := some fun head headId _ data last => do
           if head.path != ["upload"] then return .text "no" 404
-          match ← ((mem.store _ _).txn "txn" (uploadTxn (.piece headId data last))).block.toBaseIO with
-          | .ok (.ok (.done total sum)) =>
+          let store := mem.store UploadDb String
+          let ran ← (do IO.wait (← (store.txn "txn" (uploadTxn (.piece headId data last))).asTask)).toBaseIO
+          match ran with
+          | .ok (.ok (.ok (.done total sum))) =>
             if let some place := (← places.get)[Cores.coreOf headId]? then
               place.answer (headId, .text s!"{total} bytes, Adler-32 {sum}\n")
             return Response.taken
-          | .ok (.ok .taken) => return Response.taken
-          | .ok (.aborted _) | .ok (.failed _) => return .text "failed" 500
-          | .ok (.unknown _) | .error _ => return .text "unknown" 504
-        onAbort := some fun headId =>
-          discard <| ((mem.store _ _).txn "txn" (uploadTxn (.abort headId))).block.toBaseIO }
+          | .ok (.ok (.ok .taken)) => return Response.taken
+          | .ok (.ok (.aborted _)) | .ok (.ok (.failed _)) => return .text "failed" 500
+          | .ok (.ok (.unknown _)) | .ok (.error _) | .error _ => return .text "unknown" 504
+        onAbort := some fun headId => do
+          let store := mem.store UploadDb String
+          discard <| (do IO.wait (← (store.txn "txn" (uploadTxn (.abort headId))).asTask)).toBaseIO }
 
 def endlessApp : Http.App :=
   Http.App.respond fun r =>

@@ -43,18 +43,13 @@ def stripePerform (config : Config) (a : Stripe.Account) (http : Client.Config :
     else
       return .answer (.rejected 400 "idempotency_key_expired")
 
-/-- How the worker reaches the store: a transaction or a query, counted under `kind`. -/
-structure Store where
-  txn : ∀ {β : Type}, String → ShopTxn β → Async (Db.Outcome ShopError β)
-  query : ∀ {β : Type}, String → ShopQuery β → Async (Db.Outcome ShopError β)
-
-/-- Start the router and the charge worker (`Shop.worker`). -/
-def start (backend : Http.Cores.EffectBackend ShopQuery ShopCmd ShopError) (store : Store)
-    (d : Deployment) : Async Running := do
-  let worker ← Db.Worker.start d.config.jobs (Shop.worker d.config)
-    { txn := store.txn, query := store.query, call := stripePerform d.config d.stripe d.http } d.poll_ms
+/-- Start the router and the charge worker (`Shop.worker`) on `store`. -/
+def start (store : Db.Store ShopDb ShopError) (d : Deployment) : Async Running := do
+  let worker ← Db.Worker.start d.config.jobs (Shop.worker d.config) store
+    (stripePerform d.config d.stripe d.http) d.poll_ms
   try
-    let server ← Http.serve (Http.App.serveEffect (Web.router d.config d.web) backend) d.server
+    let server ← Http.serve (Http.App.serveEffect (Web.router d.config d.web)
+      (store.backend (cmdHandler d.config).run ShopCmd.kind)) d.server
     return { port := server.port, stop := do worker.stop; server.stop
              stopOnSignal := fun drain_ms => do server.stopOnSignal drain_ms; worker.stop }
   catch e =>

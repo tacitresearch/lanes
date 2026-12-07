@@ -786,7 +786,7 @@ theorem wpResult_both {Db E α β : Type} [Tables Db] (l : QueryME Db E α) (r :
       l.wpResult (fun a db₁ => r.wpResult (fun b db₂ => postOk (a, b) db₂) postErr m db₁)
         postErr m db := .rfl
 
-/-! ### Invariant preservation & indexed write GADT interface (`Cmd`, `TypedStore`, `TypedRunner`) -/
+/-! ### Invariant preservation & indexed write GADT interface (`Cmd`, `TypedRunner`) -/
 
 /-- A `DbM` preserves `I` when every committed run from an `I`-satisfying `db` ends in one. -/
 def Preserves {eff : Effect} {Db E α : Type} [Tables Db] (t : DbM eff Db E α) (I : Db → Prop) : Prop :=

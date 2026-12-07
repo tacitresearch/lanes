@@ -34,13 +34,14 @@ def liveTables : List String := [counts.table.name]
 let opts : Http.EffectOptions :=
   { live := { keys := [⟨1, Hmac.Key.of key⟩] }
     announcements := some { listen := db.listen } }
-Http.serve (Http.App.serveEffect router (db.effectBackendTxnM AppDb liveTables) opts) serverConfig
+let store := db.store AppDb AppError liveTables
+Http.serve (Http.App.serveEffect router (store.backend id) opts) serverConfig
 ```
 
 - A route becomes live by calling `Effect.RouteEff.runLiveQuery` and attaching the returned
   `LiveToken` headers (`lanes-live`, `lanes-version`) and/or SSR `Hx.liveRegion` attributes.
 - On PostgreSQL, pass `liveTables` to `db.prepareSchema AppDb.schema liveTables` and
-  `db.effectBackendTxnM AppDb liveTables` so writes touching those tables announce to
+  `db.store AppDb AppError liveTables` so writes touching those tables announce to
   `lanes_announced`.
 - `EffectOptions.live.keys` are `Auth.Signer`s, a key under an id: the first encrypts and
   authenticates new tokens, and a token is decrypted and verified with the key of the id it names.

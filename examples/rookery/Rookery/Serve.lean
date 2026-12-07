@@ -45,11 +45,11 @@ def effectOptions (s : Web.Settings) (announcements : Option Db.Announcements :=
     metrics }
 
 /-- Serve `Web.router` directly on per-core loops over PostgreSQL, SQLite, or Memory. -/
-def start (backend : Http.Cores.EffectBackend RookeryQuery RookeryTxn RookeryError)
+def start (store : Db.Store RookeryDb RookeryError)
     (d : Deployment) (announcements : Option Db.Announcements := none)
     (metrics : BaseIO (List Metrics.Family) := pure []) : IO Running :=
   Http.serve
-    (Http.App.serveEffect (Web.router d.config d.settings) backend
+    (Http.App.serveEffect (Web.router d.config d.settings) (store.backend id)
       (effectOptions d.settings announcements metrics))
     d.server
 
