@@ -7,8 +7,8 @@ What `lanes new` writes (`examples/counter`) follows it; so does `examples/rooke
 
 ## The rule for several instances
 
-Process memory is a cache. A restart wipes in-memory state, and another instance has memory of
-its own.
+Memory is for state you can lose; what invariants mention lives in the database. A restart wipes
+in-memory state, and another instance has memory of its own.
 So anything that must outlive the process, or that the instances must agree on, lives in the
 database: a count, a session, a failed log-in, an idempotency key, a job, an effect still to
 perform. Each request does what it does to it in one pure transaction, which the store runs at
@@ -189,8 +189,7 @@ value is never shown. `Environment.describe setup` lists the variables, each wit
 - **Where to listen, origin, and how to stop**: `LANES_HOST` (`0.0.0.0` in a container),
   `LANES_ORIGIN` (the public origin for same-origin CSRF checks, e.g. `https://example.com` —
   required when `port` is `0`, and needed whenever `LANES_HOST=0.0.0.0` or behind a load balancer
-  so CSRF checks do not compare against `http://0.0.0.0:<port>`), `LANES_MIGRATIONS` (`migrations`
-  by default), `LANES_IDLE_MS`, and `LANES_DRAIN_MS`, how long SIGTERM waits for the requests in
+  so CSRF checks do not compare against `http://0.0.0.0:<port>`), `LANES_IDLE_MS`, and `LANES_DRAIN_MS`, how long SIGTERM waits for the requests in
   flight.
 - **Secrets of the application** (a key that signs cookies, a pepper), the same for every
   instance: from the secret store, as a file. A key made by one instance at its start would be
