@@ -480,7 +480,6 @@ def typedStoreE (db : Database) {S E : Type} {Cmd : Type → Type}
     (handler : CmdHandlerE S E Cmd) (liveTables : List String := [])
     (cmdKind : ∀ {R : Type}, Cmd R → String := fun _ => "cmd") :
     TypedStoreE S E Cmd where
-  lifetime := if memory db.path then .process else .durable
   query q := db.runQuery q
   exec cmd := db.runTxn (handler.run cmd) (cmdKind cmd) liveTables
 

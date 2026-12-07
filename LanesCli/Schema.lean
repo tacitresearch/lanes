@@ -4,6 +4,8 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes.Db.Ddl
 import Lanes.Db.MigrationText
+import Lanes.Db.Once
+import Lanes.Web.Auth.Rows
 import LanesCli.Args
 
 /-! `lanes schema`: generate canonical built-in framework DDL (`ddl`), diff SQL schema/migration
@@ -28,22 +30,35 @@ Usage:
       for empty migrations and `CONCURRENTLY` statements missing `-- lanes: no-transaction`.
 "
 
-def frameworkOf : SchemaBuiltin → Ddl.Builtin.Framework
-  | .auth => { loginAttempts := some "login_attempts", sessions := some "sessions" }
-  | .jobs => { jobs := ["jobs"] }
-  | .once => { onceKeys := ["once_keys"] }
-  | .announced => { announced := true }
-  | .all =>
-    { loginAttempts := some "login_attempts", sessions := some "sessions",
-      jobs := ["jobs"], onceKeys := ["once_keys"], announced := true,
-      sequences := [("lanes_ids", 1024)] }
+def authTables : Schema :=
+  [(Auth.Rows.Failures.table {}).table, (Auth.Rows.Sessions.table {}).table]
+
+def jobsTables : Schema := [Jobs.JobRow.table "jobs"]
+
+def onceTables : Schema := [Keys.KeyEntry.table "once_keys"]
+
+def builtinTables : SchemaBuiltin → Schema
+  | .auth => authTables
+  | .jobs => jobsTables
+  | .once => onceTables
+  | .announced => []
+  | .all => authTables ++ jobsTables ++ onceTables
+
+def builtinSequences : SchemaBuiltin → List (String × Nat)
+  | .all => [("lanes_ids", 1024)]
+  | .auth | .jobs | .once | .announced => []
+
+def builtinAnnounced : SchemaBuiltin → Bool
+  | .announced | .all => true
+  | .auth | .jobs | .once => false
 
 def renderBuiltinDdl (dialect : SchemaDialect) (builtin : SchemaBuiltin)
     (ifAbsent : Bool := false) : String :=
-  let fw := frameworkOf builtin
   match dialect with
-  | .postgres => fw.postgresDdl [] ifAbsent
-  | .sqlite => fw.sqliteDdl [] ifAbsent
+  | .postgres =>
+    Ddl.postgresSchemaDdl (builtinTables builtin) (builtinSequences builtin) (builtinAnnounced builtin)
+      ifAbsent
+  | .sqlite => Ddl.sqliteSchemaDdl (builtinTables builtin) ifAbsent
 
 /-- Pure statement-level diff between two SQL texts. Empty when equivalent. -/
 def diffTexts (beforeText afterText : String) : List String :=

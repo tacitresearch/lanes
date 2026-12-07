@@ -340,7 +340,6 @@ def typedStoreE (db : Database) {S E : Type} [FromRawDb S] {Cmd : Type → Type}
     (handler : CmdHandlerE S E Cmd) (liveTables : List String := [])
     (cmdKind : ∀ {R : Type}, Cmd R → String := fun _ => "cmd") :
     TypedStoreE S E Cmd where
-  lifetime := .process
   query q := db.runQuery q
   exec cmd := db.runTxn (handler.run cmd) (cmdKind cmd) liveTables
 

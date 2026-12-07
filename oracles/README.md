@@ -264,7 +264,7 @@ What they run on:
 (`Db.Migration`):
 
 - Five migrations: a column added with a default, a nullable column added, `runs` added to a
-  jobs table (`Jobs.Queue.addRuns`), a table made and filled from another, and rows rewritten
+  jobs table, a table made and filled from another, and rows rewritten
   where a condition holds.
 - From every database of at most three candidate rows of the tables before it (two for two of
   them), keyed, with integers -1, 0, 1 and 2^63 − 1 and texts empty, `a` and `é`, the SQL runs in

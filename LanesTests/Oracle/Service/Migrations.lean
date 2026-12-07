@@ -11,7 +11,7 @@ Each migration's SQL against its function (`Db.Migration`), on PostgreSQL: from 
 database of at most three candidate rows of the tables before it (two for two of them), the SQL
 is run (`Postgres.Typed.runMigration`) and the tables after it are compared with the function's
 (`Postgres.Migration.differs`). The migrations: a column added with a default, a nullable column
-added, `runs` added to a jobs table (`Jobs.Queue.addRuns`), a table made and filled from
+added, `runs` added to a jobs table, a table made and filled from
 another, and rows rewritten where a condition holds. Each run is kept in
 `oracles/postgres/migrations.jsonl`, with its SQL, the rows before and the rows PostgreSQL held
 after, and `lake test` compares them with the function again.
@@ -25,6 +25,8 @@ def notes : Table :=
   { name := "lanes_notes", key := 1, columns := [{ name := "id", ty := .int }, { name := "body", ty := .text }] }
 
 def jobs : Jobs.Queue String := { name := "lanes_mig_jobs", payload := Jobs.Payload.text }
+
+def jobsBeforeRuns : Table := { jobs.table with columns := Jobs.columns.dropLast }
 
 def tags : Table :=
   { name := "lanes_tags", key := 1, columns := [{ name := "id", ty := .int }, { name := "label", ty := .text }] }
@@ -49,8 +51,8 @@ def cases : List Case :=
     { name := "a nullable column added", before := [notes], rows_max := 2
       migration := .addColumn "note" notes { name := "note", ty := .text, nullable := true } .null
       sql := "ALTER TABLE lanes_notes ADD COLUMN note text COLLATE \"C\";\n" },
-    { name := "runs added to a jobs table", before := [jobs.tableBeforeRuns]
-      migration := jobs.addRuns "runs"
+    { name := "runs added to a jobs table", before := [jobsBeforeRuns]
+      migration := .addColumn "runs" jobsBeforeRuns { name := "runs", ty := .int } (.int 0)
       sql := "ALTER TABLE lanes_mig_jobs ADD COLUMN runs bigint NOT NULL DEFAULT 0;\n"
       only := [(jobs.name, [("work", [.text "w"]), ("due_ms", [.int 5]), ("status", [.int 0, .int 2]),
         ("attempts", [.int 1]), ("lease", [.int 0]), ("every_ms", [.int 0]), ("note", [.text ""]),
