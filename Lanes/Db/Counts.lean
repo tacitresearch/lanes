@@ -70,7 +70,7 @@ def ended {E A : Type} (r : Outcome E A) (t : Tally) : Tally :=
   | .unknown _ => { t with unknown := t.unknown + 1 }
 
 /-- The counts of both. -/
-def add (a b : Tally) : Tally where
+private def add (a b : Tally) : Tally where
   calls := a.calls + b.calls
   attempts := a.attempts + b.attempts
   conflicts := a.conflicts + b.conflicts
@@ -179,7 +179,7 @@ def all (t : Tallies kinds_max) : List (String × Tally) :=
 
 /-- The tallies of two cores of one process, as one: each tally of `b` is added where `a`
 counts its kind. -/
-def merge (a b : Tallies kinds_max) : Tallies kinds_max :=
+@[no_expose] def merge (a b : Tallies kinds_max) : Tallies kinds_max :=
   b.all.foldl (fun t (kind, c) => t.count kind (·.add c)) a
 
 end Tallies

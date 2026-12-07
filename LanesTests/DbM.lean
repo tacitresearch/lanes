@@ -261,9 +261,10 @@ def testJobsHardening : Bool :=
   let rowBytes (n : Nat) := emailQueue.table.rowBytes (Jobs.JobRow.toRow (emailQueue.encodeJobRow
     { id := 3, key := "edge", work := padded n, due_ms := 0, status := .pending, attempts := 0,
       lease := 0 }))
-  let pad := Jobs.Queue.maxEnqueuedRowBytes - rowBytes 0
+  let rowBytes_max := Table.rowBytes_max - 800
+  let pad := rowBytes_max - rowBytes 0
   let edge (n : Nat) := runJ (emailQueue.enqueueWithIdM ref 3 "edge" (padded n) 0 (onErr := id)) db0
-  let headroomEdge := rowBytes pad == Jobs.Queue.maxEnqueuedRowBytes
+  let headroomEdge := rowBytes pad == rowBytes_max
     && (match edge pad with | .ok (.added 3, _, _) => true | _ => false)
     && (match edge (pad + 1) with | .error _ => true | .ok _ => false)
   -- 3. attempts_max := 0 normalized to 1

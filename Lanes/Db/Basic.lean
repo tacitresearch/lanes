@@ -118,7 +118,7 @@ def wireBytes : Value → Nat
 
 /-- Upper bound on the uncompressed bytes a value takes in a PostgreSQL B-tree index entry,
 counting its varlena header and 8-byte alignment padding. -/
-def indexBytes : Value → Nat
+private def indexBytes : Value → Nat
   | .null => 0
   | .int _ => 8
   | .bytes b => ((b.size + 4 + 7) / 8) * 8
@@ -191,7 +191,7 @@ def indexBytes_max : Nat := 2704
 def rowBytes_max : Nat := 1000000
 
 /-- Upper bound on the uncompressed bytes of a B-tree index tuple holding `vals`. -/
-def indexBytes (vals : Row) : Nat :=
+private def indexBytes (vals : Row) : Nat :=
   8 + (vals.map Value.indexBytes).sum
 
 variable (t : Table)
@@ -207,7 +207,7 @@ def rowBytes (r : Row) : Nat :=
     key + 2 * ((i.project r).map Value.wireBytes).sum
   base + key + uniques.sum
 
-def fitsBounds (r : Row) : Bool :=
+@[no_expose] def fitsBounds (r : Row) : Bool :=
   t.rowBytes r ≤ rowBytes_max
     && indexBytes (t.keyOf r) ≤ indexBytes_max
     && t.indexes.all fun i => indexBytes (i.project r) ≤ indexBytes_max

@@ -285,11 +285,13 @@ def countTests : List (String × Bool) :=
 lanes_data structure CounterRow where
   k : Int64
   n : Int64
-  deriving DecidableEq, Repr
+  deriving DecidableEq, Repr, Hashable
   table counter key k
 
 lanes_data schema CounterDb where
   counter : Int64 => CounterRow := counter
+
+deriving instance Hashable for CounterDb
 
 def bump : Unit → TxnM CounterDb String Int64 := fun _ => do
   let n := (← CounterDb.counterRef.get 0).map (·.n) |>.getD 0

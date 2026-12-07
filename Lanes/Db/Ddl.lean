@@ -16,12 +16,12 @@ namespace Lanes.Db.Ddl
 def quote (name : String) : String :=
   "\"" ++ name.replace "\"" "\"\"" ++ "\""
 
-def hexDigit (n : Nat) : Char :=
+private def hexDigit (n : Nat) : Char :=
   if n < 10 then Char.ofNat ('0'.toNat + n)
   else Char.ofNat ('a'.toNat + (n - 10))
 
 /-- Lowercase hex encoding of a byte array for SQL byte literals. -/
-def hexBytes (b : ByteArray) : String :=
+private def hexBytes (b : ByteArray) : String :=
   String.ofList <| b.data.toList.flatMap fun byte =>
     let n := byte.toNat
     [hexDigit (n / 16), hexDigit (n % 16)]
@@ -33,14 +33,14 @@ def onDeleteSql : OnDelete → String
 def colName (t : Table) (n : Nat) : String :=
   quote ((t.columns[n]?.map (·.name)).getD "")
 
-def keyCols (t : Table) : List Nat :=
+private def keyCols (t : Table) : List Nat :=
   List.range t.key
 
 def indexSqlName (tableName indexName : String) : String :=
   if tableName.isEmpty then indexName else tableName ++ "_" ++ indexName
 
 /-- Render a foreign key table constraint (standard SQL shared by PostgreSQL and SQLite). -/
-def foreignKeyClause (t : Table) (fk : ForeignKey) : String :=
+private def foreignKeyClause (t : Table) (fk : ForeignKey) : String :=
   let prefix_ := match fk.name with
     | some n => s!"CONSTRAINT {quote n} "
     | none => ""
@@ -54,23 +54,23 @@ def renderStmts (stmts : List String) : String :=
 
 /-! ## PostgreSQL DDL -/
 
-def postgresTy : Ty → String
+private def postgresTy : Ty → String
   | .int => "bigint"
   | .bytes => "bytea"
   | .text => "text COLLATE \"C\""
   | .bool => "boolean"
 
-def postgresLiteral : Value → String
+@[no_expose] def postgresLiteral : Value → String
   | .null => "NULL"
   | .int i => toString i.toInt
   | .bytes b => s!"'\\x{hexBytes b}'::bytea"
   | .text s => "'" ++ s.replace "'" "''" ++ "'"
   | .bool b => if b then "TRUE" else "FALSE"
 
-def postgresColumn (c : Column) : String :=
+@[no_expose] def postgresColumn (c : Column) : String :=
   s!"{quote c.name} {postgresTy c.ty}{if c.nullable then "" else " NOT NULL"}"
 
-def postgresCreateTable (t : Table) (ifAbsent : Bool := false) : String :=
+@[no_expose] def postgresCreateTable (t : Table) (ifAbsent : Bool := false) : String :=
   let absent := if ifAbsent then "IF NOT EXISTS " else ""
   let cols := t.columns.map postgresColumn
   let key := s!"PRIMARY KEY ({", ".intercalate ((keyCols t).map (colName t))})"
@@ -89,18 +89,18 @@ def postgresCreateIndex (t : Table) (i : Index) (ifAbsent : Bool := false)
 def postgresTableStmts (t : Table) (ifAbsent : Bool := false) : List String :=
   postgresCreateTable t ifAbsent :: t.indexes.map (postgresCreateIndex t · ifAbsent)
 
-def postgresSequence (name : String := "lanes_ids") (block : Nat := 1024) : String :=
+private def postgresSequence (name : String := "lanes_ids") (block : Nat := 1024) : String :=
   s!"CREATE SEQUENCE {quote name} AS bigint INCREMENT BY {block} MINVALUE 1 NO CYCLE"
 
 /-- PostgreSQL DDL for `lanes_announced`, used by live queries (`Postgres.Live`). -/
-def postgresAnnouncedTable : String :=
+private def postgresAnnouncedTable : String :=
   "CREATE TABLE IF NOT EXISTS lanes_announced (xid xid8 NOT NULL PRIMARY KEY, changes text NOT NULL)"
 
 /-- PostgreSQL DDL for `lanes_migrations`. -/
 def postgresMigrationsTable : String :=
   "CREATE TABLE IF NOT EXISTS lanes_migrations (name text COLLATE \"C\" NOT NULL PRIMARY KEY, sha256 text COLLATE \"C\")"
 
-def postgresSchemaStmts (schema : Schema) (sequences : List (String × Nat) := [])
+@[no_expose] def postgresSchemaStmts (schema : Schema) (sequences : List (String × Nat) := [])
     (includeAnnounced : Bool := false) (ifAbsent : Bool := false) : List String :=
   let tables := schema.flatMap (postgresTableStmts · ifAbsent)
   let seqs := sequences.map fun (name, block) => postgresSequence name block
@@ -121,18 +121,18 @@ def sqliteTy : Ty → String
   | .text => "TEXT COLLATE BINARY"
   | .bool => "INT"
 
-def sqliteLiteral : Value → String
+@[no_expose] def sqliteLiteral : Value → String
   | .null => "NULL"
   | .int i => toString i.toInt
   | .bytes b => s!"X'{hexBytes b}'"
   | .text s => "'" ++ s.replace "'" "''" ++ "'"
   | .bool b => if b then "1" else "0"
 
-def sqliteColumn (c : Column) : String :=
+private def sqliteColumn (c : Column) : String :=
   let check := if c.ty == .bool then s!" CHECK ({quote c.name} IN (0, 1))" else ""
   s!"{quote c.name} {sqliteTy c.ty}{if c.nullable then "" else " NOT NULL"}{check}"
 
-def sqliteCreateTable (t : Table) (ifAbsent : Bool := false) : String :=
+@[no_expose] def sqliteCreateTable (t : Table) (ifAbsent : Bool := false) : String :=
   let absent := if ifAbsent then "IF NOT EXISTS " else ""
   let cols := t.columns.map sqliteColumn
   let key := s!"PRIMARY KEY ({", ".intercalate ((keyCols t).map (colName t))})"
