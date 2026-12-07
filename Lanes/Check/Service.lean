@@ -10,14 +10,7 @@ public import Lanes.Db.Program
 public import Lanes.Model.Rpc
 public import Lanes.Web.Http.EffectRouter
 
-/-!
-# A service as a transition system (`Service.model`)
-
-The state is the database, the outside service, the clock and the tasks in flight. A task
-(`Db.Program`) takes its next step, a new one starts, one crashes and is forgotten, a transaction
-whose outcome was unknown commits late, the outside has an event, or the clock moves. A task in
-flight is its start and what it saw (`Seen`): its program is run again from there.
--/
+/-! A service as a transition system: tasks of transactions and outside calls take their steps in any order, crash, and meet a store that fails. -/
 
 @[expose] public section
 
@@ -25,8 +18,8 @@ namespace Lanes.Check.Service
 
 open Lanes.Db
 
-/-- What a task saw at one step. A query or transaction that ran is kept as the database it ran
-on, so its answer is computed again. -/
+/-- What a task saw at one step: with its start, all of its memory. A query or transaction that
+ran is kept as the database it ran on, and its answer computed again from there. -/
 inductive Seen (S A : Type) where
   | ran (db : S) (moment : Moment) (firstId : Int64)
   | failed
@@ -36,7 +29,6 @@ inductive Seen (S A : Type) where
 
 def ids (firstId : Int64) (n : Nat) : Int64 := firstId + Int64.ofNat n
 
-/-- What a run of a query or transaction on `db` says to its task. -/
 def said {eff : Effect} {S E β : Type} (t : DbM eff S E β) (db : S) (moment : Moment)
     (firstId : Int64) : Outcome E β :=
   match t.run moment (ids firstId) 0 db with
@@ -46,7 +38,6 @@ def said {eff : Effect} {S E β : Type} (t : DbM eff S E β) (db : S) (moment : 
 def failedWhy : String := Failure.conflict.describe
 def unknownWhy : String := "commit outcome unknown"
 
-/-- What is left of a task that saw `seen`. -/
 def rest {S E Q A R : Type} : List (Seen S A) → Program S E Q A R → Program S E Q A R
   | [], t => t
   | saw :: seen, t =>
@@ -64,7 +55,6 @@ def rest {S E Q A R : Type} : List (Seen S A) → Program S E Q A R → Program 
     | .call request deadline_ms k, .ran .. | .call request deadline_ms k, .failed
     | .call request deadline_ms k, .unknown => .call request deadline_ms k
 
-/-- A task in flight: process memory. -/
 structure Running (X S A : Type) where
   start : X
   seen : List (Seen S A) := []
@@ -106,7 +96,6 @@ structure App (X S E Q A R D OE : Type) where
   seed : UInt64 := 0
   faults : Faults := {}
 
-/-- An outside that is never called. -/
 def silent (Q A : Type) : Model.Rpc.Server Unit Q A Empty where
   init := ()
   receive _ _ := ()
@@ -181,7 +170,6 @@ def init : State X S A R D where
 
 def moment (s : State X S A R D) : Moment := { now_ms := s.now_ms, seed := app.seed }
 
-/-- The state after `c` runs now: committed, or as it was if `c` aborts. -/
 def commit {β : Type} (c : TxnME S E β) (s : State X S A R D) : State X S A R D :=
   match c.run (app.moment s) (ids s.nextId) 0 s.db with
   | .ok (_, db, used) => { s with db, nextId := s.nextId + Int64.ofNat used }
@@ -189,7 +177,6 @@ def commit {β : Type} (c : TxnME S E β) (s : State X S A R D) : State X S A R 
 
 def left (r : Running X S A) : Program S E Q A R := rest r.seen (app.task r.start)
 
-/-- Task `i` ends with `result`: forgotten, its result kept and its followers started. -/
 def finish (s : State X S A R D) (i : Nat) (x : X) (result : R) : State X S A R D :=
   { s with
     tasks := s.tasks.eraseIdx i ++ (app.follow x result).map ({ start := · })
@@ -210,8 +197,6 @@ def startSteps (s : State X S A R D) : List (Label X A OE × State X S A R D) :=
         (.start x, { s with tasks := s.tasks ++ [{ start := x }] })
     else [])
 
-/-- The store's faults on a call of task `i`: failed with nothing done, or unanswered, after
-`lose s`. -/
 def storeFaults (s : State X S A R D) (i : Nat) (r : Running X S A)
     (lose : State X S A R D → State X S A R D) : List (Label X A OE × State X S A R D) :=
   (if 0 < s.faults.storeFails then
@@ -268,7 +253,6 @@ def crashSteps (s : State X S A R D) : List (Label X A OE × State X S A R D) :=
                  faults := { s.faults with crashes := s.faults.crashes - 1 } })
   else []
 
-/-- A transaction answered `unknown` runs now, and is lost no longer. -/
 def lateSteps (s : State X S A R D) : List (Label X A OE × State X S A R D) :=
   s.lost.zipIdx.map fun (r, i) =>
     let s' := { s with lost := s.lost.eraseIdx i }
@@ -343,7 +327,6 @@ structure Routes (Q : Type → Type u) (Cmd : Type → Type v) (Ext : Type → T
   heard : Model.Rpc.Reply OA → Except String OutboundHttpResp := fun _ => .error "no answer"
   streamMaxChunks : Nat := 100000
 
-/-- The task a route's program is, ending with what `observe` keeps of its response. -/
 def Routes.task {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {S E OQ OA R : Type}
     (rt : Routes Q Cmd Ext S E OQ OA) (observe : Response → R) :
     RouteEff Q Cmd Ext E Response → Program S E OQ OA R
@@ -371,7 +354,6 @@ def Routes.task {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Ty
       | .error resp => .done (observe resp)
   | .ext op k => task rt observe (k (rt.ext op))
 
-/-- The task of `request` as `router` decides it, after the server's own preparation. -/
 def Routes.decide {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {S E OQ OA R : Type}
     (rt : Routes Q Cmd Ext S E OQ OA) (router : EffectRouter Q Cmd Ext E) (observe : Response → R)
     (request : Request) : Program S E OQ OA R :=

@@ -7,29 +7,7 @@ module
 public import Lanes.Db.Jobs
 public import Lanes.Db.Program
 
-/-!
-# The jobs worker, with nothing in memory that matters
-
-A worker starts a round when it has room (`next`): one transaction that claims due jobs, each
-with a lease written in its row (`claimDueM`). Each job claimed is an attempt: the outside call
-under the job's `Run`, then a transaction that records the verdict if the row still has the
-attempt's lease (`finishM`). A worker that stops loses its tasks and nothing else: a lease that
-is not finished runs out, and the job is due again under the same `Run`.
-
-At each limit and fault:
-- more jobs due than `Jobs.Config.batch_max` less the attempts in flight: the rest wait for a
-  later round;
-- a claim failed or aborted: nothing was claimed, and a later round claims;
-- a claim not answered: jobs it leased, if it committed, are attempted by no one, and are due
-  again when the lease runs out, with one attempt counted;
-- a call not answered within `attempt_ms`: recorded as a `retry`;
-- a finish failed or not answered: sent again, `finish_retries_max` times, and the row's lease
-  refuses a repeat of one that committed;
-- a finish abandoned, a crash at any point, or a lease that runs out while its attempt is in
-  flight: the job is due again and another attempt calls under the same `Run`, so an outside
-  that honours the key has the effect once; the earlier attempt's finish finds another lease;
-- attempts all used: the next claim records the job failed.
--/
+/-! The jobs worker with nothing in memory that matters: a round claims due jobs in one transaction, and each attempt calls under its job's run and records its verdict under its lease. -/
 
 @[expose] public section
 
@@ -134,7 +112,6 @@ def program (start : Start W)
 
 end Programs
 
-/-- The tasks a finished task of the worker starts: an attempt of each job claimed. -/
 def follow {W : Type} : Result W → List (Start W)
   | .claimed jobs => jobs.map .attempt
   | .finished _ | .abandoned => []

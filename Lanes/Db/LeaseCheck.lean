@@ -33,7 +33,6 @@ structure View (W M : Type) where
 
 variable {W S E A M D OE : Type} [DecidableEq W]
 
-/-- A service behind idempotency keys as attempts call it: each call under its run. -/
 def keyed (server : Model.Rpc.Server D (Idempotent.Keyed Run W) A OE) :
     Model.Rpc.Server D (Call W) A OE where
   init := server.init
@@ -42,7 +41,6 @@ def keyed (server : Model.Rpc.Server D (Idempotent.Keyed Run W) A OE) :
   answer := server.answer
   event := server.event
 
-/-- The rounds the workers may start now, given the starts of the tasks in flight. -/
 def rounds (workers : Nat) (cfg : Jobs.Config) (inFlight : List (Of W)) : List (Of W) :=
   (List.range workers).flatMap fun worker =>
     ((next cfg (inFlight.filterMap fun x => if x.1 = worker then some x.2 else none)).map
@@ -54,7 +52,6 @@ variable (q : Queue W) (ref : TableRef S Int64 JobRow)
 
 def jobs (db : S) : List (Job W) := (ref.getMap db).rows.filterMap q.decodeJobRow
 
-/-- The earliest time after `now_ms` at which a pending job is due. -/
 def wake (db : S) (now_ms : Nat) : List Nat :=
   ((((jobs q ref db).filter (·.status == .pending)).map (·.due_ms.toInt.toNat)).filter
     (now_ms < ·)).min?.toList
