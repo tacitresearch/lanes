@@ -28,6 +28,7 @@ import LanesTests.LiveWatch
 import LanesTests.LiveStore
 import LanesTests.LiveServe
 import LanesTests.PostgresLiveStore
+import LanesTests.PostgresAttempt
 import LanesTests.Footprint
 import LanesTests.Channel
 import LanesTests.Dial
@@ -183,7 +184,7 @@ def pure (_ : Unit) : List (String × Bool) :=
       ++ LanesTests.Derive.tests ++ LanesTests.TypedDb.pureTests ++ LanesTests.Lasso.tests
       ++ LanesTests.Adversarial.tests ++ LanesTests.StoreParity.tests ++ LanesTests.TimerQueue.tests
       ++ LanesTests.Footprint.tests ++ LanesTests.LiveWatch.unitTests ++ LanesTests.LiveServe.tests
-      ++ LanesTests.PostgresLiveStore.tests ++ LanesTests.Dial.tests
+      ++ LanesTests.PostgresLiveStore.tests ++ LanesTests.PostgresAttempt.tests ++ LanesTests.Dial.tests
       ++ LanesTests.Aead.tests ++ LanesTests.Hkdf.tests
       ++ LanesTests.Wycheproof.tests ++ LanesTests.Environment.tests ++ LanesTests.Signal.tests ++ LanesTests.Auth.tests
       ++ LanesTests.Log.tests ++ LanesTests.FormData.tests

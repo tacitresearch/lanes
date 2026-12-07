@@ -308,11 +308,6 @@ def typedStore {Db : Type} {Cmd : Type → Type} (pool : Pool) (handler : CmdHan
     (announced_max : Nat := Live.announced_max) : TypedStore Db Cmd :=
   typedStoreE pool handler source counts flowCfg checkout_ms liveTables announcedWrites announced_max
 
-def DbMDbMCore.random (bytes : USize) : BaseIO (Option Nat) := do
-  match ← (Random.randomNat bytes).toBaseIO with
-  | .ok n => pure (some n)
-  | .error _ => pure none
-
 /-! ## Real ON-LOOP `DbM` per-core driver (`DbMCore`, `dbmBackendTxnM`, `dbmBackend`) -/
 
 abbrev DbMCore.Line := DbMCore.LineOf Tls.Session
@@ -682,7 +677,7 @@ def enqueue {eff : Effect} {S E α : Type} (core : DbMCore) (reqId : ReqId) (kin
 def query {S E β : Type} (core : DbMCore) (reqId : ReqId) (moment : Moment) (q : QueryME S E β)
     (onDone : Outcome E β → BaseIO Unit) : BaseIO Unit :=
   core.enqueue reqId "query" moment false
-    (DbMLiveStage.begin .serializableReadOnly moment core.liveTables q)
+    (DbMLiveStage.begin (isolationOf .read) moment core.liveTables q)
     (fun (a, _, _) => onDone (.ok a))
     (fun e => onDone (.aborted e))
     (fun why => onDone (.failed why))
@@ -712,7 +707,7 @@ def watchQuery {S E β : Type} (core : DbMCore) (reqId : ReqId) (moment : Moment
 def txn {S E R : Type} (core : DbMCore) (reqId : ReqId) (kind : String) (moment : Moment)
     (t : TxnME S E R) (onDone : Outcome E R → BaseIO Unit) : BaseIO Unit :=
   core.enqueue reqId kind moment false
-    (DbMLiveStage.begin .serializable moment core.liveTables t)
+    (DbMLiveStage.begin (isolationOf .write) moment core.liveTables t)
     (fun (a, _, _) => onDone (.ok a))
     (fun e => onDone (.aborted e))
     (fun why => onDone (.failed why))
@@ -909,10 +904,6 @@ def migrateOnce (s : Session) (files : List (String × String)) : Async (List St
       return []
   finally
     discard <| exec s!"SELECT pg_advisory_unlock({migrationsLock})" []
-
-def readMigrations (dir : System.FilePath) : IO (List (String × String)) := do
-  let files := (← dir.readDir).toList.filter (·.fileName.endsWith ".sql")
-  files.mapM fun e => return (e.fileName, ← IO.FS.readFile e.path)
 
 private def checkCatalog (s : Session)
     (diff : List (List (Option String)) → List (List (Option String)) →
