@@ -16,7 +16,8 @@ public import Lanes.Db.Version
 
 /-! Pure server/core interface types shared across event loops, store drivers, routers, and
 WebSockets: `Running`, generational `ConnHandle`, `Place`, `Dispatch`, `Behind`, `EffectDriver`,
-`EffectBackend`, and request-id core partitioning (`idSpan`, `coreOf`). -/
+`EffectBackend`, request-id core partitioning (`idSpan`, `coreOf`), and the store every database
+makes (`Db.Store`). -/
 
 @[expose] public section
 
