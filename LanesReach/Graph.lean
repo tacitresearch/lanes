@@ -8,29 +8,24 @@ import Lean
 # What is served, and what a theorem is about
 
 The decisions of `lanesReach`, over a loaded `Environment` and a `Scope` that says which modules
-are production. The spec, in six lines:
+are production. The spec, in five lines:
 
-- `roots`: of the library, its server and its public API, a list that says of each entry why
-  an application calls it; of an application, its `main`. No application has to call a library
-  definition for it to be a root.
+- `roots`: of an application, its `main`; of the library's report, its server and the library
+  definitions the examples' production code names (`uses`), found when the report runs.
 - `reached`: the least set that holds the roots, the production syntax, macros and elaborators
   (they run when an application is compiled) and, with a constant that is no theorem, every
   constant its type and its body name (and what the compiler runs in its place).
 - `subjects T`: the executable production definitions the statement of `T` names, looking through
   every definition of the checked code that is not one itself (a `Prop`, a type, a model).
-- `anchored`: `reached`, and a definition a declared link (a gated theorem with it and an
-  anchored definition among its subjects) relates to it.
-- `proved-runs`: every judged subject of a gated theorem is anchored; a gated theorem outside the
-  toolkit has a subject. The library's run judges the library's definitions, and an
-  application's run the application's own: its theorems may name any library definition.
-- `unused`: every definition a person wrote in a judged module is reached or anchored,
-  unless it is a proposition, which only theorems name, or a subject of a gated theorem, which
-  `proved-runs` reports.
+- `proved-runs`: every judged subject of a gated theorem is reached. An application's run judges
+  the application's own definitions: its theorems may name any library definition.
+- `unused`, in the report only: the definitions a person wrote in a judged module that nothing
+  reaches and no gated theorem is about, propositions apart, which only theorems name.
 
 What Lean makes is followed like what a person wrote and never reported: `match_1`, the
 `_unsafe_rec` of a `partial def`, the target of `implemented_by` and the replacement a `csimp`
-theorem names run in place of their definition, and equation lemmas (`eq_1`) are theorems. An `extern` ends the search: C is
-`TRUSTED.md`'s.
+theorem names run in place of their definition, and equation lemmas (`eq_1`) are theorems. An
+`extern` ends the search: C is `TRUSTED.md`'s.
 -/
 
 open Lean
@@ -43,8 +38,6 @@ structure Scope where
   production : Name → Bool
   /-- A module of the checked code: the library or the application, proofs and models included. -/
   own : Name → Bool
-  /-- A module whose theorems are about the means of verification themselves. -/
-  toolkit : Name → Bool
   /-- A production module whose definitions the run judges: an application's run judges its
   own, not the library's. -/
   judged : Name → Bool
@@ -147,6 +140,9 @@ def Facts.production (f : Facts) (c : Name) : Bool :=
 def Facts.own (f : Facts) (c : Name) : Bool :=
   (moduleOf f.env c).any f.scope.own
 
+def Facts.judged (f : Facts) (c : Name) : Bool :=
+  (moduleOf f.env c).any f.scope.judged
+
 /-- Whether a person wrote the declaration `c`: its name is in the source where it is declared,
 and it is no constructor, field, instance or auxiliary of another declaration. -/
 def Facts.written (f : Facts) (c : Name) : Bool :=
@@ -193,48 +189,13 @@ def Facts.subjects (f : Facts) (theorem_ : Name) : Array Name := Id.run do
     else work := work ++ f.through c
   return found.qsort (·.toString < ·.toString)
 
-/-- A link: `definition` is a reference semantics, and the gated theorem `by_` relates it to
-what runs. -/
-structure Link where
+/-- A gated theorem is about a definition nothing served reaches. -/
+structure Unrun where
+  claim : Name
   definition : Name
-  by_ : Name
+  /-- A reached definition of a near name: what may have replaced it. -/
+  nearest : Option Name
   deriving BEq, Repr
-
-/-- The reached definitions and those a link relates to an anchored one, with the links that
-relate nothing: their theorem is not gated, or does not name the definition with an anchored
-one. -/
-def anchor (reached : Name → Bool) (gated : Name → Bool) (subjects : Name → Array Name)
-    (links : List Link) : Std.HashSet Name × List Link := Id.run do
-  let mut anchored : Std.HashSet Name := {}
-  let mut left := links
-  for _ in [0:links.length + 1] do
-    let (now, later) := left.partition fun l =>
-      let about := subjects l.by_
-      gated l.by_ && about.contains l.definition
-        && about.any fun d => d != l.definition && (reached d || anchored.contains d)
-    if now.isEmpty then break
-    for l in now do anchored := anchored.insert l.definition
-    left := later
-  return (anchored, left)
-
-inductive Violation where
-  /-- A gated theorem is about a definition nothing served reaches. -/
-  | notRun (claim definition : Name) (nearest : Option Name)
-  /-- A gated theorem names no executable production definition. -/
-  | aboutNothing (claim : Name)
-  /-- A production definition nothing served reaches. -/
-  | unused (definition : Name)
-  deriving BEq, Repr
-
-/-- The name a baseline lists to allow the violation. -/
-def Violation.key : Violation → Name
-  | .notRun _ d _ => d
-  | .aboutNothing c => c
-  | .unused d => d
-
-def Violation.rule : Violation → String
-  | .notRun .. | .aboutNothing _ => "proved-runs"
-  | .unused _ => "unused"
 
 /-- The suffixes and prefixes a replacement is named with beside what it replaces. -/
 def affixes : List String × List String :=
@@ -269,41 +230,51 @@ def nearest (candidates : Array Name) (c : Name) : Option Name :=
 
 structure Analysis where
   reached : Std.HashMap Name Name
-  violations : Array Violation
-  badLinks : List Link
+  unrun : Array Unrun
 
-/-- `assumed` holds of the definitions another run anchors: the library's links, in an
-application's run. -/
-def analyse (f : Facts) (roots gated : List Name) (links : List Link)
-    (assumed : Name → Bool := fun _ => false) : Analysis := Id.run do
+def analyse (f : Facts) (roots gated : List Name) : Analysis := Id.run do
   let mut compiled := []
   for (c, _) in f.env.constants.map₁ do
     if f.production c && runsAtCompileTime f.env c then compiled := c :: compiled
   let reached := reach f.env (roots ++ compiled)
-  let subjects := gated.toArray.map fun t => (t, f.subjects t)
-  let subjectsOf := fun t => ((subjects.find? (·.1 == t)).map (·.2)).getD #[]
-  let (anchored, badLinks) :=
-    anchor (fun d => reached.contains d || assumed d) gated.contains subjectsOf links
-  let runs := fun d => reached.contains d || anchored.contains d || assumed d
-  let mut claimed : Std.HashSet Name := {}
-  for (_, about) in subjects do
-    for d in about do claimed := claimed.insert d
   let candidates := reached.fold (init := #[]) fun acc c _ =>
     if f.executable c then acc.push c else acc
-  let mut violations := #[]
-  for (claim, about) in subjects do
-    for d in about do
-      unless runs d || !(moduleOf f.env d).any f.scope.judged do
-        violations := violations.push (.notRun claim d (nearest candidates d))
-    if about.isEmpty && !(moduleOf f.env claim).any f.scope.toolkit then
-      violations := violations.push (.aboutNothing claim)
+  let mut unrun := #[]
+  for claim in gated do
+    for d in f.subjects claim do
+      if f.judged d && !reached.contains d then
+        unrun := unrun.push ⟨claim, d, nearest candidates d⟩
+  return { reached, unrun }
+
+/-- The production definitions of another package that the judged modules name: what an
+application calls of the library. -/
+def Facts.uses (f : Facts) : Array Name := Id.run do
+  let replaced := csimpReplacements f.env
+  let mut found : Std.HashSet Name := {}
+  for (c, _) in f.env.constants.map₁ do
+    if f.judged c then
+      for d in refs f.env replaced c do
+        if f.production d && !f.judged d then found := found.insert d
+  return found.toArray.qsort (·.toString < ·.toString)
+
+/-- What the library's report lists. -/
+structure Report where
+  /-- Each unreached definition a gated theorem is about, with those theorems. -/
+  proved : Array (Unrun × Array Name)
+  unused : Array Name
+
+def Facts.report (f : Facts) (a : Analysis) : Report := Id.run do
+  let mut proved : Array (Unrun × Array Name) := #[]
+  for v in a.unrun do
+    match proved.findIdx? (·.1.definition == v.definition) with
+    | some i => proved := proved.modify i fun (first, claims) => (first, claims.push v.claim)
+    | none => proved := proved.push (v, #[v.claim])
   let mut unused := #[]
   for (c, _) in f.env.constants.map₁ do
-    if (moduleOf f.env c).any f.scope.judged && f.written c && !runs c
-        && !claimed.contains c && !f.proposition c then
+    if f.judged c && f.written c && !a.reached.contains c && !f.proposition c
+        && !proved.any (·.1.definition == c) then
       unused := unused.push c
-  for c in unused.qsort (·.toString < ·.toString) do
-    violations := violations.push (.unused c)
-  return { reached, violations, badLinks }
+  return { proved := proved.qsort (·.1.definition.toString < ·.1.definition.toString)
+           unused := unused.qsort (·.toString < ·.toString) }
 
 end Lanes.Reach

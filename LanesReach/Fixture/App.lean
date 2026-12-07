@@ -26,7 +26,7 @@ def loop (s : State) : Nat → State
 
 def sent (n : Nat) : Nat := n * 2
 
-/-- Public API: the server does not call it, and no application has to. -/
+/-- The server does not call it; the application, `LanesReach/Fixture/Site.lean`, does. -/
 def client (n : Nat) : Nat := sent n
 
 def serve (n : Nat) : Nat := runSql (loop ⟨0⟩ n)

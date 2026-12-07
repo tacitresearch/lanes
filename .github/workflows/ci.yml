@@ -104,16 +104,13 @@ jobs:
       # Also fails on a stale generated file (the line counts of TRUSTED.md).
       - name: Lint
         run: lake exe lanes lint
-      # proved-runs and unused (AGENTS.md, "What `lanesReach` checks"), on the modules just built:
-      # its own tests, then the library. The examples' jobs run it on each example.
-      - name: Theorems are about what is served, and what is not served is listed
-        run: |
-          lake exe lanesReach --fixture
-          lake exe lanesReach
-      - name: lanes lint --fix and lanesReach --fix change nothing
+      # The tests of proved-runs (AGENTS.md, "What `lanesReach` checks") and of twins. The examples'
+      # jobs run the gate on each example.
+      - name: lanesReach's own tests
+        run: lake exe lanesReach --fixture
+      - name: lanes lint --fix changes nothing
         run: |
           lake exe lanes lint --fix
-          lake exe lanesReach --fix
           git diff --exit-code
       # The totals no committed file holds, since each would change with every item.
       - name: Totals

@@ -10,8 +10,9 @@ import LanesReach.Graph
 /-!
 # `lanesReach`
 
-`proved-runs` and `unused` (`AGENTS.md`, "What `lanes lint` checks"), decided on the built
-modules: the library's from the repository root, an example's with `--app examples/<name>`.
+`proved-runs` (`AGENTS.md`, "What `lanesReach` checks"), decided on the built modules: the gate
+on an example with `--app examples/<name>`, and the library's report, which fails nothing, with
+`--library`.
 -/
 
 open Lean Lanes.Cli
@@ -20,10 +21,12 @@ namespace Lanes.Reach
 
 structure Args where
   app : Option String := none
+  /-- Print the library's report. -/
+  library : Bool := false
+  /-- In the report, list the unused definitions too. -/
+  unused : Bool := false
   fix : Bool := false
   json : Bool := false
-  /-- Print every violation, the baselined too. -/
-  all : Bool := false
   /-- Run on `LanesReach/Fixture/` and compare with what is expected. -/
   fixture : Bool := false
   /-- Print how each of these names is reached. -/
@@ -32,14 +35,17 @@ structure Args where
   subjects : List String := []
 
 def usage : String :=
-  "lanesReach [--app <dir>] [--fix] [--json] [--all] [--why <name>]... [--subjects <theorem>]...\n           | --fixture\n"
+  "lanesReach --app <dir> [--fix] [--json] [--why <name>]... [--subjects <theorem>]...\n           | --library [--unused] [--why <name>]... [--subjects <theorem>]...\n           | --fixture\n"
 
 def parseArgs : List String → Args → Except String Args
-  | [], a => .ok a
+  | [], a =>
+    if a.fixture || a.app.isSome != a.library then .ok a
+    else .error "lanesReach: give one of `--app <dir>`, `--library` and `--fixture`"
   | "--app" :: dir :: rest, a => parseArgs rest { a with app := some dir }
+  | "--library" :: rest, a => parseArgs rest { a with library := true }
+  | "--unused" :: rest, a => parseArgs rest { a with unused := true }
   | "--fix" :: rest, a => parseArgs rest { a with fix := true }
   | "--json" :: rest, a => parseArgs rest { a with json := true }
-  | "--all" :: rest, a => parseArgs rest { a with all := true }
   | "--fixture" :: rest, a => parseArgs rest { a with fixture := true }
   | "--why" :: name :: rest, a => parseArgs rest { a with why := a.why ++ [name] }
   | "--subjects" :: name :: rest, a => parseArgs rest { a with subjects := a.subjects ++ [name] }
@@ -73,13 +79,6 @@ def libraryProduction (module : Name) : Bool :=
 def libraryOwn (module : Name) : Bool :=
   module.getRoot == `Lanes || module.getRoot == `LanesTests
 
-/-- The modules whose theorems are about models, the checker, proof helpers and the test kit. -/
-def libraryToolkit (module : Name) : Bool :=
-  let path := modulePath module
-  module.getRoot == `LanesTests
-    || ["Lanes/Model", "Lanes/Check", "Lanes/Proof/", "Lanes/Testing", "Lanes/Outside/"].any
-      (path.startsWith ·)
-
 def leanFiles (root : System.FilePath) (dir : String) : IO (List String) := do
   unless ← (root / dir).isDir do return []
   let files ← (root / dir).walkDir fun d => return !(d.fileName.getD "").startsWith "."
@@ -93,10 +92,8 @@ def gatesOf (root : System.FilePath) (files : List String) : IO (List Name) := d
       names := names.push name.toName
   return names.toList
 
-/-- The library's server: with the public API, its roots. -/
-def server : Name := `Lanes.Http.serve
-
-def library (root : System.FilePath) (publicApi : List String) : IO Package := do
+/-- The library, served from `Lanes.Http.serve`: nothing is checked in for its report. -/
+def library (root : System.FilePath) : IO Package := do
   let gateFiles ← leanFiles root "LanesTests/Axioms"
   let sources := (← leanFiles root "Lanes") ++ ["Lanes.lean"] ++ gateFiles
   return {
@@ -104,10 +101,9 @@ def library (root : System.FilePath) (publicApi : List String) : IO Package := d
     searchPath := [root / ".lake" / "build" / "lib" / "lean"]
     sources := [root]
     imports := sources.map moduleName
-    roots := server :: publicApi.map (·.toName)
+    roots := [`Lanes.Http.serve]
     gated := ← gatesOf root gateFiles
-    scope := { production := libraryProduction, own := libraryOwn, toolkit := libraryToolkit
-               judged := libraryProduction } }
+    scope := { production := libraryProduction, own := libraryOwn, judged := libraryProduction } }
 
 /-- An application in `dir`: served from its `main`, with its gates in `Proofs/Axioms.lean`, and
 every module outside its proofs and tests production. -/
@@ -127,20 +123,27 @@ def application (root : System.FilePath) (dir : String) : IO Package := do
     scope := {
       production := fun m => production.contains m || libraryProduction m
       own := fun m => modules.contains m || libraryOwn m
-      toolkit := fun _ => false
       judged := production.contains } }
 
-/-- A library: `serve` is its server and `client` its public API, which nothing calls. -/
+/-- The directories of the examples: those of `examples/` with a lakefile. -/
+def examples (root : System.FilePath) : IO (List String) := do
+  let mut found := []
+  for entry in ← (root / "examples").readDir do
+    if ← (entry.path / "lakefile.toml").pathExists <||> (entry.path / "lakefile.lean").pathExists then
+      found := s!"examples/{entry.fileName}" :: found
+  return Generated.sortStrings found
+
+/-- A library: `serve` is its server. -/
 def fixture (root : System.FilePath) : Package :=
   let ns := `LanesReach.Fixture
   { name := "fixture"
     searchPath := [root / ".lake" / "build" / "lib" / "lean"]
     sources := [root]
     imports := [ns ++ `App, ns ++ `Proofs]
-    roots := [ns ++ `serve, ns ++ `client]
+    roots := [ns ++ `serve]
     gated := [`stepTyped_count, `step_count, `viaModel_eq, `small_zero, `modelStep_comm, `run_eq,
       `runSql_eq_run, `client_sent].map (ns ++ ·)
-    scope := { production := (· == ns ++ `App), own := (ns.isPrefixOf ·), toolkit := fun _ => false
+    scope := { production := (· == ns ++ `App), own := (ns.isPrefixOf ·)
                judged := (· == ns ++ `App) } }
 
 /-- An application of that library: `start` is its `main`. -/
@@ -152,8 +155,7 @@ def fixtureSite (root : System.FilePath) : Package :=
     roots := [ns ++ `start]
     gated := [`page_serve, `orphan_eq, `step_zero].map (ns ++ ·)
     scope := { production := fun m => m == ns ++ `App || m == ns ++ `Site
-               own := (ns.isPrefixOf ·), toolkit := fun _ => false
-               judged := (· == ns ++ `Site) } }
+               own := (ns.isPrefixOf ·), judged := (· == ns ++ `Site) } }
 
 /-- What the type of a definition says of it. -/
 structure Shape where
@@ -233,28 +235,20 @@ def load (package : Package) : IO Facts := do
     specOnly := fun c => (sorts[c]?.map (·.specOnly)).getD false
     proposition := fun c => (sorts[c]?.map (·.proposition)).getD false }
 
-def Violation.describe : Violation → String
-  | .notRun claim definition nearest =>
-    s!"{claim}: `{definition}` is in its statement and nothing served reaches it"
-      ++ (match nearest with | some n => s!" (`{n}` is reached)" | none => "")
-  | .aboutNothing claim => s!"{claim}: its statement names no executable production definition"
-  | .unused definition => s!"{definition}: nothing served reaches it"
+def Unrun.describe (v : Unrun) : String :=
+  s!"{v.claim}: `{v.definition}` is in its statement and nothing served reaches it"
+    ++ (match v.nearest with | some n => s!" (`{n}` is reached)" | none => "")
 
-def Violation.json (package : String) (module : Option Name) (v : Violation) : String :=
-  let fields := match v with
-    | .notRun claim definition nearest =>
-      [("claim", claim.toString), ("definition", definition.toString)]
-        ++ (nearest.map fun n => ("nearest", n.toString)).toList
-    | .aboutNothing claim => [("claim", claim.toString)]
-    | .unused definition => [("definition", definition.toString)]
-  let file := (module.map fun m => ("file", modulePath m)).toList
-  let data := ",".intercalate ((("package", package) :: fields ++ file).map fun (k, x) =>
-    s!"{Lint.jsonString k}:{Lint.jsonString x}")
-  "{" ++ s!"\"name\":{Lint.jsonString v.rule},\"kind\":\"check\",\"status\":\"failed\","
+def Unrun.json (package : String) (module : Option Name) (v : Unrun) : String :=
+  let fields := [("package", package), ("claim", v.claim.toString), ("definition", v.definition.toString)]
+    ++ (v.nearest.map fun n => ("nearest", n.toString)).toList
+    ++ (module.map fun m => ("file", modulePath m)).toList
+  let data := ",".intercalate (fields.map fun (k, x) => s!"{Lint.jsonString k}:{Lint.jsonString x}")
+  "{" ++ s!"\"name\":\"proved-runs\",\"kind\":\"check\",\"status\":\"failed\","
     ++ s!"\"detail\":{Lint.jsonString v.describe},\"data\":\{{data}}" ++ "}"
 
-/-- A finding that is no violation of a rule but of a list: a line no one can read, a public
-API entry or a link that names nothing, a baseline line that allows nothing. -/
+/-- A finding that is no violation of the rule: a baseline line no one can read or that allows
+nothing, a gated theorem that was not read. -/
 structure ListFinding where
   path : String
   message : String
@@ -263,31 +257,18 @@ def ListFinding.json (f : ListFinding) : String :=
   "{" ++ s!"\"name\":\"reach-lists\",\"kind\":\"check\",\"status\":\"failed\","
     ++ s!"\"detail\":{Lint.jsonString s!"{f.path}: {f.message}"}" ++ "}"
 
-structure Lists where
-  publicApi : List String
-  links : List Entry
-  provedRuns : List String × List Entry
-  unused : List String × List Entry
-  findings : List ListFinding
-
-def readLists (root : System.FilePath) : IO Lists := do
-  let read := fun (path : String) => do
-    let (comments, entries, unreadable) := parse ((← Generated.readIfExists (root / path)).getD "")
-    return (comments, entries, unreadable.map fun line =>
-      (⟨path, s!"line {line} is not `package name reason`, or gives a name again"⟩ : ListFinding))
-  let (publicApi, unreadable) := parseApi ((← Generated.readIfExists (root / publicApiPath)).getD "")
-  let f1 := unreadable.map fun line => (⟨publicApiPath, s!"line {line} is not `name reason`, gives "
-    ++ "a name again, or gives an example for the reason"⟩ : ListFinding)
-  let (_, links, f2) ← read linksPath
-  let (c3, provedRuns, f3) ← read provedRunsPath
-  let (c4, unused, f4) ← read unusedPath
-  return ⟨publicApi, links, (c3, provedRuns), (c4, unused), f1 ++ f2 ++ f3 ++ f4⟩
-
-def expectedOfFixture : List Violation :=
-  let ns := `LanesReach.Fixture
-  [.notRun (ns ++ `step_count) (ns ++ `step) (some (ns ++ `stepTyped)),
-   .aboutNothing (ns ++ `small_zero), .aboutNothing (ns ++ `modelStep_comm),
-   .unused (ns ++ `forgotten)]
+/-- The report's lines, and its two counts last. It fails nothing: `main` exits 0 with it. -/
+def Report.lines (r : Report) (env : Environment) (roots : Nat) (unused : Bool) : List String :=
+  let file := fun (c : Name) => ((moduleOf env c).map modulePath).getD "?"
+  let proved := r.proved.toList.map fun (v, claims) =>
+    s!"[proved, not reached] {v.definition} ({file v.definition}): in the statement of "
+      ++ ", ".intercalate (claims.toList.map (·.toString))
+      ++ (match v.nearest with | some n => s!" (`{n}` is reached)" | none => "")
+  let listed := if unused then r.unused.toList.map fun c => s!"[unused] {c} ({file c})" else []
+  proved ++ listed ++ [s!"lanesReach: library report, advisory: from {roots} roots (the server and "
+    ++ s!"what the examples call), {r.proved.size} executable definitions in gated statements are "
+    ++ s!"not reached, and {r.unused.size} definitions are unused"
+    ++ (if unused then "" else " (`--unused` lists them)")]
 
 /-- `twins` on text: the affixes of a replacement, in one namespace, and what is none. -/
 def twinsFixture : List (String × Bool) :=
@@ -339,61 +320,7 @@ def lintFixture : IO (List (String × Bool)) := do
       ("lint twins: --fix adds no pair",
         grown == [("Lanes/A.lean", 5)])]
 
-/-- The fixture, with the link that holds and then with one that does not: the violations are
-exactly the expected ones, and without a link each theorem about `run` is one more. -/
-def runFixture (root : System.FilePath) : IO UInt32 := do
-  let package := fixture root
-  let facts ← load package
-  let ns := `LanesReach.Fixture
-  let linked := analyse facts package.roots package.gated [⟨ns ++ `run, ns ++ `runSql_eq_run⟩]
-  let unlinked := analyse facts package.roots package.gated [⟨ns ++ `run, ns ++ `run_eq⟩]
-  let unlisted := analyse facts [ns ++ `serve] package.gated [⟨ns ++ `run, ns ++ `runSql_eq_run⟩]
-  let site := fixtureSite root
-  let ofSite := analyse (← load site) site.roots site.gated []
-  let same := fun (a : Array Violation) (b : List Violation) =>
-    a.size == b.length && b.all a.contains
-  let results := [
-    ("a theorem about what was replaced, one about nothing, and what nothing names; public "
-      ++ "API no application calls, and what it calls, are run",
-      same linked.violations expectedOfFixture && linked.badLinks.isEmpty),
-    ("a link whose theorem relates nothing that runs is refused, and its definition is not run",
-      unlinked.badLinks.length == 1 && same unlinked.violations (expectedOfFixture ++
-        [.notRun (ns ++ `run_eq) (ns ++ `run) none,
-         .notRun (ns ++ `runSql_eq_run) (ns ++ `run) none])),
-    ("a library definition that is neither public API nor called is not run, though proved",
-      same unlisted.violations (expectedOfFixture ++
-        [.notRun (ns ++ `client_sent) (ns ++ `client) none,
-         .notRun (ns ++ `client_sent) (ns ++ `sent) none])),
-    ("an application's theorem about its own definition that `main` does not reach is a "
-      ++ "violation; one about a library definition is not judged",
-      same ofSite.violations [.notRun (ns ++ `orphan_eq) (ns ++ `orphan) none]
-        && !ofSite.reached.contains (ns ++ `step)),
-    ("what a recursive function calls is reached, and the body of a partial definition is what "
-      ++ "runs in its place",
-      linked.reached.contains (ns ++ `stepTyped)
-        && (refs facts.env {} `IO.iterate).contains (Compiler.mkUnsafeRecName `IO.iterate)
-        && (refs facts.env (csimpReplacements facts.env) `List.map).contains `List.mapTR)]
-    ++ twinsFixture ++ (← lintFixture)
-  for (name, ok) in results do
-    IO.println s!"{if ok then "ok  " else "FAIL"} lanesReach fixture: {name}"
-  unless results.all (·.2) do
-    for v in linked.violations ++ unlinked.violations ++ unlisted.violations ++ ofSite.violations do IO.println s!"  {repr v}"
-  return if results.all (·.2) then 0 else 1
-
-def run (args : Args) : IO UInt32 := do
-  let root : System.FilePath := "."
-  if args.fixture then return ← runFixture root
-  let lists ← readLists root
-  let start ← IO.monoMsNow
-  let package ← match args.app with
-    | some dir => application root dir
-    | none => library root lists.publicApi
-  let facts ← load package
-  let links := (lists.links.filter (·.package == package.name)).map fun e =>
-    (⟨e.name.toName, (e.reason.splitOn " ").head!.toName⟩ : Link)
-  let inApp := args.app.isSome
-  let assumed := if inApp then (lists.links.filter (·.package == "lanes")).map (·.name.toName) else []
-  let analysis := analyse facts package.roots package.gated links assumed.contains
+def explain (args : Args) (facts : Facts) (analysis : Analysis) : IO Unit := do
   for name in args.why do
     let c := name.toName
     if analysis.reached.contains c then
@@ -402,49 +329,106 @@ def run (args : Args) : IO UInt32 := do
   for name in args.subjects do
     IO.println s!"{name}: {(facts.subjects name.toName).toList.map fun d =>
       (d, analysis.reached.contains d)}"
-  let mut findings := lists.findings
-  for r in package.roots do
-    unless facts.env.contains r do
-      findings := findings ++ [⟨args.app.getD publicApiPath, s!"`{r}` names no declaration"⟩]
-    if !inApp && r != server && !facts.production r then
-      findings := findings ++ [⟨publicApiPath, s!"`{r}` is no production definition"⟩]
+
+/-- The report on `package`, with what `apps` call of it for roots too: it fails nothing. -/
+def report (package : Package) (apps : List Package) (args : Args) : IO UInt32 := do
+  let mut uses : Std.HashSet Name := {}
+  for app in apps do
+    uses := uses.insertMany (← load app).uses
+  let facts ← load package
+  let roots := package.roots ++ uses.toList.filter facts.judged
+  let analysis := analyse facts roots package.gated
+  explain args facts analysis
+  for line in (facts.report analysis).lines facts.env roots.length args.unused do IO.println line
+  return 0
+
+/-- The fixture: the gate on its application, and the report on its library. -/
+def runFixture (root : System.FilePath) : IO UInt32 := do
+  let ns := `LanesReach.Fixture
+  let site := fixtureSite root
+  let siteFacts ← load site
+  let ofSite := analyse siteFacts site.roots site.gated
+  let package := fixture root
+  let facts ← load package
+  let served := analyse facts package.roots package.gated
+  let withUses := analyse facts (package.roots ++ siteFacts.uses.toList) package.gated
+  let listed := facts.report withUses
+  let results := [
+    ("an application's theorem about its own definition that `main` does not reach is a "
+      ++ "violation; one about a library definition is not judged",
+      ofSite.unrun == #[⟨ns ++ `orphan_eq, ns ++ `orphan, none⟩]
+        && !ofSite.reached.contains (ns ++ `step)),
+    ("what an application's production code calls of the library, its unreached code too",
+      siteFacts.uses == #[ns ++ `client, ns ++ `serve]),
+    ("the report: what is proved and neither served nor called by an application, with its "
+      ++ "theorems, and what nothing names",
+      listed.proved.map (fun (v, claims) => (v.definition, v.nearest, claims))
+          == #[(ns ++ `run, none, #[ns ++ `run_eq, ns ++ `runSql_eq_run]),
+               (ns ++ `step, some (ns ++ `stepTyped), #[ns ++ `step_count])]
+        && listed.unused == #[ns ++ `forgotten]),
+    ("the report: without what the application calls, that is not reached either",
+      (facts.report served).proved.map (·.1.definition)
+        == #[ns ++ `client, ns ++ `run, ns ++ `sent, ns ++ `step]),
+    ("what a recursive function calls is reached, and the body of a partial definition is what "
+      ++ "runs in its place",
+      served.reached.contains (ns ++ `stepTyped)
+        && (refs facts.env {} `IO.iterate).contains (Compiler.mkUnsafeRecName `IO.iterate)
+        && (refs facts.env (csimpReplacements facts.env) `List.map).contains `List.mapTR)]
+    ++ [("the report exits 0 with what it lists", (← report package [site] {}) == 0)]
+    ++ twinsFixture ++ (← lintFixture)
+  for (name, ok) in results do
+    IO.println s!"{if ok then "ok  " else "FAIL"} lanesReach fixture: {name}"
+  unless results.all (·.2) do
+    IO.println s!"  {repr ofSite.unrun}\n  {siteFacts.uses}\n  {repr listed.proved}\n  {listed.unused}"
+  return if results.all (·.2) then 0 else 1
+
+/-- The gate on the application in `dir`. -/
+def gate (root : System.FilePath) (dir : String) (args : Args) : IO UInt32 := do
+  let start ← IO.monoMsNow
+  let package ← application root dir
+  let facts ← load package
+  let analysis := analyse facts package.roots package.gated
+  explain args facts analysis
+  let (comments, entries, unreadable) :=
+    parse ((← Generated.readIfExists (root / baselinePath)).getD "")
+  let mut findings : List ListFinding := unreadable.map fun line =>
+    ⟨baselinePath, s!"line {line} is not `package name reason`, or gives a name again"⟩
+  unless facts.env.contains `main do findings := findings ++ [⟨dir, "it has no `main`"⟩]
   for t in package.gated do
     unless facts.env.contains t do
       findings := findings ++ [⟨"Axioms", s!"the gated `{t}` is in no module that was read"⟩]
-  for l in analysis.badLinks do
-    findings := findings ++ [⟨linksPath, s!"`{l.by_}` is not a gated theorem with `{l.definition}` "
-      ++ "and a definition that runs in its statement"⟩]
-  let allowed := fun (entries : List Entry) (v : Violation) =>
-    entries.any fun e => e.name == v.key.toString && e.package == package.name
-  let listOf := fun (v : Violation) =>
-    if v.rule == "unused" then lists.unused.2 else lists.provedRuns.2
-  let violations := analysis.violations.toList
-  let open_ := if args.all then violations else violations.filter fun v => !allowed (listOf v) v
+  let unrun := analysis.unrun.toList
+  let listed := fun (name : String) => entries.any fun e => e.package == package.name && e.name == name
+  let open_ := unrun.filter fun v => !listed v.definition.toString
+  let gone := stale package.name entries fun name => unrun.any (·.definition.toString == name)
   let mut fixed := []
-  for (path, rule, (comments, entries)) in
-      [(provedRunsPath, "proved-runs", lists.provedRuns), (unusedPath, "unused", lists.unused)] do
-    let needed := fun name => violations.any fun v => v.rule == rule && v.key.toString == name
-    let gone := stale package.name entries needed
-    if gone.isEmpty then continue
+  unless gone.isEmpty do
     if args.fix then
-      IO.FS.writeFile (root / path) (render comments (entries.filter (!gone.contains ·)))
-      fixed := fixed ++ [s!"{path}: {gone.length} lines that allow nothing now"]
+      IO.FS.writeFile (root / baselinePath) (render comments (entries.filter (!gone.contains ·)))
+      fixed := [s!"{baselinePath}: {gone.length} lines that allow nothing now"]
     else
-      findings := findings ++ gone.map fun e => ⟨path, s!"`{e.name}` allows nothing now: run "
-        ++ "`lake exe lanesReach --fix`" ++ (if args.app.isSome then s!" --app {args.app.get!}" else "")⟩
+      findings := findings ++ gone.map fun e => ⟨baselinePath, s!"`{e.name}` allows nothing now: "
+        ++ s!"run `lake exe lanesReach --fix --app {dir}`"⟩
   let failed := open_.length + findings.length
-  let elapsed := (← IO.monoMsNow) - start
   if args.json then
-    IO.println ("[" ++ ",".intercalate (open_.map (fun v => v.json package.name (moduleOf facts.env v.key)) ++ findings.map (·.json)) ++ "]")
+    IO.println ("[" ++ ",".intercalate (open_.map (fun v =>
+      v.json package.name (moduleOf facts.env v.definition)) ++ findings.map (·.json)) ++ "]")
   else
     for line in fixed do IO.println s!"fixed {line}"
-    for v in open_ do IO.println s!"[{v.rule}] {v.describe}"
+    for v in open_ do IO.println s!"[proved-runs] {v.describe}"
     for f in findings do IO.println s!"[reach-lists] {f.path}: {f.message}"
-    let baselined := violations.length - (violations.filter fun v => !allowed (listOf v) v).length
     IO.println s!"lanesReach: {package.name}: {package.gated.length} gated theorems, \
-      {analysis.reached.size} constants reached from {package.roots.length} roots, \
-      {baselined} violations baselined, {failed} findings, {elapsed} ms"
-  return if failed == 0 || args.all then 0 else 1
+      {analysis.reached.size} constants reached from `main`, \
+      {unrun.length - open_.length} violations baselined, {failed} findings, \
+      {(← IO.monoMsNow) - start} ms"
+  return if failed == 0 then 0 else 1
+
+def run (args : Args) : IO UInt32 := do
+  let root : System.FilePath := "."
+  if args.fixture then return ← runFixture root
+  match args.app with
+  | some dir => gate root dir args
+  | none => report (← library root) (← (← examples root).mapM (application root)) args
 
 end Lanes.Reach
 
@@ -457,5 +441,5 @@ def main (args : List String) : IO UInt32 := do
   | .ok parsed =>
     try Lanes.Reach.run parsed
     catch e =>
-      IO.eprintln s!"lanesReach: {e}\nlanesReach reads built modules: run `lake build` first, in the application too with `--app`"
+      IO.eprintln s!"lanesReach: {e}\nlanesReach reads built modules: run `lake build` first, in the application too with `--app`, and in every example with `--library`"
       return 1

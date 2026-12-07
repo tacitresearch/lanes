@@ -4,7 +4,7 @@ import LanesReach.Fixture.App
 
 namespace LanesReach.Fixture
 
-def page (n : Nat) : Nat := serve n + 1
+def page (n : Nat) : Nat := serve n + client n
 
 def orphan (n : Nat) : Nat := n + 2
 

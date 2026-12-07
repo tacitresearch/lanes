@@ -57,8 +57,8 @@ Source-level checks of the rules in `AGENTS.md` that can be decided from the tex
   `Lanes/Web/`, each model of `Lanes/Outside/` and each module of `Lanes/Services/` that is not a
   proof or IO; every module and path they name exists.
 
-Comments and string literals are ignored. `proved-runs` and `unused` read the built modules, not
-the text, and are `lake exe lanesReach` (`LanesReach/Main.lean`). The other checks that need the
+Comments and string literals are ignored. `proved-runs` reads the built modules, not the text,
+and is `lake exe lanesReach` (`LanesReach/Main.lean`). The other checks that need the
 elaborator (`no-io-in-step`, `bounded`, `field-leak`) are not implemented yet.
 -/
 

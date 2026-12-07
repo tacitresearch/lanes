@@ -4,7 +4,7 @@ import LanesReach.Fixture.Site
 
 namespace LanesReach.Fixture
 
-theorem page_serve (n : Nat) : page n = serve n + 1 := rfl
+theorem page_serve (n : Nat) : page n = serve n + client n := rfl
 
 theorem orphan_eq (n : Nat) : orphan n = n + 2 := rfl
 

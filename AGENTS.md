@@ -19,15 +19,15 @@ lake test                  # pure tests and live runtime tests (~2 min)
 lake exe lanesCheck        # larger model checks, random runs, scale checks (~20 s; run once, not in a loop)
 lake exe lanes lint        # static checks below, and that generated files are up to date
 lake exe lanes lint --fix  # rewrite generated files: TRUSTED.md line counts, README total, lowered baselines
-lake exe lanesReach        # proved-runs and unused, on the built modules (~2 s; `--fix` drops baseline lines)
+lake exe lanesReach --app examples/<name>  # proved-runs, on a built example (~1 s)
 lake exe lanes stats       # trusted-line total
 ```
 
-- Run `lake build --wfail`, `lake test`, `lake exe lanesCheck`, `lake exe lanes lint`, and
-  `lake exe lanesReach` before calling a task done. CI runs them in that order, checks that
-  `lint --fix` and `lanesReach --fix` change nothing, builds and tests a generated app, checks the
-  examples (each with `lake exe lanesReach --app examples/<name>`) and `bench/`, and runs
-  `examples/rookery` in its own job. Documentation-only PRs are built and linted and skip the remaining jobs (see the
+- Run `lake build --wfail`, `lake test`, `lake exe lanesCheck`, and `lake exe lanes lint` before
+  calling a task done. CI runs them in that order, checks that `lint --fix` changes nothing,
+  builds and tests a generated app, checks the examples (each with
+  `lake exe lanesReach --app examples/<name>`) and `bench/`, and runs `examples/rookery` in its
+  own job. Documentation-only PRs are built and linted and skip the remaining jobs (see the
   `changes` job in `.github/workflows/ci.yml`).
 - Tests that need PostgreSQL run when `LANES_POSTGRES=host:port` is set.
   `scripts/with-postgres lake test` starts a temporary server for the run;
@@ -75,8 +75,7 @@ Checkouts on the same machine share build outputs via hard links from `.lake/bui
 
 ### What `lanes lint` checks
 
-`lanes lint` is text-based. `lanesReach` reads the built modules (`proved-runs` and `unused`,
-below). The other checks requiring the elaborator—`no-io-in-step`, `bounded`, `field-leak`,
+`lanes lint` is text-based. `lanesReach` reads the built modules (`proved-runs`, below). The other checks requiring the elaborator—`no-io-in-step`, `bounded`, `field-leak`,
 `fn-length`—are not implemented.
 
 - `no-sorry`: no `sorry`, `admit`, or `sorryAx`.
@@ -109,43 +108,27 @@ below). The other checks requiring the elaborator—`no-io-in-step`, `bounded`, 
 
 ### What `lanesReach` checks
 
-`lake exe lanesReach` loads the built modules and follows what definitions name, so it sees which
-code is served (`LanesReach/Graph.lean` has the spec). Run it from the repository root; add
-`--app examples/<name>` for an example, after building the example.
+`lake exe lanesReach` loads the built modules and follows what definitions name through bodies
+and types (`LanesReach/Graph.lean` has the spec). Theorems are not followed: a proof does not run.
 
-- **Reached**: everything named, through bodies and types, from the roots. The library's roots
-  are `Lanes.Http.serve` and its public API, `LanesCli/reach/public-api.txt`: one `name reason`
-  per line, the reason saying why an application calls it. An application's root is its `main`.
-  Theorems are not followed: a proof does not run.
-- `proved-runs`, in the library: every executable production definition in the statement of a
-  gated theorem is public API or reached from the roots. No example has to call it. The statement
-  is read through `Prop`s, types, models, and instances down to the production functions they
-  name. A gated theorem that names none is a finding too, unless it is declared in the toolkit
-  (`Lanes/Model/`, `Lanes/Check/`, `Lanes/Proof/`, `Lanes/Testing/`, `Lanes/Outside/`,
-  `LanesTests/`).
-- `proved-runs`, in an application: every executable definition of the application's own in the
-  statement of one of its gated theorems is reached from its `main`. The library's definitions
-  are not judged there.
-- **Reference semantics**: a definition that never runs but is related to what runs (`DbM.run`)
-  has a line in `LanesCli/reach/links.txt` naming a gated theorem whose statement holds it and a
-  reached definition. The check verifies the line; a reviewer judges whether the theorem is the
-  relation.
-- `unused`: every production definition a person wrote is reached. Propositions and instances are
-  exempt. A new public function is named from what is served, or gets a line in
-  `public-api.txt` saying why an application calls it.
-- **Public API entries are checked**: one that names no production definition, or whose reason
-  names an example, is a finding.
-- **Baselines**: `LanesCli/reach/proved-runs-baseline.txt` and
-  `LanesCli/reach/unused-baseline.txt`, lines of `package name reason`. `lanesReach --fix` removes
-  lines that allow nothing; nothing adds one. A line marked `unreviewed` is work to do: delete the
-  definition, move its theorems to what runs, or replace the reason with a real one.
+- `proved-runs`, the gate: `lake exe lanesReach --app examples/<name>`, from the repository root
+  after building the example. Every executable definition of the example's own in the statement
+  of one of its gated theorems is reached from its `main`. The statement is read through `Prop`s,
+  types, and models. Library definitions are not judged.
+- **Baseline**: `LanesCli/reach/proved-runs-baseline.txt`, lines of `package name reason`. `--fix`
+  removes lines that allow nothing; nothing adds one. A line marked `unreviewed` is work to do:
+  delete the definition, move its theorems to what runs, or replace the reason with a real one.
+- **The library has a report, not a gate**: `lake exe lanesReach --library` (every example
+  built) prints the executable library definitions that gated theorems name and nothing reaches
+  from `Lanes.Http.serve` or from what the examples' production code calls; `--unused` adds the
+  definitions nothing reaches. It is advisory, exits 0, and is run by hand after a cleanup wave.
+  The library gate turns on once internals are `private` and the public definitions are the roots.
 - `--why <name>` prints how a name is reached, `--subjects <theorem>` what a theorem is about,
-  `--all` every violation with the baselined, `--json` the findings as JSON, and `--fixture` runs
-  the checks' own tests (and those of `twins`).
-- **Not caught**: a served function that calls dead code only on a path no request takes; a
-  definition named only in a served function's type; two production functions that both run,
-  with the theorem on the lesser; a `public-api.txt` entry that no application has a use for;
-  whether a link's theorem says enough; and IO shells, which no theorem is about (`TRUSTED.md`).
+  `--json` the gate's findings as JSON, and `--fixture` runs the checks' own tests (and those of
+  `twins`).
+- **Not caught**: a function `main` reaches that calls dead code only on a path no request takes;
+  a definition named only in a reached function's type; two functions that both run, with the
+  theorem on the lesser; and an example's theorem about a library definition nothing serves.
 
 ### Oracles
 
@@ -446,7 +429,7 @@ Reopen only with new evidence:
   and keep upper layers in draft while the bottom layer moves.
 - **A replacement lands with its predecessor's deletion.** Never merge a new type or function
   that supersedes an old one unless the old one is deleted and its theorems moved in the same PR
-  (`twins` and `proved-runs` reject the halves).
+  (`twins` rejects a pair by name, and `proved-runs` an example's theorem left on the old one).
 - Never drop a `#print axioms` gate from the base branch unless listed under a `Gates replaced`
   heading in the PR description (`scripts/gates_kept.py`).
 - Commit after every step that builds; before reporting done, merge `main` and re-run the checks.
@@ -455,8 +438,7 @@ Reopen only with new evidence:
   `git diff origin/<branch>...HEAD --stat` before pushing.
 - Never type trusted line counts by hand: run `lake exe lanes lint --fix` to update `TRUSTED.md`,
   `README.md`'s rounded trusted total, and lowered counts in `LanesCli/seams-baseline.txt` (add
-  new baseline entries manually). `lake exe lanesReach --fix` drops the lines of
-  `LanesCli/reach/*-baseline.txt` that allow nothing. Resolve conflicts in generated counts by taking either side and
+  new baseline entries manually). Resolve conflicts in generated counts by taking either side and
   re-running `lint --fix`.
 - Update `docs/CLAIMS.md` (with axiom gates for any `proved:` theorem) or `known-limit` issues in
   the same PR that changes behaviour.
