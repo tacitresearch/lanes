@@ -618,6 +618,13 @@ theorem charged_store_always (config : Config) :
     (DbM.Store.spec (cmdHandler config) ShopDb.empty).Invariant (fun w => ShopInv w.db) :=
   DbM.Store.invariant shopInv_empty (cmdHandler_preserves config)
 
+/-- **All-runs SQL invariant**: every raw database the store reaches, running every command as
+SQL, stores a `ShopDb` satisfying `AllKeyed ∧ Charged`. -/
+theorem charged_sql_always (config : Config) :
+    (DbM.Store.sqlSpec (cmdHandler config) (Db.Db.empty ShopDb.schema)).Invariant
+      (fun w => ∃ db : ShopDb, Tables.Rep db w.db ∧ ShopInv db) :=
+  DbM.Store.invariant_sql ShopDb.rep_empty shopInv_empty (cmdHandler_preserves config)
+
 /-- **All-runs `DbM.Store.outside` invariant**: `AllKeyed ∧ Charged` holds in EVERY world
 consistent with any trace accepted by `DbM.Store.outside` (and all its pending/lost expansions). -/
 theorem charged_outside_always {In Out : Type} (cfg : DbM.Store.Config) (config : Config)
