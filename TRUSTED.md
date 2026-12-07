@@ -852,7 +852,7 @@ rolls back, for the oracle and an application's checks only (`Lanes.Services.Pos
 ### Unproved runtime and PostgreSQL state-machine modules
 
 `Lanes/Services/Postgres/EngineState.lean`, 713 lines\
-`Lanes/Services/Postgres/CoreState.lean`, 193 lines\
+`Lanes/Services/Postgres/CoreState.lean`, 194 lines\
 `Lanes/Web/LiveState.lean`, 444 lines\
 `Lanes/Web/CoresTypes.lean`, 226 lines\
 `Lanes/Web/ServerConfig.lean`, 124 lines
