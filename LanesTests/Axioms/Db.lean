@@ -4,7 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes.Semantics
 import Lanes.Db.CallFlow
-import Lanes.Lib.Encoding.Json.SafeSound
+import Lanes.Lib.Encoding.Json.PlainSound
 
 /-! The axiom gate (see `LanesTests/Axioms.lean`) for the theorems of `Lanes/Db/`. -/
 
@@ -145,8 +145,8 @@ import Lanes.Lib.Encoding.Json.SafeSound
 /-- info: 'Lanes.Db.Jobs.Run.key_next_ne' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Jobs.Run.key_next_ne
 
-/-- info: 'Lanes.Db.Jobs.Payload.JsonWire.decodeJson_encodeJson' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Db.Jobs.Payload.JsonWire.decodeJson_encodeJson
+/-- info: 'Lanes.Db.Jobs.Payload.json_lawful' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Payload.json_lawful
 
 -- Lanes.Db.JobsSound
 /-- info: 'Lanes.Db.Jobs.Queue.addMsSat_ge' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -201,15 +201,15 @@ import Lanes.Lib.Encoding.Json.SafeSound
 /-- info: 'Lanes.Db.Keys.pruneBeforeM_preserves_recent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Keys.pruneBeforeM_preserves_recent
 
--- Lanes.Lib.Encoding.Json.SafeSound
+-- Lanes.Lib.Encoding.Json.PlainSound
 /-- info: 'Lanes.Json.depth_le_compress_length' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Json.depth_le_compress_length
 
 /-- info: 'Lanes.Json.digits_le_compress_length' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Json.digits_le_compress_length
 
-/-- info: 'Lanes.Json.normalize_mkObj_of_normalized' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Json.normalize_mkObj_of_normalized
+/-- info: 'Lanes.Json.parse_compress_plain' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Json.parse_compress_plain
 
 -- Lanes.Db.TableMap
 /-- info: 'Lanes.Db.TableMap.get_upsert' depends on axioms: [propext, Classical.choice, Quot.sound] -/

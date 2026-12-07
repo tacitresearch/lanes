@@ -10,7 +10,7 @@ import Shop.Services.Stripe
 
 Typed schema (`lanes_data schema ShopDb`), `TableMap`, and pure `QueryME` / `TxnME` operations:
 - **Placing an order** (`placeOrder`) uses `Once.Keys.onceM` with `requestHash` payload-mismatch
-  detection: adds the order and enqueues its charge job (`Jobs.Payload.ofJson`) in one
+  detection: adds the order and enqueues its charge job (`Jobs.Payload.json`) in one
   `SERIALIZABLE` `TxnME`. Reusing an `Idempotency-Key` with a different `(order, amount)` aborts
   with `ShopError.keyPayloadMismatch`.
 - **The charge worker** (`Shop/Jobs.lean`) records a charge done and saves its key on the order
@@ -33,7 +33,7 @@ lanes_data structure Charge where
   placed_ms : Int64
   deriving DecidableEq, Repr, Hashable, ToJson, FromJson
 
-def chargePayload : Payload Charge := Payload.ofJson
+def chargePayload : Payload Charge := Payload.json
 
 /-- The outbox of charges. -/
 def charges : Queue Charge := { name := "charges", payload := chargePayload }

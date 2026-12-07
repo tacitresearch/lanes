@@ -60,9 +60,10 @@ theorem program_keeps (start : Start W)
 
 section Keeps
 
-variable {W S E : Type} [Tables S] (q : Queue W) (ref : TableRef S Int64 JobRow)
+variable {W S E : Type} [Tables S] (q : Queue W) [q.payload.Lawful] (ref : TableRef S Int64 JobRow)
   (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = r.id) (cfg : Jobs.Config)
 
+omit [q.payload.Lawful] in
 theorem nowMs_keeps : q.KeepsM ref (DbM.nowMs : TxnME S E Int64) := by
   intro m ids i db a db' i' hwell hrun
   simp only [DbM.nowMs, DbM.run, Except.ok.injEq, Prod.mk.injEq] at hrun
@@ -459,7 +460,7 @@ theorem Safe.of_keeps {I : S → Prop} {β : Type} {t : TxnME S E β} (hI : t.Pr
 /-- The proof that every call the outside received is for a claimed job. The application's
 transactions keep `I` and every job of the table (`Safe`), the claim and the finish keep `I`,
 and the finish's hook keeps every job. -/
-def claimed (I : S → Prop) (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = r.id) (hI : I db)
+def claimed [q.payload.Lawful] (I : S → Prop) (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = r.id) (hI : I db)
     (hwell : Queue.IdWell ref db) (hslotted : Idempotent.Slotted outside)
     (hfront : ∀ f, Service.Front (fun {_} t => Safe I q ref t) (front f))
     (hclaim : ∀ limit, (claimDueM (E := E) q ref cfg.jobs limit
@@ -496,7 +497,7 @@ def claimed (I : S → Prop) (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = r.i
 state of workers beside an application whose transactions keep `I` and the jobs of the table:
 `I` holds, each effect the outside may have had is under a key, for a job of the table with that
 work under one of its runs so far, and no two effects are under one key. -/
-theorem calls_claimed [BEq (F ⊕ Of W)] [LawfulBEq (F ⊕ Of W)] (I : S → Prop)
+theorem calls_claimed [q.payload.Lawful] [BEq (F ⊕ Of W)] [LawfulBEq (F ⊕ Of W)] (I : S → Prop)
     (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = r.id) (hI : I db)
     (hwell : Queue.IdWell ref db) (hslotted : Idempotent.Slotted outside)
     (hfront : ∀ f, Service.Front (fun {_} t => Safe I q ref t) (front f))
@@ -518,7 +519,7 @@ variable [DecidableEq W]
 application whose transactions keep `I` and the jobs of the table, every call the outside
 received is for a job of the table under one of its runs so far, and the outside had at most
 one effect for each run. -/
-theorem claimedOnly_oncePerRun [BEq (F ⊕ Of W)] [LawfulBEq (F ⊕ Of W)] (I : S → Prop)
+theorem claimedOnly_oncePerRun [q.payload.Lawful] [BEq (F ⊕ Of W)] [LawfulBEq (F ⊕ Of W)] (I : S → Prop)
     (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = r.id) (hI : I db)
     (hwell : Queue.IdWell ref db) (hslotted : Idempotent.Slotted outside)
     (hfront : ∀ f, Service.Front (fun {_} t => Safe I q ref t) (front f))

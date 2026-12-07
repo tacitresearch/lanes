@@ -227,11 +227,23 @@ import Lanes.Services.Sqlite.Attempt
 #guard_msgs in #print axioms Lanes.Postgres.Scram.saslPrep_ascii
 
 -- Lanes.Services.Postgres.Attempt
-/-- info: 'Lanes.Postgres.DbStage.next_open' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Postgres.DbStage.next_open
+/-- info: 'Lanes.Postgres.Typed.DbMLiveStage.next_open' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Typed.DbMLiveStage.next_open
 
-/-- info: 'Lanes.Postgres.DbStage.next_committed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Postgres.DbStage.next_committed
+/-- info: 'Lanes.Postgres.Typed.DbMLiveStage.next_committed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Typed.DbMLiveStage.next_committed
+
+/-- info: 'Lanes.Postgres.Typed.DbMLiveStage.next_commit' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Typed.DbMLiveStage.next_commit
+
+/-- info: 'Lanes.Postgres.Typed.DbMLiveStage.advance_open' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Typed.DbMLiveStage.advance_open
+
+/-- info: 'Lanes.Postgres.Typed.DbMLiveStage.advance_committed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Typed.DbMLiveStage.advance_committed
+
+/-- info: 'Lanes.Postgres.Typed.DbMLiveStage.advance_begins' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Typed.DbMLiveStage.advance_begins
 
 -- Lanes.Services.Postgres.ConnSound
 /-- info: 'Lanes.Postgres.Conn.touchPrepared_length' depends on axioms: [propext, Classical.choice, Quot.sound] -/

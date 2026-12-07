@@ -518,10 +518,6 @@ insufficient resources (class `53`), or a server shutting down, crashing or star
 def unavailable (code : String) : Bool :=
   code.startsWith "08" || code.startsWith "53" || code == "57P01" || code == "57P02" || code == "57P03"
 
-/-- The isolation an attempt begins at: a query's is read only. -/
-def isolation (query : Bool) : Isolation :=
-  if query then .serializableReadOnly else .serializable
-
 /-- A reply to `BEGIN` or to a statement. A request refused as not ready or busy was not sent
 and may be sent on another connection; one refused as invalid would be refused again. -/
 def classify : Reply → Verdict

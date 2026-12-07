@@ -546,10 +546,10 @@ def fill (w : Wire) : IO Unit := do
 /-- Every row of every table, by its key. -/
 def everything : List Step := schema.map fun t => .op (.scan { table := t, limit := Lanes.Db.Scan.limit_max })
 
-/-! ## A call on a wire, one round trip at a time (`DbStage`) -/
+/-! ## A call on a wire, one round trip at a time (`Typed.DbMLiveStage`) -/
 
-def typedToAttempt : TypedAttempt String (List Out) → Attempt (List Out)
-  | .committed a => .committed a
+def typedToAttempt {X : Type} : TypedAttempt String (List Out × X) → Attempt (List Out)
+  | .committed (a, _) => .committed a
   | .abortedE e => .aborted e
   | .aborted e => .aborted e
   | .conflict => .conflict
@@ -557,25 +557,25 @@ def typedToAttempt : TypedAttempt String (List Out) → Attempt (List Out)
   | .unknown => .unknown
   | .error c => .error c
 
-/-- Type-erased `DbStage` stepper (`Type 0`) so `Client` can hold it in an `IO.Ref`. -/
+/-- Type-erased `Typed.DbMLiveStage` stepper (`Type 0`) so `Client` can hold it in an `IO.Ref`. -/
 inductive WireStep where
   | send (request : Lanes.Postgres.Request) (onReply : Lanes.Postgres.Reply → WireStep) (isCommit : Bool)
   | ended (a : Attempt (List Out))
 
 def eraseStep (iso : Lanes.Postgres.Isolation) :
-    Nat → Lanes.Postgres.DbStage.Step .write Db String (List Out) → WireStep
+    Nat → Lanes.Postgres.Typed.DbMLiveStage.Step .write Db String (List Out) → WireStep
   | 0, _ => .ended (.aborted "step fuel exhausted")
   | _fuel + 1, .done a => .ended (typedToAttempt a)
-  | fuel + 1, .needId _ k inTx =>
-    eraseStep iso fuel (Lanes.Postgres.DbStage.advance iso {} inTx 0 (k 0))
+  | fuel + 1, .needId _ k inTx changed seen spans version =>
+    eraseStep iso fuel
+      (Lanes.Postgres.Typed.DbMLiveStage.advance iso {} [] false inTx 0 changed seen spans version (k 0))
   | fuel + 1, .send req stage =>
-    let isCommit := match stage with | .commit _ => true | _ => false
-    .send req (fun reply => eraseStep iso fuel (stage.next iso {} reply)) isCommit
+    .send req (fun reply => eraseStep iso fuel (stage.next iso {} [] false false reply)) stage.isCommit
 
 def beginStep (readOnly : Bool) (steps : List Step)
     (weaker : Option Lanes.Postgres.Isolation := none) : WireStep :=
   let iso := weaker.getD (if readOnly then .serializableReadOnly else .serializable)
-  eraseStep iso 1024 (Lanes.Postgres.DbStage.begin iso {} (stepsTxn steps))
+  eraseStep iso 1024 (Lanes.Postgres.Typed.DbMLiveStage.begin iso {} [] (stepsTxn steps))
 
 inductive Doing where
   | idle

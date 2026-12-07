@@ -12,6 +12,9 @@ namespace Shop
 
 open Lanes Lanes.Db Lanes.Db.DbM Lanes.Db.Jobs
 
+instance : charges.payload.Lawful := inferInstanceAs (Payload.json (W := Charge)).Lawful
+instance : placed.payload.Lawful := inferInstanceAs Payload.bool.Lawful
+
 /-- Combined database invariant: every charge row is keyed by its own order id and runs once, and
 every placed order has its corresponding charge row. -/
 def ShopInv (db : ShopDb) : Prop := AllKeyed db ∧ Charged db

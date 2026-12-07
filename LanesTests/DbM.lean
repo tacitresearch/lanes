@@ -241,7 +241,7 @@ def testRichSqlOp : Bool :=
     && (match rSum with | .ok (.sum 150, _) => true | _ => false)
 
 def emailQueue : Jobs.Queue (String × Int64) :=
-  { name := "email_jobs", payload := Jobs.Payload.ofJson }
+  { name := "email_jobs", payload := Jobs.Payload.json }
 
 def testJobsHardening : Bool :=
   let ref := Jobs.JobRow.standaloneRef emailQueue.name
@@ -635,7 +635,7 @@ lanes_data structure MailJob where
   deriving DecidableEq, Repr, ToJson, FromJson
 
 def mailQueue : Jobs.Queue MailJob :=
-  { name := "mail_jobs", payload := Jobs.Payload.ofJson }
+  { name := "mail_jobs", payload := Jobs.Payload.json }
 
 def mailRef : TableRef (Jobs.JobRow.StandaloneDb mailQueue.name) Int64 Jobs.JobRow :=
   Jobs.JobRow.standaloneRef mailQueue.name
