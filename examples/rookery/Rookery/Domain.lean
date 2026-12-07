@@ -1,13 +1,6 @@
 import Lanes
 
-/-!
-# Rookery domain
-
-Typed schema (`lanes_data schema RookeryDb`), schema-generated DDL (`RookeryDb.postgresDdl` /
-`RookeryDb.sqliteDdl` / `Migration.ofOps`), pure `QueryME`/`TxnME` operations with typed domain
-aborts (`RookeryError`), 1-RTT `DbM.both` pipelining, SQL `= ANY` + `ORDER BY` + `KeysetCursor`
-timelines, native `DbM` `Auth.Rows`/`Keys.onceM`, and decidable invariants.
--/
+/-! # Rookery's tables, queries, transactions, commands and invariants -/
 
 namespace Rookery
 
@@ -15,7 +8,6 @@ open Lanes Lanes.Db Lanes.Db.DbM
 
 /-! ## Refined domain types -/
 
-/-- An account name: 1–20 lowercase letters, digits, or `_`. -/
 def Name.valid (s : String) : Bool :=
   0 < s.length && s.length ≤ 20 && s.toList.all fun c => c.isLower || c.isDigit || c == '_'
 
@@ -24,7 +16,6 @@ abbrev Name := { s : String // Name.valid s }
 def Name.ofString? (s : String) : Option Name :=
   if h : Name.valid s then some ⟨s, h⟩ else none
 
-/-- Post body: 1–280 characters. -/
 def Body.valid (s : String) : Bool :=
   0 < s.length && s.length ≤ 280
 
@@ -85,26 +76,18 @@ lanes_data schema RookeryDb where
 
 deriving instance Hashable for RookeryDb
 
-/-- Declarative initial schema migration compiled via `Migration.ofOps`. -/
-def initialMigration : Migration :=
-  Migration.ofOps "0001_rookery.sql"
-    (RookeryDb.schema.map MigrationOp.createTable)
-
-/-- Schema-generated PostgreSQL initial migration including the `lanes_ids` block sequence. -/
 def postgresMigrations : List (String × String) :=
   [("0001_rookery.sql", RookeryDb.postgresDdl (sequences := [("lanes_ids", 1024)]))]
 
-/-- Schema-generated SQLite initial migration. -/
 def sqliteMigrations : List (String × String) :=
   [("0001_rookery.sql", RookeryDb.sqliteDdl)]
 
-/-- Tables watched by live timeline queries and announced on commit. -/
 def liveTables : List String :=
   [posts.table.name, follows.table.name, (Auth.Rows.Sessions.table {}).table.name]
 
 /-! ## Idempotency codec & configuration -/
 
-/-- Encoded bot API reply `(code, number)`; request fingerprinting lives in `Keys.KeyEntry.requestHash`. -/
+/-- A bot's reply as `api_keys` remembers it: a code and a post's id. -/
 abbrev Remembered := Int64 × Int64
 
 def apiKeysCodec : Keys Remembered :=
@@ -229,22 +212,17 @@ variable (config : Config)
 def postOrder : OrderBy posts :=
   posts.col.posted_s.desc ++ posts.col.id.desc
 
-/-- Member's stored password hash (same `EffectBackend`, no separate program). -/
 def storedHashQuery (n : String) : RookeryQuery (Option String) := do
   return (← RookeryDb.membersRef.get n).map (·.hash)
 
-/-- Member `n` when `token` matches its current non-zero API token generation. -/
 def bearerQuery (n : String) (token : Int64) : RookeryQuery (Option Member) := do
   return (← RookeryDb.membersRef.get n).filter fun m => m.token ≠ 0 ∧ token = m.token
 
-/-- Newest posts of `n`, ordered in SQL by `posted_s DESC, id DESC` with optional `KeysetCursor`. -/
 def postsOf (n : String) (cursor? : Option TimelineCursor := none) : RookeryQuery (List Post) :=
   let keyset? := cursor?.map fun c =>
     KeysetCursor.of2 posts.col.posted_s c.posted_s posts.col.id c.id .desc
   RookeryDb.postsRef.scanKeyset (posts.col.author.eq n) postOrder keyset? config.timelineMax
 
-/-- Posts of `n` and the accounts `n` follows, ordered in SQL with `= ANY`, `ORDER BY`,
-optional `KeysetCursor`, and `LIMIT timelineMax` (zero in-memory sort, zero post/follow caps). -/
 def timelineQuery (n : String) (cursor? : Option TimelineCursor := none) : RookeryQuery (List Post) := do
   let following ← RookeryDb.followsRef.scanWhere (follows.col.follower.eq n) .pk (Scan.in_max - 1)
   let authors := n :: following.map (·.followee)
@@ -252,12 +230,11 @@ def timelineQuery (n : String) (cursor? : Option TimelineCursor := none) : Rooke
     KeysetCursor.of2 posts.col.posted_s c.posted_s posts.col.id c.id .desc
   RookeryDb.postsRef.scanKeyset (posts.col.author.anyOf authors) postOrder keyset? config.timelineMax
 
-/-- Member row and newest posts pipelined in 1 RTT via `DbM.both`. -/
 def profileQuery (n : String) (cursor? : Option TimelineCursor := none) :
     RookeryQuery (Option Member × List Post) :=
   DbM.both (RookeryDb.membersRef.get n) (postsOf config n cursor?)
 
-/-- Read-only live timeline: checks session via `Auth.Rows.Sessions.holderM` without touching the row. -/
+/-- Reads the session with `holderM`, which leaves its row as it was. -/
 def watchTimelineQuery (at_s : Int64) (n : String) (sid : Int64)
     (cursor? : Option TimelineCursor := none) : RookeryQuery (Option (List Post)) := do
   if (← Auth.Rows.Sessions.holderM config.sessions RookeryDb.sessionsRef sid at_s) == some n then
@@ -265,7 +242,6 @@ def watchTimelineQuery (at_s : Int64) (n : String) (sid : Int64)
   else
     return none
 
-/-- Bot timeline: verifies token generation and reads SQL-ordered timeline. -/
 def apiTimelineQuery (n : String) (token : Int64)
     (cursor? : Option TimelineCursor := none) : RookeryQuery (List Post) := do
   match ← bearerQuery n token with
@@ -294,8 +270,6 @@ def closeSessions : List Auth.Rows.SessionRow → RookeryTxn Unit
     Auth.Rows.Sessions.closeM RookeryDb.sessionsRef s.id
     closeSessions rest
 
-/-- Allocate a fresh session id via `DbM.freshId`, open it for `n`, and close the oldest beyond
-`maxSessions`. -/
 def openSessionTxn (at_s : Int64) (n : String) : RookeryTxn Int64 := do
   let id ← DbM.freshId
   if !(← Auth.Rows.Sessions.openM RookeryDb.sessionsRef id n at_s) then
@@ -305,8 +279,7 @@ def openSessionTxn (at_s : Int64) (n : String) : RookeryTxn Int64 := do
   closeSessions (oldest.take (open_.length - config.maxSessions))
   return id
 
-/-- Verify the stored hash still equals what the password was checked against; abort with
-`.staleHash` otherwise so stale checks never open a session. -/
+/-- Aborts `.staleHash` unless the stored hash is the one the password was checked against. -/
 def memberWithTxn (n : String) (stored : Option String) : RookeryTxn (Option Member) := do
   let found ← RookeryDb.membersRef.get n
   if found.map (·.hash) = stored then return found else DbM.abort .staleHash
@@ -351,8 +324,6 @@ def newTokenTxn (at_s : Int64) (n : String) (sid : Int64) : RookeryTxn (Option I
   else
     return none
 
-/-- Post under a lazy `DbM.freshId`. Reads `members` and `windows` in 1 RTT via `DbM.both`,
-enforcing the `postsForeignKey` and per-window rate limit without any artificial total-post cap. -/
 def postTxn (at_s : Int64) (n : String) (body : String) : RookeryTxn ActReply := do
   let (member?, win?) ← DbM.liftQuery
     (DbM.both (RookeryDb.membersRef.get n) (RookeryDb.windowsRef.get n))
@@ -373,7 +344,6 @@ def deleteTxn (n : String) (postId : Int64) : RookeryTxn ActReply := do
   if ← RookeryDb.postsRef.delete (n, postId) then return .deleted
   else return .notYours
 
-/-- Follow `whom` after checking both accounts and existing follow in 1 RTT via `DbM.both`. -/
 def followTxn (n whom : String) : RookeryTxn ActReply := do
   if whom = n then return .followed
   let ((me?, target?), existing?) ← DbM.liftQuery
@@ -402,8 +372,8 @@ def webActTxn (at_s : Int64) (n : String) (sid : Int64) (op : Action) :
   else
     return none
 
-/-- Bot API mutation guarded by F3's `Keys.onceM`: same `(n, seq)` + same action replays the
-recorded answer without writing; same `(n, seq)` + different action aborts `.reusedSeq`. -/
+/-- The same `(n, seq)` and action again is answered as recorded and writes nothing; another
+action under that `seq` aborts `.reusedSeq`. -/
 def apiChangeTxn (at_s : Int64) (n : String) (m : Member) (seq : Int64) (op : Action) :
     RookeryTxn ActReply := do
   let remembered ← apiKeysCodec.onceM RookeryDb.apiKeysRef (keyOf n seq) op.text (do
