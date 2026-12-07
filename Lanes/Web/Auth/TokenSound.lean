@@ -6,6 +6,7 @@ module
 
 public import Lanes.Web.Auth.Token
 public import Lanes.Proof.Utf8
+import all Lanes.Web.Auth.Token
 
 /-!
 What signed tokens and form tokens accept, up to the one assumption `TRUSTED.md` makes of

@@ -19,7 +19,7 @@ namespace Lanes.Environment
 variable {α : Type}
 
 /-- The configuration `r` reads from the process's environment, or every problem it found. -/
-def load? (r : Reader α) : IO (Except (List Problem) α) := do
+private def load? (r : Reader α) : IO (Except (List Problem) α) := do
   return (← r.runIn fun name => return present (← IO.getEnv name)).toExcept
 
 /-- The variables of `names` the process's environment sets, read once, for a pure reader of
@@ -29,7 +29,7 @@ def vars (names : List String) : IO Vars :=
 
 /-- The configuration `r` reads from the process's environment; an error, one problem a line,
 names every variable that is unset or not valid, and shows no secret. -/
-def load (r : Reader α) (program : String := "lanes") : IO α := do
+@[no_expose] def load (r : Reader α) (program : String := "lanes") : IO α := do
   match ← load? r with
   | .ok a => return a
   | .error ps =>

@@ -103,7 +103,7 @@ def url (a : Asset) : String :=
 end Asset
 
 /-- Whether an `If-None-Match` header value matches `etag` (exact, weak `W/` prefix, or `*`). -/
-def matchesEtag (header etag : String) : Bool :=
+private def matchesEtag (header etag : String) : Bool :=
   header == etag || (header.splitOn ",").any fun part =>
     let item := part.trimAscii.toString
     item == "*" || item == etag || item == "W/" ++ etag
@@ -159,7 +159,7 @@ def evalRange (header : String) (total : Nat) : RangeEval :=
 
 /-- Select the encoded body `(some encoding, bytes)` via `Accept-Encoding`, or `(none, asset.body)`
 when no precompressed representation applies. -/
-def selectRepresentation (asset : Asset) (request : Request) : Option String × ByteArray :=
+private def selectRepresentation (asset : Asset) (request : Request) : Option String × ByteArray :=
   if asset.encodings.isEmpty then (none, asset.body)
   else
     match negotiateEncoding request (asset.encodings.map Prod.fst) with
@@ -171,7 +171,7 @@ def selectRepresentation (asset : Asset) (request : Request) : Option String × 
 
 /-- Answer a matched `GET` request for `asset` with `304` (`If-None-Match` or `If-Modified-Since`),
 `206`/`416` (`Range`), optional `Content-Encoding` negotiation, or `200` with headers. -/
-def respond (asset : Asset) (request : Request) : Response :=
+@[no_expose] def respond (asset : Asset) (request : Request) : Response :=
   let lmHeader : List (String × String) :=
     match asset.lastModified_s with
     | none => []

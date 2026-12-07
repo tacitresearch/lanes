@@ -95,9 +95,9 @@ theorem length_ext_le (n : Nat) : (lengthBytes n).2.length ≤ 8 := by
   · simp
   · split <;> simp [Digits.length_split]
 
-def maskList (f : Frame) : List UInt8 := (f.mask.map (·.toList)).getD []
+private def maskList (f : Frame) : List UInt8 := (f.mask.map (·.toList)).getD []
 
-def headerSize (f : Frame) : Nat := 2 + (lengthBytes f.payload.size).2.length + (maskList f).length
+@[no_expose] def headerSize (f : Frame) : Nat := 2 + (lengthBytes f.payload.size).2.length + (maskList f).length
 
 theorem length_header (f : Frame) : (header f).length = headerSize f := by
   simp [header, headerSize, maskList]

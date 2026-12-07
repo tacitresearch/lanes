@@ -31,7 +31,7 @@ def fresh (path : String := ":memory:") : IO Session := do
   return s
 
 def attemptTxn {α : Type} (s : Session) (t : TxnM Db String α) : IO (Attempt String α) := do
-  let memo ← IO.mkRef ({} : DbM.IdMemo)
+  let memo ← IO.mkRef ({} : CallFlow.RetryState)
   match ← s.attemptDbM false false {} memo (pure none) (DbMStage.begin false false {} t) with
   | .done a => return a.map (·.1)
   | .needRefill => return .dropped

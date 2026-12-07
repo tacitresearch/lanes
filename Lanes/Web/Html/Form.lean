@@ -30,7 +30,7 @@ structure Data where
 
 namespace Data
 
-def ofRequest (r : Request) : Data :=
+private def ofRequest (r : Request) : Data :=
   { values := r.form }
 
 def ofFields (fields : List (String × String)) : Data :=
@@ -247,7 +247,7 @@ def runData {α : Type} (p : Parser α) (data : Data) : Except Data α :=
   | (none, final) => .error final
 
 /-- Run `p` on `request`'s form fields. -/
-def run {α : Type} (p : Parser α) (request : Request) : Except Data α :=
+@[no_expose] def run {α : Type} (p : Parser α) (request : Request) : Except Data α :=
   runData p (Data.ofRequest request)
 
 /-! ## HTML form helpers -/

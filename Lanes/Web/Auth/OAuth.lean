@@ -154,7 +154,7 @@ namespace Ticket
 /-- The state is base64url, without `.`, so the fields read back apart. -/
 def payload (t : Ticket) : String := t.state ++ "." ++ toString t.expires_ms ++ "." ++ t.provider
 
-def read (payload : String) : Option Ticket :=
+private def read (payload : String) : Option Ticket :=
   match payload.splitOn "." with
   | state :: expires :: provider => do
     return { provider := ".".intercalate provider, state, expires_ms := ← expires.toNat? }
@@ -167,7 +167,7 @@ def toCookie (key : Hmac.Key) (t : Ticket) : String :=
 
 /-- The ticket of a binding cookie, if the server's key tagged it and it has not expired at
 `now_ms`. -/
-def ofCookie (key : Hmac.Key) (now_ms : Nat) (cookie : String) : Option Ticket :=
+@[no_expose] def ofCookie (key : Hmac.Key) (now_ms : Nat) (cookie : String) : Option Ticket :=
   (Auth.verify (.of key) { name := "sign-in" } (now_ms / 1000) cookie).bind read
 
 def derive (key : Hmac.Key) (purpose state : String) : String :=
@@ -396,7 +396,7 @@ end Used
 
 /-- The URL the browser is sent to (RFC 6749 §4.1.1, RFC 7636 §4.3, OpenID Connect Core
 §3.1.2.1); a nonce only for OpenID Connect. -/
-def authorizeUrl (provider : Provider) (client : Client) (state : String) (g : Grant) : String :=
+private def authorizeUrl (provider : Provider) (client : Client) (state : String) (g : Grant) : String :=
   let nonce := match provider.source with
     | .idToken .. => [("nonce", g.nonce)]
     | .userApi .. => []
@@ -436,7 +436,7 @@ def Discovery.provider (d : Discovery) (name : String) (scopes : List String := 
 
 /-- A sign-in begun now under the random bytes `state`: the URL to send the browser to, and the
 value of the cookie that binds it to the browser. -/
-def begin (settings : Settings) (key : Hmac.Key) (provider : Provider) (client : Client)
+@[no_expose] def begin (settings : Settings) (key : Hmac.Key) (provider : Provider) (client : Client)
     (now_ms : Nat) (state : ByteArray) : String × String :=
   let t : Ticket := { provider := provider.name, state := b64 state,
                       expires_ms := now_ms + settings.ttl_ms }

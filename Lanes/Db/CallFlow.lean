@@ -8,7 +8,7 @@ public import Lanes.Db.Counts
 public import Lanes.Db.DbM
 public import Lanes.Db.Retry
 
-/-! Shared pure call-execution flow across backends: lazy retry-memoized `freshId` (`IdMemo`), serialization-failure retry/backoff decisions, deadline budgets, and `Counts`/`Tally` accounting. -/
+/-! Shared pure call-execution flow across backends: lazy retry-memoized `freshId` (`RetryState.ids`), serialization-failure retry/backoff decisions, deadline budgets, and `Counts`/`Tally` accounting. -/
 
 @[expose] public section
 
@@ -22,12 +22,12 @@ structure Config where
   deadline_ms : Option Nat := none
   deriving DecidableEq, Repr
 
-/-- Per-call state carried across retry attempts: attempt counter, start timestamp, and lazy
-retry-memoized `freshId` buffer (`IdMemo`). -/
+/-- Per-call state carried across retry attempts: attempt counter, start timestamp, and the fresh
+ids its attempts drew so far, in the order of their slots, so that a retry is given the same. -/
 structure RetryState where
   attempt : Nat := 0
   started_ms : Nat := 0
-  memo : DbM.IdMemo := {}
+  ids : List Int64 := []
   deriving DecidableEq, Repr
 
 /-- Outcome of deciding what to do after an attempt ends. -/
@@ -63,14 +63,14 @@ def decide {E A : Type} (cfg : Config) (st : RetryState) (now_ms jitter : Nat) (
     else
       .retry wait { st with attempt := st.attempt + 1 }
 
-/-- Look up slot `slot` in the call's retry-memoized `freshId` buffer; `none` means the driver
-must draw a fresh id from the store's sequence/supply and pass it to `recordId`. -/
+/-- The id an earlier attempt of the call drew for `slot`; `none` means the driver must draw a
+fresh id from the store's sequence/supply and pass it to `recordId`. -/
 def takeId (st : RetryState) (slot : Nat) : Option Int64 :=
-  st.memo.memo[slot]?
+  st.ids[slot]?
 
-/-- Record a freshly drawn id at the next slot of `st.memo` so retries replay it identically. -/
+/-- Record a freshly drawn id at the next slot of `st.ids` so retries replay it identically. -/
 def recordId (st : RetryState) (id : Int64) : RetryState :=
-  { st with memo := { st.memo with memo := st.memo.memo ++ [id] } }
+  { st with ids := st.ids ++ [id] }
 
 theorem clampUInt32_le (n : Nat) : (clampUInt32 n).toNat ≤ n := by
   unfold clampUInt32
@@ -89,7 +89,7 @@ theorem decide_unknown {E A : Type} (cfg : Config) (st : RetryState) (now_ms jit
 theorem decide_wait_le {E A : Type} {cfg : Config} {st next : RetryState}
     {now_ms jitter wait : Nat} {a : Attempt E A}
     (h : decide cfg st now_ms jitter a = .retry wait next) :
-    wait ≤ cfg.backoffMax_ms ∧ st.attempt + 1 < cfg.attempts_max ∧ next.memo = st.memo := by
+    wait ≤ cfg.backoffMax_ms ∧ st.attempt + 1 < cfg.attempts_max ∧ next.ids = st.ids := by
   unfold decide at h
   cases hnext : Retry.next cfg.attempts_max st.attempt a with
   | some _ => simp [hnext] at h
@@ -131,11 +131,11 @@ theorem decide_respects_deadline {E A : Type} {cfg : Config} {d : Nat}
       omega
 
 theorem takeId_recordId (st : RetryState) (id : Int64) :
-    takeId (recordId st id) st.memo.memo.length = some id := by
+    takeId (recordId st id) st.ids.length = some id := by
   simp [takeId, recordId]
 
 theorem takeId_recordId_preserved (st : RetryState) (id : Int64) {slot : Nat}
-    (h : slot < st.memo.memo.length) :
+    (h : slot < st.ids.length) :
     takeId (recordId st id) slot = takeId st slot := by
   simp [takeId, recordId, List.getElem?_append_left h]
 

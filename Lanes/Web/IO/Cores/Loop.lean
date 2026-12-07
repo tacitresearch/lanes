@@ -175,7 +175,7 @@ def flush (socket : UInt32) (out : ByteArray) (sent : Nat) : BaseIO (Option (Byt
   if sent * 2 ≥ out.size then return some (out.extract sent out.size, 0)
   return some (out, sent)
 
-def take (slots : IO.Ref (Array Slot)) (socket : UInt32) : BaseIO Slot :=
+private def take (slots : IO.Ref (Array Slot)) (socket : UInt32) : BaseIO Slot :=
   slots.modifyGet fun slots =>
     if socket.toNat < slots.size then slots.swapAt! socket.toNat .free else (.free, slots)
 
@@ -186,7 +186,7 @@ def put (slots : IO.Ref (Array Slot)) (socket : UInt32) (slot : Slot) : BaseIO U
     slots.set! socket.toNat slot
 
 /-- The peer's address, from the bytes the socket gave. -/
-def peerOf (bytes : ByteArray) : Option Ip.Addr :=
+private def peerOf (bytes : ByteArray) : Option Ip.Addr :=
   let n := bytes.foldl (fun n b => n * 256 + b.toNat) 0
   if bytes.size == 4 then some (.v4 (.ofNat _ n))
   else if bytes.size == 16 then some (.v6 (.ofNat _ n))
@@ -236,14 +236,14 @@ def enterPrepared (core : Core α up) (request : Request) (answer : ReqId → Re
   return id
 
 /-- Hand `request` to the gate after running `dispatch.prepare` once. -/
-def enterAs (core : Core α up) (request : Request) (answer : ReqId → Response → BaseIO Unit) :
+private def enterAs (core : Core α up) (request : Request) (answer : ReqId → Response → BaseIO Unit) :
     BaseIO ReqId :=
   core.enterPrepared (core.dispatch.prepare request) answer
 
 /-! ## Upgraded protocol (WebSocket) handling with rc = 1 take-out-of-map -/
 
 /-- Deliver a message from protocol `id` to `behind.onUpgrade`. -/
-def protoDeliver (core : Core α up) (id : ReqId) (index : Nat) (msg : Upgrade.Incoming) :
+private def protoDeliver (core : Core α up) (id : ReqId) (index : Nat) (msg : Upgrade.Incoming) :
     BaseIO Unit := do
   let who : Who :=
     { handle := ⟨0, 0⟩, seq := 0, kind := .whole, proto := some (id, index) }
@@ -252,7 +252,7 @@ def protoDeliver (core : Core α up) (id : ReqId) (index : Nat) (msg : Upgrade.I
 
 /-- Tell the protocol `event` with no socket to write to: takes `Proto` out of `core.protos` via
 `modifyGet` so `rc = 1` enables in-place `ByteArray` updates. -/
-def protoAlone (core : Core α up) (id : ReqId) (event : Upgrade.Event) : BaseIO Unit := do
+private def protoAlone (core : Core α up) (id : ReqId) (event : Upgrade.Event) : BaseIO Unit := do
   let some p ← core.protos.modifyGet fun m => (m[id]?, m.erase id) | return
   let (state, actions) := up.step (← core.now_ms.get) p.state event
   let broken := p.broken || event matches .broken
@@ -266,7 +266,7 @@ def protoAlone (core : Core α up) (id : ReqId) (event : Upgrade.Event) : BaseIO
 
 /-- The socket of a switched connection broke: the protocol is told, and the connection closes
 with nothing more to write. -/
-def protoBroken (core : Core α up) (line : Line) : BaseIO Line := do
+private def protoBroken (core : Core α up) (line : Line) : BaseIO Line := do
   if let some id := line.proto then core.protoAlone id .broken
   return { line with out := .empty, sent := 0, waiting_ms := 0,
                      readable := line.hungUp && !line.ended, closing := true }
@@ -274,7 +274,7 @@ def protoBroken (core : Core α up) (line : Line) : BaseIO Line := do
 /-- Tell the connection's protocol `event`: takes `Proto` out of `core.protos` via `modifyGet`
 before calling `up.step` so `rc = 1` enables in-place `ByteArray` updates (eliminating O(N²)
 frame buffer copies). -/
-def protoOnce (core : Core α up) (socket : UInt32) (line : Line) (event : Upgrade.Event) :
+private def protoOnce (core : Core α up) (socket : UInt32) (line : Line) (event : Upgrade.Event) :
     BaseIO Line := do
   let some id := line.proto | return line
   let some p ← core.protos.modifyGet fun m => (m[id]?, m.erase id) | return line
@@ -300,13 +300,13 @@ def protoOnce (core : Core α up) (socket : UInt32) (line : Line) (event : Upgra
   | none => core.protoBroken line
 
 /-- Whether the connection's protocol is in a state `f` holds of. -/
-def protoIs (core : Core α up) (line : Line) (f : up.State → Bool) : BaseIO Bool := do
+private def protoIs (core : Core α up) (line : Line) (f : up.State → Bool) : BaseIO Bool := do
   let some id := line.proto | return false
   return (← core.protos.get)[id]?.any (f ·.state)
 
 /-- `protoOnce`, then, once the connection is handed over, `sent` while the socket has taken
 every byte written and the protocol waits for it. -/
-def protoStep (core : Core α up) (socket : UInt32) (line : Line) (event : Upgrade.Event) :
+private def protoStep (core : Core α up) (socket : UInt32) (line : Line) (event : Upgrade.Event) :
     BaseIO Line := do
   let mut line ← core.protoOnce socket line event
   -- The WebSocket session writes its whole queue on a `sent`, whose own `sent` writes nothing.
@@ -317,13 +317,13 @@ def protoStep (core : Core α up) (socket : UInt32) (line : Line) (event : Upgra
   return line
 
 /-- The connection is the protocol's from now on: it is told the bytes read after the head. -/
-def adopt (core : Core α up) (socket : UInt32) (line : Line) (rest : ByteArray) : BaseIO Line :=
+private def adopt (core : Core α up) (socket : UInt32) (line : Line) (rest : ByteArray) : BaseIO Line :=
   core.protoStep socket { line with switched := true } (.attached rest)
 
 /-! ## Streamed response tracking & immediate disconnect cleanup -/
 
 /-- Release stream tracking for `headId` and notify `onStreamClose` immediately. -/
-def closeStream (core : Core α up) (headId : ReqId) : BaseIO Unit := do
+private def closeStream (core : Core α up) (headId : ReqId) : BaseIO Unit := do
   let removed ← core.streams.modifyGet fun m =>
     if m.contains headId then (true, m.erase headId) else (false, m)
   if removed then
@@ -332,7 +332,7 @@ def closeStream (core : Core α up) (headId : ReqId) : BaseIO Unit := do
 
 /-- Synchronize stream tracking with `line.conn`: registers active streams for push wakes and
 immediately cleans up when a stream ends or disconnects. -/
-def syncStream (core : Core α up) (socket : UInt32) (line : Line) : BaseIO Line := do
+private def syncStream (core : Core α up) (socket : UInt32) (line : Line) : BaseIO Line := do
   if line.conn.isStreaming && !line.closing then
     let headId? := line.streamId.or (line.heads.lookup line.conn.written)
     match headId? with
@@ -349,7 +349,7 @@ def syncStream (core : Core α up) (socket : UInt32) (line : Line) : BaseIO Line
       return { line with streamId := none }
     return line
 
-def broke (core : Core α up) (line : Line) : BaseIO Line := do
+private def broke (core : Core α up) (line : Line) : BaseIO Line := do
   if let some hid := line.streamId then core.closeStream hid
   if line.switched then return ← core.protoBroken { line with streamId := none }
   let ⟨conn, use, front, tls, farewell, _, _, _, _, hungUp, ended, _, _, heads, _, proto, _, peer⟩ := line
@@ -362,15 +362,15 @@ def broke (core : Core α up) (line : Line) : BaseIO Line := do
            closing := true, proto, streamId := none, peer }
 
 /-- The answer to a pull no `ServerConfig.onPull` answers: the response is cut short. -/
-def unpulled : Response := .text "no one answers this stream\n" 500
+private def unpulled : Response := .text "no one answers this stream\n" 500
 
 /-- The answer to a piece no `ServerConfig.onPiece` takes: the rest of the body is refused. -/
-def untaken : Response := .text "a streamed body is not taken here\n" 400
+private def untaken : Response := .text "a streamed body is not taken here\n" 400
 
 /-- Tell the connection `event` and perform each resulting action. Stream and WebSocket heads
 flow through `Ops.observe` so they receive real access logs, request IDs, and metrics; pulls,
 pieces and aborts go to `ServerConfig.onPull`, `onPiece` and `onAbort`, never through the gate. -/
-def step (core : Core α up) (socket : UInt32) (line : Line) (event : Conn.Event) : BaseIO Line := do
+private def step (core : Core α up) (socket : UInt32) (line : Line) (event : Conn.Event) : BaseIO Line := do
   let ⟨conn, use, front, tls, farewell, out, sent, waiting_ms, readable, hungUp, ended, closing,
        lingerUntil_ms, heads, _, proto, streamId, peer⟩ := line
   let (_, date) ← core.date.get
@@ -446,7 +446,7 @@ def step (core : Core α up) (socket : UInt32) (line : Line) (event : Conn.Event
   | none => return line
 
 /-- `step`, then `sent` while `Streaming.sentDue` says. -/
-def react (core : Core α up) (socket : UInt32) (line : Line) (event : Conn.Event) : BaseIO Line := do
+private def react (core : Core α up) (socket : UInt32) (line : Line) (event : Conn.Event) : BaseIO Line := do
   let mut line ← core.step socket line event
   for _ in [0:Streaming.sentRounds] do
     if Streaming.sentDue line.conn.unsent line.out.size line.sent then
@@ -454,7 +454,7 @@ def react (core : Core α up) (socket : UInt32) (line : Line) (event : Conn.Even
   return line
 
 /-- Write what the session has to send of its own: its handshake, an alert, its end. -/
-def emit (core : Core α up) (socket : UInt32) (line : Line) (bytes : ByteArray) : BaseIO Line := do
+private def emit (core : Core α up) (socket : UInt32) (line : Line) (bytes : ByteArray) : BaseIO Line := do
   if bytes.isEmpty then return line
   let out := line.out
   let line := { line with out := .empty }
@@ -466,7 +466,7 @@ def emit (core : Core α up) (socket : UInt32) (line : Line) (bytes : ByteArray)
   | none => core.broke line
 
 /-- Read while the connection wants bytes, the socket has some and takes what is written. -/
-def pump (core : Core α up) (socket : UInt32) (line : Line) : BaseIO Line := do
+private def pump (core : Core α up) (socket : UInt32) (line : Line) : BaseIO Line := do
   let mut line := line
   let mut rounds := 0
   repeat
@@ -507,7 +507,7 @@ def pump (core : Core α up) (socket : UInt32) (line : Line) : BaseIO Line := do
   return line
 
 /-- The socket of the protocol of the head that entered with `id` has closed. -/
-def detach (core : Core α up) (id : ReqId) : BaseIO Unit := do
+private def detach (core : Core α up) (id : ReqId) : BaseIO Unit := do
   let some p := (← core.protos.get)[id]? | return
   if up.closed p.state then
     core.protos.modify (·.erase id)
@@ -529,7 +529,7 @@ def leave (core : Core α up) (socket : UInt32) (proto : Option ReqId := none)
     core.shared.reuseConns.modify (· - 1)
 
 /-- What `Channel.settle` decides for the connection. -/
-def settling (line : Line) : Channel.Settle :=
+private def settling (line : Line) : Channel.Settle :=
   Channel.settle line.closing (line.sent < line.out.size) line.ended line.tls.isSome line.farewell
     line.lingerUntil_ms.isSome
 
@@ -549,7 +549,7 @@ def settle (core : Core α up) (socket : UInt32) (line : Line) : BaseIO Unit := 
     let line ← core.pump socket { line with lingerUntil_ms := some until_ms }
     if line.ended then core.leave socket line.proto line.streamId else put core.slots socket (.http line)
 
-def httpReady (core : Core α up) (socket : UInt32) (line : Line) (flags : UInt64) : BaseIO Unit := do
+private def httpReady (core : Core α up) (socket : UInt32) (line : Line) (flags : UInt64) : BaseIO Unit := do
   let mut line := line
   if flags &&& 2 != 0 && line.sent < line.out.size then
     let out := line.out
@@ -568,7 +568,7 @@ def httpReady (core : Core α up) (socket : UInt32) (line : Line) (flags : UInt6
   core.settle socket (← core.pump socket line)
 
 /-- Tell the protocol of the head that entered with `id` `event`. -/
-def protoEvent (core : Core α up) (id : ReqId) (event : Upgrade.Event) : BaseIO Unit := do
+private def protoEvent (core : Core α up) (id : ReqId) (event : Upgrade.Event) : BaseIO Unit := do
   let some p := (← core.protos.get)[id]? | return
   if p.gone then return ← core.protoAlone id event
   match ← take core.slots p.handle.socket with
@@ -610,7 +610,7 @@ def offload {β : Type} (core : Core α up) : IO β → (Offload.Told β → Bas
     core.wake core.waker core.holders
 
 /-- Offload `/metrics` rendering off the core event loop when `offload_max > 0`. -/
-def offloadMetrics (core : Core α up) :
+private def offloadMetrics (core : Core α up) :
     Option (IO Response → (Response → BaseIO Unit) → BaseIO Unit) :=
   if core.config.offload_max == 0 then none
   else some fun work answer =>
@@ -638,7 +638,7 @@ def submit (core : Core α up) (request : Request) (answer : Response → BaseIO
       | .refuse => answer busy
 
 /-- Register a freshly accepted socket on this core with a new monotonic generation handle. -/
-def admitSocket (core : Core α up) (socket : UInt32) : BaseIO Unit := do
+private def admitSocket (core : Core α up) (socket : UInt32) : BaseIO Unit := do
   core.held.modify (· + 1)
   if (← core.stopped.get) || !(← Loop.add core.loop socket) then
     core.leave socket
@@ -667,7 +667,7 @@ def fed (core : Core α up) : BaseIO Unit := do
 
 /-- Direct `SO_REUSEPORT` acceptance on this core's listener, enforcing `connections_max`: at most
 `ServerConfig.accepts_max` connections. -/
-def acceptDirect (core : Core α up) (listener : UInt32) : BaseIO Unit := do
+private def acceptDirect (core : Core α up) (listener : UInt32) : BaseIO Unit := do
   for _ in [0:core.config.accepts_max] do
     if ← core.stopped.get then break
     let socket ← Loop.accept listener
@@ -691,7 +691,7 @@ def arrive (core : Core α up) (request : Request) (answer : Response → BaseIO
   let request := core.dispatch.prepare request
   discard <| core.enterPrepared request fun _ => answer
 
-def lost (core : Core α up) (id : ReqId) : BaseIO Unit := do
+private def lost (core : Core α up) (id : ReqId) : BaseIO Unit := do
   if (← core.protos.get).contains id then core.protoEvent id .broken
 
 def received (core : Core α up) (answer : ReqId × Response) : BaseIO Unit := do
@@ -709,7 +709,7 @@ def expire (core : Core α up) (id : ReqId) : BaseIO Unit := do
   discard <| core.perform (.disarm id :: acts)
 
 /-- Drain `core.streamWakes` and immediately pull ready SSE events without waiting for `poll_ms` (#647). -/
-def drainStreamWakes (core : Core α up) : BaseIO Unit := do
+private def drainStreamWakes (core : Core α up) : BaseIO Unit := do
   let some q := core.shared.streamWakes[core.index]? | return
   let ids ← q.modifyGet fun a => (a, #[])
   for headId in ids do
@@ -725,7 +725,7 @@ def drainStreamWakes (core : Core α up) : BaseIO Unit := do
       | .free => pure ()
 
 /-- Tell each call's waiter, if it still waits, what its work gave. -/
-def land (core : Core α up) : BaseIO Unit := do
+private def land (core : Core α up) : BaseIO Unit := do
   let landed ← core.landed.modifyGet fun l => (l, #[])
   for id in landed do
     let (waiter, calls) := Offload.finish id (← core.calls.get)
@@ -733,7 +733,7 @@ def land (core : Core α up) : BaseIO Unit := do
     if let some ((told, _, _, _), _) := waiter then told
 
 /-- Expire overdue offload calls in O(k log n) via `TimerQueue`. -/
-def expireCalls (core : Core α up) : BaseIO Unit := do
+private def expireCalls (core : Core α up) : BaseIO Unit := do
   let due ← core.callDeadlines.modifyGet (·.popDue (← core.now_ms.get))
   for entry in due do
     let (waiter, calls) := Offload.finish entry.value (← core.calls.get)
@@ -773,7 +773,7 @@ def ready (core : Core α up) (socket : UInt32) (flags : UInt64) : BaseIO Unit :
   | .free => pure ()
 
 /-- Replay a generational handle from `core.again` only if its socket still holds the same generation. -/
-def replayAgain (core : Core α up) (handle : ConnHandle) : BaseIO Unit := do
+private def replayAgain (core : Core α up) (handle : ConnHandle) : BaseIO Unit := do
   match ← take core.slots handle.socket with
   | .http line =>
     if line.use == handle.gen then core.httpReady handle.socket line 1
@@ -786,7 +786,7 @@ def replayAgain (core : Core α up) (handle : ConnHandle) : BaseIO Unit := do
    run while `behind` is still alive!).
 2. Cancel & drop all waiting gate requests (`503 busy`) and pending offload calls.
 3. Stop `behind` LAST so store drivers and hubs tear down after all client sessions are closed. -/
-def halt (core : Core α up) : BaseIO Unit := do
+private def halt (core : Core α up) : BaseIO Unit := do
   core.stopped.set true
   if let some l := core.listener then
     Loop.close l

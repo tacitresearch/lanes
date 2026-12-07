@@ -7,6 +7,8 @@ module
 public import Lanes.Web.Http.ReadRequestSound
 public import Lanes.Web.Http.WebSocketSession
 public import Lanes.Web.Http.WebSocketSound
+import all Lanes.Web.Http.WebSocket
+import all Lanes.Web.Http.WebSocketSession
 
 /-!
 What a socket's side of the server (`Lanes.Web.Http.WebSocketSession`) is proved to do, for
@@ -117,7 +119,7 @@ theorem Conn.fail_sends (c : Conn) (code : Nat) : Sends cap (c.fail code).2 := b
   · cases h
   · cases h
 
-theorem Conn.deliver_sends (c : Conn) (isText : Bool) (bytes : ByteArray) :
+private theorem Conn.deliver_sends (c : Conn) (isText : Bool) (bytes : ByteArray) :
     Sends cap (c.deliver isText bytes).2 := by
   unfold Conn.deliver
   split
@@ -334,7 +336,7 @@ theorem absorbGo_inv : ∀ {s : Session} {revMsgs : List Message} {events : List
     absorbGo_inv (s := { s with ended := s.ended <|> some code }) (revMsgs := revMsgs)
       (events := rest) h fun b hb => he b (List.mem_cons_of_mem _ hb)
 
-theorem absorb_inv {s : Session} {events : List Event} (h : Inv cfg s) (he : Sends cfg.cap events) :
+private theorem absorb_inv {s : Session} {events : List Event} (h : Inv cfg s) (he : Sends cfg.cap events) :
     Inv cfg (absorb cfg s events) :=
   absorbGo_inv h he
 
@@ -552,7 +554,7 @@ theorem absorbGo_keeps : ∀ (s : Session) (revMsgs : List Message) (events : Li
   | s, revMsgs, .closed code :: rest =>
     absorbGo_keeps { s with ended := s.ended <|> some code } revMsgs rest
 
-theorem absorb_keeps (s : Session) (events : List Event) : Keeps s (absorb cfg s events) :=
+private theorem absorb_keeps (s : Session) (events : List Event) : Keeps s (absorb cfg s events) :=
   absorbGo_keeps s [] events
 
 theorem receive_keeps (s : Session) (bytes : ByteArray) : Keeps s (receive cfg now bytes s) := by

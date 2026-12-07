@@ -24,7 +24,7 @@ letter or digit is kept as written, as the standard says, so that `?a=1&copy=2` 
 
 namespace Lanes.Html
 
-def entities : Std.HashMap String String :=
+private def entities : Std.HashMap String String :=
   (entityTable.splitOn "\n").foldl (init := {}) fun m line =>
     match line.splitOn " " with
     | [name, points] =>
@@ -33,10 +33,10 @@ def entities : Std.HashMap String String :=
     | _ => m
 
 /-- The longest name in the table, `CounterClockwiseContourIntegral;`. -/
-def longestEntity : Nat := 32
+private def longestEntity : Nat := 32
 
 /-- What browsers make of 0x80 to 0x9F, Windows-1252's characters there. -/
-def windows1252 : List (Nat × Nat) :=
+private def windows1252 : List (Nat × Nat) :=
   [(0x80, 0x20AC), (0x82, 0x201A), (0x83, 0x0192), (0x84, 0x201E), (0x85, 0x2026), (0x86, 0x2020),
     (0x87, 0x2021), (0x88, 0x02C6), (0x89, 0x2030), (0x8A, 0x0160), (0x8B, 0x2039), (0x8C, 0x0152),
     (0x8E, 0x017D), (0x91, 0x2018), (0x92, 0x2019), (0x93, 0x201C), (0x94, 0x201D), (0x95, 0x2022),
@@ -44,18 +44,18 @@ def windows1252 : List (Nat × Nat) :=
     (0x9C, 0x0153), (0x9E, 0x017E), (0x9F, 0x0178)]
 
 /-- The character a numeric reference names. -/
-def numeric (n : Nat) : Char :=
+private def numeric (n : Nat) : Char :=
   if n = 0 || n > 0x10FFFF || (0xD800 ≤ n && n ≤ 0xDFFF) then '�'
   else match windows1252.lookup n with
     | some m => Char.ofNat m
     | none => Char.ofNat n
 
 /-- The value of digits in a base, stopped past U+10FFFF so that a long run costs nothing. -/
-def digitsValue (base : Nat) (ds : List Char) : Nat :=
+private def digitsValue (base : Nat) (ds : List Char) : Nat :=
   ds.foldl (fun n c => if n > 0x10FFFF then n else n * base + Digits.valueOf c) 0
 
 /-- After `&#`: the character and what follows the reference, or `none` if no digit follows. -/
-def numericRef (cs : List Char) : Option (Char × List Char) :=
+private def numericRef (cs : List Char) : Option (Char × List Char) :=
   let (base, body) := match cs with
     | 'x' :: rest | 'X' :: rest => (16, rest)
     | rest => (10, rest)
@@ -67,7 +67,7 @@ def numericRef (cs : List Char) : Option (Char × List Char) :=
 
 /-- After `&`: the longest name of the table the text starts with, what it stands for and what
 follows it. -/
-def namedRef (inAttribute : Bool) (cs : List Char) : Option (String × List Char) :=
+private def namedRef (inAttribute : Bool) (cs : List Char) : Option (String × List Char) :=
   let run := (cs.takeWhile Char.isAlphanum).take longestEntity
   let after := cs.drop run.length
   let withSemi := if after.head? == some ';' then [(run ++ [';'], after.drop 1)] else []
@@ -81,7 +81,7 @@ def namedRef (inAttribute : Bool) (cs : List Char) : Option (String × List Char
 
 /-- Characters are written onto `out`; each round reads at least one, so the length of the text
 is fuel enough. -/
-def unescapeChars (inAttribute : Bool) : Nat → List Char → String → String
+private def unescapeChars (inAttribute : Bool) : Nat → List Char → String → String
   | 0, _, out => out
   | _, [], out => out
   | fuel + 1, '&' :: rest, out =>
@@ -97,7 +97,7 @@ def unescapeChars (inAttribute : Bool) : Nat → List Char → String → String
   | fuel + 1, c :: rest, out => unescapeChars inAttribute fuel rest (out.push c)
 
 /-- Text with its character references decoded. -/
-def unescape (s : String) (inAttribute : Bool := false) : String :=
+@[no_expose] def unescape (s : String) (inAttribute : Bool := false) : String :=
   if s.contains '&' then unescapeChars inAttribute (s.length + 1) s.toList "" else s
 
 end Lanes.Html

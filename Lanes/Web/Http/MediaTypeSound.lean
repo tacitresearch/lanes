@@ -83,7 +83,7 @@ theorem token_append {t : List Char} (r : List Char) (h : ∀ c ∈ t, tokenChar
   induction t with
   | nil =>
     rcases hr with rfl | ⟨c, r', rfl, hc⟩
-    · rfl
+    · exact token_nil
     · simp [token_cons, hc]
   | cons c t ih =>
     have hc : tokenChar c := h c (by simp)
