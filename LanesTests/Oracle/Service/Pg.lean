@@ -75,7 +75,7 @@ structure Scan where
   upper : Option Bound := none
   order : Order := .asc
   limit : Nat
-  deriving DecidableEq, Repr
+  deriving DecidableEq, Repr, Hashable
 
 def Scan.columns (s : Scan) : List Nat :=
   match s.index with
@@ -112,7 +112,7 @@ inductive Op where
   | update (table : Table) (row : Row)
   | upsert (table : Table) (row : Row)
   | delete (table : Table) (key : Row)
-  deriving DecidableEq, Repr
+  deriving DecidableEq, Repr, Hashable
 
 def Op.writes : Op → Bool
   | .get .. | .scan _ | .count _ | .scanCols .. => false
@@ -136,7 +136,7 @@ inductive JobStep where
   | claim (id now_ms : Int64)
   | finish (id lease now_ms : Int64) (ok : Bool)
   | cancel (key : String)
-  deriving DecidableEq, Repr
+  deriving DecidableEq, Repr, Hashable
 
 inductive Step where
   | op (o : Op)
@@ -147,7 +147,7 @@ inductive Step where
   /-- A write, and a second operation only if the first answered `expect`. -/
   | branch (first : Op) (expect : Bool) (second : Op)
   | job (j : JobStep)
-  deriving DecidableEq, Repr
+  deriving DecidableEq, Repr, Hashable
 
 def runOp : Op → TxnM Db Out
   | .get t k => .row <$> runGet t k

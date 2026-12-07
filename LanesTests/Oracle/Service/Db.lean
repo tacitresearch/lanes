@@ -59,7 +59,7 @@ def table (n : Nat) : Table := if n == 0 then items else pairs
 structure Bound where
   value : Value
   inclusive : Bool := true
-  deriving DecidableEq, Repr
+  deriving DecidableEq, Repr, Hashable
 
 inductive Step where
   | get (tbl : Nat) (key : Row)
@@ -72,7 +72,7 @@ inductive Step where
   | bump (id : Int64)
   /-- Insert the item `id`, whether it was free; if it was not, record that in `pairs`. -/
   | claim (id : Int64)
-  deriving DecidableEq, Repr
+  deriving DecidableEq, Repr, Hashable
 
 def Step.scanCols (tbl : Nat) (index : Option Nat) : List Nat :=
   match index.bind fun n => (table tbl).indexes[n]? with
@@ -103,7 +103,7 @@ inductive Out where
   | row (r : Option Row)
   | rows (rs : List Row)
   | flag (b : Bool)
-  deriving DecidableEq, Repr
+  deriving DecidableEq, Repr, Hashable
 
 def runGet (t : Table) (k : Row) : TxnM Db (Option Row) :=
   let sql := SqlOp.get t k
