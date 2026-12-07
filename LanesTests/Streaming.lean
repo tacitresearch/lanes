@@ -101,29 +101,23 @@ set_option synthInstance.maxSize 256 in
 instance : BEq World := ⟨fun a b => key a == key b⟩
 instance : Hashable World := ⟨fun w => hash (key w)⟩
 
-def headOf : Stream.Msg → Nat
-  | .piece head _ _ _ => head
-  | .pull head _ _ => head
-  | .abort head => head
-
 def perform (w : World) : Ask → World
   | .front seq request =>
     { w with asks := w.asks ++ [(w.next, seq, .whole, request)], next := w.next + 1 }
-  | .enter seq kind request =>
-    let w := { w with asks := w.asks ++ [(w.next, seq, kind, request)], next := w.next + 1 }
-    let w := { w with heads := w.heads.after w.conn.written (w.next - 1) (.enter seq kind request) }
-    match kind with
-    | .head => { w with entered := (seq, w.next - 1) :: w.entered }
-    | .whole => w
-    | .piece _ | .pull _ =>
-      let tagged := (Stream.msg? request).any fun m => some (headOf m) == w.entered.lookup seq
-      let w := { w with untagged := w.untagged || !tagged }
-      match kind with
-      | .pull _ =>
-        { w with pullQueued := w.pullQueued || 0 < w.queued, slowPull := w.slowPull || w.trickled
-                 pulls := w.pulls + 1 }
-      | _ => { w with pieces := w.pieces + 1 }
-  | .notify _ => w
+  | .enter seq request =>
+    let w := { w with asks := w.asks ++ [(w.next, seq, Kind.head, request)], next := w.next + 1 }
+    { w with heads := w.heads.after w.conn.written (w.next - 1) (.enter seq request)
+             entered := (seq, w.next - 1) :: w.entered }
+  | .piece seq index headId head _ _ =>
+    { w with asks := w.asks ++ [(w.next, seq, Kind.piece index, head)], next := w.next + 1
+             untagged := w.untagged || some headId != w.entered.lookup seq
+             pieces := w.pieces + 1 }
+  | .pull seq index headId head _ =>
+    { w with asks := w.asks ++ [(w.next, seq, Kind.pull index, head)], next := w.next + 1
+             untagged := w.untagged || some headId != w.entered.lookup seq
+             pullQueued := w.pullQueued || 0 < w.queued, slowPull := w.slowPull || w.trickled
+             pulls := w.pulls + 1 }
+  | .abort _ => w
   | .write bytes =>
     let w := { w with heartbeat := w.heartbeat || bytes == Conn.heartbeatChunk }
     if w.eager then w else { w with queued := w.queued + bytes.size }
@@ -186,7 +180,7 @@ def model (stream : ByteArray) : Model World String where
 def properties : List (Property World) :=
   [ .always "the system is asked for a part only when the socket holds no byte written"
       fun w => !w.pullQueued,
-    .always "every piece and pull reaches the system tagged with the id its stream's head entered with"
+    .always "every piece and pull reaches the system under the id its stream's head entered with"
       fun w => !w.untagged,
     .always "every piece and pull finds its stream's head" fun w => !w.missed,
     .always "after the core's turn no sent is still due to an open connection"
@@ -225,9 +219,9 @@ def checks : IO (List (String × Bool)) := do
     | none => unless r.complete do IO.eprintln s!"streaming {name}: incomplete at {r.states}"
   return [
     ("streaming: on a core's loop a download and a stream of events after it on one connection are "
-      ++ "asked for each part only once the socket took what was written, every pull tagged with "
+      ++ "asked for each part only once the socket took what was written, every pull under "
       ++ "its head's id", down.ok),
     ("streaming: a stream of events likewise", evs.ok),
-    ("streaming: an upload's pieces each reach the system tagged with its head's id", up.ok) ]
+    ("streaming: an upload's pieces each reach the system under its head's id", up.ok) ]
 
 end LanesTests.Streaming

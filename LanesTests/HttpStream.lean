@@ -122,12 +122,11 @@ instance : Hashable World := ⟨fun w => hash (key w)⟩
 def perform (w : World) (unsent : Bool) : Action → World
   | .submit seq request => { w with handed := w.handed ++ [(seq, request, false)] }
   | .begin seq request => { w with handed := w.handed ++ [(seq, request, true)] }
-  | .piece seq index request =>
-    let last := (request.headers.find? (·.1 == Stream.kindName)).any (·.2 == "last")
-    { w with offered := w.offered ++ [(seq, index, request.body, last)]
+  | .piece seq index _ data last =>
+    { w with offered := w.offered ++ [(seq, index, data, last)]
              twoPieces := w.twoPieces || !w.offered.isEmpty
              retried := w.retried || w.busy }
-  | .pull seq index _ =>
+  | .pull seq index _ _ =>
     { w with asked := w.asked ++ [(seq, index)], twoPulls := w.twoPulls || !w.asked.isEmpty
              pulledUnsent := w.pulledUnsent || unsent
              pulledStopped := w.pulledStopped || w.stopped || w.ended }

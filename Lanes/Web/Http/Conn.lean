@@ -191,17 +191,19 @@ inductive Action where
   | submit (seq : Nat) (request : Request)
   /-- Hand the system the request that streams numbered `seq`; its answer is `responded`. -/
   | begin (seq : Nat) (request : Request)
-  /-- Hand the system a piece of the body of `seq`; its answer is `took`. -/
-  | piece (seq index : Nat) (request : Request)
-  /-- Ask the system for a part of the response to `seq`; its answer is `pulled`. -/
-  | pull (seq index : Nat) (request : Request)
+  /-- Hand the system piece `index` of the body of `seq`, whose head is `head`; its answer is
+  `took`. -/
+  | piece (seq index : Nat) (head : Request) (data : ByteArray) (last : Bool)
+  /-- Ask the system for part `index` of the response to `seq`, after the event `after` if one
+  was sent; its answer is `pulled`. -/
+  | pull (seq index : Nat) (head : Request) (after : Option String)
   | interim (seq : Nat) (bytes : ByteArray)
   /-- Write the response to the request numbered `seq`, or the end of it. -/
   | write (seq : Nat) (bytes : ByteArray)
   /-- Write bytes of the streamed response to `seq`, which is not over. -/
   | part (seq : Nat) (bytes : ByteArray)
   /-- Tell the system that the peer disconnected before finishing the streamed body of `seq`. -/
-  | abort (seq : Nat) (request : Request)
+  | abort (seq : Nat) (head : Request)
   /-- Hand the connection over to the protocol the request numbered `seq` switched to, with the
   bytes read after its head; the connection does nothing more. -/
   | switch (seq : Nat) (head : Request) (response : Response) (rest : ByteArray)
@@ -555,7 +557,7 @@ def pump (now_ms : Nat) (c : Conn) : Conn × List Action :=
       | some (data, last) =>
         if f.again.any (· ≤ now_ms) then
           ({ c with inflow := some { f with again := none } },
-            [.piece f.seq f.index (Stream.piece f.head f.index data last)])
+            [.piece f.seq f.index f.head data last])
         else (c, [])
       | none =>
         let early := if !f.continued && f.seq == c.written then [Action.interim f.seq continueWire]
@@ -570,7 +572,7 @@ def pump (now_ms : Nat) (c : Conn) : Conn × List Action :=
           (settle now_ms { c with pos := stop, inflow := some { f with framing, asked := some (data, last)
                                                                        taken := f.taken + data.size } }
               .waiting,
-            early ++ [.piece f.seq f.index (Stream.piece f.head f.index data last)])
+            early ++ [.piece f.seq f.index f.head data last])
 
 /-- The system's answer to piece `index`: it has taken it, it is too busy and the piece is
 offered again after `poll_ms`, or it refuses the rest of the body. -/
@@ -682,7 +684,7 @@ def flushStream (now_ms : Nat) (c : Conn) : Conn × List Action :=
         if unsent then ({ c with slots := .stream o :: rest, unsent }, writes)
         else if !o.asking && o.again.all (· ≤ now_ms) then
           ({ c with slots := .stream { o with asking := true, again := none } :: rest },
-            [.pull seq o.index (Stream.pull o.head o.index o.after)])
+            [.pull seq o.index o.head o.after])
         else if o.events && o.wrote_ms + cfg.heartbeat_ms ≤ now_ms then
           ({ c with slots := .stream { o with wrote_ms := now_ms } :: rest, unsent := true },
             [.part seq heartbeatChunk])
@@ -781,7 +783,7 @@ def expire (now_ms : Nat) (c : Conn) : Conn :=
 /-- If a streamed request body is still open, tell the system it was cut short. -/
 def abortInflow (c : Conn) : List Action :=
   match c.inflow with
-  | some f => [.abort f.seq (Stream.abort f.head)]
+  | some f => [.abort f.seq f.head]
   | none => []
 
 /--

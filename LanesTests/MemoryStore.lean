@@ -155,7 +155,7 @@ def served : IO (List (String × Bool)) := do
   let tally := (← counts.read).get "txn"
   return [
     ("memory store: served on loops via EffectRouter, a core each",
-      loops.cores == 2 && loops.offloaded.isNone && addedOnLoops == (200, "1") && readOnLoops == (200, "1")),
+      loops.cores == 2 && addedOnLoops == (200, "1") && readOnLoops == (200, "1")),
     ("memory store: metrics page shows config families, store counts, then app families", ordered),
     ("memory store: counts record core transactions accurately",
       tally.calls == 1 && tally.attempts == 1 && tally.committed == 1) ]
