@@ -358,7 +358,7 @@ def pulled (r : Runner) (request : Request) (after : Option String)
   | none => return Response.finished
 
 /-- A live stream's pull, called by `Cores` through `ServerConfig.onPull` (#647). -/
-def pullTyped (r : Runner) (head : Request) (headId : ReqId) (index : Nat) (after : Option String) :
+def pull (r : Runner) (head : Request) (headId : ReqId) (index : Nat) (after : Option String) :
     BaseIO (Option Response) := do
   if head.method != .get || head.path != streamPath then return none
   if index == 0 then return some (← r.opened head (some headId))

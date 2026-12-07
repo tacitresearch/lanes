@@ -8,7 +8,7 @@ public import Lanes.Lib.Environment
 
 /-!
 A reader of the environment (`Lanes/Lib/Environment.lean`) run on the process's: each
-variable it asks for is read with `IO.getEnv`, empty as unset, through the same `Reader.runM` as
+variable it asks for is read with `IO.getEnv`, empty as unset, through the same `Reader.runIn` as
 the model. Read once, at start, and passed on.
 -/
 
@@ -20,7 +20,7 @@ variable {α : Type}
 
 /-- The configuration `r` reads from the process's environment, or every problem it found. -/
 def load? (r : Reader α) : IO (Except (List Problem) α) := do
-  return (← r.runM fun name => return present (← IO.getEnv name)).toExcept
+  return (← r.runIn fun name => return present (← IO.getEnv name)).toExcept
 
 /-- The variables of `names` the process's environment sets, read once, for a pure reader of
 `Vars` such as `SigV4.credentialsOf?`. -/

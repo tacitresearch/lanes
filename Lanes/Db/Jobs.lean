@@ -576,14 +576,14 @@ def maxEnqueuedRowBytes : Nat := Table.rowBytes_max - noteHeadroom_bytes
 @[irreducible] def fitsHeadroom (j : Job W) : Bool :=
   decide (q.table.rowBytes (JobRow.toRow (q.encodeJobRow j)) ≤ maxEnqueuedRowBytes)
 
-/-- Enqueue a job with an explicit `id` inside `TxnME`, reserving `noteHeadroom_bytes` below
+/-- Enqueue a job with an explicit `id` inside `TxnM`, reserving `noteHeadroom_bytes` below
 `Table.rowBytes_max` and deduplicating on the unique `key`. -/
 def enqueueWithIdM {Db E : Type} [Tables Db] (ref : TableRef Db Int64 JobRow)
     (id : Int64) (key : String) (work : W) (due_ms : Int64)
     (every_ms : Int64 := 0) (created_at_ms : Int64 := 0)
     (onErr : String → E)
     (layout : JobRow.Layout ref.codec.of := by job_layout) :
-    TxnME Db E Enqueued := do
+    TxnM Db E Enqueued := do
   let job : Job W :=
     { id, key, work, due_ms, status := .pending, attempts := 0, lease := 0, every_ms, created_at_ms }
   if q.fitsHeadroom job then
@@ -601,7 +601,7 @@ def enqueueWithIdM {Db E : Type} [Tables Db] (ref : TableRef Db Int64 JobRow)
 def enqueueM {Db : Type} [Tables Db] (ref : TableRef Db Int64 JobRow)
     (key : String) (work : W) (due_ms : Int64) (every_ms : Int64 := 0)
     (layout : JobRow.Layout ref.codec.of := by job_layout) :
-    TxnM Db Enqueued := do
+    TxnM Db String Enqueued := do
   let jobId ← DbM.freshId
   let now_ms ← DbM.nowMs
   q.enqueueWithIdM ref jobId key work due_ms every_ms now_ms (fun s => s) layout
@@ -622,7 +622,7 @@ def listDueM {Db E : Type} [Tables Db] {eff : Effect} (_q : Queue W) (ref : Tabl
 unreadable poison-pill rows as `.failed` instead of aborting or starving the queue, and falls back
 to an empty note if a legacy row is near `Table.rowBytes_max`. -/
 def claimM {Db E : Type} [Tables Db] (ref : TableRef Db Int64 JobRow) (cfg : Config)
-    (id now_ms : Int64) : TxnME Db E (Option (Job W)) := do
+    (id now_ms : Int64) : TxnM Db E (Option (Job W)) := do
   match ← ref.get id with
   | none => pure none
   | some raw =>
@@ -660,8 +660,8 @@ arithmetic (`finished`), isolates corrupt or oversize rows without aborting the 
 runs `onFinish j v` atomically in the same `SERIALIZABLE` transaction (if `onFinish` aborts, the
 job row update rolls back too). -/
 def finishWithM {Db E : Type} [Tables Db] (ref : TableRef Db Int64 JobRow) (cfg : Config)
-    (onFinish : Job W → Verdict → TxnME Db E Unit)
-    (id lease now_ms : Int64) (v : Verdict) : TxnME Db E Bool := do
+    (onFinish : Job W → Verdict → TxnM Db E Unit)
+    (id lease now_ms : Int64) (v : Verdict) : TxnM Db E Bool := do
   match ← ref.get id with
   | none => pure false
   | some raw =>
@@ -686,7 +686,7 @@ def finishWithM {Db E : Type} [Tables Db] (ref : TableRef Db Int64 JobRow) (cfg 
 
 /-- Single safe `DbM` finish without an `onFinish` hook. -/
 def finishM {Db E : Type} [Tables Db] (ref : TableRef Db Int64 JobRow) (cfg : Config)
-    (id lease now_ms : Int64) (v : Verdict) : TxnME Db E Bool :=
+    (id lease now_ms : Int64) (v : Verdict) : TxnM Db E Bool :=
   q.finishWithM ref cfg (fun _ _ => pure ()) id lease now_ms v
 
 /-- Prune all terminal jobs (`.done`, `.failed`, `.cancelled`, including dead-lettered poison-pill
@@ -694,7 +694,7 @@ rows) with `due_ms < cutoff_ms`, leaving every `.pending` job untouched. -/
 def pruneTerminalBeforeM {Db E : Type} [Tables Db] (_q : Queue W) (ref : TableRef Db Int64 JobRow)
     (cutoff_ms : Int64)
     (layout : JobRow.Layout ref.codec.of := by job_layout) :
-    TxnME Db E Nat :=
+    TxnM Db E Nat :=
   let colDue := JobRow.colDueMs layout
   let colSt := JobRow.colStatus layout
   ref.deleteWhereCount ((colSt.ne Status.pending.code).and (colDue.lt cutoff_ms))
@@ -702,7 +702,7 @@ def pruneTerminalBeforeM {Db E : Type} [Tables Db] (_q : Queue W) (ref : TableRe
 /-- Cancel the pending job under `key`, if any. -/
 def cancelM {Db E : Type} [Tables Db] (_q : Queue W) (ref : TableRef Db Int64 JobRow) (key : String)
     (layout : JobRow.Layout ref.codec.of := by job_layout) :
-    TxnME Db E Bool := do
+    TxnM Db E Bool := do
   match ← ref.scanWhere ((JobRow.colKey layout).eq key) .pk 1 with
   | r :: _ =>
     if r.status = Status.pending.code then
@@ -710,7 +710,7 @@ def cancelM {Db E : Type} [Tables Db] (_q : Queue W) (ref : TableRef Db Int64 Jo
     else pure false
   | [] => pure false
 
-/-- Look up the job under `key`, if any. Works in both `QueryME` and `TxnME`. -/
+/-- Look up the job under `key`, if any. Works in both `QueryM` and `TxnM`. -/
 def findM {Db E : Type} [Tables Db] {eff : Effect} (ref : TableRef Db Int64 JobRow) (key : String)
     (layout : JobRow.Layout ref.codec.of := by job_layout) :
     DbM eff Db E (Option (Job W)) := do

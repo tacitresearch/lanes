@@ -42,7 +42,7 @@ decides nothing.
   same at every use, and `statement` asks the connection to keep it parsed (`Statement.prepare`).
 - **Conflicts.** A row that a transaction the statement could not see wrote first is a
   serialization failure or a unique violation, and the driver retries both.
-- **Queries.** `isolationOf` says how an attempt begins: read only for a `QueryME`
+- **Queries.** `isolationOf` says how an attempt begins: read only for a `QueryM`
   (`Lanes/Db/DbM.lean`, `Lanes/Services/Postgres/CoreState.lean`).
 - **Replies.** `classify` says what a reply means for an attempt, an error by its SQLSTATE:
   - rows;

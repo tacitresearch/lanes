@@ -5,15 +5,15 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Web.Auth.Password
-public import Lanes.Web.Http.EffectRouter
+public import Lanes.Web.Http.Router
 public import Lanes.Web.IO.Client
 public import Lanes.Web.IO.Hub
 public import Lanes.Web.IO.Live
 public import Lanes.Web.IO.Store
 
 /-!
-Serving typed `Effect.EffectRouter` on per-core event loops (`Lanes/Web/IO/Cores.lean`):
-`App.serveEffect` serves a router on a `Db.Store` (`App.serveBackend` on the store's per-core drivers). It executes pure routes inline on the core loop, DB `.query`/`.liveQuery`/`.txn` directly on each core's `Cores.EffectDriver`,
+Serving typed `Effect.Router` on per-core event loops (`Lanes/Web/IO/Cores.lean`):
+`App.serve` serves a router on a `Db.Store` (`App.serveBackend` on the store's per-core drivers). It executes pure routes inline on the core loop, DB `.query`/`.liveQuery`/`.txn` directly on each core's `Cores.EffectDriver`,
 crypto/HTTP/extension effects on offload threads, chunked streaming via typed `onPull`, live
 subscriptions via `Live.Runner`, and first-class WebSockets via typed `Upgrade` + sharded `Hub`.
 -/
@@ -24,11 +24,11 @@ namespace Lanes.Http
 
 open Lanes.Db Std.Async
 
-/-! ## Serving an `EffectRouter` on loops (`App.serveEffect`, `App.serveBackend`) -/
+/-! ## Serving an `Router` on loops (`App.serve`, `App.serveBackend`) -/
 
 universe u v
 
-/-- Runtime options for serving an `Effect.EffectRouter Q Cmd Ext E` on per-core event loops.
+/-- Runtime options for serving an `Effect.Router Q Cmd Ext E` on per-core event loops.
 DB `.query`, `.liveQuery`, and `.txn` run directly on each core's `Cores.EffectDriver` (zero
 offload hop); only `.hashPassword`, `.verifyPassword`, `.httpCall`, `.ext`, and `.ext`-bearing
 `StreamSource` pulls offload off the core thread. -/
@@ -179,8 +179,8 @@ private def mintEffectLiveToken (liveRunner : Option Live.Runner) (req : Request
       | .error _ => pure 0
     return Live.Runner.mint runner.opts runner.keys now_s req topic v spans
 
-/-- Serve an `Effect.EffectRouter Q Cmd Ext E` directly on per-core event loops using an on-loop
-`Cores.EffectBackend Q Cmd E`, which `App.serveEffect` makes of a store:
+/-- Serve an `Effect.Router Q Cmd Ext E` directly on per-core event loops using an on-loop
+`Cores.EffectBackend Q Cmd E`, which `App.serve` makes of a store:
 - Pure `.pure` responses (without rate limits) answer inline on the core loop with zero offload.
 - DB `.query`, `.liveQuery`, `.txn`, and WS `.onConnect`/`.query`/`.txn` execute directly on the
   core's `EffectDriver` with **zero blocking offload hop**!
@@ -188,7 +188,7 @@ private def mintEffectLiveToken (liveRunner : Option Live.Runner) (req : Request
   pulls offload off the core loop.
 - Gate `504` timeout invokes BOTH `driver.cancel id` (firing PostgreSQL `CancelRequest`) and any
   in-flight offload cancellation.
-- Single-pass `EffectRouter.prepareRequest` (lowercase headers, `parseMultipart`,
+- Single-pass `Router.prepareRequest` (lowercase headers, `parseMultipart`,
   `Form.overrideMethod`), top-level AND sub-router `RateLimit.Table` (including on `.pure` routes),
   and terminal `.stream`/`.streamPull`/`.ws` headers match `Loopback` 100%.
 - A socket's correlated `.query`/`.txn` calls are admitted, completed and expired by
@@ -196,7 +196,7 @@ private def mintEffectLiveToken (liveRunner : Option Live.Runner) (req : Request
   `Effect.wsBusy`, and one past its deadline is cancelled and its result dropped. -/
 def App.serveBackend {Q : Type → Type u} {Cmd : Type → Type v}
     {Ext : Type → Type} {E : Type}
-    (router : Effect.EffectRouter Q Cmd Ext E) (backend : Cores.EffectBackend Q Cmd E)
+    (router : Effect.Router Q Cmd Ext E) (backend : Cores.EffectBackend Q Cmd E)
     (opts : EffectOptions Ext := {}) : App where
   run config := do
     let liveRunner : Option Live.Runner ←
@@ -228,7 +228,7 @@ def App.serveBackend {Q : Type → Type u} {Cmd : Type → Type v}
       onPull := some fun head headId index after => do
         match liveRunner with
         | some runner =>
-          match ← runner.pullTyped head headId index after with
+          match ← runner.pull head headId index after with
           | some resp => return some resp
           | none =>
             match (← streamPullers.get)[headId]? with
@@ -285,7 +285,7 @@ def App.serveBackend {Q : Type → Type u} {Cmd : Type → Type v}
         | .randomBytes .. | .httpCall .. | .stream .. | .streamPull .. | .ws .. | .ext .. =>
           .ok (id, req)
     let dispatch : Cores.Dispatch (ReqId × Request) := {
-      prepare := Effect.EffectRouter.prepareRequest
+      prepare := Effect.Router.prepareRequest
       decode := fun id req =>
         if hasLive && req.method == .get && req.path == Live.streamPath then
           .error (Response.events [])
@@ -301,7 +301,7 @@ def App.serveBackend {Q : Type → Type u} {Cmd : Type → Type v}
       if let some runner := liveRunner then runner.stop
       hub.stop
     let startCores :=
-      serveDispatchWith dispatch (config := cfg) (upgrade := upgradeOpt) fun wakes wakeStream => do
+      serveDispatch dispatch (config := cfg) (upgrade := upgradeOpt) fun wakes wakeStream => do
         if let some runner := liveRunner then runner.attachWake wakeStream
         let mailboxes ← wakes.mapM fun _ =>
           IO.mkRef (Hub.Mailboxes.empty : Hub.Mailboxes ReqId Upgrade.Push)
@@ -605,9 +605,9 @@ def App.serveBackend {Q : Type → Type u} {Cmd : Type → Type v}
 
 /-- Serve `router` on per-core event loops over `store`: `run` gives each command its
 transaction, counted under its `kind`. -/
-def App.serveEffect {S E : Type} [Db.Tables S] {Cmd : Type → Type v} {Ext : Type → Type}
-    (router : Effect.EffectRouter (Db.QueryME S E) Cmd Ext E) (store : Db.Store S E)
-    (run : {R : Type} → Cmd R → Db.TxnME S E R)
+def App.serve {S E : Type} [Db.Tables S] {Cmd : Type → Type v} {Ext : Type → Type}
+    (router : Effect.Router (Db.QueryM S E) Cmd Ext E) (store : Db.Store S E)
+    (run : {R : Type} → Cmd R → Db.TxnM S E R)
     (kind : {R : Type} → Cmd R → String := fun _ => "txn")
     (opts : EffectOptions Ext := {}) : App :=
   App.serveBackend router (store.onCores.mapCmd fun c => (kind c, run c)) opts

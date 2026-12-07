@@ -6,7 +6,7 @@ import Lanes.Services.Sqlite.IO.Database
 
 /-!
 `lake test`: the model check of `Counter.service`, typed `Find.Typed` counterexample search, pure
-`EffectRouter.Loopback` tests, proof & axiom gate build, and live HTTP tests on real `App.serveEffect` against Memory, SQLite, and
+`Router.Loopback` tests, proof & axiom gate build, and live HTTP tests on real `App.serve` against Memory, SQLite, and
 PostgreSQL (including 2-instance stateless live query invalidation when `LANES_POSTGRES` is set).
 -/
 
@@ -60,7 +60,7 @@ def modelCheck : Testing.Result :=
   .check "counter in the service model: no request takes the count past the limit, with a crash \
     and calls to the store failed and not answered" report (report.renderModel (fun _ => "") reprStr)
 
-/-! ## Pure `EffectRouter.Loopback` front-end tests -/
+/-! ## Pure `Router.Loopback` front-end tests -/
 
 def text (r : Http.Response) : String := (String.fromUTF8? r.body).getD ""
 
@@ -164,7 +164,7 @@ def postgresConfig (spec : String) : IO (Except String Postgres.Client.Config) :
   catch e =>
     return .error (toString e)
 
-/-! ## Live `App.serveEffect` on Memory -/
+/-! ## Live `App.serve` on Memory -/
 
 def inMemory : IO (List (String × Bool)) := do
   let counts ← Db.Counts.new
@@ -209,14 +209,14 @@ def inMemory : IO (List (String × Bool)) := do
         && (Web.defaultOrigin { host := "127.0.0.1", port := 8080 } none matches .ok "http://127.0.0.1:8080")),
     ("counter: postgresConfig returns .error on malformed conninfo instead of throwing",
       badPg matches .error _),
-    ("counter: memory App.serveEffect increments to 2 and aborts third with 422",
+    ("counter: memory App.serve increments to 2 and aborts third with 422",
       r1.status == 200 && r2.status == 200 && r3.status == 422 && shows (text counted) "Count: 2"),
     ("counter: memory /metrics counts store calls",
       shows (text metrics) "lanes_store_calls_ended_total{kind=\"increment\",outcome=\"committed\"} 2\n"),
     ("counter: memory refuses a table differing from the declared schema", refused),
     ("counter: fresh memory store resets to Count: 0", shows (text lost) "Count: 0") ]
 
-/-! ## Live `App.serveEffect` on SQLite (with file-backed restart persistence) -/
+/-! ## Live `App.serve` on SQLite (with file-backed restart persistence) -/
 
 def onSqlite : IO (List (String × Bool)) := do
   let suffix ← Random.randomUInt64
@@ -250,14 +250,14 @@ def onSqlite : IO (List (String × Bool)) := do
     sq2.close
     cleanup
     return [
-      ("counter: sqlite App.serveEffect increments to 2, aborts third with 422, and persists across restart",
+      ("counter: sqlite App.serve increments to 2, aborts third with 422, and persists across restart",
         ps2.isEmpty && r1.status == 200 && r2.status == 200 && r3.status == 422
           && shows (text counted) "Count: 2" && shows (text kept) "Count: 2") ]
   catch e =>
     cleanup
     throw e
 
-/-! ## Live `App.serveEffect` on PostgreSQL + 2-instance stateless live query test -/
+/-! ## Live `App.serve` on PostgreSQL + 2-instance stateless live query test -/
 
 def onPostgres : IO (List (String × Bool)) := do
   let some spec ← IO.getEnv "LANES_POSTGRES"

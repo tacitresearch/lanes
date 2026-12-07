@@ -44,7 +44,7 @@ section Transactions
 
 variable {W Db E : Type} [Tables Db] (q : Queue W) (ref : TableRef Db Int64 JobRow) (cfg : Jobs.Config)
 
-def claimEachM (now_ms : Int64) : List Int64 → TxnME Db E (List (Job W))
+def claimEachM (now_ms : Int64) : List Int64 → TxnM Db E (List (Job W))
   | [] => pure []
   | id :: ids => do
     let job ← q.claimM ref cfg id now_ms
@@ -53,7 +53,7 @@ def claimEachM (now_ms : Int64) : List Int64 → TxnME Db E (List (Job W))
 /-- Claim up to `limit` of the jobs due at the transaction's moment, earliest first. -/
 def claimDueM (limit : Nat)
     (layout : JobRow.Layout ref.codec.of := by job_layout) :
-    TxnME Db E (List (Job W)) := do
+    TxnM Db E (List (Job W)) := do
   let now_ms ← DbM.nowMs
   let ids ← q.listDueM ref now_ms (min limit cfg.batch_max)
     layout
@@ -61,8 +61,8 @@ def claimDueM (limit : Nat)
 
 /-- Record `verdict` for the attempt `lease` of job `id` at the transaction's moment, with
 `onFinish` in the same transaction. -/
-def finishM (onFinish : Job W → Verdict → TxnME Db E Unit) (id lease : Int64)
-    (verdict : Verdict) : TxnME Db E Bool := do
+def finishM (onFinish : Job W → Verdict → TxnM Db E Unit) (id lease : Int64)
+    (verdict : Verdict) : TxnM Db E Bool := do
   q.finishWithM ref cfg onFinish id lease (← DbM.nowMs) verdict
 
 end Transactions
@@ -70,7 +70,7 @@ end Transactions
 section Programs
 
 variable {W Db E A : Type} [Tables Db] (q : Queue W) (ref : TableRef Db Int64 JobRow) (cfg : Config A)
-  (onFinish : Job W → Verdict → TxnME Db E Unit)
+  (onFinish : Job W → Verdict → TxnM Db E Unit)
 
 def record (job : Job W) (verdict : Verdict) : Nat → Program Db E (Call W) A (Result W)
   | 0 => .done .abandoned

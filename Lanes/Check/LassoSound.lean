@@ -807,13 +807,13 @@ theorem Model.Run.fair_iff_toSpec {m : Model S L} {f : Fairness S L O}
   simp only [Model.Run.Fair, Lanes.Model.FairRun, Model.Run.toSpecRun, hno, implies_true, and_true]
 
 /-- A complete PASS of `Check.live` (with lawful `BEq`) proves every checked property directly as
-a `Lanes.Model.LeadsTo` over `m.toSpecWith opts.constraint` and `Lanes.Model.FairRun`. -/
+a `Lanes.Model.LeadsTo` over `m.constrainedSpec opts.constraint` and `Lanes.Model.FairRun`. -/
 theorem live_ok_spec_fair [BEq S] [LawfulBEq S] [Hashable S] [BEq L] [LawfulBEq L]
     [BEq O] [LawfulBEq O] {m : Model S L} {f : Fairness S L O}
     {props : List (LeadsTo S)} {opts : Options S}
     (hok : (live m f props opts).ok = true)
     {prop : LeadsTo S} (hprop : prop ∈ props) :
-    Lanes.Model.LeadsTo (m.toSpecWith opts.constraint)
+    Lanes.Model.LeadsTo (m.constrainedSpec opts.constraint)
       (fun s o => o ∈ f.due s) (fun l o => f.takes l o = true)
       (fun s => prop.p s = true) (fun s => prop.q s = true) := by
   intro r hfair n hp

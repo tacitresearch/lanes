@@ -18,7 +18,7 @@ open Lanes.Db.Jobs
 open Lanes.Check hiding Verdict
 
 variable {W Db E A : Type} [Tables Db] (q : Queue W) (ref : TableRef Db Int64 JobRow) (cfg : Config A)
-  (onFinish : Job W → Verdict → TxnME Db E Unit) {I : Db → Prop}
+  (onFinish : Job W → Verdict → TxnM Db E Unit) {I : Db → Prop}
 
 theorem record_keeps
     (hfinish : ∀ id lease verdict, (finishM q ref cfg.jobs onFinish id lease verdict).Preserves I)
@@ -59,7 +59,7 @@ variable {W S E : Type} [Tables S] (q : Queue W) [q.payload.Lawful] (ref : Table
   (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = r.id) (cfg : Jobs.Config)
 
 omit [q.payload.Lawful] in
-theorem nowMs_keeps : q.KeepsM ref (DbM.nowMs : TxnME S E Int64) := by
+theorem nowMs_keeps : q.KeepsM ref (DbM.nowMs : TxnM S E Int64) := by
   intro m ids i db a db' i' hwell hrun
   simp only [DbM.nowMs, DbM.run, Except.ok.injEq, Prod.mk.injEq] at hrun
   obtain ⟨-, rfl, -⟩ := hrun
@@ -152,7 +152,7 @@ theorem claimDueM_has (limit : Nat) {m : Moment} {fresh : Nat → Int64} {i : Na
         hwell hlist).1 hrun
 
 include hkey in
-theorem finishM_keeps (onFinish : Job W → Verdict → TxnME S E Unit)
+theorem finishM_keeps (onFinish : Job W → Verdict → TxnM S E Unit)
     (honFinish : ∀ j v, q.KeepsM ref (onFinish j v)) (id lease : Int64) (verdict : Verdict) :
     q.KeepsM ref (finishM q ref cfg onFinish id lease verdict) :=
   Queue.KeepsM.bind q (nowMs_keeps q ref) fun now_ms =>
@@ -186,14 +186,14 @@ theorem Leased.mono {db db' : S} {j : Job W} (hmono : Queue.LeaseMonoM ref db db
 
 /-- A transaction keeps the ids, the keys apart and every lease from going back, of a table
 whose leases are within `lease_max`. -/
-def LeaseSafe {β : Type} (t : TxnME S E β) : Prop :=
+def LeaseSafe {β : Type} (t : TxnM S E β) : Prop :=
   ∀ m ids i db a db' i', Queue.IdWell ref db → Queue.KeyNoClashM ref db →
     Queue.LeaseBoundM ref lease_max db → t.run m ids i db = .ok (a, db', i') →
     Queue.IdWell ref db' ∧ Queue.KeyNoClashM ref db' ∧ Queue.LeaseNonNegM ref db' ∧
       Queue.LeaseMonoM ref db db'
 
 variable {ref} in
-theorem LeaseSafe.of_keeps {β : Type} {t : TxnME S E β} (h : Queue.LeaseKeepsM ref t) :
+theorem LeaseSafe.of_keeps {β : Type} {t : TxnM S E β} (h : Queue.LeaseKeepsM ref t) :
     LeaseSafe ref t := fun m ids i db a db' i' hwell hnc hlb hrun =>
   h m ids i db a db' i' hwell hnc (fun id raw hget => (hlb id raw hget).1) hrun
 
@@ -314,7 +314,7 @@ theorem claimDueM_leases (limit : Nat) {m : Moment} {fresh : Nat → Int64} {i :
 
 include hkey hclash_same in
 /-- A finish keeps the leases from going back, when its hook does. -/
-theorem finishM_leaseSafe (onFinish : Job W → Verdict → TxnME S E Unit)
+theorem finishM_leaseSafe (onFinish : Job W → Verdict → TxnM S E Unit)
     (honFinish : ∀ j v, Queue.LeaseKeepsM ref (onFinish j v)) (id lease : Int64) (verdict : Verdict) :
     LeaseSafe ref (finishM q ref cfg onFinish id lease verdict) := by
   intro m ids i db a db' i' hwell hnc hlb hrun
@@ -333,7 +333,7 @@ section Done
 
 variable {W S E : Type} [Tables S] (q : Queue W) (ref : TableRef S Int64 JobRow) (cfg : Jobs.Config)
 
-theorem nowMs_keepsDone : q.KeepsDoneM ref (DbM.nowMs : TxnME S E Int64) := by
+theorem nowMs_keepsDone : q.KeepsDoneM ref (DbM.nowMs : TxnM S E Int64) := by
   intro m ids i db a db' i' hrun j hj
   simp only [DbM.nowMs, DbM.run, Except.ok.injEq, Prod.mk.injEq] at hrun
   obtain ⟨-, rfl, -⟩ := hrun
@@ -362,7 +362,7 @@ theorem claimDueM_keepsDone (limit : Nat) :
 /-- **A finish records a job done only on verdict `ok`, under the attempt's run.** A job done
 after the finish of an attempt whose job the table holds under its run was done before it, or
 is under the attempt's run and the verdict was `ok`. -/
-theorem finishM_done (onFinish : Job W → Verdict → TxnME S E Unit)
+theorem finishM_done (onFinish : Job W → Verdict → TxnM S E Unit)
     (honFinish : ∀ j v, q.KeepsDoneM ref (onFinish j v)) (job : Job W) (verdict : Verdict)
     {m : Moment} {ids : Nat → Int64} {i : Nat} {db db' : S} {counted : Bool} {i' : Nat}
     (hhas : q.HasM ref db job.run job.work)

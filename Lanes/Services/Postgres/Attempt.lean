@@ -140,7 +140,7 @@ def foldSqlBatch (liveTables : List String) (trackChanges trackSpans : Bool)
       (proj :: ps, cs', sn', sps')
   (projsRev.reverse, csRev.reverse, seen', spRev.reverse)
 
-/-- Live-capable `DbM` attempt stage: supports both regular `QueryME`/`TxnME` (announcing writes
+/-- Live-capable `DbM` attempt stage: supports both regular `QueryM`/`TxnM` (announcing writes
 touching `liveTables` into `lanes_announced` before `COMMIT`) and `watchQuery` (capturing
 `pg_current_snapshot()` at `BEGIN` and read `Span`s) with typed domain abort `E`. -/
 inductive DbMLiveStage (eff : Effect) (S E α : Type) [Tables S] where
@@ -222,7 +222,7 @@ def begin {eff : Effect} {S E α : Type} [Tables S] (iso : Isolation) (m : Momen
   let seen : Option Seen := if trackChanges then some [] else none
   advance iso m liveTables trackChanges false 0 [] seen [] none t
 
-def beginWatch {S E α : Type} [Tables S] (t : QueryME S E α) : Step .read S E α :=
+def beginWatch {S E α : Type} [Tables S] (t : QueryM S E α) : Step .read S E α :=
   .send (.beginThen .serializableReadOnly Live.snapshot) (.snapshot t)
 
 def next {eff : Effect} {S E α : Type} [Tables S] (iso : Isolation) (m : Moment)

@@ -6,7 +6,7 @@ import Lanes
 import Lanes.Testing
 import LanesTests.Live
 
-/-! End-to-end tests of the HTTP adapter over a real socket using `EffectRouter` and `App.serveEffect`. -/
+/-! End-to-end tests of the HTTP adapter over a real socket using `Router` and `App.serve`. -/
 
 namespace LanesTests.Web
 
@@ -37,14 +37,14 @@ lanes_data structure WebCounterRow where
 lanes_data schema WebCounterDb where
   counters : Int64 => WebCounterRow := counters
 
-def incCounterTxn : TxnM WebCounterDb Nat := do
+def incCounterTxn : TxnM WebCounterDb String Nat := do
   let cur := (← WebCounterDb.countersRef.get 0).map (·.n) |>.getD 0
   let next := cur + 1
   discard <| WebCounterDb.countersRef.upsert { id := 0, n := next }
   return next.toNatClampNeg
 
-def counterRouter : EffectRouter (QueryM WebCounterDb) (TxnM WebCounterDb) :=
-  (EffectRouter.empty (Q := QueryM WebCounterDb) (Cmd := TxnM WebCounterDb)).mount
+def counterRouter : Router (QueryM WebCounterDb String) (TxnM WebCounterDb String) :=
+  (Router.empty (Q := QueryM WebCounterDb String) (Cmd := TxnM WebCounterDb String)).mount
     ({ endpoints := [
         { name := "counter"
           method := .get
@@ -57,7 +57,7 @@ def counterRouter : EffectRouter (QueryM WebCounterDb) (TxnM WebCounterDb) :=
               | .ok n => return .text s!"{n}"
               | .aborted e | .unknown e => return .text e 500
               | .failed e => return .text e.describe 500 }] } :
-      SubRouter (QueryM WebCounterDb) (TxnM WebCounterDb) Unit)
+      SubRouter (QueryM WebCounterDb String) (TxnM WebCounterDb String) Unit)
 
 def serveTest : Async (List (String × Bool)) := do
   let echo := Http.App.respond fun r =>
@@ -75,7 +75,7 @@ def serveTest : Async (List (String × Bool)) := do
   server.stop
   let mem ← Db.Memory.Database.new
   discard <| mem.declareSchema WebCounterDb.schema
-  let counting ← Http.serve (App.serveEffect counterRouter (mem.store WebCounterDb String) id) { port := 0 }
+  let counting ← Http.serve (App.serve counterRouter (mem.store WebCounterDb String) id) { port := 0 }
   let countPort := counting.port
   discard <| fetch countPort "/bad"
   let counted ← Async.concurrentlyAll ((List.range 50).toArray.map fun _ => fetch countPort "/")
@@ -109,8 +109,8 @@ the server's reader, must match the route it came from with the value it was pri
 def echoSlug : Route Slug := .get ("echo" /> .slug)
 
 /-- Answers a slug route itself and lets everything else wait for a backend that never answers. -/
-def slugRouter : EffectRouter (QueryM Unit) (TxnM Unit) :=
-  (EffectRouter.empty (Q := QueryM Unit) (Cmd := TxnM Unit)).mount
+def slugRouter : Router (QueryM Unit String) (TxnM Unit String) :=
+  (Router.empty (Q := QueryM Unit String) (Cmd := TxnM Unit String)).mount
     ({ endpoints := [
         { name := "slug-or-hang"
           method := .get
@@ -120,13 +120,13 @@ def slugRouter : EffectRouter (QueryM Unit) (TxnM Unit) :=
             match echoSlug.match? request with
             | some slug => .pure (.text slug.text)
             | none => do
-              match ← RouteEff.runTxn (pure () : TxnM Unit Unit) with
+              match ← RouteEff.runTxn (pure () : TxnM Unit String Unit) with
               | .ok () => return .text "ok"
               | .aborted e | .unknown e => return .text e 500
               | .failed e => return .text e.describe 500 }] } :
-      SubRouter (QueryM Unit) (TxnM Unit) Unit)
+      SubRouter (QueryM Unit String) (TxnM Unit String) Unit)
 
-def muteEffectBackend : Cores.EffectBackend (QueryM Unit) (TxnM Unit) where
+def muteEffectBackend : Cores.EffectBackend (QueryM Unit String) (TxnM Unit String) where
   State := Unit
   openCore _ := pure ()
   driver _ := {
@@ -180,10 +180,10 @@ lanes_data structure BankAcct where
 lanes_data schema BankDb where
   accounts : Int64 => BankAcct := accounts
 
-def getBalTxn (k : Nat) : TxnM BankDb Nat := do
+def getBalTxn (k : Nat) : TxnM BankDb String Nat := do
   return (← BankDb.accountsRef.get (Int64.ofNat k)).map (·.balance.toNatClampNeg) |>.getD 100
 
-def transferTxn (src dst amount : Nat) : TxnM BankDb (Except String Nat) := do
+def transferTxn (src dst amount : Nat) : TxnM BankDb String (Except String Nat) := do
   let sb ← getBalTxn src
   if sb < amount then return .error "insufficient"
   let db ← getBalTxn dst
@@ -191,8 +191,8 @@ def transferTxn (src dst amount : Nat) : TxnM BankDb (Except String Nat) := do
   discard <| BankDb.accountsRef.upsert { id := Int64.ofNat dst, balance := Int64.ofNat (db + amount) }
   return .ok (sb - amount)
 
-def bankRouter : EffectRouter (QueryM BankDb) (TxnM BankDb) :=
-  (EffectRouter.empty (Q := QueryM BankDb) (Cmd := TxnM BankDb)).mount
+def bankRouter : Router (QueryM BankDb String) (TxnM BankDb String) :=
+  (Router.empty (Q := QueryM BankDb String) (Cmd := TxnM BankDb String)).mount
     ({ endpoints := [
         Endpoint.eff "account" (TypedRoute.get ("accounts" /> .slug))
           (policy := { csrf := false, securityHeaders := false })
@@ -217,13 +217,13 @@ def bankRouter : EffectRouter (QueryM BankDb) (TxnM BankDb) :=
               | .aborted e | .unknown e => return .text e 500
               | .failed e => return .text e.describe 500
             | _, _, _ => .pure (.text "bad" 400))] } :
-      SubRouter (QueryM BankDb) (TxnM BankDb) Unit)
+      SubRouter (QueryM BankDb String) (TxnM BankDb String) Unit)
 
 def restartTest : Async (List (String × Bool)) := do
   let start : Async Running := do
     let mem ← Db.Memory.Database.new
     discard <| mem.declareSchema BankDb.schema
-    Http.serve (App.serveEffect bankRouter (mem.store BankDb String) id) { port := 0 }
+    Http.serve (App.serve bankRouter (mem.store BankDb String) id) { port := 0 }
   let server ← start
   let port := server.port
   let moved ← fetch port "/transfer" (method := "POST") (body := "src=0&dst=1&amount=30")
@@ -235,7 +235,7 @@ def restartTest : Async (List (String × Bool)) := do
   let taken ← try
       let mem ← Db.Memory.Database.new
       discard <| mem.declareSchema BankDb.schema
-      discard <| Http.serve (App.serveEffect bankRouter (mem.store BankDb String) id) { port }
+      discard <| Http.serve (App.serve bankRouter (mem.store BankDb String) id) { port }
       pure false
     catch _ => pure true
   server.stop
@@ -442,7 +442,7 @@ inductive UploadA where
   | done (total sum : Nat)
   deriving DecidableEq, Repr
 
-def uploadTxn : UploadQ → TxnM UploadDb UploadA
+def uploadTxn : UploadQ → TxnM UploadDb String UploadA
   | .abort head => do
     discard <| UploadDb.uploadsRef.delete (Int64.ofNat head)
     return .taken
@@ -486,7 +486,7 @@ the last piece answers the head with the size and checksum. -/
 def uploadApp (mem : Db.Memory.Database) : Http.App where
   run config := do
     let places ← IO.mkRef ({} : Std.HashMap Nat Cores.Place)
-    serveDispatch uploadDispatch (fun _ => return fun place => do
+    serveDispatch uploadDispatch (fun _ _ => return fun place => do
       places.modify (·.insert place.index place)
       return {
         forward := fun _ => return true

@@ -269,7 +269,7 @@ def held (db : Database) (n : Nat) : BaseIO (Option Nat) :=
   if n = 0 then pure (some 0) else db.supply.modifyGet (·.take 1 n)
 
 /-- Run a `TxnM Store.IdsDb α` that never calls `freshId` (used for `Store.seed` and `Store.take`). -/
-private def runNoIdsTxn {α : Type} (db : Database) (t : TxnM Store.IdsDb α) : Async (Outcome String α) := do
+private def runNoIdsTxn {α : Type} (db : Database) (t : TxnM Store.IdsDb String α) : Async (Outcome String α) := do
   let memo ← IO.mkRef ({} : DbM.IdMemo)
   let moment : Moment := {}
   let noIds : Attempt String α := .refused "unexpected freshId in store id transaction"
@@ -339,7 +339,7 @@ private def runDbM {eff : Effect} {S E α : Type} [Tables S] (db : Database) (qu
   ended (.failed .unavailable)
 
 /-- The version is read before `BEGIN DEFERRED`, so the snapshot is at least it. -/
-private def watchQuery {S E α : Type} [Tables S] (db : Database) (q : QueryME S E α)
+private def watchQuery {S E α : Type} [Tables S] (db : Database) (q : QueryM S E α)
     (liveTables : List String) (kind : String) : Async (Outcome E (α × Version × List Span)) := do
   let ver := (← db.live.get).commits
   return liveChecked liveTables <|

@@ -71,10 +71,10 @@ not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER
   `Config.hook?` reads the charge back from a webhook's event, and reads nothing from a payment
   without the shop's name.
 - `Shop/Services/Stripe.lean`: example-local Stripe PaymentIntents client and webhook verifier.
-- `Shop/Web.lean`: the shop over HTTP (`Http.Effect.EffectRouter`), mapping 4-way `Db.Outcome`
+- `Shop/Web.lean`: the shop over HTTP (`Http.Effect.Router`), mapping 4-way `Db.Outcome`
   (including `409` on `Idempotency-Key` payload mismatch). A webhook is verified (`Stripe.verified`)
   against the time the server stamped on the request.
-- `Shop/Serve.lean` serves `Web.router` directly on per-core loops (`Http.App.serveEffect`) and
+- `Shop/Serve.lean` serves `Web.router` directly on per-core loops (`Http.App.serve`) and
   starts the charge worker (`Db.Worker.start`). It decides nothing.
 - `Main.lean` reads the environment into `Serve.Deployment`.
 

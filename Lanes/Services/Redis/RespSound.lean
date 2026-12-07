@@ -409,7 +409,7 @@ theorem readCount_neg_one (maxDigits : Nat) (h : 1 ≤ maxDigits) :
   rfl
 
 /-- The bytes `v` is written as in RESP3. -/
-abbrev E (v : Value) : List UInt8 := (v.encode .resp3).data.toList
+abbrev resp3Bytes (v : Value) : List UInt8 := (v.encode .resp3).data.toList
 
 theorem size_verbatim (f : String) (t : ByteArray) (hf : f.toByteArray.size = 3) :
     (f.toByteArray ++ bytesOf [58] ++ t).size = t.size + 4 := by
@@ -435,36 +435,36 @@ theorem bulkValue_verbatim (f : String) (t : ByteArray) (hf : f.toByteArray.size
 
 mutual
 theorem readAt_encode (lim : Limits) (b : ByteArray) :
-    ∀ (v : Value) (d p : Nat), v.Fits lim d → At b p (E v) →
-      Value.readAt lim b d p = .done v (p + (E v).length)
+    ∀ (v : Value) (d p : Nat), v.Fits lim d → At b p (resp3Bytes v) →
+      Value.readAt lim b d p = .done v (p + (resp3Bytes v).length)
   | .simple s, d, p, hfit, h => by
-    simp only [E, Value.encode, data_lineOf] at h ⊢
+    simp only [resp3Bytes, Value.encode, data_lineOf] at h ⊢
     exact readAt_line rfl hfit.1 (by simp [lineValue, lineText?_textBytes hfit.1 hfit.2]) h
   | .error s, d, p, hfit, h => by
-    simp only [E, Value.encode, data_lineOf] at h ⊢
+    simp only [resp3Bytes, Value.encode, data_lineOf] at h ⊢
     exact readAt_line rfl hfit.1 (by simp [lineValue, lineText?_textBytes hfit.1 hfit.2]) h
   | .int n, d, p, hfit, h => by
-    simp only [E, Value.encode, data_lineOf] at h ⊢
+    simp only [resp3Bytes, Value.encode, data_lineOf] at h ⊢
     refine readAt_line rfl (intText_no_cr n) ?_ h
     simp only [Value.Fits] at hfit
     simp [lineValue, readInt?_intText n 19 (int64Range_digits hfit), hfit]
   | .bulk data, d, p, hfit, h => by
-    simp only [E, Value.encode, ByteArray.data_append, Array.toList_append, data_headerOf,
+    simp only [resp3Bytes, Value.encode, ByteArray.data_append, Array.toList_append, data_headerOf,
       data_crlf] at h ⊢
     exact readAt_bulk (Or.inl rfl) hfit rfl h
   | .null, d, p, _, h => by
-    simp only [E, Value.encode, data_lineOf] at h ⊢
+    simp only [resp3Bytes, Value.encode, data_lineOf] at h ⊢
     exact readAt_line rfl (by simp) (by simp [lineValue]) h
   | .double t, d, p, hfit, h => by
-    simp only [E, Value.encode, data_lineOf] at h ⊢
+    simp only [resp3Bytes, Value.encode, data_lineOf] at h ⊢
     refine readAt_line rfl hfit.2 ?_ h
     simp [lineValue, hfit.1, bytesOf_textBytes, fromUTF8?_toByteArray]
   | .bool v, d, p, _, h => by
-    simp only [E, Value.encode, data_lineOf] at h ⊢
+    simp only [resp3Bytes, Value.encode, data_lineOf] at h ⊢
     refine readAt_line rfl (by cases v <;> simp) ?_ h
     cases v <;> simp [lineValue]
   | .bigNumber n, d, p, hfit, h => by
-    simp only [E, Value.encode, data_lineOf] at h ⊢
+    simp only [resp3Bytes, Value.encode, data_lineOf] at h ⊢
     refine readAt_line rfl (intText_no_cr n) ?_ h
     simp only [Value.Fits] at hfit
     simp [lineValue, readInt?_intText n lim.bigNumber_max_digits hfit]
@@ -474,27 +474,27 @@ theorem readAt_encode (lim : Limits) (b : ByteArray) :
     have := @readAt_bulk lim b d p 61 (f.toByteArray ++ bytesOf [58] ++ t) _ (Or.inr rfl)
       (by rw [hsize]; exact hfit.2) hv
     simp only [hsize] at this
-    simp only [E, Value.encode, ByteArray.data_append, Array.toList_append, data_headerOf,
+    simp only [resp3Bytes, Value.encode, ByteArray.data_append, Array.toList_append, data_headerOf,
       data_crlf, List.append_assoc] at h ⊢
     simpa [List.append_assoc] using this (by simpa [List.append_assoc] using h)
   | .array xs, 0, p, hfit, _ => by simp [Value.Fits] at hfit
   | .array xs, d + 1, p, hfit, h => by
-    simp only [E, Value.encode, encodeAll_data, data_headerOf] at h ⊢
+    simp only [resp3Bytes, Value.encode, encodeAll_data, data_headerOf] at h ⊢
     refine readAt_aggregate rfl rfl (by decide) hfit.1 (fun q hq => ?_) rfl h
     simpa using readMany_encode lim b xs d q [] hfit.2 hq
   | .set xs, 0, p, hfit, _ => by simp [Value.Fits] at hfit
   | .set xs, d + 1, p, hfit, h => by
-    simp only [E, Value.encode, encodeAll_data, data_headerOf] at h ⊢
+    simp only [resp3Bytes, Value.encode, encodeAll_data, data_headerOf] at h ⊢
     refine readAt_aggregate rfl rfl (by decide) hfit.1 (fun q hq => ?_) rfl h
     simpa using readMany_encode lim b xs d q [] hfit.2 hq
   | .push xs, 0, p, hfit, _ => by simp [Value.Fits] at hfit
   | .push xs, d + 1, p, hfit, h => by
-    simp only [E, Value.encode, encodeAll_data, data_headerOf] at h ⊢
+    simp only [resp3Bytes, Value.encode, encodeAll_data, data_headerOf] at h ⊢
     refine readAt_aggregate rfl rfl (by decide) hfit.1 (fun q hq => ?_) rfl h
     simpa using readMany_encode lim b xs d q [] hfit.2 hq
   | .map es, 0, p, hfit, _ => by simp [Value.Fits] at hfit
   | .map es, d + 1, p, hfit, h => by
-    simp only [E, Value.encode, encodeEntries_data, data_headerOf] at h ⊢
+    simp only [resp3Bytes, Value.encode, encodeEntries_data, data_headerOf] at h ⊢
     have hv : aggregate 37 (Value.flattenEach es) = .ok (.map es) := by
       simp [aggregate, pairUp_flattenEach]
     exact readAt_aggregate rfl rfl (by decide) hfit.1
@@ -502,8 +502,8 @@ theorem readAt_encode (lim : Limits) (b : ByteArray) :
 
 theorem readMany_encode (lim : Limits) (b : ByteArray) :
     ∀ (xs : List Value) (d p : Nat) (acc : List Value), Value.FitsAll lim d xs →
-      At b p (xs.flatMap E) →
-      Value.readMany lim b d xs.length p acc = .done (acc.reverse ++ xs) (p + (xs.flatMap E).length)
+      At b p (xs.flatMap resp3Bytes) →
+      Value.readMany lim b d xs.length p acc = .done (acc.reverse ++ xs) (p + (xs.flatMap resp3Bytes).length)
   | [], d, p, acc, _, _ => by simp [Value.readMany]
   | x :: xs, d, p, acc, hfit, h => by
     rw [List.flatMap_cons, At.append] at h
@@ -514,9 +514,9 @@ theorem readMany_encode (lim : Limits) (b : ByteArray) :
 
 theorem readMany_entries (lim : Limits) (b : ByteArray) :
     ∀ (es : List (Value × Value)) (d p : Nat) (acc : List Value), Value.FitsEntries lim d es →
-      At b p ((Value.flattenEach es).flatMap E) →
+      At b p ((Value.flattenEach es).flatMap resp3Bytes) →
       Value.readMany lim b d (2 * es.length) p acc =
-        .done (acc.reverse ++ Value.flattenEach es) (p + ((Value.flattenEach es).flatMap E).length)
+        .done (acc.reverse ++ Value.flattenEach es) (p + ((Value.flattenEach es).flatMap resp3Bytes).length)
   | [], d, p, acc, _, _ => by simp [Value.readMany, Value.flattenEach]
   | (k, v) :: es, d, p, acc, hfit, h => by
     simp only [Value.flattenEach, List.flatMap_cons, At.append] at h
@@ -552,18 +552,18 @@ def Value.Resp2All : List Value → Prop
 end
 
 /-- The bytes `v` is written as in RESP2. -/
-abbrev E2 (v : Value) : List UInt8 := (v.encode .resp2).data.toList
+abbrev resp2Bytes (v : Value) : List UInt8 := (v.encode .resp2).data.toList
 
 mutual
 theorem readAt_encode2 (lim : Limits) (b : ByteArray) :
-    ∀ (v : Value) (d p : Nat), v.Resp2 → v.Fits lim d → At b p (E2 v) →
-      Value.readAt lim b d p = .done v (p + (E2 v).length)
+    ∀ (v : Value) (d p : Nat), v.Resp2 → v.Fits lim d → At b p (resp2Bytes v) →
+      Value.readAt lim b d p = .done v (p + (resp2Bytes v).length)
   | .simple s, d, p, _, hfit, h => readAt_encode lim b (.simple s) d p hfit h
   | .error s, d, p, _, hfit, h => readAt_encode lim b (.error s) d p hfit h
   | .int n, d, p, _, hfit, h => readAt_encode lim b (.int n) d p hfit h
   | .bulk data, d, p, _, hfit, h => readAt_encode lim b (.bulk data) d p hfit h
   | .null, d, p, _, _, h => by
-    simp only [E2, Value.encode, data_lineOf] at h ⊢
+    simp only [resp2Bytes, Value.encode, data_lineOf] at h ⊢
     rw [List.cons_append, At.cons] at h
     rw [Value.readAt]
     have hline := line_at (b := b) (p := p + 1) (l := [45, 49]) (by decide) h.2
@@ -574,7 +574,7 @@ theorem readAt_encode2 (lim : Limits) (b : ByteArray) :
     simp
   | .array xs, 0, p, _, hfit, _ => by simp [Value.Fits] at hfit
   | .array xs, d + 1, p, hr, hfit, h => by
-    simp only [E2, Value.encode, encodeAll_data, data_headerOf] at h ⊢
+    simp only [resp2Bytes, Value.encode, encodeAll_data, data_headerOf] at h ⊢
     refine readAt_aggregate rfl rfl (by decide) hfit.1 (fun q hq => ?_) rfl h
     simpa using readMany_encode2 lim b xs d q [] hr hfit.2 hq
   | .double _, _, _, hr, _, _ | .bool _, _, _, hr, _, _ | .bigNumber _, _, _, hr, _, _
@@ -583,8 +583,8 @@ theorem readAt_encode2 (lim : Limits) (b : ByteArray) :
 
 theorem readMany_encode2 (lim : Limits) (b : ByteArray) :
     ∀ (xs : List Value) (d p : Nat) (acc : List Value), Value.Resp2All xs →
-      Value.FitsAll lim d xs → At b p (xs.flatMap E2) →
-      Value.readMany lim b d xs.length p acc = .done (acc.reverse ++ xs) (p + (xs.flatMap E2).length)
+      Value.FitsAll lim d xs → At b p (xs.flatMap resp2Bytes) →
+      Value.readMany lim b d xs.length p acc = .done (acc.reverse ++ xs) (p + (xs.flatMap resp2Bytes).length)
   | [], d, p, acc, _, _, _ => by simp [Value.readMany]
   | x :: xs, d, p, acc, hr, hfit, h => by
     rw [List.flatMap_cons, At.append] at h
