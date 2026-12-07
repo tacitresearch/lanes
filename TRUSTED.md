@@ -222,7 +222,7 @@ Trusted of every C file (`native/`):
 `Lanes/Web/IO/Cores/Offload.lean`, 168 lines\
 `Lanes/Web/IO/Cores/Types.lean`, 87 lines\
 `Lanes/Web/IO/Cores/Acceptor.lean`, 116 lines\
-`Lanes/Web/IO/Cores/Loop.lean`, 992 lines\
+`Lanes/Web/IO/Cores/Loop.lean`, 994 lines\
 `Lanes/Web/IO/Hub.lean`, 240 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 130 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 70 lines\
@@ -576,7 +576,7 @@ Trusted of every C file (`native/`):
 
 ### The PostgreSQL client's IO
 
-`Lanes/Services/Postgres/IO/Engine.lean`, 1144 lines
+`Lanes/Services/Postgres/IO/Engine.lean`, 1122 lines
 
 Unified non-blocking `Loop`-backed PostgreSQL transport (`Wire`), process-wide connection
 `Budget`, shared DNS `HostBook`, HA multi-host failover (`targetSessionAttrs`), out-of-band
@@ -633,7 +633,7 @@ bridge (`Session`, `Pool`, `BgListenerHandle`), and `Env.io`.
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/Core.lean`, 864 lines\
+`Lanes/Services/Postgres/IO/Core.lean`, 860 lines\
 `Lanes/Services/Postgres/IO/Database.lean`, 155 lines\
 `Lanes/Services/Postgres/IO/Migration.lean`, 52 lines
 
@@ -856,7 +856,7 @@ rolls back, for the oracle and an application's checks only (`Lanes.Services.Pos
 
 ### Unproved runtime and PostgreSQL state-machine modules
 
-`Lanes/Services/Postgres/EngineState.lean`, 712 lines\
+`Lanes/Services/Postgres/EngineState.lean`, 733 lines\
 `Lanes/Services/Postgres/CoreState.lean`, 183 lines\
 `Lanes/Web/LiveState.lean`, 458 lines\
 `Lanes/Web/CoresTypes.lean`, 191 lines\
