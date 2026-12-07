@@ -24,9 +24,9 @@ def begin_max : Nat := 2 ^ 44
 
 /-- Which block the call numbered `n` has. Calls take the blocks of each eight in reverse, so
 that their ids are in no order of time and are not dense, as those of several instances are. -/
-def slot (n : Nat) : Nat := n / 8 * 8 + (7 - n % 8)
+private def slot (n : Nat) : Nat := n / 8 * 8 + (7 - n % 8)
 
-def first (n : Nat) : Nat := 1 + slot n * block
+@[no_expose] def first (n : Nat) : Nat := 1 + slot n * block
 
 /-- The number of the first call answered `unavailable`: from it on, a call's ids would pass
 2^63 and wrap, as `(next_max + 8) * block = 2^63`. -/

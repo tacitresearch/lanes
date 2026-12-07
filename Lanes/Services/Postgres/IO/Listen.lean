@@ -47,13 +47,13 @@ structure Listener where
 
 namespace Listener
 
-def hint (l : Listener) : BaseIO Unit := l.hinted.give
+private def hint (l : Listener) : BaseIO Unit := l.hinted.give
 
 /-- Until a notification has come since the last wait, or `timeout_ms` has passed: whether one came. -/
 def wait (l : Listener) (timeout_ms : Nat) : Async Bool := l.hinted.wait timeout_ms
 
 /-- Stop listening, close the connection on `BgLoop`, and join `BgLoop` if this was its last client. -/
-def stop (l : Listener) : Async Unit := do
+@[no_expose] def stop (l : Listener) : Async Unit := do
   l.handle.stop
   l.hint
 

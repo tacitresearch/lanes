@@ -181,7 +181,7 @@ inductive SuccessStatus where
   | noContent
   deriving DecidableEq, Repr
 
-def SuccessStatus.code : SuccessStatus → Nat
+private def SuccessStatus.code : SuccessStatus → Nat
   | .ok => 200
   | .created => 201
   | .noContent => 204
@@ -206,7 +206,7 @@ def credential (b : Bucket) (creds : Credentials) (t : Civil.DateTime) : String 
   creds.accessKeyId ++ "/" ++ credentialScope t b.scope
 
 /-- The fields besides the key and the signer's that the policy names exactly. -/
-def chosen (p : Policy) : List (String × String) :=
+@[no_expose] def chosen (p : Policy) : List (String × String) :=
   (p.contentType.map ("Content-Type", ·)).toList
     ++ (p.successActionRedirect.map ("success_action_redirect", ·)).toList
     ++ (p.successActionStatus.map fun s => ("success_action_status", toString s.code)).toList

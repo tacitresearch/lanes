@@ -112,7 +112,7 @@ structure Lexer where
   mode : Lexer.Mode
   out : List Token
 
-private def Lexer.step (l : Lexer) (c : Char) : Lexer :=
+@[no_expose] def Lexer.step (l : Lexer) (c : Char) : Lexer :=
   match l.mode with
   | .data =>
     if c = '<' then ⟨.tagOpen, l.out⟩
@@ -188,7 +188,7 @@ private def Lexer.step (l : Lexer) (c : Char) : Lexer :=
 
 /-- The tokens a browser reads from `page`, or `none` if `page` leaves the states `Lexer.step`
 knows or ends inside a tag or a reference. -/
-@[no_expose] def lex (page : String) : Option (List Token) :=
+def lex (page : String) : Option (List Token) :=
   match page.toList.foldl Lexer.step ⟨.data, []⟩ with
   | ⟨.data, out⟩ => some out
   | _ => none

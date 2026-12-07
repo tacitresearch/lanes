@@ -133,9 +133,9 @@ def method : Op → Method
   | .createUpload .. | .completeUpload .. => .post
   | _ => .get
 
-def verb (op : Op) : String := if op matches .head .. then "HEAD" else SigV4.verb op.method
+private def verb (op : Op) : String := if op matches .head .. then "HEAD" else SigV4.verb op.method
 
-def segments : Op → List String
+private def segments : Op → List String
   | .put key .. | .get key _ | .head key .. | .delete key | .createUpload key ..
   | .uploadPart key .. | .completeUpload key .. | .abortUpload key _ | .listParts key .. =>
     SigV4.segments key.val
@@ -168,7 +168,7 @@ def headers : Op → List (String × String)
   | .completeUpload .. => [("content-type", "application/xml")]
   | _ => []
 
-def body : Op → ByteArray
+private def body : Op → ByteArray
   | .put _ body .. | .uploadPart _ _ _ body _ => body
   | .completeUpload _ _ parts checksums => (parts.xml checksums).toUTF8
   | _ => .empty
@@ -196,7 +196,7 @@ def Bucket.scope (b : Bucket) : Scope := ⟨b.region, "s3"⟩
 
 /-- The call for `op` on `b`, signed with `creds` at `t`. Reuses a part's precomputed SHA-256
 digest when present so multipart uploads do not hash each part twice. -/
-def call (b : Bucket) (creds : Credentials) (t : Civil.DateTime) (op : Op)
+@[no_expose] def call (b : Bucket) (creds : Credentials) (t : Civil.DateTime) (op : Op)
     (payload : Payload := .signed) (payloadHashHex : Option String := none) : Client.Call :=
   let hash := match payload with
     | .signed =>
@@ -279,15 +279,15 @@ inductive Answer where
   | unreadable
   deriving DecidableEq, Repr, Hashable
 
-def unescapeKey (s : String) : Option String := percentDecode s (plusIsSpace := true)
+private def unescapeKey (s : String) : Option String := percentDecode s (plusIsSpace := true)
 
-def entry? (n : Xml.Node) : Option Entry := do
+private def entry? (n : Xml.Node) : Option Entry := do
   let key ← unescapeKey (← n.text? "Key")
   let size ← decimal? (← n.text? "Size")
   return { key, size, etag := (n.text? "ETag").getD "", lastModified := (n.text? "LastModified").getD "" }
 
 /-- A page of ListObjectsV2, with its keys escaped as `Op.list` asks. -/
-def page? (body : ByteArray) : Option Page := do
+@[no_expose] def page? (body : ByteArray) : Option Page := do
   let root ← Xml.parse (← String.fromUTF8? body)
   unless root.name == "ListBucketResult" do none
   let entries ← (root.all "Contents").mapM entry?
@@ -300,18 +300,18 @@ def errorCode (body : ByteArray) : String :=
   ((String.fromUTF8? body).bind Xml.parse |>.filter (·.name == "Error")).bind (·.text? "Code")
     |>.getD ""
 
-def root? (body : ByteArray) : Option Xml.Node := (String.fromUTF8? body).bind Xml.parse
+private def root? (body : ByteArray) : Option Xml.Node := (String.fromUTF8? body).bind Xml.parse
 
-def started? (body : ByteArray) : Option String := do
+private def started? (body : ByteArray) : Option String := do
   let root ← root? body
   unless root.name == "InitiateMultipartUploadResult" do none
   root.text? "UploadId"
 
-def part? (n : Xml.Node) : Option Part := do
+private def part? (n : Xml.Node) : Option Part := do
   return { number := ← decimal? (← n.text? "PartNumber"), etag := ← n.text? "ETag"
            size := ← decimal? (← n.text? "Size") }
 
-def parts? (body : ByteArray) : Option Parts := do
+private def parts? (body : ByteArray) : Option Parts := do
   let root ← root? body
   unless root.name == "ListPartsResult" do none
   let parts ← (root.all "Part").mapM part?
@@ -319,7 +319,7 @@ def parts? (body : ByteArray) : Option Parts := do
   return { parts, next := if truncated then (root.text? "NextPartNumberMarker").bind decimal? else none }
 
 /-- S3 may answer CompleteMultipartUpload `200` and an error in the body. -/
-def completed (body : ByteArray) : Answer :=
+@[no_expose] def completed (body : ByteArray) : Answer :=
   match root? body with
   | some root =>
     if root.name == "CompleteMultipartUploadResult" then .completed (root.text? "ETag")
@@ -334,7 +334,7 @@ def info (r : Response) (size : Nat) : Info :=
 def refusal (r : Response) : Answer := .refused r.status (errorCode r.body)
 
 -- A `HEAD` answer has no body, so its `404` cannot say that the bucket is gone.
-def interpret (op : Op) (r : Response) : Answer :=
+@[no_expose] def interpret (op : Op) (r : Response) : Answer :=
   let ok := r.status == 200
   match op with
   | .put .. | .uploadPart .. => if ok then .stored (r.header? "etag") else refusal r

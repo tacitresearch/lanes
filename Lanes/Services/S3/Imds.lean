@@ -52,15 +52,15 @@ inductive Flow where
   | role (token : Secret) (role : String)
   | done (result : Except String (Refresh.Held SigV4.Credentials))
 
-def tokenHeader : String := "x-aws-ec2-metadata-token"
+private def tokenHeader : String := "x-aws-ec2-metadata-token"
 
-def rolesPath : List String := ["latest", "meta-data", "iam", "security-credentials"]
+private def rolesPath : List String := ["latest", "meta-data", "iam", "security-credentials"]
 
 def metadata (host : String) (port : UInt16) (request : Request) : Client.Call :=
   { host, port, scheme := .http, request }
 
 /-- The call to make next, if any. -/
-def Flow.call : Source → Flow → Option Client.Call
+@[no_expose] def Flow.call : Source → Flow → Option Client.Call
   | .instance ttl host port, .start =>
     some (metadata host port
       { method := .put, path := ["latest", "api", "token"],
@@ -80,25 +80,25 @@ def Flow.call : Source → Flow → Option Client.Call
   | .container .., .done _ => none
 
 /-- A name IAM allows for a role: letters, digits and `+=,.@_-`, up to 64 of them. -/
-def roleName? (s : String) : Option String :=
+private def roleName? (s : String) : Option String :=
   let ok (c : Char) := c.isAlphanum || "+=,.@_-".contains c
   if 0 < s.length && s.length ≤ 64 && s.all ok then some s else none
 
 /-- The body of a `200`, as text. -/
-def text? (r : Response) : Except String String :=
+private def text? (r : Response) : Except String String :=
   if r.status != 200 then .error s!"answered {r.status}"
   else match String.fromUTF8? r.body with
     | some s => .ok s
     | none => .error "an answer that is not UTF-8"
 
 /-- Milliseconds since the epoch of an RFC 3339 time. -/
-def millis? (s : String) : Option Nat := do
+private def millis? (s : String) : Option Nat := do
   let t ← TimeFormat.parseRfc3339 s
   let seconds := t.toUnix
   if seconds < 0 then none else some (seconds.toNat * 1000)
 
 /-- The credentials in the JSON both sources answer. -/
-def readCredentials (body : String) : Except String (Refresh.Held SigV4.Credentials) := do
+@[no_expose] def readCredentials (body : String) : Except String (Refresh.Held SigV4.Credentials) := do
   let j ← Json.parse body
   if let .ok code := j.getObjValAs? String "Code" then
     unless code == "Success" do throw s!"the metadata service says {code}"
@@ -119,7 +119,7 @@ def classify : Except IO.Error (Option Response) → Except String Response
   | .error _ => .error "the call could not be made"
 
 /-- What the answer to the flow's call makes of it. No answer, or an answer refused, ends it. -/
-def Flow.next (source : Source) (flow : Flow) (answer : Except String Response) : Flow :=
+@[no_expose] def Flow.next (source : Source) (flow : Flow) (answer : Except String Response) : Flow :=
   match answer with
   | .error why => .done (.error why)
   | .ok r =>
@@ -151,21 +151,21 @@ def Flow.result : Flow → Option (Except String (Refresh.Held SigV4.Credentials
 
 /-! ## A container's endpoint, from its environment -/
 
-def ecsHost : String := "169.254.170.2"
+private def ecsHost : String := "169.254.170.2"
 
 /-- Plain HTTP is taken only for these: loopback (`127.0.0.0/8`, `::1`, `localhost`), ECS's and
 EKS Pod Identity's link-local addresses. -/
-def plainAllowed (host : String) : Bool :=
+private def plainAllowed (host : String) : Bool :=
   host == ecsHost || host == "169.254.170.23" || (Net.Address.of host).loopback
 
-def decodePair (pair : String) : Option (String × String) :=
+private def decodePair (pair : String) : Option (String × String) :=
   match pair.splitOn "=" with
   | [k] => (percentDecode k).map (·, "")
   | k :: v => do return (← percentDecode k, ← percentDecode ("=".intercalate v))
   | [] => none
 
 /-- The call to the endpoint at `url`: its origin, path and query. -/
-def endpoint? (url : String) : Option Client.Call := do
+@[no_expose] def endpoint? (url : String) : Option Client.Call := do
   let (scheme, rest) ← match url.splitOn "://" with
     | [scheme, rest] => some (scheme, rest)
     | [] | [_] | _ :: _ :: _ :: _ => none
@@ -185,7 +185,7 @@ def endpoint? (url : String) : Option Client.Call := do
 /-- A container's source, from the environment's variables; the token file's contents, if
 `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE` named one, as `tokenFile`. `none` when neither URI is
 set, or the one set is not taken. -/
-def containerSource? (vars : Environment.Vars) (tokenFile : Option String := none) :
+@[no_expose] def containerSource? (vars : Environment.Vars) (tokenFile : Option String := none) :
     Option Source :=
   let url := match vars.get "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI" with
     | some relative => some ("http://" ++ ecsHost ++ relative)

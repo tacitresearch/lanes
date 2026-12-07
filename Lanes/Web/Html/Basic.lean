@@ -467,18 +467,18 @@ private def escapeJsonForScript (s : String) : String :=
 
 mutual
 
-private def renderTextTo (acc : String) : Html → String
+@[no_expose] def renderTextTo (acc : String) : Html → String
   | .text s => escapeTo acc s
   | .element .. => acc
   | .raw .. => acc
   | .fragment children => renderTextAllTo acc children
 
-private def renderTextAllTo (acc : String) : List Html → String
+@[no_expose] def renderTextAllTo (acc : String) : List Html → String
   | [] => acc
   | node :: nodes => renderTextAllTo (renderTextTo acc node) nodes
 
 /-- An element whose name is no tag name renders as its children. -/
-private def renderTo (acc : String) : Html → String
+@[no_expose] def renderTo (acc : String) : Html → String
   | .text s => escapeTo acc s
   | .element tag attrs children =>
     let tag := safeName tag
@@ -493,23 +493,23 @@ private def renderTo (acc : String) : Html → String
     endTagTo (escapeRawTo (startTagTo acc tag attrs) tag body) tag
   | .fragment children => renderAllTo acc children
 
-private def renderAllTo (acc : String) : List Html → String
+@[no_expose] def renderAllTo (acc : String) : List Html → String
   | [] => acc
   | node :: nodes => renderAllTo (renderTo acc node) nodes
 
 end
 
-@[no_expose] def renderText (h : Html) : String := renderTextTo "" h
+def renderText (h : Html) : String := renderTextTo "" h
 
-@[no_expose] def renderTextAll (hs : List Html) : String := renderTextAllTo "" hs
+def renderTextAll (hs : List Html) : String := renderTextAllTo "" hs
 
-@[no_expose] def render (h : Html) : String := renderTo "" h
+def render (h : Html) : String := renderTo "" h
 
-private def renderAll (hs : List Html) : String := renderAllTo "" hs
+def renderAll (hs : List Html) : String := renderAllTo "" hs
 
 mutual
 
-private theorem renderTextTo_eq (acc : String) : ∀ h : Html, renderTextTo acc h = acc ++ renderText h
+theorem renderTextTo_eq (acc : String) : ∀ h : Html, renderTextTo acc h = acc ++ renderText h
   | .text s => by
     simp only [renderText, renderTextTo, escapeTo_eq]
     apply String.ext
@@ -520,7 +520,7 @@ private theorem renderTextTo_eq (acc : String) : ∀ h : Html, renderTextTo acc 
     simp only [renderText, renderTextTo]
     exact renderTextAllTo_eq acc children
 
-private theorem renderTextAllTo_eq (acc : String) :
+theorem renderTextAllTo_eq (acc : String) :
     ∀ hs : List Html, renderTextAllTo acc hs = acc ++ renderTextAll hs
   | [] => by simp [renderTextAll, renderTextAllTo]
   | node :: nodes => by
@@ -530,7 +530,7 @@ private theorem renderTextAllTo_eq (acc : String) :
     apply String.ext
     simp [List.append_assoc]
 
-private theorem renderTo_eq (acc : String) : ∀ h : Html, renderTo acc h = acc ++ render h
+theorem renderTo_eq (acc : String) : ∀ h : Html, renderTo acc h = acc ++ render h
   | .text s => by
     simp only [render, renderTo, escapeTo_eq]
     apply String.ext
@@ -566,7 +566,7 @@ private theorem renderTo_eq (acc : String) : ∀ h : Html, renderTo acc h = acc 
     simp only [render, renderTo]
     exact renderAllTo_eq acc children
 
-private theorem renderAllTo_eq (acc : String) :
+theorem renderAllTo_eq (acc : String) :
     ∀ hs : List Html, renderAllTo acc hs = acc ++ renderAll hs
   | [] => by simp [renderAll, renderAllTo]
   | node :: nodes => by
@@ -583,7 +583,7 @@ theorem renderTextAll_cons (node : Html) (nodes : List Html) :
   simp only [renderTextAll, renderTextAllTo, renderText]
   exact renderTextAllTo_eq (renderTextTo "" node) nodes
 
-private theorem renderAll_cons (node : Html) (nodes : List Html) :
+theorem renderAll_cons (node : Html) (nodes : List Html) :
     renderAll (node :: nodes) = render node ++ renderAll nodes := by
   simp only [renderAll, renderAllTo, render]
   exact renderAllTo_eq (renderTo "" node) nodes
@@ -617,14 +617,14 @@ def rawNoscript (body : String) (attrs : List Attr := []) : Html :=
   .raw .noscript attrs body
 
 /-- Emit `<noscript>` containing safely rendered `Html` fallback children. -/
-@[no_expose] def noscript (children : List Html) (attrs : List Attr := []) : Html :=
+def noscript (children : List Html) (attrs : List Attr := []) : Html :=
   .raw .noscript attrs (renderAll children)
 
 /-- The names whose condition holds: `class={classes [("btn", true), ("active", isActive)]}`. -/
 def classes (names : List (String × Bool)) : List String :=
   names.filterMap fun (name, on) => if on then some name else none
 
-@[no_expose] def document (page : Html) : String :=
+def document (page : Html) : String :=
   renderTo "<!DOCTYPE html>" page
 
 end Html
