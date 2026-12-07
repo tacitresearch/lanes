@@ -301,7 +301,7 @@ def App.serveBackend {Q : Type → Type u} {Cmd : Type → Type v}
       if let some runner := liveRunner then runner.stop
       hub.stop
     let startCores :=
-      serveDispatchWith dispatch (config := cfg) (upgrade := upgradeOpt) fun wakes wakeStream => do
+      serveDispatch dispatch (config := cfg) (upgrade := upgradeOpt) fun wakes wakeStream => do
         if let some runner := liveRunner then runner.attachWake wakeStream
         let mailboxes ← wakes.mapM fun _ =>
           IO.mkRef (Hub.Mailboxes.empty : Hub.Mailboxes ReqId Upgrade.Push)

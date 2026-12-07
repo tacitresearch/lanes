@@ -59,7 +59,7 @@ def onHangup (reload : Option (IO Unit)) (act : Async Unit) : Async Unit := do
 each core's wake function and a `wakeStream : ReqId → BaseIO Unit` notifier before any core starts,
 and makes what stands behind each core's gate on that core's thread. Cleans up every socket, pipe,
 and background thread on startup failure with zero leaks. -/
-def serveDispatchWith {α : Type} [DecidableEq α] (dispatch : Cores.Dispatch α)
+def serveDispatch {α : Type} [DecidableEq α] (dispatch : Cores.Dispatch α)
     (setup : Array (BaseIO Unit) → (ReqId → BaseIO Unit) → IO (Cores.Place → IO (Cores.Behind α)))
     (config : ServerConfig := {}) (upgrade : Option Upgrade := none) : IO Running := do
   let some bindIp := Ip.parse config.host
@@ -213,12 +213,6 @@ def serveDispatchWith {α : Type} [DecidableEq α] (dispatch : Cores.Dispatch α
     let accepting ← BaseIO.asTask (prio := .dedicated) acceptor.run
     return buildRunning port (threads.push accepting)
 
-/-- Serve on loops, a core each, what `setup` puts behind each core's gate. -/
-def serveDispatch {α : Type} [DecidableEq α] (dispatch : Cores.Dispatch α)
-    (setup : Array (BaseIO Unit) → IO (Cores.Place → IO (Cores.Behind α)))
-    (config : ServerConfig := {}) (upgrade : Option Upgrade := none) : IO Running :=
-  serveDispatchWith dispatch (fun wakes _ => setup wakes) config upgrade
-
 /-- An application, as `serve` serves it: what stands behind each core's gate, such as a typed
 effect router (`App.serveEffect`) or a pure request handler (`App.respond`). -/
 structure App where
@@ -237,7 +231,7 @@ def serve (app : App) (config : ServerConfig := {}) : IO Running := do
 def App.respond (handle : Request → Response) (prepare : Request → Request := id) : App where
   run config :=
     serveDispatch (α := Empty) { prepare, decode := fun _ r => .error (handle r) }
-      (fun _ => return fun _ => return {
+      (fun _ _ => return fun _ => return {
         forward := fun e => Empty.elim e
         ready := fun _ _ => pure ()
         turn := pure false

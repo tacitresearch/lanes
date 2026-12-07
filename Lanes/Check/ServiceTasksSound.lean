@@ -490,10 +490,10 @@ theorem Holds.next (h : p.Holds s) {l : Label X A OE} (hstep : (l, s') ∈ app.n
 /-- **A proof by tasks holds of the service.** In every state `Service.model` reaches by runs
 whose databases all fit, the world, each task in flight and each two are as the proof says. -/
 theorem invariant :
-    ((model app).toSpecWith fun s => p.fits s.db).Invariant p.Holds := by
+    ((model app).constrainedSpec fun s => p.fits s.db).Invariant p.Holds := by
   refine Lanes.Model.Spec.Invariant.of_inductive ?_ ?_
   · intro s hs
-    simp only [Model.toSpecWith, model, List.mem_singleton] at hs
+    simp only [Model.constrainedSpec, model, List.mem_singleton] at hs
     obtain ⟨rfl, -⟩ := hs
     exact { world := p.init, task := (fun _ hr => nomatch hr), apart := .nil,
             fed := (fun _ hr => nomatch hr), lost := (fun _ hr => nomatch hr),

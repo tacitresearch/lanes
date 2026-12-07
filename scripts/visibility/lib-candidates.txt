@@ -210,7 +210,7 @@ Lanes.Digits.values?
 Lanes.Environment.Reader.Result.toExcept
 Lanes.Environment.Reader.bind
 Lanes.Environment.Reader.run
-Lanes.Environment.Reader.runM
+Lanes.Environment.Reader.runIn
 Lanes.Environment.Vars.get
 Lanes.Environment.complain
 Lanes.Environment.field

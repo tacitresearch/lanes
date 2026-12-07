@@ -486,7 +486,7 @@ the last piece answers the head with the size and checksum. -/
 def uploadApp (mem : Db.Memory.Database) : Http.App where
   run config := do
     let places ← IO.mkRef ({} : Std.HashMap Nat Cores.Place)
-    serveDispatch uploadDispatch (fun _ => return fun place => do
+    serveDispatch uploadDispatch (fun _ _ => return fun place => do
       places.modify (·.insert place.index place)
       return {
         forward := fun _ => return true

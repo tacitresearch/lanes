@@ -104,7 +104,7 @@ private def counterSearchReport :
 
 private theorem counter_search_sound_bridge
     (hf : counterSearchReport.failure = none) (hc : counterSearchReport.complete = true) :
-    (counterModel.toSpecWith (fun w => w.outbox.length ≤ 2)).Invariant
+    (counterModel.constrainedSpec (fun w => w.outbox.length ≤ 2)).Invariant
       (fun w => decide (w.state ≤ 3) = true) :=
   Lanes.Check.search_sound_toSpec (name := "counter_bounded") hf hc (by simp [counterProps])
 

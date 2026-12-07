@@ -326,7 +326,7 @@ theorem oneLease [BEq (F ⊕ Of W)] [LawfulBEq (F ⊕ Of W)]
     (hlb : Queue.LeaseBoundM ref lease_max db)
     (hfront : ∀ f, Service.Front (fun {_} t => Queue.LeaseKeepsM ref t) (front f))
     (honFinish : ∀ j v, Queue.LeaseKeepsM ref (onFinish j v)) :
-    ((Service.model (theApp)).toSpecWith fun s => fits ref s.db).Invariant fun s =>
+    ((Service.model (theApp)).constrainedSpec fun s => fits ref s.db).Invariant fun s =>
       OneLease (World.view q ref s) = true ∧ LeasesApart (World.view q ref s) = true := by
   intro s hs
   have hholds := ((leased (front := front) (cfg := cfg) (outside := outside) hkey hclash_same hwell
