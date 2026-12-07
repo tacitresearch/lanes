@@ -70,6 +70,19 @@ lanes_data structure Member where
   rank : {k : Fin 4 // k ≠ 0}
   deriving DecidableEq, Repr, Hashable, ToJson, FromJson, LawfulBEq
 
+example : PlainJson Shape := inferInstance
+example : PlainJson (Slot Tally) := inferInstance
+example : PlainJson Member := inferInstance
+
+/-- A raw `Json` field may hold an unsorted object, so its type is not `PlainJson`. -/
+lanes_data structure Raw where
+  body : Json
+  deriving ToJson, FromJson
+
+example : True := by
+  fail_if_success (have : PlainJson Raw := inferInstance)
+  trivial
+
 /-- A parameter inside `Option` needs `NonNullJson`, which `Option`'s own law asks. -/
 lanes_data structure Maybe (A : Type) where
   value : Option A

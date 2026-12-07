@@ -132,7 +132,22 @@ def pureTests : List (String × Bool) :=
         && po.decode (po.encode none) == some none
         && po.decode (po.encode (some .closed)) == some (some .closed)
         && ps.decode (ps.encode (.inl true)) == some (.inl true)
-        && ps.decode (ps.encode (.inr 42)) == some (.inr 42)) ]
+        && ps.decode (ps.encode (.inr 42)) == some (.inr 42)),
+
+    ("typed-db: Jobs.Payload.json writes Json.compress and reads rows written before it",
+      let pl : Jobs.Payload (List Int64) := Jobs.Payload.json
+      let pn : Jobs.Payload (List (List (List Nat))) := Jobs.Payload.json
+      let pt : Jobs.Payload String := Jobs.Payload.json
+      let big : Int64 := Int64.minValue
+      pl.encode [1, -2, 3] == "[1,-2,3]"
+        && pl.decode (pl.encode [big, Int64.maxValue]) == some [big, Int64.maxValue]
+        && pn.decode (pn.encode [[[1], []], []]) == some [[[1], []], []]
+        && pt.encode "a\"\\\n\x01é" == "\"a\\\"\\\\\\n\\u0001é\""
+        && pt.encode "\x08\x0c" == "\"\\b\\f\""
+        && pt.decode "\"\\u0008\\u000c\"" == some "\x08\x0c"
+        && pt.decode (pt.encode "\x08\x0c") == some "\x08\x0c"
+        && pl.decode "[1," == none
+        && pl.decode "[1.5]" == none) ]
 
 def live : IO (List (String × Bool)) := do
   let sqliteOk ← (show Async Bool from do

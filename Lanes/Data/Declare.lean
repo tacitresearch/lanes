@@ -206,11 +206,12 @@ meta def strings (xs : Array String) : MacroM (TSyntax `term) := do
 
 /-- That the names are distinct, by `decide` on the list, which holds no variable. -/
 meta def distinct (xs : Array String) : MacroM (TSyntax `term) := do
-  `((show List.Nodup $(← strings xs) by decide))
+  -- `id` gives the proof the type its place asks, which instance resolution matches unfolded.
+  `((id (show List.Nodup $(← strings xs) by decide)))
 
 /-- That no name of `xs` is one of `ys`. -/
 meta def apart (xs ys : Array String) : MacroM (TSyntax `term) := do
-  `((show (List.all $(← strings xs) fun t => !List.contains $(← strings ys) t) = true by decide))
+  `((id (show (List.all $(← strings xs) fun t => !List.contains $(← strings ys) t) = true by decide)))
 
 /-- Unwrap parentheses around a term syntax node. -/
 meta def unwrapParen : Nat → Syntax → Syntax
@@ -276,7 +277,7 @@ meta def jsonInstances (T : Ident) (p : Params) (types : Array (TSyntax `term))
     ← `(instance $ctx:bracketedBinder* : $(cls `FromJson) $applied := ⟨($name).2⟩),
     ← `(instance $ctx:bracketedBinder* : $(cls `LawfulJson) $applied := ⟨($name).3⟩),
     ← `(instance $ctx:bracketedBinder* : $(cls `NonNullJson) $applied := ⟨($name).4⟩),
-    ← `(instance $ctx:bracketedBinder* [inst : _root_.Lanes.Json.Codec.Plain $codec] :
+    ← `(instance $ctx:bracketedBinder* [inst : _root_.Lanes.Json.Codec.Plain ($codec : $codecType $applied)] :
         $(cls `PlainJson) $applied := ⟨inst.plain⟩)]
 
 set_option hygiene false in
