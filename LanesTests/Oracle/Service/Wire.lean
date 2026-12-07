@@ -10,7 +10,8 @@ A connection to PostgreSQL for the oracles of `oracles/postgres`: a socket, and 
 connection (`Postgres.Conn.step`), which is told what the socket did and whose answers are
 performed. It uses nothing of `Lanes/Services/Postgres/IO/`. A request is sent without waiting
 (`Wire.submit`) and its reply is waited for a bounded time (`Wire.await`), so one thread drives
-several connections in an order it chooses, and goes on when one waits for a lock. `Wire.cut`
+several connections in an order it chooses, and goes on when the server says one waits for a
+lock (`Pg.Client.advance`). `Wire.cut`
 closes the socket where it stands.
 -/
 
@@ -69,6 +70,13 @@ def poll (w : Wire) : IO Bool := do
 
 def taken (w : Wire) (id : Nat) : IO (Option Reply) :=
   w.replies.modifyGet fun rs => (rs.lookup id, rs.filter (·.1 != id))
+
+/-- Whether the reply to the request `id` has come, or the connection has closed; nothing is taken. -/
+def arrived (w : Wire) (id : Nat) : IO Bool := do
+  while ← w.poll do pure ()
+  return (← w.closed) || ((← w.replies.get).lookup id).isSome
+
+def backendPid (w : Wire) : IO (Option Nat) := return (← w.conn.get).backendKey.map (·.1)
 
 /-- The reply to the request `id`, waited for at most `wait_ms`. -/
 def await (w : Wire) (id : Nat) (wait_ms : Nat) : IO (Option Reply) := do

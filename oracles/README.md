@@ -220,8 +220,10 @@ What they run on:
 
 `histories` (`LanesTests/Oracle/Service/Histories.lean`), transactions open at once:
 
-- Two or three connections, advanced a round trip at a time in a chosen order. A connection
-  that waits for a lock is passed over.
+- Two or three connections, advanced a round trip at a time in a chosen order. A connection is
+  passed over when PostgreSQL says its request waits for a lock (`pg_blocking_pids`, asked on a
+  connection of its own); a reply that is only slow is waited for, so the order is the chosen one
+  on a loaded machine too.
 - Each call is recorded when it begins and when its result is known. `State.run` then checks
   that some order of the calls, each inside its own span, gives every answer and the rows read
   at the end.

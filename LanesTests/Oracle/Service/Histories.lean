@@ -8,7 +8,9 @@ import LanesTests.Oracle.Service.Pg
 Transactions open at once on a real PostgreSQL, in an interleaving the oracle chooses
 (`oracles/postgres`, the oracle `histories`). Two or three clients each have a connection. One
 thread advances them a round trip at a time (`Client.advance`), in the order `picks` gives, and
-goes on to another client when one waits for a lock. Each call is recorded when it begins and
+goes on to another client when the server says one waits for a lock (`pg_blocking_pids`, asked
+on a connection of its own), so the interleaving is the one `picks` gives however slow a reply.
+Each call is recorded when it begins and
 when its result is known, with every answer, and the run is checked against the model
 (`State.run`): some order of the calls, each inside its own span, one at a time, gives every
 answer and the rows read at the end.
@@ -96,8 +98,8 @@ def text (s : Seen) : String :=
 end Seen
 
 /-- Run a plan: the events, and what each call met; an error if it does not end. -/
-def play (clients : Array Client) (plan : Plan) (draw : Bool := false) (filled : Bool := false)
-    (wait_ms : Nat := 2) : IO (List Event × List Seen) := do
+def play (control : Wire) (clients : Array Client) (plan : Plan) (draw : Bool := false)
+    (filled : Bool := false) : IO (List Event × List Seen) := do
   let some first := clients[0]? | throw (IO.userError "no client")
   empty (← first.connection)
   if filled then fill (← first.connection)
@@ -124,7 +126,9 @@ def play (clients : Array Client) (plan : Plan) (draw : Bool := false) (filled :
       current := current.set! i (some next)
       next := next + 1
       c.start steps p.readOnly plan.attempts_max
-    c.advance wait_ms
+    c.advance control
+    -- A reply may have released another client's lock: its request runs on before the next turn.
+    for other in clients do other.settle control
     if let some result ← c.result then
       let some id := (current[i]?).join | continue
       events := events ++ [.inr { id, outcome := result }]
@@ -345,6 +349,7 @@ def run (host : String) (port : UInt16) : IO (List (String × Bool) × List Json
   let clients ← (List.range 3).toArray.mapM fun _ => Client.new host port
   let some first := clients[0]? | return ([], [])
   let w ← first.connection
+  let control ← Wire.connect host port
   let errors ← create w
   unless errors.isEmpty do return ([(s!"histories: the schema is created: {errors}", false)], [])
   discard <| w.rows "DROP SEQUENCE IF EXISTS pg_ids"
@@ -357,7 +362,7 @@ def run (host : String) (port : UInt16) : IO (List (String × Bool) × List Json
       let mut ok := true
       let mut profiles : List String := []
       for round in [0:10] do
-        let (events, seen) ← play clients plan (filled := filled)
+        let (events, seen) ← play control clients plan (filled := filled)
         let allowed := allowsFrom (if filled then filler else Db.empty schema) events
         let witnessed := seen.all (·.honest) && seen.any (·.result matches .ok _)
           && (!plan.conflicts || seen.any (!·.met.isEmpty))
@@ -380,7 +385,7 @@ def run (host : String) (port : UInt16) : IO (List (String × Bool) × List Json
   for seed in [0:histories] do
     let g : Gen := { gen := ← IO.mkRef (mkStdGen seed) }
     let filled := seed % 4 == 3
-    let (events, seen) ← play clients (← random g) (draw := seed % 2 == 0) (filled := filled)
+    let (events, seen) ← play control clients (← random g) (draw := seed % 2 == 0) (filled := filled)
     unless allowsFrom (if filled then filler else Db.empty schema) events do
       refused := refused + 1
       IO.println s!"  not allowed, seed {seed}: {(runJson "" events).compress.take 20000}"
@@ -405,12 +410,12 @@ def run (host : String) (port : UInt16) : IO (List (String × Bool) × List Json
     return { (← Client.new host port) with weaker := some Lanes.Postgres.Isolation.repeatableRead }
   let mut caught : List String := []
   for (name, plan) in shapes do
-    let (events, _) ← play weak plan
+    let (events, _) ← play control weak plan
     unless allows events do caught := caught ++ [name]
   let mut caughtRandom := 0
   for seed in [0:min histories 300] do
     let g : Gen := { gen := ← IO.mkRef (mkStdGen seed) }
-    let (events, _) ← play weak (← random g)
+    let (events, _) ← play control weak (← random g)
     unless allows events do caughtRandom := caughtRandom + 1
   for c in weak do c.close
   IO.println s!"  at REPEATABLE READ the model refuses: {caught}"
@@ -418,6 +423,7 @@ def run (host : String) (port : UInt16) : IO (List (String × Bool) × List Json
     shapes.length / 2 ≤ caught.length && (histories < 300 || 0 < caughtRandom))]
   checks := checks ++ (← sequences host port w)
   for c in clients do c.close
+  control.close
   return (checks, lines)
 
 /-- Whether a record is a run of the plan: its setup, its calls, two of them open at once, the
