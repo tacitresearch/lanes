@@ -22,24 +22,24 @@ success. The attempts of one run share an idempotency key and two runs of a job 
 
 The transactions:
 
-- `enqueue` adds a job in the requester's transaction, under an id the requester gives: a fresh
-  one of its handler's context (`Handler.Ctx.id`). A key already in the table makes it a no-op,
+- `enqueueM` adds a job in the requester's transaction, under a fresh id (`DbM.freshId`);
+  `enqueueWithIdM` takes the id from the requester. A key already in the table makes it a no-op,
   which answers the job that holds it: a request that enqueues twice enqueues once. It inserts
   first and looks the key up only when the insert wrote nothing, so that the read of "no job
   holds this key" and the write are one statement.
-- `listDue` reads the ids of the jobs due by `now_ms`, earliest first, at most `limit`. It is a
+- `listDueM` reads the ids of the jobs due by `now_ms`, earliest first, at most `limit`. It is a
   query, so it writes nothing and a driver may run it read only.
-- `claim` takes one job by its id, if it is still pending and due by `now_ms`: it is leased, so
+- `claimM` takes one job by its id, if it is still pending and due by `now_ms`: it is leased, so
   that it is due again `lease_ms` later if no answer comes, and its attempts are counted. A job
   whose attempts are all used is failed instead of being taken again. A listing may be stale by
   the time of the claim, so the claim reads the job again.
-- `finish` records the answer to one attempt: done, failed, or due again after a backoff. The
+- `finishM` records the answer to one attempt: done, failed, or due again after a backoff. The
   attempt is named by the job's `lease`, which every claim and every finish changes, so an answer
   to an older attempt, or a second answer to this one, changes nothing.
-- `finishAll` records the answers to several attempts in one transaction, each as `finish`
+- `finishAllM` records the answers to several attempts in one transaction, each as `finishM`
   does: an answer that no longer counts changes nothing and the others are recorded. It records
   every answer it is given: the worker bounds the batch.
-- `cancel` stops a job that has not ended.
+- `cancelM` stops a job that has not ended.
 
 Each decision is a pure function of the job (`Config.claimed`, `Config.finished`); the
 transactions only read and write rows, and the worker (`Lanes/Db/Worker.lean`) only carries
@@ -935,21 +935,13 @@ def addMsSat (now_ms delta_ms : Int64) : Int64 :=
   else
     now_ms + delta_ms
 
-/-- Remaining attempt budget after subtracting `claim` duration from `attempt_ms`. -/
-def attemptBudgetMs (attempt_ms claim_elapsed_ms : Nat) : Nat :=
-  attempt_ms - claim_elapsed_ms
-
 /-- Effective attempt limit, normalized to at least `1` so `attempts_max := 0` never dead-letters a
 job before its first attempt. -/
 def attemptsMax : Nat :=
   max 1 cfg.attempts_max
 
-def backoff (attempts : Int64) : Int64 :=
-  let shift := min (attempts.toInt.toNat - 1) 30
-  Int64.ofNat (min cfg.backoff_max_ms (cfg.backoff_ms * 2 ^ shift))
-
 /-- Backoff clamped to `[0, Int64.maxValue]`. -/
-def backoffClamped (attempts : Int64) : Int64 :=
+def backoff (attempts : Int64) : Int64 :=
   let shift := min (attempts.toInt.toNat - 1) 30
   clampMs (min cfg.backoff_max_ms (cfg.backoff_ms * 2 ^ shift))
 
@@ -962,34 +954,16 @@ def spent {W : Type} (j : Job W) : Bool :=
   decide (j.attempts.toInt < 0 ∨ cfg.attemptsMax ≤ j.attempts.toInt.toNat)
 
 /-- A due job, as a claim at `now_ms` leaves it: leased for another attempt, or failed if its
-attempts are spent (the last one's lease ran out with no answer recorded). -/
+attempts are spent (the last one's lease ran out with no answer recorded). The lease is clamped
+and `now_ms + lease_ms` saturates at `Int64.maxValue`. -/
 def claimed {W : Type} (now_ms : Int64) (j : Job W) : Job W :=
-  if cfg.spent j then { j with status := .failed, lease := j.lease + 1, note := "no answer to the last attempt" }
-  else { j with attempts := j.attempts + 1, lease := j.lease + 1, due_ms := now_ms + Int64.ofNat cfg.lease_ms }
-
-/-- Overflow-safe version of `claimed`: clamps `lease_ms` and saturates `now_ms + lease_ms` at
-`Int64.maxValue` so signed wraparound can never make a leased job immediately due again. -/
-def claimedSafe {W : Type} (now_ms : Int64) (j : Job W) : Job W :=
   if cfg.spent j then { j with status := .failed, lease := j.lease + 1, note := "no answer to the last attempt" }
   else { j with attempts := j.attempts + 1, lease := j.lease + 1, due_ms := addMsSat now_ms (clampMs cfg.lease_ms) }
 
 /-- A leased job, as the answer to its attempt leaves it. A periodic job whose `runs` reached
-`Int64.maxValue` is failed instead of wrapping `runs` around. -/
+`Int64.maxValue` is failed instead of wrapping `runs` around, and its next due time and backoff
+saturate at `Int64.maxValue`. -/
 def finished {W : Type} (now_ms : Int64) (j : Job W) : Verdict → Job W
-  | .ok =>
-    if 0 < j.every_ms then
-      if j.runs < Int64.maxValue then
-        { j with lease := j.lease + 1, due_ms := now_ms + j.every_ms, attempts := 0, note := "", runs := j.runs + 1 }
-      else { j with lease := j.lease + 1, status := .failed, note := "the job's runs reached the limit" }
-    else { j with lease := j.lease + 1, status := .done, note := "" }
-  | .fatal why => { j with lease := j.lease + 1, status := .failed, note := cfg.clean why }
-  | .retry why =>
-    if cfg.spent j then { j with lease := j.lease + 1, status := .failed, note := cfg.clean why }
-    else { j with lease := j.lease + 1, due_ms := now_ms + cfg.backoff j.attempts, note := cfg.clean why }
-
-/-- Overflow-safe version of `finished`: saturates `now_ms + j.every_ms` and backoff addition at
-`Int64.maxValue` instead of wrapping negative into an infinite tight loop. -/
-def finishedSafe {W : Type} (now_ms : Int64) (j : Job W) : Verdict → Job W
   | .ok =>
     if 0 < j.every_ms then
       if j.runs < Int64.maxValue then
@@ -999,7 +973,7 @@ def finishedSafe {W : Type} (now_ms : Int64) (j : Job W) : Verdict → Job W
   | .fatal why => { j with lease := j.lease + 1, status := .failed, note := cfg.clean why }
   | .retry why =>
     if cfg.spent j then { j with lease := j.lease + 1, status := .failed, note := cfg.clean why }
-    else { j with lease := j.lease + 1, due_ms := addMsSat now_ms (cfg.backoffClamped j.attempts), note := cfg.clean why }
+    else { j with lease := j.lease + 1, due_ms := addMsSat now_ms (cfg.backoff j.attempts), note := cfg.clean why }
 
 end Config
 
@@ -1028,60 +1002,6 @@ namespace Queue
 variable {W : Type} (q : Queue W)
 
 def table : Table := { name := q.name, key := 1, columns, indexes := [byKey, byDue] }
-
-/-- The table as the jobs tables of applications made before `runs` declared it. -/
-def tableBeforeRuns : Table := { q.table with columns := columns.dropLast }
-
-/-- The migration, recorded as `name`, that adds `runs` to the table made before it, 0 in every
-job: `ALTER TABLE … ADD COLUMN runs bigint NOT NULL DEFAULT 0`. -/
-def addRuns (name : String) : Migration :=
-  .addColumn name q.tableBeforeRuns { name := "runs", ty := .int } (.int 0)
-
-theorem addRuns_schema (name : String) : (q.addRuns name).schema [q.tableBeforeRuns] = [q.table] := by
-  simp [addRuns, Migration.addColumn, Migration.ofOps, Migration.schema,
-    MigrationOp.applySchemaAll, MigrationOp.applySchema, tableBeforeRuns, table, columns]
-
-def toRow (j : Job W) : Row :=
-  [.int j.id, .text j.key, .text (q.payload.encode j.work), .int j.due_ms, .int j.status.code,
-   .int j.attempts, .int j.lease, .int j.every_ms, .text j.note, .int j.created_at_ms, .int j.runs]
-
-def ofRow : Row → Option (Job W)
-  | [.int id, .text key, .text work, .int due_ms, .int status, .int attempts, .int lease,
-     .int every_ms, .text note, .int created_at_ms, .int runs] => do
-    some { id, key, work := ← q.payload.decode work, due_ms, status := ← Status.ofCode status,
-           attempts, lease, every_ms, note, created_at_ms, runs }
-  | _ => none
-
-/-- The jobs of a table made before `runs`, each read as a job that has not run. -/
-def jobsBeforeRuns (db : Db) : List (Job W) :=
-  (db.rows q.name).filterMap fun r => q.ofRow (r ++ [.int 0])
-
-theorem ofRow_toRow (j : Job W) : q.ofRow (q.toRow j) = some j := by
-  simp [ofRow, toRow, q.payload.decode_encode, Status.ofCode_code]
-
-def rows : TableOf (Job W) where
-  table := q.table
-  toRow := q.toRow
-  ofRow := q.ofRow
-  ofRow_toRow := q.ofRow_toRow
-
-inductive Enqueued where
-  | added (id : Int64)
-  /-- A job holds the key already: nothing was added. -/
-  | already (id : Int64)
-  deriving DecidableEq, Repr, Hashable
-
-/-- Headroom reserved below `Table.rowBytes_max` on `enqueue` so a near-1MB job can still fit a
-diagnostic failure `note` (up to `200` 4-byte UTF-8 characters = `800` bytes) when transitioning
-to `.failed`. -/
-def noteHeadroom_bytes : Nat := 800
-
-/-- Maximum row size accepted by `enqueue`, leaving `noteHeadroom_bytes` below `Table.rowBytes_max`. -/
-def maxEnqueuedRowBytes : Nat := Table.rowBytes_max - noteHeadroom_bytes
-
-/-- Whether `j`'s row leaves `noteHeadroom_bytes` below `Table.rowBytes_max`. -/
-@[irreducible] def fitsHeadroom (j : Job W) : Bool :=
-  decide (q.table.rowBytes (q.toRow j) ≤ maxEnqueuedRowBytes)
 
 end Queue
 
@@ -1227,6 +1147,24 @@ def decodeJobRow (r : JobRow) : Option (Job W) := do
 theorem decodeJobRow_encodeJobRow (j : Job W) : q.decodeJobRow (q.encodeJobRow j) = some j := by
   simp [decodeJobRow, encodeJobRow, q.payload.decode_encode, Status.ofCode_code]
 
+inductive Enqueued where
+  | added (id : Int64)
+  /-- A job holds the key already: nothing was added. -/
+  | already (id : Int64)
+  deriving DecidableEq, Repr, Hashable
+
+/-- Headroom reserved below `Table.rowBytes_max` on `enqueue` so a near-1MB job can still fit a
+diagnostic failure `note` (up to `200` 4-byte UTF-8 characters = `800` bytes) when transitioning
+to `.failed`. -/
+def noteHeadroom_bytes : Nat := 800
+
+/-- Maximum row size accepted by `enqueue`, leaving `noteHeadroom_bytes` below `Table.rowBytes_max`. -/
+def maxEnqueuedRowBytes : Nat := Table.rowBytes_max - noteHeadroom_bytes
+
+/-- Whether `j`'s row leaves `noteHeadroom_bytes` below `Table.rowBytes_max`. -/
+@[irreducible] def fitsHeadroom (j : Job W) : Bool :=
+  decide (q.table.rowBytes (JobRow.toRow (q.encodeJobRow j)) ≤ maxEnqueuedRowBytes)
+
 /-- Enqueue a job with an explicit `id` inside `TxnME`, reserving `noteHeadroom_bytes` below
 `Table.rowBytes_max` and deduplicating on the unique `key`. -/
 def enqueueWithIdM {Db E : Type} (ref : TableRef Db Int64 JobRow)
@@ -1282,7 +1220,7 @@ def listDueM {Db E : Type} {eff : Effect} (_q : Queue W) (ref : TableRef Db Int6
     colDue.asc (min limit Scan.limit_max)
   return rows.map (·.id)
 
-/-- Single safe `DbM` claim: uses saturating `Int64` lease arithmetic (`claimedSafe`), dead-letters
+/-- Single safe `DbM` claim: uses saturating `Int64` lease arithmetic (`claimed`), dead-letters
 unreadable poison-pill rows as `.failed` instead of aborting or starving the queue, and falls back
 to an empty note if a legacy row is near `Table.rowBytes_max`. -/
 def claimM {Db E : Type} (ref : TableRef Db Int64 JobRow) (cfg : Config)
@@ -1293,7 +1231,7 @@ def claimM {Db E : Type} (ref : TableRef Db Int64 JobRow) (cfg : Config)
     match q.decodeJobRow raw with
     | some j =>
       if j.status = .pending ∧ j.due_ms ≤ now_ms then
-        let j' := cfg.claimedSafe now_ms j
+        let j' := cfg.claimed now_ms j
         let r' := q.encodeJobRow j'
         if q.table.admits (JobRow.toRow r') then
           discard <| ref.replace r'
@@ -1320,7 +1258,7 @@ def claimM {Db E : Type} (ref : TableRef Db Int64 JobRow) (cfg : Config)
       else pure none
 
 /-- Single safe `DbM` finish with an atomic `onFinish` hook: uses saturating `Int64` backoff/period
-arithmetic (`finishedSafe`), isolates corrupt or oversize rows without aborting the batch, and
+arithmetic (`finished`), isolates corrupt or oversize rows without aborting the batch, and
 runs `onFinish j v` atomically in the same `SERIALIZABLE` transaction (if `onFinish` aborts, the
 job row update rolls back too). -/
 def finishWithM {Db E : Type} (ref : TableRef Db Int64 JobRow) (cfg : Config)
@@ -1333,7 +1271,7 @@ def finishWithM {Db E : Type} (ref : TableRef Db Int64 JobRow) (cfg : Config)
     | none => pure false
     | some j =>
       if j.status = .pending ∧ j.lease = lease then
-        let j' := cfg.finishedSafe now_ms j v
+        let j' := cfg.finished now_ms j v
         let r' := q.encodeJobRow j'
         let chosen? : Option JobRow :=
           if q.table.admits (JobRow.toRow r') then some r'

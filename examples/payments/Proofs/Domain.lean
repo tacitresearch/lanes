@@ -416,13 +416,14 @@ private theorem atMostOnceInv_step {D : Type} (clients : Outside ShopIn ShopOut 
               cases hr : r.outcome with
               | ok a =>
                 cases a with
-                | inl _ => simp [hr, workerOutcomeToResult] at hres
+                | inl _ => simp [hr, workerOutcomeToResult, Db.Outcome.mapError, Db.Outcome.toResult] at hres
                 | inr ans =>
-                  simp only [hr, workerOutcomeToResult, Db.Result.committed.injEq] at hres
+                  simp only [hr, workerOutcomeToResult, Db.Outcome.mapError, Db.Outcome.toResult,
+                    Db.Result.committed.injEq] at hres
                   rw [hres]
-              | aborted _ => simp [hr, workerOutcomeToResult] at hres
-              | failed _ => simp [hr, workerOutcomeToResult] at hres
-              | unknown _ => simp [hr, workerOutcomeToResult] at hres
+              | aborted _ => simp [hr, workerOutcomeToResult, Db.Outcome.mapError, Db.Outcome.toResult] at hres
+              | failed _ => simp [hr, workerOutcomeToResult, Db.Outcome.mapError, Db.Outcome.toResult] at hres
+              | unknown _ => simp [hr, workerOutcomeToResult, Db.Outcome.mapError, Db.Outcome.toResult] at hres
             exact hInbox r j hSub.1 hro sw hsw
           · simp at houtNew
   | output y =>
@@ -764,10 +765,10 @@ theorem onChargeFinished_atomic (config : Config) (id lease now_ms : Int64) (v :
     (hdec : charges.decodeJobRow raw = some j)
     (hmatch : j.status = .pending ∧ j.lease = lease)
     (hid : j.id = id)
-    (hadmit : charges.table.admits (JobRow.toRow (charges.encodeJobRow (config.jobs.finishedSafe now_ms j v))) = true)
-    (hclash : ShopDb.chargesRef.clashes db.charges (charges.encodeJobRow (config.jobs.finishedSafe now_ms j v)) = false)
+    (hadmit : charges.table.admits (JobRow.toRow (charges.encodeJobRow (config.jobs.finished now_ms j v))) = true)
+    (hclash : ShopDb.chargesRef.clashes db.charges (charges.encodeJobRow (config.jobs.finished now_ms j v)) = false)
     (habort : (onChargeFinished config j v).run m ids i
-      { db with charges := (db.charges.update id (fun _ => charges.encodeJobRow (config.jobs.finishedSafe now_ms j v))).2 } =
+      { db with charges := (db.charges.update id (fun _ => charges.encodeJobRow (config.jobs.finished now_ms j v))).2 } =
       .error e) :
     (charges.finishWithM ShopDb.chargesRef config.jobs (onChargeFinished config) id lease now_ms v).run m ids i db =
       .error e :=

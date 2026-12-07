@@ -508,6 +508,14 @@ theorem recover_keeps_call (s : State) :
     ((process (W := W) cfg).recover s).1.salt = s.salt :=
   ⟨rfl, rfl⟩
 
+/-- **A call that failed before commit is made again.** -/
+theorem again_failed (why : String) :
+    again ((Db.Outcome.failed why : Db.Outcome String (Ans W)).toResult) = true := rfl
+
+/-- **A call whose commit is unknown is made again.** -/
+theorem again_unknown (why : String) :
+    again ((Db.Outcome.unknown why : Db.Outcome String (Ans W)).toResult) = true := rfl
+
 end StepProps
 
 /-! ## Only what committed -/
