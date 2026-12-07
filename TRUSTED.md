@@ -505,7 +505,7 @@ Trusted of every C file (`native/`):
 `Lanes/Lib/Net/IO/Deadline.lean`, 175 lines\
 `Lanes/Lib/Net/IO/Resolve.lean`, 49 lines\
 `Lanes/Lib/Net/IO/Transport.lean`, 159 lines\
-`Lanes/Lib/Net/IO/Pool.lean`, 175 lines
+`Lanes/Lib/Net/IO/Pool.lean`, 137 lines
 
 - **Trusted:**
   - `Async.within` and `Deadline.Slot` use cancellable `Std.Internal.UV.Timer` timers stopped in
@@ -515,10 +515,11 @@ Trusted of every C file (`native/`):
     to `Std.Async.DNS.getAddrInfo`, picking via `Net.Address.preferred`.
   - `Net.Transport` wraps a TCP socket with optional OpenSSL `Tls.Session`, checking
     `session.closed` (`close_notify`) on TLS EOF and failing on truncation.
-  - `Pool.Runner` numbers connections and clients from one counter (the premise of
-    `Pool.never_again`), reports a connection opened only once it is, and on `close` refuses new
-    and waiting checkouts, closes idle and returned connections, and joins tracked connect/close
-    tasks. A timer that cannot be had closes the connection.
+  - `Pool.Runner` tells `Pool.step` each checkout, opening, failure, hand-back, deadline and its
+    `close`, one at a time, and performs what it answers; it keeps no word of its own on whether
+    the pool is closed. It numbers connections and clients from one counter (the premise of
+    `Pool.never_again`), reports a connection opened only once it is, and its `close` joins
+    tracked connect/close tasks. A timer that cannot be had closes the connection.
 
 ### Waiting for a stop signal
 

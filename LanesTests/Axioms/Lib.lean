@@ -470,6 +470,12 @@ import Lanes.Lib.Crypto.Hkdf
 /-- info: 'Lanes.Pool.never_again' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Pool.never_again
 
+/-- info: 'Lanes.Pool.close_closed' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Pool.close_closed
+
+/-- info: 'Lanes.Pool.closed_quiet' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Pool.closed_quiet
+
 -- Lanes.Lib.RateLimit
 /-- info: 'Lanes.RateLimit.credit_allow_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.RateLimit.credit_allow_le
