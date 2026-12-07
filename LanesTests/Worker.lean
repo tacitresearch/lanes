@@ -340,7 +340,12 @@ def stopLeavesAttempts : IO (List (String × Bool)) := do
   let worker ← (Db.Worker.start liveConfig.jobs
     (Lease.program liveQueue liveRef liveConfig fun _ _ => pure ()) (onMemory mem) perform
     (poll_ms := 60000)).block
-  let _ ← IO.wait started.result?
+  for _ in [0:250] do
+    if ← started.isResolved then break
+    IO.sleep 20
+  unless ← started.isResolved do
+    (worker.stop).block
+    return [("jobs worker: the job a round claimed is attempted", false)]
   let t0 ← IO.monoMsNow
   (worker.stop).block
   let stop_ms := (← IO.monoMsNow) - t0

@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
 import Lanes.Check
+import Lanes.Proofs
 
 /-! # The lease worker in the service model: two workers on one table, with crashes and unknown outcomes -/
 
@@ -140,6 +141,29 @@ def starved :=
     { model with next := fun w => model.next { w with faults := { w.faults with storeFails := 1 } } }
   Check.live forever (Service.fairness app) [Lease.finishes (Lease.jobs q ref ·.db) 1]
 
+/-! ## The theorems, of the model these checks run -/
+
+instance : q.payload.Lawful := inferInstanceAs Payload.text.Lawful
+
+theorem table_idWell : Queue.IdWell ref (table [1]) := .of_all (by decide +kernel)
+
+/-- `Lease.oneLease` of this model: its table, application and hook meet the theorem's premises,
+whatever the faults and the answers. -/
+theorem one_lease (faults : Service.Faults) (said : List Said) :
+    ((Service.model (app faults said)).toSpecWith fun w => Lease.fits ref w.db).Invariant fun w =>
+      Lease.OneLease (view w) = true ∧ Lease.LeasesApart (view w) = true :=
+  Lease.oneLease (fun _ => rfl) (Queue.standalone_clash_same q.name) table_idWell
+    (Queue.standalone_keyNoClash q.name table_idWell (by decide +kernel))
+    (.of_all (by decide +kernel)) (fun _ => trivial) fun _ _ => Queue.LeaseKeepsM.pure ref ()
+
+/-- `Lease.doneAnswered` of this model: `Idempotent.server` records what `classify` reads as
+`ok`, a refusal of a repeat not being one. -/
+theorem done_answered (faults : Service.Faults) (said : List Said) :
+    (Service.model (app faults said)).toSpec.Invariant fun w => Lease.DoneAnswered (view w) = true :=
+  Lease.doneAnswered (fun _ => rfl) table_idWell (q.not_doneM_of_all (by decide +kernel))
+    (Lease.records effects _ _ fun a h => by cases a <;> simp_all [cfg, classify])
+    (fun _ => trivial) (fun _ _ => Queue.KeepsM.pure q ref ()) fun _ _ => Queue.KeepsDoneM.pure q ref ()
+
 def tests (_ : Unit) : List (String × Bool) :=
   let safe := safety
   [ ("lease worker: two workers, a crash, an unanswered store call and an unanswered attempt", safe.ok),
@@ -153,6 +177,14 @@ def tests (_ : Unit) : List (String × Bool) :=
           .sometimes "a repeat refused is tried again, and the job fails with its attempts used"
             fun w => (job w).any fun j => j.status == .failed && j.note == "busy" ]).ok),
     ("lease worker: without idempotency keys a run has two effects", unkeyed.failure.isSome),
+    ("lease worker: a round starts with room for what batch_max leaves, and none at batch_max or beside a round",
+      let cfg := { jobsCfg with batch_max := 2 }
+      let attempt : Lease.Start String := .attempt
+        { id := 1, key := "k1", work := "w", due_ms := 0, status := .pending, attempts := 1, lease := 1 }
+      let round : Lease.Start String := .round 2
+      Lease.next cfg ([] : List (Lease.Start String)) == some (.round 2)
+        && Lease.next cfg [attempt] == some (.round 1)
+        && Lease.next cfg [attempt, attempt] == none && Lease.next cfg [round] == none),
     ("lease worker: batch_max 1 leaves a second due job to the other worker",
       (batches 2 1 [.sometimes "each worker attempts one job" fun w =>
         workerAttempts w 0 == 1 && workerAttempts w 1 == 1]).ok),
