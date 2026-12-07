@@ -210,7 +210,7 @@ theorem withOutside_invariant_of_search [DecidableEq S] [DecidableEq In] [Decida
   letI : BEq (World S In Out × D) := instBEqOfDecidableEq
   have hspec := Lanes.Check.search_ok_spec_invariant hok hp
   have href : Refines (p.withOutsideModel o cfg samples).toSpec
-      ((p.withOutsideModel o cfg samples).toSpecWith opts.constraint) Eq :=
+      ((p.withOutsideModel o cfg samples).constrainedSpec opts.constraint) Eq :=
     { init := fun wd hw => ⟨wd, ⟨hw, hunc wd⟩, rfl⟩
       step := fun wd _ ev wd' hR htr => by
         subst hR

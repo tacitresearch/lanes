@@ -102,14 +102,14 @@ structure Result (α : Type) where
   asked : List Var
 
 /-- Run with the answers `get` gives, in any monad: `Id` for the model, `IO` for the process. -/
-def runM {m : Type → Type} [Monad m] (get : String → m (Option String)) :
+def runIn {m : Type → Type} [Monad m] (get : String → m (Option String)) :
     Reader α → m (Result α)
   | .pure a => return { value := a, problems := [], asked := [] }
   | .ask v k => do
-    let r ← runM get (k (← get v.name))
+    let r ← runIn get (k (← get v.name))
     return { r with asked := v :: r.asked }
   | .problem p next => do
-    let r ← runM get next
+    let r ← runIn get next
     return { r with problems := p :: r.problems }
 
 /-- The value, or every problem if there is one. -/
@@ -117,7 +117,7 @@ def Result.toExcept (res : Result α) : Except (List Problem) α :=
   if res.problems.isEmpty then .ok res.value else .error res.problems
 
 def run (vars : Vars) (r : Reader α) : Result α :=
-  Id.run (r.runM fun name => vars.get name)
+  Id.run (r.runIn fun name => vars.get name)
 
 end Reader
 

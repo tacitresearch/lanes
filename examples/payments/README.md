@@ -71,10 +71,10 @@ not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER
   `Config.hook?` reads the charge back from a webhook's event, and reads nothing from a payment
   without the shop's name.
 - `Shop/Services/Stripe.lean`: example-local Stripe PaymentIntents client and webhook verifier.
-- `Shop/Web.lean`: the shop over HTTP (`Http.Effect.EffectRouter`), mapping 4-way `Db.Outcome`
+- `Shop/Web.lean`: the shop over HTTP (`Http.Effect.Router`), mapping 4-way `Db.Outcome`
   (including `409` on `Idempotency-Key` payload mismatch). A webhook is verified (`Stripe.verified`)
   against the time the server stamped on the request.
-- `Shop/Serve.lean` serves `Web.router` directly on per-core loops (`Http.App.serveEffect`) and
+- `Shop/Serve.lean` serves `Web.router` directly on per-core loops (`Http.App.serve`) and
   starts the charge worker (`Db.Worker.start`). It decides nothing.
 - `Main.lean` reads the environment into `Serve.Deployment`.
 
@@ -89,6 +89,9 @@ not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER
   and payload is idempotent (`Shop.placeOrder_idempotent`), reusing a key with a different payload
   aborts with `ShopError.keyPayloadMismatch` (`Shop.placeOrder_payload_mismatch`), and an abort in
   `onChargeFinished` rolls back the enclosing job finish atomically (`Shop.onChargeFinished_atomic`).
+  Beside tasks that commit only an order placed or a webhook, no two attempts in flight are of one
+  charge under one lease, and a charge recorded done had its call answered (`Proofs/Leases.lean`:
+  `Shop.charges_oneLease`, `Shop.charges_doneAnswered`).
   A webhook about the payment the shop made for a charge names that charge, another shop's says
   nothing, and a webhook changes only an order of its payment's amount (`Shop.hook?_create`,
   `Shop.hook?_other`, `Shop.hook?_named`, `Shop.settle_amount`). A charge is failed at once when

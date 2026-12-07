@@ -35,8 +35,8 @@ lanes_data schema ShelfDb where
 instance : Hashable ShelfDb where
   hash db := hash db.uploads
 
-abbrev ShelfQuery := QueryM ShelfDb
-abbrev ShelfTxn := TxnM ShelfDb
+abbrev ShelfQuery := QueryM ShelfDb String
+abbrev ShelfTxn := TxnM ShelfDb String
 
 inductive Request where
   | list (who : String) (at_s : Nat)

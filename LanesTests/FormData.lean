@@ -53,8 +53,8 @@ def request (b : String) (parts : List Part) : Request :=
 def uploadRoute : TypedRoute Unit := TypedRoute.post (.seg "upload")
 
 /-- Answers a form with its text fields and the name, type and size of its file. -/
-def formRouter : Http.Effect.EffectRouter (Db.QueryM Unit) (Db.TxnM Unit) :=
-  (Http.Effect.EffectRouter.empty (Q := Db.QueryM Unit) (Cmd := Db.TxnM Unit)).mount
+def formRouter : Http.Effect.Router (Db.QueryM Unit String) (Db.TxnM Unit String) :=
+  (Http.Effect.Router.empty (Q := Db.QueryM Unit String) (Cmd := Db.TxnM Unit String)).mount
     ({ endpoints := [
         Http.Effect.Endpoint.eff "upload" uploadRoute
           (policy := { csrf := false, securityHeaders := false })
@@ -62,11 +62,11 @@ def formRouter : Http.Effect.EffectRouter (Db.QueryM Unit) (Db.TxnM Unit) :=
             let file := (ctx.request.file? "upload").map fun p =>
               s!"{p.filename?.getD "?"} {p.contentType?.getD "?"} {p.body.size}"
             .pure (.text s!"{ctx.request.form} {file}"))] } :
-      Http.Effect.SubRouter (Db.QueryM Unit) (Db.TxnM Unit) Unit)
+      Http.Effect.SubRouter (Db.QueryM Unit String) (Db.TxnM Unit String) Unit)
 
 def tests : List (String × Bool) :=
   let chromeParts := parse {} chromeBoundary chrome
-  let lb : Http.Effect.Loopback (Db.QueryM Unit) (Db.TxnM Unit) Unit :=
+  let lb : Http.Effect.Loopback (Db.QueryM Unit String) (Db.TxnM Unit String) Unit :=
     { router := formRouter
       runQuery := fun m db q => match q.runQuery m db with | .ok a => .ok a | .error e => .aborted e
       runCmd := fun m ids db t => match t.run m ids 0 db with | .ok a => .ok a | .error e => .aborted e

@@ -623,10 +623,10 @@ inductive OAuthExt : Type → Type where
   | callback (name : String) (req : Http.Request) :
       OAuthExt (Except OAuth.Refusal Identity × (Http.Response → Http.Response))
 
-def oauthRouter : Http.Effect.EffectRouter (Db.QueryM OAuthDummyDb) (Db.TxnM OAuthDummyDb) OAuthExt :=
+def oauthRouter : Http.Effect.Router (Db.QueryM OAuthDummyDb String) (Db.TxnM OAuthDummyDb String) OAuthExt :=
   open Http Http.Effect in
   let openPolicy : RoutePolicy := { csrf := false, securityHeaders := false }
-  let sub : SubRouter (Db.QueryM OAuthDummyDb) (Db.TxnM OAuthDummyDb) Unit OAuthExt := {
+  let sub : SubRouter (Db.QueryM OAuthDummyDb String) (Db.TxnM OAuthDummyDb String) Unit OAuthExt := {
     endpoints := [
       .eff "root" (TypedRoute.get .root) openPolicy (fun () () _ => .pure (.text "who?" 401)),
       .eff "begin" (TypedRoute.get ("sign-in" /> .slug)) openPolicy fun slug () _ =>
@@ -640,7 +640,7 @@ def oauthRouter : Http.Effect.EffectRouter (Db.QueryM OAuthDummyDb) (Db.TxnM OAu
             name={(id.name.map (·.val)).getD "-"}")
     ]
   }
-  EffectRouter.empty.mount sub
+  Router.empty.mount sub
 
 def runOAuthExt (signIn : SignIn) : ∀ {β : Type}, OAuthExt β → IO β
   | _, .begin name => do
@@ -658,7 +658,7 @@ def runOAuthExt (signIn : SignIn) : ∀ {β : Type}, OAuthExt β → IO β
 def serveOAuth (signIn : SignIn) : Async Http.Running := do
   let mem ← Db.Memory.Database.new
   Http.serve
-    (Http.App.serveEffect oauthRouter ((mem.store OAuthDummyDb String).backend id)
+    (Http.App.serve oauthRouter (mem.store OAuthDummyDb String) id
       (opts := { runExt := runOAuthExt signIn }))
     { port := 0, cores := 1 }
 

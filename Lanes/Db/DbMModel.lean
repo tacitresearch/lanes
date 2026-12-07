@@ -114,27 +114,27 @@ inductive Step {D E : Type} {Cmd : Type → Type} (exec : Exec D E Cmd) :
           crashes := w.crashes + 1 }
 
 /-- Commands of `h` run by `DbM.run` on the typed state. -/
-def leanExec {S E : Type} [Tables S] {Cmd : Type → Type} (h : CmdHandlerE S E Cmd) :
+def leanExec {S E : Type} [Tables S] {Cmd : Type → Type} (h : CmdHandler S E Cmd) :
     Exec S E Cmd := fun cmd m ids db =>
   some (((h.run cmd).run m ids 0 db).map fun (a, db', _) => (a, db'))
 
 /-- Commands of `h` run by `DbM.runViaSql` on the raw database; a refused or failed run is
 neither a commit nor a typed abort. -/
-def sqlExec {S E : Type} [Tables S] {Cmd : Type → Type} (h : CmdHandlerE S E Cmd) :
+def sqlExec {S E : Type} [Tables S] {Cmd : Type → Type} (h : CmdHandler S E Cmd) :
     Exec Db E Cmd := fun cmd m ids raw =>
   match (h.run cmd).runViaSql m ids 0 raw with
   | .ok (a, raw', _) => some (.ok (a, raw'))
   | .error (.aborted e) => some (.error e)
   | .error (.sql _) => none
 
-/-- Store-level `Lanes.Model.Spec` for `h : CmdHandlerE S E Cmd` starting from `initDb`. -/
-def spec {S E : Type} [Tables S] {Cmd : Type → Type} (h : CmdHandlerE S E Cmd) (initDb : S) :
+/-- Store-level `Lanes.Model.Spec` for `h : CmdHandler S E Cmd` starting from `initDb`. -/
+def spec {S E : Type} [Tables S] {Cmd : Type → Type} (h : CmdHandler S E Cmd) (initDb : S) :
     Spec (Snapshot S E Cmd) (Event E Cmd) where
   init w := w = { db := initDb }
   Tr := Step (leanExec h)
 
 /-- SQL-level store `Spec` running every `DbM` command via `DbM.runViaSql` from raw `initRaw`. -/
-def sqlSpec {S E : Type} [Tables S] {Cmd : Type → Type} (h : CmdHandlerE S E Cmd) (initRaw : Db) :
+def sqlSpec {S E : Type} [Tables S] {Cmd : Type → Type} (h : CmdHandler S E Cmd) (initRaw : Db) :
     Spec (Snapshot Db E Cmd) (Event E Cmd) where
   init w := w = { db := initRaw }
   Tr := Step (sqlExec h)

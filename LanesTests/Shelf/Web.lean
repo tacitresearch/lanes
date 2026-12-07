@@ -7,8 +7,8 @@ import LanesTests.Shelf.Files
 import Lanes.Services.S3
 
 /-!
-The edge of the shelf: typed `EffectRouter` with `ShelfExt` for S3 `HEAD` and OAuth sign-in,
-served on per-core event loops via `Http.App.serveEffect`.
+The edge of the shelf: typed `Router` with `ShelfExt` for S3 `HEAD` and OAuth sign-in,
+served on per-core event loops via `Http.App.serve`.
 -/
 
 namespace Shelf
@@ -149,7 +149,7 @@ def UploadPage (s : Settings) (who : Member) (file : Int64) (at_s : Nat) : Html 
 
 def Message (title text : String) : Html := Layout [<h2>{title}</h2>, <p>{text}</p>]
 
-/-! ## `EffectRouter` & external effects -/
+/-! ## `Router` & external effects -/
 
 inductive ShelfExt : Type → Type where
   | headObject (file : Nat) : ShelfExt (Option Nat)
@@ -184,7 +184,7 @@ def checkSigned (s : Settings) (r : Http.Request) : Except Http.Response Member 
     else .error (.text "forbidden\n" 403)
 
 def router (s : Settings) (config : Config := {}) :
-    Http.Effect.EffectRouter ShelfQuery ShelfTxn ShelfExt String :=
+    Http.Effect.Router ShelfQuery ShelfTxn ShelfExt String :=
   let openPolicy : Http.RoutePolicy := { csrf := false, securityHeaders := false }
   let sub : Http.Effect.SubRouter ShelfQuery ShelfTxn Unit ShelfExt String := {
     endpoints := [
@@ -223,7 +223,7 @@ def router (s : Settings) (config : Config := {}) :
           return clear (homeResp.setCookie (cookie s tok))
     ]
   }
-  Http.Effect.EffectRouter.empty.mount sub
+  Http.Effect.Router.empty.mount sub
 
 /-! ## External effect runner -/
 
@@ -257,11 +257,11 @@ structure Deployment where
   server : Http.ServerConfig
   signIn : OAuth.SignIn.Config
 
-/-- Serve the shelf on any `EffectBackend` (Memory, SQLite, or PostgreSQL). -/
-def start (backend : Http.Cores.EffectBackend ShelfQuery ShelfTxn String) (d : Deployment) :
+/-- Serve the shelf on any store (memory, SQLite, or PostgreSQL). -/
+def start (store : Db.Store ShelfDb String) (d : Deployment) :
     Async (Except (List String) Http.Running) := do
   let signIn ← OAuth.SignIn.start d.signIn
   let opts : Http.EffectOptions ShelfExt := { runExt := runExt d.settings signIn }
-  return .ok (← Http.serve (Http.App.serveEffect (router d.settings d.config) backend opts) d.server)
+  return .ok (← Http.serve (Http.App.serve (router d.settings d.config) store id (opts := opts)) d.server)
 
 end Shelf

@@ -9,7 +9,7 @@ import LanesTests.Memory
 /-!
 The store in memory (`Lanes/Web/IO/Memory.lean`): typed `DbM` transactions, queries, `watchQuery`,
 `runRawQuery`, schema declaration & drift rejection, non-monotonic `freshId` blocks, on-loop
-HTTP serving via `EffectRouter`, `Counts` tallies, and `Choice.of` parsing.
+HTTP serving via `Router`, `Counts` tallies, and `Choice.of` parsing.
 -/
 
 namespace LanesTests.MemoryStore
@@ -31,21 +31,21 @@ lanes_data structure FlagRow where
 lanes_data schema StoreSchema where
   counts : String => CountRow := counts
 
-def addTxn : TxnM StoreSchema Int64 := do
+def addTxn : TxnM StoreSchema String Int64 := do
   let cur := (← StoreSchema.countsRef.get "n").map (·.value) |>.getD 0
   let next := cur + 1
   discard <| StoreSchema.countsRef.upsert { name := "n", value := next }
   return next
 
-def readQuery : QueryM StoreSchema Int64 := do
+def readQuery : QueryM StoreSchema String Int64 := do
   return (← StoreSchema.countsRef.get "n").map (·.value) |>.getD 0
 
-def failTxn : TxnM StoreSchema Int64 := do
+def failTxn : TxnM StoreSchema String Int64 := do
   discard <| StoreSchema.countsRef.upsert { name := "n", value := 999 }
   DbM.abort "no"
 
-def router : EffectRouter (QueryM StoreSchema) (TxnM StoreSchema) :=
-  (EffectRouter.empty (Q := QueryM StoreSchema) (Cmd := TxnM StoreSchema)).mount
+def router : Router (QueryM StoreSchema String) (TxnM StoreSchema String) :=
+  (Router.empty (Q := QueryM StoreSchema String) (Cmd := TxnM StoreSchema String)).mount
     ({ endpoints := [
         Endpoint.eff "add" (TypedRoute.get (.seg "add"))
           (policy := { csrf := false, securityHeaders := false })
@@ -61,7 +61,7 @@ def router : EffectRouter (QueryM StoreSchema) (TxnM StoreSchema) :=
             | .ok n => return .text s!"{n}"
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500)] } :
-      SubRouter (QueryM StoreSchema) (TxnM StoreSchema) Unit)
+      SubRouter (QueryM StoreSchema String) (TxnM StoreSchema String) Unit)
 
 def get (port : UInt16) (path : String) : IO (Nat × String) := do
   let r ← Client.fetch port { method := .get, path := [path] }
@@ -114,7 +114,7 @@ def tables : IO (List (String × Bool)) := do
       (unread matches .failed _) && afterUnread == .ok 0) ]
 
 def ids : IO (List (String × Bool)) := do
-  let draw2 : TxnM StoreSchema (List Int64) := do
+  let draw2 : TxnM StoreSchema String (List Int64) := do
     let a ← DbM.freshId
     let b ← DbM.freshId
     return [a, b]
@@ -143,7 +143,7 @@ def served : IO (List (String × Bool)) := do
     | return [("memory store: schema declares for serving", false)]
   let family (name : String) : Metrics.Family := { name, help := name, series := .gauge [([], 1)] }
   let loops ← Http.serve
-    (App.serveEffect router ((store.store StoreSchema String).backend id)
+    (App.serve router (store.store StoreSchema String) id
       (opts := { metrics := do return (← store.metrics) ++ [family "test_extra"] }))
     { port := 0, cores := 2
       ops := { metricsPath := some "/metrics", metrics := pure [family "test_given"] } }
@@ -157,7 +157,7 @@ def served : IO (List (String × Bool)) := do
     && at_ "lanes_store_calls_total" < at_ "test_extra" && at_ "test_extra" < page.length
   let tally := (← counts.read).get "txn"
   return [
-    ("memory store: served on loops via EffectRouter, a core each",
+    ("memory store: served on loops via Router, a core each",
       loops.cores == 2 && addedOnLoops == (200, "1") && readOnLoops == (200, "1")),
     ("memory store: metrics page shows config families, store counts, then app families", ordered),
     ("memory store: counts record core transactions accurately",

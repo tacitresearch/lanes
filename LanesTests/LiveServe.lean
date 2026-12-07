@@ -6,7 +6,7 @@ import Lanes
 import Lanes.Testing
 import LanesTests.HttpPieces
 
-/-! Live routes served over HTTP on `EffectRouter` + `App.serveEffect` using stateless POST +
+/-! Live routes served over HTTP on `Router` + `App.serve` using stateless POST +
 `?sub=<handle>` subscriptions (`Lanes/Web/IO/Live.lean`): live tokens, version and `lanes-rewatch`
 headers, push-on-notify invalidations, in-place upsert/remove/close, DB-backed `checkAuth`
 revocation, token/session expiry, 2-instance stateless `__lanes_live` cookie hydration, bounds,
@@ -31,14 +31,14 @@ def notes : TableOf (Int64 × String) where
   ofRow | [.int i, .text b] => some (i, b) | _ => none
   ofRow_toRow _ := rfl
 
-def readQ (id : Int64) : QueryM LiveNotesDb (Option LiveNoteRow) :=
+def readQ (id : Int64) : QueryM LiveNotesDb String (Option LiveNoteRow) :=
   LiveNotesDb.notesRef.get id
 
-def spanQ : Nat → QueryM LiveNotesDb (Option LiveNoteRow)
+def spanQ : Nat → QueryM LiveNotesDb String (Option LiveNoteRow)
   | 0 => pure none
   | n + 1 => do discard <| readQ (Int64.ofNat n); spanQ n
 
-def writeTxn (id : Int64) (body : String) : TxnM LiveNotesDb Unit :=
+def writeTxn (id : Int64) (body : String) : TxnM LiveNotesDb String Unit :=
   discard <| LiveNotesDb.notesRef.upsert { id, body }
 
 def withLiveHeaders (resp : Response) (tok? : Option LiveToken) : Response :=
@@ -54,8 +54,8 @@ def withLiveHeaders (resp : Response) (tok? : Option LiveToken) : Response :=
     | some v => r.withHeader "lanes-version" v
     | none => r
 
-def router : EffectRouter (QueryM LiveNotesDb) (TxnM LiveNotesDb) :=
-  (EffectRouter.empty (Q := QueryM LiveNotesDb) (Cmd := TxnM LiveNotesDb)).mount
+def router : Router (QueryM LiveNotesDb String) (TxnM LiveNotesDb String) :=
+  (Router.empty (Q := QueryM LiveNotesDb String) (Cmd := TxnM LiveNotesDb String)).mount
     ({ endpoints := [
         Endpoint.eff "note" (TypedRoute.get ("notes" /> .slug))
           (policy := { csrf := false, securityHeaders := false })
@@ -89,7 +89,7 @@ def router : EffectRouter (QueryM LiveNotesDb) (TxnM LiveNotesDb) :=
               | .aborted e | .unknown e => return .text e 500
               | .failed e => return .text e.describe 500
             | none => .pure (.text "not found\n" 404))] } :
-      SubRouter (QueryM LiveNotesDb) (TxnM LiveNotesDb) Unit)
+      SubRouter (QueryM LiveNotesDb String) (TxnM LiveNotesDb String) Unit)
 
 def key : ByteArray := "a key of the tests, thirty-two bytes".toUTF8
 
@@ -129,12 +129,12 @@ def subWatch (port : UInt16) (tokens : List String) (enough : List Sse.Event →
   | some (.subscribed h _ _ _) => subStream port h enough onEvent timeout_ms
   | _ => return []
 
-/-- The tests on any `EffectBackend` + `Announcements` (Memory, PostgreSQL, or SQLite). -/
+/-- The tests on any store + `Announcements` (Memory, PostgreSQL, or SQLite). -/
 def serving (label : String)
-    (backend : Cores.EffectBackend (QueryM LiveNotesDb) (TxnM LiveNotesDb))
+    (store : Db.Store LiveNotesDb String)
     (ann : Announcements) (settle_ms : Nat) : IO (List (String × Bool)) := do
   let running ← Http.serve
-    (App.serveEffect router backend
+    (App.serve router store id
       (opts := { live := { keys := [⟨0, Hmac.Key.of key⟩], recheck_ms := 600000 }
                  announcements := some ann }))
     { port := 0, poll_ms := 20 }
@@ -150,9 +150,15 @@ def serving (label : String)
     if e.event == some "watching" && !(← wrote.get) then
       wrote.set true
       discard <| get port ["write", "1", "b"]
+  -- `told` may have been told of write "a", heard after its watch; `token` did not see "b", so a watch under it is told once "b" is heard.
+  let heard ← subWatch port [token] (fun es => !(named "changed" es).isEmpty)
   let fresh := ((← get port ["notes", "1"]).header? Live.tokenHeader).getD ""
-  let untouched ← subWatch port [fresh] (fun _ => false) (timeout_ms := 500) fun e => do
-    if e.event == some "watching" then discard <| get port ["write", "9", "z"]
+  let nine := ((← get port ["notes", "9"]).header? Live.tokenHeader).getD ""
+  let wroteNine ← IO.mkRef false
+  let apart ← subWatch port [fresh, nine] (fun es => !(named "changed" es).isEmpty) fun e => do
+    if e.event == some "watching" && !(← wroteNine.get) then
+      wroteNine.set true
+      discard <| get port ["write", "9", "z"]
   -- POST subscription handle API: create, attach via ?sub=<handle>, in-place upsert without SSE teardown, remove, close.
   let subTok1 := ((← get port ["notes", "1"]).header? Live.tokenHeader).getD ""
   let subTok2 := ((← get port ["notes", "2"]).header? Live.tokenHeader).getD ""
@@ -185,7 +191,7 @@ def serving (label : String)
       headers := [(Live.watchingHeader, (small.header? Live.tokenHeader).getD "")] }
   running.stop.block
   let rechecking ← Http.serve
-    (App.serveEffect router backend
+    (App.serve router store id
       (opts := { live := { keys := [⟨0, Hmac.Key.of key⟩], recheck_ms := 200 }
                  announcements := some ann }))
     { port := 0, poll_ms := 20 }
@@ -195,7 +201,7 @@ def serving (label : String)
   let rechecked ← subWatch port [quiet] (fun es => !(named "changed" es).isEmpty)
   rechecking.stop.block
   let capped ← Http.serve
-    (App.serveEffect router backend
+    (App.serve router store id
       (opts := { live := { keys := [⟨0, Hmac.Key.of key⟩], cfg := { conns_max := 1 }, recheck_ms := 600000 }
                  announcements := some ann }))
     { port := 0, poll_ms := 20 }
@@ -220,7 +226,7 @@ def serving (label : String)
   capped.stop.block
   -- SSE token expiry re-check on subsequent pulls: token valid for 2 s stops stream once expired.
   let expSrv ← Http.serve
-    (App.serveEffect router backend
+    (App.serve router store id
       (opts := { live := { keys := [⟨0, Hmac.Key.of key⟩], token_s := 2, recheck_ms := 600000 }
                  announcements := some ann }))
     { port := 0, poll_ms := 50 }
@@ -232,7 +238,7 @@ def serving (label : String)
   -- SSE session re-check on subsequent pulls: a session that ends mid-stream triggers denied.
   let sessEnd := (← Clock.wallMs) / 1000 + (settle_ms + 999) / 1000 + 2
   let sessSrv ← Http.serve
-    (App.serveEffect router backend
+    (App.serve router store id
       (opts := { live := { keys := [⟨0, Hmac.Key.of key⟩], recheck_ms := 600000
                            sessionOf := fun req => if req.arrived_ms / 1000 < sessEnd then "sess-1" else "" }
                  announcements := some ann }))
@@ -245,7 +251,7 @@ def serving (label : String)
   -- DB-backed auth revocation (checkAuth): revoking a session emits `expired` on open SSE and returns 401 on POST.
   let revokedRef ← IO.mkRef false
   let revSrv ← Http.serve
-    (App.serveEffect router backend
+    (App.serve router store id
       (opts := { live := { keys := [⟨0, Hmac.Key.of key⟩], recheck_ms := 600000, revocationCheck_ms := 80
                            sessionOf := fun _ => "sess-rev"
                            checkAuth := some fun sess => do
@@ -281,7 +287,7 @@ def serving (label : String)
     (s!"{label}: the stream opens, and a write to what a route read is told as its index",
       named "watching" told == ["1"] && named "changed" told == ["0"]),
     (s!"{label}: a write to a row a route did not read is not told",
-      named "watching" untouched == ["1"] && named "changed" untouched == []),
+      named "changed" heard == ["0"] && named "watching" apart == ["2"] && named "changed" apart == ["1"]),
     (s!"{label}: POST subscription handle supports create, ?sub= SSE, in-place upsert without teardown, remove, and close",
       subCreateRes.status == 200 && !subHandle.isEmpty && subUpsertWasOk
         && named "watching" subEvents == ["1"] && named "changed" subEvents == ["1"]
@@ -468,7 +474,7 @@ def pushNotifyAndDisconnect : IO (List (String × Bool)) := do
     cfg := { conns_max := 1 }
     tick_ms := 5000, jitter_ms := 0, recheck_ms := 60000, lease_ms := 30000 }
   let server ← Http.serve
-    (App.serveEffect router ((mem.store LiveNotesDb String [lanes_live_notes.table.name]).backend id)
+    (App.serve router (mem.store LiveNotesDb String [lanes_live_notes.table.name]) id
       (opts := { live := liveOpts, announcements := some mem.announcements }))
     { port := 0, cores := 1, tick_ms := 2000 }
   let port := server.port
@@ -509,10 +515,10 @@ def statelessMultiInstance : IO (List (String × Bool)) := do
   let liveOpts : Live.Options := {
     keys := [⟨0, Hmac.Key.of key⟩]
     recheck_ms := 600000 }
-  let backend := (mem.store LiveNotesDb String [lanes_live_notes.table.name]).backend id
-  let srvA ← Http.serve (App.serveEffect router backend (opts := { live := liveOpts, announcements := some mem.announcements }))
+  let store := mem.store LiveNotesDb String [lanes_live_notes.table.name]
+  let srvA ← Http.serve (App.serve router store id (opts := { live := liveOpts, announcements := some mem.announcements }))
     { port := 0, cores := 1, poll_ms := 20 }
-  let srvB ← Http.serve (App.serveEffect router backend (opts := { live := liveOpts, announcements := some mem.announcements }))
+  let srvB ← Http.serve (App.serve router store id (opts := { live := liveOpts, announcements := some mem.announcements }))
     { port := 0, cores := 1, poll_ms := 20 }
   let portA := srvA.port
   let portB := srvB.port
@@ -566,7 +572,7 @@ def statelessMultiInstance : IO (List (String × Bool)) := do
 def live : IO (List (String × Bool)) := do
   let mem ← Memory.Database.new (begin := some ⟨0, by decide⟩)
   discard <| mem.declareSchema LiveNotesDb.schema
-  let base ← serving "live serve" ((mem.store LiveNotesDb String [lanes_live_notes.table.name]).backend id) mem.announcements 300
+  let base ← serving "live serve" (mem.store LiveNotesDb String [lanes_live_notes.table.name]) mem.announcements 300
   return base ++ (← pushNotifyAndDisconnect) ++ (← statelessMultiInstance)
 
 end LanesTests.LiveServe

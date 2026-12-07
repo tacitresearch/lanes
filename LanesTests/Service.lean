@@ -22,8 +22,8 @@ lanes_data schema CounterDb where
 
 deriving instance Hashable for CounterDb
 
-abbrev Q := QueryME CounterDb String
-abbrev Cmd := TxnME CounterDb String
+abbrev Q := QueryM CounterDb String
+abbrev Cmd := TxnM CounterDb String
 abbrev Eff := RouteEff Q Cmd NoExt String Http.Response
 
 def read : Q Int64 := do

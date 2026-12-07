@@ -2,8 +2,8 @@ import Lanes
 import Counter.Domain
 
 /-!
-The HTTP edge of `counter`: typed `EffectRouter`, HTML views with `Form.form`, `Hx.*`, and a live
-region (`data-lanes-live`), served directly on per-core loops via `Http.App.serveEffect`.
+The HTTP edge of `counter`: typed `Router`, HTML views with `Form.form`, `Hx.*`, and a live
+region (`data-lanes-live`), served directly on per-core loops via `Http.App.serve`.
 -/
 
 namespace Counter.Web
@@ -66,7 +66,7 @@ def onOutcome (render : Count → Http.Response) (onLimit : Int64 → Nat → Ht
     .text "The count may or may not have changed. Look at it before trying again.\n" 504
 
 abbrev Router :=
-  Http.Effect.EffectRouter CounterQuery Cmd Http.Effect.NoExt CounterError
+  Http.Effect.Router CounterQuery Cmd Http.Effect.NoExt CounterError
 
 def subRouter (origin : String := "http://127.0.0.1:8080") :
     Http.Effect.SubRouter CounterQuery Cmd Unit Http.Effect.NoExt CounterError where
@@ -98,7 +98,7 @@ def subRouter (origin : String := "http://127.0.0.1:8080") :
   ]
 
 def router (origin : String := "http://127.0.0.1:8080") : Router :=
-  (Http.Effect.EffectRouter.empty).mount (subRouter origin)
+  (Http.Effect.Router.empty).mount (subRouter origin)
 
 /-- Resolve the public origin for same-origin CSRF checks. Ephemeral port `0` requires an explicit
 `origin` because the bound port is unknown before listening. -/
@@ -112,14 +112,14 @@ def defaultOrigin (server : Http.ServerConfig) (origin : Option String) : Except
       let host := if server.host == "0.0.0.0" || server.host == "::" then "localhost" else server.host
       .ok s!"http://{host}:{server.port}"
 
-/-- Serve `router` directly on per-core event loops over any `EffectBackend` (Memory, SQLite, or
-PostgreSQL). -/
-def start (backend : Http.Cores.EffectBackend CounterQuery Cmd CounterError)
+/-- Serve `router` on per-core event loops over any store (memory, SQLite, or PostgreSQL), its
+commands run by `cmdHandler config`. -/
+def start (store : Db.Store CounterDb CounterError) (config : Config)
     (server : Http.ServerConfig) (origin : Option String := none)
     (opts : Http.EffectOptions := {}) : IO (Except (List String) Http.Running) := do
   let origin ← match defaultOrigin server origin with
     | .ok o => pure o
     | .error why => return .error [why]
-  return .ok (← Http.serve (Http.App.serveEffect (router origin) backend opts) server)
+  return .ok (← Http.serve (Http.App.serve (router origin) store (cmdHandler config).run Cmd.kind opts) server)
 
 end Counter.Web

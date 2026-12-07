@@ -68,7 +68,7 @@ structure Tasks (app : App X S E Q A R D OE) where
   World : S → D → Nat → Prop
   Task : S → D → Nat → Seat X S E Q A R → Prop
   Apart : Seat X S E Q A R → Seat X S E Q A R → Prop := fun _ _ => True
-  Txn : S → D → ∀ {β : Type}, TxnME S E β → Prop
+  Txn : S → D → ∀ {β : Type}, TxnM S E β → Prop
   /-- The runs the proof is of: those whose databases all fit. -/
   fits : S → Bool := fun _ => true
   symm : ∀ {a b}, Apart a b → Apart b a
@@ -80,33 +80,33 @@ structure Tasks (app : App X S E Q A R D OE) where
     (∀ y ∈ app.follow x result, Task db d n ⟨y, none, app.task y⟩ ∧
       ∀ z, Task db d n z → Apart ⟨x, c, .done result⟩ z → Apart ⟨y, none, app.task y⟩ z) ∧
     (app.follow x result).Pairwise fun y y' => Apart ⟨y, none, app.task y⟩ ⟨y', none, app.task y'⟩
-  query : ∀ {db d n x c β} {q : QueryME S E β} {k}, World db d n → Task db d n ⟨x, c, .query q k⟩ →
+  query : ∀ {db d n x c β} {q : QueryM S E β} {k}, World db d n → Task db d n ⟨x, c, .query q k⟩ →
     ∀ o, Task db d n ⟨x, c, k o⟩ ∧ ∀ z, Apart ⟨x, c, .query q k⟩ z → Apart ⟨x, c, k o⟩ z
-  watch : ∀ {db d n x c β} {q : QueryME S E β} {k}, World db d n → Task db d n ⟨x, c, .watch q k⟩ →
+  watch : ∀ {db d n x c β} {q : QueryM S E β} {k}, World db d n → Task db d n ⟨x, c, .watch q k⟩ →
     ∀ o, Task db d n ⟨x, c, k o⟩ ∧ ∀ z, Apart ⟨x, c, .watch q k⟩ z → Apart ⟨x, c, k o⟩ z
-  txn : ∀ {db d n x c β} {t : TxnME S E β} {k}, World db d n → Task db d n ⟨x, c, .txn t k⟩ →
+  txn : ∀ {db d n x c β} {t : TxnM S E β} {k}, World db d n → Task db d n ⟨x, c, .txn t k⟩ →
     Txn db d t ∧
     (∀ o, (∀ a, o ≠ .ok a) → Task db d n ⟨x, c, k o⟩ ∧
       ∀ z, Apart ⟨x, c, .txn t k⟩ z → Apart ⟨x, c, k o⟩ z) ∧
     ∀ moment firstId a db' used, t.run moment (ids firstId) 0 db = .ok (a, db', used) →
       fits db' = true → Task db' d n ⟨x, c, k (.ok a)⟩ ∧
         ∀ z, Task db d n z → Apart ⟨x, c, .txn t k⟩ z → Apart ⟨x, c, k (.ok a)⟩ z
-  commit : ∀ {db d n β} {t : TxnME S E β} {moment firstId a db' used}, Txn db d t → World db d n →
+  commit : ∀ {db d n β} {t : TxnM S E β} {moment firstId a db' used}, Txn db d t → World db d n →
     t.run moment (ids firstId) 0 db = .ok (a, db', used) → fits db' = true →
     World db' d n ∧ (∀ z, Task db d n z → Task db' d n z) ∧
-    ∀ {γ : Type} (t' : TxnME S E γ), Txn db d t' → Txn db' d t'
+    ∀ {γ : Type} (t' : TxnM S E γ), Txn db d t' → Txn db' d t'
   send : ∀ {db d n x q deadline_ms k}, World db d n → Task db d n ⟨x, none, .call q deadline_ms k⟩ →
     World db (app.outside.receive d ⟨n, deadline_ms, q⟩) (n + 1) ∧
     Task db (app.outside.receive d ⟨n, deadline_ms, q⟩) (n + 1) ⟨x, some n, .call q deadline_ms k⟩ ∧
     (∀ z, Task db d n z → Task db (app.outside.receive d ⟨n, deadline_ms, q⟩) (n + 1) z) ∧
     (∀ z, Apart ⟨x, none, .call q deadline_ms k⟩ z → Apart ⟨x, some n, .call q deadline_ms k⟩ z) ∧
-    ∀ {γ : Type} (t : TxnME S E γ), Txn db d t →
+    ∀ {γ : Type} (t : TxnM S E γ), Txn db d t →
       Txn db (app.outside.receive d ⟨n, deadline_ms, q⟩) t
   answer : ∀ {db d n x id q deadline_ms k a d'}, World db d n →
     Task db d n ⟨x, some id, .call q deadline_ms k⟩ → app.outside.answer d id a = some d' →
     World db d' n ∧ Task db d' n ⟨x, none, k (.answer a)⟩ ∧ (∀ z, Task db d n z → Task db d' n z) ∧
     (∀ z, Apart ⟨x, some id, .call q deadline_ms k⟩ z → Apart ⟨x, none, k (.answer a)⟩ z) ∧
-    ∀ {γ : Type} (t : TxnME S E γ), Txn db d t → Txn db d' t
+    ∀ {γ : Type} (t : TxnM S E γ), Txn db d t → Txn db d' t
   unanswered : ∀ {db d n x id q deadline_ms k}, World db d n →
     Task db d n ⟨x, some id, .call q deadline_ms k⟩ →
     Task db d n ⟨x, none, k .unknown⟩ ∧
@@ -115,7 +115,7 @@ structure Tasks (app : App X S E Q A R D OE) where
     World db d' n ∧ (∀ z, Task db d n z → Task db d' n z) ∧
     (∀ x ∈ xs, Task db d' n ⟨x, none, app.task x⟩ ∧ ∀ z, Task db d n z → Apart ⟨x, none, app.task x⟩ z) ∧
     (xs.Pairwise fun y y' => Apart ⟨y, none, app.task y⟩ ⟨y', none, app.task y'⟩) ∧
-    ∀ {γ : Type} (t : TxnME S E γ), Txn db d t → Txn db d' t
+    ∀ {γ : Type} (t : TxnM S E γ), Txn db d t → Txn db d' t
 
 namespace Tasks
 
@@ -127,7 +127,7 @@ structure Holds (s : State X S A R D) : Prop where
   task : ∀ r ∈ s.tasks, p.Task s.db s.outside s.nextCall (app.seat r)
   apart : s.tasks.Pairwise fun r r' => p.Apart (app.seat r) (app.seat r')
   fed : ∀ r ∈ s.tasks, Fed r.seen (app.task r.start)
-  lost : ∀ r ∈ s.lost, ∀ {β : Type} (t : TxnME S E β) k, app.left r = .txn t k →
+  lost : ∀ r ∈ s.lost, ∀ {β : Type} (t : TxnM S E β) k, app.left r = .txn t k →
     p.Txn s.db s.outside t
   todo : ∀ x ∈ s.todo, x ∈ app.todo
 
@@ -168,7 +168,7 @@ theorem Holds.replace (h : p.Holds s) {i : Nat} {r r' : Running X S A} (hi : s.t
     (hapart : ∀ z, p.Task s.db s.outside s.nextCall z → p.Apart (app.seat r) z →
       p.Apart (app.seat r') z)
     (hfed : Fed r'.seen (app.task r'.start))
-    (hlost : ∀ r ∈ s'.lost, ∀ {β : Type} (t : TxnME S E β) k, app.left r = .txn t k →
+    (hlost : ∀ r ∈ s'.lost, ∀ {β : Type} (t : TxnM S E β) k, app.left r = .txn t k →
       p.Txn s'.db s'.outside t)
     (htodo : s'.todo = s.todo) : p.Holds s' where
   world := hworld
@@ -231,7 +231,7 @@ theorem Holds.add (h : p.Holds s) {xs : List X} (htasks : s'.tasks = s.tasks ++ 
       ∀ z, p.Task s.db s.outside s.nextCall z → p.Apart ⟨x, none, app.task x⟩ z)
     (hpair : xs.Pairwise fun y y' => p.Apart ⟨y, none, app.task y⟩ ⟨y', none, app.task y'⟩)
     (hlost : s'.lost = s.lost)
-    (hlate : ∀ {γ : Type} (t : TxnME S E γ), p.Txn s.db s.outside t → p.Txn s'.db s'.outside t)
+    (hlate : ∀ {γ : Type} (t : TxnM S E γ), p.Txn s.db s.outside t → p.Txn s'.db s'.outside t)
     (htodo : ∀ x ∈ s'.todo, x ∈ s.todo) : p.Holds s' where
   world := hworld
   task r₀ hr₀ := by
@@ -490,10 +490,10 @@ theorem Holds.next (h : p.Holds s) {l : Label X A OE} (hstep : (l, s') ∈ app.n
 /-- **A proof by tasks holds of the service.** In every state `Service.model` reaches by runs
 whose databases all fit, the world, each task in flight and each two are as the proof says. -/
 theorem invariant :
-    ((model app).toSpecWith fun s => p.fits s.db).Invariant p.Holds := by
+    ((model app).constrainedSpec fun s => p.fits s.db).Invariant p.Holds := by
   refine Lanes.Model.Spec.Invariant.of_inductive ?_ ?_
   · intro s hs
-    simp only [Model.toSpecWith, model, List.mem_singleton] at hs
+    simp only [Model.constrainedSpec, model, List.mem_singleton] at hs
     obtain ⟨rfl, -⟩ := hs
     exact { world := p.init, task := (fun _ hr => nomatch hr), apart := .nil,
             fed := (fun _ hr => nomatch hr), lost := (fun _ hr => nomatch hr),

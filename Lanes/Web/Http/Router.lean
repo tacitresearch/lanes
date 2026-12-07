@@ -21,7 +21,7 @@ public import Lanes.Web.Http.Ops
 public import Lanes.Web.Http.Route
 public import Lanes.Web.Http.Static
 public import Lanes.Web.Http.TrustedProxy
-public import Lanes.Web.Http.WebSocketHandler
+public import Lanes.Web.Http.WebSocketOrigin
 public import Lanes.Web.Http.WebSocketSession
 
 /-!
@@ -46,7 +46,7 @@ Unified effect-algebra HTTP & WebSocket router (`Lanes.Http.Effect`):
 - Pure deterministic `Loopback` executing the entire effect algebra and WebSocket sessions with
   zero sockets and 100% header/finalizer parity with production `Web/IO/Router.lean`.
 
-Soundness theorems are proved in `Lanes/Web/Http/EffectRouterSound.lean`.
+Soundness theorems are proved in `Lanes/Web/Http/RouterSound.lean`.
 -/
 
 @[expose] public section
@@ -55,7 +55,7 @@ namespace Lanes.Http
 
 /-- Verified authentication capability minted by `AuthScheme.authenticate` when a request's
 credentials verify. Handlers taking `AuthenticatedAs U` are invoked only after `AuthMode.required`
-succeeds (`EffectRouter.decide_requires_auth`). -/
+succeeds (`Router.decide_requires_auth`). -/
 structure AuthenticatedAs (U : Type) where
   user : U
   /-- Session identifier that CSRF form tokens are bound to. -/
@@ -241,7 +241,7 @@ structure OutboundHttpResp where
   body : ByteArray := .empty
   deriving DecidableEq, Repr
 
-/-- Empty extension functor (`fun _ => Empty`) used by default in `RouteEff` / `EffectRouter`. -/
+/-- Empty extension functor (`fun _ => Empty`) used by default in `RouteEff` / `Router`. -/
 abbrev NoExt : Type → Type := fun _ => Empty
 
 /-- One step of a pull-based stream producer (`O(1)` RAM streaming). Supports both pure generators
@@ -340,7 +340,7 @@ def WsCalls.expire (now_ms : Nat) (calls : WsCalls) : List ReqId × WsCalls :=
 def wsBusy (corrId : ReqId) : WebSocket.Message := .text s!"ws-busy:{corrId}"
 
 /-- First-class typed WebSocket endpoint with per-connection typed state `S` executed inside
-`EffectRouter`, inheriting the owning `SubRouter`'s `AuthScheme`, CSWSH `OriginPolicy`, and DB
+`Router`, inheriting the owning `SubRouter`'s `AuthScheme`, CSWSH `OriginPolicy`, and DB
 pre-upgrade authorization (`onConnect`). Session limits are the server's
 (`EffectOptions.wsConfig`). -/
 structure WsEndpoint (Q : Type → Type u) (Cmd : Type → Type v) (S : Type := String)
@@ -551,7 +551,7 @@ end RouteEff
 
 /-! ## Request context, DB-backed `AuthScheme`, finalizer, and AuthZ narrowing -/
 
-/-- Typed metadata attached to a request before a route runs inside `EffectRouter`. -/
+/-- Typed metadata attached to a request before a route runs inside `Router`. -/
 structure Ctx (U : Type) where
   request : Request
   client : ClientInfo
@@ -740,7 +740,7 @@ where
           else .pure (scheme.onForbidden ctx.request)
         | _, none => finalize (run none)
 
-/-! ## Typed endpoints, mounted sub-routers, and unified `EffectRouter` -/
+/-! ## Typed endpoints, mounted sub-routers, and unified `Router` -/
 
 /-- One typed route inside a `SubRouter Q Cmd U Ext E`. -/
 structure Endpoint (Q : Type → Type u) (Cmd : Type → Type v) (U : Type)
@@ -833,7 +833,7 @@ def wsRole {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {
     else
       .pure (Http.formatError ctx.request 403 "websocket origin forbidden")
 
-/-- Static assets route inside `EffectRouter` (supporting ETag, `Range`/`206`/`416`,
+/-- Static assets route inside `Router` (supporting ETag, `Range`/`206`/`416`,
 `Last-Modified`, and `Accept-Encoding`). -/
 def static {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U : Type}
     (name : String) (assets : List Static.Asset) : Endpoint Q Cmd U Ext E where
@@ -865,7 +865,7 @@ def SubRouter.under {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type �
 
 /-- User-type-erased mounted endpoint carrying its sub-router's `Cors`, `RateLimit`, middleware,
 and proved policy theorems (`run_maxBody`, `run_requires_auth`, `run_enforces_csrf`,
-`run_enforces_authz`), allowing one `EffectRouter` to mount sub-routers with distinct user types. -/
+`run_enforces_authz`), allowing one `Router` to mount sub-routers with distinct user types. -/
 structure MountedEndpoint (Q : Type → Type u) (Cmd : Type → Type v)
     (Ext : Type → Type := NoExt) (E : Type := String) : Type (max 1 u v) where
   name : String
@@ -1084,7 +1084,7 @@ def SubRouter.mount {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type �
 /-- Unified application router composed from mounted `SubRouter`s, with trusted-proxy resolution,
 trailing-slash policy (`strict | strip | redirect`), CORS, rate-limiting, `Accept`-negotiated
 `404`, and automatic `405 Method Not Allowed` (`Allow`). -/
-structure EffectRouter (Q : Type → Type u) (Cmd : Type → Type v)
+structure Router (Q : Type → Type u) (Cmd : Type → Type v)
     (Ext : Type → Type := NoExt) (E : Type := String) : Type (max 1 u v) where
   endpoints : List (MountedEndpoint Q Cmd Ext E)
   proxy : TrustedProxyConfig := {}
@@ -1094,7 +1094,7 @@ structure EffectRouter (Q : Type → Type u) (Cmd : Type → Type v)
   notFound : Request → Response := fun req => Http.formatError req 404 "not found"
   onMethodNotAllowed : List Method → Request → Response := defaultMethodNotAllowed
 
-namespace EffectRouter
+namespace Router
 
 /-- Shared request normalization run once at the boundary by BOTH `Loopback` and production
 `Cores.Dispatch.prepare`: lowercases header names, runs single-pass `parseMultipart`, and resolves
@@ -1108,23 +1108,23 @@ def empty {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E
     (proxy : TrustedProxyConfig := {})
     (trailingSlash : TrailingSlashPolicy := .strict)
     (cors : Option Cors.Config := none)
-    (rateLimit : Option RateLimitPolicy := none) : EffectRouter Q Cmd Ext E :=
+    (rateLimit : Option RateLimitPolicy := none) : Router Q Cmd Ext E :=
   { endpoints := [], proxy, trailingSlash, cors, rateLimit }
 
 def mount {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U : Type}
-    (router : EffectRouter Q Cmd Ext E) (sub : SubRouter Q Cmd U Ext E) :
-    EffectRouter Q Cmd Ext E :=
+    (router : Router Q Cmd Ext E) (sub : SubRouter Q Cmd U Ext E) :
+    Router Q Cmd Ext E :=
   { router with endpoints := router.endpoints ++ sub.mount }
 
 /-- Normalize a request's path according to `router.trailingSlash`. -/
 def normalizeReq {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E : Type}
-    (router : EffectRouter Q Cmd Ext E) (req : Request) : Request :=
+    (router : Router Q Cmd Ext E) (req : Request) : Request :=
   { req with path := router.trailingSlash.normalize req.path }
 
 /-- First mounted endpoint matching `req` (after trailing-slash normalization, with `HEAD` → `GET`
 fallback). -/
 def findEndpoint {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E : Type}
-    (router : EffectRouter Q Cmd Ext E) (req : Request) :
+    (router : Router Q Cmd Ext E) (req : Request) :
     Option (MountedEndpoint Q Cmd Ext E × RouteEff Q Cmd Ext E Response) :=
   let normReq := router.normalizeReq req
   match router.endpoints.findSome? fun ep => (ep.run router.proxy normReq).map (ep, ·) with
@@ -1135,53 +1135,65 @@ def findEndpoint {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → T
       router.endpoints.findSome? fun ep => (ep.run router.proxy asGet).map (ep, ·)
     else none
 
-/-- Whether `req` is governed by a top-level or mounted sub-router `RateLimitPolicy`. -/
-def hasRateLimitFor {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E : Type}
-    (router : EffectRouter Q Cmd Ext E) (req : Request) : Bool :=
-  router.rateLimit.isSome ||
-    match router.findEndpoint req with
-    | some (ep, _) => ep.rateLimit.isSome
-    | none => false
-
 /-- Deduplicated HTTP methods allowed on `segs` across all mounted sub-routers. -/
 def allowedMethods {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E : Type}
-    (router : EffectRouter Q Cmd Ext E) (segs : List String) : List Method :=
+    (router : Router Q Cmd Ext E) (segs : List String) : List Method :=
   let normSegs := router.trailingSlash.normalize segs
   dedupMethods ((router.endpoints.filter (·.matchPath normSegs)).map (·.method))
 
 /-- Find a sub-router CORS preflight response for a path matching some mounted endpoint. -/
 def subPreflight? {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E : Type}
-    (router : EffectRouter Q Cmd Ext E) (req : Request) : Option Response :=
+    (router : Router Q Cmd Ext E) (req : Request) : Option Response :=
   let normSegs := router.trailingSlash.normalize req.path
   router.endpoints.findSome? fun ep =>
     if ep.matchPath normSegs then ep.cors.bind (·.preflight? req) else none
 
-/-- Decide the `RouteEff` for `req`: enforces top-level/sub-router CORS preflight, trailing-slash
-redirect (`308`), mounted endpoint policies, `405 Method Not Allowed` (`Allow`), and `404`. -/
-def decide {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E : Type}
-    (router : EffectRouter Q Cmd Ext E) (req : Request) : RouteEff Q Cmd Ext E Response :=
-  match router.cors.bind (·.preflight? req) with
-  | some resp => .pure resp
-  | none =>
-    match router.trailingSlash.redirectTarget? req with
-    | some target =>
-      .pure (Cors.applyOpt router.cors req (Response.redirect target 308))
-    | none =>
-      match router.subPreflight? req with
+/-- What the router makes of a request: the endpoint that matched it, if one did, and the effect. -/
+structure Routed (Q : Type → Type u) (Cmd : Type → Type v) (Ext : Type → Type) (E : Type) :
+    Type (max 1 u v) where
+  endpoint : Option (MountedEndpoint Q Cmd Ext E)
+  eff : RouteEff Q Cmd Ext E Response
+
+/-- Match `req` once and decide its `RouteEff`: enforces top-level/sub-router CORS preflight,
+trailing-slash redirect (`308`), mounted endpoint policies, `405 Method Not Allowed` (`Allow`),
+and `404`. -/
+def route {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E : Type}
+    (router : Router Q Cmd Ext E) (req : Request) : Routed Q Cmd Ext E :=
+  let hit := router.findEndpoint req
+  { endpoint := hit.map (·.1)
+    eff :=
+      match router.cors.bind (·.preflight? req) with
       | some resp => .pure resp
       | none =>
-        let eff :=
-          match router.findEndpoint req with
-          | some (_, e) => e
+        match router.trailingSlash.redirectTarget? req with
+        | some target =>
+          .pure (Cors.applyOpt router.cors req (Response.redirect target 308))
+        | none =>
+          match router.subPreflight? req with
+          | some resp => .pure resp
           | none =>
-            let allowed := router.allowedMethods req.path
-            if allowed.isEmpty then .pure (router.notFound req)
-            else .pure (router.onMethodNotAllowed allowed req)
-        match router.cors with
-        | none => eff
-        | some cfg => eff.mapResponse (cfg.apply req)
+            let eff :=
+              match hit with
+              | some (_, e) => e
+              | none =>
+                let allowed := router.allowedMethods req.path
+                if allowed.isEmpty then .pure (router.notFound req)
+                else .pure (router.onMethodNotAllowed allowed req)
+            match router.cors with
+            | none => eff
+            | some cfg => eff.mapResponse (cfg.apply req) }
 
-end EffectRouter
+/-- The `RouteEff` for `req`. -/
+def decide {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E : Type}
+    (router : Router Q Cmd Ext E) (req : Request) : RouteEff Q Cmd Ext E Response :=
+  (router.route req).eff
+
+/-- Whether the request is governed by a top-level or mounted sub-router `RateLimitPolicy`. -/
+def Routed.rateLimited {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E : Type}
+    (routed : Routed Q Cmd Ext E) (router : Router Q Cmd Ext E) : Bool :=
+  router.rateLimit.isSome || routed.endpoint.any (·.rateLimit.isSome)
+
+end Router
 
 /-! ## Pure deterministic `Loopback` executing `RouteEff` and stateful WS sessions -/
 
@@ -1198,14 +1210,14 @@ structure WsSession (Q : Type → Type u) (Cmd : Type → Type v) (E : Type := S
   published : List (String × WebSocket.Message) := []
   closed : Option (Nat × String) := none
 
-/-- Unified pure deterministic interpreter for `EffectRouter Q Cmd Ext E`, running DB queries and
+/-- Unified pure deterministic interpreter for `Router Q Cmd Ext E`, running DB queries and
 transactions (preserving all 4 `Db.Outcome E` outcomes), live queries, password hashing/verification,
 CSPRNG bytes, outbound HTTP mocks, chunked & pull-based streaming, rate-limit buckets, optional
 extension effects `Ext` (defaulting to `Empty.elim` when `Ext = NoExt`), and stateful WebSockets
 with zero sockets. -/
 structure Loopback (Q : Type → Type u) (Cmd : Type → Type v) (Db : Type)
     (Ext : Type → Type := NoExt) (E : Type := String) : Type (max 1 u v) where
-  router : EffectRouter Q Cmd Ext E
+  router : Router Q Cmd Ext E
   runQuery : ∀ {β : Type}, Moment → Db → Q β → Lanes.Db.Outcome E β
   runCmd : ∀ {R : Type}, Moment → (Nat → Int64) → Db → Cmd R → Lanes.Db.Outcome E (R × Db × Nat)
   runExt : ∀ {β : Type}, Ext β → β := by intro β op; exact Empty.elim op
@@ -1278,10 +1290,11 @@ def execEff {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} 
     execEff request lb (k (lb.runExt op))
 
 def checkSubRateLimit {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E Db : Type}
-    (lb : Loopback Q Cmd Db Ext E) (req : Request) : Option Response × Loopback Q Cmd Db Ext E :=
-  match lb.router.findEndpoint req with
+    (lb : Loopback Q Cmd Db Ext E) (endpoint : Option (MountedEndpoint Q Cmd Ext E))
+    (req : Request) : Option Response × Loopback Q Cmd Db Ext E :=
+  match endpoint with
   | none => (none, lb)
-  | some (ep, _) =>
+  | some ep =>
     match ep.rateLimit with
     | none => (none, lb)
     | some rl =>
@@ -1290,14 +1303,14 @@ def checkSubRateLimit {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type 
       let (lim?, tab') := rl.check lb.router.proxy tab req
       (lim?, { lb with subRateLimitTables := lb.subRateLimitTables.insert bucketKey tab' })
 
-/-- Send one `Request` through shared `EffectRouter.prepareRequest` (lowercase headers, single-pass
+/-- Send one `Request` through shared `Router.prepareRequest` (lowercase headers, single-pass
 `parseMultipart`, `Form.overrideMethod`), top-level and sub-router `RateLimitPolicy` checks,
-`router.decide`, and `execEff`. -/
+`router.route`, and `execEff`. -/
 def send {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E Db : Type}
     (lb : Loopback Q Cmd Db Ext E) (request : Request) : Loopback Q Cmd Db Ext E × Response :=
   let baseReq : Request := { request with
     arrived_ms := if request.arrived_ms == 0 then lb.now_ms else request.arrived_ms }
-  let req := EffectRouter.prepareRequest baseReq
+  let req := Router.prepareRequest baseReq
   let (topLim?, topTab) := match lb.router.rateLimit with
     | none => (none, lb.rateLimitTable)
     | some rl => rl.check lb.router.proxy lb.rateLimitTable req
@@ -1305,10 +1318,11 @@ def send {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E 
   match topLim? with
   | some resp => (lb, Cors.applyOpt lb.router.cors req resp)
   | none =>
-    let (subLim?, lb) := lb.checkSubRateLimit req
+    let routed := lb.router.route req
+    let (subLim?, lb) := lb.checkSubRateLimit routed.endpoint req
     match subLim? with
     | some resp => (lb, Cors.applyOpt lb.router.cors req resp)
-    | none => lb.execEff req (lb.router.decide req)
+    | none => lb.execEff req routed.eff
 
 /-- Run a socket's actions: each correlated `.query`/`.txn` is admitted and completed through
 `WsCalls`, and one not admitted is answered `wsBusy`. -/
@@ -1394,7 +1408,7 @@ AuthZ, CSWSH origin, and `onConnect`), and run its `onOpen`: `request` is taken 
 def openWs {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E Db : Type}
     (lb : Loopback Q Cmd Db Ext E) (request : Request) :
     Except (Loopback Q Cmd Db Ext E × Response) (Loopback Q Cmd Db Ext E × WsSession Q Cmd E) :=
-  let req := EffectRouter.prepareRequest { request with
+  let req := Router.prepareRequest { request with
     arrived_ms := if request.arrived_ms == 0 then lb.now_ms else request.arrived_ms }
   lb.openWsEff (lb.router.decide req)
 

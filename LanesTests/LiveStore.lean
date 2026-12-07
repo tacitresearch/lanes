@@ -28,10 +28,10 @@ lanes_data schema LiveDb where
   notes : Int64 => NoteRow := notes
   secrets : Int64 => SecretRow := secrets
 
-def readQ (id : Int64) : QueryM LiveDb (Option NoteRow) := LiveDb.notesRef.get id
-def peekQ (id : Int64) : QueryM LiveDb (Option SecretRow) := LiveDb.secretsRef.get id
+def readQ (id : Int64) : QueryM LiveDb String (Option NoteRow) := LiveDb.notesRef.get id
+def peekQ (id : Int64) : QueryM LiveDb String (Option SecretRow) := LiveDb.secretsRef.get id
 
-def writeTxn (id : Int64) (body : String) : TxnM LiveDb Unit :=
+def writeTxn (id : Int64) (body : String) : TxnM LiveDb String Unit :=
   discard <| LiveDb.notesRef.upsert { id, body }
 
 def within (ms : Nat) (p : IO Bool) : IO Bool := do

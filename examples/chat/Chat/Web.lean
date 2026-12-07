@@ -91,7 +91,7 @@ def onSayOutcome (req : Http.Request) : Db.Outcome ChatError ChatLine → Http.R
   | .unknown _ => .text "The line may or may not have been said.\n" 504
 
 abbrev Router :=
-  Http.Effect.EffectRouter ChatQuery ChatCmd Http.Effect.NoExt ChatError
+  Http.Effect.Router ChatQuery ChatCmd Http.Effect.NoExt ChatError
 
 def subRouter : Http.Effect.SubRouter ChatQuery ChatCmd Unit Http.Effect.NoExt ChatError where
   endpoints := [
@@ -117,6 +117,6 @@ def subRouter : Http.Effect.SubRouter ChatQuery ChatCmd Unit Http.Effect.NoExt C
   ]
 
 def router : Router :=
-  Http.Effect.EffectRouter.empty.mount subRouter
+  Http.Effect.Router.empty.mount subRouter
 
 end Chat.Web

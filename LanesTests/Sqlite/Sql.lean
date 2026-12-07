@@ -30,7 +30,7 @@ def fresh (path : String := ":memory:") : IO Session := do
       let .rows _ ← s.exec (.statement { sql }) | throw (IO.userError s!"sqlite: {sql}")
   return s
 
-def attemptTxn {α : Type} (s : Session) (t : TxnM Db α) : IO (Attempt String α) := do
+def attemptTxn {α : Type} (s : Session) (t : TxnM Db String α) : IO (Attempt String α) := do
   let memo ← IO.mkRef ({} : DbM.IdMemo)
   match ← s.attemptDbM false false {} memo (pure none) (DbMStage.begin false false {} t) with
   | .done a => return a.map (·.1)
@@ -91,7 +91,7 @@ def noteOp (g : Gen) : IO SqlOp := do
     return .scan { table := notes, where_, orderBy, limit := ← g.below 7 }
 
 /-- A `SqlOp` as a `TxnM Db String` answering its result's text. -/
-def opTxn (o : SqlOp) : TxnM Db String :=
+def opTxn (o : SqlOp) : TxnM Db String String :=
   if o.valid then
     if o.writes then
       DbM.write rfl (.unstored {
@@ -149,7 +149,7 @@ def busy : IO (List (String × Bool)) := do
   -- A statement answered busy inside a transaction is rolled back, and the attempt is a conflict.
   let get1 : SqlOp := .get LanesTests.Oracle.Service.Typed.pairs [.int 1, .text "a"]
   let decRow : SqlResult → Except String (Option Row) := fun | .row r => .ok r | _ => .error "row"
-  let kDone : Option Row → TxnM Db (List Out) := fun _ => .pure []
+  let kDone : Option Row → TxnM Db String (List Out) := fun _ => .pure []
   let opStage : DbMStage .write Db String (List Out) := .op get1 decRow kDone 0 [] [] []
   let begunStage : DbMStage .write Db String (List Out) := .begun get1 decRow kDone 0 [] [] []
   let midway := opStage.next false false {} (.error "database is locked" 5)

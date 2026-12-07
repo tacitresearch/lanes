@@ -11,13 +11,13 @@ public import Lanes.Db.Columns
 public import Lanes.Db.TableMap
 
 /-!
-Production single effect-indexed database monad `DbM (.read | .write) Db E α` (`QueryME`, `TxnME`, `QueryM`, `TxnM`)
+Production single effect-indexed database monad `DbM (.read | .write) Db E α` (`QueryM`, `TxnM`)
 over a state stored as tables (`Tables`), whose steps (`ReadOp`, `WriteOp`) carry the proof that
 their SQL agrees with their Lean semantics (`ReadSpec.Sound`, `WriteSpec.Sound`); typed SQL clause
 ASTs (`WhereClause`, `OrderBy`, `SetClause`, `KeysetCursor`) built from `ColOf`, `TableRef` lenses
 carrying `TableCodec` and their place in `Tables.Rep`, `Moment`/`nowMs`, lazy retry-memoized
 `freshId`, read-only applicative `both` pipelining, and the indexed write interface
-(`CmdHandlerE`, `TypedRunnerE`). `Lanes/Db/DbM.lean` builds the operations;
+(`CmdHandler`, `Runner`). `Lanes/Db/DbM.lean` builds the operations;
 weakest preconditions, `db_wp` and `DbM.runViaSql_eq_run` live in `Lanes/Db/DbMSound.lean`.
 -/
 
@@ -654,11 +654,11 @@ inductive Effect where
   | write
   deriving DecidableEq, Repr
 
-/-- Single effect-indexed monad for both read-only `QueryM`/`QueryME` (`Effect.read`) and
-`SERIALIZABLE` `TxnM`/`TxnME` (`Effect.write`), parameterized by typed abort error `E`.
+/-- Single effect-indexed monad for both read-only `QueryM` (`Effect.read`) and
+`SERIALIZABLE` `TxnM` (`Effect.write`), parameterized by typed abort error `E`.
 `freshIdK` and `write` carry `eff = .write` so they are statically excluded from read-only queries,
 while `bothK` carries `eff = .read` so applicative 1-RTT pipelining is statically restricted to
-read-only branches (lift into `TxnME` via `DbM.liftQuery`). -/
+read-only branches (lift into `TxnM` via `DbM.liftQuery`). -/
 inductive DbM (eff : Effect) (Db : Type) [Tables Db] (E : Type) : Type → Type 1 where
   | pure {α} : α → DbM eff Db E α
   | abort {α} : E → DbM eff Db E α
@@ -669,10 +669,8 @@ inductive DbM (eff : Effect) (Db : Type) [Tables Db] (E : Type) : Type → Type 
   | bothK {α β γ} (hr : eff = .read) (left : DbM eff Db E β) (right : DbM eff Db E γ)
       (k : β × γ → DbM eff Db E α) : DbM eff Db E α
 
-abbrev QueryME (Db : Type) [Tables Db] (E α : Type) := DbM .read Db E α
-abbrev TxnME (Db : Type) [Tables Db] (E α : Type) := DbM .write Db E α
-abbrev QueryM (Db : Type) [Tables Db] (α : Type) := DbM .read Db String α
-abbrev TxnM (Db : Type) [Tables Db] (α : Type) := DbM .write Db String α
+abbrev QueryM (Db : Type) [Tables Db] (E α : Type) := DbM .read Db E α
+abbrev TxnM (Db : Type) [Tables Db] (E α : Type) := DbM .write Db E α
 
 /-- Error returned by pure SQL execution (`DbM.runViaSql`): either a typed domain abort `aborted e`
 or a wire/schema/decode error `sql msg`. -/
@@ -743,8 +741,8 @@ def mapError {eff : Effect} {Db E E' α : Type} [Tables Db] (f : E → E') :
   | .write hw op k => .write hw op fun r => mapError f (k r)
   | .bothK hr l r k => .bothK hr (mapError f l) (mapError f r) fun ab => mapError f (k ab)
 
-/-- Embed a read-only `QueryME` into a read-write `TxnME`. -/
-def liftQuery {Db E α : Type} [Tables Db] : QueryME Db E α → TxnME Db E α
+/-- Embed a read-only `QueryM` into a read-write `TxnM`. -/
+def liftQuery {Db E α : Type} [Tables Db] : QueryM Db E α → TxnM Db E α
   | .pure a => .pure a
   | .abort e => .abort e
   | .moment k => .moment fun m => liftQuery (k m)
@@ -754,25 +752,25 @@ def liftQuery {Db E α : Type} [Tables Db] : QueryME Db E α → TxnME Db E α
   | .bothK _ l r k =>
     (liftQuery l).bind fun a => (liftQuery r).bind fun b => liftQuery (k (a, b))
 
-/-- Read the current `Moment` (wall time and trace seed) in either `QueryME` or `TxnME`. -/
+/-- Read the current `Moment` (wall time and trace seed) in either `QueryM` or `TxnM`. -/
 def getMoment {eff : Effect} {Db E : Type} [Tables Db] : DbM eff Db E Moment :=
   .moment .pure
 
-/-- Wall time in Unix epoch milliseconds as `Int64`, available in both `QueryME` and `TxnME`. -/
+/-- Wall time in Unix epoch milliseconds as `Int64`, available in both `QueryM` and `TxnM`. -/
 def nowMs {eff : Effect} {Db E : Type} [Tables Db] : DbM eff Db E Int64 :=
   .moment fun m => .pure (Int64.ofNat m.now_ms)
 
 /-- Allocate a fresh `Int64` identifier inside a write transaction (lazy and retry-memoized at
 runtime; universally quantified in `wp`, `wpTotal`, and `wpResult`). -/
-def freshId {Db E : Type} [Tables Db] : TxnME Db E Int64 :=
+def freshId {Db E : Type} [Tables Db] : TxnM Db E Int64 :=
   .freshIdK rfl .pure
 
 /-- Applicative pipelining on read-only queries: runs `left` and `right` sequentially in Lean
 semantics, and compiles to 1-RTT heterogeneous extended-query pipelining on PostgreSQL.
-Statically restricted to `QueryME` so writes can never race with pipelined reads; lift into
-`TxnME` via `DbM.liftQuery`. -/
-def both {Db E α β : Type} [Tables Db] (left : QueryME Db E α) (right : QueryME Db E β) :
-    QueryME Db E (α × β) :=
+Statically restricted to `QueryM` so writes can never race with pipelined reads; lift into
+`TxnM` via `DbM.liftQuery`. -/
+def both {Db E α β : Type} [Tables Db] (left : QueryM Db E α) (right : QueryM Db E β) :
+    QueryM Db E (α × β) :=
   .bothK rfl left right .pure
 
 /-! ### Deterministic semantics (`run`), lazy retry-memoized `freshId` (`IdMemo`, `runMemo`),
@@ -799,8 +797,8 @@ def run {eff : Effect} {Db E α : Type} [Tables Db] :
       | .error e => .error e
       | .ok (b, db₂, i₂) => (k (a, b)).run m ids i₂ db₂
 
-/-- Run a read-only `QueryME` (needs no id stream and returns only the answer or typed abort). -/
-def runQuery {Db E α : Type} [Tables Db] (q : QueryME Db E α) (m : Moment) (db : Db) : Except E α :=
+/-- Run a read-only `QueryM` (needs no id stream and returns only the answer or typed abort). -/
+def runQuery {Db E α : Type} [Tables Db] (q : QueryM Db E α) (m : Moment) (db : Db) : Except E α :=
   (q.run m (fun _ => 0) 0 db).map (·.1)
 
 /-- Execute a `DbM` purely through `op.sql` and `op.decode` on a raw `Db` (ignoring `op.eval`
@@ -833,8 +831,8 @@ def runViaSql {eff : Effect} {S E α : Type} [Tables S] :
       | .error e => .error e
       | .ok (b, db₂, i₂) => (k (a, b)).runViaSql m ids i₂ db₂
 
-/-- Run a read-only `QueryME` purely via `op.sql` + `op.decode` on a raw `Db`. -/
-def runQueryViaSql {S E α : Type} [Tables S] (q : QueryME S E α) (m : Moment) (db : Db) :
+/-- Run a read-only `QueryM` purely via `op.sql` + `op.decode` on a raw `Db`. -/
+def runQueryViaSql {S E α : Type} [Tables S] (q : QueryM S E α) (m : Moment) (db : Db) :
     Except (SqlError E) α :=
   (q.runViaSql m (fun _ => 0) 0 db).map (·.1)
 
@@ -890,44 +888,34 @@ end DbM
 
 /-- An indexed write-command interpreter over concrete database `Db`, typed abort error `E`,
 and GADT `Cmd : Type → Type`. -/
-structure CmdHandlerE (Db E : Type) [Tables Db] (Cmd : Type → Type) where
-  run : ∀ {R : Type}, Cmd R → TxnME Db E R
-
-abbrev CmdHandler (Db : Type) [Tables Db] (Cmd : Type → Type) := CmdHandlerE Db String Cmd
+structure CmdHandler (Db E : Type) [Tables Db] (Cmd : Type → Type) where
+  run : ∀ {R : Type}, Cmd R → TxnM Db E R
 
 /-- Pure deterministic state of a typed-error store (for tests, loopback, and model checking). -/
-structure TypedRunnerE (Db E : Type) [Tables Db] (Cmd : Type → Type) where
-  handler : CmdHandlerE Db E Cmd
+structure Runner (Db E : Type) [Tables Db] (Cmd : Type → Type) where
+  handler : CmdHandler Db E Cmd
   db : Db
   nextId : Int64 := 1
 
-abbrev TypedRunner (Db : Type) [Tables Db] (Cmd : Type → Type) := TypedRunnerE Db String Cmd
+namespace Runner
 
-namespace TypedRunnerE
-
-/-- Execute a read-only `QueryME` against `r.db` at `m`. -/
-def runQuery {Db E : Type} [Tables Db] {Cmd : Type → Type} {α : Type} (r : TypedRunnerE Db E Cmd) (m : Moment)
-    (q : QueryME Db E α) : Outcome E α :=
+/-- Execute a read-only `QueryM` against `r.db` at `m`. -/
+def runQuery {Db E : Type} [Tables Db] {Cmd : Type → Type} {α : Type} (r : Runner Db E Cmd) (m : Moment)
+    (q : QueryM Db E α) : Outcome E α :=
   match q.runQuery m r.db with
   | .ok a => .ok a
   | .error e => .aborted e
 
 /-- Execute a write `Cmd R` against `r.db` at `m` using lazy `IdMemo` allocation, updating `r.db`
 and `r.nextId` on commit and leaving `r.db` untouched on abort. -/
-def exec {Db E : Type} [Tables Db] {Cmd : Type → Type} {R : Type} (r : TypedRunnerE Db E Cmd) (m : Moment)
-    (cmd : Cmd R) : Outcome E R × TypedRunnerE Db E Cmd :=
+def exec {Db E : Type} [Tables Db] {Cmd : Type → Type} {R : Type} (r : Runner Db E Cmd) (m : Moment)
+    (cmd : Cmd R) : Outcome E R × Runner Db E Cmd :=
   let (res, memo) := (r.handler.run cmd).runMemo m { next := r.nextId } 0 r.db
   match res with
   | .ok (a, db', _) => (.ok a, { r with db := db', nextId := memo.next })
   | .error e => (.aborted e, { r with nextId := memo.next })
 
-end TypedRunnerE
-namespace TypedRunner
-
-abbrev runQuery := @TypedRunnerE.runQuery
-abbrev exec := @TypedRunnerE.exec
-
-end TypedRunner
+end Runner
 
 /-! ## Concrete `TableRef` (Lens + `TableCodec`) & SQL-executable `DbM` operations -/
 

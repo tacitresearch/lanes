@@ -104,7 +104,7 @@ private def counterSearchReport :
 
 private theorem counter_search_sound_bridge
     (hf : counterSearchReport.failure = none) (hc : counterSearchReport.complete = true) :
-    (counterModel.toSpecWith (fun w => w.outbox.length ≤ 2)).Invariant
+    (counterModel.constrainedSpec (fun w => w.outbox.length ≤ 2)).Invariant
       (fun w => decide (w.state ≤ 3) = true) :=
   Lanes.Check.search_sound_toSpec (name := "counter_bounded") hf hc (by simp [counterProps])
 
@@ -246,8 +246,8 @@ def tests : List (String × Bool) :=
 /-- info: 'Lanes.Model.Rpc.Port.answered_le_called' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Model.Rpc.Port.answered_le_called
 
-/-- info: 'Lanes.Check.Model.reachable_iff_toSpecWith' does not depend on any axioms -/
-#guard_msgs in #print axioms Lanes.Check.Model.reachable_iff_toSpecWith
+/-- info: 'Lanes.Check.Model.reachable_iff_constrainedSpec' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.Check.Model.reachable_iff_constrainedSpec
 
 /-- info: 'Lanes.Check.Model.reachable_iff_toSpec' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Lanes.Check.Model.reachable_iff_toSpec

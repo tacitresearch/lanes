@@ -11,7 +11,7 @@ import LanesTests.PostgresTls
 /-!
 The typed store's driver on a core's loop (`Lanes/Services/Postgres/IO/Core.lean`) against a
 live PostgreSQL, with `LANES_POSTGRES` set: the stores of `LanesTests/PostgresStore.lean`, served by
-`Http.serve` and `Http.App.serveEffect` on `Postgres.Database`, on one loop and asked over HTTP.
+`Http.serve` and `Http.App.serve` on `Postgres.Database`, on one loop and asked over HTTP.
 
 A transaction commits and a query reads it, a query's attempt is read only, calls take ids of
 two blocks in turn, writes of one row from two connections at once lose no update, and the
@@ -24,8 +24,8 @@ namespace LanesTests.PostgresCores
 open Lanes Lanes.Db Lanes.Http Lanes.Http.Effect Lanes.Postgres
 open LanesTests.PostgresStore (PgStoreDb addTxn countQuery modeQuery modeTxn givenTxn ids)
 
-def asksRouter : EffectRouter (QueryM PgStoreDb) (TxnM PgStoreDb) :=
-  (EffectRouter.empty (Q := QueryM PgStoreDb) (Cmd := TxnM PgStoreDb)).mount
+def asksRouter : Router (QueryM PgStoreDb String) (TxnM PgStoreDb String) :=
+  (Router.empty (Q := QueryM PgStoreDb String) (Cmd := TxnM PgStoreDb String)).mount
     ({ endpoints := [
         Endpoint.eff "add" (TypedRoute.get (.seg "add"))
           (policy := { csrf := false, securityHeaders := false })
@@ -55,10 +55,10 @@ def asksRouter : EffectRouter (QueryM PgStoreDb) (TxnM PgStoreDb) :=
             | .ok s => return .text s
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500)] } :
-      SubRouter (QueryM PgStoreDb) (TxnM PgStoreDb) Unit)
+      SubRouter (QueryM PgStoreDb String) (TxnM PgStoreDb String) Unit)
 
-def givesRouter (txn : TxnM PgStoreDb (List Int64)) : EffectRouter (QueryM PgStoreDb) (TxnM PgStoreDb) :=
-  (EffectRouter.empty (Q := QueryM PgStoreDb) (Cmd := TxnM PgStoreDb)).mount
+def givesRouter (txn : TxnM PgStoreDb String (List Int64)) : Router (QueryM PgStoreDb String) (TxnM PgStoreDb String) :=
+  (Router.empty (Q := QueryM PgStoreDb String) (Cmd := TxnM PgStoreDb String)).mount
     ({ endpoints := [
         Endpoint.eff "ids" (TypedRoute.get (.seg "ids"))
           (policy := { csrf := false, securityHeaders := false })
@@ -74,7 +74,7 @@ def givesRouter (txn : TxnM PgStoreDb (List Int64)) : EffectRouter (QueryM PgSto
             | .ok xs => return .text s!"{xs}"
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500)] } :
-      SubRouter (QueryM PgStoreDb) (TxnM PgStoreDb) Unit)
+      SubRouter (QueryM PgStoreDb String) (TxnM PgStoreDb String) Unit)
 
 def get (port : UInt16) (path : String) : IO (Nat × String) := do
   let r ← Client.fetch port { method := .get, path := [path] }
@@ -137,8 +137,7 @@ def refusals : IO (List (String × Bool)) := do
 /-- Serve `asksRouter` on loops backed by `db`: whether the store's driver serves on one core
 with zero offload threads, and what `count` answers. -/
 def countOn (db : Database) : IO (Bool × Nat × String) := do
-  let backend := (db.store PgStoreDb String).backend id
-  let server ← Http.serve (App.serveEffect asksRouter backend) { port := 0, cores := 1, offload_max := 0 }
+  let server ← Http.serve (App.serve asksRouter (db.store PgStoreDb String) id) { port := 0, cores := 1, offload_max := 0 }
   let at_ := server.port
   let counted ← get at_ "count"
   server.stop.block
@@ -219,7 +218,7 @@ def live : IO (List (String × Bool)) := do
   unless errors.isEmpty do return [(s!"postgres on a loop: the table is created: {errors}", false)]
   let counts ← Lanes.Db.Counts.new
   let db : Database := { pool := ← Pool.new cfg { max := 2 }, counts := some counts }
-  let server ← Http.serve (App.serveEffect asksRouter ((db.store PgStoreDb String).backend id))
+  let server ← Http.serve (App.serve asksRouter (db.store PgStoreDb String) id)
     { port := 0, cores := 1, offload_max := 0 }
   let at_ := server.port
   let served := server.cores == 1
@@ -234,7 +233,7 @@ def live : IO (List (String × Bool)) := do
   let tally := (← counts.read).get "txn"
   server.stop.block
   let giving : Database := { pool := ← Pool.new cfg { max := 2 }, source := some (← Typed.Source.new ids) }
-  let server ← Http.serve (App.serveEffect (givesRouter givenTxn) ((giving.store PgStoreDb String).backend id))
+  let server ← Http.serve (App.serve (givesRouter givenTxn) (giving.store PgStoreDb String) id)
     { port := 0, cores := 1, offload_max := 0 }
   let at_ := server.port
   let mut given := []
@@ -242,10 +241,10 @@ def live : IO (List (String × Bool)) := do
   server.stop.block
   -- A source whose sequence is not there: a call that took an id from it would fail.
   let missing ← Typed.Source.new { name := "lanes_no_such_ids" }
-  let noneTxn : TxnM PgStoreDb (List Int64) := pure []
+  let noneTxn : TxnM PgStoreDb String (List Int64) := pure []
   let noneDb : Database := { pool := ← Pool.new cfg { max := 2 }, source := some missing }
   let onTasks ← ((noneDb.store _ _).txn "none" noneTxn).block
-  let server ← Http.serve (App.serveEffect (givesRouter noneTxn) ((noneDb.store PgStoreDb String).backend id))
+  let server ← Http.serve (App.serve (givesRouter noneTxn) (noneDb.store PgStoreDb String) id)
     { port := 0, cores := 1, offload_max := 0 }
   let at_ := server.port
   let onLoop ← get at_ "none"

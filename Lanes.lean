@@ -85,10 +85,11 @@ public import Lanes.Web.Http.Client
 public import Lanes.Web.Http.Conn
 public import Lanes.Web.Http.Cookie
 public import Lanes.Web.Http.Cors
-public import Lanes.Web.Http.EffectRouter
+public import Lanes.Web.Http.Router
 public import Lanes.Web.Http.Flash
 public import Lanes.Web.Http.Gate
 public import Lanes.Web.Http.Hub
+public import Lanes.Web.Http.HubFrame
 public import Lanes.Web.Http.MediaType
 public import Lanes.Web.Http.Multipart
 public import Lanes.Web.Http.Negotiate
@@ -105,7 +106,7 @@ public import Lanes.Web.Http.Stream
 public import Lanes.Web.Http.Streaming
 public import Lanes.Web.Http.TrustedProxy
 public import Lanes.Web.Http.Waiting
-public import Lanes.Web.Http.WebSocketHandler
+public import Lanes.Web.Http.WebSocketOrigin
 public import Lanes.Web.Http.Wire
 public import Lanes.Web.Http.WireSpec
 public import Lanes.Web.CoresTypes

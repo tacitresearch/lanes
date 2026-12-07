@@ -338,6 +338,15 @@ MUTANTS = [
     ("jobs worker: an attempt is given another deadline than its own", "Lanes/Web/IO/Jobs.lean",
      "    let reply ← match ← observing (call request deadline_ms) with",
      "    let reply ← match ← observing (call request 30000) with", "postgres"),
+    ("lease worker: an attempt not answered is recorded done", "Lanes/Db/Lease.lean",
+     '      record q ref cfg onFinish job (.retry "no answer") (cfg.finish_retries_max + 1)',
+     "      record q ref cfg onFinish job .ok (cfg.finish_retries_max + 1)"),
+    ("lease worker: a finish the store failed is not sent again", "Lanes/Db/Lease.lean",
+     "      | .failed _ | .unknown _ => record job verdict tries",
+     "      | .failed _ | .unknown _ => .done .abandoned"),
+    ("lease worker: the jobs a round claimed start no attempts", "Lanes/Db/Lease.lean",
+     "  | .claimed jobs => jobs.map .attempt",
+     "  | .claimed _ => []"),
     ("crypto: the comparison reads only the first byte", "native/lanes.c",
      "CRYPTO_memcmp(lean_sarray_cptr(a), lean_sarray_cptr(b), size) == 0",
      "CRYPTO_memcmp(lean_sarray_cptr(a), lean_sarray_cptr(b), size != 0) == 0"),
@@ -495,6 +504,12 @@ def sources(module):
     return [path]
 
 
+def trusted_entries(trusted):
+    """The files TRUSTED.md lists as trusted, each with its line count (`` `path`, N lines ``, as
+    `lanes lint` reads them): not those its prose names."""
+    return set(re.findall(r"`([^`\n]+\.(?:lean|c|h))`, \d+ lines", trusted))
+
+
 def claimed_files():
     """The files to mutate, each with the claims that rest on it: those `sources` gives for the
     modules under which LanesTests/Axioms/ gates a theorem docs/CLAIMS.md gives as proved, without
@@ -509,7 +524,7 @@ def claimed_files():
                 raise ValueError(f"{gate}:{lineno}: malformed module header: {text!r}")
             elif m := re.match(r"#guard_msgs in #print axioms (\S+)", text):
                 module_of[m.group(1)] = module
-    trusted = pathlib.Path("TRUSTED.md").read_text()
+    trusted = trusted_entries(pathlib.Path("TRUSTED.md").read_text())
     files = {}
     for text in pathlib.Path("docs/CLAIMS.md").read_text().splitlines():
         for after in text.split("proved:")[1:]:
@@ -519,7 +534,7 @@ def claimed_files():
                 if not module or not module.startswith("Lanes."):
                     continue
                 for path in sources(module):
-                    if "/IO/" in path or f"`{path}`" in trusted or not pathlib.Path(path).exists():
+                    if "/IO/" in path or path in trusted or not pathlib.Path(path).exists():
                         continue
                     claim = text.lstrip("- ").split(" proved:")[0]
                     files.setdefault(path, [])

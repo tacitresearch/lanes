@@ -31,7 +31,7 @@ structure Resp where
   applied : Bool
   deriving DecidableEq, Repr, Hashable
 
-def counterHandler (limit : Nat) : Req → TxnM CounterDb Resp
+def counterHandler (limit : Nat) : Req → TxnM CounterDb String Resp
   | .inc => do
     let cur := (← CounterDb.countersRef.get "main").getD { name := "main", value := 0 }
     if cur.value.toInt.toNat < limit then
@@ -41,7 +41,7 @@ def counterHandler (limit : Nat) : Req → TxnM CounterDb Resp
     else
       return ⟨cur.value, false⟩
 
-def buggyCounterHandler : Req → TxnM CounterDb Resp
+def buggyCounterHandler : Req → TxnM CounterDb String Resp
   | .inc => do
     let cur := (← CounterDb.countersRef.get "main").getD { name := "main", value := 0 }
     let next := { cur with value := Int64.ofNat (cur.value.toInt.toNat + 1) }
@@ -62,7 +62,7 @@ def counterProps (limit : Nat) : List (Check.Property St) :=
       s.faults.storeUnknowns == 0 && s.lost.isEmpty && s.results.any (·.2 matches .unknown _)
         && s.db.counters.rows.any fun c => c.value.toInt == limit ]
 
-def app (handler : Req → TxnM CounterDb Resp) : Check.Service.App Req CounterDb String Unit Unit (Outcome String Resp) Unit Empty :=
+def app (handler : Req → TxnM CounterDb String Resp) : Check.Service.App Req CounterDb String Unit Unit (Outcome String Resp) Unit Empty :=
   Check.Service.transactions handler CounterDb.empty [.inc, .inc] { storeFails := 1, storeUnknowns := 1 }
 
 def tests (_ : Unit) : List (String × Bool) :=

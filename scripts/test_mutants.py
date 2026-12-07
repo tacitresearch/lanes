@@ -273,5 +273,38 @@ class AxiomHeaders(unittest.TestCase):
             os.chdir(old)
 
 
+class TrustedEntries(unittest.TestCase):
+    """A file is trusted when TRUSTED.md lists it with a line count, not when its prose names it."""
+
+    FILES = {
+        "LanesTests/Axioms/Db.lean":
+            "-- Lanes.Db.LeaseSound\n#guard_msgs in #print axioms Lanes.Db.Lease.oneLease\n"
+            "-- Lanes.Web.RunSound\n#guard_msgs in #print axioms Lanes.Web.run_ok\n",
+        "docs/CLAIMS.md":
+            "- A claim. proved: `Lanes.Db.Lease.oneLease`\n- Another. proved: `Lanes.Web.run_ok`\n",
+        "Lanes/Db/Lease.lean": "", "Lanes/Db/LeaseSound.lean": "",
+        "Lanes/Web/Run.lean": "", "Lanes/Web/RunSound.lean": "",
+        "TRUSTED.md":
+            "`Lanes/Web/Run.lean`, 12 lines\n"
+            "- **Does:** Performs the steps of a worker's programs (`Lanes/Db/Lease.lean`).\n",
+    }
+
+    def test_entries_are_the_counted_paths(self):
+        self.assertEqual(mutants.trusted_entries(self.FILES["TRUSTED.md"]), {"Lanes/Web/Run.lean"})
+
+    def test_a_file_named_in_prose_is_mutated_and_a_listed_one_is_not(self):
+        with directory(self.FILES):
+            self.assertEqual(list(mutants.claimed_files()), ["Lanes/Db/Lease.lean"])
+
+    def test_lease_is_mutated_in_the_repository(self):
+        old = os.getcwd()
+        os.chdir(HERE.parent)
+        try:
+            self.assertIn("Lanes/Db/Lease.lean", mutants.claimed_files())
+            self.assertTrue(any(file == "Lanes/Db/Lease.lean" for _, file, *_ in mutants.MUTANTS))
+        finally:
+            os.chdir(old)
+
+
 if __name__ == "__main__":
     unittest.main()

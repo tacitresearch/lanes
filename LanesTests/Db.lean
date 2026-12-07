@@ -293,7 +293,7 @@ lanes_data schema CounterDb where
 
 deriving instance Hashable for CounterDb
 
-def bump : Unit → TxnM CounterDb Int64 := fun _ => do
+def bump : Unit → TxnM CounterDb String Int64 := fun _ => do
   let n := (← CounterDb.counterRef.get 0).map (·.n) |>.getD 0
   discard <| CounterDb.counterRef.upsert { k := 0, n := n + 1 }
   return n

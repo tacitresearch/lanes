@@ -62,7 +62,7 @@ theorem storeFaults_stepped {s b : State X S A R D} {i : Nat} {r : Running X S A
     exact put_stepped hr .unknown rfl rfl (hlose _).1 (.inl ⟨(hlose _).2.1, (hlose _).2.2⟩)
       (fun _ _ _ _ h => nomatch h)
 
-theorem commit_store {β : Type} (c : TxnME S E β) (s : State X S A R D) :
+theorem commit_store {β : Type} (c : TxnM S E β) (s : State X S A R D) :
     (app.commit c s).tasks = s.tasks ∧ (((app.commit c s).commits = s.commits ∧
       (app.commit c s).db = s.db) ∨ (app.commit c s).commits = s.commits + 1) := by
   unfold App.commit

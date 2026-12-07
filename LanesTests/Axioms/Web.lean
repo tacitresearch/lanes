@@ -847,11 +847,11 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.WebSocket.Conn.receive_sends' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.WebSocket.Conn.receive_sends
 
-/-- info: 'Lanes.WebSocket.Session.stepTyped_delivers' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.WebSocket.Session.stepTyped_delivers
+/-- info: 'Lanes.WebSocket.Session.step_delivers' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.WebSocket.Session.step_delivers
 
-/-- info: 'Lanes.WebSocket.Session.stepTyped_withSystem' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.WebSocket.Session.stepTyped_withSystem
+/-- info: 'Lanes.WebSocket.Session.step_withSystem' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.WebSocket.Session.step_withSystem
 
 /-- info: 'Lanes.WebSocket.Session.fragments_carries' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.WebSocket.Session.fragments_carries
@@ -859,23 +859,23 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.WebSocket.Session.start_inv' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.WebSocket.Session.start_inv
 
-/-- info: 'Lanes.WebSocket.Session.stepTyped_push' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.WebSocket.Session.stepTyped_push
+/-- info: 'Lanes.WebSocket.Session.step_push' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.WebSocket.Session.step_push
 
-/-- info: 'Lanes.WebSocket.Session.stepTyped_push_full' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.WebSocket.Session.stepTyped_push_full
+/-- info: 'Lanes.WebSocket.Session.step_push_full' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.WebSocket.Session.step_push_full
 
 /-- info: 'Lanes.WebSocket.Session.start_outboxBounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.WebSocket.Session.start_outboxBounded
 
-/-- info: 'Lanes.WebSocket.Session.stepTyped_outboxBounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.WebSocket.Session.stepTyped_outboxBounded
+/-- info: 'Lanes.WebSocket.Session.step_outboxBounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.WebSocket.Session.step_outboxBounded
 
-/-- info: 'Lanes.WebSocket.Session.stepTyped_write_bounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.WebSocket.Session.stepTyped_write_bounded
+/-- info: 'Lanes.WebSocket.Session.step_write_bounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.WebSocket.Session.step_write_bounded
 
-/-- info: 'Lanes.WebSocket.Session.stepTyped_writes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.WebSocket.Session.stepTyped_writes
+/-- info: 'Lanes.WebSocket.Session.step_writes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.WebSocket.Session.step_writes
 
 -- Lanes.Web.Http.MultipartSound
 /-- info: 'Lanes.Multipart.parse_write' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -1023,7 +1023,7 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Http.Route.handle_none_of_disjoint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Route.handle_none_of_disjoint
 
--- Lanes.Web.Http.EffectRouterSound
+-- Lanes.Web.Http.RouterSound
 /-- info: 'Lanes.Http.Effect.WsCalls.admit_bounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Effect.WsCalls.admit_bounded
 
@@ -1072,8 +1072,8 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Http.Effect.AuthScheme.checkCsrf_eq_default' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Effect.AuthScheme.checkCsrf_eq_default
 
-/-- info: 'Lanes.WebSocket.Session.pushTyped_close' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.WebSocket.Session.pushTyped_close
+/-- info: 'Lanes.WebSocket.Session.push_close' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.WebSocket.Session.push_close
 
 /-- info: 'Lanes.Http.Effect.checkCsrf_none_origin' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Effect.checkCsrf_none_origin
@@ -1252,7 +1252,7 @@ info: 'Lanes.Http.TrustedProxyConfig.resolveClient_empty_trusted_ignores_xff' de
 /-- info: 'Lanes.Http.Static.respond_range_not_satisfiable' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Static.respond_range_not_satisfiable
 
--- Lanes.Web.Http.EffectRouter
+-- Lanes.Web.Http.Router
 /-- info: 'Lanes.Http.Effect.guard_maxBody' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Effect.guard_maxBody
 
@@ -1265,7 +1265,7 @@ info: 'Lanes.Http.TrustedProxyConfig.resolveClient_empty_trusted_ignores_xff' de
 /-- info: 'Lanes.Http.Effect.guard_authz' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Effect.guard_authz
 
--- Lanes.Web.Http.EffectRouterSound
+-- Lanes.Web.Http.RouterSound
 /-- info: 'Lanes.Http.Effect.ws_origin_fail_closed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Effect.ws_origin_fail_closed
 
@@ -1275,29 +1275,29 @@ info: 'Lanes.Http.TrustedProxyConfig.resolveClient_empty_trusted_ignores_xff' de
 /-- info: 'Lanes.Http.Effect.RouteEff.bind_assoc' depends on axioms: [Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Effect.RouteEff.bind_assoc
 
-/-- info: 'Lanes.Http.Effect.EffectRouter.decide_requires_auth' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Effect.EffectRouter.decide_requires_auth
+/-- info: 'Lanes.Http.Effect.Router.decide_requires_auth' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Effect.Router.decide_requires_auth
 
-/-- info: 'Lanes.Http.Effect.EffectRouter.decide_enforces_csrf' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Effect.EffectRouter.decide_enforces_csrf
+/-- info: 'Lanes.Http.Effect.Router.decide_enforces_csrf' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Effect.Router.decide_enforces_csrf
 
-/-- info: 'Lanes.Http.Effect.EffectRouter.decide_enforces_maxBody' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Effect.EffectRouter.decide_enforces_maxBody
+/-- info: 'Lanes.Http.Effect.Router.decide_enforces_maxBody' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Effect.Router.decide_enforces_maxBody
 
-/-- info: 'Lanes.Http.Effect.EffectRouter.decide_enforces_authz' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Effect.EffectRouter.decide_enforces_authz
+/-- info: 'Lanes.Http.Effect.Router.decide_enforces_authz' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Effect.Router.decide_enforces_authz
 
-/-- info: 'Lanes.Http.Effect.EffectRouter.methodNotAllowed_405' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Effect.EffectRouter.methodNotAllowed_405
+/-- info: 'Lanes.Http.Effect.Router.methodNotAllowed_405' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Effect.Router.methodNotAllowed_405
 
-/-- info: 'Lanes.Http.Effect.EffectRouter.trailingSlash_redirect_308' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Effect.EffectRouter.trailingSlash_redirect_308
+/-- info: 'Lanes.Http.Effect.Router.trailingSlash_redirect_308' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Effect.Router.trailingSlash_redirect_308
 
-/-- info: 'Lanes.Http.Effect.EffectRouter.forall_routes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Effect.EffectRouter.forall_routes
+/-- info: 'Lanes.Http.Effect.Router.forall_routes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Effect.Router.forall_routes
 
-/-- info: 'Lanes.Http.Effect.EffectRouter.forall_routes_auth_pure' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Effect.EffectRouter.forall_routes_auth_pure
+/-- info: 'Lanes.Http.Effect.Router.forall_routes_auth_pure' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Effect.Router.forall_routes_auth_pure
 
 -- Lanes.Web.Http.LiveWireSound
 /-- info: 'Lanes.Http.Live.subCookie_scoped' does not depend on any axioms -/

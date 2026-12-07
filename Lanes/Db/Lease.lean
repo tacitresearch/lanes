@@ -44,7 +44,7 @@ section Transactions
 
 variable {W Db E : Type} [Tables Db] (q : Queue W) (ref : TableRef Db Int64 JobRow) (cfg : Jobs.Config)
 
-def claimEachM (now_ms : Int64) : List Int64 → TxnME Db E (List (Job W))
+def claimEachM (now_ms : Int64) : List Int64 → TxnM Db E (List (Job W))
   | [] => pure []
   | id :: ids => do
     let job ← q.claimM ref cfg id now_ms
@@ -52,24 +52,17 @@ def claimEachM (now_ms : Int64) : List Int64 → TxnME Db E (List (Job W))
 
 /-- Claim up to `limit` of the jobs due at the transaction's moment, earliest first. -/
 def claimDueM (limit : Nat)
-    (hdueGet : ∀ r, (ref.codec.of.toRow r).getD 3 .null = .int r.due_ms := by intro r; rfl)
-    (hdueSet : ∀ r d, (ref.codec.of.toRow r).set 3 (.int d) =
-      ref.codec.of.toRow { r with due_ms := d } := by intro r d; rfl)
-    (hdueValid : 3 < ref.table.columns.length := by decide)
-    (hstGet : ∀ r, (ref.codec.of.toRow r).getD 4 .null = .int r.status := by intro r; rfl)
-    (hstSet : ∀ r s, (ref.codec.of.toRow r).set 4 (.int s) =
-      ref.codec.of.toRow { r with status := s } := by intro r s; rfl)
-    (hstValid : 4 < ref.table.columns.length := by decide) :
-    TxnME Db E (List (Job W)) := do
+    (layout : JobRow.Layout ref.codec.of := by job_layout) :
+    TxnM Db E (List (Job W)) := do
   let now_ms ← DbM.nowMs
   let ids ← q.listDueM ref now_ms (min limit cfg.batch_max)
-    hdueGet hdueSet hdueValid hstGet hstSet hstValid
+    layout
   claimEachM q ref cfg now_ms ids
 
 /-- Record `verdict` for the attempt `lease` of job `id` at the transaction's moment, with
 `onFinish` in the same transaction. -/
-def finishM (onFinish : Job W → Verdict → TxnME Db E Unit) (id lease : Int64)
-    (verdict : Verdict) : TxnME Db E Bool := do
+def finishM (onFinish : Job W → Verdict → TxnM Db E Unit) (id lease : Int64)
+    (verdict : Verdict) : TxnM Db E Bool := do
   q.finishWithM ref cfg onFinish id lease (← DbM.nowMs) verdict
 
 end Transactions
@@ -77,7 +70,7 @@ end Transactions
 section Programs
 
 variable {W Db E A : Type} [Tables Db] (q : Queue W) (ref : TableRef Db Int64 JobRow) (cfg : Config A)
-  (onFinish : Job W → Verdict → TxnME Db E Unit)
+  (onFinish : Job W → Verdict → TxnM Db E Unit)
 
 def record (job : Job W) (verdict : Verdict) : Nat → Program Db E (Call W) A (Result W)
   | 0 => .done .abandoned
@@ -94,18 +87,11 @@ def attempt (job : Job W) : Program Db E (Call W) A (Result W) :=
       record q ref cfg onFinish job (.retry "no answer") (cfg.finish_retries_max + 1)
 
 def program (start : Start W)
-    (hdueGet : ∀ r, (ref.codec.of.toRow r).getD 3 .null = .int r.due_ms := by intro r; rfl)
-    (hdueSet : ∀ r d, (ref.codec.of.toRow r).set 3 (.int d) =
-      ref.codec.of.toRow { r with due_ms := d } := by intro r d; rfl)
-    (hdueValid : 3 < ref.table.columns.length := by decide)
-    (hstGet : ∀ r, (ref.codec.of.toRow r).getD 4 .null = .int r.status := by intro r; rfl)
-    (hstSet : ∀ r s, (ref.codec.of.toRow r).set 4 (.int s) =
-      ref.codec.of.toRow { r with status := s } := by intro r s; rfl)
-    (hstValid : 4 < ref.table.columns.length := by decide) :
+    (layout : JobRow.Layout ref.codec.of := by job_layout) :
     Program Db E (Call W) A (Result W) :=
   match start with
   | .round limit =>
-    .txn (claimDueM q ref cfg.jobs limit hdueGet hdueSet hdueValid hstGet hstSet hstValid) fun
+    .txn (claimDueM q ref cfg.jobs limit layout) fun
       | .ok jobs => .done (.claimed jobs)
       | .aborted _ | .failed _ | .unknown _ => .done (.claimed [])
   | .attempt job => attempt q ref cfg onFinish job

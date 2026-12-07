@@ -71,81 +71,81 @@ def avgWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.
     (henc : col.encode = ColumnOf.toValue := by rfl) : DbM eff Db E (Option (Int64 × Nat)) :=
   .read ⟨t.avgWhereOp w col, .of_table t fun hv => t.avgWhere_sql_sound w col hv henc⟩ .pure
 
-def insert {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V) : TxnME Db E Bool :=
+def insert {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V) : TxnM Db E Bool :=
   .write rfl ⟨t.insertOp v, .of_table t (t.insert_sql_sound v)⟩ .pure
 
 /-- Insert or replace row by PK; returns `false` (no-op) if a declared `UNIQUE` secondary index
 would collide with another key. -/
-def upsert {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V) : TxnME Db E Bool :=
+def upsert {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V) : TxnM Db E Bool :=
   .write rfl ⟨t.upsertOp v, .of_table t (t.upsert_sql_sound v)⟩ .pure
 
 /-- Whole-row `UPDATE t SET … WHERE pk = $1`. -/
-def replace {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V) : TxnME Db E Bool :=
+def replace {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V) : TxnM Db E Bool :=
   .write rfl ⟨t.replaceOp v, .of_table t (t.replace_sql_sound v)⟩ .pure
 
 /-- Whole-row `UPDATE t SET … WHERE pk = $1 RETURNING *`. -/
 def replaceReturning {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V) :
-    TxnME Db E (Option V) :=
+    TxnM Db E (Option V) :=
   .write rfl ⟨t.replaceReturningOp v, .of_table t (t.replaceReturning_sql_sound v)⟩ .pure
 
 /-- Partial-column `UPDATE t SET <sets> WHERE pk = $1`. -/
 def patch {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
-    (sets : SetClause t.codec.of) : TxnME Db E Bool :=
+    (sets : SetClause t.codec.of) : TxnM Db E Bool :=
   .write rfl ⟨t.patchOp k sets, .of_table t (t.patch_sql_sound k sets)⟩ .pure
 
 /-- Partial-column `UPDATE t SET <sets> WHERE pk = $1 RETURNING *`. -/
 def patchReturning {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
-    (sets : SetClause t.codec.of) : TxnME Db E (Option V) :=
+    (sets : SetClause t.codec.of) : TxnM Db E (Option V) :=
   .write rfl ⟨t.patchReturningOp k sets, .of_table t (t.patchReturning_sql_sound k sets)⟩ .pure
 
 /-- Derived SQL-executable read-modify-write for an arbitrary Lean function `f : V → V`: executes
 as `SELECT … WHERE pk = $1` followed by whole-row `UPDATE … WHERE pk = $1` (zero opaque closures
 in SQL). -/
 def modify {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K) (f : V → V) :
-    TxnME Db E Bool := do
+    TxnM Db E Bool := do
   match ← t.get k with
   | none => pure false
   | some v => t.replace (f v)
 
 /-- Derived SQL-executable read-modify-write returning the updated row (`get` + `replaceReturning`). -/
 def modifyReturning {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K) (f : V → V) :
-    TxnME Db E (Option V) := do
+    TxnM Db E (Option V) := do
   match ← t.get k with
   | none => pure none
   | some v => t.replaceReturning (f v)
 
 /-- Bulk `UPDATE t SET <sets> WHERE <w> RETURNING *` (returned rows sorted deterministically by PK). -/
 def updateWhere {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec.of)
-    (sets : SetClause t.codec.of) : TxnME Db E (List V) :=
+    (sets : SetClause t.codec.of) : TxnM Db E (List V) :=
   .write rfl ⟨t.updateWhereOp w sets, .of_table t (t.updateWhere_sql_sound w sets)⟩ .pure
 
 abbrev updateWhereReturning {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec.of)
-    (sets : SetClause t.codec.of) : TxnME Db E (List V) :=
+    (sets : SetClause t.codec.of) : TxnM Db E (List V) :=
   t.updateWhere w sets
 
 /-- Bulk `UPDATE t SET <sets> WHERE <w>` returning the number of updated rows. -/
 def updateWhereCount {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec.of)
-    (sets : SetClause t.codec.of) : TxnME Db E Nat :=
+    (sets : SetClause t.codec.of) : TxnM Db E Nat :=
   .write rfl ⟨t.updateWhereCountOp w sets, .of_table t (t.updateWhereCount_sql_sound w sets)⟩ .pure
 
-def delete {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K) : TxnME Db E Bool :=
+def delete {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K) : TxnM Db E Bool :=
   .write rfl ⟨t.deleteOp k, .of_table t (t.delete_sql_sound k)⟩ .pure
 
-def deleteReturning {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K) : TxnME Db E (Option V) :=
+def deleteReturning {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K) : TxnM Db E (Option V) :=
   .write rfl ⟨t.deleteReturningOp k, .of_table t (t.deleteReturning_sql_sound k)⟩ .pure
 
 /-- Bulk `DELETE FROM t WHERE <w> RETURNING *` (returned rows sorted deterministically by PK). -/
 def deleteWhere {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec.of) :
-    TxnME Db E (List V) :=
+    TxnM Db E (List V) :=
   .write rfl ⟨t.deleteWhereOp w, .of_table t (t.deleteWhere_sql_sound w)⟩ .pure
 
 abbrev deleteWhereReturning {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec.of) :
-    TxnME Db E (List V) :=
+    TxnM Db E (List V) :=
   t.deleteWhere w
 
 /-- Bulk `DELETE FROM t WHERE <w>` returning the number of deleted rows. -/
 def deleteWhereCount {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec.of) :
-    TxnME Db E Nat :=
+    TxnM Db E Nat :=
   .write rfl ⟨t.deleteWhereCountOp w, .of_table t (t.deleteWhereCount_sql_sound w)⟩ .pure
 
 end TableRef

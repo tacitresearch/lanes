@@ -1,7 +1,7 @@
 # counter
 
 A [Lanes](https://github.com/tacitresearch/lanes) application built on the v0.1 stack (`DbM`,
-`lanes_data schema`, `EffectRouter`, and on-loop `App.serveEffect`).
+`lanes_data schema`, `Router`, and on-loop `App.serve`).
 
 ```bash
 lake build --wfail
@@ -20,16 +20,16 @@ Given neither `--memory` nor a database (`DATABASE_URL` or `PG*`), the applicati
 
 - **`Counter/Domain.lean`**: typed tables (`lanes_data structure`), schema (`lanes_data schema CounterDb`),
   schema-generated PostgreSQL and SQLite DDL (`CounterDb.postgresDdl` / `CounterDb.sqliteDdl`),
-  typed domain errors (`CounterError`), pure `QueryME` / `TxnME` operations (`readCount`,
+  typed domain errors (`CounterError`), pure `QueryM` / `TxnM` operations (`readCount`,
   `incrementTxn`), the commands the store runs (`Cmd`, `cmdHandler`), and the `Within` invariant.
   Pure: no IO, no HTTP/HTML, no theorems.
-- **`Counter/Web.lean`**: typed `EffectRouter` (`TypedRoute`, `SubRouter`, `AuthScheme`) whose
+- **`Counter/Web.lean`**: typed `Router` (`TypedRoute`, `SubRouter`, `AuthScheme`) whose
   routes issue `Cmd`s, HTML views with `Form.form`, `Hx.*`, and a live region (`Hx.liveRegion` /
-  `data-lanes-live`), served directly on per-core event loops via `Http.App.serveEffect` over any
-  `EffectBackend`.
+  `data-lanes-live`), served directly on per-core event loops via `Http.App.serve` over any
+  `Db.Store`.
 - **`Main.lean`**: reads environment config once (`Environment.load`), verifies `CounterDb.schema`
   before listening, and wires `--memory`, `sqlite:`, or PostgreSQL (each database's `store`,
-  its `backend` running `cmdHandler`) with `/readyz`, `/healthz`, `/metrics`, and `/_lanes/live`.
+  running `cmdHandler`) with `/readyz`, `/healthz`, `/metrics`, and `/_lanes/live`.
 - **`Proofs/Domain.lean` & `Proofs/Axioms.lean`**: the application as `Check.Service.model` runs
   it (`service`: requests through `Web.router`), the model check's `properties`, and the theorems:
   `cmd_preserves` (`db_wp`), `within_always` (every state of `service`), `within_sql_always`
@@ -37,7 +37,7 @@ Given neither `--memory` nor a database (`DATABASE_URL` or `PG*`), the applicati
   three standard axioms. A route can only write through `cmdHandler`, so what is proved is what
   the router runs.
 - **`Tests/Main.lean`**: the model check of `service` with faults, `Find.Typed` counterexample
-  search, pure `EffectRouter.Loopback` tests, proof axiom gate build, and live `App.serveEffect`
+  search, pure `Router.Loopback` tests, proof axiom gate build, and live `App.serve`
   tests on Memory, SQLite, and PostgreSQL (including a 2-instance stateless live query test
   sharing only PostgreSQL and `Live.Options.keys`).
 

@@ -19,8 +19,8 @@ abbrev SlowQ : Type → Type := fun _ => Empty
 inductive SlowCmd : Type → Type where
   | wait : SlowCmd Unit
 
-def slowRouter : Effect.EffectRouter SlowQ SlowCmd :=
-  Effect.EffectRouter.empty.mount (U := Unit) {
+def slowRouter : Effect.Router SlowQ SlowCmd :=
+  Effect.Router.empty.mount (U := Unit) {
     endpoints := [
       { name := "slow"
         method := .get
@@ -57,7 +57,7 @@ def run (drain_ms : Nat) (tls : Option TlsConfig := none) : IO Unit := do
     }
   }
   Lanes.block do
-    let server ← Http.serve (App.serveEffect slowRouter backend)
+    let server ← Http.serve (App.serveBackend slowRouter backend)
         { port := 0, ops := { readinessPath := some "/readyz" }, tls }
     server.stopOnSignal drain_ms (listening := say s!"listening {server.port}")
 

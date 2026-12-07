@@ -64,25 +64,18 @@ def due (db : S) (now_ms : Nat) : Bool :=
 clock moving to each time a pending job is next due. Unless `idleRounds`, a round starts only
 while a job is due: one that finds none changes nothing. -/
 def beside (front : F → Program S E (Call W) A R) (workers : Nat) (cfg : Config A)
-    (onFinish : Job W → Jobs.Verdict → TxnME S E Unit) (db : S)
+    (onFinish : Job W → Jobs.Verdict → TxnM S E Unit) (db : S)
     (outside : Model.Rpc.Server (Held W M D) (Idempotent.Keyed Run W) A OE)
     (answers : Held W M D → Nat → List A) (todo : List F := [])
     (events : Held W M D → List (OE × List F) := fun _ => []) (faults : Service.Faults := {})
     (idleRounds : Bool := false)
     (tasks_max : Nat := todo.length + workers * (cfg.jobs.batch_max + 1))
-    (hdueGet : ∀ r, (ref.codec.of.toRow r).getD 3 .null = .int r.due_ms := by intro r; rfl)
-    (hdueSet : ∀ r d, (ref.codec.of.toRow r).set 3 (.int d) =
-      ref.codec.of.toRow { r with due_ms := d } := by intro r d; rfl)
-    (hdueValid : 3 < ref.table.columns.length := by decide)
-    (hstGet : ∀ r, (ref.codec.of.toRow r).getD 4 .null = .int r.status := by intro r; rfl)
-    (hstSet : ∀ r s, (ref.codec.of.toRow r).set 4 (.int s) =
-      ref.codec.of.toRow { r with status := s } := by intro r s; rfl)
-    (hstValid : 4 < ref.table.columns.length := by decide) :
+    (layout : JobRow.Layout ref.codec.of := by job_layout) :
     Service.App (F ⊕ Of W) S E (Call W) A (R ⊕ Result W) (Held W M D) OE where
   task
     | .inl f => (front f).map .inl
     | .inr x =>
-      (program q ref cfg onFinish x.2 hdueGet hdueSet hdueValid hstGet hstSet hstValid).map .inr
+      (program q ref cfg onFinish x.2 layout).map .inr
   follow
     | .inr x, .inr result => (follow result).map fun start => .inr (x.1, start)
     | .inr _, .inl _ | .inl _, _ => []

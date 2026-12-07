@@ -3,7 +3,7 @@ import Lanes
 /-!
 # {{Name}} domain
 
-Typed schema (`lanes_data schema`), pure `QueryME` / `TxnME` operations with typed domain aborts
+Typed schema (`lanes_data schema`), pure `QueryM` / `TxnM` operations with typed domain aborts
 (`CounterError`), the commands the store runs (`Cmd`, `cmdHandler`), and the `Within` invariant.
 Pure: no IO, no HTTP/HTML, and no theorems.
 -/
@@ -29,8 +29,8 @@ structure Config where
   limit : Nat := 1000
   limit_lt : limit < 2 ^ 63 := by decide
 
-abbrev CounterQuery := QueryME CounterDb CounterError
-abbrev CounterTxn := TxnME CounterDb CounterError
+abbrev CounterQuery := QueryM CounterDb CounterError
+abbrev CounterTxn := TxnM CounterDb CounterError
 
 def counterName : String := "main"
 
@@ -67,7 +67,7 @@ inductive Cmd : Type → Type where
 def Cmd.kind : ∀ {R : Type}, Cmd R → String
   | _, .increment => "increment"
 
-def cmdHandler (config : Config) : CmdHandlerE CounterDb CounterError Cmd where
+def cmdHandler (config : Config) : CmdHandler CounterDb CounterError Cmd where
   run
     | .increment => incrementTxn config
 

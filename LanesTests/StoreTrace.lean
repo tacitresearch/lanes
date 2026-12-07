@@ -24,7 +24,7 @@ variable {S E Q A : Type} [Tables S] [DecidableEq S] [DecidableEq E] [DecidableE
 abbrev St (S E Q A : Type) := Service.State (Call Q) S Unit (Outcome E A) Unit
 
 /-- Each call a task of one transaction, with a failed and an unanswered store call for each. -/
-def app (exec : Q → TxnME S E A) (start : S) (calls : List (Call Q)) :
+def app (exec : Q → TxnM S E A) (start : S) (calls : List (Call Q)) :
     Service.App (Call Q) S E Unit Unit (Outcome E A) Unit Empty :=
   { Service.transactions (exec ·.request) start calls
       { storeFails := calls.length, storeUnknowns := calls.length } with keep := fun _ => false }
@@ -90,7 +90,7 @@ def beside (events : Array (Event E Q A)) : Check.Model (Nat × St S E Q A) Unit
 end
 
 /-- The search of the model beside the run from `start`, for a state that has given every event. -/
-def search [Hashable S] [Hashable Q] (exec : Q → TxnME S E A) (start : S)
+def search [Hashable S] [Hashable Q] (exec : Q → TxnM S E A) (start : S)
     (events : List (Event E Q A)) : Check.Report (Nat × St S E Q A) Unit :=
   let calls := events.filterMap fun | .inl c => some c | .inr _ => none
   Check.search (beside (app exec start calls) events.toArray)
@@ -98,7 +98,7 @@ def search [Hashable S] [Hashable Q] (exec : Q → TxnME S E A) (start : S)
 
 /-- Whether the model allows the run from `start`: some interleaving of its calls' transactions,
 each committed, aborted, failed, or lost and committed late or never, gives every reply. -/
-def allows [Hashable S] [Hashable Q] (exec : Q → TxnME S E A) (start : S)
+def allows [Hashable S] [Hashable Q] (exec : Q → TxnM S E A) (start : S)
     (events : List (Event E Q A)) : Bool :=
   (search exec start events).ok
 

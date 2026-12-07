@@ -149,7 +149,7 @@ inductive Step where
   | job (j : JobStep)
   deriving DecidableEq, Repr, Hashable
 
-def runOp : Op → TxnM Db Out
+def runOp : Op → TxnM Db String Out
   | .get t k => .row <$> runGet t k
   | .getForUpdate t k =>
     let sql := SqlOp.get t k
@@ -181,7 +181,7 @@ def runOp : Op → TxnM Db Out
 
 def intRow (key a : Int64) : Row := [.int key, .int a, .null, .null, .null, .null]
 
-def JobStep.run : JobStep → TxnM Db (List Out)
+def JobStep.run : JobStep → TxnM Db String (List Out)
   | .enqueue id key due_ms => do
     let job : Jobs.Job String :=
       { id, key, work := "w", due_ms, status := .pending, attempts := 0, lease := 0 }
@@ -243,7 +243,7 @@ def JobStep.run : JobStep → TxnM Db (List Out)
       | none => return [.flag false]
     | [] => return [.flag false]
 
-def Step.run : Step → TxnM Db (List Out)
+def Step.run : Step → TxnM Db String (List Out)
   | .op o => do return [← runOp o]
   | .incr key => do
     match ← runGet ints [.int key] with
@@ -263,7 +263,7 @@ def Step.run : Step → TxnM Db (List Out)
     if a == .flag expect then return [a, ← runOp second] else return [a]
   | .job j => j.run
 
-def stepsTxn (steps : List Step) : TxnM Db (List Out) :=
+def stepsTxn (steps : List Step) : TxnM Db String (List Out) :=
   List.flatten <$> steps.mapM Step.run
 
 def runSteps (steps : List Step) (db : Db) : Except String (List Out × Db) :=
