@@ -22,7 +22,7 @@ namespace LanesTests.Worker
 
 open Lanes Lanes.Db Lanes.Db.Jobs
 
-def payload : Payload String := { encode := id, decode := some, decode_encode := fun _ => rfl }
+def payload : Payload String := .text
 
 def queue : Queue String := { name := "outbox", payload }
 
@@ -35,10 +35,7 @@ def jobsOf (db : JDb) : List (Job String) := db.rows.filterMap queue.decodeJobRo
 
 /-! ## The `DbM` transactions -/
 
-def natPayload : Payload Nat where
-  encode n := toString n
-  decode s := s.toNat?
-  decode_encode n := by simp
+def natPayload : Payload Nat := .nat
 
 def claimDue (cfg : Jobs.Config) (now_ms : Int64) (limit : Nat) : TxnM JDb (List (Job String)) := do
   let ids ← queue.listDueM jRef now_ms limit

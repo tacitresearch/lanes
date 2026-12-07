@@ -9,6 +9,7 @@ Authors: Gabriel Ebner, Marc Huisinga
 module
 
 public import Lanes.Lib.Encoding.Json.Printer
+public import Lanes.Lib.Encoding.Json.Grammar
 
 /-!
 # Encoding and decoding typed values
@@ -185,6 +186,53 @@ instance {α : Type u} [ToJson α] : NonNullJson (Array α) := ⟨fun _ => nofun
 instance {α : Type u} {β : Type v} [ToJson α] [ToJson β] : NonNullJson (α × β) := ⟨fun _ => nofun⟩
 instance {α : Type u} {p : α → Prop} [ToJson α] [NonNullJson α] : NonNullJson {a // p a} :=
   ⟨fun a => toJson_ne_null a.val⟩
+
+/-- `toJson` gives a value that its text gives back (`Json.Plain`), so `α` can be stored as JSON
+text of any size. `Json` and `JsonNumber` have no instance: a hand-built object may be unsorted,
+and a number may have a fraction. -/
+class PlainJson (α : Type u) [ToJson α] : Prop where
+  toJson_plain (a : α) : (toJson a).Plain
+
+export PlainJson (toJson_plain)
+
+namespace Json
+
+theorem plain_arr {l : List Json} (h : ∀ j ∈ l, j.Plain) : (Json.arr l.toArray).Plain := by
+  refine ⟨?_, by simpa [NoExponent] using fun j hj => (h j hj).2⟩
+  simp only [normalize, List.map_toArray, arr.injEq, Array.mk.injEq]
+  exact (List.map_congr_left fun j hj => (h j hj).1).trans (List.map_id l)
+
+end Json
+
+instance : PlainJson Unit := ⟨fun _ => by simp [toJson, Json.Plain, Json.normalize, Json.mkObj, Json.sortFields, Json.NoExponent]⟩
+instance : PlainJson Bool := ⟨fun _ => by simp [toJson, Json.Plain, Json.normalize, Json.NoExponent]⟩
+instance : PlainJson String := ⟨fun _ => by simp [toJson, Json.Plain, Json.normalize, Json.NoExponent]⟩
+instance : PlainJson Nat :=
+  ⟨fun _ => by simp [toJson, Json.Plain, Json.normalize, Json.NoExponent, JsonNumber.fromNat, JsonNumber.fromInt]⟩
+instance : PlainJson Int :=
+  ⟨fun _ => by simp [toJson, Json.Plain, Json.normalize, Json.NoExponent, JsonNumber.fromInt]⟩
+instance : PlainJson Int64 :=
+  ⟨fun _ => by simp [toJson, Json.Plain, Json.normalize, Json.NoExponent, JsonNumber.fromInt]⟩
+instance {n : Nat} : PlainJson (Fin n) :=
+  ⟨fun _ => by simp [toJson, Json.Plain, Json.normalize, Json.NoExponent, JsonNumber.fromNat, JsonNumber.fromInt]⟩
+instance {α : Type u} [ToJson α] [PlainJson α] : PlainJson (Option α) :=
+  ⟨fun | none => by simp [toJson, Json.Plain, Json.normalize, Json.NoExponent] | some a => toJson_plain a⟩
+instance {α : Type u} [ToJson α] [PlainJson α] : PlainJson (List α) :=
+  ⟨fun l => Json.plain_arr fun j hj => by
+    obtain ⟨a, _, rfl⟩ := List.mem_map.mp hj
+    exact toJson_plain a⟩
+instance {α : Type u} [ToJson α] [PlainJson α] : PlainJson (Array α) :=
+  ⟨fun a => by
+    show (Json.arr (a.map toJson)).Plain
+    rw [← Array.toArray_toList (xs := a.map toJson), Array.toList_map]
+    exact Json.plain_arr fun j hj => by
+      obtain ⟨a, _, rfl⟩ := List.mem_map.mp hj
+      exact toJson_plain a⟩
+instance {α : Type u} {β : Type v} [ToJson α] [PlainJson α] [ToJson β] [PlainJson β] :
+    PlainJson (α × β) :=
+  ⟨fun pair => Json.plain_arr (l := [toJson pair.1, toJson pair.2]) (by simp [toJson_plain])⟩
+instance {α : Type u} {p : α → Prop} [ToJson α] [PlainJson α] : PlainJson {a // p a} :=
+  ⟨fun a => toJson_plain a.val⟩
 
 /-! The law for each instance, by name, and what holds of `Option`. -/
 

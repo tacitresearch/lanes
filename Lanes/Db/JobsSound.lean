@@ -7,6 +7,7 @@ module
 public import Lanes.Db.Jobs
 public import Lanes.Db.DbMSound
 public import Lanes.Db.DbMStoreSound
+public import Lanes.Lib.Encoding.Json.PlainSound
 
 /-!
 Soundness theorems for `Lanes/Db/Jobs.lean` over `DbM` and `TableRef S Int64 JobRow`:
@@ -23,6 +24,13 @@ Soundness theorems for `Lanes/Db/Jobs.lean` over `DbM` and `TableRef S Int64 Job
 @[expose] public section
 
 namespace Lanes.Db.Jobs
+
+/-- A JSON payload of a plain type reads back what it wrote. -/
+instance Payload.json_lawful {W : Type} [ToJson W] [FromJson W] [LawfulJson W] [PlainJson W] :
+    (Payload.json : Payload W).Lawful :=
+  ⟨fun w => by
+    simp [Payload.json, Json.parse_compress_plain (toJson_plain w), Except.toOption,
+      fromJson?_toJson]⟩
 
 variable {W : Type} (q : Queue W)
 

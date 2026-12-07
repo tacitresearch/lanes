@@ -13,7 +13,7 @@ text what Lean's own deriving handlers cannot give an application that imports o
 
 - `ToJson` and `FromJson`, together, with `LawfulJson` and `NonNullJson`: a `Json.Codec` built
   from the pieces of `Lanes/Lib/Encoding/Fields.lean` and `Lanes/Lib/Encoding/Json/Derive.lean`,
-  whose laws give the round trip;
+  whose laws give the round trip; and `PlainJson`, when every field's type has it;
 - `Enum`;
 - `Sample`, the small values a search tries (`Lanes/Data/Sample.lean`);
 - `LawfulBEq`: a `BEq` field by field, with its law, for a structure holding a function on an
@@ -257,7 +257,8 @@ meta def fieldsOf (fields : Array (Ident × TSyntax `term)) :
 
 set_option hygiene false in
 /-- `T.jsonCodec`, and the instances made from it. A type parameter needs the JSON classes,
-and `NonNullJson` when a field applies `Option` directly to it. -/
+and `NonNullJson` when a field applies `Option` directly to it. `PlainJson` holds where the
+codec's pieces are plain, which instance resolution finds at each use. -/
 meta def jsonInstances (T : Ident) (p : Params) (types : Array (TSyntax `term))
     (codec : TSyntax `term) : MacroM (Array (TSyntax `command)) := do
   let applied ← p.apply T
@@ -274,7 +275,9 @@ meta def jsonInstances (T : Ident) (p : Params) (types : Array (TSyntax `term))
     ← `(instance $ctx:bracketedBinder* : $(cls `ToJson) $applied := ⟨($name).1⟩),
     ← `(instance $ctx:bracketedBinder* : $(cls `FromJson) $applied := ⟨($name).2⟩),
     ← `(instance $ctx:bracketedBinder* : $(cls `LawfulJson) $applied := ⟨($name).3⟩),
-    ← `(instance $ctx:bracketedBinder* : $(cls `NonNullJson) $applied := ⟨($name).4⟩)]
+    ← `(instance $ctx:bracketedBinder* : $(cls `NonNullJson) $applied := ⟨($name).4⟩),
+    ← `(instance $ctx:bracketedBinder* [inst : _root_.Lanes.Json.Codec.Plain $codec] :
+        $(cls `PlainJson) $applied := ⟨inst.plain⟩)]
 
 set_option hygiene false in
 meta def structCodec (fields : Array (Ident × TSyntax `term)) :

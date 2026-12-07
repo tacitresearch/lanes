@@ -79,7 +79,7 @@ private theorem checkM_run {S E : Type} {eff : Effect} (ref : TableRef S String 
 /-- **Idempotent replay (`DbM`).** Once `onceM ref key reqHash body onMismatch` commits with
 `(a, db')`, any subsequent `onceM ref key reqHash body' onMismatch'` on `db'` returns `a`
 immediately without running `body'` and without mutating `db'`. -/
-theorem onceM_replay {S E : Type} (ref : TableRef S String KeyEntry)
+theorem onceM_replay [k.payload.Lawful] {S E : Type} (ref : TableRef S String KeyEntry)
     (hkey : ∀ e : KeyEntry, ref.codec.key.keyOf e = e.key)
     (key reqHash : String) (body body' : TxnME S E A) (onMismatch onMismatch' : E)
     (m m' : Moment) (ids ids' : Nat → Int64) (i i' i₂ : Nat) {db db' : S} {a : A}
@@ -118,7 +118,7 @@ theorem onceM_replay {S E : Type} (ref : TableRef S String KeyEntry)
           simp only [TableMap.insert, hc, Bool.false_eq_true, ↓reduceIte, DbM.pure_eq, DbM.run,
             Except.ok.injEq, Prod.mk.injEq] at h
           obtain ⟨rfl, rfl, -⟩ := h
-          simp [TableRef.get_set, TableMap.get_upsert, k.payload.decode_encode, DbM.pure_eq, DbM.run]
+          simp [TableRef.get_set, TableMap.get_upsert, Jobs.Payload.decode_encode, DbM.pure_eq, DbM.run]
 
 /-- **Payload-mismatch rejection (`DbM`).** Once `onceM ref key reqHash body onMismatch` commits
 with `(a, db')`, replaying the same `key` with a different `reqHash' ≠ reqHash` aborts with

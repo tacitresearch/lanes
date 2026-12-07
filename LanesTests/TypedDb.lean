@@ -126,7 +126,7 @@ def pureTests : List (String × Bool) :=
 
     ("typed-db: Jobs.Payload.json and primitive payload combinators round-trip",
       let pj : Jobs.Payload (List Int64) := Jobs.Payload.json
-      let po : Jobs.Payload (Option State) := Jobs.Payload.option Jobs.Payload.ofJson
+      let po : Jobs.Payload (Option State) := Jobs.Payload.option Jobs.Payload.json
       let ps : Jobs.Payload (Bool ⊕ Nat) := Jobs.Payload.sum .bool .nat
       pj.decode (pj.encode [1, -2, 3]) == some [1, -2, 3]
         && po.decode (po.encode none) == some none
