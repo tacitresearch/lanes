@@ -330,14 +330,14 @@ def tests : List (String × Bool) :=
   let (_, bearerMixedCsrf) := lbPostForm lb1 Routes.create () [("body", "via-bearer")]
     [("authorization", "Bearer bot-secret"), ("origin", "https://other.example")]
   let goodTp := "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
-  let ctxWithTrace : Http.Ctx String := {
+  let ctxWithTrace : Effect.Ctx String := {
     request := { method := .get, path := []
                  headers := [("x-request-id", "req-42"), ("traceparent", goodTp)] }
-    arrived_ms := 0, auth := none }
-  let ctxBadTrace : Http.Ctx String := {
+    client := { clientIp := none, proto := "http", host := none }, arrived_ms := 0, auth := none }
+  let ctxBadTrace : Effect.Ctx String := {
     request := { method := .get, path := []
                  headers := [("x-request-id", "bad space"), ("traceparent", "ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")] }
-    arrived_ms := 0, auth := none }
+    client := { clientIp := none, proto := "http", host := none }, arrived_ms := 0, auth := none }
   [ ("router: full-SSR home page has doctype, Vary: HX-Request, and default security headers",
       homeRes.status == 200
         && (bodyText homeRes).startsWith "<!DOCTYPE html>"
@@ -750,7 +750,7 @@ where
       let (lb5, rProf) := lb4.send { method := .get, path := ["app", "profile"], headers := [("cookie", aliceCookie)] }
       let (lb6, rAdminDeny) := lb5.send { method := .get, path := ["app", "admin"], headers := [("cookie", aliceCookie)] }
       let (lb7, rAdminOk) := lb6.send { method := .get, path := ["app", "admin"], headers := [("cookie", adminCookie)] }
-      -- WS checks: unauth 401, bad origin 403, valid origin + auth opens session & runs correlated query + Gate.Pending cap/timeout
+      -- WS checks: unauth 401, bad origin 403, valid origin + auth opens session & runs correlated query + WsCalls cap/timeout
       let (_, wsUnauth) := lb7.send { method := .get, path := ["app", "ws"] }
       let (_, wsBadOrigin) := lb7.send {
         method := .get, path := ["app", "ws"]
@@ -763,11 +763,12 @@ where
         | .ok (lbWs, sess0) =>
           let (lbWs1, sess1) := lbWs.sendWsMessage sess0 (.text "count")
           let (lbWs2, sess2) := lbWs1.sendWsMessage sess1 (.text "sub")
-          let (adm1, sess3) := lbWs2.admitWsCall sess2 101
-          let (adm2, sess4) := lbWs2.admitWsCall sess3 102
-          let (adm3Cap, sess5) := lbWs2.admitWsCall sess4 103
-          let (expired, sess6) := (lbWs2.atTime (lbWs2.now_ms + 2000)).expireWsCalls sess5
-          let (lateDelivered, _) := Loopback.completeWsCall sess6 101 [.text "too-late"]
+          let gate := sess2.endpoint.gate
+          let (adm1, calls1) := sess2.calls.admit gate lbWs2.now_ms 101
+          let (adm2, calls2) := calls1.admit gate lbWs2.now_ms 102
+          let (adm3Cap, calls3) := calls2.admit gate lbWs2.now_ms 103
+          let (expired, calls4) := calls3.expire (lbWs2.now_ms + 2000)
+          let (lateDelivered, _) := calls4.complete 101
           let sentOk := match sess1.sent with
             | [.text s] => s == "ws:alice:count=2"
             | _ => false

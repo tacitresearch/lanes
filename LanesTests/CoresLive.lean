@@ -572,8 +572,7 @@ def loopEdgeCases : IO (List (String × Bool)) := do
     ("loop: Loop.read with max = 0 returns empty bytes without false EOF", zeroOk),
     ("loop: Loop.listenAddr supports IPv6 and Loop.port reads sockaddr_in6", v6Ok) ]
 
-/-- `Driver.cancel` fires immediately when `Gate` expires a request with `504` (#323), both for a
-direct `Cores.Driver` and via `Cores.offloaded`. -/
+/-- `EffectDriver.cancel` fires immediately when `Gate` expires a request with `504` (#323). -/
 def driverCancelOn504 : IO (List (String × Bool)) := do
   let cancelled ← IO.mkRef (#[] : Array ReqId)
   let called ← IO.mkRef (#[] : Array ReqId)
@@ -700,7 +699,49 @@ def scalingReuseAndLogRing : IO (List (String × Bool)) := do
     ("cores: /metrics renders off the core loop and LogRing drains access logs bounded by ServerConfig.logRing_max",
       metricsOk && logsOk) ]
 
-/-- `App.effectRouter` serves pure, `.query`, `.hashPassword`/`.verifyPassword`, custom `Ext`,
+/-- A core's own listener (`reusePort`) says once that connections wait. More of them than one
+wake accepts, come while the core was busy, are all accepted at its ticks, with no later
+connection to say so. -/
+def acceptBurst : IO (List (String × Bool)) := do
+  let name := "cores: a burst past accepts_max on a core's own listener is all accepted with no later arrival"
+  let slow : Cores.EffectBackend CoreQ CoreCmd String := {
+    State := Unit
+    openCore := fun _ => pure ()
+    driver := fun () => {
+      query := fun _ _ q _ => nomatch q
+      txn := fun _ _ c onDone =>
+        match c with
+        | .call _ => do
+          IO.sleep 500
+          onDone (.ok 7) } }
+  let server ← Http.serve (.serveEffect router slow)
+    { port := 0, cores := 1, reusePort := true, accepts_max := 4 }
+  let port := server.port
+  stopOnThrow server do
+    let busy ← IO.asTask (Client.fetch port { method := .get, path := ["commit"] })
+    IO.sleep 150
+    let sockets ← (List.range 12).mapM fun _ => Loop.connect ⟨#[127, 0, 0, 1]⟩ port
+    let request := "GET /none HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n".toUTF8
+    let mut unwritten := sockets
+    for _ in [0:100] do
+      if unwritten.isEmpty then break
+      unwritten ← unwritten.filterM fun s => return (← Loop.write s request 0).toNat != request.size
+      unless unwritten.isEmpty do IO.sleep 5
+    discard <| IO.wait busy
+    let mut waiting := sockets
+    for _ in [0:200] do
+      if waiting.isEmpty then break
+      waiting ← waiting.filterM fun s => do
+        match ← Loop.read s 4096 with
+        | .bytes b => return b.isEmpty
+        | .again => return true
+        | .ended | .broken => return false
+      unless waiting.isEmpty do IO.sleep 10
+    for s in sockets do Loop.close s
+    server.stop.block
+    return [(name, unwritten.isEmpty && waiting.isEmpty)]
+
+/-- `App.serveEffect` serves pure, `.query`, `.hashPassword`/`.verifyPassword`, custom `Ext`,
 chunked `.stream`, pull-based `O(1)`-RAM `.streamPull`, and stateful `.ws` routes (with typed
 state `S` and `onDisconnect`), applying CORS/security headers uniformly and recording real `Ops`
 access logs and metrics for HTTP, streams, and WebSockets. -/
@@ -757,13 +798,12 @@ def effectRouterLive : IO (List (String × Bool)) := do
   }
   let effRouter : Effect.EffectRouter (fun α => Unit → α) (fun α => Unit → α) (fun α => IO α) :=
     { endpoints := sub.mount }
-  let exec : EffectExecutor (fun α => Unit → α) (fun α => Unit → α) (fun α => IO α) := {
-    runQuery := fun _ q => do
-      let res := q ()
-      return .ok res
-    runTxn := fun _ c => return .ok (c ())
-    runExt := fun op => op
-    password := { cost := { ops := 1, mem_kib := 64 } } }
+  let backend : Cores.EffectBackend (fun α => Unit → α) (fun α => Unit → α) String := {
+    State := Unit
+    openCore := fun _ => pure ()
+    driver := fun () => {
+      query := fun _ _ q onDone => onDone (.ok (q ()))
+      txn := fun _ _ c onDone => onDone (.ok (c ())) } }
   -- Also verify onDisconnect fires cleanly using a hub topic publish.
   let discSub : Effect.SubRouter (fun α => Unit → α) (fun α => Unit → α) Unit (fun α => IO α) := {
     prefixSegs := ["disc"]
@@ -788,7 +828,8 @@ def effectRouterLive : IO (List (String × Bool)) := do
       return true
     listen := fun _ _ => return pure () }
   let hub ← Hub.new {} (some discBridge)
-  let server ← Http.serve (.effectRouter fullRouter { exec with hub := some hub }) {
+  let server ← Http.serve (.serveEffect fullRouter backend
+      { runExt := fun op => op, password := { cost := { ops := 1, mem_kib := 64 } }, hub := some hub }) {
     port := 0, cores := 1
     ops := { metricsPath := some "/metrics"
              accessLog := .call fun line => logged.modify (·.push line) } }
@@ -1004,6 +1045,6 @@ def live : IO (List (String × Bool)) :=
     ++ (← arrival) ++ (← fullPipe) ++ (← stopPiped) ++ (← unaccepted) ++ (← haltedCore)
     ++ (← expiredCleanup) ++ (← placed) ++ (← unstarted)
     ++ (← driverCancelOn504) ++ (← shutdownAndHaltOrder) ++ (← scalingReuseAndLogRing)
-    ++ (← effectRouterLive) ++ (← f2LiveRegressions)
+    ++ (← acceptBurst) ++ (← effectRouterLive) ++ (← f2LiveRegressions)
 
 end LanesTests.CoresLive

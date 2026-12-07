@@ -46,28 +46,32 @@ def Heads.enter (heads : Heads) (written seq id : Nat) : Heads :=
 inductive Ask where
   /-- Hand the request on through the operators' front and the request's work in IO. -/
   | front (seq : Nat) (request : Request)
-  /-- Hand the request to the gate as it is, and tell the connection the answer as `kind` says. -/
-  | enter (seq : Nat) (kind : Kind) (request : Request)
-  /-- Hand a tagged stream-abort notification to the gate without expecting an answer back. -/
-  | notify (request : Request)
+  /-- Hand the head of a request that streams to the gate, and tell the connection the answer. -/
+  | enter (seq : Nat) (request : Request)
+  /-- Hand piece `index` of the body of the stream whose head entered with `headId` to whoever
+  takes pieces, and tell the connection the answer. -/
+  | piece (seq index headId : Nat) (head : Request) (data : ByteArray) (last : Bool)
+  /-- Ask whoever answers pulls for part `index` of the stream whose head entered with `headId`. -/
+  | pull (seq index headId : Nat) (head : Request) (after : Option String)
+  /-- The body of the stream whose head entered with `headId` was cut short. -/
+  | abort (headId : Nat)
   | write (bytes : ByteArray)
   | close
   deriving Repr
 
-/-- A piece or a pull of the stream numbered `seq`, tagged with the id its head entered with; a
-stream whose head did not enter is in a state the core does not cover, and closes. -/
-def tagged (heads : Heads) (seq : Nat) (kind : Kind) (request : Request) : Ask :=
-  match heads.lookup seq with
-  | some id => .enter seq kind (Stream.tag request id)
-  | none => .close
-
+/-- A piece, a pull or an abort is of the stream whose head entered the gate; a piece or a pull of
+a stream whose head did not enter is in a state the core does not cover, and closes. -/
 def ask (heads : Heads) : Conn.Action → Ask
   | .submit seq request => .front seq request
-  | .begin seq request => .enter seq .head request
-  | .piece seq index request => tagged heads seq (.piece index) request
-  | .pull seq index request => tagged heads seq (.pull index) request
-  | .abort seq request => match heads.lookup seq with
-    | some id => .notify (Stream.tag request id)
+  | .begin seq request => .enter seq request
+  | .piece seq index head data last => match heads.lookup seq with
+    | some id => .piece seq index id head data last
+    | none => .close
+  | .pull seq index head after => match heads.lookup seq with
+    | some id => .pull seq index id head after
+    | none => .close
+  | .abort seq _ => match heads.lookup seq with
+    | some id => .abort id
     | none => .write .empty
   | .interim _ bytes | .write _ bytes | .part _ bytes => .write bytes
   | .switch .. | .close => .close
@@ -83,9 +87,8 @@ def switches (wants : Request → Bool) : Conn.Action → Option (Request × Res
 
 /-- The heads once the gate took what `ask` said, under `id`: a stream's head is kept. -/
 def Heads.after (heads : Heads) (written id : Nat) : Ask → Heads
-  | .enter seq .head _ => heads.enter written seq id
-  | .enter _ .whole _ | .enter _ (.piece _) _ | .enter _ (.pull _) _ | .notify _ | .front .. | .write _ | .close =>
-    heads
+  | .enter seq _ => heads.enter written seq id
+  | .piece .. | .pull .. | .abort _ | .front .. | .write _ | .close => heads
 
 /-- How often a core tells a connection `sent` after a step, while `sentDue` says: after a
 `sent` the connection asks for a part, which writes nothing, or writes a heartbeat, after whose

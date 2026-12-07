@@ -34,7 +34,7 @@ structure Acceptor (cores : Nat) where
   logged_ms : IO.Ref (Option Nat)
   log : Log.Logger := {}
   /-- Connections accepted in one wake, at most. -/
-  accepts_max : Nat := 256
+  accepts_max : Nat
 
 namespace Acceptor
 
