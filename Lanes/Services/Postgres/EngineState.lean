@@ -661,8 +661,7 @@ def dueSessionTimeouts (now : Nat)
     let waits := !bs.line.opened || bs.inflight.isSome
     if !bs.line.closed && waits && bs.line.since_ms + allowed ≤ now then
       if !bs.line.opened && bs.line.dialRest.isEmpty then
-        let line' := { bs.line with conn := { bs.line.conn with phase := .closed, queue := [] } }
-        out := out ++ [.failDirect sid bs.poolOwner line']
+        out := out ++ [.failDirect sid bs.poolOwner (Wire.stepConn bs.line .broken).1]
       else
         out := out ++ [.cancelAndBreak sid bs.poolOwner bs.inflight.isSome]
   return out
