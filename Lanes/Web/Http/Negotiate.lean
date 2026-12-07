@@ -18,7 +18,7 @@ namespace Lanes.Http
 
 /-- Parse an RFC 9110 qvalue (`0`, `1`, `0.5`, `0.75`, `1.000`, up to 3 fractional digits) into an
 integer in `0..1000`. Returns `none` for malformed qvalues. -/
-def parseQValue? (raw : String) : Option Nat :=
+private def parseQValue? (raw : String) : Option Nat :=
   let s := raw.trimAscii.toString
   match s.splitOn "." with
   | ["0"] => some 0
@@ -34,7 +34,7 @@ def parseQValue? (raw : String) : Option Nat :=
 
 /-- Extract the quality value (`0..1000`, default `1000`) from the `;`-separated parameters of an
 `Accept` or `Accept-Encoding` entry. -/
-def entryQuality (params : List String) : Option Nat :=
+private def entryQuality (params : List String) : Option Nat :=
   match params.findSome? fun p =>
     match p.splitOn "=" with
     | [k, v] => if k.trimAscii.toString.toLower == "q" then some v else none
@@ -44,7 +44,7 @@ def entryQuality (params : List String) : Option Nat :=
 
 /-- Parse an `Accept` or `Accept-Encoding` header list into `(token, q)` pairs (lowercased,
 `q ∈ 0..1000`). Malformed entries are skipped. -/
-def parseAcceptEntries (values : List String) : List (String × Nat) :=
+private def parseAcceptEntries (values : List String) : List (String × Nat) :=
   values.flatMap fun hdr =>
     (hdr.splitOn ",").filterMap fun item =>
       match item.splitOn ";" with
@@ -55,7 +55,7 @@ def parseAcceptEntries (values : List String) : List (String × Nat) :=
         else (entryQuality params).map (tok, ·)
 
 /-- Highest explicit quality value for `application/json` (or `application/*+json`) in `Accept`. -/
-def acceptJsonQuality (req : Request) : Nat :=
+private def acceptJsonQuality (req : Request) : Nat :=
   let entries := parseAcceptEntries (req.headerValues "accept")
   entries.foldl (init := 0) fun best (mt, q) =>
     if mt == "application/json" || (mt.startsWith "application/" && mt.endsWith "+json") then
@@ -63,7 +63,7 @@ def acceptJsonQuality (req : Request) : Nat :=
     else best
 
 /-- Highest explicit quality value for `text/html` or `application/xhtml+xml` in `Accept`. -/
-def acceptHtmlQuality (req : Request) : Nat :=
+private def acceptHtmlQuality (req : Request) : Nat :=
   let entries := parseAcceptEntries (req.headerValues "accept")
   entries.foldl (init := 0) fun best (mt, q) =>
     if mt == "text/html" || mt == "application/xhtml+xml" then
@@ -72,7 +72,7 @@ def acceptHtmlQuality (req : Request) : Nat :=
 
 /-- Whether `request`'s `Accept` header explicitly prefers `application/json` over HTML.
 Returns `false` when no `Accept` header is sent (preserving plain-text/HTML defaults). -/
-def prefersJson (req : Request) : Bool :=
+@[no_expose] def prefersJson (req : Request) : Bool :=
   let jq := acceptJsonQuality req
   let hq := acceptHtmlQuality req
   jq > 0 && (hq == 0 || jq > hq)
@@ -95,7 +95,7 @@ def formatError (req : Request) (status : Nat) (message : String)
 /-- Select the highest-quality encoding from `available` (preserving server preference order on
 ties) accepted by `req`'s `Accept-Encoding` header with `q > 0`. Wildcard `*` matches any encoding
 not explicitly excluded with `q=0`. -/
-def negotiateEncoding (req : Request) (available : List String) : Option String :=
+@[no_expose] def negotiateEncoding (req : Request) (available : List String) : Option String :=
   if available.isEmpty then none
   else
     let entries := parseAcceptEntries (req.headerValues "accept-encoding")

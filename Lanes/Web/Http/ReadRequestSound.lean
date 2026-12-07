@@ -6,6 +6,9 @@ module
 
 public import Lanes.Web.Http.ReadRequest
 public import Lanes.Web.Http.WireSound
+import all Lanes.Web.Http.MediaType
+import all Lanes.Web.Http.ReadRequest
+import all Lanes.Web.Http.WireSound
 
 /-!
 What the request reader of `Lanes.Web.Http.ReadRequest` does, for every input and every limit:

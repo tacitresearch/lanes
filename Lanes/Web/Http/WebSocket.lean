@@ -31,10 +31,10 @@ namespace Lanes.WebSocket
 
 /-! ### The opening handshake (§4.2) -/
 
-def guid : String := "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+private def guid : String := "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 /-- `Sec-WebSocket-Accept` for a client's `Sec-WebSocket-Key`. -/
-def acceptKey (key : String) : String :=
+@[no_expose] def acceptKey (key : String) : String :=
   Base64.encode .std (Sha1.hash (key ++ guid).toUTF8)
 
 inductive Refusal where
@@ -48,11 +48,11 @@ inductive Refusal where
 def tokens (value : String) : List String :=
   (value.splitOn ",").map fun t => t.trimAscii.toString.toLower
 
-def hasToken (r : Http.Request) (name token : String) : Bool :=
+private def hasToken (r : Http.Request) (name token : String) : Bool :=
   (r.headerValues name).any fun v => (tokens v).contains token
 
 /-- The client's key, if the request asks to open a WebSocket as RFC 6455 says. -/
-def check (r : Http.Request) : Except Refusal String := do
+@[no_expose] def check (r : Http.Request) : Except Refusal String := do
   unless r.method == .get do throw .notGet
   unless hasToken r "upgrade" "websocket" && hasToken r "connection" "upgrade" do throw .notUpgrade
   unless (r.header? "sec-websocket-version").map (·.trimAscii.toString) == some "13" do
@@ -114,7 +114,7 @@ structure Limits where
 /-- The close codes a connection is failed or closed with. -/
 def goingAway : Nat := 1001
 def protocolError : Nat := 1002
-def invalidData : Nat := 1007
+private def invalidData : Nat := 1007
 def policyViolation : Nat := 1008
 def tooBig : Nat := 1009
 def internalError : Nat := 1011
@@ -238,7 +238,7 @@ def closePayload (code : Nat) (reason : String := "") : ByteArray :=
   ⟨#[(code / 256).toUInt8, (code % 256).toUInt8]⟩ ++ cut reason.toUTF8 123
 
 /-- The code and reason of a close frame's payload, or the code to fail with. -/
-def readClose (p : ByteArray) : Except Nat (Option (Nat × String)) :=
+private def readClose (p : ByteArray) : Except Nat (Option (Nat × String)) :=
   if p.size = 0 then .ok none
   else if p.size = 1 then .error protocolError
   else
@@ -275,7 +275,7 @@ def fail (c : Conn) (code : Nat) : Conn × List Event :=
   ({ c with over := true, buffer := .empty },
     [.send (frameBytes .close (closePayload code)), .closed code])
 
-def deliver (c : Conn) (isText : Bool) (bytes : ByteArray) : Conn × List Event :=
+private def deliver (c : Conn) (isText : Bool) (bytes : ByteArray) : Conn × List Event :=
   if isText then
     match String.fromUTF8? bytes with
     | some s => (c, [.message (.text s)])
@@ -283,7 +283,7 @@ def deliver (c : Conn) (isText : Bool) (bytes : ByteArray) : Conn × List Event 
   else (c, [.message (.binary bytes)])
 
 /-- One frame received. -/
-def frame (c : Conn) (f : Frame) : Conn × List Event :=
+@[no_expose] def frame (c : Conn) (f : Frame) : Conn × List Event :=
   match f.opcode with
     | .ping => (c, if c.closing then [] else [.send (frameBytes .pong f.payload)])
     | .pong => (c, [])

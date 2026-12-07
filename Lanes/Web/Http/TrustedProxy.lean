@@ -39,7 +39,7 @@ def isTrusted (cfg : TrustedProxyConfig) (ip : Ip.Addr) : Bool :=
   cfg.trustedCidrs.any (·.contains ip)
 
 /-- Parse all valid IP addresses listed across `X-Forwarded-For` headers in left-to-right order. -/
-def parseXff (req : Request) : List Ip.Addr :=
+private def parseXff (req : Request) : List Ip.Addr :=
   (req.headerValues "x-forwarded-for").flatMap fun raw =>
     (raw.splitOn ",").filterMap fun item => Ip.parse item.trimAscii.toString
 
@@ -47,7 +47,7 @@ def parseXff (req : Request) : List Ip.Addr :=
 When `req.peerAddr` is `none` or outside `cfg.trustedCidrs`, all forwarded headers are ignored.
 When `req.peerAddr` is trusted, `X-Forwarded-For` is walked right-to-left skipping trusted proxy
 hops so a client cannot spoof an earlier hop. -/
-def resolveClient (cfg : TrustedProxyConfig) (req : Request) : ClientInfo :=
+@[no_expose] def resolveClient (cfg : TrustedProxyConfig) (req : Request) : ClientInfo :=
   match req.peerAddr with
   | none =>
     { clientIp := none, proto := "http", host := req.header? "host" }

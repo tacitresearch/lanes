@@ -63,7 +63,7 @@ inductive Swap where
   | delete | none
   deriving DecidableEq, Repr
 
-def Swap.name : Swap → String
+private def Swap.name : Swap → String
   | .innerHTML => "innerHTML"
   | .outerHTML => "outerHTML"
   | .textContent => "textContent"
@@ -74,7 +74,7 @@ def Swap.name : Swap → String
   | .delete => "delete"
   | .none => "none"
 
-def swap (how : Swap) : List Html.Attr :=
+@[no_expose] def swap (how : Swap) : List Html.Attr :=
   [⟨"hx-swap", some how.name⟩]
 
 inductive Trigger where

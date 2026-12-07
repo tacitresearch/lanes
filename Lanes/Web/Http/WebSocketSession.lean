@@ -195,10 +195,10 @@ def absorbGo (s : Session) (revMsgs : List Message) : List Event → Session
       failWith policyViolation { s with outbox := .empty }
   | .closed code :: rest => absorbGo { s with ended := s.ended <|> some code } revMsgs rest
 
-def absorb (s : Session) (events : List Event) : Session :=
+private def absorb (s : Session) (events : List Event) : Session :=
   absorbGo cfg s [] events
 
-def receive (now_ms : Nat) (bytes : ByteArray) (s : Session) : Session :=
+@[no_expose] def receive (now_ms : Nat) (bytes : ByteArray) (s : Session) : Session :=
   if s.ended.isSome then s
   else
     let (conn, events) := s.conn.receive bytes
@@ -297,14 +297,14 @@ def step (now_ms : Nat) (s : Session) : Http.Upgrade.Event → Session × List H
   | .answered index r => advance now_ms (answered cfg now_ms index r s)
   | .push p => advance now_ms (push cfg now_ms p s)
 
-def wantsInput (s : Session) : Bool :=
+private def wantsInput (s : Session) : Bool :=
   s.attached && s.ended.isNone && s.inbox.isEmpty && s.outbox.size ≤ cfg.outbox_max
 
 def earlier : Option Nat → Option Nat → Option Nat
   | some a, some b => some (min a b)
   | a, b => a <|> b
 
-def wakeAt (s : Session) : Option Nat :=
+private def wakeAt (s : Session) : Option Nat :=
   let timers :=
     if !s.attached || s.ended.isSome then none
     else
@@ -323,7 +323,7 @@ structure Server where
   config : Session.Config := {}
 
 /-- The protocol upgrade handler for per-core WebSocket loops (`Lanes/Web/IO/Router.lean`). -/
-def Server.upgrade (ws : Server) : Http.Upgrade where
+@[no_expose] def Server.upgrade (ws : Server) : Http.Upgrade where
   wants := ws.wants
   State := Session
   start := Session.start ws.config

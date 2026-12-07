@@ -21,10 +21,12 @@ written definition of the prefix that another definition of the prefix calls.
   or the template names it, when it is in the signature of a public type, of a definition that
   is no candidate, or of anything pinned, or when a public definition that importers specialise
   or inline (an instance, an `abbrev`, one with an instance or a function among its arguments)
-  calls it, or when a definition of another module names it. The reason of each is printed.
+  calls it, when a definition of another module names it, or when a definition of its `mutual`
+  block stays public. The reason of each is printed.
 - A theorem with a private definition in its statement becomes private with it.
 - A public definition whose body calls a private one gets `@[no_expose]`: an exposed body may
-  not name a private declaration.
+  not name a private declaration. A `where` definition has it on its parent, and a module
+  with no `@[expose]` section needs none.
 - A module of the prefix that names a private declaration of another gets `import all` of it.
 
 `apply` edits the sources at the line numbers of the data, so it runs once per `uses.sh` run:
@@ -108,6 +110,29 @@ def written(decls, name):
         return None
     token = re.match(r"\s*([^\s:({\[]*)", lines[entry["line"] - 1][found.end(4):]).group(1)
     return found if token and (name == token or name.endswith("." + token)) else None
+
+
+@functools.lru_cache(None)
+def mutual_blocks(module):
+    """The line ranges of the `mutual … end` blocks of a module."""
+    blocks, start = [], None
+    for i, line in enumerate(lines_of(module), 1):
+        if re.match(r"\s*mutual\s*$", line):
+            start = i
+        elif start and re.match(r"\s*end\s*$", line):
+            blocks.append((start, i))
+            start = None
+    return blocks
+
+
+def partners(decls, name):
+    """The written definitions in the `mutual` block of `name`, if it is in one."""
+    entry = decls[name]
+    for first, last in mutual_blocks(entry["mod"]):
+        if first < entry["line"] < last:
+            return [n for n, e in decls.items() if e["mod"] == entry["mod"] and first < e["line"] < last
+                    and n != name and e["kind"] != "thm" and top(decls, n)]
+    return []
 
 
 def inside(prefix, module):
@@ -203,6 +228,10 @@ def plan(prefix, candidates_path):
             if not can(owner, stack + (name,)):
                 why[name] = f"in the signature of the pinned {owner} ({why.get(owner)})"
                 return False
+        for partner in partners(decls, name):
+            if not (partner in candidates and can(partner, stack + (name,))):
+                why[name] = f"in a mutual block with the public {partner}"
+                return False
         owner = specialised(name, stack)
         if owner:
             why[name] = f"called by the public {owner}, which importers specialise or inline"
@@ -229,6 +258,12 @@ def plan(prefix, candidates_path):
             owner = parent(decls, user)
             if tag != "b" or not owner or owner in private or decls[owner]["priv"] or decls[owner]["kind"] == "thm":
                 continue
+            while not written(decls, owner) and "." in owner and owner.rsplit(".", 1)[0] in decls:
+                owner = owner.rsplit(".", 1)[0]  # a `where` definition takes the attribute of its parent
+            if owner in private or decls[owner]["priv"]:
+                continue
+            if not any("@[expose]" in line for line in lines_of(decls[owner]["mod"])):
+                continue  # the module exposes no body, and the attribute would warn
             if decls[owner]["kind"] == "abbrev" or is_instance(owner):
                 exposed_anyway.append((name, owner))
             no_expose.add(owner)

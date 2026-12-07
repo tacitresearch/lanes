@@ -63,7 +63,7 @@ def start (target : Log.Sink) (cap : Nat := 4096) : BaseIO LogRing := do
     return { cap, target, mu, cv, worker := some task }
 
 /-- Non-blocking enqueue: returns `false` and increments `dropped` if full or closed. -/
-def tryPush (r : LogRing) (line : String) : BaseIO Bool := do
+private def tryPush (r : LogRing) (line : String) : BaseIO Bool := do
   let (accepted, wake) ← r.mu.atomically do
     let st ← get
     if st.closed || st.queue.size ≥ r.cap then

@@ -56,7 +56,7 @@ structure Shared where
   /-- Global active connection counter used in `SO_REUSEPORT` mode to enforce `connections_max`. -/
   reuseConns : IO.Ref Nat
 
-def Shared.sum (refs : Array (IO.Ref Nat)) : BaseIO Nat :=
+private def Shared.sum (refs : Array (IO.Ref Nat)) : BaseIO Nat :=
   refs.foldlM (fun n r => return n + (← r.get)) 0
 
 def Shared.held (shared : Shared) : BaseIO (Array Nat) :=
