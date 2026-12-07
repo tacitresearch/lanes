@@ -11,7 +11,9 @@ The decisions of `lanesReach`, over a loaded `Environment` and a `Scope` that sa
 are production. The spec, in five lines:
 
 - `roots`: of an application, its `main`; of the library's report, its server and the library
-  definitions the examples' production code names (`uses`), found when the report runs.
+  definitions the examples' production code names (`uses`), found when the report runs; with
+  `--public-roots`, its server and every production declaration an importer can name
+  (`publicRoots`): one that is not `private`.
 - `reached`: the least set that holds the roots, the production syntax, macros and elaborators
   (they run when an application is compiled) and, with a constant that is no theorem, every
   constant its type and its body name (and what the compiler runs in its place).
@@ -256,6 +258,29 @@ def Facts.uses (f : Facts) : Array Name := Id.run do
       for d in refs f.env replaced c do
         if f.production d && !f.judged d then found := found.insert d
   return found.toArray.qsort (·.toString < ·.toString)
+
+/-- The production declarations of the judged modules that an importer can name: Lean gives a
+declaration outside a `public section`, or marked `private`, a private name. -/
+def Facts.publicRoots (f : Facts) : Array Name := Id.run do
+  let mut found := #[]
+  for (c, _) in f.env.constants.map₁ do
+    if f.judged c && !isPrivateName c then found := found.push c
+  return found.qsort (·.toString < ·.toString)
+
+/-- The public executable definitions that are roots and nothing more: no other reached
+definition and no application (`uses`) names them. API that only an application could call, or
+code left beside what replaced it. -/
+def Facts.rootsOnly (f : Facts) (a : Analysis) (uses : Std.HashSet Name) : Array Name := Id.run do
+  let replaced := csimpReplacements f.env
+  let mut named : Std.HashSet Name := uses
+  for (c, _) in a.reached do
+    for d in refs f.env replaced c do
+      unless d.isPrefixOf ((privateToUserName? c).getD c) do named := named.insert d
+  let mut found := #[]
+  for (c, _) in f.env.constants.map₁ do
+    if f.judged c && !isPrivateName c && f.executable c && !named.contains c then
+      found := found.push c
+  return found.qsort (·.toString < ·.toString)
 
 /-- What the library's report lists. -/
 structure Report where
