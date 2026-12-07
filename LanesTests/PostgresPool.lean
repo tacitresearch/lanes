@@ -127,7 +127,10 @@ def checks : IO (List (String × Bool)) := do
         && Pool.step cfg closed (.opened 3) == ({ closed with opening := 0 }, [.close 3])
         && Pool.step cfg closed .failed == ({ closed with opening := 0 }, [])
         && Pool.step cfg closed (.checkin 0 true) == ({ closed with busy := [] }, [.close 0])
-        && Pool.step cfg closed .close == (closed, []))]
+        && Pool.step cfg closed .close == (closed, [])),
+    ("pool: a connection still being opened when the pool closes is closed when it opens, and neither given nor kept idle",
+      let (p, acts) := Pool.run cfg {} [.checkout 0, .close, .opened 9]
+      acts == [.connect, .refuse 0 .unavailable, .close 9] && p == { closed := true })]
 
 /-- Whether a timer started where another timer's promise resolves, on the event loop's thread,
 ends: the client starts its read where its send ends (`Postgres.readAfter`), which needs the
@@ -195,6 +198,9 @@ def live : Async (List (String × Bool)) := do
   let waitCheckout ← (raceRunner.checkout 500).asTask
   discard <| Std.Async.await openStarted.result?
   let closing ← raceRunner.close.asTask
+  for _ in [0:2000] do
+    if (← raceRunner.state.get).closed then break
+    Std.Async.sleep 1
   openGate.resolve ()
   let checkoutRes ← Std.Async.await waitCheckout
   discard <| Std.Async.await closing
