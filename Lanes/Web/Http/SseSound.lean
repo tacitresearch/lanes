@@ -7,6 +7,7 @@ module
 public import Lanes.Web.Http.Sse
 public import Lanes.Web.Http.WireSound
 public import Lanes.Web.Http.ReadRequestSound
+import all Lanes.Web.Http.ReadRequest
 
 /-!
 The client's reader of Server-Sent Events (`Sse.parse`) reads back what the server writes: the

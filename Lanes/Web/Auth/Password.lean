@@ -45,7 +45,7 @@ theorem lanes_lt (p : Phc) :
   ⟨p.lanes_ok.1, Nat.lt_of_le_of_lt p.lanes_ok.2.1 (by decide), p.lanes_ok.2.2⟩
 
 /-- The text before the first `c`, and the text after it. -/
-def cut (c : Char) : List Char → Option (List Char × List Char)
+private def cut (c : Char) : List Char → Option (List Char × List Char)
   | [] => none
   | d :: rest => if d = c then some ([], rest) else (cut c rest).map fun (a, b) => (d :: a, b)
 
@@ -56,7 +56,7 @@ def after : List Char → List Char → Option (List Char)
   | _ :: _, [] => none
 
 /-- A field of at most ten digits, as a 32-bit number. -/
-def number? (cs : List Char) : Option UInt32 :=
+private def number? (cs : List Char) : Option UInt32 :=
   if cs.length ≤ 10 then
     (Digits.ofChars? 10 cs).bind fun n => if n < 2 ^ 32 then some n.toUInt32 else none
   else none
@@ -69,7 +69,7 @@ def encode (p : Phc) : String :=
     ++ '$' :: Base64.encodeList .rawStd p.hash.data.toList)
 
 /-- A PHC string of Argon2id, version 19, its parameters in the order `m`, `t`, `p`. -/
-def parse? (s : String) : Option Phc := do
+@[no_expose] def parse? (s : String) : Option Phc := do
   let rest ← after "$argon2id$v=19$m=".toList s.toList
   let (m, rest) ← cut ',' rest
   let rest ← after "t=".toList rest
@@ -125,7 +125,7 @@ instance : Repr Phc := ⟨fun p _ => s!"<argon2id m={p.cost.mem_kib},t={p.cost.o
 
 /-! The string reads back as the hash it was written from. -/
 
-theorem cut_append {c : Char} {a b : List Char} (h : c ∉ a) : cut c (a ++ c :: b) = some (a, b) := by
+private theorem cut_append {c : Char} {a b : List Char} (h : c ∉ a) : cut c (a ++ c :: b) = some (a, b) := by
   induction a with
   | nil => simp [cut]
   | cons d a ih =>
@@ -140,7 +140,7 @@ theorem after_append (p r : List Char) : after p (p ++ r) = some r := by
 theorem not_mem_toChars {c : Char} (hc : c ∉ Digits.lower) (n : Nat) : c ∉ Digits.toChars 10 n :=
   fun h => hc (Digits.mem_toChars (by omega) (by omega) h)
 
-theorem number?_toChars (n : UInt32) : number? (Digits.toChars 10 n.toNat) = some n := by
+private theorem number?_toChars (n : UInt32) : number? (Digits.toChars 10 n.toNat) = some n := by
   have hlt := n.toNat_lt
   have hlen := Digits.length_toChars_le (b := 10) (k := 10) (by omega) (by omega)
     (Nat.lt_trans hlt (by decide))

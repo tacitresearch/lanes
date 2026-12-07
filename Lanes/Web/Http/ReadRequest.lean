@@ -60,14 +60,14 @@ def find (bytes : ByteArray) (pattern : List UInt8) (pos stop : Nat) : Option Na
 termination_by stop + 1 - pos
 
 /-- Tail-recursive accumulator helper for `pieces`. -/
-def piecesGo (sep : Char) (cur : List Char) (acc : List (List Char)) : List Char → List (List Char)
+private def piecesGo (sep : Char) (cur : List Char) (acc : List (List Char)) : List Char → List (List Char)
   | [] => (cur.reverse :: acc).reverse
   | c :: rest =>
     if c = sep then piecesGo sep [] (cur.reverse :: acc) rest
     else piecesGo sep (c :: cur) acc rest
 
 /-- The parts of `chars` between the `sep`s. -/
-def pieces (sep : Char) (chars : List Char) : List (List Char) :=
+@[no_expose] def pieces (sep : Char) (chars : List Char) : List (List Char) :=
   piecesGo sep [] [] chars
 
 private theorem piecesGo_ne_nil (sep : Char) (cur : List Char) (acc : List (List Char))
@@ -92,7 +92,7 @@ private theorem piecesGo_acc (sep : Char) (cur : List Char) (acc : List (List Ch
     · rw [ih (c :: cur) acc, ih [c] []]
       simp [List.append_assoc]
 
-@[simp] theorem pieces_nil (sep : Char) : pieces sep [] = [[]] := rfl
+@[simp] theorem pieces_nil (sep : Char) : pieces sep [] = [[]] := by rfl
 
 theorem pieces_cons_eq (sep c : Char) (rest : List Char) :
     pieces sep (c :: rest) =

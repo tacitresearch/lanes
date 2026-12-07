@@ -26,7 +26,8 @@ written definition of the prefix that another definition of the prefix calls.
 - A theorem with a private definition in its statement becomes private with it.
 - A public definition whose body calls a private one gets `@[no_expose]`: an exposed body may
   not name a private declaration. For a `where` or `let rec` helper it goes on the written
-  declaration around it.
+  declaration around it, a `mutual` block has it on every definition or on none, and a module
+  with no `@[expose]` section needs none.
 - A module of the prefix that names a private declaration of another gets `import all` of it.
 
 `apply` edits the sources at the line numbers of the data, so it runs once per `uses.sh` run:
@@ -122,6 +123,21 @@ def mutual(decls, name):
         elif re.match(r"\s*end\s*$", text):
             block = False
     return block
+
+
+def partners(decls, name):
+    """The written definitions of the `mutual` block of `name`, itself among them."""
+    entry, first = decls[name], None
+    lines = lines_of(entry["mod"])
+    for i, text in enumerate(lines, 1):
+        if re.match(r"\s*mutual\s*$", text):
+            first = i
+        elif first and re.match(r"\s*end\s*$", text):
+            if first < entry["line"] < i:
+                return [n for n, e in decls.items() if e["mod"] == entry["mod"] and first < e["line"] < i
+                        and e["kind"] in ("def", "abbrev") and top(decls, n) and written(decls, n)]
+            first = None
+    return [name]
 
 
 def enclosing(decls, name):
@@ -255,9 +271,11 @@ def plan(prefix, candidates_path):
             owner = parent(decls, user)
             if tag != "b" or not owner or owner in private or decls[owner]["priv"] or decls[owner]["kind"] == "thm":
                 continue
+            if not any("@[expose]" in line for line in lines_of(decls[owner]["mod"])):
+                continue  # the module exposes no body, and the attribute would warn
             if decls[owner]["kind"] == "abbrev" or is_instance(owner):
                 exposed_anyway.append((name, owner))
-            no_expose.add(enclosing(decls, owner))
+            no_expose.update(partners(decls, enclosing(decls, owner)))
     no_expose = {n for n in no_expose if n not in private and not decls[n]["priv"]}
     json.dump(dict(
         private=sorted(private), no_expose=sorted(no_expose),

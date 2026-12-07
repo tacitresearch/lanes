@@ -260,7 +260,7 @@ def methodName : Method → String
   | .delete => "DELETE"
   | .options => "OPTIONS"
 
-def statusClass (status : Nat) : String :=
+private def statusClass (status : Nat) : String :=
   toString (status / 100) ++ "xx"
 
 /-- Add one to the count under `k`, or start it at one. -/
@@ -286,11 +286,11 @@ theorem lookup_bumpKey {κ : Type} [DecidableEq κ] (k j : κ) : ∀ l : List (�
       · simp [bumpKey, List.lookup, hk, ih, beq_eq_false_iff_ne.mpr h]
 
 /-- Add `n` to the count under `k`, or start it at `n`. -/
-def addKey {κ : Type} [BEq κ] (k : κ) (n : Nat) : List (κ × Nat) → List (κ × Nat)
+private def addKey {κ : Type} [BEq κ] (k : κ) (n : Nat) : List (κ × Nat) → List (κ × Nat)
   | [] => [(k, n)]
   | (k', m) :: rest => if k' == k then (k', m + n) :: rest else (k', m) :: addKey k n rest
 
-theorem lookup_addKey {κ : Type} [DecidableEq κ] (k j : κ) (n : Nat) : ∀ l : List (κ × Nat),
+private theorem lookup_addKey {κ : Type} [DecidableEq κ] (k j : κ) (n : Nat) : ∀ l : List (κ × Nat),
     (addKey k n l).lookup j = if j = k then some ((l.lookup j).getD 0 + n) else l.lookup j
   | [] => by
     by_cases h : j = k
@@ -324,7 +324,7 @@ namespace Stats
 
 variable {bounds : List Nat}
 
-def answered (method : Method) (status duration_us : Nat) (s : Stats bounds) : Stats bounds :=
+@[no_expose] def answered (method : Method) (status duration_us : Nat) (s : Stats bounds) : Stats bounds :=
   { s with requests := bumpKey (methodName method, statusClass status) s.requests
            latency := s.latency.observe duration_us }
 
@@ -338,7 +338,7 @@ def refusal (status : Nat) (s : Stats bounds) : Stats bounds :=
   { s with refusals := bumpKey status s.refusals }
 
 /-- The counts of two cores of one server, as one. -/
-def add (a b : Stats bounds) : Stats bounds :=
+@[no_expose] def add (a b : Stats bounds) : Stats bounds :=
   { requests := b.requests.foldl (fun l (k, n) => addKey k n l) a.requests
     latency := a.latency.add b.latency
     refused := a.refused + b.refused
@@ -442,15 +442,15 @@ end RequestId
 
 namespace TraceParent
 
-def isLowerHex (c : Char) : Bool :=
+private def isLowerHex (c : Char) : Bool :=
   ('0' ≤ c && c ≤ '9') || ('a' ≤ c && c ≤ 'f')
 
-def allowed (c : Char) : Bool :=
+@[no_expose] def allowed (c : Char) : Bool :=
   isLowerHex c || c == '-'
 
 /-- Validate a W3C Trace Context `traceparent` header (`vv-<32hex>-<16hex>-<2hex>`): exact length
 55, lowercase hex, version `!= "ff"`, non-zero trace-id, and non-zero parent-id. -/
-def accept? (s : String) : Option String :=
+@[no_expose] def accept? (s : String) : Option String :=
   if s.length == 55 && s.toList.all allowed then
     match s.splitOn "-" with
     | [ver, traceId, parentId, flags] =>

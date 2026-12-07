@@ -53,7 +53,7 @@ structure Trace (R : Type) where
   handed : List (Nat × R) := []
   answered : List (Nat × R) := []
 
-def Trace.apply (t : Trace R) : Op R → Trace R
+private def Trace.apply (t : Trace R) : Op R → Trace R
   | .wait waiter =>
     { t with table := (t.table.wait waiter).2
              handed := t.handed ++ [((t.table.wait waiter).1, waiter)] }
@@ -62,7 +62,7 @@ def Trace.apply (t : Trace R) : Op R → Trace R
              answered := t.answered ++ ((t.table.answer id).1.map (id, ·)).toList }
   | .drain => { t with table := t.table.drain.2, answered := t.answered ++ t.table.drain.1 }
 
-def exec (start : Nat) (ops : List (Op R)) : Trace R :=
+@[no_expose] def exec (start : Nat) (ops : List (Op R)) : Trace R :=
   ops.foldl Trace.apply { table := Waiting.start start }
 
 private structure Inv (n : Nat) (t : Trace R) : Prop where

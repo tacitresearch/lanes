@@ -72,7 +72,7 @@ def str? (j : Json) (name : String) : Option String :=
   | _ => none
 
 /-- A member written in base64url without padding, bounded in encoded length before decoding. -/
-def bytesBounded? (j : Json) (name : String) (maxEncodedBytes : Nat) : Option ByteArray :=
+private def bytesBounded? (j : Json) (name : String) (maxEncodedBytes : Nat) : Option ByteArray :=
   (str? j name).bind fun s =>
     if s.utf8ByteSize ≤ maxEncodedBytes then Base64.decode .rawUrl s else none
 
@@ -82,7 +82,7 @@ def bytes? (j : Json) (name : String) : Option ByteArray :=
 
 /-- A key for signatures: RSA with `n` and `e`, or EC on P-256 with `x` and `y`, valid
 (`PublicKey.valid`). Any other key is not read, since a set also holds keys for other uses. -/
-def Jwk.read? (j : Json) : Option Jwk := do
+@[no_expose] def Jwk.read? (j : Json) : Option Jwk := do
   match j.getObjVal? "use" with
   | .error _ => pure ()
   | .ok (.str "sig") => pure ()
@@ -182,10 +182,10 @@ theorem Compact.read_alg {token : String} {c : Compact} (h : Compact.read token 
     exact readHeader_alg hh
 
 /-- The keys that may check the token: of its algorithm, and of its `kid` if it names one. -/
-def candidates (keys : List Jwk) (c : Compact) : List Jwk :=
+private def candidates (keys : List Jwk) (c : Compact) : List Jwk :=
   keys.filter fun k => k.fits c.alg && (c.kid.isNone || k.kid == c.kid)
 
-def Compact.verify (c : Compact) (keys : List Jwk) : Except Refusal Unit :=
+@[no_expose] def Compact.verify (c : Compact) (keys : List Jwk) : Except Refusal Unit :=
   if (candidates keys c).isEmpty then .error .unknownKey
   else if (candidates keys c).any fun k => k.key.verifies c.signed c.signature then .ok ()
   else .error .signature

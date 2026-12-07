@@ -6,6 +6,7 @@ module
 
 public import Lanes.Web.Html.Sanitize
 public import Lanes.Web.Html.BasicSound
+import all Lanes.Web.Html.Sanitize
 
 /-!
 What `Html.sanitize` is proved to do: a browser reads what `render` writes of its result

@@ -141,19 +141,19 @@ def canonicalQuery (query : List (String × String)) : String :=
 def blank (c : Char) : Bool := c == ' ' || c == '\t'
 
 /-- Runs of blanks as one space. -/
-def squeeze : List Char → List Char
+private def squeeze : List Char → List Char
   | a :: b :: rest => if blank a && blank b then squeeze (' ' :: rest) else
       (if blank a then ' ' else a) :: squeeze (b :: rest)
   | [a] => [if blank a then ' ' else a]
   | [] => []
 termination_by l => l.length
 
-def stripLineBreaks (s : String) : String :=
+private def stripLineBreaks (s : String) : String :=
   String.ofList (s.toList.filter fun c => c != '\r' && c != '\n')
 
 /-- A header's value as signed: without CR/LF or blanks at either end, and a run of blanks inside
 as one space. -/
-def trimValue (v : String) : String :=
+@[no_expose] def trimValue (v : String) : String :=
   let clean := v.toList.filter fun c => c != '\r' && c != '\n'
   String.ofList ((squeeze (clean.dropWhile blank)).reverse.dropWhile blank).reverse
 
@@ -171,11 +171,11 @@ for it joined by commas in the order given. -/
 def canonicalHeaders (headers : List (String × String)) : List (String × String) :=
   headers.foldl (fun acc (n, v) => insertHeader acc (n.toLower, trimValue v)) []
 
-def signedHeaders (headers : List (String × String)) : String :=
+private def signedHeaders (headers : List (String × String)) : String :=
   ";".intercalate ((canonicalHeaders headers).map (·.1))
 
 /-- `headers` include `host`. -/
-def canonicalRequest (verb : String) (path : List String) (query headers : List (String × String))
+@[no_expose] def canonicalRequest (verb : String) (path : List String) (query headers : List (String × String))
     (payloadHash : String) : String :=
   "\n".intercalate [verb, canonicalPath path, canonicalQuery query,
     String.join ((canonicalHeaders headers).map fun (n, v) => n ++ ":" ++ v ++ "\n"),
@@ -206,7 +206,7 @@ def signature (secret : Secret) (t : Civil.DateTime) (scope : Scope) (canonical 
   Bytes.hex (hmac (signingKey secret t scope) (stringToSign t scope canonical).toUTF8)
 
 /-- The `Authorization` header of a request whose signed headers are `headers`. -/
-def authorization (creds : Credentials) (t : Civil.DateTime) (scope : Scope) (verb : String)
+@[no_expose] def authorization (creds : Credentials) (t : Civil.DateTime) (scope : Scope) (verb : String)
     (path : List String) (query headers : List (String × String)) (payloadHash : String) :
     String :=
   let canonical := canonicalRequest verb path query headers payloadHash
@@ -218,7 +218,7 @@ def verb : Method → String
   | .get => "GET" | .head => "HEAD" | .post => "POST" | .put => "PUT" | .patch => "PATCH" | .delete => "DELETE" | .options => "OPTIONS"
 
 /-- The headers of `r` that are signed: `host` and every header of its own the client writes. -/
-def signedFields (host : String) (r : Request) : List (String × String) :=
+@[no_expose] def signedFields (host : String) (r : Request) : List (String × String) :=
   ("host", stripLineBreaks host) :: r.headers.filter Request.kept
 
 /-- `r` signed in its `Authorization` header, for the `Host` header `host`, sent as `verb` (its
@@ -238,7 +238,7 @@ abbrev Expiry := {s : Nat // 0 < s ∧ s ≤ 604800}
 /-- The query of a link that does what `verb` on `path` does, for `expiry` from `t`, signed for
 `host` and for `headers` the browser must send as given (none for most links). The body is not
 signed. The parameters are in canonical order, the signature last. -/
-def presign (creds : Credentials) (t : Civil.DateTime) (scope : Scope) (host verb : String)
+@[no_expose] def presign (creds : Credentials) (t : Civil.DateTime) (scope : Scope) (host verb : String)
     (path : List String) (query : List (String × String)) (expiry : Expiry)
     (headers : List (String × String) := []) : List (String × String) :=
   let fields := ("host", stripLineBreaks host)

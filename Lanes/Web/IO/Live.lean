@@ -58,7 +58,7 @@ def attachWake (r : Runner) (wake : ReqId → BaseIO Unit) : BaseIO Unit :=
   r.onWake.set wake
 
 /-- Sleep up to `total_ms` in small clamped chunks so `Runner.stop` joins the timer promptly. -/
-def sleepInterruptible (stopping : IO.Ref Bool) (total_ms : Nat) : BaseIO Unit := do
+private def sleepInterruptible (stopping : IO.Ref Bool) (total_ms : Nat) : BaseIO Unit := do
   let mut rem := total_ms
   while rem > 0 do
     if ← stopping.get then break
@@ -68,18 +68,18 @@ def sleepInterruptible (stopping : IO.Ref Bool) (total_ms : Nat) : BaseIO Unit :
 
 /-- Try to tell the machine that `c` is gone; if its inbox is full, `c` stays in `streams.gone`
 (retaining its `conns_max` slot) until the timer delivers `.gone c` blocking. -/
-def deferGone (r : Runner) (c : Nat) : BaseIO Unit := do
+private def deferGone (r : Runner) (c : Nat) : BaseIO Unit := do
   if ← r.inbox.trySend (.gone c) then
     r.streams.modify fun st => { st with gone := st.gone.erase c }
 
 /-- Keep an output for its stream and immediately wake the stream's core loop via wake pipe (#647). -/
-def take (r : Runner) (out : Out) : BaseIO Unit := do
+private def take (r : Runner) (out : Out) : BaseIO Unit := do
   if let some hid ← r.streams.modifyGet (·.takeOut out) then
     (← r.onWake.get) hid
 
 /-- Immediately mark all active streams belonging to `session` as revoked and wake their core loops
 so they emit `expired` and close immediately. Returns the number of streams marked revoked. -/
-def revokeSession (r : Runner) (session : String) : BaseIO Nat := do
+private def revokeSession (r : Runner) (session : String) : BaseIO Nat := do
   let (count, toWake) ← r.streams.modifyGet (·.revokeSession session)
   let wake ← r.onWake.get
   for hid in toWake do wake hid
@@ -87,7 +87,7 @@ def revokeSession (r : Runner) (session : String) : BaseIO Nat := do
 
 /-- Start the indexed live machine, its timer/revocation checker, and a listener of `announcements`.
 If `announcements.listen` throws, stops and joins both background threads before rethrowing. -/
-def start (opts : Options) (keys : Auth.Keys) (announcements : Announcements) : IO Runner := do
+@[no_expose] def start (opts : Options) (keys : Auth.Keys) (announcements : Announcements) : IO Runner := do
   let inbox ← Std.CloseableChannel.new (some (max 1 opts.inbox_max))
   let r : Runner := { inbox, streams := ← IO.mkRef {}, newConns := ← IO.mkRef {}
                       nextConn := ← IO.mkRef ((← Random.randomNat 4) + 1)
@@ -178,7 +178,7 @@ def stop (r : Runner) : BaseIO Unit := do
   | some t => discard <| IO.wait t
   | none => pure ()
 
-def mintSubToken (r : Runner) (now_s expires_s : Nat) (sub : StatelessSub)
+private def mintSubToken (r : Runner) (now_s expires_s : Nat) (sub : StatelessSub)
     (session : String) : Option String × Option Cookie :=
   match sub.token r.keys expires_s session with
   | some tok =>
@@ -186,7 +186,7 @@ def mintSubToken (r : Runner) (now_s expires_s : Nat) (sub : StatelessSub)
     (some tok, some (subCookie tok maxAge r.opts.cookieSecure))
   | none => (none, none)
 
-def hydrateStatelessConn (r : Runner) (sub : StatelessSub) (now_s : Nat)
+private def hydrateStatelessConn (r : Runner) (sub : StatelessSub) (now_s : Nat)
     (session : String) (headId : Option ReqId) : BaseIO (Except Response Nat) := do
   let c ← r.nextConn.modifyGet fun n => (n, n + 1)
   let now ← IO.monoMsNow
@@ -207,7 +207,7 @@ def hydrateStatelessConn (r : Runner) (sub : StatelessSub) (now_s : Nat)
 /-- Handle `POST /_lanes/live`: create, update, remove watches on, or close a subscription off the
 URL query string, minting a stateless authenticated cookie strictly scoped to `Path=/_lanes/live`
 so any replica sharing `Auth.Keys` can serve `GET /_lanes/live` with zero shared RAM. -/
-def handleSub (r : Runner) (req : Request) : IO Response := do
+@[no_expose] def handleSub (r : Runner) (req : Request) : IO Response := do
   let subReq ← match SubRequest.parseBody req.body with
     | .ok sr => pure sr
     | .error msg => return SubResponse.toHttpResponse 400 (.err "bad_request" msg)
@@ -300,13 +300,13 @@ def handleSub (r : Runner) (req : Request) : IO Response := do
       r.newConns.modify (·.erase c); r.deferGone c
     return SubResponse.toHttpResponse 200 (.closed handle) (some (clearSubCookie r.opts.cookieSecure))
 
-def openedStateless (r : Runner) (sub : StatelessSub) (now_s : Nat) (session : String)
+private def openedStateless (r : Runner) (sub : StatelessSub) (now_s : Nat) (session : String)
     (headId : Option ReqId := none) : BaseIO Response := do
   match ← hydrateStatelessConn r sub now_s session headId with
   | .error resp => return resp
   | .ok c => return event c 1 "watching" (toString sub.watches.length)
 
-def openedSub (r : Runner) (head : Request) (handle : String) (now_s : Nat) (session : String)
+private def openedSub (r : Runner) (head : Request) (handle : String) (now_s : Nat) (session : String)
     (headId : Option ReqId := none) : BaseIO Response := do
   let outcome ← r.streams.modifyGet (·.attachSub handle session (← IO.monoMsNow) now_s headId)
   match outcome with
@@ -327,7 +327,7 @@ def openedSub (r : Runner) (head : Request) (handle : String) (now_s : Nat) (ses
 /-- A stream's first pull: attaches to a POST-negotiated subscription handle (`?sub=<handle>` with
 stateless cookie fallback across instances) or hydrates directly from the `Path=/_lanes/live`
 stateless cookie. Fails closed with `denied` if neither is present. -/
-def opened (r : Runner) (head : Request) (headId : Option ReqId := none) : BaseIO Response := do
+@[no_expose] def opened (r : Runner) (head : Request) (headId : Option ReqId := none) : BaseIO Response := do
   let now_s ← match ← Clock.wallMs.toBaseIO with
     | .ok ms => pure (ms / 1000)
     | .error _ => return event 0 0 "denied" "wall clock unavailable"
@@ -344,7 +344,7 @@ def opened (r : Runner) (head : Request) (headId : Option ReqId := none) : BaseI
 
 /-- A stream's later pull: checks DB-backed session revocation (`expired`), watch token expiry,
 and stateless `sessionOf` identity (`denied`), then delivers pending events or nothing yet. -/
-def pulled (r : Runner) (request : Request) (after : Option String)
+@[no_expose] def pulled (r : Runner) (request : Request) (after : Option String)
     (headId : Option ReqId := none) : BaseIO Response := do
   match after.bind eventId? with
   | some (c, _) =>
@@ -367,7 +367,7 @@ def pull (r : Runner) (head : Request) (headId : ReqId) (index : Nat) (after : O
 /-- Immediate disconnect cleanup when a live SSE client disconnects (`Conn.step .ended`, #647):
 detaches socket `headId` on POST handles so the handle remains valid until explicit `close` or
 lease expiry. -/
-def disconnect (r : Runner) (headId : ReqId) : BaseIO Unit := do
+@[no_expose] def disconnect (r : Runner) (headId : ReqId) : BaseIO Unit := do
   if let some c ← r.streams.modifyGet (·.disconnect headId) then
     r.newConns.modify (·.erase c)
     r.deferGone c
