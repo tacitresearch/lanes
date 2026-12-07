@@ -146,7 +146,7 @@ Trusted of every C file (`native/`):
 
 `native/sqlite.c`, 360 lines\
 `Lanes/Services/Sqlite/IO/Binding.lean`, 69 lines\
-`Lanes/Services/Sqlite/IO/Session.lean`, 100 lines
+`Lanes/Services/Sqlite/IO/Session.lean`, 101 lines
 
 - **Does:** `native/sqlite.c` binds a connection, a statement prepared on it and a run of the
   statement. `IO/Session.lean` keeps a connection's statements prepared and runs an attempt as
@@ -383,7 +383,7 @@ Trusted of every C file (`native/`):
 
 ### The store in memory
 
-`Lanes/Web/IO/Memory.lean`, 263 lines
+`Lanes/Web/IO/Memory.lean`, 253 lines
 
 - **Trusted:**
   - Each `DbM` transaction, query, live watch, and schema declaration is one `modifyGet` of the one
@@ -654,7 +654,7 @@ rolls back, for the oracle and an application's checks only (`Lanes.Services.Pos
     message up to the `Sync`, so a statement sent with a `BEGIN` that failed is not run.
   - An attempt of a transaction with no operation sends nothing and takes no connection
     (`DbMLiveStage.begin`).
-  - It takes ids lazily per transaction via `DbM.freshId` with retry-memoization (`CallFlow.IdMemo`)
+  - It takes ids lazily per transaction via `DbM.freshId` with retry-memoization (`CallFlow.takeId`)
     from `Source`'s sequence blocks. A `nextval` on a sequence of increment `block` answers a value
     no other caller is given within `block`.
   - PostgreSQL at `SERIALIZABLE` behaves like the `DbM` store model (`Lanes/Db/DbMModel.lean`).

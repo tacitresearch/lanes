@@ -520,7 +520,7 @@ lanes_data structure SqIdItem where
 lanes_data schema SqIdSchema where
   items : Int64 => SqIdItem := id_items
 
-/-- SQLite `DbM` lazy retry-memoized `freshId` (`IdMemo`) across `block` boundaries and `SQLITE_BUSY`. -/
+/-- SQLite `DbM` lazy retry-memoized `freshId` (`CallFlow.takeId`) across `block` boundaries and `SQLITE_BUSY`. -/
 def dbmIdMemo : IO (List (String × Bool)) := do
   let ref := SqIdSchema.itemsRef
   -- 1. On :memory: with block := 2, a single TxnM allocating 5 freshIds after a write refills without deadlocking

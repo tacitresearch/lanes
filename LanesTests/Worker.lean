@@ -8,6 +8,7 @@ import Lanes.Services.Postgres
 import LanesTests.PostgresLive
 import LanesTests.Fake
 import Lanes.Testing.Unstored
+import LanesTests.Standalone
 
 /-! The jobs transactions on small tables, an attempt over HTTP (`Jobs.http`), and the lease worker on the memory store and on PostgreSQL. -/
 
@@ -19,8 +20,8 @@ def payload : Payload String := .text
 
 def queue : Queue String := { name := "outbox", payload }
 
-abbrev JDb := JobRow.StandaloneDb queue.name
-def jRef : TableRef JDb Int64 JobRow := JobRow.standaloneRef queue.name
+abbrev JDb := LanesTests.Standalone.JobsDb queue.name
+def jRef : TableRef JDb Int64 JobRow := LanesTests.Standalone.jobsRef queue.name
 
 def start : JDb := TableMap.empty
 
@@ -73,10 +74,10 @@ def transactionTests : List (String × Bool) :=
     let _ ← enq 1 "b" "mail b" 5
     let _ ← enq 2 "c" "mail c" 50
     let first ← claimDue cfg 20 10
-    let ok ← queue.finishM jRef cfg 1 1 21 .ok
-    let again ← queue.finishM jRef cfg 1 1 21 .ok
-    let retry ← queue.finishM jRef cfg 0 1 22 (.retry "busy")
-    let stale ← queue.finishM jRef cfg 0 1 23 .ok
+    let ok ← queue.finishWithM jRef cfg (fun _ _ => pure ()) 1 1 21 .ok
+    let again ← queue.finishWithM jRef cfg (fun _ _ => pure ()) 1 1 21 .ok
+    let retry ← queue.finishWithM jRef cfg (fun _ _ => pure ()) 0 1 22 (.retry "busy")
+    let stale ← queue.finishWithM jRef cfg (fun _ _ => pure ()) 0 1 23 .ok
     pure (first.map (fun (j : Job String) => j.id), ok, again, retry, stale))
   let spent := runTxn0 (do
     let _ ← enq 0 "a" "mail a" 0
@@ -87,21 +88,21 @@ def transactionTests : List (String × Bool) :=
   let recurring := runTxn0 (do
     let _ ← enq 0 "tick" "sweep" 0 (every_ms := 500)
     let _ ← claimDue cfg 0 10
-    let _ ← queue.finishM jRef cfg 0 1 7 .ok
+    let _ ← queue.finishWithM jRef cfg (fun _ _ => pure ()) 0 1 7 .ok
     queue.findM jRef "tick")
   let runs := runTxn0 (do
     let _ ← enq 0 "tick" "sweep" 0 (every_ms := 500)
     let first ← queue.claimM jRef cfg 0 0
-    let _ ← queue.finishM jRef cfg 0 1 7 (.retry "busy")
+    let _ ← queue.finishWithM jRef cfg (fun _ _ => pure ()) 0 1 7 (.retry "busy")
     let retry ← queue.claimM jRef cfg 0 2000
-    let _ ← queue.finishM jRef cfg 0 3 2001 .ok
+    let _ ← queue.finishWithM jRef cfg (fun _ _ => pure ()) 0 3 2001 .ok
     let next ← queue.claimM jRef cfg 0 3000
     pure ([first, retry, next].map fun (j : Option (Job String)) => j.map Job.run))
   let cancelled := runTxn0 (do
     let _ ← enq 0 "a" "mail a" 0
     let first ← claimDue cfg 0 10
     let c ← queue.cancelM jRef "a"
-    let late ← queue.finishM jRef cfg 0 1 5 .ok
+    let late ← queue.finishWithM jRef cfg (fun _ _ => pure ()) 0 1 5 .ok
     let next ← claimDue cfg 10000 10
     pure (first.length, c, late, next.length))
   let twoWorkers := runTxn0 (do
@@ -180,9 +181,9 @@ def transactionTests : List (String × Bool) :=
       let res := runTxn0 (do
         let _ ← enq 0 "k" "work" 10 (every_ms := 500) (created_at_ms := 12345)
         let j1 ← queue.claimM jRef cfg 0 10
-        let _ ← queue.finishM jRef cfg 0 1 11 (.retry "busy")
+        let _ ← queue.finishWithM jRef cfg (fun _ _ => pure ()) 0 1 11 (.retry "busy")
         let j2 ← queue.claimM jRef cfg 0 5000
-        let _ ← queue.finishM jRef cfg 0 3 5001 .ok
+        let _ ← queue.finishWithM jRef cfg (fun _ _ => pure ()) 0 3 5001 .ok
         let j3 ← queue.findM jRef "k"
         let _ ← queue.cancelM jRef "k"
         let j4 ← queue.findM jRef "k"
@@ -240,8 +241,8 @@ def overHttp : Async (List (String × Bool)) := do
 /-! ## The lease worker on a store (`Worker.start`) -/
 
 def liveQueue : Queue String := { name := "lanes_outbox", payload }
-abbrev LiveDb := JobRow.StandaloneDb liveQueue.name
-def liveRef : TableRef LiveDb Int64 JobRow := JobRow.standaloneRef liveQueue.name
+abbrev LiveDb := LanesTests.Standalone.JobsDb liveQueue.name
+def liveRef : TableRef LiveDb Int64 JobRow := LanesTests.Standalone.jobsRef liveQueue.name
 
 def liveConfig : Lease.Config Bool :=
   { jobs := { batch_max := 4, attempts_max := 3, lease_ms := 2000, backoff_ms := 10 }
