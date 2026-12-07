@@ -7,8 +7,10 @@ module
 public import Lanes.Db.Call
 public import Lanes.Db.Migration
 public import Lanes.Db.Footprint
+public import Lanes.Db.DbM
+public import Lanes.Db.Version
 
-/-! The store in memory: pure schema holding, migrations, and non-monotonic id slot helpers. -/
+/-! The store in memory: pure schema holding, migrations, non-monotonic id slot helpers, and a `DbM` run with the changes it made and the spans it read. -/
 
 @[expose] public section
 
@@ -72,5 +74,62 @@ def migrate (ms : List Migration) (h : Held) : Held :=
     { tables := m.schema h.tables, state := { h.state with db := m.apply h.state.db } }
 
 end Held
+
+/-- Execute a `DbM` purely through `op.sql` + `op.decode` in one pass, capturing exact live
+`Change`s and read `Span`s along with the number of `freshId`s consumed. -/
+def runDbMTracked {eff : Effect} {S E α : Type} [Tables S] (trackChanges : Bool)
+    (moment : Moment) (ids : Nat → Int64) :
+    DbM eff S E α → Nat → Db → Except (SqlError E) (α × Db × Nat × List Change × List Span)
+  | .pure a, i, db => .ok (a, db, i, [], [])
+  | .abort e, _, _ => .error (.aborted e)
+  | .moment k, i, db => runDbMTracked trackChanges moment ids (k moment) i db
+  | .freshIdK _ k, i, db => runDbMTracked trackChanges moment ids (k (ids i)) (i + 1) db
+  | .read op k, i, db =>
+    match op.sql.exec db with
+    | .error e => .error (.sql e)
+    | .ok (res, _) =>
+      match op.decode res with
+      | .error e => .error (.sql e)
+      | .ok v =>
+        let sp := op.sql.spans
+        (runDbMTracked trackChanges moment ids (k v) i db).map fun (a, db', i', cs, sps) =>
+          (a, db', i', cs, sp ++ sps)
+  | .write _ op k, i, db =>
+    match op.sql.exec db with
+    | .error e => .error (.sql e)
+    | .ok (res, db') =>
+      match op.decode res with
+      | .error e => .error (.sql e)
+      | .ok v =>
+        let old (t : Table) (key : Row) := (t.only (db.rows t.name) key).map (Change.ofRow t)
+        let cs0 := if trackChanges then op.sql.changes old res (op.sql.returned db) else []
+        (runDbMTracked trackChanges moment ids (k v) i db').map fun (a, db'', i', cs, sps) =>
+          (a, db'', i', cs0 ++ cs, sps)
+  | .bothK _ l r k, i, db =>
+    match runDbMTracked trackChanges moment ids l i db with
+    | .error e => .error e
+    | .ok (a, db₁, i₁, cs₁, sp₁) =>
+      match runDbMTracked trackChanges moment ids r i₁ db₁ with
+      | .error e => .error e
+      | .ok (b, db₂, i₂, cs₂, sp₂) =>
+        (runDbMTracked trackChanges moment ids (k (a, b)) i₂ db₂).map fun (c, db₃, i₃, cs₃, sp₃) =>
+          (c, db₃, i₃, cs₁ ++ cs₂ ++ cs₃, sp₁ ++ sp₂ ++ sp₃)
+
+/-- How an attempt on the store in memory ended: it is never tried again. -/
+def ended {E α : Type} : Except (SqlError E) α → Attempt E α
+  | .ok a => .committed a
+  | .error (.aborted e) => .aborted e
+  | .error (.sql why) => .refused why
+
+/-- A live query's one attempt on `db` after `commits` commits: its answer, the count as its
+version, and the spans it read. -/
+def watched {S E α : Type} [Tables S] (q : QueryME S E α) (moment : Moment) (db : Db) (commits : Nat) :
+    Attempt E (α × Version × List Span) :=
+  ended ((runDbMTracked false moment (fun _ => 0) q 0 db).map
+    fun (a, _, _, _, spans) => (a, Version.ofCount commits, spans))
+
+/-- What a commit of `cs` announces: all of it, or its changes to `liveTables` when some are named. -/
+def announced (liveTables : List String) (cs : List Change) : List Change :=
+  if liveTables.isEmpty then cs else cs.filter fun ch => liveTables.contains ch.table
 
 end Lanes.Db.Memory

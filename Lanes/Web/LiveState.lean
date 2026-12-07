@@ -8,6 +8,7 @@ public import Lanes.Db.Live
 public import Lanes.Db.Store
 public import Lanes.Web.Http.LiveWire
 public import Lanes.Web.Http.Gate
+public import Lanes.Web.Http.EffectRouter
 public import Lanes.Lib.Net.Percent
 public import Std.Data.HashMap
 public import Std.Data.HashSet
@@ -228,6 +229,19 @@ def route (r : Request) : String :=
   "/" ++ "/".intercalate (r.path.map percentEncode) ++
     if r.query.isEmpty then ""
     else "?" ++ "&".intercalate (r.query.map fun (k, v) => percentEncode k ++ "=" ++ percentEncode v)
+
+/-- What a live query that read `spans` at `v` gives its route at `now_s`: a token of the route,
+the version and the spans under the first key, and whether the token the request watches under
+must be replaced. -/
+def mint (opts : Options) (keys : Auth.Keys) (now_s : Nat) (req : Request) (topic : String)
+    (v : Version) (spans : List Span) : Effect.LiveToken :=
+  let session := opts.sessionOf req
+  let w : Watch := { route := if topic.startsWith "/" then topic else route req, version := v, spans }
+  let old? := (req.header? watchingHeader).bind fun t =>
+    Watch.ofTokenWithMax? keys now_s t session opts.token_max
+  { topic, version := v.xmax
+    token := w.tokenWithMax keys (now_s + opts.token_s) session opts.token_max
+    versionHeader := some (version v), rewatch := rewatch old? w }
 
 end Runner
 
