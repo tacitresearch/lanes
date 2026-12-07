@@ -215,13 +215,12 @@ def committed (s : Service.State X S A R D) : Service.Label X A OE → List Chan
 
 /-- The response a step ends a subscriber's fetch with. -/
 def fetched (s : Service.State X S A R D) : Service.Label X A OE → Option (Nat × Option R)
-  | .step i x .ran =>
-    match lv.sub? x, s.tasks[i]? with
-    | some c, some r =>
-      match lv.served.left r with
-      | .done result => some (c, some result)
-      | .query .. | .txn .. | .watch .. | .call .. => none
-    | _, _ => none
+  | .step i _ .ran =>
+    (s.tasks[i]?).bind fun r =>
+      (lv.sub? r.start).bind fun c =>
+        match lv.served.left r with
+        | .done result => some (c, some result)
+        | .query .. | .txn .. | .watch .. | .call .. => none
   | .crash _ x => (lv.sub? x).map (·, none)
   | .start _ | .step _ _ .failed | .step _ _ .unknown | .step _ _ .sent | .step _ _ (.replied _)
   | .late .. | .event _ | .tick _ => none
@@ -232,19 +231,28 @@ def _root_.Lanes.Check.Service.Live.State.setClient (s : State X S A R D) (c : N
 def _root_.Lanes.Check.Service.Live.State.setInstance (s : State X S A R D) (i : Nat) (f : Instance → Instance) : State X S A R D :=
   { s with instances := s.instances.modify i f }
 
-/-- What a step of the service is to the store's listeners and to the subscribers. -/
+/-- A step of the service as the store's listeners see it: a commit is recorded, and announced
+when it changed a live table. -/
+def commits (s : State X S A R D) (l : Service.Label X A OE) (b : Service.State X S A R D) :
+    State X S A R D :=
+  if b.commits == s.base.commits then { s with base := b }
+  else
+    let cs := lv.committed s.base l
+    { s with base := b, history := s.history ++ [b.db]
+             announced := if cs.isEmpty then s.announced else s.announced ++ [(b.commits, cs)] }
+
+/-- A step of the service `before` as the subscribers see it: a fetch that ended is taken, and
+one cut short is made again. -/
+def delivers (before : Service.State X S A R D) (l : Service.Label X A OE) (s : State X S A R D) :
+    State X S A R D :=
+  match lv.fetched before l with
+  | some (c, some r) => s.setClient c (·.take (lv.got r) r)
+  | some (c, none) => s.setClient c ({ · with fetching := false, due := true })
+  | none => s
+
 def observe (s : State X S A R D) (l : Service.Label X A OE) (b : Service.State X S A R D) :
     State X S A R D :=
-  let s₁ :=
-    if b.commits == s.base.commits then { s with base := b }
-    else
-      let cs := lv.committed s.base l
-      { s with base := b, history := s.history ++ [b.db]
-               announced := if cs.isEmpty then s.announced else s.announced ++ [(b.commits, cs)] }
-  match lv.fetched s.base l with
-  | some (c, some r) => State.setClient s₁ c (·.take (lv.got r) r)
-  | some (c, none) => State.setClient s₁ c ({ · with fetching := false, due := true })
-  | none => s₁
+  lv.delivers s.base l (lv.commits s l b)
 
 /-- The service's steps; a subscriber's fetch starts when it is due and none of its is out. -/
 def baseSteps (s : State X S A R D) : List (Label X A OE × State X S A R D) :=
@@ -254,9 +262,9 @@ def baseSteps (s : State X S A R D) : List (Label X A OE × State X S A R D) :=
       match lv.sub? x with
       | some c =>
         if (s.clients[c]?).any (fun k => k.due && !k.fetching) then
-          some (.base l, State.setClient { s with base := b } c ({ · with due := false, fetching := true }))
+          some (.base l, (lv.commits s l b).setClient c ({ · with due := false, fetching := true }))
         else none
-      | none => some (.base l, { s with base := b })
+      | none => some (.base l, lv.observe s l b)
     | .step .. | .crash .. | .late .. | .event _ | .tick _ => some (.base l, lv.observe s l b)
 
 def instanceSteps (s : State X S A R D) : List (Label X A OE × State X S A R D) :=
@@ -284,7 +292,7 @@ def instanceSteps (s : State X S A R D) : List (Label X A OE × State X S A R D)
         { s with faults := { s.faults with restarts := s.faults.restarts - 1 }
                  instances := s.instances.set i
                    (Instance.start lv.machine s.base.commits s.announced.length k.nextConn)
-                 clients := s.clients.zipIdx.map fun (c, n) =>
+                 clients := s.clients.mapIdx fun n c =>
                    if lv.instanceOf n == i && c.conn.isSome then c.dropped else c })]
     else [])
 

@@ -199,4 +199,11 @@ def liveResults : List Lanes.Testing.Result :=
     [ ("chat's live lines: a window behind a commit is in time shown it, in every fair run", live.ok),
       ("chat's live lines: an announcement dropped with no re-check starves the window", !starved.ok) ]
 
+/-- The theorems are of these runs: `Chat.valid_live`, and of every application served live,
+`Service.Live.recorded` and `Service.Live.shown_forward`. -/
+example (asks : List Ask) (windows instances : Nat) (faults : Service.Faults) (live : Service.Live.Faults) :
+    (Service.Live.model (room asks windows instances faults live)).toSpec.Invariant fun s =>
+      ValidDb s.base.db ∧ Service.Live.Recorded (room asks windows instances faults live) s :=
+  fun s hs => ⟨valid_live _ rfl (fun _ => ⟨_, _, _, rfl⟩) s hs, Service.Live.recorded _ s hs⟩
+
 end Chat.ServiceTests

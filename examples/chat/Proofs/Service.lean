@@ -32,4 +32,14 @@ theorem valid_served {X R D OE : Type} [BEq X]
     rw [h]
     cases keys <;> exact Service.Routes.task_keeps _ observe (fun c => preserves c) _
 
+/-- **Every stored line is valid with the room's windows live.** In every state
+`Check.Service.Live.model` reaches of the room served with live routes, whose every task is a
+request through `Web.router`: every line stored is valid. Its runs are those of `valid_served`
+with the windows' fetches, their streams cut, instances started again and announcements lost. -/
+theorem valid_live {X R D OE : Type} [BEq X]
+    (lv : Service.Live.Served X ChatDb ChatError Unit Unit R D OE) (hdb : lv.app.db = ChatDb.empty)
+    (htask : ∀ x, ∃ observe request keys, lv.app.task x = route observe request keys) :
+    (Service.Live.model lv).toSpec.Invariant fun s => ValidDb s.base.db :=
+  Service.Live.invariant_of_served lv (valid_served lv.served hdb htask)
+
 end Chat

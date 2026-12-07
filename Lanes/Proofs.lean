@@ -15,6 +15,7 @@ public import Lanes.Check.SearchSound
 public import Lanes.Check.ServiceSound
 public import Lanes.Check.ServiceStoreSound
 public import Lanes.Check.ServiceTasksSound
+public import Lanes.Check.ServiceLiveSound
 public import Lanes.Outside.Basic
 public import Lanes.Outside.Cache
 public import Lanes.Outside.Clock
