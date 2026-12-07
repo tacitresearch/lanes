@@ -24,6 +24,9 @@ axioms. If a `sorry` or a new axiom reaches one, this file stops compiling.
 /-- info: 'Shop.cmdHandler_safe' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shop.cmdHandler_safe
 
+/-- info: 'Shop.route_front' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shop.route_front
+
 /-- info: 'Shop.classify_fatal' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Shop.classify_fatal
 

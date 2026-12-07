@@ -152,6 +152,9 @@ import Lanes.Lib.Encoding.Json.SafeSound
 /-- info: 'Lanes.Db.Jobs.Queue.addMsSat_ge' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Jobs.Queue.addMsSat_ge
 
+/-- info: 'Lanes.Db.Jobs.Queue.finishWithM_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.finishWithM_keeps
+
 /-- info: 'Lanes.Db.Jobs.Queue.spent_zero_attempts_false' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Jobs.Queue.spent_zero_attempts_false
 
@@ -358,3 +361,21 @@ import Lanes.Lib.Encoding.Json.SafeSound
 -- Lanes.Db.LeaseSound
 /-- info: 'Lanes.Db.Lease.program_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Lease.program_keeps
+
+/-- info: 'Lanes.Db.Lease.claimDueM_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Lease.claimDueM_keeps
+
+/-- info: 'Lanes.Db.Lease.claimDueM_has' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Lease.claimDueM_has
+
+/-- info: 'Lanes.Db.Lease.finishM_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Lease.finishM_keeps
+
+/-- info: 'Lanes.Db.Lease.Proof.tasks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Lease.Proof.tasks
+
+/-- info: 'Lanes.Db.Lease.calls_claimed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Lease.calls_claimed
+
+/-- info: 'Lanes.Db.Lease.claimedOnly_oncePerRun' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Lease.claimedOnly_oncePerRun

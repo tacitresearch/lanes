@@ -73,7 +73,7 @@ private theorem countdown_reaches_zero :
       refine LeadsTo.mono_of_invariant (I := fun _ => True) (fun _ _ => trivial)
         (fun _ _ h => h.2) (fun _ _ hn => .inr ⟨trivial, by dsimp; omega⟩) hstep
 
-/-! ### Process and Process.par projection -/
+/-! ### A process, searched -/
 
 private def counterProc : Process Nat Bool Nat where
   init := 0
@@ -82,48 +82,31 @@ private def counterProc : Process Nat Bool Nat where
     | false => (s, [])
   recover s := (s, [])
 
-private def toggleProc : Process Bool Unit Bool where
-  init := false
-  step s _ := (!s, [!s])
-  recover _ := (false, [])
-
 private theorem counterProc_ge_zero : counterProc.Invariant (fun s => 0 ≤ s) :=
   Process.invariant_of_inductive (Nat.zero_le 0)
     (fun _ _ _ => Nat.zero_le _) (fun _ _ => Nat.zero_le _)
 
-private theorem par_counter_inv (cfg : Process.FaultConfig) :
-    ((counterProc.par toggleProc).spec cfg).Invariant (fun w => 0 ≤ w.state.1) :=
-  (Process.par_refines_fst counterProc toggleProc cfg).invariant_of_map
-    (Process.lift_invariant counterProc_ge_zero)
-
 private def smallCfg : Process.FaultConfig :=
   { mayCrash := true, mayReorder := false, maxInbox := some 1 }
 
-private def parModel :
-    Lanes.Check.Model
-      (Process.World (Nat × Bool) (Bool ⊕ Unit) (Nat ⊕ Bool))
-      (Process.Event (Bool ⊕ Unit) (Nat ⊕ Bool)) :=
-  (counterProc.par toggleProc).model smallCfg fun w =>
-    (if w.state.1 < 2 then [.inl true] else []) ++
-    (if !w.state.2 then [.inr ()] else [])
+private def counterModel :
+    Lanes.Check.Model (Process.World Nat Bool Nat) (Process.Event Bool Nat) :=
+  counterProc.model smallCfg fun w => if w.state < 2 then [true] else []
 
-private def parProps :
-    List (Lanes.Check.Property (Process.World (Nat × Bool) (Bool ⊕ Unit) (Nat ⊕ Bool))) :=
-  [ .always "counter_bounded" (fun w => w.state.1 ≤ 3),
-    .sometimes "reached_two" (fun w => w.state.1 == 2 && w.state.2 == true) ]
+private def counterProps : List (Lanes.Check.Property (Process.World Nat Bool Nat)) :=
+  [ .always "counter_bounded" (fun w => w.state ≤ 3),
+    .sometimes "reached_two" (fun w => w.state == 2) ]
 
-private def parSearchReport :
-    Lanes.Check.Report
-      (Process.World (Nat × Bool) (Bool ⊕ Unit) (Nat ⊕ Bool))
-      (Process.Event (Bool ⊕ Unit) (Nat ⊕ Bool)) :=
-  Lanes.Check.search parModel parProps
+private def counterSearchReport :
+    Lanes.Check.Report (Process.World Nat Bool Nat) (Process.Event Bool Nat) :=
+  Lanes.Check.search counterModel counterProps
     { maxStates := 5000, constraint := fun w => w.outbox.length ≤ 2 } (fun _ => "ev") []
 
-private theorem par_search_sound_bridge
-    (hf : parSearchReport.failure = none) (hc : parSearchReport.complete = true) :
-    (parModel.toSpecWith (fun w => w.outbox.length ≤ 2)).Invariant
-      (fun w => decide (w.state.1 ≤ 3) = true) :=
-  Lanes.Check.search_sound_toSpec (name := "counter_bounded") hf hc (by simp [parProps])
+private theorem counter_search_sound_bridge
+    (hf : counterSearchReport.failure = none) (hc : counterSearchReport.complete = true) :
+    (counterModel.toSpecWith (fun w => w.outbox.length ≤ 2)).Invariant
+      (fun w => decide (w.state ≤ 3) = true) :=
+  Lanes.Check.search_sound_toSpec (name := "counter_bounded") hf hc (by simp [counterProps])
 
 /-! ### Outside, Outside.both, and Process.withOutside -/
 
@@ -193,7 +176,7 @@ private example : (echoPort.outside echoServer).allows validPortTrace = true := 
 
 /-- Executable unit test list for test drivers. -/
 def tests : List (String × Bool) :=
-  [ ("model/par_search_ok", parSearchReport.ok),
+  [ ("model/par_search_ok", counterSearchReport.ok),
     ("model/outside_both_allows", ((budgetOutside 2).both unitOutside).allows validBothTrace),
     ("model/outside_both_rejects", !((budgetOutside 2).both unitOutside).allows badBothTrace),
     ("model/with_outside_search_ok", boundedCounterReport.ok),
@@ -232,18 +215,6 @@ def tests : List (String × Bool) :=
 
 /-- info: 'Lanes.Model.Process.lift_invariant' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Model.Process.lift_invariant
-
-/-- info: 'Lanes.Model.Process.par_reachable_fst' does not depend on any axioms -/
-#guard_msgs in #print axioms Lanes.Model.Process.par_reachable_fst
-
-/-- info: 'Lanes.Model.Process.par_reachable_snd' does not depend on any axioms -/
-#guard_msgs in #print axioms Lanes.Model.Process.par_reachable_snd
-
-/-- info: 'Lanes.Model.Process.par_refines_fst' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Model.Process.par_refines_fst
-
-/-- info: 'Lanes.Model.Process.par_refines_snd' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Model.Process.par_refines_snd
 
 /-- info: 'Lanes.Model.Outside.after_both_iff' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Lanes.Model.Outside.after_both_iff

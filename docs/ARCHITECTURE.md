@@ -133,8 +133,8 @@ A store is behind an interface.
   computations (`Lanes/Db/DbM.lean`) executed against a `TypedStoreE` (`Lanes/Db/Store.lean`) or
   per-core `Cores.EffectBackend` (`Lanes/Web/CoresTypes.lean`).
 - `App.serveEffect` serves an `Effect.EffectRouter` directly on per-core event loops
-  (`Lanes/Web/IO/Router.lean`, `Lanes/Web/IO/Store.lean`); `Db.Worker.startDbMWith` runs a
-  jobs table's worker on a `TypedStoreE` (`Lanes/Web/IO/Jobs.lean`).
+  (`Lanes/Web/IO/Router.lean`, `Lanes/Web/IO/Store.lean`); `Db.Worker.start` runs a
+  jobs table's lease worker on a store's transactions (`Lanes/Web/IO/Jobs.lean`).
 - An application is generic in its store, and only its `main` names one.
 - Its store contract is stated over `DbM.Store.State` (`Lanes/Db/DbMModel.lean`) and proved in
   `Lanes/Db/DbMStoreSound.lean`.
@@ -170,9 +170,6 @@ its directory layers (`Directory == Library == Layer`, `LanesCli/Layers.lean`): 
 - **Specification model and semantics**: pure transition processes (`Process`), specs (`Spec`),
   refinement (`Refines`), weak-fairness liveness (`LeadsTo`), and `Outside` composition for
   checking handlers beside external service models. `Lanes/Model/`. Gate: `LanesTests/Axioms/Model.lean`.
-- **Composition: parallel processes**: `Process.par` composes independent processes on disjoint
-  inputs and outputs, preserving invariants of each side. `Lanes/Model/Process.lean`. Gate:
-  `LanesTests/Axioms/Model.lean`.
 - **The gate and the HTTP server**: the gate decodes each request into an input, arms its
   deadline, and answers with the store's response or `504`. Connections, streams, WebSockets,
   `Http.Hub`, TLS and the operators' pages are around it. `Lanes/Web/Http/`, `Lanes/Web/IO/`.
@@ -217,13 +214,13 @@ its directory layers (`Directory == Library == Layer`, `LanesCli/Layers.lean`): 
   `Lanes/Services/Postgres/IO/Database.lean`. Gates: `LanesTests/Axioms/Db.lean`,
   `LanesTests/Axioms/Services.lean`.
 - **Jobs, the outbox and acting once**: work that must outlive the process is a row of a jobs
-  table, performed by a worker under the row's id. A worker lists the jobs due in a read-only
-  transaction and claims each job by its id in a transaction of its own, so workers of several
-  instances share one table. Acting once is a key stored in the transaction. `Lanes/Db/{Jobs,Worker,Once}.lean`, `Lanes/Web/IO/Jobs.lean`.
-  Safety theorems live in `Lanes/Db/{JobsSound,WorkerSound,OnceSound}.lean`; fair-liveness is
-  model-checked with `Check.live` (`Lasso`) in `LanesTests/JobContract.lean`. `Lanes/Db/Lease.lean`
-  is the worker as tasks with no state but the table's rows, model-checked in
-  `LanesTests/Lease.lean`; no server runs it. Gate: `LanesTests/Axioms/Db.lean`.
+  table, performed by a worker under the row's id. The worker keeps nothing but the table's rows: a
+  round claims the jobs due in one transaction, each leased in its row, and an attempt calls
+  under its job's run and records its verdict under its lease, so workers of several instances
+  share one table. Acting once is a key stored in the transaction.
+  `Lanes/Db/{Jobs,Lease,Program,Once}.lean`; `Lanes/Web/IO/Jobs.lean` performs a worker's steps.
+  Safety theorems live in `Lanes/Db/{JobsSound,LeaseSound,OnceSound}.lean`; the lease invariants
+  and fair liveness are model-checked in `LanesTests/Lease.lean`. Gate: `LanesTests/Axioms/Db.lean`.
 - **The checker**: `Check.search` explores every interleaving of a small instance,
   `Lanes/Check/Lasso.lean` (`Check.live`) searches for fair liveness counterexamples, and
   `Lanes/Check/Dst.lean` (`Check.dst`, `Check.dstWithRole`, `Check.dstWithPolicy`,
@@ -231,7 +228,11 @@ its directory layers (`Directory == Library == Layer`, `LanesCli/Layers.lean`): 
   instances too large for exhaustive BFS. `Lanes/Check/Service.lean` (`Check.Service.model`) is a
   service for all three: tasks of transactions and outside calls (`Lanes/Db/Program.lean`), route
   handlers among them, take their steps in any order over one database and one outside service,
-  with crashes and a store that fails. `Lanes/Check/`. Gate: `LanesTests/Axioms/Check.lean`.
+  with crashes and a store that fails. It refines the store's step relation
+  (`Lanes/Check/ServiceStoreSound.lean`), and a proof about it is given task by task
+  (`Lanes/Check/ServiceTasksSound.lean`). `Lanes/Check/Bridge.lean` is the same search for a
+  `Model.Process`, which adapters' state machines are. `Lanes/Check/`. Gate:
+  `LanesTests/Axioms/Check.lean`.
 - **The proof layer**: `Lanes.Proofs` and `Lanes.Semantics` re-export soundness theorems,
   `DbM` store-level invariants, refinement, and liveness. Nothing executable imports them. `Lanes/Proofs.lean`,
   `Lanes/Semantics.lean`. Gates: `LanesTests/Axioms/Model.lean`, `LanesTests/Axioms/Db.lean`.

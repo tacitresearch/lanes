@@ -402,25 +402,23 @@ Trusted of every C file (`native/`):
 
 ### The worker of a jobs table
 
-`Lanes/Web/IO/Jobs.lean`, 256 lines
+`Lanes/Web/IO/Jobs.lean`, 119 lines
 
+- **Does:** Performs the steps of a lease worker's programs (`Lanes/Db/Lease.lean`): a ticker
+  starts a round when `Lease.next` allows one, and a task for each start `Lease.follow` gives.
 - **Trusted:**
-  - An attempt's answer, or `unknown` when it throws or gives none, is handed back with the
-    job and lease it was emitted with.
-  - An input that finds the inbox full is dropped, which the model allows. A job whose answer
-    is lost is due again when its lease runs out.
-  - Every tick carries the worker's salt, 8 random bytes drawn once at its start.
-  - When work was found and free slots open up, the loop wakes the ticker immediately via `Hint`
-    instead of waiting out `poll_ms`; when a listing returns empty, it sleeps `poll_ms`.
-  - `Worker.startDbM` and `Worker.startDbMWith` dispatch `.due` listings as read-only queries via
-    `store.query` and `.claim`/`.finish` via `store.exec`, mapping `Db.Outcome` to `Db.Result`.
+  - A program's steps are performed in order, each answer handed to the step's continuation
+    (`Program.perform`); a step that throws is answered `unknown`.
+  - The starts in flight are those given to `Lease.next`: a task's followers are entered before
+    it leaves.
+  - A round that claimed, or an attempt that ended, wakes the ticker at once via `Hint`; a round
+    that claimed nothing leaves it to wait `poll_ms`.
+  - `Worker.stop` starts no round and no attempt, and waits for none in flight.
   - An attempt over HTTP (`Jobs.http`) carries `Run.sentKey` in a header, in place of any
-    value the call has there.
-  - With `telemetry`, an attempt whose work names a span (`trace`) is recorded as its child,
-    after the attempt and before its answer is handed back.
-- **Not tested:** That two workers draw different salts. With one salt they claim the same
-  jobs of a listing first, which costs claims that find their job taken and breaks no claim
-  (`LanesTests/Worker.lean`, two workers with one salt).
+    value the call has there, and is cut off at the attempt's deadline.
+- **Tested:** `LanesTests/Worker.lean`: on the store in memory and on PostgreSQL, a refused
+  attempt made again under its key, a schedule's second run, a finish sent again after a
+  conflict, a hook that aborts, and a stop with an attempt in flight.
 
 ### A hint to wake one waiter
 

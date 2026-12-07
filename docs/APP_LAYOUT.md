@@ -39,7 +39,7 @@ my-app/
 │   └── Axioms.lean         # Single #guard_msgs #print axioms gate for headline theorems
 ├── Tests/                  # Separate test library/exe (imports MyApp + Lanes.Testing)
 │   ├── Fakes/              # (optional) test fakes for MyApp/Services/
-│   ├── Model.lean          # (optional) DbM.checkModel / DST and Find.Typed searches
+│   ├── Model.lean          # (optional) Check.Service.model checks and Find.Typed searches
 │   ├── Web.lean            # (optional) pure Effect.Loopback tests
 │   ├── Live.lean           # (optional) live HTTP / PostgreSQL / restart tests
 │   └── Main.lean           # `lake test` entrypoint (`check`)

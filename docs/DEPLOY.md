@@ -17,10 +17,10 @@ at once still take effect in some serial order. What a process may keep in memor
 to lose and to differ between instances: a cache, a connection, a live watch, a request in
 progress.
 
-Each instance may run a worker of the same jobs table (`Lanes/Db/Worker.lean`). A job is leased
-to one worker at a time (`Queue.claim_stale`), and each worker claims a part of the jobs due
-that its own salt names, so the workers seldom claim the same job. A worker records the answers
-of a round in one transaction, and keeps them until it commits.
+Each instance may run a worker of the same jobs table (`Lanes/Db/Lease.lean`). A round claims
+the jobs due in one transaction and leases each in its row, so a job is one worker's until its
+lease runs out. A worker keeps nothing between steps: one that stops or dies leaves its jobs
+leased, and they are due again when their leases run out.
 
 An attempt's idempotency key is the name the worker's adapter is given, the job's id and the
 run's number, with colons: `outbox:7:0` (`Jobs.Run.key`). A release that changes the name, or

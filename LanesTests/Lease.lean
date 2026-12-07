@@ -31,10 +31,10 @@ def jobsCfg : Jobs.Config := { batch_max := 1, attempts_max := 2, lease_ms := 10
 
 def cfg : Lease.Config Said := { jobs := jobsCfg, attempt_ms := 50, finish_retries_max := 1, classify }
 
-/-- The table with a job of each id, due at 0. -/
-def table (ids : List Int64) : JDb :=
+/-- The table with a job of each id, due at 0, run again every `every_ms` if that is not 0. -/
+def table (ids : List Int64) (every_ms : Int64 := 0) : JDb :=
   ids.foldl (init := TableMap.empty) fun db id =>
-    match (q.enqueueWithIdM (E := String) ref id s!"k{id.toInt}" "w" 0 0 0 (fun why => why)).run {} (fun _ => 0) 0 db with
+    match (q.enqueueWithIdM (E := String) ref id s!"k{id.toInt}" "w" 0 every_ms 0 (fun why => why)).run {} (fun _ => 0) 0 db with
     | .ok (_, db', _) => db'
     | .error _ => db
 
@@ -51,11 +51,11 @@ instance : BEq W := instBEqOfDecidableEq
 
 def app (faults : Service.Faults) (said : List Said := [.made]) (ids : List Int64 := [1])
     (cfg : Lease.Config Said := cfg) (keys : Bool := true) (idleRounds : Bool := false)
-    (workers : Nat := 2) :=
+    (workers : Nat := 2) (every_ms : Int64 := 0) :=
   let service := Idempotent.server (K := Run) effects (· == Said.busy)
   let unkeyed := { service with receive := fun d call => service.receive d { call with request.key := none } }
   Lease.beside (E := String) q ref (F := Unit) (R := Unit) (fun _ => .done ()) workers cfg (fun _ _ => pure ())
-    (table ids) (if keys then service else unkeyed) (fun _ _ => said) (faults := faults)
+    (table ids every_ms) (if keys then service else unkeyed) (fun _ _ => said) (faults := faults)
     (idleRounds := idleRounds)
 
 def job (w : W) (id : Int64 := 1) : Option (Job String) := (Lease.jobs q ref w.db).find? (·.id == id)
@@ -110,6 +110,19 @@ def batches (workers batch_max : Nat) (extra : List (Check.Property W)) :=
         .sometimes "both jobs are done" fun w =>
           (Lease.jobs q ref w.db).all (·.status == .done) ])
 
+/-- A schedule: a job that runs again every 50 ms, through its second run, with a crash. -/
+def schedule :=
+  Check.search (Service.model (app { crashes := 1 } (every_ms := 50)))
+    (Lease.invariants view ++
+      [ .always "a run has its effect at most once" fun w => w.outside.inner ≤ w.outside.slots.length,
+        .sometimes "the schedule's second run is under another key" fun w =>
+          w.outside.slots.map (·.key) == [some ⟨1, 0⟩, some ⟨1, 1⟩],
+        .sometimes "a run attempted again after a crash is under its own key" fun w =>
+          w.faults.crashes == 0 && w.nextCall == 2 && w.outside.slots.map (·.key) == [some ⟨1, 0⟩],
+        .sometimes "the job is due again after its period, its attempts counted afresh" fun w =>
+          (job w).any fun j => j.runs == 1 && j.attempts == 0 && j.status == .pending ])
+    { constraint := fun w => (job w).all (·.runs ≤ 2) }
+
 /-- A finish the store fails `fails` times, of at most `finish_retries_max + 1` sent. -/
 def finishing (fails : Nat) (claim : Check.Property W) :=
   Check.search (Service.model (app { storeFails := fails })) (invariants ++ [claim])
@@ -152,6 +165,7 @@ def tests (_ : Unit) : List (String × Bool) :=
       (finishing 2 (.sometimes "the outside answered, no task is left and the job is pending" fun w =>
         w.faults.storeFails == 0 && w.tasks.isEmpty && w.outside.slots.any (·.result.isSome)
           && (job w).any fun j => j.status == .pending && j.attempts == 1)).ok),
+    ("lease worker: a schedule runs again under another key, and its invariants hold", schedule.ok),
     ("lease worker: a pending job is in time done or failed, in every fair run", liveness.ok),
     ("lease worker: a store that fails for ever starves the job", !starved.ok) ]
 

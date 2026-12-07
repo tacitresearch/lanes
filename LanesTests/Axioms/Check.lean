@@ -137,3 +137,20 @@ import Lanes.Semantics
 
 /-- info: 'Lanes.Check.Service.Routes.task_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Check.Service.Routes.task_keeps
+
+/-- info: 'Lanes.Check.Service.Routes.task_front' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Check.Service.Routes.task_front
+
+-- Lanes.Check.ServiceStoreSound
+/-- info: 'Lanes.Check.Service.refines_store' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Check.Service.refines_store
+
+/-- info: 'Lanes.Check.Service.invariant_of_store' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Check.Service.invariant_of_store
+
+-- Lanes.Check.ServiceTasksSound
+/-- info: 'Lanes.Check.Service.Tasks.invariant' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Check.Service.Tasks.invariant
+
+/-- info: 'Lanes.Check.Service.Tasks.invariant_all' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Check.Service.Tasks.invariant_all

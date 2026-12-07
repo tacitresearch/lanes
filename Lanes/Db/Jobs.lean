@@ -36,13 +36,10 @@ The transactions:
 - `finishM` records the answer to one attempt: done, failed, or due again after a backoff. The
   attempt is named by the job's `lease`, which every claim and every finish changes, so an answer
   to an older attempt, or a second answer to this one, changes nothing.
-- `finishAllM` records the answers to several attempts in one transaction, each as `finishM`
-  does: an answer that no longer counts changes nothing and the others are recorded. It records
-  every answer it is given: the worker bounds the batch.
 - `cancelM` stops a job that has not ended.
 
 Each decision is a pure function of the job (`Config.claimed`, `Config.finished`); the
-transactions only read and write rows, and the worker (`Lanes/Db/Worker.lean`) only carries
+transactions only read and write rows, and the worker (`Lanes/Db/Lease.lean`) only carries
 them. Every limit is in `Config`.
 -/
 
@@ -892,7 +889,7 @@ structure Config where
   /-- Attempts of one run, at least one. -/
   attempts_max : Nat := 5
   /-- How long a claimed job is held: it is due again after this if no answer is recorded.
-  Longer than an attempt's deadline (`Worker.Config.attempt_ms`). -/
+  Longer than an attempt's deadline (`Lease.Config.attempt_ms`). -/
   lease_ms : Nat := 60000
   /-- The wait after the first failed attempt; it doubles after each, up to `backoff_max_ms`. -/
   backoff_ms : Nat := 1000
