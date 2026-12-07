@@ -222,42 +222,6 @@ def ActReply.ofCode : Int64 × Int64 → ActReply
   | (8, _) => .rateLimited
   | _ => .noSuchAccount
 
-inductive Request where
-  | signUp (name : Name) (hash : String) (bot : Bool)
-  | logIn (name : Name) (checked : Checked)
-  | logOut (name : Name) (session : Int64)
-  | newToken (name : Name) (session : Int64)
-  | web (name : Name) (session : Int64) (op : Action)
-  | api (name : Name) (token : Int64) (seq : Int64) (op : Action)
-  | profile (name : Name) (cursor? : Option TimelineCursor := none)
-  | watch (name : Name) (session : Int64) (cursor? : Option TimelineCursor := none)
-  deriving DecidableEq, Repr, Hashable
-
-def Request.name : Request → Name
-  | .signUp n .. | .logIn n .. | .logOut n .. | .newToken n .. | .web n .. | .api n ..
-  | .profile n _ | .watch n .. => n
-
-def Request.kind : Request → String
-  | .signUp .. => "signup"
-  | .logIn .. => "login"
-  | .logOut .. => "logout"
-  | .newToken .. => "token"
-  | .web _ _ op => "web." ++ op.kind
-  | .api _ _ _ op => "api." ++ op.kind
-  | .profile .. => "profile"
-  | .watch .. => "watch"
-
-inductive Reply where
-  | signedUp
-  | loggedIn (session : Int64) (at_s : Int64)
-  | refused
-  | loggedOut
-  | noSession
-  | token (generation : Int64) (at_s : Int64)
-  | act (reply : ActReply)
-  | profile (member : Option Member) (posts : List Post)
-  deriving DecidableEq, Repr, Hashable
-
 /-! ## Pure `QueryME` queries -/
 
 variable (config : Config)
@@ -460,44 +424,39 @@ def apiTxn (at_s : Int64) (n : String) (token seq : Int64) (op : Action) : Rooke
       if seq < m.lastSeq then DbM.abort .staleSeq
       else apiChangeTxn config at_s n m seq op
 
-/-! ## Unified request dispatch (`run` & `CmdHandlerE`) -/
+/-! ## Commands -/
 
-def run (at_s : Int64) : Request → RookeryTxn Reply
-  | .signUp n hash bot => do signUpTxn config n.val hash bot; return .signedUp
-  | .logIn n checked => do
-    match ← logInTxn config at_s n.val checked with
-    | .loggedIn sid t => return .loggedIn sid t
-    | .refused => return .refused
-  | .logOut n sid => do
-    if ← logOutTxn config at_s n.val sid then return .loggedOut else return .noSession
-  | .newToken n sid => do
-    match ← newTokenTxn config at_s n.val sid with
-    | some gen => return .token gen at_s
-    | none => return .noSession
-  | .web n sid op => do
-    match ← webActTxn config at_s n.val sid op with
-    | some r => return .act r
-    | none => return .noSession
-  | .api n token seq op => Reply.act <$> apiTxn config at_s n.val token seq op
-  | .profile n cursor? => do
-    let (m?, ps) ← DbM.liftQuery (profileQuery config n.val cursor?)
-    return .profile m? ps
-  | .watch n sid cursor? => do
-    match ← DbM.liftQuery (watchTimelineQuery config at_s n.val sid cursor?) with
-    | some ps => return .act (.feed ps)
-    | none => return .noSession
+/-- What an account asks rookery to commit. -/
+inductive Op : Type → Type where
+  | signUp (hash : String) (bot : Bool) : Op Unit
+  | logIn (at_s : Int64) (checked : Checked) : Op LogInResult
+  | logOut (at_s session : Int64) : Op Bool
+  | newToken (at_s session : Int64) : Op (Option Int64)
+  | web (at_s session : Int64) (action : Action) : Op (Option ActReply)
+  | api (at_s token seq : Int64) (action : Action) : Op ActReply
 
-structure Ask where
-  at_s : Int64
-  request : Request
-  deriving DecidableEq, Repr, Hashable
+structure Cmd (β : Type) where
+  name : Name
+  op : Op β
 
-inductive Cmd : Type → Type where
-  | exec (ask : Ask) : Cmd Reply
+def Cmd.kind {β : Type} (c : Cmd β) : String :=
+  match c.op with
+  | .signUp .. => "signup"
+  | .logIn .. => "login"
+  | .logOut .. => "logout"
+  | .newToken .. => "token"
+  | .web _ _ action => "web." ++ action.kind
+  | .api _ _ _ action => "api." ++ action.kind
 
 def cmdHandler : CmdHandlerE RookeryDb RookeryError Cmd where
-  run
-    | .exec a => run config a.at_s a.request
+  run c :=
+    match c.op with
+    | .signUp hash bot => signUpTxn config c.name.val hash bot
+    | .logIn at_s checked => logInTxn config at_s c.name.val checked
+    | .logOut at_s session => logOutTxn config at_s c.name.val session
+    | .newToken at_s session => newTokenTxn config at_s c.name.val session
+    | .web at_s session action => webActTxn config at_s c.name.val session action
+    | .api at_s token seq action => apiTxn config at_s c.name.val token seq action
 
 /-! ## Domain invariants (decidable for `Find.Typed` & proved in `Proofs/Domain.lean`) -/
 

@@ -1,5 +1,6 @@
 import Proofs.Domain
 import Proofs.Web
+import Proofs.Service
 
 /-!
 The axiom gate: each headline theorem depends only on Lean's three standard
@@ -8,6 +9,9 @@ axioms. If a `sorry` or a new axiom reaches one, this file stops compiling.
 
 /-- info: 'Rookery.others_kept' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Rookery.others_kept
+
+/-- info: 'Rookery.valid_service' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Rookery.valid_service
 
 /-- info: 'Rookery.bounded_always' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Rookery.bounded_always
@@ -27,6 +31,15 @@ axioms. If a `sorry` or a new axiom reaches one, this file stops compiling.
 /-- info: 'Rookery.logIn_against' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Rookery.logIn_against
 
+/-- info: 'Rookery.logInAgainst_current' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Rookery.logInAgainst_current
+
+/-- info: 'Rookery.signUp_stores_hash' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Rookery.signUp_stores_hash
+
+/-- info: 'Rookery.check_stored' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Rookery.check_stored
+
 /-- info: 'Rookery.api_again' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Rookery.api_again
 
@@ -38,9 +51,3 @@ axioms. If a `sorry` or a new axiom reaches one, this file stops compiling.
 
 /-- info: 'Rookery.router_enforces_csrf' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Rookery.router_enforces_csrf
-
-/-- info: 'Rookery.hashSignUp_hashes_password' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Rookery.hashSignUp_hashes_password
-
-/-- info: 'Rookery.checkLogIn_against_stored' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Rookery.checkLogIn_against_stored
