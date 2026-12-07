@@ -153,7 +153,197 @@ the wall times of sections 5, 6 and 8 are those of a busy machine.
 
 ## 7. Mutants
 
-ITEM7-PLACEHOLDER
+### Listed mutants: all 120 run
+
+Command, in three worktrees of `d5193e7` at once:
+`python3 scripts/mutants.py --all --shard i/3 --json listed-i.json` for `i` = 1, 2, 3. Each
+shard's baseline passed (`lanesTest` and `postgres`: "every test passed"). The shards took about
+3 h 50 min of wall time, with the oracles and the generated mutants on the same 4 cores.
+
+| Verdict | Mutants |
+| --- | --- |
+| killed by a test that fails | 91 |
+| killed: no longer builds (a theorem or another definition) | 21 |
+| **survived** | **4** |
+| **only hangs**, by the script's verdict | **3** |
+| **only crashes** | **1** |
+| stale or missing | 0 |
+
+`scripts/mutants.py` fails its gate on each of the last eight.
+
+The machine was loaded (load average 9 to 12), so every mutant not killed was run again alone
+(`python3 scripts/mutants.py --all "<name>"`, one at a time), and so were three kills whose
+failing test did not look like the mutant's own. The eight verdicts below are those of the runs
+alone.
+
+| Mutant | File | Change | Verdict alone |
+| --- | --- | --- | --- |
+| aws credentials: a fetch waits its deadline, not the client's shorter timeout | `Lanes/Services/S3/IO/Credentials.lean` | `min client.timeout_ms left` becomes `left` | **survived**: every test passed |
+| aws credentials: a provider stopped goes on fetching | `Lanes/Services/S3/IO/Credentials.lean` | `if ← p.stopped.get then break` becomes `if false then break` | **survived**: every test passed |
+| postgres store ids: the first id of a block is given to two calls | `Lanes/Services/Postgres/IO/Core.lean` | `refill … used` becomes `refill … 0` | **survived** the `postgres` check: every test passed |
+| postgres store ids: calls one after another take ids of one block | `Lanes/Services/Postgres/IO/Core.lean` | `·.take pool.policy.max n` becomes `·.take 1 n` | **survived** the `postgres` check alone. In its shard it was counted killed, by `live push: DB commit delivers SSE changed event in < 50ms with 5s tick_ms`, a timing test that failed under the load |
+| websocket: a socket's call is not admitted through WsCalls | `Lanes/Web/IO/Router.lean` | `if ← sock.calls.modifyGet (Effect.WsCalls.admit …) then` becomes `if true then` | **crashed**, twice the same: no test failed and one threw, `websocket: threw connection already in progress (error code: 114)` |
+| http client: a stream of events is read past its deadline | `Lanes/Testing/Http.lean` | `Async.within timeout_ms (…)` becomes `some <$> (…)` | **hung**: no test failed and the run had not ended after 360 s |
+| router: a call's result is given to the gate under another call's id | `Lanes/Web/IO/Router.lean` | `place.answer (id, resp)` becomes `place.answer (id + 1, resp)` | **hung** by the script; tests do fail on it (below) |
+| loop c: peer EOF is treated as EAGAIN instead of ended | `native/loop.c` | `if (n == 0) return lean_box(2);` becomes `lean_box(1)` | **hung** by the script; tests do fail on it (below) |
+
+What the three hangs are. Each was built by hand and `lanesTest` run with
+`LANES_TEST_LIMIT_S=180` and 25 minutes to end, beside one other job:
+
+| Mutant | `lanesTest` | What it printed |
+| --- | --- | --- |
+| http client: a stream of events is read past its deadline | ends after 637 s, exit 1 | only `FAIL (test) web: not ended after 180000 ms`, the same for `live serve` and for `sqlite store`. No assertion fails: a hang, and a test to write |
+| router: a call's result is given to the gate under another call's id | ends after 690 s, exit 1 | assertions fail, among them `web: each of fifty concurrent requests gets the answer to its own input, under an id of its own`; `oauth: not ended after 180000 ms` |
+| loop c: peer EOF is treated as EAGAIN instead of ended | ends after 498 s, exit 1 | assertions fail, among them `web: a stream of events whose client sent Connection: close and left stops pulling the system`; `cores: not ended after 180000 ms` |
+
+- **`limit_s` of 360 s is shorter than a run with a group that hangs.** `lanesTest` prints its
+  failures when it ends. A run takes about 140 s; each group that does not end adds
+  `GROUP_LIMIT_S` (180 s). One such group ends near 320 s on an idle machine, two or more never
+  inside 360 s. So `scripts/mutants.py` stops the run before any failure is printed and reports
+  `HUNG` with no group's name, where its docstring says the hang is reported "with the group's
+  name, soon after that limit". The router and `loop.c` mutants are noticed by tests and would be
+  kills with a longer `limit_s`; the script as it is fails the gate on them.
+- The four survivors and the crash are of trusted IO files. `docs/CLAIMS.md` names neither
+  `Lanes/Services/S3/IO/Credentials.lean` nor `Lanes/Services/Postgres/IO/Core.lean`; their rows
+  are in `TRUSTED.md`. #892 and #893, merged to `main` while this ran, change the S3 credentials'
+  deadline and PostgreSQL's deadline code, and are not covered here.
+- The other 88 kills by a test were not run again alone. Their failing test was read against the
+  mutant's name and matches its subject. Of the three that did not look like a match, two were
+  killed again alone (`ops: an operator's request is also handed on to the system`,
+  `websocket: a request that does not ask to switch opens a socket`) and one survives (above).
+- For comparison: the scheduled `mutants.yml` run on `main` at `cd8996e` (2026-12-07 13:44 UTC)
+  failed in `mutants-build`, and its shards and `theorems` were skipped, so the nightly still
+  gives no verdict on any of these.
+
+Every listed mutant, by file. "By what" is the first test that failed or the first line that no
+longer builds.
+
+| Mutant | File | Check | Verdict | By what |
+| --- | --- | --- | --- | --- |
+| lease worker: a finish the store failed is not sent again | `Lanes/Db/Lease.lean` | lanesTest | killed: does not build | Lanes/Db/LeaseTxnSound.lean:33:6: Type mismatch |
+| lease worker: an attempt not answered is recorded done | `Lanes/Db/Lease.lean` | lanesTest | killed: does not build | Lanes/Db/LeaseTasksSound.lean:376:46: Application type mismatch: The argument |
+| lease worker: the jobs a round claimed start no attempts | `Lanes/Db/Lease.lean` | lanesTest | killed: does not build | Lanes/Db/LeaseTasksSound.lean:184:47: Application type mismatch: The argument |
+| hkdf: a block is made without the info | `Lanes/Lib/Crypto/Hkdf.lean` | lanesTest | killed by a test | hkdf: RFC 5869 A.1, and 3 more |
+| hkdf: blocks are numbered from zero | `Lanes/Lib/Crypto/Hkdf.lean` | lanesTest | killed by a test | hkdf: RFC 5869 A.1, and 4 more |
+| signature: an ECDSA signature is handed over as JWS writes it, not as DER | `Lanes/Lib/Crypto/PublicKey.lean` | lanesTest | killed by a test | signature: RFC 7515 A.3, ES256, checks, and 3 more |
+| deadline: a request's deadline is the one of the request before it | `Lanes/Lib/Net/Deadline.lean` | lanesTest | killed: does not build | Lanes/Lib/Net/Deadline.lean:84:66: unsolved goals |
+| deadline: the watcher leaves a request in flight unwatched | `Lanes/Lib/Net/Deadline.lean` | lanesTest | killed: does not build | Lanes/Lib/Net/Deadline.lean:104:24: unsolved goals |
+| tls channel: a connection ends without close_notify | `Lanes/Lib/Net/IO/Channel.lean` | lanesTest | killed by a test | tls server: several requests on one connection are answered, ALPN chose http/1.1, and the server says it cl… |
+| tls channel: farewell does not flush what the TLS session gave | `Lanes/Lib/Net/IO/Channel.lean` | lanesTest | killed by a test | tls server: several requests on one connection are answered, ALPN chose http/1.1, and the server says it cl… |
+| tls channel: what is written is sent in the clear | `Lanes/Lib/Net/IO/Channel.lean` | lanesTest | killed by a test | http proxy: 5 pooled HTTPS requests through authenticated CONNECT proxy reuse 1 tunnel (connects=5), and 15… |
+| deadline: the work is given five times its time | `Lanes/Lib/Net/IO/Deadline.lean` | lanesTest | killed by a test | imds provider: they are fetched again before they expire, and are never missing meanwhile |
+| pool: a client whose deadline passed is not told to the policy | `Lanes/Lib/Net/IO/Pool.lean` | lanesTest | killed by a test | pool runner: a client waiting past its deadline for the one connection is refused at it |
+| pool: a connection handed back broken is taken as reusable | `Lanes/Lib/Net/IO/Pool.lean` | postgres | killed by a test | http client pool: Connection: close discards connection and next call dials fresh (accepts=1), and 3 more |
+| pool: the policy is not told that the pool closes | `Lanes/Lib/Net/IO/Pool.lean` | lanesTest | killed by a test | pool runner: close shuts idle sessions, closes checked-out sessions on checkin, refuses new checkouts, and … |
+| tls: the trust store given is not the one used | `Lanes/Lib/Net/IO/Tls.lean` | lanesTest | killed by a test | http proxy: 5 pooled HTTPS requests through authenticated CONNECT proxy reuse 1 tunnel (connects=5), and 23… |
+| https client: the end of the connection is taken for the server's close_notify | `Lanes/Lib/Net/IO/Transport.lean` | lanesTest | killed by a test | tls: an answer framed by the end of the connection, cut before the server says it closes, is no answer |
+| clock: a time before one given, or before the floor, is handed out | `Lanes/Runtime/IO/Clock.lean` | lanesTest | killed by a test | clock: the real clock does only what its model allows, and 2 more |
+| postgres store: BEGIN is sent at another isolation than asked | `Lanes/Services/Postgres/Attempt.lean` | lanesTest | killed: does not build | Lanes/Services/Postgres/Attempt.lean:392:8: Tactic `rfl` failed: The left-hand side |
+| postgres store: a COMMIT answered committed does not end the attempt committed | `Lanes/Services/Postgres/Attempt.lean` | lanesTest | killed: does not build | Lanes/Services/Postgres/Attempt.lean:504:6: `simp` made no progress |
+| postgres store: a batch's BEGIN is sent at another isolation than asked | `Lanes/Services/Postgres/Attempt.lean` | lanesTest | killed: does not build | Lanes/Services/Postgres/Attempt.lean:395:8: Tactic `rfl` failed: The left-hand side |
+| postgres store: a transaction with no operation does not commit | `Lanes/Services/Postgres/Attempt.lean` | lanesTest | killed by a test | postgres store: a transaction with no operation is answered without a connection, and counted |
+| postgres store: the first statement is sent without its BEGIN | `Lanes/Services/Postgres/Attempt.lean` | lanesTest | killed: does not build | Lanes/Services/Postgres/Attempt.lean:392:8: Tactic `rfl` failed: The left-hand side |
+| postgres store: a query's attempt begins as a transaction's | `Lanes/Services/Postgres/CoreState.lean` | postgres | killed by a test | postgres attempt: so does a live query (1 states), and 4 more |
+| postgres client: a request has no deadline | `Lanes/Services/Postgres/EngineState.lean` | postgres | killed by a test | postgres live: a request past its deadline is answered unknown, at its own deadline, and 3 more; postgres t… |
+| postgres store ids: a sequence that differs from the one declared is taken | `Lanes/Services/Postgres/IO/Core.lean` | postgres | killed by a test | jobs worker on postgres: prepare refuses a sequence of another increment, and one that is not there |
+| postgres store ids: calls one after another take ids of one block | `Lanes/Services/Postgres/IO/Core.lean` | postgres | **SURVIVED** | every test passed In the shard it was "killed" by `live push: DB commit delivers SSE changed event in < 50ms with 5s tick…`, a test that fails under load; run again alone: survived. |
+| postgres store ids: the first id of a block is given to two calls | `Lanes/Services/Postgres/IO/Core.lean` | postgres | **SURVIVED** | every test passed Run again alone: survived. |
+| postgres store: a call's end is not counted | `Lanes/Services/Postgres/IO/Core.lean` | postgres | killed by a test | postgres store: a transaction with no operation is answered without a connection, and counted, and 7 more |
+| postgres store: an attempt is not counted | `Lanes/Services/Postgres/IO/Core.lean` | postgres | killed by a test | postgres store: a transaction with no operation is answered without a connection, and counted, and 8 more |
+| postgres store: prepare takes tables that differ from those declared | `Lanes/Services/Postgres/IO/Core.lean` | postgres | killed by a test | jobs worker on postgres: prepare refuses a table that differs from the one declared, and 1 more |
+| postgres client: after the handshake, bytes are sent in the clear | `Lanes/Services/Postgres/IO/Engine.lean` | lanesTest | killed by a test | postgres tls: direct TLS with ALPN postgresql sends the start-up through TLS |
+| postgres client: verifyFull checks the chain only | `Lanes/Services/Postgres/IO/Engine.lean` | lanesTest | killed by a test | postgres tls: verifyFull refuses a certificate for another name; require takes it |
+| s3: the answer is taken from another operation | `Lanes/Services/S3/IO/Client.lean` | lanesTest | killed by a test | s3 fake: a put is signed as S3 checks it, and stored, and 22 more |
+| aws credentials: a fetch waits its deadline, not the client's shorter timeout | `Lanes/Services/S3/IO/Credentials.lean` | lanesTest | **SURVIVED** | every test passed Run again alone: survived. |
+| aws credentials: a fetch waits the client's timeout, not its own deadline | `Lanes/Services/S3/IO/Credentials.lean` | lanesTest | killed by a test | imds provider: a fetch's deadline counts from its start, across its calls |
+| aws credentials: a fetch's deadline is not counted from its start | `Lanes/Services/S3/IO/Credentials.lean` | lanesTest | killed by a test | imds provider: a fetch's deadline counts from its start, across its calls |
+| aws credentials: a provider stopped goes on fetching | `Lanes/Services/S3/IO/Credentials.lean` | lanesTest | **SURVIVED** | every test passed Run again alone: survived. |
+| aws credentials: read hands out credentials past their expiry | `Lanes/Services/S3/IO/Credentials.lean` | lanesTest | killed by a test | imds provider: credentials past their expiry less the skew are not handed out |
+| aws credentials: what is signed with gets credentials past their expiry | `Lanes/Services/S3/IO/Credentials.lean` | lanesTest | killed by a test | imds provider: credentials past their expiry less the skew are not handed out |
+| sqlite: failed migration is not rolled back | `Lanes/Services/Sqlite/IO/Database.lean` | lanesTest | killed by a test | sqlite store: a migration that fails is refused, and its transaction is rolled back, the lock let go, and 1… |
+| sqlite: schema mismatch is ignored at start | `Lanes/Services/Sqlite/IO/Database.lean` | lanesTest | killed by a test | sqlite store: a file without the schema's table, and no migration that makes it, is refused, and 5 more |
+| http client: a stream of events is read past its deadline | `Lanes/Testing/Http.lean` | lanesTest | **HUNG** | no test failed and the run had not ended after 360 s Run again alone: hung. |
+| id token: the audience is not checked | `Lanes/Web/Auth/IdToken.lean` | lanesTest | killed: does not build | Lanes/Web/Auth/IdToken.lean:186:16: Application type mismatch: The argument |
+| id token: the expiry is not checked | `Lanes/Web/Auth/IdToken.lean` | lanesTest | killed: does not build | Lanes/Web/Auth/IdToken.lean:186:37: omega could not prove the goal: |
+| id token: the nonce is not checked | `Lanes/Web/Auth/IdToken.lean` | lanesTest | killed: does not build | Lanes/Web/Auth/IdToken.lean:186:83: Application type mismatch: The argument |
+| jose: a key checks a signature of the other algorithm | `Lanes/Web/Auth/Jose.lean` | lanesTest | killed by a test | signature: a key of another type or kid does not check it |
+| jose: the kid a token names is ignored | `Lanes/Web/Auth/Jose.lean` | lanesTest | killed: does not build | Lanes/Web/Auth/Jose.lean:204:22: Invalid projection: Projections extract constructor fields for one-constru… |
+| oauth: a JWK Set is fetched for every unknown kid | `Lanes/Web/Auth/OAuth.lean` | lanesTest | killed: does not build | Lanes/Web/Auth/OAuth.lean:555:6: Tactic `assumption` failed |
+| oauth: a full set drops states without raising the floor | `Lanes/Web/Auth/OAuth.lean` | lanesTest | killed: does not build | Lanes/Web/Auth/OAuth.lean:254:6: Tactic `split` failed: Could not split an `if` or `match` expression in th… |
+| oauth: a sign-in that has expired is accepted | `Lanes/Web/Auth/OAuth.lean` | lanesTest | killed: does not build | Lanes/Web/Auth/OAuth.lean:213:54: omega could not prove the goal: |
+| oauth: a state accepted is not used up | `Lanes/Web/Auth/OAuth.lean` | lanesTest | killed: does not build | Lanes/Web/Auth/OAuth.lean:308:21: Application type mismatch: The argument |
+| oauth: a state is accepted from another browser | `Lanes/Web/Auth/OAuth.lean` | lanesTest | killed: does not build | Lanes/Web/Auth/OAuth.lean:213:43: Application type mismatch: The argument |
+| oauth: a ticket is read without its tag | `Lanes/Web/Auth/OAuth.lean` | lanesTest | killed by a test | oauth: the cookie holds the ticket under the server's tag, and neither the nonce nor the verifier, and 2 more |
+| oauth: http provider URLs are accepted when HTTPS is required | `Lanes/Web/Auth/OAuth.lean` | lanesTest | killed by a test | oauth edge: endpoints are parsed into calls, and requireHttps rejects http://, and 1 more |
+| http client: the Host header leaves out a port that is not the scheme's | `Lanes/Web/Http/Client.lean` | lanesTest | killed by a test | s3 call: path-style, over http on a port of its own, which the Host names, and 23 more |
+| jobs http: the job's id is sent beside a key the call had | `Lanes/Web/Http/Client.lean` | lanesTest | killed by a test | http client: a call takes the application's idempotency key, unless it has one, and 1 more |
+| http stream: a stream that opens after stop goes on until the client leaves | `Lanes/Web/Http/Conn.lean` | lanesTest | killed: does not build | Lanes/Web/Http/ConnSound.lean:1802:73: unsolved goals |
+| http stream: a stream to a client that sent Connection: close is not read for its end | `Lanes/Web/Http/Conn.lean` | lanesTest | killed by a test | http conn: a stream of events after a head that says Connection: close is read for its end, what else comes… |
+| http client: no deadline | `Lanes/Web/IO/Client.lean` | lanesTest | killed by a test | http client: a server that never answers is given up on at the deadline (4002 ms), and 6 more |
+| http client: the answer to a HEAD is read as if it had a body | `Lanes/Web/IO/Client.lean` | lanesTest | killed by a test | s3 fake: a head, sent as HEAD and read without a body, and 7 more |
+| http client: the socket of a call given up on is left open | `Lanes/Web/IO/Client.lean` | lanesTest | killed by a test | http client: a server that never answers is given up on at the deadline (4004 ms), and 5 more |
+| https client: the call is made in the clear | `Lanes/Web/IO/Client.lean` | lanesTest | killed by a test | http proxy: noProxy bypasses the proxy and connects directly over TLS, and 13 more |
+| cores: acceptor ignores connections_max bound | `Lanes/Web/IO/Cores/Acceptor.lean` | lanesTest | killed by a test | web: a connection beyond the bound is closed without an answer, and 3 more |
+| cores: a connection that closes is not given back to the own listeners' count | `Lanes/Web/IO/Cores/Loop.lean` | lanesTest | killed by a test | cores: a connection past connections_max on the cores' own listeners is closed, and counted, and 1 more |
+| cores: a core's own listener ignores connections_max bound | `Lanes/Web/IO/Cores/Loop.lean` | lanesTest | killed by a test | cores: a connection past connections_max on the cores' own listeners is closed, and counted, and 1 more |
+| cores: a core's own listener is not asked again at its tick | `Lanes/Web/IO/Cores/Loop.lean` | lanesTest | killed by a test | cores: a burst past accepts_max on a core's own listener is all accepted with no later arrival |
+| cores: dispatch.prepare is skipped before requests enter the gate | `Lanes/Web/IO/Cores/Loop.lean` | lanesTest | killed by a test | web: dispatch decodes a request as it prepared it, and not as it was sent, and 1 more |
+| hub: a stopped hub still delivers messages | `Lanes/Web/IO/Hub.lean` | lanesTest | killed by a test | websocket live: Hub.publish from outside a request reaches an open socket, and is refused after the stop (o… |
+| hub: publishOthers delivers to the sender as well | `Lanes/Web/IO/Hub.lean` | lanesTest | killed by a test | websocket live: publishOthers skips its sender, and a close removes the socket from the hub, and 1 more |
+| jobs http: an attempt waits its deadline, not the client's shorter timeout | `Lanes/Web/IO/Jobs.lean` | lanesTest | killed by a test | jobs http: and at the client's timeout, when it is the shorter |
+| jobs http: an attempt waits the client's timeout, not its deadline | `Lanes/Web/IO/Jobs.lean` | lanesTest | killed by a test | jobs http: an attempt with no answer is unknown at its deadline, not the client's longer timeout |
+| jobs http: the job's id is not sent | `Lanes/Web/IO/Jobs.lean` | lanesTest | killed by a test | jobs http: an attempt carries its run's key; a key the application names is sent at the first run, and with… |
+| jobs worker: a round that claimed does not wake the ticker | `Lanes/Web/IO/Jobs.lean` | lanesTest | killed by a test | jobs worker: the job a round claimed is attempted, and 1 more |
+| jobs worker: an attempt is given another deadline than its own | `Lanes/Web/IO/Jobs.lean` | postgres | killed by a test | jobs worker on postgres: each attempt is given the attempt's deadline |
+| jobs worker: the jobs a round claimed are not attempted | `Lanes/Web/IO/Jobs.lean` | lanesTest | killed by a test | jobs worker: the job a round claimed is attempted, and 4 more |
+| live runner: commit announcements are dropped | `Lanes/Web/IO/Live.lean` | lanesTest | killed by a test | live serve: the stream opens, and a write to what a route read is told as its index, and 7 more |
+| live runner: periodic recheck timer never fires | `Lanes/Web/IO/Live.lean` | lanesTest | killed by a test | live serve: a watch nothing wrote to is told by a re-check, within recheck_ms, and 1 more |
+| live runner: unverified watch tokens are accepted | `Lanes/Web/IO/Live.lean` | lanesTest | killed by a test | live serve: a forged token is rejected on POST /_lanes/live, and 1 more |
+| memory store: commit listeners are never woken | `Lanes/Web/IO/Memory.lean` | lanesTest | killed by a test | live store: a listener hears lost with the version now, then each commit that changed something, in order w… |
+| memory store: schema mismatch is ignored at start | `Lanes/Web/IO/Memory.lean` | lanesTest | killed by a test | memory store: a table the store holds with another column or key is refused, and 1 more |
+| ops: a connection refused at the bound is not counted | `Lanes/Web/IO/Ops.lean` | lanesTest | killed by a test | ops: a connection beyond the bound is closed and counted, and 3 more |
+| ops: a request id of any length is taken from the client | `Lanes/Web/IO/Ops.lean` | lanesTest | killed by a test | ops: an id of the longest length allowed is echoed, and one longer replaced, and 2 more |
+| ops: an operator's request is also handed on to the system | `Lanes/Web/IO/Ops.lean` | lanesTest | killed by a test | tls server: on SIGTERM readiness answers 503 over TLS while a request in flight is answered, and the proces… Run again alone: the same. |
+| ops: every new request id is the same | `Lanes/Web/IO/Ops.lean` | lanesTest | killed by a test | ops: a malformed or missing one is replaced by a new one, echoed and logged |
+| ops: readiness stays 200 through a drain | `Lanes/Web/IO/Ops.lean` | lanesTest | killed by a test | tls server: on SIGTERM readiness answers 503 over TLS while a request in flight is answered, and the proces… |
+| ops: the metrics page is shown to a peer elsewhere, as to the loopback address | `Lanes/Web/IO/Ops.lean` | lanesTest | killed by a test | ops: from elsewhere, the metrics page is not found, written plainly or percent-encoded |
+| ops: the metrics page leaves out what the configuration reads | `Lanes/Web/IO/Ops.lean` | lanesTest | killed by a test | ops: the page holds the metrics the configuration reads, after the server's own, and 3 more |
+| ops: the response is not tagged with its request id | `Lanes/Web/IO/Ops.lean` | lanesTest | killed by a test | ops: a well-formed request id is echoed and logged, and 3 more |
+| router: a call's result is given to the gate under another call's id | `Lanes/Web/IO/Router.lean` | lanesTest | **HUNG** | no test failed and the run had not ended after 360 s Run again alone: hung. |
+| router: live token is omitted from live query responses | `Lanes/Web/IO/Router.lean` | lanesTest | killed by a test | router+websocket: Router, liveQuery, and WsEndpoint share one DbM store and inherit auth.origin, and 32 more |
+| router: per-subrouter rate limit check is skipped | `Lanes/Web/IO/Router.lean` | lanesTest | killed by a test | cores: Request.peerAddr is populated on real TCP and SubRouter.rateLimit triggers 429 on .pure routes, and … |
+| websocket: a closed socket is not removed from the hub | `Lanes/Web/IO/Router.lean` | lanesTest | killed by a test | websocket live: publishOthers skips its sender, and a close removes the socket from the hub, and 1 more |
+| websocket: a request that does not ask to switch opens a socket | `Lanes/Web/IO/Router.lean` | lanesTest | killed by a test | websocket live: publishOthers skips its sender, and a close removes the socket from the hub, and 1 more Run again alone: the same. |
+| websocket: a socket's call is not admitted through WsCalls | `Lanes/Web/IO/Router.lean` | lanesTest | **CRASHED** | no test failed and one threw (websocket: threw connection already in progress (error code: 114)) Run again alone: crashed. |
+| sign-in: secure start allows http provider URLs | `Lanes/Web/IO/SignIn.lean` | lanesTest | killed by a test | oauth live: SignIn.start rejects http:// provider URLs when secure = true, and 1 more |
+| sign-in: the state of a sign-in callback is not claimed | `Lanes/Web/IO/SignIn.lean` | lanesTest | killed by a test | oauth live: the same callback again is refused |
+| store counts: core tallies are not merged when read | `Lanes/Web/IO/Store.lean` | lanesTest | killed by a test | memory store: counts record core transactions accurately |
+| aead: a message is given whatever its tag | `native/aead.c` | lanesTest | killed by a test | live wire: a watch's token is encrypted, session-bound, rotatable, and expires (#653), and 6 more |
+| aead: chacha20-poly1305 encrypts as aes-256-gcm | `native/aead.c` | lanesTest | killed by a test | router: encrypted flash cookie round-trips, clears only on 2xx HTML without new flash, and expires, and 32 … |
+| aead: the associated data is left out of what is encrypted | `native/aead.c` | lanesTest | killed by a test | router: encrypted flash cookie round-trips, clears only on 2xx HTML without new flash, and expires, and 35 … |
+| crypto: an hmac key cut to a block | `native/lanes.c` | lanesTest | killed by a test | hkdf: RFC 5869 A.2, longer inputs and output, and 4 more |
+| crypto: argon2id in one lane whatever is asked | `native/lanes.c` | lanesTest | killed by a test | argon2id: RFC 9106's example |
+| crypto: sha-256 of half the message | `native/lanes.c` | lanesTest | killed by a test | signature: the binding and the Lean reference agree, on the vectors and changed in a byte, and 53 more |
+| crypto: the comparison reads only the first byte | `native/lanes.c` | lanesTest | killed by a test | oauth: the cookie holds the ticket under the server's tag, and neither the nonce nor the verifier, and 21 more |
+| loop c: peer EOF is treated as EAGAIN instead of ended | `native/loop.c` | lanesTest | **HUNG** | no test failed and the run had not ended after 360 s Run again alone: hung. |
+| loop c: peer address is never reported | `native/loop.c` | lanesTest | killed by a test | ops: the metrics page is served in the text format, to a peer on the loopback address, and 14 more |
+| sqlite c: bytes_max limit is ignored | `native/sqlite.c` | lanesTest | killed by a test | sqlite: a reply stops where its Lean reference says, at each bound and one past it, and 1 more |
+| sqlite c: multiple SQL statements in one prepare are accepted | `native/sqlite.c` | lanesTest | killed by a test | sqlite: text after the first statement is refused |
+| sqlite c: rows_max limit is ignored | `native/sqlite.c` | lanesTest | killed by a test | sqlite: a reply stops where its Lean reference says, at each bound and one past it |
+| tls server: TLS 1.2 suites are not limited to forward-secret AEAD ones | `native/tls.c` | lanesTest | killed by a test | tls server: a TLS 1.2 suite without AEAD is refused |
+| tls server: a client that offers no protocol the server speaks is served | `native/tls.c` | lanesTest | killed by a test | tls server: a client that offers only h2 is refused with no_application_protocol, and 1 more |
+| tls server: no ALPN protocol is chosen | `native/tls.c` | lanesTest | killed: does not build | does not build (/home/user/lanes-mut2/native/tls.c:265:12: error: ‘lanes_tls_select’ defined but not used [… |
+| tls: no ALPN protocol is offered | `native/tls.c` | lanesTest | killed by a test | tls server: several requests on one connection are answered, ALPN chose http/1.1, and the server says it cl… |
+| tls: the address the certificate is for is not checked | `native/tls.c` | lanesTest | killed by a test | tls: a certificate not for the address called is refused |
+| tls: the certificate is not verified | `native/tls.c` | lanesTest | killed by a test | http proxy: TLS SNI and hostname verification check target host rather than proxy host, and 19 more |
+| tls: the name is not sent (SNI) | `native/tls.c` | lanesTest | killed by a test | tls: the name is sent (SNI), and the server picks its certificate by it |
+| tls: the name the certificate is for is not checked | `native/tls.c` | lanesTest | killed by a test | http proxy: TLS SNI and hostname verification check target host rather than proxy host, and 5 more |
+| tls: the server's certificate is not given | `native/tls.c` | lanesTest | killed by a test | postgres tls: the handshake gives the server's certificate, and 1 more |
+| signature: every signature checks | `native/verify.c` | lanesTest | killed: does not build | does not build (/home/user/lanes-mut1/native/verify.c:26:14: error: suggest parentheses around ‘&&’ within … |
+
+### Generated mutants
+
+ITEM7GEN-PLACEHOLDER
 
 ## 8. Reach reports
 
