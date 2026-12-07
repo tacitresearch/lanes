@@ -143,6 +143,7 @@ lean_lib LanesProofs where
     .one `Lanes.Check.FingerprintSound,
     .one `Lanes.Check.LassoSound,
     .one `Lanes.Check.SearchSound,
+    .one `Lanes.Check.ServiceSound,
     .one `Lanes.Db.DbMSound,
     .one `Lanes.Db.DbMStoreSound,
     .one `Lanes.Db.FootprintSound,
