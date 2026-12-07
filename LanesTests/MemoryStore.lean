@@ -143,7 +143,7 @@ def served : IO (List (String × Bool)) := do
     | return [("memory store: schema declares for serving", false)]
   let family (name : String) : Metrics.Family := { name, help := name, series := .gauge [([], 1)] }
   let loops ← Http.serve
-    (App.serveEffect router ((store.store StoreSchema String).backend id)
+    (App.serveEffect router (store.store StoreSchema String) id
       (opts := { metrics := do return (← store.metrics) ++ [family "test_extra"] }))
     { port := 0, cores := 2
       ops := { metricsPath := some "/metrics", metrics := pure [family "test_given"] } }

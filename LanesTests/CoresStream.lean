@@ -125,7 +125,7 @@ def abortOnDisconnect : IO (List (String × Bool)) := do
       txn := fun id _ _ _ => started.modify (id :: ·)
     }
   }
-  let server ← Http.serve (App.serveEffect answering drv)
+  let server ← Http.serve (App.serveBackend answering drv)
     { config with onPiece := some (pieces taken), onAbort := some fun head => aborted.modify (head :: ·) }
   let port := server.port
   stopOnThrow server do
@@ -150,7 +150,7 @@ def live : IO (List (String × Bool)) := do
   held.resolve ()
   let pulled ← IO.mkRef false
   let taken ← IO.mkRef 0
-  let server ← Http.serve (App.serveEffect answering (backend calls held))
+  let server ← Http.serve (App.serveBackend answering (backend calls held))
     { config with onPull := some (pulls pulled), onPiece := some (pieces taken) }
   let port := server.port
   stopOnThrow server do

@@ -112,14 +112,14 @@ def defaultOrigin (server : Http.ServerConfig) (origin : Option String) : Except
       let host := if server.host == "0.0.0.0" || server.host == "::" then "localhost" else server.host
       .ok s!"http://{host}:{server.port}"
 
-/-- Serve `router` directly on per-core event loops over any `EffectBackend` (Memory, SQLite, or
-PostgreSQL). -/
-def start (backend : Http.Cores.EffectBackend CounterQuery Cmd CounterError)
+/-- Serve `router` on per-core event loops over any store (memory, SQLite, or PostgreSQL), its
+commands run by `cmdHandler config`. -/
+def start (store : Db.Store CounterDb CounterError) (config : Config)
     (server : Http.ServerConfig) (origin : Option String := none)
     (opts : Http.EffectOptions := {}) : IO (Except (List String) Http.Running) := do
   let origin ← match defaultOrigin server origin with
     | .ok o => pure o
     | .error why => return .error [why]
-  return .ok (← Http.serve (Http.App.serveEffect (router origin) backend opts) server)
+  return .ok (← Http.serve (Http.App.serveEffect (router origin) store (cmdHandler config).run Cmd.kind opts) server)
 
 end Counter.Web

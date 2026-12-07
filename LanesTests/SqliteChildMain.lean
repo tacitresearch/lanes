@@ -21,8 +21,7 @@ def main : List String → IO UInt32
     let config : ServerConfig := { port := 0, cores := 2, offloadThreads := 2 }
     match ← (store.prepareSchema LanesTests.MemoryStore.StoreSchema.schema).block with
     | [] =>
-      let backend := (store.store LanesTests.MemoryStore.StoreSchema String).backend id
-      let running ← Http.serve (App.serveEffect LanesTests.MemoryStore.router backend) config
+      let running ← Http.serve (App.serveEffect LanesTests.MemoryStore.router (store.store LanesTests.MemoryStore.StoreSchema String) id) config
       let out ← IO.getStdout
       out.putStrLn s!"listening {running.port}"
       out.flush

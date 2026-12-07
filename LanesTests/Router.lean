@@ -1105,11 +1105,11 @@ def runRouterExt (edgeHits : IO.Ref Nat) (signIn? : Option OAuth.SignIn) :
 def liveTests : IO (List (String × Bool)) := Lanes.block do
   let mem ← Db.Memory.Database.new (begin := some ⟨0, by decide⟩)
   discard <| mem.declareSchema NotesDb.schema
-  let backend := (mem.store NotesDb String [notes.table.name]).backend id
+  let store := mem.store NotesDb String [notes.table.name]
   let ann := mem.announcements
   let edgeHits ← IO.mkRef 0
   let server ← Http.serve
-    (App.serveEffect appRouter backend
+    (App.serveEffect appRouter store id
       (opts := { live := { keys := [testKeys.current] }
                  announcements := some ann
                  runExt := runRouterExt edgeHits none }))
@@ -1172,7 +1172,7 @@ def liveTests : IO (List (String × Bool)) := Lanes.block do
           key := some (Hmac.Key.of "shared-oauth-cluster-key".toUTF8)
           secure := false, http := { timeout_ms := 5000 } }
         let oServer ← Http.serve
-          (App.serveEffect appRouter backend
+          (App.serveEffect appRouter store id
             (opts := { live := { keys := [testKeys.current] }
                        announcements := some ann
                        runExt := runRouterExt edgeHits (some signIn) }))
@@ -1193,7 +1193,7 @@ def liveTests : IO (List (String × Bool)) := Lanes.block do
       allowHeaders := ["content-type", "authorization"] }
   }
   let corsServer ← Http.serve
-    (App.serveEffect corsLiveRouter backend
+    (App.serveEffect corsLiveRouter store id
       (opts := { live := { keys := [testKeys.current] }
                  announcements := some ann
                  runExt := runRouterExt edgeHits none }))

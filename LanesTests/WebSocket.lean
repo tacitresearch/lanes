@@ -58,7 +58,7 @@ def roomBackend : Http.Cores.EffectBackend RoomQ RoomQ String where
 
 def roomApp (cfg : Session.Config) (hub : Option Http.Hub := none) (hubConfig : Http.Hub.Config := {}) :
     Http.App :=
-  Http.App.serveEffect roomRouter roomBackend { wsConfig := cfg, hub, hubConfig }
+  Http.App.serveBackend roomRouter roomBackend { wsConfig := cfg, hub, hubConfig }
 
 /-- What waits to be written to a socket is bounded at 32 MB, above what loopback holds on any
 system the tests run on, so that `flood` is not closed for its size. -/
@@ -657,7 +657,7 @@ def storeWs : Async (List (String × Bool)) := do
                     | _ => ((), [.close 1003 "bad"]) } id)] } :
         Http.Effect.SubRouter (Db.QueryM WsHitDb) (Db.TxnM WsHitDb) Unit)
   let running ← Http.serve
-    (Http.App.serveEffect router ((mem.store WsHitDb String).backend id)
+    (Http.App.serveEffect router (mem.store WsHitDb String) id
       (opts := { hub := some hub, wsConfig := { close_ms := 500 } }))
     { port := 0, cores := 8 }
   let name := "websocket store: HTTP and WebSocket .txn share one DbM store across 8 cores"
@@ -699,7 +699,7 @@ startup failure stopping Hub cleanly without FD leaks. -/
 def hardeningLive : Async (List (String × Bool)) := do
   let hub ← Http.Hub.new
   let app (hub : Http.Hub) : Http.App :=
-    Http.App.serveEffect (hardRouter (.exact "https://app.example")) roomBackend
+    Http.App.serveBackend (hardRouter (.exact "https://app.example")) roomBackend
       { hub := some hub, wsConfig := { close_ms := 500 } }
   let running ← Http.serve (app hub) { port := 0, cores := 2 }
   let port := running.port
@@ -731,7 +731,7 @@ def hardeningLive : Async (List (String × Bool)) := do
     let leakedSubs ← hub.subscriberCount "leaked"
     let roomSubs ← hub.subscriberCount "room"
     -- An endpoint whose origin is `.inherit` under a router with no origin fails closed with 403.
-    let defServer ← Http.serve (Http.App.serveEffect (hardRouter .inherit) roomBackend)
+    let defServer ← Http.serve (Http.App.serveBackend (hardRouter .inherit) roomBackend)
       { port := 0, cores := 1 }
     let (_, defHead) ← openPeer defServer.port okHandshake
     discard <| within 10000 defServer.stop
@@ -802,7 +802,7 @@ def callsLoopback (gate : Http.GateConfig) (messages : List String) : List Strin
 
 /-- What a socket of `callsRouter gate` served on a loop is sent for `messages`. -/
 def callsServed (gate : Http.GateConfig) (messages : List String) : Async (List String) := do
-  let running ← Http.serve (Http.App.serveEffect (callsRouter gate) roomBackend) { port := 0, cores := 1 }
+  let running ← Http.serve (Http.App.serveBackend (callsRouter gate) roomBackend) { port := 0, cores := 1 }
   try
     let (p, _) ← openPeer running.port (handshake (path := "/calls"))
     for m in messages do p.send .text m.toUTF8
@@ -842,7 +842,7 @@ def callsLive : Async (List (String × Bool)) := do
   let release ← IO.mkRef false
   let cancelled ← IO.mkRef #[]
   let running ← Http.serve
-    (Http.App.serveEffect (callsRouter gate) (heldBackend holding release cancelled))
+    (Http.App.serveBackend (callsRouter gate) (heldBackend holding release cancelled))
     { port := 0, cores := 1 }
   let expired ← try
     let (p, _) ← openPeer running.port (handshake (path := "/calls"))
@@ -936,7 +936,7 @@ def routerWsLive : Async (List (String × Bool)) := do
         Http.Effect.SubRouter (Db.QueryM WsHitDb) (Db.TxnM WsHitDb) Unit)
   let liveKey := (Auth.Keys.of (.of "router-ws-live-key-0123456789012".toUTF8)).current
   let running ← Http.serve
-    (Http.App.serveEffect router ((mem.store WsHitDb String [hits.table.name]).backend id)
+    (Http.App.serveEffect router (mem.store WsHitDb String [hits.table.name]) id
       (opts := { live := { keys := [liveKey] }, announcements := some mem.announcements }))
     { port := 0, cores := 4 }
   let port := running.port

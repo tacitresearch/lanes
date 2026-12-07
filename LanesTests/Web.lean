@@ -75,7 +75,7 @@ def serveTest : Async (List (String × Bool)) := do
   server.stop
   let mem ← Db.Memory.Database.new
   discard <| mem.declareSchema WebCounterDb.schema
-  let counting ← Http.serve (App.serveEffect counterRouter ((mem.store WebCounterDb String).backend id)) { port := 0 }
+  let counting ← Http.serve (App.serveEffect counterRouter (mem.store WebCounterDb String) id) { port := 0 }
   let countPort := counting.port
   discard <| fetch countPort "/bad"
   let counted ← Async.concurrentlyAll ((List.range 50).toArray.map fun _ => fetch countPort "/")
@@ -138,7 +138,7 @@ def edgeSegments : List String :=
   ["plain", "a b", "a%b", "a+b", "%41", "é", "a?b", "a#b", "a.b", "...", "a&b=c", "\"q\""]
 
 def linkTest : Async (List (String × Bool)) := do
-  let server ← Http.serve (App.serveEffect slugRouter muteEffectBackend)
+  let server ← Http.serve (App.serveBackend slugRouter muteEffectBackend)
       { port := 0, maxBodyBytes := 16 }
   let port := server.port
   let echoed ← edgeSegments.mapM fun text => do
@@ -159,7 +159,7 @@ def linkTest : Async (List (String × Bool)) := do
       unanswered && abandoned.any (·.startsWith "HTTP/1.1 503")) ]
 
 def deadlineTest : Async (List (String × Bool)) := do
-  let server ← Http.serve (App.serveEffect slugRouter muteEffectBackend)
+  let server ← Http.serve (App.serveBackend slugRouter muteEffectBackend)
       { port := 0, gate := { requestTimeout_ms := 50 } }
   let port := server.port
   let answers ← Async.concurrentlyAll ((List.range 10).toArray.map fun _ => fetch port "/never")
@@ -223,7 +223,7 @@ def restartTest : Async (List (String × Bool)) := do
   let start : Async Running := do
     let mem ← Db.Memory.Database.new
     discard <| mem.declareSchema BankDb.schema
-    Http.serve (App.serveEffect bankRouter ((mem.store BankDb String).backend id)) { port := 0 }
+    Http.serve (App.serveEffect bankRouter (mem.store BankDb String) id) { port := 0 }
   let server ← start
   let port := server.port
   let moved ← fetch port "/transfer" (method := "POST") (body := "src=0&dst=1&amount=30")
@@ -235,7 +235,7 @@ def restartTest : Async (List (String × Bool)) := do
   let taken ← try
       let mem ← Db.Memory.Database.new
       discard <| mem.declareSchema BankDb.schema
-      discard <| Http.serve (App.serveEffect bankRouter ((mem.store BankDb String).backend id)) { port }
+      discard <| Http.serve (App.serveEffect bankRouter (mem.store BankDb String) id) { port }
       pure false
     catch _ => pure true
   server.stop
@@ -275,7 +275,7 @@ def arriveTest : Async (List (String × Bool)) := do
     entered.resolve ()
     let _ ← IO.wait release.result?
     return .error (.text "worked")
-  let server ← Http.serve (App.serveEffect slugRouter muteEffectBackend)
+  let server ← Http.serve (App.serveBackend slugRouter muteEffectBackend)
       { port := 0, offload_max := 1, arrive := some work }
   let port := server.port
   let first ← IO.Promise.new

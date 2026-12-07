@@ -68,7 +68,7 @@ let opts : Http.EffectOptions :=
   { live := { keys := [⟨1, Hmac.Key.of key⟩] }
     announcements := some { listen := db.listen } }
 let store := db.store AppDb AppError liveTables
-Http.serve (Http.App.serveEffect router (store.backend id) opts) serverConfig
+Http.serve (Http.App.serveEffect router store id (opts := opts)) serverConfig
 ```
 
 - A route becomes live by calling `Effect.RouteEff.runLiveQuery` and attaching the returned
