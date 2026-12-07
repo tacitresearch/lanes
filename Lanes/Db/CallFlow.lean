@@ -49,16 +49,6 @@ or unique violation (`23505`). -/
 def isRetryableSqlState (sqlstate : String) : Bool :=
   isSerializationFailure sqlstate || sqlstate == "23505"
 
-/-- Remaining call deadline budget in milliseconds, or `none` when no overall deadline is set. -/
-def remaining_ms (deadline_ms : Option Nat) (started_ms now_ms : Nat) : Option Nat :=
-  deadline_ms.map fun d => d - (now_ms - started_ms)
-
-/-- Whether the call's overall deadline budget has elapsed. -/
-def expired (deadline_ms : Option Nat) (started_ms now_ms : Nat) : Bool :=
-  match deadline_ms with
-  | none => false
-  | some d => d ≤ now_ms - started_ms
-
 /-- Decide whether to finish with an `Outcome` or wait `wait_ms` and retry with updated `RetryState`,
 honoring `attempts_max`, bounded exponential/jitter backoff, and `deadline_ms`. -/
 def decide {E A : Type} (cfg : Config) (st : RetryState) (now_ms jitter : Nat) (a : Attempt E A) :
