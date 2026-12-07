@@ -6,11 +6,11 @@ namespace Chat
 
 open Lanes Lanes.Http
 
-def serve (backend : Http.Cores.EffectBackend ChatQuery ChatCmd ChatError)
+def serve (store : Db.Store ChatDb ChatError)
     (keys : List Auth.Signer) (announcements : Db.Announcements)
     (config : Http.ServerConfig) : IO Http.Running :=
   let opts : Http.EffectOptions :=
     { live := { keys }, announcements := some announcements }
-  Http.serve (Http.App.serveEffect Web.router backend opts) config
+  Http.serve (Http.App.serveEffect Web.router (store.backend cmdHandler.run) opts) config
 
 end Chat

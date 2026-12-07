@@ -28,8 +28,8 @@ Given neither `--memory` nor a database (`DATABASE_URL` or `PG*`), the applicati
   `data-lanes-live`), served directly on per-core event loops via `Http.App.serveEffect` over any
   `EffectBackend`.
 - **`Main.lean`**: reads environment config once (`Environment.load`), verifies `CounterDb.schema`
-  before listening, and wires `--memory`, `sqlite:`, or PostgreSQL (`effectBackendE cmdHandler`)
-  with `/readyz`, `/healthz`, `/metrics`, and `/_lanes/live`.
+  before listening, and wires `--memory`, `sqlite:`, or PostgreSQL (each database's `store`,
+  its `backend` running `cmdHandler`) with `/readyz`, `/healthz`, `/metrics`, and `/_lanes/live`.
 - **`Proofs/Domain.lean` & `Proofs/Axioms.lean`**: the application as `Check.Service.model` runs
   it (`service`: requests through `Web.router`), the model check's `properties`, and the theorems:
   `cmd_preserves` (`db_wp`), `within_always` (every state of `service`), `within_sql_always`

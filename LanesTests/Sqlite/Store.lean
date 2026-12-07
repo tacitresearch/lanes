@@ -40,9 +40,9 @@ def tables : IO (List (String × Bool)) := do
   let memProbs ← prepare memory StoreSchema.schema
   unless memProbs.isEmpty do
     return [("sqlite store: a schema starts on a database in memory, which makes its tables", false)]
-  let added ← (memory.runTxn addTxn "add").block
-  let read ← (memory.runQuery readQuery "read").block
-  let aborted ← (memory.runTxn failTxn "fail").block
+  let added ← ((memory.store _ _).txn "add" addTxn).block
+  let read ← ((memory.store _ _).query "read" readQuery).block
+  let aborted ← ((memory.store _ _).txn "fail" failTxn).block
   let path ← tempFile "tables.db"
   let bare ← Sqlite.Database.open path
   let missing ← prepare bare StoreSchema.schema
@@ -136,7 +136,7 @@ def given (stores : List Sqlite.Database) (each : Nat) : IO (List Int64 × Nat) 
     | [] => pure ()
     | e => throw (IO.userError s!"sqlite store ids: {e}")
   let tasks ← (stores.flatMap fun db => List.replicate each db).mapM fun db =>
-    IO.asTask (db.runTxn markTxn "ids").block
+    IO.asTask ((db.store _ _).txn "ids" markTxn).block
   let results ← tasks.mapM fun t => IO.ofExcept t.get
   return (results.flatMap fun | .ok (ids, true) => ids | _ => [],
     results.countP fun | .ok (_, true) => true | _ => false)
@@ -154,13 +154,13 @@ def ids : IO (List (String × Bool)) := do
   let all := once ++ later
   let memory ← Sqlite.Database.open ":memory:" (begin := some at0)
   unless (← prepare memory MarksDb.schema).isEmpty do return [("sqlite store ids: starts in memory", false)]
-  let firstInMemory ← (memory.runTxn markTxn "ids").block
+  let firstInMemory ← ((memory.store _ _).txn "ids" markTxn).block
   let late ← Sqlite.Database.open ":memory:" (begin := some ⟨Memory.begin_max - 1, by decide⟩)
   unless (← prepare late MarksDb.schema).isEmpty do return [("sqlite store ids: starts in memory", false)]
-  let lateIds ← (late.runTxn markTxn "ids").block
+  let lateIds ← ((late.store _ _).txn "ids" markTxn).block
   let one ← Sqlite.Database.open (← tempFile "one.db") m (cfg := cfg)
   unless (← prepare one MarksDb.schema).isEmpty do return [("sqlite store ids: starts on a file", false)]
-  let sequential ← (List.range 5).mapM fun _ => (one.runTxn markTxn "ids").block
+  let sequential ← (List.range 5).mapM fun _ => ((one.store _ _).txn "ids" markTxn).block
   return [
     ("sqlite store ids: 48 calls of two databases on one file commit, each under two ids that were free",
       committed == 48 && once.length == 96),
@@ -183,17 +183,17 @@ def locked : IO (List (String × Bool)) := do
   unless (← prepare db StoreSchema.schema).isEmpty do return [("sqlite store: starts on a file", false)]
   let holder ← Sqlite.Session.open path 0
   discard <| holder.exec (.begin false)
-  let busy ← (db.runTxn addTxn "add").block
-  let read ← (db.runQuery readQuery "read").block
+  let busy ← ((db.store _ _).txn "add" addTxn).block
+  let read ← ((db.store _ _).query "read" readQuery).block
   discard <| holder.exec .rollback
-  let after ← (db.runTxn addTxn "add").block
+  let after ← ((db.store _ _).txn "add" addTxn).block
   -- What was committed is read by the next life of the file.
   let next ← Sqlite.Database.open path [("0001_counts.sql", migration counts.table)]
   unless (← prepare next StoreSchema.schema).isEmpty do return [("sqlite store: starts again on the file", false)]
-  let kept ← (next.runQuery readQuery "read").block
+  let kept ← ((next.store _ _).query "read" readQuery).block
   return [
     ("sqlite store: a call while another writer holds the lock fails as a conflict, after its attempts",
-      busy == .failed (Outcome.failureMessage .conflict)),
+      busy == .failed .conflict),
     ("sqlite store: a query is not blocked by that writer", read == .ok 0),
     ("sqlite store: once the lock is let go the call commits", after == .ok 1),
     ("sqlite store: what a life of a file committed, the next reads", kept == .ok 1) ]
@@ -255,7 +255,7 @@ def served : IO (List (String × Bool)) := do
   let store ← Sqlite.Database.open ":memory:" (counts := some countsRef)
   unless (← prepare store StoreSchema.schema).isEmpty do
     return [("sqlite store: the schema starts", false)]
-  let backend := store.effectBackendTxnM StoreSchema
+  let backend := (store.store StoreSchema String).backend id
   let running ← Http.serve (App.serveEffect router backend) { port := 0, cores := 2, offloadThreads := 2 }
   try
     let port := running.port
@@ -285,7 +285,7 @@ def onLoops (name : String) (cfg : Sqlite.Config) (config : ServerConfig) :
     (counts := some countsRef) (cfg := cfg)
   match ← prepare store StoreSchema.schema with
   | [] =>
-    let backend := store.effectBackendTxnM StoreSchema
+    let backend := (store.store StoreSchema String).backend id
     return some (path, countsRef, ← Http.serve (App.serveEffect router backend) config)
   | _ => return none
 
@@ -376,16 +376,20 @@ def childInMemory : IO (List (String × Bool)) := LanesTests.Live.safely "sqlite
   return [("sqlite child in memory: serves in-memory SQLite on 2 loops and exits cleanly",
     added == (200, "1") && code == some 0)]
 
-/-- What an attempt off a core is taken to have ended as, by what the core was told of it. -/
+/-- What a call off a core is answered, by what the core was told of it. -/
 def classified : List (String × Bool) :=
-  let ran : Attempt Nat := .committed 7
-  [ ("sqlite offloaded: an attempt that ran to its end ended as it ran",
-      Sqlite.Offloaded.classify ran (.done ()) == ran
-        && Sqlite.Offloaded.classify (.conflict : Attempt Nat) (.done ()) == .conflict),
-    ("sqlite offloaded: one that threw or was refused a thread is dropped, and tried again",
-      Sqlite.Offloaded.classify ran .failed == .dropped && Sqlite.Offloaded.classify ran .refused == .dropped),
-    ("sqlite offloaded: one past its deadline or at the stop may still run: unknown, not tried again",
-      Sqlite.Offloaded.classify ran .expired == .unknown && Sqlite.Offloaded.classify ran .stopped == .unknown) ]
+  let ran : Option (Outcome String Nat) := some (.ok 7)
+  [ ("sqlite offloaded: a call that ran to its end is answered as it ran",
+      Sqlite.Offloaded.classify ran (.done ()) == .ok 7
+        && Sqlite.Offloaded.classify (some (.failed .conflict : Outcome String Nat)) (.done ()) == .failed .conflict
+        && Sqlite.Offloaded.classify (some (.aborted "no" : Outcome String Nat)) (.done ()) == .aborted "no"),
+    ("sqlite offloaded: one that threw or was refused a thread failed: it did not take effect",
+      Sqlite.Offloaded.classify ran .failed == .failed .unavailable
+        && Sqlite.Offloaded.classify ran .refused == .failed .unavailable),
+    ("sqlite offloaded: one past its deadline, at the stop, or told done with no outcome may still run: unknown",
+      (Sqlite.Offloaded.classify ran .expired matches .unknown _)
+        && (Sqlite.Offloaded.classify ran .stopped matches .unknown _)
+        && (Sqlite.Offloaded.classify (none : Option (Outcome String Nat)) (.done ()) matches .unknown _)) ]
 
 def recordedIn (db : Sqlite.Database) : IO (Option (Array (Array Sqlite.Value))) := do
   match ← (db.onConnection fun s => s.exec (.statement { sql := "SELECT name, sha256 FROM lanes_migrations ORDER BY name" })).block with
@@ -455,19 +459,19 @@ def liveAnnouncements : IO (List (String × Bool)) := do
   let ann := store.announcements
   let heard ← IO.mkRef (#[] : Array Heard)
   let stop ← ann.listen fun h => heard.modify (·.push h)
-  discard <| (store.runTxn (LanesTests.LiveStore.writeTxn 1 "a") "write" liveTables).block
-  let first ← (store.watchQuery (LanesTests.LiveStore.readQ 1) liveTables).block
-  discard <| (store.runTxn (LanesTests.LiveStore.writeTxn 2 "b") "write" liveTables).block
-  discard <| (store.runTxn (LanesTests.LiveStore.writeTxn 2 "b") "write" liveTables).block
-  discard <| (store.runQuery (LanesTests.LiveStore.readQ 1) "read").block
-  let second ← (store.watchQuery (LanesTests.LiveStore.readQ 1) liveTables).block
-  let peeked ← (store.watchQuery (LanesTests.LiveStore.peekQ 1) liveTables).block
+  discard <| ((store.store _ _ liveTables).txn "write" (LanesTests.LiveStore.writeTxn 1 "a")).block
+  let first ← ((store.store _ _ liveTables).watch "watch" (LanesTests.LiveStore.readQ 1)).block
+  discard <| ((store.store _ _ liveTables).txn "write" (LanesTests.LiveStore.writeTxn 2 "b")).block
+  discard <| ((store.store _ _ liveTables).txn "write" (LanesTests.LiveStore.writeTxn 2 "b")).block
+  discard <| ((store.store _ _).query "read" (LanesTests.LiveStore.readQ 1)).block
+  let second ← ((store.store _ _ liveTables).watch "watch" (LanesTests.LiveStore.readQ 1)).block
+  let peeked ← ((store.store _ _ liveTables).watch "watch" (LanesTests.LiveStore.peekQ 1)).block
   let got ← LanesTests.LiveStore.within 2000 do return (← heard.get).size ≥ 4
   stop
   let hs ← heard.get
   let late ← IO.mkRef (#[] : Array Heard)
   for k in [0:store.cfg.heard_max + 2] do
-    discard <| (store.runTxn (LanesTests.LiveStore.writeTxn 3 s!"{k}") "write" liveTables).block
+    discard <| ((store.store _ _ liveTables).txn "write" (LanesTests.LiveStore.writeTxn 3 s!"{k}")).block
   let stop2 ← ann.listen fun h => late.modify (·.push h)
   stop2
   let slow ← IO.mkRef (#[] : Array Heard)
@@ -475,7 +479,7 @@ def liveAnnouncements : IO (List (String × Bool)) := do
     slow.modify (·.push h)
     if (← slow.get).size == 2 then IO.sleep 200
   for k in [0:store.cfg.heard_max + 10] do
-    discard <| (store.runTxn (LanesTests.LiveStore.writeTxn 4 s!"{k}") "write" liveTables).block
+    discard <| ((store.store _ _ liveTables).txn "write" (LanesTests.LiveStore.writeTxn 4 s!"{k}")).block
   let behind ← LanesTests.LiveStore.within 5000 do return (← slow.get).toList.drop 1 |>.any (· matches .lost _)
   let past ← (ann.listen fun _ => pure ()).toBaseIO
   stop3
@@ -483,7 +487,7 @@ def liveAnnouncements : IO (List (String × Bool)) := do
   let sqLiveStore ← Sqlite.Database.open ":memory:"
   unless (← prepare sqLiveStore LanesTests.LiveServe.LiveNotesDb.schema).isEmpty do
     return [("sqlite live serve: schema starts", false)]
-  let serveBackend := sqLiveStore.effectBackendTxnM LanesTests.LiveServe.LiveNotesDb [LanesTests.LiveServe.notes.table.name]
+  let serveBackend := (sqLiveStore.store LanesTests.LiveServe.LiveNotesDb String [LanesTests.LiveServe.notes.table.name]).backend id
   let serveResults ← LanesTests.LiveServe.serving "sqlite live serve" serveBackend sqLiveStore.announcements 200
   return [
     ("sqlite live: watchQuery returns answer with commit version and read spans",
@@ -533,8 +537,8 @@ def dbmIdMemo : IO (List (String × Bool)) := do
     let id5 ← DbM.freshId
     discard <| ref.insert { id := id5, v := "e" }
     return [id1, id2, id3, id4, id5]
-  let fiveRes ← (memDb.runTxn fiveIdsTxn).block
-  let got5 ← (memDb.runQuery (ref.get (E := String) (match fiveRes with | .ok [_, _, _, _, i5] => i5 | _ => 0))).block
+  let fiveRes ← ((memDb.store _ _).txn "txn" fiveIdsTxn).block
+  let got5 ← ((memDb.store _ _).query "query" (ref.get (E := String) (match fiveRes with | .ok [_, _, _, _, i5] => i5 | _ => 0))).block
   -- 1b. PRAGMA query_only = ON blocks mutating RawQuery on SQLite while read-only RawQuery succeeds
   let rawReadQ : RawQuery SqIdSchema String Nat :=
     { tables := [id_items.table.name]
@@ -556,7 +560,7 @@ def dbmIdMemo : IO (List (String × Bool)) := do
   let mig := Migration.ofOps "0001_id_items" [.createTable id_items.table]
   let fileDb ← Sqlite.Database.openMigrations path [mig] (cfg := { block := 4, busy_ms := 0, attempts_max := 20, backoff_ms := 10, backoffMax_ms := 20 })
   let fProbs ← (fileDb.prepareSchema [id_items.table]).block
-  let noIdRes ← (fileDb.runTxn (ref.insert (E := String) { id := 999, v := "manual" })).block
+  let noIdRes ← ((fileDb.store _ _).txn "txn" (ref.insert (E := String) { id := 999, v := "manual" })).block
   let nextBefore ← (fileDb.onConnection fun s => s.exec (.statement { sql := "SELECT next FROM lanes_ids WHERE id = 0" })).block
   -- 3. Retry-memoized freshId across SQLITE_BUSY conflict
   let holder ← Sqlite.Session.open path 0
@@ -565,12 +569,12 @@ def dbmIdMemo : IO (List (String × Bool)) := do
     let id ← DbM.freshId
     discard <| ref.insert { id, v := "retried" }
     return id
-  let task ← IO.asTask (prio := .dedicated) (fileDb.runTxn busyTxn).block
+  let task ← IO.asTask (prio := .dedicated) ((fileDb.store _ _).txn "txn" busyTxn).block
   IO.sleep 60
   discard <| holder.exec .rollback
   let retriedRes ← IO.ofExcept task.get
   let nextAfter ← (fileDb.onConnection fun s => s.exec (.statement { sql := "SELECT next FROM lanes_ids WHERE id = 0" })).block
-  let gotRetried ← (fileDb.runQuery (ref.get (E := String) (match retriedRes with | .ok id => id | _ => 0))).block
+  let gotRetried ← ((fileDb.store _ _).query "query" (ref.get (E := String) (match retriedRes with | .ok id => id | _ => 0))).block
   return [
     ("sqlite DbM: freshId refills cleanly across block boundaries on :memory: without deadlock",
       probs.isEmpty

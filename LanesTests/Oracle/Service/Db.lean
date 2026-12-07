@@ -304,13 +304,13 @@ abbrev Event := StoreTrace.Event String (List Step) (List Out)
 def outcomeJson : Outcome String (List Out) → Json
   | .ok outs => Json.mkObj [("committed", .arr (outs.map outJson).toArray)]
   | .aborted e => Json.mkObj [("failed", s!"aborted {e}")]
-  | .failed why => Json.mkObj [("failed", why)]
+  | .failed why => Json.mkObj [("failed", why.describe)]
   | .unknown _ => Json.mkObj [("unknown", true)]
 
 def readOutcome (j : Json) : Option (Outcome String (List Out)) :=
   match j.getObjVal? "committed", j.getObjVal? "failed", j.getObjVal? "unknown" with
   | .ok outs, _, _ => do return .ok (← (← outs.getArr?.toOption).toList.mapM readOut)
-  | _, .ok _, _ => some (.failed "unavailable")
+  | _, .ok _, _ => some (.failed .unavailable)
   | _, _, .ok _ => some (.unknown "unknown")
   | _, _, _ => none
 
@@ -403,11 +403,11 @@ where
       (s.close).block
       return match attempt with
         | .committed (a, _, _) => .ok a
-        | .abortedE e => .aborted e
-        | .aborted why => .aborted why
-        | .conflict => .failed "conflict"
-        | .dropped => .failed "unavailable"
-        | .error code => .failed code
+        | .aborted e => .aborted e
+        | .refused why => .failed (.refused why)
+        | .conflict => .failed .conflict
+        | .dropped => .failed .unavailable
+        | .error code => .failed (.error code)
         | .unknown => .unknown "unknown"
 
 /-- One attempt of each of two calls, in transactions open at once: the statements of the

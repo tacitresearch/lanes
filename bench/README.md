@@ -21,7 +21,7 @@ through the workflow.
   requests (`StdHello.lean`).
 - `std-unlimited`: `std` with no limit of requests per connection.
 - `lanes`: `Lanes.Http.App.respond` answering each request with `hello\n`, on one loop (`LanesHello.lean`).
-- `lanes-handler`: `Http.App.serveEffect` on `Postgres.Database.effectBackendTxnM` with an empty
+- `lanes-handler`: `Http.App.serveEffect` on `Postgres.Database.store` with an empty
   `DbM` transaction (`LanesDb.lean`). It is the path of the database servers with nothing sent to
   PostgreSQL, on loops (`Http.Cores.serveDispatch`), `CORES` of them.
 - `lanes-handler-arrive`: `lanes-handler` with an `arrive` that does nothing, run off the core's

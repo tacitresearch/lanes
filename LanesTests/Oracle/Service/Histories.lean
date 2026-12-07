@@ -69,7 +69,7 @@ def drawn (w : Wire) (steps : List Step) : IO (List Step) := do
 /-- A call as it ended: its steps, its result, and the SQLSTATE of each error on the way. -/
 structure Seen where
   steps : List Step
-  result : Result (List Out)
+  result : Outcome String (List Out)
   met : List String
 
 namespace Seen
@@ -80,16 +80,17 @@ error on the way was a conflict. Any other failure is the server refusing what t
 answers. -/
 def honest (s : Seen) : Bool :=
   s.met.all Lanes.Postgres.Sql.retryable && match s.result with
-    | .committed _ => true
+    | .ok _ => true
     | .failed .conflict => !s.met.isEmpty
-    | .failed (.aborted _) => s.steps.any aborts
-    | _ => false
+    | .aborted _ | .failed (.refused _) => s.steps.any aborts
+    | .failed .unavailable | .failed (.error _) | .unknown _ => false
 
 def text (s : Seen) : String :=
   let result := match s.result with
-    | .committed _ => "committed"
+    | .ok _ => "committed"
+    | .aborted why => s!"aborted ({why})"
     | .failed why => s!"failed ({repr why})"
-    | .unknown => "unknown"
+    | .unknown _ => "unknown"
   if s.met.isEmpty then result else s!"{result} after {", ".intercalate s.met}"
 
 end Seen
@@ -101,7 +102,7 @@ def play (clients : Array Client) (plan : Plan) (draw : Bool := false) (filled :
   empty (← first.connection)
   if filled then fill (← first.connection)
   let mut events : List Event := [.inl { id := 0, request := plan.setup }]
-  events := events ++ [.inr { id := 0, result := ← first.call plan.setup }]
+  events := events ++ [.inr { id := 0, outcome := ← first.call plan.setup }]
   let mut queues := plan.calls
   let mut current : Array (Option Nat) := clients.map fun _ => none
   let mut next := 1
@@ -126,14 +127,14 @@ def play (clients : Array Client) (plan : Plan) (draw : Bool := false) (filled :
     c.advance wait_ms
     if let some result ← c.result then
       let some id := (current[i]?).join | continue
-      events := events ++ [.inr { id, result }]
+      events := events ++ [.inr { id, outcome := result }]
       let steps := (events.findSome? fun | .inl call => if call.id == id then some call.request else none | .inr _ => none).getD []
       traces := traces ++ [{ steps, result, met := ((← c.running.get).map (·.met)).getD [] }]
       current := current.set! i none
       c.running.set none
   unless queues.isEmpty && current.all (·.isNone) do throw (IO.userError "a history did not end")
   events := events ++ [.inl { id := next, request := everything }]
-  events := events ++ [.inr { id := next, result := ← first.call everything }]
+  events := events ++ [.inr { id := next, outcome := ← first.call everything }]
   return (events, traces)
 
 /-! ## Histories at random -/
@@ -326,7 +327,7 @@ def sequences (host : String) (port : UInt16) (w : Wire) : IO (List (String × B
     ("sequences: a sequence of increment 1 is found", one.length == 1),
     (s!"sequences: {got.length} blocks drawn on 8 connections at once are disjoint", got.length == 2000 && apart),
     ("sequences: an id that a row already holds is given all the same, and the insert under it answers false",
-      taken == .committed [.flag true] && clash == some (.committed [.flag false])),
+      taken == .ok [.flag true] && clash == some (.ok [.flag false])),
     ("sequences, known: the last block passes the largest integer, its ids wrap to negative ones and none repeats",
       last == some (2 ^ 63 - 4) && wrapped.eraseDups.length == ids.block && wrapped.any (· < 0)),
     ("sequences: a sequence at its end gives no block", !(past matches .rows _))]
@@ -358,7 +359,7 @@ def run (host : String) (port : UInt16) : IO (List (String × Bool) × List Json
       for round in [0:10] do
         let (events, seen) ← play clients plan (filled := filled)
         let allowed := allowsFrom (if filled then filler else Db.empty schema) events
-        let witnessed := seen.all (·.honest) && seen.any (·.result matches .committed _)
+        let witnessed := seen.all (·.honest) && seen.any (·.result matches .ok _)
           && (!plan.conflicts || seen.any (!·.met.isEmpty))
         unless allowed && witnessed do
           ok := false
@@ -388,7 +389,7 @@ def run (host : String) (port : UInt16) : IO (List (String × Bool) × List Json
         dishonest := dishonest + 1
         IO.println s!"  seed {seed}, a failure that is no conflict: {s.text}: {repr s.steps}"
     calls := calls + seen.length
-    committed := committed + seen.countP (·.result matches .committed _)
+    committed := committed + seen.countP (·.result matches .ok _)
     conflicted := conflicted + seen.countP (!·.met.isEmpty)
     for code in seen.flatMap (·.met) do
       states := match states.lookup code with

@@ -41,13 +41,14 @@ def Span.table : Span → String
   | .key t _ | .range t _ | .wholeTable t => t
 
 /-- A live query's answer, failed when it read a table the program does not name live. -/
-def liveChecked {A : Type} (liveTables : List String) :
-    Result (A × Version × List Span) → Result (A × Version × List Span)
-  | .committed (a, v, spans) =>
+def liveChecked {E A : Type} (liveTables : List String) :
+    Outcome E (A × Version × List Span) → Outcome E (A × Version × List Span)
+  | .ok (a, v, spans) =>
     match spans.find? (!liveTables.contains ·.table) with
-    | some sp => .failed (.aborted s!"a live query read {sp.table}, which the program does not name live")
-    | none => .committed (a, v, spans)
+    | some sp => .failed (.refused s!"a live query read {sp.table}, which the program does not name live")
+    | none => .ok (a, v, spans)
+  | .aborted e => .aborted e
   | .failed why => .failed why
-  | .unknown => .unknown
+  | .unknown why => .unknown why
 
 end Lanes.Db

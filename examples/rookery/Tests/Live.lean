@@ -11,7 +11,7 @@ Live HTTP tests for rookery on `App.serveEffect`:
   DDL, PRG + `Flash` forms, HTML escaping, SQL-ordered timelines & keyset pagination, bot API
   Bearer tokens + `Keys.onceM` idempotency (`201`, `422`, `409`, `429`), v0.1 `/_lanes/live` SSE
   invalidation + cross-session denial, CSRF/auth rejections, `SIGKILL` restart persistence,
-  Argon2id cost-change rehash via `pg.runQuery`, and 5-failure lockout + expiry.
+  Argon2id cost-change rehash via the store's `query`, and 5-failure lockout + expiry.
 -/
 
 open Lanes Lanes.Http Lanes.Testing Std Std.Async
@@ -150,7 +150,7 @@ def nextSecond : Async Unit := Async.sleep 1100
 
 def storedHash (pgCfg : Postgres.Client.Config) (name : String) : Async (Option String) := do
   let pg : Postgres.Database := { pool := ← Postgres.Pool.new pgCfg }
-  let res ← pg.runQuery (storedHashQuery name)
+  let res ← (pg.store _ _).query "query" (storedHashQuery name)
   pg.close
   match res with
   | .ok h => return h
@@ -172,7 +172,7 @@ def runEmbedded (dir : System.FilePath) : IO (List (String × Bool)) := Lanes.bl
           origin, secure := false }
       server := { host := "127.0.0.1", port := 0, cores := 1, poll_ms := 20 } }
   let srv ← Serve.start
-    (mem.effectBackendE (cmdHandler d.config) liveTables Cmd.kind) d (some { listen := mem.listen }) counts.metrics
+    (mem.store RookeryDb RookeryError liveTables) d (some { listen := mem.listen }) counts.metrics
   let (memOk, memDiag) ← try
       let b ← browser srv.port
       let up ← signUp b "ann" "ann password"

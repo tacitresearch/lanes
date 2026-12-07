@@ -482,28 +482,16 @@ def readStep (j : Json) : Option Step := do
   | "cancel" => return .job (.cancel (← str? j "key"))
   | _ => .op <$> readOp j
 
-abbrev Event := Call (List Step) ⊕ Reply (List Out)
-
-def resultToOutcome : Result (List Out) → Outcome String (List Out)
-  | .committed a => .ok a
-  | .failed (.aborted why) => .aborted why
-  | .failed why => .failed (Outcome.failureMessage why)
-  | .unknown => .unknown "unknown"
-
-def outcomeToResult : Outcome String (List Out) → Result (List Out)
-  | .ok a => .committed a
-  | .aborted why => .failed (.aborted why)
-  | .failed _ => .failed .unavailable
-  | .unknown _ => .unknown
+abbrev Event := StoreTrace.Event String (List Step) (List Out)
 
 def eventJson : Event → Json
   | .inl c => Json.mkObj [("call", c.id), ("steps", .arr (c.request.map stepJson).toArray)]
-  | .inr r => Json.mkObj [("reply", r.id), ("result", outcomeJson (resultToOutcome r.result))]
+  | .inr r => Json.mkObj [("reply", r.id), ("result", outcomeJson r.outcome)]
 
 def readEvent (j : Json) : Option Event :=
   match nat? j "call", nat? j "reply" with
   | some id, _ => do return .inl { id, request := ← (← (j.getObjVal? "steps" >>= Json.getArr?).toOption).toList.mapM readStep }
-  | none, some id => do return .inr { id, result := outcomeToResult (← obj j "result" >>= readOutcome) }
+  | none, some id => do return .inr { id, outcome := ← obj j "result" >>= readOutcome }
   | none, none => none
 
 def runJson (name : String) (events : List Event) : Json :=
@@ -516,10 +504,10 @@ def readRun (j : Json) : Option (String × List Event) := do
 def allowsFrom (start : Db) (events : List Event) : Bool :=
   StoreTrace.allows stepsTxn start <| events.map fun
     | .inl c => .inl c
-    | .inr r => .inr { id := r.id, outcome := match r.result with
-      | .committed a => .ok a
-      | .failed _ => .failed "unavailable"
-      | .unknown => .unknown "unknown" }
+    | .inr r => .inr { id := r.id, outcome := match r.outcome with
+      | .ok a => .ok a
+      | .aborted _ | .failed _ => .failed .unavailable
+      | .unknown why => .unknown why }
 
 /-- Whether the model allows the run, from the empty tables. -/
 def allows (events : List Event) : Bool := allowsFrom (Db.empty schema) events
@@ -548,24 +536,15 @@ def everything : List Step := schema.map fun t => .op (.scan { table := t, limit
 
 /-! ## A call on a wire, one round trip at a time (`Typed.DbMLiveStage`) -/
 
-def typedToAttempt {X : Type} : TypedAttempt String (List Out × X) → Attempt (List Out)
-  | .committed (a, _) => .committed a
-  | .abortedE e => .aborted e
-  | .aborted e => .aborted e
-  | .conflict => .conflict
-  | .dropped => .dropped
-  | .unknown => .unknown
-  | .error c => .error c
-
 /-- Type-erased `Typed.DbMLiveStage` stepper (`Type 0`) so `Client` can hold it in an `IO.Ref`. -/
 inductive WireStep where
   | send (request : Lanes.Postgres.Request) (onReply : Lanes.Postgres.Reply → WireStep) (isCommit : Bool)
-  | ended (a : Attempt (List Out))
+  | ended (a : Attempt String (List Out))
 
 def eraseStep (iso : Lanes.Postgres.Isolation) :
     Nat → Lanes.Postgres.Typed.DbMLiveStage.Step .write Db String (List Out) → WireStep
-  | 0, _ => .ended (.aborted "step fuel exhausted")
-  | _fuel + 1, .done a => .ended (typedToAttempt a)
+  | 0, _ => .ended (.refused "step fuel exhausted")
+  | _fuel + 1, .done a => .ended (a.map (·.1))
   | fuel + 1, .needId _ k inTx changed seen spans version =>
     eraseStep iso fuel
       (Lanes.Postgres.Typed.DbMLiveStage.advance iso {} [] false inTx 0 changed seen spans version (k 0))
@@ -594,7 +573,7 @@ structure Running where
   met : List String := []
   /-- The kind of each reply, in order. -/
   replies : List String := []
-  result : Option (Result (List Out)) := none
+  result : Option (Outcome String (List Out)) := none
 
 structure Client where
   host : String
@@ -620,16 +599,16 @@ def connection (c : Client) : IO Wire := do
 def start (c : Client) (steps : List Step) (readOnly : Bool := false) (attempts_max : Nat := 1) : IO Unit :=
   c.running.set (some { steps, readOnly, attempts_max })
 
-def result (c : Client) : IO (Option (Result (List Out))) := return (← c.running.get).bind (·.result)
+def result (c : Client) : IO (Option (Outcome String (List Out))) := return (← c.running.get).bind (·.result)
 
-def ended (r : Running) (a : Attempt (List Out)) : Running :=
+def ended (r : Running) (a : Attempt String (List Out)) : Running :=
   match Retry.next r.attempts_max r.attempt a with
   | some result => { r with result := some result, doing := .idle }
   | none => { r with attempt := r.attempt + 1, doing := .idle }
 
 /-- An attempt ended. One that was dropped leaves its connection, as a pool does: the server
 may still hold its transaction open. -/
-def attempted (c : Client) (r : Running) (a : Attempt (List Out)) : IO Unit := do
+def attempted (c : Client) (r : Running) (a : Attempt String (List Out)) : IO Unit := do
   if a matches .dropped then
     if let some w ← c.wire.get then w.cut
   c.running.set (some (ended r a))
@@ -681,14 +660,14 @@ def advance (c : Client) (wait_ms : Nat) : IO Unit := do
   c.send
   c.receive wait_ms
 
-def finish (c : Client) : IO (Result (List Out)) := do
+def finish (c : Client) : IO (Outcome String (List Out)) := do
   repeat
     if let some result ← c.result then return result
     c.advance 60000
-  return .unknown
+  return .unknown Outcome.lostCommit
 
 def call (c : Client) (steps : List Step) (readOnly : Bool := false) (attempts_max : Nat := 1) :
-    IO (Result (List Out)) := do
+    IO (Outcome String (List Out)) := do
   c.start steps readOnly attempts_max
   c.finish
 

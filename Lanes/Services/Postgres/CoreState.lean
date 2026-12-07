@@ -24,24 +24,12 @@ namespace Lanes.Postgres.Typed
 
 open Lanes.Db Lanes.Http
 
-/-- Wait and try again, or the outcome of a call whose last attempt ended `a` without an answer. -/
-def again {E α : Type} (cfg : CallFlow.Config) (st : CallFlow.RetryState) (now_ms jitter : Nat)
-    (a : Attempt α) : Except (Outcome E α) (Nat × CallFlow.RetryState) :=
-  match CallFlow.decide cfg st now_ms jitter a with
-  | .done (.committed a) => .error (.ok a)
-  | .done (.failed why) => .error (.failed (Outcome.failureMessage why))
-  | .done .unknown => .error (.unknown "commit outcome unknown")
-  | .retry wait next => .ok (wait, next)
-
-def decideTyped {E α : Type} (cfg : CallFlow.Config) (st : CallFlow.RetryState)
-    (now_ms jitter : Nat) : TypedAttempt E α → Except (Outcome E α) (Nat × CallFlow.RetryState)
-  | .committed a => .error (.ok a)
-  | .abortedE e => .error (.aborted e)
-  | .aborted why => .error (.failed why)
-  | .error code => .error (.failed (Outcome.failureMessage (.error code)))
-  | .unknown => .error (.unknown "commit outcome unknown")
-  | .conflict => again cfg st now_ms jitter .conflict
-  | .dropped => again cfg st now_ms jitter .dropped
+/-- The outcome of a call that ended with no answer to deliver, as its caller is told it. -/
+def unanswered {E α : Type} : Outcome Empty Empty → Outcome E α
+  | .ok a => nomatch a
+  | .aborted e => nomatch e
+  | .failed why => .failed why
+  | .unknown why => .unknown why
 
 def isolationOf : Effect → Isolation
   | .read => .serializableReadOnly
@@ -80,7 +68,7 @@ any `QueryM S β`, `TxnM S R`, or `watchQuery` directly on the HTTP core's `Loop
 inductive Step where
   | send (request : Request) (onReply : Reply → Step) (isCommit : Bool)
   | needId (slot : Nat) (onId : Int64 → Step) (inTx : Bool)
-  | done (attempt : Attempt Unit) (deliver : BaseIO Unit)
+  | done (attempt : Attempt Unit Unit) (deliver : BaseIO Unit)
 
 instance : Inhabited Step := ⟨.done .dropped (pure ())⟩
 
@@ -89,7 +77,8 @@ structure Job where
   kind : String
   writesLive : Bool
   startStep : BaseIO Step
-  onFinalFailure : Result Unit → BaseIO Unit
+  /-- Told the outcome of a call that ends with no answer to deliver. -/
+  onFinalFailure : Outcome Empty Empty → BaseIO Unit
   rstate : IO.Ref CallFlow.RetryState
 
 inductive Want where
@@ -112,7 +101,7 @@ inductive Todo where
   | pool (event : Lanes.Pool.Event)
   | start (job : Job)
   | step (job : Job) (next : Step)
-  | ended (job : Job) (attempt : Attempt Unit) (deliver : BaseIO Unit)
+  | ended (job : Job) (attempt : Attempt Unit Unit) (deliver : BaseIO Unit)
 
 def filterRetriesForCancel (reqId : ReqId) (retries : Array (Nat × Todo)) : Array (Nat × Todo) :=
   retries.filter fun (_, item) =>
@@ -157,15 +146,15 @@ def nextRetryAt (retries : Array (Nat × Todo)) : Option Nat :=
 
 def collectStopFinishes {S : Type} (lines : List (Nat × LineOf S))
     (clients : List (Nat × (Want × Nat))) (retries : Array (Nat × Todo))
-    (todo : Array Todo) : List (Job × Result Unit) × Bool := Id.run do
+    (todo : Array Todo) : List (Job × Outcome Empty Empty) × Bool := Id.run do
   let mut seen : Std.HashSet Nat := {}
-  let mut out : Array (Job × Result Unit) := #[]
+  let mut out : Array (Job × Outcome Empty Empty) := #[]
   let mut clearedPrune := false
-  let add (seen : Std.HashSet Nat) (out : Array (Job × Result Unit))
-      (job : Job) (res : Result Unit) :=
+  let add (seen : Std.HashSet Nat) (out : Array (Job × Outcome Empty Empty))
+      (job : Job) (res : Outcome Empty Empty) :=
     if seen.contains job.reqId then (seen, out)
     else (seen.insert job.reqId, out.push (job, res))
-  let addTodo (seen : Std.HashSet Nat) (out : Array (Job × Result Unit)) (item : Todo) :=
+  let addTodo (seen : Std.HashSet Nat) (out : Array (Job × Outcome Empty Empty)) (item : Todo) :=
     match item with
     | .pool _ => (seen, out)
     | .start job | .step job _ | .ended job _ _ => add seen out job (.failed .unavailable)
@@ -175,7 +164,7 @@ def collectStopFinishes {S : Type} (lines : List (Nat × LineOf S))
     | .ids job .. | .idsInTx job .. =>
       let (s', o') := add seen out job (.failed .unavailable); seen := s'; out := o'
     | .attempt job _ isCommit _ =>
-      let res : Result Unit := if isCommit then .unknown else .failed .unavailable
+      let res : Outcome Empty Empty := if isCommit then .unknown Outcome.lostCommit else .failed .unavailable
       let (s', o') := add seen out job res; seen := s'; out := o'
     | .prune _ => clearedPrune := true
   for (_, (want, _)) in clients do

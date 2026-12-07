@@ -32,25 +32,29 @@ def asksRouter : EffectRouter (QueryM PgStoreDb) (TxnM PgStoreDb) :=
           (fun () () _ => do
             match ← RouteEff.runTxn addTxn with
             | .ok n => return .text s!"{n}"
-            | .aborted e | .failed e | .unknown e => return .text e 500),
+            | .aborted e | .unknown e => return .text e 500
+            | .failed e => return .text e.describe 500),
         Endpoint.eff "count" (TypedRoute.get (.seg "count"))
           (policy := { csrf := false, securityHeaders := false })
           (fun () () _ => do
             match ← RouteEff.runQuery countQuery with
             | .ok s => return .text s
-            | .aborted e | .failed e | .unknown e => return .text e 500),
+            | .aborted e | .unknown e => return .text e 500
+            | .failed e => return .text e.describe 500),
         Endpoint.eff "mode" (TypedRoute.get (.seg "mode"))
           (policy := { csrf := false, securityHeaders := false })
           (fun () () _ => do
             match ← RouteEff.runQuery modeQuery with
             | .ok s => return .text s
-            | .aborted e | .failed e | .unknown e => return .text e 500),
+            | .aborted e | .unknown e => return .text e 500
+            | .failed e => return .text e.describe 500),
         Endpoint.eff "modeOfTransaction" (TypedRoute.get (.seg "modeOfTransaction"))
           (policy := { csrf := false, securityHeaders := false })
           (fun () () _ => do
             match ← RouteEff.runTxn modeTxn with
             | .ok s => return .text s
-            | .aborted e | .failed e | .unknown e => return .text e 500)] } :
+            | .aborted e | .unknown e => return .text e 500
+            | .failed e => return .text e.describe 500)] } :
       SubRouter (QueryM PgStoreDb) (TxnM PgStoreDb) Unit)
 
 def givesRouter (txn : TxnM PgStoreDb (List Int64)) : EffectRouter (QueryM PgStoreDb) (TxnM PgStoreDb) :=
@@ -61,13 +65,15 @@ def givesRouter (txn : TxnM PgStoreDb (List Int64)) : EffectRouter (QueryM PgSto
           (fun () () _ => do
             match ← RouteEff.runTxn txn with
             | .ok xs => return .text s!"{xs}"
-            | .aborted e | .failed e | .unknown e => return .text e 500),
+            | .aborted e | .unknown e => return .text e 500
+            | .failed e => return .text e.describe 500),
         Endpoint.eff "none" (TypedRoute.get (.seg "none"))
           (policy := { csrf := false, securityHeaders := false })
           (fun () () _ => do
             match ← RouteEff.runTxn txn with
             | .ok xs => return .text s!"{xs}"
-            | .aborted e | .failed e | .unknown e => return .text e 500)] } :
+            | .aborted e | .unknown e => return .text e 500
+            | .failed e => return .text e.describe 500)] } :
       SubRouter (QueryM PgStoreDb) (TxnM PgStoreDb) Unit)
 
 def get (port : UInt16) (path : String) : IO (Nat × String) := do
@@ -122,7 +128,7 @@ def refusals : IO (List (String × Bool)) := do
   let pool ← Pool.new nowhere { max := 3 }
   let noSourceRes ← (Typed.runDbM pool none none "ids" {} 500 givenTxn).block
   let noSource := match noSourceRes with
-    | .failed why => why.contains "Postgres.Typed.Source"
+    | .failed why => why.describe.contains "Postgres.Typed.Source"
     | _ => false
   let sharedBudget := pool.budget.cap == 3
   return [("database: a transaction calling freshId with no source fails closed", noSource),
@@ -131,7 +137,7 @@ def refusals : IO (List (String × Bool)) := do
 /-- Serve `asksRouter` on loops backed by `db`: whether the store's driver serves on one core
 with zero offload threads, and what `count` answers. -/
 def countOn (db : Database) : IO (Bool × Nat × String) := do
-  let backend := db.effectBackendTxnM PgStoreDb
+  let backend := (db.store PgStoreDb String).backend id
   let server ← Http.serve (App.serveEffect asksRouter backend) { port := 0, cores := 1, offload_max := 0 }
   let at_ := server.port
   let counted ← get at_ "count"
@@ -213,7 +219,7 @@ def live : IO (List (String × Bool)) := do
   unless errors.isEmpty do return [(s!"postgres on a loop: the table is created: {errors}", false)]
   let counts ← Lanes.Db.Counts.new
   let db : Database := { pool := ← Pool.new cfg { max := 2 }, counts := some counts }
-  let server ← Http.serve (App.serveEffect asksRouter (db.effectBackendTxnM PgStoreDb))
+  let server ← Http.serve (App.serveEffect asksRouter ((db.store PgStoreDb String).backend id))
     { port := 0, cores := 1, offload_max := 0 }
   let at_ := server.port
   let served := server.cores == 1
@@ -228,7 +234,7 @@ def live : IO (List (String × Bool)) := do
   let tally := (← counts.read).get "txn"
   server.stop.block
   let giving : Database := { pool := ← Pool.new cfg { max := 2 }, source := some (← Typed.Source.new ids) }
-  let server ← Http.serve (App.serveEffect (givesRouter givenTxn) (giving.effectBackendTxnM PgStoreDb))
+  let server ← Http.serve (App.serveEffect (givesRouter givenTxn) ((giving.store PgStoreDb String).backend id))
     { port := 0, cores := 1, offload_max := 0 }
   let at_ := server.port
   let mut given := []
@@ -238,8 +244,8 @@ def live : IO (List (String × Bool)) := do
   let missing ← Typed.Source.new { name := "lanes_no_such_ids" }
   let noneTxn : TxnM PgStoreDb (List Int64) := pure []
   let noneDb : Database := { pool := ← Pool.new cfg { max := 2 }, source := some missing }
-  let onTasks ← (noneDb.runTxn noneTxn "none").block
-  let server ← Http.serve (App.serveEffect (givesRouter noneTxn) (noneDb.effectBackendTxnM PgStoreDb))
+  let onTasks ← ((noneDb.store _ _).txn "none" noneTxn).block
+  let server ← Http.serve (App.serveEffect (givesRouter noneTxn) ((noneDb.store PgStoreDb String).backend id))
     { port := 0, cores := 1, offload_max := 0 }
   let at_ := server.port
   let onLoop ← get at_ "none"

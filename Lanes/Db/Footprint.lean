@@ -121,6 +121,72 @@ def entry (t : Table) (r : Row) : String × Row × Change :=
 
 end Seen
 
+/-- Whether a write's answer says it changed a row. -/
+def SqlResult.wrote : SqlResult → Bool
+  | .bool b => b
+  | .row r => r.isSome
+  | .rows rs => !rs.isEmpty
+  | .count n => n > 0
+  | .agg _ | .unit => false
+
+/-- The rows an answer carries. -/
+def SqlResult.returned : SqlResult → List Row
+  | .row (some r) => [r]
+  | .rows rs => rs
+  | .row none | .count _ | .bool _ | .agg _ | .unit => []
+
+/-- The rows a write on `db` would return with `RETURNING`: the new row of each row a `patch` or
+an `updateWhere` changes, and the old row of each a `delete` or a `deleteWhere` removes. -/
+def SqlOp.returned (db : Db) : SqlOp → List Row
+  | .patch t k sets _ => ((t.only (db.rows t.name) k).map (applySets · sets)).toList
+  | .updateWhere t conds sets _ extraWhere =>
+    let sc : RichScan := { table := t, conds, where_ := extraWhere }
+    ((db.rows t.name).filter sc.matches).map (applySets · sets)
+  | .delete t k _ => (t.only (db.rows t.name) k).toList
+  | .deleteWhere t conds _ extraWhere =>
+    let sc : RichScan := { table := t, conds, where_ := extraWhere }
+    (db.rows t.name).filter sc.matches
+  | .get .. | .scan _ | .count _ | .exists_ _ | .aggregate .. | .rawRead ..
+  | .insert .. | .upsert .. | .update .. => []
+
+/-- The changes one `SqlOp` made (shared by the PostgreSQL, SQLite and memory drivers), from its
+answer `res`, the rows it returned, and `old`, what is known of the row of a key before it. A
+write whose rows are not returned changes its whole table. -/
+def SqlOp.changes (old : Table → Row → Option Change) (o : SqlOp) (res : SqlResult)
+    (returned : List Row) : List Change :=
+  let before (t : Table) (k : Row) : Change := Change.before t (old t k) k
+  if !res.wrote then [] else
+  match o with
+  | .get .. | .scan _ | .count _ | .exists_ _ | .aggregate .. | .rawRead .. => []
+  | .insert t r => [Change.ofRow t r]
+  | .upsert t r | .update t r _ => [Change.ofRow t r, before t (t.keyOf r)]
+  | .patch t k _ _ =>
+    match returned with
+    | r :: _ => [Change.ofRow t r, before t k]
+    | [] => [before t k]
+  | .updateWhere t _ _ _ _ =>
+    match returned with
+    | [] => [{ table := t.name, cells := [] }]
+    | rs => rs.flatMap fun r => [Change.ofRow t r, before t (t.keyOf r)]
+  | .delete t k _ =>
+    match returned with
+    | r :: _ => [Change.ofRow t r]
+    | [] => [before t k]
+  | .deleteWhere t _ _ _ =>
+    match returned with
+    | [] => [{ table := t.name, cells := [] }]
+    | rs => rs.map (Change.ofRow t)
+
+/-- The rows seen after a `SqlOp`: those it read, wrote or returned, before those seen. -/
+def Seen.after (s : Seen) (o : SqlOp) (res : SqlResult) (returned : List Row) : Seen :=
+  match o with
+  | .get t _ => ((res.returned.map (Seen.entry t)) ++ s).take Seen.seen_max
+  | .scan sc => ((res.returned.map (Seen.entry sc.table)) ++ s).take Seen.seen_max
+  | .insert t r | .upsert t r | .update t r _ =>
+    if res.wrote then (Seen.entry t r :: s).take Seen.seen_max else s
+  | .patch t _ _ _ | .updateWhere t _ _ _ _ => (returned.map (Seen.entry t) ++ s).take Seen.seen_max
+  | .count _ | .exists_ _ | .aggregate .. | .delete .. | .deleteWhere .. | .rawRead .. => s
+
 /-- `db'` differs from `db` only in rows some change covers: the same tables, and in each the
 same rows no change covers, in the same order. -/
 def Db.Changed (cs : List Change) (db db' : Db) : Prop :=

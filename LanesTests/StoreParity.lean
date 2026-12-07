@@ -473,10 +473,10 @@ def dbmParityLive : IO (List (String × Bool)) := do
   let memStore ← Memory.Database.new (migrations := migs)
   let memAnn := memStore.announcements
   let (memTrace, memLiveOk) ← runWorkload
-    (fun q => memStore.runQuery q)
-    (fun t => memStore.runTxn t "txn" liveTables)
+    (fun q => ((memStore.store _ _).query "query" q).block)
+    (fun t => ((memStore.store _ _ liveTables).txn "txn" t).block)
     (fun r => memStore.runRawQuery r)
-    (fun q => memStore.watchQuery q liveTables)
+    (fun q => ((memStore.store _ _ liveTables).watch "watch" q).block)
     memAnn
 
   -- B. SQLite :memory: store
@@ -484,10 +484,10 @@ def dbmParityLive : IO (List (String × Bool)) := do
   let sqMemProbs ← (sqMemStore.prepareSchema ParityDb.schema).block
   let sqMemAnn := sqMemStore.announcements
   let (sqMemTrace, sqMemLiveOk) ← runWorkload
-    (fun q => (sqMemStore.runQuery q).block)
-    (fun t => (sqMemStore.runTxn t "txn" liveTables).block)
+    (fun q => ((sqMemStore.store _ _).query "query" q).block)
+    (fun t => ((sqMemStore.store _ _ liveTables).txn "txn" t).block)
     (fun r => (sqMemStore.runRawQuery r).block)
-    (fun q => (sqMemStore.watchQuery q liveTables).block)
+    (fun q => ((sqMemStore.store _ _ liveTables).watch "watch" q).block)
     sqMemAnn
 
   -- C. File-backed SQLite store initialized via openMigrations (Migration.ofOps!)
@@ -496,10 +496,10 @@ def dbmParityLive : IO (List (String × Bool)) := do
   let sqFileProbs ← (sqFileStore.prepareSchema ParityDb.schema).block
   let sqFileAnn := sqFileStore.announcements
   let (sqFileTrace, sqFileLiveOk) ← runWorkload
-    (fun q => (sqFileStore.runQuery q).block)
-    (fun t => (sqFileStore.runTxn t "txn" liveTables).block)
+    (fun q => ((sqFileStore.store _ _).query "query" q).block)
+    (fun t => ((sqFileStore.store _ _ liveTables).txn "txn" t).block)
     (fun r => (sqFileStore.runRawQuery r).block)
-    (fun q => (sqFileStore.watchQuery q liveTables).block)
+    (fun q => ((sqFileStore.store _ _ liveTables).watch "watch" q).block)
     sqFileAnn
 
   return [
@@ -515,19 +515,19 @@ def live : IO (List (String × Bool)) := do
   let memDb ← Memory.Database.new
   let .ok () ← memDb.declareSchema ParityItemsDb.schema
     | return [("store parity: memory starts", false)]
-  let memTrace ← runScript (fun q => memDb.runTxn (parityTxn q))
+  let memTrace ← runScript (fun q => ((memDb.store _ _).txn "txn" (parityTxn q)).block)
 
   -- 2. SQLite in-memory + file-backed parity
   let sqMem ← Sqlite.Database.open ":memory:"
   unless (← (sqMem.prepareSchema ParityItemsDb.schema).block).isEmpty do
     return [("store parity: sqlite :memory: starts", false)]
-  let sqMemTrace ← runScript (fun q => (sqMem.runTxn (parityTxn q)).block)
+  let sqMemTrace ← runScript (fun q => ((sqMem.store _ _).txn "txn" (parityTxn q)).block)
 
   let sqPath ← LanesTests.Sqlite.Store.tempFile "parity.db"
   let sqFile ← Sqlite.Database.open sqPath [("0001_parity.sql", sqliteMigration parity_items.table)]
   unless (← (sqFile.prepareSchema ParityItemsDb.schema).block).isEmpty do
     return [("store parity: sqlite file starts", false)]
-  let sqFileTrace ← runScript (fun q => (sqFile.runTxn (parityTxn q)).block)
+  let sqFileTrace ← runScript (fun q => ((sqFile.store _ _).txn "txn" (parityTxn q)).block)
 
   -- 3. SQLite IO hardening checks: missing secondary index refused, unterminated /* rejected
   let noIdxPath ← LanesTests.Sqlite.Store.tempFile "parity_noidx.db"
@@ -589,7 +589,7 @@ def live : IO (List (String × Bool)) := do
       source := some (← Lanes.Postgres.Typed.Source.new seq) }
     unless (← (pgDb.prepareSchema ParityItemsDb.schema).block).isEmpty do
       return base ++ [("store parity: PostgreSQL starts", false)]
-    let pgTrace ← runScript (fun q => (pgDb.runTxn (parityTxn q)).block)
+    let pgTrace ← runScript (fun q => ((pgDb.store _ _).txn "txn" (parityTxn q)).block)
     return base ++ [
       ("store parity: PostgreSQL matches Memory across all store operations",
         pgTrace == memTrace) ]

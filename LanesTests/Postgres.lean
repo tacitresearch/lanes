@@ -309,7 +309,7 @@ def replyTests : List (String × Bool) :=
     ("postgres: SqlOp.rawRead compiles parameterized statement and decodes rows",
       let op := Db.SqlOp.rawRead ["t"] "SELECT id, name FROM t WHERE id > $1" [.int 5]
       let st := Sql.sqlOpStatement op
-      let decoded := Sql.replySqlOp (A := Unit) op (.rows { columns := ["id", "name"], rows := [[some "7", some "alice"]], tag := "SELECT 1" })
+      let decoded := Sql.replySqlOp (E := String) (A := Unit) op (.rows { columns := ["id", "name"], rows := [[some "7", some "alice"]], tag := "SELECT 1" })
       st == { sql := "SELECT id, name FROM t WHERE id > $1", params := [some "5"], prepare := true }
         && (match decoded with | .ok (.rows [[.text "7", .text "alice"]]) => true | _ => false)),
     ("postgres: BudgetState.tryAcquire caps wantShed at cap and ignores retry inflation",

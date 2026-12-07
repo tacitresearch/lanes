@@ -52,7 +52,7 @@ def flow (store : Testing.S3.Fake) (creds : SigV4.Credentials) (provider : Testi
   let rows ← Db.Memory.Database.new (begin := some ⟨0, by decide⟩)
   let .ok () ← rows.declareSchema ShelfDb.schema
     | return [("shelf: schema declared on the store in memory", false)]
-  let backend := rows.effectBackendTxnM ShelfDb
+  let backend := (rows.store ShelfDb String).backend id
   let .ok server ← start backend d | return [("shelf: it starts on the store in memory", false)]
   let a ← Browser.new server.port origin
   let b ← Browser.new server.port origin

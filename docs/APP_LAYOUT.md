@@ -74,7 +74,7 @@ and full-stack web apps without empty folders or web-framework boilerplate:
 | External API client (e.g. Stripe) | `MyApp/Services/<Vendor>.lean` (its fake goes in `Tests/Fakes/<Vendor>.lean`) |
 | Route, `AuthScheme`, `Cors`, HTML view, JSON endpoint, `SubRouter` | `MyApp/Web.lean` or `MyApp/Web/{Auth,Layout,Views,Pages,Api,Router}.lean` |
 | Static CSS, JS, or small embedded assets | `assets/<file>` loaded via `Static.Asset` + `include_str` (with `[[input_dir]]` in `lakefile.toml`) |
-| `Http.App.serveEffect`, `Http.serve`, worker startup wiring | `MyApp/Serve.lean` (store-generic over `Cores.EffectBackend` / `TypedStoreE`, no DB driver import) |
+| `Http.App.serveEffect`, `Http.serve`, worker startup wiring | `MyApp/Serve.lean` (store-generic over `Db.Store`, no DB driver import) |
 | Environment loading, DB driver choice, `main` | `Main.lean` |
 | Theorem (`DbM.Preserves`, `DbM.Store.invariant_sql`, `Migration.Keeps`, `EffectRouterSound`) | `Proofs/<Feature>.lean` + one gate line in `Proofs/Axioms.lean` |
 | Model check, `Find.Typed` search, `Effect.Loopback` test, live test | `Tests/Main.lean` or `Tests/{Model,Web,Live}.lean` |
@@ -126,7 +126,7 @@ MyApp.Config / MyApp.Schema → MyApp.Domain → MyApp.Jobs / MyApp.Web → MyAp
   `MyApp.Web`, `MyApp/Serve`, IO code, or a database driver (`Lanes.Services.Postgres`,
   `Lanes.Services.Sqlite`).** Keep worker wiring and vendor HTTP clients in `MyApp/Jobs.lean` and
   `MyApp/Services/`.
-- **Store-generic wiring (`MyApp/Serve.lean`) takes a `Cores.EffectBackend` (or `TypedStoreE`)**
+- **Store-generic wiring (`MyApp/Serve.lean`) takes a `Db.Store`** (what `Database.store` makes)
   and never imports a concrete database driver. Only `Main.lean` and `Tests/` import
   `Lanes.Services.Postgres` or `Lanes.Services.Sqlite`, so every server and worker runs identically
   on the in-memory store, SQLite, and PostgreSQL.

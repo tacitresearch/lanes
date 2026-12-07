@@ -52,13 +52,15 @@ def router : EffectRouter (QueryM StoreSchema) (TxnM StoreSchema) :=
           (fun () () _ => do
             match ← RouteEff.runTxn addTxn with
             | .ok n => return .text s!"{n}"
-            | .aborted e | .failed e | .unknown e => return .text e 500),
+            | .aborted e | .unknown e => return .text e 500
+            | .failed e => return .text e.describe 500),
         Endpoint.eff "read" (TypedRoute.get (.seg "read"))
           (policy := { csrf := false, securityHeaders := false })
           (fun () () _ => do
             match ← RouteEff.runQuery readQuery with
             | .ok n => return .text s!"{n}"
-            | .aborted e | .failed e | .unknown e => return .text e 500)] } :
+            | .aborted e | .unknown e => return .text e 500
+            | .failed e => return .text e.describe 500)] } :
       SubRouter (QueryM StoreSchema) (TxnM StoreSchema) Unit)
 
 def get (port : UInt16) (path : String) : IO (Nat × String) := do
@@ -71,29 +73,29 @@ def tables : IO (List (String × Bool)) := do
   let store ← Memory.Database.new (begin := some at0)
   let .ok () ← store.declareSchema StoreSchema.schema
     | return [("memory store: schema declares cleanly on fresh store", false)]
-  let added ← store.runTxn addTxn "add"
-  let read ← store.runQuery readQuery "read"
-  let aborted ← store.runTxn failTxn "fail"
-  let afterAbort ← store.runQuery readQuery "read"
+  let added ← ((store.store _ _).txn "add" addTxn).block
+  let read ← ((store.store _ _).query "read" readQuery).block
+  let aborted ← ((store.store _ _).txn "fail" failTxn).block
+  let afterAbort ← ((store.store _ _).query "read" readQuery).block
   let wider := { counts.table with columns := counts.table.columns ++ [{ name := "extra", ty := .int }] }
   let rekeyed := { counts.table with key := 2 }
   let refusedWider ← store.declareSchema [wider]
   let refusedKey ← store.declareSchema [rekeyed]
   let refusedOne ← store.declareSchema [flags.table, wider]
-  let kept ← store.runQuery readQuery "read"
+  let kept ← ((store.store _ _).query "read" readQuery).block
   let flagsFresh ← store.declareSchema [flags.table]
   let indexed ← store.declareSchema
     [{ counts.table with indexes := [{ name := "by_value", columns := [1] }] }]
   let other ← Memory.Database.new (begin := some at0)
-  let strayed ← other.runTxn addTxn "stray"
+  let strayed ← ((other.store _ _).txn "stray" addTxn).block
   let reads ← IO.mkRef 0
   let once : IO Moment := do
     if (← reads.modifyGet fun n => (n, n + 1)) == 0 then throw (IO.userError "no clock")
     Memory.Database.now
   let blind ← Memory.Database.new (begin := some at0) (moment := once)
   discard <| blind.declareSchema StoreSchema.schema
-  let unread ← blind.runTxn addTxn "add"
-  let afterUnread ← blind.runQuery readQuery "read"
+  let unread ← ((blind.store _ _).txn "add" addTxn).block
+  let afterUnread ← ((blind.store _ _).query "read" readQuery).block
   let refused {α : Type} : Except (List String) α → Bool
     | .error problems => !problems.isEmpty
     | .ok _ => false
@@ -116,9 +118,10 @@ def ids : IO (List (String × Bool)) := do
     let a ← DbM.freshId
     let b ← DbM.freshId
     return [a, b]
-  let first ← (← Memory.Database.new (begin := some at0)).runTxn draw2 "ids"
-  let late ← (← Memory.Database.new (begin := some ⟨Memory.begin_max - 1, by decide⟩)).runTxn draw2 "ids"
-  let drawn ← (List.range 4).mapM fun _ => do return (← (← Memory.Database.new).runTxn draw2 "ids")
+  let draw (db : Memory.Database) := ((db.store _ _).txn "ids" draw2).block
+  let first ← draw (← Memory.Database.new (begin := some at0))
+  let late ← draw (← Memory.Database.new (begin := some ⟨Memory.begin_max - 1, by decide⟩))
+  let drawn ← (List.range 4).mapM fun _ => do draw (← Memory.Database.new)
   let firsts := drawn.filterMap fun
     | .ok (id :: _) => some id
     | _ => none
@@ -140,7 +143,7 @@ def served : IO (List (String × Bool)) := do
     | return [("memory store: schema declares for serving", false)]
   let family (name : String) : Metrics.Family := { name, help := name, series := .gauge [([], 1)] }
   let loops ← Http.serve
-    (App.serveEffect router (store.effectBackendTxnM StoreSchema)
+    (App.serveEffect router ((store.store StoreSchema String).backend id)
       (opts := { metrics := do return (← store.metrics) ++ [family "test_extra"] }))
     { port := 0, cores := 2
       ops := { metricsPath := some "/metrics", metrics := pure [family "test_given"] } }
@@ -174,10 +177,10 @@ def tallyAndWatch : IO (List (String × Bool)) := do
   let store ← Memory.Database.new (begin := some at0) (counts := some countsRef)
   let .ok () ← store.declareSchema StoreSchema.schema
     | return [("memory store tally: schema declares", false)]
-  let rAdd ← store.runTxn addTxn "add" [counts.table.name]
-  let rFail ← store.runTxn failTxn "other" [counts.table.name]
-  let rRead ← store.runQuery readQuery "other"
-  let rWatch ← store.watchQuery readQuery [counts.table.name] "other"
+  let rAdd ← ((store.store _ _ [counts.table.name]).txn "add" addTxn).block
+  let rFail ← ((store.store _ _ [counts.table.name]).txn "other" failTxn).block
+  let rRead ← ((store.store _ _).query "other" readQuery).block
+  let rWatch ← ((store.store _ _ [counts.table.name]).watch "other" readQuery).block
   let tAdd := (← countsRef.read).get "add"
   let tOther := (← countsRef.read).get "other"
   -- Moment failure: called == 1, attempts == 0, unavailable == 1
@@ -185,17 +188,15 @@ def tallyAndWatch : IO (List (String × Bool)) := do
   let badStore ← Memory.Database.new (begin := some at0)
     (moment := throw (IO.userError "clock down")) (counts := some badCounts)
   discard <| badStore.declareSchema StoreSchema.schema
-  let rBad ← badStore.runTxn addTxn "add"
+  let rBad ← ((badStore.store _ _).txn "add" addTxn).block
   let tBad := (← badCounts.read).get "add"
   -- Typed DbM + Migration.ofOps + RawQuery
   let mig := Migration.ofOps "0001_rows" [.createTable mem_dbm_rows.table]
   let dbmCounts ← Counts.new
   let dbmStore ← Memory.Database.new (begin := some at0) (counts := some dbmCounts) (migrations := [mig])
-  let insRes ← dbmStore.runTxn
-    (MemDbmSchema.rowsRef.insert (E := String) { name := "k", value := 7 })
-    "ins" [mem_dbm_rows.table.name]
-  let getRes ← dbmStore.runQuery
-    (MemDbmSchema.rowsRef.get (E := String) "k") "get"
+  let insRes ← ((dbmStore.store _ _ [mem_dbm_rows.table.name]).txn "ins"
+    (MemDbmSchema.rowsRef.insert (E := String) { name := "k", value := 7 })).block
+  let getRes ← ((dbmStore.store _ _).query "get" (MemDbmSchema.rowsRef.get (E := String) "k")).block
   let rawQ : RawQuery MemDbmSchema String (Option Int64) :=
     { tables := [mem_dbm_rows.table.name]
       sql := "SELECT value FROM mem_dbm_rows WHERE name = $1"

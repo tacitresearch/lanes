@@ -30,11 +30,12 @@ def effectOptions (s : Web.Settings) (announcements : Option Db.Announcements :=
     announcements
     metrics }
 
-def start (backend : Http.Cores.EffectBackend RookeryQuery Cmd RookeryError)
+def start (store : Db.Store RookeryDb RookeryError)
     (d : Deployment) (announcements : Option Db.Announcements := none)
     (metrics : BaseIO (List Metrics.Family) := pure []) : IO Running :=
   Http.serve
-    (Http.App.serveEffect (Web.router d.config d.settings) backend
+    (Http.App.serveEffect (Web.router d.config d.settings)
+      (store.backend (cmdHandler d.config).run Cmd.kind)
       (effectOptions d.settings announcements metrics))
     d.server
 

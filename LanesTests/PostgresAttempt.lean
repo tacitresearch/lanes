@@ -108,7 +108,7 @@ def watches : Machine .read (Option PgNoteRow) :=
 
 def write := Check.search writes.model (props writes ++ [
   .sometimes "an abort of the domain is rolled back" fun path =>
-    (writes.walk path).step matches .send .rollback (.rollback (.abortedE _)),
+    (writes.walk path).step matches .send .rollback (.rollback (.aborted _)),
   .sometimes "a write is announced before its COMMIT" fun path =>
     (writes.walk path).step matches .send _ (.announce ..),
   .sometimes "an id is asked for inside the transaction" fun path =>

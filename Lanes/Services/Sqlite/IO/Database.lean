@@ -269,52 +269,36 @@ def held (db : Database) (n : Nat) : BaseIO (Option Nat) :=
   if n = 0 then pure (some 0) else db.supply.modifyGet (·.take 1 n)
 
 /-- Run a `TxnM Store.IdsDb α` that never calls `freshId` (used for `Store.seed` and `Store.take`). -/
-private def runNoIdsTxn {α : Type} (db : Database) (t : TxnM Store.IdsDb α) : Async (Result α) := do
+private def runNoIdsTxn {α : Type} (db : Database) (t : TxnM Store.IdsDb α) : Async (Outcome String α) := do
   let memo ← IO.mkRef ({} : DbM.IdMemo)
   let moment : Moment := {}
-  let strip (res : TypedAttempt String (α × List Change × List Span)) : Attempt α :=
-    match res.toAttempt with
-    | .committed (v, _, _) => .committed v
-    | .aborted why => .aborted why
-    | .conflict => .conflict
-    | .dropped => .dropped
-    | .unknown => .unknown
-    | .error code => .error code
+  let noIds : Attempt String α := .refused "unexpected freshId in store id transaction"
   for n in [0:db.cfg.attempts_max] do
     let first := DbMStage.begin false false moment t
-    let a : Attempt α ← match first with
-      | .done res => pure (strip res)
-      | .needRefill => pure (.aborted "unexpected freshId in store id transaction")
+    let a : Attempt String α ← match first with
+      | .done res => pure (res.map (·.1))
+      | .needRefill => pure noIds
       | .needId .. | .send .. =>
         match ← db.onConnection (fun s => s.attemptDbM false false moment memo (pure none) first) with
-        | some (.done res) => pure (strip res)
-        | some .needRefill => pure (.aborted "unexpected freshId in store id transaction")
+        | some (.done res) => pure (res.map (·.1))
+        | some .needRefill => pure noIds
         | none => pure .dropped
     if let some r := Retry.next db.cfg.attempts_max n a then return r
     let jitter ← Random.randomNat 4
     Std.Async.sleep (.ofNat (Retry.backoff_ms db.cfg.backoff_ms db.cfg.backoffMax_ms n jitter))
   return .failed .unavailable
 
-private def sqliteLiveChecked {E α : Type} (liveTables : List String)
-    (r : Outcome E (α × Version × List Span)) : Outcome E (α × Version × List Span) :=
-  match r with
-  | .ok (a, v, spans) =>
-    if spans.all fun sp => liveTables.contains sp.table then .ok (a, v, spans)
-    else .failed "a live query read a table that the program does not name live"
-  | .aborted e => .aborted e
-  | .failed why => .failed why
-  | .unknown why => .unknown why
-
 /-- Execute a typed `DbM` program on SQLite with `PRAGMA query_only = ON` on read-only runs,
 lazy retry-memoized `freshId` (`IdMemo`), conflict retry/backoff, and live announcements. -/
-def runDbM {eff : Effect} {S E α : Type} [Tables S] (db : Database) (query : Bool) (t : DbM eff S E α)
+private def runDbM {eff : Effect} {S E α : Type} [Tables S] (db : Database) (query : Bool) (t : DbM eff S E α)
     (kind : String) (liveTables : List String) : Async (Outcome E (α × List Span)) := do
+  let ended (outcome : Outcome E (α × List Span)) : BaseIO (Outcome E (α × List Span)) := do
+    if let some c := db.counts then c.count kind (Tally.ended outcome)
+    return outcome
   if let some c := db.counts then c.count kind Tally.called
   let moment ← match ← Memory.Database.now.toBaseIO with
     | .ok m => pure m
-    | .error _ =>
-      if let some c := db.counts then c.count kind (Tally.ended (.failed .unavailable : Result α))
-      return .failed (Outcome.failureMessage .unavailable)
+    | .error _ => return ← ended (.failed .unavailable)
   let memo ← IO.mkRef ({} : DbM.IdMemo)
   let drawOne : BaseIO (Option Int64) := do return (← db.held 1).map Int64.ofNat
   let trackLive := !query && (!liveTables.isEmpty || !(← db.listeners.get).isEmpty)
@@ -335,89 +319,46 @@ def runDbM {eff : Effect} {S E α : Type} [Tables S] (db : Database) (query : Bo
         | none => pure (.done .dropped)
     match outcome with
     | .needRefill =>
-      if refills ≥ maxRefills then
-        if let some c := db.counts then c.count kind (Tally.ended (.failed .unavailable : Result α))
-        return .failed (Outcome.failureMessage .unavailable)
+      if refills ≥ maxRefills then return ← ended (.failed .unavailable)
       refills := refills + 1
       match ← db.runNoIdsTxn (Store.take blockSize) with
-      | .committed firstId =>
-        db.supply.modify (·.refill 1 firstId blockSize 0)
-      | .failed _ | .unknown =>
-        if let some c := db.counts then c.count kind (Tally.ended (.failed .unavailable : Result α))
-        return .failed (Outcome.failureMessage .unavailable)
+      | .ok firstId => db.supply.modify (·.refill 1 firstId blockSize 0)
+      | .aborted _ | .failed _ | .unknown _ => return ← ended (.failed .unavailable)
     | .done a =>
-      if let some c := db.counts then c.count kind (Tally.attempted a.toAttempt)
-      match a with
-      | .committed (val, changes, spans) =>
-        if trackLive then db.publish liveTables changes
-        if let some c := db.counts then c.count kind (Tally.ended (.committed val))
-        return .ok (val, spans)
-      | .abortedE e =>
-        if let some c := db.counts then c.count kind (Tally.ended (.failed (.aborted "aborted") : Result α))
-        return .aborted e
-      | .aborted why =>
-        if let some c := db.counts then c.count kind (Tally.ended (.failed (.aborted why) : Result α))
-        return .failed why
-      | .error code =>
-        let f := Failure.error code
-        if let some c := db.counts then c.count kind (Tally.ended (.failed f : Result α))
-        return .failed (Outcome.failureMessage f)
-      | .unknown =>
-        if let some c := db.counts then c.count kind (Tally.ended (.unknown : Result α))
-        return .unknown "commit outcome unknown"
-      | .conflict | .dropped =>
-        match Retry.next db.cfg.attempts_max n a.toAttempt with
-        | some (.committed (val, changes, spans)) =>
-          if trackLive then db.publish liveTables changes
-          if let some c := db.counts then c.count kind (Tally.ended (.committed val))
-          return .ok (val, spans)
-        | some (.failed why) =>
-          if let some c := db.counts then c.count kind (Tally.ended (.failed why : Result α))
-          return .failed (Outcome.failureMessage why)
-        | some .unknown =>
-          if let some c := db.counts then c.count kind (Tally.ended (.unknown : Result α))
-          return .unknown "commit outcome unknown"
-        | none =>
-          let jitter ← Random.randomNat 4
-          Std.Async.sleep (.ofNat (Retry.backoff_ms db.cfg.backoff_ms db.cfg.backoffMax_ms n jitter))
-          n := n + 1
-  if let some c := db.counts then c.count kind (Tally.ended (.failed .unavailable : Result α))
-  return .failed (Outcome.failureMessage .unavailable)
+      if let some c := db.counts then c.count kind (Tally.attempted a)
+      match Retry.next db.cfg.attempts_max n a with
+      | some result =>
+        match result with
+        | .ok (_, changes, _) => if trackLive then db.publish liveTables changes
+        | .aborted _ | .failed _ | .unknown _ => pure ()
+        return ← ended (result.map fun (val, _, spans) => (val, spans))
+      | none =>
+        let jitter ← Random.randomNat 4
+        Std.Async.sleep (.ofNat (Retry.backoff_ms db.cfg.backoff_ms db.cfg.backoffMax_ms n jitter))
+        n := n + 1
+  ended (.failed .unavailable)
 
-/-- Execute a read-only `QueryME` on SQLite via `SqlOp` + `decode` under `PRAGMA query_only = ON`. -/
-def runQuery {S E α : Type} [Tables S] (db : Database) (q : QueryME S E α) (kind : String := "query") :
-    Async (Outcome E α) := do
-  return (← db.runDbM true q kind []).map (·.1)
-
-/-- Execute a write `TxnME` on SQLite via `SqlOp` + `decode` with lazy retry-memoized `freshId`
-and live announcements. -/
-def runTxn {S E α : Type} [Tables S] (db : Database) (t : TxnME S E α) (kind : String := "txn")
-    (liveTables : List String := []) : Async (Outcome E α) := do
-  return (← db.runDbM false t kind liveTables).map (·.1)
-
-/-- Watch a live `QueryME` on SQLite, returning `(answer, version, spans)` checked against
-`liveTables`. -/
-def watchQuery {S E α : Type} [Tables S] (db : Database) (q : QueryME S E α) (liveTables : List String)
-    (kind : String := "watch") : Async (Outcome E (α × Version × List Span)) := do
-  -- Read commit version strictly before BEGIN DEFERRED so the snapshot is at least this version.
+/-- The version is read before `BEGIN DEFERRED`, so the snapshot is at least it. -/
+private def watchQuery {S E α : Type} [Tables S] (db : Database) (q : QueryME S E α)
+    (liveTables : List String) (kind : String) : Async (Outcome E (α × Version × List Span)) := do
   let ver := (← db.live.get).commits
-  return sqliteLiveChecked liveTables <|
+  return liveChecked liveTables <|
     (← db.runDbM true q kind []).map fun (a, spans) => (a, Version.ofCount ver, spans)
 
 /-- Execute a standalone read-only `RawQuery` on SQLite under `PRAGMA query_only = ON`. Kept
 outside `DbM` so raw SQL can never be lifted into a writable `TxnM`. -/
 def runRawQuery {S E α : Type} (db : Database) (q : RawQuery S E α)
     (kind : String := "rawQuery") : Async (Outcome E α) := do
+  let ended (outcome : Outcome E α) : BaseIO (Outcome E α) := do
+    if let some c := db.counts then c.count kind (Tally.ended outcome)
+    return outcome
   if let some c := db.counts then c.count kind Tally.called
   let op := q.toSqlOp
-  unless op.valid do
-    let out : Outcome E α := .failed "invalid raw SQL query"
-    if let some c := db.counts then c.count kind (Tally.ended out.toTallyResult)
-    return out
+  unless op.valid do return ← ended (.failed (.refused "invalid raw SQL query"))
   let stmt := Sql.sqlOpStatement op false
   let mut n := 0
   while n < db.cfg.attempts_max do
-    let a : Attempt α ← match ← db.onConnection (fun s => s.withQueryOnly do
+    let a : Attempt E α ← match ← db.onConnection (fun s => s.withQueryOnly do
         match Sql.classify (← s.exec (.begin true)) with
         | .rows _ =>
           let ans ← s.exec (.statement stmt)
@@ -433,15 +374,15 @@ def runRawQuery {S E α : Type} (db : Database) (q : RawQuery S E α)
                 let c := Sql.committed v (← s.exec .commit)
                 match c with
                 | .committed _ => return c
-                | .aborted _ | .conflict | .dropped | .unknown | .error _ =>
+                | .aborted _ | .refused _ | .conflict | .dropped | .unknown | .error _ =>
                   discard <| s.exec .rollback
                   return c
               | .error why =>
                 discard <| s.exec .rollback
-                return .aborted why
+                return .refused why
             | .row _ | .count _ | .bool _ | .agg _ | .unit =>
               discard <| s.exec .rollback
-              return .aborted "expected rows from rawRead"
+              return .refused "expected rows from rawRead"
         | .conflict => return .conflict
         | .dropped => return .dropped
         | .error code => return .error code) with
@@ -449,21 +390,12 @@ def runRawQuery {S E α : Type} (db : Database) (q : RawQuery S E α)
       | none => pure .dropped
     if let some c := db.counts then c.count kind (Tally.attempted a)
     match Retry.next db.cfg.attempts_max n a with
-    | some (.committed v) =>
-      if let some c := db.counts then c.count kind (Tally.ended (.committed v))
-      return .ok v
-    | some (.failed why) =>
-      if let some c := db.counts then c.count kind (Tally.ended (.failed why : Result α))
-      return .failed (Outcome.failureMessage why)
-    | some .unknown =>
-      if let some c := db.counts then c.count kind (Tally.ended (.unknown : Result α))
-      return .unknown "commit outcome unknown"
+    | some result => return ← ended result
     | none =>
       let jitter ← Random.randomNat 4
       Std.Async.sleep (.ofNat (Retry.backoff_ms db.cfg.backoff_ms db.cfg.backoffMax_ms n jitter))
       n := n + 1
-  if let some c := db.counts then c.count kind (Tally.ended (.failed .unavailable : Result α))
-  return .failed (Outcome.failureMessage .unavailable)
+  ended (.failed .unavailable)
 
 /-- Watch a standalone read-only `RawQuery` on SQLite under `PRAGMA query_only = ON`, checking
 its declared `tables` footprint against `liveTables`. -/
@@ -471,24 +403,8 @@ def watchRawQuery {S E α : Type} (db : Database) (q : RawQuery S E α) (liveTab
     (kind : String := "watchRaw") : Async (Outcome E (α × Version × List Span)) := do
   let ver := (← db.live.get).commits
   let spans := q.tables.map Span.wholeTable
-  return sqliteLiveChecked liveTables <|
+  return liveChecked liveTables <|
     (← db.runRawQuery q kind).map fun a => (a, Version.ofCount ver, spans)
-
-/-- Build a typed `DbM` `TypedStoreE` backed by `db`. Call `db.prepareSchema schema` at startup
-to run migrations, verify tables, and seed `lanes_ids`. -/
-def typedStoreE (db : Database) {S E : Type} [Tables S] {Cmd : Type → Type}
-    (handler : CmdHandlerE S E Cmd) (liveTables : List String := [])
-    (cmdKind : ∀ {R : Type}, Cmd R → String := fun _ => "cmd") :
-    TypedStoreE S E Cmd where
-  query q := db.runQuery q
-  exec cmd := db.runTxn (handler.run cmd) (cmdKind cmd) liveTables
-
-/-- Build a typed `DbM` `TypedStore` backed by `db`. -/
-def typedStore (db : Database) {S : Type} [Tables S] {Cmd : Type → Type}
-    (handler : CmdHandler S Cmd) (liveTables : List String := [])
-    (cmdKind : ∀ {R : Type}, Cmd R → String := fun _ => "cmd") :
-    TypedStore S Cmd :=
-  db.typedStoreE handler liveTables cmdKind
 
 /-- Each statement of `sqls`, stopping at the first error. -/
 def execAll (s : Session) (what : String) (sqls : List (String × Array Value)) : IO (List String) := do
@@ -572,8 +488,8 @@ def prepareSchema (db : Database) (schema : Schema) : Async (List String) := do
   let problems := prepared.getD ["no connection was free to prepare the tables"]
   unless problems.isEmpty do return problems
   match ← db.runNoIdsTxn (Store.seed db.first) with
-  | .committed () => return []
-  | .failed _ | .unknown => return ["the source of ids could not be made"]
+  | .ok () => return []
+  | .aborted _ | .failed _ | .unknown _ => return ["the source of ids could not be made"]
 
 /-- Close the database's connection pool so idle handles are released and waiting callers stop. -/
 def close (db : Database) : IO Unit := do
@@ -581,155 +497,41 @@ def close (db : Database) : IO Unit := do
   | .ok t => discard <| IO.wait t
   | .error _ => pure ()
 
-/-- Per-core `Http.Cores.EffectBackend` for SQLite running `QueryME`, `watchQuery`, and `TxnME`
-through cancellable offload workers (SQLite's C API is blocking). -/
-def effectBackendTxnME (db : Database) (S E : Type) [Tables S] (liveTables : List String := []) :
-    Http.Cores.EffectBackend (QueryME S E) (TxnME S E) E where
-  State := Http.Cores.Place × IO.Ref (Std.HashMap Http.ReqId (BaseIO Unit))
-  openCore := fun place => do
-    let cancels ← IO.mkRef ({} : Std.HashMap Http.ReqId (BaseIO Unit))
-    return (place, cancels)
-  driver := fun (place, cancels) => {
-    query := fun id _ q onDone => do
-      let outRef ← IO.mkRef (none : Option (Outcome E _))
-      let cancelFn ← place.offloadCancellable (do
-        let res ← IO.wait (← (db.runQuery q).asTask)
-        match res with
-        | .ok r => outRef.set (some r)
-        | .error _ => outRef.set (some (.failed (Outcome.failureMessage .unavailable)))) fun told => do
-        cancels.modify (·.erase id)
-        match told with
-        | .done () =>
-          match ← outRef.get with
-          | some r => onDone r
-          | none => onDone (.failed "query produced no result")
-        | .failed => onDone (.failed "query failed")
-        | .expired => onDone (.unknown "query timed out")
-        | .stopped | .refused => onDone (.failed "server busy")
-      cancels.modify (·.insert id cancelFn)
-    watchQuery := some fun id _ q onDone => do
-      let outRef ← IO.mkRef (none : Option (Outcome E _))
-      let cancelFn ← place.offloadCancellable (do
-        let res ← IO.wait (← (db.watchQuery q liveTables).asTask)
-        match res with
-        | .ok r => outRef.set (some r)
-        | .error _ => outRef.set (some (.failed (Outcome.failureMessage .unavailable)))) fun told => do
-        cancels.modify (·.erase id)
-        match told with
-        | .done () =>
-          match ← outRef.get with
-          | some r => onDone r
-          | none => onDone (.failed "watchQuery produced no result")
-        | .failed => onDone (.failed "watchQuery failed")
-        | .expired => onDone (.unknown "watchQuery timed out")
-        | .stopped | .refused => onDone (.failed "server busy")
-      cancels.modify (·.insert id cancelFn)
-    txn := fun id _ t onDone => do
-      let outRef ← IO.mkRef (none : Option (Outcome E _))
-      let cancelFn ← place.offloadCancellable (do
-        let res ← IO.wait (← (db.runTxn t "txn" liveTables).asTask)
-        match res with
-        | .ok r => outRef.set (some r)
-        | .error _ => outRef.set (some (.failed (Outcome.failureMessage .unavailable)))) fun told => do
-        cancels.modify (·.erase id)
-        match told with
-        | .done () =>
-          match ← outRef.get with
-          | some r => onDone r
-          | none => onDone (.failed "transaction produced no result")
-        | .failed => onDone (.failed "transaction failed")
-        | .expired => onDone (.unknown "transaction timed out")
-        | .stopped | .refused => onDone (.failed "server busy")
-      cancels.modify (·.insert id cancelFn)
-    cancel := fun id => do
-      if let some fn ← cancels.modifyGet fun m => (m[id]?, m.erase id) then fn
-    stop := do
-      let all ← cancels.modifyGet fun m => (m.toList, {})
-      for (_, fn) in all do fn
-  }
+/-- Run `call` off the core's thread (SQLite's C API blocks) and tell `onDone` what
+`Offloaded.classify` makes of it; `cancels` holds what cancels it. -/
+private def offload {E β : Type} (place : Http.Cores.Place)
+    (cancels : IO.Ref (Std.HashMap Http.ReqId (BaseIO Unit))) (id : Http.ReqId)
+    (call : Async (Outcome E β)) (onDone : Outcome E β → BaseIO Unit) : BaseIO Unit := do
+  let ran ← IO.mkRef (none : Option (Outcome E β))
+  let cancel ← place.offloadCancellable (do
+    match ← IO.wait (← call.asTask) with
+    | .ok outcome => ran.set (some outcome)
+    | .error _ => ran.set (some (.failed .unavailable))) fun told => do
+    cancels.modify (·.erase id)
+    onDone (Offloaded.classify (← ran.get) told)
+  cancels.modify (·.insert id cancel)
 
-/-- Per-core `Http.Cores.EffectBackend` for SQLite running `QueryM`, `watchQuery`, and `TxnM`
-through cancellable offload workers (SQLite's C API is blocking). -/
-def effectBackendTxnM (db : Database) (S : Type) [Tables S] (liveTables : List String := []) :
-    Http.Cores.EffectBackend (QueryM S) (TxnM S) String :=
-  db.effectBackendTxnME S String liveTables
-
-/-- Per-core `Http.Cores.EffectBackend` for SQLite running `QueryME`, `watchQuery`, and a
-`CmdHandlerE`. -/
-def effectBackendE (db : Database) {S E : Type} [Tables S] {Cmd : Type → Type}
-    (handler : CmdHandlerE S E Cmd) (liveTables : List String := [])
-    (cmdKind : ∀ {R : Type}, Cmd R → String := fun _ => "cmd") :
-    Http.Cores.EffectBackend (QueryME S E) Cmd E where
-  State := Http.Cores.Place × IO.Ref (Std.HashMap Http.ReqId (BaseIO Unit))
-  openCore := fun place => do
-    let cancels ← IO.mkRef ({} : Std.HashMap Http.ReqId (BaseIO Unit))
-    return (place, cancels)
-  driver := fun (place, cancels) => {
-    query := fun id _ q onDone => do
-      let outRef ← IO.mkRef (none : Option (Outcome E _))
-      let cancelFn ← place.offloadCancellable (do
-        let res ← IO.wait (← (db.runQuery q).asTask)
-        match res with
-        | .ok r => outRef.set (some r)
-        | .error _ => outRef.set (some (.failed (Outcome.failureMessage .unavailable)))) fun told => do
-        cancels.modify (·.erase id)
-        match told with
-        | .done () =>
-          match ← outRef.get with
-          | some r => onDone r
-          | none => onDone (.failed "query produced no result")
-        | .failed => onDone (.failed "query failed")
-        | .expired => onDone (.unknown "query timed out")
-        | .stopped | .refused => onDone (.failed "server busy")
-      cancels.modify (·.insert id cancelFn)
-    watchQuery := some fun id _ q onDone => do
-      let outRef ← IO.mkRef (none : Option (Outcome E _))
-      let cancelFn ← place.offloadCancellable (do
-        let res ← IO.wait (← (db.watchQuery q liveTables).asTask)
-        match res with
-        | .ok r => outRef.set (some r)
-        | .error _ => outRef.set (some (.failed (Outcome.failureMessage .unavailable)))) fun told => do
-        cancels.modify (·.erase id)
-        match told with
-        | .done () =>
-          match ← outRef.get with
-          | some r => onDone r
-          | none => onDone (.failed "watchQuery produced no result")
-        | .failed => onDone (.failed "watchQuery failed")
-        | .expired => onDone (.unknown "watchQuery timed out")
-        | .stopped | .refused => onDone (.failed "server busy")
-      cancels.modify (·.insert id cancelFn)
-    txn := fun id _ cmd onDone => do
-      let outRef ← IO.mkRef (none : Option (Outcome E _))
-      let cancelFn ← place.offloadCancellable (do
-        let res ← IO.wait (← (db.runTxn (handler.run cmd) (cmdKind cmd) liveTables).asTask)
-        match res with
-        | .ok r => outRef.set (some r)
-        | .error _ => outRef.set (some (.failed (Outcome.failureMessage .unavailable)))) fun told => do
-        cancels.modify (·.erase id)
-        match told with
-        | .done () =>
-          match ← outRef.get with
-          | some r => onDone r
-          | none => onDone (.failed "transaction produced no result")
-        | .failed => onDone (.failed "transaction failed")
-        | .expired => onDone (.unknown "transaction timed out")
-        | .stopped | .refused => onDone (.failed "server busy")
-      cancels.modify (·.insert id cancelFn)
-    cancel := fun id => do
-      if let some fn ← cancels.modifyGet fun m => (m[id]?, m.erase id) then fn
-    stop := do
-      let all ← cancels.modifyGet fun m => (m.toList, {})
-      for (_, fn) in all do fn
-  }
-
-/-- Per-core `Http.Cores.EffectBackend` for SQLite running `QueryM`, `watchQuery`, and a
-`CmdHandler`. -/
-def effectBackend (db : Database) {S : Type} [Tables S] {Cmd : Type → Type}
-    (handler : CmdHandler S Cmd) (liveTables : List String := [])
-    (cmdKind : ∀ {R : Type}, Cmd R → String := fun _ => "cmd") :
-    Http.Cores.EffectBackend (QueryM S) Cmd String :=
-  db.effectBackendE handler liveTables cmdKind
+/-- The store on `db`, of the tables `S`: a write to one of `liveTables` is announced. Call
+`db.prepareSchema` before serving. On a core's loop each call runs on an offload thread. -/
+def store (db : Database) (S E : Type) [Tables S] (liveTables : List String := []) : Store S E where
+  txn kind t := do return (← db.runDbM false t kind liveTables).map (·.1)
+  query kind q := do return (← db.runDbM true q kind []).map (·.1)
+  watch kind q := db.watchQuery q liveTables kind
+  onCores := {
+    State := Http.Cores.Place × IO.Ref (Std.HashMap Http.ReqId (BaseIO Unit))
+    openCore := fun place => return (place, ← IO.mkRef {})
+    driver := fun (place, cancels) => {
+      query := fun id _ q onDone =>
+        offload place cancels id (do return (← db.runDbM true q "query" []).map (·.1)) onDone
+      watchQuery := some fun id _ q onDone =>
+        offload place cancels id (db.watchQuery q liveTables "watch") onDone
+      txn := fun id _ (kind, t) onDone =>
+        offload place cancels id (do return (← db.runDbM false t kind liveTables).map (·.1)) onDone
+      cancel := fun id => do
+        if let some fn ← cancels.modifyGet fun m => (m[id]?, m.erase id) then fn
+      stop := do
+        let all ← cancels.modifyGet fun m => (m.toList, {})
+        for (_, fn) in all do fn } }
 
 def announcements (db : Database) : Announcements :=
   { listen := db.listen }

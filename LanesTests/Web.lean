@@ -55,7 +55,8 @@ def counterRouter : EffectRouter (QueryM WebCounterDb) (TxnM WebCounterDb) :=
             else do
               match ← RouteEff.runTxn incCounterTxn with
               | .ok n => return .text s!"{n}"
-              | .aborted e | .failed e | .unknown e => return .text e 500 }] } :
+              | .aborted e | .unknown e => return .text e 500
+              | .failed e => return .text e.describe 500 }] } :
       SubRouter (QueryM WebCounterDb) (TxnM WebCounterDb) Unit)
 
 def serveTest : Async (List (String × Bool)) := do
@@ -74,7 +75,7 @@ def serveTest : Async (List (String × Bool)) := do
   server.stop
   let mem ← Db.Memory.Database.new
   discard <| mem.declareSchema WebCounterDb.schema
-  let counting ← Http.serve (App.serveEffect counterRouter (mem.effectBackendTxnM WebCounterDb)) { port := 0 }
+  let counting ← Http.serve (App.serveEffect counterRouter ((mem.store WebCounterDb String).backend id)) { port := 0 }
   let countPort := counting.port
   discard <| fetch countPort "/bad"
   let counted ← Async.concurrentlyAll ((List.range 50).toArray.map fun _ => fetch countPort "/")
@@ -121,7 +122,8 @@ def slugRouter : EffectRouter (QueryM Unit) (TxnM Unit) :=
             | none => do
               match ← RouteEff.runTxn (pure () : TxnM Unit Unit) with
               | .ok () => return .text "ok"
-              | .aborted e | .failed e | .unknown e => return .text e 500 }] } :
+              | .aborted e | .unknown e => return .text e 500
+              | .failed e => return .text e.describe 500 }] } :
       SubRouter (QueryM Unit) (TxnM Unit) Unit)
 
 def muteEffectBackend : Cores.EffectBackend (QueryM Unit) (TxnM Unit) where
@@ -199,7 +201,8 @@ def bankRouter : EffectRouter (QueryM BankDb) (TxnM BankDb) :=
             | some n => do
               match ← RouteEff.runTxn (getBalTxn n) with
               | .ok b => return .text s!"<span>{b}</span>"
-              | .aborted e | .failed e | .unknown e => return .text e 500
+              | .aborted e | .unknown e => return .text e 500
+              | .failed e => return .text e.describe 500
             | none => .pure (.text "bad" 400)),
         Endpoint.eff "transfer" (TypedRoute.post (.seg "transfer"))
           (policy := { csrf := false, securityHeaders := false })
@@ -211,7 +214,8 @@ def bankRouter : EffectRouter (QueryM BankDb) (TxnM BankDb) :=
               match ← RouteEff.runTxn (transferTxn s d a) with
               | .ok (.ok b) => return .text s!"<span>{b}</span>"
               | .ok (.error msg) => return .text msg
-              | .aborted e | .failed e | .unknown e => return .text e 500
+              | .aborted e | .unknown e => return .text e 500
+              | .failed e => return .text e.describe 500
             | _, _, _ => .pure (.text "bad" 400))] } :
       SubRouter (QueryM BankDb) (TxnM BankDb) Unit)
 
@@ -219,7 +223,7 @@ def restartTest : Async (List (String × Bool)) := do
   let start : Async Running := do
     let mem ← Db.Memory.Database.new
     discard <| mem.declareSchema BankDb.schema
-    Http.serve (App.serveEffect bankRouter (mem.effectBackendTxnM BankDb)) { port := 0 }
+    Http.serve (App.serveEffect bankRouter ((mem.store BankDb String).backend id)) { port := 0 }
   let server ← start
   let port := server.port
   let moved ← fetch port "/transfer" (method := "POST") (body := "src=0&dst=1&amount=30")
@@ -231,7 +235,7 @@ def restartTest : Async (List (String × Bool)) := do
   let taken ← try
       let mem ← Db.Memory.Database.new
       discard <| mem.declareSchema BankDb.schema
-      discard <| Http.serve (App.serveEffect bankRouter (mem.effectBackendTxnM BankDb)) { port }
+      discard <| Http.serve (App.serveEffect bankRouter ((mem.store BankDb String).backend id)) { port }
       pure false
     catch _ => pure true
   server.stop
@@ -495,15 +499,19 @@ def uploadApp (mem : Db.Memory.Database) : Http.App where
         onPull := some uploadPull
         onPiece := some fun head headId _ data last => do
           if head.path != ["upload"] then return .text "no" 404
-          match ← mem.runTxn (uploadTxn (.piece headId data last)) with
-          | .ok (.done total sum) =>
+          let store := mem.store UploadDb String
+          let ran ← (do IO.wait (← (store.txn "txn" (uploadTxn (.piece headId data last))).asTask)).toBaseIO
+          match ran with
+          | .ok (.ok (.ok (.done total sum))) =>
             if let some place := (← places.get)[Cores.coreOf headId]? then
               place.answer (headId, .text s!"{total} bytes, Adler-32 {sum}\n")
             return Response.taken
-          | .ok .taken => return Response.taken
-          | .aborted _ | .failed _ => return .text "failed" 500
-          | .unknown _ => return .text "unknown" 504
-        onAbort := some fun headId => discard <| mem.runTxn (uploadTxn (.abort headId)) }
+          | .ok (.ok (.ok .taken)) => return Response.taken
+          | .ok (.ok (.aborted _)) | .ok (.ok (.failed _)) => return .text "failed" 500
+          | .ok (.ok (.unknown _)) | .ok (.error _) | .error _ => return .text "unknown" 504
+        onAbort := some fun headId => do
+          let store := mem.store UploadDb String
+          discard <| (do IO.wait (← (store.txn "txn" (uploadTxn (.abort headId))).asTask)).toBaseIO }
 
 def endlessApp : Http.App :=
   Http.App.respond fun r =>

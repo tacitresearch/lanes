@@ -11,7 +11,7 @@ public import Lanes.Web.IO.Store
 
 /-!
 Thin IO shell for the unified typed PostgreSQL store driver (`Source`, `Driver`, `Core`,
-`Driver.backend`, `runDbM`, `runRawQuery`, `typedStore`, migrations, and schema verification). Pure
+`Driver.backend`, `runDbM`, `runRawQuery`, `onCores`, migrations, and schema verification). Pure
 state types, classifiers, and cancel/stop/deadline planners live in
 `Lanes/Services/Postgres/CoreState.lean`.
 -/
@@ -68,7 +68,7 @@ def Source.refill (src : Source) (pool : Pool) (checkout_ms : Nat) : Async Bool 
 /-! ## v0.1 `DbM` execution (1-RTT `both` pipelining + lazy retry-memoized `freshId` + `CallFlow`) -/
 
 private inductive DbRunStep (E α : Type) where
-  | done (attempt : TypedAttempt E α)
+  | done (attempt : Attempt E α)
   | needRefill (src : Source)
 
 private def takeHeldOrMemo (pool : Pool) (source : Option Source)
@@ -105,7 +105,7 @@ private partial def runDbLiveStage {eff : Effect} {S E α : Type} [Tables S] (po
     | .error none =>
       if inTx then
         discard <| observing (s.exec .rollback)
-      return .done (.aborted "freshId requires a configured Postgres.Typed.Source")
+      return .done (.refused "freshId requires a configured Postgres.Typed.Source")
   | .send request stage => do
     match ← observing (s.exec request) with
     | .ok reply =>
@@ -125,7 +125,7 @@ private partial def runDbLiveAttempt {eff : Effect} {S E α : Type} [Tables S] (
         (DbMLiveStage.advance iso moment liveTables trackChanges false (slot + 1)
           changed seen spans version (k id))
     | .error (some src) => return .needRefill src
-    | .error none => return .done (.aborted "freshId requires a configured Postgres.Typed.Source")
+    | .error none => return .done (.refused "freshId requires a configured Postgres.Typed.Source")
   | step@(.needId _ _ true _ _ _ _) | step@(.send _ _) => do
     let ran ← IO.mkRef (none : Option (DbRunStep E (α × Option Version × List Span)))
     match ← observing (pool.withSession checkout_ms fun s => do
@@ -146,40 +146,40 @@ private def runDbMLiveCore {eff : Effect} {S E α : Type} [Tables S] (pool : Poo
   let seed ← match ← (Random.randomUInt64).toBaseIO with
     | .ok s => pure s
     | .error _ =>
-      if let some c := counts then c.count kind (Tally.ended (.failed .unavailable : Result α))
-      return .failed (Outcome.failureMessage .unavailable)
+      if let some c := counts then c.count kind (Tally.ended (.failed .unavailable : Outcome E α))
+      return .failed .unavailable
   let moment : Moment := { now_ms := ← Clock.wallMs, seed }
   let rstateRef ← IO.mkRef ({ started_ms := ← IO.monoMsNow } : CallFlow.RetryState)
   let maxRefills := 64
   let mut refills := 0
   let mut n := 0
   let mut result : Outcome E (α × Option Version × List Span) :=
-    .failed (Outcome.failureMessage .unavailable)
+    .failed (.unavailable)
   while n < flowCfg.attempts_max do
     match ← runDbLiveAttempt pool source checkout_ms iso moment liveTables trackChanges trackSpans
         rstateRef (startStep moment) with
     | .needRefill src =>
       if refills ≥ maxRefills then
-        result := .failed (Outcome.failureMessage .unavailable)
+        result := .failed (.unavailable)
         break
       refills := refills + 1
       unless ← src.refill pool checkout_ms do
-        result := .failed (Outcome.failureMessage .unavailable)
+        result := .failed (.unavailable)
         break
     | .done a =>
-      if let some c := counts then c.count kind (Tally.attempted a.toAttempt)
+      if let some c := counts then c.count kind (Tally.attempted a)
       let jitter := match ← (Random.randomNat 4).toBaseIO with
         | .ok j => j
         | .error _ => 0
-      match decideTyped flowCfg (← rstateRef.get) (← IO.monoMsNow) jitter a with
-      | .error out =>
+      match CallFlow.decide flowCfg (← rstateRef.get) (← IO.monoMsNow) jitter a with
+      | .done out =>
         result := out
         break
-      | .ok (wait, next) =>
+      | .retry wait next =>
         rstateRef.set next
         Std.Async.sleep (.ofNat wait)
         n := n + 1
-  if let some c := counts then c.count kind (Tally.ended result.toTallyResult)
+  if let some c := counts then c.count kind (Tally.ended result)
   return result
 
 /-- Execute a v0.1 `DbM eff S E α` over `pool` with 1-RTT extended-query `both` pipelining,
@@ -215,12 +215,8 @@ def watchDbM {S E α : Type} [Tables S] (pool : Pool) (counts : Option Counts :=
   let raw ← runDbMLiveCore pool none counts kind flowCfg checkout_ms liveTables false true
     fun _ => DbMLiveStage.beginWatch q
   return match raw with
-    | .ok (a, some ver, spans) =>
-      match liveChecked liveTables (.committed (a, ver, spans)) with
-      | .committed res => .ok res
-      | .failed why => .failed why.describe
-      | .unknown => .unknown "watchDbM outcome unknown"
-    | .ok (_, none, _) => .failed "a live query answered no version"
+    | .ok (a, some ver, spans) => liveChecked liveTables (.ok (a, ver, spans))
+    | .ok (_, none, _) => .failed (.refused "a live query answered no version")
     | .aborted e => .aborted e
     | .failed why => .failed why
     | .unknown why => .unknown why
@@ -233,22 +229,22 @@ def runRawQuery {S E α : Type} (pool : Pool) (counts : Option Counts := none)
   if let some c := counts then c.count kind Tally.called
   let op := q.toSqlOp
   unless op.valid do
-    let out : Outcome E α := .failed "invalid raw SQL query"
-    if let some c := counts then c.count kind (Tally.ended out.toTallyResult)
+    let out : Outcome E α := .failed (.refused "invalid raw SQL query")
+    if let some c := counts then c.count kind (Tally.ended out)
     return out
   let stmt := Sql.sqlOpStatement op
   let rstateRef ← IO.mkRef ({ started_ms := ← IO.monoMsNow } : CallFlow.RetryState)
-  let mut result : Outcome E α := .failed (Outcome.failureMessage .unavailable)
+  let mut result : Outcome E α := .failed (.unavailable)
   for _ in [0:flowCfg.attempts_max] do
-    let a : Attempt α ← match ← observing (pool.withSession checkout_ms fun s => do
+    let a : Attempt E α ← match ← observing (pool.withSession checkout_ms fun s => do
         match ← observing (s.exec (.beginThen .serializableReadOnly stmt)) with
         | .error _ => return .dropped
         | .ok reply =>
-          match Sql.replySqlOp (A := α) op reply with
+          match Sql.replySqlOp (E := E) (A := α) op reply with
           | .error ended =>
             match ended with
             | .dropped => return .dropped
-            | .committed _ | .aborted _ | .conflict | .unknown | .error _ =>
+            | .committed _ | .aborted _ | .refused _ | .conflict | .unknown | .error _ =>
               discard <| observing (s.exec .rollback)
               return ended
           | .ok res =>
@@ -261,10 +257,10 @@ def runRawQuery {S E α : Type} (pool : Pool) (counts : Option Counts := none)
                 | .error _ => return .unknown
               | .error why =>
                 discard <| observing (s.exec .rollback)
-                return .aborted why
+                return .refused why
             | .row _ | .count _ | .bool _ | .agg _ | .unit =>
               discard <| observing (s.exec .rollback)
-              return .aborted "expected rows from rawRead") with
+              return .refused "expected rows from rawRead") with
       | .ok (.ok a) => pure a
       | .ok (.error _) => pure .dropped
       | .error _ => pure .dropped
@@ -273,41 +269,16 @@ def runRawQuery {S E α : Type} (pool : Pool) (counts : Option Counts := none)
       | .ok j => j
       | .error _ => 0
     match CallFlow.decide flowCfg (← rstateRef.get) (← IO.monoMsNow) jitter a with
-    | .done (.committed v) =>
-      result := .ok v
-      break
-    | .done (.failed why) =>
-      result := .failed (Outcome.failureMessage why)
-      break
-    | .done .unknown =>
-      result := .unknown "commit outcome unknown"
+    | .done out =>
+      result := out
       break
     | .retry wait next =>
       rstateRef.set next
       Std.Async.sleep (.ofNat wait)
-  if let some c := counts then c.count kind (Tally.ended result.toTallyResult)
+  if let some c := counts then c.count kind (Tally.ended result)
   return result
 
-/-- Construct a v0.1 `Db.TypedStoreE Db E Cmd` backed by the unified `Loop` PostgreSQL `Pool`.
-Requires a non-optional `Source` by type so `DbM.freshId` can never silently reset. -/
-def typedStoreE {Db E : Type} [Tables Db] {Cmd : Type → Type} (pool : Pool) (handler : CmdHandlerE Db E Cmd)
-    (source : Source) (counts : Option Counts := none)
-    (flowCfg : CallFlow.Config := {}) (checkout_ms : Nat := 10000)
-    (liveTables : List String := []) (announcedWrites : Option (IO.Ref Nat) := none)
-    (announced_max : Nat := Live.announced_max) : TypedStoreE Db E Cmd where
-  query q := runDbM pool (some source) counts "query" flowCfg checkout_ms q
-  exec cmd := runDbM pool (some source) counts "exec" flowCfg checkout_ms (handler.run cmd)
-    liveTables announcedWrites announced_max
-
-/-- Construct a v0.1 `Db.TypedStore Db Cmd` backed by the unified `Loop` PostgreSQL `Pool`. -/
-def typedStore {Db : Type} [Tables Db] {Cmd : Type → Type} (pool : Pool) (handler : CmdHandler Db Cmd)
-    (source : Source) (counts : Option Counts := none)
-    (flowCfg : CallFlow.Config := {}) (checkout_ms : Nat := 10000)
-    (liveTables : List String := []) (announcedWrites : Option (IO.Ref Nat) := none)
-    (announced_max : Nat := Live.announced_max) : TypedStore Db Cmd :=
-  typedStoreE pool handler source counts flowCfg checkout_ms liveTables announcedWrites announced_max
-
-/-! ## Real ON-LOOP `DbM` per-core driver (`DbMCore`, `dbmBackendTxnM`, `dbmBackend`) -/
+/-! ## Real ON-LOOP `DbM` per-core driver (`DbMCore`, `onCores`) -/
 
 abbrev DbMCore.Line := DbMCore.LineOf Tls.Session
 
@@ -347,24 +318,23 @@ private partial def eraseStep {eff : Effect} {S E α : Type} [Tables S]
     (iso : Isolation) (m : Moment) (liveTables : List String)
     (trackChanges trackSpans : Bool)
     (onCommit : α × Option Version × List Span → BaseIO Unit)
-    (onAbort : E → BaseIO Unit)
-    (onInfraFail : String → BaseIO Unit) :
+    (onAbort : E → BaseIO Unit) :
     DbMLiveStage.Step eff S E α → Step
   | .done (.committed v) => .done (.committed ()) (onCommit v)
-  | .done (.abortedE e) => .done (.aborted "aborted") (onAbort e)
-  | .done (.aborted why) => .done (.aborted why) (onInfraFail why)
+  | .done (.aborted e) => .done (.aborted ()) (onAbort e)
+  | .done (.refused why) => .done (.refused why) (pure ())
   | .done .conflict => .done .conflict (pure ())
   | .done .dropped => .done .dropped (pure ())
   | .done (.error code) => .done (.error code) (pure ())
   | .done .unknown => .done .unknown (pure ())
   | .needId slot k inTx changed seen spans version =>
     .needId slot (fun id =>
-      eraseStep iso m liveTables trackChanges trackSpans onCommit onAbort onInfraFail
+      eraseStep iso m liveTables trackChanges trackSpans onCommit onAbort
         (DbMLiveStage.advance iso m liveTables trackChanges inTx (slot + 1)
           changed seen spans version (k id))) inTx
   | .send req stage =>
     .send req (fun reply =>
-      eraseStep iso m liveTables trackChanges trackSpans onCommit onAbort onInfraFail
+      eraseStep iso m liveTables trackChanges trackSpans onCommit onAbort
         (stage.next iso m liveTables trackChanges trackSpans reply)) stage.isCommit
 
 def push (core : DbMCore) (item : Todo) : BaseIO Unit :=
@@ -608,7 +578,8 @@ def stepJob (core : DbMCore) (job : Job) (s : Step) : BaseIO Unit := do
     | .error none =>
       core.push (.ended job (.error "freshId requires a configured Postgres.Typed.Source") (pure ()))
 
-def ended (core : DbMCore) (job : Job) (attempt : Attempt Unit) (deliver : BaseIO Unit) : BaseIO Unit := do
+def ended (core : DbMCore) (job : Job) (attempt : Attempt Unit Unit) (deliver : BaseIO Unit) :
+    BaseIO Unit := do
   core.count job.kind (·.attempted attempt)
   let now ← core.place.now_ms
   let jitter := match ← (Random.randomNat 4).toBaseIO with
@@ -616,33 +587,19 @@ def ended (core : DbMCore) (job : Job) (attempt : Attempt Unit) (deliver : BaseI
     | .error _ => 0
   let rstate ← job.rstate.get
   match CallFlow.decide core.flowCfg rstate now jitter attempt with
-  | .done (.committed ()) =>
-    core.count job.kind (·.ended (.committed () : Result Unit))
-    deliver
-    if job.writesLive then
-      let n ← core.announcedWrites.modifyGet fun k => (k + 1, k + 1)
-      if Live.shouldPrune n then
-        if ← core.pruning.modifyGet fun busy => (!busy, true) then
-          core.checkout .prune
-  | .done (.failed (.aborted why)) =>
-    core.count job.kind (·.ended (.failed (.aborted why) : Result Unit))
-    deliver
-  | .done (.failed .conflict) =>
-    let res : Result Unit := .failed .conflict
-    core.count job.kind (·.ended res)
-    job.onFinalFailure res
-  | .done (.failed .unavailable) =>
-    let res : Result Unit := .failed .unavailable
-    core.count job.kind (·.ended res)
-    job.onFinalFailure res
-  | .done (.failed (.error code)) =>
-    let res : Result Unit := .failed (.error code)
-    core.count job.kind (·.ended res)
-    job.onFinalFailure res
-  | .done .unknown =>
-    let res : Result Unit := .unknown
-    core.count job.kind (·.ended res)
-    job.onFinalFailure res
+  | .done outcome =>
+    core.count job.kind (·.ended outcome)
+    match outcome with
+    | .ok () =>
+      deliver
+      if job.writesLive then
+        let n ← core.announcedWrites.modifyGet fun k => (k + 1, k + 1)
+        if Live.shouldPrune n then
+          if ← core.pruning.modifyGet fun busy => (!busy, true) then
+            core.checkout .prune
+    | .aborted () => deliver
+    | .failed why => job.onFinalFailure (.failed why)
+    | .unknown why => job.onFinalFailure (.unknown why)
   | .retry wait next =>
     job.rstate.set next
     core.retries.modify (·.push (now + wait, .start job))
@@ -662,14 +619,13 @@ def enqueue {eff : Effect} {S E α : Type} [Tables S] (core : DbMCore) (reqId : 
     (moment : Moment) (watch : Bool) (start : DbMLiveStage.Step eff S E α)
     (onCommit : α × Option Version × List Span → BaseIO Unit)
     (onAbort : E → BaseIO Unit)
-    (onInfraFail : String → BaseIO Unit)
-    (onFinalFailure : Result Unit → BaseIO Unit) : BaseIO Unit := do
+    (onFinalFailure : Outcome Empty Empty → BaseIO Unit) : BaseIO Unit := do
   core.count kind Tally.called
   let iso := isolationOf eff
   let trackChanges := !watch && iso == .serializable && !core.liveTables.isEmpty
   let rstate ← IO.mkRef ({ started_ms := ← core.place.now_ms } : CallFlow.RetryState)
   let startStep : BaseIO Step :=
-    pure (eraseStep iso moment core.liveTables trackChanges watch onCommit onAbort onInfraFail start)
+    pure (eraseStep iso moment core.liveTables trackChanges watch onCommit onAbort start)
   core.push (.start { reqId, kind, writesLive := trackChanges, startStep, onFinalFailure, rstate })
   core.drain
 
@@ -679,29 +635,17 @@ def query {S E β : Type} [Tables S] (core : DbMCore) (reqId : ReqId) (moment : 
     (DbMLiveStage.begin (isolationOf .read) moment core.liveTables q)
     (fun (a, _, _) => onDone (.ok a))
     (fun e => onDone (.aborted e))
-    (fun why => onDone (.failed why))
-    (fun res => onDone (match res with
-      | .committed () => .failed "unexpected empty query outcome"
-      | .failed why => .failed why.describe
-      | .unknown => .unknown "database outcome unknown"))
+    (fun outcome => onDone (unanswered outcome))
 
 def watchQuery {S E β : Type} [Tables S] (core : DbMCore) (reqId : ReqId) (moment : Moment) (q : QueryME S E β)
     (onDone : Outcome E (β × Version × List Span) → BaseIO Unit) : BaseIO Unit :=
   core.enqueue reqId "watch" moment true (DbMLiveStage.beginWatch q)
     (fun (a, ver?, spans) =>
       match ver? with
-      | some v =>
-        match liveChecked core.liveTables (.committed (a, v, spans)) with
-        | .committed res => onDone (.ok res)
-        | .failed why => onDone (.failed why.describe)
-        | .unknown => onDone (.unknown "watchQuery outcome unknown")
-      | none => onDone (.failed "a live query answered no version"))
+      | some v => onDone (liveChecked core.liveTables (.ok (a, v, spans)))
+      | none => onDone (.failed (.refused "a live query answered no version")))
     (fun e => onDone (.aborted e))
-    (fun why => onDone (.failed why))
-    (fun res => onDone (match res with
-      | .committed () => .failed "unexpected empty watchQuery outcome"
-      | .failed why => .failed why.describe
-      | .unknown => .unknown "database outcome unknown"))
+    (fun outcome => onDone (unanswered outcome))
 
 def txn {S E R : Type} [Tables S] (core : DbMCore) (reqId : ReqId) (kind : String) (moment : Moment)
     (t : TxnME S E R) (onDone : Outcome E R → BaseIO Unit) : BaseIO Unit :=
@@ -709,11 +653,7 @@ def txn {S E R : Type} [Tables S] (core : DbMCore) (reqId : ReqId) (kind : Strin
     (DbMLiveStage.begin (isolationOf .write) moment core.liveTables t)
     (fun (a, _, _) => onDone (.ok a))
     (fun e => onDone (.aborted e))
-    (fun why => onDone (.failed why))
-    (fun res => onDone (match res with
-      | .committed () => .failed "unexpected empty transaction outcome"
-      | .failed why => .failed why.describe
-      | .unknown => .unknown "database outcome unknown"))
+    (fun outcome => onDone (unanswered outcome))
 
 def tick (core : DbMCore) : BaseIO Unit := do
   let now ← core.place.now_ms
@@ -792,65 +732,25 @@ def openOnPlace (pool : Pool) (source : Option Source) (counts : Option Counts)
 
 end DbMCore
 
-/-- Real on-loop `Cores.EffectBackend` for PostgreSQL running `QueryME S E`, `watchQuery`, and
-`TxnME S E` directly on each HTTP core's event loop with zero offload threads. -/
-def dbmBackendTxnME (S E : Type) [Tables S] (pool : Pool) (source : Option Source := none)
+/-- The store on each core's loop: `QueryME S E`, `watchQuery` and `TxnME S E` with the kind it
+is counted under, with no offload thread. -/
+def onCores (S E : Type) [Tables S] (pool : Pool) (source : Option Source := none)
     (counts : Option Counts := none) (liveTables : List String := [])
     (flowCfg : CallFlow.Config := {}) (checkout_ms : Nat := 10000)
     (announced_max : Nat := Live.announced_max) :
-    Cores.EffectBackend (QueryME S E) (TxnME S E) E where
+    Cores.EffectBackend (QueryME S E) (fun R => String × TxnME S E R) E where
   State := DbMCore
   openCore := DbMCore.openOnPlace pool source counts liveTables flowCfg checkout_ms announced_max
   driver := fun core => {
     query := fun id moment q onDone => core.query id moment q onDone
     watchQuery := some fun id moment q onDone => core.watchQuery id moment q onDone
-    txn := fun id moment t onDone => core.txn id "txn" moment t onDone
+    txn := fun id moment (kind, t) onDone => core.txn id kind moment t onDone
     cancel := core.cancel
     ready := fun socket flags => do core.ready socket flags; core.drain
     tick := core.tick
     wakeAt := core.wakeAt
     stop := core.stop
   }
-
-/-- Real on-loop `Cores.EffectBackend` for PostgreSQL running `QueryM S`, `watchQuery`, and `TxnM S`
-directly on each HTTP core's event loop with zero offload threads. -/
-def dbmBackendTxnM (S : Type) [Tables S] (pool : Pool) (source : Option Source := none)
-    (counts : Option Counts := none) (liveTables : List String := [])
-    (flowCfg : CallFlow.Config := {}) (checkout_ms : Nat := 10000)
-    (announced_max : Nat := Live.announced_max) :
-    Cores.EffectBackend (QueryM S) (TxnM S) String :=
-  dbmBackendTxnME S String pool source counts liveTables flowCfg checkout_ms announced_max
-
-/-- Real on-loop `Cores.EffectBackend` for PostgreSQL running `QueryME S E`, `watchQuery`, and a
-`CmdHandlerE S E Cmd` directly on each HTTP core's event loop with zero offload threads. -/
-def dbmBackendE {S E : Type} [Tables S] {Cmd : Type → Type} (pool : Pool) (handler : CmdHandlerE S E Cmd)
-    (source : Option Source := none) (counts : Option Counts := none)
-    (liveTables : List String := []) (flowCfg : CallFlow.Config := {}) (checkout_ms : Nat := 10000)
-    (announced_max : Nat := Live.announced_max)
-    (cmdKind : ∀ {R : Type}, Cmd R → String := fun _ => "cmd") :
-    Cores.EffectBackend (QueryME S E) Cmd E where
-  State := DbMCore
-  openCore := DbMCore.openOnPlace pool source counts liveTables flowCfg checkout_ms announced_max
-  driver := fun core => {
-    query := fun id moment q onDone => core.query id moment q onDone
-    watchQuery := some fun id moment q onDone => core.watchQuery id moment q onDone
-    txn := fun id moment cmd onDone => core.txn id (cmdKind cmd) moment (handler.run cmd) onDone
-    cancel := core.cancel
-    ready := fun socket flags => do core.ready socket flags; core.drain
-    tick := core.tick
-    wakeAt := core.wakeAt
-    stop := core.stop
-  }
-
-/-- Real on-loop `Cores.EffectBackend` for PostgreSQL running `QueryM S`, `watchQuery`, and a
-`CmdHandler S Cmd` directly on each HTTP core's event loop with zero offload threads. -/
-def dbmBackend {S : Type} [Tables S] {Cmd : Type → Type} (pool : Pool) (handler : CmdHandler S Cmd)
-    (source : Option Source := none) (counts : Option Counts := none)
-    (liveTables : List String := []) (flowCfg : CallFlow.Config := {}) (checkout_ms : Nat := 10000)
-    (announced_max : Nat := Live.announced_max)
-    (cmdKind : ∀ {R : Type}, Cmd R → String := fun _ => "cmd") :
-    Cores.EffectBackend (QueryM S) Cmd String :=
-  dbmBackendE pool handler source counts liveTables flowCfg checkout_ms announced_max cmdKind
 
 /-! ## Schema creation, migrations, and catalog verification (over unified `Loop` `Session`) -/
 

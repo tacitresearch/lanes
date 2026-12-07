@@ -22,11 +22,11 @@ def Fed : List (Seen S A) → Program S E Q A R → Prop
   | saw :: seen, t =>
     match t, saw with
     | .query q k, .ran db moment firstId => Fed seen (k (said q db moment firstId))
-    | .query _ k, .failed => Fed seen (k (.failed failedWhy))
-    | .query _ k, .unknown => Fed seen (k (.unknown unknownWhy))
+    | .query _ k, .failed => Fed seen (k (.failed .conflict))
+    | .query _ k, .unknown => Fed seen (k (.unknown Outcome.lostCommit))
     | .txn c k, .ran db moment firstId => Fed seen (k (said c db moment firstId))
-    | .txn _ k, .failed => Fed seen (k (.failed failedWhy))
-    | .txn _ k, .unknown => Fed seen (k (.unknown unknownWhy))
+    | .txn _ k, .failed => Fed seen (k (.failed .conflict))
+    | .txn _ k, .unknown => Fed seen (k (.unknown Outcome.lostCommit))
     | .call _ _ k, .replied reply => Fed seen (k reply)
     | .done _, _ | .query .., .replied _ | .txn .., .replied _ | .call .., .ran ..
     | .call .., .failed | .call .., .unknown => False
@@ -331,10 +331,10 @@ theorem Holds.stepTask (h : p.Holds s) {i : Nat} {r : Running X S A} {l : Label 
       rcases hstep with hstep | hstep <;> split at hstep <;>
         simp only [List.mem_singleton, Prod.mk.injEq, List.not_mem_nil] at hstep
       · obtain ⟨-, rfl⟩ := hstep
-        exact hsaw .failed (.failed failedWhy) (fun _ h => by cases h) (by rw [heq]; rfl)
+        exact hsaw .failed (.failed .conflict) (fun _ h => by cases h) (by rw [heq]; rfl)
           (by rw [heq]; trivial) rfl rfl rfl rfl (.inl rfl) rfl
       · obtain ⟨-, rfl⟩ := hstep
-        exact hsaw .unknown (.unknown unknownWhy) (fun _ h => by cases h) (by rw [heq]; rfl)
+        exact hsaw .unknown (.unknown Outcome.lostCommit) (fun _ h => by cases h) (by rw [heq]; rfl)
           (by rw [heq]; trivial) rfl rfl rfl rfl (.inr rfl) rfl
   · next request deadline_ms k heq =>
     rw [heq] at hT

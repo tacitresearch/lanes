@@ -9,9 +9,9 @@ public import Lanes.Db.Basic
 /-!
 # A call, its attempts, and when the driver tries again
 
-A call runs a transaction to its result (`Result`): committed with its answer, failed (it did not
-take effect), or unknown (the connection was lost after `COMMIT` was sent). The driver runs it in
-attempts, each a transaction of its own, and decides after each with `Retry.next`, pure, which
+A call runs a transaction to its outcome (`Outcome`): committed with its answer, aborted with
+its own error, failed (it did not take effect), or unknown (the connection was lost after
+`COMMIT` was sent). The driver runs it in attempts, each a transaction of its own, and decides after each with `Retry.next`, pure, which
 `Lanes/Services/Postgres/IO/Core.lean` only follows: a conflict (a serialization failure, a
 deadlock, or what `Postgres.Sql.retryable` counts with them), or an attempt dropped before
 `COMMIT` was sent (a connection lost, or a server that could not serve now,
@@ -31,30 +31,59 @@ inductive Failure where
   /-- In every attempt, before `COMMIT` was sent, there was no connection, it was lost, or the
   server could not serve now. -/
   | unavailable
-  /-- The transaction aborted, or asked what its schema does not admit. -/
-  | aborted (why : String)
+  /-- The call asked what its schema does not admit, or an answer did not read as its type. -/
+  | refused (why : String)
   /-- The store refused an operation, with its code for why: on PostgreSQL a SQLSTATE, `54000`
   when a statement or its reply passed the connection's bounds. -/
   | error (code : String)
   deriving DecidableEq, Repr, Hashable
 
-inductive Result (A : Type) where
-  | committed (a : A)
+def Failure.describe : Failure → String
+  | .conflict => "serialization conflict"
+  | .unavailable => "database unavailable"
+  | .refused why => why
+  | .error code => if code.isEmpty then "database error" else s!"database error ({code})"
+
+/-- How a call of a query or transaction that aborts with an `E` ended, on every store. -/
+inductive Outcome (E α : Type) where
+  /-- It committed with `value`. -/
+  | ok (value : α)
+  /-- It rolled back with its own `err`. -/
+  | aborted (err : E)
+  /-- It did not take effect (HTTP 503). -/
   | failed (why : Failure)
   /-- After `COMMIT` was sent the connection was lost, or the server could not serve now: it may
-  or may not have committed. -/
-  | unknown
+  or may not have committed (HTTP 504). -/
+  | unknown (why : String)
   deriving DecidableEq, Repr, Hashable
 
-def Result.map {A B : Type} (f : A → B) : Result A → Result B
-  | .committed a => .committed (f a)
+namespace Outcome
+
+def map {E α β : Type} (f : α → β) : Outcome E α → Outcome E β
+  | .ok a => .ok (f a)
+  | .aborted e => .aborted e
   | .failed why => .failed why
-  | .unknown => .unknown
+  | .unknown why => .unknown why
+
+def mapError {E E' α : Type} (f : E → E') : Outcome E α → Outcome E' α
+  | .ok a => .ok a
+  | .aborted e => .aborted (f e)
+  | .failed why => .failed why
+  | .unknown why => .unknown why
+
+/-- What `unknown` carries when a `COMMIT` was lost. -/
+def lostCommit : String := "commit outcome unknown"
+
+end Outcome
 
 /-- How one attempt ended. -/
-inductive Attempt (A : Type) where
+inductive Attempt (E A : Type) where
   | committed (a : A)
-  | aborted (why : String)
+  /-- The transaction aborted with its own error: rolled back. -/
+  | aborted (e : E)
+  /-- It asked what its schema does not admit, or an answer did not read as its type: rolled
+  back. -/
+  | refused (why : String)
   /-- A serialization failure or a deadlock: rolled back. -/
   | conflict
   /-- Before `COMMIT` was sent there was no connection, it was lost, or the server could not
@@ -66,14 +95,24 @@ inductive Attempt (A : Type) where
   | error (code : String)
   deriving DecidableEq, Repr, Hashable
 
+def Attempt.map {E A B : Type} (f : A → B) : Attempt E A → Attempt E B
+  | .committed a => .committed (f a)
+  | .aborted e => .aborted e
+  | .refused why => .refused why
+  | .conflict => .conflict
+  | .dropped => .dropped
+  | .unknown => .unknown
+  | .error code => .error code
+
 namespace Retry
 
 /-- After attempt `n`, counted from 0, ended so: the call's result, or `none` to try again. -/
-def next {A : Type} (attempts_max n : Nat) : Attempt A → Option (Result A)
-  | .committed a => some (.committed a)
-  | .aborted why => some (.failed (.aborted why))
+def next {E A : Type} (attempts_max n : Nat) : Attempt E A → Option (Outcome E A)
+  | .committed a => some (.ok a)
+  | .aborted e => some (.aborted e)
+  | .refused why => some (.failed (.refused why))
   | .error s => some (.failed (.error s))
-  | .unknown => some .unknown
+  | .unknown => some (.unknown Outcome.lostCommit)
   | .conflict => if n + 1 < attempts_max then none else some (.failed .conflict)
   | .dropped => if n + 1 < attempts_max then none else some (.failed .unavailable)
 
@@ -126,7 +165,7 @@ theorem half_le_backoff (base_ms max_ms n jitter : Nat) :
   omega
 
 /-- The driver's loop, over the outcomes of its attempts from attempt `n`. -/
-def loop {A : Type} (attempts_max : Nat) (n : Nat) : List (Attempt A) → Result A
+def loop {E A : Type} (attempts_max : Nat) (n : Nat) : List (Attempt E A) → Outcome E A
   | [] => .failed .unavailable
   | a :: rest =>
     match next attempts_max n a with

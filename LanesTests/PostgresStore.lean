@@ -109,7 +109,7 @@ while its `COMMIT` is written to disk, and committed `held_ms` later: the call's
 whether the other committed; `none` if the server allows no prepared transactions. -/
 def againstCommitting (cfg : Client.Config) (pool : Pool) :
     Async (Option (Outcome String Int64 × Bool)) := do
-  let .ok other ← connect cfg | return some (.failed "unavailable", false)
+  let .ok other ← connect cfg | return some (.failed .unavailable, false)
   discard <| other.exec (.begin .serializable)
   discard <| exec other "SELECT count FROM tallies WHERE name = 'a'"
   discard <| exec other "UPDATE tallies SET count = 7 WHERE name = 'b'"
@@ -436,7 +436,7 @@ def dbmLive (cfg : Client.Config) : Async (List (String × Bool)) := do
       spec := fun _ => .ok 0 }
   let rawWriteRes ← Typed.runRawQuery pool (some counts) "rawWrite" {} 10000 rawWriteQ
   let rawOk := rawRes == .ok ("gold", "35")
-    && (match rawWriteRes with | .failed why => why.contains "25006" | _ => false)
+    && (match rawWriteRes with | .failed why => why.describe.contains "25006" | _ => false)
   -- 7. freshId refill with Pool.Config.max = 1 and block = 2 does NOT deadlock + source = none fails closed!
   let pool1 ← Pool.new cfg { max := 1, waiting_max := 4 }
   let seqSmall : Sql.Sequence := { name := "lanes_widget_small_ids", block := 2 }
@@ -459,7 +459,7 @@ def dbmLive (cfg : Client.Config) : Async (List (String × Bool)) := do
   pool1.close
   let freshRefillOk :=
     (match fiveRes with | .ok xs => xs.length == 5 && xs.eraseDups.length == 5 && xs.all (0 < ·) | _ => false)
-    && (match noSrcRes with | .failed why => why.contains "Postgres.Typed.Source" | _ => false)
+    && (match noSrcRes with | .failed why => why.describe.contains "Postgres.Typed.Source" | _ => false)
   -- 8. Live PostgreSQL 16 pg_constraint FK verification in Typed.checkTables
   let fkParent : Table := { name := "pg_fk_p", key := 1, columns := [{ name := "id", ty := .int }] }
   let fkChild : Table :=
@@ -545,7 +545,7 @@ def live : IO (List (String × Bool)) := do
   pool.close.block
   return unsent ++ [
     ("postgres store: a first statement the server refuses, sent with BEGIN, fails the call with its SQLSTATE, and the next call commits",
-      refusedFirst == .failed (Outcome.failureMessage (.error "42P01")) && addedAfter == .ok 13),
+      refusedFirst == .failed (.error "42P01") && addedAfter == .ok 13),
     ("postgres store: a call that conflicts with a transaction that is committing waits, \
       and commits after it, reading what it wrote", otherCommitted && followed == .ok 8),
     ("postgres store: of two calls that conflict on a row, one is rolled back once and both commit",
@@ -553,7 +553,7 @@ def live : IO (List (String × Bool)) := do
     ("postgres store: the counts show both calls, their three attempts, the conflict and both commits",
       counted.get "add" == { calls := 2, attempts := 3, conflicts := 1, committed := 2 }),
     ("postgres store: with one attempt each, one commits and the other fails at the bound",
-      once.contains (.ok 11) && once.contains (.failed (Outcome.failureMessage .conflict))),
+      once.contains (.ok 11) && once.contains (.failed .conflict)),
     ("postgres store: the counts show its conflict and both outcomes, under its own kind",
       counted.get "once" == { calls := 2, attempts := 2, conflicts := 1, committed := 1, conflicted := 1 }),
     ("postgres store: a query reads what a transaction wrote",
@@ -567,13 +567,13 @@ def live : IO (List (String × Bool)) := do
     ("postgres store: calls one after another take ids of two blocks in turn, a block fetched when one is used up",
       inTurn == [[1, 5], [2, 6], [3, 7], [4, 8], [9, 13], [10, 14], [11, 15], [12, 16]].map .ok),
     ("postgres store: a statement past message_max fails its call with 54000 after one attempt, and the next call on the connection commits",
-      large == [.failed (Outcome.failureMessage (.error "54000")), .ok true, .ok false]
+      large == [.failed (.error "54000"), .ok true, .ok false]
         && largeCounted == { calls := 3, attempts := 3, committed := 2, errors := 1 }),
     ("postgres store: a row past Table.rowBytes_max aborts before sending, and the next call commits",
       (overRow matches [.failed _, .ok true])
         && overRowCounted == { calls := 2, attempts := 2, committed := 1, errors := 1 }),
     ("postgres store: a reply past replyBytes_max fails its call with 54000 after one attempt, and the connection answers the next",
-      long == [.failed (Outcome.failureMessage (.error "54000")), .failed (Outcome.failureMessage (.error "54000"))]
+      long == [.failed (.error "54000"), .failed (.error "54000")]
         && longCounted == { calls := 2, attempts := 2, errors := 2 }),
     ("postgres store: an update that keeps its row's unique values writes and holds no predicate "
         ++ "lock on a unique index; one that changes a value holds one on that index alone",

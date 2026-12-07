@@ -69,12 +69,12 @@ def main (args : List String) : IO UInt32 := do
   | .ok (.memory, rest) =>
     let mem ← Db.Memory.Database.new (counts := some counts)
     if let .error ps ← mem.declareSchema CounterDb.schema then return ← fail ps
-    serve c rest (mem.effectBackendE (cmdHandler {}) liveTables Cmd.kind) { listen := mem.listen } counts
+    serve c rest ((mem.store CounterDb CounterError liveTables).backend (cmdHandler {}).run Cmd.kind) { listen := mem.listen } counts
   | .ok (.sqlite path, rest) =>
     let sq ← Sqlite.Database.open path sqliteMigrations (counts := some counts)
     let ps ← (sq.prepareSchema CounterDb.schema).block
     unless ps.isEmpty do sq.close; return ← fail ps
-    let code ← serve c rest (sq.effectBackendE (cmdHandler {}) liveTables Cmd.kind) { listen := sq.listen } counts
+    let code ← serve c rest ((sq.store CounterDb CounterError liveTables).backend (cmdHandler {}).run Cmd.kind) { listen := sq.listen } counts
     sq.close; return code
   | .ok (.database, rest) =>
     let pg : Postgres.Database :=
@@ -82,5 +82,5 @@ def main (args : List String) : IO UInt32 := do
         migrations := postgresMigrations, counts := some counts }
     let ps ← (pg.prepareSchema CounterDb.schema liveTables).block
     unless ps.isEmpty do Lanes.block pg.close; return ← fail ps
-    let code ← serve c rest (pg.effectBackendE (cmdHandler {}) liveTables Cmd.kind) { listen := pg.listen } counts
+    let code ← serve c rest ((pg.store CounterDb CounterError liveTables).backend (cmdHandler {}).run Cmd.kind) { listen := pg.listen } counts
     Lanes.block pg.close; return code

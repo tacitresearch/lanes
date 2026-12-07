@@ -10,12 +10,14 @@ public import Lanes.Web.Http.Offload
 public import Lanes.Web.Http.Upgrade
 public import Lanes.Web.ServerConfig
 public import Lanes.Data.Moment
+public import Lanes.Db.DbMCore
 public import Lanes.Db.Store
 public import Lanes.Db.Version
 
 /-! Pure server/core interface types shared across event loops, store drivers, routers, and
 WebSockets: `Running`, generational `ConnHandle`, `Place`, `Dispatch`, `Behind`, `EffectDriver`,
-`EffectBackend`, and request-id core partitioning (`idSpan`, `coreOf`). -/
+`EffectBackend`, request-id core partitioning (`idSpan`, `coreOf`), and the store every database
+makes (`Db.Store`). -/
 
 @[expose] public section
 
@@ -156,6 +158,41 @@ def idSpan : Nat := 2 ^ 48
 
 def coreOf (id : ReqId) : Nat := id / idSpan
 
+/-- The backend whose commands are `Cmd'`, each run as the command `f` gives. -/
+def EffectBackend.mapCmd {Q : Type → Type u} {Cmd : Type → Type v} {Cmd' : Type → Type w} {E : Type}
+    (b : EffectBackend Q Cmd E) (f : {R : Type} → Cmd' R → Cmd R) : EffectBackend Q Cmd' E where
+  State := b.State
+  openCore := b.openCore
+  driver := fun state =>
+    let d := b.driver state
+    { query := d.query, watchQuery := d.watchQuery
+      txn := fun id moment c onDone => d.txn id moment (f c) onDone
+      cancel := d.cancel, ready := d.ready, tick := d.tick, wakeAt := d.wakeAt, stop := d.stop }
+
 end Cores
 
 end Lanes.Http
+
+namespace Lanes.Db
+
+open Std.Async
+
+/-- A store of the tables `S` whose transactions abort with an `E`: what the memory, PostgreSQL
+and SQLite databases each make (`Database.store`), and what a server and a worker run on. Each
+call is counted under the kind it is given. -/
+structure Store (S E : Type) [Tables S] where
+  txn : {β : Type} → String → TxnME S E β → Async (Outcome E β)
+  query : {β : Type} → String → QueryME S E β → Async (Outcome E β)
+  /-- The answer, the version it was read at, and what it read. -/
+  watch : {β : Type} → String → QueryME S E β → Async (Outcome E (β × Version × List Span))
+  /-- The same calls on each core's loop, for `Http.App.serveEffect`. -/
+  onCores : Http.Cores.EffectBackend (QueryME S E) (fun R => String × TxnME S E R) E
+
+/-- The store on each core's loop, for a router whose commands `run` gives their transactions,
+each counted under its `kind`. -/
+def Store.backend {S E : Type} [Tables S] {Cmd : Type → Type v} (store : Store S E)
+    (run : {R : Type} → Cmd R → TxnME S E R) (kind : {R : Type} → Cmd R → String := fun _ => "txn") :
+    Http.Cores.EffectBackend (QueryME S E) Cmd E :=
+  store.onCores.mapCmd fun c => (kind c, run c)
+
+end Lanes.Db

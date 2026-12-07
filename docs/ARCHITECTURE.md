@@ -55,7 +55,7 @@ API `SubRouter`s, off-core Argon2id extension effect, and live timeline), on Pos
    `DbM.freshId` from sequence blocks (memoized per retry in `Lanes/Db/CallFlow.lean`).
 6. The store runs the `DbM` computation on PostgreSQL at `SERIALIZABLE` (or `SERIALIZABLE READ ONLY`
    for `QueryME`), on a non-blocking `Engine.Wire` connection of that core
-   (`Postgres.Database.effectBackend`, each attempt a `Postgres.Typed.DbMLiveStage`, compiling `DbM.both` to
+   (`Postgres.Database.store`, each attempt a `Postgres.Typed.DbMLiveStage`, compiling `DbM.both` to
    1-RTT pipelined batches). Read-only queries (`QueryME`) carry no write constructors by type;
    standalone read-only SQL (`RawQuery`, `Lanes/Db/RawSql.lean`) stays strictly outside `DbM`.
 7. The core hands the store's `Db.Outcome` (`.ok`, `.aborted`, `.failed`, or `.unknown`) back to
@@ -76,7 +76,7 @@ thread.
 
 Every application is served by one function, `Http.serve` (`Lanes/Web/IO/Cores.lean`), given an
 `Http.App`: `App.serveEffect` (an `Effect.EffectRouter` with its WebSocket routes and `Http.Hub`,
-over a per-core `Cores.EffectBackend`) or `App.respond` (a pure handler). `ServerConfig` holds the server options, `arrive` among them.
+over a per-core `Cores.EffectBackend`, which `Db.Store.backend` gives) or `App.respond` (a pure handler). `ServerConfig` holds the server options, `arrive` among them.
 `serve` says on standard error where it serves (`Ops.startNotice`).
 
 A transaction's effects leave after its commit: as jobs, and as what live routes tell their pages.
@@ -130,8 +130,9 @@ Invariants are proved per transaction.
 A store is behind an interface.
 
 - An application declares its tables with `lanes_data schema` and writes pure `QueryME`/`TxnME`
-  computations (`Lanes/Db/DbM.lean`) executed against a `TypedStoreE` (`Lanes/Db/Store.lean`) or
-  per-core `Cores.EffectBackend` (`Lanes/Web/CoresTypes.lean`).
+  computations (`Lanes/Db/DbM.lean`) executed against a `Db.Store` (`Lanes/Web/CoresTypes.lean`),
+  the one interface the memory, PostgreSQL and SQLite databases each make with `Database.store`.
+  Every call ends in a `Db.Outcome` (`Lanes/Db/Retry.lean`).
 - `App.serveEffect` serves an `Effect.EffectRouter` directly on per-core event loops
   (`Lanes/Web/IO/Router.lean`, `Lanes/Web/IO/Store.lean`); `Db.Worker.start` runs a
   jobs table's lease worker on a store's transactions (`Lanes/Web/IO/Jobs.lean`).

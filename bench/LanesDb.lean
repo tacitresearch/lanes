@@ -10,7 +10,7 @@ import Lanes.Services.Postgres
 at `LANES_POSTGRES=host:port` as `scripts/postgres-test-server` makes it. Without
 `LANES_POSTGRES` it starts with no database, for `GET /` alone.
 
-It is served by `Http.App.serveEffect` on `Postgres.Database.effectBackendTxnM`: on loops, `cores`
+It is served by `Http.App.serveEffect` on `Postgres.Database.store`: on loops, `cores`
 of them, or as many as the process has CPUs and the pool connections. With `arrive=cheap` every
 request has an `arrive` that does nothing, off its core's thread on one of `offload` threads
 (1 by default, as many as the cores when 0): what running work in IO before a request costs. With
@@ -141,7 +141,7 @@ def main (args : List String) : IO UInt32 := do
       { live := { keys := [⟨0, Hmac.Key.of "benchDb".toUTF8⟩] }
         announcements := some { listen := db.listen } }
     else {}
-  let backend := db.effectBackendTxnM BenchDb liveTables
+  let backend := (db.store BenchDb String liveTables).backend id
   let server : Http.Running ←
     Http.serve (Http.App.serveEffect (router live) backend opts) { config with arrive }
   IO.println s!"listening on {server.port}"

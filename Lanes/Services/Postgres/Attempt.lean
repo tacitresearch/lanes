@@ -22,10 +22,10 @@ open Lanes.Db
 
 namespace Stage
 
-variable {A : Type}
+variable {E A : Type}
 
 /-- The one text of a reply, or how the attempt ends. -/
-def oneText (r : Reply) : Except (Attempt A) String :=
+def oneText (r : Reply) : Except (Attempt E A) String :=
   match Sql.classify r with
   | .rows { rows := [[some v]], .. } => .ok v
   | .rows _ => .error (.error "not one text")
@@ -34,7 +34,7 @@ def oneText (r : Reply) : Except (Attempt A) String :=
   | .error code => .error (.error code)
 
 /-- Whether the statement before `COMMIT` went through, or how the attempt ends. -/
-def through (r : Reply) : Except (Attempt A) Unit :=
+def through (r : Reply) : Except (Attempt E A) Unit :=
   match Sql.classify r with
   | .rows _ => .ok ()
   | .conflict => .error .conflict
@@ -126,44 +126,6 @@ def projectLiveSqlResult (orig : SqlOp) (res : SqlResult) : SqlResult :=
   | .deleteWhere _ _ false _, .rows rs => .count rs.length
   | _, _ => res
 
-/-- Update transaction `Seen` row cache after a `SqlOp` executes under `SERIALIZABLE`. -/
-def seenAfterSqlOp (s : Seen) (o : SqlOp) (res : SqlResult) : Seen :=
-  match o, res with
-  | .get t _, .row (some r) =>
-    (Seen.entry t r :: s).take Seen.seen_max
-  | .scan sc, .rows rs =>
-    (rs.map (Seen.entry sc.table) ++ s).take Seen.seen_max
-  | .insert t r, .bool true | .upsert t r, .bool true
-  | .update t r _, .bool true | .update t r _, .row (some _) =>
-    (Seen.entry t r :: s).take Seen.seen_max
-  | .patch t _ _ _, .row (some r) =>
-    (Seen.entry t r :: s).take Seen.seen_max
-  | .updateWhere t _ _ _ _, .rows rs =>
-    (rs.map (Seen.entry t) ++ s).take Seen.seen_max
-  | _, _ => s
-
-/-- Exact `Change`s produced by one `SqlOp` and its (possibly `RETURNING`-enriched) `SqlResult`. -/
-def sqlOpChanges (seen : Option Seen) (o : SqlOp) (res : SqlResult) : List Change :=
-  let before (t : Table) (k : Row) : Change :=
-    Change.before t (seen.bind (·.change t k)) k
-  match o, res with
-  | .insert t r, .bool true => [Change.ofRow t r]
-  | .upsert t r, .bool true => [Change.ofRow t r, before t (t.keyOf r)]
-  | .update t r _, .bool true | .update t r _, .row (some _) =>
-    [Change.ofRow t r, before t (t.keyOf r)]
-  | .patch t k _ _, .row (some r) => [Change.ofRow t r, before t k]
-  | .patch t k _ _, .bool true => [before t k]
-  | .updateWhere t _ _ _ _, .rows rs =>
-    rs.flatMap fun r => [Change.ofRow t r, before t (t.keyOf r)]
-  | .updateWhere t _ _ _ _, .count n =>
-    if n > 0 then [{ table := t.name, cells := [] }] else []
-  | .delete t k _, .row (some r) => [Change.ofRow t r, before t k]
-  | .delete t k _, .bool true => [before t k]
-  | .deleteWhere t _ _ _, .rows rs => rs.map (Change.ofRow t)
-  | .deleteWhere t _ _ _, .count n =>
-    if n > 0 then [{ table := t.name, cells := [] }] else []
-  | _, _ => []
-
 /-- Fold a batch of `(origOp, execOp, result)` into `(projectedResults, newChanges, newSeen, newSpans)`. -/
 def foldSqlBatch (liveTables : List String) (trackChanges trackSpans : Bool)
     (seen : Option Seen) (ops : List (SqlOp × SqlOp × SqlResult)) :
@@ -171,8 +133,9 @@ def foldSqlBatch (liveTables : List String) (trackChanges trackSpans : Bool)
   let (projsRev, csRev, seen', spRev) :=
     ops.foldl (init := ([], [], seen, [])) fun (ps, cs, sn, sps) (orig, execOp, res) =>
       let proj := projectLiveSqlResult orig res
-      let cs' := if trackChanges then (sqlOpChanges sn execOp res).reverse ++ cs else cs
-      let sn' := sn.map (seenAfterSqlOp · execOp res)
+      let old (t : Table) (key : Row) := sn.bind (·.change t key)
+      let cs' := if trackChanges then (execOp.changes old res res.returned).reverse ++ cs else cs
+      let sn' := sn.map (·.after execOp res res.returned)
       let sps' := if trackSpans then (SqlOp.spans liveTables orig).reverse ++ sps else sps
       (proj :: ps, cs', sn', sps')
   (projsRev.reverse, csRev.reverse, seen', spRev.reverse)
@@ -190,7 +153,7 @@ inductive DbMLiveStage (eff : Effect) (S E α : Type) [Tables S] where
       (version : Option Version)
   | announce (a : α) (spans : List Span) (version : Option Version)
   | commit (a : α) (spans : List Span) (version : Option Version)
-  | rollback (ended : TypedAttempt E (α × Option Version × List Span))
+  | rollback (ended : Attempt E (α × Option Version × List Span))
 
 namespace DbMLiveStage
 
@@ -198,10 +161,10 @@ inductive Step (eff : Effect) (S E α : Type) [Tables S] where
   | send (request : Request) (stage : DbMLiveStage eff S E α)
   | needId (slot : Nat) (k : Int64 → DbM eff S E α) (inTx : Bool)
       (changed : List Change) (seen : Option Seen) (spans : List Span) (version : Option Version)
-  | done (attempt : TypedAttempt E (α × Option Version × List Span))
+  | done (attempt : Attempt E (α × Option Version × List Span))
 
 def stageError {eff : Effect} {S E α : Type} [Tables S] :
-    DbMLiveStage eff S E α → TypedAttempt E (α × Option Version × List Span)
+    DbMLiveStage eff S E α → Attempt E (α × Option Version × List Span)
   | .commit .. => .unknown
   | .rollback ended => ended
   | .snapshot _ | .single .. | .batch .. | .announce .. => .dropped
@@ -211,7 +174,7 @@ def isCommit {eff : Effect} {S E α : Type} [Tables S] : DbMLiveStage eff S E α
   | .snapshot _ | .single .. | .batch .. | .announce .. | .rollback _ => false
 
 def stopped {eff : Effect} {S E α : Type} [Tables S] (inTx : Bool)
-    (ended : TypedAttempt E (α × Option Version × List Span)) : Step eff S E α :=
+    (ended : Attempt E (α × Option Version × List Span)) : Step eff S E α :=
   if !inTx then .done ended
   else match ended with
     | .dropped => .done .dropped
@@ -243,12 +206,12 @@ def advance {eff : Effect} {S E α : Type} [Tables S] (iso : Isolation) (m : Mom
       match if trackChanges then Live.announcement liveTables changed else none with
       | some stmt => .send (.statement stmt) (.announce a spans version)
       | none => .send .commit (.commit a spans version)
-  | .done (.error e) => stopped inTx (.abortedE e)
+  | .done (.error e) => stopped inTx (.aborted e)
   | .needId k => .needId slot k inTx changed seen spans version
   | .batch ops resume =>
     match ops.find? (!·.valid) with
     | some bad =>
-      stopped inTx (.aborted s!"a SQL operation on {bad.table.name} that the schema does not admit")
+      stopped inTx (.refused s!"a SQL operation on {bad.table.name} that the schema does not admit")
     | none =>
       sendOps iso inTx (ops.map fun o => (o, if trackChanges then liveSqlOp liveTables o else o))
         resume slot changed seen spans version
@@ -270,8 +233,8 @@ def next {eff : Effect} {S E α : Type} [Tables S] (iso : Isolation) (m : Moment
     | .ok snap =>
       match Http.Live.version? snap with
       | some ver => advance iso m liveTables false true 0 [] none [] (some ver) t
-      | none => stopped true (.aborted s!"the snapshot {snap} does not read")
-    | .error ended => stopped true (TypedAttempt.ofAttempt ended)
+      | none => stopped true (.refused s!"the snapshot {snap} does not read")
+    | .error ended => stopped true ended
   | .single orig execOp resume slot changed seen spans version, reply =>
     match Sql.replySqlOp (A := α × Option Version × List Span) execOp reply with
     | .ok res =>
@@ -280,8 +243,8 @@ def next {eff : Effect} {S E α : Type} [Tables S] (iso : Isolation) (m : Moment
       match resume projs with
       | .ok t' =>
         advance iso m liveTables trackChanges true slot (changed ++ newCs) seen' (spans ++ newSps) version t'
-      | .error why => stopped true (.aborted why)
-    | .error ended => stopped true (TypedAttempt.ofAttempt ended)
+      | .error why => stopped true (.refused why)
+    | .error ended => stopped true ended
   | .batch pairs resume slot changed seen spans version, reply =>
     match Sql.replyBatch (A := α × Option Version × List Span) (pairs.map (·.2)) reply with
     | .ok ress =>
@@ -291,14 +254,14 @@ def next {eff : Effect} {S E α : Type} [Tables S] (iso : Isolation) (m : Moment
       match resume projs with
       | .ok t' =>
         advance iso m liveTables trackChanges true slot (changed ++ newCs) seen' (spans ++ newSps) version t'
-      | .error why => stopped true (.aborted why)
-    | .error ended => stopped true (TypedAttempt.ofAttempt ended)
+      | .error why => stopped true (.refused why)
+    | .error ended => stopped true ended
   | .announce a spans version, reply =>
     match Stage.through (A := α × Option Version × List Span) reply with
     | .ok () => .send .commit (.commit a spans version)
-    | .error ended => stopped true (TypedAttempt.ofAttempt ended)
+    | .error ended => stopped true ended
   | .commit a spans version, reply =>
-    .done (TypedAttempt.ofAttempt (Sql.committed (a, version, spans) reply))
+    .done (Sql.committed (a, version, spans) reply)
   | .rollback ended, _ => .done ended
 
 /-- No stage waits for the `ROLLBACK` of an attempt that committed. -/
@@ -318,7 +281,7 @@ def Begins (iso : Isolation) : Request → Prop
 
 variable {eff : Effect} {S E α : Type} [Tables S]
 
-theorem stopped_open {inTx : Bool} {ended : TypedAttempt E (α × Option Version × List Span)}
+theorem stopped_open {inTx : Bool} {ended : Attempt E (α × Option Version × List Span)}
     (h : ∀ v, ended ≠ .committed v) : (stopped (eff := eff) (S := S) inTx ended).Open := by
   unfold stopped
   split
@@ -350,7 +313,7 @@ theorem advance_open (iso : Isolation) (m : Moment) (liveTables : List String)
     · exact stopped_open (by simp)
     · exact sendOps_open ..
 
-private theorem stopped_ne_committed {ended : TypedAttempt E (α × Option Version × List Span)}
+private theorem stopped_ne_committed {ended : Attempt E (α × Option Version × List Span)}
     (h : ∀ v, ended ≠ .committed v) {v : α × Option Version × List Span} :
     stopped (eff := eff) (S := S) true ended ≠ .done (.committed v) := by
   cases ended <;> simp_all [stopped]
@@ -407,19 +370,19 @@ theorem advance_begins {iso : Isolation} {m : Moment} {liveTables : List String}
         rintro rfl _
         rfl
 
-private theorem oneText_error {A : Type} {r : Reply} {ended : Attempt A}
+private theorem oneText_error {E A : Type} {r : Reply} {ended : Attempt E A}
     (h : Stage.oneText r = .error ended) : ∀ a, ended ≠ .committed a := by
   intro a
   simp only [Stage.oneText] at h
   split at h <;> cases h <;> simp
 
-private theorem through_error {A : Type} {r : Reply} {ended : Attempt A}
+private theorem through_error {E A : Type} {r : Reply} {ended : Attempt E A}
     (h : Stage.through r = .error ended) : ∀ a, ended ≠ .committed a := by
   intro a
   simp only [Stage.through] at h
   split at h <;> cases h <;> simp
 
-private theorem replySqlOp_error {A : Type} {o : SqlOp} {r : Reply} {ended : Attempt A}
+private theorem replySqlOp_error {E A : Type} {o : SqlOp} {r : Reply} {ended : Attempt E A}
     (h : Sql.replySqlOp o r = .error ended) : ∀ a, ended ≠ .committed a := by
   intro a
   simp only [Sql.replySqlOp] at h
@@ -429,7 +392,7 @@ private theorem replySqlOp_error {A : Type} {o : SqlOp} {r : Reply} {ended : Att
     · cases h; simp
   all_goals (cases h; simp)
 
-private theorem replyBatch_error {A : Type} {ops : List SqlOp} {r : Reply} {ended : Attempt A}
+private theorem replyBatch_error {E A : Type} {ops : List SqlOp} {r : Reply} {ended : Attempt E A}
     (h : Sql.replyBatch ops r = .error ended) : ∀ a, ended ≠ .committed a := by
   intro a
   simp only [Sql.replyBatch] at h
@@ -444,13 +407,6 @@ private theorem replyBatch_error {A : Type} {ops : List SqlOp} {r : Reply} {ende
     · split at h <;> (cases h; simp)
   all_goals (cases h; simp)
 
-private theorem ofAttempt_ne_committed {A : Type} {ended : Attempt A}
-    (h : ∀ a, ended ≠ .committed a) : ∀ a, TypedAttempt.ofAttempt (E := E) ended ≠ .committed a := by
-  intro a
-  cases ended with
-  | committed b => exact absurd rfl (h b)
-  | aborted _ | conflict | dropped | unknown | error _ => simp [TypedAttempt.ofAttempt]
-
 theorem next_open (iso : Isolation) (m : Moment) (liveTables : List String)
     (trackChanges trackSpans : Bool) (stage : DbMLiveStage eff S E α) (reply : Reply) :
     (stage.next iso m liveTables trackChanges trackSpans reply).Open := by
@@ -461,26 +417,26 @@ theorem next_open (iso : Isolation) (m : Moment) (liveTables : List String)
     · split
       · exact advance_open ..
       · exact stopped_open (by simp)
-    · next herr => exact stopped_open (ofAttempt_ne_committed (oneText_error herr))
+    · next herr => exact stopped_open (oneText_error herr)
   | single orig execOp resume slot changed seen spans version =>
     simp only [next]
     split
     · split
       · exact advance_open ..
       · exact stopped_open (by simp)
-    · next herr => exact stopped_open (ofAttempt_ne_committed (replySqlOp_error herr))
+    · next herr => exact stopped_open (replySqlOp_error herr)
   | batch pairs resume slot changed seen spans version =>
     simp only [next]
     split
     · split
       · exact advance_open ..
       · exact stopped_open (by simp)
-    · next herr => exact stopped_open (ofAttempt_ne_committed (replyBatch_error herr))
+    · next herr => exact stopped_open (replyBatch_error herr)
   | announce a spans version =>
     simp only [next]
     split
     · simp [Step.Open, Open]
-    · next herr => exact stopped_open (ofAttempt_ne_committed (through_error herr))
+    · next herr => exact stopped_open (through_error herr)
   | commit a spans version => simp [next, Step.Open]
   | rollback ended => simp [next, Step.Open]
 
@@ -497,40 +453,40 @@ theorem next_committed {iso : Isolation} {m : Moment} {liveTables : List String}
     · split at h
       · exact absurd (advance_committed h) (by simp)
       · exact absurd h (stopped_ne_committed (by simp))
-    · next herr => exact absurd h (stopped_ne_committed (ofAttempt_ne_committed (oneText_error herr)))
+    · next herr => exact absurd h (stopped_ne_committed (oneText_error herr))
   | single orig execOp resume slot changed seen spans version =>
     simp only [next] at h
     split at h
     · split at h
       · exact absurd (advance_committed h) (by simp)
       · exact absurd h (stopped_ne_committed (by simp))
-    · next herr => exact absurd h (stopped_ne_committed (ofAttempt_ne_committed (replySqlOp_error herr)))
+    · next herr => exact absurd h (stopped_ne_committed (replySqlOp_error herr))
   | batch pairs resume slot changed seen spans version =>
     simp only [next] at h
     split at h
     · split at h
       · exact absurd (advance_committed h) (by simp)
       · exact absurd h (stopped_ne_committed (by simp))
-    · next herr => exact absurd h (stopped_ne_committed (ofAttempt_ne_committed (replyBatch_error herr)))
+    · next herr => exact absurd h (stopped_ne_committed (replyBatch_error herr))
   | announce a spans version =>
     simp only [next] at h
     split at h
     · simp at h
-    · next herr => exact absurd h (stopped_ne_committed (ofAttempt_ne_committed (through_error herr)))
+    · next herr => exact absurd h (stopped_ne_committed (through_error herr))
   | commit a spans version =>
     simp only [next, Step.done.injEq] at h
     cases reply with
     | committed =>
-      simp only [Sql.committed, TypedAttempt.ofAttempt, TypedAttempt.committed.injEq] at h
+      simp only [Sql.committed, Attempt.committed.injEq] at h
       subst h
       exact ⟨rfl, rfl⟩
     | error fields =>
       simp only [Sql.committed] at h
       split at h
-      · simp [TypedAttempt.ofAttempt] at h
-      · split at h <;> simp [TypedAttempt.ofAttempt] at h
+      · simp at h
+      · split at h <;> simp at h
     | rows _ | batchRows _ | rolledBack | tooLarge | unknown | stale _ | refused _ =>
-      simp [Sql.committed, TypedAttempt.ofAttempt] at h
+      simp [Sql.committed] at h
   | rollback ended =>
     simp only [next, Step.done.injEq] at h
     subst h

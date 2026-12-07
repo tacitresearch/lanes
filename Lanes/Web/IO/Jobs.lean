@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Web.IO.Client
+public import Lanes.Web.CoresTypes
 public import Lanes.Db.Lease
 public import Lanes.Lib.Net.IO.Hint
 
@@ -41,32 +42,27 @@ namespace Lanes.Db
 
 open Std Std.Async Lanes.Db.Jobs
 
-/-- What performs a program's steps: the store's transactions and queries by kind (as
-`Database.runTxn` and `Database.runQuery` take them), and the outside call under its deadline. -/
-structure Performer (S : Type) [Tables S] (E Q A : Type) where
-  txn : ∀ {β : Type}, String → TxnME S E β → Async (Outcome E β)
-  query : ∀ {β : Type}, String → QueryME S E β → Async (Outcome E β)
-  call : Q → Nat → Async (Rpc.Reply A)
-
-/-- Perform the program's steps in order. A step that throws is answered `unknown`. -/
-def Program.perform {S E Q A R : Type} [Tables S] (io : Performer S E Q A) (kind : String) :
-    Program S E Q A R → Async R
+/-- Perform the program's steps in order: its transactions and queries on `store`, counted
+under `kind`, and each outside call by `call`, under its deadline. A step that throws is answered
+`unknown`. -/
+def Program.perform {S E Q A R : Type} [Tables S] (store : Store S E)
+    (call : Q → Nat → Async (Rpc.Reply A)) (kind : String) : Program S E Q A R → Async R
   | .done result => pure result
   | .query q k => do
-    let outcome ← match ← observing (io.query kind q) with
+    let outcome ← match ← observing (store.query kind q) with
       | .ok o => pure o
       | .error e => pure (.unknown (toString e))
-    perform io kind (k outcome)
+    perform store call kind (k outcome)
   | .txn t k => do
-    let outcome ← match ← observing (io.txn kind t) with
+    let outcome ← match ← observing (store.txn kind t) with
       | .ok o => pure o
       | .error e => pure (.unknown (toString e))
-    perform io kind (k outcome)
+    perform store call kind (k outcome)
   | .call request deadline_ms k => do
-    let reply ← match ← observing (io.call request deadline_ms) with
+    let reply ← match ← observing (call request deadline_ms) with
       | .ok r => pure r
       | .error _ => pure .unknown
-    perform io kind (k reply)
+    perform store call kind (k reply)
 
 structure Worker where
   private stopping : IO.Ref Bool
@@ -77,11 +73,12 @@ def Lease.Start.kind {W : Type} : Lease.Start W → String
   | .round _ => "jobs.claim"
   | .attempt _ => "jobs.finish"
 
-/-- Start a worker of `program` (`Lease.program`): a round whenever `Lease.next` allows one, at
+/-- Start a worker of `program` (`Lease.program`) on `store`: a round whenever `Lease.next` allows one, at
 most every `poll_ms` while rounds find nothing, and a task for each start `Lease.follow` gives. -/
 def Worker.start {S E W A : Type} [Tables S] (cfg : Jobs.Config)
     (program : Lease.Start W → Program S E (Lease.Call W) A (Lease.Result W))
-    (io : Performer S E (Lease.Call W) A) (poll_ms : Nat := 1000) : Async Worker := do
+    (store : Store S E) (call : Lease.Call W → Nat → Async (Rpc.Reply A)) (poll_ms : Nat := 1000) :
+    Async Worker := do
   let stopping ← IO.mkRef false
   let wake ← Lanes.Hint.new
   let inFlight ← IO.mkRef ([] : List (Nat × Lease.Start W))
@@ -99,7 +96,7 @@ def Worker.start {S E W A : Type} [Tables S] (cfg : Jobs.Config)
       if let some round := Lease.next cfg ((← inFlight.get).map (·.2)) then ended none [round]
       for (id, start) in ← ready.modifyGet fun l => (l, []) do
         let work : Async Unit := do
-          let followers ← match ← observing ((program start).perform io start.kind) with
+          let followers ← match ← observing ((program start).perform store call start.kind) with
             | .ok result => pure (Lease.follow result)
             | .error _ => pure []
           ended (some id) followers

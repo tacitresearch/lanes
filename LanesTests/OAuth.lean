@@ -658,7 +658,7 @@ def runOAuthExt (signIn : SignIn) : ∀ {β : Type}, OAuthExt β → IO β
 def serveOAuth (signIn : SignIn) : Async Http.Running := do
   let mem ← Db.Memory.Database.new
   Http.serve
-    (Http.App.serveEffect oauthRouter (mem.effectBackendTxnM (S := OAuthDummyDb))
+    (Http.App.serveEffect oauthRouter ((mem.store OAuthDummyDb String).backend id)
       (opts := { runExt := runOAuthExt signIn }))
     { port := 0, cores := 1 }
 

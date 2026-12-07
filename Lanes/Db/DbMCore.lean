@@ -17,7 +17,7 @@ their SQL agrees with their Lean semantics (`ReadSpec.Sound`, `WriteSpec.Sound`)
 ASTs (`WhereClause`, `OrderBy`, `SetClause`, `KeysetCursor`) built from `ColOf`, `TableRef` lenses
 carrying `TableCodec` and their place in `Tables.Rep`, `Moment`/`nowMs`, lazy retry-memoized
 `freshId`, read-only applicative `both` pipelining, and the indexed write interface
-(`CmdHandlerE`, `TypedStoreE`, `TypedRunnerE`). `Lanes/Db/DbM.lean` builds the operations;
+(`CmdHandlerE`, `TypedRunnerE`). `Lanes/Db/DbM.lean` builds the operations;
 weakest preconditions, `db_wp` and `DbM.runViaSql_eq_run` live in `Lanes/Db/DbMSound.lean`.
 -/
 
@@ -681,38 +681,6 @@ inductive SqlError (E : Type) where
   | sql (msg : String)
   deriving DecidableEq, Repr, Hashable
 
-/-- One attempt outcome of a typed-error `DbM eff Db E A` on a live SQL connection. -/
-inductive TypedAttempt (E A : Type) where
-  | committed (a : A)
-  | abortedE (e : E)
-  | aborted (why : String)
-  | conflict
-  | dropped
-  | unknown
-  | error (code : String)
-  deriving DecidableEq, Repr, Hashable
-
-namespace TypedAttempt
-
-def toAttempt {E A : Type} : TypedAttempt E A → Attempt A
-  | .committed a => .committed a
-  | .abortedE _ => .aborted "aborted"
-  | .aborted why => .aborted why
-  | .conflict => .conflict
-  | .dropped => .dropped
-  | .unknown => .unknown
-  | .error code => .error code
-
-def ofAttempt {E A : Type} : Attempt A → TypedAttempt E A
-  | .committed a => .committed a
-  | .aborted why => .aborted why
-  | .conflict => .conflict
-  | .dropped => .dropped
-  | .unknown => .unknown
-  | .error code => .error code
-
-end TypedAttempt
-
 namespace DbM
 
 def bind {eff : Effect} {Db E α β : Type} [Tables Db] :
@@ -926,14 +894,6 @@ structure CmdHandlerE (Db E : Type) [Tables Db] (Cmd : Type → Type) where
   run : ∀ {R : Type}, Cmd R → TxnME Db E R
 
 abbrev CmdHandler (Db : Type) [Tables Db] (Cmd : Type → Type) := CmdHandlerE Db String Cmd
-
-/-- A live typed store over concrete database `Db`, typed abort error `E`, and indexed write
-GADT `Cmd : Type → Type`, returning 4-way `Db.Outcome E α` (`ok`/`aborted`/`failed`/`unknown`). -/
-structure TypedStoreE (Db E : Type) [Tables Db] (Cmd : Type → Type) where
-  query : ∀ {α : Type}, QueryME Db E α → Std.Async.Async (Outcome E α)
-  exec : ∀ {R : Type}, Cmd R → Std.Async.Async (Outcome E R)
-
-abbrev TypedStore (Db : Type) [Tables Db] (Cmd : Type → Type) := TypedStoreE Db String Cmd
 
 /-- Pure deterministic state of a typed-error store (for tests, loopback, and model checking). -/
 structure TypedRunnerE (Db E : Type) [Tables Db] (Cmd : Type → Type) where

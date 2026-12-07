@@ -439,36 +439,36 @@ def testCallFlow : Bool :=
   let cfg : CallFlow.Config := {
     attempts_max := 3, backoff_ms := 10, backoffMax_ms := 25, deadline_ms := some 100 }
   let s0 : CallFlow.RetryState := { started_ms := 1000 }
-  let d1 := CallFlow.decide cfg s0 1005 0 (.conflict : Attempt Nat)
+  let d1 := CallFlow.decide cfg s0 1005 0 (.conflict : Attempt String Nat)
   let ok1 := match d1 with
     | .retry w s1 => w == 5 && s1.attempt == 1
     | .done _ => false
   let s1 : CallFlow.RetryState := { started_ms := 1000, attempt := 1 }
-  let d2 := CallFlow.decide cfg s1 1020 3 (.dropped : Attempt Nat)
+  let d2 := CallFlow.decide cfg s1 1020 3 (.dropped : Attempt String Nat)
   let ok2 := match d2 with
     | .retry w s2 => w ≤ cfg.backoffMax_ms && w == 13 && s2.attempt == 2
     | .done _ => false
   -- At the attempts_max bound: 3rd attempt (attempt := 2) ends instead of retrying.
   let sAtBound : CallFlow.RetryState := { started_ms := 1000, attempt := cfg.attempts_max - 1 }
-  let dBound := CallFlow.decide cfg sAtBound 1030 0 (.conflict : Attempt Nat)
+  let dBound := CallFlow.decide cfg sAtBound 1030 0 (.conflict : Attempt String Nat)
   let okBound := match dBound with
     | .done (.failed .conflict) => true
     | _ => false
   -- Exponential wait past backoffMax_ms is clamped to backoffMax_ms.
   let bigCfg : CallFlow.Config := { attempts_max := 10, backoff_ms := 20, backoffMax_ms := 30 }
-  let dCap := CallFlow.decide bigCfg { started_ms := 0, attempt := 5 } 0 15 (.conflict : Attempt Nat)
+  let dCap := CallFlow.decide bigCfg { started_ms := 0, attempt := 5 } 0 15 (.conflict : Attempt String Nat)
   let okCap := match dCap with
     | .retry w _ => w == bigCfg.backoffMax_ms
     | .done _ => false
   -- Deadline expiry stops retrying even with attempts remaining.
-  let dExp := CallFlow.decide cfg s0 1100 0 (.conflict : Attempt Nat)
+  let dExp := CallFlow.decide cfg s0 1100 0 (.conflict : Attempt String Nat)
   let okExp := match dExp with
     | .done (.failed .conflict) => true
     | _ => false
   -- Committed and unknown never retry.
   let okDone :=
-    (CallFlow.decide cfg s0 1000 0 (.committed 7) == .done (.committed 7))
-      && (CallFlow.decide cfg s0 1000 0 (.unknown : Attempt Nat) == .done .unknown)
+    (CallFlow.decide (E := String) cfg s0 1000 0 (.committed 7) == .done (.ok 7))
+      && (CallFlow.decide cfg s0 1000 0 (.unknown : Attempt String Nat) == .done (.unknown Outcome.lostCommit))
   -- Lazy retry-memoized freshId: record once, replay same id on retry.
   let sRec := CallFlow.recordId s0 42
   let okMemo := (CallFlow.takeId s0 0 == none) && (CallFlow.takeId sRec 0 == some 42)
@@ -864,7 +864,7 @@ def live : IO (List (String × Bool)) := do
   let mut enqOk := true
   for i in [:totalJobs] do
     let w : MailJob := { recipient := s!"u{i}@example.com", priority := Int64.ofNat i }
-    let res ← mem.runTxn (mailQueue.enqueueM mailRef s!"job-{i}" w 0)
+    let res ← ((mem.store _ _).txn "txn" (mailQueue.enqueueM mailRef s!"job-{i}" w 0)).block
     match res with
     | .ok (.added _) => pure ()
     | _ => enqOk := false
@@ -872,11 +872,10 @@ def live : IO (List (String × Bool)) := do
   let perform (_ : Db.Lease.Call MailJob) (_ : Nat) : Std.Async.Async (Rpc.Reply Bool) := do
     doneCount.modify (· + 1)
     return .answer true
-  let io : Db.Performer _ String (Db.Lease.Call MailJob) Bool :=
-    { txn := fun kind t => mem.runTxn t kind, query := fun kind q => mem.runQuery q kind, call := perform }
   let t0 ← IO.monoMsNow
   let .ok worker ← IO.wait (← (Db.Worker.start cfg.jobs
-      (Db.Lease.program mailQueue mailRef cfg fun _ _ => return ()) io (poll_ms := 1000)).asTask)
+      (Db.Lease.program mailQueue mailRef cfg fun _ _ => return ()) (mem.store _ String) perform
+      (poll_ms := 1000)).asTask)
     | return [("jobs worker DbM: starts worker", false)]
   let finishedInTime ← do
     let mut ok := false
@@ -889,7 +888,7 @@ def live : IO (List (String × Bool)) := do
   let elapsed_ms := (← IO.monoMsNow) - t0
   let _ ← IO.wait (← worker.stop.asTask)
   let finalDone ← doneCount.get
-  let remainingDue ← mem.runQuery (mailQueue.listDueM (E := String) mailRef 9999999999999 64)
+  let remainingDue ← ((mem.store _ _).query "query" (mailQueue.listDueM (E := String) mailRef 9999999999999 64)).block
   let noneDue := match remainingDue with
     | .ok [] => true
     | _ => false

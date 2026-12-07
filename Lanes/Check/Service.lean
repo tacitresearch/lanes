@@ -35,19 +35,17 @@ def said {eff : Effect} {S E β : Type} [Tables S] (t : DbM eff S E β) (db : S)
   | .ok (a, _, _) => .ok a
   | .error e => .aborted e
 
-def failedWhy : String := Failure.conflict.describe
-def unknownWhy : String := "commit outcome unknown"
 
 def rest {S E Q A R : Type} [Tables S] : List (Seen S A) → Program S E Q A R → Program S E Q A R
   | [], t => t
   | saw :: seen, t =>
     match t, saw with
     | .query q k, .ran db moment firstId => rest seen (k (said q db moment firstId))
-    | .query _ k, .failed => rest seen (k (.failed failedWhy))
-    | .query _ k, .unknown => rest seen (k (.unknown unknownWhy))
+    | .query _ k, .failed => rest seen (k (.failed .conflict))
+    | .query _ k, .unknown => rest seen (k (.unknown Outcome.lostCommit))
     | .txn c k, .ran db moment firstId => rest seen (k (said c db moment firstId))
-    | .txn _ k, .failed => rest seen (k (.failed failedWhy))
-    | .txn _ k, .unknown => rest seen (k (.unknown unknownWhy))
+    | .txn _ k, .failed => rest seen (k (.failed .conflict))
+    | .txn _ k, .unknown => rest seen (k (.unknown Outcome.lostCommit))
     | .call _ _ k, .replied reply => rest seen (k reply)
     | .done r, _ => .done r
     | .query q k, .replied _ => .query q k
