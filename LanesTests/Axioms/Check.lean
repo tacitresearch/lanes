@@ -141,6 +141,27 @@ import Lanes.Semantics
 /-- info: 'Lanes.Check.Service.Routes.task_front' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Check.Service.Routes.task_front
 
+/-- info: 'Lanes.Check.Service.within' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Check.Service.within
+
+/-- info: 'Lanes.Check.Service.tasks_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Check.Service.tasks_le
+
+/-- info: 'Lanes.Check.Service.next_owed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Check.Service.next_owed
+
+/-- info: 'Lanes.Check.Service.startable_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Check.Service.startable_iff
+
+/-- info: 'Lanes.Check.Service.eventSteps_fits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Check.Service.eventSteps_fits
+
+/-- info: 'Lanes.Check.Service.tickSteps_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Check.Service.tickSteps_iff
+
+/-- info: 'Lanes.Check.Service.Routes.serving_mint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Check.Service.Routes.serving_mint
+
 -- Lanes.Check.ServiceStoreSound
 /-- info: 'Lanes.Check.Service.refines_store' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Check.Service.refines_store

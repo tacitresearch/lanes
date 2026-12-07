@@ -31,6 +31,11 @@ the mutant and asserted nothing: it is reported as HUNG or CRASHED, apart from t
 is a test to write. The gate fails on a mutant that survives, on one that only hangs, and on
 one whose text is no longer in the file.
 
+A hang has two deadlines. `lanesTest` runs its groups of tests under `LANES_TEST_LIMIT_S`
+(`GROUP_LIMIT_S` here), reports a group that has not ended as a failure that names it, and goes
+on: the mutant is HUNG with the group's name, soon after that limit. A run that still does not
+end, as one of `lanesCheck` whose search no longer ends, is killed at the check's `limit_s`.
+
 This is a list of known ways to break trusted code, each caught. It is not a measure of what
 the tests cover: each row of TRUSTED.md says what its tests check and what they do not.
 
@@ -58,11 +63,13 @@ also `lanesCheck`. Each mutant ends as one of these:
   disk, memory), or failed with no Lean error at a line (a linker error). It is an error of the
   run and is never counted as a kill.
 - SURVIVED, HUNG, CRASHED: as above. A survivor is a line no theorem and no test notices; it is
-  printed with the claims that rest on its file.
+  printed with the claims that rest on its file. A hang is a mutant a proof should fail: where
+  the count or the search it leaves unbounded is a measure, a theorem that the measure falls.
 
 `--minutes` stops a shard when its time is spent, and the report says how many of the mutants
 were run. `--collect-generated` fails when the report of one of the `--shards` is missing or
-did not finish, on a baseline that did not pass, and on an error; never on a survivor. A run
+did not finish, on a baseline that did not pass, on an error, and on a mutant that only
+hangs; never on a survivor. A run
 that is sent SIGTERM or SIGHUP writes back the file it mutated before it ends.
 """
 import contextlib
@@ -440,25 +447,28 @@ MUTANTS = [
 ]
 
 
-# `limit_s` is when a run that has not ended counts as hung: well above how long the check takes
-# on the code as it is (`lanesTest` takes about two minutes on a busy machine), since a mutant
-# that delays timers makes every run that waits for one slower.
+# A group of tests that has not ended after `GROUP_LIMIT_S` is reported by `lanesTest` itself, by
+# name; the longest group takes about a minute and a half on a busy machine. `limit_s` is when a
+# run that has not ended is killed: well above how long the check takes on the code as it is
+# (`lanesTest` takes about three minutes on a busy machine), since a mutant that delays timers
+# makes every run that waits for one slower.
+GROUP_LIMIT_S = 180
+TESTS = f"LANES_TEST_LIMIT_S={GROUP_LIMIT_S} ./.lake/build/bin/lanesTest"
 CHECKS = {
-    "lanesTest": dict(cwd=".", build="lake build lanesTest",
-                      run="./.lake/build/bin/lanesTest", limit_s=360),
+    "lanesTest": dict(cwd=".", build="lake build lanesTest", run=TESTS, limit_s=360),
     # The same tests beside a PostgreSQL with TLS made for the run, as the nightly services
     # workflow runs them; without PostgreSQL it fails, and the baseline stops the run.
     "postgres": dict(cwd=".", build="lake build lanesTest",
-                     run="scripts/with-postgres --tls ./.lake/build/bin/lanesTest", limit_s=420),
+                     run=f"scripts/with-postgres --tls env {TESTS}", limit_s=420),
 }
 
 # Every proof and gate, then the tests: what a mutant against a theorem must fail. A build that
 # has not ended after `build_limit_s` is an error of the run, not a kill.
 PROOFS = dict(cwd=".", build="lake build && lake build lanesTest",
-              run="./.lake/build/bin/lanesTest", limit_s=360, build_limit_s=3600)
+              run=TESTS, limit_s=360, build_limit_s=3600)
 # A mutant of the model checker must also fail its larger checks.
 PROOFS_AND_CHECKS = dict(PROOFS, build="lake build && lake build lanesTest lanesCheck",
-                         run="./.lake/build/bin/lanesTest && ./.lake/build/bin/lanesCheck",
+                         run=f"{TESTS} && ./.lake/build/bin/lanesCheck",
                          limit_s=480)
 
 
@@ -486,6 +496,8 @@ INFRASTRUCTURE = re.compile(
     r"|Read-only file system|Input/output error|exited with code (?:13[4-9]|1[4-9]\d|2\d\d)"
     r"|signal \d+|Killed", re.I)
 PROOF_KINDS = ("theorem", "lemma", "example", "#")
+# The failure `lanesTest` reports for a group of tests that did not end (`LanesTests.Live.bounded`).
+HUNG_GROUP = re.compile(r": not ended after \d+ ms$")
 
 
 def sources(module):
@@ -693,7 +705,7 @@ def run_generated(args, value):
 def collect_generated(args):
     """Prints what the shards found, the mutants nothing noticed with the claims of their
     files. Fails when a shard's report is missing or incomplete, on a baseline that did not
-    pass, and on an error of the run; never on a survivor."""
+    pass, on an error of the run, and on a mutant that only hangs; never on a survivor."""
     if "--shards" not in args or args.index("--shards") + 1 == len(args):
         sys.exit("--collect-generated needs --shards n")
     k = args.index("--shards")
@@ -730,11 +742,13 @@ def collect_generated(args):
 
     def n(how):
         return counts.get(how, 0)
+    if n("hung"):
+        print(f"{n('hung')} only hang, named above as HUNG: each is a theorem or a test to write")
     print(f"mutants against theorems: {sum(counts.values())} of {total} run; "
           f"{n('proved')} killed by a proof, {n('nobuild')} by another definition that no "
           f"longer builds, {n('failed')} by a test, {n('passed')} survived, {n('hung')} only "
           f"hang, {n('crashed')} only crash, {n('invalid')} invalid, {n('error')} errors of the run")
-    sys.exit(1 if problems else 0)
+    sys.exit(1 if problems or n("hung") else 0)
 
 
 WORDS = {
@@ -810,13 +824,17 @@ def verdict(check):
     # `FAIL (test) name`, as `Testing.report` prints it, or `FAIL name`.
     failed = [re.sub(r"^\(\w+\) ", "", line[5:]) for line in out.splitlines()
               if line.startswith("FAIL ")]
-    asserted = [name for name in failed if ": threw " not in name]
+    hung = [name for name in failed if HUNG_GROUP.search(name)]
+    asserted = [name for name in failed if ": threw " not in name and name not in hung]
     if asserted:
         more = f", and {len(failed) - 1} more" if len(failed) > 1 else ""
         hang = f"; the run then hung past {check['limit_s']} s" if code is None else ""
+        hang = hang or (f"; {hung[0]}" if hung else "")
         return "failed", f"FAIL {asserted[0]}{more}{hang}"
     if code is None:
         return "hung", f"no test failed and the run had not ended after {check['limit_s']} s"
+    if hung:
+        return "hung", f"no test failed and a group of tests did not end ({hung[0]})"
     if failed:
         return "crashed", f"no test failed and one threw ({failed[0]})"
     if code != 0:

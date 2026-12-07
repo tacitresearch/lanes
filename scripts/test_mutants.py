@@ -121,6 +121,11 @@ class Collect(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("SURVIVED", out)
 
+    def test_a_hang_fails_with_the_mutant_named(self):
+        code, out = self.collect([shard_report("1/2", "hung"), shard_report("2/2")])
+        self.assertEqual(code, 1)
+        self.assertIn("HUNG     A.lean:1/2", out)
+
     def test_a_missing_shard_fails(self):
         code, out = self.collect([shard_report("1/2")])
         self.assertEqual(code, 1)
@@ -231,9 +236,27 @@ class ListedMutants(unittest.TestCase):
             self.assertEqual(mutants.verdict(build("echo 'No space left on device'; exit 1"))[0], "error")
             self.assertEqual(mutants.verdict(build("sleep 30", limit_s=1))[0], "error")
 
+    def test_a_group_of_tests_that_did_not_end_is_a_hang_with_its_name(self):
+        def ends(script):
+            return mutants.verdict(dict(cwd=".", build="true", run=script, limit_s=60))
+        group = "echo 'FAIL (test) live store: not ended after 180000 ms'; exit 1"
+        with directory(FILES):
+            self.assertEqual(ends(group), ("hung", "no test failed and a group of tests did not end "
+                                                   "(live store: not ended after 180000 ms)"))
+            how, word = ends("echo 'FAIL (test) a: b'; " + group)
+            self.assertEqual(how, "failed")
+            self.assertIn("live store: not ended after 180000 ms", word)
+            self.assertEqual(mutants.verdict(dict(cwd=".", build="true", run="sleep 30",
+                                                  limit_s=1))[0], "hung")
+
+    def test_every_check_runs_the_tests_under_the_group_limit(self):
+        for check in (*mutants.CHECKS.values(), mutants.PROOFS, mutants.PROOFS_AND_CHECKS):
+            self.assertIn(f"LANES_TEST_LIMIT_S={mutants.GROUP_LIMIT_S} ", check["run"])
+            self.assertLess(mutants.GROUP_LIMIT_S, check["limit_s"])
+
     def test_collect_fails_on_crashed_and_error(self):
         entries = [("m1", "A.lean", "a", "b", "lanesTest")]
-        for bad in ("crashed", "error"):
+        for bad in ("crashed", "error", "hung"):
             report = dict(baseline=[], verdicts=[dict(name="m1", how=bad, word="boom")])
             with directory({"v.json": json.dumps(report)}) as root:
                 with contextlib.redirect_stdout(io.StringIO()):
