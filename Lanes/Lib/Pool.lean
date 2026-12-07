@@ -23,7 +23,9 @@ broke, or is in a state the next client must not see) is closed and never handed
 before. A connection is opened only for a client waiting that no connection being opened will
 serve, so a failing server is not asked again and again: each failure refuses the oldest client
 waiting. A connection idle in the pool is not watched; one that broke there is found when it
-is used, handed back as not reusable, and closed.
+is used, handed back as not reusable, and closed. A pool told `close` refuses who waits and
+whoever asks from then on, hands out and opens nothing more (`Pool.closed_quiet`), and closes
+its idle connections and each connection that opens or is handed back after.
 -/
 @[expose] public section
 
@@ -52,6 +54,8 @@ inductive Event where
   | checkin (conn : Nat) (reusable : Bool)
   /-- The client's deadline passed. -/
   | expire (client : Nat)
+  /-- The pool is closed, for good. -/
+  | close
   deriving DecidableEq, Repr
 
 inductive Action where
@@ -68,6 +72,7 @@ structure State where
   opening : Nat := 0
   /-- Oldest first. -/
   waiting : List Nat := []
+  closed : Bool := false
   deriving DecidableEq, Repr, Hashable
 
 namespace State
@@ -123,12 +128,31 @@ private def onExpire (p : State) (w : Nat) : State × List Action :=
   if w ∈ p.waiting then ({ p with waiting := p.waiting.filter (· ≠ w) }, [.refuse w .timeout])
   else (p, [])
 
-@[no_expose] def step (p : State) : Event → State × List Action
+private def onClose (p : State) : State × List Action :=
+  ({ p with closed := true, idle := [], waiting := [] },
+    p.waiting.map (.refuse · .unavailable) ++ p.idle.map .close)
+
+/-- A closed pool: who asks is refused, and a connection that opens or is handed back is
+closed. -/
+private def whenClosed (p : State) : Event → State × List Action
+  | .checkout w => (p, [.refuse w .unavailable])
+  | .expire w => onExpire p w
+  | .opened c => ({ p with opening := p.opening - 1 }, [.close c])
+  | .failed => ({ p with opening := p.opening - 1 }, [])
+  | .checkin c _ =>
+    ({ p with busy := p.busy.filter (· ≠ c), idle := p.idle.filter (· ≠ c) }, [.close c])
+  | .close => onClose p
+
+private def whileOpen (p : State) : Event → State × List Action
   | .checkout w => onCheckout cfg p w
   | .opened c => onOpened p c
   | .failed => onFailed cfg p
   | .checkin c reusable => onCheckin cfg p c reusable
   | .expire w => onExpire p w
+  | .close => onClose p
+
+@[no_expose] def step (p : State) (e : Event) : State × List Action :=
+  if p.closed then whenClosed p e else whileOpen cfg p e
 
 def run (p : State) : List Event → State × List Action
   | [] => (p, [])
@@ -166,12 +190,32 @@ theorem length_filter_ne {l : List Nat} {c : Nat} (h : c ∈ l) :
 theorem length_filter_le (l : List Nat) (c : Nat) : (l.filter (· ≠ c)).length ≤ l.length :=
   List.length_filter_le _ _
 
+private theorem whenClosed_size (p : State) (e : Event) : (whenClosed p e).1.size ≤ p.size := by
+  cases e with
+  | checkin c _ =>
+    have := length_filter_le p.busy c
+    have := length_filter_le p.idle c
+    simp only [whenClosed, State.size]
+    omega
+  | expire w =>
+    simp only [whenClosed, onExpire]
+    split <;> simp [State.size]
+  | checkout | opened | failed | close =>
+    simp only [whenClosed, onClose, State.size, List.length_nil] <;> omega
+
 /-- No step opens more than `max` connections. -/
 theorem step_size (p : State) (e : Event) (h : p.size ≤ cfg.max) :
     (step cfg p e).1.size ≤ cfg.max := by
+  unfold step
+  split
+  · exact Nat.le_trans (whenClosed_size p e) h
   cases e with
+  | close =>
+    simp only [whileOpen, onClose, State.size] at h ⊢
+    simp only [List.length_nil]
+    omega
   | checkout w =>
-    simp only [step, onCheckout]
+    simp only [whileOpen, onCheckout]
     split
     · simp only [State.size] at h ⊢
       simp_all
@@ -180,14 +224,14 @@ theorem step_size (p : State) (e : Event) (h : p.size ≤ cfg.max) :
       · exact h
       · exact refill_size cfg _ (by simpa [State.size] using h)
   | opened c =>
-    simp only [step, onOpened]
+    simp only [whileOpen, onOpened]
     split
     · exact h
     · rw [hand_size]
       simp only [State.size] at h ⊢
       omega
   | failed =>
-    simp only [step, onFailed]
+    simp only [whileOpen, onFailed]
     split
     · exact h
     · split
@@ -195,7 +239,7 @@ theorem step_size (p : State) (e : Event) (h : p.size ≤ cfg.max) :
       · simp only [State.size] at h ⊢
         omega
   | checkin c reusable =>
-    simp only [step, onCheckin]
+    simp only [whileOpen, onCheckin]
     split
     · split
       · rw [hand_size]
@@ -211,7 +255,7 @@ theorem step_size (p : State) (e : Event) (h : p.size ≤ cfg.max) :
         omega
       · exact h
   | expire w =>
-    simp only [step, onExpire]
+    simp only [whileOpen, onExpire]
     split
     · exact h
     · exact h
@@ -225,9 +269,19 @@ theorem run_size (p : State) (events : List Event) (h : p.size ≤ cfg.max) :
 
 theorem step_waiting (p : State) (e : Event) (h : p.waiting.length ≤ cfg.waiting_max) :
     (step cfg p e).1.waiting.length ≤ cfg.waiting_max := by
+  unfold step
+  split
+  · cases e with
+    | expire w =>
+      simp only [whenClosed, onExpire]
+      split
+      · exact Nat.le_trans (length_filter_le _ _) h
+      · exact h
+    | checkout | opened | failed | checkin | close => first | exact h | simp [whenClosed, onClose]
   cases e with
+  | close => simp [whileOpen, onClose]
   | checkout w =>
-    simp only [step, onCheckout]
+    simp only [whileOpen, onCheckout]
     split
     · exact h
     · split
@@ -236,7 +290,7 @@ theorem step_waiting (p : State) (e : Event) (h : p.waiting.length ≤ cfg.waiti
         simp only [List.length_append, List.length_singleton]
         omega
   | opened c =>
-    simp only [step, onOpened]
+    simp only [whileOpen, onOpened]
     split
     · exact h
     · unfold hand
@@ -248,7 +302,7 @@ theorem step_waiting (p : State) (e : Event) (h : p.waiting.length ≤ cfg.waiti
         omega
       · exact h
   | failed =>
-    simp only [step, onFailed]
+    simp only [whileOpen, onFailed]
     split
     · exact h
     · split
@@ -258,7 +312,7 @@ theorem step_waiting (p : State) (e : Event) (h : p.waiting.length ≤ cfg.waiti
         omega
       · exact h
   | checkin c reusable =>
-    simp only [step, onCheckin]
+    simp only [whileOpen, onCheckin]
     split
     · split
       · unfold hand
@@ -275,7 +329,7 @@ theorem step_waiting (p : State) (e : Event) (h : p.waiting.length ≤ cfg.waiti
         exact h
       · exact h
   | expire w =>
-    simp only [step, onExpire]
+    simp only [whileOpen, onExpire]
     split
     · exact Nat.le_trans (length_filter_le _ _) h
     · exact h
@@ -301,9 +355,17 @@ private theorem refill_out {p : State} {c : Nat} (h : Out p c) :
 theorem step_out (p : State) (e : Event) {c : Nat} (h : Out p c) (he : e ≠ .opened c) :
     Out (step cfg p e).1 c ∧ ∀ w, .give w c ∉ (step cfg p e).2 := by
   obtain ⟨hi, hb⟩ := h
+  unfold step
+  split
+  · cases e with
+    | expire w =>
+      simp only [whenClosed, onExpire]
+      split <;> simp_all [Out]
+    | checkout | opened | failed | checkin | close => simp_all [whenClosed, onClose, Out]
   cases e with
+  | close => simp_all [whileOpen, onClose, Out]
   | checkout w =>
-    simp only [step, onCheckout]
+    simp only [whileOpen, onCheckout]
     split
     · rename_i d rest hd
       have : d ≠ c := fun hdc => hi (by simp [hd, hdc])
@@ -313,13 +375,13 @@ theorem step_out (p : State) (e : Event) {c : Nat} (h : Out p c) (he : e ≠ .op
       · exact refill_out cfg ⟨hi, hb⟩
   | opened d =>
     have hd : c ≠ d := fun h => he (by rw [h])
-    simp only [step, onOpened]
+    simp only [whileOpen, onOpened]
     split
     · simp_all [Out]
     · unfold hand
       split <;> simp_all [Out]
   | failed =>
-    simp only [step, onFailed]
+    simp only [whileOpen, onFailed]
     split
     · simp_all [Out]
     · split
@@ -328,7 +390,7 @@ theorem step_out (p : State) (e : Event) {c : Nat} (h : Out p c) (he : e ≠ .op
         exact ⟨h1, by simpa using h2⟩
       · simp_all [Out]
   | checkin d reusable =>
-    simp only [step, onCheckin]
+    simp only [whileOpen, onCheckin]
     split
     · split
       · have : c ≠ d := fun hdc => hb (hdc ▸ ‹d ∈ p.busy›)
@@ -342,12 +404,15 @@ theorem step_out (p : State) (e : Event) {c : Nat} (h : Out p c) (he : e ≠ .op
         exact ⟨h1, by simpa using h2⟩
       · simp_all [Out]
   | expire w =>
-    simp only [step, onExpire]
+    simp only [whileOpen, onExpire]
     split <;> simp_all [Out]
 
 /-- A connection handed back as not reusable is out of the pool. -/
 theorem checkin_out (p : State) (c : Nat) : Out (step cfg p (.checkin c false)).1 c := by
-  simp only [step, onCheckin, Bool.false_eq_true, ↓reduceIte]
+  unfold step
+  split
+  · simp [whenClosed, Out]
+  simp only [whileOpen, onCheckin, Bool.false_eq_true, ↓reduceIte]
   split
   · exact (refill_out cfg (p := { p with busy := p.busy.filter (· ≠ c), idle := p.idle.filter (· ≠ c) })
       (c := c) ⟨by simp, by simp⟩).1
@@ -374,12 +439,55 @@ theorem never_again (p : State) (c : Nat) (rest : List Event) (he : ∀ e ∈ re
   intro w hw
   simp only [run, List.mem_append] at hw
   rcases hw with hw | hw
-  · simp only [step, onCheckin, Bool.false_eq_true, ↓reduceIte] at hw
+  · unfold step at hw
+    split at hw
+    · simp [whenClosed] at hw
+    simp only [whileOpen, onCheckin, Bool.false_eq_true, ↓reduceIte] at hw
     split at hw
     · simp only [List.mem_cons, reduceCtorEq, false_or] at hw
       exact (refill_out cfg (p := { p with busy := p.busy.filter (· ≠ c), idle := p.idle.filter (· ≠ c) })
         (c := c) ⟨by simp, by simp⟩).2 w hw
     · simp at hw
   · exact run_out cfg _ rest (checkin_out cfg p c) he w hw
+
+/-! ## A closed pool -/
+
+/-- A closed pool stays closed, and hands out and opens nothing. -/
+theorem step_closed (p : State) (e : Event) (h : p.closed = true) :
+    (step cfg p e).1.closed = true ∧ ∀ a ∈ (step cfg p e).2, (∃ w why, a = .refuse w why) ∨ ∃ c, a = .close c := by
+  simp only [step, h, ↓reduceIte]
+  cases e with
+  | close =>
+    simp only [whenClosed, onClose, List.mem_append, List.mem_map, true_and]
+    rintro a (⟨w, _, rfl⟩ | ⟨c, _, rfl⟩)
+    · exact .inl ⟨w, _, rfl⟩
+    · exact .inr ⟨c, rfl⟩
+  | expire w =>
+    simp only [whenClosed, onExpire]
+    split <;> simp [h]
+  | checkout | opened | failed | checkin => simp [whenClosed, h]
+
+/-- `close` closes the pool: its idle connections are closed, its clients waiting refused, and
+none is left idle or waiting. -/
+theorem close_closed (p : State) :
+    (step cfg p .close).1.closed = true ∧ (step cfg p .close).1.idle = [] ∧ (step cfg p .close).1.waiting = []
+      ∧ (step cfg p .close).2 = p.waiting.map (.refuse · .unavailable) ++ p.idle.map .close := by
+  unfold step
+  split <;> simp_all [whenClosed, whileOpen, onClose]
+
+/-- After `close`, whatever the IO says, no client is handed a connection and none is opened. -/
+theorem closed_quiet (p : State) (events : List Event) :
+    ∀ a ∈ (run cfg (step cfg p .close).1 events).2, (∃ w why, a = .refuse w why) ∨ ∃ c, a = .close c := by
+  suffices ∀ (p : State), p.closed = true →
+      ∀ a ∈ (run cfg p events).2, (∃ w why, a = .refuse w why) ∨ ∃ c, a = .close c from
+    this _ (close_closed cfg p).1
+  induction events with
+  | nil => simp [run]
+  | cons e rest ih =>
+    intro p h a ha
+    simp only [run, List.mem_append] at ha
+    rcases ha with ha | ha
+    · exact (step_closed cfg p e h).2 a ha
+    · exact ih _ (step_closed cfg p e h).1 a ha
 
 end Lanes.Pool

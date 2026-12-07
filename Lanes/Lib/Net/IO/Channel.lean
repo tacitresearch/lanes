@@ -25,6 +25,17 @@ def decrypt (s : Tls.Session) (max : USize) : BaseIO (Decrypted ByteArray) := do
   | .ok bytes, .ok closed => return .of bytes closed
   | .error _, _ | _, .error _ => return .failed
 
+/-- One read of the socket into the session. -/
+def refill (socket : UInt32) (s : Tls.Session) : BaseIO Fed := do
+  match ← Loop.read socket 65536 with
+  | .bytes raw =>
+    match ← (s.feed raw).toBaseIO with
+    | .ok () => return .taken
+    | .error _ => return .refused
+  | .again => return .again
+  | .ended => return .ended
+  | .broken => return .broken
+
 /-- Read at most `max` bytes: what the session can decrypt now, or else one read of the socket,
 whose bytes the session is fed and gives at the next call (`bytes` of none). What the session
 has to send is `pending`'s. -/
@@ -37,13 +48,9 @@ def read (socket : UInt32) (tls : Option Tls.Session) (max : USize) : BaseIO Loo
     | .ended => return .ended
     | .broken => return .broken
     | .socket =>
-      match ← Loop.read socket 65536 with
-      | .bytes raw =>
-        match ← (s.feed raw).toBaseIO with
-        | .ok () => return .bytes .empty
-        | .error _ => return .broken
+      match classify (← refill socket s) with
+      | .retry => return .bytes .empty
       | .again => return .again
-      | .ended => return .broken
       | .broken => return .broken
 
 /-- The bytes to write for `bytes`; `none` if the session cannot send. -/
