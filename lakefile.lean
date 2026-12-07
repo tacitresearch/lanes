@@ -125,7 +125,8 @@ lean_lib LanesCheck where
   roots := #[`Lanes.Check]
   globs := #[
     .andSubmodules `Lanes.Check,
-    .one `Lanes.Db.DbMCheck
+    .one `Lanes.Db.DbMCheck,
+    .one `Lanes.Db.LeaseCheck
   ]
 
 /-- Shared proof helpers, framework proof/semantics umbrellas, and all co-located `*Sound`
@@ -143,10 +144,12 @@ lean_lib LanesProofs where
     .one `Lanes.Check.FingerprintSound,
     .one `Lanes.Check.LassoSound,
     .one `Lanes.Check.SearchSound,
+    .one `Lanes.Check.ServiceSound,
     .one `Lanes.Db.DbMSound,
     .one `Lanes.Db.DbMStoreSound,
     .one `Lanes.Db.FootprintSound,
     .one `Lanes.Db.JobsSound,
+    .one `Lanes.Db.LeaseSound,
     .one `Lanes.Db.LiveSound,
     .one `Lanes.Db.MigrationSound,
     .one `Lanes.Db.OnceSound,

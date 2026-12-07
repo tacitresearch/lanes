@@ -221,12 +221,17 @@ its directory layers (`Directory == Library == Layer`, `LanesCli/Layers.lean`): 
   transaction and claims each job by its id in a transaction of its own, so workers of several
   instances share one table. Acting once is a key stored in the transaction. `Lanes/Db/{Jobs,Worker,Once}.lean`, `Lanes/Web/IO/Jobs.lean`.
   Safety theorems live in `Lanes/Db/{JobsSound,WorkerSound,OnceSound}.lean`; fair-liveness is
-  model-checked with `Check.live` (`Lasso`) in `LanesTests/JobContract.lean`. Gate: `LanesTests/Axioms/Db.lean`.
+  model-checked with `Check.live` (`Lasso`) in `LanesTests/JobContract.lean`. `Lanes/Db/Lease.lean`
+  is the worker as tasks with no state but the table's rows, model-checked in
+  `LanesTests/Lease.lean`; no server runs it. Gate: `LanesTests/Axioms/Db.lean`.
 - **The checker**: `Check.search` explores every interleaving of a small instance,
   `Lanes/Check/Lasso.lean` (`Check.live`) searches for fair liveness counterexamples, and
   `Lanes/Check/Dst.lean` (`Check.dst`, `Check.dstWithRole`, `Check.dstWithPolicy`,
   `Check.shrinkTrace`) runs seeded weighted/swarm deterministic simulation with trace shrinking for
-  instances too large for exhaustive BFS. `Lanes/Check/`. Gate: `LanesTests/Axioms/Check.lean`.
+  instances too large for exhaustive BFS. `Lanes/Check/Service.lean` (`Check.Service.model`) is a
+  service for all three: tasks of transactions and outside calls (`Lanes/Db/Program.lean`), route
+  handlers among them, take their steps in any order over one database and one outside service,
+  with crashes and a store that fails. `Lanes/Check/`. Gate: `LanesTests/Axioms/Check.lean`.
 - **The proof layer**: `Lanes.Proofs` and `Lanes.Semantics` re-export soundness theorems,
   `DbM` store-level invariants, refinement, and liveness. Nothing executable imports them. `Lanes/Proofs.lean`,
   `Lanes/Semantics.lean`. Gates: `LanesTests/Axioms/Model.lean`, `LanesTests/Axioms/Db.lean`.
