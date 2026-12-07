@@ -22,6 +22,7 @@ def Uses (h : CmdHandlerE S E Cmd) : Program S E Q A R → Prop
   | .done _ => True
   | .query _ k => ∀ o, Uses h (k o)
   | .txn t k => (∃ cmd, t = h.run cmd) ∧ ∀ o, Uses h (k o)
+  | .watch _ k => ∀ o, Uses h (k o)
   | .call _ _ k => ∀ reply, Uses h (k reply)
 
 theorem Uses.rest {h : CmdHandlerE S E Cmd} : ∀ (seen : List (Seen S A)) {t : Program S E Q A R},
@@ -39,6 +40,7 @@ theorem Uses.map {h : CmdHandlerE S E Cmd} {R' : Type} (f : R → R') :
   | .done _, _ => trivial
   | .query _ _, hu => fun o => Uses.map f (hu o)
   | .txn _ _, hu => ⟨hu.1, fun o => Uses.map f (hu.2 o)⟩
+  | .watch _ _, hu => fun o => Uses.map f (hu o)
   | .call .., hu => fun reply => Uses.map f (hu reply)
 
 /-- A program whose transactions are commands of `h` keeps what every command preserves. -/
@@ -47,6 +49,7 @@ theorem Uses.keeps {h : CmdHandlerE S E Cmd} {I : S → Prop} (hpres : CmdPreser
   | .done _, _ => trivial
   | .query _ _, hu => fun o => Uses.keeps hpres (hu o)
   | .txn _ _, hu => ⟨by obtain ⟨cmd, rfl⟩ := hu.1; exact hpres cmd, fun o => Uses.keeps hpres (hu.2 o)⟩
+  | .watch _ _, hu => fun o => Uses.keeps hpres (hu o)
   | .call .., hu => fun reply => Uses.keeps hpres (hu reply)
 
 variable (app : App X S E Q A R D OE)
@@ -75,6 +78,10 @@ theorem stepTask_commits {s s' : State X S A R D} {i : Nat} {r : Running X S A} 
         obtain ⟨a, db', used⟩ := res
         exact .inr ⟨_, c, k, a, used, heq, by simp [App.commit, App.put, hrun]⟩
     · exact .inl (storeFaults_db (lose := fun s => { s with lost := s.lost ++ [r] }) (fun _ => rfl) h)
+  · simp only [List.mem_cons, Prod.mk.injEq] at h
+    rcases h with ⟨-, rfl⟩ | h
+    · exact .inl rfl
+    · exact .inl (storeFaults_db (fun _ => rfl) h)
   · split at h
     · simp only [List.mem_singleton, Prod.mk.injEq] at h
       obtain ⟨-, rfl⟩ := h; exact .inl rfl
