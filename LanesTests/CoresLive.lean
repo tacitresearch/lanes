@@ -741,6 +741,36 @@ def acceptBurst : IO (List (String × Bool)) := do
     server.stop.block
     return [(name, unwritten.isEmpty && waiting.isEmpty)]
 
+/-- Cores with their own listeners (`reusePort`) have room for two connections between them. -/
+def ownListenersBound : IO (List (String × Bool)) := do
+  let calls ← IO.mkRef ([] : List Q)
+  let held : IO.Promise Unit ← IO.Promise.new
+  let lines ← IO.mkRef #[]
+  let server ← Http.serve (App.serveBackend router (backend calls held))
+      { port := 0, cores := 2, reusePort := true, connections_max := 2
+        ops := LanesTests.Ops.opsConfig lines }
+  let port := server.port
+  let total (n : Nat) := untilHolds server (·.foldl (· + ·) 0 == n)
+  stopOnThrow server do
+    let first ← (connect port).block
+    let second ← (connect port).block
+    let full ← total 2
+    let refused ← (refusedAt port).block
+    first.close
+    let left ← total 1
+    let third ← (connect port).block
+    let refilled ← total 2
+    for socket in [second, third] do (try socket.close catch _ => pure ())
+    let closed ← total 0
+    let page ← (LanesTests.Web.fetch port "/metrics").block
+    server.stop.block
+    return [
+      ("cores: a connection past connections_max on the cores' own listeners is closed, and counted",
+        full && refused
+          && LanesTests.Ops.valueOf page "lanes_http_connections_refused_total" == some 1),
+      ("cores: a connection that closes leaves room on the cores' own listeners, which the next fills",
+        left && refilled && closed) ]
+
 /-- `App.serve` serves pure, `.query`, `.hashPassword`/`.verifyPassword`, custom `Ext`,
 chunked `.stream`, pull-based `O(1)`-RAM `.streamPull`, and stateful `.ws` routes (with typed
 state `S` and `onDisconnect`), applying CORS/security headers uniformly and recording real `Ops`
@@ -1045,6 +1075,6 @@ def live : IO (List (String × Bool)) :=
     ++ (← arrival) ++ (← fullPipe) ++ (← stopPiped) ++ (← unaccepted) ++ (← haltedCore)
     ++ (← expiredCleanup) ++ (← placed) ++ (← unstarted)
     ++ (← driverCancelOn504) ++ (← shutdownAndHaltOrder) ++ (← scalingReuseAndLogRing)
-    ++ (← acceptBurst) ++ (← effectRouterLive) ++ (← f2LiveRegressions)
+    ++ (← acceptBurst) ++ (← ownListenersBound) ++ (← effectRouterLive) ++ (← f2LiveRegressions)
 
 end LanesTests.CoresLive
