@@ -173,6 +173,39 @@ theorem holds_answer {good : Option K × Q → Prop} (inner : Rpc.Server S Q A E
             rw [requests_set hslot]
             exact h
 
+/-- A server whose slots are made only by the first call under each key, as `server`'s are:
+whatever holds of the slots' keys and requests, its steps keep. -/
+structure Slotted {R : Type} (srv : Rpc.Server (State K Q A S) (Keyed K Q) R E) : Prop where
+  init : srv.init.slots = []
+  receive : ∀ {good : Option K × Q → Prop} {d call}, Holds good d →
+    good (call.request.key, call.request.request) → Holds good (srv.receive d call)
+  answer : ∀ {good : Option K × Q → Prop} {d id a d'}, Holds good d →
+    srv.answer d id a = some d' → Holds good d'
+  event : ∀ {good : Option K × Q → Prop} {d e d'}, Holds good d → srv.event d e = some d' →
+    Holds good d'
+
+theorem slotted (inner : Rpc.Server S Q A E) (refusal : A → Bool) :
+    Slotted (K := K) (server inner refusal) where
+  init := rfl
+  receive h hcall := holds_receive inner refusal h hcall
+  answer h hanswer := holds_answer inner refusal h hanswer
+  event h hevent := by
+    obtain ⟨s, -, rfl⟩ := Option.map_eq_some_iff.mp hevent
+    exact h
+
+omit [DecidableEq K] [DecidableEq Q] [DecidableEq A] in
+theorem Slotted.read {R : Type} {srv : Rpc.Server (State K Q A S) (Keyed K Q) A E}
+    (h : Slotted srv) (read : R → Rpc.Reply A) : Slotted (srv.read read) where
+  init := h.init
+  receive := h.receive
+  answer := by
+    intro good d id a d' hd hanswer
+    simp only [Lanes.Model.Rpc.Server.read] at hanswer
+    split at hanswer
+    · exact h.answer hd hanswer
+    · obtain rfl := Option.some.inj hanswer; exact hd
+  event := h.event
+
 /-- What holds of the keys and requests of the slots, in every run whose calls `good`
 admits. -/
 theorem holds {In Out : Type} (port : Rpc.Port In Out (Keyed K Q) A E) (inner : Rpc.Server S Q A E)

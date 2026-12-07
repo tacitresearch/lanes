@@ -668,12 +668,35 @@ theorem claimM_keeps {S E : Type} [Tables S] (ref : TableRef S Int64 JobRow)
         obtain ⟨-, rfl, -⟩ := hrun
         exact ⟨hwell, fun _ _ h => h⟩
 
-theorem finishM_keeps {S E : Type} [Tables S] (ref : TableRef S Int64 JobRow)
+theorem KeepsM.pure {S E α : Type} [Tables S] (ref : TableRef S Int64 JobRow) (a : α) :
+    q.KeepsM ref (Pure.pure a : TxnME S E α) := by
+  intro m ids i db b db' i' hwell hrun
+  simp only [DbM.pure_eq, DbM.run, Except.ok.injEq, Prod.mk.injEq] at hrun
+  obtain ⟨-, rfl, -⟩ := hrun
+  exact ⟨hwell, fun _ _ h => h⟩
+
+theorem KeepsM.bind {S E α β : Type} [Tables S] {ref : TableRef S Int64 JobRow} {t : TxnME S E α}
+    {f : α → TxnME S E β} (ht : q.KeepsM ref t) (hf : ∀ a, q.KeepsM ref (f a)) :
+    q.KeepsM ref (t >>= f) := by
+  intro m ids i db b db' i' hwell hrun
+  rw [DbM.bind_eq, dbm_run_bind] at hrun
+  cases h : t.run m ids i db with
+  | error e => rw [h] at hrun; cases hrun
+  | ok res =>
+    obtain ⟨a, db₁, i₁⟩ := res
+    rw [h] at hrun
+    obtain ⟨hwell₁, hkeep₁⟩ := ht m ids i db a db₁ i₁ hwell h
+    obtain ⟨hwell₂, hkeep₂⟩ := hf a m ids i₁ db₁ b db' i' hwell₁ hrun
+    exact ⟨hwell₂, fun run w h => hkeep₂ run w (hkeep₁ run w h)⟩
+
+/-- A finish keeps every job, when its hook does. -/
+theorem finishWithM_keeps {S E : Type} [Tables S] (ref : TableRef S Int64 JobRow)
     (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = r.id)
-    (cfg : Config) (id lease now_ms : Int64) (v : Verdict) :
-    q.KeepsM ref (q.finishM (E := E) ref cfg id lease now_ms v) := by
+    (cfg : Config) (onFinish : Job W → Verdict → TxnME S E Unit)
+    (honFinish : ∀ j v, q.KeepsM ref (onFinish j v)) (id lease now_ms : Int64) (v : Verdict) :
+    q.KeepsM ref (q.finishWithM ref cfg onFinish id lease now_ms v) := by
   intro m ids i db a db' i' hwell hrun
-  unfold finishM finishWithM at hrun
+  unfold finishWithM at hrun
   rw [DbM.bind_eq, dbm_run_bind] at hrun
   simp only [TableRef.get, TableRef.getOp, DbM.run] at hrun
   cases hget : (ref.getMap db).get id with
@@ -693,17 +716,31 @@ theorem finishM_keeps {S E : Type} [Tables S] (ref : TableRef S Int64 JobRow)
       split at hrun
       · have hrunRep : ∀ (jnext : Job W), j.Same jnext →
             ((ref.replace (E := E) (q.encodeJobRow jnext)) >>= fun ok =>
-              if ok = true then (pure () : TxnME S E Unit) >>= fun _ => pure ok else pure ok).run m ids i db =
+              if ok = true then onFinish j v >>= fun _ => pure ok else pure ok).run m ids i db =
               .ok (a, db', i') →
             IdWell ref db' ∧ ∀ run w, q.HasM ref db run w → q.HasM ref db' run w := by
           intro jnext hsame hrep
           rw [DbM.bind_eq, dbm_run_bind] at hrep
           simp only [TableRef.replace, DbM.run] at hrep
-          cases hb : ((ref.replaceOp (q.encodeJobRow jnext)).eval db).1 <;>
-            (simp only [hb, Bool.false_eq_true, ↓reduceIte, DbM.bind_eq, DbM.pure_eq, DbM.run,
+          have hmid := q.replace_same_keeps ref hkey hwell hget hdec hsame
+          cases hb : ((ref.replaceOp (q.encodeJobRow jnext)).eval db).1 with
+          | false =>
+            simp only [hb, Bool.false_eq_true, ↓reduceIte, DbM.pure_eq, DbM.run,
               Except.ok.injEq, Prod.mk.injEq] at hrep
-             obtain ⟨-, rfl, -⟩ := hrep
-             exact q.replace_same_keeps ref hkey hwell hget hdec hsame)
+            obtain ⟨-, rfl, -⟩ := hrep
+            exact hmid
+          | true =>
+            simp only [hb, ↓reduceIte] at hrep
+            rw [DbM.bind_eq, dbm_run_bind] at hrep
+            cases hhook : (onFinish j v).run m ids i ((ref.replaceOp (q.encodeJobRow jnext)).eval db).2 with
+            | error e => rw [hhook] at hrep; cases hrep
+            | ok res =>
+              obtain ⟨u, db₂, i₂⟩ := res
+              rw [hhook] at hrep
+              simp only [DbM.pure_eq, DbM.run, Except.ok.injEq, Prod.mk.injEq] at hrep
+              obtain ⟨-, rfl, -⟩ := hrep
+              obtain ⟨hwell₂, hkeep₂⟩ := honFinish j v m ids i _ u db₂ i₂ hmid.1 hhook
+              exact ⟨hwell₂, fun run w h => hkeep₂ run w (hmid.2 run w h)⟩
         by_cases ha1 : q.table.admits (JobRow.toRow (q.encodeJobRow (cfg.finished now_ms j v))) = true
         · simp only [ha1, ↓reduceIte] at hrun
           exact hrunRep _ (finished_same cfg now_ms j v) hrun
@@ -721,6 +758,12 @@ theorem finishM_keeps {S E : Type} [Tables S] (ref : TableRef S Int64 JobRow)
       · simp only [DbM.pure_eq, DbM.run, Except.ok.injEq, Prod.mk.injEq] at hrun
         obtain ⟨-, rfl, -⟩ := hrun
         exact ⟨hwell, fun _ _ h => h⟩
+
+theorem finishM_keeps {S E : Type} [Tables S] (ref : TableRef S Int64 JobRow)
+    (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = r.id)
+    (cfg : Config) (id lease now_ms : Int64) (v : Verdict) :
+    q.KeepsM ref (q.finishM (E := E) ref cfg id lease now_ms v) :=
+  q.finishWithM_keeps ref hkey cfg _ (fun _ _ => KeepsM.pure q ref ()) id lease now_ms v
 
 theorem claimed_runs (cfg : Config) (now : Int64) (j : Job W) :
     (cfg.claimed now j).runs = j.runs := by

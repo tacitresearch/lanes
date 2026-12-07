@@ -44,8 +44,8 @@ def effects : Lanes.Model.Rpc.Server Nat String Said Empty where
   receive n _ := n + 1
   answer n _ _ := some n
 
-abbrev W := Lease.World String JDb Said Said Nat
-abbrev L := Service.Label (Lease.Of String) Said Empty
+abbrev W := Lease.World Unit String JDb Said Unit Said Nat
+abbrev L := Service.Label (Unit ⊕ Lease.Of String) Said Empty
 
 instance : BEq W := instBEqOfDecidableEq
 
@@ -54,8 +54,9 @@ def app (faults : Service.Faults) (said : List Said := [.made]) (ids : List Int6
     (workers : Nat := 2) :=
   let service := Idempotent.server (K := Run) effects (· == Said.busy)
   let unkeyed := { service with receive := fun d call => service.receive d { call with request.key := none } }
-  Lease.app (E := String) q ref workers cfg (fun _ _ => pure ()) (table ids)
-    (if keys then service else unkeyed) (fun _ _ => said) faults idleRounds
+  Lease.beside (E := String) q ref (F := Unit) (R := Unit) (fun _ => .done ()) workers cfg (fun _ _ => pure ())
+    (table ids) (if keys then service else unkeyed) (fun _ _ => said) (faults := faults)
+    (idleRounds := idleRounds)
 
 def job (w : W) (id : Int64 := 1) : Option (Job String) := (Lease.jobs q ref w.db).find? (·.id == id)
 
@@ -70,7 +71,7 @@ def witnesses : List (Check.Property W) :=
   [ .sometimes "two attempts of one job are in flight, the lease of one run out" fun w =>
       (view w).attempts.length == 2,
     .sometimes "two workers each have a round in flight" fun w =>
-      (w.tasks.filter fun r => r.start.2 matches .round _).length == 2,
+      (w.tasks.filter fun r => r.start matches .inr (_, .round _)).length == 2,
     .sometimes "the job is done after a second call under its run" fun w =>
       (job w).any (·.status == .done) && w.nextCall == 2 && w.outside.slots.length == 1,
     .sometimes "the job is failed with its attempts used and no call made" fun w =>
@@ -95,7 +96,9 @@ def unkeyed :=
   Check.search (Service.model (app faults (keys := false))) [once]
 
 def workerAttempts (w : W) (worker : Nat) : Nat :=
-  (w.tasks.filter fun r => r.start.1 == worker && r.start.2 matches .attempt _).length
+  (w.tasks.filter fun r => match r.start with
+    | .inr (n, .attempt _) => n == worker
+    | .inr (_, .round _) | .inl _ => false).length
 
 /-- Two jobs due at once, and workers that take `batch_max` at a time. -/
 def batches (workers batch_max : Nat) (extra : List (Check.Property W)) :=

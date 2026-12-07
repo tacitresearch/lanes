@@ -22,7 +22,8 @@ abbrev Held (W M D : Type) := Idempotent.State Run W M D
 /-- A worker's task: the worker's number and its start. -/
 abbrev Of (W : Type) := Nat × Start W
 
-abbrev World (W S A M D : Type) := Service.State (Of W) S A (Result W) (Held W M D)
+/-- A state of workers beside an application whose own tasks start from `F` and end with `R`. -/
+abbrev World (F W S A R M D : Type) := Service.State (F ⊕ Of W) S A (R ⊕ Result W) (Held W M D)
 
 /-- What the invariants read: the jobs of the table, the jobs as the attempts in flight claimed
 them, and the effects the outside may have had. -/
@@ -31,7 +32,7 @@ structure View (W M : Type) where
   attempts : List (Job W)
   slots : List (Idempotent.Slot Run W M)
 
-variable {W S E A M D OE : Type} [Tables S] [DecidableEq W]
+variable {F W S E A R M D OE : Type} [Tables S] [DecidableEq W]
 
 def keyed (server : Model.Rpc.Server D (Idempotent.Keyed Run W) A OE) :
     Model.Rpc.Server D (Call W) A OE where
@@ -59,13 +60,16 @@ def wake (db : S) (now_ms : Nat) : List Nat :=
 def due (db : S) (now_ms : Nat) : Bool :=
   (jobs q ref db).any fun j => j.status == .pending && j.due_ms.toInt ≤ now_ms
 
-/-- `workers` workers on one table beside `outside`, the clock moving to each time a pending job
-is next due. Unless `idleRounds`, a round starts only while a job is due: one that finds none
-changes nothing. -/
-def app (workers : Nat) (cfg : Config A) (onFinish : Job W → Jobs.Verdict → TxnME S E Unit) (db : S)
+/-- `workers` workers on one table beside the application's own tasks `front` and `outside`, the
+clock moving to each time a pending job is next due. Unless `idleRounds`, a round starts only
+while a job is due: one that finds none changes nothing. -/
+def beside (front : F → Program S E (Call W) A R) (workers : Nat) (cfg : Config A)
+    (onFinish : Job W → Jobs.Verdict → TxnME S E Unit) (db : S)
     (outside : Model.Rpc.Server (Held W M D) (Idempotent.Keyed Run W) A OE)
-    (answers : Held W M D → Nat → List A) (faults : Service.Faults := {})
+    (answers : Held W M D → Nat → List A) (todo : List F := [])
+    (events : Held W M D → List (OE × List F) := fun _ => []) (faults : Service.Faults := {})
     (idleRounds : Bool := false)
+    (tasks_max : Nat := todo.length + workers * (cfg.jobs.batch_max + 1))
     (hdueGet : ∀ r, (ref.codec.of.toRow r).getD 3 .null = .int r.due_ms := by intro r; rfl)
     (hdueSet : ∀ r d, (ref.codec.of.toRow r).set 3 (.int d) =
       ref.codec.of.toRow { r with due_ms := d } := by intro r d; rfl)
@@ -74,24 +78,35 @@ def app (workers : Nat) (cfg : Config A) (onFinish : Job W → Jobs.Verdict → 
     (hstSet : ∀ r s, (ref.codec.of.toRow r).set 4 (.int s) =
       ref.codec.of.toRow { r with status := s } := by intro r s; rfl)
     (hstValid : 4 < ref.table.columns.length := by decide) :
-    Service.App (Of W) S E (Call W) A (Result W) (Held W M D) OE where
-  task x := program q ref cfg onFinish x.2 hdueGet hdueSet hdueValid hstGet hstSet hstValid
-  follow x result := (follow result).map (x.1, ·)
-  keep _ := false
+    Service.App (F ⊕ Of W) S E (Call W) A (R ⊕ Result W) (Held W M D) OE where
+  task
+    | .inl f => (front f).map .inl
+    | .inr x =>
+      (program q ref cfg onFinish x.2 hdueGet hdueSet hdueValid hstGet hstSet hstValid).map .inr
+  follow
+    | .inr x, .inr result => (follow result).map fun start => .inr (x.1, start)
+    | .inr _, .inl _ | .inl _, _ => []
+  keep
+    | .inl _ => true
+    | .inr _ => false
   db
+  todo := todo.map .inl
   recur db now_ms inFlight :=
-    if idleRounds || due q ref db now_ms then rounds workers cfg.jobs inFlight else []
-  tasks_max := workers * (cfg.jobs.batch_max + 1)
+    if idleRounds || due q ref db now_ms then
+      (rounds workers cfg.jobs (inFlight.filterMap Sum.getRight?)).map .inr
+    else []
+  tasks_max
   outside := keyed outside
   answers
+  events d := (events d).map fun (e, fs) => (e, fs.map .inl)
   clock := wake q ref
   faults
 
-def World.view (w : World W S A M D) : View W M where
+def World.view (w : World F W S A R M D) : View W M where
   jobs := jobs q ref w.db
-  attempts := w.tasks.filterMap fun r => match r.start.2 with
-    | .attempt job => some job
-    | .round _ => none
+  attempts := w.tasks.filterMap fun r => match r.start with
+    | .inr (_, .attempt job) => some job
+    | .inr (_, .round _) | .inl _ => none
   slots := w.outside.slots
 
 end
