@@ -280,8 +280,8 @@ import Lanes.Lib.Encoding.Json.PlainSound
 /-- info: 'Lanes.Db.DbM.wpResult_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.DbM.wpResult_sound
 
-/-- info: 'Lanes.Db.TypedRunnerE.exec_abort_preserves_db' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Db.TypedRunnerE.exec_abort_preserves_db
+/-- info: 'Lanes.Db.Runner.exec_abort_preserves_db' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Runner.exec_abort_preserves_db
 
 /-- info: 'Lanes.Db.DbM.runViaSql_eq_run' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.DbM.runViaSql_eq_run

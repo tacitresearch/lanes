@@ -673,7 +673,7 @@ rolls back, for the oracle and an application's checks only (`Lanes.Services.Pos
     drift by less than half of `keep_ms` over it. Stopping waits for the read in flight.
   - `prepare` creates `Live.table` when live tables are declared, under the lock of the
     migrations, before serving starts.
-  - An attempt begins `READ ONLY` when `isolationOf .read` says so (`QueryME`). PostgreSQL gives
+  - An attempt begins `READ ONLY` when `isolationOf .read` says so (`QueryM`). PostgreSQL gives
     such a transaction the reads the model gives a read-only query. By its documentation they are
     valid once it has committed.
   - `migrateOnce` runs the pending migrations in one transaction under an advisory lock, and

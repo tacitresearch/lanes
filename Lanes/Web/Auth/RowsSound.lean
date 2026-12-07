@@ -86,8 +86,8 @@ def BoundedM {S : Type} [Tables S] (cfg : Config) (ref : TableRef S String Attem
   ∀ u r, (ref.getMap db).get u = some r → Auth.Attempts.Bounded cfg.limit r.attempts
 
 private theorem run_discard_upsert {S E α : Type} [Tables S] (ref : TableRef S String AttemptsRow) (r : AttemptsRow)
-    (k : Unit → TxnME S E α) (m : Moment) (ids : Nat → Int64) (i : Nat) (db : S) :
-    ((discard (ref.upsert r) : TxnME S E Unit) >>= k).run m ids i db =
+    (k : Unit → TxnM S E α) (m : Moment) (ids : Nat → Int64) (i : Nat) (db : S) :
+    ((discard (ref.upsert r) : TxnM S E Unit) >>= k).run m ids i db =
       (k ()).run m ids i ((ref.upsertOp r).eval db).2 := by
   rw [DbM.bind_eq, dbm_run_bind]
   change (match ((ref.upsert r).bind fun _ => DbM.pure ()).run m ids i db with

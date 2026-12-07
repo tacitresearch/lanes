@@ -47,10 +47,10 @@ inductive LedgerCmd : Type → Type where
   | deposit (acctId : Int64) (amount : Int64) : LedgerCmd Bool
   | getBalance (acctId : Int64) : LedgerCmd (Option Int64)
 
-def readBalance (acctId : Int64) : QueryM LedgerDb (Option Int64) := do
+def readBalance (acctId : Int64) : QueryM LedgerDb String (Option Int64) := do
   return (← LedgerDb.accountsRef.get acctId).map (·.balance)
 
-def depositTxn (acctId amount : Int64) : TxnM LedgerDb Bool := do
+def depositTxn (acctId amount : Int64) : TxnM LedgerDb String Bool := do
   if amount.toInt ≤ 0 then return false
   let (acct?, nowMs) ← DbM.liftQuery (DbM.both (LedgerDb.accountsRef.get acctId) DbM.nowMs)
   match acct? with
@@ -66,17 +66,17 @@ def depositTxn (acctId amount : Int64) : TxnM LedgerDb Bool := do
 /-- error: Application type mismatch: The argument
   LedgerDb.accountsRef.insert { id := 1, name := "x", balance := 0 }
 has type
-  TxnME LedgerDb String Bool
+  TxnM LedgerDb String Bool
 but is expected to have type
-  QueryME LedgerDb String Bool
+  QueryM LedgerDb String Bool
 in the application
   both (LedgerDb.accountsRef.insert { id := 1, name := "x", balance := 0 }) -/
 #guard_msgs in
-example : QueryM LedgerDb (Bool × Option Account) :=
+example : QueryM LedgerDb String (Bool × Option Account) :=
   DbM.both (LedgerDb.accountsRef.insert (E := String) { id := 1, name := "x", balance := 0 })
     (LedgerDb.accountsRef.get 1)
 
-def ledgerHandler : CmdHandler LedgerDb LedgerCmd where
+def ledgerHandler : CmdHandler LedgerDb String LedgerCmd where
   run
     | .deposit acctId amount => depositTxn acctId amount
     | .getBalance acctId => DbM.liftQuery (readBalance acctId)
@@ -246,7 +246,7 @@ def emailQueue : Jobs.Queue (String × Int64) :=
 def testJobsHardening : Bool :=
   let ref := Jobs.JobRow.standaloneRef emailQueue.name
   let db0 : (Jobs.JobRow.StandaloneDb emailQueue.name) := {}
-  let runJ {α : Type} (t : TxnM (Jobs.JobRow.StandaloneDb emailQueue.name) α) (db : (Jobs.JobRow.StandaloneDb emailQueue.name)) :=
+  let runJ {α : Type} (t : TxnM (Jobs.JobRow.StandaloneDb emailQueue.name) String α) (db : (Jobs.JobRow.StandaloneDb emailQueue.name)) :=
     t.run {} (fun _ => 0) 0 db
   -- 1. LawfulJson payload round-trip directly in Lanes.Db.Jobs
   let jobWork : String × Int64 := ("u@example.com", 42)
@@ -333,7 +333,7 @@ def testOncePrune : Bool :=
     | _ => false
   prunedOk
 
-def sqlParityReadTxn : QueryM LedgerDb (Option Account × Bool × List Account × Nat × Bool ×
+def sqlParityReadTxn : QueryM LedgerDb String (Option Account × Bool × List Account × Nat × Bool ×
     List Account × List Account × Int64 × Option Int64 × Option Int64 × Option (Int64 × Nat)) := do
   let a := LedgerDb.accountsRef
   let g1 ← a.get 1
@@ -353,7 +353,7 @@ def sqlParityReadTxn : QueryM LedgerDb (Option Account × Bool × List Account �
   let av ← a.avgWhere (accounts.col.name.like "A%") accounts.col.balance
   return (g1, c2, many, cnt, ex, scanned, paged, tot, mn, mx, av)
 
-def sqlParityWriteTxn : TxnM LedgerDb (Bool × Bool × Option Account × Option Account ×
+def sqlParityWriteTxn : TxnM LedgerDb String (Bool × Bool × Option Account × Option Account ×
     List Account × Nat × Option Account × Nat × List Account) := do
   let a := LedgerDb.accountsRef
   let okDep ← depositTxn 1 50
@@ -378,11 +378,11 @@ def testRefused : Bool :=
   let rawInit : Db := LedgerDb.toRawDb init
   let m : Moment := {}
   let ids : Nat → Int64 := fun i => Int64.ofNat i
-  let zeroByte : TxnM LedgerDb Bool :=
+  let zeroByte : TxnM LedgerDb String Bool :=
     LedgerDb.accountsRef.insert { id := 90, name := "a\x00b", balance := 0 }
-  let keys (n : Nat) : TxnM LedgerDb (List Account) :=
+  let keys (n : Nat) : TxnM LedgerDb String (List Account) :=
     LedgerDb.accountsRef.getMany ((List.range n).map Int64.ofNat)
-  let abortsFirst : TxnM LedgerDb Bool := do
+  let abortsFirst : TxnM LedgerDb String Bool := do
     let (_ : Unit) ← DbM.abort "stop"
     zeroByte
   let sqlRefuses {α : Type} : Except (SqlError String) α → Bool
@@ -508,14 +508,14 @@ def testRawSql : Bool :=
     | .ok _ => false
   pureRes && opValid && opMeta && execErr
 
-/-! ## Typed abort `E` (`TxnME`, `wpResult`, `mapError`, `TypedRunnerE`) -/
+/-! ## Typed abort `E` (`TxnM`, `wpResult`, `mapError`, `Runner`) -/
 
 inductive TransferErr where
   | missingAccount (id : Int64)
   | insufficientFunds (have_ need : Int64)
   deriving DecidableEq, Repr
 
-def withdrawTxn (acctId amount : Int64) : TxnME LedgerDb TransferErr Int64 := do
+def withdrawTxn (acctId amount : Int64) : TxnM LedgerDb TransferErr Int64 := do
   match ← LedgerDb.accountsRef.get acctId with
   | none => DbM.abort (.missingAccount acctId)
   | some acct =>
@@ -552,7 +552,7 @@ inductive TransferCmd : Type → Type where
 def testTypedAbort : Bool :=
   let init : LedgerDb := { accounts := sampleMap, entries := {} }
   let m : Moment := { now_ms := 100, seed := 1 }
-  let runner : TypedRunnerE LedgerDb TransferErr TransferCmd :=
+  let runner : Runner LedgerDb TransferErr TransferCmd :=
     { handler := { run := fun | .withdraw id amt => withdrawTxn id amt }, db := init }
   let (out1, r1) := runner.exec m (.withdraw 1 500)
   let (out2, r2) := r1.exec m (.withdraw 999 10)
@@ -579,7 +579,7 @@ lanes_data structure UniqUser where
 lanes_data schema UniqDb where
   users : Int64 => UniqUser := uniq_users
 
-def uniqClashTxn : TxnM UniqDb (Bool × Bool × Bool × Bool × Option UniqUser × Bool × Option UniqUser × List UniqUser × Nat) := do
+def uniqClashTxn : TxnM UniqDb String (Bool × Bool × Bool × Bool × Option UniqUser × Bool × Option UniqUser × List UniqUser × Nat) := do
   let u := UniqDb.usersRef
   let i1 ← u.insert { id := 1, email := "a@x", role := "user" }
   let i2 ← u.insert { id := 2, email := "b@x", role := "user" }
@@ -646,7 +646,7 @@ def testJobsDbM : Bool :=
   let ids : Nat → Int64 := fun i => Int64.ofNat (100 + i)
   let work1 : MailJob := { recipient := "a@x", priority := 1, note := some "welcome" }
   let work2 : MailJob := { recipient := "b@x", priority := 2 }
-  let enqTxn : TxnM (Jobs.JobRow.StandaloneDb mailQueue.name)
+  let enqTxn : TxnM (Jobs.JobRow.StandaloneDb mailQueue.name) String
       (Jobs.Queue.Enqueued × Jobs.Queue.Enqueued × Jobs.Queue.Enqueued) := do
     let e1 ← mailQueue.enqueueM mailRef "k1" work1 10
     let e2 ← mailQueue.enqueueM mailRef "k1" work2 5
@@ -676,7 +676,7 @@ def testJobsDbM : Bool :=
     -- Claim 100, then verify finishWithM rolls back cleanly when onFinish aborts, and commits on ok
     let claimFinishOk := match (mailQueue.claimM (E := String) mailRef cfg 100 25).run m ids 0 db1 with
       | .ok (some j100, dbClaimed, _) =>
-        let abortHook : Jobs.Job MailJob → Jobs.Verdict → TxnME (Jobs.JobRow.StandaloneDb mailQueue.name) String Unit :=
+        let abortHook : Jobs.Job MailJob → Jobs.Verdict → TxnM (Jobs.JobRow.StandaloneDb mailQueue.name) String Unit :=
           fun _ _ => .abort "saga rollback"
         let rolledBack := match (mailQueue.finishWithM mailRef cfg abortHook j100.id j100.lease 30 .ok).run m ids 0 dbClaimed with
           | .error "saga rollback" => true
@@ -684,7 +684,7 @@ def testJobsDbM : Bool :=
         let finished := match (do
             let counted ← mailQueue.finishM (E := String) mailRef cfg j100.id j100.lease 30 .ok
             let absent ← mailQueue.finishM mailRef cfg 999 0 30 .ok
-            return [counted, absent] : TxnM _ _).run m ids 0 dbClaimed with
+            return [counted, absent] : TxnM _ String _).run m ids 0 dbClaimed with
           | .ok ([true, false], dbDone, _) =>
             let cancelled := match (mailQueue.cancelM (E := String) mailRef "k2").run m ids 0 dbDone with
               | .ok (true, dbCan, _) =>
@@ -712,7 +712,7 @@ def testOnceAndAuthDbM : Bool :=
       getMap := id, setMap := fun _ x => x
       get_set := fun _ _ => rfl, set_get := fun _ => rfl, set_set := fun _ _ _ => rfl
       rep_get := fun _ _ h => h.elim, rep_set := fun _ _ _ _ h _ _ _ => h.elim }
-  let onceTxn : TxnME (TableMap String Keys.KeyEntry) String (String × String × Keys.CheckResult String) := do
+  let onceTxn : TxnM (TableMap String Keys.KeyEntry) String (String × String × Keys.CheckResult String) := do
     let r1 ← keys.onceM keyRef "req-1" "hash-A" (DbM.pure "ans-1") "mismatch"
     let r2 ← keys.onceM keyRef "req-1" "hash-A" (DbM.pure "SHOULD-NOT-RUN") "mismatch"
     let chk ← keys.checkM keyRef "req-1" "hash-B"
@@ -738,7 +738,7 @@ def testOnceAndAuthDbM : Bool :=
       getMap := id, setMap := fun _ x => x
       get_set := fun _ _ => rfl, set_get := fun _ => rfl, set_set := fun _ _ _ => rfl
       rep_get := fun _ _ h => h.elim, rep_set := fun _ _ _ _ h _ _ _ => h.elim }
-  let sessTxn : TxnM (TableMap Int64 Auth.Rows.SessionRow)
+  let sessTxn : TxnM (TableMap Int64 Auth.Rows.SessionRow) String
       (Bool × Bool × Option String × Option String × Nat × Option String) := do
     let o1 ← Auth.Rows.Sessions.openM sessRef 1 "alice" 100
     let oDup ← Auth.Rows.Sessions.openM sessRef 1 "bob" 100
@@ -758,7 +758,7 @@ def testOnceAndAuthDbM : Bool :=
       getMap := id, setMap := fun _ x => x
       get_set := fun _ _ => rfl, set_get := fun _ => rfl, set_set := fun _ _ _ => rfl
       rep_get := fun _ _ h => h.elim, rep_set := fun _ _ _ _ h _ _ _ => h.elim }
-  let failTxn : TxnM (TableMap String Auth.Rows.AttemptsRow) (Bool × Bool × Bool × Bool × Bool) := do
+  let failTxn : TxnM (TableMap String Auth.Rows.AttemptsRow) String (Bool × Bool × Bool × Bool × Bool) := do
     let l0 ← Auth.Rows.Failures.lockedM fCfg failRef "alice" 10
     let _ ← Auth.Rows.Failures.failedM fCfg failRef "alice" 10
     let l1 ← Auth.Rows.Failures.lockedM fCfg failRef "alice" 11
@@ -797,14 +797,14 @@ def miniDbNonNeg (db : MiniDb) : Bool :=
 
 def testDbMCheckAndDst : Bool :=
   let init : MiniDb := TableMap.ofList [(1, { id := 1, balance := 10 })]
-  let soundExec : Int64 → TxnM MiniDb Bool := fun delta => do
+  let soundExec : Int64 → TxnM MiniDb String Bool := fun delta => do
     if delta.toInt < 0 then return false
     match ← miniRef.get 1 with
     | none => return false
     | some a =>
       let _ ← miniRef.upsert { a with balance := a.balance + delta }
       return true
-  let buggyExec : Int64 → TxnM MiniDb Bool := fun delta => do
+  let buggyExec : Int64 → TxnM MiniDb String Bool := fun delta => do
     match ← miniRef.get 1 with
     | none => return false
     | some a =>
@@ -904,7 +904,7 @@ def tests : List (String × Bool) :=
     ("SqlOp & Columns: rich SQL predicates, orderBy, keyset, returning, aggregates, nullable index", testRichSqlOp),
     ("CallFlow: retry/backoff/deadline/IdMemo/clampUInt32 and attempts_max/backoffMax_ms bounds", testCallFlow),
     ("RawQuery: standalone read-only SQL escape hatch with mandatory table list and pure spec", testRawSql),
-    ("DbM typed abort E: TxnME/wpResult/mapError/TypedRunnerE roll back cleanly with domain error", testTypedAbort),
+    ("DbM typed abort E: TxnM/wpResult/mapError/Runner roll back cleanly with domain error", testTypedAbort),
     ("DbM audit regressions: unique secondary index parity, DP LIKE, nullable keyset guard, anyOf 512 cap", testAuditRegressions),
     ("Jobs hardening: LawfulJson payload, headroom, attemptsMax, saturating Int64, poison-pill, isolation, prune",
       testJobsHardening),

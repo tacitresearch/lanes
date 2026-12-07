@@ -31,21 +31,21 @@ lanes_data structure FlagRow where
 lanes_data schema StoreSchema where
   counts : String => CountRow := counts
 
-def addTxn : TxnM StoreSchema Int64 := do
+def addTxn : TxnM StoreSchema String Int64 := do
   let cur := (← StoreSchema.countsRef.get "n").map (·.value) |>.getD 0
   let next := cur + 1
   discard <| StoreSchema.countsRef.upsert { name := "n", value := next }
   return next
 
-def readQuery : QueryM StoreSchema Int64 := do
+def readQuery : QueryM StoreSchema String Int64 := do
   return (← StoreSchema.countsRef.get "n").map (·.value) |>.getD 0
 
-def failTxn : TxnM StoreSchema Int64 := do
+def failTxn : TxnM StoreSchema String Int64 := do
   discard <| StoreSchema.countsRef.upsert { name := "n", value := 999 }
   DbM.abort "no"
 
-def router : EffectRouter (QueryM StoreSchema) (TxnM StoreSchema) :=
-  (EffectRouter.empty (Q := QueryM StoreSchema) (Cmd := TxnM StoreSchema)).mount
+def router : EffectRouter (QueryM StoreSchema String) (TxnM StoreSchema String) :=
+  (EffectRouter.empty (Q := QueryM StoreSchema String) (Cmd := TxnM StoreSchema String)).mount
     ({ endpoints := [
         Endpoint.eff "add" (TypedRoute.get (.seg "add"))
           (policy := { csrf := false, securityHeaders := false })
@@ -61,7 +61,7 @@ def router : EffectRouter (QueryM StoreSchema) (TxnM StoreSchema) :=
             | .ok n => return .text s!"{n}"
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500)] } :
-      SubRouter (QueryM StoreSchema) (TxnM StoreSchema) Unit)
+      SubRouter (QueryM StoreSchema String) (TxnM StoreSchema String) Unit)
 
 def get (port : UInt16) (path : String) : IO (Nat × String) := do
   let r ← Client.fetch port { method := .get, path := [path] }
@@ -114,7 +114,7 @@ def tables : IO (List (String × Bool)) := do
       (unread matches .failed _) && afterUnread == .ok 0) ]
 
 def ids : IO (List (String × Bool)) := do
-  let draw2 : TxnM StoreSchema (List Int64) := do
+  let draw2 : TxnM StoreSchema String (List Int64) := do
     let a ← DbM.freshId
     let b ← DbM.freshId
     return [a, b]

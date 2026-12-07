@@ -606,8 +606,8 @@ def App.serveBackend {Q : Type → Type u} {Cmd : Type → Type v}
 /-- Serve `router` on per-core event loops over `store`: `run` gives each command its
 transaction, counted under its `kind`. -/
 def App.serveEffect {S E : Type} [Db.Tables S] {Cmd : Type → Type v} {Ext : Type → Type}
-    (router : Effect.EffectRouter (Db.QueryME S E) Cmd Ext E) (store : Db.Store S E)
-    (run : {R : Type} → Cmd R → Db.TxnME S E R)
+    (router : Effect.EffectRouter (Db.QueryM S E) Cmd Ext E) (store : Db.Store S E)
+    (run : {R : Type} → Cmd R → Db.TxnM S E R)
     (kind : {R : Type} → Cmd R → String := fun _ => "txn")
     (opts : EffectOptions Ext := {}) : App :=
   App.serveBackend router (store.onCores.mapCmd fun c => (kind c, run c)) opts

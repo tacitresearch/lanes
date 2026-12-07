@@ -206,11 +206,11 @@ def runDbM {eff : Effect} {S E α : Type} [Tables S] (pool : Pool) (source : Opt
             s.exec (.statement (Live.pruneExcess announced_max)))
   return result
 
-/-- Watch a live `QueryME S E α` on PostgreSQL, returning `(answer, snapshotVersion, spans)` checked
+/-- Watch a live `QueryM S E α` on PostgreSQL, returning `(answer, snapshotVersion, spans)` checked
 against `liveTables`. -/
 def watchDbM {S E α : Type} [Tables S] (pool : Pool) (counts : Option Counts := none)
     (kind : String := "watch") (flowCfg : CallFlow.Config := {}) (checkout_ms : Nat := 10000)
-    (liveTables : List String) (q : QueryME S E α) :
+    (liveTables : List String) (q : QueryM S E α) :
     Async (Outcome E (α × Version × List Span)) := do
   let raw ← runDbMLiveCore pool none counts kind flowCfg checkout_ms liveTables false true
     fun _ => DbMLiveStage.beginWatch q
@@ -629,7 +629,7 @@ def enqueue {eff : Effect} {S E α : Type} [Tables S] (core : DbMCore) (reqId : 
   core.push (.start { reqId, kind, writesLive := trackChanges, startStep, onFinalFailure, rstate })
   core.drain
 
-def query {S E β : Type} [Tables S] (core : DbMCore) (reqId : ReqId) (moment : Moment) (q : QueryME S E β)
+def query {S E β : Type} [Tables S] (core : DbMCore) (reqId : ReqId) (moment : Moment) (q : QueryM S E β)
     (onDone : Outcome E β → BaseIO Unit) : BaseIO Unit :=
   core.enqueue reqId "query" moment false
     (DbMLiveStage.begin (isolationOf .read) moment core.liveTables q)
@@ -637,7 +637,7 @@ def query {S E β : Type} [Tables S] (core : DbMCore) (reqId : ReqId) (moment : 
     (fun e => onDone (.aborted e))
     (fun outcome => onDone (unanswered outcome))
 
-def watchQuery {S E β : Type} [Tables S] (core : DbMCore) (reqId : ReqId) (moment : Moment) (q : QueryME S E β)
+def watchQuery {S E β : Type} [Tables S] (core : DbMCore) (reqId : ReqId) (moment : Moment) (q : QueryM S E β)
     (onDone : Outcome E (β × Version × List Span) → BaseIO Unit) : BaseIO Unit :=
   core.enqueue reqId "watch" moment true (DbMLiveStage.beginWatch q)
     (fun (a, ver?, spans) =>
@@ -648,7 +648,7 @@ def watchQuery {S E β : Type} [Tables S] (core : DbMCore) (reqId : ReqId) (mome
     (fun outcome => onDone (unanswered outcome))
 
 def txn {S E R : Type} [Tables S] (core : DbMCore) (reqId : ReqId) (kind : String) (moment : Moment)
-    (t : TxnME S E R) (onDone : Outcome E R → BaseIO Unit) : BaseIO Unit :=
+    (t : TxnM S E R) (onDone : Outcome E R → BaseIO Unit) : BaseIO Unit :=
   core.enqueue reqId kind moment false
     (DbMLiveStage.begin (isolationOf .write) moment core.liveTables t)
     (fun (a, _, _) => onDone (.ok a))
@@ -732,13 +732,13 @@ def openOnPlace (pool : Pool) (source : Option Source) (counts : Option Counts)
 
 end DbMCore
 
-/-- The store on each core's loop: `QueryME S E`, `watchQuery` and `TxnME S E` with the kind it
+/-- The store on each core's loop: `QueryM S E`, `watchQuery` and `TxnM S E` with the kind it
 is counted under, with no offload thread. -/
 def onCores (S E : Type) [Tables S] (pool : Pool) (source : Option Source := none)
     (counts : Option Counts := none) (liveTables : List String := [])
     (flowCfg : CallFlow.Config := {}) (checkout_ms : Nat := 10000)
     (announced_max : Nat := Live.announced_max) :
-    Cores.EffectBackend (QueryME S E) (fun R => String × TxnME S E R) E where
+    Cores.EffectBackend (QueryM S E) (fun R => String × TxnM S E R) E where
   State := DbMCore
   openCore := DbMCore.openOnPlace pool source counts liveTables flowCfg checkout_ms announced_max
   driver := fun core => {

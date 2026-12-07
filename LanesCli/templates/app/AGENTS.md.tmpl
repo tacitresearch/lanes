@@ -20,7 +20,7 @@ Given neither `--memory` nor a database (`DATABASE_URL` or `PG*`), the applicati
 
 - **`{{Name}}/Domain.lean`**: typed tables (`lanes_data structure`), schema (`lanes_data schema CounterDb`),
   schema-generated PostgreSQL and SQLite DDL (`CounterDb.postgresDdl` / `CounterDb.sqliteDdl`),
-  typed domain errors (`CounterError`), pure `QueryME` / `TxnME` operations (`readCount`,
+  typed domain errors (`CounterError`), pure `QueryM` / `TxnM` operations (`readCount`,
   `incrementTxn`), the commands the store runs (`Cmd`, `cmdHandler`), and the `Within` invariant.
   Pure: no IO, no HTTP/HTML, no theorems.
 - **`{{Name}}/Web.lean`**: typed `EffectRouter` (`TypedRoute`, `SubRouter`, `AuthScheme`) whose

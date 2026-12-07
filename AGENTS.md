@@ -202,7 +202,7 @@ and types (`LanesReach/Graph.lean` has the spec). Theorems are not followed: a p
 - **Data, calculations, actions.** Requests, transactions, messages, and effects are data; pure
   logic (`DbM`, `EffectRouter`, `step`, helpers) is pure and total; only the runtime and adapters
   perform IO.
-- **Pure logic never runs IO.** Transactions are pure `TxnME`/`QueryME` (`DbM`) values, and a
+- **Pure logic never runs IO.** Transactions are pure `TxnM`/`QueryM` (`DbM`) values, and a
   protocol or worker `step` returns effects as data. External work is written as an outbox row or
   handed to an adapter whose result returns as an input, keeping the semantics a plain transition
   system so checks and proofs run the real code.
@@ -219,7 +219,7 @@ and types (`LanesReach/Graph.lean` has the spec). Theorems are not followed: a p
 - **Outbound requests have an id and a deadline.** Any retryable request is idempotent or its spec
   defines repeat semantics.
 - **One transaction, one atomic transition.** Multi-row or multi-table updates run in one
-  `SERIALIZABLE` `DbM` transaction (`TxnME`), never split across requests or shared mutable memory.
+  `SERIALIZABLE` `DbM` transaction (`TxnM`), never split across requests or shared mutable memory.
 - **Batch at the edges.** Adapters batch wire IO, pool queries, and worker rounds while pure
   handlers and steps process one request or event at a time.
 - **Back-pressure with bounded gates and queues.** Each core's gate (`maxPending`), offload queue

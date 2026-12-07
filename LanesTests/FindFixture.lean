@@ -52,12 +52,12 @@ structure Faults where
   /-- A seed-dependent bug sets a negative score. -/
   seedBug : Bool := false
 
-def submit (f : Faults) (m : Moment) : TxnM ForumDb Answer := do
+def submit (f : Faults) (m : Moment) : TxnM ForumDb String Answer := do
   let id ← DbM.freshId
   let score : Int64 := if f.seedBug && m.seed != 0 then -1 else 0
   if ← ForumDb.storiesRef.insert { id, score } then return .done else return .refused
 
-def vote (f : Faults) (story : Int64) (voter : String) : TxnM ForumDb Answer := do
+def vote (f : Faults) (story : Int64) (voter : String) : TxnM ForumDb String Answer := do
   match ← ForumDb.storiesRef.get story with
   | none => return .refused
   | some s =>
@@ -66,12 +66,12 @@ def vote (f : Faults) (story : Int64) (voter : String) : TxnM ForumDb Answer := 
     discard <| ForumDb.storiesRef.replace { s with score := s.score + 1 }
     return .done
 
-def remove (f : Faults) (story : Int64) : TxnM ForumDb Answer := do
+def remove (f : Faults) (story : Int64) : TxnM ForumDb String Answer := do
   let found ← ForumDb.votesRef.scanWhere (votes.col.story.eq story) (limit := 1)
   if !found.isEmpty && !f.removeVoted then return .refused
   if ← ForumDb.storiesRef.delete story then return .done else return .refused
 
-def handler (f : Faults) (m : Moment) : Request → TxnM ForumDb Answer
+def handler (f : Faults) (m : Moment) : Request → TxnM ForumDb String Answer
   | .submit => submit f m
   | .vote story voter => vote f story voter
   | .remove story => remove f story

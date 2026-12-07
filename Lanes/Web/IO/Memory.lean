@@ -120,7 +120,7 @@ private def finish {E α : Type} (counts : Option Counts) (kind : String) (attem
     c.count kind (Tally.ended outcome)
   return outcome
 
-private def runQuery (db : Database) {S E α : Type} [Tables S] (q : QueryME S E α) (kind : String)
+private def runQuery (db : Database) {S E α : Type} [Tables S] (q : QueryM S E α) (kind : String)
     (counts : Option Counts) : BaseIO (Outcome E α) := do
   let attempt ← match ← db.moment.toBaseIO with
     | .ok moment => do
@@ -130,7 +130,7 @@ private def runQuery (db : Database) {S E α : Type} [Tables S] (q : QueryME S E
   finish counts kind attempt
 
 /-- One `modifyGet` runs the transaction, takes its ids and keeps what listeners will hear. -/
-private def runTxn (db : Database) {S E α : Type} [Tables S] (t : TxnME S E α) (kind : String)
+private def runTxn (db : Database) {S E α : Type} [Tables S] (t : TxnM S E α) (kind : String)
     (liveTables : List String) (counts : Option Counts) : BaseIO (Outcome E α) := do
   let trackChanges := !liveTables.isEmpty || !(← db.listeners.get).isEmpty
   let (attempt, announced) ← match ← db.moment.toBaseIO with
@@ -157,7 +157,7 @@ private def runTxn (db : Database) {S E α : Type} [Tables S] (t : TxnME S E α)
   db.notifyIf announced
   return outcome
 
-private def watchQuery (db : Database) {S E α : Type} [Tables S] (q : QueryME S E α)
+private def watchQuery (db : Database) {S E α : Type} [Tables S] (q : QueryM S E α)
     (liveTables : List String) (kind : String) : BaseIO (Outcome E (α × Version × List Span)) := do
   let attempt ← match ← db.moment.toBaseIO with
     | .ok moment => do

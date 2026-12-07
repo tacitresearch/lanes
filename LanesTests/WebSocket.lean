@@ -618,10 +618,10 @@ lanes_data structure WsHitRow where
 lanes_data schema WsHitDb where
   hits : Int64 => WsHitRow := hits
 
-def wsHitRead : Db.QueryM WsHitDb Int64 := do
+def wsHitRead : Db.QueryM WsHitDb String Int64 := do
   return (← WsHitDb.hitsRef.get 1).map (·.n) |>.getD 0
 
-def wsHitInc : Db.TxnM WsHitDb Int64 := do
+def wsHitInc : Db.TxnM WsHitDb String Int64 := do
   let cur := (← WsHitDb.hitsRef.get 1).map (·.n) |>.getD 0
   let next := cur + 1
   discard <| WsHitDb.hitsRef.upsert { id := 1, n := next }
@@ -632,8 +632,8 @@ def storeWs : Async (List (String × Bool)) := do
   let .ok () ← mem.declareSchema WsHitDb.schema
     | return [("websocket store: declares schema on in-memory store", false)]
   let hub ← Http.Hub.new
-  let router : Http.Effect.EffectRouter (Db.QueryM WsHitDb) (Db.TxnM WsHitDb) :=
-    (Http.Effect.EffectRouter.empty (Q := Db.QueryM WsHitDb) (Cmd := Db.TxnM WsHitDb)).mount
+  let router : Http.Effect.EffectRouter (Db.QueryM WsHitDb String) (Db.TxnM WsHitDb String) :=
+    (Http.Effect.EffectRouter.empty (Q := Db.QueryM WsHitDb String) (Cmd := Db.TxnM WsHitDb String)).mount
       ({ endpoints := [
           Http.Effect.Endpoint.eff "count" (Http.TypedRoute.get (.seg "count"))
             (policy := { csrf := false, securityHeaders := false })
@@ -655,7 +655,7 @@ def storeWs : Async (List (String × Bool)) := do
                         | .ok n => [.text s!"count={n}"]
                         | _ => [.text "err"]])
                     | _ => ((), [.close 1003 "bad"]) } id)] } :
-        Http.Effect.SubRouter (Db.QueryM WsHitDb) (Db.TxnM WsHitDb) Unit)
+        Http.Effect.SubRouter (Db.QueryM WsHitDb String) (Db.TxnM WsHitDb String) Unit)
   let running ← Http.serve
     (Http.App.serveEffect router (mem.store WsHitDb String) id
       (opts := { hub := some hub, wsConfig := { close_ms := 500 } }))
@@ -893,8 +893,8 @@ def routerWsLive : Async (List (String × Bool)) := do
   let mem ← Db.Memory.Database.new
   let .ok () ← mem.declareSchema WsHitDb.schema
     | return [("router+websocket: schema declares", false)]
-  let router : Http.Effect.EffectRouter (Db.QueryM WsHitDb) (Db.TxnM WsHitDb) :=
-    (Http.Effect.EffectRouter.empty (Q := Db.QueryM WsHitDb) (Cmd := Db.TxnM WsHitDb)).mount
+  let router : Http.Effect.EffectRouter (Db.QueryM WsHitDb String) (Db.TxnM WsHitDb String) :=
+    (Http.Effect.EffectRouter.empty (Q := Db.QueryM WsHitDb String) (Cmd := Db.TxnM WsHitDb String)).mount
       ({ auth := { origin := some "https://ws.example" }
          endpoints := [
           Http.Effect.Endpoint.eff "count" (Http.TypedRoute.get (.seg "count"))
@@ -920,7 +920,7 @@ def routerWsLive : Async (List (String × Bool)) := do
           Http.Effect.Endpoint.eff "ws" (Http.TypedRoute.get (.seg "ws"))
             (policy := { csrf := false, securityHeaders := false })
             (fun () () ctx =>
-              let wsEp : Http.Effect.WsEndpoint (Db.QueryM WsHitDb) (Db.TxnM WsHitDb) Unit := {
+              let wsEp : Http.Effect.WsEndpoint (Db.QueryM WsHitDb String) (Db.TxnM WsHitDb String) Unit := {
                 onConnect := pure (some ())
                 onMessage := fun () m =>
                   match m with
@@ -933,7 +933,7 @@ def routerWsLive : Async (List (String × Bool)) := do
                 Http.Effect.RouteEff.wsUpgrade wsEp
               else
                 .pure (Http.formatError ctx.request 403 "websocket origin forbidden"))] } :
-        Http.Effect.SubRouter (Db.QueryM WsHitDb) (Db.TxnM WsHitDb) Unit)
+        Http.Effect.SubRouter (Db.QueryM WsHitDb String) (Db.TxnM WsHitDb String) Unit)
   let liveKey := (Auth.Keys.of (.of "router-ws-live-key-0123456789012".toUTF8)).current
   let running ← Http.serve
     (Http.App.serveEffect router (mem.store WsHitDb String [hits.table.name]) id

@@ -43,18 +43,18 @@ def secrets : TableOf (Int64 × String) where
   ofRow | [.int i, .text b] => some (i, b) | _ => none
   ofRow_toRow _ := rfl
 
-def readQ (id : Int64) : QueryM PgLiveDb (Option PgNoteRow) :=
+def readQ (id : Int64) : QueryM PgLiveDb String (Option PgNoteRow) :=
   PgLiveDb.notesRef.get id
 
-def writeTxn (id : Int64) (body : String) : TxnM PgLiveDb Unit :=
+def writeTxn (id : Int64) (body : String) : TxnM PgLiveDb String Unit :=
   discard <| PgLiveDb.notesRef.upsert { id, body }
 
-def manyTxn (n : Nat) : TxnM PgLiveDb Unit := do
+def manyTxn (n : Nat) : TxnM PgLiveDb String Unit := do
   for k in List.range n do
     discard <| PgLiveDb.notesRef.upsert
       { id := Int64.ofNat (1000 + k), body := String.ofList (List.replicate 200 'x') ++ toString k }
 
-def hideTxn (id : Int64) : TxnM PgLiveDb Unit :=
+def hideTxn (id : Int64) : TxnM PgLiveDb String Unit :=
   discard <| PgLiveDb.secretsRef.upsert { id, body := "x" }
 
 def migration : String × String :=
@@ -63,8 +63,8 @@ def migration : String × String :=
     ++ "CREATE INDEX lanes_notes_lanes_notes_by_body ON lanes_notes (body);\n"
     ++ "CREATE TABLE lanes_secrets (id bigint NOT NULL PRIMARY KEY, body text COLLATE \"C\" NOT NULL);\n")
 
-def router : EffectRouter (QueryM PgLiveDb) (TxnM PgLiveDb) :=
-  (EffectRouter.empty (Q := QueryM PgLiveDb) (Cmd := TxnM PgLiveDb)).mount
+def router : EffectRouter (QueryM PgLiveDb String) (TxnM PgLiveDb String) :=
+  (EffectRouter.empty (Q := QueryM PgLiveDb String) (Cmd := TxnM PgLiveDb String)).mount
     ({ endpoints := [
         Endpoint.eff "write" (TypedRoute.get ("write" /> .slug))
           (policy := { csrf := false, securityHeaders := false })
@@ -73,7 +73,7 @@ def router : EffectRouter (QueryM PgLiveDb) (TxnM PgLiveDb) :=
             | .ok () => return .text "ok"
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500)] } :
-      SubRouter (QueryM PgLiveDb) (TxnM PgLiveDb) Unit)
+      SubRouter (QueryM PgLiveDb String) (TxnM PgLiveDb String) Unit)
 
 def within (ms : Nat) (p : IO Bool) : IO Bool := do
   for _ in [0:ms / 10] do
@@ -212,7 +212,7 @@ def announced (iso : Isolation) (liveTables : List String) :
   | .send _ stage, r :: rest => announced iso liveTables (stage.next iso {} liveTables true false r) rest
   | _, _ => none
 
-def attempt (t : TxnM PgLiveDb Unit) (replies : List Reply) (isolation : Isolation := .serializable) :
+def attempt (t : TxnM PgLiveDb String Unit) (replies : List Reply) (isolation : Isolation := .serializable) :
     Option String :=
   announced isolation [notes.table.name] (Typed.DbMLiveStage.begin isolation {} [notes.table.name] t) replies
 
@@ -222,7 +222,7 @@ def empty : Reply := .rows { rows := [] }
 
 def noteRow (id : Int64) (body : String) : PgNoteRow := { id, body }
 
-def readThenWrite (write : TxnM PgLiveDb Unit) : TxnM PgLiveDb Unit := do
+def readThenWrite (write : TxnM PgLiveDb String Unit) : TxnM PgLiveDb String Unit := do
   discard <| PgLiveDb.notesRef.get 1
   write
 
@@ -372,7 +372,7 @@ def onLoopEffectAndDbMLive : IO (List (String × Bool)) := do
     live := { poll_ms := 30 } }
   let prepErrs ← (db.prepareSchema PgLiveDb.schema [notes.table.name]).block
   unless prepErrs.isEmpty do return [(s!"postgres dbm on-loop: prepareSchema: {prepErrs}", false)]
-  let getNote (k : Int64) : QueryM Schema (Option (Int64 × String)) :=
+  let getNote (k : Int64) : QueryM Schema String (Option (Int64 × String)) :=
     DbM.read (.unstored {
       sql := .get notes.table [.int k]
       decode := fun
@@ -380,7 +380,7 @@ def onLoopEffectAndDbMLive : IO (List (String × Bool)) := do
         | .row none => .ok none
         | _ => .error "expected row"
       eval := fun _ => none }) .pure
-  let putNote (k : Int64) (body : String) : TxnM Schema Bool :=
+  let putNote (k : Int64) (body : String) : TxnM Schema String Bool :=
     DbM.write rfl (.unstored {
       sql := .upsert notes.table (notes.toRow (k, body))
       decode := fun | .bool b => .ok b | _ => .error "expected bool"
@@ -404,7 +404,7 @@ def onLoopEffectAndDbMLive : IO (List (String × Bool)) := do
             && cs == [Change.ofRow notes.table [.int 1, .text "dbm-live"], Change.ofKey notes.table [.int 1]]
         | _, _, _ => false
   -- 2. Real on-loop App.serveEffect + Postgres.Database.store with offload_max := 0
-  let sub : Effect.SubRouter (QueryM Schema) (TxnM Schema) Unit := {
+  let sub : Effect.SubRouter (QueryM Schema String) (TxnM Schema String) Unit := {
     endpoints := [
       Effect.Endpoint.eff "put" (.post ("put" /> .int64)) { csrf := false, securityHeaders := false }
         fun k () ctx => do
@@ -417,7 +417,7 @@ def onLoopEffectAndDbMLive : IO (List (String × Bool)) := do
           return res.toResponse (fun v => Response.text (v.map (·.2) |>.getD "none")) (fun e => Response.text e 400),
       Effect.Endpoint.eff "abort" (.get (.seg "abort")) { csrf := false, securityHeaders := false }
         fun () () _ => do
-          let res ← Effect.RouteEff.runTxn (show TxnM Schema Unit from DbM.abort "domain-boom")
+          let res ← Effect.RouteEff.runTxn (show TxnM Schema String Unit from DbM.abort "domain-boom")
           return res.toResponse (fun () => Response.text "never")
             (fun e => Response.text s!"aborted:{e}" 422),
       Effect.Endpoint.eff "live" (.get ("live" /> .int64)) { csrf := false, securityHeaders := false }
@@ -430,7 +430,7 @@ def onLoopEffectAndDbMLive : IO (List (String × Bool)) := do
             | none => resp) (fun e => Response.text e 400),
       Effect.Endpoint.eff "slow" (.get (.seg "slow")) { csrf := false, securityHeaders := false }
         fun () () _ => do
-          let sleepQ : QueryM Schema (List Row) :=
+          let sleepQ : QueryM Schema String (List Row) :=
             DbM.read (.unstored {
               sql := .rawRead [] "SELECT pg_sleep(5)::text" []
               decode := fun | .rows rs => .ok rs | _ => .error "expected rows"
@@ -439,7 +439,7 @@ def onLoopEffectAndDbMLive : IO (List (String × Bool)) := do
           return res.toResponse (fun _ => Response.text "slept") (fun e => Response.text e 400)
     ]
   }
-  let effRouter : Effect.EffectRouter (QueryM Schema) (TxnM Schema) := { endpoints := sub.mount }
+  let effRouter : Effect.EffectRouter (QueryM Schema String) (TxnM Schema String) := { endpoints := sub.mount }
   let liveOpts : Live.Options := { keys := [⟨0, Hmac.Key.of LanesTests.LiveServe.key⟩], recheck_ms := 600000 }
   let srv ← Http.serve
     (App.serveEffect effRouter (db.store Schema String [notes.table.name]) id

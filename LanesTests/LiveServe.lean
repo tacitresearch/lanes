@@ -31,14 +31,14 @@ def notes : TableOf (Int64 × String) where
   ofRow | [.int i, .text b] => some (i, b) | _ => none
   ofRow_toRow _ := rfl
 
-def readQ (id : Int64) : QueryM LiveNotesDb (Option LiveNoteRow) :=
+def readQ (id : Int64) : QueryM LiveNotesDb String (Option LiveNoteRow) :=
   LiveNotesDb.notesRef.get id
 
-def spanQ : Nat → QueryM LiveNotesDb (Option LiveNoteRow)
+def spanQ : Nat → QueryM LiveNotesDb String (Option LiveNoteRow)
   | 0 => pure none
   | n + 1 => do discard <| readQ (Int64.ofNat n); spanQ n
 
-def writeTxn (id : Int64) (body : String) : TxnM LiveNotesDb Unit :=
+def writeTxn (id : Int64) (body : String) : TxnM LiveNotesDb String Unit :=
   discard <| LiveNotesDb.notesRef.upsert { id, body }
 
 def withLiveHeaders (resp : Response) (tok? : Option LiveToken) : Response :=
@@ -54,8 +54,8 @@ def withLiveHeaders (resp : Response) (tok? : Option LiveToken) : Response :=
     | some v => r.withHeader "lanes-version" v
     | none => r
 
-def router : EffectRouter (QueryM LiveNotesDb) (TxnM LiveNotesDb) :=
-  (EffectRouter.empty (Q := QueryM LiveNotesDb) (Cmd := TxnM LiveNotesDb)).mount
+def router : EffectRouter (QueryM LiveNotesDb String) (TxnM LiveNotesDb String) :=
+  (EffectRouter.empty (Q := QueryM LiveNotesDb String) (Cmd := TxnM LiveNotesDb String)).mount
     ({ endpoints := [
         Endpoint.eff "note" (TypedRoute.get ("notes" /> .slug))
           (policy := { csrf := false, securityHeaders := false })
@@ -89,7 +89,7 @@ def router : EffectRouter (QueryM LiveNotesDb) (TxnM LiveNotesDb) :=
               | .aborted e | .unknown e => return .text e 500
               | .failed e => return .text e.describe 500
             | none => .pure (.text "not found\n" 404))] } :
-      SubRouter (QueryM LiveNotesDb) (TxnM LiveNotesDb) Unit)
+      SubRouter (QueryM LiveNotesDb String) (TxnM LiveNotesDb String) Unit)
 
 def key : ByteArray := "a key of the tests, thirty-two bytes".toUTF8
 

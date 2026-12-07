@@ -37,7 +37,7 @@ def Later (Claimed : S → Held W M D → Job W → Prop) (Sent : Held W M D →
     ∀ j v, May db d j v → May db d' j v
 
 variable (q : Queue W) (ref : TableRef S Int64 JobRow) (front : F → Program S E (Call W) A R)
-  (workers : Nat) (cfg : Config A) (onFinish : Job W → Verdict → TxnME S E Unit) (db : S)
+  (workers : Nat) (cfg : Config A) (onFinish : Job W → Verdict → TxnM S E Unit) (db : S)
   (outside : Model.Rpc.Server (Held W M D) (Idempotent.Keyed Run W) A OE)
   (answers : Held W M D → Nat → List A) (todo : List F) (events : Held W M D → List (OE × List F))
   (faults : Service.Faults) (idleRounds : Bool) (tasks_max : Nat)
@@ -58,14 +58,14 @@ structure Proof where
   Pair : Job W → Job W → Prop := fun _ _ => True
   Sent : Held W M D → Nat → Job W → Prop := fun _ _ _ => True
   May : S → Held W M D → Job W → Verdict → Prop := fun _ _ _ _ => True
-  Txn : ∀ {β : Type}, TxnME S E β → Prop
+  Txn : ∀ {β : Type}, TxnM S E β → Prop
   fits : S → Bool := fun _ => true
   symm : ∀ {a b}, Pair a b → Pair b a
   init : World db outside.init 0
   fronts : ∀ f, Service.Front Txn (front f)
   claims : ∀ limit,
     Txn (claimDueM (E := E) q ref cfg.jobs limit layout)
-  commit : ∀ {db d n β} {t : TxnME S E β} {moment firstId a db' used}, Txn t → World db d n →
+  commit : ∀ {db d n β} {t : TxnM S E β} {moment firstId a db' used}, Txn t → World db d n →
     t.run moment (Service.ids firstId) 0 db = .ok (a, db', used) → fits db' = true →
     World db' d n ∧ (∀ j, Claimed db d j → Claimed db' d j) ∧ ∀ j v, May db d j v → May db' d j v
   finish : ∀ {db d n job verdict moment firstId counted db' used}, May db d job verdict →
@@ -97,13 +97,13 @@ variable (P : Proof q ref front cfg onFinish db outside layout)
 
 /-- A transaction that may commit, now or late: one `Txn` admits, or the finish of a verdict
 that may be recorded. -/
-inductive Late (db : S) (d : Held W M D) : ∀ {β : Type}, TxnME S E β → Prop
-  | txn {β : Type} {t : TxnME S E β} : P.Txn t → Late db d t
+inductive Late (db : S) (d : Held W M D) : ∀ {β : Type}, TxnM S E β → Prop
+  | txn {β : Type} {t : TxnM S E β} : P.Txn t → Late db d t
   | finish {job : Job W} {verdict : Verdict} : P.May db d job verdict →
     Late db d (finishM q ref cfg.jobs onFinish job.id job.lease verdict)
 
 variable {P} in
-theorem Late.mono {db db' : S} {d d' : Held W M D} {β : Type} {t : TxnME S E β}
+theorem Late.mono {db db' : S} {d d' : Held W M D} {β : Type} {t : TxnM S E β}
     (hmay : ∀ j v, P.May db d j v → P.May db' d' j v) (h : P.Late db d t) : P.Late db' d' t := by
   cases h with
   | txn h => exact .txn h
@@ -209,7 +209,7 @@ theorem task_done {db : S} {d : Held W M D} {x : F ⊕ Of W} {c : Option Nat} {r
 /-- A task at a transaction: the transaction may commit, and the task goes on whatever the
 store answers. -/
 theorem task_txn {db : S} {d : Held W M D} {n : Nat} {x : F ⊕ Of W} {c : Option Nat} {β : Type}
-    {t : TxnME S E β} {k : Outcome E β → Program S E (Call W) A (R ⊕ Result W)}
+    {t : TxnM S E β} {k : Outcome E β → Program S E (Call W) A (R ⊕ Result W)}
     (hworld : P.World db d n) (hT : P.Task db d ⟨x, c, .txn t k⟩) :
     P.Late db d t ∧
     (∀ o, (∀ a, o ≠ .ok a) → P.Task db d ⟨x, c, k o⟩ ∧

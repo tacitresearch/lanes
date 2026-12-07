@@ -181,11 +181,11 @@ open Std.Async
 and SQLite databases each make (`Database.store`), and what a server and a worker run on. Each
 call is counted under the kind it is given. -/
 structure Store (S E : Type) [Tables S] where
-  txn : {β : Type} → String → TxnME S E β → Async (Outcome E β)
-  query : {β : Type} → String → QueryME S E β → Async (Outcome E β)
+  txn : {β : Type} → String → TxnM S E β → Async (Outcome E β)
+  query : {β : Type} → String → QueryM S E β → Async (Outcome E β)
   /-- The answer, the version it was read at, and what it read. -/
-  watch : {β : Type} → String → QueryME S E β → Async (Outcome E (β × Version × List Span))
+  watch : {β : Type} → String → QueryM S E β → Async (Outcome E (β × Version × List Span))
   /-- The same calls on each core's loop (`Http.App.serveEffect`). -/
-  onCores : Http.Cores.EffectBackend (QueryME S E) (fun R => String × TxnME S E R) E
+  onCores : Http.Cores.EffectBackend (QueryM S E) (fun R => String × TxnM S E R) E
 
 end Lanes.Db

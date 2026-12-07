@@ -23,7 +23,7 @@ variable {S E Q A : Type} [Tables S] [DecidableEq S] [DecidableEq E] [DecidableE
 abbrev St (S E Q A : Type) := Service.State (Call Q) S Unit (Outcome E A) Unit
 
 /-- Each call a task of one transaction, with a failed and an unanswered store call for each. -/
-def app (exec : Q → TxnME S E A) (start : S) (calls : List (Call Q)) :
+def app (exec : Q → TxnM S E A) (start : S) (calls : List (Call Q)) :
     Service.App (Call Q) S E Unit Unit (Outcome E A) Unit Empty :=
   { Service.transactions (exec ·.request) start calls
       { storeFails := calls.length, storeUnknowns := calls.length } with keep := fun _ => false }
@@ -67,7 +67,7 @@ end
 
 /-- Whether the model allows the run from `start`: some interleaving of its calls' transactions,
 each committed, aborted, failed, or lost and committed late or never, gives every reply. -/
-def allows (exec : Q → TxnME S E A) (start : S) (events : List (Event E Q A)) : Bool :=
+def allows (exec : Q → TxnM S E A) (start : S) (events : List (Event E Q A)) : Bool :=
   let calls := events.filterMap fun | .inl c => some c | .inr _ => none
   let app := app exec start calls
   let fuel := 2 * calls.length + 1

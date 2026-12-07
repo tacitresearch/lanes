@@ -122,7 +122,7 @@ def checkM {Db E : Type} [Tables Db] {eff : Effect} (ref : TableRef Db String Ke
 /-- Record a fresh idempotency key with its `requestHash`, encoded `answer`, and timestamp.
 Returns `false` without overwriting if the key already exists. -/
 def recordM {Db E : Type} [Tables Db] (ref : TableRef Db String KeyEntry)
-    (key requestHash : String) (answer : A) (now_ms : Int64) : TxnME Db E Bool :=
+    (key requestHash : String) (answer : A) (now_ms : Int64) : TxnM Db E Bool :=
   ref.insert { key, requestHash, answer := k.payload.encode answer, created_at_ms := now_ms }
 
 /-- Execute `body` at most once under `(key, requestHash)`:
@@ -132,7 +132,7 @@ def recordM {Db E : Type} [Tables Db] (ref : TableRef Db String KeyEntry)
 - if `key` is fresh, runs `body` and records `(key, requestHash, answer)` atomically in the same
   `SERIALIZABLE` transaction. -/
 def onceM {Db E : Type} [Tables Db] (ref : TableRef Db String KeyEntry)
-    (key requestHash : String) (body : TxnME Db E A) (onMismatch : E) : TxnME Db E A := do
+    (key requestHash : String) (body : TxnM Db E A) (onMismatch : E) : TxnM Db E A := do
   match ← k.checkM ref key requestHash with
   | .replay a => pure a
   | .mismatch => .abort onMismatch
@@ -149,7 +149,7 @@ def pruneBeforeM {Db E : Type} [Tables Db] (ref : TableRef Db String KeyEntry) (
     (hset : ∀ e ts, (ref.codec.of.toRow e).set 3 (.int ts) =
       ref.codec.of.toRow { e with created_at_ms := ts } := by intro e ts; rfl)
     (hvalid : 3 < ref.table.columns.length := by decide) :
-    TxnME Db E Nat :=
+    TxnM Db E Nat :=
   ref.deleteWhereCount ((KeyEntry.colCreatedAt hget hset hvalid).lt cutoff_ms)
 
 end Keys

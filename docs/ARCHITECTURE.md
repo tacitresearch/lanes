@@ -7,7 +7,7 @@ claims and its limits are in `docs/CLAIMS.md`, the rules in `AGENTS.md`, and wha
 ## The model, and how a request goes through it
 
 All logic is pure functions. Application state transitions are pure `SERIALIZABLE` `DbM`
-transactions (`TxnME` / `QueryME`) over typed `lanes_data schema` tables (`TableMap`); protocol and
+transactions (`TxnM` / `QueryM`) over typed `lanes_data schema` tables (`TableMap`); protocol and
 worker state machines are pure step functions (`WebSocket.Session.stepTyped`, `Db.Lease.next`)
 explored by the model checker and proved in Lean. IO happens only in small shells, each of which performs what
 a pure function decides.
@@ -54,9 +54,9 @@ API `SubRouter`s, off-core Argon2id extension effect, and live timeline), on Pos
 5. The store passes the call's `Moment` (wall clock and seed) and draws fresh row ids lazily via
    `DbM.freshId` from sequence blocks (memoized per retry in `Lanes/Db/CallFlow.lean`).
 6. The store runs the `DbM` computation on PostgreSQL at `SERIALIZABLE` (or `SERIALIZABLE READ ONLY`
-   for `QueryME`), on a non-blocking `Engine.Wire` connection of that core
+   for `QueryM`), on a non-blocking `Engine.Wire` connection of that core
    (`Postgres.Database.store`, each attempt a `Postgres.Typed.DbMLiveStage`, compiling `DbM.both` to
-   1-RTT pipelined batches). Read-only queries (`QueryME`) carry no write constructors by type;
+   1-RTT pipelined batches). Read-only queries (`QueryM`) carry no write constructors by type;
    standalone read-only SQL (`RawQuery`, `Lanes/Db/RawSql.lean`) stays strictly outside `DbM`.
 7. The core hands the store's `Db.Outcome` (`.ok`, `.aborted`, `.failed`, or `.unknown`) back to
    the `RouteEff` continuation and hands the rendered response to the gate (`Gate.Pending.receive`).
@@ -131,7 +131,7 @@ Invariants are proved per transaction.
 
 A store is behind an interface.
 
-- An application declares its tables with `lanes_data schema` and writes pure `QueryME`/`TxnME`
+- An application declares its tables with `lanes_data schema` and writes pure `QueryM`/`TxnM`
   computations (`Lanes/Db/DbM.lean`) executed against a `Db.Store` (`Lanes/Web/CoresTypes.lean`),
   the one interface the memory, PostgreSQL and SQLite databases each make with `Database.store`.
   Every call ends in a `Db.Outcome` (`Lanes/Db/Retry.lean`).
@@ -212,9 +212,9 @@ its directory layers (`Directory == Library == Layer`, `LanesCli/Layers.lean`): 
   `Lanes/Services/Postgres/`, `Lanes/Lib/Pool.lean`, `Lanes/Lib/Net/Deadline.lean`.
   Gates: `LanesTests/Axioms/Services.lean`, `LanesTests/Axioms/Lib.lean`.
 - **The typed store**: durable state in PostgreSQL, SQLite, or memory through `lanes_data schema`
-  and pure `DbM` transactions (`QueryME` / `TxnME`), run at `SERIALIZABLE` with retries, its calls
+  and pure `DbM` transactions (`QueryM` / `TxnM`), run at `SERIALIZABLE` with retries, its calls
   counted by kind of request. Fresh row ids are drawn lazily and memoized per retry
-  (`Lanes/Db/CallFlow.lean`), and read-only queries (`QueryME`) run `SERIALIZABLE READ ONLY`.
+  (`Lanes/Db/CallFlow.lean`), and read-only queries (`QueryM`) run `SERIALIZABLE READ ONLY`.
   `Lanes/Db/`, `Lanes/Web/Store.lean`, `Lanes/Db/Counts.lean`, `Lanes/Services/Postgres/Sql.lean`,
   `Lanes/Services/Postgres/IO/Engine.lean`, `Lanes/Services/Postgres/IO/Core.lean`,
   `Lanes/Services/Postgres/IO/Database.lean`. Gates: `LanesTests/Axioms/Db.lean`,

@@ -48,7 +48,7 @@ What a page on another instance must see goes through the database, never from i
   route over posts and follows.
 - **Cost.** Each write to a live table inserts one row into `lanes_announced` before `COMMIT`
   (polled by each instance every `Reader.Config.poll_ms`, with no `NOTIFY` lock serialization).
-  A page told refetches its route: one read-only `QueryME`.
+  A page told refetches its route: one read-only `QueryM`.
 
 ## Live routes need one key on every instance
 

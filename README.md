@@ -51,7 +51,7 @@ def incrementTxn (config : Config) : CounterTxn Count := do
 inductive Cmd : Type → Type where
   | increment : Cmd Count
 
-def cmdHandler (config : Config) : CmdHandlerE CounterDb CounterError Cmd where
+def cmdHandler (config : Config) : CmdHandler CounterDb CounterError Cmd where
   run
     | .increment => incrementTxn config
 
@@ -115,7 +115,7 @@ edge, pure verified application logic, and a durable database:
                           └────────────────────────┘       └──────────────┘
 ```
 
-- **One `SERIALIZABLE` transaction, zero IO in logic:** Every write is one pure `TxnME` (`DbM`)
+- **One `SERIALIZABLE` transaction, zero IO in logic:** Every write is one pure `TxnM` (`DbM`)
   over typed `lanes_data schema` tables (`TableMap`), retried automatically on serialization
   conflict with 1-RTT `DbM.both` pipelining and typed domain aborts (`Db.Outcome`). Because the
   middle column performs no IO and sees serialized database state, `Effect.Loopback`, `Find.Typed`,
@@ -128,7 +128,7 @@ edge, pure verified application logic, and a durable database:
   refetch over SSE (or compose with HTMX via `lanes:changed`) without per-tab server state.
 - **Scales cleanly to any app shape:** Works for background workers, JSON APIs, SQLite tools, or
   full-stack web apps with typed HTML templates (`open scoped Lanes.Html`). Start with one
-  `Domain.lean` and compose features as typed `QueryME`/`TxnME` modules with mounted
+  `Domain.lean` and compose features as typed `QueryM`/`TxnM` modules with mounted
   `Effect.SubRouter`s (`EffectRouter.mount`, `docs/APP_LAYOUT.md`).
 - **Opt-in infrastructure protocols and clean library layers:** Core production libraries
   (`LanesLib` → `LanesDb` → `LanesWeb` → `Lanes`) pull in zero verification or test modules.
@@ -143,7 +143,7 @@ edge, pure verified application logic, and a durable database:
 
 Verification runs from fastest feedback to strongest guarantee:
 
-1. **Type checker:** Refuses IO inside `TxnME`/`QueryME` (and keeps `RawQuery` strictly outside
+1. **Type checker:** Refuses IO inside `TxnM`/`QueryM` (and keeps `RawQuery` strictly outside
    `DbM`), catches broken route links at compile time, and enforces exhaustive `match`es at
    protocol seams.
 2. **Pure loopback (`Effect.Loopback`):** Drives full HTTP/HTML/JSON/WebSocket/DB flows in memory
@@ -261,7 +261,7 @@ order):
 
 | Example | What it shows |
 | --- | --- |
-| `examples/counter` | Minimal starter: `lanes_data schema`, `QueryME`/`TxnME`, one command type run by router, store and proofs, `Check.Service.model` check, `Find.Typed`, `db_wp` & `invariant_sql` proof, `EffectRouter` HTML edge with live updates |
+| `examples/counter` | Minimal starter: `lanes_data schema`, `QueryM`/`TxnM`, one command type run by router, store and proofs, `Check.Service.model` check, `Find.Typed`, `db_wp` & `invariant_sql` proof, `EffectRouter` HTML edge with live updates |
 | `examples/chat` | Live-updating room: immediate read-your-writes `DbM` transactions, keyset pagination, full-SSR `data-lanes-live` across multiple instances |
 | `examples/payments` | Transactional outbox charging Stripe at most once (`Jobs`, `Keys.onceM` payload mismatch, `onChargeFinished` saga), proved against a payment model |
 | `examples/rookery` | Flagship social network: mounted browser HTML + `live.js` timeline & JSON bot API `SubRouter`s, Argon2id, CSRF, rate limits, and proved invariants on PostgreSQL |

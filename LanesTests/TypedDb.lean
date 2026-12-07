@@ -43,7 +43,7 @@ def mkItem (id owner : Int64) (tag : String) (h : NonEmpty tag := by decide)
   { itemID := id, ownerID := owner, tag := ⟨tag, h⟩, state, note }
 
 def seedDb : ItemDb := Id.run do
-  let txn : TxnM ItemDb Unit := do
+  let txn : TxnM ItemDb String Unit := do
     discard <| ItemDb.itemsRef.insert (mkItem 1 10 "alpha" (state := .open_))
     discard <| ItemDb.itemsRef.insert (mkItem 2 10 "beta" (state := .closed))
     discard <| ItemDb.itemsRef.insert (mkItem 3 20 "gamma" (state := .open_))
@@ -154,7 +154,7 @@ def live : IO (List (String × Bool)) := do
     let db ← Sqlite.Database.open ":memory:" [("0001_items.sql", Sqlite.Sql.ddl schema)]
     let prepErrs ← db.prepareSchema schema
     unless prepErrs.isEmpty do return false
-    let seedTxn : TxnM ItemDb Unit := do
+    let seedTxn : TxnM ItemDb String Unit := do
       discard <| ItemDb.itemsRef.insert (mkItem 1 10 "alpha")
       discard <| ItemDb.itemsRef.insert (mkItem 2 10 "beta")
       discard <| ItemDb.itemsRef.insert (mkItem 3 20 "gamma")
@@ -164,7 +164,7 @@ def live : IO (List (String × Bool)) := do
     let isOwner99 := items.col.ownerID.eq (99 : Int64)
     let .ok c10 ← (db.store _ _).query "query" (ItemDb.itemsRef.countWhere (E := String) isOwner10)| return false
     let .ok c99 ← (db.store _ _).query "query" (ItemDb.itemsRef.countWhere (E := String) isOwner99)| return false
-    let lockAndClose : TxnM ItemDb Bool := do
+    let lockAndClose : TxnM ItemDb String Bool := do
       match ← ItemDb.itemsRef.get 2 with
       | none => return false
       | some i => ItemDb.itemsRef.replace { i with state := .closed }

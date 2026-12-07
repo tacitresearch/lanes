@@ -623,10 +623,10 @@ inductive OAuthExt : Type → Type where
   | callback (name : String) (req : Http.Request) :
       OAuthExt (Except OAuth.Refusal Identity × (Http.Response → Http.Response))
 
-def oauthRouter : Http.Effect.EffectRouter (Db.QueryM OAuthDummyDb) (Db.TxnM OAuthDummyDb) OAuthExt :=
+def oauthRouter : Http.Effect.EffectRouter (Db.QueryM OAuthDummyDb String) (Db.TxnM OAuthDummyDb String) OAuthExt :=
   open Http Http.Effect in
   let openPolicy : RoutePolicy := { csrf := false, securityHeaders := false }
-  let sub : SubRouter (Db.QueryM OAuthDummyDb) (Db.TxnM OAuthDummyDb) Unit OAuthExt := {
+  let sub : SubRouter (Db.QueryM OAuthDummyDb String) (Db.TxnM OAuthDummyDb String) Unit OAuthExt := {
     endpoints := [
       .eff "root" (TypedRoute.get .root) openPolicy (fun () () _ => .pure (.text "who?" 401)),
       .eff "begin" (TypedRoute.get ("sign-in" /> .slug)) openPolicy fun slug () _ =>

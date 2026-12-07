@@ -186,7 +186,7 @@ def init : State X S A R D where
 
 /-- What a commit of `c` on `s` announces: the changes the store's tracked run gives of the raw
 tables, or every live table when they do not answer it. -/
-def changes {β : Type} (c : TxnME S E β) (s : Service.State X S A R D) : List Change :=
+def changes {β : Type} (c : TxnM S E β) (s : Service.State X S A R D) : List Change :=
   match lv.app.raw with
   | none => []
   | some raw =>

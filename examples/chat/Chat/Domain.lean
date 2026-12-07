@@ -27,8 +27,8 @@ inductive ChatError where
   | idTaken (id : Int64)
   deriving DecidableEq, Repr
 
-abbrev ChatQuery := QueryME ChatDb ChatError
-abbrev ChatTxn := TxnME ChatDb ChatError
+abbrev ChatQuery := QueryM ChatDb ChatError
+abbrev ChatTxn := TxnM ChatDb ChatError
 
 def postgresMigrations : List (String × String) :=
   [("0001_schema.sql", ChatDb.postgresDdl)]
@@ -60,7 +60,7 @@ def sayLine (line : Line) : ChatTxn ChatLine := do
 inductive ChatCmd : Type → Type where
   | say (line : Line) : ChatCmd ChatLine
 
-def cmdHandler : CmdHandlerE ChatDb ChatError ChatCmd where
+def cmdHandler : CmdHandler ChatDb ChatError ChatCmd where
   run
     | .say line => sayLine line
 

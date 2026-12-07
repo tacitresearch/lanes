@@ -942,7 +942,7 @@ def f2LiveRegressions : IO (List (String × Bool)) := do
     if l != Loop.failed then Loop.close l
     pure ok
   -- 2. Request.peerAddr populated on real TCP + SubRouter.rateLimit enforced on .pure routes
-  let rlSub : Effect.SubRouter (Db.QueryM Db.Schema) (Db.TxnM Db.Schema) Unit := {
+  let rlSub : Effect.SubRouter (Db.QueryM Db.Schema String) (Db.TxnM Db.Schema String) Unit := {
     prefixSegs := ["rl"]
     rateLimit := some {
       config := { bucket := { count := 2, period_ms := 60000, burst := 2 }, maxKeys := 16, sweep_ms := 60000 }
@@ -962,12 +962,12 @@ def f2LiveRegressions : IO (List (String × Bool)) := do
     ofRow_toRow := fun _ => rfl }
   let mem ← Db.Memory.Database.new (begin := some ⟨0, by decide⟩)
   discard <| mem.declareSchema [kvTbl.table]
-  let putKv (k : Int64) (v : String) : Db.TxnM Db.Schema Bool :=
+  let putKv (k : Int64) (v : String) : Db.TxnM Db.Schema String Bool :=
     Db.DbM.write rfl (.unstored {
       sql := .upsert kvTbl.table (kvTbl.toRow (k, v))
       decode := fun | .bool b => .ok b | _ => .error "expected bool"
       eval := fun s => (true, s) }) .pure
-  let getKv (k : Int64) : Db.QueryM Db.Schema (Option (Int64 × String)) :=
+  let getKv (k : Int64) : Db.QueryM Db.Schema String (Option (Int64 × String)) :=
     Db.DbM.read (.unstored {
       sql := .get kvTbl.table [.int k]
       decode := fun
@@ -975,7 +975,7 @@ def f2LiveRegressions : IO (List (String × Bool)) := do
         | .row none => .ok none
         | _ => .error "expected row"
       eval := fun _ => none }) .pure
-  let dbSub : Effect.SubRouter (Db.QueryM Db.Schema) (Db.TxnM Db.Schema) Unit := {
+  let dbSub : Effect.SubRouter (Db.QueryM Db.Schema String) (Db.TxnM Db.Schema String) Unit := {
     endpoints := [
       Effect.Endpoint.eff "put" (.post ("kv" /> .int64)) { csrf := false, securityHeaders := false }
         fun k () ctx => do
@@ -988,7 +988,7 @@ def f2LiveRegressions : IO (List (String × Bool)) := do
           return res.toResponse (fun v => .text (v.map (·.2) |>.getD "missing")) (fun e => .text e 400)
     ]
   }
-  let router : Effect.EffectRouter (Db.QueryM Db.Schema) (Db.TxnM Db.Schema) :=
+  let router : Effect.EffectRouter (Db.QueryM Db.Schema String) (Db.TxnM Db.Schema String) :=
     { endpoints := rlSub.mount ++ dbSub.mount }
   let server ← Http.serve (App.serveEffect router (mem.store Db.Schema String) id)
     { port := 0, cores := 1, offload_max := 0 }

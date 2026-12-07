@@ -291,7 +291,7 @@ lanes_data structure CounterRow where
 lanes_data schema CounterDb where
   counter : Int64 => CounterRow := counter
 
-def bump : Unit → TxnM CounterDb Int64 := fun _ => do
+def bump : Unit → TxnM CounterDb String Int64 := fun _ => do
   let n := (← CounterDb.counterRef.get 0).map (·.n) |>.getD 0
   discard <| CounterDb.counterRef.upsert { k := 0, n := n + 1 }
   return n

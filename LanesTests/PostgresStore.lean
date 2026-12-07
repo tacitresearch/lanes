@@ -93,7 +93,7 @@ lanes_data schema MissingDb where
   missing : String => Missing := missingTallies
 
 /-- `a` set to one more than `b`. -/
-def followTxn : TxnM PgStoreDb Int64 := do
+def followTxn : TxnM PgStoreDb String Int64 := do
   let b := ((← PgStoreDb.talliesRef.get "b").map (·.count)).getD 0
   discard <| PgStoreDb.talliesRef.upsert { name := "a", count := b + 1 }
   return b + 1
@@ -123,7 +123,7 @@ def againstCommitting (cfg : Client.Config) (pool : Pool) :
   return some (← await call, committed)
 
 /-- One more in `a`, which `followTxn` left at 8: it reads the row, then writes it. -/
-def addTxn : TxnM PgStoreDb Int64 := do
+def addTxn : TxnM PgStoreDb String Int64 := do
   let a := ((← PgStoreDb.talliesRef.get "a").map (·.count)).getD 0
   discard <| PgStoreDb.talliesRef.upsert { name := "a", count := a + 1 }
   return a + 1
@@ -146,13 +146,13 @@ def together (cfg : Client.Config) (pool : Pool) (kind : String) (counts : Optio
   other.close
   calls.mapM (await ·)
 
-def countQuery : QueryM PgStoreDb String := do
+def countQuery : QueryM PgStoreDb String String := do
   return s!"{((← PgStoreDb.talliesRef.get "a").map (·.count)).getD 0}"
 
-def modeQuery : QueryM PgStoreDb String := do
+def modeQuery : QueryM PgStoreDb String String := do
   return ((← PgStoreDb.modesRef.get "now").map (·.readOnly)).getD ""
 
-def modeTxn : TxnM PgStoreDb String :=
+def modeTxn : TxnM PgStoreDb String String :=
   DbM.liftQuery modeQuery
 
 /-- The SQLSTATE the server answers a write with, in a transaction begun as a query's. -/
@@ -172,8 +172,8 @@ def unsent : Async (List (String × Bool)) := do
   let pool ← Pool.new { host := "127.0.0.1", port := 1, sslmode := .disable, timeout_ms := 500
                         conn := { user := "lanes", database := "lanes_test" } }
   let counts ← Lanes.Db.Counts.new
-  let r1 ← Typed.runDbM pool none (some counts) "all" {} 500 (pure (5 : Int64) : TxnM PgStoreDb Int64)
-  let r2 ← Typed.runDbM pool none (some counts) "all" {} 500 (DbM.abort "no" : TxnM PgStoreDb Int64)
+  let r1 ← Typed.runDbM pool none (some counts) "all" {} 500 (pure (5 : Int64) : TxnM PgStoreDb String Int64)
+  let r2 ← Typed.runDbM pool none (some counts) "all" {} 500 (DbM.abort "no" : TxnM PgStoreDb String Int64)
   let empty := (← pool.state.get).size == 0
   return [("postgres store: a transaction with no operation is answered without a connection, and counted",
     [r1, r2] == [.ok 5, .aborted "no"] && empty
@@ -181,14 +181,14 @@ def unsent : Async (List (String × Bool)) := do
 
 /-- A `get` of a table the database does not have, then `addTxn`, on one pool. -/
 def refusedFirst (pool : Pool) : Async (Outcome String Bool × Outcome String Int64) := do
-  let missingTxn : TxnM MissingDb Bool := do
+  let missingTxn : TxnM MissingDb String Bool := do
     return (← MissingDb.missingRef.get "a").isSome
   let refused ← Typed.runDbM pool none none "missing" {} 10000 missingTxn
   let added ← Typed.runDbM pool none none "add" {} 10000 addTxn
   return (refused, added)
 
 /-- Read `a`, then insert a body of `size` bytes under its size: whether the name was free. -/
-def keepTxn (size : Nat) : TxnM PgStoreDb Bool := do
+def keepTxn (size : Nat) : TxnM PgStoreDb String Bool := do
   let _ ← PgStoreDb.talliesRef.get "a"
   PgStoreDb.blobsRef.insert { name := s!"{size}", body := ⟨Array.replicate size 0⟩ }
 
@@ -204,7 +204,7 @@ def kept (cfg : Client.Config) (replyBytes_max : Nat) (sizes : List Nat) :
 def ids : Sql.Sequence := { name := "lanes_store_test_ids", block := 4 }
 
 /-- Two fresh ids. Its transaction has no SQL operation, so the call only touches the sequence source. -/
-def givenTxn : TxnM PgStoreDb (List Int64) := do
+def givenTxn : TxnM PgStoreDb String (List Int64) := do
   let id0 ← DbM.freshId
   let id1 ← DbM.freshId
   return [id0, id1]
@@ -308,7 +308,7 @@ def dbmLive (cfg : Client.Config) : Async (List (String × Bool)) := do
   let wc := WidgetDb.codesRef
   let counts ← Lanes.Db.Counts.new
   -- 1. freshId + insert + bytea_output=hex round-trip + = ANY with quotes/braces/empty.
-  let seedTxn : TxnM WidgetDb (Int64 × Int64 × Int64) := do
+  let seedTxn : TxnM WidgetDb String (Int64 × Int64 × Int64) := do
     let id1 ← DbM.freshId
     let id2 ← DbM.freshId
     let id3 ← DbM.freshId
@@ -324,13 +324,13 @@ def dbmLive (cfg : Client.Config) : Async (List (String × Bool)) := do
   let afterMin := ([id1, id2, id3].filter (· != minId)).mergeSort (· ≤ ·)
   let top2Ids := ([id1, id2, id3].mergeSort (· ≤ ·)).take 2
   -- 2. DbM.both 1-RTT extended-query pipelining (check frontier batches 2 ops) + NULLS FIRST/LAST + LIKE trailing \.
-  let pairQ : QueryM WidgetDb (Option Widget × Option Widget) :=
+  let pairQ : QueryM WidgetDb String (Option Widget × Option Widget) :=
     DbM.both (w.get id1) (w.get id2)
   let frontierBatched :=
     match Lanes.Postgres.DbFrontier.collect { now_ms := 0, seed := 0 } pairQ with
     | .batch ops _ => ops.length == 2
     | _ => false
-  let readQ : QueryM WidgetDb
+  let readQ : QueryM WidgetDb String
       (Option Widget × List Widget × List Widget × Nat × Bool × Int64 × Option Int64 × Option Int64
         × Option (Int64 × Nat) × List Widget × List Widget × List Widget × List Widget × List Widget) := do
     let (g1, many) ← DbM.both (w.get id1) (w.getMany [id1, id3])
@@ -363,7 +363,7 @@ def dbmLive (cfg : Client.Config) : Async (List (String × Bool)) := do
         && ilikeSlash.map (·.id) == [id3]
     | _ => false
   -- 3. = ANY on text + duplicate-col SetClause + RETURNING + write-then-liftQuery(both).
-  let writeTxn : TxnM WidgetDb
+  let writeTxn : TxnM WidgetDb String
       (List Widget × Option Widget × Option Widget × Option Widget × List Widget × List Widget × Option Widget × Nat) := do
     let anyText ← w.scanWhere (widgets.col.tag.anyOf ["a\"b,c{d}", "missing"]) widgets.col.id.asc 10
     let rep ← w.replaceReturning { id := id1, tag := "a\"b,c{d}", score := 15, raw := ⟨#[0, 255]⟩, note := some "rep" }
@@ -392,7 +392,7 @@ def dbmLive (cfg : Client.Config) : Async (List (String × Bool)) := do
         && delCnt == 1
     | _ => false
   -- 4. Unique secondary index conflict on insert, upsert, replace, patch, updateWhere (1 attempt, zero 23505 retries!)
-  let uniqTxn : TxnM WidgetDb (Bool × Bool × Bool × Bool × Bool × List WidgetCode × Nat) := do
+  let uniqTxn : TxnM WidgetDb String (Bool × Bool × Bool × Bool × Bool × List WidgetCode × Nat) := do
     let ok1 ← wc.insert { id := 1, code := "C1", grp := "g" }
     let ok2 ← wc.insert { id := 2, code := "C2", grp := "g" }
     let insClash ← wc.insert { id := 3, code := "C1", grp := "g" }
@@ -409,12 +409,12 @@ def dbmLive (cfg : Client.Config) : Async (List (String × Bool)) := do
       | _ => false)
     && uniqTally.attempts == 1 && uniqTally.conflicts == 0
   -- 5. Typed abort E rolls back earlier write cleanly on PostgreSQL 16
-  let abortTxn : TxnME WidgetDb WidgetErr Unit := do
+  let abortTxn : TxnM WidgetDb WidgetErr Unit := do
     discard <| w.patch id2 (widgets.col.score.setCol 99999)
     DbM.abort (.rejected 42)
   let abortRes ← Typed.runDbM pool (some src) (some counts) "abortE" {} 10000 abortTxn
   let afterAbort ← Typed.runDbM pool (some src) none "afterAbort" {} 10000
-    (w.get id2 : QueryM WidgetDb (Option Widget))
+    (w.get id2 : QueryM WidgetDb String (Option Widget))
   let abortOk := abortRes == .aborted (.rejected 42)
     && (match afterAbort with | .ok (some row) => row.score == 35 | _ => false)
   -- 6. Standalone RawQuery: read works AND write inside RawQuery is refused by READ ONLY (25006).
@@ -445,7 +445,7 @@ def dbmLive (cfg : Client.Config) : Async (List (String × Bool)) := do
     discard <| s.exec (.statement seqSmall.create)
     return ()
   let srcSmall ← Typed.Source.new seqSmall
-  let fiveIdsTxn : TxnM WidgetDb (List Int64) := do
+  let fiveIdsTxn : TxnM WidgetDb String (List Int64) := do
     let a ← DbM.freshId
     discard <| w.insert { id := a, tag := "s1", score := 1, raw := .empty }
     let b ← DbM.freshId
@@ -455,7 +455,7 @@ def dbmLive (cfg : Client.Config) : Async (List (String × Bool)) := do
     discard <| w.insert { id := e, tag := "s5", score := 5, raw := .empty }
     return [a, b, c, d, e]
   let fiveRes ← Typed.runDbM pool1 (some srcSmall) none "refill1" {} 10000 fiveIdsTxn
-  let noSrcRes ← Typed.runDbM pool1 none none "noSrc" {} 10000 (DbM.freshId : TxnM WidgetDb Int64)
+  let noSrcRes ← Typed.runDbM pool1 none none "noSrc" {} 10000 (DbM.freshId : TxnM WidgetDb String Int64)
   pool1.close
   let freshRefillOk :=
     (match fiveRes with | .ok xs => xs.length == 5 && xs.eraseDups.length == 5 && xs.all (0 < ·) | _ => false)

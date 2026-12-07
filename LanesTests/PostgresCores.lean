@@ -24,8 +24,8 @@ namespace LanesTests.PostgresCores
 open Lanes Lanes.Db Lanes.Http Lanes.Http.Effect Lanes.Postgres
 open LanesTests.PostgresStore (PgStoreDb addTxn countQuery modeQuery modeTxn givenTxn ids)
 
-def asksRouter : EffectRouter (QueryM PgStoreDb) (TxnM PgStoreDb) :=
-  (EffectRouter.empty (Q := QueryM PgStoreDb) (Cmd := TxnM PgStoreDb)).mount
+def asksRouter : EffectRouter (QueryM PgStoreDb String) (TxnM PgStoreDb String) :=
+  (EffectRouter.empty (Q := QueryM PgStoreDb String) (Cmd := TxnM PgStoreDb String)).mount
     ({ endpoints := [
         Endpoint.eff "add" (TypedRoute.get (.seg "add"))
           (policy := { csrf := false, securityHeaders := false })
@@ -55,10 +55,10 @@ def asksRouter : EffectRouter (QueryM PgStoreDb) (TxnM PgStoreDb) :=
             | .ok s => return .text s
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500)] } :
-      SubRouter (QueryM PgStoreDb) (TxnM PgStoreDb) Unit)
+      SubRouter (QueryM PgStoreDb String) (TxnM PgStoreDb String) Unit)
 
-def givesRouter (txn : TxnM PgStoreDb (List Int64)) : EffectRouter (QueryM PgStoreDb) (TxnM PgStoreDb) :=
-  (EffectRouter.empty (Q := QueryM PgStoreDb) (Cmd := TxnM PgStoreDb)).mount
+def givesRouter (txn : TxnM PgStoreDb String (List Int64)) : EffectRouter (QueryM PgStoreDb String) (TxnM PgStoreDb String) :=
+  (EffectRouter.empty (Q := QueryM PgStoreDb String) (Cmd := TxnM PgStoreDb String)).mount
     ({ endpoints := [
         Endpoint.eff "ids" (TypedRoute.get (.seg "ids"))
           (policy := { csrf := false, securityHeaders := false })
@@ -74,7 +74,7 @@ def givesRouter (txn : TxnM PgStoreDb (List Int64)) : EffectRouter (QueryM PgSto
             | .ok xs => return .text s!"{xs}"
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500)] } :
-      SubRouter (QueryM PgStoreDb) (TxnM PgStoreDb) Unit)
+      SubRouter (QueryM PgStoreDb String) (TxnM PgStoreDb String) Unit)
 
 def get (port : UInt16) (path : String) : IO (Nat × String) := do
   let r ← Client.fetch port { method := .get, path := [path] }
@@ -241,7 +241,7 @@ def live : IO (List (String × Bool)) := do
   server.stop.block
   -- A source whose sequence is not there: a call that took an id from it would fail.
   let missing ← Typed.Source.new { name := "lanes_no_such_ids" }
-  let noneTxn : TxnM PgStoreDb (List Int64) := pure []
+  let noneTxn : TxnM PgStoreDb String (List Int64) := pure []
   let noneDb : Database := { pool := ← Pool.new cfg { max := 2 }, source := some missing }
   let onTasks ← ((noneDb.store _ _).txn "none" noneTxn).block
   let server ← Http.serve (App.serveEffect (givesRouter noneTxn) (noneDb.store PgStoreDb String) id)

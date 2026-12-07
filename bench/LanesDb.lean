@@ -43,8 +43,8 @@ def migrations : List (String × String) :=
       ++ s!"INSERT INTO bench_counts SELECT n, 0 FROM generate_series(0, {rows} - 1) AS n;\n"
       ++ "ANALYZE bench_counts;")]
 
-abbrev BenchQuery := QueryM BenchDb
-abbrev BenchTxn := TxnM BenchDb
+abbrev BenchQuery := QueryM BenchDb String
+abbrev BenchTxn := TxnM BenchDb String
 
 def helloTxn : BenchTxn (Option Int64) := DbM.pure none
 
