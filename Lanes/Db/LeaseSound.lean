@@ -475,6 +475,35 @@ theorem records_receive (inner : Model.Rpc.Server D Q A OE) (refusal : A → Boo
         ⟨slot, List.mem_append_left _ hmem, h⟩⟩
     exact (List.getElem?_append_left (List.getElem?_eq_some_iff.mp hs).1).trans hs
 
+omit [DecidableEq K] [DecidableEq Q] [DecidableEq A] in
+/-- A slot's first answer, recorded: the routes lead where they led, and what was answered is. -/
+theorem records_set {d d' : Idempotent.State K Q A D} {i : Nat} {slot : Idempotent.Slot K Q A} {a : A}
+    (hslot : d.slots[i]? = some slot) (hnone : slot.result = none) (hroutes : d'.routes = d.routes)
+    (hslots : d'.slots = d.slots.set i { slot with result := some a }) :
+    (∀ id k, Routed d id k → Routed d' id k) ∧ (∀ k, Answered d k → Answered d' k) ∧
+      ∀ k, slot.key = some k → Answered d' k := by
+  have hlt : i < d.slots.length := (List.getElem?_eq_some_iff.mp hslot).1
+  refine ⟨?_, ?_, fun k hkey => ⟨{ slot with result := some a },
+    hslots ▸ List.mem_of_getElem? (List.getElem?_set_self hlt), hkey, rfl⟩⟩
+  · rintro id k ⟨r, slot', hroute, hslot', hkey'⟩
+    rw [← hroutes] at hroute
+    by_cases hsame : i = r.slot
+    · refine ⟨r, { slot with result := some a }, hroute, ?_, ?_⟩
+      · rw [hslots, ← hsame]; exact List.getElem?_set_self hlt
+      · rw [← hsame, hslot, Option.some.injEq] at hslot'
+        exact hslot' ▸ hkey'
+    · refine ⟨r, slot', hroute, ?_, hkey'⟩
+      rw [hslots, List.getElem?_set_ne hsame]; exact hslot'
+  · rintro k ⟨slot', hmem, hkey', hresult⟩
+    obtain ⟨j, hj⟩ := List.getElem?_of_mem hmem
+    have hne : i ≠ j := by
+      rintro rfl
+      rw [hslot, Option.some.injEq] at hj
+      subst hj
+      simp [hnone] at hresult
+    exact ⟨slot', hslots ▸ List.mem_of_getElem? (i := j) (by
+      rw [List.getElem?_set_ne hne]; exact hj), hkey', hresult⟩
+
 theorem records_answer (inner : Model.Rpc.Server D Q A OE) (refusal : A → Bool) (ok : A → Bool)
     (hok : ∀ a, refusal a = true → ok a = false) {d d' : Idempotent.State K Q A D} {id : Nat} {a : A}
     (hanswer : (Idempotent.server inner refusal).answer d id a = some d') :
@@ -511,30 +540,10 @@ theorem records_answer (inner : Model.Rpc.Server D Q A OE) (refusal : A → Bool
             · simp at hanswer
           · next hnone =>
             obtain ⟨s, -, rfl⟩ := Option.map_eq_some_iff.mp hanswer
-            have hlt : r.slot < d.slots.length := (List.getElem?_eq_some_iff.mp hslot).1
-            refine ⟨fun _ h => h, ?_, ?_, fun k hrouted _ =>
-              ⟨{ slot with result := some a }, List.mem_of_getElem? (List.getElem?_set_self hlt),
-                hmine k hrouted, rfl⟩⟩
-            · rintro id' k ⟨r', slot', hroute', hslot', hkey'⟩
-              by_cases hsame : r.slot = r'.slot
-              · refine ⟨r', { slot with result := some a }, hroute', ?_, ?_⟩
-                · show (d.slots.set r.slot _)[r'.slot]? = _
-                  rw [← hsame]; exact List.getElem?_set_self hlt
-                · rw [← hsame, hslot, Option.some.injEq] at hslot'
-                  exact hslot' ▸ hkey'
-              · refine ⟨r', slot', hroute', ?_, hkey'⟩
-                show (d.slots.set r.slot _)[r'.slot]? = _
-                rw [List.getElem?_set_ne hsame]; exact hslot'
-            · rintro k ⟨slot', hmem, hkey', hresult⟩
-              obtain ⟨j, hj⟩ := List.getElem?_of_mem hmem
-              have hne : r.slot ≠ j := by
-                rintro rfl
-                rw [hslot, Option.some.injEq] at hj
-                subst hj
-                simp [hnone] at hresult
-              exact ⟨slot', List.mem_of_getElem? (i := j) (by
-                show (d.slots.set r.slot _)[j]? = _
-                rw [List.getElem?_set_ne hne]; exact hj), hkey', hresult⟩
+            obtain ⟨hrouted, hanswered, hnew⟩ := records_set
+              (d' := { d with slots := d.slots.set r.slot { slot with result := some a }, inner := s })
+              hslot hnone rfl rfl
+            exact ⟨fun _ h => h, hrouted, hanswered, fun k hk _ => hnew k (hmine k hk)⟩
 
 /-- **`Idempotent.server` records the answers that are not refusals.** -/
 theorem records (inner : Model.Rpc.Server D Q A OE) (refusal : A → Bool) (ok : A → Bool)

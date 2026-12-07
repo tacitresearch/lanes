@@ -1471,6 +1471,19 @@ theorem claimM_keepsDone {S E : Type} [Tables S] (ref : TableRef S Int64 JobRow)
       · simp only [DbM.pure_eq, DbM.run, Except.ok.injEq, Prod.mk.injEq] at hrun
         exact hsame hrun.2.1.symm
 
+private theorem finished_replace_done {S : Type} [Tables S] (ref : TableRef S Int64 JobRow)
+    (cfg : Config) (now_ms : Int64) {db : S} {j jnext j₁ : Job W} {v : Verdict}
+    (hpending : j.status = .pending) (hst : jnext.status = (cfg.finished now_ms j v).status)
+    (hrn : jnext.run = (cfg.finished now_ms j v).run)
+    (hj₁ : q.DoneM ref ((ref.replaceOp (q.encodeJobRow jnext)).eval db).2 j₁) :
+    (∃ j₀, q.DoneM ref db j₀ ∧ j₀.run = j₁.run) ∨ (v = .ok ∧ ¬ 0 < j.every_ms ∧ j.run = j₁.run) := by
+  rcases q.replace_done ref db hj₁ with h | h
+  · exact .inl ⟨j₁, h, rfl⟩
+  · obtain ⟨hst₁, hrn₁⟩ := q.decodeJobRow_encode_status h
+    obtain ⟨hv, hevery, hrun'⟩ := finished_done cfg now_ms j v hpending
+      (hst ▸ hst₁ ▸ hj₁.choose_spec.choose_spec.2.2)
+    exact .inr ⟨hv, hevery, by rw [hrn₁, hrn, hrun']⟩
+
 /-- **A finish records a job done only on verdict `ok`.** A job done after a finish whose hook
 records none was done before it, or is the finish's own, which runs once and whose verdict was
 `ok`. -/
@@ -1502,18 +1515,6 @@ theorem finishWithM_done {S E : Type} [Tables S] (ref : TableRef S Int64 JobRow)
       simp only [hdec] at hrun
       split at hrun
       · next hmine =>
-        have hmid : ∀ (jnext : Job W), jnext.status = (cfg.finished now_ms j v).status →
-            jnext.run = (cfg.finished now_ms j v).run → ∀ j₁,
-            q.DoneM ref ((ref.replaceOp (q.encodeJobRow jnext)).eval db).2 j₁ →
-            (∃ j₀, q.DoneM ref db j₀ ∧ j₀.run = j₁.run) ∨
-              (v = .ok ∧ ¬ 0 < j.every_ms ∧ j.run = j₁.run) := by
-          intro jnext hst hrn j₁ hj₁
-          rcases q.replace_done ref db hj₁ with h | h
-          · exact .inl ⟨j₁, h, rfl⟩
-          · obtain ⟨hst₁, hrn₁⟩ := q.decodeJobRow_encode_status h
-            obtain ⟨hv, hevery, hrun'⟩ := finished_done cfg now_ms j v hmine.1
-              (hst ▸ hst₁ ▸ hj₁.choose_spec.choose_spec.2.2)
-            exact .inr ⟨hv, hevery, by rw [hrn₁, hrn, hrun']⟩
         have hrunRep : ∀ (jnext : Job W), jnext.status = (cfg.finished now_ms j v).status →
             jnext.run = (cfg.finished now_ms j v).run →
             ((ref.replace (E := E) (q.encodeJobRow jnext)) >>= fun ok =>
@@ -1529,7 +1530,7 @@ theorem finishWithM_done {S E : Type} [Tables S] (ref : TableRef S Int64 JobRow)
             simp only [hb, Bool.false_eq_true, ↓reduceIte, DbM.pure_eq, DbM.run,
               Except.ok.injEq, Prod.mk.injEq] at hrep
             obtain ⟨-, rfl, -⟩ := hrep
-            exact hmid jnext hst hrn j' hj'
+            exact q.finished_replace_done ref cfg now_ms hmine.1 hst hrn hj'
           | true =>
             simp only [hb, ↓reduceIte] at hrep
             rw [DbM.bind_eq, dbm_run_bind] at hrep
@@ -1542,7 +1543,7 @@ theorem finishWithM_done {S E : Type} [Tables S] (ref : TableRef S Int64 JobRow)
               obtain ⟨-, rfl, -⟩ := hrep
               obtain ⟨j₁, hj₁, hrun₁⟩ := honFinish j v m ids i _ u db₂ i₂ hhook j' hj'
               rw [← hrun₁]
-              exact hmid jnext hst hrn j₁ hj₁
+              exact q.finished_replace_done ref cfg now_ms hmine.1 hst hrn hj₁
         have hwrap : (∃ j₀, q.DoneM ref db j₀ ∧ j₀.run = j'.run) ∨
             (v = .ok ∧ ¬ 0 < j.every_ms ∧ j.run = j'.run) →
             (∃ j₀, q.DoneM ref db j₀ ∧ j₀.run = j'.run) ∨
