@@ -18,7 +18,7 @@ namespace Lanes.Db.Jobs
 open Std Std.Async
 
 /-- The call with `key` in `header`, in place of any value it has there. -/
-def replaceKey (header key : String) (call : Http.Client.Call) : Http.Client.Call :=
+private def replaceKey (header key : String) (call : Http.Client.Call) : Http.Client.Call :=
   { call with request := { call.request with
     headers := call.request.headers.filter (·.1.toLower != header.toLower) ++ [(header, key)] } }
 

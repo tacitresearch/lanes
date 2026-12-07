@@ -1,6 +1,6 @@
 # The definitions of Lanes/Web and Lanes/Runtime that another definition of the two calls, one
 # name a line: the output of `scripts/visibility/plan.py candidates Lanes.Web,Lanes.Runtime` and
-# the input of `plan`, less those of `Lanes/Web/IO/Jobs.lean`, which another change is rewriting.
+# the input of `plan`.
 Lanes.Auth.Attempts.Bounded
 Lanes.Auth.Attempts.fail
 Lanes.Auth.Attempts.succeed
@@ -66,10 +66,13 @@ Lanes.Db.Counts.count
 Lanes.Db.Counts.metrics
 Lanes.Db.Counts.part
 Lanes.Db.Counts.read
+Lanes.Db.Jobs.replaceKey
+Lanes.Db.Lease.Start.kind
 Lanes.Db.Memory.Database.catchUp
 Lanes.Db.Memory.Database.drawBegin
 Lanes.Db.Memory.Database.listen
 Lanes.Db.Memory.Database.runRawQuery
+Lanes.Db.Program.perform
 Lanes.Db.Tallies.families
 Lanes.Environment.load?
 Lanes.Environment.vars
