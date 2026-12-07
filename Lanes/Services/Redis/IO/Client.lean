@@ -97,7 +97,7 @@ partial def readUntil (s : Session) (done : BaseIO Bool) : Async Unit := do
 
 /-- Send `command` and wait for its reply, at most `timeout_ms`; `unknown` past it, and the
 connection closed without racing `Tls.Session` across tasks. -/
-@[no_expose] def exec (s : Session) (timeout_ms : Nat) (command : Command) : Async Conn.Reply := do
+def exec (s : Session) (timeout_ms : Nat) (command : Command) : Async Conn.Reply := do
   if ← s.transport.closedSock.get then
     s.tell .broken
     return .unknown
