@@ -339,64 +339,15 @@ may exist on any declared table. -/
         some s!"unique index not declared: {t.name}, {r.name} ({r.cols}){detail}"
     missing ++ extraUniques
 
-/-- Foreign keys of the current schema from `pg_constraint` (`contype = 'f'`), with child table,
-constraint name, referenced table, child columns, referenced columns, and `confdeltype` action. -/
-def foreignKeysQuery : Statement :=
-  { sql := "SELECT t.relname::text, c.conname::text, rt.relname::text, COALESCE((SELECT string_agg(a.attname, ',' ORDER BY u.ord) FROM unnest(c.conkey) WITH ORDINALITY AS u(attnum, ord) JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = u.attnum), '')::text, COALESCE((SELECT string_agg(ra.attname, ',' ORDER BY u.ord) FROM unnest(c.confkey) WITH ORDINALITY AS u(attnum, ord) JOIN pg_attribute ra ON ra.attrelid = c.confrelid AND ra.attnum = u.attnum), '')::text, c.confdeltype::text FROM pg_constraint c JOIN pg_class t ON t.oid = c.conrelid JOIN pg_namespace n ON n.oid = t.relnamespace JOIN pg_class rt ON rt.oid = c.confrelid WHERE c.contype = 'f' AND n.nspname = current_schema() ORDER BY t.relname, c.conname" }
-
-structure ParsedForeignKey where
-  table : String
-  name : String
-  refTable : String
-  cols : String
-  refCols : String
-  onDelete : String
-
-private def pgConfDelType : String → String
-  | "r" => "RESTRICT"
-  | "a" => "NO ACTION"
-  | "c" => "CASCADE"
-  | "n" => "SET NULL"
-  | "d" => "SET DEFAULT"
-  | other => other.toUpper
-
-private def parseForeignKeyRow : List (Option String) → Option ParsedForeignKey
-  | [some tbl, some name, some refTbl, some cols, some refCols, some del] =>
-    some { table := tbl, name, refTable := refTbl, cols, refCols, onDelete := pgConfDelType del }
-  | _ => none
-
-/-- Verify declared foreign keys of `schema` against `pg_constraint`, and reject any cascading
-(`CASCADE` / `SET NULL` / `SET DEFAULT`) foreign key on a declared table that could mutate child
-tables behind `lanes_data schema`'s disjoint-table frame lemmas. -/
-@[no_expose] def foreignKeysDiff (schema : Schema) (rows : List (List (Option String))) : List String :=
-  let parsed := rows.filterMap parseForeignKeyRow
-  schema.flatMap fun t =>
-    let ours := parsed.filter (·.table == t.name)
-    let missing := t.foreignKeys.filterMap fun fk =>
-      let wantCols := ",".intercalate (fk.columns.map fun n => (t.columns[n]?.map (·.name)).getD "")
-      let wantRefCols := ",".intercalate fk.refColumns
-      let wantDel := Ddl.onDeleteSql fk.onDelete
-      let found := ours.any fun r =>
-        r.refTable == fk.refTable && r.cols == wantCols && r.refCols == wantRefCols
-          && r.onDelete == wantDel
-      if found then none
-      else some s!"foreign key missing: {t.name} ({wantCols}) -> {fk.refTable} ({wantRefCols}) ON DELETE {wantDel}"
-    let mutating := ours.filterMap fun r =>
-      if r.onDelete == "CASCADE" || r.onDelete == "SET NULL" || r.onDelete == "SET DEFAULT" then
-        some s!"foreign key mutating action not allowed in v0.1: {t.name}.{r.name} -> {r.refTable} ON DELETE {r.onDelete}"
-      else none
-    missing ++ mutating
-
 /-- How the catalog's answers differ from the schema's: rows the schema has and the database
 not, and rows the database has and the schema not, including primary-key column order. Empty when
 they agree. The internal tables (`migrationsTable`, `announcedTable`) are left out. When
 `allowExtraColumns` is true (opt-in for rolling deploys), extra nullable or defaulted columns on
 declared tables are accepted while missing declared columns, type/nullability mismatches, key
-mismatches, index mismatches, and foreign-key mismatches are still refused. -/
+mismatches, and index mismatches are still refused. -/
 @[no_expose] def catalogDiff (schema : Schema) (columns keys : List (List (Option String)))
     (indexes : Option (List (List (Option String))) := none)
-    (allowExtraColumns : Bool := false)
-    (foreignKeys : Option (List (List (Option String))) := none) : List String :=
+    (allowExtraColumns : Bool := false) : List String :=
   let render := fun (r : List (Option String)) => ", ".intercalate (r.map fun v => v.getD "NULL")
   let ours := fun (rows : List (List (Option String))) =>
     rows.filter fun r => r.head? != some (some migrationsTable) && r.head? != some (some announcedTable)
@@ -432,18 +383,15 @@ mismatches, index mismatches, and foreign-key mismatches are still refused. -/
   missingCols ++ extraCols
     ++ keyOrderDiffs ++ extraKeys
     ++ (indexes.map (indexesDiff schema) |>.getD [])
-    ++ (foreignKeys.map (foreignKeysDiff schema) |>.getD [])
 
 /-- `catalogDiff` of the schema's own tables: a table of the database that the schema does not
 name is left out, as another application's may share the database. -/
 def tablesDiff (schema : Schema) (columns keys : List (List (Option String)))
     (indexes : Option (List (List (Option String))) := none)
-    (allowExtraColumns : Bool := false)
-    (foreignKeys : Option (List (List (Option String))) := none) : List String :=
+    (allowExtraColumns : Bool := false) : List String :=
   let declared := fun (rows : List (List (Option String))) =>
     rows.filter fun r => schema.any fun t => r.head? == some (some t.name)
   catalogDiff schema (declared columns) (declared keys) (indexes.map declared) allowExtraColumns
-    (foreignKeys.map declared)
 
 /-! ## The sequence ids are drawn from -/
 

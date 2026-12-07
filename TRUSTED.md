@@ -633,7 +633,7 @@ bridge (`Session`, `Pool`, `BgListenerHandle`), and `Env.io`.
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/Core.lean`, 860 lines\
+`Lanes/Services/Postgres/IO/Core.lean`, 858 lines\
 `Lanes/Services/Postgres/IO/Database.lean`, 155 lines\
 `Lanes/Services/Postgres/IO/Migration.lean`, 52 lines
 
@@ -710,7 +710,7 @@ rolls back, for the oracle and an application's checks only (`Lanes.Services.Pos
 
 ### SQLite as a store
 
-`Lanes/Services/Sqlite/IO/Database.lean`, 546 lines
+`Lanes/Services/Sqlite/IO/Database.lean`, 539 lines
 
 - **Does:** `Sqlite.Database`, the store an application's `main` gives a server for a `sqlite:`
   URL (`LanesTests/Sqlite/Store.lean` exercises it; what `lanes new` writes refuses it): its connections

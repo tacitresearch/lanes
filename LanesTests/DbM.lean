@@ -625,14 +625,30 @@ def testAuditRegressions : Bool :=
   let ksNonNullOk : RichScan :=
     { table := accounts.table, keyset := some { columns := [2], values := [.int 50] }, limit := 10 }
   let keysetValidOk := !ksNullBad.valid && ksNonNullOk.valid
-  -- 4. ColOf.anyOf caps to Scan.in_max (512) so SqlWhere.valid holds
+  -- 4. ColOf.anyOf does not silently truncate past Scan.in_max (512); SqlWhere.valid refuses >512
   let bigIds := (List.range 600).map Int64.ofNat
   let bigClause := accounts.col.id.anyOf bigIds
-  let anyOfCapOk := bigClause.sql.valid accounts.table
-    && bigClause.eval { id := 0, name := "", balance := 0 }
-    && bigClause.eval { id := 511, name := "", balance := 0 }
-    && !bigClause.eval { id := 512, name := "", balance := 0 }
-  uniqParity && likeLinear && keysetValidOk && anyOfCapOk
+  let okClause := accounts.col.id.anyOf ((List.range Scan.in_max).map Int64.ofNat)
+  let anyOfCapOk := !bigClause.sql.valid accounts.table
+    && okClause.sql.valid accounts.table
+    && bigClause.eval { id := 599, name := "", balance := 0 }
+  -- 5. TableRef.modify / modifyReturning refuse PK mutation without overwriting another row
+  let modDb : LedgerDb :=
+    { accounts := TableMap.empty
+        |>.upsert 1 { id := 1, name := "alice", balance := 10 }
+        |>.upsert 2 { id := 2, name := "bob", balance := 20 } }
+  let modRes := (LedgerDb.accountsRef.modify (E := String) 1 fun a => { a with id := 2, balance := 999 }).run {} (fun n => Int64.ofNat (n + 1)) 0 modDb
+  let modRetRes := (LedgerDb.accountsRef.modifyReturning (E := String) 1 fun a => { a with id := 2, balance := 999 }).run {} (fun n => Int64.ofNat (n + 1)) 0 modDb
+  let modGuardOk :=
+    (match modRes with
+      | .ok (false, db', _) => db'.accounts.get 1 == some { id := 1, name := "alice", balance := 10 }
+        && db'.accounts.get 2 == some { id := 2, name := "bob", balance := 20 }
+      | _ => false)
+    && (match modRetRes with
+      | .ok (none, db', _) => db'.accounts.get 1 == some { id := 1, name := "alice", balance := 10 }
+        && db'.accounts.get 2 == some { id := 2, name := "bob", balance := 20 }
+      | _ => false)
+  uniqParity && likeLinear && keysetValidOk && anyOfCapOk && modGuardOk
 
 /-! ## `DbM` `Jobs`, `Once`, `Auth.Rows`, `Check.Service.model` under `Check.search`/`Check.dstWithRole`, `MigrationOp`, live `Db.Worker.start` -/
 

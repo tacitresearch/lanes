@@ -421,17 +421,17 @@ def ne {V β : Type} {t : TableOf V} [Scalar β] [BEq β] [LawfulBEq β]
       scalar_toValue_bne_null, Bool.true_and]
     simp only [bne, val_compare_eq_iff, Scalar.toValue_beq]
 
-/-- `col = ANY($1)` on a non-null `Scalar β` column, capped at `Scan.in_max` (512) values to match
-`SqlWhere.condValid`. -/
+/-- `col = ANY($1)` on a non-null `Scalar β` column. Lists longer than `Scan.in_max` (512) are
+refused by `SqlWhere.condValid` rather than silently truncated. -/
 def anyOf {V β : Type} {t : TableOf V} [Scalar β] [BEq β] [LawfulBEq β]
     (col : ColOf t β) (xs : List β)
     (henc : col.encode = ColumnOf.toValue := by rfl) : WhereClause t where
-  sql := .atom col.index (.anyOf ((xs.take Scan.in_max).map Scalar.toValue))
-  eval v := (xs.take Scan.in_max).contains (col.get v)
+  sql := .atom col.index (.anyOf (xs.map Scalar.toValue))
+  eval v := xs.contains (col.get v)
   sound v := by
     simp only [SqlWhere.holds, col.get_encode, henc, SqlCond.holds, ColumnOf.toValue_scalar,
       scalar_toValue_bne_null, Bool.true_and, List.any_map]
-    induction (xs.take Scan.in_max) with
+    induction xs with
     | nil => rfl
     | cons y ys ih =>
       simp only [List.any_cons, List.contains_cons, Function.comp_apply]

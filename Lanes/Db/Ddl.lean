@@ -26,10 +26,6 @@ private def hexBytes (b : ByteArray) : String :=
     let n := byte.toNat
     [hexDigit (n / 16), hexDigit (n % 16)]
 
-/-- SQL `ON DELETE` action clause for a foreign key. -/
-def onDeleteSql : OnDelete → String
-  | .restrict => "RESTRICT"
-
 def colName (t : Table) (n : Nat) : String :=
   quote ((t.columns[n]?.map (·.name)).getD "")
 
@@ -38,15 +34,6 @@ private def keyCols (t : Table) : List Nat :=
 
 def indexSqlName (tableName indexName : String) : String :=
   if tableName.isEmpty then indexName else tableName ++ "_" ++ indexName
-
-/-- Render a foreign key table constraint (standard SQL shared by PostgreSQL and SQLite). -/
-private def foreignKeyClause (t : Table) (fk : ForeignKey) : String :=
-  let prefix_ := match fk.name with
-    | some n => s!"CONSTRAINT {quote n} "
-    | none => ""
-  let cols := ", ".intercalate (fk.columns.map (colName t))
-  let refs := ", ".intercalate (fk.refColumns.map quote)
-  s!"{prefix_}FOREIGN KEY ({cols}) REFERENCES {quote fk.refTable} ({refs}) ON DELETE {onDeleteSql fk.onDelete}"
 
 /-- Render a list of SQL statements separated by `;\n`, or `""` when empty. -/
 def renderStmts (stmts : List String) : String :=
@@ -74,8 +61,7 @@ private def postgresTy : Ty → String
   let absent := if ifAbsent then "IF NOT EXISTS " else ""
   let cols := t.columns.map postgresColumn
   let key := s!"PRIMARY KEY ({", ".intercalate ((keyCols t).map (colName t))})"
-  let fks := t.foreignKeys.map (foreignKeyClause t)
-  s!"CREATE TABLE {absent}{quote t.name} ({", ".intercalate (cols ++ [key] ++ fks)})"
+  s!"CREATE TABLE {absent}{quote t.name} ({", ".intercalate (cols ++ [key])})"
 
 def postgresCreateIndex (t : Table) (i : Index) (ifAbsent : Bool := false)
     (concurrently : Bool := false) : String :=
@@ -136,8 +122,7 @@ private def sqliteColumn (c : Column) : String :=
   let absent := if ifAbsent then "IF NOT EXISTS " else ""
   let cols := t.columns.map sqliteColumn
   let key := s!"PRIMARY KEY ({", ".intercalate ((keyCols t).map (colName t))})"
-  let fks := t.foreignKeys.map (foreignKeyClause t)
-  s!"CREATE TABLE {absent}{quote t.name} ({", ".intercalate (cols ++ [key] ++ fks)}) STRICT, WITHOUT ROWID"
+  s!"CREATE TABLE {absent}{quote t.name} ({", ".intercalate (cols ++ [key])}) STRICT, WITHOUT ROWID"
 
 def sqliteCreateIndex (t : Table) (i : Index) (ifAbsent : Bool := false) : String :=
   let uniq := if i.unique then "UNIQUE " else ""

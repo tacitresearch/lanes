@@ -199,28 +199,9 @@ def hygiene : List (String × Bool) :=
         && clamped.params == #[Sqlite.Value.int (Int64.ofNat (2 ^ 63 - 1))]) ]
 
 def foreignKeysAndMigrations : IO (List (String × Bool)) := do
-  -- 1. PRAGMA foreign_keys = ON enforced on every opened SQLite session, with schema-generated FK DDL
+  -- 1. PRAGMA foreign_keys = ON enforced on every opened SQLite session
   let s ← Session.open ":memory:" 0
   let fkPragma ← s.exec (.statement { sql := "PRAGMA foreign_keys" })
-  let parents : Table :=
-    { name := "parents", key := 1, columns := [{ name := "id", ty := .int }, { name := "name", ty := .text }] }
-  let restrictChildren : Table :=
-    { name := "r_children", key := 1,
-      columns := [{ name := "id", ty := .int }, { name := "parent_id", ty := .int }],
-      foreignKeys := [{ columns := [1], refTable := "parents", refColumns := ["id"], onDelete := .restrict }] }
-  let mut ddlOk := true
-  for t in [parents, restrictChildren] do
-    for sql in Db.Ddl.sqliteTableStmts t do
-      match ← s.exec (.statement { sql }) with
-      | .rows _ => pure ()
-      | .error _ _ => ddlOk := false
-  let orphanInsert ← s.exec (.statement { sql := "INSERT INTO \"r_children\" (\"id\", \"parent_id\") VALUES (1, 999)" })
-  let insParent ← s.exec (.statement { sql := "INSERT INTO \"parents\" (\"id\", \"name\") VALUES (10, 'p1')" })
-  let insRChild ← s.exec (.statement { sql := "INSERT INTO \"r_children\" (\"id\", \"parent_id\") VALUES (1, 10)" })
-  let delRestricted ← s.exec (.statement { sql := "DELETE FROM \"parents\" WHERE \"id\" = 10" })
-  let delRChild ← s.exec (.statement { sql := "DELETE FROM \"r_children\" WHERE \"id\" = 1" })
-  let delParentOk ← s.exec (.statement { sql := "DELETE FROM \"parents\" WHERE \"id\" = 10" })
-  let parentsLeft ← s.exec (.statement { sql := "SELECT count(*) FROM \"parents\"" })
 
   -- 2. Live SQLite rolling-deploy allowExtraColumns & strict indexesDiff
   let s2 ← Session.open ":memory:" 0
@@ -260,37 +241,13 @@ def foreignKeysAndMigrations : IO (List (String × Bool)) := do
   return [
     ("sqlite foreign keys: PRAGMA foreign_keys = ON is enabled automatically on Session.open",
       match fkPragma with | .rows r => r == #[#[.int 1]] | .error _ _ => false),
-    ("sqlite foreign keys: missing parent insert fails, RESTRICT blocks parent delete until child deleted",
-      ddlOk
-        && (match orphanInsert with | .error _ _ => true | .rows _ => false)
-        && ofAnswer insParent && ofAnswer insRChild
-        && (match delRestricted with | .error _ _ => true | .rows _ => false)
-        && ofAnswer delRChild && ofAnswer delParentOk
-        && (match parentsLeft with | .rows r => r == #[#[.int 0]] | .error _ _ => false)),
     ("sqlite rolling deploy & strict indexesDiff: allowExtraColumns accepts extra nullable col while still rejecting undeclared expression UNIQUE index",
       !strictDiff.isEmpty && rollingDiff.isEmpty && exprUniqDiff.any (·.contains "unique index not declared")),
     ("sqlite migration ops: compiled MigrationOp sequence executes cleanly and matches applySchemaAll",
       opsOk && afterOpsDiff.isEmpty) ]
 
 def sqlOpAndFkChecks : IO (List (String × Bool)) := do
-  -- 1. PRAGMA foreign_key_list verification in checkTables
-  let s ← Session.open ":memory:" 0
-  let parents : Table :=
-    { name := "fk_p", key := 1, columns := [{ name := "id", ty := .int }] }
-  let child : Table :=
-    { name := "fk_c", key := 1,
-      columns := [{ name := "id", ty := .int }, { name := "pid", ty := .int }],
-      foreignKeys := [{ columns := [1], refTable := "fk_p", refColumns := ["id"], onDelete := .restrict }] }
-  for t in [parents, child] do
-    for sql in Sql.create t do discard <| s.exec (.statement { sql })
-  let fkMatch ← Sqlite.Database.checkTables s [parents, child]
-  -- Database with raw ON DELETE CASCADE must be rejected against declared RESTRICT
-  let sCasc ← Session.open ":memory:" 0
-  for sql in Sql.create parents do discard <| sCasc.exec (.statement { sql })
-  discard <| sCasc.exec (.statement {
-    sql := "CREATE TABLE \"fk_c\" (\"id\" INTEGER NOT NULL, \"pid\" INTEGER NOT NULL, PRIMARY KEY (\"id\"), FOREIGN KEY (\"pid\") REFERENCES \"fk_p\" (\"id\") ON DELETE CASCADE) STRICT, WITHOUT ROWID" })
-  let fkMismatch ← Sqlite.Database.checkTables sCasc [parents, child]
-  -- 2. LIKE/ILIKE GLOB escaping + NOT on NULL + unique-index guards on patch & updateWhere
+  -- LIKE/ILIKE GLOB escaping + NOT on NULL + unique-index guards on patch & updateWhere
   let s2 ← Session.open ":memory:" 0
   let items : Table :=
     { name := "sq_items", key := 1,
@@ -320,8 +277,6 @@ def sqlOpAndFkChecks : IO (List (String × Bool)) := do
   let anyStmt := Sql.sqlOpStatement (.scan { table := items, where_ := .atom 0 (.anyOf [.int 1, .int 2]), limit := 10 })
   let getStmt := Sql.sqlOpStatement (.get items [.int 1])
   return [
-    ("sqlite checkTables: PRAGMA foreign_key_list verifies declared foreign keys and ON DELETE action",
-      fkMatch.isEmpty && fkMismatch.any (·.contains "foreign key missing")),
     ("sqlite SqlOp: LIKE is case-sensitive with GLOB escaping (*, ?, [), ILIKE is case-insensitive",
       (match likeEsc with | some (.rows [r]) => r[0]? == some (.int 1) | _ => false)
         && (match likeCase with | some (.rows []) => true | _ => false)

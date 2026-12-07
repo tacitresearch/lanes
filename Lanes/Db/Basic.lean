@@ -65,34 +65,12 @@ structure Index where
   unique : Bool := false
   deriving DecidableEq, Repr, Hashable
 
-/-- Action taken on child rows when a referenced parent row is deleted.
-v0.1 restricts foreign keys to `RESTRICT` so deleting from a parent table never silently mutates
-child tables and invalidates `lanes_data schema`'s disjoint-table frame lemmas. -/
-inductive OnDelete where
-  | restrict
-  deriving DecidableEq, Repr, Hashable
-
-/-- A foreign key constraint referencing another table's columns. -/
-structure ForeignKey where
-  /-- Positions in this table's `columns`. -/
-  columns : List Nat
-  /-- Referenced table name. -/
-  refTable : String
-  /-- Referenced column names in `refTable`, matching `columns` in order. -/
-  refColumns : List String
-  /-- Action taken when a referenced row is deleted. -/
-  onDelete : OnDelete := .restrict
-  /-- Optional explicit constraint name. -/
-  name : Option String := none
-  deriving DecidableEq, Repr, Hashable
-
 structure Table where
   name : String
   columns : List Column
   /-- The primary key is the first `key` columns. -/
   key : Nat
   indexes : List Index := []
-  foreignKeys : List ForeignKey := []
   /-- Whether writes to this table should be announced for live queries. -/
   live : Bool := false
   deriving DecidableEq, Repr, Hashable
@@ -222,15 +200,6 @@ def required (n : Nat) : Bool := t.columns[n]?.any (!·.nullable)
 /-- The cells a scan or a key read may name: the key's and every index's columns. -/
 def named (n : Nat) : Bool := n < t.key || t.indexes.any (·.columns.contains n)
 
-/-- Whether a foreign key constraint is well-formed against `t`. -/
-def foreignKeyValid (fk : ForeignKey) : Bool :=
-  !fk.columns.isEmpty && fk.columns.length == fk.refColumns.length
-    && fk.columns.eraseDups.length == fk.columns.length
-    && fk.refColumns.eraseDups.length == fk.refColumns.length
-    && fk.columns.all (fun n => n < t.columns.length)
-    && identifier fk.refTable && fk.refColumns.all identifier
-    && fk.name.all identifier
-
 def valid : Bool :=
   identifier t.name && t.columns.all (fun c => identifier c.name && !reservedColumns.contains c.name)
     && (t.columns.map (·.name)).eraseDups.length == t.columns.length
@@ -238,7 +207,6 @@ def valid : Bool :=
     && t.indexes.all (fun i => identifier i.name && t.name.length + 1 + i.name.length ≤ 63
         && !i.columns.isEmpty && i.columns.all (fun n => if i.unique then t.required n else n < t.columns.length))
     && (t.indexes.map (·.name)).eraseDups.length == t.indexes.length
-    && t.foreignKeys.all t.foreignKeyValid
 
 /-- Whether key values have the key columns' types and fit one wire message. -/
 def admitsKey (key : Row) : Bool :=
@@ -247,19 +215,10 @@ def admitsKey (key : Row) : Bool :=
 
 end Table
 
-/-- Whether every table in `schema` is valid, table names are distinct, and every foreign key
-references declared columns of matching types in `schema`. -/
+/-- Whether every table in `schema` is valid and table names are distinct. -/
 def Schema.valid (schema : Schema) : Bool :=
   schema.all (·.valid)
     && (schema.map (·.name)).eraseDups.length == schema.length
-    && schema.all fun t => t.foreignKeys.all fun fk =>
-      match schema.find? (·.name == fk.refTable) with
-      | none => false
-      | some ref =>
-        (fk.columns.zip fk.refColumns).all fun (colIdx, refName) =>
-          match t.columns[colIdx]?, ref.columns.find? (·.name == refName) with
-          | some c, some rc => c.ty == rc.ty
-          | _, _ => false
 
 /-- A database: the rows of each table, by its name, sorted by primary key, one per key. -/
 structure Db where

@@ -64,11 +64,8 @@ private def shiftColPos (removed : Nat) (n : Nat) : Nat :=
     let idxs := t.indexes.filterMap fun i =>
       if i.columns.contains pos then none
       else some { i with columns := i.columns.map (shiftColPos pos) }
-    let fks := t.foreignKeys.filterMap fun fk =>
-      if fk.columns.contains pos then none
-      else some { fk with columns := fk.columns.map (shiftColPos pos) }
     let key := if pos < t.key then t.key - 1 else t.key
-    { t with columns := cols, key, indexes := idxs, foreignKeys := fks }
+    { t with columns := cols, key, indexes := idxs }
 
 /-- Whether executing `op` on PostgreSQL requires running outside a transaction block. -/
 private def requiresNoTransaction : MigrationOp → Bool
@@ -81,11 +78,7 @@ def applySchema (schema : Schema) : MigrationOp → Schema
   | .createTable t => schema.filter (·.name != t.name) ++ [t]
   | .dropTable name => schema.filter (·.name != name)
   | .renameTable oldName newName =>
-    schema.map fun t =>
-      let fks := t.foreignKeys.map fun fk =>
-        if fk.refTable == oldName then { fk with refTable := newName } else fk
-      if t.name == oldName then { t with name := newName, foreignKeys := fks }
-      else { t with foreignKeys := fks }
+    schema.map fun t => if t.name == oldName then { t with name := newName } else t
   | .addColumn table col _ =>
     schema.map fun t => if t.name == table then { t with columns := t.columns ++ [col] } else t
   | .dropColumn table col =>
