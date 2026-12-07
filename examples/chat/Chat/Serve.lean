@@ -11,6 +11,6 @@ def serve (store : Db.Store ChatDb ChatError)
     (config : Http.ServerConfig) : IO Http.Running :=
   let opts : Http.EffectOptions :=
     { live := { keys }, announcements := some announcements }
-  Http.serve (Http.App.serveEffect Web.router store cmdHandler.run (opts := opts)) config
+  Http.serve (Http.App.serve Web.router store cmdHandler.run (opts := opts)) config
 
 end Chat

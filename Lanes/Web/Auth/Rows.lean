@@ -168,17 +168,17 @@ def colUser {t : TableOf SessionRow}
 
 /-- Open a session under `id`; returns `false` if `id` is already taken. -/
 def openM {Db E : Type} [Tables Db] (ref : TableRef Db Int64 SessionRow)
-    (id : Int64) (user : String) (now_s : Int64) : TxnME Db E Bool :=
+    (id : Int64) (user : String) (now_s : Int64) : TxnM Db E Bool :=
   ref.insert { id, user, started_s := now_s, used_s := now_s }
 
 /-- Close a session: its token lets nobody in again. -/
-def closeM {Db E : Type} [Tables Db] (ref : TableRef Db Int64 SessionRow) (id : Int64) : TxnME Db E Unit :=
+def closeM {Db E : Type} [Tables Db] (ref : TableRef Db Int64 SessionRow) (id : Int64) : TxnM Db E Unit :=
   discard <| ref.delete id
 
 /-- Return the user of an open, live session at `now_s`, updating `used_s` when past `touch_s`,
 or closing the row and returning `none` if the session has expired. -/
 def acceptsM {Db E : Type} [Tables Db] (cfg : Config) (ref : TableRef Db Int64 SessionRow)
-    (id : Int64) (now_s : Int64) : TxnME Db E (Option String) := do
+    (id : Int64) (now_s : Int64) : TxnM Db E (Option String) := do
   match ← ref.get id with
   | some r =>
     let t := max now_s r.used_s
@@ -192,7 +192,7 @@ def acceptsM {Db E : Type} [Tables Db] (cfg : Config) (ref : TableRef Db Int64 S
   | none => return none
 
 /-- Read-only check returning the user of an open, live session at `now_s` (marks nothing used and
-closes nothing). Works in both `QueryME` and `TxnME`. -/
+closes nothing). Works in both `QueryM` and `TxnM`. -/
 def holderM {Db E : Type} [Tables Db] {eff : Effect} (cfg : Config) (ref : TableRef Db Int64 SessionRow)
     (id : Int64) (now_s : Int64) : DbM eff Db E (Option String) := do
   match ← ref.get id with
@@ -238,14 +238,14 @@ def readRowM {Db E : Type} [Tables Db] {eff : Effect} (ref : TableRef Db String 
     (user : String) : DbM eff Db E AttemptsRow := do
   return ((← ref.get user).map fun r => { r with user }).getD (AttemptsRow.of user {})
 
-/-- Whether `user` is actively locked at `now_s`. Works in both `QueryME` and `TxnME`. -/
+/-- Whether `user` is actively locked at `now_s`. Works in both `QueryM` and `TxnM`. -/
 def lockedM {Db E : Type} [Tables Db] {eff : Effect} (cfg : Config) (ref : TableRef Db String AttemptsRow)
     (user : String) (now_s : Int64) : DbM eff Db E Bool := do
   return isLocked cfg (← readRowM ref user) now_s
 
 /-- Record a failed log-in at `now_s` and return the resulting attempt counter. -/
 def failedM {Db E : Type} [Tables Db] (cfg : Config) (ref : TableRef Db String AttemptsRow)
-    (user : String) (now_s : Int64) : TxnME Db E Attempts := do
+    (user : String) (now_s : Int64) : TxnM Db E Attempts := do
   let r := failRow cfg user (← readRowM ref user) now_s
   discard <| ref.upsert r
   return r.attempts
@@ -253,14 +253,14 @@ def failedM {Db E : Type} [Tables Db] (cfg : Config) (ref : TableRef Db String A
 /-- Record a successful log-in at `now_s`: resets unlocked or expired rows while keeping an active
 lock intact. -/
 def succeededM {Db E : Type} [Tables Db] (cfg : Config) (ref : TableRef Db String AttemptsRow)
-    (user : String) (now_s : Int64) : TxnME Db E Unit := do
+    (user : String) (now_s : Int64) : TxnM Db E Unit := do
   let r ← readRowM ref user
   let next := succeedRow cfg user r now_s
   if r != next then
     discard <| ref.upsert next
 
 def unlockM {Db E : Type} [Tables Db] (ref : TableRef Db String AttemptsRow) (user : String) :
-    TxnME Db E Unit :=
+    TxnM Db E Unit :=
   discard <| ref.upsert (AttemptsRow.of user Auth.Attempts.unlock)
 
 end Failures

@@ -176,7 +176,7 @@ lean_lib LanesProofs where
     .one `Lanes.Web.Http.ConnSound,
     .one `Lanes.Web.Http.CookieSound,
     .one `Lanes.Web.Http.CorsSound,
-    .one `Lanes.Web.Http.EffectRouterSound,
+    .one `Lanes.Web.Http.RouterSound,
     .one `Lanes.Web.Http.GateSound,
     .one `Lanes.Web.Http.HubSound,
     .one `Lanes.Web.Http.LiveWireSound,

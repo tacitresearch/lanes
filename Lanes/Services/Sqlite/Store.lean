@@ -129,12 +129,12 @@ abbrev IdsDb := OneTable idsCodec
 def ids : TableRef IdsDb Int64 IdRow := OneTable.ref idsCodec
 
 /-- Put the first id at `first`, if the table holds no row. -/
-def seed (first : Nat) : TxnM IdsDb Unit := do
+def seed (first : Nat) : TxnM IdsDb String Unit := do
   discard <| ids.insert { id := 0, next := Int64.ofNat first }
 
 /-- Take `block` ids: the first of them, the row moved past them. It aborts when the row is not
 there, or when the ids would pass `Int64.maxValue`. -/
-def take (block : Nat) : TxnM IdsDb Nat := do
+def take (block : Nat) : TxnM IdsDb String Nat := do
   match ← ids.get 0 with
   | none => DbM.abort "the source of ids holds no row"
   | some row =>

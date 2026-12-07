@@ -21,7 +21,7 @@ through the workflow.
   requests (`StdHello.lean`).
 - `std-unlimited`: `std` with no limit of requests per connection.
 - `lanes`: `Lanes.Http.App.respond` answering each request with `hello\n`, on one loop (`LanesHello.lean`).
-- `lanes-handler`: `Http.App.serveEffect` on `Postgres.Database.store` with an empty
+- `lanes-handler`: `Http.App.serve` on `Postgres.Database.store` with an empty
   `DbM` transaction (`LanesDb.lean`). It is the path of the database servers with nothing sent to
   PostgreSQL, on loops (`Http.Cores.serveDispatch`), `CORES` of them.
 - `lanes-handler-arrive`: `lanes-handler` with an `arrive` that does nothing, run off the core's
@@ -44,7 +44,7 @@ through the workflow.
 The database servers answer each request with one transaction on PostgreSQL at `SERIALIZABLE`.
 `run.sh` runs them when they are named, and starts a PostgreSQL for them.
 
-- `lanes-db-read`: `Http.App.serveEffect`, on loops (`CORES` of them), and one `DbM` `QueryM`
+- `lanes-db-read`: `Http.App.serve`, on loops (`CORES` of them), and one `DbM` `QueryM`
   `get` of the connection's own row (`LanesDb.lean`).
 - `lanes-db-write`: a `DbM` `TxnM` `get` and `upsert` of the connection's own row.
 - `lanes-db-contend`: `lanes-db-write` with one row for every connection.
@@ -578,11 +578,11 @@ failed at 256, and p99 at 256. Run 46401527432, at commit 83ee55fc5, gave the sa
 - One call at a time a key (`hot`) is bounded by one transaction's round trips at a time, about
   880 a second, and queues the rest: p99 295 ms at 256 connections.
 
-### v0.1 unified `Loop` + prepared `DbM` + `EffectRouter` apples-to-apples (1 server CPU devbox)
+### v0.1 unified `Loop` + prepared `DbM` + `Router` apples-to-apples (1 server CPU devbox)
 
 2026-12-06, commit `19d92b2e98a1` (clean-slate v0.1 stack: unified `Loop` PostgreSQL `Engine.Wire`,
-prepared statements with `BEGIN` pipelined on the first statement, `DbM`, and `EffectRouter` via
-`App.serveEffect`), on a 2-vCPU KVM VM (`Intel(R) Xeon(R) CPU @ 2.30GHz`, Linux 6.18.65,
+prepared statements with `BEGIN` pipelined on the first statement, `DbM`, and `Router` via
+`App.serve`), on a 2-vCPU KVM VM (`Intel(R) Xeon(R) CPU @ 2.30GHz`, Linux 6.18.65,
 PostgreSQL 16.15, Go 1.24.3 with `pgxpool` v5.8.0, Lean `v4.37.0-rc1`). The server is pinned to
 CPU 0 (1 loop), while the load generator and PostgreSQL share CPU 1; `POOL=64`, 3 runs of 3 s
 after a 1 s warm-up, medians, zero errors, zero reconnects, zero rollbacks, and zero disturbed
@@ -619,15 +619,15 @@ Requests a second at 1 / 16 / 64 connections, and per-request costs at 64 connec
   connections), and adding `lanes_announced` commit rows + 50 ms reader polling
   (`lanes-db-write-live`) retains 76% of non-live write throughput (`1,289` vs `1,694` req/s) with
   zero conflicts.
-- **Single-core CPU floor:** On 1 core at 64 connections, `lanes-handler` (`EffectRouter.decide`
+- **Single-core CPU floor:** On 1 core at 64 connections, `lanes-handler` (`Router.decide`
   + empty `DbM` txn dispatch) spends `176.8 µs/req` compared to `39.7 µs/req` for raw `lanes`
-  (`App.respond`), pointing directly to where future single-core `EffectRouter` / `DbM` dispatch
+  (`App.respond`), pointing directly to where future single-core `Router` / `DbM` dispatch
   optimization pays off.
 
 ### What has no result
 
 - `lanes-db-contend` and `go-db-contend` on the unified v0.1 driver.
-- Multi-core 64-vCPU runner numbers on the v0.1 `EffectRouter` + `DbM` stack (re-run
+- Multi-core 64-vCPU runner numbers on the v0.1 `Router` + `DbM` stack (re-run
   `.github/workflows/bench.yml` on the warm machine before tagging `v0.1.0`).
 
 ## Why a request wakes more threads in Lean than in Go

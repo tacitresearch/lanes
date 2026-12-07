@@ -39,7 +39,7 @@ def said {eff : Effect} {S E β : Type} [Tables S] (t : DbM eff S E β) (db : S)
   | .error e => .aborted e
 
 /-- A live query's answer: the query's own, with the version and the spans the store read. -/
-def watchSaid {S E β : Type} [Tables S] (q : QueryME S E β) (db : S) (moment : Moment)
+def watchSaid {S E β : Type} [Tables S] (q : QueryM S E β) (db : S) (moment : Moment)
     (version : Version) (spans : Option (List Span)) : Outcome E (β × Version × List Span) :=
   match said q db moment 0, spans with
   | .ok a, some spans => .ok (a, version, spans)
@@ -124,7 +124,7 @@ def silent (Q A : Type) : Model.Rpc.Server Unit Q A Empty where
 
 /-- Each start a task of one transaction whose outcome is its result: a handler under the
 store's faults alone. -/
-def transactions {S E Q A : Type} [Tables S] (exec : Q → TxnME S E A) (db : S) (todo : List Q)
+def transactions {S E Q A : Type} [Tables S] (exec : Q → TxnM S E A) (db : S) (todo : List Q)
     (faults : Faults := {}) : App Q S E Unit Unit (Outcome E A) Unit Empty where
   task q := .txn (exec q) .done
   db
@@ -203,14 +203,14 @@ def init : State X S A R D where
 
 def moment (s : State X S A R D) : Moment := { now_ms := s.now_ms, seed := app.seed }
 
-def commit {β : Type} (c : TxnME S E β) (s : State X S A R D) : State X S A R D :=
+def commit {β : Type} (c : TxnM S E β) (s : State X S A R D) : State X S A R D :=
   match c.run (app.moment s) (ids s.nextId) 0 s.db with
   | .ok (_, db, used) => { s with db, nextId := s.nextId + Int64.ofNat used, commits := s.commits + 1 }
   | .error _ => s
 
 /-- The spans a live query reads of `db` after `commits` commits: those of the store's own
 attempt on the raw tables, none when they do not answer it. -/
-def reads {β : Type} (q : QueryME S E β) (moment : Moment) (db : S) (commits : Nat) :
+def reads {β : Type} (q : QueryM S E β) (moment : Moment) (db : S) (commits : Nat) :
     Option (List Span) :=
   match app.raw with
   | none => some []
@@ -219,7 +219,7 @@ def reads {β : Type} (q : QueryME S E β) (moment : Moment) (db : S) (commits :
     | .ok (_, _, spans) => some spans
     | .aborted _ | .failed _ | .unknown _ => none
 
-def watched {β : Type} (q : QueryME S E β) (s : State X S A R D) : Seen S A :=
+def watched {β : Type} (q : QueryM S E β) (s : State X S A R D) : Seen S A :=
   .watched s.db (app.moment s) (Version.ofCount s.commits) (app.reads q (app.moment s) s.db s.commits)
 
 def left (r : Running X S A) : Program S E Q A R := rest r.seen (app.task r.start)
@@ -367,8 +367,8 @@ universe u v
 `Effect.Loopback` does, but an outbound HTTP request may be an outside call. -/
 structure Routes (Q : Type → Type u) (Cmd : Type → Type v) (Ext : Type → Type) (S : Type) [Tables S]
     (E OQ OA : Type) where
-  query : ∀ {β : Type}, Q β → QueryME S E β
-  cmd : ∀ {β : Type}, Cmd β → TxnME S E β
+  query : ∀ {β : Type}, Q β → QueryM S E β
+  cmd : ∀ {β : Type}, Cmd β → TxnM S E β
   ext : ∀ {β : Type}, Ext β → β
   hash : String → String := fun pw => "argon2id$mock$" ++ pw
   verify : String → String → Bool := fun pw stored => stored == "argon2id$mock$" ++ pw
@@ -425,9 +425,9 @@ def Routes.task {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Ty
   | .ext op k => task rt observe (k (rt.ext op))
 
 def Routes.decide {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {S E OQ OA R : Type}
-    [Tables S]     (rt : Routes Q Cmd Ext S E OQ OA) (router : EffectRouter Q Cmd Ext E) (observe : Response → R)
+    [Tables S]     (rt : Routes Q Cmd Ext S E OQ OA) (router : Router Q Cmd Ext E) (observe : Response → R)
     (request : Request) : Program S E OQ OA R :=
-  rt.task observe (router.decide (EffectRouter.prepareRequest request))
+  rt.task observe (router.decide (Router.prepareRequest request))
 
 end Routes
 

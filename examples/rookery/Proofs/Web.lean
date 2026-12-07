@@ -104,11 +104,11 @@ theorem router_requires_auth (config : Config) (s : Web.Settings) (r : Protected
                else (Web.browserAuth s).verify (req.arrived_ms / 1000) req = none)
     (hbody : req.body.size ≤ s.maxBody_bytes) :
     ((Web.router config s).decide req).isPure = true := by
-  refine EffectRouter.forall_routes_auth_pure (Web.router config s) req ?_
+  refine Router.forall_routes_auth_pure (Web.router config s) req ?_
   intro ep hmem r' hr' hmatch
   have hr_eq : r' = req := by
     rcases hr' with rfl | ⟨hhead, _⟩
-    · simp [Web.router, EffectRouter.normalizeReq, EffectRouter.mount, EffectRouter.empty, TrailingSlashPolicy.normalize]
+    · simp [Web.router, Router.normalizeReq, Router.mount, Router.empty, TrailingSlashPolicy.normalize]
     · cases r <;> simp [hm, ProtectedRoute.method] at hhead
   cases hr_eq
   have hst : Static.serve Web.assets req = none := by
@@ -117,7 +117,7 @@ theorem router_requires_auth (config : Config) (s : Web.Settings) (r : Protected
     intro hapi; simp only [hapi, Bool.false_eq_true, ↓reduceIte] at hverify; simp [Effect.AuthScheme.authenticate, hverify]
   have hapiAuthOk : r.isApi = true → ((Web.apiAuthScheme s).authenticate req).isSome = false := by
     intro hapi; simp only [hapi, ↓reduceIte] at hverify; simp [Effect.AuthScheme.authenticate, hverify]
-  simp only [Web.router, EffectRouter.mount, EffectRouter.empty, List.nil_append, List.mem_append,
+  simp only [Web.router, Router.mount, Router.empty, List.nil_append, List.mem_append,
     Web.browserSubRouter, Web.apiSubRouter, SubRouter.mount, List.mem_map] at hmem
   rcases hmem with ⟨ep', hep', rfl⟩ | ⟨ep', hep', rfl⟩
   · dsimp only at hmatch ⊢; simp only [List.mem_cons, List.not_mem_nil, or_false] at hep'
@@ -149,12 +149,12 @@ theorem router_enforces_csrf (config : Config) (s : Web.Settings) (r : BrowserWr
     (hauth : r ≠ .signUp → r ≠ .logIn → ((Web.browserAuth s).authenticate req).isSome = true)
     (hbody : req.body.size ≤ s.maxBody_bytes) :
     ((Web.router config s).decide req).isPure = true := by
-  refine EffectRouter.forall_routes (Web.router config s) req (fun e => e.isPure = true)
+  refine Router.forall_routes (Web.router config s) req (fun e => e.isPure = true)
     (fun _ => rfl) (fun f e h => by rw [RouteEff.mapResponse_isPure]; exact h) ?_
   intro ep hmem eff hrun
   have hdirect : ep.run (Web.router config s).proxy req = some eff := by
     rcases hrun with hd | ⟨hh, _⟩
-    · simpa [Web.router, EffectRouter.normalizeReq, EffectRouter.mount, EffectRouter.empty, TrailingSlashPolicy.normalize] using hd
+    · simpa [Web.router, Router.normalizeReq, Router.mount, Router.empty, TrailingSlashPolicy.normalize] using hd
     · simp [hm] at hh
   have hmatch : ep.matchesReq req = true := by rw [← ep.run_some_iff (Web.router config s).proxy, hdirect]; rfl
   have hcsrf_done : ep.policy.csrf = true → ep.csrfOk req = false →
@@ -163,7 +163,7 @@ theorem router_enforces_csrf (config : Config) (s : Web.Settings) (r : BrowserWr
     intro hc hf hb ha
     have hreq := ep.run_enforces_csrf (Web.router config s).proxy req hmatch hc (by simp [hm, Method.isMutating]) hf hb ha
     rw [hdirect] at hreq; cases hreq; rfl
-  simp only [Web.router, EffectRouter.mount, EffectRouter.empty, List.nil_append, List.mem_append,
+  simp only [Web.router, Router.mount, Router.empty, List.nil_append, List.mem_append,
     Web.browserSubRouter, Web.apiSubRouter, SubRouter.mount, List.mem_map] at hmem
   rcases hmem with ⟨ep', hep', rfl⟩ | ⟨ep', hep', rfl⟩
   · dsimp only at hmatch hcsrf_done; simp only [List.mem_cons, List.not_mem_nil, or_false] at hep'

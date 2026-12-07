@@ -50,7 +50,7 @@ def Model.toSpec {S L : Type} (m : Model S L) : Lanes.Model.Spec S L where
   Tr s l s' := (l, s') ∈ m.next s
 
 /-- View an executable `Check.Model` restricted to a state constraint as a `Lanes.Model.Spec`. -/
-def Model.toSpecWith {S L : Type} (m : Model S L) (constraint : S → Bool) : Lanes.Model.Spec S L where
+def Model.constrainedSpec {S L : Type} (m : Model S L) (constraint : S → Bool) : Lanes.Model.Spec S L where
   init s := s ∈ m.init ∧ constraint s = true
   Tr s l s' := (l, s') ∈ m.next s ∧ constraint s' = true
 
@@ -147,7 +147,7 @@ structure Report (S L : Type) where
   fingerprinted : Bool := false
 
 /-- What a search's result says. Only `complete` is what the soundness theorems cover
-(`Check.search_sound`, `Check.system_sound_of_respects`). -/
+(`Check.search_sound`, `Check.search_sound_of_lawful`). -/
 inductive Verdict where
   /-- No property failed, and every reachable state within the constraint was explored. -/
   | complete
@@ -362,7 +362,7 @@ def successors (m : Model S L) (opts : Options S) (v : Visited S L) : List (L ×
     if opts.constraint step.2 then some (step.1, .of step.2) else none
 
 /-- Expand the stored state `v`, which is the one at `head`, given its `successors`. -/
-def expandWith (props : List (Property S)) (opts : Options S) (labelName : L → String)
+def expandGiven (props : List (Property S)) (opts : Options S) (labelName : L → String)
     (st : Search S L) (v : Visited S L) (succs : List (L × Hashed S)) : Search S L :=
   if opts.maxDepth.any (v.depth ≥ ·) then { st with complete := false, head := st.head + 1 }
   else if opts.checkDeadlock && succs.isEmpty && !opts.terminal v.path.last then
@@ -374,7 +374,7 @@ def expandWith (props : List (Property S)) (opts : Options S) (labelName : L →
 /-- Expand the stored state `v`, which is the one at `head`. -/
 def expand (m : Model S L) (props : List (Property S)) (opts : Options S)
     (labelName : L → String) (st : Search S L) (v : Visited S L) : Search S L :=
-  st.expandWith props opts labelName v (successors m opts v)
+  st.expandGiven props opts labelName v (successors m opts v)
 
 /-- Expand stored states in order until none is left, a failure is found or `fuel` runs out. -/
 def run (m : Model S L) (props : List (Property S)) (opts : Options S) (labelName : L → String) :

@@ -1,7 +1,7 @@
 import Shop.Jobs
 
 /-!
-The shop over HTTP, in pure functions (`Http.Effect.EffectRouter`):
+The shop over HTTP, in pure functions (`Http.Effect.Router`):
 - `POST /orders`, a form of `order` and `amount` under the customer's `Idempotency-Key`, places
   an order (`409` on order conflict or `Idempotency-Key` payload mismatch).
 - `GET /orders/<order>` reads its status.
@@ -67,7 +67,7 @@ def webhookEvent (config : Config) (s : Settings) (ctx : Http.Effect.Ctx Unit) :
   else .error (.text "the signature does not verify\n" 400)
 
 abbrev Router :=
-  Http.Effect.EffectRouter ShopQuery ShopCmd Http.Effect.NoExt ShopError
+  Http.Effect.Router ShopQuery ShopCmd Http.Effect.NoExt ShopError
 
 def subRouter (config : Config) (s : Settings) :
     Http.Effect.SubRouter ShopQuery ShopCmd Unit Http.Effect.NoExt ShopError where
@@ -90,6 +90,6 @@ def subRouter (config : Config) (s : Settings) :
   ]
 
 def router (config : Config) (s : Settings) : Router :=
-  Http.Effect.EffectRouter.empty.mount (subRouter config s)
+  Http.Effect.Router.empty.mount (subRouter config s)
 
 end Shop.Web

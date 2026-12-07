@@ -18,14 +18,14 @@ open Lanes.Db Lanes.Db.DbM Lanes.Model
 variable {X S E Q A R D OE : Type} [Tables S] {Cmd : Type → Type}
 
 /-- Every transaction the program can come to is a command of `h`. -/
-def Uses (h : CmdHandlerE S E Cmd) : Program S E Q A R → Prop
+def Uses (h : CmdHandler S E Cmd) : Program S E Q A R → Prop
   | .done _ => True
   | .query _ k => ∀ o, Uses h (k o)
   | .txn t k => (∃ cmd, t = h.run cmd) ∧ ∀ o, Uses h (k o)
   | .watch _ k => ∀ o, Uses h (k o)
   | .call _ _ k => ∀ reply, Uses h (k reply)
 
-theorem Uses.rest {h : CmdHandlerE S E Cmd} : ∀ (seen : List (Seen S A)) {t : Program S E Q A R},
+theorem Uses.rest {h : CmdHandler S E Cmd} : ∀ (seen : List (Seen S A)) {t : Program S E Q A R},
     Uses h t → Uses h (rest seen t)
   | [], _, hu => hu
   | saw :: seen, t, hu => by
@@ -35,7 +35,7 @@ theorem Uses.rest {h : CmdHandlerE S E Cmd} : ∀ (seen : List (Seen S A)) {t : 
         | exact Uses.rest seen (hu _)
         | exact Uses.rest seen (hu.2 _)
 
-theorem Uses.map {h : CmdHandlerE S E Cmd} {R' : Type} (f : R → R') :
+theorem Uses.map {h : CmdHandler S E Cmd} {R' : Type} (f : R → R') :
     ∀ {t : Program S E Q A R}, Uses h t → Uses h (t.map f)
   | .done _, _ => trivial
   | .query _ _, hu => fun o => Uses.map f (hu o)
@@ -44,7 +44,7 @@ theorem Uses.map {h : CmdHandlerE S E Cmd} {R' : Type} (f : R → R') :
   | .call .., hu => fun reply => Uses.map f (hu reply)
 
 /-- A program whose transactions are commands of `h` keeps what every command preserves. -/
-theorem Uses.keeps {h : CmdHandlerE S E Cmd} {I : S → Prop} (hpres : CmdPreserves h.run I) :
+theorem Uses.keeps {h : CmdHandler S E Cmd} {I : S → Prop} (hpres : CmdPreserves h.run I) :
     ∀ {t : Program S E Q A R}, Uses h t → Keeps I t
   | .done _, _ => trivial
   | .query _ _, hu => fun o => Uses.keeps hpres (hu o)
@@ -58,7 +58,7 @@ variable (app : App X S E Q A R D OE)
 flight, or of one not answered, commits from it. -/
 theorem stepTask_commits {s s' : State X S A R D} {i : Nat} {r : Running X S A} {l : Label X A OE}
     (h : (l, s') ∈ app.stepTask s i r) :
-    s'.db = s.db ∨ ∃ (β : Type) (c : TxnME S E β) (k : Outcome E β → Program S E Q A R) (a : β)
+    s'.db = s.db ∨ ∃ (β : Type) (c : TxnM S E β) (k : Outcome E β → Program S E Q A R) (a : β)
       (used : Nat), app.left r = .txn c k ∧
         c.run (app.moment s) (ids s.nextId) 0 s.db = .ok (a, s'.db, used) := by
   unfold App.stepTask at h
@@ -94,7 +94,7 @@ theorem stepTask_commits {s s' : State X S A R D} {i : Nat} {r : Running X S A} 
 variable [BEq X]
 
 theorem next_commits {s s' : State X S A R D} {l : Label X A OE} (h : (l, s') ∈ app.next s) :
-    s'.db = s.db ∨ ∃ (r : Running X S A) (β : Type) (c : TxnME S E β)
+    s'.db = s.db ∨ ∃ (r : Running X S A) (β : Type) (c : TxnM S E β)
       (k : Outcome E β → Program S E Q A R) (a : β) (used : Nat) (moment : Moment) (firstId : Int64),
       app.left r = .txn c k ∧ c.run moment (ids firstId) 0 s.db = .ok (a, s'.db, used) := by
   simp only [App.next, List.mem_append] at h
@@ -141,7 +141,7 @@ theorem next_commits {s s' : State X S A R D} {l : Label X A OE} (h : (l, s') �
 `h`, each step of `Service.model` leaves the database as it was or is a command sent, committed
 and answered in `Store.spec h`: the model reaches no database the store's step relation does
 not. -/
-theorem refines_store (h : CmdHandlerE S E Cmd) (huses : ∀ x, Uses h (app.task x)) :
+theorem refines_store (h : CmdHandler S E Cmd) (huses : ∀ x, Uses h (app.task x)) :
     Refines (model app).toSpec (Store.spec h app.db)
       (fun s w => w.db = s.db ∧ w.pending = [] ∧ w.done = []) where
   init s hs := by
@@ -170,7 +170,7 @@ theorem refines_store (h : CmdHandlerE S E Cmd) (huses : ∀ x, Uses h (app.task
 
 /-- What every command of `h` preserves holds of the database in every state of a service whose
 transactions are commands of `h`: `Store.invariant`, carried along the refinement. -/
-theorem invariant_of_store (h : CmdHandlerE S E Cmd) (huses : ∀ x, Uses h (app.task x))
+theorem invariant_of_store (h : CmdHandler S E Cmd) (huses : ∀ x, Uses h (app.task x))
     {I : S → Prop} (hinit : I app.db) (hpres : CmdPreserves h.run I) :
     (model app).toSpec.Invariant fun s => I s.db := fun s hs => by
   obtain ⟨w, ⟨hdb, -, -⟩, hI⟩ :=

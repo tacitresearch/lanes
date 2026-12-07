@@ -7,8 +7,8 @@ claims and its limits are in `docs/CLAIMS.md`, the rules in `AGENTS.md`, and wha
 ## The model, and how a request goes through it
 
 All logic is pure functions. Application state transitions are pure `SERIALIZABLE` `DbM`
-transactions (`TxnME` / `QueryME`) over typed `lanes_data schema` tables (`TableMap`); protocol and
-worker state machines are pure step functions (`WebSocket.Session.stepTyped`, `Db.Lease.next`)
+transactions (`TxnM` / `QueryM`) over typed `lanes_data schema` tables (`TableMap`); protocol and
+worker state machines are pure step functions (`WebSocket.Session.step`, `Db.Lease.next`)
 explored by the model checker and proved in Lean. IO happens only in small shells, each of which performs what
 a pure function decides.
 
@@ -27,8 +27,9 @@ owners can be broken between their steps, so what an invariant mentions has one 
   order of them one at a time, so the database is one owner with a large step, without running
   one step at a time.
 - A connection owns one socket's protocol state. Its step is an I/O event.
-- A pure transition process (`Lanes/Model/`) models workers, protocols, and external services for
-  model checking and proofs.
+- A pure transition process (`Lanes/Model/`) models adapters and external services, and
+  `Check.Service.model` (`Lanes/Check/Service.lean`) models requests and jobs as tasks over the
+  store, for model checking and proofs.
 
 An application is a stateless process that keeps nothing it cannot lose.
 
@@ -37,7 +38,7 @@ An application is a stateless process that keeps nothing it cannot lose.
   or SQLite through the typed store, S3 for objects, Redis, and payment/email services via outbox
   jobs.
 
-A request to a web application takes this path on per-core loops (`Http.App.serveEffect`), as in
+A request to a web application takes this path on per-core loops (`Http.App.serve`), as in
 what `lanes new` writes (`examples/counter`) and `examples/rookery` (with its mounted browser and
 API `SubRouter`s, off-core Argon2id extension effect, and live timeline), on PostgreSQL:
 
@@ -45,7 +46,7 @@ API `SubRouter`s, off-core Argon2id extension effect, and live timeline), on Pos
    (`Http.Cores.serveDispatch`). One thread accepts, and gives each connection to the core that
    holds the fewest (`Http.Acceptor`).
 2. The router parses the request into a typed value, enforces body size, CORS, authentication,
-   role authorization, and CSRF rules (`Effect.EffectRouter.decide`), and produces a pure
+   role authorization, and CSRF rules (`Effect.Router.decide`), and produces a pure
    `Effect.RouteEff` computation (pure routes finish inline on the core; crypto, outbound HTTP, or
    app extensions offload via `Cores.Place.offloadCancellable`).
 3. The gate admits it, or answers `503` (`Gate.Pending.admit`).
@@ -54,9 +55,9 @@ API `SubRouter`s, off-core Argon2id extension effect, and live timeline), on Pos
 5. The store passes the call's `Moment` (wall clock and seed) and draws fresh row ids lazily via
    `DbM.freshId` from sequence blocks (memoized per retry in `Lanes/Db/CallFlow.lean`).
 6. The store runs the `DbM` computation on PostgreSQL at `SERIALIZABLE` (or `SERIALIZABLE READ ONLY`
-   for `QueryME`), on a non-blocking `Engine.Wire` connection of that core
+   for `QueryM`), on a non-blocking `Engine.Wire` connection of that core
    (`Postgres.Database.store`, each attempt a `Postgres.Typed.DbMLiveStage`, compiling `DbM.both` to
-   1-RTT pipelined batches). Read-only queries (`QueryME`) carry no write constructors by type;
+   1-RTT pipelined batches). Read-only queries (`QueryM`) carry no write constructors by type;
    standalone read-only SQL (`RawQuery`, `Lanes/Db/RawSql.lean`) stays strictly outside `DbM`.
 7. The core hands the store's `Db.Outcome` (`.ok`, `.aborted`, `.failed`, or `.unknown`) back to
    the `RouteEff` continuation and hands the rendered response to the gate (`Gate.Pending.receive`).
@@ -68,16 +69,16 @@ The store tries a transaction again on a conflict, at the same `Moment` and memo
 transaction is all the request does, so trying it again repeats nothing.
 
 The gate's ordered-set implementation (`Gate.Pending`) is proved equivalent to the bounded list
-reference (`Lanes/Web/Http/GateSound.lean`), and `EffectRouter.decide` policy enforcement (auth, CSRF,
-body limits, CORS, security headers) is proved in `Lanes/Web/Http/EffectRouterSound.lean` and
+reference (`Lanes/Web/Http/GateSound.lean`), and `Router.decide` policy enforcement (auth, CSRF,
+body limits, CORS, security headers) is proved in `Lanes/Web/Http/RouterSound.lean` and
 `Lanes/Web/Http/CorsSound.lean`. `docs/CLAIMS.md` gives every claim and its premises. A core has
 a gate, a share of the pool and connections of its own, and nothing a request touches leaves its
 thread.
 
 Every application is served by one function, `Http.serve` (`Lanes/Web/IO/Cores.lean`), given an
-`Http.App`: `App.serveEffect` (an `Effect.EffectRouter` with its WebSocket routes and `Http.Hub`,
+`Http.App`: `App.serve` (an `Effect.Router` with its WebSocket routes and `Http.Hub`,
 over a `Db.Store`) or `App.respond` (a pure handler). `App.serveBackend` is the layer under
-`App.serveEffect`, over per-core `Cores.EffectBackend` drivers; the server's own tests build
+`App.serve`, over per-core `Cores.EffectBackend` drivers; the server's own tests build
 drivers by hand for it. `ServerConfig` holds the server options, `arrive` among them.
 `serve` says on standard error where it serves (`Ops.startNotice`).
 
@@ -85,7 +86,7 @@ A transaction's effects leave after its commit: as jobs, and as what live routes
 
 | Kind of thing | What it is | In Lanes |
 | --- | --- | --- |
-| Pure code | decides | an application's functions, `DbM` transactions, `EffectRouter` endpoints, and protocol steps |
+| Pure code | decides | an application's functions, `DbM` transactions, `Router` endpoints, and protocol steps |
 | Rows | what a transaction writes | jobs, idempotency keys, domain tables (`lanes_data schema`) |
 | In-memory owners | live state of one process | connections, live watches, WebSocket hubs |
 | Adapters | the IO at the edge | the HTTP server, the PostgreSQL/SQLite/Redis/S3 clients, `LISTEN/NOTIFY` |
@@ -114,7 +115,7 @@ transaction ── writes, in its commit ──┬── a job ─────�
   with its version (`Db.Version`, PostgreSQL's snapshot) and spans (`SqlOp.spans`), and announces
   each commit's changes to live tables (`Db.Announcements`): in memory in process, on
   PostgreSQL as a row of a table each instance reads (`Lanes/Services/Postgres/Live.lean`).
-- `App.serveEffect` serves live routes beside regular endpoints (`Lanes/Web/IO/Live.lean`,
+- `App.serve` serves live routes beside regular endpoints (`Lanes/Web/IO/Live.lean`,
   `docs/LIVE.md`): a live query's response carries an encrypted and authenticated token of what it
   read, and stateless POST `/_lanes/live` subscriptions tell clients which routes to refetch.
 
@@ -131,11 +132,11 @@ Invariants are proved per transaction.
 
 A store is behind an interface.
 
-- An application declares its tables with `lanes_data schema` and writes pure `QueryME`/`TxnME`
+- An application declares its tables with `lanes_data schema` and writes pure `QueryM`/`TxnM`
   computations (`Lanes/Db/DbM.lean`) executed against a `Db.Store` (`Lanes/Web/CoresTypes.lean`),
   the one interface the memory, PostgreSQL and SQLite databases each make with `Database.store`.
   Every call ends in a `Db.Outcome` (`Lanes/Db/Retry.lean`).
-- `App.serveEffect` serves an `Effect.EffectRouter` directly on per-core event loops
+- `App.serve` serves an `Effect.Router` directly on per-core event loops
   (`Lanes/Web/IO/Router.lean`, `Lanes/Web/IO/Store.lean`); `Db.Worker.start` runs a
   jobs table's lease worker on a store's transactions (`Lanes/Web/IO/Jobs.lean`).
 - An application is generic in its store, and only its `main` names one.
@@ -212,9 +213,9 @@ its directory layers (`Directory == Library == Layer`, `LanesCli/Layers.lean`): 
   `Lanes/Services/Postgres/`, `Lanes/Lib/Pool.lean`, `Lanes/Lib/Net/Deadline.lean`.
   Gates: `LanesTests/Axioms/Services.lean`, `LanesTests/Axioms/Lib.lean`.
 - **The typed store**: durable state in PostgreSQL, SQLite, or memory through `lanes_data schema`
-  and pure `DbM` transactions (`QueryME` / `TxnME`), run at `SERIALIZABLE` with retries, its calls
+  and pure `DbM` transactions (`QueryM` / `TxnM`), run at `SERIALIZABLE` with retries, its calls
   counted by kind of request. Fresh row ids are drawn lazily and memoized per retry
-  (`Lanes/Db/CallFlow.lean`), and read-only queries (`QueryME`) run `SERIALIZABLE READ ONLY`.
+  (`Lanes/Db/CallFlow.lean`), and read-only queries (`QueryM`) run `SERIALIZABLE READ ONLY`.
   `Lanes/Db/`, `Lanes/Web/Store.lean`, `Lanes/Db/Counts.lean`, `Lanes/Services/Postgres/Sql.lean`,
   `Lanes/Services/Postgres/IO/Engine.lean`, `Lanes/Services/Postgres/IO/Core.lean`,
   `Lanes/Services/Postgres/IO/Database.lean`. Gates: `LanesTests/Axioms/Db.lean`,

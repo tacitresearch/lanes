@@ -217,24 +217,24 @@ Trusted of every C file (`native/`):
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 249 lines\
+`Lanes/Web/IO/Cores.lean`, 243 lines\
 `Lanes/Web/IO/Cores/LogRing.lean`, 98 lines\
 `Lanes/Web/IO/Cores/Offload.lean`, 168 lines\
 `Lanes/Web/IO/Cores/Types.lean`, 87 lines\
 `Lanes/Web/IO/Cores/Acceptor.lean`, 116 lines\
 `Lanes/Web/IO/Cores/Loop.lean`, 993 lines\
-`Lanes/Web/IO/Hub.lean`, 239 lines\
+`Lanes/Web/IO/Hub.lean`, 240 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 130 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 70 lines\
 `native/loop.c`, 1220 lines
 
 - **Does:** `Http.serveDispatch` serves on threads, each on a CPU of its own with a loop over its
   sockets, and one more that accepts, what stands behind each core's gate (`Cores.Behind`):
-  typed `EffectRouter`s with their WebSocket routes and `Http.Hub` (`Http.App.serveEffect`), and
+  typed `Router`s with their WebSocket routes and `Http.Hub` (`Http.App.serve`), and
   pure request handlers (`Http.App.respond`). The C binds non-blocking TCP sockets, their readiness (epoll, kqueue, or
   experimental wepoll/IOCP on Windows) and a wake pipe. The Lean does what `Acceptor.next`,
   `Acceptor.decide`, `Acceptor.offered`, `Acceptor.settle`, `Conn.step`, `Gate.Pending.admit`,
-  `Gate.Pending.receive`, `Gate.Pending.expire`, `EffectRouter.decide`, `Ops.front`,
+  `Gate.Pending.receive`, `Gate.Pending.expire`, `Router.decide`, `Ops.front`,
   `Streaming.ask`, `Streaming.sentDue` and `Offload`'s functions return, and reads and ends a
   connection, in the clear or through its TLS session, as `Channel.next`, `Channel.drained` and
   `Channel.settle` return.
@@ -293,7 +293,7 @@ Trusted of every C file (`native/`):
     session has nothing to give. Without `tls` nothing of TLS is loaded or called.
   - *The path.* Each core has its own gate, with an equal share of `maxPending`, and its own
     request ids, a stride of 2^48 apart (`Cores.idSpan`). Each call it starts is the one
-    `EffectRouter.decide` returned, and each reply it hands the gate is rendered once for that
+    `Router.decide` returned, and each reply it hands the gate is rendered once for that
     call's id.
   - *Refused.* An input that what stands behind the gate refuses is answered `503`: the gate
     arms a request right after it forwards its input, and the core answers that request.
@@ -334,7 +334,7 @@ Trusted of every C file (`native/`):
 `Lanes/Web/IO/Store.lean`, 44 lines\
 `Lanes/Web/IO/Router.lean`, 615 lines
 
-- **Trusted:** `Http.App.serveEffect` runs pure `RouteEff` branches inline on the core loop, dispatch `.query`, `.liveQuery`, and `.txn` directly to each
+- **Trusted:** `Http.App.serve` runs pure `RouteEff` branches inline on the core loop, dispatch `.query`, `.liveQuery`, and `.txn` directly to each
   core's `Cores.EffectDriver`, and offload `.hashPassword`, `.verifyPassword`, `.httpCall`, `.ext`,
   and `.ext`-bearing streaming pulls via `Cores.Place.offloadCancellable`. A socket's correlated
   calls are admitted, completed and expired as `Effect.WsCalls` returns, and a request for a
@@ -494,7 +494,7 @@ Trusted of every C file (`native/`):
     `HEAD`).
   - When `Config.proxy` routes an `https` call through an HTTP `CONNECT` proxy (`Proxy.route`),
     `Client` and `Client.Pool` connect TCP to the proxy, perform the bounded `CONNECT` handshake
-    (`establishTunnelIO`), feed any trailing bytes into the TLS session, and verify SNI and the
+    (`establishTunnel`), feed any trailing bytes into the TLS session, and verify SNI and the
     server certificate against the target host (`call.host`), never the proxy host.
 - **Not tested:** A connection that never opens.
 
@@ -633,7 +633,7 @@ bridge (`Session`, `Pool`, `BgListenerHandle`), and `Env.io`.
 `Lanes/Services/Postgres/IO/Migration.lean`, 52 lines
 
 `IO/Core.lean` is the unified typed-store driver for both `Async` callers (`Pool` on `BgLoop`,
-running `DbM`/`SqlOp` with 1-RTT `DbM.both` pipelining, `prepare`/`migrate`, and `TypedStoreE`)
+running `DbM`/`SqlOp` with 1-RTT `DbM.both` pipelining, `prepare`/`migrate`, and `Db.Store`)
 and direct HTTP core loops (`Driver.backend` using `Engine.Wire`, sharing the pool's process-wide
 `Budget` and HA multi-host `HostBook`). `IO/Database.lean` is `Postgres.Database`, the store
 `main` chooses. `IO/Migration.lean` runs a migration's SQL from given rows in a transaction it
@@ -674,7 +674,7 @@ rolls back, for the oracle and an application's checks only (`Lanes.Services.Pos
     drift by less than half of `keep_ms` over it. Stopping waits for the read in flight.
   - `prepare` creates `Live.table` when live tables are declared, under the lock of the
     migrations, before serving starts.
-  - An attempt begins `READ ONLY` when `isolationOf .read` says so (`QueryME`). PostgreSQL gives
+  - An attempt begins `READ ONLY` when `isolationOf .read` says so (`QueryM`). PostgreSQL gives
     such a transaction the reads the model gives a read-only query. By its documentation they are
     valid once it has committed.
   - `migrateOnce` runs the pending migrations in one transaction under an advisory lock, and
@@ -943,7 +943,7 @@ them:
 ## Not trusted
 
 Lean checks database transactions and handlers, the model checker (`Check.search_sound`,
-`Check.system_sound`), the refinement theory and every theorem in `Lanes/`, `LanesTests/` and
+`Check.search_sound_of_lawful`), the refinement theory and every theorem in `Lanes/`, `LanesTests/` and
 `examples/`.
 
 The checker's theorems hold for states whose `==` is equality, or a driver state whose `==` is

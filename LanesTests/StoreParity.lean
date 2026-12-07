@@ -79,7 +79,7 @@ inductive ParityAns where
   | notes (ns : List (Option String))
   deriving DecidableEq, Repr
 
-def parityTxn : ParityReq → TxnM ParityItemsDb ParityAns
+def parityTxn : ParityReq → TxnM ParityItemsDb String ParityAns
   | .insert item => .bool <$> ParityItemsDb.itemsRef.insert item
   | .update item => .bool <$> ParityItemsDb.itemsRef.replace item
   | .upsert item => .bool <$> ParityItemsDb.itemsRef.upsert item
@@ -341,10 +341,10 @@ def dbmParityLive : IO (List (String × Bool)) := do
   let cTag := dbm_accounts.col.tag
   let cAct := dbm_accounts.col.active
   let runWorkload
-      (runQ : ∀ {E α}, QueryME ParityDb E α → IO (Outcome E α))
-      (runT : ∀ {E α}, TxnME ParityDb E α → IO (Outcome E α))
+      (runQ : ∀ {E α}, QueryM ParityDb E α → IO (Outcome E α))
+      (runT : ∀ {E α}, TxnM ParityDb E α → IO (Outcome E α))
       (runRaw : ∀ {E α}, RawQuery ParityDb E α → IO (Outcome E α))
-      (watchQ : ∀ {E α}, QueryME ParityDb E α → IO (Outcome E (α × Version × List Span)))
+      (watchQ : ∀ {E α}, QueryM ParityDb E α → IO (Outcome E (α × Version × List Span)))
       (ann : Announcements) : IO (List String × Bool) := do
     let heard ← IO.mkRef (#[] : Array Heard)
     let stop ← ann.listen fun h => heard.modify (·.push h)
@@ -427,13 +427,13 @@ def dbmParityLive : IO (List (String × Bool)) := do
       ((ColOf.setCol cBal 999) ++ (ColOf.setCol cBal 75)))) trace
     trace := recPush "updWhereCnt" (← runT (ref.updateWhereCount (ColOf.ge cBal 275) (ColOf.setCol cAct false))) trace
     -- 8. Typed abort rolls back earlier write in same txn
-    let abortTxn : TxnME ParityDb ParityDomainErr Unit := do
+    let abortTxn : TxnM ParityDb ParityDomainErr Unit := do
       discard <| ref.patch 101 (ColOf.setCol cBal 99999)
       DbM.abort (.refused 409)
     trace := recPushE "aborted" (← runT abortTxn) trace
     trace := recPush "afterAbort" (← runQ (ref.get 101)) trace
     -- 9. freshId allocates distinct positive IDs and persists rows
-    let freshTxn : TxnM ParityDb (Int64 × Int64) := do
+    let freshTxn : TxnM ParityDb String (Int64 × Int64) := do
       let a ← DbM.freshId
       let b ← DbM.freshId
       discard <| ref.insert { id := a, name := "freshA", balance := 11, tag := none, active := true }

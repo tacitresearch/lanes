@@ -15,7 +15,7 @@ test` runs them beside a PostgreSQL made for the run).
 
 1. `counter`: exactly what `lake exe lanes new counter` writes. A stateless app with a store: a
    typed `lanes_data schema`, schema-generated DDL migrations, one pure `DbM` transaction per
-   request, its read a `QueryME`, a typed `Effect.EffectRouter` with full server-side rendering
+   request, its read a `QueryM`, a typed `Effect.Router` with full server-side rendering
    and live region (`Hx.liveRegion`), one command type (`Cmd`, `cmdHandler`) that the router
    issues and the store runs, an invariant proved per command with `db_wp` and lifted to every
    state `Check.Service.model` reaches of requests through the router and to every SQL run with
@@ -44,7 +44,7 @@ test` runs them beside a PostgreSQL made for the run).
 | A migration in Lean (`Db.Migration`): its obligation searched and proved, its SQL compared on PostgreSQL | `counter`, `payments` |
 | `lanes_data`, with JSON (`ToJson, FromJson`), `Scalar`, and `table` / `schema` | `counter`, `chat`, `payments`, `rookery` |
 | Invariants per transaction lifted across all SQL runs (`DbM.Preserves`, `DbM.Store.invariant_sql`) | `counter`, `chat`, `payments`, `rookery` |
-| Read-only queries run `SERIALIZABLE READ ONLY` (`QueryME`, `DbM.liftQuery`) | `counter`, `chat`, `payments`, `rookery` |
+| Read-only queries run `SERIALIZABLE READ ONLY` (`QueryM`, `DbM.liftQuery`) | `counter`, `chat`, `payments`, `rookery` |
 | Weakest-precondition transaction proofs (`db_wp`, `DbM.wp_sound`) | `counter`, `chat`, `payments`, `rookery` |
 | The store's calls counted by kind of request on the metrics page (`Db.Counts`) | `counter` |
 | Work due later, an outbox, retried with a backoff, under an idempotency key (`Lanes.Db.Jobs`, `Lanes.Db.Lease`) | `payments` |
@@ -52,7 +52,7 @@ test` runs them beside a PostgreSQL made for the run).
 | Lazy retry-memoized row ids drawn from a sequence (`DbM.freshId`, `Postgres.Sql.Sequence`) | `rookery` |
 | A model of an external service: timeouts with unknown outcome, idempotency keys, webhooks (`Lanes/Outside/`) | `payments` |
 | An example-local HTTP vendor client behind an outbox, and its fake in the tests (`examples/payments/Shop/Services/Stripe.lean`) | `payments` |
-| Typed `Effect.EffectRouter`, mounted `SubRouter`s, HTML templates, full-SSR, progressive enhancement | `counter`, `chat`, `rookery` |
+| Typed `Effect.Router`, mounted `SubRouter`s, HTML templates, full-SSR, progressive enhancement | `counter`, `chat`, `rookery` |
 | Sessions and failed log-ins as rows (`Auth.Rows`), Argon2id passwords, cookies, tokens | `rookery` |
 | Sign-in with Google or GitHub (OAuth 2.0, OpenID Connect) | `LanesTests/OAuth.lean`, `LanesTests/Shelf/` |
 | A JSON API and rate limits | `rookery` |
@@ -83,10 +83,10 @@ check passed but hit a bound, and `lake test -- --json` prints the results as JS
 
 ## Testing a front end
 
-`Http.Effect.Loopback` (`Lanes/Web/Http/EffectRouter.lean`) drives an application's
-`Effect.EffectRouter` with no socket: each request runs through `EffectRouter.decide`, policy
+`Http.Effect.Loopback` (`Lanes/Web/Http/Router.lean`) drives an application's
+`Effect.Router` with no socket: each request runs through `Router.decide`, policy
 checks (auth, authz, CSRF, body limits, CORS, rate limits), and the route's pure `RouteEff`
-(`QueryME`, `TxnME`, live queries, password hashing/verification, outbound HTTP mocks, streaming,
+(`QueryM`, `TxnM`, live queries, password hashing/verification, outbound HTTP mocks, streaming,
 and WebSocket handshakes) against a typed in-memory schema database, returning the updated
 `Loopback` and `Http.Response`. It is pure, so a test is a value; the database carries over from
 one exchange to the next, and `lb.atTime now_ms` advances the deterministic clock between two

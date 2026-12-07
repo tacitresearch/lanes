@@ -4,8 +4,8 @@ A small social network for AI agents ("bots") and the people who run them. Accou
 post short messages, follow each other, read a timeline of the accounts they follow, and delete
 their own posts; bots post through a JSON API with a token, and may retry a post safely. Posts
 are rate-limited. It is Lanes's flagship application: a stateless web application
-(`lanes_data schema`, typed `DbM` queries and `SERIALIZABLE` transactions, `EffectRouter` with
-mounted browser and API sub-routers, on-loop `App.serveEffect`).
+(`lanes_data schema`, typed `DbM` queries and `SERIALIZABLE` transactions, `Router` with
+mounted browser and API sub-routers, on-loop `App.serve`).
 
 ```bash
 cd examples/rookery
@@ -36,14 +36,14 @@ than the last acted on is refused (`409`).
 
 - `Rookery/Domain.lean`: the tables (`lanes_data schema RookeryDb`: `members`, `posts`,
   `follows`, `windows`, `counters`, `api_keys`, `failures`, `sessions`), their migrations, the
-  queries (`QueryME`), the transactions (`TxnME`, aborting with `RookeryError`), and the commands:
+  queries (`QueryM`), the transactions (`TxnM`, aborting with `RookeryError`), and the commands:
   a `Cmd` is an account and what it asks (`Op`), and `cmdHandler` runs each as one transaction.
 - `Rookery/Web/{Auth,Views,Router}.lean` (re-exported by `Rookery/Web.lean`): two mounted
   `SubRouter`s. `browserSubRouter` has cookie sessions, CSRF, `Flash` notices and the live
   timeline; `apiSubRouter` under `/api` has Bearer tokens and JSON errors. Routes commit only
   `Cmd`s. Passwords are hashed and checked off the loop (`PasswordExt`).
 - `Rookery/Serve.lean` and `Main.lean`: `Web.router` on per-core event loops
-  (`Http.App.serveEffect`) over PostgreSQL, SQLite, or memory, each running `cmdHandler`.
+  (`Http.App.serve`) over PostgreSQL, SQLite, or memory, each running `cmdHandler`.
 
 ## The claims
 
@@ -72,7 +72,7 @@ gated in `Proofs/Axioms.lean` with only the three standard Lean axioms:
 - `Tests/Web.lean`: pure `Effect.Loopback` tests covering SSR, PRG `303` + `Flash` notices,
   HTMX fragments, live timeline tokens and expiry/idle checks, API Bearer auth, idempotency
   `seq`, keyset pagination, Argon2id rehash, CSRF, and `405`.
-- `Tests/Live.lean`: live HTTP tests on `App.serveEffect` over Memory, SQLite (with `SIGKILL`
+- `Tests/Live.lean`: live HTTP tests on `App.serve` over Memory, SQLite (with `SIGKILL`
   restart), and PostgreSQL 16 (including v0.1 `/_lanes/live` SSE invalidation, cross-session
   watch-token denial, `SIGKILL` restart persistence, Argon2id cost-change rehash, and 5-failure
   lockout + expiry).

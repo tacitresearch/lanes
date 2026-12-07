@@ -36,15 +36,15 @@ theorem Keeps.rest {I : S → Prop} : ∀ (seen : List (Seen S A)) {t : Program 
         | exact Keeps.rest seen (h.2 _)
 
 /-- A program that calls nothing outside, each of whose transactions `Txn` admits. -/
-def Front (Txn : ∀ {β : Type}, TxnME S E β → Prop) : Program S E Q A R → Prop
+def Front (Txn : ∀ {β : Type}, TxnM S E β → Prop) : Program S E Q A R → Prop
   | .done _ => True
   | .query _ k => ∀ o, Front Txn (k o)
   | .txn t k => Txn t ∧ ∀ o, Front Txn (k o)
   | .watch _ k => ∀ o, Front Txn (k o)
   | .call .. => False
 
-theorem Front.imp {Txn Txn' : ∀ {β : Type}, TxnME S E β → Prop}
-    (h : ∀ {β : Type} (t : TxnME S E β), Txn t → Txn' t) :
+theorem Front.imp {Txn Txn' : ∀ {β : Type}, TxnM S E β → Prop}
+    (h : ∀ {β : Type} (t : TxnM S E β), Txn t → Txn' t) :
     ∀ {p : Program S E Q A R}, Front Txn p → Front Txn' p
   | .done _, _ => trivial
   | .query _ _, hp => fun o => Front.imp h (hp o)
@@ -54,7 +54,7 @@ theorem Front.imp {Txn Txn' : ∀ {β : Type}, TxnME S E β → Prop}
 
 variable (app : App X S E Q A R D OE) {I : S → Prop}
 
-theorem commit_db {β : Type} {c : TxnME S E β} (hc : c.Preserves I) {s : State X S A R D}
+theorem commit_db {β : Type} {c : TxnM S E β} (hc : c.Preserves I) {s : State X S A R D}
     (hs : I s.db) : I (app.commit c s).db := by
   unfold App.commit
   split

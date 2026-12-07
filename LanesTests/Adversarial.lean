@@ -197,15 +197,15 @@ private def rfcHeadSseDefaultsTest : Bool :=
     headers := [("origin", "https://example.com"), ("access-control-request-method", "HEAD")] }
   let preResp := corsCfg.preflight? preReq
   let getRoute : TypedRoute Unit := TypedRoute.get (.seg "items")
-  let router : Http.Effect.EffectRouter (Db.QueryM Unit) (Db.TxnM Unit) :=
-    ({ Http.Effect.EffectRouter.empty (Q := Db.QueryM Unit) (Cmd := Db.TxnM Unit) with cors := some corsCfg }).mount
+  let router : Http.Effect.Router (Db.QueryM Unit String) (Db.TxnM Unit String) :=
+    ({ Http.Effect.Router.empty (Q := Db.QueryM Unit String) (Cmd := Db.TxnM Unit String) with cors := some corsCfg }).mount
       ({ endpoints := [
           Http.Effect.Endpoint.eff "items" getRoute (policy := { csrf := false })
             (fun () () _ => .pure (Response.text "hello")),
           Http.Effect.Endpoint.static "static"
             [Static.Asset.ofText ["static", "app.js"] "console.log(1);"]] } :
-        Http.Effect.SubRouter (Db.QueryM Unit) (Db.TxnM Unit) Unit)
-  let lb : Http.Effect.Loopback (Db.QueryM Unit) (Db.TxnM Unit) Unit :=
+        Http.Effect.SubRouter (Db.QueryM Unit String) (Db.TxnM Unit String) Unit)
+  let lb : Http.Effect.Loopback (Db.QueryM Unit String) (Db.TxnM Unit String) Unit :=
     { router
       runQuery := fun m db q => match q.runQuery m db with | .ok a => .ok a | .error e => .aborted e
       runCmd := fun m ids db t => match t.run m ids 0 db with | .ok a => .ok a | .error e => .aborted e

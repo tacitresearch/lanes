@@ -18,9 +18,9 @@ namespace Lanes.Db
 it ends with `R`. What a task holds between steps is process memory, lost in a crash. -/
 inductive Program (S : Type) [Tables S] (E Q A R : Type) : Type 1 where
   | done (result : R)
-  | query {β : Type} (q : QueryME S E β) (k : Outcome E β → Program S E Q A R)
-  | txn {β : Type} (t : TxnME S E β) (k : Outcome E β → Program S E Q A R)
-  | watch {β : Type} (q : QueryME S E β) (k : Outcome E (β × Version × List Span) → Program S E Q A R)
+  | query {β : Type} (q : QueryM S E β) (k : Outcome E β → Program S E Q A R)
+  | txn {β : Type} (t : TxnM S E β) (k : Outcome E β → Program S E Q A R)
+  | watch {β : Type} (q : QueryM S E β) (k : Outcome E (β × Version × List Span) → Program S E Q A R)
   | call (request : Q) (deadline_ms : Nat) (k : Rpc.Reply A → Program S E Q A R)
 
 def Program.map {S E Q A R R' : Type} [Tables S] (f : R → R') : Program S E Q A R → Program S E Q A R'

@@ -255,7 +255,7 @@ def served : IO (List (String × Bool)) := do
   let store ← Sqlite.Database.open ":memory:" (counts := some countsRef)
   unless (← prepare store StoreSchema.schema).isEmpty do
     return [("sqlite store: the schema starts", false)]
-  let running ← Http.serve (App.serveEffect router (store.store StoreSchema String) id) { port := 0, cores := 2, offloadThreads := 2 }
+  let running ← Http.serve (App.serve router (store.store StoreSchema String) id) { port := 0, cores := 2, offloadThreads := 2 }
   try
     let port := running.port
     let added ← get port "add"
@@ -275,7 +275,7 @@ def served : IO (List (String × Bool)) := do
     running.stop.block
     throw e
 
-/-- The schema on a file, its counts, served on loops via `App.serveEffect` as `cfg` and `config` say. -/
+/-- The schema on a file, its counts, served on loops via `App.serve` as `cfg` and `config` say. -/
 def onLoops (name : String) (cfg : Sqlite.Config) (config : ServerConfig) :
     IO (Option (String × Counts × Running)) := do
   let path ← tempFile name
@@ -284,7 +284,7 @@ def onLoops (name : String) (cfg : Sqlite.Config) (config : ServerConfig) :
     (counts := some countsRef) (cfg := cfg)
   match ← prepare store StoreSchema.schema with
   | [] =>
-      return some (path, countsRef, ← Http.serve (App.serveEffect router (store.store StoreSchema String) id) config)
+      return some (path, countsRef, ← Http.serve (App.serve router (store.store StoreSchema String) id) config)
   | _ => return none
 
 /-- On loops, a call that meets another writer's lock is tried again once its backoff has
@@ -526,7 +526,7 @@ def dbmIdMemo : IO (List (String × Bool)) := do
   -- 1. On :memory: with block := 2, a single TxnM allocating 5 freshIds after a write refills without deadlocking
   let memDb ← Sqlite.Database.open ":memory:" (cfg := { block := 2 })
   let probs ← (memDb.prepareSchema [id_items.table]).block
-  let fiveIdsTxn : TxnM SqIdSchema (List Int64) := do
+  let fiveIdsTxn : TxnM SqIdSchema String (List Int64) := do
     let id1 ← DbM.freshId
     discard <| ref.insert { id := id1, v := "a" }
     let id2 ← DbM.freshId
@@ -563,7 +563,7 @@ def dbmIdMemo : IO (List (String × Bool)) := do
   -- 3. Retry-memoized freshId across SQLITE_BUSY conflict
   let holder ← Sqlite.Session.open path 0
   discard <| holder.exec (.begin false)
-  let busyTxn : TxnM SqIdSchema Int64 := do
+  let busyTxn : TxnM SqIdSchema String Int64 := do
     let id ← DbM.freshId
     discard <| ref.insert { id, v := "retried" }
     return id

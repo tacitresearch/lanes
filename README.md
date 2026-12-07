@@ -51,7 +51,7 @@ def incrementTxn (config : Config) : CounterTxn Count := do
 inductive Cmd : Type → Type where
   | increment : Cmd Count
 
-def cmdHandler (config : Config) : CmdHandlerE CounterDb CounterError Cmd where
+def cmdHandler (config : Config) : CmdHandler CounterDb CounterError Cmd where
   run
     | .increment => incrementTxn config
 
@@ -105,7 +105,7 @@ edge, pure verified application logic, and a durable database:
 │ Client │ HTML/ │ ┌────────────┐   ┌────────────┐ │ TxnM /│  PostgreSQL  │
 │Browser │◄─────►│ │ Trusted IO │◄─►│ Pure Core  │ │◄─────►│   / SQLite   │
 │ or API │ JSON/ │ │ loop · TLS │   │ (zero IO)  │ │QueryM │ SERIALIZABLE │
-│        │ WS/SSE│ │ gate · SSE │   │EffectRouter│ │       │  (retried)   │
+│        │ WS/SSE│ │ gate · SSE │   │Router│ │       │  (retried)   │
 └────────┘       │ │            │   │ HTML·proved│ │       └──────┬───────┘
                  │ └────────────┘   └────────────┘ │              │ outbox
                  └─────────────────────────────────┘              ▼
@@ -115,7 +115,7 @@ edge, pure verified application logic, and a durable database:
                           └────────────────────────┘       └──────────────┘
 ```
 
-- **One `SERIALIZABLE` transaction, zero IO in logic:** Every write is one pure `TxnME` (`DbM`)
+- **One `SERIALIZABLE` transaction, zero IO in logic:** Every write is one pure `TxnM` (`DbM`)
   over typed `lanes_data schema` tables (`TableMap`), retried automatically on serialization
   conflict with 1-RTT `DbM.both` pipelining and typed domain aborts (`Db.Outcome`). Because the
   middle column performs no IO and sees serialized database state, `Effect.Loopback`, `Find.Typed`,
@@ -128,8 +128,8 @@ edge, pure verified application logic, and a durable database:
   refetch over SSE (or compose with HTMX via `lanes:changed`) without per-tab server state.
 - **Scales cleanly to any app shape:** Works for background workers, JSON APIs, SQLite tools, or
   full-stack web apps with typed HTML templates (`open scoped Lanes.Html`). Start with one
-  `Domain.lean` and compose features as typed `QueryME`/`TxnME` modules with mounted
-  `Effect.SubRouter`s (`EffectRouter.mount`, `docs/APP_LAYOUT.md`).
+  `Domain.lean` and compose features as typed `QueryM`/`TxnM` modules with mounted
+  `Effect.SubRouter`s (`Router.mount`, `docs/APP_LAYOUT.md`).
 - **Opt-in infrastructure protocols and clean library layers:** Core production libraries
   (`LanesLib` → `LanesDb` → `LanesWeb` → `Lanes`) pull in zero verification or test modules.
   Pure-Lean PostgreSQL wire protocol (unified `Loop` engine, SCRAM-SHA-256, TLS, `LISTEN/NOTIFY`,
@@ -143,7 +143,7 @@ edge, pure verified application logic, and a durable database:
 
 Verification runs from fastest feedback to strongest guarantee:
 
-1. **Type checker:** Refuses IO inside `TxnME`/`QueryME` (and keeps `RawQuery` strictly outside
+1. **Type checker:** Refuses IO inside `TxnM`/`QueryM` (and keeps `RawQuery` strictly outside
    `DbM`), catches broken route links at compile time, and enforces exhaustive `match`es at
    protocol seams.
 2. **Pure loopback (`Effect.Loopback`):** Drives full HTTP/HTML/JSON/WebSocket/DB flows in memory
@@ -166,9 +166,9 @@ Every framework claim — with its theorem, check, test, and accepted limits —
   (`Lease.calls_claimed`, `Lease.claimedOnly_oncePerRun`, `Queue.claimM_deadLetters_poison`,
   `Keys.onceM_mismatch`), live-route bounded recheck liveness
   (`Live.recheck_notifies_within_interval`), HTML escaping and URL sanitization (`Html.lex_render`,
-  `Html.safeUrl_scheme`), route round-trips and `EffectRouter` body/auth/authz/CSRF guards
-  (`Route.match?_link`, `EffectRouter.decide_enforces_maxBody`, `EffectRouter.decide_requires_auth`,
-  `EffectRouter.decide_enforces_csrf`, `EffectRouter.decide_enforces_authz`), HTTP wire parsing,
+  `Html.safeUrl_scheme`), route round-trips and `Router` body/auth/authz/CSRF guards
+  (`Route.match?_link`, `Router.decide_enforces_maxBody`, `Router.decide_requires_auth`,
+  `Router.decide_enforces_csrf`, `Router.decide_enforces_authz`), HTTP wire parsing,
   bounded gate admission (`Gate.admit_bounded`, `Gate.receive_bounded`, `Gate.expire_bounded`),
   S3 multipart failure safety (`S3.Multipart.Flow.failed_makes_nothing`), OAuth single-use state
   (`Used.accepted_once`), signed/encrypted tokens, WebSocket framing, bounded `Http.Hub`, and
@@ -194,7 +194,7 @@ apples-to-apples tables in `bench/README.md`):
 | Pure HTTP (`lanes-handler`) | **1,330,566 req/s** | 418,808 req/s | **23.8 µs** vs 50.8 µs (~2.1× less) |
 
 On the clean-slate v0.1 stack (unified `Loop` PostgreSQL `Engine.Wire`, prepared statements with
-`BEGIN` pipelining, `DbM`, and `EffectRouter` via `App.serveEffect`, measured on 1 server CPU
+`BEGIN` pipelining, `DbM`, and `Router` via `App.serve`, measured on 1 server CPU
 against PostgreSQL 16.15 and Go 1.24.3 + `pgxpool`, 3 runs of 3 s, medians in `bench/README.md`),
 Lanes cuts server context switches by **4–5×** (`0.3` vs `1.3` switches/req on reads, `0.4` vs
 `2.0` on writes at 64 connections), reduces PostgreSQL CPU by **10%** on reads (`146.7` vs
@@ -245,7 +245,7 @@ Dockerfile directly from the dependency, run `lake exe lanes new my-app --dir ..
 ### What to import
 
 - `import Lanes` — lean production umbrella (`LanesLib` + `LanesDb` + `LanesWeb`): web framework,
-  `EffectRouter`, `Effect.Loopback`, HTML templates, typed `DbM` layer (zero verification or test
+  `Router`, `Effect.Loopback`, HTML templates, typed `DbM` layer (zero verification or test
   code).
 - `import Lanes.Services.Postgres` (or `Sqlite`, `S3`, `Redis`, `Oidc`) — opt-in infrastructure
   drivers (`Lanes/Services/README.md`).
@@ -261,7 +261,7 @@ order):
 
 | Example | What it shows |
 | --- | --- |
-| `examples/counter` | Minimal starter: `lanes_data schema`, `QueryME`/`TxnME`, one command type run by router, store and proofs, `Check.Service.model` check, `Find.Typed`, `db_wp` & `invariant_sql` proof, `EffectRouter` HTML edge with live updates |
+| `examples/counter` | Minimal starter: `lanes_data schema`, `QueryM`/`TxnM`, one command type run by router, store and proofs, `Check.Service.model` check, `Find.Typed`, `db_wp` & `invariant_sql` proof, `Router` HTML edge with live updates |
 | `examples/chat` | Live-updating room: immediate read-your-writes `DbM` transactions, keyset pagination, full-SSR `data-lanes-live` across multiple instances |
 | `examples/payments` | Transactional outbox charging Stripe at most once (`Jobs`, `Keys.onceM` payload mismatch, `onChargeFinished` saga), proved against a payment model |
 | `examples/rookery` | Flagship social network: mounted browser HTML + `live.js` timeline & JSON bot API `SubRouter`s, Argon2id, CSRF, rate limits, and proved invariants on PostgreSQL |

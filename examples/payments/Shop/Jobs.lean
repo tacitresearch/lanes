@@ -86,7 +86,7 @@ def ShopCmd.kind : ∀ {R : Type}, ShopCmd R → String
   | _, .claim _ => "jobs.claim"
   | _, .finish .. => "jobs.finish"
 
-def cmdHandler (config : Config) : CmdHandlerE ShopDb ShopError ShopCmd where
+def cmdHandler (config : Config) : CmdHandler ShopDb ShopError ShopCmd where
   run
     | .place key order amount => placeOrder key order amount
     | .webhook w => webhookTxn w

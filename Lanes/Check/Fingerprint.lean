@@ -104,7 +104,7 @@ def visit (props : List (Property S)) (opts : Options S) (labelName : L → Stri
     }.add props opts (r + 1) step.2.2.1 step.2.1 step.2.2.2
 
 /-- Expand a state of the current level, of record `entry.2`, given its successors. -/
-def expandWith (props : List (Property S)) (opts : Options S) (labelName : L → String)
+def expandGiven (props : List (Property S)) (opts : Options S) (labelName : L → String)
     (st : Search S) (entry : S × Nat) (succs : List (Succ S L)) : Search S :=
   if st.failure.isSome then st
   else if opts.maxDepth.any (st.depth ≥ ·) then { st with complete := false }
@@ -114,7 +114,7 @@ def expandWith (props : List (Property S)) (opts : Options S) (labelName : L →
 
 def expand (m : Model S L) (props : List (Property S)) (opts : Options S)
     (labelName : L → String) (st : Search S) (entry : S × Nat) : Search S :=
-  st.expandWith props opts labelName entry (successors m opts entry.1)
+  st.expandGiven props opts labelName entry (successors m opts entry.1)
 
 /-- The next level: the states found from this one, which are expanded next. -/
 def advance (st : Search S) : Search S :=

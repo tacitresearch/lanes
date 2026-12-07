@@ -2,7 +2,7 @@ import Rookery.Web
 import Tests.Model
 import Lanes.Testing
 
-/-! # Pure `EffectRouter.Loopback` and Argon2id tests for rookery -/
+/-! # Pure `Router.Loopback` and Argon2id tests for rookery -/
 
 namespace Rookery.Check
 
@@ -144,7 +144,7 @@ def tests : List (String × Bool) :=
   let (lbS9, apiStale) := lbS8.send (apiReq .post ["post"] bobTok "{\"text\": \"old\", \"seq\": 1}")
   let (_, apiPage1) := lbS9.send (apiReq .get ["timeline"] bobTok)
   let (_, apiPage2) := lbS9.send (apiReq .get ["timeline"] bobTok "" [("before_s", "2001"), ("before_id", "999999")])
-  -- Password rehash through EffectRouter.Loopback when stored hash has another cost
+  -- Password rehash through Router.Loopback when stored hash has another cost
   let dbOther :=
     match (signUpTxn Rookery.Check.config "ann" storedOther false).run {} (fun i => Int64.ofNat i) 0 RookeryDb.empty with
     | .ok (_, d, _) => d
@@ -198,7 +198,7 @@ def tests : List (String × Bool) :=
         && apiReused.status == 422 && apiP2.status == 201 && apiStale.status == 409
         && apiPage1.status == 200 && contains apiPage1.body "\"second\"" && contains apiPage1.body "\"next_cursor\""
         && apiPage2.status == 200 && contains apiPage2.body "\"first\""),
-    ("loopback: login through EffectRouter rehashes stored Argon2id hash when cost changes",
+    ("loopback: login through Router rehashes stored Argon2id hash when cost changes",
       rehashLogin.status == 303 && (lbRehash.db.members.get "ann").map (·.hash) == some stored),
     ("loopback: forged cookie redirects 303 without touching DB",
       forgedResp.status == 303 && lbForged.db == lb0.db),

@@ -4,32 +4,15 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Lanes.Db.Store
 public import Lanes.Lib.Encoding.Base64
 public import Lanes.Lib.Encoding.Json
-public import Lanes.Web.Http.WebSocketSession
+public import Lanes.Web.Http.WebSocket
 
-/-! WebSocket origin policy (CSWSH) and the wire envelope of cross-instance pub/sub hub bridges. -/
+/-! The wire envelope of cross-instance pub/sub hub bridges. -/
 
 @[expose] public section
 
 namespace Lanes.WebSocket
-
-open Http
-
-/-- Origin policy for browser WebSocket upgrades (CSWSH protection). `inherit` uses the owning
-sub-router's `auth.origin`, and fails closed with `403` when that is unset. -/
-inductive OriginPolicy where
-  | inherit
-  | exact (origin : String)
-  | allowAny
-  deriving DecidableEq, Repr
-
-/-- Resolve `.inherit` against an optional router origin. -/
-def OriginPolicy.resolve (p : OriginPolicy) (routerOrigin : Option String) : OriginPolicy :=
-  match p, routerOrigin with
-  | .inherit, some orig => .exact orig
-  | _, _ => p
 
 /-- Wire envelope for cross-instance hub bridges (PostgreSQL `NOTIFY`, Redis `PUBLISH`):
 carries an instance `origin` so a node ignores echoes of its own publishes. -/

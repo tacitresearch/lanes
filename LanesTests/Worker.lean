@@ -30,13 +30,13 @@ def jobsOf (db : JDb) : List (Job String) := db.rows.filterMap queue.decodeJobRo
 
 def natPayload : Payload Nat := .nat
 
-def claimDue (cfg : Jobs.Config) (now_ms : Int64) (limit : Nat) : TxnM JDb (List (Job String)) := do
+def claimDue (cfg : Jobs.Config) (now_ms : Int64) (limit : Nat) : TxnM JDb String (List (Job String)) := do
   let ids ← queue.listDueM jRef now_ms limit
   return (← ids.mapM (queue.claimM jRef cfg · now_ms)).filterMap id
 
 def outbox : KeyName := ⟨"outbox", by decide⟩
 
-def runTxn0 {α : Type} (t : TxnM JDb α) (db : JDb := start) (m : Moment := {}) :
+def runTxn0 {α : Type} (t : TxnM JDb String α) (db : JDb := start) (m : Moment := {}) :
     Except String (α × JDb) :=
   (t.run m (fun i => Int64.ofNat i) 0 db).map fun (a, db', _) => (a, db')
 
@@ -58,7 +58,7 @@ def onceJobsRef : TableRef OnceJobsDb Int64 JobRow where
   rep_set _ _ _ _ h _ _ _ := h.elim
 
 def enq (jobId : Int64) (key work : String) (due_ms : Int64) (every_ms : Int64 := 0)
-    (created_at_ms : Int64 := 0) : TxnM JDb Queue.Enqueued :=
+    (created_at_ms : Int64 := 0) : TxnM JDb String Queue.Enqueued :=
   queue.enqueueWithIdM jRef jobId key work due_ms every_ms created_at_ms (fun s => s)
 
 def transactionTests : List (String × Bool) :=
@@ -123,7 +123,7 @@ def transactionTests : List (String × Bool) :=
     let first ← keys.onceM keysRef "charge-1" "h1" (do discard <| queue.enqueueWithIdM onceJobsRef 0 "charge-1" "charge" 0 0 0 id; pure 7) "mismatch"
     let again ← keys.onceM keysRef "charge-1" "h1" (do discard <| queue.enqueueWithIdM onceJobsRef 1 "charge-1b" "charge" 0 0 0 id; pure 8) "mismatch"
     let stored ← keysRef.get "charge-1"
-    pure (first, again, stored) : TxnM OnceJobsDb _).run { now_ms := 1234 } (fun i => Int64.ofNat i) 0 {})
+    pure (first, again, stored) : TxnM OnceJobsDb String _).run { now_ms := 1234 } (fun i => Int64.ofNat i) 0 {})
   [ ("acts once: a second run under a key answers the first's, runs nothing, and keeps created_at_ms",
       match once with
       | .ok ((7, 7, some e), db, _) =>
@@ -430,12 +430,12 @@ def onFinishAtomicSaga : IO (List (String × Bool)) := do
   let mem ← Db.Memory.Database.new
   let .ok () ← mem.declareSchema [liveQueue.table, saga_orders.table]
     | return [("jobs worker onFinish: declares schema", false)]
-  let enqueueOrder (orderId work : String) : TxnM SagaDb Unit := do
+  let enqueueOrder (orderId work : String) : TxnM SagaDb String Unit := do
     discard <| sagaOrdersRef.upsert { id := orderId, state := "charging" }
     discard <| liveQueue.enqueueM sagaJobsRef orderId work 0
   discard <| ((mem.store _ _).txn "txn" (enqueueOrder "ord-ok" "charge-ok")).block
   discard <| ((mem.store _ _).txn "txn" (enqueueOrder "ord-abort" "charge-abort")).block
-  let onFinish (job : Job String) (v : Verdict) : TxnM SagaDb Unit := do
+  let onFinish (job : Job String) (v : Verdict) : TxnM SagaDb String Unit := do
     match v with
     | .ok =>
       if job.work == "charge-abort" then
@@ -454,7 +454,7 @@ def onFinishAtomicSaga : IO (List (String × Bool)) := do
     IO.sleep 20
   IO.sleep 60
   (worker.stop).block
-  let res ← ((mem.store _ _).query "query" (show QueryM SagaDb _ from do
+  let res ← ((mem.store _ _).query "query" (show QueryM SagaDb String _ from do
     let jOk ← liveQueue.findM sagaJobsRef "ord-ok"
     let jAb ← liveQueue.findM sagaJobsRef "ord-abort"
     let oOk ← sagaOrdersRef.get "ord-ok"

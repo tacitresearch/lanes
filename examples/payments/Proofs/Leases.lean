@@ -333,7 +333,7 @@ what a request issues (an order placed, a webhook), by runs whose leases stay wi
 whatever crashes, fails, is not answered or commits late. -/
 theorem charges_oneLease :
     ((Service.model (service config front workers answers todo events faults maxDeliveries
-      idleRounds tasks_max)).toSpecWith fun s => Lease.fits ShopDb.chargesRef s.db).Invariant fun s =>
+      idleRounds tasks_max)).constrainedSpec fun s => Lease.fits ShopDb.chargesRef s.db).Invariant fun s =>
       Lease.OneLease (Lease.World.view charges ShopDb.chargesRef s) = true ∧
         Lease.LeasesApart (Lease.World.view charges ShopDb.chargesRef s) = true :=
   Lease.oneLease (fun _ => rfl) charges_keyIndexed.clash_same

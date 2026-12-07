@@ -6,8 +6,8 @@ import Lanes.Services.Sqlite.IO.Database
 import LanesTests.MemoryStore
 
 /-!
-The process `LanesTests/Sqlite/Store.lean` serves an `EffectRouter` on SQLite in, as an
-application's `main` does (`Sqlite.Database.prepareSchema`, `Http.App.serveEffect`):
+The process `LanesTests/Sqlite/Store.lean` serves an `Router` on SQLite in, as an
+application's `main` does (`Sqlite.Database.prepareSchema`, `Http.App.serve`):
 `lanesSqliteChild PATH`, on the file at `PATH` or on `:memory:`, on two cores with two offload
 threads. It says on standard output the port it listens on, and stops when standard input ends.
 -/
@@ -21,7 +21,7 @@ def main : List String → IO UInt32
     let config : ServerConfig := { port := 0, cores := 2, offloadThreads := 2 }
     match ← (store.prepareSchema LanesTests.MemoryStore.StoreSchema.schema).block with
     | [] =>
-      let running ← Http.serve (App.serveEffect LanesTests.MemoryStore.router (store.store LanesTests.MemoryStore.StoreSchema String) id) config
+      let running ← Http.serve (App.serve LanesTests.MemoryStore.router (store.store LanesTests.MemoryStore.StoreSchema String) id) config
       let out ← IO.getStdout
       out.putStrLn s!"listening {running.port}"
       out.flush

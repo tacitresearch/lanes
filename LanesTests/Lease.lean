@@ -150,7 +150,7 @@ theorem table_idWell : Queue.IdWell ref (table [1]) := .of_all (by decide +kerne
 /-- `Lease.oneLease` of this model: its table, application and hook meet the theorem's premises,
 whatever the faults and the answers. -/
 theorem one_lease (faults : Service.Faults) (said : List Said) :
-    ((Service.model (app faults said)).toSpecWith fun w => Lease.fits ref w.db).Invariant fun w =>
+    ((Service.model (app faults said)).constrainedSpec fun w => Lease.fits ref w.db).Invariant fun w =>
       Lease.OneLease (view w) = true ∧ Lease.LeasesApart (view w) = true :=
   Lease.oneLease (fun _ => rfl) (Queue.standalone_keyIndexed q.name).clash_same table_idWell
     ((Queue.standalone_keyIndexed q.name).keyNoClash table_idWell (by decide +kernel))

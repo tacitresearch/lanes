@@ -29,8 +29,8 @@ def plain : String := String.ofList (List.replicate 4000 'a')
 
 /-- The head of a request that streams is answered directly, except those of `called` and
 `upload`, which are calls to the store. `sink` is limited to three requests. -/
-def answering : Effect.EffectRouter CoreQ CoreCmd :=
-  (Effect.EffectRouter.empty.mount (U := Unit) {
+def answering : Effect.Router CoreQ CoreCmd :=
+  (Effect.Router.empty.mount (U := Unit) {
     endpoints := [
       { name := "stream"
         method := .get
