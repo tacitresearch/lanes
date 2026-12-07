@@ -92,6 +92,30 @@ def DbFrontier.collect {eff : Effect} {S E α : Type} [Tables S] (m : Moment) :
       | .done (.error _) | .needId _ =>
         .batch opsL fun rs => (resL rs).map fun l' => .bothK hr l' r k
 
+/-- Two batches of reads side by side go out as one batch when together they are at most
+`batch_max` operations. -/
+theorem DbFrontier.collect_both_fits {eff : Effect} {S E α β γ : Type} [Tables S] (m : Moment)
+    (hr : eff = .read) {l : DbM eff S E β} {r : DbM eff S E γ} (k : β × γ → DbM eff S E α)
+    {opsL opsR : List SqlOp} {resL : List SqlResult → Except String (DbM eff S E β)}
+    {resR : List SqlResult → Except String (DbM eff S E γ)}
+    (hl : collect m l = .batch opsL resL) (hrt : collect m r = .batch opsR resR)
+    (hreadsL : opsL.all (!·.writes) = true) (hreadsR : opsR.all (!·.writes) = true)
+    (hfit : opsL.length + opsR.length ≤ batch_max) :
+    ∃ resume, collect m (.bothK hr l r k) = .batch (opsL ++ opsR) resume := by
+  simp only [collect, hl, hrt, hreadsL, hreadsR, Bool.and_self, decide_eq_true hfit, ite_true]
+  exact ⟨_, rfl⟩
+
+/-- Past `batch_max` operations together, the left batch goes out alone. -/
+theorem DbFrontier.collect_both_over {eff : Effect} {S E α β γ : Type} [Tables S] (m : Moment)
+    (hr : eff = .read) {l : DbM eff S E β} {r : DbM eff S E γ} (k : β × γ → DbM eff S E α)
+    {opsL opsR : List SqlOp} {resL : List SqlResult → Except String (DbM eff S E β)}
+    {resR : List SqlResult → Except String (DbM eff S E γ)}
+    (hl : collect m l = .batch opsL resL) (hrt : collect m r = .batch opsR resR)
+    (hover : batch_max < opsL.length + opsR.length) :
+    ∃ resume, collect m (.bothK hr l r k) = .batch opsL resume := by
+  simp only [collect, hl, hrt, decide_eq_false (Nat.not_le.mpr hover), Bool.and_false]
+  exact ⟨_, rfl⟩
+
 namespace Typed
 
 open Lanes.Http

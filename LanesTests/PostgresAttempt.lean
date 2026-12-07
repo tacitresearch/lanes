@@ -128,6 +128,17 @@ def firstSql {eff : Effect} {α : Type} : DbMLiveStage.Step eff PgLiveDb String 
     | _ => none
   | .needId .. | .done _ => none
 
+/-- `n + 1` reads side by side. -/
+def reads : Nat → QueryM PgLiveDb Unit
+  | 0 => discard (PgLiveDb.notesRef.get 0)
+  | n + 1 => discard (DbM.both (reads n) (PgLiveDb.notesRef.get (Int64.ofNat (n + 1))))
+
+/-- How many operations the first batch of `n` reads side by side holds. -/
+def firstBatch (n : Nat) : Nat :=
+  match DbFrontier.collect {} (reads (n - 1)) with
+  | .batch ops _ => ops.length
+  | .done _ | .needId _ => 0
+
 def tests : List (String × Bool) :=
   [ (s!"postgres attempt: a write ends committed only by COMMIT's reply, under every reply ({write.states} states)",
       write.ok),
@@ -140,6 +151,10 @@ def tests : List (String × Bool) :=
         && firstSql queries.start
           == some "BEGIN ISOLATION LEVEL SERIALIZABLE READ ONLY"
         && firstSql watches.start
-          == some "BEGIN ISOLATION LEVEL SERIALIZABLE READ ONLY") ]
+          == some "BEGIN ISOLATION LEVEL SERIALIZABLE READ ONLY"),
+    ("postgres attempt: batch_max reads side by side go out as one batch, and of one more the last waits",
+      firstBatch (DbFrontier.batch_max - 1) == DbFrontier.batch_max - 1
+        && firstBatch DbFrontier.batch_max == DbFrontier.batch_max
+        && firstBatch (DbFrontier.batch_max + 1) == DbFrontier.batch_max) ]
 
 end LanesTests.PostgresAttempt
