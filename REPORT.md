@@ -42,8 +42,9 @@ SUMMARY-PLACEHOLDER
 - The 15 skips without PostgreSQL: 12 need `postgres`, 2 need `postgres-tls`,
   `tls: the call to example.com` needs `network`, and `websocket live: Python's websockets
   client (on 2 loops)` needs `python`.
-- Still skipped in every run of this section: the `network` test and the `python` test (its
-  virtual environment is made by `lanesOracle`; section 6 says whether it was run after).
+- Still skipped in every run of this section: the `network` test and the `python` test. The
+  `python` test's virtual environment is made by `lanesOracle`; it was run after, and passed
+  (section 6).
 - The pure group was run 3 times, inside the three `lake test` runs.
 
 ## 3. Model checks
@@ -78,9 +79,10 @@ The large run is green and exact: no check is `bounded`, and no file on its path
   (`safety allFaults`, `idle faults`, `liveness allFaults [.made, .busy, .rejected]`) and prints
   the fields of their reports. Its times are close to the group's 26.1 s.
 - `--json` carries no state count: every `detail` is empty.
-- Not asserted by the run: `LiveWatch.explore` passes when no bad state was found within
-  `levels_max` (1,000,000) levels; its result has no `complete` field. The searches here ended
-  long before that many levels, so this is a remark on the check, not a doubt about the result.
+- Not asserted by the run: `LiveWatch.explore` stops after `levels_max` (1,000,000) levels and
+  returns the `frontier` it has left, and `LiveWatch.report` passes on `bad.isNone` without
+  looking at it. No search here can have run that many levels, so this is a remark on the check,
+  not a doubt about the result.
 
 ## 4. Lint, scripts and bounds
 
@@ -122,7 +124,32 @@ the wall times of sections 5, 6 and 8 are those of a busy machine.
 
 ## 6. Oracles
 
-ITEM6-PLACEHOLDER
+| Command | Wall time | Result |
+| --- | --- | --- |
+| `lake exe lanesOracle --cases 100000` | 416.9 s | pass, exit 0: 20 packages × 100,000 cases, **0 disagreements** in each |
+| `oracles/postgres/run.sh` (2000 cases, the distribution's PostgreSQL 16.15) | 703.7 s | pass, exit 0: 139 lines `ok`, none failing |
+| `LANES_ORACLE_CASES=300 oracles/postgres/run.sh --version 17.12` | — | **not run**: `oracles/postgres/build.sh 17.12` fails at its download, `curl: (22) The requested URL returned error: 403` |
+| `LANES_ORACLE_CASES=300 oracles/postgres/run.sh --version 18.7` | — | **not run**: the same, `curl: (22) … 403` |
+| `oracles/redis/run.sh` (Redis 7.0.15) | 2.4 s | pass, exit 0: 8 lines `ok` |
+| `oracles/moto/run.sh` (moto 5.2.6) | 17.4 s | pass, exit 0: 26 lines `ok` |
+
+- **PostgreSQL 17.12 and 18.7 were not checked.** This session's network policy refuses
+  `ftp.postgresql.org` (the egress proxy answers `CONNECT` with 403), where `build.sh` fetches
+  the pinned source. Nothing was put in their place. Section 6 has no evidence about either
+  version.
+- The pure oracle's packages, each `100000 cases at seed 0`: `jose`, `json`, `websocket`, `rate`,
+  `url`, `resp`, `base64`, `xml`, `der`, `cookie`, `expfmt`, `libpq`, `multipart`, `mime`,
+  `time`, `sigv4`, `netip`, `base32`, `html`, `csv`. Every difference printed is a `known` one
+  with its reason. The fewest agreeing outright: `mime` 63,132, `cookie` 74,180, `url` 74,461.
+- The default PostgreSQL oracle took 11.7 min at 2000 cases on a machine also running three
+  mutant shards. The earlier report measured 19 min at 40 cases; #879 is what changed. Its `ok`
+  lines: 51 `typed store on postgres` and 12 `typed` (the 80,000 calls), 14 `edges`, 42
+  `histories`, 5 `faults`, 10 `sequences`, 5 `migrations`.
+- After `lanesOracle` had made the Python environment of `websockets`, the live group was run
+  once more with every need but `network` required: `LANES_REQUIRE=postgres,postgres-tls,psql,
+  openssl,python,redis,go scripts/with-postgres --tls ./.lake/build/bin/lanesTest live`, 132.4 s,
+  733 passed, 1 skipped (`tls: the call to example.com`, which needs `network`), 0 failed.
+- The one test never run in this report is that call to `example.com`.
 
 ## 7. Mutants
 
