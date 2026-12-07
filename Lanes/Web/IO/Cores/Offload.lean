@@ -104,7 +104,7 @@ def releaseWake (holders : IO.Ref Nat) (wake waker : UInt32) : BaseIO Unit := do
     Loop.close waker
 
 /-- Callbacks stored in a core's `Offload.Pool`: `(onLanded, onExpired, onStopped, cancelled)`. -/
-abbrev OffloadWaiter := (BaseIO Unit × BaseIO Unit × BaseIO Unit × IO.Ref Bool) × Nat
+abbrev OffloadWaiter := BaseIO Unit × BaseIO Unit × BaseIO Unit × IO.Ref Bool
 
 /-- Run `work` off the core's thread, returning a cancellation hook that marks queued work skipped
 and drops the waiter immediately on Gate `504` cancellation (#323). -/
@@ -126,7 +126,7 @@ def offloadCancellableWith {β : Type} (phase : IO.Ref Nat) (offloaded : IO.Ref 
   let cancelled ← IO.mkRef false
   let outcome ← IO.mkRef (Offload.Outcome.failed : Offload.Outcome β)
   let landedTell : BaseIO Unit := do tell (← outcome.get).told
-  let (id, pool) := Offload.start ((landedTell, tell .expired, tell .stopped, cancelled), due_ms) (← calls.get)
+  let (id, pool) := Offload.start (landedTell, tell .expired, tell .stopped, cancelled) (← calls.get)
   calls.set pool
   callDeadlines.modify (·.push due_ms id)
   holders.modify (· + 1)

@@ -172,9 +172,6 @@ def tests (_ : Unit) : List (String × Bool) :=
         && (classify .failed : Act Nat String) == .fail
         && (classify .expired : Act Nat String) == .expire
         && (classify .stopped : Act Nat String) == .refuse
-        && (classify .refused : Act Nat String) == .refuse),
-    ("offload: the calls past their deadline are those due at or before now",
-      overdue 10 ({ flying := [(0, ((), 9)), (1, ((), 10)), (2, ((), 11))] } : Pool (Unit × Nat))
-        == [0, 1]) ]
+        && (classify .refused : Act Nat String) == .refuse) ]
 
 end LanesTests.Offload

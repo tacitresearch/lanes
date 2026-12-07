@@ -430,11 +430,11 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Http.Conn.run_remembers' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Conn.run_remembers
 
-/-- info: 'Lanes.Http.Conn.Count.admit_le' depends on axioms: [propext] -/
+/-- info: 'Lanes.Http.Conn.Count.admit_le' does not depend on any axioms -/
 #guard_msgs in #print axioms Lanes.Http.Conn.Count.admit_le
 
-/-- info: 'Lanes.Http.Conn.Count.admit_stopping' depends on axioms: [propext] -/
-#guard_msgs in #print axioms Lanes.Http.Conn.Count.admit_stopping
+/-- info: 'Lanes.Http.Conn.Count.admit_iff' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Http.Conn.Count.admit_iff
 
 /-- info: 'Lanes.Http.Conn.read_streamed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Conn.read_streamed

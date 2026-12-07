@@ -826,14 +826,12 @@ def run (c : Conn) : List (Nat × Event) → Conn × List Action
 /-- How many connections are open, so that no more than a bound are. -/
 structure Count where
   count : Nat := 0
-  stopping : Bool := false
 
-/-- Whether one more connection is taken: not while stopping, nor beyond `connections_max`. -/
+/-- Whether one more connection is taken: not beyond `connections_max`. -/
 def Count.admit (connections_max : Nat) (n : Count) : Bool × Count :=
-  if !n.stopping && n.count < connections_max then (true, { n with count := n.count + 1 })
-  else (false, n)
+  if n.count < connections_max then (true, { count := n.count + 1 }) else (false, n)
 
-def Count.leave (n : Count) : Count := { n with count := n.count - 1 }
+def Count.leave (n : Count) : Count := { count := n.count - 1 }
 
 end Conn
 

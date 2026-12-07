@@ -443,7 +443,7 @@ def haltedCore : IO (List (String × Bool)) := do
   let shared : Cores.Shared :=
     { phase := a.phase, feeds := a.feeds.toArray, inflight := #[← IO.mkRef 0]
       offloaded := ← IO.mkRef 0, jobs := ← Cores.JobQueue.new 1 1
-      reuseConns := ← IO.mkRef 0 }
+      reuseConns := ← IO.mkRef {} }
   let root ← Ops.new {}
   let wake ← Loop.pipe
   let make : Cores.Place → IO (Cores.Behind Empty) := fun _ =>

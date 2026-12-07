@@ -526,7 +526,7 @@ def leave (core : Core α up) (socket : UInt32) (proto : Option ReqId := none)
   core.held.modify (· - 1)
   core.left.modify (· + 1)
   if core.listener.isSome then
-    core.shared.reuseConns.modify (· - 1)
+    core.shared.reuseConns.modify Conn.Count.leave
 
 /-- What `Channel.settle` decides for the connection. -/
 private def settling (line : Line) : Channel.Settle :=
@@ -675,8 +675,7 @@ private def acceptDirect (core : Core α up) (listener : UInt32) : BaseIO Unit :
     if socket == Loop.unaccepted then
       core.ops.unaccepted
       break
-    let allowed ← core.shared.reuseConns.modifyGet fun n =>
-      if n < core.config.connections_max then (true, n + 1) else (false, n)
+    let allowed ← core.shared.reuseConns.modifyGet (Conn.Count.admit core.config.connections_max)
     if allowed then
       core.dealt.modify (· + 1)
       core.admitSocket socket
@@ -730,7 +729,7 @@ private def land (core : Core α up) : BaseIO Unit := do
   for id in landed do
     let (waiter, calls) := Offload.finish id (← core.calls.get)
     core.calls.set calls
-    if let some ((told, _, _, _), _) := waiter then told
+    if let some (told, _, _, _) := waiter then told
 
 /-- Expire overdue offload calls in O(k log n) via `TimerQueue`. -/
 private def expireCalls (core : Core α up) : BaseIO Unit := do
@@ -738,7 +737,7 @@ private def expireCalls (core : Core α up) : BaseIO Unit := do
   for entry in due do
     let (waiter, calls) := Offload.finish entry.value (← core.calls.get)
     core.calls.set calls
-    if let some ((_, expired, _, cancelled), _) := waiter then
+    if let some (_, expired, _, cancelled) := waiter then
       cancelled.set true
       expired
 
@@ -809,7 +808,7 @@ private def halt (core : Core α up) : BaseIO Unit := do
   let (waiting, calls) := Offload.drop (← core.calls.get)
   core.calls.set calls
   core.callDeadlines.set .empty
-  for ((_, _, stopped, cancelled), _) in waiting do
+  for (_, _, stopped, cancelled) in waiting do
     cancelled.set true
     stopped
   let waiters ← core.waiting.modifyGet (·.drain)
