@@ -26,8 +26,8 @@ public import Lanes.Web.Http.WebSocketSession
 
 /-!
 Unified effect-algebra HTTP & WebSocket router (`Lanes.Http.Effect`):
-- Shared pure request context (`Ctx`), capability-typed authentication (`AuthenticatedAs`),
-  `AuthScheme`, `AnonCsrf`, `RoutePolicy`, `RateLimitPolicy`, `finalizeResponse`, and `checkPolicy`,
+- Capability-typed authentication (`AuthenticatedAs`), `AnonCsrf`, `RoutePolicy`, `RateLimitPolicy`,
+  request context (`Ctx`), `AuthScheme`, `guard`, and `finalizeResponse`,
 - `RouteEff Q Cmd Ext E α` (`pure`, `query`, `liveQuery`, `txn`, `hashPassword`, `verifyPassword`,
   `randomBytes`, `httpCall`, terminal `stream`/`streamPull`/`ws`, and optional `ext`),
   universe-polymorphic over `Q : Type → Type u` and `Cmd : Type → Type v` (so `QueryM Db : Type → Type 1`
@@ -65,30 +65,6 @@ structure AuthenticatedAs (U : Type) where
   `false` for non-cookie credentials such as `Authorization: Bearer`. -/
   viaCookie : Bool := true
   deriving DecidableEq, Repr
-
-/-- Typed metadata attached to a request by the router before route handlers run. -/
-structure Ctx (U : Type) where
-  request : Request
-  arrived_ms : Nat
-  auth : Option (AuthenticatedAs U)
-  flash : Option String := none
-
-namespace Ctx
-
-def arrived_s {U : Type} (c : Ctx U) : Nat := c.arrived_ms / 1000
-def user? {U : Type} (c : Ctx U) : Option U := c.auth.map (·.user)
-def csrf? {U : Type} (c : Ctx U) : Option String := c.auth.map (·.csrfToken)
-def isHtmx {U : Type} (c : Ctx U) : Bool := c.request.isHtmx
-
-/-- Validated `X-Request-Id` carried by the incoming request, if present and well formed. -/
-def requestId? {U : Type} (c : Ctx U) (max : Nat := 64) : Option String :=
-  (c.request.header? "x-request-id").bind (Ops.RequestId.accept? max)
-
-/-- Validated W3C `traceparent` carried by the incoming request, if present and well formed. -/
-def traceparent? {U : Type} (c : Ctx U) : Option String :=
-  (c.request.header? "traceparent").bind Ops.TraceParent.accept?
-
-end Ctx
 
 /-! Pre-login / anonymous CSRF protection using a signed `HttpOnly` cookie bound to a hidden form
 token (`Auth.formToken`). Protects unauthenticated browser forms (`POST /login`, `POST /signup`)
@@ -133,92 +109,6 @@ def verify (keys : Auth.Keys) (cfg : Config) (now_s : Nat) (request : Request)
 
 end AnonCsrf
 
-/-- How a router verifies sessions/tokens, checks CSRF, reads flash cookies, and answers
-unauthenticated or forbidden requests. All pure. -/
-structure AuthScheme (U : Type) where
-  /-- Verify cookies or headers on `request` at `now_s`. Returns `(user, sessionKey, viaCookie)`. -/
-  verify : (now_s : Nat) → Request → Option (U × String × Bool) := fun _ _ => none
-  /-- Keys used to sign/verify CSRF form tokens and flash cookies. -/
-  keys : Option Auth.Keys := none
-  /-- Public origin for same-origin checks on mutating browser requests. -/
-  origin : Option String := none
-  /-- Optional signed-cookie flash configuration (uses `keys`). -/
-  flash : Option Flash.Config := none
-  /-- Optional pre-login/anonymous CSRF cookie configuration (uses `keys`). When set,
-  unauthenticated mutating browser requests must carry both a valid same-origin header and a
-  matching signed anonymous CSRF cookie + form/header token. -/
-  anonCsrf : Option AnonCsrf.Config := none
-  /-- Response when an `.required` route receives an unauthenticated request. -/
-  onUnauthenticated : Request → Response := fun _ => Response.text "unauthorized\n" 401
-  /-- Response when a same-origin or CSRF token check fails. -/
-  onForbidden : Request → Response := fun _ => Response.text "forbidden\n" 403
-  /-- Form field name holding the CSRF token. -/
-  csrfField : String := "csrf"
-  /-- Header name that may carry the CSRF token instead of a form field (e.g. htmx). -/
-  csrfHeader : String := "x-csrf-token"
-
-namespace AuthScheme
-
-/-- Mint an `AuthenticatedAs U` iff `scheme.verify` accepts the request at `now_s`. -/
-def authenticate {U : Type} (scheme : AuthScheme U) (now_s : Nat) (request : Request) :
-    Option (AuthenticatedAs U) :=
-  (scheme.verify now_s request).map fun (user, sessionKey, viaCookie) =>
-    let csrfToken := match scheme.keys with
-      | some keys => Auth.formToken keys sessionKey
-      | none => ""
-    ⟨user, sessionKey, csrfToken, viaCookie⟩
-
-/-- Build the typed `Ctx U` for `request`. -/
-def context {U : Type} (scheme : AuthScheme U) (request : Request) : Ctx U :=
-  let now_s := request.arrived_ms / 1000
-  let auth := scheme.authenticate now_s request
-  let flash := match scheme.keys, scheme.flash with
-    | some keys, some cfg => Flash.read keys cfg now_s request
-    | _, _ => none
-  { request, arrived_ms := request.arrived_ms, auth, flash }
-
-/-- Check same-origin and (for cookie-authenticated requests, or anonymous requests with `anonCsrf`)
-the CSRF token. Non-cookie credentials (such as `Authorization: Bearer`, `viaCookie = false`) are
-not ambient browser credentials and bypass browser CSRF checks; cookie-authenticated and anonymous
-requests fail closed when `origin` is unset, when both `Origin` and `Sec-Fetch-Site` are absent, or
-when signing `keys` are missing. -/
-def checkCsrf {U : Type} (scheme : AuthScheme U) (ctx : Ctx U) : Bool :=
-  match ctx.auth with
-  | some a =>
-    if !a.viaCookie then
-      true
-    else
-      let originOk := match scheme.origin with
-        | some origin => ctx.request.sameOrigin origin
-        | none => false
-      let tokenOk := match scheme.keys with
-        | some keys =>
-          let supplied :=
-            (ctx.request.header? scheme.csrfHeader.toLower).orElse (fun _ => ctx.request.field? scheme.csrfField)
-          match supplied with
-          | some tok => Auth.checkForm keys a.sessionKey tok
-          | none => false
-        | none => false
-      originOk && tokenOk
-  | none =>
-    let originOk := match scheme.origin with
-      | some origin => ctx.request.sameOrigin origin
-      | none => false
-    let anonOk := match scheme.anonCsrf with
-      | none => true
-      | some cfg =>
-        match scheme.keys with
-        | some keys =>
-          let supplied :=
-            (ctx.request.header? scheme.csrfHeader.toLower).orElse (fun _ => ctx.request.field? scheme.csrfField)
-          match supplied with
-          | some tok => AnonCsrf.verify keys cfg ctx.arrived_s ctx.request tok
-          | none => false
-        | none => false
-    originOk && anonOk
-
-end AuthScheme
-
 /-- Whether a route requires an authenticated user. -/
 inductive AuthMode where
   | any
@@ -253,43 +143,6 @@ def Method.isMutating : Method → Bool
 def Response.setsCookie (response : Response) (cookieName : String) : Bool :=
   let pref := cookieName ++ "="
   response.headers.any fun (k, v) => k.toLower == "set-cookie" && v.startsWith pref
-
-/-- Apply default HTML security headers and clear consumed flash cookies on rendered 2xx HTML
-responses that did not set a new flash cookie. -/
-def finalizeResponse {U : Type} (scheme : AuthScheme U) (policy : RoutePolicy)
-    (ctx : Ctx U) (response : Response) : Response :=
-  let isHtml := (response.header? "content-type").any (·.toLower.startsWith "text/html")
-  let response :=
-    if policy.securityHeaders && isHtml then
-      let r := if (response.header? "x-content-type-options").isNone then response.noSniff else response
-      let r := if (r.header? "referrer-policy").isNone then r.sameOriginReferrer else r
-      if (r.header? "content-security-policy").isNone then r.noFraming else r
-    else response
-  match ctx.flash, scheme.flash with
-  | some _, some cfg =>
-    if policy.flash && isHtml && 200 ≤ response.status && response.status < 300
-        && !response.setsCookie (Flash.cookieName cfg) then
-      Flash.clear cfg response
-    else response
-  | _, _ => response
-
-/-- Check `policy` (body limit, authentication, CSRF) before running a route; returns `.error resp`
-when refused, or `.ok auth` when allowed. -/
-def checkPolicy {U : Type} (scheme : AuthScheme U) (policy : RoutePolicy) (ctx : Ctx U) :
-    Except Response (Option (AuthenticatedAs U)) :=
-  match policy.maxBodyBytes with
-  | some limit =>
-    if limit < ctx.request.body.size then .error (Response.text "request body too large\n" 413)
-    else checkAuth
-  | none => checkAuth
-where
-  checkAuth : Except Response (Option (AuthenticatedAs U)) :=
-    match policy.auth, ctx.auth with
-    | .required, none => .error (scheme.onUnauthenticated ctx.request)
-    | _, auth =>
-      if policy.csrf && ctx.request.method.isMutating && !scheme.checkCsrf ctx then
-        .error (scheme.onForbidden ctx.request)
-      else .ok auth
 
 /-- Strip fixed leading path segments `segs`, returning the remaining path if `segs` is a prefix. -/
 def Endpoint.stripPrefix : List String → List String → Option (List String)
@@ -336,7 +189,7 @@ open Lanes.Http Lanes.Db
 
 universe u v
 
-/-! ## `Db.Outcome` / `Db.Result` HTTP response helpers -/
+/-! ## `Db.Outcome` HTTP response helpers -/
 
 /-- Map a 4-way `Db.Outcome E α` to an HTTP `Response`:
 - `.ok a` → `onOk a`
@@ -360,22 +213,6 @@ def _root_.Lanes.Db.Outcome.toResponse {E α : Type} (res : Db.Outcome E α)
     (onUnknown : String → Response := fun _ => Response.text "request outcome unknown\n" 504) :
     Response :=
   onDbOutcome onOk onAborted onFailed onUnknown res
-
-/-- Map a `Db.Result α` to an HTTP `Response`: `.committed a` → `onOk a`, `.failed _` → `503`,
-`.unknown` → `504`. -/
-def onDbResult {α : Type} (onOk : α → Response)
-    (onFailed : Db.Failure → Response := fun _ => Response.text "temporary error, please try again\n" 503)
-    (onUnknown : Response := Response.text "request outcome unknown\n" 504) :
-    Db.Result α → Response
-  | .committed a => onOk a
-  | .failed why => onFailed why
-  | .unknown => onUnknown
-
-/-- Dot-notation helper mapping `Db.Result α` to an HTTP `Response`. -/
-def _root_.Lanes.Db.Result.toResponse {α : Type} (res : Db.Result α) (onOk : α → Response)
-    (onFailed : Db.Failure → Response := fun _ => Response.text "temporary error, please try again\n" 503)
-    (onUnknown : Response := Response.text "request outcome unknown\n" 504) : Response :=
-  onDbResult onOk onFailed onUnknown res
 
 /-! ## Live tokens, outbound HTTP, pull streams, and first-class WebSockets -/
 
@@ -687,6 +524,14 @@ def arrived_s {U : Type} (c : Ctx U) : Nat := c.arrived_ms / 1000
 def user? {U : Type} (c : Ctx U) : Option U := c.auth.map (·.user)
 def csrf? {U : Type} (c : Ctx U) : Option String := c.auth.map (·.csrfToken)
 def isHtmx {U : Type} (c : Ctx U) : Bool := c.request.isHtmx
+
+/-- Validated `X-Request-Id` carried by the incoming request, if present and well formed. -/
+def requestId? {U : Type} (c : Ctx U) (max : Nat := 64) : Option String :=
+  (c.request.header? "x-request-id").bind (Ops.RequestId.accept? max)
+
+/-- Validated W3C `traceparent` carried by the incoming request, if present and well formed. -/
+def traceparent? {U : Type} (c : Ctx U) : Option String :=
+  (c.request.header? "traceparent").bind Ops.TraceParent.accept?
 
 end Ctx
 

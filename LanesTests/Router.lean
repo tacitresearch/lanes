@@ -330,14 +330,14 @@ def tests : List (String × Bool) :=
   let (_, bearerMixedCsrf) := lbPostForm lb1 Routes.create () [("body", "via-bearer")]
     [("authorization", "Bearer bot-secret"), ("origin", "https://other.example")]
   let goodTp := "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
-  let ctxWithTrace : Http.Ctx String := {
+  let ctxWithTrace : Effect.Ctx String := {
     request := { method := .get, path := []
                  headers := [("x-request-id", "req-42"), ("traceparent", goodTp)] }
-    arrived_ms := 0, auth := none }
-  let ctxBadTrace : Http.Ctx String := {
+    client := { clientIp := none, proto := "http", host := none }, arrived_ms := 0, auth := none }
+  let ctxBadTrace : Effect.Ctx String := {
     request := { method := .get, path := []
                  headers := [("x-request-id", "bad space"), ("traceparent", "ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")] }
-    arrived_ms := 0, auth := none }
+    client := { clientIp := none, proto := "http", host := none }, arrived_ms := 0, auth := none }
   [ ("router: full-SSR home page has doctype, Vary: HX-Request, and default security headers",
       homeRes.status == 200
         && (bodyText homeRes).startsWith "<!DOCTYPE html>"
