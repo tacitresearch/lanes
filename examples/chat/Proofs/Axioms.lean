@@ -14,8 +14,5 @@ If a `sorry` or a new axiom reaches one, this file stops compiling.
 /-- info: 'Chat.first_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Chat.first_keeps
 
-/-- info: 'Chat.op_sql_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Chat.op_sql_sound
-
 /-- info: 'Chat.valid_always' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Chat.valid_always

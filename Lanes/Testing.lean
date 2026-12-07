@@ -10,6 +10,7 @@ public import Lanes.Testing.FindDb
 public import Lanes.Testing.FindMigration
 public import Lanes.Testing.OAuth
 public import Lanes.Testing.Run
+public import Lanes.Testing.Unstored
 public import Lanes.Testing.Wait
 
 /-!

@@ -9,8 +9,7 @@ with warnings as errors so any `sorry` or non-standard axiom fails the run.
   bytes with no line break (`ValidDb`).
 - `say_visible`: immediate read-your-writes — when `sayLine line` commits with `row`, `row` is
   immediately stored at `row.id` in the resulting `ChatDb`.
-- `first_keeps`: the empty `ChatDb` satisfies `ValidDb` and represents `Db.empty ChatDb.schema`.
-- `op_sql_sound`: every `Op` is SQL-sound under `ChatDb.linesRef.Represents`.
+- `first_keeps`: the empty `ChatDb` satisfies `ValidDb`.
 - `valid_always`: end-to-end SQL store-level all-runs preservation via `DbM.Store.invariant_sql`.
 -/
 
@@ -66,91 +65,16 @@ theorem say_visible (line : Line) (m : Moment) (ids : Nat → Int64) (i : Nat)
     by_cases hcon : db.lines.contains nextId = true <;> simp [hcon, TableMap.get_upsert] at hok ⊢
   exact DbM.wp_sound _ _ _ _ hwp ids i row db' i' h
 
-/-- **Initial schema satisfies the invariant**: the empty `ChatDb` satisfies `ValidDb` and
-represents `Db.empty ChatDb.schema`. -/
-theorem first_keeps :
-    ValidDb ChatDb.empty ∧
-    ChatDb.linesRef.Represents ChatDb.empty (Db.Db.empty ChatDb.schema) := by
-  refine ⟨fun k l h => by
-    simp [ChatDb.empty, EmptyCollection.emptyCollection, TableMap.get_empty] at h, ?_⟩
-  exact {
-    holds := by decide
-    keysMatch := fun kv h => by
-      simp [ChatDb.empty, EmptyCollection.emptyCollection, TableMap.empty] at h
-    rowsPerm := by
-      simp [ChatDb.empty, EmptyCollection.emptyCollection, TableMap.empty,
-        ChatDb.schema, Db.Db.empty, Db.Db.rows, ChatDb.linesRef]
-  }
-
-private theorem insertOp_valid (id : Int64) (line : Line) :
-    (ChatDb.linesRef.insertOp { id, body := line.val }).sql.valid = true := by
-  have htab : ChatDb.linesRef.table.valid = true := by decide
-  have hcols : ChatDb.linesRef.table.columns =
-      [{ name := "id", ty := .int }, { name := "body", ty := .text }] := by decide
-  have hkey : ChatDb.linesRef.table.key = 1 := rfl
-  have hidx : ChatDb.linesRef.table.indexes = [] := rfl
-  have hrow : ChatDb.linesRef.codec.of.toRow { id, body := line.val } =
-      [.int id, .text line.val] := rfl
-  have hlen : line.val.utf8ByteSize ≤ 500 := by simpa [line_max] using line.property.1
-  have hadm : ChatDb.linesRef.table.admits [.int id, .text line.val] = true := by
-    simp [Table.admits, Table.fitsBounds, Table.rowBytes, Table.keyOf, hcols, hkey, hidx,
-      Column.admits, Value.hasTy, Value.wireBytes, Value.indexBytes, Table.indexBytes,
-      Table.rowBytes_max, Table.indexBytes_max, line.property.2.2]
-    omega
-  simp [TableRef.insertOp, SqlOp.valid, htab, hrow, hadm]
-
-private theorem scanKeysetOp_valid (cursor : Int64) (limit : Nat) :
-    (ChatDb.linesRef.scanKeysetOp .true_ lines.col.id.asc
-      (some (KeysetCursor.of1 lines.col.id cursor .asc)) (min limit shown_max)).sql.valid = true := by
-  have htab : ChatDb.linesRef.table.valid = true := by decide
-  have hcols : ChatDb.linesRef.table.columns =
-      [{ name := "id", ty := .int }, { name := "body", ty := .text }] := by decide
-  have hlim : min limit shown_max ≤ Scan.limit_max := by
-    have := Nat.min_le_right limit shown_max
-    simp only [shown_max, Scan.limit_max] at this ⊢; omega
-  simp [TableRef.scanKeysetOp, SqlOp.valid, RichScan.valid, htab, hcols, hlim,
-    KeysetCursor.of1, WhereClause.true_, SqlWhere.valid, SqlWhere.values,
-    ColOf.asc, lines.col.id, ColOf.of, Column.admits, Value.hasTy,
-    Value.wireBytes, Table.rowBytes_max]
-
-/-- Every `Op` (`recent`, `after`, `say`) is SQL-sound under `ChatDb.linesRef.Represents`. -/
-theorem op_sql_sound {R : Type} (op : Op R) :
-    (cmdHandler.run op).AllSqlSound ChatDb.linesRef.Represents := by
-  cases op with
-  | recent =>
-    apply DbM.allSqlSound_liftQuery
-    unfold recentLines
-    refine DbM.allSqlSound_bind
-      ⟨ChatDb.linesRef.scanWhere_sql_sound .true_ lines.col.id.desc shown_max (by decide),
-        fun _ => trivial⟩ ?_
-    intro _
-    exact DbM.allSqlSound_pure _
-  | after cursor limit =>
-    apply DbM.allSqlSound_liftQuery
-    unfold linesAfter
-    exact ⟨ChatDb.linesRef.scanKeyset_sql_sound .true_ lines.col.id.asc
-      (some (KeysetCursor.of1 lines.col.id cursor .asc)) (min limit shown_max)
-      (scanKeysetOp_valid cursor limit),
-      fun _ => trivial⟩
-  | say line =>
-    unfold cmdHandler sayLine
-    refine DbM.allSqlSound_bind
-      ⟨ChatDb.linesRef.scanWhere_sql_sound .true_ lines.col.id.desc 1 (by decide),
-        fun _ => trivial⟩ fun latest => ?_
-    refine DbM.allSqlSound_bind
-      ⟨(ChatDb.linesRef.insert_sql_sound _ (insertOp_valid _ line)).toSqlSound, fun _ => trivial⟩ fun ok => ?_
-    split
-    · exact DbM.allSqlSound_pure _
-    · exact DbM.allSqlSound_abort _
+/-- The empty `ChatDb` satisfies `ValidDb`. -/
+theorem first_keeps : ValidDb ChatDb.empty := fun k l h => by
+  simp [ChatDb.empty, EmptyCollection.emptyCollection, TableMap.get_empty] at h
 
 /-- **Every stored line stays valid across all runs**: in EVERY raw SQL database state reachable
 by `DbM.Store.sqlSpec` across arbitrary concurrency, retries, typed aborts, lost `COMMIT`s, and
 crashes/restarts, every line in `lines` fits within `line_max` bytes with no line break. -/
 theorem valid_always :
     (DbM.Store.sqlSpec cmdHandler (Db.Db.empty ChatDb.schema)).Invariant
-      (fun w => ∃ db : ChatDb, ChatDb.linesRef.Represents db w.db ∧ ValidDb db) :=
-  DbM.Store.invariant_sql first_keeps.2 first_keeps.1
-    (fun op => preserves op)
-    (fun op => op_sql_sound op)
+      (fun w => ∃ db : ChatDb, Tables.Rep db w.db ∧ ValidDb db) :=
+  DbM.Store.invariant_sql ChatDb.rep_empty first_keeps (fun op => preserves op)
 
 end Chat

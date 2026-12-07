@@ -16,9 +16,9 @@ and failures (`Outcome.failed`), typed domain aborts (`Outcome.aborted`), lost `
 (`Outcome.unknown` that may take effect late or never), and crash/restart recovery preserving the
 durable committed state.
 
-- `Store.spec` and `Store.sqlSpec` operate directly on any indexed GADT `CmdHandlerE S E Cmd`
-  (respectively via pure `DbM.run` and via raw SQL execution `DbM.runViaSql`), for store-level
-  all-runs invariant proofs (`Lanes/Db/DbMStoreSound.lean`).
+- `Store.spec` and `Store.sqlSpec` are one step relation (`Store.Step`) over how a command of
+  `CmdHandlerE S E Cmd` runs (`Store.leanExec` by `DbM.run`, `Store.sqlExec` by `DbM.runViaSql`),
+  for store-level all-runs invariant proofs (`Lanes/Db/DbMStoreSound.lean`).
 - `Store.outside` and `Store.samples` provide the executable `Outside` environment for exhaustive
   model checking and reproducible DST with shrinking (`Lanes/Db/DbMCheck.lean`).
 -/
@@ -72,119 +72,86 @@ inductive RemoveOne {α : Type u} (x : α) : List α → List α → Prop where
   | head (xs : List α) : RemoveOne x (x :: xs) xs
   | tail (y : α) {xs ys : List α} : RemoveOne x xs ys → RemoveOne x (y :: xs) (y :: ys)
 
-/-- Single-step relation of a `SERIALIZABLE` `DbM` store executing `h : CmdHandlerE S E Cmd` via
-`DbM.run`, admitting concurrent interleavings, retries/failures, typed aborts, lost commits, and
-crashes. -/
-inductive Step {S E : Type} {Cmd : Type → Type} (h : CmdHandlerE S E Cmd) :
-    Snapshot S E Cmd → Event E Cmd → Snapshot S E Cmd → Prop where
-  | send {w : Snapshot S E Cmd} {R : Type} (id : Nat) (cmd : Cmd R) :
-      Step h w (.send id cmd) { w with pending := w.pending ++ [.mk id cmd] }
-  | commitPending {w : Snapshot S E Cmd} {R : Type} {id : Nat} {cmd : Cmd R}
-      {m : Moment} {ids : Nat → Int64} {rest : List (PackedCmd Cmd)} {a : R} {db' : S} {n' : Nat} :
+/-- How a store runs one command from database `D`: its answer and next database, its typed
+abort, or `none` when it runs neither. -/
+abbrev Exec (D E : Type) (Cmd : Type → Type) :=
+  ∀ {R : Type}, Cmd R → Moment → (Nat → Int64) → D → Option (Except E (R × D))
+
+/-- Single-step relation of a `SERIALIZABLE` store running commands with `exec`, admitting
+concurrent interleavings, retries/failures, typed aborts, lost commits, and crashes. -/
+inductive Step {D E : Type} {Cmd : Type → Type} (exec : Exec D E Cmd) :
+    Snapshot D E Cmd → Event E Cmd → Snapshot D E Cmd → Prop where
+  | send {w : Snapshot D E Cmd} {R : Type} (id : Nat) (cmd : Cmd R) :
+      Step exec w (.send id cmd) { w with pending := w.pending ++ [.mk id cmd] }
+  | commitPending {w : Snapshot D E Cmd} {R : Type} {id : Nat} {cmd : Cmd R}
+      {m : Moment} {ids : Nat → Int64} {rest : List (PackedCmd Cmd)} {a : R} {db' : D} :
       RemoveOne (.mk id cmd) w.pending rest →
-      (h.run cmd).run m ids 0 w.db = .ok (a, db', n') →
-      Step h w (.commitPending id cmd m ids)
+      exec cmd m ids w.db = some (.ok (a, db')) →
+      Step exec w (.commitPending id cmd m ids)
         { w with db := db', pending := rest, done := w.done ++ [.mk id (.ok a)] }
-  | abortPending {w : Snapshot S E Cmd} {R : Type} {id : Nat} {cmd : Cmd R}
+  | abortPending {w : Snapshot D E Cmd} {R : Type} {id : Nat} {cmd : Cmd R}
       {m : Moment} {ids : Nat → Int64} {rest : List (PackedCmd Cmd)} {e : E} :
       RemoveOne (.mk id cmd) w.pending rest →
-      (h.run cmd).run m ids 0 w.db = .error e →
-      Step h w (.abortPending id cmd m ids e)
-        { w with pending := rest, done := w.done ++ [.mk id (.aborted e)] }
-  | failPending {w : Snapshot S E Cmd} {R : Type} {id : Nat} {cmd : Cmd R}
+      exec cmd m ids w.db = some (.error e) →
+      Step exec w (.abortPending id cmd m ids e)
+        { w with pending := rest, done := w.done ++ [.mk id (.aborted e : Outcome E R)] }
+  | failPending {w : Snapshot D E Cmd} {R : Type} {id : Nat} {cmd : Cmd R}
       {why : Failure} {rest : List (PackedCmd Cmd)} :
       RemoveOne (.mk id cmd) w.pending rest →
-      Step h w (.failPending id cmd why) { w with pending := rest }
-  | losePending {w : Snapshot S E Cmd} {R : Type} {id : Nat} {cmd : Cmd R}
+      Step exec w (.failPending id cmd why) { w with pending := rest }
+  | losePending {w : Snapshot D E Cmd} {R : Type} {id : Nat} {cmd : Cmd R}
       {rest : List (PackedCmd Cmd)} :
       RemoveOne (.mk id cmd) w.pending rest →
-      Step h w (.losePending id cmd)
+      Step exec w (.losePending id cmd)
         { w with pending := rest, lost := w.lost ++ [.mk id cmd] }
-  | commitLost {w : Snapshot S E Cmd} {R : Type} {id : Nat} {cmd : Cmd R}
-      {m : Moment} {ids : Nat → Int64} {rest : List (PackedCmd Cmd)} {a : R} {db' : S} {n' : Nat} :
+  | commitLost {w : Snapshot D E Cmd} {R : Type} {id : Nat} {cmd : Cmd R}
+      {m : Moment} {ids : Nat → Int64} {rest : List (PackedCmd Cmd)} {a : R} {db' : D} :
       RemoveOne (.mk id cmd) w.lost rest →
-      (h.run cmd).run m ids 0 w.db = .ok (a, db', n') →
-      Step h w (.commitLost id cmd m ids) { w with db := db', lost := rest }
-  | dropLost {w : Snapshot S E Cmd} {R : Type} {id : Nat} {cmd : Cmd R}
+      exec cmd m ids w.db = some (.ok (a, db')) →
+      Step exec w (.commitLost id cmd m ids) { w with db := db', lost := rest }
+  | dropLost {w : Snapshot D E Cmd} {R : Type} {id : Nat} {cmd : Cmd R}
       {rest : List (PackedCmd Cmd)} :
       RemoveOne (.mk id cmd) w.lost rest →
-      Step h w (.dropLost id cmd) { w with lost := rest }
-  | deliver {w : Snapshot S E Cmd} {R : Type} {id : Nat} {outcome : Outcome E R}
+      Step exec w (.dropLost id cmd) { w with lost := rest }
+  | deliver {w : Snapshot D E Cmd} {R : Type} {id : Nat} {outcome : Outcome E R}
       {rest : List (PackedOutcome E)} :
       RemoveOne (.mk id outcome) w.done rest →
-      Step h w (.deliver id outcome) { w with done := rest }
-  | loseReply {w : Snapshot S E Cmd} {R : Type} {id : Nat} {outcome : Outcome E R}
+      Step exec w (.deliver id outcome) { w with done := rest }
+  | loseReply {w : Snapshot D E Cmd} {R : Type} {id : Nat} {outcome : Outcome E R}
       {rest : List (PackedOutcome E)} :
       RemoveOne (.mk id outcome) w.done rest →
-      Step h w (.loseReply id outcome) { w with done := rest }
-  | crash {w : Snapshot S E Cmd} (inFlightLost : List (PackedCmd Cmd)) :
+      Step exec w (.loseReply id outcome) { w with done := rest }
+  | crash {w : Snapshot D E Cmd} (inFlightLost : List (PackedCmd Cmd)) :
       (∀ c, c ∈ inFlightLost → c ∈ w.pending) →
-      Step h w (.crash inFlightLost)
+      Step exec w (.crash inFlightLost)
         { db := w.db, pending := [], done := [], lost := w.lost ++ inFlightLost,
           crashes := w.crashes + 1 }
+
+/-- Commands of `h` run by `DbM.run` on the typed state. -/
+def leanExec {S E : Type} [Tables S] {Cmd : Type → Type} (h : CmdHandlerE S E Cmd) :
+    Exec S E Cmd := fun cmd m ids db =>
+  some (((h.run cmd).run m ids 0 db).map fun (a, db', _) => (a, db'))
+
+/-- Commands of `h` run by `DbM.runViaSql` on the raw database; a refused or failed run is
+neither a commit nor a typed abort. -/
+def sqlExec {S E : Type} [Tables S] {Cmd : Type → Type} (h : CmdHandlerE S E Cmd) :
+    Exec Db E Cmd := fun cmd m ids raw =>
+  match (h.run cmd).runViaSql m ids 0 raw with
+  | .ok (a, raw', _) => some (.ok (a, raw'))
+  | .error (.aborted e) => some (.error e)
+  | .error (.sql _) => none
 
 /-- Store-level `Lanes.Model.Spec` for `h : CmdHandlerE S E Cmd` starting from `initDb`. -/
-def spec {S E : Type} {Cmd : Type → Type} (h : CmdHandlerE S E Cmd) (initDb : S) :
+def spec {S E : Type} [Tables S] {Cmd : Type → Type} (h : CmdHandlerE S E Cmd) (initDb : S) :
     Spec (Snapshot S E Cmd) (Event E Cmd) where
   init w := w = { db := initDb }
-  Tr := Step h
-
-/-- Single-step relation of the SQL-executing `SERIALIZABLE` store: executes every `DbM` command
-purely via `DbM.runViaSql` on raw `Db` (ignoring `op.eval`), under the exact same concurrency,
-retry, typed-abort, lost-commit, and crash fault model as `Step`. -/
-inductive SqlStep {S E : Type} {Cmd : Type → Type} (h : CmdHandlerE S E Cmd) :
-    Snapshot Db E Cmd → Event E Cmd → Snapshot Db E Cmd → Prop where
-  | send {w : Snapshot Db E Cmd} {R : Type} (id : Nat) (cmd : Cmd R) :
-      SqlStep h w (.send id cmd) { w with pending := w.pending ++ [.mk id cmd] }
-  | commitPending {w : Snapshot Db E Cmd} {R : Type} {id : Nat} {cmd : Cmd R}
-      {m : Moment} {ids : Nat → Int64} {rest : List (PackedCmd Cmd)} {a : R} {raw' : Db} {n' : Nat} :
-      RemoveOne (.mk id cmd) w.pending rest →
-      (h.run cmd).runViaSql m ids 0 w.db = .ok (a, raw', n') →
-      SqlStep h w (.commitPending id cmd m ids)
-        { w with db := raw', pending := rest, done := w.done ++ [.mk id (.ok a)] }
-  | abortPending {w : Snapshot Db E Cmd} {R : Type} {id : Nat} {cmd : Cmd R}
-      {m : Moment} {ids : Nat → Int64} {rest : List (PackedCmd Cmd)} {e : E} :
-      RemoveOne (.mk id cmd) w.pending rest →
-      (h.run cmd).runViaSql m ids 0 w.db = .error (.aborted e) →
-      SqlStep h w (.abortPending id cmd m ids e)
-        { w with pending := rest, done := w.done ++ [.mk id (.aborted e)] }
-  | failPending {w : Snapshot Db E Cmd} {R : Type} {id : Nat} {cmd : Cmd R}
-      {why : Failure} {rest : List (PackedCmd Cmd)} :
-      RemoveOne (.mk id cmd) w.pending rest →
-      SqlStep h w (.failPending id cmd why) { w with pending := rest }
-  | losePending {w : Snapshot Db E Cmd} {R : Type} {id : Nat} {cmd : Cmd R}
-      {rest : List (PackedCmd Cmd)} :
-      RemoveOne (.mk id cmd) w.pending rest →
-      SqlStep h w (.losePending id cmd)
-        { w with pending := rest, lost := w.lost ++ [.mk id cmd] }
-  | commitLost {w : Snapshot Db E Cmd} {R : Type} {id : Nat} {cmd : Cmd R}
-      {m : Moment} {ids : Nat → Int64} {rest : List (PackedCmd Cmd)} {a : R} {raw' : Db} {n' : Nat} :
-      RemoveOne (.mk id cmd) w.lost rest →
-      (h.run cmd).runViaSql m ids 0 w.db = .ok (a, raw', n') →
-      SqlStep h w (.commitLost id cmd m ids) { w with db := raw', lost := rest }
-  | dropLost {w : Snapshot Db E Cmd} {R : Type} {id : Nat} {cmd : Cmd R}
-      {rest : List (PackedCmd Cmd)} :
-      RemoveOne (.mk id cmd) w.lost rest →
-      SqlStep h w (.dropLost id cmd) { w with lost := rest }
-  | deliver {w : Snapshot Db E Cmd} {R : Type} {id : Nat} {outcome : Outcome E R}
-      {rest : List (PackedOutcome E)} :
-      RemoveOne (.mk id outcome) w.done rest →
-      SqlStep h w (.deliver id outcome) { w with done := rest }
-  | loseReply {w : Snapshot Db E Cmd} {R : Type} {id : Nat} {outcome : Outcome E R}
-      {rest : List (PackedOutcome E)} :
-      RemoveOne (.mk id outcome) w.done rest →
-      SqlStep h w (.loseReply id outcome) { w with done := rest }
-  | crash {w : Snapshot Db E Cmd} (inFlightLost : List (PackedCmd Cmd)) :
-      (∀ c, c ∈ inFlightLost → c ∈ w.pending) →
-      SqlStep h w (.crash inFlightLost)
-        { db := w.db, pending := [], done := [], lost := w.lost ++ inFlightLost,
-          crashes := w.crashes + 1 }
+  Tr := Step (leanExec h)
 
 /-- SQL-level store `Spec` running every `DbM` command via `DbM.runViaSql` from raw `initRaw`. -/
-def sqlSpec {S E : Type} {Cmd : Type → Type} (h : CmdHandlerE S E Cmd) (initRaw : Db) :
+def sqlSpec {S E : Type} [Tables S] {Cmd : Type → Type} (h : CmdHandlerE S E Cmd) (initRaw : Db) :
     Spec (Snapshot Db E Cmd) (Event E Cmd) where
   init w := w = { db := initRaw }
-  Tr := SqlStep h
+  Tr := Step (sqlExec h)
 
 /-! ## Executable `Outside` model for `DbM` model checking & DST -/
 
@@ -232,7 +199,7 @@ def ownCtx {Q : Type} (c : Call Q) : List CallCtx :=
 
 namespace World
 
-variable {S E Q A : Type} [DecidableEq S] [DecidableEq E] [DecidableEq Q] [DecidableEq A]
+variable {S E Q A : Type} [Tables S] [DecidableEq S] [DecidableEq E] [DecidableEq Q] [DecidableEq A]
 
 /-- Run one `TxnME` at `ctx` using lazy `IdMemo` allocation from `ctx.baseId`. -/
 def runAt (txn : TxnME S E A) (ctx : CallCtx) (db : S) : Except E (A × S × Nat) :=
@@ -290,7 +257,7 @@ def send (cfg : Config) (w : World S E Q A) (c : Call Q) : World S E Q A :=
 
 end World
 
-variable {S E Q A : Type} [DecidableEq S] [DecidableEq E] [DecidableEq Q] [DecidableEq A]
+variable {S E Q A : Type} [Tables S] [DecidableEq S] [DecidableEq E] [DecidableEq Q] [DecidableEq A]
 
 def State.allow (exec : Q → TxnME S E A) (ctxs : Call Q → List CallCtx)
     (s : State S E Q A) (r : Reply E A) : Option (State S E Q A) :=

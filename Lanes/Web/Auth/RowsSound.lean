@@ -54,7 +54,7 @@ theorem auto_unlock_after_window (r : AttemptsRow) (now_s : Int64)
   simp only [isLocked, Bool.and_eq_false_iff, decide_eq_false_iff_not, Int.not_lt]
   exact .inr helapsed
 
-private theorem dbm_run_bind {eff : Effect} {S E α β : Type} :
+private theorem dbm_run_bind {eff : Effect} {S E α β : Type} [Tables S] :
     (t : DbM eff S E α) → (f : α → DbM eff S E β) → (m : Moment) → (ids : Nat → Int64) →
     (i : Nat) → (db : S) →
     (t.bind f).run m ids i db =
@@ -82,10 +82,10 @@ private theorem dbm_run_bind {eff : Effect} {S E α β : Type} :
 
 /-- **Failed log-ins stay within their limit (`DbM`).** Every row in `ref.getMap db` satisfies
 `Auth.Attempts.Bounded cfg.limit`. -/
-def BoundedM {S : Type} (cfg : Config) (ref : TableRef S String AttemptsRow) (db : S) : Prop :=
+def BoundedM {S : Type} [Tables S] (cfg : Config) (ref : TableRef S String AttemptsRow) (db : S) : Prop :=
   ∀ u r, (ref.getMap db).get u = some r → Auth.Attempts.Bounded cfg.limit r.attempts
 
-private theorem run_discard_upsert {S E α : Type} (ref : TableRef S String AttemptsRow) (r : AttemptsRow)
+private theorem run_discard_upsert {S E α : Type} [Tables S] (ref : TableRef S String AttemptsRow) (r : AttemptsRow)
     (k : Unit → TxnME S E α) (m : Moment) (ids : Nat → Int64) (i : Nat) (db : S) :
     ((discard (ref.upsert r) : TxnME S E Unit) >>= k).run m ids i db =
       (k ()).run m ids i ((ref.upsertOp r).eval db).2 := by
@@ -96,7 +96,7 @@ private theorem run_discard_upsert {S E α : Type} (ref : TableRef S String Atte
   rw [dbm_run_bind]
   rfl
 
-theorem failedM_bounded {S E : Type} (cfg : Config) (ref : TableRef S String AttemptsRow)
+theorem failedM_bounded {S E : Type} [Tables S] (cfg : Config) (ref : TableRef S String AttemptsRow)
     (hkey : ∀ r : AttemptsRow, ref.codec.key.keyOf r = r.user)
     (user : String) (now_s : Int64)
     (m : Moment) (ids : Nat → Int64) (i : Nat) {db db' : S} {a : Attempts} {i' : Nat}
@@ -131,7 +131,7 @@ namespace Sessions
 
 /-- **A closed session is refused (`DbM`).** After `closeM ref id` commits, `acceptsM` and
 `holderM` both return `none` for `id` at any timestamp `now_s` and leave `db'` untouched. -/
-theorem closeM_refuses {S E : Type} (cfg : Config) (ref : TableRef S Int64 SessionRow)
+theorem closeM_refuses {S E : Type} [Tables S] (cfg : Config) (ref : TableRef S Int64 SessionRow)
     (id now_s : Int64) (m m' : Moment) (ids ids' : Nat → Int64) (i i' i₂ : Nat) {db db' : S}
     (hclose : (closeM (E := E) ref id).run m ids i db = .ok ((), db', i')) :
     (acceptsM (E := E) cfg ref id now_s).run m' ids' i₂ db' = .ok (none, db', i₂) ∧

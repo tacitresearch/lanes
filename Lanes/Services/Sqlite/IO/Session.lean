@@ -68,7 +68,7 @@ def Session.withQueryOnly {α : Type} (s : Session) (action : IO α) : IO α := 
     | .error message _ => throw (IO.userError s!"sqlite: PRAGMA query_only = OFF: {message}")
 
 /-- Run a typed `DbM` attempt to its end with lazy retry-memoized `freshId` allocation (`IdMemo`). -/
-partial def Session.attemptDbM {eff : Effect} {S E α : Type} (s : Session)
+partial def Session.attemptDbM {eff : Effect} {S E α : Type} [Tables S] (s : Session)
     (query trackLive : Bool) (moment : Moment)
     (memo : IO.Ref DbM.IdMemo) (drawOne : BaseIO (Option Int64)) :
     DbMNext eff S E α → IO (DbMOutcome E α)

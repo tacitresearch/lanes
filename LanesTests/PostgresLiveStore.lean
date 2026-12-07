@@ -6,6 +6,7 @@ import Lanes
 import Lanes.Services.Postgres
 import LanesTests.PostgresLive
 import LanesTests.LiveServe
+import Lanes.Testing.Unstored
 
 /-! The store's side of live routes on a real PostgreSQL: a live query's snapshot, a commit's one row of changes, which a reader hears at a snapshot that a later read is at least and an earlier one is not, nothing for a table not named live, the row past its bound naming tables only, and the reader's decisions. -/
 
@@ -371,18 +372,18 @@ def onLoopEffectAndDbMLive : IO (List (String × Bool)) := do
   let prepErrs ← (db.prepareSchema PgLiveDb.schema [notes.table.name]).block
   unless prepErrs.isEmpty do return [(s!"postgres dbm on-loop: prepareSchema: {prepErrs}", false)]
   let getNote (k : Int64) : QueryM Schema (Option (Int64 × String)) :=
-    DbM.read {
+    DbM.read (.unstored {
       sql := .get notes.table [.int k]
       decode := fun
         | .row (some r) => .ok (notes.ofRow r)
         | .row none => .ok none
         | _ => .error "expected row"
-      eval := fun _ => none } .pure
+      eval := fun _ => none }) .pure
   let putNote (k : Int64) (body : String) : TxnM Schema Bool :=
-    DbM.write rfl {
+    DbM.write rfl (.unstored {
       sql := .upsert notes.table (notes.toRow (k, body))
       decode := fun | .bool b => .ok b | _ => .error "expected bool"
-      eval := fun s => (true, s) } .pure
+      eval := fun s => (true, s) }) .pure
   -- 1. Direct DbM watchQuery + runTxn -> lanes_announced -> listen
   let heard ← IO.mkRef (#[] : Array Heard)
   let stopListen ← db.listen fun h => heard.modify (·.push h)
@@ -429,10 +430,10 @@ def onLoopEffectAndDbMLive : IO (List (String × Bool)) := do
       Effect.Endpoint.eff "slow" (.get (.seg "slow")) { csrf := false, securityHeaders := false }
         fun () () _ => do
           let sleepQ : QueryM Schema (List Row) :=
-            DbM.read {
+            DbM.read (.unstored {
               sql := .rawRead [] "SELECT pg_sleep(5)::text" []
               decode := fun | .rows rs => .ok rs | _ => .error "expected rows"
-              eval := fun _ => [] } .pure
+              eval := fun _ => [] }) .pure
           let res ← Effect.RouteEff.runQuery sleepQ
           return res.toResponse (fun _ => Response.text "slept") (fun e => Response.text e 400)
     ]

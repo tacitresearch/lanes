@@ -121,6 +121,9 @@ Invariants are proved per transaction.
 - What is claimed of an application's data is proved per `DbM` transaction (`DbM.wp_sound` / `db_wp`,
   `Lanes/Db/DbMSound.lean`) and lifted across all concurrent histories by `DbM.Store.invariant_sql`
   (`Lanes/Db/DbMStoreSound.lean`).
+- Every `DbM` step carries the proof that its SQL agrees with its `TableMap` semantics
+  (`Lanes/Db/DbMCore.lean`, `Lanes/Db/TableRefSql.lean`), so that lifting asks nothing about SQL of
+  the application.
 - That PostgreSQL behaves like the model is a premise, checked against runs recorded from
   PostgreSQL (`oracles/postgres/`).
 

@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import Lanes.Services.Sqlite.IO.Session
 import Lanes.Services.Sqlite.IO.Database
 import LanesTests.Oracle.Service.Db
+import Lanes.Testing.Unstored
 
 /-!
 The SQL of `Lanes/Services/Sqlite/Sql.lean` against the SQLite it links: the tables `create`
@@ -99,19 +100,19 @@ def noteOp (g : Gen) : IO SqlOp := do
 def opTxn (o : SqlOp) : TxnM Db String :=
   if o.valid then
     if o.writes then
-      DbM.write rfl {
+      DbM.write rfl (.unstored {
         sql := o
         decode := fun res => .ok (reprStr res)
         eval := fun db =>
           let (r, rows') := o.onRows (db.rows o.table.name)
-          (reprStr (o.toResult r), db.setRows o.table.name rows') } .pure
+          (reprStr (o.toResult r), db.setRows o.table.name rows') }) .pure
     else
-      DbM.read {
+      DbM.read (.unstored {
         sql := o
         decode := fun res => .ok (reprStr res)
         eval := fun db =>
           let (r, _) := o.onRows (db.rows o.table.name)
-          reprStr (o.toResult r) } .pure
+          reprStr (o.toResult r) }) .pure
   else DbM.abort "invalid op"
 
 /-- Operations on `notes`, one a transaction, each answer compared with its meaning. -/
