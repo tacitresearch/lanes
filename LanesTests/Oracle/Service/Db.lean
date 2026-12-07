@@ -383,33 +383,33 @@ def concurrent (pool : Lanes.Postgres.Pool) (seed rounds : Nat) : IO (List Event
     for t in tasks do discard <| IO.wait t
   events.get
 
-/-- Run `DbStage` until `COMMIT` (holding the open transaction) and return an IO action that
+/-- Run `Typed.DbMLiveStage` until `COMMIT` (holding the open transaction) and return an IO action that
 sends the final `COMMIT`, closes the session, and returns the `Outcome`. -/
 def stepUntilCommit (s : Lanes.Postgres.Session) :
-    Nat → Lanes.Postgres.DbStage.Step .write Db String (List Out) →
+    Nat → Lanes.Postgres.Typed.DbMLiveStage.Step .write Db String (List Out) →
     IO (IO (Outcome String (List Out)))
   | 0, next => finish s next
-  | _ + 1, next@(.send _ (.commit _)) => finish s next
+  | _ + 1, next@(.send _ (.commit ..)) => finish s next
   | _ + 1, next@(.done _) => finish s next
   | _ + 1, next@(.needId ..) => finish s next
   | fuel + 1, .send request stage => do
     let reply ← (s.exec request).block
-    stepUntilCommit s fuel (stage.next .serializable {} reply)
+    stepUntilCommit s fuel (stage.next .serializable {} [] false false reply)
 where
   finish (s : Lanes.Postgres.Session)
-      (next : Lanes.Postgres.DbStage.Step .write Db String (List Out)) :
+      (next : Lanes.Postgres.Typed.DbMLiveStage.Step .write Db String (List Out)) :
       IO (IO (Outcome String (List Out))) :=
     return do
-      let attempt : TypedAttempt String (List Out) ← match next with
+      let attempt ← match next with
         | .send request stage =>
-          match stage.next .serializable {} (← (s.exec request).block) with
+          match stage.next .serializable {} [] false false (← (s.exec request).block) with
           | .done attempt => pure attempt
           | .send .. | .needId .. => pure .dropped
         | .done attempt => pure attempt
         | .needId .. => pure .dropped
       (s.close).block
       return match attempt with
-        | .committed a => .ok a
+        | .committed (a, _, _) => .ok a
         | .abortedE e => .aborted e
         | .aborted why => .aborted why
         | .conflict => .failed "conflict"
@@ -423,7 +423,7 @@ def overlapping (cfg : Lanes.Postgres.Client.Config) (first second : List Step) 
     IO (Outcome String (List Out) × Outcome String (List Out)) := do
   let begun := fun (steps : List Step) => do
     let .ok s ← (Lanes.Postgres.connect cfg).block | throw (IO.userError "no connection")
-    stepUntilCommit s (steps.length + 1) (Lanes.Postgres.DbStage.begin .serializable {} (stepsTxn steps))
+    stepUntilCommit s (steps.length + 1) (Lanes.Postgres.Typed.DbMLiveStage.begin .serializable {} [] (stepsTxn steps))
   let finishA ← begun first
   let finishB ← begun second
   return (← finishA, ← finishB)

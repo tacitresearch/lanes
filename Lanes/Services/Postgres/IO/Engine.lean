@@ -487,10 +487,6 @@ private abbrev BgSession :=
   BgSessionOf Tls.Session (IO.Ref Conn) (IO.Promise (Except (Option Closing) Session))
     (IO.Promise Reply) (IO.Promise (Option (String × String))) (Option Tls.Trusted) HostBook
 
-private abbrev BgPool :=
-  BgPoolOf (IO.Promise (Except Lanes.Pool.Refusal (Nat × Session))) Budget (Option Tls.Trusted)
-    HostBook (IO.Ref Lanes.Pool.State)
-
 private abbrev BgListenPhase := BgListenPhaseOf Tls.Session
 
 private abbrev BgListener := BgListenerOf Tls.Session ListenSpec (Option Tls.Trusted) HostBook
