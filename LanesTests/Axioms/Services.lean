@@ -82,6 +82,9 @@ import Lanes.Services.Sqlite.Attempt
 /-- info: 'Lanes.Postgres.Conn.valid_decode' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Postgres.Conn.valid_decode
 
+/-- info: 'Lanes.Postgres.Conn.encode_wire' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Conn.encode_wire
+
 /-- info: 'Lanes.Postgres.Conn.step_closed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Postgres.Conn.step_closed
 
@@ -259,12 +262,6 @@ import Lanes.Services.Sqlite.Attempt
 #guard_msgs in #print axioms Lanes.Postgres.Conn.touchPrepared_mem
 
 -- Lanes.Services.Postgres.Settings
-/-- info: 'Lanes.Postgres.Address.preferred_spec' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Postgres.Address.preferred_spec
-
-/-- info: 'Lanes.Postgres.Address.preferred_isSome' depends on axioms: [propext] -/
-#guard_msgs in #print axioms Lanes.Postgres.Address.preferred_isSome
-
 /-- info: 'Lanes.Postgres.SslMode.defaultFor_loopback' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Postgres.SslMode.defaultFor_loopback
 
@@ -381,6 +378,9 @@ import Lanes.Services.Sqlite.Attempt
 
 /-- info: 'Lanes.S3.Multipart.Flow.reaches_bound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.S3.Multipart.Flow.reaches_bound
+
+/-- info: 'Lanes.S3.Multipart.Flow.wait_ms_le' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.S3.Multipart.Flow.wait_ms_le
 
 /-- info: 'Lanes.S3.Multipart.Flow.again_transient' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.S3.Multipart.Flow.again_transient

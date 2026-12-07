@@ -149,6 +149,7 @@ def live : IO (List (String × Bool)) := do
     ++ (← safely "live serve" LanesTests.LiveServe.live)
     ++ (← safely "postgres live store" LanesTests.PostgresLiveStore.live)
     ++ (← safely "postgres live reader" LanesTests.PostgresLiveStore.reader_live)
+    ++ (← safely "postgres live prune" LanesTests.PostgresLiveStore.prune_live)
     ++ (← safely "postgres live serve" LanesTests.PostgresLiveStore.serve)
     ++ (← safely "sqlite" LanesTests.Sqlite.Binding.live) ++ (← safely "sqlite sql" LanesTests.Sqlite.Sql.live)
     ++ (← safely "sqlite store" LanesTests.Sqlite.Store.live)
