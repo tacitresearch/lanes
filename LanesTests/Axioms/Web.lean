@@ -847,11 +847,11 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.WebSocket.Conn.receive_sends' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.WebSocket.Conn.receive_sends
 
-/-- info: 'Lanes.WebSocket.Session.stepTyped_delivers' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.WebSocket.Session.stepTyped_delivers
+/-- info: 'Lanes.WebSocket.Session.step_delivers' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.WebSocket.Session.step_delivers
 
-/-- info: 'Lanes.WebSocket.Session.stepTyped_withSystem' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.WebSocket.Session.stepTyped_withSystem
+/-- info: 'Lanes.WebSocket.Session.step_withSystem' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.WebSocket.Session.step_withSystem
 
 /-- info: 'Lanes.WebSocket.Session.fragments_carries' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.WebSocket.Session.fragments_carries
@@ -859,23 +859,23 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.WebSocket.Session.start_inv' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.WebSocket.Session.start_inv
 
-/-- info: 'Lanes.WebSocket.Session.stepTyped_push' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.WebSocket.Session.stepTyped_push
+/-- info: 'Lanes.WebSocket.Session.step_push' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.WebSocket.Session.step_push
 
-/-- info: 'Lanes.WebSocket.Session.stepTyped_push_full' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.WebSocket.Session.stepTyped_push_full
+/-- info: 'Lanes.WebSocket.Session.step_push_full' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.WebSocket.Session.step_push_full
 
 /-- info: 'Lanes.WebSocket.Session.start_outboxBounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.WebSocket.Session.start_outboxBounded
 
-/-- info: 'Lanes.WebSocket.Session.stepTyped_outboxBounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.WebSocket.Session.stepTyped_outboxBounded
+/-- info: 'Lanes.WebSocket.Session.step_outboxBounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.WebSocket.Session.step_outboxBounded
 
-/-- info: 'Lanes.WebSocket.Session.stepTyped_write_bounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.WebSocket.Session.stepTyped_write_bounded
+/-- info: 'Lanes.WebSocket.Session.step_write_bounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.WebSocket.Session.step_write_bounded
 
-/-- info: 'Lanes.WebSocket.Session.stepTyped_writes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.WebSocket.Session.stepTyped_writes
+/-- info: 'Lanes.WebSocket.Session.step_writes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.WebSocket.Session.step_writes
 
 -- Lanes.Web.Http.MultipartSound
 /-- info: 'Lanes.Multipart.parse_write' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -1072,8 +1072,8 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Http.Effect.AuthScheme.checkCsrf_eq_default' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Effect.AuthScheme.checkCsrf_eq_default
 
-/-- info: 'Lanes.WebSocket.Session.pushTyped_close' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.WebSocket.Session.pushTyped_close
+/-- info: 'Lanes.WebSocket.Session.push_close' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.WebSocket.Session.push_close
 
 /-- info: 'Lanes.Http.Effect.checkCsrf_none_origin' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Effect.checkCsrf_none_origin

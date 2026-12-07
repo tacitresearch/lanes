@@ -8,7 +8,7 @@ claims and its limits are in `docs/CLAIMS.md`, the rules in `AGENTS.md`, and wha
 
 All logic is pure functions. Application state transitions are pure `SERIALIZABLE` `DbM`
 transactions (`TxnM` / `QueryM`) over typed `lanes_data schema` tables (`TableMap`); protocol and
-worker state machines are pure step functions (`WebSocket.Session.stepTyped`, `Db.Lease.next`)
+worker state machines are pure step functions (`WebSocket.Session.step`, `Db.Lease.next`)
 explored by the model checker and proved in Lean. IO happens only in small shells, each of which performs what
 a pure function decides.
 

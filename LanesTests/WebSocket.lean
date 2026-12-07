@@ -145,7 +145,7 @@ def delivers (actions : List Upgrade.Action) : List (Nat × Upgrade.Incoming) :=
 
 def run (cfg : Session.Config) (s : Session) (events : List (Nat × Upgrade.Event)) :
     Session × List Upgrade.Action :=
-  events.foldl (fun (s, out) (now, e) => let (s, a) := Session.stepTyped cfg now s e; (s, out ++ a))
+  events.foldl (fun (s, out) (now, e) => let (s, a) := Session.step cfg now s e; (s, out ++ a))
     (s, [])
 
 def opened (cfg : Session.Config := {}) : Session × List Upgrade.Action :=

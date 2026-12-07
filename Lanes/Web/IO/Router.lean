@@ -228,7 +228,7 @@ def App.serveBackend {Q : Type → Type u} {Cmd : Type → Type v}
       onPull := some fun head headId index after => do
         match liveRunner with
         | some runner =>
-          match ← runner.pullTyped head headId index after with
+          match ← runner.pull head headId index after with
           | some resp => return some resp
           | none =>
             match (← streamPullers.get)[headId]? with
