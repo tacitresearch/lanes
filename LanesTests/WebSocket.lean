@@ -8,38 +8,57 @@ import Lanes.Web.Http.WebSocketSession
 import LanesTests.Live
 
 /-!
-WebSockets behind the gate: the session alone, the bounded pub/sub hub (`Http.Hub`), and a room of
-sockets served over real sockets via `WebSocket.Handler` (`Http.App.websocket` and
-`Http.App.routerWebsocket`) to a client written here, and to Python's `websockets` when its
-environment is there (`oracles/websockets/live.py`).
+WebSockets: the session alone, the bounded pub/sub hub (`Http.Hub`), and a room of sockets served
+over real sockets by a router `WsEndpoint` (`Http.App.serveEffect`) to a client written here, and
+to Python's `websockets` when its environment is there (`oracles/websockets/live.py`); and that a
+socket's correlated calls are admitted, refused and expired on real sockets as `Loopback` has them.
 -/
 
 namespace LanesTests.WebSocket
 
 open Lanes Lanes.Http Lanes.WebSocket Std Std.Async LanesTests.Live
 
-/-! ### The room (`WebSocket.Handler` + `Http.Hub`) -/
+/-! ### The room (a router `WsEndpoint` + `Http.Hub`) -/
 
-def roomHandler (cfg : Session.Config) : WebSocket.Handler Unit Empty Empty where
-  wants r := r.path == ["chat"]
-  config := cfg
+abbrev RoomQ : Type → Type := fun α => Unit → α
+
+def roomEndpoint (greet : Bool) : Http.Effect.WsEndpoint RoomQ RoomQ Unit where
   origin := .allowAny
-  onOpen _ r :=
-    let greet := if r.query.contains ("greet", "1") then [.send (.text "here")] else []
-    .ok { state := (), actions := .subscribe "chat" :: greet }
-  onMessage _ _ m :=
-    match m with
-    | .binary _ => .error (.text "texts only\n" 400)
-    | .text text =>
-      if text == "slow" then .error (.text "no\n" 403)
-      else if text.startsWith "quiet" then .ok ((), [])
-      else if text == "spray" then .ok ((), List.replicate 64 (.send (.text "s")))
-      else if text == "flood me" then
-        .ok ((), List.replicate 12 (.send (.text (String.ofList (List.replicate 1000000 'b')))))
-      else if text == "close me" then .ok ((), [.close 4000 "asked"])
-      else if text.startsWith "others:" then .ok ((), [.publishOthers "chat" (.text text)])
-      else .ok ((), [.publish "chat" (.text text)])
-  onClose _ _ code := [.publish "chat" (.text s!"left {code}")]
+  onConnect := fun () => some ()
+  onOpen := fun () => .subscribe "chat" :: (if greet then [.send (.text "here")] else [])
+  onMessage := fun () m =>
+    ((), match m with
+      | .binary _ => [.close policyViolation "texts only"]
+      | .text text =>
+        if text == "slow" then [.close policyViolation "no"]
+        else if text.startsWith "quiet" then []
+        else if text == "spray" then List.replicate 64 (.send (.text "s"))
+        else if text == "flood me" then
+          List.replicate 12 (.send (.text (String.ofList (List.replicate 1000000 'b'))))
+        else if text == "close me" then [.close 4000 "asked"]
+        else if text.startsWith "others:" then [.publishOthers "chat" (.text text)]
+        else [.publish "chat" (.text text)])
+  onDisconnect := fun () => [.publish "chat" (.text "left")]
+
+def roomRouter : Http.Effect.EffectRouter RoomQ RoomQ :=
+  Http.Effect.EffectRouter.empty.mount (U := Unit) {
+    endpoints := [
+      Http.Effect.Endpoint.eff "chat" (Http.TypedRoute.get (.seg "chat"))
+        (policy := { csrf := false, securityHeaders := false })
+        fun () () ctx =>
+          Http.Effect.RouteEff.wsUpgrade (roomEndpoint (ctx.request.query.contains ("greet", "1")))] }
+
+/-- A store that answers every call at once. -/
+def roomBackend : Http.Cores.EffectBackend RoomQ RoomQ String where
+  State := Unit
+  openCore := fun _ => pure ()
+  driver := fun () => {
+    query := fun _ _ q onDone => onDone (.ok (q ()))
+    txn := fun _ _ c onDone => onDone (.ok (c ())) }
+
+def roomApp (cfg : Session.Config) (hub : Option Http.Hub := none) (hubConfig : Http.Hub.Config := {}) :
+    Http.App :=
+  Http.App.serveEffect roomRouter roomBackend { wsConfig := cfg, hub, hubConfig }
 
 /-- What waits to be written to a socket is bounded at 32 MB, above what loopback holds on any
 system the tests run on, so that `flood` is not closed for its size. -/
@@ -121,12 +140,12 @@ def framesOf (bytes : ByteArray) : List Frame := Id.run do
 def writes (actions : List Upgrade.Action) : ByteArray :=
   actions.foldl (fun acc a => match a with | .write b => acc ++ b | _ => acc) .empty
 
-def submits (actions : List Upgrade.Action) : List (Nat × Http.Request) :=
-  actions.filterMap fun | .submit i r => some (i, r) | _ => none
+def delivers (actions : List Upgrade.Action) : List (Nat × Upgrade.Incoming) :=
+  actions.filterMap fun | .deliver i m => some (i, m) | _ => none
 
 def run (cfg : Session.Config) (s : Session) (events : List (Nat × Upgrade.Event)) :
     Session × List Upgrade.Action :=
-  events.foldl (fun (s, out) (now, e) => let (s, a) := Session.step cfg now s e; (s, out ++ a))
+  events.foldl (fun (s, out) (now, e) => let (s, a) := Session.stepTyped cfg now s e; (s, out ++ a))
     (s, [])
 
 def opened (cfg : Session.Config := {}) : Session × List Upgrade.Action :=
@@ -174,34 +193,31 @@ def sessionTests : List (String × Bool) :=
     (2, .received (masked .text "last".toUTF8 ++ masked .close (closePayload 1000 "bye")))]
   let (closedS, _) := run {} closedS [(3, .answered 0 .taken), (4, .answered 1 .taken)]
   let small : Session.Config := { frame_max := 200 }
-  let (_, long) := run small (opened small).1 [(1, .sent), (2, .pushed (WebSocket.text (String.ofList (List.replicate 500 'x'))))]
+  let (_, long) := run small (opened small).1 [(1, .sent), (2, .push (.text (String.ofList (List.replicate 500 'x'))))]
   let tight : Session.Config := { outbox_max := 100 }
-  let (_, over) := run tight (opened tight).1 [(2, .pushed (WebSocket.text (String.ofList (List.replicate 200 'x'))))]
+  let (_, over) := run tight (opened tight).1 [(2, .push (.text (String.ofList (List.replicate 200 'x'))))]
   let room : Session.Config := { outbox_max := 12 }
-  let (_, fits) := run room (opened room).1 [(1, .sent), (2, .pushed (WebSocket.text "0123456789"))]
-  let (_, spills) := run room (opened room).1 [(1, .sent), (2, .pushed (WebSocket.text "0123456789a"))]
+  let (_, fits) := run room (opened room).1 [(1, .sent), (2, .push (.text "0123456789"))]
+  let (_, spills) := run room (opened room).1 [(1, .sent), (2, .push (.text "0123456789a"))]
   let (_, refused) := run {} (opened).1 [(1, .sent), (2, .received (masked .text "x".toUTF8)),
     (3, .answered 0 (.text "no" 403))]
   let (_, quiet) := run {} (opened).1 [(1, .sent), (20001, .tick)]
   let (_, silent) := run {} (opened).1 [(1, .sent), (20001, .tick), (20002, .sent), (60001, .tick)]
   let (_, reasoned) := run {} (opened).1 [(1, .sent),
-    (2, .pushed (WebSocket.close 1000 (String.ofList (List.replicate 100 'é'))))]
-  let (unanswered, _) := run {} (opened).1 [(1, .sent), (2, .pushed (WebSocket.close 1000)), (5003, .tick)]
+    (2, .push (.close 1000 (String.ofList (List.replicate 100 'é'))))]
+  let (unanswered, _) := run {} (opened).1 [(1, .sent), (2, .push (.close 1000 "")), (5003, .tick)]
   [ ("websocket session: the answer to the head is RFC 6455's",
       helloText.startsWith "HTTP/1.1 101" && (helloText.splitOn "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=").length == 2),
-    ("websocket session: a message is handed to the system, repeating the head",
-      match submits said with
-      | [(0, r)] => (msg? (Stream.tag r 7)).any (fun | .message 7 0 (.text "hi") => true | _ => false)
-          && r.path == ["chat"]
-      | _ => false),
-    ("websocket session: a message the system is too busy for is handed again after poll_ms, and the next only once it is taken",
-      (submits again).map (·.1) == [0, 0] && (submits next).map (·.1) == [1]),
+    ("websocket session: a message is delivered to the system",
+      delivers said == [(0, .text "hi")]),
+    ("websocket session: a message the system is too busy for is delivered again after poll_ms, and the next only once it is taken",
+      delivers again == [(0, .text "a"), (0, .text "a")] && delivers next == [(1, .text "b")]),
     ("websocket session: a ping is answered by a pong with its payload",
       (framesOf (writes ponged)).any fun f => f.opcode == .pong && f.payload == "p".toUTF8),
     ("websocket session: a close is echoed and the socket closes, after the message before it; the system is told once",
       (framesOf (writes closing)).any (fun f => f.opcode == .close && closeCode f == 1000)
         && closing.getLast? matches some .close
-        && (submits closing).length == 1 && closedS.closed),
+        && delivers closing == [(0, .text "last")] && closedS.closed),
     ("websocket session: a long message is sent in fragments that make it up",
       let fs := framesOf (writes long)
       fs.length == 3 && fs.all (·.payload.size ≤ 200) && (fs.map (·.fin)) == [false, false, true]
@@ -432,7 +448,7 @@ def liveRun (name : String → String) (port : UInt16) (stop : Async Unit) :
   b.send .close (closePayload 1000 "bye")
   let bClose ← b.until (·.opcode == .close)
   let bEnds ← b.ends
-  let left ← a.until (isText "left 1000")
+  let left ← a.until (isText "left")
   a.send .text "close me".toUTF8
   let asked ← a.until (·.opcode == .close)
   a.send .close (closePayload 4000)
@@ -468,10 +484,10 @@ def liveRun (name : String → String) (port : UInt16) (stop : Async Unit) :
       parts.length > 1 && (parts.foldl (fun (acc : ByteArray) (f : Frame) => acc ++ f.payload) .empty) == large.toUTF8),
     (name "websocket live: a close is echoed and the server ends the connection",
       bClose.any (closeCode · == 1000) && bEnds),
-    (name "websocket live: the handler is told a socket ended, with its code", left.isSome),
+    (name "websocket live: the endpoint is told a socket ended", left.isSome),
     (name "websocket live: the handler closes a socket, and the connection ends after the peer's close",
       asked.any (closeCode · == 4000) && aEnds),
-    (name "websocket live: a message the handler refuses closes its socket 1008",
+    (name "websocket live: the endpoint closes a socket 1008 for a message it refuses",
       slow.any (closeCode · == policyViolation)),
     (name "websocket live: a handshake without a key is refused 400, another version 426",
       noKey.startsWith "HTTP/1.1 400" && oldVersion.startsWith "HTTP/1.1 426"),
@@ -526,26 +542,24 @@ def deaf (suffix : String) (start : Async (Option UInt16 × Async Unit)) :
 def tests : List (String × Bool) := frameTests ++ sessionTests ++ connTests ++ hubTests
 
 def smallOnLoops : Async (Option UInt16 × Async Unit) := do
-  let running ← Http.serve (.websocket (roomHandler wsSmallConfig))
-      { port := 0, cores := 2, write_ms := 1000 }
+  let running ← Http.serve (roomApp wsSmallConfig) { port := 0, cores := 2, write_ms := 1000 }
   return (running.port, running.stop)
 
 /-- On two loops, sockets across cores share `Http.Hub` directly on the event loops. -/
 def onLoops : Async (Option UInt16 × Async Unit) := do
-  let running ← Http.serve (.websocket (roomHandler wsConfig))
-      { port := 0, cores := 2 }
+  let running ← Http.serve (roomApp wsConfig) { port := 0, cores := 2 }
   return (running.port, running.stop)
 
 /-- On two loops, an external `Hub.publish` reaches an open socket on any core and is refused
-once the server stops. -/
+once the server stops; a request for the room that does not ask to switch opens no socket. -/
 def pushed : Async (List (String × Bool)) := do
   let hub ← Http.Hub.new
-  let running ← Http.serve (.websocket (roomHandler wsConfig) { hub := some hub })
-      { port := 0, cores := 2 }
+  let running ← Http.serve (roomApp wsConfig (some hub)) { port := 0, cores := 2 }
   let name := "websocket live: Hub.publish from outside a request reaches an open socket, and is refused after the stop (on 2 loops)"
   let port := running.port
   try
     let badUpgrade ← Http.Client.fetch port { method := .get, path := ["chat"] }
+    let afterBad ← hub.subscriberCount "chat"
     let (a, _) ← openPeer port (handshake (path := "/chat?greet=1"))
     let here ← a.until (isText "here")
     let (b, _) ← openPeer port (handshake (path := "/chat?greet=1"))
@@ -559,25 +573,28 @@ def pushed : Async (List (String × Bool)) := do
     let aNext ← a.until fun f => isText "others:skip-me" f || isText "marker" f
     let skippedSender := match aNext with | some f => isText "marker" f | none => false
     a.send .close (closePayload 1000 "bye")
-    let _ ← b.until (isText "left 1000")
+    let _ ← b.until (isText "left")
     let afterA ← hub.subscriberCount "chat"
     b.send .close (closePayload 1000 "bye")
     discard <| within 10000 running.stop
     let late ← hub.publish "chat" (.text "late")
     return [
       (name, here.isSome && bHere.isSome && taken && got.isSome && bGot.isSome && !late),
-      ("websocket live: publishOthers skips sender, close removes socket from hub, and bad upgrade gets 400",
-        bOthers.isSome && skippedSender && afterA == 1 && badUpgrade.status == 400) ]
+      ("websocket live: publishOthers skips its sender, and a close removes the socket from the hub",
+        bOthers.isSome && skippedSender && afterA == 1),
+      ("websocket live: a request for a socket's route that does not ask to switch is answered 426 "
+        ++ "and joins nothing",
+        badUpgrade.status == 426 && afterBad == 0) ]
   catch e =>
     discard <| within 10000 running.stop
     throw e
 
-/-- On two loops whose push inboxes hold two, 64 pushes in one step pass `answers_max`, and the
-socket is broken rather than silently dropping frames. -/
+/-- On two loops whose sockets' mailboxes hold two pushes, 64 pushes in one step pass
+`mailbox_max`, and the socket is broken rather than silently dropping frames. -/
 def lostPush : Async (List (String × Bool)) := do
-  let running ← Http.serve (.websocket (roomHandler wsConfig) { answers_max := 2 })
+  let running ← Http.serve (roomApp wsConfig (hubConfig := { mailbox_max := 2 }))
       { port := 0, cores := 2 }
-  let name := "websocket live: a push past answers_max breaks the socket (on 2 loops)"
+  let name := "websocket live: a push past mailbox_max breaks the socket (on 2 loops)"
   let port := running.port
   try
     let (a, _) ← openPeer port (handshake (path := "/chat?greet=1"))
@@ -590,8 +607,8 @@ def lostPush : Async (List (String × Bool)) := do
     discard <| within 10000 running.stop
     throw e
 
-/-- `App.routerWebsocket` serves typed `Http.Router` routes and WebSockets with `.call` over one
-in-memory `Started` store on one port. -/
+/-- `App.serveEffect` serves typed routes and WebSockets with `.txn` over one in-memory store on one
+port. -/
 lanes_data structure WsHitRow where
   id : Int64
   n : Int64
@@ -628,8 +645,7 @@ def storeWs : Async (List (String × Bool)) := do
             (policy := { csrf := false, securityHeaders := false })
             (fun () () _ =>
               Http.Effect.RouteEff.ws
-                { config := { close_ms := 500 }
-                  origin := .allowAny
+                { origin := .allowAny
                   onConnect := pure (some ())
                   onMessage := fun () m =>
                     match m with
@@ -640,7 +656,8 @@ def storeWs : Async (List (String × Bool)) := do
                     | _ => ((), [.close 1003 "bad"]) } id)] } :
         Http.Effect.SubRouter (Db.QueryM WsHitDb) (Db.TxnM WsHitDb) Unit)
   let running ← Http.serve
-    (Http.App.serveEffect router (mem.effectBackendTxnM WsHitDb) (opts := { hub := some hub }))
+    (Http.App.serveEffect router (mem.effectBackendTxnM WsHitDb)
+      (opts := { hub := some hub, wsConfig := { close_ms := 500 } }))
     { port := 0, cores := 8 }
   let name := "websocket store: HTTP and WebSocket .txn share one DbM store across 8 cores"
   let port := running.port
@@ -661,22 +678,29 @@ def storeWs : Async (List (String × Bool)) := do
     discard <| within 10000 running.stop
     throw e
 
-/-- Live hardening checks: CSWSH Origin enforcement, handler 503 closing cleanly without spinning,
-`onClose` running before `hub.leave`, and startup failure stopping Hub cleanly without FD leaks. -/
+def hardRouter (origin : OriginPolicy) : Http.Effect.EffectRouter RoomQ RoomQ :=
+  Http.Effect.EffectRouter.empty.mount (U := Unit) {
+    endpoints := [
+      Http.Effect.Endpoint.eff "ws" (Http.TypedRoute.get (.seg "ws"))
+        (policy := { csrf := false, securityHeaders := false })
+        fun () () ctx =>
+          let ep : Http.Effect.WsEndpoint RoomQ RoomQ Unit := {
+            origin
+            onConnect := fun () => some ()
+            onOpen := fun () => [.subscribe "room"]
+            onMessage := fun () m => ((), [.send m])
+            onDisconnect := fun () => [.subscribe "leaked"] }
+          if ep.checkOrigin ctx.routerOrigin ctx.request then Http.Effect.RouteEff.wsUpgrade ep
+          else .pure (Http.formatError ctx.request 403 "websocket origin forbidden")] }
+
+/-- Live hardening checks: CSWSH Origin enforcement, `onDisconnect` running before `hub.leave`, and
+startup failure stopping Hub cleanly without FD leaks. -/
 def hardeningLive : Async (List (String × Bool)) := do
   let hub ← Http.Hub.new
-  let handler : WebSocket.Handler Unit Empty Empty := {
-    wants := (·.path == ["ws"])
-    config := { close_ms := 500, poll_ms := 20 }
-    origin := .exact "https://app.example"
-    onOpen := fun _ _ => .ok { state := (), actions := [.subscribe "room"] }
-    onMessage := fun _ _ m =>
-      match m with
-      | .text "boom503" => .error (.text "busy\n" 503)
-      | _ => .ok ((), [.send m])
-    onClose := fun _ _ _ => [.subscribe "leaked"]
-  }
-  let running ← Http.serve (.websocket handler { hub := some hub }) { port := 0, cores := 2 }
+  let app (hub : Http.Hub) : Http.App :=
+    Http.App.serveEffect (hardRouter (.exact "https://app.example")) roomBackend
+      { hub := some hub, wsConfig := { close_ms := 500 } }
+  let running ← Http.serve (app hub) { port := 0, cores := 2 }
   let port := running.port
   try
     -- Missing, mismatched, or duplicate Origin must be refused with 403.
@@ -691,24 +715,23 @@ def hardeningLive : Async (List (String × Bool)) := do
         ++ "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n"
         ++ "Origin: https://app.example\r\nOrigin: https://evil.example\r\n\r\n"
     let (_, dupOrigHead) ← openPeer port dupOrigHandshake
-    -- Matching Origin succeeds; handler returning 503 closes socket cleanly; onClose cannot leak hub sub.
+    -- Matching Origin succeeds; what onDisconnect subscribes to does not outlive the socket.
     let okHandshake :=
       "GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
         ++ "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n"
         ++ "Origin: https://app.example\r\n\r\n"
     let (p, okHead) ← openPeer port okHandshake
-    p.send .text "boom503".toUTF8
-    let closed ← p.until (·.opcode == .close)
+    p.send .text "echo".toUTF8
+    let echoed ← p.until (isText "echo")
+    let joined ← hub.subscriberCount "room"
     p.send .close (closePayload 1000 "ack")
+    let closed ← p.until (·.opcode == .close)
     Std.Async.sleep (.ofNat 100)
     let leakedSubs ← hub.subscriberCount "leaked"
     let roomSubs ← hub.subscriberCount "room"
-    -- Default standalone handler (`origin := .inherit`) must fail closed with 403.
-    let defaultHandler : WebSocket.Handler Unit Empty Empty := {
-      wants := (·.path == ["ws"])
-      onOpen := fun _ _ => .ok { state := () }
-      onMessage := fun _ _ _ => .ok ((), []) }
-    let defServer ← Http.serve (.websocket defaultHandler) { port := 0, cores := 1 }
+    -- An endpoint whose origin is `.inherit` under a router with no origin fails closed with 403.
+    let defServer ← Http.serve (Http.App.serveEffect (hardRouter .inherit) roomBackend)
+      { port := 0, cores := 1 }
     let (_, defHead) ← openPeer defServer.port okHandshake
     discard <| within 10000 defServer.stop
     -- Startup failure on an already-bound port must stop its Hub cleanly and leak zero FDs.
@@ -718,7 +741,7 @@ def hardeningLive : Async (List (String × Bool)) := do
     let fdsBefore ← fdCount
     let failHub ← Http.Hub.new
     let failed ← try
-      let dup ← Http.serve (.websocket handler { hub := some failHub }) { port, cores := 2 }
+      let dup ← Http.serve (app failHub) { port, cores := 2 }
       dup.stop
       pure false
     catch _ =>
@@ -727,18 +750,137 @@ def hardeningLive : Async (List (String × Bool)) := do
     let fdsAfter ← fdCount
     discard <| within 10000 running.stop
     return [
-      ("websocket: Origin policy refuses missing/cross-origin/duplicate upgrades and standalone default fails closed",
+      ("websocket: Origin policy refuses missing/cross-origin/duplicate upgrades and an inherited origin that is unset fails closed",
         noOrigHead.startsWith "HTTP/1.1 403" && badOrigHead.startsWith "HTTP/1.1 403"
           && dupOrigHead.startsWith "HTTP/1.1 403" && defHead.startsWith "HTTP/1.1 403"
           && okHead.startsWith "HTTP/1.1 101"),
-      ("websocket: handler 503 closes socket without spinning and onClose runs before hub.leave",
-        closed.isSome && leakedSubs == 0 && roomSubs == 0),
+      ("websocket: onDisconnect runs before hub.leave, so what it subscribes to does not outlive the socket",
+        echoed.isSome && joined == 1 && closed.isSome && leakedSubs == 0 && roomSubs == 0),
       ("websocket: startup failure stops Hub safely without FD leak",
         failed && !pubAfterFail && fdsAfter ≤ fdsBefore + 2)
     ]
   catch e =>
     discard <| within 10000 running.stop
     throw e
+
+/-! ### A socket's correlated calls, in `Loopback` and on a loop -/
+
+def callsRouter (gate : Http.GateConfig) : Http.Effect.EffectRouter RoomQ RoomQ :=
+  Http.Effect.EffectRouter.empty.mount (U := Unit) {
+    endpoints := [
+      Http.Effect.Endpoint.eff "calls" (Http.TypedRoute.get (.seg "calls"))
+        (policy := { csrf := false, securityHeaders := false })
+        fun () () _ =>
+          Http.Effect.RouteEff.wsUpgrade (S := Unit) {
+            origin := .allowAny
+            gate
+            onConnect := fun () => some ()
+            onMessage := fun () m => ((), match m with
+              | .text "q" => [.query 7 (fun () => "done") fun
+                | .ok s => [.text s]
+                | .aborted e | .failed e | .unknown e => [.text e]]
+              | .text "t" => [.txn 8 (fun () => "stored") fun
+                | .ok s => [.text s]
+                | .aborted e | .failed e | .unknown e => [.text e]]
+              | m => [.send m]) }] }
+
+/-- What `Loopback` has a socket of `callsRouter gate` sent for `messages`. -/
+def callsLoopback (gate : Http.GateConfig) (messages : List String) : List String :=
+  let lb : Http.Effect.Loopback RoomQ RoomQ Unit := {
+    router := callsRouter gate
+    runQuery := fun _ _ q => .ok (q ())
+    runCmd := fun _ _ db c => .ok (c (), db, 0)
+    db := () }
+  match lb.openWs { method := .get, path := ["calls"] } with
+  | .error _ => ["refused"]
+  | .ok (lb, ws) =>
+    let (_, ws) := messages.foldl (init := (lb, ws)) fun (lb, ws) m => lb.sendWsMessage ws (.text m)
+    ws.sent.map fun | .text t => t | .binary _ => "binary"
+
+/-- What a socket of `callsRouter gate` served on a loop is sent for `messages`. -/
+def callsServed (gate : Http.GateConfig) (messages : List String) : Async (List String) := do
+  let running ← Http.serve (Http.App.serveEffect (callsRouter gate) roomBackend) { port := 0, cores := 1 }
+  try
+    let (p, _) ← openPeer running.port (handshake (path := "/calls"))
+    for m in messages do p.send .text m.toUTF8
+    p.send .text "end".toUTF8
+    let got ← p.texts "end" 16
+    discard <| within 10000 running.stop
+    return got
+  catch e =>
+    discard <| within 10000 running.stop
+    throw e
+
+/-- A store that holds each call while `holding` is set, and answers those held at the tick after
+`release` is; it notes the calls cancelled. -/
+def heldBackend (holding release : IO.Ref Bool) (cancelled : IO.Ref (Array Http.ReqId)) :
+    Http.Cores.EffectBackend RoomQ RoomQ String where
+  State := IO.Ref (Array (BaseIO Unit))
+  openCore := fun _ => IO.mkRef #[]
+  driver := fun held => {
+    query := fun _ _ q onDone => do
+      if ← holding.get then held.modify (·.push (onDone (.ok (q ())))) else onDone (.ok (q ()))
+    txn := fun _ _ c onDone => onDone (.ok (c ()))
+    cancel := fun id => cancelled.modify (·.push id)
+    tick := do
+      if ← release.get then
+        for answer in ← held.modifyGet fun h => (h, #[]) do answer }
+
+/-- On a loop a socket's calls are admitted, refused, completed and expired as `Effect.WsCalls`
+decides, which is what `Loopback` runs: the transcripts are the same, and a call past its deadline
+is cancelled and its late result dropped. -/
+def callsLive : Async (List (String × Bool)) := do
+  let none_ : Http.GateConfig := { maxPending := 0 }
+  let open_ : Http.GateConfig := {}
+  let busy ← callsServed none_ ["q", "t", "hi"]
+  let served ← callsServed open_ ["q", "t", "hi"]
+  let gate : Http.GateConfig := { maxPending := 1, requestTimeout_ms := 100 }
+  let holding ← IO.mkRef false
+  let release ← IO.mkRef false
+  let cancelled ← IO.mkRef #[]
+  let running ← Http.serve
+    (Http.App.serveEffect (callsRouter gate) (heldBackend holding release cancelled))
+    { port := 0, cores := 1 }
+  let expired ← try
+    let (p, _) ← openPeer running.port (handshake (path := "/calls"))
+    p.send .text "open".toUTF8
+    let opened ← p.until (isText "open")
+    holding.set true
+    p.send .text "q".toUTF8
+    p.send .text "q".toUTF8
+    let refused ← p.until (isText "ws-busy:7")
+    Async.sleep 400
+    p.send .text "q".toUTF8
+    p.send .text "held".toUTF8
+    let held ← p.until (isText "held")
+    holding.set false
+    release.set true
+    p.send .text "end".toUTF8
+    let after ← p.texts "end" 16
+    discard <| within 10000 running.stop
+    pure (opened.isSome && refused.isSome && held.isSome && after == ["done", "end"]
+      && (← cancelled.get).size == 1)
+  catch e =>
+    discard <| within 10000 running.stop
+    throw e
+  -- The same sequence, as the one machine both run decides it.
+  let (first, c1) := Http.Effect.WsCalls.admit gate 0 {} 7
+  let (second, c2) := c1.admit gate 1 7
+  let (due, c3) := c2.expire 100
+  let (late, _) := c3.complete 7
+  let (third, c4) := c3.admit gate 400 7
+  let (delivered, c5) := c4.complete 7
+  return [
+    ("websocket calls: a socket whose gate admits no call is told ws-busy for each, on a loop as in Loopback",
+      busy == ["ws-busy:7", "ws-busy:8", "hi", "end"]
+        && busy.dropLast == callsLoopback none_ ["q", "t", "hi"]),
+    ("websocket calls: an admitted call's result reaches its socket, on a loop as in Loopback",
+      served == ["done", "stored", "hi", "end"]
+        && served.dropLast == callsLoopback open_ ["q", "t", "hi"]),
+    ("websocket calls: on a loop a call under an id in flight is refused, one past its deadline is "
+      ++ "cancelled and its late result dropped, and its id is admitted again", expired),
+    ("websocket calls: WsCalls decides that same sequence so",
+      first && !second && due == [7] && !late && third && delivered && c5.inFlight.isEmpty) ]
 
 /-- `App.serveEffect` serves typed HTTP routes, `liveQuery`, and `WsEndpoint` on one port, sharing
 the `DbM` store across cores and inheriting `subRouter.auth.origin` for WebSocket CSWSH protection. -/
@@ -904,7 +1046,7 @@ def hubIsolationAndBounds : Async (List (String × Bool)) := do
 
 def live : Async (List (String × Bool)) := do
   return (← liveOn "on 2 loops" onLoops) ++ (← deaf "on 2 loops" smallOnLoops) ++ (← pushed)
-    ++ (← lostPush) ++ (← storeWs) ++ (← hardeningLive) ++ (← routerWsLive)
+    ++ (← lostPush) ++ (← storeWs) ++ (← hardeningLive) ++ (← callsLive) ++ (← routerWsLive)
     ++ (← hubIsolationAndBounds)
 
 end LanesTests.WebSocket

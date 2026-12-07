@@ -16,6 +16,9 @@ Soundness theorems for `Lanes.Http.Effect.EffectRouter`:
 - `methodNotAllowed_405` (`405` + `Allow` on unmatched method with matching path),
 - `trailingSlash_redirect_308` (`308` redirect preserving query under `.redirect` policy),
 - `ws_origin_fail_closed` (browser WebSocket upgrades with `.inherit` and unset origin fail closed),
+- `WsCalls.admit_bounded`, `admit_full`, `admit_duplicate`, `complete_absent`, `expire_kept`,
+  `expire_due` (a socket's correlated DB calls are bounded, refused when full, and dropped once
+  expired),
 - `forall_routes` and `forall_routes_auth_pure` proof combinators eliminating positional `rcases`.
 -/
 
@@ -75,6 +78,72 @@ theorem ws_origin_fail_closed {S : Type} (ep : WsEndpoint Q Cmd S E) (req : Requ
     (hinh : ep.origin = .inherit) :
     ep.checkOrigin none req = false := by
   simp [WsEndpoint.checkOrigin, hinh, WebSocket.OriginPolicy.resolve]
+
+namespace WsCalls
+
+/-- A socket never has more than `gate.maxPending` calls in flight. -/
+theorem admit_bounded (gate : GateConfig) (now_ms : Nat) (calls : WsCalls) (corrId : ReqId)
+    (h : calls.inFlight.length ≤ gate.maxPending) :
+    (admit gate now_ms calls corrId).2.inFlight.length ≤ gate.maxPending := by
+  unfold admit
+  split
+  · exact h
+  · next hc =>
+    simp only [Bool.or_eq_true, decide_eq_true_eq, not_or, Nat.not_le] at hc
+    simp only [List.length_cons]
+    omega
+
+/-- With `gate.maxPending` calls in flight, the next is refused and nothing changes. -/
+theorem admit_full (gate : GateConfig) (now_ms : Nat) (calls : WsCalls) (corrId : ReqId)
+    (h : gate.maxPending ≤ calls.inFlight.length) :
+    admit gate now_ms calls corrId = (false, calls) := by
+  simp [admit, h]
+
+/-- A call under an id already in flight is refused and nothing changes. -/
+theorem admit_duplicate (gate : GateConfig) (now_ms : Nat) (calls : WsCalls) (corrId : ReqId)
+    (h : calls.has corrId = true) : admit gate now_ms calls corrId = (false, calls) := by
+  simp [admit, h]
+
+/-- An admitted call is in flight, due `gate.requestTimeout_ms` after it was admitted. -/
+theorem admit_inFlight (gate : GateConfig) (now_ms : Nat) (calls : WsCalls) (corrId : ReqId)
+    (h : (admit gate now_ms calls corrId).1 = true) :
+    (admit gate now_ms calls corrId).2.inFlight
+      = (corrId, now_ms + gate.requestTimeout_ms) :: calls.inFlight := by
+  unfold admit at h ⊢
+  split
+  · simp_all
+  · rfl
+
+/-- The result of a call not in flight is dropped and nothing changes. -/
+theorem complete_absent (calls : WsCalls) (corrId : ReqId) (h : calls.has corrId = false) :
+    complete calls corrId = (false, calls) := by
+  simp [complete, h]
+
+/-- A call completes once: after its result is delivered it is in flight no more. -/
+theorem complete_once (calls : WsCalls) (corrId : ReqId) :
+    (complete calls corrId).2.has corrId = false := by
+  unfold complete
+  split
+  · simp [has]
+  · next h => simpa using h
+
+/-- Expiry keeps exactly the calls whose deadline has not passed. -/
+theorem expire_kept (now_ms : Nat) (calls : WsCalls) (e : ReqId × Nat) :
+    e ∈ (expire now_ms calls).2.inFlight ↔ e ∈ calls.inFlight ∧ now_ms < e.2 := by
+  simp [expire, List.partition_eq_filter_filter, Nat.not_le]
+
+/-- Expiry names exactly the calls whose deadline has passed. -/
+theorem expire_due (now_ms : Nat) (calls : WsCalls) (corrId : ReqId) :
+    corrId ∈ (expire now_ms calls).1 ↔ ∃ due_ms, (corrId, due_ms) ∈ calls.inFlight ∧ due_ms ≤ now_ms := by
+  simp [expire, List.partition_eq_filter_filter]
+
+/-- Expiry never puts more calls in flight. -/
+theorem expire_bounded (now_ms : Nat) (calls : WsCalls) :
+    (expire now_ms calls).2.inFlight.length ≤ calls.inFlight.length := by
+  simp only [expire, List.partition_eq_filter_filter]
+  exact List.length_filter_le _ _
+
+end WsCalls
 
 namespace EffectRouter
 

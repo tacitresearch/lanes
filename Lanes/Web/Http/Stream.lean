@@ -8,21 +8,13 @@ public import Lanes.Web.Http.ReadRequest
 public import Lanes.Web.Http.WireSpec
 
 /-!
-What a streamed request or response is to the system behind the gate. A system sees each piece
-of a request body, and is asked for each part of a response, as a request of its own through the
-gate, so that pieces and parts take the path the request took, in its order, each with an id, a
-deadline and the gate's bound.
+Streamed bodies: the system is handed a request that streams by its head, then each piece of its
+body, and is asked for each part of its response (`Conn.Action.piece`, `Conn.Action.pull`).
 
-- A **piece** repeats the head of the request it belongs to, with the piece's bytes as its body.
-  The system answers it to say it has taken it: `503` asks for it again later, any other status
-  of 300 or more refuses the rest of the body.
-- A **pull** repeats the head too and asks for the next part of the response. The system answers
-  it with a part (`Response.part`), with nothing yet (`Response.nothing`), or with the end
-  (`Response.finished`).
-
-Both carry headers whose names are not tokens, which no request read from a client has, and
-the server tags each with the id its head entered the system with (`Stream.tag`), so that the
-system knows which request it belongs to.
+- A **piece** is answered to say the system has taken it: `503` asks for it again later, any
+  other status of 300 or more refuses the rest of the body.
+- A **pull** is answered with a part (`Response.part`), with nothing yet (`Response.nothing`), or
+  with the end (`Response.finished`).
 -/
 
 @[expose] public section
@@ -37,63 +29,6 @@ inductive Mode where
   | bytes
   | events
   deriving DecidableEq, Repr
-
-def kindName : String := ":stream"
-def indexName : String := ":index"
-def afterName : String := ":after"
-def headName : String := ":head"
-
-inductive Msg where
-  | piece (head : Nat) (index : Nat) (data : ByteArray) (last : Bool)
-  | pull (head : Nat) (index : Nat) (after : Option String)
-  | abort (head : Nat)
-  deriving DecidableEq, Repr
-
-/-- Typed stream callback event passed directly between `Cores`, `Live`, and routers without
-colon-header encoding. -/
-inductive Event where
-  | pull (head : Request) (headId : Nat) (index : Nat) (after : Option String)
-  | piece (head : Request) (headId : Nat) (index : Nat) (data : ByteArray) (last : Bool)
-  | abort (head : Request) (headId : Nat)
-  deriving Repr
-
-/-- Piece `index` of the body of the request whose head is `head`. -/
-def piece (head : Request) (index : Nat) (data : ByteArray) (last : Bool) : Request :=
-  { head with
-    headers := (kindName, if last then "last" else "piece") :: (indexName, toString index)
-      :: head.headers
-    body := data }
-
-/-- A call for part `index` of the response to `head`, after the event `after` if one was sent. -/
-def pull (head : Request) (index : Nat) (after : Option String) : Request :=
-  { head with
-    headers := (kindName, "pull") :: (indexName, toString index)
-      :: ((after.map (afterName, ·)).toList ++ head.headers)
-    body := .empty }
-
-/-- The peer disconnected before finishing the streamed body of `head`. -/
-def abort (head : Request) : Request :=
-  { head with headers := (kindName, "abort") :: head.headers, body := .empty }
-
-/-- A piece, pull or abort of the request whose head entered the system with the id `head`. -/
-def tag (r : Request) (head : Nat) : Request :=
-  { r with headers := (headName, toString head) :: r.headers }
-
-/-- What a request handed to the system is, if it is a piece, pull or abort. -/
-def msg? (r : Request) : Option Msg := do
-  let head ← (r.headers.lookup headName).bind decimal?
-  match r.headers.lookup kindName with
-  | some "abort" => some (.abort head)
-  | some "piece" =>
-    let index ← (r.headers.lookup indexName).bind decimal?
-    some (.piece head index r.body false)
-  | some "last" =>
-    let index ← (r.headers.lookup indexName).bind decimal?
-    some (.piece head index r.body true)
-  | some "pull" =>
-    let index ← (r.headers.lookup indexName).bind decimal?
-    some (.pull head index (r.headers.lookup afterName))
-  | _ => none
 
 /-- How the system answers a pull. -/
 inductive Part where

@@ -36,6 +36,9 @@ structure ServerConfig where
   inflight_max : Nat := 16
   /-- Connections open at once. One more is closed as soon as it is accepted. -/
   connections_max : Nat := 1024
+  /-- Connections accepted in one wake of the acceptor, or of a core's own listener (`reusePort`),
+  at most. -/
+  accepts_max : Nat := 256
   /-- Calls of work in IO, a request's `arrive` among them, that wait or run at once; one more is
   refused (a request answered `503` before its work begins). -/
   offload_max : Nat := 64
@@ -57,10 +60,14 @@ structure ServerConfig where
   system in pieces, and the answer may open a response whose parts the system gives one at a
   time. -/
   streams : Option (Request → Bool) := none
-  /-- Legacy pull hook taking a tagged `Request` (kept for existing tests). Prefer `onPull`. -/
-  pulled : Option (Request → BaseIO (Option Response)) := none
-  /-- Typed pull hook `(head, headId, index, after) → Option Response` without colon-header encoding. -/
+  /-- Answers a pull `(head, headId, index, after)` of a streamed response. `none`, from the hook or
+  for want of one, cuts the response short. -/
   onPull : Option (Request → Nat → Nat → Option String → BaseIO (Option Response)) := none
+  /-- Takes a piece `(head, headId, index, data, last)` of a streamed request body
+  (`Response.taken`, or a refusal). Without it the body of a request that streams is refused. -/
+  onPiece : Option (Request → Nat → Nat → ByteArray → Bool → BaseIO Response) := none
+  /-- Called when the peer leaves before the streamed body of `headId` is whole. -/
+  onAbort : Option (Nat → BaseIO Unit) := none
   /-- Called immediately when a streamed response closes or its client disconnects (`headId`). -/
   onStreamClose : Option (Nat → BaseIO Unit) := none
   piece_max : Nat := 65536

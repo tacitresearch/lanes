@@ -136,7 +136,7 @@ def countOn (db : Database) : IO (Bool × Nat × String) := do
   let at_ := server.port
   let counted ← get at_ "count"
   server.stop.block
-  return (server.offloaded.isNone && server.cores == 1, counted)
+  return (server.cores == 1, counted)
 
 def countWith (cfg : Postgres.Client.Config) : IO (Bool × Nat × String) := do
   countOn ({ pool := ← Pool.new cfg { max := 2 } } : Database)
@@ -216,7 +216,7 @@ def live : IO (List (String × Bool)) := do
   let server ← Http.serve (App.serveEffect asksRouter (db.effectBackendTxnM PgStoreDb))
     { port := 0, cores := 1, offload_max := 0 }
   let at_ := server.port
-  let served := server.offloaded.isNone && server.cores == 1
+  let served := server.cores == 1
   let added ← get at_ "add"
   let counted ← get at_ "count"
   let mode ← get at_ "mode"
@@ -243,7 +243,7 @@ def live : IO (List (String × Bool)) := do
     { port := 0, cores := 1, offload_max := 0 }
   let at_ := server.port
   let onLoop ← get at_ "none"
-  let servedNone := server.offloaded.isNone && server.cores == 1
+  let servedNone := server.cores == 1
   server.stop.block
   return (← named host port) ++ [
     ("postgres on a loop: a store in the clear at an address is served on a loop",

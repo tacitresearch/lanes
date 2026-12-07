@@ -111,6 +111,8 @@ structure Core (α : Type) (up : Upgrade) where
   feed : UInt32
   /-- Optional per-core `SO_REUSEPORT` listening socket when `config.reusePort` is active. -/
   listener : Option UInt32 := none
+  /-- The listener may hold more connections than the last `acceptDirect` took. -/
+  acceptMore : IO.Ref Bool
   shared : Shared
   dealt : IO.Ref Nat
   left : IO.Ref Nat
@@ -240,25 +242,14 @@ def enterAs (core : Core α up) (request : Request) (answer : ReqId → Response
     BaseIO ReqId :=
   core.enterPrepared (core.dispatch.prepare request) answer
 
-def enter (core : Core α up) (request : Request) (answer : Response → BaseIO Unit) :
-    BaseIO ReqId :=
-  core.enterAs request fun _ => answer
-
 /-! ## Upgraded protocol (WebSocket) handling with rc = 1 take-out-of-map -/
 
-/-- Deliver a typed upstream message from protocol `id` directly to `behind.onUpgrade` (zero colon headers). -/
+/-- Deliver a message from protocol `id` to `behind.onUpgrade`. -/
 def protoDeliver (core : Core α up) (id : ReqId) (index : Nat) (msg : Upgrade.Incoming) :
     BaseIO Unit := do
   let who : Who :=
     { handle := ⟨0, 0⟩, seq := 0, kind := .whole, proto := some (id, index) }
   core.behind.onUpgrade id msg fun response =>
-    core.todo (.answer who response)
-
-/-- Legacy fallback for protocols emitting `Upgrade.Action.submit`. -/
-def protoSubmit (core : Core α up) (id : ReqId) (index : Nat) (request : Request) : BaseIO Unit := do
-  let who : Who :=
-    { handle := ⟨0, 0⟩, seq := 0, kind := .whole, proto := some (id, index) }
-  discard <| core.enter { Stream.tag request id with arrived_ms := ← core.wall_ms.get } fun response =>
     core.todo (.answer who response)
 
 /-- Tell the protocol `event` with no socket to write to: takes `Proto` out of `core.protos` via
@@ -273,7 +264,6 @@ def protoAlone (core : Core α up) (id : ReqId) (event : Upgrade.Event) : BaseIO
   for action in actions do
     match action with
     | .deliver index msg => core.protoDeliver id index msg
-    | .submit index request => core.protoSubmit id index request
     | .write _ | .close => pure ()
 
 /-- The socket of a switched connection broke: the protocol is told, and the connection closes
@@ -299,7 +289,6 @@ def protoOnce (core : Core α up) (socket : UInt32) (line : Line) (event : Upgra
     match action with
     | .write b => bytes := if bytes.isEmpty then b else bytes ++ b
     | .deliver index msg => core.protoDeliver id index msg
-    | .submit index request => core.protoSubmit id index request
     | .close => closing := true
   let line := { line with closing }
   if bytes.isEmpty then return line
@@ -369,22 +358,20 @@ def broke (core : Core α up) (line : Line) : BaseIO Line := do
   let (conn, actions) := Conn.step core.conn (← core.now_ms.get) conn .broken
   for action in actions do
     match Streaming.ask heads action with
-    | .notify request =>
-      discard <| core.enter { request with arrived_ms := ← core.wall_ms.get, peerAddr := peer } fun _ => pure ()
-    | .front .. | .enter .. | .write _ | .close => pure ()
+    | .abort headId => if let some told := core.config.onAbort then told headId
+    | .front .. | .enter .. | .piece .. | .pull .. | .write _ | .close => pure ()
   return { conn, use, front, tls, farewell, readable := hungUp && !ended, hungUp, ended,
            closing := true, proto, streamId := none, peer }
 
-/-- Extract `(head, after)` directly from the front `Conn.Slot.stream` without colon-header parsing. -/
-private def frontStreamHead (conn : Conn) (fallback : Request) : Request × Option String :=
-  match conn.slots with
-  | .stream o :: _ => (o.head, o.after)
-  | .asked .. :: _ | .ready _ :: _ | .opened .. :: _ | .upgrading _ :: _ | .switched .. :: _ | [] =>
-    (fallback, none)
+/-- The answer to a pull no `ServerConfig.onPull` answers: the response is cut short. -/
+def unpulled : Response := .text "no one answers this stream\n" 500
+
+/-- The answer to a piece no `ServerConfig.onPiece` takes: the rest of the body is refused. -/
+def untaken : Response := .text "a streamed body is not taken here\n" 400
 
 /-- Tell the connection `event` and perform each resulting action. Stream and WebSocket heads
-flow through `Ops.observe` so they receive real access logs, request IDs, and metrics; live
-pulls use typed `onPull` without colon-header parsing. -/
+flow through `Ops.observe` so they receive real access logs, request IDs, and metrics; pulls,
+pieces and aborts go to `ServerConfig.onPull`, `onPiece` and `onAbort`, never through the gate. -/
 def step (core : Core α up) (socket : UInt32) (line : Line) (event : Conn.Event) : BaseIO Line := do
   let ⟨conn, use, front, tls, farewell, out, sent, waiting_ms, readable, hungUp, ended, closing,
        lingerUntil_ms, heads, _, proto, streamId, peer⟩ := line
@@ -409,53 +396,38 @@ def step (core : Core α up) (socket : UInt32) (line : Line) (event : Conn.Event
       let who : Who := { handle, seq, kind := .whole }
       front { request with arrived_ms := ← core.wall_ms.get, peerAddr := peer } fun response =>
         core.todo (.answer who response)
-    | .enter seq kind request =>
-      let arrived ← core.wall_ms.get
-      let request := { request with arrived_ms := arrived, peerAddr := peer }
-      let who : Who := { handle, seq, kind }
-      let answered ← match kind with
-        | .pull index =>
-          let (rawHead, after) := frontStreamHead conn request
-          let headId := (heads.lookup seq).getD 0
-          let headWithTime := { rawHead with arrived_ms := arrived, peerAddr := peer }
-          match core.config.onPull with
-          | some pullFn =>
-            match ← pullFn headWithTime headId index after with
-            | some resp => pure (some resp)
-            | none =>
-              match core.config.pulled with
-              | some ask => ask request
-              | none => pure none
-          | none =>
-            match core.config.pulled with
-            | some ask => ask request
-            | none => pure none
-        | .whole | .head | .piece _ => pure none
-      if let some response := answered then
+    | .enter seq request =>
+      let request := { request with arrived_ms := ← core.wall_ms.get, peerAddr := peer }
+      let who : Who := { handle, seq, kind := .head }
+      let wants := up.wants request
+      let observed ← core.ops.observe request fun response =>
         core.todo (.answer who response)
-        continue
-      let wants := kind == .head && up.wants request
-      let deliverAnswer : ReqId → Response → BaseIO Unit ←
-        if kind == .head then
-          let observed ← core.ops.observe request fun response =>
-            core.todo (.answer who response)
-          pure fun id response => do
-            if wants && response.status == 101 then
-              core.protos.modify (·.insert id { state := up.start (← core.now_ms.get) request response, handle })
-              core.publish
-              -- Also record access log/metrics for the 101 upgrade before handing to Conn.
-              let observedUp ← core.ops.observe request fun r =>
-                core.todo (.answer { who with upgrading := some id } r)
-              observedUp response
-            else
-              observed response
+      let deliverAnswer : ReqId → Response → BaseIO Unit := fun id response => do
+        if wants && response.status == 101 then
+          core.protos.modify (·.insert id { state := up.start (← core.now_ms.get) request response, handle })
+          core.publish
+          -- Also record access log/metrics for the 101 upgrade before handing to Conn.
+          let observedUp ← core.ops.observe request fun r =>
+            core.todo (.answer { who with upgrading := some id } r)
+          observedUp response
         else
-          pure fun _ response => core.todo (.answer who response)
+          observed response
       let id ← core.enterAs request deliverAnswer
-      heads := heads.after conn.written id (.enter seq kind request)
+      heads := heads.after conn.written id (.enter seq request)
       if wants then proto := some id
-    | .notify request =>
-      discard <| core.enter { request with arrived_ms := ← core.wall_ms.get, peerAddr := peer } fun _ => pure ()
+    | .pull seq index headId head after =>
+      let head := { head with arrived_ms := ← core.wall_ms.get, peerAddr := peer }
+      let response ← match core.config.onPull with
+        | some pull => pure ((← pull head headId index after).getD unpulled)
+        | none => pure unpulled
+      core.todo (.answer { handle, seq, kind := .pull index } response)
+    | .piece seq index headId head data last =>
+      let head := { head with arrived_ms := ← core.wall_ms.get, peerAddr := peer }
+      let response ← match core.config.onPiece with
+        | some take => take head headId index data last
+        | none => pure untaken
+      core.todo (.answer { handle, seq, kind := .piece index } response)
+    | .abort headId => if let some told := core.config.onAbort then told headId
     | .write b => bytes := if bytes.isEmpty then b else bytes ++ b
     | .close => closing := true
   let line : Line ← if bytes.isEmpty then
@@ -695,15 +667,17 @@ def fed (core : Core α up) : BaseIO Unit := do
     if socket == Loop.failed || socket == Loop.ended then break
     core.admitSocket socket
 
-/-- Direct `SO_REUSEPORT` acceptance on this core's listener, enforcing `connections_max`. -/
-def acceptDirect (core : Core α up) (listener : UInt32) : BaseIO Unit := do
-  for _ in [0:256] do
-    if ← core.stopped.get then break
+/-- Direct `SO_REUSEPORT` acceptance on this core's listener, enforcing `connections_max`: at most
+`ServerConfig.accepts_max` connections. Whether more may wait, which the listener does not say
+again. -/
+def acceptDirect (core : Core α up) (listener : UInt32) : BaseIO Bool := do
+  for _ in [0:core.config.accepts_max] do
+    if ← core.stopped.get then return false
     let socket ← Loop.accept listener
-    if socket == Loop.failed then break
+    if socket == Loop.failed then return false
     if socket == Loop.unaccepted then
       core.ops.unaccepted
-      break
+      return false
     let allowed ← core.shared.reuseConns.modifyGet fun n =>
       if n < core.config.connections_max then (true, n + 1) else (false, n)
     if allowed then
@@ -712,6 +686,7 @@ def acceptDirect (core : Core α up) (listener : UInt32) : BaseIO Unit := do
     else
       core.ops.refused
       Loop.close socket
+  return true
 
 /-! ## Single gate, wake-pipe SSE pushes, and loop execution -/
 
@@ -724,7 +699,6 @@ def lost (core : Core α up) (id : ReqId) : BaseIO Unit := do
   if (← core.protos.get).contains id then core.protoEvent id .broken
 
 def received (core : Core α up) (answer : ReqId × Response) : BaseIO Unit := do
-  if (← core.protos.get).contains answer.1 then return ← core.protoEvent answer.1 (.pushed answer.2)
   let acts ← core.pending.modifyGet fun pending =>
     let (pending, acts) := Gate.Pending.receive (α := α) Gate.acts pending answer
     (acts, pending)
@@ -788,7 +762,7 @@ def drain (core : Core α up) : BaseIO Unit := do
 
 def ready (core : Core α up) (socket : UInt32) (flags : UInt64) : BaseIO Unit := do
   if socket == core.feed then return ← core.fed
-  if core.listener == some socket then return ← core.acceptDirect socket
+  if core.listener == some socket then return ← core.acceptMore.set (← core.acceptDirect socket)
   if socket == core.wake then
     repeat
       let got ← Loop.receive core.wake
@@ -887,6 +861,8 @@ def tick (core : Core α up) : BaseIO Unit := do
     let stillDue ← core.deadlineAt.modifyGet fun m =>
       if m[entry.value]? == some entry.due then (true, m.erase entry.value) else (false, m)
     if stillDue then core.expire entry.value
+  -- The listener is edge-triggered: connections it could not give are asked for again here.
+  if let some listener := core.listener then discard <| core.acceptDirect listener
   unless ← core.stopped.get do core.behind.tick
 
 def clock (core : Core α up) : BaseIO Unit := do
@@ -914,10 +890,13 @@ def run (core : Core α up) : BaseIO Unit := do
     let behindWake := (← core.behind.wakeAt).getD tickAt
     let timerWake := (← core.deadlines.get).nextDue?.getD tickAt
     let wakeAt := min behindWake timerWake
-    let wait := if again.isEmpty && !busy then min (wakeAt - now) (tickAt - now) else 0
+    let acceptMore ← core.acceptMore.modifyGet fun more => (more, false)
+    let wait := if again.isEmpty && !busy && !acceptMore then min (wakeAt - now) (tickAt - now) else 0
     events ← Loop.wait core.loop events (clampUInt32 wait)
     core.clock
     core.closedBatch.set ∅
+    if acceptMore then
+      if let some listener := core.listener then core.acceptMore.set (← core.acceptDirect listener)
     for handle in again do
       core.replayAgain handle
       core.drain
@@ -975,14 +954,12 @@ def start {α : Type} [DecidableEq α] (index cores : Nat) (config : ServerConfi
       wakeStream := shared.wakeStream
       lost := fun id => work.modify (·.push (.lost id))
       now_ms := now_ms.get, wall_ms := wall_ms.get
-      offload := offloadWith shared.phase shared.offloaded shared.jobs config.offload_max
-        config.gate.requestTimeout_ms stopped now_ms calls callDeadlines landed wake waker holders
       offloadCancellable := offloadCancellableWith shared.phase shared.offloaded shared.jobs
         config.offload_max config.gate.requestTimeout_ms stopped now_ms calls callDeadlines landed
         wake waker holders }
     let core : Core α (upgrade.getD .none) := {
       index, config, dispatch, loop, feed, listener, shared, dealt, left, slots, work, now_ms, wall_ms
-      active := ← IO.mkRef {}, streams := ← IO.mkRef {}, closedBatch := ← IO.mkRef ∅
+      active := ← IO.mkRef {}, streams := ← IO.mkRef {}, closedBatch := ← IO.mkRef ∅, acceptMore := ← IO.mkRef false
       protos := ← IO.mkRef {}
       conn := config.conn (upgrade.map (·.wants))
       gate := { config.gate with maxPending := config.perCoreMaxPending cores }

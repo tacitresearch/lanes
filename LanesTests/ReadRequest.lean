@@ -165,9 +165,8 @@ def smugglingTests : List (String × Bool) :=
       ["Host : a", "Host\t: a", "X-A : b", "Content-Length : 5", "Transfer-Encoding : chunked"].all
         fun l => refusedNow (head ["GET / HTTP/1.1", "Host: a", l] ++ rest)
           && refusedNow (head ["GET / HTTP/1.1", l, "Host: a"] ++ rest)),
-    ("read request: a header named as the server names a piece, a pull or a socket's message is refused",
-      [Stream.kindName, Stream.indexName, Stream.afterName, Stream.headName, WebSocket.kindName,
-        WebSocket.codeName].all fun name =>
+    ("read request: a header whose name starts with a colon is refused",
+      [":stream", ":head", ":websocket"].all fun name =>
           refusedNow (head (start ++ [name ++ ": 1"]) ++ rest)
             && refusedNow (head (start ++ ["X-A: b", name ++ ":1"]) ++ rest)),
     ("read request: a bare LF or CR in a head is refused",

@@ -38,7 +38,8 @@ Unified effect-algebra HTTP & WebSocket router (`Lanes.Http.Effect`):
   security headers + flash clearing (`finalizeResponse`), middleware, and error formatter, while
   preserving typed `TypedRoute.link` prefixes,
 - First-class typed WebSocket endpoints inheriting `AuthScheme`, CSWSH origin checks, DB
-  pre-upgrade authorization, `Gate.Pending` caps/timeouts, and call correlation IDs,
+  pre-upgrade authorization, and per-socket correlated DB calls admitted, completed and expired by
+  the one pure `WsCalls` machine that `Loopback` and production both run,
 - Automatic `405 Method Not Allowed` (`Allow`), `TrailingSlashPolicy` (`strict | strip | redirect`),
   `Accept` negotiation, trusted-proxy client resolution, single-pass multipart parsing, plain HTML
   `Form.overrideMethod`, and
@@ -294,9 +295,9 @@ def drain {Ext : Type → Type} (runExt : ∀ {β : Type}, Ext β → β) (src :
 
 end StreamSource
 
-/-- An effect produced by a first-class WebSocket endpoint on an incoming message or disconnect.
-Every DB call carries an explicit correlation id (`corrId : ReqId`) admitted through
-`Gate.Pending` and preserves all 4 `Db.Outcome E` outcomes. -/
+/-- An effect produced by a first-class WebSocket endpoint on open, on a message, or on disconnect.
+Every DB call carries an explicit correlation id (`corrId : ReqId`) admitted through `WsCalls`
+and preserves all 4 `Db.Outcome E` outcomes. -/
 inductive WsAction (Q : Type → Type u) (Cmd : Type → Type v) (E : Type := String) :
     Type (max 1 u v) where
   | send (msg : WebSocket.Message)
@@ -304,24 +305,61 @@ inductive WsAction (Q : Type → Type u) (Cmd : Type → Type v) (E : Type := St
   | subscribe (topic : String)
   | unsubscribe (topic : String)
   | publish (topic : String) (msg : WebSocket.Message)
+  /-- Publish to every subscriber of `topic` except this socket. -/
+  | publishOthers (topic : String) (msg : WebSocket.Message)
   | query {β : Type} (corrId : ReqId) (q : Q β) (onResult : Db.Outcome E β → List WebSocket.Message)
   | txn {R : Type} (corrId : ReqId) (c : Cmd R) (onResult : Db.Outcome E R → List WebSocket.Message)
 
+/-- A socket's correlated DB calls in flight, each with its deadline. `Loopback` and production
+(`Lanes/Web/IO/Router.lean`) both decide admission, completion and expiry here. -/
+structure WsCalls where
+  /-- `(corrId, deadline_ms)` of each call in flight. -/
+  inFlight : List (ReqId × Nat) := []
+
+namespace WsCalls
+
+def has (calls : WsCalls) (corrId : ReqId) : Bool := calls.inFlight.any (·.1 == corrId)
+
+/-- Admit the call `corrId` at `now_ms`. `false`: `gate.maxPending` calls are in flight, or one
+under `corrId` is; the socket is told `wsBusy corrId`. -/
+def admit (gate : GateConfig) (now_ms : Nat) (calls : WsCalls) (corrId : ReqId) : Bool × WsCalls :=
+  if calls.has corrId || gate.maxPending ≤ calls.inFlight.length then (false, calls)
+  else (true, { inFlight := (corrId, now_ms + gate.requestTimeout_ms) :: calls.inFlight })
+
+/-- The call `corrId` has its result. `false`: it is no longer in flight (it expired), and its
+result is dropped. -/
+def complete (calls : WsCalls) (corrId : ReqId) : Bool × WsCalls :=
+  if calls.has corrId then (true, { inFlight := calls.inFlight.filter (·.1 != corrId) })
+  else (false, calls)
+
+/-- The calls whose deadline has passed at `now_ms`, which are in flight no more. -/
+def expire (now_ms : Nat) (calls : WsCalls) : List ReqId × WsCalls :=
+  let (due, keep) := calls.inFlight.partition (·.2 ≤ now_ms)
+  (due.map (·.1), { inFlight := keep })
+
+end WsCalls
+
+/-- What a socket is sent when its call `corrId` is not admitted. -/
+def wsBusy (corrId : ReqId) : WebSocket.Message := .text s!"ws-busy:{corrId}"
+
 /-- First-class typed WebSocket endpoint with per-connection typed state `S` executed inside
-`EffectRouter`, inheriting the owning `SubRouter`'s `AuthScheme`, CSWSH `OriginPolicy`,
-`GateConfig` caps/timeouts, and DB pre-upgrade authorization (`onConnect`). -/
+`EffectRouter`, inheriting the owning `SubRouter`'s `AuthScheme`, CSWSH `OriginPolicy`, and DB
+pre-upgrade authorization (`onConnect`). Session limits are the server's
+(`EffectOptions.wsConfig`). -/
 structure WsEndpoint (Q : Type → Type u) (Cmd : Type → Type v) (S : Type := String)
     (E : Type := String) : Type (max 1 u v) where
   subprotocol : Option String := none
-  config : WebSocket.Session.Config := {}
   /-- Origin policy for browser WebSocket upgrades; `.inherit` uses the owning `SubRouter`'s
   `auth.origin` and fails closed when unset. -/
   origin : WebSocket.OriginPolicy := .inherit
-  /-- Admission gate caps and timeouts for correlated DB calls issued over this socket. -/
+  /-- How many correlated DB calls this socket may have in flight, and how long each may take
+  (`WsCalls`). -/
   gate : GateConfig := {}
   /-- DB pre-upgrade authorization hook: `some initState` accepts the upgrade (`101`), `none`
   refuses with `403`. -/
   onConnect : Q (Option S)
+  /-- What the socket does once accepted, before any message: subscribe, greet. -/
+  onOpen : S → List (WsAction Q Cmd E) := fun _ => []
   /-- Pure per-message state transition receiving current state `S` and decoded WS message,
   returning updated state `S` and emitted `WsAction`s. -/
   onMessage : S → WebSocket.Message → S × List (WsAction Q Cmd E) := fun s _ => (s, [])
@@ -334,11 +372,9 @@ def WsEndpoint.stateless {Q : Type → Type u} {Cmd : Type → Type v} {E : Type
     (onMessage : String → WebSocket.Message → List (WsAction Q Cmd E))
     (onDisconnect : String → List (WsAction Q Cmd E) := fun _ => [])
     (subprotocol : Option String := none)
-    (config : WebSocket.Session.Config := {})
     (origin : WebSocket.OriginPolicy := .inherit)
     (gate : GateConfig := {}) : WsEndpoint Q Cmd String E where
   subprotocol := subprotocol
-  config := config
   origin := origin
   gate := gate
   onConnect := onConnect
@@ -353,6 +389,15 @@ def WsEndpoint.checkOrigin {Q : Type → Type u} {Cmd : Type → Type v} {S E : 
   | .allowAny => true
   | .exact orig => req.sameOrigin orig
   | .inherit => false
+
+/-- Whether `req` asks to switch to WebSocket. Only such a request may be answered `101`. -/
+def isWsUpgrade (req : Request) : Bool :=
+  req.method == .get && (req.header? "upgrade").any (·.toLower == "websocket")
+
+/-- The answer to a request for a WebSocket route that does not ask to switch, in `Loopback` and
+production alike: `onConnect` does not run and no socket is opened. -/
+def wsUpgradeRequired (post : Response → Response) : Response :=
+  post ((Response.text "upgrade required\n" 426).withHeader "upgrade" "websocket")
 
 /-- Shared pure WS `onConnect` outcome classifier used by BOTH `Loopback` and production
 `Web/IO/Router.lean`, guaranteeing identical status/CORS/security/middleware headers. -/
@@ -1143,16 +1188,14 @@ end EffectRouter
 
 /-! ## Pure deterministic `Loopback` executing `RouteEff` and stateful WS sessions -/
 
-/-- Pure deterministic WebSocket session state with existential per-connection typed state `State`,
-real `Gate.Pending` caps/timeouts, and correlated DB call tracking. -/
+/-- Pure deterministic WebSocket session state with existential per-connection typed state `State`
+and the socket's correlated DB calls (`WsCalls`). -/
 structure WsSession (Q : Type → Type u) (Cmd : Type → Type v) (E : Type := String) :
     Type (max 1 u v) where
   State : Type
   state : State
   endpoint : WsEndpoint Q Cmd State E
-  pending : Gate.Pending := {}
-  /-- Armed `(corrId, deadline_ms)` entries for in-flight correlated DB calls. -/
-  deadlines : List (ReqId × Nat) := []
+  calls : WsCalls := {}
   subscriptions : List String := []
   sent : List WebSocket.Message := []
   published : List (String × WebSocket.Message) := []
@@ -1194,34 +1237,35 @@ def atTime {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {
     (lb : Loopback Q Cmd Db Ext E) (now_ms : Nat) : Loopback Q Cmd Db Ext E :=
   { lb with now_ms := max lb.now_ms now_ms }
 
-def execEff {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E Db : Type} :
+def execEff {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E Db : Type}
+    (request : Request) :
     Loopback Q Cmd Db Ext E → RouteEff Q Cmd Ext E Response → Loopback Q Cmd Db Ext E × Response
   | lb, .pure resp => (lb, resp)
   | lb, .query q k =>
     let res := lb.runQuery lb.moment lb.db q
-    execEff lb (k res)
+    execEff request lb (k res)
   | lb, .liveQuery q topic k =>
     let res := lb.runQuery lb.moment lb.db q
     let tok : LiveToken := { topic, version := lb.liveVersion }
-    execEff { lb with liveVersion := lb.liveVersion + 1 } (k res (some tok))
+    execEff request { lb with liveVersion := lb.liveVersion + 1 } (k res (some tok))
   | lb, .txn c k =>
     let ids : Nat → Int64 := fun n => lb.nextId + Int64.ofNat n
     match lb.runCmd lb.moment ids lb.db c with
     | .ok (r, db', used) =>
-      execEff { lb with db := db', nextId := lb.nextId + Int64.ofNat used } (k (.ok r))
-    | .aborted e => execEff lb (k (.aborted e))
-    | .failed why => execEff lb (k (.failed why))
-    | .unknown why => execEff lb (k (.unknown why))
+      execEff request { lb with db := db', nextId := lb.nextId + Int64.ofNat used } (k (.ok r))
+    | .aborted e => execEff request lb (k (.aborted e))
+    | .failed why => execEff request lb (k (.failed why))
+    | .unknown why => execEff request lb (k (.unknown why))
   | lb, .hashPassword pw k =>
-    execEff lb (k (lb.hashFn pw))
+    execEff request lb (k (lb.hashFn pw))
   | lb, .verifyPassword pw stored k =>
-    execEff lb (k (lb.verifyFn pw stored))
+    execEff request lb (k (lb.verifyFn pw stored))
   | lb, .randomBytes n k =>
     let bytes := ByteArray.mk (Array.ofFn fun (i : Fin n) =>
       UInt8.ofNat ((lb.rngCounter + i.val) % 256))
-    execEff { lb with rngCounter := lb.rngCounter + n + 1 } (k bytes)
+    execEff request { lb with rngCounter := lb.rngCounter + n + 1 } (k bytes)
   | lb, .httpCall req k =>
-    execEff lb (k (lb.httpMock req))
+    execEff request lb (k (lb.httpMock req))
   | lb, .stream status headers chunks =>
     let body := chunks.foldl (· ++ ·) ByteArray.empty
     (lb, { status, headers, body })
@@ -1229,11 +1273,12 @@ def execEff {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} 
     let body := src.drain lb.runExt lb.streamMaxChunks
     (lb, { status, headers, body })
   | lb, .ws handler post =>
-    match wsConnectOutcome post (lb.runQuery lb.moment lb.db handler.onConnect) with
-    | .ok _ => (lb, wsAcceptResponse handler post)
-    | .error resp => (lb, resp)
+    if !isWsUpgrade request then (lb, wsUpgradeRequired post)
+    else match wsConnectOutcome post (lb.runQuery lb.moment lb.db handler.onConnect) with
+      | .ok _ => (lb, wsAcceptResponse handler post)
+      | .error resp => (lb, resp)
   | lb, .ext op k =>
-    execEff lb (k (lb.runExt op))
+    execEff request lb (k (lb.runExt op))
 
 def checkSubRateLimit {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E Db : Type}
     (lb : Loopback Q Cmd Db Ext E) (req : Request) : Option Response × Loopback Q Cmd Db Ext E :=
@@ -1266,7 +1311,44 @@ def send {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E 
     let (subLim?, lb) := lb.checkSubRateLimit req
     match subLim? with
     | some resp => (lb, Cors.applyOpt lb.router.cors req resp)
-    | none => lb.execEff (lb.router.decide req)
+    | none => lb.execEff req (lb.router.decide req)
+
+/-- Run a socket's actions: each correlated `.query`/`.txn` is admitted and completed through
+`WsCalls`, and one not admitted is answered `wsBusy`. -/
+def execWsActions {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E Db : Type}
+    (lb : Loopback Q Cmd Db Ext E) (ws : WsSession Q Cmd E) (actions : List (WsAction Q Cmd E)) :
+    Loopback Q Cmd Db Ext E × WsSession Q Cmd E :=
+  actions.foldl (init := (lb, ws)) fun (lb, ws) act =>
+    let deliver (ws : WsSession Q Cmd E) (calls : WsCalls) (corrId : ReqId)
+        (msgs : List WebSocket.Message) : WsSession Q Cmd E :=
+      let (delivered, calls) := calls.complete corrId
+      { ws with calls, sent := if delivered then ws.sent ++ msgs else ws.sent }
+    match act with
+    | .send m => (lb, { ws with sent := ws.sent ++ [m] })
+    | .close code reason => (lb, { ws with closed := some (code, reason) })
+    | .subscribe topic =>
+      let subs := if ws.subscriptions.contains topic then ws.subscriptions else ws.subscriptions ++ [topic]
+      (lb, { ws with subscriptions := subs })
+    | .unsubscribe topic =>
+      (lb, { ws with subscriptions := ws.subscriptions.filter (· != topic) })
+    | .publish topic m | .publishOthers topic m =>
+      (lb, { ws with published := ws.published ++ [(topic, m)] })
+    | .query corrId q onRes =>
+      match WsCalls.admit ws.endpoint.gate lb.now_ms ws.calls corrId with
+      | (false, _) => (lb, { ws with sent := ws.sent ++ [wsBusy corrId] })
+      | (true, calls) => (lb, deliver ws calls corrId (onRes (lb.runQuery lb.moment lb.db q)))
+    | .txn corrId c onRes =>
+      match WsCalls.admit ws.endpoint.gate lb.now_ms ws.calls corrId with
+      | (false, _) => (lb, { ws with sent := ws.sent ++ [wsBusy corrId] })
+      | (true, calls) =>
+        let ids : Nat → Int64 := fun n => lb.nextId + Int64.ofNat n
+        match lb.runCmd lb.moment ids lb.db c with
+        | .ok (r, db', used) =>
+          ({ lb with db := db', nextId := lb.nextId + Int64.ofNat used },
+            deliver ws calls corrId (onRes (.ok r)))
+        | .aborted e => (lb, deliver ws calls corrId (onRes (.aborted e)))
+        | .failed why => (lb, deliver ws calls corrId (onRes (.failed why)))
+        | .unknown why => (lb, deliver ws calls corrId (onRes (.unknown why)))
 
 /-- Extract a `WsSession` by evaluating `RouteEff` up to its terminal `.ws` leaf (running `checkDb`
 queries first), returning `.ok (lb, session)` on accepted `101` upgrade or `.error (lb, resp)`
@@ -1305,12 +1387,13 @@ def openWsEff {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type
     .error (lb, { status, headers, body })
   | lb, .ws (S := S) handler post =>
     match wsConnectOutcome post (lb.runQuery lb.moment lb.db handler.onConnect) with
-    | .ok st => .ok (lb, { State := S, state := st, endpoint := handler })
+    | .ok st => .ok (lb.execWsActions { State := S, state := st, endpoint := handler } (handler.onOpen st))
     | .error resp => .error (lb, resp)
   | lb, .ext op k => openWsEff lb (k (lb.runExt op))
 
 /-- Open a first-class WebSocket session through `router.decide` (enforcing auth, `checkDb`,
-AuthZ, CSWSH origin, and `onConnect`). -/
+AuthZ, CSWSH origin, and `onConnect`), and run its `onOpen`: `request` is taken to ask to switch
+(`isWsUpgrade`), whatever its headers. -/
 def openWs {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E Db : Type}
     (lb : Loopback Q Cmd Db Ext E) (request : Request) :
     Except (Loopback Q Cmd Db Ext E × Response) (Loopback Q Cmd Db Ext E × WsSession Q Cmd E) :=
@@ -1318,94 +1401,8 @@ def openWs {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {
     arrived_ms := if request.arrived_ms == 0 then lb.now_ms else request.arrived_ms }
   lb.openWsEff (lb.router.decide req)
 
-/-- Admit a correlated DB call id `corrId` into `ws.pending` through `Gate.Pending.admit`
-(enforcing `maxPending` and deduplication) and arm its timeout deadline. Returns `true` iff
-admitted. -/
-def admitWsCall {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E Db : Type}
-    (lb : Loopback Q Cmd Db Ext E) (ws : WsSession Q Cmd E) (corrId : ReqId) :
-    Bool × WsSession Q Cmd E :=
-  let (pending', acts) := Gate.Pending.admit ws.endpoint.gate Gate.acts ws.pending corrId (.ok ())
-  let admitted := acts.any fun | .forward () => true | _ => false
-  if admitted then
-    let deadline := lb.now_ms + ws.endpoint.gate.requestTimeout_ms
-    (true, { ws with pending := pending', deadlines := (corrId, deadline) :: ws.deadlines })
-  else
-    (false, { ws with pending := pending' })
-
-/-- Complete an admitted correlated WS call `corrId` through `Gate.Pending.receive`, delivering
-`msgs` only if `corrId` is still pending (late replies after timeout are dropped). -/
-def completeWsCall {Q : Type → Type u} {Cmd : Type → Type v} {E : Type}
-    (ws : WsSession Q Cmd E) (corrId : ReqId) (msgs : List WebSocket.Message) :
-    Bool × WsSession Q Cmd E :=
-  let (pending', acts) :=
-    Gate.Pending.receive (α := Unit) Gate.acts ws.pending (corrId, Response.empty 200)
-  let delivered := acts.any fun | .respond _ _ => true | _ => false
-  if delivered then
-    (true, { ws with
-      pending := pending'
-      deadlines := ws.deadlines.filter (·.1 != corrId)
-      sent := ws.sent ++ msgs })
-  else
-    (false, ws)
-
-/-- Expire all pending correlated WS calls whose armed deadline has elapsed at `lb.now_ms` using
-`Gate.Pending.expire`, returning the expired correlation IDs. -/
-def expireWsCalls {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E Db : Type}
-    (lb : Loopback Q Cmd Db Ext E) (ws : WsSession Q Cmd E) : List ReqId × WsSession Q Cmd E :=
-  let (due, keep) := ws.deadlines.partition fun (_, dl) => dl ≤ lb.now_ms
-  let (pending', expiredIds) := due.foldl (init := (ws.pending, ([] : List ReqId)))
-    fun (p, ids) (cid, _) =>
-      let (p', acts) := Gate.Pending.expire (α := Unit) Gate.acts p cid
-      let timedOut := acts.any fun | .respond _ _ => true | _ => false
-      (p', if timedOut then ids ++ [cid] else ids)
-  (expiredIds, { ws with pending := pending', deadlines := keep })
-
-def execWsActions {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E Db : Type}
-    (lb : Loopback Q Cmd Db Ext E) (ws : WsSession Q Cmd E) (actions : List (WsAction Q Cmd E)) :
-    Loopback Q Cmd Db Ext E × WsSession Q Cmd E :=
-  actions.foldl (init := (lb, ws)) fun (lb, ws) act =>
-    match act with
-    | .send m => (lb, { ws with sent := ws.sent ++ [m] })
-    | .close code reason => (lb, { ws with closed := some (code, reason) })
-    | .subscribe topic =>
-      let subs := if ws.subscriptions.contains topic then ws.subscriptions else ws.subscriptions ++ [topic]
-      (lb, { ws with subscriptions := subs })
-    | .unsubscribe topic =>
-      (lb, { ws with subscriptions := ws.subscriptions.filter (· != topic) })
-    | .publish topic m =>
-      (lb, { ws with published := ws.published ++ [(topic, m)] })
-    | .query corrId q onRes =>
-      let (admitted, ws) := lb.admitWsCall ws corrId
-      if !admitted then
-        (lb, { ws with sent := ws.sent ++ [.text s!"ws-busy:{corrId}"] })
-      else
-        let res := lb.runQuery lb.moment lb.db q
-        let (_, ws) := completeWsCall ws corrId (onRes res)
-        (lb, ws)
-    | .txn corrId c onRes =>
-      let (admitted, ws) := lb.admitWsCall ws corrId
-      if !admitted then
-        (lb, { ws with sent := ws.sent ++ [.text s!"ws-busy:{corrId}"] })
-      else
-        let ids : Nat → Int64 := fun n => lb.nextId + Int64.ofNat n
-        match lb.runCmd lb.moment ids lb.db c with
-        | .ok (r, db', used) =>
-          let lb' := { lb with db := db', nextId := lb.nextId + Int64.ofNat used }
-          let (_, ws) := completeWsCall ws corrId (onRes (.ok r))
-          (lb', ws)
-        | .aborted e =>
-          let (_, ws) := completeWsCall ws corrId (onRes (.aborted e))
-          (lb, ws)
-        | .failed why =>
-          let (_, ws) := completeWsCall ws corrId (onRes (.failed why))
-          (lb, ws)
-        | .unknown why =>
-          let (_, ws) := completeWsCall ws corrId (onRes (.unknown why))
-          (lb, ws)
-
 /-- Deliver one `WebSocket.Message` to `ws`, updating its typed state `ws.state` and executing
-every resulting `WsAction` (including correlated `.query` and `.txn` calls gated by
-`Gate.Pending`). -/
+every resulting `WsAction`. -/
 def sendWsMessage {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E Db : Type}
     (lb : Loopback Q Cmd Db Ext E) (ws : WsSession Q Cmd E) (msg : WebSocket.Message) :
     Loopback Q Cmd Db Ext E × WsSession Q Cmd E :=

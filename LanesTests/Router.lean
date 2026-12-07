@@ -750,7 +750,7 @@ where
       let (lb5, rProf) := lb4.send { method := .get, path := ["app", "profile"], headers := [("cookie", aliceCookie)] }
       let (lb6, rAdminDeny) := lb5.send { method := .get, path := ["app", "admin"], headers := [("cookie", aliceCookie)] }
       let (lb7, rAdminOk) := lb6.send { method := .get, path := ["app", "admin"], headers := [("cookie", adminCookie)] }
-      -- WS checks: unauth 401, bad origin 403, valid origin + auth opens session & runs correlated query + Gate.Pending cap/timeout
+      -- WS checks: unauth 401, bad origin 403, valid origin + auth opens session & runs correlated query + WsCalls cap/timeout
       let (_, wsUnauth) := lb7.send { method := .get, path := ["app", "ws"] }
       let (_, wsBadOrigin) := lb7.send {
         method := .get, path := ["app", "ws"]
@@ -763,11 +763,12 @@ where
         | .ok (lbWs, sess0) =>
           let (lbWs1, sess1) := lbWs.sendWsMessage sess0 (.text "count")
           let (lbWs2, sess2) := lbWs1.sendWsMessage sess1 (.text "sub")
-          let (adm1, sess3) := lbWs2.admitWsCall sess2 101
-          let (adm2, sess4) := lbWs2.admitWsCall sess3 102
-          let (adm3Cap, sess5) := lbWs2.admitWsCall sess4 103
-          let (expired, sess6) := (lbWs2.atTime (lbWs2.now_ms + 2000)).expireWsCalls sess5
-          let (lateDelivered, _) := Loopback.completeWsCall sess6 101 [.text "too-late"]
+          let gate := sess2.endpoint.gate
+          let (adm1, calls1) := sess2.calls.admit gate lbWs2.now_ms 101
+          let (adm2, calls2) := calls1.admit gate lbWs2.now_ms 102
+          let (adm3Cap, calls3) := calls2.admit gate lbWs2.now_ms 103
+          let (expired, calls4) := calls3.expire (lbWs2.now_ms + 2000)
+          let (lateDelivered, _) := calls4.complete 101
           let sentOk := match sess1.sent with
             | [.text s] => s == "ws:alice:count=2"
             | _ => false

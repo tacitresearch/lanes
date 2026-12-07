@@ -13,8 +13,7 @@ public import Lanes.Web.IO.Store
 
 /-!
 Serving typed `Effect.EffectRouter` on per-core event loops (`Lanes/Web/IO/Cores.lean`):
-`App.effectRouterOnLoops` / `App.effectRouter` / `App.serveEffect` execute pure routes inline on
-the core loop, DB `.query`/`.liveQuery`/`.txn` directly on each core's `Cores.EffectDriver`,
+`App.serveEffect` executes pure routes inline on the core loop, DB `.query`/`.liveQuery`/`.txn` directly on each core's `Cores.EffectDriver`,
 crypto/HTTP/extension effects on offload threads, chunked streaming via typed `onPull`, live
 subscriptions via `Live.Runner`, and first-class WebSockets via typed `Upgrade` + sharded `Hub`.
 -/
@@ -25,7 +24,7 @@ namespace Lanes.Http
 
 open Lanes.Db Std.Async
 
-/-! ## Unified `EffectRouter` on-loop serving engine (`App.effectRouterOnLoops` / `App.effectRouter` / `App.serveEffect`) -/
+/-! ## Serving an `EffectRouter` on loops (`App.serveEffect`) -/
 
 universe u v
 
@@ -47,80 +46,6 @@ structure EffectOptions (Ext : Type → Type := Effect.NoExt) where
   announcements : Option Db.Announcements := none
   /-- Additional metrics families reported on `/metrics`. -/
   metrics : BaseIO (List Metrics.Family) := pure []
-
-/-- Blocking-IO adapter hooks for serving an `Effect.EffectRouter Q Cmd Ext E` when a store does
-not provide a native on-loop `Cores.EffectBackend`. Prefer `App.effectRouterOnLoops` /
-`App.serveEffect` with a native on-loop `EffectBackend` (`Postgres.Database.effectBackend`,
-`Memory.Database.effectBackend`, `Sqlite.Database.effectBackend`) for zero-offload DB serving. -/
-structure EffectExecutor (Q : Type → Type u) (Cmd : Type → Type v)
-    (Ext : Type → Type := Effect.NoExt) (E : Type := String) : Type (max 1 u v) where
-  runQuery : ∀ {β : Type}, Moment → Q β → IO (Db.Outcome E β)
-  runLiveQuery : ∀ {β : Type}, Moment → Q β → String → IO (Db.Outcome E β × Option Effect.LiveToken) :=
-    fun m q _ => do return (← runQuery m q, none)
-  runTxn : ∀ {R : Type}, Moment → Cmd R → IO (Db.Outcome E R)
-  runExt : ∀ {β : Type}, Ext β → IO β := fun _ => throw (IO.userError "unhandled external effect")
-  password : Auth.Password := { cost := { ops := 3, mem_kib := 65536 } }
-  httpConfig : Client.Config := {}
-  hub : Option Hub := none
-  hubConfig : Hub.Config := {}
-  onStart : Hub → BaseIO Unit := fun _ => pure ()
-  wsConfig : WebSocket.Session.Config := {}
-
-/-- Adapt an off-loop `EffectExecutor` into a cancellable `Cores.EffectBackend`. -/
-def EffectExecutor.toBackend {Q : Type → Type u} {Cmd : Type → Type v}
-    {Ext : Type → Type} {E : Type} (exec : EffectExecutor Q Cmd Ext E) :
-    Cores.EffectBackend Q Cmd E where
-  State := Cores.Place × IO.Ref (Std.HashMap ReqId (BaseIO Unit))
-  openCore := fun place => do
-    let cancels ← IO.mkRef ({} : Std.HashMap ReqId (BaseIO Unit))
-    return (place, cancels)
-  driver := fun (place, cancels) => {
-    query := fun id moment q onDone => do
-      let outRef ← IO.mkRef (none : Option (Db.Outcome E _))
-      let cancelFn ← place.offloadCancellable (do
-        let r ← exec.runQuery moment q
-        outRef.set (some r)) fun told => do
-        cancels.modify (·.erase id)
-        match told with
-        | .done () =>
-          match ← outRef.get with
-          | some r => onDone r
-          | none => onDone (.failed "query produced no result")
-        | .failed => onDone (.failed "query failed")
-        | .expired => onDone (.unknown "query timed out")
-        | .stopped | .refused => onDone (.failed "server busy")
-      cancels.modify (·.insert id cancelFn)
-    txn := fun id moment c onDone => do
-      let outRef ← IO.mkRef (none : Option (Db.Outcome E _))
-      let cancelFn ← place.offloadCancellable (do
-        let r ← exec.runTxn moment c
-        outRef.set (some r)) fun told => do
-        cancels.modify (·.erase id)
-        match told with
-        | .done () =>
-          match ← outRef.get with
-          | some r => onDone r
-          | none => onDone (.failed "transaction produced no result")
-        | .failed => onDone (.failed "transaction failed")
-        | .expired => onDone (.unknown "transaction timed out")
-        | .stopped | .refused => onDone (.failed "server busy")
-      cancels.modify (·.insert id cancelFn)
-    cancel := fun id => do
-      if let some fn ← cancels.modifyGet fun m => (m[id]?, m.erase id) then fn
-    stop := do
-      let all ← cancels.modifyGet fun m => (m.toList, {})
-      for (_, fn) in all do fn
-  }
-
-def EffectExecutor.toOptions {Q : Type → Type u} {Cmd : Type → Type v}
-    {Ext : Type → Type} {E : Type} (exec : EffectExecutor Q Cmd Ext E) : EffectOptions Ext where
-  runExt := exec.runExt
-  password := exec.password
-  httpConfig := exec.httpConfig
-  hub := exec.hub
-  hubConfig := exec.hubConfig
-  onStart := exec.onStart
-  wsConfig := exec.wsConfig
 
 private def defaultEffectHttpCall (cfg : Client.Config) (req : Effect.OutboundHttpReq) :
     IO (Except String Effect.OutboundHttpResp) := do
@@ -230,12 +155,18 @@ private def makeStreamPuller {Ext : Type → Type}
     if let some fn ← inflightRef.modifyGet fun c => (c, none) then fn
   return { pull, cancel }
 
+/-- A socket's correlated DB calls on its core: what `Effect.WsCalls` holds of them, and the driver
+call under each correlation id in flight. -/
+private structure WsSocket where
+  gate : GateConfig
+  calls : IO.Ref Effect.WsCalls
+  driverIds : IO.Ref (Std.HashMap ReqId ReqId)
+
 private structure EffectWsHandlers where
   onMsg : WebSocket.Message → BaseIO Unit
   onClose : BaseIO Unit
-
-private def isWsUpgradeRequest (req : Request) : Bool :=
-  req.method == .get && (req.header? "upgrade").any (·.toLower == "websocket")
+  /-- Expire the socket's calls due at this time on the monotonic clock. -/
+  expire : Nat → BaseIO Unit
 
 private def mintEffectLiveToken (liveRunner : Option Live.Runner) (req : Request) (topic : String)
     (v : Db.Version) (spans : List Db.Span) : BaseIO Effect.LiveToken := do
@@ -255,8 +186,8 @@ private def mintEffectLiveToken (liveRunner : Option Live.Runner) (req : Request
     let again := Live.rewatch old? w
     return { topic, version := v.xmax, token := tok, versionHeader := some (Live.version v), rewatch := again }
 
-/-- Serve a unified `Effect.EffectRouter Q Cmd Ext E` directly on per-core event loops using an
-on-loop `Cores.EffectBackend Q Cmd E`:
+/-- Serve an `Effect.EffectRouter Q Cmd Ext E` directly on per-core event loops using an on-loop
+`Cores.EffectBackend Q Cmd E`:
 - Pure `.pure` responses (without rate limits) answer inline on the core loop with zero offload.
 - DB `.query`, `.liveQuery`, `.txn`, and WS `.onConnect`/`.query`/`.txn` execute directly on the
   core's `EffectDriver` with **zero blocking offload hop**!
@@ -266,8 +197,11 @@ on-loop `Cores.EffectBackend Q Cmd E`:
   in-flight offload cancellation.
 - Single-pass `EffectRouter.prepareRequest` (lowercase headers, `parseMultipart`,
   `Form.overrideMethod`), top-level AND sub-router `RateLimit.Table` (including on `.pure` routes),
-  and terminal `.stream`/`.streamPull`/`.ws` headers match `Loopback` 100%. -/
-def App.effectRouterOnLoops {Q : Type → Type u} {Cmd : Type → Type v}
+  and terminal `.stream`/`.streamPull`/`.ws` headers match `Loopback` 100%.
+- A socket's correlated `.query`/`.txn` calls are admitted, completed and expired by
+  `Effect.WsCalls` under its endpoint's `gate`, as in `Loopback`: one not admitted is answered
+  `Effect.wsBusy`, and one past its deadline is cancelled and its result dropped. -/
+def App.serveEffect {Q : Type → Type u} {Cmd : Type → Type v}
     {Ext : Type → Type} {E : Type}
     (router : Effect.EffectRouter Q Cmd Ext E) (backend : Cores.EffectBackend Q Cmd E)
     (opts : EffectOptions Ext := {}) : App where
@@ -287,7 +221,7 @@ def App.effectRouterOnLoops {Q : Type → Type u} {Cmd : Type → Type v}
     let prevArrives := config.arrives
     let prevMetrics := config.ops.metrics
     let upgradeOpt : Option Upgrade :=
-      some ({ wants := isWsUpgradeRequest, config := opts.wsConfig : WebSocket.Server }.upgrade)
+      some ({ wants := Effect.isWsUpgrade, config := opts.wsConfig : WebSocket.Server }.upgrade)
     let hasLive := liveRunner.isSome
     let cfg : ServerConfig := { config with
       streams := some fun r =>
@@ -406,7 +340,26 @@ def App.effectRouterOnLoops {Q : Type → Type u} {Cmd : Type → Type v}
               | .ok s => s
               | .error _ => 0
             return { now_ms := now, seed }
-          let runWsActions (sockId : ReqId) (actions : List (Effect.WsAction Q Cmd E)) : BaseIO Unit := do
+          let wsCall (sock : WsSocket) (sockId corrId : ReqId)
+              (start : ReqId → Moment → (List WebSocket.Message → BaseIO Unit) → BaseIO Unit) :
+              BaseIO Unit := do
+            let now ← place.now_ms
+            if ← sock.calls.modifyGet (Effect.WsCalls.admit sock.gate now · corrId) then
+              let callId ← wsCallSeq.modifyGet fun n => (n, n - 1)
+              sock.driverIds.modify (·.insert corrId callId)
+              start callId (← nextMoment) fun msgs => do
+                -- A result of a call that expired is not the result of a later call under its id.
+                if (← sock.driverIds.get)[corrId]? == some callId then
+                  sock.driverIds.modify (·.erase corrId)
+                  if ← sock.calls.modifyGet (·.complete corrId) then
+                    for m in msgs do discard <| hub.send sockId m
+            else discard <| hub.send sockId (Effect.wsBusy corrId)
+          let wsExpire (sock : WsSocket) (now_ms : Nat) : BaseIO Unit := do
+            for corrId in ← sock.calls.modifyGet (·.expire now_ms) do
+              if let some callId ← sock.driverIds.modifyGet fun m => (m[corrId]?, m.erase corrId) then
+                driver.cancel callId
+          let runWsActions (sock : WsSocket) (sockId : ReqId)
+              (actions : List (Effect.WsAction Q Cmd E)) : BaseIO Unit := do
             for a in actions do
               match a with
               | .send m => discard <| hub.send sockId m
@@ -414,16 +367,13 @@ def App.effectRouterOnLoops {Q : Type → Type u} {Cmd : Type → Type v}
               | .subscribe topic => discard <| hub.subscribe topic sockId
               | .unsubscribe topic => hub.unsubscribe topic sockId
               | .publish topic m => discard <| hub.publish topic m
-              | .query _ q onRes =>
-                let callId ← wsCallSeq.modifyGet fun n => (n, n - 1)
-                let mom ← nextMoment
-                driver.query callId mom q fun res => do
-                  for m in onRes res do discard <| hub.send sockId m
-              | .txn _ c onRes =>
-                let callId ← wsCallSeq.modifyGet fun n => (n, n - 1)
-                let mom ← nextMoment
-                driver.txn callId mom c fun res => do
-                  for m in onRes res do discard <| hub.send sockId m
+              | .publishOthers topic m => discard <| hub.publishOthers topic sockId m
+              | .query corrId q onRes =>
+                wsCall sock sockId corrId fun callId mom done =>
+                  driver.query callId mom q fun res => done (onRes res)
+              | .txn corrId c onRes =>
+                wsCall sock sockId corrId fun callId mom done =>
+                  driver.txn callId mom c fun res => done (onRes res)
           let rec stepEff (id : ReqId) (req : Request) :
               Effect.RouteEff Q Cmd Ext E Response → BaseIO Unit
             | .pure resp => do
@@ -488,6 +438,9 @@ def App.effectRouterOnLoops {Q : Type → Type u} {Cmd : Type → Type v}
               driver.txn id mom c fun outcome => do
                 if (← activeReqs.get).contains id then stepEff id req (k outcome)
             | .ws handler post => do
+              unless Effect.isWsUpgrade req do
+                activeReqs.modify (·.erase id)
+                return ← place.answer (id, Effect.wsUpgradeRequired post)
               let mom ← nextMoment
               driver.query id mom handler.onConnect fun outcome => do
                 if ← activeReqs.modifyGet fun s => (s.contains id, s.erase id) then
@@ -496,6 +449,8 @@ def App.effectRouterOnLoops {Q : Type → Type u} {Cmd : Type → Type v}
                   | .ok initState =>
                     -- Take state out of `stRef` on each message so `rc = 1` enables in-place updates of `S`.
                     let stRef ← IO.mkRef (some initState)
+                    let sock : WsSocket :=
+                      { gate := handler.gate, calls := ← IO.mkRef {}, driverIds := ← IO.mkRef {} }
                     let handlers : EffectWsHandlers := {
                       onMsg := fun m => do
                         let cur? ← stRef.modifyGet fun s => (s, none)
@@ -504,14 +459,16 @@ def App.effectRouterOnLoops {Q : Type → Type u} {Cmd : Type → Type v}
                         | some st =>
                           let (st', actions) := handler.onMessage st m
                           stRef.set (some st')
-                          runWsActions id actions
+                          runWsActions sock id actions
                       onClose := do
                         let cur? ← stRef.modifyGet fun s => (s, none)
                         match cur? with
                         | none => pure ()
-                        | some st => runWsActions id (handler.onDisconnect st) }
+                        | some st => runWsActions sock id (handler.onDisconnect st)
+                      expire := wsExpire sock }
                     wsStates.modify (·.insert id handlers)
                     place.answer (id, Effect.wsAcceptResponse handler post)
+                    runWsActions sock id (handler.onOpen initState)
             | .hashPassword pw k => do
               let outRef ← IO.mkRef (none : Option String)
               let cancelFn ← place.offloadCancellable (do
@@ -636,7 +593,10 @@ def App.effectRouterOnLoops {Q : Type → Type u} {Cmd : Type → Type v}
                 for sockId in overflowed do
                   place.lost sockId
               return false
-            tick := driver.tick
+            tick := do
+              driver.tick
+              let now ← place.now_ms
+              for (_, hs) in ← wsStates.get do hs.expire now
             wakeAt := driver.wakeAt
             stop := do
               activeReqs.set {}
@@ -653,18 +613,5 @@ def App.effectRouterOnLoops {Q : Type → Type u} {Cmd : Type → Type v}
     catch e =>
       stopAll
       throw e
-
-/-- Serve an `Effect.EffectRouter Q Cmd Ext E` using a blocking-IO `EffectExecutor` (offloading DB
-steps through the cancellable offload pool). For zero-offload per-core DB serving, prefer
-`App.effectRouterOnLoops` / `App.serveEffect`. -/
-def App.effectRouter {Q : Type → Type u} {Cmd : Type → Type v}
-    {Ext : Type → Type} {E : Type}
-    (router : Effect.EffectRouter Q Cmd Ext E) (exec : EffectExecutor Q Cmd Ext E) : App :=
-  App.effectRouterOnLoops router exec.toBackend exec.toOptions
-
-/-- Primary v0.1 alias for serving an `Effect.EffectRouter` directly on per-core event loops. -/
-abbrev App.serveEffect {Q : Type → Type u} {Cmd : Type → Type v}
-    {Ext : Type → Type} {E : Type} :=
-  @App.effectRouterOnLoops Q Cmd Ext E
 
 end Lanes.Http
