@@ -404,6 +404,10 @@ def flowTests : List (String × Bool) :=
           && ({ flow with digests := [] }.op .empty .create) == .createUpload key none false
           && flow.op .empty .check == .head key true
           && ({ flow with digests := [] }.op .empty .check) == .head key false),
+      ("multipart flow: no wait before a first attempt, then the backoff doubled with each attempt, up to its most",
+        ((List.range 5).map fun n => { flow with attempts := n }.wait_ms 100 1000) == [0, 100, 200, 400, 800]
+          && { flow with attempts := 9 }.wait_ms 100 1000 == 1000
+          && { flow with attempts := 3 }.wait_ms 0 1000 == 0),
       ("multipart flow: at the last attempt with no answer, a Complete is aborted, an abort after it is checked, and a check ends unknown",
         [outcomes (.completing "7" m) 1, outcomes (.aborting "7" "why" none) 1,
             outcomes (.aborting "7" "why" (some m)) 1, outcomes (.checking m) 1].map (·.toList.head?)

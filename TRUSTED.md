@@ -778,7 +778,7 @@ rolls back, for the oracle and an application's checks only (`Lanes.Services.Pos
 
 ### The S3 client's IO
 
-`Lanes/Services/S3/IO/Client.lean`, 152 lines
+`Lanes/Services/S3/IO/Client.lean`, 121 lines
 
 - **Does:** Runs signed S3 calls and multipart uploads over `Http.Client.Pool` (caching each
   multipart part's slice and SHA-256 across retries).
