@@ -111,6 +111,10 @@ Checkouts on the same machine share build outputs via hard links from `.lake/bui
   on a function), or prefix `Effect`, `Typed`, `Raw` (`LanesCli/Twins.lean`). Under `Lanes/`, no
   comment saying `legacy`, `deprecated`, or `kept for`. `LanesCli/twins-baseline.txt` and
   `LanesCli/kept-baseline.txt` hold what was there when the check began; `--fix` only removes.
+- `shapes`: under `Lanes/`, `LanesTests/`, and `examples/`, each shape the cleanup deletes
+  (`LanesCli/Shapes.lean` lists the names, issue #942) occurs, as a whole name in code or
+  comments, no more often across the tree than `LanesCli/shapes-baseline.txt` allows; `--fix`
+  only lowers. The baseline reaches zero before v0.1.
 
 ### What `lanesReach` checks
 
