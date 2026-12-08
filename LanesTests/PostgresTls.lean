@@ -6,6 +6,7 @@ import Lanes
 import LanesTests.Tls
 import Lanes.Services.Postgres
 import LanesTests.Live
+import LanesTests.PostgresLive
 
 /-!
 The PostgreSQL client over TLS. Against `openssl s_server`, where there is an `openssl` command,
@@ -22,7 +23,8 @@ address and to `localhost` by name; a user
 the server takes over TLS only is refused without it; through a relay that holds another
 certificate from the same authority, a bound client is refused and an unbound one is not, as
 libpq's `psql` is; and a pool of two to `localhost` serves six clients on at most two connections and
-replaces one handed back broken with one that resolves the name again. `scripts/with-postgres --tls`
+replaces one that broke with one that resolves the name again. Why a connection did not open is
+the database's `lastFailure`. `scripts/with-postgres --tls`
 makes such a server, and CI runs these against it nightly (`.github/workflows/services.yml`).
 -/
 
@@ -72,7 +74,14 @@ def sServer (dir : System.FilePath) (cert : String) (alpn : Bool) :
   unless ← listening port do throw (.userError "openssl s_server did not start")
   return (child, port)
 
-def closedWith (r : Except (Option Closing) Session) : Option Closing :=
+/-- A connection opened on `cfg` for one statement: why it closed, if it did not open. -/
+def connect (cfg : Client.Config) : Async (Except (Option Closing) Unit) := do
+  match ← (LanesTests.PostgresLive.onOne cfg (Script.statement { sql := "SELECT 1" })).toBaseIO with
+  | .ok (.ok _) => return .ok ()
+  | .ok (.error why) => return .error why
+  | .error e => return .error (some (.tls (toString e)))
+
+def closedWith (r : Except (Option Closing) Unit) : Option Closing :=
   match r with
   | .error why => why
   | .ok _ => none
@@ -164,18 +173,10 @@ def hasPsql : IO Bool := do
   try return (← IO.Process.output { cmd := "psql", args := #["--version"] }).exitCode == 0
   catch _ => return false
 
-def query (s : Session) (sql : String) : Async (Option String) := do
-  match ← s.exec (.statement { sql }) with
-  | .rows { rows := [[v]], .. } => return v
-  | _ => return none
-
 def opensWith (cfg : Client.Config) (sql : String := "SELECT 1") : Async (Option String) := do
-  match ← connect cfg with
-  | .ok s =>
-    let v ← query s sql
-    s.close
-    return v
-  | .error _ => return none
+  match ← (LanesTests.PostgresLive.onOne cfg (Script.statement { sql })).toBaseIO with
+  | .ok (.ok (.rows { rows := [[v]], .. })) => return v
+  | _ => return none
 
 def server : IO (Option (UInt16 × String)) := do
   let some spec ← IO.getEnv "LANES_POSTGRES_TLS" | return none
@@ -185,32 +186,33 @@ def server : IO (Option (UInt16 × String)) := do
   | _ => return none
 
 def pooled (port : UInt16) (trust : Tls.Trust) : Async (List (String × Bool)) := do
-  let pool ← Pool.new { connection port trust (user := "lanes_scram") (password := "scram-pw") with
+  let cfg := { connection port trust (user := "lanes_scram") (password := "scram-pw") with
     host := "localhost" }
-    { max := 2, waiting_max := 8 }
-  let tasks ← (List.range 6).mapM fun _ => async do
-    pool.withSession 5000 fun s => do
-      discard <| query s "SELECT pg_sleep(0.05)::text"
-      query s "SELECT pg_backend_pid()::text"
-  let pids ← tasks.mapM await
-  let served := pids.filterMap fun | .ok (some pid) => some pid | _ => none
+  let pid := Script.statement { sql := "SELECT pg_backend_pid()::text" }
+  let pidOf : Db.Outcome Empty Reply → Option String
+    | .ok (.rows { rows := [[some p]], .. }) => some p
+    | _ => none
+  let db ← Database.open { pool := ← Pool.new cfg { max := 2, waiting_max := 8 } }
+  let tasks ← (List.range 6).mapM fun _ => async (db.script do
+    discard <| Script.statement { sql := "SELECT pg_sleep(0.05)::text" }
+    pid)
+  let served := (← tasks.mapM await).filterMap pidOf
+  db.close
   let distinct := served.eraseDups
-  let first ← pool.checkout 5000
-  let replaced ← match first with
-    | .ok (conn, s) =>
-      discard <| s.tell .broken
-      pool.checkin conn s
-      match ← pool.checkout 5000 with
-      | .ok (conn', s') =>
-        let v ← query s' "SELECT 1"
-        pool.checkin conn' s'
-        pure (conn' != conn && v == some "1")
-      | .error _ => pure false
-    | .error _ => pure false
+  let one ← Database.open { pool := ← Pool.new cfg { max := 1 } }
+  let broke ← one.script do
+    let p ← pid
+    discard <| Script.statement { sql := "SELECT pg_terminate_backend(pg_backend_pid())" }
+    return p
+  let next ← one.script pid
+  one.close
+  let replaced := match broke, pidOf next with
+    | .ok first, some second => pidOf (.ok first) != some second
+    | _, _ => false
   return [
     ("postgres pool: six clients on a pool of two are each served, on at most two connections",
       served.length == 6 && distinct.length ≤ 2),
-    ("postgres pool: a connection handed back broken is replaced by a new one, to the name resolved again",
+    ("postgres pool: a connection that broke is replaced by a new one, to the name resolved again",
       replaced) ]
 
 /-- A URI with `sslmode=verify-full` and `sslrootcert`, read by `Settings.read`, opens over TLS;

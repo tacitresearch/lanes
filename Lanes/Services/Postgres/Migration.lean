@@ -4,14 +4,14 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Lanes.Services.Postgres.Sql
+public import Lanes.Services.Postgres.Script
 public import Lanes.Db.Migration
 
 /-!
 A migration's SQL against its function (`Db.Migration`), pure: the statements that make the
 tables before it and write a database's rows (`seed`), the read of each table after it (`read`),
-and how what PostgreSQL holds then differs from what the function gives (`differs`). The run is
-`Typed.runMigration` (`Lanes/Services/Postgres/IO/Migration.lean`).
+and how what PostgreSQL holds then differs from what the function gives (`differs`), and the run
+itself (`Typed.runMigration`), a `Script` in one transaction that is rolled back.
 -/
 
 @[expose] public section
@@ -101,3 +101,42 @@ def files (ms : List Db.Migration) (before : Schema := []) : List (String × Str
   Db.Migration.postgresFiles ms before
 
 end Lanes.Postgres.Migration
+
+namespace Lanes.Postgres.Typed
+
+open Lanes.Db
+
+/-- A migration's SQL run from a database's rows, in one transaction that is rolled back: how its
+catalog differs from `after`, and the tables after it as PostgreSQL holds them. A migration's
+text that controls the transaction is refused unsent. -/
+def runMigration (before : Schema) (db : Db) (sql : String) (after : Schema) :
+    Script (Except String (List String × List (Db.Table × Option (List Row)))) := do
+  let migration := MigrationText.statements sql
+  if let some stmt := migration.find? Migration.controlsTransaction then
+    return .error s!"{stmt}: a migration run here may not end or open a transaction"
+  if let .error e := Migration.ran "BEGIN" (← Script.exec (.begin .readCommitted)) then
+    return .error e
+  let steps := (Migration.setup.map fun sql => ({ sql := sql } : Statement))
+    ++ Migration.seed before db ++ migration.map fun sql => { sql := sql }
+  for stmt in steps do
+    if let .error e := Migration.ran stmt.sql (← Script.statement stmt) then
+      discard <| Script.exec .rollback
+      return .error e
+  let mut got := []
+  for t in after do
+    match Migration.ran s!"the rows of {t.name}" (← Script.statement (Migration.read t)) with
+    | .ok r => got := got ++ [(t, Migration.rowsOf t r)]
+    | .error e =>
+      discard <| Script.exec .rollback
+      return .error e
+  let catalog ← checkSchema after
+  discard <| Script.exec .rollback
+  match Migration.ran "the schema left" (← Script.statement { sql := Migration.leftOverQuery }) with
+  | .ok r =>
+    if Migration.leftOver r then
+      discard <| Script.statement { sql := s!"DROP SCHEMA IF EXISTS {Migration.schemaName} CASCADE" }
+      return .error "the migration committed its run, which is dropped"
+    else return .ok (catalog, got)
+  | .error e => return .error e
+
+end Lanes.Postgres.Typed

@@ -4,7 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Lanes.Services.Postgres.CoreState
+public import Lanes.Services.Postgres.Script
 public import Lanes.Services.Postgres.IO.Engine
 public import Lanes.Db.RawSql
 public import Lanes.Db.Backend
@@ -12,10 +12,9 @@ public import Lanes.Db.IO.Counts
 public import Lanes.Runtime.IO.Clock
 
 /-!
-Thin IO shell for the unified typed PostgreSQL store driver (`Source`, `DbMCore`, `DbMCore.Runner`,
-`runDbM`, `watchDbM`, `runRawQuery`, `onCores`, migrations, and schema verification). Pure state
-types, classifiers, and cancel/stop/deadline planners live in
-`Lanes/Services/Postgres/CoreState.lean`.
+Thin IO shell for the typed PostgreSQL driver: `DbMCore` runs `DbM` attempts and `Script`s on a
+`Loop`, on each HTTP core (`onCores`) and on the thread of a `DbMCore.Runner`. Pure state types,
+classifiers, and cancel/stop/deadline planners live in `Lanes/Services/Postgres/CoreState.lean`.
 -/
 
 public section
@@ -29,63 +28,6 @@ open Std Std.Async Lanes.Db Lanes.Runtime
 structure Source where
   sequence : Sql.Sequence
 
-/-- Execute a standalone read-only `RawQuery` inside a `SERIALIZABLE READ ONLY` transaction on
-PostgreSQL. Kept outside `DbM` so raw SQL can never be lifted into a writable `TxnM`. -/
-def runRawQuery {S E α : Type} (pool : Pool) (counts : Option Counts := none)
-    (kind : String := "rawQuery") (flowCfg : CallFlow.Config := {}) (checkout_ms : Nat := 10000)
-    (q : RawQuery S E α) : Async (Outcome E α) := do
-  if let some c := counts then c.count kind Tally.called
-  let op := q.toSqlOp
-  unless op.valid do
-    let out : Outcome E α := .failed (.refused "invalid raw SQL query")
-    if let some c := counts then c.count kind (Tally.ended out)
-    return out
-  let stmt := Sql.sqlOpStatement op
-  let rstateRef ← IO.mkRef ({ started_ms := ← IO.monoMsNow } : CallFlow.RetryState)
-  let mut result : Outcome E α := .failed (.unavailable)
-  for _ in [0:flowCfg.attempts_max] do
-    let a : Attempt E α ← match ← observing (pool.withSession checkout_ms fun s => do
-        match ← observing (s.exec (.beginThen .serializableReadOnly stmt)) with
-        | .error _ => return .dropped
-        | .ok reply =>
-          match Sql.replySqlOp (E := E) (A := α) op reply with
-          | .error ended =>
-            match ended with
-            | .dropped => return .dropped
-            | .committed _ | .aborted _ | .refused _ | .conflict | .unknown | .error _ =>
-              discard <| observing (s.exec .rollback)
-              return ended
-          | .ok res =>
-            match res with
-            | .rows rs =>
-              match q.decode rs with
-              | .ok a =>
-                match ← observing (s.exec .commit) with
-                | .ok creply => return Sql.committed a creply
-                | .error _ => return .unknown
-              | .error why =>
-                discard <| observing (s.exec .rollback)
-                return .refused why
-            | .row _ | .count _ | .bool _ | .agg _ | .unit =>
-              discard <| observing (s.exec .rollback)
-              return .refused "expected rows from rawRead") with
-      | .ok (.ok a) => pure a
-      | .ok (.error _) => pure .dropped
-      | .error _ => pure .dropped
-    if let some c := counts then c.count kind (Tally.attempted a)
-    let jitter := match ← (Random.randomNat 4).toBaseIO with
-      | .ok j => j
-      | .error _ => 0
-    match CallFlow.decide flowCfg (← rstateRef.get) (← IO.monoMsNow) jitter a with
-    | .done out =>
-      result := out
-      break
-    | .retry wait next =>
-      rstateRef.set next
-      Std.Async.sleep (.ofNat wait)
-  if let some c := counts then c.count kind (Tally.ended result)
-  return result
-
 /-! ## Real ON-LOOP `DbM` per-core driver (`DbMCore`, `onCores`) -/
 
 abbrev DbMCore.Line := DbMCore.LineOf Tls.Session
@@ -96,7 +38,6 @@ HTTP core's `Loop` with zero offload hops, sharing `pool.budget`, `HostBook`, `W
 structure DbMCore where
   pool : Pool
   source : Option Source
-  liveTables : List String
   flowCfg : CallFlow.Config
   checkout_ms : Nat
   announced_max : Nat
@@ -119,6 +60,8 @@ structure DbMCore where
   moreReadable : IO.Ref (Array (UInt32 × UInt64))
   announcedWrites : IO.Ref Nat
   pruning : IO.Ref Bool
+  /-- Why the last connection that failed to open closed. -/
+  lastFailure : IO.Ref (Option Closing)
 
 namespace DbMCore
 
@@ -151,8 +94,8 @@ def push (core : DbMCore) (item : Todo) : BaseIO Unit :=
 def number (core : DbMCore) : BaseIO Nat :=
   core.fresh.modifyGet fun n => (n, n + 1)
 
-def count (core : DbMCore) (kind : String) (f : Tally → Tally) : BaseIO Unit := do
-  if let some c := core.counts then c.count kind f
+def count (core : DbMCore) (kind : Option String) (f : Tally → Tally) : BaseIO Unit := do
+  if let (some c, some kind) := (core.counts, kind) then c.count kind f
 
 def takeLine (core : DbMCore) (id : Nat) : BaseIO (Option Line) :=
   core.lines.modifyGet fun lines => (lines[id]?, lines.erase id)
@@ -274,8 +217,8 @@ private partial def handleSignals (core : DbMCore) (id : Nat) (line : Line) (sig
           line := { line with use := .idle }
           core.pruning.set false
           core.checkinAndMaybeShed id line.wire.conn.reusable
-    | .notified .. => pure ()
-    | .failed _ =>
+    | .failed why =>
+      if let some w := why then core.lastFailure.set (some w)
       if line.use matches .prune _ then line := { line with use := .idle }; core.pruning.set false
       line ← core.releaseLineBudget line
       if ← core.opening.modifyGet fun l => (l.contains id, l.erase id) then
@@ -423,42 +366,53 @@ def drain (core : DbMCore) : BaseIO Unit := do
       | .step job next => core.stepJob job next
       | .ended job attempt deliver => core.ended job attempt deliver
 
-def enqueue {eff : Effect} {S E α : Type} [Tables S] (core : DbMCore) (reqId : ReqId) (kind : String)
-    (moment : Moment) (watch : Bool) (start : DbMLiveStage.Step eff S E α)
+private def start (core : DbMCore) (reqId : ReqId) (kind : Option String) (writesLive : Bool)
+    (step : Step) (onFinalFailure : Outcome Empty Empty → BaseIO Unit) : BaseIO Unit := do
+  core.count kind Tally.called
+  let rstate ← IO.mkRef ({ started_ms := ← core.place.now_ms } : CallFlow.RetryState)
+  core.push (.start { reqId, kind, writesLive, startStep := pure step, onFinalFailure, rstate })
+  core.drain
+
+def enqueue {eff : Effect} {S E α : Type} [Tables S] (core : DbMCore) (liveTables : List String)
+    (reqId : ReqId) (kind : String) (moment : Moment) (watch : Bool) (start : DbMLiveStage.Step eff S E α)
     (onCommit : α × Option Version × List Span → BaseIO Unit)
     (onAbort : E → BaseIO Unit)
     (onFinalFailure : Outcome Empty Empty → BaseIO Unit) : BaseIO Unit := do
-  core.count kind Tally.called
   let iso := isolationOf eff
-  let trackChanges := !watch && iso == .serializable && !core.liveTables.isEmpty
-  let rstate ← IO.mkRef ({ started_ms := ← core.place.now_ms } : CallFlow.RetryState)
-  let startStep : BaseIO Step :=
-    pure (eraseStep iso moment core.liveTables trackChanges watch onCommit onAbort start)
-  core.push (.start { reqId, kind, writesLive := trackChanges, startStep, onFinalFailure, rstate })
-  core.drain
+  let trackChanges := !watch && iso == .serializable && !liveTables.isEmpty
+  core.start reqId (some kind) trackChanges
+    (eraseStep iso moment liveTables trackChanges watch onCommit onAbort start) onFinalFailure
 
-def query {S E β : Type} [Tables S] (core : DbMCore) (reqId : ReqId) (moment : Moment) (q : QueryM S E β)
+/-- Run `s` on one connection checked out for it, attempted again as `CallFlow` decides. -/
+def script {E α : Type} (core : DbMCore) (reqId : ReqId) (kind : Option String)
+    (s : Script (Attempt E α)) (onDone : Outcome E α → BaseIO Unit) : BaseIO Unit :=
+  core.start reqId kind false (Step.ofScript onDone s) fun outcome => onDone (unanswered outcome)
+
+def query {S E β : Type} [Tables S] (core : DbMCore) (liveTables : List String) (reqId : ReqId)
+    (moment : Moment) (q : QueryM S E β)
     (onDone : Outcome E β → BaseIO Unit) (kind : String := "query") : BaseIO Unit :=
-  core.enqueue reqId kind moment false
-    (DbMLiveStage.begin (isolationOf .read) moment core.liveTables q)
+  core.enqueue liveTables reqId kind moment false
+    (DbMLiveStage.begin (isolationOf .read) moment liveTables q)
     (fun (a, _, _) => onDone (.ok a))
     (fun e => onDone (.aborted e))
     (fun outcome => onDone (unanswered outcome))
 
-def watchQuery {S E β : Type} [Tables S] (core : DbMCore) (reqId : ReqId) (moment : Moment) (q : QueryM S E β)
+def watchQuery {S E β : Type} [Tables S] (core : DbMCore) (liveTables : List String) (reqId : ReqId)
+    (moment : Moment) (q : QueryM S E β)
     (onDone : Outcome E (β × Version × List Span) → BaseIO Unit) (kind : String := "watch") : BaseIO Unit :=
-  core.enqueue reqId kind moment true (DbMLiveStage.beginWatch q)
+  core.enqueue liveTables reqId kind moment true (DbMLiveStage.beginWatch q)
     (fun (a, ver?, spans) =>
       match ver? with
-      | some v => onDone (liveChecked core.liveTables (.ok (a, v, spans)))
+      | some v => onDone (liveChecked liveTables (.ok (a, v, spans)))
       | none => onDone (.failed (.refused "a live query answered no version")))
     (fun e => onDone (.aborted e))
     (fun outcome => onDone (unanswered outcome))
 
-def txn {S E R : Type} [Tables S] (core : DbMCore) (reqId : ReqId) (kind : String) (moment : Moment)
+def txn {S E R : Type} [Tables S] (core : DbMCore) (liveTables : List String) (reqId : ReqId)
+    (kind : String) (moment : Moment)
     (t : TxnM S E R) (onDone : Outcome E R → BaseIO Unit) : BaseIO Unit :=
-  core.enqueue reqId kind moment false
-    (DbMLiveStage.begin (isolationOf .write) moment core.liveTables t)
+  core.enqueue liveTables reqId kind moment false
+    (DbMLiveStage.begin (isolationOf .write) moment liveTables t)
     (fun (a, _, _) => onDone (.ok a))
     (fun e => onDone (.aborted e))
     (fun outcome => onDone (unanswered outcome))
@@ -482,18 +436,20 @@ def tick (core : DbMCore) : BaseIO Unit := do
     if let some line ← core.takeLine id then
       if line.wire.opened && !(line.use matches .idle) then core.fireCancel line
       let (w', sigs) ← Wire.tell core.place.watch (core.closeSocket) core.place.now_ms
-        cfg core.trusted core.hosts line.wire .broken
+        cfg core.trusted core.hosts line.wire .deadline
       core.keep id (← core.runSignals id { line with wire := w' } sigs)
   core.drain
 
 def wakeAt (core : DbMCore) : BaseIO (Option Nat) := do
-  if !(← core.moreReadable.get).isEmpty then
-    return some (← core.place.now_ms)
-  let retryAt := nextRetryAt (← core.retries.get)
-  if (← core.deferredOpens.get) > 0 then
-    let deferredAt := (← core.place.now_ms) + 10
-    return some (match retryAt with | some r => min r deferredAt | none => deferredAt)
-  return retryAt
+  let now ← core.place.now_ms
+  if !(← core.moreReadable.get).isEmpty then return some now
+  let deferredAt := if (← core.deferredOpens.get) > 0 then some (now + 10) else none
+  let due := [nextRetryAt (← core.retries.get), deferredAt,
+    nextDeadline core.pool.cfg (← core.clients.get) (← core.lines.get)]
+  return due.foldl (fun earliest at_ =>
+    match earliest, at_ with
+    | some e, some a => some (min e a)
+    | none, a | a, none => a) none
 
 def cancel (core : DbMCore) (reqId : ReqId) : BaseIO Unit := do
   core.retries.modify (filterRetriesForCancel reqId)
@@ -525,33 +481,33 @@ def stop (core : DbMCore) : BaseIO Unit := do
   core.hosts.release
 
 def openOnPlace (pool : Pool) (source : Option Source) (counts : Option Counts)
-    (liveTables : List String) (flowCfg : CallFlow.Config) (checkout_ms : Nat)
+    (flowCfg : CallFlow.Config) (checkout_ms : Nat)
     (announced_max : Nat) (place : LoopPlace) : IO DbMCore := do
   let policy := DbMCore.corePolicy pool.policy place.cores
   let cfg := pool.cfg
   let trusted ← if cfg.sslmode == .disable then pure none else some <$> Tls.Trusted.load cfg.trust
   let hosts ← HostBook.acquire pool.resolvers cfg
   return {
-    pool, source, liveTables, flowCfg, checkout_ms, announced_max, place, hosts, trusted, policy
+    pool, source, flowCfg, checkout_ms, announced_max, place, hosts, trusted, policy
     counts := ← counts.mapM (·.part)
     poolState := ← IO.mkRef {}, lines := ← IO.mkRef {}, sockets := ← IO.mkRef {}
     cancels := ← IO.mkRef {}, opening := ← IO.mkRef [], deferredOpens := ← IO.mkRef 0
     clients := ← IO.mkRef {}, fresh := ← IO.mkRef 0, retries := ← IO.mkRef #[]
     supply := ← IO.mkRef {}, todo := ← IO.mkRef #[], moreReadable := ← IO.mkRef #[]
-    announcedWrites := ← IO.mkRef 0, pruning := ← IO.mkRef false }
+    announcedWrites := ← IO.mkRef 0, pruning := ← IO.mkRef false, lastFailure := ← IO.mkRef none }
 
-/-- Standalone `Loop`-backed `DbMCore` runner for non-HTTP `Async` callers (`store.txn`,
-`store.query`, `store.watch`, workers, tests), driving the exact same `DbMCore` state machine as
-HTTP cores. -/
+/-- A `DbMCore` on a thread of its own, for callers outside the HTTP cores (`Database.store`'s
+calls, scripts, workers), driving the same machine as each core. -/
 structure Runner where
   private pending : IO.Ref (Array (DbMCore → BaseIO Unit))
   private stopped : IO.Ref Bool
   private waker : UInt32
   private nextId : IO.Ref Nat
   private task : Task (Except IO.Error Unit)
+  private failure : IO.Ref (Option Closing)
 
 def Runner.start (pool : Pool) (source : Option Source := none) (counts : Option Counts := none)
-    (liveTables : List String := []) (flowCfg : CallFlow.Config := {}) (checkout_ms : Nat := 10000)
+    (flowCfg : CallFlow.Config := {}) (checkout_ms : Nat := 10000)
     (announced_max : Nat := Live.announced_max) : IO Runner := do
   let loopFd ← Loop.new
   if loopFd == Loop.failed then throw (IO.userError "DbMCore.Runner: Loop.new failed")
@@ -570,7 +526,7 @@ def Runner.start (pool : Pool) (source : Option Source := none) (counts : Option
     now_ms := IO.monoMsNow
     wall_ms := do match ← Clock.wallMs.toBaseIO with | .ok t => pure t | .error _ => pure 0
     offloadCancellable := fun _ tell => do tell .refused; return pure () }
-  let core ← match ← (openOnPlace pool source counts liveTables flowCfg checkout_ms announced_max place).toBaseIO with
+  let core ← match ← (openOnPlace pool source counts flowCfg checkout_ms announced_max place).toBaseIO with
     | .ok c => pure c
     | .error e =>
       Loop.close pipeRead; Loop.close pipeWrite; Loop.close loopFd
@@ -610,108 +566,54 @@ def Runner.start (pool : Pool) (source : Option Source := none) (counts : Option
           core.ready sock flags
           core.drain
   let task ← IO.asTask run (prio := .dedicated)
-  return { pending, stopped, waker := pipeWrite, nextId, task }
+  return { pending, stopped, waker := pipeWrite, nextId, task, failure := core.lastFailure }
 
 def Runner.stop (r : Runner) : BaseIO Unit := do
   if ← r.stopped.modifyGet fun was => (was, true) then return
   discard <| Loop.give r.waker 0
   discard <| IO.wait r.task
 
-private def Runner.submit {E α : Type} (r : Runner)
+/-- Why the last connection that failed to open closed, if one has. -/
+def Runner.lastFailure (r : Runner) : BaseIO (Option Closing) := r.failure.get
+
+/-- Hand `act` to the runner's thread and wait for its outcome. A call given no `moment` is
+given one read now. -/
+private def Runner.submit {E α : Type} (r : Runner) (moment? : Option Moment)
     (act : DbMCore → ReqId → Moment → (Outcome E α → BaseIO Unit) → BaseIO Unit) :
     Async (Outcome E α) := do
   have : Nonempty (Outcome E α) := ⟨.failed .unavailable⟩
   if ← r.stopped.get then return .failed .unavailable
-  let seed ← match ← (Random.randomUInt64).toBaseIO with
-    | .ok s => pure s
-    | .error _ => return .failed .unavailable
-  let moment : Moment := { now_ms := ← Clock.wallMs, seed }
+  let moment ← match moment? with
+    | some m => pure m
+    | none =>
+      let seed ← match ← (Random.randomUInt64).toBaseIO with
+        | .ok s => pure s
+        | .error _ => return .failed .unavailable
+      pure ({ now_ms := ← Clock.wallMs, seed } : Moment)
   let id ← r.nextId.modifyGet fun n => (n, n + 1)
   let done ← IO.Promise.new
   r.pending.modify (·.push fun core => act core id moment fun out => done.resolve out)
   discard <| Loop.give r.waker 0
   return ← awaitPromise done (.failed .unavailable)
 
-def Runner.query {S E α : Type} [Tables S] (r : Runner) (kind : String) (q : QueryM S E α) :
+def Runner.query {S E α : Type} [Tables S] (r : Runner) (liveTables : List String) (kind : String)
+    (q : QueryM S E α) (moment? : Option Moment := none) : Async (Outcome E α) :=
+  r.submit moment? fun core id moment onDone => core.query liveTables id moment q onDone kind
+
+def Runner.txn {S E α : Type} [Tables S] (r : Runner) (liveTables : List String) (kind : String)
+    (t : TxnM S E α) (moment? : Option Moment := none) : Async (Outcome E α) :=
+  r.submit moment? fun core id moment onDone => core.txn liveTables id kind moment t onDone
+
+def Runner.watch {S E α : Type} [Tables S] (r : Runner) (liveTables : List String) (kind : String)
+    (q : QueryM S E α) (moment? : Option Moment := none) : Async (Outcome E (α × Version × List Span)) :=
+  r.submit moment? fun core id moment onDone => core.watchQuery liveTables id moment q onDone kind
+
+/-- Run `s` on one connection; a call with a `kind` is counted under it. -/
+def Runner.script {E α : Type} (r : Runner) (kind : Option String) (s : Script (Attempt E α)) :
     Async (Outcome E α) :=
-  r.submit fun core id moment onDone => core.query id moment q onDone kind
-
-def Runner.txn {S E α : Type} [Tables S] (r : Runner) (kind : String) (t : TxnM S E α) :
-    Async (Outcome E α) :=
-  r.submit fun core id moment onDone => core.txn id kind moment t onDone
-
-def Runner.watch {S E α : Type} [Tables S] (r : Runner) (kind : String) (q : QueryM S E α) :
-    Async (Outcome E (α × Version × List Span)) :=
-  r.submit fun core id moment onDone => core.watchQuery id moment q onDone kind
-
-private structure RunnerKey where
-  poolId : Nat
-  liveTables : List String
-  attempts : Nat
-  backoff_ms : Nat
-  backoffCap_ms : Nat
-  checkout_ms : Nat
-  hasSource : Bool
-  hasCounts : Bool
-  deriving BEq, Hashable
-
-private initialize poolRunners : Std.Mutex (Std.HashMap RunnerKey Runner) ← Std.Mutex.new {}
-
-/-- Get or start a persistent `DbMCore.Runner` for `pool`, automatically stopped when `pool.close`
-is called. -/
-def Runner.forPool (pool : Pool) (source : Option Source := none) (counts : Option Counts := none)
-    (liveTables : List String := []) (flowCfg : CallFlow.Config := {}) (checkout_ms : Nat := 10000)
-    (announced_max : Nat := Live.announced_max) : IO Runner := do
-  let key : RunnerKey := {
-    poolId := pool.id, liveTables
-    attempts := flowCfg.attempts_max, backoff_ms := flowCfg.backoff_ms
-    backoffCap_ms := flowCfg.backoffMax_ms, checkout_ms
-    hasSource := source.isSome, hasCounts := counts.isSome }
-  let existing? ← poolRunners.atomically do return (← get)[key]?
-  if let some r := existing? then return r
-  let created ← Runner.start pool source counts liveTables flowCfg checkout_ms announced_max
-  let (chosen, duplicate) ← poolRunners.atomically do
-    match (← get)[key]? with
-    | some r => return (r, true)
-    | none =>
-      modify (·.insert key created)
-      return (created, false)
-  if duplicate then
-    created.stop
-    return chosen
-  pool.onClose do
-    let r? ← poolRunners.atomically do
-      let m ← get
-      set (m.erase key)
-      return m[key]?
-    if let some r := r? then r.stop
-  return chosen
+  r.submit none fun core id _ onDone => core.script id kind s onDone
 
 end DbMCore
-
-/-- Execute a `DbM eff S E α` over `pool` through the unified `DbMCore` engine. -/
-def runDbM {eff : Effect} {S E α : Type} [Tables S] (pool : Pool) (source : Option Source := none)
-    (counts : Option Counts := none) (kind : String := "dbm")
-    (flowCfg : CallFlow.Config := {}) (checkout_ms : Nat := 10000)
-    (t : DbM eff S E α) (liveTables : List String := [])
-    (announced_max : Nat := Live.announced_max) : Async (Outcome E α) := do
-  let runner ← match ← (DbMCore.Runner.forPool pool source counts liveTables flowCfg checkout_ms announced_max).toBaseIO with
-    | .ok r => pure r
-    | .error _ => return .failed .unavailable
-  match eff, t with
-  | .read, q => runner.query kind q
-  | .write, t => runner.txn kind t
-
-/-- Watch a live `QueryM S E α` on PostgreSQL through the unified `DbMCore` engine, returning
-`(answer, snapshotVersion, spans)` checked against `liveTables`. -/
-def watchDbM {S E α : Type} [Tables S] (pool : Pool) (counts : Option Counts := none)
-    (kind : String := "watch") (flowCfg : CallFlow.Config := {}) (checkout_ms : Nat := 10000)
-    (liveTables : List String) (q : QueryM S E α) :
-    Async (Outcome E (α × Version × List Span)) := do
-  let runner ← match ← (DbMCore.Runner.forPool pool none counts liveTables flowCfg checkout_ms).toBaseIO with
-    | .ok r => pure r
-    | .error _ => return .failed .unavailable
-  runner.watch kind q
 
 /-- The store on each core's loop: `QueryM S E`, `watchQuery` and `TxnM S E` with the kind it
 is counted under, with no offload thread. -/
@@ -721,123 +623,16 @@ def onCores (S E : Type) [Tables S] (pool : Pool) (source : Option Source := non
     (announced_max : Nat := Live.announced_max) :
     Db.EffectBackend (QueryM S E) (fun R => String × TxnM S E R) E where
   State := DbMCore
-  openCore := DbMCore.openOnPlace pool source counts liveTables flowCfg checkout_ms announced_max
+  openCore := DbMCore.openOnPlace pool source counts flowCfg checkout_ms announced_max
   driver := fun core => {
-    query := fun id moment q onDone => core.query id moment q onDone
-    watchQuery := some fun id moment q onDone => core.watchQuery id moment q onDone
-    txn := fun id moment (kind, t) onDone => core.txn id kind moment t onDone
+    query := fun id moment q onDone => core.query liveTables id moment q onDone
+    watchQuery := some fun id moment q onDone => core.watchQuery liveTables id moment q onDone
+    txn := fun id moment (kind, t) onDone => core.txn liveTables id kind moment t onDone
     cancel := core.cancel
     ready := fun socket flags => do core.ready socket flags; core.drain
     tick := core.tick
     wakeAt := core.wakeAt
     stop := core.stop
   }
-
-/-! ## Schema creation, migrations, and catalog verification (over unified `Loop` `Session`) -/
-
-def create (s : Session) (schema : Schema) (sequences : List Sql.Sequence := []) :
-    Async (List String) := do
-  let mut errors := []
-  for stmt in createStatements schema sequences do
-    let reply ← s.exec (.statement stmt)
-    if (Sql.rowsOf reply).isNone then errors := errors ++ [s!"{stmt.sql}: {repr reply}"]
-  return errors
-
-def migrate (s : Session) (files : List String) : Async (List String) := do
-  for file in files do
-    for sql in MigrationText.statements file do
-      let reply ← s.exec (.statement { sql })
-      if (Sql.rowsOf reply).isNone then return [s!"{sql}: {repr reply}"]
-  return []
-
-def migrateOnce (s : Session) (files : List (String × String)) : Async (List String) := do
-  let exec := fun (sql : String) (params : List (Option String)) => s.exec (.statement { sql, params })
-  let locked ← exec s!"SELECT pg_advisory_lock({migrationsLock})" []
-  if (Sql.rowsOf locked).isNone then
-    return [s!"SELECT pg_advisory_lock({migrationsLock}): {repr locked}"]
-  try
-    let created ← exec Sql.migrationsCreate []
-    if (Sql.rowsOf created).isNone then return [s!"{Sql.migrationsCreate}: {repr created}"]
-    let recorded ← exec Sql.migrationsRecorded []
-    let some r := Sql.rowsOf recorded | return [s!"the migrations run: {repr recorded}"]
-    match Sql.plan r.columns r.rows files with
-    | .refused why => return why
-    | .run hashColumn fill pending =>
-      for unit in Sql.Plan.units hashColumn fill pending do
-        match unit with
-        | .transactional steps =>
-          let begun ← s.exec (.begin .readCommitted)
-          if (Sql.rowsOf begun).isNone then return [s!"BEGIN: {repr begun}"]
-          for (what, sql, params) in steps do
-            let reply ← exec sql params
-            if (Sql.rowsOf reply).isNone then
-              discard <| s.exec .rollback
-              return [s!"{what}: {repr reply}"]
-          let ended ← s.exec .commit
-          if ended != .committed then return [s!"COMMIT: {repr ended}"]
-        | .nonTransactional _ stmts (recWhat, recSql, recParams) =>
-          for (what, sql) in stmts do
-            let reply ← exec sql []
-            if (Sql.rowsOf reply).isNone then return [s!"{what}: {repr reply}"]
-          let recReply ← exec recSql recParams
-          if (Sql.rowsOf recReply).isNone then return [s!"{recWhat}: {repr recReply}"]
-      return []
-  finally
-    discard <| exec s!"SELECT pg_advisory_unlock({migrationsLock})" []
-
-private def checkCatalog (s : Session)
-    (diff : List (List (Option String)) → List (List (Option String)) →
-      Option (List (List (Option String))) → List String) :
-    Async (List String) := do
-  let a ← s.exec (.statement Sql.columnsQuery)
-  let b ← s.exec (.statement Sql.keysQuery)
-  let c ← s.exec (.statement Sql.indexesQuery)
-  let some columns := Sql.rowsOf a | return [s!"the catalog columns: {repr a}"]
-  let some keys := Sql.rowsOf b | return [s!"the catalog keys: {repr b}"]
-  let some indexes := Sql.rowsOf c | return [s!"the catalog indexes: {repr c}"]
-  return diff columns.rows keys.rows (some indexes.rows)
-
-def checkSchema (s : Session) (schema : Schema) (allowExtraColumns : Bool := false) :
-    Async (List String) :=
-  checkCatalog s (fun cols keys idxs =>
-    Sql.catalogDiff schema cols keys idxs allowExtraColumns)
-
-def checkTables (s : Session) (schema : Schema) (allowExtraColumns : Bool := false) :
-    Async (List String) :=
-  checkCatalog s (fun cols keys idxs =>
-    Sql.tablesDiff schema cols keys idxs allowExtraColumns)
-
-def checkSequences (s : Session) (sequences : List Sql.Sequence) : Async (List String) := do
-  if sequences.isEmpty then return []
-  let reply ← s.exec (.statement Sql.sequencesQuery)
-  match Sql.rowsOf reply with
-  | some r => return Sql.sequencesDiff sequences r.rows
-  | none => return [s!"the catalog: {repr reply}"]
-
-private def checkDeclared (s : Session) (schema : Schema) (sequences : List Sql.Sequence)
-    (allowExtraColumns : Bool := false) : Async (List String) := do
-  return (← checkTables s schema allowExtraColumns) ++ (← checkSequences s sequences)
-
-def prepare (cfg : Client.Config) (schema : Schema) (files : List (String × String))
-    (sequences : List Sql.Sequence := []) (allowExtraColumns : Bool := false) : Async (List String) := do
-  match ← connect cfg with
-  | .error _ => return [s!"cannot connect to PostgreSQL at {cfg.host}:{cfg.port}"]
-  | .ok s =>
-    let errors ← migrateOnce s files
-    let diff ← if errors.isEmpty then checkDeclared s schema sequences allowExtraColumns else pure []
-    s.close
-    return errors ++ diff
-
-def reset (cfg : Client.Config) (schema : Schema) (names : List String)
-    (sequences : List Sql.Sequence := []) : Async (List String) := do
-  match ← connect cfg with
-  | .error _ => return [s!"cannot connect to PostgreSQL at {cfg.host}:{cfg.port}"]
-  | .ok s =>
-    let mut errors := []
-    for (sql, params) in resetStatements schema names sequences do
-      let reply ← s.exec (.statement { sql, params })
-      if (Sql.rowsOf reply).isNone then errors := errors ++ [s!"{sql}: {repr reply}"]
-    s.close
-    return errors
 
 end Lanes.Postgres.Typed

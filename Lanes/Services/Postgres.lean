@@ -14,6 +14,7 @@ public import Lanes.Services.Postgres.IO.Database
 public import Lanes.Services.Postgres.Message
 public import Lanes.Services.Postgres.Scram
 public import Lanes.Services.Postgres.Settings
+public import Lanes.Services.Postgres.Script
 public import Lanes.Services.Postgres.Sql
 
 /-!

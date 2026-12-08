@@ -3,7 +3,7 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes.Lib.Pool
-import Lanes.Services.Postgres.IO.Engine
+import Lanes.Services.Postgres.IO.Database
 import Lanes.Check.Search
 import LanesTests.Fake
 
@@ -169,19 +169,26 @@ open Std.Async in
 def live : Async (List (String × Bool)) := do
   let again ← loopLockAgain
   let (server, port) ← Checks.Fake.serve fun _ => pure none
-  let pool ← Postgres.Pool.new { host := "127.0.0.1", port, sslmode := .disable, timeout_ms := 3000
-                                 conn := { user := "lanes", database := "lanes_test" } }
+  let cfg : Postgres.Client.Config := { host := "127.0.0.1", port, sslmode := .disable, timeout_ms := 3000,
+                                         conn := { user := "lanes", database := "lanes_test" } }
+  let one := Postgres.Script.statement { sql := "SELECT 1" }
+  let pool ← Postgres.Pool.new cfg
+  let db ← Postgres.Database.open { pool, checkout_ms := 200, attempts_max := 1 }
   let start ← IO.monoMsNow
-  let got ← pool.checkout 200
+  let got ← db.script one
   let took := (← IO.monoMsNow) - start
-  pool.close
-  let closed ← pool.state.get
-  let afterClose ← pool.checkout 200
+  db.close
+  let closed ← pool.openConnections
+  let closedStart ← IO.monoMsNow
+  let afterClose ← db.script one
+  let afterTook := (← IO.monoMsNow) - closedStart
+  let dialling ← Postgres.Database.open
+    { pool := ← Postgres.Pool.new { cfg with connectTimeout_ms := some 200 }, attempts_max := 1 }
   let dialStart ← IO.monoMsNow
-  let dialled ← Postgres.connect { host := "127.0.0.1", port, sslmode := .disable, timeout_ms := 3000
-                                   connectTimeout_ms := some 200
-                                   conn := { user := "lanes", database := "lanes_test" } }
+  let dialled ← dialling.script one
   let dialTook := (← IO.monoMsNow) - dialStart
+  let dialWhy ← dialling.lastFailure
+  dialling.close
   server.close
   -- Generic closeable Pool.Runner: closes idle and returned connections, refuses new checkouts.
   let closedIds ← IO.mkRef ([] : List Nat)
@@ -239,14 +246,13 @@ def live : Async (List (String × Bool)) := do
     && (loc.any fun a => a matches .v4 _)
   return [("postgres client: the event loop's thread takes the loop's lock again", again),
     ("postgres pool: a client whose deadline passes waiting is refused at it",
-      (match got with | .error .timeout => true | _ => false) && took < 1500),
+      (got matches .failed _) && 200 ≤ took && took < 1500),
     ("postgres pool: close closes the pool and drops the connection still being opened",
-      closed == { closed := true }),
-    ("postgres pool: checkout after close is refused immediately",
-      match afterClose with | .error .unavailable => true | _ => false),
+      closed == 0),
+    ("postgres pool: a call after close is refused immediately",
+      afterClose == .failed .unavailable && afterTook < 100),
     ("postgres client: a dial the server never answers fails at its deadline, and says so",
-      (match dialled with | .error (some .deadline) => true | _ => false)
-        && 200 ≤ dialTook && dialTook < 1500),
+      (dialled matches .failed _) && dialWhy == some .deadline && 200 ≤ dialTook && dialTook < 1500),
     ("pool runner: close shuts idle sessions, closes checked-out sessions on checkin, refuses new checkouts",
       runnerOk),
     ("pool runner: a client waiting past its deadline for the one connection is refused at it",

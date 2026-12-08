@@ -192,7 +192,7 @@ def pure (_ : Unit) : List (String × Bool) :=
       ++ LanesTests.Redis.Client.tests ++ LanesTests.Redis.Model.tests
       ++ LanesTests.HttpConn.tests ++ LanesTests.WebSocket.tests
       ++ LanesTests.Postgres.vectorTests ++ LanesTests.Postgres.downgradeTests ++ LanesTests.Postgres.tlsTests
-      ++ LanesTests.Postgres.endPointTests ++ LanesTests.Postgres.replyTests
+      ++ LanesTests.Postgres.endPointTests ++ LanesTests.Postgres.replyTests ++ LanesTests.Postgres.scriptTests
       ++ LanesTests.PostgresSettings.tests ++ LanesTests.Db.tests ++ LanesTests.DbM.tests
       ++ LanesTests.PostgresMigrations.tests
       ++ LanesTests.Memory.tests ++ LanesTests.MemoryStore.tests

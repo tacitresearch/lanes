@@ -1,6 +1,3 @@
-BgCmd 5
-bgManager 3
-poolRunners 4
 Session.exec 1
 serveDispatch 11
 Cores.Behind 3

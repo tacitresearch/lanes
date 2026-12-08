@@ -125,7 +125,7 @@ def main (args : List String) : IO UInt32 := do
   let (cfg, given) ← postgres
   let pool ← Postgres.Pool.new cfg
     { max := (option args "pool").getD 64, waiting_max := (option args "waiting").getD 100 }
-  let db : Postgres.Database := { pool, migrations }
+  let db ← Postgres.Database.open { pool, migrations }
   let live := args.contains "live"
   let liveTables := if live then [benchCounts.table.name] else []
   if given then

@@ -208,8 +208,9 @@ its directory layers (`Directory == Library == Layer`, `LanesCli/Layers.lean`): 
   program that imports it. `Lanes/Services/Sqlite/`, `native/sqlite.c`, `native/sqlite/`. Gate:
   `LanesTests/Axioms/Services.lean`.
 - **PostgreSQL**: the frontend/backend protocol 3.0 in Lean, a connection as
-  a pure step, a pool, and the deadline of a connection's request, backed by one unified
-  `Loop` engine (`Lanes/Services/Postgres/IO/Engine.lean`).
+  a pure step, a pool, and the deadline of a connection's request, run by one driver
+  (`Lanes/Services/Postgres/IO/Core.lean`) on HTTP core loops or on the runner a
+  `Postgres.Database` owns, over the `Loop` transport (`Lanes/Services/Postgres/IO/Engine.lean`).
   `Lanes/Services/Postgres/`, `Lanes/Lib/Pool.lean`, `Lanes/Lib/Net/Deadline.lean`.
   Gates: `LanesTests/Axioms/Services.lean`, `LanesTests/Axioms/Lib.lean`.
 - **The typed store**: durable state in PostgreSQL, SQLite, or memory through `lanes_data schema`

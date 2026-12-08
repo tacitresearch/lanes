@@ -340,12 +340,12 @@ def onPostgres : IO (List (String × Bool)) := do
   if spec.isEmpty then return ← Lanes.Testing.skip "counter on PostgreSQL" .postgres
   let .ok pg ← postgresConfig spec
     | return [("LANES_POSTGRES is host:port, URI, or conninfo", false)]
-  let resetErrs ← (Postgres.Typed.reset pg CounterDb.schema (postgresMigrations.map (·.1))).block
+  let resetErrs ← (Postgres.Database.once pg (Postgres.Typed.reset CounterDb.schema (postgresMigrations.map (·.1)))).block
   unless resetErrs.isEmpty do
     return [(s!"counter: postgres reset failed: {resetErrs}", false)]
   -- Two instances starting concurrently run schema-generated DDL once and both succeed.
   let starts ← [0, 1].mapM fun _ => IO.asTask do
-    let db : Postgres.Database :=
+    let db ← Postgres.Database.open
       { pool := ← Postgres.Pool.new pg, migrations := postgresMigrations }
     let errs ← (db.prepareSchema CounterDb.schema liveTables).block
     Lanes.block db.close
@@ -354,10 +354,10 @@ def onPostgres : IO (List (String × Bool)) := do
   let concurrentOk := prepared.all fun | Except.ok [] => true | _ => false
   -- Instance A and Instance B: separate pools, separate servers, ZERO shared RAM, sharing only PG + live key.
   let countsA ← Db.Counts.new
-  let dbA : Postgres.Database :=
+  let dbA ← Postgres.Database.open
     { pool := ← Postgres.Pool.new pg, migrations := postgresMigrations
       counts := some countsA, live := { poll_ms := 30 } }
-  let dbB : Postgres.Database :=
+  let dbB ← Postgres.Database.open
     { pool := ← Postgres.Pool.new pg, migrations := postgresMigrations
       live := { poll_ms := 30 } }
   let liveOpts : Http.Live.Options :=
@@ -411,11 +411,11 @@ def onPostgres : IO (List (String × Bool)) := do
       Lanes.block dbB.close
   -- Schema drift is refused at startup.
   let other := { counts.table with columns := counts.table.columns ++ [{ name := "extra", ty := .int }] }
-  let dbDrift : Postgres.Database := { pool := ← Postgres.Pool.new pg, migrations := postgresMigrations }
+  let dbDrift ← Postgres.Database.open { pool := ← Postgres.Pool.new pg, migrations := postgresMigrations }
   let driftErrs ← (dbDrift.prepareSchema [other]).block
   Lanes.block dbDrift.close
   -- Restart persistence: a brand-new instance reads Count: 2 from PostgreSQL.
-  let dbC : Postgres.Database := { pool := ← Postgres.Pool.new pg, migrations := postgresMigrations }
+  let dbC ← Postgres.Database.open { pool := ← Postgres.Pool.new pg, migrations := postgresMigrations }
   let .ok srvC ← Http.App.start Web.router (dbC.store CounterDb CounterError liveTables)
       (cmdHandler config).run serverCfg (origin := some testOrigin)
     | do Lanes.block dbC.close; return [("counter: restart instance C starts", false)]

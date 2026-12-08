@@ -372,21 +372,24 @@ def onPostgres : IO (List (String × Bool)) := do
   let some (host, port) ← LanesTests.PostgresLive.server
     | return ← Lanes.Testing.skip "jobs worker on postgres" .postgres
   let cfg := LanesTests.PostgresLive.config host port "lanes_trust" none
-  let .ok s ← (connect cfg).block | return [("jobs worker on postgres: connects", false)]
-  discard <| (s.exec (.statement { sql := "DROP TABLE IF EXISTS lanes_outbox" })).block
-  discard <| (s.exec (.statement { sql := "CREATE TABLE lanes_outbox (id bigint PRIMARY KEY)" })).block
-  let differs ← (Typed.prepare cfg [liveQueue.table] []).block
-  for sql in ["DROP TABLE lanes_outbox", s!"DROP SEQUENCE IF EXISTS {Sql.quote liveIds.name}"] do
-    discard <| (s.exec (.statement { sql })).block
-  let errors ← (Typed.create s [liveQueue.table] [liveIds]).block
-  (s.close).block
+  let after (texts : List String) (then_ : Script (List String)) : IO (List String) :=
+    (Database.once cfg do
+      for sql in texts do discard <| Script.statement { sql }
+      then_).block
+  let prepare (sequences : List Sql.Sequence) : IO (List String) :=
+    (Database.once cfg (Typed.prepare [liveQueue.table] [] sequences)).block
+  let made ← after ["DROP TABLE IF EXISTS lanes_outbox", "CREATE TABLE lanes_outbox (id bigint PRIMARY KEY)"]
+    (pure [])
+  unless made.isEmpty do return [("jobs worker on postgres: connects", false)]
+  let differs ← prepare []
+  let errors ← after ["DROP TABLE lanes_outbox", s!"DROP SEQUENCE IF EXISTS {Sql.quote liveIds.name}"]
+    (Typed.create [liveQueue.table] [liveIds])
   unless errors.isEmpty do return [(s!"jobs worker on postgres: the table is created: {errors}", false)]
-  let agrees ← (Typed.prepare cfg [liveQueue.table] [] [liveIds]).block
-  let otherBlock ← (Typed.prepare cfg [liveQueue.table] [] [{ liveIds with block := 8 }]).block
-  let noSequence ← (Typed.prepare cfg [liveQueue.table] [] [{ name := "lanes_no_such_ids" }]).block
-  let pool ← Pool.new cfg
+  let agrees ← prepare [liveIds]
+  let otherBlock ← prepare [{ liveIds with block := 8 }]
+  let noSequence ← prepare [{ name := "lanes_no_such_ids" }]
   let src : Typed.Source := ⟨liveIds⟩
-  let db : Database := { pool, source := some src }
+  let db ← Database.open { pool := ← Pool.new cfg, source := some src }
   let mut enqueued : List (Db.Outcome String Queue.Enqueued) := []
   for key in ["a", "b", "flaky", "a"] do
     enqueued := enqueued ++ [← ((db.store _ _).txn "txn" (liveQueue.enqueueM key key 0)).block]
@@ -414,6 +417,7 @@ def onPostgres : IO (List (String × Bool)) := do
   let given ← deadlines.get
   let idOf (key : String) : Option Int64 := (jobs.find? (·.key == key)).map (·.id)
   let page := (← db.counts.mapM (·.metrics)).map Metrics.render |>.getD ""
+  db.close.block
   return [
     ("jobs worker on postgres: prepare refuses a table that differs from the one declared",
       !differs.isEmpty && agrees.isEmpty),

@@ -149,7 +149,7 @@ def numberAfter (mark text : String) : Nat :=
 def nextSecond : Async Unit := Async.sleep 1100
 
 def storedHash (pgCfg : Postgres.Client.Config) (name : String) : Async (Option String) := do
-  let pg : Postgres.Database := { pool := ← Postgres.Pool.new pgCfg }
+  let pg ← Postgres.Database.open { pool := ← Postgres.Pool.new pgCfg }
   let res ← (pg.store _ _).query "query" (storedHashQuery name)
   pg.close
   match res with
@@ -206,7 +206,7 @@ def runEmbedded (dir : System.FilePath) : IO (List (String × Bool)) := Lanes.bl
 
 /-- Full live HTTP + PostgreSQL 16 test suite on `App.serve`. -/
 def run (dir : System.FilePath) (pg : Postgres.Client.Config) : IO (List (String × Bool)) := Lanes.block do
-  let errors ← Postgres.Typed.reset pg RookeryDb.schema ["0001_rookery.sql"] [{}]
+  let errors ← Postgres.Database.once pg (Postgres.Typed.reset RookeryDb.schema ["0001_rookery.sql"] [{}])
   unless errors.isEmpty do return [(s!"live: the tables are dropped: {errors}", false)]
   let some (server, port, served) ← startPg dir pg | return [("live: rookery starts", false)]
   let ann ← browser port

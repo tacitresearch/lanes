@@ -296,56 +296,56 @@ def tests : List (String × Bool) :=
     ++ validationTests ++ ddlTests ++ migrationOpTests ++ strictIndexAndRollingTests
     ++ nonTransactionalAndCliTests
 
-def recorded (s : Session) : Async (List (List (Option String))) := do
-  match ← s.exec (.statement { sql := "SELECT name, sha256 FROM lanes_migrations ORDER BY name" }) with
-  | .rows r => return r.rows
-  | _ => return []
+def recorded (db : Database) : Async (List (List (Option String))) := do
+  return (← db.exec { sql := "SELECT name, sha256 FROM lanes_migrations ORDER BY name" }).getD []
 
-def made (s : Session) (table : String) : Async Bool := do
-  match ← s.exec (.statement { sql := "SELECT to_regclass($1)::text", params := [some table] }) with
-  | .rows r => return r.rows == [[some table]]
-  | _ => return false
+def made (db : Database) (table : String) : Async Bool := do
+  return (← db.exec { sql := "SELECT to_regclass($1)::text", params := [some table] }) == some [[some table]]
 
 def lockTaken (cfg : Client.Config) : IO Bool := do
-  let .ok other ← (connect cfg).block | return false
   let sql := s!"SELECT pg_try_advisory_lock({Typed.migrationsLock}), pg_advisory_unlock_all()"
-  let reply ← (other.exec (.statement { sql })).block
-  (other.close).block
-  return match reply with
-    | .rows r => r.rows.head?.bind (·.head?) == some (some "t")
+  return match ← LanesTests.PostgresLive.onOne cfg (Script.statement { sql }) with
+    | .ok (.rows r) => r.rows.head?.bind (·.head?) == some (some "t")
     | _ => false
 
+/-- `cfg` whose sessions start in the schema `lanes_mig`. -/
+def inMig (cfg : Client.Config) : Client.Config :=
+  { cfg with conn := { cfg.conn with parameters := cfg.conn.parameters ++ [("options", "-c search_path=lanes_mig")] } }
+
+/-- A database of one connection on `cfg`, in `lanes_mig`. -/
+def openMig (cfg : Client.Config) : IO Database := do
+  Database.open { pool := ← Pool.new (inMig cfg) { max := 1 }, attempts_max := 1 }
+
 def notOwnerStarts (cfg : Client.Config) : IO (List String) := do
-  let .ok s ← (connect cfg).block | return ["connects"]
-  discard <| (s.exec (.statement { sql := "SET search_path TO lanes_mig" })).block
-  let errors ← (Typed.migrateOnce s [one, two]).block
-  (s.close).block
+  let db ← openMig cfg
+  let errors ← (db.problems (Typed.migrateOnce [one, two])).block
+  db.close.block
   return errors
 
 def live : IO (List (String × Bool)) := do
   let some (host, port) ← LanesTests.PostgresLive.server
     | return ← Lanes.Testing.skip "postgres migrations" .postgres
   let cfg := LanesTests.PostgresLive.config host port "lanes_trust" none
-  let .ok s ← (connect cfg).block | return [("postgres migrations: connects", false)]
-  let run := fun (sql : String) => discard <| (s.exec (.statement { sql })).block
+  let db ← openMig cfg
+  let run := fun (sql : String) => discard <| (db.exec { sql }).block
   for sql in ["DROP SCHEMA IF EXISTS lanes_mig CASCADE", "CREATE SCHEMA lanes_mig",
-      "SET search_path TO lanes_mig",
       "CREATE TABLE lanes_migrations (name text COLLATE \"C\" NOT NULL PRIMARY KEY)",
       "CREATE TABLE lanes_mig_a (id bigint PRIMARY KEY)",
       "INSERT INTO lanes_migrations (name) VALUES ('0001_a.sql')"] do
     run sql
-  let first ← (Typed.migrateOnce s [one, two]).block
-  let afterFirst ← (recorded s).block
-  let refused ← (Typed.migrateOnce s [edited, two, ("0003_c.sql", "CREATE TABLE lanes_mig_c (id bigint);\n")]).block
+  let migrateOnce := fun files => (db.problems (Typed.migrateOnce files)).block
+  let first ← migrateOnce [one, two]
+  let afterFirst ← (recorded db).block
+  let refused ← migrateOnce [edited, two, ("0003_c.sql", "CREATE TABLE lanes_mig_c (id bigint);\n")]
   let lockFree ← lockTaken cfg
-  let again ← (Typed.migrateOnce s [edited]).block
-  let madeC ← (made s "lanes_mig_c").block
-  let same ← (Typed.migrateOnce s [one, two]).block
-  let afterSame ← (recorded s).block
+  let again ← migrateOnce [edited]
+  let madeC ← (made db "lanes_mig_c").block
+  let same ← migrateOnce [one, two]
+  let afterSame ← (recorded db).block
   let concurrentIdx : String × String :=
     ("0003_conc_idx.sql",
      "-- lanes: no-transaction\nCREATE INDEX CONCURRENTLY lanes_mig_b_id_idx ON lanes_mig_b (id);\n")
-  let concRes ← (Typed.migrateOnce s [one, two, concurrentIdx]).block
+  let concRes ← migrateOnce [one, two, concurrentIdx]
   let concLockFree ← lockTaken cfg
   for sql in ["GRANT USAGE, CREATE ON SCHEMA lanes_mig TO lanes_clear",
       "GRANT SELECT, INSERT, UPDATE ON lanes_migrations TO lanes_clear"] do
@@ -353,7 +353,7 @@ def live : IO (List (String × Bool)) := do
   let notOwner ← notOwnerStarts (LanesTests.PostgresLive.config host port "lanes_clear" (some "clear-pw")
     (allowCleartext := true) (legacy := true))
   run "DROP SCHEMA lanes_mig CASCADE"
-  (s.close).block
+  db.close.block
   let hashed := [[some one.1, some (Sha256.hexOf one.2)], [some two.1, some (Sha256.hexOf two.2)]]
   return [
     ("postgres migrations: a table from before the hash column gets its hashes at the first start, \
