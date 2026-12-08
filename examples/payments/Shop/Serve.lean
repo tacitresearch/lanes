@@ -49,7 +49,7 @@ def start (store : Db.Store ShopDb ShopError) (d : Deployment) : Async Running :
     (stripePerform d.config d.stripe d.http) d.poll_ms
   try
     let server ← Http.serve (Http.App.serve (Web.router d.config d.web) store
-      (cmdHandler d.config).run ShopCmd.kind) d.server
+      cmdHandler.run ShopCmd.kind) d.server
     return { port := server.port, stop := do worker.stop; server.stop
              stopOnSignal := fun drain_ms => do server.stopOnSignal drain_ms; worker.stop }
   catch e =>

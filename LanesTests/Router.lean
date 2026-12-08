@@ -1169,7 +1169,8 @@ def liveTests : IO (List (String × Bool)) := Lanes.block do
       try
         let signIn ← OAuth.SignIn.start {
           providers := [(provider.oidc "id", provider.client testOrigin "id")]
-          key := some (Hmac.Key.of "shared-oauth-cluster-key".toUTF8)
+          key := Hmac.Key.of "shared-oauth-cluster-key".toUTF8
+          claimUsed := fun _ _ => pure true
           secure := false, http := { timeout_ms := 5000 } }
         let oServer ← Http.serve
           (App.serve appRouter store id

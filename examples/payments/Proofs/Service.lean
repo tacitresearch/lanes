@@ -19,9 +19,9 @@ def stripe (maxDeliveries : Nat := 1) :
     Lanes.Model.Rpc.Server Held (Idempotent.Keyed Jobs.Run Charge) Stripe.Answer Event :=
   (Effects.service Payments.lifecycle maxDeliveries).read Stripe.Answer.modelled
 
-/-- The transaction is a command of the shop's. -/
-def IsCmd (config : Config) {β : Type} (t : ShopTxn β) : Prop :=
-  ∃ cmd : ShopCmd β, t = (cmdHandler config).run cmd
+/-- The transaction is a router command of the shop's (`ShopCmd`). -/
+def IsCmd {β : Type} (t : ShopTxn β) : Prop :=
+  ∃ cmd : ShopCmd β, t = cmdHandler.run cmd
 
 /-- The shop as `Check.Service.model` runs it: `workers` charge workers (`Shop.worker`) beside
 the shop's own tasks `front` and the payment service. -/
@@ -37,26 +37,27 @@ def service {F R : Type} (config : Config)
     ShopDb.empty (stripe maxDeliveries) answers todo events faults idleRounds tasks_max
 
 /-- The shop's routes as tasks: what `Web.router` decides, its commands run by `cmdHandler`. -/
-def routes (config : Config) :
+def routes :
     Service.Routes ShopQuery ShopCmd Http.Effect.NoExt ShopDb ShopError (Lease.Call Charge)
       Stripe.Answer where
   query q := q
-  cmd c := (cmdHandler config).run c
+  cmd c := cmdHandler.run c
   ext op := nomatch op
 
 /-- A request to the shop as a task: the router's own decision. -/
 def route {R : Type} (config : Config) (settings : Web.Settings) (observe : Http.Response → R)
     (request : Http.Request) : Program ShopDb ShopError (Lease.Call Charge) Stripe.Answer R :=
-  (routes config).decide (Web.router config settings) observe request
+  routes.decide (Web.router config settings) observe request
 
-/-- Whatever the request, its task commits only the shop's commands and calls nothing outside. -/
+/-- Whatever the request, its task commits only the shop's router commands (`ShopCmd`) and calls
+nothing outside — so it satisfies `IsCmd` / `IsRequest` without any extra premise. -/
 theorem route_front {R : Type} (config : Config) (settings : Web.Settings)
     (observe : Http.Response → R) (request : Http.Request) :
-    Service.Front (fun {_} t => IsCmd config t) (route config settings observe request) :=
-  (routes config).task_front observe (fun _ => rfl) _
+    Service.Front (fun {_} t => IsCmd t) (route config settings observe request) :=
+  routes.task_front observe (fun _ => rfl) _
 
 /-- **An order is charged at most once.** In every state `Check.Service.model` reaches of the
-shop's charge workers beside any tasks that commit only the shop's commands and call nothing
+shop's charge workers beside any tasks that commit only the shop's router commands and call nothing
 outside, and the payment service's model: the service has made at most one payment for each
 order, seen or not. Every interleaving of the tasks' steps is a run, with crashes, store calls
 failed or not answered that commit late or never, attempts not answered, webhooks, and moves of
@@ -64,7 +65,7 @@ the clock. -/
 theorem charged_at_most_once {F R : Type} [BEq (F ⊕ Lease.Of Charge)]
     [LawfulBEq (F ⊕ Lease.Of Charge)] (config : Config)
     (front : F → Program ShopDb ShopError (Lease.Call Charge) Stripe.Answer R)
-    (hfront : ∀ f, Service.Front (fun {_} t => IsCmd config t) (front f)) (workers : Nat)
+    (hfront : ∀ f, Service.Front (fun {_} t => IsCmd t) (front f)) (workers : Nat)
     (answers : Held → Nat → List Stripe.Answer) (todo : List F)
     (events : Held → List (Event × List F)) (faults : Service.Faults) (maxDeliveries : Nat)
     (idleRounds : Bool) (tasks_max : Nat) :
@@ -76,9 +77,9 @@ theorem charged_at_most_once {F R : Type} [BEq (F ⊕ Lease.Of Charge)]
     Lease.calls_claimed (q := charges) (ref := ShopDb.chargesRef) (cfg := config.lease) ShopInv
       (fun _ => rfl) shopInv_empty (idWell_of_allKeyed shopInv_empty.1)
       ((Idempotent.slotted _ _).read _)
-      (fun f => (hfront f).imp fun t ⟨cmd, ht⟩ => ht ▸ cmdHandler_safe config cmd)
-      (fun limit => cmdHandler_preserves config (.claim limit))
-      (fun id lease verdict => cmdHandler_preserves config (.finish id lease verdict))
+      (fun f => (hfront f).imp fun t ⟨cmd, ht⟩ => ht ▸ cmdHandler_safe cmd)
+      (fun limit => workerHandler_preserves config (.claim limit))
+      (fun id lease verdict => workerHandler_preserves config (.finish id lease verdict))
       (onChargeFinished_keeps config) s hs
   by_cases hsome : ∃ slot ∈ s.outside.slots, slot.request.order = order
   · obtain ⟨slot₀, hmem₀, horder₀⟩ := hsome

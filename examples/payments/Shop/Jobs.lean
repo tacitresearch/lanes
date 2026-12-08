@@ -73,29 +73,22 @@ def onChargeFinished (config : Config) (j : Job Charge) : Verdict → ShopTxn Un
     | none => pure ()
   | .retry _ | .fatal _ => pure ()
 
-/-- Every transaction the shop commits: the router's, and the charge worker's claim and finish. -/
+/-- Every transaction the shop's HTTP router commits: placing an order or handling a Stripe webhook.
+Worker transactions (`claim`/`finish`) live in the library's `Lease.Cmd`. -/
 inductive ShopCmd : Type → Type where
   | place (key : String) (order amount : Int64) : ShopCmd Reply
   | webhook (w : Webhook) : ShopCmd Reply
-  | claim (limit : Nat) : ShopCmd (List (Job Charge))
-  | finish (id lease : Int64) (verdict : Verdict) : ShopCmd Bool
 
 def ShopCmd.kind : ∀ {R : Type}, ShopCmd R → String
   | _, .place .. => "place"
   | _, .webhook _ => "webhook"
-  | _, .claim _ => "jobs.claim"
-  | _, .finish .. => "jobs.finish"
 
-def cmdHandler (config : Config) : CmdHandler ShopDb ShopError ShopCmd where
+def cmdHandler : CmdHandler ShopDb ShopError ShopCmd where
   run
     | .place key order amount => placeOrder key order amount
     | .webhook w => webhookTxn w
-    | .claim limit => Lease.claimDueM charges ShopDb.chargesRef config.jobs limit
-    | .finish id lease verdict =>
-      Lease.finishM charges ShopDb.chargesRef config.jobs (onChargeFinished config) id lease verdict
 
-/-- The charge worker's rounds and attempts. Its transactions are `cmdHandler`'s `claim` and
-`finish`. -/
+/-- The charge worker's rounds and attempts (`Lease.Cmd Charge`). -/
 def worker (config : Config) :
     Lease.Start Charge → Db.Program ShopDb ShopError (Lease.Call Charge) Stripe.Answer (Lease.Result Charge) :=
   Lease.program charges ShopDb.chargesRef config.lease (onChargeFinished config)

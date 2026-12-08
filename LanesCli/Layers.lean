@@ -31,16 +31,17 @@ summarise each package's files, lines, and cross-package imports.
 namespace Lanes.Cli.Layers
 
 inductive Package where
-  | lib | db | web | lanes | model | check | proofs | services | testing
+  | lib | db | web | ext | lanes | model | check | proofs | services | testing
   deriving DecidableEq, Repr, Inhabited
 
 def Package.all : List Package :=
-  [.lib, .db, .web, .lanes, .model, .check, .proofs, .services, .testing]
+  [.lib, .db, .web, .ext, .lanes, .model, .check, .proofs, .services, .testing]
 
 def Package.name : Package → String
   | .lib => "lib"
   | .db => "db"
   | .web => "web"
+  | .ext => "ext"
   | .lanes => "lanes"
   | .model => "model"
   | .check => "check"
@@ -53,8 +54,9 @@ def Package.requires : Package → List Package
   | .lib => []
   | .db => [.lib]
   | .web => [.lib, .db]
-  | .lanes => [.web]
-  | .model => [.web]
+  | .ext => [.lib, .db, .web]
+  | .lanes => [.web, .ext]
+  | .model => [.web, .ext]
   | .check => [.model]
   | .proofs => [.lanes, .check]
   | .services => [.lanes, .model, .proofs]
@@ -96,6 +98,21 @@ def homes : List (String × Package) := [
   ("Lanes/Testing.lean", .testing)
 ]
 
+/-- Production extension modules (Jobs, Lease, Once, Auth.Rows, OAuth/SignIn). Core (`lib`, `db`,
+`web`) must never import any of these; `Lanes.lean` re-exports them so user imports stay flat. -/
+def extensionModules : List String := [
+  "Lanes/Db/Jobs.lean",
+  "Lanes/Db/Lease.lean",
+  "Lanes/Db/Once.lean",
+  "Lanes/Web/Auth/Rows.lean",
+  "Lanes/Web/Auth/OAuth.lean",
+  "Lanes/Web/Auth/Callback.lean",
+  "Lanes/Web/Auth/IdToken.lean",
+  "Lanes/Web/Auth/Jose.lean",
+  "Lanes/Web/IO/Jobs.lean",
+  "Lanes/Web/IO/SignIn.lean"
+]
+
 /-- Base directory package of `path` by longest prefix in `homes`. -/
 def baseHome? (path : String) : Option Package :=
   let found := homes.filter fun (start, _) => path.startsWith start
@@ -116,6 +133,7 @@ def home? (path : String) : Option Package :=
     else if path.endsWith "Sound.lean" then some .proofs
     else if path.endsWith "Check.lean" then some .check
     else if path.endsWith "Model.lean" then some .model
+    else if extensionModules.contains path then some .ext
     else some base
 
 /-- Production entrypoints whose transitive import closure must contain zero verification or test

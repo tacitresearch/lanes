@@ -43,8 +43,12 @@ def deployment (store : Testing.S3.Fake) (creds : SigV4.Credentials)
   { settings := { keys := .of (.of "the key of the test".toUTF8), origin, bucket := store.bucket, creds
                   providers := ["id"], length := ⟨1, 1024, by decide, by decide⟩ }
     server := { port := 0 }
-    signIn := { providers := [(provider.oidc "id", provider.client origin "id")], secure := false
-                http := { timeout_ms := 5000 } } }
+    signIn := {
+      providers := [(provider.oidc "id", provider.client origin "id")]
+      key := Hmac.Key.of "shelf-test-oauth-key".toUTF8
+      claimUsed := fun _ _ => pure true
+      secure := false
+      http := { timeout_ms := 5000 } } }
 
 def flow (store : Testing.S3.Fake) (creds : SigV4.Credentials) (provider : Testing.OAuth.Fake) :
     Async (List (String × Bool)) := do

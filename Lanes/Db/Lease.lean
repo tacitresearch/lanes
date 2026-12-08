@@ -65,6 +65,19 @@ def finishM (onFinish : Job W → Verdict → TxnM Db E Unit) (id lease : Int64)
     (verdict : Verdict) : TxnM Db E Bool := do
   q.finishWithM ref cfg onFinish id lease (← DbM.nowMs) verdict
 
+/-- The worker transactions issued by a `Lease.program`: claiming due jobs and recording finishes. -/
+inductive Cmd (W : Type) : Type → Type where
+  | claim (limit : Nat) : Cmd W (List (Job W))
+  | finish (id lease : Int64) (verdict : Verdict) : Cmd W Bool
+
+/-- The `CmdHandler` for a `Lease.program`'s worker transactions. -/
+def cmdHandler (onFinish : Job W → Verdict → TxnM Db E Unit)
+    (layout : JobRow.Layout ref.codec := by job_layout) :
+    CmdHandler Db E (Cmd W) where
+  run
+    | .claim limit => claimDueM q ref cfg limit layout
+    | .finish id lease verdict => finishM q ref cfg onFinish id lease verdict
+
 end Transactions
 
 section Programs

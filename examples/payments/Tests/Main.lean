@@ -52,7 +52,7 @@ def makeLoopback :
     | .ok a => .ok a
     | .error e => .aborted e
   runCmd m ids db c :=
-    match ((cmdHandler config).run c).run m ids 0 db with
+    match (cmdHandler.run c).run m ids 0 db with
     | .ok res => .ok res
     | .error e => .aborted e
   db := ShopDb.empty

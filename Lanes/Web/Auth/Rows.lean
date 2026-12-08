@@ -255,4 +255,62 @@ def unlockM {Db E : Type} [Tables Db] (ref : TableRef Db String AttemptsRow) (us
 
 end Failures
 
+/-- OAuth callback states stored as rows so replay protection survives restarts and works across
+instances (`OAuth.SignIn.Config.claimUsed`). -/
+structure OAuthStateRow where
+  state : String
+  expires_ms : Int64
+  deriving DecidableEq, Repr, Hashable
+
+namespace OAuthStates
+
+structure Config where
+  name : String := "oauth_states"
+
+def table (cfg : Config := {}) : TableCodec String OAuthStateRow where
+  table := { name := cfg.name, key := 1,
+             columns := [{ name := "state", ty := .text }, { name := "expires_ms", ty := .int }] }
+  toRow r := [.text r.state, .int r.expires_ms]
+  ofRow
+    | [.text state, .int expires_ms] => some { state, expires_ms }
+    | _ => none
+  ofRow_toRow _ := rfl
+  toRow_of_ofRow {r s} h := by
+    split at h
+    · cases h; rfl
+    · cases h
+  encodeKey s := [.text s]
+  decodeKey
+    | [.text s] => some s
+    | _ => none
+  keyOf r := r.state
+  decodeKey_encodeKey _ := rfl
+  encodeKey_decodeKey {r k} h := by cases r with | nil => cases h | cons v rs => cases v <;> cases rs <;> simp_all
+  encodeKey_keyOf _ := rfl
+
+abbrev tableCodec (cfg : Config := {}) : TableCodec String OAuthStateRow := table cfg
+
+def colExpires {K : Type} {t : TableCodec K OAuthStateRow}
+    (hget : ∀ r, (t.toRow r).getD 1 .null = .int r.expires_ms := by intro r; rfl)
+    (hset : ∀ r ms, (t.toRow r).set 1 (.int ms) = t.toRow { r with expires_ms := ms } := by
+      intro r ms; rfl)
+    (hvalid : 1 < t.table.columns.length := by decide) : ColOf t Int64 :=
+  ColOf.of t 1 "expires_ms" (·.expires_ms) (fun r ms => { r with expires_ms := ms }) hget hset hvalid
+
+/-- Atomically claim `state` until `expires_ms`; returns `true` iff `state` was unclaimed. -/
+def claimM {Db E : Type} [Tables Db] (ref : TableRef Db String OAuthStateRow)
+    (state : String) (expires_ms : Int64) : TxnM Db E Bool :=
+  ref.insert { state, expires_ms }
+
+/-- Delete expired OAuth callback state rows with `expires_ms < cutoff_ms`. -/
+def pruneBeforeM {Db E : Type} [Tables Db] (ref : TableRef Db String OAuthStateRow)
+    (cutoff_ms : Int64)
+    (hget : ∀ r, (ref.codec.toRow r).getD 1 .null = .int r.expires_ms := by intro r; rfl)
+    (hset : ∀ r ms, (ref.codec.toRow r).set 1 (.int ms) =
+      ref.codec.toRow { r with expires_ms := ms } := by intro r ms; rfl)
+    (hvalid : 1 < ref.table.columns.length := by decide) : TxnM Db E Nat :=
+  ref.deleteWhereCount ((colExpires hget hset hvalid).lt cutoff_ms)
+
+end OAuthStates
+
 end Lanes.Auth.Rows

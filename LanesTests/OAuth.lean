@@ -705,12 +705,18 @@ def live : Async (List (String × Bool)) := do
   try
     let found ← Testing.S3.follow (p.at ".well-known/openid-configuration") .get
     let discovered := Discovery.read (text found)
+    let testKey := Hmac.Key.of "test-oauth-live-key".toUTF8
+    let usedRef : IO.Ref (List String) ← IO.mkRef []
+    let claimLocal : String → Nat → IO Bool := fun state _ =>
+      usedRef.modifyGet fun xs =>
+        if xs.contains state then (false, xs) else (true, state :: xs)
     let signIn ← SignIn.start {
       providers := [(p.oidc "id", p.client origin "id"), (p.userApi "hub", p.client origin "hub"),
           ({ p.oidc "silent" with token := "http://127.0.0.1:1/token" }, p.client origin "silent"),
           ({ p.oidc "bare" with source := .idToken [p.issuer] (p.at "bare/jwks") },
             p.client origin "bare")]
         ++ (discovered.map fun d => (d.provider "found", p.client origin "found")).toList
+      key := testKey, claimUsed := claimLocal
       secure := false, http := { timeout_ms := 5000 } }
     let app ← serveOAuth signIn
     let appPort := app.port
@@ -746,18 +752,21 @@ def live : Async (List (String × Bool)) := do
       let (bare, _, _) ← flow appPort p "bare" .good
       let lateIn ← SignIn.start {
         providers := [({ p.userApi "late" with token := p.at "slow/api/token" }, p.client origin "late")]
+        key := testKey, claimUsed := claimLocal
         settings := { ttl_ms := 2000 }, secure := false, http := { timeout_ms := 5000 } }
       let lateApp ← serveOAuth lateIn
       let late ← Testing.OAuth.signIn (← Browser.new lateApp.port origin) p "late"
         { subject := "42", login := "octo" }
       lateApp.stop
-      let unparsed ← (SignIn.start { providers :=
-        [({ p.oidc "id" with token := "ftp://id.example/token" }, p.client origin "id")] }).toBaseIO
+      let unparsed ← (SignIn.start {
+        providers := [({ p.oidc "id" with token := "ftp://id.example/token" }, p.client origin "id")]
+        key := testKey, claimUsed := fun _ _ => pure true }).toBaseIO
       let httpRejectedWhenSecure ← (SignIn.start {
-        providers := [(p.oidc "id", p.client origin "id")], secure := true }).toBaseIO
+        providers := [(p.oidc "id", p.client origin "id")]
+        key := testKey, claimUsed := fun _ _ => pure true, secure := true }).toBaseIO
       let preClaimIn ← SignIn.start {
         providers := [({ p.oidc "pre" with token := "http://127.0.0.1:1/token" }, p.client origin "pre")]
-        claimUsed := some fun _ _ => pure false
+        key := testKey, claimUsed := fun _ _ => pure false
         secure := false, http := { timeout_ms := 5000 } }
       let preClaimApp ← serveOAuth preClaimIn
       let (preClaimed, _, _) ← flow preClaimApp.port p "pre" .good
@@ -769,11 +778,11 @@ def live : Async (List (String × Bool)) := do
           if xs.contains state then (false, xs) else (true, state :: xs)
       let inst1 ← SignIn.start {
         providers := [(p.oidc "id", p.client origin "id")]
-        key := some sharedKey, claimUsed := some claimShared
+        key := sharedKey, claimUsed := claimShared
         secure := false, http := { timeout_ms := 5000 } }
       let inst2 ← SignIn.start {
         providers := [(p.oidc "id", p.client origin "id")]
-        key := some sharedKey, claimUsed := some claimShared
+        key := sharedKey, claimUsed := claimShared
         secure := false, http := { timeout_ms := 5000 } }
       let app1 ← serveOAuth inst1
       let app2 ← serveOAuth inst2
