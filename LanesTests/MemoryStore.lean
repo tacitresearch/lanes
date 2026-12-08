@@ -224,11 +224,14 @@ def tallyAndWatch : IO (List (String × Bool)) := do
         && tGet.calls == 1 && tGet.attempts == 1 && tGet.committed == 1) ]
 
 lanes_data schema PruneTestDb where
-  jobs : Int64 => Jobs.JobRow := Jobs.JobRow.tableCodec "prune_jobs"
-  keys : String => Keys.KeyEntry := Keys.KeyEntry.tableCodec "prune_keys"
+  jobs : Rows (Jobs.JobRow.tableCodec "prune_jobs")
+  keys : Rows (Keys.KeyEntry.tableCodec "prune_keys")
 
-private def pruneTestQueue : Jobs.Queue String :=
-  { name := "prune_jobs", payload := Jobs.Payload.json }
+private def pruneTestQueue : Jobs.Queue PruneTestDb String :=
+  { ref := PruneTestDb.jobsRef, payload := Jobs.Payload.json }
+
+private def pruneTestKeys : Keys PruneTestDb String :=
+  { ref := PruneTestDb.keysRef, payload := Jobs.Payload.json }
 
 private def pruner : IO (List (String × Bool)) := do
   let mig := Migration.ofOps "0001_prune"
@@ -243,22 +246,19 @@ private def pruner : IO (List (String × Bool)) := do
   let recentMs := Int64.ofNat (now + 60_000)
   -- Seed one old done job, one old pending job, one old key, and one recent key.
   let seeded ← (store.txn "seed" (do
-    discard <| PruneTestDb.jobsRef.insert {
+    PruneTestDb.jobsRef.insert_ {
       id := 1, key := "done-old", work := "\"a\"", status := Jobs.Status.done.code
       attempts := 1, due_ms := oldMs, lease := 0 }
-    discard <| PruneTestDb.jobsRef.insert {
+    PruneTestDb.jobsRef.insert_ {
       id := 2, key := "pend-old", work := "\"b\"", status := Jobs.Status.pending.code
       attempts := 0, due_ms := oldMs, lease := 0 }
-    discard <| PruneTestDb.keysRef.insert {
+    PruneTestDb.keysRef.insert_ {
       key := "key-old", requestHash := "h1", answer := "r1", created_at_ms := oldMs }
-    discard <| PruneTestDb.keysRef.insert {
-      key := "key-new", requestHash := "h2", answer := "r2", created_at_ms := recentMs }
-    pure ())).block
+    PruneTestDb.keysRef.insert_ {
+      key := "key-new", requestHash := "h2", answer := "r2", created_at_ms := recentMs })).block
   let p ← Pruner.start store [
-    PruneTask.jobs pruneTestQueue PruneTestDb.jobsRef
-      (name := "prune.jobs") (interval_ms := 20) (retention_ms := 1000),
-    PruneTask.keys PruneTestDb.keysRef
-      (name := "prune.keys") (interval_ms := 20) (retention_ms := 1000)
+    PruneTask.jobs pruneTestQueue (name := "prune.jobs") (interval_ms := 20) (retention_ms := 1000),
+    PruneTask.keys pruneTestKeys (name := "prune.keys") (interval_ms := 20) (retention_ms := 1000)
   ] (runImmediately := true)
   -- Wait briefly for at least one prune pass, then stop promptly.
   let mut pruned := false

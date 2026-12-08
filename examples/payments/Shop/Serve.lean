@@ -48,9 +48,9 @@ def start (store : Db.Store ShopDb ShopError) (d : Deployment) : Async Running :
   let worker ← Db.Worker.start d.config.jobs (Shop.worker d.config) store
     (stripePerform d.config d.stripe d.http) d.poll_ms
   let pruner ← Db.Pruner.start store [
-    Db.PruneTask.jobs Shop.charges ShopDb.chargesRef
+    Db.PruneTask.jobs Shop.charges
       (name := "prune.charges") (retention_ms := d.config.key_ms),
-    Db.PruneTask.keys ShopDb.placedRef
+    Db.PruneTask.keys Shop.placed
       (name := "prune.placed") (retention_ms := d.config.key_ms)
   ]
   try

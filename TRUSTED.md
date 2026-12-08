@@ -332,7 +332,7 @@ Trusted of every C file (`native/`):
 
 `Lanes/Db/IO/Counts.lean`, 44 lines\
 `Lanes/Db/IO/Backend.lean`, 52 lines\
-`Lanes/Db/IO/Prune.lean`, 112 lines\
+`Lanes/Db/IO/Prune.lean`, 107 lines\
 `Lanes/Runtime/IO/Socket.lean`, 36 lines\
 `Lanes/Web/IO/Router.lean`, 586 lines
 

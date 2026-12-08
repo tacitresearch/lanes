@@ -31,27 +31,22 @@ structure PruneTask (S E : Type) [Tables S] where
 
 /-- Prune terminal jobs (`.done`, `.failed`, `.cancelled`) older than `retention_ms` via
 `Jobs.Queue.pruneTerminalBeforeM`. -/
-def PruneTask.jobs {S E W : Type} [Tables S] (q : Jobs.Queue W) (ref : TableRef S Int64 Jobs.JobRow)
+def PruneTask.jobs {S E W : Type} [Tables S] (q : Jobs.Queue S W)
     (name : String := "prune.jobs") (interval_ms : Nat := 60_000)
-    (retention_ms : Nat := 7 * 24 * 60 * 60 * 1000)
-    (layout : Jobs.JobRow.Layout ref.codec := by job_layout) : PruneTask S E where
+    (retention_ms : Nat := 7 * 24 * 60 * 60 * 1000) : PruneTask S E where
   name := name
   interval_ms := interval_ms
   retention_ms := retention_ms
-  run := fun cutoff_ms => q.pruneTerminalBeforeM ref cutoff_ms layout
+  run := fun cutoff_ms => q.pruneTerminalBeforeM cutoff_ms
 
 /-- Prune idempotency keys older than `retention_ms` via `Keys.pruneBeforeM`. -/
-def PruneTask.keys {S E : Type} [Tables S] (ref : TableRef S String Keys.KeyEntry)
+def PruneTask.keys {S E A : Type} [Tables S] (k : Keys S A)
     (name : String := "prune.keys") (interval_ms : Nat := 60_000)
-    (retention_ms : Nat := 7 * 24 * 60 * 60 * 1000)
-    (hget : ∀ e, (ref.codec.toRow e).getD 3 .null = .int e.created_at_ms := by intro e; rfl)
-    (hset : ∀ e ts, (ref.codec.toRow e).set 3 (.int ts) =
-      ref.codec.toRow { e with created_at_ms := ts } := by intro e ts; rfl)
-    (hvalid : 3 < ref.table.columns.length := by decide) : PruneTask S E where
+    (retention_ms : Nat := 7 * 24 * 60 * 60 * 1000) : PruneTask S E where
   name := name
   interval_ms := interval_ms
   retention_ms := retention_ms
-  run := fun cutoff_ms => Keys.pruneBeforeM ref cutoff_ms hget hset hvalid
+  run := fun cutoff_ms => k.pruneBeforeM cutoff_ms
 
 /-- A running background pruner: runs each `PruneTask` on its interval and stops cleanly. -/
 structure Pruner where
