@@ -44,12 +44,9 @@ def In.msg : In → Msg Nat
 def In.time : In → Nat
   | .tick now | .reply now .. => now
 
-/-- The refresh policy as a `Process`. Its state is volatile: a crash starts it empty. -/
-def refresher (cfg : Config) : Process (State Nat) In Out where
-  init := {}
-  step s x :=
-    let (s', call) := step cfg s x.msg
-    (s', [.step call s'.wake])
+def refresherStep (cfg : Config) (s : State Nat) (x : In) : State Nat × List Out :=
+  let (s', call) := step cfg s x.msg
+  (s', [.step call s'.wake])
 
 /-- The service issues credentials numbered in order, each good for at least `minLife_ms` from
 when it answers. -/
@@ -112,50 +109,47 @@ def samples (cfg : Config) (horizon : Nat) (lifetimes jitters : List Nat) (d : C
 def small : Config :=
   { margin_ms := 5, jitter_ms := 1, skew_ms := 1, deadline_ms := 2, backoff_ms := 1, maxBackoff_ms := 4 }
 
-abbrev W := Process.World (State Nat) In Out × Clock
+abbrev W := State Nat × Clock
 
-def held (w : W) : Option (Held Nat) := w.1.state.held
-
-private def limitCrashes {S In Out : Type}
-    (m : Check.Model S (Process.Event In Out)) (maxCrashes : Nat) :
-    Check.Model (S × Nat) (Process.Event In Out) where
-  init := m.init.map (·, 0)
-  next sn :=
-    (m.next sn.1).filterMap fun (ev, s') =>
-      match ev with
-      | .crash => if sn.2 < maxCrashes then some (ev, (s', sn.2 + 1)) else none
-      | _ => some (ev, (s', sn.2))
+def held (w : W) : Option (Held Nat) := w.1.held
 
 def faults (cfg : Config := small) (horizon : Nat := 9) :=
-  let fcfg : Process.FaultConfig := { mayCrash := true }
-  let m := limitCrashes ((refresher cfg).withOutsideModel (world cfg 0 false) fcfg (samples cfg horizon [3, 9] [1])) 1
+  let o := world cfg 0 false
+  let m : Check.Model (W × Nat) (Option In) := {
+    init := [(({}, o.init), 0)]
+    next := fun ((s, d), crashes) =>
+      let ins := (samples cfg horizon [3, 9] [1] d).filterMap fun x =>
+        (o.allow d x).map fun d' =>
+          let (s', outs) := refresherStep cfg s x
+          (some x, ((s', outs.foldl o.observe d'), crashes))
+      let crash := if crashes < 1 then [(none, (({}, d), crashes + 1))] else []
+      ins ++ crash }
   (Check.search m
     [ .always "only credentials the service gave are held" fun w =>
         (held w.1).all (· ∈ w.1.2.service.server),
       .always "nothing within skew_ms of its expiry is handed out" fun w =>
-        match current cfg w.1.1.state w.1.2.now with
+        match current cfg w.1.1 w.1.2.now with
         | some c => w.1.2.service.server.any fun h =>
             h.creds == c && w.1.2.now + cfg.skew_ms < h.expires_ms
         | none => true,
       .always "the wait after failures stays within maxBackoff_ms" fun w =>
-        w.1.1.state.backoff_ms ≤ cfg.maxBackoff_ms,
+        w.1.1.backoff_ms ≤ cfg.maxBackoff_ms,
       .always "after a failure the next fetch is within maxBackoff_ms" fun w =>
-        w.1.2.busy || w.1.1.state.backoff_ms == 0 ||
-          match w.1.1.state.phase with
+        w.1.2.busy || w.1.1.backoff_ms == 0 ||
+          match w.1.1.phase with
           | .waiting wake => wake ≤ w.1.2.now + cfg.maxBackoff_ms
           | .fetching .. => true,
       .sometimes "credentials are refreshed" fun w => (held w.1).any (·.creds ≥ 1),
       .sometimes "a fetch fails while credentials held are handed out" fun w =>
-        w.1.1.state.backoff_ms > 0 && (current cfg w.1.1.state w.1.2.now).isSome,
+        w.1.1.backoff_ms > 0 && (current cfg w.1.1 w.1.2.now).isSome,
       .sometimes "the wait reaches maxBackoff_ms" fun w =>
-        w.1.1.state.backoff_ms == cfg.maxBackoff_ms ]).map Prod.fst
+        w.1.1.backoff_ms == cfg.maxBackoff_ms ]).map Prod.fst
 
 def answering (cfg : Config := small) (horizon : Nat := 22) :=
-  let fcfg : Process.FaultConfig := { mayCrash := false }
-  Check.search ((refresher cfg).withOutsideModel (world cfg 9 true) fcfg (samples cfg horizon [9, 12] [0, 1]))
+  Check.search (Check.Model.ofOutside {} (refresherStep cfg) (world cfg 9 true) (samples cfg horizon [9, 12] [0, 1]))
     [ .always "once credentials are held, some are handed out at every moment" fun w =>
         w.2.busy || w.2.service.server.isEmpty ||
-          (current cfg w.1.state w.2.now).isSome,
+          (current cfg w.1 w.2.now).isSome,
       .sometimes "credentials are refreshed twice" fun w => (held w).any (·.creds ≥ 2) ]
 
 /-- The margin shorter than the deadline and the skew: a configuration `Config.Valid` refuses. -/

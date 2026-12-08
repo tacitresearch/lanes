@@ -431,44 +431,6 @@ theorem dstWithRole_reached_spec [BEq L] (m : Model S L) (props : List (Property
   dstEngine_reached_spec m props _ _ (cfgShrinker_sound m cfg) cfg.runs cfg.maxSteps cfg.firstSeed
     hmem hreached
 
-/-- **Every failure reported by `Check.dst` (shrunk or raw) reaches a violating state in
-`m.toSpec`.** -/
-theorem dst_sound_spec [BEq L] (m : Model S L) (props : List (Property S))
-    (labelKind : L → String) (cfg : Dst.Config) {f : DstFailure S L}
-    (h : (dst m props labelKind cfg).failure = some f) :
-    f.trace.Valid m ∧ m.toSpec.Reachable f.trace.last ∧
-      ∃ p, Property.always f.property p ∈ props ∧ p f.trace.last = false :=
-  dstEngine_sound_spec m props _ _ (cfgShrinker_sound m cfg) cfg.runs cfg.maxSteps cfg.firstSeed h
-
-/-- **Every `sometimes` property not listed in `unreached` by `Check.dst` is witnessed by a state
-reachable in `m.toSpec`.** -/
-theorem dst_reached_spec [BEq L] (m : Model S L) (props : List (Property S))
-    (labelKind : L → String) (cfg : Dst.Config) {name : String} {p : S → Bool}
-    (hmem : Property.sometimes name p ∈ props)
-    (hreached : name ∉ (dst m props labelKind cfg).unreached) :
-    ∃ s, m.toSpec.Reachable s ∧ p s = true :=
-  dstEngine_reached_spec m props _ _ (cfgShrinker_sound m cfg) cfg.runs cfg.maxSteps cfg.firstSeed
-    hmem hreached
-
-/-- **Every failure reported by `Check.dst` (shrunk or raw) is a genuine execution trace of `m`**
-starting in `m.init` and ending in a state that violates the named `always` property. -/
-theorem dst_failure_valid [BEq L] (m : Model S L) (props : List (Property S))
-    (labelKind : L → String) (cfg : Dst.Config) {f : DstFailure S L}
-    (h : (dst m props labelKind cfg).failure = some f) :
-    f.trace.Valid m ∧ ∃ p, Property.always f.property p ∈ props ∧ p f.trace.last = false :=
-  let ⟨hv, _, hp⟩ := dst_sound_spec m props labelKind cfg h
-  ⟨hv, hp⟩
-
-/-- **Every `sometimes` property not listed in `unreached` is witnessed by a reachable state of
-`m`.** -/
-theorem dst_reached_sound [BEq L] (m : Model S L) (props : List (Property S))
-    (labelKind : L → String) (cfg : Dst.Config) {name : String} {p : S → Bool}
-    (hmem : Property.sometimes name p ∈ props)
-    (hreached : name ∉ (dst m props labelKind cfg).unreached) :
-    ∃ s, m.Reachable (fun _ => true) s ∧ p s = true :=
-  let ⟨s, hs, hp⟩ := dst_reached_spec m props labelKind cfg hmem hreached
-  ⟨s, (m.reachable_iff_toSpec s).mpr hs, hp⟩
-
 /-- **Every failure reported by `Check.fuzzModel` is a genuine execution trace of `m`** starting
 in `m.init` and ending in a state that violates the named `always` property. -/
 theorem fuzzModel_failure_valid (m : Model S L) (props : List (Property S))

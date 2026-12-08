@@ -172,12 +172,10 @@ its directory layers (`Directory == Library == Layer`, `LanesCli/Layers.lean`): 
 `LanesLib`, `LanesDb`, `LanesWeb`, and `Lanes`; verification & testing `LanesModel`, `LanesCheck`,
 `LanesProofs`, and `LanesTesting`; and opt-in services `LanesServices` and `LanesSqlite`.
 
-- **Specification model and semantics**: pure transition processes (`Process`), specs (`Spec`),
-  refinement (`Refines`), weak-fairness liveness (`LeadsTo`), and `Outside` composition for
-  checking adapters beside external service models. A `Process` wraps a pure adapter or
-  protocol machine for a check (a credential refresher, an HTTP caller); no production module
-  imports it, and a machine the server runs (`Lanes/Web/Http/WebSocketSession.lean`) is a plain
-  step function. A request or a job is a task (`Lanes/Db/Program.lean`). `Lanes/Model/`. Gate: `LanesTests/Axioms/Model.lean`.
+- **Specification model and semantics**: transition specs (`Spec`),
+  refinement (`Refines`), weak-fairness liveness (`LeadsTo`), and `Outside` / `Rpc` for
+  checking adapters beside external service models. A request or a job is a task
+  (`Lanes/Db/Program.lean`). `Lanes/Model/`. Gate: `LanesTests/Axioms/Model.lean`.
 - **The gate and the HTTP server**: the gate decodes each request into an input, arms its
   deadline, and answers with the store's response or `504`. Connections, streams, WebSockets,
   `Http.Hub`, TLS and the operators' pages are around it. `Lanes/Web/Http/`, `Lanes/Web/IO/`.
@@ -231,7 +229,7 @@ its directory layers (`Directory == Library == Layer`, `LanesCli/Layers.lean`): 
   and fair liveness are model-checked in `LanesTests/Lease.lean`. Gate: `LanesTests/Axioms/Db.lean`.
 - **The checker**: `Check.search` explores every interleaving of a small instance,
   `Lanes/Check/Lasso.lean` (`Check.live`) searches for fair liveness counterexamples, and
-  `Lanes/Check/Dst.lean` (`Check.dst`, `Check.dstWithRole`, `Check.dstWithPolicy`,
+  `Lanes/Check/Dst.lean` (`Check.dstWithRole`, `Check.dstWithPolicy`,
   `Check.shrinkTrace`) runs seeded weighted/swarm deterministic simulation with trace shrinking for
   instances too large for exhaustive BFS. `Lanes/Check/Service.lean` (`Check.Service.model`) is a
   service for all three: tasks of transactions and outside calls (`Lanes/Db/Program.lean`), route
@@ -241,8 +239,7 @@ its directory layers (`Directory == Library == Layer`, `LanesCli/Layers.lean`): 
   (`Lanes/Check/ServiceTasksSound.lean`). `Lanes/Check/ServiceLive.lean`
   (`Check.Service.Live.model`) is the service with its live routes: the store's announcements,
   each instance's live machine and subscribers that fetch again when told
-  (`Lanes/Check/ServiceLiveSound.lean`). `Lanes/Check/Bridge.lean` is the same search for a
-  `Model.Process`, which adapters' state machines are. `Lanes/Check/`. Gate:
+  (`Lanes/Check/ServiceLiveSound.lean`). `Lanes/Check/`. Gate:
   `LanesTests/Axioms/Check.lean`.
 - **The proof layer**: `Lanes.Proofs` and `Lanes.Semantics` re-export soundness theorems,
   `DbM` store-level invariants, refinement, and liveness. Nothing executable imports them. `Lanes/Proofs.lean`,

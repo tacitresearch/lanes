@@ -5,8 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Model.Spec
-public import Lanes.Model.Process
 public import Lanes.Model.Outside
 public import Lanes.Model.Rpc
 
-/-! Umbrella module for the unified Lanes verification kernel (`Spec`, `Process`, `Outside`, `Rpc`). -/
+/-! Umbrella module for the unified Lanes verification kernel (`Spec`, `Outside`, `Rpc`). -/

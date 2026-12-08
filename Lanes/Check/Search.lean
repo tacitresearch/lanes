@@ -7,13 +7,13 @@ module
 public import Std.Data.HashMap
 public import Std.Data.HashSet
 public import Lanes.Model.Spec
+public import Lanes.Model.Outside
 
 /-!
 # Explicit-state search
 
 The model checker's engine: breadth-first search over a transition system given by an
-executable successor function. It knows nothing about processes; `Lanes.Check.Bridge`
-instantiates it for `Lanes.Model.Spec`.
+executable successor function (`Check.Model`).
 
 The search stores full states and compares them exactly, so a state count is the true number of
 distinct states and can be compared with other checkers. Because the search is breadth-first,
@@ -43,6 +43,17 @@ transitions out of it with their labels. -/
 structure Model (S L : Type) where
   init : List S
   next : S → List (L × S)
+
+/-- Step a pure transition function `step : S → In → S × List Out` against an `Outside`
+environment model with candidate inputs `samples : D → List In`. -/
+def Model.ofOutside {S In Out D : Type} (init : S) (step : S → In → S × List Out)
+    (o : Lanes.Model.Outside In Out D) (samples : D → List In) : Model (S × D) In where
+  init := [(init, o.init)]
+  next := fun (s, d) =>
+    (samples d).filterMap fun x =>
+      (o.allow d x).map fun d' =>
+        let (s', outs) := step s x
+        (x, (s', outs.foldl o.observe d'))
 
 /-- View an executable `Check.Model` as a `Lanes.Model.Spec`. -/
 def Model.toSpec {S L : Type} (m : Model S L) : Lanes.Model.Spec S L where

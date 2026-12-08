@@ -148,7 +148,7 @@ Verification runs from fastest feedback to strongest guarantee:
    protocol seams.
 2. **Pure loopback (`Effect.Loopback`):** Drives full HTTP/HTML/JSON/WebSocket/DB flows in memory
    with zero sockets and deterministic clocks.
-3. **Counterexample finder, model checker, and DST (`Find.Typed`, `Find.Migration`, `Check.search`, `Check.live`, `Check.dst`):**
+3. **Counterexample finder, model checker, and DST (`Find.Typed`, `Find.Migration`, `Check.search`, `Check.live`, `Check.dstWithRole`):**
    Exhaustively tests transactions, migrations, and small state-machine interleavings (with lost
    commits, retries, and restarts), checks fair liveness (`Lasso`) on jobs workers, and runs
    seeded weighted/swarm deterministic simulation with verified trace shrinking

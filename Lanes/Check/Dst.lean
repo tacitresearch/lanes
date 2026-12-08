@@ -87,14 +87,6 @@ def uniform : RoleWeights where
 
 end RoleWeights
 
-/-- Map legacy string event kinds (`Event.kind`) to semantic `Role`s. -/
-def roleOfKind : String → Role
-  | "deliver" | "output" | "start" => .progress
-  | "input" => .input
-  | "drop" | "duplicate" | "crash" | "restart" => .fault
-  | "timeout" | "tick" => .clock
-  | _ => .progress
-
 /-- A step- and state-dependent transition weight policy. -/
 abbrev Policy (S L : Type) := Nat → S → L → Nat
 
@@ -110,126 +102,12 @@ structure RoleProfile where
 def RoleProfile.policy {S L : Type} (p : RoleProfile) (role : L → Role) : Policy S L :=
   fun step _ l => (if step < p.chaosSteps then p.chaos else p.heal).forRole (role l)
 
-/-- Relative selection weight for each legacy string event kind. Events with weight `0` are not
-chosen (used in the heal phase to stop injecting faults while letting normal progress drain). -/
-structure Weights where
-  deliver : Nat := 10
-  input : Nat := 8
-  timeout : Nat := 5
-  output : Nat := 8
-  drop : Nat := 1
-  duplicate : Nat := 1
-  crash : Nat := 1
-  restart : Nat := 1
-  start : Nat := 6
-  tick : Nat := 4
-  other : Nat := 4
-  deriving DecidableEq, Repr
-
-namespace Weights
-
-def forKind (w : Weights) : String → Nat
-  | "deliver" => w.deliver
-  | "input" => w.input
-  | "timeout" => w.timeout
-  | "output" => w.output
-  | "drop" => w.drop
-  | "duplicate" => w.duplicate
-  | "crash" => w.crash
-  | "restart" => w.restart
-  | "start" => w.start
-  | "tick" => w.tick
-  | _ => w.other
-
-/-- Recovery weights: all fault kinds disabled so in-flight work, timers, and restarts drain. -/
-def heal : Weights where
-  deliver := 12
-  input := 4
-  timeout := 6
-  output := 10
-  drop := 0
-  duplicate := 0
-  crash := 0
-  restart := 0
-  start := 10
-  tick := 6
-  other := 4
-
-/-- Clean deep-run weights: no faults, heavy inputs and deliveries to reach deep workflows. -/
-def clean : Weights where
-  deliver := 12
-  input := 12
-  timeout := 4
-  output := 10
-  drop := 0
-  duplicate := 0
-  crash := 0
-  restart := 0
-  start := 8
-  tick := 4
-  other := 4
-
-/-- Heavy message loss and duplication during chaos, modeling partitions and retries. -/
-def partition : Weights where
-  deliver := 4
-  input := 8
-  timeout := 6
-  output := 6
-  drop := 10
-  duplicate := 6
-  crash := 1
-  restart := 0
-  start := 6
-  tick := 4
-  other := 4
-
-/-- Elevated crashes, process restarts, and recovery steps. -/
-def crashStorm : Weights where
-  deliver := 8
-  input := 8
-  timeout := 6
-  output := 6
-  drop := 2
-  duplicate := 2
-  crash := 6
-  restart := 4
-  start := 10
-  tick := 4
-  other := 4
-
-/-- Heavy clock advancement and timeout pressure alongside concurrent inputs. -/
-def clockSkew : Weights where
-  deliver := 8
-  input := 10
-  timeout := 12
-  output := 8
-  drop := 2
-  duplicate := 3
-  crash := 1
-  restart := 1
-  start := 6
-  tick := 12
-  other := 4
-
-end Weights
-
-/-- A single run's phased schedule over string event kinds: `chaos` weights for the first
-`chaosSteps` steps, then `heal` weights for the remaining steps. -/
-structure Profile where
-  name : String := "default"
-  chaos : Weights := {}
-  heal : Weights := Weights.heal
-  chaosSteps : Nat := 100
-  deriving DecidableEq, Repr
-
-/-- Configuration for `Check.dstWithRole`, `Check.dstWithPolicy`, `Check.dst`, and
-`Check.dstSystem`. With `swarm := true`, each seed samples a distinct fault regime instead of
-using `roleProfile` / `profile` unchanged. -/
+/-- Configuration for `Check.dstWithRole` and `Check.dstWithPolicy`. With `swarm := true`, each
+seed samples a distinct fault regime instead of using `roleProfile` unchanged. -/
 structure Config where
   runs : Nat := 200
   maxSteps : Nat := 200
   firstSeed : Nat := 0
-  profile : Profile := {}
   roleProfile : RoleProfile := {}
   swarm : Bool := true
   shrink : Bool := true
@@ -263,32 +141,6 @@ def roleProfileFor (cfg : Config) (seed : Nat) : RoleProfile :=
       { name := "jittered"
         chaos := { cfg.roleProfile.chaos with fault := jFault, clock := jClock, input := jInput }
         heal := cfg.roleProfile.heal
-        chaosSteps }
-
-/-- Deterministically derive a run's legacy `Profile` from `cfg` and `seed`. -/
-def profileFor (cfg : Config) (seed : Nat) : Profile :=
-  if !cfg.swarm then cfg.profile
-  else
-    let mixed := (mixHash (UInt64.ofNat seed) 0x9e3779b97f4a7c15).toNat
-    let gen0 := mkStdGen mixed
-    let (frac, gen1) := randNat gen0 1 4
-    let chaosSteps := (cfg.maxSteps * frac) / 5
-    let (jDrop, gen2) := randNat gen1 1 8
-    let (jDup, gen3) := randNat gen2 1 6
-    let (jCrash, gen4) := randNat gen3 0 5
-    let (jRestart, _) := randNat gen4 0 4
-    match seed % 6 with
-    | 0 => { name := "clean", chaos := Weights.clean, heal := cfg.profile.heal, chaosSteps := cfg.maxSteps }
-    | 1 => { name := "partition", chaos := Weights.partition, heal := cfg.profile.heal, chaosSteps }
-    | 2 => { name := "crash-storm", chaos := Weights.crashStorm, heal := cfg.profile.heal, chaosSteps }
-    | 3 => { name := "clock-skew", chaos := Weights.clockSkew, heal := cfg.profile.heal, chaosSteps }
-    | 4 => { name := "balanced", chaos := cfg.profile.chaos, heal := cfg.profile.heal, chaosSteps }
-    | _ =>
-      { name := "jittered"
-        chaos :=
-          { cfg.profile.chaos with
-            drop := jDrop, duplicate := jDup, crash := jCrash, restart := jRestart }
-        heal := cfg.profile.heal
         chaosSteps }
 
 end Dst
@@ -526,16 +378,6 @@ def dstWithRole {S L : Type} [BEq L] (m : Model S L) (props : List (Property S))
   let policyFor (seed : Nat) : String × Dst.Policy S L :=
     let prof := Dst.roleProfileFor cfg seed
     (prof.name, prof.policy role)
-  dstEngine m props policyFor shrinker cfg.runs cfg.maxSteps cfg.firstSeed
-
-/-- Run deterministic simulation testing on any `Check.Model` using string event kinds (`labelKind`)
-with chaos-then-heal phases and swarm profiles (`Check.dst_failure_valid`). -/
-def dst {S L : Type} [BEq L] (m : Model S L) (props : List (Property S))
-    (labelKind : L → String := fun _ => "step") (cfg : Dst.Config := {}) : DstReport S L :=
-  let shrinker := if cfg.shrink then fun p t => shrinkTrace m p t cfg.shrinkBudget else fun _ t => t
-  let policyFor (seed : Nat) : String × Dst.Policy S L :=
-    let prof := Dst.profileFor cfg seed
-    (prof.name, fun taken _ l => (if taken < prof.chaosSteps then prof.chaos else prof.heal).forKind (labelKind l))
   dstEngine m props policyFor shrinker cfg.runs cfg.maxSteps cfg.firstSeed
 
 /-- `runs` uniform random walks of `m` of at most `maxSteps` steps each, with seeds from

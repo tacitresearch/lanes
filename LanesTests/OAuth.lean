@@ -508,27 +508,27 @@ def finished (used : Used) (t : Ticket) (told : Told) : Except OAuth.Refusal Ide
     | .ok id => Callback.done used 2 told.at_ms t id
 
 /-- The edge, which a restart gives another key, no states used and no callback waiting. -/
-def signIn : Lanes.Model.Process State In Out where
-  init := {}
-  step s
-    | .begin i b =>
-      ({ s with issued := (i, b) :: s.issued,
-                jar := (b, (ticket i).toCookie (keyOf s.epoch)) :: s.jar.filter (·.1 != b) }, [])
-    | .callback b i =>
-      match Callback.arrived (keyOf s.epoch) 2 "p" client s.used 0 (s.jar.lookup b)
-          [("code", "c"), ("state", (ticket i).state)] with
-      | .error why => (s, [.refused b i why.describe])
-      | .ok x => ({ s with asked := s.asked ++ [(b, i, x.ticket)] }, [])
-    | .answered b told =>
-      match s.asked.find? (·.1 == b) with
-      | none => (s, [])
-      | some (_, i, t) =>
-        let s := { s with asked := s.asked.erase (b, i, t) }
-        match finished s.used t told with
-        | (.ok _, used) =>
-          ({ s with used, accepted := (i, b) :: s.accepted }, [.accepted b i])
-        | (.error why, used) => ({ s with used }, [.refused b i why.describe])
-  recover s := ({ s with epoch := s.epoch + 1, used := {}, asked := [] }, [])
+def signInStep (s : State) : In → State × List Out
+  | .begin i b =>
+    ({ s with issued := (i, b) :: s.issued,
+              jar := (b, (ticket i).toCookie (keyOf s.epoch)) :: s.jar.filter (·.1 != b) }, [])
+  | .callback b i =>
+    match Callback.arrived (keyOf s.epoch) 2 "p" client s.used 0 (s.jar.lookup b)
+        [("code", "c"), ("state", (ticket i).state)] with
+    | .error why => (s, [.refused b i why.describe])
+    | .ok x => ({ s with asked := s.asked ++ [(b, i, x.ticket)] }, [])
+  | .answered b told =>
+    match s.asked.find? (·.1 == b) with
+    | none => (s, [])
+    | some (_, i, t) =>
+      let s := { s with asked := s.asked.erase (b, i, t) }
+      match finished s.used t told with
+      | (.ok _, used) =>
+        ({ s with used, accepted := (i, b) :: s.accepted }, [.accepted b i])
+      | (.error why, used) => ({ s with used }, [.refused b i why.describe])
+
+def signInRecover (s : State) : State :=
+  { s with epoch := s.epoch + 1, used := {}, asked := [] }
 
 /-- An outside feeding each input in `inputs` at most once in any order, recording all emitted outputs. -/
 def anyOrder (inputs : List In) : Outside In Out (List In × List Out) where
@@ -537,18 +537,25 @@ def anyOrder (inputs : List In) : Outside In Out (List In × List Out) where
   observe d y := (d.1, d.2 ++ [y])
 
 def check (inputs : List In) (reached : List (String × (State → List Out → Bool))) :=
-  let fcfg : Lanes.Model.Process.FaultConfig :=
-    { mayCrash := true, mayReorder := false, loseInboxOnCrash := false, loseOutboxOnCrash := false }
-  Check.search (signIn.withOutsideModel (anyOrder inputs) fcfg (·.1.eraseDups))
+  let o := anyOrder inputs
+  let m : Check.Model (State × (List In × List Out)) (Option In) := {
+    init := [({}, o.init)]
+    next := fun (s, d) =>
+      let ins := d.1.eraseDups.filterMap fun x =>
+        (o.allow d x).map fun d' =>
+          let (s', outs) := signInStep s x
+          (some x, (s', outs.foldl o.observe d'))
+      let restart := if s.epoch == 0 then [(none, (signInRecover s, d))] else []
+      ins ++ restart }
+  Check.search m
     ([ .always "no state is accepted more often than it was issued" fun w =>
-        let s := w.1.state
+        let s := w.1
         [0, 1].all fun (i : Fin 2) =>
           (s.accepted.filter (·.1 == i)).length ≤ (s.issued.filter (·.1 == i)).length,
       .always "a state is accepted only from the browser it was issued to" fun w =>
-        let s := w.1.state
+        let s := w.1
         s.accepted.all (s.issued.contains ·) ]
-      ++ reached.map fun (name, p) => .sometimes name fun w => p w.1.state (w.2.2 ++ w.1.outbox))
-    { constraint := fun w => w.1.state.epoch ≤ 1 && (w.1.up || w.1.state.epoch == 0) }
+      ++ reached.map fun (name, p) => .sometimes name fun w => p w.1 w.2.2)
 
 set_option compiler.extract_closed false in
 /-- The attacker presents the victim's state, and the victim's browser the attacker's. -/

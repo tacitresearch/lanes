@@ -118,7 +118,7 @@ lean_lib LanesModel where
     .one `Lanes.Web.Http.ClientModel
   ]
 
-/-- Model checker, lasso liveness, DST, `Process` bridges, and co-located `*Check` modules. -/
+/-- Model checker, lasso liveness, DST, and co-located `*Check` modules. -/
 @[default_target]
 lean_lib LanesCheck where
   roots := #[`Lanes.Check]
@@ -137,9 +137,7 @@ lean_lib LanesProofs where
     .one `Lanes.Proofs,
     .one `Lanes.Semantics,
     .submodules `Lanes.Proof,
-    .one `Lanes.Check.BridgeSound,
     .one `Lanes.Check.DstSound,
-    .one `Lanes.Check.FingerprintSound,
     .one `Lanes.Check.LassoSound,
     .one `Lanes.Check.SearchSound,
     .one `Lanes.Check.ServiceSound,

@@ -206,11 +206,6 @@ def fstep (s : FState) : FIn → FState × List FOut
   | .reply id r code =>
     if id != s.call then (s, []) else emit { s with flow := s.flow.answer (toS3 code r) }
 
-def flowProcess : Lanes.Model.Process FState FIn FOut where
-  init := {}
-  step := fstep
-  recover s := emit s
-
 def uploadId (s : String) : Nat := s.toNat?.getD 0
 
 def request : Step → Request
@@ -258,14 +253,13 @@ def samples (d : Bool × Rpc.State Store) : List FIn :=
           [.reply call (.answer (.found o)), .reply call (.answer (.found o)) "checksum"]) ++ lost
     | none => []
 
-abbrev FW := Lanes.Model.Process.World FState FIn FOut × (Bool × Rpc.State Store)
+abbrev FW := FState × (Bool × Rpc.State Store)
 
-def phase (w : FW) : Phase := w.1.state.flow.phase
+def phase (w : FW) : Phase := w.1.flow.phase
 
 set_option compiler.extract_closed false in
 def flowCheck (_ : Unit) :=
-  let fcfg : Lanes.Model.Process.FaultConfig := { mayCrash := false }
-  Check.search (flowProcess.withOutsideModel store fcfg samples)
+  Check.search (Check.Model.ofOutside {} fstep store samples)
     [ .always "every Complete sent lists the plan's parts, in order, with the tags answered" fun w =>
         w.2.2.server.completions.all fun (_, _, l) => l == planned,
       .always "done only when the store may hold the planned object" fun w =>
@@ -460,10 +454,6 @@ def bstep (s : BState) : BIn → BState × List (Rpc.Call Request)
       | .complete .., .unknown, some u => complete s u
       | _, _, _ => (s, [])
 
-def browserProcess : Lanes.Model.Process BState BIn (Rpc.Call Request) where
-  init := {}
-  step := bstep
-
 def bPort : Rpc.Port BIn (Rpc.Call Request) Request (Multipart.Answer Range String) Empty where
   called c := some c
   replied
@@ -490,20 +480,19 @@ def bSamples (d : Bool × Rpc.State Store) : List BIn :=
     | some (.complete ..) => .reply call (.answer .completed) :: lost
     | _ => []
 
-abbrev BW := Lanes.Model.Process.World BState BIn (Rpc.Call Request) × (Bool × Rpc.State Store)
+abbrev BW := BState × (Bool × Rpc.State Store)
 
 set_option compiler.extract_closed false in
 def browserCheck (_ : Unit) :=
-  let fcfg : Lanes.Model.Process.FaultConfig := { mayCrash := false }
-  Check.search (browserProcess.withOutsideModel bStore fcfg bSamples)
+  Check.search (Check.Model.ofOutside {} bstep bStore bSamples)
     [ .always "every listing answered completed is the parts in order" fun w =>
         w.2.2.server.completed.all fun (_, l) => l == bParts.map fun (n, r) => (n, tag r),
       .always "every object the store may hold is the parts in order" fun w =>
         (objects w.2.2.server).all (· == bParts.map (·.2)),
       .sometimes "parts answered out of order" fun w =>
-        w.1.state.stored == [1, 2],
+        w.1.stored == [1, 2],
       .sometimes "a part put again after a lost answer, and completed" fun w =>
-        !w.1.state.retried.isEmpty && !w.2.2.server.completed.isEmpty,
+        !w.1.retried.isEmpty && !w.2.2.server.completed.isEmpty,
       .sometimes "complete called twice, the first answer lost, and the second answered" fun w =>
         w.2.2.server.completions.length == 2 && w.2.2.server.completed.length == 1 ]
 

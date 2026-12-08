@@ -448,12 +448,9 @@ inductive Out where
   deriving DecidableEq, Repr, Hashable
 
 /-- The state is how many calls are open. -/
-def caller : Lanes.Model.Process Nat In Out where
-  init := 0
-  step calls
-    | .fetch id target => (calls + 1, [.call id target])
-    | .reply id response => (calls - 1, [.done id (response.map (·.status))])
-  recover s := (s, [])
+def callerStep (calls : Nat) : In → Nat × List Out
+  | .fetch id target => (calls + 1, [.call id target])
+  | .reply id response => (calls - 1, [.done id (response.map (·.status))])
 
 def port : Client.Port In Out where
   called
@@ -483,9 +480,8 @@ def target (tcpPort : UInt16) (path : List String := []) : Client.Call :=
 
 set_option compiler.extract_closed false in
 def check (_ : Unit) :=
-  let fcfg : Lanes.Model.Process.FaultConfig := { mayCrash := false }
   Check.search
-    (caller.withOutsideModel world fcfg fun d =>
+    (Check.Model.ofOutside 0 callerStep world fun d =>
       [.fetch 0 (target 80), .fetch 1 (target 80)] ++ d.2.flatMap fun id =>
         [.reply id (some { status := 200 }), .reply id none])
     [ .always "nothing is reported that was not asked for" fun w =>
@@ -493,7 +489,7 @@ def check (_ : Unit) :=
       .always "no fetch is reported twice" fun w =>
         (w.2.1.2.map (·.1)).eraseDups.length == w.2.1.2.length,
       .always "the caller knows how many calls are open" fun w =>
-        w.1.state ≥ w.2.2.length,
+        w.1 ≥ w.2.2.length,
       .sometimes "a fetch succeeds and another finds no service" fun w =>
         w.2.1.2.any (·.2 == some 200) && w.2.1.2.any (·.2 == none) ]
 

@@ -68,22 +68,22 @@ private def healModel (chaosSteps : Nat) : Model HealState String where
         ("crash", { phase := s.phase + 1, faultsDuringHeal := s.faultsDuringHeal || inHeal,
                     done := false }) ]
 
-/-! ## 3. Buggy process caught, shrunk, and replayed by `Check.dstWithRole` -/
+/-! ## 3. Buggy machine caught, shrunk, and replayed by `Check.dstWithRole` -/
 
-private inductive SimIn where
+private inductive SimEv where
   | go
   | noop
+  | fault
   deriving DecidableEq, Repr, Hashable
 
-private def simProcess : Lanes.Model.Process Nat SimIn Nat where
-  init := 0
-  step st
-    | .go => (st + 1, [st + 1])
-    | .noop => (st, [])
+private def SimEv.role : SimEv → Dst.Role
+  | .go => .progress
+  | .noop => .input
+  | .fault => .fault
 
-private def simModel :
-    Model (Lanes.Model.Process.World Nat SimIn Nat) (Lanes.Model.Process.Event SimIn Nat) :=
-  simProcess.model { mayCrash := false, mayReorder := true, maxInbox := some 4 } fun _ => [.go, .noop]
+private def simModel : Model Nat SimEv where
+  init := [0]
+  next n := [(.go, n + 1), (.noop, n), (.fault, n)]
 
 /-! ## 4. Three jobs and every fault at once on the lease worker -/
 
@@ -102,10 +102,11 @@ def tests (_ : Unit) : List (String × Bool) :=
 
   -- 2. Swarm profile diversity and determinism.
   let swarmCfg : Dst.Config := { runs := 30, maxSteps := 100, firstSeed := 0, swarm := true }
-  let regimes := ((List.range 30).map fun s => (Dst.profileFor swarmCfg s).name).eraseDups
-  let rDet1 := Check.dst noisyModel [.always "safe" (·.stage < 4)] id
+  let regimes := ((List.range 30).map fun s => (Dst.roleProfileFor swarmCfg s).name).eraseDups
+  let noisyRole : String → Dst.Role := fun _ => .progress
+  let rDet1 := Check.dstWithRole noisyModel [.always "safe" (·.stage < 4)] noisyRole
     { runs := 20, maxSteps := 40, firstSeed := 7, swarm := true }
-  let rDet2 := Check.dst noisyModel [.always "safe" (·.stage < 4)] id
+  let rDet2 := Check.dstWithRole noisyModel [.always "safe" (·.stage < 4)] noisyRole
     { runs := 20, maxSteps := 40, firstSeed := 7, swarm := true }
   let sameDet := match rDet1.failure, rDet2.failure with
     | some f1, some f2 =>
@@ -114,28 +115,31 @@ def tests (_ : Unit) : List (String × Bool) :=
     | _, _ => false
 
   -- 3. Heal phase stops weight-0 faults after `chaosSteps` and drains to completion.
+  let healRole : String → Dst.Role
+    | "deliver" => .progress
+    | _ => .fault
   let healCfg : Dst.Config :=
     { runs := 25, maxSteps := 30, firstSeed := 1, swarm := false
-      profile := { name := "chaos-then-heal", chaos := Dst.Weights.crashStorm,
-                   heal := Dst.Weights.heal, chaosSteps := 10 } }
-  let rHeal := Check.dst (healModel 10)
+      roleProfile := { name := "chaos-then-heal", chaos := Dst.RoleWeights.faultStorm,
+                       heal := Dst.RoleWeights.heal, chaosSteps := 10 } }
+  let rHeal := Check.dstWithRole (healModel 10)
     [ .always "no faults injected during heal phase" (!·.faultsDuringHeal),
-      .sometimes "heal phase reaches done" (·.done) ] id healCfg
+      .sometimes "heal phase reaches done" (·.done) ] healRole healCfg
 
-  -- 4. `Check.dstWithRole` catches a duplicate-go bug on a noisy Process, shrinks it, and replays.
-  let bugProps : List (Property (Lanes.Model.Process.World Nat SimIn Nat)) :=
-    [ .always "process handles go at most once" fun w => w.state ≤ 1 ]
-  let rBug := Check.dstWithRole simModel bugProps Lanes.Model.Process.Event.role
+  -- 4. `Check.dstWithRole` catches a duplicate-go bug on a noisy model, shrinks it, and replays.
+  let bugProps : List (Property Nat) :=
+    [ .always "handles go at most once" fun n => n ≤ 1 ]
+  let rBug := Check.dstWithRole simModel bugProps SimEv.role
     { runs := 60, maxSteps := 80, firstSeed := 3, swarm := true, shrink := true }
   let bugOk := match rBug.failure with
     | some f =>
-      f.property == "process handles go at most once"
+      f.property == "handles go at most once"
         && f.trace.steps.length ≤ f.rawSteps
-        && f.trace.steps.length ≤ 6
+        && f.trace.steps.length ≤ 3
         && (f.trace.steps.foldl (fun w (ev, _) =>
               match (simModel.next w).find? (·.1 == ev) with
               | some (_, w') => w'
-              | none => w) f.trace.init).state > 1
+              | none => w) f.trace.init) > 1
     | none => false
 
   -- 5. Multi-job (3 jobs) + ALL faults combined on the real outbox worker (far beyond BFS bounds).
@@ -149,19 +153,17 @@ def tests (_ : Unit) : List (String × Bool) :=
   let rWorker := Check.dstWithRole multiJobModel workerProps Service.Label.role
     { runs := 90, maxSteps := 160, firstSeed := 0, swarm := true }
 
-  -- 6. Generic `dstWithRole` directly on a `Lanes.Model.Process` (typed events, no strings).
-  let proc : Lanes.Model.Process Nat Unit Nat :=
-    { init := 0
-      step := fun n _ => if n < 4 then (n + 1, [n + 1]) else (n, [])
-      recover := fun _ => (0, []) }
-  let procCfg : Lanes.Model.Process.FaultConfig := { mayCrash := true, maxInbox := some 2 }
-  let procModel := proc.model procCfg (fun _ => [()])
-  let roleRegimes := ((List.range 30).map fun s => (Dst.roleProfileFor swarmCfg s).name).eraseDups
-  let rProcRole := Check.dstWithRole procModel
-    [ .always "counter stays ≤ 4" fun w => w.state ≤ 4,
-      .sometimes "reaches 4" fun w => w.state == 4,
-      .sometimes "crashes at least once" fun w => !w.up ]
-    Lanes.Model.Process.Event.role
+  -- 6. Generic `dstWithRole` on a bounded counter with crash/reset faults.
+  let counterModel : Model (Nat × Bool) SimEv := {
+    init := [(0, true)]
+    next := fun (n, up) =>
+      if !up then [(.go, (0, true))]
+      else [(.go, (min (n + 1) 4, true)), (.fault, (n, false))] }
+  let rCounterRole := Check.dstWithRole counterModel
+    [ .always "counter stays ≤ 4" fun w => w.1 ≤ 4,
+      .sometimes "reaches 4" fun w => w.1 == 4,
+      .sometimes "crashes at least once" fun w => !w.2 ]
+    SimEv.role
     { runs := 40, maxSteps := 60, firstSeed := 0, swarm := true }
 
   -- 7. Step- and state-dependent `dstWithPolicy` suppresses faults during heal phase.
@@ -193,16 +195,16 @@ def tests (_ : Unit) : List (String × Bool) :=
 
   [ ("dst: shrinkTrace reduces a 50-step noisy failing trace to the exact 4 essential steps",
       shrinkOk),
-    ("dst: swarm profiles cover all 6 distinct fault regimes and replay deterministically by seed",
+    ("dstWithRole: swarm profiles cover all 6 distinct fault regimes and replay deterministically by seed",
       regimes.length == 6 && sameDet),
-    ("dst: heal phase disables weight-0 faults after chaosSteps and lets progress drain",
+    ("dstWithRole: heal phase disables weight-0 faults after chaosSteps and lets progress drain",
       rHeal.ok && rHeal.failure.isNone),
-    ("dstWithRole: catches duplicate-go bug on noisy Process, shrinks trace, and replays",
+    ("dstWithRole: catches duplicate-go bug on noisy model, shrinks trace, and replays",
       bugOk),
     ("dstWithRole: 3-job outbox worker under combined crashes, restarts, reordering and store losses keeps all invariants and hits all fault witnesses",
       rWorker.ok && rWorker.failure.isNone && rWorker.unreached.isEmpty),
-    ("dstWithRole: covers all 6 swarm regimes and runs directly on Lanes.Model.Process without string kinds",
-      roleRegimes.length == 6 && rProcRole.ok && rProcRole.failure.isNone && rProcRole.unreached.isEmpty),
+    ("dstWithRole: covers all 6 swarm regimes on a crashable counter without string kinds",
+      regimes.length == 6 && rCounterRole.ok && rCounterRole.failure.isNone && rCounterRole.unreached.isEmpty),
     ("dstWithPolicy: step-dependent policy suppresses faults in heal phase and drains to completion",
       rPolicy.ok && rPolicy.failure.isNone),
     ("fuzzModel: runs=0 and empty m.init report 0 runs and never mark always properties unreached",
