@@ -10,7 +10,7 @@ public import Lanes.Web.ServerConfig
 public import Lanes.Db.Backend
 
 /-! Pure HTTP server/core interface types (`Running`, generational `ConnHandle`, `Place`,
-`Dispatch`, `Behind`) and re-exports of the HTTP-free per-core backend types (`EffectDriver`,
+`Served`) and re-exports of the HTTP-free per-core backend types (`EffectDriver`,
 `EffectBackend`, `idSpan`, `coreOf`). -/
 
 @[expose] public section
@@ -45,7 +45,7 @@ structure Running where
 
 namespace Running
 
-/-- Internal constructor for `Lanes.Http.serveDispatch`. -/
+/-- Internal constructor for `Lanes.Http.serve`. -/
 @[no_expose] def mkRunning (listening : UInt16) (cores : Nat) (drain : BaseIO Unit) (inFlight : BaseIO Nat)
     (connections : BaseIO (Array Nat)) (offloading : BaseIO Nat) (stop : Std.Async.Async Unit)
     (wait : Std.Async.Async Unit) (reloadTls : IO Unit)
@@ -101,24 +101,23 @@ def Place.toLoopPlace (p : Place) : LoopPlace where
   wall_ms := p.wall_ms
   offloadCancellable := p.offloadCancellable
 
-/-- How an HTTP request enters a core's gate: optional pre-processing and decoding to either an
-immediate response (`.error`) or a typed request value (`.ok`). -/
-structure Dispatch (α : Type) where
-  prepare : Request → Request := id
-  decode : ReqId → Request → Except Response α
-
-/-- What stands behind a core's single gate: a store driver, router, or effect
-router. Made on the core's thread and used by no other. -/
-structure Behind (α : Type) where
-  /-- An input the gate admitted. `false`: it was refused, and its request is answered `503`. -/
-  forward : α → BaseIO Bool
+/-- What a core serves behind its gate, made on the core's thread and used by no other: the
+requests the gate admits, the pulls and ends of the streams their answers open, and the store's
+sockets and timers. -/
+structure Served where
+  /-- A request the gate admitted under its id; its answer is given through `Place.answer`. -/
+  enter : ReqId → Request → BaseIO Unit
+  /-- The answer to pull `index` of the stream the answer to `id` opened. -/
+  pull : (id : ReqId) → (head : Request) → (index : Nat) → (after : Option String) → BaseIO Response
+  /-- No connection writes the stream of `id` any more. -/
+  closed : ReqId → BaseIO Unit
+  /-- The gate answered `id` itself, for taking too long or for stopping (`#323`). -/
+  cancel : ReqId → BaseIO Unit
   ready : UInt32 → UInt64 → BaseIO Unit
   tick : BaseIO Unit
   /-- When it next has work, on the monotonic clock. -/
   wakeAt : BaseIO (Option Nat)
   stop : BaseIO Unit
-  /-- Cancel an in-flight request (`id`) when the gate times out (`504`) or stops (`#323`). -/
-  cancel : ReqId → BaseIO Unit := fun _ => pure ()
 
 export Lanes.Db (EffectDriver EffectBackend)
 export Lanes.Runtime (idSpan coreOf)

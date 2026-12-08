@@ -361,7 +361,7 @@ and stateless `sessionOf` identity (`denied`), then delivers pending events or n
     return resp
   | none => return Response.finished
 
-/-- A live stream's pull, called by `Cores` through `ServerConfig.onPull` (#647). -/
+/-- A live stream's pull, which `Serving.step` sends here (`Serving.Effect.livePull`). -/
 def pull (r : Runner) (head : Request) (headId : ReqId) (index : Nat) (after : Option String) :
     BaseIO (Option Response) := do
   if head.method != .get || head.path != streamPath then return none

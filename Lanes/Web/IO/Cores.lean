@@ -12,10 +12,10 @@ public import Lanes.Web.IO.Cores.Offload
 public import Lanes.Web.IO.Cores.Types
 public import Lanes.Web.IO.Cores.Acceptor
 public import Lanes.Web.IO.Cores.Loop
+public import Lanes.Web.Http.Router.Serving
 
 /-!
-Facade for the per-core HTTP/TLS/SSE server (`serveDispatch`, `serve`, `App`,
-`App.respond`). Composes the auditable shells under `Lanes/Web/IO/Cores/`:
+Facade for the per-core HTTP/TLS/SSE server (`serve`, `App`, `App.respond`). Composes the auditable shells under `Lanes/Web/IO/Cores/`:
 - `Cores/LogRing.lean` — non-blocking bounded access-log ring flushed on a background thread
 - `Cores/Offload.lean` — bounded FIFO offload pool with lazy workers & per-call cancellation
 - `Cores/Types.lean` — mutable shared core runtime state (`Feed`, `Shared`, `count`)
@@ -55,13 +55,26 @@ def onHangup (reload : Option (IO Unit)) (act : Async Unit) : Async Unit := do
     try act
     finally hup.stop
 
-/-- Serve on loops, a core each, what `setup` puts behind each core's gate. `setup` is given
-a `wakeStream : ReqId → BaseIO Unit` notifier before any core starts,
-and makes what stands behind each core's gate on that core's thread. Cleans up every socket, pipe,
-and background thread on startup failure with zero leaks. -/
-def serveDispatch {α : Type} [DecidableEq α] (dispatch : Cores.Dispatch α)
-    (setup : (ReqId → BaseIO Unit) → IO (Cores.Place → IO (Cores.Behind α)))
-    (config : ServerConfig := {}) : IO Running := do
+/-- What an application started: what each core serves, made on the core's thread. -/
+structure App.Started where
+  /-- Applied once to every request before it enters a core's gate. -/
+  prepare : Request → Request := id
+  core : Cores.Place → IO Cores.Served
+  /-- What the metrics page shows of the application, after the server's own. -/
+  metrics : BaseIO (List Metrics.Family) := pure []
+  /-- Stop what the cores shared, once they have stopped. -/
+  stop : BaseIO Unit := pure ()
+
+/-- An application, as `serve` serves it: what the cores share, started once before any core
+starts and given how to wake the stream of an id on its core (`Shared.wakeStream`), such as a
+router over a store (`App.serve`) or a pure request handler (`App.respond`). -/
+structure App where
+  start : ServerConfig → (ReqId → BaseIO Unit) → IO App.Started
+
+/-- Serve `app` on loops, a core each, and say on standard error where (`Ops.startNotice`).
+Returns once every core has started and the port is listened on, and throws if a core could not
+start. Cleans up every socket, pipe, and background thread on startup failure with zero leaks. -/
+def serve (app : App) (config : ServerConfig := {}) : IO Running := do
   let some bindIp := Ip.parse config.host
     | throw (IO.userError s!"lanes: {config.host} is not an IP address")
   let identity ← config.tls.mapM fun tls => do IO.mkRef (← Tls.Identity.load tls.cert tls.key)
@@ -87,36 +100,7 @@ def serveDispatch {α : Type} [DecidableEq α] (dispatch : Cores.Dispatch α)
     if ← held.modifyGet fun n => if n > 0 then (true, n + 1) else (false, 0) then
       discard <| Loop.give waker 0
       Cores.releaseWake held wake waker
-  let wakeStreamFn : ReqId → BaseIO Unit := fun headId => do
-    let c := Cores.coreOf headId
-    if let (some q, some wake) := (streamWakes[c]?, wakeFns[c]?) then
-      q.modify (·.push headId)
-      wake
   let logRing ← Cores.LogRing.start config.ops.accessLog config.logRing_max
-  let opsConfig := { config.ops with accessLog := logRing.sink }
-  let releaseOnSetupError : BaseIO Unit := do
-    for c in [0:cores] do
-      let pipe : UInt64 := pipes.toArray[c]!
-      Loop.close pipe.toUInt32
-      Loop.close (pipe >>> 32).toUInt32
-    for (wake, waker) in wakes, held in holders do
-      Cores.releaseWake held wake waker
-      Cores.releaseWake held wake waker
-    logRing.stop
-  let (make, root, acceptorOps) ← try
-      let make ← setup wakeStreamFn
-      let root ← Ops.new opsConfig
-      let acceptorOps ← root.part
-      pure (make, root, acceptorOps)
-    catch e =>
-      releaseOnSetupError
-      throw e
-  let reuseListeners ←
-    if config.reusePort then
-      match bindIp with
-      | .v4 address => Acceptor.openReusePortListeners address.val.toUInt32 config.port cores 1024
-      | .v6 _ => pure none
-    else pure none
   let ends : Vector (Cores.Feed × UInt32) cores ← (Vector.range cores).mapM fun c =>
     let pipe : UInt64 := pipes.toArray[c]!
     return ({ pipe := (pipe >>> 32).toUInt32, dealt := ← IO.mkRef 0, left := ← IO.mkRef 0 },
@@ -131,6 +115,35 @@ def serveDispatch {α : Type} [DecidableEq α] (dispatch : Cores.Dispatch α)
     jobs := ← Cores.JobQueue.new config.offload_max maxWorkers
     streamWakes, wakes := wakeFns
     reuseConns := ← IO.mkRef {} }
+  let releaseOnSetupError : BaseIO Unit := do
+    for c in [0:cores] do
+      let pipe : UInt64 := pipes.toArray[c]!
+      Loop.close pipe.toUInt32
+      Loop.close (pipe >>> 32).toUInt32
+    for (wake, waker) in wakes, held in holders do
+      Cores.releaseWake held wake waker
+      Cores.releaseWake held wake waker
+    logRing.stop
+    Cores.close shared
+  let started ← try app.start config shared.wakeStream
+    catch e =>
+      releaseOnSetupError
+      throw e
+  let (root, acceptorOps) ← try
+      let metrics := config.ops.metrics
+      let root ← Ops.new { config.ops with accessLog := logRing.sink
+                                           metrics := return (← metrics) ++ (← started.metrics) }
+      pure (root, ← root.part)
+    catch e =>
+      started.stop
+      releaseOnSetupError
+      throw e
+  let reuseListeners ←
+    if config.reusePort then
+      match bindIp with
+      | .v4 address => Acceptor.openReusePortListeners address.val.toUInt32 config.port cores 1024
+      | .v6 _ => pure none
+    else pure none
   let mut threads := #[]
   let mut failure := none
   let mut starts := #[]
@@ -139,15 +152,15 @@ def serveDispatch {α : Type} [DecidableEq α] (dispatch : Cores.Dispatch α)
     if ← letGo.modifyGet fun done => (!done, true) then
       for (wake, waker) in wakes, held in holders do Cores.releaseWake held wake waker
   for (counts, feed) in ends, index in [0:cores], held in holders do
-    let started ← IO.Promise.new
-    starts := starts.push started
+    let begun ← IO.Promise.new
+    starts := starts.push begun
     let coreListener := reuseListeners.bind fun (_, ls) => ls[index]?
     threads := threads.push
       (← BaseIO.asTask (prio := .dedicated)
-        (Cores.thread index cores config dispatch make shared root feed coreListener
-          counts.dealt counts.left config.arrive (wakes[index]!).1 (wakes[index]!).2 held started))
-  for started in starts do
-    if let some (some e) ← IO.wait started.result? then failure := failure <|> some e
+        (Cores.thread index cores config started.prepare started.core shared root feed coreListener
+          counts.dealt counts.left (wakes[index]!).1 (wakes[index]!).2 held begun))
+  for begun in starts do
+    if let some (some e) ← IO.wait begun.result? then failure := failure <|> some e
   let abortThreads (closeFeeds : Bool) : BaseIO Unit := do
     shared.phase.set 1
     if closeFeeds then for feed in feeds do Loop.close feed.pipe
@@ -155,12 +168,14 @@ def serveDispatch {α : Type} [DecidableEq α] (dispatch : Cores.Dispatch α)
     for thread in threads do IO.wait thread
     release
     Cores.close shared
+    started.stop
     logRing.stop
   let buildRunning (port : UInt16) (allThreads : Array (Task Unit)) : Running :=
     let wait : Std.Async.Async Unit := do
       for thread in allThreads do Std.Async.await thread
       release
       Cores.close shared
+      started.stop
       logRing.stop
     let stop : Std.Async.Async Unit := do
       shared.phase.set 1
@@ -190,6 +205,7 @@ def serveDispatch {α : Type} [DecidableEq α] (dispatch : Cores.Dispatch α)
     -- Close unused acceptor write ends immediately in SO_REUSEPORT mode.
     for feed in feeds do Loop.close feed.pipe
     if let some e := failure then abortThreads false; throw e
+    IO.eprintln (Ops.startNotice cores)
     return buildRunning port threads
   | none =>
     if let some e := failure then abortThreads true; throw e
@@ -211,32 +227,25 @@ def serveDispatch {α : Type} [DecidableEq α] (dispatch : Cores.Dispatch α)
       accepts_max := config.accepts_max }
     let port ← Loop.port listener
     let accepting ← BaseIO.asTask (prio := .dedicated) acceptor.run
+    IO.eprintln (Ops.startNotice cores)
     return buildRunning port (threads.push accepting)
 
-/-- An application, as `serve` serves it: what stands behind each core's gate, such as a typed
-effect router (`App.serve`) or a pure request handler (`App.respond`). -/
-structure App where
-  /-- Serve on loops. -/
-  run : ServerConfig → IO Running
-
-/-- Serve `app` on loops, a core each, and say on standard error where (`Ops.startNotice`).
-Returns once every core has started and the port is listened on, and throws if a core could not
-start. -/
-def serve (app : App) (config : ServerConfig := {}) : IO Running := do
-  let running ← app.run config
-  IO.eprintln (Ops.startNotice running.cores)
-  return running
-
-/-- A pure request handler served directly on loops, with no store. -/
-def App.respond (handle : Request → Response) (prepare : Request → Request := id) : App where
-  run config :=
-    serveDispatch (α := Empty) { prepare, decode := fun _ r => .error (handle r) }
-      (fun _ => return fun _ => return {
-        forward := fun e => Empty.elim e
-        ready := fun _ _ => pure ()
-        tick := pure ()
-        wakeAt := pure none
-        stop := pure () })
-      config
+/-- A pure request handler served directly on loops, with no store: `pull` answers the pulls of
+the streams its answers open. -/
+def App.respond (handle : Request → Response)
+    (pull : (head : Request) → (index : Nat) → (after : Option String) → BaseIO Response :=
+      fun _ _ _ => pure Serving.unpulled)
+    (prepare : Request → Request := id) : App where
+  start _ _ := return {
+    prepare
+    core := fun place => return {
+      enter := fun id request => place.answer (id, handle request)
+      pull := fun _ head index after => pull head index after
+      closed := fun _ => pure ()
+      cancel := fun _ => pure ()
+      ready := fun _ _ => pure ()
+      tick := pure ()
+      wakeAt := pure none
+      stop := pure () } }
 
 end Lanes.Http

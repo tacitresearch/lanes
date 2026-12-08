@@ -258,7 +258,7 @@ def prepareTest : Async (List (String × Bool)) := do
     else if r.path == ["checked"] then .text "checked"
     else if r.path == ["bad"] then .text "bad" 400
     else .text "ok"
-  let server ← Http.serve (.respond handle prepare) { port := 0 }
+  let server ← Http.serve (.respond handle (prepare := prepare)) { port := 0 }
   let port := server.port
   let secret ← fetch port "/" (headers := "X-Secret: hunter2hunter2\r\n")
   let plain ← fetch port "/"
@@ -268,17 +268,31 @@ def prepareTest : Async (List (String × Bool)) := do
       secret.startsWith "HTTP/1.1 200" && secret.endsWith "checked"
         && plain.startsWith "HTTP/1.1 200" && plain.endsWith "ok") ]
 
-/-- `arrive` runs for at most `offload_max` requests at once, each on a thread of its own: one
-more is answered `503` before its work begins, and once one is done the next is taken. -/
+/-- Work a route hands off its core. -/
+inductive Work : Type → Type where
+  | wait : Work Unit
+
+/-- Every request's route waits off the core (`Work.wait`), then answers `worked`. -/
+def workRouter : Router (QueryM Unit String) (TxnM Unit String) Work :=
+  Router.empty.mount (U := Unit) {
+    endpoints := [
+      { name := "work"
+        method := .get
+        policy := { csrf := false, securityHeaders := false }
+        matchPath := fun _ => true
+        match? := fun _ => some fun _ _ =>
+          .offload (.ext .wait) fun () => .done (.response (.text "worked")) }] }
+
+/-- A route's work in IO runs for at most `offload_max` requests at once, each on a thread of its
+own: one more is answered `503` before its work begins, and once one is done the next is taken. -/
 def arriveTest : Async (List (String × Bool)) := do
   let entered ← IO.Promise.new
   let release ← IO.Promise.new
-  let work (_ : Request) : IO (Except Response Request) := do
+  let opts : EffectOptions Work := { runExt := fun | .wait => do
     entered.resolve ()
-    let _ ← IO.wait release.result?
-    return .error (.text "worked")
-  let server ← Http.serve (App.serveBackend slugRouter muteEffectBackend)
-      { port := 0, offload_max := 1, arrive := some work }
+    discard <| IO.wait release.result? }
+  let server ← Http.serve (App.serveBackend workRouter muteEffectBackend opts)
+      { port := 0, offload_max := 1 }
   let port := server.port
   let first ← IO.Promise.new
   background do first.resolve (← fetch port "/a")
@@ -391,47 +405,41 @@ def wireTest : Async (List (String × Bool)) := do
 
 /-! Streamed responses and SSE over a real socket. -/
 
-def streamPaths (r : Request) : Bool :=
-  r.path == ["count"] || r.path == ["later"] || r.path == ["events"]
-
 def streamHandle (r : Request) : Response :=
   if r.path == ["count"] || r.path == ["later"] then Response.stream
   else if r.path == ["events"] then Response.events
   else .text "no" 404
 
-def streamPull (head : Request) (_headId index : Nat) (lastId : Option String) :
-    BaseIO (Option Response) :=
+def streamPull (head : Request) (index : Nat) (lastId : Option String) : BaseIO Response :=
   return match head.path with
-    | ["count"] => some (if index < 3 then Response.part s!"{index}\n".toUTF8 else Response.finished)
-    | ["later"] => some (match index with
+    | ["count"] => if index < 3 then Response.part s!"{index}\n".toUTF8 else Response.finished
+    | ["later"] => match index with
       | 0 => Response.nothing
       | 1 => Response.part "late\n".toUTF8
-      | _ => Response.finished)
+      | _ => Response.finished
     | ["events"] =>
       let k := ((lastId.bind String.toNat?).map (· + 1)).getD 0
-      some (if k < 3 then Sse.Event.response { data := s!"e{k}", id := some s!"{k}" }
-        else Response.finished)
-    | _ => none
+      if k < 3 then Sse.Event.response { data := s!"e{k}", id := some s!"{k}" }
+      else Response.finished
+    | _ => Serving.unpulled
 
 def endlessApp : Http.App :=
-  Http.App.respond fun r =>
-    if r.path == ["events"] then Response.events else .text "no" 404
+  Http.App.respond (fun r => if r.path == ["events"] then Response.events else .text "no" 404)
+    fun _ _ _ => return Response.nothing
 
 def timedHandle (r : Request) : Response :=
   if r.path != ["events"] then .text (toString r.arrived_ms)
   else if r.arrived_ms == 0 then .text "no time" 500
   else Response.events
 
-def timedPull (head : Request) (_headId index : Nat) (_after : Option String) :
-    BaseIO (Option Response) :=
-  return some (match index with
+def timedPull (head : Request) (index : Nat) (_after : Option String) : BaseIO Response :=
+  return (match index with
     | 0 | 2 => Sse.Event.response { data := toString head.arrived_ms, id := some s!"{index}" }
     | 1 => Response.nothing
     | _ => Response.finished)
 
 def arrivalTest : Async (List (String × Bool)) := do
-  let server ← Http.serve (.respond timedHandle)
-      { port := 0, streams := some (·.path == ["events"]), poll_ms := 20, onPull := some timedPull }
+  let server ← Http.serve (.respond timedHandle timedPull) { port := 0, poll_ms := 20 }
   let port := server.port
   let before ← Clock.wallMs
   let plain ← (Client.fetch port { method := .get, path := ["when"] } : IO Response)
@@ -449,8 +457,7 @@ def arrivalTest : Async (List (String × Bool)) := do
       | _ => false) ]
 
 def streamTest : Async (List (String × Bool)) := do
-  let server ← Http.serve (.respond streamHandle)
-      { port := 0, streams := some streamPaths, poll_ms := 20, onPull := some streamPull }
+  let server ← Http.serve (.respond streamHandle streamPull) { port := 0, poll_ms := 20 }
   let port := server.port
   let counted ← (Client.fetch port { method := .get, path := ["count"] } : IO Response)
   let later ← (Client.fetch port { method := .get, path := ["later"] } : IO Response)
@@ -460,9 +467,7 @@ def streamTest : Async (List (String × Bool)) := do
   let resumed ← (Client.events port
     { method := .get, path := ["events"], headers := [("last-event-id", "1")] } (·.length ≥ 1) : IO _)
   server.stop
-  let quiet ← Http.serve endlessApp
-      { port := 0, streams := some streamPaths, poll_ms := 20, heartbeat_ms := 50
-        onPull := some fun _ _ _ _ => return some Response.nothing }
+  let quiet ← Http.serve endlessApp { port := 0, poll_ms := 20, heartbeat_ms := 50 }
   let quietPort := quiet.port
   background do
     discard <| (Client.events quietPort { method := .get, path := ["events"] } (fun _ => false) 1500 : IO _)
@@ -495,13 +500,12 @@ def streamTest : Async (List (String × Bool)) := do
 def hangUpTest : Async (List (String × Bool)) := do
   let poll_ms := 10
   let count ← IO.mkRef 0
-  let tallyApp : Http.App := .respond fun r =>
-    if r.path == ["events"] then Response.events else .text "no" 404
-  let server ← Http.serve tallyApp
-      { port := 0, streams := some (·.path == ["events"]), poll_ms, heartbeat_ms := 600000
-        onPull := some fun _ _ _ _ => do
-          count.modify (· + 1)
-          return some Response.nothing }
+  let tallyApp : Http.App :=
+    .respond (fun r => if r.path == ["events"] then Response.events else .text "no" 404)
+      fun _ _ _ => do
+        count.modify (· + 1)
+        return Response.nothing
+  let server ← Http.serve tallyApp { port := 0, poll_ms, heartbeat_ms := 600000 }
   let port := server.port
   let pulls : Async Nat := count.get
   discard <| (Client.events port { method := .get, path := ["events"] } (fun _ => false) 300 : IO _)

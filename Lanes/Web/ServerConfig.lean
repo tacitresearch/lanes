@@ -39,14 +39,9 @@ structure ServerConfig where
   /-- Connections accepted in one wake of the acceptor, or of a core's own listener (`reusePort`),
   at most. -/
   accepts_max : Nat := 256
-  /-- Calls of work in IO, a request's `arrive` among them, that wait or run at once; one more is
-  refused (a request answered `503` before its work begins). -/
+  /-- Calls of work in IO that wait or run at once; one more is refused (its request answered
+  `503`). -/
   offload_max : Nat := 64
-  /-- Work in IO a request needs before it enters, run off its core's thread as a call within
-  `offload_max`: it answers the request, or gives the request that enters. -/
-  arrive : Option (Request → IO (Except Response Request)) := none
-  /-- The requests `arrive` is run for; the rest enter at once. -/
-  arrives : Request → Bool := fun _ => true
   /-- The threads that run the calls' work, shared by the cores; `0` (default) scales lazily on
   demand up to `max 4 cores` so blocking auth/HTTP work never head-of-line stalls cheap work
   while idle threads do not contend on the queue (`JobQueue`). -/
@@ -56,16 +51,6 @@ structure ServerConfig where
   idle_ms : Nat := 65000
   head_ms : Nat := 10000
   body_ms : Nat := 30000
-  /-- Which requests stream, by their head (`Conn.Config.streams`): the answer may open a response
-  whose parts the system gives one at a time, and a body sent with the head is refused. -/
-  streams : Option (Request → Bool) := none
-  /-- Answers a pull `(head, headId, index, after)` of a streamed response. `none`, from the hook or
-  for want of one, cuts the response short. -/
-  onPull : Option (Request → Nat → Nat → Option String → BaseIO (Option Response)) := none
-  /-- Called immediately when a streamed response closes or its client disconnects (`headId`). -/
-  onStreamClose : Option (Nat → BaseIO Unit) := none
-  piece_max : Nat := 65536
-  streamBody_max : Nat := 1099511627776
   part_max : Nat := 1048576
   poll_ms : Nat := 1000
   heartbeat_ms : Nat := 15000
@@ -103,15 +88,14 @@ def ServerConfig.perCoreMaxPending (config : ServerConfig) (cores : Nat) : Nat :
   if config.gate.maxPending == 0 then 0
   else min config.gate.maxPending (max (max 1 config.gateMinPerCore) (config.gate.maxPending / max 1 cores))
 
+/-- A connection's limits; the server hands no request on by its head (`Conn.Config.streams`), so
+any answer may stream. -/
 def ServerConfig.conn (config : ServerConfig) : Conn.Config where
   limits := { config.limits with body_max := config.maxBodyBytes }
   inflight_max := config.inflight_max
   idle_ms := config.idle_ms
   head_ms := config.head_ms
   body_ms := config.body_ms
-  streams := config.streams
-  piece_max := config.piece_max
-  streamBody_max := config.streamBody_max
   part_max := config.part_max
   poll_ms := config.poll_ms
   heartbeat_ms := config.heartbeat_ms
