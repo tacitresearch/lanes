@@ -35,6 +35,7 @@ theorem step_stepped_one (cfg : Config Q Cmd Ext E) (s : State) (id : ReqId) (go
   cases got with
   | part chunk => exact ⟨_, .inl rfl⟩
   | ended => exact ⟨_, .inr rfl⟩
+  | lost => exact ⟨_, .inr rfl⟩
   | away =>
     simp only [step]
     split <;> exact ⟨_, .inl rfl⟩
@@ -43,6 +44,16 @@ theorem step_stepped_one (cfg : Config Q Cmd Ext E) (s : State) (id : ReqId) (go
 theorem step_ended_drops (cfg : Config Q Cmd Ext E) (s : State) (id : ReqId) :
     (step cfg s (.stepped id .ended)).1.streams.contains id = false := by
   simp [step]
+
+/-- A stream that ended is let go and finished. -/
+theorem step_ended (cfg : Config Q Cmd Ext E) (s : State) (id : ReqId) :
+    step cfg s (.stepped id .ended)
+      = ({ s with streams := s.streams.erase id }, [.release id, .reply Response.finished]) := rfl
+
+/-- A stream whose work off the core gave no part is let go and cut short. -/
+theorem step_lost (cfg : Config Q Cmd Ext E) (s : State) (id : ReqId) :
+    step cfg s (.stepped id .lost)
+      = ({ s with streams := s.streams.erase id }, [.release id, .reply unpulled]) := rfl
 
 /-- A stream no connection writes is held no more, and what runs for it is let go. -/
 theorem step_closed_drops (cfg : Config Q Cmd Ext E) (s : State) (id : ReqId) :

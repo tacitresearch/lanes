@@ -27,7 +27,7 @@ structure Running where
   cores : Nat
   /-- Readiness answers `503` from now on, while the server goes on serving. -/
   drain : BaseIO Unit
-  /-- All in-flight work: waiting gate requests, offloaded jobs, and open WebSocket/SSE streams. -/
+  /-- All in-flight work: waiting gate requests, offloaded jobs, and open streams. -/
   inFlight : BaseIO Nat
   /-- The connections each core holds, as the acceptor counts them. -/
   connections : BaseIO (Array Nat)

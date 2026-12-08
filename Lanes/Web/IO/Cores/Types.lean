@@ -42,7 +42,7 @@ structure Shared where
   feeds : Array Feed
   /-- What a new connection's session presents; none in the clear. -/
   identity : Option (IO.Ref Tls.Identity) := none
-  /-- Per-core active work count: waiting gate requests + open WebSocket protocols + open streams. -/
+  /-- Per-core active work count: waiting gate requests and open streams. -/
   inflight : Array (IO.Ref Nat)
   /-- The calls whose work waits for a thread or runs, across the cores: written by the cores
   and the offload threads. -/

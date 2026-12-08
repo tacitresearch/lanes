@@ -146,13 +146,14 @@ the core, and the part it gives is the next step's. -/
 private partial def Shell.source (sh : Shell Q Cmd Ext E) (id : ReqId)
     (source : StreamSource Ext) : BaseIO (BaseIO Serving.Stepped) := do
   let at_ ← IO.mkRef (some source.init)
-  let back ← IO.mkRef (none : Option (Option (ByteArray × source.State)))
+  let back ← IO.mkRef (none : Option (Except Serving.Lost (Option (ByteArray × source.State))))
   return do
     match ← back.modifyGet fun b => (b, none) with
-    | some (some (chunk, next)) =>
+    | some (.ok (some (chunk, next))) =>
       at_.set (some next)
       return .part chunk
-    | some none => return .ended
+    | some (.ok none) => return .ended
+    | some (.error _) => return .lost
     | none =>
       match ← at_.get with
       | none => return .ended
@@ -165,7 +166,7 @@ private partial def Shell.source (sh : Shell Q Cmd Ext E) (id : ReqId)
         | step@(.ext _ _) =>
           at_.set none
           sh.offload id (evalPullStepIO sh.opts.runExt step) fun got => do
-            back.set (some (match got with | .ok g => g | .error _ => none))
+            back.set (some got)
             discard <| sh.feed (.worked id)
           return .away
 

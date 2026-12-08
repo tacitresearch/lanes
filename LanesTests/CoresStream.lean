@@ -149,6 +149,24 @@ def queriedThenStreamed : IO (List (String × Bool)) := do
       ("cores stream: the work of a pull of a stream opened after a store call is counted against "
         ++ "offload_max, and the open stream in flight until it ends", counted && drained)]
 
+/-- A stream whose part worked off the core fails is cut short, not finished. -/
+def pullFails : IO (List (String × Bool)) := do
+  let held ← IO.Promise.new
+  held.resolve ()
+  let opts : ServeOptions Hold := { runExt := fun | .wait => throw (IO.userError "lost") }
+  let server ← Http.serve (App.serveBackend queried (backend (← IO.mkRef []) held) opts)
+    { port := 0, cores := 1, poll_ms := 20 }
+  stopOnThrow server do
+    let got ← (Async.within 10000
+      (raw server.port "GET /queried HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")).block
+    server.stop.block
+    let headOf (b : ByteArray) : String := ((String.fromUTF8? (b.extract 0 12)).getD "")
+    return [
+      ("cores stream: a stream whose part worked off the core fails is cut short, not finished",
+        match got with
+        | some got => headOf got == "HTTP/1.1 200" && (got.extract (got.size - 5) got.size) != "0\r\n\r\n".toUTF8
+        | none => false)]
+
 /-- The bytes of a body, refused or not, are never read as a request of their own: a body within
 `maxBodyBytes` is taken by its length and the request after it answered, and one past it is
 refused `413` and the connection closed. -/
@@ -237,6 +255,6 @@ def live : IO (List (String × Bool)) := do
       ("cores stream: a body is read whole, and each request is one of the route's rate limit",
         sunk.all (fun got => got.any (headOf · == "HTTP/1.1 200")) && limited.status == 429),
       ("cores stream: stop ends a stream of events that is open", isOpen && stopped_ms < 3000) ]
-      ++ (← queriedThenStreamed) ++ (← smuggled)
+      ++ (← queriedThenStreamed) ++ (← pullFails) ++ (← smuggled)
 
 end LanesTests.CoresStream
