@@ -478,11 +478,13 @@ def liveAnnouncements : IO (List (String × Bool)) := do
   let stop2 ← ann.listen fun h => late.modify (·.push h)
   stop2
   let slow ← IO.mkRef (#[] : Array Heard)
+  let written ← IO.Promise.new (α := Unit)
   let stop3 ← ann.listen fun h => do
     slow.modify (·.push h)
-    if (← slow.get).size == 2 then IO.sleep 200
+    if (← slow.get).size == 2 then discard <| IO.wait written.result?
   for k in [0:store.cfg.heard_max + 10] do
     discard <| ((store.store _ _ liveTables).txn "write" (← Moment.read) (LanesTests.LiveStore.writeTxn 4 s!"{k}")).block
+  written.resolve ()
   let behind ← LanesTests.LiveStore.within 5000 do return (← slow.get).toList.drop 1 |>.any (· matches .lost _)
   let past ← (ann.listen fun _ => pure ()).toBaseIO
   stop3
