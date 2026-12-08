@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import Lanes
 import Lanes.Services.Postgres
 import LanesTests.PostgresLive
+import LanesTests.Oracle.Service.Wire
 
 /-!
 The typed store's driver (`Lanes/Services/Postgres/IO/Core.lean`) on a real PostgreSQL, when
@@ -98,8 +99,19 @@ def followTxn : TxnM PgStoreDb String Int64 := do
   discard <| PgStoreDb.talliesRef.upsert { name := "a", count := b + 1 }
   return b + 1
 
-def exec (s : Session) (sql : String) : Async Reply :=
-  s.exec (.statement { sql })
+/-- A statement the test sends, on a script's connection. -/
+def sql (text : String) : Script Reply :=
+  Script.statement { sql := text }
+
+/-- A connection the test holds, beside the store's: the oracles' (`Oracle.Service.Wire`). -/
+def other (cfg : Client.Config) : IO Oracle.Service.Wire :=
+  Oracle.Service.Wire.connect cfg.host cfg.port
+
+/-- A database on `pool`, its calls tried as `flow` says. -/
+def openOn (pool : Pool) (source : Option Typed.Source := none) (counts : Option Counts := none)
+    (flow : CallFlow.Config := {}) (checkout_ms : Nat := 10000) : IO Database :=
+  Database.open { pool, source, counts, checkout_ms, attempts_max := flow.attempts_max,
+                  backoff_ms := flow.backoff_ms, backoffMax_ms := flow.backoffMax_ms }
 
 /-- How long the other transaction stays prepared: less than the driver's first waits together. -/
 def held_ms : Nat := 30
@@ -107,18 +119,18 @@ def held_ms : Nat := 30
 /-- `followTxn` while a transaction that read `a` and wrote `b` is prepared, as a transaction is
 while its `COMMIT` is written to disk, and committed `held_ms` later: the call's outcome, and
 whether the other committed; `none` if the server allows no prepared transactions. -/
-def againstCommitting (cfg : Client.Config) (pool : Pool) :
+def againstCommitting (cfg : Client.Config) (db : Database) :
     Async (Option (Outcome String Int64 × Bool)) := do
-  let .ok other ← connect cfg | return some (.failed .unavailable, false)
+  let other ← other cfg
   discard <| other.exec (.begin .serializable)
-  discard <| exec other "SELECT count FROM tallies WHERE name = 'a'"
-  discard <| exec other "UPDATE tallies SET count = 7 WHERE name = 'b'"
-  unless (← exec other "PREPARE TRANSACTION 'lanes_store_test'") matches .rows _ do
+  discard <| other.sql "SELECT count FROM tallies WHERE name = 'a'"
+  discard <| other.sql "UPDATE tallies SET count = 7 WHERE name = 'b'"
+  unless (← other.sql "PREPARE TRANSACTION 'lanes_store_test'") matches .rows _ do
     other.close
     return none
-  let call ← async (Typed.runDbM pool none none "follow" {} 10000 followTxn)
+  let call ← async (db.run "follow" followTxn)
   Std.Async.sleep (.ofNat held_ms)
-  let committed := (← exec other "COMMIT PREPARED 'lanes_store_test'") matches .rows _
+  let committed := (← other.sql "COMMIT PREPARED 'lanes_store_test'") matches .rows _
   other.close
   return some (← await call, committed)
 
@@ -131,15 +143,14 @@ def addTxn : TxnM PgStoreDb String Int64 := do
 /-- Two calls of `addTxn` at once, each of which has read `a` before either writes it: another
 session holds the row until both wait for it, then lets go. The first to write commits, and the
 other's write is a serialization failure. -/
-def together (cfg : Client.Config) (pool : Pool) (kind : String) (counts : Option Counts)
-    (flow : CallFlow.Config := {}) : Async (List (Outcome String Int64)) := do
-  let .ok other ← connect cfg | return []
+def together (cfg : Client.Config) (db : Database) (kind : String) :
+    Async (List (Outcome String Int64)) := do
+  let other ← other cfg
   discard <| other.exec (.begin .readCommitted)
-  discard <| exec other "SELECT count FROM tallies WHERE name = 'a' FOR UPDATE"
-  let calls ← [(), ()].mapM fun () =>
-    async (Typed.runDbM pool none counts kind flow 10000 addTxn)
+  discard <| other.sql "SELECT count FROM tallies WHERE name = 'a' FOR UPDATE"
+  let calls ← [(), ()].mapM fun () => async (db.run kind addTxn)
   for _ in [0:500] do
-    if let .rows waiting ← exec other "SELECT count(*) >= 2 FROM pg_locks WHERE NOT granted" then
+    if let .rows waiting ← other.sql "SELECT count(*) >= 2 FROM pg_locks WHERE NOT granted" then
       if waiting.rows == [[some "t"]] then break
     Std.Async.sleep 10
   discard <| other.exec .rollback
@@ -156,14 +167,14 @@ def modeTxn : TxnM PgStoreDb String String :=
   DbM.liftQuery modeQuery
 
 /-- The SQLSTATE the server answers a write with, in a transaction begun as a query's. -/
-def writeInQuery (cfg : Client.Config) : Async (Option String) := do
-  let .ok s ← connect cfg | return none
-  discard <| s.exec (.begin (Typed.isolationOf .read))
-  let reply ← s.exec (.statement (Sql.sqlOpStatement (.upsert tallies.table (tallies.toRow ⟨"a", 0⟩))))
-  discard <| s.exec .rollback
-  s.close
-  match reply with
-  | .error fields => return some (Sql.sqlstate fields)
+def writeInQuery (db : Database) : Async (Option String) := do
+  let written ← db.script do
+    discard <| Script.exec (.begin (Typed.isolationOf .read))
+    let reply ← Script.statement (Sql.sqlOpStatement (.upsert tallies.table (tallies.toRow ⟨"a", 0⟩)))
+    discard <| Script.exec .rollback
+    return reply
+  match written with
+  | .ok (.error fields) => return some (Sql.sqlstate fields)
   | _ => return none
 
 /-- Calls of transactions that have no operation, on a pool that can open no connection: the
@@ -172,19 +183,21 @@ def unsent : Async (List (String × Bool)) := do
   let pool ← Pool.new { host := "127.0.0.1", port := 1, sslmode := .disable, timeout_ms := 500
                         conn := { user := "lanes", database := "lanes_test" } }
   let counts ← Lanes.Db.Counts.new
-  let r1 ← Typed.runDbM pool none (some counts) "all" {} 500 (pure (5 : Int64) : TxnM PgStoreDb String Int64)
-  let r2 ← Typed.runDbM pool none (some counts) "all" {} 500 (DbM.abort "no" : TxnM PgStoreDb String Int64)
-  let empty := (← pool.state.get).size == 0
+  let db ← openOn pool (counts := some counts) (checkout_ms := 500)
+  let r1 ← db.run "all" (pure (5 : Int64) : TxnM PgStoreDb String Int64)
+  let r2 ← db.run "all" (DbM.abort "no" : TxnM PgStoreDb String Int64)
+  let empty := (← pool.openConnections) == 0
+  db.close
   return [("postgres store: a transaction with no operation is answered without a connection, and counted",
     [r1, r2] == [.ok 5, .aborted "no"] && empty
       && (← counts.read).get "all" == { calls := 2, attempts := 2, committed := 1, aborted := 1 })]
 
-/-- A `get` of a table the database does not have, then `addTxn`, on one pool. -/
-def refusedFirst (pool : Pool) : Async (Outcome String Bool × Outcome String Int64) := do
+/-- A `get` of a table the database does not have, then `addTxn`, on one database. -/
+def refusedFirst (db : Database) : Async (Outcome String Bool × Outcome String Int64) := do
   let missingTxn : TxnM MissingDb String Bool := do
     return (← MissingDb.missingRef.get "a").isSome
-  let refused ← Typed.runDbM pool none none "missing" {} 10000 missingTxn
-  let added ← Typed.runDbM pool none none "add" {} 10000 addTxn
+  let refused ← db.run "missing" missingTxn
+  let added ← db.run "add" addTxn
   return (refused, added)
 
 /-- Read `a`, then insert a body of `size` bytes under its size: whether the name was free. -/
@@ -197,8 +210,10 @@ def keepTxn (size : Nat) : TxnM PgStoreDb String Bool := do
 def kept (cfg : Client.Config) (replyBytes_max : Nat) (sizes : List Nat) :
     Async (List (Outcome String Bool) × Lanes.Db.Tally) := do
   let counts ← Lanes.Db.Counts.new
-  let pool ← Pool.new { cfg with conn := { cfg.conn with replyBytes_max } } { max := 1 }
-  let results ← sizes.mapM fun sz => Typed.runDbM pool none (some counts) "all" {} 10000 (keepTxn sz)
+  let db ← openOn (← Pool.new { cfg with conn := { cfg.conn with replyBytes_max } } { max := 1 })
+    (counts := some counts)
+  let results ← sizes.mapM fun sz => db.run "all" (keepTxn sz)
+  db.close
   return (results, (← counts.read).get "all")
 
 def ids : Sql.Sequence := { name := "lanes_store_test_ids", block := 4 }
@@ -211,22 +226,23 @@ def givenTxn : TxnM PgStoreDb String (List Int64) := do
 
 /-- What eight calls, one after another, are given on a pool of two connections. -/
 def inTurn (cfg : Client.Config) : Async (List (Outcome String (List Int64))) := do
-  let pool ← Pool.new cfg { max := 2 }
-  let src ← Typed.Source.new ids
-  (List.range 8).mapM fun _ => Typed.runDbM pool (some src) none "ids" {} 10000 givenTxn
+  let db ← openOn (← Pool.new cfg { max := 2 }) (some (← Typed.Source.new ids))
+  let given ← (List.range 8).mapM fun _ => db.run "ids" givenTxn
+  db.close
+  return given
 
 /-- An update of mark 1 to `name`, `code` and a new note, in a transaction of its own that is
 rolled back: whether it wrote, and the predicate locks it then held on each unique index. -/
-def updateLocks (s : Session) (name code : String) : Async (Option (Bool × String × String)) := do
+def updateLocks (name code : String) : Script (Option (Bool × String × String)) := do
   let locks (index : Nat) :=
     let name := Sql.quote (marks.table.name ++ "_" ++ ((marks.table.indexes[index]?.map (·.name)).getD ""))
     s!"SELECT count(*) FROM pg_locks WHERE pid = pg_backend_pid() AND mode = 'SIReadLock' AND relation = '{name}'::regclass"
-  discard <| s.exec (.begin .serializable)
-  let update ← s.exec (.statement (Sql.sqlOpStatement
-    (.update marks.table [.int 1, .text name, .text code, .text "noted"] false)))
-  let byName ← exec s (locks 0)
-  let byCode ← exec s (locks 1)
-  discard <| s.exec .rollback
+  discard <| Script.exec (.begin .serializable)
+  let update ← Script.statement (Sql.sqlOpStatement
+    (.update marks.table [.int 1, .text name, .text code, .text "noted"] false))
+  let byName ← sql (locks 0)
+  let byCode ← sql (locks 1)
+  discard <| Script.exec .rollback
   match update, byName, byCode with
   | .rows u, .rows n, .rows c =>
     match n.rows, c.rows with
@@ -236,27 +252,23 @@ def updateLocks (s : Session) (name code : String) : Async (Option (Bool × Stri
 
 /-- Mark 1 is `("a", "x")` and mark 2 `("b", "y")`: an update of mark 1 that keeps both unique
 values, one that changes its name, and one that takes mark 2's code. -/
-def uniqueLocks (cfg : Client.Config) : Async (List (Option (Bool × String × String))) := do
-  let .ok s ← connect cfg | return []
-  discard <| exec s "INSERT INTO marks (id, name, code, note) VALUES (1, 'a', 'x', ''), (2, 'b', 'y', '')"
-  let answers ← [("a", "x"), ("c", "x"), ("a", "y")].mapM fun (name, code) => updateLocks s name code
-  s.close
-  return answers
+def uniqueLocks (db : Database) : Async (List (Option (Bool × String × String))) := do
+  let answers ← db.script do
+    discard <| sql "INSERT INTO marks (id, name, code, note) VALUES (1, 'a', 'x', ''), (2, 'b', 'y', '')"
+    [("a", "x"), ("c", "x"), ("a", "y")].mapM fun (name, code) => updateLocks name code
+  match answers with
+  | .ok answers => return answers
+  | _ => return []
 
-def reset (cfg : Client.Config) : Async (List String) := do
-  match ← connect cfg with
-  | .error _ => return ["cannot connect"]
-  | .ok s =>
-    discard <| exec s "ROLLBACK PREPARED 'lanes_store_test'"
-    discard <| exec s "DROP TABLE IF EXISTS tallies"
-    discard <| exec s "DROP TABLE IF EXISTS blobs"
-    discard <| exec s "DROP TABLE IF EXISTS marks"
-    discard <| exec s "DROP VIEW IF EXISTS modes"
-    discard <| exec s s!"DROP SEQUENCE IF EXISTS {Sql.quote ids.name}"
-    discard <| exec s "CREATE VIEW modes AS SELECT 'now'::text AS name, current_setting('transaction_read_only') AS read_only"
-    let errors ← Typed.create s [tallies.table, blobs.table, marks.table] [ids]
-    discard <| exec s "INSERT INTO tallies (name, count) VALUES ('a', 0), ('b', 0)"
-    s.close
+def reset (cfg : Client.Config) : Async (List String) :=
+  Database.once cfg do
+    for text in ["ROLLBACK PREPARED 'lanes_store_test'", "DROP TABLE IF EXISTS tallies",
+        "DROP TABLE IF EXISTS blobs", "DROP TABLE IF EXISTS marks", "DROP VIEW IF EXISTS modes",
+        s!"DROP SEQUENCE IF EXISTS {Sql.quote ids.name}",
+        "CREATE VIEW modes AS SELECT 'now'::text AS name, current_setting('transaction_read_only') AS read_only"] do
+      discard <| sql text
+    let errors ← Typed.create [tallies.table, blobs.table, marks.table] [ids]
+    discard <| sql "INSERT INTO tallies (name, count) VALUES ('a', 0), ('b', 0)"
     return errors
 
 lanes_data structure Widget where
@@ -295,18 +307,17 @@ including `updateWhere`, duplicate-col `SetClause`, `LIKE`/`ILIKE` `ESCAPE ''`, 
 `pg_constraint` FK verification, and `Budget`. -/
 def dbmLive (cfg : Client.Config) : Async (List (String × Bool)) := do
   let pool ← Pool.new cfg { max := 2, waiting_max := 8 }
-  let setupOk ← pool.withSession 10000 fun s => do
-    discard <| s.exec (.statement {
-      sql := "DROP TABLE IF EXISTS widget_codes; DROP TABLE IF EXISTS widgets; DROP SEQUENCE IF EXISTS lanes_widget_ids" })
-    let errs ← Typed.create s [widgets.table, widget_codes.table] [widgetSeq]
-    return errs.isEmpty
-  unless setupOk matches .ok true do
-    pool.close
-    return [("postgres dbm: schema created", false)]
   let src ← Typed.Source.new widgetSeq
+  let counts ← Lanes.Db.Counts.new
+  let db ← openOn pool (some src) (some counts)
+  let setup ← db.problems do
+    discard <| sql "DROP TABLE IF EXISTS widget_codes; DROP TABLE IF EXISTS widgets; DROP SEQUENCE IF EXISTS lanes_widget_ids"
+    Typed.create [widgets.table, widget_codes.table] [widgetSeq]
+  unless setup.isEmpty do
+    db.close
+    return [("postgres dbm: schema created", false)]
   let w := WidgetDb.widgetsRef
   let wc := WidgetDb.codesRef
-  let counts ← Lanes.Db.Counts.new
   -- 1. freshId + insert + bytea_output=hex round-trip + = ANY with quotes/braces/empty.
   let seedTxn : TxnM WidgetDb String (Int64 × Int64 × Int64) := do
     let id1 ← DbM.freshId
@@ -316,9 +327,9 @@ def dbmLive (cfg : Client.Config) : Async (List (String × Bool)) := do
     let _ ← w.insert { id := id2, tag := "vip", score := 30, raw := ⟨#[0x41, 0x42]⟩, note := none }
     let _ ← w.insert { id := id3, tag := "vip\\", score := 50, raw := .empty, note := some "n3" }
     return (id1, id2, id3)
-  let seeded ← Typed.runDbM pool (some src) (some counts) "seed" {} 10000 seedTxn
+  let seeded ← db.run "seed" seedTxn
   let .ok (id1, id2, id3) := seeded
-    | do pool.close; return [("postgres dbm: freshId + insert + bytea committed", false)]
+    | do db.close; return [("postgres dbm: freshId + insert + bytea committed", false)]
   let idsDistinct := id1 != id2 && id2 != id3 && id1 != id3 && 0 < id1 && 0 < id2 && 0 < id3
   let minId := min id1 (min id2 id3)
   let afterMin := ([id1, id2, id3].filter (· != minId)).mergeSort (· ≤ ·)
@@ -348,7 +359,7 @@ def dbmLive (cfg : Client.Config) : Async (List (String × Bool)) := do
       (w.scanWhere (widgets.col.tag.like "vip\\") widgets.col.id.asc 10)
       (w.scanWhere (widgets.col.tag.ilike "VIP\\") widgets.col.id.asc 10)
     return (g1, many, emptyMany, cnt, ex, tot, mn, mx, av, pg, nullAsc, nullDesc, likeSlash, ilikeSlash)
-  let readRes ← Typed.runDbM pool (some src) (some counts) "read" {} 10000 readQ
+  let readRes ← db.run "read" readQ
   let readOk := match readRes with
     | .ok (g1, many, emptyMany, cnt, ex, tot, mn, mx, av, pg, nullAsc, nullDesc, likeSlash, ilikeSlash) =>
       frontierBatched && idsDistinct
@@ -378,7 +389,7 @@ def dbmLive (cfg : Client.Config) : Async (List (String × Bool)) := do
     let del ← w.deleteReturning id3
     let delCnt ← w.deleteWhereCount (widgets.col.score.le 15)
     return (anyText, rep, pat, seenAfterWrite, upd, locked, del, delCnt)
-  let writeRes ← Typed.runDbM pool (some src) (some counts) "write" {} 10000 writeTxn
+  let writeRes ← db.run "write" writeTxn
   let writeOk := match writeRes with
     | .ok (anyText, rep, pat, seenAfterWrite, upd, locked, del, delCnt) =>
       anyText.map (·.id) == [id1]
@@ -402,7 +413,7 @@ def dbmLive (cfg : Client.Config) : Async (List (String × Bool)) := do
     let uwClash ← wc.updateWhere (widget_codes.col.grp.eq "g") (widget_codes.col.code.setCol "DUP")
     let uwCntClash ← wc.updateWhereCount (widget_codes.col.grp.eq "g") (widget_codes.col.code.setCol "DUP")
     return (ok1 && ok2, insClash, upClash, repClash, patClash, uwClash, uwCntClash)
-  let uniqRes ← Typed.runDbM pool (some src) (some counts) "uniq" {} 10000 uniqTxn
+  let uniqRes ← db.run "uniq" uniqTxn
   let uniqTally := (← counts.read).get "uniq"
   let uniqOk := (match uniqRes with
       | .ok (true, false, false, false, false, [], 0) => true
@@ -412,8 +423,8 @@ def dbmLive (cfg : Client.Config) : Async (List (String × Bool)) := do
   let abortTxn : TxnM WidgetDb WidgetErr Unit := do
     discard <| w.patch id2 (widgets.col.score.setCol 99999)
     DbM.abort (.rejected 42)
-  let abortRes ← Typed.runDbM pool (some src) (some counts) "abortE" {} 10000 abortTxn
-  let afterAbort ← Typed.runDbM pool (some src) none "afterAbort" {} 10000
+  let abortRes ← db.run "abortE" abortTxn
+  let afterAbort ← db.run "afterAbort"
     (w.get id2 : QueryM WidgetDb String (Option Widget))
   let abortOk := abortRes == .aborted (.rejected 42)
     && (match afterAbort with | .ok (some row) => row.score == 35 | _ => false)
@@ -427,24 +438,24 @@ def dbmLive (cfg : Client.Config) : Async (List (String × Bool)) := do
         | [[.text tag, .text sumStr]] => .ok (tag, sumStr)
         | _ => .error s!"unexpected rawSql rows: {repr rows}"
       spec := fun _ => .ok ("gold", "35") }
-  let rawRes ← Typed.runRawQuery pool (some counts) "raw" {} 10000 rawOkQ
+  let rawRes ← db.runRawQuery rawOkQ "raw"
   let rawWriteQ : RawQuery WidgetDb String Nat :=
     { tables := [widgets.table.name]
       sql := "DELETE FROM widgets"
       params := []
       decode := fun _ => .ok 0
       spec := fun _ => .ok 0 }
-  let rawWriteRes ← Typed.runRawQuery pool (some counts) "rawWrite" {} 10000 rawWriteQ
+  let rawWriteRes ← db.runRawQuery rawWriteQ "rawWrite"
   let rawOk := rawRes == .ok ("gold", "35")
     && (match rawWriteRes with | .failed why => why.describe.contains "25006" | _ => false)
   -- 7. freshId refill with Pool.Config.max = 1 and block = 2 does NOT deadlock + source = none fails closed!
   let pool1 ← Pool.new cfg { max := 1, waiting_max := 4 }
   let seqSmall : Sql.Sequence := { name := "lanes_widget_small_ids", block := 2 }
-  discard <| pool1.withSession 10000 fun s => do
-    discard <| s.exec (.statement { sql := "DROP SEQUENCE IF EXISTS lanes_widget_small_ids" })
-    discard <| s.exec (.statement seqSmall.create)
-    return ()
   let srcSmall ← Typed.Source.new seqSmall
+  let small ← openOn pool1 (some srcSmall)
+  discard <| small.script do
+    discard <| sql "DROP SEQUENCE IF EXISTS lanes_widget_small_ids"
+    discard <| Script.statement seqSmall.create
   let fiveIdsTxn : TxnM WidgetDb String (List Int64) := do
     let a ← DbM.freshId
     discard <| w.insert { id := a, tag := "s1", score := 1, raw := .empty }
@@ -454,17 +465,20 @@ def dbmLive (cfg : Client.Config) : Async (List (String × Bool)) := do
     let e ← DbM.freshId
     discard <| w.insert { id := e, tag := "s5", score := 5, raw := .empty }
     return [a, b, c, d, e]
-  let fiveRes ← Typed.runDbM pool1 (some srcSmall) none "refill1" {} 10000 fiveIdsTxn
-  let noSrcRes ← Typed.runDbM pool1 none none "noSrc" {} 10000 (DbM.freshId : TxnM WidgetDb String Int64)
-  pool1.close
+  let fiveRes ← small.run "refill1" fiveIdsTxn
+  small.close
+  let noSource ← openOn pool1
+  let noSrcRes ← noSource.run "noSrc" (DbM.freshId : TxnM WidgetDb String Int64)
+  noSource.close
   let freshRefillOk :=
     (match fiveRes with | .ok xs => xs.length == 5 && xs.eraseDups.length == 5 && xs.all (0 < ·) | _ => false)
     && (match noSrcRes with | .failed why => why.describe.contains "Postgres.Typed.Source" | _ => false)
   -- 7b. Concurrent ID-block allocation: 8 tasks x 10 freshIds on block=4 yields 80 distinct positive IDs
   let srcConc ← Typed.Source.new { name := "test_widgets_ids_conc", block := 4 }
-  discard <| pool.withSession 10000 fun s => do
-    discard <| s.exec (.statement { sql := "DROP SEQUENCE IF EXISTS test_widgets_ids_conc" })
-    discard <| s.exec (.statement { sql := "CREATE SEQUENCE test_widgets_ids_conc AS bigint INCREMENT BY 4 MINVALUE 1 NO CYCLE" })
+  let conc ← openOn pool (some srcConc)
+  discard <| conc.script do
+    discard <| sql "DROP SEQUENCE IF EXISTS test_widgets_ids_conc"
+    discard <| sql "CREATE SEQUENCE test_widgets_ids_conc AS bigint INCREMENT BY 4 MINVALUE 1 NO CYCLE"
   let tenIdsTxn : TxnM WidgetDb String (List Int64) := do
     let mut out : List Int64 := []
     for _ in [0:10] do
@@ -472,9 +486,10 @@ def dbmLive (cfg : Client.Config) : Async (List (String × Bool)) := do
       out := id :: out
     return out
   let idTasks ← (List.range 8).mapM fun _ =>
-    (Typed.runDbM pool (some srcConc) none "idConc" {} 10000 tenIdsTxn).asTask
+    (conc.run "idConc" tenIdsTxn).asTask
   let idOuts ← idTasks.mapM fun t => Std.Async.await t
   let allConcIds := idOuts.foldl (init := []) fun acc o => match o with | .ok xs => acc ++ xs | _ => acc
+  conc.close
   let freshConcOk := idOuts.all (fun o => o matches .ok _)
     && allConcIds.length == 80 && allConcIds.eraseDups.length == 80 && allConcIds.all (0 < ·)
   -- 8. Strict process-wide Budget (`Pool.Config.max = 2`) under 4 concurrent queries.
@@ -486,7 +501,7 @@ def dbmLive (cfg : Client.Config) : Async (List (String × Bool)) := do
       decode := fun _ => .ok 1
       spec := fun _ => .ok 1 }
   let tasks ← (List.range 4).mapM fun _ => (do
-    let r ← Typed.runRawQuery pool none "conc" {} 10000 slowQ
+    let r ← db.runRawQuery slowQ "conc"
     let cur ← pool.openConnections
     maxSeen.modify (max · cur)
     return r).asTask
@@ -494,7 +509,7 @@ def dbmLive (cfg : Client.Config) : Async (List (String × Bool)) := do
   let openedEnd ← pool.openConnections
   let peak := max (← maxSeen.get) openedEnd
   let budgetOk := concRes.all (· == .ok 1) && peak ≤ 2
-  pool.close
+  db.close
   return [
     ("postgres dbm: 1-RTT both pipelining, NULLS FIRST/LAST, LIKE ESCAPE '', = ANY, keyset, aggregates, freshId, bytea_output=hex",
       readOk),
@@ -521,27 +536,30 @@ def live : IO (List (String × Bool)) := do
   let errors ← (reset cfg).block
   unless errors.isEmpty do return [(s!"postgres store: the table is created: {errors}", false)]
   let pool ← Pool.new cfg
-  let some (followed, otherCommitted) ← (againstCommitting cfg pool).block
-    | return unsent ++ (← Lanes.Testing.skip "postgres store" .postgresPrepared)
+  let db ← openOn pool
+  let some (followed, otherCommitted) ← (againstCommitting cfg db).block
+    | do db.close.block; return unsent ++ (← Lanes.Testing.skip "postgres store" .postgresPrepared)
   let counts ← Lanes.Db.Counts.new
-  let retried ← (together cfg pool "add" (some counts)).block
-  let once ← (together cfg pool "once" (some counts) { attempts_max := 1 }).block
-  let a1 ← (Typed.runDbM pool none (some counts) "asked" {} 10000 (do return s!"{← addTxn}")).block
-  let a2 ← (Typed.runDbM pool none (some counts) "count" {} 10000 countQuery).block
-  let a3 ← (Typed.runDbM pool none (some counts) "asked" {} 10000 modeQuery).block
-  let a4 ← (Typed.runDbM pool none (some counts) "asked" {} 10000 modeTxn).block
-  let refused ← (writeInQuery cfg).block
-  let (refusedFirst, addedAfter) ← (refusedFirst pool).block
+  let countedDb ← openOn pool (counts := some counts)
+  let onceDb ← openOn pool (counts := some counts) (flow := { attempts_max := 1 })
+  let retried ← (together cfg countedDb "add").block
+  let once ← (together cfg onceDb "once").block
+  let a1 ← (countedDb.run "asked" (do return s!"{← addTxn}" : TxnM PgStoreDb String String)).block
+  let a2 ← (countedDb.run "count" countQuery).block
+  let a3 ← (countedDb.run "asked" modeQuery).block
+  let a4 ← (countedDb.run "asked" modeTxn).block
+  let refused ← (writeInQuery db).block
+  let (refusedFirst, addedAfter) ← (refusedFirst db).block
   let inTurn ← (inTurn cfg).block
   let (large, largeCounted) ←
     (kept { cfg with conn := { cfg.conn with message_max := 2048 } } cfg.conn.replyBytes_max [1500, 16, 16]).block
   let (overRow, overRowCounted) ← (kept cfg cfg.conn.replyBytes_max [600000, 17]).block
   let (long, longCounted) ← (kept cfg 8 [32, 32]).block
-  let uniqueLocks ← (uniqueLocks cfg).block
+  let uniqueLocks ← (uniqueLocks db).block
   let dbmResults ← (dbmLive cfg).block
-  let counted ← counts.read
   let page := Metrics.render (← counts.metrics)
-  pool.close.block
+  let counted ← counts.read
+  for d in [db, countedDb, onceDb] do d.close.block
   return unsent ++ [
     ("postgres store: a first statement the server refuses, sent with BEGIN, fails the call with its SQLSTATE, and the next call commits",
       refusedFirst == .failed (.error "42P01") && addedAfter == .ok 13),

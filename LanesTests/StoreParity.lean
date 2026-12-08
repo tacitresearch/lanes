@@ -578,16 +578,19 @@ def live : IO (List (String × Bool)) := do
     let mig : String × String :=
       ("0001_parity_items.sql",
         postgresMigration parity_items.table ++ seq.create.sql ++ ";\n")
-    let errs ← (Lanes.Postgres.Typed.reset cfg [parity_items.table] [mig.1] [seq]).block
+    let errs ← (Lanes.Postgres.Database.once cfg
+      (Lanes.Postgres.Typed.reset [parity_items.table] [mig.1] [seq])).block
     unless errs.isEmpty do
       return base ++ [("store parity: PostgreSQL reset", false)]
-    let pgDb : Lanes.Postgres.Database := {
+    let pgDb ← Lanes.Postgres.Database.open {
       pool := ← Lanes.Postgres.Pool.new cfg { max := 2 }
       migrations := [mig]
       source := some (← Lanes.Postgres.Typed.Source.new seq) }
     unless (← (pgDb.prepareSchema ParityItemsDb.schema).block).isEmpty do
+      pgDb.close.block
       return base ++ [("store parity: PostgreSQL starts", false)]
     let pgTrace ← runScript (fun q => ((pgDb.store _ _).txn "txn" (parityTxn q)).block)
+    pgDb.close.block
     return base ++ [
       ("store parity: PostgreSQL matches Memory across all store operations",
         pgTrace == memTrace) ]

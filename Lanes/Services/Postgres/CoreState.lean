@@ -74,7 +74,8 @@ instance : Inhabited Step := ⟨.done .dropped (pure ())⟩
 
 structure Job where
   reqId : ReqId
-  kind : String
+  /-- What the call is counted under, if it is counted. -/
+  kind : Option String
   writesLive : Bool
   startStep : BaseIO Step
   /-- Told the outcome of a call that ends with no answer to deliver. -/
@@ -140,6 +141,18 @@ def collectSlowLines {S : Type} (cfg : Client.Config) (now : Nat)
     let allowed := Wire.allowedTimeoutMs cfg line.wire.opened
     let waits := !line.wire.opened || !(line.use matches .idle)
     if !line.wire.closed && waits && line.wire.since_ms + allowed ≤ now then id :: slow else slow
+
+/-- The earliest time a waiting client or a line's request passes its deadline, at which
+`collectLateClients` and `collectSlowLines` find it. -/
+def nextDeadline {S : Type} (cfg : Client.Config) (clients : Std.HashMap Nat (Want × Nat))
+    (lines : Std.HashMap Nat (LineOf S)) : Option Nat :=
+  let early (at_ : Option Nat) (t : Nat) : Option Nat := some (min (at_.getD t) t)
+  let byClient := clients.fold (init := none) fun at_ _ (_, until_ms) => early at_ until_ms
+  lines.fold (init := byClient) fun at_ _ line =>
+    let waits := !line.wire.opened || !(line.use matches .idle)
+    if !line.wire.closed && waits then
+      early at_ (line.wire.since_ms + Wire.allowedTimeoutMs cfg line.wire.opened)
+    else at_
 
 def nextRetryAt (retries : Array (Nat × Todo)) : Option Nat :=
   retries.foldl (fun earliest retry => some (min (earliest.getD retry.1) retry.1)) none

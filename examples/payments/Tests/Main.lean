@@ -151,7 +151,7 @@ structure StartedShop where
 open Std.Async in
 def startShop (pg : Postgres.Client.Config) (d : Serve.Deployment) :
     Async (Except String StartedShop) := do
-  let db : Postgres.Database :=
+  let db ← Postgres.Database.open
     { pool := ← Postgres.Pool.new pg,
       migrations := [("0001_schema.sql", Db.Ddl.postgresSchemaDdl ShopDb.schema)] }
   let problems ← db.prepareSchema ShopDb.schema
@@ -267,12 +267,14 @@ def migrationsDeclared : Bool :=
 def firstCompared (pg : Postgres.Client.Config) : IO (List String) := do
   let first := Db.Migration.ofOps "0001_schema.sql" (ShopDb.schema.map .createTable)
   let sql := Db.Ddl.postgresSchemaDdl ShopDb.schema
-  let .ok s ← (Postgres.connect pg).block | return ["connects"]
-  let result ← (Postgres.Typed.runMigration s [] {} sql (first.schema [])).block
-  (s.close).block
+  let db ← Postgres.Database.open { pool := ← Postgres.Pool.new pg { max := 1 } }
+  let result ← (db.script (Postgres.Typed.runMigration [] {} sql (first.schema []))).block
+  db.close.block
   return match result with
-    | .ok (catalog, got) => catalog ++ Postgres.Migration.differs first {} got
-    | .error e => [e]
+    | .ok (.ok (catalog, got)) => catalog ++ Postgres.Migration.differs first {} got
+    | .ok (.error e) => [e]
+    | .failed _ | .unknown _ => ["connects"]
+    | .aborted e => nomatch e
 
 def live : IO (List (String × Bool)) := do
   let some spec ← IO.getEnv "LANES_POSTGRES"
@@ -281,7 +283,7 @@ def live : IO (List (String × Bool)) := do
   let pg : Postgres.Client.Config :=
     { host, port := portText.toNat!.toUInt16, sslmode := .disable,
       conn := { user := "lanes_trust", database := "lanes_test" } }
-  let errors ← (Postgres.Typed.reset pg ShopDb.schema ["0001_schema.sql"]).block
+  let errors ← (Postgres.Database.once pg (Postgres.Typed.reset ShopDb.schema ["0001_schema.sql"])).block
   unless errors.isEmpty do return [(s!"payments on postgres: the tables are dropped: {errors}", false)]
   let differs ← firstCompared pg
   for d in differs.take 3 do IO.println s!"  {d}"

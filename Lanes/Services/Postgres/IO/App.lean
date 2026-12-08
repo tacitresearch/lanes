@@ -34,7 +34,7 @@ def backend {S E : Type} [Db.Tables S]
     let source ← match sequence with
       | some seq => some <$> Postgres.Typed.Source.new seq
       | none => pure none
-    let pg : Postgres.Database :=
+    let pg ← Postgres.Database.open
       { pool := ← Postgres.Pool.new (← Postgres.Client.fromEnv conninfo)
         migrations := migs, source, counts := some counts, live }
     let ps ← (pg.prepareSchema schema liveTables).block

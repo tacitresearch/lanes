@@ -7,9 +7,10 @@ module
 public import Lanes.Services.Postgres.IO.Core
 
 /-!
-PostgreSQL database handle (`Postgres.Database`): its store (`Database.store`) runs `DbM` over
-the unified `Loop`-backed PostgreSQL driver (`Engine.lean` + `Core.lean`),
-supporting HA multi-host failover and `targetSessionAttrs` directly on HTTP core loops.
+PostgreSQL database handle (`Postgres.Database`): its store (`Database.store`) runs `DbM` on each
+HTTP core's loop and, for every other caller, on the `DbMCore.Runner` the database owns, which
+also runs its scripts (`Database.script`): migrations, the schema's check, raw queries, and the
+live announcements' reads.
 -/
 
 public section
@@ -18,8 +19,8 @@ namespace Lanes.Postgres
 
 open Std.Async Lanes.Db Lanes.Postgres.Typed
 
-/-- A database on PostgreSQL, as the store of an application. -/
-structure Database where
+/-- What a `Postgres.Database` is opened with (`Database.open`). -/
+structure Database.Config where
   pool : Pool
   /-- Each a file's name and its text, run once each, in the order of their names
   (`Typed.migrateOnce`). -/
@@ -42,37 +43,21 @@ structure Database where
   deploys. Defaults to `false` (strict). -/
   allowExtraColumns : Bool := false
 
+/-- A database on PostgreSQL, as the store of an application: the runner it owns runs every
+call that is not on an HTTP core, from `Database.open` until `Database.close`. -/
+structure Database extends Database.Config where
+  private runner : DbMCore.Runner
+
 namespace Database
 
-/-- Primary target address for a core's loop: multi-host configs and `targetSessionAttrs` are
-supported directly on loops by `Wire.dialPlan`. -/
-def address (cfg : Client.Config) : Except String Typed.Target :=
-  match Address.of cfg.host with
-  | .ip (.v4 n) => .ok (.address ⟨((Digits.split 256 4 n.val).map Nat.toUInt8).toArray⟩)
-  | .ip (.v6 n) => .ok (.address ⟨((Digits.split 256 16 n.val).map Nat.toUInt8).toArray⟩)
-  | .name name => .ok (.name name)
+def Config.flowConfig (c : Database.Config) : CallFlow.Config :=
+  { attempts_max := c.attempts_max, backoff_ms := c.backoff_ms, backoffMax_ms := c.backoffMax_ms }
 
-/-- Ensure the live-announcement table `lanes_announced` exists under an advisory transaction lock. -/
-private def ensureLiveTable (db : Database) : Async (Except String Unit) := do
-  let created ← db.pool.withSession db.checkout_ms fun s => do
-    let began ← s.exec (.begin .readCommitted)
-    unless (Sql.rowsOf began).isSome do return false
-    let locked ← s.exec (.statement { sql := s!"SELECT pg_advisory_xact_lock({migrationsLock})" })
-    unless (Sql.rowsOf locked).isSome do
-      discard <| s.exec .rollback
-      return false
-    let made ← s.exec (.statement Live.create)
-    let ended ← s.exec .commit
-    return (Sql.rowsOf made).isSome && ended == .committed
-  if created matches .ok true then return .ok ()
-  else return .error s!"cannot create {Live.table}"
-
-/-- Open a `Postgres.Database` with a configured pool and default sequence `Source`. -/
-def «open» (cfg : Client.Config) (policy : Lanes.Pool.Config := {})
-    (migrations : List (String × String) := []) (sequence : Sql.Sequence := {}) : IO Database := do
-  let pool ← Pool.new cfg policy
-  let source ← Source.new sequence
-  return { pool, migrations, source := some source }
+/-- Open `c`, starting the runner its calls off the HTTP cores run on. -/
+def «open» (c : Database.Config) : IO Database := do
+  let runner ← DbMCore.Runner.start c.pool c.source c.counts c.flowConfig c.checkout_ms
+    c.live.announced_max
+  return { c with runner }
 
 /-- Open a `Postgres.Database` with typed `Migration`s (including `Migration.ofOps`), compiling
 them to PostgreSQL SQL, matching `Memory.Database.openMigrations` and
@@ -82,45 +67,82 @@ def openMigrations (cfg : Client.Config) (migrations : List Migration) (before :
     (sequence : Sql.Sequence := {}) : IO Database := do
   let pool ← Pool.new cfg policy
   let source ← Source.new sequence
-  return { pool, migrations := Migration.postgresFiles migrations before, source := some source, counts }
+  Database.open
+    { pool, migrations := Migration.postgresFiles migrations before, source := some source, counts }
+
+/-- Primary target address for a core's loop: multi-host configs and `targetSessionAttrs` are
+supported directly on loops by `Wire.dialPlan`. -/
+def address (cfg : Client.Config) : Except String Typed.Target :=
+  match Address.of cfg.host with
+  | .ip (.v4 n) => .ok (.address ⟨((Digits.split 256 4 n.val).map Nat.toUInt8).toArray⟩)
+  | .ip (.v6 n) => .ok (.address ⟨((Digits.split 256 16 n.val).map Nat.toUInt8).toArray⟩)
+  | .name name => .ok (.name name)
+
+/-- Run `s` on one connection, attempted again as `CallFlow` decides; a call with a `kind` is
+counted under it. -/
+def attempt (db : Database) {E α : Type} (s : Script (Attempt E α)) (kind : Option String := none) :
+    Async (Outcome E α) :=
+  db.runner.script kind s
+
+/-- Run `s` on one connection. It is tried again only while no connection was handed to it. -/
+def script (db : Database) {α : Type} (s : Script α) : Async (Outcome Empty α) :=
+  db.attempt (.committed <$> s)
+
+/-- A statement's rows, on a connection of the database; none if it did not run. -/
+def exec (db : Database) (st : Statement) : Async (Option (List (List (Option String)))) := do
+  match ← db.script (Script.statement st) with
+  | .ok reply => return (Sql.rowsOf reply).map (·.rows)
+  | .aborted e => nomatch e
+  | .failed _ | .unknown _ => return none
+
+/-- Why the last connection that failed to open closed, if one has. -/
+def lastFailure (db : Database) : BaseIO (Option Closing) := db.runner.lastFailure
+
+/-- What a script's problems are, or why it did not run. -/
+def problems (db : Database) (s : Script (List String)) : Async (List String) := do
+  match ← db.script s with
+  | .ok problems => return problems
+  | .aborted e => nomatch e
+  | .failed _ | .unknown _ =>
+    let why := match ← db.lastFailure with
+      | some w => s!": {repr w}"
+      | none => ""
+    return [s!"cannot run on PostgreSQL at {db.pool.cfg.host}:{db.pool.cfg.port}{why}"]
 
 /-- Run migrations and verify `schema` against the database before calling `store`. When
 `liveTables` is non-empty, also ensures `lanes_announced` exists. -/
 def prepareSchema (db : Database) (schema : Schema) (liveTables : List String := []) :
     Async (List String) := do
-  let problems ← prepare db.pool.cfg schema db.migrations (db.source.map (·.sequence)).toList
-    db.allowExtraColumns
+  let problems ← db.problems (Typed.prepare schema db.migrations (db.source.map (·.sequence)).toList
+    db.allowExtraColumns)
   unless problems.isEmpty do return problems
   if liveTables.isEmpty then return []
-  match ← db.ensureLiveTable with
-  | .ok () => return []
-  | .error why => return [why]
-
-def flowConfig (db : Database) : CallFlow.Config :=
-  { attempts_max := db.attempts_max, backoff_ms := db.backoff_ms, backoffMax_ms := db.backoffMax_ms }
+  match ← db.script Typed.ensureLiveTable with
+  | .ok true => return []
+  | .ok false | .failed _ | .unknown _ => return [s!"cannot create {Live.table}"]
+  | .aborted e => nomatch e
 
 /-- Execute a standalone read-only `RawQuery` inside a `SERIALIZABLE READ ONLY` transaction. -/
 def runRawQuery (db : Database) {Db E α : Type} (q : RawQuery Db E α)
     (kind : String := "rawQuery") : Async (Outcome E α) :=
-  Typed.runRawQuery db.pool db.counts kind db.flowConfig db.checkout_ms q
+  db.attempt (Typed.rawQuery q) kind
+
+/-- A `DbM` call on the database's runner. -/
+def run (db : Database) {eff : Effect} {S E α : Type} [Tables S] (kind : String) (t : DbM eff S E α)
+    (liveTables : List String := []) : Async (Outcome E α) :=
+  match eff, t with
+  | .read, q => db.runner.query liveTables kind q
+  | .write, t => db.runner.txn liveTables kind t
 
 /-- The store on `db`, of the tables `S`: a write to one of `liveTables` is announced to
 `lanes_announced` inside its `SERIALIZABLE` transaction, before `COMMIT`. Call `prepareSchema`
 before serving. -/
-def store (db : Database) (S E : Type) [Tables S] (liveTables : List String := [])
-    (announcedWrites : Option (IO.Ref Nat) := none) : Store S E where
-  txn kind t := Typed.runDbM db.pool db.source db.counts kind db.flowConfig db.checkout_ms t
-    liveTables announcedWrites db.live.announced_max
-  query kind q := Typed.runDbM db.pool db.source db.counts kind db.flowConfig db.checkout_ms q
-  watch kind q := Typed.watchDbM db.pool db.counts kind db.flowConfig db.checkout_ms liveTables q
+def store (db : Database) (S E : Type) [Tables S] (liveTables : List String := []) : Store S E where
+  txn kind t := db.run kind t liveTables
+  query kind q := db.run kind q liveTables
+  watch kind q := db.runner.watch liveTables kind q
   onCores := some (Typed.onCores S E db.pool db.source db.counts liveTables db.flowConfig
     db.checkout_ms db.live.announced_max)
-
-/-- A statement's rows, on a session of the pool; none if it did not run. -/
-def exec (db : Database) (st : Statement) : Async (Option (List (List (Option String)))) := do
-  match ← db.pool.withSession db.checkout_ms (fun s => s.exec (.statement st)) with
-  | .ok reply => return (Sql.rowsOf reply).map (·.rows)
-  | .error _ => return none
 
 /-- Read `Live.table` every `poll_ms` and tell what `Live.Reader.step` heard; what stops it
 returns once its last read has been told and its task has joined cleanly. -/
@@ -156,9 +178,15 @@ def metrics (db : Database) : BaseIO (List Metrics.Family) :=
   | some c => c.metrics
   | none => pure []
 
-/-- Close the database's connection pool cleanly. -/
+/-- Stop the database's runner: calls still waiting fail, and its connections close. -/
 def close (db : Database) : Async Unit :=
-  db.pool.close
+  db.runner.stop
+
+/-- A database opened on `cfg` for `s` alone, and closed: the script's problems, or why it did
+not run. -/
+def once (cfg : Client.Config) (s : Script (List String)) : Async (List String) := do
+  let db ← Database.open { pool := ← Pool.new cfg { max := 1 }, attempts_max := 1 }
+  try db.problems s finally db.close
 
 end Database
 

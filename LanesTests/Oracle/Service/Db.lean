@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import LanesTests.Oracle.Service.Basic
 import LanesTests.PostgresLive
+import LanesTests.Oracle.Service.Wire
 import LanesTests.StoreTrace
 import Lanes.Services.Postgres.IO.Database
 import Lanes.Testing.Unstored
@@ -11,7 +12,7 @@ import Lanes.Testing.Unstored
 /-!
 The typed store against a real PostgreSQL (`oracles/postgres`): transactions generated at random
 over two tables that use every column type, nullable columns, a composite primary key, and a
-unique and a non-unique index, run through `Postgres.Typed.runDbM`.
+unique and a non-unique index, run through `Postgres.Database.run`.
 
 - **One call at a time**, every answer is compared with the Lean meaning (`DbM.run`) on the
   database the earlier calls left, and a last call reads every row of both tables, so the two
@@ -332,19 +333,23 @@ def allows (events : List Event) : Bool := StoreTrace.allows stepsTxn (Db.empty 
 
 /-! ## Against PostgreSQL -/
 
-def reset (cfg : Lanes.Postgres.Client.Config) : IO (List String) := do
-  let .ok s ← (Lanes.Postgres.connect cfg).block | throw (IO.userError "no connection")
-  for t in schema do
-    discard <| (s.exec (.statement { sql := s!"DROP TABLE IF EXISTS {Lanes.Postgres.Sql.quote t.name}" })).block
-  let errors ← (Lanes.Postgres.Typed.create s schema).block
-  (s.close).block
-  return errors
+def reset (cfg : Lanes.Postgres.Client.Config) : IO (List String) :=
+  (Lanes.Postgres.Database.once cfg do
+    for t in schema do
+      discard <| Lanes.Postgres.Script.statement
+        { sql := s!"DROP TABLE IF EXISTS {Lanes.Postgres.Sql.quote t.name}" }
+    Lanes.Postgres.Typed.create schema).block
+
+/-- A database on `pool` whose calls are tried up to 20 times. -/
+def openOn (pool : Lanes.Postgres.Pool) (source : Option Lanes.Postgres.Typed.Source := none) :
+    IO Lanes.Postgres.Database :=
+  Lanes.Postgres.Database.open { pool, source, attempts_max := 20 }
 
 def everything : List Step := [.scan 0 none [] none none false 100, .scan 1 none [] none none false 100]
 
 /-- One call at a time, each answer compared with the meaning; the run, and the calls whose
 answers differ. -/
-def sequential (pool : Lanes.Postgres.Pool) (seed calls : Nat) :
+def sequential (pg : Lanes.Postgres.Database) (seed calls : Nat) :
     IO (List Event × List String) := do
   let g : Gen := { gen := ← IO.mkRef (mkStdGen seed) }
   let mut db := Db.empty schema
@@ -352,7 +357,7 @@ def sequential (pool : Lanes.Postgres.Pool) (seed calls : Nat) :
   let mut wrong : List String := []
   for id in [0:calls + 1] do
     let steps ← if id == calls then pure everything else g.call
-    let outcome ← (Lanes.Postgres.Typed.runDbM pool none none "oracle" { attempts_max := 20 } 10000 (stepsTxn steps)).block
+    let outcome ← (pg.run "oracle" (stepsTxn steps)).block
     events := events ++ [.inl { id, request := steps }, .inr { id, outcome }]
     match (stepsTxn steps).run {} (fun i => Int64.ofNat i) 0 db, outcome with
     | .ok (outs, db', _), .ok outs' =>
@@ -362,7 +367,7 @@ def sequential (pool : Lanes.Postgres.Pool) (seed calls : Nat) :
   return (events, wrong)
 
 /-- Rounds of three calls at once on the same few keys. -/
-def concurrent (pool : Lanes.Postgres.Pool) (seed rounds : Nat) : IO (List Event) := do
+def concurrent (pg : Lanes.Postgres.Database) (seed rounds : Nat) : IO (List Event) := do
   let g : Gen := { gen := ← IO.mkRef (mkStdGen seed) }
   let events ← IO.mkRef ([] : List Event)
   for round in [0:rounds] do
@@ -371,14 +376,14 @@ def concurrent (pool : Lanes.Postgres.Pool) (seed rounds : Nat) : IO (List Event
       let steps ← g.call
       events.modify (· ++ [.inl { id, request := steps }])
       IO.asTask do
-        let outcome ← (Lanes.Postgres.Typed.runDbM pool none none "oracle" { attempts_max := 20 } 10000 (stepsTxn steps)).block
+        let outcome ← (pg.run "oracle" (stepsTxn steps)).block
         events.modify (· ++ [.inr { id, outcome }])
     for t in tasks do discard <| IO.wait t
   events.get
 
 /-- Run `Typed.DbMLiveStage` until `COMMIT` (holding the open transaction) and return an IO action that
 sends the final `COMMIT`, closes the session, and returns the `Outcome`. -/
-def stepUntilCommit (s : Lanes.Postgres.Session) :
+def stepUntilCommit (s : Wire) :
     Nat → Lanes.Postgres.Typed.DbMLiveStage.Step .write Db String (List Out) →
     IO (IO (Outcome String (List Out)))
   | 0, next => finish s next
@@ -386,21 +391,21 @@ def stepUntilCommit (s : Lanes.Postgres.Session) :
   | _ + 1, next@(.done _) => finish s next
   | _ + 1, next@(.needId ..) => finish s next
   | fuel + 1, .send request stage => do
-    let reply ← (s.exec request).block
+    let reply ← s.exec request
     stepUntilCommit s fuel (stage.next .serializable {} [] false false reply)
 where
-  finish (s : Lanes.Postgres.Session)
+  finish (s : Wire)
       (next : Lanes.Postgres.Typed.DbMLiveStage.Step .write Db String (List Out)) :
       IO (IO (Outcome String (List Out))) :=
     return do
       let attempt ← match next with
         | .send request stage =>
-          match stage.next .serializable {} [] false false (← (s.exec request).block) with
+          match stage.next .serializable {} [] false false (← s.exec request) with
           | .done attempt => pure attempt
           | .send .. | .needId .. => pure .dropped
         | .done attempt => pure attempt
         | .needId .. => pure .dropped
-      (s.close).block
+      s.close
       return match attempt with
         | .committed (a, _, _) => .ok a
         | .aborted e => .aborted e
@@ -415,7 +420,7 @@ first, those of the second, then each `COMMIT`. A call makes one operation a ste
 def overlapping (cfg : Lanes.Postgres.Client.Config) (first second : List Step) :
     IO (Outcome String (List Out) × Outcome String (List Out)) := do
   let begun := fun (steps : List Step) => do
-    let .ok s ← (Lanes.Postgres.connect cfg).block | throw (IO.userError "no connection")
+    let s ← Wire.connect cfg.host cfg.port
     stepUntilCommit s (steps.length + 1) (Lanes.Postgres.Typed.DbMLiveStage.begin .serializable {} [] (stepsTxn steps))
   let finishA ← begun first
   let finishB ← begun second
@@ -443,10 +448,10 @@ def claimSkew : List Event :=
   claimRun (.ok [.flag true]) (.ok [.flag false]) (.ok [.row none, .flag true])
 
 def claimBesideDelete (cfg : Lanes.Postgres.Client.Config)
-    (pool : Lanes.Postgres.Pool) : IO (List Event) := do
-  let made ← (Lanes.Postgres.Typed.runDbM pool none none "claim" { attempts_max := 20 } 10000 (stepsTxn [.claim 1])).block
+    (pg : Lanes.Postgres.Database) : IO (List Event) := do
+  let made ← (pg.run "claim" (stepsTxn [.claim 1])).block
   let (claimed, deleted) ← overlapping cfg [.claim 1] (unclaim 1)
-  let after ← (Lanes.Postgres.Typed.runDbM pool none none "after" { attempts_max := 20 } 10000 (stepsTxn everything)).block
+  let after ← (pg.run "after" (stepsTxn everything)).block
   return claimRun made claimed deleted ++ [.inl { id := 3, request := everything }, .inr { id := 3, outcome := after }]
 
 def migrations : List System.FilePath :=
@@ -455,17 +460,21 @@ def migrations : List System.FilePath :=
 /-- The migrations applied in a schema of their own, and the catalog compared with `schema`;
 then the same with a column left out of the schema, which must be found. -/
 def migrated (cfg : Lanes.Postgres.Client.Config) : IO (List (String × Bool)) := do
-  let .ok s ← (Lanes.Postgres.connect cfg).block | return [("typed store migrations: connects", false)]
   let files ← migrations.mapM IO.FS.readFile
-  let setup := ["DROP SCHEMA IF EXISTS lanes_migrations CASCADE", "CREATE SCHEMA lanes_migrations",
-    "SET search_path TO lanes_migrations"]
-  for sql in setup do discard <| (s.exec (.statement { sql })).block
-  let errors ← (Lanes.Postgres.Typed.migrate s files).block
-  let diff ← (Lanes.Postgres.Typed.checkSchema s schema).block
   let short : Schema := [{ items with columns := items.columns.take 5 }, pairs]
-  let found ← (Lanes.Postgres.Typed.checkSchema s short).block
-  discard <| (s.exec (.statement { sql := "DROP SCHEMA lanes_migrations CASCADE" })).block
-  (s.close).block
+  let pg ← openOn (← Lanes.Postgres.Pool.new cfg { max := 1 })
+  let ran ← (pg.script do
+    for sql in ["DROP SCHEMA IF EXISTS lanes_migrations CASCADE", "CREATE SCHEMA lanes_migrations",
+        "SET search_path TO lanes_migrations"] do
+      discard <| Lanes.Postgres.Script.statement { sql }
+    let errors ← Lanes.Postgres.Typed.migrate files
+    let diff ← Lanes.Postgres.Typed.checkSchema schema
+    let found ← Lanes.Postgres.Typed.checkSchema short
+    discard <| Lanes.Postgres.Script.statement { sql := "DROP SCHEMA lanes_migrations CASCADE" }
+    discard <| Lanes.Postgres.Script.statement { sql := "RESET search_path" }
+    return (errors, diff, found)).block
+  pg.close.block
+  let .ok (errors, diff, found) := ran | return [("typed store migrations: connects", false)]
   for e in errors ++ diff do IO.println s!"  {e}"
   return [("typed store migrations: the SQL migrations run", errors.isEmpty),
     ("typed store migrations: the database has exactly the schema's tables, columns and keys", diff.isEmpty),
@@ -496,23 +505,26 @@ def markTxn : TxnM MarksDb String (List Int64 × Bool) := do
 /-- The sequence checked against the catalog, then two stores on it, as two processes are, each
 with 24 calls at once, 4 to a block: every call's ids were free. -/
 def ids (cfg : Lanes.Postgres.Client.Config) : IO (List (String × Bool)) := do
-  let .ok s ← (Lanes.Postgres.connect cfg).block | return [("typed store ids: connects", false)]
-  for sql in [s!"DROP TABLE IF EXISTS {Lanes.Postgres.Sql.quote marks.name}",
-      s!"DROP SEQUENCE IF EXISTS {Lanes.Postgres.Sql.quote idsSequence.name}"] do
-    discard <| (s.exec (.statement { sql })).block
-  let missing ← (Lanes.Postgres.Typed.checkSequences s [idsSequence]).block
-  let errors ← (Lanes.Postgres.Typed.create s [marks] [idsSequence]).block
-  let declared ← (Lanes.Postgres.Typed.checkSequences s [idsSequence]).block
-  let other ← (Lanes.Postgres.Typed.checkSequences s [{ idsSequence with block := 4 }]).block
-  (s.close).block
   let pool ← Lanes.Postgres.Pool.new cfg
-  let stores ← (List.range 2).mapM fun _ => do
-    let src ← Lanes.Postgres.Typed.Source.new idsSequence
-    return (Lanes.Postgres.Typed.runDbM pool (some src) none "ids" { attempts_max := 20 } 10000 markTxn).block
+  let admin ← openOn pool
+  let checked ← (admin.script do
+    for sql in [s!"DROP TABLE IF EXISTS {Lanes.Postgres.Sql.quote marks.name}",
+        s!"DROP SEQUENCE IF EXISTS {Lanes.Postgres.Sql.quote idsSequence.name}"] do
+      discard <| Lanes.Postgres.Script.statement { sql }
+    let missing ← Lanes.Postgres.Typed.checkSequences [idsSequence]
+    let errors ← Lanes.Postgres.Typed.create [marks] [idsSequence]
+    let declared ← Lanes.Postgres.Typed.checkSequences [idsSequence]
+    let other ← Lanes.Postgres.Typed.checkSequences [{ idsSequence with block := 4 }]
+    return (missing, errors, declared, other)).block
+  admin.close.block
+  let .ok (missing, errors, declared, other) := checked | return [("typed store ids: connects", false)]
+  let dbs ← (List.range 2).mapM fun _ => do
+    openOn pool (some (← Lanes.Postgres.Typed.Source.new idsSequence))
+  let stores := dbs.map fun pg => (pg.run "ids" markTxn).block
   let tasks ← (stores.flatMap fun st => List.replicate 24 st).mapM fun st =>
     IO.asTask st
   let results ← tasks.mapM fun t => IO.ofExcept t.get
-  pool.close.block
+  for pg in dbs do pg.close.block
   let given := results.flatMap fun | .ok (given, true) => given | _ => []
   for e in errors ++ declared do IO.println s!"  {e}"
   return [("typed store ids: a sequence that is not there is found", missing.length == 1),
@@ -530,11 +542,11 @@ def ids (cfg : Lanes.Postgres.Client.Config) : IO (List (String × Bool)) := do
 local instance (priority := high) : Lanes.Db.Tables Unit := .unstored _
 
 def dbmParity (cfg : Lanes.Postgres.Client.Config) : IO (List (String × Bool)) := do
-  let pool ← Lanes.Postgres.Pool.new cfg
+  let pg ← Lanes.Postgres.Database.open { pool := ← Lanes.Postgres.Pool.new cfg }
   let initRaw : Lanes.Db.Db := Lanes.Db.Db.empty [items, pairs]
   let okReset ← (reset cfg).toBaseIO
   unless okReset matches .ok [] do
-    pool.close.block
+    pg.close.block
     return [("typed store dbm oracle: schema reset", false)]
   let r1 : Row := [.int 1, .text "t1", .int 10, .bytes ⟨#[0, 1, 255]⟩, .bool true, .text "hi"]
   let r2 : Row := [.int 2, .text "t2", .int 10, .null, .bool false, .null]
@@ -581,12 +593,12 @@ def dbmParity (cfg : Lanes.Postgres.Client.Config) : IO (List (String × Bool)) 
     return (many, cnt, ex, sumAgg, ks)
   let m : Lanes.Moment := { now_ms := 0, seed := 0 }
   let wRef := writeProg.runViaSql m (fun i => Int64.ofNat i) 0 initRaw
-  let wPg ← (Lanes.Postgres.Typed.runDbM pool none none "oracle-dbm-write" {} 10000 writeProg).block
+  let wPg ← (pg.run "oracle-dbm-write" writeProg).block
   let (writeMatch, afterRaw) := match wRef, wPg with
     | .ok (aRef, raw1, _), .ok aPg => (aRef == aPg, raw1)
     | _, _ => (false, initRaw)
   let rRef := readProg.runQueryViaSql m afterRaw
-  let rPg ← (Lanes.Postgres.Typed.runDbM pool none none "oracle-dbm-read" {} 10000 readProg).block
+  let rPg ← (pg.run "oracle-dbm-read" readProg).block
   let readMatch := match rRef, rPg with
     | .ok aRef, .ok aPg => aRef == aPg
     | _, _ => false
@@ -596,8 +608,8 @@ def dbmParity (cfg : Lanes.Postgres.Client.Config) : IO (List (String × Bool)) 
       params := [.int 1]
       decode := fun | [[.text s]] => .ok s | _ => .error "expected 1 cell"
       spec := fun _ => .ok "27" }
-  let rawPg ← (Lanes.Postgres.Typed.runRawQuery pool none "oracle-dbm-raw" {} 10000 rawQ).block
-  pool.close.block
+  let rawPg ← (pg.runRawQuery rawQ "oracle-dbm-raw").block
+  pg.close.block
   return [
     ("typed store dbm oracle: write ops (insert, RETURNING update/patch/updateWhere/delete) match DbM.runViaSql",
       writeMatch),
@@ -612,30 +624,30 @@ def run (host : String) (tcpPort : UInt16) : IO (List (String × Bool) × List J
   let errors ← reset cfg
   unless errors.isEmpty do
     return ([(s!"typed store on postgres: the schema is created: {errors}", false)], [])
-  let pool ← Lanes.Postgres.Pool.new cfg
+  let pg ← openOn (← Lanes.Postgres.Pool.new cfg)
   let mut checks := checks
   let mut lines := []
   for seed in [0:20] do
     discard <| reset cfg
-    let (events, wrong) ← sequential pool seed 25
+    let (events, wrong) ← sequential pg seed 25
     for w in wrong do IO.println s!"  differs: {w}"
     checks := checks ++ [(s!"typed store on postgres, one call at a time, seed {seed}: every answer is the meaning's", wrong.isEmpty),
       (s!"typed store on postgres, one call at a time, seed {seed}: the model allows the run", allows events)]
     lines := lines ++ [runJson s!"one at a time, seed {seed}" events]
   for seed in [0:10] do
     discard <| reset cfg
-    let events ← concurrent pool seed 8
+    let events ← concurrent pg seed 8
     let ok := allows events
     unless ok do IO.println s!"  not allowed: {(runJson "" events).compress}"
     let committed := events.countP fun | .inr { outcome := .ok _, .. } => true | _ => false
     checks := checks ++ [(s!"typed store on postgres, three at once, seed {seed}: {committed} committed, and the model allows the run", ok)]
     lines := lines ++ [runJson s!"three at once, seed {seed}" events]
   discard <| reset cfg
-  let events ← claimBesideDelete cfg pool
+  let events ← claimBesideDelete cfg pg
   checks := checks ++ [(s!"typed store on postgres, {claimBesideDeleteName}: one of the two commits, and the model allows the run",
     claimRunCommitted events == 1 && allows events)]
   lines := lines ++ [runJson claimBesideDeleteName events]
-  pool.close.block
+  pg.close.block
   return (checks, lines)
 
 def readRun (j : Json) : Option (String × List Event) := do
