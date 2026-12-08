@@ -136,7 +136,7 @@ def liveSqlOp (liveTables : List String) (o : SqlOp) : SqlOp :=
       if liveTables.contains t.name then .deleteWhere t conds true extra else o
     | .get .. | .scan _ | .count _ | .exists_ _ | .aggregate ..
     | .insert .. | .upsert .. | .update .. | .patch _ _ _ true
-    | .updateWhere _ _ _ true _ | .delete _ _ true | .deleteWhere _ _ true _ | .rawRead .. => o
+    | .updateWhere _ _ _ true _ | .delete _ _ true | .deleteWhere _ _ true _ => o
 
 /-- Map a `SqlResult` returned by `liveSqlOp liveTables orig` back to the shape `orig` expects. -/
 private def projectLiveSqlResult (orig : SqlOp) (res : SqlResult) : SqlResult :=
@@ -150,7 +150,7 @@ private def projectLiveSqlResult (orig : SqlOp) (res : SqlResult) : SqlResult :=
   | _, _ => res
 
 /-- Fold a batch of `(origOp, execOp, result)` into `(projectedResults, newChanges, newSeen, newSpans)`. -/
-@[no_expose] def foldSqlBatch (liveTables : List String) (trackChanges trackSpans : Bool)
+@[no_expose] def foldSqlBatch (trackChanges trackSpans : Bool)
     (seen : Option Seen) (ops : List (SqlOp × SqlOp × SqlResult)) :
     List SqlResult × List Change × Option Seen × List Span :=
   let (projsRev, csRev, seen', spRev) :=
@@ -159,7 +159,7 @@ private def projectLiveSqlResult (orig : SqlOp) (res : SqlResult) : SqlResult :=
       let old (t : Table) (key : Row) := sn.bind (·.change t key)
       let cs' := if trackChanges then (execOp.changes old res res.returned).reverse ++ cs else cs
       let sn' := sn.map (·.after execOp res res.returned)
-      let sps' := if trackSpans then (SqlOp.spans liveTables orig).reverse ++ sps else sps
+      let sps' := if trackSpans then orig.spans.reverse ++ sps else sps
       (proj :: ps, cs', sn', sps')
   (projsRev.reverse, csRev.reverse, seen', spRev.reverse)
 
@@ -262,7 +262,7 @@ def next {eff : Effect} {S E α : Type} [Tables S] (iso : Isolation) (m : Moment
     match Sql.replySqlOp (A := α × Option Version × List Span) execOp reply with
     | .ok res =>
       let (projs, newCs, seen', newSps) :=
-        foldSqlBatch liveTables trackChanges trackSpans seen [(orig, execOp, res)]
+        foldSqlBatch trackChanges trackSpans seen [(orig, execOp, res)]
       match resume projs with
       | .ok t' =>
         advance iso m liveTables trackChanges true slot (changed ++ newCs) seen' (spans ++ newSps) version t'
@@ -273,7 +273,7 @@ def next {eff : Effect} {S E α : Type} [Tables S] (iso : Isolation) (m : Moment
     | .ok ress =>
       let zipped := (pairs.zip ress).map fun ((orig, execOp), res) => (orig, execOp, res)
       let (projs, newCs, seen', newSps) :=
-        foldSqlBatch liveTables trackChanges trackSpans seen zipped
+        foldSqlBatch trackChanges trackSpans seen zipped
       match resume projs with
       | .ok t' =>
         advance iso m liveTables trackChanges true slot (changed ++ newCs) seen' (spans ++ newSps) version t'

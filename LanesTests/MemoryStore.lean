@@ -8,7 +8,7 @@ import LanesTests.Memory
 
 /-!
 The store in memory (`Lanes/Db/IO/Memory.lean`): typed `DbM` transactions, queries, `watchQuery`,
-`runRawQuery`, schema declaration & drift rejection, non-monotonic `freshId` blocks, on-loop
+schema declaration & drift rejection, non-monotonic `freshId` blocks, on-loop
 HTTP serving via `Router`, `Counts` tallies, and `Choice.of` parsing.
 -/
 
@@ -178,23 +178,13 @@ def tallyAndWatch : IO (List (String × Bool)) := do
   let rWatch ← ((store.store _ _ [counts.table.name]).watch "other" (← Moment.read) readQuery).block
   let tAdd := (← countsRef.read).get "add"
   let tOther := (← countsRef.read).get "other"
-  -- Typed DbM + Migration.ofOps + RawQuery
+  -- Typed DbM + Migration.ofOps
   let mig := Migration.ofOps "0001_rows" [.createTable mem_dbm_rows.table]
   let dbmCounts ← Counts.new
   let dbmStore ← Memory.Database.new (begin := some at0) (counts := some dbmCounts) (migrations := [mig])
   let insRes ← ((dbmStore.store _ _ [mem_dbm_rows.table.name]).txn "ins" (← Moment.read)
     (MemDbmSchema.rowsRef.insert (E := String) { name := "k", value := 7 })).block
   let getRes ← ((dbmStore.store _ _).query "get" (← Moment.read) (MemDbmSchema.rowsRef.get (E := String) "k")).block
-  let rawQ : RawQuery MemDbmSchema String (Option Int64) :=
-    { tables := [mem_dbm_rows.table.name]
-      sql := "SELECT value FROM mem_dbm_rows WHERE name = $1"
-      params := [.text "k"]
-      decode := fun
-        | [[.int v]] => .ok (some v)
-        | [] => .ok none
-        | _ => .error "bad"
-      spec := fun db => .ok ((db.rows.get "k").map (·.value)) }
-  let rawRes ← dbmStore.runRawQuery rawQ "raw"
   let liveStore := dbmStore.store MemDbmSchema String [mem_dbm_rows.table.name]
   let writer ← IO.asTask (prio := .dedicated) do
     for i in [1:301] do
@@ -202,8 +192,8 @@ def tallyAndWatch : IO (List (String × Bool)) := do
         { name := "k", value := Int64.ofNat (i + 7) })).block
   let mut watchesAgree := true
   for _ in [0:300] do
-    match ← dbmStore.watchRawQuery rawQ [mem_dbm_rows.table.name] with
-    | .ok (some v, ver, _) => watchesAgree := watchesAgree && ver == Version.ofCount (v.toInt.toNat - 6)
+    match ← (liveStore.watch "watch" (← Moment.read) (MemDbmSchema.rowsRef.get (E := String) "k")).block with
+    | .ok (some r, ver, _) => watchesAgree := watchesAgree && ver == Version.ofCount (r.value.toInt.toNat - 6)
     | _ => watchesAgree := false
   discard <| IO.wait writer
   let tIns := (← dbmCounts.read).get "ins"
@@ -214,12 +204,11 @@ def tallyAndWatch : IO (List (String × Bool)) := do
         && rRead == .ok 1 && (rWatch matches .ok (1, _, _))
         && tAdd.calls == 1 && tAdd.attempts == 1 && tAdd.committed == 1
         && tOther.calls == 3 && tOther.attempts == 3 && tOther.aborted == 1 && tOther.committed == 2),
-    ("memory store: typed DbM runTxn/runQuery/runRawQuery with Migration.ofOps executes and records Tally.attempted",
+    ("memory store: typed DbM runTxn/runQuery with Migration.ofOps executes and records Tally.attempted",
       insRes == .ok true && getRes == .ok (some { name := "k", value := 7 })
-        && rawRes == .ok (some 7)
         && tIns.calls == 1 && tIns.attempts == 1 && tIns.committed == 1
         && tGet.calls == 1 && tGet.attempts == 1 && tGet.committed == 1),
-    ("memory store: watchRawQuery reads its rows and its version at once, while commits land (#938)",
+    ("memory store: a watch reads its rows and its version at once, while commits land (#938)",
       watchesAgree) ]
 
 lanes_data schema PruneTestDb where

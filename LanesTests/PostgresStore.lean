@@ -305,7 +305,7 @@ def widgetSeq : Sql.Sequence := { name := "lanes_widget_ids", block := 4 }
 `DbM.both` 1-RTT pipelining, `NULLS FIRST/LAST`, unique secondary-index guards on all writes
 including `updateWhere`, duplicate-col `SetClause`, `LIKE`/`ILIKE` `ESCAPE ''`, typed abort `E`,
 `RETURNING`, `= ANY`, tuple keyset scan, aggregates, non-deadlocking
-`freshId` refill with `Pool.Config.max = 1`, standalone read-only `RawQuery`, `bytea_output=hex`,
+`freshId` refill with `Pool.Config.max = 1`, `bytea_output=hex`,
 `pg_constraint` FK verification, and the runner's slice. -/
 def dbmLive (cfg : Client.Config) : Async (List (String × Bool)) := do
   let pool ← Pool.new cfg { max := 2, waiting_max := 8 }
@@ -430,26 +430,6 @@ def dbmLive (cfg : Client.Config) : Async (List (String × Bool)) := do
     (w.get id2 : QueryM WidgetDb String (Option Widget))
   let abortOk := abortRes == .aborted (.rejected 42)
     && (match afterAbort with | .ok (some row) => row.score == 35 | _ => false)
-  -- 6. Standalone RawQuery: read works AND write inside RawQuery is refused by READ ONLY (25006).
-  let rawOkQ : RawQuery WidgetDb String (String × String) :=
-    { tables := [widgets.table.name]
-      sql := "SELECT tag, SUM(score)::text FROM widgets WHERE score >= $1 GROUP BY tag ORDER BY tag"
-      params := [.int 1]
-      decode := fun rows =>
-        match rows with
-        | [[.text tag, .text sumStr]] => .ok (tag, sumStr)
-        | _ => .error s!"unexpected rawSql rows: {repr rows}"
-      spec := fun _ => .ok ("gold", "35") }
-  let rawRes ← db.runRawQuery rawOkQ "raw"
-  let rawWriteQ : RawQuery WidgetDb String Nat :=
-    { tables := [widgets.table.name]
-      sql := "DELETE FROM widgets"
-      params := []
-      decode := fun _ => .ok 0
-      spec := fun _ => .ok 0 }
-  let rawWriteRes ← db.runRawQuery rawWriteQ "rawWrite"
-  let rawOk := rawRes == .ok ("gold", "35")
-    && (match rawWriteRes with | .failed why => why.describe.contains "25006" | _ => false)
   -- 7. freshId refill with Pool.Config.max = 1 and block = 2 does NOT deadlock + source = none fails closed!
   let pool1 ← Pool.new cfg { max := 1, waiting_max := 4 }
   let seqSmall : Sql.Sequence := { name := "lanes_widget_small_ids", block := 2 }
@@ -496,21 +476,15 @@ def dbmLive (cfg : Client.Config) : Async (List (String × Bool)) := do
     && allConcIds.length == 80 && allConcIds.eraseDups.length == 80 && allConcIds.all (0 < ·)
   -- 8. The runner's slice (`runner_max = Pool.Config.max = 2`) under 4 concurrent queries.
   let maxSeen ← IO.mkRef 0
-  let slowQ : RawQuery WidgetDb String Int64 :=
-    { tables := []
-      sql := "SELECT (pg_sleep(0.05) IS NOT NULL)::int"
-      params := []
-      decode := fun _ => .ok 1
-      spec := fun _ => .ok 1 }
   let tasks ← (List.range 4).mapM fun _ => (do
-    let r ← db.runRawQuery slowQ "conc"
+    let r ← db.script (sql "SELECT pg_sleep(0.05)")
     let cur ← db.connections
     maxSeen.modify (max · cur)
     return r).asTask
   let concRes ← tasks.mapM fun t => Std.Async.await t
   let openedEnd ← db.connections
   let peak := max (← maxSeen.get) openedEnd
-  let budgetOk := concRes.all (· == .ok 1) && peak ≤ 2
+  let budgetOk := concRes.all (· matches .ok (.rows _)) && peak ≤ 2
   db.close
   return [
     ("postgres dbm: 1-RTT both pipelining, NULLS FIRST/LAST, LIKE ESCAPE '', = ANY, keyset, aggregates, freshId, bytea_output=hex",
@@ -521,8 +495,6 @@ def dbmLive (cfg : Client.Config) : Async (List (String × Bool)) := do
       uniqOk),
     ("postgres dbm: typed abort E rolls back earlier writes and returns Outcome.aborted",
       abortOk),
-    ("postgres dbm: standalone RawQuery runs parameterized SQL read-only and PostgreSQL refuses writes (25006)",
-      rawOk),
     ("postgres dbm: freshId refills across block boundaries with Pool.Config.max=1 without deadlock and fails closed when source=none",
       freshRefillOk),
     ("postgres dbm: concurrent freshId calls across block boundaries produce distinct positive IDs",

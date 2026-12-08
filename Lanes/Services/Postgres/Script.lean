@@ -4,14 +4,13 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Lanes.Db.RawSql
 public import Lanes.Services.Postgres.CoreState
 
 /-!
 A conversation on one PostgreSQL connection, as data (`Script`): a request, and what follows from
 its reply. `DbMCore` checks a connection out for a script, sends each request on it, and checks
 it in when the script is done. The schema's scripts (`Typed.migrateOnce`, `Typed.checkSchema`,
-`Typed.reset`) and a raw query's (`Typed.rawQuery`) are values here.
+`Typed.reset`) are values here.
 -/
 
 @[expose] public section
@@ -183,67 +182,6 @@ def ensureLiveTable : Script Bool := do
   let made ← Script.statement Live.create
   let ended ← Script.exec .commit
   return (Sql.rowsOf made).isSome && ended == .committed
-
-/-- What follows the reply to a raw query's `BEGIN` and statement. -/
-def rawQuery.answered {S E α : Type} (q : RawQuery S E α) (reply : Reply) : Script (Attempt E α) :=
-  let undo (ended : Attempt E α) : Script (Attempt E α) := .send .rollback fun _ => .done ended
-  match Sql.replySqlOp (E := E) (A := α) q.toSqlOp reply with
-  | .error .dropped => .done .dropped
-  | .error ended => undo ended
-  | .ok (.rows rs) =>
-    match q.decode rs with
-    | .ok a => .send .commit fun c => .done (Sql.committed a c)
-    | .error why => undo (.refused why)
-  | .ok (.row _) | .ok (.count _) | .ok (.bool _) | .ok (.agg _) | .ok .unit =>
-    undo (.refused "expected rows from rawRead")
-
-/-- A raw query in a `SERIALIZABLE READ ONLY` transaction of its own, which commits only once its
-rows decode. Kept outside `DbM` so raw SQL can never be lifted into a writable `TxnM`. -/
-def rawQuery {S E α : Type} (q : RawQuery S E α) : Script (Attempt E α) :=
-  if q.toSqlOp.valid then
-    .send (.beginThen .serializableReadOnly (Sql.sqlOpStatement q.toSqlOp)) (rawQuery.answered q)
-  else .done (.refused "invalid raw SQL query")
-
-theorem rawQuery_invalid {S E α : Type} (q : RawQuery S E α) (h : q.toSqlOp.valid = false) :
-    rawQuery q = .done (.refused "invalid raw SQL query") := by
-  simp [rawQuery, h]
-
-private theorem committed_eq {E α : Type} {a b : α} {c : Reply}
-    (h : (Sql.committed a c : Attempt E α) = .committed b) : a = b := by
-  unfold Sql.committed at h
-  split at h <;> (try split at h) <;> (try split at h) <;> simp_all
-
-theorem rawQuery.answered_committed {S E α : Type} (q : RawQuery S E α) (answer : Request → Reply)
-    (reply : Reply) (a : α) (h : (Script.run answer (rawQuery.answered q reply)).2 = .committed a) :
-    ∃ rs, Sql.replySqlOp (E := E) (A := α) q.toSqlOp reply = .ok (.rows rs) ∧ q.decode rs = .ok a := by
-  unfold rawQuery.answered at h
-  generalize hr : Sql.replySqlOp (E := E) (A := α) q.toSqlOp reply = r at h
-  match r, hr with
-  | .error e, hr =>
-    unfold Sql.replySqlOp at hr
-    split at hr <;> (try split at hr) <;> cases hr <;> simp [Script.run] at h
-  | .ok (.rows rs), hr =>
-    refine ⟨rs, rfl, ?_⟩
-    simp only at h
-    cases hd : q.decode rs with
-    | error why => rw [hd] at h; simp [Script.run] at h
-    | ok a' =>
-      rw [hd] at h
-      simp only [Script.run] at h
-      rw [committed_eq h]
-  | .ok (.row _), _ | .ok (.count _), _ | .ok (.bool _), _ | .ok (.agg _), _ | .ok .unit, _ =>
-    simp [Script.run] at h
-
-/-- A raw query commits only what decoded from the rows its read-only transaction answered. -/
-theorem rawQuery_committed {S E α : Type} (q : RawQuery S E α) (answer : Request → Reply) (a : α)
-    (h : (Script.run answer (rawQuery q)).2 = .committed a) :
-    ∃ rs, Sql.replySqlOp (E := E) (A := α) q.toSqlOp
-        (answer (.beginThen .serializableReadOnly (Sql.sqlOpStatement q.toSqlOp))) = .ok (.rows rs)
-      ∧ q.decode rs = .ok a := by
-  unfold rawQuery at h
-  split at h
-  · exact rawQuery.answered_committed q answer _ a h
-  · simp [Script.run] at h
 
 end Typed
 

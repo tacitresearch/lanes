@@ -393,7 +393,7 @@ Trusted of every C file (`native/`):
 
 ### The store in memory
 
-`Lanes/Db/IO/Memory.lean`, 260 lines
+`Lanes/Db/IO/Memory.lean`, 234 lines
 
 - **Trusted:**
   - Each `DbM` transaction, query, live watch, and schema declaration is one `modifyGet` of the one
@@ -613,15 +613,15 @@ shared DNS `HostBook`, HA multi-host failover (`targetSessionAttrs`), out-of-ban
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/Core.lean`, 513 lines\
-`Lanes/Services/Postgres/IO/Database.lean`, 196 lines\
+`Lanes/Services/Postgres/IO/Core.lean`, 512 lines\
+`Lanes/Services/Postgres/IO/Database.lean`, 191 lines\
 `Lanes/Services/Postgres/IO/App.lean`, 47 lines
 
 `IO/Core.lean` is the one typed-store driver (`DbMCore`). It runs on HTTP core loops
 (`Typed.onCores`) and on the runner a `Database` starts at `Database.open` and stops at
 `Database.close` (`Runtime.Runner`, with `DbMCore.hooks`). Each holds its own slice of the pool's `max` (`Typed.corePool`,
 `Typed.runnerPool`), and all share the HA multi-host `HostBook`. A job is a `DbM`/`SqlOp` transaction (1-RTT `DbM.both` pipelining) or a pure `Script`
-(`Lanes/Services/Postgres/Script.lean`): migrations, the schema check, the raw read-only query,
+(`Lanes/Services/Postgres/Script.lean`): migrations, the schema check,
 `Database.exec`, and the live poller's read and prune. `IO/Database.lean` is `Postgres.Database`,
 the store `main` chooses.
 
@@ -695,7 +695,7 @@ the store `main` chooses.
 
 ### SQLite as a store
 
-`Lanes/Services/Sqlite/IO/Database.lean`, 500 lines\
+`Lanes/Services/Sqlite/IO/Database.lean`, 439 lines\
 `Lanes/Services/Sqlite/IO/App.lean`, 33 lines
 
 - **Does:** `Sqlite.Database`, the store an application's `main` gives a server for a `sqlite:`
@@ -829,16 +829,6 @@ the store `main` chooses.
 
 - **Trusted:** It produces the `Html` element the template shows. What it produces is
   type-checked, but this is not proved.
-
-### Standalone raw SQL queries
-
-`Lanes/Db/RawSql.lean`, 49 lines
-
-- **Does:** Standalone read-only raw SQL query descriptor (`RawQuery Db E α`), kept strictly
-  outside `DbM` so `DbM.liftQuery` cannot lift it into a writable `TxnM`.
-- **Trusted:** The application-supplied `spec` and `tables` footprint are trusted to match what
-  the raw SQL string computes and reads; SQL backends enforce read-only execution
-  (`BEGIN READ ONLY` on PostgreSQL, `PRAGMA query_only = ON` on SQLite).
 
 ### Unproved runtime and PostgreSQL state-machine modules
 

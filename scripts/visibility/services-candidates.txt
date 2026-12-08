@@ -369,7 +369,6 @@ Lanes.Postgres.Typed.onCores
 Lanes.Postgres.Typed.prepare
 Lanes.Postgres.Typed.projectLiveSqlResult
 Lanes.Postgres.Typed.resetStatements
-Lanes.Postgres.Typed.runRawQuery
 Lanes.Postgres.Typed.unanswered
 Lanes.Postgres.ValueOk
 Lanes.Postgres.Wire.Cancel.step
@@ -711,7 +710,6 @@ Lanes.Sqlite.Database.listen
 Lanes.Sqlite.Database.memory
 Lanes.Sqlite.Database.onConnection
 Lanes.Sqlite.Database.prepareTables
-Lanes.Sqlite.Database.runRawQuery
 Lanes.Sqlite.DbMStage.Open
 Lanes.Sqlite.DbMStage.abortForIds
 Lanes.Sqlite.DbMStage.advance
