@@ -69,6 +69,15 @@ def sliceProblem (max runner_max cores : Nat) : Option String :=
       need {runner_max + cores}; raise max or lower ServerConfig.cores"
   else none
 
+/-- A pool's `max` raised, if it must be, to the runner's `runner_max` and one for each of `cores`. -/
+def fitMax (max runner_max cores : Nat) : Nat := Nat.max max (runner_max + cores)
+
+theorem sliceProblem_fitMax {runner_max : Nat} (max cores : Nat) (h : runner_max ≠ 0) :
+    sliceProblem (fitMax max runner_max cores) runner_max cores = none := by
+  have : ¬ Nat.max max (runner_max + cores) < runner_max + cores := by
+    simp only [Nat.max_def]; split <;> omega
+  simp [sliceProblem, fitMax, h, this]
+
 /-- The pool of core `index` of `cores`: its slice of `max`, and its share of `waiting_max`. -/
 def corePool (policy : Lanes.Pool.Config) (runner_max cores index : Nat) : Lanes.Pool.Config :=
   { max := coreSlice policy.max runner_max cores index

@@ -223,12 +223,11 @@ value is never shown. `Environment.describe setup` lists the variables, each wit
   - `Database.open` refuses a `runner_max` of 0 or above `max`, and the server refuses to start
     when `max < runner_max + cores`, saying so (`Typed.sliceProblem`). So `max` must be at least
     `runner_max + cores`: 10 serves at most 9 loops.
-  - What `lanes new` writes opens PostgreSQL at the defaults (`Postgres.App.backend`) and serves
-    a loop on every CPU the process may use (`Cores.count`: on Linux its affinity mask, not a CPU
-    quota). On more than 9 such CPUs it refuses to start. Give the process at most 9 CPUs
-    (`taskset`, `docker run --cpuset-cpus`), or write a `main` that opens the pool with a larger
-    `max` (`Postgres.Pool.new`) or serves fewer loops (`ServerConfig.cores`): `App.run` takes
-    neither.
+  - What `lanes new` writes (`Postgres.App.backend`) serves a loop on every CPU the process may
+    use (`Cores.count`: on Linux its affinity mask, not a CPU quota) and opens the pool with
+    `max` raised to `1 + cores` when 10 is too few (`Typed.fitMax`). On a large host, that
+    many connections per process count against `max_connections`: give the process fewer CPUs
+    (`taskset`, `docker run --cpuset-cpus`).
   - A loop whose slice is busy makes a call wait for it (`waiting_max / cores` calls at most,
     each for `checkout_ms`), even while another loop has a connection idle.
   - Keep `processes × Pool.Config.max` under PostgreSQL's `max_connections` (100 by default),

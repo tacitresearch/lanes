@@ -616,7 +616,7 @@ shared DNS `HostBook`, HA multi-host failover (`targetSessionAttrs`), out-of-ban
 
 `Lanes/Services/Postgres/IO/Core.lean`, 513 lines\
 `Lanes/Services/Postgres/IO/Database.lean`, 196 lines\
-`Lanes/Services/Postgres/IO/App.lean`, 45 lines
+`Lanes/Services/Postgres/IO/App.lean`, 47 lines
 
 `IO/Core.lean` is the one typed-store driver (`DbMCore`). It runs on HTTP core loops
 (`Typed.onCores`) and on the runner a `Database` starts at `Database.open` and stops at
@@ -844,7 +844,7 @@ the store `main` chooses.
 ### Unproved runtime and PostgreSQL state-machine modules
 
 `Lanes/Services/Postgres/EngineState.lean`, 208 lines\
-`Lanes/Services/Postgres/CoreState.lean`, 259 lines\
+`Lanes/Services/Postgres/CoreState.lean`, 268 lines\
 `Lanes/Web/LiveState.lean`, 500 lines\
 `Lanes/Web/CoresTypes.lean`, 127 lines\
 `Lanes/Web/ServerConfig.lean`, 107 lines
