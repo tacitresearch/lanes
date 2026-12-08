@@ -433,7 +433,7 @@ Trusted of every C file (`native/`):
 
 ### The sign-in's IO
 
-`Lanes/Web/IO/SignIn.lean`, 161 lines
+`Lanes/Web/IO/SignIn.lean`, 150 lines
 
 - **Trusted:**
   - It prints no secrets (only a startup warning if a shared `key` is set without `claimUsed`).

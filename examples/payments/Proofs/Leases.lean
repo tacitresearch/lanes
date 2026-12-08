@@ -145,24 +145,16 @@ theorem webhookTxn_charges (w : Webhook) (m : Moment) (db : ShopDb) :
       rw [DbM.wp_bind, TableRef.wp_replace, ShopDb.ordersRef_getMap, ShopDb.ordersRef_setMap]
       split <;> rw [DbM.wp_pure, DbM.pure_eq, DbM.wp_pure]
 
-/-- A command a request to the shop issues: an order placed or a webhook, not the charge worker's
-claim or finish. -/
-def ShopCmd.ofRequest : ∀ {β : Type}, ShopCmd β → Prop
-  | _, .place .. | _, .webhook _ => True
-  | _, .claim _ | _, .finish .. => False
+/-- The transaction is a router command (`ShopCmd`: an order placed or a webhook). -/
+def IsRequest {β : Type} (t : ShopTxn β) : Prop :=
+  ∃ cmd : ShopCmd β, t = cmdHandler.run cmd
 
-/-- The transaction is a command a request issues. -/
-def IsRequest (config : Config) {β : Type} (t : ShopTxn β) : Prop :=
-  ∃ cmd : ShopCmd β, cmd.ofRequest ∧ t = (cmdHandler config).run cmd
-
-theorem request_grew {config : Config} {β : Type} {t : ShopTxn β} (h : IsRequest config t)
+theorem request_grew {β : Type} {t : ShopTxn β} (h : IsRequest t)
     (m : Moment) (db : ShopDb) : t.wp (fun _ db' => Grew db db') m db := by
-  obtain ⟨cmd, hreq, rfl⟩ := h
+  obtain ⟨cmd, rfl⟩ := h
   cases cmd with
   | place key order amount => exact placeOrder_grew key order amount m db
   | webhook w => exact DbM.wp_mono (webhookTxn_charges w m db) fun _ _ h => .inl h
-  | claim _ => exact hreq.elim
-  | finish _ _ _ => exact hreq.elim
 
 namespace Grew
 
@@ -262,12 +254,12 @@ theorem Grew.leases {db db' : ShopDb} (h : Grew db db') (hwell : Queue.IdWell Sh
       rw [hlease]; decide
 
 /-- A command a request issues keeps the charges' ids, their keys apart and every lease. -/
-theorem request_leaseKeeps {config : Config} {β : Type} {t : ShopTxn β} (h : IsRequest config t) :
+theorem request_leaseKeeps {β : Type} {t : ShopTxn β} (h : IsRequest t) :
     Queue.LeaseKeepsM ShopDb.chargesRef t := fun m ids i db a db' i' hwell hnc hnn hrun =>
   (DbM.wp_sound _ _ m db (request_grew h m db) ids i a db' i' hrun).leases hwell hnc hnn
 
 /-- A command a request issues keeps every job of the charges table, and records none done. -/
-theorem request_keeps {config : Config} {β : Type} {t : ShopTxn β} (h : IsRequest config t) :
+theorem request_keeps {β : Type} {t : ShopTxn β} (h : IsRequest t) :
     charges.KeepsM ShopDb.chargesRef t ∧ charges.KeepsDoneM ShopDb.chargesRef t := by
   refine ⟨fun m ids i db a db' i' hwell hrun => ?_, fun m ids i db a db' i' hrun j' hj' => ?_⟩
   · have hgrew := DbM.wp_sound _ _ m db (request_grew h m db) ids i a db' i' hrun
@@ -320,7 +312,7 @@ section Workers
 
 variable {F R : Type} [BEq (F ⊕ Lease.Of Charge)] [LawfulBEq (F ⊕ Lease.Of Charge)]
   (config : Config) (front : F → Program ShopDb ShopError (Lease.Call Charge) Stripe.Answer R)
-  (hfront : ∀ f, Service.Front (fun {_} t => IsRequest config t) (front f)) (workers : Nat)
+  (hfront : ∀ f, Service.Front (fun {_} t => IsRequest t) (front f)) (workers : Nat)
   (answers : Held → Nat → List Stripe.Answer) (todo : List F)
   (events : Held → List (Event × List F)) (faults : Service.Faults) (maxDeliveries : Nat)
   (idleRounds : Bool) (tasks_max : Nat)

@@ -31,15 +31,12 @@ open Std.Async Lanes.Http
 structure SignIn.Config where
   providers : List (Provider × Client)
   settings : Settings := {}
-  /-- Shared HMAC key for signing browser-binding tickets across instances; if `none`, a fresh
-  random 32-byte key is generated at startup. When set in a multi-instance deployment, also supply
-  `claimUsed` backed by a shared store (PostgreSQL, Redis) so callback states cannot be replayed
-  across instances. -/
-  key : Option Hmac.Key := none
-  /-- Optional shared replay-protection hook: `claimUsed state expires_ms` atomically claims
-  `state` until `expires_ms`, returning `true` if unclaimed and `false` if already used. When
-  `none`, replay tracking uses process-local memory only. -/
-  claimUsed : Option (String → Nat → IO Bool) := none
+  /-- Explicit HMAC key for signing browser-binding tickets (shared across instances). -/
+  key : Hmac.Key
+  /-- Replay-protection hook backed by durable storage (e.g. `Auth.Rows.OAuthStates.claimM`):
+  `claimUsed state expires_ms` atomically claims `state` until `expires_ms`, returning `true`
+  if unclaimed and `false` if already used. -/
+  claimUsed : String → Nat → IO Bool
   /-- The first segment of the sign-in's routes. -/
   pathPrefix : String := "sign-in"
   /-- The cookie that binds a sign-in to the browser it was begun in, `__Host-` before it when
@@ -53,19 +50,13 @@ structure SignIn.Config where
 structure SignIn where
   config : SignIn.Config
   key : Hmac.Key
-  used : IO.Ref Used
   keys : IO.Ref (List (String × Keys) × List (String × IO.Promise (List Jose.Jwk)))
 
 def SignIn.start (config : SignIn.Config) : IO SignIn := do
   let urls := config.providers.flatMap fun (p, _) => p.authorize :: p.called
   if let some url := urls.find? (Endpoint.parse · config.secure |>.isNone) then
     throw (IO.userError s!"sign-in: {url} is not a URL to call")
-  if config.key.isSome && config.claimUsed.isNone then
-    IO.eprintln "sign-in: shared key configured without claimUsed; OAuth state replay protection is process-local only"
-  let key ← match config.key with
-    | some k => pure k
-    | none => pure (.of (← randomBytes 32))
-  return { config, key, used := ← IO.mkRef {}, keys := ← IO.mkRef ([], []) }
+  return { config, key := config.key, keys := ← IO.mkRef ([], []) }
 
 namespace SignIn
 
@@ -135,15 +126,13 @@ private def identify (s : SignIn) (p : Provider) (c : Client) (t : Ticket) (now 
 def finish (s : SignIn) (p : Provider) (c : Client) (r : Request) :
     IO (Except Refusal Identity) := do
   let now ← Clock.wallMs
-  let limit := s.config.settings.maxUsed
   let cookie := r.cookie? (hostCookie s.config.cookie s.config.secure)
-  -- Claim state locally and in any shared store before contacting the IdP to prevent replay races.
-  match ← s.used.modifyGet (Callback.claim s.key limit p.name c · now cookie r.query) with
+  -- Validate ticket & query purely, then claim state in the durable store before contacting the IdP.
+  match (Callback.claim s.key 1 p.name c {} now cookie r.query).1 with
   | .error why => return .error why
   | .ok x =>
-    if let some claim := s.config.claimUsed then
-      unless ← claim x.ticket.state x.ticket.expires_ms do
-        return .error .used
+    unless ← s.config.claimUsed x.ticket.state x.ticket.expires_ms do
+      return .error .used
     let answered ← call s.config.http s.config.secure p.token .post
       [("content-type", "application/x-www-form-urlencoded")] (encodeForm x.form).toUTF8
     match Callback.exchanged p.source answered with

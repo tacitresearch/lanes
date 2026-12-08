@@ -516,15 +516,27 @@ theorem claimEachM_preserves_all (config : Config) (now_ms : Int64) :
     rw [DbM.pure_eq, DbM.wp_pure]
     exact ⟨hK₂, hC₂, fun run work hh => hH₂ run work (hH₁ run work hh)⟩
 
-/-- **Every command of the shop keeps its invariant and every charge.** -/
-theorem cmdHandler_preserves_all (config : Config) {R : Type} (cmd : ShopCmd R) (m : Moment)
+/-- All transactions the shop and its charge worker commit: router requests + library `Lease.Cmd`. -/
+def allCmdHandler (config : Config) : CmdHandler ShopDb ShopError (CmdSum ShopCmd (Lease.Cmd Charge)) :=
+  cmdHandler.sum (Lease.cmdHandler charges ShopDb.chargesRef config.jobs (onChargeFinished config))
+
+/-- **Every router command of the shop keeps its invariant and every charge.** -/
+theorem cmdHandler_preserves_all {R : Type} (cmd : ShopCmd R) (m : Moment)
     (db : ShopDb) (hK : AllKeyed db) (hC : Charged db) :
-    ((cmdHandler config).run cmd).wp
+    (cmdHandler.run cmd).wp
       (fun _ db' => AllKeyed db' ∧ Charged db' ∧
         (∀ run work, HasCharge run work db → HasCharge run work db')) m db := by
   cases cmd with
   | place key order amount => exact placeOrder_preserves_all key order amount m db hK hC
   | webhook w => exact webhookTxn_preserves_all w m db hK hC
+
+/-- **Every worker command (`Lease.Cmd Charge`) keeps the shop's invariant and every charge.** -/
+theorem workerHandler_preserves_all (config : Config) {R : Type} (cmd : Lease.Cmd Charge R) (m : Moment)
+    (db : ShopDb) (hK : AllKeyed db) (hC : Charged db) :
+    ((Lease.cmdHandler charges ShopDb.chargesRef config.jobs (onChargeFinished config)).run cmd).wp
+      (fun _ db' => AllKeyed db' ∧ Charged db' ∧
+        (∀ run work, HasCharge run work db → HasCharge run work db')) m db := by
+  cases cmd with
   | claim limit =>
     show (Lease.claimDueM charges ShopDb.chargesRef config.jobs limit).wp _ m db
     unfold Lease.claimDueM
@@ -542,32 +554,40 @@ theorem cmdHandler_preserves_all (config : Config) {R : Type} (cmd : ShopCmd R) 
     simp only [DbM.nowMs, DbM.wp_moment, DbM.wp_pure]
     exact finishWithM_preserves_all config id lease _ verdict m db hK hC
 
-/-- Every command of `cmdHandler config` preserves `ShopInv`. -/
-theorem cmdHandler_preserves (config : Config) :
-    DbM.CmdPreserves (cmdHandler config).run ShopInv := fun cmd m db ⟨hK, hC⟩ =>
-  DbM.wp_mono (cmdHandler_preserves_all config cmd m db hK hC) fun _ _ h => ⟨h.1, h.2.1⟩
+/-- Every command of `allCmdHandler config` (router + worker) preserves `ShopInv`. -/
+theorem allCmdHandler_preserves (config : Config) :
+    DbM.CmdPreserves (allCmdHandler config).run ShopInv := fun cmd m db ⟨hK, hC⟩ => by
+  cases cmd with
+  | left c => exact DbM.wp_mono (cmdHandler_preserves_all c m db hK hC) fun _ _ h => ⟨h.1, h.2.1⟩
+  | right c => exact DbM.wp_mono (workerHandler_preserves_all config c m db hK hC) fun _ _ h => ⟨h.1, h.2.1⟩
 
-/-- **Every order is charged**, in every database a command of the shop leaves. -/
-theorem charged_preserves (config : Config) {R : Type} (cmd : ShopCmd R) :
-    ∀ m db, ShopInv db → ((cmdHandler config).run cmd).wp (fun _ db' => Charged db') m db :=
-  fun m db h => DbM.wp_mono (cmdHandler_preserves_all config cmd m db h.1 h.2) fun _ _ h' => h'.2.1
+/-- Every worker command preserves `ShopInv`. -/
+theorem workerHandler_preserves (config : Config) :
+    DbM.CmdPreserves (Lease.cmdHandler charges ShopDb.chargesRef config.jobs (onChargeFinished config)).run ShopInv :=
+  fun cmd m db ⟨hK, hC⟩ =>
+    DbM.wp_mono (workerHandler_preserves_all config cmd m db hK hC) fun _ _ h => ⟨h.1, h.2.1⟩
+
+/-- **Every order is charged**, in every database a command of the shop or worker leaves. -/
+theorem charged_preserves (config : Config) {R : Type} (cmd : CmdSum ShopCmd (Lease.Cmd Charge) R) :
+    ∀ m db, ShopInv db → ((allCmdHandler config).run cmd).wp (fun _ db' => Charged db') m db :=
+  fun m db h => DbM.wp_mono (allCmdHandler_preserves config cmd m db h) fun _ _ h' => h'.2
 
 theorem shopInv_empty : ShopInv ShopDb.empty :=
   ⟨fun _ _ h => by simp [ShopDb.empty, EmptyCollection.emptyCollection, TableMap.get_empty] at h,
    fun _ _ h => by simp [ShopDb.empty, EmptyCollection.emptyCollection, TableMap.get_empty] at h⟩
 
-/-- `AllKeyed ∧ Charged` holds in every database the store reaches, whatever commands interleave,
-fail, abort, are lost and commit late, and across crashes. -/
+/-- `AllKeyed ∧ Charged` holds in every database the store reaches across every sequence of
+router and worker commits. -/
 theorem charged_store_always (config : Config) :
-    (DbM.Store.spec (cmdHandler config) ShopDb.empty).Invariant (fun w => ShopInv w.db) :=
-  DbM.Store.invariant shopInv_empty (cmdHandler_preserves config)
+    (DbM.Store.spec (allCmdHandler config) ShopDb.empty).Invariant (fun w => ShopInv w.db) :=
+  DbM.Store.invariant shopInv_empty (allCmdHandler_preserves config)
 
-/-- Every raw database the store reaches, running every command as SQL, stores a `ShopDb`
-satisfying `AllKeyed ∧ Charged`. -/
+/-- Every raw database the store reaches, running every router and worker command as SQL, stores a
+`ShopDb` satisfying `AllKeyed ∧ Charged`. -/
 theorem charged_sql_always (config : Config) :
-    (DbM.Store.sqlSpec (cmdHandler config) (Db.Db.empty ShopDb.schema)).Invariant
+    (DbM.Store.sqlSpec (allCmdHandler config) (Db.Db.empty ShopDb.schema)).Invariant
       (fun w => ∃ db : ShopDb, Tables.Rep db w.db ∧ ShopInv db) :=
-  DbM.Store.invariant_sql ShopDb.rep_empty shopInv_empty (cmdHandler_preserves config)
+  DbM.Store.invariant_sql ShopDb.rep_empty shopInv_empty (allCmdHandler_preserves config)
 
 /-! ## The jobs of the charges table are kept -/
 
@@ -586,12 +606,12 @@ theorem hasM_iff {db : ShopDb} (hK : AllKeyed db) (run : Jobs.Run) (work : Charg
   · rintro ⟨raw, j, hget, hdec, hid, hwork, hruns⟩
     exact ⟨raw, j, hget, hdec, hid, hwork, by rw [hruns]; exact Int64.le_refl _, fun _ => hruns⟩
 
-/-- A command of the shop is `Lease.Safe`: it keeps `ShopInv` and every job of the charges
+/-- A router command of the shop is `Lease.Safe`: it keeps `ShopInv` and every job of the charges
 table. -/
-theorem cmdHandler_safe (config : Config) {R : Type} (cmd : ShopCmd R) :
-    Lease.Safe ShopInv charges ShopDb.chargesRef ((cmdHandler config).run cmd) := by
+theorem cmdHandler_safe {R : Type} (cmd : ShopCmd R) :
+    Lease.Safe ShopInv charges ShopDb.chargesRef (cmdHandler.run cmd) := by
   intro m ids i db a db' i' ⟨hK, hC⟩ _ hrun
-  obtain ⟨hK', hC', hH⟩ := DbM.wp_sound _ _ m db (cmdHandler_preserves_all config cmd m db hK hC)
+  obtain ⟨hK', hC', hH⟩ := DbM.wp_sound _ _ m db (cmdHandler_preserves_all cmd m db hK hC)
     ids i a db' i' hrun
   exact ⟨⟨hK', hC'⟩, idWell_of_allKeyed hK', fun run w h =>
     (hasM_iff hK' run w).mpr (hH run w ((hasM_iff hK run w).mp h))⟩

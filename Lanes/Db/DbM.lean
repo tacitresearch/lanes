@@ -185,4 +185,16 @@ theorem TableCodec.Represents.empty {K V : Type} (c : TableCodec K V) (schema : 
     rw [hrows]
     exact List.Perm.refl _
 
+/-- Disjoint sum of two command families (e.g. HTTP request commands alongside library worker commands). -/
+inductive CmdSum (C₁ C₂ : Type → Type) : Type → Type where
+  | left {R : Type} (c : C₁ R) : CmdSum C₁ C₂ R
+  | right {R : Type} (c : C₂ R) : CmdSum C₁ C₂ R
+
+/-- Combine two `CmdHandler`s over the same database state into one handler over `CmdSum`. -/
+def CmdHandler.sum {S E : Type} [Tables S] {C₁ C₂ : Type → Type}
+    (h₁ : CmdHandler S E C₁) (h₂ : CmdHandler S E C₂) : CmdHandler S E (CmdSum C₁ C₂) where
+  run
+    | .left c => h₁.run c
+    | .right c => h₂.run c
+
 end Lanes.Db
