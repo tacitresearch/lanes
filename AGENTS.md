@@ -191,8 +191,9 @@ and types (`LanesReach/Graph.lean` has the spec). Theorems are not followed: a p
   optimisation.
 - **Layers run one way** (enforced by lint `layering`, `LanesCli/Layers.lean`):
   - Production layers (`Directory == Library == Layer`, zero model/checker/proof/testing imports):
-    `lib` (`Lanes/Data/`, `Lanes/Lib/`) → `db` (`Lanes/Db/`) → `web` (`Lanes/Runtime/`, `Lanes/Web/`)
-    → `lanes` (`Lanes.lean`, lean production umbrella).
+    `lib` (`Lanes/Data/`, `Lanes/Lib/`) → `runtime` (`Lanes/Runtime/`) → `db` (`Lanes/Db/`) → `web`
+    (`Lanes/Web/`) → `ext` (the extension modules of `Lanes/Db/` and `Lanes/Web/`) → `lanes`
+    (`Lanes.lean`, lean production umbrella).
   - Verification & test layers (never imported by production): `model` (`Lanes/Model/`,
     `Lanes/Outside/`) → `check` (`Lanes/Check/`) → `proofs` (`Lanes/Proof/`, `Lanes.Proofs`,
     `Lanes.Semantics`, `*Sound`); `testing` (`Lanes/Testing/`).

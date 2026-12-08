@@ -10,8 +10,10 @@ Lanes is built in one-way layers matching `lakefile.lean`'s libraries:
 
 - Production layers (linked into serving binaries; zero model, checker, proof, or test imports):
   - `lib` (`LanesLib`: `Lanes/Data/`, `Lanes/Lib/`)
+  - `runtime` (`LanesRuntime`: `Lanes/Runtime/`)
   - `db` (`LanesDb`: `Lanes/Db/`)
-  - `web` (`LanesWeb`: `Lanes/Runtime/`, `Lanes/Web/`)
+  - `web` (`LanesWeb`: `Lanes/Web/`)
+  - `ext` (the extension modules of `Lanes/Db/` and `Lanes/Web/`, `extensionModules`)
   - `lanes` (`Lanes`: `Lanes.lean`, the lean production umbrella)
 - Verification layers (never imported by production):
   - `model` (`LanesModel`: `Lanes/Model/`, `Lanes/Outside/`, plus `*Model.lean`)

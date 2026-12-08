@@ -12,7 +12,7 @@ Status: **checked: model plus oracle**.
   failover with `targetSessionAttrs`, `CancelRequest`), the one typed store driver `IO/Core.lean`
   (`DbM` with 1-RTT pipelining and `Script` jobs, on HTTP core loops via `Typed.onCores` or on
   the runner a `Database` owns), and `IO/Database.lean`, `Postgres.Database`: PostgreSQL as the store an
-  application's `main` chooses (`Database.store`, a `Db.Store`, `Lanes/Web/CoresTypes.lean`).
+  application's `main` chooses (`Database.store`, a `Db.Store`, `Lanes/Db/Backend.lean`).
 - **Model**: the typed `DbM` store, `Lanes/Db/DbMModel.lean`, for `Postgres.Database`. An application keeps
   its state in the typed store, one pure transaction per request (`AGENTS.md`).
 - **Oracle**: PostgreSQL itself. `oracles/postgres/run.sh` starts a PostgreSQL of its own and

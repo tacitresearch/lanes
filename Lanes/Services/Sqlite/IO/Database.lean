@@ -13,7 +13,7 @@ public import Lanes.Db.IO.Memory
 public import Lanes.Db.IO.Backend
 
 /-!
-SQLite as the store `main` chooses (`Http.WebStore`): `Sqlite.Database`, on a file or on a
+SQLite as the store `main` chooses (`Db.Choice`): `Sqlite.Database`, on a file or on a
 database in memory (`:memory:`). It decides nothing: what is sent is
 `Lanes/Services/Sqlite/Store.lean`'s and `Lanes/Services/Sqlite/Attempt.lean`'s, whether to try
 again is `Retry.next`'s, which ids a call has is `Ids.Supply`'s, and connection pooling is the
