@@ -32,7 +32,7 @@ lanes_data structure Count where
   table benchCounts key id
 
 lanes_data schema BenchDb where
-  counts : Int64 => Count := benchCounts
+  counts : Rows benchCounts
 
 def rows : Nat := 1100000
 def rowSpacing : Nat := 1000
