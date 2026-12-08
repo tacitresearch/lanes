@@ -120,7 +120,7 @@ def appSub (scheme : AuthScheme (QueryM NotesDb String) String := authScheme) :
       | .aborted e | .unknown e => return Response.text e 500
       | .failed e => return Response.text e.describe 500,
     Endpoint.effAuth "create" Routes.create
-        (policy := { auth := .required, maxBodyBytes := some 256 }) fun () () ctx me =>
+        (policyExceptAuth := { maxBodyBytes := some 256 }) fun () () ctx me =>
       let parse : Form.Parser String := do
         let body ← Form.required "body" "body is required"
         let _ ← Form.check "body" (body.length ≤ 40) "too long"
@@ -136,7 +136,7 @@ def appSub (scheme : AuthScheme (QueryM NotesDb String) String := authScheme) :
         | .aborted e | .unknown e => return Response.text e 500
         | .failed e => return Response.text e.describe 500,
     Endpoint.effAuth "api-create" Routes.apiCreate
-        (policy := RoutePolicy.api .required) fun () () ctx me =>
+        (policyExceptAuth := RoutePolicy.api) fun () () ctx me =>
       match ctx.request.text? with
       | some body => do
         match ← RouteProgram.runTxn (addTxn me.user body) with
@@ -155,7 +155,7 @@ def appSub (scheme : AuthScheme (QueryM NotesDb String) String := authScheme) :
       | .aborted e | .unknown e => return Response.text e 500
       | .failed e => return Response.text e.describe 500,
     Endpoint.effAuth "edge-secret" Routes.edgeSecret
-        (policy := { auth := .required }) fun () () _ _ =>
+        {} fun () () _ _ =>
       .done (Response.text "secret"),
     Endpoint.eff "oauth-begin" (TypedRoute.get ("sign-in" /> .slug))
         (policy := { csrf := false, securityHeaders := false }) fun slug () _ =>
@@ -464,7 +464,7 @@ def tests : List (String × Bool) :=
         prefixSegs := ["b", "v1"]
         auth := authScheme
         endpoints := [
-          Endpoint.effAuth "ping" rPing (RoutePolicy.api .required) fun () () _ me => do
+          Endpoint.effAuth "ping" rPing RoutePolicy.api fun () () _ me => do
             match ← RouteProgram.runQuery (pure (7 : Nat)) with
             | .ok n => return Response.text s!"R:{me.user}:{n}" 200
             | .aborted e | .unknown e => return Response.text e 500
@@ -656,7 +656,7 @@ where
             | _ => return Response.text "no user\n" 401,
           .eff "files" rFiles (RoutePolicy.api) fun ((), slugs) () _ =>
             .done (Response.text ("/" ++ "/".intercalate (slugs.map (·.text))) 200),
-          .effResult "stream" rStream (RoutePolicy.api) fun () () _ =>
+          .eff "stream" rStream (RoutePolicy.api) fun () () _ =>
             RouteProgram.streamResp 200 [("content-type", "text/plain")] ["hello ".toUTF8, "world".toUTF8],
           .eff "search" rSearch (RoutePolicy.api) fun () lim _ =>
             .done (Response.text s!"lim={lim.map Path.printInt64 |>.getD "none"}" 200) ] }
@@ -678,7 +678,7 @@ where
             | none => false }
         middleware := fun _ resp => resp.withHeader "x-sub" "app"
         endpoints := [
-          .effAuth "profile" rAppProfile (policy := { auth := .required, csrf := false })
+          .effAuth "profile" rAppProfile (policyExceptAuth := { csrf := false })
             fun () () _ me => do
               let (res, tok?) ← RouteProgram.runLiveQuery (fun (us, _) => .ok us.length) "profile"
               match res, tok? with
@@ -686,10 +686,10 @@ where
                 return Response.text s!"user={me.user.1}:n={n}:v={tok.version}" 200
               | _, _ => return Response.text "err" 500,
           .effRole "admin" rAppAdmin (fun (u, isAdm) => if isAdm then some u else none)
-            (policy := { auth := .required, csrf := false })
+            (policyExceptAuth := { csrf := false })
             fun () () _ adminMe =>
               .done (Response.text s!"admin={adminMe.user}" 200),
-          .effAuth "logout" rAppLogout (policy := { auth := .required, csrf := true })
+          .effAuth "logout" rAppLogout (policyExceptAuth := { csrf := true })
             fun () () _ me => do
               let _ ← RouteProgram.runTxn (fun (us, ss) =>
                 .ok ((), (us, ss.map fun (t, u, rev) => (t, u, rev || t == me.sessionKey)), 0))
@@ -707,7 +707,7 @@ where
           config := { bucket := { count := 1, period_ms := 1000, burst := 1 }, maxKeys := 8, sweep_ms := 5000 }
           keyOf := fun _ _ => some "api-global" }
         endpoints := [
-          .effAuth "api-items" rApiItems (policy := RoutePolicy.api .required)
+          .effAuth "api-items" rApiItems (policyExceptAuth := RoutePolicy.api)
             fun () () _ me => .done (Response.json s!"\{\"bot\":\"{me.user}\"}" 201) ] }
       let effRouter : Router qFn _ :=
         (Router.empty (proxy := proxyCfg) (trailingSlash := .redirect))
@@ -849,7 +849,7 @@ where
                 fun () () _ => do
                   let v ← RouteProgram.runExt (fun prefixStr => prefixStr ++ ":ok")
                   return Response.text v 200,
-              Endpoint.effResult "pull" (.get (.seg "pull")) { csrf := false, securityHeaders := true }
+              Endpoint.eff "pull" (.get (.seg "pull")) { csrf := false, securityHeaders := true }
                 fun () () _ =>
                   RouteProgram.streamPullResp 200 [("content-type", "text/html; charset=utf-8")] {
                     State := Nat

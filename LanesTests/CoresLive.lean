@@ -837,11 +837,11 @@ def appServeLive : IO (List (String × Bool)) := do
         fun () () _ => do
           let v ← RouteProgram.runExt (pure "from-ext\n")
           return .text v,
-      Endpoint.effResult "stream" (.get (.seg "stream")) { csrf := false, securityHeaders := true }
+      Endpoint.eff "stream" (.get (.seg "stream")) { csrf := false, securityHeaders := true }
         fun () () _ =>
           RouteProgram.streamResp 200 [("content-type", "text/html; charset=utf-8")]
             ["part1-".toUTF8, "part2".toUTF8],
-      Endpoint.effResult "pull" (.get (.seg "pull")) { csrf := false, securityHeaders := true }
+      Endpoint.eff "pull" (.get (.seg "pull")) { csrf := false, securityHeaders := true }
         fun () () _ =>
           RouteProgram.streamPullResp 200 [("content-type", "text/html; charset=utf-8")] {
             State := Nat
