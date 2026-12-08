@@ -99,7 +99,7 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Lib/Time/Civil.lean` | `oracles/go/time` | Through the formats, whose dates it computes |
 | `Lanes/Lib/Time/Format.lean` | `oracles/go/time` | |
 | `Lanes/Lib/TimerQueue.lean` | | Data structure, not a format: binary min-heap proved to preserve heap order, multiset of entries, and sorted due draining (`TimerQueue.WellFormed.push`, `TimerQueue.WellFormed.pop?`, `TimerQueue.popDue_spec`) |
-| `Lanes/Web/Auth/Callback.lean` | | Not a format: the order of a callback's decisions, proved (`OAuth.Callback.accepted`) and model-checked (`LanesTests/OAuth.lean`) |
+| `Lanes/Web/Auth/Callback.lean` | | Not a format: the order of a callback's decisions, proved (`OAuth.Callback.accepted_of_claim`) and model-checked (`LanesTests/OAuth.lean`) |
 | `Lanes/Web/Auth/IdToken.lean` | | The claims of an ID token, decided and proved (`OAuth.IdToken.verify_accepted`); its JWS is `Jose`'s |
 | `Lanes/Web/Auth/Jose.lean` | `oracles/jwcrypto` | |
 | `Lanes/Web/Auth/Login.lean` | | Not a format: failed attempts and sessions, and their bounds |

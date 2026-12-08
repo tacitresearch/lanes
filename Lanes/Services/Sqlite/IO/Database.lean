@@ -185,23 +185,6 @@ def onConnection {α : Type} (db : Database) (job : Session → IO α) : Async (
         unless memory db.path do ps.reusable.set false
       db.pool.checkin connId ps
 
-/-- Run `job` on a pooled connection on this thread (for a core's offload thread), waiting up to
-`checkoutTimeout_ms`; `none` if the pool is full, timed out, closed, or `job` threw. -/
-def onConnectionHere {α : Type} (db : Database) (job : Session → IO α) : BaseIO (Option α) := do
-  let checkedOut ← match ← (db.pool.checkout db.cfg.checkoutTimeout_ms).asTask.toBaseIO with
-    | .error _ => return none
-    | .ok task =>
-      match ← IO.wait task with
-      | .ok (.ok pair) => pure (some pair)
-      | .ok (.error _) | .error _ => pure none
-  let some (connId, ps) := checkedOut | return none
-  let res ← (job ps.session).toBaseIO
-  let out ← db.finishSession ps res
-  match ← (db.pool.checkin connId ps).asTask.toBaseIO with
-  | .ok t => discard <| IO.wait t
-  | .error _ => pure ()
-  return out
-
 def count {Q : Type} (db : Database) (kind : Q → String) (q : Q) (f : Tally → Tally) : BaseIO Unit := do
   if let some c := db.counts then c.count (kind q) f
 

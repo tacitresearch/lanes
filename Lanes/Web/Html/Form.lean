@@ -290,14 +290,14 @@ def fieldError (d : Data) (field : String) : Html :=
 setting `method`/`action` (or `Hx.request` when `htmx := true`), prepending `csrfField` on non-`GET`
 routes when `csrf` is provided (never on `GET`, which would leak tokens into URLs/logs/history), and
 adding a hidden `_method` input for `PUT`/`PATCH`/`DELETE` routes when `htmx := false`. -/
-def form {R α : Type} [RouteTarget R α] (route : R) (a : α) (csrf : Option String := none)
+def form {α β : Type} (route : TypedRoute α β) (a : α) (csrf : Option String := none)
     (htmx : Bool := false) (attrs : List Html.Attr := []) (children : List Html := [])
     (csrfField : String := "csrf") (methodField : String := "_method") : Html :=
-  let m := RouteTarget.method route
+  let m := route.method
   let methodStr := match m with | .get => "get" | _ => "post"
   let targetAttrs :=
     if htmx then Hx.request route a
-    else [⟨"method", some methodStr⟩, ⟨"action", some (RouteTarget.link route a)⟩]
+    else [⟨"method", some methodStr⟩, ⟨"action", some (route.link a)⟩]
   let csrfNodes :=
     if m == .get then []
     else (csrf.map fun t => Lanes.Form.csrfField t csrfField).toList

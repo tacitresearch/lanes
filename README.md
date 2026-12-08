@@ -167,7 +167,7 @@ Every framework claim — with its theorem, check, test, and accepted limits —
   `Keys.onceM_mismatch`), live-route bounded recheck liveness
   (`Live.recheck_notifies_within_interval`), HTML escaping and URL sanitization (`Html.lex_render`,
   `Html.safeUrl_scheme`), route round-trips and `Router` body/auth/authz/CSRF guards
-  (`Route.match?_link`, `Router.decide_enforces_maxBody`, `Router.decide_requires_auth`,
+  (`TypedRoute.match?_link`, `Router.decide_enforces_maxBody`, `Router.decide_requires_auth`,
   `Router.decide_enforces_csrf`, `Router.decide_enforces_authz`), HTTP wire parsing,
   bounded gate admission (`Gate.admit_bounded`, `Gate.receive_bounded`, `Gate.expire_bounded`),
   S3 multipart failure safety (`S3.Multipart.Flow.failed_makes_nothing`), OAuth single-use state

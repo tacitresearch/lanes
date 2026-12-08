@@ -160,7 +160,7 @@ boundary:
 4. Split `MyApp/Web.lean` into `MyApp/Web/{Auth,Layout,Views,Router}.lean` (or `Pages/` and `Api/`)
    plus `MyApp/Serve.lean`. Organize route groups as independent `Effect.SubRouter`s (each with its
    own `prefixSegs`, `AuthScheme`, and error formatting) and assemble them with
-   `Router.mount` (using `Route.under` when typed `Route.link` values carry the prefix).
+   `Router.mount` (using `TypedRoute.under` when typed `TypedRoute.link` values carry the prefix).
 5. Split `Proofs/Domain.lean` into `Proofs/{Invariants,Domain,Web}.lean` mirroring the feature
    modules, all gated from `Proofs/Axioms.lean`.
 6. Split `Tests/Main.lean` into `Tests/{Model,Web,Live}.lean` + `Tests/Fakes/` as needed.

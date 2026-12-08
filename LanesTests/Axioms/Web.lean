@@ -10,23 +10,11 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-! The axiom gate (see `LanesTests/Axioms.lean`) for the theorems of `Lanes/Web/`. -/
 
 -- Lanes.Web.Auth.Callback
-/-- info: 'Lanes.OAuth.Callback.arrived_ok_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.OAuth.Callback.arrived_ok_iff
-
-/-- info: 'Lanes.OAuth.Callback.arrived_denied' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.OAuth.Callback.arrived_denied
+/-- info: 'Lanes.OAuth.Callback.claim_denied' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.OAuth.Callback.claim_denied
 
 /-- info: 'Lanes.OAuth.Callback.known_ok_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.OAuth.Callback.known_ok_iff
-
-/-- info: 'Lanes.OAuth.Callback.done_ok_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.OAuth.Callback.done_ok_iff
-
-/-- info: 'Lanes.OAuth.Callback.done_used' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.OAuth.Callback.done_used
-
-/-- info: 'Lanes.OAuth.Callback.accepted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.OAuth.Callback.accepted
 
 /-- info: 'Lanes.OAuth.Callback.claim_ok_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.OAuth.Callback.claim_ok_iff
@@ -688,10 +676,6 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Http.Request.read_tokens' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Request.read_tokens
 
--- Lanes.Web.Http.Route
-/-- info: 'Lanes.Http.Route.match?_link' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Route.match?_link
-
 -- Lanes.Web.Http.RouteSound
 /-- info: 'Lanes.Http.Slug.ofString?_text' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Slug.ofString?_text
@@ -699,20 +683,11 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Http.Slug.ofString?_eq_some' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Slug.ofString?_eq_some
 
-/-- info: 'Lanes.Http.Route.link_target' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Route.link_target
+/-- info: 'Lanes.Http.TypedRoute.link_target' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.TypedRoute.link_target
 
-/-- info: 'Lanes.Http.Route.match?_target' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Route.match?_target
-
-/-- info: 'Lanes.Http.dispatch_eq_some' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.dispatch_eq_some
-
-/-- info: 'Lanes.Http.dispatch_eq_none' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.dispatch_eq_none
-
-/-- info: 'Lanes.Http.dispatch_link' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.dispatch_link
+/-- info: 'Lanes.Http.TypedRoute.decode_link_segments' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.TypedRoute.decode_link_segments
 
 -- Lanes.Web.Http.SseSound
 /-- info: 'Lanes.Http.Sse.parse_written' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -1017,14 +992,11 @@ import Lanes.Web.Http.WebSocketSessionSound
 #guard_msgs in #print axioms Lanes.Form.runData_ok_valid
 
 -- Lanes.Web.Http.RouteSound
-/-- info: 'Lanes.Http.Route.disjoint_of_method' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Route.disjoint_of_method
+/-- info: 'Lanes.Http.TypedRoute.disjoint_of_method' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.TypedRoute.disjoint_of_method
 
-/-- info: 'Lanes.Http.Route.disjoint_of_pre' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Route.disjoint_of_pre
-
-/-- info: 'Lanes.Http.Route.handle_none_of_disjoint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Route.handle_none_of_disjoint
+/-- info: 'Lanes.Http.TypedRoute.disjoint_of_pre' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.TypedRoute.disjoint_of_pre
 
 -- Lanes.Web.Http.RouterSound
 /-- info: 'Lanes.Http.Effect.WsCalls.admit_bounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -1232,8 +1204,8 @@ info: 'Lanes.Http.TrustedProxyConfig.resolveClient_empty_trusted_ignores_xff' de
 /-- info: 'Lanes.Http.RoutePath.match?_link' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.RoutePath.match?_link
 
-/-- info: 'Lanes.Http.Route.under_link' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Route.under_link
+/-- info: 'Lanes.Http.TypedRoute.under_link' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.TypedRoute.under_link
 
 /-- info: 'Lanes.Http.TypedRoute.match?_link' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.TypedRoute.match?_link

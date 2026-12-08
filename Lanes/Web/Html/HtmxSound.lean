@@ -26,10 +26,10 @@ theorem methodAttr_inj {m m' : Method} (h : methodAttr m = methodAttr m') : m = 
   cases m <;> cases m' <;> simp_all [methodAttr]
 
 /-- The request htmx makes from `Hx.request route a` is matched by `route`, with `a`. -/
-theorem request_match? {α : Type} (route : Route α) (a : α) {name url : String}
+theorem request_match? {α β : Type} (route : TypedRoute α β) (a : α) {name url : String}
     (h : ⟨name, some url⟩ ∈ request route a) {req : Request} (hmethod : methodAttr req.method = name)
     (htarget : Request.target? url.toList = .ok (req.path, req.query)) :
-    route.match? req = some a := by
+    route.match? req = some (a, route.query.parse req.query) := by
   simp only [request, List.mem_singleton, Html.Attr.mk.injEq, Option.some.injEq] at h
   obtain ⟨rfl, rfl⟩ := h
   exact route.match?_target a (methodAttr_inj hmethod) htarget
