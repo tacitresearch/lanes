@@ -851,9 +851,9 @@ where
         rl1.status == 200 && rl2.status == 200
           && rl3.status == 429 && rl3.header? "content-type" == some "application/json"
           && rlOther.status == 200 && rlRefilled.status == 200),
-      ("effect router: unified RouteProgram, mounted SubRouters, checkDb revocation, AuthZ, CORS, and RateLimit",
+      ("router: unified RouteProgram, mounted SubRouters, checkDb revocation, AuthZ, CORS, and RateLimit",
         effScenarioOk),
-      ("effect router: extensible Ext functor, O(1)-RAM StreamSource pull streaming, and terminal CORS/security headers",
+      ("router: extensible Ext functor, O(1)-RAM StreamSource pull streaming, and terminal CORS/security headers",
         let effExOk : Bool :=
           let extSub : SubRouter (fun α => Unit → α) (fun α => Unit → α) Unit (fun α => String → α) := {
             cors := some { origins := .allowList ["https://stream.example"] }
@@ -887,7 +887,7 @@ where
             && rPull.header? "access-control-allow-origin" == some "https://stream.example"
             && (rPull.header? "x-content-type-options").isSome
         effExOk),
-      ("effect router: universe-polymorphic QueryM/TxnM, typed domain abort E (4xx/503/504), finalizeResponse, Form.overrideMethod, and TypedRoute HTML helpers",
+      ("router: universe-polymorphic QueryM/TxnM, typed domain abort E (4xx/503/504), finalizeResponse, Form.overrideMethod, and TypedRoute HTML helpers",
         let polyAndParityOk : Bool :=
           -- 1. Universe-polymorphic QueryM/TxnM (Type -> Type 1) pass directly into Router
           let rRead : TypedRoute Unit Unit := .get (.seg "notes")

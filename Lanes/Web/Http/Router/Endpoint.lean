@@ -31,7 +31,7 @@ structure Endpoint (Q : Type → Type u) (Cmd : Type → Type v) (U : Type)
 
 namespace Endpoint
 
-/-- General effect route returning `RouteResult` (supports `.response`, `.stream`, `.streamPull`). -/
+/-- General route returning `RouteResult` (supports `.response`, `.stream`, `.streamPull`). -/
 def effResult {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env α β : Type}
     (name : String) (route : TypedRoute α β) (policy : RoutePolicy := {})
     (handle : α → β → Ctx U Env → RouteProgram Q Cmd Ext E (RouteResult Ext)) :
@@ -45,7 +45,7 @@ def effResult {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type
     | .ok b => handle a b ctx
     | .error msg => .done (.response (Http.formatError ctx.request 400 msg))
 
-/-- Authenticated effect route returning `RouteResult`. -/
+/-- Authenticated route returning `RouteResult`. -/
 def effAuthResult {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env α β : Type}
     (name : String) (route : TypedRoute α β) (policy : RoutePolicy := { auth := .required })
     (handle : α → β → Ctx U Env → AuthenticatedAs U → RouteProgram Q Cmd Ext E (RouteResult Ext)) :
@@ -60,7 +60,7 @@ def effAuthResult {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → 
     | some _, .error msg => .done (.response (Http.formatError ctx.request 400 msg))
     | none, _ => .done (.response (Http.formatError ctx.request 401 "unauthorized"))
 
-/-- Role-narrowed authenticated effect route returning `RouteResult`. -/
+/-- Role-narrowed authenticated route returning `RouteResult`. -/
 def effRoleResult {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env Role α β : Type}
     (name : String) (route : TypedRoute α β) (narrow : U → Option Role)
     (policy : RoutePolicy := { auth := .required })
@@ -80,7 +80,7 @@ def effRoleResult {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → 
     | some _, .error msg => .done (.response (Http.formatError ctx.request 400 msg))
     | none, _ => .done (.response (Http.formatError ctx.request 401 "unauthorized"))
 
-/-- General effect route (optional auth). Malformed typed query parameters automatically return
+/-- General route (optional auth). Malformed typed query parameters automatically return
 `400` via `formatError`. -/
 def eff {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env α β : Type}
     (name : String) (route : TypedRoute α β) (policy : RoutePolicy := {})
@@ -95,7 +95,7 @@ def eff {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U
     | .ok b => (handle a b ctx).map .response
     | .error msg => .done (.response (Http.formatError ctx.request 400 msg))
 
-/-- Authenticated effect route: `handle` receives `AuthenticatedAs U`. -/
+/-- Authenticated route: `handle` receives `AuthenticatedAs U`. -/
 def effAuth {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env α β : Type}
     (name : String) (route : TypedRoute α β) (policy : RoutePolicy := { auth := .required })
     (handle : α → β → Ctx U Env → AuthenticatedAs U → RouteProgram Q Cmd Ext E Response) :
@@ -110,21 +110,21 @@ def effAuth {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} 
     | some _, .error msg => .done (.response (Http.formatError ctx.request 400 msg))
     | none, _ => .done (.response (Http.formatError ctx.request 401 "unauthorized"))
 
-/-- Parameterless effect route (`TypedRoute Unit Unit`): `handle` takes `ctx` directly. -/
+/-- Parameterless route (`TypedRoute Unit Unit`): `handle` takes `ctx` directly. -/
 @[simp] def on {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env : Type}
     (name : String) (route : TypedRoute Unit Unit) (policy : RoutePolicy := {})
     (handle : Ctx U Env → RouteProgram Q Cmd Ext E Response) :
     Endpoint Q Cmd U Ext E Env :=
   eff name route policy fun () () ctx => handle ctx
 
-/-- Parameterless authenticated effect route (`TypedRoute Unit Unit`): `handle` takes `ctx` and `me` directly. -/
+/-- Parameterless authenticated route (`TypedRoute Unit Unit`): `handle` takes `ctx` and `me` directly. -/
 @[simp] def onAuth {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env : Type}
     (name : String) (route : TypedRoute Unit Unit) (policy : RoutePolicy := { auth := .required })
     (handle : Ctx U Env → AuthenticatedAs U → RouteProgram Q Cmd Ext E Response) :
     Endpoint Q Cmd U Ext E Env :=
   effAuth name route policy fun () () ctx me => handle ctx me
 
-/-- Role-narrowed authenticated effect route: narrows `U → Option Role` (enforcing `403` via
+/-- Role-narrowed authenticated route: narrows `U → Option Role` (enforcing `403` via
 `guard` when `narrow u = none`) and passes `AuthenticatedAs Role` to `handle`. -/
 def effRole {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env Role α β : Type}
     (name : String) (route : TypedRoute α β) (narrow : U → Option Role)
