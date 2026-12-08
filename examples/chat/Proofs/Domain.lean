@@ -13,7 +13,10 @@ theorem preserves {R : Type} (cmd : ChatCmd R) : DbM.Preserves (cmdHandler.run c
     intro m db hinv
     unfold cmdHandler sayLine
     db_wp
-    intro hok k l hget
+    intro _
+    unfold ValidDb
+    rw [TableMap.every_iff_get]
+    intro k l hget
     generalize nextLineId ((ChatDb.linesRef.scanWhereOp WhereClause.true_ lines.col.id.desc 1).eval db) = nextId at hget
     simp only [ChatDb.linesRef_getMap, ChatDb.linesRef_setMap, ChatDb.linesRef_codec,
       ChatDb.linesCodec, lines.keyOf_eq, TableMap.get_insert_snd] at hget
@@ -21,12 +24,12 @@ theorem preserves {R : Type} (cmd : ChatCmd R) : DbM.Preserves (cmdHandler.run c
     · simp only [hcon, Bool.false_eq_true, ↓reduceIte] at hget
       cases hkeq : (k == nextId)
       · simp only [hkeq, Bool.false_eq_true, ↓reduceIte] at hget
-        exact hinv k l hget
+        exact TableMap.get_of_every hinv hget
       · simp only [hkeq, ↓reduceIte, Option.some.injEq] at hget
         subst hget
         exact line.property
     · simp only [hcon, ↓reduceIte] at hget
-      exact hinv k l hget
+      exact TableMap.get_of_every hinv hget
 
 /-- **A line said is stored.** When `sayLine line` commits with `row`, the database it leaves
 holds `row` at `row.id`. -/
@@ -44,8 +47,7 @@ theorem say_visible (line : Line) (m : Moment) (ids : Nat → Int64) (i : Nat)
     by_cases hcon : db.lines.contains nextId = true <;> simp [hcon, TableMap.get_upsert] at hok ⊢
   exact DbM.wp_sound _ _ _ _ hwp ids i row db' i' h
 
-theorem first_keeps : ValidDb ChatDb.empty := fun k l h => by
-  simp [ChatDb.empty, EmptyCollection.emptyCollection, TableMap.get_empty] at h
+theorem first_keeps : ValidDb ChatDb.empty := TableMap.every_empty _
 
 /-- **Every stored line is valid in SQL.** In every database `DbM.Store.sqlSpec` reaches running
 the room's commands as SQL, with retries, aborts, commits not answered and crashes, the tables

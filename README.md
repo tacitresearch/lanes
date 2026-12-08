@@ -55,11 +55,9 @@ def incrementTxn (config : Config) : TxnM CounterDb CounterError Count := do
   else
     DbM.abort (.outOfBounds c.value config.limit)
 
-inductive Cmd : Type → Type where
+lanes_data inductive Cmd : Type → Type where
   | increment : Cmd Count
-
-def Cmd.kind {α : Type} : Cmd α → String
-  | .increment => "increment"
+  deriving CmdKind
 
 def cmdHandler (config : Config) : CmdHandler CounterDb CounterError Cmd where
   run
@@ -80,7 +78,7 @@ def CounterView (value : Int64) (error : Option String := none) : Html :=
 
 def main (args : List String) : IO UInt32 :=
   Lanes.App.run "counter" Counter.CounterDb.schema
-    Counter.Web.router (Counter.cmdHandler {}) Counter.Cmd.kind args
+    Counter.Web.router (Counter.cmdHandler {}) args
     (postgres := some (Lanes.Postgres.App.backend Counter.CounterDb.schema))
     (sqlite := some (Lanes.Sqlite.App.backend Counter.CounterDb.schema))
 

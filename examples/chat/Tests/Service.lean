@@ -40,7 +40,7 @@ abbrev St := Service.State Ask ChatDb Unit Nat Unit
 instance : DecidableEq St := Service.instDecidableEqState
 instance : BEq St := instBEqOfDecidableEq
 
-instance : DecidablePred ValidLine := fun _ => inferInstanceAs (Decidable (_ ∧ _ ∧ _))
+instance : DecidablePred ValidText := fun _ => inferInstanceAs (Decidable (_ ∧ _ ∧ _))
 
 def stored {R : Type} (s : Service.State Ask ChatDb Unit R Unit) : List ChatLine :=
   s.db.lines.entries.map (·.2)
@@ -51,7 +51,7 @@ def settled (s : St) : Bool := s.todo.isEmpty && s.tasks.isEmpty && s.lost.isEmp
 
 def claims : List (Check.Property St) :=
   [ .always "every stored line is at most line_max bytes, on one line, with no NUL byte" fun s =>
-      (stored s).all fun l => decide (ValidLine l),
+      (stored s).all fun l => decide (ValidText l.body),
     .always "a line answered as said is stored" fun s =>
       s.results.all fun
         | (.say text, 204) => holds s text
@@ -137,7 +137,7 @@ def promised (lv : Service.Live.Served Ask ChatDb ChatError Unit Unit Http.Respo
     .always "no instance holds more watches than its windows" fun s =>
       s.instances.all fun i => i.machine.watches.length ≤ lv.subs.length,
     .always "every stored line is at most line_max bytes, on one line, with no NUL byte" fun s =>
-      (stored s.base).all fun l => decide (ValidLine l) ]
+      (stored s.base).all fun l => decide (ValidText l.body) ]
 
 /-- Two says and a window, with a crash and store calls failed and not answered. -/
 def twoSays := room [.say "hi", .say "yo"] 1 1 { crashes := 1, storeFails := 1, storeUnknowns := 1 } {}

@@ -354,6 +354,18 @@ theorem wp_seqLeft {eff : Effect} {Db E α β : Type} [Tables Db] (t : DbM eff D
   change (t.bind fun a => (u ()).bind fun _ => DbM.pure a).wp post m db ↔ _
   simp only [wp_bind, wp_pure]
 
+theorem wp_forM {eff : Effect} {Db E α : Type} [Tables Db] (xs : List α)
+    (f : α → DbM eff Db E Unit) (I : Db → Prop) (m : Moment) (db : Db)
+    (h0 : I db) (hstep : ∀ a ∈ xs, ∀ db', I db' → (f a).wp (fun _ db'' => I db'') m db') :
+    (xs.forM f).wp (fun _ db' => I db') m db := by
+  induction xs generalizing db with
+  | nil => exact h0
+  | cons a rest ih =>
+    change (DbM.bind (f a) (fun _ => rest.forM f)).wp (fun _ db' => I db') m db
+    rw [wp_bind]
+    exact wp_mono (hstep a List.mem_cons_self db h0) fun _ db' hI =>
+      ih db' hI fun b hb => hstep b (List.mem_cons_of_mem a hb)
+
 theorem wp_discard {eff : Effect} {Db E α : Type} [Tables Db] (t : DbM eff Db E α)
     (post : Unit → Db → Prop) (m : Moment) (db : Db) :
     (discard t : DbM eff Db E Unit).wp post m db ↔ t.wp (fun _ db' => post () db') m db :=

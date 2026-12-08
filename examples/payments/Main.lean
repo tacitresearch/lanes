@@ -13,8 +13,7 @@ Stripe's webhook, signed with the endpoint's secret (`STRIPE_WEBHOOK_SECRET`), s
 open Lanes Shop
 
 structure Setup where
-  host : String
-  database : Option Secret
+  env : Http.App.EnvConfig
   stripe : Stripe.Account
   webhookSecret : Secret
   name : Stripe.Name
@@ -24,8 +23,7 @@ structure Setup where
 
 open Environment in
 def setup : Environment.Reader Setup := do
-  let host ← get "LANES_HOST" "127.0.0.1" (doc := "The address to listen on.")
-  let database ← secret? "DATABASE_URL" (doc := "postgresql:// URI or libpq conninfo.")
+  let env ← Http.App.envReader
   let key ← secret "STRIPE_SECRET_KEY"
     (doc := "The Stripe account's secret key, sk_test_… or sk_live_….")
   let webhookSecret ← secret "STRIPE_WEBHOOK_SECRET"
@@ -50,23 +48,14 @@ def setup : Environment.Reader Setup := do
   let stripe : Stripe.Account := match at_ with
     | some c => { secret := key, host := c.host, port := c.port, scheme := c.scheme }
     | none => { secret := key }
-  return { host, database, stripe, webhookSecret, name := name.getD ⟨"shop", by decide⟩, currency, method, customer }
+  return { env, stripe, webhookSecret, name := name.getD ⟨"shop", by decide⟩, currency, method, customer }
 
 def main (args : List String) : IO UInt32 := do
-  let port ← match Http.App.parsePort args with
-    | .ok p => pure p
-    | .error why => IO.eprintln s!"shop: {why}"; return 2
   let s ← Environment.load setup "shop"
-  let d : Serve.Deployment :=
-    { config := { name := s.name, currency := s.currency, method := s.method, customer := s.customer }
-      web := { webhookSecret := s.webhookSecret }, stripe := s.stripe
-      server := { host := s.host, port } }
-  let conninfo := (s.database.map (·.reveal)).getD ""
-  App.withStore "shop" ShopDb.schema [] conninfo
-    (postgres := some (Postgres.App.backend ShopDb.schema postgresMigrations))
-    (body := fun _ store _ _ => do
-      let running ← (Serve.start store d).block
-      IO.println s!"shop listening on http://{s.host}:{running.port}"
-      (← IO.getStdout).flush
-      Lanes.block (running.stopOnSignal 10000)
-      return 0)
+  let config : Config :=
+    { name := s.name, currency := s.currency, method := s.method, customer := s.customer }
+  App.run "shop" ShopDb.schema
+    (fun _ => Web.router config { webhookSecret := s.webhookSecret }) cmdHandler args
+    (postgres := some (Postgres.App.backend ShopDb.schema))
+    (envOverride := some s.env)
+    (around := Serve.startWorkers config s.stripe)

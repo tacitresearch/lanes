@@ -30,15 +30,13 @@ def livePostgres : IO (List (String × Bool)) := do
   Rookery.Live.run dir pg
 
 def findConfig : Config :=
-  { config with
-    maxPerWindow := 1, maxPerWindow_lt := by decide
-    maxFailures := 1, maxFailures_lt := by decide }
+  { config with maxPerWindow := 1, maxFailures := 1 }
 
 /-- The commands the search asks: how each is shown, its kind, and its transaction. -/
-def asks : List (String × String × RookeryTxn Unit) :=
+def asks : List (String × String × TxnM RookeryDb RookeryError Unit) :=
   let ask {β : Type} (shown : String) (name : Name) (op : Op β) :=
     let c : Cmd β := ⟨name, op⟩
-    (shown, c.kind, discard ((cmdHandler findConfig).run c))
+    (shown, CmdKind.cmdKind c, discard ((cmdHandler findConfig).run c))
   [ ask "ann signs up" ann (.signUp "h" false), ask "bob signs up, a bot" bob (.signUp "h" true),
     ask "ann logs in" ann (.logIn 0 (.right "h" none)),
     ask "ann logs in, wrong" ann (.logIn 0 (.wrong (some "h"))),
@@ -89,7 +87,7 @@ def findProblem : Find.Typed.Problem RookeryDb Asked Unit RookeryError :=
     (Find.Typed.tableMaps keyRows 1).map fun apiKeys =>
       { members, posts, follows, windows, apiKeys, failures, sessions }
   let allKinds : List String :=
-    [ "signup", "login", "logout", "token",
+    [ "signUp", "logIn", "logOut", "newToken",
       "web.post", "web.delete", "web.follow", "web.unfollow", "web.timeline",
       "api.post", "api.delete", "api.follow", "api.unfollow", "api.timeline" ]
   { handler := fun _ i => asks[i].2.2

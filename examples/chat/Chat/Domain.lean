@@ -21,7 +21,11 @@ def shown_max : Nat := 50
 /-- Bytes of a line. -/
 def line_max : Nat := 500
 
-abbrev Line := { s : String // s.utf8ByteSize ≤ line_max ∧ '\n' ∉ s.toList ∧ '\x00' ∉ s.toList }
+/-- A valid line text: at most `line_max` bytes, with no line break or NUL byte. -/
+def ValidText (s : String) : Prop :=
+  s.utf8ByteSize ≤ line_max ∧ '\n' ∉ s.toList ∧ '\x00' ∉ s.toList
+
+abbrev Line := { s : String // ValidText s }
 
 def Line.parse (text : String) : Except (Nat × String) Line :=
   if hlen : text.utf8ByteSize ≤ line_max then
@@ -37,16 +41,13 @@ inductive ChatError where
   | idTaken (id : Int64) -- Guards against Int64 wrap-around at Int64.max.
   deriving DecidableEq, Repr
 
-abbrev ChatQuery := QueryM ChatDb ChatError
-abbrev ChatTxn := TxnM ChatDb ChatError
-
 def liveTables : List String := [lines.table.name]
 
-def recentLines : ChatQuery (List ChatLine) := do
+def recentLines : QueryM ChatDb ChatError (List ChatLine) := do
   let rows ← ChatDb.linesRef.scanWhere .true_ lines.col.id.desc shown_max
   return rows.reverse
 
-def linesAfter (cursor : Int64) (limit : Nat := shown_max) : ChatQuery (List ChatLine) :=
+def linesAfter (cursor : Int64) (limit : Nat := shown_max) : QueryM ChatDb ChatError (List ChatLine) :=
   ChatDb.linesRef.scanKeyset .true_ lines.col.id.asc
     (some (KeysetCursor.of1 lines.col.id cursor .asc)) (min limit shown_max)
 
@@ -54,7 +55,7 @@ def nextLineId : List ChatLine → Int64
   | last :: _ => last.id + 1
   | [] => 1
 
-def sayLine (line : Line) : ChatTxn ChatLine := do
+def sayLine (line : Line) : TxnM ChatDb ChatError ChatLine := do
   let latest ← ChatDb.linesRef.scanWhere .true_ lines.col.id.desc 1
   let nextId := nextLineId latest
   let row : ChatLine := { id := nextId, body := line.val }
@@ -64,22 +65,16 @@ def sayLine (line : Line) : ChatTxn ChatLine := do
     DbM.abort (.idTaken nextId)
 
 /-- What the room commits. -/
-inductive ChatCmd : Type → Type where
+lanes_data inductive ChatCmd : Type → Type where
   | say (line : Line) : ChatCmd ChatLine
+  deriving CmdKind
 
 def cmdHandler : CmdHandler ChatDb ChatError ChatCmd where
   run
     | .say line => sayLine line
 
-def ChatCmd.kind {α : Type} : ChatCmd α → String
-  | .say _ => "say"
-
-/-- The line is at most `line_max` bytes, with no line break or NUL byte. -/
-def ValidLine (l : ChatLine) : Prop :=
-  l.body.utf8ByteSize ≤ line_max ∧ '\n' ∉ l.body.toList ∧ '\x00' ∉ l.body.toList
-
 /-- Every line stored is valid. -/
-def ValidDb (db : ChatDb) : Prop :=
-  ∀ k l, db.lines.get k = some l → ValidLine l
+abbrev ValidDb (db : ChatDb) : Prop :=
+  db.lines.Every fun l => ValidText l.body
 
 end Chat

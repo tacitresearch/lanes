@@ -41,10 +41,13 @@ def Page (ns : List ChatLine) (live : Option LiveToken := none) : Html :=
 def isForm (request : Http.Request) : Bool :=
   (request.header? "content-type").any (·.toLower.startsWith "application/x-www-form-urlencoded")
 
+def lineForm : FormSpec String :=
+  FormSpec.req "line" "a line is not empty\n"
+
 def line? (request : Http.Request) : Except Http.Response Line := do
   let text ←
     if isForm request then
-      (request.field? "line").elim (.error (.text "a line is not empty\n" 400)) .ok
+      (request.parseForm lineForm).mapError fun msg => .text msg 400
     else
       (String.fromUTF8? request.body).elim (.error (.text "a line is text\n" 400)) .ok
   (Line.parse text).mapError fun (status, msg) => .text msg status
@@ -67,7 +70,7 @@ def subRouter (origin : String := "http://127.0.0.1:8080") :
     Http.DbSubRouter ChatDb ChatCmd Unit Http.NoExt ChatError where
   auth := { origin := some origin }
   endpoints := [
-    .eff "home" Routes.home {} fun () () _ =>
+    .on "home" Routes.home {} fun _ =>
       Http.RouteEff.withLiveQuery recentLines (Routes.lines.link ()) fun res tok? =>
         return onLinesResult (fun ns => .html (Page ns tok?).document) res,
     .eff "lines" Routes.lines {} fun () cursor? _ =>
@@ -78,7 +81,7 @@ def subRouter (origin : String := "http://127.0.0.1:8080") :
       | none =>
         Http.RouteEff.withLiveQuery recentLines (Routes.lines.link ()) fun res _ =>
           return onLinesResult (fun ns => .html (LinesView ns).render) res,
-    .eff "say" Routes.say {} fun () () ctx =>
+    .on "say" Routes.say {} fun ctx =>
       match line? ctx.request with
       | .error resp => return resp
       | .ok line =>

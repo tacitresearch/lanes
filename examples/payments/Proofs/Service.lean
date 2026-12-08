@@ -20,7 +20,7 @@ def stripe (maxDeliveries : Nat := 1) :
   (Effects.service Payments.lifecycle maxDeliveries).read Stripe.Answer.modelled
 
 /-- The transaction is a router command of the shop's (`ShopCmd`). -/
-def IsCmd {β : Type} (t : ShopTxn β) : Prop :=
+def IsCmd {β : Type} (t : TxnM ShopDb ShopError β) : Prop :=
   ∃ cmd : ShopCmd β, t = cmdHandler.run cmd
 
 /-- The shop as `Check.Service.model` runs it: `workers` charge workers (`Shop.worker`) beside
@@ -38,7 +38,7 @@ def service {F R : Type} (config : Config)
 
 /-- The shop's routes as tasks: what `Web.router` decides, its commands run by `cmdHandler`. -/
 def routes :
-    Service.Routes ShopQuery ShopCmd Http.Effect.NoExt ShopDb ShopError (Lease.Call Charge)
+    Service.Routes (QueryM ShopDb ShopError) ShopCmd Http.Effect.NoExt ShopDb ShopError (Lease.Call Charge)
       Stripe.Answer where
   query q := q
   cmd c := cmdHandler.run c

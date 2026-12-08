@@ -10,7 +10,7 @@ open Lanes Lanes.Db Lanes.Check
 
 /-- Rookery's routes as tasks: what `Web.router` decides, its commands run by `cmdHandler`. -/
 def routes (config : Config) (ext : ∀ {β : Type}, Web.PasswordExt β → β) :
-    Service.Routes RookeryQuery Cmd Web.PasswordExt RookeryDb RookeryError Unit Unit where
+    Service.Routes (QueryM RookeryDb RookeryError) Cmd Web.PasswordExt RookeryDb RookeryError Unit Unit where
   query q := q
   cmd c := (cmdHandler config).run c
   ext := ext
@@ -66,25 +66,33 @@ theorem check_stored (s : Web.Settings) (salt : ByteArray) (h : salt.size = 16) 
 /-- **A password is hashed before it is stored.** Whatever the sign-up route commits, each member
 row it adds or changes holds the Argon2id encoding of the request's password. -/
 theorem signUp_stores_hash {R : Type} (config : Config) (s : Web.Settings) (salt : ByteArray)
-    (h : salt.size = 16) (ctx : Http.Effect.Ctx Web.BrowserUser) (observe : Http.Response → R) :
+    (h : salt.size = 16) (ctx : Http.Effect.Ctx Web.BrowserUser Web.AppEnv) (observe : Http.Response → R) :
     Service.Front (fun {_} t => ∀ m ids i db r db' i', t.run m ids i db = .ok (r, db', i') →
         ∀ k row, db'.members.get k = some row → db.members.get k = some row ∨
           ∃ password phc, ctx.request.field? "password" = some password ∧
             s.password.hash salt h password = some phc ∧ row.hash = phc.encode)
-      ((routes config (Web.runPasswordExt s salt h)).task observe ((Web.signUp s ctx).map .response)) := by
+      ((routes config (Web.runPasswordExt s salt h)).task observe ((Web.signUp ctx).map .response)) := by
   unfold Web.signUp
   dsimp only
-  cases hp : Web.parseCredentials s ctx.request (ctx.auth.map (·.csrfToken)) with
-  | error resp => simp only [Http.Effect.RouteEff.map, Service.Routes.task, Http.Effect.RouteEff.lower, Service.Front]
+  cases hp : ctx.request.parseForm (Web.credentialsForm ctx.env.settings.minPassword) with
+  | error msg => simp only [Http.Effect.RouteEff.map, Service.Routes.task, Http.Effect.RouteEff.lower, Service.Front]
   | ok creds =>
     obtain ⟨name, password⟩ := creds
     have hfield : ctx.request.field? "password" = some password := by
-      unfold Web.parseCredentials at hp
-      split at hp
-      · split at hp
-        · cases hp
-        · cases hp; assumption
-      · cases hp
+      simp only [Http.Request.parseForm, Web.credentialsForm, Bind.bind, Pure.pure,
+        Http.FormSpec.parseWith, Http.FormSpec.req, Http.FormSpec.fail] at hp
+      cases hn : (ctx.request.form.find? (·.1 == "name")).bind (fun x => Name.ofString? x.2) with
+      | none => simp [hn] at hp
+      | some n =>
+        simp only [hn] at hp
+        cases hf : ctx.request.form.find? (·.1 == "password") with
+        | none => simp [hf] at hp
+        | some p =>
+          simp only [hf] at hp
+          split at hp
+          · simp at hp
+          · simp only [Except.ok.injEq, Prod.mk.injEq] at hp
+            simp [Http.Request.field?, hf, hp.2]
     cases hh : s.password.hash salt h password with
     | none => simp only [Http.Effect.RouteEff.map, Service.Routes.task, Http.Effect.RouteEff.lower, routes, Web.runPasswordExt, hh, Option.map_none, Service.Front]
     | some phc =>
@@ -97,12 +105,12 @@ theorem signUp_stores_hash {R : Type} (config : Config) (s : Web.Settings) (salt
 stored hash, it commits on a database where the member's hash is still the one read: the one
 the password was checked against. -/
 theorem logInAgainst_current {R : Type} (config : Config) (s : Web.Settings) (salt : ByteArray)
-    (h : salt.size = 16) (ctx : Http.Effect.Ctx Web.BrowserUser) (name : Name) (password : String)
+    (h : salt.size = 16) (ctx : Http.Effect.Ctx Web.BrowserUser Web.AppEnv) (name : Name) (password : String)
     (stored : Option String) (observe : Http.Response → R) :
     Service.Front (fun {_} t => ∀ m ids i db r db' i', t.run m ids i db = .ok (r, db', i') →
         (db.members.get name.val).map (·.hash) = stored)
       ((routes config (Web.runPasswordExt s salt h)).task observe
-        ((Web.logInAgainst s ctx name password stored).map .response)) := by
+        ((Web.logInAgainst ctx name password stored).map .response)) := by
   refine ⟨fun m ids i db r db' i' hrun => ?_, fun o => by cases o <;> trivial⟩
   have hread := logIn_against config _ name.val _ m ids i i' hrun
   exact hread.trans (check_stored s salt h password stored).1

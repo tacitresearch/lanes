@@ -44,14 +44,14 @@ def hook (i : Intent) (arrived_s : Nat := 1000) (secret : Secret := settings.web
 def said (r : Response) : Nat × String :=
   (r.status, (String.fromUTF8? r.body).getD "")
 
-def postOrder (lb : Http.Loopback ShopQuery ShopCmd ShopDb Http.NoExt ShopError)
+def postOrder (lb : Http.Loopback (QueryM ShopDb ShopError) ShopCmd ShopDb Http.NoExt ShopError)
     (fields : List (String × String)) (headers : List (String × String) := []) :=
   lb.send {
     method := .post, path := ["orders"]
     headers := ("content-type", "application/x-www-form-urlencoded") :: headers
     body := (encodeForm fields).toUTF8 }
 
-def getStatus (lb : Http.Loopback ShopQuery ShopCmd ShopDb Http.NoExt ShopError)
+def getStatus (lb : Http.Loopback (QueryM ShopDb ShopError) ShopCmd ShopDb Http.NoExt ShopError)
     (order : Nat) :=
   lb.send { method := .get, path := ["orders", toString order] }
 
@@ -152,7 +152,8 @@ open Std.Async in
 def startShop (pg : Postgres.Client.Config) (d : Serve.Deployment) :
     Async (Except String StartedShop) := do
   let db : Postgres.Database :=
-    { pool := ← Postgres.Pool.new pg, migrations := postgresMigrations }
+    { pool := ← Postgres.Pool.new pg,
+      migrations := [("0001_schema.sql", Db.Ddl.postgresSchemaDdl ShopDb.schema)] }
   let problems ← db.prepareSchema ShopDb.schema
   unless problems.isEmpty do
     db.close
@@ -258,17 +259,19 @@ def flow (pg : Postgres.Client.Config) (stripe : Fake) :
 
 /-- The schema-generated migration makes the declared tables. -/
 def migrationsDeclared : Bool :=
-  let made := Shop.migrations.foldl (fun tables m => m.schema tables) []
+  let first := Db.Migration.ofOps "0001_schema.sql" (ShopDb.schema.map .createTable)
+  let made := first.schema []
   made.length == ShopDb.schema.length && ShopDb.schema.all made.contains
 
-/-- Schema-generated `first` SQL against `first` on PostgreSQL, from the database without tables. -/
+/-- Schema-generated SQL against `Db.Migration.ofOps` on PostgreSQL, from the database without tables. -/
 def firstCompared (pg : Postgres.Client.Config) : IO (List String) := do
-  let some (_, sql) := Shop.postgresMigrations.head? | return ["no migration"]
+  let first := Db.Migration.ofOps "0001_schema.sql" (ShopDb.schema.map .createTable)
+  let sql := Db.Ddl.postgresSchemaDdl ShopDb.schema
   let .ok s ← (Postgres.connect pg).block | return ["connects"]
-  let result ← (Postgres.Typed.runMigration s [] {} sql (Shop.first.schema [])).block
+  let result ← (Postgres.Typed.runMigration s [] {} sql (first.schema [])).block
   (s.close).block
   return match result with
-    | .ok (catalog, got) => catalog ++ Postgres.Migration.differs Shop.first {} got
+    | .ok (catalog, got) => catalog ++ Postgres.Migration.differs first {} got
     | .error e => [e]
 
 def live : IO (List (String × Bool)) := do
@@ -278,7 +281,7 @@ def live : IO (List (String × Bool)) := do
   let pg : Postgres.Client.Config :=
     { host, port := portText.toNat!.toUInt16, sslmode := .disable,
       conn := { user := "lanes_trust", database := "lanes_test" } }
-  let errors ← (Postgres.Typed.reset pg ShopDb.schema (Shop.postgresMigrations.map (·.1))).block
+  let errors ← (Postgres.Typed.reset pg ShopDb.schema ["0001_schema.sql"]).block
   unless errors.isEmpty do return [(s!"payments on postgres: the tables are dropped: {errors}", false)]
   let differs ← firstCompared pg
   for d in differs.take 3 do IO.println s!"  {d}"

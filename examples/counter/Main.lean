@@ -9,6 +9,6 @@ import Lanes.Services.Sqlite
 
 def main (args : List String) : IO UInt32 :=
   Lanes.App.run "counter" Counter.CounterDb.schema
-    Counter.Web.router (Counter.cmdHandler {}) Counter.Cmd.kind args
+    Counter.Web.router (Counter.cmdHandler {}) args
     (postgres := some (Lanes.Postgres.App.backend Counter.CounterDb.schema))
     (sqlite := some (Lanes.Sqlite.App.backend Counter.CounterDb.schema))

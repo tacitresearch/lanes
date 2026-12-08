@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
+public import Lanes.Data.Declare
 public import Lanes.Lib.Environment
 public import Lanes.Web.Auth.Password
 public import Lanes.Web.Http.Router
@@ -521,12 +522,17 @@ def App.serveBackend {Q : Type → Type u} {Cmd : Type → Type v}
       stopAll
       throw e
 
+/-- Raw `TxnM` commands (used in direct store tests) report `"txn"`; application command types
+derive `Lanes.CmdKind` via `lanes_data inductive ... : Type → Type where ... deriving CmdKind`. -/
+instance {S E : Type} [Db.Tables S] : Lanes.CmdKind (Db.TxnM S E) where
+  cmdKind _ := "txn"
+
 /-- Serve `router` on per-core event loops over `store`: `run` gives each command its
-transaction, counted under its `kind`. -/
-def App.serve {S E : Type} [Db.Tables S] {Cmd : Type → Type v} {Ext : Type → Type}
+transaction, counted under `CmdKind.cmdKind` (or an explicit `kind`). -/
+def App.serve {S E : Type} [Db.Tables S] {Cmd : Type → Type v} [Lanes.CmdKind Cmd] {Ext : Type → Type}
     (router : Effect.Router (Db.QueryM S E) Cmd Ext E) (store : Db.Store S E)
     (run : {R : Type} → Cmd R → Db.TxnM S E R)
-    (kind : {R : Type} → Cmd R → String := fun _ => "txn")
+    (kind : {R : Type} → Cmd R → String := Lanes.CmdKind.cmdKind)
     (opts : EffectOptions Ext := {}) : App :=
   App.serveBackend router (store.backend.mapCmd fun c => (kind c, run c)) opts
 
@@ -573,14 +579,14 @@ def App.defaultOrigin (server : ServerConfig) (origin : Option String) : Except 
 
 /-- Start serving a `DbRouter` over an already-opened `Db.Store` on per-core event loops,
 resolving the public `origin` for same-origin CSRF checks. Shared by `App.runMain` and live tests. -/
-def App.start {S E : Type} [Db.Tables S] {Cmd : Type → Type v} {Ext : Type → Type}
+def App.start {S E : Type} [Db.Tables S] {Cmd : Type → Type v} [Lanes.CmdKind Cmd] {Ext : Type → Type}
     (mkRouter : String → Effect.Router (Db.QueryM S E) Cmd Ext E)
     (store : Db.Store S E)
     (runCmd : {R : Type} → Cmd R → Db.TxnM S E R)
     (server : ServerConfig)
     (origin : Option String := none)
     (opts : EffectOptions Ext := {})
-    (kind : {R : Type} → Cmd R → String := fun _ => "txn") :
+    (kind : {R : Type} → Cmd R → String := Lanes.CmdKind.cmdKind) :
     IO (Except (List String) Running) := do
   let origin ← match App.defaultOrigin server origin with
     | .ok o => pure o
@@ -590,12 +596,12 @@ def App.start {S E : Type} [Db.Tables S] {Cmd : Type → Type v} {Ext : Type →
 /-- Start and run a Lanes HTTP app over an already-opened `Db.Store`, wiring port parsing, origin
 resolution, live HMAC keys, `/readyz`/`/healthz`/`/metrics`, listening announcement, and graceful
 signal shutdown. -/
-def App.runMain {S E : Type} [Db.Tables S] {Cmd : Type → Type v} {Ext : Type → Type}
+def App.runMain {S E : Type} [Db.Tables S] {Cmd : Type → Type v} [Lanes.CmdKind Cmd] {Ext : Type → Type}
     (appName : String) (env : App.EnvConfig) (portArgs : List String)
     (store : Db.Store S E) (announcements : Db.Announcements) (counts : Db.Counts)
     (mkRouter : String → Effect.Router (Db.QueryM S E) Cmd Ext E)
     (runCmd : {R : Type} → Cmd R → Db.TxnM S E R)
-    (kind : {R : Type} → Cmd R → String)
+    (kind : {R : Type} → Cmd R → String := Lanes.CmdKind.cmdKind)
     (defaultPort : UInt16 := 8080)
     (extraOpts : EffectOptions Ext → EffectOptions Ext := id)
     (waitForStop : Option (Running → IO Unit) := none) : IO UInt32 := do
@@ -678,12 +684,12 @@ def withStore {S E : Type} [Db.Tables S]
       | .ok code => return code
 
 /-- Open the selected store (`--memory`, `sqlite:PATH`, or PostgreSQL), verify/migrate `schema`,
-and serve `mkRouter` on per-core event loops until signaled to stop. -/
-def run {S E : Type} [Db.Tables S] {Cmd : Type → Type} {Ext : Type → Type}
+optionally start background tasks via `around`, and serve `mkRouter` on per-core event loops until
+signaled to stop. -/
+def run {S E : Type} [Db.Tables S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {Ext : Type → Type}
     (appName : String) (schema : Db.Schema)
     (mkRouter : String → Effect.Router (Db.QueryM S E) Cmd Ext E)
     (handler : Db.CmdHandler S E Cmd)
-    (kind : {R : Type} → Cmd R → String)
     (args : List String)
     (postgres : Option (StoreBackend S E) := none)
     (sqlite : Option (StoreBackend S E) := none)
@@ -691,13 +697,19 @@ def run {S E : Type} [Db.Tables S] {Cmd : Type → Type} {Ext : Type → Type}
     (defaultPort : UInt16 := 8080)
     (extraOpts : EffectOptions Ext → EffectOptions Ext := id)
     (envOverride : Option Http.App.EnvConfig := none)
+    (around : Db.Store S E → IO (IO Unit) := fun _ => pure (pure ()))
+    (kind : {R : Type} → Cmd R → String := Lanes.CmdKind.cmdKind)
     (waitForStop : Option (Running → IO Unit) := none) : IO UInt32 := do
   let env ← match envOverride with
     | some e => pure e
     | none => Environment.load Http.App.envReader appName
   let conninfo := (env.database.map (·.reveal)).getD ""
-  withStore appName schema args conninfo postgres sqlite liveTables fun rest store ann counts =>
-    Http.App.runMain appName env rest store ann counts mkRouter handler.run kind defaultPort extraOpts
-      waitForStop
+  withStore appName schema args conninfo postgres sqlite liveTables fun rest store ann counts => do
+    let stopBg ← around store
+    try
+      Http.App.runMain appName env rest store ann counts mkRouter handler.run kind defaultPort
+        extraOpts waitForStop
+    finally
+      stopBg
 
 end Lanes.App

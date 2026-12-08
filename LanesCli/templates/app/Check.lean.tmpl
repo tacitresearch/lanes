@@ -169,7 +169,7 @@ def inMemory : IO (List (String × Bool)) := do
   let missingOrigin ← Http.App.start Web.router store (cmdHandler config).run server
   let badPg ← postgresConfig "port=notanumber"
   let .ok running ← Http.App.start Web.router store (cmdHandler config).run server
-      (origin := some testOrigin) (opts := opts) (kind := Cmd.kind)
+      (origin := some testOrigin) (opts := opts)
     | return [("{{name}}: memory server starts", false)]
   let port := running.port
   IO.sleep 100
@@ -213,7 +213,7 @@ def inMemory : IO (List (String × Bool)) := do
   let freshMem ← Db.Memory.Database.new
   discard <| freshMem.declareSchema CounterDb.schema
   let .ok fresh ← Http.App.start Web.router (freshMem.store CounterDb CounterError liveTables)
-      (cmdHandler config).run server (origin := some testOrigin) (kind := Cmd.kind)
+      (cmdHandler config).run server (origin := some testOrigin)
     | return [("{{name}}: fresh memory server starts", false)]
   let lost ← fetch fresh.port .get ["count"]
   Lanes.block fresh.stop
@@ -222,22 +222,22 @@ def inMemory : IO (List (String × Bool)) := do
     { host := "127.0.0.1", origin := some testOrigin, idle_ms := 10000, drain_ms := 1000,
       database := db?, liveKey := none }
   let appRunMemOk ← IO.mkRef false
-  let memExit ← App.run "{{name}}" CounterDb.schema Web.router (cmdHandler config) Cmd.kind
+  let memExit ← App.run "{{name}}" CounterDb.schema Web.router (cmdHandler config)
     ["--memory", "0"] (envOverride := some (baseEnv none))
     (waitForStop := some fun srv => do
       IO.sleep 50
       let r ← fetch srv.port .post ["increment"] [("origin", testOrigin)]
       appRunMemOk.set (r.status == 200 && shows (text r) "Count: 1")
       Lanes.block srv.stop)
-  let appRunNoStore ← App.run "{{name}}" CounterDb.schema Web.router (cmdHandler config) Cmd.kind
+  let appRunNoStore ← App.run "{{name}}" CounterDb.schema Web.router (cmdHandler config)
     [] (envOverride := some (baseEnv none))
-  let appRunBadPort ← App.run "{{name}}" CounterDb.schema Web.router (cmdHandler config) Cmd.kind
+  let appRunBadPort ← App.run "{{name}}" CounterDb.schema Web.router (cmdHandler config)
     ["--memory", "99999"] (envOverride := some (baseEnv none))
   let sqSuffix ← Random.randomUInt64
   let sqPath := s!"/tmp/{{name}}_apprun_{sqSuffix}.db"
   let appRunSqOk ← IO.mkRef false
   let sqExit ← try
-    App.run "{{name}}" CounterDb.schema Web.router (cmdHandler config) Cmd.kind
+    App.run "{{name}}" CounterDb.schema Web.router (cmdHandler config)
       ["0"] (sqlite := some (Sqlite.App.backend CounterDb.schema))
       (envOverride := some (baseEnv (some (Secret.mk s!"sqlite:{sqPath}"))))
       (waitForStop := some fun srv => do
@@ -342,7 +342,6 @@ def onPostgres : IO (List (String × Bool)) := do
   let .ok srvA ← Http.App.start Web.router (dbA.store CounterDb CounterError liveTables)
       (cmdHandler config).run serverCfg (origin := some testOrigin)
       (opts := { live := liveOpts, announcements := some { listen := dbA.listen }, metrics := countsA.metrics })
-      (kind := Cmd.kind)
     | do Lanes.block dbA.close; Lanes.block dbB.close; return [("{{name}}: instance A starts", false)]
   let .ok srvB ← Http.App.start Web.router (dbB.store CounterDb CounterError liveTables)
       (cmdHandler config).run serverCfg (origin := some testOrigin)

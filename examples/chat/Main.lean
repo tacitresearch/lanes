@@ -20,7 +20,7 @@ private def chatEnvReader : Environment.Reader Http.App.EnvConfig := do
 
 def main (args : List String) : IO UInt32 := do
   let env ← Environment.load chatEnvReader "chat"
-  App.run "chat" ChatDb.schema (Web.router ·) cmdHandler ChatCmd.kind args
+  App.run "chat" ChatDb.schema (Web.router ·) cmdHandler args
     (postgres := some (Postgres.App.backend ChatDb.schema))
     (liveTables := liveTables)
     (envOverride := some env)

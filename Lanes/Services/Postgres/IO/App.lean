@@ -16,18 +16,27 @@ PostgreSQL `Lanes.App.StoreBackend` for `Lanes.App.withStore` and `Lanes.App.run
 namespace Lanes.Postgres.App
 
 /-- Open PostgreSQL from `conninfo` / libpq environment variables, run `migrations`, verify
-`schema`, run `body`, and always close the pool on exit. -/
+`schema`, run `body`, and always close the pool on exit. Pass `sequence := some {}` when
+transactions call `DbM.freshId` to both create the sequence in the default DDL and wire its
+id source. -/
 def backend {S E : Type} [Db.Tables S]
-    (schema : Db.Schema)
-    (migrations : List (String × String) := [("0001_schema.sql", Db.Ddl.postgresSchemaDdl schema)])
-    (source : IO (Option Postgres.Typed.Source) := pure none)
+    (_schema : Db.Schema)
+    (migrations : Option (List (String × String)) := none)
+    (sequence : Option Postgres.Sql.Sequence := none)
     (live : Postgres.Live.Reader.Config := {}) : Lanes.App.StoreBackend S E where
   named := fun s => Postgres.Client.named s
   naming := Postgres.Client.naming
   withOpened conninfo schema liveTables counts body := do
+    let seqs := match sequence with
+      | some seq => [(seq.name, seq.block)]
+      | none => []
+    let migs := migrations.getD [("0001_schema.sql", Db.Ddl.postgresSchemaDdl schema seqs)]
+    let source ← match sequence with
+      | some seq => some <$> Postgres.Typed.Source.new seq
+      | none => pure none
     let pg : Postgres.Database :=
       { pool := ← Postgres.Pool.new (← Postgres.Client.fromEnv conninfo)
-        migrations, source := ← source, counts := some counts, live }
+        migrations := migs, source, counts := some counts, live }
     let ps ← (pg.prepareSchema schema liveTables).block
     unless ps.isEmpty do
       Lanes.block pg.close

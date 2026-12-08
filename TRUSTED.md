@@ -334,7 +334,7 @@ Trusted of every C file (`native/`):
 `Lanes/Db/IO/Backend.lean`, 52 lines\
 `Lanes/Db/IO/Prune.lean`, 107 lines\
 `Lanes/Runtime/IO/Socket.lean`, 36 lines\
-`Lanes/Web/IO/Router.lean`, 703 lines
+`Lanes/Web/IO/Router.lean`, 715 lines
 
 - **Trusted:** `Http.App.serve` executes the 5 `RouteEff` constructors directly (rather than
   via `RouteEff.lower`, which `Check.Service.Routes` uses): pure `RouteResult` leaves run inline on
@@ -622,7 +622,7 @@ bridge (`Session`, `Pool`), and `Env.io`.
 
 `Lanes/Services/Postgres/IO/Core.lean`, 868 lines\
 `Lanes/Services/Postgres/IO/Database.lean`, 165 lines\
-`Lanes/Services/Postgres/IO/App.lean`, 38 lines\
+`Lanes/Services/Postgres/IO/App.lean`, 47 lines\
 `Lanes/Services/Postgres/IO/Migration.lean`, 52 lines
 
 `IO/Core.lean` is the unified typed-store driver for both `Async` callers (`Pool` on `BgLoop`,

@@ -46,11 +46,9 @@ def incrementTxn (config : Config) : TxnM CounterDb CounterError Count := do
     DbM.abort (.outOfBounds c.value config.limit)
 
 /-- What the application writes: the router's routes issue these, and the store runs them. -/
-inductive Cmd : Type → Type where
+lanes_data inductive Cmd : Type → Type where
   | increment : Cmd Count
-
-def Cmd.kind {α : Type} : Cmd α → String
-  | .increment => "increment"
+  deriving CmdKind
 
 def cmdHandler (config : Config) : CmdHandler CounterDb CounterError Cmd where
   run

@@ -42,7 +42,7 @@ lanes_data inductive Status where
   | placed
   | paid
   | declined
-  deriving DecidableEq, Repr, Hashable, Scalar
+  deriving DecidableEq, Repr, Hashable, Scalar, TagName
 
 lanes_data structure Order where
   id : Int64
@@ -67,16 +67,6 @@ def placed : Keys ShopDb Bool := { ref := ShopDb.placedRef, payload := Payload.b
 
 @[simp] theorem placed_ref : placed.ref = ShopDb.placedRef := rfl
 
-/-- Initial migration generated directly from `ShopDb.schema` via `Migration.ofOps` (zero unused
-`lanes_ids` sequence). -/
-def first : Db.Migration :=
-  Db.Migration.ofOps "0001_shop.sql" (ShopDb.schema.map .createTable)
-
-def migrations : List Db.Migration := [first]
-
-def postgresMigrations : List (String × String) :=
-  Db.Migration.postgresFiles migrations
-
 abbrev Webhook := Payments.Webhook IntentId Charge
 
 inductive ShopError where
@@ -84,9 +74,6 @@ inductive ShopError where
   | keyPayloadMismatch (key : String)
   | jobError (msg : String)
   deriving DecidableEq, Repr, Hashable
-
-abbrev ShopQuery := QueryM ShopDb ShopError
-abbrev ShopTxn := TxnM ShopDb ShopError
 
 inductive Reply where
   | placed
@@ -102,7 +89,7 @@ def placeHash (order amount : Int64) : String :=
 
 /-- Add the order and its charge, the job of the order's id due when it is placed, unless the
 order is there. A charge that cannot be added aborts the transaction. -/
-def addOrder (now_ms order amount : Int64) : ShopTxn Bool := do
+def addOrder (now_ms order amount : Int64) : TxnM ShopDb ShopError Bool := do
   match ← ShopDb.ordersRef.get order with
   | some _ => pure false
   | none =>
@@ -115,7 +102,7 @@ def addOrder (now_ms order amount : Int64) : ShopTxn Bool := do
     else pure false
 
 /-- Place an order under `key`, rejecting reuse of `key` with a different `(order, amount)`. -/
-def placeOrder (key : String) (order amount : Int64) : ShopTxn Reply := do
+def placeOrder (key : String) (order amount : Int64) : TxnM ShopDb ShopError Reply := do
   let added ← placed.onceM key (placeHash order amount)
     (do let now_ms ← DbM.nowMs; addOrder now_ms order amount)
     (.keyPayloadMismatch key)
@@ -135,7 +122,7 @@ def settle (o : Order) (amount : Int64) (status : Payments.Status)
     | _ => none
   else none
 
-def webhookTxn (w : Webhook) : ShopTxn Reply := do
+def webhookTxn (w : Webhook) : TxnM ShopDb ShopError Reply := do
   match ← ShopDb.ordersRef.get w.params.order with
   | some o =>
     match settle o w.params.amount w.state (some w.id) with
@@ -144,10 +131,10 @@ def webhookTxn (w : Webhook) : ShopTxn Reply := do
     pure .noted
   | none => pure .noted
 
-def statusQuery (order : Int64) : ShopQuery Reply := do
+def statusQuery (order : Int64) : QueryM ShopDb ShopError Reply := do
   return .status ((← ShopDb.ordersRef.get order).map (·.status))
 
-def orderQuery (order : Int64) : ShopQuery (Option Order) :=
+def orderQuery (order : Int64) : QueryM ShopDb ShopError (Option Order) :=
   ShopDb.ordersRef.get order
 
 /-- The job is under its order's key, and runs once. -/
