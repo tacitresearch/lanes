@@ -71,7 +71,6 @@ Lanes.Db.Lease.Start.kind
 Lanes.Db.Memory.Database.catchUp
 Lanes.Db.Memory.Database.drawBegin
 Lanes.Db.Memory.Database.listen
-Lanes.Db.Memory.Database.runRawQuery
 Lanes.Db.Program.perform
 Lanes.Db.Tallies.families
 Lanes.Environment.load?

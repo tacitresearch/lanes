@@ -64,8 +64,7 @@ A request to a web application takes this path on per-core loops, as in what `la
 6. The store runs the `DbM` computation on PostgreSQL at `SERIALIZABLE` (or `SERIALIZABLE READ ONLY`
    for `QueryM`), on a connection of the core's own slice of the pool (`Typed.coreSlice`), each
    attempt a `Postgres.Typed.DbMLiveStage` that sends `DbM.both` as 1-RTT pipelined batches.
-   Read-only queries (`QueryM`) carry no write constructors by type; standalone read-only SQL
-   (`RawQuery`, `Lanes/Db/RawSql.lean`) stays outside `DbM`.
+   Read-only queries (`QueryM`) carry no write constructors by type.
 7. The store's `Db.Outcome` (`.ok`, `.aborted`, `.failed`, or `.unknown`) resumes the program,
    and its answer goes to the gate (`Gate.Pending.receive`). A call that `.failed` or `.aborted`
    did nothing, and one whose outcome is `.unknown` may have committed: routes distinguish the

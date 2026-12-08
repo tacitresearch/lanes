@@ -622,7 +622,7 @@ shared DNS `HostBook`, HA multi-host failover (`targetSessionAttrs`), out-of-ban
 (`Typed.onCores`) and on the runner a `Database` starts at `Database.open` and stops at
 `Database.close` (`Runtime.Runner`, with `DbMCore.hooks`). Each holds its own slice of the pool's `max` (`Typed.corePool`,
 `Typed.runnerPool`), and all share the HA multi-host `HostBook`. A job is a `DbM`/`SqlOp` transaction (1-RTT `DbM.both` pipelining) or a pure `Script`
-(`Lanes/Services/Postgres/Script.lean`): migrations, the schema check, the raw read-only query,
+(`Lanes/Services/Postgres/Script.lean`): migrations, the schema check,
 `Database.exec`, and the live poller's read and prune. `IO/Database.lean` is `Postgres.Database`,
 the store `main` chooses.
 
@@ -830,16 +830,6 @@ the store `main` chooses.
 
 - **Trusted:** It produces the `Html` element the template shows. What it produces is
   type-checked, but this is not proved.
-
-### Standalone raw SQL queries
-
-`Lanes/Db/RawSql.lean`, 49 lines
-
-- **Does:** Standalone read-only raw SQL query descriptor (`RawQuery Db E α`), kept strictly
-  outside `DbM` so `DbM.liftQuery` cannot lift it into a writable `TxnM`.
-- **Trusted:** The application-supplied `spec` and `tables` footprint are trusted to match what
-  the raw SQL string computes and reads; SQL backends enforce read-only execution
-  (`BEGIN READ ONLY` on PostgreSQL, `PRAGMA query_only = ON` on SQLite).
 
 ### Unproved runtime and PostgreSQL state-machine modules
 
