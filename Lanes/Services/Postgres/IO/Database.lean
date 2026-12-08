@@ -74,6 +74,16 @@ def «open» (cfg : Client.Config) (policy : Lanes.Pool.Config := {})
   let source ← Source.new sequence
   return { pool, migrations, source := some source }
 
+/-- Open a `Postgres.Database` with typed `Migration`s (including `Migration.ofOps`), compiling
+them to PostgreSQL SQL, matching `Memory.Database.openMigrations` and
+`Sqlite.Database.openMigrations`. -/
+def openMigrations (cfg : Client.Config) (migrations : List Migration) (before : Schema := [])
+    (policy : Lanes.Pool.Config := {}) (counts : Option Counts := none)
+    (sequence : Sql.Sequence := {}) : IO Database := do
+  let pool ← Pool.new cfg policy
+  let source ← Source.new sequence
+  return { pool, migrations := Migration.postgresFiles migrations before, source := some source, counts }
+
 /-- Run migrations and verify `schema` against the database before calling `store`. When
 `liveTables` is non-empty, also ensures `lanes_announced` exists. -/
 def prepareSchema (db : Database) (schema : Schema) (liveTables : List String := []) :
@@ -103,8 +113,8 @@ def store (db : Database) (S E : Type) [Tables S] (liveTables : List String := [
     liveTables announcedWrites db.live.announced_max
   query kind q := Typed.runDbM db.pool db.source db.counts kind db.flowConfig db.checkout_ms q
   watch kind q := Typed.watchDbM db.pool db.counts kind db.flowConfig db.checkout_ms liveTables q
-  onCores := Typed.onCores S E db.pool db.source db.counts liveTables db.flowConfig db.checkout_ms
-    db.live.announced_max
+  onCores := some (Typed.onCores S E db.pool db.source db.counts liveTables db.flowConfig
+    db.checkout_ms db.live.announced_max)
 
 /-- A statement's rows, on a session of the pool; none if it did not run. -/
 def exec (db : Database) (st : Statement) : Async (Option (List (List (Option String)))) := do

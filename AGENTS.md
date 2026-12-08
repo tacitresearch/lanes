@@ -438,7 +438,7 @@ Reopen only with new evidence:
   balancer share only the database and propagate live changes through it (`docs/LIVE.md`).
 - **Per-core event loops.** Each core owns its socket loop, gate, and pool connections on one
   thread (`Lanes/Web/IO/Cores.lean`), offloading blocking work to bounded offload threads
-  (`Lanes/Web/Http/Offload.lean`).
+  (`Lanes/Runtime/Offload.lean`).
 - **Pure transactions and atomic steps.** Pure `SERIALIZABLE` transactions and pure step functions
   were chosen over interaction trees, shared-memory fibers, STM, session types, and ownership
   types because Lean checks their guarantees directly today.

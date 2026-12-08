@@ -5,7 +5,6 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Services.Postgres.Live
-public import Lanes.Web.Http.LiveWireSound
 public import Lanes.Db.VersionSound
 public import Lanes.Proof.Utf8
 
@@ -15,7 +14,7 @@ public import Lanes.Proof.Utf8
 
 namespace Lanes.Postgres.Live
 
-open Lanes.Db Lanes.Http.Live
+open Lanes.Db Lanes.Db.Live
 
 /-- A change whose table name is non-empty and contains neither wire delimiter (`'|'` nor `';'`). -/
 def Clean (c : Change) : Prop :=

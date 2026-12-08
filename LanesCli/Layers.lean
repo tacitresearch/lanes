@@ -31,14 +31,15 @@ summarise each package's files, lines, and cross-package imports.
 namespace Lanes.Cli.Layers
 
 inductive Package where
-  | lib | db | web | ext | lanes | model | check | proofs | services | testing
+  | lib | runtime | db | web | ext | lanes | model | check | proofs | services | testing
   deriving DecidableEq, Repr, Inhabited
 
 def Package.all : List Package :=
-  [.lib, .db, .web, .ext, .lanes, .model, .check, .proofs, .services, .testing]
+  [.lib, .runtime, .db, .web, .ext, .lanes, .model, .check, .proofs, .services, .testing]
 
 def Package.name : Package → String
   | .lib => "lib"
+  | .runtime => "runtime"
   | .db => "db"
   | .web => "web"
   | .ext => "ext"
@@ -52,9 +53,10 @@ def Package.name : Package → String
 /-- The packages each package requires directly. -/
 def Package.requires : Package → List Package
   | .lib => []
-  | .db => [.lib]
-  | .web => [.lib, .db]
-  | .ext => [.lib, .db, .web]
+  | .runtime => [.lib]
+  | .db => [.lib, .runtime]
+  | .web => [.lib, .runtime, .db]
+  | .ext => [.lib, .runtime, .db, .web]
   | .lanes => [.web, .ext]
   | .model => [.web, .ext]
   | .check => [.model]
@@ -80,8 +82,8 @@ def Package.mayImport (p q : Package) : Bool :=
 def homes : List (String × Package) := [
   ("Lanes/Data/", .lib),
   ("Lanes/Lib/", .lib),
+  ("Lanes/Runtime/", .runtime),
   ("Lanes/Db/", .db),
-  ("Lanes/Runtime/", .web),
   ("Lanes/Web/", .web),
   ("Lanes.lean", .lanes),
   ("Lanes/Model/", .model),

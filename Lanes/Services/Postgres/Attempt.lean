@@ -9,7 +9,7 @@ public import Lanes.Services.Postgres.Live
 public import Lanes.Db.Footprint
 public import Lanes.Db.DbM
 public import Lanes.Db.Version
-public import Lanes.Web.Http.LiveWire
+public import Lanes.Db.LiveCodec
 
 /-! One attempt of a `DbM` transaction on a PostgreSQL connection (`Typed.DbMLiveStage`), which
 both drivers in `Lanes/Services/Postgres/IO/Core.lean` run. -/
@@ -118,7 +118,6 @@ theorem DbFrontier.collect_both_over {eff : Effect} {S E α β γ : Type} [Table
 
 namespace Typed
 
-open Lanes.Http
 
 /-! ## Live tracking (`watchQuery` + `lanes_announced` via `RETURNING`) -/
 
@@ -255,7 +254,7 @@ def next {eff : Effect} {S E α : Type} [Tables S] (iso : Isolation) (m : Moment
   | .snapshot t, reply =>
     match Stage.oneText (A := α × Option Version × List Span) reply with
     | .ok snap =>
-      match Http.Live.version? snap with
+      match Db.Live.version? snap with
       | some ver => advance iso m liveTables false true 0 [] none [] (some ver) t
       | none => stopped true (.refused s!"the snapshot {snap} does not read")
     | .error ended => stopped true ended

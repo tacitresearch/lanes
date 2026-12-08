@@ -51,7 +51,7 @@ API `SubRouter`s, off-core Argon2id extension effect, and live timeline), on Pos
    `Effect.RouteEff` computation (pure routes finish inline on the core; crypto, outbound HTTP, or
    app extensions offload via `Cores.Place.offloadCancellable`).
 3. The gate admits it, or answers `503` (`Gate.Pending.admit`).
-4. The core starts the store's call for it on the core's `Cores.EffectDriver`, under the request's
+4. The core starts the store's call for it on the core's `Db.EffectDriver`, under the request's
    id, recording its continuation in the core's pending table.
 5. The store passes the call's `Moment` (wall clock and seed) and draws fresh row ids lazily via
    `DbM.freshId` from sequence blocks (memoized per retry in `Lanes/Db/CallFlow.lean`).
@@ -79,7 +79,7 @@ thread.
 Every application is served by one function, `Http.serve` (`Lanes/Web/IO/Cores.lean`), given an
 `Http.App`: `App.serve` (an `Effect.Router` with its WebSocket routes,
 over a `Db.Store`) or `App.respond` (a pure handler). `App.serveBackend` is the layer under
-`App.serve`, over per-core `Cores.EffectBackend` drivers; the server's own tests build
+`App.serve`, over per-core `Db.EffectBackend` drivers; the server's own tests build
 drivers by hand for it. `ServerConfig` holds the server options, `arrive` among them.
 `serve` says on standard error where it serves (`Ops.startNotice`).
 
@@ -138,7 +138,7 @@ A store is behind an interface.
   the one interface the memory, PostgreSQL and SQLite databases each make with `Database.store`.
   Every call ends in a `Db.Outcome` (`Lanes/Db/Retry.lean`).
 - `App.serve` serves an `Effect.Router` directly on per-core event loops
-  (`Lanes/Web/IO/Router.lean`, `Lanes/Web/IO/Store.lean`); `Db.Worker.start` runs a
+  (`Lanes/Web/IO/Router.lean`, `Lanes/Db/IO/Counts.lean`); `Db.Worker.start` runs a
   jobs table's lease worker on a store's transactions (`Lanes/Web/IO/Jobs.lean`).
 - An application is generic in its store, and only its `main` names one.
 - Its store contract is `DbM.Store.spec` (`Lanes/Db/DbMModel.lean`), proved in
@@ -147,7 +147,7 @@ A store is behind an interface.
   AST (`Db.Migration`, `Lanes/Db/Migration.lean`), compiling from one source of truth to PostgreSQL
   SQL, SQLite SQL, and pure Lean `Db` transitions (`Migration.Keeps`).
 - PostgreSQL implements it: `Postgres.Database` (`Lanes/Services/Postgres/IO/Database.lean`).
-- The store in memory implements it: `Db.Memory.Database` (`Lanes/Web/IO/Memory.lean`), one
+- The store in memory implements it: `Db.Memory.Database` (`Lanes/Db/IO/Memory.lean`), one
   reference that each call steps (`Lanes/Db/Memory.lean`). It takes and refuses a schema's
   tables as PostgreSQL's start compares them, its columns in order. Its rows end with the process.
 - SQLite implements it: `Sqlite.Database` (`Lanes/Services/Sqlite/IO/Database.lean`), a file
@@ -215,7 +215,7 @@ its directory layers (`Directory == Library == Layer`, `LanesCli/Layers.lean`): 
   and pure `DbM` transactions (`QueryM` / `TxnM`), run at `SERIALIZABLE` with retries, its calls
   counted by kind of request. Fresh row ids are drawn lazily and memoized per retry
   (`Lanes/Db/CallFlow.lean`), and read-only queries (`QueryM`) run `SERIALIZABLE READ ONLY`.
-  `Lanes/Db/`, `Lanes/Web/Store.lean`, `Lanes/Db/Counts.lean`, `Lanes/Services/Postgres/Sql.lean`,
+  `Lanes/Db/`, `Lanes/Db/CountsMetrics.lean`, `Lanes/Db/Counts.lean`, `Lanes/Services/Postgres/Sql.lean`,
   `Lanes/Services/Postgres/IO/Engine.lean`, `Lanes/Services/Postgres/IO/Core.lean`,
   `Lanes/Services/Postgres/IO/Database.lean`. Gates: `LanesTests/Axioms/Db.lean`,
   `LanesTests/Axioms/Services.lean`.

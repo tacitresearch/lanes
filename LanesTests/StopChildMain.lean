@@ -41,7 +41,7 @@ def run (drain_ms : Nat) (tls : Option TlsConfig := none) : IO Unit := do
     out.putStrLn line
     out.flush
   let backend : Cores.EffectBackend SlowQ SlowCmd String := {
-    State := Cores.Place
+    State := Runtime.LoopPlace
     openCore := pure
     driver := fun place => {
       query := fun _ _ q _ => nomatch q

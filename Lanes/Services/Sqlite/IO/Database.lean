@@ -9,7 +9,7 @@ public import Lanes.Services.Sqlite.IO.Session
 public import Lanes.Lib.Net.IO.Pool
 public import Lanes.Db.CallFlow
 public import Lanes.Db.MigrationText
-public import Lanes.Web.IO.Memory
+public import Lanes.Db.IO.Memory
 
 /-!
 SQLite as the store `main` chooses (`Http.WebStore`): `Sqlite.Database`, on a file or on a
@@ -473,41 +473,13 @@ def close (db : Database) : IO Unit := do
   | .ok t => discard <| IO.wait t
   | .error _ => pure ()
 
-/-- Run `call` off the core's thread (SQLite's C API blocks) and tell `onDone` what
-`Offloaded.classify` makes of it; `cancels` holds what cancels it. -/
-private def offload {E β : Type} (place : Http.Cores.Place)
-    (cancels : IO.Ref (Std.HashMap Http.ReqId (BaseIO Unit))) (id : Http.ReqId)
-    (call : Async (Outcome E β)) (onDone : Outcome E β → BaseIO Unit) : BaseIO Unit := do
-  let ran ← IO.mkRef (none : Option (Outcome E β))
-  let cancel ← place.offloadCancellable (do
-    match ← IO.wait (← call.asTask) with
-    | .ok outcome => ran.set (some outcome)
-    | .error _ => ran.set (some (.failed .unavailable))) fun told => do
-    cancels.modify (·.erase id)
-    onDone (Offloaded.classify (← ran.get) told)
-  cancels.modify (·.insert id cancel)
-
 /-- The store on `db`, of the tables `S`: a write to one of `liveTables` is announced. Call
-`db.prepareSchema` before serving. On a core's loop each call runs on an offload thread. -/
+`db.prepareSchema` before serving. On a core's loop each call runs on an offload thread via
+`Store.offloadBackend`. -/
 def store (db : Database) (S E : Type) [Tables S] (liveTables : List String := []) : Store S E where
   txn kind t := do return (← db.runDbM false t kind liveTables).map (·.1)
   query kind q := do return (← db.runDbM true q kind []).map (·.1)
   watch kind q := db.watchQuery q liveTables kind
-  onCores := {
-    State := Http.Cores.Place × IO.Ref (Std.HashMap Http.ReqId (BaseIO Unit))
-    openCore := fun place => return (place, ← IO.mkRef {})
-    driver := fun (place, cancels) => {
-      query := fun id _ q onDone =>
-        offload place cancels id (do return (← db.runDbM true q "query" []).map (·.1)) onDone
-      watchQuery := some fun id _ q onDone =>
-        offload place cancels id (db.watchQuery q liveTables "watch") onDone
-      txn := fun id _ (kind, t) onDone =>
-        offload place cancels id (do return (← db.runDbM false t kind liveTables).map (·.1)) onDone
-      cancel := fun id => do
-        if let some fn ← cancels.modifyGet fun m => (m[id]?, m.erase id) then fn
-      stop := do
-        let all ← cancels.modifyGet fun m => (m.toList, {})
-        for (_, fn) in all do fn } }
 
 def announcements (db : Database) : Announcements :=
   { listen := db.listen }

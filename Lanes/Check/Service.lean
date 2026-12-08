@@ -226,7 +226,7 @@ def changes {β : Type} (c : TxnM S E β) (s : State X S A R D) : List Change :=
 
 /-- The count after a commit of `c` on `s`: one more, unless its run wrote nothing and it
 announces nothing. Such a commit is none to a live query, and the stores count only the commits
-they announce (`Lanes/Web/IO/Memory.lean`, `runTxn`). -/
+they announce (`Lanes/Db/IO/Memory.lean`, `runTxn`). -/
 def counted {β : Type} (c : TxnM S E β) (s : State X S A R D) : Nat :=
   if wrote c (app.moment s) (ids s.nextId) 0 s.db || !(app.changes c s).isEmpty then s.commits + 1
   else s.commits

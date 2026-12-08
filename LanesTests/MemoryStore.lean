@@ -7,7 +7,7 @@ import Lanes.Testing
 import LanesTests.Memory
 
 /-!
-The store in memory (`Lanes/Web/IO/Memory.lean`): typed `DbM` transactions, queries, `watchQuery`,
+The store in memory (`Lanes/Db/IO/Memory.lean`): typed `DbM` transactions, queries, `watchQuery`,
 `runRawQuery`, schema declaration & drift rejection, non-monotonic `freshId` blocks, on-loop
 HTTP serving via `Router`, `Counts` tallies, and `Choice.of` parsing.
 -/

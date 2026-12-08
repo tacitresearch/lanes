@@ -11,12 +11,12 @@ Work in IO that a core's loop runs off its thread (issues #415, #555): the decis
 `Lanes/Web/IO/Cores.lean` performs, and their spec as a world (`World`, `step`). A call's work
 waits in one queue of the cores for one of a fixed set of threads, within one bound across the
 cores; what its waiter is told is `Told`, whatever the work returns. A request's `arrive` is one
-client (`classify`). `Lanes/Web/Http/OffloadSound.lean` proves it.
+client (`classify`). `Lanes/Runtime/OffloadSound.lean` proves it.
 -/
 
 @[expose] public section
 
-namespace Lanes.Http.Offload
+namespace Lanes.Runtime.Offload
 
 /-- The calls whose work waits or runs, counted across every core: one more is allowed while the
 server has not stopped and fewer than `max` are. -/
@@ -217,4 +217,4 @@ def World.StopsEntry (before after : World) : Prop :=
 def World.Stopped (w : World) : Prop :=
   w.stopped = true → w.pool.flying = []
 
-end Lanes.Http.Offload
+end Lanes.Runtime.Offload

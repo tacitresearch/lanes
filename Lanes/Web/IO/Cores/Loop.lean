@@ -6,6 +6,7 @@ module
 
 public import Lanes.Lib.Net.IO.Channel
 public import Lanes.Lib.TimerQueue
+public import Lanes.Runtime.IO.Socket
 public import Lanes.Web.Http.Streaming
 public import Lanes.Web.Http.Waiting
 public import Lanes.Web.IO.Cores.Types
@@ -29,7 +30,7 @@ public section
 
 namespace Lanes.Http.Cores
 
-open Lanes.Db
+open Lanes.Db Lanes.Runtime
 
 /-- A request of a connection: its generational handle, request sequence number, and answer kind. -/
 structure Who where
@@ -155,25 +156,7 @@ structure Core (α : Type) (up : Upgrade) where
   waker : UInt32
   holders : IO.Ref Nat
 
-/-- Write `bytes` after what waits. What the socket does not take waits; `none` if it is broken. -/
-def push (socket : UInt32) (out : ByteArray) (sent : Nat) (bytes : ByteArray) :
-    BaseIO (Option (ByteArray × Nat)) := do
-  if sent < out.size then
-    if sent > 0 && sent * 2 ≥ out.size then
-      return some (out.extract sent out.size ++ bytes, 0)
-    return some (out ++ bytes, sent)
-  let n ← Loop.write socket bytes 0
-  if n == Loop.broken then return none
-  return if n.toNat == bytes.size then some (.empty, 0) else some (bytes, n.toNat)
-
-def flush (socket : UInt32) (out : ByteArray) (sent : Nat) : BaseIO (Option (ByteArray × Nat)) := do
-  if out.size ≤ sent then return some (.empty, 0)
-  let n ← Loop.write socket out sent.toUSize
-  if n == Loop.broken then return none
-  let sent := sent + n.toNat
-  if sent ≥ out.size then return some (.empty, 0)
-  if sent * 2 ≥ out.size then return some (out.extract sent out.size, 0)
-  return some (out, sent)
+export Lanes.Runtime.Socket (push flush)
 
 private def take (slots : IO.Ref (Array Slot)) (socket : UInt32) : BaseIO Slot :=
   slots.modifyGet fun slots =>

@@ -19,7 +19,7 @@ after the stop or for a request that no longer waits; the sequences reach each k
 
 namespace LanesTests.Offload
 
-open Lanes.Http.Offload
+open Lanes.Runtime.Offload
 
 def max : Nat := 2
 def threads : Nat := 1
