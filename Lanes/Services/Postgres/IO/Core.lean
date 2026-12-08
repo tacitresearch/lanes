@@ -615,11 +615,13 @@ def Runner.start (pool : Pool) (source : Option Source := none) (counts : Option
         Loop.close loopFd
         break
       core.tick
+      let hasIdle := !(← core.poolState.get).idle.isEmpty
       let waitMs : UInt32 ← match ← core.wakeAt with
-        | none => pure 5000
+        | none => pure (if hasIdle then 20 else 5000)
         | some due =>
           let now ← IO.monoMsNow
-          pure (CallFlow.clampUInt32 (if due ≤ now then 0 else min (due - now) 1000))
+          let cap := if hasIdle then 20 else 1000
+          pure (CallFlow.clampUInt32 (if due ≤ now then 0 else min (due - now) cap))
       events ← Loop.wait loopFd events waitMs
       for i in [0:events.size / 8] do
         let ev := Loop.event events i.toUSize

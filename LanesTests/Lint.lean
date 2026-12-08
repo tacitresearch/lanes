@@ -193,7 +193,7 @@ def layerTests (root : System.FilePath) : IO (List (String × Bool)) := do
         && Layers.Package.all.all fun p => p.mayImport p),
     ("Layers.home?: Directory == Library == Layer with role-based verification siblings",
       Layers.home? "Lanes/Lib/Environment.lean" == some .lib
-        && Layers.home? "Lanes/Runtime/IO/Environment.lean" == some .web
+        && Layers.home? "Lanes/Runtime/IO/Environment.lean" == some .runtime
         && Layers.home? "Lanes/Web/Http/Basic.lean" == some .web
         && Layers.home? "Lanes/Db/DbM.lean" == some .db
         && Layers.home? "Lanes/Db/DbMModel.lean" == some .model

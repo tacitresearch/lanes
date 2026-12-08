@@ -223,8 +223,66 @@ def tallyAndWatch : IO (List (String × Bool)) := do
         && tIns.calls == 1 && tIns.attempts == 1 && tIns.committed == 1
         && tGet.calls == 1 && tGet.attempts == 1 && tGet.committed == 1) ]
 
+lanes_data schema PruneTestDb where
+  jobs : Int64 => Jobs.JobRow := Jobs.JobRow.tableCodec "prune_jobs"
+  keys : String => Keys.KeyEntry := Keys.KeyEntry.tableCodec "prune_keys"
+
+private def pruneTestQueue : Jobs.Queue String :=
+  { name := "prune_jobs", payload := Jobs.Payload.json }
+
+private def pruner : IO (List (String × Bool)) := do
+  let mig := Migration.ofOps "0001_prune"
+    [.createTable (Jobs.JobRow.tableCodec "prune_jobs").table,
+     .createTable (Keys.KeyEntry.tableCodec "prune_keys").table]
+  let counts ← Counts.new
+  let db ← Memory.Database.openMigrations [mig] (counts := some counts)
+  let _ ← db.declareSchema PruneTestDb.schema
+  let store := db.store PruneTestDb String
+  let now ← Clock.wallMs
+  let oldMs := Int64.ofNat (now - 10_000)
+  let recentMs := Int64.ofNat (now + 60_000)
+  -- Seed one old done job, one old pending job, one old key, and one recent key.
+  let seeded ← (store.txn "seed" (do
+    discard <| PruneTestDb.jobsRef.insert {
+      id := 1, key := "done-old", work := "\"a\"", status := Jobs.Status.done.code
+      attempts := 1, due_ms := oldMs, lease := 0 }
+    discard <| PruneTestDb.jobsRef.insert {
+      id := 2, key := "pend-old", work := "\"b\"", status := Jobs.Status.pending.code
+      attempts := 0, due_ms := oldMs, lease := 0 }
+    discard <| PruneTestDb.keysRef.insert {
+      key := "key-old", requestHash := "h1", answer := "r1", created_at_ms := oldMs }
+    discard <| PruneTestDb.keysRef.insert {
+      key := "key-new", requestHash := "h2", answer := "r2", created_at_ms := recentMs }
+    pure ())).block
+  let p ← Pruner.start store [
+    PruneTask.jobs pruneTestQueue PruneTestDb.jobsRef
+      (name := "prune.jobs") (interval_ms := 20) (retention_ms := 1000),
+    PruneTask.keys PruneTestDb.keysRef
+      (name := "prune.keys") (interval_ms := 20) (retention_ms := 1000)
+  ] (runImmediately := true)
+  -- Wait briefly for at least one prune pass, then stop promptly.
+  let mut pruned := false
+  for _ in [0:40] do
+    let snap ← (store.query "check" (do
+      let j1 ← PruneTestDb.jobsRef.get 1
+      let j2 ← PruneTestDb.jobsRef.get 2
+      let k1 ← PruneTestDb.keysRef.get "key-old"
+      let k2 ← PruneTestDb.keysRef.get "key-new"
+      pure (j1.isNone && j2.isSome && k1.isNone && k2.isSome))).block
+    if snap == .ok true then
+      pruned := true
+      break
+    IO.sleep 25
+  p.stop.block
+  db.close
+  let cJobs := (← counts.read).get "prune.jobs"
+  let cKeys := (← counts.read).get "prune.keys"
+  return [
+    ("db pruner: Pruner.start deletes old terminal jobs and old keys, preserves pending jobs and recent keys, and stops cleanly",
+      seeded == .ok () && pruned && cJobs.committed ≥ 1 && cKeys.committed ≥ 1) ]
+
 def live : IO (List (String × Bool)) :=
-  return (← tables) ++ (← ids) ++ (← served) ++ (← tallyAndWatch)
+  return (← tables) ++ (← ids) ++ (← served) ++ (← tallyAndWatch) ++ (← pruner)
 
 def naming : String := "a database"
 

@@ -99,6 +99,7 @@ public import Lanes.Db.Backend
 public import Lanes.Db.IO.Backend
 public import Lanes.Db.IO.Counts
 public import Lanes.Db.IO.Memory
+public import Lanes.Db.IO.Prune
 public import Lanes.Web.Http.Ops
 public import Lanes.Web.Http.Proxy
 public import Lanes.Web.Http.ReadRequest
