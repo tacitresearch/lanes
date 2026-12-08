@@ -370,6 +370,90 @@ theorem forall_routes_auth_pure (router : Router Q Cmd Ext E) (req : Request)
     cases hreq
     rfl
 
+/-- **Protected-route isolation (`Router.forall_protected_routes`)**: if every endpoint matching
+`req` (directly or via `HEAD → GET`) requires auth and rejects `req`'s credentials, then
+`(router.decide req).isPure = true` (zero DB/crypto/HTTP/WS/extension effects), regardless of
+request body size (oversized bodies are already rejected with `413` before auth). -/
+theorem forall_protected_routes (router : Router Q Cmd Ext E) (req : Request)
+    (hroutes : ∀ ep ∈ router.endpoints, ∀ r,
+      (r = router.normalizeReq req ∨ (req.method = .head ∧ r = { router.normalizeReq req with method := .get })) →
+      ep.matchesReq r = true →
+      ep.policy.auth = .required ∧ ep.verifyOk r = false) :
+    (router.decide req).isPure = true := by
+  refine forall_routes router req (fun e => e.isPure = true) (fun _ => rfl)
+    (fun f e h => by rw [RouteEff.mapResponse_isPure]; exact h) ?_
+  intro ep hmem eff hrun
+  have hstep : ∀ r, (r = router.normalizeReq req ∨
+      (req.method = .head ∧ r = { router.normalizeReq req with method := .get })) →
+      ep.run router.proxy r = some eff → eff.isPure = true := by
+    intro r hr hrun'
+    have hm : ep.matchesReq r = true := by
+      rw [← ep.run_some_iff router.proxy, hrun']; rfl
+    obtain ⟨hauth, hv⟩ := hroutes ep hmem r hr hm
+    cases hlim : ep.policy.maxBodyBytes with
+    | none =>
+      have hreq := ep.run_requires_auth router.proxy r hm hauth hv (fun _ h => by simp [hlim] at h)
+      rw [hrun'] at hreq; cases hreq; rfl
+    | some limit =>
+      by_cases hbig : limit < r.body.size
+      · have hreq := ep.run_maxBody router.proxy r limit hm hlim hbig
+        rw [hrun'] at hreq; cases hreq; rfl
+      · have hreq := ep.run_requires_auth router.proxy r hm hauth hv
+          (fun _ h => by rw [hlim, Option.some.injEq] at h; subst h; exact Nat.le_of_not_lt hbig)
+        rw [hrun'] at hreq; cases hreq; rfl
+  rcases hrun with hdirect | ⟨hhead, hget⟩
+  · exact hstep (router.normalizeReq req) (.inl rfl) hdirect
+  · exact hstep { router.normalizeReq req with method := .get } (.inr ⟨hhead, rfl⟩) hget
+
+/-- **Mutating-route CSRF enforcement (`Router.forall_mutating_routes`)**: for any mutating
+request (`req.method.isMutating = true`), if every endpoint matching `router.normalizeReq req`
+either requires auth and rejects `req`'s credentials, or enforces CSRF (`policy.csrf = true`)
+and fails `csrfOk`, then `(router.decide req).isPure = true` (zero DB/crypto/HTTP/WS/extension
+effects), regardless of body size or auth status. -/
+theorem forall_mutating_routes (router : Router Q Cmd Ext E) (req : Request)
+    (hmut : req.method.isMutating = true)
+    (hroutes : ∀ ep ∈ router.endpoints,
+      ep.matchesReq (router.normalizeReq req) = true →
+      (ep.policy.auth = .required ∧ ep.verifyOk (router.normalizeReq req) = false) ∨
+      (ep.policy.csrf = true ∧ ep.csrfOk (router.normalizeReq req) = false)) :
+    (router.decide req).isPure = true := by
+  refine forall_routes router req (fun e => e.isPure = true) (fun _ => rfl)
+    (fun f e h => by rw [RouteEff.mapResponse_isPure]; exact h) ?_
+  intro ep hmem eff hrun
+  have hdirect : ep.run router.proxy (router.normalizeReq req) = some eff := by
+    rcases hrun with hd | ⟨hhead, _⟩
+    · exact hd
+    · simp [hhead, Method.isMutating] at hmut
+  let r := router.normalizeReq req
+  have hrmut : r.method.isMutating = true := by
+    simpa [r, Router.normalizeReq, TrailingSlashPolicy.normalize] using hmut
+  have hm : ep.matchesReq r = true := by
+    rw [← ep.run_some_iff router.proxy, hdirect]; rfl
+  have hbodyOrPure : (∀ limit, ep.policy.maxBodyBytes = some limit → r.body.size ≤ limit) ∨
+      eff.isPure = true := by
+    cases hlim : ep.policy.maxBodyBytes with
+    | none => exact .inl fun _ h => by simp at h
+    | some limit =>
+      by_cases hbig : limit < r.body.size
+      · have hreq := ep.run_maxBody router.proxy r limit hm hlim hbig
+        rw [hdirect] at hreq; cases hreq; exact .inr rfl
+      · exact .inl fun _ h => by
+          cases h; exact Nat.le_of_not_lt hbig
+  rcases hbodyOrPure with hbody | hpure
+  · rcases hroutes ep hmem hm with ⟨hauth, hv⟩ | ⟨hcsrf, hfail⟩
+    · have hreq := ep.run_requires_auth router.proxy r hm hauth hv hbody
+      rw [hdirect] at hreq; cases hreq; rfl
+    · by_cases hneed : ep.policy.auth = .required ∧ ep.verifyOk r = false
+      · have hreq := ep.run_requires_auth router.proxy r hm hneed.1 hneed.2 hbody
+        rw [hdirect] at hreq; cases hreq; rfl
+      · have hauth : ep.policy.auth = .required → ep.verifyOk r = true := fun ha => by
+          cases hv : ep.verifyOk r with
+          | true => rfl
+          | false => exact absurd ⟨ha, hv⟩ hneed
+        have hreq := ep.run_enforces_csrf router.proxy r hm hcsrf hrmut hfail hbody hauth
+        rw [hdirect] at hreq; cases hreq; rfl
+  · exact hpure
+
 end Router
 
 /-! ## Shared CSRF, anonymous CSRF, prefix stripping, and rate-limit policy soundness -/

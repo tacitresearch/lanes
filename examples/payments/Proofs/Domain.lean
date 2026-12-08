@@ -85,32 +85,6 @@ theorem first_keeps :
   simp only [ShopDb.schema, List.mem_cons, List.not_mem_nil, or_false] at ht
   rcases ht with rfl | rfl | rfl <;> decide
 
-private theorem dbm_run_bind {eff : Effect} {S E α β : Type} [Tables S] :
-    (t : DbM eff S E α) → (f : α → DbM eff S E β) → (m : Moment) → (ids : Nat → Int64) →
-    (i : Nat) → (db : S) →
-    (DbM.bind t f).run m ids i db =
-      match t.run m ids i db with
-      | .error e => .error e
-      | .ok (a, db', i') => (f a).run m ids i' db'
-  | .pure _, _, _, _, _, _ => rfl
-  | .abort _, _, _, _, _, _ => rfl
-  | .moment k, f, m, ids, i, db => dbm_run_bind (k m) f m ids i db
-  | .freshIdK _ k, f, m, ids, i, db => dbm_run_bind (k (ids i)) f m ids (i + 1) db
-  | .read op k, f, m, ids, i, db => dbm_run_bind (k (op.eval db)) f m ids i db
-  | .write _ op k, f, m, ids, i, db => dbm_run_bind (k (op.eval db).1) f m ids i (op.eval db).2
-  | .bothK _ l r k, f, m, ids, i, db => by
-    simp only [DbM.bind, DbM.run]
-    cases hl : l.run m ids i db with
-    | error e => rfl
-    | ok resl =>
-      rcases resl with ⟨a, db₁, i₁⟩
-      simp only []
-      cases hr' : r.run m ids i₁ db₁ with
-      | error e => simp only []
-      | ok resr =>
-        rcases resr with ⟨b, db₂, i₂⟩
-        exact dbm_run_bind (k (a, b)) f m ids i₂ db₂
-
 /-- Replaying `placeOrder` under the same idempotency key and `(order, amount)` returns the
 recorded `Reply` without mutating the database. -/
 theorem placeOrder_idempotent (key : String) (order amount : Int64)
@@ -118,7 +92,7 @@ theorem placeOrder_idempotent (key : String) (order amount : Int64)
     (h : (placeOrder key order amount).run m ids i db = .ok (r, db', i')) :
     (placeOrder key order amount).run m' ids' i₂ db' = .ok (r, db', i₂) := by
   unfold placeOrder at h ⊢
-  rw [DbM.bind_eq, dbm_run_bind] at h ⊢
+  rw [DbM.bind_eq, DbM.run_bind] at h ⊢
   cases h1 : (placed.onceM key (placeHash order amount)
       (do let now_ms ← DbM.nowMs; addOrder now_ms order amount)
       (.keyPayloadMismatch key)).run m ids i db with
@@ -141,7 +115,7 @@ theorem placeOrder_payload_mismatch (key : String) (order amount order' amount' 
     (h : (placeOrder key order amount).run m ids i db = .ok (r, db', i')) :
     (placeOrder key order' amount').run m' ids' i₂ db' = .error (.keyPayloadMismatch key) := by
   unfold placeOrder at h ⊢
-  rw [DbM.bind_eq, dbm_run_bind] at h ⊢
+  rw [DbM.bind_eq, DbM.run_bind] at h ⊢
   cases h1 : (placed.onceM key (placeHash order amount)
       (do let now_ms ← DbM.nowMs; addOrder now_ms order amount)
       (.keyPayloadMismatch key)).run m ids i db with
