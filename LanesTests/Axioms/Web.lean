@@ -647,6 +647,12 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Http.Serving.step_ended_drops' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Serving.step_ended_drops
 
+/-- info: 'Lanes.Http.Serving.step_ended' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Serving.step_ended
+
+/-- info: 'Lanes.Http.Serving.step_lost' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Serving.step_lost
+
 /-- info: 'Lanes.Http.Serving.step_closed_drops' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Serving.step_closed_drops
 
