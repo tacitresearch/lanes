@@ -55,8 +55,8 @@ structure Request where
   /-- The headers, with lowercase names, in order. -/
   headers : List (String × String) := []
   body : ByteArray := .empty
-  /-- When the server read the request, on the wall clock. A request that streams has the time
-  of each piece and of each pull. `Http.RouterLoopback` gives its own time. -/
+  /-- When the server read the request, on the wall clock. Each pull of a response that streams has
+  its own time. `Http.RouterLoopback` gives its own time. -/
   arrived_ms : Nat := 0
   /-- Direct TCP peer address of the incoming connection, if known. Never populated from
   `X-Forwarded-For`; resolve client IPs through `TrustedProxyConfig.resolveClient`. -/

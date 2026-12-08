@@ -88,8 +88,7 @@ def ServerConfig.perCoreMaxPending (config : ServerConfig) (cores : Nat) : Nat :
   if config.gate.maxPending == 0 then 0
   else min config.gate.maxPending (max (max 1 config.gateMinPerCore) (config.gate.maxPending / max 1 cores))
 
-/-- A connection's limits; the server hands no request on by its head (`Conn.Config.streams`), so
-any answer may stream. -/
+/-- A connection's limits. -/
 def ServerConfig.conn (config : ServerConfig) : Conn.Config where
   limits := { config.limits with body_max := config.maxBodyBytes }
   inflight_max := config.inflight_max

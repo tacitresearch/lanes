@@ -8,11 +8,8 @@ public import Lanes.Web.Http.ReadRequest
 public import Lanes.Web.Http.WireSpec
 
 /-!
-Streamed bodies: the system is handed a request that streams by its head, then each piece of its
-body, and is asked for each part of its response (`Conn.Action.piece`, `Conn.Action.pull`).
+Streamed responses: the system is asked for each part of its response (`Conn.Action.pull`).
 
-- A **piece** is answered to say the system has taken it: `503` asks for it again later, any
-  other status of 300 or more refuses the rest of the body.
 - A **pull** is answered with a part (`Response.part`), with nothing yet (`Response.nothing`), or
   with the end (`Response.finished`).
 -/
@@ -85,7 +82,7 @@ def nothing : Response := {}
 /-- An answer to a pull: the response ends. -/
 def finished : Response := { status := 204 }
 
-/-- An answer to a piece: taken. -/
+/-- An answer to what was handed on (a WebSocket message): taken. -/
 def taken : Response := { status := 204 }
 
 end Response
