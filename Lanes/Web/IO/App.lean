@@ -75,9 +75,7 @@ close the store on exit. -/
 def withStore {S E : Type} [Db.Tables S]
     (appName : String) (schema : Db.Schema)
     (args : List String) (conninfo : String)
-    (stores : List (StoreBackend S E))
-    (liveTables : List String := schema.map (·.name))
-    (cores : Nat)
+    (stores : List (StoreBackend S E)) (liveTables : List String) (cores : Nat)
     (body : Db.Choice → List String → Db.Store S E → Db.Announcements → Db.Counts → IO UInt32) :
     IO UInt32 := do
   let fail (ps : List String) : IO UInt32 := do
