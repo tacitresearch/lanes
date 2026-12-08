@@ -88,7 +88,7 @@ structure World where
 
 def key (w : World) :=
   ((w.conn.buffer, w.conn.pos, w.conn.need, w.conn.seen, w.conn.slots, w.conn.written, w.conn.reading,
-      w.conn.closed, w.conn.stage, w.conn.since_ms, w.conn.continued, w.conn.inflow, w.conn.unsent),
+      w.conn.closed, w.conn.stage, w.conn.since_ms, w.conn.continued, w.conn.unsent),
     (w.now, w.read, w.ended, w.stopped, w.submitted.map (·.1), w.answered, w.twice, w.stranger),
     (w.out, w.stray, w.pieced, w.overdue, w.wasFull, w.waited))
 
@@ -100,7 +100,7 @@ def perform (w : World) : Action → World
   | .interim seq _ => { w with out := w.out ++ [.interim seq] }
   | .write seq bytes => { w with out := w.out ++ [.write seq bytes] }
   | .close => { w with out := w.out ++ [.close] }
-  | .begin .. | .piece .. | .pull .. | .part .. | .abort .. => { w with stray := true }
+  | .pull .. | .part .. => { w with stray := true }
 
 /-- The connection reads the body of a request whose head is whole and asks for `100 Continue`. -/
 def awaitsContinue (c : Conn) : Bool :=
@@ -252,26 +252,26 @@ def steps (c : Conn) (events : List Event) : Conn × List Action :=
 the stream of events it opened is at the front it is still read: what comes is dropped, and the
 client leaving ends the stream with its last chunk and closes. -/
 def hangUp : Bool :=
-  let cfg : Config := { streams := some (·.path == ["ev"]) }
+  let cfg : Config := {}
   let (c, opened) := ({} : Conn).step cfg 0
     (.received "GET /ev HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n".toUTF8)
-  let (c, _) := c.step cfg 0 (.responded 0 Response.events)
+  let (c, _) := c.step cfg 0 (.answered 0 Response.events)
   let watched := !c.reading && c.watching && c.wantsInput cfg
   let (c', more) := c.step cfg 0 (.received "GET /a HTTP/1.1\r\n\r\n".toUTF8)
   let (c'', ended) := c'.step cfg 0 .ended
-  opened.any (· matches .begin 0 _) && watched && more.isEmpty && c'.buffer == c.buffer
+  opened.any (· matches .submit 0 _) && watched && more.isEmpty && c'.buffer == c.buffer
     && ended.contains (.write 0 lastChunk) && ended.getLast? == some .close && c''.closed
     && !c''.wantsInput cfg
 
-/-- The server stops while a request that streams waits for its answer; the answer then opens a
+/-- The server stops while a request waits for its answer; the answer then opens a
 stream, which ends at once: of events, its head and its last chunk, of bytes, cut short. Neither
 pulls the system, and the connection closes. -/
 def stopThenStream : Bool :=
-  let cfg : Config := { streams := some fun r => r.path == ["ev"] || r.path == ["dl"] }
+  let cfg : Config := {}
   let answer (path : String) (r : Response) :=
     let (c, _) := ({} : Conn).step cfg 0 (.received s!"GET /{path} HTTP/1.1\r\nHost: h\r\n\r\n".toUTF8)
     let (c, _) := c.step cfg 0 .stop
-    c.step cfg 0 (.responded 0 r)
+    c.step cfg 0 (.answered 0 r)
   let noPull (actions : List Action) := !actions.any (· matches .pull ..)
   let (evs, evActions) := answer "ev" Response.events
   let (dl, dlActions) := answer "dl" Response.stream

@@ -14,7 +14,7 @@ namespace Lanes.Http
 
 open Lanes.Db
 
-universe u v
+universe u v r
 
 /-! ## Typed endpoints, mounted sub-routers, and unified `Router` -/
 
@@ -31,60 +31,11 @@ structure Endpoint (Q : Type → Type u) (Cmd : Type → Type v) (U : Type)
 
 namespace Endpoint
 
-/-- General route returning `RouteResult` (supports `.response`, `.stream`, `.streamPull`). -/
-def effResult {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env α β : Type}
-    (name : String) (route : TypedRoute α β) (policy : RoutePolicy := {})
-    (handle : α → β → Ctx U Env → RouteProgram Q Cmd Ext E (RouteResult Ext)) :
-    Endpoint Q Cmd U Ext E Env where
-  name := name
-  method := route.method
-  policy := policy
-  matchPath segs := (route.matchPath? segs).isSome
-  match? req := (route.match? req).map fun (a, eb) ctx _ =>
-    match eb with
-    | .ok b => handle a b ctx
-    | .error msg => .done (.response (Http.formatError ctx.request 400 msg))
-
-/-- Authenticated route returning `RouteResult`. -/
-def effAuthResult {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env α β : Type}
-    (name : String) (route : TypedRoute α β) (policy : RoutePolicy := { auth := .required })
-    (handle : α → β → Ctx U Env → AuthenticatedAs U → RouteProgram Q Cmd Ext E (RouteResult Ext)) :
-    Endpoint Q Cmd U Ext E Env where
-  name := name
-  method := route.method
-  policy := { policy with auth := .required }
-  matchPath segs := (route.matchPath? segs).isSome
-  match? req := (route.match? req).map fun (a, eb) ctx auth =>
-    match auth, eb with
-    | some me, .ok b => handle a b ctx me
-    | some _, .error msg => .done (.response (Http.formatError ctx.request 400 msg))
-    | none, _ => .done (.response (Http.formatError ctx.request 401 "unauthorized"))
-
-/-- Role-narrowed authenticated route returning `RouteResult`. -/
-def effRoleResult {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env Role α β : Type}
-    (name : String) (route : TypedRoute α β) (narrow : U → Option Role)
-    (policy : RoutePolicy := { auth := .required })
-    (handle : α → β → Ctx U Env → AuthenticatedAs Role → RouteProgram Q Cmd Ext E (RouteResult Ext)) :
-    Endpoint Q Cmd U Ext E Env where
-  name := name
-  method := route.method
-  policy := { policy with auth := .required }
-  authz u := (narrow u).isSome
-  matchPath segs := (route.matchPath? segs).isSome
-  match? req := (route.match? req).map fun (a, eb) ctx auth =>
-    match auth, eb with
-    | some me, .ok b =>
-      match me.narrow narrow with
-      | some roleAuth => handle a b ctx roleAuth
-      | none => .done (.response (Http.formatError ctx.request 403 "forbidden"))
-    | some _, .error msg => .done (.response (Http.formatError ctx.request 400 msg))
-    | none, _ => .done (.response (Http.formatError ctx.request 401 "unauthorized"))
-
 /-- General route (optional auth). Malformed typed query parameters automatically return
-`400` via `formatError`. -/
+`400` via `formatError`. `handle` finishes with a `Response` or a `RouteResult` (`RouteEnd`). -/
 def eff {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env α β : Type}
-    (name : String) (route : TypedRoute α β) (policy : RoutePolicy := {})
-    (handle : α → β → Ctx U Env → RouteProgram Q Cmd Ext E Response) :
+    {R : Type r} [RouteEnd Ext R] (name : String) (route : TypedRoute α β) (policy : RoutePolicy := {})
+    (handle : α → β → Ctx U Env → RouteProgram Q Cmd Ext E R) :
     Endpoint Q Cmd U Ext E Env where
   name := name
   method := route.method
@@ -92,55 +43,58 @@ def eff {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U
   matchPath segs := (route.matchPath? segs).isSome
   match? req := (route.match? req).map fun (a, eb) ctx _ =>
     match eb with
-    | .ok b => (handle a b ctx).map .response
+    | .ok b => (handle a b ctx).map RouteEnd.toResult
     | .error msg => .done (.response (Http.formatError ctx.request 400 msg))
 
-/-- Authenticated route: `handle` receives `AuthenticatedAs U`. -/
+/-- Authenticated route: `handle` receives `AuthenticatedAs U`. The endpoint's auth is
+`.required` whatever `policyExceptAuth.auth` says. -/
 def effAuth {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env α β : Type}
-    (name : String) (route : TypedRoute α β) (policy : RoutePolicy := { auth := .required })
-    (handle : α → β → Ctx U Env → AuthenticatedAs U → RouteProgram Q Cmd Ext E Response) :
+    {R : Type r} [RouteEnd Ext R] (name : String) (route : TypedRoute α β) (policyExceptAuth : RoutePolicy := {})
+    (handle : α → β → Ctx U Env → AuthenticatedAs U → RouteProgram Q Cmd Ext E R) :
     Endpoint Q Cmd U Ext E Env where
   name := name
   method := route.method
-  policy := { policy with auth := .required }
+  policy := { policyExceptAuth with auth := .required }
   matchPath segs := (route.matchPath? segs).isSome
   match? req := (route.match? req).map fun (a, eb) ctx auth =>
     match auth, eb with
-    | some me, .ok b => (handle a b ctx me).map .response
+    | some me, .ok b => (handle a b ctx me).map RouteEnd.toResult
     | some _, .error msg => .done (.response (Http.formatError ctx.request 400 msg))
     | none, _ => .done (.response (Http.formatError ctx.request 401 "unauthorized"))
 
 /-- Parameterless route (`TypedRoute Unit Unit`): `handle` takes `ctx` directly. -/
 @[simp] def on {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env : Type}
-    (name : String) (route : TypedRoute Unit Unit) (policy : RoutePolicy := {})
-    (handle : Ctx U Env → RouteProgram Q Cmd Ext E Response) :
+    {R : Type r} [RouteEnd Ext R] (name : String) (route : TypedRoute Unit Unit) (policy : RoutePolicy := {})
+    (handle : Ctx U Env → RouteProgram Q Cmd Ext E R) :
     Endpoint Q Cmd U Ext E Env :=
   eff name route policy fun () () ctx => handle ctx
 
-/-- Parameterless authenticated route (`TypedRoute Unit Unit`): `handle` takes `ctx` and `me` directly. -/
+/-- Parameterless authenticated route (`TypedRoute Unit Unit`): `handle` takes `ctx` and `me`
+directly. The endpoint's auth is `.required` whatever `policyExceptAuth.auth` says. -/
 @[simp] def onAuth {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env : Type}
-    (name : String) (route : TypedRoute Unit Unit) (policy : RoutePolicy := { auth := .required })
-    (handle : Ctx U Env → AuthenticatedAs U → RouteProgram Q Cmd Ext E Response) :
+    {R : Type r} [RouteEnd Ext R] (name : String) (route : TypedRoute Unit Unit) (policyExceptAuth : RoutePolicy := {})
+    (handle : Ctx U Env → AuthenticatedAs U → RouteProgram Q Cmd Ext E R) :
     Endpoint Q Cmd U Ext E Env :=
-  effAuth name route policy fun () () ctx me => handle ctx me
+  effAuth name route policyExceptAuth fun () () ctx me => handle ctx me
 
 /-- Role-narrowed authenticated route: narrows `U → Option Role` (enforcing `403` via
-`guard` when `narrow u = none`) and passes `AuthenticatedAs Role` to `handle`. -/
+`guard` when `narrow u = none`) and passes `AuthenticatedAs Role` to `handle`. The endpoint's
+auth is `.required` whatever `policyExceptAuth.auth` says. -/
 def effRole {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env Role α β : Type}
-    (name : String) (route : TypedRoute α β) (narrow : U → Option Role)
-    (policy : RoutePolicy := { auth := .required })
-    (handle : α → β → Ctx U Env → AuthenticatedAs Role → RouteProgram Q Cmd Ext E Response) :
+    {R : Type r} [RouteEnd Ext R] (name : String) (route : TypedRoute α β) (narrow : U → Option Role)
+    (policyExceptAuth : RoutePolicy := {})
+    (handle : α → β → Ctx U Env → AuthenticatedAs Role → RouteProgram Q Cmd Ext E R) :
     Endpoint Q Cmd U Ext E Env where
   name := name
   method := route.method
-  policy := { policy with auth := .required }
+  policy := { policyExceptAuth with auth := .required }
   authz u := (narrow u).isSome
   matchPath segs := (route.matchPath? segs).isSome
   match? req := (route.match? req).map fun (a, eb) ctx auth =>
     match auth, eb with
     | some me, .ok b =>
       match me.narrow narrow with
-      | some roleAuth => (handle a b ctx roleAuth).map .response
+      | some roleAuth => (handle a b ctx roleAuth).map RouteEnd.toResult
       | none => .done (.response (Http.formatError ctx.request 403 "forbidden"))
     | some _, .error msg => .done (.response (Http.formatError ctx.request 400 msg))
     | none, _ => .done (.response (Http.formatError ctx.request 401 "unauthorized"))

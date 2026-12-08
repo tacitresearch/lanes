@@ -329,8 +329,7 @@ private def sqlOpHasAnyOf : SqlOp → Bool
     s.conds.any (·.2 matches .anyOf _) || sqlWhereHasAnyOf s.where_
   | .updateWhere _ conds _ _ extra | .deleteWhere _ conds _ extra =>
     conds.any (·.2 matches .anyOf _) || sqlWhereHasAnyOf extra
-  | .get .. | .insert .. | .upsert .. | .update .. | .patch .. | .delete ..
-  | .rawRead .. => false
+  | .get .. | .insert .. | .upsert .. | .update .. | .patch .. | .delete .. => false
 
 private def sqlOpSql (o : SqlOp) (trackLive : Bool := false) : Build String :=
   match o with
@@ -398,9 +397,6 @@ private def sqlOpSql (o : SqlOp) (trackLive : Bool := false) : Build String :=
     let parts ← richWhereParts t "" conds extraWhere
     let retClause := if returning || trackLive then columnList t else "1"
     return s!"DELETE FROM {quote t.name}{whereClause parts} RETURNING {retClause}"
-  | .rawRead _ sql params => do
-    for v in params do discard <| arg v
-    return sql
 
 /-- Compiled SQLite statement for a valid `SqlOp`. -/
 @[no_expose] def sqlOpStatement (o : SqlOp) (trackLive : Bool := false) : Statement :=
@@ -503,14 +499,6 @@ def exactSum (hi lo : Int64) : Option Int64 :=
       (rows.toList.mapM (decodeRow t)).map fun rs => (.count rs.length, sortByPk t rs)
     else
       some (.count rows.size, [])
-  | .rawRead .. =>
-    let decoded := rows.toList.map fun row =>
-      row.toList.map fun
-        | .null => Db.Value.null
-        | .int i => Db.Value.int i
-        | .blob b => Db.Value.bytes b
-        | .text s => Db.Value.text s
-    some (.rows decoded, [])
 
 /-- Classify and decode a SQLite answer for a `SqlOp`. -/
 def replySqlOp {E A : Type} (o : SqlOp) (trackLive : Bool) (r : Answer) :

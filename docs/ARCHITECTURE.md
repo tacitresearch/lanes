@@ -56,7 +56,7 @@ A request to a web application takes this path on per-core loops, as in what `la
 4. Each ask of the program is an effect of `Serving.step`, which the core's shell performs
    (`Lanes/Web/IO/Router/Serve.lean`): a query, live query or transaction runs on the core's
    `Db.Driver` under the request's id, at the `Moment` the core reads (wall clock and seed);
-   password hashing, outbound HTTP, large random reads, and `Ext` effects run off the core
+   `Ext` effects run off the core
    (`Cores.Place.offloadCancellable`). `Http.Loopback` and `Check.Service` fold the same program
    (`Db.Program.Of.fold`).
 5. The store draws fresh row ids lazily via `DbM.freshId` from sequence blocks (memoized per
@@ -64,8 +64,7 @@ A request to a web application takes this path on per-core loops, as in what `la
 6. The store runs the `DbM` computation on PostgreSQL at `SERIALIZABLE` (or `SERIALIZABLE READ ONLY`
    for `QueryM`), on a connection of the core's own slice of the pool (`Typed.coreSlice`), each
    attempt a `Postgres.Typed.DbMLiveStage` that sends `DbM.both` as 1-RTT pipelined batches.
-   Read-only queries (`QueryM`) carry no write constructors by type; standalone read-only SQL
-   (`RawQuery`, `Lanes/Db/RawSql.lean`) stays outside `DbM`.
+   Read-only queries (`QueryM`) carry no write constructors by type.
 7. The store's `Db.Outcome` (`.ok`, `.aborted`, `.failed`, or `.unknown`) resumes the program,
    and its answer goes to the gate (`Gate.Pending.receive`). A call that `.failed` or `.aborted`
    did nothing, and one whose outcome is `.unknown` may have committed: routes distinguish the

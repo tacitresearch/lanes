@@ -306,12 +306,6 @@ def replyTests : List (String × Bool) :=
             [{ columns := ["a"], rows := [[some "1"]], tag := "SELECT 1" },
              { columns := ["b"], rows := [[some "2"]], tag := "SELECT 1" }])]
         && c.status == .inTx),
-    ("postgres: SqlOp.rawRead compiles parameterized statement and decodes rows",
-      let op := Db.SqlOp.rawRead ["t"] "SELECT id, name FROM t WHERE id > $1" [.int 5]
-      let st := Sql.sqlOpStatement op
-      let decoded := Sql.replySqlOp (E := String) (A := Unit) op (.rows { columns := ["id", "name"], rows := [[some "7", some "alice"]], tag := "SELECT 1" })
-      st == { sql := "SELECT id, name FROM t WHERE id > $1", params := [some "5"], prepare := true }
-        && (match decoded with | .ok (.rows [[.text "7", .text "alice"]]) => true | _ => false)),
     ("postgres: a pool of 10 with a runner of 1 gives 4 cores 3, 2, 2 and 2, and is refused for 10 cores or a runner of 0",
       (List.range 4).map (Typed.coreSlice 10 1 4) == [3, 2, 2, 2]
         && Typed.sliceProblem 10 1 9 == none && (Typed.sliceProblem 10 1 10).isSome
@@ -433,24 +427,11 @@ def scriptTests : List (String × Bool) :=
   let files := [("0001_a.sql", "CREATE TABLE a (id bigint);\n"), ("0002_b.sql", "CREATE TABLE b (id bigint);\n")]
   let (ran, ranErrors) := Script.run (answer .rollback) (Typed.migrateOnce files)
   let (lost, lostErrors) := Script.run (answer bad) (Typed.migrateOnce files)
-  let q : Db.RawQuery Unit String String :=
-    { tables := ["t"], sql := "SELECT v FROM t", decode := fun | [[.text v]] => .ok v | _ => .error "one cell"
-      spec := fun _ => .ok "" }
-  let read := Request.beginThen .serializableReadOnly (Sql.sqlOpStatement q.toSqlOp)
-  let rows (r : Request) : Reply :=
-    if r == read then .rows { columns := ["v"], rows := [[some "x"]] }
-    else if r == .commit then .committed else .rolledBack
-  let empty (r : Request) : Reply := if r == read then .rows { columns := ["v"] } else rows r
   [ ("postgres script: migrateOnce takes the advisory lock first and gives it back last",
       ranErrors.isEmpty && ran.head? == some lock && ran.getLast? == some unlock
         && ran.contains .commit),
     ("postgres script: a migration whose connection is lost is a problem, and the lock is still asked back",
-      !lostErrors.isEmpty && lost.getLast? == some unlock && !lost.contains .commit),
-    ("postgres script: a raw query commits what its rows decode to, and rolls back rows that do not decode",
-      Script.run rows (Typed.rawQuery q) == ([read, .commit], .committed "x")
-        && Script.run empty (Typed.rawQuery q) == ([read, .rollback], .refused "one cell")),
-    ("postgres script: a raw query whose SQL is empty is refused unsent",
-      (Script.run rows (Typed.rawQuery { q with sql := "" })).1 == []) ]
+      !lostErrors.isEmpty && lost.getLast? == some unlock && !lost.contains .commit) ]
 
 /-- A server that never proves it knows the password: `AuthenticationOk` at once, which is
 `trust`, or a request for MD5 or a cleartext password, any of which an impostor on the path can

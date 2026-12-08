@@ -133,11 +133,6 @@ def prepareSchema (db : Database) (schema : Schema) (liveTables : List String :=
   | .ok false | .failed _ | .unknown _ => return [s!"cannot create {Live.table}"]
   | .aborted e => nomatch e
 
-/-- Execute a standalone read-only `RawQuery` inside a `SERIALIZABLE READ ONLY` transaction. -/
-def runRawQuery (db : Database) {Db E α : Type} (q : RawQuery Db E α)
-    (kind : String := "rawQuery") : Async (Outcome E α) :=
-  db.attempt (Typed.rawQuery q) kind
-
 /-- The store on `db`, of the tables `S`: a write to one of `liveTables` is announced to
 `lanes_announced` inside its `SERIALIZABLE` transaction, before `COMMIT`. Call `prepareSchema`
 before serving. -/

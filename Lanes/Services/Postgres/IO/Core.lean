@@ -6,7 +6,6 @@ module
 
 public import Lanes.Services.Postgres.Script
 public import Lanes.Services.Postgres.IO.Engine
-public import Lanes.Db.RawSql
 public import Lanes.Db.Backend
 public import Lanes.Db.IO.Counts
 public import Lanes.Runtime.IO.Clock

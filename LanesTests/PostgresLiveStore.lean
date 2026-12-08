@@ -460,6 +460,9 @@ def onLoopRouterAndDbMLive : IO (List (String × Bool)) := do
             && cs == [Change.ofRow notes.table [.int 1, .text "dbm-live"], Change.ofKey notes.table [.int 1]]
         | _, _, _ => false
   -- 2. Real on-loop App.serve + Postgres.Database.store with offload_max := 0
+  let slowTable : Table := { name := "lanes_slow", key := 1, columns := [{ name := "id", ty := .int }] }
+  let locker ← Oracle.Service.Wire.connect host port
+  discard <| locker.sql s!"CREATE TABLE IF NOT EXISTS {slowTable.name} (id bigint PRIMARY KEY)"
   let sub : SubRouter (QueryM Schema String) (TxnM Schema String) Unit := {
     endpoints := [
       Endpoint.eff "put" (.post ("put" /> .int64)) { csrf := false, securityHeaders := false }
@@ -486,12 +489,12 @@ def onLoopRouterAndDbMLive : IO (List (String × Bool)) := do
             | none => resp) (fun e => Response.text e 400),
       Endpoint.eff "slow" (.get (.seg "slow")) { csrf := false, securityHeaders := false }
         fun () () _ => do
-          let sleepQ : QueryM Schema String (List Row) :=
+          let lockedQ : QueryM Schema String Unit :=
             DbM.read (.unstored {
-              sql := .rawRead [] "SELECT pg_sleep(5)::text" []
-              decode := fun | .rows rs => .ok rs | _ => .error "expected rows"
-              eval := fun _ => [] }) .pure
-          let res ← RouteProgram.runQuery sleepQ
+              sql := .get slowTable [.int 1]
+              decode := fun | .row _ => .ok () | _ => .error "expected row"
+              eval := fun _ => () }) .pure
+          let res ← RouteProgram.runQuery lockedQ
           return res.toResponse (fun _ => Response.text "slept") (fun e => Response.text e 400)
     ]
   }
@@ -518,11 +521,16 @@ def onLoopRouterAndDbMLive : IO (List (String × Bool)) := do
           if e.event == some "watching" && !(← wroteLive.get) then
             wroteLive.set true
             discard <| Http.Client.fetch p { method := .post, path := ["put", "42"], body := "updated-pg".toUTF8 }
-    -- Gate 504 timeout fires CancelRequest on slow pg_sleep(5) query
+    -- Gate 504 timeout fires CancelRequest on a read waiting for a table lock another connection holds
+    discard <| locker.sql "BEGIN"
+    let locked ← locker.sql s!"LOCK TABLE {slowTable.name} IN ACCESS EXCLUSIVE MODE"
     let t0 ← IO.monoMsNow
     let rSlow ← Http.Client.fetch p { method := .get, path := ["slow"] }
     let slowElapsed := (← IO.monoMsNow) - t0
     let rAfterCancel ← Http.Client.fetch p { method := .get, path := ["get", "42"] }
+    discard <| locker.sql "COMMIT"
+    discard <| locker.sql s!"DROP TABLE {slowTable.name}"
+    locker.close
     srv.stop.block
     (db.close).block
     return [
@@ -534,12 +542,13 @@ def onLoopRouterAndDbMLive : IO (List (String × Bool)) := do
           && rAbort.status == 422 && String.fromUTF8? rAbort.body == some "aborted:domain-boom"
           && !liveTok.isEmpty
           && sseEvents.any (·.event == some "changed")),
-      (s!"postgres App.serve: Gate 504 timeout cancels slow pg_sleep(5) query via CancelRequest (elapsed={slowElapsed}ms)",
-        rSlow.status == 504 && slowElapsed < 3000
+      (s!"postgres App.serve: Gate 504 timeout cancels a read waiting for a lock via CancelRequest (elapsed={slowElapsed}ms)",
+        (locked matches .rows _) && rSlow.status == 504 && slowElapsed < 3000
           && rAfterCancel.status == 200 && String.fromUTF8? rAfterCancel.body == some "updated-pg") ]
   catch e =>
     srv.stop.block
     (db.close).block
+    locker.close
     throw e
 
 /-- `LanesTests.LiveServe`'s tests over HTTP, on PostgreSQL. -/

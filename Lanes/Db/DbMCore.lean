@@ -597,16 +597,7 @@ def setCol {K V β : Type} {t : TableCodec K V} (col : ColOf t β) (val : β)
 
 end ColOf
 
-/-! ## State stored as tables (`Tables`), steps (`ReadOp`, `WriteOp`), `FromRawDb`, & `DbM (.read | .write) Db E` -/
-
-/-- Optional decoder from raw `Lanes.Db.Db` rows into a typed schema `Db`, used by the in-memory
-store to evaluate standalone `RawQuery` specs without a SQL engine. `lanes_data schema` derives
-this automatically. -/
-class FromRawDb (Db : Type) where
-  fromRaw? : Option (Lanes.Db.Db → Db)
-
-instance (priority := low) {Db : Type} : FromRawDb Db where
-  fromRaw? := none
+/-! ## State stored as tables (`Tables`), steps (`ReadOp`, `WriteOp`), & `DbM (.read | .write) Db E` -/
 
 /-- A typed database state `S` and the relation tying it to the raw tables that store it. -/
 class Tables (S : Type) where

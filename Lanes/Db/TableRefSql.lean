@@ -672,7 +672,6 @@ section Primitives
 variable {S K V : Type} [Tables S]
 
 private theorem sqlOp_exec_of_valid {o : SqlOp} {raw : Db}
-    (hnr : ∀ ts sql ps, o ≠ .rawRead ts sql ps)
     (hv : o.valid = true) (hh : raw.holds o.table.name = true)
     (hov : o.overflows (raw.rows o.table.name) = false := by rfl) :
     o.exec raw = .ok (o.toResult (o.onRows (raw.rows o.table.name)).1,
@@ -905,7 +904,7 @@ theorem get_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (k : K)
     (t.getOp k).SqlSound t.Represents := by
   intro s raw hr
   refine ⟨.row ((raw.rows t.name).find? (t.table.hasKey (t.codec.encodeKey k))), ?_, ?_⟩
-  · rw [sqlOp_exec_of_valid (by intro _ _ _; simp [getOp]) hvalid (by simpa [getOp, SqlOp.table] using hr.holds)]
+  · rw [sqlOp_exec_of_valid hvalid (by simpa [getOp, SqlOp.table] using hr.holds)]
     rfl
   · simp only [getOp, find?_hasKey_eq hr k]
     cases (t.getMap s).get k with
@@ -918,7 +917,7 @@ theorem contains_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (k : K)
     (t.containsOp k).SqlSound t.Represents := by
   intro s raw hr
   refine ⟨.row ((raw.rows t.name).find? (t.table.hasKey (t.codec.encodeKey k))), ?_, ?_⟩
-  · rw [sqlOp_exec_of_valid (by intro _ _ _; simp [containsOp]) hvalid (by simpa [containsOp, SqlOp.table] using hr.holds)]
+  · rw [sqlOp_exec_of_valid hvalid (by simpa [containsOp, SqlOp.table] using hr.holds)]
     rfl
   · simp only [containsOp, find?_hasKey_eq hr k, TableMap.contains]
     cases (t.getMap s).get k <;> rfl
@@ -1217,7 +1216,7 @@ theorem getMany_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (ks : List 
   refine ⟨.rows (sc.run (raw.rows t.name)), ?_, ?_⟩
   · have hop : (t.getManyOp ks).sql = .scan sc := by simp [getManyOp, hlim, sc]
     rw [hop] at hvalid ⊢
-    rw [sqlOp_exec_of_valid (by intro _ _ _; simp) hvalid (by simpa [SqlOp.table, sc] using hr.holds)]
+    rw [sqlOp_exec_of_valid hvalid (by simpa [SqlOp.table, sc] using hr.holds)]
     rfl
   · simp only [getManyOp, decodeRowList, hdec, TableMap.getMany]
     change Except.ok (ks.filterMap fun k => vs.find? fun v => t.codec.keyOf v == k) = _
@@ -1266,7 +1265,7 @@ theorem countWhere_sql_sound (t : TableRef S K V) (w : WhereClause t.codec)
   intro s raw hr
   let sc : RichScan := { table := t.table, where_ := w.sql, limit := 0 }
   refine ⟨.count ((raw.rows t.name).filter sc.matches).length, ?_, ?_⟩
-  · rw [sqlOp_exec_of_valid (by intro _ _ _; simp [countWhereOp]) hvalid (by simpa [countWhereOp, SqlOp.table] using hr.holds)]
+  · rw [sqlOp_exec_of_valid hvalid (by simpa [countWhereOp, SqlOp.table] using hr.holds)]
     rfl
   · simp only [countWhereOp, decodeCount, TableMap.countWhere]
     have hfp := filter_perm_where hr w none .pk 0
@@ -1281,7 +1280,7 @@ theorem existsWhere_sql_sound (t : TableRef S K V) (w : WhereClause t.codec)
   intro s raw hr
   let sc : RichScan := { table := t.table, where_ := w.sql, limit := 1 }
   refine ⟨.bool ((raw.rows t.name).any sc.matches), ?_, ?_⟩
-  · rw [sqlOp_exec_of_valid (by intro _ _ _; simp [existsWhereOp]) hvalid (by simpa [existsWhereOp, SqlOp.table] using hr.holds)]
+  · rw [sqlOp_exec_of_valid hvalid (by simpa [existsWhereOp, SqlOp.table] using hr.holds)]
     rfl
   · simp only [existsWhereOp, decodeBool, TableMap.existsWhere]
     rw [hr.rowsPerm.any_eq, List.any_map]
@@ -1321,7 +1320,7 @@ theorem scanWhere_sql_sound (t : TableRef S K V) (w : WhereClause t.codec)
   intro s raw hr
   let sc : RichScan := { table := t.table, where_ := w.sql, orderBy := order.specs, limit }
   refine ⟨.rows (sc.run (raw.rows t.name)), ?_, ?_⟩
-  · rw [sqlOp_exec_of_valid (by intro _ _ _; simp [scanWhereOp]) hvalid (by simpa [scanWhereOp, SqlOp.table] using hr.holds)]
+  · rw [sqlOp_exec_of_valid hvalid (by simpa [scanWhereOp, SqlOp.table] using hr.holds)]
     rfl
   · have h := scanCore_sql_sound t w order none limit hr
     simpa [scanWhereOp, decodeRowList, sc] using h
@@ -1336,7 +1335,7 @@ theorem scanKeyset_sql_sound (t : TableRef S K V) (w : WhereClause t.codec)
     { table := t.table, where_ := w.sql, keyset := after?.map (·.bound),
       orderBy := order.specs, limit }
   refine ⟨.rows (sc.run (raw.rows t.name)), ?_, ?_⟩
-  · rw [sqlOp_exec_of_valid (by intro _ _ _; simp [scanKeysetOp]) hvalid (by simpa [scanKeysetOp, SqlOp.table] using hr.holds)]
+  · rw [sqlOp_exec_of_valid hvalid (by simpa [scanKeysetOp, SqlOp.table] using hr.holds)]
     rfl
   · have h := scanCore_sql_sound t w order after? limit hr
     cases after? <;> simpa [scanKeysetOp, decodeRowList, sc, TableMap.scanKeyset] using h
@@ -1394,7 +1393,7 @@ theorem sumWhere_sql_sound (t : TableRef S K V) (w : WhereClause t.codec)
       (t.sumWhereOp w col).fails s := agg_overflows_eq t w col .sum hp (by intro _ _ _; rfl)
   refine ⟨fun hf => sqlOp_exec_of_overflows (hov.trans hf), fun hf => ?_⟩
   refine ⟨.agg (.sum (vals.foldl (· + ·) 0)), ?_, ?_⟩
-  · rw [sqlOp_exec_of_valid (by intro _ _ _; simp [sumWhereOp]) hvalid
+  · rw [sqlOp_exec_of_valid hvalid
       (by simpa [sumWhereOp, SqlOp.table] using hr.holds) (hov.trans hf)]
     rfl
   · simp only [sumWhereOp, TableMap.sumWhere]
@@ -1413,7 +1412,7 @@ theorem minWhere_sql_sound (t : TableRef S K V) (w : WhereClause t.codec)
   let vals := (raw.rows t.name |>.filter sc.matches).filterMap fun r =>
     match r.getD col.index .null with | .int i => some i | _ => none
   refine ⟨.agg (.opt (vals.foldl minInt64Step none)), ?_, ?_⟩
-  · rw [sqlOp_exec_of_valid (by intro _ _ _; simp [minWhereOp]) hvalid (by simpa [minWhereOp, SqlOp.table] using hr.holds)]
+  · rw [sqlOp_exec_of_valid hvalid (by simpa [minWhereOp, SqlOp.table] using hr.holds)]
     rfl
   · simp only [minWhereOp, TableMap.minWhere]
     have hp := agg_vals_perm t w col henc hr
@@ -1432,7 +1431,7 @@ theorem maxWhere_sql_sound (t : TableRef S K V) (w : WhereClause t.codec)
   let vals := (raw.rows t.name |>.filter sc.matches).filterMap fun r =>
     match r.getD col.index .null with | .int i => some i | _ => none
   refine ⟨.agg (.opt (vals.foldl maxInt64Step none)), ?_, ?_⟩
-  · rw [sqlOp_exec_of_valid (by intro _ _ _; simp [maxWhereOp]) hvalid (by simpa [maxWhereOp, SqlOp.table] using hr.holds)]
+  · rw [sqlOp_exec_of_valid hvalid (by simpa [maxWhereOp, SqlOp.table] using hr.holds)]
     rfl
   · simp only [maxWhereOp, TableMap.maxWhere]
     have hp := agg_vals_perm t w col henc hr
@@ -1456,7 +1455,7 @@ theorem avgWhere_sql_sound (t : TableRef S K V) (w : WhereClause t.codec)
   refine ⟨fun hf => sqlOp_exec_of_overflows (hov.trans hf), fun hf => ?_⟩
   refine ⟨.agg (.avg (if vals.isEmpty then none else some (vals.foldl (· + ·) 0, vals.length))),
     ?_, ?_⟩
-  · rw [sqlOp_exec_of_valid (by intro _ _ _; simp [avgWhereOp]) hvalid
+  · rw [sqlOp_exec_of_valid hvalid
       (by simpa [avgWhereOp, SqlOp.table] using hr.holds) (hov.trans hf)]
     rfl
   · simp only [avgWhereOp, TableMap.avgWhere]
@@ -1515,7 +1514,7 @@ theorem insert_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (v : V)
     rw [← t.codec.encodeKey_keyOf]; exact any_hasKey_eq hr (t.codec.keyOf v)
   have hcl := clashes_raw_eq hr v
   have hexec := sqlOp_exec_of_valid (o := (t.insertOp v).sql) (raw := raw)
-    (by intro _ _ _; simp [insertOp]) hvalid (by simpa [insertOp, SqlOp.table] using hr.holds)
+    hvalid (by simpa [insertOp, SqlOp.table] using hr.holds)
   by_cases hclash : t.clashes (t.getMap s) v = true
   · refine ⟨.bool false, raw.setRows t.name (raw.rows t.name), t.getMap s, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · rw [hexec]; simp [insertOp, SqlOp.toResult, SqlOp.onRows, SqlOp.writes, SqlOp.table,
@@ -1575,7 +1574,7 @@ theorem upsert_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (v : V)
   intro s raw hr
   have hcl := clashes_raw_eq hr v
   have hexec := sqlOp_exec_of_valid (o := (t.upsertOp v).sql) (raw := raw)
-    (by intro _ _ _; simp [upsertOp]) hvalid (by simpa [upsertOp, SqlOp.table] using hr.holds)
+    hvalid (by simpa [upsertOp, SqlOp.table] using hr.holds)
   by_cases hclash : t.clashes (t.getMap s) v = true
   · refine ⟨.bool false, raw.setRows t.name (raw.rows t.name), t.getMap s, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · rw [hexec]; simp [upsertOp, SqlOp.toResult, SqlOp.onRows, SqlOp.writes, SqlOp.table,
@@ -1625,7 +1624,7 @@ theorem replace_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (v : V)
     rw [← t.codec.encodeKey_keyOf]; exact any_hasKey_eq hr (t.codec.keyOf v)
   have hcl := clashes_raw_eq hr v
   have hexec := sqlOp_exec_of_valid (o := (t.replaceOp v).sql) (raw := raw)
-    (by intro _ _ _; simp [replaceOp]) hvalid (by simpa [replaceOp, SqlOp.table] using hr.holds)
+    hvalid (by simpa [replaceOp, SqlOp.table] using hr.holds)
   by_cases hclash : t.clashes (t.getMap s) v = true
   · refine ⟨.bool false, raw.setRows t.name (raw.rows t.name), t.getMap s, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · rw [hexec]; simp [replaceOp, SqlOp.toResult, SqlOp.onRows, SqlOp.writes, SqlOp.table,
@@ -1693,7 +1692,7 @@ theorem replaceReturning_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (v
     rw [← t.codec.encodeKey_keyOf]; exact any_hasKey_eq hr (t.codec.keyOf v)
   have hcl := clashes_raw_eq hr v
   have hexec := sqlOp_exec_of_valid (o := (t.replaceReturningOp v).sql) (raw := raw)
-    (by intro _ _ _; simp [replaceReturningOp]) hvalid
+    hvalid
     (by simpa [replaceReturningOp, SqlOp.table] using hr.holds)
   by_cases hclash : t.clashes (t.getMap s) v = true
   · refine ⟨.row none, raw.setRows t.name (raw.rows t.name), t.getMap s, ?_, ?_, ?_, ?_, ?_, ?_⟩
@@ -1761,7 +1760,7 @@ theorem patch_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (k : K)
   intro s raw hr
   have hfind := find?_hasKey_eq hr k
   have hexec := sqlOp_exec_of_valid (o := (t.patchOp k sets).sql) (raw := raw)
-    (by intro _ _ _; simp [patchOp]) hvalid (by simpa [patchOp, SqlOp.table] using hr.holds)
+    hvalid (by simpa [patchOp, SqlOp.table] using hr.holds)
   cases hget : (t.getMap s).get k with
   | none =>
     rw [hget] at hfind
@@ -1825,7 +1824,7 @@ theorem patchReturning_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (k :
   intro s raw hr
   have hfind := find?_hasKey_eq hr k
   have hexec := sqlOp_exec_of_valid (o := (t.patchReturningOp k sets).sql) (raw := raw)
-    (by intro _ _ _; simp [patchReturningOp]) hvalid
+    hvalid
     (by simpa [patchReturningOp, SqlOp.table] using hr.holds)
   cases hget : (t.getMap s).get k with
   | none =>
@@ -1957,7 +1956,7 @@ theorem updateWhere_sql_sound (t : TableRef S K V) (w : WhereClause t.codec)
   intro s raw hr
   obtain ⟨hnext_perm, hupd_perm, hok_eq, hkeys'⟩ := updateWhere_core t w sets hr
   have hexec := sqlOp_exec_of_valid (o := (t.updateWhereOp w sets).sql) (raw := raw)
-    (by intro _ _ _; simp [updateWhereOp]) hvalid
+    hvalid
     (by simpa [updateWhereOp, SqlOp.table] using hr.holds)
   let sc : RichScan := { table := t.table, conds := [], where_ := w.sql }
   let nextRows := (raw.rows t.name).map fun r => if sc.matches r then applySets r sets.sql else r
@@ -2026,7 +2025,7 @@ theorem updateWhereCount_sql_sound (t : TableRef S K V) (w : WhereClause t.codec
   intro s raw hr
   obtain ⟨hnext_perm, hupd_perm, hok_eq, hkeys'⟩ := updateWhere_core t w sets hr
   have hexec := sqlOp_exec_of_valid (o := (t.updateWhereCountOp w sets).sql) (raw := raw)
-    (by intro _ _ _; simp [updateWhereCountOp]) hvalid
+    hvalid
     (by simpa [updateWhereCountOp, SqlOp.table] using hr.holds)
   let sc : RichScan := { table := t.table, conds := [], where_ := w.sql }
   let nextRows := (raw.rows t.name).map fun r => if sc.matches r then applySets r sets.sql else r
@@ -2087,7 +2086,7 @@ theorem delete_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (k : K)
   let rows' := t.table.without (t.codec.encodeKey k) (raw.rows t.name)
   refine ⟨.bool ((raw.rows t.name).any (t.table.hasKey (t.codec.encodeKey k))),
     raw.setRows t.name rows', (t.getMap s).delete k, ?_, ?_, ?_, ?_, ?_, ?_⟩
-  · rw [sqlOp_exec_of_valid (by intro _ _ _; simp [deleteOp]) hvalid (by simpa [deleteOp, SqlOp.table] using hr.holds)]
+  · rw [sqlOp_exec_of_valid hvalid (by simpa [deleteOp, SqlOp.table] using hr.holds)]
     rfl
   · simp [deleteOp, decodeBool, any_hasKey_eq hr k, TableMap.deleteReturning, TableMap.contains]
   · simp [deleteOp, TableMap.deleteReturning]
@@ -2108,7 +2107,7 @@ theorem deleteReturning_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (k 
   let rows' := t.table.without (t.codec.encodeKey k) (raw.rows t.name)
   refine ⟨.row ((raw.rows t.name).find? (t.table.hasKey (t.codec.encodeKey k))),
     raw.setRows t.name rows', (t.getMap s).delete k, ?_, ?_, ?_, ?_, ?_, ?_⟩
-  · rw [sqlOp_exec_of_valid (by intro _ _ _; simp [deleteReturningOp]) hvalid (by simpa [deleteReturningOp, SqlOp.table] using hr.holds)]
+  · rw [sqlOp_exec_of_valid hvalid (by simpa [deleteReturningOp, SqlOp.table] using hr.holds)]
     rfl
   · simp only [deleteReturningOp, find?_hasKey_eq hr k, TableMap.deleteReturning]
     cases (t.getMap s).get k with
@@ -2188,7 +2187,7 @@ theorem deleteWhere_sql_sound (t : TableRef S K V) (w : WhereClause t.codec)
       (orderBy_before_antisymm _) hvs_perm ((hvs_perm.map _).nodup_iff.mpr hnd_rem)
   refine ⟨.rows removed, raw.setRows t.name kept, ((t.getMap s).deleteWhere w.eval).2,
     ?_, ?_, ?_, ?_, ?_, ?_⟩
-  · rw [sqlOp_exec_of_valid (by intro _ _ _; simp [deleteWhereOp]) hvalid (by simpa [deleteWhereOp, SqlOp.table] using hr.holds)]
+  · rw [sqlOp_exec_of_valid hvalid (by simpa [deleteWhereOp, SqlOp.table] using hr.holds)]
     rfl
   · simp only [deleteWhereOp, decodeRowList]
     change (decodeRows t.codec removed).map _ = _
@@ -2219,7 +2218,7 @@ theorem deleteWhereCount_sql_sound (t : TableRef S K V) (w : WhereClause t.codec
     exact h
   refine ⟨.count removed.length, raw.setRows t.name kept, ((t.getMap s).deleteWhere w.eval).2,
     ?_, ?_, ?_, ?_, ?_, ?_⟩
-  · rw [sqlOp_exec_of_valid (by intro _ _ _; simp [deleteWhereCountOp]) hvalid (by simpa [deleteWhereCountOp, SqlOp.table] using hr.holds)]
+  · rw [sqlOp_exec_of_valid hvalid (by simpa [deleteWhereCountOp, SqlOp.table] using hr.holds)]
     rfl
   · simp [deleteWhereCountOp, decodeCount, hlen]
   · simp [deleteWhereCountOp]

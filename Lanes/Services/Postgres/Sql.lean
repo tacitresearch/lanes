@@ -681,18 +681,13 @@ private def sqlOpSql : SqlOp → Build String
     let parts ← richWhereParts t conds extraWhere
     let ret := if returning then columnList t else "1"
     return s!"DELETE FROM {quote t.name}{whereClause parts} RETURNING {ret}"
-  | .rawRead _ sql params => do
-    modify (· ++ params.map param)
-    return sql
 
 /-- Compile a v0.1 `SqlOp` to a prepared PostgreSQL `Statement`. -/
 @[no_expose] def sqlOpStatement (o : SqlOp) : Statement :=
   let (sql, params) := (sqlOpSql o).run []
   { sql, params, prepare := true }
 
-/-- Decode PostgreSQL `Rows` for a v0.1 `SqlOp` into a uniform `SqlResult`. For `.rawRead`,
-PostgreSQL's text wire protocol delivers every cell as `Option String` without column OIDs, so
-SQL `NULL` decodes to `Value.null` and non-null cells decode to `Value.text s`. -/
+/-- Decode PostgreSQL `Rows` for a v0.1 `SqlOp` into a uniform `SqlResult`. -/
 def sqlOpAnswer : SqlOp → Rows → Option SqlResult
   | .get t _, r =>
     match r.rows with
@@ -736,12 +731,6 @@ def sqlOpAnswer : SqlOp → Rows → Option SqlResult
     (r.rows.mapM (decodeRow t)).map .rows
   | .updateWhere _ _ _ false _, r | .deleteWhere _ _ false _, r =>
     some (.count r.rows.length)
-  | .rawRead .., r =>
-    let decoded := r.rows.map fun row =>
-      row.map fun
-        | none => Value.null
-        | some s => Value.text s
-    some (.rows decoded)
 
 /-- Classify a `Reply` to a single `SqlOp` statement. -/
 def replySqlOp {E A : Type} (o : SqlOp) (r : Reply) : Except (Attempt E A) SqlResult :=

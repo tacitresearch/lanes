@@ -320,7 +320,7 @@ inductive ParityDomainErr where
 /-- Full typed `DbM` parity suite across `Memory` and `SQLite` (`:memory:` + file-backed with
 `Migration.ofOps`), verifying CRUD, `WhereClause`, `SetClause`, `OrderBy` (including `NULL`
 ordering parity), `KeysetCursor`, `RETURNING`, `AggFn`, `DbM.both`, `DbM.freshId`, typed abort
-`E`, `Moment`/`nowMs`, `RawQuery`, `MigrationOp`, and live announcements + `watchQuery`. -/
+`E`, `Moment`/`nowMs`, `MigrationOp`, and live announcements + `watchQuery`. -/
 def dbmParityLive : IO (List (String × Bool)) := do
   let baseTbl : Table := {
     name := "dbm_accounts", key := 1,
@@ -341,7 +341,6 @@ def dbmParityLive : IO (List (String × Bool)) := do
   let runWorkload
       (runQ : ∀ {E α}, QueryM ParityDb E α → IO (Outcome E α))
       (runT : ∀ {E α}, TxnM ParityDb E α → IO (Outcome E α))
-      (runRaw : ∀ {E α}, RawQuery ParityDb E α → IO (Outcome E α))
       (watchQ : ∀ {E α}, QueryM ParityDb E α → IO (Outcome E (α × Version × List Span)))
       (ann : Announcements) : IO (List String × Bool) := do
     let heard ← IO.mkRef (#[] : Array Heard)
@@ -400,22 +399,12 @@ def dbmParityLive : IO (List (String × Bool)) := do
     trace := recPush "max" (← runQ (ref.maxWhere .true_ cBal)) trace
     trace := recPush "avg" (← runQ (ref.avgWhere .true_ cBal)) trace
     trace := recPush "existsAct" (← runQ (ref.existsWhere (ColOf.eq cAct false))) trace
-    -- 6. DbM.both + Moment / nowMs + standalone RawQuery
+    -- 6. DbM.both + Moment / nowMs
     let bothRes ← runQ (DbM.both (E := String) (ref.countWhere (ColOf.eq cAct true)) (DbM.both DbM.nowMs (ref.get 101)))
     let bothOk := match bothRes with
       | .ok (3, (tNow, some a)) => a == a1 && tNow.toInt > 0
       | _ => false
     trace := trace ++ [s!"bothOk:{bothOk}"]
-    let rawCountQ : RawQuery ParityDb String Nat :=
-      { tables := [dbm_accounts.table.name]
-        sql := "SELECT count(*) FROM dbm_accounts WHERE balance >= $1"
-        params := [.int 100]
-        decode := fun
-          | [[.int n]] => .ok n.toInt.toNat
-          | [[.text s]] => match s.toNat? with | some n => .ok n | none => .error "bad"
-          | _ => .error "bad"
-        spec := fun db => .ok (db.accounts.countWhere (fun a => a.balance ≥ 100)) }
-    trace := recPush "rawCount" (← runRaw rawCountQ) trace
     -- 7. RETURNING writes + duplicate-column SetClause (last write wins)
     trace := recPush "repRet" (← runT (ref.replaceReturning { a1 with balance := 120 })) trace
     trace := recPush "patchRet" (← runT (ref.patchReturning 102
@@ -484,7 +473,6 @@ def dbmParityLive : IO (List (String × Bool)) := do
   let (memTrace, memLiveOk) ← runWorkload
     (fun q => do ((memStore.store _ _).query "query" (← Moment.read) q).block)
     (fun t => do ((memStore.store _ _ liveTables).txn "txn" (← Moment.read) t).block)
-    (fun r => memStore.runRawQuery r)
     (fun q => do ((memStore.store _ _ liveTables).watch "watch" (← Moment.read) q).block)
     memAnn
 
@@ -495,7 +483,6 @@ def dbmParityLive : IO (List (String × Bool)) := do
   let (sqMemTrace, sqMemLiveOk) ← runWorkload
     (fun q => do ((sqMemStore.store _ _).query "query" (← Moment.read) q).block)
     (fun t => do ((sqMemStore.store _ _ liveTables).txn "txn" (← Moment.read) t).block)
-    (fun r => (sqMemStore.runRawQuery r).block)
     (fun q => do ((sqMemStore.store _ _ liveTables).watch "watch" (← Moment.read) q).block)
     sqMemAnn
 
@@ -507,12 +494,11 @@ def dbmParityLive : IO (List (String × Bool)) := do
   let (sqFileTrace, sqFileLiveOk) ← runWorkload
     (fun q => do ((sqFileStore.store _ _).query "query" (← Moment.read) q).block)
     (fun t => do ((sqFileStore.store _ _ liveTables).txn "txn" (← Moment.read) t).block)
-    (fun r => (sqFileStore.runRawQuery r).block)
     (fun q => do ((sqFileStore.store _ _ liveTables).watch "watch" (← Moment.read) q).block)
     sqFileAnn
 
   return [
-    ("dbm parity: SQLite :memory: matches Memory identically across CRUD, WhereClause, SetClause, OrderBy (NULLS), KeysetCursor, RETURNING, AggFn, both, freshId, typed abort, RawQuery, Moment",
+    ("dbm parity: SQLite :memory: matches Memory identically across CRUD, WhereClause, SetClause, OrderBy (NULLS), KeysetCursor, RETURNING, AggFn, both, freshId, typed abort, Moment",
       sqMemProbs.isEmpty && sqMemTrace == memTrace && memTrace.length > 35
         && memTrace.contains s!"atMaxSum:{reprStr Int64.maxValue}" && memTrace.contains "pastMaxSum:failed"
         && memTrace.contains s!"backInsideSum:{reprStr Int64.maxValue}" && memTrace.contains "pastMinAvg:failed"),

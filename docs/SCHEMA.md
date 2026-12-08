@@ -51,7 +51,6 @@ Each field `<f> : Rows <codec>` stores a `TableMap K V` (the typed table content
 | `<S>.rep_empty` | theorem | `<S>.Rep <S>.empty (Db.empty <S>.schema)` |
 | `<S>.schema` | `Schema` | List of SQL `Table` definitions |
 | `<S>.toRawDb` | `<S> → Db` | Encode typed `<S>` into a raw SQL `Db` |
-| `<S>.fromRawDb` | `Db → <S>` | Decode raw SQL `Db` into typed `<S>` (backs `instance : FromRawDb <S>`) |
 | `<S>.clearUnlogged` | `<S> → <S>` | Reset every `unlogged` table in `<S>` to `∅` (modelling a crash restart) |
 | `<S>.postgresDdl` | `... → String` | Generate PostgreSQL `CREATE TABLE` / `CREATE INDEX` DDL |
 | `<S>.sqliteDdl` | `... → String` | Generate SQLite `CREATE TABLE` / `CREATE INDEX` DDL |

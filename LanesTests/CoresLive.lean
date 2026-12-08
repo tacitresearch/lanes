@@ -817,7 +817,7 @@ def ownListenersBound : IO (List (String × Bool)) := do
       ("cores: a connection that closes leaves room on the cores' own listeners, which the next fills",
         left && refilled && closed) ]
 
-/-- `App.serve` serves pure, `.query`, `.hashPassword`/`.verifyPassword`, custom `Ext`,
+/-- `App.serve` serves pure, `.query`, custom `Ext`,
 chunked `.stream`, and pull-based `O(1)`-RAM `.streamPull` routes, applying CORS/security headers
 uniformly and recording real `Ops` access logs and metrics for HTTP and streams. -/
 def appServeLive : IO (List (String × Bool)) := do
@@ -837,17 +837,11 @@ def appServeLive : IO (List (String × Bool)) := do
         fun () () _ => do
           let v ← RouteProgram.runExt (pure "from-ext\n")
           return .text v,
-      Endpoint.eff "pw" (.post (.seg "pw")) { csrf := false, securityHeaders := false }
-        fun () () _ => do
-          let h ← RouteProgram.hashPw "secret"
-          let ok ← RouteProgram.verifyPw "secret" h
-          let bad ← RouteProgram.verifyPw "wrong" h
-          return .text (if ok && !bad then "pw-ok\n" else "pw-bad\n"),
-      Endpoint.effResult "stream" (.get (.seg "stream")) { csrf := false, securityHeaders := true }
+      Endpoint.eff "stream" (.get (.seg "stream")) { csrf := false, securityHeaders := true }
         fun () () _ =>
           RouteProgram.streamResp 200 [("content-type", "text/html; charset=utf-8")]
             ["part1-".toUTF8, "part2".toUTF8],
-      Endpoint.effResult "pull" (.get (.seg "pull")) { csrf := false, securityHeaders := true }
+      Endpoint.eff "pull" (.get (.seg "pull")) { csrf := false, securityHeaders := true }
         fun () () _ =>
           RouteProgram.streamPullResp 200 [("content-type", "text/html; charset=utf-8")] {
             State := Nat
@@ -866,7 +860,7 @@ def appServeLive : IO (List (String × Bool)) := do
       query := fun _ _ q onDone => onDone (.ok (q ()))
       txn := fun _ _ c onDone => onDone (.ok (c ())) } }
   let server ← Http.serve (.serveBackend effRouter backend
-      { runExt := fun op => op, password := { cost := { ops := 1, mem_kib := 64 } } }) {
+      { runExt := fun op => op }) {
     port := 0, cores := 1
     ops := { metricsPath := some "/metrics"
              accessLog := .call fun line => logged.modify (·.push line) } }
@@ -875,7 +869,6 @@ def appServeLive : IO (List (String × Bool)) := do
     let rPing ← get port "ping"
     let rItem ← get port "item"
     let rExt ← get port "ext"
-    let rPw ← Client.fetch port { method := .post, path := ["pw"] }
     let rStream ← Client.fetch port { method := .get, path := ["stream"], headers := [("origin", "https://eff.example")] }
     let rPull ← Client.fetch port { method := .get, path := ["pull"], headers := [("origin", "https://eff.example")] }
     let m ← get port "metrics"
@@ -884,11 +877,10 @@ def appServeLive : IO (List (String × Bool)) := do
     let hasStreamLog := ls.any fun l => (l.splitOn "/stream").length > 1
     let mBody := (String.fromUTF8? m.body).getD ""
     return [
-      ("App.serve: serves pure, query, Ext, password, chunked & O(1)-RAM pull stream",
+      ("App.serve: serves pure, query, Ext, chunked & O(1)-RAM pull stream",
         rPing.status == 200 && String.fromUTF8? rPing.body == some "pong\n"
           && rItem.status == 200 && String.fromUTF8? rItem.body == some "from-query\n"
           && rExt.status == 200 && String.fromUTF8? rExt.body == some "from-ext\n"
-          && rPw.status == 200 && String.fromUTF8? rPw.body == some "pw-ok\n"
           && rStream.status == 200 && String.fromUTF8? rStream.body == some "part1-part2"
           && rPull.status == 200 && String.fromUTF8? rPull.body == some "c0-c1-c2-"),
       ("App.serve: production .stream and .streamPull apply CORS and security headers matching Loopback",

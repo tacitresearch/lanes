@@ -478,11 +478,13 @@ def liveAnnouncements : IO (List (String × Bool)) := do
   let stop2 ← ann.listen fun h => late.modify (·.push h)
   stop2
   let slow ← IO.mkRef (#[] : Array Heard)
+  let written ← IO.Promise.new (α := Unit)
   let stop3 ← ann.listen fun h => do
     slow.modify (·.push h)
-    if (← slow.get).size == 2 then IO.sleep 200
+    if (← slow.get).size == 2 then discard <| IO.wait written.result?
   for k in [0:store.cfg.heard_max + 10] do
     discard <| ((store.store _ _ liveTables).txn "write" (← Moment.read) (LanesTests.LiveStore.writeTxn 4 s!"{k}")).block
+  written.resolve ()
   let behind ← LanesTests.LiveStore.within 5000 do return (← slow.get).toList.drop 1 |>.any (· matches .lost _)
   let past ← (ann.listen fun _ => pure ()).toBaseIO
   stop3
@@ -542,22 +544,10 @@ def freshIdAcrossRetries : IO (List (String × Bool)) := do
     return [id1, id2, id3, id4, id5]
   let fiveRes ← ((memDb.store _ _).txn "txn" (← Moment.read) fiveIdsTxn).block
   let got5 ← ((memDb.store _ _).query "query" (← Moment.read) (ref.get (E := String) (match fiveRes with | .ok [_, _, _, _, i5] => i5 | _ => 0))).block
-  -- 1b. PRAGMA query_only = ON blocks mutating RawQuery on SQLite while read-only RawQuery succeeds
-  let rawReadQ : RawQuery SqIdSchema String Nat :=
-    { tables := [id_items.table.name]
-      sql := "SELECT count(*) FROM id_items"
-      params := []
-      decode := fun | [[.int n]] => .ok n.toInt.toNat | _ => .error "bad"
-      spec := fun db => .ok db.items.size }
-  let rawWriteQ : RawQuery SqIdSchema String Unit :=
-    { tables := [id_items.table.name]
-      sql := "DELETE FROM id_items"
-      params := []
-      decode := fun _ => .ok ()
-      spec := fun _ => .ok () }
-  let rawReadBefore ← (memDb.runRawQuery rawReadQ).block
-  let rawWriteBlocked ← (memDb.runRawQuery rawWriteQ).block
-  let rawReadAfter ← (memDb.runRawQuery rawReadQ).block
+  -- 1b. PRAGMA query_only = ON, under which a read-only run's session runs, refuses a write
+  let onlyWrite ← (memDb.onConnection fun s =>
+    s.withQueryOnly (s.ask (.statement { sql := "DELETE FROM id_items" }))).block
+  let afterWrite ← (memDb.onConnection fun s => s.ask (.statement { sql := "SELECT count(*) FROM id_items" })).block
   -- 2. Lazy: a TxnM without freshId does not advance lanes_ids
   let path ← tempFile "fresh_id_lazy.db"
   let mig := Migration.ofOps "0001_id_items" [.createTable id_items.table]
@@ -583,10 +573,9 @@ def freshIdAcrossRetries : IO (List (String × Bool)) := do
       probs.isEmpty
         && (match fiveRes with | .ok ids => ids.length == 5 && ids.eraseDups.length == 5 && ids.all (0 < ·) | _ => false)
         && (match got5 with | .ok (some r) => r.v == "e" | _ => false)),
-    ("sqlite DbM: PRAGMA query_only = ON blocks mutating RawQuery while read-only RawQuery succeeds",
-      rawReadBefore == .ok 2
-        && (match rawWriteBlocked with | .failed _ => true | _ => false)
-        && rawReadAfter == .ok 2),
+    ("sqlite DbM: PRAGMA query_only = ON, as read-only runs set it, refuses a write and leaves the rows",
+      (onlyWrite matches some (.error _ _))
+        && (match afterWrite with | some (.rows rows) => rows == #[#[Sqlite.Value.int 2]] | _ => false)),
     ("sqlite DbM: write txn without freshId lazily leaves lanes_ids untouched",
       fProbs.isEmpty && noIdRes == .ok true
         && (match nextBefore with | some (.rows rows) => rows == #[#[Sqlite.Value.int 1]] | _ => false)),

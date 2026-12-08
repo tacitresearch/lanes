@@ -18,16 +18,6 @@ universe u v w
 
 namespace RouteProgram
 
-/-- Shared deterministic mock password hash used by both `Loopback` and `Check.Service.Routes`. -/
-def defaultMockHash (pw : String) : String := "argon2id$mock$" ++ pw
-
-/-- Shared deterministic mock password verifier used by both `Loopback` and `Check.Service.Routes`. -/
-def defaultMockVerify (pw stored : String) : Bool := stored == defaultMockHash pw
-
-/-- Shared deterministic mock byte generator used by `Check.Service.Routes` and `Loopback`. -/
-def defaultMockRandom (seed n : Nat) : ByteArray :=
-  ByteArray.mk (Array.ofFn fun (i : Fin n) => UInt8.ofNat ((seed + i.val) % 256))
-
 /-- The token a live query is given by a server with no live keys, and by `Loopback`. -/
 def defaultMint (topic : String) (v : Version) (_spans : List Span) : LiveToken :=
   { topic, version := v.xmax, versionHeader := some (Db.Live.version v) }
@@ -37,9 +27,8 @@ end RouteProgram
 /-! ## Pure deterministic `Loopback` folding route programs -/
 
 /-- Unified pure deterministic interpreter for `Router Q Cmd Ext E`, running DB queries and
-transactions (preserving all 4 `Db.Outcome E` outcomes), live queries, password hashing/verification,
-CSPRNG bytes, outbound HTTP mocks, chunked & pull-based streaming, rate-limit buckets, and optional
-extension effects `Ext` (defaulting to `Empty.elim` when `Ext = NoExt`), with zero sockets. -/
+transactions (preserving all 4 `Db.Outcome E` outcomes), live queries, chunked & pull-based
+streaming, rate-limit buckets, and optional extension effects `Ext` (defaulting to `Empty.elim` when `Ext = NoExt`), with zero sockets. -/
 structure Loopback (Q : Type → Type u) (Cmd : Type → Type v) (Db : Type)
     (Ext : Type → Type := NoExt) (E : Type := String) : Type (max 1 u v) where
   router : Router Q Cmd Ext E
@@ -53,11 +42,7 @@ structure Loopback (Q : Type → Type u) (Cmd : Type → Type v) (Db : Type)
   /-- Transactions committed: a live query reads at the version of this count. -/
   commits : Nat := 0
   streamMaxChunks : Nat := 100000
-  hashFn : String → String := RouteProgram.defaultMockHash
-  verifyFn : String → String → Bool := RouteProgram.defaultMockVerify
   mint : String → Version → List Span → LiveToken := RouteProgram.defaultMint
-  httpMock : OutboundHttpReq → Except String OutboundHttpResp :=
-    fun _ => .error "no outbound http mock configured"
   /-- Top-level rate-limit token-bucket table. -/
   rateLimitTable : RateLimit.Table String := {}
   /-- Per-mounted-prefix rate-limit token-bucket tables. -/
@@ -76,12 +61,6 @@ def atTime {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {
 /-- Execute one `OffloadOp Ext β` deterministically in `Loopback`. -/
 def evalOffload {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E Db β : Type}
     (lb : Loopback Q Cmd Db Ext E) : OffloadOp Ext β → Loopback Q Cmd Db Ext E × β
-  | .hashPassword pw => (lb, lb.hashFn pw)
-  | .verifyPassword pw stored => (lb, lb.verifyFn pw stored)
-  | .randomBytes n =>
-    ( { lb with rngCounter := lb.rngCounter + n + 1 },
-      RouteProgram.defaultMockRandom lb.rngCounter n )
-  | .httpCall req => (lb, lb.httpMock req)
   | .liveToken topic v spans => (lb, lb.mint topic v spans)
   | .ext op => (lb, lb.runExt op)
 

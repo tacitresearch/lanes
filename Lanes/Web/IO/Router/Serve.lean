@@ -24,7 +24,6 @@ private structure Shell (Q : Type → Type u) (Cmd : Type → Type v) (Ext : Typ
   cfg : Serving.Config Q Cmd Ext E
   driver : Cores.Driver Q Cmd E
   opts : ServeOptions Ext
-  httpPool : Client.Pool
   live : Option Live.Runner
   place : Cores.Place
   state : IO.Ref Serving.State
@@ -131,7 +130,7 @@ private partial def Shell.ask (sh : Shell Q Cmd Ext E) (id : ReqId) (request : R
     | none => discard <| sh.feed (.lost id .failed)
   | _, .call call _, _, _ => nomatch call
   | _, .offload op, k, offCore => do
-    let work := execOffloadIO sh.opts sh.httpPool (mintLiveToken sh.live request) op
+    let work := execOffloadIO sh.opts (mintLiveToken sh.live request) op
     if offCore then
       sh.offload id work fun
         | .ok g => discard <| sh.feed (.resumed id (k g))
@@ -184,32 +183,23 @@ def App.serveBackend (router : Router Q Cmd Ext E) (backend : Cores.Backend Q Cm
     let dups := router.duplicateNames
     unless dups.isEmpty do
       throw (IO.userError s!"duplicate endpoint names in router: {", ".intercalate dups}")
-    let httpPool ← Client.Pool.new { client := opts.httpConfig }
-    let closePool : BaseIO Unit := do
-      match ← httpPool.close.asTask.toBaseIO with
-      | .ok t => discard <| IO.wait t
-      | .error _ => pure ()
-    let live : Option Live.Runner ← try
-        match opts.live.signing, opts.announcements with
-        | some keys, some heard => pure (some (← Live.Runner.start opts.live keys heard))
-        | some _, none | none, some _ | none, none => pure none
-      catch e =>
-        closePool
-        throw e
+    let live : Option Live.Runner ←
+      match opts.live.signing, opts.announcements with
+      | some keys, some heard => pure (some (← Live.Runner.start opts.live keys heard))
+      | some _, none | none, some _ | none, none => pure none
     if let some runner := live then runner.attachWake wake
     return {
       prepare := Router.prepareRequest
       metrics := opts.metrics
       stop := do
         if let some runner := live then runner.stop
-        closePool
       core := fun place => do
         let driver := backend.driver (← backend.openCore place.toLoopPlace)
         let sh : Shell Q Cmd Ext E := {
           cfg := { router, cores := place.cores, live := live.isSome
                    liveOffCore := live.any (·.opts.checkAuth.isSome)
                    script := Live.scriptResponse?, watches := driver.watchQuery.isSome }
-          driver, opts, httpPool, live, place
+          driver, opts, live, place
           state := ← IO.mkRef {}, away := ← IO.mkRef {}, sources := ← IO.mkRef {} }
         return {
           enter := fun id request => discard <| sh.feed (.request id request)

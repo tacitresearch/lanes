@@ -156,9 +156,8 @@ edge, pure verified application logic, and a durable database:
 
 Verification runs from fastest feedback to strongest guarantee:
 
-1. **Type checker:** Refuses IO inside `TxnM`/`QueryM` (and keeps `RawQuery` strictly outside
-   `DbM`), catches broken route links at compile time, and enforces exhaustive `match`es at
-   protocol seams.
+1. **Type checker:** Refuses IO inside `TxnM`/`QueryM`, catches broken route links at compile
+   time, and enforces exhaustive `match`es at protocol seams.
 2. **Pure loopback (`Http.Loopback`):** Drives full HTTP/HTML/JSON/DB flows in memory
    with zero sockets and deterministic clocks.
 3. **Counterexample finder, model checker, and DST (`Find.Typed`, `Find.Migration`, `Check.search`, `Check.live`, `Check.dstWithRole`):**

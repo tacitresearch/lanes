@@ -17,7 +17,6 @@ def effectOptions (s : Web.Settings) (announcements : Option Db.Announcements :=
     (metrics : BaseIO (List Metrics.Family) := pure []) : Http.ServeOptions Web.PasswordExt :=
   let keys := s.keys.current :: s.keys.previous
   { runExt := runPasswordExtIO s
-    password := s.password
     live :=
       { keys
         sessionOf := fun req =>

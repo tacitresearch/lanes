@@ -461,12 +461,7 @@ theorem Routes.fold_keeps {Q' : Type → Type u} {Cmd : Type → Type v} {Ext : 
   | call request => exact nomatch request
   | offload op _ ih =>
     cases op with
-    | hashPassword _ | verifyPassword _ _ | randomBytes _ | liveToken _ _ _ | ext _ => exact ih _
-    | httpCall req =>
-      simp only [Program.Of.fold, Routes.answer]
-      split
-      · exact fun reply => ih _
-      · exact ih _
+    | liveToken _ _ _ | ext _ => exact ih _
 
 /-- A route's task keeps what every command and query of the application preserves. -/
 theorem Routes.task_keeps {Q' : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type}
@@ -477,10 +472,10 @@ theorem Routes.task_keeps {Q' : Type → Type u} {Cmd : Type → Type v} {Ext : 
   simp only [Routes.task, Program.Of.fold_bind]
   exact rt.fold_keeps hcmd _ (fun r => rt.fold_keeps hcmd (fun resp => .done (observe resp)) (fun _ => trivial) _) e
 
-/-- A route program folded to a task by routes that map no outbound request to an outside call
-calls nothing outside, and each of its transactions is a command of the application. -/
+/-- A route program folded to a task calls nothing outside, and each of its transactions is a
+command of the application. -/
 theorem Routes.fold_front {Q' : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type}
-    {OQ OA : Type} (rt : Routes Q' Cmd Ext S E OQ OA) (hhttp : ∀ req, rt.http req = none)
+    {OQ OA : Type} (rt : Routes Q' Cmd Ext S E OQ OA)
     {α : Type w} (finish : α → Program S E OQ OA R)
     (hfinish : ∀ a, Front (fun {β} t => ∃ c : Cmd β, t = rt.cmd c) (finish a)) :
     ∀ p : RouteProgram Q' Cmd Ext E α,
@@ -494,21 +489,17 @@ theorem Routes.fold_front {Q' : Type → Type u} {Cmd : Type → Type v} {Ext : 
   | call request => exact nomatch request
   | offload op _ ih =>
     cases op with
-    | hashPassword _ | verifyPassword _ _ | randomBytes _ | liveToken _ _ _ | ext _ => exact ih _
-    | httpCall req =>
-      simp only [Program.Of.fold, Routes.answer, hhttp]
-      exact ih _
+    | liveToken _ _ _ | ext _ => exact ih _
 
-/-- A route's task that maps no outbound request to an outside call is the application's own:
-it calls nothing outside, and each of its transactions is a command of the application. -/
+/-- A route's task is the application's own: it calls nothing outside, and each of its
+transactions is a command of the application. -/
 theorem Routes.task_front {Q' : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type}
-    {OQ OA : Type} (rt : Routes Q' Cmd Ext S E OQ OA) (observe : Response → R)
-    (hhttp : ∀ req, rt.http req = none) :
+    {OQ OA : Type} (rt : Routes Q' Cmd Ext S E OQ OA) (observe : Response → R) :
     ∀ e : RouteProgram Q' Cmd Ext E (RouteResult Ext),
       Front (fun {β} t => ∃ c : Cmd β, t = rt.cmd c) (rt.task observe e) := by
   intro e
   simp only [Routes.task, Program.Of.fold_bind]
-  exact rt.fold_front hhttp _ (fun r => rt.fold_front hhttp (fun resp => .done (observe resp)) (fun _ => trivial) _) e
+  exact rt.fold_front _ (fun r => rt.fold_front (fun resp => .done (observe resp)) (fun _ => trivial) _) e
 
 /-- Routes as served mint a live query's token as the server does. -/
 theorem Routes.serving_mint {Q' : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type}

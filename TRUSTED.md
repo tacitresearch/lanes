@@ -222,7 +222,7 @@ Trusted of every C file (`native/`):
 `Lanes/Web/IO/Cores/Offload.lean`, 170 lines\
 `Lanes/Web/IO/Cores/Types.lean`, 87 lines\
 `Lanes/Web/IO/Cores/Acceptor.lean`, 116 lines\
-`Lanes/Web/IO/Cores/Loop.lean`, 772 lines\
+`Lanes/Web/IO/Cores/Loop.lean`, 762 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 130 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 70 lines\
 `native/loop.c`, 1220 lines
@@ -257,10 +257,9 @@ Trusted of every C file (`native/`):
   - *Prepare.* `App.Started.prepare` is applied to every request before
     it has an id or reaches what serves the gate, a read included, so what it removes (a
     password, a cookie) never enters the system.
-  - *Pulls and pieces answered on the core.* A pull of a response that streams is answered by
-    `Cores.Served.pull` on the core's thread, under the id its request entered with, and a piece
-    of a body that streams refuses the rest of the body (`Cores.Core.untaken`); neither enters the
-    gate. For a router, `Serving.step` decides each pull, and work a stream's step needs off the
+  - *Pulls answered on the core.* A pull of a response that streams is answered by
+    `Cores.Served.pull` on the core's thread, under the id its request entered with, and does not
+    enter the gate. For a router, `Serving.step` decides each pull, and work a stream's step needs off the
     core is sent off it and its pull answered with nothing until the work wakes the connection.
     `App.respond`'s `pull` runs on the core's thread, so it must not wait: the application's
     obligation, which `BaseIO` does not enforce.
@@ -298,8 +297,8 @@ Trusted of every C file (`native/`):
     stream no connection writes (`closed`) and each request the gate answered itself (`cancel`).
   - *Wake.* Each core has a pipe made before any core starts, which wakes its loop from any
     thread: for offloaded work and for streams told to wake (`Cores.Place.wakeStream`).
-  - *Streams.* A stream's head, pieces and pulls enter the core's gate as they are, not through
-    the operators' front. The core keeps each stream's head id with its
+  - *Streams.* A stream's pulls enter the core's gate as they are, not through the operators'
+    front. The core keeps each stream's head id with its
     connection and tells the connection each answer as the event its kind says. After each
     write, and each time the socket takes what waited, it tells the connection `sent` once the
     socket holds no byte written, `Streaming.sentRounds` times at most. A stream's request enters
@@ -326,15 +325,14 @@ Trusted of every C file (`native/`):
 `Lanes/Runtime/IO/Runner.lean`, 223 lines\
 `Lanes/Db/IO/Prune.lean`, 107 lines\
 `Lanes/Runtime/IO/Socket.lean`, 36 lines\
-`Lanes/Web/IO/Router/Run.lean`, 112 lines\
-`Lanes/Web/IO/Router/Serve.lean`, 241 lines\
+`Lanes/Web/IO/Router/Run.lean`, 62 lines\
+`Lanes/Web/IO/Router/Serve.lean`, 231 lines\
 `Lanes/Web/IO/App.lean`, 189 lines
 
 - **Trusted:** `Http.App.serve` performs what `Serving.step` returns and feeds it what each
   effect gives back, on the core's thread, and only answers each ask: `.query`, `.watch`, and `.txn` on each
   core's `Db.Driver`, a live token minted inline, and the other offloaded operations
-  (`OffloadOp`: password hashing/verification, large CSPRNG reads, pooled `Http.Client.Pool`
-  outbound calls, and `Ext` effects) plus `.ext`-bearing streaming pulls via
+  (`OffloadOp.ext` effects) plus `.ext`-bearing streaming pulls via
   `Cores.Place.offloadCancellable`. `Db.Counts` applies
   `Tally` to its references with `modify`, which Lean makes atomic: a store's driver on a core
   writes that core's own (`Counts.part`), offloaded callers write one together, and `read` adds
@@ -394,7 +392,7 @@ Trusted of every C file (`native/`):
 
 ### The store in memory
 
-`Lanes/Db/IO/Memory.lean`, 260 lines
+`Lanes/Db/IO/Memory.lean`, 234 lines
 
 - **Trusted:**
   - Each `DbM` transaction, query, live watch, and schema declaration is one `modifyGet` of the one
@@ -614,15 +612,15 @@ shared DNS `HostBook`, HA multi-host failover (`targetSessionAttrs`), out-of-ban
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/Core.lean`, 513 lines\
-`Lanes/Services/Postgres/IO/Database.lean`, 196 lines\
+`Lanes/Services/Postgres/IO/Core.lean`, 512 lines\
+`Lanes/Services/Postgres/IO/Database.lean`, 191 lines\
 `Lanes/Services/Postgres/IO/App.lean`, 47 lines
 
 `IO/Core.lean` is the one typed-store driver (`DbMCore`). It runs on HTTP core loops
 (`Typed.onCores`) and on the runner a `Database` starts at `Database.open` and stops at
 `Database.close` (`Runtime.Runner`, with `DbMCore.hooks`). Each holds its own slice of the pool's `max` (`Typed.corePool`,
 `Typed.runnerPool`), and all share the HA multi-host `HostBook`. A job is a `DbM`/`SqlOp` transaction (1-RTT `DbM.both` pipelining) or a pure `Script`
-(`Lanes/Services/Postgres/Script.lean`): migrations, the schema check, the raw read-only query,
+(`Lanes/Services/Postgres/Script.lean`): migrations, the schema check,
 `Database.exec`, and the live poller's read and prune. `IO/Database.lean` is `Postgres.Database`,
 the store `main` chooses.
 
@@ -696,7 +694,7 @@ the store `main` chooses.
 
 ### SQLite as a store
 
-`Lanes/Services/Sqlite/IO/Database.lean`, 500 lines\
+`Lanes/Services/Sqlite/IO/Database.lean`, 439 lines\
 `Lanes/Services/Sqlite/IO/App.lean`, 33 lines
 
 - **Does:** `Sqlite.Database`, the store an application's `main` gives a server for a `sqlite:`
@@ -831,23 +829,13 @@ the store `main` chooses.
 - **Trusted:** It produces the `Html` element the template shows. What it produces is
   type-checked, but this is not proved.
 
-### Standalone raw SQL queries
-
-`Lanes/Db/RawSql.lean`, 49 lines
-
-- **Does:** Standalone read-only raw SQL query descriptor (`RawQuery Db E α`), kept strictly
-  outside `DbM` so `DbM.liftQuery` cannot lift it into a writable `TxnM`.
-- **Trusted:** The application-supplied `spec` and `tables` footprint are trusted to match what
-  the raw SQL string computes and reads; SQL backends enforce read-only execution
-  (`BEGIN READ ONLY` on PostgreSQL, `PRAGMA query_only = ON` on SQLite).
-
 ### Unproved runtime and PostgreSQL state-machine modules
 
 `Lanes/Services/Postgres/EngineState.lean`, 208 lines\
 `Lanes/Services/Postgres/CoreState.lean`, 268 lines\
 `Lanes/Web/LiveState.lean`, 500 lines\
 `Lanes/Web/CoresTypes.lean`, 127 lines\
-`Lanes/Web/ServerConfig.lean`, 107 lines
+`Lanes/Web/ServerConfig.lean`, 106 lines
 
 - **Does:** Pure state structures, step transitions, and configuration types extracted from the
   PostgreSQL engine/core loops, live-route server hub, and per-core HTTP runtime (`IO/` shells).

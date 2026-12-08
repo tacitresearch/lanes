@@ -18,12 +18,11 @@ sequence of events:
 - every request handed on is one the strict reader reads in the connection's bytes
   (`Conn.step_submit_read`), and an answer to a request not waiting is ignored
   (`Conn.answer_ignored`);
-- every request handed on, whole or the head of one that streams, has only
-  headers whose names are tokens (`Conn.run_handed`);
+- every request handed on has only headers whose names are tokens (`Conn.run_handed`);
 - what it remembers of the request it is reading stays true of its bytes (`Conn.Remembers`,
   `Conn.run_remembers`); at the head it looks no further at them exactly when the head is not
   whole, and at a chunked body exactly when the request is not (`Conn.look_more_iff`); where it
-  looks no further the strict reader needs more of the request, which does not stream, and the connection waits as `waitMore` has it wait (`Conn.look_more`,
+  looks no further the strict reader needs more of the request, and the connection waits as `waitMore` has it wait (`Conn.look_more`,
   `Conn.look_rest`);
 - the buffer never holds more than `message_max` bytes (`Conn.run_buffer`), and no more than
   `inflight_max` requests are in flight (`Conn.run_slots`);
@@ -35,7 +34,7 @@ sequence of events:
   and a client that leaves ends a stream of events (`Conn.step_ended_events`);
 - once the server stops or the client leaves, a stream that opens later ends at once, one of
   events with its last chunk, one of bytes cut short (`Conn.step_stop_ending`, `Conn.step_ending`,
-  `Conn.step_responded_ending_events`, `Conn.step_responded_ending_bytes`);
+  `Conn.step_answered_ending_events`, `Conn.step_answered_ending_bytes`);
 - what it writes for a response, `HEAD` aside, is read back by the client's reader as that
   response (`Conn.read_encode`), with the date it was given unless the response has its own
   (`Conn.sendable_date`);
@@ -55,7 +54,7 @@ def Action.wrote : Action → Option Nat
   | _ => none
 
 def Action.submitted : Action → Option Nat
-  | .submit seq _ | .begin seq _ => some seq
+  | .submit seq _ => some seq
   | _ => none
 
 variable {cfg : Config} {now : Nat}
@@ -96,7 +95,6 @@ theorem flushSlots_spec : ∀ (n : Nat) (slots : List Slot),
       ∧ ∀ a ∈ (flushSlots n slots).1, ∃ s b, a = .write s b
   | n, [] => by simp [flushSlots]
   | n, .asked .. :: rest => by simp [flushSlots]
-  | n, .opened .. :: rest => by simp [flushSlots]
   | n, .stream _ :: rest => by simp [flushSlots]
   | n, .ready bytes :: rest => by
     obtain ⟨h1, h2, h3, h4, h5⟩ := flushSlots_spec (n + 1) rest
@@ -137,15 +135,12 @@ theorem take_of
                    slots := c.slots ++ [.asked { incoming.request with body := .empty }
                      incoming.headOnly incoming.close]
                    reading := !incoming.close, continued := false, stage := .idle, since_ms := now }
-        [.submit (next c) incoming.request])
-    (hbegin : ∀ c head start, c.closed = false → c.reading = true →
-      c.slots.length < cfg.inflight_max → streamHead? cfg c = some (head, start) →
-      P c (begin now c head start) [.begin (next c) (head.incoming .empty).request]) :
+        [.submit (next c) incoming.request]) :
     ∀ fuel c, P c (take cfg now fuel c).1 (take cfg now fuel c).2
   | 0, c => hstay c
   | fuel + 1, c => by
     simp only [take]
-    by_cases hc : (c.closed || !c.reading || c.inflow.isSome) = true
+    by_cases hc : (c.closed || !c.reading) = true
     · simp only [hc, ↓reduceIte]
       exact hstay c
     · simp only [hc, Bool.false_eq_true, ↓reduceIte]
@@ -175,21 +170,17 @@ theorem take_of
             · exact hsettle c' _
             · exact hbody c' _ _
           · split
-            · rename_i head start hs
-              exact trans (hbegin c' head start hc1 hc2 hl hs)
-                (take_of hseen hbody hstay hsettle hrefuse hdone hbegin fuel _)
-            · split
-              · unfold waitMore
-                split
-                · split
-                  · exact hbody c' _ _
-                  · exact trans (xs := []) (hseen c' _) (hbody _ _ _)
-                · exact hsettle c' _
-              · rename_i why h
-                exact hrefuse c' why hc1 hc2 hl h
-              · rename_i incoming stop h
-                exact trans (hdone c' incoming stop hc1 hc2 hl h)
-                  (take_of hseen hbody hstay hsettle hrefuse hdone hbegin fuel _)
+            · unfold waitMore
+              split
+              · split
+                · exact hbody c' _ _
+                · exact trans (xs := []) (hseen c' _) (hbody _ _ _)
+              · exact hsettle c' _
+            · rename_i why h
+              exact hrefuse c' why hc1 hc2 hl h
+            · rename_i incoming stop h
+              exact trans (hdone c' incoming stop hc1 hc2 hl h)
+                (take_of hseen hbody hstay hsettle hrefuse hdone fuel _)
 
 include trans in
 theorem drain_of
@@ -213,7 +204,6 @@ theorem advance_of
     (htake : ∀ fuel c, P c (take cfg now fuel c).1 (take cfg now fuel c).2)
     (hflush : ∀ c, P c (flush now c).1 (flush now c).2)
     (hstream : ∀ c, P c (flushStream cfg now c).1 (flushStream cfg now c).2)
-    (hpump : ∀ c, P c (pump cfg now c).1 (pump cfg now c).2)
     (hfinish : ∀ c, P c (finish c).1 (finish c).2) (c : Conn) :
     P c (advance cfg now c).1 (advance cfg now c).2 := by
   have h1 := drain_of P trans hflush hstream c
@@ -222,17 +212,14 @@ theorem advance_of
   have h2 := htake (cfg.inflight_max + 1) c1
   rcases e2 : take cfg now (cfg.inflight_max + 1) c1 with ⟨c2, a2⟩
   rw [e2] at h2
-  have h3 := hpump c2
-  rcases e3 : pump cfg now c2 with ⟨c3, a3⟩
-  rw [e3] at h3
-  have h4 := drain_of P trans hflush hstream c3
-  rcases e4 : drain cfg now c3 with ⟨c4, a4⟩
+  have h4 := drain_of P trans hflush hstream c2
+  rcases e4 : drain cfg now c2 with ⟨c4, a4⟩
   rw [e4] at h4
   have h5 := hfinish c4
   rcases e5 : finish c4 with ⟨c5, a5⟩
   rw [e5] at h5
-  simp only [advance, e1, e2, e3, e4, e5]
-  exact trans (trans (trans (trans h1 h2) h3) h4) h5
+  simp only [advance, e1, e2, e4, e5]
+  exact trans (trans (trans h1 h2) h4) h5
 
 include trans in
 theorem step_of
@@ -242,10 +229,8 @@ theorem step_of
       P c (receive cfg bytes c) [])
     (hanswer : ∀ c seq r, P c (answer seq r c) [])
     (hexpire : ∀ c, P c (expire cfg now c) [])
-    (hquiet : ∀ c, P c (quiet c) c.abortInflow)
-    (hclose : ∀ c, P c { c with closed := true } (c.abortInflow ++ [.close]))
-    (hrespond : ∀ c seq r, P c (respond seq r c) [])
-    (htook : ∀ c seq index r, P c (took cfg now seq index r c) [])
+    (hquiet : ∀ c, P c (quiet c) [])
+    (hclose : ∀ c, P c { c with closed := true } [.close])
     (hpulled : ∀ c seq index r, P c (pulled cfg now seq index r c) [])
     (hsent : ∀ c, P c { c with unsent := false } []) (c : Conn) (e : Event) :
     P c (step cfg now c e).1 (step cfg now c e).2 := by
@@ -268,8 +253,6 @@ theorem step_of
     | ended => simpa [hc] using trans (hquiet c) (hadvance _)
     | broken => simpa [hc] using hclose c
     | answered seq r => simpa [hc] using trans (hanswer c seq r) (hadvance _)
-    | responded seq r => simpa [hc] using trans (hrespond c seq r) (hadvance _)
-    | took seq index r => simpa [hc] using trans (htook c seq index r) (hadvance _)
     | pulled seq index r => simpa [hc] using trans (hpulled c seq index r) (hadvance _)
     | sent => simpa [hc] using trans (hsent c) (hadvance _)
     | tick => simpa [hc] using trans (hexpire c) (hadvance _)
@@ -349,12 +332,6 @@ def Calm (c c' : Conn) : Prop :=
   c'.buffer = c.buffer ∧ c'.pos = c.pos ∧ c'.written = c.written
     ∧ c'.slots.length = c.slots.length ∧ (c'.reading = true → c.reading = true)
 
-theorem respond_calm (seq : Nat) (r : Response) (c : Conn) : Calm c (respond seq r c) := by
-  unfold respond
-  split
-  · split <;> simp [Calm]
-  · simp [Calm]
-
 theorem pulled_calm (now seq index : Nat) (r : Response) (c : Conn) :
     Calm c (pulled cfg now seq index r c) := by
   unfold pulled
@@ -366,125 +343,11 @@ theorem pulled_calm (now seq index : Nat) (r : Response) (c : Conn) :
     · simp [Calm]
   · simp [Calm]
 
-theorem took_calm (now seq index : Nat) (r : Response) (c : Conn) :
-    Calm c (took cfg now seq index r c) := by
-  unfold took
-  repeat' split
-  all_goals simp_all [Calm, settle]
-  all_goals split <;> simp_all
-
 theorem quiet_calm (c : Conn) : Calm c (quiet c) := by
   simp [Calm, quiet]
 
 theorem sent_calm (c : Conn) : Calm c { c with unsent := false } := by
   simp [Calm]
-
-/-- Where a piece ends is within the bytes. -/
-theorem next_stop {bytes : ByteArray} {taken room : Nat} :
-    ∀ {fuel pos : Nat} {framing : Inflow.Framing} {data : ByteArray} {stop : Nat}
-      {framing' : Inflow.Framing} {last : Bool},
-      Inflow.next cfg bytes pos taken room framing fuel = .piece data stop framing' last →
-      stop ≤ bytes.size
-  | 0, pos, framing, data, stop, framing', last, h => by
-    cases framing <;> simp [Inflow.next] at h
-  | fuel + 1, pos, framing, data, stop, framing', last, h => by
-    cases framing with
-    | length left =>
-      simp only [Inflow.next] at h
-      split at h
-      · cases h
-      · cases h; omega
-    | data left =>
-      simp only [Inflow.next] at h
-      split at h
-      · cases h
-      · cases h; omega
-    | size =>
-      simp only [Inflow.next] at h
-      split at h
-      · cases h
-      · cases h
-      · split at h
-        · exact next_stop h
-        · split at h
-          · cases h
-          · exact next_stop h
-    | crlf =>
-      simp only [Inflow.next] at h
-      split at h
-      · cases h
-      · cases h
-      · exact next_stop h
-    | last =>
-      simp only [Inflow.next] at h
-      split at h
-      · cases h
-      · cases h
-      · rename_i q hq
-        cases h
-        exact (crlf_bound hq).2
-
-theorem gather_stop {bytes : ByteArray} :
-    ∀ {fuel pos taken : Nat} {framing : Inflow.Framing} {acc data : ByteArray} {stop : Nat}
-      {framing' : Inflow.Framing} {last : Bool}, pos ≤ bytes.size →
-      Inflow.gather cfg bytes fuel pos taken framing acc = .piece data stop framing' last →
-      stop ≤ bytes.size
-  | 0, pos, taken, framing, acc, data, stop, framing', last, hp, h => by
-    simp only [Inflow.gather] at h
-    split at h
-    · cases h
-    · cases h; exact hp
-  | fuel + 1, pos, taken, framing, acc, data, stop, framing', last, hp, h => by
-    simp only [Inflow.gather] at h
-    split at h
-    · split at h
-      · cases h
-      · cases h; exact hp
-    · split at h
-      · cases h
-      · cases h; exact hp
-    · rename_i d s f l hn
-      have hs := next_stop hn
-      split at h
-      · cases h; exact hs
-      · exact gather_stop hs h
-
-/-- What `pump` does: the bytes, the number written and the requests in flight stay, the next
-request may start later in the buffer but within it, reading only stops, and it writes
-`100 Continue` and hands on pieces, nothing else. -/
-theorem pump_frame (now : Nat) (c : Conn) :
-    (pump cfg now c).1.buffer = c.buffer ∧ (pump cfg now c).1.written = c.written
-      ∧ (pump cfg now c).1.slots.length = c.slots.length
-      ∧ ((pump cfg now c).1.reading = true → c.reading = true)
-      ∧ (c.pos ≤ c.buffer.size → (pump cfg now c).1.pos ≤ c.buffer.size)
-      ∧ ∀ a ∈ (pump cfg now c).2, a.wrote = none ∧ a.submitted = none
-        ∧ ∀ s r, a ≠ .submit s r := by
-  unfold pump
-  split
-  · simp
-  · rename_i f hf
-    split
-    · simp
-    · split
-      · simp
-      · split
-        · split <;> simp [Action.wrote, Action.submitted]
-        · dsimp only
-          generalize hg : Inflow.gather cfg c.buffer (max 1 cfg.piece_max) c.pos f.taken f.framing .empty = g
-          cases g with
-          | more =>
-            refine ⟨rfl, rfl, rfl, id, id, ?_⟩
-            intro a ha
-            split at ha <;> simp_all [Action.wrote, Action.submitted]
-          | refuse why =>
-            exact ⟨rfl, rfl, by simp, by simp, id, by simp⟩
-          | piece data stop framing last =>
-            simp only [settle]
-            refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
-            all_goals (try split) <;> simp_all
-            all_goals first
-              | exact fun hp => gather_stop hp hg
-              | simp [Action.wrote, Action.submitted]
 
 /-- What `flushStream` does: the bytes stay, reading only stops, nothing is handed on, and
 either nothing is written and the requests in flight stay, or the streamed response at the
@@ -511,21 +374,6 @@ theorem flushStream_frame (now : Nat) (c : Conn) :
       all_goals (repeat' split) <;> simp_all [Action.wrote, Action.submitted]
       all_goals simp [Action.wrote, List.filterMap]
     · simp
-
-/-- The request that streams is begun: the head is handed on, the next request starts after it. -/
-theorem streamHead?_some {c : Conn} {head : Request.Head} {start : Nat}
-    (h : streamHead? cfg c = some (head, start)) : c.pos + 4 ≤ start ∧ start ≤ c.buffer.size := by
-  unfold streamHead? at h
-  split at h
-  · cases h
-  · split at h
-    · rename_i head' start' hr
-      split at h
-      · cases h
-        have := Request.readHead_done hr
-        exact ⟨this.1, this.2.2.1⟩
-      · cases h
-    · cases h
 
 /-! Responses in order, each once -/
 
@@ -559,10 +407,9 @@ theorem Writes.calm {c c' : Conn} (h : Calm c c') : Writes c c' [] :=
 theorem step_writes (now : Nat) (c : Conn) (e : Event) :
     Writes c (step cfg now c e).1 (step cfg now c e).2 := by
   refine step_of Writes Writes.trans (fun c => advance_of Writes Writes.trans
-      (take_of Writes Writes.trans ?seen ?body ?stay ?settle ?refuse ?done ?begin) ?flush ?stream ?pump
+      (take_of Writes Writes.trans ?seen ?body ?stay ?settle ?refuse ?done) ?flush ?stream
       ?finish c)
-    ?stay ?receive ?answer ?expire ?quiet ?close ?respond ?took ?pulled ?sent c e
-  case begin => exact fun c _ _ _ _ _ _ => Writes.none rfl (by simp [Action.wrote])
+    ?stay ?receive ?answer ?expire ?quiet ?close ?pulled ?sent c e
   case stream =>
     intro c
     obtain ⟨-, -, -, -, h⟩ := flushStream_frame (cfg := cfg) now c
@@ -571,12 +418,6 @@ theorem step_writes (now : Nat) (c : Conn) (e : Event) :
     · refine ⟨by omega, ?_⟩
       rw [ha, hw, show c.written + 1 - c.written = 1 by omega]
       rfl
-  case pump =>
-    intro c
-    obtain ⟨-, hw, -, -, -, ha⟩ := pump_frame (cfg := cfg) now c
-    exact Writes.none hw fun a h => (ha a h).1
-  case respond => exact fun c seq r => Writes.calm (respond_calm seq r c)
-  case took => exact fun c seq index r => Writes.calm (took_calm now seq index r c)
   case pulled => exact fun c seq index r => Writes.calm (pulled_calm now seq index r c)
   case sent => exact fun c => Writes.calm (sent_calm c)
   case seen => exact fun c _ => Writes.none rfl (by simp)
@@ -606,21 +447,8 @@ theorem step_writes (now : Nat) (c : Conn) (e : Event) :
   case expire =>
     intro c
     rcases expire_eq now c with h | h | ⟨-, h⟩ <;> rw [h] <;> exact Writes.none rfl (by simp)
-  case quiet =>
-    intro c
-    refine Writes.none rfl fun a ha => ?_
-    unfold abortInflow at ha
-    cases hi : c.inflow <;> simp [hi] at ha
-    · subst ha; rfl
-  case close =>
-    intro c
-    refine Writes.none rfl fun a ha => ?_
-    simp only [List.mem_append, List.mem_singleton] at ha
-    rcases ha with ha | rfl
-    · unfold abortInflow at ha
-      cases hi : c.inflow <;> simp [hi] at ha
-      · subst ha; rfl
-    · rfl
+  case quiet => exact fun c => Writes.calm (quiet_calm c)
+  case close => exact fun c => Writes.none rfl (by simp [Action.wrote])
 
 /-- Responses go out in the order the requests were read, each once: the writes of any run are
 of the requests numbered `written`, `written + 1`, …, with none left out and none twice. -/
@@ -668,24 +496,14 @@ theorem Submits.calm {c c' : Conn} (h : Calm c c') : Submits c c' [] :=
 theorem step_submits (now : Nat) (c : Conn) (e : Event) :
     Submits c (step cfg now c e).1 (step cfg now c e).2 := by
   refine step_of Submits Submits.trans (fun c => advance_of Submits Submits.trans
-      (take_of Submits Submits.trans ?seen ?body ?stay ?settle ?refuse ?done ?begin) ?flush ?stream ?pump
+      (take_of Submits Submits.trans ?seen ?body ?stay ?settle ?refuse ?done) ?flush ?stream
       ?finish c)
-    ?stay ?receive ?answer ?expire ?quiet ?close ?respond ?took ?pulled ?sent c e
-  case begin =>
-    intro c _ _ _ _ _ _
-    refine ⟨by simp only [next, begin, List.length_append]; omega, by simp [Action.submitted], ?_⟩
-    simp [Action.submitted, next, begin]
+    ?stay ?receive ?answer ?expire ?quiet ?close ?pulled ?sent c e
   case stream =>
     intro c
     obtain ⟨-, -, -, hs, h⟩ := flushStream_frame (cfg := cfg) now c
     refine Submits.none ?_ fun a ha => (hs a ha).1
     rcases h with ⟨hw, hl, -⟩ | ⟨hw, hl, -⟩ <;> simp only [next] <;> omega
-  case pump =>
-    intro c
-    obtain ⟨-, hw, hl, -, -, ha⟩ := pump_frame (cfg := cfg) now c
-    exact Submits.none (by simp [next, hw, hl]) fun a h => (ha a h).2.1
-  case respond => exact fun c seq r => Submits.calm (respond_calm seq r c)
-  case took => exact fun c seq index r => Submits.calm (took_calm now seq index r c)
   case pulled => exact fun c seq index r => Submits.calm (pulled_calm now seq index r c)
   case sent => exact fun c => Submits.calm (sent_calm c)
   case seen => exact fun c _ => Submits.none (Nat.le_refl _) (by simp)
@@ -728,21 +546,8 @@ theorem step_submits (now : Nat) (c : Conn) (e : Event) :
     intro c
     rcases expire_eq now c with h | h | ⟨-, h⟩ <;> rw [h] <;>
       exact Submits.none (by simp [next]) (by simp)
-  case quiet =>
-    intro c
-    refine Submits.none (by simp [next, quiet]) fun a ha => ?_
-    unfold abortInflow at ha
-    cases hi : c.inflow <;> simp [hi] at ha
-    · subst ha; rfl
-  case close =>
-    intro c
-    refine Submits.none (Nat.le_refl _) fun a ha => ?_
-    simp only [List.mem_append, List.mem_singleton] at ha
-    rcases ha with ha | rfl
-    · unfold abortInflow at ha
-      cases hi : c.inflow <;> simp [hi] at ha
-      · subst ha; rfl
-    · rfl
+  case quiet => exact fun c => Submits.calm (quiet_calm c)
+  case close => exact fun c => Submits.none (Nat.le_refl _) (by simp [Action.submitted])
 
 /-- Requests are handed on in increasing order, so each number once, all from `next` on. -/
 theorem run_submits (c : Conn) (events : List (Nat × Event)) :
@@ -771,22 +576,13 @@ theorem step_buffer (now : Nat) (c : Conn) (e : Event) (h : Bounded cfg c) :
     Bounded cfg (step cfg now c e).1 := by
   refine step_of (Keeps (Bounded cfg)) Keeps.trans
     (fun c => advance_of (Keeps (Bounded cfg)) Keeps.trans
-      (take_of (Keeps (Bounded cfg)) Keeps.trans ?seen ?body ?stay ?settle ?refuse ?done ?begin) ?flush
-      ?stream ?pump ?finish c)
-    ?stay ?receive ?answer ?expire ?quiet ?close ?respond ?took ?pulled ?sent c e h
-  case begin =>
-    intro c head start _ _ _ hs h
-    exact ⟨(streamHead?_some hs).2, h.2⟩
+      (take_of (Keeps (Bounded cfg)) Keeps.trans ?seen ?body ?stay ?settle ?refuse ?done) ?flush
+      ?stream ?finish c)
+    ?stay ?receive ?answer ?expire ?quiet ?close ?pulled ?sent c e h
   case stream =>
     intro c h
     obtain ⟨hb, hp, -⟩ := flushStream_frame (cfg := cfg) now c
     exact ⟨by rw [hb, hp]; exact h.1, by rw [hb]; exact h.2⟩
-  case pump =>
-    intro c h
-    obtain ⟨hb, -, -, -, hp, -⟩ := pump_frame (cfg := cfg) now c
-    exact ⟨by rw [hb]; exact hp h.1, by rw [hb]; exact h.2⟩
-  case respond => exact fun c seq r => Calm.bounded (respond_calm seq r c)
-  case took => exact fun c seq index r => Calm.bounded (took_calm now seq index r c)
   case pulled => exact fun c seq index r => Calm.bounded (pulled_calm now seq index r c)
   case sent => exact fun c => Calm.bounded (sent_calm c)
   case seen => exact fun _ _ h => h
@@ -854,19 +650,12 @@ theorem step_slots (now : Nat) (c : Conn) (e : Event) (h : c.slots.length ≤ cf
   refine step_of (Keeps fun c => c.slots.length ≤ cfg.inflight_max) Keeps.trans
     (fun c => advance_of (Keeps fun c => c.slots.length ≤ cfg.inflight_max) Keeps.trans
       (take_of (Keeps fun c => c.slots.length ≤ cfg.inflight_max) Keeps.trans ?seen ?body ?stay ?settle
-        ?refuse ?done ?begin) ?flush ?stream ?pump ?finish c)
-    ?stay ?receive ?answer ?expire ?quiet ?close ?respond ?took ?pulled ?sent c e h
-  case begin => exact fun _ _ _ _ _ hl _ _ => by simp [begin]; omega
+        ?refuse ?done) ?flush ?stream ?finish c)
+    ?stay ?receive ?answer ?expire ?quiet ?close ?pulled ?sent c e h
   case stream =>
     intro c h
     obtain ⟨-, -, -, -, hs⟩ := flushStream_frame (cfg := cfg) now c
     rcases hs with ⟨-, hl, -⟩ | ⟨-, hl, -⟩ <;> omega
-  case pump =>
-    intro c h
-    rw [(pump_frame (cfg := cfg) now c).2.2.1]
-    exact h
-  case respond => exact fun c seq r => Calm.slots (respond_calm seq r c)
-  case took => exact fun c seq index r => Calm.slots (took_calm now seq index r c)
   case pulled => exact fun c seq index r => Calm.slots (pulled_calm now seq index r c)
   case sent => exact fun c => Calm.slots (sent_calm c)
   case seen => exact fun _ _ h => h
@@ -928,27 +717,19 @@ theorem step_notReading (now : Nat) {c : Conn} (h : c.reading = false) (bytes : 
 theorem advance_quiet (now : Nat) (c : Conn) (h : c.reading = false) :
     (advance cfg now c).1.reading = false := by
   refine advance_of (Keeps fun c => c.reading = false) Keeps.trans
-    (take_of (Keeps fun c => c.reading = false) Keeps.trans ?seen ?body ?stay ?settle ?refuse ?done ?begin)
-    ?flush ?stream ?pump ?finish c h
+    (take_of (Keeps fun c => c.reading = false) Keeps.trans ?seen ?body ?stay ?settle ?refuse ?done)
+    ?flush ?stream ?finish c h
   case seen => exact fun _ _ h => h
   case body =>
     intro c expects need h
     show (waitBody now c expects need).1.reading = false
     rw [(waitBody_frame (now := now) c expects need).2.2.2.2.1]
     exact h
-  case begin => exact fun _ _ _ _ hr _ _ h => by rw [h] at hr; cases hr
   case stream =>
     intro c h
     cases h' : (flushStream cfg now c).1.reading
     · rfl
     · have := (flushStream_frame (cfg := cfg) now c).2.2.1 h'
-      rw [h] at this
-      cases this
-  case pump =>
-    intro c h
-    cases h' : (pump cfg now c).1.reading
-    · rfl
-    · have := (pump_frame (cfg := cfg) now c).2.2.2.1 h'
       rw [h] at this
       cases this
   case stay => exact fun _ h => h
@@ -981,10 +762,8 @@ theorem Calm.quiet {c c' : Conn} (h : Calm c c') : Keeps (fun c => c.reading = f
 theorem step_reading (now : Nat) {c : Conn} (h : c.reading = false) (e : Event) :
     (step cfg now c e).1.reading = false := by
   refine step_of (Keeps fun c => c.reading = false) Keeps.trans
-    (fun c => advance_quiet now c) ?stay ?receive ?answer ?expire ?quiet ?close ?respond ?took
+    (fun c => advance_quiet now c) ?stay ?receive ?answer ?expire ?quiet ?close
     ?pulled ?sent c e h
-  case respond => exact fun c seq r => Calm.quiet (respond_calm seq r c)
-  case took => exact fun c seq index r => Calm.quiet (took_calm now seq index r c)
   case pulled => exact fun c seq index r => Calm.quiet (pulled_calm now seq index r c)
   case sent => exact fun c => Calm.quiet (sent_calm c)
   case stay => exact fun _ h => h
@@ -1054,7 +833,7 @@ theorem answer_waiting {seq : Nat} {c : Conn} {head : Request} {headOnly close :
   cases hend : c.ending <;> simp [answer, opening, hw, h, hm, hend, Slot.stop]
 
 /-- The answer to a request handed on whole that opens a stream makes its slot a stream whose
-head is to be written first, as the answer to a request that streams does (`respond_opens`). -/
+head is to be written first. -/
 theorem answer_opens {seq : Nat} {c : Conn} {head : Request} {close : Bool}
     (hw : c.written ≤ seq) (h : c.slots[seq - c.written]? = some (.asked head false close))
     {r : Response} {mode : Stream.Mode} (hm : Stream.mode? r = some mode)
@@ -1091,17 +870,12 @@ theorem Reads.quiet {c c' : Conn} {actions : List Action} (hb : c'.buffer = c.bu
 
 theorem advance_reads (now : Nat) (c : Conn) : Reads cfg c (advance cfg now c).1 (advance cfg now c).2 := by
   refine advance_of (Reads cfg) Reads.trans
-    (take_of (Reads cfg) Reads.trans ?seen ?body ?stay ?settle ?refuse ?done ?begin) ?flush ?stream ?pump
+    (take_of (Reads cfg) Reads.trans ?seen ?body ?stay ?settle ?refuse ?done) ?flush ?stream
     ?finish c
-  case begin => exact fun c _ _ _ _ _ _ => Reads.quiet rfl (by simp)
   case stream =>
     intro c
     obtain ⟨hb, -, -, hs, -⟩ := flushStream_frame (cfg := cfg) now c
     exact Reads.quiet hb fun s r h => (hs _ h).2 s r rfl
-  case pump =>
-    intro c
-    obtain ⟨hb, -, -, -, -, ha⟩ := pump_frame (cfg := cfg) now c
-    exact Reads.quiet hb fun s r h => (ha _ h).2.2 s r rfl
   case seen => exact fun c _ => Reads.none rfl (by simp)
   case body =>
     intro c expects need
@@ -1139,8 +913,6 @@ theorem step_submit_read (now : Nat) (c : Conn) (e : Event) {s : Nat} {request :
         = .done incoming stop ∧ incoming.request = request := fun x hx => by
     rw [(advance_reads now x).1]
     exact (advance_reads now x).2 s request hx
-  have hno : ∀ c : Conn, .submit s request ∉ c.abortInflow := fun c h => by
-    unfold abortInflow at h; cases hi : c.inflow <;> simp [hi] at h
   unfold step at h ⊢
   by_cases hc : c.closed = true
   · simp [hc] at h
@@ -1150,37 +922,28 @@ theorem step_submit_read (now : Nat) (c : Conn) (e : Event) {s : Nat} {request :
       dsimp only at h ⊢
       by_cases hr : c.reading = true
       · by_cases hroom : room cfg c < bytes.size
-        · simp [hr, hroom] at h; exact absurd h (hno c)
+        · simp [hr, hroom] at h
         · simp only [hr, hroom, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h ⊢
           exact key _ h
       · simp [hr] at h
-    | ended =>
-      simp only [List.mem_append] at h
-      exact key _ (h.resolve_left (hno c))
-    | broken =>
-      simp only [List.mem_append, List.mem_singleton, reduceCtorEq, or_false] at h
-      exact absurd h (hno c)
+    | ended => exact key _ h
+    | broken => simp at h
     | answered seq r => exact key _ h
-    | responded seq r => exact key _ h
-    | took seq index r => exact key _ h
     | pulled seq index r => exact key _ h
     | sent => exact key _ h
     | tick => exact key _ h
-    | stop =>
-      simp only [List.mem_append] at h
-      exact key _ (h.resolve_left (hno c))
+    | stop => exact key _ h
 
 /-! What a client cannot send -/
 
 def Action.handed : Action → Option Request
-  | .submit _ request | .begin _ request => some request
+  | .submit _ request => some request
   | _ => none
 
 theorem Action.handed_of_submitted {a : Action} (h : a.submitted = none) : a.handed = none := by
   cases a <;> first | rfl | cases h
 
-/-- Every request in `actions` that is handed on, whole or begun, has only headers whose names
-are tokens. -/
+/-- Every request in `actions` that is handed on has only headers whose names are tokens. -/
 def Hands (_ _ : Conn) (actions : List Action) : Prop :=
   ∀ a ∈ actions, ∀ request, a.handed = some request → request.Tokens
 
@@ -1195,8 +958,8 @@ theorem Hands.trans {a b c : Conn} {xs ys : List Action} (h₁ : Hands a b xs) (
 theorem advance_hands (now : Nat) (c : Conn) :
     Hands c (advance cfg now c).1 (advance cfg now c).2 := by
   refine advance_of Hands Hands.trans
-    (take_of Hands Hands.trans ?seen ?body ?stay ?settle ?refuse ?done ?begin)
-    ?flush ?stream ?pump ?finish c
+    (take_of Hands Hands.trans ?seen ?body ?stay ?settle ?refuse ?done)
+    ?flush ?stream ?finish c
   case seen => exact fun c _ => Hands.none (by simp)
   case body =>
     intro c expects need
@@ -1212,15 +975,6 @@ theorem advance_hands (now : Nat) (c : Conn) :
     subst ha
     cases hr
     exact Request.read_tokens h
-  case begin =>
-    intro c head start _ _ _ h a ha request hr
-    simp only [List.mem_singleton] at ha
-    subst ha
-    cases hr
-    unfold streamHead? at h
-    repeat' split at h
-    all_goals try cases h
-    all_goals exact Request.readHead_tokens (by assumption) _
   case flush =>
     intro c
     obtain ⟨-, -, ha, -, -⟩ := flush_eq now c
@@ -1230,28 +984,21 @@ theorem advance_hands (now : Nat) (c : Conn) :
     rfl
   case stream =>
     exact fun c => Hands.none fun a h => ((flushStream_frame (cfg := cfg) now c).2.2.2.1 a h).1
-  case pump =>
-    exact fun c => Hands.none fun a h => ((pump_frame (cfg := cfg) now c).2.2.2.2.2 a h).2.1
   case finish =>
     intro c
     rcases finish_eq c with ⟨-, h₂⟩ | ⟨-, h₂⟩ <;> rw [h₂] <;>
       exact Hands.none (by simp [Action.submitted])
 
-/-- Every request a connection hands on, whole or the head of one that streams, has only headers whose names are tokens, whatever the client sent. -/
+/-- Every request a connection hands on has only headers whose names are tokens, whatever the
+client sent. -/
 theorem run_handed (c : Conn) (events : List (Nat × Event)) {a : Action} {request : Request}
     (h : a ∈ (run cfg c events).2) (hr : a.handed = some request) : request.Tokens :=
   run_of Hands Hands.trans (fun _ => Hands.none (by simp))
     (fun now c e => step_of Hands Hands.trans (advance_hands now) (fun _ => Hands.none (by simp))
       (fun _ _ _ _ _ => Hands.none (by simp)) (fun _ _ _ => Hands.none (by simp))
-      (fun _ => Hands.none (by simp))
-      (fun c => Hands.none fun a ha => by unfold abortInflow at ha; cases hi : c.inflow <;> simp [hi] at ha; subst ha; rfl)
-      (fun c => Hands.none fun a ha => by
-        simp only [List.mem_append, List.mem_singleton] at ha
-        rcases ha with ha | rfl
-        · unfold abortInflow at ha; cases hi : c.inflow <;> simp [hi] at ha; subst ha; rfl
-        · rfl)
-      (fun _ _ _ => Hands.none (by simp))
-      (fun _ _ _ _ => Hands.none (by simp)) (fun _ _ _ _ => Hands.none (by simp))
+      (fun _ => Hands.none (by simp)) (fun _ => Hands.none (by simp))
+      (fun _ => Hands.none (by simp [Action.submitted]))
+      (fun _ _ _ _ => Hands.none (by simp))
       (fun _ => Hands.none (by simp)) c e)
     c events a h request hr
 
@@ -1259,98 +1006,69 @@ theorem run_handed (c : Conn) (events : List (Nat × Event)) {a : Action} {reque
 
 /-- What a connection remembers of the request at `pos` is true of its bytes, whatever follows
 them. Where it looked for the end of a line or of the head, there is none. Or the head is whole,
-of a request with a chunked body that does not stream, and reading the body on from where it
-stopped reads it as from its start. While a body that streams is handed on, nothing is
-remembered. -/
+of a request with a chunked body, and reading the body on from where it stopped reads it as from
+its start. -/
 def Remembers (cfg : Config) (c : Conn) : Prop :=
-  (c.inflow ≠ none → c.seen = .head {})
-    ∧ match c.seen with
-      | .head scan => scan.Holds c.buffer c.pos
-      | .chunks expects reached =>
-        ∃ head start,
-          (∀ tail : ByteArray,
-            Request.readHead cfg.limits (c.buffer ++ tail) c.pos = .done head start
-              ∧ streamHead? cfg { c with buffer := c.buffer ++ tail } = none)
-          ∧ head.framing = .chunked ∧ expects = (head.version == .http11 && head.expectsContinue)
-          ∧ reached.Holds cfg.limits c.buffer start
+  match c.seen with
+  | .head scan => scan.Holds c.buffer c.pos
+  | .chunks expects reached =>
+    ∃ head start,
+      (∀ tail : ByteArray, Request.readHead cfg.limits (c.buffer ++ tail) c.pos = .done head start)
+      ∧ head.framing = .chunked ∧ expects = (head.version == .http11 && head.expectsContinue)
+      ∧ reached.Holds cfg.limits c.buffer start
 
 /-- `c'` holds the bytes of `c` and remembers what `c` does. -/
 def Same (c c' : Conn) : Prop :=
-  c'.buffer = c.buffer ∧ c'.pos = c.pos ∧ c'.seen = c.seen ∧ (c.inflow = none → c'.inflow = none)
-
-theorem streamHead?_congr {c c' : Conn} (hb : c'.buffer = c.buffer) (hp : c'.pos = c.pos) :
-    streamHead? cfg c' = streamHead? cfg c := by
-  unfold streamHead?
-  rw [hb, hp]
+  c'.buffer = c.buffer ∧ c'.pos = c.pos ∧ c'.seen = c.seen
 
 theorem Remembers.same {c c' : Conn} (h : Remembers cfg c) (hs : Same c c') : Remembers cfg c' := by
-  obtain ⟨hb, hp, hseen, hi⟩ := hs
-  obtain ⟨h₁, h₂⟩ := h
-  refine ⟨fun hn => hseen.trans (h₁ fun e => hn (hi e)), ?_⟩
+  obtain ⟨hb, hp, hseen⟩ := hs
+  unfold Remembers at h ⊢
   rw [hseen]
-  split at h₂
+  split at h
   · rename_i scan e
     simp only [hb, hp]
-    exact h₂
+    exact h
   · rename_i expects reached e
-    obtain ⟨head, start, hr, hf, he, hk⟩ := h₂
+    obtain ⟨head, start, hr, hf, he, hk⟩ := h
     refine ⟨head, start, fun tail => ?_, hf, he, by rw [hb]; exact hk⟩
     rw [hb, hp]
-    exact ⟨(hr tail).1, (streamHead?_congr rfl rfl).trans (hr tail).2⟩
+    exact hr tail
 
-theorem remembers_start {c : Conn} (hs : c.seen = .head {}) : Remembers cfg c :=
-  ⟨fun _ => hs, by rw [hs]; exact Request.Scan.holds_start _ _⟩
+theorem remembers_start {c : Conn} (hs : c.seen = .head {}) : Remembers cfg c := by
+  unfold Remembers
+  rw [hs]
+  exact Request.Scan.holds_start _ _
 
-/-- A request that does not stream, of a head that is whole, does not once more bytes follow. -/
-theorem streamHead?_append {c : Conn} (h : streamHead? cfg c = none)
-    (hr : Request.readHead cfg.limits c.buffer c.pos ≠ .more) (tail : ByteArray) :
-    streamHead? cfg { c with buffer := c.buffer ++ tail } = none := by
-  unfold streamHead? at h ⊢
-  split
-  · rfl
-  · rename_i streams hstreams
-    simp only [hstreams] at h
-    have hm : Request.readHead { cfg.limits with body_max := cfg.streamBody_max } c.buffer c.pos ≠ .more :=
-      fun e => hr ((Request.readHead_more_bodyMax _).1 e)
-    dsimp only
-    rw [Request.readHead_append hm tail]
-    exact h
-
-theorem look_remembers {c : Conn} (h : Remembers cfg c) (hi : c.inflow = none) :
-    Remembers cfg (look cfg c).1 := by
-  obtain ⟨h₁, h₂⟩ := h
+theorem look_remembers {c : Conn} (h : Remembers cfg c) : Remembers cfg (look cfg c).1 := by
+  have h₂ := h
+  unfold Remembers at h₂
   unfold look
   split
   · rename_i scan e
     rw [e] at h₂
-    exact ⟨fun hn => absurd hi hn, Request.scanHead_holds h₂⟩
+    exact Request.scanHead_holds h₂
   · rename_i expects reached e
     split
     · rename_i next hnext
       rw [e] at h₂
       obtain ⟨head, start, hr, hf, he, hk⟩ := h₂
-      exact ⟨fun hn => absurd hi hn, head, start, hr, hf, he, hk.next hnext⟩
-    · exact ⟨h₁, h₂⟩
+      exact ⟨head, start, hr, hf, he, hk.next hnext⟩
+    · exact h
 
 /-- Where a connection looks no further at the request at `pos`, the strict reader needs more of
-it, and it is not a request that streams. -/
+it. -/
 theorem look_more {c : Conn} (h : Remembers cfg c) (hm : (look cfg c).2 = true) :
-    streamHead? cfg c = none
-      ∧ Request.read cfg.limits c.buffer c.pos = .more := by
-  obtain ⟨-, h₂⟩ := h
+    Request.read cfg.limits c.buffer c.pos = .more := by
+  have h₂ := h
+  unfold Remembers at h₂
   unfold look at hm
   split at hm
   · rename_i scan e
     rw [e] at h₂
     have hr : Request.readHead cfg.limits c.buffer c.pos = .more := (Request.scanHead_more h₂).1 hm
-    have hr' := (Request.readHead_more_bodyMax (limits := cfg.limits) cfg.streamBody_max).2 hr
-    refine ⟨?_, ?_⟩
-    · unfold streamHead?
-      split
-      · rfl
-      · rw [hr']
-    · unfold Request.read
-      rw [hr]
+    unfold Request.read
+    rw [hr]
   · rename_i expects reached e
     split at hm
     · rename_i next hnext
@@ -1358,11 +1076,10 @@ theorem look_more {c : Conn} (h : Remembers cfg c) (hm : (look cfg c).2 = true) 
       obtain ⟨head, start, hr, hf, -, hk⟩ := h₂
       have h0 := hr .empty
       rw [ByteArray.append_empty] at h0
-      refine ⟨h0.2, ?_⟩
-      · unfold Request.read
-        rw [h0.1]
-        simp only [hf]
-        rw [hk.more hnext]
+      unfold Request.read
+      rw [h0]
+      simp only [hf]
+      rw [hk.more hnext]
     · cases hm
 
 /-- At the head, a connection looks no further exactly when the head is not whole; at a chunked
@@ -1372,7 +1089,8 @@ theorem look_more_iff {c : Conn} (h : Remembers cfg c) :
       match c.seen with
       | .head _ => Request.readHead cfg.limits c.buffer c.pos = .more
       | .chunks _ _ => Request.read cfg.limits c.buffer c.pos = .more := by
-  obtain ⟨-, h₂⟩ := h
+  have h₂ := h
+  unfold Remembers at h₂
   unfold look
   split
   · rename_i scan e
@@ -1383,7 +1101,7 @@ theorem look_more_iff {c : Conn} (h : Remembers cfg c) :
     rw [e] at h₂
     simp only [e]
     obtain ⟨head, start, hr, hf, -, hk⟩ := h₂
-    have h0 := (hr .empty).1
+    have h0 := hr .empty
     have hk0 := hk .empty
     have hc := Request.chunksMore_isSome (limits := cfg.limits) (bytes := c.buffer)
       (cfg.limits.chunks_max + 1) start .empty
@@ -1415,7 +1133,8 @@ theorem look_rest {c : Conn} (h : Remembers cfg c) (hm : (look cfg c).2 = true) 
     (rest now (look cfg c).1).2 = (waitMore cfg now c).2
       ∧ { (rest now (look cfg c).1).1 with seen := c.seen }
         = { (waitMore cfg now c).1 with seen := c.seen } := by
-  obtain ⟨-, h₂⟩ := h
+  have h₂ := h
+  unfold Remembers at h₂
   unfold look at hm ⊢
   split at hm
   · rename_i scan e
@@ -1428,7 +1147,7 @@ theorem look_rest {c : Conn} (h : Remembers cfg c) (hm : (look cfg c).2 = true) 
     · rename_i next hnext
       rw [e] at h₂
       obtain ⟨head, start, hr, hf, he, -⟩ := h₂
-      have h0 := (hr .empty).1
+      have h0 := hr .empty
       rw [ByteArray.append_empty] at h0
       simp only [e, rest, waitMore, h0, hf, ← he]
       exact ⟨((waitBody_seen c expects 0 _ c.seen).1).trans (waitBody_seen c expects 0 _ c.seen).1.symm,
@@ -1445,8 +1164,8 @@ theorem waitBody_same (c : Conn) (expects : Bool) (need : Nat) :
   repeat' split
   all_goals simp_all [Same]
 
-theorem waitMore_remembers {c : Conn} (h : Remembers cfg c) (hi : c.inflow = none)
-    (hs : streamHead? cfg c = none) : Remembers cfg (waitMore cfg now c).1 := by
+theorem waitMore_remembers {c : Conn} (h : Remembers cfg c) :
+    Remembers cfg (waitMore cfg now c).1 := by
   unfold waitMore
   split
   · rename_i head start hr
@@ -1454,10 +1173,8 @@ theorem waitMore_remembers {c : Conn} (h : Remembers cfg c) (hi : c.inflow = non
     · exact h.same (waitBody_same c _ _)
     · rename_i hf
       refine Remembers.same ?_ (waitBody_same _ _ _)
-      refine ⟨fun hn => absurd hi hn, head, start, fun tail => ⟨?_, ?_⟩, hf, rfl,
-        Request.Chunked.holds_start _ _ _⟩
-      · rw [Request.readHead_append (by rw [hr]; simp) tail, hr]
-      · exact (streamHead?_congr rfl rfl).trans (streamHead?_append hs (by rw [hr]; simp) tail)
+      refine ⟨head, start, fun tail => ?_, hf, rfl, Request.Chunked.holds_start _ _ _⟩
+      rw [Request.readHead_append (by rw [hr]; simp) tail, hr]
   · exact h.same (settle_same now c _)
 
 theorem take_remembers :
@@ -1465,11 +1182,10 @@ theorem take_remembers :
   | 0, _, h => h
   | fuel + 1, c, h => by
     simp only [take]
-    by_cases hc : (c.closed || !c.reading || c.inflow.isSome) = true
+    by_cases hc : (c.closed || !c.reading) = true
     · simp only [hc, ↓reduceIte]
       exact h
     · simp only [hc, Bool.false_eq_true, ↓reduceIte]
-      have hi : c.inflow = none := by cases hi : c.inflow <;> simp_all
       by_cases hf : cfg.inflight_max ≤ c.slots.length
       · simp only [hf, ↓reduceIte]
         exact h.same (settle_same now c .full)
@@ -1478,12 +1194,11 @@ theorem take_remembers :
         · simp only [hn, ↓reduceIte]
           exact h.same (waitBody_same c _ _)
         · simp only [hn, ↓reduceIte]
-          have hl := look_remembers h hi
+          have hl := look_remembers h
           obtain ⟨seen, e⟩ := look_eq (cfg := cfg) c
           rcases hlook : look cfg c with ⟨c', more⟩
           rw [hlook] at e hl
           dsimp only at e hl
-          have hi' : c'.inflow = none := by rw [e]; exact hi
           dsimp only
           split
           · unfold rest
@@ -1491,37 +1206,9 @@ theorem take_remembers :
             · exact hl.same (settle_same now c' _)
             · exact hl.same (waitBody_same c' _ _)
           · split
+            · exact waitMore_remembers hl
+            · exact hl.same ⟨rfl, rfl, rfl⟩
             · exact take_remembers fuel _ (remembers_start rfl)
-            · rename_i hs
-              split
-              · exact waitMore_remembers hl hi' hs
-              · exact hl.same ⟨rfl, rfl, rfl, id⟩
-              · exact take_remembers fuel _ (remembers_start rfl)
-
-theorem pump_seen (now : Nat) (c : Conn) : (pump cfg now c).1.seen = c.seen := by
-  unfold pump
-  split
-  · rfl
-  · rename_i f _
-    split
-    · rfl
-    · split
-      · rfl
-      · split
-        · split <;> rfl
-        · dsimp only
-          cases Inflow.gather cfg c.buffer (max 1 cfg.piece_max) c.pos f.taken f.framing .empty with
-          | more => rfl
-          | refuse why => rfl
-          | piece data stop framing last =>
-            simp only [settle]
-            split <;> rfl
-
-theorem pump_remembers (now : Nat) (c : Conn) (h : Remembers cfg c) :
-    Remembers cfg (pump cfg now c).1 := by
-  cases hi : c.inflow with
-  | none => simpa [pump, hi] using h
-  | some f => exact remembers_start ((pump_seen now c).trans (h.1 (by simp [hi])))
 
 theorem flush_same (now : Nat) (c : Conn) : Same c (flush now c).1 := by
   unfold flush
@@ -1531,19 +1218,19 @@ theorem flush_same (now : Nat) (c : Conn) : Same c (flush now c).1 := by
 theorem flushStream_same (now : Nat) (c : Conn) : Same c (flushStream cfg now c).1 := by
   unfold flushStream
   split
-  · exact ⟨rfl, rfl, rfl, id⟩
+  · exact ⟨rfl, rfl, rfl⟩
   · split
     · rename_i o rest _
       dsimp only
-      cases o.state <;> (repeat' split) <;> exact ⟨rfl, rfl, rfl, id⟩
-    · exact ⟨rfl, rfl, rfl, id⟩
+      cases o.state <;> (repeat' split) <;> exact ⟨rfl, rfl, rfl⟩
+    · exact ⟨rfl, rfl, rfl⟩
 
 theorem receive_remembers (bytes : ByteArray) (c : Conn) (h : Remembers cfg c) :
     Remembers cfg (receive cfg bytes c) := by
   by_cases hcomp : (c.pos > 0 && (c.pos * 2 ≥ c.buffer.size || c.buffer.size + bytes.size > cfg.limits.message_max)) = true
   · exact remembers_start (by simp [receive, hcomp])
-  · obtain ⟨h₁, h₂⟩ := h
-    refine ⟨by simpa [receive, hcomp] using h₁, ?_⟩
+  · have h₂ := h
+    unfold Remembers at h₂ ⊢
     simp only [receive, hcomp, Bool.false_eq_true, ↓reduceIte]
     split at h₂
     · exact h₂.append bytes
@@ -1551,31 +1238,28 @@ theorem receive_remembers (bytes : ByteArray) (c : Conn) (h : Remembers cfg c) :
       refine ⟨head, start, fun tail => ?_, hf, he, hk.append bytes⟩
       have := hr (bytes ++ tail)
       rw [← ByteArray.append_assoc] at this
-      exact ⟨this.1,
-        Eq.trans (b := streamHead? cfg { c with buffer := c.buffer ++ bytes ++ tail })
-          (streamHead?_congr rfl rfl) this.2⟩
+      exact this
 
 /-- What a connection remembers of the request it is reading stays true of its bytes. -/
 theorem step_remembers (now : Nat) (c : Conn) (e : Event) (h : Remembers cfg c) :
     Remembers cfg (step cfg now c e).1 := by
   refine step_of (Keeps (Remembers cfg)) Keeps.trans
     (fun c => advance_of (Keeps (Remembers cfg)) Keeps.trans (fun fuel c h => take_remembers fuel c h)
-      ?flush ?stream ?pump ?finish c)
-    ?stay ?receive ?answer ?expire ?quiet ?close ?respond ?took ?pulled ?sent c e h
+      ?flush ?stream ?finish c)
+    ?stay ?receive ?answer ?expire ?quiet ?close ?pulled ?sent c e h
   case stay => exact fun _ h => h
   case flush => exact fun c h => h.same (flush_same now c)
   case stream => exact fun c h => h.same (flushStream_same now c)
-  case pump => exact fun c h => pump_remembers now c h
   case receive => exact fun c bytes _ _ _ h => receive_remembers bytes c h
-  case close => exact fun _ h => h.same ⟨rfl, rfl, rfl, id⟩
-  case sent => exact fun _ h => h.same ⟨rfl, rfl, rfl, id⟩
-  case quiet => exact fun _ h => h.same ⟨rfl, rfl, rfl, fun _ => rfl⟩
+  case close => exact fun _ h => h.same ⟨rfl, rfl, rfl⟩
+  case sent => exact fun _ h => h.same ⟨rfl, rfl, rfl⟩
+  case quiet => exact fun _ h => h.same ⟨rfl, rfl, rfl⟩
   all_goals
     intros
     simp only [Keeps]
     intro h
     refine h.same ?_
-    simp only [finish, answer, expire, respond, took, pulled, settle]
+    simp only [finish, answer, expire, pulled]
     repeat' split
     all_goals simp_all [Same]
 
@@ -1640,23 +1324,6 @@ theorem read_streamed {close : Bool} {r : Response} (hs : streamable close r = t
   rw [hw] at hlimit ⊢
   exact Response.read_wireChunked hr ⟨h204, h304⟩ hparts rfl hlimit tail ended
 
-/-- The answer to a request that streams that opens a stream makes its slot a stream whose head
-is to be written first. -/
-theorem respond_opens {seq : Nat} {c : Conn} {head : Request} {close : Bool}
-    (hw : c.written ≤ seq) (h : c.slots[seq - c.written]? = some (.opened head false close))
-    {r : Response} {mode : Stream.Mode} (hm : Stream.mode? r = some mode)
-    (hs : streamable close r = true) (hend : c.ending = false) :
-    (respond seq r c).slots = c.slots.set (seq - c.written)
-      (.stream { head, events := mode == .events, close, pending := streamHead close r c.date
-                 after := head.header? "last-event-id" }) := by
-  simp [respond, opening, hw, h, hm, hs, hend]
-
-theorem respond_closed (seq : Nat) (r : Response) (c : Conn) :
-    (respond seq r c).closed = c.closed := by
-  unfold respond
-  repeat' split
-  all_goals rfl
-
 theorem flushStream_closed {c : Conn} (h : c.closed = true) : flushStream cfg now c = (c, []) := by
   simp [flushStream, h]
 
@@ -1664,35 +1331,23 @@ theorem take_closed {c : Conn} (h : c.closed = true) (fuel : Nat) :
     take cfg now fuel c = (c, []) := by
   cases fuel <;> simp [take, h]
 
-theorem pump_closed {c : Conn} (h : c.closed = true) : (pump cfg now c).1.closed = true := by
-  unfold pump
-  split <;> simp [h]
+theorem answer_closed (seq : Nat) (r : Response) (c : Conn) :
+    (answer seq r c).closed = c.closed ∧ (answer seq r c).written = c.written := by
+  obtain ⟨slots, h, -⟩ := answer_eq seq r c
+  rw [h]
+  exact ⟨rfl, rfl⟩
 
 /-- After `quiet`, the answer that opens a stream makes its slot a stream already over: one of
 events has ended, and its last chunk follows its head; one of bytes is cut short. -/
-theorem respond_opens_ending {seq : Nat} {c : Conn} {head : Request} {close : Bool}
-    (hw : c.written ≤ seq) (h : c.slots[seq - c.written]? = some (.opened head false close))
+theorem answer_opens_ending {seq : Nat} {c : Conn} {head : Request} {close : Bool}
+    (hw : c.written ≤ seq) (h : c.slots[seq - c.written]? = some (.asked head false close))
     {r : Response} {mode : Stream.Mode} (hm : Stream.mode? r = some mode)
     (hs : streamable close r = true) (hend : c.ending = true) :
-    (respond seq r c).slots = c.slots.set (seq - c.written)
+    (answer seq r c).slots = c.slots.set (seq - c.written)
       (.stream { head, events := mode == .events, close, pending := streamHead close r c.date
                  after := head.header? "last-event-id"
                  state := if mode == .events then .ended else .cut }) := by
-  simp [respond, opening, hw, h, hm, hs, hend, Slot.stop]
-
-/-- An answer to a request that is not waiting as one that streams changes nothing. -/
-theorem respond_ignored {seq : Nat} {c : Conn}
-    (h : c.written ≤ seq → ∀ head headOnly close,
-      c.slots[seq - c.written]? ≠ some (.opened head headOnly close)) (r : Response) :
-    respond seq r c = c := by
-  unfold respond
-  split
-  · rename_i hw
-    split
-    · rename_i head headOnly close e
-      exact absurd e (h hw head headOnly close)
-    · rfl
-  · rfl
+  simp [answer, opening, hw, h, hm, hs, hend, Slot.stop]
 
 /-- A part of bytes the system gives for the pull it was asked is to be written as its chunk,
 after what came before it. -/
@@ -1768,14 +1423,13 @@ theorem step_ended_events {c : Conn} (hc : c.closed = false) {o : Outflow} {rest
 theorem advance_ending (now : Nat) {c : Conn} (h : c.ending = true) :
     (advance cfg now c).1.ending = true := by
   refine advance_of (Keeps fun c => c.ending = true) Keeps.trans
-    (take_of (Keeps fun c => c.ending = true) Keeps.trans ?seen ?body ?stay ?settle ?refuse ?done ?begin
-     ) ?flush ?stream ?pump ?finish c h
+    (take_of (Keeps fun c => c.ending = true) Keeps.trans ?seen ?body ?stay ?settle ?refuse ?done)
+    ?flush ?stream ?finish c h
   all_goals
     intros
     simp only [Keeps]
     intro hend
-    try simp only [waitBody, settle, begin, flush, flushStream, pump,
-      finish]
+    try simp only [waitBody, settle, flush, flushStream, finish]
     repeat' split
     all_goals simp_all
 
@@ -1783,12 +1437,12 @@ theorem advance_ending (now : Nat) {c : Conn} (h : c.ending = true) :
 theorem step_ending (now : Nat) {c : Conn} (h : c.ending = true) (e : Event) :
     (step cfg now c e).1.ending = true := by
   refine step_of (Keeps fun c => c.ending = true) Keeps.trans (fun c => advance_ending now)
-    ?stay ?receive ?answer ?expire ?quiet ?close ?respond ?took ?pulled ?sent c e h
+    ?stay ?receive ?answer ?expire ?quiet ?close ?pulled ?sent c e h
   all_goals
     intros
     simp only [Keeps]
     intro hend
-    try simp only [receive, answer, expire, respond, took, pulled, settle, quiet]
+    try simp only [receive, answer, expire, pulled, quiet]
     repeat' split
     all_goals simp_all
 
@@ -1796,13 +1450,12 @@ theorem advance_refused (now : Nat) {c : Conn} {s : Option Nat} (h : c.reading =
     (hs : c.refused = s) : (advance cfg now c).1.refused = s := by
   refine (advance_of (Keeps fun c => c.reading = false ∧ c.refused = s) Keeps.trans
     (take_of (Keeps fun c => c.reading = false ∧ c.refused = s) Keeps.trans ?seen ?body ?stay ?settle ?refuse
-      ?done ?begin) ?flush ?stream ?pump ?finish c ⟨h, hs⟩).2
+      ?done) ?flush ?stream ?finish c ⟨h, hs⟩).2
   all_goals
     intros
     simp only [Keeps]
     intro hk
-    try simp only [waitBody, settle, begin, flush, flushStream, pump,
-      finish]
+    try simp only [waitBody, settle, flush, flushStream, finish]
     repeat' split
     all_goals simp_all
 
@@ -1813,36 +1466,32 @@ theorem step_refused (now : Nat) {c : Conn} (h : c.reading = false) (e : Event) 
     (step cfg now c e).1.refused = c.refused := by
   refine (step_of (Keeps fun c' => c'.reading = false ∧ c'.refused = c.refused) Keeps.trans
     (fun c' hk => ⟨advance_quiet now c' hk.1, advance_refused now hk.1 hk.2⟩)
-    ?stay ?receive ?answer ?expire ?quiet ?close ?respond ?took ?pulled ?sent c e ⟨h, rfl⟩).2
+    ?stay ?receive ?answer ?expire ?quiet ?close ?pulled ?sent c e ⟨h, rfl⟩).2
   all_goals
     intros
     simp only [Keeps]
     intro hk
-    try simp only [receive, answer, expire, deadline, respond, took, pulled, settle, quiet]
+    try simp only [receive, answer, expire, deadline, pulled, quiet]
     repeat' split
     all_goals simp_all
 
 /-- A refusal is noted with its status as the refusal is made: by the reader, for the request at
 the front of the bytes, or at a deadline, `408`. -/
 theorem take_refused {c : Conn} {why : Refusal} (hc : c.closed = false) (hr : c.reading = true)
-    (hi : c.inflow = none) (hl : c.slots.length < cfg.inflight_max) (hn : c.need ≤ c.buffer.size - c.pos)
-    (hm : Remembers cfg c) (hs : streamHead? cfg c = none)
-    (h : Request.read cfg.limits c.buffer c.pos = .refuse why) (fuel : Nat) :
+    (hl : c.slots.length < cfg.inflight_max) (hn : c.need ≤ c.buffer.size - c.pos)
+    (hm : Remembers cfg c) (h : Request.read cfg.limits c.buffer c.pos = .refuse why) (fuel : Nat) :
     (take cfg now (fuel + 1) c).1.refused = some why.status := by
   have hmore : (look cfg c).2 = false := by
     cases hm' : (look cfg c).2
     · rfl
-    · have := (look_more hm hm').2
+    · have := look_more hm hm'
       rw [h] at this
       cases this
   obtain ⟨seen, e⟩ := look_eq (cfg := cfg) c
-  have hs' : streamHead? cfg (look cfg c).1 = none := by
-    rw [e]
-    exact (streamHead?_congr rfl rfl).trans hs
   have h' : Request.read cfg.limits (look cfg c).1.buffer (look cfg c).1.pos = .refuse why := by
     rw [e]
     exact h
-  simp [take, hc, hr, hi, Nat.not_le.mpr hl, Nat.not_lt.mpr hn, hmore, hs', h']
+  simp [take, hc, hr, Nat.not_le.mpr hl, Nat.not_lt.mpr hn, hmore, h']
 
 theorem expire_refused {c : Conn} {t : Nat} (h : deadline cfg c = some t) (ht : t ≤ now)
     (hs : c.stage ≠ .idle) (hl : c.slots.length < cfg.inflight_max) :
@@ -1857,51 +1506,51 @@ theorem step_stop_ending (now : Nat) {c : Conn} (hc : c.closed = false) :
 
 /-- After the server stops, a stream of events that opens at the front ends at once: it writes
 its head and then its last chunk. -/
-theorem step_responded_ending_events {c : Conn} (hc : c.closed = false) (hend : c.ending = true)
+theorem step_answered_ending_events {c : Conn} (hc : c.closed = false) (hend : c.ending = true)
     {head : Request} {close : Bool} {rest : List Slot}
-    (hs : c.slots = .opened head false close :: rest) {r : Response}
+    (hs : c.slots = .asked head false close :: rest) {r : Response}
     (hm : Stream.mode? r = some .events) (hok : streamable close r = true) :
-    .write c.written lastChunk ∈ (step cfg now c (.responded c.written r)).2 := by
-  have hq : (respond c.written r c).slots
+    .write c.written lastChunk ∈ (step cfg now c (.answered c.written r)).2 := by
+  have hq : (answer c.written r c).slots
       = .stream { head, events := true, close, pending := streamHead close r c.date
                   after := head.header? "last-event-id", state := .ended } :: rest := by
-    rw [respond_opens_ending (head := head) (close := close) (Nat.le_refl _) (by simp [hs]) hm hok
+    rw [answer_opens_ending (head := head) (close := close) (Nat.le_refl _) (by simp [hs]) hm hok
       hend]
     simp [hs]
-  obtain ⟨hw, hsl, -, -, -, -, hcl⟩ := flush_eq now (respond c.written r c)
-  rcases e1 : flush now (respond c.written r c) with ⟨c1, a1⟩
+  obtain ⟨hw, hsl, -, -, -, -, hcl⟩ := flush_eq now (answer c.written r c)
+  rcases e1 : flush now (answer c.written r c) with ⟨c1, a1⟩
   rw [e1] at hw hsl hcl
   simp only [hq, flushSlots] at hw hsl
   have hc1 : c1.closed = false := by
-    rw [hcl, respond_closed]
+    rw [hcl, (answer_closed c.written r c).1]
     exact hc
   obtain ⟨hparts, -, -⟩ := flushStream_ended (cfg := cfg) (now := now) hc1 hsl rfl
   rcases e2 : flushStream cfg now c1 with ⟨c2, a2⟩
   rw [e2] at hparts
   simp only at hparts
   simp only [step, hc, Bool.false_eq_true, ↓reduceIte, advance, drain, e1, e2]
-  simp [hparts, hw, (respond_calm c.written r c).2.2.1]
+  simp [hparts, hw, (answer_closed c.written r c).2]
 
 /-- After the server stops, a stream of bytes that opens at the front is cut short at once: the
 connection closes. -/
-theorem step_responded_ending_bytes {c : Conn} (hc : c.closed = false) (hend : c.ending = true)
+theorem step_answered_ending_bytes {c : Conn} (hc : c.closed = false) (hend : c.ending = true)
     {head : Request} {close : Bool} {rest : List Slot}
-    (hs : c.slots = .opened head false close :: rest) {r : Response}
+    (hs : c.slots = .asked head false close :: rest) {r : Response}
     (hm : Stream.mode? r = some .bytes) (hok : streamable close r = true) :
-    .close ∈ (step cfg now c (.responded c.written r)).2
-      ∧ (step cfg now c (.responded c.written r)).1.closed = true := by
-  have hq : (respond c.written r c).slots
+    .close ∈ (step cfg now c (.answered c.written r)).2
+      ∧ (step cfg now c (.answered c.written r)).1.closed = true := by
+  have hq : (answer c.written r c).slots
       = .stream { head, events := false, close, pending := streamHead close r c.date
                   after := head.header? "last-event-id", state := .cut } :: rest := by
-    rw [respond_opens_ending (head := head) (close := close) (Nat.le_refl _) (by simp [hs]) hm hok
+    rw [answer_opens_ending (head := head) (close := close) (Nat.le_refl _) (by simp [hs]) hm hok
       hend]
     simp [hs]
-  obtain ⟨-, hsl, -, -, -, -, hcl⟩ := flush_eq now (respond c.written r c)
-  rcases e1 : flush now (respond c.written r c) with ⟨c1, a1⟩
+  obtain ⟨-, hsl, -, -, -, -, hcl⟩ := flush_eq now (answer c.written r c)
+  rcases e1 : flush now (answer c.written r c) with ⟨c1, a1⟩
   rw [e1] at hsl hcl
   simp only [hq, flushSlots] at hsl
   have hc1 : c1.closed = false := by
-    rw [hcl, respond_closed]
+    rw [hcl, (answer_closed c.written r c).1]
     exact hc
   have hcut : .close ∈ (flushStream cfg now c1).2 ∧ (flushStream cfg now c1).1.closed = true := by
     unfold flushStream
@@ -1910,15 +1559,13 @@ theorem step_responded_ending_bytes {c : Conn} (hc : c.closed = false) (hend : c
   rw [e2] at hcut
   obtain ⟨hclose, hc2⟩ := hcut
   have hc3 := (flush_eq now c2).2.2.2.2.2.2.trans hc2
-  have hpump := pump_closed (cfg := cfg) (now := now) hc3
-  rcases e5 : pump cfg now (flush now c2).1 with ⟨c5, a5⟩
-  rw [e5] at hpump
-  have hc6 := (flush_eq now c5).2.2.2.2.2.2.trans hpump
-  have hc7 := (flush_eq now (flush now c5).1).2.2.2.2.2.2.trans hc6
-  have hc8 : (finish (flush now (flush now c5).1).1).1.closed = true := by
-    rcases finish_eq (flush now (flush now c5).1).1 with ⟨h, -⟩ | ⟨h, -⟩ <;> rw [h] <;> exact hc7
+  have hc6 := (flush_eq now (flush now c2).1).2.2.2.2.2.2.trans hc3
+  have hc7 := (flush_eq now (flush now (flush now c2).1).1).2.2.2.2.2.2.trans hc6
+  have hc8 : (finish (flush now (flush now (flush now c2).1).1).1).1.closed = true := by
+    rcases finish_eq (flush now (flush now (flush now c2).1).1).1 with ⟨h, -⟩ | ⟨h, -⟩ <;>
+      rw [h] <;> exact hc7
   simp only [step, hc, Bool.false_eq_true, ↓reduceIte, advance, drain, e1, e2,
-    take_closed hc3, e5, flushStream_closed hc6]
+    take_closed hc3, flushStream_closed hc6]
   exact ⟨by simp [hclose], hc8⟩
 
 /-- A streamed response going on, at the front, writes what has come of it; it asks for the next
@@ -1944,93 +1591,6 @@ theorem flushStream_other {c : Conn} (h : ∀ o rest, c.slots ≠ .stream o :: r
     · rename_i o rest hs
       exact absurd hs (h o rest)
     · rfl
-
-/-- Of a body framed by its length, a piece is the bytes of the buffer from the connection's
-position to where the piece ends, which is within what is left of the body; what is left after
-it is the framing, and it is the last piece exactly when nothing is left. So the pieces of such a
-body, one after another, are its bytes in order: the body the strict reader reads
-(`Request.read` takes the `n` bytes after the head). -/
-theorem gather_length {bytes : ByteArray} :
-    ∀ {fuel pos taken left : Nat} {acc data : ByteArray} {stop : Nat}
-      {framing : Inflow.Framing} {last : Bool}, 0 < left →
-      Inflow.gather cfg bytes fuel pos taken (.length left) acc = .piece data stop framing last →
-      pos ≤ stop ∧ stop ≤ pos + left ∧ data = acc ++ bytes.extract pos stop
-        ∧ framing = .length (left - (stop - pos)) ∧ (last = true ↔ stop = pos + left)
-  | 0, pos, taken, left, acc, data, stop, framing, last, hl, h => by
-    simp only [Inflow.gather] at h
-    split at h
-    · cases h
-    · cases h
-      refine ⟨Nat.le_refl _, by omega, by simp, by simp, by simp; omega⟩
-  | fuel + 1, pos, taken, left, acc, data, stop, framing, last, hl, h => by
-    simp only [Inflow.gather, Inflow.next] at h
-    by_cases hm0 : min (max 1 cfg.piece_max - acc.size) (min (bytes.size - pos) left) = 0
-    · simp only [hm0, ↓reduceIte] at h
-      split at h
-      · cases h
-      · cases h
-        refine ⟨Nat.le_refl _, by omega, by simp, by simp, by simp; omega⟩
-    · simp only [hm0, ↓reduceIte] at h
-      split at h
-      · cases h
-        refine ⟨by omega, by omega, rfl, by simp, by simp; omega⟩
-      · rename_i hnot
-        have hlast : ¬ left = min (max 1 cfg.piece_max - acc.size) (min (bytes.size - pos) left) := by
-          intro e
-          apply hnot
-          simp only [Bool.or_eq_true, decide_eq_true_eq]
-          exact .inl e
-        obtain ⟨h1, h2, h3, h4, h5⟩ := gather_length (by omega) h
-        refine ⟨by omega, by omega, ?_, ?_, ?_⟩
-        · rw [h3, ByteArray.append_assoc, ByteArray.extract_append_extract]
-          congr 2 <;> omega
-        · rw [h4]
-          congr 1
-          omega
-        · rw [h5]
-          omega
-
-/-- A piece handed on is the next bytes of the body as `Inflow.gather` reads them at the
-connection's position in its buffer, or the piece the system was too busy to take, offered
-again; one at a time. -/
-theorem pump_piece {c : Conn} {s k : Nat} {head : Request} {data : ByteArray} {last : Bool}
-    (h : .piece s k head data last ∈ (pump cfg now c).2) :
-    ∃ f, c.inflow = some f ∧ s = f.seq ∧ k = f.index ∧ head = f.head
-      ∧ ((f.asked = none ∧ ∃ stop framing,
-            Inflow.gather cfg c.buffer (max 1 cfg.piece_max) c.pos f.taken f.framing .empty
-              = .piece data stop framing last
-            ∧ (pump cfg now c).1.inflow.bind (·.asked) = some (data, last))
-        ∨ f.asked = some (data, last)) := by
-  unfold pump at h ⊢
-  split at h
-  · simp at h
-  · rename_i f hf
-    refine ⟨f, hf, ?_⟩
-    split at h
-    · simp at h
-    · split at h
-      · simp at h
-      · split at h
-        · rename_i data' last' ha
-          split at h
-          · simp only [List.mem_singleton, Action.piece.injEq] at h
-            obtain ⟨rfl, rfl, rfl, rfl, rfl⟩ := h
-            exact ⟨rfl, rfl, rfl, .inr ha⟩
-          · simp at h
-        · rename_i ha
-          dsimp only at h ⊢
-          split at h
-          · split at h <;> simp at h
-          · simp at h
-          · rename_i data' stop framing last' hg
-            simp only [List.mem_append, List.mem_ite_nil_right, List.mem_singleton,
-              Action.piece.injEq] at h
-            rcases h with ⟨-, h⟩ | ⟨rfl, rfl, rfl, rfl, rfl⟩
-            · cases h
-            · refine ⟨rfl, rfl, rfl, .inl ⟨ha, stop, framing, hg, ?_⟩⟩
-              repeat' split
-              all_goals simp_all [settle]
-              all_goals (split <;> rfl)
 
 /-! What is written -/
 

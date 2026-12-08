@@ -7,7 +7,7 @@ module
 public import Lanes.Web.Http.Conn
 
 /-!
-Requests that stream, served on a core's loop: what a core does with each action of a connection
+Responses that stream, served on a core's loop: what a core does with each action of a connection
 (`ask`), which event its answer becomes (`Kind.event`), and when the connection is told that what
 it wrote was sent (`sentDue`), as `Lanes/Web/IO/Cores.lean` performs them.
 `Lanes/Web/Http/StreamingSound.lean` proves them, and `LanesTests/Streaming.lean` checks them with
@@ -21,17 +21,12 @@ namespace Lanes.Http.Streaming
 /-- Which answer of the system a connection's request waits for. -/
 inductive Kind where
   | whole
-  /-- The head of a request that streams. -/
-  | head
-  | piece (index : Nat)
   | pull (index : Nat)
   deriving DecidableEq, Repr
 
 /-- What the connection is told of the system's answer to its request numbered `seq`. -/
 def Kind.event (seq : Nat) (response : Response) : Kind → Conn.Event
   | .whole => .answered seq response
-  | .head => .responded seq response
-  | .piece index => .took seq index response
   | .pull index => .pulled seq index response
 
 /-- The ids the heads of a connection's streams entered the gate with, by request number. -/
@@ -46,40 +41,21 @@ def Heads.enter (heads : Heads) (written seq id : Nat) : Heads :=
 inductive Ask where
   /-- Hand the request on through the operators' front and the request's work in IO. -/
   | front (seq : Nat) (request : Request)
-  /-- Hand the head of a request that streams to the gate, and tell the connection the answer. -/
-  | enter (seq : Nat) (request : Request)
-  /-- Hand piece `index` of the body of the stream whose head entered with `headId` to whoever
-  takes pieces, and tell the connection the answer. -/
-  | piece (seq index headId : Nat) (head : Request) (data : ByteArray) (last : Bool)
   /-- Ask whoever answers pulls for part `index` of the stream whose head entered with `headId`. -/
   | pull (seq index headId : Nat) (head : Request) (after : Option String)
-  /-- The body of the stream whose head entered with `headId` was cut short. -/
-  | abort (headId : Nat)
   | write (bytes : ByteArray)
   | close
   deriving Repr
 
-/-- A piece, a pull or an abort is of the stream whose head entered the gate; a piece or a pull of
-a stream whose head did not enter is in a state the core does not cover, and closes. -/
+/-- A pull is of the stream whose head entered the gate; a pull of a stream whose head did not
+enter is in a state the core does not cover, and closes. -/
 def ask (heads : Heads) : Conn.Action → Ask
   | .submit seq request => .front seq request
-  | .begin seq request => .enter seq request
-  | .piece seq index head data last => match heads.lookup seq with
-    | some id => .piece seq index id head data last
-    | none => .close
   | .pull seq index head after => match heads.lookup seq with
     | some id => .pull seq index id head after
     | none => .close
-  | .abort seq _ => match heads.lookup seq with
-    | some id => .abort id
-    | none => .write .empty
   | .interim _ bytes | .write _ bytes | .part _ bytes => .write bytes
   | .close => .close
-
-/-- The heads once the gate took what `ask` said, under `id`: a stream's head is kept. -/
-def Heads.after (heads : Heads) (written id : Nat) : Ask → Heads
-  | .enter seq _ => heads.enter written seq id
-  | .piece .. | .pull .. | .abort _ | .front .. | .write _ | .close => heads
 
 /-- How often a core tells a connection `sent` after a step, while `sentDue` says: after a
 `sent` the connection asks for a part, which writes nothing, or writes a heartbeat, after whose

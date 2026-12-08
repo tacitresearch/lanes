@@ -86,7 +86,7 @@ check passed but hit a bound, and `lake test -- --json` prints the results as JS
 `Http.Loopback` (`Lanes/Web/Http/Router/Loopback.lean`) drives an application's
 `Http.Router` with no socket: each request runs through `Router.decide`, policy
 checks (auth, authz, CSRF, body limits, CORS, rate limits), and the route's program (`RouteProgram`,
-folded as production folds it: `QueryM`, `TxnM`, live queries, password hashing/verification, outbound HTTP mocks, and streaming)
+folded as production folds it: `QueryM`, `TxnM`, live queries, and streaming)
 against a typed in-memory schema database, returning the updated
 `Loopback` and `Http.Response`. It is pure, so a test is a value; the database carries over from
 one exchange to the next, and `lb.atTime now_ms` advances the deterministic clock between two
