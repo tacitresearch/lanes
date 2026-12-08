@@ -63,9 +63,6 @@ lanes_data schema ShopDb where
   charges : Int64 => Jobs.JobRow := Jobs.JobRow.tableCodec "charges"
   placed : String => Keys.KeyEntry := Keys.KeyEntry.tableCodec "placed"
 
-instance : Hashable ShopDb where
-  hash db := mixHash (hash db.orders) (mixHash (hash db.charges) (hash db.placed))
-
 /-- Initial migration generated directly from `ShopDb.schema` via `Migration.ofOps` (zero unused
 `lanes_ids` sequence). -/
 def first : Db.Migration :=

@@ -97,7 +97,7 @@ private theorem run_discard_upsert {S E α : Type} [Tables S] (ref : TableRef S 
   rfl
 
 theorem failedM_bounded {S E : Type} [Tables S] (cfg : Config) (ref : TableRef S String AttemptsRow)
-    (hkey : ∀ r : AttemptsRow, ref.codec.key.keyOf r = r.user)
+    (hkey : ∀ r : AttemptsRow, ref.codec.keyOf r = r.user)
     (user : String) (now_s : Int64)
     (m : Moment) (ids : Nat → Int64) (i : Nat) {db db' : S} {a : Attempts} {i' : Nat}
     (hB : BoundedM cfg ref db)

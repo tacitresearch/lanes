@@ -1018,25 +1018,22 @@ def f2LiveRegressions : IO (List (String × Bool)) := do
     ]
   }
   -- 3. On-loop Memory.Database.store with offload_max := 0
-  let kvTbl : Db.TableOf (Int64 × String) := {
-    table := { name := "f2_kv", key := 1
-               columns := [{ name := "id", ty := .int }, { name := "val", ty := .text }] }
-    toRow := fun (k, v) => [.int k, .text v]
-    ofRow := fun | [.int k, .text v] => some (k, v) | _ => none
-    ofRow_toRow := fun _ => rfl }
+  let kvTbl : Db.Table :=
+    { name := "f2_kv", key := 1
+      columns := [{ name := "id", ty := .int }, { name := "val", ty := .text }] }
   let mem ← Db.Memory.Database.new (begin := some ⟨0, by decide⟩)
-  discard <| mem.declareSchema [kvTbl.table]
+  discard <| mem.declareSchema [kvTbl]
   let putKv (k : Int64) (v : String) : Db.TxnM Db.Schema String Bool :=
     Db.DbM.write rfl (.unstored {
-      sql := .upsert kvTbl.table (kvTbl.toRow (k, v))
+      sql := .upsert kvTbl [.int k, .text v]
       decode := fun | .bool b => .ok b | _ => .error "expected bool"
       eval := fun s => (true, s) }) .pure
   let getKv (k : Int64) : Db.QueryM Db.Schema String (Option (Int64 × String)) :=
     Db.DbM.read (.unstored {
-      sql := .get kvTbl.table [.int k]
+      sql := .get kvTbl [.int k]
       decode := fun
-        | .row (some r) => .ok (kvTbl.ofRow r)
-        | .row none => .ok none
+        | .row (some [.int k, .text v]) => .ok (some (k, v))
+        | .row _ => .ok none
         | _ => .error "expected row"
       eval := fun _ => none }) .pure
   let dbSub : Effect.SubRouter (Db.QueryM Db.Schema String) (Db.TxnM Db.Schema String) Unit := {

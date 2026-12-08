@@ -30,7 +30,7 @@ theorem only_uploader_deletes (config : Config) (r : Request) (m : Moment) (ids 
       db_wp
       intro hlt id
       have hne : k ≠ (who, id) := fun heq => other (by simp [heq, Request.who])
-      simp [ShelfDb.uploadsRef, ShelfDb_codec_0, uploads.codec, uploads.key.keyOf_eq,
+      simp [ShelfDb.uploadsRef_codec, ShelfDb.uploadsCodec, uploads.keyOf_eq,
         TableMap.get_insert_snd, beq_eq_false_iff_ne.mpr hne]
     | seen who file size =>
       cases size with
@@ -41,7 +41,7 @@ theorem only_uploader_deletes (config : Config) (r : Request) (m : Moment) (ids 
         unfold exec
         db_wp
         have hne : k ≠ (who, file) := fun heq => other (by simp [heq, Request.who])
-        simp [ShelfDb.uploadsRef, ShelfDb_codec_0, uploads.codec, uploads.key.keyOf_eq,
+        simp [ShelfDb.uploadsRef_codec, ShelfDb.uploadsCodec, uploads.keyOf_eq,
           TableMap.get_update_snd, beq_eq_false_iff_ne.mpr hne]
     | delete who file =>
       unfold exec

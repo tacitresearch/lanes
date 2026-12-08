@@ -62,32 +62,26 @@ def ofRow : Row → Option KeyEntry
     some { key, requestHash, answer, created_at_ms }
   | _ => none
 
-def tableOf (name : String) : TableOf KeyEntry where
+def tableCodec (name : String) : TableCodec String KeyEntry where
   table := table name
   toRow := toRow
   ofRow := ofRow
   ofRow_toRow _ := rfl
-
-def keyOf (name : String) : KeyOf (tableOf name) String where
-  encode s := [.text s]
-  decode
-    | [.text s] => some s
-    | _ => none
-  keyOf e := e.key
-  decode_encode _ := rfl
-  encode_decode {r k} h := by cases r with | nil => cases h | cons v rs => cases v <;> cases rs <;> simp_all
-  encode_keyOf _ := rfl
-
-def tableCodec (name : String) : TableCodec String KeyEntry where
-  of := tableOf name
-  key := keyOf name
   toRow_of_ofRow {r e} h := by
-    dsimp only [tableOf, ofRow] at h
+    dsimp only [ofRow] at h
     split at h
     · cases h; rfl
     · cases h
+  encodeKey s := [.text s]
+  decodeKey
+    | [.text s] => some s
+    | _ => none
+  keyOf e := e.key
+  decodeKey_encodeKey _ := rfl
+  encodeKey_decodeKey {r k} h := by cases r with | nil => cases h | cons v rs => cases v <;> cases rs <;> simp_all
+  encodeKey_keyOf _ := rfl
 
-def colCreatedAt {t : TableOf KeyEntry}
+def colCreatedAt {K : Type} {t : TableCodec K KeyEntry}
     (hget : ∀ e, (t.toRow e).getD 3 .null = .int e.created_at_ms := by intro e; rfl)
     (hset : ∀ e ts, (t.toRow e).set 3 (.int ts) = t.toRow { e with created_at_ms := ts } := by
       intro e ts; rfl)
@@ -145,9 +139,9 @@ def onceM {Db E : Type} [Tables Db] (ref : TableRef Db String KeyEntry)
 /-- Delete idempotency keys strictly older than `cutoff_ms` (`created_at_ms < cutoff_ms`),
 returning how many entries were removed. -/
 def pruneBeforeM {Db E : Type} [Tables Db] (ref : TableRef Db String KeyEntry) (cutoff_ms : Int64)
-    (hget : ∀ e, (ref.codec.of.toRow e).getD 3 .null = .int e.created_at_ms := by intro e; rfl)
-    (hset : ∀ e ts, (ref.codec.of.toRow e).set 3 (.int ts) =
-      ref.codec.of.toRow { e with created_at_ms := ts } := by intro e ts; rfl)
+    (hget : ∀ e, (ref.codec.toRow e).getD 3 .null = .int e.created_at_ms := by intro e; rfl)
+    (hset : ∀ e ts, (ref.codec.toRow e).set 3 (.int ts) =
+      ref.codec.toRow { e with created_at_ms := ts } := by intro e ts; rfl)
     (hvalid : 3 < ref.table.columns.length := by decide) :
     TxnM Db E Nat :=
   ref.deleteWhereCount ((KeyEntry.colCreatedAt hget hset hvalid).lt cutoff_ms)

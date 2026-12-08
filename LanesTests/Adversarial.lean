@@ -78,7 +78,8 @@ private def listDueSkipsCorruptPayloadTest : Bool :=
   let badRow : Jobs.JobRow :=
     { id := 2, key := "k2", work := "not-an-int", due_ms := 10, status := 0,
       attempts := 0, lease := 0, every_ms := 0, note := "", created_at_ms := 0, runs := 0 }
-  let db1 : LanesTests.Standalone.JobsDb q.name := (TableMap.empty.upsert 1 goodRow).upsert 2 badRow
+  let db1 : LanesTests.Standalone.JobsDb q.name :=
+    { jobs := (TableMap.empty.upsert 1 goodRow).upsert 2 badRow }
   ((q.listDueM (E := String) ref 100 10).runQuery {} db1).toOption == some [1, 2]
 
 private def richScanValidationTest : Bool :=

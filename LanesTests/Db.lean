@@ -179,7 +179,8 @@ def sqlTests : List (String × Bool) :=
       let goodRow : Jobs.JobRow :=
         { id := 2, key := "good", work := "42", due_ms := 0, status := 0,
           attempts := 0, lease := 0, every_ms := 0, note := "", created_at_ms := 0, runs := 0 }
-      let db : LanesTests.Standalone.JobsDb q.name := (TableMap.empty.upsert 1 badRow).upsert 2 goodRow
+      let db : LanesTests.Standalone.JobsDb q.name :=
+        { jobs := (TableMap.empty.upsert 1 badRow).upsert 2 goodRow }
       match (q.listDueM (E := String) ref 10 10).runQuery {} db with
       | .ok ids => ids == [1, 2]
       | .error _ => false),

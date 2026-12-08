@@ -19,11 +19,14 @@ import Lanes.Lib.Encoding.Json.PlainSound
 #guard_msgs in #print axioms Lanes.Db.Value.compare_bytes_prefix
 
 -- Lanes.Db.Columns
-/-- info: 'Lanes.Db.Columns.toRow_of_ofRow' depends on axioms: [propext, Classical.choice] -/
-#guard_msgs in #print axioms Lanes.Db.Columns.toRow_of_ofRow
+/-- info: 'Lanes.Db.TableCodec.encodeKey_inj' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.Db.TableCodec.encodeKey_inj
 
-/-- info: 'Lanes.Db.Columns.table' depends on axioms: [propext, Classical.choice] -/
-#guard_msgs in #print axioms Lanes.Db.Columns.table
+/-- info: 'Lanes.Db.TableMap.every_iff_get' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableMap.every_iff_get
+
+/-- info: 'Lanes.Db.Columns.tableCodec' depends on axioms: [propext, Classical.choice] -/
+#guard_msgs in #print axioms Lanes.Db.Columns.tableCodec
 
 -- Lanes.Db.Counts
 /-- info: 'Lanes.Db.Tallies.get_count' depends on axioms: [propext, Classical.choice, Quot.sound] -/

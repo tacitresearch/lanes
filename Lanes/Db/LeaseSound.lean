@@ -34,7 +34,7 @@ variable (q : Queue W) (ref : TableRef S Int64 JobRow) (front : F → Program S 
   (outside : Model.Rpc.Server (Held W M D) (Idempotent.Keyed Run W) A OE)
   (answers : Held W M D → Nat → List A) (todo : List F) (events : Held W M D → List (OE × List F))
   (faults : Service.Faults) (idleRounds : Bool) (tasks_max : Nat)
-  (layout : JobRow.Layout ref.codec.of)
+  (layout : JobRow.Layout ref.codec)
 
 local notation "theApp" =>
   beside q ref front workers cfg onFinish db outside answers todo events faults idleRounds tasks_max
@@ -74,7 +74,7 @@ theorem safe_commit {I : S → Prop} {β : Type} {t : TxnM S E β} {db db' : S} 
 /-- The proof that every call the outside received is for a claimed job. The application's
 transactions keep `I` and every job of the table (`Safe`), the claim and the finish keep `I`,
 and the finish's hook keeps every job. -/
-def claimed [q.payload.Lawful] (I : S → Prop) (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = r.id) (hI : I db)
+def claimed [q.payload.Lawful] (I : S → Prop) (hkey : ∀ r : JobRow, ref.codec.keyOf r = r.id) (hI : I db)
     (hwell : Queue.IdWell ref db) (hslotted : Idempotent.Slotted outside)
     (hfront : ∀ f, Service.Front (fun {_} t => Safe I q ref t) (front f))
     (hclaim : ∀ limit, (claimDueM (E := E) q ref cfg.jobs limit
@@ -113,7 +113,7 @@ state of workers beside an application whose transactions keep `I` and the jobs 
 `I` holds, each effect the outside may have had is under a key, for a job of the table with that
 work under one of its runs so far, and no two effects are under one key. -/
 theorem calls_claimed [q.payload.Lawful] [BEq (F ⊕ Of W)] [LawfulBEq (F ⊕ Of W)] (I : S → Prop)
-    (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = r.id) (hI : I db)
+    (hkey : ∀ r : JobRow, ref.codec.keyOf r = r.id) (hI : I db)
     (hwell : Queue.IdWell ref db) (hslotted : Idempotent.Slotted outside)
     (hfront : ∀ f, Service.Front (fun {_} t => Safe I q ref t) (front f))
     (hclaim : ∀ limit, (claimDueM (E := E) q ref cfg.jobs limit
@@ -151,7 +151,7 @@ theorem apart_of_past {db : S} {j j₀ : Job W}
 /-- The proof that no two jobs held are one job under one lease. The application's transactions
 and the finish's hook keep the ids, the keys apart and every lease from going back
 (`Queue.LeaseKeepsM`); the runs are those whose leases stay within `lease_max` (`fits`). -/
-def leased (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = r.id)
+def leased (hkey : ∀ r : JobRow, ref.codec.keyOf r = r.id)
     (hclash_same : ∀ m id raw r' v, m.get id = some raw → r'.id = raw.id → r'.key = raw.key →
       ref.clashes (m.update id (fun _ => r')).2 v = ref.clashes m v)
     (hwell : Queue.IdWell ref db) (hnc : Queue.KeyNoClashM ref db)
@@ -220,7 +220,7 @@ theorem answered_commit [q.payload.Lawful] {β : Type} {t : TxnM S E β} {db db'
 /-- The proof that a job recorded done had the call of its run answered. The application's
 transactions and the finish's hook keep every job of the table and record none done, and the
 outside records the answers the worker reads as `ok` (`Records`). -/
-def answered [q.payload.Lawful] (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = r.id)
+def answered [q.payload.Lawful] (hkey : ∀ r : JobRow, ref.codec.keyOf r = r.id)
     (hwell : Queue.IdWell ref db) (hnone : ∀ j, ¬ q.DoneM ref db j)
     (hrecords : Records outside fun a => decide (cfg.classify a = .ok))
     (hfront : ∀ f, Service.Front (fun {_} t => q.KeepsM ref t ∧ q.KeepsDoneM ref t) (front f))
@@ -275,7 +275,7 @@ application whose transactions keep `I` and the jobs of the table, every call th
 received is for a job of the table under one of its runs so far, and the outside had at most
 one effect for each run. -/
 theorem claimedOnly_oncePerRun [q.payload.Lawful] [BEq (F ⊕ Of W)] [LawfulBEq (F ⊕ Of W)] (I : S → Prop)
-    (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = r.id) (hI : I db)
+    (hkey : ∀ r : JobRow, ref.codec.keyOf r = r.id) (hI : I db)
     (hwell : Queue.IdWell ref db) (hslotted : Idempotent.Slotted outside)
     (hfront : ∀ f, Service.Front (fun {_} t => Safe I q ref t) (front f))
     (hclaim : ∀ limit, (claimDueM (E := E) q ref cfg.jobs limit
@@ -328,7 +328,7 @@ keys apart and every lease from going back, reached by runs whose leases stay wi
 `lease_max`: at most one attempt in flight holds the lease its job's pending row has, and no
 two hold one lease of one job, whatever the row has. -/
 theorem oneLease [BEq (F ⊕ Of W)] [LawfulBEq (F ⊕ Of W)]
-    (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = r.id)
+    (hkey : ∀ r : JobRow, ref.codec.keyOf r = r.id)
     (hclash_same : ∀ m id raw r' v, m.get id = some raw → r'.id = raw.id → r'.key = raw.key →
       ref.clashes (m.update id (fun _ => r')).2 v = ref.clashes m v)
     (hwell : Queue.IdWell ref db) (hnc : Queue.KeyNoClashM ref db)
@@ -375,7 +375,7 @@ whose transactions keep every job of the table and record none done, with an out
 records the answers the worker reads as `ok`: a job recorded done had the call of its run
 answered, whatever crashes, fails, is not answered or commits late. -/
 theorem doneAnswered [q.payload.Lawful] [BEq (F ⊕ Of W)] [LawfulBEq (F ⊕ Of W)]
-    (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = r.id)
+    (hkey : ∀ r : JobRow, ref.codec.keyOf r = r.id)
     (hwell : Queue.IdWell ref db) (hnone : ∀ j, ¬ q.DoneM ref db j)
     (hrecords : Records outside fun a => decide (cfg.classify a = .ok))
     (hfront : ∀ f, Service.Front (fun {_} t => q.KeepsM ref t ∧ q.KeepsDoneM ref t) (front f))

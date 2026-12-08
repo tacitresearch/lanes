@@ -52,7 +52,7 @@ def claimEachM (now_ms : Int64) : List Int64 → TxnM Db E (List (Job W))
 
 /-- Claim up to `limit` of the jobs due at the transaction's moment, earliest first. -/
 def claimDueM (limit : Nat)
-    (layout : JobRow.Layout ref.codec.of := by job_layout) :
+    (layout : JobRow.Layout ref.codec := by job_layout) :
     TxnM Db E (List (Job W)) := do
   let now_ms ← DbM.nowMs
   let ids ← q.listDueM ref now_ms (min limit cfg.batch_max)
@@ -87,7 +87,7 @@ def attempt (job : Job W) : Program Db E (Call W) A (Result W) :=
       record q ref cfg onFinish job (.retry "no answer") (cfg.finish_retries_max + 1)
 
 def program (start : Start W)
-    (layout : JobRow.Layout ref.codec.of := by job_layout) :
+    (layout : JobRow.Layout ref.codec := by job_layout) :
     Program Db E (Call W) A (Result W) :=
   match start with
   | .round limit =>

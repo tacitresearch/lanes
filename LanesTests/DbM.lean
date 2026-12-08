@@ -107,7 +107,7 @@ theorem depositTxn_preserves (acctId amount : Int64) :
       by_cases hkeq : k = acct.id
       · subst hkeq
         rw [TableMap.get_upsert] at hget'
-        simp only [LedgerDb.accountsRef, LedgerDb_codec_0, accounts.codec, accounts.key.keyOf_eq,
+        simp only [LedgerDb.accountsRef_codec, LedgerDb.accountsCodec, accounts.keyOf_eq,
           beq_self_eq_true, ↓reduceIte, Option.some.injEq] at hget'
         subst hget'
         have hge := hinv acctId acct hget
@@ -116,7 +116,7 @@ theorem depositTxn_preserves (acctId amount : Int64) :
         rw [Int64.toInt_add, Int.bmod_eq_of_le (by omega) (by omega)]
         omega
       · rw [TableMap.get_upsert] at hget'
-        simp only [LedgerDb.accountsRef, LedgerDb_codec_0, accounts.codec, accounts.key.keyOf_eq,
+        simp only [LedgerDb.accountsRef_codec, LedgerDb.accountsCodec, accounts.keyOf_eq,
           beq_eq_false_iff_ne.mpr hkeq, Bool.false_eq_true, ↓reduceIte] at hget'
         exact hinv k a hget'
 
@@ -242,7 +242,7 @@ def emailQueue : Jobs.Queue (String × Int64) :=
 
 def testJobsHardening : Bool :=
   let ref := LanesTests.Standalone.jobsRef emailQueue.name
-  let db0 : (LanesTests.Standalone.JobsDb emailQueue.name) := {}
+  let db0 : LanesTests.Standalone.JobsDb emailQueue.name := ∅
   let runJ {α : Type} (t : TxnM (LanesTests.Standalone.JobsDb emailQueue.name) String α) (db : (LanesTests.Standalone.JobsDb emailQueue.name)) :=
     t.run {} (fun _ => 0) 0 db
   -- 1. LawfulJson payload round-trip directly in Lanes.Db.Jobs
@@ -279,23 +279,23 @@ def testJobsHardening : Bool :=
     { id := 99, key := "bad", work := "{not-json", due_ms := 0,
       status := Jobs.Status.pending.code, attempts := 0, lease := 0,
       every_ms := 0, note := "", created_at_ms := 0, runs := 0 }
-  let dbPoison : (LanesTests.Standalone.JobsDb emailQueue.name) := TableMap.empty.upsert 99 corruptRow
+  let dbPoison : LanesTests.Standalone.JobsDb emailQueue.name := { jobs := TableMap.empty.upsert 99 corruptRow }
   let poisonOk := match runJ (emailQueue.claimM ref {} 99 10) dbPoison with
     | .ok (none, db', _) =>
-      match db'.get 99 with
+      match db'.jobs.get 99 with
       | some r => r.status == Jobs.Status.failed.code && r.note == "unreadable job payload"
       | none => false
     | _ => false
   -- 6. finishWithM on an unreadable row records nothing, and the next job's finish still counts
   let validJob : Jobs.Job (String × Int64) := { jFresh with id := 10, lease := 1 }
-  let dbBatch : (LanesTests.Standalone.JobsDb emailQueue.name) :=
-    (TableMap.empty.upsert 10 (emailQueue.encodeJobRow validJob)).upsert 99 corruptRow
+  let dbBatch : LanesTests.Standalone.JobsDb emailQueue.name :=
+    { jobs := (TableMap.empty.upsert 10 (emailQueue.encodeJobRow validJob)).upsert 99 corruptRow }
   let isolateOk := match runJ (do
       let bad ← emailQueue.finishWithM ref {} (fun _ _ => Pure.pure ()) 99 0 50 .ok
       let good ← emailQueue.finishWithM ref {} (fun _ _ => Pure.pure ()) 10 1 50 .ok
       return [bad, good]) dbBatch with
     | .ok ([false, true], db', _) =>
-      match (db'.entries.map (·.2)).filterMap emailQueue.decodeJobRow with
+      match (db'.jobs.entries.map (·.2)).filterMap emailQueue.decodeJobRow with
       | [j'] => j'.id == 10 && j'.status == .done
       | _ => false
     | _ => false
@@ -304,12 +304,12 @@ def testJobsHardening : Bool :=
   let oldFail : Jobs.Job (String × Int64) := { jFresh with id := 21, key := "k21", due_ms := 20, status := .failed }
   let oldPend : Jobs.Job (String × Int64) := { jFresh with id := 22, key := "k22", due_ms := 5, status := .pending }
   let newDone : Jobs.Job (String × Int64) := { jFresh with id := 23, key := "k23", due_ms := 100, status := .done }
-  let dbPrune : (LanesTests.Standalone.JobsDb emailQueue.name) :=
-    [oldDone, oldFail, oldPend, newDone].foldl
-      (fun m j => m.upsert j.id (emailQueue.encodeJobRow j)) TableMap.empty
+  let dbPrune : LanesTests.Standalone.JobsDb emailQueue.name :=
+    { jobs := [oldDone, oldFail, oldPend, newDone].foldl
+        (fun m j => m.upsert j.id (emailQueue.encodeJobRow j)) TableMap.empty }
   let pruneJobsOk := match runJ (emailQueue.pruneTerminalBeforeM ref 50) dbPrune with
     | .ok (2, db', _) =>
-      let ids := ((db'.entries.map (·.2)).filterMap emailQueue.decodeJobRow).map (·.id)
+      let ids := ((db'.jobs.entries.map (·.2)).filterMap emailQueue.decodeJobRow).map (·.id)
       ids.contains 22 && ids.contains 23 && !ids.contains 20 && !ids.contains 21
     | _ => false
   jsonRt && headroomOk && headroomEdge && zeroAttemptsOk && clampedAdd && clampedLease
@@ -676,7 +676,7 @@ def testJobsDbM : Bool :=
     let e2 ← mailQueue.enqueueM mailRef "k1" work2 5
     let e3 ← mailQueue.enqueueM mailRef "k2" work2 20
     return (e1, e2, e3)
-  match enqTxn.run m ids 0 {} with
+  match enqTxn.run m ids 0 ∅ with
   | .error _ => false
   | .ok ((e1, e2, e3), db1, _) =>
     let enqOk := e1 == .added 100 && e2 == .already 100 && e3 == .added 102
@@ -807,7 +807,7 @@ lanes_data structure MiniAccount where
 abbrev MiniDb := TableMap Int64 MiniAccount
 
 def miniRef : TableRef MiniDb Int64 MiniAccount where
-  codec := mini_accounts.codec
+  codec := mini_accounts
   getMap := id
   setMap _ m := m
   get_set _ _ := rfl

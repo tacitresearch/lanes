@@ -23,9 +23,9 @@ def queue : Queue String := { name := "outbox", payload }
 abbrev JDb := LanesTests.Standalone.JobsDb queue.name
 def jRef : TableRef JDb Int64 JobRow := LanesTests.Standalone.jobsRef queue.name
 
-def start : JDb := TableMap.empty
+def start : JDb := ∅
 
-def jobsOf (db : JDb) : List (Job String) := db.rows.filterMap queue.decodeJobRow
+def jobsOf (db : JDb) : List (Job String) := db.jobs.rows.filterMap queue.decodeJobRow
 
 /-! ## The `DbM` transactions -/
 
@@ -408,7 +408,7 @@ structure SagaDb where
 instance : Tables SagaDb := .unstored _
 
 def sagaOrdersRef : TableRef SagaDb String SagaOrder where
-  codec := saga_orders.codec
+  codec := saga_orders
   getMap := (·.orders)
   setMap db m := { db with orders := m }
   get_set _ _ := rfl

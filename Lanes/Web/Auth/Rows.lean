@@ -61,7 +61,7 @@ structure Config where
 
 variable (cfg : Config)
 
-def table : TableOf AttemptsRow where
+def table : TableCodec String AttemptsRow where
   table := { name := cfg.name, key := 1,
              columns := [{ name := "account", ty := .text }, { name := "failures", ty := .int },
                          { name := "locked", ty := .bool }, { name := "locked_at_s", ty := .int }] }
@@ -71,6 +71,18 @@ def table : TableOf AttemptsRow where
       some { user, failures, locked, lockedAt_s }
     | _ => none
   ofRow_toRow _ := rfl
+  toRow_of_ofRow {r a} h := by
+    split at h
+    · cases h; rfl
+    · cases h
+  encodeKey u := [.text u]
+  decodeKey
+    | [.text u] => some u
+    | _ => none
+  keyOf r := r.user
+  decodeKey_encodeKey _ := rfl
+  encodeKey_decodeKey {r k} h := by cases r with | nil => cases h | cons v rs => cases v <;> cases rs <;> simp_all
+  encodeKey_keyOf _ := rfl
 
 /-- Whether `r`'s lock is active at `now_s`: locked and within `cfg.lockout_s` of `lockedAt_s`. -/
 def isLocked (r : AttemptsRow) (now_s : Int64) : Bool :=
@@ -124,7 +136,7 @@ variable (cfg : Config)
 /-- A user's sessions, so that an application can count and close them. -/
 def byUser : Index := { name := "by_user", columns := [1] }
 
-def table : TableOf SessionRow where
+def table : TableCodec Int64 SessionRow where
   table := { name := cfg.name, key := 1,
              columns := [{ name := "id", ty := .int }, { name := "account", ty := .text },
                          { name := "started_s", ty := .int }, { name := "used_s", ty := .int }],
@@ -134,32 +146,27 @@ def table : TableOf SessionRow where
     | [.int id, .text user, .int started_s, .int used_s] => some { id, user, started_s, used_s }
     | _ => none
   ofRow_toRow _ := rfl
+  toRow_of_ofRow {r s} h := by
+    split at h
+    · cases h; rfl
+    · cases h
+  encodeKey i := [.int i]
+  decodeKey
+    | [.int i] => some i
+    | _ => none
+  keyOf r := r.id
+  decodeKey_encodeKey _ := rfl
+  encodeKey_decodeKey {r k} h := by cases r with | nil => cases h | cons v rs => cases v <;> cases rs <;> simp_all
+  encodeKey_keyOf _ := rfl
 
 def SessionRow.live (r : SessionRow) (now_s : Int64) : Bool :=
   now_s.toInt < r.used_s.toInt + cfg.idle_s && now_s.toInt < r.started_s.toInt + cfg.absolute_s
 
 /-! ### Native `DbM` / `TableRef` API for `Sessions` -/
 
-def keyOf (cfg : Config) : KeyOf (table cfg) Int64 where
-  encode i := [.int i]
-  decode
-    | [.int i] => some i
-    | _ => none
-  keyOf r := r.id
-  decode_encode _ := rfl
-  encode_decode {r k} h := by cases r with | nil => cases h | cons v rs => cases v <;> cases rs <;> simp_all
-  encode_keyOf _ := rfl
+abbrev tableCodec (cfg : Config) : TableCodec Int64 SessionRow := table cfg
 
-def tableCodec (cfg : Config) : TableCodec Int64 SessionRow where
-  of := table cfg
-  key := keyOf cfg
-  toRow_of_ofRow {r s} h := by
-    dsimp only [table] at h
-    split at h
-    · cases h; rfl
-    · cases h
-
-def colUser {t : TableOf SessionRow}
+def colUser {K : Type} {t : TableCodec K SessionRow}
     (hget : ∀ s, (t.toRow s).getD 1 .null = .text s.user := by intro s; rfl)
     (hset : ∀ s u, (t.toRow s).set 1 (.text u) = t.toRow { s with user := u } := by
       intro s u; rfl)
@@ -202,9 +209,9 @@ def holderM {Db E : Type} [Tables Db] {eff : Effect} (cfg : Config) (ref : Table
 /-- A user's open sessions, at most `limit`, ordered by primary key (`id`). -/
 def ofUserM {Db E : Type} [Tables Db] {eff : Effect} (ref : TableRef Db Int64 SessionRow)
     (user : String) (limit : Nat)
-    (hget : ∀ s, (ref.codec.of.toRow s).getD 1 .null = .text s.user := by intro s; rfl)
-    (hset : ∀ s u, (ref.codec.of.toRow s).set 1 (.text u) =
-      ref.codec.of.toRow { s with user := u } := by intro s u; rfl)
+    (hget : ∀ s, (ref.codec.toRow s).getD 1 .null = .text s.user := by intro s; rfl)
+    (hset : ∀ s u, (ref.codec.toRow s).set 1 (.text u) =
+      ref.codec.toRow { s with user := u } := by intro s u; rfl)
     (hvalid : 1 < ref.table.columns.length := by decide) :
     DbM eff Db E (List SessionRow) :=
   ref.scanWhere ((colUser hget hset hvalid).eq user) .pk limit
@@ -215,24 +222,7 @@ namespace Failures
 
 /-! ### Native `DbM` / `TableRef` API for `Failures` -/
 
-def keyOf (cfg : Config) : KeyOf (table cfg) String where
-  encode u := [.text u]
-  decode
-    | [.text u] => some u
-    | _ => none
-  keyOf r := r.user
-  decode_encode _ := rfl
-  encode_decode {r k} h := by cases r with | nil => cases h | cons v rs => cases v <;> cases rs <;> simp_all
-  encode_keyOf _ := rfl
-
-def tableCodec (cfg : Config) : TableCodec String AttemptsRow where
-  of := table cfg
-  key := keyOf cfg
-  toRow_of_ofRow {r a} h := by
-    dsimp only [table] at h
-    split at h
-    · cases h; rfl
-    · cases h
+abbrev tableCodec (cfg : Config) : TableCodec String AttemptsRow := table cfg
 
 def readRowM {Db E : Type} [Tables Db] {eff : Effect} (ref : TableRef Db String AttemptsRow)
     (user : String) : DbM eff Db E AttemptsRow := do

@@ -41,7 +41,7 @@ variable (q : Queue W) (ref : TableRef S Int64 JobRow) (front : F → Program S 
   (outside : Model.Rpc.Server (Held W M D) (Idempotent.Keyed Run W) A OE)
   (answers : Held W M D → Nat → List A) (todo : List F) (events : Held W M D → List (OE × List F))
   (faults : Service.Faults) (idleRounds : Bool) (tasks_max : Nat)
-  (layout : JobRow.Layout ref.codec.of)
+  (layout : JobRow.Layout ref.codec)
 
 local notation "theApp" =>
   beside q ref front workers cfg onFinish db outside answers todo events faults idleRounds tasks_max

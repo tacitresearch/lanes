@@ -79,11 +79,11 @@ private theorem wp_true_all {eff : Effect} {S E α : Type} [Tables S] (t : DbM e
 
 /-! ## Atomic table-write `StepOk` lemmas -/
 
-private theorem members_keyOf (v : Member) : RookeryDb.membersRef.codec.key.keyOf v = v.name := rfl
-private theorem posts_keyOf (p : Post) : RookeryDb.postsRef.codec.key.keyOf p = (p.author, p.id) := rfl
-private theorem follows_keyOf (f : Follow) : RookeryDb.followsRef.codec.key.keyOf f = (f.follower, f.followee) := rfl
-private theorem windows_keyOf (w : Window) : RookeryDb.windowsRef.codec.key.keyOf w = w.name := rfl
-private theorem apiKeys_keyOf (e : Keys.KeyEntry) : RookeryDb.apiKeysRef.codec.key.keyOf e = e.key := rfl
+private theorem members_keyOf (v : Member) : RookeryDb.membersRef.codec.keyOf v = v.name := rfl
+private theorem posts_keyOf (p : Post) : RookeryDb.postsRef.codec.keyOf p = (p.author, p.id) := rfl
+private theorem follows_keyOf (f : Follow) : RookeryDb.followsRef.codec.keyOf f = (f.follower, f.followee) := rfl
+private theorem windows_keyOf (w : Window) : RookeryDb.windowsRef.codec.keyOf w = w.name := rfl
+private theorem apiKeys_keyOf (e : Keys.KeyEntry) : RookeryDb.apiKeysRef.codec.keyOf e = e.key := rfl
 
 private theorem stepOk_sessions {config} {n : String} {db : RookeryDb} (h : Valid config db)
     (ms : TableMap Int64 Auth.Rows.SessionRow) : StepOk config n db (RookeryDb.sessionsRef.setMap db ms) :=
@@ -165,7 +165,7 @@ private theorem openSessionTxn_stepOk {config} (at_s : Int64) (n : String) (m : 
     (openSessionTxn config at_s n).wp (fun _ db' => StepOk config n db db') m db := by
   unfold openSessionTxn Auth.Rows.Sessions.openM Auth.Rows.Sessions.ofUserM; db_wp; intro id _
   have h1 := stepOk_sessions (n := n) h
-    (db.sessions.insert (RookeryDb.sessionsRef.codec.key.keyOf { id, user := n, started_s := at_s, used_s := at_s })
+    (db.sessions.insert (RookeryDb.sessionsRef.codec.keyOf { id, user := n, started_s := at_s, used_s := at_s })
       { id, user := n, started_s := at_s, used_s := at_s }).2
   exact DbM.wp_mono (closeSessions_stepOk n m _ h1.1) fun _ _ h₂ => stepOk_trans h1 h₂
 
@@ -208,7 +208,7 @@ private theorem logInTxn_stepOk {config} (at_s : Int64) (n : String) (checked : 
         unfold Auth.Rows.Failures.succeededM Auth.Rows.Failures.readRowM; db_wp [wp_discard, RookeryDb.failuresRef_getMap]
         let cur := ((db.failures.get n).map fun r => { r with user := n }).getD (Auth.Rows.AttemptsRow.of n {})
         let nxt := Auth.Rows.Failures.succeedRow config.failures n cur at_s
-        have hkey : RookeryDb.failuresRef.codec.key.keyOf nxt = n := by
+        have hkey : RookeryDb.failuresCodec.keyOf nxt = n := by
           change nxt.user = n; unfold nxt Auth.Rows.Failures.succeedRow; split <;> rfl
         refine ⟨fun _ => ?_, fun _ => stepOk_refl n h⟩
         simpa [cur, nxt, hkey] using failures_upsert_stepOk (n := n) h nxt (Auth.Rows.Failures.succeedRow_bounded config.failures n cur at_s)

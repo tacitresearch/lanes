@@ -25,11 +25,18 @@ lanes_data structure LiveNoteRow where
 lanes_data schema LiveNotesDb where
   notes : Int64 => LiveNoteRow := lanes_live_notes
 
-def notes : TableOf (Int64 × String) where
+def notes : TableCodec Int64 (Int64 × String) where
   table := lanes_live_notes.table
   toRow p := [.int p.1, .text p.2]
   ofRow | [.int i, .text b] => some (i, b) | _ => none
   ofRow_toRow _ := rfl
+  toRow_of_ofRow {r v} h := by split at h <;> cases h; rfl
+  encodeKey i := [.int i]
+  decodeKey | [.int i] => some i | _ => none
+  keyOf p := p.1
+  decodeKey_encodeKey _ := rfl
+  encodeKey_decodeKey {r k} h := by cases r with | nil => cases h | cons v rs => cases v <;> cases rs <;> simp_all
+  encodeKey_keyOf _ := rfl
 
 def readQ (id : Int64) : QueryM LiveNotesDb String (Option LiveNoteRow) :=
   LiveNotesDb.notesRef.get id

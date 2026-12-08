@@ -54,11 +54,11 @@ theorem cmd_preserves (config : Config) : CmdPreserves (cmdHandler config).run (
   rw [TableMap.get_upsert] at hget
   by_cases hkeq : k = counterName
   · subst hkeq
-    simp only [CounterDb.countsRef, CounterDb_codec_0, counts.codec, counts.key.keyOf_eq,
+    simp only [CounterDb.countsRef_codec, CounterDb.countsCodec, counts.keyOf_eq,
       beq_self_eq_true, ↓reduceIte, Option.some.injEq] at hget
     subst hget
     exact ofNat_within counterName (by omega)
-  · simp only [CounterDb.countsRef, CounterDb_codec_0, counts.codec, counts.key.keyOf_eq,
+  · simp only [CounterDb.countsRef_codec, CounterDb.countsCodec, counts.keyOf_eq,
       beq_eq_false_iff_ne.mpr hkeq, Bool.false_eq_true, ↓reduceIte] at hget
     exact hinv k c hget
 

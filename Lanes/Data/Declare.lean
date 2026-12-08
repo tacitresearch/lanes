@@ -50,8 +50,10 @@ declare_syntax_cat lanesDataIndex (behavior := symbol)
 syntax ppLine &"index" ident (str)? &"on" ident,+ : lanesDataIndex
 /-- `unique index byEmail on email`: no two rows have the same values in these fields. -/
 syntax ppLine &"unique" &"index" ident (str)? &"on" ident,+ : lanesDataIndex
-/-- `table todos key id`: the table `todos`, whose primary key is these fields. -/
-syntax lanesDataTable := ppLine &"table" ident (str)? &"key" ident,+ lanesDataIndex*
+/-- `[unlogged] table todos key id`: the table `todos`, whose primary key is these fields. -/
+declare_syntax_cat lanesDataTable (behavior := symbol)
+syntax ppLine &"table" ident (str)? &"key" ident,+ lanesDataIndex* : lanesDataTable
+syntax ppLine &"unlogged" &"table" ident (str)? &"key" ident,+ lanesDataIndex* : lanesDataTable
 
 syntax (name := lanesDataStructure) (docComment)? "lanes_data " "structure " ident
   bracketedBinder* " where" manyIndent(lanesDataField) (lanesDataDeriving)? (lanesDataTable)? :
@@ -464,9 +466,14 @@ set_option hygiene false in
 handles (`table.<index>Key`). The columns are the key's fields, then the others in their order. A
 name in PostgreSQL is the Lean name in `snake_case`; a string after the Lean name gives another. -/
 meta def table (T : Ident) (p : Params) (fields : Array (Ident × TSyntax `term))
-    (clause : TSyntax `Lanes.lanesDataTable) : MacroM (Array (TSyntax `command)) := do
-  let `(lanesDataTable| table $name $[$sql]? key $keys,* $indexes*) := clause
-    | Macro.throwUnsupported
+    (clause : TSyntax `lanesDataTable) : MacroM (Array (TSyntax `command)) := do
+  let (unlogged, name, sql, keys, indexes) ← match clause with
+    | `(lanesDataTable| table $name $[$sql]? key $keys,* $indexes*) =>
+      pure (false, name, sql, keys, indexes)
+    | `(lanesDataTable| unlogged table $name $[$sql]? key $keys,* $indexes*) =>
+      pure (true, name, sql, keys, indexes)
+    | _ => Macro.throwUnsupported
+  let unloggedExpr ← if unlogged then `(true) else `(false)
   unless p.args.isEmpty do
     Macro.throwErrorAt clause "lanes_data: a table's type has no parameters"
   let keys := keys.getElems
@@ -486,7 +493,7 @@ meta def table (T : Ident) (p : Params) (fields : Array (Ident × TSyntax `term)
   let mut cmds := #[]
   let mut idents := #[]
   let mut typedIdxCmds := #[]
-  let mut seenLeanDefs : Array Name := #[`key, `col, `codec, `table_name, `table_keyOf_toRow]
+  let mut seenLeanDefs : Array Name := #[`col, `table_name, `table_keyOf_toRow, `keyOf_eq, `encodeKey_eq]
   let mut seenIdxSql : Array String := #[]
   for i in indexes do
     let (u, idx, isql, on) ← match i with
@@ -494,7 +501,7 @@ meta def table (T : Ident) (p : Params) (fields : Array (Ident × TSyntax `term)
       | `(lanesDataIndex| unique index $idx $[$isql]? on $on,*) => pure (true, idx, isql, on)
       | _ => Macro.throwUnsupported
     let idxName := idx.getId.eraseMacroScopes
-    if idxName == `key || idxName == `col || idxName == `codec then
+    if idxName == `col then
       Macro.throwErrorAt idx s!"lanes_data: index name `{idx.getId}` is reserved"
     let idxKeyName := Name.mkSimple (nameString idx ++ "Key")
     if seenLeanDefs.contains idxName then
@@ -532,11 +539,15 @@ meta def table (T : Ident) (p : Params) (fields : Array (Ident × TSyntax `term)
   let projections ← names.mapM fun f => `($r.$f:ident)
   let values ← parts x names.size
   let indexTerms : Array (TSyntax `term) := idents.map (⟨·.raw⟩)
-  cmds := cmds.push (← `(def $name : _root_.Lanes.Db.TableOf $T :=
-    _root_.Lanes.Db.Columns.table
+  let keyType ← productType (keyCols.map (·.2))
+  let rk := mkIdent (← Macro.addMacroScope `r)
+  let keyProjs ← (keyCols.map (·.1)).mapM fun f => `($rk.$f:ident)
+  cmds := cmds.push (← `(def $name : _root_.Lanes.Db.TableCodec $keyType $T :=
+    _root_.Lanes.Db.Columns.tableCodec
       (_root_.Lanes.Db.Columns.map $product (fun $r => $(← tuple projections))
         (fun $x => { $[$names:ident := $values],* }) (fun _ => rfl) (fun _ => rfl))
-      $(Syntax.mkStrLit sqlName) $(Syntax.mkNumLit (toString keys.size)) [$[$indexTerms],*]))
+      $(Syntax.mkStrLit sqlName) $(Syntax.mkNumLit (toString keys.size)) [$[$indexTerms],*]
+      $unloggedExpr $(← columnsOf keyCols) (fun $rk => $(← tuple keyProjs)) (fun _ => rfl)))
   let tableNameIdent := mkIdentFrom name (name.getId ++ `table_name)
   cmds := cmds.push (← `(@[simp, grind =] theorem $tableNameIdent :
     ($name).table.name = $(Syntax.mkStrLit sqlName) := rfl))
@@ -545,29 +556,17 @@ meta def table (T : Ident) (p : Params) (fields : Array (Ident × TSyntax `term)
   let tableKeyOfIdent := mkIdentFrom name (name.getId ++ `table_keyOf_toRow)
   cmds := cmds.push (← `(@[simp, grind =] theorem $tableKeyOfIdent ($rt : $T) :
     ($name).table.keyOf (($name).toRow $rt) = [$[$keyRowVals],*] := rfl))
-  let keyType ← productType (keyCols.map (·.2))
-  let keyIdent := mkIdentFrom name (name.getId ++ `key)
-  let rk := mkIdent (← Macro.addMacroScope `r)
-  let keyProjs ← (keyCols.map (·.1)).mapM fun f => `($rk.$f:ident)
-  cmds := cmds.push (← `(def $keyIdent : _root_.Lanes.Db.KeyOf $name $keyType :=
-    _root_.Lanes.Db.Columns.keyOf $name $(← columnsOf keyCols) (fun $rk => $(← tuple keyProjs))
-      (fun _ => rfl)))
   let rk2 := mkIdent (← Macro.addMacroScope `r)
   let keyProjs2 ← (keyCols.map (·.1)).mapM fun f => `($rk2.$f:ident)
-  let keyKeyOfIdent := mkIdentFrom name (name.getId ++ `key ++ `keyOf_eq)
+  let keyKeyOfIdent := mkIdentFrom name (name.getId ++ `keyOf_eq)
   cmds := cmds.push (← `(@[simp, grind =] theorem $keyKeyOfIdent ($rk2 : $T) :
-    ($keyIdent).keyOf $rk2 = $(← tuple keyProjs2) := rfl))
+    ($name).keyOf $rk2 = $(← tuple keyProjs2) := rfl))
   let kv := mkIdent (← Macro.addMacroScope `k)
   let kvParts ← parts kv keyCols.size
   let keyEncVals ← kvParts.mapM fun p => `(_root_.Lanes.Db.ColumnOf.toValue $p)
-  let keyEncodeIdent := mkIdentFrom name (name.getId ++ `key ++ `encode_eq)
+  let keyEncodeIdent := mkIdentFrom name (name.getId ++ `encodeKey_eq)
   cmds := cmds.push (← `(@[simp, grind =] theorem $keyEncodeIdent ($kv : $keyType) :
-    ($keyIdent).encode $kv = [$[$keyEncVals],*] := rfl))
-  let codecIdent := mkIdentFrom name (name.getId ++ `codec)
-  cmds := cmds.push (← `(def $codecIdent : _root_.Lanes.Db.TableCodec $keyType $T where
-    of := $name
-    key := $keyIdent
-    toRow_of_ofRow := fun h => _root_.Lanes.Db.Columns.toRow_of_ofRow _ h))
+    ($name).encodeKey $kv = [$[$keyEncVals],*] := rfl))
   let allFieldNames := fields.map (·.1)
   for h : k in [0:columns.size] do
     let (f, ty) := columns[k]
@@ -748,23 +747,33 @@ meta def schemaCmd (doc : Option (TSyntax `Lean.Parser.Command.docComment)) (T :
   let mut preCmds : Array (TSyntax `command) := #[]
   let mut codecIdents : Array Ident := #[]
   for h : i in [0:fields.size] do
+    let f := fields[i]
     let tbl := tblDescs[i]!
     let k := keyTys[i]!
     let v := valTys[i]!
-    let cid := mkIdentFrom fields[i] (Name.mkSimple (nameString T ++ "_codec_" ++ toString i))
-    let codecExpr : TSyntax `term :=
-      if tbl.raw.isIdent then mkIdentFrom tbl (tbl.raw.getId ++ `codec) else tbl
-    preCmds := preCmds.push (← `(abbrev $cid : _root_.Lanes.Db.TableCodec $k $v := $codecExpr))
+    let cid := mkIdentFrom f (T.getId ++ Name.mkSimple (nameString f ++ "Codec"))
+    preCmds := preCmds.push (← `(abbrev $cid : _root_.Lanes.Db.TableCodec $k $v := $tbl))
     codecIdents := codecIdents.push cid
   let structDecl ← `(command| $[$doc:docComment]? structure $T:ident where
     $[$[$tdocs:docComment]? $fields:ident : $fieldTypes := $defaults]*
     deriving DecidableEq, Repr)
   let emptyName := mkIdentFrom T (T.getId ++ `empty)
+  let mut hashBinders : Array (TSyntax `Lean.Parser.Term.bracketedBinder) := #[]
+  for h : i in [0:fields.size] do
+    let k := keyTys[i]!
+    let v := valTys[i]!
+    hashBinders := hashBinders.push (← `(bracketedBinder| [Hashable $k]))
+    hashBinders := hashBinders.push (← `(bracketedBinder| [Hashable $v]))
+  let hashDbVar := mkIdent (← Macro.addMacroScope `db)
+  let mut hashBody ← `((0 : UInt64))
+  for f in fields do
+    hashBody ← `(mixHash $hashBody (hash ($hashDbVar.$f:ident)))
   let mut cmds : Array (TSyntax `command) := preCmds ++ #[
     structDecl,
     ← `(def $emptyName : $T := {}),
     ← `(instance : EmptyCollection $T := ⟨$emptyName⟩),
-    ← `(instance : Inhabited $T := ⟨$emptyName⟩)
+    ← `(instance : Inhabited $T := ⟨$emptyName⟩),
+    ← `(instance $hashBinders:bracketedBinder* : Hashable $T := ⟨fun $hashDbVar => $hashBody⟩)
   ]
   let repName := mkIdentFrom T (T.getId ++ `Rep)
   let repMk := mkIdentFrom T (T.getId ++ `Rep ++ `mk)
@@ -777,14 +786,12 @@ meta def schemaCmd (doc : Option (TSyntax `Lean.Parser.Command.docComment)) (T :
       $[$fields:ident : $repTypes]*),
     ← `(instance : _root_.Lanes.Db.Tables $T := ⟨$repName⟩)
   ]
-  let mut refIdents : Array Ident := #[]
   for h : i in [0:fields.size] do
     let f := fields[i]
     let k := keyTys[i]!
     let v := valTys[i]!
     let cid := codecIdents[i]!
     let refIdent := mkIdentFrom f (T.getId ++ Name.mkSimple (nameString f ++ "Ref"))
-    refIdents := refIdents.push refIdent
     let dbVar := mkIdent (← Macro.addMacroScope `db)
     let mVar := mkIdent (← Macro.addMacroScope `m)
     let hVar := mkIdent (← Macro.addMacroScope `h)
@@ -807,51 +814,45 @@ meta def schemaCmd (doc : Option (TSyntax `Lean.Parser.Command.docComment)) (T :
       rep_get := fun _ _ ($hVar : $repName _ _) => ($hVar).$f:ident
       rep_set := fun _ _ _ _ ($hVar : $repName _ _) $hmVar $hholdsVar $hrowsVar =>
         $repMk $frameVals*))
+    let codecThm := mkIdentFrom f (T.getId ++ Name.mkSimple (nameString f ++ "Ref_codec"))
     let getMapThm := mkIdentFrom f (T.getId ++ Name.mkSimple (nameString f ++ "Ref_getMap"))
     let setMapThm := mkIdentFrom f (T.getId ++ Name.mkSimple (nameString f ++ "Ref_setMap"))
     let setVals2 ← fields.mapM fun g =>
       if g.getId == f.getId then `((m : _root_.Lanes.Db.TableMap $k $v)) else `(db.$g:ident)
     let setBody2 ← `({ $[$fields:ident := $setVals2],* })
+    cmds := cmds.push (← `(@[simp] theorem $codecThm :
+      ($refIdent).codec = $cid := rfl))
     cmds := cmds.push (← `(@[simp] theorem $getMapThm (db : $T) :
       ($refIdent).getMap db = db.$f:ident := rfl))
     cmds := cmds.push (← `(@[simp] theorem $setMapThm (db : $T) (m : _root_.Lanes.Db.TableMap $k $v) :
       ($refIdent).setMap db m = $setBody2 := rfl))
-  for h₁ : i in [0:fields.size] do
-    for h₂ : j in [0:fields.size] do
-      if i != j then
-        let f₁ := fields[i]
-        let f₂ := fields[j]
-        let ref₁ := refIdents[i]!
-        let ref₂ := refIdents[j]!
-        let k₂ := keyTys[j]!
-        let v₂ := valTys[j]!
-        let disjName := mkIdentFrom f₁ (T.getId ++ Name.mkSimple (nameString f₁ ++ "_" ++ nameString f₂ ++ "_disjoint"))
-        let frameName := mkIdentFrom f₁ (T.getId ++ Name.mkSimple (nameString f₁ ++ "Ref_set_" ++ nameString f₂ ++ "Ref"))
-        cmds := cmds.push (← `(theorem $disjName :
-          _root_.Lanes.Db.TableRef.Disjoint $ref₁ $ref₂ := fun _ _ => rfl))
-        cmds := cmds.push (← `(@[simp] theorem $frameName (db : $T) (m : _root_.Lanes.Db.TableMap $k₂ $v₂) :
-          ($ref₁).getMap (($ref₂).setMap db m) = db.$f₁:ident := rfl))
   let schemaName := mkIdentFrom T (T.getId ++ `schema)
   let toRawDbName := mkIdentFrom T (T.getId ++ `toRawDb)
   let fromRawDbName := mkIdentFrom T (T.getId ++ `fromRawDb)
+  let clearUnloggedName := mkIdentFrom T (T.getId ++ `clearUnlogged)
   let pgDdlName := mkIdentFrom T (T.getId ++ `postgresDdl)
   let sqDdlName := mkIdentFrom T (T.getId ++ `sqliteDdl)
-  let tableExprs ← codecIdents.mapM fun cid => `(($cid).of.table)
+  let tableExprs ← codecIdents.mapM fun cid => `(($cid).table)
   let rawEntries ← (fields.zip codecIdents).mapM fun (f, cid) =>
-    `((($cid).of.table.name, (db.$f:ident).entries.map fun kv => ($cid).of.toRow kv.2))
+    `((($cid).table.name, (db.$f:ident).entries.map fun kv => ($cid).toRow kv.2))
   let rawDbVar := mkIdent (← Macro.addMacroScope `db)
   let decodeExprs ← (fields.zip codecIdents).mapM fun (_, cid) =>
-    `((($rawDbVar).rows ($cid).of.table.name).foldl
-      (fun m r => match ($cid).of.ofRow r with
-        | some v => m.upsert (($cid).key.keyOf v) v
+    `((($rawDbVar).rows ($cid).table.name).foldl
+      (fun m r => match ($cid).ofRow r with
+        | some v => m.upsert (($cid).keyOf v) v
         | none => m)
       _root_.Lanes.Db.TableMap.empty)
   let fromRawBody ← `({ $[$fields:ident := $decodeExprs],* })
+  let clearVar := mkIdent (← Macro.addMacroScope `db)
+  let clearExprs ← (fields.zip codecIdents).mapM fun (f, cid) =>
+    `(if ($cid).table.unlogged then _root_.Lanes.Db.TableMap.empty else $clearVar.$f:ident)
+  let clearBody ← `({ $[$fields:ident := $clearExprs],* })
   cmds := cmds ++ #[
     ← `(def $schemaName : _root_.Lanes.Db.Schema := [$[$tableExprs],*]),
     ← `(def $toRawDbName (db : $T) : _root_.Lanes.Db.Db := { tables := [$[$rawEntries],*] }),
     ← `(def $fromRawDbName ($rawDbVar : _root_.Lanes.Db.Db) : $T := $fromRawBody),
     ← `(instance : _root_.Lanes.Db.FromRawDb $T := ⟨some $fromRawDbName⟩),
+    ← `(def $clearUnloggedName ($clearVar : $T) : $T := $clearBody),
     ← `(def $pgDdlName (sequences : List (String × Nat) := [])
         (includeAnnounced : Bool := false) (ifAbsent : Bool := false) : String :=
       _root_.Lanes.Db.Ddl.postgresSchemaDdl $schemaName sequences includeAnnounced ifAbsent),

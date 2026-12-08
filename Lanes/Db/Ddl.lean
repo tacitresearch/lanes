@@ -58,10 +58,11 @@ private def postgresTy : Ty → String
   s!"{quote c.name} {postgresTy c.ty}{if c.nullable then "" else " NOT NULL"}"
 
 @[no_expose] def postgresCreateTable (t : Table) (ifAbsent : Bool := false) : String :=
+  let unlogged := if t.unlogged then "UNLOGGED " else ""
   let absent := if ifAbsent then "IF NOT EXISTS " else ""
   let cols := t.columns.map postgresColumn
   let key := s!"PRIMARY KEY ({", ".intercalate ((keyCols t).map (colName t))})"
-  s!"CREATE TABLE {absent}{quote t.name} ({", ".intercalate (cols ++ [key])})"
+  s!"CREATE {unlogged}TABLE {absent}{quote t.name} ({", ".intercalate (cols ++ [key])})"
 
 def postgresCreateIndex (t : Table) (i : Index) (ifAbsent : Bool := false)
     (concurrently : Bool := false) : String :=
