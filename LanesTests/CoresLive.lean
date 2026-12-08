@@ -450,7 +450,6 @@ def haltedCore : IO (List (String × Bool)) := do
     return {
       forward := fun e => Empty.elim e
       ready := fun _ _ => pure ()
-      turn := pure false
       tick := pure ()
       wakeAt := pure none
       stop := pure () }
@@ -495,7 +494,6 @@ def haltedGate : IO (List (String × Bool)) := do
     return {
       forward := fun _ => pure true
       ready := fun _ _ => pure ()
-      turn := pure false
       tick := pure ()
       wakeAt := pure none
       stop := pure ()
@@ -527,10 +525,9 @@ def expiredCleanup : IO (List (String × Bool)) := do
   let expiredIds ← IO.mkRef (#[] : Array ReqId)
   let forwardedIds ← IO.mkRef (#[] : Array ReqId)
   let server ← Http.serveDispatch (α := ReqId) { decode := fun id _ => .ok id }
-      (fun _ _ => return fun _ => return {
+      (fun _ => return fun _ => return {
         forward := fun id => do forwardedIds.modify (·.push id); return true
         ready := fun _ _ => pure ()
-        turn := pure false
         tick := pure ()
         wakeAt := pure none
         stop := pure ()
@@ -664,13 +661,12 @@ def shutdownAndHaltOrder : IO (List (String × Bool)) := do
   let events ← IO.mkRef (#[] : Array String)
   let streamOpened ← IO.Promise.new
   let srvOrder ← Http.serveDispatch (α := ReqId) { decode := fun id _ => .ok id }
-    (fun _ _ => return fun place => return {
+    (fun _ => return fun place => return {
       forward := fun id => do
         place.answer (id, Response.stream 200 [("content-type", "text/event-stream")])
         streamOpened.resolve ()
         return true
       ready := fun _ _ => pure ()
-      turn := pure false
       tick := pure ()
       wakeAt := pure none
       stop := events.modify (·.push "behind.stop") })

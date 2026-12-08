@@ -97,7 +97,6 @@ inductive Work where
   | answer (who : Who) (response : Response)
   | gate (answer : ReqId × Response)
   | push (id : ReqId) (payload : Upgrade.Push)
-  | lost (id : ReqId)
 
 /-- What one core has. Each reference but `shared`'s is made on the core's thread and never
 leaves it. -/
@@ -213,7 +212,7 @@ def enterPrepared (core : Core α up) (request : Request) (answer : ReqId → Re
   let id ← core.waiting.modifyGet fun w => w.wait (answer w.next)
   let acts ← core.pending.modifyGet fun pending =>
     let (pending, acts) :=
-      Gate.Pending.admit (α := α) core.gate Gate.acts pending id (core.dispatch.decode id request)
+      Gate.Pending.admit (α := α) core.gate pending id (core.dispatch.decode id request)
     (acts, pending)
   if ← core.perform acts then core.todo (.gate (id, busy))
   return id
@@ -335,24 +334,20 @@ private def syncStream (core : Core α up) (socket : UInt32) (line : Line) : Bas
 private def broke (core : Core α up) (line : Line) : BaseIO Line := do
   if let some hid := line.streamId then core.closeStream hid
   if line.switched then return ← core.protoBroken { line with streamId := none }
-  let ⟨conn, use, front, tls, farewell, _, _, _, _, hungUp, ended, _, _, heads, _, proto, _, peer⟩ := line
-  let (conn, actions) := Conn.step core.conn (← core.now_ms.get) conn .broken
-  for action in actions do
-    match Streaming.ask heads action with
-    | .abort headId => if let some told := core.config.onAbort then told headId
-    | .front .. | .enter .. | .piece .. | .pull .. | .write _ | .close => pure ()
+  let ⟨conn, use, front, tls, farewell, _, _, _, _, hungUp, ended, _, _, _, _, proto, _, peer⟩ := line
+  let (conn, _) := Conn.step core.conn (← core.now_ms.get) conn .broken
   return { conn, use, front, tls, farewell, readable := hungUp && !ended, hungUp, ended,
            closing := true, proto, streamId := none, peer }
 
 /-- The answer to a pull no `ServerConfig.onPull` answers: the response is cut short. -/
 private def unpulled : Response := .text "no one answers this stream\n" 500
 
-/-- The answer to a piece no `ServerConfig.onPiece` takes: the rest of the body is refused. -/
+/-- The answer to a piece of a streamed body: the rest of the body is refused. -/
 private def untaken : Response := .text "a streamed body is not taken here\n" 400
 
 /-- Tell the connection `event` and perform each resulting action. Stream and WebSocket heads
 flow through `Ops.observe` so they receive real access logs, request IDs, and metrics; pulls,
-pieces and aborts go to `ServerConfig.onPull`, `onPiece` and `onAbort`, never through the gate. -/
+pulls go to `ServerConfig.onPull` and pieces are refused, never through the gate. -/
 private def step (core : Core α up) (socket : UInt32) (line : Line) (event : Conn.Event) : BaseIO Line := do
   let ⟨conn, use, front, tls, farewell, out, sent, waiting_ms, readable, hungUp, ended, closing,
        lingerUntil_ms, heads, _, proto, streamId, peer⟩ := line
@@ -400,13 +395,8 @@ private def step (core : Core α up) (socket : UInt32) (line : Line) (event : Co
         | some pull => pure ((← pull head headId index after).getD unpulled)
         | none => pure unpulled
       core.todo (.answer { handle, seq, kind := .pull index } response)
-    | .piece seq index headId head data last =>
-      let head := { head with arrived_ms := ← core.wall_ms.get, peerAddr := peer }
-      let response ← match core.config.onPiece with
-        | some take => take head headId index data last
-        | none => pure untaken
-      core.todo (.answer { handle, seq, kind := .piece index } response)
-    | .abort headId => if let some told := core.config.onAbort then told headId
+    | .piece seq index .. => core.todo (.answer { handle, seq, kind := .piece index } untaken)
+    | .abort _ => pure ()
     | .write b => bytes := if bytes.isEmpty then b else bytes ++ b
     | .close => closing := true
   let line : Line ← if bytes.isEmpty then
@@ -671,12 +661,9 @@ def arrive (core : Core α up) (request : Request) (answer : Response → BaseIO
   let request := core.dispatch.prepare request
   discard <| core.enterPrepared request fun _ => answer
 
-private def lost (core : Core α up) (id : ReqId) : BaseIO Unit := do
-  if (← core.protos.get).contains id then core.protoEvent id .broken
-
 def received (core : Core α up) (answer : ReqId × Response) : BaseIO Unit := do
   let acts ← core.pending.modifyGet fun pending =>
-    let (pending, acts) := Gate.Pending.receive (α := α) Gate.acts pending answer
+    let (pending, acts) := Gate.Pending.receive (α := α) pending answer
     (acts, pending)
   discard <| core.perform acts
 
@@ -684,7 +671,7 @@ def received (core : Core α up) (answer : ReqId × Response) : BaseIO Unit := d
 def expire (core : Core α up) (id : ReqId) : BaseIO Unit := do
   core.behind.cancel id
   let acts ← core.pending.modifyGet fun pending =>
-    let (pending, acts) := Gate.Pending.expire (α := α) Gate.acts pending id
+    let (pending, acts) := Gate.Pending.expire (α := α) pending id
     (acts, pending)
   discard <| core.perform (.disarm id :: acts)
 
@@ -734,7 +721,6 @@ def drain (core : Core α up) : BaseIO Unit := do
       | .answer who response => core.answer who response
       | .gate a => core.received a
       | .push id payload => core.protoEvent id (.push payload)
-      | .lost id => core.lost id
 
 def ready (core : Core α up) (socket : UInt32) (flags : UInt64) : BaseIO Unit := do
   if socket == core.feed then return ← core.fed
@@ -794,7 +780,7 @@ private def halt (core : Core α up) : BaseIO Unit := do
     stopped
   let waiters ← core.waiting.modifyGet (·.drain)
   let acts ← core.pending.modifyGet fun pending =>
-    let (pending, acts) := Gate.Pending.stop (α := α) Gate.acts pending
+    let (pending, acts) := Gate.Pending.stop (α := α) pending
     (acts, pending)
   discard <| core.perform acts
   core.deadlines.set .empty
@@ -861,14 +847,13 @@ def clock (core : Core α up) : BaseIO Unit := do
 def run (core : Core α up) : BaseIO Unit := do
   let mut events := ByteArray.emptyWithCapacity 2048
   let mut tickAt := 0
-  let mut busy := false
   repeat
     let again ← core.again.modifyGet fun a => (a, #[])
     let now ← core.now_ms.get
     let behindWake := (← core.behind.wakeAt).getD tickAt
     let timerWake := (← core.deadlines.get).nextDue?.getD tickAt
     let wakeAt := min behindWake timerWake
-    let wait := if again.isEmpty && !busy then min (wakeAt - now) (tickAt - now) else 0
+    let wait := if again.isEmpty then min (wakeAt - now) (tickAt - now) else 0
     events ← Loop.wait core.loop events (clampUInt32 wait)
     core.clock
     core.closedBatch.set ∅
@@ -879,8 +864,6 @@ def run (core : Core α up) : BaseIO Unit := do
       let event := Loop.event events i.toUSize
       core.ready (event >>> 8).toUInt32 (event &&& 7)
       core.drain
-    busy ← core.behind.turn
-    core.drain
     let now ← core.now_ms.get
     if tickAt ≤ now || (← core.behind.wakeAt).any (· ≤ now)
         || (← core.deadlines.get).nextDue?.any (· ≤ now) then
@@ -927,7 +910,6 @@ def start {α : Type} [DecidableEq α] (index cores : Nat) (config : ServerConfi
       answer := fun a => work.modify (·.push (.gate a))
       push := fun id payload => work.modify (·.push (.push id payload))
       wakeStream := shared.wakeStream
-      lost := fun id => work.modify (·.push (.lost id))
       now_ms := now_ms.get, wall_ms := wall_ms.get
       offloadCancellable := offloadCancellableWith shared.phase shared.offloaded shared.jobs
         config.offload_max config.gate.requestTimeout_ms stopped now_ms calls callDeadlines landed

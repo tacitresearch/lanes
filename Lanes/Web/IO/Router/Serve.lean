@@ -128,7 +128,7 @@ def App.serveBackend {Q : Type → Type u} {Cmd : Type → Type v}
       | .ok t => discard <| IO.wait t
       | .error _ => pure ()
     let startCores :=
-      serveDispatch dispatch (config := cfg) (upgrade := upgradeOpt) fun _wakes wakeStream => do
+      serveDispatch dispatch (config := cfg) (upgrade := upgradeOpt) fun wakeStream => do
         if let some runner := liveRunner then runner.attachWake wakeStream
         return fun place => do
           let backendSt ← backend.openCore place.toLoopPlace
@@ -331,7 +331,6 @@ def App.serveBackend {Q : Type → Type u} {Cmd : Type → Type v}
                 if let some hs := hs? then hs.onClose
                 reply .taken
             ready := driver.ready
-            turn := pure false
             tick := do
               driver.tick
               let now ← place.now_ms

@@ -389,87 +389,17 @@ def wireTest : Async (List (String × Bool)) := do
     ("web: stop closes a connection kept open, after its response",
       (first.bind String.fromUTF8?).any (·.endsWith "kept") && stopped && after == none) ]
 
-/-! Streaming uploads & SSE over a real socket. -/
+/-! Streamed responses and SSE over a real socket. -/
 
-def letters (n : Nat) : ByteArray :=
-  ByteArray.mk ((Array.range n).map fun k => (k % 26 + 97).toUInt8)
+def streamPaths (r : Request) : Bool :=
+  r.path == ["count"] || r.path == ["later"] || r.path == ["events"]
 
-def adlerStep (s1 s2 : Nat) (bytes : ByteArray) : Nat × Nat := Id.run do
-  let mut a := s1
-  let mut b := s2
-  for byte in bytes.data do
-    a := (a + byte.toNat) % 65521
-    b := (b + a) % 65521
-  return (a, b)
+def streamHandle (r : Request) : Response :=
+  if r.path == ["count"] || r.path == ["later"] then Response.stream
+  else if r.path == ["events"] then Response.events
+  else .text "no" 404
 
-def checksum (bytes : ByteArray) : Nat :=
-  let (a, b) := adlerStep 1 0 bytes
-  b * 65536 + a
-
-def uploadBody (n : Nat) : ByteArray :=
-  ByteArray.mk ((Array.range n).map fun k => (k % 251).toUInt8)
-
-def chunked (bytes : ByteArray) (size : Nat) : ByteArray := Id.run do
-  let step := max 1 size
-  let mut out := ByteArray.empty
-  let mut i := 0
-  while i < bytes.size do
-    let part := bytes.extract i (i + step)
-    let hex := String.ofList (Nat.toDigits 16 part.size)
-    out := out ++ s!"{hex}\r\n".toUTF8 ++ part ++ "\r\n".toUTF8
-    i := i + step
-  return out ++ "0\r\n\r\n".toUTF8
-
-def uploadStreams (r : Request) : Bool :=
-  r.path == ["upload"] || r.path == ["count"] || r.path == ["later"] || r.path == ["events"]
-
-lanes_data structure UploadRow where
-  id : Int64
-  size : Int64
-  s1 : Int64
-  s2 : Int64
-  deriving DecidableEq, Repr
-  table uploads key id
-
-lanes_data schema UploadDb where
-  uploads : Rows uploads
-
-inductive UploadQ where
-  | piece (head : ReqId) (bytes : ByteArray) (last : Bool)
-  | abort (head : ReqId)
-  deriving DecidableEq, Repr
-
-inductive UploadA where
-  | taken
-  | done (total sum : Nat)
-  deriving DecidableEq, Repr
-
-def uploadTxn : UploadQ → TxnM UploadDb String UploadA
-  | .abort head => do
-    discard <| UploadDb.uploadsRef.delete (Int64.ofNat head)
-    return .taken
-  | .piece head bytes last => do
-    let (size0, s1, s2) := match ← UploadDb.uploadsRef.get (Int64.ofNat head) with
-      | some u => (u.size.toNatClampNeg, u.s1.toNatClampNeg, u.s2.toNatClampNeg)
-      | none => (0, 1, 0)
-    let (a, b) := adlerStep s1 s2 bytes
-    let total := size0 + bytes.size
-    if last then
-      discard <| UploadDb.uploadsRef.delete (Int64.ofNat head)
-      return .done total (b * 65536 + a)
-    else
-      discard <| UploadDb.uploadsRef.upsert
-        { id := Int64.ofNat head, size := Int64.ofNat total, s1 := Int64.ofNat a, s2 := Int64.ofNat b }
-      return .taken
-
-def uploadDispatch : Cores.Dispatch ReqId where
-  decode id r :=
-    if r.path == ["upload"] then .ok id
-    else if r.path == ["count"] || r.path == ["later"] then .error Response.stream
-    else if r.path == ["events"] then .error Response.events
-    else .error (.text "no" 404)
-
-def uploadPull (head : Request) (_headId index : Nat) (lastId : Option String) :
+def streamPull (head : Request) (_headId index : Nat) (lastId : Option String) :
     BaseIO (Option Response) :=
   return match head.path with
     | ["count"] => some (if index < 3 then Response.part s!"{index}\n".toUTF8 else Response.finished)
@@ -482,38 +412,6 @@ def uploadPull (head : Request) (_headId index : Nat) (lastId : Option String) :
       some (if k < 3 then Sse.Event.response { data := s!"e{k}", id := some s!"{k}" }
         else Response.finished)
     | _ => none
-
-/-- An upload's head waits at the gate while `onPiece` takes its pieces in one transaction each;
-the last piece answers the head with the size and checksum. -/
-def uploadApp (mem : Db.Memory.Database) : Http.App where
-  run config := do
-    let places ← IO.mkRef ({} : Std.HashMap Nat Cores.Place)
-    serveDispatch uploadDispatch (fun _ _ => return fun place => do
-      places.modify (·.insert place.index place)
-      return {
-        forward := fun _ => return true
-        ready := fun _ _ => pure ()
-        turn := pure false
-        tick := pure ()
-        wakeAt := pure none
-        stop := pure () })
-      { config with
-        onPull := some uploadPull
-        onPiece := some fun head headId _ data last => do
-          if head.path != ["upload"] then return .text "no" 404
-          let store := mem.store UploadDb String
-          let ran ← (do IO.wait (← (store.txn "txn" (uploadTxn (.piece headId data last))).asTask)).toBaseIO
-          match ran with
-          | .ok (.ok (.ok (.done total sum))) =>
-            if let some place := (← places.get)[Cores.coreOf headId]? then
-              place.answer (headId, .text s!"{total} bytes, Adler-32 {sum}\n")
-            return Response.taken
-          | .ok (.ok (.ok .taken)) => return Response.taken
-          | .ok (.ok (.aborted _)) | .ok (.ok (.failed _)) => return .text "failed" 500
-          | .ok (.ok (.unknown _)) | .ok (.error _) | .error _ => return .text "unknown" 504
-        onAbort := some fun headId => do
-          let store := mem.store UploadDb String
-          discard <| (do IO.wait (← (store.txn "txn" (uploadTxn (.abort headId))).asTask)).toBaseIO }
 
 def endlessApp : Http.App :=
   Http.App.respond fun r =>
@@ -551,16 +449,9 @@ def arrivalTest : Async (List (String × Bool)) := do
       | _ => false) ]
 
 def streamTest : Async (List (String × Bool)) := do
-  let mem ← Db.Memory.Database.new
-  discard <| mem.declareSchema UploadDb.schema
-  let server ← Http.serve (uploadApp mem)
-      { port := 0, streams := some uploadStreams, piece_max := 8192, poll_ms := 20 }
+  let server ← Http.serve (.respond streamHandle)
+      { port := 0, streams := some streamPaths, poll_ms := 20, onPull := some streamPull }
   let port := server.port
-  let large := uploadBody 1000000
-  let byLength ← (Client.fetch port { method := .put, path := ["upload"], body := large }
-    { maxResponseBytes := 4096 } : IO Response)
-  let head := "POST /upload HTTP/1.1\r\nHost: h\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
-  let inChunks ← exchange port [head ++ String.fromUTF8! (chunked (letters 30000) 777)]
   let counted ← (Client.fetch port { method := .get, path := ["count"] } : IO Response)
   let later ← (Client.fetch port { method := .get, path := ["later"] } : IO Response)
   let told ← IO.mkRef #[]
@@ -570,7 +461,7 @@ def streamTest : Async (List (String × Bool)) := do
     { method := .get, path := ["events"], headers := [("last-event-id", "1")] } (·.length ≥ 1) : IO _)
   server.stop
   let quiet ← Http.serve endlessApp
-      { port := 0, streams := some uploadStreams, poll_ms := 20, heartbeat_ms := 50
+      { port := 0, streams := some streamPaths, poll_ms := 20, heartbeat_ms := 50
         onPull := some fun _ _ _ _ => return some Response.nothing }
   let quietPort := quiet.port
   background do
@@ -587,10 +478,6 @@ def streamTest : Async (List (String × Bool)) := do
   let stopped ← Async.race (do quiet.stop; return true) (do Async.sleep 3000; return false)
   let text := fun (r : Response) => (String.fromUTF8? r.body).getD ""
   return [
-    ("web: an upload of 1 MB framed by its length is handed on in pieces and answered with its "
-      ++ "size and checksum", text byLength == s!"1000000 bytes, Adler-32 {checksum large}\n"),
-    ("web: an upload in chunks likewise",
-      inChunks.any (·.endsWith s!"30000 bytes, Adler-32 {checksum (letters 30000)}\n")),
     ("web: a streamed response is read back whole, in chunks",
       text counted == "0\n1\n2\n" && counted.headers.contains ("transfer-encoding", "chunked")),
     ("web: a stream asked again after the system had nothing yet carries what it has later",

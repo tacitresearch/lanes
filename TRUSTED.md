@@ -217,12 +217,12 @@ Trusted of every C file (`native/`):
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 243 lines\
+`Lanes/Web/IO/Cores.lean`, 242 lines\
 `Lanes/Web/IO/Cores/LogRing.lean`, 98 lines\
 `Lanes/Web/IO/Cores/Offload.lean`, 170 lines\
 `Lanes/Web/IO/Cores/Types.lean`, 87 lines\
 `Lanes/Web/IO/Cores/Acceptor.lean`, 116 lines\
-`Lanes/Web/IO/Cores/Loop.lean`, 975 lines\
+`Lanes/Web/IO/Cores/Loop.lean`, 957 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 130 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 70 lines\
 `native/loop.c`, 1220 lines
@@ -258,13 +258,11 @@ Trusted of every C file (`native/`):
   - *Prepare.* `Cores.Dispatch.prepare` is applied to every request before
     it has an id or reaches what stands behind the gate, a read included, so what it removes (a
     password, a cookie) never enters the system.
-  - *Pulls, pieces and aborts answered on the core.* A pull of a response that streams is
-    answered by `ServerConfig.onPull`, a piece of a body that streams is taken by
-    `ServerConfig.onPiece`, and a body cut short is told to `ServerConfig.onAbort`, each on the
-    core's thread; none enters the gate. A pull no hook answers cuts the response short
-    (`Cores.Core.unpulled`), and a piece no hook takes refuses the rest of the body (`Cores.Core.untaken`).
-    The functions run on the core's thread, so they must not wait: the application's obligation,
-    which `BaseIO` does not enforce.
+  - *Pulls and pieces answered on the core.* A pull of a response that streams is answered by
+    `ServerConfig.onPull` on the core's thread, and a piece of a body that streams refuses the
+    rest of the body (`Cores.Core.untaken`); neither enters the gate. A pull no hook answers cuts
+    the response short (`Cores.Core.unpulled`). The hook runs on the core's thread, so it must not
+    wait: the application's obligation, which `BaseIO` does not enforce.
   - *Offload.* Work in IO a core runs off its thread (`Core.offload`, a request's `arrive` and
     what stands behind the gate through `Cores.Place.offloadCancellable`) is a job in one queue of the
     cores, `Cores.Shared.jobs`, which `offloadThreads`
@@ -297,8 +295,7 @@ Trusted of every C file (`native/`):
   - *Refused.* An input that what stands behind the gate refuses is answered `503`: the gate
     arms a request right after it forwards its input, and the core answers that request.
   - *Wake.* Each core has a pipe made before any core starts, which wakes its loop from any
-    thread: for offloaded work and for what stands behind the gate. At each turn of its loop
-    the core lets what stands behind the gate do its work (`Behind.turn`).
+    thread: for offloaded work and for streams told to wake (`Cores.Place.wakeStream`).
   - *Protocols.* A request the `Upgrade` wants gets its protocol's state, by its head's id, as
     the gate answers it `101`, so an output of the same step that answers that id is the
     protocol's. When `Conn` hands the connection over (`Streaming.switches`), the protocol is
@@ -335,7 +332,7 @@ Trusted of every C file (`native/`):
 `Lanes/Db/IO/Prune.lean`, 107 lines\
 `Lanes/Runtime/IO/Socket.lean`, 36 lines\
 `Lanes/Web/IO/Router/Run.lean`, 183 lines\
-`Lanes/Web/IO/Router/Serve.lean`, 368 lines\
+`Lanes/Web/IO/Router/Serve.lean`, 367 lines\
 `Lanes/Web/IO/App.lean`, 195 lines
 
 - **Trusted:** `Http.App.serve` executes the 5 `RouteEff` constructors directly (rather than
@@ -850,8 +847,8 @@ rolls back, for the oracle and an application's checks only (`Lanes.Services.Pos
 `Lanes/Services/Postgres/EngineState.lean`, 631 lines\
 `Lanes/Services/Postgres/CoreState.lean`, 183 lines\
 `Lanes/Web/LiveState.lean`, 484 lines\
-`Lanes/Web/CoresTypes.lean`, 140 lines\
-`Lanes/Web/ServerConfig.lean`, 131 lines
+`Lanes/Web/CoresTypes.lean`, 135 lines\
+`Lanes/Web/ServerConfig.lean`, 125 lines
 
 - **Does:** Pure state structures, step transitions, and configuration types extracted from the
   PostgreSQL engine/core loops, live-route server hub, and per-core HTTP runtime (`IO/` shells).

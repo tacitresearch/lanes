@@ -312,7 +312,6 @@ Lanes.Http.Cores.Core.halt
 Lanes.Http.Cores.Core.httpReady
 Lanes.Http.Cores.Core.land
 Lanes.Http.Cores.Core.leave
-Lanes.Http.Cores.Core.lost
 Lanes.Http.Cores.Core.offload
 Lanes.Http.Cores.Core.offloadMetrics
 Lanes.Http.Cores.Core.perform
@@ -433,7 +432,6 @@ Lanes.Http.Flash.read
 Lanes.Http.Gate.Pending.admit
 Lanes.Http.Gate.Pending.expire
 Lanes.Http.Gate.Pending.receive
-Lanes.Http.Gate.acts
 Lanes.Http.Hub.Mailboxes.drain
 Lanes.Http.Hub.Mailboxes.empty
 Lanes.Http.Hub.Mailboxes.push

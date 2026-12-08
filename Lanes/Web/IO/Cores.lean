@@ -56,11 +56,11 @@ def onHangup (reload : Option (IO Unit)) (act : Async Unit) : Async Unit := do
     finally hup.stop
 
 /-- Serve on loops, a core each, what `setup` puts behind each core's gate. `setup` is given
-each core's wake function and a `wakeStream : ReqId → BaseIO Unit` notifier before any core starts,
+a `wakeStream : ReqId → BaseIO Unit` notifier before any core starts,
 and makes what stands behind each core's gate on that core's thread. Cleans up every socket, pipe,
 and background thread on startup failure with zero leaks. -/
 def serveDispatch {α : Type} [DecidableEq α] (dispatch : Cores.Dispatch α)
-    (setup : Array (BaseIO Unit) → (ReqId → BaseIO Unit) → IO (Cores.Place → IO (Cores.Behind α)))
+    (setup : (ReqId → BaseIO Unit) → IO (Cores.Place → IO (Cores.Behind α)))
     (config : ServerConfig := {}) (upgrade : Option Upgrade := none) : IO Running := do
   let some bindIp := Ip.parse config.host
     | throw (IO.userError s!"lanes: {config.host} is not an IP address")
@@ -104,7 +104,7 @@ def serveDispatch {α : Type} [DecidableEq α] (dispatch : Cores.Dispatch α)
       Cores.releaseWake held wake waker
     logRing.stop
   let (make, root, acceptorOps) ← try
-      let make ← setup wakeFns wakeStreamFn
+      let make ← setup wakeStreamFn
       let root ← Ops.new opsConfig
       let acceptorOps ← root.part
       pure (make, root, acceptorOps)
@@ -231,10 +231,9 @@ def serve (app : App) (config : ServerConfig := {}) : IO Running := do
 def App.respond (handle : Request → Response) (prepare : Request → Request := id) : App where
   run config :=
     serveDispatch (α := Empty) { prepare, decode := fun _ r => .error (handle r) }
-      (fun _ _ => return fun _ => return {
+      (fun _ => return fun _ => return {
         forward := fun e => Empty.elim e
         ready := fun _ _ => pure ()
-        turn := pure false
         tick := pure ()
         wakeAt := pure none
         stop := pure () })
