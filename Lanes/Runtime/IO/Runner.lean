@@ -41,6 +41,8 @@ structure Runner.Hooks where
 structure Runner.Config where
   /-- The most works offloaded from the runner's thread at once; one more is refused. -/
   offload_max : Nat := 64
+  /-- The most calls waiting for the thread (`submit`); one more is refused. -/
+  queue_max : Nat := 1024
   /-- How long a thread with nothing to do waits for a call before it ends (`Hooks.keepsThread`). -/
   linger_ms : Nat := 100
 
@@ -62,6 +64,7 @@ structure Runner where
   private phase : IO.Ref Runner.Phase
   /-- Wakes the thread from its wait. -/
   private wake : BaseIO Unit
+  private queue_max : Nat
   /-- Starts the thread. -/
   private resume : IO.Ref (BaseIO Unit)
   /-- Runs the hooks' `stop` and lets go of the loop, on a parked runner. -/
@@ -70,12 +73,15 @@ structure Runner where
 
 namespace Runner
 
-/-- Hand `item` to the thread, starting it if parked; once stopped, it is refused. -/
+/-- Hand `item` to the thread, starting it if parked; once stopped, or with `limit` items
+waiting, it is refused. -/
 private def push (phase : IO.Ref Phase) (wake : BaseIO Unit) (resume : IO.Ref (BaseIO Unit))
-    (item : Item) : BaseIO Bool := do
+    (item : Item) (limit : Option Nat := none) : BaseIO Bool := do
   let (taken, start) ← phase.modifyGet fun
     | .parked => ((true, true), .running #[item])
-    | .running items => ((true, false), .running (items.push item))
+    | .running items =>
+      if limit.all (items.size < ·) then ((true, false), .running (items.push item))
+      else ((false, false), .running items)
     | .stopped => ((false, false), .stopped)
   if start then (← resume.get)
   else if taken then wake
@@ -189,7 +195,7 @@ now on, and what the hooks call of it. -/
   if h.keepsThread then
     phase.set (.running #[])
     (← resume.get)
-  return ({ phase, wake, resume, finish, ended }, state)
+  return ({ phase, wake, queue_max := cfg.queue_max, resume, finish, ended }, state)
 
 /-- Stop the runner: calls not yet run are refused, the hooks' `stop` runs, and its thread, if
 one runs, is joined. -/
@@ -203,13 +209,13 @@ one runs, is joined. -/
   discard <| IO.wait r.ended.result?
 
 /-- Run `act` on the thread, with a `ReqId` of its own, and wait for what it tells; `refused`
-when the runner has stopped or `act` tells nothing. -/
+when the runner has stopped, `queue_max` calls wait, or `act` tells nothing. -/
 @[no_expose] def submit {α : Type} (r : Runner) (refused : α) (act : ReqId → (α → BaseIO Unit) → BaseIO Unit) :
     Std.Async.Async α := do
   have : Nonempty α := ⟨refused⟩
   let done ← IO.Promise.new
   let item : Item := { run := fun id => act id done.resolve, refuse := done.resolve refused }
-  unless ← push r.phase r.wake r.resume item do return refused
+  unless ← push r.phase r.wake r.resume item (some r.queue_max) do return refused
   return (← Net.resolved done).getD refused
 
 end Runner
