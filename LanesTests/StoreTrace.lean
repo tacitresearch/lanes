@@ -11,6 +11,11 @@ namespace LanesTests.StoreTrace
 
 open Lanes Lanes.Db Lanes.Check
 
+structure Call (Q : Type) where
+  id : Nat
+  request : Q
+  deriving DecidableEq, Repr, Hashable
+
 structure Reply (E A : Type) where
   id : Nat
   outcome : Outcome E A

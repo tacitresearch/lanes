@@ -5,7 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Data.Moment
-public import Lanes.Db.Call
+public import Lanes.Db.Retry
 public import Lanes.Lib.RateLimit.Table
 public import Lanes.Web.Auth.Token
 public import Lanes.Web.Html.Basic
@@ -210,23 +210,16 @@ universe u v
 - `.aborted e` → `onAborted e` (typically `4xx` domain error; transaction rolled back)
 - `.failed _` → `503` (retryable infrastructure failure; did not commit)
 - `.unknown _` → `504` (outcome unknown; may have committed) -/
-def onDbOutcome {E α : Type} (onOk : α → Response)
-    (onAborted : E → Response)
-    (onFailed : Db.Failure → Response := fun _ => Response.text "temporary error, please try again\n" 503)
-    (onUnknown : String → Response := fun _ => Response.text "request outcome unknown\n" 504) :
-    Db.Outcome E α → Response
-  | .ok a => onOk a
-  | .aborted e => onAborted e
-  | .failed why => onFailed why
-  | .unknown why => onUnknown why
-
-/-- Dot-notation helper mapping `Db.Outcome E α` to an HTTP `Response`. -/
 def _root_.Lanes.Db.Outcome.toResponse {E α : Type} (res : Db.Outcome E α)
     (onOk : α → Response) (onAborted : E → Response)
     (onFailed : Db.Failure → Response := fun _ => Response.text "temporary error, please try again\n" 503)
     (onUnknown : String → Response := fun _ => Response.text "request outcome unknown\n" 504) :
     Response :=
-  onDbOutcome onOk onAborted onFailed onUnknown res
+  match res with
+  | .ok a => onOk a
+  | .aborted e => onAborted e
+  | .failed why => onFailed why
+  | .unknown why => onUnknown why
 
 /-! ## Live tokens, outbound HTTP, pull streams, and first-class WebSockets -/
 

@@ -709,7 +709,7 @@ rolls back, for the oracle and an application's checks only (`Lanes.Services.Pos
 
 ### SQLite as a store
 
-`Lanes/Services/Sqlite/IO/Database.lean`, 539 lines
+`Lanes/Services/Sqlite/IO/Database.lean`, 522 lines
 
 - **Does:** `Sqlite.Database`, the store an application's `main` gives a server for a `sqlite:`
   URL (`LanesTests/Sqlite/Store.lean` exercises it; what `lanes new` writes refuses it): its connections

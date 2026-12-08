@@ -210,7 +210,7 @@ def callbackTests : List (String × Bool) :=
   let code := [("code", "c"), ("state", t.state)]
   let denied := [("error", "access_denied"), ("state", t.state)]
   let arrived (query : List (String × String)) (cookie : Option String) (now_ms : Nat := 2000)
-      (used : Used := {}) := Callback.arrived key 2 "id" client used now_ms cookie query
+      (used : Used := {}) := (Callback.claim key 2 "id" client used now_ms cookie query).1
   let bearer : Response := .text "{\"access_token\":\"a\",\"token_type\":\"Bearer\"}"
   let id : Identity := { issuer := "i", subject := "s" }
   let hub : Source := .userApi ["u1", "u2"] fun _ => .ok id
@@ -231,7 +231,7 @@ def callbackTests : List (String × Bool) :=
       refusal (arrived denied (some cookie)) == some (.denied "access_denied")
         && refusal (arrived denied none) == some .unknownState
         && refusal (arrived denied (some other)) == some .otherBrowser
-        && refusal (Callback.arrived key 2 "plain" client {} 2000 (some cookie) denied)
+        && refusal (Callback.claim key 2 "plain" client {} 2000 (some cookie) denied).1
           == some .otherProvider
         && refusal (arrived denied (some cookie) t.expires_ms) == some .expired),
     ("oauth callback: an answer without a state, or without a code, is malformed",
@@ -271,15 +271,18 @@ def callbackTests : List (String × Bool) :=
           == some (.userApi "status 500")
         && refusal (Callback.told (fun _ => .error "short") [some user]) == some (.userApi "short")),
     ("oauth callback: the state is claimed until the millisecond its ticket expires, and once",
-      let (first, used) := Callback.done {} 2 (t.expires_ms - 1) t id
-      first.toOption == some id
-        && refusal (Callback.done used 2 (t.expires_ms - 1) t id).1 == some .used
-        && refusal (Callback.done {} 2 t.expires_ms t id).1 == some .expired
-        && (Callback.done {} 2 t.expires_ms t id).2.states.isEmpty),
+      let (first, used) := Callback.claim key 2 "id" client {} (t.expires_ms - 1) (some cookie) code
+      first.toOption.isSome
+        && (Callback.finish (t.expires_ms - 1) t id).toOption == some id
+        && refusal (Callback.finish t.expires_ms t id) == some .expired
+        && refusal (Callback.claim key 2 "id" client used (t.expires_ms - 1) (some cookie) code).1 == some .used
+        && refusal (Callback.claim key 2 "id" client {} t.expires_ms (some cookie) code).1 == some .expired
+        && (Callback.claim key 2 "id" client {} t.expires_ms (some cookie) code).2.states.isEmpty),
     ("oauth callback: a state refused as used stays used, so a third callback is refused too",
-      let (_, used) := Callback.done {} 2 2000 t id
-      let (second, used) := Callback.done used 2 2001 t id
-      refusal second == some .used && refusal (Callback.done used 2 2002 t id).1 == some .used
+      let (_, used) := Callback.claim key 2 "id" client {} 2000 (some cookie) code
+      let (second, used) := Callback.claim key 2 "id" client used 2001 (some cookie) code
+      refusal second == some .used
+        && refusal (Callback.claim key 2 "id" client used 2002 (some cookie) code).1 == some .used
         && refusal (arrived code (some cookie) 2003 used) == some .used),
     ("oauth callback: the user API is asked URL by URL, and no more after an answer refused",
       let user : Response := .text "{}"
@@ -498,14 +501,14 @@ def Told.at_ms : Told → Nat
   | .nothing => 0
   | .late => 10
 
-def finished (used : Used) (t : Ticket) (told : Told) : Except OAuth.Refusal Identity × Used :=
+def finished (t : Ticket) (told : Told) : Except OAuth.Refusal Identity :=
   match Callback.exchanged source told.answer with
-  | .error why => (.error why, used)
-  | .ok (.keys ..) => (.error .malformed, used)
+  | .error why => .error why
+  | .ok (.keys ..) => .error .malformed
   | .ok (.users _ read _) =>
     match Callback.told read [] with
-    | .error why => (.error why, used)
-    | .ok id => Callback.done used 2 told.at_ms t id
+    | .error why => .error why
+    | .ok id => Callback.finish told.at_ms t id
 
 /-- The edge, which a restart gives another key, no states used and no callback waiting. -/
 def signInStep (s : State) : In → State × List Out
@@ -513,19 +516,19 @@ def signInStep (s : State) : In → State × List Out
     ({ s with issued := (i, b) :: s.issued,
               jar := (b, (ticket i).toCookie (keyOf s.epoch)) :: s.jar.filter (·.1 != b) }, [])
   | .callback b i =>
-    match Callback.arrived (keyOf s.epoch) 2 "p" client s.used 0 (s.jar.lookup b)
+    match Callback.claim (keyOf s.epoch) 2 "p" client s.used 0 (s.jar.lookup b)
         [("code", "c"), ("state", (ticket i).state)] with
-    | .error why => (s, [.refused b i why.describe])
-    | .ok x => ({ s with asked := s.asked ++ [(b, i, x.ticket)] }, [])
+    | (.error why, used) => ({ s with used }, [.refused b i why.describe])
+    | (.ok x, used) => ({ s with used, asked := s.asked ++ [(b, i, x.ticket)] }, [])
   | .answered b told =>
     match s.asked.find? (·.1 == b) with
     | none => (s, [])
     | some (_, i, t) =>
       let s := { s with asked := s.asked.erase (b, i, t) }
-      match finished s.used t told with
-      | (.ok _, used) =>
-        ({ s with used, accepted := (i, b) :: s.accepted }, [.accepted b i])
-      | (.error why, used) => ({ s with used }, [.refused b i why.describe])
+      match finished t told with
+      | .ok _ =>
+        ({ s with accepted := (i, b) :: s.accepted }, [.accepted b i])
+      | .error why => (s, [.refused b i why.describe])
 
 def signInRecover (s : State) : State :=
   { s with epoch := s.epoch + 1, used := {}, asked := [] }
@@ -576,8 +579,8 @@ set_option compiler.extract_closed false in
 def provider (_ : Unit) :=
   check [.begin 0 0, .callback 0 0, .callback 0 0, .answered 0 .user, .answered 0 .user,
       .answered 0 .late, .answered 0 .nothing]
-    [ ("two callbacks of one state have their codes at the provider at once", fun s _ =>
-        s.asked.length == 2),
+    [ ("a second callback of one state is refused before reaching the provider", fun s out =>
+        s.asked.length ≤ 1 && out.contains (.refused 0 0 OAuth.Refusal.used.describe)),
       ("a replay is refused", fun _ out =>
         out.contains (.accepted 0 0) && out.contains (.refused 0 0 OAuth.Refusal.used.describe)),
       ("a provider that does not answer refuses the sign-in", fun _ out =>

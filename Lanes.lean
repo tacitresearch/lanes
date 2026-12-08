@@ -6,7 +6,6 @@ public import Lanes.Data.Rpc
 public import Lanes.Data.Sample
 public import Lanes.Data.Secret
 public import Lanes.Db.Basic
-public import Lanes.Db.Call
 public import Lanes.Db.CallFlow
 public import Lanes.Db.Columns
 public import Lanes.Db.Counts

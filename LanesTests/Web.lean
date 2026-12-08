@@ -106,7 +106,7 @@ def serveTest : Async (List (String × Bool)) := do
 /-! Links through a real server: what `Route.link` prints, sent over a socket and decoded by
 the server's reader, must match the route it came from with the value it was printed from. -/
 
-def echoSlug : Route Slug := .get ("echo" /> .slug)
+def echoSlug : TypedRoute Slug Unit := .get ("echo" /> .slug)
 
 /-- Answers a slug route itself and lets everything else wait for a backend that never answers. -/
 def slugRouter : Router (QueryM Unit String) (TxnM Unit String) :=
@@ -118,7 +118,7 @@ def slugRouter : Router (QueryM Unit String) (TxnM Unit String) :=
           matchPath := fun _ => true
           match? := fun request => some fun _ _ =>
             match echoSlug.match? request with
-            | some slug => .pure (.text slug.text)
+            | some (slug, _) => .pure (.text slug.text)
             | none => do
               match ← RouteEff.runTxn (pure () : TxnM Unit String Unit) with
               | .ok () => return .text "ok"
@@ -324,7 +324,7 @@ def statuses (text : String) : List String :=
 def slugApp : Http.App :=
   Http.App.respond fun r =>
     match echoSlug.match? r with
-    | some slug => .text slug.text
+    | some (slug, _) => .text slug.text
     | none => .text "no" 404
 
 def wireTest : Async (List (String × Bool)) := do

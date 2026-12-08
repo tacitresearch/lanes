@@ -34,10 +34,10 @@ def renderResult : Db.Outcome String A → Response
 def router : Effect.Router CoreQ CoreCmd :=
   Effect.Router.empty.mount (U := Unit) {
     endpoints := [
-      Effect.Endpoint.eff "commit" (Route.get (.seg "commit")).toTyped
+      Effect.Endpoint.eff "commit" (TypedRoute.get (.seg "commit"))
         (policy := { csrf := false, securityHeaders := false })
         (fun _ _ _ => .txn (.call true) fun o => .pure (renderResult o)),
-      Effect.Endpoint.eff "abort" (Route.get (.seg "abort")).toTyped
+      Effect.Endpoint.eff "abort" (TypedRoute.get (.seg "abort"))
         (policy := { csrf := false, securityHeaders := false })
         (fun _ _ _ => .txn (.call false) fun o => .pure (renderResult o))] }
 

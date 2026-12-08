@@ -32,9 +32,9 @@ theorem leanExec_ok {S E : Type} [Tables S] {Cmd : Type → Type} {h : CmdHandle
 
 /-- **Store-level all-runs invariant theorem (`DbM`).**
 If `I initDb` and every command of `h : CmdHandler S E Cmd` preserves `I` (`CmdPreserves h.run I`),
-then `I` holds in EVERY database state `Store.spec h initDb` can reach across arbitrary interleaved
-commands, retries/failures, typed aborts, lost `COMMIT`s (taking effect late or never), and
-crashes/restarts. -/
+then `I` holds in every database state `Store.spec h initDb` can reach across every sequence of
+committed commands (faults such as retries, aborts, lost `COMMIT`s, and crashes are covered by
+`Check.Service.model` via `Check.Service.refines_store`). -/
 theorem invariant {S E : Type} [Tables S] {Cmd : Type → Type}
     {h : CmdHandler S E Cmd} {initDb : S} {I : S → Prop}
     (hinit : I initDb) (hpres : CmdPreserves h.run I) :
@@ -86,9 +86,10 @@ theorem sqlSpec_refines {S E : Type} [Tables S] {Cmd : Type → Type}
 
 /-- **End-to-end SQL store-level all-runs invariant theorem.**
 If the raw database `initRaw` stores `initDb`, `I initDb`, and every command of `h` preserves `I`
-(`CmdPreserves h.run I`), then every raw database `Store.sqlSpec h initRaw` reaches (running every
-transaction by `DbM.runViaSql` across arbitrary concurrency, retries, refusals, aborts, lost
-commits, and crashes) stores a typed state satisfying `I`. -/
+(`CmdPreserves h.run I`), then every raw database `Store.sqlSpec h initRaw` reaches across every
+sequence of transactions committed by `DbM.runViaSql` stores a typed state satisfying `I` (faults
+such as retries, refusals, aborts, lost commits, and crashes are covered by `Check.Service.model`
+via `Check.Service.refines_store`). -/
 theorem invariant_sql {S E : Type} [Tables S] {Cmd : Type → Type}
     {h : CmdHandler S E Cmd} {initDb : S} {initRaw : Db} {I : S → Prop}
     (hrep : Tables.Rep initDb initRaw) (hinit : I initDb) (hpres : CmdPreserves h.run I) :

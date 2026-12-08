@@ -5,7 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Db.Query
-public import Lanes.Db.Call
+public import Lanes.Db.Retry
 
 /-!
 Trusted standalone read-only raw SQL escape hatch (`RawQuery Db E α`). Kept strictly outside `DbM`

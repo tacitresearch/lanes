@@ -271,7 +271,7 @@ inductive SqlOp where
   | delete (table : Table) (key : Row) (returning : Bool := false)
   | deleteWhere (table : Table) (conds : List (Nat × SqlCond)) (returning : Bool := false)
       (extraWhere : SqlWhere := .true_)
-  /-- Read-only raw SQL escape hatch (used exclusively by `QueryM.rawSql` inside `READ ONLY`
+  /-- Read-only raw SQL escape hatch (used exclusively by `RawQuery` inside `READ ONLY`
   transactions). `tables` names every table the query reads for live-query invalidation footprints. -/
   | rawRead (tables : List String) (sql : String) (params : List Value)
   deriving DecidableEq, Repr, Hashable

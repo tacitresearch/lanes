@@ -555,7 +555,7 @@ where
     let filesLink := filesRoute.link ((), [sAssets, sLogo])
     let filesMatched := filesRoute.match? { method := .get, path := ["files", "assets", "logo.png"] }
     let filesTraversal := filesRoute.match? { method := .get, path := ["files", "..", "etc"] }
-    let mountedBase : Route Int64 := .get ("items" /> .int64)
+    let mountedBase : TypedRoute Int64 Unit := .get ("items" /> .int64)
     let mountedPrefixed := mountedBase.under ["api", "v1"]
     let qSpec := QuerySpec.both (QuerySpec.reqString "q")
       (QuerySpec.both (QuerySpec.optInt64 "cursor")
@@ -884,7 +884,8 @@ where
           && (match filesMatched with | some (((), [a, b]), .ok ()) => a == sAssets && b == sLogo | _ => false)
           && filesTraversal.isNone
           && mountedPrefixed.link 99 == "/api/v1/items/99"
-          && (mountedPrefixed.match? { method := .get, path := ["api", "v1", "items", "99"] }) == some 99
+          && (match mountedPrefixed.match? { method := .get, path := ["api", "v1", "items", "99"] } with
+              | some (99, .ok ()) => true | _ => false)
           && (match qGood with | .ok v => v == ("lean", (some (-5), (true, (["a", "b"], [10, 20])))) | .error _ => false)
           && (qBad matches .error _) && (qMissing matches .error _)
           && tsRedir == some "/posts?page=2"),

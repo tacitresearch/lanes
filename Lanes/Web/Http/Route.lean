@@ -550,79 +550,6 @@ trailing slash, preserving query parameters. Returns `none` otherwise. -/
 
 end TrailingSlashPolicy
 
-/-- A method and a path pattern, which reads a request's path as a value of `α` and writes
-the path of a value (`link`). A link dispatches to its value (`Http.dispatch_link`). -/
-structure Route (α : Type) where
-  method : Method
-  path : Path α
-
-namespace Route
-
-variable {α : Type}
-
-def get (path : Path α) : Route α := ⟨.get, path⟩
-def head (path : Path α) : Route α := ⟨.head, path⟩
-def post (path : Path α) : Route α := ⟨.post, path⟩
-def put (path : Path α) : Route α := ⟨.put, path⟩
-def patch (path : Path α) : Route α := ⟨.patch, path⟩
-def delete (path : Path α) : Route α := ⟨.delete, path⟩
-def options (path : Path α) : Route α := ⟨.options, path⟩
-
-/-- Prepend a fixed segment to a route so both matching and `link` carry the prefix. -/
-def pre (name : String) (r : Route α) (h : Segment.Clean name := by decide) : Route α :=
-  { r with path := Path.pre name r.path h }
-
-/-- Prefix a route under a mounted sub-router's clean path segments so both matching and `link`
-preserve the mount prefix. -/
-@[no_expose] def under (segs : List String) (r : Route α) (hc : ∀ s ∈ segs, Segment.Clean s := by decide) :
-    Route α :=
-  { r with path := Path.prefixList segs hc r.path }
-
-/-- Match the route's path against `segs`, ignoring HTTP method (used for `405` discovery). -/
-def matchPath? (r : Route α) (segs : List String) : Option α :=
-  match r.path.parse segs with
-  | some (a, []) => some a
-  | _ => none
-
-/-- The value a request carries for this route, if the route matches it entirely. -/
-def match? (r : Route α) (request : Request) : Option α :=
-  if request.method = r.method then
-    match r.path.parse request.path with
-    | some (a, []) => some a
-    | _ => none
-  else none
-
-/-- The path whose request this route reads as `a`, percent-encoded. -/
-def link (r : Route α) (a : α) : String :=
-  "/" ++ "/".intercalate ((r.path.print a).map percentEncode)
-
-/-- What to do with a request this route matches. -/
-def handle {β : Type} (r : Route α) (f : α → Request → β) (request : Request) : Option β :=
-  (r.match? request).map (f · request)
-
-/-- A request made from a route's link is matched by that route, with the same value. -/
-theorem match?_link (r : Route α) (a : α) (request : Request)
-    (hmethod : request.method = r.method) (hpath : request.path = r.path.print a) :
-    r.match? request = some a := by
-  have := r.path.sound a []
-  simp only [List.append_nil] at this
-  simp [match?, hmethod, hpath, this]
-
-/-- `Route.under` prepends the mount prefix to `Route.link`. -/
-theorem under_link (segs : List String) (hc : ∀ s ∈ segs, Segment.Clean s) (r : Route α) (a : α) :
-    (r.under segs hc).link a =
-      "/" ++ "/".intercalate ((segs ++ r.path.print a).map percentEncode) := by
-  simp [under, link, Path.prefixList_print]
-
-/-- The segments of a link decode to the path the route printed, whatever characters it has. -/
-theorem decode_link_segments (r : Route α) (a : α) :
-    ((r.path.print a).map percentEncode).mapM (percentDecode ·) = some (r.path.print a) := by
-  induction r.path.print a with
-  | nil => rfl
-  | cons s rest ih => simp [List.mapM_cons, percentDecode_percentEncode, ih]
-
-end Route
-
 /-- A typed HTTP route combining method, `RoutePath` (exact or terminal catch-all), and typed
 `QuerySpec` parameters. -/
 structure TypedRoute (α : Type) (β : Type := Unit) where
@@ -631,9 +558,6 @@ structure TypedRoute (α : Type) (β : Type := Unit) where
   query : QuerySpec β
 
 namespace TypedRoute
-
-private def ofRoute {α : Type} (r : Route α) : TypedRoute α Unit :=
-  ⟨r.method, .exact r.path, .unit⟩
 
 def get {α : Type} (p : Path α) : TypedRoute α Unit := ⟨.get, .exact p, .unit⟩
 def head {α : Type} (p : Path α) : TypedRoute α Unit := ⟨.head, .exact p, .unit⟩
@@ -684,13 +608,13 @@ theorem under_link {α β : Type} (segs : List String) (hc : ∀ s ∈ segs, Seg
       "/" ++ "/".intercalate ((segs ++ r.path.print a).map percentEncode) := by
   simp [under, link, RoutePath.link, RoutePath.prefixList_print]
 
+/-- The segments of a link decode to the path the route printed, whatever characters it has. -/
+theorem decode_link_segments {α β : Type} (r : TypedRoute α β) (a : α) :
+    ((r.path.print a).map percentEncode).mapM (percentDecode ·) = some (r.path.print a) := by
+  induction r.path.print a with
+  | nil => rfl
+  | cons s rest ih => simp [List.mapM_cons, percentDecode_percentEncode, ih]
+
 end TypedRoute
-
-/-- Lift a `Route α` into a `TypedRoute α Unit`. -/
-@[no_expose] def Route.toTyped {α : Type} (r : Route α) : TypedRoute α Unit := TypedRoute.ofRoute r
-
-/-- The answer of the first handler that matches, as built with `Route.handle`. -/
-def dispatch {β : Type} (handlers : List (Request → Option β)) (request : Request) : Option β :=
-  handlers.findSome? (· request)
 
 end Lanes.Http
