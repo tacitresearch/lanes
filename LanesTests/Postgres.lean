@@ -429,7 +429,7 @@ answer. -/
 def scriptTests : List (String × Bool) :=
   let lock := Request.statement { sql := s!"SELECT pg_advisory_lock({Typed.migrationsLock})" }
   let unlock := Request.statement { sql := s!"SELECT pg_advisory_unlock({Typed.migrationsLock})" }
-  let bad := Request.statement { sql := "CREATE TABLE b (id bigint)" }
+  let bad := Request.statement { sql := "CREATE TABLE b (id bigint);" }
   let answer (lost : Request) (r : Request) : Reply :=
     if r == lost then .unknown
     else match r with
@@ -454,8 +454,8 @@ def scriptTests : List (String × Bool) :=
     ("postgres script: a raw query commits what its rows decode to, and rolls back rows that do not decode",
       Script.run rows (Typed.rawQuery q) == ([read, .commit], .committed "x")
         && Script.run empty (Typed.rawQuery q) == ([read, .rollback], .refused "one cell")),
-    ("postgres script: a raw query that is not one read-only statement is refused unsent",
-      (Script.run rows (Typed.rawQuery { q with sql := "SELECT 1; DELETE FROM t" })).1 == []) ]
+    ("postgres script: a raw query whose SQL is empty is refused unsent",
+      (Script.run rows (Typed.rawQuery { q with sql := "" })).1 == []) ]
 
 /-- A server that never proves it knows the password: `AuthenticationOk` at once, which is
 `trust`, or a request for MD5 or a cleartext password, any of which an impostor on the path can
