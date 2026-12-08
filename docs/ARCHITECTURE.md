@@ -173,8 +173,8 @@ its directory layers (`Directory == Library == Layer`, `LanesCli/Layers.lean`): 
 `LanesProofs`, and `LanesTesting`; and opt-in services `LanesServices` and `LanesSqlite`.
 
 - **Specification model and semantics**: transition specs (`Spec`),
-  refinement (`Refines`), weak-fairness liveness (`LeadsTo`), and `Outside` / `Rpc` for
-  checking adapters beside external service models. A request or a job is a task
+  refinement (`Refines`), weak-fairness liveness (`LeadsTo`), and `Rpc.Server`, the one
+  model of an external service: the calls it receives and the answers and events it may give. A request or a job is a task
   (`Lanes/Db/Program.lean`). `Lanes/Model/`. Gate: `LanesTests/Axioms/Model.lean`.
 - **The gate and the HTTP server**: the gate decodes each request into an input, arms its
   deadline, and answers with the store's response or `504`. Connections, streams, WebSockets,
@@ -185,8 +185,8 @@ its directory layers (`Directory == Library == Layer`, `LanesCli/Layers.lean`): 
   `Lanes/Web/Http/{Route,Cookie}.lean`, `Lanes/Web/Html/`, `Lanes/Web/Auth/`,
   `Lanes/Web/IO/SignIn.lean`. Gate: `LanesTests/Axioms/Web.lean`.
 - **Adapters and models of external services**: what a process does not contain reaches it
-  through outputs and inputs. An adapter is a model of the outside (`Outside`) and an IO shell that
-  only performs. `Lanes/Outside/`, `Lanes/Web/IO/Client.lean`,
+  through outputs and inputs. An adapter is a pure machine checked beside a model of the service
+  (`Rpc.Server`) and an IO shell that only performs. `Lanes/Outside/`, `Lanes/Web/IO/Client.lean`,
   `Lanes/Web/Http/Wire.lean`. Gate: `LanesTests/Axioms/Outside.lean`.
 - **The core and the services**: the lean production core is what `import Lanes` gives (`LanesLib`
   + `LanesDb` + `LanesWeb`, with zero `LanesModel`, `LanesCheck`, `LanesProofs`, or `LanesTesting`

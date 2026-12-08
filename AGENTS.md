@@ -423,7 +423,7 @@ Check every proved change against the four places bugs hide beside passing proof
   - lists: `Lanes/Proof/List/` (`Erase`, `Prefix`, `Fold`, `Basic`);
   - strings and byte arrays: `Lanes/Proof/Utf8.lean`, `Lanes/Proof/ByteArray.lean`;
   - transition specs, refinement, weak-fairness liveness: `Lanes/Model/Spec.lean`;
-  - external service composition (`Outside`): `Lanes/Model/Outside.lean`.
+  - external service models (`Rpc.Server`): `Lanes/Model/Rpc.lean`.
 - **Refactor long proofs:** Extract named lemmas once a proof passes ~30 tactic lines; proof pain
   signals a design issue.
 - **Axiom gates:** Add new gates to `LanesTests/Axioms/<Area>.lean` under the module's heading.

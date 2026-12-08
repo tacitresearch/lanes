@@ -11,7 +11,7 @@ The wall clock as the operating system reads it (`wall`, an `Rpc.Server` asked a
 answering it with a time): each reading is within `skew_ms` of a true time that never goes back,
 so NTP may step it back or forward between two readings, at most twice the skew. A monotonic
 clock (`monotonic`) never gives a time earlier than one it gave. A clock is a platform model, not
-a service: its jumps and skew are what NTP and the kernel document (`oracles/README.md`).
+a service to record: its jumps and skew are what NTP and the kernel document.
 
 Against a token that expires `ttl_ms` after it is issued: Checked as the difference of two wall-clock readings, a token found
 expired is found valid again after the clock is set back, and the checker finds it; checked
