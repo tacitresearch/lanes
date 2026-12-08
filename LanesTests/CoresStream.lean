@@ -144,6 +144,17 @@ def abortOnDisconnect : IO (List (String × Bool)) := do
     return [("cores stream: disconnecting mid-upload tells onAbort the id the upload's head entered with",
       got && !heads.isEmpty && aborts.any (heads.contains ·))]
 
+def queriedThenStreamed : IO (List (String × Bool)) := do
+  let held ← IO.Promise.new
+  held.resolve ()
+  let server ← Http.serve (App.serveBackend answering (backend (← IO.mkRef []) held))
+    { config with streams := none }
+  stopOnThrow server do
+    let called ← Client.fetch server.port { method := .get, path := ["called"] }
+    server.stop.block
+    return [("cores stream: an endpoint that calls the store and then streams answers a request "
+      ++ "the server reads whole with the stream's body", called.status == 200 && text called == "7\n")]
+
 def live : IO (List (String × Bool)) := do
   let calls ← IO.mkRef []
   let held ← IO.Promise.new
@@ -209,6 +220,6 @@ def live : IO (List (String × Bool)) := do
         ++ "are no requests of the route's rate limit",
         sunk.all (fun got => got.any (headOf · == "HTTP/1.1 200")) && limited.status == 429),
       ("cores stream: stop ends a stream of events that is open", isOpen && stopped_ms < 3000) ]
-      ++ (← abortOnDisconnect)
+      ++ (← abortOnDisconnect) ++ (← queriedThenStreamed)
 
 end LanesTests.CoresStream

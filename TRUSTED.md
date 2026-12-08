@@ -335,7 +335,7 @@ Trusted of every C file (`native/`):
 `Lanes/Db/IO/Prune.lean`, 107 lines\
 `Lanes/Runtime/IO/Socket.lean`, 36 lines\
 `Lanes/Web/IO/Router/Run.lean`, 185 lines\
-`Lanes/Web/IO/Router/Serve.lean`, 354 lines\
+`Lanes/Web/IO/Router/Serve.lean`, 360 lines\
 `Lanes/Web/IO/App.lean`, 195 lines
 
 - **Trusted:** `Http.App.serve` runs a route's program as `Db.Program.Of.fold`, as `Loopback` and

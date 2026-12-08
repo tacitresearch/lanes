@@ -50,15 +50,16 @@ def App.serveBackend {Q : Type → Type u} {Cmd : Type → Type v}
     let upgradeOpt : Option Upgrade :=
       some ({ wants := Effect.isWsUpgrade, config := opts.wsConfig : WebSocket.Server }.upgrade)
     let hasLive := liveRunner.isSome
-    let cfg : ServerConfig := { config with
-      streams := some fun r =>
-        (hasLive && r.method == .get && r.path == Live.streamPath)
+    let streams (r : Request) : Bool :=
+      (hasLive && r.method == .get && r.path == Live.streamPath)
         || (match router.findEndpoint r with
           | some (_, .done (.stream ..)) | some (_, .done (.streamPull ..)) => true
           | some (_, .done (.response _)) | some (_, .done (.ws ..))
           | some (_, .query ..) | some (_, .watch ..) | some (_, .txn ..) | some (_, .call ..)
           | some (_, .offload ..) | none => false)
         || match prevStreams with | some f => f r | none => false
+    let cfg : ServerConfig := { config with
+      streams := some streams
       onPull := some fun head headId index after => do
         match liveRunner with
         | some runner =>
@@ -185,14 +186,19 @@ def App.serveBackend {Q : Type → Type u} {Cmd : Type → Type v}
           let finishResult (id : ReqId) (req : Request) :
               Effect.RouteResult Q Cmd Ext E → BaseIO Unit
             | .response resp => finishReq id resp
+            -- `Conn` writes a stream only for a request it handed on by its head (`streams`).
             | .stream status headers chunks => do
-              let puller ← makeStreamPuller opts.runExt place id (Effect.StreamSource.ofList chunks)
-              streamPullers.modify (·.insert id puller)
-              finishReq id (Response.stream status headers)
+              if streams req then
+                let puller ← makeStreamPuller opts.runExt place id (Effect.StreamSource.ofList chunks)
+                streamPullers.modify (·.insert id puller)
+                finishReq id (Response.stream status headers)
+              else finishReq id { status, headers, body := chunks.foldl (· ++ ·) .empty }
             | .streamPull status headers src => do
-              let puller ← makeStreamPuller opts.runExt place id src
-              streamPullers.modify (·.insert id puller)
-              finishReq id (Response.stream status headers)
+              if streams req then
+                let puller ← makeStreamPuller opts.runExt place id src
+                streamPullers.modify (·.insert id puller)
+                finishReq id (Response.stream status headers)
+              else finishReq id (Response.text "a request read whole cannot be answered by a pulled stream\n" 500)
             | .ws handler post => do
               unless Effect.isWsUpgrade req do
                 return ← finishReq id (Effect.wsUpgradeRequired post)

@@ -266,6 +266,31 @@ def inMemory : IO (List (String × Bool)) := do
     ("counter: memory refuses a table differing from the declared schema", refused),
     ("counter: fresh memory store resets to Count: 0", shows (text lost) "Count: 0") ]
 
+/-! ## `Loopback` and the server answer alike -/
+
+def parityRequests : List Http.Request := [
+  { method := .get, path := [] },
+  { method := .post, path := ["increment"], headers := [("hx-request", "true"), ("origin", testOrigin)] },
+  { method := .post, path := ["increment"], headers := [("origin", "https://evil.example")] },
+  { method := .delete, path := ["increment"], headers := [("origin", testOrigin)] },
+  { method := .post, path := ["increment"], headers := [("origin", testOrigin)] },
+  { method := .post, path := ["increment"], headers := [("origin", testOrigin)] },
+  { method := .get, path := ["count"] },
+  { method := .get, path := [] },
+  { method := .get, path := ["missing"] } ]
+
+def parity : IO (List (String × Bool)) := do
+  let mem ← Db.Memory.Database.new
+  let .ok () ← mem.declareSchema CounterDb.schema
+    | return [("counter: parity schema declared", false)]
+  let .ok running ← Http.App.start Web.router (mem.store CounterDb CounterError liveTables)
+      (cmdHandler config).run { port := 0, cores := 1 } (origin := some testOrigin)
+    | return [("counter: parity server starts", false)]
+  let lb := Http.Loopback.ofSchema (Web.router testOrigin) (cmdHandler config).run CounterDb.empty
+  let apart ← Testing.parity lb running.port parityRequests
+  Lanes.block running.stop
+  return [("counter: Loopback and the memory server answer a fixed sequence alike", apart.isEmpty)]
+
 /-! ## Live `App.serve` on SQLite (with file-backed restart persistence) -/
 
 def onSqlite : IO (List (String × Bool)) := do
@@ -418,4 +443,4 @@ def main (args : List String) : IO UInt32 := do
   Testing.report args
     (modelCheck :: searches.map (·.result)
     ++ [← Testing.build "the proofs and their axiom gate" ["Proofs.Axioms"]]
-    ++ Testing.Result.tests (loopback ++ (← inMemory) ++ (← onSqlite) ++ (← onPostgres)))
+    ++ Testing.Result.tests (loopback ++ (← inMemory) ++ (← parity) ++ (← onSqlite) ++ (← onPostgres)))

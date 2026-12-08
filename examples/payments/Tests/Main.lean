@@ -133,6 +133,34 @@ def webTests : List (String × Bool) :=
             == some ⟨"pi_1", .succeeded, ⟨order, amount, 1764400000000⟩⟩
           && otherShop.hook? ⟨"pi_1", .succeeded, c.amount, c.metadata⟩ == none) ]
 
+/-! ## `Loopback` and the server answer alike -/
+
+def parityRequests : List Request :=
+  let order (fields : List (String × String)) (headers : List (String × String)) : Request :=
+    { method := .post, path := ["orders"]
+      headers := ("content-type", "application/x-www-form-urlencoded") :: headers
+      body := (encodeForm fields).toUTF8 }
+  [ order [("order", "1"), ("amount", "500")] [("idempotency-key", "k1")],
+    order [("order", "1"), ("amount", "500")] [("idempotency-key", "k1")],
+    order [("order", "1"), ("amount", "999")] [("idempotency-key", "k1")],
+    order [("order", "1"), ("amount", "500")] [("idempotency-key", "k2")],
+    order [("order", "3"), ("amount", "500")] [],
+    { method := .get, path := ["orders", "1"] },
+    { method := .get, path := ["orders", "3"] },
+    hook (payment 1 500 .succeeded) (secret := ⟨"whsec_other"⟩),
+    { method := .get, path := ["missing"] } ]
+
+def parity : IO (List (String × Bool)) := do
+  let mem ← Db.Memory.Database.new
+  let .ok () ← mem.declareSchema ShopDb.schema
+    | return [("payments: parity schema declared", false)]
+  let server ← (Http.serve (Http.App.serve (Web.router config settings) (mem.store ShopDb ShopError)
+    cmdHandler.run) { port := 0, cores := 1 })
+  let lb := Http.Loopback.ofSchema (Web.router config settings) cmdHandler.run ShopDb.empty
+  let apart ← Lanes.Testing.parity lb server.port parityRequests
+  server.stop.block
+  return [("payments: Loopback and the memory server answer a fixed sequence alike", apart.isEmpty)]
+
 /-! ## As it is served, on PostgreSQL and a fake Stripe -/
 
 open Std.Async in
@@ -299,4 +327,4 @@ def main (args : List String) : IO UInt32 := do
   else Lanes.Testing.report args (Shop.ServiceTests.results ++ [Shop.ServiceTests.dst 120]
     ++ [← Lanes.Testing.build "the proofs and their axiom gate" ["Proofs.Axioms"]]
     ++ Lanes.Testing.Result.tests (webTests
-      ++ [("payments: the migrations make the declared tables", migrationsDeclared)] ++ (← live)))
+      ++ [("payments: the migrations make the declared tables", migrationsDeclared)] ++ (← parity) ++ (← live)))
