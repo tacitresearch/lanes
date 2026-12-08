@@ -1153,10 +1153,9 @@ def liveTests : IO (List (String × Bool)) := Lanes.block do
       let count := (r.headers.filter (·.1 == "x-prep")).length
       .error (Response.text s!"prep={count}") }
   let prepServer ← Http.serve {
-    run := fun cfg => serveDispatch prepDispatch (fun _ _ => return fun _ => return {
+    run := fun cfg => serveDispatch prepDispatch (fun _ => return fun _ => return {
       forward := fun e => Empty.elim e
       ready := fun _ _ => pure ()
-      turn := pure false
       tick := pure ()
       wakeAt := pure none
       stop := pure () }) cfg

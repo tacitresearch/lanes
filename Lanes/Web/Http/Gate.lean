@@ -45,48 +45,39 @@ inductive Gate.Act (α : Type) where
   | disarm (id : ReqId)
   deriving DecidableEq
 
-/-- The four things a gate does, parameterized by the effect type `E`. -/
-structure Gate.Effects (α E : Type) where
-  respond : ReqId → Response → E
-  forward : α → E
-  arm : ReqId → E
-  disarm : ReqId → E
-
-def Gate.acts {α : Type} : Gate.Effects α (Gate.Act α) := ⟨.respond, .forward, .arm, .disarm⟩
-
 /-- The gate's decision on the arrival of `id`, given what decoding made of the request. -/
-def Gate.admit {α E : Type} (config : GateConfig) (does : Gate.Effects α E) (pending : List ReqId)
-    (id : ReqId) (decoded : Except Response α) : List ReqId × List E :=
+def Gate.admit {α : Type} (config : GateConfig) (pending : List ReqId)
+    (id : ReqId) (decoded : Except Response α) : List ReqId × List (Gate.Act α) :=
   if id ∈ pending then (pending, [])
-  else if pending.length ≥ config.maxPending then (pending, [does.respond id busy])
+  else if pending.length ≥ config.maxPending then (pending, [.respond id busy])
   else
     match decoded with
-    | .error response => (pending, [does.respond id response])
-    | .ok x => (id :: pending, [does.forward x, does.arm id])
+    | .error response => (pending, [.respond id response])
+    | .ok x => (id :: pending, [.forward x, .arm id])
 
 /-- The gate's decision on an answer to `answer.1`. -/
-def Gate.receive {α E : Type} (does : Gate.Effects α E) (pending : List ReqId)
-    (answer : ReqId × Response) : List ReqId × List E :=
+def Gate.receive {α : Type} (pending : List ReqId)
+    (answer : ReqId × Response) : List ReqId × List (Gate.Act α) :=
   if answer.1 ∈ pending then
-    (pending.erase answer.1, [does.disarm answer.1, does.respond answer.1 answer.2])
+    (pending.erase answer.1, [.disarm answer.1, .respond answer.1 answer.2])
   else (pending, [])
 
 /-- The gate's decision when `id`'s deadline passes. -/
-def Gate.expire {α E : Type} (does : Gate.Effects α E) (pending : List ReqId) (id : ReqId) :
-    List ReqId × List E :=
-  if id ∈ pending then (pending.erase id, [does.respond id timedOut]) else (pending, [])
+def Gate.expire {α : Type} (pending : List ReqId) (id : ReqId) :
+    List ReqId × List (Gate.Act α) :=
+  if id ∈ pending then (pending.erase id, [.respond id timedOut]) else (pending, [])
 
 /-- The gate's decision when its core stops: it waits on nothing more, and every deadline is
 disarmed. Who waited is answered by the core (`Waiting.drain`). -/
-def Gate.stop {α E : Type} (does : Gate.Effects α E) (pending : List ReqId) : List ReqId × List E :=
-  ([], pending.map does.disarm)
+def Gate.stop {α : Type} (pending : List ReqId) : List ReqId × List (Gate.Act α) :=
+  ([], pending.map Gate.Act.disarm)
 
 /-- `Gate.admit` keeps the waiting list within `maxPending` and free of repeats. -/
-theorem Gate.admit_bounded {α E : Type} (config : GateConfig) (does : Gate.Effects α E)
+theorem Gate.admit_bounded {α : Type} (config : GateConfig)
     {pending : List ReqId} (id : ReqId) (decoded : Except Response α)
     (h : pending.length ≤ config.maxPending ∧ pending.Nodup) :
-    (Gate.admit config does pending id decoded).1.length ≤ config.maxPending
-      ∧ (Gate.admit config does pending id decoded).1.Nodup := by
+    (Gate.admit config pending id decoded).1.length ≤ config.maxPending
+      ∧ (Gate.admit config pending id decoded).1.Nodup := by
   obtain ⟨hlen, hnodup⟩ := h
   simp only [Gate.admit]
   split
@@ -100,11 +91,11 @@ theorem Gate.admit_bounded {α E : Type} (config : GateConfig) (does : Gate.Effe
       | ok _ => exact ⟨by simp only [List.length_cons]; omega, List.nodup_cons.mpr ⟨hnew, hnodup⟩⟩
 
 /-- `Gate.receive` keeps the waiting list within `maxPending` and free of repeats. -/
-theorem Gate.receive_bounded {α E : Type} (config : GateConfig) (does : Gate.Effects α E)
+theorem Gate.receive_bounded {α : Type} (config : GateConfig)
     {pending : List ReqId} (answer : ReqId × Response)
     (h : pending.length ≤ config.maxPending ∧ pending.Nodup) :
-    (Gate.receive does pending answer).1.length ≤ config.maxPending
-      ∧ (Gate.receive does pending answer).1.Nodup := by
+    (Gate.receive (α := α) pending answer).1.length ≤ config.maxPending
+      ∧ (Gate.receive (α := α) pending answer).1.Nodup := by
   obtain ⟨hlen, hnodup⟩ := h
   simp only [Gate.receive]
   split
@@ -112,11 +103,11 @@ theorem Gate.receive_bounded {α E : Type} (config : GateConfig) (does : Gate.Ef
   · exact ⟨hlen, hnodup⟩
 
 /-- `Gate.expire` keeps the waiting list within `maxPending` and free of repeats. -/
-theorem Gate.expire_bounded {α E : Type} (config : GateConfig) (does : Gate.Effects α E)
+theorem Gate.expire_bounded {α : Type} (config : GateConfig)
     {pending : List ReqId} (id : ReqId)
     (h : pending.length ≤ config.maxPending ∧ pending.Nodup) :
-    (Gate.expire does pending id).1.length ≤ config.maxPending
-      ∧ (Gate.expire does pending id).1.Nodup := by
+    (Gate.expire (α := α) pending id).1.length ≤ config.maxPending
+      ∧ (Gate.expire (α := α) pending id).1.Nodup := by
   obtain ⟨hlen, hnodup⟩ := h
   simp only [Gate.expire]
   split
@@ -124,10 +115,10 @@ theorem Gate.expire_bounded {α E : Type} (config : GateConfig) (does : Gate.Eff
   · exact ⟨hlen, hnodup⟩
 
 /-- An arrival is answered in the step that handles it, or is waiting after it. -/
-theorem Gate.admit_arrive {α E : Type} (config : GateConfig) (does : Gate.Effects α E)
+theorem Gate.admit_arrive {α : Type} (config : GateConfig)
     (pending : List ReqId) (id : ReqId) (decoded : Except Response α) :
-    id ∈ (Gate.admit config does pending id decoded).1 ∨
-      ∃ response, does.respond id response ∈ (Gate.admit config does pending id decoded).2 := by
+    id ∈ (Gate.admit config pending id decoded).1 ∨
+      ∃ response, Gate.Act.respond id response ∈ (Gate.admit config pending id decoded).2 := by
   simp only [Gate.admit]
   split
   · exact .inl ‹_›
@@ -138,16 +129,16 @@ theorem Gate.admit_arrive {α E : Type} (config : GateConfig) (does : Gate.Effec
       | ok _ => exact .inl List.mem_cons_self
 
 /-- An answer to an id the gate is not waiting on leaves it as it was and does nothing. -/
-theorem Gate.receive_absent {α E : Type} (does : Gate.Effects α E) (pending : List ReqId)
+theorem Gate.receive_absent {α : Type} (pending : List ReqId)
     {id : ReqId} (h : id ∉ pending) (response : Response) :
-    Gate.receive does pending (id, response) = (pending, []) := by
+    Gate.receive (α := α) pending (id, response) = (pending, []) := by
   simp [Gate.receive, h]
 
 /-- A request the gate does not forward leaves the waiting list as it was. -/
 theorem Gate.admit_refused {α : Type} (config : GateConfig) (pending : List ReqId) (id : ReqId)
     (decoded : Except Response α)
-    (h : ∀ x, Gate.Act.forward x ∉ (Gate.admit config Gate.acts pending id decoded).2) :
-    (Gate.admit config Gate.acts pending id decoded).1 = pending := by
+    (h : ∀ x, Gate.Act.forward x ∉ (Gate.admit config pending id decoded).2) :
+    (Gate.admit config pending id decoded).1 = pending := by
   cases decoded with
   | error r => simp only [Gate.admit]; split <;> (try split) <;> rfl
   | ok x =>
@@ -156,34 +147,34 @@ theorem Gate.admit_refused {α : Type} (config : GateConfig) (pending : List Req
     · rfl
     · split
       · rfl
-      · exact absurd (by simp_all [Gate.acts]) (h x)
+      · exact absurd (by simp_all) (h x)
 
 /-! ## The waiting list as an ordered set -/
 
 abbrev Gate.Pending := Std.TreeSet ReqId
 
-def Gate.Pending.admit {α E : Type} (config : GateConfig) (does : Gate.Effects α E)
+def Gate.Pending.admit {α : Type} (config : GateConfig)
     (pending : Gate.Pending) (id : ReqId) (decoded : Except Response α) :
-    Gate.Pending × List E :=
+    Gate.Pending × List (Gate.Act α) :=
   if id ∈ pending then (pending, [])
-  else if pending.size ≥ config.maxPending then (pending, [does.respond id busy])
+  else if pending.size ≥ config.maxPending then (pending, [.respond id busy])
   else
     match decoded with
-    | .error response => (pending, [does.respond id response])
-    | .ok x => (pending.insert id, [does.forward x, does.arm id])
+    | .error response => (pending, [.respond id response])
+    | .ok x => (pending.insert id, [.forward x, .arm id])
 
-def Gate.Pending.receive {α E : Type} (does : Gate.Effects α E) (pending : Gate.Pending)
-    (answer : ReqId × Response) : Gate.Pending × List E :=
+def Gate.Pending.receive {α : Type} (pending : Gate.Pending)
+    (answer : ReqId × Response) : Gate.Pending × List (Gate.Act α) :=
   if answer.1 ∈ pending then
-    (pending.erase answer.1, [does.disarm answer.1, does.respond answer.1 answer.2])
+    (pending.erase answer.1, [.disarm answer.1, .respond answer.1 answer.2])
   else (pending, [])
 
-def Gate.Pending.expire {α E : Type} (does : Gate.Effects α E) (pending : Gate.Pending)
-    (id : ReqId) : Gate.Pending × List E :=
-  if id ∈ pending then (pending.erase id, [does.respond id timedOut]) else (pending, [])
+def Gate.Pending.expire {α : Type} (pending : Gate.Pending)
+    (id : ReqId) : Gate.Pending × List (Gate.Act α) :=
+  if id ∈ pending then (pending.erase id, [.respond id timedOut]) else (pending, [])
 
-def Gate.Pending.stop {α E : Type} (does : Gate.Effects α E) (pending : Gate.Pending) :
-    Gate.Pending × List E :=
-  ({}, pending.toList.map does.disarm)
+def Gate.Pending.stop {α : Type} (pending : Gate.Pending) :
+    Gate.Pending × List (Gate.Act α) :=
+  ({}, pending.toList.map Gate.Act.disarm)
 
 end Lanes.Http

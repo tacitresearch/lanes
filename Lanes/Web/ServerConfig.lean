@@ -56,18 +56,12 @@ structure ServerConfig where
   idle_ms : Nat := 65000
   head_ms : Nat := 10000
   body_ms : Nat := 30000
-  /-- Which requests stream, by their head (`Conn.Config.streams`): the body is handed to the
-  system in pieces, and the answer may open a response whose parts the system gives one at a
-  time. -/
+  /-- Which requests stream, by their head (`Conn.Config.streams`): the answer may open a response
+  whose parts the system gives one at a time, and a body sent with the head is refused. -/
   streams : Option (Request → Bool) := none
   /-- Answers a pull `(head, headId, index, after)` of a streamed response. `none`, from the hook or
   for want of one, cuts the response short. -/
   onPull : Option (Request → Nat → Nat → Option String → BaseIO (Option Response)) := none
-  /-- Takes a piece `(head, headId, index, data, last)` of a streamed request body
-  (`Response.taken`, or a refusal). Without it the body of a request that streams is refused. -/
-  onPiece : Option (Request → Nat → Nat → ByteArray → Bool → BaseIO Response) := none
-  /-- Called when the peer leaves before the streamed body of `headId` is whole. -/
-  onAbort : Option (Nat → BaseIO Unit) := none
   /-- Called immediately when a streamed response closes or its client disconnects (`headId`). -/
   onStreamClose : Option (Nat → BaseIO Unit) := none
   piece_max : Nat := 65536

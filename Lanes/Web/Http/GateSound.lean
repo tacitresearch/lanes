@@ -13,7 +13,7 @@ import Std.Data.TreeSet.Lemmas
 
 namespace Lanes.Http.Gate.Pending
 
-variable {α E : Type}
+variable {α : Type}
 
 /-- The set holds the ids of the list, which has no repeats, and as many. -/
 def Holds (set : Gate.Pending) (pending : List ReqId) : Prop :=
@@ -39,10 +39,10 @@ theorem Holds.erase {set : Gate.Pending} {pending : List ReqId} (h : Holds set p
   · rw [Std.TreeSet.mem_erase, hnodup.mem_erase_iff, hmem a, ne_eq, Nat.compare_eq_eq, ne_eq, eq_comm]
 
 /-- On an arrival the set decides what the gate decides on the list it holds. -/
-theorem admit_holds (config : GateConfig) (does : Gate.Effects α E) {set : Gate.Pending}
+theorem admit_holds (config : GateConfig) {set : Gate.Pending}
     {pending : List ReqId} (h : Holds set pending) (id : ReqId) (decoded : Except Response α) :
-    (Pending.admit config does set id decoded).2 = (Gate.admit config does pending id decoded).2
-      ∧ Holds (Pending.admit config does set id decoded).1 (Gate.admit config does pending id decoded).1 := by
+    (Pending.admit config set id decoded).2 = (Gate.admit config pending id decoded).2
+      ∧ Holds (Pending.admit config set id decoded).1 (Gate.admit config pending id decoded).1 := by
   unfold Pending.admit Gate.admit
   by_cases hin : id ∈ pending
   · simp only [(h.2.2 id).2 hin, hin, ↓reduceIte]
@@ -55,10 +55,10 @@ theorem admit_holds (config : GateConfig) (does : Gate.Effects α E) {set : Gate
       | ok x => exact ⟨rfl, h.insert hin⟩
 
 /-- On an answer the set decides what the gate decides on the list it holds. -/
-theorem receive_holds (does : Gate.Effects α E) {set : Gate.Pending} {pending : List ReqId}
+theorem receive_holds {set : Gate.Pending} {pending : List ReqId}
     (h : Holds set pending) (answer : ReqId × Response) :
-    (receive does set answer).2 = (Gate.receive does pending answer).2
-      ∧ Holds (receive does set answer).1 (Gate.receive does pending answer).1 := by
+    (receive (α := α) set answer).2 = (Gate.receive (α := α) pending answer).2
+      ∧ Holds (receive (α := α) set answer).1 (Gate.receive (α := α) pending answer).1 := by
   unfold receive Gate.receive
   by_cases hin : answer.1 ∈ pending
   · simp only [(h.2.2 _).2 hin, hin, ↓reduceIte]
@@ -67,10 +67,10 @@ theorem receive_holds (does : Gate.Effects α E) {set : Gate.Pending} {pending :
     exact ⟨trivial, h⟩
 
 /-- At a deadline the set decides what the gate decides on the list it holds. -/
-theorem expire_holds (does : Gate.Effects α E) {set : Gate.Pending} {pending : List ReqId}
+theorem expire_holds {set : Gate.Pending} {pending : List ReqId}
     (h : Holds set pending) (id : ReqId) :
-    (expire does set id).2 = (Gate.expire does pending id).2
-      ∧ Holds (expire does set id).1 (Gate.expire does pending id).1 := by
+    (expire (α := α) set id).2 = (Gate.expire (α := α) pending id).2
+      ∧ Holds (expire (α := α) set id).1 (Gate.expire (α := α) pending id).1 := by
   unfold expire Gate.expire
   by_cases hin : id ∈ pending
   · simp only [(h.2.2 _).2 hin, hin, ↓reduceIte]
@@ -80,10 +80,10 @@ theorem expire_holds (does : Gate.Effects α E) {set : Gate.Pending} {pending : 
 
 /-- When the core stops the set disarms the deadlines the gate disarms on the list it holds, in
 its own order, and both are left empty. -/
-theorem stop_holds (does : Gate.Effects α E) {set : Gate.Pending} {pending : List ReqId}
+theorem stop_holds {set : Gate.Pending} {pending : List ReqId}
     (h : Holds set pending) :
-    (stop does set).2.Perm (Gate.stop does pending).2
-      ∧ Holds (stop does set).1 (Gate.stop does pending).1 := by
+    (stop (α := α) set).2.Perm (Gate.stop (α := α) pending).2
+      ∧ Holds (stop (α := α) set).1 (Gate.stop (α := α) pending).1 := by
   refine ⟨List.Perm.map _ ?_, holds_empty⟩
   have hnodup : set.toList.Nodup :=
     Std.TreeSet.distinct_toList.imp fun hne heq => hne (Nat.compare_eq_eq.mpr heq)

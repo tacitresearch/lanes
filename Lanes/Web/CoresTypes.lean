@@ -89,9 +89,6 @@ structure Place where
   push : ReqId → Upgrade.Push → BaseIO Unit := fun _ _ => pure ()
   /-- Wake a streamed response (`headId`) immediately so it pulls newly ready SSE events (#647). -/
   wakeStream : ReqId → BaseIO Unit := fun _ => pure ()
-  /-- An answer to `id` that did not reach this core: a connection that switched protocols under
-  `id` is broken, and a request is answered at its deadline. -/
-  lost : ReqId → BaseIO Unit
   now_ms : BaseIO Nat
   wall_ms : BaseIO Nat
   /-- Run work off the core's thread, told on it what became of it; the action returned cancels it. -/
@@ -123,8 +120,6 @@ structure Behind (α : Type) where
   onUpgrade : ReqId → Upgrade.Incoming → (Response → BaseIO Unit) → BaseIO Unit :=
     fun _ _ reply => reply (.text "no upgrade handler\n" 400)
   ready : UInt32 → UInt64 → BaseIO Unit
-  /-- Work of its own, at each turn of the loop: `true` while some is left. -/
-  turn : BaseIO Bool
   tick : BaseIO Unit
   /-- When it next has work, on the monotonic clock. -/
   wakeAt : BaseIO (Option Nat)
