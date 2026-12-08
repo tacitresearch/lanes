@@ -222,14 +222,14 @@ Trusted of every C file (`native/`):
 `Lanes/Web/IO/Cores/Offload.lean`, 170 lines\
 `Lanes/Web/IO/Cores/Types.lean`, 87 lines\
 `Lanes/Web/IO/Cores/Acceptor.lean`, 116 lines\
-`Lanes/Web/IO/Cores/Loop.lean`, 957 lines\
+`Lanes/Web/IO/Cores/Loop.lean`, 776 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 130 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 70 lines\
 `native/loop.c`, 1220 lines
 
 - **Does:** `Http.serveDispatch` serves on threads, each on a CPU of its own with a loop over its
   sockets, and one more that accepts, what stands behind each core's gate (`Cores.Behind`):
-  typed `Router`s with their WebSocket routes (`Http.App.serve`), and
+  typed `Router`s (`Http.App.serve`), and
   pure request handlers (`Http.App.respond`). The C binds non-blocking TCP sockets, their readiness (epoll, kqueue, or
   experimental wepoll/IOCP on Windows) and a wake pipe. The Lean does what `Acceptor.next`,
   `Acceptor.decide`, `Acceptor.offered`, `Acceptor.settle`, `Conn.step`, `Gate.Pending.admit`,
@@ -296,14 +296,6 @@ Trusted of every C file (`native/`):
     arms a request right after it forwards its input, and the core answers that request.
   - *Wake.* Each core has a pipe made before any core starts, which wakes its loop from any
     thread: for offloaded work and for streams told to wake (`Cores.Place.wakeStream`).
-  - *Protocols.* A request the `Upgrade` wants gets its protocol's state, by its head's id, as
-    the gate answers it `101`, so an output of the same step that answers that id is the
-    protocol's. When `Conn` hands the connection over (`Streaming.switches`), the protocol is
-    told `attached`. From then on the core tells the protocol, not `Conn`, what the socket does,
-    reads while it writes, tells it `sent` when the socket has taken every byte written, and
-    writes and closes as it answers. Each answer to a request it handed on, each push, each tick
-    and the stop reach it whether or not the socket is open. When the socket closes, a protocol
-    not done is told `broken` once, and its state goes once `Upgrade.closed` holds.
   - *Streams.* A stream's head, pieces and pulls enter the core's gate as they are, not through
     the operators' front or `arrive`. The core keeps each stream's head id with its
     connection and tells the connection each answer as the event its kind says. After each
@@ -331,21 +323,23 @@ Trusted of every C file (`native/`):
 `Lanes/Db/IO/Backend.lean`, 52 lines\
 `Lanes/Db/IO/Prune.lean`, 107 lines\
 `Lanes/Runtime/IO/Socket.lean`, 36 lines\
-`Lanes/Web/IO/Router/Run.lean`, 185 lines\
-`Lanes/Web/IO/Router/Serve.lean`, 359 lines\
-`Lanes/Web/IO/App.lean`, 195 lines
+`Lanes/Web/IO/Router/Run.lean`, 171 lines\
+`Lanes/Web/IO/Router/Serve.lean`, 269 lines\
+`Lanes/Web/IO/App.lean`, 179 lines
 
 - **Trusted:** `Http.App.serve` runs a route's program as `Db.Program.Of.fold`, as `Loopback` and
   `Check.Service.Routes` do, and only answers each ask: `.query`, `.watch`, and `.txn` on each
   core's `Db.EffectDriver`, a live token minted inline, and the other offloaded operations
   (`OffloadOp`: password hashing/verification, large CSPRNG reads, pooled `Http.Client.Pool`
   outbound calls, and `Ext` effects) plus `.ext`-bearing streaming pulls via
-  `Cores.Place.offloadCancellable`. A socket's correlated
-  calls are admitted, completed and expired as `Effect.WsCalls` returns, and a request for a
-  socket's route that does not ask to switch is answered `Effect.wsUpgradeRequired`. `Db.Counts` applies
+  `Cores.Place.offloadCancellable`. `Db.Counts` applies
   `Tally` to its references with `modify`, which Lean makes atomic: a store's driver on a core
   writes that core's own (`Counts.part`), offloaded callers write one together, and `read` adds
   them.
+- **Trusted:** `App.start` starts each of an `App.Spec`'s workers on `App.Worker.program`, its
+  prune tasks on one `Db.Pruner`, and its server on `App.Spec.handler`, and nothing else that
+  writes; stopping the server stops them. So every transaction it commits is one of
+  `App.Spec.alphabet`'s, which `App.Spec.invariant_sql` is about.
 
 ### Live routes served
 
@@ -580,17 +574,15 @@ Trusted of every C file (`native/`):
 
 ### The PostgreSQL client's IO
 
-`Lanes/Services/Postgres/IO/Engine.lean`, 450 lines
+`Lanes/Services/Postgres/IO/Engine.lean`, 417 lines
 
-Non-blocking `Loop`-backed PostgreSQL transport (`Wire`), process-wide connection `Budget`,
+Non-blocking `Loop`-backed PostgreSQL transport (`Wire`),
 shared DNS `HostBook`, HA multi-host failover (`targetSessionAttrs`), out-of-band
 `CancelRequest`, the `Pool` a `Database` is opened on, and `Env.io`.
 
 - **Trusted:**
   - Every connection runs on the non-blocking `Loop` transport (`Wire`): an HTTP core's, or
     the one loop thread of a `Database`'s runner (`DbMCore.Runner.start`).
-  - `Budget` enforces `Pool.Config.max` process-wide across all HTTP core loops and runners;
-    idle connections are shed when another loop contends for a slot.
   - A request has `timeout_ms` from its start; on timeout the driver fires a non-blocking
     out-of-band `CancelRequest` (`BackendKeyData`) and tells the connection `deadline`, so the
     request is answered `unknown`. Connecting and authenticating use `connectTimeout_ms`
@@ -610,14 +602,14 @@ shared DNS `HostBook`, HA multi-host failover (`targetSessionAttrs`), out-of-ban
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/Core.lean`, 638 lines\
-`Lanes/Services/Postgres/IO/Database.lean`, 192 lines\
+`Lanes/Services/Postgres/IO/Core.lean`, 626 lines\
+`Lanes/Services/Postgres/IO/Database.lean`, 199 lines\
 `Lanes/Services/Postgres/IO/App.lean`, 45 lines
 
 `IO/Core.lean` is the one typed-store driver (`DbMCore`). It runs on HTTP core loops
 (`Typed.onCores`) and on the runner a `Database` starts at `Database.open` and stops at
-`Database.close` (`DbMCore.Runner`). Both share the pool's process-wide `Budget` and HA multi-host
-`HostBook`. A job is a `DbM`/`SqlOp` transaction (1-RTT `DbM.both` pipelining) or a pure `Script`
+`Database.close` (`DbMCore.Runner`). Each holds its own slice of the pool's `max` (`Typed.corePool`,
+`Typed.runnerPool`), and all share the HA multi-host `HostBook`. A job is a `DbM`/`SqlOp` transaction (1-RTT `DbM.both` pipelining) or a pure `Script`
 (`Lanes/Services/Postgres/Script.lean`): migrations, the schema check, the raw read-only query,
 `Database.exec`, and the live poller's read and prune. `IO/Database.lean` is `Postgres.Database`,
 the store `main` chooses.
@@ -630,9 +622,10 @@ the store `main` chooses.
     (`HostBook`), 16-round read caps, and out-of-band `CancelRequest` on query timeout all run
     directly through `Postgres.Wire`.
   - On HTTP core loops, the driver tells `Lanes.Pool.step` each checkout, opening, failure,
-    checkin, expiry, idle connection it sheds (`Pool.Event.shed`), and its close (`Pool.Event.close`)
-    at core stop, acquires/releases slots from the shared `Postgres.Budget`, and sheds when another
-    loop contends for a slot.
+    checkin, expiry, and its close (`Pool.Event.close`) at core stop, and opens a connection only
+    when `Lanes.Pool.step` says `connect`, so a loop's connections stay within its slice.
+  - A core's driver refuses to open (`Typed.onCores`) and a runner to start
+    (`DbMCore.Runner.start`) when `Typed.sliceProblem` names a problem.
   - The driver numbers connections and clients from one counter, so no number is used twice
     (the premise of `Pool.never_again`). A connection is reported opened only once it is.
   - A `Script` job sends each request on one connection and is given each reply in order; it
@@ -838,11 +831,11 @@ the store `main` chooses.
 
 ### Unproved runtime and PostgreSQL state-machine modules
 
-`Lanes/Services/Postgres/EngineState.lean`, 254 lines\
-`Lanes/Services/Postgres/CoreState.lean`, 196 lines\
+`Lanes/Services/Postgres/EngineState.lean`, 208 lines\
+`Lanes/Services/Postgres/CoreState.lean`, 247 lines\
 `Lanes/Web/LiveState.lean`, 484 lines\
-`Lanes/Web/CoresTypes.lean`, 135 lines\
-`Lanes/Web/ServerConfig.lean`, 125 lines
+`Lanes/Web/CoresTypes.lean`, 128 lines\
+`Lanes/Web/ServerConfig.lean`, 123 lines
 
 - **Does:** Pure state structures, step transitions, and configuration types extracted from the
   PostgreSQL engine/core loops, live-route server hub, and per-core HTTP runtime (`IO/` shells).

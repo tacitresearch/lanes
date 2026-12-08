@@ -1,0 +1,68 @@
+/-
+Copyright (c) 2026 The Lanes Authors. All rights reserved.
+Released under Apache 2.0 license as described in the file LICENSE.
+-/
+module
+
+public import Std.Async
+public import Lanes.Db.Lease
+public import Lanes.Db.IO.Prune
+
+/-! Everything an application writes, in one record (`App.Spec`): its commands, its job workers and its prune tasks, and the one alphabet of transactions they run (`Spec.alphabet`). -/
+
+@[expose] public section
+
+namespace Lanes.App
+
+open Lanes.Db Std.Async
+
+/-- A lease worker of one jobs table: its transactions are `handler`'s, and its attempts ask
+`call`. -/
+structure Worker (S E : Type) [Tables S] where
+  W : Type
+  A : Type
+  queue : Jobs.Queue S W
+  lease : Lease.Config A
+  onEnd : Jobs.Ending W → TxnM S E Unit := fun _ => pure ()
+  call : Lease.Call W → Nat → Async (Rpc.Reply A)
+  poll_ms : Nat := 1000
+
+namespace Worker
+
+variable {S E : Type} [Tables S]
+
+def handler (w : Worker S E) : CmdHandler S E (Lease.Cmd w.W) :=
+  Lease.cmdHandler w.queue w.lease.jobs w.onEnd
+
+def program (w : Worker S E) (start : Lease.Start w.W) :
+    Program S E (Lease.Call w.W) w.A (Lease.Result w.W) :=
+  Lease.program w.queue w.lease w.onEnd start
+
+end Worker
+
+/-- Every way an application writes: the router's commands run by `handler`, each worker's
+rounds and attempts, and each prune task. `App.run` starts nothing else. -/
+structure Spec (S E : Type) [Tables S] (Cmd : Type → Type) where
+  handler : CmdHandler S E Cmd
+  workers : List (Worker S E) := []
+  prunes : List (PruneTask S E) := []
+
+/-- Every transaction a `Spec` may run. -/
+inductive Spec.Txn {S E : Type} [Tables S] {Cmd : Type → Type} (spec : Spec S E Cmd) :
+    Type → Type where
+  | command {R : Type} (c : Cmd R) : Spec.Txn spec R
+  | worker {R : Type} (i : Fin spec.workers.length) (c : Lease.Cmd spec.workers[i].W R) :
+    Spec.Txn spec R
+  /-- Answers the rows it deleted (`R = Nat`, as an equation since every index is `R`). -/
+  | prune {R : Type} (i : Fin spec.prunes.length) (cutoff_ms : Int64) (deleted : Nat = R) :
+    Spec.Txn spec R
+
+/-- The one handler of every transaction of `spec`. -/
+def Spec.alphabet {S E : Type} [Tables S] {Cmd : Type → Type} (spec : Spec S E Cmd) :
+    CmdHandler S E spec.Txn where
+  run
+    | .command c => spec.handler.run c
+    | .worker i c => spec.workers[i].handler.run c
+    | .prune i cutoff_ms deleted => deleted ▸ spec.prunes[i].run cutoff_ms
+
+end Lanes.App

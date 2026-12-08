@@ -295,6 +295,13 @@ import Lanes.Services.Sqlite.Attempt
 /-- info: 'Lanes.Postgres.PassFile.ownerOnly_bits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Postgres.PassFile.ownerOnly_bits
 
+-- Lanes.Services.Postgres.CoreState
+/-- info: 'Lanes.Postgres.Typed.slices_sum' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Typed.slices_sum
+
+/-- info: 'Lanes.Postgres.Typed.coreSlice_pos' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Typed.coreSlice_pos
+
 -- Lanes.Services.Postgres.Sql
 /-- info: 'Lanes.Postgres.Sql.decode_param' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Postgres.Sql.decode_param

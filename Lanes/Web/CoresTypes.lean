@@ -6,7 +6,6 @@ module
 
 public import Std.Async
 public import Lanes.Web.Http.Gate
-public import Lanes.Web.Http.Upgrade
 public import Lanes.Web.ServerConfig
 public import Lanes.Db.Backend
 
@@ -85,8 +84,6 @@ structure Place where
   close : UInt32 → BaseIO Unit
   /-- An answer to a request waiting at this core's gate, given it after what the core is doing. -/
   answer : ReqId × Response → BaseIO Unit
-  /-- Deliver a push to an upgraded protocol (`id`). -/
-  push : ReqId → Upgrade.Push → BaseIO Unit := fun _ _ => pure ()
   /-- Wake a streamed response (`headId`) immediately so it pulls newly ready SSE events (#647). -/
   wakeStream : ReqId → BaseIO Unit := fun _ => pure ()
   now_ms : BaseIO Nat
@@ -110,15 +107,11 @@ structure Dispatch (α : Type) where
   prepare : Request → Request := id
   decode : ReqId → Request → Except Response α
 
-/-- What stands behind a core's single gate: a store driver, router, effect router, or WebSocket
-handler. Made on the core's thread and used by no other. -/
+/-- What stands behind a core's single gate: a store driver, router, or effect
+router. Made on the core's thread and used by no other. -/
 structure Behind (α : Type) where
   /-- An input the gate admitted. `false`: it was refused, and its request is answered `503`. -/
   forward : α → BaseIO Bool
-  /-- A message delivered from an upgraded protocol (`headId`);
-  the handler calls `reply` with the acknowledgement (`.taken` or error response). -/
-  onUpgrade : ReqId → Upgrade.Incoming → (Response → BaseIO Unit) → BaseIO Unit :=
-    fun _ _ reply => reply (.text "no upgrade handler\n" 400)
   ready : UInt32 → UInt64 → BaseIO Unit
   tick : BaseIO Unit
   /-- When it next has work, on the monotonic clock. -/

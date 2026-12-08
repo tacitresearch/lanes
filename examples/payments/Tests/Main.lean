@@ -163,21 +163,25 @@ def parity : IO (List (String × Bool)) := do
 
 /-! ## As it is served, on PostgreSQL and a fake Stripe -/
 
-open Std.Async in
-def deployment (stripe : Fake) : Serve.Deployment :=
+structure Deployment where
+  config : Shop.Config
+  stripe : Stripe.Account
+  server : ServerConfig
+  poll_ms : Nat
+
+def deployment (stripe : Fake) : Deployment :=
   { config := { jobs := { attempts_max := 4, lease_ms := 1000, backoff_ms := 50, backoff_max_ms := 200 }
                 attempt_ms := 300, method := "pm_usBankAccount_processing", name := ⟨"test", by decide⟩ }
-    web := settings, stripe := stripe.account
-    server := { port := 0 }, poll_ms := 50 }
+    stripe := stripe.account, server := { port := 0 }, poll_ms := 50 }
 
 open Std.Async in
 structure StartedShop where
   db : Postgres.Database
-  running : Serve.Running
+  running : Running
   getOrder : Int64 → Async (Option Shop.Order)
 
 open Std.Async in
-def startShop (pg : Postgres.Client.Config) (d : Serve.Deployment) :
+def startShop (pg : Postgres.Client.Config) (d : Deployment) :
     Async (Except String StartedShop) := do
   let db ← Postgres.Database.open
     { pool := ← Postgres.Pool.new pg,
@@ -187,7 +191,8 @@ def startShop (pg : Postgres.Client.Config) (d : Serve.Deployment) :
     db.close
     return .error s!"prepareSchema failed: {problems}"
   let store := db.store ShopDb ShopError
-  let running ← Serve.start store d
+  let running ← App.start (Serve.spec d.config d.stripe (poll_ms := d.poll_ms))
+    (Web.router d.config settings) store d.server
   let getOrder (id : Int64) : Async (Option Shop.Order) := do
     match ← store.query "query" (orderQuery id) with
     | .ok o => return o

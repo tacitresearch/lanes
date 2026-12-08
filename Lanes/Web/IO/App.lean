@@ -4,9 +4,11 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
+public import Lanes.Db.AppSpec
+public import Lanes.Web.IO.Jobs
 public import Lanes.Web.IO.Router.Serve
 
-/-! Starting a server binary: environment settings, the store backend, and `App.run`. -/
+/-! Starting a server binary: environment settings, the store backend, and `App.run`, which starts everything an `App.Spec` writes with and nothing else. -/
 
 public section
 
@@ -57,65 +59,11 @@ def App.defaultOrigin (server : ServerConfig) (origin : Option String) : Except 
       let host := if server.host == "0.0.0.0" || server.host == "::" then "localhost" else server.host
       .ok s!"http://{host}:{server.port}"
 
-/-- Start serving a `DbRouter` over an already-opened `Db.Store` on per-core event loops,
-resolving the public `origin` for same-origin CSRF checks. Shared by `App.runMain` and live tests. -/
-def App.start {S E : Type} [Db.Tables S] {Cmd : Type → Type v} [Lanes.CmdKind Cmd] {Ext : Type → Type}
-    (mkRouter : String → Effect.Router (Db.QueryM S E) Cmd Ext E)
-    (store : Db.Store S E)
-    (runCmd : {R : Type} → Cmd R → Db.TxnM S E R)
-    (server : ServerConfig)
-    (origin : Option String := none)
-    (opts : EffectOptions Ext := {})
-    (kind : {R : Type} → Cmd R → String := Lanes.CmdKind.cmdKind) :
-    IO (Except (List String) Running) := do
-  let origin ← match App.defaultOrigin server origin with
-    | .ok o => pure o
-    | .error why => return .error [why]
-  return .ok (← Http.serve (App.serve (mkRouter origin) store runCmd kind opts) server)
-
-/-- Start and run a Lanes HTTP app over an already-opened `Db.Store`, wiring port parsing, origin
-resolution, live HMAC keys, `/readyz`/`/healthz`/`/metrics`, listening announcement, and graceful
-signal shutdown. -/
-def App.runMain {S E : Type} [Db.Tables S] {Cmd : Type → Type v} [Lanes.CmdKind Cmd] {Ext : Type → Type}
-    (appName : String) (env : App.EnvConfig) (portArgs : List String)
-    (store : Db.Store S E) (announcements : Db.Announcements) (counts : Db.Counts)
-    (mkRouter : String → Effect.Router (Db.QueryM S E) Cmd Ext E)
-    (runCmd : {R : Type} → Cmd R → Db.TxnM S E R)
-    (kind : {R : Type} → Cmd R → String := Lanes.CmdKind.cmdKind)
-    (defaultPort : UInt16 := 8080)
-    (extraOpts : EffectOptions Ext → EffectOptions Ext := id)
-    (waitForStop : Option (Running → IO Unit) := none) : IO UInt32 := do
-  let port ← match App.parsePort portArgs defaultPort with
-    | .ok p => pure p
-    | .error why => IO.eprintln s!"{appName}: {why}"; return 2
-  let keyBytes ← match env.liveKey with
-    | some s => pure s.reveal.toUTF8
-    | none => Random.randomBytes 32
-  let opts : EffectOptions Ext := extraOpts
-    { live := { keys := [⟨0, Hmac.Key.of keyBytes⟩] }
-      announcements := some announcements
-      metrics := counts.metrics }
-  let server : ServerConfig :=
-    { host := env.host, port, idle_ms := env.idle_ms
-      ops := { readinessPath := some "/readyz", livenessPath := some "/healthz",
-               metricsPath := some "/metrics", requestIds := true, accessLog := .stderr } }
-  let running ← match ← App.start mkRouter store runCmd server env.origin opts kind with
-    | .ok r => pure r
-    | .error ps =>
-      for p in ps do IO.eprintln s!"{appName}: {p}"
-      return 1
-  IO.println s!"{appName} listening on http://{env.host}:{running.port}"
-  (← IO.getStdout).flush
-  match waitForStop with
-  | some f => f running
-  | none => Lanes.block (running.stopOnSignal env.drain_ms)
-  return 0
-
 end Lanes.Http
 
 namespace Lanes.App
 
-open Lanes.Http
+open Lanes.Http Std.Async
 
 /-- Pluggable database backend (PostgreSQL or SQLite) for `Lanes.App.withStore` and `Lanes.App.run`.
 Services provide these independently so PostgreSQL-only apps never link SQLite. -/
@@ -163,13 +111,32 @@ def withStore {S E : Type} [Db.Tables S]
       | .error ps => fail ps
       | .ok code => return code
 
+/-- Start `spec`'s workers and pruner on `store`, and serve `router`, whose commands `spec.handler`
+runs. Stopping the server stops them. -/
+def start {S E : Type} [Db.Tables S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {Ext : Type → Type}
+    (spec : Spec S E Cmd) (router : Effect.Router (Db.QueryM S E) Cmd Ext E)
+    (store : Db.Store S E) (server : ServerConfig) (opts : EffectOptions Ext := {})
+    (kind : {R : Type} → Cmd R → String := Lanes.CmdKind.cmdKind) : IO Running := do
+  let workers ← spec.workers.mapM fun w =>
+    Lanes.block (Db.Worker.start w.lease.jobs w.program store w.call w.poll_ms)
+  let pruner ← Db.Pruner.start store spec.prunes
+  let stopBg : Async Unit := do
+    pruner.stop
+    for w in workers do w.stop
+  let stopped : BaseIO Unit := do discard <| IO.wait (← stopBg.toBaseIO)
+  try
+    return (← Http.serve (App.serve router store spec.handler.run kind opts) server).alsoStop stopped
+  catch e =>
+    stopped
+    throw e
+
 /-- Open the selected store (`--memory`, `sqlite:PATH`, or PostgreSQL), verify/migrate `schema`,
-optionally start background tasks via `around`, and serve `mkRouter` on per-core event loops until
-signaled to stop. -/
+and run `start` on it with the router `mkRouter` makes for the public origin, until signaled to
+stop: port parsing, live HMAC keys, `/readyz`/`/healthz`/`/metrics`, and the listening
+announcement. -/
 def run {S E : Type} [Db.Tables S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {Ext : Type → Type}
-    (appName : String) (schema : Db.Schema)
+    (appName : String) (schema : Db.Schema) (spec : Spec S E Cmd)
     (mkRouter : String → Effect.Router (Db.QueryM S E) Cmd Ext E)
-    (handler : Db.CmdHandler S E Cmd)
     (args : List String)
     (postgres : Option (StoreBackend S E) := none)
     (sqlite : Option (StoreBackend S E) := none)
@@ -177,7 +144,6 @@ def run {S E : Type} [Db.Tables S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {Ex
     (defaultPort : UInt16 := 8080)
     (extraOpts : EffectOptions Ext → EffectOptions Ext := id)
     (envOverride : Option Http.App.EnvConfig := none)
-    (around : Db.Store S E → IO (IO Unit) := fun _ => pure (pure ()))
     (kind : {R : Type} → Cmd R → String := Lanes.CmdKind.cmdKind)
     (waitForStop : Option (Running → IO Unit) := none) : IO UInt32 := do
   let env ← match envOverride with
@@ -185,11 +151,29 @@ def run {S E : Type} [Db.Tables S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {Ex
     | none => Environment.load Http.App.envReader appName
   let conninfo := (env.database.map (·.reveal)).getD ""
   withStore appName schema args conninfo postgres sqlite liveTables fun rest store ann counts => do
-    let stopBg ← around store
-    try
-      Http.App.runMain appName env rest store ann counts mkRouter handler.run kind defaultPort
-        extraOpts waitForStop
-    finally
-      stopBg
+    let port ← match Http.App.parsePort rest defaultPort with
+      | .ok p => pure p
+      | .error why => IO.eprintln s!"{appName}: {why}"; return 2
+    let keyBytes ← match env.liveKey with
+      | some s => pure s.reveal.toUTF8
+      | none => Random.randomBytes 32
+    let opts : EffectOptions Ext := extraOpts
+      { live := { keys := [⟨0, Hmac.Key.of keyBytes⟩] }
+        announcements := some ann
+        metrics := counts.metrics }
+    let server : ServerConfig :=
+      { host := env.host, port, idle_ms := env.idle_ms
+        ops := { readinessPath := some "/readyz", livenessPath := some "/healthz",
+                 metricsPath := some "/metrics", requestIds := true, accessLog := .stderr } }
+    let origin ← match Http.App.defaultOrigin server env.origin with
+      | .ok o => pure o
+      | .error why => IO.eprintln s!"{appName}: {why}"; return 1
+    let running ← start spec (mkRouter origin) store server opts kind
+    IO.println s!"{appName} listening on http://{env.host}:{running.port}"
+    (← IO.getStdout).flush
+    match waitForStop with
+    | some f => f running
+    | none => Lanes.block (running.stopOnSignal env.drain_ms)
+    return 0
 
 end Lanes.App

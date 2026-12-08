@@ -343,10 +343,6 @@ theorem claimEachM_preserves_all (config : Config) (now_ms : Int64) :
     rw [DbM.pure_eq, DbM.wp_pure]
     exact ⟨hK₂, hC₂, fun run work hh => hH₂ run work (hH₁ run work hh)⟩
 
-/-- All transactions the shop and its charge worker commit: router requests + library `Lease.Cmd`. -/
-def allCmdHandler (config : Config) : CmdHandler ShopDb ShopError (CmdSum ShopCmd (Lease.Cmd Charge)) :=
-  cmdHandler.sum (Lease.cmdHandler charges config.jobs (onChargeFinished config))
-
 /-- **Every router command of the shop keeps its invariant and every charge.** -/
 theorem cmdHandler_preserves_all {R : Type} (cmd : ShopCmd R) (m : Moment)
     (db : ShopDb) (hK : AllKeyed db) (hC : Charged db) :
@@ -381,40 +377,20 @@ theorem workerHandler_preserves_all (config : Config) {R : Type} (cmd : Lease.Cm
     simp only [DbM.nowMs, DbM.wp_moment, DbM.wp_pure]
     exact finishWithM_preserves_all config id lease _ verdict m db hK hC
 
-/-- Every command of `allCmdHandler config` (router + worker) preserves `ShopInv`. -/
-theorem allCmdHandler_preserves (config : Config) :
-    DbM.CmdPreserves (allCmdHandler config).run ShopInv := fun cmd m db ⟨hK, hC⟩ => by
-  cases cmd with
-  | left c => exact DbM.wp_mono (cmdHandler_preserves_all c m db hK hC) fun _ _ h => ⟨h.1, h.2.1⟩
-  | right c => exact DbM.wp_mono (workerHandler_preserves_all config c m db hK hC) fun _ _ h => ⟨h.1, h.2.1⟩
-
 /-- Every worker command preserves `ShopInv`. -/
 theorem workerHandler_preserves (config : Config) :
     DbM.CmdPreserves (Lease.cmdHandler charges config.jobs (onChargeFinished config)).run ShopInv :=
   fun cmd m db ⟨hK, hC⟩ =>
     DbM.wp_mono (workerHandler_preserves_all config cmd m db hK hC) fun _ _ h => ⟨h.1, h.2.1⟩
 
-/-- **Every order is charged**, in every database a command of the shop or worker leaves. -/
-theorem charged_preserves (config : Config) {R : Type} (cmd : CmdSum ShopCmd (Lease.Cmd Charge) R) :
-    ∀ m db, ShopInv db → ((allCmdHandler config).run cmd).wp (fun _ db' => Charged db') m db :=
-  fun m db h => DbM.wp_mono (allCmdHandler_preserves config cmd m db h) fun _ _ h' => h'.2
+/-- Every router command preserves `ShopInv`. -/
+theorem cmdHandler_preserves : DbM.CmdPreserves cmdHandler.run ShopInv :=
+  fun cmd m db ⟨hK, hC⟩ =>
+    DbM.wp_mono (cmdHandler_preserves_all cmd m db hK hC) fun _ _ h => ⟨h.1, h.2.1⟩
 
 theorem shopInv_empty : ShopInv ShopDb.empty :=
   ⟨fun _ _ h => by simp [ShopDb.empty, EmptyCollection.emptyCollection, TableMap.get_empty] at h,
    fun _ _ h => by simp [ShopDb.empty, EmptyCollection.emptyCollection, TableMap.get_empty] at h⟩
-
-/-- `AllKeyed ∧ Charged` holds in every database the store reaches across every sequence of
-router and worker commits. -/
-theorem charged_store_always (config : Config) :
-    (DbM.Store.spec (allCmdHandler config) ShopDb.empty).Invariant (fun w => ShopInv w.db) :=
-  DbM.Store.invariant shopInv_empty (allCmdHandler_preserves config)
-
-/-- Every raw database the store reaches, running every router and worker command as SQL, stores a
-`ShopDb` satisfying `AllKeyed ∧ Charged`. -/
-theorem charged_sql_always (config : Config) :
-    (DbM.Store.sqlSpec (allCmdHandler config) (Db.Db.empty ShopDb.schema)).Invariant
-      (fun w => ∃ db : ShopDb, Tables.Rep db w.db ∧ ShopInv db) :=
-  DbM.Store.invariant_sql ShopDb.rep_empty shopInv_empty (allCmdHandler_preserves config)
 
 /-! ## The jobs of the charges table are kept -/
 

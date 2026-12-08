@@ -21,8 +21,8 @@ universe u v
 - Fails closed at startup if any two mounted endpoints share a name (`Router.duplicateNames`).
 - Routes each request once in `behind.forward` (zero triple routing) and runs its program as
   `Db.Program.Of.fold`, as `Loopback` and `Check.Service` do: IO only answers each ask.
-- DB `.query`, `.watch`, `.txn`, and WS `.onConnect`/`.query`/`.txn` execute directly on the
-  core's `EffectDriver` with zero blocking offload hop.
+- DB `.query`, `.watch`, and `.txn` execute directly on the core's `EffectDriver` with zero
+  blocking offload hop.
 - `.offload` operations (crypto, large CSPRNG, pooled outbound HTTP via `Client.Pool`, `Ext`) run
   off the core, tracked in one per-core `inFlight` cancel table; a live token is minted inline.
 - Gate `504` timeout invokes BOTH `driver.cancel id` (firing PostgreSQL `CancelRequest`) and any
@@ -47,14 +47,12 @@ def App.serveBackend {Q : Type → Type u} {Cmd : Type → Type v}
     let prevArrive := config.arrive
     let prevArrives := config.arrives
     let prevMetrics := config.ops.metrics
-    let upgradeOpt : Option Upgrade :=
-      some ({ wants := Effect.isWsUpgrade, config := opts.wsConfig : WebSocket.Server }.upgrade)
     let hasLive := liveRunner.isSome
     let streams (r : Request) : Bool :=
       (hasLive && r.method == .get && r.path == Live.streamPath)
         || (match router.findEndpoint r with
           | some (_, .done (.stream ..)) | some (_, .done (.streamPull ..)) => true
-          | some (_, .done (.response _)) | some (_, .done (.ws ..))
+          | some (_, .done (.response _))
           | some (_, .query ..) | some (_, .watch ..) | some (_, .txn ..) | some (_, .call ..)
           | some (_, .offload ..) | none => false)
         || match prevStreams with | some f => f r | none => false
@@ -129,18 +127,16 @@ def App.serveBackend {Q : Type → Type u} {Cmd : Type → Type v}
       | .ok t => discard <| IO.wait t
       | .error _ => pure ()
     let startCores :=
-      serveDispatch dispatch (config := cfg) (upgrade := upgradeOpt) fun wakeStream => do
+      serveDispatch dispatch (config := cfg) fun wakeStream => do
         if let some runner := liveRunner then runner.attachWake wakeStream
         return fun place => do
           let backendSt ← backend.openCore place.toLoopPlace
           let driver := backend.driver backendSt
           let topRl ← IO.mkRef ({} : RateLimit.Table String)
           let subRls ← IO.mkRef ({} : Std.HashMap String (RateLimit.Table String))
-          let wsStates ← IO.mkRef ({} : Std.HashMap ReqId EffectWsHandlers)
           -- Single per-core in-flight table: maps each active `ReqId` to its current cancel hook
           -- (default `pure ()` while on-loop, replaced by offload cancel while offloaded).
           let inFlight ← IO.mkRef ({} : Std.HashMap ReqId (BaseIO Unit))
-          let wsCallSeq ← IO.mkRef ((place.index + 1) * Cores.idSpan - 1)
           let finishReq (id : ReqId) (resp : Response) : BaseIO Unit := do
             inFlight.modify (·.erase id)
             place.answer (id, resp)
@@ -150,41 +146,8 @@ def App.serveBackend {Q : Type → Type u} {Cmd : Type → Type v}
               | .ok s => s
               | .error _ => 0
             return { now_ms := now, seed }
-          let pushMsg (sockId : ReqId) : WebSocket.Message → BaseIO Unit
-            | .text s => place.push sockId (.text s)
-            | .binary b => place.push sockId (.binary b)
-          let wsCall (sock : WsSocket) (sockId corrId : ReqId)
-              (start : ReqId → Moment → (List WebSocket.Message → BaseIO Unit) → BaseIO Unit) :
-              BaseIO Unit := do
-            let now ← place.now_ms
-            if ← sock.calls.modifyGet (Effect.WsCalls.admit sock.gate now · corrId) then
-              let callId ← wsCallSeq.modifyGet fun n => (n, n - 1)
-              sock.driverIds.modify (·.insert corrId callId)
-              start callId (← nextMoment) fun msgs => do
-                -- A result of a call that expired is not the result of a later call under its id.
-                if (← sock.driverIds.get)[corrId]? == some callId then
-                  sock.driverIds.modify (·.erase corrId)
-                  if ← sock.calls.modifyGet (·.complete corrId) then
-                    for m in msgs do pushMsg sockId m
-            else pushMsg sockId (Effect.wsBusy corrId)
-          let wsExpire (sock : WsSocket) (now_ms : Nat) : BaseIO Unit := do
-            for corrId in ← sock.calls.modifyGet (·.expire now_ms) do
-              if let some callId ← sock.driverIds.modifyGet fun m => (m[corrId]?, m.erase corrId) then
-                driver.cancel callId
-          let runWsActions (sock : WsSocket) (sockId : ReqId)
-              (actions : List (Effect.WsAction Q Cmd E)) : BaseIO Unit := do
-            for a in actions do
-              match a with
-              | .send m => pushMsg sockId m
-              | .close code reason => place.push sockId (.close code reason)
-              | .query corrId q onRes =>
-                wsCall sock sockId corrId fun callId mom done =>
-                  driver.query callId mom q fun res => done (onRes res)
-              | .txn corrId c onRes =>
-                wsCall sock sockId corrId fun callId mom done =>
-                  driver.txn callId mom c fun res => done (onRes res)
           let finishResult (id : ReqId) (req : Request) :
-              Effect.RouteResult Q Cmd Ext E → BaseIO Unit
+              Effect.RouteResult Ext → BaseIO Unit
             | .response resp => finishReq id resp
             -- `Conn` writes a stream only for a request it handed on by its head (`streams`).
             | .stream status headers chunks => do
@@ -199,37 +162,6 @@ def App.serveBackend {Q : Type → Type u} {Cmd : Type → Type v}
                 streamPullers.modify (·.insert id puller)
                 finishReq id (Response.stream status headers)
               else finishReq id (Response.text "a request read whole cannot be answered by a pulled stream\n" 500)
-            | .ws handler post => do
-              unless Effect.isWsUpgrade req do
-                return ← finishReq id (Effect.wsUpgradeRequired post)
-              let mom ← nextMoment
-              driver.query id mom handler.onConnect fun outcome => do
-                if ← inFlight.modifyGet fun m => (m.contains id, m.erase id) then
-                  match Effect.wsConnectOutcome post outcome with
-                  | .error resp => place.answer (id, resp)
-                  | .ok initState =>
-                    -- Take state out of `stRef` on each message so `rc = 1` enables in-place updates of `S`.
-                    let stRef ← IO.mkRef (some initState)
-                    let sock : WsSocket :=
-                      { gate := handler.gate, calls := ← IO.mkRef {}, driverIds := ← IO.mkRef {} }
-                    let handlers : EffectWsHandlers := {
-                      onMsg := fun m => do
-                        let cur? ← stRef.modifyGet fun s => (s, none)
-                        match cur? with
-                        | none => pure ()
-                        | some st =>
-                          let (st', actions) := handler.onMessage st m
-                          stRef.set (some st')
-                          runWsActions sock id actions
-                      onClose := do
-                        let cur? ← stRef.modifyGet fun s => (s, none)
-                        match cur? with
-                        | none => pure ()
-                        | some st => runWsActions sock id (handler.onDisconnect st)
-                      expire := wsExpire sock }
-                    wsStates.modify (·.insert id handlers)
-                    place.answer (id, Effect.wsAcceptResponse handler post)
-                    runWsActions sock id (handler.onOpen initState)
           let runOffload (id : ReqId) (req : Request) {γ : Type} (op : Effect.OffloadOp Ext γ)
               (onDone : γ → BaseIO Unit) : BaseIO Unit := do
             let outRef ← IO.mkRef (none : Option γ)
@@ -272,7 +204,7 @@ def App.serveBackend {Q : Type → Type u} {Cmd : Type → Type v}
             | _, .offload (.httpCall r), k => runOffload id req (.httpCall r) k
             | _, .offload (.ext op), k => runOffload id req (.ext op) k
           let stepEff (id : ReqId) (req : Request)
-              (p : Effect.RouteProgram Q Cmd Ext E (Effect.RouteResult Q Cmd Ext E)) : BaseIO Unit :=
+              (p : Effect.RouteProgram Q Cmd Ext E (Effect.RouteResult Ext)) : BaseIO Unit :=
             p.fold (finishResult id req) (answer id req)
           return {
             forward := fun (id, req) => do
@@ -304,34 +236,12 @@ def App.serveBackend {Q : Type → Type u} {Cmd : Type → Type v}
               inFlight.modify (·.insert id (pure ()))
               stepEff id req routed.eff
               return true
-            onUpgrade := fun sockId msg reply => do
-              match msg with
-              | .text s =>
-                match (← wsStates.get)[sockId]? with
-                | none => reply (.text "no such socket\n" 400)
-                | some hs =>
-                  reply .taken
-                  hs.onMsg (.text s)
-              | .binary b =>
-                match (← wsStates.get)[sockId]? with
-                | none => reply (.text "no such socket\n" 400)
-                | some hs =>
-                  reply .taken
-                  hs.onMsg (.binary b)
-              | .closed _ =>
-                let hs? ← wsStates.modifyGet fun m => (m[sockId]?, m.erase sockId)
-                if let some hs := hs? then hs.onClose
-                reply .taken
             ready := driver.ready
-            tick := do
-              driver.tick
-              let now ← place.now_ms
-              for (_, hs) in ← wsStates.get do hs.expire now
+            tick := driver.tick
             wakeAt := driver.wakeAt
             stop := do
               let all ← inFlight.modifyGet fun m => (m.toList, {})
               for (_, fn) in all do fn
-              wsStates.set {}
               driver.stop
             cancel := fun id => do
               driver.cancel id

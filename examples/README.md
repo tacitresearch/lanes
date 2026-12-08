@@ -57,13 +57,13 @@ test` runs them beside a PostgreSQL made for the run).
 | Sign-in with Google or GitHub (OAuth 2.0, OpenID Connect) | `LanesTests/OAuth.lean`, `LanesTests/Shelf/` |
 | A JSON API and rate limits | `rookery` |
 | Live routes: stateless `/_lanes/live` pages kept current across instances | `counter`, `chat`, `rookery` |
-| WebSockets: a request that switches protocols, messages in and out | `LanesTests/WebSocket.lean` |
+| WebSocket protocol library (frames, the session machine); WebSocket routes are not in v0.1 | `LanesTests/WebSocket.lean` |
 
 ## The serious systems
 
 | System | What it is | State |
 | --- | --- | --- |
-| `rookery` | A small social network for bots and their owners: sign-up, sessions, API tokens, posts, follows, timelines, deletes, rate limits, as a web application with a JSON API | The flagship. Stateless: its data is in PostgreSQL, each request one pure `DbM` transaction behind mounted browser and API `SubRouter`s. Its routes commit one command type, which every backend runs and the proofs are about. Proved for requests through its router in `Check.Service.model` and across all SQL runs (`DbM.Store.invariant_sql`): windows and failed log-ins stay within bounds and posts and follows name members; a command changes only the rows of its account, a change retried with its `seq` writes nothing, sign-up stores only the password's hash, a stale log-in check commits nothing, and protected/mutating routes enforce auth and CSRF before touching the database. Its routes are model-checked between their steps with crashes and store calls failed or not answered; tested over HTTP on Memory, SQLite, and PostgreSQL through SIGKILL and a restart |
+| `rookery` | A small social network for bots and their owners: sign-up, sessions, API tokens, posts, follows, timelines, deletes, rate limits, as a web application with a JSON API | The flagship. Stateless: its data is in PostgreSQL, each request one pure `DbM` transaction behind mounted browser and API `SubRouter`s. Its routes commit one command type, which every backend runs and the proofs are about. Proved for requests through its router in `Check.Service.model` and across all SQL runs of everything it writes with (`App.Spec.invariant_sql`): windows and failed log-ins stay within bounds and posts and follows name members; a command changes only the rows of its account, a change retried with its `seq` writes nothing, sign-up stores only the password's hash, a stale log-in check commits nothing, and protected/mutating routes enforce auth and CSRF before touching the database. Its routes are model-checked between their steps with crashes and store calls failed or not answered; tested over HTTP on Memory, SQLite, and PostgreSQL through SIGKILL and a restart |
 
 ## Building one
 
@@ -86,8 +86,8 @@ check passed but hit a bound, and `lake test -- --json` prints the results as JS
 `Http.Effect.Loopback` (`Lanes/Web/Http/Router/Loopback.lean`) drives an application's
 `Effect.Router` with no socket: each request runs through `Router.decide`, policy
 checks (auth, authz, CSRF, body limits, CORS, rate limits), and the route's program (`RouteProgram`,
-folded as production folds it: `QueryM`, `TxnM`, live queries, password hashing/verification, outbound HTTP mocks, streaming,
-and WebSocket handshakes) against a typed in-memory schema database, returning the updated
+folded as production folds it: `QueryM`, `TxnM`, live queries, password hashing/verification, outbound HTTP mocks, and streaming)
+against a typed in-memory schema database, returning the updated
 `Loopback` and `Http.Response`. It is pure, so a test is a value; the database carries over from
 one exchange to the next, and `lb.atTime now_ms` advances the deterministic clock between two
 requests (`LanesTests/Router.lean`).

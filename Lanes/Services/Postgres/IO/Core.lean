@@ -33,8 +33,9 @@ structure Source where
 abbrev DbMCore.Line := DbMCore.LineOf Tls.Session
 
 /-- Per-core PostgreSQL `DbM` driver running `QueryM`, `watchQuery`, and `TxnM` directly on the
-HTTP core's `Loop` with zero offload hops, sharing `pool.budget`, `HostBook`, `Wire`, 1-RTT
-`both` pipelining, lazy `freshId`, `lanes_announced`, and Gate `504` `CancelRequest`. -/
+HTTP core's `Loop` with zero offload hops, on its own slice of the pool's connections
+(`corePool`), sharing `HostBook`, `Wire`, 1-RTT `both` pipelining, lazy `freshId`,
+`lanes_announced`, and Gate `504` `CancelRequest`. -/
 structure DbMCore where
   pool : Pool
   source : Option Source
@@ -51,7 +52,6 @@ structure DbMCore where
   sockets : IO.Ref (Std.HashMap UInt32 Nat)
   cancels : IO.Ref (Std.HashMap UInt32 Wire.Cancel)
   opening : IO.Ref (List Nat)
-  deferredOpens : IO.Ref Nat
   clients : IO.Ref (Std.HashMap Nat (DbMCore.Want × Nat))
   fresh : IO.Ref Nat
   retries : IO.Ref (Array (Nat × DbMCore.Todo))
@@ -107,22 +107,13 @@ private def closeSocket (core : DbMCore) (sock : UInt32) : BaseIO Unit := do
   core.sockets.modify (·.erase sock)
   core.place.close sock
 
-private def releaseLineBudget (core : DbMCore) (line : Line) : BaseIO Line := do
-  if line.wire.budgetHeld then
-    core.pool.budget.release
-    return { line with wire := { line.wire with budgetHeld := false } }
-  return line
-
 private def fireCancel (core : DbMCore) (line : Line) : BaseIO Unit := do
   if let some bytes := line.wire.conn.cancelBytes then
     if let some c ← Wire.startCancel core.place.watch line.wire.peerAddr line.wire.peerPort bytes (← core.place.now_ms) then
       core.cancels.modify (·.insert c.socket c)
 
-private def checkinAndMaybeShed (core : DbMCore) (id : Nat) (reusable : Bool) : BaseIO Unit := do
-  let ok ← if reusable then do
-      if ← core.pool.budget.takeShed then pure false else pure true
-    else pure false
-  core.push (.pool (.checkin id ok))
+private def checkin (core : DbMCore) (id : Nat) (reusable : Bool) : BaseIO Unit :=
+  core.push (.pool (.checkin id reusable))
 
 /-- Try to obtain a lazy `freshId` without a wire round-trip (from `job.rstate` memo or
 `core.supply`). Fails closed (`.error none`) when `core.source = none`. -/
@@ -162,7 +153,7 @@ private partial def advanceOnLine (core : DbMCore) (id : Nat) (line : Line) (job
         .done (.error "freshId requires a configured Postgres.Typed.Source") (pure ())
       handleSignals core id { wire := w', use := .attempt job failStep false num } moreSigs
   | .done attempt deliver => do
-    core.checkinAndMaybeShed id line.wire.conn.reusable
+    core.checkin id line.wire.conn.reusable
     core.push (.ended job attempt deliver)
     return { line with use := .idle }
 
@@ -182,7 +173,7 @@ private partial def handleSignals (core : DbMCore) (id : Nat) (line : Line) (sig
       | .ids job _ onId awaited =>
         if replied == awaited then
           line := { line with use := .idle }
-          core.checkinAndMaybeShed id line.wire.conn.reusable
+          core.checkin id line.wire.conn.reusable
           match core.source, Sql.rowsOf reply with
           | some src, some r =>
             match Sql.Sequence.fetched r with
@@ -216,16 +207,14 @@ private partial def handleSignals (core : DbMCore) (id : Nat) (line : Line) (sig
         if replied == awaited then
           line := { line with use := .idle }
           core.pruning.set false
-          core.checkinAndMaybeShed id line.wire.conn.reusable
+          core.checkin id line.wire.conn.reusable
     | .failed why =>
       if let some w := why then core.lastFailure.set (some w)
       if line.use matches .prune _ then line := { line with use := .idle }; core.pruning.set false
-      line ← core.releaseLineBudget line
       if ← core.opening.modifyGet fun l => (l.contains id, l.erase id) then
         core.push (.pool .failed)
     | .closed _ =>
       if line.use matches .prune _ then line := { line with use := .idle }; core.pruning.set false
-      line ← core.releaseLineBudget line
       core.push (.pool (.checkin id false))
   return line
 
@@ -238,29 +227,23 @@ private def runSignals (core : DbMCore) (id : Nat) (line : Line) (sigs : Array W
 def keep (core : DbMCore) (id : Nat) (line : Line) : BaseIO Unit := do
   unless line.wire.closed && !line.wire.opened do core.putLine id line
 
-private def open_ (core : DbMCore) (retry : Bool := false) : BaseIO Unit := do
-  if ← core.pool.budget.tryAcquire (requestShed := !retry) then
-    let cfg := core.pool.cfg
-    match ← Wire.dialPlan core.place.watch (core.closeSocket) (← core.place.now_ms) cfg core.hosts cfg.dialPlan true with
-    | none =>
-      core.pool.budget.release
-      core.push (.pool .failed)
-    | some (w, initActs) =>
-      let id ← core.number
-      core.sockets.modify (·.insert w.socket id)
-      core.opening.modify (id :: ·)
-      let (w', sigs) ← Wire.run core.place.watch (core.closeSocket) core.place.now_ms
-        cfg core.trusted core.hosts w initActs
-      core.keep id (← core.runSignals id { wire := w' } sigs)
-  else
-    core.deferredOpens.modify (· + 1)
+private def open_ (core : DbMCore) : BaseIO Unit := do
+  let cfg := core.pool.cfg
+  match ← Wire.dialPlan core.place.watch (core.closeSocket) (← core.place.now_ms) cfg core.hosts cfg.dialPlan with
+  | none => core.push (.pool .failed)
+  | some (w, initActs) =>
+    let id ← core.number
+    core.sockets.modify (·.insert w.socket id)
+    core.opening.modify (id :: ·)
+    let (w', sigs) ← Wire.run core.place.watch (core.closeSocket) core.place.now_ms
+      cfg core.trusted core.hosts w initActs
+    core.keep id (← core.runSignals id { wire := w' } sigs)
 
 private def drop (core : DbMCore) (id : Nat) : BaseIO Unit := do
   if let some line ← core.takeLine id then
     let (w', _) ← Wire.tell core.place.watch (core.closeSocket) core.place.now_ms
       core.pool.cfg core.trusted core.hosts { line.wire with opened := false } .stop
-    let w' ← Wire.shutSocket (core.closeSocket) w'
-    discard <| core.releaseLineBudget { line with wire := w' }
+    discard <| Wire.shutSocket (core.closeSocket) w'
 
 def submit (core : DbMCore) (id : Nat) (request : Request) (use : Nat → Use) : BaseIO Bool := do
   let some line ← core.takeLine id | return false
@@ -297,7 +280,7 @@ def pooled (core : DbMCore) (event : Lanes.Pool.Event) : BaseIO Unit := do
     (actions, state)
   for action in actions do
     match action with
-    | .connect => core.open_ false
+    | .connect => core.open_
     | .give client conn =>
       match ← core.clients.modifyGet fun m => (m[client]?, m.erase client) with
       | some (want, _) =>
@@ -312,7 +295,7 @@ def pooled (core : DbMCore) (event : Lanes.Pool.Event) : BaseIO Unit := do
         unless sent do
           core.push (.pool (.checkin conn false))
           core.refused want
-      | none => core.checkinAndMaybeShed conn true
+      | none => core.checkin conn true
     | .refuse client _ =>
       if let some (want, _) ← core.clients.modifyGet fun m => (m[client]?, m.erase client) then
         core.refused want
@@ -420,9 +403,6 @@ def txn {S E R : Type} [Tables S] (core : DbMCore) (liveTables : List String) (r
 def tick (core : DbMCore) : BaseIO Unit := do
   let now ← core.place.now_ms
   for (sock, flags) in ← core.moreReadable.modifyGet fun a => (a, #[]) do core.ready sock flags
-  for _ in [0:(← core.deferredOpens.modifyGet fun n => (n, 0))] do core.open_ true
-  for connId in (← core.poolState.get).idle do
-    if ← core.pool.budget.takeShed then core.pooled (.shed connId)
   for sock in DbMCore.collectStaleCancels now (← core.cancels.get) do
     core.cancels.modify (·.erase sock)
     core.place.close sock
@@ -443,8 +423,7 @@ def tick (core : DbMCore) : BaseIO Unit := do
 def wakeAt (core : DbMCore) : BaseIO (Option Nat) := do
   let now ← core.place.now_ms
   if !(← core.moreReadable.get).isEmpty then return some now
-  let deferredAt := if (← core.deferredOpens.get) > 0 then some (now + 10) else none
-  let due := [nextRetryAt (← core.retries.get), deferredAt,
+  let due := [nextRetryAt (← core.retries.get),
     nextDeadline core.pool.cfg (← core.clients.get) (← core.lines.get)]
   return due.foldl (fun earliest at_ =>
     match earliest, at_ with
@@ -469,8 +448,6 @@ def stop (core : DbMCore) : BaseIO Unit := do
     job.onFinalFailure res
   core.clients.set {}
   core.push (.pool .close)
-  let deferred ← core.deferredOpens.modifyGet fun n => (n, 0)
-  for _ in [0:deferred] do core.push (.pool .failed)
   let opening ← core.opening.modifyGet fun xs => (xs, [])
   for _ in opening do core.push (.pool .failed)
   core.drain
@@ -480,10 +457,9 @@ def stop (core : DbMCore) : BaseIO Unit := do
   core.todo.set #[]; core.retries.set #[]
   core.hosts.release
 
-def openOnPlace (pool : Pool) (source : Option Source) (counts : Option Counts)
-    (flowCfg : CallFlow.Config) (checkout_ms : Nat)
+def openOnPlace (pool : Pool) (policy : Lanes.Pool.Config) (source : Option Source)
+    (counts : Option Counts) (flowCfg : CallFlow.Config) (checkout_ms : Nat)
     (announced_max : Nat) (place : LoopPlace) : IO DbMCore := do
-  let policy := DbMCore.corePolicy pool.policy place.cores
   let cfg := pool.cfg
   let trusted ← if cfg.sslmode == .disable then pure none else some <$> Tls.Trusted.load cfg.trust
   let hosts ← HostBook.acquire pool.resolvers cfg
@@ -491,7 +467,7 @@ def openOnPlace (pool : Pool) (source : Option Source) (counts : Option Counts)
     pool, source, flowCfg, checkout_ms, announced_max, place, hosts, trusted, policy
     counts := ← counts.mapM (·.part)
     poolState := ← IO.mkRef {}, lines := ← IO.mkRef {}, sockets := ← IO.mkRef {}
-    cancels := ← IO.mkRef {}, opening := ← IO.mkRef [], deferredOpens := ← IO.mkRef 0
+    cancels := ← IO.mkRef {}, opening := ← IO.mkRef []
     clients := ← IO.mkRef {}, fresh := ← IO.mkRef 0, retries := ← IO.mkRef #[]
     supply := ← IO.mkRef {}, todo := ← IO.mkRef #[], moreReadable := ← IO.mkRef #[]
     announcedWrites := ← IO.mkRef 0, pruning := ← IO.mkRef false, lastFailure := ← IO.mkRef none }
@@ -505,10 +481,15 @@ structure Runner where
   private nextId : IO.Ref Nat
   private task : Task (Except IO.Error Unit)
   private failure : IO.Ref (Option Closing)
+  private lines : IO.Ref (Std.HashMap Nat Line)
 
-def Runner.start (pool : Pool) (source : Option Source := none) (counts : Option Counts := none)
-    (flowCfg : CallFlow.Config := {}) (checkout_ms : Nat := 10000)
+/-- Start a runner on `runner_max` of the pool's connections (`runnerPool`); refused when
+`runner_max` is 0 or more than the pool's `max`. -/
+def Runner.start (pool : Pool) (runner_max : Nat) (source : Option Source := none)
+    (counts : Option Counts := none) (flowCfg : CallFlow.Config := {}) (checkout_ms : Nat := 10000)
     (announced_max : Nat := Live.announced_max) : IO Runner := do
+  if let some why := sliceProblem pool.policy.max runner_max 0 then
+    throw (IO.userError s!"lanes: PostgreSQL: {why}")
   let loopFd ← Loop.new
   if loopFd == Loop.failed then throw (IO.userError "DbMCore.Runner: Loop.new failed")
   let pair ← Loop.pipe
@@ -526,7 +507,8 @@ def Runner.start (pool : Pool) (source : Option Source := none) (counts : Option
     now_ms := IO.monoMsNow
     wall_ms := do match ← Clock.wallMs.toBaseIO with | .ok t => pure t | .error _ => pure 0
     offloadCancellable := fun _ tell => do tell .refused; return pure () }
-  let core ← match ← (openOnPlace pool source counts flowCfg checkout_ms announced_max place).toBaseIO with
+  let core ← match ← (openOnPlace pool (runnerPool pool.policy runner_max) source counts flowCfg
+      checkout_ms announced_max place).toBaseIO with
     | .ok c => pure c
     | .error e =>
       Loop.close pipeRead; Loop.close pipeWrite; Loop.close loopFd
@@ -547,13 +529,11 @@ def Runner.start (pool : Pool) (source : Option Source := none) (counts : Option
         Loop.close loopFd
         break
       core.tick
-      let hasIdle := !(← core.poolState.get).idle.isEmpty
       let waitMs : UInt32 ← match ← core.wakeAt with
-        | none => pure (if hasIdle then 20 else 5000)
+        | none => pure 5000
         | some due =>
           let now ← IO.monoMsNow
-          let cap := if hasIdle then 20 else 1000
-          pure (CallFlow.clampUInt32 (if due ≤ now then 0 else min (due - now) cap))
+          pure (CallFlow.clampUInt32 (if due ≤ now then 0 else min (due - now) 1000))
       events ← Loop.wait loopFd events waitMs
       for i in [0:events.size / 8] do
         let ev := Loop.event events i.toUSize
@@ -566,7 +546,8 @@ def Runner.start (pool : Pool) (source : Option Source := none) (counts : Option
           core.ready sock flags
           core.drain
   let task ← IO.asTask run (prio := .dedicated)
-  return { pending, stopped, waker := pipeWrite, nextId, task, failure := core.lastFailure }
+  return { pending, stopped, waker := pipeWrite, nextId, task, failure := core.lastFailure
+           lines := core.lines }
 
 def Runner.stop (r : Runner) : BaseIO Unit := do
   if ← r.stopped.modifyGet fun was => (was, true) then return
@@ -575,6 +556,9 @@ def Runner.stop (r : Runner) : BaseIO Unit := do
 
 /-- Why the last connection that failed to open closed, if one has. -/
 def Runner.lastFailure (r : Runner) : BaseIO (Option Closing) := r.failure.get
+
+/-- The runner's connections, open or being opened, as its thread last left them. -/
+def Runner.connections (r : Runner) : BaseIO Nat := return (← r.lines.get).size
 
 /-- Hand `act` to the runner's thread and wait for its outcome. A call given no `moment` is
 given one read now. -/
@@ -617,13 +601,17 @@ end DbMCore
 
 /-- The store on each core's loop: `QueryM S E`, `watchQuery` and `TxnM S E` with the kind it
 is counted under, with no offload thread. -/
-def onCores (S E : Type) [Tables S] (pool : Pool) (source : Option Source := none)
+def onCores (S E : Type) [Tables S] (pool : Pool) (runner_max : Nat) (source : Option Source := none)
     (counts : Option Counts := none) (liveTables : List String := [])
     (flowCfg : CallFlow.Config := {}) (checkout_ms : Nat := 10000)
     (announced_max : Nat := Live.announced_max) :
     Db.EffectBackend (QueryM S E) (fun R => String × TxnM S E R) E where
   State := DbMCore
-  openCore := DbMCore.openOnPlace pool source counts flowCfg checkout_ms announced_max
+  openCore := fun place => do
+    if let some why := sliceProblem pool.policy.max runner_max place.cores then
+      throw (IO.userError s!"lanes: PostgreSQL: {why}")
+    DbMCore.openOnPlace pool (corePool pool.policy runner_max place.cores place.index) source
+      counts flowCfg checkout_ms announced_max place
   driver := fun core => {
     query := fun id moment q onDone => core.query liveTables id moment q onDone
     watchQuery := some fun id moment q onDone => core.watchQuery liveTables id moment q onDone

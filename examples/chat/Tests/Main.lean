@@ -1,4 +1,4 @@
-import Chat.Serve
+import Chat.Web
 import Lanes.Services.Postgres
 import Lanes.Testing
 import Tests.Service
@@ -21,6 +21,11 @@ def text (r : Http.Response) : String := (String.fromUTF8? r.body).getD ""
 def shows (haystack needle : String) : Bool := (haystack.splitOn needle).length > 1
 
 def testOrigin : String := "http://127.0.0.1:8080"
+
+def serve (store : Db.Store ChatDb ChatError) (keys : List Auth.Signer)
+    (announcements : Db.Announcements) (config : Http.ServerConfig) : IO Http.Running :=
+  App.start spec (Web.router testOrigin) store config
+    { live := { keys }, announcements := some announcements }
 
 def front : List (String × Bool) :=
   let lb0 := Http.Loopback.ofSchema (Web.router testOrigin) cmdHandler.run ChatDb.empty
@@ -121,7 +126,7 @@ def servedInMemory : IO (List (String × Bool)) := do
   let .ok () ← db.declareSchema ChatDb.schema
     | return [("chat: memory schema declared", false)]
   let server ← serve (db.store ChatDb ChatError liveTables) [key]
-    { listen := db.listen } { port := 0, cores := 1, poll_ms := 20 } testOrigin
+    { listen := db.listen } { port := 0, cores := 1, poll_ms := 20 }
   let port := server.port
   IO.sleep 100
   let home0 ← get port []
@@ -165,7 +170,7 @@ def onPostgres : IO (List (String × Bool)) := do
       Lanes.block db.close
       return none
     let server ← serve (db.store ChatDb ChatError liveTables) [key]
-      { listen := db.listen } { port := 0, cores := 1, poll_ms := 20 } testOrigin
+      { listen := db.listen } { port := 0, cores := 1, poll_ms := 20 }
     return some (server.port, do server.stop; db.close)
   let instA ← startInstance
   let instB ← startInstance

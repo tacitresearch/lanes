@@ -103,8 +103,7 @@ def ServerConfig.perCoreMaxPending (config : ServerConfig) (cores : Nat) : Nat :
   if config.gate.maxPending == 0 then 0
   else min config.gate.maxPending (max (max 1 config.gateMinPerCore) (config.gate.maxPending / max 1 cores))
 
-def ServerConfig.conn (config : ServerConfig) (upgrades : Option (Request → Bool)) :
-    Conn.Config where
+def ServerConfig.conn (config : ServerConfig) : Conn.Config where
   limits := { config.limits with body_max := config.maxBodyBytes }
   inflight_max := config.inflight_max
   idle_ms := config.idle_ms
@@ -116,7 +115,6 @@ def ServerConfig.conn (config : ServerConfig) (upgrades : Option (Request → Bo
   part_max := config.part_max
   poll_ms := config.poll_ms
   heartbeat_ms := config.heartbeat_ms
-  upgrades
 
 /-- Clamp `n` to the maximum `UInt32` value (`0xffffffff`) instead of wrapping modulo 2^32. -/
 def clampUInt32 (n : Nat) : UInt32 :=

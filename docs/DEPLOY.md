@@ -33,9 +33,9 @@ run's number at a later one.
 
 ## Finished jobs and idempotency keys are pruned periodically
 
-A worker's round claims and finishes, and `Keys.onceM` only adds. To bound table growth, run
-`Db.Pruner.start` (`Lanes/Db/IO/Prune.lean`) beside the server with `PruneTask.jobs` and
-`PruneTask.keys`:
+A worker's round claims and finishes, and `Keys.onceM` only adds. To bound table growth, list
+`PruneTask.jobs` and `PruneTask.keys` in the application's `App.Spec.prunes`; `App.run` runs them
+on `Db.Pruner.start` (`Lanes/Db/IO/Prune.lean`) beside the server:
 
 - `Queue.pruneTerminalBeforeM ref cutoff_ms` deletes the jobs done, failed or cancelled whose
   `due_ms` is before `cutoff_ms`, and no pending job.
@@ -44,7 +44,10 @@ A worker's round claims and finishes, and `Keys.onceM` only adds. To bound table
   longer than a client retries.
 - Prune a jobs table only when no invariant needs its finished rows. `examples/payments` keeps
   every charge row, since each order has its charge, and prunes only its keys
-  (`Shop.Serve.pruneTasks`, kept by `Shop.pruneTasks_keep`).
+  (`Shop.Serve.pruneTasks`, kept by `Shop.pruneTasks_keep`). A charge row cannot go with its
+  order either: the order's id could then be placed and charged again.
+- A prune task is a transaction of the application's `App.Spec`, so `App.Spec.invariant_sql`
+  asks that it keep the invariant beside every command and worker transaction.
 
 `Db.Pruner.start` is crash-only (holds no durable state in memory) and runs each task in its own
 `SERIALIZABLE` transaction on `interval_ms` with `cutoff_ms = now_ms - retention_ms`.
@@ -201,20 +204,27 @@ value is never shown. `Environment.describe setup` lists the variables, each wit
 ## Cores, processes and connections to PostgreSQL
 
 - **On the loops** (every application `Http.serve` serves), one process uses the
-  CPUs it is given: a loop a core, at most as many loops as the pool has connections
-  (`Pool.Config.max`, 10 by default), each pinned to one CPU. Give two processes on one machine
-  different CPUs (`taskset`, or a container's CPU set).
+  CPUs it is given: a loop a core (`ServerConfig.cores`, or every CPU when `0`), each pinned to
+  one CPU. Give two processes on one machine different CPUs (`taskset`, or a container's CPU set).
 - **SQLite** is served on the loops, each attempt on one of the server's offload threads
   (`ServerConfig.offloadThreads`, 1 by default): give it as many as queries should run at once.
 - The process says which on standard error at its start: `lanes: serving on 8 loops`, and if
   the store's calls run on offload threads, why.
-- **Connections**: a `Postgres.Database` enforces `Pool.Config.max` across the whole process via a
-  shared `Postgres.Budget` (`Lanes/Services/Postgres/IO/Engine.lean`), shared by all per-core HTTP
-  loops (`Lanes/Services/Postgres/IO/Core.lean`) and the database's own runner (one `Loop` thread
-  started by `Postgres.Database.open`, used by migrations, live-route polling, and by
-  `Db.Store.txn` and `Db.Store.query`, which jobs workers call). Each process opens at most `Pool.Config.max` connections;
-  keep `processes × Pool.Config.max` under PostgreSQL's `max_connections` (100 by
-  default), with room for whatever else connects.
+- **Connections**: a `Postgres.Database` opens at most `Pool.Config.max` connections (10 by
+  default), split once at start, with no connection moving between holders afterwards:
+  - The database's runner holds `Database.Config.runner_max` (1 by default). It is one `Loop`
+    thread started by `Postgres.Database.open`, used by migrations, the live poller, jobs workers,
+    and every `Db.Store.txn` and `Db.Store.query` called off the HTTP cores.
+  - Each of `cores` HTTP loops holds `(max - runner_max) / cores`, and the first
+    `(max - runner_max) % cores` loops one more (`Typed.coreSlice`, adding up to `max` by
+    `Typed.slices_sum`).
+  - `Database.open` refuses a `runner_max` of 0 or above `max`, and the server refuses to start
+    when `max < runner_max + cores`, saying so (`Typed.sliceProblem`). With `cores := 0` on a
+    machine of many CPUs, raise `max` or set `ServerConfig.cores`.
+  - A loop whose slice is busy makes a call wait for it (`waiting_max / cores` calls at most,
+    each for `checkout_ms`), even while another loop has a connection idle.
+  - Keep `processes × Pool.Config.max` under PostgreSQL's `max_connections` (100 by default),
+    with room for whatever else connects, such as a live listener's connection.
 - PostgreSQL is reached directly on the loops in the clear or with TLS, at an address or a name
   (refreshed every `Client.Config.resolve_ms` off the loops, sharing one resolver thread per host),
   including multi-host failover and `targetSessionAttrs`.

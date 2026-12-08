@@ -8,7 +8,7 @@ Status: **checked: model plus oracle**.
   settings, which source wins and what the client refuses (`Settings.lean`), and the typed store's
   SQL (`Sql.lean`), and the scripts of requests that migrate, check the schema, and run raw
   read-only queries (`Script.lean`). IO, which only
-  performs: `IO/Engine.lean` (`Loop`-backed transport, process-wide `Budget`, HA multi-host
+  performs: `IO/Engine.lean` (`Loop`-backed transport, HA multi-host
   failover with `targetSessionAttrs`, `CancelRequest`), the one typed store driver `IO/Core.lean`
   (`DbM` with 1-RTT pipelining and `Script` jobs, on HTTP core loops via `Typed.onCores` or on
   the runner a `Database` owns), and `IO/Database.lean`, `Postgres.Database`: PostgreSQL as the store an

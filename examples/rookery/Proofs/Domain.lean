@@ -471,14 +471,14 @@ theorem api_reused (n : String) (seq : Int64) (op op' : Action) (hne : op'.text 
     (apiKeysCodec.onceM (keyOf n seq) op'.text body' .reusedSeq).run m' ids' i₂ db' = .error .reusedSeq :=
   apiKeysCodec.onceM_mismatch (keyOf n seq) op.text op'.text hne body body' .reusedSeq .reusedSeq m m' ids ids' i i' i₂ h
 
-/-! ## Whole-program SQL simulation (`DbM.Store.invariant_sql`) -/
+/-! ## Whole-program SQL simulation (`App.Spec.invariant_sql`) -/
 
-/-- Every raw database the store reaches, running every command of `cmdHandler` as SQL, stores a
-`Valid` `RookeryDb`. -/
+/-- Every raw database the store reaches, running as SQL every transaction rookery writes with
+(`spec`), stores a `Valid` `RookeryDb`. -/
 theorem social_invariant_sql :
-    (DbM.Store.sqlSpec (cmdHandler config) (Db.Db.empty RookeryDb.schema)).Invariant
+    (DbM.Store.sqlSpec (spec config).alphabet (Db.Db.empty RookeryDb.schema)).Invariant
       (fun w => ∃ s : RookeryDb, Tables.Rep s w.db ∧ Valid config s) :=
-  DbM.Store.invariant_sql RookeryDb.rep_empty (valid_empty config)
-    (cmdHandler_preserves_valid config)
+  App.Spec.invariant_sql RookeryDb.rep_empty (valid_empty config)
+    (.of_commands rfl rfl (cmdHandler_preserves_valid config))
 
 end Rookery

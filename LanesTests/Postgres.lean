@@ -312,21 +312,16 @@ def replyTests : List (String × Bool) :=
       let decoded := Sql.replySqlOp (E := String) (A := Unit) op (.rows { columns := ["id", "name"], rows := [[some "7", some "alice"]], tag := "SELECT 1" })
       st == { sql := "SELECT id, name FROM t WHERE id > $1", params := [some "5"], prepare := true }
         && (match decoded with | .ok (.rows [[.text "7", .text "alice"]]) => true | _ => false)),
-    ("postgres: BudgetState.tryAcquire caps wantShed at cap and ignores retry inflation",
-      let b0 : BudgetState Unit := { openCount := 2, wantShed := 0 }
-      let (ok1, b1) := BudgetState.tryAcquire 2 none b0 true
-      let (ok2, b2) := BudgetState.tryAcquire 2 none b1 true
-      let (ok3, b3) := BudgetState.tryAcquire 2 none b2 true
-      let (okRetry, bRetry) := BudgetState.tryAcquire 2 none b0 false
-      let (_, bRel) := BudgetState.release 2 b3
-      !ok1 && !ok2 && !ok3 && b1.wantShed == 1 && b2.wantShed == 2 && b3.wantShed == 2
-        && !okRetry && bRetry.wantShed == 0
-        && bRel.openCount == 1 && bRel.wantShed == 1),
+    ("postgres: a pool of 10 with a runner of 1 gives 4 cores 3, 2, 2 and 2, and is refused for 10 cores or a runner of 0",
+      (List.range 4).map (Typed.coreSlice 10 1 4) == [3, 2, 2, 2]
+        && Typed.sliceProblem 10 1 9 == none && (Typed.sliceProblem 10 1 10).isSome
+        && (Typed.sliceProblem 10 0 0).isSome && (Typed.sliceProblem 1 2 0).isSome
+        && Typed.sliceProblem 1 1 0 == none),
     ("postgres: a dial past its deadline is slow and its connection, told `.deadline`, asks to close: failed with no target left, dialled again with one; a request is slow at its own deadline, an idle or closed connection never; the loop wakes at the first deadline",
       let dial : Wire.LineOf Unit := {
         socket := 1, peerAddr := .empty, peerPort := 5432
         target := { host := "127.0.0.1", port := 5432, password := none }, want := .any, dialRest := []
-        cfg := cfg, conn := {}, since_ms := 100, budgetHeld := false }
+        cfg := cfg, conn := {}, since_ms := 100 }
       let next : TargetSessionAttrs × Target := (.any, { host := "127.0.0.2", port := 5432, password := none })
       let client : Client.Config :=
         { host := "127.0.0.1", conn := cfg, timeout_ms := 3000, connectTimeout_ms := some 500 }

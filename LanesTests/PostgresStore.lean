@@ -107,10 +107,12 @@ def sql (text : String) : Script Reply :=
 def other (cfg : Client.Config) : IO Oracle.Service.Wire :=
   Oracle.Service.Wire.connect cfg.host cfg.port
 
-/-- A database on `pool`, its calls tried as `flow` says. -/
+/-- A database on `pool`, its runner holding all of its connections, its calls tried as `flow`
+says. -/
 def openOn (pool : Pool) (source : Option Typed.Source := none) (counts : Option Counts := none)
     (flow : CallFlow.Config := {}) (checkout_ms : Nat := 10000) : IO Database :=
-  Database.open { pool, source, counts, checkout_ms, attempts_max := flow.attempts_max,
+  Database.open { pool, runner_max := pool.policy.max, source, counts, checkout_ms,
+                  attempts_max := flow.attempts_max,
                   backoff_ms := flow.backoff_ms, backoffMax_ms := flow.backoffMax_ms }
 
 /-- How long the other transaction stays prepared: less than the driver's first waits together. -/
@@ -186,7 +188,7 @@ def unsent : Async (List (String × Bool)) := do
   let db ← openOn pool (counts := some counts) (checkout_ms := 500)
   let r1 ← db.run "all" (pure (5 : Int64) : TxnM PgStoreDb String Int64)
   let r2 ← db.run "all" (DbM.abort "no" : TxnM PgStoreDb String Int64)
-  let empty := (← pool.openConnections) == 0
+  let empty := (← db.connections) == 0
   db.close
   return [("postgres store: a transaction with no operation is answered without a connection, and counted",
     [r1, r2] == [.ok 5, .aborted "no"] && empty
@@ -304,7 +306,7 @@ def widgetSeq : Sql.Sequence := { name := "lanes_widget_ids", block := 4 }
 including `updateWhere`, duplicate-col `SetClause`, `LIKE`/`ILIKE` `ESCAPE ''`, typed abort `E`,
 `RETURNING`, `= ANY`, tuple keyset scan, aggregates, non-deadlocking
 `freshId` refill with `Pool.Config.max = 1`, standalone read-only `RawQuery`, `bytea_output=hex`,
-`pg_constraint` FK verification, and `Budget`. -/
+`pg_constraint` FK verification, and the runner's slice. -/
 def dbmLive (cfg : Client.Config) : Async (List (String × Bool)) := do
   let pool ← Pool.new cfg { max := 2, waiting_max := 8 }
   let src : Typed.Source := ⟨widgetSeq⟩
@@ -492,7 +494,7 @@ def dbmLive (cfg : Client.Config) : Async (List (String × Bool)) := do
   conc.close
   let freshConcOk := idOuts.all (fun o => o matches .ok _)
     && allConcIds.length == 80 && allConcIds.eraseDups.length == 80 && allConcIds.all (0 < ·)
-  -- 8. Strict process-wide Budget (`Pool.Config.max = 2`) under 4 concurrent queries.
+  -- 8. The runner's slice (`runner_max = Pool.Config.max = 2`) under 4 concurrent queries.
   let maxSeen ← IO.mkRef 0
   let slowQ : RawQuery WidgetDb String Int64 :=
     { tables := []
@@ -502,11 +504,11 @@ def dbmLive (cfg : Client.Config) : Async (List (String × Bool)) := do
       spec := fun _ => .ok 1 }
   let tasks ← (List.range 4).mapM fun _ => (do
     let r ← db.runRawQuery slowQ "conc"
-    let cur ← pool.openConnections
+    let cur ← db.connections
     maxSeen.modify (max · cur)
     return r).asTask
   let concRes ← tasks.mapM fun t => Std.Async.await t
-  let openedEnd ← pool.openConnections
+  let openedEnd ← db.connections
   let peak := max (← maxSeen.get) openedEnd
   let budgetOk := concRes.all (· == .ok 1) && peak ≤ 2
   db.close
@@ -525,7 +527,7 @@ def dbmLive (cfg : Client.Config) : Async (List (String × Bool)) := do
       freshRefillOk),
     ("postgres dbm: concurrent freshId calls across block boundaries produce distinct positive IDs",
       freshConcOk),
-    ("postgres dbm: unified Pool Budget strictly caps concurrent connections at Pool.Config.max",
+    ("postgres dbm: the runner opens at most runner_max connections under concurrent calls",
       budgetOk) ]
 
 def live : IO (List (String × Bool)) := do

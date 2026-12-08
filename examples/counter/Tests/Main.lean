@@ -166,11 +166,8 @@ def inMemory : IO (List (String × Bool)) := do
     { live := liveOpts, announcements := some { listen := mem.listen }, metrics := counts.metrics }
   let server : Http.ServerConfig :=
     { port := 0, cores := 1, poll_ms := 20, ops := { metricsPath := some "/metrics" } }
-  let missingOrigin ← Http.App.start Web.router store (cmdHandler config).run server
   let badPg ← postgresConfig "port=notanumber"
-  let .ok running ← Http.App.start Web.router store (cmdHandler config).run server
-      (origin := some testOrigin) (opts := opts)
-    | return [("counter: memory server starts", false)]
+  let running ← App.start (spec config) (Web.router testOrigin) store server (opts := opts)
   let port := running.port
   IO.sleep 100
   -- Two-tab test: Tab 1 loads `GET /` with its live region, Tab 2 watches `/_lanes/live`,
@@ -212,9 +209,8 @@ def inMemory : IO (List (String × Bool)) := do
     | .error ps => !ps.isEmpty
   let freshMem ← Db.Memory.Database.new
   discard <| freshMem.declareSchema CounterDb.schema
-  let .ok fresh ← Http.App.start Web.router (freshMem.store CounterDb CounterError liveTables)
-      (cmdHandler config).run server (origin := some testOrigin)
-    | return [("counter: fresh memory server starts", false)]
+  let fresh ← App.start (spec config) (Web.router testOrigin)
+      (freshMem.store CounterDb CounterError liveTables) server
   let lost ← fetch fresh.port .get ["count"]
   Lanes.block fresh.stop
   -- Direct `App.run` tests: `--memory`, `sqlite:`, and error exits.
@@ -222,22 +218,22 @@ def inMemory : IO (List (String × Bool)) := do
     { host := "127.0.0.1", origin := some testOrigin, idle_ms := 10000, drain_ms := 1000,
       database := db?, liveKey := none }
   let appRunMemOk ← IO.mkRef false
-  let memExit ← App.run "counter" CounterDb.schema Web.router (cmdHandler config)
+  let memExit ← App.run "counter" CounterDb.schema (spec config) Web.router
     ["--memory", "0"] (envOverride := some (baseEnv none))
     (waitForStop := some fun srv => do
       IO.sleep 50
       let r ← fetch srv.port .post ["increment"] [("origin", testOrigin)]
       appRunMemOk.set (r.status == 200 && shows (text r) "Count: 1")
       Lanes.block srv.stop)
-  let appRunNoStore ← App.run "counter" CounterDb.schema Web.router (cmdHandler config)
+  let appRunNoStore ← App.run "counter" CounterDb.schema (spec config) Web.router
     [] (envOverride := some (baseEnv none))
-  let appRunBadPort ← App.run "counter" CounterDb.schema Web.router (cmdHandler config)
+  let appRunBadPort ← App.run "counter" CounterDb.schema (spec config) Web.router
     ["--memory", "99999"] (envOverride := some (baseEnv none))
   let sqSuffix ← Random.randomUInt64
   let sqPath := s!"/tmp/counter_apprun_{sqSuffix}.db"
   let appRunSqOk ← IO.mkRef false
   let sqExit ← try
-    App.run "counter" CounterDb.schema Web.router (cmdHandler config)
+    App.run "counter" CounterDb.schema (spec config) Web.router
       ["0"] (sqlite := some (Sqlite.App.backend CounterDb.schema))
       (envOverride := some (baseEnv (some (Secret.mk s!"sqlite:{sqPath}"))))
       (waitForStop := some fun srv => do
@@ -249,8 +245,8 @@ def inMemory : IO (List (String × Bool)) := do
     for p in [sqPath, sqPath ++ "-wal", sqPath ++ "-shm"] do
       if ← System.FilePath.pathExists p then IO.FS.removeFile p
   return [
-    ("counter: Http.App.start refuses ephemeral port 0 without an explicit origin",
-      missingOrigin matches .error _
+    ("counter: Http.App.defaultOrigin refuses ephemeral port 0 without an explicit origin",
+      Http.App.defaultOrigin server none matches .error _
         && (Http.App.defaultOrigin { host := "127.0.0.1", port := 8080 } none matches .ok "http://127.0.0.1:8080")),
     ("counter: postgresConfig returns .error on malformed conninfo instead of throwing",
       badPg matches .error _),
@@ -283,9 +279,8 @@ def parity : IO (List (String × Bool)) := do
   let mem ← Db.Memory.Database.new
   let .ok () ← mem.declareSchema CounterDb.schema
     | return [("counter: parity schema declared", false)]
-  let .ok running ← Http.App.start Web.router (mem.store CounterDb CounterError liveTables)
-      (cmdHandler config).run { port := 0, cores := 1 } (origin := some testOrigin)
-    | return [("counter: parity server starts", false)]
+  let running ← App.start (spec config) (Web.router testOrigin)
+      (mem.store CounterDb CounterError liveTables) { port := 0, cores := 1 }
   let lb := Http.Loopback.ofSchema (Web.router testOrigin) (cmdHandler config).run CounterDb.empty
   let apart ← Testing.parity lb running.port parityRequests
   Lanes.block running.stop
@@ -306,9 +301,8 @@ def onSqlite : IO (List (String × Bool)) := do
       sq1.close; cleanup
       return [(s!"counter: sqlite prepareSchema: {ps1}", false)]
     let server : Http.ServerConfig := { port := 0, cores := 1, poll_ms := 20 }
-    let .ok srv1 ← Http.App.start Web.router (sq1.store CounterDb CounterError liveTables)
-        (cmdHandler config).run server (origin := some testOrigin)
-      | do sq1.close; cleanup; return [("counter: sqlite server starts", false)]
+    let srv1 ← App.start (spec config) (Web.router testOrigin)
+        (sq1.store CounterDb CounterError liveTables) server
     let r1 ← fetch srv1.port .post ["increment"] [("origin", testOrigin)]
     let r2 ← fetch srv1.port .post ["increment"] [("origin", testOrigin)]
     let r3 ← fetch srv1.port .post ["increment"] [("origin", testOrigin)]
@@ -317,9 +311,8 @@ def onSqlite : IO (List (String × Bool)) := do
     sq1.close
     let sq2 ← Sqlite.Database.open path sqliteMigrations
     let ps2 ← (sq2.prepareSchema CounterDb.schema).block
-    let .ok srv2 ← Http.App.start Web.router (sq2.store CounterDb CounterError liveTables)
-        (cmdHandler config).run server (origin := some testOrigin)
-      | do sq2.close; cleanup; return [("counter: sqlite restart server starts", false)]
+    let srv2 ← App.start (spec config) (Web.router testOrigin)
+        (sq2.store CounterDb CounterError liveTables) server
     let kept ← fetch srv2.port .get ["count"]
     Lanes.block srv2.stop
     sq2.close
@@ -335,10 +328,10 @@ def onSqlite : IO (List (String × Bool)) := do
 /-! ## Live `App.serve` on PostgreSQL + 2-instance stateless live query test -/
 
 def onPostgres : IO (List (String × Bool)) := do
-  let some spec ← IO.getEnv "LANES_POSTGRES"
+  let some addr ← IO.getEnv "LANES_POSTGRES"
     | return ← Lanes.Testing.skip "counter on PostgreSQL" .postgres
-  if spec.isEmpty then return ← Lanes.Testing.skip "counter on PostgreSQL" .postgres
-  let .ok pg ← postgresConfig spec
+  if addr.isEmpty then return ← Lanes.Testing.skip "counter on PostgreSQL" .postgres
+  let .ok pg ← postgresConfig addr
     | return [("LANES_POSTGRES is host:port, URI, or conninfo", false)]
   let resetErrs ← (Postgres.Database.once pg (Postgres.Typed.reset CounterDb.schema (postgresMigrations.map (·.1)))).block
   unless resetErrs.isEmpty do
@@ -364,16 +357,12 @@ def onPostgres : IO (List (String × Bool)) := do
     { keys := [⟨0, Hmac.Key.of sharedLiveKey⟩], recheck_ms := 600000 }
   let serverCfg : Http.ServerConfig :=
     { port := 0, cores := 1, poll_ms := 20, ops := { metricsPath := some "/metrics" } }
-  let .ok srvA ← Http.App.start Web.router (dbA.store CounterDb CounterError liveTables)
-      (cmdHandler config).run serverCfg (origin := some testOrigin)
+  let srvA ← App.start (spec config) (Web.router testOrigin)
+      (dbA.store CounterDb CounterError liveTables) serverCfg
       (opts := { live := liveOpts, announcements := some { listen := dbA.listen }, metrics := countsA.metrics })
-    | do Lanes.block dbA.close; Lanes.block dbB.close; return [("counter: instance A starts", false)]
-  let .ok srvB ← Http.App.start Web.router (dbB.store CounterDb CounterError liveTables)
-      (cmdHandler config).run serverCfg (origin := some testOrigin)
+  let srvB ← App.start (spec config) (Web.router testOrigin)
+      (dbB.store CounterDb CounterError liveTables) serverCfg
       (opts := { live := liveOpts, announcements := some { listen := dbB.listen } })
-    | do
-      Lanes.block srvA.stop; Lanes.block dbA.close; Lanes.block dbB.close
-      return [("counter: instance B starts", false)]
   let (liveOk, inc2, inc3, afterB, metricsText) ←
     try
       IO.sleep 300
@@ -416,9 +405,8 @@ def onPostgres : IO (List (String × Bool)) := do
   Lanes.block dbDrift.close
   -- Restart persistence: a brand-new instance reads Count: 2 from PostgreSQL.
   let dbC ← Postgres.Database.open { pool := ← Postgres.Pool.new pg, migrations := postgresMigrations }
-  let .ok srvC ← Http.App.start Web.router (dbC.store CounterDb CounterError liveTables)
-      (cmdHandler config).run serverCfg (origin := some testOrigin)
-    | do Lanes.block dbC.close; return [("counter: restart instance C starts", false)]
+  let srvC ← App.start (spec config) (Web.router testOrigin)
+      (dbC.store CounterDb CounterError liveTables) serverCfg
   let kept ←
     try fetch srvC.port .get ["count"]
     finally

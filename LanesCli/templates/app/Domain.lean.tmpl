@@ -4,7 +4,7 @@ import Lanes
 # Counter domain
 
 Typed schema (`lanes_data schema`), pure `QueryM` / `TxnM` operations with typed domain aborts
-(`CounterError`), the commands the store runs (`Cmd`, `cmdHandler`), and the `Within` invariant.
+(`CounterError`), the commands the store runs (`Cmd`, `cmdHandler`, `spec`), and the `Within` invariant.
 Pure: no IO, no HTTP/HTML, and no theorems.
 -/
 
@@ -53,6 +53,10 @@ lanes_data inductive Cmd : Type → Type where
 def cmdHandler (config : Config) : CmdHandler CounterDb CounterError Cmd where
   run
     | .increment => incrementTxn config
+
+/-- Everything the application writes with: its commands, and no worker or prune task. -/
+def spec (config : Config) : App.Spec CounterDb CounterError Cmd where
+  handler := cmdHandler config
 
 /-- Every count in `CounterDb` is between zero and the limit. -/
 abbrev Within (config : Config) (db : CounterDb) : Prop :=

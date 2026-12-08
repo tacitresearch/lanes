@@ -52,12 +52,63 @@ def resetStatements (schema : Schema) (names : List String) (sequences : List Sq
   let forget := names.map fun n => (s!"DELETE FROM {Sql.migrationsTable} WHERE name = $1", [some n])
   drops ++ [(Sql.migrationsCreate, [])] ++ forget
 
+/-! ## Each core's slice of the pool -/
+
+/-- The connections of core `index` of `cores`: what `max` leaves after the runner's
+`runner_max`, split evenly, rounded down, the first `(max - runner_max) % cores` cores one more
+each. -/
+def coreSlice (max runner_max cores index : Nat) : Nat :=
+  (max - runner_max) / cores + if index < (max - runner_max) % cores then 1 else 0
+
+/-- Why the pool's `max` cannot be split between the runner's `runner_max` and `cores` HTTP
+cores with at least one connection each, if it cannot. -/
+def sliceProblem (max runner_max cores : Nat) : Option String :=
+  if runner_max = 0 then some "runner_max is 0: the database's runner needs a connection"
+  else if max < runner_max + cores then
+    some s!"Pool.Config.max is {max}: the runner's {runner_max} and one for each of {cores} cores \
+      need {runner_max + cores}; raise max or lower ServerConfig.cores"
+  else none
+
+/-- The pool of core `index` of `cores`: its slice of `max`, and its share of `waiting_max`. -/
+def corePool (policy : Lanes.Pool.Config) (runner_max cores index : Nat) : Lanes.Pool.Config :=
+  { max := coreSlice policy.max runner_max cores index
+    waiting_max := Nat.max 1 (policy.waiting_max / cores) }
+
+/-- The pool of the database's runner: `runner_max` connections, and all of `waiting_max`. -/
+def runnerPool (policy : Lanes.Pool.Config) (runner_max : Nat) : Lanes.Pool.Config :=
+  { max := runner_max, waiting_max := policy.waiting_max }
+
+private theorem sum_slices (q r : Nat) : ∀ k : Nat,
+    ((List.range k).map fun i => q + if i < r then 1 else 0).sum = k * q + min k r
+  | 0 => by simp
+  | k + 1 => by
+    rw [List.range_succ, List.map_append, List.sum_append, sum_slices q r k]
+    simp only [List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, Nat.succ_mul]
+    split <;> omega
+
+/-- The runner's connections and every core's add up to the pool's `max`. -/
+theorem slices_sum (max runner_max cores : Nat) (hcores : 0 < cores) (hrunner : runner_max ≤ max) :
+    runner_max + ((List.range cores).map (coreSlice max runner_max cores)).sum = max := by
+  have h := sum_slices ((max - runner_max) / cores) ((max - runner_max) % cores) cores
+  unfold coreSlice
+  rw [h, Nat.min_eq_right (Nat.le_of_lt (Nat.mod_lt _ hcores)), Nat.div_add_mod]
+  omega
+
+/-- A pool that `sliceProblem` passes gives every core a connection. -/
+theorem coreSlice_pos {max runner_max cores : Nat} (hcores : 0 < cores)
+    (h : sliceProblem max runner_max cores = none) (index : Nat) :
+    0 < coreSlice max runner_max cores index := by
+  simp only [sliceProblem] at h
+  split at h
+  · cases h
+  split at h
+  · cases h
+  have : 1 ≤ (max - runner_max) / cores := (Nat.le_div_iff_mul_le (by omega)).mpr (by omega)
+  simp only [coreSlice]; omega
+
 /-! ## Type-erased on-loop `DbMCore` state (`Type 0` so one core drives polymorphic `QueryM`/`TxnM`) -/
 
 namespace DbMCore
-
-def corePolicy (policy : Lanes.Pool.Config) (cores : Nat) : Lanes.Pool.Config :=
-  { max := max 1 policy.max, waiting_max := max 1 (policy.waiting_max / cores) }
 
 def collectStaleCancels (now : Nat) (cancels : Std.HashMap UInt32 Wire.Cancel) : List UInt32 :=
   cancels.fold (init := []) fun acc sock c =>

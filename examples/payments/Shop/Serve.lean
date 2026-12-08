@@ -1,25 +1,10 @@
 import Shop.Web
 
-/-! Serving the shop: its router on the per-core loops, and its charge worker beside it. This file only performs. -/
+/-! Everything the shop writes with (`spec`), and how its charge worker asks Stripe. This file only performs. -/
 
 namespace Shop.Serve
 
 open Lanes Lanes.Http Lanes.Db Std.Async
-
-structure Deployment where
-  config : Config := {}
-  web : Web.Settings
-  stripe : Stripe.Account
-  server : ServerConfig
-  http : Client.Config := {}
-  poll_ms : Nat := 1000
-
-/-- A running shop: the server's port, and how to stop the server and the worker. -/
-structure Running where
-  port : UInt16
-  stop : Async Unit
-  /-- Serve until SIGTERM or SIGINT, wait `drain_ms` for the requests in flight, and stop. -/
-  stopOnSignal : (drain_ms : Nat) → Async Unit
 
 /-- Makes the payment `c` under `key`: what Stripe answered, or `none` when there is no answer
 by the deadline, and the payment may have been made. -/
@@ -48,28 +33,13 @@ every order keeps its charge (`Charged`). -/
 def pruneTasks (config : Config) : List (Db.PruneTask ShopDb ShopError) :=
   [Db.PruneTask.keys Shop.placed (name := "prune.placed") (retention_ms := config.key_ms)]
 
-/-- Start the charge worker (`Shop.worker`) and the pruner of `pruneTasks` on `store`, returning
-their stop action (for `Lanes.App.run`'s `around` hook). -/
-def startWorkers (config : Config) (stripe : Stripe.Account) (http : Client.Config := {})
-    (poll_ms : Nat := 1000) (store : Db.Store ShopDb ShopError) : IO (IO Unit) := do
-  let worker ← (Db.Worker.start config.jobs (Shop.worker config) store
-    (stripePerform config stripe http) poll_ms).block
-  let pruner ← Db.Pruner.start store (pruneTasks config)
-  return do Lanes.block pruner.stop; Lanes.block worker.stop
-
-/-- Start the router, the charge worker (`Shop.worker`), and the pruner of `pruneTasks` on `store`. -/
-def start (store : Db.Store ShopDb ShopError) (d : Deployment) : Async Running := do
-  let worker ← Db.Worker.start d.config.jobs (Shop.worker d.config) store
-    (stripePerform d.config d.stripe d.http) d.poll_ms
-  let pruner ← Db.Pruner.start store (pruneTasks d.config)
-  try
-    let server ← Http.serve (Http.App.serve (Web.router d.config d.web) store
-      cmdHandler.run) d.server
-    return { port := server.port, stop := do pruner.stop; worker.stop; server.stop
-             stopOnSignal := fun drain_ms => do server.stopOnSignal drain_ms; pruner.stop; worker.stop }
-  catch e =>
-    pruner.stop
-    worker.stop
-    throw e
+/-- Everything the shop writes with: its router's commands, its charge worker, whose attempts
+make payments at Stripe, and the tasks of its pruner. -/
+def spec (config : Config) (stripe : Stripe.Account) (http : Client.Config := {})
+    (poll_ms : Nat := 1000) : App.Spec ShopDb ShopError ShopCmd where
+  handler := cmdHandler
+  workers := [{ W := Charge, A := Stripe.Answer, queue := charges, lease := config.lease
+                onEnd := onChargeFinished config, call := stripePerform config stripe http, poll_ms }]
+  prunes := pruneTasks config
 
 end Shop.Serve

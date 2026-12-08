@@ -6,21 +6,22 @@ module
 
 public import Lanes.Web.Http.Gate
 public import Lanes.Web.Http.Stream
-public import Lanes.Web.Http.Upgrade
 public import Lanes.Web.Http.WebSocket
 
 /-!
-A socket's side of the server, as a pure machine the server's loop runs (`Http.Upgrade`).
+A socket's side of a server, as a pure machine a server's loop would run: it is told what happened
+(`Session.Input`) and does what it answers (`Session.Action`). No server runs it: WebSocket routes
+are not in v0.1 (`docs/CLAIMS.md`).
 
-A request that `Server.wants` opens a socket: its head is handed to the system, and the system
-answers it `accept` (or anything else, which refuses it). The session checks the handshake
+A request that opens a socket has its head handed to the system, and the system answers it
+`accept` (or anything else, which refuses it). The session checks the handshake
 (`check`) when it starts. From then on the socket is known by the id its head entered with:
 
-- each message received is delivered to the system (`Upgrade.Action.deliver`); the system answers
+- each message received is delivered to the system (`Session.Action.deliver`); the system answers
   it `Response.taken` once it has taken it, and the next is delivered only then. `503` offers it
   again later; any other refusal closes the socket.
-- the system sends with typed pushes to the socket's id (`Upgrade.Event.push`).
-- when the socket ends, however it ends, the system is told once (`Upgrade.Incoming.closed`), and
+- the system sends with typed pushes to the socket's id (`Session.Input.push`).
+- when the socket ends, however it ends, the system is told once (`Session.Incoming.closed`), and
   answers it as it answers a message.
 
 The session answers pings, pings a peer that has been quiet, closes one that stays quiet, waits a
@@ -50,6 +51,46 @@ def accept (protocol : Option String := none) : Response :=
 /-! ### A socket's side of the server -/
 
 namespace Session
+
+/-- What the system sends the socket. -/
+inductive Push where
+  | text (s : String)
+  | binary (b : ByteArray)
+  | close (code : Nat) (reason : String)
+  deriving DecidableEq, Repr
+
+/-- What the session delivers to the system. -/
+inductive Incoming where
+  | text (s : String)
+  | binary (b : ByteArray)
+  | closed (code : Nat)
+  deriving DecidableEq, Repr
+
+inductive Input where
+  /-- The connection is the session's, with the bytes read after the head. -/
+  | attached (rest : ByteArray)
+  | received (bytes : ByteArray)
+  /-- The peer sends no more. -/
+  | ended
+  /-- The socket failed, or the connection closed before it was handed over. -/
+  | broken
+  /-- Everything written has been sent. -/
+  | sent
+  | tick
+  /-- The server is stopping. -/
+  | stop
+  /-- The system's answer to what `deliver` handed it as `index`. -/
+  | answered (index : Nat) (response : Response)
+  | push (payload : Push)
+  deriving Repr
+
+inductive Action where
+  | write (bytes : ByteArray)
+  /-- Deliver a message to the system; answered via `answered index`. -/
+  | deliver (index : Nat) (msg : Incoming)
+  /-- Close the socket, once what was written is sent. -/
+  | close
+  deriving Repr
 
 /-- Every limit is explicit. -/
 structure Config where
@@ -221,7 +262,7 @@ def answered (now_ms index : Nat) (r : Response) (s : Session) : Session :=
   | none => s
 
 /-- What the system sends: a message, or a close whose code a server may send. -/
-def push (now_ms : Nat) (p : Http.Upgrade.Push) (s : Session) : Session :=
+def push (now_ms : Nat) (p : Session.Push) (s : Session) : Session :=
   match p with
   | .text t => sendMessage cfg (.text t) s
   | .binary b => sendMessage cfg (.binary b) s
@@ -239,18 +280,18 @@ def tick (now_ms : Nat) (s : Session) : Session :=
     { s with outbox := s.outbox ++ Conn.frameBytes .ping .empty, pinged := true }
   else s
 
-def _root_.Lanes.WebSocket.Message.push : Message → Http.Upgrade.Push
+def _root_.Lanes.WebSocket.Message.push : Message → Session.Push
   | .text s => .text s
   | .binary b => .binary b
 
-def askToIncoming : Ask → Http.Upgrade.Incoming
+def askToIncoming : Ask → Session.Incoming
   | .message (.text s) => .text s
   | .message (.binary b) => .binary b
   | .closed code => .closed code
 
 /-- Deliver the system the next thing, if none is with it: a message received, or, once the
 socket has ended and every message is delivered, that it has ended. -/
-def offer (now_ms : Nat) (s : Session) : Session × List Http.Upgrade.Action :=
+def offer (now_ms : Nat) (s : Session) : Session × List Session.Action :=
   match s.asked with
   | some (k, ask) =>
     if s.again.any (· ≤ now_ms) then ({ s with again := none }, [.deliver k (askToIncoming ask)])
@@ -267,7 +308,7 @@ def offer (now_ms : Nat) (s : Session) : Session × List Http.Upgrade.Action :=
     | [], none => (s, [])
 
 /-- Write what is waiting, if no write is; once the socket has ended, write it all and close. -/
-def flush (s : Session) : Session × List Http.Upgrade.Action :=
+def flush (s : Session) : Session × List Session.Action :=
   if s.shut then (s, [])
   else if s.ended.isSome then
     ({ s with shut := true, outbox := .empty },
@@ -276,13 +317,13 @@ def flush (s : Session) : Session × List Http.Upgrade.Action :=
     ({ s with outbox := .empty, writing := true }, [.write s.outbox])
   else (s, [])
 
-def advance (now_ms : Nat) (s : Session) : Session × List Http.Upgrade.Action :=
+def advance (now_ms : Nat) (s : Session) : Session × List Session.Action :=
   let (s, asks) := offer now_ms s
   let (s, writes) := flush s
   (s, asks ++ writes)
 
 /-- What the session does about one thing that happened at `now_ms`. -/
-def step (now_ms : Nat) (s : Session) : Http.Upgrade.Event → Session × List Http.Upgrade.Action
+def step (now_ms : Nat) (s : Session) : Session.Input → Session × List Session.Action
   | .attached rest =>
     if s.attached || s.shut then (s, [])
     else
@@ -316,22 +357,5 @@ private def wakeAt (s : Session) : Option Nat :=
 def closed (s : Session) : Bool := s.shut && s.told
 
 end Session
-
-/-- Which requests open a WebSocket, and the limits of the sockets. -/
-structure Server where
-  wants : Request → Bool
-  config : Session.Config := {}
-
-/-- The protocol upgrade handler for per-core WebSocket loops (`Lanes/Web/IO/Router/Serve.lean`). -/
-@[no_expose] def Server.upgrade (ws : Server) : Http.Upgrade where
-  wants := ws.wants
-  State := Session
-  start := Session.start ws.config
-  step := Session.step ws.config
-  wantsInput := Session.wantsInput ws.config
-  room _ := ws.config.read_max
-  wakeAt := Session.wakeAt ws.config
-  unsent s := s.writing
-  closed := Session.closed
 
 end Lanes.WebSocket

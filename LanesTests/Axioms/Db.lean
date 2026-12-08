@@ -404,6 +404,16 @@ import Lanes.Lib.Encoding.Json.PlainSound
 /-- info: 'Lanes.Db.DbM.Store.invariant_sql' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.DbM.Store.invariant_sql
 
+-- Lanes.Db.AppSpecSound
+/-- info: 'Lanes.App.Spec.preserves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.App.Spec.preserves
+
+/-- info: 'Lanes.App.Spec.invariant' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.App.Spec.invariant
+
+/-- info: 'Lanes.App.Spec.invariant_sql' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.App.Spec.invariant_sql
+
 -- Lanes.Db.MemorySound
 /-- info: 'Lanes.Db.Memory.runDbMTracked_runViaSql' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Memory.runDbMTracked_runViaSql
