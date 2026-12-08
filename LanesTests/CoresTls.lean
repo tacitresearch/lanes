@@ -23,7 +23,7 @@ def serveTls (tls : TlsConfig) : IO Running := do
       { port := 0, cores := 2, tls := some tls }
 
 /-- The answer of the store to `abort`, as `LanesTests.CoresLive.router` gives it. -/
-def unknown (answer : Except String Response) : Bool := says answer 504 "unknown\n"
+def unknown (answer : Except Client.Failure Response) : Bool := says answer 504 "unknown\n"
 
 /-- `n` requests for `abort` in one write, the last of which closes. -/
 def batch (n : Nat) : ByteArray :=

@@ -25,7 +25,7 @@ inductive Ask where
   | keys (issuers : List String) (jwks : String) (token : Jose.Compact)
   | users (urls : List String) (read : List Json → Except String Identity) (access : Secret)
 
-def exchanged (source : Source) (answered : Option Response) : Except Refusal Ask :=
+def exchanged (source : Source) (answered : Except Client.Failure Response) : Except Refusal Ask :=
   match tokenAnswer answered with
   | .error why => .error why
   | .ok tokens =>
@@ -53,12 +53,13 @@ def known (settings : Settings) (client : Client) (key : Hmac.Key) (t : Ticket) 
 
 /-- The user API's URL to call next, given the answers so far: none once an answer is refused, or
 when every URL has answered, so a sign-in stops at the first failure. -/
-def next (urls : List String) (answers : List (Option Response)) : Option String :=
+def next (urls : List String) (answers : List (Except Client.Failure Response)) : Option String :=
   match answers.mapM userAnswer with
   | .error _ => none
   | .ok _ => urls[answers.length]?
 
-def told (read : List Json → Except String Identity) (answers : List (Option Response)) :
+def told (read : List Json → Except String Identity)
+    (answers : List (Except Client.Failure Response)) :
     Except Refusal Identity :=
   match answers.mapM userAnswer with
   | .error why => .error why

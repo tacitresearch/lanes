@@ -7,6 +7,7 @@ module
 public import Lanes.Web.Auth.IdToken
 public import Lanes.Web.Auth.Token
 public import Lanes.Web.Http.Cookie
+public import Lanes.Web.Http.Client
 public import Lanes.Lib.Net.Url
 public import Lanes.Data.Secret
 
@@ -498,25 +499,27 @@ def Tokens.read (status : Nat) (body : ByteArray) : Except Refusal Tokens :=
   | _ => .error (.token "not JSON")
 
 /-- What the token endpoint answered, or `none` if it did not. -/
-def tokenAnswer : Option Response → Except Refusal Tokens
-  | none => .error (.token "no answer")
-  | some r => Tokens.read r.status r.body
+def tokenAnswer : Except Client.Failure Response → Except Refusal Tokens
+  | .error why => .error (.token s!"no answer: {why}")
+  | .ok r => Tokens.read r.status r.body
 
 /-- What a user API answered: JSON, with status 200. -/
-def userAnswer : Option Response → Except Refusal Json
-  | none => .error (.userApi "no answer")
-  | some r =>
+def userAnswer : Except Client.Failure Response → Except Refusal Json
+  | .error why => .error (.userApi s!"no answer: {why}")
+  | .ok r =>
     if r.status != 200 then .error (.userApi s!"status {r.status}")
     else match (String.fromUTF8? r.body).map Json.parse with
       | some (.ok j) => .ok j
       | _ => .error (.userApi "not JSON")
 
 /-- The keys a JWK Set's URL answered with, if it answered one. -/
-def keysAnswer : Option Response → Option (List Jose.Jwk)
-  | some r =>
+def keysAnswer : Except Client.Failure Response → Option (List Jose.Jwk)
+  | .ok r =>
     if r.status == 200 then (String.fromUTF8? r.body).bind fun text => (Jose.readKeys text).toOption
     else none
-  | none => none
+  | .error .unwritable | .error (.noAddress _) | .error (.connect _) | .error (.proxyRejected _)
+  | .error (.proxyFailed _) | .error (.tls _) | .error .timedOut | .error .incomplete
+  | .error (.broken _) | .error .poolFull | .error .poolClosed | .error .noConnection => none
 
 /-- A provider's keys, and when they were last fetched. -/
 structure Keys where
@@ -571,9 +574,9 @@ def Keys.claim (all : List (String × Keys)) (settings : Settings) (provider : S
   | .fetch => (.fetch, (provider, held.fetched now_ms none) :: all.filter (·.1 != provider))
 
 def Keys.put (all : List (String × Keys)) (provider : String) (now_ms : Nat)
-    (got : Option Response) : List Jose.Jwk × List (String × Keys) :=
+    (got : Option (List Jose.Jwk)) : List Jose.Jwk × List (String × Keys) :=
   let prev := (all.lookup provider).getD {}
-  let k := prev.fetched now_ms (keysAnswer got)
+  let k := prev.fetched now_ms got
   (k.keys, (provider, k) :: all.filter (·.1 != provider))
 
 /-- After a callback is told to fetch a provider's keys, none is told so within `minRefresh_ms`,

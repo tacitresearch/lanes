@@ -61,7 +61,8 @@ def SignIn.start (config : SignIn.Config) : IO SignIn := do
 namespace SignIn
 
 private def call (config : Client.Config) (requireHttps : Bool) (url : String) (method : Http.Method)
-    (headers : List (String × String)) (body : ByteArray := .empty) : IO (Option Response) := do
+    (headers : List (String × String)) (body : ByteArray := .empty) :
+    IO (Except Client.Failure Response) := do
   let some e := Endpoint.parse url requireHttps | throw (IO.userError s!"sign-in: {url} is not a URL to call")
   let request : Request := {
     method, path := e.path, query := e.query, body
@@ -90,7 +91,7 @@ private def keysFor (s : SignIn) (p : Provider) (jwks : String) (kid : Option St
   | .use keys => return keys
   | .wait promise => return (← IO.wait promise.result?).getD []
   | .fetch promise =>
-    let finish (got : Option Response) : BaseIO (List Jose.Jwk) := do
+    let finish (got : Option (List Jose.Jwk)) : BaseIO (List Jose.Jwk) := do
       let keys ← match ← Clock.wallMs.toBaseIO with
         | .ok fetchedAt =>
           s.keys.modifyGet fun (all, inflight) =>
@@ -105,7 +106,7 @@ private def keysFor (s : SignIn) (p : Provider) (jwks : String) (kid : Option St
     try
       let got ← call s.config.http s.config.secure jwks .get []
       done.set true
-      finish got
+      finish (keysAnswer got)
     finally
       if !(← done.get) then discard <| finish none
 

@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Web.Http.Wire
+public import Lanes.Web.Http.Client
 public import Lanes.Lib.Crypto.Native
 public import Lanes.Lib.Time.Format
 public import Lanes.Data.Secret
@@ -70,9 +71,8 @@ inductive Outcome (A : Type) where
   | sourceFailed
   /-- The client threw: a socket could not be made, or closed. -/
   | clientFailed
-  /-- No answer: none by the deadline, or the client could not make the call (the address, the
-  connection, TLS, a broken answer). -/
-  | unanswered
+  /-- No answer, and why. -/
+  | unanswered (why : Client.Failure)
   | answered (a : A)
   deriving DecidableEq, Repr
 
@@ -83,9 +83,10 @@ def Outcome.ofSource {A : Type} : Except IO.Error (Option Credentials) → Excep
   | .error _ => .error .sourceFailed
 
 /-- The outcome of a call the client made, from what it gave, its answer read by `read`. -/
-def Outcome.ofClient {A : Type} (read : Response → A) : Except IO.Error (Option Response) → Outcome A
-  | .ok (some r) => .answered (read r)
-  | .ok none => .unanswered
+def Outcome.ofClient {A : Type} (read : Response → A) :
+    Except IO.Error (Except Client.Failure Response) → Outcome A
+  | .ok (.ok r) => .answered (read r)
+  | .ok (.error why) => .unanswered why
   | .error _ => .clientFailed
 
 /-- The answer, if there is one; `none` says nothing about whether the call took effect. -/
@@ -94,7 +95,7 @@ def Outcome.answer? {A : Type} : Outcome A → Option A
   | .unsigned => none
   | .sourceFailed => none
   | .clientFailed => none
-  | .unanswered => none
+  | .unanswered _ => none
 
 /-- Where a signature is good, besides its day. -/
 structure Scope where

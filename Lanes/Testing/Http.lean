@@ -211,7 +211,7 @@ open Std Std.Async
 there is none. -/
 def fetch (port : UInt16) (request : Request) (config : Config := {}) (host := "127.0.0.1") :
     IO Response := do
-  match ← (exchangeExplained { host, port, request } config).block with
+  match ← (exchange { host, port, request } config).block with
   | .ok response => return response
   | .error why => throw (IO.userError s!"lanes: no response from {host}:{port} to {request.target}: {why}")
 

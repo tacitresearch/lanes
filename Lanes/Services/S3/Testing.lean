@@ -473,7 +473,7 @@ def Fake.stop (f : Fake) : Async Unit := f.server.close
   let some (path, query) := splitTarget target | return none
   let some c := Client.Call.at origin { method, path, query, headers, body } | return none
   if c.request.target != target then return none
-  try Client.exchange c config catch _ => return none
+  try (·.toOption) <$> Client.exchange c config catch _ => return none
 
 /-- The code of the error S3 answered, or `""`. -/
 def code (r : Option Response) : String := (r.map (errorCode ·.body)).getD ""
@@ -489,6 +489,6 @@ def postForm (url : String) (fields : List (String × String)) (file : ByteArray
   let body := formBody boundary fields filename file
   let headers := [("content-type", s!"multipart/form-data; boundary={boundary}")]
   let some c := Client.Call.at origin { method := .post, path, headers, body } | return none
-  try Client.exchange c config catch _ => return none
+  try (·.toOption) <$> Client.exchange c config catch _ => return none
 
 end Lanes.Testing.S3

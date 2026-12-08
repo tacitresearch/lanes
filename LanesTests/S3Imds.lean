@@ -67,10 +67,12 @@ def unitTests : List (String × Bool) :=
         && ((Flow.token ⟨"t"⟩).next src (.ok { status := 404 }) matches .done _)
         && ((Flow.token ⟨"t"⟩).next src (.ok (ok "a/b")) matches .done _)
         && (Flow.start.next src (.error "no answer") matches .done _)),
-    ("imds: the client's answer is the response, its none no answer by the deadline, and what it throws a call not made",
-      (classify (.ok (some (ok "x")))).toOption.any (·.body == "x".toUTF8)
-        && (match classify (.ok none) with
+    ("imds: the client's answer is the response, its failure why there is none, and what it throws a call not made",
+      (classify (.ok (.ok (ok "x")))).toOption.any (·.body == "x".toUTF8)
+        && (match classify (.ok (.error .timedOut)) with
           | .error why => why == "no answer by the deadline" | .ok _ => false)
+        && (match classify (.ok (.error (.noAddress "imds"))) with
+          | .error why => why == "no address for imds" | .ok _ => false)
         && (match classify (.error (IO.userError "refused")) with
           | .error why => why == "the call could not be made" | .ok _ => false)),
     ("imds: why there is no answer is the flow's result",
