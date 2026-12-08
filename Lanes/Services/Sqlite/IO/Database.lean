@@ -10,6 +10,7 @@ public import Lanes.Lib.Net.IO.Pool
 public import Lanes.Db.CallFlow
 public import Lanes.Db.MigrationText
 public import Lanes.Db.IO.Memory
+public import Lanes.Db.IO.Backend
 
 /-!
 SQLite as the store `main` chooses (`Http.WebStore`): `Sqlite.Database`, on a file or on a
@@ -22,8 +23,8 @@ proved `Lanes.Pool.Runner` (`Lanes/Lib/Net/IO/Pool.lean`).
   `waiting_max`, and bounded `checkoutTimeout_ms` (no unbounded channel waits, no waiting-counter
   leaks, and no deficit deadlocks when a poisoned connection is discarded). On tasks, blocking
   SQLite work runs on Lean's shared task pool (`IO.asTask`) rather than spawning a `.dedicated` OS
-  thread per attempt. On a core's loop it runs synchronously on an offload thread
-  (`Cores.Place.offloadCancellable`). A `:memory:` database keeps one persistent connection so its contents
+  thread per attempt. On a core's loop, and on the database's runner, it runs on an offload
+  thread (`Store.Calls.backend`). A `:memory:` database keeps one persistent connection so its contents
   survive across calls.
 - **`start`** runs, in one `BEGIN IMMEDIATE` transaction, the migrations not yet run, each
   recorded with the hash of its text, and for a database in memory the program's tables not
@@ -99,6 +100,9 @@ structure Database where
   private live : IO.Ref LiveState
   private listeners : IO.Ref (Array (Nat × Std.CloseableChannel Unit))
   private nextListener : IO.Ref Nat
+  /-- The thread of every call off the cores, and where it runs them. -/
+  private runner : Runtime.Runner
+  private offloading : Store.Offloading
 
 namespace Database
 
@@ -141,8 +145,10 @@ def «open» (path : String) (migrations : List (String × String) := []) (count
   let first ← if isMem then
       pure (1 + (← match begin with | some b => pure b | none => Memory.Database.drawBegin).val * Memory.block)
     else pure 1
+  let (runner, offloading) ← Runtime.Runner.start {} (fun place => Store.Offloading.on place) fun _ => {}
   return { path, cfg, migrations, counts, pool, supply := ← IO.mkRef {}, first,
-           live := ← IO.mkRef {}, listeners := ← IO.mkRef #[], nextListener := ← IO.mkRef 0 }
+           live := ← IO.mkRef {}, listeners := ← IO.mkRef #[], nextListener := ← IO.mkRef 0,
+           runner, offloading }
 
 /-- Open a SQLite database with typed `Migration`s (including `Migration.ofOps`), compiling them
 to SQLite SQL in name-sorted order. -/
@@ -273,15 +279,13 @@ private def runNoIdsTxn {α : Type} (db : Database) (t : TxnM Store.IdsDb String
 
 /-- Execute a typed `DbM` program on SQLite with `PRAGMA query_only = ON` on read-only runs,
 lazy retry-memoized `freshId` (`CallFlow.takeId`), conflict retry/backoff, and live announcements. -/
-private def runDbM {eff : Effect} {S E α : Type} [Tables S] (db : Database) (query : Bool) (t : DbM eff S E α)
-    (kind : String) (liveTables : List String) : Async (Outcome E (α × List Span)) := do
+private def runDbM {eff : Effect} {S E α : Type} [Tables S] (db : Database) (query : Bool)
+    (moment : Moment) (t : DbM eff S E α) (kind : String) (liveTables : List String) :
+    Async (Outcome E (α × List Span)) := do
   let ended (outcome : Outcome E (α × List Span)) : BaseIO (Outcome E (α × List Span)) := do
     if let some c := db.counts then c.count kind (Tally.ended outcome)
     return outcome
   if let some c := db.counts then c.count kind Tally.called
-  let moment ← match ← Memory.Database.now.toBaseIO with
-    | .ok m => pure m
-    | .error _ => return ← ended (.failed .unavailable)
   let memo ← IO.mkRef ({} : CallFlow.RetryState)
   let drawOne : BaseIO (Option Int64) := do return (← db.held 1).map Int64.ofNat
   let trackLive := !query && (!liveTables.isEmpty || !(← db.listeners.get).isEmpty)
@@ -322,11 +326,11 @@ private def runDbM {eff : Effect} {S E α : Type} [Tables S] (db : Database) (qu
   ended (.failed .unavailable)
 
 /-- The version is read before `BEGIN DEFERRED`, so the snapshot is at least it. -/
-private def watchQuery {S E α : Type} [Tables S] (db : Database) (q : QueryM S E α)
+private def watchQuery {S E α : Type} [Tables S] (db : Database) (moment : Moment) (q : QueryM S E α)
     (liveTables : List String) (kind : String) : Async (Outcome E (α × Version × List Span)) := do
   let ver := (← db.live.get).commits
   return liveChecked liveTables <|
-    (← db.runDbM true q kind []).map fun (a, spans) => (a, Version.ofCount ver, spans)
+    (← db.runDbM true moment q kind []).map fun (a, spans) => (a, Version.ofCount ver, spans)
 
 /-- Execute a standalone read-only `RawQuery` on SQLite under `PRAGMA query_only = ON`. Kept
 outside `DbM` so raw SQL can never be lifted into a writable `TxnM`. -/
@@ -469,17 +473,19 @@ def prepareSchema (db : Database) (schema : Schema) : Async (List String) := do
 
 /-- Close the database's connection pool so idle handles are released and waiting callers stop. -/
 def close (db : Database) : IO Unit := do
+  db.runner.stop
   match ← db.pool.close.asTask.toBaseIO with
   | .ok t => discard <| IO.wait t
   | .error _ => pure ()
 
 /-- The store on `db`, of the tables `S`: a write to one of `liveTables` is announced. Call
-`db.prepareSchema` before serving. On a core's loop each call runs on an offload thread via
-`Store.offloadBackend`. -/
-def store (db : Database) (S E : Type) [Tables S] (liveTables : List String := []) : Store S E where
-  txn kind t := do return (← db.runDbM false t kind liveTables).map (·.1)
-  query kind q := do return (← db.runDbM true q kind []).map (·.1)
-  watch kind q := db.watchQuery q liveTables kind
+`db.prepareSchema` before serving. -/
+def store (db : Database) (S E : Type) [Tables S] (liveTables : List String := []) : Store S E :=
+  let calls : Store.Calls S E := {
+    txn := fun kind moment t => do return (← db.runDbM false moment t kind liveTables).map (·.1)
+    query := fun kind moment q => do return (← db.runDbM true moment q kind []).map (·.1)
+    watch := fun kind moment q => db.watchQuery moment q liveTables kind }
+  { backend := calls.backend, runner := db.runner, onRunner := calls.offloaded db.offloading }
 
 def announcements (db : Database) : Announcements :=
   { listen := db.listen }

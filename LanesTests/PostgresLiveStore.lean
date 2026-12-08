@@ -108,12 +108,12 @@ def live : IO (List (String × Bool)) := do
   let heard ← IO.mkRef (#[] : Array Heard)
   let stop ← ann.listen fun h => heard.modify (·.push h)
   let listening ← within 5000 do return (← heard.get).size ≥ 1
-  let before ← ((db.store _ _ liveTables).watch "watch" (readQ 1)).block
-  discard <| ((db.store _ _ liveTables).txn "write" (writeTxn 1 "a")).block
+  let before ← ((db.store _ _ liveTables).watch "watch" (← Moment.read) (readQ 1)).block
+  discard <| ((db.store _ _ liveTables).txn "write" (← Moment.read) (writeTxn 1 "a")).block
   let one ← within 5000 do return (← heard.get).size ≥ 2
-  let after ← ((db.store _ _ liveTables).watch "watch" (readQ 1)).block
-  discard <| ((db.store _ _ liveTables).txn "hide" (hideTxn 1)).block
-  discard <| ((db.store _ _ liveTables).txn "many" (manyTxn 60)).block
+  let after ← ((db.store _ _ liveTables).watch "watch" (← Moment.read) (readQ 1)).block
+  discard <| ((db.store _ _ liveTables).txn "hide" (← Moment.read) (hideTxn 1)).block
+  discard <| ((db.store _ _ liveTables).txn "many" (← Moment.read) (manyTxn 60)).block
   let many ← within 5000 do return (← heard.get).size ≥ 3
   IO.sleep 300
   let srv ← Http.serve
@@ -195,10 +195,10 @@ def reader_live : IO (List (String × Bool)) := do
   let stop ← ann.listen fun h => heard.modify (·.push h)
   let started ← within 3000 do return (← heard.get).size ≥ 1
   IO.sleep 350
-  for k in [0:3] do discard <| ((db.store _ _ liveTables).txn "write" (writeTxn (Int64.ofNat (20 + k)) "r")).block
+  for k in [0:3] do discard <| ((db.store _ _ liveTables).txn "write" (← Moment.read) (writeTxn (Int64.ofNat (20 + k)) "r")).block
   let over ← within 3000 do return (← heard.get).size ≥ 2
   IO.sleep 350
-  discard <| ((db.store _ _ liveTables).txn "write" (writeTxn 30 "s")).block
+  discard <| ((db.store _ _ liveTables).txn "write" (← Moment.read) (writeTxn 30 "s")).block
   let one ← within 3000 do return (← heard.get).size ≥ 3
   IO.sleep 2800
   let left ← db.exec { sql := s!"SELECT count(*)::text FROM {Live.table}" } |>.block
@@ -445,10 +445,10 @@ def onLoopEffectAndDbMLive : IO (List (String × Bool)) := do
   let heard ← IO.mkRef (#[] : Array Heard)
   let stopListen ← db.listen fun h => heard.modify (·.push h)
   let listReady ← within 5000 do return (← heard.get).size ≥ 1
-  let wBefore ← ((db.store _ _ [notes.table.name]).watch "watch" (getNote 1)).block
-  let wRes ← ((db.store _ _ [notes.table.name]).txn "write" (putNote 1 "dbm-live")).block
+  let wBefore ← ((db.store _ _ [notes.table.name]).watch "watch" (← Moment.read) (getNote 1)).block
+  let wRes ← ((db.store _ _ [notes.table.name]).txn "write" (← Moment.read) (putNote 1 "dbm-live")).block
   let heardWrite ← within 5000 do return (← heard.get).size ≥ 2
-  let wAfter ← ((db.store _ _ [notes.table.name]).watch "watch" (getNote 1)).block
+  let wAfter ← ((db.store _ _ [notes.table.name]).watch "watch" (← Moment.read) (getNote 1)).block
   stopListen
   let h1 : Option Heard := (← heard.get)[1]?
   let dbmLiveOk :=

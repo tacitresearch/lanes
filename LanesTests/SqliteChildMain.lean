@@ -27,6 +27,7 @@ def main : List String → IO UInt32
       out.flush
       discard <| (← IO.getStdin).getLine
       running.stop.block
+      store.close
       return 0
     | problems =>
       IO.eprintln s!"lanesSqliteChild: not started: {problems}"

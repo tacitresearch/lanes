@@ -159,18 +159,18 @@ def live : IO (List (String × Bool)) := do
       discard <| ItemDb.itemsRef.insert (mkItem 1 10 "alpha")
       discard <| ItemDb.itemsRef.insert (mkItem 2 10 "beta")
       discard <| ItemDb.itemsRef.insert (mkItem 3 20 "gamma")
-    let .ok () ← (db.store _ _).txn "txn" seedTxn| return false
-    let .ok many ← (db.store _ _).query "query" (ItemDb.itemsRef.getMany (E := String) [1, 3, 99])| return false
+    let .ok () ← (db.store _ _).txn "txn" (← Moment.read) seedTxn| return false
+    let .ok many ← (db.store _ _).query "query" (← Moment.read) (ItemDb.itemsRef.getMany (E := String) [1, 3, 99])| return false
     let isOwner10 := items.col.ownerID.eq (10 : Int64)
     let isOwner99 := items.col.ownerID.eq (99 : Int64)
-    let .ok c10 ← (db.store _ _).query "query" (ItemDb.itemsRef.countWhere (E := String) isOwner10)| return false
-    let .ok c99 ← (db.store _ _).query "query" (ItemDb.itemsRef.countWhere (E := String) isOwner99)| return false
+    let .ok c10 ← (db.store _ _).query "query" (← Moment.read) (ItemDb.itemsRef.countWhere (E := String) isOwner10)| return false
+    let .ok c99 ← (db.store _ _).query "query" (← Moment.read) (ItemDb.itemsRef.countWhere (E := String) isOwner99)| return false
     let lockAndClose : TxnM ItemDb String Bool := do
       match ← ItemDb.itemsRef.get 2 with
       | none => return false
       | some i => ItemDb.itemsRef.replace { i with state := .closed }
-    let .ok true ← (db.store _ _).txn "txn" lockAndClose| return false
-    let .ok after ← (db.store _ _).query "query" (ItemDb.itemsRef.scanWhere (E := String) isOwner10)| return false
+    let .ok true ← (db.store _ _).txn "txn" (← Moment.read) lockAndClose| return false
+    let .ok after ← (db.store _ _).query "query" (← Moment.read) (ItemDb.itemsRef.scanWhere (E := String) isOwner10)| return false
     let closedOk := after.any fun i => i.itemID == 2 && i.state == .closed
     return many.map (·.itemID) == [1, 3] && c10 == 2 && c99 == 0 && closedOk).block
 
@@ -186,7 +186,7 @@ def live : IO (List (String × Bool)) := do
       return .answer true
     let worker ← Worker.start wcfg.jobs (Lease.program queue wcfg fun _ => pure ())
       (store.store _ String) call (poll_ms := 20)
-    let .ok (.added _) ← (store.store _ _).txn "enq" (queue.enqueueM "k-77" 77 0)
+    let .ok (.added _) ← (store.store _ _).txn "enq" (← Moment.read) (queue.enqueueM "k-77" 77 0)
       | worker.stop; return false
     let mut done := false
     for _ in [0:40] do

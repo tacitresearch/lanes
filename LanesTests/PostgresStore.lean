@@ -130,7 +130,7 @@ def againstCommitting (cfg : Client.Config) (db : Database) :
   unless (← other.sql "PREPARE TRANSACTION 'lanes_store_test'") matches .rows _ do
     other.close
     return none
-  let call ← async (db.run "follow" followTxn)
+  let call ← async (PostgresLive.run db "follow" followTxn)
   Std.Async.sleep (.ofNat held_ms)
   let committed := (← other.sql "COMMIT PREPARED 'lanes_store_test'") matches .rows _
   other.close
@@ -150,7 +150,7 @@ def together (cfg : Client.Config) (db : Database) (kind : String) :
   let other ← other cfg
   discard <| other.exec (.begin .readCommitted)
   discard <| other.sql "SELECT count FROM tallies WHERE name = 'a' FOR UPDATE"
-  let calls ← [(), ()].mapM fun () => async (db.run kind addTxn)
+  let calls ← [(), ()].mapM fun () => async (PostgresLive.run db kind addTxn)
   for _ in [0:500] do
     if let .rows waiting ← other.sql "SELECT count(*) >= 2 FROM pg_locks WHERE NOT granted" then
       if waiting.rows == [[some "t"]] then break
@@ -186,8 +186,8 @@ def unsent : Async (List (String × Bool)) := do
                         conn := { user := "lanes", database := "lanes_test" } }
   let counts ← Lanes.Db.Counts.new
   let db ← openOn pool (counts := some counts) (checkout_ms := 500)
-  let r1 ← db.run "all" (pure (5 : Int64) : TxnM PgStoreDb String Int64)
-  let r2 ← db.run "all" (DbM.abort "no" : TxnM PgStoreDb String Int64)
+  let r1 ← PostgresLive.run db "all" (pure (5 : Int64) : TxnM PgStoreDb String Int64)
+  let r2 ← PostgresLive.run db "all" (DbM.abort "no" : TxnM PgStoreDb String Int64)
   let empty := (← db.connections) == 0
   db.close
   return [("postgres store: a transaction with no operation is answered without a connection, and counted",
@@ -198,8 +198,8 @@ def unsent : Async (List (String × Bool)) := do
 def refusedFirst (db : Database) : Async (Outcome String Bool × Outcome String Int64) := do
   let missingTxn : TxnM MissingDb String Bool := do
     return (← MissingDb.missingRef.get "a").isSome
-  let refused ← db.run "missing" missingTxn
-  let added ← db.run "add" addTxn
+  let refused ← PostgresLive.run db "missing" missingTxn
+  let added ← PostgresLive.run db "add" addTxn
   return (refused, added)
 
 /-- Read `a`, then insert a body of `size` bytes under its size: whether the name was free. -/
@@ -214,7 +214,7 @@ def kept (cfg : Client.Config) (replyBytes_max : Nat) (sizes : List Nat) :
   let counts ← Lanes.Db.Counts.new
   let db ← openOn (← Pool.new { cfg with conn := { cfg.conn with replyBytes_max } } { max := 1 })
     (counts := some counts)
-  let results ← sizes.mapM fun sz => db.run "all" (keepTxn sz)
+  let results ← sizes.mapM fun sz => PostgresLive.run db "all" (keepTxn sz)
   db.close
   return (results, (← counts.read).get "all")
 
@@ -229,7 +229,7 @@ def givenTxn : TxnM PgStoreDb String (List Int64) := do
 /-- What eight calls, one after another, are given on a pool of two connections. -/
 def inTurn (cfg : Client.Config) : Async (List (Outcome String (List Int64))) := do
   let db ← openOn (← Pool.new cfg { max := 2 }) (some ⟨ids⟩)
-  let given ← (List.range 8).mapM fun _ => db.run "ids" givenTxn
+  let given ← (List.range 8).mapM fun _ => PostgresLive.run db "ids" givenTxn
   db.close
   return given
 
@@ -329,7 +329,7 @@ def dbmLive (cfg : Client.Config) : Async (List (String × Bool)) := do
     let _ ← w.insert { id := id2, tag := "vip", score := 30, raw := ⟨#[0x41, 0x42]⟩, note := none }
     let _ ← w.insert { id := id3, tag := "vip\\", score := 50, raw := .empty, note := some "n3" }
     return (id1, id2, id3)
-  let seeded ← db.run "seed" seedTxn
+  let seeded ← PostgresLive.run db "seed" seedTxn
   let .ok (id1, id2, id3) := seeded
     | do db.close; return [("postgres dbm: freshId + insert + bytea committed", false)]
   let idsDistinct := id1 != id2 && id2 != id3 && id1 != id3 && 0 < id1 && 0 < id2 && 0 < id3
@@ -361,7 +361,7 @@ def dbmLive (cfg : Client.Config) : Async (List (String × Bool)) := do
       (w.scanWhere (widgets.col.tag.like "vip\\") widgets.col.id.asc 10)
       (w.scanWhere (widgets.col.tag.ilike "VIP\\") widgets.col.id.asc 10)
     return (g1, many, emptyMany, cnt, ex, tot, mn, mx, av, pg, nullAsc, nullDesc, likeSlash, ilikeSlash)
-  let readRes ← db.run "read" readQ
+  let readRes ← PostgresLive.run db "read" readQ
   let readOk := match readRes with
     | .ok (g1, many, emptyMany, cnt, ex, tot, mn, mx, av, pg, nullAsc, nullDesc, likeSlash, ilikeSlash) =>
       frontierBatched && idsDistinct
@@ -391,7 +391,7 @@ def dbmLive (cfg : Client.Config) : Async (List (String × Bool)) := do
     let del ← w.deleteReturning id3
     let delCnt ← w.deleteWhereCount (widgets.col.score.le 15)
     return (anyText, rep, pat, seenAfterWrite, upd, locked, del, delCnt)
-  let writeRes ← db.run "write" writeTxn
+  let writeRes ← PostgresLive.run db "write" writeTxn
   let writeOk := match writeRes with
     | .ok (anyText, rep, pat, seenAfterWrite, upd, locked, del, delCnt) =>
       anyText.map (·.id) == [id1]
@@ -415,7 +415,7 @@ def dbmLive (cfg : Client.Config) : Async (List (String × Bool)) := do
     let uwClash ← wc.updateWhere (widget_codes.col.grp.eq "g") (widget_codes.col.code.setCol "DUP")
     let uwCntClash ← wc.updateWhereCount (widget_codes.col.grp.eq "g") (widget_codes.col.code.setCol "DUP")
     return (ok1 && ok2, insClash, upClash, repClash, patClash, uwClash, uwCntClash)
-  let uniqRes ← db.run "uniq" uniqTxn
+  let uniqRes ← PostgresLive.run db "uniq" uniqTxn
   let uniqTally := (← counts.read).get "uniq"
   let uniqOk := (match uniqRes with
       | .ok (true, false, false, false, false, [], 0) => true
@@ -425,8 +425,8 @@ def dbmLive (cfg : Client.Config) : Async (List (String × Bool)) := do
   let abortTxn : TxnM WidgetDb WidgetErr Unit := do
     discard <| w.patch id2 (widgets.col.score.setCol 99999)
     DbM.abort (.rejected 42)
-  let abortRes ← db.run "abortE" abortTxn
-  let afterAbort ← db.run "afterAbort"
+  let abortRes ← PostgresLive.run db "abortE" abortTxn
+  let afterAbort ← PostgresLive.run db "afterAbort"
     (w.get id2 : QueryM WidgetDb String (Option Widget))
   let abortOk := abortRes == .aborted (.rejected 42)
     && (match afterAbort with | .ok (some row) => row.score == 35 | _ => false)
@@ -467,10 +467,10 @@ def dbmLive (cfg : Client.Config) : Async (List (String × Bool)) := do
     let e ← DbM.freshId
     discard <| w.insert { id := e, tag := "s5", score := 5, raw := .empty }
     return [a, b, c, d, e]
-  let fiveRes ← small.run "refill1" fiveIdsTxn
+  let fiveRes ← PostgresLive.run small "refill1" fiveIdsTxn
   small.close
   let noSource ← openOn pool1
-  let noSrcRes ← noSource.run "noSrc" (DbM.freshId : TxnM WidgetDb String Int64)
+  let noSrcRes ← PostgresLive.run noSource "noSrc" (DbM.freshId : TxnM WidgetDb String Int64)
   noSource.close
   let freshRefillOk :=
     (match fiveRes with | .ok xs => xs.length == 5 && xs.eraseDups.length == 5 && xs.all (0 < ·) | _ => false)
@@ -488,7 +488,7 @@ def dbmLive (cfg : Client.Config) : Async (List (String × Bool)) := do
       out := id :: out
     return out
   let idTasks ← (List.range 8).mapM fun _ =>
-    (conc.run "idConc" tenIdsTxn).asTask
+    (PostgresLive.run conc "idConc" tenIdsTxn).asTask
   let idOuts ← idTasks.mapM fun t => Std.Async.await t
   let allConcIds := idOuts.foldl (init := []) fun acc o => match o with | .ok xs => acc ++ xs | _ => acc
   conc.close
@@ -546,10 +546,10 @@ def live : IO (List (String × Bool)) := do
   let onceDb ← openOn pool (counts := some counts) (flow := { attempts_max := 1 })
   let retried ← (together cfg countedDb "add").block
   let once ← (together cfg onceDb "once").block
-  let a1 ← (countedDb.run "asked" (do return s!"{← addTxn}" : TxnM PgStoreDb String String)).block
-  let a2 ← (countedDb.run "count" countQuery).block
-  let a3 ← (countedDb.run "asked" modeQuery).block
-  let a4 ← (countedDb.run "asked" modeTxn).block
+  let a1 ← (PostgresLive.run countedDb "asked" (do return s!"{← addTxn}" : TxnM PgStoreDb String String)).block
+  let a2 ← (PostgresLive.run countedDb "count" countQuery).block
+  let a3 ← (PostgresLive.run countedDb "asked" modeQuery).block
+  let a4 ← (PostgresLive.run countedDb "asked" modeTxn).block
   let refused ← (writeInQuery db).block
   let (refusedFirst, addedAfter) ← (refusedFirst db).block
   let inTurn ← (inTurn cfg).block

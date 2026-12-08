@@ -123,11 +123,23 @@ inductive Step where
 
 instance : Inhabited Step := ⟨.done .dropped (pure ())⟩
 
+/-- What a call is, for its counts and the pruning of `lanes_announced`. -/
+inductive CallKind where
+  /-- A script counted nowhere. -/
+  | uncounted
+  /-- Counted under `kind`, announcing nothing. -/
+  | counted (kind : String)
+  /-- Counted under `kind`; once committed, its changes are in `lanes_announced`. -/
+  | announces (kind : String)
+  deriving DecidableEq, Repr
+
+def CallKind.counted? : CallKind → Option String
+  | .uncounted => none
+  | .counted kind | .announces kind => some kind
+
 structure Job where
   reqId : ReqId
-  /-- What the call is counted under, if it is counted. -/
-  kind : Option String
-  writesLive : Bool
+  call : CallKind
   startStep : BaseIO Step
   /-- Told the outcome of a call that ends with no answer to deliver. -/
   onFinalFailure : Outcome Empty Empty → BaseIO Unit

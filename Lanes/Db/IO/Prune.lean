@@ -78,9 +78,9 @@ def start {S E : Type} [Tables S] (store : Store S E) (tasks : List (PruneTask S
         let some task := tasks[idx]? | continue
         let dueAt := (← due.get).getD idx now
         if dueAt ≤ now then
-          let wall_ms ← Clock.wallMs
-          let cutoff_ms := Int64.ofNat (wall_ms - task.retention_ms)
-          discard <| (do IO.wait (← (store.txn task.name (task.run cutoff_ms)).asTask)).toBaseIO
+          let moment ← Moment.read
+          let cutoff_ms := Int64.ofNat (moment.now_ms - task.retention_ms)
+          discard <| (do IO.wait (← (store.txn task.name moment (task.run cutoff_ms)).asTask)).toBaseIO
           let after ← IO.monoMsNow
           let next := after + max 1 task.interval_ms
           due.modify fun a => a.setIfInBounds idx next

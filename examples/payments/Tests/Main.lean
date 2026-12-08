@@ -194,7 +194,7 @@ def startShop (pg : Postgres.Client.Config) (d : Deployment) :
   let running ← App.start (Serve.spec d.config d.stripe (poll_ms := d.poll_ms))
     (Web.router d.config settings) store d.server
   let getOrder (id : Int64) : Async (Option Shop.Order) := do
-    match ← store.query "query" (orderQuery id) with
+    match ← store.query "query" (← Moment.read) (orderQuery id) with
     | .ok o => return o
     | _ => return none
   return .ok { db, running, getOrder }

@@ -12,7 +12,7 @@ import Lanes.Testing.Unstored
 /-!
 The typed store against a real PostgreSQL (`oracles/postgres`): transactions generated at random
 over two tables that use every column type, nullable columns, a composite primary key, and a
-unique and a non-unique index, run through `Postgres.Database.run`.
+unique and a non-unique index, run through `PostgresLive.run`.
 
 - **One call at a time**, every answer is compared with the Lean meaning (`DbM.run`) on the
   database the earlier calls left, and a last call reads every row of both tables, so the two
@@ -357,7 +357,7 @@ def sequential (pg : Lanes.Postgres.Database) (seed calls : Nat) :
   let mut wrong : List String := []
   for id in [0:calls + 1] do
     let steps ← if id == calls then pure everything else g.call
-    let outcome ← (pg.run "oracle" (stepsTxn steps)).block
+    let outcome ← (PostgresLive.run pg "oracle" (stepsTxn steps)).block
     events := events ++ [.inl { id, request := steps }, .inr { id, outcome }]
     match (stepsTxn steps).run {} (fun i => Int64.ofNat i) 0 db, outcome with
     | .ok (outs, db', _), .ok outs' =>
@@ -376,7 +376,7 @@ def concurrent (pg : Lanes.Postgres.Database) (seed rounds : Nat) : IO (List Eve
       let steps ← g.call
       events.modify (· ++ [.inl { id, request := steps }])
       IO.asTask do
-        let outcome ← (pg.run "oracle" (stepsTxn steps)).block
+        let outcome ← (PostgresLive.run pg "oracle" (stepsTxn steps)).block
         events.modify (· ++ [.inr { id, outcome }])
     for t in tasks do discard <| IO.wait t
   events.get
@@ -449,9 +449,9 @@ def claimSkew : List Event :=
 
 def claimBesideDelete (cfg : Lanes.Postgres.Client.Config)
     (pg : Lanes.Postgres.Database) : IO (List Event) := do
-  let made ← (pg.run "claim" (stepsTxn [.claim 1])).block
+  let made ← (PostgresLive.run pg "claim" (stepsTxn [.claim 1])).block
   let (claimed, deleted) ← overlapping cfg [.claim 1] (unclaim 1)
-  let after ← (pg.run "after" (stepsTxn everything)).block
+  let after ← (PostgresLive.run pg "after" (stepsTxn everything)).block
   return claimRun made claimed deleted ++ [.inl { id := 3, request := everything }, .inr { id := 3, outcome := after }]
 
 def migrations : List System.FilePath :=
@@ -520,7 +520,7 @@ def ids (cfg : Lanes.Postgres.Client.Config) : IO (List (String × Bool)) := do
   let .ok (missing, errors, declared, other) := checked | return [("typed store ids: connects", false)]
   let dbs ← (List.range 2).mapM fun _ => do
     openOn pool (some ⟨idsSequence⟩)
-  let stores := dbs.map fun pg => (pg.run "ids" markTxn).block
+  let stores := dbs.map fun pg => (PostgresLive.run pg "ids" markTxn).block
   let tasks ← (stores.flatMap fun st => List.replicate 24 st).mapM fun st =>
     IO.asTask st
   let results ← tasks.mapM fun t => IO.ofExcept t.get
@@ -593,12 +593,12 @@ def dbmParity (cfg : Lanes.Postgres.Client.Config) : IO (List (String × Bool)) 
     return (many, cnt, ex, sumAgg, ks)
   let m : Lanes.Moment := { now_ms := 0, seed := 0 }
   let wRef := writeProg.runViaSql m (fun i => Int64.ofNat i) 0 initRaw
-  let wPg ← (pg.run "oracle-dbm-write" writeProg).block
+  let wPg ← (PostgresLive.run pg "oracle-dbm-write" writeProg).block
   let (writeMatch, afterRaw) := match wRef, wPg with
     | .ok (aRef, raw1, _), .ok aPg => (aRef == aPg, raw1)
     | _, _ => (false, initRaw)
   let rRef := readProg.runQueryViaSql m afterRaw
-  let rPg ← (pg.run "oracle-dbm-read" readProg).block
+  let rPg ← (PostgresLive.run pg "oracle-dbm-read" readProg).block
   let readMatch := match rRef, rPg with
     | .ok aRef, .ok aPg => aRef == aPg
     | _, _ => false

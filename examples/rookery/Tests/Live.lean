@@ -150,7 +150,7 @@ def nextSecond : Async Unit := Async.sleep 1100
 
 def storedHash (pgCfg : Postgres.Client.Config) (name : String) : Async (Option String) := do
   let pg ← Postgres.Database.open { pool := ← Postgres.Pool.new pgCfg }
-  let res ← (pg.store _ _).query "query" (storedHashQuery name)
+  let res ← (pg.store _ _).query "query" (← Moment.read) (storedHashQuery name)
   pg.close
   match res with
   | .ok h => return h

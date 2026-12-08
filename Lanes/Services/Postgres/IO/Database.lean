@@ -8,7 +8,7 @@ public import Lanes.Services.Postgres.IO.Core
 
 /-!
 PostgreSQL database handle (`Postgres.Database`): its store (`Database.store`) runs `DbM` on each
-HTTP core's loop and, for every other caller, on the `DbMCore.Runner` the database owns, which
+HTTP core's loop and, for every other caller, on the `Runtime.Runner` the database owns, which
 also runs its scripts (`Database.script`): migrations, the schema's check, raw queries, and the
 live announcements' reads.
 -/
@@ -49,7 +49,9 @@ structure Database.Config where
 /-- A database on PostgreSQL, as the store of an application: the runner it owns runs every
 call that is not on an HTTP core, from `Database.open` until `Database.close`. -/
 structure Database extends Database.Config where
-  private runner : DbMCore.Runner
+  private runner : Runtime.Runner
+  /-- The core on `runner`'s thread, used by no other. -/
+  private core : DbMCore
 
 namespace Database
 
@@ -59,9 +61,12 @@ def Config.flowConfig (c : Database.Config) : CallFlow.Config :=
 /-- Open `c`, starting the runner its calls off the HTTP cores run on; refused when the pool's
 `max` cannot give the runner `runner_max` (`Typed.sliceProblem`). -/
 def «open» (c : Database.Config) : IO Database := do
-  let runner ← DbMCore.Runner.start c.pool c.runner_max c.source c.counts c.flowConfig c.checkout_ms
-    c.live.announced_max
-  return { c with runner }
+  if let some why := sliceProblem c.pool.policy.max c.runner_max 0 then
+    throw (IO.userError s!"lanes: PostgreSQL: {why}")
+  let (runner, core) ← Runtime.Runner.start {}
+    (DbMCore.openOnPlace c.pool (runnerPool c.pool.policy c.runner_max) c.source c.counts c.flowConfig
+      c.checkout_ms c.live.announced_max) DbMCore.hooks
+  return { c with runner, core }
 
 /-- Open a `Postgres.Database` with typed `Migration`s (including `Migration.ofOps`), compiling
 them to PostgreSQL SQL, matching `Memory.Database.openMigrations` and
@@ -85,7 +90,7 @@ def address (cfg : Client.Config) : Except String Typed.Target :=
 counted under it. -/
 def attempt (db : Database) {E α : Type} (s : Script (Attempt E α)) (kind : Option String := none) :
     Async (Outcome E α) :=
-  db.runner.script kind s
+  db.runner.submit (.failed .unavailable) fun id onDone => db.core.script id kind s onDone
 
 /-- Run `s` on one connection. It is tried again only while no connection was handed to it. -/
 def script (db : Database) {α : Type} (s : Script α) : Async (Outcome Empty α) :=
@@ -99,10 +104,10 @@ def exec (db : Database) (st : Statement) : Async (Option (List (List (Option St
   | .failed _ | .unknown _ => return none
 
 /-- Why the last connection that failed to open closed, if one has. -/
-def lastFailure (db : Database) : BaseIO (Option Closing) := db.runner.lastFailure
+def lastFailure (db : Database) : BaseIO (Option Closing) := db.core.lastFailure.get
 
-/-- The runner's connections, open or being opened. -/
-def connections (db : Database) : BaseIO Nat := db.runner.connections
+/-- The runner's connections, open or being opened, as its thread last left them. -/
+def connections (db : Database) : BaseIO Nat := return (← db.core.lines.get).size
 
 /-- What a script's problems are, or why it did not run. -/
 def problems (db : Database) (s : Script (List String)) : Async (List String) := do
@@ -133,22 +138,14 @@ def runRawQuery (db : Database) {Db E α : Type} (q : RawQuery Db E α)
     (kind : String := "rawQuery") : Async (Outcome E α) :=
   db.attempt (Typed.rawQuery q) kind
 
-/-- A `DbM` call on the database's runner. -/
-def run (db : Database) {eff : Effect} {S E α : Type} [Tables S] (kind : String) (t : DbM eff S E α)
-    (liveTables : List String := []) : Async (Outcome E α) :=
-  match eff, t with
-  | .read, q => db.runner.query liveTables kind q
-  | .write, t => db.runner.txn liveTables kind t
-
 /-- The store on `db`, of the tables `S`: a write to one of `liveTables` is announced to
 `lanes_announced` inside its `SERIALIZABLE` transaction, before `COMMIT`. Call `prepareSchema`
 before serving. -/
 def store (db : Database) (S E : Type) [Tables S] (liveTables : List String := []) : Store S E where
-  txn kind t := db.run kind t liveTables
-  query kind q := db.run kind q liveTables
-  watch kind q := db.runner.watch liveTables kind q
-  onCores := some (Typed.onCores S E db.pool db.runner_max db.source db.counts liveTables db.flowConfig
-    db.checkout_ms db.live.announced_max)
+  backend := Typed.onCores S E db.pool db.runner_max db.source db.counts liveTables db.flowConfig
+    db.checkout_ms db.live.announced_max
+  runner := db.runner
+  onRunner := DbMCore.driver S E db.core liveTables
 
 /-- Read `Live.table` every `poll_ms` and tell what `Live.Reader.step` heard; what stops it
 returns once its last read has been told and its task has joined cleanly. -/
