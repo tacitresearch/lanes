@@ -581,56 +581,47 @@ Trusted of every C file (`native/`):
 
 ### The PostgreSQL client's IO
 
-`Lanes/Services/Postgres/IO/Engine.lean`, 1021 lines
+`Lanes/Services/Postgres/IO/Engine.lean`, 450 lines
 
-Unified non-blocking `Loop`-backed PostgreSQL transport (`Wire`), process-wide connection
-`Budget`, shared DNS `HostBook`, HA multi-host failover (`targetSessionAttrs`), out-of-band
-`CancelRequest`, single refcounted background `Loop` thread (`BgLoop`) with `IO.Promise`
-bridge (`Session`, `Pool`), and `Env.io`.
+Non-blocking `Loop`-backed PostgreSQL transport (`Wire`), process-wide connection `Budget`,
+shared DNS `HostBook`, HA multi-host failover (`targetSessionAttrs`), out-of-band
+`CancelRequest`, the `Pool` a `Database` is opened on, and `Env.io`.
 
 - **Trusted:**
-  - Every `Session` and `Pool` runs on the same non-blocking `Loop` transport (`Wire`)
-    as HTTP cores, with at most one shared refcounted `BgLoop` thread for `Async` callers.
-  - `Budget` enforces `Pool.Config.max` process-wide across all HTTP core loops and `BgLoop`;
-    idle connections are shed when another core/pool contends for a slot.
-  - A request has `timeout_ms` from its start; on timeout or `Session.cancel`, `Engine` fires a
-    non-blocking out-of-band `CancelRequest` (`BackendKeyData`) and closes the session as `broken`
-    so the request is answered `unknown`. Connecting and authenticating use `connectTimeout_ms`
+  - Every connection runs on the non-blocking `Loop` transport (`Wire`): an HTTP core's, or
+    the one loop thread of a `Database`'s runner (`DbMCore.Runner.start`).
+  - `Budget` enforces `Pool.Config.max` process-wide across all HTTP core loops and runners;
+    idle connections are shed when another loop contends for a slot.
+  - A request has `timeout_ms` from its start; on timeout the driver fires a non-blocking
+    out-of-band `CancelRequest` (`BackendKeyData`) and tells the connection `deadline`, so the
+    request is answered `unknown`. Connecting and authenticating use `connectTimeout_ms`
     (defaulting to `timeout_ms`).
+  - `Wire.run` drops a `NotificationResponse`: nothing the driver sends runs `LISTEN`.
   - `verifyFull` passes `chainOnly := false` to `Tls.Session.startTrusted`, and `verifyCa` passes
     `chainOnly := true`. The connection is told `secured` only once the handshake is done, with
     `Certificate.endPoint` of the session's certificate. From then on every byte goes through
     `Channel.encrypt`/`decrypt`.
   - `Wire.ready` caps each socket wakeup at `readRoundsMax` (16) rounds and re-queues edge-triggered
     sockets (`moreReadable`) so large query results cannot starve HTTP connections sharing the loop.
-  - `Pool` numbers connections and clients from one counter (`nextId`), so no number is used twice
-    (the premise of `Pool.never_again`). A connection is reported opened only once it is.
-    The engine tells `Lanes.Pool.step` each checkout, opening, failure, checkin, expiry, idle
-    connection it sheds and the pool's close, and performs what it answers. At the close it tells
-    `failed` for each open put off and for each connection still being opened, which it drops, and
-    keeps its handle to the engine until every connection in a client's hands is handed back so
-    `Pool.step` closes each one.
   - A file's mode is read via C `stat(2)` (`Tls.fileMode`, zero subprocesses). A file whose mode
     `stat(2)` cannot give is treated as world-readable so a password file is refused rather than
     read unchecked.
-  - Resolver threads (`SharedResolver`) and `BgLoop` join cleanly via `IO.wait` when released.
-- **Not tested:**
-  - A send that fails while its read stays open.
-  - No mutant covers the numbering from one counter (`nextId`).
+  - Resolver threads (`SharedResolver`) join cleanly via `IO.wait` when released.
+- **Not tested:** A send that fails while its read stays open.
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/Core.lean`, 868 lines\
-`Lanes/Services/Postgres/IO/Database.lean`, 165 lines\
-`Lanes/Services/Postgres/IO/App.lean`, 47 lines\
-`Lanes/Services/Postgres/IO/Migration.lean`, 52 lines
+`Lanes/Services/Postgres/IO/Core.lean`, 646 lines\
+`Lanes/Services/Postgres/IO/Database.lean`, 193 lines\
+`Lanes/Services/Postgres/IO/App.lean`, 47 lines
 
-`IO/Core.lean` is the unified typed-store driver for both `Async` callers (`Pool` on `BgLoop`,
-running `DbM`/`SqlOp` with 1-RTT `DbM.both` pipelining, `prepare`/`migrate`, and `Db.Store`)
-and direct HTTP core loops (`Typed.onCores` using `Postgres.Wire`, sharing the pool's process-wide
-`Budget` and HA multi-host `HostBook`). `IO/Database.lean` is `Postgres.Database`, the store
-`main` chooses. `IO/Migration.lean` runs a migration's SQL from given rows in a transaction it
-rolls back, for the oracle and an application's checks only (`Lanes.Services.Postgres.Testing`).
+`IO/Core.lean` is the one typed-store driver (`DbMCore`). It runs on HTTP core loops
+(`Typed.onCores`) and on the runner a `Database` starts at `Database.open` and stops at
+`Database.close` (`DbMCore.Runner`). Both share the pool's process-wide `Budget` and HA multi-host
+`HostBook`. A job is a `DbM`/`SqlOp` transaction (1-RTT `DbM.both` pipelining) or a pure `Script`
+(`Lanes/Services/Postgres/Script.lean`): migrations, the schema check, the raw read-only query,
+`Database.exec`, and the live poller's read and prune. `IO/Database.lean` is `Postgres.Database`,
+the store `main` chooses.
 
 - **Trusted:**
   - An attempt is `BEGIN ISOLATION LEVEL SERIALIZABLE` (or `SERIALIZABLE READ ONLY` for queries),
@@ -642,7 +633,12 @@ rolls back, for the oracle and an application's checks only (`Lanes.Services.Pos
   - On HTTP core loops, the driver tells `Lanes.Pool.step` each checkout, opening, failure,
     checkin, expiry, idle connection it sheds (`Pool.Event.shed`), and its close (`Pool.Event.close`)
     at core stop, acquires/releases slots from the shared `Postgres.Budget`, and sheds when another
-    core or `BgLoop` contends for a slot.
+    loop contends for a slot.
+  - The driver numbers connections and clients from one counter, so no number is used twice
+    (the premise of `Pool.never_again`). A connection is reported opened only once it is.
+  - A `Script` job sends each request on one connection and is given each reply in order; it
+    ends when the script does or the connection is lost. A runner's call runs at the caller's
+    `Moment` when `Runner.submit` is given one.
   - `BEGIN` goes with the first operation's statement (or `DbM.both` batch) as one request
     (`Request.beginThen` / `Request.batch`). After an error in a batch PostgreSQL skips every
     message up to the `Sync`, so a statement sent with a `BEGIN` that failed is not run.
@@ -660,8 +656,8 @@ rolls back, for the oracle and an application's checks only (`Lanes.Services.Pos
     statement before `COMMIT`: a row of `Live.table` keyed by `pg_current_xact_id()`, which is
     there exactly when the transaction commits. A snapshot sees a transaction exactly when its id
     is below `xmin`, or below `xmax` and not in progress (`LanesTests/PostgresLiveStore.lean`).
-  - `Database.listen` runs one read at a time on a thread of its own, each `Live.Reader.read`
-    in one statement, so the rows it answers are those of its own snapshot. It tells what
+  - `Database.listen` runs one read at a time from a thread of its own, each `Live.Reader.read`
+    in one statement through `Database.exec`, so the rows it answers are those of its own snapshot. It tells what
     `Live.Reader.step` heard, in order, timed when the read began, and sends the `DELETE` it
     chooses. A snapshot sees every transaction an earlier one saw, so a row let go of was seen
     by a read that began within half of `keep_ms`; this holds across instances whose clocks
@@ -675,9 +671,8 @@ rolls back, for the oracle and an application's checks only (`Lanes.Services.Pos
     does what `Sql.plan` decides: it refuses, rolled back and running nothing, when a recorded
     migration's text changed (`LanesTests/PostgresMigrations.lean`).
   - `Database.prepareSchema` runs migrations (`Typed.prepare`) and checks declared tables/sequences before serving.
-  - Nothing in an attempt throws once its `COMMIT` has been sent: `Session.exec` answers a
-    reply that is lost as `unknown`, and handing the connection back (`Pool.withSession`)
-    does not throw.
+  - Nothing in an attempt throws once its `COMMIT` has been sent: a reply lost with its
+    connection is answered `unknown`.
 - **Not tested:** On a core's loop: a connection lost after `COMMIT` is sent, the deadlines of
   a request and of a connection that opens, the pool's refusal and a checkout that expires, a
   fetch of ids that fails, and SCRAM. `LanesTests/PostgresCores.lean` runs only beside a PostgreSQL.
@@ -844,8 +839,8 @@ rolls back, for the oracle and an application's checks only (`Lanes.Services.Pos
 
 ### Unproved runtime and PostgreSQL state-machine modules
 
-`Lanes/Services/Postgres/EngineState.lean`, 631 lines\
-`Lanes/Services/Postgres/CoreState.lean`, 183 lines\
+`Lanes/Services/Postgres/EngineState.lean`, 254 lines\
+`Lanes/Services/Postgres/CoreState.lean`, 196 lines\
 `Lanes/Web/LiveState.lean`, 458 lines\
 `Lanes/Web/CoresTypes.lean`, 140 lines\
 `Lanes/Web/ServerConfig.lean`, 131 lines

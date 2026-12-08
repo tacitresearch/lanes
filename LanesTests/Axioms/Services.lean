@@ -216,6 +216,22 @@ import Lanes.Services.Sqlite.Attempt
 /-- info: 'Lanes.Postgres.Scram.saslPrep_ascii' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Postgres.Scram.saslPrep_ascii
 
+-- Lanes.Services.Postgres.Script
+/-- info: 'Lanes.Postgres.Script.bind_assoc' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Script.bind_assoc
+
+/-- info: 'Lanes.Postgres.Script.run_bind' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Postgres.Script.run_bind
+
+/-- info: 'Lanes.Postgres.Script.run_exec' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.Postgres.Script.run_exec
+
+/-- info: 'Lanes.Postgres.Typed.rawQuery_invalid' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Typed.rawQuery_invalid
+
+/-- info: 'Lanes.Postgres.Typed.rawQuery_committed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Typed.rawQuery_committed
+
 -- Lanes.Services.Postgres.Attempt
 /-- info: 'Lanes.Postgres.Typed.DbMLiveStage.next_open' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Postgres.Typed.DbMLiveStage.next_open

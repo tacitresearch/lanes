@@ -13,7 +13,7 @@ Which connection a client is handed, when one is opened or closed, and who waits
 decided here, for a client of any service that keeps connections open; its IO opens and closes
 the connections, keeps the clients waiting, and says when a connection opened or failed to, was
 handed back, and when a client's deadline passed. PostgreSQL's pool
-(`Lanes/Services/Postgres/IO/Engine.lean`) is one. Connections and clients are named by numbers
+(`Lanes/Services/Postgres/IO/Core.lean`) is one. Connections and clients are named by numbers
 the IO chooses.
 
 At most `max` connections are open or being opened (`Pool.run_size`), and at most

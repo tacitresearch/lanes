@@ -241,4 +241,4 @@ a `NOTIFY` until its transaction has committed, so the commits that notify run o
 - `Postgres.Database.prepareSchema` creates `lanes_announced` when `liveTables` is non-empty, so
   the database role needs `CREATE` on the schema once (as for `lanes_migrations`), plus `INSERT`,
   `SELECT`, and `DELETE` on `lanes_announced`. Instances need no `LISTEN` connection: each polls
-  the table on `BgLoop`.
+  the table through its database's runner (`Postgres.Database.listen`).
