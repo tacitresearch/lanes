@@ -181,7 +181,7 @@ def watchRawQuery (db : Database) {S E α : Type} [FromRawDb S] (q : RawQuery S 
 `db.declareSchema` before serving. -/
 def store (db : Database) (S E : Type) [Tables S] (liveTables : List String := []) : Store S E :=
   let driver (counts : Option Counts) :
-      EffectDriver (Kinded (QueryM S E)) (fun R => String × TxnM S E R) E := {
+      Driver (Kinded (QueryM S E)) (fun R => String × TxnM S E R) E := {
     query := fun _ moment (kind, q) onDone => do onDone (← db.runQuery moment q kind counts)
     watchQuery := some fun _ moment (kind, q) onDone => do
       onDone (← db.watchQuery moment q liveTables kind counts)
@@ -239,10 +239,10 @@ def listen (db : Database) (hear : Heard → BaseIO Unit) : IO (BaseIO Unit) := 
     db.listeners.modify (·.filter (·.1 != n))
     discard woken.close.toBaseIO
 
-/-- Live commit announcements for `EffectOptions.announcements`. -/
+/-- Live commit announcements for `ServeOptions.announcements`. -/
 def announcements (db : Database) : Announcements := { listen := db.listen }
 
-/-- Store call metrics families for `EffectOptions.metrics`. -/
+/-- Store call metrics families for `ServeOptions.metrics`. -/
 def metrics (db : Database) : BaseIO (List Metrics.Family) :=
   match db.counts with
   | some c => c.metrics

@@ -69,7 +69,7 @@ gated in `Proofs/Axioms.lean` with only the three standard Lean axioms:
   calls failed or not answered.
 - `Tests/Main.lean`: `Find.Typed` counterexample search over `RookeryDb` checking bounds,
   foreign keys, and API keys across every kind of command.
-- `Tests/Web.lean`: pure `Effect.Loopback` tests covering SSR, PRG `303` + `Flash` notices,
+- `Tests/Web.lean`: pure `Http.Loopback` tests covering SSR, PRG `303` + `Flash` notices,
   HTMX fragments, live timeline tokens and expiry/idle checks, API Bearer auth, idempotency
   `seq`, keyset pagination, Argon2id rehash, CSRF, and `405`.
 - `Tests/Live.lean`: live HTTP tests on `App.serve` over Memory, SQLite (with `SIGKILL`

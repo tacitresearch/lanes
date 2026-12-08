@@ -441,7 +441,7 @@ theorem tickSteps_iff {s s' : State X S A R D} {t : Nat} :
 
 section Routes
 
-open Lanes.Http Lanes.Http.Effect
+open Lanes.Http
 
 universe u v w
 

@@ -184,14 +184,14 @@ def checkSigned (s : Settings) (r : Http.Request) : Except Http.Response Member 
     else .error (.text "forbidden\n" 403)
 
 def router (s : Settings) (config : Config := {}) :
-    Http.Effect.Router ShelfQuery ShelfTxn ShelfExt String :=
+    Http.Router ShelfQuery ShelfTxn ShelfExt String :=
   let openPolicy : Http.RoutePolicy := { csrf := false, securityHeaders := false }
-  let sub : Http.Effect.SubRouter ShelfQuery ShelfTxn Unit ShelfExt String := {
+  let sub : Http.SubRouter ShelfQuery ShelfTxn Unit ShelfExt String := {
     endpoints := [
       .eff "home" Routes.home openPolicy fun () () ctx => do
         match member? s ctx.request with
         | some who =>
-          let res ← Http.Effect.RouteProgram.runQuery (list config who ctx.arrived_s)
+          let res ← Http.RouteProgram.runQuery (list config who ctx.arrived_s)
           return onOutcome s res
         | none => return page (SignedOut s),
       .eff "script" Routes.script openPolicy fun () () _ =>
@@ -200,22 +200,22 @@ def router (s : Settings) (config : Config := {}) :
         match checkSigned s ctx.request with
         | .error resp => return resp
         | .ok who =>
-          return onOutcome s (← Http.Effect.RouteProgram.runTxn (exec config (.begin who ctx.arrived_s))),
+          return onOutcome s (← Http.RouteProgram.runTxn (exec config (.begin who ctx.arrived_s))),
       .eff "uploaded" Routes.uploaded openPolicy fun (file, ()) () ctx => do
         match checkSigned s ctx.request with
         | .error resp => return resp
         | .ok who =>
-          let size ← Http.Effect.RouteProgram.runExt (ShelfExt.headObject file)
-          return onOutcome s (← Http.Effect.RouteProgram.runTxn (exec config (.seen who (Int64.ofNat file) size))),
+          let size ← Http.RouteProgram.runExt (ShelfExt.headObject file)
+          return onOutcome s (← Http.RouteProgram.runTxn (exec config (.seen who (Int64.ofNat file) size))),
       .eff "delete" Routes.delete openPolicy fun (file, ()) () ctx => do
         match checkSigned s ctx.request with
         | .error resp => return resp
         | .ok who =>
-          return onOutcome s (← Http.Effect.RouteProgram.runTxn (exec config (.delete who (Int64.ofNat file)))),
+          return onOutcome s (← Http.RouteProgram.runTxn (exec config (.delete who (Int64.ofNat file)))),
       .eff "oauthBegin" Routes.signInBegin openPolicy fun slug () _ =>
-        Http.Effect.RouteProgram.runExt (ShelfExt.oauthBegin slug.text),
+        Http.RouteProgram.runExt (ShelfExt.oauthBegin slug.text),
       .eff "oauthCallback" Routes.signInCallback openPolicy fun (slug, ()) () ctx => do
-        let (res, clear) ← Http.Effect.RouteProgram.runExt (ShelfExt.oauthCallback slug.text ctx.request)
+        let (res, clear) ← Http.RouteProgram.runExt (ShelfExt.oauthCallback slug.text ctx.request)
         match res with
         | .error why => return clear (OAuth.refusedResponse why)
         | .ok who =>
@@ -223,7 +223,7 @@ def router (s : Settings) (config : Config := {}) :
           return clear (homeResp.setCookie (cookie s tok))
     ]
   }
-  Http.Effect.Router.empty.mount sub
+  Http.Router.empty.mount sub
 
 /-! ## External effect runner -/
 
@@ -261,7 +261,7 @@ structure Deployment where
 def start (store : Db.Store ShelfDb String) (d : Deployment) :
     Async (Except (List String) Http.Running) := do
   let signIn ← OAuth.SignIn.start d.signIn
-  let opts : Http.EffectOptions ShelfExt := { runExt := runExt d.settings signIn }
+  let opts : Http.ServeOptions ShelfExt := { runExt := runExt d.settings signIn }
   return .ok (← Http.serve (Http.App.serve (router d.settings d.config) store id (opts := opts)) d.server)
 
 end Shelf

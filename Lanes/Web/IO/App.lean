@@ -119,8 +119,8 @@ def withStore {S E : Type} [Db.Tables S]
 /-- Start `spec`'s workers and pruner on `store`, and serve `router`, whose commands `spec.handler`
 runs. Stopping the server stops them. -/
 def start {S E : Type} [Db.Tables S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {Ext : Type → Type}
-    (spec : Spec S E Cmd) (router : Effect.Router (Db.QueryM S E) Cmd Ext E)
-    (store : Db.Store S E) (server : ServerConfig) (opts : EffectOptions Ext := {})
+    (spec : Spec S E Cmd) (router : Router (Db.QueryM S E) Cmd Ext E)
+    (store : Db.Store S E) (server : ServerConfig) (opts : ServeOptions Ext := {})
     (kind : {R : Type} → Cmd R → String := Lanes.CmdKind.cmdKind) : IO Running := do
   let workers ← spec.workers.mapM fun w =>
     Lanes.block (Db.Worker.start w.lease.jobs w.program store w.call w.poll_ms)
@@ -141,13 +141,13 @@ stop: port parsing, live HMAC keys (`Live.startKey`: on PostgreSQL with `liveTab
 `LANES_LIVE_KEY` is required), `/readyz`/`/healthz`/`/metrics`, and the listening announcement. -/
 def run {S E : Type} [Db.Tables S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {Ext : Type → Type}
     (appName : String) (schema : Db.Schema) (spec : Spec S E Cmd)
-    (mkRouter : String → Effect.Router (Db.QueryM S E) Cmd Ext E)
+    (mkRouter : String → Router (Db.QueryM S E) Cmd Ext E)
     (args : List String)
     (postgres : Option (StoreBackend S E) := none)
     (sqlite : Option (StoreBackend S E) := none)
     (liveTables : List String := schema.map (·.name))
     (defaultPort : UInt16 := 8080)
-    (extraOpts : EffectOptions Ext → EffectOptions Ext := id)
+    (extraOpts : ServeOptions Ext → ServeOptions Ext := id)
     (envOverride : Option Http.App.EnvConfig := none)
     (kind : {R : Type} → Cmd R → String := Lanes.CmdKind.cmdKind)
     (waitForStop : Option (Running → IO Unit) := none) : IO UInt32 := do
@@ -162,7 +162,7 @@ def run {S E : Type} [Db.Tables S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {Ex
     let given : List Auth.Signer := match env.liveKey with
       | some s => [⟨0, Hmac.Key.of s.reveal.toUTF8⟩]
       | none => []
-    let base : EffectOptions Ext := extraOpts
+    let base : ServeOptions Ext := extraOpts
       { live := { keys := given }
         announcements := some ann
         metrics := counts.metrics }
@@ -170,7 +170,7 @@ def run {S E : Type} [Db.Tables S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {Ex
       | .given => pure base.live.keys
       | .fresh => pure [⟨0, Hmac.Key.of (← Random.randomBytes 32)⟩]
       | .refused why => IO.eprintln s!"{appName}: not started: {why}"; return 1
-    let opts : EffectOptions Ext := { base with live := { base.live with keys } }
+    let opts : ServeOptions Ext := { base with live := { base.live with keys } }
     let server : ServerConfig :=
       { host := env.host, port, idle_ms := env.idle_ms
         ops := { readinessPath := some "/readyz", livenessPath := some "/healthz",

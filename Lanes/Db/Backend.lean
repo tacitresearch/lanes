@@ -12,7 +12,7 @@ public import Lanes.Db.DbMCore
 public import Lanes.Db.Store
 public import Lanes.Db.Version
 
-/-! Per-core store backend interface (`EffectDriver`, `EffectBackend`, `Offloaded.classify`) and
+/-! Per-core store backend interface (`Driver`, `Backend`, `Offloaded.classify`) and
 the database store handle (`Db.Store`). -/
 
 @[expose] public section
@@ -21,11 +21,11 @@ namespace Lanes.Db
 
 open Std.Async Lanes.Runtime
 
-/-- Per-core non-blocking store driver for `Effect.Router Q Cmd Ext E`.
+/-- Per-core non-blocking store driver for `Router Q Cmd Ext E`.
 Made on the core's thread and used by no other. DB `.query`, `.watch`, and `.txn` steps run
 directly on the core's event loop with zero blocking offload hop; `cancel` aborts queued or
 in-flight calls (firing PostgreSQL `CancelRequest` on Gate `504`). -/
-structure EffectDriver (Q : Type → Type u) (Cmd : Type → Type v) (E : Type := String) :
+structure Driver (Q : Type → Type u) (Cmd : Type → Type v) (E : Type := String) :
     Type (max 1 u v) where
   query : {β : Type} → ReqId → Moment → Q β → (Outcome E β → BaseIO Unit) → BaseIO Unit
   watchQuery : Option ({β : Type} → ReqId → Moment → Q β →
@@ -37,19 +37,19 @@ structure EffectDriver (Q : Type → Type u) (Cmd : Type → Type v) (E : Type :
   wakeAt : BaseIO (Option Nat) := pure none
   stop : BaseIO Unit := pure ()
 
-/-- Per-core factory attaching an `EffectDriver` directly to a core's `LoopPlace`.
+/-- Per-core factory attaching an `Driver` directly to a core's `LoopPlace`.
 `State` lives in `Type 0` so `openCore` runs in `IO` even when `Q` or `Cmd` lives in `Type 1`
 (such as `Db.QueryM` and `Db.TxnM`). -/
-structure EffectBackend (Q : Type → Type u) (Cmd : Type → Type v) (E : Type := String) :
+structure Backend (Q : Type → Type u) (Cmd : Type → Type v) (E : Type := String) :
     Type (max 1 u v) where
   State : Type
   openCore : LoopPlace → IO State
-  driver : State → EffectDriver Q Cmd E
+  driver : State → Driver Q Cmd E
 
 /-- The driver whose queries are `Q'` and commands `Cmd'`, each run as `fq` and `fc` give. -/
-def EffectDriver.map {Q : Type → Type u} {Cmd : Type → Type v} {Q' : Type → Type w}
-    {Cmd' : Type → Type x} {E : Type} (d : EffectDriver Q Cmd E) (fq : {β : Type} → Q' β → Q β)
-    (fc : {R : Type} → Cmd' R → Cmd R) : EffectDriver Q' Cmd' E where
+def Driver.map {Q : Type → Type u} {Cmd : Type → Type v} {Q' : Type → Type w}
+    {Cmd' : Type → Type x} {E : Type} (d : Driver Q Cmd E) (fq : {β : Type} → Q' β → Q β)
+    (fc : {R : Type} → Cmd' R → Cmd R) : Driver Q' Cmd' E where
   query := fun id moment q onDone => d.query id moment (fq q) onDone
   watchQuery := d.watchQuery.map fun w {_} id moment q onDone => w id moment (fq q) onDone
   txn := fun id moment c onDone => d.txn id moment (fc c) onDone
@@ -60,8 +60,8 @@ def EffectDriver.map {Q : Type → Type u} {Cmd : Type → Type v} {Q' : Type �
   stop := d.stop
 
 /-- The backend whose commands are `Cmd'`, each run as the command `f` gives. -/
-def EffectBackend.mapCmd {Q : Type → Type u} {Cmd : Type → Type v} {Cmd' : Type → Type w} {E : Type}
-    (b : EffectBackend Q Cmd E) (f : {R : Type} → Cmd' R → Cmd R) : EffectBackend Q Cmd' E where
+def Backend.mapCmd {Q : Type → Type u} {Cmd : Type → Type v} {Cmd' : Type → Type w} {E : Type}
+    (b : Backend Q Cmd E) (f : {R : Type} → Cmd' R → Cmd R) : Backend Q Cmd' E where
   State := b.State
   openCore := b.openCore
   driver := fun state =>
@@ -103,11 +103,11 @@ and SQLite databases each make (`Database.store`), and what a server and a worke
 call runs at the moment its caller gives and is counted under the kind it is given. -/
 structure Store (S E : Type) [Tables S] where
   /-- What each core's loop runs the store's calls on; its queries are counted under `query`. -/
-  backend : EffectBackend (QueryM S E) (fun R => String × TxnM S E R) E
+  backend : Backend (QueryM S E) (fun R => String × TxnM S E R) E
   /-- The database's thread, for every caller off the cores (`Store.txn`). -/
   runner : Runtime.Runner
   /-- The store's driver on `runner`'s thread, used by no other. -/
-  onRunner : EffectDriver (Kinded (QueryM S E)) (fun R => String × TxnM S E R) E
+  onRunner : Driver (Kinded (QueryM S E)) (fun R => String × TxnM S E R) E
 
 namespace Store
 

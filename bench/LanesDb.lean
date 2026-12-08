@@ -61,7 +61,7 @@ def helloRoute : Http.TypedRoute Unit Unit := .get .root
 def readRoute : Http.TypedRoute Nat Unit := .get ("read" /> .nat)
 def writeRoute : Http.TypedRoute Nat Unit := .get ("write" /> .nat)
 
-def withLiveHeaders (resp : Http.Response) (tok? : Option Http.Effect.LiveToken) : Http.Response :=
+def withLiveHeaders (resp : Http.Response) (tok? : Option Http.LiveToken) : Http.Response :=
   match tok? with
   | none => resp
   | some tok =>
@@ -78,24 +78,24 @@ def renderOutcome : Db.Outcome String (Option Int64) → Http.Response
   | .aborted _ | .failed _ => .text "failed\n" 503
   | .unknown _ => .text "unknown\n" 504
 
-def router (live : Bool) : Http.Effect.Router BenchQuery BenchTxn Http.Effect.NoExt String :=
+def router (live : Bool) : Http.Router BenchQuery BenchTxn Http.NoExt String :=
   let p : Http.RoutePolicy := { csrf := false, securityHeaders := false }
-  let sub : Http.Effect.SubRouter BenchQuery BenchTxn Unit Http.Effect.NoExt String := {
+  let sub : Http.SubRouter BenchQuery BenchTxn Unit Http.NoExt String := {
     endpoints := [
       .eff "hello" helloRoute p fun () () _ => do
-        return renderOutcome (← Http.Effect.RouteProgram.runTxn helloTxn),
+        return renderOutcome (← Http.RouteProgram.runTxn helloTxn),
       if live then
         .eff "read" readRoute p fun connection () _ => do
-          let (res, tok?) ← Http.Effect.RouteProgram.runLiveQuery (readQ connection) (readRoute.link connection)
+          let (res, tok?) ← Http.RouteProgram.runLiveQuery (readQ connection) (readRoute.link connection)
           return withLiveHeaders (renderOutcome res) tok?
       else
         .eff "read" readRoute p fun connection () _ => do
-          return renderOutcome (← Http.Effect.RouteProgram.runQuery (readQ connection)),
+          return renderOutcome (← Http.RouteProgram.runQuery (readQ connection)),
       .eff "write" writeRoute p fun connection () _ => do
-        return renderOutcome (← Http.Effect.RouteProgram.runTxn (writeTxn connection))
+        return renderOutcome (← Http.RouteProgram.runTxn (writeTxn connection))
     ]
   }
-  Http.Effect.Router.empty.mount sub
+  Http.Router.empty.mount sub
 
 /-- The value of `key=N` among the arguments. -/
 def option (args : List String) (key : String) : Option Nat :=
@@ -131,7 +131,7 @@ def main (args : List String) : IO UInt32 := do
       IO.eprintln s!"benchDb: the database is not ready: {problems}"
       Lanes.block db.close
       return 1
-  let opts : Http.EffectOptions :=
+  let opts : Http.ServeOptions :=
     if live then
       { live := { keys := [⟨0, Hmac.Key.of "benchDb".toUTF8⟩] }
         announcements := some { listen := db.listen } }

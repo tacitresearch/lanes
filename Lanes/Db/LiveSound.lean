@@ -12,38 +12,35 @@ public import Lanes.Db.Live
 
 namespace Lanes.Db.Live
 
-variable {C Q K V W R : Type} [DecidableEq C] [DecidableEq Q] (cfg : Config) (fp : Footprint K V W R)
+variable (cfg : Config) (fp : Footprint)
 
 /-- At most `watches_max` watches, at most `watches_per_conn_max` of each connection, at most
 `log_max` commits in the log, and at most `conns_max` connections. -/
-def Bounded (s : State C Q K V W R) : Prop :=
+def Bounded (s : State) : Prop :=
   s.watches.length ≤ cfg.watches_max ∧ (∀ c, held s c ≤ cfg.watches_per_conn_max) ∧
     s.log.length ≤ cfg.log_max ∧ s.conns.length ≤ cfg.conns_max
 
-theorem log_bound (log : List (K × W)) :
+theorem log_bound (log : List (Version × List Change)) :
     (log.drop (log.length - cfg.log_max)).length ≤ cfg.log_max := by
   simp only [List.length_drop]
   omega
 
-omit [DecidableEq Q] in
-theorem count_map (l : List (Watch C Q R)) (f : Watch C Q R → Watch C Q R)
-    (hf : ∀ w, (f w).conn = w.conn) (c : C) :
+theorem count_map (l : List Watch) (f : Watch → Watch)
+    (hf : ∀ w, (f w).conn = w.conn) (c : Nat) :
     ((l.map f).filter (·.conn == c)).length = (l.filter (·.conn == c)).length := by
   induction l with
   | nil => rfl
   | cons w l ih => by_cases hc : (w.conn == c) = true <;> simp_all
 
-omit [DecidableEq Q] in
-theorem count_split (l : List (Watch C Q R)) (p : Watch C Q R → Bool) (f : Watch C Q R → Watch C Q R)
-    (hf : ∀ w, (f w).conn = w.conn) (c : C) :
+theorem count_split (l : List Watch) (p : Watch → Bool) (f : Watch → Watch)
+    (hf : ∀ w, (f w).conn = w.conn) (c : Nat) :
     ((l.filter (!p ·) ++ (l.filter p).map f).filter (·.conn == c)).length = (l.filter (·.conn == c)).length := by
   rw [List.filter_append, List.length_append, count_map _ f hf, List.filter_filter, List.filter_filter]
   induction l with
   | nil => rfl
   | cons w l ih => by_cases hp : p w <;> by_cases hc : (w.conn == c) = true <;> simp_all <;> omega
 
-omit [DecidableEq C] [DecidableEq Q] in
-theorem length_split (l : List (Watch C Q R)) (p : Watch C Q R → Bool) (f : Watch C Q R → Watch C Q R) :
+theorem length_split (l : List Watch) (p : Watch → Bool) (f : Watch → Watch) :
     (l.filter (!p ·) ++ (l.filter p).map f).length = l.length := by
   induction l with
   | nil => rfl
@@ -51,20 +48,17 @@ theorem length_split (l : List (Watch C Q R)) (p : Watch C Q R → Bool) (f : Wa
     simp only [List.length_append, List.length_map] at ih ⊢
     by_cases hp : p w <;> simp_all <;> omega
 
-omit [DecidableEq Q] in
-theorem recheck_count (ws : List (Watch C Q R)) (c : C) :
+theorem recheck_count (ws : List Watch) (c : Nat) :
     ((recheck cfg ws).filter (·.conn == c)).length = (ws.filter (·.conn == c)).length := by
   rw [recheck, List.filter_append, List.length_append, count_map _ (fun w => { w with dirty := true }) (fun _ => rfl),
     ← List.length_append,
     ← List.filter_append, List.take_append_drop]
 
-omit [DecidableEq C] [DecidableEq Q] in
-theorem recheck_length (ws : List (Watch C Q R)) : (recheck cfg ws).length = ws.length := by
+theorem recheck_length (ws : List Watch) : (recheck cfg ws).length = ws.length := by
   simp only [recheck, List.length_append, List.length_map]
   rw [← List.length_append, List.take_append_drop]
 
-omit [DecidableEq Q] in
-theorem tick_bound [Hashable C] {s : State C Q K V W R} (h : Bounded cfg s) : Bounded cfg (tick s).1 := by
+theorem tick_bound {s : State} (h : Bounded cfg s) : Bounded cfg (tick s).1 := by
   dsimp only [tick]
   split
   · exact h
@@ -74,7 +68,7 @@ theorem tick_bound [Hashable C] {s : State C Q K V W R} (h : Bounded cfg s) : Bo
       rw [count_split _ _ (fun w => { w with dirty := false }) (fun _ => rfl)]
       exact h.2.1 c
 
-theorem watch_bound {s : State C Q K V W R} (h : Bounded cfg s) (c : C) (q : Q) (reads : R) (v : V) :
+theorem watch_bound {s : State} (h : Bounded cfg s) (c : Nat) (q : Nat) (reads : List Span) (v : Version) :
     Bounded cfg (watch cfg fp s c q reads v).1 := by
   unfold watch
   split
@@ -93,15 +87,14 @@ theorem watch_bound {s : State C Q K V W R} (h : Bounded cfg s) (c : C) (q : Q) 
       · subst hd; simp; omega
       · simp [hd]; exact this
 
-omit [DecidableEq Q] in
-theorem filter_bound {s : State C Q K V W R} (h : Bounded cfg s) (p : Watch C Q R → Bool) (cs : List C)
+theorem filter_bound {s : State} (h : Bounded cfg s) (p : Watch → Bool) (cs : List Nat)
     (hcs : cs.length ≤ s.conns.length) : Bounded cfg { s with watches := s.watches.filter p, conns := cs } := by
   refine ⟨Nat.le_trans List.filter_sublist.length_le h.1, fun c => Nat.le_trans ?_ (h.2.1 c), h.2.2.1,
     Nat.le_trans hcs h.2.2.2⟩
   exact (List.filter_sublist.filter _).length_le
 
 /-- Every step keeps the bounds. -/
-theorem step_bound [Hashable C] {s : State C Q K V W R} (h : Bounded cfg s) (x : In C Q K V W R) :
+theorem step_bound {s : State} (h : Bounded cfg s) (x : In) :
     Bounded cfg (step cfg fp s x).1 := by
   cases x with
   | opened c =>
@@ -127,30 +120,28 @@ theorem step_bound [Hashable C] {s : State C Q K V W R} (h : Bounded cfg s) (x :
     rw [recheck_count]
     exact h.2.1 c
 
-omit [DecidableEq Q] in
-theorem init_bound : Bounded (C := C) (Q := Q) (K := K) (V := V) (W := W) (R := R) cfg {} :=
+theorem init_bound : Bounded cfg {} :=
   ⟨Nat.zero_le _, fun _ => Nat.zero_le _, Nat.zero_le _, Nat.zero_le _⟩
 
 /-! ## Bounded re-check liveness (`Config.interval`) -/
 
 /-- Watch `(c, q)` is notified in `outs`, either individually (`changed`) or via `resync`. -/
-def Notified (c : C) (q : Q) (outs : List (Out C Q)) : Prop :=
+def Notified (c : Nat) (q : Nat) (outs : List Out) : Prop :=
   (∃ qs, Out.changed c qs ∈ outs ∧ q ∈ qs) ∨ Out.resync c ∈ outs
 
 /-- One re-check followed by one tick, as the periodic timer drives `Live`. -/
-def recheckTick [Hashable C] (s : State C Q K V W R) :
-    State C Q K V W R × List (Out C Q) :=
+def recheckTick (s : State) :
+    State × List Out :=
   let s1 := (step cfg fp s .recheck).1
   step cfg fp s1 .tick
 
 /-- Run `n` consecutive `(recheck; tick)` cycles, returning the state after `n` cycles. -/
-def recheckTicks [Hashable C] (s : State C Q K V W R) : Nat → State C Q K V W R
+def recheckTicks (s : State) : Nat → State
   | 0 => s
   | n + 1 => recheckTicks (recheckTick cfg fp s).1 n
 
-omit [DecidableEq Q] in
-private theorem foldl_resync_inv [Hashable C] [LawfulHashable C]
-    (ws : List (Watch C Q R)) (seen : Std.HashSet C) (acc : List (Out C Q))
+private theorem foldl_resync_inv
+    (ws : List Watch) (seen : Std.HashSet Nat) (acc : List Out)
     (hinv : ∀ c, seen.contains c = true → Out.resync c ∈ acc) :
     let res := ws.foldl (init := (seen, acc)) fun (seen, acc) w =>
       if seen.contains w.conn then (seen, acc)
@@ -184,16 +175,15 @@ private theorem foldl_resync_inv [Hashable C] [LawfulHashable C]
       · exact h1 _ (h2 _ (by rw [Std.HashSet.contains_insert]; simp))
       · exact h3 w' hmem
 
-omit [DecidableEq Q] in
-private theorem foldl_changed_inv [Hashable C] [LawfulHashable C]
-    (ws : List (Watch C Q R)) (order : List C) (map : Std.HashMap C (List Q))
-    (hdom : ∀ (c : C), map[c]?.isSome = true → c ∈ order) :
+private theorem foldl_changed_inv
+    (ws : List Watch) (order : List Nat) (map : Std.HashMap Nat (List Nat))
+    (hdom : ∀ (c : Nat), map[c]?.isSome = true → c ∈ order) :
     let res := ws.foldl (init := (order, map)) fun (order, map) w =>
       match map[w.conn]? with
       | some qs => (order, map.insert w.conn (w.query :: qs))
       | none => (w.conn :: order, map.insert w.conn [w.query])
-    (∀ (c : C), res.2[c]?.isSome = true → c ∈ res.1) ∧
-      (∀ (c : C) qs, map[c]? = some qs → ∃ qs', res.2[c]? = some qs' ∧ ∀ q ∈ qs, q ∈ qs') ∧
+    (∀ (c : Nat), res.2[c]?.isSome = true → c ∈ res.1) ∧
+      (∀ (c : Nat) qs, map[c]? = some qs → ∃ qs', res.2[c]? = some qs' ∧ ∀ q ∈ qs, q ∈ qs') ∧
       (∀ w ∈ ws, ∃ qs, res.2[w.conn]? = some qs ∧ w.query ∈ qs) := by
   induction ws generalizing order map with
   | nil =>
@@ -202,7 +192,7 @@ private theorem foldl_changed_inv [Hashable C] [LawfulHashable C]
     simp only [List.foldl_cons]
     cases hm : map[w.conn]? with
     | some qs =>
-      have hdom' : ∀ (c : C), (map.insert w.conn (w.query :: qs))[c]?.isSome = true → c ∈ order := by
+      have hdom' : ∀ (c : Nat), (map.insert w.conn (w.query :: qs))[c]?.isSome = true → c ∈ order := by
         intro c hci
         by_cases heq : w.conn = c
         · subst heq; exact hdom _ (by simp [hm])
@@ -221,7 +211,7 @@ private theorem foldl_changed_inv [Hashable C] [LawfulHashable C]
           exact ⟨qs', hqs', hsub w'.query List.mem_cons_self⟩
         · exact h3 w' hmem
     | none =>
-      have hdom' : ∀ (c : C), (map.insert w.conn [w.query])[c]?.isSome = true → c ∈ w.conn :: order := by
+      have hdom' : ∀ (c : Nat), (map.insert w.conn [w.query])[c]?.isSome = true → c ∈ w.conn :: order := by
         intro c hci
         by_cases heq : w.conn = c
         · subst heq; exact List.mem_cons_self
@@ -237,10 +227,9 @@ private theorem foldl_changed_inv [Hashable C] [LawfulHashable C]
           exact ⟨qs', hqs', hsub w'.query List.mem_cons_self⟩
         · exact h3 w' hmem
 
-omit [DecidableEq Q] in
 /-- Every watch in `ws` is notified by `tell s ws`. -/
-theorem tell_notifies [Hashable C] [LawfulHashable C] (s : State C Q K V W R)
-    (ws : List (Watch C Q R)) {w : Watch C Q R} (hw : w ∈ ws) :
+theorem tell_notifies (s : State)
+    (ws : List Watch) {w : Watch} (hw : w ∈ ws) :
     Notified w.conn w.query (tell s ws) := by
   unfold tell
   split
@@ -250,13 +239,13 @@ theorem tell_notifies [Hashable C] [LawfulHashable C] (s : State C Q K V W R)
   · left
     have h := foldl_changed_inv ws [] ∅ (fun c hc => by simp at hc)
     obtain ⟨qs, hqs, hmem⟩ := h.2.2 w hw
-    have hc : w.conn ∈ (ws.foldl (init := ([], (∅ : Std.HashMap C (List Q)))) fun (order, map) w =>
+    have hc : w.conn ∈ (ws.foldl (init := ([], (∅ : Std.HashMap Nat (List Nat)))) fun (order, map) w =>
         match map[w.conn]? with
         | some qs => (order, map.insert w.conn (w.query :: qs))
         | none => (w.conn :: order, map.insert w.conn [w.query])).1 :=
       h.1 w.conn (by simp [hqs])
     refine ⟨qs.reverse, ?_, List.mem_reverse.mpr hmem⟩
-    have hgetD : (ws.foldl (init := ([], (∅ : Std.HashMap C (List Q)))) fun (order, map) w =>
+    have hgetD : (ws.foldl (init := ([], (∅ : Std.HashMap Nat (List Nat)))) fun (order, map) w =>
         match map[w.conn]? with
         | some qs => (order, map.insert w.conn (w.query :: qs))
         | none => (w.conn :: order, map.insert w.conn [w.query])).2.getD w.conn [] = qs := by
@@ -287,12 +276,10 @@ private theorem filter_index_le {α : Type} (p : α → Bool) :
       · simpa [hx] using Nat.succ_lt_succ hj
       · simpa [hx] using heq
 
-omit [DecidableEq C] [DecidableEq Q] in
-private theorem told_watches_irrel (s : State C Q K V W R) (ws' : List (Watch C Q R)) :
+private theorem told_watches_irrel (s : State) (ws' : List Watch) :
     told { s with watches := ws' } = told s := rfl
 
-omit [DecidableEq C] [DecidableEq Q] in
-private theorem recheck_any_dirty {ws : List (Watch C Q R)} (hne : ws ≠ []) :
+private theorem recheck_any_dirty {ws : List Watch} (hne : ws ≠ []) :
     (recheck cfg ws).any (·.dirty) = true := by
   cases ws with
   | nil => exact absurd rfl hne
@@ -303,7 +290,7 @@ private theorem recheck_any_dirty {ws : List (Watch C Q R)} (hne : ws ≠ []) :
 
 /-- In one `(recheck; tick)` cycle, a watch at index `i` is either notified immediately, or
 strictly advances toward the front by at least `cfg.recheck` positions. -/
-theorem recheckTick_advances [Hashable C] [LawfulHashable C] (s : State C Q K V W R)
+theorem recheckTick_advances (s : State)
     {i : Nat} (hi : i < s.watches.length) :
     let w := s.watches[i]
     let (s', outs) := recheckTick cfg fp s
@@ -371,17 +358,17 @@ theorem recheckTick_advances [Hashable C] [LawfulHashable C] (s : State C Q K V 
         rw [hfilt]; exact hj
       have hj' : j < ((recheck cfg s.watches).filter (!told s ·) ++
           ((recheck cfg s.watches).filter (told s)).map
-            (fun x : Watch C Q R => { x with dirty := false })).length := by
+            (fun x : Watch => { x with dirty := false })).length := by
         rw [List.length_append]; omega
       have hget : ((recheck cfg s.watches).filter (!told s ·) ++
           ((recheck cfg s.watches).filter (told s)).map
-            (fun x : Watch C Q R => { x with dirty := false }))[j]'hj' = s.watches[i] := by
+            (fun x : Watch => { x with dirty := false }))[j]'hj' = s.watches[i] := by
         rw [List.getElem_append_left hj_filt]
         simpa [hfilt, hdrop_eq] using hjeq
       exact ⟨j, hj', hle, congrArg Watch.conn hget, congrArg Watch.query hget⟩
 
-private theorem recheck_notifies_aux [Hashable C] [LawfulHashable C] :
-    ∀ (k : Nat) (s : State C Q K V W R) {i : Nat} (hi : i < s.watches.length),
+private theorem recheck_notifies_aux :
+    ∀ (k : Nat) (s : State) {i : Nat} (hi : i < s.watches.length),
       i < k * cfg.recheck →
       ∃ n < k, Notified s.watches[i].conn s.watches[i].query
         (recheckTick cfg fp (recheckTicks cfg fp s n)).2
@@ -400,8 +387,8 @@ private theorem recheck_notifies_aux [Hashable C] [LawfulHashable C] :
 
 /-- **Every watch is notified within `cfg.interval` re-check cycles**, regardless of whether any
 commit notification was heard. -/
-theorem recheck_notifies_within_interval [Hashable C] [LawfulHashable C]
-    {s : State C Q K V W R} (hb : Bounded cfg s) {w : Watch C Q R} (hw : w ∈ s.watches) :
+theorem recheck_notifies_within_interval
+    {s : State} (hb : Bounded cfg s) {w : Watch} (hw : w ∈ s.watches) :
     ∃ n < cfg.interval, Notified w.conn w.query
       (recheckTick cfg fp (recheckTicks cfg fp s n)).2 := by
   obtain ⟨i, hi, rfl⟩ := List.getElem_of_mem hw
@@ -419,13 +406,9 @@ theorem recheck_notifies_within_interval [Hashable C] [LawfulHashable C]
 
 namespace Indexed
 
-variable {C Q K V W R B : Type} [DecidableEq C] [Hashable C] [LawfulHashable C]
-  [DecidableEq Q] [Hashable Q] [LawfulHashable Q]
-  [DecidableEq B] [Hashable B] [LawfulHashable B]
-
 /-- Functional refinement invariant relating `IndexedState` to the list reference `State`. -/
-structure Refines (spec : IndexSpec K V W R B) (s : IndexedState C Q K V W R B)
-    (r : State C Q K V W R) : Prop where
+structure Refines (spec : IndexSpec) (s : IndexedState)
+    (r : State) : Prop where
   conns_nodup : r.conns.Nodup
   conns_mem : ∀ c, s.conns.contains c = r.conns.contains c
   watches_nodup : (r.watches.map fun w => (w.conn, w.query)).Nodup
@@ -438,9 +421,9 @@ structure Refines (spec : IndexSpec K V W R B) (s : IndexedState C Q K V W R B)
   lru_sorted : (liveLru s.watches s.lruFront s.lruBack).Pairwise (fun a b => a.1 < b.1)
   lru_bound : ∀ item ∈ s.lruFront ++ s.lruBack, item.1 < s.nextSeq
   byConn_ok : ∀ c q, (s.byConn[c]?.any (·.contains q)) = s.watches.contains (c, q)
-  byBucket_ok : ∀ (b : B) (k : C × Q), (s.byBucket[b]?.any (·.contains k)) =
+  byBucket_ok : ∀ (b : SpanBucket) (k : Nat × Nat), (s.byBucket[b]?.any (·.contains k)) =
     (s.watches[k]?.any fun e => e.buckets.contains b)
-  dirty_ok : ∀ (k : C × Q), s.dirtySet.contains k = (s.watches[k]?.any (·.dirty))
+  dirty_ok : ∀ (k : Nat × Nat), s.dirtySet.contains k = (s.watches[k]?.any (·.dirty))
   lost_eq : s.lost = r.lost
   log_eq : s.log = r.log
   heardSince_eq : s.heardSince = r.heardSince
@@ -540,9 +523,8 @@ private theorem nodup_of_distinct {α : Type} [DecidableEq α] {l : List α}
     (h : l.Pairwise (fun a b => (a == b) = false)) : l.Nodup :=
   h.imp fun hne heq => by subst heq; simp at hne
 
-omit [DecidableEq C] [Hashable C] [LawfulHashable C] [DecidableEq Q] [Hashable Q] [LawfulHashable Q] in
-private theorem mem_watch_unique {ws : List (Watch C Q R)}
-    (hnd : (ws.map fun w => (w.conn, w.query)).Nodup) {w1 w2 : Watch C Q R}
+private theorem mem_watch_unique {ws : List Watch}
+    (hnd : (ws.map fun w => (w.conn, w.query)).Nodup) {w1 w2 : Watch}
     (h1 : w1 ∈ ws) (h2 : w2 ∈ ws) (hc : w1.conn = w2.conn) (hq : w1.query = w2.query) :
     w1 = w2 := by
   induction ws with
@@ -562,8 +544,8 @@ private theorem mem_watch_unique {ws : List (Watch C Q R)}
 
 /-! ### Index helper lemmas (`addConn`, `removeConn`, `addBuckets`, `removeBuckets`, `popLive`) -/
 
-private theorem contains_addConn (byC : Std.HashMap C (Std.HashSet Q)) (c : C) (q : Q)
-    (c' : C) (q' : Q) :
+private theorem contains_addConn (byC : Std.HashMap Nat (Std.HashSet Nat)) (c : Nat) (q : Nat)
+    (c' : Nat) (q' : Nat) :
     ((addConn byC c q)[c']?.any (·.contains q')) =
       ((byC[c']?.any (·.contains q')) || (c' == c && q' == q)) := by
   unfold addConn
@@ -584,8 +566,8 @@ private theorem contains_addConn (byC : Std.HashMap C (Std.HashSet Q)) (c : C) (
       · simp [beq_false_of_ne hq, beq_false_of_ne (Ne.symm hq)]
   · simp [beq_false_of_ne hc, beq_false_of_ne (Ne.symm hc)]
 
-private theorem contains_removeConn (byC : Std.HashMap C (Std.HashSet Q)) (c : C) (q : Q)
-    (c' : C) (q' : Q) :
+private theorem contains_removeConn (byC : Std.HashMap Nat (Std.HashSet Nat)) (c : Nat) (q : Nat)
+    (c' : Nat) (q' : Nat) :
     ((removeConn byC c q)[c']?.any (·.contains q')) =
       ((byC[c']?.any (·.contains q')) && !(c' == c && q' == q)) := by
   unfold removeConn
@@ -620,9 +602,8 @@ private theorem contains_removeConn (byC : Std.HashMap C (Std.HashSet Q)) (c : C
         · simp [beq_false_of_ne hq, beq_false_of_ne (Ne.symm hq)]
       · simp [beq_false_of_ne hc, beq_false_of_ne (Ne.symm hc)]
 
-omit [LawfulHashable C] [LawfulHashable Q] in
-private theorem contains_addBuckets (byB : Std.HashMap B (Std.HashSet (C × Q))) (k : C × Q)
-    (bs : List B) (b' : B) (k' : C × Q) :
+private theorem contains_addBuckets (byB : Std.HashMap SpanBucket (Std.HashSet (Nat × Nat))) (k : Nat × Nat)
+    (bs : List SpanBucket) (b' : SpanBucket) (k' : Nat × Nat) :
     ((addBuckets byB k bs)[b']?.any (·.contains k')) =
       ((byB[b']?.any (·.contains k')) || (bs.contains b' && k' == k)) := by
   unfold addBuckets
@@ -658,9 +639,8 @@ private theorem contains_addBuckets (byB : Std.HashMap B (Std.HashSet (C × Q)))
     · subst hb; simp [beq_false_of_ne hk]
     · simp [beq_false_of_ne hk]
 
-omit [LawfulHashable C] [LawfulHashable Q] in
-private theorem contains_removeBuckets (byB : Std.HashMap B (Std.HashSet (C × Q))) (k : C × Q)
-    (bs : List B) (b' : B) (k' : C × Q) :
+private theorem contains_removeBuckets (byB : Std.HashMap SpanBucket (Std.HashSet (Nat × Nat))) (k : Nat × Nat)
+    (bs : List SpanBucket) (b' : SpanBucket) (k' : Nat × Nat) :
     ((removeBuckets byB k bs)[b']?.any (·.contains k')) =
       ((byB[b']?.any (·.contains k')) && !(bs.contains b' && k' == k)) := by
   unfold removeBuckets
@@ -714,9 +694,8 @@ private theorem contains_removeBuckets (byB : Std.HashMap B (Std.HashSet (C × Q
           · simp [beq_false_of_ne hk, beq_false_of_ne (Ne.symm hk)]
         · simp [beq_false_of_ne hb, beq_false_of_ne (Ne.symm hb)]
 
-omit [LawfulHashable C] [LawfulHashable Q] [DecidableEq B] [Hashable B] [LawfulHashable B] in
-private theorem popLive_spec (watches : Std.HashMap (C × Q) (WatchEntry R B)) :
-    ∀ (n : Nat) (front back : List (Nat × C × Q)),
+private theorem popLive_spec (watches : Std.HashMap (Nat × Nat) WatchEntry) :
+    ∀ (n : Nat) (front back : List (Nat × Nat × Nat)),
       let (taken, f', b') := popLive watches n front back
       taken = (liveLru watches front back).take n ∧
       liveLru watches f' b' = (liveLru watches front back).drop n ∧
@@ -779,17 +758,15 @@ private theorem nodup_of_map {α β : Type} (f : α → β) :
 
 /-! ### Derived size and lookup equalities from `Refines` -/
 
-omit [LawfulHashable Q] [LawfulHashable B] in
-private theorem Refines.conns_size {spec : IndexSpec K V W R B} {s : IndexedState C Q K V W R B}
-    {r : State C Q K V W R} (h : Refines spec s r) : s.conns.size = r.conns.length := by
+private theorem Refines.conns_size {spec : IndexSpec} {s : IndexedState}
+    {r : State} (h : Refines spec s r) : s.conns.size = r.conns.length := by
   rw [← Std.HashSet.length_toList]
   refine nodup_length_eq (nodup_of_distinct Std.HashSet.distinct_toList) h.conns_nodup fun c => ?_
   rw [Std.HashSet.mem_toList, Std.HashSet.mem_iff_contains, h.conns_mem, List.contains_iff_mem]
 
-omit [LawfulHashable C] [LawfulHashable Q] [LawfulHashable B] in
-private theorem Refines.watches_size {spec : IndexSpec K V W R B} {s : IndexedState C Q K V W R B}
-    {r : State C Q K V W R} (h : Refines spec s r) : s.watches.size = r.watches.length := by
-  rw [← Std.HashMap.length_keys, ← List.length_map (f := fun w : Watch C Q R => (w.conn, w.query))]
+private theorem Refines.watches_size {spec : IndexSpec} {s : IndexedState}
+    {r : State} (h : Refines spec s r) : s.watches.size = r.watches.length := by
+  rw [← Std.HashMap.length_keys, ← List.length_map (f := fun w : Watch => (w.conn, w.query))]
   refine nodup_length_eq (nodup_of_distinct Std.HashMap.distinct_keys) h.watches_nodup fun ⟨c, q⟩ => ?_
   rw [Std.HashMap.mem_keys, Std.HashMap.mem_iff_contains, Std.HashMap.contains_eq_isSome_getElem?]
   cases hget : s.watches[(c, q)]? with
@@ -803,9 +780,8 @@ private theorem Refines.watches_size {spec : IndexSpec K V W R B} {s : IndexedSt
     obtain ⟨w, hw, hc, hq, _⟩ := h.watches_some c q e hget
     exact ⟨w, hw, Prod.ext hc hq⟩
 
-omit [LawfulHashable C] [LawfulHashable B] in
-private theorem Refines.held_eq {spec : IndexSpec K V W R B} {s : IndexedState C Q K V W R B}
-    {r : State C Q K V W R} (h : Refines spec s r) (c : C) :
+private theorem Refines.held_eq {spec : IndexSpec} {s : IndexedState}
+    {r : State} (h : Refines spec s r) (c : Nat) :
     held s c = Live.held r c := by
   unfold held Live.held
   have hnd : ((r.watches.filter (·.conn == c)).map (·.query)).Nodup := by
@@ -855,15 +831,13 @@ private theorem Refines.held_eq {spec : IndexSpec K V W R B} {s : IndexedState C
       obtain ⟨w, hw, hc, hq, _⟩ := h.watches_some c q e hg
       exact ⟨w, ⟨hw, by simp [hc]⟩, hq⟩
 
-omit [LawfulHashable C] [LawfulHashable Q] [LawfulHashable B] in
-private theorem Refines.missed_eq {spec : IndexSpec K V W R B} {s : IndexedState C Q K V W R B}
-    {r : State C Q K V W R} (h : Refines spec s r) (reads : R) (v : V) :
+private theorem Refines.missed_eq {spec : IndexSpec} {s : IndexedState}
+    {r : State} (h : Refines spec s r) (reads : List Span) (v : Version) :
     Indexed.missed spec s reads v = Live.missed spec.fp r reads v := by
   simp [Indexed.missed, Live.missed, h.log_eq, h.heardSince_eq, h.dropped_eq]
 
-omit [LawfulHashable C] [LawfulHashable Q] [LawfulHashable B] in
-private theorem Refines.any_is_iff {spec : IndexSpec K V W R B} {s : IndexedState C Q K V W R B}
-    {r : State C Q K V W R} (h : Refines spec s r) (c : C) (q : Q) :
+private theorem Refines.any_is_iff {spec : IndexSpec} {s : IndexedState}
+    {r : State} (h : Refines spec s r) (c : Nat) (q : Nat) :
     r.watches.any (Watch.is c q) = s.watches.contains (c, q) := by
   rw [Std.HashMap.contains_eq_isSome_getElem?]
   cases hg : s.watches[(c, q)]? with
@@ -877,9 +851,8 @@ private theorem Refines.any_is_iff {spec : IndexSpec K V W R B} {s : IndexedStat
     obtain ⟨w, hw, hc, hq, _⟩ := h.watches_some c q e hg
     exact ⟨w, hw, by simp [Watch.is, hc, hq]⟩
 
-omit [LawfulHashable C] [LawfulHashable Q] [LawfulHashable B] in
-private theorem Refines.watch_of_mem {spec : IndexSpec K V W R B} {s : IndexedState C Q K V W R B}
-    {r : State C Q K V W R} (h : Refines spec s r) {w : Watch C Q R} (hw : w ∈ r.watches) :
+private theorem Refines.watch_of_mem {spec : IndexSpec} {s : IndexedState}
+    {r : State} (h : Refines spec s r) {w : Watch} (hw : w ∈ r.watches) :
     ∃ e, s.watches[(w.conn, w.query)]? = some e ∧ e.reads = w.reads ∧ e.dirty = w.dirty ∧
       e.buckets = spec.readBuckets w.reads ∧ e.seq < s.nextSeq := by
   cases hg : s.watches[(w.conn, w.query)]? with
@@ -890,9 +863,8 @@ private theorem Refines.watch_of_mem {spec : IndexSpec K V W R B} {s : IndexedSt
     subst heq
     exact ⟨e, rfl, hre, hdir, hbk, hlt⟩
 
-omit [LawfulHashable C] [LawfulHashable Q] [LawfulHashable B] in
-private theorem Refines.lru_mem_seq {spec : IndexSpec K V W R B} {s : IndexedState C Q K V W R B}
-    {r : State C Q K V W R} (h : Refines spec s r) {c : C} {q : Q} {e : WatchEntry R B}
+private theorem Refines.lru_mem_seq {spec : IndexSpec} {s : IndexedState}
+    {r : State} (h : Refines spec s r) {c : Nat} {q : Nat} {e : WatchEntry}
     (hg : s.watches[(c, q)]? = some e) :
     (e.seq, c, q) ∈ liveLru s.watches s.lruFront s.lruBack := by
   obtain ⟨w, hw, hc, hq, _⟩ := h.watches_some c q e hg
@@ -906,9 +878,8 @@ private theorem Refines.lru_mem_seq {spec : IndexSpec K V W R B} {s : IndexedSta
   simp only [isLive, hg, beq_iff_eq] at hlive
   simpa [hlive] using hmem
 
-omit [LawfulHashable C] [LawfulHashable Q] [LawfulHashable B] in
-private theorem Refines.lru_live {s : IndexedState C Q K V W R B}
-    {seq : Nat} {c : C} {q : Q}
+private theorem Refines.lru_live {s : IndexedState}
+    {seq : Nat} {c : Nat} {q : Nat}
     (hmem : (seq, c, q) ∈ liveLru s.watches s.lruFront s.lruBack) :
     ∃ e, s.watches[(c, q)]? = some e ∧ e.seq = seq := by
   have hlive := (List.mem_filter.mp hmem).2
@@ -919,16 +890,15 @@ private theorem Refines.lru_live {s : IndexedState C Q K V W R B}
     rw [hg] at hlive
     exact ⟨e, rfl, by simpa using hlive⟩
 
-omit [LawfulHashable C] [LawfulHashable Q] [LawfulHashable B] in
-private theorem Refines.seq_inj {spec : IndexSpec K V W R B} {s : IndexedState C Q K V W R B}
-    {r : State C Q K V W R} (h : Refines spec s r) {k1 k2 : C × Q} {e1 e2 : WatchEntry R B}
+private theorem Refines.seq_inj {spec : IndexSpec} {s : IndexedState}
+    {r : State} (h : Refines spec s r) {k1 k2 : Nat × Nat} {e1 e2 : WatchEntry}
     (h1 : s.watches[k1]? = some e1) (h2 : s.watches[k2]? = some e2) (hseq : e1.seq = e2.seq) :
     k1 = k2 := by
   obtain ⟨c1, q1⟩ := k1
   obtain ⟨c2, q2⟩ := k2
   have hm1 := h.lru_mem_seq h1
   have hm2 := h.lru_mem_seq h2
-  have haux : ∀ {l : List (Nat × C × Q)}, l.Pairwise (fun a b => a.1 < b.1) →
+  have haux : ∀ {l : List (Nat × Nat × Nat)}, l.Pairwise (fun a b => a.1 < b.1) →
       ∀ a ∈ l, ∀ b ∈ l, a.1 = b.1 → a = b := by
     intro l hpw
     induction l with
@@ -948,10 +918,9 @@ private theorem Refines.seq_inj {spec : IndexSpec K V W R B} {s : IndexedState C
 
 /-! ### Initial state and per-operation refinement proofs -/
 
-omit [LawfulHashable C] [LawfulHashable Q] [LawfulHashable B] in
 /-- The empty indexed state refines the empty list state. -/
-theorem init_refines (spec : IndexSpec K V W R B) :
-    Refines (C := C) (Q := Q) spec {} {} where
+theorem init_refines (spec : IndexSpec) :
+    Refines spec {} {} where
   conns_nodup := .nil
   conns_mem _ := by simp
   watches_nodup := .nil
@@ -968,10 +937,9 @@ theorem init_refines (spec : IndexSpec K V W R B) :
   heardSince_eq := rfl
   dropped_eq := rfl
 
-omit [LawfulHashable Q] [LawfulHashable B] in
-private theorem opened_refines (cfg : Config) (spec : IndexSpec K V W R B)
-    {s : IndexedState C Q K V W R B} {r : State C Q K V W R}
-    (h : Refines spec s r) (c : C) :
+private theorem opened_refines (cfg : Config) (spec : IndexSpec)
+    {s : IndexedState} {r : State}
+    (h : Refines spec s r) (c : Nat) :
     let (s', o1) := Indexed.opened cfg s c
     let (r', o2) := Live.opened cfg r c
     Refines spec s' r' ∧ o1 = o2 := by
@@ -992,10 +960,9 @@ private theorem opened_refines (cfg : Config) (spec : IndexSpec K V W R B)
           · subst hc; simp
           · simp [beq_false_of_ne hc, beq_false_of_ne (Ne.symm hc)] }, trivial⟩
 
-omit [LawfulHashable C] [LawfulHashable Q] [DecidableEq B] [Hashable B] [LawfulHashable B] in
-private theorem liveLru_congr {ws1 ws2 : Std.HashMap (C × Q) (WatchEntry R B)}
-    (hseq : ∀ (k : C × Q), (ws1[k]?.map (·.seq)) = (ws2[k]?.map (·.seq)))
-    (front back : List (Nat × C × Q)) :
+private theorem liveLru_congr {ws1 ws2 : Std.HashMap (Nat × Nat) WatchEntry}
+    (hseq : ∀ (k : Nat × Nat), (ws1[k]?.map (·.seq)) = (ws2[k]?.map (·.seq)))
+    (front back : List (Nat × Nat × Nat)) :
     liveLru ws1 front back = liveLru ws2 front back := by
   unfold liveLru
   congr 1
@@ -1004,9 +971,9 @@ private theorem liveLru_congr {ws1 ws2 : Std.HashMap (C × Q) (WatchEntry R B)}
   have hk := hseq (item.2.1, item.2.2)
   cases h1 : ws1[(item.2.1, item.2.2)]? <;> cases h2 : ws2[(item.2.1, item.2.2)]? <;> simp_all
 
-private theorem watch_refines (cfg : Config) (spec : IndexSpec K V W R B)
-    {s : IndexedState C Q K V W R B} {r : State C Q K V W R}
-    (h : Refines spec s r) (c : C) (q : Q) (reads : R) (v : V) :
+private theorem watch_refines (cfg : Config) (spec : IndexSpec)
+    {s : IndexedState} {r : State}
+    (h : Refines spec s r) (c : Nat) (q : Nat) (reads : List Span) (v : Version) :
     let (s', o1) := Indexed.watch cfg spec s c q reads v
     let (r', o2) := Live.watch cfg spec.fp r c q reads v
     Refines spec s' r' ∧ o1 = o2 := by
@@ -1028,7 +995,7 @@ private theorem watch_refines (cfg : Config) (spec : IndexSpec K V W R B)
     have hmap_keys : rws'.map (fun w => (w.conn, w.query)) = r.watches.map (fun w => (w.conn, w.query)) := by
       simp only [rws', List.map_map]
       congr 1; funext w; simp only [Function.comp_def]; split <;> rfl
-    have hseq_same : ∀ (k : C × Q), (sws'[k]?.map (·.seq)) = (s.watches[k]?.map (·.seq)) := by
+    have hseq_same : ∀ (k : Nat × Nat), (sws'[k]?.map (·.seq)) = (s.watches[k]?.map (·.seq)) := by
       intro k
       simp only [sws', Std.HashMap.getElem?_insert]
       by_cases hk : (c, q) = k
@@ -1124,9 +1091,9 @@ private theorem watch_refines (cfg : Config) (spec : IndexSpec K V W R B)
       simp only [hreff, Bool.false_eq_true, ↓reduceIte]
       let d := Live.missed spec.fp r reads v
       let newBuckets := spec.readBuckets reads
-      let entry : WatchEntry R B := { reads, dirty := d, seq := s.nextSeq, buckets := newBuckets }
+      let entry : WatchEntry := { reads, dirty := d, seq := s.nextSeq, buckets := newBuckets }
       let sws' := s.watches.insert (c, q) entry
-      let nw : Watch C Q R := { conn := c, query := q, reads, dirty := d }
+      let nw : Watch := { conn := c, query := q, reads, dirty := d }
       change Refines spec
         { s with
             watches := sws'
@@ -1245,9 +1212,9 @@ private theorem watch_refines (cfg : Config) (spec : IndexSpec K V W R B)
         heardSince_eq := h.heardSince_eq
         dropped_eq := h.dropped_eq }, trivial⟩
 
-private theorem unwatch_refines (spec : IndexSpec K V W R B)
-    {s : IndexedState C Q K V W R B} {r : State C Q K V W R}
-    (h : Refines spec s r) (c : C) (q : Q) :
+private theorem unwatch_refines (spec : IndexSpec)
+    {s : IndexedState} {r : State}
+    (h : Refines spec s r) (c : Nat) (q : Nat) :
     Refines spec (Indexed.unwatch s c q) { r with watches := r.watches.filter (!·.is c q) } := by
   unfold Indexed.unwatch
   cases hg : s.watches[(c, q)]? with
@@ -1277,7 +1244,7 @@ private theorem unwatch_refines (spec : IndexSpec K V W R B)
           · subst hc; simp [beq_false_of_ne (fun hq => hk (Prod.ext rfl hq.symm))]
           · simp [beq_false_of_ne hc]
         simp [beq_false_of_ne hk, hneq]
-    have hmap_filt : ∀ {l : List (Watch C Q R)},
+    have hmap_filt : ∀ {l : List Watch},
         (l.filter (!·.is c q)).map (fun w => (w.conn, w.query)) =
         (l.map (fun w => (w.conn, w.query))).filter (fun p => !(p.1 == c && p.2 == q)) := by
       intro l
@@ -1365,13 +1332,13 @@ private theorem unwatch_refines (spec : IndexSpec K V W R B)
       heardSince_eq := h.heardSince_eq
       dropped_eq := h.dropped_eq }
 
-private theorem gone_refines (spec : IndexSpec K V W R B)
-    {s : IndexedState C Q K V W R B} {r : State C Q K V W R}
-    (h : Refines spec s r) (c : C) :
+private theorem gone_refines (spec : IndexSpec)
+    {s : IndexedState} {r : State}
+    (h : Refines spec s r) (c : Nat) :
     Refines spec (Indexed.gone s c)
       { r with conns := r.conns.filter (· != c), watches := r.watches.filter (·.conn != c) } := by
   unfold Indexed.gone
-  have hfold : ∀ (qs : List Q) (s0 : IndexedState C Q K V W R B) (r0 : State C Q K V W R),
+  have hfold : ∀ (qs : List Nat) (s0 : IndexedState) (r0 : State),
       Refines spec s0 r0 →
       Refines spec (qs.foldl (fun acc q => Indexed.unwatch acc c q) s0)
         { r0 with watches := r0.watches.filter (fun w => !(w.conn == c && qs.contains w.query)) } := by
@@ -1379,7 +1346,7 @@ private theorem gone_refines (spec : IndexSpec K V W R B)
     induction qs with
     | nil =>
       intro s0 r0 h0
-      have hr0 : { r0 with watches := r0.watches.filter (fun w => !(w.conn == c && ([] : List Q).contains w.query)) } = r0 := by
+      have hr0 : { r0 with watches := r0.watches.filter (fun w => !(w.conn == c && ([] : List Nat).contains w.query)) } = r0 := by
         cases r0; simp
       rw [hr0]; exact h0
     | cons q rest ih =>
@@ -1471,13 +1438,12 @@ private theorem gone_refines (spec : IndexSpec K V W R B)
           simp [hwc] at this
       · simp [beq_false_of_ne hc, hs1.byConn_ok] }
 
-omit [LawfulHashable C] [LawfulHashable Q] [LawfulHashable B] in
-private theorem commit_refines (cfg : Config) (spec : IndexSpec K V W R B) (hsound : spec.Sound)
-    {s : IndexedState C Q K V W R B} {r : State C Q K V W R}
-    (h : Refines spec s r) (k : K) (writes : W) :
+private theorem commit_refines (cfg : Config) (spec : IndexSpec) (hsound : spec.Sound)
+    {s : IndexedState} {r : State}
+    (h : Refines spec s r) (k : Version) (writes : List Change) :
     Refines spec (Indexed.commit cfg spec s k writes) (Live.commit cfg spec.fp r k writes) := by
   unfold Indexed.commit Live.commit
-  let stepKey := fun (p : Std.HashMap (C × Q) (WatchEntry R B) × Std.HashSet (C × Q)) (key : C × Q) =>
+  let stepKey := fun (p : Std.HashMap (Nat × Nat) WatchEntry × Std.HashSet (Nat × Nat)) (key : Nat × Nat) =>
     match p.1[key]? with
     | none => p
     | some e =>
@@ -1485,10 +1451,10 @@ private theorem commit_refines (cfg : Config) (spec : IndexSpec K V W R B) (hsou
       else if spec.fp.touches writes e.reads then
         (p.1.insert key { e with dirty := true }, p.2.insert key)
       else p
-  have hstepKey_inv : ∀ (p : Std.HashMap (C × Q) (WatchEntry R B) × Std.HashSet (C × Q)) (key : C × Q),
-      (∀ (k' : C × Q), p.2.contains k' = (p.1[k']?.any (·.dirty))) →
-      (∀ (k' : C × Q), (stepKey p key).2.contains k' = ((stepKey p key).1[k']?.any (·.dirty))) ∧
-      (∀ (k' : C × Q), (stepKey p key).1[k']? =
+  have hstepKey_inv : ∀ (p : Std.HashMap (Nat × Nat) WatchEntry × Std.HashSet (Nat × Nat)) (key : Nat × Nat),
+      (∀ (k' : Nat × Nat), p.2.contains k' = (p.1[k']?.any (·.dirty))) →
+      (∀ (k' : Nat × Nat), (stepKey p key).2.contains k' = ((stepKey p key).1[k']?.any (·.dirty))) ∧
+      (∀ (k' : Nat × Nat), (stepKey p key).1[k']? =
         p.1[k']?.map fun e => { e with dirty := e.dirty || (k' == key && spec.fp.touches writes e.reads) }) := by
     intro ⟨ws, ds⟩ key hd
     dsimp only [stepKey]
@@ -1531,10 +1497,10 @@ private theorem commit_refines (cfg : Config) (spec : IndexSpec K V W R B) (hsou
           · cases ws[k']? with
             | none => rfl
             | some e' => cases e'; simp [beq_false_of_ne hk]
-  have hfold_keys : ∀ (ks : List (C × Q)) (p : Std.HashMap (C × Q) (WatchEntry R B) × Std.HashSet (C × Q)),
-      (∀ (k' : C × Q), p.2.contains k' = (p.1[k']?.any (·.dirty))) →
-      (∀ (k' : C × Q), (ks.foldl stepKey p).2.contains k' = ((ks.foldl stepKey p).1[k']?.any (·.dirty))) ∧
-      (∀ (k' : C × Q), (ks.foldl stepKey p).1[k']? =
+  have hfold_keys : ∀ (ks : List (Nat × Nat)) (p : Std.HashMap (Nat × Nat) WatchEntry × Std.HashSet (Nat × Nat)),
+      (∀ (k' : Nat × Nat), p.2.contains k' = (p.1[k']?.any (·.dirty))) →
+      (∀ (k' : Nat × Nat), (ks.foldl stepKey p).2.contains k' = ((ks.foldl stepKey p).1[k']?.any (·.dirty))) ∧
+      (∀ (k' : Nat × Nat), (ks.foldl stepKey p).1[k']? =
         p.1[k']?.map fun e => { e with dirty := e.dirty || (ks.contains k' && spec.fp.touches writes e.reads) }) := by
     intro ks
     induction ks with
@@ -1558,14 +1524,14 @@ private theorem commit_refines (cfg : Config) (spec : IndexSpec K V W R B) (hsou
           true_and, and_true]
         cases e.dirty <;> cases (k' == key) <;> cases (rest.contains k') <;>
           cases (spec.fp.touches writes e.reads) <;> rfl
-  have hfold_buckets : ∀ (bs : List B) (p : Std.HashMap (C × Q) (WatchEntry R B) × Std.HashSet (C × Q)),
-      (∀ (k' : C × Q), p.2.contains k' = (p.1[k']?.any (·.dirty))) →
+  have hfold_buckets : ∀ (bs : List SpanBucket) (p : Std.HashMap (Nat × Nat) WatchEntry × Std.HashSet (Nat × Nat)),
+      (∀ (k' : Nat × Nat), p.2.contains k' = (p.1[k']?.any (·.dirty))) →
       let res := bs.foldl (init := p) fun acc b =>
         match s.byBucket[b]? with
         | none => acc
         | some ks => ks.fold (init := acc) stepKey
-      (∀ (k' : C × Q), res.2.contains k' = (res.1[k']?.any (·.dirty))) ∧
-      (∀ (k' : C × Q), res.1[k']? =
+      (∀ (k' : Nat × Nat), res.2.contains k' = (res.1[k']?.any (·.dirty))) ∧
+      (∀ (k' : Nat × Nat), res.1[k']? =
         p.1[k']?.map fun e =>
           { e with dirty := e.dirty ||
               (bs.any (fun b => s.byBucket[b]?.any (·.contains k')) && spec.fp.touches writes e.reads) }) := by
@@ -1613,7 +1579,7 @@ private theorem commit_refines (cfg : Config) (spec : IndexSpec K V W R B) (hsou
     match s.byBucket[b]? with
     | none => acc
     | some ks => ks.fold (init := acc) stepKey
-  have hws_exact : ∀ (k' : C × Q), res.1[k']? =
+  have hws_exact : ∀ (k' : Nat × Nat), res.1[k']? =
       s.watches[k']?.map fun e => { e with dirty := e.dirty || spec.fp.touches writes e.reads } := by
     intro k'
     rw [hws_res k']
@@ -1632,7 +1598,7 @@ private theorem commit_refines (cfg : Config) (spec : IndexSpec K V W R B) (hsou
         simp [ht, hre, hany]
       · have htf : spec.fp.touches writes e.reads = false := Bool.eq_false_iff.mpr ht
         simp [htf]
-  have hseq_same : ∀ (k' : C × Q), (res.1[k']?.map (·.seq)) = (s.watches[k']?.map (·.seq)) := by
+  have hseq_same : ∀ (k' : Nat × Nat), (res.1[k']?.map (·.seq)) = (s.watches[k']?.map (·.seq)) := by
     intro k'; rw [hws_exact k']; cases s.watches[k']? <;> rfl
   have hmap_keys : (r.watches.map fun w => { w with dirty := w.dirty || spec.fp.touches writes w.reads }).map
       (fun w => (w.conn, w.query)) = r.watches.map (fun w => (w.conn, w.query)) := by
@@ -1680,9 +1646,8 @@ private theorem commit_refines (cfg : Config) (spec : IndexSpec K V W R B) (hsou
     heardSince_eq := h.heardSince_eq
     dropped_eq := by simp [slog, scut, h.log_eq, h.dropped_eq] }
 
-omit [LawfulHashable C] [LawfulHashable Q] [LawfulHashable B] in
-private theorem recheck_refines (cfg : Config) (spec : IndexSpec K V W R B)
-    {s : IndexedState C Q K V W R B} {r : State C Q K V W R}
+private theorem recheck_refines (cfg : Config) (spec : IndexSpec)
+    {s : IndexedState} {r : State}
     (h : Refines spec s r) :
     Refines spec (Indexed.recheck cfg s) { r with watches := Live.recheck cfg r.watches } := by
   unfold Indexed.recheck Live.recheck
@@ -1690,14 +1655,14 @@ private theorem recheck_refines (cfg : Config) (spec : IndexSpec K V W R B)
   rcases hrec : popLive s.watches cfg.recheck s.lruFront s.lruBack with ⟨taken, f', b'⟩
   rw [hrec] at hpop
   obtain ⟨htaken, hdrop, hsub⟩ := hpop
-  let markOne := fun (p : Std.HashMap (C × Q) (WatchEntry R B) × Std.HashSet (C × Q)) (item : Nat × C × Q) =>
+  let markOne := fun (p : Std.HashMap (Nat × Nat) WatchEntry × Std.HashSet (Nat × Nat)) (item : Nat × Nat × Nat) =>
     match p.1[(item.2.1, item.2.2)]? with
     | some e => (p.1.insert (item.2.1, item.2.2) { e with dirty := true }, p.2.insert (item.2.1, item.2.2))
     | none => p
-  have hfold : ∀ (items : List (Nat × C × Q)) (p : Std.HashMap (C × Q) (WatchEntry R B) × Std.HashSet (C × Q)),
-      (∀ (k' : C × Q), p.2.contains k' = (p.1[k']?.any (·.dirty))) →
-      (∀ (k' : C × Q), (items.foldl markOne p).2.contains k' = ((items.foldl markOne p).1[k']?.any (·.dirty))) ∧
-      (∀ (k' : C × Q), (items.foldl markOne p).1[k']? =
+  have hfold : ∀ (items : List (Nat × Nat × Nat)) (p : Std.HashMap (Nat × Nat) WatchEntry × Std.HashSet (Nat × Nat)),
+      (∀ (k' : Nat × Nat), p.2.contains k' = (p.1[k']?.any (·.dirty))) →
+      (∀ (k' : Nat × Nat), (items.foldl markOne p).2.contains k' = ((items.foldl markOne p).1[k']?.any (·.dirty))) ∧
+      (∀ (k' : Nat × Nat), (items.foldl markOne p).1[k']? =
         p.1[k']?.map fun e => { e with dirty := e.dirty || items.any (fun x => (x.2.1, x.2.2) == k') }) := by
     intro items
     induction items with
@@ -1710,8 +1675,8 @@ private theorem recheck_refines (cfg : Config) (spec : IndexSpec K V W R B)
     | cons x rest ih =>
       intro p hd
       simp only [List.foldl_cons]
-      have h1 : (∀ (k' : C × Q), (markOne p x).2.contains k' = ((markOne p x).1[k']?.any (·.dirty))) ∧
-          (∀ (k' : C × Q), (markOne p x).1[k']? =
+      have h1 : (∀ (k' : Nat × Nat), (markOne p x).2.contains k' = ((markOne p x).1[k']?.any (·.dirty))) ∧
+          (∀ (k' : Nat × Nat), (markOne p x).1[k']? =
             p.1[k']?.map fun e => { e with dirty := e.dirty || ((x.2.1, x.2.2) == k') }) := by
         dsimp only [markOne]
         cases hg : p.1[(x.2.1, x.2.2)]? with
@@ -1749,7 +1714,7 @@ private theorem recheck_refines (cfg : Config) (spec : IndexSpec K V W R B)
   have htaken_keys : taken.map (fun x => (x.2.1, x.2.2)) =
       (r.watches.take cfg.recheck).map (fun w => (w.conn, w.query)) := by
     rw [htaken, List.map_take, h.lru_eq, ← List.map_take]
-  have hseq_same : ∀ (k' : C × Q), (res.1[k']?.map (·.seq)) = (s.watches[k']?.map (·.seq)) := by
+  have hseq_same : ∀ (k' : Nat × Nat), (res.1[k']?.map (·.seq)) = (s.watches[k']?.map (·.seq)) := by
     intro k'; rw [hws_res k']; cases s.watches[k']? <;> rfl
   have hlru_same : liveLru res.1 (taken ++ f') b' = liveLru s.watches s.lruFront s.lruBack := by
     rw [liveLru_congr hseq_same]
@@ -1767,7 +1732,7 @@ private theorem recheck_refines (cfg : Config) (spec : IndexSpec K V W R B)
   have hrws_keys : rws'.map (fun w => (w.conn, w.query)) = r.watches.map (fun w => (w.conn, w.query)) := by
     simp only [rws', List.map_append, List.map_map, Function.comp_def]
     rw [List.map_take, List.map_drop, List.take_append_drop]
-  have hmem_taken_iff : ∀ (c' : C) (q' : Q),
+  have hmem_taken_iff : ∀ (c' : Nat) (q' : Nat),
       taken.any (fun x => (x.2.1, x.2.2) == (c', q')) = true ↔
         ∃ w ∈ r.watches.take cfg.recheck, w.conn = c' ∧ w.query = q' := by
     intro c' q'
@@ -1839,9 +1804,8 @@ private theorem recheck_refines (cfg : Config) (spec : IndexSpec K V W R B)
     heardSince_eq := h.heardSince_eq
     dropped_eq := h.dropped_eq }
 
-omit [LawfulHashable C] [LawfulHashable Q] [LawfulHashable B] in
-private theorem tick_refines (cfg : Config) (spec : IndexSpec K V W R B)
-    {s : IndexedState C Q K V W R B} {r : State C Q K V W R}
+private theorem tick_refines (cfg : Config) (spec : IndexSpec)
+    {s : IndexedState} {r : State}
     (h : Refines spec s r) :
     let (s', o1) := Indexed.tick cfg s
     let (r', o2) := Live.tick r
@@ -1883,14 +1847,14 @@ private theorem tick_refines (cfg : Config) (spec : IndexSpec K V W R B)
   by_cases hnoop : (!r.lost && !r.watches.any (·.dirty)) = true
   · simp [hnoop, h]
   · simp only [hnoop, Bool.false_eq_true, ↓reduceIte]
-    let raw : List ((C × Q) × WatchEntry R B) :=
+    let raw : List ((Nat × Nat) × WatchEntry) :=
       if r.lost then s.watches.toList
       else s.dirtySet.toList.filterMap fun k => s.watches[k]?.map (k, ·)
     let sorted := raw.mergeSort (fun a b => decide (a.2.seq ≤ b.2.seq))
     let outRef := r.watches.filter (Live.told r)
     let keepRef := r.watches.filter (!Live.told r ·)
     -- Every element of `raw` comes from `s.watches` and satisfies `told r`.
-    have hraw_mem : ∀ (p : (C × Q) × WatchEntry R B),
+    have hraw_mem : ∀ (p : (Nat × Nat) × WatchEntry),
         p ∈ raw ↔ s.watches[p.1]? = some p.2 ∧ (p.2.dirty = true ∨ r.lost = true) := by
       intro ⟨k, e⟩
       dsimp only [raw]
@@ -1923,7 +1887,7 @@ private theorem tick_refines (cfg : Config) (spec : IndexSpec K V W R B)
         exact nodup_of_map Prod.fst hdk
       · simp only [hlost]
         have hnd : s.dirtySet.toList.Nodup := nodup_of_distinct Std.HashSet.distinct_toList
-        have haux : ∀ {l : List (C × Q)}, l.Nodup →
+        have haux : ∀ {l : List (Nat × Nat)}, l.Nodup →
             (l.filterMap fun k => s.watches[k]?.map (k, ·)).Nodup := by
           intro l hl
           induction l with
@@ -1990,7 +1954,7 @@ private theorem tick_refines (cfg : Config) (spec : IndexSpec K V W R B)
           simp only [hge, Option.any_some, Bool.or_eq_true] at hdt
           exact List.mem_map.mpr ⟨((c, q), e), (hsorted_mem _).mpr ((hraw_mem _).mpr ⟨hge, hdt⟩), rfl⟩
       -- General pairwise-lt equality using local injectivity on `lruTold`
-      have haux : ∀ {l1 l2 : List (Nat × C × Q)},
+      have haux : ∀ {l1 l2 : List (Nat × Nat × Nat)},
           l1.Pairwise (fun a b => a.1 < b.1) → l2.Pairwise (fun a b => a.1 < b.1) →
           (∀ x, x ∈ l1 ↔ x ∈ l2) → (∀ a ∈ l1, ∀ b ∈ l2, a.1 = b.1 → a = b) → l1 = l2 := by
         intro l1 l2 h1 h2 hm hi
@@ -2032,7 +1996,7 @@ private theorem tick_refines (cfg : Config) (spec : IndexSpec K V W R B)
       have h1 : sorted.map (fun p => p.1) = lruTold.map (fun x => (x.2.1, x.2.2)) := by
         rw [← hsorted_lru, List.map_map]; rfl
       rw [h1]
-      have hfilt_map : ∀ {α : Type} (l : List α) (f : α → C × Q) (p : C × Q → Bool),
+      have hfilt_map : ∀ {α : Type} (l : List α) (f : α → Nat × Nat) (p : Nat × Nat → Bool),
           (l.filter (fun x => p (f x))).map f = (l.map f).filter p := by
         intro α l f p
         induction l with
@@ -2044,7 +2008,7 @@ private theorem tick_refines (cfg : Config) (spec : IndexSpec K V W R B)
           ((liveLru s.watches s.lruFront s.lruBack).map (fun x => (x.2.1, x.2.2))).filter
             (fun k => s.watches[k]?.any fun e => e.dirty || r.lost) :=
         hfilt_map (liveLru s.watches s.lruFront s.lruBack)
-          (fun (x : Nat × C × Q) => (x.2.1, x.2.2))
+          (fun (x : Nat × Nat × Nat) => (x.2.1, x.2.2))
           (fun k => s.watches[k]?.any fun e => e.dirty || r.lost)
       have hl2 : outRef.map (fun w => (w.conn, w.query)) =
           (r.watches.map (fun w => (w.conn, w.query))).filter
@@ -2056,7 +2020,7 @@ private theorem tick_refines (cfg : Config) (spec : IndexSpec K V W R B)
         simp [Live.told, hg, hdir]
       rw [hl1, h.lru_eq, hl2]
     have hout_eq : sorted.map (fun p => toWatch p.1 p.2) = outRef := by
-      have haux : ∀ {ps : List ((C × Q) × WatchEntry R B)} {ws : List (Watch C Q R)},
+      have haux : ∀ {ps : List ((Nat × Nat) × WatchEntry)} {ws : List Watch},
           ps.map Prod.fst = ws.map (fun w => (w.conn, w.query)) →
           (∀ p ∈ ps, s.watches[p.1]? = some p.2) →
           (∀ w ∈ ws, w ∈ r.watches) →
@@ -2085,20 +2049,20 @@ private theorem tick_refines (cfg : Config) (spec : IndexSpec K V W R B)
       exact haux hkey_match
         (fun p hp => ((hraw_mem p).mp ((hsorted_mem p).mp hp)).1)
         (fun w hw => (List.mem_filter.mp hw).1)
-    have houts_eq : tell (K := K) (V := V) (W := W) { lost := r.lost }
+    have houts_eq : tell { lost := r.lost }
         (sorted.map fun p => toWatch p.1 p.2) = tell r outRef := by
       rw [hout_eq]; rfl
     -- Now prove the fold updating `watches`, `nextSeq`, and `lruBack`.
-    let updOne := fun (acc : Std.HashMap (C × Q) (WatchEntry R B) × Nat × List (Nat × C × Q))
-        (p : (C × Q) × WatchEntry R B) =>
+    let updOne := fun (acc : Std.HashMap (Nat × Nat) WatchEntry × Nat × List (Nat × Nat × Nat))
+        (p : (Nat × Nat) × WatchEntry) =>
       (acc.1.insert p.1 { p.2 with dirty := false, seq := acc.2.1 }, acc.2.1 + 1,
         (acc.2.1, p.1.1, p.1.2) :: acc.2.2)
-    have hfold_upd : ∀ (ps : List ((C × Q) × WatchEntry R B))
-        (ws0 : Std.HashMap (C × Q) (WatchEntry R B)) (seq0 : Nat) (back0 : List (Nat × C × Q)),
+    have hfold_upd : ∀ (ps : List ((Nat × Nat) × WatchEntry))
+        (ws0 : Std.HashMap (Nat × Nat) WatchEntry) (seq0 : Nat) (back0 : List (Nat × Nat × Nat)),
         (ps.map Prod.fst).Nodup →
         let res := ps.foldl updOne (ws0, seq0, back0)
         res.2.1 = seq0 + ps.length ∧
-        (∃ added : List (Nat × C × Q),
+        (∃ added : List (Nat × Nat × Nat),
           res.2.2 = added.reverse ++ back0 ∧
           added.map (fun x => (x.2.1, x.2.2)) = ps.map Prod.fst ∧
           added.Pairwise (fun a b => a.1 < b.1) ∧
@@ -2259,7 +2223,7 @@ private theorem tick_refines (cfg : Config) (spec : IndexSpec K V W R B)
           simp [hse]
       rw [hpart1, hpart2]
     let rws' := keepRef ++ outRef.map ({ · with dirty := false })
-    have hfilt_map : ∀ {α : Type} (l : List α) (f : α → C × Q) (p : C × Q → Bool),
+    have hfilt_map : ∀ {α : Type} (l : List α) (f : α → Nat × Nat) (p : Nat × Nat → Bool),
         (l.filter (fun x => p (f x))).map f = (l.map f).filter p := by
       intro α l f p
       induction l with
@@ -2270,7 +2234,7 @@ private theorem tick_refines (cfg : Config) (spec : IndexSpec K V W R B)
     have hkeep_keys : keepRef.map (fun w => (w.conn, w.query)) =
         ((liveLru s.watches s.lruFront s.lruBack).filter
           (fun x => !(s.watches[(x.2.1, x.2.2)]?.any fun e => e.dirty || r.lost))).map (fun x => (x.2.1, x.2.2)) := by
-      rw [hfilt_map (liveLru s.watches s.lruFront s.lruBack) (fun (x : Nat × C × Q) => (x.2.1, x.2.2))
+      rw [hfilt_map (liveLru s.watches s.lruFront s.lruBack) (fun (x : Nat × Nat × Nat) => (x.2.1, x.2.2))
             (fun k => !(s.watches[k]?.any fun e => e.dirty || r.lost)),
           h.lru_eq,
           ← hfilt_map r.watches (fun w => (w.conn, w.query))
@@ -2286,7 +2250,7 @@ private theorem tick_refines (cfg : Config) (spec : IndexSpec K V W R B)
     have hrws_nodup' : (rws'.map (fun w => (w.conn, w.query))).Nodup := by
       have hperm : List.Perm (rws'.map (fun w => (w.conn, w.query))) (r.watches.map (fun w => (w.conn, w.query))) := by
         simp only [rws', List.map_append, List.map_map, Function.comp_def]
-        have hpart : ∀ (l : List (Watch C Q R)) (p : Watch C Q R → Bool),
+        have hpart : ∀ (l : List Watch) (p : Watch → Bool),
             List.Perm (l.filter (!p ·) ++ l.filter p) l := by
           intro l p
           induction l with
@@ -2315,7 +2279,7 @@ private theorem tick_refines (cfg : Config) (spec : IndexSpec K V W R B)
           lruBack := (if res.2.2.length > 2 * cfg.watches_max + 64 then (liveLru res.1 s.lruFront res.2.2, []) else (s.lruFront, res.2.2)).2
           lost := false }
       { r with watches := rws', lost := false } ∧
-      tell (K := K) (V := V) (W := W) { lost := r.lost } (sorted.map fun p => toWatch p.1 p.2) = tell r outRef
+      tell { lost := r.lost } (sorted.map fun p => toWatch p.1 p.2) = tell r outRef
     rw [hcomp_split]
     dsimp only
     refine ⟨{
@@ -2461,9 +2425,9 @@ private theorem tick_refines (cfg : Config) (spec : IndexSpec K V W R B)
 /-- **Functional equivalence of `Indexed.step` and the list reference `Live.step`**:
 for every input `x`, stepping the indexed structure preserves `Refines` and emits the exact same
 output list as the list-based specification. -/
-theorem step_refines (cfg : Config) (spec : IndexSpec K V W R B) (hsound : spec.Sound)
-    {s : IndexedState C Q K V W R B} {r : State C Q K V W R}
-    (h : Refines spec s r) (x : In C Q K V W R) :
+theorem step_refines (cfg : Config) (spec : IndexSpec) (hsound : spec.Sound)
+    {s : IndexedState} {r : State}
+    (h : Refines spec s r) (x : In) :
     let (s', o1) := Indexed.step cfg spec s x
     let (r', o2) := Live.step cfg spec.fp r x
     Refines spec s' r' ∧ o1 = o2 := by
@@ -2479,9 +2443,9 @@ theorem step_refines (cfg : Config) (spec : IndexSpec K V W R B) (hsound : spec.
 
 /-- Every step of `Indexed` preserves all capacity bounds (`watches_max`, `watches_per_conn_max`,
 `log_max`, `conns_max`) inherited from the list reference. -/
-theorem step_bound (cfg : Config) (spec : IndexSpec K V W R B) (hsound : spec.Sound)
-    {s : IndexedState C Q K V W R B} {r : State C Q K V W R}
-    (h : Refines spec s r) (hb : Bounded cfg r) (x : In C Q K V W R) :
+theorem step_bound (cfg : Config) (spec : IndexSpec) (hsound : spec.Sound)
+    {s : IndexedState} {r : State}
+    (h : Refines spec s r) (hb : Bounded cfg r) (x : In) :
     let s' := (Indexed.step cfg spec s x).1
     s'.watches.size ≤ cfg.watches_max ∧ (∀ c, Indexed.held s' c ≤ cfg.watches_per_conn_max) ∧
       s'.log.length ≤ cfg.log_max ∧ s'.conns.size ≤ cfg.conns_max := by

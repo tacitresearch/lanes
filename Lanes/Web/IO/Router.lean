@@ -8,7 +8,7 @@ public import Lanes.Web.IO.Router.Run
 public import Lanes.Web.IO.Router.Serve
 
 /-!
-Serving typed `Effect.Router` on per-core event loops (`Lanes/Web/IO/Cores.lean`):
+Serving typed `Router` on per-core event loops (`Lanes/Web/IO/Cores.lean`):
 `App.serve` serves a router on a `Db.Store` (`App.serveBackend` on the store's per-core drivers),
 performing what `Serving.step` decides.
 -/

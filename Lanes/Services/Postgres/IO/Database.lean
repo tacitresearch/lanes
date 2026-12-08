@@ -172,10 +172,10 @@ def listen (db : Database) (hear : Heard → BaseIO Unit) : IO (BaseIO Unit) := 
     stopped.set true
     discard <| IO.wait task
 
-/-- Live commit announcements for `EffectOptions.announcements`. -/
+/-- Live commit announcements for `ServeOptions.announcements`. -/
 def announcements (db : Database) : Announcements := { listen := db.listen }
 
-/-- Store call metrics families for `EffectOptions.metrics`. -/
+/-- Store call metrics families for `ServeOptions.metrics`. -/
 def metrics (db : Database) : BaseIO (List Metrics.Family) :=
   match db.counts with
   | some c => c.metrics

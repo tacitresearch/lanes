@@ -1,7 +1,7 @@
 import Shop.Jobs
 
 /-!
-The shop over HTTP, in pure functions (`Http.Effect.Router`):
+The shop over HTTP, in pure functions (`Http.Router`):
 - `POST /orders`, a form of `order` and `amount` under the customer's `Idempotency-Key`, places
   an order (`409` on order conflict or `Idempotency-Key` payload mismatch).
 - `GET /orders/<order>` reads its status.

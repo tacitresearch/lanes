@@ -21,7 +21,7 @@ and with `LANES_POSTGRES_TLS` one over TLS is verified and served on the loop.
 
 namespace LanesTests.PostgresCores
 
-open Lanes Lanes.Db Lanes.Http Lanes.Http.Effect Lanes.Postgres
+open Lanes Lanes.Db Lanes.Http Lanes.Postgres
 open LanesTests.PostgresStore (PgStoreDb addTxn countQuery modeQuery modeTxn givenTxn ids)
 
 def asksRouter : Router (QueryM PgStoreDb String) (TxnM PgStoreDb String) :=

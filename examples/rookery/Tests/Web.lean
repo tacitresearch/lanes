@@ -2,11 +2,11 @@ import Rookery.Web
 import Tests.Model
 import Lanes.Testing
 
-/-! # Pure `Effect.Loopback` and Argon2id tests for rookery -/
+/-! # Pure `Loopback` and Argon2id tests for rookery -/
 
 namespace Rookery.Check
 
-open Lanes Lanes.Db Lanes.Http Lanes.Http.Effect Rookery
+open Lanes Lanes.Db Lanes.Http Rookery
 
 namespace RouterTests
 
@@ -21,7 +21,7 @@ def salt : ByteArray := ByteArray.mk (Array.replicate 16 7)
 
 def mkLoopback (db : RookeryDb := RookeryDb.empty) (now_ms : Nat := 1500 * 1000)
     (s : Settings := settings) (cfg : Config := Rookery.Check.config) :
-    Effect.Loopback (QueryM RookeryDb RookeryError) Cmd RookeryDb PasswordExt RookeryError :=
+    Loopback (QueryM RookeryDb RookeryError) Cmd RookeryDb PasswordExt RookeryError :=
   { router := Web.router cfg s
     runQuery := fun m d q =>
       match q.run m (fun i => Int64.ofNat i) 0 d with
@@ -144,7 +144,7 @@ def tests : List (String × Bool) :=
   let (lbS9, apiStale) := lbS8.send (apiReq .post ["post"] bobTok "{\"text\": \"old\", \"seq\": 1}")
   let (_, apiPage1) := lbS9.send (apiReq .get ["timeline"] bobTok)
   let (_, apiPage2) := lbS9.send (apiReq .get ["timeline"] bobTok "" [("before_s", "2001"), ("before_id", "999999")])
-  -- Password rehash through Effect.Loopback when stored hash has another cost
+  -- Password rehash through Loopback when stored hash has another cost
   let dbOther :=
     match (signUpTxn Rookery.Check.config "ann" storedOther false).run {} (fun i => Int64.ofNat i) 0 RookeryDb.empty with
     | .ok (_, d, _) => d

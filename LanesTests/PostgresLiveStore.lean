@@ -12,7 +12,7 @@ import Lanes.Testing.Unstored
 
 namespace LanesTests.PostgresLiveStore
 
-open Lanes Lanes.Db Lanes.Postgres Lanes.Http Lanes.Http.Effect Std.Async LanesTests.PostgresLive
+open Lanes Lanes.Db Lanes.Postgres Lanes.Http Std.Async LanesTests.PostgresLive
 
 lanes_data structure PgNoteRow where
   id : Int64
@@ -417,7 +417,7 @@ def serveMigration : String × String :=
 2. Real on-loop `App.serve` + `Postgres.Database.store` with `offload_max := 0`
    (zero offload threads for DB `.query`, `.watch`, and `.txn` routes), verifying `.ok`,
    `.aborted` (422), live SSE invalidation on `DbM` write, and Gate `504` `CancelRequest`. -/
-def onLoopEffectAndDbMLive : IO (List (String × Bool)) := do
+def onLoopRouterAndDbMLive : IO (List (String × Bool)) := do
   let some (host, port) ← server | return ← Lanes.Testing.skip "postgres dbm live & on-loop serve" .postgres
   let cfg := config host port "lanes_trust" none
   let errors ← (Database.once cfg (Typed.reset PgLiveDb.schema [migration.1])).block
@@ -460,42 +460,42 @@ def onLoopEffectAndDbMLive : IO (List (String × Bool)) := do
             && cs == [Change.ofRow notes.table [.int 1, .text "dbm-live"], Change.ofKey notes.table [.int 1]]
         | _, _, _ => false
   -- 2. Real on-loop App.serve + Postgres.Database.store with offload_max := 0
-  let sub : Effect.SubRouter (QueryM Schema String) (TxnM Schema String) Unit := {
+  let sub : SubRouter (QueryM Schema String) (TxnM Schema String) Unit := {
     endpoints := [
-      Effect.Endpoint.eff "put" (.post ("put" /> .int64)) { csrf := false, securityHeaders := false }
+      Endpoint.eff "put" (.post ("put" /> .int64)) { csrf := false, securityHeaders := false }
         fun k () ctx => do
           let body := ctx.request.text?.getD ""
-          let res ← Effect.RouteProgram.runTxn (putNote k body)
+          let res ← RouteProgram.runTxn (putNote k body)
           return res.toResponse (fun _ => Response.text "ok" 201) (fun e => Response.text e 400),
-      Effect.Endpoint.eff "get" (.get ("get" /> .int64)) { csrf := false, securityHeaders := false }
+      Endpoint.eff "get" (.get ("get" /> .int64)) { csrf := false, securityHeaders := false }
         fun k () _ => do
-          let res ← Effect.RouteProgram.runQuery (getNote k)
+          let res ← RouteProgram.runQuery (getNote k)
           return res.toResponse (fun v => Response.text (v.map (·.2) |>.getD "none")) (fun e => Response.text e 400),
-      Effect.Endpoint.eff "abort" (.get (.seg "abort")) { csrf := false, securityHeaders := false }
+      Endpoint.eff "abort" (.get (.seg "abort")) { csrf := false, securityHeaders := false }
         fun () () _ => do
-          let res ← Effect.RouteProgram.runTxn (show TxnM Schema String Unit from DbM.abort "domain-boom")
+          let res ← RouteProgram.runTxn (show TxnM Schema String Unit from DbM.abort "domain-boom")
           return res.toResponse (fun () => Response.text "never")
             (fun e => Response.text s!"aborted:{e}" 422),
-      Effect.Endpoint.eff "live" (.get ("live" /> .int64)) { csrf := false, securityHeaders := false }
+      Endpoint.eff "live" (.get ("live" /> .int64)) { csrf := false, securityHeaders := false }
         fun k () _ => do
-          let (res, tok?) ← Effect.RouteProgram.runLiveQuery (getNote k) s!"/live/{k.toInt}"
+          let (res, tok?) ← RouteProgram.runLiveQuery (getNote k) s!"/live/{k.toInt}"
           return res.toResponse (fun v =>
             let resp := Response.text (v.map (·.2) |>.getD "none")
             match tok?.bind (·.token) with
             | some t => resp.withHeader Live.tokenHeader t
             | none => resp) (fun e => Response.text e 400),
-      Effect.Endpoint.eff "slow" (.get (.seg "slow")) { csrf := false, securityHeaders := false }
+      Endpoint.eff "slow" (.get (.seg "slow")) { csrf := false, securityHeaders := false }
         fun () () _ => do
           let sleepQ : QueryM Schema String (List Row) :=
             DbM.read (.unstored {
               sql := .rawRead [] "SELECT pg_sleep(5)::text" []
               decode := fun | .rows rs => .ok rs | _ => .error "expected rows"
               eval := fun _ => [] }) .pure
-          let res ← Effect.RouteProgram.runQuery sleepQ
+          let res ← RouteProgram.runQuery sleepQ
           return res.toResponse (fun _ => Response.text "slept") (fun e => Response.text e 400)
     ]
   }
-  let effRouter : Effect.Router (QueryM Schema String) (TxnM Schema String) := { endpoints := sub.mount }
+  let effRouter : Router (QueryM Schema String) (TxnM Schema String) := { endpoints := sub.mount }
   let liveOpts : Live.Options := { keys := [⟨0, Hmac.Key.of LanesTests.LiveServe.key⟩], recheck_ms := 600000 }
   let srv ← Http.serve
     (App.serve effRouter (db.store Schema String [notes.table.name]) id
@@ -554,7 +554,7 @@ def serve : IO (List (String × Bool)) := do
   unless prep.isEmpty do return [(s!"postgres live serve: prepareSchema: {prep}", false)]
   let base ← LanesTests.LiveServe.serving "postgres live serve" (db.store LanesTests.LiveServe.LiveNotesDb String liveTables) db.announcements 1500
   db.close.block
-  let f2 ← onLoopEffectAndDbMLive
+  let f2 ← onLoopRouterAndDbMLive
   return base ++ f2
 
 end LanesTests.PostgresLiveStore

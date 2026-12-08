@@ -9,7 +9,7 @@ open Lanes Lanes.Db Lanes.Db.DbM Lanes.Check
 
 /-- The router's queries and commands as the store runs them. -/
 def routes (config : Config) :
-    Service.Routes (QueryM CounterDb CounterError) Cmd Http.Effect.NoExt CounterDb CounterError Unit Unit where
+    Service.Routes (QueryM CounterDb CounterError) Cmd Http.NoExt CounterDb CounterError Unit Unit where
   query q := q
   cmd c := (cmdHandler config).run c
   ext op := nomatch op
@@ -96,8 +96,8 @@ theorem increment_aborts_at_limit {m : Moment} {ids : Nat → Int64} {i : Nat} {
   cases hg : db.counts.get "main" <;> simp [hg] at hge <;>
     simp [DbM.run_bind, DbM.liftQuery, DbM.run, hg, Int64.not_lt.mpr hge]
 
-open Lanes.Http Lanes.Http.Effect in
-/-- **`GET /count` shows what is stored**: run in `Effect.Loopback` on any database, the live
+open Lanes.Http in
+/-- **`GET /count` shows what is stored**: run in `Loopback` on any database, the live
 fragment's body is the view of what `readCount` reads from it. -/
 theorem Web.count_shows (config : Config) (origin : String) (db : CounterDb) :
     let lb := Loopback.ofSchema (Web.router origin) (cmdHandler config).run db
@@ -108,7 +108,7 @@ theorem Web.count_shows (config : Config) (origin : String) (db : CounterDb) :
     Loopback.answer, Loopback.ofSchema]
   cases readCount.runQuery _ db <;> simp [Loopback.evalOffload, Response.html, Response.ofText]
 
-open Lanes.Http Lanes.Http.Effect in
+open Lanes.Http in
 /-- **Every state-changing request needs the same origin**: whatever its path, a request of a
 mutating method that fails `sameOrigin origin` is answered without a query or a transaction. -/
 theorem Web.router_enforces_csrf (origin : String) (req : Request)
@@ -126,7 +126,7 @@ theorem Web.router_enforces_csrf (origin : String) (req : Request)
   · simp [Endpoint.eff, Endpoint.stripPrefix, TypedRoute.match?, Web.Routes.count, TypedRoute.get, hne] at hmatch
   · exact .inr ⟨rfl, by simp [AuthScheme.authenticate, defaultCheckCsrf, hbad]⟩
 
-open Lanes.Http Lanes.Http.Effect in
+open Lanes.Http in
 /-- **A wrong HTTP method on `/increment` is answered `405 Method Not Allowed`** without running
 any query or transaction. -/
 theorem Web.router_405_on_wrong_method (origin : String) (req : Request)
@@ -145,17 +145,17 @@ theorem Web.router_405_on_wrong_method (origin : String) (req : Request)
     cases method
     all_goals first
       | exact absurd rfl hne
-      | simp [req, Http.Effect.Router.findEndpoint,
-          Http.Effect.Router.normalizeReq, TrailingSlashPolicy.normalize,
-          Web.router, Http.Effect.Router.of, Web.subRouter, SubRouter.mount, Endpoint.eff,
+      | simp [req, Http.Router.findEndpoint,
+          Http.Router.normalizeReq, TrailingSlashPolicy.normalize,
+          Web.router, Http.Router.of, Web.subRouter, SubRouter.mount, Endpoint.eff,
           Endpoint.stripPrefix, TypedRoute.match?, h1, h2, hm1, hm2, hm3]
   have hallowed : ((Web.router origin).allowedMethods req.path).isEmpty = false := rfl
-  have hdec := Http.Effect.Router.methodNotAllowed_405 (Web.router origin) req hnone hallowed
-    (by simp [Web.router, Http.Effect.Router.of])
-    (by simp [Web.router, Http.Effect.Router.of, TrailingSlashPolicy.redirectTarget?])
-    (by simp [Http.Effect.Router.subPreflight?, Web.router, Http.Effect.Router.of, Web.subRouter, SubRouter.mount])
+  have hdec := Http.Router.methodNotAllowed_405 (Web.router origin) req hnone hallowed
+    (by simp [Web.router, Http.Router.of])
+    (by simp [Web.router, Http.Router.of, TrailingSlashPolicy.redirectTarget?])
+    (by simp [Http.Router.subPreflight?, Web.router, Http.Router.of, Web.subRouter, SubRouter.mount])
   refine ⟨_, hdec, ?_⟩
-  simp only [Cors.applyOpt, Web.router, Http.Effect.Router.of]
+  simp only [Cors.applyOpt, Web.router, Http.Router.of]
   unfold defaultMethodNotAllowed Http.formatError
   split <;> rfl
 

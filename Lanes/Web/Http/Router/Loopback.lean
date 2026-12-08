@@ -10,9 +10,9 @@ public import Lanes.Web.Http.Router.Endpoint
 
 @[expose] public section
 
-namespace Lanes.Http.Effect
+namespace Lanes.Http
 
-open Lanes.Http Lanes.Db
+open Lanes.Db
 
 universe u v w
 
@@ -114,7 +114,7 @@ def runProgram {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Typ
 
 /-- What a terminal result answers, as a program: a stream drained whole, as `Check.Service`
 takes it. -/
-def _root_.Lanes.Http.Effect.RouteResult.answer {Q : Type → Type u} {Cmd : Type → Type v}
+def _root_.Lanes.Http.RouteResult.answer {Q : Type → Type u} {Cmd : Type → Type v}
     {Ext : Type → Type} {E : Type} (runExt : ∀ {β : Type}, Ext β → β) (streamMaxChunks : Nat) :
     RouteResult Ext → RouteProgram Q Cmd Ext E Response
   | .response resp => .done resp
@@ -182,4 +182,4 @@ def ofSchema {S E : Type} [Tables S] {Cmd : Type → Type v} {Ext : Type → Typ
 
 end Loopback
 
-end Lanes.Http.Effect
+end Lanes.Http

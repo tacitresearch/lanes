@@ -98,7 +98,7 @@ theorem finish_response (s : State) (id : ReqId) (response : Response) :
 /-- A program whose answer streams holds the stream before its head is answered, so the first
 pull finds it. -/
 theorem finish_streamPull (s : State) (id : ReqId) (status : Nat) (headers : List (String × String))
-    (src : Effect.StreamSource Ext) :
+    (src : StreamSource Ext) :
     finish (Q := Q) (Cmd := Cmd) (E := E) s id (.streamPull status headers src) =
       ({ s with running := s.running.erase id, streams := s.streams.insert id (.pulled false) },
         [.hold id src, .answer id (Response.stream status headers)]) := rfl

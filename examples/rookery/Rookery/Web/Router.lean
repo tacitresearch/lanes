@@ -4,11 +4,11 @@ import Rookery.Web.Views
 
 namespace Rookery.Web
 
-open Lanes Lanes.Db Lanes.Http Lanes.Http.Effect
+open Lanes Lanes.Db Lanes.Http
 open scoped Lanes.Html
 
 abbrev Router :=
-  Http.Effect.Router (QueryM RookeryDb RookeryError) Cmd PasswordExt RookeryError
+  Http.Router (QueryM RookeryDb RookeryError) Cmd PasswordExt RookeryError
 
 abbrev Eff :=
   RouteProgram (QueryM RookeryDb RookeryError) Cmd PasswordExt RookeryError Http.Response
@@ -58,7 +58,7 @@ def parseApiChange (r : Http.Request) (op : Change → Option Action) :
 
 /-! ## PRG + Flash and JSON rendering (handling all 4 `Db.Outcome` cases) -/
 
-def prgNotice (ctx : Effect.Ctx BrowserUser AppEnv) (target : String) (msg : String)
+def prgNotice (ctx : Ctx BrowserUser AppEnv) (target : String) (msg : String)
     (isError : Bool := false) : Http.Response :=
   let s := ctx.env.settings
   if ctx.request.isHtmx then
@@ -69,7 +69,7 @@ def prgNotice (ctx : Effect.Ctx BrowserUser AppEnv) (target : String) (msg : Str
 def unavailable : Http.Response :=
   Http.Response.text "rookery is not available; try again.\n" 503
 
-def encodeActPrg (ctx : Effect.Ctx BrowserUser AppEnv) : ActReply → Http.Response
+def encodeActPrg (ctx : Ctx BrowserUser AppEnv) : ActReply → Http.Response
   | .posted id => prgNotice ctx (Routes.home.link ()) s!"Posted #{id.toInt}."
   | .rateLimited => prgNotice ctx (Routes.home.link ()) "Too many posts for now. Wait a minute." true
   | .deleted => prgNotice ctx (Routes.home.link ()) "Deleted."
@@ -131,7 +131,7 @@ def browserPolicy (s : Settings) (auth : AuthMode := .required) (csrf : Bool := 
 
 /-! ## Sign-up and log-in -/
 
-def signedUp (ctx : Effect.Ctx BrowserUser AppEnv) (csrf : Option String) :
+def signedUp (ctx : Ctx BrowserUser AppEnv) (csrf : Option String) :
     Except RookeryError Unit → Http.Response
   | .ok () =>
     let s := ctx.env.settings
@@ -142,7 +142,7 @@ def signedUp (ctx : Effect.Ctx BrowserUser AppEnv) (csrf : Option String) :
     page (LoginPage (some (Error "No more accounts can be made.")) csrf) 503
   | .error _ => unavailable
 
-def signUp (ctx : Effect.Ctx BrowserUser AppEnv) : Eff :=
+def signUp (ctx : Ctx BrowserUser AppEnv) : Eff :=
   let csrf := ctx.auth.map (·.csrfToken)
   match ctx.request.parseForm (credentialsForm ctx.env.settings.minPassword) with
   | .error msg => .done (page (LoginPage (some (Error msg)) csrf) 400)
@@ -153,7 +153,7 @@ def signUp (ctx : Effect.Ctx BrowserUser AppEnv) : Eff :=
         RouteProgram.withTxn ⟨name, .signUp hash (ctx.request.field? "bot" == some "yes")⟩ fun res =>
           .done (signedUp ctx csrf res)
 
-def loggedIn (ctx : Effect.Ctx BrowserUser AppEnv) (name : Name) (csrf : Option String) :
+def loggedIn (ctx : Ctx BrowserUser AppEnv) (name : Name) (csrf : Option String) :
     Except RookeryError LogInResult → Http.Response
   | .ok (.loggedIn sid t) =>
     let s := ctx.env.settings
@@ -165,13 +165,13 @@ def loggedIn (ctx : Effect.Ctx BrowserUser AppEnv) (name : Name) (csrf : Option 
   | .error _ => unavailable
 
 /-- The log-in once the stored hash is read: the check, then the transaction. -/
-def logInAgainst (ctx : Effect.Ctx BrowserUser AppEnv) (name : Name) (password : String)
+def logInAgainst (ctx : Ctx BrowserUser AppEnv) (name : Name) (password : String)
     (stored : Option String) : Eff :=
   .offload (.ext (.check password stored)) fun checked =>
     RouteProgram.withTxn ⟨name, .logIn ctx.now_s checked⟩ fun res =>
       .done (loggedIn ctx name (ctx.auth.map (·.csrfToken)) res)
 
-def logIn (ctx : Effect.Ctx BrowserUser AppEnv) : Eff :=
+def logIn (ctx : Ctx BrowserUser AppEnv) : Eff :=
   let csrf := ctx.auth.map (·.csrfToken)
   match ctx.request.parseForm (credentialsForm ctx.env.settings.minPassword) with
   | .error msg => .done (page (LoginPage (some (Error msg)) csrf) 400)

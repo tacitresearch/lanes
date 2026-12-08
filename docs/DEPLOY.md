@@ -77,7 +77,7 @@ A live route's watch tokens and stateless `/_lanes/live` subscription cookies ar
 authenticated with `Auth.box` by whichever instance answers the request and decrypted by whichever
 instance takes `POST /_lanes/live` or `GET /_lanes/live` (`docs/LIVE.md`).
 
-- `Live.Options.keys` (`EffectOptions.live`) comes from the secret store, the same on every instance, like a
+- `Live.Options.keys` (`ServeOptions.live`) comes from the secret store, the same on every instance, like a
   cookie's key.
 - `App.run` reads it from `LANES_LIVE_KEY`. On PostgreSQL with `liveTables` watched, it refuses to
   start without one and says so (`Live.startKey`). On the store in memory or SQLite, which one
@@ -300,7 +300,7 @@ log goes to stderr.
 
 The metrics page shows which requests conflict in the database when the store counts its calls.
 Make the counts with `Db.Counts.new`, pass them to `Postgres.Database` as `counts`, and wire
-`EffectOptions.metrics := counts.metrics` so `Http.App.serve` exposes them on `/metrics`.
+`ServeOptions.metrics := counts.metrics` so `Http.App.serve` exposes them on `/metrics`.
 The page then holds, for each kind:
 
 - `lanes_store_calls_total`: calls begun.

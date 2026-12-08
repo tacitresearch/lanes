@@ -165,7 +165,7 @@ and types (`LanesReach/Graph.lean` has the spec). Theorems are not followed: a p
 
 ### Front-end tests and proof tooling
 
-- Drive front ends purely with `Effect.Loopback` (no socket) and live processes with
+- Drive front ends purely with `Http.Loopback` (no socket) and live processes with
   `Http.Client.fetch` (`examples/README.md`, "Testing a front end"). Never craft raw HTTP by hand.
 - `scripts/lean-goals` queries a persistent Lean LSP for diagnostics and proof goals at
   `LINE[:COL]` (1-indexed line, 0-indexed column) without rebuilding:

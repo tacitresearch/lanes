@@ -9,7 +9,7 @@ import Tests.Service
 1. The proofs and their axiom gate.
 2. The room in `Check.Service.model` (`Tests/Service.lean`): requests through its router, with
    a crash and store calls failed and not answered.
-3. The room over `Http.Effect.Loopback` (no socket).
+3. The room over `Http.Loopback` (no socket).
 4. The room served in memory, and on two instances of one PostgreSQL when `LANES_POSTGRES` names
    it: a line said on one is told on the other's live route.
 -/

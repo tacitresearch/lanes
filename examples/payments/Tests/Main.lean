@@ -12,7 +12,7 @@ import Tests.Service
 
 1. The shop in `Check.Service.model` (`Tests/Service.lean`): requests through its router, two
    charge workers and the payment service, searched exactly and simulated.
-2. The shop over `Http.Effect.Loopback` (no socket): orders placed under idempotency keys, and
+2. The shop over `Http.Loopback` (no socket): orders placed under idempotency keys, and
    signed, forged, late and other shops' webhooks.
 3. When `LANES_POSTGRES=host:port` is set: the shop and its worker on PostgreSQL beside a fake
    Stripe.
@@ -24,7 +24,7 @@ def config : Shop.Config :=
   { jobs := { batch_max := 2, attempts_max := 2, lease_ms := 100, backoff_ms := 10 }
     attempt_ms := 50 }
 
-/-! ## Over HTTP, on a database in memory (`Http.Effect.Loopback`) -/
+/-! ## Over HTTP, on a database in memory (`Http.Loopback`) -/
 
 open Lanes.Http Shop.Testing.Stripe
 

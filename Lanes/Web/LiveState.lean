@@ -80,20 +80,13 @@ def Options.signing (o : Options) : Option Auth.Keys :=
   | [] => none
   | current :: previous => some { current, previous }
 
-abbrev In := Db.Live.In Nat Nat Version Version (List Change) (List Span)
+export Lanes.Db.Live (In Out State IndexedState)
 
-abbrev Out := Db.Live.Out Nat Nat
-
-abbrev State := Db.Live.State Nat Nat Version Version (List Change) (List Span)
-
-abbrev IndexedState :=
-  Db.Live.IndexedState Nat Nat Version Version (List Change) (List Span) SpanBucket
-
-def footprint : Db.Live.Footprint Version Version (List Change) (List Span) :=
+def footprint : Db.Live.Footprint :=
   { touches := Change.touches, sees := Version.atLeast, atLeast := Version.atLeast }
 
 /-- Bucket index spec tying `Db.Live.Indexed` to `Span.buckets` and `Change.buckets`. -/
-def indexSpec : Db.Live.IndexSpec Version Version (List Change) (List Span) SpanBucket where
+def indexSpec : Db.Live.IndexSpec where
   fp := footprint
   readBuckets spans := (spans.flatMap Span.buckets).eraseDups
   writeBuckets cs := (cs.flatMap Change.buckets).eraseDups
@@ -264,7 +257,7 @@ def route (r : Request) : String :=
 the version and the spans under the first key, and whether the token the request watches under
 must be replaced. -/
 def mint (opts : Options) (keys : Auth.Keys) (now_s : Nat) (req : Request) (topic : String)
-    (v : Version) (spans : List Span) : Effect.LiveToken :=
+    (v : Version) (spans : List Span) : LiveToken :=
   let session := opts.sessionOf req
   let w : Watch := { route := if topic.startsWith "/" then topic else route req, version := v, spans }
   let old? := (req.header? watchingHeader).bind fun t =>

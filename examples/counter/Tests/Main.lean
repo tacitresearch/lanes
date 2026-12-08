@@ -6,7 +6,7 @@ import Lanes.Services.Sqlite
 
 /-!
 `lake test`: the model check of `Counter.service`, typed `Find.Typed` counterexample search, pure
-`Effect.Loopback` tests, proof & axiom gate build, and live HTTP tests on real `App.serve` against Memory, SQLite, and
+`Loopback` tests, proof & axiom gate build, and live HTTP tests on real `App.serve` against Memory, SQLite, and
 PostgreSQL (including 2-instance stateless live query invalidation when `LANES_POSTGRES` is set).
 -/
 
@@ -55,7 +55,7 @@ def modelCheck : Testing.Result :=
   .check "counter in the service model: no request takes the count past the limit, with a crash \
     and calls to the store failed and not answered" report (report.renderModel (fun _ => "") reprStr)
 
-/-! ## Pure `Effect.Loopback` front-end tests -/
+/-! ## Pure `Loopback` front-end tests -/
 
 def text (r : Http.Response) : String := (String.fromUTF8? r.body).getD ""
 
@@ -160,7 +160,7 @@ def inMemory : IO (List (String × Bool)) := do
   let store := mem.store CounterDb CounterError liveTables
   let liveOpts : Http.Live.Options :=
     { keys := [⟨0, Hmac.Key.of sharedLiveKey⟩], recheck_ms := 600000 }
-  let opts : Http.EffectOptions :=
+  let opts : Http.ServeOptions :=
     { live := liveOpts, announcements := some { listen := mem.listen }, metrics := counts.metrics }
   let server : Http.ServerConfig :=
     { port := 0, cores := 1, poll_ms := 20, ops := { metricsPath := some "/metrics" } }

@@ -10,7 +10,7 @@ public import Lanes.Web.Http.Router.Loopback
 
 @[expose] public section
 
-namespace Lanes.Http.Effect
+namespace Lanes.Http
 
 universe u v w
 
@@ -56,4 +56,4 @@ end Loopback
   unfold LiveToken.applyHeaders
   cases tok.token <;> cases tok.versionHeader <;> simp [Response.withHeader, apply_ite]
 
-end Lanes.Http.Effect
+end Lanes.Http

@@ -15,12 +15,12 @@ test` runs them beside a PostgreSQL made for the run).
 
 1. `counter`: exactly what `lake exe lanes new counter` writes. A stateless app with a store: a
    typed `lanes_data schema`, schema-generated DDL migrations, one pure `DbM` transaction per
-   request, its read a `QueryM`, a typed `Effect.Router` with full server-side rendering
+   request, its read a `QueryM`, a typed `Http.Router` with full server-side rendering
    and live region (`Hx.liveRegion`), one command type (`Cmd`, `cmdHandler`) that the router
    issues and the store runs, an invariant proved per command with `db_wp` and lifted to every
    state `Check.Service.model` reaches of requests through the router and to every SQL run with
    `DbM.Store.invariant_sql`, the model check of that service, `Find.Typed` counterexample search, pure
-   `Effect.Loopback` tests, the store's calls counted by kind on the metrics page, and a
+   `Http.Loopback` tests, the store's calls counted by kind on the metrics page, and a
    production `Dockerfile`. At the start it runs its migrations and refuses to start on tables
    other than the declared ones. `lake test` fails if it and the template differ.
 2. `payments`: a shop whose orders are rows, each placed under the customer's idempotency key
@@ -52,7 +52,7 @@ test` runs them beside a PostgreSQL made for the run).
 | Lazy retry-memoized row ids drawn from a sequence (`DbM.freshId`, `Postgres.Sql.Sequence`) | `rookery` |
 | A model of an external service: timeouts with unknown outcome, idempotency keys, webhooks (`Lanes/Outside/`) | `payments` |
 | An example-local HTTP vendor client behind an outbox, and its fake in the tests (`examples/payments/Shop/Services/Stripe.lean`) | `payments` |
-| Typed `Effect.Router`, mounted `SubRouter`s, HTML templates, full-SSR, progressive enhancement | `counter`, `chat`, `rookery` |
+| Typed `Http.Router`, mounted `SubRouter`s, HTML templates, full-SSR, progressive enhancement | `counter`, `chat`, `rookery` |
 | Sessions and failed log-ins as rows (`Auth.Rows`), Argon2id passwords, cookies, tokens | `rookery` |
 | Sign-in with Google or GitHub (OAuth 2.0, OpenID Connect) | `LanesTests/OAuth.lean`, `LanesTests/Shelf/` |
 | A JSON API and rate limits | `rookery` |
@@ -83,8 +83,8 @@ check passed but hit a bound, and `lake test -- --json` prints the results as JS
 
 ## Testing a front end
 
-`Http.Effect.Loopback` (`Lanes/Web/Http/Router/Loopback.lean`) drives an application's
-`Effect.Router` with no socket: each request runs through `Router.decide`, policy
+`Http.Loopback` (`Lanes/Web/Http/Router/Loopback.lean`) drives an application's
+`Http.Router` with no socket: each request runs through `Router.decide`, policy
 checks (auth, authz, CSRF, body limits, CORS, rate limits), and the route's program (`RouteProgram`,
 folded as production folds it: `QueryM`, `TxnM`, live queries, password hashing/verification, outbound HTTP mocks, and streaming)
 against a typed in-memory schema database, returning the updated
@@ -107,7 +107,7 @@ own, as `examples/rookery/Tests/Live.lean` does.
 - **Results as reports.** `Testing.Result.check`, `.live` and `.dst` take the reports of
   `Check.search`, `Check.live` and `Check.dstWithRole`.
 - **A response computed from the database.** State the handler's response, run in
-  `Effect.Loopback` on any database, as a function of what its queries read from that database,
+  `Http.Loopback` on any database, as a function of what its queries read from that database,
   and prove it by unfolding the handler and `simp` with the lemmas of
   `Lanes/Web/Http/Router/LoopbackSound.lean` (`Loopback.runProgram_watch` and its kin), with a
   case on the query's answer:

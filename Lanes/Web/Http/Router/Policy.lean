@@ -4,7 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Lanes.Web.Http.Router.Effect
+public import Lanes.Web.Http.Router.Program
 
 /-! Route policy: authentication capabilities, `AnonCsrf`, `RoutePolicy`, `RateLimitPolicy`, `Ctx`, `AuthScheme`, and `guard` with its theorems. -/
 
@@ -154,11 +154,7 @@ def defaultMethodNotAllowed (allowed : List Method) (req : Request) : Response :
 def dedupMethods (ms : List Method) : List Method :=
   ms.foldl (init := []) fun acc m => if acc.contains m then acc else acc ++ [m]
 
-end Lanes.Http
-
-namespace Lanes.Http.Effect
-
-open Lanes.Http Lanes.Db
+open Lanes.Db
 
 universe u v
 
@@ -454,4 +450,4 @@ theorem guard_authz {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type �
     have hnot : ¬ (limit < ctx.request.body.size) := Nat.not_lt.mpr (hbody limit hm)
     simp [hnot, hc]
 
-end Lanes.Http.Effect
+end Lanes.Http

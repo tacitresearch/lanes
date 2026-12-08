@@ -24,7 +24,6 @@ inductive Arrival where
 inductive Arrive : Type → Type where
   | arrive (path : List String) : Arrive Arrival
 
-open Effect in
 /-- Every route first hands its path off the core, then makes the call or gives the answer. -/
 def arriving : Router CoreQ CoreCmd Arrive :=
   Router.empty.mount (U := Unit) {

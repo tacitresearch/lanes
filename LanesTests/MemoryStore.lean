@@ -14,7 +14,7 @@ HTTP serving via `Router`, `Counts` tallies, and `Choice.of` parsing.
 
 namespace LanesTests.MemoryStore
 
-open Lanes Lanes.Db Lanes.Http Lanes.Http.Effect
+open Lanes Lanes.Db Lanes.Http
 
 lanes_data structure CountRow where
   name : String

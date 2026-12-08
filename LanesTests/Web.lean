@@ -10,7 +10,7 @@ import LanesTests.Live
 
 namespace LanesTests.Web
 
-open Lanes Lanes.Db Lanes.Http Lanes.Http.Effect Std Std.Async LanesTests.Live
+open Lanes Lanes.Db Lanes.Http Std Std.Async LanesTests.Live
 
 /-- Std has no HTTP client, so this speaks HTTP/1.1 over a TCP socket. -/
 def fetch (port : UInt16) (path : String) (method : String := "GET") (body : String := "")
@@ -128,7 +128,7 @@ def slugRouter : Router (QueryM Unit String) (TxnM Unit String) :=
                 | .failed e => return .text e.describe 500 }] } :
       SubRouter (QueryM Unit String) (TxnM Unit String) Unit)
 
-def muteEffectBackend : Cores.EffectBackend (QueryM Unit String) (TxnM Unit String) where
+def muteBackend : Cores.Backend (QueryM Unit String) (TxnM Unit String) where
   State := Unit
   openCore _ := pure ()
   driver _ := {
@@ -140,7 +140,7 @@ def edgeSegments : List String :=
   ["plain", "a b", "a%b", "a+b", "%41", "é", "a?b", "a#b", "a.b", "...", "a&b=c", "\"q\""]
 
 def linkTest : Async (List (String × Bool)) := do
-  let server ← Http.serve (App.serveBackend slugRouter muteEffectBackend)
+  let server ← Http.serve (App.serveBackend slugRouter muteBackend)
       { port := 0, maxBodyBytes := 16 }
   let port := server.port
   let echoed ← edgeSegments.mapM fun text => do
@@ -161,7 +161,7 @@ def linkTest : Async (List (String × Bool)) := do
       unanswered && abandoned.any (·.startsWith "HTTP/1.1 503")) ]
 
 def deadlineTest : Async (List (String × Bool)) := do
-  let server ← Http.serve (App.serveBackend slugRouter muteEffectBackend)
+  let server ← Http.serve (App.serveBackend slugRouter muteBackend)
       { port := 0, gate := { requestTimeout_ms := 50 } }
   let port := server.port
   let answers ← Async.concurrentlyAll ((List.range 10).toArray.map fun _ => fetch port "/never")
@@ -288,10 +288,10 @@ own: one more is answered `503` before its work begins, and once one is done the
 def arriveTest : Async (List (String × Bool)) := do
   let entered ← IO.Promise.new
   let release ← IO.Promise.new
-  let opts : EffectOptions Work := { runExt := fun | .wait => do
+  let opts : ServeOptions Work := { runExt := fun | .wait => do
     entered.resolve ()
     discard <| IO.wait release.result? }
-  let server ← Http.serve (App.serveBackend workRouter muteEffectBackend opts)
+  let server ← Http.serve (App.serveBackend workRouter muteBackend opts)
       { port := 0, offload_max := 1 }
   let port := server.port
   let first ← IO.Promise.new

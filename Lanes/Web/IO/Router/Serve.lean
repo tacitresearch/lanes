@@ -8,7 +8,7 @@ public import Lanes.Web.IO.Cores
 public import Lanes.Web.IO.Router.Run
 public import Lanes.Web.Http.Router.Serving
 
-/-! Serving an `Effect.Router` on per-core event loops (`App.serveBackend`, `App.serve`): the shell that performs what `Serving.step` decides. -/
+/-! Serving an `Router` on per-core event loops (`App.serveBackend`, `App.serve`): the shell that performs what `Serving.step` decides. -/
 
 public section
 
@@ -22,8 +22,8 @@ universe u v
 it sent off the core by request, and the sources of the streams it holds. -/
 private structure Shell (Q : Type → Type u) (Cmd : Type → Type v) (Ext : Type → Type) (E : Type) where
   cfg : Serving.Config Q Cmd Ext E
-  driver : Cores.EffectDriver Q Cmd E
-  opts : EffectOptions Ext
+  driver : Cores.Driver Q Cmd E
+  opts : ServeOptions Ext
   httpPool : Client.Pool
   live : Option Live.Runner
   place : Cores.Place
@@ -119,7 +119,7 @@ private partial def Shell.perform (sh : Shell Q Cmd Ext E) :
     return none
 
 private partial def Shell.ask (sh : Shell Q Cmd Ext E) (id : ReqId) (request : Request) :
-    {γ : Type} → Db.Program.Ask Q Cmd (Effect.OffloadOp Ext) E Empty Empty γ →
+    {γ : Type} → Db.Program.Ask Q Cmd (OffloadOp Ext) E Empty Empty γ →
     (γ → Serving.Program Q Cmd Ext E) → Bool → BaseIO Unit
   | _, .query q, k, _ => do
     sh.driver.query id (← sh.moment) q fun o => discard <| sh.feed (.resumed id (k o))
@@ -131,7 +131,7 @@ private partial def Shell.ask (sh : Shell Q Cmd Ext E) (id : ReqId) (request : R
     | none => discard <| sh.feed (.lost id .failed)
   | _, .call call _, _, _ => nomatch call
   | _, .offload op, k, offCore => do
-    let work := execOffloadIO sh.opts sh.httpPool (mintEffectLiveToken sh.live request) op
+    let work := execOffloadIO sh.opts sh.httpPool (mintLiveToken sh.live request) op
     if offCore then
       sh.offload id work fun
         | .ok g => discard <| sh.feed (.resumed id (k g))
@@ -144,7 +144,7 @@ private partial def Shell.ask (sh : Shell Q Cmd Ext E) (id : ReqId) (request : R
 /-- What steps `source` on the core for the stream of `id`: a step that needs work sends it off
 the core, and the part it gives is the next step's. -/
 private partial def Shell.source (sh : Shell Q Cmd Ext E) (id : ReqId)
-    (source : Effect.StreamSource Ext) : BaseIO (BaseIO Serving.Stepped) := do
+    (source : StreamSource Ext) : BaseIO (BaseIO Serving.Stepped) := do
   let at_ ← IO.mkRef (some source.init)
   let back ← IO.mkRef (none : Option (Option (ByteArray × source.State)))
   return do
@@ -171,14 +171,14 @@ private partial def Shell.source (sh : Shell Q Cmd Ext E) (id : ReqId)
 
 end
 
-/-- Serve an `Effect.Router Q Cmd Ext E` on per-core event loops over an on-loop
-`Cores.EffectBackend Q Cmd E`, which `App.serve` makes of a store. Each core decides with
+/-- Serve an `Router Q Cmd Ext E` on per-core event loops over an on-loop
+`Cores.Backend Q Cmd E`, which `App.serve` makes of a store. Each core decides with
 `Serving.step` and its shell performs what it says: `.query`, `.watch`, and `.txn` on the core's
-`EffectDriver`, the other offloaded operations off the core, live subscriptions and pulls on the
+`Driver`, the other offloaded operations off the core, live subscriptions and pulls on the
 live machine, and each stream's source stepped on the core. Fails closed at startup if any two
 mounted endpoints share a name (`Router.duplicateNames`). -/
-def App.serveBackend (router : Effect.Router Q Cmd Ext E) (backend : Cores.EffectBackend Q Cmd E)
-    (opts : EffectOptions Ext := {}) : App where
+def App.serveBackend (router : Router Q Cmd Ext E) (backend : Cores.Backend Q Cmd E)
+    (opts : ServeOptions Ext := {}) : App where
   start _ wake := do
     let dups := router.duplicateNames
     unless dups.isEmpty do
@@ -197,7 +197,7 @@ def App.serveBackend (router : Effect.Router Q Cmd Ext E) (backend : Cores.Effec
         throw e
     if let some runner := live then runner.attachWake wake
     return {
-      prepare := Effect.Router.prepareRequest
+      prepare := Router.prepareRequest
       metrics := opts.metrics
       stop := do
         if let some runner := live then runner.stop
@@ -231,10 +231,10 @@ instance {S E : Type} [Db.Tables S] : Lanes.CmdKind (Db.TxnM S E) where
 /-- Serve `router` on per-core event loops over `store`: `run` gives each command its
 transaction, counted under `CmdKind.cmdKind` (or an explicit `kind`). -/
 def App.serve {S E : Type} [Db.Tables S] {Cmd : Type → Type v} [Lanes.CmdKind Cmd] {Ext : Type → Type}
-    (router : Effect.Router (Db.QueryM S E) Cmd Ext E) (store : Db.Store S E)
+    (router : Router (Db.QueryM S E) Cmd Ext E) (store : Db.Store S E)
     (run : {R : Type} → Cmd R → Db.TxnM S E R)
     (kind : {R : Type} → Cmd R → String := Lanes.CmdKind.cmdKind)
-    (opts : EffectOptions Ext := {}) : App :=
+    (opts : ServeOptions Ext := {}) : App :=
   App.serveBackend router (store.backend.mapCmd fun c => (kind c, run c)) opts
 
 end Lanes.Http

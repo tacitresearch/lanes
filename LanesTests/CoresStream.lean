@@ -25,8 +25,8 @@ def plain : String := String.ofList (List.replicate 4000 'a')
 
 /-- `called` is a call to the store that opens a stream of its answer, `orphan` a stream head no
 source answers, and `sink` is limited to three requests. -/
-def answering : Effect.Router CoreQ CoreCmd :=
-  (Effect.Router.empty.mount (U := Unit) {
+def answering : Router CoreQ CoreCmd :=
+  (Router.empty.mount (U := Unit) {
     endpoints := [
       { name := "stream"
         method := .get
@@ -104,7 +104,6 @@ def raw (port : UInt16) (request : String) : Async ByteArray := do
   socket.close
   return got
 
-open Effect in
 /-- `queried` calls the store, then answers with a pulled stream: the store's answer, a part
 whose work waits off the core (`Hold.wait`), then `end`. -/
 def queried : Router CoreQ CoreCmd Hold :=
@@ -131,7 +130,7 @@ def queriedThenStreamed : IO (List (String × Bool)) := do
   let held ← IO.Promise.new
   held.resolve ()
   let release ← IO.Promise.new
-  let opts : EffectOptions Hold := { runExt := fun | .wait => IO.wait release.result? *> pure () }
+  let opts : ServeOptions Hold := { runExt := fun | .wait => IO.wait release.result? *> pure () }
   let server ← Http.serve (App.serveBackend queried (backend (← IO.mkRef []) held) opts)
     { port := 0, cores := 1, poll_ms := 20, offload_max := 1 }
   stopOnThrow server (release := release.resolve ()) do

@@ -27,9 +27,9 @@ public import Lanes.Web.Http.TrustedProxy
 
 @[expose] public section
 
-namespace Lanes.Http.Effect
+namespace Lanes.Http
 
-open Lanes.Http Lanes.Db
+open Lanes.Db
 
 universe u v
 
@@ -291,4 +291,4 @@ def withRead {β : Type} (q : Q β) (k : β → RouteProgram Q Cmd Ext Empty Res
 
 end RouteProgram
 
-end Lanes.Http.Effect
+end Lanes.Http

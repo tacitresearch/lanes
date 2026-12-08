@@ -14,7 +14,7 @@ def runPasswordExtIO (s : Web.Settings) {β : Type} (op : Web.PasswordExt β) : 
     return op.refused
 
 def effectOptions (s : Web.Settings) (announcements : Option Db.Announcements := none)
-    (metrics : BaseIO (List Metrics.Family) := pure []) : Http.EffectOptions Web.PasswordExt :=
+    (metrics : BaseIO (List Metrics.Family) := pure []) : Http.ServeOptions Web.PasswordExt :=
   let keys := s.keys.current :: s.keys.previous
   { runExt := runPasswordExtIO s
     password := s.password

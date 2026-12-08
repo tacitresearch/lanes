@@ -24,11 +24,11 @@ open Lanes.Db Std.Async
 
 universe u v
 
-/-- Runtime options for serving an `Effect.Router Q Cmd Ext E` on per-core event loops.
-DB `.query`, `.watch`, and `.txn` run directly on each core's `Cores.EffectDriver` (zero
+/-- Runtime options for serving an `Router Q Cmd Ext E` on per-core event loops.
+DB `.query`, `.watch`, and `.txn` run directly on each core's `Cores.Driver` (zero
 offload hop); only `.hashPassword`, `.verifyPassword`, `.httpCall`, `.ext`, and `.ext`-bearing
 `StreamSource` pulls offload off the core thread. -/
-structure EffectOptions (Ext : Type → Type := Effect.NoExt) where
+structure ServeOptions (Ext : Type → Type := NoExt) where
   runExt : ∀ {β : Type}, Ext β → IO β := fun _ => throw (IO.userError "unhandled external effect")
   password : Auth.Password := { cost := { ops := 3, mem_kib := 65536 } }
   httpConfig : Client.Config := {}
@@ -39,8 +39,8 @@ structure EffectOptions (Ext : Type → Type := Effect.NoExt) where
   /-- Additional metrics families reported on `/metrics`. -/
   metrics : BaseIO (List Metrics.Family) := pure []
 
-def defaultEffectHttpCall (pool : Client.Pool) (req : Effect.OutboundHttpReq) :
-    IO (Except String Effect.OutboundHttpResp) := do
+def defaultHttpCall (pool : Client.Pool) (req : OutboundHttpReq) :
+    IO (Except String OutboundHttpResp) := do
   match Url.parse req.url with
   | none => return .error s!"invalid url: {req.url}"
   | some u =>
@@ -80,26 +80,26 @@ def verifyPasswordIO (cfg : Auth.Password) (pw stored : String) : IO Bool := do
     | .ok | .rehash => return true
     | .wrong => return false
 
-def execOffloadIO {Ext : Type → Type} {β : Type} (opts : EffectOptions Ext)
-    (httpPool : Client.Pool) (mint : String → Db.Version → List Db.Span → BaseIO Effect.LiveToken) :
-    Effect.OffloadOp Ext β → IO β
+def execOffloadIO {Ext : Type → Type} {β : Type} (opts : ServeOptions Ext)
+    (httpPool : Client.Pool) (mint : String → Db.Version → List Db.Span → BaseIO LiveToken) :
+    OffloadOp Ext β → IO β
   | .hashPassword pw => hashPasswordIO opts.password pw
   | .verifyPassword pw stored => verifyPasswordIO opts.password pw stored
   | .randomBytes n => Random.randomBytes n.toUSize
-  | .httpCall outReq => defaultEffectHttpCall httpPool outReq
+  | .httpCall outReq => defaultHttpCall httpPool outReq
   | .liveToken topic v spans => mint topic v spans
   | .ext op => opts.runExt op
 
 partial def evalPullStepIO {Ext : Type → Type} {S : Type}
-    (runExt : ∀ {β : Type}, Ext β → IO β) : Effect.PullStep Ext S → IO (Option (ByteArray × S))
+    (runExt : ∀ {β : Type}, Ext β → IO β) : PullStep Ext S → IO (Option (ByteArray × S))
   | .done => return none
   | .yield chunk next => return some (chunk, next)
   | .ext op k => do
     let r ← runExt op
     evalPullStepIO runExt (k r)
 
-def mintEffectLiveToken (liveRunner : Option Live.Runner) (req : Request) (topic : String)
-    (v : Db.Version) (spans : List Db.Span) : BaseIO Effect.LiveToken := do
+def mintLiveToken (liveRunner : Option Live.Runner) (req : Request) (topic : String)
+    (v : Db.Version) (spans : List Db.Span) : BaseIO LiveToken := do
   match liveRunner with
   | none =>
     return { topic, version := v.xmax, versionHeader := some (Db.Live.version v) }

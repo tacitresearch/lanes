@@ -4,13 +4,13 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Lanes.Web.Http.Router.Effect
+public import Lanes.Web.Http.Router.Program
 public import Lanes.Web.Http.Router.Policy
 public import Lanes.Web.Http.Router.Endpoint
 public import Lanes.Web.Http.Router.Loopback
 
 /-!
-Unified effect-algebra HTTP router (`Lanes.Http.Effect`):
+Unified HTTP router (`Lanes.Http`):
 - Capability-typed authentication (`AuthenticatedAs`), `AnonCsrf`, `RoutePolicy`, `RateLimitPolicy`,
   request context (`Ctx`), `AuthScheme`, `guard`, and `finalizeResponse`,
 - `RouteProgram Q Cmd Ext E α`, a `Db.Program.Of` (`query`, `watch`, `txn`, and offloaded
@@ -32,28 +32,3 @@ Soundness theorems are proved in `Lanes/Web/Http/RouterSound.lean`.
 -/
 
 @[expose] public section
-
-namespace Lanes.Http
-
-export Effect (Router SubRouter DbRouter DbSubRouter Endpoint MountedEndpoint
-  RouteProgram RouteResult OffloadOp Ctx AuthScheme LiveToken Loopback
-  OutboundHttpReq OutboundHttpResp NoExt PullStep StreamSource)
-
-namespace RouteProgram
-export Effect.RouteProgram (mapResponse runQuery runLiveQuery runTxn hashPw verifyPw randBytes fetch
-  streamResp streamPullResp runExt withQuery withLiveQuery withTxn withRead)
-end RouteProgram
-
-namespace Router
-export Effect.Router (empty of mount route decide duplicateNames)
-end Router
-
-namespace Loopback
-export Effect.Loopback (ofSchema send atTime)
-end Loopback
-
-namespace Endpoint
-export Effect.Endpoint (eff effAuth effRole effResult effAuthResult effRoleResult static)
-end Endpoint
-
-end Lanes.Http

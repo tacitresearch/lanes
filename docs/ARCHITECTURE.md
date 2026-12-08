@@ -47,12 +47,12 @@ API `SubRouter`s, off-core Argon2id extension effect, and live timeline), on Pos
    (`Http.serve`). One thread accepts, and gives each connection to the core that
    holds the fewest (`Http.Acceptor`).
 2. The router parses the request into a typed value, enforces body size, CORS, authentication,
-   role authorization, and CSRF rules (`Effect.Router.decide`), and produces a route program
-   (`Effect.RouteProgram`, a `Db.Program.Of`). The core folds it (`Db.Program.Of.fold`), as
+   role authorization, and CSRF rules (`Http.Router.decide`), and produces a route program
+   (`Http.RouteProgram`, a `Db.Program.Of`). The core folds it (`Db.Program.Of.fold`), as
    `Loopback` and `Check.Service` do: a finished program answers inline; crypto, outbound HTTP, or
    app extensions offload via `Cores.Place.offloadCancellable`.
 3. The gate admits it, or answers `503` (`Gate.Pending.admit`).
-4. The core starts the store's call for it on the core's `Db.EffectDriver`, under the request's
+4. The core starts the store's call for it on the core's `Db.Driver`, under the request's
    id, recording its continuation in the core's pending table.
 5. The store passes the call's `Moment` (wall clock and seed) and draws fresh row ids lazily via
    `DbM.freshId` from sequence blocks (memoized per retry in `Lanes/Db/CallFlow.lean`).
@@ -78,9 +78,9 @@ a gate, a share of the pool and connections of its own, and nothing a request to
 thread.
 
 Every application is served by one function, `Http.serve` (`Lanes/Web/IO/Cores.lean`), given an
-`Http.App`: `App.serve` (an `Effect.Router` over a `Db.Store`) or `App.respond` (a pure
+`Http.App`: `App.serve` (an `Http.Router` over a `Db.Store`) or `App.respond` (a pure
 handler). `App.serveBackend` is the layer under `App.serve`, over per-core
-`Db.EffectBackend` drivers; the server's own tests build drivers by hand for it. `App.serveBackend` performs what the pure `Serving.step` decides for each core (`Lanes/Web/Http/Router/Serving.lean`). `ServerConfig` holds the server options.
+`Db.Backend` drivers; the server's own tests build drivers by hand for it. `App.serveBackend` performs what the pure `Serving.step` decides for each core (`Lanes/Web/Http/Router/Serving.lean`). `ServerConfig` holds the server options.
 `serve` says on standard error where it serves (`Ops.startNotice`).
 
 A transaction's effects leave after its commit: as jobs, and as what live routes tell their pages.
@@ -142,7 +142,7 @@ A store is behind an interface.
   a driver for each core's loop, and the same driver on the database's own thread
   (`Lanes/Runtime/IO/Runner.lean`) for every caller off the cores. Every call runs at the
   `Moment` its caller gives and ends in a `Db.Outcome` (`Lanes/Db/Retry.lean`).
-- `App.serve` serves an `Effect.Router` directly on per-core event loops
+- `App.serve` serves an `Http.Router` directly on per-core event loops
   (`Lanes/Web/IO/Router/Serve.lean`, `Lanes/Db/IO/Counts.lean`); `Db.Worker.start` runs a
   jobs table's lease worker on a store's transactions (`Lanes/Web/IO/Jobs.lean`).
 - An application is generic in its store, and only its `main` names one.

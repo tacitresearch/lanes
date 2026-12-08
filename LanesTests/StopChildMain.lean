@@ -19,8 +19,8 @@ abbrev SlowQ : Type → Type := fun _ => Empty
 inductive SlowCmd : Type → Type where
   | wait : SlowCmd Unit
 
-def slowRouter : Effect.Router SlowQ SlowCmd :=
-  Effect.Router.empty.mount (U := Unit) {
+def slowRouter : Router SlowQ SlowCmd :=
+  Router.empty.mount (U := Unit) {
     endpoints := [
       { name := "slow"
         method := .get
@@ -40,7 +40,7 @@ def run (drain_ms : Nat) (tls : Option TlsConfig := none) : IO Unit := do
   let say (line : String) : IO Unit := do
     out.putStrLn line
     out.flush
-  let backend : Cores.EffectBackend SlowQ SlowCmd String := {
+  let backend : Cores.Backend SlowQ SlowCmd String := {
     State := Runtime.LoopPlace
     openCore := pure
     driver := fun place => {

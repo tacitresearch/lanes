@@ -14,7 +14,7 @@ and `live.js` serving. -/
 
 namespace LanesTests.LiveServe
 
-open Lanes Lanes.Db Lanes.Http Lanes.Http.Effect Std.Async
+open Lanes Lanes.Db Lanes.Http Std.Async
 
 lanes_data structure LiveNoteRow where
   id : Int64
@@ -336,7 +336,7 @@ def cells : List (Option Value) :=
 def spans : List Span :=
   [.key "notes" [.int 1, .text "x|y"], .range "notes" [(0, .ge (.int 3)), (1, .lt (.text "m"))], .range "t" []]
 
-def watch : Live.Watch :=
+def watch : Http.Live.Watch :=
   { route := "/users/~alice/notes?a=b~c", version := { xmin := 10, xmax := 15, xip := [11, 13] }, spans }
 
 def signing : Auth.Keys := { current := ⟨0, Hmac.Key.of key⟩, previous := [⟨1, Hmac.Key.of "an older key".toUTF8⟩] }
@@ -353,20 +353,20 @@ def tests : List (String × Bool) :=
     ("live wire: Watch.encodeText carries a v1 version prefix and rejects unversioned or unknown versions",
       let enc := watch.encodeText
       enc.startsWith (Live.watchVersion ++ "~")
-        && Live.Watch.decodeText? enc == some watch
-        && Live.Watch.decodeText? ("v2" ++ (enc.drop 2).toString) == none
-        && Live.Watch.decodeText? (enc.drop 3).toString == none),
+        && Http.Live.Watch.decodeText? enc == some watch
+        && Http.Live.Watch.decodeText? ("v2" ++ (enc.drop 2).toString) == none
+        && Http.Live.Watch.decodeText? (enc.drop 3).toString == none),
     ("live wire: a watch's token is encrypted, session-bound, rotatable, and expires (#653)",
       let t := (watch.token signing 1000 "sess-a").getD ""
       let before := (watch.token { current := ⟨1, Hmac.Key.of "an older key".toUTF8⟩ } 1000 "sess-a").getD ""
       t.startsWith "v2." && !t.contains "notes" && !t.contains "alice"
-        && Live.Watch.ofToken? signing 999 t "sess-a" == some watch
-        && Live.Watch.ofToken? signing 999 before "sess-a" == some watch
-        && Live.Watch.ofToken? signing 999 t "sess-b" == none
-        && Live.Watch.ofToken? signing 999 t "" == none
-        && Live.Watch.ofToken? other 999 t "sess-a" == none
-        && Live.Watch.ofToken? signing 1001 t "sess-a" == none
-        && Live.Watch.ofToken? signing 999 ("x" ++ t) "sess-a" == none),
+        && Http.Live.Watch.ofToken? signing 999 t "sess-a" == some watch
+        && Http.Live.Watch.ofToken? signing 999 before "sess-a" == some watch
+        && Http.Live.Watch.ofToken? signing 999 t "sess-b" == none
+        && Http.Live.Watch.ofToken? signing 999 t "" == none
+        && Http.Live.Watch.ofToken? other 999 t "sess-a" == none
+        && Http.Live.Watch.ofToken? signing 1001 t "sess-a" == none
+        && Http.Live.Watch.ofToken? signing 999 ("x" ++ t) "sess-a" == none),
     ("live wire: live.js serves only GET and answers 304 on matching ETag",
       let ok := Live.scriptResponse? { method := .get, path := Live.scriptPath }
       let notMod := Live.scriptResponse? {
@@ -377,11 +377,11 @@ def tests : List (String × Bool) :=
     ("live wire: many spans on one table coarsen to a table range; too many distinct tables get none",
       let manySame := (List.range 40).map fun i => Span.key "notes" [.int (Int64.ofNat i)]
       let manyTables := (List.range 40).map fun i => Span.key s!"table_{i}" []
-      let coarseTok := ({ watch with spans := manySame } : Live.Watch).token signing 1000
-      let decoded := coarseTok.bind (Live.Watch.ofToken? signing 999)
+      let coarseTok := ({ watch with spans := manySame } : Http.Live.Watch).token signing 1000
+      let decoded := coarseTok.bind (Http.Live.Watch.ofToken? signing 999)
       decoded == some { watch with spans := [.range "notes" []] }
         && decoded.any (fun d => Live.covered d.spans manySame)
-        && ({ watch with spans := manyTables } : Live.Watch).token signing 1000 == none),
+        && ({ watch with spans := manyTables } : Http.Live.Watch).token signing 1000 == none),
     ("live wire: spans cover a key a range admits, and a range with every condition of another, of the same table only",
       Live.covered [.range "notes" [(0, .ge (.int 3))]]
           [.key "notes" [.int 4], .range "notes" [(0, .ge (.int 3)), (1, .lt (.text "m"))]]
@@ -393,8 +393,8 @@ def tests : List (String × Bool) :=
     ("live wire: eventId round-trips",
       Live.eventId? (Live.eventId 4096 7) == some (4096, 7)),
     ("live wire: undoing a failed upsert takes back only what it wrote on its handle (#937)",
-      let w2 : Live.Watch := { watch with route := "/other" }
-      let ws (l : List (Nat × Live.Watch × Nat)) : Std.HashMap Nat (Live.Watch × Nat) :=
+      let w2 : Http.Live.Watch := { watch with route := "/other" }
+      let ws (l : List (Nat × Http.Live.Watch × Nat)) : Std.HashMap Nat (Http.Live.Watch × Nat) :=
         Live.Runner.watchExpiryMap l
       let st0 := ((({} : Live.StreamTable).createSub 4 1 "h1" "s" 0 100 (ws [(0, watch, 100)])).2.createSub
         4 2 "h2" "s" 0 100 (ws [(0, watch, 100)])).2
