@@ -142,7 +142,8 @@ now on, and what the hooks call of it. -/
     repeat
       match ← phase.modifyGet fun
           | .running items => (some items, .running #[])
-          | p => (none, p) with
+          | .parked => (none, .parked)
+          | .stopped => (none, .stopped) with
       | some items =>
         unless items.isEmpty do idle := false
         for item in items do item.run (← nextId.modifyGet fun n => (n, n + 1))
@@ -155,7 +156,8 @@ now on, and what the hooks call of it. -/
       if parks && idle then
         if ← phase.modifyGet fun
             | .running items => if items.isEmpty then (true, .parked) else (false, .running items)
-            | p => (false, p) then
+            | .parked => (false, .parked)
+            | .stopped => (false, .stopped) then
           break
       let waitMs : UInt32 ← match due with
         | none => pure (if parks then cfg.linger_ms.toUInt32 else 5000)
