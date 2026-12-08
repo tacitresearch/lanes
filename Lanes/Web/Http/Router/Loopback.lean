@@ -6,7 +6,7 @@ module
 
 public import Lanes.Web.Http.Router.Endpoint
 
-/-! Pure deterministic `Loopback` executing `RouteEff` and stateful WebSocket sessions with zero sockets. -/
+/-! Pure deterministic `Loopback`: route programs folded (`Db.Program.Of.fold`) over fakes, and stateful WebSocket sessions, with zero sockets. -/
 
 @[expose] public section
 
@@ -14,9 +14,9 @@ namespace Lanes.Http.Effect
 
 open Lanes.Http Lanes.Db
 
-universe u v
+universe u v w
 
-namespace RouteEff
+namespace RouteProgram
 
 /-- Shared deterministic mock password hash used by both `Loopback` and `Check.Service.Routes`. -/
 def defaultMockHash (pw : String) : String := "argon2id$mock$" ++ pw
@@ -28,9 +28,13 @@ def defaultMockVerify (pw stored : String) : Bool := stored == defaultMockHash p
 def defaultMockRandom (seed n : Nat) : ByteArray :=
   ByteArray.mk (Array.ofFn fun (i : Fin n) => UInt8.ofNat ((seed + i.val) % 256))
 
-end RouteEff
+/-- The token a live query is given by a server with no live keys, and by `Loopback`. -/
+def defaultMint (topic : String) (v : Version) (_spans : List Span) : LiveToken :=
+  { topic, version := v.xmax, versionHeader := some (Db.Live.version v) }
 
-/-! ## Pure deterministic `Loopback` executing `RouteEff` and stateful WS sessions -/
+end RouteProgram
+
+/-! ## Pure deterministic `Loopback` folding route programs, and stateful WS sessions -/
 
 /-- Pure deterministic WebSocket session state with existential per-connection typed state `State`
 and the socket's correlated DB calls (`WsCalls`). -/
@@ -58,10 +62,12 @@ structure Loopback (Q : Type → Type u) (Cmd : Type → Type v) (Db : Type)
   now_ms : Nat := 1_700_000_000_000
   nextId : Int64 := 1
   rngCounter : Nat := 1
-  liveVersion : Nat := 1
+  /-- Transactions committed: a live query reads at the version of this count. -/
+  commits : Nat := 0
   streamMaxChunks : Nat := 100000
-  hashFn : String → String := RouteEff.defaultMockHash
-  verifyFn : String → String → Bool := RouteEff.defaultMockVerify
+  hashFn : String → String := RouteProgram.defaultMockHash
+  verifyFn : String → String → Bool := RouteProgram.defaultMockVerify
+  mint : String → Version → List Span → LiveToken := RouteProgram.defaultMint
   httpMock : OutboundHttpReq → Except String OutboundHttpResp :=
     fun _ => .error "no outbound http mock configured"
   /-- Top-level rate-limit token-bucket table. -/
@@ -86,59 +92,57 @@ def evalOffload {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Ty
   | .verifyPassword pw stored => (lb, lb.verifyFn pw stored)
   | .randomBytes n =>
     ( { lb with rngCounter := lb.rngCounter + n + 1 },
-      RouteEff.defaultMockRandom lb.rngCounter n )
+      RouteProgram.defaultMockRandom lb.rngCounter n )
   | .httpCall req => (lb, lb.httpMock req)
+  | .liveToken topic v spans => (lb, lb.mint topic v spans)
   | .ext op => (lb, lb.runExt op)
 
-/-- Single pure interpreter for all 5 `RouteEff` constructors in `Loopback`, accumulating
-`LiveToken.applyHeaders` from any `.liveQuery` steps. -/
-def evalEff {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E Db : Type} {α : Type w}
-    (lb : Loopback Q Cmd Db Ext E) (eff : RouteEff Q Cmd Ext E α)
-    (post : Response → Response := id) : Loopback Q Cmd Db Ext E × α × (Response → Response) :=
-  match eff with
-  | .pure a => (lb, a, post)
-  | .query q k =>
-    let res := lb.runQuery lb.moment lb.db q
-    evalEff lb (k res) post
-  | .liveQuery q topic k =>
-    let res := lb.runQuery lb.moment lb.db q
-    let tok : LiveToken := { topic, version := lb.liveVersion }
-    evalEff { lb with liveVersion := lb.liveVersion + 1 } (k res (some tok))
-      (fun r => post (tok.applyHeaders r))
-  | .txn c k =>
+/-- `Loopback`'s answer to what a route program asks. -/
+def answer {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E Db γ : Type}
+    (lb : Loopback Q Cmd Db Ext E) :
+    Lanes.Db.Program.Ask Q Cmd (OffloadOp Ext) E Empty Empty γ → Loopback Q Cmd Db Ext E × γ
+  | .query q => (lb, lb.runQuery lb.moment lb.db q)
+  | .watch q =>
+    match lb.runQuery lb.moment lb.db q with
+    | .ok a => (lb, .ok (a, Version.ofCount lb.commits, []))
+    | .aborted e => (lb, .aborted e)
+    | .failed why => (lb, .failed why)
+    | .unknown why => (lb, .unknown why)
+  | .txn c =>
     let ids : Nat → Int64 := fun n => lb.nextId + Int64.ofNat n
     match lb.runCmd lb.moment ids lb.db c with
     | .ok (r, db', used) =>
-      evalEff { lb with db := db', nextId := lb.nextId + Int64.ofNat used } (k (.ok r)) post
-    | .aborted e => evalEff lb (k (.aborted e)) post
-    | .failed why => evalEff lb (k (.failed why)) post
-    | .unknown why => evalEff lb (k (.unknown why)) post
-  | .offload op k =>
-    let (lb', res) := lb.evalOffload op
-    evalEff lb' (k res) post
+      ({ lb with db := db', nextId := lb.nextId + Int64.ofNat used, commits := lb.commits + 1 }, .ok r)
+    | .aborted e => (lb, .aborted e)
+    | .failed why => (lb, .failed why)
+    | .unknown why => (lb, .unknown why)
+  | .call request _ => nomatch request
+  | .offload op => lb.evalOffload op
 
-def execResult {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E Db : Type}
-    (request : Request) (lb : Loopback Q Cmd Db Ext E) :
-    RouteResult Q Cmd Ext E → Loopback Q Cmd Db Ext E × Response
-  | .response resp => (lb, resp)
-  | .stream status headers chunks =>
-    let body := chunks.foldl (· ++ ·) ByteArray.empty
-    (lb, { status, headers, body })
-  | .streamPull status headers src =>
-    let body := src.drain lb.runExt lb.streamMaxChunks
-    (lb, { status, headers, body })
+/-- Run a route program in `Loopback`: the fold over its steps, each answered by `answer`. -/
+def runProgram {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E Db : Type} {α : Type w}
+    (lb : Loopback Q Cmd Db Ext E) (p : RouteProgram Q Cmd Ext E α) : Loopback Q Cmd Db Ext E × α :=
+  p.fold (fun a lb => (lb, a)) (fun ask k lb => let (lb', g) := lb.answer ask; k g lb') lb
+
+/-- What a terminal result answers, as a program: a stream drained whole, and a WebSocket's
+`onConnect` asked, as `Check.Service` takes it. -/
+def _root_.Lanes.Http.Effect.RouteResult.answer {Q : Type → Type u} {Cmd : Type → Type v}
+    {Ext : Type → Type} {E : Type} (runExt : ∀ {β : Type}, Ext β → β) (streamMaxChunks : Nat)
+    (upgrade : Bool) : RouteResult Q Cmd Ext E → RouteProgram Q Cmd Ext E Response
+  | .response resp => .done resp
+  | .stream status headers chunks => .done { status, headers, body := chunks.foldl (· ++ ·) .empty }
+  | .streamPull status headers src => .done { status, headers, body := src.drain runExt streamMaxChunks }
   | .ws handler post =>
-    if !isWsUpgrade request then (lb, wsUpgradeRequired post)
-    else match wsConnectOutcome post (lb.runQuery lb.moment lb.db handler.onConnect) with
-      | .ok _ => (lb, wsAcceptResponse handler post)
-      | .error resp => (lb, resp)
+    if !upgrade then .done (wsUpgradeRequired post)
+    else .query handler.onConnect fun o =>
+      match wsConnectOutcome post o with
+      | .ok _ => .done (wsAcceptResponse handler post)
+      | .error resp => .done resp
 
 def execEff {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E Db : Type}
     (request : Request) (lb : Loopback Q Cmd Db Ext E)
-    (eff : RouteEff Q Cmd Ext E (RouteResult Q Cmd Ext E)) : Loopback Q Cmd Db Ext E × Response :=
-  let (lb', res, post) := lb.evalEff eff
-  let (lb'', resp) := lb'.execResult request res
-  (lb'', post resp)
+    (eff : RouteProgram Q Cmd Ext E (RouteResult Q Cmd Ext E)) : Loopback Q Cmd Db Ext E × Response :=
+  lb.runProgram (eff.bind (RouteResult.answer lb.runExt lb.streamMaxChunks (isWsUpgrade request)))
 
 def checkSubRateLimit {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E Db : Type}
     (lb : Loopback Q Cmd Db Ext E) (endpoint : Option (MountedEndpoint Q Cmd Ext E))
@@ -205,25 +209,21 @@ def execWsActions {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → 
         | .failed why => (lb, deliver ws calls corrId (onRes (.failed why)))
         | .unknown why => (lb, deliver ws calls corrId (onRes (.unknown why)))
 
-/-- Extract a `WsSession` by evaluating `RouteEff` up to its terminal `.ws` leaf (running `checkDb`
-queries first), returning `.ok (lb, session)` on accepted `101` upgrade or `.error (lb, resp)`
-on rejection (`401`/`403`/`404`/`405`/`503`/`504`). -/
+/-- Extract a `WsSession` by running the route program up to its terminal `.ws` leaf (running
+`checkDb` queries first), returning `.ok (lb, session)` on accepted `101` upgrade or
+`.error (lb, resp)` on rejection (`401`/`403`/`404`/`405`/`503`/`504`). -/
 def openWsEff {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E Db : Type}
-    (lb : Loopback Q Cmd Db Ext E) (eff : RouteEff Q Cmd Ext E (RouteResult Q Cmd Ext E)) :
+    (lb : Loopback Q Cmd Db Ext E)
+    (eff : RouteProgram Q Cmd Ext E (RouteResult Q Cmd Ext E)) :
     Except (Loopback Q Cmd Db Ext E × Response) (Loopback Q Cmd Db Ext E × WsSession Q Cmd E) :=
-  let (lb', res, livePost) := lb.evalEff eff
+  let (lb', res) := lb.runProgram eff
   match res with
-  | .response resp => .error (lb', livePost resp)
-  | .stream status headers chunks =>
-    let body := chunks.foldl (· ++ ·) ByteArray.empty
-    .error (lb', livePost { status, headers, body })
-  | .streamPull status headers src =>
-    let body := src.drain lb'.runExt lb'.streamMaxChunks
-    .error (lb', livePost { status, headers, body })
   | .ws (S := S) handler post =>
     match wsConnectOutcome post (lb'.runQuery lb'.moment lb'.db handler.onConnect) with
     | .ok st => .ok (lb'.execWsActions { State := S, state := st, endpoint := handler } (handler.onOpen st))
-    | .error resp => .error (lb', livePost resp)
+    | .error resp => .error (lb', resp)
+  | res@(.response _) | res@(.stream ..) | res@(.streamPull ..) =>
+    .error (lb'.runProgram (RouteResult.answer lb'.runExt lb'.streamMaxChunks false res))
 
 /-- Open a first-class WebSocket session through `router.decide` (enforcing auth, `checkDb`,
 AuthZ, CSWSH origin, and `onConnect`), and run its `onOpen`: `request` is taken to ask to switch

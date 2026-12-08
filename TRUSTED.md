@@ -331,16 +331,16 @@ Trusted of every C file (`native/`):
 `Lanes/Db/IO/Backend.lean`, 52 lines\
 `Lanes/Db/IO/Prune.lean`, 107 lines\
 `Lanes/Runtime/IO/Socket.lean`, 36 lines\
-`Lanes/Web/IO/Router/Run.lean`, 183 lines\
-`Lanes/Web/IO/Router/Serve.lean`, 367 lines\
+`Lanes/Web/IO/Router/Run.lean`, 185 lines\
+`Lanes/Web/IO/Router/Serve.lean`, 359 lines\
 `Lanes/Web/IO/App.lean`, 195 lines
 
-- **Trusted:** `Http.App.serve` executes the 5 `RouteEff` constructors directly (rather than
-  via `RouteEff.lower`, which `Check.Service.Routes` uses): pure `RouteResult` leaves run inline on
-  the core loop, `.query`, `.liveQuery`, and `.txn` dispatch directly to each core's
-  `Db.EffectDriver`, and `.offload` (`OffloadOp`: password hashing/verification, large CSPRNG
-  reads, pooled `Http.Client.Pool` outbound calls, and `Ext` effects) plus `.ext`-bearing streaming
-  pulls run via `Cores.Place.offloadCancellable`. A socket's correlated
+- **Trusted:** `Http.App.serve` runs a route's program as `Db.Program.Of.fold`, as `Loopback` and
+  `Check.Service.Routes` do, and only answers each ask: `.query`, `.watch`, and `.txn` on each
+  core's `Db.EffectDriver`, a live token minted inline, and the other offloaded operations
+  (`OffloadOp`: password hashing/verification, large CSPRNG reads, pooled `Http.Client.Pool`
+  outbound calls, and `Ext` effects) plus `.ext`-bearing streaming pulls via
+  `Cores.Place.offloadCancellable`. A socket's correlated
   calls are admitted, completed and expired as `Effect.WsCalls` returns, and a request for a
   socket's route that does not ask to switch is answered `Effect.wsUpgradeRequired`. `Db.Counts` applies
   `Tally` to its references with `modify`, which Lean makes atomic: a store's driver on a core
@@ -406,13 +406,13 @@ Trusted of every C file (`native/`):
 
 ### The worker of a jobs table
 
-`Lanes/Web/IO/Jobs.lean`, 121 lines
+`Lanes/Web/IO/Jobs.lean`, 119 lines
 
 - **Does:** Performs the steps of a lease worker's programs (`Lanes/Db/Lease.lean`): a ticker
   starts a round when `Lease.next` allows one, and a task for each start `Lease.follow` gives.
 - **Trusted:**
-  - A program's steps are performed in order, each answer handed to the step's continuation
-    (`Program.perform`); a step that throws is answered `unknown`.
+  - A program's steps are folded in order (`Db.Program.Of.fold`), each ask answered by
+    `Worker.answer`; a step that throws is answered `unknown`.
   - The starts in flight are those given to `Lease.next`: a task's followers are entered before
     it leaves.
   - A round that claimed, or an attempt that ended, wakes the ticker at once via `Hint`; a round

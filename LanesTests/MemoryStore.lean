@@ -50,14 +50,14 @@ def router : Router (QueryM StoreSchema String) (TxnM StoreSchema String) :=
         Endpoint.eff "add" (TypedRoute.get (.seg "add"))
           (policy := { csrf := false, securityHeaders := false })
           (fun () () _ => do
-            match ← RouteEff.runTxn addTxn with
+            match ← RouteProgram.runTxn addTxn with
             | .ok n => return .text s!"{n}"
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500),
         Endpoint.eff "read" (TypedRoute.get (.seg "read"))
           (policy := { csrf := false, securityHeaders := false })
           (fun () () _ => do
-            match ← RouteEff.runQuery readQuery with
+            match ← RouteProgram.runQuery readQuery with
             | .ok n => return .text s!"{n}"
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500)] } :

@@ -6,11 +6,11 @@ module
 
 public import Lanes.Check.Dst
 public import Lanes.Check.Lasso
-public import Lanes.Check.Routes
 public import Lanes.Db.Memory
 public import Lanes.Db.Program
 public import Lanes.Model.Rpc
 public import Lanes.Web.LiveState
+public import Lanes.Web.Http.Router
 
 /-! A service as a transition system: tasks of transactions and outside calls take their steps in any order, crash, and meet a store that fails. -/
 
@@ -393,23 +393,22 @@ open Lanes.Http Lanes.Http.Effect
 
 universe u v
 
-/-- How the model runs what a route asks for besides its queries and transactions: as
+/-- How the model answers what a route asks besides its queries and transactions: as
 `Effect.Loopback` does, but an outbound HTTP request may be an outside call. -/
 structure Routes (Q : Type → Type u) (Cmd : Type → Type v) (Ext : Type → Type) (S : Type) [Tables S]
     (E OQ OA : Type) where
   query : ∀ {β : Type}, Q β → QueryM S E β
   cmd : ∀ {β : Type}, Cmd β → TxnM S E β
   ext : ∀ {β : Type}, Ext β → β
-  hash : String → String := RouteEff.defaultMockHash
-  verify : String → String → Bool := RouteEff.defaultMockVerify
-  random : Nat → ByteArray := RouteEff.defaultMockRandom 0
+  hash : String → String := RouteProgram.defaultMockHash
+  verify : String → String → Bool := RouteProgram.defaultMockVerify
+  random : Nat → ByteArray := RouteProgram.defaultMockRandom 0
   /-- The outside call an outbound request is, and its deadline. -/
   http : OutboundHttpReq → Option (OQ × Nat) := fun _ => none
   heard : Model.Rpc.Reply OA → Except String OutboundHttpResp := fun _ => .error "no answer"
   streamMaxChunks : Nat := 100000
   /-- The token a live query's route is given, as the server gives one with no live keys. -/
-  mint : String → Version → List Span → LiveToken := fun topic v _ =>
-    { topic, version := v.xmax, versionHeader := some (Db.Live.version v) }
+  mint : String → Version → List Span → LiveToken := RouteProgram.defaultMint
 
 /-- The routes as a server with live keys serves `request` at `now_s`: a live query's token is
 the one the server mints (`Live.Runner.mint`). -/
@@ -418,16 +417,39 @@ def Routes.serving {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type →
     (now_s : Nat) (request : Request) : Routes Q Cmd Ext S E OQ OA :=
   { rt with mint := Live.Runner.mint opts keys now_s request }
 
+/-- The model's answer to what a route program asks, as a step of a task's program. -/
+def Routes.answer {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {S E OQ OA R γ : Type}
+    [Tables S] (rt : Routes Q Cmd Ext S E OQ OA) :
+    Program.Ask Q Cmd (OffloadOp Ext) E Empty Empty γ → (γ → Program S E OQ OA R) → Program S E OQ OA R
+  | .query q, k => .query (rt.query q) k
+  | .txn c, k => .txn (rt.cmd c) k
+  | .watch q, k => .watch (rt.query q) k
+  | .call request _, _ => nomatch request
+  | .offload (.hashPassword pw), k => k (rt.hash pw)
+  | .offload (.verifyPassword pw stored), k => k (rt.verify pw stored)
+  | .offload (.randomBytes n), k => k (rt.random n)
+  | .offload (.httpCall req), k =>
+    match rt.http req with
+    | some (outReq, deadline_ms) => .call outReq deadline_ms fun reply => k (rt.heard reply)
+    | none => k (.error "no outbound http in this model")
+  | .offload (.liveToken topic v spans), k => k (rt.mint topic v spans)
+  | .offload (.ext op), k => k (rt.ext op)
+
+/-- A route's program as a task: the fold of its steps and of what its terminal result answers
+(`RouteResult.answer`), each answered by `Routes.answer`. A WebSocket's request asks to switch
+unless `upgrade` is false. -/
 def Routes.task {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {S E OQ OA R : Type}
-    [Tables S] (rt : Routes Q Cmd Ext S E OQ OA) (observe : Response → R) :
-    RouteEff Q Cmd Ext E (RouteResult Q Cmd Ext E) → Program S E OQ OA R :=
-  RouteEff.lower rt.query rt.cmd rt.ext rt.hash rt.verify rt.random rt.http rt.heard
-    rt.mint rt.streamMaxChunks observe
+    [Tables S] (rt : Routes Q Cmd Ext S E OQ OA) (observe : Response → R)
+    (p : RouteProgram Q Cmd Ext E (RouteResult Q Cmd Ext E)) (upgrade : Bool := true) :
+    Program S E OQ OA R :=
+  (p.bind (RouteResult.answer rt.ext rt.streamMaxChunks upgrade)).fold (fun resp => .done (observe resp))
+    rt.answer
 
 def Routes.decide {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {S E OQ OA R : Type}
     [Tables S] (rt : Routes Q Cmd Ext S E OQ OA) (router : Router Q Cmd Ext E) (observe : Response → R)
     (request : Request) : Program S E OQ OA R :=
-  rt.task observe (router.decide (Router.prepareRequest request))
+  let request := Router.prepareRequest request
+  rt.task observe (router.decide request) (isWsUpgrade request)
 
 end Routes
 

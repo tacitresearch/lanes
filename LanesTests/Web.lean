@@ -51,10 +51,10 @@ def counterRouter : Router (QueryM WebCounterDb String) (TxnM WebCounterDb Strin
           policy := { csrf := false, securityHeaders := false }
           matchPath := fun _ => true
           match? := fun r => some fun _ _ =>
-            RouteEff.map .response <|
-              if r.path == ["bad"] then .pure (.text "bad" 400)
+            Db.Program.Of.map .response <|
+              if r.path == ["bad"] then .done (.text "bad" 400)
               else do
-                match ← RouteEff.runTxn incCounterTxn with
+                match ← RouteProgram.runTxn incCounterTxn with
                 | .ok n => return .text s!"{n}"
                 | .aborted e | .unknown e => return .text e 500
                 | .failed e => return .text e.describe 500 }] } :
@@ -118,11 +118,11 @@ def slugRouter : Router (QueryM Unit String) (TxnM Unit String) :=
           policy := { csrf := false, securityHeaders := false }
           matchPath := fun _ => true
           match? := fun request => some fun _ _ =>
-            RouteEff.map .response <|
+            Db.Program.Of.map .response <|
               match echoSlug.match? request with
-              | some (slug, _) => .pure (.text slug.text)
+              | some (slug, _) => .done (.text slug.text)
               | none => do
-                match ← RouteEff.runTxn (pure () : TxnM Unit String Unit) with
+                match ← RouteProgram.runTxn (pure () : TxnM Unit String Unit) with
                 | .ok () => return .text "ok"
                 | .aborted e | .unknown e => return .text e 500
                 | .failed e => return .text e.describe 500 }] } :
@@ -201,11 +201,11 @@ def bankRouter : Router (QueryM BankDb String) (TxnM BankDb String) :=
           (fun k () _ =>
             match k.text.toNat? with
             | some n => do
-              match ← RouteEff.runTxn (getBalTxn n) with
+              match ← RouteProgram.runTxn (getBalTxn n) with
               | .ok b => return .text s!"<span>{b}</span>"
               | .aborted e | .unknown e => return .text e 500
               | .failed e => return .text e.describe 500
-            | none => .pure (.text "bad" 400)),
+            | none => .done (.text "bad" 400)),
         Endpoint.eff "transfer" (TypedRoute.post (.seg "transfer"))
           (policy := { csrf := false, securityHeaders := false })
           (fun () () ctx =>
@@ -213,12 +213,12 @@ def bankRouter : Router (QueryM BankDb String) (TxnM BankDb String) :=
                   (ctx.request.field? "dst").bind String.toNat?,
                   (ctx.request.field? "amount").bind String.toNat? with
             | some s, some d, some a => do
-              match ← RouteEff.runTxn (transferTxn s d a) with
+              match ← RouteProgram.runTxn (transferTxn s d a) with
               | .ok (.ok b) => return .text s!"<span>{b}</span>"
               | .ok (.error msg) => return .text msg
               | .aborted e | .unknown e => return .text e 500
               | .failed e => return .text e.describe 500
-            | _, _, _ => .pure (.text "bad" 400))] } :
+            | _, _, _ => .done (.text "bad" 400))] } :
       SubRouter (QueryM BankDb String) (TxnM BankDb String) Unit)
 
 def restartTest : Async (List (String × Bool)) := do

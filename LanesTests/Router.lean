@@ -96,7 +96,7 @@ def appSub (scheme : Effect.AuthScheme (QueryM NotesDb String) String := authSch
   endpoints := [
     Effect.Endpoint.static "css" [cssAsset],
     Effect.Endpoint.eff "home" Routes.home {} fun () () ctx => do
-      let (res, tok?) ← Effect.RouteEff.runLiveQuery listQuery (Routes.itemsLive.link ())
+      let (res, tok?) ← Effect.RouteProgram.runLiveQuery listQuery (Routes.itemsLive.link ())
       match res with
       | .ok ns =>
         let tok := tok?.bind (·.token)
@@ -112,7 +112,7 @@ def appSub (scheme : Effect.AuthScheme (QueryM NotesDb String) String := authSch
       | .aborted e | .unknown e => return Response.text e 500
       | .failed e => return Response.text e.describe 500,
     Effect.Endpoint.eff "items-live" Routes.itemsLive {} fun () () _ => do
-      let (res, tok?) ← Effect.RouteEff.runLiveQuery listQuery (Routes.itemsLive.link ())
+      let (res, tok?) ← Effect.RouteProgram.runLiveQuery listQuery (Routes.itemsLive.link ())
       match res with
       | .ok ns =>
         let resp := Response.html (Html.fragment (ns.map fun n => <li>{n.author}": "{n.body}</li>)).render
@@ -127,9 +127,9 @@ def appSub (scheme : Effect.AuthScheme (QueryM NotesDb String) String := authSch
         return body
       match Form.run parse ctx.request with
       | .error data =>
-        .pure (Response.html (<p>{Form.fieldError data "body"}"|"{data.value "body"}</p>).render 422)
+        .done (Response.html (<p>{Form.fieldError data "body"}"|"{data.value "body"}</p>).render 422)
       | .ok body => do
-        match ← Effect.RouteEff.runTxn (addTxn me.user body) with
+        match ← Effect.RouteProgram.runTxn (addTxn me.user body) with
         | .ok n =>
           let resp := Response.redirectFor ctx.request Routes.home ()
           return Flash.set testKeys flashCfg ctx.arrived_s s!"Added #{n.id.toInt}" resp
@@ -139,34 +139,34 @@ def appSub (scheme : Effect.AuthScheme (QueryM NotesDb String) String := authSch
         (policy := RoutePolicy.api .required) fun () () ctx me =>
       match ctx.request.text? with
       | some body => do
-        match ← Effect.RouteEff.runTxn (addTxn me.user body) with
+        match ← Effect.RouteProgram.runTxn (addTxn me.user body) with
         | .ok n => return Response.json s!"\{\"id\":{n.id.toInt},\"author\":\"{n.author}\"}" 201
         | .aborted e | .unknown e => return Response.text e 500
         | .failed e => return Response.text e.describe 500
-      | none => .pure (Response.text "bad utf8" 400),
+      | none => .done (Response.text "bad utf8" 400),
     Effect.Endpoint.eff "user-posts" Routes.userPosts {} fun slug () _ =>
-      .pure (Response.text s!"posts:{slug.text}"),
+      .done (Response.text s!"posts:{slug.text}"),
     Effect.Endpoint.eff "flash-go" Routes.flashGo (policy := { csrf := false }) fun () () ctx =>
-      .pure (Flash.set testKeys flashCfg ctx.arrived_s "Saved!" (Response.redirectFor ctx.request Routes.home ())),
+      .done (Flash.set testKeys flashCfg ctx.arrived_s "Saved!" (Response.redirectFor ctx.request Routes.home ())),
     Effect.Endpoint.eff "edge-add" Routes.edgeAdd (policy := { csrf := false }) fun () () _ => do
-      let tag ← Effect.RouteEff.runExt RouterExt.edgeCompute
-      match ← Effect.RouteEff.runTxn (addTxn "edge" tag) with
+      let tag ← Effect.RouteProgram.runExt RouterExt.edgeCompute
+      match ← Effect.RouteProgram.runTxn (addTxn "edge" tag) with
       | .ok n => return Response.text s!"edge:{n.author}:{n.body}" 201
       | .aborted e | .unknown e => return Response.text e 500
       | .failed e => return Response.text e.describe 500,
     Effect.Endpoint.effAuth "edge-secret" Routes.edgeSecret
         (policy := { auth := .required }) fun () () _ _ =>
-      .pure (Response.text "secret"),
+      .done (Response.text "secret"),
     Effect.Endpoint.eff "oauth-begin" (TypedRoute.get ("sign-in" /> .slug))
         (policy := { csrf := false, securityHeaders := false }) fun slug () _ =>
-      Effect.RouteEff.runExt (RouterExt.oauthBegin slug.text),
+      Effect.RouteProgram.runExt (RouterExt.oauthBegin slug.text),
     Effect.Endpoint.eff "oauth-cb" (TypedRoute.get ("sign-in" /> .slug </ "callback"))
         (policy := { csrf := false, securityHeaders := false }) fun slug () ctx => do
-      let (res, clear) ← Effect.RouteEff.runExt (RouterExt.oauthCallback slug.text ctx.request)
+      let (res, clear) ← Effect.RouteProgram.runExt (RouterExt.oauthCallback slug.text ctx.request)
       match res with
       | .error why => return clear (OAuth.refusedResponse why)
       | .ok id =>
-        match ← Effect.RouteEff.runTxn (addTxn id.subject (id.email.getD "none")) with
+        match ← Effect.RouteProgram.runTxn (addTxn id.subject (id.email.getD "none")) with
         | .ok n => return clear (Response.text s!"oauth:{n.author}:{n.body}" 200)
         | .aborted e | .unknown e => return clear (Response.text e 500)
         | .failed e => return clear (Response.text e.describe 500)
@@ -318,7 +318,7 @@ def tests : List (String × Bool) :=
   let loginRoute : TypedRoute Unit Unit := .post (.seg "login")
   let anonSub : Effect.SubRouter (QueryM NotesDb String) (TxnM NotesDb String) String RouterExt := {
     auth := { authScheme with anonCsrf := some anonCfg }
-    endpoints := [Effect.Endpoint.eff "login" loginRoute {} (fun () () _ => .pure (Response.text "logged in" 200))] }
+    endpoints := [Effect.Endpoint.eff "login" loginRoute {} (fun () () _ => .done (Response.text "logged in" 200))] }
   let lbAnon := startNotesLb (Effect.Router.empty.mount anonSub) (now_ms := 200_000)
   let (anonTok, anonSetResp) := AnonCsrf.issue testKeys anonCfg 200 "nonce-xyz" (Response.text "form" 200)
   let anonCookieVal := match anonSetResp.header? "set-cookie" with
@@ -454,7 +454,7 @@ def tests : List (String × Bool) :=
         auth := authScheme
         endpoints := [
           Effect.Endpoint.eff "id" (.post (.seg "id")) RoutePolicy.api fun () () _ => do
-            match ← Effect.RouteEff.runTxn DbM.freshId with
+            match ← Effect.RouteProgram.runTxn DbM.freshId with
             | .ok n => return Response.text s!"L:{n}" 200
             | .aborted e | .unknown e => return Response.text e 500
             | .failed e => return Response.text e.describe 500
@@ -465,7 +465,7 @@ def tests : List (String × Bool) :=
         auth := authScheme
         endpoints := [
           Effect.Endpoint.effAuth "ping" rPing (RoutePolicy.api .required) fun () () _ me => do
-            match ← Effect.RouteEff.runQuery (pure (7 : Nat)) with
+            match ← Effect.RouteProgram.runQuery (pure (7 : Nat)) with
             | .ok n => return Response.text s!"R:{me.user}:{n}" 200
             | .aborted e | .unknown e => return Response.text e 500
             | .failed e => return Response.text e.describe 500
@@ -586,7 +586,7 @@ where
     let rlPolicy : RateLimitPolicy := {
       config := { bucket := { count := 1, period_ms := 1000, burst := 2 }, maxKeys := 16, sweep_ms := 5000 } }
     let rlSub : Effect.SubRouter (QueryM NotesDb String) (TxnM NotesDb String) Unit RouterExt := {
-      endpoints := [Effect.Endpoint.eff "ping" (.get (.seg "ping")) {} (fun () () _ => .pure (Response.text "pong" 200))] }
+      endpoints := [Effect.Endpoint.eff "ping" (.get (.seg "ping")) {} (fun () () _ => .done (Response.text "pong" 200))] }
     let rlRouter : Effect.Router (QueryM NotesDb String) (TxnM NotesDb String) RouterExt :=
       { (Effect.Router.empty.mount rlSub) with proxy := proxyCfg, rateLimit := some rlPolicy }
     let lbRl0 := startNotesLb rlRouter (now_ms := 10_000)
@@ -637,9 +637,9 @@ where
             let raw := (ctx.request.text?.getD "").splitOn ":"
             let uname := raw.headD ""
             let pw := raw.getD 1 ""
-            let hashed ← RouteEff.hashPw pw
-            let _ ← RouteEff.randBytes 16
-            let res ← RouteEff.runTxn (fun (us, ss) =>
+            let hashed ← RouteProgram.hashPw pw
+            let _ ← RouteProgram.randBytes 16
+            let res ← RouteProgram.runTxn (fun (us, ss) =>
               .ok ((), ((uname, hashed, uname == "admin") :: us, ss), 1))
             match res with
             | .ok () => return Response.text s!"created:{uname}" 201
@@ -650,26 +650,26 @@ where
             let raw := (ctx.request.text?.getD "").splitOn ":"
             let uname := raw.headD ""
             let pw := raw.getD 1 ""
-            let found ← RouteEff.runQuery (fun (us, _) => .ok (us.find? (·.1 == uname)))
+            let found ← RouteProgram.runQuery (fun (us, _) => .ok (us.find? (·.1 == uname)))
             match found with
             | .ok (some (_, storedHash, _)) =>
-              let ok ← RouteEff.verifyPw pw storedHash
+              let ok ← RouteProgram.verifyPw pw storedHash
               if !ok then return Response.text "bad password\n" 401
               let tok := s!"tok-{uname}"
-              let _ ← RouteEff.runTxn (fun (us, ss) => .ok ((), (us, (tok, uname, false) :: ss), 1))
+              let _ ← RouteProgram.runTxn (fun (us, ss) => .ok ((), (us, (tok, uname, false) :: ss), 1))
               return (Response.text "ok\n" 200).withHeader "set-cookie" s!"sid={uname}:{tok}"
             | _ => return Response.text "no user\n" 401,
           .eff "files" rFiles (RoutePolicy.api) fun ((), slugs) () _ =>
-            RouteEff.respond (Response.text ("/" ++ "/".intercalate (slugs.map (·.text))) 200),
+            .done (Response.text ("/" ++ "/".intercalate (slugs.map (·.text))) 200),
           .effResult "stream" rStream (RoutePolicy.api) fun () () _ =>
-            RouteEff.streamResp 200 [("content-type", "text/plain")] ["hello ".toUTF8, "world".toUTF8],
+            RouteProgram.streamResp 200 [("content-type", "text/plain")] ["hello ".toUTF8, "world".toUTF8],
           .eff "oauth" rOauth (RoutePolicy.api) fun () () _ => do
-            let res ← RouteEff.fetch { url := "https://idp.example/userinfo" }
+            let res ← RouteProgram.fetch { url := "https://idp.example/userinfo" }
             match res with
             | .ok r => return Response.text s!"idp:{r.status}" 200
             | .error e => return Response.text e 502,
           .eff "search" rSearch (RoutePolicy.api) fun () lim _ =>
-            RouteEff.respond (Response.text s!"lim={lim.map Path.printInt64 |>.getD "none"}" 200) ] }
+            .done (Response.text s!"lim={lim.map Path.printInt64 |>.getD "none"}" 200) ] }
       let appSub : SubRouter qFn _ (String × Bool) := {
         prefixSegs := ["app"]
         auth := {
@@ -690,7 +690,7 @@ where
         endpoints := [
           .effAuth "profile" rAppProfile (policy := { auth := .required, csrf := false })
             fun () () _ me => do
-              let (res, tok?) ← RouteEff.runLiveQuery (fun (us, _) => .ok us.length) "profile"
+              let (res, tok?) ← RouteProgram.runLiveQuery (fun (us, _) => .ok us.length) "profile"
               match res, tok? with
               | .ok n, some tok =>
                 return Response.text s!"user={me.user.1}:n={n}:v={tok.version}" 200
@@ -698,10 +698,10 @@ where
           .effRole "admin" rAppAdmin (fun (u, isAdm) => if isAdm then some u else none)
             (policy := { auth := .required, csrf := false })
             fun () () _ adminMe =>
-              RouteEff.respond (Response.text s!"admin={adminMe.user}" 200),
+              .done (Response.text s!"admin={adminMe.user}" 200),
           .effAuth "logout" rAppLogout (policy := { auth := .required, csrf := true })
             fun () () _ me => do
-              let _ ← RouteEff.runTxn (fun (us, ss) =>
+              let _ ← RouteProgram.runTxn (fun (us, ss) =>
                 .ok ((), (us, ss.map fun (t, u, rev) => (t, u, rev || t == me.sessionKey)), 0))
               return Response.text "bye\n" 200,
           .wsAuth "ws" rAppWs (policy := { auth := .required, csrf := false })
@@ -736,7 +736,7 @@ where
           keyOf := fun _ _ => some "api-global" }
         endpoints := [
           .effAuth "api-items" rApiItems (policy := RoutePolicy.api .required)
-            fun () () _ me => RouteEff.respond (Response.json s!"\{\"bot\":\"{me.user}\"}" 201) ] }
+            fun () () _ me => .done (Response.json s!"\{\"bot\":\"{me.user}\"}" 201) ] }
       let effRouter : Router qFn _ :=
         (Router.empty (proxy := proxyCfg) (trailingSlash := .redirect))
           |>.mount publicSub
@@ -812,7 +812,7 @@ where
       let appProfileLink := (appSub.under rAppProfile).link ()
       rSu1.status == 201 && rSu2.status == 201
         && rLiAlice.status == 200 && rLiAdmin.status == 200
-        && rProf.status == 200 && bodyText rProf == "user=alice:n=2:v=1"
+        && rProf.status == 200 && bodyText rProf == "user=alice:n=2:v=5"
         && rProf.header? "x-sub" == some "app"
         && rAdminDeny.status == 403 && rAdminOk.status == 200 && bodyText rAdminOk == "admin=admin"
         && wsUnauth.status == 401 && wsBadOrigin.status == 403 && wsSessionOk
@@ -901,7 +901,7 @@ where
         rl1.status == 200 && rl2.status == 200
           && rl3.status == 429 && rl3.header? "content-type" == some "application/json"
           && rlOther.status == 200 && rlRefilled.status == 200),
-      ("effect router: unified RouteEff, mounted SubRouters, checkDb revocation, AuthZ, CORS, RateLimit, and first-class WS with Gate.Pending",
+      ("effect router: unified RouteProgram, mounted SubRouters, checkDb revocation, AuthZ, CORS, RateLimit, and first-class WS with Gate.Pending",
         effScenarioOk),
       ("effect router: extensible Ext functor, O(1)-RAM StreamSource pull streaming, terminal CORS/security headers, and stateful WsEndpoint with onDisconnect",
         let effExOk : Bool :=
@@ -910,11 +910,11 @@ where
             endpoints := [
               Effect.Endpoint.eff "ext-echo" (.get (.seg "ext")) { csrf := false, securityHeaders := false }
                 fun () () _ => do
-                  let v ← Effect.RouteEff.runExt (fun prefixStr => prefixStr ++ ":ok")
+                  let v ← Effect.RouteProgram.runExt (fun prefixStr => prefixStr ++ ":ok")
                   return Response.text v 200,
               Effect.Endpoint.effResult "pull" (.get (.seg "pull")) { csrf := false, securityHeaders := true }
                 fun () () _ =>
-                  Effect.RouteEff.streamPullResp 200 [("content-type", "text/html; charset=utf-8")] {
+                  Effect.RouteProgram.streamPullResp 200 [("content-type", "text/html; charset=utf-8")] {
                     State := Nat
                     init := 0
                     step := fun n =>
@@ -923,7 +923,7 @@ where
                       else .done },
               Effect.Endpoint.effResult "ws-state" (.get (.seg "ws-state")) { csrf := false, securityHeaders := false }
                 fun () () _ =>
-                  Effect.RouteEff.wsUpgrade (S := Nat) {
+                  Effect.RouteProgram.wsUpgrade (S := Nat) {
                     origin := .allowAny
                     onConnect := fun () => some 10
                     onMessage := fun count msg =>
@@ -978,13 +978,13 @@ where
             auth := { flash := some flashCfg, keys := some testKeys }
             endpoints := [
               Effect.Endpoint.eff "read" rRead { csrf := false, securityHeaders := false } fun () () _ => do
-                let res ← Effect.RouteEff.runQuery scanNotes
+                let res ← Effect.RouteProgram.runQuery scanNotes
                 return res.toResponse (fun ns => Response.text s!"count={ns.length}")
                   (fun e => Response.text e 422),
               Effect.Endpoint.eff "del" rDel { csrf := false, securityHeaders := false } fun nid () _ =>
-                Effect.RouteEff.respond (Response.text s!"deleted={nid.toInt}" 200),
+                .done (Response.text s!"deleted={nid.toInt}" 200),
               Effect.Endpoint.eff "page" rPage { csrf := false, securityHeaders := true } fun () () _ =>
-                Effect.RouteEff.respond (Response.html "<p>hi</p>" 200)
+                .done (Response.html "<p>hi</p>" 200)
             ]
           }
           let typedRouter : Effect.Router (Db.QueryM Schema String) (Db.TxnM Schema String) :=
@@ -1022,7 +1022,7 @@ where
             endpoints := [
               Effect.Endpoint.eff "dom" rDom { csrf := false, securityHeaders := false } fun slug () _ => do
                 let kind := slug.text
-                let res ← Effect.RouteEff.runQuery (fun _ =>
+                let res ← Effect.RouteProgram.runQuery (fun _ =>
                   if kind == "ok" then .ok "good"
                   else if kind == "abort" then .aborted 409
                   else if kind == "fail" then .failed .unavailable
@@ -1180,11 +1180,11 @@ def liveTests : IO (List (String × Bool)) := Lanes.block do
         let b ← Testing.Browser.new oServer.port testOrigin
         let res ← Testing.OAuth.signIn b provider "id" { subject := "sub-42", email := some "ada@test" }
         oServer.stop
-        pure [("router live: OAuth callback via RouteEff.runExt delivers typed Identity into txn and clears sign-in cookie",
+        pure [("router live: OAuth callback via RouteProgram.runExt delivers typed Identity into txn and clears sign-in cookie",
           Testing.status res == 200 && Testing.text res == "oauth:sub-42:ada@test"
             && (res.bind (·.header? "set-cookie")).any (fun c => c.contains "lanes-sign-in=" && c.contains "Max-Age=0"))]
       finally provider.stop
-    else Lanes.Testing.skip "router live: OAuth callback via RouteEff.runExt" .openssl
+    else Lanes.Testing.skip "router live: OAuth callback via RouteProgram.runExt" .openssl
   let corsLiveRouter : Effect.Router (QueryM NotesDb String) (TxnM NotesDb String) RouterExt := {
     appRouter with
     cors := some {
@@ -1225,7 +1225,7 @@ def liveTests : IO (List (String × Bool)) := Lanes.block do
       noRewatch),
     ("router live: /_lanes/live.js serves morphing, htmx.process, and SSR hydration",
       scriptOk),
-    ("router live: RouteEff.runExt runs off-loop only for matching route and chains with caller arrive",
+    ("router live: RouteProgram.runExt runs off-loop only for matching route and chains with caller arrive",
       edgeResp.status == 201 && edgeBody == "edge:edge:computed-off-loop"
         && hitsAfterEdge == 1 && customArriveResp.status == 200 && bodyText customArriveResp == "custom-ok"),
     ("router live: Router enforces auth policy via onUnauthenticated redirect",
@@ -1253,19 +1253,19 @@ def liveTests : IO (List (String × Bool)) := Lanes.block do
       let s8 := rlSmall.forCore 8
       c8.config.bucket.burst == 2 && c8.config.bucket.count == 4 && c8.config.bucket.period_ms == 8000 && c8.config.maxKeys == 12
         && s8.config.bucket.burst == 1 && s8.config.bucket.count == 1 && s8.config.bucket.period_ms == 8000 && s8.config.maxKeys == 1),
-    ("router: RouteEff.withQuery/withTxn answer 503/504 automatically and pass Ctx.env and Ctx.now_s",
+    ("router: RouteProgram.withQuery/withTxn answer 503/504 automatically and pass Ctx.env and Ctx.now_s",
       let sub : Effect.SubRouter (fun α => Unit → Db.Outcome String α) (fun α => Unit → Db.Outcome String α) Unit Effect.NoExt String String := {
         env := "cfg-42"
         endpoints := [
           Effect.Endpoint.eff "q" (.get (.seg "q")) { csrf := false, securityHeaders := false } fun () () ctx =>
-            Effect.RouteEff.withQuery (fun () => .ok ctx.env) fun
+            Effect.RouteProgram.withQuery (fun () => .ok ctx.env) fun
               | .ok v => return Response.text s!"{v}@{ctx.now_s.toInt}"
               | .error e => return Response.text e 422,
           Effect.Endpoint.eff "fail" (.get (.seg "fail")) { csrf := false, securityHeaders := false } fun () () _ =>
-            Effect.RouteEff.withQuery (fun () => (.failed (.refused "down") : Db.Outcome String Nat)) fun _ =>
+            Effect.RouteProgram.withQuery (fun () => (.failed (.refused "down") : Db.Outcome String Nat)) fun _ =>
               return Response.text "unreachable",
           Effect.Endpoint.eff "unk" (.post (.seg "unk")) { csrf := false, securityHeaders := false } fun () () _ =>
-            Effect.RouteEff.withTxn (fun () => (.unknown "lost" : Db.Outcome String Nat)) fun _ =>
+            Effect.RouteProgram.withTxn (fun () => (.unknown "lost" : Db.Outcome String Nat)) fun _ =>
               return Response.text "unreachable"
         ]
       }

@@ -630,11 +630,11 @@ def oauthRouter : Http.Effect.Router (Db.QueryM OAuthDummyDb String) (Db.TxnM OA
   let openPolicy : RoutePolicy := { csrf := false, securityHeaders := false }
   let sub : SubRouter (Db.QueryM OAuthDummyDb String) (Db.TxnM OAuthDummyDb String) Unit OAuthExt := {
     endpoints := [
-      .eff "root" (TypedRoute.get .root) openPolicy (fun () () _ => .pure (.text "who?" 401)),
+      .eff "root" (TypedRoute.get .root) openPolicy (fun () () _ => .done (.text "who?" 401)),
       .eff "begin" (TypedRoute.get ("sign-in" /> .slug)) openPolicy fun slug () _ =>
-        RouteEff.runExt (OAuthExt.begin slug.text),
+        RouteProgram.runExt (OAuthExt.begin slug.text),
       .eff "callback" (TypedRoute.get ("sign-in" /> .slug </ "callback")) openPolicy fun slug () ctx => do
-        let (res, clear) ← RouteEff.runExt (OAuthExt.callback slug.text ctx.request)
+        let (res, clear) ← RouteProgram.runExt (OAuthExt.callback slug.text ctx.request)
         match res with
         | .error why => return clear (OAuth.refusedResponse why)
         | .ok id =>

@@ -322,43 +322,43 @@ predicate `authz : U → Bool` before invoking `run` (whose response is finalize
 def guard {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env : Type}
     (scheme : AuthScheme Q U) (policy : RoutePolicy) (authz : U → Bool)
     (formatErr : Request → Nat → String → Response) (ctx : Ctx U Env)
-    (run : Option (AuthenticatedAs U) → RouteEff Q Cmd Ext E (RouteResult Q Cmd Ext E))
+    (run : Option (AuthenticatedAs U) → RouteProgram Q Cmd Ext E (RouteResult Q Cmd Ext E))
     (touchDb : Option (U → String → Cmd (Option U)) := none) :
-    RouteEff Q Cmd Ext E (RouteResult Q Cmd Ext E) :=
+    RouteProgram Q Cmd Ext E (RouteResult Q Cmd Ext E) :=
   match policy.maxBodyBytes with
   | some limit =>
     if limit < ctx.request.body.size then
-      .pure (.response (formatErr ctx.request 413 "request body too large"))
+      .done (.response (formatErr ctx.request 413 "request body too large"))
     else checkAuth
   | none => checkAuth
 where
-  finalize (e : RouteEff Q Cmd Ext E (RouteResult Q Cmd Ext E)) :
-      RouteEff Q Cmd Ext E (RouteResult Q Cmd Ext E) :=
+  finalize (e : RouteProgram Q Cmd Ext E (RouteResult Q Cmd Ext E)) :
+      RouteProgram Q Cmd Ext E (RouteResult Q Cmd Ext E) :=
     e.mapResponse (finalizeResponse scheme policy ctx)
   afterDbCheck (a : AuthenticatedAs U) : Db.Outcome E (Option U) →
-      RouteEff Q Cmd Ext E (RouteResult Q Cmd Ext E)
+      RouteProgram Q Cmd Ext E (RouteResult Q Cmd Ext E)
     | .ok (some verifiedUser) =>
       if authz verifiedUser then finalize (run (some { a with user := verifiedUser }))
-      else .pure (.response (scheme.onForbidden ctx.request))
+      else .done (.response (scheme.onForbidden ctx.request))
     | .ok none | .aborted _ =>
       match policy.auth with
-      | .required => .pure (.response (scheme.onUnauthenticated ctx.request))
+      | .required => .done (.response (scheme.onUnauthenticated ctx.request))
       | .any => finalize (run none)
-    | .failed _ => .pure (.response (formatErr ctx.request 503 "temporary error, please try again"))
-    | .unknown _ => .pure (.response (formatErr ctx.request 504 "request outcome unknown"))
-  checkAuth : RouteEff Q Cmd Ext E (RouteResult Q Cmd Ext E) :=
+    | .failed _ => .done (.response (formatErr ctx.request 503 "temporary error, please try again"))
+    | .unknown _ => .done (.response (formatErr ctx.request 504 "request outcome unknown"))
+  checkAuth : RouteProgram Q Cmd Ext E (RouteResult Q Cmd Ext E) :=
     match policy.auth, ctx.auth with
-    | .required, none => .pure (.response (scheme.onUnauthenticated ctx.request))
+    | .required, none => .done (.response (scheme.onUnauthenticated ctx.request))
     | _, auth =>
       if policy.csrf && ctx.request.method.isMutating && !scheme.checkCsrf ctx.request auth then
-        .pure (.response (scheme.onForbidden ctx.request))
+        .done (.response (scheme.onForbidden ctx.request))
       else
         match touchDb, scheme.checkDb, auth with
         | some t, _, some a => .txn (t a.user a.sessionKey) (afterDbCheck a)
         | none, some q, some a => .query (q a.user a.sessionKey) (afterDbCheck a)
         | none, none, some a =>
           if authz a.user then finalize (run (some a))
-          else .pure (.response (scheme.onForbidden ctx.request))
+          else .done (.response (scheme.onForbidden ctx.request))
         | _, _, none => finalize (run none)
 
 /-! ### Guard lemmas needed for `SubRouter.mount` -/
@@ -368,11 +368,11 @@ without invoking DB, crypto, HTTP, WebSockets, or extension effects. -/
 theorem guard_maxBody {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env : Type}
     (scheme : AuthScheme Q U) (policy : RoutePolicy) (authz : U → Bool)
     (formatErr : Request → Nat → String → Response) (ctx : Ctx U Env)
-    (run : Option (AuthenticatedAs U) → RouteEff Q Cmd Ext E (RouteResult Q Cmd Ext E))
+    (run : Option (AuthenticatedAs U) → RouteProgram Q Cmd Ext E (RouteResult Q Cmd Ext E))
     (touchDb : Option (U → String → Cmd (Option U)) := none)
     {limit : Nat} (hlim : policy.maxBodyBytes = some limit) (hbig : limit < ctx.request.body.size) :
     guard scheme policy authz formatErr ctx run touchDb =
-      .pure (.response (formatErr ctx.request 413 "request body too large")) := by
+      .done (.response (formatErr ctx.request 413 "request body too large")) := by
   simp [guard, hlim, hbig]
 
 /-- When `policy.auth = .required` and `ctx.auth = none` (within body limit), `guard` immediately
@@ -380,11 +380,11 @@ returns `scheme.onUnauthenticated` without touching DB, crypto, HTTP, WebSockets
 theorem guard_auth {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env : Type}
     (scheme : AuthScheme Q U) (policy : RoutePolicy) (authz : U → Bool)
     (formatErr : Request → Nat → String → Response) (ctx : Ctx U Env)
-    (run : Option (AuthenticatedAs U) → RouteEff Q Cmd Ext E (RouteResult Q Cmd Ext E))
+    (run : Option (AuthenticatedAs U) → RouteProgram Q Cmd Ext E (RouteResult Q Cmd Ext E))
     (touchDb : Option (U → String → Cmd (Option U)) := none)
     (hauth : policy.auth = .required) (hnone : ctx.auth = none)
     (hbody : ∀ limit, policy.maxBodyBytes = some limit → ctx.request.body.size ≤ limit) :
-    guard scheme policy authz formatErr ctx run touchDb = .pure (.response (scheme.onUnauthenticated ctx.request)) := by
+    guard scheme policy authz formatErr ctx run touchDb = .done (.response (scheme.onUnauthenticated ctx.request)) := by
   unfold guard
   cases hm : policy.maxBodyBytes with
   | none => simp [guard.checkAuth, hauth, hnone]
@@ -397,14 +397,14 @@ after auth check), `guard` immediately returns `scheme.onForbidden`. -/
 theorem guard_csrf {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env : Type}
     (scheme : AuthScheme Q U) (policy : RoutePolicy) (authz : U → Bool)
     (formatErr : Request → Nat → String → Response) (ctx : Ctx U Env)
-    (run : Option (AuthenticatedAs U) → RouteEff Q Cmd Ext E (RouteResult Q Cmd Ext E))
+    (run : Option (AuthenticatedAs U) → RouteProgram Q Cmd Ext E (RouteResult Q Cmd Ext E))
     (touchDb : Option (U → String → Cmd (Option U)) := none)
     (hcsrf : policy.csrf = true) (hmut : ctx.request.method.isMutating = true)
     (hfail : scheme.checkCsrf ctx.request ctx.auth = false)
     (hbody : ∀ limit, policy.maxBodyBytes = some limit → ctx.request.body.size ≤ limit)
     (hauth : policy.auth = .required → ctx.auth.isSome = true) :
-    guard scheme policy authz formatErr ctx run touchDb = .pure (.response (scheme.onForbidden ctx.request)) := by
-  have hc : guard.checkAuth scheme policy authz formatErr ctx run touchDb = .pure (.response (scheme.onForbidden ctx.request)) := by
+    guard scheme policy authz formatErr ctx run touchDb = .done (.response (scheme.onForbidden ctx.request)) := by
+  have hc : guard.checkAuth scheme policy authz formatErr ctx run touchDb = .done (.response (scheme.onForbidden ctx.request)) := by
     unfold guard.checkAuth
     cases hp : policy.auth with
     | any => simp [hcsrf, hmut, hfail]
@@ -426,15 +426,15 @@ the handler. -/
 theorem guard_authz {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env : Type}
     (scheme : AuthScheme Q U) (policy : RoutePolicy) (authz : U → Bool)
     (formatErr : Request → Nat → String → Response) (ctx : Ctx U Env)
-    (run : Option (AuthenticatedAs U) → RouteEff Q Cmd Ext E (RouteResult Q Cmd Ext E))
+    (run : Option (AuthenticatedAs U) → RouteProgram Q Cmd Ext E (RouteResult Q Cmd Ext E))
     (touchDb : Option (U → String → Cmd (Option U)) := none)
     {a : AuthenticatedAs U} (htouch : touchDb = none) (hdb : scheme.checkDb = none) (ha : ctx.auth = some a)
     (hdeny : authz a.user = false)
     (hbody : ∀ limit, policy.maxBodyBytes = some limit → ctx.request.body.size ≤ limit)
     (hcsrf : policy.csrf = true → ctx.request.method.isMutating = true →
       scheme.checkCsrf ctx.request ctx.auth = true) :
-    guard scheme policy authz formatErr ctx run touchDb = .pure (.response (scheme.onForbidden ctx.request)) := by
-  have hc : guard.checkAuth scheme policy authz formatErr ctx run touchDb = .pure (.response (scheme.onForbidden ctx.request)) := by
+    guard scheme policy authz formatErr ctx run touchDb = .done (.response (scheme.onForbidden ctx.request)) := by
+  have hc : guard.checkAuth scheme policy authz formatErr ctx run touchDb = .done (.response (scheme.onForbidden ctx.request)) := by
     unfold guard.checkAuth
     have hcond : (policy.csrf && ctx.request.method.isMutating && !scheme.checkCsrf ctx.request (some a)) = false := by
       cases hcp : policy.csrf with

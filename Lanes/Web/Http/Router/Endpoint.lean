@@ -27,14 +27,14 @@ structure Endpoint (Q : Type → Type u) (Cmd : Type → Type v) (U : Type)
   /-- Authorization predicate enforced after authentication (and after `checkDb` when set). -/
   authz : U → Bool := fun _ => true
   matchPath : List String → Bool
-  match? : Request → Option (Ctx U Env → Option (AuthenticatedAs U) → RouteEff Q Cmd Ext E (RouteResult Q Cmd Ext E))
+  match? : Request → Option (Ctx U Env → Option (AuthenticatedAs U) → RouteProgram Q Cmd Ext E (RouteResult Q Cmd Ext E))
 
 namespace Endpoint
 
 /-- General effect route returning `RouteResult` (supports `.response`, `.stream`, `.streamPull`, `.ws`). -/
 def effResult {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env α β : Type}
     (name : String) (route : TypedRoute α β) (policy : RoutePolicy := {})
-    (handle : α → β → Ctx U Env → RouteEff Q Cmd Ext E (RouteResult Q Cmd Ext E)) :
+    (handle : α → β → Ctx U Env → RouteProgram Q Cmd Ext E (RouteResult Q Cmd Ext E)) :
     Endpoint Q Cmd U Ext E Env where
   name := name
   method := route.method
@@ -43,12 +43,12 @@ def effResult {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type
   match? req := (route.match? req).map fun (a, eb) ctx _ =>
     match eb with
     | .ok b => handle a b ctx
-    | .error msg => .pure (.response (Http.formatError ctx.request 400 msg))
+    | .error msg => .done (.response (Http.formatError ctx.request 400 msg))
 
 /-- Authenticated effect route returning `RouteResult`. -/
 def effAuthResult {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env α β : Type}
     (name : String) (route : TypedRoute α β) (policy : RoutePolicy := { auth := .required })
-    (handle : α → β → Ctx U Env → AuthenticatedAs U → RouteEff Q Cmd Ext E (RouteResult Q Cmd Ext E)) :
+    (handle : α → β → Ctx U Env → AuthenticatedAs U → RouteProgram Q Cmd Ext E (RouteResult Q Cmd Ext E)) :
     Endpoint Q Cmd U Ext E Env where
   name := name
   method := route.method
@@ -57,14 +57,14 @@ def effAuthResult {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → 
   match? req := (route.match? req).map fun (a, eb) ctx auth =>
     match auth, eb with
     | some me, .ok b => handle a b ctx me
-    | some _, .error msg => .pure (.response (Http.formatError ctx.request 400 msg))
-    | none, _ => .pure (.response (Http.formatError ctx.request 401 "unauthorized"))
+    | some _, .error msg => .done (.response (Http.formatError ctx.request 400 msg))
+    | none, _ => .done (.response (Http.formatError ctx.request 401 "unauthorized"))
 
 /-- Role-narrowed authenticated effect route returning `RouteResult`. -/
 def effRoleResult {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env Role α β : Type}
     (name : String) (route : TypedRoute α β) (narrow : U → Option Role)
     (policy : RoutePolicy := { auth := .required })
-    (handle : α → β → Ctx U Env → AuthenticatedAs Role → RouteEff Q Cmd Ext E (RouteResult Q Cmd Ext E)) :
+    (handle : α → β → Ctx U Env → AuthenticatedAs Role → RouteProgram Q Cmd Ext E (RouteResult Q Cmd Ext E)) :
     Endpoint Q Cmd U Ext E Env where
   name := name
   method := route.method
@@ -76,15 +76,15 @@ def effRoleResult {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → 
     | some me, .ok b =>
       match me.narrow narrow with
       | some roleAuth => handle a b ctx roleAuth
-      | none => .pure (.response (Http.formatError ctx.request 403 "forbidden"))
-    | some _, .error msg => .pure (.response (Http.formatError ctx.request 400 msg))
-    | none, _ => .pure (.response (Http.formatError ctx.request 401 "unauthorized"))
+      | none => .done (.response (Http.formatError ctx.request 403 "forbidden"))
+    | some _, .error msg => .done (.response (Http.formatError ctx.request 400 msg))
+    | none, _ => .done (.response (Http.formatError ctx.request 401 "unauthorized"))
 
 /-- General effect route (optional auth). Malformed typed query parameters automatically return
 `400` via `formatError`. -/
 def eff {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env α β : Type}
     (name : String) (route : TypedRoute α β) (policy : RoutePolicy := {})
-    (handle : α → β → Ctx U Env → RouteEff Q Cmd Ext E Response) :
+    (handle : α → β → Ctx U Env → RouteProgram Q Cmd Ext E Response) :
     Endpoint Q Cmd U Ext E Env where
   name := name
   method := route.method
@@ -92,13 +92,13 @@ def eff {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U
   matchPath segs := (route.matchPath? segs).isSome
   match? req := (route.match? req).map fun (a, eb) ctx _ =>
     match eb with
-    | .ok b => RouteEff.map .response (handle a b ctx)
-    | .error msg => .pure (.response (Http.formatError ctx.request 400 msg))
+    | .ok b => (handle a b ctx).map .response
+    | .error msg => .done (.response (Http.formatError ctx.request 400 msg))
 
 /-- Authenticated effect route: `handle` receives `AuthenticatedAs U`. -/
 def effAuth {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env α β : Type}
     (name : String) (route : TypedRoute α β) (policy : RoutePolicy := { auth := .required })
-    (handle : α → β → Ctx U Env → AuthenticatedAs U → RouteEff Q Cmd Ext E Response) :
+    (handle : α → β → Ctx U Env → AuthenticatedAs U → RouteProgram Q Cmd Ext E Response) :
     Endpoint Q Cmd U Ext E Env where
   name := name
   method := route.method
@@ -106,21 +106,21 @@ def effAuth {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} 
   matchPath segs := (route.matchPath? segs).isSome
   match? req := (route.match? req).map fun (a, eb) ctx auth =>
     match auth, eb with
-    | some me, .ok b => RouteEff.map .response (handle a b ctx me)
-    | some _, .error msg => .pure (.response (Http.formatError ctx.request 400 msg))
-    | none, _ => .pure (.response (Http.formatError ctx.request 401 "unauthorized"))
+    | some me, .ok b => (handle a b ctx me).map .response
+    | some _, .error msg => .done (.response (Http.formatError ctx.request 400 msg))
+    | none, _ => .done (.response (Http.formatError ctx.request 401 "unauthorized"))
 
 /-- Parameterless effect route (`TypedRoute Unit Unit`): `handle` takes `ctx` directly. -/
 @[simp] def on {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env : Type}
     (name : String) (route : TypedRoute Unit Unit) (policy : RoutePolicy := {})
-    (handle : Ctx U Env → RouteEff Q Cmd Ext E Response) :
+    (handle : Ctx U Env → RouteProgram Q Cmd Ext E Response) :
     Endpoint Q Cmd U Ext E Env :=
   eff name route policy fun () () ctx => handle ctx
 
 /-- Parameterless authenticated effect route (`TypedRoute Unit Unit`): `handle` takes `ctx` and `me` directly. -/
 @[simp] def onAuth {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env : Type}
     (name : String) (route : TypedRoute Unit Unit) (policy : RoutePolicy := { auth := .required })
-    (handle : Ctx U Env → AuthenticatedAs U → RouteEff Q Cmd Ext E Response) :
+    (handle : Ctx U Env → AuthenticatedAs U → RouteProgram Q Cmd Ext E Response) :
     Endpoint Q Cmd U Ext E Env :=
   effAuth name route policy fun () () ctx me => handle ctx me
 
@@ -129,7 +129,7 @@ def effAuth {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} 
 def effRole {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env Role α β : Type}
     (name : String) (route : TypedRoute α β) (narrow : U → Option Role)
     (policy : RoutePolicy := { auth := .required })
-    (handle : α → β → Ctx U Env → AuthenticatedAs Role → RouteEff Q Cmd Ext E Response) :
+    (handle : α → β → Ctx U Env → AuthenticatedAs Role → RouteProgram Q Cmd Ext E Response) :
     Endpoint Q Cmd U Ext E Env where
   name := name
   method := route.method
@@ -140,10 +140,10 @@ def effRole {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} 
     match auth, eb with
     | some me, .ok b =>
       match me.narrow narrow with
-      | some roleAuth => RouteEff.map .response (handle a b ctx roleAuth)
-      | none => .pure (.response (Http.formatError ctx.request 403 "forbidden"))
-    | some _, .error msg => .pure (.response (Http.formatError ctx.request 400 msg))
-    | none, _ => .pure (.response (Http.formatError ctx.request 401 "unauthorized"))
+      | some roleAuth => (handle a b ctx roleAuth).map .response
+      | none => .done (.response (Http.formatError ctx.request 403 "forbidden"))
+    | some _, .error msg => .done (.response (Http.formatError ctx.request 400 msg))
+    | none, _ => .done (.response (Http.formatError ctx.request 401 "unauthorized"))
 
 /-- First-class authenticated WebSocket route with typed per-connection state `S`: inherits the
 owning `SubRouter`'s `AuthScheme`, DB `checkDb` revocation, and CSWSH `OriginPolicy` check before
@@ -156,9 +156,9 @@ def wsAuth {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {
   effAuthResult name route { policy with auth := .required, csrf := false } fun a b ctx me =>
     let wsEp := handle a b ctx me
     if wsEp.checkOrigin ctx.routerOrigin ctx.request then
-      RouteEff.wsUpgrade wsEp
+      RouteProgram.wsUpgrade wsEp
     else
-      .pure (.response (Http.formatError ctx.request 403 "websocket origin forbidden"))
+      .done (.response (Http.formatError ctx.request 403 "websocket origin forbidden"))
 
 /-- First-class role-narrowed WebSocket route (`U → Option Role` AuthZ + CSWSH origin check). -/
 def wsRole {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env Role S α β : Type}
@@ -169,9 +169,9 @@ def wsRole {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {
   effRoleResult name route narrow { policy with auth := .required, csrf := false } fun a b ctx roleAuth =>
     let wsEp := handle a b ctx roleAuth
     if wsEp.checkOrigin ctx.routerOrigin ctx.request then
-      RouteEff.wsUpgrade wsEp
+      RouteProgram.wsUpgrade wsEp
     else
-      .pure (.response (Http.formatError ctx.request 403 "websocket origin forbidden"))
+      .done (.response (Http.formatError ctx.request 403 "websocket origin forbidden"))
 
 /-- Static assets route inside `Router` (supporting ETag, `Range`/`206`/`416`,
 `Last-Modified`, and `Accept-Encoding`). -/
@@ -181,7 +181,7 @@ def static {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {
   method := .get
   policy := { auth := .any, csrf := false, securityHeaders := false, flash := false }
   matchPath _ := false
-  match? req := (Static.serve assets req).map fun resp _ _ => .pure (.response resp)
+  match? req := (Static.serve assets req).map fun resp _ _ => .done (.response resp)
 
 end Endpoint
 
@@ -229,28 +229,28 @@ structure MountedEndpoint (Q : Type → Type u) (Cmd : Type → Type v)
   onUnauthenticated : Request → Response
   onForbidden : Request → Response
   onTooLarge : Request → Response
-  run : TrustedProxyConfig → Request → Option (RouteEff Q Cmd Ext E (RouteResult Q Cmd Ext E))
+  run : TrustedProxyConfig → Request → Option (RouteProgram Q Cmd Ext E (RouteResult Q Cmd Ext E))
   run_some_iff : ∀ cfg req, (run cfg req).isSome = matchesReq req
   run_maxBody :
     ∀ cfg req limit, matchesReq req = true → policy.maxBodyBytes = some limit →
       limit < req.body.size →
-      run cfg req = some (.pure (.response (postProcess req (onTooLarge req))))
+      run cfg req = some (.done (.response (postProcess req (onTooLarge req))))
   run_requires_auth :
     ∀ cfg req, matchesReq req = true → policy.auth = .required → verifyOk req = false →
       (∀ limit, policy.maxBodyBytes = some limit → req.body.size ≤ limit) →
-      run cfg req = some (.pure (.response (postProcess req (onUnauthenticated req))))
+      run cfg req = some (.done (.response (postProcess req (onUnauthenticated req))))
   run_enforces_csrf :
     ∀ cfg req, matchesReq req = true → policy.csrf = true → req.method.isMutating = true →
       csrfOk req = false →
       (∀ limit, policy.maxBodyBytes = some limit → req.body.size ≤ limit) →
       (policy.auth = .required → verifyOk req = true) →
-      run cfg req = some (.pure (.response (postProcess req (onForbidden req))))
+      run cfg req = some (.done (.response (postProcess req (onForbidden req))))
   run_enforces_authz :
     ∀ cfg req, matchesReq req = true → hasCheckDb = false → verifyOk req = true →
       authzOk req = false →
       (∀ limit, policy.maxBodyBytes = some limit → req.body.size ≤ limit) →
       (policy.csrf = true → req.method.isMutating = true → csrfOk req = true) →
-      run cfg req = some (.pure (.response (postProcess req (onForbidden req))))
+      run cfg req = some (.done (.response (postProcess req (onForbidden req))))
 
 /-- Erase `U` and `Env` from a `SubRouter`, proving body-limit, auth, CSRF, and AuthZ enforcement
 once for every mounted endpoint. -/
@@ -407,7 +407,7 @@ def normalizeReq {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → T
 fallback). -/
 def findEndpoint {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E : Type}
     (router : Router Q Cmd Ext E) (req : Request) :
-    Option (MountedEndpoint Q Cmd Ext E × RouteEff Q Cmd Ext E (RouteResult Q Cmd Ext E)) :=
+    Option (MountedEndpoint Q Cmd Ext E × RouteProgram Q Cmd Ext E (RouteResult Q Cmd Ext E)) :=
   let normReq := router.normalizeReq req
   match router.endpoints.findSome? fun ep => (ep.run router.proxy normReq).map (ep, ·) with
   | some hit => some hit
@@ -434,9 +434,9 @@ def subPreflight? {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → 
 structure Routed (Q : Type → Type u) (Cmd : Type → Type v) (Ext : Type → Type) (E : Type) :
     Type (max 1 u v) where
   endpoint : Option (MountedEndpoint Q Cmd Ext E)
-  eff : RouteEff Q Cmd Ext E (RouteResult Q Cmd Ext E)
+  eff : RouteProgram Q Cmd Ext E (RouteResult Q Cmd Ext E)
 
-/-- Match `req` once and decide its `RouteEff`: enforces top-level/sub-router CORS preflight,
+/-- Match `req` once and decide its `RouteProgram`: enforces top-level/sub-router CORS preflight,
 trailing-slash redirect (`308`), mounted endpoint policies, `405 Method Not Allowed` (`Allow`),
 and `404`. -/
 def route {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E : Type}
@@ -445,29 +445,29 @@ def route {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E
   { endpoint := hit.map (·.1)
     eff :=
       match router.cors.bind (·.preflight? req) with
-      | some resp => .pure (.response resp)
+      | some resp => .done (.response resp)
       | none =>
         match router.trailingSlash.redirectTarget? req with
         | some target =>
-          .pure (.response (Cors.applyOpt router.cors req (Response.redirect target 308)))
+          .done (.response (Cors.applyOpt router.cors req (Response.redirect target 308)))
         | none =>
           match router.subPreflight? req with
-          | some resp => .pure (.response resp)
+          | some resp => .done (.response resp)
           | none =>
             let eff :=
               match hit with
               | some (_, e) => e
               | none =>
                 let allowed := router.allowedMethods req.path
-                if allowed.isEmpty then .pure (.response (router.notFound req))
-                else .pure (.response (router.onMethodNotAllowed allowed req))
+                if allowed.isEmpty then .done (.response (router.notFound req))
+                else .done (.response (router.onMethodNotAllowed allowed req))
             match router.cors with
             | none => eff
             | some cfg => eff.mapResponse (cfg.apply req) }
 
-/-- The `RouteEff` for `req`. -/
+/-- The `RouteProgram` for `req`. -/
 def decide {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E : Type}
-    (router : Router Q Cmd Ext E) (req : Request) : RouteEff Q Cmd Ext E (RouteResult Q Cmd Ext E) :=
+    (router : Router Q Cmd Ext E) (req : Request) : RouteProgram Q Cmd Ext E (RouteResult Q Cmd Ext E) :=
   (router.route req).eff
 
 /-- Whether the request is governed by a top-level or mounted sub-router `RateLimitPolicy`. -/

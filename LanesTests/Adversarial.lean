@@ -203,7 +203,7 @@ private def rfcHeadSseDefaultsTest : Bool :=
     ({ Http.Effect.Router.empty (Q := Db.QueryM Unit String) (Cmd := Db.TxnM Unit String) with cors := some corsCfg }).mount
       ({ endpoints := [
           Http.Effect.Endpoint.eff "items" getRoute (policy := { csrf := false })
-            (fun () () _ => .pure (Response.text "hello")),
+            (fun () () _ => .done (Response.text "hello")),
           Http.Effect.Endpoint.static "static"
             [Static.Asset.ofText ["static", "app.js"] "console.log(1);"]] } :
         Http.Effect.SubRouter (Db.QueryM Unit String) (Db.TxnM Unit String) Unit)

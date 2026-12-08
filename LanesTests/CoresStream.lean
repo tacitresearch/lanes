@@ -37,10 +37,10 @@ def answering : Effect.Router CoreQ CoreCmd :=
         matchPath := fun _ => true
         match? := fun r =>
           match r.path with
-          | ["events"] | ["endless"] => some fun _ _ => .pure Response.events
-          | ["large"] | ["texts"] | ["orphan"] => some fun _ _ => .pure Response.stream
+          | ["events"] | ["endless"] => some fun _ _ => .done Response.events
+          | ["large"] | ["texts"] | ["orphan"] => some fun _ _ => .done Response.stream
           | ["called"] => some fun _ _ => .txn (.call true) fun o =>
-            .pure (.stream 200 [] [(renderResult o).body])
+            .done (.stream 200 [] [(renderResult o).body])
           | _ => none }] }).mount (U := Unit) {
     prefixSegs := ["sink"]
     rateLimit := some {
@@ -51,7 +51,7 @@ def answering : Effect.Router CoreQ CoreCmd :=
         method := .post
         policy := { csrf := false, securityHeaders := false }
         matchPath := fun _ => true
-        match? := fun _ => some fun _ _ => .pure (.response (.text "sunk\n")) }] }
+        match? := fun _ => some fun _ _ => .done (.response (.text "sunk\n")) }] }
 
 /-- What answers the pulls of the streams whose heads `answering` opened directly, and says that
 `endless` was pulled. -/
@@ -101,6 +101,17 @@ def raw (port : UInt16) (request : String) : Async ByteArray := do
     got := got ++ more
   socket.close
   return got
+
+def queriedThenStreamed : IO (List (String × Bool)) := do
+  let held ← IO.Promise.new
+  held.resolve ()
+  let server ← Http.serve (App.serveBackend answering (backend (← IO.mkRef []) held))
+    { config with streams := none }
+  stopOnThrow server do
+    let called ← Client.fetch server.port { method := .get, path := ["called"] }
+    server.stop.block
+    return [("cores stream: an endpoint that calls the store and then streams answers a request "
+      ++ "the server reads whole with the stream's body", called.status == 200 && text called == "7\n")]
 
 def live : IO (List (String × Bool)) := do
   let calls ← IO.mkRef []
@@ -163,5 +174,6 @@ def live : IO (List (String × Bool)) := do
         ++ "are no requests of the route's rate limit",
         sunk.all (fun got => got.any (headOf · == "HTTP/1.1 200")) && limited.status == 429),
       ("cores stream: stop ends a stream of events that is open", isOpen && stopped_ms < 3000) ]
+      ++ (← queriedThenStreamed)
 
 end LanesTests.CoresStream

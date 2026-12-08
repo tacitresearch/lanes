@@ -13,11 +13,11 @@ public import Lanes.Web.Http.Router.Loopback
 Unified effect-algebra HTTP & WebSocket router (`Lanes.Http.Effect`):
 - Capability-typed authentication (`AuthenticatedAs`), `AnonCsrf`, `RoutePolicy`, `RateLimitPolicy`,
   request context (`Ctx`), `AuthScheme`, `guard`, and `finalizeResponse`,
-- `RouteEff Q Cmd Ext E α` (`pure`, `query`, `liveQuery`, `txn`, `hashPassword`, `verifyPassword`,
-  `randomBytes`, `httpCall`, terminal `stream`/`streamPull`/`ws`, and optional `ext`),
-  universe-polymorphic over `Q : Type → Type u` and `Cmd : Type → Type v` (so `QueryM Db : Type → Type 1`
-  and `TxnM Db : Type → Type 1` pass directly with zero boxing) and preserving all 4 `Db.Outcome E β`
-  outcomes (`.ok`, `.aborted e`, `.failed why` [503], `.unknown why` [504]),
+- `RouteProgram Q Cmd Ext E α`, a `Db.Program.Of` (`query`, `watch`, `txn`, and offloaded
+  `hashPassword`, `verifyPassword`, `randomBytes`, `httpCall`, `liveToken`, `ext`) ending in a terminal
+  `RouteResult` (`response`/`stream`/`streamPull`/`ws`), universe-polymorphic over
+  `Q : Type → Type u` and `Cmd : Type → Type v` and preserving all 4 `Db.Outcome E β` outcomes
+  (`.ok`, `.aborted e`, `.failed why` [503], `.unknown why` [504]),
 - Mounted `SubRouter`s each owning their own `AuthScheme` (with optional DB-backed session
   revocation `checkDb` and composable AuthZ narrowing `U → Option Role`), `Cors`, `RateLimit`,
   security headers + flash clearing (`finalizeResponse`), middleware, and error formatter, while
@@ -28,8 +28,8 @@ Unified effect-algebra HTTP & WebSocket router (`Lanes.Http.Effect`):
 - Automatic `405 Method Not Allowed` (`Allow`), `TrailingSlashPolicy` (`strict | strip | redirect`),
   `Accept` negotiation, trusted-proxy client resolution, single-pass multipart parsing, plain HTML
   `Form.overrideMethod`, and
-- Pure deterministic `Loopback` executing the entire effect algebra and WebSocket sessions with
-  zero sockets and 100% header/finalizer parity with production `Lanes/Web/IO/Router/Serve.lean`.
+- Pure deterministic `Loopback` folding route programs (`Db.Program.Of.fold`, as production
+  `Lanes/Web/IO/Router/Serve.lean` does) and WebSocket sessions with zero sockets.
 
 Soundness theorems are proved in `Lanes/Web/Http/RouterSound.lean`.
 -/
@@ -39,15 +39,14 @@ Soundness theorems are proved in `Lanes/Web/Http/RouterSound.lean`.
 namespace Lanes.Http
 
 export Effect (Router SubRouter DbRouter DbSubRouter Endpoint MountedEndpoint
-  RouteEff RouteResult OffloadOp Ctx AuthScheme LiveToken Loopback
+  RouteProgram RouteResult OffloadOp Ctx AuthScheme LiveToken Loopback
   WsEndpoint WsAction WsSession
   OutboundHttpReq OutboundHttpResp NoExt PullStep StreamSource)
 
-namespace RouteEff
-export Effect.RouteEff (pure query liveQuery txn offload bind map mapResponse respond
-  runQuery runLiveQuery runTxn hashPw verifyPw randBytes fetch streamResp streamPullResp
-  wsUpgrade runExt withQuery withLiveQuery withTxn withRead isPure)
-end RouteEff
+namespace RouteProgram
+export Effect.RouteProgram (mapResponse runQuery runLiveQuery runTxn hashPw verifyPw randBytes fetch
+  streamResp streamPullResp wsUpgrade runExt withQuery withLiveQuery withTxn withRead)
+end RouteProgram
 
 namespace Router
 export Effect.Router (empty of mount route decide duplicateNames)

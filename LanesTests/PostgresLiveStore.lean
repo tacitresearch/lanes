@@ -83,7 +83,7 @@ def router : Router (QueryM PgLiveDb String) (TxnM PgLiveDb String) :=
         Endpoint.eff "write" (TypedRoute.get ("write" /> .slug))
           (policy := { csrf := false, securityHeaders := false })
           (fun n () _ => do
-            match ← RouteEff.runTxn (writeTxn (Int64.ofNat n.text.toNat!) "loop") with
+            match ← RouteProgram.runTxn (writeTxn (Int64.ofNat n.text.toNat!) "loop") with
             | .ok () => return .text "ok"
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500)] } :
@@ -411,7 +411,7 @@ def serveMigration : String × String :=
 /-- End-to-end PostgreSQL 16 verification of Track F2:
 1. `DbM` `watchQuery` + write `runTxn` announcing to `lanes_announced`.
 2. Real on-loop `App.serve` + `Postgres.Database.store` with `offload_max := 0`
-   (zero offload threads for DB `.query`, `.liveQuery`, and `.txn` routes), verifying `.ok`,
+   (zero offload threads for DB `.query`, `.watch`, and `.txn` routes), verifying `.ok`,
    `.aborted` (422), live SSE invalidation on `DbM` write, and Gate `504` `CancelRequest`. -/
 def onLoopEffectAndDbMLive : IO (List (String × Bool)) := do
   let some (host, port) ← server | return ← Lanes.Testing.skip "postgres dbm live & on-loop serve" .postgres
@@ -461,20 +461,20 @@ def onLoopEffectAndDbMLive : IO (List (String × Bool)) := do
       Effect.Endpoint.eff "put" (.post ("put" /> .int64)) { csrf := false, securityHeaders := false }
         fun k () ctx => do
           let body := ctx.request.text?.getD ""
-          let res ← Effect.RouteEff.runTxn (putNote k body)
+          let res ← Effect.RouteProgram.runTxn (putNote k body)
           return res.toResponse (fun _ => Response.text "ok" 201) (fun e => Response.text e 400),
       Effect.Endpoint.eff "get" (.get ("get" /> .int64)) { csrf := false, securityHeaders := false }
         fun k () _ => do
-          let res ← Effect.RouteEff.runQuery (getNote k)
+          let res ← Effect.RouteProgram.runQuery (getNote k)
           return res.toResponse (fun v => Response.text (v.map (·.2) |>.getD "none")) (fun e => Response.text e 400),
       Effect.Endpoint.eff "abort" (.get (.seg "abort")) { csrf := false, securityHeaders := false }
         fun () () _ => do
-          let res ← Effect.RouteEff.runTxn (show TxnM Schema String Unit from DbM.abort "domain-boom")
+          let res ← Effect.RouteProgram.runTxn (show TxnM Schema String Unit from DbM.abort "domain-boom")
           return res.toResponse (fun () => Response.text "never")
             (fun e => Response.text s!"aborted:{e}" 422),
       Effect.Endpoint.eff "live" (.get ("live" /> .int64)) { csrf := false, securityHeaders := false }
         fun k () _ => do
-          let (res, tok?) ← Effect.RouteEff.runLiveQuery (getNote k) s!"/live/{k.toInt}"
+          let (res, tok?) ← Effect.RouteProgram.runLiveQuery (getNote k) s!"/live/{k.toInt}"
           return res.toResponse (fun v =>
             let resp := Response.text (v.map (·.2) |>.getD "none")
             match tok?.bind (·.token) with
@@ -487,7 +487,7 @@ def onLoopEffectAndDbMLive : IO (List (String × Bool)) := do
               sql := .rawRead [] "SELECT pg_sleep(5)::text" []
               decode := fun | .rows rs => .ok rs | _ => .error "expected rows"
               eval := fun _ => [] }) .pure
-          let res ← Effect.RouteEff.runQuery sleepQ
+          let res ← Effect.RouteProgram.runQuery sleepQ
           return res.toResponse (fun _ => Response.text "slept") (fun e => Response.text e 400)
     ]
   }
@@ -524,7 +524,7 @@ def onLoopEffectAndDbMLive : IO (List (String × Bool)) := do
     return [
       ("postgres dbm live: watchQuery captures snapshot/spans and runTxn announces RETURNING changes to lanes_announced",
         dbmLiveOk),
-      ("postgres App.serve: on-loop App.serve runs DbM .query/.txn/.liveQuery with offload_max=0, preserves .aborted (422), and delivers live SSE invalidations",
+      ("postgres App.serve: on-loop App.serve runs DbM .query/.txn/.watch with offload_max=0, preserves .aborted (422), and delivers live SSE invalidations",
         rPut.status == 201
           && rGet.status == 200 && String.fromUTF8? rGet.body == some "on-loop-pg"
           && rAbort.status == 422 && String.fromUTF8? rAbort.body == some "aborted:domain-boom"
