@@ -453,6 +453,17 @@ def dbmParityLive : IO (List (String × Bool)) := do
     trace := recPush "delWhere" (← runT (ref.deleteWhere (ColOf.eq cAct false))) trace
     trace := recPush "delWhereCnt" (← runT (ref.deleteWhereCount (ColOf.eq cName "freshA"))) trace
     trace := recPush "delOne" (← runT (ref.delete 101)) trace
+    -- 11. SUM and AVG at each Int64 bound and one past it
+    let recAgg {α : Type} [Repr α] (label : String) (r : Outcome String α) (acc : List String) : List String :=
+      acc ++ [s!"{label}:{match r with | .ok v => reprStr v | _ => "failed"}"]
+    let edge := ColOf.like cName "edge%"
+    let e (i b : Int64) : ParityAccount := { id := i, name := s!"edge{i}", balance := b, active := true }
+    for (label, rows) in [("atMax", [e 301 (Int64.maxValue - 1), e 302 1]),
+        ("pastMax", [e 303 1]), ("backInside", [e 304 (-1)]),
+        ("atMin", [e 301 Int64.minValue, e 302 0, e 303 0, e 304 0]), ("pastMin", [e 302 (-1)])] do
+      for r in rows do discard <| runT (ref.upsert (E := String) r)
+      trace := recAgg s!"{label}Sum" (← runQ (ref.sumWhere edge cBal)) trace
+      trace := recAgg s!"{label}Avg" (← runQ (ref.avgWhere edge cBal)) trace
     let gotEvents ← LanesTests.LiveStore.within 2000 do
       let hs := (← heard.get).toList
       return hs.any fun
@@ -502,7 +513,9 @@ def dbmParityLive : IO (List (String × Bool)) := do
 
   return [
     ("dbm parity: SQLite :memory: matches Memory identically across CRUD, WhereClause, SetClause, OrderBy (NULLS), KeysetCursor, RETURNING, AggFn, both, freshId, typed abort, RawQuery, Moment",
-      sqMemProbs.isEmpty && sqMemTrace == memTrace && memTrace.length > 35),
+      sqMemProbs.isEmpty && sqMemTrace == memTrace && memTrace.length > 35
+        && memTrace.contains s!"atMaxSum:{reprStr Int64.maxValue}" && memTrace.contains "pastMaxSum:failed"
+        && memTrace.contains s!"backInsideSum:{reprStr Int64.maxValue}" && memTrace.contains "pastMinAvg:failed"),
     ("dbm parity: SQLite file (via Migration.ofOps) matches Memory identically across all DbM operations",
       sqFileProbs.isEmpty && sqFileTrace == memTrace),
     ("dbm parity: live announcements and watchQuery succeed on Memory, SQLite :memory:, and SQLite file",
@@ -585,7 +598,7 @@ def live : IO (List (String × Bool)) := do
     let pgDb ← Lanes.Postgres.Database.open {
       pool := ← Lanes.Postgres.Pool.new cfg { max := 2 }
       migrations := [mig]
-      source := some (← Lanes.Postgres.Typed.Source.new seq) }
+      source := some (⟨seq⟩ : Lanes.Postgres.Typed.Source) }
     unless (← (pgDb.prepareSchema ParityItemsDb.schema).block).isEmpty do
       pgDb.close.block
       return base ++ [("store parity: PostgreSQL starts", false)]

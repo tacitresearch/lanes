@@ -226,7 +226,7 @@ def givenTxn : TxnM PgStoreDb String (List Int64) := do
 
 /-- What eight calls, one after another, are given on a pool of two connections. -/
 def inTurn (cfg : Client.Config) : Async (List (Outcome String (List Int64))) := do
-  let db ← openOn (← Pool.new cfg { max := 2 }) (some (← Typed.Source.new ids))
+  let db ← openOn (← Pool.new cfg { max := 2 }) (some ⟨ids⟩)
   let given ← (List.range 8).mapM fun _ => db.run "ids" givenTxn
   db.close
   return given
@@ -307,7 +307,7 @@ including `updateWhere`, duplicate-col `SetClause`, `LIKE`/`ILIKE` `ESCAPE ''`, 
 `pg_constraint` FK verification, and `Budget`. -/
 def dbmLive (cfg : Client.Config) : Async (List (String × Bool)) := do
   let pool ← Pool.new cfg { max := 2, waiting_max := 8 }
-  let src ← Typed.Source.new widgetSeq
+  let src : Typed.Source := ⟨widgetSeq⟩
   let counts ← Lanes.Db.Counts.new
   let db ← openOn pool (some src) (some counts)
   let setup ← db.problems do
@@ -451,7 +451,7 @@ def dbmLive (cfg : Client.Config) : Async (List (String × Bool)) := do
   -- 7. freshId refill with Pool.Config.max = 1 and block = 2 does NOT deadlock + source = none fails closed!
   let pool1 ← Pool.new cfg { max := 1, waiting_max := 4 }
   let seqSmall : Sql.Sequence := { name := "lanes_widget_small_ids", block := 2 }
-  let srcSmall ← Typed.Source.new seqSmall
+  let srcSmall : Typed.Source := ⟨seqSmall⟩
   let small ← openOn pool1 (some srcSmall)
   discard <| small.script do
     discard <| sql "DROP SEQUENCE IF EXISTS lanes_widget_small_ids"
@@ -474,7 +474,7 @@ def dbmLive (cfg : Client.Config) : Async (List (String × Bool)) := do
     (match fiveRes with | .ok xs => xs.length == 5 && xs.eraseDups.length == 5 && xs.all (0 < ·) | _ => false)
     && (match noSrcRes with | .failed why => why.describe.contains "Postgres.Typed.Source" | _ => false)
   -- 7b. Concurrent ID-block allocation: 8 tasks x 10 freshIds on block=4 yields 80 distinct positive IDs
-  let srcConc ← Typed.Source.new { name := "test_widgets_ids_conc", block := 4 }
+  let srcConc : Typed.Source := ⟨{ name := "test_widgets_ids_conc", block := 4 }⟩
   let conc ← openOn pool (some srcConc)
   discard <| conc.script do
     discard <| sql "DROP SEQUENCE IF EXISTS test_widgets_ids_conc"

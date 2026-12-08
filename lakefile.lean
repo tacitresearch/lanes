@@ -112,7 +112,7 @@ lean_lib LanesWeb where
   globs := #[.submodules `Lanes.Web]
   needs := #[`@/liveScript]
 
-/-- Unified verification kernel, outside models, and co-located `*Model` modules
+/-- Transition specs, the remote-service model, models of outside services, and co-located `*Model` modules
 (`Lanes/Model/`, `Lanes/Outside/`, plus `*Model.lean`). -/
 @[default_target]
 lean_lib LanesModel where
@@ -120,8 +120,7 @@ lean_lib LanesModel where
   globs := #[
     .andSubmodules `Lanes.Model,
     .submodules `Lanes.Outside,
-    .one `Lanes.Db.DbMModel,
-    .one `Lanes.Web.Http.ClientModel
+    .one `Lanes.Db.DbMModel
   ]
 
 /-- Model checker, lasso liveness, DST, and co-located `*Check` modules. -/
@@ -183,6 +182,7 @@ lean_lib LanesProofs where
     .one `Lanes.Web.Http.RouterSound,
     .one `Lanes.Web.Http.GateSound,
     .one `Lanes.Web.Http.LiveWireSound,
+    .one `Lanes.Web.LiveStateSound,
     .one `Lanes.Web.Http.MediaTypeSound,
     .one `Lanes.Web.Http.MultipartSound,
     .one `Lanes.Runtime.OffloadSound,

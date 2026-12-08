@@ -89,7 +89,7 @@ A transaction's effects leave after its commit: as jobs, and as what live routes
 | --- | --- | --- |
 | Pure code | decides | an application's functions, `DbM` transactions, `Router` endpoints, and protocol steps |
 | Rows | what a transaction writes | jobs, idempotency keys, domain tables (`lanes_data schema`) |
-| In-memory owners | live state of one process | connections, live watches, WebSocket hubs |
+| In-memory owners | live state of one process | connections, live watches, WebSocket sessions |
 | Adapters | the IO at the edge | the HTTP server, the PostgreSQL/SQLite/Redis/S3 clients, `LISTEN/NOTIFY` |
 
 ```
@@ -134,11 +134,11 @@ Invariants are proved per transaction.
 A store is behind an interface.
 
 - An application declares its tables with `lanes_data schema` and writes pure `QueryM`/`TxnM`
-  computations (`Lanes/Db/DbM.lean`) executed against a `Db.Store` (`Lanes/Web/CoresTypes.lean`),
+  computations (`Lanes/Db/DbM.lean`) executed against a `Db.Store` (`Lanes/Db/Backend.lean`),
   the one interface the memory, PostgreSQL and SQLite databases each make with `Database.store`.
   Every call ends in a `Db.Outcome` (`Lanes/Db/Retry.lean`).
 - `App.serve` serves an `Effect.Router` directly on per-core event loops
-  (`Lanes/Web/IO/Router.lean`, `Lanes/Db/IO/Counts.lean`); `Db.Worker.start` runs a
+  (`Lanes/Web/IO/Router/Serve.lean`, `Lanes/Db/IO/Counts.lean`); `Db.Worker.start` runs a
   jobs table's lease worker on a store's transactions (`Lanes/Web/IO/Jobs.lean`).
 - An application is generic in its store, and only its `main` names one.
 - Its store contract is `DbM.Store.spec` (`Lanes/Db/DbMModel.lean`), proved in
@@ -173,8 +173,8 @@ its directory layers (`Directory == Library == Layer`, `LanesCli/Layers.lean`): 
 `LanesProofs`, and `LanesTesting`; and opt-in services `LanesServices` and `LanesSqlite`.
 
 - **Specification model and semantics**: transition specs (`Spec`),
-  refinement (`Refines`), weak-fairness liveness (`LeadsTo`), and `Outside` / `Rpc` for
-  checking adapters beside external service models. A request or a job is a task
+  refinement (`Refines`), weak-fairness liveness (`LeadsTo`), and `Rpc.Server`, the one
+  model of an external service: the calls it receives and the answers and events it may give. A request or a job is a task
   (`Lanes/Db/Program.lean`). `Lanes/Model/`. Gate: `LanesTests/Axioms/Model.lean`.
 - **The gate and the HTTP server**: the gate decodes each request into an input, arms its
   deadline, and answers with the store's response or `504`. Connections, streams, WebSockets,
@@ -185,8 +185,8 @@ its directory layers (`Directory == Library == Layer`, `LanesCli/Layers.lean`): 
   `Lanes/Web/Http/{Route,Cookie}.lean`, `Lanes/Web/Html/`, `Lanes/Web/Auth/`,
   `Lanes/Web/IO/SignIn.lean`. Gate: `LanesTests/Axioms/Web.lean`.
 - **Adapters and models of external services**: what a process does not contain reaches it
-  through outputs and inputs. An adapter is a model of the outside (`Outside`) and an IO shell that
-  only performs. `Lanes/Outside/`, `Lanes/Web/IO/Client.lean`,
+  through outputs and inputs. An adapter is a pure machine checked beside a model of the service
+  (`Rpc.Server`) and an IO shell that only performs. `Lanes/Outside/`, `Lanes/Web/IO/Client.lean`,
   `Lanes/Web/Http/Wire.lean`. Gate: `LanesTests/Axioms/Outside.lean`.
 - **The core and the services**: the lean production core is what `import Lanes` gives (`LanesLib`
   + `LanesDb` + `LanesWeb`, with zero `LanesModel`, `LanesCheck`, `LanesProofs`, or `LanesTesting`

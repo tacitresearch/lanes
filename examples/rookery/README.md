@@ -56,10 +56,10 @@ gated in `Proofs/Axioms.lean` with only the three standard Lean axioms:
 | `Valid` (windows and failed log-ins within bounds, posts and follows name members) in every state `Check.Service.model` reaches of requests through `Web.router` | `valid_service` |
 | `Valid` in every run of the store (`DbM.Store.spec`) | `valid_always`, `bounded_always`, `postsForeignKey_always`, `followsForeignKey_always` |
 | `Valid` in every database the store holds as SQL (`DbM.Store.invariant_sql`) | `social_invariant_sql` |
-| Each member row the sign-up route adds or changes holds the Argon2id encoding of the request's password; so does a hash the check says to store again | `signUp_stores_hash`, `check_stored` |
+| Each member row the sign-up handler `Web.signUp` adds or changes holds the Argon2id encoding of the request's password, under any salt; so does a hash the check says to store again (not proved through the router's guard) | `signUp_stores_hash`, `check_stored` |
 | A log-in that commits read the hash its password was checked against, and the log-in route commits only where the hash it read is still stored | `logIn_against`, `logInAgainst_current` |
 | A change retried with its `seq` is answered as recorded and writes nothing; another change under that `seq` aborts | `api_again`, `api_reused` |
-| A request not logged in, to any protected browser or API route, is answered before the database or the password work | `router_requires_auth` |
+| The router requires a logged-in user on exactly the endpoints named in `router_protected`, and a request not logged in that only those match is answered before the database or the password work | `router_protected`, `router_protected_requires_auth`, `router_requires_auth` |
 | A browser `POST` without its form token (`/signup` and `/login` included) is answered before the database or the password work | `router_enforces_csrf` |
 
 ## What is checked

@@ -345,9 +345,9 @@ inductive In where
 
 abbrev TraceItem := Rpc.Call Request ⊕ In
 
-def runPort : Rpc.Port In (Rpc.Call Request) Request (Lanes.Multipart.Answer ByteArray String) Empty where
-  called c := some c
-  replied | .reply call r => some (call, r)
+def toStep : TraceItem → Option (Rpc.Step Request (Lanes.Multipart.Answer ByteArray String) Empty)
+  | .inl c => some (.call c)
+  | .inr (.reply call r) => some (.reply call r)
 
 def uploadNumber (id : String) : Nat := ((id.drop 7).toString.toNat?).getD 0
 
@@ -500,7 +500,7 @@ def multipartTests : Async (List (String × Bool)) := do
     ("s3 fake, multipart: a Complete never made, at a key that holds an object of the same size, is aborted and ends unknown",
       lostNotDone == .unknown "a Complete was sent, and the object there is another"),
     ("s3 fake, multipart: the run is one the multipart model allows",
-      (Rpc.outside runPort (Lanes.Multipart.server etag)).allows events),
+      (Lanes.Multipart.server etag).allows (events.filterMap toStep)),
     ("s3 fake, multipart: parts sent out of order and one sent again are listed with the last ETags",
       match held with
       | some (.parts p) => p.parts.map (·.number) == [1, 2] && p.parts.map (·.etag) == [etagOf p1, etagOf p2]

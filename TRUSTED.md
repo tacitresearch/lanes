@@ -217,12 +217,12 @@ Trusted of every C file (`native/`):
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 243 lines\
+`Lanes/Web/IO/Cores.lean`, 242 lines\
 `Lanes/Web/IO/Cores/LogRing.lean`, 98 lines\
 `Lanes/Web/IO/Cores/Offload.lean`, 170 lines\
 `Lanes/Web/IO/Cores/Types.lean`, 87 lines\
 `Lanes/Web/IO/Cores/Acceptor.lean`, 116 lines\
-`Lanes/Web/IO/Cores/Loop.lean`, 975 lines\
+`Lanes/Web/IO/Cores/Loop.lean`, 957 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 130 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 70 lines\
 `native/loop.c`, 1220 lines
@@ -258,13 +258,11 @@ Trusted of every C file (`native/`):
   - *Prepare.* `Cores.Dispatch.prepare` is applied to every request before
     it has an id or reaches what stands behind the gate, a read included, so what it removes (a
     password, a cookie) never enters the system.
-  - *Pulls, pieces and aborts answered on the core.* A pull of a response that streams is
-    answered by `ServerConfig.onPull`, a piece of a body that streams is taken by
-    `ServerConfig.onPiece`, and a body cut short is told to `ServerConfig.onAbort`, each on the
-    core's thread; none enters the gate. A pull no hook answers cuts the response short
-    (`Cores.Core.unpulled`), and a piece no hook takes refuses the rest of the body (`Cores.Core.untaken`).
-    The functions run on the core's thread, so they must not wait: the application's obligation,
-    which `BaseIO` does not enforce.
+  - *Pulls and pieces answered on the core.* A pull of a response that streams is answered by
+    `ServerConfig.onPull` on the core's thread, and a piece of a body that streams refuses the
+    rest of the body (`Cores.Core.untaken`); neither enters the gate. A pull no hook answers cuts
+    the response short (`Cores.Core.unpulled`). The hook runs on the core's thread, so it must not
+    wait: the application's obligation, which `BaseIO` does not enforce.
   - *Offload.* Work in IO a core runs off its thread (`Core.offload`, a request's `arrive` and
     what stands behind the gate through `Cores.Place.offloadCancellable`) is a job in one queue of the
     cores, `Cores.Shared.jobs`, which `offloadThreads`
@@ -297,8 +295,7 @@ Trusted of every C file (`native/`):
   - *Refused.* An input that what stands behind the gate refuses is answered `503`: the gate
     arms a request right after it forwards its input, and the core answers that request.
   - *Wake.* Each core has a pipe made before any core starts, which wakes its loop from any
-    thread: for offloaded work and for what stands behind the gate. At each turn of its loop
-    the core lets what stands behind the gate do its work (`Behind.turn`).
+    thread: for offloaded work and for streams told to wake (`Cores.Place.wakeStream`).
   - *Protocols.* A request the `Upgrade` wants gets its protocol's state, by its head's id, as
     the gate answers it `101`, so an output of the same step that answers that id is the
     protocol's. When `Conn` hands the connection over (`Streaming.switches`), the protocol is
@@ -334,7 +331,9 @@ Trusted of every C file (`native/`):
 `Lanes/Db/IO/Backend.lean`, 52 lines\
 `Lanes/Db/IO/Prune.lean`, 107 lines\
 `Lanes/Runtime/IO/Socket.lean`, 36 lines\
-`Lanes/Web/IO/Router.lean`, 715 lines
+`Lanes/Web/IO/Router/Run.lean`, 183 lines\
+`Lanes/Web/IO/Router/Serve.lean`, 367 lines\
+`Lanes/Web/IO/App.lean`, 195 lines
 
 - **Trusted:** `Http.App.serve` executes the 5 `RouteEff` constructors directly (rather than
   via `RouteEff.lower`, which `Check.Service.Routes` uses): pure `RouteResult` leaves run inline on
@@ -350,7 +349,7 @@ Trusted of every C file (`native/`):
 
 ### Live routes served
 
-`Lanes/Web/IO/Live.lean`, 384 lines\
+`Lanes/Web/IO/Live.lean`, 381 lines\
 `Lanes/Web/IO/live.js`, run by the browser, which `lanes lint` does not count
 
 - **Does:** One dedicated machine thread steps the indexed live machine (`Db.Live.Indexed.step`)
@@ -388,7 +387,7 @@ Trusted of every C file (`native/`):
 
 ### The store in memory
 
-`Lanes/Db/IO/Memory.lean`, 266 lines
+`Lanes/Db/IO/Memory.lean`, 268 lines
 
 - **Trusted:**
   - Each `DbM` transaction, query, live watch, and schema declaration is one `modifyGet` of the one
@@ -611,9 +610,9 @@ shared DNS `HostBook`, HA multi-host failover (`targetSessionAttrs`), out-of-ban
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/Core.lean`, 646 lines\
-`Lanes/Services/Postgres/IO/Database.lean`, 193 lines\
-`Lanes/Services/Postgres/IO/App.lean`, 47 lines
+`Lanes/Services/Postgres/IO/Core.lean`, 638 lines\
+`Lanes/Services/Postgres/IO/Database.lean`, 192 lines\
+`Lanes/Services/Postgres/IO/App.lean`, 45 lines
 
 `IO/Core.lean` is the one typed-store driver (`DbMCore`). It runs on HTTP core loops
 (`Typed.onCores`) and on the runner a `Database` starts at `Database.open` and stops at
@@ -841,9 +840,9 @@ the store `main` chooses.
 
 `Lanes/Services/Postgres/EngineState.lean`, 254 lines\
 `Lanes/Services/Postgres/CoreState.lean`, 196 lines\
-`Lanes/Web/LiveState.lean`, 458 lines\
-`Lanes/Web/CoresTypes.lean`, 140 lines\
-`Lanes/Web/ServerConfig.lean`, 131 lines
+`Lanes/Web/LiveState.lean`, 484 lines\
+`Lanes/Web/CoresTypes.lean`, 135 lines\
+`Lanes/Web/ServerConfig.lean`, 125 lines
 
 - **Does:** Pure state structures, step transitions, and configuration types extracted from the
   PostgreSQL engine/core loops, live-route server hub, and per-core HTTP runtime (`IO/` shells).
@@ -911,8 +910,8 @@ against their RFCs' vectors and libpq's answers, not proved.
     lists, that an ETag names a part's content (an MD5, unless the bucket encrypts with KMS),
     and that a Complete sent again with the same listing is answered as the first. It is not
     tested against S3.
-  - The model `Clock.wall` assumes properties of the host's clock and is not tested against a real
-    system.
+  - The wall-clock model of `LanesTests/WallClock.lean` assumes properties of the host's clock
+    and is not tested against a real system.
   - The Redis, cache and pub/sub models are checked against one `redis-server`, and one Valkey,
     on one machine. A failover between replicas is not run: a restart from a snapshot stands in
     for one. The cache model's leases are memcached's and are not checked against memcached.

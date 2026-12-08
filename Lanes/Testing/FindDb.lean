@@ -5,7 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Testing.Find
-public import Lanes.Data.Brief
+public import Lanes.Testing.Brief
 public import Lanes.Db.Columns
 public import Lanes.Db.DbM
 public import Std.Data.HashSet

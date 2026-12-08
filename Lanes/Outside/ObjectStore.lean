@@ -4,7 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Lanes.Outside.Rpc
+public import Lanes.Model.Rpc
 
 /-!
 # An object store
@@ -20,11 +20,11 @@ A head asks whether a key holds an object, and not which. A write may also be so
 that the system let make, such as a browser's put through a presigned link (`granted`): the
 system never hears it answered, so it may take effect at any moment, or never.
 
-`server` is that as an `Rpc.Server`, and `Rpc.outside port server` what the store may answer.
-Proved, in every run the model allows: a get is answered only with an object a put sent under
-that key (`ObjectStore.read_sent`), and a head says a key holds an object only when a put sent
-one under it (`ObjectStore.held_sent`). Not modelled: listing, ranges, conditional writes,
-versions, and the time a write takes.
+`server` is that as an `Rpc.Server`. Proved: every call and answer keeps `Sound`, so a get is
+answered only with an object a put sent under that key (`ObjectStore.sound_receive`,
+`ObjectStore.sound_answer`), and keeps `HeldSent`, so a head says a key holds an object only
+when a put sent one under it (`ObjectStore.held_receive`, `ObjectStore.held_answer`). Not modelled: listing, ranges, conditional
+writes, versions, and the time a write takes.
 
 The state keeps no history it does not need: a key's settled outcomes replace its earlier ones,
 and the objects sent and read are sets, each pair once, so a run that writes and reads the same
@@ -191,7 +191,7 @@ private theorem sound_settle {d : State K V} {p : Pending K V} (hd : Sound d) (h
       · exact (hopen q' hq').2 value h
     · exact hopen q' hq'
 
-private theorem sound_receive (d : State K V) (call : Rpc.Call (Request K V)) (hd : Sound d) :
+theorem sound_receive (d : State K V) (call : Rpc.Call (Request K V)) (hd : Sound d) :
     Sound (server.receive d call) := by
   obtain ⟨hread, hsettled, hopen⟩ := hd
   have grow : ∀ kv ∈ d.sent, kv ∈ (server.receive d call).sent := by
@@ -250,7 +250,7 @@ private theorem answer_held (d : State K V) (call : Nat) (a : Answer V) (d' : St
   · cases h; exact ⟨rfl, .inl rfl⟩
   · simp at h
 
-private theorem sound_answer (d : State K V) (call : Nat) (a : Answer V) (d' : State K V)
+theorem sound_answer (d : State K V) (call : Nat) (a : Answer V) (d' : State K V)
     (hd : Sound d) (h : server.answer d call a = some d') : Sound d' := by
   simp only [server, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
   obtain ⟨p, hfind, h⟩ := h
@@ -297,7 +297,7 @@ private theorem sound_answer (d : State K V) (call : Nat) (a : Answer V) (d' : S
     exact hd
   · simp at h
 
-private theorem held_answer (d : State K V) (call : Nat) (a : Answer V) (d' : State K V)
+theorem held_answer (d : State K V) (call : Nat) (a : Answer V) (d' : State K V)
     (hd : Sound d ∧ HeldSent d) (h : server.answer d call a = some d') : HeldSent d' := by
   obtain ⟨hsent, hheld⟩ := answer_held d call a d' h
   intro key hkey
@@ -309,37 +309,12 @@ private theorem held_answer (d : State K V) (call : Nat) (a : Answer V) (d' : St
     · exact ⟨value, sent_of_possible hd.1 hv⟩
     · exact hd.2 key hkey
 
-private theorem held_receive (d : State K V) (call : Rpc.Call (Request K V)) (hd : HeldSent d) :
+theorem held_receive (d : State K V) (call : Rpc.Call (Request K V)) (hd : HeldSent d) :
     HeldSent (server.receive d call) := by
   intro key hkey
   obtain ⟨value, hv⟩ := hd key hkey
   refine ⟨value, ?_⟩
   simp only [server]
   split <;> first | exact mem_insertNew.mpr (.inr hv) | exact hv
-
-private theorem invariant {In Out : Type} (port : Rpc.Port In Out (Request K V) (Answer V) Empty)
-    {tr : List (Out ⊕ In)} {d : Rpc.State (State K V)}
-    (h : (Rpc.outside port server).after tr = some d) : Sound d.server ∧ HeldSent d.server :=
-  Rpc.server_invariant port server (fun _ => True) (fun d => Sound d ∧ HeldSent d)
-    (by simp [Sound, HeldSent, server])
-    (fun s c hs _ => ⟨sound_receive s c hs.1, held_receive s c hs.2⟩)
-    (fun s c a s' hs h => ⟨sound_answer s c a s' hs.1 h, held_answer s c a s' hs h⟩)
-    (fun _ e => e.elim) (fun _ _ _ _ => trivial) h
-
-/-- A get is answered only with an object that a put sent under its key, in every run the model
-allows: the store invents nothing, whatever timed out. -/
-theorem read_sent {In Out : Type} (port : Rpc.Port In Out (Request K V) (Answer V) Empty)
-    {tr : List (Out ⊕ In)} {d : Rpc.State (State K V)}
-    (h : (Rpc.outside port server).after tr = some d) :
-    ∀ kv ∈ d.server.read, kv ∈ d.server.sent :=
-  (invariant port h).1.1
-
-/-- A head says a key holds an object only when a put, the system's or one it let someone else
-make, sent one under it, in every run the model allows. -/
-theorem held_sent {In Out : Type} (port : Rpc.Port In Out (Request K V) (Answer V) Empty)
-    {tr : List (Out ⊕ In)} {d : Rpc.State (State K V)}
-    (h : (Rpc.outside port server).after tr = some d) :
-    ∀ key ∈ d.server.held, ∃ value, (key, value) ∈ d.server.sent :=
-  (invariant port h).2
 
 end Lanes.ObjectStore

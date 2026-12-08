@@ -519,7 +519,7 @@ def ids (cfg : Lanes.Postgres.Client.Config) : IO (List (String × Bool)) := do
   admin.close.block
   let .ok (missing, errors, declared, other) := checked | return [("typed store ids: connects", false)]
   let dbs ← (List.range 2).mapM fun _ => do
-    openOn pool (some (← Lanes.Postgres.Typed.Source.new idsSequence))
+    openOn pool (some ⟨idsSequence⟩)
   let stores := dbs.map fun pg => (pg.run "ids" markTxn).block
   let tasks ← (stores.flatMap fun st => List.replicate 24 st).mapM fun st =>
     IO.asTask st

@@ -3,6 +3,7 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
+import Lanes.Model
 import Lanes.Outside.ObjectStore
 import Lanes.Testing
 import Lanes.Services.S3
@@ -257,21 +258,14 @@ inductive Out where
 abbrev TraceItem := Out ⊕ In
 
 /-- The store's model sees the calls and answers it has a request and an answer for. -/
-def modelPort : Rpc.Port In Out (ObjectStore.Request String ByteArray)
-    (ObjectStore.Answer ByteArray) Empty where
-  called
-    | .call c => c.request.modelled.map fun r => ⟨c.id, c.deadline_ms, r⟩
-    | .done .. => none
-  replied
-    | .reply id .unknown => some (id, .unknown)
-    | .reply id (.answer a) => a.modelled.map fun a => (id, .answer a)
-    | .ask .. => none
+def toStep : TraceItem → Option (Rpc.Step (ObjectStore.Request String ByteArray)
+    (ObjectStore.Answer ByteArray) Empty)
+  | .inl (.call c) => c.request.modelled.map fun r => .call ⟨c.id, c.deadline_ms, r⟩
+  | .inr (.reply id .unknown) => some (.reply id .unknown)
+  | .inr (.reply id (.answer a)) => a.modelled.map fun a => .reply id (.answer a)
+  | _ => none
 
-def world := (Outside.any In Out).combine (Rpc.outside modelPort ObjectStore.server) fun x => x matches .ask ..
-
-def store := Rpc.outside modelPort ObjectStore.server
-
-def run (events : List TraceItem) : Bool := store.allows events
+def run (events : List TraceItem) : Bool := ObjectStore.server.allows (events.filterMap toStep)
 
 def out (c : Nat) (op : Op) : TraceItem := .inl (.call ⟨c, 3000, op⟩)
 
@@ -447,7 +441,7 @@ def conformance : Async (List (String × Bool)) := do
         == [some .missing, some .stored, some (.found (bytes "one")), some .stored,
           some (.found (bytes "two")), some .deleted, some .missing]),
     ("s3 client: the run with the fake is one the model of an object store allows",
-      world.allows events) ]
+      run events) ]
 
 /-- How long a call through `S3.exchange` to a store that never answers waits, with the call's
 deadline and the client's timeout given, and its answer. -/

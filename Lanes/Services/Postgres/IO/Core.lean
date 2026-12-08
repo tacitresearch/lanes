@@ -27,14 +27,6 @@ open Std Std.Async Lanes.Db Lanes.Runtime
 
 structure Source where
   sequence : Sql.Sequence
-  private held : IO.Ref Ids.Supply
-
-def Source.new (sequence : Sql.Sequence := {}) : BaseIO Source :=
-  return { sequence, held := ← IO.mkRef {} }
-
-def Source.block : Option Source → Nat
-  | none => 0
-  | some src => src.sequence.block
 
 /-! ## Real ON-LOOP `DbM` per-core driver (`DbMCore`, `onCores`) -/
 

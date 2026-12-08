@@ -1113,7 +1113,7 @@ theorem search_ok_spec_invariant [BEq S] [LawfulBEq S] [Hashable S]
     (hok : (search m props opts labelName actions).ok = true)
     {name : String} {p : S → Bool} (hp : .always name p ∈ props) :
     (m.constrainedSpec opts.constraint).Invariant (fun s => p s = true) := by
-  have ⟨hfail, hcomp, _⟩ := (Report.ok_iff _).mp hok
+  have ⟨hfail, hcomp⟩ := (Report.ok_iff _).mp hok
   exact search_sound_toSpec hfail hcomp hp
 
 /-- A violation reported by `Check.search` reaches a violating state in

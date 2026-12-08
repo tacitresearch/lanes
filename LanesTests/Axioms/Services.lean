@@ -404,11 +404,14 @@ import Lanes.Services.Sqlite.Attempt
 /-- info: 'Lanes.Multipart.completed_sent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Multipart.completed_sent
 
-/-- info: 'Lanes.Multipart.read_unsent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Multipart.read_unsent
-
 /-- info: 'Lanes.Multipart.read_rejected' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Multipart.read_rejected
+
+/-- info: 'Lanes.Multipart.sound_receive' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Multipart.sound_receive
+
+/-- info: 'Lanes.Multipart.sound_answer' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Multipart.sound_answer
 
 -- Lanes.Services.S3.MultipartSound
 /-- info: 'Lanes.S3.Multipart.Flow.failed_makes_nothing' depends on axioms: [propext, Classical.choice, Quot.sound] -/

@@ -4,7 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Lanes.Outside.Rpc
+public import Lanes.Model.Rpc
 
 /-!
 # Publish and subscribe, at most once
@@ -22,7 +22,7 @@ Order holds on a channel between publishes that follow each other: once a messag
 on its channel whose publish was answered before it was sent is told after it. Messages are told
 apart by their channel and payload; of two alike, the earlier still deliverable is taken.
 
-Proved: a message is told only if a publish sent it (`PubSub.delivered_sent`); an opening leaves
+Proved: an opening leaves
 no message deliverable whose publish was answered before it (`PubSub.opening_answered`), and
 only a new publish, with a place of its own in the order of sending, makes a message deliverable
 again (`PubSub.deliverable_shrinks`, `PubSub.receive_deliverable`). A publish answered with no
@@ -107,44 +107,6 @@ theorem find_mem {d : State C M} {m : Message C M} {s : Sent C M} (h : d.find m 
   have hp := List.find?_some h
   simp only [Bool.and_eq_true, decide_eq_true_eq] at hp
   exact ⟨List.mem_reverse.mp hmem, hp.1⟩
-
-/-- A message is told only if a publish sent it, in every run the model allows. -/
-theorem delivered_sent {In Out : Type} (port : Rpc.Port In Out (Message C M) Nat (Event C M))
-    {tr : List (Out ⊕ In)} {d : Rpc.State (State C M)}
-    (h : (Rpc.outside port server).after tr = some d) :
-    ∀ m ∈ d.server.delivered, ∃ s ∈ d.server.sent, s.message = m := by
-  refine Rpc.server_invariant port _ (fun _ => True)
-    (fun d => ∀ m ∈ d.delivered, ∃ s ∈ d.sent, s.message = m)
-    (by simp [server]) ?_ ?_ ?_ (fun _ _ _ _ => trivial) h
-  · intro s call hs _ m hm
-    obtain ⟨t, ht, htm⟩ := hs m hm
-    exact ⟨t, by simp [server, ht], htm⟩
-  · intro s call a s' hs hanswer m hm
-    simp only [server] at hanswer
-    split at hanswer
-    · obtain rfl := Option.some.inj hanswer
-      obtain ⟨t, ht, htm⟩ := hs m hm
-      refine ⟨if t.call = call then { t with answered := true } else t, ?_, ?_⟩
-      · exact List.mem_map.mpr ⟨t, ht, rfl⟩
-      · split <;> exact htm
-    · simp at hanswer
-  · intro s e s' hs hevent m hm
-    cases e with
-    | delivered m' =>
-      simp only [server] at hevent
-      obtain ⟨t, ht, rfl⟩ := Option.map_eq_some_iff.mp hevent
-      simp only [State.tell, List.mem_cons] at hm
-      rcases hm with rfl | hm
-      · exact ⟨t, (find_mem ht).1, rfl⟩
-      · exact hs m hm
-    | opening =>
-      simp only [server] at hevent
-      obtain rfl := Option.some.inj hevent
-      exact hs m hm
-    | gap =>
-      simp only [server] at hevent
-      obtain rfl := Option.some.inj hevent
-      exact hs m hm
 
 /-- After an opening, no message whose publish was answered before it is deliverable. -/
 theorem opening_answered {d d' : State C M} (h : server.event d .opening = some d') {s : Sent C M}

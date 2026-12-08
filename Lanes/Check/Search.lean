@@ -7,7 +7,6 @@ module
 public import Std.Data.HashMap
 public import Std.Data.HashSet
 public import Lanes.Model.Spec
-public import Lanes.Model.Outside
 
 /-!
 # Explicit-state search
@@ -43,17 +42,6 @@ transitions out of it with their labels. -/
 structure Model (S L : Type) where
   init : List S
   next : S → List (L × S)
-
-/-- Step a pure transition function `step : S → In → S × List Out` against an `Outside`
-environment model with candidate inputs `samples : D → List In`. -/
-def Model.ofOutside {S In Out D : Type} (init : S) (step : S → In → S × List Out)
-    (o : Lanes.Model.Outside In Out D) (samples : D → List In) : Model (S × D) In where
-  init := [(init, o.init)]
-  next := fun (s, d) =>
-    (samples d).filterMap fun x =>
-      (o.allow d x).map fun d' =>
-        let (s', outs) := step s x
-        (x, (s', outs.foldl o.observe d'))
 
 /-- View an executable `Check.Model` as a `Lanes.Model.Spec`. -/
 def Model.toSpec {S L : Type} (m : Model S L) : Lanes.Model.Spec S L where
@@ -153,17 +141,14 @@ structure Report (S L : Type) where
   complete : Bool
   /-- How many transitions carried each label name, most frequent first. -/
   coverage : List (String × Nat)
-  /-- Whether states were told apart by their hash alone (`Check.fingerprint`): then two that
-  collide are taken as one, and a pass, even complete, is not exhaustive. -/
-  fingerprinted : Bool := false
 
 /-- What a search's result says. Only `complete` is what the soundness theorems cover
 (`Check.search_sound`, `Check.search_sound_of_lawful`). -/
 inductive Verdict where
   /-- No property failed, and every reachable state within the constraint was explored. -/
   | complete
-  /-- No property failed in the part explored, but a bound cut the search short, or states were
-  told apart by their hash alone: the rest of the instance is not covered. -/
+  /-- No property failed in the part explored, but a bound cut the search short: the rest of the
+  instance is not covered. -/
   | bounded
   | failed
   deriving DecidableEq, Repr
@@ -185,7 +170,7 @@ variable {S L : Type}
 
 def verdict (r : Report S L) : Verdict :=
   if r.failure.isSome then .failed
-  else if r.complete && !r.fingerprinted then .complete
+  else if r.complete then .complete
   else .bounded
 
 /-- A complete pass: no property failed and every reachable state was explored. -/
@@ -197,9 +182,9 @@ def passed (r : Report S L) : Bool :=
   r.failure.isNone
 
 theorem ok_iff (r : Report S L) :
-    r.ok = true ↔ r.failure = none ∧ r.complete = true ∧ r.fingerprinted = false := by
+    r.ok = true ↔ r.failure = none ∧ r.complete = true := by
   unfold ok verdict
-  cases r.failure <;> cases r.complete <;> cases r.fingerprinted <;> simp
+  cases r.failure <;> cases r.complete <;> simp
 
 theorem passed_iff (r : Report S L) : r.passed = true ↔ r.failure = none := by
   unfold passed
@@ -227,8 +212,7 @@ def renderModel (showState : S → String) (showLabel : L → String) (r : Repor
       [s!"FAIL: never reached: {", ".intercalate (ps.map fun p => s!"\"{p}\"")}"]
     | none =>
       let note :=
-        if r.fingerprinted then "fingerprinted — hash collisions not ruled out, not a proof"
-        else if r.complete then "complete"
+        if r.complete then "complete"
         else "bounded — search cut short, not a proof"
       [s!"PASS ({note})"]
   let stats := s!"states: {r.states}, transitions: {r.transitions}, depth: {r.depth}"

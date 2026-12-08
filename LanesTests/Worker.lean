@@ -280,7 +280,7 @@ def onPostgres : IO (List (String × Bool)) := do
   let agrees ← prepare [liveIds]
   let otherBlock ← prepare [{ liveIds with block := 8 }]
   let noSequence ← prepare [{ name := "lanes_no_such_ids" }]
-  let src ← Typed.Source.new liveIds
+  let src : Typed.Source := ⟨liveIds⟩
   let db ← Database.open { pool := ← Pool.new cfg, source := some src }
   let mut enqueued : List (Db.Outcome String Queue.Enqueued) := []
   for key in ["a", "b", "flaky", "a"] do

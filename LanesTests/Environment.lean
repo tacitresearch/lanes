@@ -5,7 +5,6 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import Lanes
 import Lanes.Model
 import Lanes.Check
-import Lanes.Outside.Basic
 
 /-!
 The reader of the environment (`Lanes/Lib/Environment.lean`): every problem at once, no
@@ -50,8 +49,8 @@ def problems (vars : Vars) : List Problem :=
 def valid : Vars := [("APP_PORT", "8080"), ("APP_DB_PASSWORD", "hunter2hunter2")]
 
 /-- A counter that stops at the limit its configuration gives. -/
-def counterStep (cfg : Config) (n : Nat) (_ : Unit) : Nat × List Nat :=
-  if n < cfg.limit then (n + 1, [n + 1]) else (n, [])
+def counterStep (cfg : Config) (n : Nat) : Nat :=
+  if n < cfg.limit then n + 1 else n
 
 /-- The counter under the configuration `vars` gives, model-checked: it never passes its limit
 and reaches it. -/
@@ -59,9 +58,10 @@ def checkUnder (vars : Vars) : Bool :=
   match read config vars with
   | .error _ => false
   | .ok cfg =>
-    let script : Outside Unit Nat Nat :=
-      { init := 12, allow := fun n _ => if n > 0 then some (n - 1) else none }
-    (Check.search (Check.Model.ofOutside 0 (counterStep cfg) script fun _ => [()])
+    let script : Check.Model (Nat × Nat) Unit :=
+      { init := [(0, 12)]
+        next := fun (n, left) => if left > 0 then [((), (counterStep cfg n, left - 1))] else [] }
+    (Check.search script
       [ .always "the count stays within the limit" fun w => w.1 ≤ cfg.limit,
         .sometimes "the count reaches the limit" fun w => w.1 == cfg.limit ]).ok
 

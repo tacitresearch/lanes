@@ -405,6 +405,33 @@ def testRefused : Bool :=
         | .error (.aborted "stop") => true
         | _ => false)
 
+def testSumOverflow : Bool :=
+  let m : Moment := {}
+  let ids : Nat → Int64 := fun _ => 0
+  let row (i b : Int64) : Account := { id := i, name := s!"n{i}", balance := b }
+  let db (bs : List Int64) : LedgerDb :=
+    { accounts := (bs.zipIdx.map fun (b, i) => row (Int64.ofNat i) b).foldl (fun t a => t.upsert a.id a) {}
+      entries := {} }
+  let a := LedgerDb.accountsRef
+  let sum : QueryM LedgerDb String Int64 := a.sumWhere .true_ accounts.col.balance
+  let avg : QueryM LedgerDb String (Option (Int64 × Nat)) := a.avgWhere .true_ accounts.col.balance
+  let answers {α : Type} [DecidableEq α] (q : QueryM LedgerDb String α) (bs : List Int64) (v : α) : Bool :=
+    !q.refused m ids 0 (db bs) && (match q.runQuery m (db bs) with | .ok x => x = v | _ => false)
+      && (match q.runQueryViaSql m (LedgerDb.toRawDb (db bs)) with | .ok x => x = v | _ => false)
+  let refuses {α : Type} (q : QueryM LedgerDb String α) (bs : List Int64) : Bool :=
+    q.refused m ids 0 (db bs) && (match q.runQueryViaSql m (LedgerDb.toRawDb (db bs)) with
+      | .error (.sql _) => true
+      | _ => false)
+  answers sum [Int64.maxValue - 1, 1] Int64.maxValue
+    && refuses sum [Int64.maxValue, 1]
+    && answers sum [Int64.minValue + 1, -1] Int64.minValue
+    && refuses sum [Int64.minValue, -1]
+    && answers sum [Int64.maxValue, 1, -1] Int64.maxValue
+    && answers sum [] 0
+    && answers avg [Int64.maxValue - 1, 1] (some (Int64.maxValue, 2))
+    && refuses avg [Int64.maxValue, 1]
+    && answers avg [] none
+
 def testRunViaSqlParity : Bool :=
   let init : LedgerDb := { accounts := sampleMap, entries := {} }
   let rawInit : Db := LedgerDb.toRawDb init
@@ -924,6 +951,7 @@ def tests : List (String × Bool) :=
     ("DbM & lanes_data schema: pipelined both, freshId, query & DDL", testDbMAndSchema),
     ("DbM.runViaSql parity: SQL-executable ReadOp/WriteOp matches TableMap semantics", testRunViaSqlParity),
     ("DbM.refused: SQL the schema does not admit is refused, at one past each bound and not at it, and not after an abort", testRefused),
+    ("DbM.refused: a SUM or AVG is answered at each Int64 bound and refused one past it (#939)", testSumOverflow),
     ("SqlOp & Columns: rich SQL predicates, orderBy, keyset, returning, aggregates, nullable index", testRichSqlOp),
     ("CallFlow: retry/backoff/deadline/takeId/clampUInt32 and attempts_max/backoffMax_ms bounds", testCallFlow),
     ("RawQuery: standalone read-only SQL escape hatch with mandatory table list and pure spec", testRawSql),

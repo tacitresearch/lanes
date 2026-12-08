@@ -3,12 +3,12 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes.Check
-import Lanes.Outside.Rpc
+import Lanes.Model
 import Lanes.Services.S3
 
 /-!
 The refresh policy model-checked as a machine against a model of the metadata
-service (`Rpc.outside`): each fetch answered once with credentials it issues, `unknown`, late or
+service (`Rpc.Server`): each fetch answered once with credentials it issues, `unknown`, late or
 never, and a clock that reads any time from the last on, up to a horizon. The edge's loop is
 lock-step: it tells the machine one thing, then waits for what it says (a fetch, and when to
 wake), so the clock's model sends nothing while an answer is pending. The machine may crash and
@@ -55,13 +55,6 @@ def metadata (minLife_ms : Nat) : Rpc.Server (List (Held Nat)) Unit (Nat × Held
   receive s _ := s
   answer s _ | (now, h) => if h.creds = s.length ∧ now + minLife_ms ≤ h.expires_ms then some (s ++ [h]) else none
 
-def port : Rpc.Port In Out Unit (Nat × Held Nat) Empty where
-  called | .step call _ => call
-  replied
-    | .reply now call (.answer h) _ => some (call, .answer (now, h))
-    | .reply _ call .unknown _ => some (call, .unknown)
-    | .tick _ => none
-
 structure Clock where
   now : Nat := 0
   wake : Nat := 0
@@ -73,28 +66,40 @@ structure Clock where
 
 instance : BEq Clock := instBEqOfDecidableEq
 
-/-- The clock and the service. `onTime`: the clock never passes the wake asked for, and the
-service answers every call by its deadline, never `unknown`, before the clock reaches it. -/
-def world (cfg : Config) (minLife_ms : Nat) (onTime : Bool) : Outside In Out Clock :=
-  let service := Rpc.outside port (metadata minLife_ms)
-  { init := { service := service.init }
-    allow := fun d x =>
-      let t := x.time
-      if d.busy || t < d.now then none
-      else match x with
-        | .tick _ =>
-          if onTime && (d.wake < t || (!d.service.pending.isEmpty && d.wake ≤ t)) then none
-          else some { d with now := t, busy := true }
-        | .reply _ call r _ =>
-          let late := ((d.sent.lookup call).map fun s => decide (s + cfg.deadline_ms < t)).getD true
-          if onTime && (late || r == .unknown) then none
-          else (service.allow d.service x).map fun s =>
-            { d with now := t, busy := true, service := s, sent := d.sent.filter (·.1 ∈ s.pending) }
-    observe := fun d out =>
-      match out with
-      | .step call w =>
-        { d with wake := w, busy := false, service := service.observe d.service out
-                 sent := (call.map fun c => (c.id, d.now)).toList ++ d.sent } }
+/-- What the clock and the service may tell next. `onTime`: the clock never passes the wake asked
+for, and the service answers every call by its deadline, never `unknown`, before the clock
+reaches it. -/
+def allow (cfg : Config) (minLife_ms : Nat) (onTime : Bool) (d : Clock) (x : In) : Option Clock :=
+  let t := x.time
+  if d.busy || t < d.now then none
+  else match x with
+    | .tick _ =>
+      if onTime && (d.wake < t || (!d.service.pending.isEmpty && d.wake ≤ t)) then none
+      else some { d with now := t, busy := true }
+    | .reply _ call r _ =>
+      let late := ((d.sent.lookup call).map fun s => decide (s + cfg.deadline_ms < t)).getD true
+      let reply := match r with
+        | .answer h => .answer (t, h)
+        | .unknown => .unknown
+      if onTime && (late || r == .unknown) then none
+      else ((metadata minLife_ms).step d.service (.reply call reply)).map fun s =>
+        { d with now := t, busy := true, service := s, sent := d.sent.filter (·.1 ∈ s.pending) }
+
+/-- What the clock and the service see of a step: the fetch it makes, and when it wakes. -/
+def observe (minLife_ms : Nat) (d : Clock) : Out → Clock
+  | .step call w =>
+    let service := match call with
+      | some c => ((metadata minLife_ms).step d.service (.call c)).getD d.service
+      | none => d.service
+    { d with wake := w, busy := false, service
+             sent := (call.map fun c => (c.id, d.now)).toList ++ d.sent }
+
+/-- The machine beside the clock and the service, told each input they allow. -/
+def take (cfg : Config) (minLife_ms : Nat) (onTime : Bool) (s : State Nat) (d : Clock) (x : In) :
+    Option (State Nat × Clock) :=
+  (allow cfg minLife_ms onTime d x).map fun d' =>
+    let (s', outs) := refresherStep cfg s x
+    (s', outs.foldl (observe minLife_ms) d')
 
 def samples (cfg : Config) (horizon : Nat) (lifetimes jitters : List Nat) (d : Clock) : List In :=
   let times := ([d.now + 1, d.wake, d.wake + 1].filter (· ≤ horizon)).eraseDups
@@ -114,14 +119,11 @@ abbrev W := State Nat × Clock
 def held (w : W) : Option (Held Nat) := w.1.held
 
 def faults (cfg : Config := small) (horizon : Nat := 9) :=
-  let o := world cfg 0 false
   let m : Check.Model (W × Nat) (Option In) := {
-    init := [(({}, o.init), 0)]
+    init := [(({}, { service := (metadata 0).start }), 0)]
     next := fun ((s, d), crashes) =>
       let ins := (samples cfg horizon [3, 9] [1] d).filterMap fun x =>
-        (o.allow d x).map fun d' =>
-          let (s', outs) := refresherStep cfg s x
-          (some x, ((s', outs.foldl o.observe d'), crashes))
+        (take cfg 0 false s d x).map fun w => (some x, (w, crashes))
       let crash := if crashes < 1 then [(none, (({}, d), crashes + 1))] else []
       ins ++ crash }
   (Check.search m
@@ -146,7 +148,10 @@ def faults (cfg : Config := small) (horizon : Nat := 9) :=
         w.1.1.backoff_ms == cfg.maxBackoff_ms ]).map Prod.fst
 
 def answering (cfg : Config := small) (horizon : Nat := 22) :=
-  Check.search (Check.Model.ofOutside {} (refresherStep cfg) (world cfg 9 true) (samples cfg horizon [9, 12] [0, 1]))
+  Check.search
+    { init := [({}, { service := (metadata 9).start })]
+      next := fun (s, d) => (samples cfg horizon [9, 12] [0, 1] d).filterMap fun x =>
+        (take cfg 9 true s d x).map (x, ·) : Check.Model W In }
     [ .always "once credentials are held, some are handed out at every moment" fun w =>
         w.2.busy || w.2.service.server.isEmpty ||
           (current cfg w.1 w.2.now).isSome,

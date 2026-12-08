@@ -207,6 +207,17 @@ def tallyAndWatch : IO (List (String × Bool)) := do
         | _ => .error "bad"
       spec := fun db => .ok ((db.rows.get "k").map (·.value)) }
   let rawRes ← dbmStore.runRawQuery rawQ "raw"
+  let liveStore := dbmStore.store MemDbmSchema String [mem_dbm_rows.table.name]
+  let writer ← IO.asTask (prio := .dedicated) do
+    for i in [1:301] do
+      discard <| (liveStore.txn "set" (MemDbmSchema.rowsRef.upsert (E := String)
+        { name := "k", value := Int64.ofNat (i + 7) })).block
+  let mut watchesAgree := true
+  for _ in [0:300] do
+    match ← dbmStore.watchRawQuery rawQ [mem_dbm_rows.table.name] with
+    | .ok (some v, ver, _) => watchesAgree := watchesAgree && ver == Version.ofCount (v.toInt.toNat - 6)
+    | _ => watchesAgree := false
+  discard <| IO.wait writer
   let tIns := (← dbmCounts.read).get "ins"
   let tGet := (← dbmCounts.read).get "get"
   return [
@@ -221,7 +232,9 @@ def tallyAndWatch : IO (List (String × Bool)) := do
       insRes == .ok true && getRes == .ok (some { name := "k", value := 7 })
         && rawRes == .ok (some 7)
         && tIns.calls == 1 && tIns.attempts == 1 && tIns.committed == 1
-        && tGet.calls == 1 && tGet.attempts == 1 && tGet.committed == 1) ]
+        && tGet.calls == 1 && tGet.attempts == 1 && tGet.committed == 1),
+    ("memory store: watchRawQuery reads its rows and its version at once, while commits land (#938)",
+      watchesAgree) ]
 
 lanes_data schema PruneTestDb where
   jobs : Rows (Jobs.JobRow.tableCodec "prune_jobs")

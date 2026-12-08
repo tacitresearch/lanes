@@ -31,9 +31,7 @@ def backend {S E : Type} [Db.Tables S]
       | some seq => [(seq.name, seq.block)]
       | none => []
     let migs := migrations.getD [("0001_schema.sql", Db.Ddl.postgresSchemaDdl schema seqs)]
-    let source ← match sequence with
-      | some seq => some <$> Postgres.Typed.Source.new seq
-      | none => pure none
+    let source := sequence.map fun seq => ({ sequence := seq } : Postgres.Typed.Source)
     let pg ← Postgres.Database.open
       { pool := ← Postgres.Pool.new (← Postgres.Client.fromEnv conninfo)
         migrations := migs, source, counts := some counts, live }

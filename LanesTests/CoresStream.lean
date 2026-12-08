@@ -8,9 +8,8 @@ import LanesTests.CoresLive
 /-!
 Requests that stream, served on a core's loop: a stream of events whose every pull carries the
 time its core read it, a download of parts of a megabyte each, read at once and by a client that
-waits, a stream opened by a call to the store, an upload whose pieces `ServerConfig.onPiece`
-takes, a part not compressed for a client that takes gzip, a stop with a stream of events open, a
-stream no one answers, a body no one takes, and an upload cut short told to `ServerConfig.onAbort`.
+waits, a stream opened by a call to the store, a part not compressed for a client that takes gzip,
+a stop with a stream of events open, a stream no one answers, and a body no one takes.
 -/
 
 namespace LanesTests.CoresStream
@@ -18,7 +17,7 @@ namespace LanesTests.CoresStream
 open Lanes Lanes.Http LanesTests.CoresLive
 
 def streams (r : Request) : Bool :=
-  r.path == ["events"] || r.path == ["large"] || r.path == ["called"] || r.path == ["upload"]
+  r.path == ["events"] || r.path == ["large"] || r.path == ["called"]
     || r.path == ["endless"] || r.path == ["texts"] || r.path == ["orphan"] || r.path == ["sink"]
 
 def large (index : Nat) : ByteArray :=
@@ -27,8 +26,8 @@ def large (index : Nat) : ByteArray :=
 /-- A part that compresses, were compression applied to parts. -/
 def plain : String := String.ofList (List.replicate 4000 'a')
 
-/-- The head of a request that streams is answered directly, except those of `called` and
-`upload`, which are calls to the store. `sink` is limited to three requests. -/
+/-- The head of a request that streams is answered directly, except that of `called`, which is
+a call to the store. `sink` is limited to three requests. -/
 def answering : Effect.Router CoreQ CoreCmd :=
   (Effect.Router.empty.mount (U := Unit) {
     endpoints := [
@@ -42,8 +41,6 @@ def answering : Effect.Router CoreQ CoreCmd :=
           | ["large"] | ["texts"] | ["orphan"] => some fun _ _ => .pure Response.stream
           | ["called"] => some fun _ _ => .txn (.call true) fun o =>
             .pure (.stream 200 [] [(renderResult o).body])
-          | ["upload"] | ["commit"] => some fun _ _ => .txn (.call true) fun o => .pure (renderResult o)
-          | ["abort"] => some fun _ _ => .txn (.call false) fun o => .pure (renderResult o)
           | _ => none }] }).mount (U := Unit) {
     prefixSegs := ["sink"]
     rateLimit := some {
@@ -71,14 +68,6 @@ def pulls (pulled : IO.Ref Bool) (head : Request) (_headId index : Nat) (_after 
     pulled.set true
     return some Response.nothing
   | _ => return none
-
-/-- `upload`'s pieces are taken and their bytes counted; any other body is refused. -/
-def pieces (taken : IO.Ref Nat) (head : Request) (_headId _index : Nat) (data : ByteArray)
-    (_last : Bool) : BaseIO Response := do
-  if head.path == ["upload"] then
-    taken.modify (· + data.size)
-    return Response.taken
-  else return .text "no\n" 400
 
 def config : ServerConfig :=
   { port := 0, cores := 1, streams := some streams, poll_ms := 20, piece_max := 8192 }
@@ -113,45 +102,13 @@ def raw (port : UInt16) (request : String) : Async ByteArray := do
   socket.close
   return got
 
-def abortOnDisconnect : IO (List (String × Bool)) := do
-  let started ← IO.mkRef ([] : List Nat)
-  let aborted ← IO.mkRef ([] : List Nat)
-  let taken ← IO.mkRef 0
-  let drv : Cores.EffectBackend CoreQ CoreCmd String := {
-    State := Unit
-    openCore := fun _ => pure ()
-    driver := fun () => {
-      query := fun _ _ q _ => (nomatch q)
-      txn := fun id _ _ _ => started.modify (id :: ·)
-    }
-  }
-  let server ← Http.serve (App.serveBackend answering drv)
-    { config with onPiece := some (pieces taken), onAbort := some fun head => aborted.modify (head :: ·) }
-  let port := server.port
-  stopOnThrow server do
-    let sendPartial : Std.Async.Async Unit := do
-      let socket ← Std.Async.TCP.Socket.Client.mk
-      socket.connect (.v4 ⟨.ofParts 127 0 0 1, port⟩)
-      socket.send ("PUT /upload HTTP/1.1\r\nHost: localhost\r\nContent-Length: 100000\r\n\r\n"
-        ++ "partial body").toUTF8
-      Std.Async.sleep 50
-      socket.close
-    sendPartial.block
-    let got ← (Lanes.Testing.waitFor 5000 do return !(← aborted.get).isEmpty).block
-    let heads ← started.get
-    let aborts ← aborted.get
-    server.stop.block
-    return [("cores stream: disconnecting mid-upload tells onAbort the id the upload's head entered with",
-      got && !heads.isEmpty && aborts.any (heads.contains ·))]
-
 def live : IO (List (String × Bool)) := do
   let calls ← IO.mkRef []
   let held ← IO.Promise.new
   held.resolve ()
   let pulled ← IO.mkRef false
-  let taken ← IO.mkRef 0
   let server ← Http.serve (App.serveBackend answering (backend calls held))
-    { config with onPull := some (pulls pulled), onPiece := some (pieces taken) }
+    { config with onPull := some (pulls pulled) }
   let port := server.port
   stopOnThrow server do
     let before ← Clock.wallMs
@@ -161,7 +118,6 @@ def live : IO (List (String × Bool)) := do
     let parts := (List.range 8).foldl (fun b i => b ++ large i) ByteArray.empty
     let slow ← (Async.within 20000 (slowly port (parts.size + 1000))).block
     let called ← Client.fetch port { method := .get, path := ["called"] }
-    let uploaded ← Client.fetch port { method := .put, path := ["upload"], body := large 0 }
     let texts ← Client.fetch port
       { method := .get, path := ["texts"], headers := [("accept-encoding", "gzip")] }
     let orphan ← (Async.within 10000
@@ -199,8 +155,6 @@ def live : IO (List (String × Bool)) := do
         called.status == 200 && text called == "7\n"),
       ("cores stream: a part is sent as the system gave it, not compressed, to a client that takes gzip",
         texts.status == 200 && text texts == plain),
-      ("cores stream: onPiece takes every byte of an upload, and its head is answered by the store",
-        uploaded.status == 200 && text uploaded == "7\n" && (← taken.get) == (large 0).size),
       ("cores stream: a stream whose pulls no one answers is cut short, not asked for again",
         match orphan with
         | some got => headOf got == "HTTP/1.1 200" && (got.extract (got.size - 5) got.size) != "0\r\n\r\n".toUTF8
@@ -209,6 +163,5 @@ def live : IO (List (String × Bool)) := do
         ++ "are no requests of the route's rate limit",
         sunk.all (fun got => got.any (headOf · == "HTTP/1.1 200")) && limited.status == 429),
       ("cores stream: stop ends a stream of events that is open", isOpen && stopped_ms < 3000) ]
-      ++ (← abortOnDisconnect)
 
 end LanesTests.CoresStream

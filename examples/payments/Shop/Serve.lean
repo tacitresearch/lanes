@@ -43,30 +43,25 @@ def stripePerform (config : Config) (a : Stripe.Account) (http : Client.Config :
     else
       return .answer (.rejected 400 "idempotency_key_expired")
 
-/-- Start the charge worker (`Shop.worker`) and periodic pruner on `store`, returning their stop
-action (for `Lanes.App.run`'s `around` hook). -/
+/-- What the pruner deletes: placed keys past their time. A charge row is never pruned, since
+every order keeps its charge (`Charged`). -/
+def pruneTasks (config : Config) : List (Db.PruneTask ShopDb ShopError) :=
+  [Db.PruneTask.keys Shop.placed (name := "prune.placed") (retention_ms := config.key_ms)]
+
+/-- Start the charge worker (`Shop.worker`) and the pruner of `pruneTasks` on `store`, returning
+their stop action (for `Lanes.App.run`'s `around` hook). -/
 def startWorkers (config : Config) (stripe : Stripe.Account) (http : Client.Config := {})
     (poll_ms : Nat := 1000) (store : Db.Store ShopDb ShopError) : IO (IO Unit) := do
   let worker ← (Db.Worker.start config.jobs (Shop.worker config) store
     (stripePerform config stripe http) poll_ms).block
-  let pruner ← Db.Pruner.start store [
-    Db.PruneTask.jobs Shop.charges
-      (name := "prune.charges") (retention_ms := config.key_ms),
-    Db.PruneTask.keys Shop.placed
-      (name := "prune.placed") (retention_ms := config.key_ms)
-  ]
+  let pruner ← Db.Pruner.start store (pruneTasks config)
   return do Lanes.block pruner.stop; Lanes.block worker.stop
 
-/-- Start the router, the charge worker (`Shop.worker`), and the periodic pruner on `store`. -/
+/-- Start the router, the charge worker (`Shop.worker`), and the pruner of `pruneTasks` on `store`. -/
 def start (store : Db.Store ShopDb ShopError) (d : Deployment) : Async Running := do
   let worker ← Db.Worker.start d.config.jobs (Shop.worker d.config) store
     (stripePerform d.config d.stripe d.http) d.poll_ms
-  let pruner ← Db.Pruner.start store [
-    Db.PruneTask.jobs Shop.charges
-      (name := "prune.charges") (retention_ms := d.config.key_ms),
-    Db.PruneTask.keys Shop.placed
-      (name := "prune.placed") (retention_ms := d.config.key_ms)
-  ]
+  let pruner ← Db.Pruner.start store (pruneTasks d.config)
   try
     let server ← Http.serve (Http.App.serve (Web.router d.config d.web) store
       cmdHandler.run) d.server

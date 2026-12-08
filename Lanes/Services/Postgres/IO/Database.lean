@@ -66,9 +66,8 @@ def openMigrations (cfg : Client.Config) (migrations : List Migration) (before :
     (policy : Lanes.Pool.Config := {}) (counts : Option Counts := none)
     (sequence : Sql.Sequence := {}) : IO Database := do
   let pool ← Pool.new cfg policy
-  let source ← Source.new sequence
   Database.open
-    { pool, migrations := Migration.postgresFiles migrations before, source := some source, counts }
+    { pool, migrations := Migration.postgresFiles migrations before, source := some ⟨sequence⟩, counts }
 
 /-- Primary target address for a core's loop: multi-host configs and `targetSessionAttrs` are
 supported directly on loops by `Wire.dialPlan`. -/

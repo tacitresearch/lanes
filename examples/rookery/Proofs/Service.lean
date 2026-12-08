@@ -63,7 +63,7 @@ theorem check_stored (s : Web.Settings) (salt : ByteArray) (h : salt.size = 16) 
         obtain ⟨-, phc, hh, henc⟩ := hright
         exact ⟨phc, hh, henc.symm⟩
 
-/-- **A password is hashed before it is stored.** Whatever the sign-up route commits, each member
+/-- **A password is hashed before it is stored.** Whatever the sign-up handler commits, each member
 row it adds or changes holds the Argon2id encoding of the request's password. -/
 theorem signUp_stores_hash {R : Type} (config : Config) (s : Web.Settings) (salt : ByteArray)
     (h : salt.size = 16) (ctx : Http.Effect.Ctx Web.BrowserUser Web.AppEnv) (observe : Http.Response → R) :

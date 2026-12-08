@@ -6,8 +6,6 @@ import Lanes.Model
 import Lanes.Check
 import Lanes.Check.SearchSound
 import Lanes.Check.LassoSound
-import Lanes.Outside.Basic
-import Lanes.Outside.Rpc
 
 /-! Unit tests, end-to-end verification examples, and axiom gates for `Lanes/Model/`. -/
 
@@ -98,78 +96,41 @@ private theorem counter_search_sound_bridge
       (fun n => decide (n ≤ 3) = true) :=
   Lanes.Check.search_sound_toSpec (name := "counter_bounded") hf hc (by simp [counterProps])
 
-/-! ### Outside, Outside.both, and Check.Model.ofOutside -/
+/-! ### A component beside its environment, and a server's runs -/
 
-private def budgetOutside (limit : Nat) : Outside Bool Nat Nat where
-  init := limit
-  allow rem _ := if rem > 0 then some (rem - 1) else none
-
-private def unitOutside : Outside Unit Bool Unit where
-  init := ()
-  allow _ _ := some ()
-
-private def validBothTrace : List ((Nat ⊕ Bool) ⊕ (Bool ⊕ Unit)) :=
-  [.inr (.inl true), .inl (.inl 1), .inr (.inr ()), .inr (.inl false)]
-
-private def badBothTrace : List ((Nat ⊕ Bool) ⊕ (Bool ⊕ Unit)) :=
-  [.inr (.inl true), .inr (.inl true), .inr (.inl true)]
-
-private example : ((budgetOutside 2).both unitOutside).allows validBothTrace = true := by decide
-private example : ((budgetOutside 2).both unitOutside).allows badBothTrace = false := by decide
-
-private theorem both_accepts_example :
-    (budgetOutside 2).accepts (Outside.traceFst validBothTrace) ∧
-    unitOutside.accepts (Outside.traceSnd validBothTrace) :=
-  (Outside.accepts_both_iff (budgetOutside 2) unitOutside validBothTrace).mp
-    ((Outside.allows_eq_true_iff_accepts _ _).mp (by decide))
+/-- The counter beside a budget that allows one more input while it is not spent. -/
+private def boundedCounterModel : Lanes.Check.Model (Nat × Nat) Bool where
+  init := [(0, 2)]
+  next := fun (s, rem) =>
+    if rem > 0 then [(true, ((counterStep s true).1, rem - 1))] else []
 
 private def boundedCounterReport : Lanes.Check.Report (Nat × Nat) Bool :=
-  Lanes.Check.search
-    (Lanes.Check.Model.ofOutside 0 counterStep (budgetOutside 2) fun _ => [true])
+  Lanes.Check.search boundedCounterModel
     [ .always "sum_le_budget" (fun wd => wd.1 + wd.2 ≤ 2),
       .sometimes "spent_all" (fun wd => wd.1 == 2 && wd.2 == 0) ]
     { maxStates := 2000 }
     (fun _ => "ev") []
-
-/-! ### Rpc lifting and Rpc.Port -/
 
 private def echoServer : Rpc.Server Nat String String Empty where
   init := 0
   receive n _ := n + 1
   answer n _ _ := some n
 
-private def validRpcTrace : List (Rpc.Call String ⊕ ((Nat × Rpc.Reply String) ⊕ Empty)) :=
-  [ .inl ⟨1, 1000, "ping"⟩,
-    .inr (.inl (1, .answer "pong")),
-    .inl ⟨2, 1000, "hi"⟩,
-    .inr (.inl (2, .unknown)) ]
+private def validRun : List (Rpc.Step String String Empty) :=
+  [.call ⟨1, 1000, "ping"⟩, .reply 1 (.answer "pong"), .call ⟨2, 1000, "hi"⟩, .reply 2 .unknown]
 
-private def doubleReplyRpcTrace : List (Rpc.Call String ⊕ ((Nat × Rpc.Reply String) ⊕ Empty)) :=
-  [ .inl ⟨1, 1000, "ping"⟩,
-    .inr (.inl (1, .answer "pong")),
-    .inr (.inl (1, .unknown)) ]
+private def doubleReplyRun : List (Rpc.Step String String Empty) :=
+  [.call ⟨1, 1000, "ping"⟩, .reply 1 (.answer "pong"), .reply 1 .unknown]
 
-private example : echoServer.toOutside.allows validRpcTrace = true := by decide
-private example : echoServer.toOutside.allows doubleReplyRpcTrace = false := by decide
-
-private def echoPort : Rpc.Port (Nat × Rpc.Reply String) (Rpc.Call String) String String Empty where
-  called c := some c
-  replied r := some r
-
-private def validPortTrace : List (Rpc.Call String ⊕ (Nat × Rpc.Reply String)) :=
-  [ .inl ⟨7, 500, "a"⟩, .inr (7, .answer "ok") ]
-
-private example : (echoPort.outside echoServer).allows validPortTrace = true := by decide
+private example : echoServer.allows validRun = true := by decide
+private example : echoServer.allows doubleReplyRun = false := by decide
 
 /-- Executable unit test list for test drivers. -/
 def tests : List (String × Bool) :=
   [ ("model/par_search_ok", counterSearchReport.ok),
-    ("model/outside_both_allows", ((budgetOutside 2).both unitOutside).allows validBothTrace),
-    ("model/outside_both_rejects", !((budgetOutside 2).both unitOutside).allows badBothTrace),
-    ("model/with_outside_search_ok", boundedCounterReport.ok),
-    ("model/rpc_allows_valid", echoServer.toOutside.allows validRpcTrace),
-    ("model/rpc_rejects_double_reply", !echoServer.toOutside.allows doubleReplyRpcTrace),
-    ("model/rpc_port_allows_valid", (echoPort.outside echoServer).allows validPortTrace) ]
+    ("model/component_beside_environment_search_ok", boundedCounterReport.ok),
+    ("model/rpc_allows_valid", echoServer.allows validRun),
+    ("model/rpc_rejects_double_reply", !echoServer.allows doubleReplyRun) ]
 
 /-! ### Axiom gates (only Lean's standard axioms) -/
 
@@ -199,27 +160,6 @@ def tests : List (String × Bool) :=
 
 /-- info: 'Lanes.Model.LeadsTo.induction' depends on axioms: [Classical.choice] -/
 #guard_msgs in #print axioms Lanes.Model.LeadsTo.induction
-
-/-- info: 'Lanes.Model.Outside.after_both_iff' depends on axioms: [propext] -/
-#guard_msgs in #print axioms Lanes.Model.Outside.after_both_iff
-
-/-- info: 'Lanes.Model.Outside.accepts_both_iff' depends on axioms: [propext] -/
-#guard_msgs in #print axioms Lanes.Model.Outside.accepts_both_iff
-
-/-- info: 'Lanes.Model.Rpc.Server.answered_le_called' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Model.Rpc.Server.answered_le_called
-
-/-- info: 'Lanes.Model.Rpc.Server.invariant' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Model.Rpc.Server.invariant
-
-/-- info: 'Lanes.Model.Rpc.Port.outside_read' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Model.Rpc.Port.outside_read
-
-/-- info: 'Lanes.Model.Rpc.Port.after_outside' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Model.Rpc.Port.after_outside
-
-/-- info: 'Lanes.Model.Rpc.Port.answered_le_called' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Model.Rpc.Port.answered_le_called
 
 /-- info: 'Lanes.Check.Model.reachable_iff_constrainedSpec' does not depend on any axioms -/
 #guard_msgs in #print axioms Lanes.Check.Model.reachable_iff_constrainedSpec

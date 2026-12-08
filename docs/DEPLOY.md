@@ -35,13 +35,16 @@ run's number at a later one.
 
 A worker's round claims and finishes, and `Keys.onceM` only adds. To bound table growth, run
 `Db.Pruner.start` (`Lanes/Db/IO/Prune.lean`) beside the server with `PruneTask.jobs` and
-`PruneTask.keys` (as `examples/payments/Shop/Serve.lean` does):
+`PruneTask.keys`:
 
 - `Queue.pruneTerminalBeforeM ref cutoff_ms` deletes the jobs done, failed or cancelled whose
   `due_ms` is before `cutoff_ms`, and no pending job.
 - `Keys.pruneBeforeM ref cutoff_ms` deletes the keys recorded before `cutoff_ms`, and none
   recorded at or after it. A request repeated under a pruned key runs again, so keep keys for
   longer than a client retries.
+- Prune a jobs table only when no invariant needs its finished rows. `examples/payments` keeps
+  every charge row, since each order has its charge, and prunes only its keys
+  (`Shop.Serve.pruneTasks`, kept by `Shop.pruneTasks_keep`).
 
 `Db.Pruner.start` is crash-only (holds no durable state in memory) and runs each task in its own
 `SERIALIZABLE` transaction on `interval_ms` with `cutoff_ms = now_ms - retention_ms`.
