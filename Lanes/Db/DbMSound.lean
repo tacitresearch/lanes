@@ -417,6 +417,11 @@ theorem wp_both {Db E α β : Type} [Tables Db] (l : QueryM Db E α) (r : QueryM
     (both l r).wp post m db ↔
       l.wp (fun a db₁ => r.wp (fun b db₂ => post (a, b) db₂) m db₁) m db := .rfl
 
+theorem wp_both3 {Db E α β γ : Type} [Tables Db] (a : QueryM Db E α) (b : QueryM Db E β)
+    (c : QueryM Db E γ) (post : α × β × γ → Db → Prop) (m : Moment) (db : Db) :
+    (both3 a b c).wp post m db ↔
+      a.wp (fun x db₁ => b.wp (fun y db₂ => c.wp (fun z db₃ => post (x, y, z) db₃) m db₂) m db₁) m db := .rfl
+
 @[simp] theorem wpTotal_pure {eff : Effect} {Db E α : Type} [Tables Db] (a : α) (post : α → Db → Prop)
     (m : Moment) (db : Db) : (DbM.pure (eff := eff) (E := E) a).wpTotal post m db ↔ post a db := .rfl
 
@@ -786,12 +791,28 @@ theorem wp_insert {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V)
   simp only [insert, DbM.wp_write, DbM.wp_pure, insertOp]
   split <;> rfl
 
+theorem wp_insert_ {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V)
+    (post : Unit → Db → Prop) (m : Moment) (db : Db) :
+    (t.insert_ (E := E) v).wp post m db ↔
+      if t.clashes (t.getMap db) v then post () db
+      else post () (t.setMap db ((t.getMap db).insert (t.codec.keyOf v) v).2) := by
+  simp only [insert_, DbM.wp_write, DbM.wp_pure, insertOp]
+  split <;> rfl
+
 theorem wp_upsert {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V)
     (post : Bool → Db → Prop) (m : Moment) (db : Db) :
     (t.upsert (E := E) v).wp post m db ↔
       if t.clashes (t.getMap db) v then post false db
       else post true (t.setMap db ((t.getMap db).upsert (t.codec.keyOf v) v)) := by
   simp only [upsert, DbM.wp_write, DbM.wp_pure, upsertOp]
+  split <;> rfl
+
+theorem wp_upsert_ {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V)
+    (post : Unit → Db → Prop) (m : Moment) (db : Db) :
+    (t.upsert_ (E := E) v).wp post m db ↔
+      if t.clashes (t.getMap db) v then post () db
+      else post () (t.setMap db ((t.getMap db).upsert (t.codec.keyOf v) v)) := by
+  simp only [upsert_, DbM.wp_write, DbM.wp_pure, upsertOp]
   split <;> rfl
 
 theorem wp_replace {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V)
@@ -801,6 +822,14 @@ theorem wp_replace {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V
       else post ((t.getMap db).update (t.codec.keyOf v) (fun _ => v)).1
         (t.setMap db ((t.getMap db).update (t.codec.keyOf v) (fun _ => v)).2) := by
   simp only [replace, DbM.wp_write, DbM.wp_pure, replaceOp]
+  split <;> rfl
+
+theorem wp_replace_ {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V)
+    (post : Unit → Db → Prop) (m : Moment) (db : Db) :
+    (t.replace_ (E := E) v).wp post m db ↔
+      if t.clashes (t.getMap db) v then post () db
+      else post () (t.setMap db ((t.getMap db).update (t.codec.keyOf v) (fun _ => v)).2) := by
+  simp only [replace_, DbM.wp_write, DbM.wp_pure, replaceOp]
   split <;> rfl
 
 theorem wp_replaceReturning {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V)
@@ -847,6 +876,11 @@ theorem wp_delete {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
     (t.delete (E := E) k).wp post m db ↔
       post ((t.getMap db).deleteReturning k).1.isSome
         (t.setMap db ((t.getMap db).deleteReturning k).2) := .rfl
+
+theorem wp_delete_ {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
+    (post : Unit → Db → Prop) (m : Moment) (db : Db) :
+    (t.delete_ (E := E) k).wp post m db ↔
+      post () (t.setMap db ((t.getMap db).deleteReturning k).2) := .rfl
 
 theorem wp_deleteReturning {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
     (post : Option V → Db → Prop) (m : Moment) (db : Db) :

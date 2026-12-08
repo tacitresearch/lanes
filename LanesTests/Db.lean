@@ -171,17 +171,17 @@ def sqlTests : List (String × Bool) :=
       Retry.backoff_ms 10 60000 1000000000 0 == 30000
         && Retry.backoff_ms 10 60000 1000000000 99999 ≤ 60000),
     ("typed store jobs: listDueM lists valid due ids even when a row has an undecodable payload",
-      let q : Lanes.Db.Jobs.Queue Int64 := { name := "jobs", payload := .int64 }
-      let ref := LanesTests.Standalone.jobsRef q.name
+      let q : Lanes.Db.Jobs.Queue (LanesTests.Standalone.JobsDb "jobs") Int64 :=
+        { ref := LanesTests.Standalone.jobsRef "jobs", payload := .int64 }
       let badRow : Jobs.JobRow :=
         { id := 1, key := "bad", work := "not-an-int", due_ms := 0, status := 0,
           attempts := 0, lease := 0, every_ms := 0, note := "", created_at_ms := 0, runs := 0 }
       let goodRow : Jobs.JobRow :=
         { id := 2, key := "good", work := "42", due_ms := 0, status := 0,
           attempts := 0, lease := 0, every_ms := 0, note := "", created_at_ms := 0, runs := 0 }
-      let db : LanesTests.Standalone.JobsDb q.name :=
+      let db : LanesTests.Standalone.JobsDb "jobs" :=
         { jobs := (TableMap.empty.upsert 1 badRow).upsert 2 goodRow }
-      match (q.listDueM (E := String) ref 10 10).runQuery {} db with
+      match (q.listDueM (E := String) 10 10).runQuery {} db with
       | .ok ids => ids == [1, 2]
       | .error _ => false),
     ("typed store migrations: the catalog the schema expects agrees with it, and a column missing is named",
@@ -291,7 +291,7 @@ lanes_data structure CounterRow where
   table counter key k
 
 lanes_data schema CounterDb where
-  counter : Int64 => CounterRow := counter
+  counter : Rows counter
 
 deriving instance Hashable for CounterDb
 

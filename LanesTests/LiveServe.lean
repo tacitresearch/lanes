@@ -23,7 +23,7 @@ lanes_data structure LiveNoteRow where
   table lanes_live_notes key id
 
 lanes_data schema LiveNotesDb where
-  notes : Int64 => LiveNoteRow := lanes_live_notes
+  notes : Rows lanes_live_notes
 
 def notes : TableCodec Int64 (Int64 × String) where
   table := lanes_live_notes.table

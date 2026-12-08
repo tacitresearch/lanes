@@ -53,7 +53,7 @@ lanes_data structure ParityItem where
     unique index byTag on tag
 
 lanes_data schema ParityItemsDb where
-  items : Int64 => ParityItem := parity_items
+  items : Rows parity_items
 
 inductive ParityReq where
   | insert (item : ParityItem)
@@ -311,7 +311,7 @@ lanes_data structure ParityAccount where
     index byBalance on balance
 
 lanes_data schema ParityDb where
-  accounts : Int64 => ParityAccount := dbm_accounts
+  accounts : Rows dbm_accounts
 
 inductive ParityDomainErr where
   | refused (code : Nat)

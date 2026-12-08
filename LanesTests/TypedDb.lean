@@ -35,7 +35,7 @@ lanes_data structure Item where
     unique index byOwnerTag on ownerID, tag
 
 lanes_data schema ItemDb where
-  items : Int64 => Item := items
+  items : Rows items
 
 def schema : Schema := ItemDb.schema
 
@@ -176,17 +176,17 @@ def live : IO (List (String × Bool)) := do
 
   let workerOk ← (show Async Bool from do
     let store ← Memory.Database.new
-    let queue : Jobs.Queue Int64 := { name := "jobs", payload := .int64 }
+    let queue : Jobs.Queue (LanesTests.Standalone.JobsDb "jobs") Int64 :=
+      { ref := LanesTests.Standalone.jobsRef "jobs", payload := .int64 }
     let .ok () ← store.declareSchema [queue.table] | return false
-    let ref := LanesTests.Standalone.jobsRef queue.name
     let ranRef ← IO.mkRef ([] : List Int64)
     let wcfg : Lease.Config Bool := { classify := fun ok => if ok then .ok else .retry "no" }
     let call (call : Lease.Call Int64) (_ : Nat) : Async (Rpc.Reply Bool) := do
       ranRef.modify (· ++ [call.work])
       return .answer true
-    let worker ← Worker.start wcfg.jobs (Lease.program queue ref wcfg fun _ _ => pure ())
+    let worker ← Worker.start wcfg.jobs (Lease.program queue wcfg fun _ _ => pure ())
       (store.store _ String) call (poll_ms := 20)
-    let .ok (.added _) ← (store.store _ _).txn "enq" (queue.enqueueM ref "k-77" 77 0)
+    let .ok (.added _) ← (store.store _ _).txn "enq" (queue.enqueueM "k-77" 77 0)
       | worker.stop; return false
     let mut done := false
     for _ in [0:40] do

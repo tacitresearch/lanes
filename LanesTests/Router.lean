@@ -24,7 +24,7 @@ lanes_data structure Note where
   table notes key id
 
 lanes_data schema NotesDb where
-  notes : Int64 => Note := notes
+  notes : Rows notes
 
 def schema : Schema := NotesDb.schema
 

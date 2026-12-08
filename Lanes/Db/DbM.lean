@@ -74,14 +74,26 @@ def avgWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.
 def insert {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V) : TxnM Db E Bool :=
   .write rfl ⟨t.insertOp v, .of_table t (t.insert_sql_sound v)⟩ .pure
 
+/-- Insert `v` and discard the `Bool` result. -/
+def insert_ {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V) : TxnM Db E Unit :=
+  .write rfl ⟨t.insertOp v, .of_table t (t.insert_sql_sound v)⟩ fun _ => .pure ()
+
 /-- Insert or replace row by PK; returns `false` (no-op) if a declared `UNIQUE` secondary index
 would collide with another key. -/
 def upsert {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V) : TxnM Db E Bool :=
   .write rfl ⟨t.upsertOp v, .of_table t (t.upsert_sql_sound v)⟩ .pure
 
+/-- Insert or replace row by PK and discard the `Bool` result. -/
+def upsert_ {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V) : TxnM Db E Unit :=
+  .write rfl ⟨t.upsertOp v, .of_table t (t.upsert_sql_sound v)⟩ fun _ => .pure ()
+
 /-- Whole-row `UPDATE t SET … WHERE pk = $1`. -/
 def replace {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V) : TxnM Db E Bool :=
   .write rfl ⟨t.replaceOp v, .of_table t (t.replace_sql_sound v)⟩ .pure
+
+/-- Whole-row `UPDATE t SET … WHERE pk = $1` and discard the `Bool` result. -/
+def replace_ {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V) : TxnM Db E Unit :=
+  .write rfl ⟨t.replaceOp v, .of_table t (t.replace_sql_sound v)⟩ fun _ => .pure ()
 
 /-- Whole-row `UPDATE t SET … WHERE pk = $1 RETURNING *`. -/
 def replaceReturning {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V) :
@@ -135,6 +147,10 @@ def updateWhereCount {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
 
 def delete {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K) : TxnM Db E Bool :=
   .write rfl ⟨t.deleteOp k, .of_table t (t.delete_sql_sound k)⟩ .pure
+
+/-- Delete row by PK and discard the `Bool` result. -/
+def delete_ {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K) : TxnM Db E Unit :=
+  .write rfl ⟨t.deleteOp k, .of_table t (t.delete_sql_sound k)⟩ fun _ => .pure ()
 
 def deleteReturning {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K) : TxnM Db E (Option V) :=
   .write rfl ⟨t.deleteReturningOp k, .of_table t (t.deleteReturning_sql_sound k)⟩ .pure

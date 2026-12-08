@@ -33,7 +33,7 @@ def service {F R : Type} (config : Config)
     (tasks_max : Nat := todo.length + workers * (config.jobs.batch_max + 1)) :
     Service.App (F ⊕ Lease.Of Charge) ShopDb ShopError (Lease.Call Charge) Stripe.Answer
       (R ⊕ Lease.Result Charge) Held Event :=
-  Lease.beside charges ShopDb.chargesRef front workers config.lease (onChargeFinished config)
+  Lease.beside charges front workers config.lease (onChargeFinished config)
     ShopDb.empty (stripe maxDeliveries) answers todo events faults idleRounds tasks_max
 
 /-- The shop's routes as tasks: what `Web.router` decides, its commands run by `cmdHandler`. -/
@@ -74,8 +74,8 @@ theorem charged_at_most_once {F R : Type} [BEq (F ⊕ Lease.Of Charge)]
       ∀ order, (s.outside.slots.filter (·.request.order == order)).length ≤ 1 := by
   intro s hs order
   obtain ⟨⟨hK, -⟩, -, hholds⟩ :=
-    Lease.calls_claimed (q := charges) (ref := ShopDb.chargesRef) (cfg := config.lease) ShopInv
-      (fun _ => rfl) shopInv_empty (idWell_of_allKeyed shopInv_empty.1)
+    Lease.calls_claimed (q := charges) (cfg := config.lease) ShopInv
+      shopInv_empty (idWell_of_allKeyed shopInv_empty.1)
       ((Idempotent.slotted _ _).read _)
       (fun f => (hfront f).imp fun t ⟨cmd, ht⟩ => ht ▸ cmdHandler_safe cmd)
       (fun limit => workerHandler_preserves config (.claim limit))

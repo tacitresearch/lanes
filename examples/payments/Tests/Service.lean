@@ -68,10 +68,10 @@ def app (f : Faults) :=
     f.service (tasks_max := 8)
 
 def orders (s : St) : List Order := s.db.orders.entries.map (·.2)
-def jobs (s : St) : List (Job Charge) := Lease.jobs charges ShopDb.chargesRef s.db
+def jobs (s : St) : List (Job Charge) := Lease.jobs charges s.db
 def things (s : St) := s.outside.inner.inner.things
 def view (s : St) : Lease.View Charge (Payments.Answer IntentId) :=
-  Lease.World.view charges ShopDb.chargesRef s
+  Lease.World.view charges s
 
 def paid (s : St) (order : Int64 := 0) : Bool :=
   (orders s).any fun o => o.id == order && o.status == Status.paid

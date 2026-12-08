@@ -49,16 +49,16 @@ def rounds (workers : Nat) (cfg : Jobs.Config) (inFlight : List (Of W)) : List (
 
 section
 
-variable (q : Queue W) (ref : TableRef S Int64 JobRow)
+variable (q : Queue S W)
 
-def jobs (db : S) : List (Job W) := (ref.getMap db).rows.filterMap q.decodeJobRow
+def jobs (db : S) : List (Job W) := (q.ref.getMap db).rows.filterMap q.decodeJobRow
 
 def wake (db : S) (now_ms : Nat) : List Nat :=
-  ((((jobs q ref db).filter (·.status == .pending)).map (·.due_ms.toInt.toNat)).filter
+  ((((jobs q db).filter (·.status == .pending)).map (·.due_ms.toInt.toNat)).filter
     (now_ms < ·)).min?.toList
 
 def due (db : S) (now_ms : Nat) : Bool :=
-  (jobs q ref db).any fun j => j.status == .pending && j.due_ms.toInt ≤ now_ms
+  (jobs q db).any fun j => j.status == .pending && j.due_ms.toInt ≤ now_ms
 
 /-- `workers` workers on one table beside the application's own tasks `front` and `outside`, the
 clock moving to each time a pending job is next due. Unless `idleRounds`, a round starts only
@@ -69,13 +69,12 @@ def beside (front : F → Program S E (Call W) A R) (workers : Nat) (cfg : Confi
     (answers : Held W M D → Nat → List A) (todo : List F := [])
     (events : Held W M D → List (OE × List F) := fun _ => []) (faults : Service.Faults := {})
     (idleRounds : Bool := false)
-    (tasks_max : Nat := todo.length + workers * (cfg.jobs.batch_max + 1))
-    (layout : JobRow.Layout ref.codec := by job_layout) :
+    (tasks_max : Nat := todo.length + workers * (cfg.jobs.batch_max + 1)) :
     Service.App (F ⊕ Of W) S E (Call W) A (R ⊕ Result W) (Held W M D) OE where
   task
     | .inl f => (front f).map .inl
     | .inr x =>
-      (program q ref cfg onFinish x.2 layout).map .inr
+      (program q cfg onFinish x.2).map .inr
   follow
     | .inr x, .inr result => (follow result).map fun start => .inr (x.1, start)
     | .inr _, .inl _ | .inl _, _ => []
@@ -85,14 +84,14 @@ def beside (front : F → Program S E (Call W) A R) (workers : Nat) (cfg : Confi
   db
   todo := todo.map .inl
   recur db now_ms inFlight :=
-    if idleRounds || due q ref db now_ms then
+    if idleRounds || due q db now_ms then
       (rounds workers cfg.jobs (inFlight.filterMap Sum.getRight?)).map .inr
     else []
   tasks_max
   outside := keyed outside
   answers
   events d := (events d).map fun (e, fs) => (e, fs.map .inl)
-  clock := wake q ref
+  clock := wake q
   faults
 
 /-- The greatest lease of a row in the runs `OneLease` is proved of: a round may raise a lease
@@ -100,10 +99,10 @@ by one for each id of its listing without passing `Int64.maxValue`. -/
 def lease_max : Nat := 2 ^ 63 - 2 - Scan.limit_max
 
 /-- No lease of the table is past `lease_max`. -/
-def fits (db : S) : Bool := (ref.getMap db).rows.all fun r => decide (r.lease.toInt ≤ lease_max)
+def fits (db : S) : Bool := (q.ref.getMap db).rows.all fun r => decide (r.lease.toInt ≤ lease_max)
 
 def World.view (w : World F W S A R M D) : View W M where
-  jobs := jobs q ref w.db
+  jobs := jobs q w.db
   attempts := w.tasks.filterMap fun r => match r.start with
     | .inr (_, .attempt job) => some job
     | .inr (_, .round _) | .inl _ => none

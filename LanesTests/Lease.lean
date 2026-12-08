@@ -25,9 +25,8 @@ def classify : Said → Jobs.Verdict
   | .busy => .retry "busy"
   | .rejected => .fatal "rejected"
 
-def q : Queue String := { name := "jobs", payload := .text }
-abbrev JDb := LanesTests.Standalone.JobsDb q.name
-def ref : TableRef JDb Int64 JobRow := LanesTests.Standalone.jobsRef q.name
+abbrev JDb := LanesTests.Standalone.JobsDb "jobs"
+def q : Queue JDb String := { ref := LanesTests.Standalone.jobsRef "jobs", payload := .text }
 
 def jobsCfg : Jobs.Config := { batch_max := 1, attempts_max := 2, lease_ms := 100, backoff_ms := 10 }
 
@@ -36,7 +35,7 @@ def cfg : Lease.Config Said := { jobs := jobsCfg, attempt_ms := 50, finish_retri
 /-- The table with a job of each id, due at 0, run again every `every_ms` if that is not 0. -/
 def table (ids : List Int64) (every_ms : Int64 := 0) : JDb :=
   ids.foldl (init := (∅ : JDb)) fun db id =>
-    match (q.enqueueWithIdM (E := String) ref id s!"k{id.toInt}" "w" 0 every_ms 0 (fun why => why)).run {} (fun _ => 0) 0 db with
+    match (q.enqueueWithIdM (E := String) { id, key := s!"k{id.toInt}", work := "w", due_ms := 0, every_ms } (fun why => why)).run {} (fun _ => 0) 0 db with
     | .ok (_, db', _) => db'
     | .error _ => db
 
@@ -56,13 +55,13 @@ def app (faults : Service.Faults) (said : List Said := [.made]) (ids : List Int6
     (workers : Nat := 2) (every_ms : Int64 := 0) :=
   let service := Idempotent.server (K := Run) effects (· == Said.busy)
   let unkeyed := { service with receive := fun d call => service.receive d { call with request.key := none } }
-  Lease.beside (E := String) q ref (F := Unit) (R := Unit) (fun _ => .done ()) workers cfg (fun _ _ => pure ())
+  Lease.beside (E := String) q (F := Unit) (R := Unit) (fun _ => .done ()) workers cfg (fun _ _ => pure ())
     (table ids every_ms) (if keys then service else unkeyed) (fun _ _ => said) (faults := faults)
     (idleRounds := idleRounds)
 
-def job (w : W) (id : Int64 := 1) : Option (Job String) := (Lease.jobs q ref w.db).find? (·.id == id)
+def job (w : W) (id : Int64 := 1) : Option (Job String) := (Lease.jobs q w.db).find? (·.id == id)
 
-def view (w : W) : Lease.View String Said := w.view q ref
+def view (w : W) : Lease.View String Said := w.view q
 
 def once : Check.Property W :=
   .always "the outside had the job's effect at most once" fun w => w.outside.inner ≤ 1
@@ -118,7 +117,7 @@ def batches (workers batch_max : Nat) (extra : List (Check.Property W)) :=
       [ .always "no worker has more attempts in flight than batch_max" fun w =>
           (List.range 2).all fun worker => workerAttempts w worker ≤ batch_max,
         .sometimes "both jobs are done" fun w =>
-          (Lease.jobs q ref w.db).all (·.status == .done) ])
+          (Lease.jobs q w.db).all (·.status == .done) ])
 
 /-- A schedule: a job that runs again every 50 ms, through its second run, with a crash. -/
 def schedule :=
@@ -140,7 +139,7 @@ def finishing (fails : Nat) (claim : Check.Property W) :=
 def liveness (faults : Service.Faults := { crashes := 1, storeUnknowns := 1 })
     (said : List Said := [.made, .busy]) :=
   let app := app faults said
-  Check.live (Service.model app) (Service.fairness app) [Lease.finishes (Lease.jobs q ref ·.db) 1]
+  Check.live (Service.model app) (Service.fairness app) [Lease.finishes (Lease.jobs q ·.db) 1]
 
 /-- With a store that may fail for ever, a fair run never finishes the job. -/
 def starved :=
@@ -148,30 +147,31 @@ def starved :=
   let model := Service.model app
   let forever : Check.Model W L :=
     { model with next := fun w => model.next { w with faults := { w.faults with storeFails := 1 } } }
-  Check.live forever (Service.fairness app) [Lease.finishes (Lease.jobs q ref ·.db) 1]
+  Check.live forever (Service.fairness app) [Lease.finishes (Lease.jobs q ·.db) 1]
 
 /-! ## The theorems, of the model these checks run -/
 
 instance : q.payload.Lawful := inferInstanceAs Payload.text.Lawful
 
-theorem table_idWell : Queue.IdWell ref (table [1]) := .of_all (by decide +kernel)
+theorem table_idWell : q.IdWell (table [1]) := Queue.IdWell.of_all q (by decide +kernel)
 
 /-- `Lease.oneLease` of this model: its table, application and hook meet the theorem's premises,
 whatever the faults and the answers. -/
 theorem one_lease (faults : Service.Faults) (said : List Said) :
-    ((Service.model (app faults said)).constrainedSpec fun w => Lease.fits ref w.db).Invariant fun w =>
+    ((Service.model (app faults said)).constrainedSpec fun w => Lease.fits q w.db).Invariant fun w =>
       Lease.OneLease (view w) = true ∧ Lease.LeasesApart (view w) = true :=
-  Lease.oneLease (fun _ => rfl) (LanesTests.Standalone.jobs_keyIndexed q.name).clash_same table_idWell
-    ((LanesTests.Standalone.jobs_keyIndexed q.name).keyNoClash table_idWell (by decide +kernel))
-    (.of_all (by decide +kernel)) (fun _ => trivial) fun _ _ => Queue.LeaseKeepsM.pure ref ()
+  Lease.oneLease (Queue.KeyIndexed.clash_same q (LanesTests.Standalone.jobs_keyIndexed "jobs" .text))
+    table_idWell
+    (Queue.KeyIndexed.keyNoClash q (LanesTests.Standalone.jobs_keyIndexed "jobs" .text) table_idWell (by decide +kernel))
+    (Queue.LeaseBoundM.of_all q (by decide +kernel)) (fun _ => trivial) fun _ _ => Queue.LeaseKeepsM.pure q ()
 
 /-- `Lease.doneAnswered` of this model: `Idempotent.server` records what `classify` reads as
 `ok`, a refusal of a repeat not being one. -/
 theorem done_answered (faults : Service.Faults) (said : List Said) :
     (Service.model (app faults said)).toSpec.Invariant fun w => Lease.DoneAnswered (view w) = true :=
-  Lease.doneAnswered (fun _ => rfl) table_idWell (q.not_doneM_of_all (by decide +kernel))
+  Lease.doneAnswered table_idWell (q.not_doneM_of_all (by decide +kernel))
     (Lease.records effects _ _ fun a h => by cases a <;> simp_all [cfg, classify])
-    (fun _ => trivial) (fun _ _ => Queue.KeepsM.pure q ref ()) fun _ _ => Queue.KeepsDoneM.pure q ref ()
+    (fun _ => trivial) (fun _ _ => Queue.KeepsM.pure q ()) fun _ _ => Queue.KeepsDoneM.pure q ()
 
 def tests (_ : Unit) : List (String × Bool) :=
   let safe := safety

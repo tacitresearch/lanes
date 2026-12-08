@@ -146,7 +146,7 @@ def tests (_ : Unit) : List (String × Bool) :=
   let workerProps : List (Property LanesTests.LeaseModel.W) :=
     Lanes.Db.Lease.invariants LanesTests.LeaseModel.view ++
     [ .sometimes "all 3 jobs are done in one run" fun w =>
-        (Lanes.Db.Lease.jobs LanesTests.LeaseModel.q LanesTests.LeaseModel.ref w.db).all
+        (Lanes.Db.Lease.jobs LanesTests.LeaseModel.q w.db).all
           (·.status == .done),
       .sometimes "a crash occurs during a run" fun w => w.faults.crashes < 2,
       .sometimes "an answer from the store is lost" fun w => w.faults.storeUnknowns < 2 ]

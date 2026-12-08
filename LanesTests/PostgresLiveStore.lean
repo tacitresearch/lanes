@@ -28,8 +28,8 @@ lanes_data structure PgSecretRow where
   table lanes_secrets key id
 
 lanes_data schema PgLiveDb where
-  notes : Int64 => PgNoteRow := lanes_notes
-  secrets : Int64 => PgSecretRow := lanes_secrets
+  notes : Rows lanes_notes
+  secrets : Rows lanes_secrets
 
 def notes : TableCodec Int64 (Int64 × String) where
   table := lanes_notes.table

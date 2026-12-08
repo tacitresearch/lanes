@@ -481,7 +481,7 @@ lanes_data structure MarkRow where
   table lanes_marks key id
 
 lanes_data schema MarksDb where
-  marks : Int64 => MarkRow := lanes_marks
+  marks : Rows lanes_marks
 
 def marks : Table := lanes_marks.table
 

@@ -25,8 +25,8 @@ lanes_data structure SecretRow where
   table secrets key id
 
 lanes_data schema LiveDb where
-  notes : Int64 => NoteRow := notes
-  secrets : Int64 => SecretRow := secrets
+  notes : Rows notes
+  secrets : Rows secrets
 
 def readQ (id : Int64) : QueryM LiveDb String (Option NoteRow) := LiveDb.notesRef.get id
 def peekQ (id : Int64) : QueryM LiveDb String (Option SecretRow) := LiveDb.secretsRef.get id

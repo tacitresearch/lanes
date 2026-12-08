@@ -35,7 +35,7 @@ lanes_data structure WebCounterRow where
   table counters key id
 
 lanes_data schema WebCounterDb where
-  counters : Int64 => WebCounterRow := counters
+  counters : Rows counters
 
 def incCounterTxn : TxnM WebCounterDb String Nat := do
   let cur := (← WebCounterDb.countersRef.get 0).map (·.n) |>.getD 0
@@ -178,7 +178,7 @@ lanes_data structure BankAcct where
   table accounts key id
 
 lanes_data schema BankDb where
-  accounts : Int64 => BankAcct := accounts
+  accounts : Rows accounts
 
 def getBalTxn (k : Nat) : TxnM BankDb String Nat := do
   return (← BankDb.accountsRef.get (Int64.ofNat k)).map (·.balance.toNatClampNeg) |>.getD 100
@@ -430,7 +430,7 @@ lanes_data structure UploadRow where
   table uploads key id
 
 lanes_data schema UploadDb where
-  uploads : Int64 => UploadRow := uploads
+  uploads : Rows uploads
 
 inductive UploadQ where
   | piece (head : ReqId) (bytes : ByteArray) (last : Bool)

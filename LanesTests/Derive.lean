@@ -249,8 +249,8 @@ lanes_data structure CacheRow where
   unlogged table cacheRows key key
 
 lanes_data schema EphemDb where
-  durable : Int64 => DurableRow := durableRows
-  cache : String => CacheRow := cacheRows
+  durable : Rows durableRows
+  cache : Rows cacheRows
 
 def shapes : List Shape :=
   [ .dot, .circle ⟨-3, 4, some "a/b é"⟩ 7, .path [] true,

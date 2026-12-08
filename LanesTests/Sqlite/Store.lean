@@ -518,7 +518,7 @@ lanes_data structure SqIdItem where
   table id_items key id
 
 lanes_data schema SqIdSchema where
-  items : Int64 => SqIdItem := id_items
+  items : Rows id_items
 
 /-- SQLite `DbM` lazy retry-memoized `freshId` (`CallFlow.takeId`) across `block` boundaries and `SQLITE_BUSY`. -/
 def freshIdAcrossRetries : IO (List (String × Bool)) := do

@@ -29,7 +29,7 @@ lanes_data structure FlagRow where
   table flags key name
 
 lanes_data schema StoreSchema where
-  counts : String => CountRow := counts
+  counts : Rows counts
 
 def addTxn : TxnM StoreSchema String Int64 := do
   let cur := (← StoreSchema.countsRef.get "n").map (·.value) |>.getD 0
@@ -170,7 +170,7 @@ lanes_data structure MemDbmRow where
   table mem_dbm_rows key name
 
 lanes_data schema MemDbmSchema where
-  rows : String => MemDbmRow := mem_dbm_rows
+  rows : Rows mem_dbm_rows
 
 def tallyAndWatch : IO (List (String × Bool)) := do
   let countsRef ← Counts.new

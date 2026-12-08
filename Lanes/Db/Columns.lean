@@ -45,6 +45,12 @@ structure TableCodec (K V : Type) where
 
 namespace TableCodec
 
+/-- The primary-key type `K` of a `TableCodec K V`. -/
+abbrev KeyType {K V : Type} (_ : TableCodec K V) : Type := K
+
+/-- The row type `V` of a `TableCodec K V`. -/
+abbrev RowType {K V : Type} (_ : TableCodec K V) : Type := V
+
 /-- Every row of the table that reads back is a value `P` admits. -/
 def Every {K V : Type} (t : TableCodec K V) (P : V → Prop) (db : Db) : Prop :=
   ∀ x ∈ db.rows t.table.name, ∀ a, t.ofRow x = some a → P a

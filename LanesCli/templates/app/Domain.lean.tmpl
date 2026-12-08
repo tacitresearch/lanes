@@ -19,7 +19,7 @@ lanes_data structure Count where
   table counts key name
 
 lanes_data schema CounterDb where
-  counts : String => Count := counts
+  counts : Rows counts
 
 inductive CounterError where
   | outOfBounds (current : Int64) (limit : Nat)

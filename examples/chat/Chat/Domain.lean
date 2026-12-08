@@ -13,7 +13,7 @@ lanes_data structure ChatLine where
   table lines key id
 
 lanes_data schema ChatDb where
-  lines : Int64 => ChatLine := lines
+  lines : Rows lines
 
 /-- Lines the page shows: the latest `shown_max`. -/
 def shown_max : Nat := 50
