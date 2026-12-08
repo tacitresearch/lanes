@@ -32,7 +32,7 @@ def natPayload : Payload Nat := .nat
 
 def claimDue (cfg : Jobs.Config) (now_ms : Int64) (limit : Nat) : TxnM JDb String (List (Job String)) := do
   let ids ← queue.listDueM now_ms limit
-  return (← ids.mapM (queue.claimM cfg · now_ms)).filterMap id
+  return (← ids.mapM (queue.claimM cfg (fun _ => pure ()) · now_ms)).filterMap id
 
 def outbox : KeyName := ⟨"outbox", by decide⟩
 
@@ -75,10 +75,10 @@ def transactionTests : List (String × Bool) :=
     let _ ← enq 1 "b" "mail b" 5
     let _ ← enq 2 "c" "mail c" 50
     let first ← claimDue cfg 20 10
-    let ok ← queue.finishWithM cfg (fun _ _ => pure ()) 1 1 21 .ok
-    let again ← queue.finishWithM cfg (fun _ _ => pure ()) 1 1 21 .ok
-    let retry ← queue.finishWithM cfg (fun _ _ => pure ()) 0 1 22 (.retry "busy")
-    let stale ← queue.finishWithM cfg (fun _ _ => pure ()) 0 1 23 .ok
+    let ok ← queue.finishWithM cfg (fun _ => pure ()) 1 1 21 .ok
+    let again ← queue.finishWithM cfg (fun _ => pure ()) 1 1 21 .ok
+    let retry ← queue.finishWithM cfg (fun _ => pure ()) 0 1 22 (.retry "busy")
+    let stale ← queue.finishWithM cfg (fun _ => pure ()) 0 1 23 .ok
     pure (first.map (fun (j : Job String) => j.id), ok, again, retry, stale))
   let spent := runTxn0 (do
     let _ ← enq 0 "a" "mail a" 0
@@ -89,30 +89,30 @@ def transactionTests : List (String × Bool) :=
   let recurring := runTxn0 (do
     let _ ← enq 0 "tick" "sweep" 0 (every_ms := 500)
     let _ ← claimDue cfg 0 10
-    let _ ← queue.finishWithM cfg (fun _ _ => pure ()) 0 1 7 .ok
+    let _ ← queue.finishWithM cfg (fun _ => pure ()) 0 1 7 .ok
     queue.findM "tick")
   let runs := runTxn0 (do
     let _ ← enq 0 "tick" "sweep" 0 (every_ms := 500)
-    let first ← queue.claimM cfg 0 0
-    let _ ← queue.finishWithM cfg (fun _ _ => pure ()) 0 1 7 (.retry "busy")
-    let retry ← queue.claimM cfg 0 2000
-    let _ ← queue.finishWithM cfg (fun _ _ => pure ()) 0 3 2001 .ok
-    let next ← queue.claimM cfg 0 3000
+    let first ← queue.claimM cfg (fun _ => pure ()) 0 0
+    let _ ← queue.finishWithM cfg (fun _ => pure ()) 0 1 7 (.retry "busy")
+    let retry ← queue.claimM cfg (fun _ => pure ()) 0 2000
+    let _ ← queue.finishWithM cfg (fun _ => pure ()) 0 3 2001 .ok
+    let next ← queue.claimM cfg (fun _ => pure ()) 0 3000
     pure ([first, retry, next].map fun (j : Option (Job String)) => j.map Job.run))
   let cancelled := runTxn0 (do
     let _ ← enq 0 "a" "mail a" 0
     let first ← claimDue cfg 0 10
-    let c ← queue.cancelM "a"
-    let late ← queue.finishWithM cfg (fun _ _ => pure ()) 0 1 5 .ok
+    let c ← queue.cancelM (fun _ => pure ()) "a"
+    let late ← queue.finishWithM cfg (fun _ => pure ()) 0 1 5 .ok
     let next ← claimDue cfg 10000 10
     pure (first.length, c, late, next.length))
   let twoWorkers := runTxn0 (do
     let _ ← enq 0 "a" "mail a" 0
     let listedByOne ← queue.listDueM 5 10
     let listedByOther ← queue.listDueM 6 10
-    let one ← queue.claimM cfg 0 5
-    let other ← queue.claimM cfg 0 6
-    let afterLease ← queue.claimM cfg 0 105
+    let one ← queue.claimM cfg (fun _ => pure ()) 0 5
+    let other ← queue.claimM cfg (fun _ => pure ()) 0 6
+    let afterLease ← queue.claimM cfg (fun _ => pure ()) 0 105
     let lease (j : Option (Job String)) := j.map Job.lease
     pure (listedByOne, listedByOther, lease one, lease other, lease afterLease))
   let keysRef : TableRef OnceJobsDb String Keys.KeyEntry :=
@@ -146,7 +146,7 @@ def transactionTests : List (String × Bool) :=
       | .ok (r, _) => r == ([0], [0], some 1, none, some 2)
       | .error _ => false),
     ("jobs: a claim of an id the table does not hold answers none",
-      match runTxn0 (queue.claimM cfg 7 5) with
+      match runTxn0 (queue.claimM cfg (fun _ => pure ()) 7 5) with
       | .ok (none, db) => db == start
       | _ => false),
     ("jobs: a job whose attempts are spent is failed by the next claim",
@@ -181,12 +181,12 @@ def transactionTests : List (String × Bool) :=
     ("jobs: created_at_ms is recorded on enqueue and preserved across claim, finish, and cancel",
       let res := runTxn0 (do
         let _ ← enq 0 "k" "work" 10 (every_ms := 500) (created_at_ms := 12345)
-        let j1 ← queue.claimM cfg 0 10
-        let _ ← queue.finishWithM cfg (fun _ _ => pure ()) 0 1 11 (.retry "busy")
-        let j2 ← queue.claimM cfg 0 5000
-        let _ ← queue.finishWithM cfg (fun _ _ => pure ()) 0 3 5001 .ok
+        let j1 ← queue.claimM cfg (fun _ => pure ()) 0 10
+        let _ ← queue.finishWithM cfg (fun _ => pure ()) 0 1 11 (.retry "busy")
+        let j2 ← queue.claimM cfg (fun _ => pure ()) 0 5000
+        let _ ← queue.finishWithM cfg (fun _ => pure ()) 0 3 5001 .ok
         let j3 ← queue.findM "k"
-        let _ ← queue.cancelM "k"
+        let _ ← queue.cancelM (fun _ => pure ()) "k"
         let j4 ← queue.findM "k"
         pure ([j1, j2, j3, j4].map fun (j : Option (Job String)) => j.map Job.created_at_ms))
       match res with
@@ -290,7 +290,7 @@ def onPostgres : IO (List (String × Bool)) := do
     let seen ← performed.modifyGet fun l => ((l.countP (·.2 == call.work)), l ++ [(call.run, call.work)])
     return .answer (call.work != "flaky" || seen ≥ 1)
   let worker ← (Db.Worker.start liveConfig.jobs
-    (Lease.program liveQueue liveConfig fun _ _ => pure ()) (db.store LiveDb String) perform
+    (Lease.program liveQueue liveConfig fun _ => pure ()) (db.store LiveDb String) perform
     (poll_ms := 50)).block
   let mut jobs : List (Job String) := []
   for _ in [0:100] do
@@ -340,7 +340,7 @@ def stopLeavesAttempts : IO (List (String × Bool)) := do
       Std.Async.sleep 10
     return .answer true
   let worker ← (Db.Worker.start liveConfig.jobs
-    (Lease.program liveQueue liveConfig fun _ _ => pure ()) (onMemory mem) perform
+    (Lease.program liveQueue liveConfig fun _ => pure ()) (onMemory mem) perform
     (poll_ms := 60000)).block
   for _ in [0:250] do
     if ← started.isResolved then break
@@ -376,11 +376,11 @@ def finishConflictRetried : IO (List (String × Bool)) := do
     attempts.modify (· + 1)
     return .answer true
   -- The lease outlasts the test, so only the finish sent again can end the job.
-  let cfg : Lease.Config Bool := { liveConfig with jobs := { liveConfig.jobs with lease_ms := 600000 } }
+  let cfg : Lease.Config Bool := { liveConfig with jobs := { liveConfig.jobs with lease_ms := 600000 }, attempt_lt_lease := by decide }
   let finishes ← IO.mkRef 0
   let failFirst (kind : String) : BaseIO Bool :=
     if kind == "jobs.finish" then finishes.modifyGet fun n => (n == 0, n + 1) else pure false
-  let worker ← (Db.Worker.start cfg.jobs (Lease.program liveQueue cfg fun _ _ => pure ())
+  let worker ← (Db.Worker.start cfg.jobs (Lease.program liveQueue cfg fun _ => pure ())
     (onMemory mem failFirst) perform (poll_ms := 20)).block
   let status : IO (Option Status) := do
     match ← ((mem.store _ _).query "query" (liveQueue.findM (E := String) "kept")).block with
@@ -430,28 +430,27 @@ def sagaJobsRef : TableRef SagaDb Int64 JobRow where
 
 def sagaQueue : Queue SagaDb String := { ref := sagaJobsRef, payload }
 
-def onFinishAtomicSaga : IO (List (String × Bool)) := do
+def onEndAtomicSaga : IO (List (String × Bool)) := do
   let mem ← Db.Memory.Database.new
   let .ok () ← mem.declareSchema [liveQueue.table, saga_orders.table]
-    | return [("jobs worker onFinish: declares schema", false)]
+    | return [("jobs worker onEnd: declares schema", false)]
   let enqueueOrder (orderId work : String) : TxnM SagaDb String Unit := do
     discard <| sagaOrdersRef.upsert { id := orderId, state := "charging" }
     discard <| sagaQueue.enqueueM orderId work 0
   discard <| ((mem.store _ _).txn "txn" (enqueueOrder "ord-ok" "charge-ok")).block
   discard <| ((mem.store _ _).txn "txn" (enqueueOrder "ord-abort" "charge-abort")).block
-  let onFinish (job : Job String) (v : Verdict) : TxnM SagaDb String Unit := do
-    match v with
-    | .ok =>
+  let onEnd : Ending String → TxnM SagaDb String Unit
+    | .done job =>
       if job.work == "charge-abort" then
         DbM.abort "simulated saga constraint failure"
       else
         discard <| sagaOrdersRef.upsert { id := job.key, state := "paid" }
-    | .retry _ | .fatal _ => pure ()
+    | .failed _ | .cancelled _ | .unreadable _ => pure ()
   let ranCount ← IO.mkRef 0
   let perform (_ : Lease.Call String) (_ : Nat) : Async (Rpc.Reply Bool) := do
     ranCount.modify (· + 1)
     return .answer true
-  let worker ← (Db.Worker.start liveConfig.jobs (Lease.program sagaQueue liveConfig onFinish)
+  let worker ← (Db.Worker.start liveConfig.jobs (Lease.program sagaQueue liveConfig onEnd)
     (onMemory mem) perform (poll_ms := 30)).block
   for _ in [0:100] do
     if (← ranCount.get) ≥ 2 then break
@@ -469,10 +468,10 @@ def onFinishAtomicSaga : IO (List (String × Bool)) := do
       jOk.status == .done && jAb.status == .pending && oOk.state == "paid" && oAb.state == "charging"
     | _ => false
   return [
-    ("jobs worker: atomic onFinish commits domain update with job .done and rolls back job on abort",
+    ("jobs worker: atomic onEnd commits domain update with job .done and rolls back job on abort",
       atomicOk) ]
 
 def live : IO (List (String × Bool)) := do
-  return (← overHttp.block) ++ (← stopLeavesAttempts) ++ (← finishConflictRetried) ++ (← onFinishAtomicSaga) ++ (← onPostgres)
+  return (← overHttp.block) ++ (← stopLeavesAttempts) ++ (← finishConflictRetried) ++ (← onEndAtomicSaga) ++ (← onPostgres)
 
 end LanesTests.Worker

@@ -279,7 +279,7 @@ def testJobsHardening : Bool :=
       status := Jobs.Status.pending.code, attempts := 0, lease := 0,
       every_ms := 0, note := "", created_at_ms := 0, runs := 0 }
   let dbPoison : LanesTests.Standalone.JobsDb "email_jobs" := { jobs := TableMap.empty.upsert 99 corruptRow }
-  let poisonOk := match runJ (emailQueue.claimM {} 99 10) dbPoison with
+  let poisonOk := match runJ (emailQueue.claimM {} (fun _ => Pure.pure ()) 99 10) dbPoison with
     | .ok (none, db', _) =>
       match db'.jobs.get 99 with
       | some r => r.status == Jobs.Status.failed.code && r.note == "unreadable job payload"
@@ -290,8 +290,8 @@ def testJobsHardening : Bool :=
   let dbBatch : LanesTests.Standalone.JobsDb "email_jobs" :=
     { jobs := (TableMap.empty.upsert 10 (emailQueue.encodeJobRow validJob)).upsert 99 corruptRow }
   let isolateOk := match runJ (do
-      let bad ← emailQueue.finishWithM {} (fun _ _ => Pure.pure ()) 99 0 50 .ok
-      let good ← emailQueue.finishWithM {} (fun _ _ => Pure.pure ()) 10 1 50 .ok
+      let bad ← emailQueue.finishWithM {} (fun _ => Pure.pure ()) 99 0 50 .ok
+      let good ← emailQueue.finishWithM {} (fun _ => Pure.pure ()) 10 1 50 .ok
       return [bad, good]) dbBatch with
     | .ok ([false, true], db', _) =>
       match (db'.jobs.entries.map (·.2)).filterMap emailQueue.decodeJobRow with
@@ -690,26 +690,26 @@ def testJobsDbM : Bool :=
       { id := 999, key := "bad", work := "{not-json", due_ms := 0,
         status := Jobs.Status.pending.code, attempts := 0, lease := 0 }
     let dbPoison := mailRef.setMap db1 ((mailRef.getMap db1).upsert 999 poisonRow)
-    let poisonOk := match (mailQueue.claimM (E := String) cfg 999 25).run m ids 0 dbPoison with
+    let poisonOk := match (mailQueue.claimM (E := String) cfg (fun _ => Pure.pure ()) 999 25).run m ids 0 dbPoison with
       | .ok (none, dbP', _) =>
         match (mailRef.getMap dbP').get 999 with
         | some r => r.status == Jobs.Status.failed.code && r.note == "unreadable job payload"
         | none => false
       | _ => false
     -- Claim 100, then verify finishWithM rolls back cleanly when onFinish aborts, and commits on ok
-    let claimFinishOk := match (mailQueue.claimM (E := String) cfg 100 25).run m ids 0 db1 with
+    let claimFinishOk := match (mailQueue.claimM (E := String) cfg (fun _ => Pure.pure ()) 100 25).run m ids 0 db1 with
       | .ok (some j100, dbClaimed, _) =>
-        let abortHook : Jobs.Job MailJob → Jobs.Verdict → TxnM (LanesTests.Standalone.JobsDb "mail_jobs") String Unit :=
-          fun _ _ => .abort "saga rollback"
+        let abortHook : Jobs.Ending MailJob → TxnM (LanesTests.Standalone.JobsDb "mail_jobs") String Unit :=
+          fun _ => .abort "saga rollback"
         let rolledBack := match (mailQueue.finishWithM cfg abortHook j100.id j100.lease 30 .ok).run m ids 0 dbClaimed with
           | .error "saga rollback" => true
           | _ => false
         let finished := match (do
-            let counted ← mailQueue.finishWithM (E := String) cfg (fun _ _ => Pure.pure ()) j100.id j100.lease 30 .ok
-            let absent ← mailQueue.finishWithM cfg (fun _ _ => Pure.pure ()) 999 0 30 .ok
+            let counted ← mailQueue.finishWithM (E := String) cfg (fun _ => Pure.pure ()) j100.id j100.lease 30 .ok
+            let absent ← mailQueue.finishWithM cfg (fun _ => Pure.pure ()) 999 0 30 .ok
             return [counted, absent] : TxnM _ String _).run m ids 0 dbClaimed with
           | .ok ([true, false], dbDone, _) =>
-            let cancelled := match (mailQueue.cancelM (E := String) "k2").run m ids 0 dbDone with
+            let cancelled := match (mailQueue.cancelM (E := String) (fun _ => Pure.pure ()) "k2").run m ids 0 dbDone with
               | .ok (true, dbCan, _) =>
                 match (mailQueue.pruneTerminalBeforeM (E := String) 200).run m ids 0 dbCan with
                 | .ok (2, dbPruned, _) => (mailRef.getMap dbPruned).size == 0
@@ -720,7 +720,7 @@ def testJobsDbM : Bool :=
         j100.lease == 1 && rolledBack && finished
       | _ => false
     -- Saturating lease arithmetic near Int64.maxValue never wraps negative
-    let satOk := match (mailQueue.claimM (E := String) cfg 100 (Int64.maxValue - 5)).run m ids 0 db1 with
+    let satOk := match (mailQueue.claimM (E := String) cfg (fun _ => Pure.pure ()) 100 (Int64.maxValue - 5)).run m ids 0 db1 with
       | .ok (some jSat, _, _) => jSat.due_ms == Int64.maxValue
       | _ => false
     enqOk && dueOk && findOk && poisonOk && claimFinishOk && satOk
@@ -880,6 +880,7 @@ def live : IO (List (String × Bool)) := do
     | return [("jobs worker DbM: declareSchema", false)]
   let cfg : Db.Lease.Config Bool := {
     jobs := { attempts_max := 2, lease_ms := 5000, batch_max := 4 }
+    attempt_ms := 4000
     classify := fun
       | true => .ok
       | false => .retry "retry" }
@@ -897,7 +898,7 @@ def live : IO (List (String × Bool)) := do
     return .answer true
   let t0 ← IO.monoMsNow
   let .ok worker ← IO.wait (← (Db.Worker.start cfg.jobs
-      (Db.Lease.program mailQueue cfg fun _ _ => return ()) (mem.store _ String) perform
+      (Db.Lease.program mailQueue cfg fun _ => return ()) (mem.store _ String) perform
       (poll_ms := 1000)).asTask)
     | return [("jobs worker DbM: starts worker", false)]
   let finishedInTime ← do

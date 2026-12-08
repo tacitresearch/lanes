@@ -39,6 +39,10 @@ The transactions:
   to an older attempt, or a second answer to this one, changes nothing.
 - `cancelM` stops a job that has not ended.
 
+Claims, finishes and cancels write a job through `writeM`, which tells the hook `onEnd` of every
+job that ends, in the transaction that ends it (`Ending`): done, failed, cancelled, or a row
+whose work does not read.
+
 Each decision is a pure function of the job (`Config.claimed`, `Config.finished`); the
 transactions only read and write rows, and the worker (`Lanes/Db/Lease.lean`) only carries
 them. Every limit is in `Config`.
@@ -515,6 +519,25 @@ def colStatus {t : TableCodec Int64 JobRow} (layout : Layout t) : ColOf t Int64 
 
 end JobRow
 
+/-- How a job ended, as a hook is told in the transaction that ends it. -/
+inductive Ending (W : Type) where
+  | done (job : Job W)
+  /-- By a fatal answer, a retry with no attempts left, a claim that found the attempts spent, or a
+  schedule whose runs reached their limit. -/
+  | failed (job : Job W)
+  | cancelled (job : Job W)
+  /-- A row whose work or status does not read, failed by a claim or cancelled. -/
+  | unreadable (row : JobRow)
+  deriving DecidableEq, Repr
+
+/-- The ending of a job as written, if it ended. -/
+def Ending.of? {W : Type} (j : Job W) : Option (Ending W) :=
+  match j.status with
+  | .pending => none
+  | .done => some (.done j)
+  | .failed => some (.failed j)
+  | .cancelled => some (.cancelled j)
+
 /-- A jobs table bound to its `TableRef` and payload codec, with its column layout proved once. -/
 structure Queue (Db W : Type) [Tables Db] where
   ref : TableRef Db Int64 JobRow
@@ -615,10 +638,35 @@ def listDueM {E : Type} {eff : Effect} (now_ms : Int64) (limit : Nat) :
     colDue.asc (min limit Scan.limit_max)
   return rows.map (·.id)
 
-/-- Single safe `DbM` claim: uses saturating `Int64` lease arithmetic (`claimed`), dead-letters
-unreadable poison-pill rows as `.failed` instead of aborting or starving the queue, and falls back
-to an empty note if a legacy row is near `Table.rowBytes_max`. -/
-def claimM {E : Type} (cfg : Config) (id now_ms : Int64) : TxnM Db E (Option (Job W)) := do
+/-- The row as written: itself, or without its note when only that fits the table. -/
+def fit (r : JobRow) : Option JobRow :=
+  if q.table.admits (JobRow.toRow r) then some r
+  else if q.table.admits (JobRow.toRow { r with note := "" }) then some { r with note := "" }
+  else none
+
+/-- The ending of the job a row holds, if it ended. -/
+def ending? (r : JobRow) : Option (Ending W) :=
+  match q.decodeJobRow r with
+  | some j => Ending.of? j
+  | none => if r.status = Status.pending.code then none else some (.unreadable r)
+
+/-- Write `r` over the row of its id, cut to fit, and tell `onEnd` in the same transaction if its
+job ended: the row written, if one was. Every transaction that changes a job writes through it. -/
+def writeM {E : Type} (onEnd : Ending W → TxnM Db E Unit) (r : JobRow) : TxnM Db E (Option JobRow) :=
+  match q.fit r with
+  | none => pure none
+  | some rf => do
+    if ← q.ref.replace rf then
+      match q.ending? rf with
+      | some e => onEnd e
+      | none => pure ()
+      pure (some rf)
+    else pure none
+
+/-- Claim the job `id` at `now_ms`: lease it (`Config.claimed`), or fail it if its attempts are
+spent. A row whose work does not read is failed. -/
+def claimM {E : Type} (cfg : Config) (onEnd : Ending W → TxnM Db E Unit) (id now_ms : Int64) :
+    TxnM Db E (Option (Job W)) := do
   match ← q.ref.get id with
   | none => pure none
   | some raw =>
@@ -626,37 +674,23 @@ def claimM {E : Type} (cfg : Config) (id now_ms : Int64) : TxnM Db E (Option (Jo
     | some j =>
       if j.status = .pending ∧ j.due_ms ≤ now_ms then
         let j' := cfg.claimed now_ms j
-        let r' := q.encodeJobRow j'
-        if q.table.admits (JobRow.toRow r') then
-          q.ref.replace_ r'
-          pure (if j'.status = .pending then some j' else none)
-        else
-          let j'' := { j' with note := "" }
-          let r'' := q.encodeJobRow j''
-          if q.table.admits (JobRow.toRow r'') then
-            q.ref.replace_ r''
-            pure (if j''.status = .pending then some j'' else none)
-          else pure none
+        match ← q.writeM onEnd (q.encodeJobRow j') with
+        | some rf =>
+          let jw := { j' with note := rf.note }
+          pure (if jw.status = .pending then some jw else none)
+        | none => pure none
       else pure none
     | none =>
-      if raw.status = Status.pending.code ∧ raw.due_ms ≤ now_ms then
+      if raw.status = Status.pending.code ∧ raw.due_ms ≤ now_ms then do
         let dl := { raw with status := Status.failed.code, lease := raw.lease + 1,
                              note := cfg.clean "unreadable job payload" }
-        if q.table.admits (JobRow.toRow dl) then
-          q.ref.replace_ dl
-        else
-          let dlBare := { dl with note := "" }
-          if q.table.admits (JobRow.toRow dlBare) then
-            q.ref.replace_ dlBare
+        let _ ← q.writeM onEnd dl
         pure none
       else pure none
 
-/-- Single safe `DbM` finish with an atomic `onFinish` hook: uses saturating `Int64` backoff/period
-arithmetic (`finished`), isolates corrupt or oversize rows without aborting the batch, and
-runs `onFinish j v` atomically in the same `SERIALIZABLE` transaction (if `onFinish` aborts, the
-job row update rolls back too). -/
-def finishWithM {E : Type} (cfg : Config)
-    (onFinish : Job W → Verdict → TxnM Db E Unit)
+/-- Record the verdict `v` on the attempt `lease` of job `id` (`Config.finished`): whether it
+counted. -/
+def finishWithM {E : Type} (cfg : Config) (onEnd : Ending W → TxnM Db E Unit)
     (id lease now_ms : Int64) (v : Verdict) : TxnM Db E Bool := do
   match ← q.ref.get id with
   | none => pure false
@@ -665,19 +699,7 @@ def finishWithM {E : Type} (cfg : Config)
     | none => pure false
     | some j =>
       if j.status = .pending ∧ j.lease = lease then
-        let j' := cfg.finished now_ms j v
-        let r' := q.encodeJobRow j'
-        let chosen? : Option JobRow :=
-          if q.table.admits (JobRow.toRow r') then some r'
-          else
-            let r'' := q.encodeJobRow { j' with note := "" }
-            if q.table.admits (JobRow.toRow r'') then some r'' else none
-        match chosen? with
-        | some rf =>
-          let ok ← q.ref.replace rf
-          if ok then onFinish j v
-          pure ok
-        | none => pure false
+        return (← q.writeM onEnd (q.encodeJobRow (cfg.finished now_ms j v))).isSome
       else pure false
 
 /-- Prune all terminal jobs (`.done`, `.failed`, `.cancelled`, including dead-lettered poison-pill
@@ -688,11 +710,11 @@ def pruneTerminalBeforeM {E : Type} (cutoff_ms : Int64) : TxnM Db E Nat :=
   q.ref.deleteWhereCount ((colSt.ne Status.pending.code).and (colDue.lt cutoff_ms))
 
 /-- Cancel the pending job under `key`, if any. -/
-def cancelM {E : Type} (key : String) : TxnM Db E Bool := do
+def cancelM {E : Type} (onEnd : Ending W → TxnM Db E Unit) (key : String) : TxnM Db E Bool := do
   match ← q.ref.scanWhere ((JobRow.colKey q.layout).eq key) .pk 1 with
   | r :: _ =>
     if r.status = Status.pending.code then
-      q.ref.replace { r with status := Status.cancelled.code, lease := r.lease + 1 }
+      return (← q.writeM onEnd { r with status := Status.cancelled.code, lease := r.lease + 1 }).isSome
     else pure false
   | [] => pure false
 
