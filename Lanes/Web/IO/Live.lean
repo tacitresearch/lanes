@@ -259,20 +259,27 @@ so any replica sharing `Auth.Keys` can serve `GET /_lanes/live` with zero shared
     let some verified := verifySubWatches r.keys now_s session maxTokBytes ws
       | return SubResponse.toHttpResponse 403 (.err "denied" "a token does not verify")
     let now ← IO.monoMsNow
+    let prevStreams ← r.streams.get
     let (lookup0, snap0) ← r.streams.modifyGet (·.upsertSub r.opts.cfg.watches_per_conn_max r.opts.token_s now now_s handle session verified)
-    let (lookup, snap?) ← match lookup0 with
+    let (lookup, snap?, rollbackStreams) ← match lookup0 with
       | .missing =>
         maybeHydrateFromCookie handle
-        r.streams.modifyGet (·.upsertSub r.opts.cfg.watches_per_conn_max r.opts.token_s now now_s handle session verified)
-      | .revoked _ | .mismatch | .limit | .ok _ _ => pure (lookup0, snap0)
+        let hydratedStreams ← r.streams.get
+        let (l, s) ← r.streams.modifyGet (·.upsertSub r.opts.cfg.watches_per_conn_max r.opts.token_s now now_s handle session verified)
+        pure (l, s, hydratedStreams)
+      | .revoked _ | .mismatch | .limit | .ok _ _ => pure (lookup0, snap0, prevStreams)
     match lookup.asExcept with
     | .error (evicted?, resp) =>
       if let some c := evicted? then r.newConns.modify (·.erase c); r.deferGone c
       return resp
     | .ok (c, count) =>
+      let mut sentIds : List Nat := []
       for (id, w, _) in verified do
         unless ← r.inbox.trySend (.watch c id w.spans w.version) do
+          for sid in sentIds do discard <| r.inbox.trySend (.unwatch c sid)
+          r.streams.set rollbackStreams
           return SubResponse.toHttpResponse 503 (.err "busy" "inbox_max")
+        sentIds := id :: sentIds
       let (tok?, cookie?) := match snap? with
         | some (sub, exp) => mintSubToken r now_s exp sub session
         | none => (none, none)

@@ -460,6 +460,23 @@ def dbmLive (cfg : Client.Config) : Async (List (String × Bool)) := do
   let freshRefillOk :=
     (match fiveRes with | .ok xs => xs.length == 5 && xs.eraseDups.length == 5 && xs.all (0 < ·) | _ => false)
     && (match noSrcRes with | .failed why => why.describe.contains "Postgres.Typed.Source" | _ => false)
+  -- 7b. Concurrent ID-block allocation: 8 tasks x 10 freshIds on block=4 yields 80 distinct positive IDs
+  let srcConc ← Typed.Source.new { name := "test_widgets_ids_conc", block := 4 }
+  discard <| pool.withSession 10000 fun s => do
+    discard <| s.exec (.statement { sql := "DROP SEQUENCE IF EXISTS test_widgets_ids_conc" })
+    discard <| s.exec (.statement { sql := "CREATE SEQUENCE test_widgets_ids_conc AS bigint INCREMENT BY 4 MINVALUE 1 NO CYCLE" })
+  let tenIdsTxn : TxnM WidgetDb String (List Int64) := do
+    let mut out : List Int64 := []
+    for _ in [0:10] do
+      let id ← DbM.freshId
+      out := id :: out
+    return out
+  let idTasks ← (List.range 8).mapM fun _ =>
+    (Typed.runDbM pool (some srcConc) none "idConc" {} 10000 tenIdsTxn).asTask
+  let idOuts ← idTasks.mapM fun t => Std.Async.await t
+  let allConcIds := idOuts.foldl (init := []) fun acc o => match o with | .ok xs => acc ++ xs | _ => acc
+  let freshConcOk := idOuts.all (fun o => o matches .ok _)
+    && allConcIds.length == 80 && allConcIds.eraseDups.length == 80 && allConcIds.all (0 < ·)
   -- 8. Strict process-wide Budget (`Pool.Config.max = 2`) under 4 concurrent queries.
   let maxSeen ← IO.mkRef 0
   let slowQ : RawQuery WidgetDb String Int64 :=
@@ -491,6 +508,8 @@ def dbmLive (cfg : Client.Config) : Async (List (String × Bool)) := do
       rawOk),
     ("postgres dbm: freshId refills across block boundaries with Pool.Config.max=1 without deadlock and fails closed when source=none",
       freshRefillOk),
+    ("postgres dbm: concurrent freshId calls across block boundaries produce distinct positive IDs",
+      freshConcOk),
     ("postgres dbm: unified Pool Budget strictly caps concurrent connections at Pool.Config.max",
       budgetOk) ]
 

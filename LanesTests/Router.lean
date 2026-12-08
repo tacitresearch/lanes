@@ -1245,6 +1245,13 @@ def liveTests : IO (List (String × Bool)) := Lanes.block do
         && liveCorsEdgeDeny.status == 303
         && liveCorsEdgeDeny.header? "access-control-allow-origin" == some "https://app.example"),
     ("cores: Bridge.prepare runs exactly once per request (#698)",
-      prepBody == "prep=1") ] ++ oauthTests
+      prepBody == "prep=1"),
+    ("router: RateLimitPolicy.forCore divides rate 1/N via period_ms * cores and floors non-zero burst/maxKeys at 1",
+      let rl : RateLimitPolicy := { config := { bucket := { burst := 16, count := 4, period_ms := 1000 }, maxKeys := 100, sweep_ms := 5000 } }
+      let c8 := rl.forCore 8
+      let rlSmall : RateLimitPolicy := { config := { bucket := { burst := 2, count := 1, period_ms := 1000 }, maxKeys := 3, sweep_ms := 5000 } }
+      let s8 := rlSmall.forCore 8
+      c8.config.bucket.burst == 2 && c8.config.bucket.count == 4 && c8.config.bucket.period_ms == 8000 && c8.config.maxKeys == 12
+        && s8.config.bucket.burst == 1 && s8.config.bucket.count == 1 && s8.config.bucket.period_ms == 8000 && s8.config.maxKeys == 1) ] ++ oauthTests
 
 end LanesTests.Router

@@ -1021,7 +1021,7 @@ structure Pool where
   budget : Budget
   resolvers : ResolverTable
   private closed : IO.Ref Bool
-  private bg : Std.Mutex (Option PoolRuntime)
+  private bg : Std.Mutex (Option PoolRuntime × Nat)
 
 namespace Pool
 
@@ -1032,24 +1032,26 @@ def new (cfg : Client.Config) (policy : Lanes.Pool.Config := {}) : BaseIO Pool :
     budget := ← Budget.new policy.max
     resolvers := ← IO.mkRef (0, {})
     closed := ← IO.mkRef false
-    bg := ← Std.Mutex.new none }
+    bg := ← Std.Mutex.new (none, 0) }
 
 /-- Total open + opening connections across all HTTP cores and `BgLoop` sharing this pool's budget. -/
 def openConnections (p : Pool) : BaseIO Nat := p.budget.opened
 
 private def ensureBg (p : Pool) : IO (Option PoolRuntime) := do
   if ← p.closed.get then return none
-  if let some pr ← p.bg.atomically get then return some pr
+  let (cur?, _) ← p.bg.atomically get
+  if let some pr := cur? then return some pr
   let trusted ← loadTrusted p.cfg
   let hosts ← HostBook.acquire p.resolvers p.cfg
   let (rt, pid) ← acquireBgLoop
   let (chosen, duplicate) ← p.bg.atomically do
     if ← p.closed.get then return (none, true)
-    match ← get with
+    let (pr?, out) ← get
+    match pr? with
     | some pr => return (some pr, true)
     | none =>
       let fresh : PoolRuntime := { rt, pid }
-      set (some fresh)
+      set (some fresh, out)
       return (some fresh, false)
   if duplicate then
     hosts.release; releaseBgLoop
@@ -1062,14 +1064,41 @@ def checkout (p : Pool) (deadline_ms : Nat) : Async (Except Lanes.Pool.Refusal (
   let pr? ← match ← (p.ensureBg).toBaseIO with
     | .ok pr => pure pr
     | .error _ => return .error .unavailable
-  let some pr := pr? | return .error .unavailable
+  let some _ := pr? | return .error .unavailable
+  let taken? ← p.bg.atomically do
+    if ← p.closed.get then return none
+    let (cur?, out) ← get
+    match cur? with
+    | some pr => set (some pr, out + 1); return some pr
+    | none => return none
+  let some pr := taken? | return .error .unavailable
   let prom ← IO.Promise.new
   bgSend pr.rt (.poolCheckout pr.pid deadline_ms prom)
-  awaitPromise prom (.error .unavailable)
+  let res ← awaitPromise prom (.error .unavailable)
+  match res with
+  | .ok pair => return .ok pair
+  | .error why =>
+    let release ← p.bg.atomically do
+      let (cur?, out) ← get
+      let out' := out - 1
+      if (← p.closed.get) && out' == 0 then
+        set ((none : Option PoolRuntime), 0); return cur?.isSome
+      else
+        set (cur?, out'); return false
+    if release then releaseBgLoop
+    return .error why
 
 def checkin (p : Pool) (conn : Nat) (_s : Session) : Async Unit := do
-  if let some pr ← p.bg.atomically get then
+  let (pr?, release) ← p.bg.atomically do
+    let (cur?, out) ← get
+    let out' := out - 1
+    if (← p.closed.get) && out' == 0 then
+      set ((none : Option PoolRuntime), 0); return (cur?, cur?.isSome)
+    else
+      set (cur?, out'); return (cur?, false)
+  if let some pr := pr? then
     bgSend pr.rt (.poolCheckin pr.pid conn)
+  if release then releaseBgLoop
 
 def withSession {α : Type} (p : Pool) (deadline_ms : Nat) (work : Session → Async α) :
     Async (Except Lanes.Pool.Refusal α) := do
@@ -1082,12 +1111,18 @@ def withSession {α : Type} (p : Pool) (deadline_ms : Nat) (work : Session → A
 def close (p : Pool) : Async Unit := do
   p.closed.set true
   let pr? ← p.bg.atomically do
-    let cur ← get; set (none : Option PoolRuntime); return cur
+    let (cur?, _) ← get; return cur?
   if let some pr := pr? then
     let done ← IO.Promise.new
     bgSend pr.rt (.poolClose pr.pid done)
     awaitPromise done ()
-    releaseBgLoop
+    let release ← p.bg.atomically do
+      let (cur?, out) ← get
+      if out == 0 then
+        set ((none : Option PoolRuntime), 0); return cur?.isSome
+      else
+        return false
+    if release then releaseBgLoop
 
 end Pool
 

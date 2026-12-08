@@ -398,18 +398,16 @@ private def step (core : Core α up) (socket : UInt32) (line : Line) (event : Co
       let request := { request with arrived_ms := ← core.wall_ms.get, peerAddr := peer }
       let who : Who := { handle, seq, kind := .head }
       let wants := up.wants request
-      let observed ← core.ops.observe request fun response =>
-        core.todo (.answer who response)
+      let upgradingRef ← IO.mkRef (none : Option ReqId)
+      let observed ← core.ops.observe request fun response => do
+        let upId ← upgradingRef.get
+        core.todo (.answer { who with upgrading := upId } response)
       let deliverAnswer : ReqId → Response → BaseIO Unit := fun id response => do
         if wants && response.status == 101 then
           core.protos.modify (·.insert id { state := up.start (← core.now_ms.get) request response, handle })
           core.publish
-          -- Also record access log/metrics for the 101 upgrade before handing to Conn.
-          let observedUp ← core.ops.observe request fun r =>
-            core.todo (.answer { who with upgrading := some id } r)
-          observedUp response
-        else
-          observed response
+          upgradingRef.set (some id)
+        observed response
       let id ← core.enterAs request deliverAnswer
       heads := heads.after conn.written id (.enter seq request)
       if wants then proto := some id
