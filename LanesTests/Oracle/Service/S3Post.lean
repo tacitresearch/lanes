@@ -162,7 +162,7 @@ def setKey (key : String) (fields : List (String × String)) : List (String × S
 
 def exercise (b : Bucket) : Async (List (String × Bool) × List Json) := do
   let made ← createBucket b
-  unless (made.map (·.status)) == some 200 do
+  unless (made.map (·.status)).toOption == some 200 do
     return ([("s3 post on moto: the bucket is made", false)], [])
   let t ← S3.now
   let twenty := "twenty bytes of text".toUTF8

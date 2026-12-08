@@ -10,8 +10,8 @@ public import Lanes.Lib.Net.Url
 public import Lanes.Lib.Pool
 
 /-!
-Pure HTTP client data types: `Call`, `Scheme` (from `Proxy`), `Config`, `EndpointKey`, and
-`PoolConfig`. Kept free of IO so pure service clients such as `Lanes.Services.S3.Basic` do not
+Pure HTTP client data types: `Call`, `Scheme` (from `Proxy`), `Failure`, `Config`, `EndpointKey`,
+and `PoolConfig`. Kept free of IO so pure service clients such as `Lanes.Services.S3.Basic` do not
 import trusted IO modules.
 -/
 
@@ -71,6 +71,47 @@ def Call.keyed (key : String) (call : Call) (header := "Idempotency-Key") : Call
   if (headerValue? call.request.headers header).isSome then call
   else { call with request := { call.request with
     headers := call.request.headers ++ [(header, key)] } }
+
+/-- Why a call has no response. -/
+inductive Failure where
+  /-- The request, or the proxy's `CONNECT`, cannot be written. -/
+  | unwritable
+  | noAddress (host : String)
+  /-- The connection to the server, or to the proxy, could not be made. -/
+  | connect (reason : String)
+  /-- The proxy answered `CONNECT` with a status other than 2xx. -/
+  | proxyRejected (status : Nat)
+  /-- The proxy's answer to `CONNECT` was malformed or missing. -/
+  | proxyFailed (reason : String)
+  /-- The TLS handshake failed, with OpenSSL's reason. -/
+  | tls (reason : String)
+  | timedOut
+  /-- What came was not a whole answer within `Config.maxResponseBytes`: the connection ended
+  first, or the answer was malformed or too long. -/
+  | incomplete
+  /-- Sending or receiving failed once connected. -/
+  | broken (reason : String)
+  /-- The pool's connections to the origin, and its queue for them, are full. -/
+  | poolFull
+  | poolClosed
+  /-- The pool could not open a connection to the origin, or had no fresh one to give. -/
+  | noConnection
+  deriving DecidableEq, Repr
+
+instance : ToString Failure where
+  toString
+    | .unwritable => "the request cannot be written"
+    | .noAddress host => s!"no address for {host}"
+    | .connect reason => s!"could not connect: {reason}"
+    | .proxyRejected status => s!"proxy CONNECT rejected with status {status}"
+    | .proxyFailed reason => s!"proxy CONNECT failed: {reason}"
+    | .tls reason => s!"TLS failed: {reason}"
+    | .timedOut => "no answer by the deadline"
+    | .incomplete => "the connection ended without a whole answer"
+    | .broken reason => s!"the connection broke: {reason}"
+    | .poolFull => "connection pool is full"
+    | .poolClosed => "connection pool is closed"
+    | .noConnection => "could not open connection"
 
 /-- Every limit is explicit. -/
 structure Config where

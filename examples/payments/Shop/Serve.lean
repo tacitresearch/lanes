@@ -6,10 +6,10 @@ namespace Shop.Serve
 
 open Lanes Lanes.Http Lanes.Db Std.Async
 
-/-- Makes the payment `c` under `key`: what Stripe answered, or `none` when there is no answer
-by the deadline, and the payment may have been made. -/
+/-- Makes the payment `c` under `key`: what Stripe answered, or why there is no answer, and the
+payment may have been made. -/
 def stripeExchange (a : Stripe.Account) (key : String) (c : Stripe.Create)
-    (config : Client.Config := {}) : Async (Option Stripe.Answer) := do
+    (config : Client.Config := {}) : Async (Except Client.Failure Stripe.Answer) := do
   return (← Client.exchange (Stripe.call a key c) config).map Stripe.interpret
 
 /-- An attempt of a charge: sends the payment under the run's idempotency key while the key is
@@ -23,8 +23,11 @@ def stripePerform (config : Config) (a : Stripe.Account) (http : Client.Config :
       let answer ← stripeExchange a (Stripe.jobKey config.name call.run) (config.create call.work)
         { http with timeout_ms := min http.timeout_ms deadline_ms }
       return match answer with
-        | some answer => .answer answer
-        | none => .unknown
+        | .ok answer => .answer answer
+        | .error .unwritable | .error (.noAddress _) | .error (.connect _)
+        | .error (.proxyRejected _) | .error (.proxyFailed _) | .error (.tls _) | .error .timedOut
+        | .error .incomplete | .error (.broken _) | .error .poolFull | .error .poolClosed
+        | .error .noConnection => .unknown
     else
       return .answer (.rejected 400 "idempotency_key_expired")
 

@@ -207,7 +207,7 @@ def flow (pg : Postgres.Client.Config) (stripe : Fake) :
     | return [("payments on postgres: the shop starts", false)]
   let port := first.running.port
   let askAt (port : UInt16) (r : Request) : Async (Nat × String) := do
-    let answer ← Client.exchange { host := "127.0.0.1", port, request := r } { timeout_ms := 5000 }
+    let answer := (← Client.exchange { host := "127.0.0.1", port, request := r } { timeout_ms := 5000 }).toOption
     return (Lanes.Testing.status answer, Lanes.Testing.text answer)
   let placeAt (port : UInt16) (key : String) (order amount : Nat) : Async (Nat × String) :=
     askAt port { method := .post, path := ["orders"]

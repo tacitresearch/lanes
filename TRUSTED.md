@@ -410,7 +410,7 @@ Trusted of every C file (`native/`):
 
 ### The worker of a jobs table
 
-`Lanes/Web/IO/Jobs.lean`, 120 lines
+`Lanes/Web/IO/Jobs.lean`, 123 lines
 
 - **Does:** Performs the steps of a lease worker's programs (`Lanes/Db/Lease.lean`): a ticker
   starts a round when `Lease.next` allows one, and a task for each start `Lease.follow` gives.
@@ -442,7 +442,7 @@ Trusted of every C file (`native/`):
 
 ### The sign-in's IO
 
-`Lanes/Web/IO/SignIn.lean`, 150 lines
+`Lanes/Web/IO/SignIn.lean`, 151 lines
 
 - **Trusted:**
   - It prints no secrets (only a startup warning if a shared `key` is set without `claimUsed`).
@@ -486,7 +486,7 @@ Trusted of every C file (`native/`):
 
 ### The HTTP client adapter's handler
 
-`Lanes/Web/IO/Client.lean`, 445 lines
+`Lanes/Web/IO/Client.lean`, 436 lines
 
 - **Trusted:**
   - Over `https`, `Net.Transport` ends an answer only on the server's `close_notify`, never on
@@ -504,6 +504,9 @@ Trusted of every C file (`native/`):
     `Client` and `Client.Pool` connect TCP to the proxy, perform the bounded `CONNECT` handshake
     (`establishTunnel`), feed any trailing bytes into the TLS session, and verify SNI and the
     server certificate against the target host (`call.host`), never the proxy host.
+  - A call with no response gives as its `Client.Failure` the stage that failed (address,
+    connection, proxy, TLS, sending or reading), or `timedOut` once the deadline has passed;
+    `Client.Pool` gives `noConnection` for a connection it could not open, whatever the stage.
 - **Not tested:** A connection that never opens.
 
 ## Core and platform IO

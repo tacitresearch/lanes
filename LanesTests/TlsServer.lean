@@ -107,20 +107,20 @@ def get (path : String) (close : Bool := false) : ByteArray :=
 
 /-- An HTTPS call through `Http.Client`. -/
 def call (port : UInt16) (trust : Tls.Trust) (path : String := "/") (host := "localhost") :
-    Async (Except String Response) :=
-  Client.exchangeExplained
+    Async (Except Client.Failure Response) :=
+  Client.exchange
     { host, port, scheme := .https, request := { method := .get, path := (path.splitOn "/").filter (· != "") } }
     { timeout_ms := 5000, trust }
 
-def says (answer : Except String Response) (status : Nat) (body : String) : Bool :=
+def says (answer : Except Client.Failure Response) (status : Nat) (body : String) : Bool :=
   match answer with
   | .ok r => r.status == status && text r.body == body
   | .error _ => false
 
-def refusedFor (answer : Except String Response) (why : String) : Bool :=
+def refusedFor (answer : Except Client.Failure Response) (why : String) : Bool :=
   match answer with
   | .ok _ => false
-  | .error e => (e.splitOn why).length > 1
+  | .error e => ((toString e).splitOn why).length > 1
 
 /-- In the clear: what the server sends to `bytes` until it closes, and whether it closed
 within five seconds. -/

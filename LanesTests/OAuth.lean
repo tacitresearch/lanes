@@ -169,11 +169,11 @@ def flowTests : List (String × Bool) :=
         && (Answer.read [("error", "e"), ("state", "s")]).state == some "s"
         && (Answer.read [("error", "e")]).state == none && (Answer.read []).state == none),
     ("oauth: a user API answers JSON with status 200, or the sign-in is refused",
-      (userAnswer (some (.text "{\"id\":1}"))).toOption == some (Json.mkObj [("id", (1 : Nat))])
-        && (match userAnswer (some (.text "{}" 401)) with
+      (userAnswer (.ok (.text "{\"id\":1}"))).toOption == some (Json.mkObj [("id", (1 : Nat))])
+        && (match userAnswer (.ok (.text "{}" 401)) with
           | .error (.userApi "status 401") => true | _ => false)
-        && (userAnswer (some (.text "not json")) matches .error (.userApi _))
-        && (userAnswer none matches .error (.userApi _))),
+        && (userAnswer (.ok (.text "not json")) matches .error (.userApi _))
+        && (userAnswer (.error .timedOut) matches .error (.userApi _))),
     ("oauth: a failed JWKS fetch on an empty cache still respects minRefresh_ms to avoid retry storms",
       let (_, claimed) := Keys.claim [] settings "id" 1000 none
       let (_, afterFail) := Keys.put claimed "id" 1000 none
@@ -197,7 +197,7 @@ def flowTests : List (String × Bool) :=
       && (Tokens.read 200 "{\"access_token\":\"a\",\"token_type\":\"mac\"}".toUTF8 matches .error _)
       && (Tokens.read 500 "{\"access_token\":\"a\",\"token_type\":\"Bearer\"}".toUTF8 matches .error _)
       && (Tokens.read 200 "access_token=a".toUTF8 matches .error _)
-      && (tokenAnswer none matches .error (.token _))) ]
+      && (tokenAnswer (.error .timedOut) matches .error (.token _))) ]
 
 def compact (header : String) : Option Jose.Compact :=
   (Jose.Compact.read s!"{b64 header.toUTF8}.{b64 "{}".toUTF8}.{b64 "sig".toUTF8}").toOption
@@ -213,7 +213,7 @@ def callbackTests : List (String × Bool) :=
   let bearer : Response := .text "{\"access_token\":\"a\",\"token_type\":\"Bearer\"}"
   let id : Identity := { issuer := "i", subject := "s" }
   let hub : Source := .userApi ["u1", "u2"] fun _ => .ok id
-  let asks (source : Source) (answered : Option Response) : String :=
+  let asks (source : Source) (answered : Except Client.Failure Response) : String :=
     match Callback.exchanged source answered with
     | .ok (.keys issuers jwks token) => s!"keys {issuers} {jwks} {token.kid}"
     | .ok (.users urls _ access) => s!"users {urls} {access.reveal}"
@@ -244,14 +244,14 @@ def callbackTests : List (String × Bool) :=
         && refusal (arrived code none) == some .unknownState
         && refusal (arrived code (some other)) == some .otherBrowser),
     ("oauth callback: the token endpoint's answer says what is asked next, or refuses",
-      asks plain.source none == "no token: no answer"
-        && asks plain.source (some (.text "{\"error\":\"invalid_grant\"}" 400)) == "no token: invalid_grant"
-        && asks hub (some bearer) == "users [u1, u2] a"
-        && asks oidc.source (some bearer) == (OAuth.Refusal.idToken (.jose .malformed)).describe
-        && asks oidc.source (some (idToken "{")) == (OAuth.Refusal.idToken (.jose .malformed)).describe
-        && asks oidc.source (some (idToken "{\"alg\":\"none\"}"))
+      asks plain.source (.error .timedOut) == "no token: no answer: no answer by the deadline"
+        && asks plain.source (.ok (.text "{\"error\":\"invalid_grant\"}" 400)) == "no token: invalid_grant"
+        && asks hub (.ok bearer) == "users [u1, u2] a"
+        && asks oidc.source (.ok bearer) == (OAuth.Refusal.idToken (.jose .malformed)).describe
+        && asks oidc.source (.ok (idToken "{")) == (OAuth.Refusal.idToken (.jose .malformed)).describe
+        && asks oidc.source (.ok (idToken "{\"alg\":\"none\"}"))
           == (OAuth.Refusal.idToken (.jose (.alg "none"))).describe
-        && asks oidc.source (some (idToken "{\"alg\":\"RS256\",\"kid\":\"k1\"}"))
+        && asks oidc.source (.ok (idToken "{\"alg\":\"RS256\",\"kid\":\"k1\"}"))
           == "keys [https://id.example] https://id.example/jwks (some k1)"),
     ("oauth callback: an ID token no key of the provider signed gives no identity",
       (compact "{\"alg\":\"RS256\"}").any fun c =>
@@ -264,11 +264,12 @@ def callbackTests : List (String × Bool) :=
     ("oauth callback: a user API that does not answer, or whose answers the provider's reader refuses, gives no identity",
       let user : Response := .text "{}"
       (Callback.told (fun js => if js.length == 2 then .ok id else .error "short")
-          [some user, some user]).toOption == some id
-        && refusal (Callback.told (fun _ => .ok id) [some user, none]) == some (.userApi "no answer")
-        && refusal (Callback.told (fun _ => .ok id) [some (.text "{}" 500)])
+          [.ok user, .ok user]).toOption == some id
+        && refusal (Callback.told (fun _ => .ok id) [.ok user, .error .timedOut])
+          == some (.userApi "no answer: no answer by the deadline")
+        && refusal (Callback.told (fun _ => .ok id) [.ok (.text "{}" 500)])
           == some (.userApi "status 500")
-        && refusal (Callback.told (fun _ => .error "short") [some user]) == some (.userApi "short")),
+        && refusal (Callback.told (fun _ => .error "short") [.ok user]) == some (.userApi "short")),
     ("oauth callback: the state is claimed until the millisecond its ticket expires, and once",
       let (first, used) := Callback.claim key 2 "id" client {} (t.expires_ms - 1) (some cookie) code
       first.toOption.isSome
@@ -286,11 +287,11 @@ def callbackTests : List (String × Bool) :=
     ("oauth callback: the user API is asked URL by URL, and no more after an answer refused",
       let user : Response := .text "{}"
       let urls := ["u1", "u2", "u3"]
-      Callback.next urls [] == some "u1" && Callback.next urls [some user] == some "u2"
-        && Callback.next urls [some user, some user, some user] == none
-        && Callback.next urls [none] == none
-        && Callback.next urls [some user, some (.text "{}" 500)] == none
-        && Callback.next urls [some user, some (.text "not json")] == none),
+      Callback.next urls [] == some "u1" && Callback.next urls [.ok user] == some "u2"
+        && Callback.next urls [.ok user, .ok user, .ok user] == none
+        && Callback.next urls [.error .timedOut] == none
+        && Callback.next urls [.ok user, .ok (.text "{}" 500)] == none
+        && Callback.next urls [.ok user, .ok (.text "not json")] == none),
     ("oauth callback: claim atomically marks the state used before token exchange, and finish rejects expired tickets",
       let (first, used1) := Callback.claim key 2 "id" client {} 2000 (some cookie) code
       let (replay, _) := Callback.claim key 2 "id" client used1 2001 (some cookie) code
@@ -319,7 +320,7 @@ def keysTests : List (String × Bool) :=
       after.keys.length == 1 && after.fetched_ms == some 500 && !isFetch (after.lookup s 599 (some "k2"))),
     ("oauth keys: of callbacks at once one fetches, and none again until minRefresh_ms after",
       let (first, all) := Keys.claim [] s "id" 0 (some "k2")
-      let (keys, stored) := Keys.put all "id" 0 (some (.text "{\"keys\":[]}"))
+      let (keys, stored) := Keys.put all "id" 0 (keysAnswer (.ok (.text "{\"keys\":[]}")))
       isFetch first && !isFetch (Keys.claim all s "id" 99 (some "k2")).1
         && isFetch (Keys.claim all s "id" 100 (some "k2")).1 && keys.isEmpty
         && !isFetch (Keys.claim stored s "id" 99 (some "k2")).1
@@ -344,12 +345,12 @@ def keysTests : List (String × Bool) :=
     ("oauth keys: a fetch that was not answered keeps a provider's keys",
       let all := [("id", held)]
       (Keys.put all "id" 500 none).1.length == 1
-        && (Keys.put all "id" 500 (some (.text "no" 500))).1.length == 1
-        && (Keys.put all "id" 500 (some (.text "{\"keys\":[]}"))).1.isEmpty),
+        && (Keys.put all "id" 500 (keysAnswer (.ok (.text "no" 500)))).1.length == 1
+        && (Keys.put all "id" 500 (keysAnswer (.ok (.text "{\"keys\":[]}")))).1.isEmpty),
     ("oauth keys: an answer that is not a JWK Set gives no keys",
-      (keysAnswer (some (.text "{}"))).isNone && (keysAnswer none).isNone
-        && (keysAnswer (some (.text "{\"keys\":[]}" 404))).isNone
-        && (keysAnswer (some (.text "{\"keys\":[]}"))).any (·.isEmpty)) ]
+      (keysAnswer (.ok (.text "{}"))).isNone && (keysAnswer (.error .timedOut)).isNone
+        && (keysAnswer (.ok (.text "{\"keys\":[]}" 404))).isNone
+        && (keysAnswer (.ok (.text "{\"keys\":[]}"))).any (·.isEmpty)) ]
 
 def claimTests : List (String × Bool) :=
   [ ("id token: claims that pass every check give the identity",
@@ -490,10 +491,10 @@ def keyOf (epoch : Nat) : Hmac.Key := .of s!"key {epoch}".toUTF8
 
 def source : Source := .userApi [] fun _ => .ok { issuer := "p", subject := "u" }
 
-def Told.answer : Told → Option Response
-  | .user => some (.text "{\"access_token\":\"a\",\"token_type\":\"Bearer\"}")
-  | .late => some (.text "{\"access_token\":\"a\",\"token_type\":\"Bearer\"}")
-  | .nothing => none
+def Told.answer : Told → Except Client.Failure Response
+  | .user => .ok (.text "{\"access_token\":\"a\",\"token_type\":\"Bearer\"}")
+  | .late => .ok (.text "{\"access_token\":\"a\",\"token_type\":\"Bearer\"}")
+  | .nothing => .error .timedOut
 
 def Told.at_ms : Told → Nat
   | .user => 0
@@ -576,7 +577,7 @@ def provider (_ : Unit) :=
       ("a replay is refused", fun _ out =>
         out.contains (.accepted 0 0) && out.contains (.refused 0 0 OAuth.Refusal.used.describe)),
       ("a provider that does not answer refuses the sign-in", fun _ out =>
-        out.contains (.refused 0 0 (OAuth.Refusal.token "no answer").describe)),
+        out.contains (.refused 0 0 (OAuth.Refusal.token s!"no answer: {Client.Failure.timedOut}").describe)),
       ("a sign-in whose ticket expires while its code is exchanged is refused", fun _ out =>
         out.contains (.refused 0 0 OAuth.Refusal.expired.describe)) ]
 

@@ -140,12 +140,16 @@ def relay (upstream : UInt16) (cut : Bool) : Async (TCP.Socket.Server × UInt16)
     catch _ => pure ()
   return (server, port)
 
-def fetch (host : String) (port : UInt16) (trust : Tls.Trust) : Async (Option Response) :=
+def fetch (host : String) (port : UInt16) (trust : Tls.Trust) :
+    Async (Except Client.Failure Response) :=
   Client.exchange { host, port, scheme := .https, request := { method := .get, path := ["hello"] } }
     { timeout_ms := 5000, trust }
 
-def says (answer : Option Response) (text : String) : Bool :=
-  answer.any fun r => r.status == 200 && String.fromUTF8? r.body == some text
+def says (answer : Except Client.Failure Response) (text : String) : Bool :=
+  answer.toOption.any fun r => r.status == 200 && String.fromUTF8? r.body == some text
+
+def refused (answer : Except Client.Failure Response) : Bool :=
+  answer matches .error (.tls _)
 
 def offline : Async (List (String × Bool)) := do
   let dir ← LanesTests.Live.scratch "tls"
@@ -229,15 +233,15 @@ def offline : Async (List (String × Bool)) := do
         says byAddress "hello over tls\n"),
       ("tls: the name is sent (SNI), and the server picks its certificate by it",
         says bySni "hello over tls\n"),
-      ("tls: a certificate for another name is refused", wrongName.isNone),
-      ("tls: a certificate not for the address called is refused", addressNotNamed.isNone),
-      ("tls: a certificate from an authority not trusted is refused", untrusted.isNone),
-      ("tls: the test's authority is not in the system's trust store", notSystem.isNone),
-      ("tls: a trust store that is not there trusts nothing", missing.isNone),
+      ("tls: a certificate for another name is refused", refused wrongName),
+      ("tls: a certificate not for the address called is refused", refused addressNotNamed),
+      ("tls: a certificate from an authority not trusted is refused", refused untrusted),
+      ("tls: the test's authority is not in the system's trust store", refused notSystem),
+      ("tls: a trust store that is not there trusts nothing", refused missing),
       ("tls: an answer framed by the end of the connection is taken once the server says it closes",
         says relayed "hello over tls\n"),
       ("tls: an answer framed by the end of the connection, cut before the server says it closes, \
-        is no answer", truncated.isNone),
+        is no answer", truncated matches .error (.broken _)),
       ("tls: embedded NUL bytes in host names, addresses, or PEM paths are rejected",
         nulHost && nulChain && nulIp && nulTrust && nulId),
       ("tls: mismatched certificate and private key (same or cross algorithm) fail at load time",
@@ -247,8 +251,8 @@ def offline : Async (List (String × Bool)) := do
       ("tls: client SSL_CTX is shared per trust store across sequential and concurrent loads and repeated handshakes",
         sameCtx && diffCtx && concurrentSame && repeatedOk),
       ("tls: replacing a trust store file invalidates the cached SSL_CTX",
-        says rotBeforeGood "hello over tls\n" && rotBeforeForged.isNone && rotChanged
-          && rotAfterGood.isNone && says rotAfterForged "hello over tls\n") ]
+        says rotBeforeGood "hello over tls\n" && refused rotBeforeForged && rotChanged
+          && refused rotAfterGood && says rotAfterForged "hello over tls\n") ]
   finally
     for server in ← relays.get do server.close
     for child in ← children.get do
@@ -270,7 +274,7 @@ def online (host : String := "example.com") : Async (List (String × Bool)) := d
     return ← Lanes.Testing.skip s!"tls: the call to {host}" .network
   let some call := Client.Call.at s!"https://{host}" { method := .get, path := [] }
     | return [("tls: an https origin is a call", false)]
-  let answer ← Client.exchangeExplained call { timeout_ms := 10000 }
+  let answer ← Client.exchange call { timeout_ms := 10000 }
   if let .error why := answer then IO.eprintln s!"tls: {host}: {why}"
   return [(s!"tls: {host} is answered over TLS, checked against the system's trust store",
     match answer with | .ok response => response.status == 200 | .error _ => false)]

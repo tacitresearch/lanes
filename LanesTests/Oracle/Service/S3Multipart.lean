@@ -289,7 +289,7 @@ def goneOrKnown : Option Answer → Bool
 
 def exercise (b : Bucket) : Async (List (String × Bool) × List Json) := do
   let made ← createBucket b
-  unless (made.map (·.status)) == some 200 do
+  unless (made.map (·.status)).toOption == some 200 do
     return ([("s3 multipart on moto: the bucket is made", false)], [])
   let r : Run := { bucket := b, lines := ← IO.mkRef #[], next := ← IO.mkRef 0, uploads := ← IO.mkRef [] }
   let whole := filled (5 * mib) 97 ++ "end".toUTF8
