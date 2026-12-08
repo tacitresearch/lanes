@@ -504,6 +504,9 @@ Trusted of every C file (`native/`):
     `Client` and `Client.Pool` connect TCP to the proxy, perform the bounded `CONNECT` handshake
     (`establishTunnel`), feed any trailing bytes into the TLS session, and verify SNI and the
     server certificate against the target host (`call.host`), never the proxy host.
+  - A call with no response gives as its `Client.Failure` the stage that failed (address,
+    connection, proxy, TLS, sending or reading), or `timedOut` once the deadline has passed;
+    `Client.Pool` gives `noConnection` for a connection it could not open, whatever the stage.
 - **Not tested:** A connection that never opens.
 
 ## Core and platform IO
