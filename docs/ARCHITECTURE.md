@@ -138,7 +138,7 @@ A store is behind an interface.
   the one interface the memory, PostgreSQL and SQLite databases each make with `Database.store`.
   Every call ends in a `Db.Outcome` (`Lanes/Db/Retry.lean`).
 - `App.serve` serves an `Effect.Router` directly on per-core event loops
-  (`Lanes/Web/IO/Router.lean`, `Lanes/Db/IO/Counts.lean`); `Db.Worker.start` runs a
+  (`Lanes/Web/IO/Router/Serve.lean`, `Lanes/Db/IO/Counts.lean`); `Db.Worker.start` runs a
   jobs table's lease worker on a store's transactions (`Lanes/Web/IO/Jobs.lean`).
 - An application is generic in its store, and only its `main` names one.
 - Its store contract is `DbM.Store.spec` (`Lanes/Db/DbMModel.lean`), proved in

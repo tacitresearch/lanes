@@ -6,6 +6,7 @@ module
 
 public import Lanes.Check.Dst
 public import Lanes.Check.Lasso
+public import Lanes.Check.Routes
 public import Lanes.Db.Memory
 public import Lanes.Db.Program
 public import Lanes.Model.Rpc
