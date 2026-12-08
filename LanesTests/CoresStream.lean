@@ -150,6 +150,34 @@ def queriedThenStreamed : IO (List (String × Bool)) := do
       ("cores stream: the work of a pull of a stream opened after a store call is counted against "
         ++ "offload_max, and the open stream in flight until it ends", counted && drained)]
 
+/-- The bytes of a body, refused or not, are never read as a request of their own: a body within
+`maxBodyBytes` is taken by its length and the request after it answered, and one past it is
+refused `413` and the connection closed. -/
+def smuggled : IO (List (String × Bool)) := do
+  let server ← Http.serve (.respond fun r => .text ("/" ++ "/".intercalate r.path ++ "\n"))
+    { port := 0, cores := 1, maxBodyBytes := 64 }
+  stopOnThrow server do
+    let inner := "GET /secret HTTP/1.1\r\nHost: x\r\n\r\n"
+    let taken ← (Async.within 10000 (raw server.port
+      (s!"POST /sink HTTP/1.1\r\nHost: localhost\r\nContent-Length: {inner.utf8ByteSize}\r\n\r\n"
+        ++ inner ++ "GET /last HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"))).block
+    let body := String.join (List.replicate 30 inner)
+    let refused ← (Async.within 10000 (raw server.port
+      (s!"POST /sink HTTP/1.1\r\nHost: localhost\r\nContent-Length: {body.utf8ByteSize}\r\n\r\n"
+        ++ body))).block
+    server.stop.block
+    let read (got : Option ByteArray) : String := (got.bind (String.fromUTF8? ·)).getD ""
+    let count (got : String) : Nat := (got.splitOn "HTTP/1.1 ").length - 1
+    return [
+      ("cores stream: a body within the limit holding a request is taken by its length: the "
+        ++ "request after it is answered, and the one in it never",
+        count (read taken) == 2 && (read taken).contains "/sink\n" && (read taken).contains "/last\n"
+          && !(read taken).contains "/secret"),
+      ("cores stream: a body past the limit holding requests is refused 413 on a connection kept "
+        ++ "alive, which closes, and none of its requests is answered",
+        refused.isSome && count (read refused) == 1 && (read refused).startsWith "HTTP/1.1 413"
+          && !(read refused).contains "/secret")]
+
 def live : IO (List (String × Bool)) := do
   let calls ← IO.mkRef []
   let held ← IO.Promise.new
@@ -210,6 +238,6 @@ def live : IO (List (String × Bool)) := do
       ("cores stream: a body is read whole, and each request is one of the route's rate limit",
         sunk.all (fun got => got.any (headOf · == "HTTP/1.1 200")) && limited.status == 429),
       ("cores stream: stop ends a stream of events that is open", isOpen && stopped_ms < 3000) ]
-      ++ (← queriedThenStreamed)
+      ++ (← queriedThenStreamed) ++ (← smuggled)
 
 end LanesTests.CoresStream
