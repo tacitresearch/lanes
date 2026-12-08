@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Web.Http.Basic
+public import Lanes.Runtime.LoopPlace
 public import Std.Data.TreeSet.Basic
 
 /-!
@@ -18,8 +19,7 @@ per-core server loops; `Lanes/Web/Http/GateSound.lean` proves it matches the lis
 
 namespace Lanes.Http
 
-/-- The server's number for a request. -/
-abbrev ReqId := Nat
+open Lanes.Runtime (ReqId)
 
 /-- The gate's bounds: how long a request waits before it is answered `504`, and how many may
 wait at once. -/

@@ -19,6 +19,7 @@ public import Lanes.Web.IO.Cores
 namespace Lanes.Http.Live
 
 open Lanes.Db
+open Lanes.Runtime (ReqId)
 
 /-- The client: `lanesLive.watch(url, render)` fetches `url`, calls `render` with each body it
 takes, and fetches it again when the server says it may have changed (`docs/LIVE.md`). -/

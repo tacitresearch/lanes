@@ -17,6 +17,7 @@ and go at once, a core that cannot start, and the time a request carries.
 namespace LanesTests.CoresLive
 
 open Lanes Lanes.Http
+open Lanes.Runtime (ReqId)
 
 abbrev Q := Bool
 abbrev A := Nat

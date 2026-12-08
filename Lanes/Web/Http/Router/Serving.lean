@@ -16,6 +16,7 @@ performs what it says. -/
 namespace Lanes.Http.Serving
 
 open Lanes.Db
+open Lanes.Runtime (ReqId)
 
 universe u v
 

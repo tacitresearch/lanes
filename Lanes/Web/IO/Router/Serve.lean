@@ -15,6 +15,7 @@ public section
 namespace Lanes.Http
 
 open Lanes.Db Std.Async
+open Lanes.Runtime (ReqId)
 
 universe u v
 

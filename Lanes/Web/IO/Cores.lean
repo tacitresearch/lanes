@@ -28,6 +28,7 @@ public section
 namespace Lanes.Http
 
 open Std Std.Async
+open Lanes.Runtime (ReqId)
 
 /-- Wait for SIGHUP, from `next` on, and `reload` at each, until `hup` is stopped. A reload that
 fails is said on stderr, with OpenSSL's reason, and changes nothing. -/

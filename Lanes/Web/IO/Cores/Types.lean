@@ -20,6 +20,8 @@ public section
 
 namespace Lanes.Http.Cores
 
+open Lanes.Runtime (ReqId)
+
 /-- How the acceptor gives one core its connections, and what the two count. -/
 structure Feed where
   /-- The writing end of the core's pipe. -/

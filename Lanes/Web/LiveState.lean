@@ -21,6 +21,7 @@ expiry/revocation transitions, and pull/disconnect decisions (`Lanes/Web/IO/Live
 namespace Lanes.Http.Live
 
 open Lanes.Db
+open Lanes.Runtime (ReqId)
 
 /-- The key live tokens are signed with, as a server starts. -/
 inductive StartKey where
