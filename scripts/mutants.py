@@ -433,7 +433,7 @@ MUTANTS = [
      "    core.shared.reuseConns.modify Conn.Count.leave\n",
      "    pure ()\n"),
     ("sqlite: failed migration is not rolled back", "Lanes/Services/Sqlite/IO/Database.lean",
-     "  unless errors.isEmpty do discard <| s.exec .rollback",
+     "  unless errors.isEmpty do discard <| s.ask .rollback",
      "  pure ()"),
     ("sqlite: schema mismatch is ignored at start", "Lanes/Services/Sqlite/IO/Database.lean",
      "    return (← checkTables s schema db.cfg.allowExtraColumns)",
