@@ -22,8 +22,8 @@ universe u v
 it sent off the core by request, and the sources of the streams it holds. -/
 private structure Shell (Q : Type → Type u) (Cmd : Type → Type v) (Ext : Type → Type) (E : Type) where
   cfg : Serving.Config Q Cmd Ext E
-  driver : Cores.EffectDriver Q Cmd E
-  opts : EffectOptions Ext
+  driver : Cores.Driver Q Cmd E
+  opts : ServeOptions Ext
   httpPool : Client.Pool
   live : Option Live.Runner
   place : Cores.Place
@@ -131,7 +131,7 @@ private partial def Shell.ask (sh : Shell Q Cmd Ext E) (id : ReqId) (request : R
     | none => discard <| sh.feed (.lost id .failed)
   | _, .call call _, _, _ => nomatch call
   | _, .offload op, k, offCore => do
-    let work := execOffloadIO sh.opts sh.httpPool (mintEffectLiveToken sh.live request) op
+    let work := execOffloadIO sh.opts sh.httpPool (mintLiveToken sh.live request) op
     if offCore then
       sh.offload id work fun
         | .ok g => discard <| sh.feed (.resumed id (k g))
@@ -172,13 +172,13 @@ private partial def Shell.source (sh : Shell Q Cmd Ext E) (id : ReqId)
 end
 
 /-- Serve an `Router Q Cmd Ext E` on per-core event loops over an on-loop
-`Cores.EffectBackend Q Cmd E`, which `App.serve` makes of a store. Each core decides with
+`Cores.Backend Q Cmd E`, which `App.serve` makes of a store. Each core decides with
 `Serving.step` and its shell performs what it says: `.query`, `.watch`, and `.txn` on the core's
-`EffectDriver`, the other offloaded operations off the core, live subscriptions and pulls on the
+`Driver`, the other offloaded operations off the core, live subscriptions and pulls on the
 live machine, and each stream's source stepped on the core. Fails closed at startup if any two
 mounted endpoints share a name (`Router.duplicateNames`). -/
-def App.serveBackend (router : Router Q Cmd Ext E) (backend : Cores.EffectBackend Q Cmd E)
-    (opts : EffectOptions Ext := {}) : App where
+def App.serveBackend (router : Router Q Cmd Ext E) (backend : Cores.Backend Q Cmd E)
+    (opts : ServeOptions Ext := {}) : App where
   start _ wake := do
     let dups := router.duplicateNames
     unless dups.isEmpty do
@@ -234,7 +234,7 @@ def App.serve {S E : Type} [Db.Tables S] {Cmd : Type → Type v} [Lanes.CmdKind 
     (router : Router (Db.QueryM S E) Cmd Ext E) (store : Db.Store S E)
     (run : {R : Type} → Cmd R → Db.TxnM S E R)
     (kind : {R : Type} → Cmd R → String := Lanes.CmdKind.cmdKind)
-    (opts : EffectOptions Ext := {}) : App :=
+    (opts : ServeOptions Ext := {}) : App :=
   App.serveBackend router (store.backend.mapCmd fun c => (kind c, run c)) opts
 
 end Lanes.Http

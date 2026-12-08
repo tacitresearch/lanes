@@ -10,8 +10,8 @@ public import Lanes.Web.ServerConfig
 public import Lanes.Db.Backend
 
 /-! Pure HTTP server/core interface types (`Running`, generational `ConnHandle`, `Place`,
-`Served`) and re-exports of the HTTP-free per-core backend types (`EffectDriver`,
-`EffectBackend`, `idSpan`, `coreOf`). -/
+`Served`) and re-exports of the HTTP-free per-core backend types (`Driver`,
+`Backend`, `idSpan`, `coreOf`). -/
 
 @[expose] public section
 
@@ -119,7 +119,7 @@ structure Served where
   wakeAt : BaseIO (Option Nat)
   stop : BaseIO Unit
 
-export Lanes.Db (EffectDriver EffectBackend)
+export Lanes.Db (Driver Backend)
 export Lanes.Runtime (idSpan coreOf)
 
 end Cores

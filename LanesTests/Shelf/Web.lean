@@ -261,7 +261,7 @@ structure Deployment where
 def start (store : Db.Store ShelfDb String) (d : Deployment) :
     Async (Except (List String) Http.Running) := do
   let signIn ← OAuth.SignIn.start d.signIn
-  let opts : Http.EffectOptions ShelfExt := { runExt := runExt d.settings signIn }
+  let opts : Http.ServeOptions ShelfExt := { runExt := runExt d.settings signIn }
   return .ok (← Http.serve (Http.App.serve (router d.settings d.config) store id (opts := opts)) d.server)
 
 end Shelf

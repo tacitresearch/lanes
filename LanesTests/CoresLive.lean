@@ -79,7 +79,7 @@ def answer (r : Except IO.Error Response) : Option (Nat × String) :=
 /-- A call for `true` ends committed at the first tick after `held` is resolved, and a call for
 `false` ends at once, unknown. `calls` notes the calls made. -/
 def backend (calls : IO.Ref (List Q)) (held : IO.Promise Unit) :
-    Cores.EffectBackend CoreQ CoreCmd String := {
+    Cores.Backend CoreQ CoreCmd String := {
   State := IO.Ref (List (Db.Outcome String A → BaseIO Unit))
   openCore := fun _ => IO.mkRef []
   driver := fun waiting => {
@@ -293,7 +293,7 @@ def placed : IO (List (String × Bool)) := do
 
 /-- A server one of whose cores cannot start does not start, and says why. -/
 def unstarted : IO (List (String × Bool)) := do
-  let failing : Cores.EffectBackend CoreQ CoreCmd String := {
+  let failing : Cores.Backend CoreQ CoreCmd String := {
     State := Unit
     openCore := fun place => do
       if place.index == 1 then throw (IO.userError "no store on core 1")
@@ -434,7 +434,7 @@ def unaccepted : IO (List (String × Bool)) := do
 def stopPiped : IO (List (String × Bool)) := do
   let calls ← IO.mkRef ([] : List Q)
   let held : IO.Promise Unit ← IO.Promise.new
-  let busy : Cores.EffectBackend CoreQ CoreCmd String := {
+  let busy : Cores.Backend CoreQ CoreCmd String := {
     State := (backend calls held).State
     openCore := (backend calls held).openCore
     driver := fun st =>
@@ -626,11 +626,11 @@ def loopEdgeCases : IO (List (String × Bool)) := do
     ("loop: Loop.read with max = 0 returns empty bytes without false EOF", zeroOk),
     ("loop: Loop.listenAddr supports IPv6 and Loop.port reads sockaddr_in6", v6Ok) ]
 
-/-- `EffectDriver.cancel` fires immediately when `Gate` expires a request with `504` (#323). -/
+/-- `Driver.cancel` fires immediately when `Gate` expires a request with `504` (#323). -/
 def driverCancelOn504 : IO (List (String × Bool)) := do
   let cancelled ← IO.mkRef (#[] : Array ReqId)
   let called ← IO.mkRef (#[] : Array ReqId)
-  let drvBackend : Cores.EffectBackend CoreQ CoreCmd String := {
+  let drvBackend : Cores.Backend CoreQ CoreCmd String := {
     State := Unit
     openCore := fun _ => pure ()
     driver := fun () => {
@@ -656,7 +656,7 @@ tells `Served.closed` before `Served.stop`. -/
 def shutdownAndHaltOrder : IO (List (String × Bool)) := do
   let held ← IO.Promise.new
   let started ← IO.mkRef false
-  let opts : EffectOptions Hold := { runExt := fun | .wait => do
+  let opts : ServeOptions Hold := { runExt := fun | .wait => do
     started.set true
     discard <| IO.wait held.result? }
   let srvOff ← Http.serve (App.serveBackend holdRouter (backend (← IO.mkRef []) held) opts)
@@ -750,7 +750,7 @@ wake accepts, come while the core was busy, are all accepted at its ticks, with 
 connection to say so. -/
 def acceptBurst : IO (List (String × Bool)) := do
   let name := "cores: a burst past accepts_max on a core's own listener is all accepted with no later arrival"
-  let slow : Cores.EffectBackend CoreQ CoreCmd String := {
+  let slow : Cores.Backend CoreQ CoreCmd String := {
     State := Unit
     openCore := fun _ => pure ()
     driver := fun () => {
@@ -859,7 +859,7 @@ def appServeLive : IO (List (String × Bool)) := do
   }
   let effRouter : Router (fun α => Unit → α) (fun α => Unit → α) (fun α => IO α) :=
     { endpoints := sub.mount }
-  let backend : Cores.EffectBackend (fun α => Unit → α) (fun α => Unit → α) String := {
+  let backend : Cores.Backend (fun α => Unit → α) (fun α => Unit → α) String := {
     State := Unit
     openCore := fun _ => pure ()
     driver := fun () => {

@@ -417,7 +417,7 @@ def serveMigration : String × String :=
 2. Real on-loop `App.serve` + `Postgres.Database.store` with `offload_max := 0`
    (zero offload threads for DB `.query`, `.watch`, and `.txn` routes), verifying `.ok`,
    `.aborted` (422), live SSE invalidation on `DbM` write, and Gate `504` `CancelRequest`. -/
-def onLoopEffectAndDbMLive : IO (List (String × Bool)) := do
+def onLoopRouterAndDbMLive : IO (List (String × Bool)) := do
   let some (host, port) ← server | return ← Lanes.Testing.skip "postgres dbm live & on-loop serve" .postgres
   let cfg := config host port "lanes_trust" none
   let errors ← (Database.once cfg (Typed.reset PgLiveDb.schema [migration.1])).block
@@ -554,7 +554,7 @@ def serve : IO (List (String × Bool)) := do
   unless prep.isEmpty do return [(s!"postgres live serve: prepareSchema: {prep}", false)]
   let base ← LanesTests.LiveServe.serving "postgres live serve" (db.store LanesTests.LiveServe.LiveNotesDb String liveTables) db.announcements 1500
   db.close.block
-  let f2 ← onLoopEffectAndDbMLive
+  let f2 ← onLoopRouterAndDbMLive
   return base ++ f2
 
 end LanesTests.PostgresLiveStore

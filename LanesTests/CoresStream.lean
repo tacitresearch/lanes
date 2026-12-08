@@ -130,7 +130,7 @@ def queriedThenStreamed : IO (List (String × Bool)) := do
   let held ← IO.Promise.new
   held.resolve ()
   let release ← IO.Promise.new
-  let opts : EffectOptions Hold := { runExt := fun | .wait => IO.wait release.result? *> pure () }
+  let opts : ServeOptions Hold := { runExt := fun | .wait => IO.wait release.result? *> pure () }
   let server ← Http.serve (App.serveBackend queried (backend (← IO.mkRef []) held) opts)
     { port := 0, cores := 1, poll_ms := 20, offload_max := 1 }
   stopOnThrow server (release := release.resolve ()) do

@@ -49,12 +49,12 @@ At each limit and fault:
 - `Db.Live` (`Lanes/Db/Live.lean`) is the pure indexed machine of an instance's watches,
   model-checked alone in `LanesTests/LiveWatch.lean` and with the service in
   `Check.Service.Live.model`.
-- A store answers a live query (`Http.RouteProgram.runLiveQuery` via `Db.EffectDriver.watchQuery`)
+- A store answers a live query (`Http.RouteProgram.runLiveQuery` via `Db.Driver.watchQuery`)
   with the version it read at and the spans it read (`SqlOp.spans`), and announces each commit's
   changes to the declared `liveTables` (`Db.Announcements`).
 - `Lanes/Web/IO/Live.lean` (backed by pure `Lanes/Web/LiveState.lean`) runs the live machine
-  beside `Http.App.serve`, which starts it when `Live.Options.keys` (`EffectOptions.live`) and
-  `EffectOptions.announcements` are configured.
+  beside `Http.App.serve`, which starts it when `Live.Options.keys` (`ServeOptions.live`) and
+  `ServeOptions.announcements` are configured.
 - `Lanes/Web/Http/LiveWire.lean` holds the wire format of versions, spans, encrypted tokens, and
   `POST /_lanes/live` subscription handles, paths, headers, and bounds.
 - `Lanes/Web/IO/live.js` is the browser's client, served at `/_lanes/live.js` with SHA-256 ETag.
@@ -70,7 +70,7 @@ def liveTables : List String := [counts.table.name]
   Http.RouteProgram.withLiveQuery readCount (Routes.count.link ()) (render · ·)
 
 -- In Main.lean / Serve.lean: pass live keys and store announcements
-let opts : Http.EffectOptions :=
+let opts : Http.ServeOptions :=
   { live := { keys := [⟨1, Hmac.Key.of key⟩] }
     announcements := some { listen := db.listen } }
 let store := db.store AppDb AppError liveTables
@@ -90,7 +90,7 @@ Http.serve (Http.App.serve router store id (opts := opts)) serverConfig
 - `App.run` takes the key from `LANES_LIVE_KEY`, and on PostgreSQL with `liveTables` watched
   refuses to start without it (`docs/DEPLOY.md`, "Live routes need one key on every instance").
 - A live query runs directly on the core's loop like any other read: the router dispatches each
-  request on the core, and `runLiveQuery` runs on the core's `EffectDriver` with its token
+  request on the core, and `runLiveQuery` runs on the core's `Driver` with its token
   encrypted there. `/_lanes/live.js` is answered inline on the core too.
 
 ## A live route's response

@@ -131,7 +131,7 @@ def main (args : List String) : IO UInt32 := do
       IO.eprintln s!"benchDb: the database is not ready: {problems}"
       Lanes.block db.close
       return 1
-  let opts : Http.EffectOptions :=
+  let opts : Http.ServeOptions :=
     if live then
       { live := { keys := [⟨0, Hmac.Key.of "benchDb".toUTF8⟩] }
         announcements := some { listen := db.listen } }

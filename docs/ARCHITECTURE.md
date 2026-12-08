@@ -52,7 +52,7 @@ API `SubRouter`s, off-core Argon2id extension effect, and live timeline), on Pos
    `Loopback` and `Check.Service` do: a finished program answers inline; crypto, outbound HTTP, or
    app extensions offload via `Cores.Place.offloadCancellable`.
 3. The gate admits it, or answers `503` (`Gate.Pending.admit`).
-4. The core starts the store's call for it on the core's `Db.EffectDriver`, under the request's
+4. The core starts the store's call for it on the core's `Db.Driver`, under the request's
    id, recording its continuation in the core's pending table.
 5. The store passes the call's `Moment` (wall clock and seed) and draws fresh row ids lazily via
    `DbM.freshId` from sequence blocks (memoized per retry in `Lanes/Db/CallFlow.lean`).
@@ -80,7 +80,7 @@ thread.
 Every application is served by one function, `Http.serve` (`Lanes/Web/IO/Cores.lean`), given an
 `Http.App`: `App.serve` (an `Http.Router` over a `Db.Store`) or `App.respond` (a pure
 handler). `App.serveBackend` is the layer under `App.serve`, over per-core
-`Db.EffectBackend` drivers; the server's own tests build drivers by hand for it. `App.serveBackend` performs what the pure `Serving.step` decides for each core (`Lanes/Web/Http/Router/Serving.lean`). `ServerConfig` holds the server options.
+`Db.Backend` drivers; the server's own tests build drivers by hand for it. `App.serveBackend` performs what the pure `Serving.step` decides for each core (`Lanes/Web/Http/Router/Serving.lean`). `ServerConfig` holds the server options.
 `serve` says on standard error where it serves (`Ops.startNotice`).
 
 A transaction's effects leave after its commit: as jobs, and as what live routes tell their pages.

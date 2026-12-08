@@ -160,7 +160,7 @@ def inMemory : IO (List (String × Bool)) := do
   let store := mem.store CounterDb CounterError liveTables
   let liveOpts : Http.Live.Options :=
     { keys := [⟨0, Hmac.Key.of sharedLiveKey⟩], recheck_ms := 600000 }
-  let opts : Http.EffectOptions :=
+  let opts : Http.ServeOptions :=
     { live := liveOpts, announcements := some { listen := mem.listen }, metrics := counts.metrics }
   let server : Http.ServerConfig :=
     { port := 0, cores := 1, poll_ms := 20, ops := { metricsPath := some "/metrics" } }

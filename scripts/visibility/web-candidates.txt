@@ -340,7 +340,7 @@ Lanes.Http.Cores.Core.todo
 Lanes.Http.Cores.Core.unprepared
 Lanes.Http.Cores.Core.unpulled
 Lanes.Http.Cores.Core.untaken
-Lanes.Http.Cores.EffectBackend.mapCmd
+Lanes.Http.Cores.Backend.mapCmd
 Lanes.Http.Cores.Feed.held
 Lanes.Http.Cores.JobQueue.close
 Lanes.Http.Cores.JobQueue.new

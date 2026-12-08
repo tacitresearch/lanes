@@ -41,7 +41,7 @@ def Offloading.on (place : LoopPlace) : BaseIO Offloading := return (place, ← 
 
 /-- The driver on `place` running each of `calls` off its thread. -/
 def Calls.offloaded {S E : Type} [Tables S] (calls : Calls S E) :
-    Offloading → EffectDriver (Kinded (QueryM S E)) (fun R => String × TxnM S E R) E
+    Offloading → Driver (Kinded (QueryM S E)) (fun R => String × TxnM S E R) E
   | (place, cancels) => {
     query := fun id moment (kind, q) onDone => offload place cancels id (calls.query kind moment q) onDone
     watchQuery := some fun id moment (kind, q) onDone =>
@@ -56,7 +56,7 @@ def Calls.offloaded {S E : Type} [Tables S] (calls : Calls S E) :
 /-- The per-core backend running each of `calls` off the core's thread, its queries counted under
 `query`. -/
 def Calls.backend {S E : Type} [Tables S] (calls : Calls S E) :
-    EffectBackend (QueryM S E) (fun R => String × TxnM S E R) E where
+    Backend (QueryM S E) (fun R => String × TxnM S E R) E where
   State := Offloading
   openCore := fun place => Offloading.on place
   driver := fun o => (calls.offloaded o).map (fun q => ("query", q)) id

@@ -332,7 +332,7 @@ Trusted of every C file (`native/`):
 
 - **Trusted:** `Http.App.serve` performs what `Serving.step` returns and feeds it what each
   effect gives back, on the core's thread, and only answers each ask: `.query`, `.watch`, and `.txn` on each
-  core's `Db.EffectDriver`, a live token minted inline, and the other offloaded operations
+  core's `Db.Driver`, a live token minted inline, and the other offloaded operations
   (`OffloadOp`: password hashing/verification, large CSPRNG reads, pooled `Http.Client.Pool`
   outbound calls, and `Ext` effects) plus `.ext`-bearing streaming pulls via
   `Cores.Place.offloadCancellable`. `Db.Counts` applies
@@ -367,7 +367,7 @@ Trusted of every C file (`native/`):
   mints an `HttpOnly`, `SameSite=Lax`, `Path=/_lanes/live`-scoped encrypted `StatelessSub` cookie
   so any replica sharing `Auth.Keys` can hydrate `GET /_lanes/live?sub=<handle>` with zero shared
   RAM. Outputs wake the stream's owning core loop immediately via `Shared.wakeStream`. A live query
-  runs on the core's loop by the core's `Db.EffectDriver.watchQuery`, with the headers of
+  runs on the core's loop by the core's `Db.Driver.watchQuery`, with the headers of
   `docs/LIVE.md`.
 - **Trusted:**
   - The machine's state is on its thread alone, and each input is one step.
