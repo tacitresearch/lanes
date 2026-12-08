@@ -8,7 +8,7 @@ import Shop.Services.Stripe
 /-!
 Abstract payment lifecycle model (`Effects.Lifecycle`) and theorems about Stripe's payment status
 wire format and lifecycle for `examples/payments`. Lives under `Proofs/` so the serving `shop`
-binary links zero `Outside`/`Model`/`Proof` modules.
+binary links zero `Model`/`Proof` modules.
 -/
 
 namespace Shop.Payments

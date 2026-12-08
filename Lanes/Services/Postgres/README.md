@@ -6,12 +6,12 @@ Status: **checked: model plus oracle**.
   Pure: the messages (`Message.lean`, `Bytes.lean`), the connection (`Conn.lean`), SCRAM
   (`Scram.lean`), libpq's connection strings, URIs and service file (`ConnInfo.lean`), libpq's
   settings, which source wins and what the client refuses (`Settings.lean`), and the typed store's
-  SQL (`Sql.lean`). IO, which only
-  performs: `IO/Engine.lean` (unified `Loop`-backed transport, process-wide `Budget`, HA multi-host
-  failover with `targetSessionAttrs`, `CancelRequest`, and single refcounted `BgLoop` with
-  `IO.Promise` bridge for `Session` and `Pool`), the unified typed store driver `IO/Core.lean` (supporting
-  both `Async` callers, v0.1 `DbM` 1-RTT pipelining, `prepare`, and direct HTTP core loops via
-  `Typed.onCores`), and `IO/Database.lean`, `Postgres.Database`: PostgreSQL as the store an
+  SQL (`Sql.lean`), and the scripts of requests that migrate, check the schema, and run raw
+  read-only queries (`Script.lean`). IO, which only
+  performs: `IO/Engine.lean` (`Loop`-backed transport, process-wide `Budget`, HA multi-host
+  failover with `targetSessionAttrs`, `CancelRequest`), the one typed store driver `IO/Core.lean`
+  (`DbM` with 1-RTT pipelining and `Script` jobs, on HTTP core loops via `Typed.onCores` or on
+  the runner a `Database` owns), and `IO/Database.lean`, `Postgres.Database`: PostgreSQL as the store an
   application's `main` chooses (`Database.store`, a `Db.Store`, `Lanes/Web/CoresTypes.lean`).
 - **Model**: the typed `DbM` store, `Lanes/Db/DbMModel.lean`, for `Postgres.Database`. An application keeps
   its state in the typed store, one pure transaction per request (`AGENTS.md`).

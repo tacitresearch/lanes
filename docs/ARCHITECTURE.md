@@ -47,9 +47,10 @@ API `SubRouter`s, off-core Argon2id extension effect, and live timeline), on Pos
    (`Http.serveDispatch`). One thread accepts, and gives each connection to the core that
    holds the fewest (`Http.Acceptor`).
 2. The router parses the request into a typed value, enforces body size, CORS, authentication,
-   role authorization, and CSRF rules (`Effect.Router.decide`), and produces a pure
-   `Effect.RouteEff` computation (pure routes finish inline on the core; crypto, outbound HTTP, or
-   app extensions offload via `Cores.Place.offloadCancellable`).
+   role authorization, and CSRF rules (`Effect.Router.decide`), and produces a route program
+   (`Effect.RouteProgram`, a `Db.Program.Of`). The core folds it (`Db.Program.Of.fold`), as
+   `Loopback` and `Check.Service` do: a finished program answers inline; crypto, outbound HTTP, or
+   app extensions offload via `Cores.Place.offloadCancellable`.
 3. The gate admits it, or answers `503` (`Gate.Pending.admit`).
 4. The core starts the store's call for it on the core's `Db.EffectDriver`, under the request's
    id, recording its continuation in the core's pending table.
@@ -61,7 +62,7 @@ API `SubRouter`s, off-core Argon2id extension effect, and live timeline), on Pos
    1-RTT pipelined batches). Read-only queries (`QueryM`) carry no write constructors by type;
    standalone read-only SQL (`RawQuery`, `Lanes/Db/RawSql.lean`) stays strictly outside `DbM`.
 7. The core hands the store's `Db.Outcome` (`.ok`, `.aborted`, `.failed`, or `.unknown`) back to
-   the `RouteEff` continuation and hands the rendered response to the gate (`Gate.Pending.receive`).
+   the program's continuation and hands the rendered response to the gate (`Gate.Pending.receive`).
    A call that `.failed` or `.aborted` did nothing, and one whose outcome is `.unknown` may have
    committed: routes distinguish the two (`503` vs `504` by default). If the request's deadline
    passed first, the gate has answered `504` (`Gate.Pending.expire`), and drops the late answer.
@@ -112,7 +113,7 @@ transaction ── writes, in its commit ──┬── a job ─────�
   so that a lost notification costs at most `Config.interval` re-checks.
 - What a query reads and what a transaction writes are defined from their typed operations
   (`Lanes/Db/Footprint.lean`): a query reads keys and index ranges, and a commit whose changes
-  meet none of them leaves its answer as it was. A store answers a live query (`Effect.RouteEff.liveQuery`)
+  meet none of them leaves its answer as it was. A store answers a live query (`Db.Program.Of.watch`)
   with its version (`Db.Version`, PostgreSQL's snapshot) and spans (`SqlOp.spans`), and announces
   each commit's changes to live tables (`Db.Announcements`): in memory in process, on
   PostgreSQL as a row of a table each instance reads (`Lanes/Services/Postgres/Live.lean`).
@@ -173,8 +174,8 @@ its directory layers (`Directory == Library == Layer`, `LanesCli/Layers.lean`): 
 `LanesProofs`, and `LanesTesting`; and opt-in services `LanesServices` and `LanesSqlite`.
 
 - **Specification model and semantics**: transition specs (`Spec`),
-  refinement (`Refines`), weak-fairness liveness (`LeadsTo`), and `Outside` / `Rpc` for
-  checking adapters beside external service models. A request or a job is a task
+  refinement (`Refines`), weak-fairness liveness (`LeadsTo`), and `Rpc.Server`, the one
+  model of an external service: the calls it receives and the answers and events it may give. A request or a job is a task
   (`Lanes/Db/Program.lean`). `Lanes/Model/`. Gate: `LanesTests/Axioms/Model.lean`.
 - **The gate and the HTTP server**: the gate decodes each request into an input, arms its
   deadline, and answers with the store's response or `504`. Connections, streams, WebSockets,
@@ -185,8 +186,8 @@ its directory layers (`Directory == Library == Layer`, `LanesCli/Layers.lean`): 
   `Lanes/Web/Http/{Route,Cookie}.lean`, `Lanes/Web/Html/`, `Lanes/Web/Auth/`,
   `Lanes/Web/IO/SignIn.lean`. Gate: `LanesTests/Axioms/Web.lean`.
 - **Adapters and models of external services**: what a process does not contain reaches it
-  through outputs and inputs. An adapter is a model of the outside (`Outside`) and an IO shell that
-  only performs. `Lanes/Outside/`, `Lanes/Web/IO/Client.lean`,
+  through outputs and inputs. An adapter is a pure machine checked beside a model of the service
+  (`Rpc.Server`) and an IO shell that only performs. `Lanes/Outside/`, `Lanes/Web/IO/Client.lean`,
   `Lanes/Web/Http/Wire.lean`. Gate: `LanesTests/Axioms/Outside.lean`.
 - **The core and the services**: the lean production core is what `import Lanes` gives (`LanesLib`
   + `LanesDb` + `LanesWeb`, with zero `LanesModel`, `LanesCheck`, `LanesProofs`, or `LanesTesting`
@@ -207,8 +208,9 @@ its directory layers (`Directory == Library == Layer`, `LanesCli/Layers.lean`): 
   program that imports it. `Lanes/Services/Sqlite/`, `native/sqlite.c`, `native/sqlite/`. Gate:
   `LanesTests/Axioms/Services.lean`.
 - **PostgreSQL**: the frontend/backend protocol 3.0 in Lean, a connection as
-  a pure step, a pool, and the deadline of a connection's request, backed by one unified
-  `Loop` engine (`Lanes/Services/Postgres/IO/Engine.lean`).
+  a pure step, a pool, and the deadline of a connection's request, run by one driver
+  (`Lanes/Services/Postgres/IO/Core.lean`) on HTTP core loops or on the runner a
+  `Postgres.Database` owns, over the `Loop` transport (`Lanes/Services/Postgres/IO/Engine.lean`).
   `Lanes/Services/Postgres/`, `Lanes/Lib/Pool.lean`, `Lanes/Lib/Net/Deadline.lean`.
   Gates: `LanesTests/Axioms/Services.lean`, `LanesTests/Axioms/Lib.lean`.
 - **The typed store**: durable state in PostgreSQL, SQLite, or memory through `lanes_data schema`

@@ -1205,12 +1205,6 @@ info: 'Lanes.Http.TrustedProxyConfig.resolveClient_empty_trusted_ignores_xff' de
 /-- info: 'Lanes.Http.Effect.ws_origin_fail_closed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Effect.ws_origin_fail_closed
 
-/-- info: 'Lanes.Http.Effect.RouteEff.bind_pure' depends on axioms: [Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Effect.RouteEff.bind_pure
-
-/-- info: 'Lanes.Http.Effect.RouteEff.bind_assoc' depends on axioms: [Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Effect.RouteEff.bind_assoc
-
 /-- info: 'Lanes.Http.Effect.Router.decide_requires_auth' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Effect.Router.decide_requires_auth
 

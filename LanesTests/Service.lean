@@ -24,7 +24,7 @@ deriving instance Hashable for CounterDb
 
 abbrev Q := QueryM CounterDb String
 abbrev Cmd := TxnM CounterDb String
-abbrev Eff := RouteEff Q Cmd NoExt String Http.Response
+abbrev Eff := RouteProgram Q Cmd NoExt String Http.Response
 
 def read : Q Int64 := do
   return ((← CounterDb.countersRef.get "main").map (·.value)).getD 0
@@ -45,22 +45,22 @@ def status : Db.Outcome String α → Http.Response
 
 /-- Reads, then writes what it read plus one: two of these may write the same value. -/
 def readThenWrite : Eff := do
-  match ← RouteEff.runQuery read with
-  | .ok value => return status (← RouteEff.runTxn (write (value + 1)))
+  match ← RouteProgram.runQuery read with
+  | .ok value => return status (← RouteProgram.runTxn (write (value + 1)))
   | .aborted e => return status (.aborted e : Db.Outcome String Unit)
   | .failed why => return status (.failed why : Db.Outcome String Unit)
   | .unknown why => return status (.unknown why : Db.Outcome String Unit)
 
-def inOne : Eff := do return status (← RouteEff.runTxn add)
+def inOne : Eff := do return status (← RouteProgram.runTxn add)
 
 /-- A transaction that reads and writes nothing. -/
-def look : Eff := do return status (← RouteEff.runTxn (DbM.liftQuery read))
+def look : Eff := do return status (← RouteProgram.runTxn (DbM.liftQuery read))
 
 /-- Asks the outside between two transactions. -/
 def callBetween : Eff := do
-  discard <| RouteEff.runTxn add
-  match ← RouteEff.fetch { url := "https://outside.test/" } with
-  | .ok _ => return status (← RouteEff.runTxn add)
+  discard <| RouteProgram.runTxn add
+  match ← RouteProgram.fetch { url := "https://outside.test/" } with
+  | .ok _ => return status (← RouteProgram.runTxn add)
   | .error _ => return Http.Response.text "" 502
 
 def routes : Service.Routes Q Cmd NoExt CounterDb String Unit Nat where

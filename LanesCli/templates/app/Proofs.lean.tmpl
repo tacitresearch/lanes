@@ -102,7 +102,7 @@ open Lanes.Http Lanes.Http.Effect in
 mutating method that fails `sameOrigin origin` is answered without a query or a transaction. -/
 theorem Web.router_enforces_csrf (origin : String) (req : Request)
     (hmut : req.method.isMutating = true) (hbad : req.sameOrigin origin = false) :
-    ((Web.router origin).decide req).isPure = true := by
+    ((Web.router origin).decide req).isDone = true := by
   refine Router.forall_mutating_routes _ req hmut fun ep hmem hmatch => ?_
   have hnorm : (Web.router origin).normalizeReq req = req := by
     simp [Web.router, Router.of, Router.normalizeReq, TrailingSlashPolicy.normalize]
@@ -120,7 +120,7 @@ open Lanes.Http Lanes.Http.Effect in
 any query or transaction. -/
 theorem Web.router_405_on_wrong_method (origin : String) (req : Request)
     (hpath : req.path = ["increment"]) (hne : req.method ≠ .post) :
-    ∃ resp, (Web.router origin).decide req = .pure (.response resp) ∧ resp.status = 405 := by
+    ∃ resp, (Web.router origin).decide req = .done (.response resp) ∧ resp.status = 405 := by
   rcases req with ⟨method, path, query, headers, body, arrived_ms, peerAddr, parsedMultipart⟩
   simp only at hpath hne
   subst hpath

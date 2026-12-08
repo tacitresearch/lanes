@@ -87,6 +87,19 @@ import Lanes.Lib.Encoding.Json.PlainSound
 /-- info: 'Lanes.Db.Retry.half_le_backoff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Retry.half_le_backoff
 
+-- Lanes.Db.Program
+/-- info: 'Lanes.Db.Program.Of.fold_step' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.Db.Program.Of.fold_step
+
+/-- info: 'Lanes.Db.Program.Of.fold_bind' depends on axioms: [Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Program.Of.fold_bind
+
+/-- info: 'Lanes.Db.Program.Of.bind_done' depends on axioms: [Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Program.Of.bind_done
+
+/-- info: 'Lanes.Db.Program.Of.bind_assoc' depends on axioms: [Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Program.Of.bind_assoc
+
 -- Lanes.Db.LiveSound
 /-- info: 'Lanes.Db.Live.step_bound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Live.step_bound
@@ -181,6 +194,24 @@ import Lanes.Lib.Encoding.Json.PlainSound
 
 /-- info: 'Lanes.Db.Jobs.Queue.finishWithM_once' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Jobs.Queue.finishWithM_once
+
+/-- info: 'Lanes.Db.Jobs.Queue.claimM_ends' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.claimM_ends
+
+/-- info: 'Lanes.Db.Jobs.Queue.finishWithM_ends' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.finishWithM_ends
+
+/-- info: 'Lanes.Db.Jobs.Queue.cancelM_ends' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.cancelM_ends
+
+/-- info: 'Lanes.Db.Jobs.Queue.claimM_exhausts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.claimM_exhausts
+
+/-- info: 'Lanes.Db.Jobs.Queue.finishWithM_tells' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.finishWithM_tells
+
+/-- info: 'Lanes.Db.Jobs.Queue.cancelM_tells' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.cancelM_tells
 
 /-- info: 'Lanes.Db.Jobs.Queue.pruneTerminalBeforeM_preserves_pending' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Jobs.Queue.pruneTerminalBeforeM_preserves_pending

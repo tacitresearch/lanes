@@ -83,7 +83,7 @@ def router : Router (QueryM PgLiveDb String) (TxnM PgLiveDb String) :=
         Endpoint.eff "write" (TypedRoute.get ("write" /> .slug))
           (policy := { csrf := false, securityHeaders := false })
           (fun n () _ => do
-            match ← RouteEff.runTxn (writeTxn (Int64.ofNat n.text.toNat!) "loop") with
+            match ← RouteProgram.runTxn (writeTxn (Int64.ofNat n.text.toNat!) "loop") with
             | .ok () => return .text "ok"
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500)] } :
@@ -98,10 +98,10 @@ def within (ms : Nat) (p : IO Bool) : IO Bool := do
 def live : IO (List (String × Bool)) := do
   let some (host, port) ← server | return ← Lanes.Testing.skip "postgres live store" .postgres
   let cfg := config host port "lanes_trust" none
-  let errors ← (Typed.reset cfg PgLiveDb.schema [migration.1] []).block
+  let errors ← (Database.once cfg (Typed.reset PgLiveDb.schema [migration.1])).block
   unless errors.isEmpty do return [(s!"postgres live store: reset: {errors}", false)]
   let liveTables := [notes.table.name]
-  let db : Database := { pool := ← Pool.new cfg, migrations := [migration] }
+  let db ← Database.open { pool := ← Pool.new cfg, migrations := [migration] }
   let prepErrs ← (db.prepareSchema PgLiveDb.schema liveTables).block
   unless prepErrs.isEmpty do return [(s!"postgres live store: prepareSchema: {prepErrs}", false)]
   let ann := db.announcements
@@ -127,7 +127,7 @@ def live : IO (List (String × Bool)) := do
   srv.stop.block
   stop
   -- Verify the per-core loop driver periodically prunes `lanes_announced` to `announced_max`.
-  let dbPrune : Database := { pool := ← Pool.new cfg, migrations := [migration], live := { announced_max := 5 } }
+  let dbPrune ← Database.open { pool := ← Pool.new cfg, migrations := [migration], live := { announced_max := 5 } }
   let prunePrep ← (dbPrune.prepareSchema PgLiveDb.schema liveTables).block
   unless prunePrep.isEmpty do return [(s!"postgres live store: prune prepareSchema: {prunePrep}", false)]
   let pruneSrv ← Http.serve
@@ -143,6 +143,8 @@ def live : IO (List (String × Bool)) := do
     | some [[some txt]] => return txt.toNat?.any (· ≤ 5)
     | _ => return false
   pruneSrv.stop.block
+  db.close.block
+  dbPrune.close.block
   let looped : Option Heard := (← heard.get)[3]?
   let hs := (← heard.get).extract 0 3
   let h0 : Option Heard := hs[0]?
@@ -180,11 +182,11 @@ rows hears `lost`, one within it each commit's changes, and rows a snapshot `kee
 def reader_live : IO (List (String × Bool)) := do
   let some (host, port) ← server | return ← Lanes.Testing.skip "postgres live reader" .postgres
   let cfg := config host port "lanes_trust" none
-  let errors ← (Typed.reset cfg PgLiveDb.schema [migration.1] []).block
+  let errors ← (Database.once cfg (Typed.reset PgLiveDb.schema [migration.1])).block
   unless errors.isEmpty do return [(s!"postgres live reader: reset: {errors}", false)]
   let liveTables := [notes.table.name]
-  let db : Database := { pool := ← Pool.new cfg, migrations := [migration]
-                         live := { poll_ms := 300, keep_ms := 1200, rows_max := 2 } }
+  let db ← Database.open { pool := ← Pool.new cfg, migrations := [migration]
+                           live := { poll_ms := 300, keep_ms := 1200, rows_max := 2 } }
   let prepErrs ← (db.prepareSchema PgLiveDb.schema liveTables).block
   unless prepErrs.isEmpty do return [(s!"postgres live reader: prepareSchema: {prepErrs}", false)]
   discard <| db.exec { sql := s!"DELETE FROM {Live.table}" } |>.block
@@ -201,6 +203,7 @@ def reader_live : IO (List (String × Bool)) := do
   IO.sleep 2800
   let left ← db.exec { sql := s!"SELECT count(*)::text FROM {Live.table}" } |>.block
   stop
+  db.close.block
   let hs : List Heard := (← heard.get).toList
   let h1 : Option Heard := hs[1]?
   let h2 : Option Heard := hs[2]?
@@ -219,9 +222,9 @@ def reader_live : IO (List (String × Bool)) := do
 def prune_live : IO (List (String × Bool)) := do
   let some (host, port) ← server | return ← Lanes.Testing.skip "postgres live prune" .postgres
   let cfg := config host port "lanes_trust" none
-  let errors ← (Typed.reset cfg PgLiveDb.schema [migration.1] []).block
+  let errors ← (Database.once cfg (Typed.reset PgLiveDb.schema [migration.1])).block
   unless errors.isEmpty do return [(s!"postgres live prune: reset: {errors}", false)]
-  let db : Database := { pool := ← Pool.new cfg, migrations := [migration] }
+  let db ← Database.open { pool := ← Pool.new cfg, migrations := [migration] }
   let prepErrs ← (db.prepareSchema PgLiveDb.schema [notes.table.name]).block
   unless prepErrs.isEmpty do return [(s!"postgres live prune: prepareSchema: {prepErrs}", false)]
   let byXid (rows : List Live.AnnouncedRow) := rows.mergeSort fun a b => a.xid ≤ b.xid
@@ -250,6 +253,7 @@ def prune_live : IO (List (String × Bool)) := do
       | _, _ => false
     results := results ++
       [(s!"postgres live prune: {old} rows below xmin and {ahead} above, kept to {keep}, are left as the model says", ok)]
+  db.close.block
   return results
 
 def tricky : List Change :=
@@ -411,14 +415,14 @@ def serveMigration : String × String :=
 /-- End-to-end PostgreSQL 16 verification of Track F2:
 1. `DbM` `watchQuery` + write `runTxn` announcing to `lanes_announced`.
 2. Real on-loop `App.serve` + `Postgres.Database.store` with `offload_max := 0`
-   (zero offload threads for DB `.query`, `.liveQuery`, and `.txn` routes), verifying `.ok`,
+   (zero offload threads for DB `.query`, `.watch`, and `.txn` routes), verifying `.ok`,
    `.aborted` (422), live SSE invalidation on `DbM` write, and Gate `504` `CancelRequest`. -/
 def onLoopEffectAndDbMLive : IO (List (String × Bool)) := do
   let some (host, port) ← server | return ← Lanes.Testing.skip "postgres dbm live & on-loop serve" .postgres
   let cfg := config host port "lanes_trust" none
-  let errors ← (Typed.reset cfg PgLiveDb.schema [migration.1] []).block
+  let errors ← (Database.once cfg (Typed.reset PgLiveDb.schema [migration.1])).block
   unless errors.isEmpty do return [(s!"postgres dbm on-loop: reset: {errors}", false)]
-  let db : Database := {
+  let db ← Database.open {
     pool := ← Pool.new cfg (policy := { max := 2, waiting_max := 16 })
     migrations := [migration]
     live := { poll_ms := 30 } }
@@ -461,20 +465,20 @@ def onLoopEffectAndDbMLive : IO (List (String × Bool)) := do
       Effect.Endpoint.eff "put" (.post ("put" /> .int64)) { csrf := false, securityHeaders := false }
         fun k () ctx => do
           let body := ctx.request.text?.getD ""
-          let res ← Effect.RouteEff.runTxn (putNote k body)
+          let res ← Effect.RouteProgram.runTxn (putNote k body)
           return res.toResponse (fun _ => Response.text "ok" 201) (fun e => Response.text e 400),
       Effect.Endpoint.eff "get" (.get ("get" /> .int64)) { csrf := false, securityHeaders := false }
         fun k () _ => do
-          let res ← Effect.RouteEff.runQuery (getNote k)
+          let res ← Effect.RouteProgram.runQuery (getNote k)
           return res.toResponse (fun v => Response.text (v.map (·.2) |>.getD "none")) (fun e => Response.text e 400),
       Effect.Endpoint.eff "abort" (.get (.seg "abort")) { csrf := false, securityHeaders := false }
         fun () () _ => do
-          let res ← Effect.RouteEff.runTxn (show TxnM Schema String Unit from DbM.abort "domain-boom")
+          let res ← Effect.RouteProgram.runTxn (show TxnM Schema String Unit from DbM.abort "domain-boom")
           return res.toResponse (fun () => Response.text "never")
             (fun e => Response.text s!"aborted:{e}" 422),
       Effect.Endpoint.eff "live" (.get ("live" /> .int64)) { csrf := false, securityHeaders := false }
         fun k () _ => do
-          let (res, tok?) ← Effect.RouteEff.runLiveQuery (getNote k) s!"/live/{k.toInt}"
+          let (res, tok?) ← Effect.RouteProgram.runLiveQuery (getNote k) s!"/live/{k.toInt}"
           return res.toResponse (fun v =>
             let resp := Response.text (v.map (·.2) |>.getD "none")
             match tok?.bind (·.token) with
@@ -487,7 +491,7 @@ def onLoopEffectAndDbMLive : IO (List (String × Bool)) := do
               sql := .rawRead [] "SELECT pg_sleep(5)::text" []
               decode := fun | .rows rs => .ok rs | _ => .error "expected rows"
               eval := fun _ => [] }) .pure
-          let res ← Effect.RouteEff.runQuery sleepQ
+          let res ← Effect.RouteProgram.runQuery sleepQ
           return res.toResponse (fun _ => Response.text "slept") (fun e => Response.text e 400)
     ]
   }
@@ -524,7 +528,7 @@ def onLoopEffectAndDbMLive : IO (List (String × Bool)) := do
     return [
       ("postgres dbm live: watchQuery captures snapshot/spans and runTxn announces RETURNING changes to lanes_announced",
         dbmLiveOk),
-      ("postgres App.serve: on-loop App.serve runs DbM .query/.txn/.liveQuery with offload_max=0, preserves .aborted (422), and delivers live SSE invalidations",
+      ("postgres App.serve: on-loop App.serve runs DbM .query/.txn/.watch with offload_max=0, preserves .aborted (422), and delivers live SSE invalidations",
         rPut.status == 201
           && rGet.status == 200 && String.fromUTF8? rGet.body == some "on-loop-pg"
           && rAbort.status == 422 && String.fromUTF8? rAbort.body == some "aborted:domain-boom"
@@ -542,13 +546,14 @@ def onLoopEffectAndDbMLive : IO (List (String × Bool)) := do
 def serve : IO (List (String × Bool)) := do
   let some (host, port) ← server | return ← Lanes.Testing.skip "postgres live serve" .postgres
   let cfg := config host port "lanes_trust" none
-  let errors ← (Typed.reset cfg LanesTests.LiveServe.LiveNotesDb.schema [serveMigration.1] []).block
+  let errors ← (Database.once cfg (Typed.reset LanesTests.LiveServe.LiveNotesDb.schema [serveMigration.1])).block
   unless errors.isEmpty do return [(s!"postgres live serve: reset: {errors}", false)]
-  let db : Database := { pool := ← Pool.new cfg, migrations := [serveMigration] }
+  let db ← Database.open { pool := ← Pool.new cfg, migrations := [serveMigration] }
   let liveTables := [LanesTests.LiveServe.notes.table.name]
   let prep ← (db.prepareSchema LanesTests.LiveServe.LiveNotesDb.schema liveTables).block
   unless prep.isEmpty do return [(s!"postgres live serve: prepareSchema: {prep}", false)]
   let base ← LanesTests.LiveServe.serving "postgres live serve" (db.store LanesTests.LiveServe.LiveNotesDb String liveTables) db.announcements 1500
+  db.close.block
   let f2 ← onLoopEffectAndDbMLive
   return base ++ f2
 

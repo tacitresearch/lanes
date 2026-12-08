@@ -8,26 +8,134 @@ public import Lanes.Data.Rpc
 public import Lanes.Db.DbM
 public import Lanes.Db.Version
 
-/-! A task's program: a short sequence of queries, live queries, transactions and outside calls, which a crash may stop between any two. -/
+/-! A program: a short sequence of queries, live queries, transactions, outside calls and offloaded operations, which a crash may stop between any two; one step (`Program.Of.step`) and one fold (`Program.Of.fold`) for every interpreter. -/
 
 @[expose] public section
 
 namespace Lanes.Db
 
-/-- The program of a task over database `S`: its outside calls ask `Q` and are answered `A`, and
-it ends with `R`. What a task holds between steps is process memory, lost in a crash. -/
-inductive Program (S : Type) [Tables S] (E Q A R : Type) : Type 1 where
-  | done (result : R)
-  | query {β : Type} (q : QueryM S E β) (k : Outcome E β → Program S E Q A R)
-  | txn {β : Type} (t : TxnM S E β) (k : Outcome E β → Program S E Q A R)
-  | watch {β : Type} (q : QueryM S E β) (k : Outcome E (β × Version × List Span) → Program S E Q A R)
-  | call (request : Q) (deadline_ms : Nat) (k : Rpc.Reply A → Program S E Q A R)
+universe u v w r r' r'' x
 
-def Program.map {S E Q A R R' : Type} [Tables S] (f : R → R') : Program S E Q A R → Program S E Q A R'
+/-- A program over queries `Q`, commands `Cmd` and offloaded operations `Op`: its outside calls ask
+`C` and are answered `A`, and it ends with `R`. What it holds between steps is process memory,
+lost in a crash. -/
+inductive Program.Of (Q : Type → Type u) (Cmd : Type → Type v) (Op : Type → Type w) (E C A : Type) (R : Type r) :
+    Type (max 1 u v w r) where
+  | done (result : R)
+  | query {β : Type} (q : Q β) (k : Outcome E β → Program.Of Q Cmd Op E C A R)
+  | txn {β : Type} (c : Cmd β) (k : Outcome E β → Program.Of Q Cmd Op E C A R)
+  | watch {β : Type} (q : Q β) (k : Outcome E (β × Version × List Span) → Program.Of Q Cmd Op E C A R)
+  | call (request : C) (deadline_ms : Nat) (k : Rpc.Reply A → Program.Of Q Cmd Op E C A R)
+  | offload {β : Type} (op : Op β) (k : β → Program.Of Q Cmd Op E C A R)
+
+/-- What a program asks of the world, indexed by the answer it takes. -/
+inductive Program.Ask (Q : Type → Type u) (Cmd : Type → Type v) (Op : Type → Type w) (E C A : Type) :
+    Type → Type (max 1 u v w) where
+  | query {β : Type} (q : Q β) : Program.Ask Q Cmd Op E C A (Outcome E β)
+  | txn {β : Type} (c : Cmd β) : Program.Ask Q Cmd Op E C A (Outcome E β)
+  | watch {β : Type} (q : Q β) : Program.Ask Q Cmd Op E C A (Outcome E (β × Version × List Span))
+  | call (request : C) (deadline_ms : Nat) : Program.Ask Q Cmd Op E C A (Rpc.Reply A)
+  | offload {β : Type} (op : Op β) : Program.Ask Q Cmd Op E C A β
+
+/-- No offloaded operation. -/
+abbrev NoOp : Type → Type := fun _ => Empty
+
+/-- The program of a task over database `S`: its outside calls ask `Q` and are answered `A`, and
+it ends with `R`. -/
+abbrev Program (S : Type) [Tables S] (E Q A R : Type) : Type 1 :=
+  Program.Of (QueryM S E) (TxnM S E) NoOp E Q A R
+
+namespace Program.Of
+
+variable {Q : Type → Type u} {Cmd : Type → Type v} {Op : Type → Type w} {E C A : Type}
+
+/-- The one step of every program: its result, or what it asks next and how it goes on from each
+answer. -/
+def step {R : Type r} :
+    Of Q Cmd Op E C A R → R ⊕ ((γ : Type) × Ask Q Cmd Op E C A γ × (γ → Of Q Cmd Op E C A R))
+  | .done result => .inl result
+  | .query q k => .inr ⟨_, .query q, k⟩
+  | .txn c k => .inr ⟨_, .txn c, k⟩
+  | .watch q k => .inr ⟨_, .watch q, k⟩
+  | .call request deadline_ms k => .inr ⟨_, .call request deadline_ms, k⟩
+  | .offload op k => .inr ⟨_, .offload op, k⟩
+
+/-- The fold of every interpreter: a result is finished by `finish`, and each ask `step` gives is
+answered by `answer`, which goes on with the program's continuation. -/
+def fold {T : Sort x} {R : Type r} (finish : R → T)
+    (answer : ∀ {γ : Type}, Ask Q Cmd Op E C A γ → (γ → T) → T) : Of Q Cmd Op E C A R → T
+  | .done result => finish result
+  | .query q k => answer (.query q) fun o => fold finish answer (k o)
+  | .txn c k => answer (.txn c) fun o => fold finish answer (k o)
+  | .watch q k => answer (.watch q) fun o => fold finish answer (k o)
+  | .call request deadline_ms k => answer (.call request deadline_ms) fun r => fold finish answer (k r)
+  | .offload op k => answer (.offload op) fun b => fold finish answer (k b)
+
+/-- `fold` is the fold over `step`. -/
+theorem fold_step {T : Sort x} {R : Type r} (finish : R → T)
+    (answer : ∀ {γ : Type}, Ask Q Cmd Op E C A γ → (γ → T) → T) (p : Of Q Cmd Op E C A R) :
+    p.fold finish answer = match p.step with
+      | .inl result => finish result
+      | .inr ⟨_, a, k⟩ => answer a fun g => (k g).fold finish answer := by
+  cases p <;> rfl
+
+/-- Whether the program has its result without asking anything. -/
+def isDone {R : Type r} : Of Q Cmd Op E C A R → Bool
+  | .done _ => true
+  | .query .. | .txn .. | .watch .. | .call .. | .offload .. => false
+
+def bind {R : Type r} {R' : Type r'} : Of Q Cmd Op E C A R → (R → Of Q Cmd Op E C A R') → Of Q Cmd Op E C A R'
+  | .done result, f => f result
+  | .query q k, f => .query q fun o => bind (k o) f
+  | .txn c k, f => .txn c fun o => bind (k o) f
+  | .watch q k, f => .watch q fun o => bind (k o) f
+  | .call request deadline_ms k, f => .call request deadline_ms fun r => bind (k r) f
+  | .offload op k, f => .offload op fun b => bind (k b) f
+
+def map {R : Type r} {R' : Type r'} (f : R → R') : Of Q Cmd Op E C A R → Of Q Cmd Op E C A R'
   | .done result => .done (f result)
   | .query q k => .query q fun o => (k o).map f
-  | .txn t k => .txn t fun o => (k o).map f
+  | .txn c k => .txn c fun o => (k o).map f
   | .watch q k => .watch q fun o => (k o).map f
   | .call request deadline_ms k => .call request deadline_ms fun reply => (k reply).map f
+  | .offload op k => .offload op fun b => (k b).map f
+
+instance : Monad (Of Q Cmd Op E C A) where
+  pure := .done
+  bind := bind
+  map := map
+
+theorem bind_done {R : Type r} (p : Of Q Cmd Op E C A R) : p.bind .done = p := by
+  induction p with
+  | done => rfl
+  | query _ _ ih | txn _ _ ih | watch _ _ ih | call _ _ _ ih | offload _ _ ih =>
+    simp only [bind]; congr; funext a; exact ih a
+
+theorem bind_assoc {R : Type r} {R' : Type r'} {R'' : Type r''} (p : Of Q Cmd Op E C A R) (f : R → Of Q Cmd Op E C A R')
+    (g : R' → Of Q Cmd Op E C A R'') : (p.bind f).bind g = p.bind fun r => (f r).bind g := by
+  induction p with
+  | done => rfl
+  | query _ _ ih | txn _ _ ih | watch _ _ ih | call _ _ _ ih | offload _ _ ih =>
+    simp only [bind]; congr; funext a; exact ih a
+
+theorem map_eq_bind {R : Type r} {R' : Type r'} (f : R → R') (p : Of Q Cmd Op E C A R) :
+    p.map f = p.bind (.done ∘ f) := by
+  induction p with
+  | done => rfl
+  | query _ _ ih | txn _ _ ih | watch _ _ ih | call _ _ _ ih | offload _ _ ih =>
+    simp only [map, bind]; congr; funext a; exact ih a
+
+/-- Folding a program bound to `f` folds the program, finishing with the fold of what `f` makes of
+its result. -/
+theorem fold_bind {T : Sort x} {R : Type r} {R' : Type r'} (finish : R' → T)
+    (answer : ∀ {γ : Type}, Ask Q Cmd Op E C A γ → (γ → T) → T) (p : Of Q Cmd Op E C A R)
+    (f : R → Of Q Cmd Op E C A R') :
+    (p.bind f).fold finish answer = p.fold (fun r => (f r).fold finish answer) answer := by
+  induction p with
+  | done => rfl
+  | query _ _ ih | txn _ _ ih | watch _ _ ih | call _ _ _ ih | offload _ _ ih =>
+    simp only [bind, fold]; congr; funext a; exact ih a
+
+end Program.Of
 
 end Lanes.Db

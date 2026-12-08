@@ -64,11 +64,11 @@ inductive In where
 
 abbrev TraceItem := Rpc.Call Req ⊕ In
 
-def port : Rpc.Port In (Rpc.Call Req) Req Ans Empty where
-  called c := some c
-  replied | .reply id r => some (id, r)
+def toStep : TraceItem → Option (Rpc.Step Req Ans Empty)
+  | .inl c => some (.call c)
+  | .inr (.reply id r) => some (.reply id r)
 
-def model := Rpc.outside port (Lanes.Multipart.server tag)
+def model (events : List TraceItem) : Bool := (Lanes.Multipart.server tag).allows (events.filterMap toStep)
 
 /-! ## The record -/
 
@@ -161,9 +161,9 @@ def checks (lines : List Json) : List (String × Bool) :=
   let listed := lines.filterMap readListed
   [ ("s3 multipart on moto: every line reads",
       events.length + listed.length == lines.length && !events.isEmpty && !listed.isEmpty),
-    ("s3 multipart on moto: the run is one the multipart model allows", model.allows events),
+    ("s3 multipart on moto: the run is one the multipart model allows", model events),
     ("s3 multipart on moto: and not with a read of an object of a part never sent",
-      !model.allows (events ++ [.inl ⟨1000000, 0, .get "big/b.bin"⟩,
+      !model (events ++ [.inl ⟨1000000, 0, .get "big/b.bin"⟩,
         .inr (.reply 1000000 (.answer (.found [digest "never sent".toUTF8])))])),
     ("s3 multipart on moto: ListParts gives the last part stored under each number, with its ETag and size",
       listed.all fun (u, parts) => parts == held events u) ]

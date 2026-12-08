@@ -12,7 +12,7 @@ public import Lanes.Lib.Pool
 /-!
 Pure HTTP client data types: `Call`, `Scheme` (from `Proxy`), `Config`, `EndpointKey`, and
 `PoolConfig`. Kept free of IO so pure service clients such as `Lanes.Services.S3.Basic` do not
-import trusted IO modules. The `Outside` model lives in `Lanes/Web/Http/ClientModel.lean`.
+import trusted IO modules.
 -/
 
 @[expose] public section

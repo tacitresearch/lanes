@@ -5,10 +5,12 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import LanesTests.HttpPieces
 import LanesTests.Oracle.Service.Pg
 import LanesTests.Postgres
+import LanesTests.Contention
 
 /-! The default byte and row bounds of an HTTP connection and of PostgreSQL's driver: a case at
 each bound, one past it, and the time at the bound against the time at a quarter of it. And the
-time to replay a recorded run against the service model, for each state searched. -/
+time to replay a recorded run against the service model, for each state searched. And the
+conflicts for each job claimed, with 1 to 8 claimers on one jobs table (`LanesTests/Contention.lean`). -/
 
 namespace LanesTests.Bounds
 
@@ -176,6 +178,7 @@ def replay : IO (List (String × Bool)) := do
 def tests : IO (List (String × Bool)) := do
   return (← (requests ++ replies).mapM (·.run)).flatten
     ++ (← replay)
+    ++ (← LanesTests.Contention.large)
     ++ [("bounds: a reader that takes quadratic time is found", !(← quadratic.linear))]
 
 end LanesTests.Bounds

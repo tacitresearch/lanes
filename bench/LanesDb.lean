@@ -85,16 +85,16 @@ def router (live : Bool) : Http.Effect.Router BenchQuery BenchTxn Http.Effect.No
   let sub : Http.Effect.SubRouter BenchQuery BenchTxn Unit Http.Effect.NoExt String := {
     endpoints := [
       .eff "hello" helloRoute p fun () () _ => do
-        return renderOutcome (← Http.Effect.RouteEff.runTxn helloTxn),
+        return renderOutcome (← Http.Effect.RouteProgram.runTxn helloTxn),
       if live then
         .eff "read" readRoute p fun connection () _ => do
-          let (res, tok?) ← Http.Effect.RouteEff.runLiveQuery (readQ connection) (readRoute.link connection)
+          let (res, tok?) ← Http.Effect.RouteProgram.runLiveQuery (readQ connection) (readRoute.link connection)
           return withLiveHeaders (renderOutcome res) tok?
       else
         .eff "read" readRoute p fun connection () _ => do
-          return renderOutcome (← Http.Effect.RouteEff.runQuery (readQ connection)),
+          return renderOutcome (← Http.Effect.RouteProgram.runQuery (readQ connection)),
       .eff "write" writeRoute p fun connection () _ => do
-        return renderOutcome (← Http.Effect.RouteEff.runTxn (writeTxn connection))
+        return renderOutcome (← Http.Effect.RouteProgram.runTxn (writeTxn connection))
     ]
   }
   Http.Effect.Router.empty.mount sub
@@ -125,7 +125,7 @@ def main (args : List String) : IO UInt32 := do
   let (cfg, given) ← postgres
   let pool ← Postgres.Pool.new cfg
     { max := (option args "pool").getD 64, waiting_max := (option args "waiting").getD 100 }
-  let db : Postgres.Database := { pool, migrations }
+  let db ← Postgres.Database.open { pool, migrations }
   let live := args.contains "live"
   let liveTables := if live then [benchCounts.table.name] else []
   if given then

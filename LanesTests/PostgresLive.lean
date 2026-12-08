@@ -2,9 +2,9 @@
 Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
-import Lanes.Services.Postgres.IO.Engine
-import Lanes.Services.Postgres.Sql
+import Lanes.Services.Postgres.IO.Database
 import LanesTests.Live
+import LanesTests.Oracle.Service.Wire
 
 /-!
 The client against a real PostgreSQL server, when one is there: `LANES_POSTGRES=host:port`
@@ -17,6 +17,8 @@ against it; CI runs them so nightly (`.github/workflows/services.yml`).
 Authentication by each method, and a wrong password refused; `localhost` by name, and the
 settings of libpq's variables and password file, which `psql` reads too; rows, `NULL`, UTF-8 and errors; a
 failed transaction's `COMMIT` rolled back; `BEGIN` sent with a statement; and a request's deadline.
+What the driver does runs as `Script`s on a `Postgres.Database`; what the connection
+(`Postgres.Conn`) holds is read on the oracles' connection (`Oracle.Service.Wire`).
 -/
 
 namespace LanesTests.PostgresLive
@@ -36,11 +38,21 @@ def config (host : String) (port : UInt16) (user : String) (password : Option St
     conn := { user, database := "lanes_test", password := password.map Secret.mk, allowCleartext,
               allowMd5 := legacy, requireScram := !legacy } }
 
+/-- What `s` answers on a database of one connection opened on `cfg` for it alone, each call
+tried once; else why its connection closed, if one did. -/
+def onOne {α : Type} (cfg : Client.Config) (s : Script α) : IO (Except (Option Closing) α) := do
+  let db ← Database.open { pool := ← Pool.new cfg { max := 1 }, attempts_max := 1 }
+  let answered ← (db.script s).block
+  let why ← db.lastFailure
+  db.close.block
+  return match answered with
+    | .ok a => .ok a
+    | .aborted e => nomatch e
+    | .failed _ | .unknown _ => .error why
+
 def opens (cfg : Client.Config) : IO Bool := do
-  match ← (connect cfg).block with
-  | .ok s =>
-    let reply ← (s.exec (.statement { sql := "SELECT current_user" })).block
-    (s.close).block
+  match ← onOne cfg (Script.statement { sql := "SELECT current_user" }) with
+  | .ok reply =>
     return reply == .rows { columns := ["current_user"], rows := [[some cfg.conn.user]], tag := "SELECT 1" }
   | .error _ => return false
 
@@ -52,44 +64,45 @@ def deadlines (cfg : Client.Config) : IO (List (String × Bool)) := do
   let cfg := { cfg with timeout_ms := 300 }
   let sleeps := Request.statement { sql := "SELECT pg_sleep(3)::text" }
   let quick := Request.statement { sql := "SELECT 1" }
-  let .ok s ← (connect cfg).block | return [("postgres live: connects with a deadline", false)]
-  let first ← (s.exec quick).block
+  let db ← Database.open { pool := ← Pool.new cfg { max := 1 }, attempts_max := 1 }
+  let first ← (db.script do
+    let first ← Script.exec quick
+    return first).block
   IO.sleep 200
   let began ← IO.monoMsNow
-  let late ← (s.exec sleeps).block
+  let late ← (db.script do
+    let late ← Script.exec sleeps
+    let after ← Script.exec quick
+    return (late, after)).block
   let took := (← IO.monoMsNow) - began
-  let after ← (s.exec quick).block
-  let reusable := (← s.conn.get).reusable
-  (s.close).block
-  let .ok idle ← (connect cfg).block | return [("postgres live: connects with a deadline", false)]
-  discard <| (idle.exec quick).block
+  discard <| (db.script (Script.exec quick)).block
   IO.sleep 700
-  let rested ← (idle.exec quick).block
-  (idle.close).block
+  let rested ← (db.script (Script.exec quick)).block
+  db.close.block
   return [
     ("postgres live: a request past its deadline is answered unknown, at its own deadline",
-      first matches .rows _ && late == .unknown && 280 ≤ took && took < 1500),
+      (first matches .ok (.rows _)) && (late matches .ok (.unknown, _)) && 280 ≤ took && took < 1500),
     ("postgres live: a connection whose request passed its deadline takes no other",
-      after == .refused .notReady && !reusable),
+      late matches .ok (_, .refused .notReady)),
     ("postgres live: a connection idle for longer than the deadline answers its next request",
-      rested matches .rows _) ]
+      rested matches .ok (.rows _)) ]
 
 /-- `BEGIN` sent with a statement, as the server answers it: the statement's rows from inside
 the transaction at the isolation asked for, which then commits; and a statement that fails,
 which leaves the transaction `BEGIN` opened failed, so that its `COMMIT` rolls back. -/
-def batches (cfg : Client.Config) : IO (List (String × Bool)) := do
-  let .ok s ← (connect cfg).block | return [("postgres live: connects for a batch", false)]
+def batches (host : String) (port : UInt16) : IO (List (String × Bool)) := do
+  let s ← Oracle.Service.Wire.connect host port
   let level := Request.beginThen .serializableReadOnly
     { sql := "SELECT current_setting('transaction_isolation'), current_setting('transaction_read_only'), $1::text",
       params := [some "p"] }
-  let rows ← (s.exec level).block
+  let rows ← s.exec level
   let open? := (← s.conn.get).status == .inTx
-  let ended ← (s.exec .commit).block
-  let boom ← (s.exec (.beginThen .serializable { sql := "SELECT 1 / 0" })).block
+  let ended ← s.exec .commit
+  let boom ← s.exec (.beginThen .serializable { sql := "SELECT 1 / 0" })
   let failed := (← s.conn.get).status == .failed
-  let undone ← (s.exec .commit).block
+  let undone ← s.exec .commit
   let idle := (← s.conn.get).reusable
-  (s.close).block
+  s.close
   return [
     ("postgres live: BEGIN sent with a statement: the statement's rows, read in the transaction it opened",
       (match rows with
@@ -102,26 +115,26 @@ def batches (cfg : Client.Config) : IO (List (String × Bool)) := do
 /-- Statements the connection keeps parsed, as the server holds them: one parsed with its
 `BEGIN` and bound in a later transaction, one that does not parse, whose name the next text is
 given, and one whose `Bind` fails, which the server holds all the same. -/
-def prepares (cfg : Client.Config) : IO (List (String × Bool)) := do
-  let .ok s ← (connect cfg).block | return [("postgres live: connects to prepare", false)]
+def prepares (host : String) (port : UInt16) : IO (List (String × Bool)) := do
+  let s ← Oracle.Service.Wire.connect host port
   let kept (sql : String) (param : String) : Statement := { sql, params := [some param], prepare := true }
   let answers (r : Reply) (value : String) : Bool :=
     match r with | .rows r => r.rows == [[some value]] | _ => false
   let fails (r : Reply) (code : String) : Bool :=
     match r with | .error fields => fields.any (·.value == code) | _ => false
-  let first ← (s.exec (.beginThen .serializable (kept "SELECT $1::bigint + 1" "1"))).block
-  let firstEnded ← (s.exec .commit).block
+  let first ← s.exec (.beginThen .serializable (kept "SELECT $1::bigint + 1" "1"))
+  let firstEnded ← s.exec .commit
   let heldOne := (← s.conn.get).prepared
-  let second ← (s.exec (.beginThen .serializable (kept "SELECT $1::bigint + 1" "41"))).block
-  let secondEnded ← (s.exec .commit).block
-  let unparsed ← (s.exec (.statement (kept "SELECT nothing_here($1)" "1"))).block
-  let text ← (s.exec (.statement (kept "SELECT $1::text" "t"))).block
-  let unbound ← (s.exec (.statement (kept "SELECT $1::bigint * 2" "x"))).block
-  let bound ← (s.exec (.statement (kept "SELECT $1::bigint * 2" "21"))).block
+  let second ← s.exec (.beginThen .serializable (kept "SELECT $1::bigint + 1" "41"))
+  let secondEnded ← s.exec .commit
+  let unparsed ← s.exec (.statement (kept "SELECT nothing_here($1)" "1"))
+  let text ← s.exec (.statement (kept "SELECT $1::text" "t"))
+  let unbound ← s.exec (.statement (kept "SELECT $1::bigint * 2" "x"))
+  let bound ← s.exec (.statement (kept "SELECT $1::bigint * 2" "21"))
   let held := (← s.conn.get).prepared
-  let server ← (s.exec (.statement
-    { sql := "SELECT name || '=' || statement FROM pg_prepared_statements ORDER BY name" })).block
-  (s.close).block
+  let server ← s.exec (.statement
+    { sql := "SELECT name || '=' || statement FROM pg_prepared_statements ORDER BY name" })
+  s.close
   return [
     ("postgres live: a statement parsed under a name with its BEGIN is bound to it in a later transaction",
       answers first "2" && firstEnded == .committed && heldOne.map (·.1) == ["SELECT $1::bigint + 1"]
@@ -138,32 +151,32 @@ def prepares (cfg : Client.Config) : IO (List (String × Bool)) := do
 /-- A session whose named statements stop being the ones the connection holds: the request that
 finds out is answered `stale` with the server's error, which the driver tries again on another
 connection, and the connection closes. `run` changes the session after `sql` is held. -/
-def staleRun (cfg : Client.Config) (sql : String) (before after : List String) (code : String) :
-    IO Bool := do
-  let .ok s ← (connect cfg).block | return false
-  let raw (sql : String) : IO Unit := discard <| (s.exec (.statement { sql })).block
+def staleRun (host : String) (port : UInt16) (sql : String) (before after : List String)
+    (code : String) : IO Bool := do
+  let s ← Oracle.Service.Wire.connect host port
+  let raw (sql : String) : IO Unit := discard <| s.exec (.statement { sql })
   let kept : Statement := { sql, params := [some "1"], prepare := true }
   for q in before do raw q
-  let first ← (s.exec (.statement kept)).block
+  let first ← s.exec (.statement kept)
   for q in after do raw q
-  let second ← (s.exec (.statement kept)).block
+  let second ← s.exec (.statement kept)
   let closed := (← s.conn.get).phase == .closed
-  let next ← (s.exec (.statement kept)).block
+  let next ← s.exec (.statement kept)
   let found := match second with | .stale fields => fields.any (·.value == code) | _ => false
   let was := if before.isEmpty then first matches .rows _ else true
   return was && found && Lanes.Postgres.Sql.classify second == .dropped && closed && next == .refused .notReady
 
-def stales (cfg : Client.Config) : IO (List (String × Bool)) := do
-  let discarded ← staleRun cfg "SELECT $1::bigint + 2" [] ["DISCARD ALL"] "26000"
-  let retyped ← staleRun cfg "SELECT v FROM lanes_stale WHERE $1::bigint = 1"
+def stales (host : String) (port : UInt16) : IO (List (String × Bool)) := do
+  let discarded ← staleRun host port "SELECT $1::bigint + 2" [] ["DISCARD ALL"] "26000"
+  let retyped ← staleRun host port "SELECT v FROM lanes_stale WHERE $1::bigint = 1"
     ["CREATE TEMP TABLE lanes_stale (v bigint)"]
     ["ALTER TABLE lanes_stale ALTER COLUMN v TYPE text"] "0A000"
   let other := "SELECT $1::bigint + 3"
   let held ← do
-    let .ok s ← (connect cfg).block | pure false
-    discard <| (s.exec (.statement
-      { sql := s!"PREPARE {Conn.statementName other}(bigint) AS SELECT $1 - 1000" })).block
-    let r ← (s.exec (.statement { sql := other, params := [some "1"], prepare := true })).block
+    let s ← Oracle.Service.Wire.connect host port
+    discard <| s.exec (.statement
+      { sql := s!"PREPARE {Conn.statementName other}(bigint) AS SELECT $1 - 1000" })
+    let r ← s.exec (.statement { sql := other, params := [some "1"], prepare := true })
     let closed := (← s.conn.get).phase == .closed
     pure ((match r with | .stale fields => fields.any (·.value == "42P05") | _ => false)
       && Lanes.Postgres.Sql.classify r == .dropped && closed)
@@ -214,14 +227,9 @@ def byName (port : UInt16) : IO (List (String × Bool)) := do
 
 /-- One value the server gives a session opened with `cfg`. -/
 def ask (cfg : Client.Config) (sql : String) : IO (Option String) := do
-  match ← (connect cfg).block with
-  | .ok s =>
-    let reply ← (s.exec (.statement { sql })).block
-    (s.close).block
-    return match reply with
-      | .rows { rows := [[v]], .. } => v
-      | _ => none
-  | .error _ => return none
+  match ← onOne cfg (Script.statement { sql }) with
+  | .ok (.rows { rows := [[v]], .. }) => return v
+  | _ => return none
 
 /-- A service file and a connection string with libpq's options, through `Settings.read`; a host
 where nothing listens tried before the server; and the kind of server asked for. -/
@@ -268,65 +276,65 @@ def options (port : UInt16) : IO (List (String × Bool)) := do
 /-- Verify `bytea_output = hex` is pinned on startup and `CancelRequest` actually cancels a timed-out
 backend query (`pg_stat_activity` no longer shows the `pg_sleep` query active). -/
 def cancelAndByteaLive (cfg : Client.Config) : IO (List (String × Bool)) := do
-  let .ok obs ← (connect cfg).block | return [("postgres live: observer connects", false)]
-  let byteaOut ← (obs.exec (.statement { sql := "SHOW bytea_output" })).block
+  let byteaOut ← onOne cfg (Script.statement { sql := "SHOW bytea_output" })
   let byteaHex := match byteaOut with
-    | .rows r => r.rows == [[some "hex"]]
+    | .ok (.rows r) => r.rows == [[some "hex"]]
     | _ => false
-  let shortCfg := { cfg with timeout_ms := 250 }
-  let .ok victim ← (connect shortCfg).block
-    | do obs.close.block; return [("postgres live: cancel victim connects", false)]
-  let key ← victim.backendKey
-  let victimPid := key.map (·.1)
-  let reply ← (victim.exec (.statement { sql := "SELECT pg_sleep(10)::text" })).block
-  victim.close.block
+  let victim ← onOne { cfg with timeout_ms := 250 } do
+    let pid ← Script.statement { sql := "SELECT pg_backend_pid()::text" }
+    let reply ← Script.statement { sql := "SELECT pg_sleep(10)::text" }
+    return (pid, reply)
+  let (victimPid, reply) := match victim with
+    | .ok (.rows { rows := [[some pid]], .. }, reply) => (some pid, reply)
+    | _ => (none, .rolledBack)
   let mut cancelled := false
   if let some pid := victimPid then
+    let obs ← Database.open { pool := ← Pool.new cfg { max := 1 } }
     for _ in [0:20] do
-      let check ← (obs.exec (.statement {
+      let check ← (obs.exec {
         sql := "SELECT count(*)::text FROM pg_stat_activity WHERE pid = $1::int AND state = 'active' AND query LIKE '%pg_sleep(10)%'"
-        params := [some (toString pid)] })).block
-      if check matches .rows { rows := [[some "0"]], .. } then
+        params := [some pid] }).block
+      if check == some [[some "0"]] then
         cancelled := true
         break
       IO.sleep 50
-  obs.close.block
+    obs.close.block
   return [
     ("postgres live: startup pins bytea_output=hex on every session", byteaHex),
-    ("postgres live: BackendKeyData is retained and query timeout sends CancelRequest cancelling the backend query",
-      key.isSome && reply == .unknown && cancelled) ]
+    ("postgres live: a query past its deadline is answered unknown, and its CancelRequest cancels the backend query",
+      victimPid.isSome && reply == .unknown && cancelled) ]
 
 def live : IO (List (String × Bool)) := do
   let some (host, port) ← server | return ← Lanes.Testing.skip "postgres live" .postgres
   let trust := config host port "lanes_trust" none
-  let probe ← (connect trust).block
-  match probe with
+  match ← onOne trust (Script.statement { sql := "SELECT 1" }) with
   | .error none => return [(s!"postgres live: a server answers at {host}:{port}", false)]
   | .error (some _) => return [(s!"postgres live: the server at {host}:{port} refused lanes_trust", false)]
-  | .ok s => (s.close).block
+  | .ok _ => pure ()
   let scram ← opens (config host port "lanes_scram" (some "scram-pw"))
   let md5 ← opens (config host port "lanes_md5" (some "md5-pw") (legacy := true))
   let md5Refused ← opens (config host port "lanes_md5" (some "md5-pw"))
   let clear ← opens (config host port "lanes_clear" (some "clear-pw") (allowCleartext := true)
     (legacy := true))
   let clearRefused ← opens (config host port "lanes_clear" (some "clear-pw") (legacy := true))
-  let wrong ← (connect (config host port "lanes_scram" (some "wrong"))).block
+  let wrong ← onOne (config host port "lanes_scram" (some "wrong")) (Script.statement { sql := "SELECT 1" })
   let wrongRefused := match wrong with
     | .error (some (.server fields)) => fields.any (·.value == "28P01")
     | _ => false
-  let .ok s ← (connect trust).block | return [("postgres live: connects", false)]
-  let rows ← (s.exec (.statement { sql := "SELECT $1::text AS a, NULL::int AS b, 'é' AS c", params := [some "x"] })).block
-  let boom ← (s.exec (.statement { sql := "SELECT 1 / 0" })).block
-  discard <| (s.exec (.begin .readCommitted)).block
-  discard <| (s.exec (.statement { sql := "SELECT 1 / 0" })).block
-  let failedCommit ← (s.exec .commit).block
-  (s.close).block
+  let answered ← onOne trust do
+    let rows ← Script.statement { sql := "SELECT $1::text AS a, NULL::int AS b, 'é' AS c", params := [some "x"] }
+    let boom ← Script.statement { sql := "SELECT 1 / 0" }
+    discard <| Script.exec (.begin .readCommitted)
+    discard <| Script.statement { sql := "SELECT 1 / 0" }
+    let failedCommit ← Script.exec .commit
+    return (rows, boom, failedCommit)
+  let .ok (rows, boom, failedCommit) := answered | return [("postgres live: connects", false)]
   let named ← byName port
   let withOptions ← options port
   let timed ← deadlines trust
-  let batched ← batches trust
-  let prepared ← prepares trust
-  let stale ← stales trust
+  let batched ← batches host port
+  let prepared ← prepares host port
+  let stale ← stales host port
   let cancelBytea ← cancelAndByteaLive trust
   let zero := match boom with
     | .error fields => fields.any (·.value == "22012")

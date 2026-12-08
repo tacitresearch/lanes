@@ -64,7 +64,7 @@ def due (db : S) (now_ms : Nat) : Bool :=
 clock moving to each time a pending job is next due. Unless `idleRounds`, a round starts only
 while a job is due: one that finds none changes nothing. -/
 def beside (front : F → Program S E (Call W) A R) (workers : Nat) (cfg : Config A)
-    (onFinish : Job W → Jobs.Verdict → TxnM S E Unit) (db : S)
+    (onEnd : Ending W → TxnM S E Unit) (db : S)
     (outside : Model.Rpc.Server (Held W M D) (Idempotent.Keyed Run W) A OE)
     (answers : Held W M D → Nat → List A) (todo : List F := [])
     (events : Held W M D → List (OE × List F) := fun _ => []) (faults : Service.Faults := {})
@@ -74,7 +74,7 @@ def beside (front : F → Program S E (Call W) A R) (workers : Nat) (cfg : Confi
   task
     | .inl f => (front f).map .inl
     | .inr x =>
-      (program q cfg onFinish x.2).map .inr
+      (program q cfg onEnd x.2).map .inr
   follow
     | .inr x, .inr result => (follow result).map fun start => .inr (x.1, start)
     | .inr _, .inl _ | .inl _, _ => []

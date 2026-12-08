@@ -17,8 +17,10 @@ open Lanes.Db.Jobs
 
 structure Config (A : Type) where
   jobs : Jobs.Config := {}
-  /-- The deadline of an attempt's outside call, shorter than `jobs.lease_ms`. -/
+  /-- The deadline of an attempt's outside call. -/
   attempt_ms : Nat := 10000
+  /-- A job is not taken again while its attempt may still be answered. -/
+  attempt_lt_lease : attempt_ms < jobs.lease_ms := by decide
   finish_retries_max : Nat := 2
   classify : A → Verdict
 
@@ -43,24 +45,23 @@ inductive Result (W : Type) where
 section Transactions
 
 variable {W Db E : Type} [Tables Db] (q : Queue Db W) (cfg : Jobs.Config)
+  (onEnd : Ending W → TxnM Db E Unit)
 
 def claimEachM (now_ms : Int64) : List Int64 → TxnM Db E (List (Job W))
   | [] => pure []
   | id :: ids => do
-    let job ← q.claimM cfg id now_ms
+    let job ← q.claimM cfg onEnd id now_ms
     return job.toList ++ (← claimEachM now_ms ids)
 
 /-- Claim up to `limit` of the jobs due at the transaction's moment, earliest first. -/
 def claimDueM (limit : Nat) : TxnM Db E (List (Job W)) := do
   let now_ms ← DbM.nowMs
   let ids ← q.listDueM now_ms (min limit cfg.batch_max)
-  claimEachM q cfg now_ms ids
+  claimEachM q cfg onEnd now_ms ids
 
-/-- Record `verdict` for the attempt `lease` of job `id` at the transaction's moment, with
-`onFinish` in the same transaction. -/
-def finishM (onFinish : Job W → Verdict → TxnM Db E Unit) (id lease : Int64)
-    (verdict : Verdict) : TxnM Db E Bool := do
-  q.finishWithM cfg onFinish id lease (← DbM.nowMs) verdict
+/-- Record `verdict` for the attempt `lease` of job `id` at the transaction's moment. -/
+def finishM (id lease : Int64) (verdict : Verdict) : TxnM Db E Bool := do
+  q.finishWithM cfg onEnd id lease (← DbM.nowMs) verdict
 
 /-- The worker transactions issued by a `Lease.program`: claiming due jobs and recording finishes. -/
 inductive Cmd (W : Type) : Type → Type where
@@ -68,40 +69,51 @@ inductive Cmd (W : Type) : Type → Type where
   | finish (id lease : Int64) (verdict : Verdict) : Cmd W Bool
 
 /-- The `CmdHandler` for a `Lease.program`'s worker transactions. -/
-def cmdHandler (onFinish : Job W → Verdict → TxnM Db E Unit) :
-    CmdHandler Db E (Cmd W) where
+def cmdHandler : CmdHandler Db E (Cmd W) where
   run
-    | .claim limit => claimDueM q cfg limit
-    | .finish id lease verdict => finishM q cfg onFinish id lease verdict
+    | .claim limit => claimDueM q cfg onEnd limit
+    | .finish id lease verdict => finishM q cfg onEnd id lease verdict
 
 end Transactions
 
 section Programs
 
+/-- What a finish that ended so leaves: its result, or `none` to try it again. Only a finish
+that may not have run for a passing reason is tried again: a conflict, a store that could not
+serve, or a lost `COMMIT` (a finish counts once, `Queue.finishWithM_once`). -/
+def again {E W : Type} : Outcome E Bool → Option (Result W)
+  | .ok counted => some (.finished counted)
+  | .aborted _ => some .abandoned
+  | .failed .conflict => none
+  | .failed .unavailable => none
+  | .failed (.refused _) => some .abandoned
+  | .failed (.error _) => some .abandoned
+  | .unknown _ => none
+
 variable {W Db E A : Type} [Tables Db] (q : Queue Db W) (cfg : Config A)
-  (onFinish : Job W → Verdict → TxnM Db E Unit)
+  (onEnd : Ending W → TxnM Db E Unit)
 
 def record (job : Job W) (verdict : Verdict) : Nat → Program Db E (Call W) A (Result W)
   | 0 => .done .abandoned
   | tries + 1 =>
-    .txn (finishM q cfg.jobs onFinish job.id job.lease verdict) fun
-      | .ok counted => .done (.finished counted)
-      | .aborted _ => .done .abandoned
-      | .failed _ | .unknown _ => record job verdict tries
+    .txn (finishM q cfg.jobs onEnd job.id job.lease verdict) fun o =>
+      match again o with
+      | some result => .done result
+      | none => record job verdict tries
 
 def attempt (job : Job W) : Program Db E (Call W) A (Result W) :=
   .call ⟨job.run, job.work⟩ cfg.attempt_ms fun
-    | .answer a => record q cfg onFinish job (cfg.classify a) (cfg.finish_retries_max + 1)
+    | .answer a => record q cfg onEnd job (cfg.classify a) (cfg.finish_retries_max + 1)
     | .unknown =>
-      record q cfg onFinish job (.retry "no answer") (cfg.finish_retries_max + 1)
+      record q cfg onEnd job (.retry "no answer") (cfg.finish_retries_max + 1)
 
 def program (start : Start W) : Program Db E (Call W) A (Result W) :=
   match start with
   | .round limit =>
-    .txn (claimDueM q cfg.jobs limit) fun
+    .txn (claimDueM q cfg.jobs onEnd limit) fun
       | .ok jobs => .done (.claimed jobs)
       | .aborted _ | .failed _ | .unknown _ => .done (.claimed [])
-  | .attempt job => attempt q cfg onFinish job
+  | .attempt job => attempt q cfg onEnd job
 
 end Programs
 

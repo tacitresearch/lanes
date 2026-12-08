@@ -4,7 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes.Services.Postgres.Conn
 import Lanes.Services.Postgres.Attempt
-import Lanes.Services.Postgres.CoreState
+import Lanes.Services.Postgres.Script
 import Lanes.Lib.Crypto.Certificate
 import LanesTests.Live
 
@@ -322,63 +322,31 @@ def replyTests : List (String × Bool) :=
       !ok1 && !ok2 && !ok3 && b1.wantShed == 1 && b2.wantShed == 2 && b3.wantShed == 2
         && !okRetry && bRetry.wantShed == 0
         && bRel.openCount == 1 && bRel.wantShed == 1),
-    ("postgres: BgStateOf.canPark refuses parking when sessions are open and allows when empty",
-      let dummyLine : Wire.LineOf Unit := {
-        socket := 1, peerAddr := .empty, peerPort := 5432
-        target := { host := "127.0.0.1", port := 5432, password := none }, want := .any, dialRest := []
-        cfg := cfg, conn := {}, since_ms := 0, budgetHeld := false }
-      let dummySess : BgSessionOf Unit Unit Unit Unit Unit Unit Unit := {
-        cfg := { host := "127.0.0.1", conn := cfg }
-        trusted := (), hosts := (), line := dummyLine, connRef := () }
-      let emptyBg : BgStateOf Unit Unit Unit Unit Unit Unit Unit Unit Unit Unit :=
-        { loopFd := 1, pipeRead := 2, pipeWrite := 3 }
-      let busyBg : BgStateOf Unit Unit Unit Unit Unit Unit Unit Unit Unit Unit :=
-        { loopFd := 1, pipeRead := 2, pipeWrite := 3
-          sessions := Std.HashMap.emptyWithCapacity.insert 1 dummySess }
-      emptyBg.canPark && !busyBg.canPark),
-    ("postgres: BgStateOf: an open put off is counted and taken once, and openingPoolConns names the pool's connections not yet open",
-      let line (opened : Bool) : Wire.LineOf Unit := {
-        socket := 1, peerAddr := .empty, peerPort := 5432
-        target := { host := "127.0.0.1", port := 5432, password := none }, want := .any, dialRest := []
-        cfg := cfg, conn := {}, since_ms := 0, budgetHeld := false, opened }
-      let sess (opened : Bool) : BgSessionOf Unit Unit Unit Unit Unit Unit Unit := {
-        cfg := { host := "127.0.0.1", conn := cfg }
-        trusted := (), hosts := (), line := line opened, connRef := () }
-      let pool : BgPoolOf Unit Unit Unit Unit Unit := {
-        pid := 4, cfg := { host := "127.0.0.1", conn := cfg }, policy := {}, budget := ()
-        trusted := (), hosts := (), stateRef := ()
-        conns := (Std.HashMap.emptyWithCapacity.insert 10 20).insert 11 21 |>.insert 12 22 }
-      let bg : BgStateOf Unit Unit Unit Unit Unit Unit Unit Unit Unit Unit :=
-        { loopFd := 1, pipeRead := 2, pipeWrite := 3
-          pools := Std.HashMap.emptyWithCapacity.insert 4 pool
-          sessions := (Std.HashMap.emptyWithCapacity.insert 20 (sess true)).insert 21 (sess false) }
-      let put := (bg.deferPoolOpen 4).deferPoolOpen 4
-      let (taken, rest) := put.takeDeferredOpens 4
-      taken == 2 && (rest.takeDeferredOpens 4).1 == 0 && ((bg.deferPoolOpen 5).takeDeferredOpens 5).1 == 0
-        && bg.openingPoolConns 4 == [11] && bg.openingPoolConns 5 == []),
-    ("postgres: a dial past its deadline is due and its connection, told `.deadline`, asks to close: failed with no target left, dialled again with one; a request is due at its own deadline, an idle or closed connection never",
+    ("postgres: a dial past its deadline is slow and its connection, told `.deadline`, asks to close: failed with no target left, dialled again with one; a request is slow at its own deadline, an idle or closed connection never; the loop wakes at the first deadline",
       let dial : Wire.LineOf Unit := {
         socket := 1, peerAddr := .empty, peerPort := 5432
         target := { host := "127.0.0.1", port := 5432, password := none }, want := .any, dialRest := []
         cfg := cfg, conn := {}, since_ms := 100, budgetHeld := false }
       let next : TargetSessionAttrs × Target := (.any, { host := "127.0.0.2", port := 5432, password := none })
-      let due (line : Wire.LineOf Unit) (now : Nat) (inflight : Option (Nat × Unit) := none) :=
-        let sess : BgSessionOf Unit Unit Unit Unit Unit Unit Unit := {
-          cfg := { host := "127.0.0.1", conn := cfg, timeout_ms := 3000, connectTimeout_ms := some 500 }
-          trusted := (), hosts := (), line, connRef := (), inflight }
-        let bg : BgStateOf Unit Unit Unit Unit Unit Unit Unit Unit Unit Unit :=
-          { loopFd := 1, pipeRead := 2, pipeWrite := 3
-            sessions := Std.HashMap.emptyWithCapacity.insert 7 sess }
-        bg.dueSessionTimeouts now
+      let client : Client.Config :=
+        { host := "127.0.0.1", conn := cfg, timeout_ms := 3000, connectTimeout_ms := some 500 }
+      let lines (line : Wire.LineOf Unit) (use : Typed.DbMCore.Use) :
+          Std.HashMap Nat (Typed.DbMCore.LineOf Unit) :=
+        Std.HashMap.emptyWithCapacity.insert 7 { wire := line, use }
+      let slow (line : Wire.LineOf Unit) (now : Nat) (use : Typed.DbMCore.Use := .idle) :=
+        Typed.DbMCore.collectSlowLines client now (lines line use)
+      let wake (line : Wire.LineOf Unit) (use : Typed.DbMCore.Use := .idle) :=
+        Typed.DbMCore.nextDeadline client {} (lines line use)
       let opened := { dial with opened := true }
-      due dial 599 == [] && due dial 600 == [⟨7, none, false⟩]
-        && due { dial with dialRest := [next] } 600 == [⟨7, none, false⟩]
+      slow dial 599 == [] && slow dial 600 == [7]
+        && slow { dial with dialRest := [next] } 600 == [7]
         && (Wire.stepConn dial .deadline).2 == [.close .deadline]
         && (Wire.stepClose dial .deadline matches .failed .deadline)
         && (Wire.stepClose { dial with dialRest := [next] } .deadline matches .redial [_] .deadline)
-        && due opened 100000 == [] && due opened 3099 (some (3, ())) == []
-        && due opened 3100 (some (3, ())) == [⟨7, none, true⟩]
-        && due { dial with closed := true } 100000 == []),
+        && slow opened 100000 == [] && slow opened 3099 (.prune 3) == []
+        && slow opened 3100 (.prune 3) == [7]
+        && slow { dial with closed := true } 100000 == []
+        && wake dial == some 600 && wake opened (.prune 3) == some 3100 && wake opened == none),
     ("postgres: Request.batch prepares statements on empty queue and reuses cached prepared names",
       let prepCfg : Conn.Config := { cfg with prepared_max := 4 }
       let st1 : Statement := { sql := "SELECT 1", prepare := true }
@@ -455,6 +423,39 @@ def afterAuth (cfg : Conn.Config) (first : Backend) : List Conn.Action :=
   a ++ b
 
 def sends (actions : List Conn.Action) : Bool := actions.any fun | .send _ => true | _ => false
+
+/-- Scripts run on answers given here (`Script.run`): what they send, in order, and what they
+answer. -/
+def scriptTests : List (String × Bool) :=
+  let lock := Request.statement { sql := s!"SELECT pg_advisory_lock({Typed.migrationsLock})" }
+  let unlock := Request.statement { sql := s!"SELECT pg_advisory_unlock({Typed.migrationsLock})" }
+  let bad := Request.statement { sql := "CREATE TABLE b (id bigint);" }
+  let answer (lost : Request) (r : Request) : Reply :=
+    if r == lost then .unknown
+    else match r with
+      | .commit => .committed
+      | _ => .rows { columns := ["name", "sha256"] }
+  let files := [("0001_a.sql", "CREATE TABLE a (id bigint);\n"), ("0002_b.sql", "CREATE TABLE b (id bigint);\n")]
+  let (ran, ranErrors) := Script.run (answer .rollback) (Typed.migrateOnce files)
+  let (lost, lostErrors) := Script.run (answer bad) (Typed.migrateOnce files)
+  let q : Db.RawQuery Unit String String :=
+    { tables := ["t"], sql := "SELECT v FROM t", decode := fun | [[.text v]] => .ok v | _ => .error "one cell"
+      spec := fun _ => .ok "" }
+  let read := Request.beginThen .serializableReadOnly (Sql.sqlOpStatement q.toSqlOp)
+  let rows (r : Request) : Reply :=
+    if r == read then .rows { columns := ["v"], rows := [[some "x"]] }
+    else if r == .commit then .committed else .rolledBack
+  let empty (r : Request) : Reply := if r == read then .rows { columns := ["v"] } else rows r
+  [ ("postgres script: migrateOnce takes the advisory lock first and gives it back last",
+      ranErrors.isEmpty && ran.head? == some lock && ran.getLast? == some unlock
+        && ran.contains .commit),
+    ("postgres script: a migration whose connection is lost is a problem, and the lock is still asked back",
+      !lostErrors.isEmpty && lost.getLast? == some unlock && !lost.contains .commit),
+    ("postgres script: a raw query commits what its rows decode to, and rolls back rows that do not decode",
+      Script.run rows (Typed.rawQuery q) == ([read, .commit], .committed "x")
+        && Script.run empty (Typed.rawQuery q) == ([read, .rollback], .refused "one cell")),
+    ("postgres script: a raw query whose SQL is empty is refused unsent",
+      (Script.run rows (Typed.rawQuery { q with sql := "" })).1 == []) ]
 
 /-- A server that never proves it knows the password: `AuthenticationOk` at once, which is
 `trust`, or a request for MD5 or a cleartext password, any of which an impostor on the path can

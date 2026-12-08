@@ -28,9 +28,9 @@ def slowRouter : Effect.Router SlowQ SlowCmd :=
         matchPath := fun _ => true
         match? := fun _ => some fun _ _ =>
           .txn .wait fun
-            | .ok () => .pure (.response (.text "done\n"))
-            | .aborted _ | .failed _ => .pure (.response (.text "failed\n" 503))
-            | .unknown _ => .pure (.response (.text "unknown\n" 504)) }] }
+            | .ok () => .done (.response (.text "done\n"))
+            | .aborted _ | .failed _ => .done (.response (.text "failed\n" 503))
+            | .unknown _ => .done (.response (.text "unknown\n" 504)) }] }
 
 /-- A server whose work is done when a line arrives on standard input, and never if it ends
 first, stopped by a signal. It says on standard output when it is listening and when work has

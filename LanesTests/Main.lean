@@ -3,6 +3,7 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import LanesTests.Live
+import LanesTests.Contention
 import LanesTests.Sqlite.Binding
 import LanesTests.Sqlite.Sql
 import LanesTests.Sqlite.Store
@@ -191,7 +192,7 @@ def pure (_ : Unit) : List (String × Bool) :=
       ++ LanesTests.Redis.Client.tests ++ LanesTests.Redis.Model.tests
       ++ LanesTests.HttpConn.tests ++ LanesTests.WebSocket.tests
       ++ LanesTests.Postgres.vectorTests ++ LanesTests.Postgres.downgradeTests ++ LanesTests.Postgres.tlsTests
-      ++ LanesTests.Postgres.endPointTests ++ LanesTests.Postgres.replyTests
+      ++ LanesTests.Postgres.endPointTests ++ LanesTests.Postgres.replyTests ++ LanesTests.Postgres.scriptTests
       ++ LanesTests.PostgresSettings.tests ++ LanesTests.Db.tests ++ LanesTests.DbM.tests
       ++ LanesTests.PostgresMigrations.tests
       ++ LanesTests.Memory.tests ++ LanesTests.MemoryStore.tests
@@ -213,7 +214,7 @@ def main (args : List String) : IO UInt32 := do
     return (← LanesTests.ReadRequest.corpusTests) ++ (← LanesTests.Lint.tests)
       ++ (← LanesTests.New.tests) ++ (← LanesTests.Shelf.tests) ++ (← LanesTests.Oracle.replayAll) ++ (← LanesTests.Oracle.Der.limitTests) ++ (← LanesTests.Oracle.Service.replayAll)
       ++ (← LanesTests.Json.suite) ++ (← LanesTests.HttpConn.checks) ++ (← LanesTests.Streaming.checks) ++ (← LanesTests.Postgres.psqlTests) ++ (← LanesTests.PostgresConn.checks) ++ (← LanesTests.PostgresPool.checks) ++ (← LanesTests.Deadline.checks)
-      ++ (← LanesTests.MultipartModel.checks) ++ (← LanesTests.Testing.runnerTests) ++ (← LanesTests.Live.boundedTests)
+      ++ (← LanesTests.MultipartModel.checks) ++ (← LanesTests.Testing.runnerTests) ++ (← LanesTests.Live.boundedTests) ++ (← LanesTests.Contention.small)
   let impure := LanesTests.Live.bounded "impure tests" impure
   match args.filter (· != "--json") with
   | [] =>

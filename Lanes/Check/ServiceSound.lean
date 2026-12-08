@@ -29,11 +29,14 @@ theorem Keeps.rest {I : S → Prop} : ∀ (seen : List (Seen S A)) {t : Program 
     Keeps I t → Keeps I (rest seen t)
   | [], _, h => h
   | saw :: seen, t, h => by
-    cases t <;> cases saw <;> simp only [Service.rest] <;>
-      first
-        | exact h
-        | exact Keeps.rest seen (h _)
-        | exact Keeps.rest seen (h.2 _)
+    cases t with
+    | offload op => exact nomatch op
+    | _ =>
+      cases saw <;> simp only [Service.rest] <;>
+        first
+          | exact h
+          | exact Keeps.rest seen (h _)
+          | exact Keeps.rest seen (h.2 _)
 
 /-- A program that calls nothing outside, each of whose transactions `Txn` admits. -/
 def Front (Txn : ∀ {β : Type}, TxnM S E β → Prop) : Program S E Q A R → Prop
@@ -440,59 +443,72 @@ section Routes
 
 open Lanes.Http Lanes.Http.Effect
 
-universe u v
+universe u v w
+
+/-- A route program folded to a task keeps what every command and query of the application
+preserves, finished by programs that keep it. -/
+theorem Routes.fold_keeps {Q' : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type}
+    {OQ OA : Type} (rt : Routes Q' Cmd Ext S E OQ OA)
+    (hcmd : ∀ {β : Type} (c : Cmd β), (rt.cmd c).Preserves I) {α : Type w}
+    (finish : α → Program S E OQ OA R) (hfinish : ∀ a, Keeps I (finish a)) :
+    ∀ p : RouteProgram Q' Cmd Ext E α, Keeps I (p.fold finish rt.answer) := by
+  intro p
+  induction p with
+  | done a => exact hfinish a
+  | query _ _ ih => exact fun o => ih o
+  | watch _ _ ih => exact fun o => ih o
+  | txn c _ ih => exact ⟨hcmd c, fun o => ih o⟩
+  | call request => exact nomatch request
+  | offload op _ ih =>
+    cases op with
+    | hashPassword _ | verifyPassword _ _ | randomBytes _ | liveToken _ _ _ | ext _ => exact ih _
+    | httpCall req =>
+      simp only [Program.Of.fold, Routes.answer]
+      split
+      · exact fun reply => ih _
+      · exact ih _
 
 /-- A route's task keeps what every command and query of the application preserves. -/
 theorem Routes.task_keeps {Q' : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type}
     {OQ OA : Type} (rt : Routes Q' Cmd Ext S E OQ OA) (observe : Response → R)
-    (hcmd : ∀ {β : Type} (c : Cmd β), (rt.cmd c).Preserves I) :
-    ∀ e : RouteEff Q' Cmd Ext E (RouteResult Q' Cmd Ext E), Keeps I (rt.task observe e) := by
+    (hcmd : ∀ {β : Type} (c : Cmd β), (rt.cmd c).Preserves I) {upgrade : Bool} :
+    ∀ e : RouteProgram Q' Cmd Ext E (RouteResult Q' Cmd Ext E), Keeps I (rt.task observe e upgrade) := by
   intro e
-  induction e generalizing observe with
-  | pure r =>
-    cases r with
-    | response _ | stream _ _ _ | streamPull _ _ _ => trivial
-    | ws handler post =>
-      intro o
-      simp only
-      split <;> trivial
-  | query _ _ ih => exact fun o => ih o observe
-  | liveQuery _ _ _ ih => exact fun _ => ih _ _ _
-  | txn c _ ih => exact ⟨hcmd c, fun o => ih o observe⟩
+  simp only [Routes.task, Program.Of.fold_bind]
+  exact rt.fold_keeps hcmd _ (fun r => rt.fold_keeps hcmd (fun resp => .done (observe resp)) (fun _ => trivial) _) e
+
+/-- A route program folded to a task by routes that map no outbound request to an outside call
+calls nothing outside, and each of its transactions is a command of the application. -/
+theorem Routes.fold_front {Q' : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type}
+    {OQ OA : Type} (rt : Routes Q' Cmd Ext S E OQ OA) (hhttp : ∀ req, rt.http req = none)
+    {α : Type w} (finish : α → Program S E OQ OA R)
+    (hfinish : ∀ a, Front (fun {β} t => ∃ c : Cmd β, t = rt.cmd c) (finish a)) :
+    ∀ p : RouteProgram Q' Cmd Ext E α,
+      Front (fun {β} t => ∃ c : Cmd β, t = rt.cmd c) (p.fold finish rt.answer) := by
+  intro p
+  induction p with
+  | done a => exact hfinish a
+  | query _ _ ih => exact fun o => ih o
+  | watch _ _ ih => exact fun o => ih o
+  | txn c _ ih => exact ⟨⟨c, rfl⟩, fun o => ih o⟩
+  | call request => exact nomatch request
   | offload op _ ih =>
     cases op with
-    | hashPassword _ | verifyPassword _ _ | randomBytes _ | ext _ => exact ih _ observe
+    | hashPassword _ | verifyPassword _ _ | randomBytes _ | liveToken _ _ _ | ext _ => exact ih _
     | httpCall req =>
-      simp only [Routes.task, RouteEff.lower]
-      split
-      · exact fun reply => ih _ observe
-      · exact ih _ observe
+      simp only [Program.Of.fold, Routes.answer, hhttp]
+      exact ih _
 
 /-- A route's task that maps no outbound request to an outside call is the application's own:
 it calls nothing outside, and each of its transactions is a command of the application. -/
 theorem Routes.task_front {Q' : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type}
     {OQ OA : Type} (rt : Routes Q' Cmd Ext S E OQ OA) (observe : Response → R)
-    (hhttp : ∀ req, rt.http req = none) :
-    ∀ e : RouteEff Q' Cmd Ext E (RouteResult Q' Cmd Ext E),
-      Front (fun {β} t => ∃ c : Cmd β, t = rt.cmd c) (rt.task observe e) := by
+    (hhttp : ∀ req, rt.http req = none) {upgrade : Bool} :
+    ∀ e : RouteProgram Q' Cmd Ext E (RouteResult Q' Cmd Ext E),
+      Front (fun {β} t => ∃ c : Cmd β, t = rt.cmd c) (rt.task observe e upgrade) := by
   intro e
-  induction e generalizing observe with
-  | pure r =>
-    cases r with
-    | response _ | stream _ _ _ | streamPull _ _ _ => trivial
-    | ws handler post =>
-      intro o
-      simp only
-      split <;> trivial
-  | query _ _ ih => exact fun o => ih o observe
-  | liveQuery _ _ _ ih => exact fun _ => ih _ _ _
-  | txn c _ ih => exact ⟨⟨c, rfl⟩, fun o => ih o observe⟩
-  | offload op _ ih =>
-    cases op with
-    | hashPassword _ | verifyPassword _ _ | randomBytes _ | ext _ => exact ih _ observe
-    | httpCall req =>
-      simp only [Routes.task, RouteEff.lower, hhttp]
-      exact ih _ observe
+  simp only [Routes.task, Program.Of.fold_bind]
+  exact rt.fold_front hhttp _ (fun r => rt.fold_front hhttp (fun resp => .done (observe resp)) (fun _ => trivial) _) e
 
 /-- Routes as served mint a live query's token as the server does. -/
 theorem Routes.serving_mint {Q' : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type}

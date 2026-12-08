@@ -11,7 +11,7 @@ abbrev Router :=
   Http.Effect.Router (QueryM RookeryDb RookeryError) Cmd PasswordExt RookeryError
 
 abbrev Eff :=
-  RouteEff (QueryM RookeryDb RookeryError) Cmd PasswordExt RookeryError Http.Response
+  RouteProgram (QueryM RookeryDb RookeryError) Cmd PasswordExt RookeryError Http.Response
 
 /-- Application config and deployment settings carried by the router and read from `ctx.env`. -/
 structure AppEnv where
@@ -145,13 +145,13 @@ def signedUp (ctx : Effect.Ctx BrowserUser AppEnv) (csrf : Option String) :
 def signUp (ctx : Effect.Ctx BrowserUser AppEnv) : Eff :=
   let csrf := ctx.auth.map (·.csrfToken)
   match ctx.request.parseForm (credentialsForm ctx.env.settings.minPassword) with
-  | .error msg => .pure (page (LoginPage (some (Error msg)) csrf) 400)
+  | .error msg => .done (page (LoginPage (some (Error msg)) csrf) 400)
   | .ok (name, password) =>
     .offload (.ext (.hash password)) fun
-      | none => .pure unavailable
+      | none => .done unavailable
       | some hash =>
-        RouteEff.withTxn ⟨name, .signUp hash (ctx.request.field? "bot" == some "yes")⟩ fun res =>
-          .pure (signedUp ctx csrf res)
+        RouteProgram.withTxn ⟨name, .signUp hash (ctx.request.field? "bot" == some "yes")⟩ fun res =>
+          .done (signedUp ctx csrf res)
 
 def loggedIn (ctx : Effect.Ctx BrowserUser AppEnv) (name : Name) (csrf : Option String) :
     Except RookeryError LogInResult → Http.Response
@@ -168,17 +168,17 @@ def loggedIn (ctx : Effect.Ctx BrowserUser AppEnv) (name : Name) (csrf : Option 
 def logInAgainst (ctx : Effect.Ctx BrowserUser AppEnv) (name : Name) (password : String)
     (stored : Option String) : Eff :=
   .offload (.ext (.check password stored)) fun checked =>
-    RouteEff.withTxn ⟨name, .logIn ctx.now_s checked⟩ fun res =>
-      .pure (loggedIn ctx name (ctx.auth.map (·.csrfToken)) res)
+    RouteProgram.withTxn ⟨name, .logIn ctx.now_s checked⟩ fun res =>
+      .done (loggedIn ctx name (ctx.auth.map (·.csrfToken)) res)
 
 def logIn (ctx : Effect.Ctx BrowserUser AppEnv) : Eff :=
   let csrf := ctx.auth.map (·.csrfToken)
   match ctx.request.parseForm (credentialsForm ctx.env.settings.minPassword) with
-  | .error msg => .pure (page (LoginPage (some (Error msg)) csrf) 400)
+  | .error msg => .done (page (LoginPage (some (Error msg)) csrf) 400)
   | .ok (name, password) =>
-    RouteEff.withQuery (storedHashQuery name.val) fun
+    RouteProgram.withQuery (storedHashQuery name.val) fun
       | .ok stored => logInAgainst ctx name password stored
-      | .error _ => .pure unavailable
+      | .error _ => .done unavailable
 
 /-! ## Browser and API sub-routers -/
 
@@ -189,7 +189,7 @@ def browserActionEndpoint (policy : RoutePolicy) (name : String)
     match ctx.request.parseForm form with
     | .error msg => return prgNotice ctx (Routes.home.link ()) msg true
     | .ok op =>
-      RouteEff.withTxn ⟨me.user.name, .web ctx.now_s me.user.session op⟩ fun
+      RouteProgram.withTxn ⟨me.user.name, .web ctx.now_s me.user.session op⟩ fun
         | .ok (some r) => return encodeActPrg ctx r
         | .ok none => return notLoggedIn.clearCookie (cookie ctx.env.settings "")
         | .error _ => return unavailable
@@ -206,7 +206,7 @@ def browserSubRouter (config : Config) (s : Settings) :
         match ctx.auth with
         | none => return page (LoginPage (ctx.flash.map fun m => <span>{m}</span>))
         | some me =>
-          RouteEff.withLiveQuery
+          RouteProgram.withLiveQuery
             (watchTimelineQuery ctx.env.config ctx.now_s me.user.name.val me.user.session cursor?)
             (Routes.timelineLive.link ()) fun res tok? =>
             match res with
@@ -222,7 +222,7 @@ def browserSubRouter (config : Config) (s : Settings) :
       .on "login" Routes.logIn (policy .any (csrf := true)) logIn,
       .onAuth "logout" Routes.logOut (policy (csrf := true)) fun ctx me => do
         let s := ctx.env.settings
-        RouteEff.withTxn ⟨me.user.name, .logOut ctx.now_s me.user.session⟩ fun
+        RouteProgram.withTxn ⟨me.user.name, .logOut ctx.now_s me.user.session⟩ fun
           | .ok true =>
             return Flash.set s.keys s.flash ctx.arrived_s "Logged out."
               ((Http.Response.redirect (Routes.login.link ())).clearCookie (cookie s ""))
@@ -230,19 +230,19 @@ def browserSubRouter (config : Config) (s : Settings) :
           | .error _ => return unavailable,
       .onAuth "token" Routes.token (policy (csrf := true)) fun ctx me => do
         let s := ctx.env.settings
-        RouteEff.withTxn ⟨me.user.name, .newToken ctx.now_s me.user.session⟩ fun
+        RouteProgram.withTxn ⟨me.user.name, .newToken ctx.now_s me.user.session⟩ fun
           | .ok (some gen) =>
             let tok := apiToken s me.user.name gen ctx.arrived_s
             return prgNotice ctx (Routes.home.link ()) s!"Authorization: Bearer {tok}"
           | .ok none => return notLoggedIn.clearCookie (cookie s "")
           | .error _ => return unavailable,
       .effAuth "timeline" Routes.timeline (policy) fun () cursor? ctx me => do
-        RouteEff.withTxn ⟨me.user.name, .web ctx.now_s me.user.session (.timeline cursor?)⟩ fun
+        RouteProgram.withTxn ⟨me.user.name, .web ctx.now_s me.user.session (.timeline cursor?)⟩ fun
           | .ok (some r) => return encodeActPrg ctx r
           | .ok none => return notLoggedIn.clearCookie (cookie ctx.env.settings "")
           | .error _ => return unavailable,
       .effAuth "timeline-live" Routes.timelineLive (policy) fun () cursor? ctx me => do
-        RouteEff.withLiveQuery
+        RouteProgram.withLiveQuery
           (watchTimelineQuery ctx.env.config ctx.now_s me.user.name.val me.user.session cursor?)
           (Routes.timelineLive.link ()) fun res _ =>
           match res with
@@ -257,14 +257,14 @@ def browserSubRouter (config : Config) (s : Settings) :
         match Name.ofString? whom.text with
         | none => return page (ProfilePage whom []) 404
         | some name =>
-          RouteEff.withQuery (profileQuery ctx.env.config name.val cursor?) fun
+          RouteProgram.withQuery (profileQuery ctx.env.config name.val cursor?) fun
             | .ok (_, posts) => return page (ProfilePage whom posts)
             | .error _ => return unavailable,
       .eff "profile-posts" Routes.profilePosts (policy .any) fun whom cursor? ctx => do
         match Name.ofString? whom.text with
         | none => return fragment <p>"No such account."</p>
         | some name =>
-          RouteEff.withQuery (postsOf ctx.env.config name.val cursor?) fun
+          RouteProgram.withQuery (postsOf ctx.env.config name.val cursor?) fun
             | .ok posts => return fragment (Feed posts)
             | .error _ => return unavailable
     ] }
@@ -276,7 +276,7 @@ def apiMutationEndpoint (policy : RoutePolicy) (name : String)
     match parseApiChange ctx.request op with
     | .error resp => return resp
     | .ok (seq, act) =>
-      let out ← RouteEff.runTxn ⟨me.user.name, .api ctx.now_s me.user.generation seq act⟩
+      let out ← RouteProgram.runTxn ⟨me.user.name, .api ctx.now_s me.user.generation seq act⟩
       return onApiOutcome encodeActJson out
 
 def apiSubRouter (config : Config) (s : Settings) :
@@ -289,7 +289,7 @@ def apiSubRouter (config : Config) (s : Settings) :
     endpoints := [
       .effAuth "api-timeline" Routes.apiTimeline (apiPol .required)
         fun () cursor? ctx me => do
-          let out ← RouteEff.runQuery (apiTimelineQuery ctx.env.config me.user.name.val me.user.generation cursor?)
+          let out ← RouteProgram.runQuery (apiTimelineQuery ctx.env.config me.user.name.val me.user.generation cursor?)
           return onApiOutcome feedJson out,
       apiMutationEndpoint (apiPol .required) "api-post" Routes.apiPost (fun c => c.text.map .post),
       apiMutationEndpoint (apiPol .required) "api-delete" Routes.apiDelete (fun c =>
@@ -301,7 +301,7 @@ def apiSubRouter (config : Config) (s : Settings) :
           match Name.ofString? whom.text with
           | none => return jsonError "no such account" 404
           | some name =>
-            let out ← RouteEff.runQuery (profileQuery ctx.env.config name.val cursor?)
+            let out ← RouteProgram.runQuery (profileQuery ctx.env.config name.val cursor?)
             return onApiOutcome (fun (_, posts) => feedJson posts) out
     ] }
 

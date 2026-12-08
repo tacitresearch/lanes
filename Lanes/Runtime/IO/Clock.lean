@@ -9,7 +9,7 @@ public import Lanes.Lib.Time.IO.Clock
 
 /-!
 Monotonic wall clock IO (`Clock.Wall`): remembers the last reading so NTP step-backs never move
-the clock backwards (`Clock.outside` in `Lanes/Outside/Clock.lean`).
+the clock backwards (checked in `LanesTests/Clock.lean`).
 -/
 
 @[expose] public section

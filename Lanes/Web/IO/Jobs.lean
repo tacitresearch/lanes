@@ -42,32 +42,29 @@ namespace Lanes.Db
 
 open Std Std.Async Lanes.Db.Jobs
 
-/-- Perform the program's steps in order: its transactions and queries on `store`, counted
-under `kind`, and each outside call by `call`, under its deadline. A step that throws is answered
+/-- What a task's program asks, answered: its transactions and queries on `store`, counted under
+`kind`, and each outside call by `call`, under its deadline. A step that throws is answered
 `unknown`. -/
-def Program.perform {S E Q A R : Type} [Tables S] (store : Store S E)
-    (call : Q → Nat → Async (Rpc.Reply A)) (kind : String) : Program S E Q A R → Async R
-  | .done result => pure result
-  | .query q k => do
-    let outcome ← match ← observing (store.query kind q) with
-      | .ok o => pure o
-      | .error e => pure (.unknown (toString e))
-    perform store call kind (k outcome)
-  | .txn t k => do
-    let outcome ← match ← observing (store.txn kind t) with
-      | .ok o => pure o
-      | .error e => pure (.unknown (toString e))
-    perform store call kind (k outcome)
-  | .watch q k => do
-    let outcome ← match ← observing (store.watch kind q) with
-      | .ok o => pure o
-      | .error e => pure (.unknown (toString e))
-    perform store call kind (k outcome)
-  | .call request deadline_ms k => do
-    let reply ← match ← observing (call request deadline_ms) with
-      | .ok r => pure r
-      | .error _ => pure .unknown
-    perform store call kind (k reply)
+def Worker.answer {S E Q A γ : Type} [Tables S] (store : Store S E)
+    (call : Q → Nat → Async (Rpc.Reply A)) (kind : String) :
+    Program.Ask (QueryM S E) (TxnM S E) NoOp E Q A γ → Async γ
+  | .query q => do
+    match ← observing (store.query kind q) with
+    | .ok o => pure o
+    | .error e => pure (.unknown (toString e))
+  | .txn t => do
+    match ← observing (store.txn kind t) with
+    | .ok o => pure o
+    | .error e => pure (.unknown (toString e))
+  | .watch q => do
+    match ← observing (store.watch kind q) with
+    | .ok o => pure o
+    | .error e => pure (.unknown (toString e))
+  | .call request deadline_ms => do
+    match ← observing (call request deadline_ms) with
+    | .ok r => pure r
+    | .error _ => pure .unknown
+  | .offload op => nomatch op
 
 structure Worker where
   private stopping : IO.Ref Bool
@@ -101,7 +98,8 @@ def Worker.start {S E W A : Type} [Tables S] (cfg : Jobs.Config)
       if let some round := Lease.next cfg ((← inFlight.get).map (·.2)) then ended none [round]
       for (id, start) in ← ready.modifyGet fun l => (l, []) do
         let work : Async Unit := do
-          let followers ← match ← observing ((program start).perform store call start.kind) with
+          let followers ← match ← observing ((program start).fold pure fun ask k => do
+              k (← Worker.answer store call start.kind ask)) with
             | .ok result => pure (Lease.follow result)
             | .error _ => pure []
           ended (some id) followers

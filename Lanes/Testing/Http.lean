@@ -9,12 +9,13 @@ public import Std.Async
 public import Lanes.Web.Http.Conn
 public import Lanes.Web.Http.Sse
 public import Lanes.Web.Html.Unescape
+public import Lanes.Web.Http.Router.Loopback
 
 /-!
 What a test over HTTP keeps writing: a server on a local port that answers a request a
 connection, for a fake of another service; and reading what came back, a page's text, a header,
 a cookie it sets, the text between two markers with HTML's escapes undone, a page's tags and the
-form it carries.
+form it carries; and what `Effect.Loopback` and a server answer to the same requests.
 -/
 
 @[expose] public section
@@ -243,3 +244,31 @@ def events (port : UInt16) (request : Request) (enough : List Sse.Event → Bool
   return Sse.received (← received.get)
 
 end Lanes.Http.Client
+
+namespace Lanes.Testing
+
+open Lanes.Http
+
+universe u v
+
+/-- The requests of `requests` that `Loopback`, sent them in order from `lb`, and the server on
+`port`, sent them in order, answer apart: by status, body, or a header `kept` names. Each is
+given with its index and both responses. The connection adds `X-Content-Type-Options` to every
+response (`Conn.nosniff`), so it is not kept by default. -/
+def parity {Q : Type → Type u} {Cmd : Type → Type v} {Db : Type} {Ext : Type → Type} {E : Type}
+    (lb : Effect.Loopback Q Cmd Db Ext E) (port : UInt16) (requests : List Request)
+    (kept : List String := ["content-type", "location", "allow", "lanes-version",
+      "content-security-policy", "referrer-policy", "set-cookie"]) :
+    IO (List (Nat × Response × Response)) := do
+  let pures := (requests.foldl (init := (lb, ([] : List Response))) fun (lb, out) request =>
+    let (lb', r) := lb.send request
+    (lb', out ++ [r])).2
+  let mut apart := []
+  for ((request, pure), i) in (requests.zip pures).zipIdx do
+    let served ← Client.fetch port request
+    let same := pure.status == served.status && pure.body == served.body
+      && kept.all fun name => pure.header? name == served.header? name
+    unless same do apart := apart ++ [(i, pure, served)]
+  return apart
+
+end Lanes.Testing

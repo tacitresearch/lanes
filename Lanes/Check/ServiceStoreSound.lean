@@ -29,11 +29,14 @@ theorem Uses.rest {h : CmdHandler S E Cmd} : ∀ (seen : List (Seen S A)) {t : P
     Uses h t → Uses h (rest seen t)
   | [], _, hu => hu
   | saw :: seen, t, hu => by
-    cases t <;> cases saw <;> simp only [Service.rest] <;>
-      first
-        | exact hu
-        | exact Uses.rest seen (hu _)
-        | exact Uses.rest seen (hu.2 _)
+    cases t with
+    | offload op => exact nomatch op
+    | _ =>
+      cases saw <;> simp only [Service.rest] <;>
+        first
+          | exact hu
+          | exact Uses.rest seen (hu _)
+          | exact Uses.rest seen (hu.2 _)
 
 theorem Uses.map {h : CmdHandler S E Cmd} {R' : Type} (f : R → R') :
     ∀ {t : Program S E Q A R}, Uses h t → Uses h (t.map f)

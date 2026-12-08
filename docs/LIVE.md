@@ -46,7 +46,7 @@ At each limit and fault:
 - `Db.Live` (`Lanes/Db/Live.lean`) is the pure indexed machine of an instance's watches,
   model-checked alone in `LanesTests/LiveWatch.lean` and with the service in
   `Check.Service.Live.model`.
-- A store answers a live query (`Effect.RouteEff.runLiveQuery` via `Db.EffectDriver.watchQuery`)
+- A store answers a live query (`Effect.RouteProgram.runLiveQuery` via `Db.EffectDriver.watchQuery`)
   with the version it read at and the spans it read (`SqlOp.spans`), and announces each commit's
   changes to the declared `liveTables` (`Db.Announcements`).
 - `Lanes/Web/IO/Live.lean` (backed by pure `Lanes/Web/LiveState.lean`) runs the live machine
@@ -64,7 +64,7 @@ def liveTables : List String := [counts.table.name]
 
 -- In Web.lean: run a live query inside a Router endpoint
 .eff "count" Routes.count { csrf := false } fun () () _ =>
-  Http.RouteEff.withLiveQuery readCount (Routes.count.link ()) (render · ·)
+  Http.RouteProgram.withLiveQuery readCount (Routes.count.link ()) (render · ·)
 
 -- In Main.lean / Serve.lean: pass live keys and store announcements
 let opts : Http.EffectOptions :=
@@ -74,9 +74,9 @@ let store := db.store AppDb AppError liveTables
 Http.serve (Http.App.serve router store id (opts := opts)) serverConfig
 ```
 
-- A route becomes live by calling `RouteEff.withLiveQuery` (or `runLiveQuery`): the router
-  automatically attaches the returned `LiveToken` headers (`lanes-live`, `lanes-version`,
-  `lanes-rewatch`), and HTML templates attach the SSR attributes with `live={(Routes.count, live)}`.
+- A route becomes live by calling `RouteProgram.withLiveQuery`, which attaches the minted
+  `LiveToken` headers (`lanes-live`, `lanes-version`, `lanes-rewatch`) to its response
+  (`runLiveQuery` hands the token to the route, which attaches it itself), and HTML templates attach the SSR attributes with `live={(Routes.count, live)}`.
 - On PostgreSQL, pass `liveTables` to `db.prepareSchema AppDb.schema liveTables` and
   `db.store AppDb AppError liveTables` so writes touching those tables announce to
   `lanes_announced`.
@@ -241,4 +241,4 @@ a `NOTIFY` until its transaction has committed, so the commits that notify run o
 - `Postgres.Database.prepareSchema` creates `lanes_announced` when `liveTables` is non-empty, so
   the database role needs `CREATE` on the schema once (as for `lanes_migrations`), plus `INSERT`,
   `SELECT`, and `DELETE` on `lanes_announced`. Instances need no `LISTEN` connection: each polls
-  the table on `BgLoop`.
+  the table through its database's runner (`Postgres.Database.listen`).

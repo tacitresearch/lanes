@@ -75,14 +75,14 @@ def subRouter (config : Config) (s : Settings) :
       match placeParams ctx.request with
       | .error resp => return resp
       | .ok (key, order, amount) =>
-        return onOutcome (← Http.RouteEff.runTxn (ShopCmd.place key order amount)),
+        return onOutcome (← Http.RouteProgram.runTxn (ShopCmd.place key order amount)),
     .eff "orderStatus" Routes.orderStatus RoutePolicy.api fun order () _ => do
-      return onOutcome (← Http.RouteEff.runQuery (statusQuery order)),
+      return onOutcome (← Http.RouteProgram.runQuery (statusQuery order)),
     .on "stripeWebhook" Routes.stripeWebhook RoutePolicy.api fun ctx => do
       match webhookEvent config s ctx with
       | .error resp => return resp
       | .ok w =>
-        return onOutcome (← Http.RouteEff.runTxn (ShopCmd.webhook w))
+        return onOutcome (← Http.RouteProgram.runTxn (ShopCmd.webhook w))
   ]
 
 def router (config : Config) (s : Settings) : Router :=

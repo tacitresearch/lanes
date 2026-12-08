@@ -69,33 +69,33 @@ def router : Router (QueryM LiveNotesDb String) (TxnM LiveNotesDb String) :=
           (fun n () ctx =>
             match n.text.toInt? with
             | some i => do
-              let (res, tok?) ← RouteEff.runLiveQuery (readQ (Int64.ofInt i)) (Live.Runner.route ctx.request)
+              let (res, tok?) ← RouteProgram.runLiveQuery (readQ (Int64.ofInt i)) (Live.Runner.route ctx.request)
               match res with
               | .ok a => return withLiveHeaders (.text s!"{a.map (·.body)}") tok?
               | .aborted e | .unknown e => return .text e 500
               | .failed e => return .text e.describe 500
-            | none => .pure (.text "not found\n" 404)),
+            | none => .done (.text "not found\n" 404)),
         Endpoint.eff "span" (TypedRoute.get ("span" /> .slug))
           (policy := { csrf := false, securityHeaders := false })
           (fun n () ctx =>
             match n.text.toNat? with
             | some k => do
-              let (res, tok?) ← RouteEff.runLiveQuery (spanQ k) (Live.Runner.route ctx.request)
+              let (res, tok?) ← RouteProgram.runLiveQuery (spanQ k) (Live.Runner.route ctx.request)
               match res with
               | .ok a => return withLiveHeaders (.text s!"{a.map (·.body)}") tok?
               | .aborted e | .unknown e => return .text e 500
               | .failed e => return .text e.describe 500
-            | none => .pure (.text "not found\n" 404)),
+            | none => .done (.text "not found\n" 404)),
         Endpoint.eff "write" (TypedRoute.get ("write" /> (.append .slug .slug)))
           (policy := { csrf := false, securityHeaders := false })
           (fun (n, body) () _ =>
             match n.text.toInt? with
             | some i => do
-              match ← RouteEff.runTxn (writeTxn (Int64.ofInt i) body.text) with
+              match ← RouteProgram.runTxn (writeTxn (Int64.ofInt i) body.text) with
               | .ok () => return .text "ok"
               | .aborted e | .unknown e => return .text e 500
               | .failed e => return .text e.describe 500
-            | none => .pure (.text "not found\n" 404))] } :
+            | none => .done (.text "not found\n" 404))] } :
       SubRouter (QueryM LiveNotesDb String) (TxnM LiveNotesDb String) Unit)
 
 def key : ByteArray := "a key of the tests, thirty-two bytes".toUTF8

@@ -19,12 +19,12 @@ universe u v
 /-- Serve an `Effect.Router Q Cmd Ext E` directly on per-core event loops using an on-loop
 `Cores.EffectBackend Q Cmd E`, which `App.serve` makes of a store:
 - Fails closed at startup if any two mounted endpoints share a name (`Router.duplicateNames`).
-- Routes each request once in `behind.forward` (zero triple routing); pure `.pure (.response _)`
-  answers inline on the core loop with zero offload.
-- DB `.query`, `.liveQuery`, `.txn`, and WS `.onConnect`/`.query`/`.txn` execute directly on the
+- Routes each request once in `behind.forward` (zero triple routing) and runs its program as
+  `Db.Program.Of.fold`, as `Loopback` and `Check.Service` do: IO only answers each ask.
+- DB `.query`, `.watch`, `.txn`, and WS `.onConnect`/`.query`/`.txn` execute directly on the
   core's `EffectDriver` with zero blocking offload hop.
-- All `.offload` operations (crypto, large CSPRNG, pooled outbound HTTP via `Client.Pool`, `Ext`)
-  flow through one single offload branch tracked in one per-core `inFlight` cancel table.
+- `.offload` operations (crypto, large CSPRNG, pooled outbound HTTP via `Client.Pool`, `Ext`) run
+  off the core, tracked in one per-core `inFlight` cancel table; a live token is minted inline.
 - Gate `504` timeout invokes BOTH `driver.cancel id` (firing PostgreSQL `CancelRequest`) and any
   in-flight offload cancellation. -/
 def App.serveBackend {Q : Type → Type u} {Cmd : Type → Type v}
@@ -50,15 +50,16 @@ def App.serveBackend {Q : Type → Type u} {Cmd : Type → Type v}
     let upgradeOpt : Option Upgrade :=
       some ({ wants := Effect.isWsUpgrade, config := opts.wsConfig : WebSocket.Server }.upgrade)
     let hasLive := liveRunner.isSome
-    let cfg : ServerConfig := { config with
-      streams := some fun r =>
-        (hasLive && r.method == .get && r.path == Live.streamPath)
+    let streams (r : Request) : Bool :=
+      (hasLive && r.method == .get && r.path == Live.streamPath)
         || (match router.findEndpoint r with
-          | some (_, .pure (.stream ..)) | some (_, .pure (.streamPull ..)) => true
-          | some (_, .pure (.response _)) | some (_, .pure (.ws ..))
-          | some (_, .query ..) | some (_, .liveQuery ..) | some (_, .txn ..)
+          | some (_, .done (.stream ..)) | some (_, .done (.streamPull ..)) => true
+          | some (_, .done (.response _)) | some (_, .done (.ws ..))
+          | some (_, .query ..) | some (_, .watch ..) | some (_, .txn ..) | some (_, .call ..)
           | some (_, .offload ..) | none => false)
         || match prevStreams with | some f => f r | none => false
+    let cfg : ServerConfig := { config with
+      streams := some streams
       onPull := some fun head headId index after => do
         match liveRunner with
         | some runner =>
@@ -128,7 +129,7 @@ def App.serveBackend {Q : Type → Type u} {Cmd : Type → Type v}
       | .ok t => discard <| IO.wait t
       | .error _ => pure ()
     let startCores :=
-      serveDispatch dispatch (config := cfg) (upgrade := upgradeOpt) fun _wakes wakeStream => do
+      serveDispatch dispatch (config := cfg) (upgrade := upgradeOpt) fun wakeStream => do
         if let some runner := liveRunner then runner.attachWake wakeStream
         return fun place => do
           let backendSt ← backend.openCore place.toLoopPlace
@@ -182,17 +183,22 @@ def App.serveBackend {Q : Type → Type u} {Cmd : Type → Type v}
               | .txn corrId c onRes =>
                 wsCall sock sockId corrId fun callId mom done =>
                   driver.txn callId mom c fun res => done (onRes res)
-          let finishResult (id : ReqId) (req : Request) (livePost : Response → Response) :
+          let finishResult (id : ReqId) (req : Request) :
               Effect.RouteResult Q Cmd Ext E → BaseIO Unit
-            | .response resp => finishReq id (livePost resp)
+            | .response resp => finishReq id resp
+            -- `Conn` writes a stream only for a request it handed on by its head (`streams`).
             | .stream status headers chunks => do
-              let puller ← makeStreamPuller opts.runExt place id (Effect.StreamSource.ofList chunks)
-              streamPullers.modify (·.insert id puller)
-              finishReq id (Response.stream status headers)
+              if streams req then
+                let puller ← makeStreamPuller opts.runExt place id (Effect.StreamSource.ofList chunks)
+                streamPullers.modify (·.insert id puller)
+                finishReq id (Response.stream status headers)
+              else finishReq id { status, headers, body := chunks.foldl (· ++ ·) .empty }
             | .streamPull status headers src => do
-              let puller ← makeStreamPuller opts.runExt place id src
-              streamPullers.modify (·.insert id puller)
-              finishReq id (Response.stream status headers)
+              if streams req then
+                let puller ← makeStreamPuller opts.runExt place id src
+                streamPullers.modify (·.insert id puller)
+                finishReq id (Response.stream status headers)
+              else finishReq id (Response.text "a request read whole cannot be answered by a pulled stream\n" 500)
             | .ws handler post => do
               unless Effect.isWsUpgrade req do
                 return ← finishReq id (Effect.wsUpgradeRequired post)
@@ -224,64 +230,50 @@ def App.serveBackend {Q : Type → Type u} {Cmd : Type → Type v}
                     wsStates.modify (·.insert id handlers)
                     place.answer (id, Effect.wsAcceptResponse handler post)
                     runWsActions sock id (handler.onOpen initState)
-          let rec stepEff (id : ReqId) (req : Request) (livePost : Response → Response) :
-              Effect.RouteEff Q Cmd Ext E (Effect.RouteResult Q Cmd Ext E) → BaseIO Unit
-            | .pure res => finishResult id req livePost res
-            | .query q k => do
-              let mom ← nextMoment
-              driver.query id mom q fun outcome => do
-                if (← inFlight.get).contains id then stepEff id req livePost (k outcome)
-            | .liveQuery q topic k => do
-              let mom ← nextMoment
+          let runOffload (id : ReqId) (req : Request) {γ : Type} (op : Effect.OffloadOp Ext γ)
+              (onDone : γ → BaseIO Unit) : BaseIO Unit := do
+            let outRef ← IO.mkRef (none : Option γ)
+            let cancelFn ← place.offloadCancellable (do
+              let r ← execOffloadIO opts httpPool (mintEffectLiveToken liveRunner req) op
+              outRef.set (some r)) fun told => do
+              if (← inFlight.get).contains id then
+                inFlight.modify (·.insert id (pure ()))
+                match told with
+                | .done () =>
+                  match ← outRef.get with
+                  | some r => onDone r
+                  | none => finishReq id (Response.text "internal error\n" 500)
+                | .failed => finishReq id (Response.text "internal error\n" 500)
+                | .expired => finishReq id timedOut
+                | .stopped | .refused => finishReq id busy
+            inFlight.modify (·.insert id cancelFn)
+          -- A store's answer is dropped once the request is no longer in flight (timed out or stopped).
+          let held (id : ReqId) {γ : Type} (k : γ → BaseIO Unit) (g : γ) : BaseIO Unit := do
+            if (← inFlight.get).contains id then k g
+          let answer (id : ReqId) (req : Request) : {γ : Type} →
+              Db.Program.Ask Q Cmd (Effect.OffloadOp Ext) E Empty Empty γ → (γ → BaseIO Unit) → BaseIO Unit
+            | _, .query q, k => do driver.query id (← nextMoment) q (held id k)
+            | _, .txn c, k => do driver.txn id (← nextMoment) c (held id k)
+            | _, .watch q, k => do
               match driver.watchQuery with
-              | some wq =>
-                wq id mom q fun outcome => do
-                  if (← inFlight.get).contains id then
-                    match outcome with
-                    | .ok (a, v, spans) =>
-                      let tok ← mintEffectLiveToken liveRunner req topic v spans
-                      stepEff id req (fun r => livePost (tok.applyHeaders r)) (k (.ok a) (some tok))
-                    | .aborted e => stepEff id req livePost (k (.aborted e) none)
-                    | .failed why => stepEff id req livePost (k (.failed why) none)
-                    | .unknown why => stepEff id req livePost (k (.unknown why) none)
-              | none =>
-                driver.query id mom q fun outcome => do
-                  if (← inFlight.get).contains id then stepEff id req livePost (k outcome none)
-            | .txn c k => do
-              let mom ← nextMoment
-              driver.txn id mom c fun outcome => do
-                if (← inFlight.get).contains id then stepEff id req livePost (k outcome)
-            | .offload op k => do
-              let runOffload {γ : Type} (op : Effect.OffloadOp Ext γ)
-                  (onDone : γ → BaseIO Unit) : BaseIO Unit := do
-                let outRef ← IO.mkRef (none : Option γ)
-                let cancelFn ← place.offloadCancellable (do
-                  let r ← execOffloadIO opts httpPool op
-                  outRef.set (some r)) fun told => do
-                  if (← inFlight.get).contains id then
-                    inFlight.modify (·.insert id (pure ()))
-                    match told with
-                    | .done () =>
-                      match ← outRef.get with
-                      | some r => onDone r
-                      | none => finishReq id (Response.text "internal error\n" 500)
-                    | .failed => finishReq id (Response.text "internal error\n" 500)
-                    | .expired => finishReq id timedOut
-                    | .stopped | .refused => finishReq id busy
-                inFlight.modify (·.insert id cancelFn)
-              let dispatchOffload : {γ : Type} → Effect.OffloadOp Ext γ → (γ → BaseIO Unit) → BaseIO Unit
-                | _, .randomBytes n, onDone => do
-                  if n ≤ 4096 then
-                    match ← (Random.randomBytes n.toUSize).toBaseIO with
-                    | .ok bs =>
-                      if (← inFlight.get).contains id then onDone bs
-                    | .error _ => finishReq id (Response.text "csprng unavailable\n" 503)
-                  else runOffload (.randomBytes n) onDone
-                | _, .hashPassword pw, onDone => runOffload (.hashPassword pw) onDone
-                | _, .verifyPassword pw stored, onDone => runOffload (.verifyPassword pw stored) onDone
-                | _, .httpCall r, onDone => runOffload (.httpCall r) onDone
-                | _, .ext op, onDone => runOffload (.ext op) onDone
-              dispatchOffload op fun r => stepEff id req livePost (k r)
+              | some wq => wq id (← nextMoment) q (held id k)
+              | none => k (.failed (.refused "this store does not watch queries"))
+            | _, .call request _, _ => nomatch request
+            | _, .offload (.liveToken topic v spans), k => do
+              k (← mintEffectLiveToken liveRunner req topic v spans)
+            | _, .offload (.randomBytes n), k => do
+              if n ≤ 4096 then
+                match ← (Random.randomBytes n.toUSize).toBaseIO with
+                | .ok bs => held id k bs
+                | .error _ => finishReq id (Response.text "csprng unavailable\n" 503)
+              else runOffload id req (.randomBytes n) k
+            | _, .offload (.hashPassword pw), k => runOffload id req (.hashPassword pw) k
+            | _, .offload (.verifyPassword pw stored), k => runOffload id req (.verifyPassword pw stored) k
+            | _, .offload (.httpCall r), k => runOffload id req (.httpCall r) k
+            | _, .offload (.ext op), k => runOffload id req (.ext op) k
+          let stepEff (id : ReqId) (req : Request)
+              (p : Effect.RouteProgram Q Cmd Ext E (Effect.RouteResult Q Cmd Ext E)) : BaseIO Unit :=
+            p.fold (finishResult id req) (answer id req)
           return {
             forward := fun (id, req) => do
               if let some runner := liveRunner then
@@ -310,7 +302,7 @@ def App.serveBackend {Q : Type → Type u} {Cmd : Type → Type v}
                     place.answer (id, Cors.applyOpt router.cors req resp)
                     return true
               inFlight.modify (·.insert id (pure ()))
-              stepEff id req (fun r => r) routed.eff
+              stepEff id req routed.eff
               return true
             onUpgrade := fun sockId msg reply => do
               match msg with
@@ -331,7 +323,6 @@ def App.serveBackend {Q : Type → Type u} {Cmd : Type → Type v}
                 if let some hs := hs? then hs.onClose
                 reply .taken
             ready := driver.ready
-            turn := pure false
             tick := do
               driver.tick
               let now ← place.now_ms

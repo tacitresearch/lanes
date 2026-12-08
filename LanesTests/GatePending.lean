@@ -38,17 +38,17 @@ def ops : List Op :=
 
 def onListOp (pending : List ReqId) : Op → List ReqId × List (Gate.Act ReqId)
   | .arrive id ok =>
-    Gate.admit config Gate.acts pending id (if ok then .ok id else .error (.text "bad\n" 400))
-  | .receive id => Gate.receive Gate.acts pending (id, .text "ok")
-  | .expire id => Gate.expire Gate.acts pending id
-  | .stop => Gate.stop Gate.acts pending
+    Gate.admit config pending id (if ok then .ok id else .error (.text "bad\n" 400))
+  | .receive id => Gate.receive pending (id, .text "ok")
+  | .expire id => Gate.expire pending id
+  | .stop => Gate.stop pending
 
 def onSetOp (set : Gate.Pending) : Op → Gate.Pending × List (Gate.Act ReqId)
   | .arrive id ok =>
-    Gate.Pending.admit config Gate.acts set id (if ok then .ok id else .error (.text "bad\n" 400))
-  | .receive id => Gate.Pending.receive Gate.acts set (id, .text "ok")
-  | .expire id => Gate.Pending.expire Gate.acts set id
-  | .stop => Gate.Pending.stop Gate.acts set
+    Gate.Pending.admit config set id (if ok then .ok id else .error (.text "bad\n" 400))
+  | .receive id => Gate.Pending.receive set (id, .text "ok")
+  | .expire id => Gate.Pending.expire set id
+  | .stop => Gate.Pending.stop set
 
 def holds (set : Gate.Pending) (pending : List ReqId) : Bool :=
   set.size == pending.length && pending.all (set.contains ·)
@@ -67,9 +67,9 @@ def tests : List (String × Bool) :=
   [ ("gate pending: on every 5 arrivals, answers, deadlines and stops of 3 ids with room for 2, the "
       ++ "set decides what the gate decides on its list", agree 5 {} []),
     ("gate pending: a stop disarms every deadline and leaves no request waiting",
-      let (set, acts) := Gate.Pending.stop (α := ReqId) Gate.acts (.ofList [1, 0])
+      let (set, acts) := Gate.Pending.stop (α := ReqId) (.ofList [1, 0])
       set.isEmpty && acts == [.disarm 0, .disarm 1]
-        && Gate.stop (α := ReqId) Gate.acts [1, 0] == ([], [.disarm 1, .disarm 0])),
+        && Gate.stop (α := ReqId) [1, 0] == ([], [.disarm 1, .disarm 0])),
     ("gate pending: the sequences fill the gate and answer a request busy",
       (onSetOp (.ofList [0, 1]) (.arrive 2 true)).2 == [.respond 2 busy]) ]
 
@@ -81,8 +81,8 @@ of the arrivals the list's gate passed on. -/
   let mut forwarded := 0
   for k in [0:rounds] do
     let id := waiting + k
-    let (p, acts) := Gate.admit (α := ReqId) config Gate.acts pending id (.ok id)
-    let (p, _) := Gate.receive (α := ReqId) Gate.acts p (id, .text "ok")
+    let (p, acts) := Gate.admit (α := ReqId) config pending id (.ok id)
+    let (p, _) := Gate.receive (α := ReqId) p (id, .text "ok")
     pending := p
     forwarded := forwarded + acts.countP (· matches .forward _)
   return forwarded
@@ -93,8 +93,8 @@ of the arrivals the list's gate passed on. -/
   let mut forwarded := 0
   for k in [0:rounds] do
     let id := waiting + k
-    let (p, acts) := Gate.Pending.admit (α := ReqId) config Gate.acts pending id (.ok id)
-    let (p, _) := Gate.Pending.receive (α := ReqId) Gate.acts p (id, .text "ok")
+    let (p, acts) := Gate.Pending.admit (α := ReqId) config pending id (.ok id)
+    let (p, _) := Gate.Pending.receive (α := ReqId) p (id, .text "ok")
     pending := p
     forwarded := forwarded + acts.countP (· matches .forward _)
   return forwarded
@@ -110,9 +110,9 @@ def sharedList (waiting rounds : Nat) : IO Nat := do
   for k in [0:rounds] do
     let id := waiting + k
     forwarded := forwarded + (← r.modifyGet fun pending =>
-      let (p, acts) := Gate.admit (α := ReqId) config Gate.acts pending id (.ok id)
+      let (p, acts) := Gate.admit (α := ReqId) config pending id (.ok id)
       (acts.countP (· matches .forward _), p))
-    r.modify fun pending => (Gate.receive (α := ReqId) Gate.acts pending (id, .text "ok")).1
+    r.modify fun pending => (Gate.receive (α := ReqId) pending (id, .text "ok")).1
   return forwarded
 
 def sharedSet (waiting rounds : Nat) : IO Nat := do
@@ -123,9 +123,9 @@ def sharedSet (waiting rounds : Nat) : IO Nat := do
   for k in [0:rounds] do
     let id := waiting + k
     forwarded := forwarded + (← r.modifyGet fun pending =>
-      let (p, acts) := Gate.Pending.admit (α := ReqId) config Gate.acts pending id (.ok id)
+      let (p, acts) := Gate.Pending.admit (α := ReqId) config pending id (.ok id)
       (acts.countP (· matches .forward _), p))
-    r.modify fun pending => (Gate.Pending.receive (α := ReqId) Gate.acts pending (id, .text "ok")).1
+    r.modify fun pending => (Gate.Pending.receive (α := ReqId) pending (id, .text "ok")).1
   return forwarded
 
 /-- Nanoseconds for one arrival and its answer, the fastest of three runs, or a day if a run did

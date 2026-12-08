@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
 import Lanes.Check
+import Lanes.Model
 import Lanes.Outside.Effects.Basic
 
 /-!
@@ -12,7 +13,7 @@ with a call under the order's key and retries once after `unknown`. Every answer
 refusal, late, repeated and stale webhook the payment model allows is explored, with crashes;
 paying again without the key is caught. Simulated HTTP/Stripe traces covering idempotency-key
 replays, 409/400 refusals, unknown timeouts, and out-of-order/duplicate webhooks are replayed
-against `Effects`/`Idempotent`/`Events` via `Outside.allows`.
+against `Effects.service` (`Idempotent`, `Events`) via `Rpc.Server.allows`.
 -/
 
 namespace LanesTests.Outside
@@ -76,16 +77,12 @@ def payerStep (keyed : Bool) (s : Payer) : In → Payer × List Out
     | none, _ => (s, [])
   | .hook e => (s, [.told e.params e.state])
 
-def port : Rpc.Port In Out Keyed PayAnswer Hook where
-  called
-    | .call c => some c
-    | .told .. => none
-  replied
-    | .reply id r => some (id, r)
-    | _ => none
-  notified
-    | .hook e => some e
-    | _ => none
+/-- What the payment service sees of a run: the calls, their replies, and the webhooks. -/
+def toStep : TraceItem → Option (Rpc.Step Keyed PayAnswer Hook)
+  | .inl (.call c) => some (.call c)
+  | .inr (.reply id r) => some (.reply id r)
+  | .inr (.hook e) => some (.event e)
+  | _ => none
 
 /-- Orders still to pay, each once; whether the payer was told a payment succeeded, and whether
 it was told `processing` after that. -/
@@ -97,23 +94,25 @@ structure Told where
 
 instance : BEq Told := instBEqOfDecidableEq
 
-def customer (orders : List Nat) : Outside In Out Told where
-  init := { toPay := orders }
-  allow d
-    | .pay order => if order ∈ d.toPay then some { d with toPay := d.toPay.erase order } else none
-    | _ => none
-  observe d
-    | .told _ .succeeded => { d with succeeded := true }
-    | .told _ .processing => { d with stale := d.stale || d.succeeded }
-    | _ => d
-
 abbrev Model := Rpc.State (Effects.Model Nat Nat Status Nat)
 
-def payOutside (maxDeliveries : Nat) := Effects.outside port paySpec maxDeliveries
-
-def world (orders : List Nat) := (customer orders).combine (payOutside 2) (· matches .pay _)
+def payModel (maxDeliveries : Nat) := Effects.service (K := Nat) (R := Nat) (P := Nat) paySpec maxDeliveries
 
 abbrev PayState := Payer × (Told × Model)
+
+/-- The customer pays each order once; the payment service takes the payer's calls, replies and
+webhooks. -/
+def allow (d : Told × Model) (x : In) : Option (Told × Model) :=
+  match x with
+  | .pay order => if order ∈ d.1.toPay then some ({ d.1 with toPay := d.1.toPay.erase order }, d.2) else none
+  | _ => ((toStep (.inr x)).bind ((payModel 2).step d.2)).map (d.1, ·)
+
+def observe (d : Told × Model) (out : Out) : Told × Model :=
+  let told := match out with
+    | .told _ .succeeded => { d.1 with succeeded := true }
+    | .told _ .processing => { d.1 with stale := d.1.stale || d.1.succeeded }
+    | _ => d.1
+  (told, ((toStep (.inl out)).bind ((payModel 2).step d.2)).getD d.2)
 
 def statuses : List Status := [.processing, .succeeded]
 
@@ -140,14 +139,13 @@ def deliveriesBounded (w : PayState) : Bool :=
   w.2.2.server.inner.delivered.all (·.2 ≤ 2)
 
 def check (keyed : Bool) (orders : List Nat) (mayCrash : Bool := false) :=
-  let o := world orders
   let m : Check.Model PayState (Option In) := {
-    init := [(⟨0, []⟩, o.init)]
+    init := [(⟨0, []⟩, ({ toPay := orders }, (payModel 2).start))]
     next := fun (s, d) =>
       let ins := (samples d).filterMap fun x =>
-        (o.allow d x).map fun d' =>
+        (allow d x).map fun d' =>
           let (s', outs) := payerStep keyed s x
-          (some x, (s', outs.foldl o.observe d'))
+          (some x, (s', outs.foldl observe d'))
       let crash := if mayCrash then [(none, (s, d))] else []
       ins ++ crash }
   Check.search m
@@ -215,7 +213,7 @@ def stripeCancelTrace : List TraceItem :=
     inHook .canceled 99 20,
     inHook .processing 99 20 ]
 
-def model := payOutside 2
+def model : List TraceItem → Bool := fun tr => (payModel 2).allows (tr.filterMap toStep)
 
 set_option compiler.extract_closed false in
 def tests (_ : Unit) : List (String × Bool) :=
@@ -232,22 +230,22 @@ def tests (_ : Unit) : List (String × Bool) :=
       | some (.violated "each order has at most one effect" _) => true
       | _ => false),
     ("payments model: a recorded run with a timeout, a retry and late webhooks is allowed",
-      model.allows recorded),
+      model recorded),
     ("payments model: simulated Stripe 409 contention refusal + idempotent replay + out-of-order webhooks",
-      model.allows stripeContentionTrace),
+      model stripeContentionTrace),
     ("payments model: simulated Stripe 400 parameter mismatch under same idempotency key is refused, never creates new effect",
-      model.allows stripeKeyMismatchRefused && !model.allows stripeKeyMismatchInvalid),
+      model stripeKeyMismatchRefused && !model stripeKeyMismatchInvalid),
     ("payments model: simulated Stripe unknown timeout resolved by canceled webhook (and late processing webhook)",
-      model.allows stripeCancelTrace
-        && !model.allows (stripeCancelTrace ++ [inHook .succeeded 99 20])),
+      model stripeCancelTrace
+        && !model (stripeCancelTrace ++ [inHook .succeeded 99 20])),
     ("payments model: a retry answered with another payment is not",
-      !model.allows [outPay 0 (some 0), inReply 0 (.answer (.made 7 .processing)),
+      !model [outPay 0 (some 0), inReply 0 (.answer (.made 7 .processing)),
         outPay 1 (some 0), inReply 1 (.answer (.made 8 .processing))]),
     ("payments model: a third delivery of one webhook is not",
-      !model.allows (recorded ++ [inHook .succeeded])),
+      !model (recorded ++ [inHook .succeeded])),
     ("payments model: a canceled webhook after success is not",
-      !model.allows (recorded ++ [inHook .canceled])),
+      !model (recorded ++ [inHook .canceled])),
     ("payments model: a webhook for a payment nobody asked for is not",
-      !model.allows [inHook .succeeded]) ]
+      !model [inHook .succeeded]) ]
 
 end LanesTests.Outside

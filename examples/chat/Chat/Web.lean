@@ -71,21 +71,21 @@ def subRouter (origin : String := "http://127.0.0.1:8080") :
   auth := { origin := some origin }
   endpoints := [
     .on "home" Routes.home {} fun _ =>
-      Http.RouteEff.withLiveQuery recentLines (Routes.lines.link ()) fun res tok? =>
+      Http.RouteProgram.withLiveQuery recentLines (Routes.lines.link ()) fun res tok? =>
         return onLinesResult (fun ns => .html (Page ns tok?).document) res,
     .eff "lines" Routes.lines {} fun () cursor? _ =>
       match cursor? with
       | some cursor =>
-        Http.RouteEff.withQuery (linesAfter cursor) fun res =>
+        Http.RouteProgram.withQuery (linesAfter cursor) fun res =>
           return onLinesResult (fun ns => .html (LinesView ns).render) res
       | none =>
-        Http.RouteEff.withLiveQuery recentLines (Routes.lines.link ()) fun res _ =>
+        Http.RouteProgram.withLiveQuery recentLines (Routes.lines.link ()) fun res _ =>
           return onLinesResult (fun ns => .html (LinesView ns).render) res,
     .on "say" Routes.say {} fun ctx =>
       match line? ctx.request with
       | .error resp => return resp
       | .ok line =>
-        Http.RouteEff.withTxn (ChatCmd.say line) fun res =>
+        Http.RouteProgram.withTxn (ChatCmd.say line) fun res =>
           return onSayResult ctx.request res
   ]
 

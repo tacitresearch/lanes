@@ -191,7 +191,7 @@ def router (s : Settings) (config : Config := {}) :
       .eff "home" Routes.home openPolicy fun () () ctx => do
         match member? s ctx.request with
         | some who =>
-          let res ← Http.Effect.RouteEff.runQuery (list config who ctx.arrived_s)
+          let res ← Http.Effect.RouteProgram.runQuery (list config who ctx.arrived_s)
           return onOutcome s res
         | none => return page (SignedOut s),
       .eff "script" Routes.script openPolicy fun () () _ =>
@@ -200,22 +200,22 @@ def router (s : Settings) (config : Config := {}) :
         match checkSigned s ctx.request with
         | .error resp => return resp
         | .ok who =>
-          return onOutcome s (← Http.Effect.RouteEff.runTxn (exec config (.begin who ctx.arrived_s))),
+          return onOutcome s (← Http.Effect.RouteProgram.runTxn (exec config (.begin who ctx.arrived_s))),
       .eff "uploaded" Routes.uploaded openPolicy fun (file, ()) () ctx => do
         match checkSigned s ctx.request with
         | .error resp => return resp
         | .ok who =>
-          let size ← Http.Effect.RouteEff.runExt (ShelfExt.headObject file)
-          return onOutcome s (← Http.Effect.RouteEff.runTxn (exec config (.seen who (Int64.ofNat file) size))),
+          let size ← Http.Effect.RouteProgram.runExt (ShelfExt.headObject file)
+          return onOutcome s (← Http.Effect.RouteProgram.runTxn (exec config (.seen who (Int64.ofNat file) size))),
       .eff "delete" Routes.delete openPolicy fun (file, ()) () ctx => do
         match checkSigned s ctx.request with
         | .error resp => return resp
         | .ok who =>
-          return onOutcome s (← Http.Effect.RouteEff.runTxn (exec config (.delete who (Int64.ofNat file)))),
+          return onOutcome s (← Http.Effect.RouteProgram.runTxn (exec config (.delete who (Int64.ofNat file)))),
       .eff "oauthBegin" Routes.signInBegin openPolicy fun slug () _ =>
-        Http.Effect.RouteEff.runExt (ShelfExt.oauthBegin slug.text),
+        Http.Effect.RouteProgram.runExt (ShelfExt.oauthBegin slug.text),
       .eff "oauthCallback" Routes.signInCallback openPolicy fun (slug, ()) () ctx => do
-        let (res, clear) ← Http.Effect.RouteEff.runExt (ShelfExt.oauthCallback slug.text ctx.request)
+        let (res, clear) ← Http.Effect.RouteProgram.runExt (ShelfExt.oauthCallback slug.text ctx.request)
         match res with
         | .error why => return clear (OAuth.refusedResponse why)
         | .ok who =>

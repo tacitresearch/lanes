@@ -7,7 +7,6 @@ module
 public import Lanes.Check.Search
 public import Lanes.Check.Lasso
 public import Lanes.Check.Dst
-public import Lanes.Check.Routes
 public import Lanes.Check.Service
 public import Lanes.Check.ServiceLive
 public import Lanes.Db.LeaseCheck

@@ -61,7 +61,7 @@ def formRouter : Http.Effect.Router (Db.QueryM Unit String) (Db.TxnM Unit String
           (fun () () ctx =>
             let file := (ctx.request.file? "upload").map fun p =>
               s!"{p.filename?.getD "?"} {p.contentType?.getD "?"} {p.body.size}"
-            .pure (.text s!"{ctx.request.form} {file}"))] } :
+            .done (.text s!"{ctx.request.form} {file}"))] } :
       Http.Effect.SubRouter (Db.QueryM Unit String) (Db.TxnM Unit String) Unit)
 
 def tests : List (String × Bool) :=

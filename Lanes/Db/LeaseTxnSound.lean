@@ -18,28 +18,26 @@ open Lanes.Db.Jobs
 open Lanes.Check hiding Verdict
 
 variable {W Db E A : Type} [Tables Db] (q : Queue Db W) (cfg : Config A)
-  (onFinish : Job W → Verdict → TxnM Db E Unit) {I : Db → Prop}
+  (onEnd : Ending W → TxnM Db E Unit) {I : Db → Prop}
 
 theorem record_keeps
-    (hfinish : ∀ id lease verdict, (finishM q cfg.jobs onFinish id lease verdict).Preserves I)
+    (hfinish : ∀ id lease verdict, (finishM q cfg.jobs onEnd id lease verdict).Preserves I)
     (job : Job W) (verdict : Verdict) :
-    ∀ tries, Service.Keeps I (record (A := A) q cfg onFinish job verdict tries)
+    ∀ tries, Service.Keeps I (record (A := A) q cfg onEnd job verdict tries)
   | 0 => trivial
   | tries + 1 => by
     refine ⟨hfinish _ _ _, fun o => ?_⟩
-    cases o
+    simp only
+    split
     · trivial
-    · trivial
-    · exact record_keeps hfinish job verdict tries
     · exact record_keeps hfinish job verdict tries
 
 /-- A worker's task keeps what its claim and its finish preserve (`Service.invariant`). -/
 theorem program_keeps (start : Start W)
-    (hclaim : ∀ limit,
-      (claimDueM (E := E) q cfg.jobs limit).Preserves I)
-    (hfinish : ∀ id lease verdict, (finishM q cfg.jobs onFinish id lease verdict).Preserves I) :
+    (hclaim : ∀ limit, (claimDueM q cfg.jobs onEnd limit).Preserves I)
+    (hfinish : ∀ id lease verdict, (finishM q cfg.jobs onEnd id lease verdict).Preserves I) :
     Service.Keeps I
-      (program q cfg onFinish start) := by
+      (program q cfg onEnd start) := by
   cases start with
   | round limit =>
     refine ⟨hclaim limit, fun o => ?_⟩
@@ -47,14 +45,15 @@ theorem program_keeps (start : Start W)
   | attempt job =>
     intro reply
     cases reply
-    · exact record_keeps q cfg onFinish hfinish job _ _
-    · exact record_keeps q cfg onFinish hfinish job _ _
+    · exact record_keeps q cfg onEnd hfinish job _ _
+    · exact record_keeps q cfg onEnd hfinish job _ _
 
 /-! ## What a claim and a finish keep -/
 
 section Keeps
 
 variable {W S E : Type} [Tables S] (q : Queue S W) [q.payload.Lawful] (cfg : Jobs.Config)
+  {onEnd : Ending W → TxnM S E Unit}
 
 omit [q.payload.Lawful] in
 theorem nowMs_keeps : q.KeepsM (DbM.nowMs : TxnM S E Int64) := by
@@ -67,21 +66,21 @@ omit [q.payload.Lawful] in
 /-- The claims of `id :: ids` are the claim of `id`, then those of `ids`. -/
 theorem claimEachM_cons_run {now_ms id : Int64} {ids : List Int64} {m : Moment} {fresh : Nat → Int64}
     {i i' : Nat} {db db' : S} {jobs : List (Job W)}
-    (hrun : (claimEachM (E := E) q cfg now_ms (id :: ids)).run m fresh i db = .ok (jobs, db', i')) :
+    (hrun : (claimEachM q cfg onEnd now_ms (id :: ids)).run m fresh i db = .ok (jobs, db', i')) :
     ∃ job db₁ i₁ rest,
-      (q.claimM (E := E) cfg id now_ms).run m fresh i db = .ok (job, db₁, i₁) ∧
-      (claimEachM (E := E) q cfg now_ms ids).run m fresh i₁ db₁ = .ok (rest, db', i') ∧
+      (q.claimM cfg onEnd id now_ms).run m fresh i db = .ok (job, db₁, i₁) ∧
+      (claimEachM q cfg onEnd now_ms ids).run m fresh i₁ db₁ = .ok (rest, db', i') ∧
       jobs = job.toList ++ rest := by
   unfold claimEachM at hrun
   rw [DbM.bind_eq, DbM.run_bind] at hrun
-  cases hclaim : (q.claimM (E := E) cfg id now_ms).run m fresh i db with
+  cases hclaim : (q.claimM cfg onEnd id now_ms).run m fresh i db with
   | error e => rw [hclaim] at hrun; cases hrun
   | ok res =>
     obtain ⟨job, db₁, i₁⟩ := res
     rw [hclaim] at hrun
     simp only [] at hrun
     rw [DbM.bind_eq, DbM.run_bind] at hrun
-    cases hrest : (claimEachM (E := E) q cfg now_ms ids).run m fresh i₁ db₁ with
+    cases hrest : (claimEachM q cfg onEnd now_ms ids).run m fresh i₁ db₁ with
     | error e => rw [hrest] at hrun; cases hrun
     | ok res =>
       obtain ⟨rest, db₂, i₂⟩ := res
@@ -90,18 +89,19 @@ theorem claimEachM_cons_run {now_ms id : Int64} {ids : List Int64} {m : Moment} 
       obtain ⟨rfl, rfl, rfl⟩ := hrun
       exact ⟨job, db₁, i₁, rest, rfl, hrest, rfl⟩
 
-theorem claimEachM_keeps (now_ms : Int64) :
-    ∀ ids, q.KeepsM (claimEachM (E := E) q cfg now_ms ids)
+theorem claimEachM_keeps (honEnd : ∀ e, q.KeepsM (onEnd e)) (now_ms : Int64) :
+    ∀ ids, q.KeepsM (claimEachM q cfg onEnd now_ms ids)
   | [] => Queue.KeepsM.pure q []
   | id :: ids =>
-    Queue.KeepsM.bind q (q.claimM_keeps cfg id now_ms) fun _ =>
-      Queue.KeepsM.bind q (claimEachM_keeps now_ms ids) fun _ => Queue.KeepsM.pure q _
+    Queue.KeepsM.bind q (q.claimM_keeps cfg honEnd id now_ms) fun _ =>
+      Queue.KeepsM.bind q (claimEachM_keeps honEnd now_ms ids) fun _ => Queue.KeepsM.pure q _
 
 /-- Every job a round claimed is in the table as claimed, under its run. -/
-theorem claimEachM_has (now_ms : Int64) (m : Moment) (fresh : Nat → Int64) :
+theorem claimEachM_has (honEnd : ∀ e, q.KeepsM (onEnd e)) (now_ms : Int64) (m : Moment)
+    (fresh : Nat → Int64) :
     ∀ (ids : List Int64) {i : Nat} {db db' : S} {jobs : List (Job W)} {i' : Nat},
       q.IdWell db →
-      (claimEachM (E := E) q cfg now_ms ids).run m fresh i db = .ok (jobs, db', i') →
+      (claimEachM q cfg onEnd now_ms ids).run m fresh i db = .ok (jobs, db', i') →
       ∀ j ∈ jobs, q.HasM db' j.run j.work
   | [], _, _, _, _, _, _, hrun => by
     simp only [claimEachM, DbM.pure_eq, DbM.run, Except.ok.injEq, Prod.mk.injEq] at hrun
@@ -109,24 +109,24 @@ theorem claimEachM_has (now_ms : Int64) (m : Moment) (fresh : Nat → Int64) :
     exact fun _ hj => nomatch hj
   | id :: ids, i, db, db', jobs, i', hwell, hrun => by
     obtain ⟨job, db₁, i₁, rest, hclaim, hrest, rfl⟩ := claimEachM_cons_run q cfg hrun
-    have hwell₁ := (q.claimM_keeps cfg id now_ms m fresh i db job db₁ i₁ hwell hclaim).1
+    have hwell₁ := (q.claimM_keeps cfg honEnd id now_ms m fresh i db job db₁ i₁ hwell hclaim).1
     intro j hj
     rcases List.mem_append.mp hj with hj | hj
     · obtain rfl : job = some j := by cases job <;> simp_all
-      exact (claimEachM_keeps q cfg now_ms ids m fresh i₁ db₁ rest db' i' hwell₁ hrest).2
-        _ _ (q.claimM_has cfg id now_ms m fresh i hwell hclaim)
-    · exact claimEachM_has now_ms m fresh ids hwell₁ hrest j hj
+      exact (claimEachM_keeps q cfg honEnd now_ms ids m fresh i₁ db₁ rest db' i' hwell₁ hrest).2
+        _ _ (q.claimM_has cfg onEnd id now_ms m fresh i hwell hclaim)
+    · exact claimEachM_has honEnd now_ms m fresh ids hwell₁ hrest j hj
 
-theorem claimDueM_keeps (limit : Nat) :
-    q.KeepsM
-      (claimDueM (E := E) q cfg limit) :=
+theorem claimDueM_keeps (honEnd : ∀ e, q.KeepsM (onEnd e)) (limit : Nat) :
+    q.KeepsM (claimDueM q cfg onEnd limit) :=
   Queue.KeepsM.bind q (nowMs_keeps q) fun now_ms =>
     Queue.KeepsM.bind q (q.listDueM_keeps now_ms _)
-      fun ids => claimEachM_keeps q cfg now_ms ids
+      fun ids => claimEachM_keeps q cfg honEnd now_ms ids
 
-theorem claimDueM_has (limit : Nat) {m : Moment} {fresh : Nat → Int64} {i : Nat} {db db' : S}
+theorem claimDueM_has (honEnd : ∀ e, q.KeepsM (onEnd e)) (limit : Nat) {m : Moment}
+    {fresh : Nat → Int64} {i : Nat} {db db' : S}
     {jobs : List (Job W)} {i' : Nat} (hwell : q.IdWell db)
-    (hrun : (claimDueM (E := E) q cfg limit).run
+    (hrun : (claimDueM q cfg onEnd limit).run
       m fresh i db = .ok (jobs, db', i')) :
     ∀ j ∈ jobs, q.HasM db' j.run j.work := by
   unfold claimDueM at hrun
@@ -138,15 +138,14 @@ theorem claimDueM_has (limit : Nat) {m : Moment} {fresh : Nat → Int64} {i : Na
   | ok res =>
     obtain ⟨ids, db₁, i₁⟩ := res
     rw [hlist] at hrun
-    exact claimEachM_has q cfg _ m fresh ids
+    exact claimEachM_has q cfg honEnd _ m fresh ids
       (q.listDueM_keeps _ _ m fresh i db ids db₁ i₁
         hwell hlist).1 hrun
 
-theorem finishM_keeps (onFinish : Job W → Verdict → TxnM S E Unit)
-    (honFinish : ∀ j v, q.KeepsM (onFinish j v)) (id lease : Int64) (verdict : Verdict) :
-    q.KeepsM (finishM q cfg onFinish id lease verdict) :=
+theorem finishM_keeps (honEnd : ∀ e, q.KeepsM (onEnd e)) (id lease : Int64) (verdict : Verdict) :
+    q.KeepsM (finishM q cfg onEnd id lease verdict) :=
   Queue.KeepsM.bind q (nowMs_keeps q) fun now_ms =>
-    q.finishWithM_keeps cfg onFinish honFinish id lease now_ms verdict
+    q.finishWithM_keeps cfg onEnd honEnd id lease now_ms verdict
 
 end Keeps
 
@@ -157,7 +156,7 @@ section Leases
 variable {W S E : Type} [Tables S] (q : Queue S W)
   (hclash_same : ∀ m id raw r' v, m.get id = some raw → r'.id = raw.id → r'.key = raw.key →
     q.ref.clashes (m.update id (fun _ => r')).2 v = q.ref.clashes m v)
-  (cfg : Jobs.Config)
+  (cfg : Jobs.Config) {onEnd : Ending W → TxnM S E Unit}
 
 /-- Two jobs held at once are not one job under one lease. -/
 def LeaseApart (a b : Job W) : Prop := a.id = b.id → a.lease ≠ b.lease
@@ -231,12 +230,14 @@ include hclash_same in
 /-- **Every job a round claims is under a lease no earlier claim gave.** Each is under its
 row's lease or one behind it, past the lease its row had before the round, and no two are one
 job under one lease; the leases of the table never go back. Of a table whose leases have room
-for one increment for each id. -/
-theorem claimEachM_leases (now_ms : Int64) (m : Moment) (fresh : Nat → Int64) :
+for one increment for each id, with a hook that keeps the leases from going back and within
+their bound. -/
+theorem claimEachM_leases (honEnd : ∀ e, q.LeaseKeepsM (onEnd e))
+    (hbound : ∀ e, q.BoundKeepsM (onEnd e)) (now_ms : Int64) (m : Moment) (fresh : Nat → Int64) :
     ∀ (ids : List Int64) {i : Nat} {db db' : S} {jobs : List (Job W)} {i' B : Nat},
       q.IdWell db → q.KeyNoClashM db → q.LeaseBoundM B db →
       B + ids.length < 2 ^ 63 →
-      (claimEachM (E := E) q cfg now_ms ids).run m fresh i db = .ok (jobs, db', i') →
+      (claimEachM q cfg onEnd now_ms ids).run m fresh i db = .ok (jobs, db', i') →
       q.IdWell db' ∧ q.KeyNoClashM db' ∧ q.LeaseBoundM (B + ids.length) db' ∧
         q.LeaseMonoM db db' ∧
         (∀ j ∈ jobs, Leased q db' j ∧
@@ -250,10 +251,10 @@ theorem claimEachM_leases (now_ms : Int64) (m : Moment) (fresh : Nat → Int64) 
     obtain ⟨job, db₁, i₁, rest, hclaim, hrest, rfl⟩ := claimEachM_cons_run q cfg hrun
     simp only [List.length_cons] at hroom
     obtain ⟨hwell₁, hnc₁, hlb₁, hmono₁, hjob⟩ :=
-      q.claimM_lease_step hclash_same cfg id now_ms m fresh i hwell hnc hlb
+      q.claimM_lease_step hclash_same cfg honEnd hbound id now_ms m fresh i hwell hnc hlb
         (by omega) hclaim
     obtain ⟨hwell₂, hnc₂, hlb₂, hmono₂, hrests, hpair⟩ :=
-      claimEachM_leases now_ms m fresh ids hwell₁ hnc₁ hlb₁ (by omega) hrest
+      claimEachM_leases honEnd hbound now_ms m fresh ids hwell₁ hnc₁ hlb₁ (by omega) hrest
     refine ⟨hwell₂, hnc₂, ?_, Queue.LeaseMonoM.trans q hmono₁ hmono₂, leased_cons hmono₁ hmono₂ hjob hrests hpair⟩
     rw [List.length_cons, show B + (ids.length + 1) = B + 1 + ids.length by omega]
     exact hlb₂
@@ -261,10 +262,10 @@ theorem claimEachM_leases (now_ms : Int64) (m : Moment) (fresh : Nat → Int64) 
 /-- A round is the claims of a listing no longer than one scan holds, at the moment's time. -/
 theorem claimDueM_run (limit : Nat) {m : Moment} {fresh : Nat → Int64} {i : Nat} {db db' : S}
     {jobs : List (Job W)} {i' : Nat}
-    (hrun : (claimDueM (E := E) q cfg limit).run
+    (hrun : (claimDueM q cfg onEnd limit).run
       m fresh i db = .ok (jobs, db', i')) :
     ∃ ids i₁, ids.length ≤ Scan.limit_max ∧
-      (claimEachM (E := E) q cfg (Int64.ofNat m.now_ms) ids).run m fresh i₁ db =
+      (claimEachM q cfg onEnd (Int64.ofNat m.now_ms) ids).run m fresh i₁ db =
         .ok (jobs, db', i') := by
   unfold claimDueM at hrun
   rw [DbM.bind_eq, DbM.run_bind] at hrun
@@ -281,10 +282,11 @@ theorem claimDueM_run (limit : Nat) {m : Moment} {fresh : Nat → Int64} {i : Na
 include hclash_same in
 /-- **A round's claims are under leases no earlier claim gave** (`claimEachM_leases`), in a
 table whose leases are within `lease_max`. -/
-theorem claimDueM_leases (limit : Nat) {m : Moment} {fresh : Nat → Int64} {i : Nat} {db db' : S}
+theorem claimDueM_leases (honEnd : ∀ e, q.LeaseKeepsM (onEnd e))
+    (hbound : ∀ e, q.BoundKeepsM (onEnd e)) (limit : Nat) {m : Moment} {fresh : Nat → Int64} {i : Nat} {db db' : S}
     {jobs : List (Job W)} {i' : Nat} (hwell : q.IdWell db) (hnc : q.KeyNoClashM db)
     (hlb : q.LeaseBoundM lease_max db)
-    (hrun : (claimDueM (E := E) q cfg limit).run
+    (hrun : (claimDueM q cfg onEnd limit).run
       m fresh i db = .ok (jobs, db', i')) :
     q.IdWell db' ∧ q.KeyNoClashM db' ∧ q.LeaseNonNegM db' ∧
       q.LeaseMonoM db db' ∧
@@ -295,20 +297,19 @@ theorem claimDueM_leases (limit : Nat) {m : Moment} {fresh : Nat → Int64} {i :
     claimDueM_run q cfg limit hrun
   have hroom := lease_max_room
   obtain ⟨hwell', hnc', hlb', hmono, hjobs, hpair⟩ :=
-    claimEachM_leases q hclash_same cfg _ m fresh ids hwell hnc hlb (by omega) hrun
+    claimEachM_leases q hclash_same cfg honEnd hbound _ m fresh ids hwell hnc hlb (by omega) hrun
   exact ⟨hwell', hnc', fun id raw hget => (hlb' id raw hget).1, hmono, hjobs, hpair⟩
 
 include hclash_same in
 /-- A finish keeps the leases from going back, when its hook does. -/
-theorem finishM_leaseSafe (onFinish : Job W → Verdict → TxnM S E Unit)
-    (honFinish : ∀ j v, q.LeaseKeepsM (onFinish j v)) (id lease : Int64) (verdict : Verdict) :
-    LeaseSafe q (finishM q cfg onFinish id lease verdict) := by
+theorem finishM_leaseSafe (honEnd : ∀ e, q.LeaseKeepsM (onEnd e)) (id lease : Int64) (verdict : Verdict) :
+    LeaseSafe q (finishM q cfg onEnd id lease verdict) := by
   intro m ids i db a db' i' hwell hnc hlb hrun
   unfold finishM at hrun
   rw [DbM.bind_eq, DbM.run_bind] at hrun
   simp only [DbM.nowMs, DbM.run] at hrun
   have hroom := lease_max_room
-  exact q.finishWithM_lease_step hclash_same cfg onFinish honFinish id lease _ verdict m ids i
+  exact q.finishWithM_lease_step hclash_same cfg onEnd honEnd id lease _ verdict m ids i
     hwell hnc hlb (by omega) hrun
 
 end Leases
@@ -318,6 +319,7 @@ end Leases
 section Done
 
 variable {W S E : Type} [Tables S] (q : Queue S W) (cfg : Jobs.Config)
+  {onEnd : Ending W → TxnM S E Unit}
 
 theorem nowMs_keepsDone : q.KeepsDoneM (DbM.nowMs : TxnM S E Int64) := by
   intro m ids i db a db' i' hrun j hj
@@ -325,39 +327,38 @@ theorem nowMs_keepsDone : q.KeepsDoneM (DbM.nowMs : TxnM S E Int64) := by
   obtain ⟨-, rfl, -⟩ := hrun
   exact ⟨j, hj, rfl⟩
 
-theorem claimEachM_keepsDone (now_ms : Int64) :
-    ∀ ids, q.KeepsDoneM (claimEachM (E := E) q cfg now_ms ids)
+theorem claimEachM_keepsDone (hhook : ∀ e, q.KeepsDoneM (onEnd e)) (now_ms : Int64) :
+    ∀ ids, q.KeepsDoneM (claimEachM q cfg onEnd now_ms ids)
   | [] => Queue.KeepsDoneM.pure q []
   | id :: ids =>
-    Queue.KeepsDoneM.bind q (q.claimM_keepsDone cfg id now_ms) fun _ =>
-      Queue.KeepsDoneM.bind q (claimEachM_keepsDone now_ms ids) fun _ => Queue.KeepsDoneM.pure q _
+    Queue.KeepsDoneM.bind q (q.claimM_keepsDone cfg hhook id now_ms) fun _ =>
+      Queue.KeepsDoneM.bind q (claimEachM_keepsDone hhook now_ms ids) fun _ =>
+        Queue.KeepsDoneM.pure q _
 
-/-- **No round records a job done.** -/
-theorem claimDueM_keepsDone (limit : Nat) :
-    q.KeepsDoneM
-      (claimDueM (E := E) q cfg limit) :=
+/-- **No round records a job done**, when its hook records none. -/
+theorem claimDueM_keepsDone (hhook : ∀ e, q.KeepsDoneM (onEnd e)) (limit : Nat) :
+    q.KeepsDoneM (claimDueM q cfg onEnd limit) :=
   Queue.KeepsDoneM.bind q (nowMs_keepsDone q) fun now_ms =>
     Queue.KeepsDoneM.bind q
       (fun m ids i db a db' i' hrun j hj => by
         obtain ⟨rfl, -⟩ := q.listDueM_run _ _ hrun
         exact ⟨j, hj, rfl⟩)
-      fun ids => claimEachM_keepsDone q cfg now_ms ids
+      fun ids => claimEachM_keepsDone q cfg hhook now_ms ids
 
 /-- **A finish records a job done only on verdict `ok`, under the attempt's run.** A job done
 after the finish of an attempt whose job the table holds under its run was done before it, or
 is under the attempt's run and the verdict was `ok`. -/
-theorem finishM_done (onFinish : Job W → Verdict → TxnM S E Unit)
-    (honFinish : ∀ j v, q.KeepsDoneM (onFinish j v)) (job : Job W) (verdict : Verdict)
+theorem finishM_done (honEnd : ∀ e, q.KeepsDoneM (onEnd e)) (job : Job W) (verdict : Verdict)
     {m : Moment} {ids : Nat → Int64} {i : Nat} {db db' : S} {counted : Bool} {i' : Nat}
     (hhas : q.HasM db job.run job.work)
-    (hrun : (finishM q cfg onFinish job.id job.lease verdict).run m ids i db =
+    (hrun : (finishM q cfg onEnd job.id job.lease verdict).run m ids i db =
       .ok (counted, db', i'))
     {j' : Job W} (hj' : q.DoneM db' j') :
     (∃ j₀, q.DoneM db j₀ ∧ j₀.run = j'.run) ∨ (verdict = .ok ∧ job.run = j'.run) := by
   unfold finishM at hrun
   rw [DbM.bind_eq, DbM.run_bind] at hrun
   simp only [DbM.nowMs, DbM.run] at hrun
-  refine (q.finishWithM_done cfg onFinish honFinish _ _ _ verdict hrun hj').imp (fun h => h) ?_
+  refine (q.finishWithM_done cfg onEnd honEnd _ _ _ verdict hrun hj').imp (fun h => h) ?_
   rintro ⟨hv, raw, j, hget, hdec, hevery, hjrun⟩
   obtain ⟨raw₀, j₀, hget₀, hdec₀, hid₀, -, -, hruns₀⟩ := hhas
   rw [show job.run.job = job.id from rfl, hget, Option.some.injEq] at hget₀

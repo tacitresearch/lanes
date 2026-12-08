@@ -26,7 +26,7 @@ def notes : Table :=
 
 def jobsTable : Table := Jobs.JobRow.table "lanes_mig_jobs"
 
-def jobsBeforeRuns : Table := { jobsTable with columns := Jobs.columns.dropLast }
+def jobsBeforeRuns : Table := { jobsTable with columns := jobsTable.columns.dropLast }
 
 def tags : Table :=
   { name := "lanes_tags", key := 1, columns := [{ name := "id", ty := .int }, { name := "label", ty := .text }] }
@@ -108,23 +108,24 @@ def replayLine (j : Json) : Except String (String × List String) := do
 
 def live (host : String) (port : UInt16) : IO (List (String × Bool) × List Json) := do
   let cfg := LanesTests.PostgresLive.config host port "lanes_trust" none
-  let .ok s ← (Lanes.Postgres.connect cfg).block
-    | return ([("migrations on postgres: connects", false)], [])
+  let pg ← Lanes.Postgres.Database.open { pool := ← Lanes.Postgres.Pool.new cfg { max := 1 } }
   let mut checks := []
   let mut lines := []
   for c in cases do
     let dbs := c.databases
     let mut wrong := []
     for db in dbs do
-      match ← (Lanes.Postgres.Typed.runMigration s c.before db c.sql c.after).block with
-      | .error e => wrong := wrong ++ [e]
-      | .ok (catalog, got) =>
+      match ← (pg.script (Lanes.Postgres.Typed.runMigration c.before db c.sql c.after)).block with
+      | .failed _ | .unknown _ => wrong := wrong ++ ["the run did not reach PostgreSQL"]
+      | .aborted e => nomatch e
+      | .ok (.error e) => wrong := wrong ++ [e]
+      | .ok (.ok (catalog, got)) =>
         wrong := wrong ++ catalog ++ Postgres.Migration.differs c.migration db got
         lines := lines ++ [runJson c db (got.map fun (t, rows) => (t, rows.getD []))]
     for w in wrong.take 3 do IO.println s!"  {c.name}: {w}"
     checks := checks ++ [(s!"migrations on postgres, {c.name}: the SQL leaves the tables and rows the \
       function gives, from each of {dbs.length} databases", wrong.isEmpty && dbs.length > 1)]
-  (s.close).block
+  pg.close.block
   return (checks, lines)
 
 def everywhere : Db.Migration :=

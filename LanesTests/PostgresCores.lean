@@ -30,28 +30,28 @@ def asksRouter : Router (QueryM PgStoreDb String) (TxnM PgStoreDb String) :=
         Endpoint.eff "add" (TypedRoute.get (.seg "add"))
           (policy := { csrf := false, securityHeaders := false })
           (fun () () _ => do
-            match ← RouteEff.runTxn addTxn with
+            match ← RouteProgram.runTxn addTxn with
             | .ok n => return .text s!"{n}"
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500),
         Endpoint.eff "count" (TypedRoute.get (.seg "count"))
           (policy := { csrf := false, securityHeaders := false })
           (fun () () _ => do
-            match ← RouteEff.runQuery countQuery with
+            match ← RouteProgram.runQuery countQuery with
             | .ok s => return .text s
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500),
         Endpoint.eff "mode" (TypedRoute.get (.seg "mode"))
           (policy := { csrf := false, securityHeaders := false })
           (fun () () _ => do
-            match ← RouteEff.runQuery modeQuery with
+            match ← RouteProgram.runQuery modeQuery with
             | .ok s => return .text s
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500),
         Endpoint.eff "modeOfTransaction" (TypedRoute.get (.seg "modeOfTransaction"))
           (policy := { csrf := false, securityHeaders := false })
           (fun () () _ => do
-            match ← RouteEff.runTxn modeTxn with
+            match ← RouteProgram.runTxn modeTxn with
             | .ok s => return .text s
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500)] } :
@@ -63,14 +63,14 @@ def givesRouter (txn : TxnM PgStoreDb String (List Int64)) : Router (QueryM PgSt
         Endpoint.eff "ids" (TypedRoute.get (.seg "ids"))
           (policy := { csrf := false, securityHeaders := false })
           (fun () () _ => do
-            match ← RouteEff.runTxn txn with
+            match ← RouteProgram.runTxn txn with
             | .ok xs => return .text s!"{xs}"
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500),
         Endpoint.eff "none" (TypedRoute.get (.seg "none"))
           (policy := { csrf := false, securityHeaders := false })
           (fun () () _ => do
-            match ← RouteEff.runTxn txn with
+            match ← RouteProgram.runTxn txn with
             | .ok xs => return .text s!"{xs}"
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500)] } :
@@ -126,7 +126,9 @@ def nowhere : Postgres.Client.Config := { clear with host := "127.0.0.1", port :
 process-wide connection budget across all cores without clamping core count. -/
 def refusals : IO (List (String × Bool)) := do
   let pool ← Pool.new nowhere { max := 3 }
-  let noSourceRes ← (Typed.runDbM pool none none "ids" {} 500 givenTxn).block
+  let db ← Database.open { pool, checkout_ms := 500 }
+  let noSourceRes ← (db.run "ids" givenTxn).block
+  db.close.block
   let noSource := match noSourceRes with
     | .failed why => why.describe.contains "Postgres.Typed.Source"
     | _ => false
@@ -141,10 +143,11 @@ def countOn (db : Database) : IO (Bool × Nat × String) := do
   let at_ := server.port
   let counted ← get at_ "count"
   server.stop.block
+  db.close.block
   return (server.cores == 1, counted)
 
 def countWith (cfg : Postgres.Client.Config) : IO (Bool × Nat × String) := do
-  countOn ({ pool := ← Pool.new cfg { max := 2 } } : Database)
+  countOn (← Database.open { pool := ← Pool.new cfg { max := 2 } })
 
 /-- The store on a loop over TLS, to a PostgreSQL with `LANES_POSTGRES_TLS`: verified against
 the test's authority, it is served on the loop and answers; a loop trusting none of it, or
@@ -158,9 +161,9 @@ def overTls : IO (List (String × Bool)) := do
   let errors ← (LanesTests.PostgresStore.reset cfg).block
   unless errors.isEmpty do return [(s!"postgres over tls on a loop: the table is created: {errors}", false)]
   let (served, counted) ← countWith cfg
-  let loop : Database := { pool := ← Pool.new { cfg with trust := .system } { max := 2 } }
+  let loop ← Database.open { pool := ← Pool.new { cfg with trust := .system } { max := 2 } }
   let (untrustedServed, untrusted) ← countOn loop
-  let misnamed : Database :=
+  let misnamed ← Database.open
     { pool := ← Pool.new { cfg with serverName := some "elsewhere.invalid" } { max := 2 } }
   let (misnamedServed, misnamedCount) ← countOn misnamed
   return [
@@ -217,7 +220,7 @@ def live : IO (List (String × Bool)) := do
   let errors ← (LanesTests.PostgresStore.reset cfg).block
   unless errors.isEmpty do return [(s!"postgres on a loop: the table is created: {errors}", false)]
   let counts ← Lanes.Db.Counts.new
-  let db : Database := { pool := ← Pool.new cfg { max := 2 }, counts := some counts }
+  let db ← Database.open { pool := ← Pool.new cfg { max := 2 }, counts := some counts }
   let server ← Http.serve (App.serve asksRouter (db.store PgStoreDb String) id)
     { port := 0, cores := 1, offload_max := 0 }
   let at_ := server.port
@@ -232,17 +235,19 @@ def live : IO (List (String × Bool)) := do
   let after ← get at_ "count"
   let tally := (← counts.read).get "txn"
   server.stop.block
-  let giving : Database := { pool := ← Pool.new cfg { max := 2 }, source := some (⟨ids⟩ : Typed.Source) }
+  db.close.block
+  let giving ← Database.open { pool := ← Pool.new cfg { max := 2 }, source := some (⟨ids⟩ : Typed.Source) }
   let server ← Http.serve (App.serve (givesRouter givenTxn) (giving.store PgStoreDb String) id)
     { port := 0, cores := 1, offload_max := 0 }
   let at_ := server.port
   let mut given := []
   for _ in [0:8] do given := given ++ [(← get at_ "ids").2]
   server.stop.block
+  giving.close.block
   -- A source whose sequence is not there: a call that took an id from it would fail.
   let missing : Typed.Source := ⟨{ name := "lanes_no_such_ids" }⟩
   let noneTxn : TxnM PgStoreDb String (List Int64) := pure []
-  let noneDb : Database := { pool := ← Pool.new cfg { max := 2 }, source := some missing }
+  let noneDb ← Database.open { pool := ← Pool.new cfg { max := 2 }, source := some missing }
   let onTasks ← ((noneDb.store _ _).txn "none" noneTxn).block
   let server ← Http.serve (App.serve (givesRouter noneTxn) (noneDb.store PgStoreDb String) id)
     { port := 0, cores := 1, offload_max := 0 }
@@ -250,6 +255,7 @@ def live : IO (List (String × Bool)) := do
   let onLoop ← get at_ "none"
   let servedNone := server.cores == 1
   server.stop.block
+  noneDb.close.block
   return (← named host port) ++ [
     ("postgres on a loop: a store in the clear at an address is served on a loop",
       served),
@@ -268,8 +274,8 @@ def live : IO (List (String × Bool)) := do
       onTasks == .ok [] && onLoop == (200, "[]") && servedNone) ]
 
 /-- The pool on a server, with room for one connection: an idle connection is shed when another
-user of the budget asks for one, on the engine's loop and on a core's, and a pool is closed with
-a connection idle, and with one out and a client waiting. -/
+user of the budget asks for one, on the runner's loop and on a core's, and a database is closed
+with a connection idle, and with one out and a call waiting. -/
 def pooled : IO (List (String × Bool)) := do
   let some (host, port) ← LanesTests.PostgresLive.server
     | return ← Lanes.Testing.skip "postgres pool on a server" .postgres
@@ -281,48 +287,48 @@ def pooled : IO (List (String × Bool)) := do
       if ← done then return true
       IO.sleep 10
     return false
+  let pid := Script.statement { sql := "SELECT pg_backend_pid()::text" }
   let pool ← Pool.new cfg { max := 1, waiting_max := 2 }
-  let .ok (conn, s) ← (pool.checkout 5000).block
+  let db ← Database.open { pool }
+  let .ok first ← (db.script pid).block
     | return [("postgres pool on a server: a connection opens", false)]
-  (pool.checkin conn s).block
-  let idle ← eventually (return (← pool.state.get).idle == [conn])
+  let idle ← eventually (return (← pool.openConnections) == 1)
   let room ← pool.budget.tryAcquire
-  let shed ← eventually (return (← pool.state.get).idle.isEmpty && (← pool.openConnections) == 0)
-  let .ok (next, s) ← (pool.checkout 5000).block
+  let shed ← eventually (return (← pool.openConnections) == 0)
+  let .ok next ← (db.script pid).block
     | return [("postgres pool on a server: a connection opens after one was shed", false)]
-  (pool.checkin next s).block
-  let idleAgain ← eventually (return (← pool.state.get).idle == [next])
-  pool.close.block
-  let closedIdle := (← pool.state.get) == { closed := true } && (← pool.openConnections) == 0
-  let out ← Pool.new cfg { max := 1, waiting_max := 2 }
-  let held ← (out.checkout 5000).block
-  let waiter ← IO.asTask (prio := .dedicated) (out.checkout 5000).block
-  let waits ← eventually (return (← out.state.get).waiting.length == 1)
+  let idleAgain ← eventually (return (← pool.openConnections) == 1)
+  db.close.block
+  let closedIdle := (← pool.openConnections) == 0
+  let outPool ← Pool.new cfg { max := 1, waiting_max := 2 }
+  let out ← Database.open { pool := outPool, attempts_max := 1 }
+  let held ← IO.asTask (prio := .dedicated) (out.script (Script.statement { sql := "SELECT pg_sleep(2)::text" })).block
+  let opened ← eventually (return (← outPool.openConnections) == 1)
+  let waiter ← IO.asTask (prio := .dedicated) (out.script pid).block
+  IO.sleep 50
   out.close.block
-  let refused := match ← IO.wait waiter with
-    | .ok (.error .unavailable) => true
-    | .ok (.error .full) | .ok (.error .timeout) | .ok (.ok _) | .error _ => false
-  let left ← out.state.get
-  let closedOut := (match held with | .ok _ => true | .error _ => false) && waits && refused
-    && left.closed && left.waiting.isEmpty && left.idle.isEmpty && left.busy.length == 1
-  let both ← Pool.new cfg { max := 1, waiting_max := 2 }
-  let server ← Http.serve (App.serve asksRouter (({ pool := both } : Database).store PgStoreDb String) id)
+  let failed := fun (t : Task (Except IO.Error (Outcome Empty Reply))) => do
+    return match ← IO.wait t with
+      | .ok (.failed .unavailable) => true
+      | .ok _ | .error _ => false
+  let closedOut := opened && (← failed held) && (← failed waiter) && (← outPool.openConnections) == 0
+  let both ← Database.open { pool := ← Pool.new cfg { max := 1, waiting_max := 2 } }
+  let server ← Http.serve (App.serve asksRouter (both.store PgStoreDb String) id)
     { port := 0, cores := 1, offload_max := 0 }
   let onCore ← get server.port "count"
-  let onEngine ← (both.checkout 5000).block
-  let coreShed := match onEngine with | .ok _ => true | .error _ => false
-  if let .ok (conn, s) := onEngine then (both.checkin conn s).block
+  let onEngine ← (both.script pid).block
+  let coreShed := onEngine matches .ok _
   let onCoreAgain ← (get server.port "count").toBaseIO
   server.stop.block
   both.close.block
   return [
-    ("postgres pool on a server: an idle connection of the engine is shed when the budget is asked for one, and the next client's is opened",
-      idle && !room && shed && idleAgain && next != conn),
+    ("postgres pool on a server: an idle connection of the runner is shed when the budget is asked for one, and the next call's is opened",
+      idle && !room && shed && idleAgain && first != next),
     ("postgres pool on a server: close closes the idle connection and gives its room back",
       closedIdle),
-    ("postgres pool on a server: close refuses the client waiting and leaves the connection in a client's hands",
+    ("postgres pool on a server: close fails the call holding the connection and the one waiting, and gives the room back",
       closedOut),
-    ("postgres pool on a server: a core sheds its idle connection for the engine, and the engine its for the core",
+    ("postgres pool on a server: a core sheds its idle connection for the runner, and the runner its for the core",
       onCore.1 == 200 && coreShed && (onCoreAgain.toOption.map (·.1)) == some 200) ]
 
 end LanesTests.PostgresCores

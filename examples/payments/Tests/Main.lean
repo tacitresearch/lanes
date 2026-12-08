@@ -133,6 +133,34 @@ def webTests : List (String × Bool) :=
             == some ⟨"pi_1", .succeeded, ⟨order, amount, 1764400000000⟩⟩
           && otherShop.hook? ⟨"pi_1", .succeeded, c.amount, c.metadata⟩ == none) ]
 
+/-! ## `Loopback` and the server answer alike -/
+
+def parityRequests : List Request :=
+  let order (fields : List (String × String)) (headers : List (String × String)) : Request :=
+    { method := .post, path := ["orders"]
+      headers := ("content-type", "application/x-www-form-urlencoded") :: headers
+      body := (encodeForm fields).toUTF8 }
+  [ order [("order", "1"), ("amount", "500")] [("idempotency-key", "k1")],
+    order [("order", "1"), ("amount", "500")] [("idempotency-key", "k1")],
+    order [("order", "1"), ("amount", "999")] [("idempotency-key", "k1")],
+    order [("order", "1"), ("amount", "500")] [("idempotency-key", "k2")],
+    order [("order", "3"), ("amount", "500")] [],
+    { method := .get, path := ["orders", "1"] },
+    { method := .get, path := ["orders", "3"] },
+    hook (payment 1 500 .succeeded) (secret := ⟨"whsec_other"⟩),
+    { method := .get, path := ["missing"] } ]
+
+def parity : IO (List (String × Bool)) := do
+  let mem ← Db.Memory.Database.new
+  let .ok () ← mem.declareSchema ShopDb.schema
+    | return [("payments: parity schema declared", false)]
+  let server ← (Http.serve (Http.App.serve (Web.router config settings) (mem.store ShopDb ShopError)
+    cmdHandler.run) { port := 0, cores := 1 })
+  let lb := Http.Loopback.ofSchema (Web.router config settings) cmdHandler.run ShopDb.empty
+  let apart ← Lanes.Testing.parity lb server.port parityRequests
+  server.stop.block
+  return [("payments: Loopback and the memory server answer a fixed sequence alike", apart.isEmpty)]
+
 /-! ## As it is served, on PostgreSQL and a fake Stripe -/
 
 open Std.Async in
@@ -151,7 +179,7 @@ structure StartedShop where
 open Std.Async in
 def startShop (pg : Postgres.Client.Config) (d : Serve.Deployment) :
     Async (Except String StartedShop) := do
-  let db : Postgres.Database :=
+  let db ← Postgres.Database.open
     { pool := ← Postgres.Pool.new pg,
       migrations := [("0001_schema.sql", Db.Ddl.postgresSchemaDdl ShopDb.schema)] }
   let problems ← db.prepareSchema ShopDb.schema
@@ -267,12 +295,14 @@ def migrationsDeclared : Bool :=
 def firstCompared (pg : Postgres.Client.Config) : IO (List String) := do
   let first := Db.Migration.ofOps "0001_schema.sql" (ShopDb.schema.map .createTable)
   let sql := Db.Ddl.postgresSchemaDdl ShopDb.schema
-  let .ok s ← (Postgres.connect pg).block | return ["connects"]
-  let result ← (Postgres.Typed.runMigration s [] {} sql (first.schema [])).block
-  (s.close).block
+  let db ← Postgres.Database.open { pool := ← Postgres.Pool.new pg { max := 1 } }
+  let result ← (db.script (Postgres.Typed.runMigration [] {} sql (first.schema []))).block
+  db.close.block
   return match result with
-    | .ok (catalog, got) => catalog ++ Postgres.Migration.differs first {} got
-    | .error e => [e]
+    | .ok (.ok (catalog, got)) => catalog ++ Postgres.Migration.differs first {} got
+    | .ok (.error e) => [e]
+    | .failed _ | .unknown _ => ["connects"]
+    | .aborted e => nomatch e
 
 def live : IO (List (String × Bool)) := do
   let some spec ← IO.getEnv "LANES_POSTGRES"
@@ -281,7 +311,7 @@ def live : IO (List (String × Bool)) := do
   let pg : Postgres.Client.Config :=
     { host, port := portText.toNat!.toUInt16, sslmode := .disable,
       conn := { user := "lanes_trust", database := "lanes_test" } }
-  let errors ← (Postgres.Typed.reset pg ShopDb.schema ["0001_schema.sql"]).block
+  let errors ← (Postgres.Database.once pg (Postgres.Typed.reset ShopDb.schema ["0001_schema.sql"])).block
   unless errors.isEmpty do return [(s!"payments on postgres: the tables are dropped: {errors}", false)]
   let differs ← firstCompared pg
   for d in differs.take 3 do IO.println s!"  {d}"
@@ -299,4 +329,4 @@ def main (args : List String) : IO UInt32 := do
   else Lanes.Testing.report args (Shop.ServiceTests.results ++ [Shop.ServiceTests.dst 120]
     ++ [← Lanes.Testing.build "the proofs and their axiom gate" ["Proofs.Axioms"]]
     ++ Lanes.Testing.Result.tests (webTests
-      ++ [("payments: the migrations make the declared tables", migrationsDeclared)] ++ (← live)))
+      ++ [("payments: the migrations make the declared tables", migrationsDeclared)] ++ (← parity) ++ (← live)))

@@ -25,18 +25,15 @@ inductive In where
 
 abbrev TraceItem := LanesTests.S3.Out ⊕ In
 
-/-- What the store's model sees: as `LanesTests.S3.modelPort` sees it. -/
-def modelPort : Rpc.Port In LanesTests.S3.Out (ObjectStore.Request String ByteArray)
-    (ObjectStore.Answer ByteArray) Empty where
-  called
-    | .call c => c.request.modelled.map fun r => ⟨c.id, c.deadline_ms, r⟩
-    | .done .. => none
-  replied
-    | .reply id .unknown => some (id, .unknown)
-    | .reply id (.answer a) => a.modelled.map fun a => (id, .answer a)
-    | .ask .. => none
+/-- What the store's model sees: as `LanesTests.S3.toStep` sees it. -/
+def toStep : TraceItem → Option (Rpc.Step (ObjectStore.Request String ByteArray)
+    (ObjectStore.Answer ByteArray) Empty)
+  | .inl (.call c) => c.request.modelled.map fun r => .call ⟨c.id, c.deadline_ms, r⟩
+  | .inr (.reply id .unknown) => some (.reply id .unknown)
+  | .inr (.reply id (.answer a)) => a.modelled.map fun a => .reply id (.answer a)
+  | _ => none
 
-def model := Rpc.outside modelPort ObjectStore.server
+def model (events : List TraceItem) : Bool := ObjectStore.server.allows (events.filterMap toStep)
 
 /-! ## The run, as JSON -/
 
@@ -174,7 +171,7 @@ def exercise (b : Bucket) : Async (List (String × Bool) × List Json) := do
   return ([
     (s!"s3 on moto: {made} calls through S3.exchange, {replies} answered or unknown",
       made == id + 1 && replies == made && run.length == seen.length),
-    ("s3 on moto: the run is one the object store's model allows", model.allows run) ],
+    ("s3 on moto: the run is one the object store's model allows", model run) ],
     seen)
 
 def run (host : String) (tcpPort : UInt16) : IO (List (String × Bool) × List Json) := do
@@ -184,7 +181,7 @@ def run (host : String) (tcpPort : UInt16) : IO (List (String × Bool) × List J
 def replay (lines : List Json) : List (String × Bool) :=
   let events := lines.filterMap readEvent
   [ ("s3 on moto, recorded: every line reads", events.length == lines.length && !lines.isEmpty),
-    ("s3 on moto, recorded: the run is one the object store's model allows", model.allows events) ]
+    ("s3 on moto, recorded: the run is one the object store's model allows", model events) ]
 
 def oracle : Oracle where
   name := "s3"

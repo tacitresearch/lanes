@@ -4,7 +4,6 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
 import Lanes.Check
-import Lanes.Web.Http.ClientModel
 import Lanes.Testing
 import LanesTests.Live
 import LanesTests.Tls
@@ -452,28 +451,33 @@ def callerStep (calls : Nat) : In → Nat × List Out
   | .fetch id target => (calls + 1, [.call id target])
   | .reply id response => (calls - 1, [.done id (response.map (·.status))])
 
-def port : Client.Port In Out where
-  called
-    | .call id target => some (id, target)
-    | .done .. => none
-  reply id response := .reply id response
-  replied
-    | .reply id _ => some id
-    | .fetch .. => none
+/-- The caller, the clients that ask each fetch once and remember what they were told, and the
+service, which answers a call that is open, once, with any response or none, or never. -/
+structure World where
+  calls : Nat := 0
+  asked : List Nat := []
+  told : List (Nat × Option Nat) := []
+  open_ : List Nat := []
+  deriving DecidableEq, Hashable
 
-/-- Clients ask for each fetch once and remember what they were told. -/
-def clients : Lanes.Model.Outside In Out (List Nat × List (Nat × Option Nat)) where
-  init := ([], [])
-  allow d x :=
-    match x with
-    | .fetch id _ => if id ∈ d.1 then none else some (id :: d.1, d.2)
-    | .reply .. => none
-  observe d out :=
-    match out with
-    | .done id status => (d.1, (id, status) :: d.2)
-    | .call .. => d
+def World.see (w : World) : Out → World
+  | .call id _ => { w with open_ := id :: w.open_ }
+  | .done id status => { w with told := (id, status) :: w.told }
 
-def world := clients.combine (Client.outside port) fun x => x matches .fetch ..
+def World.allow (w : World) : In → Option World
+  | .fetch id _ => if id ∈ w.asked then none else some { w with asked := id :: w.asked }
+  | .reply id _ => if id ∈ w.open_ then some { w with open_ := w.open_.erase id } else none
+
+def World.take (w : World) (x : In) : Option World :=
+  (w.allow x).map fun w =>
+    let (calls, outs) := callerStep w.calls x
+    outs.foldl World.see { w with calls }
+
+/-- Whether the clients and the service allow a run of what was sent and told. -/
+def World.allows (events : List (Out ⊕ In)) : Bool :=
+  (events.foldlM (fun (w : World) (e : Out ⊕ In) => match e with
+    | .inl out => some (w.see out)
+    | .inr x => w.allow x) {}).isSome
 
 def target (tcpPort : UInt16) (path : List String := []) : Client.Call :=
   { host := "127.0.0.1", port := tcpPort, request := { method := .get, path } }
@@ -481,17 +485,19 @@ def target (tcpPort : UInt16) (path : List String := []) : Client.Call :=
 set_option compiler.extract_closed false in
 def check (_ : Unit) :=
   Check.search
-    (Check.Model.ofOutside 0 callerStep world fun d =>
-      [.fetch 0 (target 80), .fetch 1 (target 80)] ++ d.2.flatMap fun id =>
-        [.reply id (some { status := 200 }), .reply id none])
+    { init := [({} : World)]
+      next := fun w =>
+        (([.fetch 0 (target 80), .fetch 1 (target 80)] : List In) ++ w.open_.flatMap fun id =>
+          [In.reply id (some { status := 200 }), In.reply id none]).filterMap fun x =>
+            (w.take x).map (x, ·) }
     [ .always "nothing is reported that was not asked for" fun w =>
-        w.2.1.2.all fun (id, _) => id ∈ w.2.1.1,
+        w.told.all fun (id, _) => id ∈ w.asked,
       .always "no fetch is reported twice" fun w =>
-        (w.2.1.2.map (·.1)).eraseDups.length == w.2.1.2.length,
+        (w.told.map (·.1)).eraseDups.length == w.told.length,
       .always "the caller knows how many calls are open" fun w =>
-        w.1 ≥ w.2.2.length,
+        w.calls ≥ w.open_.length,
       .sometimes "a fetch succeeds and another finds no service" fun w =>
-        w.2.1.2.any (·.2 == some 200) && w.2.1.2.any (·.2 == none) ]
+        w.told.any (·.2 == some 200) && w.told.any (·.2 == none) ]
 
 def proxyTests : List (String × Bool) :=
   [ ("http proxy: Proxy.parse? parses http URLs with/without port, bare host:port, IPv6, and Basic auth credentials",
@@ -1106,7 +1112,7 @@ def live : Async (List (String × Bool)) := do
       statuses.lookup 0 == some (some 200) && statuses.lookup 1 == some (some 400)),
     ("http client: a closed port and a bad address are reported as no answer",
       statuses.lookup 2 == some none && statuses.lookup 3 == some none),
-    ("http client: the real service does only what its model allows", world.allows events),
+    ("http client: the real service does only what its model allows", World.allows events),
     ← timedChunks 20000 ] ++ (← framingTest) ++ (← deadlineTest) ++ (← poolTest)
       ++ (← proxyTest) ++ (← piecesTest)
 
