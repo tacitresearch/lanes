@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Db.AppSpec
+public import Lanes.Db.IO.Prune
 public import Lanes.Web.IO.Jobs
 public import Lanes.Web.IO.Router.Serve
 

@@ -109,6 +109,7 @@ def extensionModules : List String := [
   "Lanes/Db/Jobs.lean",
   "Lanes/Db/Lease.lean",
   "Lanes/Db/Once.lean",
+  "Lanes/Db/Prune.lean",
   "Lanes/Db/IO/Prune.lean",
   "Lanes/Web/IO/App.lean",
   "Lanes/Web/Auth/Rows.lean",

@@ -217,10 +217,10 @@ Trusted of every C file (`native/`):
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 251 lines\
+`Lanes/Web/IO/Cores.lean`, 252 lines\
 `Lanes/Web/IO/Cores/LogRing.lean`, 98 lines\
 `Lanes/Web/IO/Cores/Offload.lean`, 170 lines\
-`Lanes/Web/IO/Cores/Types.lean`, 87 lines\
+`Lanes/Web/IO/Cores/Types.lean`, 89 lines\
 `Lanes/Web/IO/Cores/Acceptor.lean`, 116 lines\
 `Lanes/Web/IO/Cores/Loop.lean`, 762 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 130 lines\
@@ -323,11 +323,11 @@ Trusted of every C file (`native/`):
 `Lanes/Db/IO/Counts.lean`, 44 lines\
 `Lanes/Db/IO/Backend.lean`, 64 lines\
 `Lanes/Runtime/IO/Runner.lean`, 223 lines\
-`Lanes/Db/IO/Prune.lean`, 107 lines\
+`Lanes/Db/IO/Prune.lean`, 76 lines\
 `Lanes/Runtime/IO/Socket.lean`, 36 lines\
 `Lanes/Web/IO/Router/Run.lean`, 62 lines\
-`Lanes/Web/IO/Router/Serve.lean`, 231 lines\
-`Lanes/Web/IO/App.lean`, 189 lines
+`Lanes/Web/IO/Router/Serve.lean`, 232 lines\
+`Lanes/Web/IO/App.lean`, 190 lines
 
 - **Trusted:** `Http.App.serve` performs what `Serving.step` returns and feeds it what each
   effect gives back, on the core's thread, and only answers each ask: `.query`, `.watch`, and `.txn` on each
@@ -354,7 +354,7 @@ Trusted of every C file (`native/`):
 
 ### Live routes served
 
-`Lanes/Web/IO/Live.lean`, 381 lines\
+`Lanes/Web/IO/Live.lean`, 382 lines\
 `Lanes/Web/IO/live.js`, run by the browser, which `lanes lint` does not count
 
 - **Does:** One dedicated machine thread steps the indexed live machine (`Db.Live.Indexed.step`)
@@ -833,7 +833,7 @@ the store `main` chooses.
 
 `Lanes/Services/Postgres/EngineState.lean`, 208 lines\
 `Lanes/Services/Postgres/CoreState.lean`, 268 lines\
-`Lanes/Web/LiveState.lean`, 500 lines\
+`Lanes/Web/LiveState.lean`, 501 lines\
 `Lanes/Web/CoresTypes.lean`, 127 lines\
 `Lanes/Web/ServerConfig.lean`, 106 lines
 

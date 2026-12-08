@@ -6,7 +6,7 @@ module
 
 public import Std.Async
 public import Lanes.Db.Lease
-public import Lanes.Db.IO.Prune
+public import Lanes.Db.Prune
 
 /-! Everything an application writes, in one record (`App.Spec`): its commands, its job workers and its prune tasks, and the one alphabet of transactions they run (`Spec.alphabet`). -/
 
