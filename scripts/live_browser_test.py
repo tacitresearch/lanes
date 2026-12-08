@@ -17,6 +17,7 @@ import os
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -29,7 +30,15 @@ DEFAULT_BIN = os.path.join(ROOT, "examples", "chat", ".lake", "build", "bin", "c
 LIVE_KEY = "lanes-browser-test-live-key-0123456789"
 
 
+def pick_free_port():
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
 def start_chat(binary, port=0):
+    if port == 0:
+        port = pick_free_port()
     env = dict(os.environ, CHAT_LIVE_KEY=LIVE_KEY)
     proc = subprocess.Popen(
         [binary, "--memory", str(port)],
@@ -68,7 +77,10 @@ def post_say(port, text):
     req = urllib.request.Request(
         f"http://127.0.0.1:{port}/say",
         data=text.encode("utf-8"),
-        headers={"Content-Type": "text/plain; charset=utf-8"},
+        headers={
+            "Content-Type": "text/plain; charset=utf-8",
+            "Origin": f"http://127.0.0.1:{port}",
+        },
         method="POST",
     )
     with urllib.request.urlopen(req, timeout=5) as resp:

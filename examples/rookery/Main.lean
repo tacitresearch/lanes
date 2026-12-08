@@ -1,6 +1,6 @@
 import Rookery.Serve
 import Lanes.Services.Postgres
-import Lanes.Services.Sqlite.IO.Database
+import Lanes.Services.Sqlite
 
 /-!
 `rookery [--memory] [port] [secrets] [memory_kib] [maxPerWindow] [lockout_s]`.
@@ -18,7 +18,7 @@ structure Setup where
   database : Option Secret
 
 open Environment in
-def setup (port : Nat) : Environment.Reader Setup := do
+def setup (port : UInt16) : Environment.Reader Setup := do
   let host ← get "LANES_HOST" "127.0.0.1" (doc := "The address to listen on.")
   let origin ← get "ROOKERY_ORIGIN" s!"http://127.0.0.1:{port}"
     (doc := "The origin pages are served from.")
@@ -51,32 +51,13 @@ def loadSecrets (path : System.FilePath) : IO ByteArray := do
 /-- The sequence `DbM.freshId` draws post and session ids from, created by `postgresMigrations`. -/
 def ids : Postgres.Sql.Sequence := {}
 
-def fail (ps : List String) : IO UInt32 := do
-  IO.eprintln "rookery: not started:"
-  for p in ps do IO.eprintln s!"  {p}"
-  return 1
-
-def runDeployment (d : Serve.Deployment) (host : String)
-    (store : Db.Store RookeryDb RookeryError)
-    (announcements : Db.Announcements) (counts : Db.Counts) : IO UInt32 := do
-  let server ← Serve.start store d (some announcements) counts.metrics
-  IO.println s!"rookery listening on http://{host}:{server.port}"
-  (← IO.getStdout).flush
-  Lanes.block (server.stopOnSignal 10000)
-  return 0
-
 def main (args : List String) : IO UInt32 := do
-  let (memoryFlag, restArgs) := match args with
-    | "--memory" :: rest => (true, rest)
-    | _ => (false, args)
-  let port ← match restArgs[0]? with
-    | none => pure 8080
-    | some raw =>
-      match raw.toNat? with
-      | some p =>
-        if p < 65536 then pure p
-        else IO.eprintln s!"rookery: invalid port '{raw}' (must be 0..65535)"; return 2
-      | none => IO.eprintln s!"rookery: invalid port '{raw}' (must be 0..65535)"; return 2
+  let restArgs := match args with
+    | "--memory" :: rest => rest
+    | _ => args
+  let port ← match Http.App.parsePort restArgs with
+    | .ok p => pure p
+    | .error why => IO.eprintln s!"rookery: {why}"; return 2
   let e ← Environment.load (setup port) "rookery"
   let secrets ← loadSecrets ((restArgs[1]?.map System.FilePath.mk).getD "rookery.secrets")
   let mem_kib := ((restArgs[2]? >>= String.toNat?).getD 19456).toUInt32
@@ -97,35 +78,18 @@ def main (args : List String) : IO UInt32 := do
   let d : Serve.Deployment :=
     { config, settings
       server :=
-        { host := e.host, port := port.toUInt16, poll_ms := 500
+        { host := e.host, port, poll_ms := 500
           ops := { readinessPath := some "/readyz", livenessPath := some "/healthz",
                    metricsPath := some "/metrics" } } }
-  let counts ← Db.Counts.new
   let conninfo := (e.database.map (·.reveal)).getD ""
-  if memoryFlag then
-    let mem ← Db.Memory.Database.new (counts := some counts)
-    if let .error ps ← mem.declareSchema RookeryDb.schema then return ← fail ps
-    runDeployment d e.host
-      (mem.store RookeryDb RookeryError liveTables) { listen := mem.listen } counts
-  else if let some path := Db.Choice.sqlite? conninfo then
-    let sq ← Sqlite.Database.open path sqliteMigrations (counts := some counts)
-    let ps ← (sq.prepareSchema RookeryDb.schema).block
-    unless ps.isEmpty do sq.close; return ← fail ps
-    let code ← runDeployment d e.host
-      (sq.store RookeryDb RookeryError liveTables) { listen := sq.listen } counts
-    sq.close
-    return code
-  else
-    let client ← Postgres.Client.fromEnv conninfo
-    let pg : Postgres.Database :=
-      { pool := ← Postgres.Pool.new client
-        migrations := postgresMigrations
-        source := some (← Postgres.Typed.Source.new ids)
-        counts := some counts
-        live := { poll_ms := 30 } }
-    let ps ← (pg.prepareSchema RookeryDb.schema liveTables).block
-    unless ps.isEmpty do Lanes.block pg.close; return ← fail ps
-    let code ← runDeployment d e.host
-      (pg.store RookeryDb RookeryError liveTables) { listen := pg.listen } counts
-    Lanes.block pg.close
-    return code
+  App.withStore "rookery" RookeryDb.schema args conninfo
+    (postgres := some (Postgres.App.backend RookeryDb.schema postgresMigrations
+      (source := some <$> Postgres.Typed.Source.new ids) (live := { poll_ms := 30 })))
+    (sqlite := some (Sqlite.App.backend RookeryDb.schema sqliteMigrations))
+    (liveTables := liveTables)
+    (body := fun _ store announcements counts => do
+      let server ← Serve.start store d (some announcements) counts.metrics
+      IO.println s!"rookery listening on http://{e.host}:{server.port}"
+      (← IO.getStdout).flush
+      Lanes.block (server.stopOnSignal 10000)
+      return 0)

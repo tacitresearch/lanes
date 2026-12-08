@@ -7,6 +7,7 @@ module
 public import Lanes.Services.Postgres.Attempt
 public import Lanes.Services.Postgres.Bytes
 public import Lanes.Services.Postgres.Conn
+public import Lanes.Services.Postgres.IO.App
 public import Lanes.Services.Postgres.IO.Engine
 public import Lanes.Services.Postgres.IO.Core
 public import Lanes.Services.Postgres.IO.Database

@@ -18,7 +18,10 @@ inductive Ask where
   deriving DecidableEq, Hashable, Repr
 
 def Ask.request : Ask → Http.Request
-  | .say text => { method := .post, path := ["say"], body := text.toUTF8 }
+  | .say text =>
+      { method := .post, path := ["say"]
+        headers := [("origin", "http://127.0.0.1:8080")]
+        body := text.toUTF8 }
   | .lines | .watch _ => { method := .get, path := ["lines"] }
 
 def twoLines : String := "a\nb"

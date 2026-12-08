@@ -64,6 +64,9 @@ def cmdHandler : CmdHandler ChatDb ChatError ChatCmd where
   run
     | .say line => sayLine line
 
+def ChatCmd.kind {α : Type} : ChatCmd α → String
+  | .say _ => "say"
+
 /-- The line is at most `line_max` bytes, with no line break or NUL byte. -/
 def ValidLine (l : ChatLine) : Prop :=
   l.body.utf8ByteSize ≤ line_max ∧ '\n' ∉ l.body.toList ∧ '\x00' ∉ l.body.toList

@@ -10,7 +10,8 @@ open scoped Lanes.Html
 namespace Routes
 
 def home : TypedRoute Unit Unit := .get .root
-def lines : TypedRoute Unit Unit := .get (.seg "lines")
+def lines : TypedRoute Unit (Option Int64) :=
+  (TypedRoute.get (.seg "lines")).withQuery (QuerySpec.optInt64 "after")
 def say : TypedRoute Unit Unit := .post (.seg "say")
 
 end Routes
@@ -59,9 +60,6 @@ def line? (request : Http.Request) : Except Http.Response Line := do
     else .error (.text "a line must be on one line\n" 400)
   else .error (.text s!"a line is at most {line_max} bytes\n" 413)
 
-def afterCursor? (request : Http.Request) : Option Int64 :=
-  (request.query.lookup "after").bind (·.toInt?.map Int64.ofInt)
-
 def onLinesResult (render : List ChatLine → Http.Response) :
     Except ChatError (List ChatLine) → Http.Response
   | .ok ns => render ns
@@ -76,20 +74,22 @@ def onSayResult (req : Http.Request) : Except ChatError ChatLine → Http.Respon
 abbrev Router :=
   Http.DbRouter ChatDb ChatCmd Http.NoExt ChatError
 
-def subRouter : Http.DbSubRouter ChatDb ChatCmd Unit Http.NoExt ChatError where
+def subRouter (origin : String := "http://127.0.0.1:8080") :
+    Http.DbSubRouter ChatDb ChatCmd Unit Http.NoExt ChatError where
+  auth := { origin := some origin }
   endpoints := [
-    .eff "home" Routes.home { csrf := false } fun () () _ =>
+    .eff "home" Routes.home {} fun () () _ =>
       Http.RouteEff.withLiveQuery recentLines (Routes.lines.link ()) fun res tok? =>
         return onLinesResult (fun ns => .html (Page ns tok?).document) res,
-    .eff "lines" Routes.lines { csrf := false } fun () () ctx =>
-      match afterCursor? ctx.request with
+    .eff "lines" Routes.lines {} fun () cursor? _ =>
+      match cursor? with
       | some cursor =>
         Http.RouteEff.withQuery (linesAfter cursor) fun res =>
           return onLinesResult (fun ns => .html (LinesView ns).render) res
       | none =>
         Http.RouteEff.withLiveQuery recentLines (Routes.lines.link ()) fun res _ =>
           return onLinesResult (fun ns => .html (LinesView ns).render) res,
-    .eff "say" Routes.say { csrf := false } fun () () ctx =>
+    .eff "say" Routes.say {} fun () () ctx =>
       match line? ctx.request with
       | .error resp => return resp
       | .ok line =>
@@ -97,7 +97,7 @@ def subRouter : Http.DbSubRouter ChatDb ChatCmd Unit Http.NoExt ChatError where
           return onSayResult ctx.request res
   ]
 
-def router : Router :=
-  Http.Router.of subRouter.mount
+def router (origin : String := "http://127.0.0.1:8080") : Router :=
+  Http.Router.of (subRouter origin).mount
 
 end Chat.Web

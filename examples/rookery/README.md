@@ -35,7 +35,7 @@ than the last acted on is refused (`409`).
 ## How it works
 
 - `Rookery/Domain.lean`: the tables (`lanes_data schema RookeryDb`: `members`, `posts`,
-  `follows`, `windows`, `counters`, `api_keys`, `failures`, `sessions`), their migrations, the
+  `follows`, `windows`, `api_keys`, `failures`, `sessions`), their migrations, the
   queries (`QueryM`), the transactions (`TxnM`, aborting with `RookeryError`), and the commands:
   a `Cmd` is an account and what it asks (`Op`), and `cmdHandler` runs each as one transaction.
 - `Rookery/Web/{Auth,Views,Router}.lean` (re-exported by `Rookery/Web.lean`): two mounted

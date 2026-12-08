@@ -61,8 +61,8 @@ instance : Repr Asked := ⟨fun i _ => asks[i].1⟩
 def findProblem : Find.Typed.Problem RookeryDb Asked Unit RookeryError :=
   let cfg := findConfig
   let memberRows : List (String × Member) :=
-    [ ("ann", { name := "ann", hash := "h", bot := false, token := 1, lastSeq := 0, lockedAt_s := 0 }),
-      ("bob", { name := "bob", hash := "h", bot := true, token := 1, lastSeq := 1, lockedAt_s := 0 }) ]
+    [ ("ann", { name := "ann", hash := "h", bot := false, token := 1, lastSeq := 0 }),
+      ("bob", { name := "bob", hash := "h", bot := true, token := 1, lastSeq := 1 }) ]
   let postRows : List ((String × Int64) × Post) :=
     [ (("ann", 1), { author := "ann", id := 1, body := "hi", posted_s := 0 }) ]
   let followRows : List ((String × String) × Follow) :=
@@ -78,7 +78,7 @@ def findProblem : Find.Typed.Problem RookeryDb Asked Unit RookeryError :=
   let keyRows : List (String × Keys.KeyEntry) :=
     [ (keyOf "bob" 1,
         { key := keyOf "bob" 1, requestHash := (Action.post hi).text,
-          answer := apiKeysCodec.payload.encode (1, 1), created_at_ms := 0 }) ]
+          answer := apiKeysCodec.payload.encode (.posted 1), created_at_ms := 0 }) ]
   let dbs : List RookeryDb :=
     (Find.Typed.tableMaps memberRows 2).flatMap fun members =>
     (Find.Typed.tableMaps postRows 1).flatMap fun posts =>
@@ -87,7 +87,7 @@ def findProblem : Find.Typed.Problem RookeryDb Asked Unit RookeryError :=
     (Find.Typed.tableMaps failRows 1).flatMap fun failures =>
     (Find.Typed.tableMaps sessRows 1).flatMap fun sessions =>
     (Find.Typed.tableMaps keyRows 1).map fun apiKeys =>
-      { members, posts, follows, windows, counters := TableMap.empty, apiKeys, failures, sessions }
+      { members, posts, follows, windows, apiKeys, failures, sessions }
   let allKinds : List String :=
     [ "signup", "login", "logout", "token",
       "web.post", "web.delete", "web.follow", "web.unfollow", "web.timeline",

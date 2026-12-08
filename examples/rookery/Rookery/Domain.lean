@@ -32,7 +32,6 @@ lanes_data structure Member where
   bot : Bool
   token : Int64
   lastSeq : Int64
-  lockedAt_s : Int64
   deriving DecidableEq, Repr, Hashable
   table members key name
 
@@ -41,7 +40,7 @@ lanes_data structure Post where
   id : Int64
   body : String
   posted_s : Int64
-  deriving DecidableEq, Repr, Hashable
+  deriving DecidableEq, Repr, Hashable, ToJson, FromJson
   table posts key author, id
     index byTime on author, posted_s
 
@@ -58,18 +57,11 @@ lanes_data structure Window where
   deriving DecidableEq, Repr, Hashable
   table windows key name
 
-lanes_data structure Counter where
-  name : String
-  next : Int64
-  deriving DecidableEq, Repr, Hashable
-  table counters key name
-
 lanes_data schema RookeryDb where
   members : Rows members
   posts : Rows posts
   follows : Rows follows
   windows : Rows windows
-  counters : Rows counters
   apiKeys : Rows (Keys.KeyEntry.tableCodec "api_keys")
   failures : Rows (Auth.Rows.Failures.tableCodec {})
   sessions : Rows (Auth.Rows.Sessions.tableCodec {})
@@ -84,15 +76,6 @@ def liveTables : List String :=
   [posts.table.name, follows.table.name, (Auth.Rows.Sessions.table {}).table.name]
 
 /-! ## Idempotency codec & configuration -/
-
-/-- A bot's reply as `api_keys` remembers it: a code and a post's id. -/
-abbrev Remembered := Int64 × Int64
-
-def apiKeysCodec : Keys RookeryDb Remembered :=
-  { ref := RookeryDb.apiKeysRef
-    payload := .pair .int64 .int64 Jobs.Payload.int64_colon }
-
-@[simp] theorem apiKeysCodec_ref : apiKeysCodec.ref = RookeryDb.apiKeysRef := rfl
 
 /-- Key of an account's API change numbered `seq`. -/
 def keyOf (n : String) (seq : Int64) : String :=
@@ -174,7 +157,7 @@ inductive LogInResult where
   | refused
   deriving DecidableEq, Repr, Hashable
 
-inductive ActReply where
+lanes_data inductive ActReply where
   | posted (post : Int64)
   | rateLimited
   | deleted
@@ -183,27 +166,13 @@ inductive ActReply where
   | unfollowed
   | noSuchAccount
   | feed (posts : List Post)
-  deriving DecidableEq, Repr, Hashable
+  deriving DecidableEq, Repr, Hashable, ToJson, FromJson
 
-def ActReply.code : ActReply → Int64 × Int64
-  | .posted id => (1, id)
-  | .deleted => (2, 0)
-  | .notYours => (3, 0)
-  | .followed => (4, 0)
-  | .unfollowed => (5, 0)
-  | .noSuchAccount => (6, 0)
-  | .rateLimited => (8, 0)
-  | .feed _ => (0, 0)
+def apiKeysCodec : Keys RookeryDb ActReply :=
+  { ref := RookeryDb.apiKeysRef
+    payload := Jobs.Payload.json }
 
-def ActReply.ofCode : Int64 × Int64 → ActReply
-  | (1, id) => .posted id
-  | (2, _) => .deleted
-  | (3, _) => .notYours
-  | (4, _) => .followed
-  | (5, _) => .unfollowed
-  | (6, _) => .noSuchAccount
-  | (8, _) => .rateLimited
-  | _ => .noSuchAccount
+@[simp] theorem apiKeysCodec_ref : apiKeysCodec.ref = RookeryDb.apiKeysRef := rfl
 
 /-! ## Pure `QueryM` queries -/
 
@@ -251,14 +220,11 @@ def apiTimelineQuery (n : String) (token : Int64)
 /-! ## Pure `TxnM` transactions -/
 
 def signUpTxn (n : String) (hash : String) (bot : Bool) : RookeryTxn Unit := do
-  let (existing?, counter?) ← DbM.liftQuery
-    (DbM.both (RookeryDb.membersRef.get n) (RookeryDb.countersRef.get "members"))
+  let (existing?, count) ← DbM.liftQuery
+    (DbM.both (RookeryDb.membersRef.get n) (RookeryDb.membersRef.countWhere .true_))
   if existing?.isSome then DbM.abort .nameTaken
-  let count := (counter?.map (·.next)).getD 0
-  if config.maxAccounts ≤ count.toInt.toNat then DbM.abort .accountsFull
-  discard <| RookeryDb.membersRef.insert
-    { name := n, hash, bot, token := 0, lastSeq := 0, lockedAt_s := 0 }
-  discard <| RookeryDb.countersRef.upsert { name := "members", next := count + 1 }
+  if config.maxAccounts ≤ count then DbM.abort .accountsFull
+  RookeryDb.membersRef.insert_ { name := n, hash, bot, token := 0, lastSeq := 0 }
 
 /-- Whether `(t₁, id₁)` is no newer than `(t₂, id₂)`. -/
 def older (a b : Int64 × Int64) : Bool :=
@@ -292,14 +258,12 @@ def logInTxn (at_s : Int64) (n : String) (checked : Checked) : RookeryTxn LogInR
       DbM.abort .locked
     match checked with
     | .wrong _ =>
-      let a ← Auth.Rows.Failures.failedM config.failures RookeryDb.failuresRef n at_s
-      if a.locked then
-        discard <| RookeryDb.membersRef.replace { m with name := n, lockedAt_s := at_s }
+      let _ ← Auth.Rows.Failures.failedM config.failures RookeryDb.failuresRef n at_s
       return .refused
     | .right _ rehash =>
       Auth.Rows.Failures.succeededM config.failures RookeryDb.failuresRef n at_s
       if let some hash := rehash then
-        discard <| RookeryDb.membersRef.replace { m with name := n, hash }
+        RookeryDb.membersRef.replace_ { m with name := n, hash }
       let sid ← openSessionTxn config at_s n
       return .loggedIn sid at_s
 
@@ -318,7 +282,7 @@ def newTokenTxn (at_s : Int64) (n : String) (sid : Int64) : RookeryTxn (Option I
     match ← RookeryDb.membersRef.get n with
     | some m =>
       let next := m.token + 1
-      discard <| RookeryDb.membersRef.replace { m with name := n, token := next }
+      RookeryDb.membersRef.replace_ { m with name := n, token := next }
       return some next
     | none => return none
   else
@@ -335,7 +299,7 @@ def postTxn (at_s : Int64) (n : String) (body : String) : RookeryTxn ActReply :=
   if config.maxPerWindow ≤ count then return .rateLimited
   let id ← DbM.freshId
   if ← RookeryDb.postsRef.insert { author := n, id, body, posted_s := at_s } then
-    discard <| RookeryDb.windowsRef.upsert { name := n, start_s, count := Int64.ofNat (count + 1) }
+    RookeryDb.windowsRef.upsert_ { name := n, start_s, count := Int64.ofNat (count + 1) }
     return .posted id
   else
     DbM.abort .idCollision
@@ -351,11 +315,11 @@ def followTxn (n whom : String) : RookeryTxn ActReply := do
       (RookeryDb.followsRef.get (n, whom)))
   if existing?.isSome then return .followed
   if me?.isNone || target?.isNone then return .noSuchAccount
-  discard <| RookeryDb.followsRef.insert { follower := n, followee := whom }
+  RookeryDb.followsRef.insert_ { follower := n, followee := whom }
   return .followed
 
 def unfollowTxn (n whom : String) : RookeryTxn ActReply := do
-  discard <| RookeryDb.followsRef.delete (n, whom)
+  RookeryDb.followsRef.delete_ (n, whom)
   return .unfollowed
 
 def actTxn (at_s : Int64) (n : String) : Action → RookeryTxn ActReply
@@ -375,14 +339,13 @@ def webActTxn (at_s : Int64) (n : String) (sid : Int64) (op : Action) :
 /-- The same `(n, seq)` and action again is answered as recorded and writes nothing; another
 action under that `seq` aborts `.reusedSeq`. -/
 def apiChangeTxn (at_s : Int64) (n : String) (m : Member) (seq : Int64) (op : Action) :
-    RookeryTxn ActReply := do
-  let remembered ← apiKeysCodec.onceM (keyOf n seq) op.text (do
+    RookeryTxn ActReply :=
+  apiKeysCodec.onceM (keyOf n seq) op.text (do
     let reply ← actTxn config at_s n op
     if m.lastSeq < seq then
-      discard <| RookeryDb.apiKeysRef.delete (keyOf n m.lastSeq)
-      discard <| RookeryDb.membersRef.replace { m with name := n, lastSeq := seq }
-    return reply.code) .reusedSeq
-  return ActReply.ofCode remembered
+      RookeryDb.apiKeysRef.delete_ (keyOf n m.lastSeq)
+      RookeryDb.membersRef.replace_ { m with name := n, lastSeq := seq }
+    return reply) .reusedSeq
 
 def apiTxn (at_s : Int64) (n : String) (token seq : Int64) (op : Action) : RookeryTxn ActReply :=
   match op with

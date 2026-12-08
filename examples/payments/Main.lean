@@ -14,6 +14,7 @@ open Lanes Shop
 
 structure Setup where
   host : String
+  database : Option Secret
   stripe : Stripe.Account
   webhookSecret : Secret
   name : Stripe.Name
@@ -24,6 +25,7 @@ structure Setup where
 open Environment in
 def setup : Environment.Reader Setup := do
   let host ← get "LANES_HOST" "127.0.0.1" (doc := "The address to listen on.")
+  let database ← secret? "DATABASE_URL" (doc := "postgresql:// URI or libpq conninfo.")
   let key ← secret "STRIPE_SECRET_KEY"
     (doc := "The Stripe account's secret key, sk_test_… or sk_live_….")
   let webhookSecret ← secret "STRIPE_WEBHOOK_SECRET"
@@ -48,34 +50,23 @@ def setup : Environment.Reader Setup := do
   let stripe : Stripe.Account := match at_ with
     | some c => { secret := key, host := c.host, port := c.port, scheme := c.scheme }
     | none => { secret := key }
-  return { host, stripe, webhookSecret, name := name.getD ⟨"shop", by decide⟩, currency, method, customer }
+  return { host, database, stripe, webhookSecret, name := name.getD ⟨"shop", by decide⟩, currency, method, customer }
 
 def main (args : List String) : IO UInt32 := do
-  let port ← match args.head? with
-    | none => pure 8080
-    | some raw =>
-      match raw.toNat? with
-      | some p =>
-        if p < 65536 then pure p
-        else IO.eprintln s!"shop: invalid port '{raw}' (must be 0..65535)"; return 2
-      | none => IO.eprintln s!"shop: invalid port '{raw}' (must be 0..65535)"; return 2
+  let port ← match Http.App.parsePort args with
+    | .ok p => pure p
+    | .error why => IO.eprintln s!"shop: {why}"; return 2
   let s ← Environment.load setup "shop"
   let d : Serve.Deployment :=
     { config := { name := s.name, currency := s.currency, method := s.method, customer := s.customer }
       web := { webhookSecret := s.webhookSecret }, stripe := s.stripe
-      server := { host := s.host, port := port.toUInt16 } }
-  let database : Postgres.Database :=
-    { pool := ← Postgres.Pool.new (← Postgres.Client.fromEnv)
-      migrations := postgresMigrations }
-  let problems ← (database.prepareSchema ShopDb.schema).block
-  unless problems.isEmpty do
-    Lanes.block database.close
-    IO.eprintln "shop: not started: the database is not ready, or not as declared:"
-    for p in problems do IO.eprintln s!"  {p}"
-    return 1
-  let running ← (Serve.start (database.store ShopDb ShopError) d).block
-  IO.println s!"shop listening on http://{s.host}:{running.port}"
-  (← IO.getStdout).flush
-  Lanes.block (running.stopOnSignal 10000)
-  Lanes.block database.close
-  return 0
+      server := { host := s.host, port } }
+  let conninfo := (s.database.map (·.reveal)).getD ""
+  App.withStore "shop" ShopDb.schema [] conninfo
+    (postgres := some (Postgres.App.backend ShopDb.schema postgresMigrations))
+    (body := fun _ store _ _ => do
+      let running ← (Serve.start store d).block
+      IO.println s!"shop listening on http://{s.host}:{running.port}"
+      (← IO.getStdout).flush
+      Lanes.block (running.stopOnSignal 10000)
+      return 0)

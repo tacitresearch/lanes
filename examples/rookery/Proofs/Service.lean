@@ -88,8 +88,8 @@ theorem signUp_stores_hash {R : Type} (config : Config) (s : Web.Settings) (salt
     cases hh : s.password.hash salt h password with
     | none => simp only [Http.Effect.RouteEff.map, Service.Routes.task, Http.Effect.RouteEff.lower, routes, Web.runPasswordExt, hh, Option.map_none, Service.Front]
     | some phc =>
-      simp only [Http.Effect.RouteEff.map, Service.Routes.task, Http.Effect.RouteEff.lower, routes, Web.runPasswordExt, hh, Option.map_some, Service.Front]
-      refine ⟨fun m ids i db r db' i' hrun k row hget => ?_, fun _ => trivial⟩
+      simp only [Http.Effect.RouteEff.withTxn, Http.Effect.RouteEff.map, Service.Routes.task, Http.Effect.RouteEff.lower, routes, Web.runPasswordExt, hh, Option.map_some, Service.Front]
+      refine ⟨fun m ids i db r db' i' hrun k row hget => ?_, fun o => by cases o <;> trivial⟩
       refine (signUp_hash config name.val phc.encode _ m ids i i' hrun k row hget).imp_right ?_
       exact fun hrow => ⟨password, phc, hfield, hh, hrow⟩
 
@@ -103,7 +103,7 @@ theorem logInAgainst_current {R : Type} (config : Config) (s : Web.Settings) (sa
         (db.members.get name.val).map (·.hash) = stored)
       ((routes config (Web.runPasswordExt s salt h)).task observe
         ((Web.logInAgainst s ctx name password stored).map .response)) := by
-  refine ⟨fun m ids i db r db' i' hrun => ?_, fun _ => trivial⟩
+  refine ⟨fun m ids i db r db' i' hrun => ?_, fun o => by cases o <;> trivial⟩
   have hread := logIn_against config _ name.val _ m ids i i' hrun
   exact hread.trans (check_stored s salt h password stored).1
 
