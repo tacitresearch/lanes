@@ -73,14 +73,14 @@ theorem claimEachM_cons_run {now_ms id : Int64} {ids : List Int64} {m : Moment} 
       (claimEachM (E := E) q cfg now_ms ids).run m fresh i₁ db₁ = .ok (rest, db', i') ∧
       jobs = job.toList ++ rest := by
   unfold claimEachM at hrun
-  rw [DbM.bind_eq, Queue.dbm_run_bind] at hrun
+  rw [DbM.bind_eq, DbM.run_bind] at hrun
   cases hclaim : (q.claimM (E := E) cfg id now_ms).run m fresh i db with
   | error e => rw [hclaim] at hrun; cases hrun
   | ok res =>
     obtain ⟨job, db₁, i₁⟩ := res
     rw [hclaim] at hrun
     simp only [] at hrun
-    rw [DbM.bind_eq, Queue.dbm_run_bind] at hrun
+    rw [DbM.bind_eq, DbM.run_bind] at hrun
     cases hrest : (claimEachM (E := E) q cfg now_ms ids).run m fresh i₁ db₁ with
     | error e => rw [hrest] at hrun; cases hrun
     | ok res =>
@@ -130,9 +130,9 @@ theorem claimDueM_has (limit : Nat) {m : Moment} {fresh : Nat → Int64} {i : Na
       m fresh i db = .ok (jobs, db', i')) :
     ∀ j ∈ jobs, q.HasM db' j.run j.work := by
   unfold claimDueM at hrun
-  rw [DbM.bind_eq, Queue.dbm_run_bind] at hrun
+  rw [DbM.bind_eq, DbM.run_bind] at hrun
   simp only [DbM.nowMs, DbM.run] at hrun
-  rw [DbM.bind_eq, Queue.dbm_run_bind] at hrun
+  rw [DbM.bind_eq, DbM.run_bind] at hrun
   cases hlist : (q.listDueM (eff := .write) (E := E) (Int64.ofNat m.now_ms) (min limit cfg.batch_max)).run m fresh i db with
   | error e => rw [hlist] at hrun; cases hrun
   | ok res =>
@@ -267,9 +267,9 @@ theorem claimDueM_run (limit : Nat) {m : Moment} {fresh : Nat → Int64} {i : Na
       (claimEachM (E := E) q cfg (Int64.ofNat m.now_ms) ids).run m fresh i₁ db =
         .ok (jobs, db', i') := by
   unfold claimDueM at hrun
-  rw [DbM.bind_eq, Queue.dbm_run_bind] at hrun
+  rw [DbM.bind_eq, DbM.run_bind] at hrun
   simp only [DbM.nowMs, DbM.run] at hrun
-  rw [DbM.bind_eq, Queue.dbm_run_bind] at hrun
+  rw [DbM.bind_eq, DbM.run_bind] at hrun
   cases hlist : (q.listDueM (eff := .write) (E := E) (Int64.ofNat m.now_ms) (min limit cfg.batch_max)).run m fresh i db with
   | error e => rw [hlist] at hrun; cases hrun
   | ok res =>
@@ -305,7 +305,7 @@ theorem finishM_leaseSafe (onFinish : Job W → Verdict → TxnM S E Unit)
     LeaseSafe q (finishM q cfg onFinish id lease verdict) := by
   intro m ids i db a db' i' hwell hnc hlb hrun
   unfold finishM at hrun
-  rw [DbM.bind_eq, Queue.dbm_run_bind] at hrun
+  rw [DbM.bind_eq, DbM.run_bind] at hrun
   simp only [DbM.nowMs, DbM.run] at hrun
   have hroom := lease_max_room
   exact q.finishWithM_lease_step hclash_same cfg onFinish honFinish id lease _ verdict m ids i
@@ -355,7 +355,7 @@ theorem finishM_done (onFinish : Job W → Verdict → TxnM S E Unit)
     {j' : Job W} (hj' : q.DoneM db' j') :
     (∃ j₀, q.DoneM db j₀ ∧ j₀.run = j'.run) ∨ (verdict = .ok ∧ job.run = j'.run) := by
   unfold finishM at hrun
-  rw [DbM.bind_eq, Queue.dbm_run_bind] at hrun
+  rw [DbM.bind_eq, DbM.run_bind] at hrun
   simp only [DbM.nowMs, DbM.run] at hrun
   refine (q.finishWithM_done cfg onFinish honFinish _ _ _ verdict hrun hj').imp (fun h => h) ?_
   rintro ⟨hv, raw, j, hget, hdec, hevery, hjrun⟩

@@ -354,6 +354,56 @@ theorem wp_seqLeft {eff : Effect} {Db E α β : Type} [Tables Db] (t : DbM eff D
   change (t.bind fun a => (u ()).bind fun _ => DbM.pure a).wp post m db ↔ _
   simp only [wp_bind, wp_pure]
 
+theorem wp_discard {eff : Effect} {Db E α : Type} [Tables Db] (t : DbM eff Db E α)
+    (post : Unit → Db → Prop) (m : Moment) (db : Db) :
+    (discard t : DbM eff Db E Unit).wp post m db ↔ t.wp (fun _ db' => post () db') m db :=
+  wp_map (fun _ => ()) t post m db
+
+theorem wp_true {eff : Effect} {Db E α : Type} [Tables Db] (t : DbM eff Db E α)
+    (m : Moment) (db : Db) : t.wp (fun _ _ => True) m db := by
+  induction t generalizing db with
+  | pure _ | abort _ => trivial
+  | moment _ ih => exact ih m db
+  | freshIdK _ _ ih => intro id; exact ih id db
+  | read op _ ih => exact ih (op.eval db) db
+  | write _ op _ ih => exact ih (op.eval db).1 (op.eval db).2
+  | bothK _ _ _ _ ihl ihr ihk =>
+    simp only [wp]
+    exact wp_mono (ihl db) fun a db₁ _ => wp_mono (ihr db₁) fun b db₂ _ => ihk (a, b) db₂
+
+theorem run_bind {eff : Effect} {Db E α β : Type} [Tables Db] :
+    (t : DbM eff Db E α) → (f : α → DbM eff Db E β) → (m : Moment) → (ids : Nat → Int64) →
+    (i : Nat) → (db : Db) →
+    (t.bind f).run m ids i db =
+      match t.run m ids i db with
+      | .error e => .error e
+      | .ok (a, db', i') => (f a).run m ids i' db'
+  | .pure _, _, _, _, _, _ => rfl
+  | .abort _, _, _, _, _, _ => rfl
+  | .moment k, f, m, ids, i, db => run_bind (k m) f m ids i db
+  | .freshIdK _ k, f, m, ids, i, db => run_bind (k (ids i)) f m ids (i + 1) db
+  | .read op k, f, m, ids, i, db => run_bind (k (op.eval db)) f m ids i db
+  | .write _ op k, f, m, ids, i, db => run_bind (k (op.eval db).1) f m ids i (op.eval db).2
+  | .bothK _ l r k, f, m, ids, i, db => by
+    simp only [bind, run]
+    cases hl : l.run m ids i db with
+    | error e => rfl
+    | ok resl =>
+      rcases resl with ⟨a, db₁, i₁⟩
+      simp only []
+      cases hr' : r.run m ids i₁ db₁ with
+      | error e => simp only []
+      | ok resr =>
+        rcases resr with ⟨b, db₂, i₂⟩
+        exact run_bind (k (a, b)) f m ids i₂ db₂
+
+theorem run_map {eff : Effect} {Db E α β : Type} [Tables Db] (f : α → β) (t : DbM eff Db E α)
+    (m : Moment) (ids : Nat → Int64) (i : Nat) (db : Db) :
+    (f <$> t).run m ids i db = (t.run m ids i db).map fun (a, db', i') => (f a, db', i') := by
+  change (t.bind fun a => DbM.pure (f a)).run m ids i db = _
+  rw [run_bind]
+  cases t.run m ids i db <;> rfl
+
 theorem wp_ite {eff : Effect} {Db E α : Type} [Tables Db] (c : Prop) [Decidable c]
     (t e : DbM eff Db E α) (post : α → Db → Prop) (m : Moment) (db : Db) :
     (if c then t else e).wp post m db ↔ (c → t.wp post m db) ∧ (¬ c → e.wp post m db) := by
@@ -489,6 +539,11 @@ theorem wpTotal_seqLeft {eff : Effect} {Db E α β : Type} [Tables Db] (t : DbM 
       t.wpTotal (fun a db' => (u ()).wpTotal (fun _ db'' => post a db'') m db') m db := by
   change (t.bind fun a => (u ()).bind fun _ => DbM.pure a).wpTotal post m db ↔ _
   simp only [wpTotal_bind, wpTotal_pure]
+
+theorem wpTotal_discard {eff : Effect} {Db E α : Type} [Tables Db] (t : DbM eff Db E α)
+    (post : Unit → Db → Prop) (m : Moment) (db : Db) :
+    (discard t : DbM eff Db E Unit).wpTotal post m db ↔ t.wpTotal (fun _ db' => post () db') m db :=
+  wpTotal_map (fun _ => ()) t post m db
 
 theorem wpTotal_ite {eff : Effect} {Db E α : Type} [Tables Db] (c : Prop) [Decidable c]
     (t e : DbM eff Db E α) (post : α → Db → Prop) (m : Moment) (db : Db) :
@@ -1137,12 +1192,14 @@ macro_rules
       (simp only [$defs,*, DbM.commits, DbM.bind_eq, DbM.pure_eq,
         liftM, MonadLiftT.monadLift, MonadLift.monadLift,
         DbM.wp_pure, DbM.wp_abort, DbM.wp_moment, DbM.wp_freshIdK, DbM.wp_read,
-        DbM.wp_write, DbM.wp_bothK, DbM.wp_bind, DbM.wp_map, DbM.wp_seq, DbM.wp_seqLeft, DbM.wp_ite,
+        DbM.wp_write, DbM.wp_bothK, DbM.wp_bind, DbM.wp_map, DbM.wp_seq, DbM.wp_seqLeft,
+        DbM.wp_discard, DbM.wp_ite,
         DbM.wp_mapError, DbM.wp_liftQuery, DbM.wp_getMoment, DbM.wp_nowMs,
         DbM.wp_freshId, DbM.wp_both,
         DbM.wpTotal_pure, DbM.wpTotal_abort, DbM.wpTotal_moment, DbM.wpTotal_freshIdK,
         DbM.wpTotal_read, DbM.wpTotal_write, DbM.wpTotal_bothK,
-        DbM.wpTotal_bind, DbM.wpTotal_map, DbM.wpTotal_seq, DbM.wpTotal_seqLeft, DbM.wpTotal_ite,
+        DbM.wpTotal_bind, DbM.wpTotal_map, DbM.wpTotal_seq, DbM.wpTotal_seqLeft,
+        DbM.wpTotal_discard, DbM.wpTotal_ite,
         DbM.wpTotal_mapError, DbM.wpTotal_liftQuery, DbM.wpTotal_getMoment, DbM.wpTotal_nowMs, DbM.wpTotal_freshId, DbM.wpTotal_both,
         DbM.wpResult_pure, DbM.wpResult_abort, DbM.wpResult_moment, DbM.wpResult_freshIdK,
         DbM.wpResult_read, DbM.wpResult_write, DbM.wpResult_bothK,
