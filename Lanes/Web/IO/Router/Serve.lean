@@ -222,7 +222,7 @@ instance {S E : Type} [Db.Tables S] : Lanes.CmdKind (Db.TxnM S E) where
 /-- Serve `router` on per-core event loops over `store`: `run` gives each command its
 transaction, counted under `CmdKind.cmdKind` (or an explicit `kind`). -/
 def Site.serve {S E : Type} [Db.Tables S] {Cmd : Type → Type v} [Lanes.CmdKind Cmd] {Ext : Type → Type}
-    (router : Router (Db.QueryM S E) Cmd Ext E) (store : Db.Store S E)
+    (router : DbRouter S Cmd Ext E) (store : Db.Store S E)
     (run : {R : Type} → Cmd R → Db.TxnM S E R)
     (kind : {R : Type} → Cmd R → String := Lanes.CmdKind.cmdKind)
     (opts : ServeOptions Ext := {}) : Site :=

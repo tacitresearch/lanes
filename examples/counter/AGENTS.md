@@ -1,7 +1,7 @@
 # counter
 
 A [Lanes](https://github.com/tacitresearch/lanes) application built on the v0.1 stack (`DbM`,
-`lanes_data schema`, `Router`, and on-loop `Site.serve`).
+`lanes_data schema`, `DbRouter`, and on-loop `Site.serve`).
 
 ```bash
 lake build --wfail
@@ -23,7 +23,7 @@ Given neither `--memory` nor a database (`DATABASE_URL` or `PG*`), the applicati
   typed domain errors (`CounterError`), pure `QueryM` / `TxnM` operations (`readCount`,
   `incrementTxn`), the commands the store runs (`Cmd`, `cmdHandler`), and the `Within` invariant.
   Pure: no IO, no HTTP/HTML, no theorems.
-- **`Counter/Web.lean`**: typed `Router` (`TypedRoute`, `SubRouter`, `AuthScheme`) whose
+- **`Counter/Web.lean`**: typed `DbRouter` (`TypedRoute`, `DbSubRouter`, `AuthScheme`) whose
   routes issue `Cmd`s, HTML views with `<form route={...}>`, `Hx.*`, and a live region
   (`live={...}` / `data-lanes-live`), served directly on per-core event loops via `Http.Site.serve`
   over any `Db.Store`.

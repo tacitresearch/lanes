@@ -65,7 +65,7 @@ At each limit and fault:
 -- In Domain.lean: declare which tables announce commits
 def liveTables : List String := [counts.table.name]
 
--- In Web.lean: run a live query inside a Router endpoint
+-- In Web.lean: run a live query inside a `DbRouter` endpoint
 .eff "count" Routes.count { csrf := false } fun () () _ =>
   Http.RouteProgram.withLiveQuery readCount (Routes.count.link ()) (render · ·)
 
