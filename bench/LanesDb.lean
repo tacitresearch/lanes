@@ -6,14 +6,12 @@ import Lanes
 import Lanes.Services.Postgres
 
 /-! An application whose logic is typed `DbM` transactions served directly on per-core loops:
-`benchDb [port] [pool=N] [waiting=N] [cores=N] [arrive=cheap] [offload=N] [live]`, PostgreSQL
+`benchDb [port] [pool=N] [waiting=N] [cores=N] [live]`, PostgreSQL
 at `LANES_POSTGRES=host:port` as `scripts/postgres-test-server` makes it. Without
 `LANES_POSTGRES` it starts with no database, for `GET /` alone.
 
 It is served by `Http.App.serve` on `Postgres.Database.store`: on loops, `cores`
-of them, or as many as the process has CPUs and the pool connections. With `arrive=cheap` every
-request has an `arrive` that does nothing, off its core's thread on one of `offload` threads
-(1 by default, as many as the cores when 0): what running work in IO before a request costs. With
+of them, or as many as the process has CPUs and the pool connections. With
 `live`, `GET /read/<k>` is a live route (`docs/LIVE.md`), answered with its version and encrypted
 watch token, and each write announces its change to `lanes_announced`.
 
@@ -120,7 +118,6 @@ def main (args : List String) : IO UInt32 := do
   let listen := (positional.head? >>= String.toNat?).getD 8094
   let config : Http.ServerConfig :=
     { port := listen.toUInt16, cores := (option args "cores").getD 0, connections_max := 65536, offload_max := 65536
-      offloadThreads := (option args "offload").getD 1
       gate := { maxPending := 65536 } }
   let (cfg, given) ← postgres
   let pool ← Postgres.Pool.new cfg
@@ -134,15 +131,13 @@ def main (args : List String) : IO UInt32 := do
       IO.eprintln s!"benchDb: the database is not ready: {problems}"
       Lanes.block db.close
       return 1
-  let arrive : Option (Http.Request → IO (Except Http.Response Http.Request)) :=
-    if args.contains "arrive=cheap" then some fun r => pure (.ok r) else none
   let opts : Http.EffectOptions :=
     if live then
       { live := { keys := [⟨0, Hmac.Key.of "benchDb".toUTF8⟩] }
         announcements := some { listen := db.listen } }
     else {}
   let server : Http.Running ←
-    Http.serve (Http.App.serve (router live) (db.store BenchDb String liveTables) id (opts := opts)) { config with arrive }
+    Http.serve (Http.App.serve (router live) (db.store BenchDb String liveTables) id (opts := opts)) config
   IO.println s!"listening on {server.port}"
   (← IO.getStdout).flush
   Lanes.block server.wait

@@ -385,6 +385,9 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Http.Conn.answer_waiting' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Conn.answer_waiting
 
+/-- info: 'Lanes.Http.Conn.answer_opens' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Conn.answer_opens
+
 /-- info: 'Lanes.Http.Conn.step_submit_read' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Conn.step_submit_read
 
@@ -633,6 +636,46 @@ import Lanes.Web.Http.WebSocketSessionSound
 
 /-- info: 'Lanes.Http.TypedRoute.decode_link_segments' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.TypedRoute.decode_link_segments
+
+-- Lanes.Web.Http.Router.ServingSound
+/-- info: 'Lanes.Http.Serving.step_pull_one' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Serving.step_pull_one
+
+/-- info: 'Lanes.Http.Serving.step_stepped_one' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Serving.step_stepped_one
+
+/-- info: 'Lanes.Http.Serving.step_ended_drops' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Serving.step_ended_drops
+
+/-- info: 'Lanes.Http.Serving.step_closed_drops' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Serving.step_closed_drops
+
+/-- info: 'Lanes.Http.Serving.step_closed_releases' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Serving.step_closed_releases
+
+/-- info: 'Lanes.Http.Serving.step_cancel_drops' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Serving.step_cancel_drops
+
+/-- info: 'Lanes.Http.Serving.step_cancel_releases' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Serving.step_cancel_releases
+
+/-- info: 'Lanes.Http.Serving.step_resumed_late' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Serving.step_resumed_late
+
+/-- info: 'Lanes.Http.Serving.step_lost_late' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Serving.step_lost_late
+
+/-- info: 'Lanes.Http.Serving.step_lost_answers' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Serving.step_lost_answers
+
+/-- info: 'Lanes.Http.Serving.step_stop' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Serving.step_stop
+
+/-- info: 'Lanes.Http.Serving.finish_response' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Serving.finish_response
+
+/-- info: 'Lanes.Http.Serving.finish_streamPull' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Serving.finish_streamPull
 
 -- Lanes.Web.Http.SseSound
 /-- info: 'Lanes.Http.Sse.parse_written' depends on axioms: [propext, Classical.choice, Quot.sound] -/

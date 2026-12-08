@@ -6,7 +6,7 @@ import LanesTests.CoresLive
 import LanesTests.TlsServer
 
 /-!
-`Http.Cores.serveDispatch` with `ServerConfig.tls`, with the certificates of `LanesTests/TlsServer.lean`: HTTPS
+`Http.serve` with `ServerConfig.tls`, with the certificates of `LanesTests/TlsServer.lean`: HTTPS
 calls on two cores, several requests on one connection and the server's `close_notify`, a batch
 of requests that spans several records, a client that says it closes first, a client in the
 clear, one the handshake refuses, `openssl s_client`, `reloadTls`, client sessions started from

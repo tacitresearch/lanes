@@ -323,6 +323,17 @@ def tests : List (String × Bool) :=
     ("store choice: sqlite: with no path, or with --memory, is refused",
       Choice.of [] "sqlite:" false naming matches .error _
         && Choice.of ["--memory"] "sqlite:x.db" false naming matches .error _
-        && Choice.of ["--memory"] "sqlite:x.db" true naming matches .error _) ]
+        && Choice.of ["--memory"] "sqlite:x.db" true naming matches .error _),
+    ("live key: on the database with tables watched and no key, the server is not started, "
+      ++ "and why names LANES_LIVE_KEY",
+      match Live.startKey .database true false with
+      | .refused why => (why.splitOn "LANES_LIVE_KEY").length > 1
+      | .given | .fresh => false),
+    ("live key: keys given are used on every store; the store in memory, SQLite, or the database "
+      ++ "with nothing watched makes one",
+      Live.startKey .database true true == .given && Live.startKey .memory true true == .given
+        && Live.startKey .memory true false == .fresh
+        && Live.startKey (.sqlite "x.db") true false == .fresh
+        && Live.startKey .database false false == .fresh) ]
 
 end LanesTests.MemoryStore

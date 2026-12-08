@@ -79,6 +79,9 @@ instance takes `POST /_lanes/live` or `GET /_lanes/live` (`docs/LIVE.md`).
 
 - `Live.Options.keys` (`EffectOptions.live`) comes from the secret store, the same on every instance, like a
   cookie's key.
+- `App.run` reads it from `LANES_LIVE_KEY`. On PostgreSQL with `liveTables` watched, it refuses to
+  start without one and says so (`Live.startKey`). On the store in memory or SQLite, which one
+  process serves, it makes a key at start when none is given.
 - To rotate, put the new key first under a new id, and keep the old one after it under its own
   id for a day (`Live.Options.token_s`): a token names the id of the key that encrypted it.
 - Watch tokens ride in `POST /_lanes/live` bodies and an `HttpOnly`, `SameSite=Lax`,

@@ -57,4 +57,5 @@ def main (args : List String) : IO UInt32 := do
   App.run "shop" ShopDb.schema (Serve.spec config s.stripe)
     (fun _ => Web.router config { webhookSecret := s.webhookSecret }) args
     (postgres := some (Postgres.App.backend ShopDb.schema))
+    (liveTables := [])
     (envOverride := some s.env)

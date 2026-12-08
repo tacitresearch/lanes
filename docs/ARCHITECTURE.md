@@ -44,7 +44,7 @@ what `lanes new` writes (`examples/counter`) and `examples/rookery` (with its mo
 API `SubRouter`s, off-core Argon2id extension effect, and live timeline), on PostgreSQL:
 
 1. The server reads it (`Http.Conn`), on the loop of the core its connection was given to
-   (`Http.serveDispatch`). One thread accepts, and gives each connection to the core that
+   (`Http.serve`). One thread accepts, and gives each connection to the core that
    holds the fewest (`Http.Acceptor`).
 2. The router parses the request into a typed value, enforces body size, CORS, authentication,
    role authorization, and CSRF rules (`Effect.Router.decide`), and produces a route program
@@ -80,7 +80,7 @@ thread.
 Every application is served by one function, `Http.serve` (`Lanes/Web/IO/Cores.lean`), given an
 `Http.App`: `App.serve` (an `Effect.Router` over a `Db.Store`) or `App.respond` (a pure
 handler). `App.serveBackend` is the layer under `App.serve`, over per-core
-`Db.EffectBackend` drivers; the server's own tests build drivers by hand for it. `ServerConfig` holds the server options, `arrive` among them.
+`Db.EffectBackend` drivers; the server's own tests build drivers by hand for it. `App.serveBackend` performs what the pure `Serving.step` decides for each core (`Lanes/Web/Http/Router/Serving.lean`). `ServerConfig` holds the server options.
 `serve` says on standard error where it serves (`Ops.startNotice`).
 
 A transaction's effects leave after its commit: as jobs, and as what live routes tell their pages.

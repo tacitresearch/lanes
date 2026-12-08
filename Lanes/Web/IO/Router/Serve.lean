@@ -4,9 +4,11 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
+public import Lanes.Web.IO.Cores
 public import Lanes.Web.IO.Router.Run
+public import Lanes.Web.Http.Router.Serving
 
-/-! Serving an `Effect.Router` on per-core event loops (`App.serveBackend`, `App.serve`). -/
+/-! Serving an `Effect.Router` on per-core event loops (`App.serveBackend`, `App.serve`): the shell that performs what `Serving.step` decides. -/
 
 public section
 
@@ -16,241 +18,210 @@ open Lanes.Db Std.Async
 
 universe u v
 
-/-- Serve an `Effect.Router Q Cmd Ext E` directly on per-core event loops using an on-loop
-`Cores.EffectBackend Q Cmd E`, which `App.serve` makes of a store:
-- Fails closed at startup if any two mounted endpoints share a name (`Router.duplicateNames`).
-- Routes each request once in `behind.forward` (zero triple routing) and runs its program as
-  `Db.Program.Of.fold`, as `Loopback` and `Check.Service` do: IO only answers each ask.
-- DB `.query`, `.watch`, and `.txn` execute directly on the core's `EffectDriver` with zero
-  blocking offload hop.
-- `.offload` operations (crypto, large CSPRNG, pooled outbound HTTP via `Client.Pool`, `Ext`) run
-  off the core, tracked in one per-core `inFlight` cancel table; a live token is minted inline.
-- Gate `504` timeout invokes BOTH `driver.cancel id` (firing PostgreSQL `CancelRequest`) and any
-  in-flight offload cancellation. -/
-def App.serveBackend {Q : Type → Type u} {Cmd : Type → Type v}
-    {Ext : Type → Type} {E : Type}
-    (router : Effect.Router Q Cmd Ext E) (backend : Cores.EffectBackend Q Cmd E)
+/-- What a core of a router server holds in IO beside `Serving.State`: its store driver, the work
+it sent off the core by request, and the sources of the streams it holds. -/
+private structure Shell (Q : Type → Type u) (Cmd : Type → Type v) (Ext : Type → Type) (E : Type) where
+  cfg : Serving.Config Q Cmd Ext E
+  driver : Cores.EffectDriver Q Cmd E
+  opts : EffectOptions Ext
+  httpPool : Client.Pool
+  live : Option Live.Runner
+  place : Cores.Place
+  state : IO.Ref Serving.State
+  /-- What cancels the work each request or stream has off the core. -/
+  away : IO.Ref (Std.HashMap ReqId (BaseIO Unit))
+  /-- Steps the source of each stream on the core. -/
+  sources : IO.Ref (Std.HashMap ReqId (BaseIO Serving.Stepped))
+
+variable {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E : Type}
+
+private def Shell.moment (sh : Shell Q Cmd Ext E) : BaseIO Moment := do
+  let now ← sh.place.wall_ms
+  let seed := match ← (Random.randomUInt64).toBaseIO with
+    | .ok s => s
+    | .error _ => 0
+  return { now_ms := now, seed }
+
+/-- Run `work` off the core for `id`, cancellable until it is told. -/
+private def Shell.offload {γ : Type} (sh : Shell Q Cmd Ext E) (id : ReqId) (work : IO γ)
+    (told : Except Serving.Lost γ → BaseIO Unit) : BaseIO Unit := do
+  let out ← IO.mkRef (none : Option γ)
+  let cancel ← sh.place.offloadCancellable (do out.set (some (← work))) fun t => do
+    sh.away.modify (·.erase id)
+    match t with
+    | .done () =>
+      match ← out.get with
+      | some g => told (.ok g)
+      | none => told (.error .failed)
+    | .failed => told (.error .failed)
+    | .expired => told (.error .expired)
+    | .stopped | .refused => told (.error .refused)
+  sh.away.modify (·.insert id cancel)
+
+mutual
+
+/-- Tell the core's step `input` and perform what it says; the answer to a pull, if it was one. -/
+private partial def Shell.feed (sh : Shell Q Cmd Ext E) (input : Serving.Input Q Cmd Ext E) :
+    BaseIO (Option Response) := do
+  let (state, effects) := Serving.step sh.cfg (← sh.state.get) input
+  sh.state.set state
+  sh.performAll effects
+
+private partial def Shell.performAll (sh : Shell Q Cmd Ext E) :
+    List (Serving.Effect Q Cmd Ext E) → BaseIO (Option Response)
+  | [] => pure none
+  | e :: rest => do
+    let first ← sh.perform e
+    let later ← sh.performAll rest
+    return first <|> later
+
+private partial def Shell.perform (sh : Shell Q Cmd Ext E) :
+    Serving.Effect Q Cmd Ext E → BaseIO (Option Response)
+  | .answer id response => do
+    sh.place.answer (id, response)
+    return none
+  | .ask id ask k offCore => do
+    if let some request := (← sh.state.get).running[id]? then sh.ask id request ask k offCore
+    return none
+  | .subscribe id request offCore => do
+    match sh.live with
+    | none => discard <| sh.feed (.lost id .failed)
+    | some runner =>
+      if offCore then
+        sh.offload id (runner.handleSub request) fun
+          | .ok response => discard <| sh.feed (.subscribed id response)
+          | .error why => discard <| sh.feed (.lost id why)
+      else
+        match ← (runner.handleSub request).toBaseIO with
+        | .ok response => discard <| sh.feed (.subscribed id response)
+        | .error _ => discard <| sh.feed (.lost id .failed)
+    return none
+  | .reply response => return some response
+  | .livePull id head index after => do
+    match sh.live with
+    | some runner => return some ((← runner.pull head id index after).getD Serving.unpulled)
+    | none => return some Serving.unpulled
+  | .hold id source => do
+    sh.sources.modify (·.insert id (← sh.source id source))
+    return none
+  | .step id => do
+    match (← sh.sources.get)[id]? with
+    | some next => sh.feed (.stepped id (← next))
+    | none => sh.feed (.stepped id .ended)
+  | .wake id => do
+    sh.place.wakeStream id
+    return none
+  | .release id => do
+    sh.driver.cancel id
+    sh.sources.modify (·.erase id)
+    if let some cancel ← sh.away.modifyGet fun m => (m[id]?, m.erase id) then cancel
+    if let some runner := sh.live then runner.disconnect id
+    return none
+
+private partial def Shell.ask (sh : Shell Q Cmd Ext E) (id : ReqId) (request : Request) :
+    {γ : Type} → Db.Program.Ask Q Cmd (Effect.OffloadOp Ext) E Empty Empty γ →
+    (γ → Serving.Program Q Cmd Ext E) → Bool → BaseIO Unit
+  | _, .query q, k, _ => do
+    sh.driver.query id (← sh.moment) q fun o => discard <| sh.feed (.resumed id (k o))
+  | _, .txn c, k, _ => do
+    sh.driver.txn id (← sh.moment) c fun o => discard <| sh.feed (.resumed id (k o))
+  | _, .watch q, k, _ => do
+    match sh.driver.watchQuery with
+    | some watch => watch id (← sh.moment) q fun o => discard <| sh.feed (.resumed id (k o))
+    | none => discard <| sh.feed (.lost id .failed)
+  | _, .call call _, _, _ => nomatch call
+  | _, .offload op, k, offCore => do
+    let work := execOffloadIO sh.opts sh.httpPool (mintEffectLiveToken sh.live request) op
+    if offCore then
+      sh.offload id work fun
+        | .ok g => discard <| sh.feed (.resumed id (k g))
+        | .error why => discard <| sh.feed (.lost id why)
+    else
+      match ← work.toBaseIO with
+      | .ok g => discard <| sh.feed (.resumed id (k g))
+      | .error _ => discard <| sh.feed (.lost id .failed)
+
+/-- What steps `source` on the core for the stream of `id`: a step that needs work sends it off
+the core, and the part it gives is the next step's. -/
+private partial def Shell.source (sh : Shell Q Cmd Ext E) (id : ReqId)
+    (source : Effect.StreamSource Ext) : BaseIO (BaseIO Serving.Stepped) := do
+  let at_ ← IO.mkRef (some source.init)
+  let back ← IO.mkRef (none : Option (Option (ByteArray × source.State)))
+  return do
+    match ← back.modifyGet fun b => (b, none) with
+    | some (some (chunk, next)) =>
+      at_.set (some next)
+      return .part chunk
+    | some none => return .ended
+    | none =>
+      match ← at_.get with
+      | none => return .ended
+      | some state =>
+        match source.step state with
+        | .done => return .ended
+        | .yield chunk next =>
+          at_.set (some next)
+          return .part chunk
+        | step@(.ext _ _) =>
+          at_.set none
+          sh.offload id (evalPullStepIO sh.opts.runExt step) fun got => do
+            back.set (some (match got with | .ok g => g | .error _ => none))
+            discard <| sh.feed (.worked id)
+          return .away
+
+end
+
+/-- Serve an `Effect.Router Q Cmd Ext E` on per-core event loops over an on-loop
+`Cores.EffectBackend Q Cmd E`, which `App.serve` makes of a store. Each core decides with
+`Serving.step` and its shell performs what it says: `.query`, `.watch`, and `.txn` on the core's
+`EffectDriver`, the other offloaded operations off the core, live subscriptions and pulls on the
+live machine, and each stream's source stepped on the core. Fails closed at startup if any two
+mounted endpoints share a name (`Router.duplicateNames`). -/
+def App.serveBackend (router : Effect.Router Q Cmd Ext E) (backend : Cores.EffectBackend Q Cmd E)
     (opts : EffectOptions Ext := {}) : App where
-  run config := do
+  start _ wake := do
     let dups := router.duplicateNames
     unless dups.isEmpty do
       throw (IO.userError s!"duplicate endpoint names in router: {", ".intercalate dups}")
     let httpPool ← Client.Pool.new { client := opts.httpConfig }
-    let liveRunner : Option Live.Runner ←
-      match opts.live.signing, opts.announcements with
-      | some keys, some heard => pure (some (← Live.Runner.start opts.live keys heard))
-      | some _, none | none, some _ | none, none => pure none
-    let streamPullers ← IO.mkRef ({} : Std.HashMap ReqId StreamPuller)
-    let prevOnPull := config.onPull
-    let prevOnClose := config.onStreamClose
-    let prevStreams := config.streams
-    let prevArrive := config.arrive
-    let prevArrives := config.arrives
-    let prevMetrics := config.ops.metrics
-    let hasLive := liveRunner.isSome
-    let streams (r : Request) : Bool :=
-      (hasLive && r.method == .get && r.path == Live.streamPath)
-        || (match router.findEndpoint r with
-          | some (_, .done (.stream ..)) | some (_, .done (.streamPull ..)) => true
-          | some (_, .done (.response _))
-          | some (_, .query ..) | some (_, .watch ..) | some (_, .txn ..) | some (_, .call ..)
-          | some (_, .offload ..) | none => false)
-        || match prevStreams with | some f => f r | none => false
-    let cfg : ServerConfig := { config with
-      streams := some streams
-      onPull := some fun head headId index after => do
-        match liveRunner with
-        | some runner =>
-          match ← runner.pull head headId index after with
-          | some resp => return some resp
-          | none =>
-            match (← streamPullers.get)[headId]? with
-            | some puller =>
-              let resp ← puller.pull
-              if resp == Response.finished then
-                streamPullers.modify (·.erase headId)
-              return some resp
-            | none =>
-              match prevOnPull with
-              | some f => f head headId index after
-              | none => return none
-        | none =>
-          match (← streamPullers.get)[headId]? with
-          | some puller =>
-            let resp ← puller.pull
-            if resp == Response.finished then
-              streamPullers.modify (·.erase headId)
-            return some resp
-          | none =>
-            match prevOnPull with
-            | some f => f head headId index after
-            | none => return none
-      onStreamClose := some fun headId => do
-        if let some runner := liveRunner then runner.disconnect headId
-        if let some puller ← streamPullers.modifyGet fun m => (m[headId]?, m.erase headId) then
-          puller.cancel
-        if let some cb := prevOnClose then cb headId
-      arrive := match liveRunner with
-        | some runner =>
-          if runner.opts.checkAuth.isSome then
-            some fun req => do
-              if Live.isSubRequest req then
-                return .error (Cors.applyOpt router.cors req (← runner.handleSub req))
-              else match prevArrive with
-                | some f => f req
-                | none => return .ok req
-          else prevArrive
-        | none => prevArrive
-      arrives := match liveRunner with
-        | some runner =>
-          if runner.opts.checkAuth.isSome then
-            fun req => Live.isSubRequest req || (prevArrive.isSome && prevArrives req)
-          else prevArrives
-        | none => prevArrives
-      ops := { config.ops with metrics := return (← prevMetrics) ++ (← opts.metrics) } }
-    let dispatch : Cores.Dispatch (ReqId × Request) := {
-      prepare := Effect.Router.prepareRequest
-      decode := fun id req =>
-        if hasLive && req.method == .get && req.path == Live.streamPath then
-          .error (Response.events [])
-        else if hasLive && Live.isSubRequest req then
-          .ok (id, req)
-        else if hasLive then
-          match Live.scriptResponse? req with
-          | some resp => .error resp
-          | none => .ok (id, req)
-        else .ok (id, req)
-    }
-    let stopAll : BaseIO Unit := do
-      if let some runner := liveRunner then runner.stop
+    let closePool : BaseIO Unit := do
       match ← httpPool.close.asTask.toBaseIO with
       | .ok t => discard <| IO.wait t
       | .error _ => pure ()
-    let startCores :=
-      serveDispatch dispatch (config := cfg) fun wakeStream => do
-        if let some runner := liveRunner then runner.attachWake wakeStream
-        return fun place => do
-          let backendSt ← backend.openCore place.toLoopPlace
-          let driver := backend.driver backendSt
-          let topRl ← IO.mkRef ({} : RateLimit.Table String)
-          let subRls ← IO.mkRef ({} : Std.HashMap String (RateLimit.Table String))
-          -- Single per-core in-flight table: maps each active `ReqId` to its current cancel hook
-          -- (default `pure ()` while on-loop, replaced by offload cancel while offloaded).
-          let inFlight ← IO.mkRef ({} : Std.HashMap ReqId (BaseIO Unit))
-          let finishReq (id : ReqId) (resp : Response) : BaseIO Unit := do
-            inFlight.modify (·.erase id)
-            place.answer (id, resp)
-          let nextMoment : BaseIO Moment := do
-            let now ← place.wall_ms
-            let seed := match ← (Random.randomUInt64).toBaseIO with
-              | .ok s => s
-              | .error _ => 0
-            return { now_ms := now, seed }
-          let finishResult (id : ReqId) (req : Request) :
-              Effect.RouteResult Ext → BaseIO Unit
-            | .response resp => finishReq id resp
-            -- `Conn` writes a stream only for a request it handed on by its head (`streams`).
-            | .stream status headers chunks => do
-              if streams req then
-                let puller ← makeStreamPuller opts.runExt place id (Effect.StreamSource.ofList chunks)
-                streamPullers.modify (·.insert id puller)
-                finishReq id (Response.stream status headers)
-              else finishReq id { status, headers, body := chunks.foldl (· ++ ·) .empty }
-            | .streamPull status headers src => do
-              if streams req then
-                let puller ← makeStreamPuller opts.runExt place id src
-                streamPullers.modify (·.insert id puller)
-                finishReq id (Response.stream status headers)
-              else finishReq id (Response.text "a request read whole cannot be answered by a pulled stream\n" 500)
-          let runOffload (id : ReqId) (req : Request) {γ : Type} (op : Effect.OffloadOp Ext γ)
-              (onDone : γ → BaseIO Unit) : BaseIO Unit := do
-            let outRef ← IO.mkRef (none : Option γ)
-            let cancelFn ← place.offloadCancellable (do
-              let r ← execOffloadIO opts httpPool (mintEffectLiveToken liveRunner req) op
-              outRef.set (some r)) fun told => do
-              if (← inFlight.get).contains id then
-                inFlight.modify (·.insert id (pure ()))
-                match told with
-                | .done () =>
-                  match ← outRef.get with
-                  | some r => onDone r
-                  | none => finishReq id (Response.text "internal error\n" 500)
-                | .failed => finishReq id (Response.text "internal error\n" 500)
-                | .expired => finishReq id timedOut
-                | .stopped | .refused => finishReq id busy
-            inFlight.modify (·.insert id cancelFn)
-          -- A store's answer is dropped once the request is no longer in flight (timed out or stopped).
-          let held (id : ReqId) {γ : Type} (k : γ → BaseIO Unit) (g : γ) : BaseIO Unit := do
-            if (← inFlight.get).contains id then k g
-          let answer (id : ReqId) (req : Request) : {γ : Type} →
-              Db.Program.Ask Q Cmd (Effect.OffloadOp Ext) E Empty Empty γ → (γ → BaseIO Unit) → BaseIO Unit
-            | _, .query q, k => do driver.query id (← nextMoment) q (held id k)
-            | _, .txn c, k => do driver.txn id (← nextMoment) c (held id k)
-            | _, .watch q, k => do
-              match driver.watchQuery with
-              | some wq => wq id (← nextMoment) q (held id k)
-              | none => k (.failed (.refused "this store does not watch queries"))
-            | _, .call request _, _ => nomatch request
-            | _, .offload (.liveToken topic v spans), k => do
-              k (← mintEffectLiveToken liveRunner req topic v spans)
-            | _, .offload (.randomBytes n), k => do
-              if n ≤ 4096 then
-                match ← (Random.randomBytes n.toUSize).toBaseIO with
-                | .ok bs => held id k bs
-                | .error _ => finishReq id (Response.text "csprng unavailable\n" 503)
-              else runOffload id req (.randomBytes n) k
-            | _, .offload (.hashPassword pw), k => runOffload id req (.hashPassword pw) k
-            | _, .offload (.verifyPassword pw stored), k => runOffload id req (.verifyPassword pw stored) k
-            | _, .offload (.httpCall r), k => runOffload id req (.httpCall r) k
-            | _, .offload (.ext op), k => runOffload id req (.ext op) k
-          let stepEff (id : ReqId) (req : Request)
-              (p : Effect.RouteProgram Q Cmd Ext E (Effect.RouteResult Ext)) : BaseIO Unit :=
-            p.fold (finishResult id req) (answer id req)
-          return {
-            forward := fun (id, req) => do
-              if let some runner := liveRunner then
-                if Live.isSubRequest req then
-                  let resp ← match ← (runner.handleSub req).toBaseIO with
-                    | .ok r => pure r
-                    | .error _ => pure (Live.SubResponse.toHttpResponse 503 (.err "unavailable" "live subscription unavailable"))
-                  place.answer (id, Cors.applyOpt router.cors req resp)
-                  return true
-              if let some rl := router.rateLimit then
-                let rlCore := rl.forCore place.cores
-                let lim? ← topRl.modifyGet fun tab => rlCore.check router.proxy tab req
-                if let some resp := lim? then
-                  place.answer (id, Cors.applyOpt router.cors req resp)
-                  return true
-              let routed := router.route req
-              if let some ep := routed.endpoint then
-                if let some rl := ep.rateLimit then
-                  let rlCore := rl.forCore place.cores
-                  let key := "/" ++ "/".intercalate ep.prefixSegs
-                  let lim? ← subRls.modifyGet fun m =>
-                    let tab := m[key]?.getD {}
-                    let (res, tab') := rlCore.check router.proxy tab req
-                    (res, m.insert key tab')
-                  if let some resp := lim? then
-                    place.answer (id, Cors.applyOpt router.cors req resp)
-                    return true
-              inFlight.modify (·.insert id (pure ()))
-              stepEff id req routed.eff
-              return true
-            ready := driver.ready
-            tick := driver.tick
-            wakeAt := driver.wakeAt
-            stop := do
-              let all ← inFlight.modifyGet fun m => (m.toList, {})
-              for (_, fn) in all do fn
-              driver.stop
-            cancel := fun id => do
-              driver.cancel id
-              if let some fn ← inFlight.modifyGet fun m => (m[id]?, m.erase id) then fn
-          }
-    try return (← startCores).alsoStop stopAll
-    catch e =>
-      stopAll
-      throw e
+    let live : Option Live.Runner ← try
+        match opts.live.signing, opts.announcements with
+        | some keys, some heard => pure (some (← Live.Runner.start opts.live keys heard))
+        | some _, none | none, some _ | none, none => pure none
+      catch e =>
+        closePool
+        throw e
+    if let some runner := live then runner.attachWake wake
+    return {
+      prepare := Effect.Router.prepareRequest
+      metrics := opts.metrics
+      stop := do
+        if let some runner := live then runner.stop
+        closePool
+      core := fun place => do
+        let driver := backend.driver (← backend.openCore place.toLoopPlace)
+        let sh : Shell Q Cmd Ext E := {
+          cfg := { router, cores := place.cores, live := live.isSome
+                   liveOffCore := live.any (·.opts.checkAuth.isSome)
+                   script := Live.scriptResponse?, watches := driver.watchQuery.isSome }
+          driver, opts, httpPool, live, place
+          state := ← IO.mkRef {}, away := ← IO.mkRef {}, sources := ← IO.mkRef {} }
+        return {
+          enter := fun id request => discard <| sh.feed (.request id request)
+          pull := fun id head index after => do
+            return (← sh.feed (.pull id head index after)).getD Serving.unpulled
+          closed := fun id => discard <| sh.feed (.closed id)
+          cancel := fun id => discard <| sh.feed (.cancel id)
+          ready := driver.ready
+          tick := driver.tick
+          wakeAt := driver.wakeAt
+          stop := do
+            discard <| sh.feed .stop
+            driver.stop } }
 
 /-- Raw `TxnM` commands (used in direct store tests) report `"txn"`; application command types
 derive `Lanes.CmdKind` via `lanes_data inductive ... : Type → Type where ... deriving CmdKind`. -/

@@ -87,6 +87,8 @@ Http.serve (Http.App.serve router store id (opts := opts)) serverConfig
   authenticates new tokens, and a token is decrypted and verified with the key of the id it names.
   `App.serve` enables `/_lanes/live` only when both `keys` and `announcements` are
   present (SQLite serves no live routes).
+- `App.run` takes the key from `LANES_LIVE_KEY`, and on PostgreSQL with `liveTables` watched
+  refuses to start without it (`docs/DEPLOY.md`, "Live routes need one key on every instance").
 - A live query runs directly on the core's loop like any other read: the router dispatches each
   request on the core, and `runLiveQuery` runs on the core's `EffectDriver` with its token
   encrypted there. `/_lanes/live.js` is answered inline on the core too.

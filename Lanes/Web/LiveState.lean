@@ -22,6 +22,29 @@ namespace Lanes.Http.Live
 
 open Lanes.Db
 
+/-- The key live tokens are signed with, as a server starts. -/
+inductive StartKey where
+  /-- The keys given: by the operator (`LANES_LIVE_KEY`) or by the application. -/
+  | given
+  /-- A key made at start: only this process serves the store, so no other instance verifies its
+  tokens. -/
+  | fresh
+  /-- Not started: why. -/
+  | refused (why : String)
+  deriving DecidableEq, Repr
+
+/-- The key a server on the store `choice` signs live tokens with: those given (`keyed`), else a
+fresh one, unless the store is the database, which other instances share, and some table is
+watched (`watched`), so that a token one instance signed would fail on the next. -/
+def startKey (choice : Db.Choice) (watched keyed : Bool) : StartKey :=
+  match keyed, choice with
+  | true, _ => .given
+  | false, .memory | false, .sqlite _ => .fresh
+  | false, .database =>
+    if watched then
+      .refused "LANES_LIVE_KEY is not set: instances that share the database must sign live tokens with one key; set it to the same secret on every instance"
+    else .fresh
+
 structure Options where
   /-- The first signs tokens, and any verifies the tokens that name its id, so keys rotate
   without breaking a client mid-roll. A program with live routes and no key is refused. -/

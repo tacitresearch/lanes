@@ -55,6 +55,7 @@ public import Lanes.Web.Http.LiveWireSound
 public import Lanes.Web.LiveStateSound
 public import Lanes.Web.Http.GateSound
 public import Lanes.Web.Http.ConnSound
+public import Lanes.Web.Http.Router.ServingSound
 public import Lanes.Web.Http.CookieSound
 public import Lanes.Web.Http.MediaTypeSound
 public import Lanes.Web.Http.MultipartSound

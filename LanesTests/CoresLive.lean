@@ -7,7 +7,7 @@ import Lanes.Testing
 import LanesTests.Ops
 
 /-!
-`Http.Cores.serveDispatch` over sockets, with a store made on each core's thread that holds no socket:
+`Http.serve` over sockets, with a store made on each core's thread that holds no socket:
 a call that ends at a later tick, a request the gate refuses meanwhile, a call that ends at
 once, the operators' endpoints with the counts of every core, readiness while draining, a
 stop with a request in flight, where the acceptor puts connections that stay, close and come
@@ -40,6 +40,39 @@ def router : Effect.Router CoreQ CoreCmd :=
       Effect.Endpoint.eff "abort" (TypedRoute.get (.seg "abort"))
         (policy := { csrf := false, securityHeaders := false })
         (fun _ _ _ => .txn (.call false) fun o => .done (renderResult o))] }
+
+/-- What a core serves that answers nothing itself: `enter` takes each request, and a pull is
+given an empty part. -/
+def served (enter : ReqId → Request → BaseIO Unit) (cancel : ReqId → BaseIO Unit := fun _ => pure ())
+    (closed : ReqId → BaseIO Unit := fun _ => pure ()) (stop : BaseIO Unit := pure ()) :
+    Cores.Served where
+  enter
+  pull _ _ _ _ := pure (Response.part .empty)
+  closed
+  cancel
+  ready _ _ := pure ()
+  tick := pure ()
+  wakeAt := pure none
+  stop
+
+/-- The application whose every core serves what `make` makes. -/
+def appOf (make : Cores.Place → IO Cores.Served) : App where
+  start _ _ := return { core := make }
+
+/-- Work a route hands off its core. -/
+inductive Hold : Type → Type where
+  | wait : Hold Unit
+
+open Effect in
+/-- Every request's route waits off the core (`Hold.wait`), then answers `ok`. -/
+def holdRouter : Router CoreQ CoreCmd Hold :=
+  Router.empty.mount (U := Unit) {
+    endpoints := [
+      { name := "hold"
+        method := .get
+        policy := { csrf := false, securityHeaders := false }
+        matchPath := fun _ => true
+        match? := fun _ => some fun _ _ => .offload (.ext .wait) fun () => .done (.response (.text "ok\n")) }] }
 
 def answer (r : Except IO.Error Response) : Option (Nat × String) :=
   r.toOption.map fun resp => (resp.status, (String.fromUTF8? resp.body).getD "")
@@ -446,15 +479,10 @@ def haltedCore : IO (List (String × Bool)) := do
       reuseConns := ← IO.mkRef {} }
   let root ← Ops.new {}
   let wake ← Loop.pipe
-  let make : Cores.Place → IO (Cores.Behind Empty) := fun _ =>
-    return {
-      forward := fun e => Empty.elim e
-      ready := fun _ _ => pure ()
-      tick := pure ()
-      wakeAt := pure none
-      stop := pure () }
+  let make : Cores.Place → IO Cores.Served := fun place =>
+    return served fun id _ => place.answer (id, .text "ok")
   let work ← IO.asTask (prio := .dedicated) do
-    let core ← Cores.start 0 1 { port := 0 } { decode := fun _ _ => .error (.text "ok") } make shared root reading none a.feeds[0].dealt a.feeds[0].left none
+    let core ← Cores.start 0 1 { port := 0 } id make shared root reading none a.feeds[0].dealt a.feeds[0].left
       wake.toUInt32 (wake >>> 32).toUInt32 (← IO.mkRef 1)
     let socket ← (connect port).block
     discard <| wakeUntil a (return (← a.feeds[0].dealt.get) == 1)
@@ -490,16 +518,10 @@ def haltedGate : IO (List (String × Bool)) := do
   let wake ← Loop.pipe
   let cancelled ← IO.mkRef ([] : List ReqId)
   let answers ← IO.mkRef ([] : List (ReqId × Nat))
-  let make : Cores.Place → IO (Cores.Behind ReqId) := fun _ =>
-    return {
-      forward := fun _ => pure true
-      ready := fun _ _ => pure ()
-      tick := pure ()
-      wakeAt := pure none
-      stop := pure ()
-      cancel := fun id => cancelled.modify (id :: ·) }
+  let make : Cores.Place → IO Cores.Served := fun _ =>
+    return served (fun _ _ => pure ()) (cancel := fun id => cancelled.modify (id :: ·))
   let work ← IO.asTask (prio := .dedicated) do
-    let core ← Cores.start 0 1 { port := 0 } { decode := fun id _ => .ok id } make shared root reading none a.feeds[0].dealt a.feeds[0].left none
+    let core ← Cores.start 0 1 { port := 0 } id make shared root reading none a.feeds[0].dealt a.feeds[0].left
       wake.toUInt32 (wake >>> 32).toUInt32 (← IO.mkRef 1)
     let id ← core.enterPrepared { method := .get, path := ["held"] }
       fun id response => answers.modify ((id, response.status) :: ·)
@@ -518,20 +540,15 @@ def haltedGate : IO (List (String × Bool)) := do
       ++ "waits on nothing and holds no deadline",
       result.toOption == some (true, true, true, true)) ]
 
-/-- When a request times out at the gate (`504`), `Behind.cancel` is invoked immediately so
+/-- When a request times out at the gate (`504`), `Served.cancel` is invoked immediately so
 in-flight backend work and per-request closures are cancelled/released without waiting for a late
 backend reply. -/
 def expiredCleanup : IO (List (String × Bool)) := do
   let expiredIds ← IO.mkRef (#[] : Array ReqId)
   let forwardedIds ← IO.mkRef (#[] : Array ReqId)
-  let server ← Http.serveDispatch (α := ReqId) { decode := fun id _ => .ok id }
-      (fun _ => return fun _ => return {
-        forward := fun id => do forwardedIds.modify (·.push id); return true
-        ready := fun _ _ => pure ()
-        tick := pure ()
-        wakeAt := pure none
-        stop := pure ()
-        cancel := fun id => expiredIds.modify (·.push id) })
+  let server ← Http.serve
+      (appOf fun _ => return (served (fun id _ => forwardedIds.modify (·.push id))
+        (cancel := fun id => expiredIds.modify (·.push id))))
       { port := 0, cores := 1, tick_ms := 20, gate := { requestTimeout_ms := 120 } }
   let port := server.port
   stopOnThrow server do
@@ -540,7 +557,7 @@ def expiredCleanup : IO (List (String × Bool)) := do
     let fwd ← forwardedIds.get
     let exp ← expiredIds.get
     return [
-      ("cores: gate expiry answers 504 and invokes Behind.cancel with the expired ReqId",
+      ("cores: gate expiry answers 504 and invokes Served.cancel with the expired ReqId",
         resp.status == 504 && fwd.size == 1 && exp == fwd) ]
 
 def loopEventBounds : List (String × Bool) :=
@@ -635,17 +652,16 @@ def driverCancelOn504 : IO (List (String × Bool)) := do
   return [
     ("cores: Gate 504 timeout invokes Driver.cancel with the expired call id (#323)", directOk) ]
 
-/-- `Running.inFlight` counts offloaded `arrive` work and open SSE streams, and `Core.halt`
-invokes `onStreamClose` before `Behind.stop`. -/
+/-- `Running.inFlight` counts a route's work off the core and open SSE streams, and `Core.halt`
+tells `Served.closed` before `Served.stop`. -/
 def shutdownAndHaltOrder : IO (List (String × Bool)) := do
   let held ← IO.Promise.new
   let started ← IO.mkRef false
-  let srvOff ← Http.serve (.respond fun _ => .text "ok\n")
-    { port := 0, cores := 1, tick_ms := 20, offload_max := 2
-      arrive := some fun req => do
-        started.set true
-        discard <| IO.wait held.result?
-        return .ok req }
+  let opts : EffectOptions Hold := { runExt := fun | .wait => do
+    started.set true
+    discard <| IO.wait held.result? }
+  let srvOff ← Http.serve (App.serveBackend holdRouter (backend (← IO.mkRef []) held) opts)
+    { port := 0, cores := 1, tick_ms := 20, offload_max := 2 }
   let offInFlightOk ← stopOnThrow srvOff (release := held.resolve ()) do
     let reqTask ← IO.asTask (prio := .dedicated) (get srvOff.port "a")
     let mut began := false
@@ -657,23 +673,17 @@ def shutdownAndHaltOrder : IO (List (String × Bool)) := do
     let _ ← IO.wait reqTask
     srvOff.stop.block
     pure (began && inf ≥ 1)
-  -- Core.halt closes open SSE streams (invoking onStreamClose) BEFORE behind.stop.
+  -- Core.halt closes open SSE streams (telling Served.closed) BEFORE Served.stop.
   let events ← IO.mkRef (#[] : Array String)
   let streamOpened ← IO.Promise.new
-  let srvOrder ← Http.serveDispatch (α := ReqId) { decode := fun id _ => .ok id }
-    (fun _ => return fun place => return {
-      forward := fun id => do
+  let srvOrder ← Http.serve
+    (appOf fun place => return (served
+      (fun id _ => do
         place.answer (id, Response.stream 200 [("content-type", "text/event-stream")])
-        streamOpened.resolve ()
-        return true
-      ready := fun _ _ => pure ()
-      tick := pure ()
-      wakeAt := pure none
-      stop := events.modify (·.push "behind.stop") })
-    { port := 0, cores := 1, tick_ms := 20
-      streams := some fun _ => true
-      onPull := some fun _ _ _ _ => return some (Response.part .empty)
-      onStreamClose := some fun _ => events.modify (·.push "stream.close") }
+        streamOpened.resolve ())
+      (closed := fun _ => events.modify (·.push "stream.close"))
+      (stop := events.modify (·.push "served.stop"))))
+    { port := 0, cores := 1, tick_ms := 20 }
   let orderOk ← stopOnThrow srvOrder do
     let sock ← (connect srvOrder.port).block
     (sock.send "GET /sse HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".toUTF8).block
@@ -684,13 +694,13 @@ def shutdownAndHaltOrder : IO (List (String × Bool)) := do
     sock.close
     let evs ← events.get
     let closeIdx := evs.findIdx? (· == "stream.close")
-    let stopIdx := evs.findIdx? (· == "behind.stop")
+    let stopIdx := evs.findIdx? (· == "served.stop")
     pure (inf ≥ 1 && match closeIdx, stopIdx with
       | some c, some s => c < s
       | _, _ => false)
   return [
-    ("cores: Running.inFlight includes active offloaded arrive jobs", offInFlightOk),
-    ("cores: Running.inFlight includes open SSE streams and Core.halt closes streams before behind.stop",
+    ("cores: Running.inFlight includes a route's work off the core", offInFlightOk),
+    ("cores: Running.inFlight includes open SSE streams and Core.halt closes streams before Served.stop",
       orderOk) ]
 
 /-- `ServerConfig.perCoreMaxPending`, `SO_REUSEPORT` multi-core serving, non-blocking `LogRing`

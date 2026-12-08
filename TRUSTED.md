@@ -217,20 +217,19 @@ Trusted of every C file (`native/`):
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 242 lines\
+`Lanes/Web/IO/Cores.lean`, 251 lines\
 `Lanes/Web/IO/Cores/LogRing.lean`, 98 lines\
 `Lanes/Web/IO/Cores/Offload.lean`, 170 lines\
 `Lanes/Web/IO/Cores/Types.lean`, 87 lines\
 `Lanes/Web/IO/Cores/Acceptor.lean`, 116 lines\
-`Lanes/Web/IO/Cores/Loop.lean`, 776 lines\
+`Lanes/Web/IO/Cores/Loop.lean`, 772 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 130 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 70 lines\
 `native/loop.c`, 1220 lines
 
-- **Does:** `Http.serveDispatch` serves on threads, each on a CPU of its own with a loop over its
-  sockets, and one more that accepts, what stands behind each core's gate (`Cores.Behind`):
-  typed `Router`s (`Http.App.serve`), and
-  pure request handlers (`Http.App.respond`). The C binds non-blocking TCP sockets, their readiness (epoll, kqueue, or
+- **Does:** `Http.serve` serves an `App` on threads, each on a CPU of its own with a loop over its
+  sockets, and one more that accepts: typed `Router`s (`Http.App.serve`), whose core does what
+  `Serving.step` decides, and pure request handlers (`Http.App.respond`). The C binds non-blocking TCP sockets, their readiness (epoll, kqueue, or
   experimental wepoll/IOCP on Windows) and a wake pipe. The Lean does what `Acceptor.next`,
   `Acceptor.decide`, `Acceptor.offered`, `Acceptor.settle`, `Conn.step`, `Gate.Pending.admit`,
   `Gate.Pending.receive`, `Gate.Pending.expire`, `Gate.Pending.stop`, `Router.decide`, `Ops.front`,
@@ -245,7 +244,7 @@ Trusted of every C file (`native/`):
     byte waits for a report that will not come.
   - *One thread.* Every reference a core makes is used by its thread alone. The cores share
     `Cores.Shared` and the parts of `Ops`, which a core reads and writes at its ticks and for
-    its operators, and what `Http.serveDispatch` was given.
+    its operators, and what `Http.serve` was given.
   - *The acceptor.* One thread accepts on the one listening socket. It decides on what
     `Feed.held` reads, which counts no core to hold fewer than it does: the acceptor alone
     writes a core's count, `offered` before the pipe has the connection and what `settle`
@@ -255,16 +254,18 @@ Trusted of every C file (`native/`):
     through the core's pipe, whole (a write of 4 bytes, under `PIPE_BUF`), once. The acceptor
     and the cores are a run of `Acceptor.step`. At each wake, at most `tick_ms` apart, the
     acceptor accepts until none waits, the system gives none or it took `accepts_max`.
-  - *Prepare.* `Cores.Dispatch.prepare` is applied to every request before
-    it has an id or reaches what stands behind the gate, a read included, so what it removes (a
+  - *Prepare.* `App.Started.prepare` is applied to every request before
+    it has an id or reaches what serves the gate, a read included, so what it removes (a
     password, a cookie) never enters the system.
   - *Pulls and pieces answered on the core.* A pull of a response that streams is answered by
-    `ServerConfig.onPull` on the core's thread, and a piece of a body that streams refuses the
-    rest of the body (`Cores.Core.untaken`); neither enters the gate. A pull no hook answers cuts
-    the response short (`Cores.Core.unpulled`). The hook runs on the core's thread, so it must not
-    wait: the application's obligation, which `BaseIO` does not enforce.
-  - *Offload.* Work in IO a core runs off its thread (`Core.offload`, a request's `arrive` and
-    what stands behind the gate through `Cores.Place.offloadCancellable`) is a job in one queue of the
+    `Cores.Served.pull` on the core's thread, under the id its request entered with, and a piece
+    of a body that streams refuses the rest of the body (`Cores.Core.untaken`); neither enters the
+    gate. For a router, `Serving.step` decides each pull, and work a stream's step needs off the
+    core is sent off it and its pull answered with nothing until the work wakes the connection.
+    `App.respond`'s `pull` runs on the core's thread, so it must not wait: the application's
+    obligation, which `BaseIO` does not enforce.
+  - *Offload.* Work in IO a core runs off its thread (`Core.offload`, and what serves the gate
+    through `Cores.Place.offloadCancellable`) is a job in one queue of the
     cores, `Cores.Shared.jobs`, which `offloadThreads`
     threads take in turn. A job is given the work, a reference for its outcome, the call's
     number and the wake pipe, and none of the core's state: what tells the call's waiter stays
@@ -292,12 +293,13 @@ Trusted of every C file (`native/`):
     request ids, a stride of 2^48 apart (`Runtime.idSpan`). Each call it starts is the one
     `Router.decide` returned, and each reply it hands the gate is rendered once for that
     call's id.
-  - *Refused.* An input that what stands behind the gate refuses is answered `503`: the gate
-    arms a request right after it forwards its input, and the core answers that request.
+  - *Served.* The core hands each request the gate admits to `Cores.Served.enter` with its id,
+    every answer `Served` gives reaches the gate under that id, and the core tells `Served` each
+    stream no connection writes (`closed`) and each request the gate answered itself (`cancel`).
   - *Wake.* Each core has a pipe made before any core starts, which wakes its loop from any
     thread: for offloaded work and for streams told to wake (`Cores.Place.wakeStream`).
   - *Streams.* A stream's head, pieces and pulls enter the core's gate as they are, not through
-    the operators' front or `arrive`. The core keeps each stream's head id with its
+    the operators' front. The core keeps each stream's head id with its
     connection and tells the connection each answer as the event its kind says. After each
     write, and each time the socket takes what waited, it tells the connection `sent` once the
     socket holds no byte written, `Streaming.sentRounds` times at most. A stream's request enters
@@ -310,7 +312,7 @@ Trusted of every C file (`native/`):
     and its ends of the pipes. A core that sees the server stop, at its next tick, answers
     every request in flight `503`, tells every connection, and closes each connection it
     still finds in its pipe. It ends once it has read the pipe's end and holds no connection.
-  - *Start.* `Http.serveDispatch` listens once every core has started,
+  - *Start.* `Http.serve` listens once every core has started,
     and throws what a core that could not start threw, after the cores that did have ended.
 - **Not tested:** a client that does not take what is written (`write_ms`), the wait of
   `linger_ms`, a socket still readable after 16 reads in a turn, an answer for an earlier use
@@ -323,12 +325,12 @@ Trusted of every C file (`native/`):
 `Lanes/Db/IO/Backend.lean`, 52 lines\
 `Lanes/Db/IO/Prune.lean`, 107 lines\
 `Lanes/Runtime/IO/Socket.lean`, 36 lines\
-`Lanes/Web/IO/Router/Run.lean`, 171 lines\
-`Lanes/Web/IO/Router/Serve.lean`, 269 lines\
-`Lanes/Web/IO/App.lean`, 179 lines
+`Lanes/Web/IO/Router/Run.lean`, 112 lines\
+`Lanes/Web/IO/Router/Serve.lean`, 240 lines\
+`Lanes/Web/IO/App.lean`, 187 lines
 
-- **Trusted:** `Http.App.serve` runs a route's program as `Db.Program.Of.fold`, as `Loopback` and
-  `Check.Service.Routes` do, and only answers each ask: `.query`, `.watch`, and `.txn` on each
+- **Trusted:** `Http.App.serve` performs what `Serving.step` returns and feeds it what each
+  effect gives back, on the core's thread, and only answers each ask: `.query`, `.watch`, and `.txn` on each
   core's `Db.EffectDriver`, a live token minted inline, and the other offloaded operations
   (`OffloadOp`: password hashing/verification, large CSPRNG reads, pooled `Http.Client.Pool`
   outbound calls, and `Ext` effects) plus `.ext`-bearing streaming pulls via
@@ -833,9 +835,9 @@ the store `main` chooses.
 
 `Lanes/Services/Postgres/EngineState.lean`, 208 lines\
 `Lanes/Services/Postgres/CoreState.lean`, 247 lines\
-`Lanes/Web/LiveState.lean`, 484 lines\
-`Lanes/Web/CoresTypes.lean`, 128 lines\
-`Lanes/Web/ServerConfig.lean`, 123 lines
+`Lanes/Web/LiveState.lean`, 507 lines\
+`Lanes/Web/CoresTypes.lean`, 127 lines\
+`Lanes/Web/ServerConfig.lean`, 107 lines
 
 - **Does:** Pure state structures, step transitions, and configuration types extracted from the
   PostgreSQL engine/core loops, live-route server hub, and per-core HTTP runtime (`IO/` shells).
@@ -853,7 +855,7 @@ against their RFCs' vectors and libpq's answers, not proved.
 
 ## Assumptions the runtime makes
 
-- **Progress.** No statement about time is proved. On loops (`Http.serveDispatch`), it is
+- **Progress.** No statement about time is proved. On loops (`Http.serve`), it is
   assumed that a core's ticks pass each deadline that stays armed, the gate is given each result
   of a call, each call is started and each answer written, and the store answers every call.
 - **A jobs table's time.** A lease worker's configuration holds a proof that an attempt
