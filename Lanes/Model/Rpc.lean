@@ -6,7 +6,7 @@ module
 
 public import Lanes.Data.Rpc
 
-/-! A remote service as a pure `Rpc.Server`: the calls it receives, the answers and events it may give, and its runs. -/
+/-! A remote service as a pure `Rpc.Server`: the calls it receives, the answers and events it may give, and its runs, in each of which a call is answered at most once (`Server.answered_le_called`). -/
 
 @[expose] public section
 
@@ -68,12 +68,117 @@ def run (server : Server S Q A E) (steps : List (Step Q A E)) : Option (State S)
 def allows (server : Server S Q A E) (steps : List (Step Q A E)) : Bool :=
   (server.run steps).isSome
 
+theorem run_induction (server : Server S Q A E) {P : List (Step Q A E) → State S → Prop}
+    (init : P [] server.start)
+    (step : ∀ steps d st d', P steps d → server.step d st = some d' → P (steps ++ [st]) d')
+    {steps : List (Step Q A E)} {d : State S} (h : server.run steps = some d) : P steps d := by
+  suffices h' : ∀ (rest pre : List (Step Q A E)) (d₀ : State S), P pre d₀ →
+      rest.foldlM server.step d₀ = some d → P (pre ++ rest) d from h' steps [] _ init h
+  intro rest
+  induction rest with
+  | nil =>
+    intro pre d₀ hP hfold
+    simp only [List.foldlM_nil, pure, Option.some.injEq] at hfold
+    simpa [← hfold] using hP
+  | cons st rest ih =>
+    intro pre d₀ hP hfold
+    simp only [List.foldlM_cons, bind, Option.bind] at hfold
+    cases hstep : server.step d₀ st with
+    | none => simp [hstep] at hfold
+    | some d₁ =>
+      simp only [hstep] at hfold
+      simpa using ih (pre ++ [st]) d₁ (step pre d₀ st d₁ hP hstep) hfold
+
+/-- What the server's start has, and every call `good` admits, every answer and every event
+keep, holds after every run whose calls `good` admits. -/
+theorem invariant (server : Server S Q A E) (good : Call Q → Prop) (P : S → Prop)
+    (init : P server.init)
+    (receive : ∀ s call, P s → good call → P (server.receive s call))
+    (answer : ∀ s call a s', P s → server.answer s call a = some s' → P s')
+    (event : ∀ s e s', P s → server.event s e = some s' → P s')
+    {steps : List (Step Q A E)} (hgood : ∀ c, Step.call c ∈ steps → good c)
+    {d : State S} (h : server.run steps = some d) : P d.server := by
+  have := server.run_induction (P := fun steps d => (∀ c, Step.call c ∈ steps → good c) → P d.server)
+    (fun _ => init) (fun steps d st d' ih hstep hgood => by
+      have hd := ih fun c hc => hgood c (List.mem_append_left _ hc)
+      cases st with
+      | call c =>
+        simp only [step, Option.some.injEq] at hstep
+        exact hstep ▸ receive _ _ hd (hgood c (by simp))
+      | reply call reply =>
+        simp only [step] at hstep
+        split at hstep
+        · cases reply with
+          | answer a =>
+            obtain ⟨s, hs, rfl⟩ := Option.map_eq_some_iff.mp hstep
+            exact answer _ _ _ _ hd hs
+          | unknown => obtain rfl := Option.some.inj hstep; exact hd
+        · simp at hstep
+      | event e =>
+        simp only [step] at hstep
+        obtain ⟨s, hs, rfl⟩ := Option.map_eq_some_iff.mp hstep
+        exact event _ _ _ hd hs) h
+  exact this hgood
+
 end Server
+
+/-- How often `steps` calls with id `call`. -/
+def called {Q A E : Type} (call : Nat) (steps : List (Step Q A E)) : Nat :=
+  steps.countP fun
+    | .call c => c.id == call
+    | _ => false
+
+/-- How often `steps` answers `call`, `unknown` included. -/
+def answered {Q A E : Type} (call : Nat) (steps : List (Step Q A E)) : Nat :=
+  steps.countP fun
+    | .reply c _ => c == call
+    | _ => false
+
+/-- A call is answered at most once each time it is made, in every run the server takes. -/
+theorem Server.answered_le_called {S Q A E : Type} (server : Server S Q A E)
+    {steps : List (Step Q A E)} {d : State S} (h : server.run steps = some d) (call : Nat) :
+    answered call steps ≤ called call steps := by
+  suffices hc : answered call steps + d.pending.count call = called call steps by omega
+  refine server.run_induction
+    (P := fun steps d => answered call steps + d.pending.count call = called call steps)
+    (by simp [answered, called, Server.start]) ?_ h
+  intro steps d st d' ih hstep
+  cases st with
+  | call c =>
+    simp only [Server.step, Option.some.injEq] at hstep
+    subst hstep
+    simp only [answered, called, List.countP_append, List.countP_cons, List.countP_nil,
+      List.count_cons] at ih ⊢
+    by_cases hid : c.id = call <;> simp [hid] <;> omega
+  | reply c reply =>
+    simp only [Server.step] at hstep
+    split at hstep
+    · next hopen =>
+      have hd' : d'.pending = d.pending.erase c := by
+        cases reply with
+        | answer a =>
+          obtain ⟨s, -, rfl⟩ := Option.map_eq_some_iff.mp hstep
+          rfl
+        | unknown =>
+          obtain rfl := Option.some.inj hstep
+          rfl
+      simp only [answered, called, List.countP_append, List.countP_cons, List.countP_nil] at ih ⊢
+      rw [hd', List.count_erase]
+      by_cases hc : c = call
+      · subst hc
+        have := List.count_pos_iff.mpr hopen
+        simp; omega
+      · simp [hc]; omega
+    · simp at hstep
+  | event e =>
+    simp only [Server.step] at hstep
+    obtain ⟨s, -, rfl⟩ := Option.map_eq_some_iff.mp hstep
+    simpa [answered, called, List.countP_append] using ih
 
 end Lanes.Model.Rpc
 
 namespace Lanes.Rpc
 
-export Lanes.Model.Rpc (Server State Step)
+export Lanes.Model.Rpc (Server State Step called answered)
 
 end Lanes.Rpc

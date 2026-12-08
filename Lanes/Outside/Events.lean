@@ -70,4 +70,59 @@ theorem count_bump_of_ne (delivered : List (E × Nat)) {e e' : E} (h : e' ≠ e)
       simp [List.lookup, hne, ih]
     · cases hp' : e' == a <;> simp [ha, List.lookup, hp', ih]
 
+/-- How often `steps` delivers `e`. -/
+def deliveries {Q A : Type} (e : E) (steps : List (Rpc.Step Q A E)) : Nat :=
+  steps.countP fun
+    | .event e' => e' == e
+    | _ => false
+
+/-- Each event is delivered at most `maxDeliveries` times, in every run the model takes. -/
+theorem deliveries_le (maxDeliveries : Nat) (inner : Rpc.Server S Q A E)
+    {steps : List (Rpc.Step Q A E)} {d : Rpc.State (State S E)}
+    (h : (bounded maxDeliveries inner).run steps = some d) (e : E) :
+    deliveries e steps ≤ maxDeliveries := by
+  suffices hc : deliveries e steps = count d.server.delivered e ∧
+      count d.server.delivered e ≤ maxDeliveries by omega
+  refine (bounded maxDeliveries inner).run_induction
+    (P := fun steps d => deliveries e steps = count d.server.delivered e ∧
+      count d.server.delivered e ≤ maxDeliveries)
+    (by simp [deliveries, count, Model.Rpc.Server.start, bounded]) ?_ h
+  intro steps d st d' ⟨ih, hle⟩ hstep
+  simp only [deliveries, List.countP_append] at ih ⊢
+  cases st with
+  | call c =>
+    simp only [Model.Rpc.Server.step, Option.some.injEq] at hstep
+    subst hstep
+    simp [bounded, ih, hle]
+  | reply call reply =>
+    simp only [Model.Rpc.Server.step] at hstep
+    have hd : d'.server.delivered = d.server.delivered := by
+      split at hstep
+      · cases reply with
+        | answer a =>
+          obtain ⟨s, hs, rfl⟩ := Option.map_eq_some_iff.mp hstep
+          simp only [bounded] at hs
+          obtain ⟨_, -, rfl⟩ := Option.map_eq_some_iff.mp hs
+          rfl
+        | unknown => obtain rfl := Option.some.inj hstep; rfl
+      · simp at hstep
+    simp [hd, ih, hle]
+  | event e' =>
+    simp only [Model.Rpc.Server.step] at hstep
+    obtain ⟨s, hs, rfl⟩ := Option.map_eq_some_iff.mp hstep
+    simp only [bounded] at hs
+    split at hs
+    · next hlt =>
+      have hdel : s.delivered = bump d.server.delivered e' := by
+        split at hs
+        · obtain rfl := Option.some.inj hs; rfl
+        · obtain ⟨_, -, rfl⟩ := Option.map_eq_some_iff.mp hs; rfl
+      simp only [hdel]
+      by_cases he : e' = e
+      · subst he
+        simp [ih]
+        omega
+      · simp [he, count_bump_of_ne _ (Ne.symm he), ih, hle]
+    · simp at hs
+
 end Lanes.Events

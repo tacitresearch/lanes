@@ -38,6 +38,10 @@ import Lanes.Semantics
 /-- info: 'Lanes.ObjectStore.held_answer' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.ObjectStore.held_answer
 
+-- Lanes.Outside.Events
+/-- info: 'Lanes.Events.deliveries_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Events.deliveries_le
+
 -- Lanes.Outside.Effects.Basic
 /-- info: 'Lanes.Effects.Lifecycle.reaches_terminal' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Effects.Lifecycle.reaches_terminal

@@ -240,7 +240,8 @@ and types (`LanesReach/Graph.lean` has the spec). Theorems are not followed: a p
   (`offload_max`), and connection pool (`Pool.Config.max`) are bounded and refuse excess work with
   `503`.
 - **An adapter decides nothing in IO.** Split every adapter into a pure function or machine that
-  decides, a model of the outside (`Outside`), and an IO shell that only performs.
+  decides, a model of the service (`Rpc.Server`, `Lanes/Model/Rpc.lean`), and an IO shell that
+  only performs.
 - **Memory is for state you can lose; what invariants mention lives in the database.** A restart
   wipes process memory, and each instance has memory of its own. Caches, connections, pools, live
   watches, rate limits, and per-socket state may live in memory because losing them or reading a

@@ -32,11 +32,12 @@ Complete or an abort was sent for by another call: the upload was completed or a
 An object at a key before the run (`present`) may be read at any time, as may one a Complete
 lists: the model does not say which of two objects written to a key a read sees.
 
-Proved, kept by every call and answer (`Multipart.Sound`, `Multipart.sound_receive`,
-`Multipart.sound_answer`): an object a read is answered with was there before the run, or
-consists exactly of the parts some Complete of its key listed, in order, each one sent as that
-part of that upload, with the tag listed; and a Complete is answered `completed` only for such
-a listing. Not modelled: ListParts, the order between two uploads of one key (a read may see either), part sizes, and
+Proved, in every run the model takes (`Multipart.read_listed`): an object a read is answered
+with was there before the run, or consists exactly of the parts some Complete of its key listed,
+in order, each one sent as that part of that upload, with the tag listed; and a Complete is
+answered `completed` only for such a listing (`Multipart.completed_sent`). Where every Complete
+sent was `rejected`, every object read was there before the run (`Multipart.read_rejected`). Not
+modelled: ListParts, the order between two uploads of one key (a read may see either), part sizes, and
 the time a call takes.
 -/
 
@@ -337,5 +338,105 @@ theorem sound_answer (tag : V → T) (present : List (K × List V)) (d : State K
           cases h
           simp only [Bool.and_eq_true] at hv
           exact sound_reject ⟨hread, hcomp⟩ hv.2 _ rfl rfl rfl rfl)
+
+theorem sound_run (tag : V → T) (present : List (K × List V))
+    {steps : List (Rpc.Step (Request K V T) (Answer V T) Empty)} {d : Rpc.State (State K V T)}
+    (h : (server tag present).run steps = some d) : Sound tag present d.server :=
+  (server tag present).invariant (fun _ => True) (Sound tag present)
+    ⟨by simp [server], by simp [server]⟩ (fun s c hs _ => sound_receive tag present s c hs)
+    (sound_answer tag present) (fun _ e => e.elim) (fun _ _ => trivial) h
+
+/-- An object a read is answered with was there before the run, or consists exactly of the parts
+some Complete of its key listed, in order: each the part sent under that number of that upload,
+with the tag listed. In every run the model takes, whatever was lost, retried, sent out of order
+or completed twice. -/
+theorem read_listed (tag : V → T) (present : List (K × List V))
+    {steps : List (Rpc.Step (Request K V T) (Answer V T) Empty)} {d : Rpc.State (State K V T)}
+    (h : (server tag present).run steps = some d) :
+    ∀ key vs, (key, vs) ∈ d.server.read → (key, vs) ∈ present ∨ Listed d.server tag key vs :=
+  (sound_run tag present h).1
+
+/-- A Complete is answered `completed` only for a listing whose every part was sent under its
+upload with the tag listed. -/
+theorem completed_sent (tag : V → T) (present : List (K × List V))
+    {steps : List (Rpc.Step (Request K V T) (Answer V T) Empty)} {d : Rpc.State (State K V T)}
+    (h : (server tag present).run steps = some d) :
+    ∀ u listing, (u, listing) ∈ d.server.completed → Sent d.server tag u listing :=
+  (sound_run tag present h).2
+
+/-- How many Completes `steps` calls. -/
+def completesCalled (steps : List (Rpc.Step (Request K V T) (Answer V T) Empty)) : Nat :=
+  steps.countP fun
+    | .call c => (c.request matches .complete ..)
+    | _ => false
+
+/-- How many answers in `steps` are `rejected`. -/
+def rejections (steps : List (Rpc.Step (Request K V T) (Answer V T) Empty)) : Nat :=
+  steps.countP fun
+    | .reply _ (.answer .rejected) => true
+    | _ => false
+
+theorem receive_completions (tag : V → T) (present : List (K × List V)) (d : State K V T)
+    (call : Rpc.Call (Request K V T)) :
+    ((server tag present).receive d call).completions.length
+      ≤ d.completions.length + if call.request matches .complete .. then 1 else 0 := by
+  cases hreq : call.request <;> simp only [server, hreq] <;> (try split) <;> simp
+
+theorem answer_completions {tag : V → T} {present : List (K × List V)} {d d' : State K V T}
+    {call : Nat} {a : Answer V T} (h : (server tag present).answer d call a = some d') :
+    d'.completions.length + (if a matches .rejected then 1 else 0) = d.completions.length := by
+  simp only [server, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
+  obtain ⟨⟨_, request⟩, -, h⟩ := h
+  repeat' split at h
+  all_goals first
+    | (cases h; done)
+    | (cases h; simp; done)
+    | (next hv =>
+        cases h
+        simp only [Bool.and_eq_true, decide_eq_true_eq] at hv
+        have := List.length_erase_of_mem hv.1.1
+        have := List.length_pos_of_mem hv.1.1
+        simp; omega)
+
+/-- Completes called, less those `rejected`, bound the Completes that may take effect. -/
+theorem completions_le (tag : V → T) (present : List (K × List V))
+    {steps : List (Rpc.Step (Request K V T) (Answer V T) Empty)} {d : Rpc.State (State K V T)}
+    (h : (server tag present).run steps = some d) :
+    d.server.completions.length + rejections steps ≤ completesCalled steps := by
+  refine (server tag present).run_induction
+    (P := fun steps d => d.server.completions.length + rejections steps ≤ completesCalled steps)
+    (by simp [Model.Rpc.Server.start, server, rejections, completesCalled]) ?_ h
+  intro steps d st d' ih hstep
+  simp only [rejections, completesCalled, List.countP_append] at ih ⊢
+  cases st with
+  | call c =>
+    simp only [Model.Rpc.Server.step, Option.some.injEq] at hstep
+    subst hstep
+    have := receive_completions tag present d.server c
+    split at this <;> simp_all <;> omega
+  | reply call reply =>
+    simp only [Model.Rpc.Server.step] at hstep
+    split at hstep
+    · cases reply with
+      | answer a =>
+        obtain ⟨s, hs, rfl⟩ := Option.map_eq_some_iff.mp hstep
+        have := answer_completions hs
+        cases a <;> simp_all <;> omega
+      | unknown => cases hstep; simp_all
+    · cases hstep
+  | event e => exact e.elim
+
+/-- Where every Complete called was `rejected`, every object read was there before the run. -/
+theorem read_rejected (tag : V → T) (present : List (K × List V))
+    {steps : List (Rpc.Step (Request K V T) (Answer V T) Empty)} {d : Rpc.State (State K V T)}
+    (hrejected : completesCalled steps ≤ rejections steps)
+    (h : (server tag present).run steps = some d) :
+    ∀ key vs, (key, vs) ∈ d.server.read → (key, vs) ∈ present := by
+  have hle := completions_le tag present h
+  have hnone : d.server.completions = [] := List.eq_nil_of_length_eq_zero (by omega)
+  intro key vs hm
+  rcases read_listed tag present h key vs hm with hp | ⟨_, _, hc, -⟩
+  · exact hp
+  · simp [hnone] at hc
 
 end Lanes.Multipart

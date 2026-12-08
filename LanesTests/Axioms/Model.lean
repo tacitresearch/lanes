@@ -27,3 +27,10 @@ import Lanes.Semantics
 
 /-- info: 'Lanes.Model.LeadsTo.induction' depends on axioms: [Classical.choice] -/
 #guard_msgs in #print axioms Lanes.Model.LeadsTo.induction
+
+-- Lanes.Model.Rpc
+/-- info: 'Lanes.Model.Rpc.Server.invariant' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Model.Rpc.Server.invariant
+
+/-- info: 'Lanes.Model.Rpc.Server.answered_le_called' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Model.Rpc.Server.answered_le_called
