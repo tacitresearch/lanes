@@ -83,7 +83,7 @@ check passed but hit a bound, and `lake test -- --json` prints the results as JS
 
 ## Testing a front end
 
-`Http.Effect.Loopback` (`Lanes/Web/Http/Router.lean`) drives an application's
+`Http.Effect.Loopback` (`Lanes/Web/Http/Router/Loopback.lean`) drives an application's
 `Effect.Router` with no socket: each request runs through `Router.decide`, policy
 checks (auth, authz, CSRF, body limits, CORS, rate limits), and the route's pure `RouteEff`
 (`QueryM`, `TxnM`, live queries, password hashing/verification, outbound HTTP mocks, streaming,

@@ -29,7 +29,7 @@ Unified effect-algebra HTTP & WebSocket router (`Lanes.Http.Effect`):
   `Accept` negotiation, trusted-proxy client resolution, single-pass multipart parsing, plain HTML
   `Form.overrideMethod`, and
 - Pure deterministic `Loopback` executing the entire effect algebra and WebSocket sessions with
-  zero sockets and 100% header/finalizer parity with production `Web/IO/Router.lean`.
+  zero sockets and 100% header/finalizer parity with production `Lanes/Web/IO/Router/Serve.lean`.
 
 Soundness theorems are proved in `Lanes/Web/Http/RouterSound.lean`.
 -/

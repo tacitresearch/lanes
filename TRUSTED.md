@@ -334,7 +334,9 @@ Trusted of every C file (`native/`):
 `Lanes/Db/IO/Backend.lean`, 52 lines\
 `Lanes/Db/IO/Prune.lean`, 107 lines\
 `Lanes/Runtime/IO/Socket.lean`, 36 lines\
-`Lanes/Web/IO/Router.lean`, 715 lines
+`Lanes/Web/IO/Router/Run.lean`, 183 lines\
+`Lanes/Web/IO/Router/Serve.lean`, 368 lines\
+`Lanes/Web/IO/App.lean`, 195 lines
 
 - **Trusted:** `Http.App.serve` executes the 5 `RouteEff` constructors directly (rather than
   via `RouteEff.lower`, which `Check.Service.Routes` uses): pure `RouteResult` leaves run inline on

@@ -167,7 +167,7 @@ inductive WsAction (Q : Type → Type u) (Cmd : Type → Type v) (E : Type := St
   | txn {R : Type} (corrId : ReqId) (c : Cmd R) (onResult : Db.Outcome E R → List WebSocket.Message)
 
 /-- A socket's correlated DB calls in flight, each with its deadline. `Loopback` and production
-(`Lanes/Web/IO/Router.lean`) both decide admission, completion and expiry here. -/
+(`Lanes/Web/IO/Router/Serve.lean`) both decide admission, completion and expiry here. -/
 structure WsCalls where
   /-- `(corrId, deadline_ms)` of each call in flight. -/
   inFlight : List (ReqId × Nat) := []
@@ -253,7 +253,7 @@ def wsUpgradeRequired (post : Response → Response) : Response :=
   post ((Response.text "upgrade required\n" 426).withHeader "upgrade" "websocket")
 
 /-- Shared pure WS `onConnect` outcome classifier used by BOTH `Loopback` and production
-`Web/IO/Router.lean`, guaranteeing identical status/CORS/security/middleware headers. -/
+`Lanes/Web/IO/Router/Serve.lean`, guaranteeing identical status/CORS/security/middleware headers. -/
 def wsConnectOutcome {E S : Type} (post : Response → Response) :
     Db.Outcome E (Option S) → Except Response S
   | .ok (some st) => .ok st
@@ -262,7 +262,7 @@ def wsConnectOutcome {E S : Type} (post : Response → Response) :
   | .unknown _ => .error (post (Response.text "request outcome unknown\n" 504))
 
 /-- Shared pure WS `101` accept response builder used by BOTH `Loopback` and production
-`Web/IO/Router.lean`, applying CORS/middleware/finalizer headers uniformly. -/
+`Lanes/Web/IO/Router/Serve.lean`, applying CORS/middleware/finalizer headers uniformly. -/
 def wsAcceptResponse {Q : Type → Type u} {Cmd : Type → Type v} {S E : Type}
     (handler : WsEndpoint Q Cmd S E) (post : Response → Response) : Response :=
   post (WebSocket.accept handler.subprotocol)
