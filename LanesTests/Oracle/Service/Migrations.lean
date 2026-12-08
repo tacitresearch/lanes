@@ -26,7 +26,7 @@ def notes : Table :=
 
 def jobsTable : Table := Jobs.JobRow.table "lanes_mig_jobs"
 
-def jobsBeforeRuns : Table := { jobsTable with columns := Jobs.columns.dropLast }
+def jobsBeforeRuns : Table := { jobsTable with columns := jobsTable.columns.dropLast }
 
 def tags : Table :=
   { name := "lanes_tags", key := 1, columns := [{ name := "id", ty := .int }, { name := "label", ty := .text }] }

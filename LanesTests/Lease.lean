@@ -55,7 +55,7 @@ def app (faults : Service.Faults) (said : List Said := [.made]) (ids : List Int6
     (workers : Nat := 2) (every_ms : Int64 := 0) :=
   let service := Idempotent.server (K := Run) effects (· == Said.busy)
   let unkeyed := { service with receive := fun d call => service.receive d { call with request.key := none } }
-  Lease.beside (E := String) q (F := Unit) (R := Unit) (fun _ => .done ()) workers cfg (fun _ _ => pure ())
+  Lease.beside (E := String) q (F := Unit) (R := Unit) (fun _ => .done ()) workers cfg (fun _ => pure ())
     (table ids every_ms) (if keys then service else unkeyed) (fun _ _ => said) (faults := faults)
     (idleRounds := idleRounds)
 
@@ -163,7 +163,8 @@ theorem one_lease (faults : Service.Faults) (said : List Said) :
   Lease.oneLease (Queue.KeyIndexed.clash_same q (LanesTests.Standalone.jobs_keyIndexed "jobs" .text))
     table_idWell
     (Queue.KeyIndexed.keyNoClash q (LanesTests.Standalone.jobs_keyIndexed "jobs" .text) table_idWell (by decide +kernel))
-    (Queue.LeaseBoundM.of_all q (by decide +kernel)) (fun _ => trivial) fun _ _ => Queue.LeaseKeepsM.pure q ()
+    (Queue.LeaseBoundM.of_all q (by decide +kernel)) (fun _ => trivial) (fun _ => Queue.LeaseKeepsM.pure q ())
+    fun _ => Queue.BoundKeepsM.pure q ()
 
 /-- `Lease.doneAnswered` of this model: `Idempotent.server` records what `classify` reads as
 `ok`, a refusal of a repeat not being one. -/
@@ -171,7 +172,7 @@ theorem done_answered (faults : Service.Faults) (said : List Said) :
     (Service.model (app faults said)).toSpec.Invariant fun w => Lease.DoneAnswered (view w) = true :=
   Lease.doneAnswered table_idWell (q.not_doneM_of_all (by decide +kernel))
     (Lease.records effects _ _ fun a h => by cases a <;> simp_all [cfg, classify])
-    (fun _ => trivial) (fun _ _ => Queue.KeepsM.pure q ()) fun _ _ => Queue.KeepsDoneM.pure q ()
+    (fun _ => trivial) (fun _ => Queue.KeepsM.pure q ()) fun _ => Queue.KeepsDoneM.pure q ()
 
 def tests (_ : Unit) : List (String × Bool) :=
   let safe := safety

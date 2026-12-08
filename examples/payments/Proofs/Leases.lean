@@ -11,14 +11,8 @@ namespace Shop
 open Lanes Lanes.Db Lanes.Db.Jobs Lanes.Check
 
 /-- The charges table has no unique index but its key. -/
-theorem charges_keyIndexed : Queue.KeyIndexed charges := by
-  intro m v
-  simp only [charges_ref, TableRef.clashes, Table.clashes, ShopDb.chargesRef, JobRow.tableCodec,
-    JobRow.table, byKey, byDue, List.any_map, Table.keyOf, JobRow.toRow, Index.project,
-    List.any_cons, List.any_nil, Bool.true_and, Bool.false_and, Bool.or_false]
-  congr 1; funext kv
-  rw [Bool.eq_iff_iff]
-  simp [bne_iff_ne]
+theorem charges_keyIndexed : Queue.KeyIndexed charges :=
+  Queue.KeyIndexed.of_codec _ rfl
 
 /-- The charges of `db'` are those of `db`, or those and one more: a pending job under lease 0,
 at an id the table had no row of, that clashes with no row. -/
@@ -278,20 +272,23 @@ theorem request_keeps {β : Type} {t : TxnM ShopDb ShopError β} (h : IsRequest 
       rw [← hdec, hpending] at hdone
       cases hdone
 
-/-- Recording a charge finished keeps every lease and records no job done. -/
-theorem onChargeFinished_leases (config : Config) (j : Job Charge) (v : Jobs.Verdict) :
-    Queue.LeaseKeepsM charges (onChargeFinished config j v) ∧
-      charges.KeepsDoneM (onChargeFinished config j v) := by
+/-- Recording a charge ended keeps every lease and its bound, and records no job done. -/
+theorem onChargeFinished_leases (config : Config) (e : Ending Charge) :
+    Queue.LeaseKeepsM charges (onChargeFinished config e) ∧
+      charges.KeepsDoneM (onChargeFinished config e) ∧
+      charges.BoundKeepsM (onChargeFinished config e) := by
   have hsame : ∀ m ids i db a db' i',
-      (onChargeFinished config j v).run m ids i db = .ok (a, db', i') → Grew db db' :=
+      (onChargeFinished config e).run m ids i db = .ok (a, db', i') → db'.charges = db.charges :=
     fun m ids i db a db' i' hrun =>
-      .inl (DbM.wp_sound _ _ m db (onChargeFinished_charges config j v m db) ids i a db' i' hrun)
+      DbM.wp_sound _ _ m db (onChargeFinished_charges config e m db) ids i a db' i' hrun
   refine ⟨fun m ids i db a db' i' hwell hnc hnn hrun =>
-    (hsame m ids i db a db' i' hrun).leases hwell hnc hnn, fun m ids i db a db' i' hrun j' hj' => ?_⟩
-  have h : db'.charges = db.charges :=
-    DbM.wp_sound _ _ m db (onChargeFinished_charges config j v m db) ids i a db' i' hrun
-  simp only [Queue.DoneM, charges_ref, ShopDb.chargesRef_getMap, h] at hj' ⊢
-  exact ⟨j', hj', rfl⟩
+    (show Grew db db' from .inl (hsame m ids i db a db' i' hrun)).leases hwell hnc hnn,
+    fun m ids i db a db' i' hrun j' hj' => ?_, fun m ids i db a db' i' B hlb hrun => ?_⟩
+  · have h := hsame m ids i db a db' i' hrun
+    simp only [Queue.DoneM, charges_ref, ShopDb.chargesRef_getMap, h] at hj' ⊢
+    exact ⟨j', hj', rfl⟩
+  · have h := hsame m ids i db a db' i' hrun
+    simpa only [Queue.LeaseBoundM, charges_ref, ShopDb.chargesRef_getMap, h] using hlb
 
 theorem charges_empty (id : Int64) : (charges.ref.getMap ShopDb.empty).get id = none := by
   simp [charges_ref, ShopDb.chargesRef_getMap, ShopDb.empty, EmptyCollection.emptyCollection, TableMap.get_empty]
@@ -334,7 +331,7 @@ theorem charges_oneLease :
     (fun id raw _ h => by rw [charges_empty] at h; cases h)
     (fun id raw h => by rw [charges_empty] at h; cases h)
     (fun f => (hfront f).imp fun _ h => request_leaseKeeps h)
-    fun j v => (onChargeFinished_leases config j v).1
+    (fun e => (onChargeFinished_leases config e).1) fun e => (onChargeFinished_leases config e).2.2
 
 include hfront in
 /-- **A charge recorded done had the call of its run answered.** In every state
@@ -349,7 +346,7 @@ theorem charges_doneAnswered :
     (fun j ⟨id, raw, h, _⟩ => by rw [charges_empty] at h; cases h)
     (stripe_records config maxDeliveries)
     (fun f => (hfront f).imp fun _ h => request_keeps h) (onChargeFinished_keeps config)
-    fun j v => (onChargeFinished_leases config j v).2
+    fun e => (onChargeFinished_leases config e).2.1
 
 end Workers
 

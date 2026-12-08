@@ -220,7 +220,7 @@ def JobStep.run : JobStep → TxnM Db String (List Out)
     match ← runGet queue.table [.int id] with
     | none => return [.row none]
     | some raw =>
-      match (Jobs.JobRow.ofRow raw).bind queue.decodeJobRow with
+      match ((Jobs.JobRow.tableCodec "").ofRow raw).bind queue.decodeJobRow with
       | some j =>
         if j.status == .pending && j.due_ms ≤ now_ms then
           let j' := jobs.claimed now_ms j
@@ -232,7 +232,7 @@ def JobStep.run : JobStep → TxnM Db String (List Out)
     match ← runGet queue.table [.int id] with
     | none => return [.flag false]
     | some raw =>
-      match (Jobs.JobRow.ofRow raw).bind queue.decodeJobRow with
+      match ((Jobs.JobRow.tableCodec "").ofRow raw).bind queue.decodeJobRow with
       | none => return [.flag false]
       | some j =>
         if j.status == .pending && j.lease == lease then
@@ -245,7 +245,7 @@ def JobStep.run : JobStep → TxnM Db String (List Out)
         orderBy := [{ column := 0, order := .asc }], limit := 1 }
     match ← runScan sc with
     | r :: _ =>
-      match (Jobs.JobRow.ofRow r).bind queue.decodeJobRow with
+      match ((Jobs.JobRow.tableCodec "").ofRow r).bind queue.decodeJobRow with
       | some j =>
         if j.status == .pending then
           let j' := { j with status := .cancelled }
