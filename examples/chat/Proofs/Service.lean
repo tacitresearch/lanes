@@ -24,7 +24,7 @@ through `Web.router`: every line stored is at most `line_max` bytes, on one line
 byte. Every interleaving of the requests' steps is a run, with crashes, store calls failed or
 not answered that commit late or never, and moves of the clock. -/
 theorem valid_served {X R D OE : Type} [BEq X]
-    (app : Service.App X ChatDb ChatError Unit Unit R D OE) (hdb : app.db = ChatDb.empty)
+    (app : Service.Setup X ChatDb ChatError Unit Unit R D OE) (hdb : app.db = ChatDb.empty)
     (htask : ∀ x, ∃ observe request keys, app.task x = route observe request keys) :
     (Service.model app).toSpec.Invariant fun s => ValidDb s.db :=
   Service.invariant app (hdb ▸ first_keeps) fun x => by

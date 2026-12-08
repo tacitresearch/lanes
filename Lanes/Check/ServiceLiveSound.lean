@@ -54,21 +54,21 @@ theorem put_stepped {s b₀ : State X S A R D} {i : Nat} {r r' : Running X S A} 
     (hstore : (b₀.commits = s.commits ∧ b₀.db = s.db) ∨ b₀.commits = s.commits + 1)
     (hsaw : ∀ db m v sp, saw = .watched db m v sp →
       db = s.db ∧ v = .ofCount s.commits ∧ b₀.commits = s.commits) :
-    Stepped s (App.put b₀ i r') := by
+    Stepped s (Setup.put b₀ i r') := by
   refine ⟨hstore, fun r₁ h₁ => ?_⟩
-  simp only [App.put, htasks] at h₁
+  simp only [Setup.put, htasks] at h₁
   rcases List.mem_or_eq_of_mem_set h₁ with h₁ | rfl
   · exact .old h₁
   · exact .inr ⟨r, hr, hstart, .inr ⟨saw, hseen, hsaw⟩⟩
 
-variable (app : App X S E Q A R D OE)
+variable (app : Setup X S E Q A R D OE)
 
 omit [Tables S] in
 theorem storeFaults_stepped {s b : State X S A R D} {i : Nat} {r : Running X S A}
     {lose : State X S A R D → State X S A R D} {l : Label X A OE} (hr : r ∈ s.tasks)
     (hlose : ∀ s, (lose s).tasks = s.tasks ∧ (lose s).commits = s.commits ∧ (lose s).db = s.db)
-    (h : (l, b) ∈ App.storeFaults s i r lose) : Stepped s b := by
-  simp only [App.storeFaults, List.mem_append] at h
+    (h : (l, b) ∈ Setup.storeFaults s i r lose) : Stepped s b := by
+  simp only [Setup.storeFaults, List.mem_append] at h
   rcases h with h | h <;> split at h <;> simp only [List.mem_singleton, Prod.mk.injEq,
     List.not_mem_nil] at h
   · obtain ⟨-, rfl⟩ := h
@@ -80,11 +80,11 @@ theorem storeFaults_stepped {s b : State X S A R D} {i : Nat} {r : Running X S A
 theorem commit_store {β : Type} (c : TxnM S E β) (s : State X S A R D) :
     (app.commit c s).tasks = s.tasks ∧ (((app.commit c s).commits = s.commits ∧
       (app.commit c s).db = s.db) ∨ (app.commit c s).commits = s.commits + 1) := by
-  unfold App.commit
+  unfold Setup.commit
   split
   · next heq =>
     refine ⟨rfl, ?_⟩
-    simp only [App.counted]
+    simp only [Setup.counted]
     split
     · exact .inr rfl
     · next hquiet =>
@@ -97,12 +97,12 @@ theorem commit_store {β : Type} (c : TxnM S E β) (s : State X S A R D) :
 
 theorem stepTask_stepped {s b : State X S A R D} {i : Nat} {r : Running X S A} {l : Label X A OE}
     (hr : r ∈ s.tasks) (h : (l, b) ∈ app.stepTask s i r) : Stepped s b := by
-  unfold App.stepTask at h
+  unfold Setup.stepTask at h
   split at h
   · simp only [List.mem_singleton, Prod.mk.injEq] at h
     obtain ⟨-, rfl⟩ := h
     refine ⟨.inl ⟨rfl, rfl⟩, fun r₁ h₁ => ?_⟩
-    simp only [App.finish, List.mem_append, List.mem_map] at h₁
+    simp only [Setup.finish, List.mem_append, List.mem_map] at h₁
     rcases h₁ with h₁ | ⟨_, -, rfl⟩
     · exact .old ((List.eraseIdx_sublist ..).subset h₁)
     · exact .inl rfl
@@ -120,7 +120,7 @@ theorem stepTask_stepped {s b : State X S A R D} {i : Nat} {r : Running X S A} {
   · simp only [List.mem_cons, Prod.mk.injEq] at h
     rcases h with ⟨-, rfl⟩ | h
     · refine put_stepped hr _ rfl rfl rfl (.inl ⟨rfl, rfl⟩) (fun _ _ _ _ h => ?_)
-      simp only [App.watched, Seen.watched.injEq] at h
+      simp only [Setup.watched, Seen.watched.injEq] at h
       exact ⟨h.1.symm, h.2.2.1.symm, rfl⟩
     · exact storeFaults_stepped hr (fun _ => ⟨rfl, rfl, rfl⟩) h
   · split at h
@@ -142,27 +142,27 @@ variable [BEq X]
 /-- Every step of the service model is `Stepped`. -/
 theorem next_stepped {s b : State X S A R D} {l : Label X A OE} (h : (l, b) ∈ app.next s) :
     Stepped s b := by
-  simp only [App.next, List.mem_append] at h
+  simp only [Setup.next, List.mem_append] at h
   rcases h with ((((h | h) | h) | h) | h) | h
   · have hstart : ∀ x, Stepped s { s with tasks := s.tasks ++ [{ start := x }] } := fun x =>
       ⟨.inl ⟨rfl, rfl⟩, fun r₁ h₁ => by
         rcases List.mem_append.mp h₁ with h₁ | h₁
         · exact .old h₁
         · obtain rfl := List.mem_singleton.mp h₁; exact .inl rfl⟩
-    simp only [App.startSteps, List.mem_append, List.mem_map, Prod.mk.injEq] at h
+    simp only [Setup.startSteps, List.mem_append, List.mem_map, Prod.mk.injEq] at h
     rcases h with ⟨x, -, -, rfl⟩ | h
     · exact hstart x
     · split at h <;> simp only [List.mem_map, Prod.mk.injEq, List.not_mem_nil] at h
       obtain ⟨x, -, -, rfl⟩ := h
       exact hstart x
-  · simp only [App.taskSteps, List.mem_flatMap] at h
+  · simp only [Setup.taskSteps, List.mem_flatMap] at h
     obtain ⟨⟨r, i⟩, hmem, h⟩ := h
     exact stepTask_stepped app (List.mem_of_getElem? (List.mem_zipIdx_iff_getElem?.mp hmem)) h
-  · unfold App.crashSteps at h
+  · unfold Setup.crashSteps at h
     split at h <;> simp only [List.mem_map, Prod.mk.injEq, List.not_mem_nil] at h
     obtain ⟨_, -, -, rfl⟩ := h
     exact ⟨.inl ⟨rfl, rfl⟩, fun r₁ h₁ => .old ((List.eraseIdx_sublist ..).subset h₁)⟩
-  · simp only [App.lateSteps, List.mem_map] at h
+  · simp only [Setup.lateSteps, List.mem_map] at h
     obtain ⟨⟨r, i⟩, -, h⟩ := h
     split at h
     · next c k heq =>
@@ -172,7 +172,7 @@ theorem next_stepped {s b : State X S A R D} {l : Label X A OE} (h : (l, b) ∈ 
     all_goals
       obtain ⟨-, rfl⟩ := Prod.mk.inj h
       exact ⟨.inl ⟨rfl, rfl⟩, fun r₁ h₁ => .old h₁⟩
-  · simp only [App.eventSteps, List.mem_filterMap] at h
+  · simp only [Setup.eventSteps, List.mem_filterMap] at h
     obtain ⟨_, -, h⟩ := h
     split at h
     · obtain ⟨_, -, h⟩ := Option.map_eq_some_iff.mp h
@@ -182,7 +182,7 @@ theorem next_stepped {s b : State X S A R D} {l : Label X A OE} (h : (l, b) ∈ 
       · exact .old h₁
       · obtain ⟨_, -, rfl⟩ := List.mem_map.mp h₁; exact .inl rfl
     · simp at h
-  · simp only [App.tickSteps, List.mem_map, Prod.mk.injEq] at h
+  · simp only [Setup.tickSteps, List.mem_map, Prod.mk.injEq] at h
     obtain ⟨_, -, -, rfl⟩ := h
     exact ⟨.inl ⟨rfl, rfl⟩, fun r₁ h₁ => .old h₁⟩
 

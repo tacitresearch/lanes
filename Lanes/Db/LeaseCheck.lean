@@ -70,7 +70,7 @@ def beside (front : F → Program S E (Call W) A R) (workers : Nat) (cfg : Confi
     (events : Held W M D → List (OE × List F) := fun _ => []) (faults : Service.Faults := {})
     (idleRounds : Bool := false)
     (tasks_max : Nat := todo.length + workers * (cfg.jobs.batch_max + 1)) :
-    Service.App (F ⊕ Of W) S E (Call W) A (R ⊕ Result W) (Held W M D) OE where
+    Service.Setup (F ⊕ Of W) S E (Call W) A (R ⊕ Result W) (Held W M D) OE where
   task
     | .inl f => (front f).map .inl
     | .inr x =>

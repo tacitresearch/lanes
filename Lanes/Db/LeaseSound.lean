@@ -339,7 +339,7 @@ theorem oneLease [BEq (F ⊕ Of W)] [LawfulBEq (F ⊕ Of W)]
           | .inr (_, .round _) | .inl _ => none) = some j →
         j ∈ held ((theApp).seat r) := by
       intro r j hj
-      unfold Service.App.seat held
+      unfold Service.Setup.seat held
       split at hj
       · obtain rfl := Option.some.inj hj
         simp_all

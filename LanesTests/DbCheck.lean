@@ -62,7 +62,7 @@ def counterProps (limit : Nat) : List (Check.Property St) :=
       s.faults.storeUnknowns == 0 && s.lost.isEmpty && s.results.any (·.2 matches .unknown _)
         && s.db.counters.rows.any fun c => c.value.toInt == limit ]
 
-def app (handler : Req → TxnM CounterDb String Resp) : Check.Service.App Req CounterDb String Unit Unit (Outcome String Resp) Unit Empty :=
+def app (handler : Req → TxnM CounterDb String Resp) : Check.Service.Setup Req CounterDb String Unit Unit (Outcome String Resp) Unit Empty :=
   Check.Service.transactions handler CounterDb.empty [.inc, .inc] { storeFails := 1, storeUnknowns := 1 }
 
 def tests (_ : Unit) : List (String × Bool) :=

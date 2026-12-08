@@ -112,7 +112,7 @@ structure Faults where
 
 /-- An application with live routes as the model serves it. -/
 structure Served (X S : Type) [Tables S] (E Q A R D OE : Type) where
-  app : App X S E Q A R D OE
+  app : Setup X S E Q A R D OE
   /-- Each subscriber: the request it fetches, which no other task starts, and its instance. -/
   subs : List (X × Nat)
   instances : Nat := 1
@@ -168,7 +168,7 @@ namespace Served
 variable (lv : Served X S E Q A R D OE)
 
 /-- The application with its subscribers' fetches: one may start at any moment. -/
-def served : App X S E Q A R D OE :=
+def served : Setup X S E Q A R D OE :=
   { lv.app with recur := fun db now_ms inFlight => lv.app.recur db now_ms inFlight ++ lv.subs.map (·.1) }
 
 def sub? (x : X) : Option Nat :=
@@ -389,7 +389,7 @@ def fairness (lv : Served X S E Q A R D OE) : Fairness (State X S A R D) (Label 
 
 /-- What `x` answers when every query of its program reads `db` at version `n`: none for a
 program that writes or calls outside. -/
-def answerAt (app : App X S E Q A R D OE) (moment : Moment) (db : S) (n : Nat) :
+def answerAt (app : Setup X S E Q A R D OE) (moment : Moment) (db : S) (n : Nat) :
     Program S E Q A R → Option R
   | .done result => some result
   | .query q k => answerAt app moment db n (k (said q db moment 0))
