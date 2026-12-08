@@ -55,7 +55,18 @@ def uniques : Table :=
     indexes := [{ name := "u_u", columns := [1], unique := true },
       { name := "u_vw", columns := [2, 3], unique := true }, { name := "by_x", columns := [4] }] }
 
-def queue : Jobs.Queue String := { name := "pg_jobs", payload := .text }
+private def pgJobsRef : TableRef (TableMap Int64 Jobs.JobRow) Int64 Jobs.JobRow where
+  codec := Jobs.JobRow.tableCodec "pg_jobs"
+  getMap := id
+  setMap _ m := m
+  get_set _ _ := rfl
+  set_get _ := rfl
+  set_set _ _ _ := rfl
+  rep_get _ _ h := h.elim
+  rep_set _ _ _ _ h _ _ _ := h.elim
+
+def queue : Jobs.Queue (TableMap Int64 Jobs.JobRow) String :=
+  { ref := pgJobsRef, payload := .text }
 
 def jobs : Jobs.Config := { attempts_max := 2 }
 

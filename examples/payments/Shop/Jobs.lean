@@ -91,6 +91,6 @@ def cmdHandler : CmdHandler ShopDb ShopError ShopCmd where
 /-- The charge worker's rounds and attempts (`Lease.Cmd Charge`). -/
 def worker (config : Config) :
     Lease.Start Charge → Db.Program ShopDb ShopError (Lease.Call Charge) Stripe.Answer (Lease.Result Charge) :=
-  Lease.program charges ShopDb.chargesRef config.lease (onChargeFinished config)
+  Lease.program charges config.lease (onChargeFinished config)
 
 end Shop

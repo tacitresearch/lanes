@@ -35,9 +35,6 @@ lanes_data structure Charge where
 
 def chargePayload : Payload Charge := Payload.json
 
-/-- The outbox of charges. -/
-def charges : Queue Charge := { name := "charges", payload := chargePayload }
-
 /-- The key of an order's charge in the outbox: one charge for each order. -/
 def chargeKey (order : Int64) : String := s!"charge-{order.toInt}"
 
@@ -55,13 +52,20 @@ lanes_data structure Order where
   deriving DecidableEq, Repr, Hashable
   table orders key id
 
-/-- The customers' idempotency keys (`Keys.onceM` with `requestHash` mismatch detection). -/
-def placed : Keys Bool := { name := "placed", payload := Payload.bool }
-
 lanes_data schema ShopDb where
-  orders : Int64 => Order := orders
-  charges : Int64 => Jobs.JobRow := Jobs.JobRow.tableCodec "charges"
-  placed : String => Keys.KeyEntry := Keys.KeyEntry.tableCodec "placed"
+  orders : Rows orders
+  charges : Rows (Jobs.JobRow.tableCodec "charges")
+  placed : Rows (Keys.KeyEntry.tableCodec "placed")
+
+/-- The outbox of charges. -/
+def charges : Queue ShopDb Charge := { ref := ShopDb.chargesRef, payload := chargePayload }
+
+@[simp] theorem charges_ref : charges.ref = ShopDb.chargesRef := rfl
+
+/-- The customers' idempotency keys (`Keys.onceM` with `requestHash` mismatch detection). -/
+def placed : Keys ShopDb Bool := { ref := ShopDb.placedRef, payload := Payload.bool }
+
+@[simp] theorem placed_ref : placed.ref = ShopDb.placedRef := rfl
 
 /-- Initial migration generated directly from `ShopDb.schema` via `Migration.ofOps` (zero unused
 `lanes_ids` sequence). -/
@@ -110,15 +114,16 @@ def addOrder (now_ms order amount : Int64) : ShopTxn Bool := do
   | some _ => pure false
   | none =>
     if ← ShopDb.ordersRef.insert { id := order, amount, status := .placed, stripeChargeId := none } then
-      match ← charges.enqueueWithIdM ShopDb.chargesRef order (chargeKey order)
-          { order, amount, placed_ms := now_ms } now_ms 0 now_ms ShopError.jobError with
+      match ← charges.enqueueWithIdM
+          { id := order, key := chargeKey order, work := { order, amount, placed_ms := now_ms },
+            due_ms := now_ms, created_at_ms := now_ms } ShopError.jobError with
       | .added _ => pure true
       | .already _ => DbM.abort (.chargeTaken order)
     else pure false
 
 /-- Place an order under `key`, rejecting reuse of `key` with a different `(order, amount)`. -/
 def placeOrder (key : String) (order amount : Int64) : ShopTxn Reply := do
-  let added ← placed.onceM ShopDb.placedRef key (placeHash order amount)
+  let added ← placed.onceM key (placeHash order amount)
     (do let now_ms ← DbM.nowMs; addOrder now_ms order amount)
     (.keyPayloadMismatch key)
   return if added then .placed else .refused

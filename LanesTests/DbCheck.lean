@@ -18,7 +18,7 @@ lanes_data structure CounterRow where
   table counters key name
 
 lanes_data schema CounterDb where
-  counters : String => CounterRow := counters
+  counters : Rows counters
 
 deriving instance Hashable for CounterDb
 

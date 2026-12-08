@@ -24,9 +24,9 @@ open Lanes Lanes.Db Lanes.Find LanesTests.Oracle.Service.Typed
 def notes : Table :=
   { name := "lanes_notes", key := 1, columns := [{ name := "id", ty := .int }, { name := "body", ty := .text }] }
 
-def jobs : Jobs.Queue String := { name := "lanes_mig_jobs", payload := Jobs.Payload.text }
+def jobsTable : Table := Jobs.JobRow.table "lanes_mig_jobs"
 
-def jobsBeforeRuns : Table := { jobs.table with columns := Jobs.columns.dropLast }
+def jobsBeforeRuns : Table := { jobsTable with columns := Jobs.columns.dropLast }
 
 def tags : Table :=
   { name := "lanes_tags", key := 1, columns := [{ name := "id", ty := .int }, { name := "label", ty := .text }] }
@@ -54,7 +54,7 @@ def cases : List Case :=
     { name := "runs added to a jobs table", before := [jobsBeforeRuns]
       migration := .addColumn "runs" jobsBeforeRuns { name := "runs", ty := .int } (.int 0)
       sql := "ALTER TABLE lanes_mig_jobs ADD COLUMN runs bigint NOT NULL DEFAULT 0;\n"
-      only := [(jobs.name, [("work", [.text "w"]), ("due_ms", [.int 5]), ("status", [.int 0, .int 2]),
+      only := [(jobsTable.name, [("work", [.text "w"]), ("due_ms", [.int 5]), ("status", [.int 0, .int 2]),
         ("attempts", [.int 1]), ("lease", [.int 0]), ("every_ms", [.int 0]), ("note", [.text ""]),
         ("created_at_ms", [.int 0])])]
       rows_max := 2 },

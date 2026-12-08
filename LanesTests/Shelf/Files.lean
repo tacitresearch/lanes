@@ -30,7 +30,7 @@ lanes_data structure Upload where
   table uploads key owner, id
 
 lanes_data schema ShelfDb where
-  uploads : (String × Int64) => Upload := uploads
+  uploads : Rows uploads
 
 instance : Hashable ShelfDb where
   hash db := hash db.uploads

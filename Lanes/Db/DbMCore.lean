@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Std.Async
+public import Lanes.Data.Int64
 public import Lanes.Data.Moment
 public import Lanes.Db.Retry
 public import Lanes.Db.Columns
@@ -620,6 +621,9 @@ structure TableCodec.Represents {K V : Type} (c : TableCodec K V) (m : TableMap 
   keysMatch : ∀ kv ∈ m.entries, kv.1 = c.keyOf kv.2
   rowsPerm : (raw.rows c.table.name).Perm (m.entries.map fun kv => c.toRow kv.2)
 
+/-- The typed table contents (`TableMap K V`) of a table described by `TableCodec K V`. -/
+abbrev Rows {K V : Type} (_ : TableCodec K V) : Type := TableMap K V
+
 structure ReadSpec (Db β : Type) where
   sql : SqlOp
   decode : SqlResult → Except String β
@@ -752,6 +756,9 @@ def liftQuery {Db E α : Type} [Tables Db] : QueryM Db E α → TxnM Db E α
   | .bothK _ l r k =>
     (liftQuery l).bind fun a => (liftQuery r).bind fun b => liftQuery (k (a, b))
 
+instance {Db E : Type} [Tables Db] : MonadLift (QueryM Db E) (TxnM Db E) :=
+  ⟨DbM.liftQuery⟩
+
 /-- Read the current `Moment` (wall time and trace seed) in either `QueryM` or `TxnM`. -/
 def getMoment {eff : Effect} {Db E : Type} [Tables Db] : DbM eff Db E Moment :=
   .moment .pure
@@ -772,6 +779,11 @@ Statically restricted to `QueryM` so writes can never race with pipelined reads;
 def both {Db E α β : Type} [Tables Db] (left : QueryM Db E α) (right : QueryM Db E β) :
     QueryM Db E (α × β) :=
   .bothK rfl left right .pure
+
+/-- Applicative pipelining of three read-only queries in one round trip. -/
+def both3 {Db E α β γ : Type} [Tables Db] (a : QueryM Db E α) (b : QueryM Db E β)
+    (c : QueryM Db E γ) : QueryM Db E (α × β × γ) :=
+  .bothK rfl a (.bothK rfl b c .pure) .pure
 
 /-! ### Deterministic semantics (`run`) and pure SQL execution (`runViaSql`) -/
 

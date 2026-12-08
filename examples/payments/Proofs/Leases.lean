@@ -11,9 +11,9 @@ namespace Shop
 open Lanes Lanes.Db Lanes.Db.Jobs Lanes.Check
 
 /-- The charges table has no unique index but its key. -/
-theorem charges_keyIndexed : Queue.KeyIndexed ShopDb.chargesRef := by
+theorem charges_keyIndexed : Queue.KeyIndexed charges := by
   intro m v
-  simp only [TableRef.clashes, Table.clashes, ShopDb.chargesRef, JobRow.tableCodec,
+  simp only [charges_ref, TableRef.clashes, Table.clashes, ShopDb.chargesRef, JobRow.tableCodec,
     JobRow.table, byKey, byDue, List.any_map, Table.keyOf, JobRow.toRow, Index.project,
     List.any_cons, List.any_nil, Bool.true_and, Bool.false_and, Bool.or_false]
   congr 1; funext kv
@@ -51,21 +51,22 @@ theorem addOrder_grew (now_ms order amount : Int64) (m : Moment) (db : ShopDb) :
     unfold Queue.enqueueWithIdM
     dsimp only
     split
-    · rw [DbM.bind_eq, DbM.wp_bind, TableRef.wp_insert, ShopDb.chargesRef_getMap, ShopDb.chargesRef_setMap]
+    · rw [DbM.bind_eq, DbM.wp_bind, TableRef.wp_insert]
+      simp only [charges_ref, ShopDb.chargesRef_getMap, ShopDb.chargesRef_setMap]
       let jNew : Job Charge :=
         { id := order, key := chargeKey order, work := { order, amount, placed_ms := now_ms }
           due_ms := now_ms, status := .pending, attempts := 0, lease := 0, every_ms := 0
           created_at_ms := now_ms }
       have hkeyCh : ShopDb.chargesRef.codec.keyOf (charges.encodeJobRow jNew) = order := rfl
-      split
-      · simp only [Bool.false_eq_true, ↓reduceIte]
+      by_cases hcl : ShopDb.chargesRef.clashes db.charges (charges.encodeJobRow jNew) = true
+      · simp only [jNew] at hcl
+        simp only [hcl, ↓reduceIte, Bool.false_eq_true]
         rw [DbM.bind_eq, DbM.wp_bind, TableRef.wp_scanWhere]
         cases (TableMap.scanInOrder _ _ _ 1) with
         | nil => dsimp only; rw [DbM.wp_abort]; trivial
         | cons _ _ => dsimp only; rw [DbM.pure_eq, DbM.wp_pure]; dsimp only; rw [DbM.wp_abort]; trivial
-      · next hnoclash =>
-        dsimp only
-        rw [hkeyCh]
+      · simp only [jNew] at hcl hkeyCh
+        simp only [hcl, Bool.false_eq_true, ↓reduceIte, hkeyCh]
         by_cases hcon : db.charges.contains order = true
         · simp only [TableMap.insert, hcon, Bool.false_eq_true, ↓reduceIte]
           rw [DbM.bind_eq, DbM.wp_bind, TableRef.wp_scanWhere]
@@ -80,14 +81,14 @@ theorem addOrder_grew (now_ms order amount : Int64) (m : Moment) (db : ShopDb) :
             cases hg : db.charges.get order with
             | none => rfl
             | some _ => simp [TableMap.contains, hg] at hcon
-          exact .inr ⟨jNew, rfl, rfl, hnone, by simpa using hnoclash, rfl⟩
+          exact .inr ⟨jNew, rfl, rfl, hnone, by simpa using hcl, rfl⟩
     · rw [DbM.wp_abort]; trivial
 
 theorem placeOrder_grew (key : String) (order amount : Int64) (m : Moment) (db : ShopDb) :
     (placeOrder key order amount).wp (fun _ db' => Grew db db') m db := by
   unfold placeOrder Keys.onceM Keys.checkM Keys.recordM
   rw [DbM.bind_eq, DbM.wp_bind, DbM.bind_eq, DbM.wp_bind, DbM.bind_eq, DbM.wp_bind,
-    TableRef.wp_get, ShopDb.placedRef_getMap]
+    TableRef.wp_get, placed_ref, ShopDb.placedRef_getMap]
   cases hget : db.placed.get key with
   | some entry =>
     dsimp only
@@ -204,17 +205,17 @@ end Grew
 theorem charges_clash {m : TableMap Int64 JobRow} {k : Int64} {u v : JobRow}
     (hget : m.get k = some u) (hid : u.id ≠ v.id) (hkey : u.key = v.key) :
     ShopDb.chargesRef.clashes m v = true := by
-  rw [charges_keyIndexed]
+  rw [← charges_ref, charges_keyIndexed]
   exact List.any_eq_true.mpr ⟨(k, u), (TableMap.get_some_iff_mem _ _ _).mp hget, by simp [hid, hkey]⟩
 
 /-- What `Grew` keeps of the charges' leases: the ids, the keys apart, no lease negative and
 none taken back. -/
-theorem Grew.leases {db db' : ShopDb} (h : Grew db db') (hwell : Queue.IdWell ShopDb.chargesRef db)
-    (hnc : Queue.KeyNoClashM ShopDb.chargesRef db) (hnn : Queue.LeaseNonNegM ShopDb.chargesRef db) :
-    Queue.IdWell ShopDb.chargesRef db' ∧ Queue.KeyNoClashM ShopDb.chargesRef db' ∧
-      Queue.LeaseNonNegM ShopDb.chargesRef db' ∧ Queue.LeaseMonoM ShopDb.chargesRef db db' := by
+theorem Grew.leases {db db' : ShopDb} (h : Grew db db') (hwell : Queue.IdWell charges db)
+    (hnc : Queue.KeyNoClashM charges db) (hnn : Queue.LeaseNonNegM charges db) :
+    Queue.IdWell charges db' ∧ Queue.KeyNoClashM charges db' ∧
+      Queue.LeaseNonNegM charges db' ∧ Queue.LeaseMonoM charges db db' := by
   simp only [Queue.IdWell, Queue.KeyNoClashM, Queue.LeaseNonNegM, Queue.LeaseMonoM,
-    ShopDb.chargesRef_getMap] at hwell hnc hnn ⊢
+    charges_ref, ShopDb.chargesRef_getMap] at hwell hnc hnn ⊢
   refine ⟨fun id raw hget => ?_, fun id raw r' hget hid hkey => ?_, fun id raw hget => ?_,
     fun id raw hget => ⟨raw, h.get hget, Int.le_refl _⟩⟩
   · rcases h.row hget with hold | ⟨j, -, -, hj, rfl, -, -⟩
@@ -222,7 +223,7 @@ theorem Grew.leases {db db' : ShopDb} (h : Grew db db') (hwell : Queue.IdWell Sh
     · exact hj
   · rw [Bool.eq_false_iff]
     intro hany
-    rw [charges_keyIndexed] at hany
+    rw [← charges_ref, charges_keyIndexed] at hany
     obtain ⟨⟨k, u⟩, hmem, hp⟩ := List.any_eq_true.mp hany
     simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, beq_iff_eq] at hp
     have hu := (TableMap.get_some_iff_mem _ _ _).mpr hmem
@@ -255,21 +256,21 @@ theorem Grew.leases {db db' : ShopDb} (h : Grew db db') (hwell : Queue.IdWell Sh
 
 /-- A command a request issues keeps the charges' ids, their keys apart and every lease. -/
 theorem request_leaseKeeps {β : Type} {t : ShopTxn β} (h : IsRequest t) :
-    Queue.LeaseKeepsM ShopDb.chargesRef t := fun m ids i db a db' i' hwell hnc hnn hrun =>
+    Queue.LeaseKeepsM charges t := fun m ids i db a db' i' hwell hnc hnn hrun =>
   (DbM.wp_sound _ _ m db (request_grew h m db) ids i a db' i' hrun).leases hwell hnc hnn
 
 /-- A command a request issues keeps every job of the charges table, and records none done. -/
 theorem request_keeps {β : Type} {t : ShopTxn β} (h : IsRequest t) :
-    charges.KeepsM ShopDb.chargesRef t ∧ charges.KeepsDoneM ShopDb.chargesRef t := by
+    charges.KeepsM t ∧ charges.KeepsDoneM t := by
   refine ⟨fun m ids i db a db' i' hwell hrun => ?_, fun m ids i db a db' i' hrun j' hj' => ?_⟩
   · have hgrew := DbM.wp_sound _ _ m db (request_grew h m db) ids i a db' i' hrun
-    simp only [Queue.IdWell, Queue.HasM, ShopDb.chargesRef_getMap] at hwell ⊢
+    simp only [Queue.IdWell, Queue.HasM, charges_ref, ShopDb.chargesRef_getMap] at hwell ⊢
     refine ⟨fun id raw hget => ?_, fun run w ⟨raw, j, hget, hrest⟩ => ⟨raw, j, hgrew.get hget, hrest⟩⟩
     rcases hgrew.row hget with hold | ⟨j, -, -, hj, rfl, -, -⟩
     · exact hwell id raw hold
     · exact hj
   · have hgrew := DbM.wp_sound _ _ m db (request_grew h m db) ids i a db' i' hrun
-    simp only [Queue.DoneM, ShopDb.chargesRef_getMap] at hj' ⊢
+    simp only [Queue.DoneM, charges_ref, ShopDb.chargesRef_getMap] at hj' ⊢
     obtain ⟨id, raw, hget, hdec, hdone⟩ := hj'
     rcases hgrew.row hget with hold | ⟨j, hpending, -, -, rfl, -, -⟩
     · exact ⟨j', ⟨id, raw, hold, hdec, hdone⟩, rfl⟩
@@ -279,8 +280,8 @@ theorem request_keeps {β : Type} {t : ShopTxn β} (h : IsRequest t) :
 
 /-- Recording a charge finished keeps every lease and records no job done. -/
 theorem onChargeFinished_leases (config : Config) (j : Job Charge) (v : Jobs.Verdict) :
-    Queue.LeaseKeepsM ShopDb.chargesRef (onChargeFinished config j v) ∧
-      charges.KeepsDoneM ShopDb.chargesRef (onChargeFinished config j v) := by
+    Queue.LeaseKeepsM charges (onChargeFinished config j v) ∧
+      charges.KeepsDoneM (onChargeFinished config j v) := by
   have hsame : ∀ m ids i db a db' i',
       (onChargeFinished config j v).run m ids i db = .ok (a, db', i') → Grew db db' :=
     fun m ids i db a db' i' hrun =>
@@ -289,11 +290,11 @@ theorem onChargeFinished_leases (config : Config) (j : Job Charge) (v : Jobs.Ver
     (hsame m ids i db a db' i' hrun).leases hwell hnc hnn, fun m ids i db a db' i' hrun j' hj' => ?_⟩
   have h : db'.charges = db.charges :=
     DbM.wp_sound _ _ m db (onChargeFinished_charges config j v m db) ids i a db' i' hrun
-  simp only [Queue.DoneM, ShopDb.chargesRef_getMap, h] at hj' ⊢
+  simp only [Queue.DoneM, charges_ref, ShopDb.chargesRef_getMap, h] at hj' ⊢
   exact ⟨j', hj', rfl⟩
 
-theorem charges_empty (id : Int64) : (ShopDb.chargesRef.getMap ShopDb.empty).get id = none := by
-  simp [ShopDb.chargesRef_getMap, ShopDb.empty, EmptyCollection.emptyCollection, TableMap.get_empty]
+theorem charges_empty (id : Int64) : (charges.ref.getMap ShopDb.empty).get id = none := by
+  simp [charges_ref, ShopDb.chargesRef_getMap, ShopDb.empty, EmptyCollection.emptyCollection, TableMap.get_empty]
 
 /-- The payment service records each answer the shop's `classify` reads as `ok`: a payment made,
 never a repeat refused. -/
@@ -325,10 +326,10 @@ what a request issues (an order placed, a webhook), by runs whose leases stay wi
 whatever crashes, fails, is not answered or commits late. -/
 theorem charges_oneLease :
     ((Service.model (service config front workers answers todo events faults maxDeliveries
-      idleRounds tasks_max)).constrainedSpec fun s => Lease.fits ShopDb.chargesRef s.db).Invariant fun s =>
-      Lease.OneLease (Lease.World.view charges ShopDb.chargesRef s) = true ∧
-        Lease.LeasesApart (Lease.World.view charges ShopDb.chargesRef s) = true :=
-  Lease.oneLease (fun _ => rfl) charges_keyIndexed.clash_same
+      idleRounds tasks_max)).constrainedSpec fun s => Lease.fits charges s.db).Invariant fun s =>
+      Lease.OneLease (Lease.World.view charges s) = true ∧
+        Lease.LeasesApart (Lease.World.view charges s) = true :=
+  Lease.oneLease (Queue.KeyIndexed.clash_same charges charges_keyIndexed)
     (fun id raw h => by rw [charges_empty] at h; cases h)
     (fun id raw _ h => by rw [charges_empty] at h; cases h)
     (fun id raw h => by rw [charges_empty] at h; cases h)
@@ -343,8 +344,8 @@ run of every charge done, also when the finish was not answered and commits late
 theorem charges_doneAnswered :
     (Service.model (service config front workers answers todo events faults maxDeliveries
       idleRounds tasks_max)).toSpec.Invariant fun s =>
-      Lease.DoneAnswered (Lease.World.view charges ShopDb.chargesRef s) = true :=
-  Lease.doneAnswered (fun _ => rfl) (fun id raw h => by rw [charges_empty] at h; cases h)
+      Lease.DoneAnswered (Lease.World.view charges s) = true :=
+  Lease.doneAnswered (fun id raw h => by rw [charges_empty] at h; cases h)
     (fun j ⟨id, raw, h, _⟩ => by rw [charges_empty] at h; cases h)
     (stripe_records config maxDeliveries)
     (fun f => (hfront f).imp fun _ h => request_keeps h) (onChargeFinished_keeps config)

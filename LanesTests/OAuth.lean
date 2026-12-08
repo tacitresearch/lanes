@@ -626,7 +626,7 @@ lanes_data structure OAuthDummyRow where
   table oauth_dummy key id
 
 lanes_data schema OAuthDummyDb where
-  dummy : Int64 => OAuthDummyRow := oauth_dummy
+  dummy : Rows oauth_dummy
 
 inductive OAuthExt : Type → Type where
   | begin (name : String) : OAuthExt Http.Response

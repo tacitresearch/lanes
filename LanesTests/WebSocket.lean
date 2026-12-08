@@ -535,7 +535,7 @@ lanes_data structure WsHitRow where
   table hits key id
 
 lanes_data schema WsHitDb where
-  hits : Int64 => WsHitRow := hits
+  hits : Rows hits
 
 def wsHitRead : Db.QueryM WsHitDb String Int64 := do
   return (← WsHitDb.hitsRef.get 1).map (·.n) |>.getD 0

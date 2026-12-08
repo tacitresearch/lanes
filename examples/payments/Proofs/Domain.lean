@@ -119,7 +119,7 @@ theorem placeOrder_idempotent (key : String) (order amount : Int64)
     (placeOrder key order amount).run m' ids' i₂ db' = .ok (r, db', i₂) := by
   unfold placeOrder at h ⊢
   rw [DbM.bind_eq, dbm_run_bind] at h ⊢
-  cases h1 : (placed.onceM ShopDb.placedRef key (placeHash order amount)
+  cases h1 : (placed.onceM key (placeHash order amount)
       (do let now_ms ← DbM.nowMs; addOrder now_ms order amount)
       (.keyPayloadMismatch key)).run m ids i db with
   | error e => simp [h1] at h
@@ -127,7 +127,7 @@ theorem placeOrder_idempotent (key : String) (order amount : Int64)
     rcases res with ⟨added, db₁, i₁⟩
     simp only [h1, DbM.pure_eq, DbM.run, Except.ok.injEq, Prod.mk.injEq] at h
     obtain ⟨rfl, rfl, rfl⟩ := h
-    have hrep := placed.onceM_replay ShopDb.placedRef (fun _ => rfl) key (placeHash order amount)
+    have hrep := placed.onceM_replay key (placeHash order amount)
       (do let now_ms ← DbM.nowMs; addOrder now_ms order amount)
       (do let now_ms ← DbM.nowMs; addOrder now_ms order amount)
       (ShopError.keyPayloadMismatch key) (ShopError.keyPayloadMismatch key) m m' ids ids' i i₁ i₂ h1
@@ -142,7 +142,7 @@ theorem placeOrder_payload_mismatch (key : String) (order amount order' amount' 
     (placeOrder key order' amount').run m' ids' i₂ db' = .error (.keyPayloadMismatch key) := by
   unfold placeOrder at h ⊢
   rw [DbM.bind_eq, dbm_run_bind] at h ⊢
-  cases h1 : (placed.onceM ShopDb.placedRef key (placeHash order amount)
+  cases h1 : (placed.onceM key (placeHash order amount)
       (do let now_ms ← DbM.nowMs; addOrder now_ms order amount)
       (.keyPayloadMismatch key)).run m ids i db with
   | error e => simp [h1] at h
@@ -150,7 +150,7 @@ theorem placeOrder_payload_mismatch (key : String) (order amount order' amount' 
     rcases res with ⟨added, db₁, i₁⟩
     simp only [h1, DbM.pure_eq, DbM.run, Except.ok.injEq, Prod.mk.injEq] at h
     obtain ⟨rfl, rfl, rfl⟩ := h
-    have hmis := placed.onceM_mismatch ShopDb.placedRef (fun _ => rfl) key
+    have hmis := placed.onceM_mismatch key
       (placeHash order amount) (placeHash order' amount') hne
       (do let now_ms ← DbM.nowMs; addOrder now_ms order amount)
       (do let now_ms ← DbM.nowMs; addOrder now_ms order' amount')
@@ -171,9 +171,9 @@ theorem onChargeFinished_atomic (config : Config) (id lease now_ms : Int64) (v :
     (habort : (onChargeFinished config j v).run m ids i
       { db with charges := (db.charges.update id (fun _ => charges.encodeJobRow (config.jobs.finished now_ms j v))).2 } =
       .error e) :
-    (charges.finishWithM ShopDb.chargesRef config.jobs (onChargeFinished config) id lease now_ms v).run m ids i db =
+    (charges.finishWithM config.jobs (onChargeFinished config) id lease now_ms v).run m ids i db =
       .error e :=
-  charges.finishWithM_abort ShopDb.chargesRef (fun _ => rfl) config.jobs (onChargeFinished config)
+  charges.finishWithM_abort config.jobs (onChargeFinished config)
     id lease now_ms v m ids i db hget hdec hmatch hid hadmit hclash habort
 
 end Shop

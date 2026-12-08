@@ -65,14 +65,14 @@ lanes_data structure Counter where
   table counters key name
 
 lanes_data schema RookeryDb where
-  members : String => Member := members
-  posts : (String × Int64) => Post := posts
-  follows : (String × String) => Follow := follows
-  windows : String => Window := windows
-  counters : String => Counter := counters
-  apiKeys : String => Keys.KeyEntry := (Keys.KeyEntry.tableCodec "api_keys")
-  failures : String => Auth.Rows.AttemptsRow := (Auth.Rows.Failures.tableCodec {})
-  sessions : Int64 => Auth.Rows.SessionRow := (Auth.Rows.Sessions.tableCodec {})
+  members : Rows members
+  posts : Rows posts
+  follows : Rows follows
+  windows : Rows windows
+  counters : Rows counters
+  apiKeys : Rows (Keys.KeyEntry.tableCodec "api_keys")
+  failures : Rows (Auth.Rows.Failures.tableCodec {})
+  sessions : Rows (Auth.Rows.Sessions.tableCodec {})
 
 def postgresMigrations : List (String × String) :=
   [("0001_rookery.sql", RookeryDb.postgresDdl (sequences := [("lanes_ids", 1024)]))]
@@ -88,9 +88,11 @@ def liveTables : List String :=
 /-- A bot's reply as `api_keys` remembers it: a code and a post's id. -/
 abbrev Remembered := Int64 × Int64
 
-def apiKeysCodec : Keys Remembered :=
-  { name := "api_keys"
+def apiKeysCodec : Keys RookeryDb Remembered :=
+  { ref := RookeryDb.apiKeysRef
     payload := .pair .int64 .int64 Jobs.Payload.int64_colon }
+
+@[simp] theorem apiKeysCodec_ref : apiKeysCodec.ref = RookeryDb.apiKeysRef := rfl
 
 /-- Key of an account's API change numbered `seq`. -/
 def keyOf (n : String) (seq : Int64) : String :=
@@ -374,7 +376,7 @@ def webActTxn (at_s : Int64) (n : String) (sid : Int64) (op : Action) :
 action under that `seq` aborts `.reusedSeq`. -/
 def apiChangeTxn (at_s : Int64) (n : String) (m : Member) (seq : Int64) (op : Action) :
     RookeryTxn ActReply := do
-  let remembered ← apiKeysCodec.onceM RookeryDb.apiKeysRef (keyOf n seq) op.text (do
+  let remembered ← apiKeysCodec.onceM (keyOf n seq) op.text (do
     let reply ← actTxn config at_s n op
     if m.lastSeq < seq then
       discard <| RookeryDb.apiKeysRef.delete (keyOf n m.lastSeq)

@@ -84,13 +84,13 @@ lanes_data structure Mark where
     unique index byCode on code
 
 lanes_data schema PgStoreDb where
-  tallies : String => Tally := tallies
-  modes : String => Mode := modes
-  blobs : String => Blob := blobs
-  marks : Int64 => Mark := marks
+  tallies : Rows tallies
+  modes : Rows modes
+  blobs : Rows blobs
+  marks : Rows marks
 
 lanes_data schema MissingDb where
-  missing : String => Missing := missingTallies
+  missing : Rows missingTallies
 
 /-- `a` set to one more than `b`. -/
 def followTxn : TxnM PgStoreDb String Int64 := do
@@ -278,8 +278,8 @@ lanes_data structure WidgetCode where
     unique index byCode on code
 
 lanes_data schema WidgetDb where
-  widgets : Int64 => Widget := widgets
-  codes : Int64 => WidgetCode := widget_codes
+  widgets : Rows widgets
+  codes : Rows widget_codes
 
 inductive WidgetErr where
   | rejected (code : Nat)

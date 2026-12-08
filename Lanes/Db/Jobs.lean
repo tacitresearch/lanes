@@ -407,12 +407,6 @@ end Config
 
 /-! ## The table -/
 
-/-- A jobs table: its name, and how its work is written. -/
-structure Queue (W : Type) where
-  /-- A PostgreSQL identifier of at most 56 bytes, so that its indexes' names are too. -/
-  name : String
-  payload : Payload W
-
 /-- The key is unique: a second job under one key is refused by the index itself. -/
 def byKey : Index := { name := "by_key", columns := [1], unique := true }
 
@@ -424,14 +418,6 @@ def columns : List Column :=
    { name := "due_ms", ty := .int }, { name := "status", ty := .int }, { name := "attempts", ty := .int },
    { name := "lease", ty := .int }, { name := "every_ms", ty := .int }, { name := "note", ty := .text },
    { name := "created_at_ms", ty := .int }, { name := "runs", ty := .int }]
-
-namespace Queue
-
-variable {W : Type} (q : Queue W)
-
-def table : Table := { name := q.name, key := 1, columns, indexes := [byKey, byDue] }
-
-end Queue
 
 /-! ## Native `DbM` / `TableRef` API (single safe path with poison-pill isolation & clamping) -/
 
@@ -486,9 +472,8 @@ def tableCodec (name : String) : TableCodec Int64 JobRow where
   encodeKey_decodeKey {r k} h := by cases r with | nil => cases h | cons v rs => cases v <;> cases rs <;> simp_all
   encodeKey_keyOf _ := rfl
 
-/-- `t` stores a job's key, due time and status in columns 1, 3 and 4, where the queue's filters
-read them. -/
-structure Layout {K : Type} (t : TableCodec K JobRow) : Prop where
+/-- `t` stores a job's key, due time, and status in columns 1, 3, and 4, and keys rows by `r.id`. -/
+structure Layout (t : TableCodec Int64 JobRow) : Prop where
   keyGet : ∀ r, (t.toRow r).getD 1 .null = .text r.key
   keySet : ∀ r k, (t.toRow r).set 1 (.text k) = t.toRow { r with key := k }
   keyValid : 1 < t.table.columns.length
@@ -498,28 +483,59 @@ structure Layout {K : Type} (t : TableCodec K JobRow) : Prop where
   statusGet : ∀ r, (t.toRow r).getD 4 .null = .int r.status
   statusSet : ∀ r s, (t.toRow r).set 4 (.int s) = t.toRow { r with status := s }
   statusValid : 4 < t.table.columns.length
+  keyOf_eq : ∀ r, t.keyOf r = r.id
 
-/-- Proves a `Layout` of a concrete table. -/
+theorem tableCodec_layout (name : String) : Layout (tableCodec name) where
+  keyGet _ := rfl
+  keySet _ _ := rfl
+  keyValid := by simp [tableCodec, table, columns]
+  dueGet _ := rfl
+  dueSet _ _ := rfl
+  dueValid := by simp [tableCodec, table, columns]
+  statusGet _ := rfl
+  statusSet _ _ := rfl
+  statusValid := by simp [tableCodec, table, columns]
+  keyOf_eq _ := rfl
+
+/-- Proves a `Layout` of a concrete or symbolic `JobRow.tableCodec` table. -/
 macro "job_layout" : tactic =>
-  `(tactic| constructor <;> first | decide | (intros; rfl))
+  `(tactic| first | exact Lanes.Db.Jobs.JobRow.tableCodec_layout _ | (constructor <;> first | decide | (intros; rfl)))
 
-def colKey {K : Type} {t : TableCodec K JobRow} (layout : Layout t) : ColOf t String :=
+def colKey {t : TableCodec Int64 JobRow} (layout : Layout t) : ColOf t String :=
   ColOf.of t 1 "key" (·.key) (fun r k => { r with key := k })
     layout.keyGet layout.keySet layout.keyValid
 
-def colDueMs {K : Type} {t : TableCodec K JobRow} (layout : Layout t) : ColOf t Int64 :=
+def colDueMs {t : TableCodec Int64 JobRow} (layout : Layout t) : ColOf t Int64 :=
   ColOf.of t 3 "due_ms" (·.due_ms) (fun r d => { r with due_ms := d })
     layout.dueGet layout.dueSet layout.dueValid
 
-def colStatus {K : Type} {t : TableCodec K JobRow} (layout : Layout t) : ColOf t Int64 :=
+def colStatus {t : TableCodec Int64 JobRow} (layout : Layout t) : ColOf t Int64 :=
   ColOf.of t 4 "status" (·.status) (fun r s => { r with status := s })
     layout.statusGet layout.statusSet layout.statusValid
 
 end JobRow
 
+/-- A jobs table bound to its `TableRef` and payload codec, with its column layout proved once. -/
+structure Queue (Db W : Type) [Tables Db] where
+  ref : TableRef Db Int64 JobRow
+  payload : Payload W
+  layout : JobRow.Layout ref.codec := by job_layout
+
+/-- Options for `Queue.enqueueWithIdM`. -/
+structure EnqueueSpec (W : Type) where
+  id : Int64
+  key : String
+  work : W
+  due_ms : Int64
+  every_ms : Int64 := 0
+  created_at_ms : Int64 := 0
+
 namespace Queue
 
-variable {W : Type} (q : Queue W)
+variable {Db W : Type} [Tables Db] (q : Queue Db W)
+
+abbrev name : String := q.ref.name
+abbrev table : Table := q.ref.table
 
 def encodeJobRow (j : Job W) : JobRow where
   id := j.id
@@ -565,19 +581,17 @@ private def maxEnqueuedRowBytes : Nat := Table.rowBytes_max - noteHeadroom_bytes
 
 /-- Enqueue a job with an explicit `id` inside `TxnM`, reserving `noteHeadroom_bytes` below
 `Table.rowBytes_max` and deduplicating on the unique `key`. -/
-def enqueueWithIdM {Db E : Type} [Tables Db] (ref : TableRef Db Int64 JobRow)
-    (id : Int64) (key : String) (work : W) (due_ms : Int64)
-    (every_ms : Int64 := 0) (created_at_ms : Int64 := 0)
-    (onErr : String → E)
-    (layout : JobRow.Layout ref.codec := by job_layout) :
+def enqueueWithIdM {E : Type} (spec : EnqueueSpec W) (onErr : String → E) :
     TxnM Db E Enqueued := do
   let job : Job W :=
-    { id, key, work, due_ms, status := .pending, attempts := 0, lease := 0, every_ms, created_at_ms }
+    { id := spec.id, key := spec.key, work := spec.work, due_ms := spec.due_ms,
+      status := .pending, attempts := 0, lease := 0,
+      every_ms := spec.every_ms, created_at_ms := spec.created_at_ms }
   if q.fitsHeadroom job then
-    if ← ref.insert (q.encodeJobRow job) then
-      pure (.added id)
+    if ← q.ref.insert (q.encodeJobRow job) then
+      pure (.added spec.id)
     else
-      match ← ref.scanWhere ((JobRow.colKey layout).eq key) .pk 1 with
+      match ← q.ref.scanWhere ((JobRow.colKey q.layout).eq spec.key) .pk 1 with
       | r :: _ => pure (.already r.id)
       | [] => .abort (onErr "the job's id is taken")
   else
@@ -585,32 +599,27 @@ def enqueueWithIdM {Db E : Type} [Tables Db] (ref : TableRef Db Int64 JobRow)
 
 /-- Enqueue a job allocating a fresh `id` via `DbM.freshId` and stamping `created_at_ms` from
 `DbM.nowMs`. -/
-def enqueueM {Db : Type} [Tables Db] (ref : TableRef Db Int64 JobRow)
-    (key : String) (work : W) (due_ms : Int64) (every_ms : Int64 := 0)
-    (layout : JobRow.Layout ref.codec := by job_layout) :
+def enqueueM (key : String) (work : W) (due_ms : Int64) (every_ms : Int64 := 0) :
     TxnM Db String Enqueued := do
-  let jobId ← DbM.freshId
-  let now_ms ← DbM.nowMs
-  q.enqueueWithIdM ref jobId key work due_ms every_ms now_ms (fun s => s) layout
+  let id ← DbM.freshId
+  let created_at_ms ← DbM.nowMs
+  q.enqueueWithIdM { id, key, work, due_ms, every_ms, created_at_ms } (fun s => s)
 
 /-- Read-only query listing up to `limit` pending job ids due by `now_ms`, earliest first.
 Because `JobRow` keeps `work` as raw text, unreadable poison-pill rows never block listing. -/
-def listDueM {Db E : Type} [Tables Db] {eff : Effect} (_q : Queue W) (ref : TableRef Db Int64 JobRow)
-    (now_ms : Int64) (limit : Nat)
-    (layout : JobRow.Layout ref.codec := by job_layout) :
+def listDueM {E : Type} {eff : Effect} (now_ms : Int64) (limit : Nat) :
     DbM eff Db E (List Int64) := do
-  let colDue := JobRow.colDueMs layout
-  let colSt := JobRow.colStatus layout
-  let rows ← ref.scanWhere ((colSt.eq Status.pending.code).and (colDue.le now_ms))
+  let colDue := JobRow.colDueMs q.layout
+  let colSt := JobRow.colStatus q.layout
+  let rows ← q.ref.scanWhere ((colSt.eq Status.pending.code).and (colDue.le now_ms))
     colDue.asc (min limit Scan.limit_max)
   return rows.map (·.id)
 
 /-- Single safe `DbM` claim: uses saturating `Int64` lease arithmetic (`claimed`), dead-letters
 unreadable poison-pill rows as `.failed` instead of aborting or starving the queue, and falls back
 to an empty note if a legacy row is near `Table.rowBytes_max`. -/
-def claimM {Db E : Type} [Tables Db] (ref : TableRef Db Int64 JobRow) (cfg : Config)
-    (id now_ms : Int64) : TxnM Db E (Option (Job W)) := do
-  match ← ref.get id with
+def claimM {E : Type} (cfg : Config) (id now_ms : Int64) : TxnM Db E (Option (Job W)) := do
+  match ← q.ref.get id with
   | none => pure none
   | some raw =>
     match q.decodeJobRow raw with
@@ -619,13 +628,13 @@ def claimM {Db E : Type} [Tables Db] (ref : TableRef Db Int64 JobRow) (cfg : Con
         let j' := cfg.claimed now_ms j
         let r' := q.encodeJobRow j'
         if q.table.admits (JobRow.toRow r') then
-          discard <| ref.replace r'
+          q.ref.replace_ r'
           pure (if j'.status = .pending then some j' else none)
         else
           let j'' := { j' with note := "" }
           let r'' := q.encodeJobRow j''
           if q.table.admits (JobRow.toRow r'') then
-            discard <| ref.replace r''
+            q.ref.replace_ r''
             pure (if j''.status = .pending then some j'' else none)
           else pure none
       else pure none
@@ -634,11 +643,11 @@ def claimM {Db E : Type} [Tables Db] (ref : TableRef Db Int64 JobRow) (cfg : Con
         let dl := { raw with status := Status.failed.code, lease := raw.lease + 1,
                              note := cfg.clean "unreadable job payload" }
         if q.table.admits (JobRow.toRow dl) then
-          discard <| ref.replace dl
+          q.ref.replace_ dl
         else
           let dlBare := { dl with note := "" }
           if q.table.admits (JobRow.toRow dlBare) then
-            discard <| ref.replace dlBare
+            q.ref.replace_ dlBare
         pure none
       else pure none
 
@@ -646,10 +655,10 @@ def claimM {Db E : Type} [Tables Db] (ref : TableRef Db Int64 JobRow) (cfg : Con
 arithmetic (`finished`), isolates corrupt or oversize rows without aborting the batch, and
 runs `onFinish j v` atomically in the same `SERIALIZABLE` transaction (if `onFinish` aborts, the
 job row update rolls back too). -/
-def finishWithM {Db E : Type} [Tables Db] (ref : TableRef Db Int64 JobRow) (cfg : Config)
+def finishWithM {E : Type} (cfg : Config)
     (onFinish : Job W → Verdict → TxnM Db E Unit)
     (id lease now_ms : Int64) (v : Verdict) : TxnM Db E Bool := do
-  match ← ref.get id with
+  match ← q.ref.get id with
   | none => pure false
   | some raw =>
     match q.decodeJobRow raw with
@@ -665,7 +674,7 @@ def finishWithM {Db E : Type} [Tables Db] (ref : TableRef Db Int64 JobRow) (cfg 
             if q.table.admits (JobRow.toRow r'') then some r'' else none
         match chosen? with
         | some rf =>
-          let ok ← ref.replace rf
+          let ok ← q.ref.replace rf
           if ok then onFinish j v
           pure ok
         | none => pure false
@@ -673,30 +682,23 @@ def finishWithM {Db E : Type} [Tables Db] (ref : TableRef Db Int64 JobRow) (cfg 
 
 /-- Prune all terminal jobs (`.done`, `.failed`, `.cancelled`, including dead-lettered poison-pill
 rows) with `due_ms < cutoff_ms`, leaving every `.pending` job untouched. -/
-def pruneTerminalBeforeM {Db E : Type} [Tables Db] (_q : Queue W) (ref : TableRef Db Int64 JobRow)
-    (cutoff_ms : Int64)
-    (layout : JobRow.Layout ref.codec := by job_layout) :
-    TxnM Db E Nat :=
-  let colDue := JobRow.colDueMs layout
-  let colSt := JobRow.colStatus layout
-  ref.deleteWhereCount ((colSt.ne Status.pending.code).and (colDue.lt cutoff_ms))
+def pruneTerminalBeforeM {E : Type} (cutoff_ms : Int64) : TxnM Db E Nat :=
+  let colDue := JobRow.colDueMs q.layout
+  let colSt := JobRow.colStatus q.layout
+  q.ref.deleteWhereCount ((colSt.ne Status.pending.code).and (colDue.lt cutoff_ms))
 
 /-- Cancel the pending job under `key`, if any. -/
-def cancelM {Db E : Type} [Tables Db] (_q : Queue W) (ref : TableRef Db Int64 JobRow) (key : String)
-    (layout : JobRow.Layout ref.codec := by job_layout) :
-    TxnM Db E Bool := do
-  match ← ref.scanWhere ((JobRow.colKey layout).eq key) .pk 1 with
+def cancelM {E : Type} (key : String) : TxnM Db E Bool := do
+  match ← q.ref.scanWhere ((JobRow.colKey q.layout).eq key) .pk 1 with
   | r :: _ =>
     if r.status = Status.pending.code then
-      ref.replace { r with status := Status.cancelled.code, lease := r.lease + 1 }
+      q.ref.replace { r with status := Status.cancelled.code, lease := r.lease + 1 }
     else pure false
   | [] => pure false
 
 /-- Look up the job under `key`, if any. Works in both `QueryM` and `TxnM`. -/
-def findM {Db E : Type} [Tables Db] {eff : Effect} (ref : TableRef Db Int64 JobRow) (key : String)
-    (layout : JobRow.Layout ref.codec := by job_layout) :
-    DbM eff Db E (Option (Job W)) := do
-  match ← ref.scanWhere ((JobRow.colKey layout).eq key) .pk 1 with
+def findM {E : Type} {eff : Effect} (key : String) : DbM eff Db E (Option (Job W)) := do
+  match ← q.ref.scanWhere ((JobRow.colKey q.layout).eq key) .pk 1 with
   | r :: _ => pure (q.decodeJobRow r)
   | [] => pure none
 

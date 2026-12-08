@@ -33,7 +33,7 @@ lanes_data structure Count where
   table counts key name
 
 lanes_data schema CounterDb where
-  counts : String => Count := counts
+  counts : Rows counts
 
 def readCount : CounterQuery Count := do
   return (← CounterDb.countsRef.get counterName).getD { name := counterName, value := 0 }

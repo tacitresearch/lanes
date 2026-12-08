@@ -34,7 +34,8 @@ def jobsRef (name : String) : TableRef (JobsDb name) Int64 JobRow where
   rep_get _ _ h := h
   rep_set _ _ _ _ _ hm _ _ := hm
 
-theorem jobs_keyIndexed (name : String) : Queue.KeyIndexed (jobsRef name) := by
+theorem jobs_keyIndexed {W : Type} (name : String) (payload : Payload W) :
+    Queue.KeyIndexed ({ ref := jobsRef name, payload } : Queue (JobsDb name) W) := by
   intro m v
   simp only [TableRef.clashes, Table.clashes, jobsRef, JobRow.tableCodec,
     JobRow.table, byKey, byDue, List.any_map, Table.keyOf, JobRow.toRow, Index.project,

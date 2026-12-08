@@ -42,28 +42,25 @@ inductive Result (W : Type) where
 
 section Transactions
 
-variable {W Db E : Type} [Tables Db] (q : Queue W) (ref : TableRef Db Int64 JobRow) (cfg : Jobs.Config)
+variable {W Db E : Type} [Tables Db] (q : Queue Db W) (cfg : Jobs.Config)
 
 def claimEachM (now_ms : Int64) : List Int64 → TxnM Db E (List (Job W))
   | [] => pure []
   | id :: ids => do
-    let job ← q.claimM ref cfg id now_ms
+    let job ← q.claimM cfg id now_ms
     return job.toList ++ (← claimEachM now_ms ids)
 
 /-- Claim up to `limit` of the jobs due at the transaction's moment, earliest first. -/
-def claimDueM (limit : Nat)
-    (layout : JobRow.Layout ref.codec := by job_layout) :
-    TxnM Db E (List (Job W)) := do
+def claimDueM (limit : Nat) : TxnM Db E (List (Job W)) := do
   let now_ms ← DbM.nowMs
-  let ids ← q.listDueM ref now_ms (min limit cfg.batch_max)
-    layout
-  claimEachM q ref cfg now_ms ids
+  let ids ← q.listDueM now_ms (min limit cfg.batch_max)
+  claimEachM q cfg now_ms ids
 
 /-- Record `verdict` for the attempt `lease` of job `id` at the transaction's moment, with
 `onFinish` in the same transaction. -/
 def finishM (onFinish : Job W → Verdict → TxnM Db E Unit) (id lease : Int64)
     (verdict : Verdict) : TxnM Db E Bool := do
-  q.finishWithM ref cfg onFinish id lease (← DbM.nowMs) verdict
+  q.finishWithM cfg onFinish id lease (← DbM.nowMs) verdict
 
 /-- The worker transactions issued by a `Lease.program`: claiming due jobs and recording finishes. -/
 inductive Cmd (W : Type) : Type → Type where
@@ -71,43 +68,40 @@ inductive Cmd (W : Type) : Type → Type where
   | finish (id lease : Int64) (verdict : Verdict) : Cmd W Bool
 
 /-- The `CmdHandler` for a `Lease.program`'s worker transactions. -/
-def cmdHandler (onFinish : Job W → Verdict → TxnM Db E Unit)
-    (layout : JobRow.Layout ref.codec := by job_layout) :
+def cmdHandler (onFinish : Job W → Verdict → TxnM Db E Unit) :
     CmdHandler Db E (Cmd W) where
   run
-    | .claim limit => claimDueM q ref cfg limit layout
-    | .finish id lease verdict => finishM q ref cfg onFinish id lease verdict
+    | .claim limit => claimDueM q cfg limit
+    | .finish id lease verdict => finishM q cfg onFinish id lease verdict
 
 end Transactions
 
 section Programs
 
-variable {W Db E A : Type} [Tables Db] (q : Queue W) (ref : TableRef Db Int64 JobRow) (cfg : Config A)
+variable {W Db E A : Type} [Tables Db] (q : Queue Db W) (cfg : Config A)
   (onFinish : Job W → Verdict → TxnM Db E Unit)
 
 def record (job : Job W) (verdict : Verdict) : Nat → Program Db E (Call W) A (Result W)
   | 0 => .done .abandoned
   | tries + 1 =>
-    .txn (finishM q ref cfg.jobs onFinish job.id job.lease verdict) fun
+    .txn (finishM q cfg.jobs onFinish job.id job.lease verdict) fun
       | .ok counted => .done (.finished counted)
       | .aborted _ => .done .abandoned
       | .failed _ | .unknown _ => record job verdict tries
 
 def attempt (job : Job W) : Program Db E (Call W) A (Result W) :=
   .call ⟨job.run, job.work⟩ cfg.attempt_ms fun
-    | .answer a => record q ref cfg onFinish job (cfg.classify a) (cfg.finish_retries_max + 1)
+    | .answer a => record q cfg onFinish job (cfg.classify a) (cfg.finish_retries_max + 1)
     | .unknown =>
-      record q ref cfg onFinish job (.retry "no answer") (cfg.finish_retries_max + 1)
+      record q cfg onFinish job (.retry "no answer") (cfg.finish_retries_max + 1)
 
-def program (start : Start W)
-    (layout : JobRow.Layout ref.codec := by job_layout) :
-    Program Db E (Call W) A (Result W) :=
+def program (start : Start W) : Program Db E (Call W) A (Result W) :=
   match start with
   | .round limit =>
-    .txn (claimDueM q ref cfg.jobs limit layout) fun
+    .txn (claimDueM q cfg.jobs limit) fun
       | .ok jobs => .done (.claimed jobs)
       | .aborted _ | .failed _ | .unknown _ => .done (.claimed [])
-  | .attempt job => attempt q ref cfg onFinish job
+  | .attempt job => attempt q cfg onFinish job
 
 end Programs
 

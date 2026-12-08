@@ -17,7 +17,7 @@ keeps recent keys across pruning (`Keys.pruneBeforeM_preserves_recent`).
 
 namespace Lanes.Db.Keys
 
-variable {A : Type} (k : Keys A)
+variable {S A : Type} [Tables S] (k : Keys S A)
 
 /-! ## `DbM` / `TableRef` Idempotency & Payload-Mismatch Safety Theorems -/
 
@@ -47,10 +47,10 @@ private theorem dbm_run_bind {eff : Effect} {S E α β : Type} [Tables S] :
         rcases resr with ⟨b, db₂, i₂⟩
         exact dbm_run_bind (k (a, b)) f m ids i₂ db₂
 
-private theorem checkM_run {S E : Type} [Tables S] {eff : Effect} (ref : TableRef S String KeyEntry)
+private theorem checkM_run {E : Type} {eff : Effect}
     (key reqHash : String) (m : Moment) (ids : Nat → Int64) (i : Nat) (db : S) :
-    (k.checkM (E := E) (eff := eff) ref key reqHash).run m ids i db =
-      match (ref.getMap db).get key with
+    (k.checkM (E := E) (eff := eff) key reqHash).run m ids i db =
+      match (k.ref.getMap db).get key with
       | none => .ok (.fresh, db, i)
       | some entry =>
         if entry.requestHash == reqHash then
@@ -60,7 +60,7 @@ private theorem checkM_run {S E : Type} [Tables S] {eff : Effect} (ref : TableRe
         else .ok (.mismatch, db, i) := by
   unfold checkM
   rw [DbM.bind_eq, dbm_run_bind]
-  change (match (ref.getMap db).get key with
+  change (match (k.ref.getMap db).get key with
     | none => DbM.pure CheckResult.fresh
     | some entry =>
       if entry.requestHash == reqHash then
@@ -68,7 +68,7 @@ private theorem checkM_run {S E : Type} [Tables S] {eff : Effect} (ref : TableRe
         | some a => DbM.pure (CheckResult.replay a)
         | none => DbM.pure CheckResult.mismatch
       else DbM.pure CheckResult.mismatch).run m ids i db = _
-  cases (ref.getMap db).get key with
+  cases (k.ref.getMap db).get key with
   | none => rfl
   | some entry =>
     by_cases h : (entry.requestHash == reqHash) = true
@@ -76,18 +76,17 @@ private theorem checkM_run {S E : Type} [Tables S] {eff : Effect} (ref : TableRe
       cases k.payload.decode entry.answer <;> rfl
     · simp only [h]; rfl
 
-/-- **Idempotent replay (`DbM`).** Once `onceM ref key reqHash body onMismatch` commits with
-`(a, db')`, any subsequent `onceM ref key reqHash body' onMismatch'` on `db'` returns `a`
+/-- **Idempotent replay (`DbM`).** Once `k.onceM key reqHash body onMismatch` commits with
+`(a, db')`, any subsequent `k.onceM key reqHash body' onMismatch'` on `db'` returns `a`
 immediately without running `body'` and without mutating `db'`. -/
-theorem onceM_replay [k.payload.Lawful] {S E : Type} [Tables S] (ref : TableRef S String KeyEntry)
-    (hkey : ∀ e : KeyEntry, ref.codec.keyOf e = e.key)
+theorem onceM_replay [k.payload.Lawful] {E : Type}
     (key reqHash : String) (body body' : TxnM S E A) (onMismatch onMismatch' : E)
     (m m' : Moment) (ids ids' : Nat → Int64) (i i' i₂ : Nat) {db db' : S} {a : A}
-    (h : (k.onceM ref key reqHash body onMismatch).run m ids i db = .ok (a, db', i')) :
-    (k.onceM ref key reqHash body' onMismatch').run m' ids' i₂ db' = .ok (a, db', i₂) := by
+    (h : (k.onceM key reqHash body onMismatch).run m ids i db = .ok (a, db', i')) :
+    (k.onceM key reqHash body' onMismatch').run m' ids' i₂ db' = .ok (a, db', i₂) := by
   unfold onceM at h ⊢
   rw [DbM.bind_eq, dbm_run_bind, checkM_run] at h ⊢
-  cases hget : (ref.getMap db).get key with
+  cases hget : (k.ref.getMap db).get key with
   | some entry =>
     simp only [hget] at h
     by_cases heq : (entry.requestHash == reqHash) = true
@@ -108,11 +107,11 @@ theorem onceM_replay [k.payload.Lawful] {S E : Type} [Tables S] (ref : TableRef 
       simp only [hbody, recordM, TableRef.insert, TableRef.insertOp, DbM.run] at h
       split at h
       · simp [DbM.run] at h
-      · have hke : ref.codec.keyOf
+      · have hke : k.ref.codec.keyOf
             { key := key, requestHash := reqHash, answer := k.payload.encode a₀,
-              created_at_ms := Int64.ofNat m.now_ms } = key := hkey _
+              created_at_ms := Int64.ofNat m.now_ms } = key := k.layout.keyOf_eq _
         rw [hke] at h
-        cases hc : (ref.getMap db₁).contains key with
+        cases hc : (k.ref.getMap db₁).contains key with
         | true => simp [TableMap.insert, hc, DbM.run] at h
         | false =>
           simp only [TableMap.insert, hc, Bool.false_eq_true, ↓reduceIte, DbM.pure_eq, DbM.run,
@@ -120,19 +119,18 @@ theorem onceM_replay [k.payload.Lawful] {S E : Type} [Tables S] (ref : TableRef 
           obtain ⟨rfl, rfl, -⟩ := h
           simp [TableRef.get_set, TableMap.get_upsert, Jobs.Payload.decode_encode, DbM.pure_eq, DbM.run]
 
-/-- **Payload-mismatch rejection (`DbM`).** Once `onceM ref key reqHash body onMismatch` commits
+/-- **Payload-mismatch rejection (`DbM`).** Once `k.onceM key reqHash body onMismatch` commits
 with `(a, db')`, replaying the same `key` with a different `reqHash' ≠ reqHash` aborts with
 `onMismatch'` without running `body'`. -/
-theorem onceM_mismatch {S E : Type} [Tables S] (ref : TableRef S String KeyEntry)
-    (hkey : ∀ e : KeyEntry, ref.codec.keyOf e = e.key)
+theorem onceM_mismatch {E : Type}
     (key reqHash reqHash' : String) (hne : reqHash' ≠ reqHash)
     (body body' : TxnM S E A) (onMismatch onMismatch' : E)
     (m m' : Moment) (ids ids' : Nat → Int64) (i i' i₂ : Nat) {db db' : S} {a : A}
-    (h : (k.onceM ref key reqHash body onMismatch).run m ids i db = .ok (a, db', i')) :
-    (k.onceM ref key reqHash' body' onMismatch').run m' ids' i₂ db' = .error onMismatch' := by
+    (h : (k.onceM key reqHash body onMismatch).run m ids i db = .ok (a, db', i')) :
+    (k.onceM key reqHash' body' onMismatch').run m' ids' i₂ db' = .error onMismatch' := by
   unfold onceM at h ⊢
   rw [DbM.bind_eq, dbm_run_bind, checkM_run] at h ⊢
-  cases hget : (ref.getMap db).get key with
+  cases hget : (k.ref.getMap db).get key with
   | some entry =>
     simp only [hget] at h
     by_cases heq : (entry.requestHash == reqHash) = true
@@ -156,11 +154,11 @@ theorem onceM_mismatch {S E : Type} [Tables S] (ref : TableRef S String KeyEntry
       simp only [hbody, recordM, TableRef.insert, TableRef.insertOp, DbM.run] at h
       split at h
       · simp [DbM.run] at h
-      · have hke : ref.codec.keyOf
+      · have hke : k.ref.codec.keyOf
             { key := key, requestHash := reqHash, answer := k.payload.encode a₀,
-              created_at_ms := Int64.ofNat m.now_ms } = key := hkey _
+              created_at_ms := Int64.ofNat m.now_ms } = key := k.layout.keyOf_eq _
         rw [hke] at h
-        cases hc : (ref.getMap db₁).contains key with
+        cases hc : (k.ref.getMap db₁).contains key with
         | true => simp [TableMap.insert, hc, DbM.run] at h
         | false =>
           simp only [TableMap.insert, hc, Bool.false_eq_true, ↓reduceIte, DbM.pure_eq, DbM.run,
@@ -169,21 +167,17 @@ theorem onceM_mismatch {S E : Type} [Tables S] (ref : TableRef S String KeyEntry
           have hne_b : (reqHash == reqHash') = false := beq_eq_false_iff_ne.mpr (Ne.symm hne)
           simp [TableRef.get_set, TableMap.get_upsert, hne_b, DbM.run]
 
-/-- **Recent idempotency keys survive pruning (`DbM`).** `pruneBeforeM ref cutoff_ms` preserves
+/-- **Recent idempotency keys survive pruning (`DbM`).** `k.pruneBeforeM cutoff_ms` preserves
 every key whose `created_at_ms ≥ cutoff_ms`. -/
-theorem pruneBeforeM_preserves_recent {S E : Type} [Tables S] (ref : TableRef S String KeyEntry)
+theorem pruneBeforeM_preserves_recent {E : Type}
     (cutoff_ms : Int64)
-    (hget : ∀ e, (ref.codec.toRow e).getD 3 .null = .int e.created_at_ms)
-    (hset : ∀ e ts, (ref.codec.toRow e).set 3 (.int ts) =
-      ref.codec.toRow { e with created_at_ms := ts })
-    (hvalid : 3 < ref.table.columns.length)
     (m : Moment) (ids : Nat → Int64) (i : Nat) {db db' : S} {n : Nat} {i' : Nat}
     {key : String} {entry : KeyEntry}
-    (hrow : (ref.getMap db).get key = some entry)
+    (hrow : (k.ref.getMap db).get key = some entry)
     (hrecent : cutoff_ms ≤ entry.created_at_ms)
-    (hrun : (pruneBeforeM (E := E) ref cutoff_ms hget hset hvalid).run m ids i db =
+    (hrun : (k.pruneBeforeM (E := E) cutoff_ms).run m ids i db =
       .ok (n, db', i')) :
-    (ref.getMap db').get key = some entry := by
+    (k.ref.getMap db').get key = some entry := by
   simp only [pruneBeforeM, TableRef.deleteWhereCount, TableRef.deleteWhereCountOp,
     DbM.run, Except.ok.injEq, Prod.mk.injEq] at hrun
   obtain ⟨-, rfl, -⟩ := hrun
