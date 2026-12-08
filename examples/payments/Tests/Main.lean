@@ -44,34 +44,21 @@ def hook (i : Intent) (arrived_s : Nat := 1000) (secret : Secret := settings.web
 def said (r : Response) : Nat × String :=
   (r.status, (String.fromUTF8? r.body).getD "")
 
-def makeLoopback :
-    Http.Effect.Loopback ShopQuery ShopCmd ShopDb Http.Effect.NoExt ShopError where
-  router := Web.router config settings
-  runQuery m db q :=
-    match q.runQuery m db with
-    | .ok a => .ok a
-    | .error e => .aborted e
-  runCmd m ids db c :=
-    match (cmdHandler.run c).run m ids 0 db with
-    | .ok res => .ok res
-    | .error e => .aborted e
-  db := ShopDb.empty
-  now_ms := 1000 * 1000
-
-def postOrder (lb : Http.Effect.Loopback ShopQuery ShopCmd ShopDb Http.Effect.NoExt ShopError)
+def postOrder (lb : Http.Loopback ShopQuery ShopCmd ShopDb Http.NoExt ShopError)
     (fields : List (String × String)) (headers : List (String × String) := []) :=
   lb.send {
     method := .post, path := ["orders"]
     headers := ("content-type", "application/x-www-form-urlencoded") :: headers
     body := (encodeForm fields).toUTF8 }
 
-def getStatus (lb : Http.Effect.Loopback ShopQuery ShopCmd ShopDb Http.Effect.NoExt ShopError)
+def getStatus (lb : Http.Loopback ShopQuery ShopCmd ShopDb Http.NoExt ShopError)
     (order : Nat) :=
   lb.send { method := .get, path := ["orders", toString order] }
 
 def webTests : List (String × Bool) :=
   let key (k : String) := [("Idempotency-Key", k)]
-  let lb := makeLoopback
+  let lb := { Http.Loopback.ofSchema (Web.router config settings) cmdHandler.run ShopDb.empty with
+    now_ms := 1000 * 1000 }
   let (lb, placed) := postOrder lb [("order", "1"), ("amount", "500")] (key "k1")
   let (lb, again) := postOrder lb [("order", "1"), ("amount", "500")] (key "k1")
   let (lb, mismatch) := postOrder lb [("order", "1"), ("amount", "999")] (key "k1")

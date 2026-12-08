@@ -31,17 +31,11 @@ def value (s : State) : Int := ((s.db.counts.get counterName).map (·.value.toIn
 
 def properties (config : Config) : List (Check.Property State) :=
   [ .always "every count is within the limit" fun s => decide (Within config s.db),
-    .sometimes "the count reaches the limit" fun s => value s == config.limit,
+    .sometimes "the count reaches the limit" fun s => value s == config.limit.toInt,
     .sometimes "an increment at the limit is refused" fun s => s.results.any (·.2 == 422),
     .sometimes "a request from another origin is refused" fun s => s.results.any (·.2 == 403) ]
 
 variable {config : Config}
-
-theorem ofNat_within (name : String) {n : Nat} (h : n ≤ config.limit) :
-    Count.Within config { name, value := Int64.ofNat n } := by
-  have := config.limit_lt
-  simp only [Count.Within, Int64.toInt_ofNat_of_lt (by omega : n < 2 ^ 63)]
-  omega
 
 /-- Every command keeps every count within the limit. -/
 theorem cmd_preserves (config : Config) : CmdPreserves (cmdHandler config).run (Within config) := by
@@ -57,7 +51,14 @@ theorem cmd_preserves (config : Config) : CmdPreserves (cmdHandler config).run (
     simp only [CounterDb.countsRef_codec, CounterDb.countsCodec, counts.keyOf_eq,
       beq_self_eq_true, ↓reduceIte, Option.some.injEq] at hget
     subst hget
-    exact ofNat_within counterName (by omega)
+    have hcur : 0 ≤ ((db.counts.get counterName).getD { name := counterName, value := 0 }).value.toInt := by
+      cases hg : db.counts.get counterName with
+      | none => simp
+      | some row => exact (hinv counterName row hg).1
+    have hlt' : ((db.counts.get counterName).getD { name := counterName, value := 0 }).value.toInt < config.limit.toInt := by
+      simpa [Int64.lt_iff_toInt_lt] using hlt
+    have hadd := Int64.toInt_add_one_of_lt hlt
+    exact ⟨by dsimp; omega, by dsimp; omega⟩
   · simp only [CounterDb.countsRef_codec, CounterDb.countsCodec, counts.keyOf_eq,
       beq_eq_false_iff_ne.mpr hkeq, Bool.false_eq_true, ↓reduceIte] at hget
     exact hinv k c hget
@@ -82,27 +83,22 @@ theorem within_sql_always (config : Config) :
   DbM.Store.invariant_sql CounterDb.rep_empty first_keeps (cmd_preserves config)
 
 theorem increment_commits_below {m : Moment} {db : CounterDb}
-    (hlt : ((db.counts.get counterName).getD { name := counterName, value := 0 }).value.toInt.toNat
-      < config.limit) :
+    (hlt : ((db.counts.get counterName).getD { name := counterName, value := 0 }).value < config.limit) :
     (incrementTxn config).commits m db := by
   unfold incrementTxn readCount
   db_wp
   simpa [CounterDb.countsRef_getMap] using hlt
 
 theorem increment_aborts_at_limit {m : Moment} {ids : Nat → Int64} {i : Nat} {db : CounterDb}
-    (hge : ¬ ((db.counts.get counterName).getD { name := counterName, value := 0 }).value.toInt.toNat
-      < config.limit) :
+    (hge : ¬ ((db.counts.get counterName).getD { name := counterName, value := 0 }).value < config.limit) :
     (incrementTxn config).run m ids i db =
       .error (.outOfBounds
         ((db.counts.get counterName).getD { name := counterName, value := 0 }).value
         config.limit) := by
   unfold incrementTxn readCount
-  simp only [Bind.bind, DbM.bind, Pure.pure, DbM.liftQuery, TableRef.get,
-    TableRef.getOp, DbM.run, CounterDb.countsRef_getMap]
-  have hge' :
-      ¬ ((db.counts.get counterName).getD { name := counterName, value := 0 }).value.toNatClampNeg
-        < config.limit := hge
-  simp [hge', DbM.run]
+  simp only [Bind.bind, DbM.bind, Pure.pure, liftM, MonadLiftT.monadLift, MonadLift.monadLift,
+    DbM.liftQuery, TableRef.get, TableRef.getOp, DbM.run, CounterDb.countsRef_getMap]
+  simp [hge, DbM.run]
 
 open Lanes.Http Lanes.Http.Effect in
 /-- **Every state-changing request needs the same origin**: whatever its path, a request of a
@@ -115,13 +111,12 @@ theorem Web.router_enforces_csrf (origin : String) (req : Request)
   intro ep hmem eff hrun
   have hdirect : ep.run (Web.router origin).proxy req = some eff := by
     rcases hrun with hd | ⟨hhead, _⟩
-    · simpa [Web.router, Router.normalizeReq, Router.mount, Router.empty,
-        TrailingSlashPolicy.normalize] using hd
+    · simpa [Web.router, Router.of, Router.normalizeReq, TrailingSlashPolicy.normalize] using hd
     · simp [hhead, Method.isMutating] at hmut
   have hmatch : ep.matchesReq req = true := by
     rw [← ep.run_some_iff (Web.router origin).proxy, hdirect]; rfl
-  simp only [Web.router, Router.mount, Router.empty, Web.subRouter, SubRouter.mount,
-    List.nil_append, List.map_cons, List.map_nil, List.mem_cons, List.not_mem_nil, or_false] at hmem
+  simp only [Web.router, Router.of, Web.subRouter, SubRouter.mount,
+    List.map_cons, List.map_nil, List.mem_cons, List.not_mem_nil, or_false] at hmem
   have hne : req.method ≠ .get := fun hg => by simp [hg, Method.isMutating] at hmut
   rcases hmem with rfl | rfl | rfl
   · simp [Endpoint.eff, Endpoint.stripPrefix, TypedRoute.match?, Web.Routes.home, TypedRoute.get,
@@ -134,5 +129,38 @@ theorem Web.router_enforces_csrf (origin : String) (req : Request)
     rw [hdirect] at hreq
     cases hreq
     rfl
+
+open Lanes.Http Lanes.Http.Effect in
+/-- **A wrong HTTP method on `/increment` is answered `405 Method Not Allowed`** without running
+any query or transaction. -/
+theorem Web.router_405_on_wrong_method (origin : String) (req : Request)
+    (hpath : req.path = ["increment"]) (hne : req.method ≠ .post) :
+    ∃ resp, (Web.router origin).decide req = .pure (.response resp) ∧ resp.status = 405 := by
+  rcases req with ⟨method, path, query, headers, body, arrived_ms, peerAddr, parsedMultipart⟩
+  simp only at hpath hne
+  subst hpath
+  let req : Request := { method, path := ["increment"], query, headers, body, arrived_ms, peerAddr, parsedMultipart }
+  have h1 : Web.Routes.home.path.parseExact ["increment"] = none := rfl
+  have h2 : Web.Routes.count.path.parseExact ["increment"] = none := rfl
+  have hm1 : Web.Routes.home.method = .get := rfl
+  have hm2 : Web.Routes.count.method = .get := rfl
+  have hm3 : Web.Routes.increment.method = .post := rfl
+  have hnone : (Web.router origin).findEndpoint req = none := by
+    cases method
+    all_goals first
+      | exact absurd rfl hne
+      | simp [req, Http.Effect.Router.findEndpoint,
+          Http.Effect.Router.normalizeReq, TrailingSlashPolicy.normalize,
+          Web.router, Http.Effect.Router.of, Web.subRouter, SubRouter.mount, Endpoint.eff,
+          Endpoint.stripPrefix, TypedRoute.match?, h1, h2, hm1, hm2, hm3]
+  have hallowed : ((Web.router origin).allowedMethods req.path).isEmpty = false := rfl
+  have hdec := Http.Effect.Router.methodNotAllowed_405 (Web.router origin) req hnone hallowed
+    (by simp [Web.router, Http.Effect.Router.of])
+    (by simp [Web.router, Http.Effect.Router.of, TrailingSlashPolicy.redirectTarget?])
+    (by simp [Http.Effect.Router.subPreflight?, Web.router, Http.Effect.Router.of, Web.subRouter, SubRouter.mount])
+  refine ⟨_, hdec, ?_⟩
+  simp only [Cors.applyOpt, Web.router, Http.Effect.Router.of]
+  unfold defaultMethodNotAllowed Http.formatError
+  split <;> rfl
 
 end {{Name}}

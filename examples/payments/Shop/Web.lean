@@ -58,7 +58,7 @@ def placeParams (r : Request) : Except Response (String × Int64 × Int64) :=
     else .error (.text "a non-negative order and an amount above zero\n" 400)
   | _, _, _ => .error (.text "an Idempotency-Key, an order and an amount\n" 400)
 
-def webhookEvent (config : Config) (s : Settings) (ctx : Http.Effect.Ctx Unit) : Except Response Webhook :=
+def webhookEvent (config : Config) (s : Settings) (ctx : Http.Ctx Unit) : Except Response Webhook :=
   let signature := (ctx.request.header? "stripe-signature").getD ""
   if Stripe.verified s.webhookSecret s.tolerance_s ctx.arrived_s signature ctx.request.body then
     match (Stripe.event? ctx.request.body).bind config.hook? with
@@ -67,29 +67,29 @@ def webhookEvent (config : Config) (s : Settings) (ctx : Http.Effect.Ctx Unit) :
   else .error (.text "the signature does not verify\n" 400)
 
 abbrev Router :=
-  Http.Effect.Router ShopQuery ShopCmd Http.Effect.NoExt ShopError
+  Http.DbRouter ShopDb ShopCmd Http.NoExt ShopError
 
 def subRouter (config : Config) (s : Settings) :
-    Http.Effect.SubRouter ShopQuery ShopCmd Unit Http.Effect.NoExt ShopError where
+    Http.DbSubRouter ShopDb ShopCmd Unit Http.NoExt ShopError where
   endpoints := [
     .eff "placeOrder" Routes.placeOrder RoutePolicy.api fun () () ctx => do
       match placeParams ctx.request with
       | .error resp => return resp
       | .ok (key, order, amount) =>
-        return onOutcome (← Http.Effect.RouteEff.runTxn (ShopCmd.place key order amount)),
+        return onOutcome (← Http.RouteEff.runTxn (ShopCmd.place key order amount)),
     .eff "orderStatus" Routes.orderStatus RoutePolicy.api fun order () _ => do
       if order < 2 ^ 63 then
-        return onOutcome (← Http.Effect.RouteEff.runQuery (statusQuery (Int64.ofNat order)))
+        return onOutcome (← Http.RouteEff.runQuery (statusQuery (Int64.ofNat order)))
       else
         return .text "not found\n" 404,
     .eff "stripeWebhook" Routes.stripeWebhook RoutePolicy.api fun () () ctx => do
       match webhookEvent config s ctx with
       | .error resp => return resp
       | .ok w =>
-        return onOutcome (← Http.Effect.RouteEff.runTxn (ShopCmd.webhook w))
+        return onOutcome (← Http.RouteEff.runTxn (ShopCmd.webhook w))
   ]
 
 def router (config : Config) (s : Settings) : Router :=
-  Http.Effect.Router.empty.mount (subRouter config s)
+  Http.Router.of (subRouter config s).mount
 
 end Shop.Web

@@ -306,6 +306,18 @@ def form {α β : Type} (route : TypedRoute α β) (a : α) (csrf : Option Strin
     else ((methodOverride? m).map fun mv => Lanes.Form.methodField mv methodField).toList
   .element "form" (targetAttrs ++ attrs) (csrfNodes ++ methodNodes ++ children)
 
+/-- Allows `<form route={Routes.increment}>` in HTML templates, expanding to `method` and `action`. -/
+instance {β : Type} : ToAttr (TypedRoute Unit β) where
+  toAttr _ route :=
+    let methodStr := match route.method with | .get => "get" | _ => "post"
+    [⟨"method", some methodStr⟩, ⟨"action", some (route.link ())⟩]
+
+/-- Allows `<form route={(Routes.delete, id)}>` in HTML templates for parameterized routes. -/
+instance {α β : Type} : ToAttr (TypedRoute α β × α) where
+  toAttr _ pair :=
+    let methodStr := match pair.1.method with | .get => "get" | _ => "post"
+    [⟨"method", some methodStr⟩, ⟨"action", some (pair.1.link pair.2)⟩]
+
 /-- `runData` succeeds with `a` only when no validation errors were recorded. -/
 theorem runData_ok_valid {α : Type} {p : Parser α} {data : Data} {a : α}
     (h : runData p data = .ok a) : (p.run data).2.valid = true := by

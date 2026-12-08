@@ -20,21 +20,8 @@ def text (r : Http.Response) : String := (String.fromUTF8? r.body).getD ""
 
 def shows (haystack needle : String) : Bool := (haystack.splitOn needle).length > 1
 
-def makeLoopback :
-    Http.Effect.Loopback ChatQuery ChatCmd ChatDb Http.Effect.NoExt ChatError where
-  router := Web.router
-  runQuery m db q :=
-    match q.runQuery m db with
-    | .ok a => .ok a
-    | .error e => .aborted e
-  runCmd m ids db c :=
-    match (cmdHandler.run c).run m ids 0 db with
-    | .ok res => .ok res
-    | .error e => .aborted e
-  db := ChatDb.empty
-
 def front : List (String × Bool) :=
-  let lb0 := makeLoopback
+  let lb0 := Http.Loopback.ofSchema Web.router cmdHandler.run ChatDb.empty
   let (lb1, home0) := lb0.send { method := .get, path := [] }
   let (lb2, lines0) := lb1.send { method := .get, path := ["lines"] }
   let (lb3, rawOk) := lb2.send { method := .post, path := ["say"], body := "hi".toUTF8 }

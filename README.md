@@ -22,10 +22,10 @@ alongside the code that runs.
 
 ## What it looks like
 
-From `examples/counter`:
+From `examples/counter` (`Counter/Domain.lean`, `Counter/Web.lean`, `Proofs/Domain.lean`):
 
 ```lean
--- 1. Schema and pure SERIALIZABLE transaction (Counter/Domain.lean)
+-- 1. Schema, config, and pure SERIALIZABLE transaction (Counter/Domain.lean)
 lanes_data structure Count where
   name : String
   value : Int64
@@ -33,16 +33,27 @@ lanes_data structure Count where
   table counts key name
 
 lanes_data schema CounterDb where
-  counts : Rows counts
+  counts : Rows counts   -- generates CounterDb.countsRef (typed table handle)
+
+inductive CounterError where
+  | outOfBounds (current : Int64) (limit : Int64)
+
+structure Config where
+  limit : Int64 := 1000
+
+abbrev CounterQuery := QueryM CounterDb CounterError
+abbrev CounterTxn   := TxnM   CounterDb CounterError
+
+def counterName : String := "main"
 
 def readCount : CounterQuery Count := do
   return (← CounterDb.countsRef.get counterName).getD { name := counterName, value := 0 }
 
 def incrementTxn (config : Config) : CounterTxn Count := do
-  let c ← DbM.liftQuery readCount
-  if c.value.toInt.toNat < config.limit then
-    let next : Count := { name := counterName, value := Int64.ofNat (c.value.toInt.toNat + 1) }
-    let _ ← CounterDb.countsRef.upsert next
+  let c ← readCount
+  if c.value < config.limit then
+    let next : Count := { name := counterName, value := c.value + 1 }
+    CounterDb.countsRef.upsert_ next
     return next
   else
     DbM.abort (.outOfBounds c.value config.limit)
@@ -56,17 +67,25 @@ def cmdHandler (config : Config) : CmdHandler CounterDb CounterError Cmd where
     | .increment => incrementTxn config
 
 -- 2. Typed HTTP edge with XSS-proved HTML and live region (Counter/Web.lean)
+namespace Routes
+  def count     : Http.TypedRoute Unit Unit := .get  (.seg "count")
+  def increment : Http.TypedRoute Unit Unit := .post (.seg "increment")
+end Routes
+
 def CounterView (value : Int64) (error : Option String := none)
-    (live : Option Http.Effect.LiveToken := none) : Html :=
-  <div id="counter" {Hx.liveRegion Routes.count () (live.bind (·.token)) (live.bind (·.versionHeader))}>
+    (live : Option Http.LiveToken := none) : Html :=
+  <div id="counter" live={(Routes.count, live)}>
     <p>{s!"Count: {value}"}</p>
     {match error with | none => Html.empty | some msg => <p class="error">{msg}</p>}
-    {Form.form Routes.increment ()
-      (attrs := Hx.target "#counter" ++ Hx.swap .outerHTML)
-      (children := [<button type="submit">"Add one"</button>])}
+    <form route={Routes.increment} {Hx.target "#counter"} {Hx.swap .outerHTML}>
+      <button type="submit">"Add one"</button>
+    </form>
   </div>
 
--- 3. Kernel proof over any requests through the router as served (Proofs/Domain.lean)
+-- 3. Invariant and kernel proof over every transaction and SQL run (Proofs/Domain.lean)
+def Within (config : Config) (db : CounterDb) : Prop :=
+  ∀ k c, db.counts.get k = some c → 0 ≤ c.value.toInt ∧ c.value.toInt ≤ config.limit.toInt
+
 theorem cmd_preserves (config : Config) : CmdPreserves (cmdHandler config).run (Within config) := by
   intro _ cmd m db hinv
   cases cmd
@@ -74,11 +93,10 @@ theorem cmd_preserves (config : Config) : CmdPreserves (cmdHandler config).run (
   db_wp
   ...
 
-theorem within_always (config : Config) (origin : String) (requests : List Http.Request)
-    (faults : Service.Faults) :
-    (Service.model (service config origin requests faults)).toSpec.Invariant fun s =>
-      Within config s.db :=
-  Service.invariant _ first_keeps fun _ => (routes config).task_keeps _ (cmd_preserves config) _
+theorem within_sql_always (config : Config) :
+    (DbM.Store.sqlSpec (cmdHandler config) (Db.Db.empty CounterDb.schema)).Invariant
+      (fun w => ∃ db : CounterDb, Tables.Rep db w.db ∧ Within config db) :=
+  DbM.Store.invariant_sql CounterDb.rep_empty first_keeps (cmd_preserves config)
 ```
 
 Before you write a proof, `lake exe check find` searches for counterexamples across databases and

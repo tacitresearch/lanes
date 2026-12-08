@@ -448,7 +448,7 @@ theorem Routes.task_keeps {Q' : Type → Type u} {Cmd : Type → Type v} {Ext : 
     (hcmd : ∀ {β : Type} (c : Cmd β), (rt.cmd c).Preserves I) :
     ∀ e : RouteEff Q' Cmd Ext E (RouteResult Q' Cmd Ext E), Keeps I (rt.task observe e) := by
   intro e
-  induction e with
+  induction e generalizing observe with
   | pure r =>
     cases r with
     | response _ | stream _ _ _ | streamPull _ _ _ => trivial
@@ -456,17 +456,17 @@ theorem Routes.task_keeps {Q' : Type → Type u} {Cmd : Type → Type v} {Ext : 
       intro o
       simp only
       split <;> trivial
-  | query _ _ ih => exact fun o => ih o
-  | liveQuery _ _ _ ih => exact fun _ => ih _ _
-  | txn c _ ih => exact ⟨hcmd c, fun o => ih o⟩
+  | query _ _ ih => exact fun o => ih o observe
+  | liveQuery _ _ _ ih => exact fun _ => ih _ _ _
+  | txn c _ ih => exact ⟨hcmd c, fun o => ih o observe⟩
   | offload op _ ih =>
     cases op with
-    | hashPassword _ | verifyPassword _ _ | randomBytes _ | ext _ => exact ih _
+    | hashPassword _ | verifyPassword _ _ | randomBytes _ | ext _ => exact ih _ observe
     | httpCall req =>
       simp only [Routes.task, RouteEff.lower]
       split
-      · exact fun reply => ih _
-      · exact ih _
+      · exact fun reply => ih _ observe
+      · exact ih _ observe
 
 /-- A route's task that maps no outbound request to an outside call is the application's own:
 it calls nothing outside, and each of its transactions is a command of the application. -/
@@ -476,7 +476,7 @@ theorem Routes.task_front {Q' : Type → Type u} {Cmd : Type → Type v} {Ext : 
     ∀ e : RouteEff Q' Cmd Ext E (RouteResult Q' Cmd Ext E),
       Front (fun {β} t => ∃ c : Cmd β, t = rt.cmd c) (rt.task observe e) := by
   intro e
-  induction e with
+  induction e generalizing observe with
   | pure r =>
     cases r with
     | response _ | stream _ _ _ | streamPull _ _ _ => trivial
@@ -484,15 +484,15 @@ theorem Routes.task_front {Q' : Type → Type u} {Cmd : Type → Type v} {Ext : 
       intro o
       simp only
       split <;> trivial
-  | query _ _ ih => exact fun o => ih o
-  | liveQuery _ _ _ ih => exact fun _ => ih _ _
-  | txn c _ ih => exact ⟨⟨c, rfl⟩, fun o => ih o⟩
+  | query _ _ ih => exact fun o => ih o observe
+  | liveQuery _ _ _ ih => exact fun _ => ih _ _ _
+  | txn c _ ih => exact ⟨⟨c, rfl⟩, fun o => ih o observe⟩
   | offload op _ ih =>
     cases op with
-    | hashPassword _ | verifyPassword _ _ | randomBytes _ | ext _ => exact ih _
+    | hashPassword _ | verifyPassword _ _ | randomBytes _ | ext _ => exact ih _ observe
     | httpCall req =>
       simp only [Routes.task, RouteEff.lower, hhttp]
-      exact ih _
+      exact ih _ observe
 
 /-- Routes as served mint a live query's token as the server does. -/
 theorem Routes.serving_mint {Q' : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type}

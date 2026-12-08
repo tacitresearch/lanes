@@ -2,8 +2,8 @@ import Lanes
 import Counter.Domain
 
 /-!
-The HTTP edge of `counter`: typed `Router`, HTML views with `Form.form`, `Hx.*`, and a live
-region (`data-lanes-live`), served directly on per-core loops via `Http.App.serve`.
+The HTTP edge of `counter`: typed `Router`, HTML views with `<form route={...}>`, `Hx.*`, and a
+live region (`live={...}`), served directly on per-core loops via `Http.App.serve`.
 -/
 
 namespace Counter.Web
@@ -20,15 +20,15 @@ def increment : Http.TypedRoute Unit Unit := .post (.seg "increment")
 end Routes
 
 def CounterView (value : Int64) (error : Option String := none)
-    (live : Option Http.Effect.LiveToken := none) : Html :=
-  <div id="counter" {Hx.liveRegion Routes.count () (live.bind (·.token)) (live.bind (·.versionHeader))}>
+    (live : Option Http.LiveToken := none) : Html :=
+  <div id="counter" live={(Routes.count, live)}>
     <p>{s!"Count: {value}"}</p>
     {match error with
       | none => Html.empty
       | some msg => <p class="error">{msg}</p>}
-    {Form.form Routes.increment ()
-      (attrs := Hx.target "#counter" ++ Hx.swap .outerHTML)
-      (children := [<button type="submit">"Add one"</button>])}
+    <form route={Routes.increment} {Hx.target "#counter"} {Hx.swap .outerHTML}>
+      <button type="submit">"Add one"</button>
+    </form>
   </div>
 
 def Page (body : Html) : Html :=
@@ -44,80 +44,50 @@ def Page (body : Html) : Html :=
     </body>
   </html>
 
-def withLiveHeaders (resp : Http.Response) (tok? : Option Http.Effect.LiveToken) : Http.Response :=
-  match tok? with
-  | none => resp
-  | some tok =>
-    let r := match tok.token with
-      | some t => resp.withHeader Http.Live.tokenHeader t
-      | none => resp
-    match tok.versionHeader with
-    | some v => r.withHeader "lanes-version" v
-    | none => r
-
-/-- Map all 4 `Db.Outcome` cases: `.ok`, `.aborted (.outOfBounds ..)` (`422`), retryable `.failed`
-(`503`, nothing changed), and `.unknown` (`504`, may have committed). -/
-def onOutcome (render : Count → Http.Response) (onLimit : Int64 → Nat → Http.Response) :
-    Db.Outcome CounterError Count → Http.Response
+def onResult (render : Count → Http.Response) (onLimit : Int64 → Int64 → Http.Response) :
+    Except CounterError Count → Http.Response
   | .ok c => render c
-  | .aborted (.outOfBounds cur limit) => onLimit cur limit
-  | .failed _ => .text "Nothing was changed. Try again.\n" 503
-  | .unknown _ =>
-    .text "The count may or may not have changed. Look at it before trying again.\n" 504
+  | .error (.outOfBounds cur limit) => onLimit cur limit
 
 abbrev Router :=
-  Http.Effect.Router CounterQuery Cmd Http.Effect.NoExt CounterError
+  Http.DbRouter CounterDb Cmd Http.NoExt CounterError
 
 def subRouter (origin : String := "http://127.0.0.1:8080") :
-    Http.Effect.SubRouter CounterQuery Cmd Unit Http.Effect.NoExt CounterError where
+    Http.DbSubRouter CounterDb Cmd Unit Http.NoExt CounterError where
   auth := { origin := some origin }
   endpoints := [
-    .eff "home" Routes.home { csrf := false } fun () () _ => do
-      let (res, tok?) ← Http.Effect.RouteEff.runLiveQuery readCount (Routes.count.link ())
-      return withLiveHeaders
-        (onOutcome
+    .eff "home" Routes.home { csrf := false } fun () () _ =>
+      Http.RouteEff.withLiveQuery readCount (Routes.count.link ()) fun res tok? =>
+        return onResult
           (fun c => .html (Page (CounterView c.value none tok?)).document)
           (fun cur lim =>
             .html (Page (CounterView cur (some s!"The counter is at its limit ({lim}).") tok?)).document 422)
-          res) tok?,
-    .eff "count" Routes.count { csrf := false } fun () () _ => do
-      let (res, tok?) ← Http.Effect.RouteEff.runLiveQuery readCount (Routes.count.link ())
-      return withLiveHeaders
-        (onOutcome
+          res,
+    .eff "count" Routes.count { csrf := false } fun () () _ =>
+      Http.RouteEff.withLiveQuery readCount (Routes.count.link ()) fun res tok? =>
+        return onResult
           (fun c => .html (CounterView c.value none tok?).render)
           (fun cur lim =>
             .html (CounterView cur (some s!"The counter is at its limit ({lim}).") tok?).render 422)
-          res) tok?,
-    .eff "increment" Routes.increment {} fun () () ctx => do
-      let res ← Http.Effect.RouteEff.runTxn Cmd.increment
-      return onOutcome
-        (fun c => Http.Response.view ctx.request Page (CounterView c.value))
-        (fun cur lim => Http.Response.view ctx.request Page
-          (CounterView cur (some s!"The counter is at its limit ({lim}).")) 422)
-        res
+          res,
+    .eff "increment" Routes.increment {} fun () () ctx =>
+      Http.RouteEff.withTxn Cmd.increment fun res =>
+        return onResult
+          (fun c => Http.Response.view ctx.request Page (CounterView c.value))
+          (fun cur lim => Http.Response.view ctx.request Page
+            (CounterView cur (some s!"The counter is at its limit ({lim}).")) 422)
+          res
   ]
 
 def router (origin : String := "http://127.0.0.1:8080") : Router :=
-  (Http.Effect.Router.empty).mount (subRouter origin)
-
-/-- Resolve the public origin for same-origin CSRF checks. Ephemeral port `0` requires an explicit
-`origin` because the bound port is unknown before listening. -/
-def defaultOrigin (server : Http.ServerConfig) (origin : Option String) : Except String String :=
-  match origin with
-  | some o => .ok o
-  | none =>
-    if server.port == 0 then
-      .error "origin is required when server.port is 0 (set LANES_ORIGIN or pass origin)"
-    else
-      let host := if server.host == "0.0.0.0" || server.host == "::" then "localhost" else server.host
-      .ok s!"http://{host}:{server.port}"
+  Http.Router.of (subRouter origin).mount
 
 /-- Serve `router` on per-core event loops over any store (memory, SQLite, or PostgreSQL), its
 commands run by `cmdHandler config`. -/
 def start (store : Db.Store CounterDb CounterError) (config : Config)
     (server : Http.ServerConfig) (origin : Option String := none)
     (opts : Http.EffectOptions := {}) : IO (Except (List String) Http.Running) := do
-  let origin ← match defaultOrigin server origin with
+  let origin ← match Http.App.defaultOrigin server origin with
     | .ok o => pure o
     | .error why => return .error [why]
   return .ok (← Http.serve (Http.App.serve (router origin) store (cmdHandler config).run Cmd.kind opts) server)
