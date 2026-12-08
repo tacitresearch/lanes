@@ -30,6 +30,8 @@ inductive Stream where
 inductive Stepped where
   | part (chunk : ByteArray)
   | ended
+  /-- Its work off the core gave no part: it failed, expired, or was refused. -/
+  | lost
   /-- Its next step needs work off the core, which was sent. -/
   | away
   deriving DecidableEq, Repr, Inhabited
@@ -220,6 +222,7 @@ def step (cfg : Config Q Cmd Ext E) (s : State) : Input Q Cmd Ext E →
     match got with
     | .part chunk => (s, [.reply (Response.part chunk)])
     | .ended => ({ s with streams := s.streams.erase id }, [.release id, .reply Response.finished])
+    | .lost => ({ s with streams := s.streams.erase id }, [.release id, .reply unpulled])
     | .away =>
       if s.streams.contains id then
         ({ s with streams := s.streams.insert id (.pulled true) }, [.reply Response.nothing])
