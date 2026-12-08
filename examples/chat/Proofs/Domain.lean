@@ -50,11 +50,11 @@ theorem say_visible (line : Line) (m : Moment) (ids : Nat → Int64) (i : Nat)
 theorem first_keeps : ValidDb ChatDb.empty := TableMap.every_empty _
 
 /-- **Every stored line is valid in SQL.** In every database `DbM.Store.sqlSpec` reaches running
-the room's commands as SQL, with retries, aborts, commits not answered and crashes, the tables
+every transaction the room writes with (`spec`) as SQL, with retries, aborts, commits not answered and crashes, the tables
 hold a `ChatDb` whose lines are all valid. -/
 theorem valid_always :
-    (DbM.Store.sqlSpec cmdHandler (Db.Db.empty ChatDb.schema)).Invariant
+    (DbM.Store.sqlSpec spec.alphabet (Db.Db.empty ChatDb.schema)).Invariant
       (fun w => ∃ db : ChatDb, Tables.Rep db w.db ∧ ValidDb db) :=
-  DbM.Store.invariant_sql ChatDb.rep_empty first_keeps (fun op => preserves op)
+  App.Spec.invariant_sql ChatDb.rep_empty first_keeps (.of_commands rfl rfl fun op => preserves op)
 
 end Chat

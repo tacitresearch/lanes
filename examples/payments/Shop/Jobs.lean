@@ -87,9 +87,4 @@ def cmdHandler : CmdHandler ShopDb ShopError ShopCmd where
     | .place key order amount => placeOrder key order amount
     | .webhook w => webhookTxn w
 
-/-- The charge worker's rounds and attempts (`Lease.Cmd Charge`). -/
-def worker (config : Config) :
-    Lease.Start Charge → Db.Program ShopDb ShopError (Lease.Call Charge) Stripe.Answer (Lease.Result Charge) :=
-  Lease.program charges config.lease (onChargeFinished config)
-
 end Shop

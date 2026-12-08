@@ -71,12 +71,13 @@ theorem within_always (config : Config) (origin : String) (requests : List Http.
       Within config s.db :=
   Service.invariant _ first_keeps fun _ => (routes config).task_keeps _ (cmd_preserves config) _
 
-/-- Every raw database the store reaches, running `cmdHandler`'s commands as SQL, stores a
-`CounterDb` with every count within the limit. -/
+/-- Every raw database the store reaches, running as SQL any transaction the application writes
+with (`spec`), stores a `CounterDb` with every count within the limit. -/
 theorem within_sql_always (config : Config) :
-    (DbM.Store.sqlSpec (cmdHandler config) (Db.Db.empty CounterDb.schema)).Invariant
+    (DbM.Store.sqlSpec (spec config).alphabet (Db.Db.empty CounterDb.schema)).Invariant
       (fun w => ∃ db : CounterDb, Tables.Rep db w.db ∧ Within config db) :=
-  DbM.Store.invariant_sql CounterDb.rep_empty first_keeps (cmd_preserves config)
+  App.Spec.invariant_sql CounterDb.rep_empty first_keeps
+    (.of_commands rfl rfl (cmd_preserves config))
 
 theorem increment_commits_below {m : Moment} {db : CounterDb}
     (hlt : ((db.counts.get "main").getD { name := "main", value := 0 }).value < config.limit) :

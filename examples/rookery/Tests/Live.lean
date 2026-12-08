@@ -159,20 +159,20 @@ def storedHash (pgCfg : Postgres.Client.Config) (name : String) : Async (Option 
 /-- Fast live `App.serve` tests on Memory (in-process) and SQLite (subprocess + `SIGKILL`
 restart persistence); always runs in `lake test`. -/
 def runEmbedded (dir : System.FilePath) : IO (List (String × Bool)) := Lanes.block do
-  -- 1. In-process Memory backend via `Serve.start`
+  -- 1. In-process Memory backend via `App.start`
   let counts ← Db.Counts.new
   let mem ← Db.Memory.Database.new (counts := some counts)
   if let .error ps ← mem.declareSchema RookeryDb.schema then
     return [(s!"live (memory): declareSchema failed: {ps}", false)]
-  let d : Serve.Deployment :=
-    { config := { maxPerWindow := 5 }
-      settings :=
-        { keys := .of (.of "memory-test-key".toUTF8)
-          password := { cost := { ops := 1, mem_kib := 8 }, pepper := "pepper".toUTF8 }
-          origin, secure := false }
-      server := { host := "127.0.0.1", port := 0, cores := 1, poll_ms := 20 } }
-  let srv ← Serve.start
-    (mem.store RookeryDb RookeryError liveTables) d (some { listen := mem.listen }) counts.metrics
+  let config : Config := { maxPerWindow := 5 }
+  let settings : Web.Settings :=
+    { keys := .of (.of "memory-test-key".toUTF8)
+      password := { cost := { ops := 1, mem_kib := 8 }, pepper := "pepper".toUTF8 }
+      origin, secure := false }
+  let srv ← App.start (spec config) (Web.router config settings)
+    (mem.store RookeryDb RookeryError liveTables)
+    { host := "127.0.0.1", port := 0, cores := 1, poll_ms := 20 }
+    (Serve.effectOptions settings (some { listen := mem.listen }) counts.metrics)
   let (memOk, memDiag) ← try
       let b ← browser srv.port
       let up ← signUp b "ann" "ann password"

@@ -33,9 +33,9 @@ run's number at a later one.
 
 ## Finished jobs and idempotency keys are pruned periodically
 
-A worker's round claims and finishes, and `Keys.onceM` only adds. To bound table growth, run
-`Db.Pruner.start` (`Lanes/Db/IO/Prune.lean`) beside the server with `PruneTask.jobs` and
-`PruneTask.keys`:
+A worker's round claims and finishes, and `Keys.onceM` only adds. To bound table growth, list
+`PruneTask.jobs` and `PruneTask.keys` in the application's `App.Spec.prunes`; `App.run` runs them
+on `Db.Pruner.start` (`Lanes/Db/IO/Prune.lean`) beside the server:
 
 - `Queue.pruneTerminalBeforeM ref cutoff_ms` deletes the jobs done, failed or cancelled whose
   `due_ms` is before `cutoff_ms`, and no pending job.
@@ -44,7 +44,10 @@ A worker's round claims and finishes, and `Keys.onceM` only adds. To bound table
   longer than a client retries.
 - Prune a jobs table only when no invariant needs its finished rows. `examples/payments` keeps
   every charge row, since each order has its charge, and prunes only its keys
-  (`Shop.Serve.pruneTasks`, kept by `Shop.pruneTasks_keep`).
+  (`Shop.Serve.pruneTasks`, kept by `Shop.pruneTasks_keep`). A charge row cannot go with its
+  order either: the order's id could then be placed and charged again.
+- A prune task is a transaction of the application's `App.Spec`, so `App.Spec.invariant_sql`
+  asks that it keep the invariant beside every command and worker transaction.
 
 `Db.Pruner.start` is crash-only (holds no durable state in memory) and runs each task in its own
 `SERIALIZABLE` transaction on `interval_ms` with `cutoff_ms = now_ms - retention_ms`.

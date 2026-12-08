@@ -60,8 +60,8 @@ def main (args : List String) : IO UInt32 := do
       origin
       secure := origin.startsWith "https://" }
   let baseSettings := mkSettings (env.origin.getD "http://127.0.0.1:8080")
-  App.run "rookery" RookeryDb.schema
-    (fun origin => Web.router config (mkSettings origin)) (cmdHandler config) args
+  App.run "rookery" RookeryDb.schema (spec config)
+    (fun origin => Web.router config (mkSettings origin)) args
     (postgres := some (Postgres.App.backend RookeryDb.schema (sequence := some {}) (live := { poll_ms := 30 })))
     (sqlite := some (Sqlite.App.backend RookeryDb.schema))
     (liveTables := liveTables)

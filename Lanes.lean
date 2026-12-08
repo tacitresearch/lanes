@@ -5,6 +5,7 @@ public import Lanes.Data.Enum
 public import Lanes.Data.Rpc
 public import Lanes.Data.Sample
 public import Lanes.Data.Secret
+public import Lanes.Db.AppSpec
 public import Lanes.Db.Basic
 public import Lanes.Db.CallFlow
 public import Lanes.Db.Columns
@@ -116,6 +117,7 @@ public import Lanes.Web.Http.WebSocketOrigin
 public import Lanes.Web.Http.Wire
 public import Lanes.Web.Http.WireSpec
 public import Lanes.Web.CoresTypes
+public import Lanes.Web.IO.App
 public import Lanes.Web.IO.Client
 public import Lanes.Web.IO.Cores
 public import Lanes.Web.IO.Jobs
