@@ -23,15 +23,22 @@ def line_max : Nat := 500
 
 abbrev Line := { s : String // s.utf8ByteSize ≤ line_max ∧ '\n' ∉ s.toList ∧ '\x00' ∉ s.toList }
 
+def Line.parse (text : String) : Except (Nat × String) Line :=
+  if hlen : text.utf8ByteSize ≤ line_max then
+    if hnl : '\n' ∉ text.toList then
+      if hnul : '\x00' ∉ text.toList then
+        if text.isEmpty then .error (400, "a line is not empty\n")
+        else .ok ⟨text, ⟨hlen, hnl, hnul⟩⟩
+      else .error (400, "a line must not contain NUL bytes\n")
+    else .error (400, "a line must be on one line\n")
+  else .error (413, s!"a line is at most {line_max} bytes\n")
+
 inductive ChatError where
-  | idTaken (id : Int64)
+  | idTaken (id : Int64) -- Guards against Int64 wrap-around at Int64.max.
   deriving DecidableEq, Repr
 
 abbrev ChatQuery := QueryM ChatDb ChatError
 abbrev ChatTxn := TxnM ChatDb ChatError
-
-def postgresMigrations : List (String × String) :=
-  [("0001_schema.sql", ChatDb.postgresDdl)]
 
 def liveTables : List String := [lines.table.name]
 

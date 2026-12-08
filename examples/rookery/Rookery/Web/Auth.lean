@@ -21,29 +21,40 @@ def Settings.flash (s : Settings) : Flash.Config :=
 
 namespace Routes
 
-def home : TypedRoute Unit Unit := .get .root
+def cursorQuery : QuerySpec (Option TimelineCursor) :=
+  (QuerySpec.both (QuerySpec.optInt64 "before_s") (QuerySpec.optInt64 "before_id")).map
+    (fun | (some s, some i) => some { posted_s := s, id := i } | _ => none)
+    (fun | some c => (some c.posted_s, some c.id) | none => (none, none))
+
+def home : TypedRoute Unit (Option TimelineCursor) := (TypedRoute.get .root).withQuery cursorQuery
 def style : TypedRoute Unit Unit := .get (.seg "style.css")
 def login : TypedRoute Unit Unit := .get (.seg "login")
 def logIn : TypedRoute Unit Unit := .post (.seg "login")
 def signUp : TypedRoute Unit Unit := .post (.seg "signup")
 def logOut : TypedRoute Unit Unit := .post (.seg "logout")
 def token : TypedRoute Unit Unit := .post (.seg "token")
-def timeline : TypedRoute Unit Unit := .get (.seg "timeline")
-def timelineLive : TypedRoute Unit Unit := .get ("timeline" /> .seg "live")
+def timeline : TypedRoute Unit (Option TimelineCursor) :=
+  (TypedRoute.get (.seg "timeline")).withQuery cursorQuery
+def timelineLive : TypedRoute Unit (Option TimelineCursor) :=
+  (TypedRoute.get ("timeline" /> .seg "live")).withQuery cursorQuery
 def post : TypedRoute Unit Unit := .post (.seg "post")
 def delete : TypedRoute Unit Unit := .post (.seg "delete")
 def follow : TypedRoute Unit Unit := .post (.seg "follow")
 def unfollow : TypedRoute Unit Unit := .post (.seg "unfollow")
-def profile : TypedRoute Slug Unit := .get ("u" /> .slug)
-def profilePosts : TypedRoute Slug Unit := .get ("u" /> .slug </ "posts")
+def profile : TypedRoute Slug (Option TimelineCursor) :=
+  (TypedRoute.get ("u" /> .slug)).withQuery cursorQuery
+def profilePosts : TypedRoute Slug (Option TimelineCursor) :=
+  (TypedRoute.get ("u" /> .slug </ "posts")).withQuery cursorQuery
 
 -- Relative to `apiSubRouter` (`prefixSegs := ["api"]`).
-def apiTimeline : TypedRoute Unit Unit := .get (.seg "timeline")
+def apiTimeline : TypedRoute Unit (Option TimelineCursor) :=
+  (TypedRoute.get (.seg "timeline")).withQuery cursorQuery
 def apiPost : TypedRoute Unit Unit := .post (.seg "post")
 def apiDelete : TypedRoute Unit Unit := .post (.seg "delete")
 def apiFollow : TypedRoute Unit Unit := .post (.seg "follow")
 def apiUnfollow : TypedRoute Unit Unit := .post (.seg "unfollow")
-def apiProfile : TypedRoute Slug Unit := .get ("u" /> .slug)
+def apiProfile : TypedRoute Slug (Option TimelineCursor) :=
+  (TypedRoute.get ("u" /> .slug)).withQuery cursorQuery
 
 end Routes
 

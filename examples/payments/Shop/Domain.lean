@@ -80,7 +80,7 @@ def postgresMigrations : List (String × String) :=
 abbrev Webhook := Payments.Webhook IntentId Charge
 
 inductive ShopError where
-  | chargeTaken (order : Int64)
+  | chargeTaken (order : Int64) -- Separate `charges` table has no SQL FK tying its keys to `orders`.
   | keyPayloadMismatch (key : String)
   | jobError (msg : String)
   deriving DecidableEq, Repr, Hashable

@@ -85,7 +85,7 @@ def main (args : List String) : IO UInt32 := do
   App.withStore "rookery" RookeryDb.schema args conninfo
     (postgres := some (Postgres.App.backend RookeryDb.schema postgresMigrations
       (source := some <$> Postgres.Typed.Source.new ids) (live := { poll_ms := 30 })))
-    (sqlite := some (Sqlite.App.backend RookeryDb.schema sqliteMigrations))
+    (sqlite := some (Sqlite.App.backend RookeryDb.schema))
     (liveTables := liveTables)
     (body := fun _ store announcements counts => do
       let server ← Serve.start store d (some announcements) counts.metrics

@@ -42,9 +42,6 @@ def searches : List Find.Search :=
 
 /-! ## The service model (`Check.Service.model`): requests through `Web.router`, with faults -/
 
-instance : Hashable CounterDb where
-  hash db := hash db.counts
-
 instance : DecidableEq State := Check.Service.instDecidableEqState
 instance : BEq State := instBEqOfDecidableEq
 

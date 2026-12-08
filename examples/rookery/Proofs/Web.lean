@@ -59,8 +59,9 @@ theorem router_enforces_csrf (config : Config) (s : Web.Settings) (req : Http.Re
     all_goals first
       | exact .inr ⟨rfl, hfail⟩
       | (exfalso; simp [Endpoint.stripPrefix, Endpoint.eff, Endpoint.effAuth, TypedRoute.match?,
-          Web.Routes.home, Web.Routes.login, Web.Routes.timeline, Web.Routes.timelineLive,
-          Web.Routes.profile, Web.Routes.profilePosts, TypedRoute.get, hne] at hmatch)
+          TypedRoute.withQuery, Web.Routes.home, Web.Routes.login, Web.Routes.timeline,
+          Web.Routes.timelineLive, Web.Routes.profile, Web.Routes.profilePosts,
+          TypedRoute.get, hne] at hmatch)
   · exfalso
     simp [hnotApi] at hmatch
 

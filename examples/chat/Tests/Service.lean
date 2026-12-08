@@ -35,9 +35,6 @@ def app (asks : List Ask) (faults : Service.Faults) :
   outside := Service.silent Unit Unit
   faults
 
-instance : Hashable ChatDb where
-  hash db := hash db.lines
-
 abbrev St := Service.State Ask ChatDb Unit Nat Unit
 
 instance : DecidableEq St := Service.instDecidableEqState
