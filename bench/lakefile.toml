@@ -16,12 +16,12 @@ root = "StdHello"
 name = "benchTcp"
 root = "TcpHello"
 
-# `Lanes.Http.serve` of `App.respond` answering each request.
+# `Lanes.Http.serve` of `Site.respond` answering each request.
 [[lean_exe]]
 name = "benchLanes"
 root = "LanesHello"
 
-# `Http.App.serve` on `Postgres.Database`: each request is one `DbM` query/transaction on PostgreSQL.
+# `Http.Site.serve` on `Postgres.Database`: each request is one `DbM` query/transaction on PostgreSQL.
 [[lean_exe]]
 name = "benchDb"
 root = "LanesDb"

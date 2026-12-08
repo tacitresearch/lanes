@@ -6,7 +6,7 @@ import Lanes
 import Lanes.Testing
 import LanesTests.HttpPieces
 
-/-! Live routes served over HTTP on `Router` + `App.serve` using stateless POST +
+/-! Live routes served over HTTP on `Router` + `Site.serve` using stateless POST +
 `?sub=<handle>` subscriptions (`Lanes/Web/IO/Live.lean`): live tokens, version and `lanes-rewatch`
 headers, push-on-notify invalidations, in-place upsert/remove/close, DB-backed `checkAuth`
 revocation, token/session expiry, 2-instance stateless `__lanes_live` cookie hydration, bounds,
@@ -141,7 +141,7 @@ def serving (label : String)
     (store : Db.Store LiveNotesDb String)
     (ann : Announcements) (settle_ms : Nat) : IO (List (String × Bool)) := do
   let running ← Http.serve
-    (App.serve router store id
+    (Site.serve router store id
       (opts := { live := { keys := [⟨0, Hmac.Key.of key⟩], recheck_ms := 600000 }
                  announcements := some ann }))
     { port := 0, poll_ms := 20 }
@@ -198,7 +198,7 @@ def serving (label : String)
       headers := [(Live.watchingHeader, (small.header? Live.tokenHeader).getD "")] }
   running.stop.block
   let rechecking ← Http.serve
-    (App.serve router store id
+    (Site.serve router store id
       (opts := { live := { keys := [⟨0, Hmac.Key.of key⟩], recheck_ms := 200 }
                  announcements := some ann }))
     { port := 0, poll_ms := 20 }
@@ -208,7 +208,7 @@ def serving (label : String)
   let rechecked ← subWatch port [quiet] (fun es => !(named "changed" es).isEmpty)
   rechecking.stop.block
   let capped ← Http.serve
-    (App.serve router store id
+    (Site.serve router store id
       (opts := { live := { keys := [⟨0, Hmac.Key.of key⟩], cfg := { conns_max := 1 }, recheck_ms := 600000 }
                  announcements := some ann }))
     { port := 0, poll_ms := 20 }
@@ -233,7 +233,7 @@ def serving (label : String)
   capped.stop.block
   -- SSE token expiry re-check on subsequent pulls: token valid for 2 s stops stream once expired.
   let expSrv ← Http.serve
-    (App.serve router store id
+    (Site.serve router store id
       (opts := { live := { keys := [⟨0, Hmac.Key.of key⟩], token_s := 2, recheck_ms := 600000 }
                  announcements := some ann }))
     { port := 0, poll_ms := 50 }
@@ -245,7 +245,7 @@ def serving (label : String)
   -- SSE session re-check on subsequent pulls: a session that ends mid-stream triggers denied.
   let sessEnd := (← Clock.wallMs) / 1000 + (settle_ms + 999) / 1000 + 2
   let sessSrv ← Http.serve
-    (App.serve router store id
+    (Site.serve router store id
       (opts := { live := { keys := [⟨0, Hmac.Key.of key⟩], recheck_ms := 600000
                            sessionOf := fun req => if req.arrived_ms / 1000 < sessEnd then "sess-1" else "" }
                  announcements := some ann }))
@@ -258,7 +258,7 @@ def serving (label : String)
   -- DB-backed auth revocation (checkAuth): revoking a session emits `expired` on open SSE and returns 401 on POST.
   let revokedRef ← IO.mkRef false
   let revSrv ← Http.serve
-    (App.serve router store id
+    (Site.serve router store id
       (opts := { live := { keys := [⟨0, Hmac.Key.of key⟩], recheck_ms := 600000, revocationCheck_ms := 80
                            sessionOf := fun _ => "sess-rev"
                            checkAuth := some fun sess => do
@@ -502,7 +502,7 @@ def pushNotifyAndDisconnect : IO (List (String × Bool)) := do
     cfg := { conns_max := 1 }
     tick_ms := 5000, jitter_ms := 0, recheck_ms := 60000, lease_ms := 30000 }
   let server ← Http.serve
-    (App.serve router (mem.store LiveNotesDb String [lanes_live_notes.table.name]) id
+    (Site.serve router (mem.store LiveNotesDb String [lanes_live_notes.table.name]) id
       (opts := { live := liveOpts, announcements := some mem.announcements }))
     { port := 0, cores := 1, tick_ms := 2000 }
   let port := server.port
@@ -544,9 +544,9 @@ def statelessMultiInstance : IO (List (String × Bool)) := do
     keys := [⟨0, Hmac.Key.of key⟩]
     recheck_ms := 600000 }
   let store := mem.store LiveNotesDb String [lanes_live_notes.table.name]
-  let srvA ← Http.serve (App.serve router store id (opts := { live := liveOpts, announcements := some mem.announcements }))
+  let srvA ← Http.serve (Site.serve router store id (opts := { live := liveOpts, announcements := some mem.announcements }))
     { port := 0, cores := 1, poll_ms := 20 }
-  let srvB ← Http.serve (App.serve router store id (opts := { live := liveOpts, announcements := some mem.announcements }))
+  let srvB ← Http.serve (Site.serve router store id (opts := { live := liveOpts, announcements := some mem.announcements }))
     { port := 0, cores := 1, poll_ms := 20 }
   let portA := srvA.port
   let portB := srvB.port

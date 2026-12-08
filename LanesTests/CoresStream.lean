@@ -131,7 +131,7 @@ def queriedThenStreamed : IO (List (String × Bool)) := do
   held.resolve ()
   let release ← IO.Promise.new
   let opts : ServeOptions Hold := { runExt := fun | .wait => IO.wait release.result? *> pure () }
-  let server ← Http.serve (App.serveBackend queried (backend (← IO.mkRef []) held) opts)
+  let server ← Http.serve (Site.serveBackend queried (backend (← IO.mkRef []) held) opts)
     { port := 0, cores := 1, poll_ms := 20, offload_max := 1 }
   stopOnThrow server (release := release.resolve ()) do
     let fetching ← IO.asTask (Client.fetch server.port { method := .get, path := ["queried"] })
@@ -154,7 +154,7 @@ def pullFails : IO (List (String × Bool)) := do
   let held ← IO.Promise.new
   held.resolve ()
   let opts : ServeOptions Hold := { runExt := fun | .wait => throw (IO.userError "lost") }
-  let server ← Http.serve (App.serveBackend queried (backend (← IO.mkRef []) held) opts)
+  let server ← Http.serve (Site.serveBackend queried (backend (← IO.mkRef []) held) opts)
     { port := 0, cores := 1, poll_ms := 20 }
   stopOnThrow server do
     let got ← (Async.within 10000
@@ -200,7 +200,7 @@ def live : IO (List (String × Bool)) := do
   let held ← IO.Promise.new
   held.resolve ()
   let pulled ← IO.mkRef false
-  let routed ← Http.serve (App.serveBackend answering (backend calls held)) config
+  let routed ← Http.serve (Site.serveBackend answering (backend calls held)) config
   let server ← Http.serve (.respond heads (pulls pulled)) config
   let port := server.port
   stopOnThrow routed <| stopOnThrow server do

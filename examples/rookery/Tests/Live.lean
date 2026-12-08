@@ -4,7 +4,7 @@ import Lanes.Services.Postgres.Testing
 import Lanes.Testing
 
 /-!
-Live HTTP tests for rookery on `App.serve`:
+Live HTTP tests for rookery on `Site.serve`:
 - `runEmbedded`: always runs in `lake test` (Memory in-process + SQLite subprocess with `SIGKILL`
   restart persistence).
 - `run`: runs against live PostgreSQL 16 when `LANES_POSTGRES` is set — exercises schema-generated
@@ -156,7 +156,7 @@ def storedHash (pgCfg : Postgres.Client.Config) (name : String) : Async (Option 
   | .ok h => return h
   | _ => return none
 
-/-- Fast live `App.serve` tests on Memory (in-process) and SQLite (subprocess + `SIGKILL`
+/-- Fast live `Site.serve` tests on Memory (in-process) and SQLite (subprocess + `SIGKILL`
 restart persistence); always runs in `lake test`. -/
 def runEmbedded (dir : System.FilePath) : IO (List (String × Bool)) := Lanes.block do
   -- 1. In-process Memory backend via `App.start`
@@ -185,7 +185,7 @@ def runEmbedded (dir : System.FilePath) : IO (List (String × Bool)) := Lanes.bl
   -- 2. Subprocess SQLite backend (`DATABASE_URL=sqlite:...`) with SIGKILL restart persistence
   let dbPath := dir / "rookery.sqlite"
   let some (p1, port1, _) ← startSqlite dir dbPath
-    | return [(if memOk then "live (memory): PRG + flash + timeline over App.serve"
+    | return [(if memOk then "live (memory): PRG + flash + timeline over Site.serve"
                else s!"live (memory): {memDiag}", memOk),
               ("live (sqlite): rookery starts on SQLite", false)]
   let b1 ← browser port1
@@ -193,18 +193,18 @@ def runEmbedded (dir : System.FilePath) : IO (List (String × Bool)) := Lanes.bl
   let p1Text ← send b1 "/post" [("body", "persisted in sqlite")]
   stop p1
   let some (p2, port2, _) ← startSqlite dir dbPath
-    | return [(if memOk then "live (memory): PRG + flash + timeline over App.serve"
+    | return [(if memOk then "live (memory): PRG + flash + timeline over Site.serve"
                else s!"live (memory): {memDiag}", memOk),
               ("live (sqlite): rookery restarts on SQLite", false)]
   let tl2 ← get (b1.at port2) "/timeline"
   stop p2
   return [
-    (if memOk then "live (memory): PRG + flash + timeline over App.serve"
+    (if memOk then "live (memory): PRG + flash + timeline over Site.serve"
      else s!"live (memory): {memDiag}", memOk),
     ("live (sqlite): signup, PRG post, SIGKILL restart preserves data and session",
       s1 && contains p1Text "Posted #" && contains tl2 "persisted in sqlite") ]
 
-/-- Full live HTTP + PostgreSQL 16 test suite on `App.serve`. -/
+/-- Full live HTTP + PostgreSQL 16 test suite on `Site.serve`. -/
 def run (dir : System.FilePath) (pg : Postgres.Client.Config) : IO (List (String × Bool)) := Lanes.block do
   let errors ← Postgres.Database.once pg (Postgres.Typed.reset RookeryDb.schema ["0001_rookery.sql"] [{}])
   unless errors.isEmpty do return [(s!"live: the tables are dropped: {errors}", false)]
@@ -287,7 +287,7 @@ def run (dir : System.FilePath) (pg : Postgres.Client.Config) : IO (List (String
   let afterLock ← logIn guess "ann" "ann password"
   stop locking
   return [
-    ("live: rookery is served on per-core loops via App.serve",
+    ("live: rookery is served on per-core loops via Site.serve",
       served.startsWith "lanes: serving on " && served.trimAscii.toString.endsWith " loops"),
     ("live: ann posts twice via PRG + flash, each under its own id", 0 < a && 0 < b && a != b),
     ("live: bob follows ann and sees her posts, newest first",

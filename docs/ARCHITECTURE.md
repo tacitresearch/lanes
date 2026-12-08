@@ -82,8 +82,8 @@ a gate, a slice of the pool and connections of its own, and nothing a request to
 thread but work sent off the core.
 
 Every application is served by one function, `Http.serve` (`Lanes/Web/IO/Cores.lean`), given an
-`Http.App`: `App.serve` (an `Http.Router` over a `Db.Store`) or `App.respond` (a pure
-handler). `App.serveBackend` is the layer under `App.serve`, over a per-core `Db.Backend`; the
+`Http.Site`: `Site.serve` (an `Http.Router` over a `Db.Store`) or `Site.respond` (a pure
+handler). `Site.serveBackend` is the layer under `Site.serve`, over a per-core `Db.Backend`; the
 server's own tests build backends by hand for it. `App.start` serves an `App.Spec`'s router and
 starts its workers and prune tasks, and `App.run` opens the store `main` chose and calls it.
 `ServerConfig` holds the server options. `serve` says on standard error where it serves
@@ -122,7 +122,7 @@ transaction ── writes, in its commit ──┬── a job ─────�
   with its version (`Db.Version`, PostgreSQL's snapshot) and spans (`SqlOp.spans`), and announces
   each commit's changes to live tables (`Db.Announcements`): in memory in process, on
   PostgreSQL as a row of a table each instance reads (`Lanes/Services/Postgres/Live.lean`).
-- `App.serve` serves live routes beside regular endpoints (`Lanes/Web/IO/Live.lean`,
+- `Site.serve` serves live routes beside regular endpoints (`Lanes/Web/IO/Live.lean`,
   `docs/LIVE.md`): a live query's response carries an encrypted and authenticated token of what it
   read, and stateless POST `/_lanes/live` subscriptions tell clients which routes to refetch.
 
@@ -148,7 +148,7 @@ A store is behind an interface.
   a driver for each core's loop, and the same driver on the database's own thread
   (`Lanes/Runtime/IO/Runner.lean`) for every caller off the cores. Every call runs at the
   `Moment` its caller gives and ends in a `Db.Outcome` (`Lanes/Db/Retry.lean`).
-- `App.serve` serves an `Http.Router` directly on per-core event loops
+- `Site.serve` serves an `Http.Router` directly on per-core event loops
   (`Lanes/Web/IO/Router/Serve.lean`); `Db.Worker.start` runs a jobs table's lease worker on a
   store's transactions (`Lanes/Web/IO/Jobs.lean`), off the cores.
 - An application is generic in its store, and only its `main` names one.

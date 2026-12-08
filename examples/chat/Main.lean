@@ -12,8 +12,8 @@ instance on that database, which share the key in `CHAT_LIVE_KEY` or `LANES_LIVE
 
 open Lanes Chat
 
-private def chatEnvReader : Environment.Reader Http.App.EnvConfig := do
-  let base ← Http.App.envReader
+private def chatEnvReader : Environment.Reader App.EnvConfig := do
+  let base ← App.envReader
   let chatKey ← Environment.secret? "CHAT_LIVE_KEY"
     (doc := "Shared HMAC key for multi-instance /_lanes/live (alias for LANES_LIVE_KEY).")
   return { base with liveKey := base.liveKey.orElse fun _ => chatKey }

@@ -56,7 +56,7 @@ def served (enter : ReqId → Request → BaseIO Unit) (cancel : ReqId → BaseI
   stop
 
 /-- The application whose every core serves what `make` makes. -/
-def appOf (make : Cores.Place → IO Cores.Served) : App where
+def appOf (make : Cores.Place → IO Cores.Served) : Site where
   start _ _ := return { core := make }
 
 /-- Work a route hands off its core. -/
@@ -152,7 +152,7 @@ def gated : IO (List (String × Bool)) := do
   let calls ← IO.mkRef ([] : List Q)
   let held : IO.Promise Unit ← IO.Promise.new
   let lines ← IO.mkRef #[]
-  let server ← Http.serve (App.serveBackend router (backend calls held))
+  let server ← Http.serve (Site.serveBackend router (backend calls held))
       { port := 0, cores := 1, gate := { maxPending := 1, requestTimeout_ms := 5000 }
         ops := LanesTests.Ops.opsConfig lines }
   let port := server.port
@@ -204,7 +204,7 @@ def spread : IO (List (String × Bool)) := do
   let calls ← IO.mkRef ([] : List Q)
   let held : IO.Promise Unit ← IO.Promise.new
   let lines ← IO.mkRef #[]
-  let server ← Http.serve (App.serveBackend router (backend calls held))
+  let server ← Http.serve (Site.serveBackend router (backend calls held))
       { port := 0, cores := 2, ops := LanesTests.Ops.opsConfig lines }
   let port := server.port
   stopOnThrow server do
@@ -244,7 +244,7 @@ def placed : IO (List (String × Bool)) := do
   let calls ← IO.mkRef ([] : List Q)
   let held : IO.Promise Unit ← IO.Promise.new
   let lines ← IO.mkRef #[]
-  let server ← Http.serve (App.serveBackend router (backend calls held))
+  let server ← Http.serve (Site.serveBackend router (backend calls held))
       { port := 0, cores := 4, connections_max := 6, ops := LanesTests.Ops.opsConfig lines }
   let port := server.port
   stopOnThrow server do
@@ -300,7 +300,7 @@ def unstarted : IO (List (String × Bool)) := do
       return ()
     driver := fun () => { query := fun _ _ q _ => (nomatch q), txn := fun _ _ _ _ => pure () }
   }
-  let started ← (Http.serve (App.serveBackend router failing) { port := 0, cores := 3 }).toBaseIO
+  let started ← (Http.serve (Site.serveBackend router failing) { port := 0, cores := 3 }).toBaseIO
   return [
     ("cores: a server with a core that cannot start throws what the core threw",
       match started with
@@ -443,7 +443,7 @@ def stopPiped : IO (List (String × Bool)) := do
           d.txn id m c onDone
           discard <| IO.wait held.result? }
   }
-  let server ← Http.serve (App.serveBackend router busy) { port := 0, cores := 1 }
+  let server ← Http.serve (Site.serveBackend router busy) { port := 0, cores := 1 }
   let port := server.port
   stopOnThrow server (release := held.resolve ()) do
     let waiting ← IO.asTask (prio := .dedicated) (get port "commit")
@@ -639,7 +639,7 @@ def driverCancelOn504 : IO (List (String × Bool)) := do
       cancel := fun id => cancelled.modify (·.push id)
     }
   }
-  let server ← Http.serve (App.serveBackend router drvBackend)
+  let server ← Http.serve (Site.serveBackend router drvBackend)
     { port := 0, cores := 1, tick_ms := 20, gate := { requestTimeout_ms := 120 } }
   let port := server.port
   let directOk ← stopOnThrow server do
@@ -659,7 +659,7 @@ def shutdownAndHaltOrder : IO (List (String × Bool)) := do
   let opts : ServeOptions Hold := { runExt := fun | .wait => do
     started.set true
     discard <| IO.wait held.result? }
-  let srvOff ← Http.serve (App.serveBackend holdRouter (backend (← IO.mkRef []) held) opts)
+  let srvOff ← Http.serve (Site.serveBackend holdRouter (backend (← IO.mkRef []) held) opts)
     { port := 0, cores := 1, tick_ms := 20, offload_max := 2 }
   let offInFlightOk ← stopOnThrow srvOff (release := held.resolve ()) do
     let reqTask ← IO.asTask (prio := .dedicated) (get srvOff.port "a")
@@ -792,7 +792,7 @@ def ownListenersBound : IO (List (String × Bool)) := do
   let calls ← IO.mkRef ([] : List Q)
   let held : IO.Promise Unit ← IO.Promise.new
   let lines ← IO.mkRef #[]
-  let server ← Http.serve (App.serveBackend router (backend calls held))
+  let server ← Http.serve (Site.serveBackend router (backend calls held))
       { port := 0, cores := 2, reusePort := true, connections_max := 2
         ops := LanesTests.Ops.opsConfig lines }
   let port := server.port
@@ -817,7 +817,7 @@ def ownListenersBound : IO (List (String × Bool)) := do
       ("cores: a connection that closes leaves room on the cores' own listeners, which the next fills",
         left && refilled && closed) ]
 
-/-- `App.serve` serves pure, `.query`, custom `Ext`,
+/-- `Site.serve` serves pure, `.query`, custom `Ext`,
 chunked `.stream`, and pull-based `O(1)`-RAM `.streamPull` routes, applying CORS/security headers
 uniformly and recording real `Ops` access logs and metrics for HTTP and streams. -/
 def appServeLive : IO (List (String × Bool)) := do
@@ -877,25 +877,25 @@ def appServeLive : IO (List (String × Bool)) := do
     let hasStreamLog := ls.any fun l => (l.splitOn "/stream").length > 1
     let mBody := (String.fromUTF8? m.body).getD ""
     return [
-      ("App.serve: serves pure, query, Ext, chunked & O(1)-RAM pull stream",
+      ("Site.serve: serves pure, query, Ext, chunked & O(1)-RAM pull stream",
         rPing.status == 200 && String.fromUTF8? rPing.body == some "pong\n"
           && rItem.status == 200 && String.fromUTF8? rItem.body == some "from-query\n"
           && rExt.status == 200 && String.fromUTF8? rExt.body == some "from-ext\n"
           && rStream.status == 200 && String.fromUTF8? rStream.body == some "part1-part2"
           && rPull.status == 200 && String.fromUTF8? rPull.body == some "c0-c1-c2-"),
-      ("App.serve: production .stream and .streamPull apply CORS and security headers matching Loopback",
+      ("Site.serve: production .stream and .streamPull apply CORS and security headers matching Loopback",
         rStream.header? "access-control-allow-origin" == some "https://eff.example"
           && (rStream.header? "x-content-type-options").isSome
           && rPull.header? "access-control-allow-origin" == some "https://eff.example"
           && (rPull.header? "x-content-type-options").isSome),
-      ("App.serve: Ops.front records access logs and metrics for HTTP and streams",
+      ("Site.serve: Ops.front records access logs and metrics for HTTP and streams",
         hasStreamLog && (mBody.splitOn "lanes_http_requests_total").length > 1) ]
 
 /-- Live regressions for Track F2:
 1. `Request.peerAddr` is populated on real TCP (`127.0.0.1`) and IP `RateLimit` fires on `.pure`
    routes mounted under a `SubRouter`.
 2. `lanes_loop_close(0)` never closes stdin.
-3. On-loop `App.serve` with `Memory.Database.store` runs DB `.query` and `.txn`
+3. On-loop `Site.serve` with `Memory.Database.store` runs DB `.query` and `.txn`
    routes directly on the core loop with `offload_max := 0` (zero offload threads). -/
 def f2LiveRegressions : IO (List (String × Bool)) := do
   -- 1. lanes_loop_close(0) guard: calling Loop.close 0 must be a no-op (not close stdin).
@@ -951,7 +951,7 @@ def f2LiveRegressions : IO (List (String × Bool)) := do
   }
   let router : Router (Db.QueryM Db.Schema String) (Db.TxnM Db.Schema String) :=
     { endpoints := rlSub.mount ++ dbSub.mount }
-  let server ← Http.serve (App.serve router (mem.store Db.Schema String) id)
+  let server ← Http.serve (Site.serve router (mem.store Db.Schema String) id)
     { port := 0, cores := 1, offload_max := 0 }
   let port := server.port
   stopOnThrow server do
@@ -967,7 +967,7 @@ def f2LiveRegressions : IO (List (String × Bool)) := do
         p1.status == 200 && String.fromUTF8? p1.body == some "127.0.0.1"
           && p2.status == 200
           && p3.status == 429),
-      ("App.serve: on-loop App.serveBackend runs DB .query/.txn with Memory.Database.store and offload_max := 0",
+      ("Site.serve: on-loop Site.serveBackend runs DB .query/.txn with Memory.Database.store and offload_max := 0",
         wRes.status == 201 && rRes.status == 200 && String.fromUTF8? rRes.body == some "on-loop") ]
 
 /-- `Conn.receive` compacts lazily (`pos * 2 ≥ size`), and `WebSocket.Session.fragments` chunks

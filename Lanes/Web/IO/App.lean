@@ -12,14 +12,12 @@ public import Lanes.Web.IO.Router.Serve
 
 public section
 
-namespace Lanes.Http
+namespace Lanes.App
 
-open Lanes.Db Std.Async
-
-universe v
+open Lanes.Http Std.Async
 
 /-- Standard environment settings shared by Lanes server binaries. -/
-structure App.EnvConfig where
+structure EnvConfig where
   host : String
   origin : Option String
   idle_ms : Nat
@@ -27,9 +25,9 @@ structure App.EnvConfig where
   database : Option Secret
   liveKey : Option Secret
 
-/-- `Environment.Reader` for `App.EnvConfig` (`LANES_HOST`, `LANES_ORIGIN`, `LANES_IDLE_MS`,
+/-- `Environment.Reader` for `EnvConfig` (`LANES_HOST`, `LANES_ORIGIN`, `LANES_IDLE_MS`,
 `LANES_DRAIN_MS`, `DATABASE_URL`, `LANES_LIVE_KEY`). -/
-def App.envReader : Environment.Reader App.EnvConfig := do
+def envReader : Environment.Reader EnvConfig := do
   return {
     host := ← Environment.get "LANES_HOST" "127.0.0.1" (doc := "Listen address (0.0.0.0 behind a load balancer).")
     origin := ← Environment.opt "LANES_ORIGIN" (doc := "Public origin for same-origin CSRF checks.")
@@ -39,7 +37,7 @@ def App.envReader : Environment.Reader App.EnvConfig := do
     liveKey := ← Environment.secret? "LANES_LIVE_KEY" (doc := "Shared HMAC key for multi-instance /_lanes/live.") }
 
 /-- Parse an optional CLI port argument (defaulting to `defaultPort`). -/
-def App.parsePort (args : List String) (defaultPort : UInt16 := 8080) : Except String UInt16 :=
+def parsePort (args : List String) (defaultPort : UInt16 := 8080) : Except String UInt16 :=
   match args with
   | [] => .ok defaultPort
   | raw :: _ =>
@@ -49,7 +47,7 @@ def App.parsePort (args : List String) (defaultPort : UInt16 := 8080) : Except S
 
 /-- Resolve the public origin for same-origin CSRF checks. Ephemeral port `0` requires an explicit
 `origin` because the bound port is unknown before listening. -/
-def App.defaultOrigin (server : ServerConfig) (origin : Option String) : Except String String :=
+def defaultOrigin (server : ServerConfig) (origin : Option String) : Except String String :=
   match origin with
   | some o => .ok o
   | none =>
@@ -58,12 +56,6 @@ def App.defaultOrigin (server : ServerConfig) (origin : Option String) : Except 
     else
       let host := if server.host == "0.0.0.0" || server.host == "::" then "localhost" else server.host
       .ok s!"http://{host}:{server.port}"
-
-end Lanes.Http
-
-namespace Lanes.App
-
-open Lanes.Http Std.Async
 
 /-- A database a binary links (PostgreSQL, SQLite) for `Lanes.App.withStore` and `Lanes.App.run`,
 and the choice it serves. Services provide these independently so PostgreSQL-only apps never link
@@ -131,7 +123,7 @@ def start {S E : Type} [Db.Tables S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {
     for w in workers do w.stop
   let stopped : BaseIO Unit := do discard <| IO.wait (← stopBg.toBaseIO)
   try
-    return (← Http.serve (App.serve router store spec.handler.run kind opts) server).alsoStop stopped
+    return (← Http.serve (Site.serve router store spec.handler.run kind opts) server).alsoStop stopped
   catch e =>
     stopped
     throw e
@@ -159,7 +151,7 @@ structure Config (S E : Type) [Db.Tables S] (Cmd : Type → Type) [Lanes.CmdKind
   /-- Applied to the options `App.run` makes (live keys, announcements, metrics). -/
   options : ServeOptions Ext → ServeOptions Ext := id
   /-- The environment settings, when not read from the environment. -/
-  env : Option Http.App.EnvConfig := none
+  env : Option EnvConfig := none
   kind : {R : Type} → Cmd R → String := Lanes.CmdKind.cmdKind
   /-- Run once listening, in place of waiting for a signal to stop. -/
   waitForStop : Option (Running → IO Unit) := none
@@ -172,12 +164,12 @@ def run {S E : Type} [Db.Tables S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {Ex
     (cfg : Config S E Cmd Ext) (args : List String) : IO UInt32 := do
   let env ← match cfg.env with
     | some e => pure e
-    | none => Environment.load Http.App.envReader cfg.name
+    | none => Environment.load envReader cfg.name
   let conninfo := (env.database.map (·.reveal)).getD ""
   let cores ← Cores.count cfg.server
   withStore cfg.name cfg.schema args conninfo cfg.stores cfg.liveTables cores
       fun choice rest store ann counts => do
-    let port ← match Http.App.parsePort rest cfg.server.port with
+    let port ← match parsePort rest cfg.server.port with
       | .ok p => pure p
       | .error why => IO.eprintln s!"{cfg.name}: {why}"; return 2
     let given : List Auth.Signer := match env.liveKey with
@@ -193,7 +185,7 @@ def run {S E : Type} [Db.Tables S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {Ex
       | .refused why => IO.eprintln s!"{cfg.name}: not started: {why}"; return 1
     let opts : ServeOptions Ext := { base with live := { base.live with keys } }
     let server : ServerConfig := { cfg.server with host := env.host, port, idle_ms := env.idle_ms }
-    let origin ← match Http.App.defaultOrigin server env.origin with
+    let origin ← match defaultOrigin server env.origin with
       | .ok o => pure o
       | .error why => IO.eprintln s!"{cfg.name}: {why}"; return 1
     let running ← start cfg.spec (cfg.router origin) store server opts cfg.kind

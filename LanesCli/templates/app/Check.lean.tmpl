@@ -6,7 +6,7 @@ import Lanes.Services.Sqlite
 
 /-!
 `lake test`: the model check of `{{Name}}.service`, typed `Find.Typed` counterexample search, pure
-`Loopback` tests, proof & axiom gate build, and live HTTP tests on real `App.serve` against Memory, SQLite, and
+`Loopback` tests, proof & axiom gate build, and live HTTP tests on real `Site.serve` against Memory, SQLite, and
 PostgreSQL (including 2-instance stateless live query invalidation when `LANES_POSTGRES` is set).
 -/
 
@@ -146,7 +146,7 @@ def postgresConfig (spec : String) : IO (Except String Postgres.Client.Config) :
   catch e =>
     return .error (toString e)
 
-/-! ## Live `App.serve` on Memory -/
+/-! ## Live `Site.serve` on Memory -/
 
 def liveTables : List String := CounterDb.schema.map (·.name)
 def postgresMigrations : List (String × String) := [("0001_schema.sql", CounterDb.postgresDdl)]
@@ -212,7 +212,7 @@ def inMemory : IO (List (String × Bool)) := do
   let lost ← fetch fresh.port .get ["count"]
   Lanes.block fresh.stop
   -- Direct `App.run` tests: `--memory`, `sqlite:`, and error exits.
-  let baseEnv (db? : Option Secret := none) : Http.App.EnvConfig :=
+  let baseEnv (db? : Option Secret := none) : App.EnvConfig :=
     { host := "127.0.0.1", origin := some testOrigin, idle_ms := 10000, drain_ms := 1000,
       database := db?, liveKey := none }
   let appRunMemOk ← IO.mkRef false
@@ -247,15 +247,15 @@ def inMemory : IO (List (String × Bool)) := do
     for p in [sqPath, sqPath ++ "-wal", sqPath ++ "-shm"] do
       if ← System.FilePath.pathExists p then IO.FS.removeFile p
   return [
-    ("{{name}}: Http.App.defaultOrigin refuses ephemeral port 0 without an explicit origin",
-      Http.App.defaultOrigin server none matches .error _
-        && (Http.App.defaultOrigin { host := "127.0.0.1", port := 8080 } none matches .ok "http://127.0.0.1:8080")),
+    ("{{name}}: App.defaultOrigin refuses ephemeral port 0 without an explicit origin",
+      App.defaultOrigin server none matches .error _
+        && (App.defaultOrigin { host := "127.0.0.1", port := 8080 } none matches .ok "http://127.0.0.1:8080")),
     ("{{name}}: postgresConfig returns .error on malformed conninfo instead of throwing",
       badPg matches .error _),
     ("{{name}}: App.run serves --memory and sqlite:, and refuses missing store / bad port",
       memExit == 0 && (← appRunMemOk.get) && sqExit == 0 && (← appRunSqOk.get)
         && appRunNoStore == 1 && appRunBadPort == 2),
-    ("{{name}}: memory App.serve increments to 2 and aborts third with 422",
+    ("{{name}}: memory Site.serve increments to 2 and aborts third with 422",
       r1.status == 200 && r2.status == 200 && r3.status == 422 && shows (text counted) "Count: 2"),
     ("{{name}}: live region survives HX innerHTML increment swap and pushes to second tab",
       liveSurvivesSwap),
@@ -288,7 +288,7 @@ def parity : IO (List (String × Bool)) := do
   Lanes.block running.stop
   return [("{{name}}: Loopback and the memory server answer a fixed sequence alike", apart.isEmpty)]
 
-/-! ## Live `App.serve` on SQLite (with file-backed restart persistence) -/
+/-! ## Live `Site.serve` on SQLite (with file-backed restart persistence) -/
 
 def onSqlite : IO (List (String × Bool)) := do
   let suffix ← Random.randomUInt64
@@ -320,14 +320,14 @@ def onSqlite : IO (List (String × Bool)) := do
     sq2.close
     cleanup
     return [
-      ("{{name}}: sqlite App.serve increments to 2, aborts third with 422, and persists across restart",
+      ("{{name}}: sqlite Site.serve increments to 2, aborts third with 422, and persists across restart",
         ps2.isEmpty && r1.status == 200 && r2.status == 200 && r3.status == 422
           && shows (text counted) "Count: 2" && shows (text kept) "Count: 2") ]
   catch e =>
     cleanup
     throw e
 
-/-! ## Live `App.serve` on PostgreSQL + 2-instance stateless live query test -/
+/-! ## Live `Site.serve` on PostgreSQL + 2-instance stateless live query test -/
 
 def onPostgres : IO (List (String × Bool)) := do
   let some addr ← IO.getEnv "LANES_POSTGRES"

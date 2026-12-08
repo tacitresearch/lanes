@@ -359,7 +359,7 @@ def inputsTest : Async (List (String × Bool)) := do
   let run := fun (ops : OpsConfig) (probe : Bool) => do
     let seen ← IO.mkRef (#[] : Array Request)
     let handle (r : Request) : Response := if r.path == ["bad"] then .text "bad\n" 400 else .text "ok"
-    let app : Http.App := { start := fun _ _ => return { core := fun place => return {
+    let app : Http.Site := { start := fun _ _ => return { core := fun place => return {
       enter := fun id r => do
         seen.modify (·.push { r with arrived_ms := 0 })
         place.answer (id, handle r)

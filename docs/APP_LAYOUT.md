@@ -28,7 +28,7 @@ my-app/
 │   │   ├── Pages/          #   HTML page handlers / endpoints (optional)
 │   │   ├── Api/            #   JSON API endpoints (optional)
 │   │   └── Router.lean     #   root Router assembling mounted SubRouters
-│   └── Serve.lean          # (optional) thin store-generic IO wiring (App.serve, workers)
+│   └── Serve.lean          # (optional) thin store-generic IO wiring (Site.serve, workers)
 ├── Main.lean               # CLI entrypoint: env/flags → DB driver → Serve
 ├── migrations/             # Plain SQL migrations (or schema-generated DDL) run in order
 ├── assets/                 # (optional) static CSS/JS/images embedded via include_str

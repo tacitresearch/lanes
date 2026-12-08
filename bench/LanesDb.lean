@@ -10,7 +10,7 @@ import Lanes.Services.Postgres
 at `LANES_POSTGRES=host:port` as `scripts/postgres-test-server` makes it. Without
 `LANES_POSTGRES` it starts with no database, for `GET /` alone.
 
-It is served by `Http.App.serve` on `Postgres.Database.store`: on loops, `cores`
+It is served by `Http.Site.serve` on `Postgres.Database.store`: on loops, `cores`
 of them, or as many as the process has CPUs and the pool connections. With
 `live`, `GET /read/<k>` is a live route (`docs/LIVE.md`), answered with its version and encrypted
 watch token, and each write announces its change to `lanes_announced`.
@@ -137,7 +137,7 @@ def main (args : List String) : IO UInt32 := do
         announcements := some { listen := db.listen } }
     else {}
   let server : Http.Running ←
-    Http.serve (Http.App.serve (router live) (db.store BenchDb String liveTables) id (opts := opts)) config
+    Http.serve (Http.Site.serve (router live) (db.store BenchDb String liveTables) id (opts := opts)) config
   IO.println s!"listening on {server.port}"
   (← IO.getStdout).flush
   Lanes.block server.wait

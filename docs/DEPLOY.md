@@ -153,7 +153,7 @@ instance that must hold the certificate. Set `ServerConfig.tls` to the certifica
 key, PEM files, the key unencrypted:
 
 ```lean
-server ← Http.serve (Http.App.serve router store run (opts := opts))
+server ← Http.serve (Http.Site.serve router store run (opts := opts))
   { host := "0.0.0.0", port := 443,
     tls := some { cert := "/etc/myapp/tls/fullchain.pem", key := "/etc/myapp/tls/privkey.pem" } }
 ```

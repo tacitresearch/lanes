@@ -13,8 +13,8 @@ differ from `RookeryDb.schema`.
 open Lanes Rookery
 
 open Environment in
-def rookeryEnvReader : Environment.Reader Http.App.EnvConfig := do
-  let base ← Http.App.envReader
+def rookeryEnvReader : Environment.Reader App.EnvConfig := do
+  let base ← App.envReader
   let rookeryOrigin ← opt "ROOKERY_ORIGIN" (doc := "The origin pages are served from.")
   return { base with origin := rookeryOrigin.orElse fun _ => base.origin }
 
