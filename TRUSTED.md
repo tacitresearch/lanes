@@ -327,7 +327,7 @@ Trusted of every C file (`native/`):
 `Lanes/Runtime/IO/Socket.lean`, 36 lines\
 `Lanes/Web/IO/Router/Run.lean`, 62 lines\
 `Lanes/Web/IO/Router/Serve.lean`, 231 lines\
-`Lanes/Web/IO/App.lean`, 189 lines
+`Lanes/Web/IO/App.lean`, 207 lines
 
 - **Trusted:** `Http.App.serve` performs what `Serving.step` returns and feeds it what each
   effect gives back, on the core's thread, and only answers each ask: `.query`, `.watch`, and `.txn` on each
@@ -614,7 +614,7 @@ shared DNS `HostBook`, HA multi-host failover (`targetSessionAttrs`), out-of-ban
 
 `Lanes/Services/Postgres/IO/Core.lean`, 512 lines\
 `Lanes/Services/Postgres/IO/Database.lean`, 191 lines\
-`Lanes/Services/Postgres/IO/App.lean`, 47 lines
+`Lanes/Services/Postgres/IO/App.lean`, 49 lines
 
 `IO/Core.lean` is the one typed-store driver (`DbMCore`). It runs on HTTP core loops
 (`Typed.onCores`) and on the runner a `Database` starts at `Database.open` and stops at
@@ -695,7 +695,7 @@ the store `main` chooses.
 ### SQLite as a store
 
 `Lanes/Services/Sqlite/IO/Database.lean`, 439 lines\
-`Lanes/Services/Sqlite/IO/App.lean`, 33 lines
+`Lanes/Services/Sqlite/IO/App.lean`, 34 lines
 
 - **Does:** `Sqlite.Database`, the store an application's `main` gives a server for a `sqlite:`
   URL (`LanesTests/Sqlite/Store.lean` exercises it; what `lanes new` writes refuses it): its connections

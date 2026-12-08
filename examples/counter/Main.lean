@@ -7,8 +7,9 @@ import Lanes.Services.Sqlite
 (`DATABASE_URL` / `PG*` / `LANES_DB_*`), verifying `CounterDb.schema` before listening.
 -/
 
+open Lanes Counter in
 def main (args : List String) : IO UInt32 :=
-  Lanes.App.run "counter" Counter.CounterDb.schema (Counter.spec {})
-    Counter.Web.router args
-    (postgres := some (Lanes.Postgres.App.backend Counter.CounterDb.schema))
-    (sqlite := some (Lanes.Sqlite.App.backend Counter.CounterDb.schema))
+  App.run
+    { name := "counter", schema := CounterDb.schema, spec := spec {}, router := Web.router
+      stores := [Postgres.App.backend CounterDb.schema, Sqlite.App.backend CounterDb.schema] }
+    args

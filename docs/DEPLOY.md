@@ -223,15 +223,29 @@ value is never shown. `Environment.describe setup` lists the variables, each wit
   - `Database.open` refuses a `runner_max` of 0 or above `max`, and the server refuses to start
     when `max < runner_max + cores`, saying so (`Typed.sliceProblem`). So `max` must be at least
     `runner_max + cores`: 10 serves at most 9 loops.
-  - What `lanes new` writes (`Postgres.App.backend`) serves a loop on every CPU the process may
-    use (`Cores.count`: on Linux its affinity mask, not a CPU quota) and opens the pool with
-    `max` raised to `1 + cores` when 10 is too few (`Typed.fitMax`). On a large host, that
-    many connections per process count against `max_connections`: give the process fewer CPUs
-    (`taskset`, `docker run --cpuset-cpus`).
+  - What `lanes new` writes (`App.run` with `Postgres.App.backend`) serves a loop on every CPU
+    the process may use (`Cores.count`: on Linux its affinity mask, not a CPU quota) and opens
+    the pool with `max` raised to `1 + cores` when 10 is too few (`Typed.fitMax`). On a large
+    host, that many connections per process count against `max_connections`: give the process
+    fewer CPUs (`taskset`, `docker run --cpuset-cpus`), or fewer cores (below).
   - A loop whose slice is busy makes a call wait for it (`waiting_max / cores` calls at most,
     each for `checkout_ms`), even while another loop has a connection idle.
   - Keep `processes × Pool.Config.max` under PostgreSQL's `max_connections` (100 by default),
     with room for whatever else connects.
+- **An application on `App.run`** sets its server's bounds in `App.Config.server`, starting from
+  `App.serverConfig` (which turns on `/readyz`, `/healthz`, `/metrics` and the access log), and
+  its pool in `Postgres.App.backend`. The environment still sets `host` and `idle_ms`, and the
+  arguments the port:
+
+  ```lean
+  App.run
+    { name := "shop", schema := ShopDb.schema, spec, router := Web.router
+      stores := [Postgres.App.backend ShopDb.schema (pool := { max := 20, waiting_max := 200 })]
+      server := { App.serverConfig with
+        cores := 4, gate := { maxPending := 2048 }, offload_max := 128 } }
+    args
+  ```
+
 - PostgreSQL is reached directly on the loops in the clear or with TLS, at an address or a name
   (refreshed every `Client.Config.resolve_ms` off the loops, sharing one resolver thread per host),
   including multi-host failover and `targetSessionAttrs`.

@@ -216,29 +216,33 @@ def inMemory : IO (List (String × Bool)) := do
     { host := "127.0.0.1", origin := some testOrigin, idle_ms := 10000, drain_ms := 1000,
       database := db?, liveKey := none }
   let appRunMemOk ← IO.mkRef false
-  let memExit ← App.run "counter" CounterDb.schema (spec config) Web.router
-    ["--memory", "0"] (envOverride := some (baseEnv none))
-    (waitForStop := some fun srv => do
-      IO.sleep 50
-      let r ← fetch srv.port .post ["increment"] [("origin", testOrigin)]
-      appRunMemOk.set (r.status == 200 && shows (text r) "Count: 1")
-      Lanes.block srv.stop)
-  let appRunNoStore ← App.run "counter" CounterDb.schema (spec config) Web.router
-    [] (envOverride := some (baseEnv none))
-  let appRunBadPort ← App.run "counter" CounterDb.schema (spec config) Web.router
-    ["--memory", "99999"] (envOverride := some (baseEnv none))
+  let app : App.Config CounterDb CounterError Cmd Http.NoExt :=
+    { name := "counter", schema := CounterDb.schema, spec := spec config, router := Web.router
+      env := some (baseEnv none) }
+  let memExit ← App.run
+    { app with
+      waitForStop := some fun srv => do
+        IO.sleep 50
+        let r ← fetch srv.port .post ["increment"] [("origin", testOrigin)]
+        appRunMemOk.set (r.status == 200 && shows (text r) "Count: 1")
+        Lanes.block srv.stop }
+    ["--memory", "0"]
+  let appRunNoStore ← App.run app []
+  let appRunBadPort ← App.run app ["--memory", "99999"]
   let sqSuffix ← Random.randomUInt64
   let sqPath := s!"/tmp/counter_apprun_{sqSuffix}.db"
   let appRunSqOk ← IO.mkRef false
   let sqExit ← try
-    App.run "counter" CounterDb.schema (spec config) Web.router
-      ["0"] (sqlite := some (Sqlite.App.backend CounterDb.schema))
-      (envOverride := some (baseEnv (some (Secret.mk s!"sqlite:{sqPath}"))))
-      (waitForStop := some fun srv => do
-        IO.sleep 50
-        let r ← fetch srv.port .post ["increment"] [("origin", testOrigin)]
-        appRunSqOk.set (r.status == 200 && shows (text r) "Count: 1")
-        Lanes.block srv.stop)
+    App.run
+      { app with
+        stores := [Sqlite.App.backend CounterDb.schema]
+        env := some (baseEnv (some (Secret.mk s!"sqlite:{sqPath}")))
+        waitForStop := some fun srv => do
+          IO.sleep 50
+          let r ← fetch srv.port .post ["increment"] [("origin", testOrigin)]
+          appRunSqOk.set (r.status == 200 && shows (text r) "Count: 1")
+          Lanes.block srv.stop }
+      ["0"]
   finally
     for p in [sqPath, sqPath ++ "-wal", sqPath ++ "-shm"] do
       if ← System.FilePath.pathExists p then IO.FS.removeFile p

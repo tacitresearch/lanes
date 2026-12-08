@@ -35,6 +35,17 @@ inductive Choice where
   | sqlite (path : String)
   deriving DecidableEq, Repr
 
+/-- A store a binary links for `Choice.of` to choose: every one but the store in memory, which
+every binary has. -/
+inductive Linked where
+  | database
+  | sqlite
+  deriving DecidableEq, Repr
+
+def Linked.name : Linked → String
+  | .database => "PostgreSQL"
+  | .sqlite => "SQLite"
+
 /-- The path a `sqlite:` URL names. -/
 def Choice.sqlite? (url : String) : Option String :=
   (url.dropPrefix? "sqlite:").map (·.toString)

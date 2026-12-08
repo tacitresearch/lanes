@@ -16,26 +16,28 @@ PostgreSQL `Lanes.App.StoreBackend` for `Lanes.App.withStore` and `Lanes.App.run
 namespace Lanes.Postgres.App
 
 /-- Open PostgreSQL from `conninfo` / libpq environment variables, run `migrations`, verify
-`schema`, run `body`, and always close the pool on exit. Pass `sequence := some {}` when
+`schema`, run `body`, and always close the pool on exit. `pool.max` is raised, if it must be, to one
+connection for each of the server's cores and one for the runner (`Typed.fitMax`). Pass `sequence := some {}` when
 transactions call `DbM.freshId` to both create the sequence in the default DDL and wire its
 id source. -/
 def backend {S E : Type} [Db.Tables S]
     (_schema : Db.Schema)
     (migrations : Option (List (String × String)) := none)
     (sequence : Option Postgres.Sql.Sequence := none)
-    (live : Postgres.Live.Reader.Config := {}) : Lanes.App.StoreBackend S E where
+    (live : Postgres.Live.Reader.Config := {})
+    (pool : Lanes.Pool.Config := {}) : Lanes.App.StoreBackend S E where
+  serves := .database
   named := fun s => Postgres.Client.named s
   naming := Postgres.Client.naming
-  withOpened conninfo schema liveTables counts body := do
+  withOpened conninfo schema liveTables counts cores body := do
     let seqs := match sequence with
       | some seq => [(seq.name, seq.block)]
       | none => []
     let migs := migrations.getD [("0001_schema.sql", Db.Ddl.postgresSchemaDdl schema seqs)]
     let source := sequence.map fun seq => ({ sequence := seq } : Postgres.Typed.Source)
-    -- `App.run` serves on every CPU (`Cores.count`), each core with a connection of its own.
-    let max := Postgres.Typed.fitMax ({} : Lanes.Pool.Config).max 1 (← Loop.cpus).toNat
+    let max := Postgres.Typed.fitMax pool.max 1 cores
     let pg ← Postgres.Database.open
-      { pool := ← Postgres.Pool.new (← Postgres.Client.fromEnv conninfo) { max }
+      { pool := ← Postgres.Pool.new (← Postgres.Client.fromEnv conninfo) { pool with max }
         runner_max := 1, migrations := migs, source, counts := some counts, live }
     let ps ← (pg.prepareSchema schema liveTables).block
     unless ps.isEmpty do

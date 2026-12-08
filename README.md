@@ -81,10 +81,10 @@ def CounterView (value : Int64) (error : Option String := none) : Html :=
   </>
 
 def main (args : List String) : IO UInt32 :=
-  Lanes.App.run "counter" Counter.CounterDb.schema (Counter.spec {})
-    Counter.Web.router args
-    (postgres := some (Lanes.Postgres.App.backend Counter.CounterDb.schema))
-    (sqlite := some (Lanes.Sqlite.App.backend Counter.CounterDb.schema))
+  App.run
+    { name := "counter", schema := CounterDb.schema, spec := spec {}, router := Web.router
+      stores := [Postgres.App.backend CounterDb.schema, Sqlite.App.backend CounterDb.schema] }
+    args
 
 -- 3. Kernel proof over every transaction and SQL run (Proofs/Domain.lean)
 theorem within_sql_always (config : Config) :
