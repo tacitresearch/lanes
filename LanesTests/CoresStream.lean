@@ -41,7 +41,7 @@ def answering : Effect.Router CoreQ CoreCmd :=
           | ["events"] | ["endless"] => some fun _ _ => .pure Response.events
           | ["large"] | ["texts"] | ["orphan"] => some fun _ _ => .pure Response.stream
           | ["called"] => some fun _ _ => .txn (.call true) fun o =>
-            .stream 200 [] [(renderResult o).body]
+            .pure (.stream 200 [] [(renderResult o).body])
           | ["upload"] | ["commit"] => some fun _ _ => .txn (.call true) fun o => .pure (renderResult o)
           | ["abort"] => some fun _ _ => .txn (.call false) fun o => .pure (renderResult o)
           | _ => none }] }).mount (U := Unit) {
@@ -54,7 +54,7 @@ def answering : Effect.Router CoreQ CoreCmd :=
         method := .post
         policy := { csrf := false, securityHeaders := false }
         matchPath := fun _ => true
-        match? := fun _ => some fun _ _ => .pure (.text "sunk\n") }] }
+        match? := fun _ => some fun _ _ => .pure (.response (.text "sunk\n")) }] }
 
 /-- What answers the pulls of the streams whose heads `answering` opened directly, and says that
 `endless` was pulled. -/

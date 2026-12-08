@@ -51,12 +51,13 @@ def counterRouter : Router (QueryM WebCounterDb String) (TxnM WebCounterDb Strin
           policy := { csrf := false, securityHeaders := false }
           matchPath := fun _ => true
           match? := fun r => some fun _ _ =>
-            if r.path == ["bad"] then .pure (.text "bad" 400)
-            else do
-              match ← RouteEff.runTxn incCounterTxn with
-              | .ok n => return .text s!"{n}"
-              | .aborted e | .unknown e => return .text e 500
-              | .failed e => return .text e.describe 500 }] } :
+            RouteEff.map .response <|
+              if r.path == ["bad"] then .pure (.text "bad" 400)
+              else do
+                match ← RouteEff.runTxn incCounterTxn with
+                | .ok n => return .text s!"{n}"
+                | .aborted e | .unknown e => return .text e 500
+                | .failed e => return .text e.describe 500 }] } :
       SubRouter (QueryM WebCounterDb String) (TxnM WebCounterDb String) Unit)
 
 def serveTest : Async (List (String × Bool)) := do
@@ -117,13 +118,14 @@ def slugRouter : Router (QueryM Unit String) (TxnM Unit String) :=
           policy := { csrf := false, securityHeaders := false }
           matchPath := fun _ => true
           match? := fun request => some fun _ _ =>
-            match echoSlug.match? request with
-            | some (slug, _) => .pure (.text slug.text)
-            | none => do
-              match ← RouteEff.runTxn (pure () : TxnM Unit String Unit) with
-              | .ok () => return .text "ok"
-              | .aborted e | .unknown e => return .text e 500
-              | .failed e => return .text e.describe 500 }] } :
+            RouteEff.map .response <|
+              match echoSlug.match? request with
+              | some (slug, _) => .pure (.text slug.text)
+              | none => do
+                match ← RouteEff.runTxn (pure () : TxnM Unit String Unit) with
+                | .ok () => return .text "ok"
+                | .aborted e | .unknown e => return .text e 500
+                | .failed e => return .text e.describe 500 }] } :
       SubRouter (QueryM Unit String) (TxnM Unit String) Unit)
 
 def muteEffectBackend : Cores.EffectBackend (QueryM Unit String) (TxnM Unit String) where

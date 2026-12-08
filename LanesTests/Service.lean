@@ -85,7 +85,7 @@ instance : BEq St := instBEqOfDecidableEq
 
 def app (programs : List Eff) (faults : Service.Faults := {}) : CounterApp where
   task i := match programs[i]? with
-    | some e => routes.task (·.status) e
+    | some e => routes.task (·.status) (e.map .response)
     | none => .done 0
   db := CounterDb.empty
   todo := List.range programs.length

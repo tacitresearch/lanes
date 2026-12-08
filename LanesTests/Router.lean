@@ -339,11 +339,11 @@ def tests : List (String × Bool) :=
   let ctxWithTrace : Effect.Ctx String := {
     request := { method := .get, path := []
                  headers := [("x-request-id", "req-42"), ("traceparent", goodTp)] }
-    client := { clientIp := none, proto := "http", host := none }, arrived_ms := 0, auth := none }
+    client := { clientIp := none, proto := "http", host := none }, arrived_ms := 0, auth := none, env := () }
   let ctxBadTrace : Effect.Ctx String := {
     request := { method := .get, path := []
                  headers := [("x-request-id", "bad space"), ("traceparent", "ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")] }
-    client := { clientIp := none, proto := "http", host := none }, arrived_ms := 0, auth := none }
+    client := { clientIp := none, proto := "http", host := none }, arrived_ms := 0, auth := none, env := () }
   [ ("router: full-SSR home page has doctype, Vary: HX-Request, and default security headers",
       homeRes.status == 200
         && (bodyText homeRes).startsWith "<!DOCTYPE html>"
@@ -661,7 +661,7 @@ where
             | _ => return Response.text "no user\n" 401,
           .eff "files" rFiles (RoutePolicy.api) fun ((), slugs) () _ =>
             RouteEff.respond (Response.text ("/" ++ "/".intercalate (slugs.map (·.text))) 200),
-          .eff "stream" rStream (RoutePolicy.api) fun () () _ =>
+          .effResult "stream" rStream (RoutePolicy.api) fun () () _ =>
             RouteEff.streamResp 200 [("content-type", "text/plain")] ["hello ".toUTF8, "world".toUTF8],
           .eff "oauth" rOauth (RoutePolicy.api) fun () () _ => do
             let res ← RouteEff.fetch { url := "https://idp.example/userinfo" }
@@ -912,7 +912,7 @@ where
                 fun () () _ => do
                   let v ← Effect.RouteEff.runExt (fun prefixStr => prefixStr ++ ":ok")
                   return Response.text v 200,
-              Effect.Endpoint.eff "pull" (.get (.seg "pull")) { csrf := false, securityHeaders := true }
+              Effect.Endpoint.effResult "pull" (.get (.seg "pull")) { csrf := false, securityHeaders := true }
                 fun () () _ =>
                   Effect.RouteEff.streamPullResp 200 [("content-type", "text/html; charset=utf-8")] {
                     State := Nat
@@ -921,7 +921,7 @@ where
                       if n < 3 then
                         .ext (fun p => s!"{p}{n};") fun s => .yield s.toUTF8 (n + 1)
                       else .done },
-              Effect.Endpoint.eff "ws-state" (.get (.seg "ws-state")) { csrf := false, securityHeaders := false }
+              Effect.Endpoint.effResult "ws-state" (.get (.seg "ws-state")) { csrf := false, securityHeaders := false }
                 fun () () _ =>
                   Effect.RouteEff.wsUpgrade (S := Nat) {
                     origin := .allowAny
@@ -1253,6 +1253,45 @@ def liveTests : IO (List (String × Bool)) := Lanes.block do
       let rlSmall : RateLimitPolicy := { config := { bucket := { burst := 2, count := 1, period_ms := 1000 }, maxKeys := 3, sweep_ms := 5000 } }
       let s8 := rlSmall.forCore 8
       c8.config.bucket.burst == 2 && c8.config.bucket.count == 4 && c8.config.bucket.period_ms == 8000 && c8.config.maxKeys == 12
-        && s8.config.bucket.burst == 1 && s8.config.bucket.count == 1 && s8.config.bucket.period_ms == 8000 && s8.config.maxKeys == 1) ] ++ oauthTests
+        && s8.config.bucket.burst == 1 && s8.config.bucket.count == 1 && s8.config.bucket.period_ms == 8000 && s8.config.maxKeys == 1),
+    ("router: RouteEff.withQuery/withTxn answer 503/504 automatically and pass Ctx.env and Ctx.now_s",
+      let sub : Effect.SubRouter (fun α => Unit → Db.Outcome String α) (fun α => Unit → Db.Outcome String α) Unit Effect.NoExt String String := {
+        env := "cfg-42"
+        endpoints := [
+          Effect.Endpoint.eff "q" (.get (.seg "q")) { csrf := false, securityHeaders := false } fun () () ctx =>
+            Effect.RouteEff.withQuery (fun () => .ok ctx.env) fun
+              | .ok v => return Response.text s!"{v}@{ctx.now_s.toInt}"
+              | .error e => return Response.text e 422,
+          Effect.Endpoint.eff "fail" (.get (.seg "fail")) { csrf := false, securityHeaders := false } fun () () _ =>
+            Effect.RouteEff.withQuery (fun () => (.failed (.refused "down") : Db.Outcome String Nat)) fun _ =>
+              return Response.text "unreachable",
+          Effect.Endpoint.eff "unk" (.post (.seg "unk")) { csrf := false, securityHeaders := false } fun () () _ =>
+            Effect.RouteEff.withTxn (fun () => (.unknown "lost" : Db.Outcome String Nat)) fun _ =>
+              return Response.text "unreachable"
+        ]
+      }
+      let r := Effect.Router.of sub.mount
+      let lb : Effect.Loopback (fun α => Unit → Db.Outcome String α) (fun α => Unit → Db.Outcome String α) Unit := {
+        router := r, now_ms := 9_500, db := ()
+        runQuery := fun _ _ q => q ()
+        runCmd := fun _ _ _ c => match c () with
+          | .ok a => .ok (a, (), 0)
+          | .aborted e => .aborted e
+          | .failed why => .failed why
+          | .unknown why => .unknown why }
+      let (_, rOk) := lb.send { method := .get, path := ["q"] }
+      let (_, rFail) := lb.send { method := .get, path := ["fail"] }
+      let (_, rUnk) := lb.send { method := .post, path := ["unk"] }
+      r.duplicateNames == []
+        && rOk.status == 200 && bodyText rOk == "cfg-42@9"
+        && rFail.status == 503 && rUnk.status == 504),
+    ("router: Router.duplicateNames detects duplicate endpoint names",
+      let ep1 : Effect.Endpoint (fun α => Unit → α) (fun α => Unit → α) Unit :=
+        Effect.Endpoint.eff "dup" (.get (.seg "a")) {} fun () () _ => return Response.text "a"
+      let ep2 : Effect.Endpoint (fun α => Unit → α) (fun α => Unit → α) Unit :=
+        Effect.Endpoint.eff "dup" (.get (.seg "b")) {} fun () () _ => return Response.text "b"
+      let r : Effect.Router (fun α => Unit → α) (fun α => Unit → α) :=
+        Effect.Router.of ({ endpoints := [ep1, ep2] } : Effect.SubRouter _ _ Unit).mount
+      r.duplicateNames == ["dup"]) ] ++ oauthTests
 
 end LanesTests.Router

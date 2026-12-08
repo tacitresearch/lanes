@@ -178,7 +178,7 @@ def signUp (s : Settings) (ctx : Effect.Ctx BrowserUser) : Eff :=
   match parseCredentials s ctx.request csrf with
   | .error resp => .pure resp
   | .ok (name, password) =>
-    .ext (.hash password) fun
+    .offload (.ext (.hash password)) fun
       | none => .pure unavailable
       | some hash =>
         .txn ⟨name, .signUp hash (ctx.request.field? "bot" == some "yes")⟩ fun out =>
@@ -198,7 +198,7 @@ def loggedIn (s : Settings) (name : Name) (csrf : Option String) :
 /-- The log-in once the stored hash is read: the check, then the transaction. -/
 def logInAgainst (s : Settings) (ctx : Effect.Ctx BrowserUser) (name : Name) (password : String)
     (stored : Option String) : Eff :=
-  .ext (.check password stored) fun checked =>
+  .offload (.ext (.check password stored)) fun checked =>
     .txn ⟨name, .logIn (Int64.ofNat ctx.arrived_s) checked⟩ fun out =>
       .pure (loggedIn s name (ctx.auth.map (·.csrfToken)) out)
 

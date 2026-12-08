@@ -5,6 +5,8 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Data.Moment
+public import Lanes.Db.LiveCodec
+public import Lanes.Db.Program
 public import Lanes.Db.Retry
 public import Lanes.Lib.RateLimit.Table
 public import Lanes.Web.Auth.Token
@@ -15,7 +17,6 @@ public import Lanes.Web.Http.Cookie
 public import Lanes.Web.Http.Cors
 public import Lanes.Web.Http.Flash
 public import Lanes.Web.Http.Gate
-public import Lanes.Web.Http.LiveWire
 public import Lanes.Web.Http.Negotiate
 public import Lanes.Web.Http.Ops
 public import Lanes.Web.Http.Route
@@ -412,76 +413,36 @@ def wsAcceptResponse {Q : Type → Type u} {Cmd : Type → Type v} {S E : Type}
     (handler : WsEndpoint Q Cmd S E) (post : Response → Response) : Response :=
   post (WebSocket.accept handler.subprotocol)
 
-/-! ## Unified `RouteEff Q Cmd Ext E α` effect algebra -/
+/-! ## Offload operations, terminal `RouteResult`, and lawful `RouteEff` effect algebra -/
 
-/-- Unified universe-polymorphic effect algebra for all HTTP and WebSocket routes:
-- `.query`, `.liveQuery`, `.txn` preserve all 4 `Db.Outcome E` outcomes (`.ok`, `.aborted`,
-  `.failed` [503], `.unknown` [504]),
-- `.hashPassword`, `.verifyPassword`, `.randomBytes`, `.httpCall`, `.ext` compose monadically,
-- `.stream`, `.streamPull`, and `.ws` are **terminal leaves** (no continuation `k`), carrying
-  all CORS, middleware, and security headers identically in `Loopback` and production. -/
-inductive RouteEff (Q : Type → Type u) (Cmd : Type → Type v)
-    (Ext : Type → Type := NoExt) (E : Type := String) :
-    Type → Type (max 1 u v) where
-  | pure {α : Type} (a : α) : RouteEff Q Cmd Ext E α
-  | query {α β : Type} (q : Q β) (k : Db.Outcome E β → RouteEff Q Cmd Ext E α) :
-      RouteEff Q Cmd Ext E α
-  | liveQuery {α β : Type} (q : Q β) (topic : String)
-      (k : Db.Outcome E β → Option LiveToken → RouteEff Q Cmd Ext E α) :
-      RouteEff Q Cmd Ext E α
-  | txn {α R : Type} (c : Cmd R) (k : Db.Outcome E R → RouteEff Q Cmd Ext E α) :
-      RouteEff Q Cmd Ext E α
-  | hashPassword {α : Type} (password : String) (k : String → RouteEff Q Cmd Ext E α) :
-      RouteEff Q Cmd Ext E α
-  | verifyPassword {α : Type} (password storedHash : String) (k : Bool → RouteEff Q Cmd Ext E α) :
-      RouteEff Q Cmd Ext E α
-  | randomBytes {α : Type} (n : Nat) (k : ByteArray → RouteEff Q Cmd Ext E α) :
-      RouteEff Q Cmd Ext E α
-  | httpCall {α : Type} (req : OutboundHttpReq)
-      (k : Except String OutboundHttpResp → RouteEff Q Cmd Ext E α) : RouteEff Q Cmd Ext E α
-  | stream {α : Type} (status : Nat) (headers : List (String × String))
-      (chunks : List ByteArray) : RouteEff Q Cmd Ext E α
-  | streamPull {α : Type} (status : Nat) (headers : List (String × String))
-      (source : StreamSource Ext) : RouteEff Q Cmd Ext E α
-  | ws {α S : Type} (handler : WsEndpoint Q Cmd S E)
-      (post : Response → Response := id) : RouteEff Q Cmd Ext E α
-  | ext {α β : Type} (op : Ext β) (k : β → RouteEff Q Cmd Ext E α) : RouteEff Q Cmd Ext E α
+/-- Operations executed off the core event loop (CPU-bound crypto, CSPRNG, outbound HTTP, or
+application-defined `Ext` effects). -/
+inductive OffloadOp (Ext : Type → Type := NoExt) : Type → Type 1 where
+  | hashPassword (password : String) : OffloadOp Ext String
+  | verifyPassword (password storedHash : String) : OffloadOp Ext Bool
+  | randomBytes (n : Nat) : OffloadOp Ext ByteArray
+  | httpCall (req : OutboundHttpReq) : OffloadOp Ext (Except String OutboundHttpResp)
+  | ext {β : Type} (op : Ext β) : OffloadOp Ext β
 
-namespace RouteEff
-
-def bind {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E α β : Type} :
-    RouteEff Q Cmd Ext E α → (α → RouteEff Q Cmd Ext E β) → RouteEff Q Cmd Ext E β
-  | .pure a, f => f a
-  | .query q k, f => .query q fun r => bind (k r) f
-  | .liveQuery q t k, f => .liveQuery q t fun r tok => bind (k r tok) f
-  | .txn c k, f => .txn c fun r => bind (k r) f
-  | .hashPassword pw k, f => .hashPassword pw fun h => bind (k h) f
-  | .verifyPassword pw h k, f => .verifyPassword pw h fun ok => bind (k ok) f
-  | .randomBytes n k, f => .randomBytes n fun b => bind (k b) f
-  | .httpCall req k, f => .httpCall req fun r => bind (k r) f
-  | .stream s hs cs, _ => .stream s hs cs
-  | .streamPull s hs src, _ => .streamPull s hs src
-  | .ws h post, _ => .ws h post
-  | .ext op k, f => .ext op fun r => bind (k r) f
+/-- Terminal result of an HTTP or WebSocket route handler. Separated from `RouteEff` so
+`RouteEff.bind` is a lawful monad that never silently drops continuations. -/
+inductive RouteResult (Q : Type → Type u) (Cmd : Type → Type v)
+    (Ext : Type → Type := NoExt) (E : Type := String) : Type (max 1 u v) where
+  | response (resp : Response)
+  | stream (status : Nat) (headers : List (String × String)) (chunks : List ByteArray)
+  | streamPull (status : Nat) (headers : List (String × String)) (source : StreamSource Ext)
+  | ws {S : Type} (handler : WsEndpoint Q Cmd S E) (post : Response → Response := id)
 
 instance {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E : Type} :
-    Monad (RouteEff Q Cmd Ext E) where
-  pure := RouteEff.pure
-  bind := RouteEff.bind
+    Coe Response (RouteResult Q Cmd Ext E) where
+  coe := .response
 
 /-- Apply response post-processing `f` (security headers, flash clearing, middleware, CORS)
-uniformly across `.pure` responses AND terminal `.stream`, `.streamPull`, and `.ws` leaves. -/
-def mapResponse {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E : Type}
+uniformly across `.response`, `.stream`, `.streamPull`, and `.ws`. -/
+def RouteResult.mapResponse {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E : Type}
     (f : Response → Response) :
-    RouteEff Q Cmd Ext E Response → RouteEff Q Cmd Ext E Response
-  | .pure r => .pure (f r)
-  | .query q k => .query q fun r => mapResponse f (k r)
-  | .liveQuery q t k => .liveQuery q t fun r tok => mapResponse f (k r tok)
-  | .txn c k => .txn c fun r => mapResponse f (k r)
-  | .hashPassword pw k => .hashPassword pw fun h => mapResponse f (k h)
-  | .verifyPassword pw h k => .verifyPassword pw h fun ok => mapResponse f (k ok)
-  | .randomBytes n k => .randomBytes n fun b => mapResponse f (k b)
-  | .httpCall req k => .httpCall req fun r => mapResponse f (k r)
+    RouteResult Q Cmd Ext E → RouteResult Q Cmd Ext E
+  | .response r => .response (f r)
   | .stream s hs cs =>
     let r := f { status := s, headers := hs, body := ByteArray.empty }
     .stream r.status r.headers cs
@@ -489,7 +450,59 @@ def mapResponse {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Ty
     let r := f { status := s, headers := hs, body := ByteArray.empty }
     .streamPull r.status r.headers src
   | .ws h post => .ws h (fun r => f (post r))
-  | .ext op k => .ext op fun r => mapResponse f (k r)
+
+/-- Unified universe-polymorphic effect algebra for all HTTP and WebSocket routes:
+- `.pure`, `.query`, `.liveQuery`, `.txn`, and `.offload` (all composable; lawful `Monad`),
+- Terminal leaves (`Response`, streaming, WebSockets) live in `RouteResult`. -/
+inductive RouteEff (Q : Type → Type u) (Cmd : Type → Type v)
+    (Ext : Type → Type := NoExt) (E : Type := String) :
+    Type w → Type (max 1 u v w) where
+  | pure {α : Type w} (a : α) : RouteEff Q Cmd Ext E α
+  | query {α : Type w} {β : Type} (q : Q β) (k : Db.Outcome E β → RouteEff Q Cmd Ext E α) :
+      RouteEff Q Cmd Ext E α
+  | liveQuery {α : Type w} {β : Type} (q : Q β) (topic : String)
+      (k : Db.Outcome E β → Option LiveToken → RouteEff Q Cmd Ext E α) :
+      RouteEff Q Cmd Ext E α
+  | txn {α : Type w} {R : Type} (c : Cmd R) (k : Db.Outcome E R → RouteEff Q Cmd Ext E α) :
+      RouteEff Q Cmd Ext E α
+  | offload {α : Type w} {β : Type} (op : OffloadOp Ext β) (k : β → RouteEff Q Cmd Ext E α) :
+      RouteEff Q Cmd Ext E α
+
+namespace RouteEff
+
+def bind {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E : Type}
+    {α : Type w₁} {β : Type w₂} :
+    RouteEff Q Cmd Ext E α → (α → RouteEff Q Cmd Ext E β) → RouteEff Q Cmd Ext E β
+  | .pure a, f => f a
+  | .query q k, f => .query q fun r => bind (k r) f
+  | .liveQuery q t k, f => .liveQuery q t fun r tok => bind (k r tok) f
+  | .txn c k, f => .txn c fun r => bind (k r) f
+  | .offload op k, f => .offload op fun r => bind (k r) f
+
+def map {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E : Type}
+    {α : Type w₁} {β : Type w₂} (f : α → β) :
+    RouteEff Q Cmd Ext E α → RouteEff Q Cmd Ext E β
+  | .pure a => .pure (f a)
+  | .query q k => .query q fun r => map f (k r)
+  | .liveQuery q t k => .liveQuery q t fun r tok => map f (k r tok)
+  | .txn c k => .txn c fun r => map f (k r)
+  | .offload op k => .offload op fun r => map f (k r)
+
+instance {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E : Type} :
+    Monad (RouteEff.{u, v, w} Q Cmd Ext E) where
+  pure := RouteEff.pure
+  bind := RouteEff.bind
+
+/-- Apply response post-processing `f` to every terminal `RouteResult` produced by the effect. -/
+def mapResponse {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E : Type}
+    (f : Response → Response) :
+    RouteEff Q Cmd Ext E (RouteResult Q Cmd Ext E) →
+      RouteEff Q Cmd Ext E (RouteResult Q Cmd Ext E)
+  | .pure r => .pure (r.mapResponse f)
+  | .query q k => .query q fun r => mapResponse f (k r)
+  | .liveQuery q t k => .liveQuery q t fun r tok => mapResponse f (k r tok)
+  | .txn c k => .txn c fun r => mapResponse f (k r)
+  | .offload op k => .offload op fun r => mapResponse f (k r)
 
 def respond {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E : Type}
     (resp : Response) : RouteEff Q Cmd Ext E Response :=
@@ -509,71 +522,187 @@ def runTxn {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {
 
 def hashPw {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E : Type}
     (password : String) : RouteEff Q Cmd Ext E String :=
-  .hashPassword password .pure
+  .offload (.hashPassword password) .pure
 
 def verifyPw {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E : Type}
     (password storedHash : String) : RouteEff Q Cmd Ext E Bool :=
-  .verifyPassword password storedHash .pure
+  .offload (.verifyPassword password storedHash) .pure
 
 def randBytes {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E : Type}
     (n : Nat) : RouteEff Q Cmd Ext E ByteArray :=
-  .randomBytes n .pure
+  .offload (.randomBytes n) .pure
 
 def fetch {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E : Type}
     (req : OutboundHttpReq) : RouteEff Q Cmd Ext E (Except String OutboundHttpResp) :=
-  .httpCall req .pure
+  .offload (.httpCall req) .pure
 
 def streamResp {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E : Type}
     (status : Nat) (headers : List (String × String)) (chunks : List ByteArray) :
-    RouteEff Q Cmd Ext E Response :=
-  .stream status headers chunks
+    RouteEff Q Cmd Ext E (RouteResult Q Cmd Ext E) :=
+  .pure (.stream status headers chunks)
 
 def streamPullResp {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E : Type}
     (status : Nat) (headers : List (String × String)) (source : StreamSource Ext) :
-    RouteEff Q Cmd Ext E Response :=
-  .streamPull status headers source
+    RouteEff Q Cmd Ext E (RouteResult Q Cmd Ext E) :=
+  .pure (.streamPull status headers source)
 
 def wsUpgrade {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E S : Type}
-    (handler : WsEndpoint Q Cmd S E) : RouteEff Q Cmd Ext E Response :=
-  .ws handler
+    (handler : WsEndpoint Q Cmd S E) : RouteEff Q Cmd Ext E (RouteResult Q Cmd Ext E) :=
+  .pure (.ws handler)
 
 def runExt {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E β : Type}
     (op : Ext β) : RouteEff Q Cmd Ext E β :=
-  .ext op .pure
+  .offload (.ext op) .pure
 
-/-- `true` iff the effect produces an immediate response without touching DB, crypto, HTTP,
-streaming, WebSockets, or extension effects. -/
-def isPure {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E α : Type} :
+/-- Default `503` / `504` response for infrastructure failures. -/
+def defaultFailedResponse : Response := Response.text "temporary error, please try again\n" 503
+def defaultUnknownResponse : Response := Response.text "request outcome unknown\n" 504
+
+/-- Run a query, answering `503` on `.failed` and `504` on `.unknown` automatically, passing
+only `Except E β` (`.ok` or `.aborted`) to `k`. -/
+def withQuery {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E β : Type}
+    (q : Q β) (k : Except E β → RouteEff Q Cmd Ext E Response) :
+    RouteEff Q Cmd Ext E Response :=
+  .query q fun
+    | .ok a => k (.ok a)
+    | .aborted e => k (.error e)
+    | .failed _ => .pure defaultFailedResponse
+    | .unknown _ => .pure defaultUnknownResponse
+
+/-- Run a live query, answering `503` on `.failed` and `504` on `.unknown` automatically. -/
+def withLiveQuery {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E β : Type}
+    (q : Q β) (topic : String)
+    (k : Except E β → Option LiveToken → RouteEff Q Cmd Ext E Response) :
+    RouteEff Q Cmd Ext E Response :=
+  .liveQuery q topic fun res tok =>
+    match res with
+    | .ok a => k (.ok a) tok
+    | .aborted e => k (.error e) tok
+    | .failed _ => .pure defaultFailedResponse
+    | .unknown _ => .pure defaultUnknownResponse
+
+/-- Run a transaction, answering `503` on `.failed` and `504` on `.unknown` automatically,
+passing only `Except E R` (`.ok` or `.aborted`) to `k`. -/
+def withTxn {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E R : Type}
+    (c : Cmd R) (k : Except E R → RouteEff Q Cmd Ext E Response) :
+    RouteEff Q Cmd Ext E Response :=
+  .txn c fun
+    | .ok a => k (.ok a)
+    | .aborted e => k (.error e)
+    | .failed _ => .pure defaultFailedResponse
+    | .unknown _ => .pure defaultUnknownResponse
+
+/-- Run an abort-free query (`E = Empty`), answering `503`/`504` automatically and passing `β`
+directly to `k`. -/
+def withRead {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {β : Type}
+    (q : Q β) (k : β → RouteEff Q Cmd Ext Empty Response) :
+    RouteEff Q Cmd Ext Empty Response :=
+  .query q fun
+    | .ok a => k a
+    | .aborted e => Empty.elim e
+    | .failed _ => .pure defaultFailedResponse
+    | .unknown _ => .pure defaultUnknownResponse
+
+/-- `true` iff the effect produces an immediate value without touching DB, crypto, HTTP,
+or extension effects. -/
+def isPure {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E : Type} {α : Type w} :
     RouteEff Q Cmd Ext E α → Bool
   | .pure _ => true
   | _ => false
+
+/-- Shared deterministic mock password hash used by both `Loopback` and `Check.Service.Routes`. -/
+def defaultMockHash (pw : String) : String := "argon2id$mock$" ++ pw
+
+/-- Shared deterministic mock password verifier used by both `Loopback` and `Check.Service.Routes`. -/
+def defaultMockVerify (pw stored : String) : Bool := stored == defaultMockHash pw
+
+/-- Shared deterministic mock byte generator used by `Check.Service.Routes` and `Loopback`. -/
+def defaultMockRandom (seed n : Nat) : ByteArray :=
+  ByteArray.mk (Array.ofFn fun (i : Fin n) => UInt8.ofNat ((seed + i.val) % 256))
+
+/-- Lower a `RouteEff Q Cmd Ext E (RouteResult Q Cmd Ext E)` to a pure `Db.Program S E OQ OA R`.
+Shared by `Check.Service.Routes` and pure verification harnesses so there is one canonical
+lowering of route effects into `Db.Program`. -/
+def lower {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type}
+    {S : Type} [Tables S] {E OQ OA R : Type}
+    (toQuery : ∀ {β : Type}, Q β → QueryM S E β)
+    (toTxn : ∀ {β : Type}, Cmd β → TxnM S E β)
+    (toExt : ∀ {β : Type}, Ext β → β)
+    (hash : String → String) (verify : String → String → Bool)
+    (random : Nat → ByteArray)
+    (toHttp : OutboundHttpReq → Option (OQ × Nat))
+    (ofReply : Rpc.Reply OA → Except String OutboundHttpResp)
+    (mint : String → Version → List Span → LiveToken)
+    (streamMaxChunks : Nat)
+    (observe : Response → R) :
+    RouteEff Q Cmd Ext E (RouteResult Q Cmd Ext E) → Db.Program S E OQ OA R
+  | .pure (.response resp) => .done (observe resp)
+  | .pure (.stream status headers chunks) =>
+    .done (observe { status, headers, body := chunks.foldl (· ++ ·) ByteArray.empty })
+  | .pure (.streamPull status headers src) =>
+    .done (observe { status, headers, body := src.drain toExt streamMaxChunks })
+  | .pure (.ws handler post) =>
+    .query (toQuery handler.onConnect) fun o =>
+      match wsConnectOutcome post o with
+      | .ok _ => .done (observe (wsAcceptResponse handler post))
+      | .error resp => .done (observe resp)
+  | .query q k => .query (toQuery q) fun o =>
+      lower toQuery toTxn toExt hash verify random toHttp ofReply mint streamMaxChunks observe (k o)
+  | .liveQuery q topic k =>
+    .watch (toQuery q) fun o =>
+      let (res, tok?) := match o with
+        | .ok (a, v, spans) => (.ok a, some (mint topic v spans))
+        | .aborted e => (.aborted e, none)
+        | .failed why => (.failed why, none)
+        | .unknown why => (.unknown why, none)
+      lower toQuery toTxn toExt hash verify random toHttp ofReply mint streamMaxChunks observe (k res tok?)
+  | .txn c k => .txn (toTxn c) fun o =>
+      lower toQuery toTxn toExt hash verify random toHttp ofReply mint streamMaxChunks observe (k o)
+  | .offload (.hashPassword pw) k =>
+      lower toQuery toTxn toExt hash verify random toHttp ofReply mint streamMaxChunks observe (k (hash pw))
+  | .offload (.verifyPassword pw stored) k =>
+      lower toQuery toTxn toExt hash verify random toHttp ofReply mint streamMaxChunks observe (k (verify pw stored))
+  | .offload (.randomBytes n) k =>
+      lower toQuery toTxn toExt hash verify random toHttp ofReply mint streamMaxChunks observe (k (random n))
+  | .offload (.httpCall req) k =>
+      match toHttp req with
+      | some (outReq, deadline_ms) =>
+        .call outReq deadline_ms fun reply =>
+          lower toQuery toTxn toExt hash verify random toHttp ofReply mint streamMaxChunks observe (k (ofReply reply))
+      | none =>
+        lower toQuery toTxn toExt hash verify random toHttp ofReply mint streamMaxChunks observe
+          (k (.error "no outbound http in this model"))
+  | .offload (.ext op) k =>
+      lower toQuery toTxn toExt hash verify random toHttp ofReply mint streamMaxChunks observe (k (toExt op))
 
 end RouteEff
 
 /-! ## Request context, DB-backed `AuthScheme`, finalizer, and AuthZ narrowing -/
 
 /-- Typed metadata attached to a request before a route runs inside `Router`. -/
-structure Ctx (U : Type) where
+structure Ctx (U : Type) (Env : Type := Unit) where
   request : Request
   client : ClientInfo
   arrived_ms : Nat
   auth : Option (AuthenticatedAs U)
   flash : Option String := none
   routerOrigin : Option String := none
+  env : Env
 
 namespace Ctx
 
-def arrived_s {U : Type} (c : Ctx U) : Nat := c.arrived_ms / 1000
-def user? {U : Type} (c : Ctx U) : Option U := c.auth.map (·.user)
-def csrf? {U : Type} (c : Ctx U) : Option String := c.auth.map (·.csrfToken)
-def isHtmx {U : Type} (c : Ctx U) : Bool := c.request.isHtmx
+def arrived_s {U Env : Type} (c : Ctx U Env) : Nat := c.arrived_ms / 1000
+def now_s {U Env : Type} (c : Ctx U Env) : Int64 := Int64.ofNat (c.arrived_ms / 1000)
+def user? {U Env : Type} (c : Ctx U Env) : Option U := c.auth.map (·.user)
+def csrf? {U Env : Type} (c : Ctx U Env) : Option String := c.auth.map (·.csrfToken)
+def isHtmx {U Env : Type} (c : Ctx U Env) : Bool := c.request.isHtmx
 
 /-- Validated `X-Request-Id` carried by the incoming request, if present and well formed. -/
-def requestId? {U : Type} (c : Ctx U) (max : Nat := 64) : Option String :=
+def requestId? {U Env : Type} (c : Ctx U Env) (max : Nat := 64) : Option String :=
   (c.request.header? "x-request-id").bind (Ops.RequestId.accept? max)
 
 /-- Validated W3C `traceparent` carried by the incoming request, if present and well formed. -/
-def traceparent? {U : Type} (c : Ctx U) : Option String :=
+def traceparent? {U Env : Type} (c : Ctx U Env) : Option String :=
   (c.request.header? "traceparent").bind Ops.TraceParent.accept?
 
 end Ctx
@@ -664,8 +793,8 @@ def authenticate {Q : Type → Type u} {U : Type} (scheme : AuthScheme Q U) (req
       | none => ""
     ⟨user, sessionKey, csrfToken, viaCookie⟩
 
-def context {Q : Type → Type u} {U : Type} (scheme : AuthScheme Q U)
-    (proxy : TrustedProxyConfig) (req : Request) : Ctx U :=
+def context {Q : Type → Type u} {U Env : Type} (scheme : AuthScheme Q U)
+    (proxy : TrustedProxyConfig) (req : Request) (env : Env) : Ctx U Env :=
   let now_s := req.arrived_ms / 1000
   let auth := scheme.authenticate req
   let flash := match scheme.keys, scheme.flash with
@@ -676,15 +805,16 @@ def context {Q : Type → Type u} {U : Type} (scheme : AuthScheme Q U)
     arrived_ms := req.arrived_ms
     auth
     flash
-    routerOrigin := scheme.origin }
+    routerOrigin := scheme.origin
+    env }
 
 end AuthScheme
 
 /-- Shared pure response finalizer applied identically in `Loopback` and production: attaches
 default HTML security headers (`noSniff`, `sameOriginReferrer`, `noFraming`) and clears consumed
 flash cookies on 2xx HTML responses. -/
-def finalizeResponse {Q : Type → Type u} {U : Type} (scheme : AuthScheme Q U)
-    (policy : RoutePolicy) (ctx : Ctx U) (response : Response) : Response :=
+def finalizeResponse {Q : Type → Type u} {U Env : Type} (scheme : AuthScheme Q U)
+    (policy : RoutePolicy) (ctx : Ctx U Env) (response : Response) : Response :=
   let isHtml := (response.header? "content-type").any (·.toLower.startsWith "text/html")
   let response :=
     if policy.securityHeaders && isHtml then
@@ -703,64 +833,65 @@ def finalizeResponse {Q : Type → Type u} {U : Type} (scheme : AuthScheme Q U)
 /-- Enforce `maxBodyBytes`, pure `AuthScheme.verify`, CSRF, optional DB-backed `checkDb` session
 revocation, and composable AuthZ predicate `authz : U → Bool` before invoking `run` (whose
 response is finalized via `finalizeResponse`). -/
-def guard {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U : Type}
+def guard {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env : Type}
     (scheme : AuthScheme Q U) (policy : RoutePolicy) (authz : U → Bool)
-    (formatErr : Request → Nat → String → Response) (ctx : Ctx U)
-    (run : Option (AuthenticatedAs U) → RouteEff Q Cmd Ext E Response) :
-    RouteEff Q Cmd Ext E Response :=
+    (formatErr : Request → Nat → String → Response) (ctx : Ctx U Env)
+    (run : Option (AuthenticatedAs U) → RouteEff Q Cmd Ext E (RouteResult Q Cmd Ext E)) :
+    RouteEff Q Cmd Ext E (RouteResult Q Cmd Ext E) :=
   match policy.maxBodyBytes with
   | some limit =>
     if limit < ctx.request.body.size then
-      .pure (formatErr ctx.request 413 "request body too large")
+      .pure (.response (formatErr ctx.request 413 "request body too large"))
     else checkAuth
   | none => checkAuth
 where
-  finalize (e : RouteEff Q Cmd Ext E Response) : RouteEff Q Cmd Ext E Response :=
+  finalize (e : RouteEff Q Cmd Ext E (RouteResult Q Cmd Ext E)) :
+      RouteEff Q Cmd Ext E (RouteResult Q Cmd Ext E) :=
     e.mapResponse (finalizeResponse scheme policy ctx)
-  checkAuth : RouteEff Q Cmd Ext E Response :=
+  checkAuth : RouteEff Q Cmd Ext E (RouteResult Q Cmd Ext E) :=
     match policy.auth, ctx.auth with
-    | .required, none => .pure (scheme.onUnauthenticated ctx.request)
+    | .required, none => .pure (.response (scheme.onUnauthenticated ctx.request))
     | _, auth =>
       if policy.csrf && ctx.request.method.isMutating && !scheme.checkCsrf ctx.request auth then
-        .pure (scheme.onForbidden ctx.request)
+        .pure (.response (scheme.onForbidden ctx.request))
       else
         match scheme.checkDb, auth with
         | some q, some a =>
           .query (q a.user a.sessionKey) fun
             | .ok (some verifiedUser) =>
               if authz verifiedUser then finalize (run (some { a with user := verifiedUser }))
-              else .pure (scheme.onForbidden ctx.request)
+              else .pure (.response (scheme.onForbidden ctx.request))
             | .ok none | .aborted _ =>
               match policy.auth with
-              | .required => .pure (scheme.onUnauthenticated ctx.request)
+              | .required => .pure (.response (scheme.onUnauthenticated ctx.request))
               | .any => finalize (run none)
-            | .failed _ => .pure (formatErr ctx.request 503 "temporary error, please try again")
-            | .unknown _ => .pure (formatErr ctx.request 504 "request outcome unknown")
+            | .failed _ => .pure (.response (formatErr ctx.request 503 "temporary error, please try again"))
+            | .unknown _ => .pure (.response (formatErr ctx.request 504 "request outcome unknown"))
         | none, some a =>
           if authz a.user then finalize (run (some a))
-          else .pure (scheme.onForbidden ctx.request)
+          else .pure (.response (scheme.onForbidden ctx.request))
         | _, none => finalize (run none)
 
 /-! ## Typed endpoints, mounted sub-routers, and unified `Router` -/
 
-/-- One typed route inside a `SubRouter Q Cmd U Ext E`. -/
+/-- One typed route inside a `SubRouter Q Cmd U Ext E Env`. -/
 structure Endpoint (Q : Type → Type u) (Cmd : Type → Type v) (U : Type)
-    (Ext : Type → Type := NoExt) (E : Type := String) : Type (max 1 u v) where
+    (Ext : Type → Type := NoExt) (E : Type := String) (Env : Type := Unit) : Type (max 1 u v) where
   name : String
   method : Method
   policy : RoutePolicy := {}
   /-- Authorization predicate enforced after authentication (and after `checkDb` when set). -/
   authz : U → Bool := fun _ => true
   matchPath : List String → Bool
-  match? : Request → Option (Ctx U → Option (AuthenticatedAs U) → RouteEff Q Cmd Ext E Response)
+  match? : Request → Option (Ctx U Env → Option (AuthenticatedAs U) → RouteEff Q Cmd Ext E (RouteResult Q Cmd Ext E))
 
 namespace Endpoint
 
-/-- General effect route (optional auth). Malformed typed query parameters automatically return
-`400` via `formatError`. -/
-def eff {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U α β : Type}
+/-- General effect route returning `RouteResult` (supports `.response`, `.stream`, `.streamPull`, `.ws`). -/
+def effResult {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env α β : Type}
     (name : String) (route : TypedRoute α β) (policy : RoutePolicy := {})
-    (handle : α → β → Ctx U → RouteEff Q Cmd Ext E Response) : Endpoint Q Cmd U Ext E where
+    (handle : α → β → Ctx U Env → RouteEff Q Cmd Ext E (RouteResult Q Cmd Ext E)) :
+    Endpoint Q Cmd U Ext E Env where
   name := name
   method := route.method
   policy := policy
@@ -768,13 +899,13 @@ def eff {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U
   match? req := (route.match? req).map fun (a, eb) ctx _ =>
     match eb with
     | .ok b => handle a b ctx
-    | .error msg => .pure (Http.formatError ctx.request 400 msg)
+    | .error msg => .pure (.response (Http.formatError ctx.request 400 msg))
 
-/-- Authenticated effect route: `handle` receives `AuthenticatedAs U`. -/
-def effAuth {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U α β : Type}
+/-- Authenticated effect route returning `RouteResult`. -/
+def effAuthResult {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env α β : Type}
     (name : String) (route : TypedRoute α β) (policy : RoutePolicy := { auth := .required })
-    (handle : α → β → Ctx U → AuthenticatedAs U → RouteEff Q Cmd Ext E Response) :
-    Endpoint Q Cmd U Ext E where
+    (handle : α → β → Ctx U Env → AuthenticatedAs U → RouteEff Q Cmd Ext E (RouteResult Q Cmd Ext E)) :
+    Endpoint Q Cmd U Ext E Env where
   name := name
   method := route.method
   policy := { policy with auth := .required }
@@ -782,16 +913,15 @@ def effAuth {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} 
   match? req := (route.match? req).map fun (a, eb) ctx auth =>
     match auth, eb with
     | some me, .ok b => handle a b ctx me
-    | some _, .error msg => .pure (Http.formatError ctx.request 400 msg)
-    | none, _ => .pure (Http.formatError ctx.request 401 "unauthorized")
+    | some _, .error msg => .pure (.response (Http.formatError ctx.request 400 msg))
+    | none, _ => .pure (.response (Http.formatError ctx.request 401 "unauthorized"))
 
-/-- Role-narrowed authenticated effect route: narrows `U → Option Role` (enforcing `403` via
-`guard` when `narrow u = none`) and passes `AuthenticatedAs Role` to `handle`. -/
-def effRole {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Role α β : Type}
+/-- Role-narrowed authenticated effect route returning `RouteResult`. -/
+def effRoleResult {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env Role α β : Type}
     (name : String) (route : TypedRoute α β) (narrow : U → Option Role)
     (policy : RoutePolicy := { auth := .required })
-    (handle : α → β → Ctx U → AuthenticatedAs Role → RouteEff Q Cmd Ext E Response) :
-    Endpoint Q Cmd U Ext E where
+    (handle : α → β → Ctx U Env → AuthenticatedAs Role → RouteEff Q Cmd Ext E (RouteResult Q Cmd Ext E)) :
+    Endpoint Q Cmd U Ext E Env where
   name := name
   method := route.method
   policy := { policy with auth := .required }
@@ -802,54 +932,106 @@ def effRole {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} 
     | some me, .ok b =>
       match me.narrow narrow with
       | some roleAuth => handle a b ctx roleAuth
-      | none => .pure (Http.formatError ctx.request 403 "forbidden")
-    | some _, .error msg => .pure (Http.formatError ctx.request 400 msg)
-    | none, _ => .pure (Http.formatError ctx.request 401 "unauthorized")
+      | none => .pure (.response (Http.formatError ctx.request 403 "forbidden"))
+    | some _, .error msg => .pure (.response (Http.formatError ctx.request 400 msg))
+    | none, _ => .pure (.response (Http.formatError ctx.request 401 "unauthorized"))
+
+/-- General effect route (optional auth). Malformed typed query parameters automatically return
+`400` via `formatError`. -/
+def eff {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env α β : Type}
+    (name : String) (route : TypedRoute α β) (policy : RoutePolicy := {})
+    (handle : α → β → Ctx U Env → RouteEff Q Cmd Ext E Response) :
+    Endpoint Q Cmd U Ext E Env where
+  name := name
+  method := route.method
+  policy := policy
+  matchPath segs := (route.matchPath? segs).isSome
+  match? req := (route.match? req).map fun (a, eb) ctx _ =>
+    match eb with
+    | .ok b => RouteEff.map .response (handle a b ctx)
+    | .error msg => .pure (.response (Http.formatError ctx.request 400 msg))
+
+/-- Authenticated effect route: `handle` receives `AuthenticatedAs U`. -/
+def effAuth {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env α β : Type}
+    (name : String) (route : TypedRoute α β) (policy : RoutePolicy := { auth := .required })
+    (handle : α → β → Ctx U Env → AuthenticatedAs U → RouteEff Q Cmd Ext E Response) :
+    Endpoint Q Cmd U Ext E Env where
+  name := name
+  method := route.method
+  policy := { policy with auth := .required }
+  matchPath segs := (route.matchPath? segs).isSome
+  match? req := (route.match? req).map fun (a, eb) ctx auth =>
+    match auth, eb with
+    | some me, .ok b => RouteEff.map .response (handle a b ctx me)
+    | some _, .error msg => .pure (.response (Http.formatError ctx.request 400 msg))
+    | none, _ => .pure (.response (Http.formatError ctx.request 401 "unauthorized"))
+
+/-- Role-narrowed authenticated effect route: narrows `U → Option Role` (enforcing `403` via
+`guard` when `narrow u = none`) and passes `AuthenticatedAs Role` to `handle`. -/
+def effRole {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env Role α β : Type}
+    (name : String) (route : TypedRoute α β) (narrow : U → Option Role)
+    (policy : RoutePolicy := { auth := .required })
+    (handle : α → β → Ctx U Env → AuthenticatedAs Role → RouteEff Q Cmd Ext E Response) :
+    Endpoint Q Cmd U Ext E Env where
+  name := name
+  method := route.method
+  policy := { policy with auth := .required }
+  authz u := (narrow u).isSome
+  matchPath segs := (route.matchPath? segs).isSome
+  match? req := (route.match? req).map fun (a, eb) ctx auth =>
+    match auth, eb with
+    | some me, .ok b =>
+      match me.narrow narrow with
+      | some roleAuth => RouteEff.map .response (handle a b ctx roleAuth)
+      | none => .pure (.response (Http.formatError ctx.request 403 "forbidden"))
+    | some _, .error msg => .pure (.response (Http.formatError ctx.request 400 msg))
+    | none, _ => .pure (.response (Http.formatError ctx.request 401 "unauthorized"))
 
 /-- First-class authenticated WebSocket route with typed per-connection state `S`: inherits the
 owning `SubRouter`'s `AuthScheme`, DB `checkDb` revocation, and CSWSH `OriginPolicy` check before
 emitting terminal `.ws`. -/
-def wsAuth {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U S α β : Type}
+def wsAuth {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env S α β : Type}
     (name : String) (route : TypedRoute α β)
     (policy : RoutePolicy := { auth := .required, csrf := false })
-    (handle : α → β → Ctx U → AuthenticatedAs U → WsEndpoint Q Cmd S E) :
-    Endpoint Q Cmd U Ext E :=
-  effAuth name route { policy with auth := .required, csrf := false } fun a b ctx me =>
+    (handle : α → β → Ctx U Env → AuthenticatedAs U → WsEndpoint Q Cmd S E) :
+    Endpoint Q Cmd U Ext E Env :=
+  effAuthResult name route { policy with auth := .required, csrf := false } fun a b ctx me =>
     let wsEp := handle a b ctx me
     if wsEp.checkOrigin ctx.routerOrigin ctx.request then
       RouteEff.wsUpgrade wsEp
     else
-      .pure (Http.formatError ctx.request 403 "websocket origin forbidden")
+      .pure (.response (Http.formatError ctx.request 403 "websocket origin forbidden"))
 
 /-- First-class role-narrowed WebSocket route (`U → Option Role` AuthZ + CSWSH origin check). -/
-def wsRole {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Role S α β : Type}
+def wsRole {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env Role S α β : Type}
     (name : String) (route : TypedRoute α β) (narrow : U → Option Role)
     (policy : RoutePolicy := { auth := .required, csrf := false })
-    (handle : α → β → Ctx U → AuthenticatedAs Role → WsEndpoint Q Cmd S E) :
-    Endpoint Q Cmd U Ext E :=
-  effRole name route narrow { policy with auth := .required, csrf := false } fun a b ctx roleAuth =>
+    (handle : α → β → Ctx U Env → AuthenticatedAs Role → WsEndpoint Q Cmd S E) :
+    Endpoint Q Cmd U Ext E Env :=
+  effRoleResult name route narrow { policy with auth := .required, csrf := false } fun a b ctx roleAuth =>
     let wsEp := handle a b ctx roleAuth
     if wsEp.checkOrigin ctx.routerOrigin ctx.request then
       RouteEff.wsUpgrade wsEp
     else
-      .pure (Http.formatError ctx.request 403 "websocket origin forbidden")
+      .pure (.response (Http.formatError ctx.request 403 "websocket origin forbidden"))
 
 /-- Static assets route inside `Router` (supporting ETag, `Range`/`206`/`416`,
 `Last-Modified`, and `Accept-Encoding`). -/
-def static {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U : Type}
-    (name : String) (assets : List Static.Asset) : Endpoint Q Cmd U Ext E where
+def static {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env : Type}
+    (name : String) (assets : List Static.Asset) : Endpoint Q Cmd U Ext E Env where
   name := name
   method := .get
   policy := { auth := .any, csrf := false, securityHeaders := false, flash := false }
   matchPath _ := false
-  match? req := (Static.serve assets req).map fun resp _ _ => .pure resp
+  match? req := (Static.serve assets req).map fun resp _ _ => .pure (.response resp)
 
 end Endpoint
 
 /-- A mounted sub-router owning its path prefix, `AuthScheme` (including optional DB session
-revocation), `Cors`, `RateLimit`, middleware, error formatter, and typed user `U`. -/
+revocation), `Cors`, `RateLimit`, middleware, error formatter, typed user `U`, and optional
+app-level environment `Env` (defaulting to `Unit`, exposed as `ctx.env`). -/
 structure SubRouter (Q : Type → Type u) (Cmd : Type → Type v) (U : Type)
-    (Ext : Type → Type := NoExt) (E : Type := String) : Type (max 1 u v) where
+    (Ext : Type → Type := NoExt) (E : Type := String) (Env : Type := Unit) : Type (max 1 u v) where
   prefixSegs : List String := []
   prefixClean : ∀ s ∈ prefixSegs, Segment.Clean s := by decide
   auth : AuthScheme Q U := {}
@@ -857,11 +1039,12 @@ structure SubRouter (Q : Type → Type u) (Cmd : Type → Type v) (U : Type)
   rateLimit : Option RateLimitPolicy := none
   middleware : Request → Response → Response := fun _ r => r
   formatError : Request → Nat → String → Response := fun req st msg => Http.formatError req st msg
-  endpoints : List (Endpoint Q Cmd U Ext E)
+  env : Env := by exact ()
+  endpoints : List (Endpoint Q Cmd U Ext E Env)
 
 /-- Prefix a `TypedRoute` under `sub`'s mount path so `TypedRoute.link` carries the full prefix. -/
-def SubRouter.under {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U α β : Type}
-    (sub : SubRouter Q Cmd U Ext E) (r : TypedRoute α β) : TypedRoute α β :=
+def SubRouter.under {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env α β : Type}
+    (sub : SubRouter Q Cmd U Ext E Env) (r : TypedRoute α β) : TypedRoute α β :=
   r.under sub.prefixSegs sub.prefixClean
 
 /-- User-type-erased mounted endpoint carrying its sub-router's `Cors`, `RateLimit`, middleware,
@@ -885,51 +1068,51 @@ structure MountedEndpoint (Q : Type → Type u) (Cmd : Type → Type v)
   onUnauthenticated : Request → Response
   onForbidden : Request → Response
   onTooLarge : Request → Response
-  run : TrustedProxyConfig → Request → Option (RouteEff Q Cmd Ext E Response)
+  run : TrustedProxyConfig → Request → Option (RouteEff Q Cmd Ext E (RouteResult Q Cmd Ext E))
   run_some_iff : ∀ cfg req, (run cfg req).isSome = matchesReq req
   run_maxBody :
     ∀ cfg req limit, matchesReq req = true → policy.maxBodyBytes = some limit →
       limit < req.body.size →
-      run cfg req = some (.pure (postProcess req (onTooLarge req)))
+      run cfg req = some (.pure (.response (postProcess req (onTooLarge req))))
   run_requires_auth :
     ∀ cfg req, matchesReq req = true → policy.auth = .required → verifyOk req = false →
       (∀ limit, policy.maxBodyBytes = some limit → req.body.size ≤ limit) →
-      run cfg req = some (.pure (postProcess req (onUnauthenticated req)))
+      run cfg req = some (.pure (.response (postProcess req (onUnauthenticated req))))
   run_enforces_csrf :
     ∀ cfg req, matchesReq req = true → policy.csrf = true → req.method.isMutating = true →
       csrfOk req = false →
       (∀ limit, policy.maxBodyBytes = some limit → req.body.size ≤ limit) →
       (policy.auth = .required → verifyOk req = true) →
-      run cfg req = some (.pure (postProcess req (onForbidden req)))
+      run cfg req = some (.pure (.response (postProcess req (onForbidden req))))
   run_enforces_authz :
     ∀ cfg req, matchesReq req = true → hasCheckDb = false → verifyOk req = true →
       authzOk req = false →
       (∀ limit, policy.maxBodyBytes = some limit → req.body.size ≤ limit) →
       (policy.csrf = true → req.method.isMutating = true → csrfOk req = true) →
-      run cfg req = some (.pure (postProcess req (onForbidden req)))
+      run cfg req = some (.pure (.response (postProcess req (onForbidden req))))
 
 /-! ### Guard lemmas needed for `SubRouter.mount` -/
 
 /-- When `policy.maxBodyBytes = some limit` is exceeded, `guard` immediately returns `413`
 without invoking DB, crypto, HTTP, WebSockets, or extension effects. -/
-theorem guard_maxBody {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U : Type}
+theorem guard_maxBody {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env : Type}
     (scheme : AuthScheme Q U) (policy : RoutePolicy) (authz : U → Bool)
-    (formatErr : Request → Nat → String → Response) (ctx : Ctx U)
-    (run : Option (AuthenticatedAs U) → RouteEff Q Cmd Ext E Response)
+    (formatErr : Request → Nat → String → Response) (ctx : Ctx U Env)
+    (run : Option (AuthenticatedAs U) → RouteEff Q Cmd Ext E (RouteResult Q Cmd Ext E))
     {limit : Nat} (hlim : policy.maxBodyBytes = some limit) (hbig : limit < ctx.request.body.size) :
     guard scheme policy authz formatErr ctx run =
-      .pure (formatErr ctx.request 413 "request body too large") := by
+      .pure (.response (formatErr ctx.request 413 "request body too large")) := by
   simp [guard, hlim, hbig]
 
 /-- When `policy.auth = .required` and `ctx.auth = none` (within body limit), `guard` immediately
 returns `scheme.onUnauthenticated` without touching DB, crypto, HTTP, WebSockets, or extensions. -/
-theorem guard_auth {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U : Type}
+theorem guard_auth {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env : Type}
     (scheme : AuthScheme Q U) (policy : RoutePolicy) (authz : U → Bool)
-    (formatErr : Request → Nat → String → Response) (ctx : Ctx U)
-    (run : Option (AuthenticatedAs U) → RouteEff Q Cmd Ext E Response)
+    (formatErr : Request → Nat → String → Response) (ctx : Ctx U Env)
+    (run : Option (AuthenticatedAs U) → RouteEff Q Cmd Ext E (RouteResult Q Cmd Ext E))
     (hauth : policy.auth = .required) (hnone : ctx.auth = none)
     (hbody : ∀ limit, policy.maxBodyBytes = some limit → ctx.request.body.size ≤ limit) :
-    guard scheme policy authz formatErr ctx run = .pure (scheme.onUnauthenticated ctx.request) := by
+    guard scheme policy authz formatErr ctx run = .pure (.response (scheme.onUnauthenticated ctx.request)) := by
   unfold guard
   cases hm : policy.maxBodyBytes with
   | none => simp [guard.checkAuth, hauth, hnone]
@@ -939,16 +1122,16 @@ theorem guard_auth {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type →
 
 /-- When `policy.csrf = true` on a mutating request and `checkCsrf` fails (within body limit and
 after auth check), `guard` immediately returns `scheme.onForbidden`. -/
-theorem guard_csrf {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U : Type}
+theorem guard_csrf {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env : Type}
     (scheme : AuthScheme Q U) (policy : RoutePolicy) (authz : U → Bool)
-    (formatErr : Request → Nat → String → Response) (ctx : Ctx U)
-    (run : Option (AuthenticatedAs U) → RouteEff Q Cmd Ext E Response)
+    (formatErr : Request → Nat → String → Response) (ctx : Ctx U Env)
+    (run : Option (AuthenticatedAs U) → RouteEff Q Cmd Ext E (RouteResult Q Cmd Ext E))
     (hcsrf : policy.csrf = true) (hmut : ctx.request.method.isMutating = true)
     (hfail : scheme.checkCsrf ctx.request ctx.auth = false)
     (hbody : ∀ limit, policy.maxBodyBytes = some limit → ctx.request.body.size ≤ limit)
     (hauth : policy.auth = .required → ctx.auth.isSome = true) :
-    guard scheme policy authz formatErr ctx run = .pure (scheme.onForbidden ctx.request) := by
-  have hc : guard.checkAuth scheme policy authz formatErr ctx run = .pure (scheme.onForbidden ctx.request) := by
+    guard scheme policy authz formatErr ctx run = .pure (.response (scheme.onForbidden ctx.request)) := by
+  have hc : guard.checkAuth scheme policy authz formatErr ctx run = .pure (.response (scheme.onForbidden ctx.request)) := by
     unfold guard.checkAuth
     cases hp : policy.auth with
     | any => simp [hcsrf, hmut, hfail]
@@ -966,17 +1149,17 @@ theorem guard_csrf {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type →
 
 /-- When `authz` rejects the authenticated user (with pure `checkDb = none`, passing body and CSRF
 checks), `guard` immediately returns `scheme.onForbidden` without invoking the handler. -/
-theorem guard_authz {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U : Type}
+theorem guard_authz {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env : Type}
     (scheme : AuthScheme Q U) (policy : RoutePolicy) (authz : U → Bool)
-    (formatErr : Request → Nat → String → Response) (ctx : Ctx U)
-    (run : Option (AuthenticatedAs U) → RouteEff Q Cmd Ext E Response)
+    (formatErr : Request → Nat → String → Response) (ctx : Ctx U Env)
+    (run : Option (AuthenticatedAs U) → RouteEff Q Cmd Ext E (RouteResult Q Cmd Ext E))
     {a : AuthenticatedAs U} (hdb : scheme.checkDb = none) (ha : ctx.auth = some a)
     (hdeny : authz a.user = false)
     (hbody : ∀ limit, policy.maxBodyBytes = some limit → ctx.request.body.size ≤ limit)
     (hcsrf : policy.csrf = true → ctx.request.method.isMutating = true →
       scheme.checkCsrf ctx.request ctx.auth = true) :
-    guard scheme policy authz formatErr ctx run = .pure (scheme.onForbidden ctx.request) := by
-  have hc : guard.checkAuth scheme policy authz formatErr ctx run = .pure (scheme.onForbidden ctx.request) := by
+    guard scheme policy authz formatErr ctx run = .pure (.response (scheme.onForbidden ctx.request)) := by
+  have hc : guard.checkAuth scheme policy authz formatErr ctx run = .pure (.response (scheme.onForbidden ctx.request)) := by
     unfold guard.checkAuth
     have hcond : (policy.csrf && ctx.request.method.isMutating && !scheme.checkCsrf ctx.request (some a)) = false := by
       cases hcp : policy.csrf with
@@ -996,10 +1179,10 @@ theorem guard_authz {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type �
     have hnot : ¬ (limit < ctx.request.body.size) := Nat.not_lt.mpr (hbody limit hm)
     simp [hnot, hc]
 
-/-- Erase `U` from a `SubRouter`, proving body-limit, auth, CSRF, and AuthZ enforcement once for
-every mounted endpoint. -/
-def SubRouter.mount {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U : Type}
-    (sub : SubRouter Q Cmd U Ext E) : List (MountedEndpoint Q Cmd Ext E) :=
+/-- Erase `U` and `Env` from a `SubRouter`, proving body-limit, auth, CSRF, and AuthZ enforcement
+once for every mounted endpoint. -/
+def SubRouter.mount {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env : Type}
+    (sub : SubRouter Q Cmd U Ext E Env) : List (MountedEndpoint Q Cmd Ext E) :=
   sub.endpoints.map fun ep =>
     let subReq (req : Request) : Option Request :=
       (Http.Endpoint.stripPrefix sub.prefixSegs req.path).map fun rest => { req with path := rest }
@@ -1031,7 +1214,7 @@ def SubRouter.mount {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type �
       onTooLarge := fun req => sub.formatError req 413 "request body too large"
       run := fun cfg req =>
         (matchSub req).map fun fn =>
-          let ctx := sub.auth.context cfg req
+          let ctx := sub.auth.context cfg req sub.env
           (guard sub.auth ep.policy ep.authz sub.formatError ctx (fn ctx)).mapResponse (post req)
       run_some_iff := fun cfg req => by
         cases h : matchSub req <;> simp
@@ -1112,10 +1295,31 @@ def empty {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E
     (rateLimit : Option RateLimitPolicy := none) : Router Q Cmd Ext E :=
   { endpoints := [], proxy, trailingSlash, cors, rateLimit }
 
-def mount {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U : Type}
-    (router : Router Q Cmd Ext E) (sub : SubRouter Q Cmd U Ext E) :
+/-- Build a `Router` directly from a list of mounted endpoints (or `SubRouter.mount` lists). -/
+def of {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E : Type}
+    (endpoints : List (MountedEndpoint Q Cmd Ext E))
+    (proxy : TrustedProxyConfig := {})
+    (trailingSlash : TrailingSlashPolicy := .strict)
+    (cors : Option Cors.Config := none)
+    (rateLimit : Option RateLimitPolicy := none) : Router Q Cmd Ext E :=
+  { endpoints, proxy, trailingSlash, cors, rateLimit }
+
+def mount {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env : Type}
+    (router : Router Q Cmd Ext E) (sub : SubRouter Q Cmd U Ext E Env) :
     Router Q Cmd Ext E :=
   { router with endpoints := router.endpoints ++ sub.mount }
+
+/-- Duplicate endpoint names in `router`, if any. Checked at server startup so ambiguous metric
+or route names fail closed. -/
+def duplicateNames {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E : Type}
+    (router : Router Q Cmd Ext E) : List String :=
+  let (_, dups) := router.endpoints.foldl (init := (([] : List String), ([] : List String)))
+    fun (seen, dups) ep =>
+      if seen.contains ep.name then
+        (seen, if dups.contains ep.name then dups else dups ++ [ep.name])
+      else
+        (ep.name :: seen, dups)
+  dups
 
 /-- Normalize a request's path according to `router.trailingSlash`. -/
 def normalizeReq {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E : Type}
@@ -1126,7 +1330,7 @@ def normalizeReq {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → T
 fallback). -/
 def findEndpoint {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E : Type}
     (router : Router Q Cmd Ext E) (req : Request) :
-    Option (MountedEndpoint Q Cmd Ext E × RouteEff Q Cmd Ext E Response) :=
+    Option (MountedEndpoint Q Cmd Ext E × RouteEff Q Cmd Ext E (RouteResult Q Cmd Ext E)) :=
   let normReq := router.normalizeReq req
   match router.endpoints.findSome? fun ep => (ep.run router.proxy normReq).map (ep, ·) with
   | some hit => some hit
@@ -1153,7 +1357,7 @@ def subPreflight? {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → 
 structure Routed (Q : Type → Type u) (Cmd : Type → Type v) (Ext : Type → Type) (E : Type) :
     Type (max 1 u v) where
   endpoint : Option (MountedEndpoint Q Cmd Ext E)
-  eff : RouteEff Q Cmd Ext E Response
+  eff : RouteEff Q Cmd Ext E (RouteResult Q Cmd Ext E)
 
 /-- Match `req` once and decide its `RouteEff`: enforces top-level/sub-router CORS preflight,
 trailing-slash redirect (`308`), mounted endpoint policies, `405 Method Not Allowed` (`Allow`),
@@ -1164,29 +1368,29 @@ def route {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E
   { endpoint := hit.map (·.1)
     eff :=
       match router.cors.bind (·.preflight? req) with
-      | some resp => .pure resp
+      | some resp => .pure (.response resp)
       | none =>
         match router.trailingSlash.redirectTarget? req with
         | some target =>
-          .pure (Cors.applyOpt router.cors req (Response.redirect target 308))
+          .pure (.response (Cors.applyOpt router.cors req (Response.redirect target 308)))
         | none =>
           match router.subPreflight? req with
-          | some resp => .pure resp
+          | some resp => .pure (.response resp)
           | none =>
             let eff :=
               match hit with
               | some (_, e) => e
               | none =>
                 let allowed := router.allowedMethods req.path
-                if allowed.isEmpty then .pure (router.notFound req)
-                else .pure (router.onMethodNotAllowed allowed req)
+                if allowed.isEmpty then .pure (.response (router.notFound req))
+                else .pure (.response (router.onMethodNotAllowed allowed req))
             match router.cors with
             | none => eff
             | some cfg => eff.mapResponse (cfg.apply req) }
 
 /-- The `RouteEff` for `req`. -/
 def decide {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E : Type}
-    (router : Router Q Cmd Ext E) (req : Request) : RouteEff Q Cmd Ext E Response :=
+    (router : Router Q Cmd Ext E) (req : Request) : RouteEff Q Cmd Ext E (RouteResult Q Cmd Ext E) :=
   (router.route req).eff
 
 /-- Whether the request is governed by a top-level or mounted sub-router `RateLimitPolicy`. -/
@@ -1226,8 +1430,8 @@ structure Loopback (Q : Type → Type u) (Cmd : Type → Type v) (Db : Type)
   rngCounter : Nat := 1
   liveVersion : Nat := 1
   streamMaxChunks : Nat := 100000
-  hashFn : String → String := fun pw => "argon2id$mock$" ++ pw
-  verifyFn : String → String → Bool := fun pw stored => stored == "argon2id$mock$" ++ pw
+  hashFn : String → String := RouteEff.defaultMockHash
+  verifyFn : String → String → Bool := RouteEff.defaultMockVerify
   httpMock : OutboundHttpReq → Except String OutboundHttpResp :=
     fun _ => .error "no outbound http mock configured"
   /-- Top-level rate-limit token-bucket table. -/
@@ -1245,48 +1449,61 @@ def atTime {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {
     (lb : Loopback Q Cmd Db Ext E) (now_ms : Nat) : Loopback Q Cmd Db Ext E :=
   { lb with now_ms := max lb.now_ms now_ms }
 
-def execEff {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E Db : Type}
-    (request : Request) :
-    Loopback Q Cmd Db Ext E → RouteEff Q Cmd Ext E Response → Loopback Q Cmd Db Ext E × Response
-  | lb, .pure resp => (lb, resp)
+/-- Execute one `OffloadOp Ext β` deterministically in `Loopback`. -/
+def evalOffload {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E Db β : Type}
+    (lb : Loopback Q Cmd Db Ext E) : OffloadOp Ext β → Loopback Q Cmd Db Ext E × β
+  | .hashPassword pw => (lb, lb.hashFn pw)
+  | .verifyPassword pw stored => (lb, lb.verifyFn pw stored)
+  | .randomBytes n =>
+    ( { lb with rngCounter := lb.rngCounter + n + 1 },
+      RouteEff.defaultMockRandom lb.rngCounter n )
+  | .httpCall req => (lb, lb.httpMock req)
+  | .ext op => (lb, lb.runExt op)
+
+/-- Single pure interpreter for all 5 `RouteEff` constructors in `Loopback`. -/
+def evalEff {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E Db : Type} {α : Type w} :
+    Loopback Q Cmd Db Ext E → RouteEff Q Cmd Ext E α → Loopback Q Cmd Db Ext E × α
+  | lb, .pure a => (lb, a)
   | lb, .query q k =>
     let res := lb.runQuery lb.moment lb.db q
-    execEff request lb (k res)
+    evalEff lb (k res)
   | lb, .liveQuery q topic k =>
     let res := lb.runQuery lb.moment lb.db q
     let tok : LiveToken := { topic, version := lb.liveVersion }
-    execEff request { lb with liveVersion := lb.liveVersion + 1 } (k res (some tok))
+    evalEff { lb with liveVersion := lb.liveVersion + 1 } (k res (some tok))
   | lb, .txn c k =>
     let ids : Nat → Int64 := fun n => lb.nextId + Int64.ofNat n
     match lb.runCmd lb.moment ids lb.db c with
     | .ok (r, db', used) =>
-      execEff request { lb with db := db', nextId := lb.nextId + Int64.ofNat used } (k (.ok r))
-    | .aborted e => execEff request lb (k (.aborted e))
-    | .failed why => execEff request lb (k (.failed why))
-    | .unknown why => execEff request lb (k (.unknown why))
-  | lb, .hashPassword pw k =>
-    execEff request lb (k (lb.hashFn pw))
-  | lb, .verifyPassword pw stored k =>
-    execEff request lb (k (lb.verifyFn pw stored))
-  | lb, .randomBytes n k =>
-    let bytes := ByteArray.mk (Array.ofFn fun (i : Fin n) =>
-      UInt8.ofNat ((lb.rngCounter + i.val) % 256))
-    execEff request { lb with rngCounter := lb.rngCounter + n + 1 } (k bytes)
-  | lb, .httpCall req k =>
-    execEff request lb (k (lb.httpMock req))
-  | lb, .stream status headers chunks =>
+      evalEff { lb with db := db', nextId := lb.nextId + Int64.ofNat used } (k (.ok r))
+    | .aborted e => evalEff lb (k (.aborted e))
+    | .failed why => evalEff lb (k (.failed why))
+    | .unknown why => evalEff lb (k (.unknown why))
+  | lb, .offload op k =>
+    let (lb', res) := lb.evalOffload op
+    evalEff lb' (k res)
+
+def execResult {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E Db : Type}
+    (request : Request) (lb : Loopback Q Cmd Db Ext E) :
+    RouteResult Q Cmd Ext E → Loopback Q Cmd Db Ext E × Response
+  | .response resp => (lb, resp)
+  | .stream status headers chunks =>
     let body := chunks.foldl (· ++ ·) ByteArray.empty
     (lb, { status, headers, body })
-  | lb, .streamPull status headers src =>
+  | .streamPull status headers src =>
     let body := src.drain lb.runExt lb.streamMaxChunks
     (lb, { status, headers, body })
-  | lb, .ws handler post =>
+  | .ws handler post =>
     if !isWsUpgrade request then (lb, wsUpgradeRequired post)
     else match wsConnectOutcome post (lb.runQuery lb.moment lb.db handler.onConnect) with
       | .ok _ => (lb, wsAcceptResponse handler post)
       | .error resp => (lb, resp)
-  | lb, .ext op k =>
-    execEff request lb (k (lb.runExt op))
+
+def execEff {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E Db : Type}
+    (request : Request) (lb : Loopback Q Cmd Db Ext E)
+    (eff : RouteEff Q Cmd Ext E (RouteResult Q Cmd Ext E)) : Loopback Q Cmd Db Ext E × Response :=
+  let (lb', res) := lb.evalEff eff
+  lb'.execResult request res
 
 def checkSubRateLimit {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E Db : Type}
     (lb : Loopback Q Cmd Db Ext E) (endpoint : Option (MountedEndpoint Q Cmd Ext E))
@@ -1356,43 +1573,22 @@ def execWsActions {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → 
 /-- Extract a `WsSession` by evaluating `RouteEff` up to its terminal `.ws` leaf (running `checkDb`
 queries first), returning `.ok (lb, session)` on accepted `101` upgrade or `.error (lb, resp)`
 on rejection (`401`/`403`/`404`/`405`/`503`/`504`). -/
-def openWsEff {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E Db : Type} :
-    Loopback Q Cmd Db Ext E → RouteEff Q Cmd Ext E Response →
-    Except (Loopback Q Cmd Db Ext E × Response) (Loopback Q Cmd Db Ext E × WsSession Q Cmd E)
-  | lb, .pure resp => .error (lb, resp)
-  | lb, .query q k =>
-    let res := lb.runQuery lb.moment lb.db q
-    openWsEff lb (k res)
-  | lb, .liveQuery q topic k =>
-    let res := lb.runQuery lb.moment lb.db q
-    let tok : LiveToken := { topic, version := lb.liveVersion }
-    openWsEff { lb with liveVersion := lb.liveVersion + 1 } (k res (some tok))
-  | lb, .txn c k =>
-    let ids : Nat → Int64 := fun n => lb.nextId + Int64.ofNat n
-    match lb.runCmd lb.moment ids lb.db c with
-    | .ok (r, db', used) =>
-      openWsEff { lb with db := db', nextId := lb.nextId + Int64.ofNat used } (k (.ok r))
-    | .aborted e => openWsEff lb (k (.aborted e))
-    | .failed why => openWsEff lb (k (.failed why))
-    | .unknown why => openWsEff lb (k (.unknown why))
-  | lb, .hashPassword pw k => openWsEff lb (k (lb.hashFn pw))
-  | lb, .verifyPassword pw stored k => openWsEff lb (k (lb.verifyFn pw stored))
-  | lb, .randomBytes n k =>
-    let bytes := ByteArray.mk (Array.ofFn fun (i : Fin n) =>
-      UInt8.ofNat ((lb.rngCounter + i.val) % 256))
-    openWsEff { lb with rngCounter := lb.rngCounter + n + 1 } (k bytes)
-  | lb, .httpCall req k => openWsEff lb (k (lb.httpMock req))
-  | lb, .stream status headers chunks =>
+def openWsEff {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E Db : Type}
+    (lb : Loopback Q Cmd Db Ext E) (eff : RouteEff Q Cmd Ext E (RouteResult Q Cmd Ext E)) :
+    Except (Loopback Q Cmd Db Ext E × Response) (Loopback Q Cmd Db Ext E × WsSession Q Cmd E) :=
+  let (lb', res) := lb.evalEff eff
+  match res with
+  | .response resp => .error (lb', resp)
+  | .stream status headers chunks =>
     let body := chunks.foldl (· ++ ·) ByteArray.empty
-    .error (lb, { status, headers, body })
-  | lb, .streamPull status headers src =>
-    let body := src.drain lb.runExt lb.streamMaxChunks
-    .error (lb, { status, headers, body })
-  | lb, .ws (S := S) handler post =>
-    match wsConnectOutcome post (lb.runQuery lb.moment lb.db handler.onConnect) with
-    | .ok st => .ok (lb.execWsActions { State := S, state := st, endpoint := handler } (handler.onOpen st))
-    | .error resp => .error (lb, resp)
-  | lb, .ext op k => openWsEff lb (k (lb.runExt op))
+    .error (lb', { status, headers, body })
+  | .streamPull status headers src =>
+    let body := src.drain lb'.runExt lb'.streamMaxChunks
+    .error (lb', { status, headers, body })
+  | .ws (S := S) handler post =>
+    match wsConnectOutcome post (lb'.runQuery lb'.moment lb'.db handler.onConnect) with
+    | .ok st => .ok (lb'.execWsActions { State := S, state := st, endpoint := handler } (handler.onOpen st))
+    | .error resp => .error (lb', resp)
 
 /-- Open a first-class WebSocket session through `router.decide` (enforcing auth, `checkDb`,
 AuthZ, CSWSH origin, and `onConnect`), and run its `onOpen`: `request` is taken to ask to switch
