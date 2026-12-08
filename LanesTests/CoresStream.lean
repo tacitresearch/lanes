@@ -102,16 +102,55 @@ def raw (port : UInt16) (request : String) : Async ByteArray := do
   socket.close
   return got
 
+/-- Work a pulled stream hands off its core: it waits until the promise is resolved. -/
+inductive Hold : Type → Type where
+  | wait : Hold Unit
+
+open Effect in
+/-- `queried` calls the store, then answers with a pulled stream: the store's answer, a part
+whose work waits off the core (`Hold.wait`), then `end`. -/
+def queried : Router CoreQ CoreCmd Hold :=
+  Router.empty.mount (U := Unit) {
+    endpoints := [
+      { name := "queried"
+        method := .get
+        policy := { csrf := false, securityHeaders := false }
+        matchPath := fun _ => true
+        match? := fun r =>
+          match r.path with
+          | ["queried"] => some fun _ _ => .txn (.call true) fun o =>
+            .done (.streamPull 200 [] {
+              State := Nat, init := 0
+              step := fun
+                | 0 => .yield (renderResult o).body 1
+                | 1 => .ext .wait fun () => .yield "end".toUTF8 2
+                | _ => .done })
+          | _ => none }] }
+
+/-- A route that asks the store before it opens a pulled stream is streamed in chunks, the part
+of it worked off the core is counted against `offload_max`, and the open stream in flight. -/
 def queriedThenStreamed : IO (List (String × Bool)) := do
   let held ← IO.Promise.new
   held.resolve ()
-  let server ← Http.serve (App.serveBackend answering (backend (← IO.mkRef []) held))
-    { config with streams := none }
-  stopOnThrow server do
-    let called ← Client.fetch server.port { method := .get, path := ["called"] }
+  let release ← IO.Promise.new
+  let opts : EffectOptions Hold := { runExt := fun | .wait => IO.wait release.result? *> pure () }
+  let server ← Http.serve (App.serveBackend queried (backend (← IO.mkRef []) held) opts)
+    { port := 0, cores := 1, poll_ms := 20, offload_max := 1 }
+  stopOnThrow server (release := release.resolve ()) do
+    let fetching ← IO.asTask (Client.fetch server.port { method := .get, path := ["queried"] })
+    let counted ← (Lanes.Testing.waitFor 30000 do
+      return (← server.offloading) == 1 && (← server.inFlight) ≥ 1).block
+    release.resolve ()
+    let got ← IO.ofExcept (← IO.wait fetching)
+    let drained ← (Lanes.Testing.waitFor 30000 do return (← server.inFlight) == 0).block
     server.stop.block
-    return [("cores stream: an endpoint that calls the store and then streams answers a request "
-      ++ "the server reads whole with the stream's body", called.status == 200 && text called == "7\n")]
+    return [
+      ("cores stream: a route that asks the store and then opens a pulled stream is streamed in "
+        ++ "chunks, whole requests' answers as those of requests that stream",
+        got.status == 200 && text got == "7\nend"
+          && got.headers.contains ("transfer-encoding", "chunked")),
+      ("cores stream: the work of a pull of a stream opened after a store call is counted against "
+        ++ "offload_max, and the open stream in flight until it ends", counted && drained)]
 
 def live : IO (List (String × Bool)) := do
   let calls ← IO.mkRef []

@@ -222,7 +222,7 @@ Trusted of every C file (`native/`):
 `Lanes/Web/IO/Cores/Offload.lean`, 170 lines\
 `Lanes/Web/IO/Cores/Types.lean`, 87 lines\
 `Lanes/Web/IO/Cores/Acceptor.lean`, 116 lines\
-`Lanes/Web/IO/Cores/Loop.lean`, 776 lines\
+`Lanes/Web/IO/Cores/Loop.lean`, 806 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 130 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 70 lines\
 `native/loop.c`, 1220 lines
@@ -324,8 +324,8 @@ Trusted of every C file (`native/`):
 `Lanes/Db/IO/Prune.lean`, 107 lines\
 `Lanes/Runtime/IO/Socket.lean`, 36 lines\
 `Lanes/Web/IO/Router/Run.lean`, 171 lines\
-`Lanes/Web/IO/Router/Serve.lean`, 269 lines\
-`Lanes/Web/IO/App.lean`, 179 lines
+`Lanes/Web/IO/Router/Serve.lean`, 253 lines\
+`Lanes/Web/IO/App.lean`, 187 lines
 
 - **Trusted:** `Http.App.serve` runs a route's program as `Db.Program.Of.fold`, as `Loopback` and
   `Check.Service.Routes` do, and only answers each ask: `.query`, `.watch`, and `.txn` on each
@@ -834,7 +834,7 @@ the store `main` chooses.
 
 `Lanes/Services/Postgres/EngineState.lean`, 254 lines\
 `Lanes/Services/Postgres/CoreState.lean`, 196 lines\
-`Lanes/Web/LiveState.lean`, 484 lines\
+`Lanes/Web/LiveState.lean`, 507 lines\
 `Lanes/Web/CoresTypes.lean`, 128 lines\
 `Lanes/Web/ServerConfig.lean`, 123 lines
 

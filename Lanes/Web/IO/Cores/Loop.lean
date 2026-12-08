@@ -40,8 +40,6 @@ structure Line where
   conn : Conn
   /-- Monotonic connection generation (`≥ 1`), paired with socket FD in `ConnHandle`. -/
   use : Nat
-  /-- How the connection's requests enter: past the operators' front, for its peer. -/
-  front : Request → (Response → BaseIO Unit) → BaseIO Unit
   tls : Option Tls.Session := none
   /-- The session's end was written. -/
   farewell : Bool := false
@@ -74,7 +72,7 @@ inductive Slot where
 instance : Inhabited Slot := ⟨.free⟩
 
 inductive Work where
-  | arrive (request : Request) (answer : Response → BaseIO Unit)
+  | arrive (who : Who) (request : Request) (answer : Response → BaseIO Unit)
   | answer (who : Who) (response : Response)
   | gate (answer : ReqId × Response)
 
@@ -102,6 +100,9 @@ structure Core (α : Type) where
   active : IO.Ref (Std.HashMap UInt32 Nat)
   /-- Active SSE/stream head ids mapped to their generational connection handles. -/
   streams : IO.Ref (Std.HashMap ReqId ConnHandle)
+  /-- The ids requests handed on whole entered the gate with, until they are answered: an answer
+  that opens a stream is pulled under its id. -/
+  entered : IO.Ref (Std.HashMap (ConnHandle × Nat) ReqId)
   /-- Sockets closed during the current `Loop.wait` batch to block stale FD-reuse events. -/
   closedBatch : IO.Ref (Std.HashSet UInt32)
   waiting : IO.Ref (Waiting (Response → BaseIO Unit))
@@ -228,12 +229,64 @@ private def syncStream (core : Core α) (socket : UInt32) (line : Line) : BaseIO
       return { line with streamId := none }
     return line
 
+/-- Tell `onStreamClose` of each stream of the connection not yet written: the connection writes
+no more. -/
+private def releaseHeads (core : Core α) (line : Line) : BaseIO Unit := do
+  if let some cb := core.config.onStreamClose then
+    for (seq, id) in line.heads do
+      if line.conn.written ≤ seq && line.streamId != some id then cb id
+
 private def broke (core : Core α) (line : Line) : BaseIO Line := do
+  core.releaseHeads line
   if let some hid := line.streamId then core.closeStream hid
-  let ⟨conn, use, front, tls, farewell, _, _, _, _, hungUp, ended, _, _, _, _, peer⟩ := line
+  let ⟨conn, use, tls, farewell, _, _, _, _, hungUp, ended, _, _, _, _, peer⟩ := line
   let (conn, _) := Conn.step core.conn (← core.now_ms.get) conn .broken
-  return { conn, use, front, tls, farewell, readable := hungUp && !ended, hungUp, ended,
+  return { conn, use, tls, farewell, readable := hungUp && !ended, hungUp, ended,
            closing := true, streamId := none, peer }
+
+def probe (core : Core α) : BaseIO Ops.Probe :=
+  core.shared.probe
+
+/-- The answer to a request whose work in IO threw. -/
+def unprepared : Response := .text "the request could not be prepared\n" 500
+
+def offload {β : Type} (core : Core α) : IO β → (Offload.Told β → BaseIO Unit) → BaseIO Unit :=
+  offloadWith core.shared.phase core.shared.offloaded core.shared.jobs core.config.offload_max
+    core.gate.requestTimeout_ms core.stopped core.now_ms core.calls core.callDeadlines core.landed
+    core.wake core.waker core.holders
+
+/-- Offload `/metrics` rendering off the core event loop when `offload_max > 0`. -/
+private def offloadMetrics (core : Core α) :
+    Option (IO Response → (Response → BaseIO Unit) → BaseIO Unit) :=
+  if core.config.offload_max == 0 then none
+  else some fun work answer =>
+    core.offload work fun told =>
+      match told with
+      | .done resp => answer resp
+      | .failed => answer (.text "metrics unavailable\n" 500)
+      | .expired => answer timedOut
+      | .stopped | .refused => answer busy
+
+/-- A request whose `arrive` is work in IO enters, is answered or refused as `Offload.classify`
+says of what its work was told. -/
+def submit (core : Core α) (who : Who) (request : Request) (answer : Response → BaseIO Unit) :
+    BaseIO Unit :=
+  match core.arriving with
+  | none => core.todo (.arrive who request answer)
+  | some work =>
+    if !core.config.arrives request then core.todo (.arrive who request answer) else
+    core.offload (work request) fun told =>
+      match Offload.classify told with
+      | .enter request => core.todo (.arrive who request answer)
+      | .answer response => answer response
+      | .fail => answer unprepared
+      | .expire => answer timedOut
+      | .refuse => answer busy
+
+/-- How the request `who` of a connection from `peer` enters: past the operators' front. -/
+def front (core : Core α) (who : Who) (peer : Option Ip.Addr) :
+    Request → (Response → BaseIO Unit) → BaseIO Unit :=
+  core.ops.frontOffloaded core.probe peer (core.submit who) core.offloadMetrics
 
 /-- The answer to a pull no `ServerConfig.onPull` answers: the response is cut short. -/
 private def unpulled : Response := .text "no one answers this stream\n" 500
@@ -245,7 +298,7 @@ private def untaken : Response := .text "a streamed body is not taken here\n" 40
 `Ops.observe` so they receive real access logs, request IDs, and metrics; pulls,
 pulls go to `ServerConfig.onPull` and pieces are refused, never through the gate. -/
 private def step (core : Core α) (socket : UInt32) (line : Line) (event : Conn.Event) : BaseIO Line := do
-  let ⟨conn, use, front, tls, farewell, out, sent, waiting_ms, readable, hungUp, ended, closing,
+  let ⟨conn, use, tls, farewell, out, sent, waiting_ms, readable, hungUp, ended, closing,
        lingerUntil_ms, heads, streamId, peer⟩ := line
   let (_, date) ← core.date.get
   let before := conn.refused
@@ -261,8 +314,8 @@ private def step (core : Core α) (socket : UInt32) (line : Line) (event : Conn.
     match Streaming.ask heads action with
     | .front seq request =>
       let who : Who := { handle, seq, kind := .whole }
-      front { request with arrived_ms := ← core.wall_ms.get, peerAddr := peer } fun response =>
-        core.todo (.answer who response)
+      core.front who peer { request with arrived_ms := ← core.wall_ms.get, peerAddr := peer }
+        fun response => core.todo (.answer who response)
     | .enter seq request =>
       let request := { request with arrived_ms := ← core.wall_ms.get, peerAddr := peer }
       let who : Who := { handle, seq, kind := .head }
@@ -280,17 +333,17 @@ private def step (core : Core α) (socket : UInt32) (line : Line) (event : Conn.
     | .write b => bytes := if bytes.isEmpty then b else bytes ++ b
     | .close => closing := true
   let line : Line ← if bytes.isEmpty then
-      pure { conn, use, front, tls, farewell, out, sent, waiting_ms, readable, hungUp, ended,
+      pure { conn, use, tls, farewell, out, sent, waiting_ms, readable, hungUp, ended,
              closing, lingerUntil_ms, heads, streamId, peer }
     else match ← Channel.encrypt tls bytes with
-      | none => core.broke { conn, use, front, tls, farewell, hungUp, ended, streamId, peer }
+      | none => core.broke { conn, use, tls, farewell, hungUp, ended, streamId, peer }
       | some sealed =>
         match ← push socket out sent sealed with
         | some (out, sent) =>
           let waiting_ms := if out.size ≤ sent then 0 else if waiting_ms == 0 then now else waiting_ms
-          pure { conn, use, front, tls, farewell, out, sent, waiting_ms, readable, hungUp, ended,
+          pure { conn, use, tls, farewell, out, sent, waiting_ms, readable, hungUp, ended,
                  closing, lingerUntil_ms, heads, streamId, peer }
-        | none => core.broke { conn, use, front, tls, farewell, hungUp, ended, streamId, peer }
+        | none => core.broke { conn, use, tls, farewell, hungUp, ended, streamId, peer }
   core.syncStream socket line
 
 /-- `step`, then `sent` while `Streaming.sentDue` says. -/
@@ -369,8 +422,11 @@ def settle (core : Core α) (socket : UInt32) (line : Line) : BaseIO Unit := do
     | .keep | .leave | .linger | .wait => pure line
   match settling line with
   | .keep | .wait | .farewell => put core.slots socket (.http line)
-  | .leave => core.leave socket line.streamId
+  | .leave =>
+    core.releaseHeads line
+    core.leave socket line.streamId
   | .linger =>
+    core.releaseHeads line
     if let some hid := line.streamId then core.closeStream hid
     let line := { line with streamId := none }
     Loop.shutdown socket
@@ -394,54 +450,29 @@ private def httpReady (core : Core α) (socket : UInt32) (line : Line) (flags : 
   core.settle socket (← core.pump socket line)
 
 def answer (core : Core α) (who : Who) (response : Response) : BaseIO Unit := do
+  let entered ← core.entered.modifyGet fun m =>
+    (m[(who.handle, who.seq)]?, m.erase (who.handle, who.seq))
+  let opened := match entered, Stream.mode? response with
+    | some id, some _ => some id
+    | some _, none | none, _ => none
+  let unopened : BaseIO Unit := do
+    if let (some id, some cb) := (opened, core.config.onStreamClose) then cb id
   match ← take core.slots who.handle.socket with
   | .http line =>
     if line.use != who.handle.gen then
       put core.slots who.handle.socket (.http line)
+      unopened
       return
+    let line := match opened with
+      | some id => { line with heads := line.heads.enter line.conn.written who.seq id }
+      | none => line
     let line ← core.react who.handle.socket line (who.kind.event who.seq response)
+    if !line.conn.streamOpen who.seq && line.streamId != opened then unopened
     core.settle who.handle.socket (← core.pump who.handle.socket line)
-  | .store => put core.slots who.handle.socket .store
-  | .free => pure ()
-
-def probe (core : Core α) : BaseIO Ops.Probe :=
-  core.shared.probe
-
-/-- The answer to a request whose work in IO threw. -/
-def unprepared : Response := .text "the request could not be prepared\n" 500
-
-def offload {β : Type} (core : Core α) : IO β → (Offload.Told β → BaseIO Unit) → BaseIO Unit :=
-  offloadWith core.shared.phase core.shared.offloaded core.shared.jobs core.config.offload_max
-    core.gate.requestTimeout_ms core.stopped core.now_ms core.calls core.callDeadlines core.landed
-    core.wake core.waker core.holders
-
-/-- Offload `/metrics` rendering off the core event loop when `offload_max > 0`. -/
-private def offloadMetrics (core : Core α) :
-    Option (IO Response → (Response → BaseIO Unit) → BaseIO Unit) :=
-  if core.config.offload_max == 0 then none
-  else some fun work answer =>
-    core.offload work fun told =>
-      match told with
-      | .done resp => answer resp
-      | .failed => answer (.text "metrics unavailable\n" 500)
-      | .expired => answer timedOut
-      | .stopped | .refused => answer busy
-
-/-- A request whose `arrive` is work in IO enters, is answered or refused as `Offload.classify`
-says of what its work was told. -/
-def submit (core : Core α) (request : Request) (answer : Response → BaseIO Unit) :
-    BaseIO Unit :=
-  match core.arriving with
-  | none => core.todo (.arrive request answer)
-  | some work =>
-    if !core.config.arrives request then core.todo (.arrive request answer) else
-    core.offload (work request) fun told =>
-      match Offload.classify told with
-      | .enter request => core.todo (.arrive request answer)
-      | .answer response => answer response
-      | .fail => answer unprepared
-      | .expire => answer timedOut
-      | .refuse => answer busy
+  | .store =>
+    put core.slots who.handle.socket .store
+    unopened
+  | .free => unopened
 
 /-- Register a freshly accepted socket on this core with a new monotonic generation handle. -/
 private def admitSocket (core : Core α) (socket : UInt32) : BaseIO Unit := do
@@ -454,7 +485,6 @@ private def admitSocket (core : Core α) (socket : UInt32) : BaseIO Unit := do
     let peer := peerOf (← Loop.peer socket)
     let line : Line :=
       { conn := { since_ms := ← core.now_ms.get }, use
-        front := core.ops.frontOffloaded core.probe peer core.submit core.offloadMetrics
         peer }
     match core.shared.identity with
     | none => core.settle socket (← core.pump socket line)
@@ -491,10 +521,10 @@ private def acceptDirect (core : Core α) (listener : UInt32) : BaseIO Unit := d
 
 /-! ## Single gate, wake-pipe SSE pushes, and loop execution -/
 
-def arrive (core : Core α) (request : Request) (answer : Response → BaseIO Unit) :
-    BaseIO Unit :=
-  let request := core.dispatch.prepare request
-  discard <| core.enterPrepared request fun _ => answer
+def arrive (core : Core α) (who : Who) (request : Request) (answer : Response → BaseIO Unit) :
+    BaseIO Unit := do
+  let id ← core.enterPrepared (core.dispatch.prepare request) fun _ => answer
+  core.entered.modify (·.insert (who.handle, who.seq) id)
 
 def received (core : Core α) (answer : ReqId × Response) : BaseIO Unit := do
   let acts ← core.pending.modifyGet fun pending =>
@@ -552,7 +582,7 @@ def drain (core : Core α) : BaseIO Unit := do
     if work.isEmpty then break
     for w in work do
       match w with
-      | .arrive request answer => core.arrive request answer
+      | .arrive who request answer => core.arrive who request answer
       | .answer who response => core.answer who response
       | .gate a => core.received a
 
@@ -736,7 +766,7 @@ def start {α : Type} [DecidableEq α] (index cores : Nat) (config : ServerConfi
         wake waker holders }
     let core : Core α := {
       index, config, dispatch, loop, feed, listener, shared, dealt, left, slots, work, now_ms, wall_ms
-      active := ← IO.mkRef {}, streams := ← IO.mkRef {}, closedBatch := ← IO.mkRef ∅
+      active := ← IO.mkRef {}, streams := ← IO.mkRef {}, entered := ← IO.mkRef {}, closedBatch := ← IO.mkRef ∅
       conn := config.conn
       gate := { config.gate with maxPending := config.perCoreMaxPending cores }
       ops := ← root.part, behind := ← make place

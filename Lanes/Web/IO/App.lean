@@ -74,14 +74,15 @@ structure StoreBackend (S E : Type) [Db.Tables S] where
     (Db.Store S E → Db.Announcements → IO UInt32) → IO (Except (List String) UInt32)
 
 /-- Open the store selected by `args` / `conninfo` (`--memory`, `sqlite:PATH`, or PostgreSQL),
-verify/migrate `schema`, run `body`, and always close the store on exit. -/
+verify/migrate `schema`, run `body` with the choice made, and always close the store on exit. -/
 def withStore {S E : Type} [Db.Tables S]
     (appName : String) (schema : Db.Schema)
     (args : List String) (conninfo : String)
     (postgres : Option (StoreBackend S E) := none)
     (sqlite : Option (StoreBackend S E) := none)
     (liveTables : List String := schema.map (·.name))
-    (body : List String → Db.Store S E → Db.Announcements → Db.Counts → IO UInt32) : IO UInt32 := do
+    (body : Db.Choice → List String → Db.Store S E → Db.Announcements → Db.Counts → IO UInt32) :
+    IO UInt32 := do
   let fail (ps : List String) : IO UInt32 := do
     for p in ps do IO.eprintln s!"{appName}: {p}"
     return 1
@@ -95,19 +96,21 @@ def withStore {S E : Type} [Db.Tables S]
   | .ok (.memory, rest) =>
     let mem ← Db.Memory.Database.new (counts := some counts)
     if let .error ps ← mem.declareSchema schema then return ← fail ps
-    body rest (mem.store S E liveTables) { listen := mem.listen } counts
+    body .memory rest (mem.store S E liveTables) { listen := mem.listen } counts
   | .ok (.sqlite path, rest) =>
     match sqlite with
     | none => fail ["not started: this app does not link SQLite"]
     | some sq =>
-      match ← sq.withOpened path schema liveTables counts (fun store ann => body rest store ann counts) with
+      match ← sq.withOpened path schema liveTables counts
+          (fun store ann => body (.sqlite path) rest store ann counts) with
       | .error ps => fail ps
       | .ok code => return code
   | .ok (.database, rest) =>
     match postgres with
     | none => fail ["not started: this app does not link PostgreSQL"]
     | some pg =>
-      match ← pg.withOpened conninfo schema liveTables counts (fun store ann => body rest store ann counts) with
+      match ← pg.withOpened conninfo schema liveTables counts
+          (fun store ann => body .database rest store ann counts) with
       | .error ps => fail ps
       | .ok code => return code
 
@@ -132,8 +135,8 @@ def start {S E : Type} [Db.Tables S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {
 
 /-- Open the selected store (`--memory`, `sqlite:PATH`, or PostgreSQL), verify/migrate `schema`,
 and run `start` on it with the router `mkRouter` makes for the public origin, until signaled to
-stop: port parsing, live HMAC keys, `/readyz`/`/healthz`/`/metrics`, and the listening
-announcement. -/
+stop: port parsing, live HMAC keys (`Live.startKey`: on PostgreSQL with `liveTables` watched,
+`LANES_LIVE_KEY` is required), `/readyz`/`/healthz`/`/metrics`, and the listening announcement. -/
 def run {S E : Type} [Db.Tables S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {Ext : Type → Type}
     (appName : String) (schema : Db.Schema) (spec : Spec S E Cmd)
     (mkRouter : String → Effect.Router (Db.QueryM S E) Cmd Ext E)
@@ -150,17 +153,22 @@ def run {S E : Type} [Db.Tables S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {Ex
     | some e => pure e
     | none => Environment.load Http.App.envReader appName
   let conninfo := (env.database.map (·.reveal)).getD ""
-  withStore appName schema args conninfo postgres sqlite liveTables fun rest store ann counts => do
+  withStore appName schema args conninfo postgres sqlite liveTables fun choice rest store ann counts => do
     let port ← match Http.App.parsePort rest defaultPort with
       | .ok p => pure p
       | .error why => IO.eprintln s!"{appName}: {why}"; return 2
-    let keyBytes ← match env.liveKey with
-      | some s => pure s.reveal.toUTF8
-      | none => Random.randomBytes 32
-    let opts : EffectOptions Ext := extraOpts
-      { live := { keys := [⟨0, Hmac.Key.of keyBytes⟩] }
+    let given : List Auth.Signer := match env.liveKey with
+      | some s => [⟨0, Hmac.Key.of s.reveal.toUTF8⟩]
+      | none => []
+    let base : EffectOptions Ext := extraOpts
+      { live := { keys := given }
         announcements := some ann
         metrics := counts.metrics }
+    let keys ← match Live.startKey choice (!liveTables.isEmpty) (!base.live.keys.isEmpty) with
+      | .given => pure base.live.keys
+      | .fresh => pure [⟨0, Hmac.Key.of (← Random.randomBytes 32)⟩]
+      | .refused why => IO.eprintln s!"{appName}: not started: {why}"; return 1
+    let opts : EffectOptions Ext := { base with live := { base.live with keys } }
     let server : ServerConfig :=
       { host := env.host, port, idle_ms := env.idle_ms
         ops := { readinessPath := some "/readyz", livenessPath := some "/healthz",

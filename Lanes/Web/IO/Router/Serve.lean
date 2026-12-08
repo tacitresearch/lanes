@@ -43,21 +43,11 @@ def App.serveBackend {Q : Type → Type u} {Cmd : Type → Type v}
     let streamPullers ← IO.mkRef ({} : Std.HashMap ReqId StreamPuller)
     let prevOnPull := config.onPull
     let prevOnClose := config.onStreamClose
-    let prevStreams := config.streams
     let prevArrive := config.arrive
     let prevArrives := config.arrives
     let prevMetrics := config.ops.metrics
     let hasLive := liveRunner.isSome
-    let streams (r : Request) : Bool :=
-      (hasLive && r.method == .get && r.path == Live.streamPath)
-        || (match router.findEndpoint r with
-          | some (_, .done (.stream ..)) | some (_, .done (.streamPull ..)) => true
-          | some (_, .done (.response _))
-          | some (_, .query ..) | some (_, .watch ..) | some (_, .txn ..) | some (_, .call ..)
-          | some (_, .offload ..) | none => false)
-        || match prevStreams with | some f => f r | none => false
     let cfg : ServerConfig := { config with
-      streams := some streams
       onPull := some fun head headId index after => do
         match liveRunner with
         | some runner =>
@@ -146,22 +136,16 @@ def App.serveBackend {Q : Type → Type u} {Cmd : Type → Type v}
               | .ok s => s
               | .error _ => 0
             return { now_ms := now, seed }
-          let finishResult (id : ReqId) (req : Request) :
-              Effect.RouteResult Ext → BaseIO Unit
+          let finishResult (id : ReqId) : Effect.RouteResult Ext → BaseIO Unit
             | .response resp => finishReq id resp
-            -- `Conn` writes a stream only for a request it handed on by its head (`streams`).
             | .stream status headers chunks => do
-              if streams req then
-                let puller ← makeStreamPuller opts.runExt place id (Effect.StreamSource.ofList chunks)
-                streamPullers.modify (·.insert id puller)
-                finishReq id (Response.stream status headers)
-              else finishReq id { status, headers, body := chunks.foldl (· ++ ·) .empty }
+              let puller ← makeStreamPuller opts.runExt place id (Effect.StreamSource.ofList chunks)
+              streamPullers.modify (·.insert id puller)
+              finishReq id (Response.stream status headers)
             | .streamPull status headers src => do
-              if streams req then
-                let puller ← makeStreamPuller opts.runExt place id src
-                streamPullers.modify (·.insert id puller)
-                finishReq id (Response.stream status headers)
-              else finishReq id (Response.text "a request read whole cannot be answered by a pulled stream\n" 500)
+              let puller ← makeStreamPuller opts.runExt place id src
+              streamPullers.modify (·.insert id puller)
+              finishReq id (Response.stream status headers)
           let runOffload (id : ReqId) (req : Request) {γ : Type} (op : Effect.OffloadOp Ext γ)
               (onDone : γ → BaseIO Unit) : BaseIO Unit := do
             let outRef ← IO.mkRef (none : Option γ)
@@ -205,7 +189,7 @@ def App.serveBackend {Q : Type → Type u} {Cmd : Type → Type v}
             | _, .offload (.ext op), k => runOffload id req (.ext op) k
           let stepEff (id : ReqId) (req : Request)
               (p : Effect.RouteProgram Q Cmd Ext E (Effect.RouteResult Ext)) : BaseIO Unit :=
-            p.fold (finishResult id req) (answer id req)
+            p.fold (finishResult id) (answer id req)
           return {
             forward := fun (id, req) => do
               if let some runner := liveRunner then
