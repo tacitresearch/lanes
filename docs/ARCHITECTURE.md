@@ -89,7 +89,7 @@ A transaction's effects leave after its commit: as jobs, and as what live routes
 | --- | --- | --- |
 | Pure code | decides | an application's functions, `DbM` transactions, `Router` endpoints, and protocol steps |
 | Rows | what a transaction writes | jobs, idempotency keys, domain tables (`lanes_data schema`) |
-| In-memory owners | live state of one process | connections, live watches, WebSocket hubs |
+| In-memory owners | live state of one process | connections, live watches, WebSocket sessions |
 | Adapters | the IO at the edge | the HTTP server, the PostgreSQL/SQLite/Redis/S3 clients, `LISTEN/NOTIFY` |
 
 ```
@@ -134,11 +134,11 @@ Invariants are proved per transaction.
 A store is behind an interface.
 
 - An application declares its tables with `lanes_data schema` and writes pure `QueryM`/`TxnM`
-  computations (`Lanes/Db/DbM.lean`) executed against a `Db.Store` (`Lanes/Web/CoresTypes.lean`),
+  computations (`Lanes/Db/DbM.lean`) executed against a `Db.Store` (`Lanes/Db/Backend.lean`),
   the one interface the memory, PostgreSQL and SQLite databases each make with `Database.store`.
   Every call ends in a `Db.Outcome` (`Lanes/Db/Retry.lean`).
 - `App.serve` serves an `Effect.Router` directly on per-core event loops
-  (`Lanes/Web/IO/Router.lean`, `Lanes/Db/IO/Counts.lean`); `Db.Worker.start` runs a
+  (`Lanes/Web/IO/Router/Serve.lean`, `Lanes/Db/IO/Counts.lean`); `Db.Worker.start` runs a
   jobs table's lease worker on a store's transactions (`Lanes/Web/IO/Jobs.lean`).
 - An application is generic in its store, and only its `main` names one.
 - Its store contract is `DbM.Store.spec` (`Lanes/Db/DbMModel.lean`), proved in

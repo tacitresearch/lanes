@@ -80,6 +80,8 @@ structure TableMap (K V : Type) where
   entries : List (K × V)
   nodup : (entries.map Prod.fst).Nodup
 
+def fitsInt64 (n : Int) : Bool := decide (-(2 ^ 63) ≤ n) && decide (n < 2 ^ 63)
+
 namespace TableMap
 
 variable {K V : Type}
@@ -205,6 +207,10 @@ def scanKeyset {C : Type} (m : TableMap K V) (p : V → Bool) (cmp : V → V →
 
 def sumWhere (m : TableMap K V) (p : V → Bool) (f : V → Int64) : Int64 :=
   (m.filter p).foldl (fun acc v => acc + f v) 0
+
+/-- The sum in `Int`, which PostgreSQL and SQLite compute before refusing one past `Int64`. -/
+def sumExact (m : TableMap K V) (p : V → Bool) (f : V → Int64) : Int :=
+  (m.filter p).foldl (fun acc v => acc + (f v).toInt) 0
 
 def minWhere (m : TableMap K V) (p : V → Bool) (f : V → Int64) : Option Int64 :=
   (m.filter p).foldl (fun acc v =>

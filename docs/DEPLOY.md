@@ -35,13 +35,16 @@ run's number at a later one.
 
 A worker's round claims and finishes, and `Keys.onceM` only adds. To bound table growth, run
 `Db.Pruner.start` (`Lanes/Db/IO/Prune.lean`) beside the server with `PruneTask.jobs` and
-`PruneTask.keys` (as `examples/payments/Shop/Serve.lean` does):
+`PruneTask.keys`:
 
 - `Queue.pruneTerminalBeforeM ref cutoff_ms` deletes the jobs done, failed or cancelled whose
   `due_ms` is before `cutoff_ms`, and no pending job.
 - `Keys.pruneBeforeM ref cutoff_ms` deletes the keys recorded before `cutoff_ms`, and none
   recorded at or after it. A request repeated under a pruned key runs again, so keep keys for
   longer than a client retries.
+- Prune a jobs table only when no invariant needs its finished rows. `examples/payments` keeps
+  every charge row, since each order has its charge, and prunes only its keys
+  (`Shop.Serve.pruneTasks`, kept by `Shop.pruneTasks_keep`).
 
 `Db.Pruner.start` is crash-only (holds no durable state in memory) and runs each task in its own
 `SERIALIZABLE` transaction on `interval_ms` with `cutoff_ms = now_ms - retention_ms`.
@@ -207,9 +210,10 @@ value is never shown. `Environment.describe setup` lists the variables, each wit
   the store's calls run on offload threads, why.
 - **Connections**: a `Postgres.Database` enforces `Pool.Config.max` across the whole process via a
   shared `Postgres.Budget` (`Lanes/Services/Postgres/IO/Engine.lean`), shared by all per-core HTTP
-  loops (`Lanes/Services/Postgres/IO/Core.lean`) and the single background `Loop` thread (`BgLoop`,
-  used by live-route polling and by `Db.Store.txn` and `Db.Store.query`, which jobs workers
-  call). Each process opens at most `Pool.Config.max` connections;
+  loops, the `Loop` thread of each `DbMCore.Runner` (`Lanes/Services/Postgres/IO/Core.lean`, used
+  by `Db.Store.txn` and `Db.Store.query`, which jobs workers call), and the single background
+  `Loop` thread (`BgLoop`, used by `Pool.withSession` and so by live-route polling). Each process
+  opens at most `Pool.Config.max` connections;
   keep `processes × Pool.Config.max` under PostgreSQL's `max_connections` (100 by
   default), with room for whatever else connects.
 - PostgreSQL is reached directly on the loops in the clear or with TLS, at an address or a name

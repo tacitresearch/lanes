@@ -7,6 +7,7 @@ import Std.Data.HashSet
 import LanesCli.Generated
 import LanesCli.Layers
 import LanesCli.Seams
+import LanesCli.Shapes
 import LanesCli.Twins
 
 /-!
@@ -52,6 +53,9 @@ Source-level checks of the rules in `AGENTS.md` that can be decided from the tex
   affixes) beyond the pairs of `LanesCli/twins-baseline.txt`, and under `Lanes/` no comment with
   `legacy`, `deprecated` or `kept for` beyond the number `LanesCli/kept-baseline.txt` gives its
   file; `--fix` removes the pairs that are gone and lowers the numbers.
+- `shapes`, in Lanes itself: under `Lanes/`, `LanesTests/` and `examples/`, each name of
+  `LanesCli/Shapes.lean` occurs, as a whole name in code or comments, no more often across the
+  tree than `LanesCli/shapes-baseline.txt` gives it; `--fix` lowers the numbers.
 - `oracles`, where there is an `oracles/README.md`: its tables name a reference for each folder
   of `oracles/`, and an oracle, or why there is none, for each module of `Lanes/Lib/` and
   `Lanes/Web/`, each model of `Lanes/Outside/` and each module of `Lanes/Services/` that is not a
@@ -556,6 +560,37 @@ def checkTwins (root : System.FilePath) (files : Array System.FilePath) :
     ++ (if lower == keptBaseline || !keptUnreadable.isEmpty then [] else
       [⟨Twins.keptBaselinePath, Seams.renderBaseline lower, "twins",
         "a file has fewer such comments than its baseline: run `lake exe lanes lint --fix`"⟩])
+  return (findings, edits)
+
+/-- `shapes`: every occurrence of a name that occurs more often across the tree than its baseline
+gives it. A baseline above what the tree has is an edit that lowers it. -/
+def checkShapes (root : System.FilePath) (files : Array System.FilePath) :
+    IO (List Finding × List Generated.Edit) := do
+  let mut found : List (String × String × Nat) := []
+  for file in files do
+    let relative := relativeTo root file
+    unless Shapes.inScope relative do continue
+    let (code, comments) := splitComments (← IO.FS.readFile file)
+    for name in Shapes.identifiers do
+      for line in Shapes.occurrences name code ++ Shapes.occurrences name comments do
+        found := (name, relative, line) :: found
+  found := found.reverse
+  let (baseline, unreadable) :=
+    Seams.parseBaseline ((← Generated.readIfExists (root / Shapes.baselinePath)).getD "")
+  let count := fun name => (found.filter (·.1 == name)).length
+  let mut findings : List Finding := unreadable.map fun line =>
+    ⟨Shapes.baselinePath, line, "shapes", "not `name count`, or a name given twice"⟩
+  for name in Shapes.identifiers do
+    let allowed := ((baseline.find? (·.1 == name)).map (·.2)).getD 0
+    if count name > allowed then
+      findings := findings ++ (found.filter (·.1 == name)).map fun (_, file, line) =>
+        ⟨file, line, "shapes",
+          s!"`{name}` is a shape the cleanup deletes (issue #942): the tree has {count name}, "
+            ++ s!"and `{Shapes.baselinePath}` allows {allowed}"⟩
+  let lower := Seams.lowered baseline count
+  let edits := if lower == baseline || !unreadable.isEmpty then [] else
+    [⟨Shapes.baselinePath, Seams.renderBaseline lower, "shapes",
+      "a shape the cleanup deletes is rarer than its baseline: run `lake exe lanes lint --fix`"⟩]
   return (findings, edits)
 
 def sourceFiles (root : System.FilePath) (extension : String := "lean") :
@@ -1250,7 +1285,9 @@ def lint (root : System.FilePath) (options : Options := {}) : IO Report := do
   findings := findings ++ over
   let (twins, fewer) ← if lanesRepo then checkTwins root files else pure ([], [])
   findings := findings ++ twins
-  for e in lower ++ fewer do
+  let (shapes, rarer) ← if lanesRepo then checkShapes root files else pure ([], [])
+  findings := findings ++ shapes
+  for e in lower ++ fewer ++ rarer do
     if options.fix then
       Generated.apply root e
       fixed := fixed ++ [e]
