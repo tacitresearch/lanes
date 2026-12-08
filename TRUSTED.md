@@ -394,7 +394,7 @@ Trusted of every C file (`native/`):
 
 ### The store in memory
 
-`Lanes/Db/IO/Memory.lean`, 260 lines
+`Lanes/Db/IO/Memory.lean`, 234 lines
 
 - **Trusted:**
   - Each `DbM` transaction, query, live watch, and schema declaration is one `modifyGet` of the one
@@ -614,8 +614,8 @@ shared DNS `HostBook`, HA multi-host failover (`targetSessionAttrs`), out-of-ban
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/Core.lean`, 513 lines\
-`Lanes/Services/Postgres/IO/Database.lean`, 196 lines\
+`Lanes/Services/Postgres/IO/Core.lean`, 512 lines\
+`Lanes/Services/Postgres/IO/Database.lean`, 191 lines\
 `Lanes/Services/Postgres/IO/App.lean`, 47 lines
 
 `IO/Core.lean` is the one typed-store driver (`DbMCore`). It runs on HTTP core loops
@@ -696,7 +696,7 @@ the store `main` chooses.
 
 ### SQLite as a store
 
-`Lanes/Services/Sqlite/IO/Database.lean`, 500 lines\
+`Lanes/Services/Sqlite/IO/Database.lean`, 439 lines\
 `Lanes/Services/Sqlite/IO/App.lean`, 33 lines
 
 - **Does:** `Sqlite.Database`, the store an application's `main` gives a server for a `sqlite:`
