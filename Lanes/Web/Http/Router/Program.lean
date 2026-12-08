@@ -31,7 +31,7 @@ namespace Lanes.Http
 
 open Lanes.Db
 
-universe u v
+universe u v r
 
 /-! ## `Db.Outcome` HTTP response helpers -/
 
@@ -176,6 +176,19 @@ inductive RouteResult (Ext : Type → Type := NoExt) : Type 1 where
 
 instance {Ext : Type → Type} : Coe Response (RouteResult Ext) where
   coe := .response
+
+/-- What a route handler may finish with: a `Response` or a `RouteResult`. A class rather than the
+coercion because `RouteResult` lives in `Type 1`, and a `do` block binding `Type` results cannot
+end in it. -/
+class RouteEnd (Ext : Type → Type) (R : Type r) where
+  toResult : R → RouteResult Ext
+
+@[default_instance]
+instance {Ext : Type → Type} : RouteEnd Ext Response where
+  toResult := .response
+
+instance {Ext : Type → Type} : RouteEnd Ext (RouteResult Ext) where
+  toResult r := r
 
 /-- Apply response post-processing `f` (security headers, flash clearing, middleware, CORS)
 uniformly across `.response`, `.stream`, and `.streamPull`. -/

@@ -843,11 +843,11 @@ def appServeLive : IO (List (String × Bool)) := do
           let ok ← RouteProgram.verifyPw "secret" h
           let bad ← RouteProgram.verifyPw "wrong" h
           return .text (if ok && !bad then "pw-ok\n" else "pw-bad\n"),
-      Endpoint.effResult "stream" (.get (.seg "stream")) { csrf := false, securityHeaders := true }
+      Endpoint.eff "stream" (.get (.seg "stream")) { csrf := false, securityHeaders := true }
         fun () () _ =>
           RouteProgram.streamResp 200 [("content-type", "text/html; charset=utf-8")]
             ["part1-".toUTF8, "part2".toUTF8],
-      Endpoint.effResult "pull" (.get (.seg "pull")) { csrf := false, securityHeaders := true }
+      Endpoint.eff "pull" (.get (.seg "pull")) { csrf := false, securityHeaders := true }
         fun () () _ =>
           RouteProgram.streamPullResp 200 [("content-type", "text/html; charset=utf-8")] {
             State := Nat
