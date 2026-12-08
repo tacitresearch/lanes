@@ -6,6 +6,7 @@ module
 
 public import Lanes.Services.Sqlite.Attempt
 public import Lanes.Services.Sqlite.Basic
+public import Lanes.Services.Sqlite.IO.App
 public import Lanes.Services.Sqlite.IO.Binding
 public import Lanes.Services.Sqlite.IO.Database
 public import Lanes.Services.Sqlite.IO.Session
