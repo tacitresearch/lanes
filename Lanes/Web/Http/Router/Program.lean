@@ -51,7 +51,7 @@ def _root_.Lanes.Db.Outcome.toResponse {E α : Type} (res : Db.Outcome E α)
   | .failed why => onFailed why
   | .unknown why => onUnknown why
 
-/-! ## Live tokens, outbound HTTP, and pull streams -/
+/-! ## Live tokens and pull streams -/
 
 /-- Live subscription token minted for a route's live query (`OffloadOp.liveToken`). -/
 structure LiveToken where
@@ -84,21 +84,6 @@ instance {β : Type} : ToAttr (TypedRoute Unit β × Option LiveToken) where
 instance {α β : Type} : ToAttr (TypedRoute α β × α × Option LiveToken) where
   toAttr _ triple :=
     Hx.liveRegion triple.1 triple.2.1 (triple.2.2.bind (·.token)) (triple.2.2.bind (·.versionHeader))
-
-/-- Outbound HTTP request performed by `OffloadOp.httpCall`. -/
-structure OutboundHttpReq where
-  method : Method := .get
-  url : String
-  headers : List (String × String) := []
-  body : ByteArray := .empty
-  deriving DecidableEq, Repr
-
-/-- Outbound HTTP response returned to `.httpCall` continuations. -/
-structure OutboundHttpResp where
-  status : Nat
-  headers : List (String × String) := []
-  body : ByteArray := .empty
-  deriving DecidableEq, Repr
 
 /-- Empty extension functor (`fun _ => Empty`) used by default in `RouteProgram` / `Router`. -/
 abbrev NoExt : Type → Type := fun _ => Empty
@@ -156,13 +141,9 @@ end StreamSource
 
 /-! ## Offload operations, terminal `RouteResult`, and route programs -/
 
-/-- Operations a route hands to the world beside its database: CPU-bound crypto, CSPRNG, outbound
-HTTP, live tokens, or application-defined `Ext` effects. -/
+/-- Operations a route hands to the world beside its database: live tokens, or application-defined
+`Ext` effects. -/
 inductive OffloadOp (Ext : Type → Type := NoExt) : Type → Type 1 where
-  | hashPassword (password : String) : OffloadOp Ext String
-  | verifyPassword (password storedHash : String) : OffloadOp Ext Bool
-  | randomBytes (n : Nat) : OffloadOp Ext ByteArray
-  | httpCall (req : OutboundHttpReq) : OffloadOp Ext (Except String OutboundHttpResp)
   /-- The token of a live query that read `version` and `spans`: minted by the server's live keys
   and clock, on the core's own thread. -/
   | liveToken (topic : String) (version : Version) (spans : List Span) : OffloadOp Ext LiveToken
@@ -219,18 +200,6 @@ def runLiveQuery {β : Type} (q : Q β) (topic : String) :
 
 def runTxn {R : Type} (c : Cmd R) : RouteProgram Q Cmd Ext E (Db.Outcome E R) :=
   .txn c .done
-
-def hashPw (password : String) : RouteProgram Q Cmd Ext E String :=
-  .offload (.hashPassword password) .done
-
-def verifyPw (password storedHash : String) : RouteProgram Q Cmd Ext E Bool :=
-  .offload (.verifyPassword password storedHash) .done
-
-def randBytes (n : Nat) : RouteProgram Q Cmd Ext E ByteArray :=
-  .offload (.randomBytes n) .done
-
-def fetch (req : OutboundHttpReq) : RouteProgram Q Cmd Ext E (Except String OutboundHttpResp) :=
-  .offload (.httpCall req) .done
 
 def runExt {β : Type} (op : Ext β) : RouteProgram Q Cmd Ext E β :=
   .offload (.ext op) .done

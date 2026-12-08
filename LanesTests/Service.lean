@@ -56,21 +56,10 @@ def inOne : Eff := do return status (← RouteProgram.runTxn add)
 /-- A transaction that reads and writes nothing. -/
 def look : Eff := do return status (← RouteProgram.runTxn (DbM.liftQuery read))
 
-/-- Asks the outside between two transactions. -/
-def callBetween : Eff := do
-  discard <| RouteProgram.runTxn add
-  match ← RouteProgram.fetch { url := "https://outside.test/" } with
-  | .ok _ => return status (← RouteProgram.runTxn add)
-  | .error _ => return Http.Response.text "" 502
-
 def routes : Service.Routes Q Cmd NoExt CounterDb String Unit Nat where
   query q := q
   cmd c := c
   ext op := nomatch op
-  http _ := some ((), 1000)
-  heard
-    | .answer n => .ok { status := n }
-    | .unknown => .error "no answer"
 
 /-- An outside that counts the calls it received and answers each `200`. -/
 def counting : Lanes.Model.Rpc.Server Nat Unit Nat Empty where
@@ -122,13 +111,6 @@ def tests (_ : Unit) : List (String × Bool) :=
       .sometimes "a task crashes after its transaction committed" fun s =>
         idle s && s.results.length == 1 && value s == 2 ]
     { crashes := 1, storeFails := 1, storeUnknowns := 1 }
-  let calling := check [callBetween]
-    [ .always "the second transaction follows an answer" fun s => value s < 2 || s.outside == 1,
-      .sometimes "the outside received a call whose task crashed" fun s =>
-        idle s && s.outside == 1 && value s == 1 && s.results.isEmpty,
-      .sometimes "a call is not answered" fun s => idle s && answered s 502 == 1,
-      .sometimes "a call is answered" fun s => idle s && answered s 200 == 1 && value s == 2 ]
-    { crashes := 1, callUnknowns := 1 }
   let dst := Check.dstWithRole (Service.model (app [inOne, inOne, readThenWrite] { crashes := 1 }))
     [.always "the counter is at most the requests" fun s => value s ≤ 3]
     Service.Label.role { runs := 40, maxSteps := 40 }
@@ -156,7 +138,6 @@ def tests (_ : Unit) : List (String × Bool) :=
       racy.failure.isSome),
     ("Service.model: one transaction for each request counts every request", atomic.ok),
     ("Service.model: failed, unknown and late commits, and a crash between steps", faulty.ok),
-    ("Service.model: an outside call between two transactions", calling.ok),
     ("Service.model: every kind of step is taken",
       ["start", "ran", "failed", "unknown", "crash", "late"].all fun kind =>
         (faulty.coverage.lookup kind).any (· > 0)),

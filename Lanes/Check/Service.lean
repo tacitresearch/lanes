@@ -395,19 +395,13 @@ open Lanes.Http
 
 universe u v
 
-/-- How the model answers what a route asks besides its queries and transactions: as
-`Loopback` does, but an outbound HTTP request may be an outside call. -/
+/-- How the model answers what a route asks besides its queries and transactions, as `Loopback`
+does. -/
 structure Routes (Q : Type → Type u) (Cmd : Type → Type v) (Ext : Type → Type) (S : Type) [Tables S]
     (E OQ OA : Type) where
   query : ∀ {β : Type}, Q β → QueryM S E β
   cmd : ∀ {β : Type}, Cmd β → TxnM S E β
   ext : ∀ {β : Type}, Ext β → β
-  hash : String → String := RouteProgram.defaultMockHash
-  verify : String → String → Bool := RouteProgram.defaultMockVerify
-  random : Nat → ByteArray := RouteProgram.defaultMockRandom 0
-  /-- The outside call an outbound request is, and its deadline. -/
-  http : OutboundHttpReq → Option (OQ × Nat) := fun _ => none
-  heard : Model.Rpc.Reply OA → Except String OutboundHttpResp := fun _ => .error "no answer"
   streamMaxChunks : Nat := 100000
   /-- The token a live query's route is given, as the server gives one with no live keys. -/
   mint : String → Version → List Span → LiveToken := RouteProgram.defaultMint
@@ -427,13 +421,6 @@ def Routes.answer {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → 
   | .txn c, k => .txn (rt.cmd c) k
   | .watch q, k => .watch (rt.query q) k
   | .call request _, _ => nomatch request
-  | .offload (.hashPassword pw), k => k (rt.hash pw)
-  | .offload (.verifyPassword pw stored), k => k (rt.verify pw stored)
-  | .offload (.randomBytes n), k => k (rt.random n)
-  | .offload (.httpCall req), k =>
-    match rt.http req with
-    | some (outReq, deadline_ms) => .call outReq deadline_ms fun reply => k (rt.heard reply)
-    | none => k (.error "no outbound http in this model")
   | .offload (.liveToken topic v spans), k => k (rt.mint topic v spans)
   | .offload (.ext op), k => k (rt.ext op)
 

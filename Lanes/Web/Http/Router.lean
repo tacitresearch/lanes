@@ -14,7 +14,7 @@ Unified HTTP router (`Lanes.Http`):
 - Capability-typed authentication (`AuthenticatedAs`), `AnonCsrf`, `RoutePolicy`, `RateLimitPolicy`,
   request context (`Ctx`), `AuthScheme`, `guard`, and `finalizeResponse`,
 - `RouteProgram Q Cmd Ext E α`, a `Db.Program.Of` (`query`, `watch`, `txn`, and offloaded
-  `hashPassword`, `verifyPassword`, `randomBytes`, `httpCall`, `liveToken`, `ext`) ending in a terminal
+  `liveToken`, `ext`) ending in a terminal
   `RouteResult` (`response`/`stream`/`streamPull`), universe-polymorphic over
   `Q : Type → Type u` and `Cmd : Type → Type v` and preserving all 4 `Db.Outcome E β` outcomes
   (`.ok`, `.aborted e`, `.failed why` [503], `.unknown why` [504]),
