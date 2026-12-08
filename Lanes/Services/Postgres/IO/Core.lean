@@ -28,30 +28,6 @@ open Std Std.Async Lanes.Db Lanes.Runtime
 
 structure Source where
   sequence : Sql.Sequence
-  private held : IO.Ref Ids.Supply
-
-def Source.new (sequence : Sql.Sequence := {}) : BaseIO Source :=
-  return { sequence, held := ← IO.mkRef {} }
-
-def Source.block : Option Source → Nat
-  | none => 0
-  | some src => src.sequence.block
-
-/-- Draw the first of `n` fresh ids from `source`, reusing held blocks when `fresh = false`. -/
-def Source.draw (source : Option Source) (n : Nat) (pool : Pool) (checkout_ms : Nat)
-    (fresh : Bool := false) : Async (Option Nat) := do
-  let some src := source | return if fresh then none else some 0
-  if n = 0 && !fresh then return some 0
-  if !fresh then
-    if let some first ← src.held.modifyGet (·.take pool.policy.max n) then return some first
-  match ← pool.withSession checkout_ms fun s => s.exec (.statement src.sequence.next) with
-  | .ok reply =>
-    let some first := (Sql.rowsOf reply).bind Sql.Sequence.fetched | return none
-    let used := if fresh then max 1 n else n
-    src.held.modify (·.refill pool.policy.max first src.sequence.block used)
-    return some first
-  | .error _ => return none
-
 
 /-- Execute a standalone read-only `RawQuery` inside a `SERIALIZABLE READ ONLY` transaction on
 PostgreSQL. Kept outside `DbM` so raw SQL can never be lifted into a writable `TxnM`. -/
@@ -718,7 +694,6 @@ def runDbM {eff : Effect} {S E α : Type} [Tables S] (pool : Pool) (source : Opt
     (counts : Option Counts := none) (kind : String := "dbm")
     (flowCfg : CallFlow.Config := {}) (checkout_ms : Nat := 10000)
     (t : DbM eff S E α) (liveTables : List String := [])
-    (_announcedWrites : Option (IO.Ref Nat) := none)
     (announced_max : Nat := Live.announced_max) : Async (Outcome E α) := do
   let runner ← match ← (DbMCore.Runner.forPool pool source counts liveTables flowCfg checkout_ms announced_max).toBaseIO with
     | .ok r => pure r

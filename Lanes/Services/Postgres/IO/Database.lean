@@ -71,8 +71,7 @@ private def ensureLiveTable (db : Database) : Async (Except String Unit) := do
 def «open» (cfg : Client.Config) (policy : Lanes.Pool.Config := {})
     (migrations : List (String × String) := []) (sequence : Sql.Sequence := {}) : IO Database := do
   let pool ← Pool.new cfg policy
-  let source ← Source.new sequence
-  return { pool, migrations, source := some source }
+  return { pool, migrations, source := some ⟨sequence⟩ }
 
 /-- Open a `Postgres.Database` with typed `Migration`s (including `Migration.ofOps`), compiling
 them to PostgreSQL SQL, matching `Memory.Database.openMigrations` and
@@ -81,8 +80,7 @@ def openMigrations (cfg : Client.Config) (migrations : List Migration) (before :
     (policy : Lanes.Pool.Config := {}) (counts : Option Counts := none)
     (sequence : Sql.Sequence := {}) : IO Database := do
   let pool ← Pool.new cfg policy
-  let source ← Source.new sequence
-  return { pool, migrations := Migration.postgresFiles migrations before, source := some source, counts }
+  return { pool, migrations := Migration.postgresFiles migrations before, source := some ⟨sequence⟩, counts }
 
 /-- Run migrations and verify `schema` against the database before calling `store`. When
 `liveTables` is non-empty, also ensures `lanes_announced` exists. -/
@@ -107,10 +105,10 @@ def runRawQuery (db : Database) {Db E α : Type} (q : RawQuery Db E α)
 /-- The store on `db`, of the tables `S`: a write to one of `liveTables` is announced to
 `lanes_announced` inside its `SERIALIZABLE` transaction, before `COMMIT`. Call `prepareSchema`
 before serving. -/
-def store (db : Database) (S E : Type) [Tables S] (liveTables : List String := [])
-    (announcedWrites : Option (IO.Ref Nat) := none) : Store S E where
+def store (db : Database) (S E : Type) [Tables S] (liveTables : List String := []) :
+    Store S E where
   txn kind t := Typed.runDbM db.pool db.source db.counts kind db.flowConfig db.checkout_ms t
-    liveTables announcedWrites db.live.announced_max
+    liveTables db.live.announced_max
   query kind q := Typed.runDbM db.pool db.source db.counts kind db.flowConfig db.checkout_ms q
   watch kind q := Typed.watchDbM db.pool db.counts kind db.flowConfig db.checkout_ms liveTables q
   onCores := some (Typed.onCores S E db.pool db.source db.counts liveTables db.flowConfig

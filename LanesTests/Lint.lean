@@ -309,6 +309,48 @@ def seamTests (root : System.FilePath) : IO (List (String × Bool)) := do
       ← (Seams.parseBaseline (← IO.FS.readFile Seams.baselinePath)).1.allM fun (path, count) =>
         return count > 0 && (← System.FilePath.pathExists ⟨path⟩))]
 
+def shapeTests (root : System.FilePath) : IO (List (String × Bool)) := do
+  write root "Lanes.lean" ""
+  write root "LanesCli/Layers.lean" ""
+  write root "Lanes/A.lean" "/-- No `BgCmd` here. -/\ndef BgCmd := 1\ndef x := \"BgCmd\"\n"
+  write root "LanesTests/B.lean" "def y := Lanes.BgCmd + Cores.Dispatch.go\n"
+  write root "examples/shop/C.lean" "def BgCmdE := Cores.DispatchE\n"
+  write root "Other/D.lean" "def BgCmd := 1\n"
+  let shapes (options : Options := {}) : IO (List (String × Nat)) := do
+    return ((← lint root options).findings.filter (·.rule == "shapes")).map
+      fun f => (f.file.toString, f.line)
+  let bare ← shapes
+  write root Shapes.baselinePath "BgCmd 3\nCores.Dispatch 4\nWsAction 2\n"
+  let allowed ← shapes
+  let fixed ← shapes { fix := true }
+  let lowered ← read root Shapes.baselinePath
+  write root "Lanes/E.lean" "def z := Cores.Dispatch\n"
+  let grown ← shapes { fix := true }
+  let still ← read root Shapes.baselinePath
+  write root Shapes.baselinePath "BgCmd 3\n=======\n"
+  let unreadable := (← shapes { fix := true }).filter (·.1 == Shapes.baselinePath)
+  let keptText ← read root Shapes.baselinePath
+  let (repo, repoBad) := Seams.parseBaseline (← IO.FS.readFile Shapes.baselinePath)
+  return [
+    ("lint shapes: a whole name, dotted as written, in code and comments of `Lanes/`, "
+        ++ "`LanesTests/` and `examples/`, is a finding without a baseline",
+      bare == [("Lanes/A.lean", 2), ("Lanes/A.lean", 1), ("LanesTests/B.lean", 1),
+        ("LanesTests/B.lean", 1)]),
+    ("lint shapes: a name occurs where it is not part of a longer one, once per occurrence",
+      Shapes.occurrences "Session.exec" "Postgres.Session.exec s\nSession.execute\nSession.exec.go x Session.exec"
+        == [1, 3, 3]),
+    ("lint shapes: a baseline above the tree's count is a finding, and `--fix` lowers it and "
+        ++ "drops a name at zero",
+      allowed == [(Shapes.baselinePath, 1)] && fixed.isEmpty
+        && lowered == "BgCmd 3\nCores.Dispatch 1\n"),
+    ("lint shapes: a name over its count across the tree is a finding at every occurrence, and "
+        ++ "`--fix` raises nothing",
+      grown == [("Lanes/E.lean", 1), ("LanesTests/B.lean", 1)] && still == lowered),
+    ("lint shapes: an unreadable baseline is a finding, and `--fix` leaves it",
+      unreadable == [(Shapes.baselinePath, 2)] && keptText == "BgCmd 3\n=======\n"),
+    ("lint shapes: the baseline of this repository names only listed shapes",
+      repoBad.isEmpty && repo.all fun (name, count) => Shapes.identifiers.contains name && count > 0)]
+
 def gateTests : List (String × Bool) :=
   let gate (doc name : String) := gates s!"{doc}\n#guard_msgs in #print axioms {name}\n"
   let none_ := "/-- info: 'A.x' does not depend on any axioms -/"
@@ -636,11 +678,13 @@ def tests : IO (List (String × Bool)) := do
   let eleventh ← LanesTests.Live.scratch "lint-9"
   let twelfth ← LanesTests.Live.scratch "lint-10"
   let thirteenth ← LanesTests.Live.scratch "lint-11"
+  let fourteenth ← LanesTests.Live.scratch "lint-12"
   try
     let results := (← fixTests root) ++ (← linkTests third)
       ++ (← oracleTests fourth) ++ (← layerTests sixth) ++ (← claimTests seventh)
       ++ gateTests ++ (← wordTests eighth) ++ (← seamTests ninth) ++ (← totalTests tenth)
       ++ (← hardeningTests eleventh) ++ (← parserBlindSpotTests twelfth) ++ (← dagAndEdgeTests thirteenth)
+      ++ (← shapeTests fourteenth)
       ++ (← blockTests)
     return results ++ [
       ("withCommas", Generated.withCommas 1587 == "1,587" && Generated.withCommas 50 == "50"
@@ -657,7 +701,7 @@ def tests : IO (List (String × Bool)) := do
         (Report.mk [⟨"A.lean", 3, "no-sorry", "no"⟩] [] 2).json
           == "{\"files\":2,\"fixed\":[],\"failed\":1,\"results\":[{\"name\":\"no-sorry\",\"kind\":\"proof\",\"status\":\"failed\",\"path\":\"A.lean\",\"line\":3,\"detail\":\"no\"}]}")]
   finally
-    for dir in [root, third, fourth, sixth, seventh, eighth, ninth, tenth, eleventh, twelfth, thirteenth] do
+    for dir in [root, third, fourth, sixth, seventh, eighth, ninth, tenth, eleventh, twelfth, thirteenth, fourteenth] do
       if ← dir.pathExists then IO.FS.removeDirAll dir
 
 end LanesTests.Lint

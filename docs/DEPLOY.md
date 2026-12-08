@@ -210,9 +210,10 @@ value is never shown. `Environment.describe setup` lists the variables, each wit
   the store's calls run on offload threads, why.
 - **Connections**: a `Postgres.Database` enforces `Pool.Config.max` across the whole process via a
   shared `Postgres.Budget` (`Lanes/Services/Postgres/IO/Engine.lean`), shared by all per-core HTTP
-  loops (`Lanes/Services/Postgres/IO/Core.lean`) and the single background `Loop` thread (`BgLoop`,
-  used by live-route polling and by `Db.Store.txn` and `Db.Store.query`, which jobs workers
-  call). Each process opens at most `Pool.Config.max` connections;
+  loops, the `Loop` thread of each `DbMCore.Runner` (`Lanes/Services/Postgres/IO/Core.lean`, used
+  by `Db.Store.txn` and `Db.Store.query`, which jobs workers call), and the single background
+  `Loop` thread (`BgLoop`, used by `Pool.withSession` and so by live-route polling). Each process
+  opens at most `Pool.Config.max` connections;
   keep `processes × Pool.Config.max` under PostgreSQL's `max_connections` (100 by
   default), with room for whatever else connects.
 - PostgreSQL is reached directly on the loops in the clear or with TLS, at an address or a name
