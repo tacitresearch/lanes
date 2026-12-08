@@ -20,24 +20,34 @@ def text (r : Http.Response) : String := (String.fromUTF8? r.body).getD ""
 
 def shows (haystack needle : String) : Bool := (haystack.splitOn needle).length > 1
 
+def testOrigin : String := "http://127.0.0.1:8080"
+
 def front : List (String × Bool) :=
-  let lb0 := Http.Loopback.ofSchema Web.router cmdHandler.run ChatDb.empty
+  let lb0 := Http.Loopback.ofSchema (Web.router testOrigin) cmdHandler.run ChatDb.empty
   let (lb1, home0) := lb0.send { method := .get, path := [] }
   let (lb2, lines0) := lb1.send { method := .get, path := ["lines"] }
-  let (lb3, rawOk) := lb2.send { method := .post, path := ["say"], body := "hi".toUTF8 }
+  let (lb3, rawOk) := lb2.send {
+    method := .post, path := ["say"]
+    headers := [("origin", testOrigin)], body := "hi".toUTF8 }
   let (lb4, afterRaw) := lb3.send { method := .get, path := ["lines"] }
   let (lb5, formOk) := lb4.send {
     method := .post, path := ["say"]
-    headers := [("content-type", "application/x-www-form-urlencoded")]
+    headers := [("origin", testOrigin), ("content-type", "application/x-www-form-urlencoded")]
     body := (Http.encodeForm [("line", "hello")]).toUTF8 }
   let (lb6, afterForm) := lb5.send { method := .get, path := ["lines"] }
   let (lb7, cursorPage) := lb6.send { method := .get, path := ["lines"], query := [("after", "1")] }
-  let (lb8, emptyBad) := lb7.send { method := .post, path := ["say"], body := "".toUTF8 }
+  let (lb8, emptyBad) := lb7.send {
+    method := .post, path := ["say"]
+    headers := [("origin", testOrigin)], body := "".toUTF8 }
   let (lb9, longBad) := lb8.send {
     method := .post, path := ["say"]
+    headers := [("origin", testOrigin)]
     body := (String.ofList (List.replicate (line_max + 1) 'x')).toUTF8 }
-  let (lb10, multiBad) := lb9.send { method := .post, path := ["say"], body := "a\nb".toUTF8 }
-  let (_, missing) := lb10.send { method := .get, path := ["missing"] }
+  let (lb10, multiBad) := lb9.send {
+    method := .post, path := ["say"]
+    headers := [("origin", testOrigin)], body := "a\nb".toUTF8 }
+  let (lb11, noOrigin) := lb10.send { method := .post, path := ["say"], body := "cross".toUTF8 }
+  let (_, missing) := lb11.send { method := .get, path := ["missing"] }
   let rendered := (LinesView [{ id := 1, body := "a" }, { id := 2, body := "<b>" }]).render
   [ ("chat: GET / server-renders with live region, live.js, and default security headers",
       home0.status == 200 && shows (text home0) "data-lanes-live=\"/lines\""
@@ -50,9 +60,9 @@ def front : List (String × Bool) :=
         && shows (text afterForm) "<li id=\"line-1\">hi</li><li id=\"line-2\">hello</li>"),
     ("chat: GET /lines?after=<cursor> returns keyset-paginated lines strictly after cursor",
       cursorPage.status == 200 && text cursorPage == "<li id=\"line-2\">hello</li>"),
-    ("chat: a line that is empty, longer than line_max or on two lines is refused",
+    ("chat: a line that is empty, longer than line_max or on two lines is refused, and cross-origin POST is 403",
       emptyBad.status == 400 && longBad.status == 413 && multiBad.status == 400
-        && missing.status == 404),
+        && noOrigin.status == 403 && missing.status == 404),
     ("chat: LinesView renders keyed <li> items and escapes HTML",
       rendered == "<li id=\"line-1\">a</li><li id=\"line-2\">&lt;b&gt;</li>") ]
 
@@ -62,7 +72,9 @@ def get (port : UInt16) (path : List String) (query : List (String × String) :=
   Http.Client.fetch port { method := .get, path, query }
 
 def say (port : UInt16) (s : String) : IO Http.Response :=
-  Http.Client.fetch port { method := .post, path := ["say"], body := s.toUTF8 }
+  Http.Client.fetch port {
+    method := .post, path := ["say"]
+    headers := [("origin", testOrigin)], body := s.toUTF8 }
 
 def postLiveSub (port : UInt16) (req : Http.Live.SubRequest) : IO Http.Response :=
   Http.Client.fetch port {
@@ -109,7 +121,7 @@ def servedInMemory : IO (List (String × Bool)) := do
   let .ok () ← db.declareSchema ChatDb.schema
     | return [("chat: memory schema declared", false)]
   let server ← serve (db.store ChatDb ChatError liveTables) [key]
-    { listen := db.listen } { port := 0, cores := 1, poll_ms := 20 }
+    { listen := db.listen } { port := 0, cores := 1, poll_ms := 20 } testOrigin
   let port := server.port
   IO.sleep 100
   let home0 ← get port []
@@ -152,7 +164,7 @@ def onPostgres : IO (List (String × Bool)) := do
       Lanes.block db.close
       return none
     let server ← serve (db.store ChatDb ChatError liveTables) [key]
-      { listen := db.listen } { port := 0, cores := 1, poll_ms := 20 }
+      { listen := db.listen } { port := 0, cores := 1, poll_ms := 20 } testOrigin
     return some (server.port, do server.stop; db.close)
   let instA ← startInstance
   let instB ← startInstance

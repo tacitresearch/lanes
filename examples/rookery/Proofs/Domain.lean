@@ -149,7 +149,7 @@ private theorem openSessionTxn_stepOk {config} (at_s : Int64) (n : String) (m : 
 private theorem signUpTxn_stepOk {config} (n hash : String) (bot : Bool) (m : Moment) {db : RookeryDb} (h : Valid config db) :
     (signUpTxn config n hash bot).wp (fun _ db' => StepOk config n db db') m db := by
   unfold signUpTxn
-  db_wp [RookeryDb.membersRef_getMap, RookeryDb.membersRef_setMap, RookeryDb.countersRef_setMap, members_keyOf]
+  db_wp [RookeryDb.membersRef_getMap, RookeryDb.membersRef_setMap, members_keyOf]
   intro _ _
   refine members_grow_stepOk (n := n) h _ (fun a ha => ?_)
     (fun k hk => by rw [TableMap.get_insert_snd]; simp [beq_eq_false_iff_ne.mpr hk])
@@ -175,10 +175,7 @@ private theorem logInTxn_stepOk {config} (at_s : Int64) (n : String) (checked : 
           (fun _ d => StepOk config n db d) m db := by
         db_wp [Auth.Rows.Failures.wp_failedM, RookeryDb.failuresRef_getMap]
         exact failures_upsert_stepOk h _ (Auth.Rows.Failures.failRow_bounded config.failures n _ at_s)
-      refine wp_stepOk_bind hfail fun _ _ h₁ => ?_
-      split
-      · exact wp_stepOk_bind (by db_wp; exact members_replace_stepOk h₁.1 _) fun _ _ h₂ => by db_wp; exact stepOk_refl n h₂.1
-      · db_wp; exact stepOk_refl n h₁.1
+      exact wp_stepOk_bind hfail fun _ _ h₁ => by db_wp; exact stepOk_refl n h₁.1
     | right _ rehash =>
       have hsuc : (Auth.Rows.Failures.succeededM (E := RookeryError) config.failures RookeryDb.failuresRef n at_s).wp
           (fun _ d => StepOk config n db d) m db := by
@@ -286,15 +283,15 @@ private theorem actTxn_stepOk {config} (at_s : Int64) (n : String) (op : Action)
 private theorem apiChangeTxn_stepOk {config} (at_s : Int64) (n : String) (mem : Member)
     (seq : Int64) (op : Action) (m : Moment) {db : RookeryDb} (h : Valid config db) :
     (apiChangeTxn config at_s n mem seq op).wp (fun _ db' => StepOk config n db db') m db := by
-  unfold apiChangeTxn; refine wp_stepOk_bind ?_ fun _ _ h' => by db_wp; exact stepOk_refl n h'.1
+  unfold apiChangeTxn
   refine apiKeysCodec.wp_onceM (keyOf n seq) op.text _ _ _ m db
     (fun _ _ _ _ _ => stepOk_refl n h) fun _ => ?_
   have hbody : (do
       let reply ← actTxn config at_s n op
       if mem.lastSeq < seq then
-        discard <| RookeryDb.apiKeysRef.delete (keyOf n mem.lastSeq)
-        discard <| RookeryDb.membersRef.replace { mem with name := n, lastSeq := seq }
-      return reply.code : RookeryTxn Remembered).wp (fun _ d => StepOk config n db d) m db := by
+        RookeryDb.apiKeysRef.delete_ (keyOf n mem.lastSeq)
+        RookeryDb.membersRef.replace_ { mem with name := n, lastSeq := seq }
+      return reply : RookeryTxn ActReply).wp (fun _ d => StepOk config n db d) m db := by
     refine wp_stepOk_bind (actTxn_stepOk at_s n op m h) fun _ db₂ h₂ => ?_
     by_cases hlt : mem.lastSeq < seq
     · simp only [hlt, ↓reduceIte]
@@ -421,8 +418,7 @@ theorem signUp_hash (n hash : String) (bot : Bool) (m : Moment) (ids : Nat → I
   have hwp : (signUpTxn config n hash bot).wp (fun _ db' => ∀ k row, db'.members.get k = some row →
       db.members.get k = some row ∨ row.hash = hash) m db := by
     unfold signUpTxn
-    db_wp [wp_discard, RookeryDb.membersRef_getMap, RookeryDb.membersRef_setMap,
-      RookeryDb.countersRef_setMap, members_keyOf]
+    db_wp [wp_discard, RookeryDb.membersRef_getMap, RookeryDb.membersRef_setMap, members_keyOf]
     intro _ _ k row hget
     rw [TableMap.get_insert_snd] at hget
     by_cases hk : k = n
@@ -435,16 +431,16 @@ theorem signUp_hash (n hash : String) (bot : Bool) (m : Moment) (ids : Nat → I
   exact DbM.wp_sound _ _ _ _ hwp ids i () db' i' hrun
 
 /-- Idempotent API replay: replaying a committed `(n, seq, op)` returns the recorded answer without writes. -/
-theorem api_again (n : String) (seq : Int64) (op : Action) (body body' : RookeryTxn Remembered)
-    (m m' : Moment) (ids ids' : Nat → Int64) (i i' i₂ : Nat) {db db' : RookeryDb} {rem : Remembered}
+theorem api_again (n : String) (seq : Int64) (op : Action) (body body' : RookeryTxn ActReply)
+    (m m' : Moment) (ids ids' : Nat → Int64) (i i' i₂ : Nat) {db db' : RookeryDb} {rem : ActReply}
     (h : (apiKeysCodec.onceM (keyOf n seq) op.text body .reusedSeq).run m ids i db = .ok (rem, db', i')) :
     (apiKeysCodec.onceM (keyOf n seq) op.text body' .reusedSeq).run m' ids' i₂ db' = .ok (rem, db', i₂) :=
   apiKeysCodec.onceM_replay (keyOf n seq) op.text body body' .reusedSeq .reusedSeq m m' ids ids' i i' i₂ h
 
 /-- Idempotency key reuse rejection: reusing `(n, seq)` for a different action aborts `.reusedSeq`. -/
 theorem api_reused (n : String) (seq : Int64) (op op' : Action) (hne : op'.text ≠ op.text)
-    (body body' : RookeryTxn Remembered) (m m' : Moment) (ids ids' : Nat → Int64) (i i' i₂ : Nat)
-    {db db' : RookeryDb} {rem : Remembered}
+    (body body' : RookeryTxn ActReply) (m m' : Moment) (ids ids' : Nat → Int64) (i i' i₂ : Nat)
+    {db db' : RookeryDb} {rem : ActReply}
     (h : (apiKeysCodec.onceM (keyOf n seq) op.text body .reusedSeq).run m ids i db = .ok (rem, db', i')) :
     (apiKeysCodec.onceM (keyOf n seq) op'.text body' .reusedSeq).run m' ids' i₂ db' = .error .reusedSeq :=
   apiKeysCodec.onceM_mismatch (keyOf n seq) op.text op'.text hne body body' .reusedSeq .reusedSeq m m' ids ids' i i' i₂ h

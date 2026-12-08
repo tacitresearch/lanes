@@ -334,7 +334,7 @@ Trusted of every C file (`native/`):
 `Lanes/Db/IO/Backend.lean`, 52 lines\
 `Lanes/Db/IO/Prune.lean`, 107 lines\
 `Lanes/Runtime/IO/Socket.lean`, 36 lines\
-`Lanes/Web/IO/Router.lean`, 607 lines
+`Lanes/Web/IO/Router.lean`, 624 lines
 
 - **Trusted:** `Http.App.serve` executes the 5 `RouteEff` constructors directly (rather than
   via `RouteEff.lower`, which `Check.Service.Routes` uses): pure `RouteResult` leaves run inline on
@@ -696,7 +696,8 @@ rolls back, for the oracle and an application's checks only (`Lanes.Services.Pos
 
 ### SQLite as a store
 
-`Lanes/Services/Sqlite/IO/Database.lean`, 494 lines
+`Lanes/Services/Sqlite/IO/Database.lean`, 494 lines\
+`Lanes/Services/Sqlite/IO/App.lean`, 65 lines
 
 - **Does:** `Sqlite.Database`, the store an application's `main` gives a server for a `sqlite:`
   URL (`LanesTests/Sqlite/Store.lean` exercises it; what `lanes new` writes refuses it): its connections

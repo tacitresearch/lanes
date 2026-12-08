@@ -1,15 +1,15 @@
 import Lanes.Proofs
-import {{Name}}.Web
+import Counter.Web
 
 /-! The counter as a service, its model check, and its theorems: no request through `Web.router` takes a count past the limit. -/
 
-namespace {{Name}}
+namespace Counter
 
 open Lanes Lanes.Db Lanes.Db.DbM Lanes.Check
 
 /-- The router's queries and commands as the store runs them. -/
 def routes (config : Config) :
-    Service.Routes CounterQuery Cmd Http.Effect.NoExt CounterDb CounterError Unit Unit where
+    Service.Routes (QueryM CounterDb CounterError) Cmd Http.Effect.NoExt CounterDb CounterError Unit Unit where
   query q := q
   cmd c := (cmdHandler config).run c
   ext op := nomatch op
@@ -27,7 +27,7 @@ def service (config : Config) (origin : String) (requests : List Http.Request)
 
 abbrev State := Service.State Http.Request CounterDb Unit Nat Unit
 
-def value (s : State) : Int := ((s.db.counts.get counterName).map (·.value.toInt)).getD 0
+def value (s : State) : Int := ((s.db.counts.get "main").map (·.value.toInt)).getD 0
 
 def properties (config : Config) : List (Check.Property State) :=
   [ .always "every count is within the limit" fun s => decide (Within config s.db),
@@ -42,29 +42,25 @@ theorem cmd_preserves (config : Config) : CmdPreserves (cmdHandler config).run (
   intro _ cmd m db hinv
   cases cmd
   unfold cmdHandler incrementTxn readCount
-  db_wp
-  intro hlt k c hget
-  simp only [CounterDb.countsRef_setMap, CounterDb.countsRef_getMap] at hlt hget
-  rw [TableMap.get_upsert] at hget
-  by_cases hkeq : k = counterName
-  · subst hkeq
-    simp only [CounterDb.countsRef_codec, CounterDb.countsCodec, counts.keyOf_eq,
-      beq_self_eq_true, ↓reduceIte, Option.some.injEq] at hget
-    subst hget
-    have hcur : 0 ≤ ((db.counts.get counterName).getD { name := counterName, value := 0 }).value.toInt := by
-      cases hg : db.counts.get counterName with
-      | none => simp
-      | some row => exact (hinv counterName row hg).1
-    have hlt' : ((db.counts.get counterName).getD { name := counterName, value := 0 }).value.toInt < config.limit.toInt := by
-      simpa [Int64.lt_iff_toInt_lt] using hlt
+  db_wp [CounterDb.countsRef_getMap]
+  cases hg : db.counts.get "main" with
+  | none =>
+    db_wp [CounterDb.countsRef_setMap]
+    intro hlt
+    have h0 : (0 : Int64).toInt = 0 := rfl
+    have hlt' : (0 : Int64).toInt < config.limit.toInt := by simpa [Int64.lt_iff_toInt_lt] using hlt
     have hadd := Int64.toInt_add_one_of_lt hlt
-    exact ⟨by dsimp; omega, by dsimp; omega⟩
-  · simp only [CounterDb.countsRef_codec, CounterDb.countsCodec, counts.keyOf_eq,
-      beq_eq_false_iff_ne.mpr hkeq, Bool.false_eq_true, ↓reduceIte] at hget
-    exact hinv k c hget
+    exact TableMap.every_upsert hinv ⟨by dsimp; omega, by dsimp; omega⟩
+  | some row =>
+    db_wp [CounterDb.countsRef_setMap]
+    intro hlt
+    have hcur := hinv ("main", row) ((TableMap.get_some_iff_mem db.counts "main" row).mp hg)
+    dsimp at hcur
+    have hlt' : row.value.toInt < config.limit.toInt := by simpa [Int64.lt_iff_toInt_lt] using hlt
+    have hadd := Int64.toInt_add_one_of_lt hlt
+    exact TableMap.every_upsert hinv ⟨by dsimp; omega, by dsimp; omega⟩
 
-theorem first_keeps : Within config CounterDb.empty := fun k c h => by
-  simp [CounterDb.empty, EmptyCollection.emptyCollection, TableMap.get_empty] at h
+theorem first_keeps : Within config CounterDb.empty := TableMap.every_empty _
 
 /-- **The count never passes the limit.** In every state `Check.Service.model` reaches of any
 requests through `Web.router`: under every interleaving of their steps, with crashes and store
@@ -83,22 +79,23 @@ theorem within_sql_always (config : Config) :
   DbM.Store.invariant_sql CounterDb.rep_empty first_keeps (cmd_preserves config)
 
 theorem increment_commits_below {m : Moment} {db : CounterDb}
-    (hlt : ((db.counts.get counterName).getD { name := counterName, value := 0 }).value < config.limit) :
+    (hlt : ((db.counts.get "main").getD { name := "main", value := 0 }).value < config.limit) :
     (incrementTxn config).commits m db := by
   unfold incrementTxn readCount
-  db_wp
-  simpa [CounterDb.countsRef_getMap] using hlt
+  db_wp [CounterDb.countsRef_getMap]
+  cases hg : db.counts.get "main" <;> simpa [hg] using hlt
 
 theorem increment_aborts_at_limit {m : Moment} {ids : Nat → Int64} {i : Nat} {db : CounterDb}
-    (hge : ¬ ((db.counts.get counterName).getD { name := counterName, value := 0 }).value < config.limit) :
+    (hge : ¬ ((db.counts.get "main").getD { name := "main", value := 0 }).value < config.limit) :
     (incrementTxn config).run m ids i db =
       .error (.outOfBounds
-        ((db.counts.get counterName).getD { name := counterName, value := 0 }).value
+        ((db.counts.get "main").getD { name := "main", value := 0 }).value
         config.limit) := by
   unfold incrementTxn readCount
   simp only [Bind.bind, DbM.bind, Pure.pure, liftM, MonadLiftT.monadLift, MonadLift.monadLift,
-    DbM.liftQuery, TableRef.get, TableRef.getOp, DbM.run, CounterDb.countsRef_getMap]
-  simp [hge, DbM.run]
+    TableRef.get, TableRef.getOp, CounterDb.countsRef_getMap]
+  cases hg : db.counts.get "main" <;> simp [hg] at hge <;>
+    simp [DbM.run_bind, DbM.liftQuery, DbM.run, hg, Int64.not_lt.mpr hge]
 
 open Lanes.Http Lanes.Http.Effect in
 /-- **Every state-changing request needs the same origin**: whatever its path, a request of a
@@ -151,4 +148,4 @@ theorem Web.router_405_on_wrong_method (origin : String) (req : Request)
   unfold defaultMethodNotAllowed Http.formatError
   split <;> rfl
 
-end {{Name}}
+end Counter

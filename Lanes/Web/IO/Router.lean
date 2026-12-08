@@ -570,6 +570,22 @@ def App.defaultOrigin (server : ServerConfig) (origin : Option String) : Except 
       let host := if server.host == "0.0.0.0" || server.host == "::" then "localhost" else server.host
       .ok s!"http://{host}:{server.port}"
 
+/-- Start serving a `DbRouter` over an already-opened `Db.Store` on per-core event loops,
+resolving the public `origin` for same-origin CSRF checks. Shared by `App.runMain` and live tests. -/
+def App.start {S E : Type} [Db.Tables S] {Cmd : Type → Type v} {Ext : Type → Type}
+    (mkRouter : String → Effect.Router (Db.QueryM S E) Cmd Ext E)
+    (store : Db.Store S E)
+    (runCmd : {R : Type} → Cmd R → Db.TxnM S E R)
+    (server : ServerConfig)
+    (origin : Option String := none)
+    (opts : EffectOptions Ext := {})
+    (kind : {R : Type} → Cmd R → String := fun _ => "txn") :
+    IO (Except (List String) Running) := do
+  let origin ← match App.defaultOrigin server origin with
+    | .ok o => pure o
+    | .error why => return .error [why]
+  return .ok (← Http.serve (App.serve (mkRouter origin) store runCmd kind opts) server)
+
 /-- Start and run a Lanes HTTP app over an already-opened `Db.Store`, wiring port parsing, origin
 resolution, live HMAC keys, `/readyz`/`/healthz`/`/metrics`, listening announcement, and graceful
 signal shutdown. -/
@@ -595,10 +611,11 @@ def App.runMain {S E : Type} [Db.Tables S] {Cmd : Type → Type v} {Ext : Type �
     { host := env.host, port, idle_ms := env.idle_ms
       ops := { readinessPath := some "/readyz", livenessPath := some "/healthz",
                metricsPath := some "/metrics", requestIds := true, accessLog := .stderr } }
-  let origin ← match App.defaultOrigin server env.origin with
-    | .ok o => pure o
-    | .error why => IO.eprintln s!"{appName}: {why}"; return 1
-  let running ← Lanes.block (Http.serve (App.serve (mkRouter origin) store runCmd kind opts) server)
+  let running ← match ← App.start mkRouter store runCmd server env.origin opts kind with
+    | .ok r => pure r
+    | .error ps =>
+      for p in ps do IO.eprintln s!"{appName}: {p}"
+      return 1
   IO.println s!"{appName} listening on http://{env.host}:{running.port}"
   (← IO.getStdout).flush
   Lanes.block (running.stopOnSignal env.drain_ms)

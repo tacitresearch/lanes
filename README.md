@@ -22,7 +22,7 @@ alongside the code that runs.
 
 ## What it looks like
 
-From `examples/counter` (`Counter/Domain.lean`, `Counter/Web.lean`, `Proofs/Domain.lean`):
+From `examples/counter` (`Counter/Domain.lean`, `Counter/Web.lean`, `Main.lean`, `Proofs/Domain.lean`):
 
 ```lean
 -- 1. Schema, config, and pure SERIALIZABLE transaction (Counter/Domain.lean)
@@ -41,24 +41,20 @@ inductive CounterError where
 structure Config where
   limit : Int64 := 1000
 
-abbrev CounterQuery := QueryM CounterDb CounterError
-abbrev CounterTxn   := TxnM   CounterDb CounterError
+def readCount : QueryM CounterDb CounterError Count := do
+  match ← CounterDb.countsRef.get "main" with
+  | some c => return c
+  | none => return { name := "main", value := 0 }
 
-def counterName : String := "main"
-
-def readCount : CounterQuery Count := do
-  return (← CounterDb.countsRef.get counterName).getD { name := counterName, value := 0 }
-
-def incrementTxn (config : Config) : CounterTxn Count := do
+def incrementTxn (config : Config) : TxnM CounterDb CounterError Count := do
   let c ← readCount
   if c.value < config.limit then
-    let next : Count := { name := counterName, value := c.value + 1 }
+    let next : Count := { name := "main", value := c.value + 1 }
     CounterDb.countsRef.upsert_ next
     return next
   else
     DbM.abort (.outOfBounds c.value config.limit)
 
--- The commands the store runs: a route can write only through these.
 inductive Cmd : Type → Type where
   | increment : Cmd Count
 
@@ -66,33 +62,24 @@ def cmdHandler (config : Config) : CmdHandler CounterDb CounterError Cmd where
   run
     | .increment => incrementTxn config
 
--- 2. Typed HTTP edge with XSS-proved HTML and live region (Counter/Web.lean)
-namespace Routes
-  def count     : Http.TypedRoute Unit Unit := .get  (.seg "count")
-  def increment : Http.TypedRoute Unit Unit := .post (.seg "increment")
-end Routes
+abbrev Within (config : Config) (db : CounterDb) : Prop :=
+  db.counts.Every fun c => 0 ≤ c.value.toInt ∧ c.value.toInt ≤ config.limit.toInt
 
-def CounterView (value : Int64) (error : Option String := none)
-    (live : Option Http.LiveToken := none) : Html :=
-  <div id="counter" live={(Routes.count, live)}>
-    <p>{s!"Count: {value}"}</p>
-    {match error with | none => Html.empty | some msg => <p class="error">{msg}</p>}
-    <form route={Routes.increment} {Hx.target "#counter"} {Hx.swap .outerHTML}>
+-- 2. Typed HTTP edge with XSS-proved HTML and live region (Counter/Web.lean & Main.lean)
+def CounterView (value : Int64) (error : Option String := none) : Html :=
+  Html.fragment [
+    <p>{s!"Count: {value}"}</p>,
+    match error with | none => Html.empty | some msg => <p class="error">{msg}</p>,
+    <form route={Routes.increment} {Hx.target "#counter"} {Hx.swap .innerHTML}>
       <button type="submit">"Add one"</button>
     </form>
-  </div>
+  ]
 
--- 3. Invariant and kernel proof over every transaction and SQL run (Proofs/Domain.lean)
-def Within (config : Config) (db : CounterDb) : Prop :=
-  ∀ k c, db.counts.get k = some c → 0 ≤ c.value.toInt ∧ c.value.toInt ≤ config.limit.toInt
+def main (args : List String) : IO UInt32 :=
+  Lanes.App.run "counter" Counter.CounterDb.schema
+    Counter.Web.router (Counter.cmdHandler {}) args
 
-theorem cmd_preserves (config : Config) : CmdPreserves (cmdHandler config).run (Within config) := by
-  intro _ cmd m db hinv
-  cases cmd
-  unfold cmdHandler incrementTxn readCount
-  db_wp
-  ...
-
+-- 3. Kernel proof over every transaction and SQL run (Proofs/Domain.lean)
 theorem within_sql_always (config : Config) :
     (DbM.Store.sqlSpec (cmdHandler config) (Db.Db.empty CounterDb.schema)).Invariant
       (fun w => ∃ db : CounterDb, Tables.Rep db w.db ∧ Within config db) :=

@@ -88,13 +88,6 @@ inductive ShopError where
 abbrev ShopQuery := QueryM ShopDb ShopError
 abbrev ShopTxn := TxnM ShopDb ShopError
 
-inductive Action where
-  /-- Place an order, under the customer's idempotency key. -/
-  | place (key : String) (order amount : Int64)
-  | webhook (w : Webhook)
-  | status (order : Int64)
-  deriving DecidableEq, Repr, Hashable
-
 inductive Reply where
   | placed
   /-- The order was placed already, under another key. -/
