@@ -5,7 +5,6 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Std.Async
-public import Std.Sync.Mutex
 public import Lanes.Db.CallFlow
 public import Lanes.Lib.Crypto.Certificate
 public import Lanes.Lib.Crypto.Random
@@ -18,8 +17,7 @@ public import Lanes.Services.Postgres.EngineState
 public import Lanes.Runtime.IO.Socket
 
 /-!
-Thin IO shell for the `Loop`-backed PostgreSQL transport (`Wire`), the process-wide `Budget` a
-`Pool` shares, and the shared DNS `HostBook`. All pure state transitions live in
+Thin IO shell for the `Loop`-backed PostgreSQL transport (`Wire`) and the shared DNS `HostBook`. All pure state transitions live in
 `Lanes/Services/Postgres/EngineState.lean`; `DbMCore` (`Lanes/Services/Postgres/IO/Core.lean`)
 runs them.
 -/
@@ -58,34 +56,6 @@ def Client.named (conninfo : String := "") : IO Bool := do
   match ← (Settings.named Env.io conninfo).run with
   | .ok named => return named
   | .error why => throw (IO.userError s!"lanes: PostgreSQL: {why}")
-
-/-! ## Shared process-wide connection budget (`Pool.Config.max`) -/
-
-/-- Process-wide connection cap shared by every `DbMCore` of a pool (`BudgetState`). -/
-structure Budget where
-  cap : Nat
-  private mu : Std.Mutex (BudgetState (BaseIO Unit))
-
-namespace Budget
-
-private def new (cap : Nat) : BaseIO Budget :=
-  return { cap := max 1 cap, mu := ← Std.Mutex.new {} }
-
-def tryAcquire (b : Budget) (wake : Option (BaseIO Unit) := none) (requestShed : Bool := true) :
-    BaseIO Bool :=
-  b.mu.atomically (modifyGet fun st => BudgetState.tryAcquire b.cap wake st requestShed)
-
-def release (b : Budget) : BaseIO Unit := do
-  let toWake ← b.mu.atomically (modifyGet (BudgetState.release b.cap))
-  for w in toWake do w
-
-def takeShed (b : Budget) : BaseIO Bool :=
-  b.mu.atomically (modifyGet BudgetState.takeShed)
-
-def opened (b : Budget) : BaseIO Nat :=
-  b.mu.atomically do return (← get).openCount
-
-end Budget
 
 /-! ## Shared DNS resolvers with clean thread joins -/
 
@@ -249,7 +219,7 @@ def shake (line : Line) (session : Tls.Session) : BaseIO (Line × Option Conn.Ev
 /-- Begin dialing the first reachable target in `plan`; returns `none` if no target can start. -/
 def dialPlan (watch : UInt32 → BaseIO Bool) (close : UInt32 → BaseIO Unit) (now_ms : Nat)
     (clientCfg : Client.Config) (hosts : HostBook) (plan : List (TargetSessionAttrs × Target))
-    (budgetHeld : Bool := false) (lastClosing : Option Closing := none) :
+    (lastClosing : Option Closing := none) :
     BaseIO (Option (Line × List Conn.Action)) := do
   let mut rest := plan
   repeat
@@ -266,7 +236,7 @@ def dialPlan (watch : UInt32 → BaseIO Bool) (close : UInt32 → BaseIO Unit) (
       let .ok nonceBytes ← (randomBytes 18).toBaseIO
         | do close socket; continue
       let nonce := Base64.encode .std nonceBytes
-      return some (startLine socket addr target want tail clientCfg nonce now_ms budgetHeld lastClosing)
+      return some (startLine socket addr target want tail clientCfg nonce now_ms lastClosing)
   return none
 
 /-- Execute `actions` on `line`, delegating HA probe, failover, and close decisions to `EngineState`. -/
@@ -308,7 +278,7 @@ def run (watch : UInt32 → BaseIO Bool) (close : UInt32 → BaseIO Unit) (now_m
           for b in stopSends do
             if let some l' ← write line b then line := l'
           line ← shutSocket close line
-          match ← dialPlan watch close (← now_ms) clientCfg hosts line.dialRest line.budgetHeld none with
+          match ← dialPlan watch close (← now_ms) clientCfg hosts line.dialRest none with
           | some (nextLine, nextActs) =>
             signals := signals.push (.redialed oldSock nextLine.socket)
             line := nextLine
@@ -331,14 +301,13 @@ def run (watch : UInt32 → BaseIO Bool) (close : UInt32 → BaseIO Unit) (now_m
           todo := more ++ todo
       | .close why =>
         let oldSock := line.socket
-        let held := line.budgetHeld
         let decision := stepClose line why
         line ← shutSocket close line
         match decision with
         | .closed w => signals := signals.push (.closed w)
         | .failed w => signals := signals.push (.failed (some w))
         | .redial dialRest w =>
-          match ← dialPlan watch close (← now_ms) clientCfg hosts dialRest held (some w) with
+          match ← dialPlan watch close (← now_ms) clientCfg hosts dialRest (some w) with
           | some (nextLine, nextActs) =>
             signals := signals.push (.redialed oldSock nextLine.socket)
             line := nextLine
@@ -429,21 +398,19 @@ def awaitPromise {α : Type} (p : IO.Promise α) (fallback : α) : Async α := d
   | some v => return v
   | none => return fallback
 
-/-! ## A pool: its server, its limits, and the process-wide connection budget its loops share -/
+/-! ## A pool: its server, its limits, and the resolvers its loops share -/
 
+/-- A server, how many connections its `Database` and loops hold between them (split by
+`Typed.Slices`), and the resolvers they share. -/
 structure Pool where
   cfg : Client.Config
   policy : Lanes.Pool.Config
-  budget : Budget
   resolvers : ResolverTable
 
 namespace Pool
 
 def new (cfg : Client.Config) (policy : Lanes.Pool.Config := {}) : BaseIO Pool :=
-  return { cfg, policy, budget := ← Budget.new policy.max, resolvers := ← IO.mkRef (0, {}) }
-
-/-- Total open + opening connections across every loop sharing this pool's budget. -/
-def openConnections (p : Pool) : BaseIO Nat := p.budget.opened
+  return { cfg, policy, resolvers := ← IO.mkRef (0, {}) }
 
 end Pool
 

@@ -482,9 +482,6 @@ import Lanes.Lib.Crypto.Hkdf
 /-- info: 'Lanes.Pool.never_again' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Pool.never_again
 
-/-- info: 'Lanes.Pool.shed_idle' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Pool.shed_idle
-
 /-- info: 'Lanes.Pool.close_closed' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Pool.close_closed
 

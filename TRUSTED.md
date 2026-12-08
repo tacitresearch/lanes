@@ -574,17 +574,15 @@ Trusted of every C file (`native/`):
 
 ### The PostgreSQL client's IO
 
-`Lanes/Services/Postgres/IO/Engine.lean`, 450 lines
+`Lanes/Services/Postgres/IO/Engine.lean`, 417 lines
 
-Non-blocking `Loop`-backed PostgreSQL transport (`Wire`), process-wide connection `Budget`,
+Non-blocking `Loop`-backed PostgreSQL transport (`Wire`),
 shared DNS `HostBook`, HA multi-host failover (`targetSessionAttrs`), out-of-band
 `CancelRequest`, the `Pool` a `Database` is opened on, and `Env.io`.
 
 - **Trusted:**
   - Every connection runs on the non-blocking `Loop` transport (`Wire`): an HTTP core's, or
     the one loop thread of a `Database`'s runner (`DbMCore.Runner.start`).
-  - `Budget` enforces `Pool.Config.max` process-wide across all HTTP core loops and runners;
-    idle connections are shed when another loop contends for a slot.
   - A request has `timeout_ms` from its start; on timeout the driver fires a non-blocking
     out-of-band `CancelRequest` (`BackendKeyData`) and tells the connection `deadline`, so the
     request is answered `unknown`. Connecting and authenticating use `connectTimeout_ms`
@@ -604,14 +602,14 @@ shared DNS `HostBook`, HA multi-host failover (`targetSessionAttrs`), out-of-ban
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/Core.lean`, 638 lines\
-`Lanes/Services/Postgres/IO/Database.lean`, 192 lines\
+`Lanes/Services/Postgres/IO/Core.lean`, 626 lines\
+`Lanes/Services/Postgres/IO/Database.lean`, 199 lines\
 `Lanes/Services/Postgres/IO/App.lean`, 45 lines
 
 `IO/Core.lean` is the one typed-store driver (`DbMCore`). It runs on HTTP core loops
 (`Typed.onCores`) and on the runner a `Database` starts at `Database.open` and stops at
-`Database.close` (`DbMCore.Runner`). Both share the pool's process-wide `Budget` and HA multi-host
-`HostBook`. A job is a `DbM`/`SqlOp` transaction (1-RTT `DbM.both` pipelining) or a pure `Script`
+`Database.close` (`DbMCore.Runner`). Each holds its own slice of the pool's `max` (`Typed.corePool`,
+`Typed.runnerPool`), and all share the HA multi-host `HostBook`. A job is a `DbM`/`SqlOp` transaction (1-RTT `DbM.both` pipelining) or a pure `Script`
 (`Lanes/Services/Postgres/Script.lean`): migrations, the schema check, the raw read-only query,
 `Database.exec`, and the live poller's read and prune. `IO/Database.lean` is `Postgres.Database`,
 the store `main` chooses.
@@ -624,9 +622,10 @@ the store `main` chooses.
     (`HostBook`), 16-round read caps, and out-of-band `CancelRequest` on query timeout all run
     directly through `Postgres.Wire`.
   - On HTTP core loops, the driver tells `Lanes.Pool.step` each checkout, opening, failure,
-    checkin, expiry, idle connection it sheds (`Pool.Event.shed`), and its close (`Pool.Event.close`)
-    at core stop, acquires/releases slots from the shared `Postgres.Budget`, and sheds when another
-    loop contends for a slot.
+    checkin, expiry, and its close (`Pool.Event.close`) at core stop, and opens a connection only
+    when `Lanes.Pool.step` says `connect`, so a loop's connections stay within its slice.
+  - A core's driver refuses to open (`Typed.onCores`) and a runner to start
+    (`DbMCore.Runner.start`) when `Typed.sliceProblem` names a problem.
   - The driver numbers connections and clients from one counter, so no number is used twice
     (the premise of `Pool.never_again`). A connection is reported opened only once it is.
   - A `Script` job sends each request on one connection and is given each reply in order; it
@@ -832,8 +831,8 @@ the store `main` chooses.
 
 ### Unproved runtime and PostgreSQL state-machine modules
 
-`Lanes/Services/Postgres/EngineState.lean`, 254 lines\
-`Lanes/Services/Postgres/CoreState.lean`, 196 lines\
+`Lanes/Services/Postgres/EngineState.lean`, 208 lines\
+`Lanes/Services/Postgres/CoreState.lean`, 247 lines\
 `Lanes/Web/LiveState.lean`, 484 lines\
 `Lanes/Web/CoresTypes.lean`, 128 lines\
 `Lanes/Web/ServerConfig.lean`, 123 lines
