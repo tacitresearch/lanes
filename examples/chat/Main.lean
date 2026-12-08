@@ -21,18 +21,11 @@ def liveKey : IO Auth.Signer := do
     IO.eprintln "chat: CHAT_LIVE_KEY is not set: a key drawn now signs the live tokens, which only this process verifies"
     return ⟨0, Hmac.Key.of (← Lanes.randomBytes 32)⟩
 
-def parsePort : List String → Except String UInt16
-  | [] => .ok 8080
-  | raw :: _ =>
-    match raw.toNat? with
-    | some p => if p < 65536 then .ok p.toUInt16 else .error s!"invalid port '{raw}' (must be 0..65535)"
-    | none => .error s!"invalid port '{raw}' (must be 0..65535)"
-
 def run (store : Db.Store ChatDb ChatError)
     (announcements : Db.Announcements) (args : List String)
     (after : Async Unit := pure ()) : IO UInt32 := do
   try
-    let port ← match parsePort args with
+    let port ← match Http.App.parsePort args with
       | .ok p => pure p
       | .error why => IO.eprintln s!"chat: {why}"; return 2
     let server ← serve store [← liveKey] announcements { port }

@@ -41,8 +41,8 @@ def BrowserWriteRoute.path : BrowserWriteRoute → List String
 /-! ## Handler-opaque route matching helpers -/
 
 private theorem match?_eff_false {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type}
-    {E U α β : Type} (pre : List String) (name : String) (route : TypedRoute α β) (policy : RoutePolicy)
-    (handle : α → β → Effect.Ctx U → RouteEff Q Cmd Ext E Response) (req : Http.Request)
+    {E U Env α β : Type} (pre : List String) (name : String) (route : TypedRoute α β) (policy : RoutePolicy)
+    (handle : α → β → Effect.Ctx U Env → RouteEff Q Cmd Ext E Response) (req : Http.Request)
     (h : match Http.Endpoint.stripPrefix pre req.path with
       | none => true
       | some rest => ((req.method == route.method) && (route.path.parseExact rest).isSome) = false) :
@@ -58,8 +58,8 @@ private theorem match?_eff_false {Q : Type → Type u} {Cmd : Type → Type v} {
       cases hp : route.path.parseExact rest with | none => rfl | some _ => simp [hp] at h
 
 private theorem match?_effAuth_false {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type}
-    {E U α β : Type} (pre : List String) (name : String) (route : TypedRoute α β) (policy : RoutePolicy)
-    (handle : α → β → Effect.Ctx U → AuthenticatedAs U → RouteEff Q Cmd Ext E Response) (req : Http.Request)
+    {E U Env α β : Type} (pre : List String) (name : String) (route : TypedRoute α β) (policy : RoutePolicy)
+    (handle : α → β → Effect.Ctx U Env → AuthenticatedAs U → RouteEff Q Cmd Ext E Response) (req : Http.Request)
     (h : match Http.Endpoint.stripPrefix pre req.path with
       | none => true
       | some rest => ((req.method == route.method) && (route.path.parseExact rest).isSome) = false) :

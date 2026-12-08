@@ -118,15 +118,4 @@ def page (html : Html) (status : Nat := 200) : Http.Response :=
 def fragment (html : Html) : Http.Response :=
   (Http.Response.html html.render).noStore.noFraming
 
-def withLiveHeaders (resp : Http.Response) (tok? : Option LiveToken) : Http.Response :=
-  match tok? with
-  | none => resp
-  | some tok =>
-    let r := match tok.token with
-      | some t => resp.withHeader Http.Live.tokenHeader t
-      | none => resp
-    match tok.versionHeader with
-    | some v => r.withHeader "lanes-version" v
-    | none => r
-
 end Rookery.Web

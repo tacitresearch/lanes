@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
+public import Lanes.Lib.Environment
 public import Lanes.Web.Auth.Password
 public import Lanes.Web.Http.Router
 public import Lanes.Web.IO.Client
@@ -350,9 +351,9 @@ def App.serveBackend {Q : Type → Type u} {Cmd : Type → Type v}
               | .txn corrId c onRes =>
                 wsCall sock sockId corrId fun callId mom done =>
                   driver.txn callId mom c fun res => done (onRes res)
-          let finishResult (id : ReqId) (req : Request) :
+          let finishResult (id : ReqId) (req : Request) (livePost : Response → Response) :
               Effect.RouteResult Q Cmd Ext E → BaseIO Unit
-            | .response resp => finishReq id resp
+            | .response resp => finishReq id (livePost resp)
             | .stream status headers chunks => do
               let puller ← makeStreamPuller opts.runExt place id (Effect.StreamSource.ofList chunks)
               streamPullers.modify (·.insert id puller)
@@ -392,13 +393,13 @@ def App.serveBackend {Q : Type → Type u} {Cmd : Type → Type v}
                     wsStates.modify (·.insert id handlers)
                     place.answer (id, Effect.wsAcceptResponse handler post)
                     runWsActions sock id (handler.onOpen initState)
-          let rec stepEff (id : ReqId) (req : Request) :
+          let rec stepEff (id : ReqId) (req : Request) (livePost : Response → Response) :
               Effect.RouteEff Q Cmd Ext E (Effect.RouteResult Q Cmd Ext E) → BaseIO Unit
-            | .pure res => finishResult id req res
+            | .pure res => finishResult id req livePost res
             | .query q k => do
               let mom ← nextMoment
               driver.query id mom q fun outcome => do
-                if (← inFlight.get).contains id then stepEff id req (k outcome)
+                if (← inFlight.get).contains id then stepEff id req livePost (k outcome)
             | .liveQuery q topic k => do
               let mom ← nextMoment
               match driver.watchQuery with
@@ -408,17 +409,17 @@ def App.serveBackend {Q : Type → Type u} {Cmd : Type → Type v}
                     match outcome with
                     | .ok (a, v, spans) =>
                       let tok ← mintEffectLiveToken liveRunner req topic v spans
-                      stepEff id req (k (.ok a) (some tok))
-                    | .aborted e => stepEff id req (k (.aborted e) none)
-                    | .failed why => stepEff id req (k (.failed why) none)
-                    | .unknown why => stepEff id req (k (.unknown why) none)
+                      stepEff id req (fun r => livePost (tok.applyHeaders r)) (k (.ok a) (some tok))
+                    | .aborted e => stepEff id req livePost (k (.aborted e) none)
+                    | .failed why => stepEff id req livePost (k (.failed why) none)
+                    | .unknown why => stepEff id req livePost (k (.unknown why) none)
               | none =>
                 driver.query id mom q fun outcome => do
-                  if (← inFlight.get).contains id then stepEff id req (k outcome none)
+                  if (← inFlight.get).contains id then stepEff id req livePost (k outcome none)
             | .txn c k => do
               let mom ← nextMoment
               driver.txn id mom c fun outcome => do
-                if (← inFlight.get).contains id then stepEff id req (k outcome)
+                if (← inFlight.get).contains id then stepEff id req livePost (k outcome)
             | .offload op k => do
               let runOffload {γ : Type} (op : Effect.OffloadOp Ext γ)
                   (onDone : γ → BaseIO Unit) : BaseIO Unit := do
@@ -449,7 +450,7 @@ def App.serveBackend {Q : Type → Type u} {Cmd : Type → Type v}
                 | _, .verifyPassword pw stored, onDone => runOffload (.verifyPassword pw stored) onDone
                 | _, .httpCall r, onDone => runOffload (.httpCall r) onDone
                 | _, .ext op, onDone => runOffload (.ext op) onDone
-              dispatchOffload op fun r => stepEff id req (k r)
+              dispatchOffload op fun r => stepEff id req livePost (k r)
           return {
             forward := fun (id, req) => do
               if let some runner := liveRunner then
@@ -478,7 +479,7 @@ def App.serveBackend {Q : Type → Type u} {Cmd : Type → Type v}
                     place.answer (id, Cors.applyOpt router.cors req resp)
                     return true
               inFlight.modify (·.insert id (pure ()))
-              stepEff id req routed.eff
+              stepEff id req (fun r => r) routed.eff
               return true
             onUpgrade := fun sockId msg reply => do
               match msg with
@@ -527,5 +528,80 @@ def App.serve {S E : Type} [Db.Tables S] {Cmd : Type → Type v} {Ext : Type →
     (kind : {R : Type} → Cmd R → String := fun _ => "txn")
     (opts : EffectOptions Ext := {}) : App :=
   App.serveBackend router (store.backend.mapCmd fun c => (kind c, run c)) opts
+
+/-- Standard environment settings shared by Lanes server binaries. -/
+structure App.EnvConfig where
+  host : String
+  origin : Option String
+  idle_ms : Nat
+  drain_ms : Nat
+  database : Option Secret
+  liveKey : Option Secret
+
+/-- `Environment.Reader` for `App.EnvConfig` (`LANES_HOST`, `LANES_ORIGIN`, `LANES_IDLE_MS`,
+`LANES_DRAIN_MS`, `DATABASE_URL`, `LANES_LIVE_KEY`). -/
+def App.envReader : Environment.Reader App.EnvConfig := do
+  return {
+    host := ← Environment.get "LANES_HOST" "127.0.0.1" (doc := "Listen address (0.0.0.0 behind a load balancer).")
+    origin := ← Environment.opt "LANES_ORIGIN" (doc := "Public origin for same-origin CSRF checks.")
+    idle_ms := ← Environment.get "LANES_IDLE_MS" 10000 (doc := "Idle connection timeout in ms.")
+    drain_ms := ← Environment.get "LANES_DRAIN_MS" 10000 (doc := "Graceful shutdown drain timeout in ms.")
+    database := ← Environment.secret? "DATABASE_URL" (doc := "postgresql:// URI, libpq conninfo, or sqlite:PATH.")
+    liveKey := ← Environment.secret? "LANES_LIVE_KEY" (doc := "Shared HMAC key for multi-instance /_lanes/live.") }
+
+/-- Parse an optional CLI port argument (defaulting to `defaultPort`). -/
+def App.parsePort (args : List String) (defaultPort : UInt16 := 8080) : Except String UInt16 :=
+  match args with
+  | [] => .ok defaultPort
+  | raw :: _ =>
+    match raw.toNat? with
+    | some p => if p < 65536 then .ok p.toUInt16 else .error s!"invalid port '{raw}' (must be 0..65535)"
+    | none => .error s!"invalid port '{raw}' (must be 0..65535)"
+
+/-- Resolve the public origin for same-origin CSRF checks. Ephemeral port `0` requires an explicit
+`origin` because the bound port is unknown before listening. -/
+def App.defaultOrigin (server : ServerConfig) (origin : Option String) : Except String String :=
+  match origin with
+  | some o => .ok o
+  | none =>
+    if server.port == 0 then
+      .error "origin is required when server.port is 0 (set LANES_ORIGIN or pass origin)"
+    else
+      let host := if server.host == "0.0.0.0" || server.host == "::" then "localhost" else server.host
+      .ok s!"http://{host}:{server.port}"
+
+/-- Start and run a Lanes HTTP app over an already-opened `Db.Store`, wiring port parsing, origin
+resolution, live HMAC keys, `/readyz`/`/healthz`/`/metrics`, listening announcement, and graceful
+signal shutdown. -/
+def App.runMain {S E : Type} [Db.Tables S] {Cmd : Type → Type v} {Ext : Type → Type}
+    (appName : String) (env : App.EnvConfig) (portArgs : List String)
+    (store : Db.Store S E) (announcements : Db.Announcements) (counts : Db.Counts)
+    (mkRouter : String → Effect.Router (Db.QueryM S E) Cmd Ext E)
+    (runCmd : {R : Type} → Cmd R → Db.TxnM S E R)
+    (kind : {R : Type} → Cmd R → String := fun _ => "txn")
+    (defaultPort : UInt16 := 8080)
+    (extraOpts : EffectOptions Ext → EffectOptions Ext := id) : IO UInt32 := do
+  let port ← match App.parsePort portArgs defaultPort with
+    | .ok p => pure p
+    | .error why => IO.eprintln s!"{appName}: {why}"; return 2
+  let keyBytes ← match env.liveKey with
+    | some s => pure s.reveal.toUTF8
+    | none => Random.randomBytes 32
+  let opts : EffectOptions Ext := extraOpts
+    { live := { keys := [⟨0, Hmac.Key.of keyBytes⟩] }
+      announcements := some announcements
+      metrics := counts.metrics }
+  let server : ServerConfig :=
+    { host := env.host, port, idle_ms := env.idle_ms
+      ops := { readinessPath := some "/readyz", livenessPath := some "/healthz",
+               metricsPath := some "/metrics", requestIds := true, accessLog := .stderr } }
+  let origin ← match App.defaultOrigin server env.origin with
+    | .ok o => pure o
+    | .error why => IO.eprintln s!"{appName}: {why}"; return 1
+  let running ← Lanes.block (Http.serve (App.serve (mkRouter origin) store runCmd kind opts) server)
+  IO.println s!"{appName} listening on http://{env.host}:{running.port}"
+  (← IO.getStdout).flush
+  Lanes.block (running.stopOnSignal env.drain_ms)
+  return 0
 
 end Lanes.Http

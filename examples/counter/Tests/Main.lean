@@ -66,22 +66,9 @@ def text (r : Http.Response) : String := (String.fromUTF8? r.body).getD ""
 
 def shows (page needle : String) : Bool := (page.splitOn needle).length > 1
 
-def makeLoopback (cfg : Config) (origin : String) :
-    Http.Effect.Loopback CounterQuery Cmd CounterDb Http.Effect.NoExt CounterError where
-  router := Web.router origin
-  runQuery m db q :=
-    match q.runQuery m db with
-    | .ok a => .ok a
-    | .error e => .aborted e
-  runCmd m ids db cmd :=
-    match ((cmdHandler cfg).run cmd).run m ids 0 db with
-    | .ok res => .ok res
-    | .error e => .aborted e
-  db := CounterDb.empty
-
 def loopback : List (String × Bool) :=
   let origin := "http://127.0.0.1:8080"
-  let lb0 := makeLoopback config origin
+  let lb0 := Http.Loopback.ofSchema (Web.router origin) (cmdHandler config).run CounterDb.empty
   let (lb1, home) := lb0.send { method := .get, path := [] }
   let (lb2, r1) := lb1.send {
     method := .post, path := ["increment"]
@@ -206,7 +193,7 @@ def inMemory : IO (List (String × Bool)) := do
   return [
     ("counter: Web.start refuses ephemeral port 0 without an explicit origin",
       missingOrigin matches .error _
-        && (Web.defaultOrigin { host := "127.0.0.1", port := 8080 } none matches .ok "http://127.0.0.1:8080")),
+        && (Http.App.defaultOrigin { host := "127.0.0.1", port := 8080 } none matches .ok "http://127.0.0.1:8080")),
     ("counter: postgresConfig returns .error on malformed conninfo instead of throwing",
       badPg matches .error _),
     ("counter: memory App.serve increments to 2 and aborts third with 422",

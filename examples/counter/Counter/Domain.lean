@@ -22,12 +22,11 @@ lanes_data schema CounterDb where
   counts : Rows counts
 
 inductive CounterError where
-  | outOfBounds (current : Int64) (limit : Nat)
+  | outOfBounds (current : Int64) (limit : Int64)
   deriving DecidableEq, Repr
 
 structure Config where
-  limit : Nat := 1000
-  limit_lt : limit < 2 ^ 63 := by decide
+  limit : Int64 := 1000
 
 abbrev CounterQuery := QueryM CounterDb CounterError
 abbrev CounterTxn := TxnM CounterDb CounterError
@@ -52,10 +51,10 @@ def readCount : CounterQuery Count := do
 /-- Increment the counter while strictly below `config.limit`; otherwise abort cleanly with
 `CounterError.outOfBounds` (rolling back the transaction). -/
 def incrementTxn (config : Config) : CounterTxn Count := do
-  let c ← DbM.liftQuery readCount
-  if c.value.toInt.toNat < config.limit then
-    let next : Count := { name := counterName, value := Int64.ofNat (c.value.toInt.toNat + 1) }
-    let _ ← CounterDb.countsRef.upsert next
+  let c ← readCount
+  if c.value < config.limit then
+    let next : Count := { name := counterName, value := c.value + 1 }
+    CounterDb.countsRef.upsert_ next
     return next
   else
     DbM.abort (.outOfBounds c.value config.limit)
@@ -73,7 +72,7 @@ def cmdHandler (config : Config) : CmdHandler CounterDb CounterError Cmd where
 
 /-- A count is between zero and the limit. -/
 def Count.Within (config : Config) (c : Count) : Prop :=
-  0 ≤ c.value.toInt ∧ c.value.toInt ≤ config.limit
+  0 ≤ c.value.toInt ∧ c.value.toInt ≤ config.limit.toInt
 
 instance (config : Config) : DecidablePred (Count.Within config) :=
   fun _ => inferInstanceAs (Decidable (_ ∧ _))

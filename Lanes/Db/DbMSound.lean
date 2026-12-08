@@ -1097,6 +1097,35 @@ theorem wpResult_delete {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (
       postOk ((t.getMap db).deleteReturning k).1.isSome
         (t.setMap db ((t.getMap db).deleteReturning k).2) := .rfl
 
+theorem wpTotal_insert_ {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V)
+    (post : Unit → Db → Prop) (m : Moment) (db : Db) :
+    (t.insert_ (E := E) v).wpTotal post m db ↔
+      if t.clashes (t.getMap db) v then post () db
+      else post () (t.setMap db ((t.getMap db).insert (t.codec.keyOf v) v).2) := by
+  simp only [insert_, DbM.wpTotal_write, DbM.wpTotal_pure, insertOp]
+  split <;> rfl
+
+theorem wpTotal_upsert_ {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V)
+    (post : Unit → Db → Prop) (m : Moment) (db : Db) :
+    (t.upsert_ (E := E) v).wpTotal post m db ↔
+      if t.clashes (t.getMap db) v then post () db
+      else post () (t.setMap db ((t.getMap db).upsert (t.codec.keyOf v) v)) := by
+  simp only [upsert_, DbM.wpTotal_write, DbM.wpTotal_pure, upsertOp]
+  split <;> rfl
+
+theorem wpTotal_replace_ {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V)
+    (post : Unit → Db → Prop) (m : Moment) (db : Db) :
+    (t.replace_ (E := E) v).wpTotal post m db ↔
+      if t.clashes (t.getMap db) v then post () db
+      else post () (t.setMap db ((t.getMap db).update (t.codec.keyOf v) (fun _ => v)).2) := by
+  simp only [replace_, DbM.wpTotal_write, DbM.wpTotal_pure, replaceOp]
+  split <;> rfl
+
+theorem wpTotal_delete_ {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
+    (post : Unit → Db → Prop) (m : Moment) (db : Db) :
+    (t.delete_ (E := E) k).wpTotal post m db ↔
+      post () (t.setMap db ((t.getMap db).deleteReturning k).2) := .rfl
+
 end TableRef
 
 /-! ## `db_wp` tactic: collapses `DbM.wp`, `DbM.wpTotal`, `DbM.wpResult`, and `DbM.commits` directly to `TableMap` goals -/
@@ -1106,6 +1135,7 @@ syntax (name := dbWp) "db_wp" (" [" Lean.Parser.Tactic.simpLemma,* "]")? : tacti
 macro_rules
   | `(tactic| db_wp [$defs,*]) => `(tactic|
       (simp only [$defs,*, DbM.commits, DbM.bind_eq, DbM.pure_eq,
+        liftM, MonadLiftT.monadLift, MonadLift.monadLift,
         DbM.wp_pure, DbM.wp_abort, DbM.wp_moment, DbM.wp_freshIdK, DbM.wp_read,
         DbM.wp_write, DbM.wp_bothK, DbM.wp_bind, DbM.wp_map, DbM.wp_seq, DbM.wp_seqLeft, DbM.wp_ite,
         DbM.wp_mapError, DbM.wp_liftQuery, DbM.wp_getMoment, DbM.wp_nowMs,
@@ -1122,20 +1152,22 @@ macro_rules
         TableRef.wp_get, TableRef.wp_contains, TableRef.wp_getMany, TableRef.wp_countWhere,
         TableRef.wp_existsWhere, TableRef.wp_scanWhere, TableRef.wp_scanKeyset,
         TableRef.wp_sumWhere, TableRef.wp_minWhere,
-        TableRef.wp_maxWhere, TableRef.wp_avgWhere, TableRef.wp_insert, TableRef.wp_upsert,
-        TableRef.wp_replace, TableRef.wp_replaceReturning, TableRef.wp_patch,
+        TableRef.wp_maxWhere, TableRef.wp_avgWhere, TableRef.wp_insert, TableRef.wp_insert_,
+        TableRef.wp_upsert, TableRef.wp_upsert_, TableRef.wp_replace, TableRef.wp_replace_,
+        TableRef.wp_replaceReturning, TableRef.wp_patch,
         TableRef.wp_patchReturning, TableRef.wp_updateWhere, TableRef.wp_updateWhereCount,
-        TableRef.wp_delete, TableRef.wp_deleteReturning, TableRef.wp_deleteWhere,
+        TableRef.wp_delete, TableRef.wp_delete_, TableRef.wp_deleteReturning, TableRef.wp_deleteWhere,
         TableRef.wp_deleteWhereCount,
         TableRef.wpTotal_get, TableRef.wpTotal_contains, TableRef.wpTotal_getMany,
         TableRef.wpTotal_countWhere, TableRef.wpTotal_existsWhere, TableRef.wpTotal_scanWhere,
         TableRef.wpTotal_scanKeyset,
         TableRef.wpTotal_sumWhere, TableRef.wpTotal_minWhere, TableRef.wpTotal_maxWhere,
-        TableRef.wpTotal_avgWhere, TableRef.wpTotal_insert, TableRef.wpTotal_upsert,
-        TableRef.wpTotal_replace, TableRef.wpTotal_replaceReturning, TableRef.wpTotal_patch,
+        TableRef.wpTotal_avgWhere, TableRef.wpTotal_insert, TableRef.wpTotal_insert_,
+        TableRef.wpTotal_upsert, TableRef.wpTotal_upsert_, TableRef.wpTotal_replace, TableRef.wpTotal_replace_,
+        TableRef.wpTotal_replaceReturning, TableRef.wpTotal_patch,
         TableRef.wpTotal_patchReturning, TableRef.wpTotal_updateWhere,
-        TableRef.wpTotal_updateWhereCount, TableRef.wpTotal_delete, TableRef.wpTotal_deleteReturning,
-        TableRef.wpTotal_deleteWhere, TableRef.wpTotal_deleteWhereCount,
+        TableRef.wpTotal_updateWhereCount, TableRef.wpTotal_delete, TableRef.wpTotal_delete_,
+        TableRef.wpTotal_deleteReturning, TableRef.wpTotal_deleteWhere, TableRef.wpTotal_deleteWhereCount,
         TableRef.wpResult_get, TableRef.wpResult_insert, TableRef.wpResult_upsert,
         TableRef.wpResult_replace, TableRef.wpResult_patch, TableRef.wpResult_delete,
         implies_true, and_true, true_and, ite_self];
