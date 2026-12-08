@@ -869,6 +869,16 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Http.Live.next_some' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Live.next_some
 
+-- Lanes.Web.LiveState
+/-- info: 'Lanes.Http.Live.StreamTable.undoUpsert_other' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Live.StreamTable.undoUpsert_other
+
+/-- info: 'Lanes.Http.Live.StreamTable.upsertSub_undo_other' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Live.StreamTable.upsertSub_undo_other
+
+/-- info: 'Lanes.Http.Live.StreamTable.undoUpsert_index' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Live.StreamTable.undoUpsert_index
+
 -- Lanes.Web.Http.StreamingSound
 /-- info: 'Lanes.Http.Streaming.Heads.lookup_enter' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Streaming.Heads.lookup_enter
