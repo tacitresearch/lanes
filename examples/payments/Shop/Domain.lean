@@ -139,7 +139,7 @@ def webhookTxn (w : Webhook) : ShopTxn Reply := do
   match ← ShopDb.ordersRef.get w.params.order with
   | some o =>
     match settle o w.params.amount w.state (some w.id) with
-    | some o' => discard <| ShopDb.ordersRef.replace o'
+    | some o' => ShopDb.ordersRef.replace_ o'
     | none => pure ()
     pure .noted
   | none => pure .noted
