@@ -14,7 +14,7 @@ public import Lanes.Db.IO.Counts
 public import Lanes.Db.IO.Backend
 public import Lanes.Db.IO.Memory
 
-/-! Running route effects on a core: offload IO, the stream puller, and live-token minting. -/
+/-! Running route effects on a core: offload IO, a stream's work off the core, and live-token minting. -/
 
 public section
 
@@ -97,65 +97,6 @@ partial def evalPullStepIO {Ext : Type → Type} {S : Type}
   | .ext op k => do
     let r ← runExt op
     evalPullStepIO runExt (k r)
-
-inductive StreamPullResult where
-  | chunk (bytes : ByteArray)
-  | eof
-
-structure StreamPuller where
-  pull : BaseIO Response
-  cancel : BaseIO Unit
-
-/-- Build a non-blocking `O(1)`-RAM puller for `StreamSource Ext`: pure `.yield`/`.done` steps
-execute inline on the core loop with zero offload; `.ext` steps offload cleanly via
-`place.offloadCancellable`, return `Response.nothing` immediately so the core epoll thread never
-blocks, and wake the stream via `place.wakeStream` when the chunk arrives. -/
-def makeStreamPuller {Ext : Type → Type}
-    (runExt : ∀ {β : Type}, Ext β → IO β) (place : Cores.Place) (headId : ReqId)
-    (src : Effect.StreamSource Ext) : BaseIO StreamPuller := do
-  let stRef ← IO.mkRef (some src.init)
-  let readyRef ← IO.mkRef (none : Option StreamPullResult)
-  let inflightRef ← IO.mkRef (none : Option (BaseIO Unit))
-  let pull : BaseIO Response := do
-    if let some res ← readyRef.modifyGet fun r => (r, none) then
-      match res with
-      | .chunk bs => return Response.part bs
-      | .eof => return Response.finished
-    if (← inflightRef.get).isSome then
-      return Response.nothing
-    let cur? ← stRef.modifyGet fun s => (s, none)
-    match cur? with
-    | none => return Response.finished
-    | some st =>
-      match src.step st with
-      | .done => return Response.finished
-      | .yield chunk next =>
-        stRef.set (some next)
-        return Response.part chunk
-      | step@(.ext _ _) =>
-        let resRef ← IO.mkRef (none : Option (Option (ByteArray × src.State)))
-        let cancelFn ← place.offloadCancellable (do
-          let r ← evalPullStepIO runExt step
-          resRef.set (some r)) fun told => do
-          inflightRef.set none
-          match told with
-          | .done () =>
-            match ← resRef.get with
-            | some (some (chunk, next)) =>
-              stRef.set (some next)
-              readyRef.set (some (.chunk chunk))
-            | some none | none =>
-              readyRef.set (some .eof)
-          | .failed | .expired | .stopped | .refused =>
-            readyRef.set (some .eof)
-          place.wakeStream headId
-        inflightRef.set (some cancelFn)
-        return Response.nothing
-  let cancel : BaseIO Unit := do
-    stRef.set none
-    readyRef.set none
-    if let some fn ← inflightRef.modifyGet fun c => (c, none) then fn
-  return { pull, cancel }
 
 def mintEffectLiveToken (liveRunner : Option Live.Runner) (req : Request) (topic : String)
     (v : Db.Version) (spans : List Db.Span) : BaseIO Effect.LiveToken := do

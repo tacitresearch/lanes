@@ -78,13 +78,13 @@ def handler (f : Faults) (m : Moment) : Request → TxnM ForumDb String Answer
   | .front => .front <$> ForumDb.storiesRef.scanWhere WhereClause.true_ (limit := 10)
 
 /-- A vote's story exists. -/
-def Linked : Clause ForumDb where
+def Linked : Db.Invariant ForumDb where
   name := "a vote's story exists"
   holds db := ∀ v ∈ db.votes.rows, ∃ s ∈ db.stories.rows, s.id = v.story
   dec _ := inferInstance
 
 /-- A story's score is the number of its votes. -/
-def Counted : Clause ForumDb where
+def Counted : Db.Invariant ForumDb where
   name := "a story's score is the number of its votes"
   holds db := ∀ s ∈ db.stories.rows,
     s.score = Int64.ofNat (db.votes.rows.filter (·.story == s.id)).length

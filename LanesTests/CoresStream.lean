@@ -6,19 +6,16 @@ import Lanes
 import LanesTests.CoresLive
 
 /-!
-Requests that stream, served on a core's loop: a stream of events whose every pull carries the
-time its core read it, a download of parts of a megabyte each, read at once and by a client that
-waits, a stream opened by a call to the store, a part not compressed for a client that takes gzip,
-a stop with a stream of events open, a stream no one answers, and a body no one takes.
+Streamed answers, served on a core's loop: a stream of events whose every pull carries the time
+its core read it, a download of parts of a megabyte each, read at once and by a client that waits,
+a stream opened by a call to the store, a part not compressed for a client that takes gzip, a stop
+with a stream of events open, a stream no one answers, a body read whole under a rate limit, and a
+route that asks the store before it streams.
 -/
 
 namespace LanesTests.CoresStream
 
 open Lanes Lanes.Http LanesTests.CoresLive
-
-def streams (r : Request) : Bool :=
-  r.path == ["events"] || r.path == ["large"] || r.path == ["called"]
-    || r.path == ["endless"] || r.path == ["texts"] || r.path == ["orphan"] || r.path == ["sink"]
 
 def large (index : Nat) : ByteArray :=
   ⟨Array.replicate 1000000 (65 + index).toUInt8⟩
@@ -26,8 +23,8 @@ def large (index : Nat) : ByteArray :=
 /-- A part that compresses, were compression applied to parts. -/
 def plain : String := String.ofList (List.replicate 4000 'a')
 
-/-- The head of a request that streams is answered directly, except that of `called`, which is
-a call to the store. `sink` is limited to three requests. -/
+/-- `called` is a call to the store that opens a stream of its answer, `orphan` a stream head no
+source answers, and `sink` is limited to three requests. -/
 def answering : Effect.Router CoreQ CoreCmd :=
   (Effect.Router.empty.mount (U := Unit) {
     endpoints := [
@@ -37,8 +34,7 @@ def answering : Effect.Router CoreQ CoreCmd :=
         matchPath := fun _ => true
         match? := fun r =>
           match r.path with
-          | ["events"] | ["endless"] => some fun _ _ => .done Response.events
-          | ["large"] | ["texts"] | ["orphan"] => some fun _ _ => .done Response.stream
+          | ["orphan"] => some fun _ _ => .done Response.stream
           | ["called"] => some fun _ _ => .txn (.call true) fun o =>
             .done (.stream 200 [] [(renderResult o).body])
           | _ => none }] }).mount (U := Unit) {
@@ -53,24 +49,30 @@ def answering : Effect.Router CoreQ CoreCmd :=
         matchPath := fun _ => true
         match? := fun _ => some fun _ _ => .done (.response (.text "sunk\n")) }] }
 
-/-- What answers the pulls of the streams whose heads `answering` opened directly, and says that
-`endless` was pulled. -/
-def pulls (pulled : IO.Ref Bool) (head : Request) (_headId index : Nat) (_after : Option String) :
-    BaseIO (Option Response) := do
+/-- The streams a handler opens: their heads. -/
+def heads (r : Request) : Response :=
+  match r.path with
+  | ["events"] | ["endless"] => Response.events
+  | ["large"] | ["texts"] => Response.stream
+  | _ => .text "no\n" 404
+
+/-- What answers the pulls of the streams `heads` opened, and says that `endless` was pulled. -/
+def pulls (pulled : IO.Ref Bool) (head : Request) (index : Nat) (_after : Option String) :
+    BaseIO Response := do
   match head.path with
   | ["events"] =>
-    return some (if index < 3 then
+    return (if index < 3 then
       Sse.Event.response { data := toString head.arrived_ms, id := some (toString index) }
       else Response.finished)
-  | ["large"] => return some (if index < 8 then Response.part (large index) else Response.finished)
-  | ["texts"] => return some (if index < 1 then .text plain else Response.finished)
+  | ["large"] => return (if index < 8 then Response.part (large index) else Response.finished)
+  | ["texts"] => return (if index < 1 then .text plain else Response.finished)
   | ["endless"] =>
     pulled.set true
-    return some Response.nothing
-  | _ => return none
+    return Response.nothing
+  | _ => return Serving.unpulled
 
 def config : ServerConfig :=
-  { port := 0, cores := 1, streams := some streams, poll_ms := 20, piece_max := 8192 }
+  { port := 0, cores := 1, poll_ms := 20 }
 
 def text (r : Response) : String := (String.fromUTF8? r.body).getD ""
 
@@ -102,47 +104,110 @@ def raw (port : UInt16) (request : String) : Async ByteArray := do
   socket.close
   return got
 
+open Effect in
+/-- `queried` calls the store, then answers with a pulled stream: the store's answer, a part
+whose work waits off the core (`Hold.wait`), then `end`. -/
+def queried : Router CoreQ CoreCmd Hold :=
+  Router.empty.mount (U := Unit) {
+    endpoints := [
+      { name := "queried"
+        method := .get
+        policy := { csrf := false, securityHeaders := false }
+        matchPath := fun _ => true
+        match? := fun r =>
+          match r.path with
+          | ["queried"] => some fun _ _ => .txn (.call true) fun o =>
+            .done (.streamPull 200 [] {
+              State := Nat, init := 0
+              step := fun
+                | 0 => .yield (renderResult o).body 1
+                | 1 => .ext .wait fun () => .yield "end".toUTF8 2
+                | _ => .done })
+          | _ => none }] }
+
+/-- A route that asks the store before it opens a pulled stream is streamed in chunks, the part
+of it worked off the core is counted against `offload_max`, and the open stream in flight. -/
 def queriedThenStreamed : IO (List (String × Bool)) := do
   let held ← IO.Promise.new
   held.resolve ()
-  let server ← Http.serve (App.serveBackend answering (backend (← IO.mkRef []) held))
-    { config with streams := none }
-  stopOnThrow server do
-    let called ← Client.fetch server.port { method := .get, path := ["called"] }
+  let release ← IO.Promise.new
+  let opts : EffectOptions Hold := { runExt := fun | .wait => IO.wait release.result? *> pure () }
+  let server ← Http.serve (App.serveBackend queried (backend (← IO.mkRef []) held) opts)
+    { port := 0, cores := 1, poll_ms := 20, offload_max := 1 }
+  stopOnThrow server (release := release.resolve ()) do
+    let fetching ← IO.asTask (Client.fetch server.port { method := .get, path := ["queried"] })
+    let counted ← (Lanes.Testing.waitFor 30000 do
+      return (← server.offloading) == 1 && (← server.inFlight) ≥ 1).block
+    release.resolve ()
+    let got ← IO.ofExcept (← IO.wait fetching)
+    let drained ← (Lanes.Testing.waitFor 30000 do return (← server.inFlight) == 0).block
     server.stop.block
-    return [("cores stream: an endpoint that calls the store and then streams answers a request "
-      ++ "the server reads whole with the stream's body", called.status == 200 && text called == "7\n")]
+    return [
+      ("cores stream: a route that asks the store and then opens a pulled stream is streamed in "
+        ++ "chunks, whole requests' answers as those of requests that stream",
+        got.status == 200 && text got == "7\nend"
+          && got.headers.contains ("transfer-encoding", "chunked")),
+      ("cores stream: the work of a pull of a stream opened after a store call is counted against "
+        ++ "offload_max, and the open stream in flight until it ends", counted && drained)]
+
+/-- The bytes of a body, refused or not, are never read as a request of their own: a body within
+`maxBodyBytes` is taken by its length and the request after it answered, and one past it is
+refused `413` and the connection closed. -/
+def smuggled : IO (List (String × Bool)) := do
+  let server ← Http.serve (.respond fun r => .text ("/" ++ "/".intercalate r.path ++ "\n"))
+    { port := 0, cores := 1, maxBodyBytes := 64 }
+  stopOnThrow server do
+    let inner := "GET /secret HTTP/1.1\r\nHost: x\r\n\r\n"
+    let taken ← (Async.within 10000 (raw server.port
+      (s!"POST /sink HTTP/1.1\r\nHost: localhost\r\nContent-Length: {inner.utf8ByteSize}\r\n\r\n"
+        ++ inner ++ "GET /last HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"))).block
+    let body := String.join (List.replicate 30 inner)
+    let refused ← (Async.within 10000 (raw server.port
+      (s!"POST /sink HTTP/1.1\r\nHost: localhost\r\nContent-Length: {body.utf8ByteSize}\r\n\r\n"
+        ++ body))).block
+    server.stop.block
+    let read (got : Option ByteArray) : String := (got.bind (String.fromUTF8? ·)).getD ""
+    let count (got : String) : Nat := (got.splitOn "HTTP/1.1 ").length - 1
+    return [
+      ("cores stream: a body within the limit holding a request is taken by its length: the "
+        ++ "request after it is answered, and the one in it never",
+        count (read taken) == 2 && (read taken).contains "/sink\n" && (read taken).contains "/last\n"
+          && !(read taken).contains "/secret"),
+      ("cores stream: a body past the limit holding requests is refused 413 on a connection kept "
+        ++ "alive, which closes, and none of its requests is answered",
+        refused.isSome && count (read refused) == 1 && (read refused).startsWith "HTTP/1.1 413"
+          && !(read refused).contains "/secret")]
 
 def live : IO (List (String × Bool)) := do
   let calls ← IO.mkRef []
   let held ← IO.Promise.new
   held.resolve ()
   let pulled ← IO.mkRef false
-  let server ← Http.serve (App.serveBackend answering (backend calls held))
-    { config with onPull := some (pulls pulled) }
+  let routed ← Http.serve (App.serveBackend answering (backend calls held)) config
+  let server ← Http.serve (.respond heads (pulls pulled)) config
   let port := server.port
-  stopOnThrow server do
+  stopOnThrow routed <| stopOnThrow server do
     let before ← Clock.wallMs
     let events ← Client.events port { method := .get, path := ["events"] } (·.length ≥ 3)
     let after ← Clock.wallMs
     let download ← Client.fetch port { method := .get, path := ["large"] } { maxResponseBytes := 9000000 }
     let parts := (List.range 8).foldl (fun b i => b ++ large i) ByteArray.empty
     let slow ← (Async.within 20000 (slowly port (parts.size + 1000))).block
-    let called ← Client.fetch port { method := .get, path := ["called"] }
+    let called ← Client.fetch routed.port { method := .get, path := ["called"] }
     let texts ← Client.fetch port
       { method := .get, path := ["texts"], headers := [("accept-encoding", "gzip")] }
     let orphan ← (Async.within 10000
-      (raw port "GET /orphan HTTP/1.1\r\nHost: localhost\r\n\r\n")).block
-    -- Each `sink` is one request of its limit of three, however many pieces its body comes in.
+      (raw routed.port "GET /orphan HTTP/1.1\r\nHost: localhost\r\n\r\n")).block
     let sunk ← (List.range 3).mapM fun _ => (Async.within 10000
-      (raw port ("POST /sink HTTP/1.1\r\nHost: localhost\r\nContent-Length: 100000\r\n\r\n"
+      (raw routed.port ("POST /sink HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: 100000\r\n\r\n"
         ++ String.ofList (List.replicate 100000 'x')))).block
-    let limited ← Client.fetch port { method := .post, path := ["sink"] }
+    let limited ← Client.fetch routed.port { method := .post, path := ["sink"] }
     let open_ ← IO.asTask (Client.events port { method := .get, path := ["endless"] } (fun _ => false) 3000)
     let isOpen ← (Lanes.Testing.waitFor 30000 do return (← pulled.get)).block
     let asked ← IO.monoMsNow
     server.stop.block
     let stopped_ms := (← IO.monoMsNow) - asked
+    routed.stop.block
     discard <| IO.wait open_
     let times := events.filterMap (·.data.toNat?)
     let headOf (b : ByteArray) : String := ((String.fromUTF8? (b.extract 0 12)).getD "")
@@ -170,10 +235,9 @@ def live : IO (List (String × Bool)) := do
         match orphan with
         | some got => headOf got == "HTTP/1.1 200" && (got.extract (got.size - 5) got.size) != "0\r\n\r\n".toUTF8
         | none => false),
-      ("cores stream: a body no one takes is refused after its head is answered, and its pieces "
-        ++ "are no requests of the route's rate limit",
+      ("cores stream: a body is read whole, and each request is one of the route's rate limit",
         sunk.all (fun got => got.any (headOf · == "HTTP/1.1 200")) && limited.status == 429),
       ("cores stream: stop ends a stream of events that is open", isOpen && stopped_ms < 3000) ]
-      ++ (← queriedThenStreamed)
+      ++ (← queriedThenStreamed) ++ (← smuggled)
 
 end LanesTests.CoresStream

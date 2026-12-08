@@ -47,12 +47,12 @@ theorem addStars_keeps : addStars.Keeps Before After := by
   rw [List.getElem?_append_right (by omega), hl]
   rfl
 
-def before : Clause Db := { name := "every note has two columns", holds := Before }
-def after : Clause Db := { name := "every note has three columns, and stars of 0", holds := After }
+def before : Db.Invariant Db := { name := "every note has two columns", holds := Before }
+def after : Db.Invariant Db := { name := "every note has three columns, and stars of 0", holds := After }
 
-def aNote : Clause Db := { name := "a note is kept", holds := fun db => (db.rows "notes").length ≥ 1 }
+def aNote : Db.Invariant Db := { name := "a note is kept", holds := fun db => (db.rows "notes").length ≥ 1 }
 
-def problem (m : Db.Migration) (reaches : List (Clause Db) := [aNote]) : Migration.Problem :=
+def problem (m : Db.Migration) (reaches : List (Db.Invariant Db) := [aNote]) : Migration.Problem :=
   .of m [before] [after] [notesV1] (reaches := reaches)
 
 def kept : Report := (problem addStars).run
@@ -75,7 +75,7 @@ def unreached : Report :=
 /-- Notes whose bodies are unique: an index, and nothing else, added. -/
 def notesUnique : Table := { notesV1 with indexes := [{ name := "by_body", columns := [1], unique := true }] }
 
-def uniqueBodies : Clause Db where
+def uniqueBodies : Db.Invariant Db where
   name := "no two notes have one body"
   holds db := ((db.rows "notes").map (·[1]?)).eraseDups.length == (db.rows "notes").length
 

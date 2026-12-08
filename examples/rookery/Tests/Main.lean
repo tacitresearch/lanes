@@ -91,12 +91,8 @@ def findProblem : Find.Typed.Problem RookeryDb Asked Unit RookeryError :=
       "web.post", "web.delete", "web.follow", "web.unfollow", "web.timeline",
       "api.post", "api.delete", "api.follow", "api.unfollow", "api.timeline" ]
   { handler := fun _ i => asks[i].2.2
-    clauses :=
-      [ { name := "no window holds more than maxPerWindow posts", holds := WindowsWithin cfg },
-        { name := "no account has more than maxFailures failed log-ins", holds := FailuresBounded cfg },
-        { name := "every post's author exists in members", holds := PostsForeignKey },
-        { name := "both endpoints of every follow exist in members", holds := FollowsForeignKey },
-        { name := "every remembered API key is its member's last", holds := fun db => lastKey db = true } ]
+    invariants := invariants cfg ++
+      [{ name := "every remembered API key is its member's last", holds := fun db => lastKey db = true }]
     dbs
     requests := List.finRange asks.length
     moments := [{ now_ms := 0, seed := 0 }]

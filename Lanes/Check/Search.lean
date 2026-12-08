@@ -7,6 +7,7 @@ module
 public import Std.Data.HashMap
 public import Std.Data.HashSet
 public import Lanes.Model.Spec
+public import Lanes.Db.Invariant
 
 /-!
 # Explicit-state search
@@ -74,6 +75,15 @@ def holds : Property S → S → Bool
   | .always _ p | .sometimes _ p => p
 
 end Property
+
+/-- The invariant of what `db` reads of each state, as an `always` property. -/
+def _root_.Lanes.Db.Invariant.always {S T : Type} (inv : Db.Invariant S) (db : T → S) : Property T :=
+  .always inv.name fun t => decide (inv.holds (db t))
+
+/-- The property the invariant makes decides the invariant. -/
+theorem _root_.Lanes.Db.Invariant.always_holds {S T : Type} (inv : Db.Invariant S) (db : T → S) (t : T) :
+    (inv.always db).holds t = true ↔ inv.holds (db t) := by
+  simp [Db.Invariant.always, Property.holds]
 
 /-- The bounds and switches of a search. By default it explores up to ten million states, to
 any depth, and does not report deadlocks. -/

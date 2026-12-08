@@ -95,7 +95,7 @@ theorem flushSlots_spec : ∀ (n : Nat) (slots : List Slot),
       ∧ (flushSlots n slots).2.2.length ≤ slots.length
       ∧ ∀ a ∈ (flushSlots n slots).1, ∃ s b, a = .write s b
   | n, [] => by simp [flushSlots]
-  | n, .asked _ _ :: rest => by simp [flushSlots]
+  | n, .asked .. :: rest => by simp [flushSlots]
   | n, .opened .. :: rest => by simp [flushSlots]
   | n, .stream _ :: rest => by simp [flushSlots]
   | n, .ready bytes :: rest => by
@@ -134,7 +134,8 @@ theorem take_of
       c.slots.length < cfg.inflight_max →
       Request.read cfg.limits c.buffer c.pos = .done incoming stop →
       P c { c with pos := stop, need := 0, seen := .head {}
-                   slots := c.slots ++ [.asked incoming.headOnly incoming.close]
+                   slots := c.slots ++ [.asked { incoming.request with body := .empty }
+                     incoming.headOnly incoming.close]
                    reading := !incoming.close, continued := false, stage := .idle, since_ms := now }
         [.submit (next c) incoming.request])
     (hbegin : ∀ c head start, c.closed = false → c.reading = true →
@@ -1032,22 +1033,36 @@ theorem wantsInput_watching {c : Conn} (hc : c.closed = false) (hw : watching c 
 /-- An answer to a request that is not waiting, because it was answered already, never asked
 or written, changes nothing. -/
 theorem answer_ignored {seq : Nat} {c : Conn}
-    (h : c.written ≤ seq → ∀ headOnly close, c.slots[seq - c.written]? ≠ some (.asked headOnly close))
+    (h : c.written ≤ seq → ∀ head headOnly close,
+      c.slots[seq - c.written]? ≠ some (.asked head headOnly close))
     (r : Response) : answer seq r c = c := by
   unfold answer
   split
   · rename_i hw
     split
-    · rename_i headOnly close e
-      exact absurd e (h hw headOnly close)
+    · rename_i head headOnly close e
+      exact absurd e (h hw head headOnly close)
     all_goals rfl
   · rfl
 
-/-- The answer to a request that is waiting is what will be written for it, as it asked. -/
-theorem answer_waiting {seq : Nat} {c : Conn} {headOnly close : Bool} (hw : c.written ≤ seq)
-    (h : c.slots[seq - c.written]? = some (.asked headOnly close)) (r : Response) :
+/-- The answer to a request that is waiting, if it opens no stream, is what will be written for
+it, as it asked. -/
+theorem answer_waiting {seq : Nat} {c : Conn} {head : Request} {headOnly close : Bool}
+    (hw : c.written ≤ seq) (h : c.slots[seq - c.written]? = some (.asked head headOnly close))
+    {r : Response} (hm : Stream.mode? r = none) :
     (answer seq r c).slots = c.slots.set (seq - c.written) (.ready (encode headOnly close r c.date)) := by
-  simp [answer, hw, h]
+  cases hend : c.ending <;> simp [answer, opening, hw, h, hm, hend, Slot.stop]
+
+/-- The answer to a request handed on whole that opens a stream makes its slot a stream whose
+head is to be written first, as the answer to a request that streams does (`respond_opens`). -/
+theorem answer_opens {seq : Nat} {c : Conn} {head : Request} {close : Bool}
+    (hw : c.written ≤ seq) (h : c.slots[seq - c.written]? = some (.asked head false close))
+    {r : Response} {mode : Stream.Mode} (hm : Stream.mode? r = some mode)
+    (hs : streamable close r = true) (hend : c.ending = false) :
+    (answer seq r c).slots = c.slots.set (seq - c.written)
+      (.stream { head, events := mode == .events, close, pending := streamHead close r c.date
+                 after := head.header? "last-event-id" }) := by
+  simp [answer, opening, hw, h, hm, hs, hend]
 
 /-! What is handed on is what the reader reads -/
 
@@ -1634,7 +1649,7 @@ theorem respond_opens {seq : Nat} {c : Conn} {head : Request} {close : Bool}
     (respond seq r c).slots = c.slots.set (seq - c.written)
       (.stream { head, events := mode == .events, close, pending := streamHead close r c.date
                  after := head.header? "last-event-id" }) := by
-  simp [respond, hw, h, hm, hs, hend]
+  simp [respond, opening, hw, h, hm, hs, hend]
 
 theorem respond_closed (seq : Nat) (r : Response) (c : Conn) :
     (respond seq r c).closed = c.closed := by
@@ -1663,7 +1678,7 @@ theorem respond_opens_ending {seq : Nat} {c : Conn} {head : Request} {close : Bo
       (.stream { head, events := mode == .events, close, pending := streamHead close r c.date
                  after := head.header? "last-event-id"
                  state := if mode == .events then .ended else .cut }) := by
-  simp [respond, hw, h, hm, hs, hend, Slot.stop]
+  simp [respond, opening, hw, h, hm, hs, hend, Slot.stop]
 
 /-- An answer to a request that is not waiting as one that streams changes nothing. -/
 theorem respond_ignored {seq : Nat} {c : Conn}

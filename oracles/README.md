@@ -119,11 +119,12 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Web/Http/Conn.lean` | | A connection's decisions, proved (`Lanes/Web/Http/ConnSound.lean`); its bytes are `Wire`'s and `ReadRequest`'s |
 | `Lanes/Web/Http/Cookie.lean` | `oracles/go/cookie` | A `Cookie` header against `http.ParseCookie`, and the `Set-Cookie` header it writes as `http.ParseSetCookie` reads it (`LanesTests/Oracle/Cookie.lean`); also proved to read back what it writes (`Lanes/Web/Http/CookieSound.lean`). Known: Go refuses a whole `Cookie` header for one piece RFC 6265 4.2.1 does not allow (no `=`, an empty piece, a name that is not a token, a value outside cookie-octet), where ours drops a piece with no `=` or no name and keeps the others as written; Go leaves a `Max-Age` past 2^63 - 1 unparsed |
 | `Lanes/Web/Http/Cors.lean` | | Pure CORS policy and preflight decisions over `Http.Basic`, not a format of its own; proved (`Lanes/Web/Http/CorsSound.lean`) and tested (`LanesTests/Router.lean`) |
-| `Lanes/Web/Http/Router.lean` | | Umbrella of the four `Lanes/Web/Http/Router/` modules below, not a format |
+| `Lanes/Web/Http/Router.lean` | | Umbrella of the four `Lanes/Web/Http/Router/` modules below but `Serving`, not a format |
 | `Lanes/Web/Http/Router/Effect.lean` | | Route programs (`RouteProgram`) and their terminal results, not a format: proved (`Lanes/Web/Http/RouterSound.lean`) and tested (`LanesTests/Router.lean`) |
 | `Lanes/Web/Http/Router/Policy.lean` | | Per-route auth, CSRF, AuthZ, body-limit, and rate-limit policy (`guard`), not a format: proved (`Lanes/Web/Http/RouterSound.lean`) and tested (`LanesTests/Router.lean`) |
 | `Lanes/Web/Http/Router/Endpoint.lean` | | Mounted sub-routers with per-mount auth/DB revocation/AuthZ/CORS/rate-limiting and the unified `Router`, not a format: proved (`Lanes/Web/Http/RouterSound.lean`) and tested (`LanesTests/Router.lean`) |
 | `Lanes/Web/Http/Router/Loopback.lean` | | Deterministic loopback interpreter of routes, not a format: tested (`LanesTests/Router.lean`) |
+| `Lanes/Web/Http/Router/Serving.lean` | | What one core decides for its requests, programs and streams (`Serving.step`), not a format: proved (`Lanes/Web/Http/Router/ServingSound.lean`) and tested (`LanesTests/CoresStream.lean`, `LanesTests/CoresOffload.lean`, `LanesTests/CoresLive.lean`) |
 | `Lanes/Web/Http/Flash.lean` | | Signed-cookie flash messages over `Auth.Token` and `Base64`, not a wire protocol of its own; proved (`Flash.decode_encode`, `Flash.decode_encode_expired`) and tested (`LanesTests/Router.lean`) |
 | `Lanes/Web/Http/Gate.lean` | | Decisions, not a format |
 | `Lanes/Web/Http/Grammar.lean` | | RFC 9110's tokens and field values, used by the reader and the writer |

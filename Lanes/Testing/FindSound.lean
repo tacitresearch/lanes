@@ -18,7 +18,7 @@ namespace Typed
 
 /-- **A typed counterexample is a real one**: the `DbM` handler does not preserve the invariant. -/
 theorem Counterexample.refutes {S E Q A : Type} [Lanes.Db.Tables S] {h : Moment → Q → DbM .write S E A}
-    {cs : List (Clause S)} (e : Counterexample h cs) :
+    {cs : List (Db.Invariant S)} (e : Counterexample h cs) :
     ¬ ∀ m q db ids i a db' i', All cs db → (h m q).run m ids i db = .ok (a, db', i') → All cs db' :=
   fun hp => e.breaks (hp e.moment e.request e.before (idStream e.ids) 0 e.answer e.after e.nextId e.holds e.runs)
 
@@ -44,10 +44,10 @@ private theorem over_leaf {q : Q} {m : Moment} {ids : List Int64} {db : S} {t : 
   · exact Bool.eq_false_iff.mpr h1
 
 private theorem leaf_keeps {q : Q} {m : Moment} {ids : List Int64} {db : S} {t : p.Found}
-    (h : (p.leaf q m ids db t).over = false) (hpre : All p.clauses db)
+    (h : (p.leaf q m ids db t).over = false) (hpre : All p.invariants db)
     {a : A} {db' : S} {n' : Nat}
     (hrun : (p.handler m q).run m (idStream ids) 0 db = .ok (a, db', n')) :
-    All p.clauses db' := by
+    All p.invariants db' := by
   unfold leaf at h
   have ht : t.over = false := over_leaf p h
   simp only [ht, Bool.false_eq_true, ↓reduceIte] at h
@@ -83,9 +83,9 @@ candidate database, request, moment, and id stream tried keeps the invariant. -/
 theorem search_none (hfound : p.search.found = none) (hstop : p.search.stopped = false)
     {db : S} (hdb : db ∈ p.dbs) {q : Q} (hq : q ∈ p.requests)
     {m : Moment} (hm : m ∈ p.moments) {ids : List Int64} (hids : ids ∈ p.idStreams)
-    (hpre : All p.clauses db) {a : A} {db' : S} {n' : Nat}
+    (hpre : All p.invariants db) {a : A} {db' : S} {n' : Nat}
     (hrun : (p.handler m q).run m (idStream ids) 0 db = .ok (a, db', n')) :
-    All p.clauses db' := by
+    All p.invariants db' := by
   have h : p.search.over = false := by simp [Tally.over, hfound, hstop]
   have h1 : ∀ q m db t, (p.idStreams.foldl (init := t) fun t ids => p.leaf q m ids db t).over = false →
       t.over = false ∧ ∀ ids ∈ p.idStreams, ∃ t', (p.leaf q m ids db t').over = false :=
@@ -102,7 +102,7 @@ theorem search_none (hfound : p.search.found = none) (hstop : p.search.stopped =
         (p.moments.foldl (init := t') fun t m =>
           p.idStreams.foldl (init := t) fun t ids => p.leaf q m ids db t).over = false :=
     fun db t h => foldl_over (fun t q hq => (h2 q db t hq).1) h
-  have hstep : ∀ t db, (if t.over || !decide (All p.clauses db) then t else
+  have hstep : ∀ t db, (if t.over || !decide (All p.invariants db) then t else
       p.requests.foldl (init := t) fun t q =>
         p.moments.foldl (init := t) fun t m =>
           p.idStreams.foldl (init := t) fun t ids => p.leaf q m ids db t).over = false →
@@ -113,7 +113,7 @@ theorem search_none (hfound : p.search.found = none) (hstop : p.search.stopped =
     · exact (h3 db t h).1
   obtain ⟨-, hdbs⟩ := foldl_over hstep h
   obtain ⟨t0, ht0⟩ := hdbs db hdb
-  have hdec : decide (All p.clauses db) = true := decide_eq_true hpre
+  have hdec : decide (All p.invariants db) = true := decide_eq_true hpre
   have ht0over : t0.over = false := hstep t0 db ht0
   simp only [ht0over, hdec, Bool.not_true, Bool.or_false, Bool.false_eq_true, ↓reduceIte] at ht0
   obtain ⟨t1, ht1⟩ := (h3 db t0 ht0).2 q hq

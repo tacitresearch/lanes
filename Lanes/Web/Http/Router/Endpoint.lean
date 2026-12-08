@@ -330,7 +330,7 @@ structure Router (Q : Type → Type u) (Cmd : Type → Type v)
 namespace Router
 
 /-- Shared request normalization run once at the boundary by BOTH `Loopback` and production
-`Cores.Dispatch.prepare`: lowercases header names, runs single-pass `parseMultipart`, and resolves
+`App.serveBackend`: lowercases header names, runs single-pass `parseMultipart`, and resolves
 plain HTML form `_method` overrides (`PUT`/`PATCH`/`DELETE` on `POST`). -/
 def prepareRequest (req : Request) : Request :=
   let req : Request := { req with headers := req.headers.map fun (k, v) => (k.toLower, v) }

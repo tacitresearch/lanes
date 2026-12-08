@@ -5,30 +5,24 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Testing.Run
+public import Lanes.Db.Invariant
 public import Lanes.Data.Sample
 public import Std.Data.HashSet
 
-/-! An invariant as named clauses, and what a search for a step that breaks it says: a counterexample, none within its bounds, or a bound hit. -/
+/-! An invariant as a list of `Db.Invariant`s, and what a search for a step that breaks it says: a counterexample, none within its bounds, or a bound hit. -/
 
 @[expose] public section
 
 namespace Lanes.Find
 
-structure Clause (S : Type) where
-  name : String
-  holds : S → Prop
-  [dec : DecidablePred holds]
+/-- Every invariant of the list holds. -/
+def All {S : Type} (cs : List (Db.Invariant S)) (s : S) : Prop := ∀ c ∈ cs, c.holds s
 
-attribute [instance] Clause.dec
-
-/-- The invariant the clauses are of. -/
-def All {S : Type} (cs : List (Clause S)) (s : S) : Prop := ∀ c ∈ cs, c.holds s
-
-instance {S : Type} (cs : List (Clause S)) : DecidablePred (All cs) :=
+instance {S : Type} (cs : List (Db.Invariant S)) : DecidablePred (All cs) :=
   fun s => inferInstanceAs (Decidable (∀ c ∈ cs, c.holds s))
 
-/-- The names of the clauses that fail. -/
-def broken {S : Type} (cs : List (Clause S)) (s : S) : List String :=
+/-- The names of the invariants that fail. -/
+def broken {S : Type} (cs : List (Db.Invariant S)) (s : S) : List String :=
   (cs.filter fun c => decide ¬ c.holds s).map (·.name)
 
 /-- The steps of one kind tried from a state in which the invariant held, those that happened (a

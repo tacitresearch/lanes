@@ -11,6 +11,11 @@ instance : apiKeysCodec.payload.Lawful := by unfold apiKeysCodec; infer_instance
 
 variable (config : Config)
 
+/-- The checks test `Valid` part by part: it holds exactly when each of `invariants` does. -/
+theorem valid_iff_invariants (db : RookeryDb) :
+    Valid config db ↔ ∀ i ∈ invariants config, i.holds db := by
+  simp [invariants, Valid, Bounded, and_assoc]
+
 /-! ## Per-account isolation and inductive step predicate -/
 
 /-- Every row not belonging to account `n` in the six per-account tables is identical between `db`

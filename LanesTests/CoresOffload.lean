@@ -5,41 +5,63 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import LanesTests.CoresLive
 
 /-!
-`Http.Cores.serveDispatch` with `arrive`, work a request needs in IO before it enters, which runs off its
-core's thread: a call that blocks while the core answers other requests, the bound on calls
-across the cores, work that answers the request itself or throws, a result that wakes its core,
-a call past its deadline, a stop with a call in flight, and calls that wait for the one offload
-thread there is.
+A route whose program first hands work off its core: work that blocks while the core answers other
+requests, the bound on calls across the cores, work that answers the request itself or throws, a
+result that wakes its core, a call past its deadline, a stop with a call in flight, and calls that
+wait for the one offload thread there is.
 -/
 
 namespace LanesTests.CoresOffload
 
 open Lanes Lanes.Http LanesTests.CoresLive
 
-/-- `slow` waits for `held` and enters as `abort`; `refuse` is answered `403` by its work;
-`throw` throws; `wait` waits for `gate`; any other request enters as it came. `started` counts
-the calls of `slow` and `wait`. -/
-def arrive (held : IO.Promise Unit) (started : IO.Ref Nat) (gate : IO.Promise Unit)
-    (request : Request) : IO (Except Response Request) := do
-  match request.path with
-  | ["wait"] =>
+/-- What a route's work off the core made of its request: the call to the store it makes, or the
+answer. -/
+inductive Arrival where
+  | call (commit : Q)
+  | answer (response : Response)
+
+inductive Arrive : Type → Type where
+  | arrive (path : List String) : Arrive Arrival
+
+open Effect in
+/-- Every route first hands its path off the core, then makes the call or gives the answer. -/
+def arriving : Router CoreQ CoreCmd Arrive :=
+  Router.empty.mount (U := Unit) {
+    endpoints := [
+      { name := "arrive"
+        method := .get
+        policy := { csrf := false, securityHeaders := false }
+        matchPath := fun _ => true
+        match? := fun r => some fun _ _ => .offload (.ext (.arrive r.path)) fun
+          | .answer response => .done (.response response)
+          | .call commit => .txn (.call commit) fun o => .done (.response (renderResult o)) }] }
+
+/-- `slow` waits for `held` and calls as `abort`; `refuse` is answered `403` by its work;
+`throw` throws; `wait` waits for `gate`; any other request calls as `commit` or `abort`.
+`started` counts the calls of `slow` and `wait`. -/
+def arrive (held : IO.Promise Unit) (started : IO.Ref Nat) (gate : IO.Promise Unit) :
+    {β : Type} → Arrive β → IO β
+  | _, .arrive ["wait"] => do
     started.modify (· + 1)
     discard <| IO.wait gate.result?
-    return .ok { request with path := ["abort"] }
-  | ["slow"] =>
+    return .call false
+  | _, .arrive ["slow"] => do
     started.modify (· + 1)
     discard <| IO.wait held.result?
-    return .ok { request with path := ["abort"] }
-  | ["refuse"] => return .error (.text "no\n" 403)
-  | ["throw"] => throw (IO.userError "the work failed")
-  | _ => return .ok request
+    return .call false
+  | _, .arrive ["refuse"] => return .answer (.text "no\n" 403)
+  | _, .arrive ["throw"] => throw (IO.userError "the work failed")
+  | _, .arrive path => return .call (path == ["commit"])
 
 def serve (held : IO.Promise Unit) (started : IO.Ref Nat) (offload_max : Nat)
     (tick_ms : Nat := 25) (cores : Nat := 1) (requestTimeout_ms : Nat := 5000)
     (calls : Option (IO.Ref (List Q)) := none) (offloadThreads : Nat := 8)
     (gate : Option (IO.Promise Unit) := none) : IO Running := do
-  Http.serve (App.serveBackend router (backend (← calls.getDM (IO.mkRef [])) (← IO.Promise.new)))
-      { port := 0, cores, offload_max, offloadThreads, tick_ms, gate := { requestTimeout_ms }, arrive := some (arrive held started (← gate.getDM IO.Promise.new)) }
+  let gate ← gate.getDM IO.Promise.new
+  Http.serve (App.serveBackend arriving (backend (← calls.getDM (IO.mkRef [])) (← IO.Promise.new))
+      { runExt := arrive held started gate })
+    { port := 0, cores, offload_max, offloadThreads, tick_ms, gate := { requestTimeout_ms } }
 
 def untilStarted (started : IO.Ref Nat) (n : Nat) : IO Bool := do
   for _ in [0:500] do
@@ -55,8 +77,8 @@ def says (r : Except IO.Error Response) (status : Nat) (body : String) : Bool :=
   | .ok r => r.status == status && (String.fromUTF8? r.body).getD "" == body
   | .error _ => false
 
-/-- Every request's `arrive` runs off the core, so each holds one of the 3 calls of
-`offload_max` while its work runs. -/
+/-- Every request's work runs off the core, so each holds one of the 3 calls of `offload_max`
+while its work runs. -/
 def blocking : IO (List (String × Bool)) := do
   let held ← IO.Promise.new
   let started ← IO.mkRef 0
@@ -83,11 +105,11 @@ def blocking : IO (List (String × Bool)) := do
         both && says meanwhile 504 "unknown\n"),
       ("offload: a request past offload_max calls running is answered 503 before its work begins",
         all && says past 503 "the system is busy\n"),
-      ("offload: a blocked call's request enters as its work made it, once its work is done",
+      ("offload: a blocked call's request goes on as its work made it, once its work is done",
         says first 504 "unknown\n" && says second 504 "unknown\n" && says third 504 "unknown\n"
           && says after 504 "unknown\n"),
       ("offload: work that answers the request itself is that answer, and work that throws is 500",
-        says refused 403 "no\n" && says thrown 500 "the request could not be prepared\n") ]
+        says refused 403 "no\n" && says thrown 500 "internal error\n") ]
 
 /-- A stop with a call in flight: the request is answered `503` at once, and the stop returns
 while the work still runs. -/

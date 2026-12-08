@@ -4,7 +4,8 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Lanes.Check.Search
+public import Lanes.Check.Dst
+public import Lanes.Check.Lasso
 public import Lanes.Lib.Encoding.Json.Printer
 
 /-!
@@ -99,6 +100,15 @@ def tests (results : List (String × Bool)) (kind : Kind := .test) : List Result
 is what to print, usually the report rendered. -/
 def check {S L : Type} (name : String) (r : Check.Report S L) (detail : String := "") : Result :=
   { name, kind := .check, status := Status.ofVerdict r.verdict, detail }
+
+/-- A liveness check (`Check.live`), by its report, as `check` takes a search's. -/
+def live {S L : Type} (name : String) (r : Check.LiveReport S L) (detail : String := "") : Result :=
+  { name, kind := .check, status := Status.ofVerdict r.verdict, detail }
+
+/-- Simulated runs (`Check.dstWithRole`): passed when no property failed and every `sometimes`
+one was reached. Runs explore no instance whole, so a pass is not `bounded`. -/
+def dst {S L : Type} (name : String) (r : Check.DstReport S L) (detail : String := "") : Result :=
+  ofBool .check name r.ok detail
 
 /-- A test that did not run for want of `need`: skipped, or failed when it is required. -/
 def skipped (required : List Need) (name : String) (need : Need) : Result :=

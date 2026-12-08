@@ -30,10 +30,10 @@ def forumDbs (maxStories maxVotes : Nat) : List ForumDb :=
 def sampleRequests : List Request :=
   [.submit, .vote 0 "a", .vote 1 "a", .remove 0, .remove 1, .front]
 
-def problem (f : Faults) (cs : List (Clause ForumDb)) (maxStories : Nat := 2) (maxVotes : Nat := 2)
+def problem (f : Faults) (cs : List (Db.Invariant ForumDb)) (maxStories : Nat := 2) (maxVotes : Nat := 2)
     (work_max : Nat := 20000) : Find.Typed.Problem ForumDb Request Answer where
   handler := handler f
-  clauses := cs
+  invariants := cs
   dbs := forumDbs maxStories maxVotes
   requests := sampleRequests
   kinds := ["submit", "vote", "remove", "front"]

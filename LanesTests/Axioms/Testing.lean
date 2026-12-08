@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes.Testing.FindSound
 import Lanes.Testing.FindMigrationSound
+import Lanes.Testing.Route
 import Lanes.Testing.Run
 
 /-! The axiom gate (see `LanesTests/Axioms.lean`) for the theorems of `Lanes/Testing/`. -/
@@ -31,3 +32,7 @@ import Lanes.Testing.Run
 
 /-- info: 'Lanes.Testing.exitCode_eq_two_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Testing.exitCode_eq_two_iff
+
+-- Lanes.Testing.Route
+/-- info: 'Lanes.Http.TypedRoute.match?_request' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.TypedRoute.match?_request

@@ -12,7 +12,7 @@ public import Lanes.Web.IO.Cores.Offload
 
 /-!
 Mutable runtime state shared across cores and the acceptor (`Feed`, `Shared`, `count`). Pure
-interface types (`Running`, `ConnHandle`, `Place`, `Dispatch`, `Behind`) live
+interface types (`Running`, `ConnHandle`, `Place`, `Served`) live
 in `Lanes/Web/CoresTypes.lean` and are re-exported here.
 -/
 

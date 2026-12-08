@@ -850,7 +850,6 @@ Lanes.Http.quoted
 Lanes.Http.quotedGo
 Lanes.Http.readFrom
 Lanes.Http.readHeadFrom
-Lanes.Http.serveDispatch
 Lanes.Http.sizeLineEnd
 Lanes.Http.skip
 Lanes.Http.splitLines

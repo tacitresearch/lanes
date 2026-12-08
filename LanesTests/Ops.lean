@@ -353,16 +353,20 @@ def refusedTest : Async (List (String × Bool)) := do
       refused && valueOf page "lanes_http_connections_refused_total" == some (1 + more)) ]
 
 /-- The same requests, with all of it off and with all of it on and probed between them: the
-same requests are handed on past the operators' front, as `arrive` sees them, but for when they
-arrived; the operators' own are answered before it. -/
+same requests are handed on past the operators' front, as the core's gate admits them, but for
+when they arrived; the operators' own are answered before it. -/
 def inputsTest : Async (List (String × Bool)) := do
   let run := fun (ops : OpsConfig) (probe : Bool) => do
     let seen ← IO.mkRef (#[] : Array Request)
-    let arrive : Request → IO (Except Response Request) := fun r => do
-      seen.modify (·.push { r with arrived_ms := 0 })
-      return .ok r
-    let server ← Http.serve (.respond fun r => if r.path == ["bad"] then .text "bad\n" 400 else .text "ok")
-        { port := 0, ops, arrive := some arrive }
+    let handle (r : Request) : Response := if r.path == ["bad"] then .text "bad\n" 400 else .text "ok"
+    let app : Http.App := { start := fun _ _ => return { core := fun place => return {
+      enter := fun id r => do
+        seen.modify (·.push { r with arrived_ms := 0 })
+        place.answer (id, handle r)
+      pull := fun _ _ _ _ => pure Serving.unpulled
+      closed := fun _ => pure (), cancel := fun _ => pure ()
+      ready := fun _ _ => pure (), tick := pure (), wakeAt := pure none, stop := pure () } } }
+    let server ← Http.serve app { port := 0, ops }
     let port := server.port
     let mut page := ""
     for path in ["/a", "/b?q=1", "/bad", "/c", "/"] do

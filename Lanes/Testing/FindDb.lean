@@ -110,7 +110,7 @@ def idStream (ids : List Int64) : Nat → Int64 :=
 /-- A concrete typed database satisfying `cs` on which a `DbM .write` handler commits a post-state
 violating `cs`. -/
 structure Counterexample {S E Q A : Type} [Lanes.Db.Tables S] (h : Moment → Q → DbM .write S E A)
-    (cs : List (Clause S)) where
+    (cs : List (Db.Invariant S)) where
   before : S
   moment : Moment
   ids : List Int64
@@ -146,7 +146,7 @@ def sampleMoments (now_ms : List Nat := [0, 1]) (seeds : List UInt64 := [0, 1]) 
 /-- A counterexample search for a typed `DbM .write` handler over concrete `TableMap`-based state `S`. -/
 structure Problem (S Q A : Type) [Lanes.Db.Tables S] (E : Type := String) where
   handler : Moment → Q → DbM .write S E A
-  clauses : List (Clause S)
+  invariants : List (Db.Invariant S)
   dbs : List S
   requests : List Q
   moments : List Moment := sampleMoments
@@ -161,7 +161,7 @@ namespace Problem
 
 variable {S Q A E : Type} [Lanes.Db.Tables S] (p : Problem S Q A E)
 
-abbrev Found := Tally (Counterexample p.handler p.clauses)
+abbrev Found := Tally (Counterexample p.handler p.invariants)
 
 def leaf [BEq S] (q : Q) (m : Moment) (ids : List Int64) (db : S) (t : p.Found) : p.Found :=
   if t.over then t
@@ -170,12 +170,12 @@ def leaf [BEq S] (q : Q) (m : Moment) (ids : List Int64) (db : S) (t : p.Found) 
     if t.over then t
     else
       let t := { t with states := t.states + 1 }
-      if holds : All p.clauses db then
+      if holds : All p.invariants db then
         let t := { t with satisfied := t.satisfied + 1 }
         match runs : (p.handler m q).run m (idStream ids) 0 db with
         | .ok (answer, after, nextId) =>
           let t := t.count (p.kind q) true (db != after)
-          if breaks : All p.clauses after then t
+          if breaks : All p.invariants after then t
           else { t with found := some ⟨db, m, ids, q, answer, after, nextId, holds, runs, breaks⟩ }
         | .error _ => t.count (p.kind q) false false
       else t
@@ -185,19 +185,19 @@ def counts : List Count :=
 
 def search [BEq S] : p.Found :=
   p.dbs.foldl (init := { kinds := p.counts }) fun t db =>
-    if t.over || !(decide (All p.clauses db)) then t
+    if t.over || !(decide (All p.invariants db)) then t
     else
       p.requests.foldl (init := t) fun t q =>
         p.moments.foldl (init := t) fun t m =>
           p.idStreams.foldl (init := t) fun t ids =>
             p.leaf q m ids db t
 
-def shown [Repr Q] (e : Counterexample p.handler p.clauses) : Shown where
+def shown [Repr Q] (e : Counterexample p.handler p.invariants) : Shown where
   before := p.showState e.before
   step := s!"{brief e.request}, at {e.moment.now_ms} ms, seed {e.moment.seed}, ids {e.ids}"
   ops := []
   after := p.showState e.after
-  broken := broken p.clauses e.after
+  broken := broken p.invariants e.after
 
 def run [BEq S] [Repr Q] : Report :=
   p.search.report p.shown

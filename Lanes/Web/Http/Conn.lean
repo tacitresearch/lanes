@@ -24,8 +24,9 @@ request costs the connection's steps time linear in its bytes however it is cut;
 loop does at each read is not counted.
 
 A request that streams (`Config.streams`) is handed on by its head; its body follows in pieces,
-one with the system at a time, and the system's answer may open a response whose parts the
-connection asks for one at a time, once what it wrote before has been sent (`Lanes.Web.Http.Stream`).
+one with the system at a time. The system's answer to any request, whole or handed on by its head,
+may open a response whose parts the connection asks for one at a time, once what it wrote before
+has been sent (`Lanes.Web.Http.Stream`).
 
 What it writes carries a `Date` header (RFC 9110, 6.6.1) when the loop has told it the date
 (`Conn.date`), unless the system's response has one. A request it refuses itself, as the reader
@@ -108,8 +109,9 @@ structure Outflow where
   deriving DecidableEq, Repr, Hashable
 
 inductive Slot where
-  /-- Handed to the system, which has not answered yet. -/
-  | asked (headOnly close : Bool)
+  /-- Handed to the system whole, which has not answered yet; `head` is the request with its body
+  left out, which each pull of a streamed answer repeats. -/
+  | asked (head : Request) (headOnly close : Bool)
   | ready (bytes : ByteArray)
   /-- A request that streams, handed to the system, which has not answered yet. -/
   | opened (head : Request) (headOnly close : Bool)
@@ -426,7 +428,8 @@ def take (now_ms : Nat) : Nat → Conn → Conn × List Action
       | .done incoming stop =>
         let (c', actions) := take now_ms fuel
           { c with pos := stop, need := 0, seen := .head {}
-                   slots := c.slots ++ [.asked incoming.headOnly incoming.close]
+                   slots := c.slots ++ [.asked { incoming.request with body := .empty }
+                     incoming.headOnly incoming.close]
                    reading := !incoming.close, continued := false, stage := .idle, since_ms := now_ms }
         (c', .submit (next c) incoming.request :: actions)
 
@@ -564,20 +567,25 @@ def Slot.stop : Slot → Slot
     .stream (if o.state == .going then { o with state := if o.events then .ended else .cut } else o)
   | s => s
 
-/-- The system's answer to a request that streams: a streamed response if it opens one, else a
-response as any other; after `quiet`, a stream ends as it opens, as `quiet` ends those open. -/
+/-- The slot of a request, `head` with its body left out, that the system answered with `r`: a
+streamed response if `r` opens one, else `r` as any other; after `quiet`, a stream ends as it
+opens, as `quiet` ends those open. -/
+def opening (head : Request) (headOnly close : Bool) (r : Response) (c : Conn) : Slot :=
+  let slot := match Stream.mode? r with
+    | some mode =>
+      if !headOnly && streamable close r then
+        .stream { head, events := mode == .events, close, pending := streamHead close r c.date
+                  after := head.header? "last-event-id" }
+      else .ready (encode headOnly close r c.date)
+    | none => .ready (encode headOnly close r c.date)
+  if c.ending then slot.stop else slot
+
+/-- The system's answer to a request that streams, as `opening` makes it. -/
 def respond (seq : Nat) (r : Response) (c : Conn) : Conn :=
   if c.written ≤ seq then
     match c.slots[seq - c.written]? with
     | some (.opened head headOnly close) =>
-      let slot := match Stream.mode? r with
-        | some mode =>
-          if !headOnly && streamable close r then
-            .stream { head, events := mode == .events, close, pending := streamHead close r c.date
-                      after := head.header? "last-event-id" }
-          else .ready (encode headOnly close r c.date)
-        | none => .ready (encode headOnly close r c.date)
-      { c with slots := c.slots.set (seq - c.written) (if c.ending then slot.stop else slot) }
+      { c with slots := c.slots.set (seq - c.written) (opening head headOnly close r c) }
     | _ => c
   else c
 
@@ -677,11 +685,12 @@ that open later too. -/
 def quiet (c : Conn) : Conn :=
   { c with reading := false, inflow := none, slots := c.slots.map Slot.stop, ending := true }
 
+/-- The system's answer to a request handed on whole, as `opening` makes it. -/
 def answer (seq : Nat) (r : Response) (c : Conn) : Conn :=
   if c.written ≤ seq then
     match c.slots[seq - c.written]? with
-    | some (.asked headOnly close) =>
-      { c with slots := c.slots.set (seq - c.written) (.ready (encode headOnly close r c.date)) }
+    | some (.asked head headOnly close) =>
+      { c with slots := c.slots.set (seq - c.written) (opening head headOnly close r c) }
     | some (.ready _) | some (.opened ..) | some (.stream _) | none => c
   else c
 
@@ -700,6 +709,12 @@ def wakeStream (c : Conn) : Conn :=
   | .stream o :: rest =>
     if o.state == .going then { c with slots := .stream { o with again := none } :: rest } else c
   | _ => c
+
+/-- Whether the response to the request numbered `seq` is a stream not yet written to its end. -/
+def streamOpen (c : Conn) (seq : Nat) : Bool :=
+  c.written ≤ seq && match c.slots[seq - c.written]? with
+    | some (.stream _) => true
+    | _ => false
 
 /-- Whether an active streamed response is currently at the front of `c.slots`. -/
 def isStreaming (c : Conn) : Bool :=

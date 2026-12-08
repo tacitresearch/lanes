@@ -1038,11 +1038,7 @@ def liveTests : IO (List (String × Bool)) := Lanes.block do
       (opts := { live := { keys := [testKeys.current] }
                  announcements := some ann
                  runExt := runRouterExt edgeHits none }))
-    { port := 0, cores := 1
-      arrives := fun r => r.path == ["custom-arrive"]
-      arrive := some fun r =>
-        if r.path == ["custom-arrive"] then pure (.error (Response.text "custom-ok"))
-        else pure (.ok r) }
+    { port := 0, cores := 1 }
   let port := server.port
   let homeResp ← Client.fetch port { method := .get, path := [] }
   let homeBody := bodyText homeResp
@@ -1064,27 +1060,17 @@ def liveTests : IO (List (String × Bool)) := Lanes.block do
   let edgeResp ← Client.fetch port { method := .post, path := ["edge-add"] }
   let edgeBody := bodyText edgeResp
   let hitsAfterEdge ← edgeHits.get
-  let customArriveResp ← Client.fetch port { method := .get, path := ["custom-arrive"] }
   let secretResp ← Client.fetch port { method := .get, path := ["edge-secret"] }
   let cssResp ← Client.fetch port { method := .get, path := ["static", "app.css"] }
   let css304 ← Client.fetch port {
     method := .get, path := ["static", "app.css"]
     headers := [("if-none-match", cssAsset.etag)] }
   server.stop
-  -- Regression test for #698: Dispatch.prepare runs exactly once per request on core loops.
-  let prepDispatch : Cores.Dispatch Empty := {
-    prepare := fun r => { r with headers := ("x-prep", "1") :: r.headers }
-    decode := fun _ r =>
-      let count := (r.headers.filter (·.1 == "x-prep")).length
-      .error (Response.text s!"prep={count}") }
-  let prepServer ← Http.serve {
-    run := fun cfg => serveDispatch prepDispatch (fun _ => return fun _ => return {
-      forward := fun e => Empty.elim e
-      ready := fun _ _ => pure ()
-      tick := pure ()
-      wakeAt := pure none
-      stop := pure () }) cfg
-  } { port := 0, cores := 1 }
+  -- Regression test for #698: App.Started.prepare runs exactly once per request on core loops.
+  let prepServer ← Http.serve
+    (.respond (fun r => Response.text s!"prep={(r.headers.filter (·.1 == "x-prep")).length}")
+      (prepare := fun r => { r with headers := ("x-prep", "1") :: r.headers }))
+    { port := 0, cores := 1 }
   let prepResp ← Client.fetch prepServer.port { method := .get, path := [] }
   let prepBody := bodyText prepResp
   prepServer.stop
@@ -1150,9 +1136,9 @@ def liveTests : IO (List (String × Bool)) := Lanes.block do
       noRewatch),
     ("router live: /_lanes/live.js serves morphing, htmx.process, and SSR hydration",
       scriptOk),
-    ("router live: RouteProgram.runExt runs off-loop only for matching route and chains with caller arrive",
+    ("router live: RouteProgram.runExt runs off-loop only for matching route",
       edgeResp.status == 201 && edgeBody == "edge:edge:computed-off-loop"
-        && hitsAfterEdge == 1 && customArriveResp.status == 200 && bodyText customArriveResp == "custom-ok"),
+        && hitsAfterEdge == 1),
     ("router live: Router enforces auth policy via onUnauthenticated redirect",
       secretResp.status == 303 && secretResp.header? "location" == some "/"),
     ("router live: static asset serves 200 and 304 over live HTTP",
