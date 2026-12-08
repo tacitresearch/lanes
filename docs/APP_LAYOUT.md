@@ -28,7 +28,7 @@ my-app/
 │   │   ├── Pages/          #   HTML page handlers / endpoints (optional)
 │   │   ├── Api/            #   JSON API endpoints (optional)
 │   │   └── Router.lean     #   root Router assembling mounted SubRouters
-│   └── Serve.lean          # (optional) thin store-generic IO wiring (App.serve, workers)
+│   └── Serve.lean          # (optional) thin store-generic IO wiring (Site.serve, workers)
 ├── Main.lean               # CLI entrypoint: env/flags → DB driver → Serve
 ├── migrations/             # Plain SQL migrations (or schema-generated DDL) run in order
 ├── assets/                 # (optional) static CSS/JS/images embedded via include_str
@@ -159,7 +159,7 @@ boundary:
    `MyApp/Jobs/*.lean`) so `MyApp/Domain.lean` stays focused on core state transitions and queries
    (see `examples/payments/Shop/Jobs.lean`).
 4. Split `MyApp/Web.lean` into `MyApp/Web/{Auth,Layout,Views,Router}.lean` (or `Pages/` and `Api/`)
-   plus `MyApp/Serve.lean`. Organize route groups as independent `Http.SubRouter`s (each with its
+   plus `MyApp/Serve.lean`. Organize route groups as independent `Http.DbSubRouter`s (each with its
    own `prefixSegs`, `AuthScheme`, and error formatting) and assemble them with
    `Router.mount` (using `TypedRoute.under` when typed `TypedRoute.link` values carry the prefix).
 5. Split `Proofs/Domain.lean` into `Proofs/{Invariants,Domain,Web}.lean` mirroring the feature

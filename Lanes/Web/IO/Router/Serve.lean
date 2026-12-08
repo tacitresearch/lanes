@@ -8,7 +8,7 @@ public import Lanes.Web.IO.Cores
 public import Lanes.Web.IO.Router.Run
 public import Lanes.Web.Http.Router.Serving
 
-/-! Serving an `Router` on per-core event loops (`App.serveBackend`, `App.serve`): the shell that performs what `Serving.step` decides. -/
+/-! Serving an `Router` on per-core event loops (`Site.serveBackend`, `Site.serve`): the shell that performs what `Serving.step` decides. -/
 
 public section
 
@@ -173,13 +173,13 @@ private partial def Shell.source (sh : Shell Q Cmd Ext E) (id : ReqId)
 end
 
 /-- Serve an `Router Q Cmd Ext E` on per-core event loops over an on-loop
-`Cores.Backend Q Cmd E`, which `App.serve` makes of a store. Each core decides with
+`Cores.Backend Q Cmd E`, which `Site.serve` makes of a store. Each core decides with
 `Serving.step` and its shell performs what it says: `.query`, `.watch`, and `.txn` on the core's
 `Driver`, the other offloaded operations off the core, live subscriptions and pulls on the
 live machine, and each stream's source stepped on the core. Fails closed at startup if any two
 mounted endpoints share a name (`Router.duplicateNames`). -/
-def App.serveBackend (router : Router Q Cmd Ext E) (backend : Cores.Backend Q Cmd E)
-    (opts : ServeOptions Ext := {}) : App where
+def Site.serveBackend (router : Router Q Cmd Ext E) (backend : Cores.Backend Q Cmd E)
+    (opts : ServeOptions Ext := {}) : Site where
   start _ wake := do
     let dups := router.duplicateNames
     unless dups.isEmpty do
@@ -222,11 +222,11 @@ instance {S E : Type} [Db.Tables S] : Lanes.CmdKind (Db.TxnM S E) where
 
 /-- Serve `router` on per-core event loops over `store`: `run` gives each command its
 transaction, counted under `CmdKind.cmdKind` (or an explicit `kind`). -/
-def App.serve {S E : Type} [Db.Tables S] {Cmd : Type → Type v} [Lanes.CmdKind Cmd] {Ext : Type → Type}
-    (router : Router (Db.QueryM S E) Cmd Ext E) (store : Db.Store S E)
+def Site.serve {S E : Type} [Db.Tables S] {Cmd : Type → Type v} [Lanes.CmdKind Cmd] {Ext : Type → Type}
+    (router : DbRouter S Cmd Ext E) (store : Db.Store S E)
     (run : {R : Type} → Cmd R → Db.TxnM S E R)
     (kind : {R : Type} → Cmd R → String := Lanes.CmdKind.cmdKind)
-    (opts : ServeOptions Ext := {}) : App :=
-  App.serveBackend router (store.backend.mapCmd fun c => (kind c, run c)) opts
+    (opts : ServeOptions Ext := {}) : Site :=
+  Site.serveBackend router (store.backend.mapCmd fun c => (kind c, run c)) opts
 
 end Lanes.Http

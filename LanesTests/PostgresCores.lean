@@ -11,7 +11,7 @@ import LanesTests.PostgresTls
 /-!
 The typed store's driver on a core's loop (`Lanes/Services/Postgres/IO/Core.lean`) against a
 live PostgreSQL, with `LANES_POSTGRES` set: the stores of `LanesTests/PostgresStore.lean`, served by
-`Http.serve` and `Http.App.serve` on `Postgres.Database`, on one loop and asked over HTTP.
+`Http.serve` and `Http.Site.serve` on `Postgres.Database`, on one loop and asked over HTTP.
 
 A transaction commits and a query reads it, a query's attempt is read only, calls take ids of
 two blocks in turn, writes of one row from two connections at once lose no update, and the
@@ -140,11 +140,11 @@ def refusals : IO (List (String × Bool)) := do
     (← Database.open { pool := ← Pool.new nowhere { max := 3 }, runner_max := 0 }).close.block
   let small ← Database.open { pool := ← Pool.new nowhere { max := 2 } }
   let tooMany ← refused do
-    let server ← Http.serve (App.serve asksRouter (small.store PgStoreDb String) id)
+    let server ← Http.serve (Site.serve asksRouter (small.store PgStoreDb String) id)
       { port := 0, cores := 2, offload_max := 0 }
     server.stop.block
   let fits ← refused do
-    let server ← Http.serve (App.serve asksRouter (small.store PgStoreDb String) id)
+    let server ← Http.serve (Site.serve asksRouter (small.store PgStoreDb String) id)
       { port := 0, cores := 1, offload_max := 0 }
     server.stop.block
   small.close.block
@@ -155,7 +155,7 @@ def refusals : IO (List (String × Bool)) := do
 /-- Serve `asksRouter` on loops backed by `db`: whether the store's driver serves on one core
 with zero offload threads, and what `count` answers. -/
 def countOn (db : Database) : IO (Bool × Nat × String) := do
-  let server ← Http.serve (App.serve asksRouter (db.store PgStoreDb String) id) { port := 0, cores := 1, offload_max := 0 }
+  let server ← Http.serve (Site.serve asksRouter (db.store PgStoreDb String) id) { port := 0, cores := 1, offload_max := 0 }
   let at_ := server.port
   let counted ← get at_ "count"
   server.stop.block
@@ -237,7 +237,7 @@ def live : IO (List (String × Bool)) := do
   unless errors.isEmpty do return [(s!"postgres on a loop: the table is created: {errors}", false)]
   let counts ← Lanes.Db.Counts.new
   let db ← Database.open { pool := ← Pool.new cfg { max := 2 }, counts := some counts }
-  let server ← Http.serve (App.serve asksRouter (db.store PgStoreDb String) id)
+  let server ← Http.serve (Site.serve asksRouter (db.store PgStoreDb String) id)
     { port := 0, cores := 1, offload_max := 0 }
   let at_ := server.port
   let served := server.cores == 1
@@ -253,7 +253,7 @@ def live : IO (List (String × Bool)) := do
   server.stop.block
   db.close.block
   let giving ← Database.open { pool := ← Pool.new cfg { max := 3 }, source := some (⟨ids⟩ : Typed.Source) }
-  let server ← Http.serve (App.serve (givesRouter givenTxn) (giving.store PgStoreDb String) id)
+  let server ← Http.serve (Site.serve (givesRouter givenTxn) (giving.store PgStoreDb String) id)
     { port := 0, cores := 1, offload_max := 0 }
   let at_ := server.port
   let mut given := []
@@ -265,7 +265,7 @@ def live : IO (List (String × Bool)) := do
   let noneTxn : TxnM PgStoreDb String (List Int64) := pure []
   let noneDb ← Database.open { pool := ← Pool.new cfg { max := 2 }, source := some missing }
   let onTasks ← ((noneDb.store _ _).txn "none" (← Moment.read) noneTxn).block
-  let server ← Http.serve (App.serve (givesRouter noneTxn) (noneDb.store PgStoreDb String) id)
+  let server ← Http.serve (Site.serve (givesRouter noneTxn) (noneDb.store PgStoreDb String) id)
     { port := 0, cores := 1, offload_max := 0 }
   let at_ := server.port
   let onLoop ← get at_ "none"
@@ -324,7 +324,7 @@ def pooled : IO (List (String × Bool)) := do
       | .ok _ | .error _ => false
   let closedOut := opened && (← failed held) && (← failed waiter) && (← out.connections) == 0
   let both ← Database.open { pool := ← Pool.new cfg { max := 2, waiting_max := 2 } }
-  let server ← Http.serve (App.serve asksRouter (both.store PgStoreDb String) id)
+  let server ← Http.serve (Site.serve asksRouter (both.store PgStoreDb String) id)
     { port := 0, cores := 1, offload_max := 0 }
   let onCore ← get server.port "count"
   let onEngine ← (both.script pid).block

@@ -15,7 +15,7 @@ public import Lanes.Web.IO.Cores.Loop
 public import Lanes.Web.Http.Router.Serving
 
 /-!
-Facade for the per-core HTTP/TLS/SSE server (`serve`, `App`, `App.respond`). Composes the auditable shells under `Lanes/Web/IO/Cores/`:
+Facade for the per-core HTTP/TLS/SSE server (`serve`, `Site`, `Site.respond`). Composes the auditable shells under `Lanes/Web/IO/Cores/`:
 - `Cores/LogRing.lean` — non-blocking bounded access-log ring flushed on a background thread
 - `Cores/Offload.lean` — bounded FIFO offload pool with lazy workers & per-call cancellation
 - `Cores/Types.lean` — mutable shared core runtime state (`Feed`, `Shared`, `count`)
@@ -57,7 +57,7 @@ def onHangup (reload : Option (IO Unit)) (act : Async Unit) : Async Unit := do
     finally hup.stop
 
 /-- What an application started: what each core serves, made on the core's thread. -/
-structure App.Started where
+structure Site.Started where
   /-- Applied once to every request before it enters a core's gate. -/
   prepare : Request → Request := id
   core : Cores.Place → IO Cores.Served
@@ -68,14 +68,14 @@ structure App.Started where
 
 /-- An application, as `serve` serves it: what the cores share, started once before any core
 starts and given how to wake the stream of an id on its core (`Shared.wakeStream`), such as a
-router over a store (`App.serve`) or a pure request handler (`App.respond`). -/
-structure App where
-  start : ServerConfig → (ReqId → BaseIO Unit) → IO App.Started
+router over a store (`Site.serve`) or a pure request handler (`Site.respond`). -/
+structure Site where
+  start : ServerConfig → (ReqId → BaseIO Unit) → IO Site.Started
 
-/-- Serve `app` on loops, a core each, and say on standard error where (`Ops.startNotice`).
+/-- Serve `site` on loops, a core each, and say on standard error where (`Ops.startNotice`).
 Returns once every core has started and the port is listened on, and throws if a core could not
 start. Cleans up every socket, pipe, and background thread on startup failure with zero leaks. -/
-def serve (app : App) (config : ServerConfig := {}) : IO Running := do
+def serve (site : Site) (config : ServerConfig := {}) : IO Running := do
   let some bindIp := Ip.parse config.host
     | throw (IO.userError s!"lanes: {config.host} is not an IP address")
   let identity ← config.tls.mapM fun tls => do IO.mkRef (← Tls.Identity.load tls.cert tls.key)
@@ -126,7 +126,7 @@ def serve (app : App) (config : ServerConfig := {}) : IO Running := do
       Cores.releaseWake held wake waker
     logRing.stop
     Cores.close shared
-  let started ← try app.start config shared.wakeStream
+  let started ← try site.start config shared.wakeStream
     catch e =>
       releaseOnSetupError
       throw e
@@ -233,10 +233,10 @@ def serve (app : App) (config : ServerConfig := {}) : IO Running := do
 
 /-- A pure request handler served directly on loops, with no store: `pull` answers the pulls of
 the streams its answers open. -/
-def App.respond (handle : Request → Response)
+def Site.respond (handle : Request → Response)
     (pull : (head : Request) → (index : Nat) → (after : Option String) → BaseIO Response :=
       fun _ _ _ => pure Serving.unpulled)
-    (prepare : Request → Request := id) : App where
+    (prepare : Request → Request := id) : Site where
   start _ _ := return {
     prepare
     core := fun place => return {

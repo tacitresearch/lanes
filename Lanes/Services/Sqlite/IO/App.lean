@@ -21,7 +21,8 @@ def backend {S E : Type} [Db.Tables S]
     (schema : Db.Schema)
     (migrations : List (String × String) := [("0001_schema.sql", Db.Ddl.sqliteSchemaDdl schema)]) :
     Lanes.App.StoreBackend S E where
-  withOpened path schema liveTables counts body := do
+  serves := .sqlite
+  withOpened path schema liveTables counts _cores body := do
     let sq ← Sqlite.Database.open path migrations (counts := some counts)
     let ps ← (sq.prepareSchema schema).block
     unless ps.isEmpty do

@@ -3,7 +3,7 @@ import Counter.Domain
 
 /-!
 The HTTP edge of `counter`: typed `Router`, HTML views with `<form route={...}>`, `Hx.*`, and a
-live region (`live={...}`), served directly on per-core loops via `Http.App.serve`.
+live region (`live={...}`), served directly on per-core loops via `Http.Site.serve`.
 -/
 
 namespace Counter.Web

@@ -6,7 +6,7 @@ import Lanes
 import Lanes.Testing
 import LanesTests.Live
 
-/-! End-to-end tests of the HTTP adapter over a real socket using `Router` and `App.serve`. -/
+/-! End-to-end tests of the HTTP adapter over a real socket using `Router` and `Site.serve`. -/
 
 namespace LanesTests.Web
 
@@ -61,7 +61,7 @@ def counterRouter : Router (QueryM WebCounterDb String) (TxnM WebCounterDb Strin
       SubRouter (QueryM WebCounterDb String) (TxnM WebCounterDb String) Unit)
 
 def serveTest : Async (List (String × Bool)) := do
-  let echo := Http.App.respond fun r =>
+  let echo := Http.Site.respond fun r =>
     if r.path == ["bad"] then .text "bad" 400 else .text "ok"
   let server ← Http.serve echo { port := 0 }
   let port := server.port
@@ -76,7 +76,7 @@ def serveTest : Async (List (String × Bool)) := do
   server.stop
   let mem ← Db.Memory.Database.new
   discard <| mem.declareSchema WebCounterDb.schema
-  let counting ← Http.serve (App.serve counterRouter (mem.store WebCounterDb String) id) { port := 0 }
+  let counting ← Http.serve (Site.serve counterRouter (mem.store WebCounterDb String) id) { port := 0 }
   let countPort := counting.port
   discard <| fetch countPort "/bad"
   let counted ← Async.concurrentlyAll ((List.range 50).toArray.map fun _ => fetch countPort "/")
@@ -140,7 +140,7 @@ def edgeSegments : List String :=
   ["plain", "a b", "a%b", "a+b", "%41", "é", "a?b", "a#b", "a.b", "...", "a&b=c", "\"q\""]
 
 def linkTest : Async (List (String × Bool)) := do
-  let server ← Http.serve (App.serveBackend slugRouter muteBackend)
+  let server ← Http.serve (Site.serveBackend slugRouter muteBackend)
       { port := 0, maxBodyBytes := 16 }
   let port := server.port
   let echoed ← edgeSegments.mapM fun text => do
@@ -161,7 +161,7 @@ def linkTest : Async (List (String × Bool)) := do
       unanswered && abandoned.any (·.startsWith "HTTP/1.1 503")) ]
 
 def deadlineTest : Async (List (String × Bool)) := do
-  let server ← Http.serve (App.serveBackend slugRouter muteBackend)
+  let server ← Http.serve (Site.serveBackend slugRouter muteBackend)
       { port := 0, gate := { requestTimeout_ms := 50 } }
   let port := server.port
   let answers ← Async.concurrentlyAll ((List.range 10).toArray.map fun _ => fetch port "/never")
@@ -225,7 +225,7 @@ def restartTest : Async (List (String × Bool)) := do
   let start : Async Running := do
     let mem ← Db.Memory.Database.new
     discard <| mem.declareSchema BankDb.schema
-    Http.serve (App.serve bankRouter (mem.store BankDb String) id) { port := 0 }
+    Http.serve (Site.serve bankRouter (mem.store BankDb String) id) { port := 0 }
   let server ← start
   let port := server.port
   let moved ← fetch port "/transfer" (method := "POST") (body := "src=0&dst=1&amount=30")
@@ -237,7 +237,7 @@ def restartTest : Async (List (String × Bool)) := do
   let taken ← try
       let mem ← Db.Memory.Database.new
       discard <| mem.declareSchema BankDb.schema
-      discard <| Http.serve (App.serve bankRouter (mem.store BankDb String) id) { port }
+      discard <| Http.serve (Site.serve bankRouter (mem.store BankDb String) id) { port }
       pure false
     catch _ => pure true
   server.stop
@@ -291,7 +291,7 @@ def arriveTest : Async (List (String × Bool)) := do
   let opts : ServeOptions Work := { runExt := fun | .wait => do
     entered.resolve ()
     discard <| IO.wait release.result? }
-  let server ← Http.serve (App.serveBackend workRouter muteBackend opts)
+  let server ← Http.serve (Site.serveBackend workRouter muteBackend opts)
       { port := 0, offload_max := 1 }
   let port := server.port
   let first ← IO.Promise.new
@@ -337,8 +337,8 @@ def get (path : String) (close : Bool := false) : String :=
 def statuses (text : String) : List String :=
   (text.splitOn "HTTP/1.1 ").drop 1 |>.map (·.take 3 |>.toString)
 
-def slugApp : Http.App :=
-  Http.App.respond fun r =>
+def slugApp : Http.Site :=
+  Http.Site.respond fun r =>
     match echoSlug.match? r with
     | some (slug, _) => .text slug.text
     | none => .text "no" 404
@@ -423,8 +423,8 @@ def streamPull (head : Request) (index : Nat) (lastId : Option String) : BaseIO 
       else Response.finished
     | _ => Serving.unpulled
 
-def endlessApp : Http.App :=
-  Http.App.respond (fun r => if r.path == ["events"] then Response.events else .text "no" 404)
+def endlessApp : Http.Site :=
+  Http.Site.respond (fun r => if r.path == ["events"] then Response.events else .text "no" 404)
     fun _ _ _ => return Response.nothing
 
 def timedHandle (r : Request) : Response :=
@@ -500,7 +500,7 @@ def streamTest : Async (List (String × Bool)) := do
 def hangUpTest : Async (List (String × Bool)) := do
   let poll_ms := 10
   let count ← IO.mkRef 0
-  let tallyApp : Http.App :=
+  let tallyApp : Http.Site :=
     .respond (fun r => if r.path == ["events"] then Response.events else .text "no" 404)
       fun _ _ _ => do
         count.modify (· + 1)

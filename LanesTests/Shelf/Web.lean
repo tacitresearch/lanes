@@ -8,7 +8,7 @@ import Lanes.Services.S3
 
 /-!
 The edge of the shelf: typed `Router` with `ShelfExt` for S3 `HEAD` and OAuth sign-in,
-served on per-core event loops via `Http.App.serve`.
+served on per-core event loops via `Http.Site.serve`.
 -/
 
 namespace Shelf
@@ -262,6 +262,6 @@ def start (store : Db.Store ShelfDb String) (d : Deployment) :
     Async (Except (List String) Http.Running) := do
   let signIn ← OAuth.SignIn.start d.signIn
   let opts : Http.ServeOptions ShelfExt := { runExt := runExt d.settings signIn }
-  return .ok (← Http.serve (Http.App.serve (router d.settings d.config) store id (opts := opts)) d.server)
+  return .ok (← Http.serve (Http.Site.serve (router d.settings d.config) store id (opts := opts)) d.server)
 
 end Shelf

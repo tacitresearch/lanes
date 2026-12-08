@@ -1,7 +1,7 @@
 # counter
 
 A [Lanes](https://github.com/tacitresearch/lanes) application built on the v0.1 stack (`DbM`,
-`lanes_data schema`, `Router`, and on-loop `App.serve`).
+`lanes_data schema`, `DbRouter`, and on-loop `Site.serve`).
 
 ```bash
 lake build --wfail
@@ -23,9 +23,9 @@ Given neither `--memory` nor a database (`DATABASE_URL` or `PG*`), the applicati
   typed domain errors (`CounterError`), pure `QueryM` / `TxnM` operations (`readCount`,
   `incrementTxn`), the commands the store runs (`Cmd`, `cmdHandler`), and the `Within` invariant.
   Pure: no IO, no HTTP/HTML, no theorems.
-- **`Counter/Web.lean`**: typed `Router` (`TypedRoute`, `SubRouter`, `AuthScheme`) whose
+- **`Counter/Web.lean`**: typed `DbRouter` (`TypedRoute`, `DbSubRouter`, `AuthScheme`) whose
   routes issue `Cmd`s, HTML views with `<form route={...}>`, `Hx.*`, and a live region
-  (`live={...}` / `data-lanes-live`), served directly on per-core event loops via `Http.App.serve`
+  (`live={...}` / `data-lanes-live`), served directly on per-core event loops via `Http.Site.serve`
   over any `Db.Store`.
 - **`Main.lean`**: calls `Lanes.App.run` on `spec` (everything the application writes with),
   with independent `Postgres.App.backend` and `Sqlite.App.backend`, reading environment config
@@ -38,7 +38,7 @@ Given neither `--memory` nor a database (`DATABASE_URL` or `PG*`), the applicati
   `Web.router_enforces_csrf`, gated on Lean's three standard axioms. A route can only write
   through `cmdHandler`, and the application only through `spec`, so what is proved is what runs.
 - **`Tests/Main.lean`**: the model check of `service` with faults, `Find.Typed` counterexample
-  search, pure `Http.Loopback` tests, proof axiom gate build, and live `App.serve`
+  search, pure `Http.Loopback` tests, proof axiom gate build, and live `Site.serve`
   tests on Memory, SQLite, and PostgreSQL (including a 2-instance stateless live query test
   sharing only PostgreSQL and `Live.Options.keys`).
 

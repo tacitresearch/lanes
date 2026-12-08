@@ -227,9 +227,9 @@ Trusted of every C file (`native/`):
 `Lanes/Lib/Net/IO/Channel.lean`, 70 lines\
 `native/loop.c`, 1220 lines
 
-- **Does:** `Http.serve` serves an `App` on threads, each on a CPU of its own with a loop over its
-  sockets, and one more that accepts: typed `Router`s (`Http.App.serve`), whose core does what
-  `Serving.step` decides, and pure request handlers (`Http.App.respond`). The C binds non-blocking TCP sockets, their readiness (epoll, kqueue, or
+- **Does:** `Http.serve` serves a `Site` on threads, each on a CPU of its own with a loop over its
+  sockets, and one more that accepts: typed `Router`s (`Http.Site.serve`), whose core does what
+  `Serving.step` decides, and pure request handlers (`Http.Site.respond`). The C binds non-blocking TCP sockets, their readiness (epoll, kqueue, or
   experimental wepoll/IOCP on Windows) and a wake pipe. The Lean does what `Acceptor.next`,
   `Acceptor.decide`, `Acceptor.offered`, `Acceptor.settle`, `Conn.step`, `Gate.Pending.admit`,
   `Gate.Pending.receive`, `Gate.Pending.expire`, `Gate.Pending.stop`, `Router.decide`, `Ops.front`,
@@ -254,14 +254,14 @@ Trusted of every C file (`native/`):
     through the core's pipe, whole (a write of 4 bytes, under `PIPE_BUF`), once. The acceptor
     and the cores are a run of `Acceptor.step`. At each wake, at most `tick_ms` apart, the
     acceptor accepts until none waits, the system gives none or it took `accepts_max`.
-  - *Prepare.* `App.Started.prepare` is applied to every request before
+  - *Prepare.* `Site.Started.prepare` is applied to every request before
     it has an id or reaches what serves the gate, a read included, so what it removes (a
     password, a cookie) never enters the system.
   - *Pulls answered on the core.* A pull of a response that streams is answered by
     `Cores.Served.pull` on the core's thread, under the id its request entered with, and does not
     enter the gate. For a router, `Serving.step` decides each pull, and work a stream's step needs off the
     core is sent off it and its pull answered with nothing until the work wakes the connection.
-    `App.respond`'s `pull` runs on the core's thread, so it must not wait: the application's
+    `Site.respond`'s `pull` runs on the core's thread, so it must not wait: the application's
     obligation, which `BaseIO` does not enforce.
   - *Offload.* Work in IO a core runs off its thread (`Core.offload`, and what serves the gate
     through `Cores.Place.offloadCancellable`) is a job in one queue of the
@@ -329,7 +329,7 @@ Trusted of every C file (`native/`):
 `Lanes/Web/IO/Router/Serve.lean`, 232 lines\
 `Lanes/Web/IO/App.lean`, 190 lines
 
-- **Trusted:** `Http.App.serve` performs what `Serving.step` returns and feeds it what each
+- **Trusted:** `Http.Site.serve` performs what `Serving.step` returns and feeds it what each
   effect gives back, on the core's thread, and only answers each ask: `.query`, `.watch`, and `.txn` on each
   core's `Db.Driver`, a live token minted inline, and the other offloaded operations
   (`OffloadOp.ext` effects) plus `.ext`-bearing streaming pulls via
@@ -614,7 +614,7 @@ shared DNS `HostBook`, HA multi-host failover (`targetSessionAttrs`), out-of-ban
 
 `Lanes/Services/Postgres/IO/Core.lean`, 512 lines\
 `Lanes/Services/Postgres/IO/Database.lean`, 191 lines\
-`Lanes/Services/Postgres/IO/App.lean`, 47 lines
+`Lanes/Services/Postgres/IO/App.lean`, 49 lines
 
 `IO/Core.lean` is the one typed-store driver (`DbMCore`). It runs on HTTP core loops
 (`Typed.onCores`) and on the runner a `Database` starts at `Database.open` and stops at
@@ -695,7 +695,7 @@ the store `main` chooses.
 ### SQLite as a store
 
 `Lanes/Services/Sqlite/IO/Database.lean`, 439 lines\
-`Lanes/Services/Sqlite/IO/App.lean`, 33 lines
+`Lanes/Services/Sqlite/IO/App.lean`, 34 lines
 
 - **Does:** `Sqlite.Database`, the store an application's `main` gives a server for a `sqlite:`
   URL (`LanesTests/Sqlite/Store.lean` exercises it; what `lanes new` writes refuses it): its connections

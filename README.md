@@ -81,10 +81,10 @@ def CounterView (value : Int64) (error : Option String := none) : Html :=
   </>
 
 def main (args : List String) : IO UInt32 :=
-  Lanes.App.run "counter" Counter.CounterDb.schema (Counter.spec {})
-    Counter.Web.router args
-    (postgres := some (Lanes.Postgres.App.backend Counter.CounterDb.schema))
-    (sqlite := some (Lanes.Sqlite.App.backend Counter.CounterDb.schema))
+  App.run
+    { name := "counter", schema := CounterDb.schema, spec := spec {}, router := Web.router
+      stores := [Postgres.App.backend CounterDb.schema, Sqlite.App.backend CounterDb.schema] }
+    args
 
 -- 3. Kernel proof over every transaction and SQL run (Proofs/Domain.lean)
 theorem within_sql_always (config : Config) :
@@ -206,7 +206,7 @@ apples-to-apples tables in `bench/README.md`):
 | Pure HTTP (`lanes-handler`) | **1,330,566 req/s** | 418,808 req/s | **23.8 µs** vs 50.8 µs (~2.1× less) |
 
 On the clean-slate v0.1 stack (unified `Loop` PostgreSQL `Postgres.Wire`, prepared statements with
-`BEGIN` pipelining, `DbM`, and `Router` via `App.serve`, measured on 1 server CPU
+`BEGIN` pipelining, `DbM`, and `Router` via `Site.serve`, measured on 1 server CPU
 against PostgreSQL 16.15 and Go 1.24.3 + `pgxpool`, 3 runs of 3 s, medians in `bench/README.md`),
 Lanes cuts server context switches by **4–5×** (`0.3` vs `1.3` switches/req on reads, `0.4` vs
 `2.0` on writes at 64 connections), reduces PostgreSQL CPU by **10%** on reads (`146.7` vs
@@ -273,10 +273,10 @@ order):
 
 | Example | What it shows |
 | --- | --- |
-| `examples/counter` | Minimal starter: `lanes_data schema`, `QueryM`/`TxnM`, one command type run by router, store and proofs, `Check.Service.model` check, `Find.Typed`, `db_wp` & `App.Spec.invariant_sql` proof, `Router` HTML edge with live updates |
+| `examples/counter` | Minimal starter: `lanes_data schema`, `QueryM`/`TxnM`, one command type run by router, store and proofs, `Check.Service.model` check, `Find.Typed`, `db_wp` & `App.Spec.invariant_sql` proof, `DbRouter` HTML edge with live updates |
 | `examples/chat` | Live-updating room: immediate read-your-writes `DbM` transactions, keyset pagination, full-SSR `data-lanes-live` across multiple instances |
 | `examples/payments` | Transactional outbox charging Stripe at most once (`Jobs`, `Keys.onceM` payload mismatch, `onEnd` hook), proved against a payment model |
-| `examples/rookery` | Flagship social network: mounted browser HTML + `live.js` timeline & JSON bot API `SubRouter`s, Argon2id, CSRF, rate limits, and proved invariants on PostgreSQL |
+| `examples/rookery` | Flagship social network: mounted browser HTML + `live.js` timeline & JSON bot API `DbSubRouter`s, Argon2id, CSRF, rate limits, and proved invariants on PostgreSQL |
 
 Run any example with `lake build && lake test` (or `../../scripts/with-postgres lake test` from
 inside its directory to run its live PostgreSQL tests).

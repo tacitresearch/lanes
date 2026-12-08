@@ -53,7 +53,7 @@ At each limit and fault:
   with the version it read at and the spans it read (`SqlOp.spans`), and announces each commit's
   changes to the declared `liveTables` (`Db.Announcements`).
 - `Lanes/Web/IO/Live.lean` (backed by pure `Lanes/Web/LiveState.lean`) runs the live machine
-  beside `Http.App.serve`, which starts it when `Live.Options.keys` (`ServeOptions.live`) and
+  beside `Http.Site.serve`, which starts it when `Live.Options.keys` (`ServeOptions.live`) and
   `ServeOptions.announcements` are configured.
 - `Lanes/Web/Http/LiveWire.lean` holds the wire format of versions, spans, encrypted tokens, and
   `POST /_lanes/live` subscription handles, paths, headers, and bounds.
@@ -65,7 +65,7 @@ At each limit and fault:
 -- In Domain.lean: declare which tables announce commits
 def liveTables : List String := [counts.table.name]
 
--- In Web.lean: run a live query inside a Router endpoint
+-- In Web.lean: run a live query inside a `DbRouter` endpoint
 .eff "count" Routes.count { csrf := false } fun () () _ =>
   Http.RouteProgram.withLiveQuery readCount (Routes.count.link ()) (render · ·)
 
@@ -74,7 +74,7 @@ let opts : Http.ServeOptions :=
   { live := { keys := [⟨1, Hmac.Key.of key⟩] }
     announcements := some { listen := db.listen } }
 let store := db.store AppDb AppError liveTables
-Http.serve (Http.App.serve router store id (opts := opts)) serverConfig
+Http.serve (Http.Site.serve router store id (opts := opts)) serverConfig
 ```
 
 - A route becomes live by calling `RouteProgram.withLiveQuery`, which attaches the minted
@@ -85,7 +85,7 @@ Http.serve (Http.App.serve router store id (opts := opts)) serverConfig
   `lanes_announced`.
 - `Live.Options.keys` are `Auth.Signer`s, a key under an id: the first encrypts and
   authenticates new tokens, and a token is decrypted and verified with the key of the id it names.
-  `App.serve` enables `/_lanes/live` only when both `keys` and `announcements` are
+  `Site.serve` enables `/_lanes/live` only when both `keys` and `announcements` are
   present.
 - `App.run` takes the key from `LANES_LIVE_KEY`, and on PostgreSQL with `liveTables` watched
   refuses to start without it (`docs/DEPLOY.md`, "Live routes need one key on every instance").
@@ -115,7 +115,7 @@ The response to a live query carries up to three headers:
 - A span covers a key that it holds or whose cells its conditions admit, and a range whose every
   condition is one of its own. Then every commit that touches what the response read touches
   the watch (`Lanes.Http.Live.covered_touches`). A range whose bounds moved is watched again.
-- When `Live.Options.sessionOf` is configured (as `Http.App.serve` wires automatically from
+- When `Live.Options.sessionOf` is configured (as `Http.Site.serve` wires automatically from
   the router's session), the caller's session identity is bound as AEAD associated data so a leaked
   token cannot be replayed by another session. Open streams re-check both the stateless `sessionOf`
   identity and token expiry on each pull, and when `Live.Options.checkAuth` is configured, also
