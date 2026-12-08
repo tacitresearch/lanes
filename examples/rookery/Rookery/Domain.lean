@@ -69,9 +69,6 @@ lanes_data schema RookeryDb where
 def postgresMigrations : List (String × String) :=
   [("0001_rookery.sql", RookeryDb.postgresDdl (sequences := [("lanes_ids", 1024)]))]
 
-def sqliteMigrations : List (String × String) :=
-  [("0001_rookery.sql", RookeryDb.sqliteDdl)]
-
 def liveTables : List String :=
   [posts.table.name, follows.table.name, (Auth.Rows.Sessions.table {}).table.name]
 
@@ -110,7 +107,7 @@ inductive RookeryError where
   | badToken
   | staleSeq
   | reusedSeq
-  | idCollision
+  | idCollision -- Sequence-drawn `lanes_ids` are not proved disjoint from pre-existing rows.
   deriving DecidableEq, Repr, Hashable
 
 abbrev RookeryQuery := QueryM RookeryDb RookeryError
@@ -424,36 +421,28 @@ def Bounded (db : RookeryDb) : Prop :=
 def Valid (db : RookeryDb) : Prop :=
   Bounded config db ∧ PostsForeignKey db ∧ FollowsForeignKey db
 
-private theorem tableMap_forall_iff {K V : Type} [DecidableEq K] (m : TableMap K V) (P : V → Prop) :
-    (∀ k v, m.get k = some v → P v) ↔ ∀ kv ∈ m.entries, P kv.2 := by
-  constructor
-  · intro h kv hmem
-    exact h kv.1 kv.2 ((TableMap.get_some_iff_mem m kv.1 kv.2).mpr hmem)
-  · intro h k v hg
-    exact h (k, v) ((TableMap.get_some_iff_mem m k v).mp hg)
-
 instance : DecidablePred (WindowsWithin config) := fun db =>
-  decidable_of_iff (∀ kv ∈ db.windows.entries, Window.Within config kv.2)
-    (tableMap_forall_iff db.windows (Window.Within config)).symm
+  decidable_of_iff (db.windows.Every (Window.Within config))
+    (TableMap.every_iff_get (Window.Within config) db.windows)
 
 instance : DecidablePred (FailuresBounded config) := fun db =>
   have : DecidablePred (fun r : Auth.Rows.AttemptsRow =>
       Auth.Attempts.Bounded config.maxFailures r.attempts) :=
     fun _ => inferInstanceAs (Decidable (_ ∧ _))
   decidable_of_iff
-    (∀ kv ∈ db.failures.entries, Auth.Attempts.Bounded config.maxFailures kv.2.attempts)
-    (tableMap_forall_iff db.failures (fun r => Auth.Attempts.Bounded config.maxFailures r.attempts)).symm
+    (db.failures.Every fun r => Auth.Attempts.Bounded config.maxFailures r.attempts)
+    (TableMap.every_iff_get (fun r => Auth.Attempts.Bounded config.maxFailures r.attempts) db.failures)
 
 instance : DecidablePred PostsForeignKey := fun db =>
-  decidable_of_iff (∀ kv ∈ db.posts.entries, (db.members.get kv.2.author).isSome = true)
-    (tableMap_forall_iff db.posts (fun p => (db.members.get p.author).isSome = true)).symm
+  decidable_of_iff (db.posts.Every fun p => (db.members.get p.author).isSome = true)
+    (TableMap.every_iff_get (fun p => (db.members.get p.author).isSome = true) db.posts)
 
 instance : DecidablePred FollowsForeignKey := fun db =>
   decidable_of_iff
-    (∀ kv ∈ db.follows.entries,
-      (db.members.get kv.2.follower).isSome = true ∧ (db.members.get kv.2.followee).isSome = true)
-    (tableMap_forall_iff db.follows (fun f =>
-      (db.members.get f.follower).isSome = true ∧ (db.members.get f.followee).isSome = true)).symm
+    (db.follows.Every fun f =>
+      (db.members.get f.follower).isSome = true ∧ (db.members.get f.followee).isSome = true)
+    (TableMap.every_iff_get (fun f =>
+      (db.members.get f.follower).isSome = true ∧ (db.members.get f.followee).isSome = true) db.follows)
 
 instance : DecidablePred (Bounded config) :=
   fun _ => inferInstanceAs (Decidable (_ ∧ _))

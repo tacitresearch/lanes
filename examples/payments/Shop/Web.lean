@@ -22,7 +22,7 @@ structure Settings where
 namespace Routes
 
 def placeOrder : TypedRoute Unit Unit := .post (.seg "orders")
-def orderStatus : TypedRoute Nat Unit := .get ("orders" /> .nat)
+def orderStatus : TypedRoute Int64 Unit := .get ("orders" /> .int64)
 def stripeWebhook : TypedRoute Unit Unit := .post ("stripe" /> .seg "webhook")
 
 end Routes
@@ -78,10 +78,7 @@ def subRouter (config : Config) (s : Settings) :
       | .ok (key, order, amount) =>
         return onOutcome (← Http.RouteEff.runTxn (ShopCmd.place key order amount)),
     .eff "orderStatus" Routes.orderStatus RoutePolicy.api fun order () _ => do
-      if order < 2 ^ 63 then
-        return onOutcome (← Http.RouteEff.runQuery (statusQuery (Int64.ofNat order)))
-      else
-        return .text "not found\n" 404,
+      return onOutcome (← Http.RouteEff.runQuery (statusQuery order)),
     .eff "stripeWebhook" Routes.stripeWebhook RoutePolicy.api fun () () ctx => do
       match webhookEvent config s ctx with
       | .error resp => return resp
