@@ -81,4 +81,10 @@ def spec : App.Spec ChatDb ChatError ChatCmd where
 abbrev ValidDb (db : ChatDb) : Prop :=
   db.lines.Every fun l => ValidText l.body
 
+instance : DecidablePred ValidText := fun _ => inferInstanceAs (Decidable (_ ∧ _ ∧ _))
+
+def valid : Invariant ChatDb :=
+  { name := "every stored line is at most line_max bytes, on one line, with no NUL byte"
+    holds := ValidDb }
+
 end Chat

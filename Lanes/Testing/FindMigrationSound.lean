@@ -16,7 +16,7 @@ namespace Lanes.Find.Migration
 open Db
 
 /-- **A counterexample is a real one**: the migration does not keep the invariants. -/
-theorem Counterexample.refutes {m : Db.Migration} {before after : List (Clause Db)}
+theorem Counterexample.refutes {m : Db.Migration} {before after : List (Db.Invariant Db)}
     (e : Counterexample m before after) : ¬ m.Keeps (All before) (All after) :=
   fun hk => e.breaks (hk e.db e.holds)
 
@@ -201,7 +201,7 @@ theorem exploreTables_all (gs : List Group) (acc : List (List Row)) (rem : Nat) 
 /-- **None within these bounds means none exists within them.** A search for a migration that
 found no counterexample and did not stop: every database made of a sublist of each table's
 candidate rows, at most `rows_max` rows in all, whose keys are keys when `keyed`, that the old
-clauses hold of, the migration makes one the new clauses hold of. -/
+invariants hold of, the migration makes one the new invariants hold of. -/
 theorem search_none (hfound : p.search.found = none) (hstop : p.search.stopped = false)
     {sel : List (List Row)} (hlen : sel.length = p.candidates.length)
     (hsub : ∀ x ∈ sel.zip p.candidates, List.Sublist x.1 x.2) (hsize : (sel.map (·.length)).sum ≤ p.rows_max) (hk : p.keyedSel sel = true)

@@ -13,6 +13,7 @@ public import Lanes.Db.Counts
 public import Lanes.Db.DbM
 public import Lanes.Db.Ddl
 public import Lanes.Db.Footprint
+public import Lanes.Db.Invariant
 public import Lanes.Db.Jobs
 public import Lanes.Db.Lease
 public import Lanes.Db.Live
