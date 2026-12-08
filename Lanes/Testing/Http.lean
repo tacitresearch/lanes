@@ -15,7 +15,7 @@ public import Lanes.Web.Http.Router.Loopback
 What a test over HTTP keeps writing: a server on a local port that answers a request a
 connection, for a fake of another service; and reading what came back, a page's text, a header,
 a cookie it sets, the text between two markers with HTML's escapes undone, a page's tags and the
-form it carries; and what `Effect.Loopback` and a server answer to the same requests.
+form it carries; and what `Loopback` and a server answer to the same requests.
 -/
 
 @[expose] public section
@@ -256,7 +256,7 @@ universe u v
 given with its index and both responses. The connection adds `X-Content-Type-Options` to every
 response (`Conn.nosniff`), so it is not kept by default. -/
 def parity {Q : Type → Type u} {Cmd : Type → Type v} {Db : Type} {Ext : Type → Type} {E : Type}
-    (lb : Effect.Loopback Q Cmd Db Ext E) (port : UInt16) (requests : List Request)
+    (lb : Loopback Q Cmd Db Ext E) (port : UInt16) (requests : List Request)
     (kept : List String := ["content-type", "location", "allow", "lanes-version",
       "content-security-policy", "referrer-policy", "set-cookie"]) :
     IO (List (Nat × Response × Response)) := do

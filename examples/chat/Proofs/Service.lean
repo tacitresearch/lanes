@@ -7,7 +7,7 @@ namespace Chat
 open Lanes Lanes.Db Lanes.Check
 
 /-- The room's routes as tasks: what `Web.router` decides, its commands run by `cmdHandler`. -/
-def routes : Service.Routes (QueryM ChatDb ChatError) ChatCmd Http.Effect.NoExt ChatDb ChatError Unit Unit where
+def routes : Service.Routes (QueryM ChatDb ChatError) ChatCmd Http.NoExt ChatDb ChatError Unit Unit where
   query q := q
   cmd c := cmdHandler.run c
   ext op := nomatch op

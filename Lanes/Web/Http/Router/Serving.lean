@@ -15,7 +15,7 @@ performs what it says. -/
 
 namespace Lanes.Http.Serving
 
-open Lanes.Db Lanes.Http.Effect
+open Lanes.Db
 
 universe u v
 

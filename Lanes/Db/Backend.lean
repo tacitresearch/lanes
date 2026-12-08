@@ -21,7 +21,7 @@ namespace Lanes.Db
 
 open Std.Async Lanes.Runtime
 
-/-- Per-core non-blocking store driver for `Effect.Router Q Cmd Ext E`.
+/-- Per-core non-blocking store driver for `Router Q Cmd Ext E`.
 Made on the core's thread and used by no other. DB `.query`, `.watch`, and `.txn` steps run
 directly on the core's event loop with zero blocking offload hop; `cancel` aborts queued or
 in-flight calls (firing PostgreSQL `CancelRequest` on Gate `504`). -/

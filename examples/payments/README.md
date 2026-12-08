@@ -70,7 +70,7 @@ not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER
   `Config.hook?` reads the charge back from a webhook's event, and reads nothing from a payment
   without the shop's name.
 - `Shop/Services/Stripe.lean`: example-local Stripe PaymentIntents client and webhook verifier.
-- `Shop/Web.lean`: the shop over HTTP (`Http.Effect.Router`), mapping 4-way `Db.Outcome`
+- `Shop/Web.lean`: the shop over HTTP (`Http.Router`), mapping 4-way `Db.Outcome`
   (including `409` on `Idempotency-Key` payload mismatch). A webhook is verified (`Stripe.verified`)
   against the time the server stamped on the request.
 - `Shop/Serve.lean`: `Serve.spec`, everything the shop writes with (`App.Spec`): `cmdHandler`, the
@@ -104,7 +104,7 @@ not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER
   every order has its charge job, an order paid has a payment that succeeded, and an order is paid;
   with a crash, an attempt not answered, a store call not answered that commits late, and a
   rejection. Simulated runs take two orders and every fault at once.
-- Tested over HTTP on a database in memory (`Http.Effect.Loopback`): an order placed twice under its
+- Tested over HTTP on a database in memory (`Http.Loopback`): an order placed twice under its
   key, `409` on payload mismatch, refused under another key; webhooks forged, late, repeated, of
   another amount, about no order, and about another shop's payment for an order of the same number.
 - Tested as served, on PostgreSQL and the fake Stripe: an order is charged once, under one key,

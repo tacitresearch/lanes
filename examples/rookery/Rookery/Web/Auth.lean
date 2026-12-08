@@ -4,7 +4,7 @@ import Rookery.Domain
 
 namespace Rookery.Web
 
-open Lanes Lanes.Http Lanes.Http.Effect
+open Lanes Lanes.Http Lanes.Http
 
 structure Settings where
   keys : Auth.Keys

@@ -40,7 +40,7 @@ my-app/
 ├── Tests/                  # Separate test library/exe (imports MyApp + Lanes.Testing)
 │   ├── Fakes/              # (optional) test fakes for MyApp/Services/
 │   ├── Model.lean          # (optional) Check.Service.model checks and Find.Typed searches
-│   ├── Web.lean            # (optional) pure Effect.Loopback tests
+│   ├── Web.lean            # (optional) pure Http.Loopback tests
 │   ├── Live.lean           # (optional) live HTTP / PostgreSQL / restart tests
 │   └── Main.lean           # `lake test` entrypoint (`check`)
 ├── lakefile.toml
@@ -77,7 +77,7 @@ and full-stack web apps without empty folders or web-framework boilerplate:
 | `App.Spec` (commands, workers with their outside calls, prune tasks) | `MyApp/Domain.lean`, or `MyApp/Serve.lean` once workers call outside (store-generic over `Db.Store`, no DB driver import) |
 | Environment loading, DB driver choice, `main` | `Main.lean` |
 | Theorem (`DbM.Preserves`, `App.Spec.invariant_sql`, `Migration.Keeps`, `RouterSound`) | `Proofs/<Feature>.lean` + one gate line in `Proofs/Axioms.lean` |
-| Model check, `Find.Typed` search, `Effect.Loopback` test, live test | `Tests/Main.lean` or `Tests/{Model,Web,Live}.lean` |
+| Model check, `Find.Typed` search, `Http.Loopback` test, live test | `Tests/Main.lean` or `Tests/{Model,Web,Live}.lean` |
 
 ## Static assets and Lake's artifact cache
 
@@ -159,7 +159,7 @@ boundary:
    `MyApp/Jobs/*.lean`) so `MyApp/Domain.lean` stays focused on core state transitions and queries
    (see `examples/payments/Shop/Jobs.lean`).
 4. Split `MyApp/Web.lean` into `MyApp/Web/{Auth,Layout,Views,Router}.lean` (or `Pages/` and `Api/`)
-   plus `MyApp/Serve.lean`. Organize route groups as independent `Effect.SubRouter`s (each with its
+   plus `MyApp/Serve.lean`. Organize route groups as independent `Http.SubRouter`s (each with its
    own `prefixSegs`, `AuthScheme`, and error formatting) and assemble them with
    `Router.mount` (using `TypedRoute.under` when typed `TypedRoute.link` values carry the prefix).
 5. Split `Proofs/Domain.lean` into `Proofs/{Invariants,Domain,Web}.lean` mirroring the feature

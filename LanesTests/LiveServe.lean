@@ -14,7 +14,7 @@ and `live.js` serving. -/
 
 namespace LanesTests.LiveServe
 
-open Lanes Lanes.Db Lanes.Http Lanes.Http.Effect Std.Async
+open Lanes Lanes.Db Lanes.Http Lanes.Http Std.Async
 
 lanes_data structure LiveNoteRow where
   id : Int64

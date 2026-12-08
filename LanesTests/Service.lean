@@ -9,7 +9,7 @@ import Lanes.Check
 
 namespace LanesTests.ServiceModel
 
-open Lanes Lanes.Db Lanes.Check Lanes.Http.Effect
+open Lanes Lanes.Db Lanes.Check Lanes.Http
 
 lanes_data structure Counter where
   name : String

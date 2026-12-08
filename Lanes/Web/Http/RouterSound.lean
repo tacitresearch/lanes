@@ -8,7 +8,7 @@ public import Lanes.Web.Http.Router
 public import Lanes.Web.Http.RouteSound
 
 /-!
-Soundness theorems for `Lanes.Http.Effect.Router`:
+Soundness theorems for `Lanes.Http.Router`:
 - `RouteProgram.mapResponse_isDone`,
 - Guard theorems (`guard_auth`, `guard_authz`, `guard_csrf`, `guard_maxBody`) lifted across
   mounted sub-routers (`decide_requires_auth`, `decide_enforces_csrf`, `decide_enforces_maxBody`,
@@ -20,9 +20,7 @@ Soundness theorems for `Lanes.Http.Effect.Router`:
 
 @[expose] public section
 
-namespace Lanes.Http.Effect
-
-open Lanes.Http
+namespace Lanes.Http
 
 universe u v
 
@@ -536,4 +534,4 @@ theorem rateLimit_check_bounded (rl : RateLimitPolicy) (proxy : TrustedProxyConf
 
 end SharedPolicy
 
-end Lanes.Http.Effect
+end Lanes.Http

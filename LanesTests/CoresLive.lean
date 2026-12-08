@@ -31,13 +31,13 @@ def renderResult : Db.Outcome String A → Response
   | .aborted _ | .failed _ => .text "failed\n" 503
   | .unknown _ => .text "unknown\n" 504
 
-def router : Effect.Router CoreQ CoreCmd :=
-  Effect.Router.empty.mount (U := Unit) {
+def router : Router CoreQ CoreCmd :=
+  Router.empty.mount (U := Unit) {
     endpoints := [
-      Effect.Endpoint.eff "commit" (TypedRoute.get (.seg "commit"))
+      Endpoint.eff "commit" (TypedRoute.get (.seg "commit"))
         (policy := { csrf := false, securityHeaders := false })
         (fun _ _ _ => .txn (.call true) fun o => .done (renderResult o)),
-      Effect.Endpoint.eff "abort" (TypedRoute.get (.seg "abort"))
+      Endpoint.eff "abort" (TypedRoute.get (.seg "abort"))
         (policy := { csrf := false, securityHeaders := false })
         (fun _ _ _ => .txn (.call false) fun o => .done (renderResult o))] }
 
@@ -63,7 +63,6 @@ def appOf (make : Cores.Place → IO Cores.Served) : App where
 inductive Hold : Type → Type where
   | wait : Hold Unit
 
-open Effect in
 /-- Every request's route waits off the core (`Hold.wait`), then answers `ok`. -/
 def holdRouter : Router CoreQ CoreCmd Hold :=
   Router.empty.mount (U := Unit) {
@@ -823,34 +822,34 @@ chunked `.stream`, and pull-based `O(1)`-RAM `.streamPull` routes, applying CORS
 uniformly and recording real `Ops` access logs and metrics for HTTP and streams. -/
 def appServeLive : IO (List (String × Bool)) := do
   let logged ← IO.mkRef (#[] : Array String)
-  let sub : Effect.SubRouter (fun α => Unit → α) (fun α => Unit → α) Unit (fun α => IO α) := {
+  let sub : SubRouter (fun α => Unit → α) (fun α => Unit → α) Unit (fun α => IO α) := {
     prefixSegs := []
     auth := { origin := some "https://eff.example" }
     cors := some { origins := .allowList ["https://eff.example"] }
     endpoints := [
-      Effect.Endpoint.eff "ping" (.get (.seg "ping")) { csrf := false, securityHeaders := false }
+      Endpoint.eff "ping" (.get (.seg "ping")) { csrf := false, securityHeaders := false }
         fun () () _ => .done (.text "pong\n"),
-      Effect.Endpoint.eff "item" (.get (.seg "item")) { csrf := false, securityHeaders := false }
+      Endpoint.eff "item" (.get (.seg "item")) { csrf := false, securityHeaders := false }
         fun () () _ => do
-          let r ← Effect.RouteProgram.runQuery (fun () => "from-query")
+          let r ← RouteProgram.runQuery (fun () => "from-query")
           return r.toResponse (fun s => .text (s ++ "\n")) (fun e => .text e 400),
-      Effect.Endpoint.eff "ext" (.get (.seg "ext")) { csrf := false, securityHeaders := false }
+      Endpoint.eff "ext" (.get (.seg "ext")) { csrf := false, securityHeaders := false }
         fun () () _ => do
-          let v ← Effect.RouteProgram.runExt (pure "from-ext\n")
+          let v ← RouteProgram.runExt (pure "from-ext\n")
           return .text v,
-      Effect.Endpoint.eff "pw" (.post (.seg "pw")) { csrf := false, securityHeaders := false }
+      Endpoint.eff "pw" (.post (.seg "pw")) { csrf := false, securityHeaders := false }
         fun () () _ => do
-          let h ← Effect.RouteProgram.hashPw "secret"
-          let ok ← Effect.RouteProgram.verifyPw "secret" h
-          let bad ← Effect.RouteProgram.verifyPw "wrong" h
+          let h ← RouteProgram.hashPw "secret"
+          let ok ← RouteProgram.verifyPw "secret" h
+          let bad ← RouteProgram.verifyPw "wrong" h
           return .text (if ok && !bad then "pw-ok\n" else "pw-bad\n"),
-      Effect.Endpoint.effResult "stream" (.get (.seg "stream")) { csrf := false, securityHeaders := true }
+      Endpoint.effResult "stream" (.get (.seg "stream")) { csrf := false, securityHeaders := true }
         fun () () _ =>
-          Effect.RouteProgram.streamResp 200 [("content-type", "text/html; charset=utf-8")]
+          RouteProgram.streamResp 200 [("content-type", "text/html; charset=utf-8")]
             ["part1-".toUTF8, "part2".toUTF8],
-      Effect.Endpoint.effResult "pull" (.get (.seg "pull")) { csrf := false, securityHeaders := true }
+      Endpoint.effResult "pull" (.get (.seg "pull")) { csrf := false, securityHeaders := true }
         fun () () _ =>
-          Effect.RouteProgram.streamPullResp 200 [("content-type", "text/html; charset=utf-8")] {
+          RouteProgram.streamPullResp 200 [("content-type", "text/html; charset=utf-8")] {
             State := Nat
             init := 0
             step := fun n =>
@@ -858,7 +857,7 @@ def appServeLive : IO (List (String × Bool)) := do
                 .ext (pure s!"c{n}-") fun s => .yield s.toUTF8 (n + 1)
               else .done } ]
   }
-  let effRouter : Effect.Router (fun α => Unit → α) (fun α => Unit → α) (fun α => IO α) :=
+  let effRouter : Router (fun α => Unit → α) (fun α => Unit → α) (fun α => IO α) :=
     { endpoints := sub.mount }
   let backend : Cores.EffectBackend (fun α => Unit → α) (fun α => Unit → α) String := {
     State := Unit
@@ -915,13 +914,13 @@ def f2LiveRegressions : IO (List (String × Bool)) := do
     if l != Loop.failed then Loop.close l
     pure ok
   -- 2. Request.peerAddr populated on real TCP + SubRouter.rateLimit enforced on .pure routes
-  let rlSub : Effect.SubRouter (Db.QueryM Db.Schema String) (Db.TxnM Db.Schema String) Unit := {
+  let rlSub : SubRouter (Db.QueryM Db.Schema String) (Db.TxnM Db.Schema String) Unit := {
     prefixSegs := ["rl"]
     rateLimit := some {
       config := { bucket := { count := 2, period_ms := 60000, burst := 2 }, maxKeys := 16, sweep_ms := 60000 }
       keyOf := fun info _ => info.clientIp.map Ip.print }
     endpoints := [
-      Effect.Endpoint.eff "peer" (.get (.seg "peer")) { csrf := false, securityHeaders := false }
+      Endpoint.eff "peer" (.get (.seg "peer")) { csrf := false, securityHeaders := false }
         fun () () ctx =>
           .done (.text (ctx.request.peerAddr.map Ip.print |>.getD "none"))
     ]
@@ -945,20 +944,20 @@ def f2LiveRegressions : IO (List (String × Bool)) := do
         | .row _ => .ok none
         | _ => .error "expected row"
       eval := fun _ => none }) .pure
-  let dbSub : Effect.SubRouter (Db.QueryM Db.Schema String) (Db.TxnM Db.Schema String) Unit := {
+  let dbSub : SubRouter (Db.QueryM Db.Schema String) (Db.TxnM Db.Schema String) Unit := {
     endpoints := [
-      Effect.Endpoint.eff "put" (.post ("kv" /> .int64)) { csrf := false, securityHeaders := false }
+      Endpoint.eff "put" (.post ("kv" /> .int64)) { csrf := false, securityHeaders := false }
         fun k () ctx => do
           let body := ctx.request.text?.getD ""
-          let res ← Effect.RouteProgram.runTxn (putKv k body)
+          let res ← RouteProgram.runTxn (putKv k body)
           return res.toResponse (fun _ => .text "stored" 201) (fun e => .text e 400),
-      Effect.Endpoint.eff "get" (.get ("kv" /> .int64)) { csrf := false, securityHeaders := false }
+      Endpoint.eff "get" (.get ("kv" /> .int64)) { csrf := false, securityHeaders := false }
         fun k () _ => do
-          let res ← Effect.RouteProgram.runQuery (getKv k)
+          let res ← RouteProgram.runQuery (getKv k)
           return res.toResponse (fun v => .text (v.map (·.2) |>.getD "missing")) (fun e => .text e 400)
     ]
   }
-  let router : Effect.Router (Db.QueryM Db.Schema String) (Db.TxnM Db.Schema String) :=
+  let router : Router (Db.QueryM Db.Schema String) (Db.TxnM Db.Schema String) :=
     { endpoints := rlSub.mount ++ dbSub.mount }
   let server ← Http.serve (App.serve router (mem.store Db.Schema String) id)
     { port := 0, cores := 1, offload_max := 0 }

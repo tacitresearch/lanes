@@ -119,7 +119,7 @@ def withStore {S E : Type} [Db.Tables S]
 /-- Start `spec`'s workers and pruner on `store`, and serve `router`, whose commands `spec.handler`
 runs. Stopping the server stops them. -/
 def start {S E : Type} [Db.Tables S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {Ext : Type → Type}
-    (spec : Spec S E Cmd) (router : Effect.Router (Db.QueryM S E) Cmd Ext E)
+    (spec : Spec S E Cmd) (router : Router (Db.QueryM S E) Cmd Ext E)
     (store : Db.Store S E) (server : ServerConfig) (opts : EffectOptions Ext := {})
     (kind : {R : Type} → Cmd R → String := Lanes.CmdKind.cmdKind) : IO Running := do
   let workers ← spec.workers.mapM fun w =>
@@ -141,7 +141,7 @@ stop: port parsing, live HMAC keys (`Live.startKey`: on PostgreSQL with `liveTab
 `LANES_LIVE_KEY` is required), `/readyz`/`/healthz`/`/metrics`, and the listening announcement. -/
 def run {S E : Type} [Db.Tables S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {Ext : Type → Type}
     (appName : String) (schema : Db.Schema) (spec : Spec S E Cmd)
-    (mkRouter : String → Effect.Router (Db.QueryM S E) Cmd Ext E)
+    (mkRouter : String → Router (Db.QueryM S E) Cmd Ext E)
     (args : List String)
     (postgres : Option (StoreBackend S E) := none)
     (sqlite : Option (StoreBackend S E) := none)

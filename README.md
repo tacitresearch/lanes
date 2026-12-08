@@ -128,7 +128,7 @@ edge, pure verified application logic, and a durable database:
 - **One `SERIALIZABLE` transaction, zero IO in logic:** Every write is one pure `TxnM` (`DbM`)
   over typed `lanes_data schema` tables (`TableMap`), retried automatically on serialization
   conflict with 1-RTT `DbM.both` pipelining and typed domain aborts (`Db.Outcome`). Because the
-  middle column performs no IO and sees serialized database state, `Effect.Loopback`, `Find.Typed`,
+  middle column performs no IO and sees serialized database state, `Http.Loopback`, `Find.Typed`,
   `Check.search`, and Lean's kernel (`db_wp`, `DbM.Store.invariant_sql`) all run the exact code
   that serves traffic.
 - **Post-commit effects and stateless live UI:** External side effects (payments, emails, webhooks)
@@ -139,7 +139,7 @@ edge, pure verified application logic, and a durable database:
 - **Scales cleanly to any app shape:** Works for background workers, JSON APIs, SQLite tools, or
   full-stack web apps with typed HTML templates (`open scoped Lanes.Html`). Start with one
   `Domain.lean` and compose features as typed `QueryM`/`TxnM` modules with mounted
-  `Effect.SubRouter`s (`Router.mount`, `docs/APP_LAYOUT.md`).
+  `Http.SubRouter`s (`Router.mount`, `docs/APP_LAYOUT.md`).
 - **Opt-in infrastructure protocols and clean library layers:** Core production libraries
   (`LanesLib` → `LanesDb` → `LanesWeb` → `Lanes`) pull in zero verification or test modules.
   Pure-Lean PostgreSQL wire protocol (unified `Loop` engine, SCRAM-SHA-256, TLS, `LISTEN/NOTIFY`,
@@ -156,7 +156,7 @@ Verification runs from fastest feedback to strongest guarantee:
 1. **Type checker:** Refuses IO inside `TxnM`/`QueryM` (and keeps `RawQuery` strictly outside
    `DbM`), catches broken route links at compile time, and enforces exhaustive `match`es at
    protocol seams.
-2. **Pure loopback (`Effect.Loopback`):** Drives full HTTP/HTML/JSON/DB flows in memory
+2. **Pure loopback (`Http.Loopback`):** Drives full HTTP/HTML/JSON/DB flows in memory
    with zero sockets and deterministic clocks.
 3. **Counterexample finder, model checker, and DST (`Find.Typed`, `Find.Migration`, `Check.search`, `Check.live`, `Check.dstWithRole`):**
    Exhaustively tests transactions, migrations, and small state-machine interleavings (with lost
@@ -255,7 +255,7 @@ Dockerfile directly from the dependency, run `lake exe lanes new my-app --dir ..
 ### What to import
 
 - `import Lanes` — lean production umbrella (`LanesLib` + `LanesDb` + `LanesWeb`): web framework,
-  `Router`, `Effect.Loopback`, HTML templates, typed `DbM` layer (zero verification or test
+  `Router`, `Http.Loopback`, HTML templates, typed `DbM` layer (zero verification or test
   code).
 - `import Lanes.Services.Postgres` (or `Sqlite`, `S3`, `Redis`, `Oidc`) — opt-in infrastructure
   drivers (`Lanes/Services/README.md`).

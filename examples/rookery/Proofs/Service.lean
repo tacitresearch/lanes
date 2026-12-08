@@ -66,7 +66,7 @@ theorem check_stored (s : Web.Settings) (salt : ByteArray) (h : salt.size = 16) 
 /-- **A password is hashed before it is stored.** Whatever the sign-up handler commits, each member
 row it adds or changes holds the Argon2id encoding of the request's password. -/
 theorem signUp_stores_hash {R : Type} (config : Config) (s : Web.Settings) (salt : ByteArray)
-    (h : salt.size = 16) (ctx : Http.Effect.Ctx Web.BrowserUser Web.AppEnv) (observe : Http.Response → R) :
+    (h : salt.size = 16) (ctx : Http.Ctx Web.BrowserUser Web.AppEnv) (observe : Http.Response → R) :
     Service.Front (fun {_} t => ∀ m ids i db r db' i', t.run m ids i db = .ok (r, db', i') →
         ∀ k row, db'.members.get k = some row → db.members.get k = some row ∨
           ∃ password phc, ctx.request.field? "password" = some password ∧
@@ -75,7 +75,7 @@ theorem signUp_stores_hash {R : Type} (config : Config) (s : Web.Settings) (salt
   unfold Web.signUp
   dsimp only
   cases hp : ctx.request.parseForm (Web.credentialsForm ctx.env.settings.minPassword) with
-  | error msg => simp only [Db.Program.Of.map, Service.Routes.task, Db.Program.Of.bind, Db.Program.Of.fold, Http.Effect.RouteResult.answer, Service.Front]
+  | error msg => simp only [Db.Program.Of.map, Service.Routes.task, Db.Program.Of.bind, Db.Program.Of.fold, Http.RouteResult.answer, Service.Front]
   | ok creds =>
     obtain ⟨name, password⟩ := creds
     have hfield : ctx.request.field? "password" = some password := by
@@ -94,9 +94,9 @@ theorem signUp_stores_hash {R : Type} (config : Config) (s : Web.Settings) (salt
           · simp only [Except.ok.injEq, Prod.mk.injEq] at hp
             simp [Http.Request.field?, hf, hp.2]
     cases hh : s.password.hash salt h password with
-    | none => simp only [Db.Program.Of.map, Service.Routes.task, Db.Program.Of.bind, Db.Program.Of.fold, Service.Routes.answer, Http.Effect.RouteResult.answer, routes, Web.runPasswordExt, hh, Option.map_none, Service.Front]
+    | none => simp only [Db.Program.Of.map, Service.Routes.task, Db.Program.Of.bind, Db.Program.Of.fold, Service.Routes.answer, Http.RouteResult.answer, routes, Web.runPasswordExt, hh, Option.map_none, Service.Front]
     | some phc =>
-      simp only [Http.Effect.RouteProgram.withTxn, Db.Program.Of.map, Service.Routes.task, Db.Program.Of.bind, Db.Program.Of.fold, Service.Routes.answer, routes, Web.runPasswordExt, hh, Option.map_some, Service.Front]
+      simp only [Http.RouteProgram.withTxn, Db.Program.Of.map, Service.Routes.task, Db.Program.Of.bind, Db.Program.Of.fold, Service.Routes.answer, routes, Web.runPasswordExt, hh, Option.map_some, Service.Front]
       refine ⟨fun m ids i db r db' i' hrun k row hget => ?_, fun o => by cases o <;> trivial⟩
       refine (signUp_hash config name.val phc.encode _ m ids i i' hrun k row hget).imp_right ?_
       exact fun hrow => ⟨password, phc, hfield, hh, hrow⟩
@@ -105,7 +105,7 @@ theorem signUp_stores_hash {R : Type} (config : Config) (s : Web.Settings) (salt
 stored hash, it commits on a database where the member's hash is still the one read: the one
 the password was checked against. -/
 theorem logInAgainst_current {R : Type} (config : Config) (s : Web.Settings) (salt : ByteArray)
-    (h : salt.size = 16) (ctx : Http.Effect.Ctx Web.BrowserUser Web.AppEnv) (name : Name) (password : String)
+    (h : salt.size = 16) (ctx : Http.Ctx Web.BrowserUser Web.AppEnv) (name : Name) (password : String)
     (stored : Option String) (observe : Http.Response → R) :
     Service.Front (fun {_} t => ∀ m ids i db r db' i', t.run m ids i db = .ok (r, db', i') →
         (db.members.get name.val).map (·.hash) = stored)

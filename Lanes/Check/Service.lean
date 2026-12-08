@@ -391,12 +391,12 @@ end Model
 
 section Routes
 
-open Lanes.Http Lanes.Http.Effect
+open Lanes.Http
 
 universe u v
 
 /-- How the model answers what a route asks besides its queries and transactions: as
-`Effect.Loopback` does, but an outbound HTTP request may be an outside call. -/
+`Loopback` does, but an outbound HTTP request may be an outside call. -/
 structure Routes (Q : Type → Type u) (Cmd : Type → Type v) (Ext : Type → Type) (S : Type) [Tables S]
     (E OQ OA : Type) where
   query : ∀ {β : Type}, Q β → QueryM S E β

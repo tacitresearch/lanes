@@ -10,9 +10,9 @@ public import Lanes.Web.Http.Router.Policy
 
 @[expose] public section
 
-namespace Lanes.Http.Effect
+namespace Lanes.Http
 
-open Lanes.Http Lanes.Db
+open Lanes.Db
 
 universe u v
 
@@ -459,4 +459,4 @@ abbrev DbSubRouter (S : Type) [Tables S] (Cmd : Type → Type v) (U : Type := Un
     (Ext : Type → Type := NoExt) (E : Type := String) (Env : Type := Unit) :=
   SubRouter (QueryM S E) Cmd U Ext E Env
 
-end Lanes.Http.Effect
+end Lanes.Http

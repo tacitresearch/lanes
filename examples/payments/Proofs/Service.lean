@@ -38,7 +38,7 @@ def service {F R : Type} (config : Config)
 
 /-- The shop's routes as tasks: what `Web.router` decides, its commands run by `cmdHandler`. -/
 def routes :
-    Service.Routes (QueryM ShopDb ShopError) ShopCmd Http.Effect.NoExt ShopDb ShopError (Lease.Call Charge)
+    Service.Routes (QueryM ShopDb ShopError) ShopCmd Http.NoExt ShopDb ShopError (Lease.Call Charge)
       Stripe.Answer where
   query q := q
   cmd c := cmdHandler.run c

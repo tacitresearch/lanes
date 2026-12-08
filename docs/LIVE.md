@@ -49,7 +49,7 @@ At each limit and fault:
 - `Db.Live` (`Lanes/Db/Live.lean`) is the pure indexed machine of an instance's watches,
   model-checked alone in `LanesTests/LiveWatch.lean` and with the service in
   `Check.Service.Live.model`.
-- A store answers a live query (`Effect.RouteProgram.runLiveQuery` via `Db.EffectDriver.watchQuery`)
+- A store answers a live query (`Http.RouteProgram.runLiveQuery` via `Db.EffectDriver.watchQuery`)
   with the version it read at and the spans it read (`SqlOp.spans`), and announces each commit's
   changes to the declared `liveTables` (`Db.Announcements`).
 - `Lanes/Web/IO/Live.lean` (backed by pure `Lanes/Web/LiveState.lean`) runs the live machine

@@ -264,7 +264,7 @@ def route (r : Request) : String :=
 the version and the spans under the first key, and whether the token the request watches under
 must be replaced. -/
 def mint (opts : Options) (keys : Auth.Keys) (now_s : Nat) (req : Request) (topic : String)
-    (v : Version) (spans : List Span) : Effect.LiveToken :=
+    (v : Version) (spans : List Span) : LiveToken :=
   let session := opts.sessionOf req
   let w : Watch := { route := if topic.startsWith "/" then topic else route req, version := v, spans }
   let old? := (req.header? watchingHeader).bind fun t =>

@@ -38,7 +38,7 @@ Given neither `--memory` nor a database (`DATABASE_URL` or `PG*`), the applicati
   `Web.router_enforces_csrf`, gated on Lean's three standard axioms. A route can only write
   through `cmdHandler`, and the application only through `spec`, so what is proved is what runs.
 - **`Tests/Main.lean`**: the model check of `service` with faults, `Find.Typed` counterexample
-  search, pure `Effect.Loopback` tests, proof axiom gate build, and live `App.serve`
+  search, pure `Http.Loopback` tests, proof axiom gate build, and live `App.serve`
   tests on Memory, SQLite, and PostgreSQL (including a 2-instance stateless live query test
   sharing only PostgreSQL and `Live.Options.keys`).
 
