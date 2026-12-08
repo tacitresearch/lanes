@@ -6,13 +6,13 @@ module
 
 public import Lanes.Web.Http.Streaming
 
-/-! Proofs of what a core does with a connection's requests that stream (`Lanes/Web/Http/Streaming.lean`). -/
+/-! Proofs of what a core does with a connection's responses that stream (`Lanes/Web/Http/Streaming.lean`). -/
 
 @[expose] public section
 
 namespace Lanes.Http.Streaming
 
-/-- A stream's head, once entered, is what its pieces and pulls are tagged with. -/
+/-- A stream's head, once entered, is what its pulls are tagged with. -/
 theorem Heads.lookup_enter (heads : Heads) (written seq id : Nat) :
     (heads.enter written seq id).lookup seq = some id := by
   simp [Heads.enter]
@@ -30,11 +30,6 @@ theorem Heads.mem_enter_of {heads : Heads} {written seq id : Nat} {e : Nat × Na
     (h : e ∈ heads) (hw : written ≤ e.1) : e ∈ heads.enter written seq id := by
   simp [Heads.enter, h, hw]
 
-/-- What the gate took for a stream's head is kept under the id it entered with. -/
-theorem Heads.after_head (heads : Heads) (written id seq : Nat) (request : Request) :
-    (heads.after written id (.enter seq request)).lookup seq = some id :=
-  Heads.lookup_enter heads written seq id
-
 /-- A pull of a stream whose head entered with `id` is asked under `id`, with its head and the
 event it comes after as the connection gave them. -/
 theorem ask_pull {heads : Heads} {seq index id : Nat} {head : Request} {after : Option String}
@@ -42,32 +37,12 @@ theorem ask_pull {heads : Heads} {seq index id : Nat} {head : Request} {after : 
     ask heads (.pull seq index head after) = .pull seq index id head after := by
   simp [ask, h]
 
-/-- A piece likewise, with its bytes and whether it is the last. -/
-theorem ask_piece {heads : Heads} {seq index id : Nat} {head : Request} {data : ByteArray}
-    {last : Bool} (h : heads.lookup seq = some id) :
-    ask heads (.piece seq index head data last) = .piece seq index id head data last := by
-  simp [ask, h]
-
-/-- An abort of an open stream whose head entered with `id` is told under `id`. -/
-theorem ask_abort {heads : Heads} {seq id : Nat} {head : Request}
-    (h : heads.lookup seq = some id) :
-    ask heads (.abort seq head) = .abort id := by
-  simp [ask, h]
-
-theorem ask_begin (heads : Heads) (seq : Nat) (request : Request) :
-    ask heads (.begin seq request) = .enter seq request := rfl
-
 theorem ask_submit (heads : Heads) (seq : Nat) (request : Request) :
     ask heads (.submit seq request) = .front seq request := rfl
 
 /-- The answer to a pull is told as the answer to that pull of that request. -/
 theorem event_pull (seq index : Nat) (r : Response) :
     (Kind.pull index).event seq r = .pulled seq index r := rfl
-
-theorem event_piece (seq index : Nat) (r : Response) :
-    (Kind.piece index).event seq r = .took seq index r := rfl
-
-theorem event_head (seq : Nat) (r : Response) : Kind.head.event seq r = .responded seq r := rfl
 
 theorem event_whole (seq : Nat) (r : Response) : Kind.whole.event seq r = .answered seq r := rfl
 

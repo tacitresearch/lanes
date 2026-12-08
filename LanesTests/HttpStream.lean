@@ -6,16 +6,15 @@ import Lanes
 import Lanes.Check
 
 /-!
-A connection whose requests stream, against a client and a system that do anything they may.
-The client sends a stream in pieces of a few sizes and may leave; the system answers requests,
-pieces and pulls in any order, is too busy for a piece once, answers a pull with nothing, with
-an event it sent already, with a part or with the end; the loop says when what was written has
-been sent; time passes and the server may stop. The search checks what the connection promises
-of streams: the pieces the system takes make up the body the strict reader reads, in order; the
-bytes written for a streamed response are its head, the chunks of the parts the system gave and
-its last chunk, which the client's reader reads back as the head with those parts as its body,
-and of events, the events given, each once; one piece and one pull at a time, none while what
-was written is unsent, and none once the server stops or the client leaves; and the bounds and the order of responses as before.
+A connection whose responses stream, against a client and a system that do anything they may.
+The client sends a stream in pieces of a few sizes and may leave; the system answers requests
+and pulls in any order, answers a pull with nothing, with an event it sent already, with a part
+or with the end; the loop says when what was written has been sent; time passes and the server
+may stop. The search checks what the connection promises of streams: the bytes written for a
+streamed response are its head, the chunks of the parts the system gave and its last chunk,
+which the client's reader reads back as the head with those parts as its body, and of events,
+the events given, each once; one pull at a time, none while what was written is unsent, and none
+once the server stops or the client leaves; and the bounds and the order of responses as before.
 -/
 
 namespace LanesTests.HttpStream
@@ -23,24 +22,13 @@ namespace LanesTests.HttpStream
 open Lanes Lanes.Check Lanes.Http Lanes.Http.Conn
 
 def streaming (r : Request) : Bool :=
-  r.path == ["up"] || r.path == ["dl"] || r.path == ["ev"]
+  r.path == ["dl"] || r.path == ["ev"]
 
 def cfg : Config :=
   { limits := { line_max := 40, head_max := 90, fields_max := 4, body_max := 4, chunks_max := 2 }
     inflight_max := 2, idle_ms := 9, head_ms := 9, body_ms := 9
-    streams := some streaming, piece_max := 3, streamBody_max := 20, part_max := 4
+    part_max := 4
     poll_ms := 1, heartbeat_ms := 2 }
-
-/-- The strict reader with limits that let it read the whole body. -/
-def wide : Request.Limits := { cfg.limits with body_max := 20, chunks_max := 10 }
-
-def lengthUpload : ByteArray :=
-  ("POST /up HTTP/1.1\r\nHost: h\r\nContent-Length: 7\r\n\r\nabcdefg"
-    ++ "GET /a HTTP/1.1\r\nHost: h\r\n\r\n").toUTF8
-
-def chunkedUpload : ByteArray :=
-  ("POST /up HTTP/1.1\r\nHost: h\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nab\r\n4\r\ncdef\r\n0\r\n\r\n"
-    ++ "GET /a HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n").toUTF8
 
 def download : ByteArray :=
   ("GET /dl HTTP/1.1\r\nHost: h\r\n\r\n" ++ "GET /a HTTP/1.1\r\nHost: h\r\n\r\n").toUTF8
@@ -52,7 +40,7 @@ def events : ByteArray :=
 def closingEvents : ByteArray :=
   "GET /ev HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n".toUTF8
 
-/-- What the system answers a request that streams. -/
+/-- What the system answers a request for a stream. -/
 def opening (r : Request) : Response :=
   if r.path == ["dl"] then Response.stream
   else if r.path == ["ev"] then Response.events
@@ -76,15 +64,9 @@ structure World where
   read : Nat := 0
   ended : Bool := false
   stopped : Bool := false
-  /-- Requests handed on, and whether each streams. -/
+  /-- Requests handed on, and whether each asks for a stream. -/
   handed : List (Nat × Request × Bool) := []
   answered : List Nat := []
-  /-- Pieces offered and not answered: number, index, data, last. -/
-  offered : List (Nat × Nat × ByteArray × Bool) := []
-  /-- The data of the pieces the system took, in turn. -/
-  taken : List ByteArray := []
-  lastTaken : Bool := false
-  busy : Bool := false
   /-- Pulls asked and not answered. -/
   asked : List (Nat × Nat) := []
   /-- The parts the system gave, in turn: data for bytes, events for events. -/
@@ -95,37 +77,29 @@ structure World where
   finished : Bool := false
   out : List Out := []
   /-- Something went wrong that a property names. -/
-  twoPieces : Bool := false
   twoPulls : Bool := false
   pulledUnsent : Bool := false
   stray : Bool := false
   heartbeat : Bool := false
-  retried : Bool := false
-  /-- A request that streams was answered after the server stopped. -/
+  /-- A request for a stream was answered after the server stopped. -/
   answeredStopped : Bool := false
   /-- The system was pulled after the server stopped or the client left. -/
   pulledStopped : Bool := false
 
 def key (w : World) :=
   ((w.conn.buffer, w.conn.pos, w.conn.need, w.conn.seen, w.conn.slots, w.conn.written, w.conn.reading,
-      w.conn.closed, w.conn.stage, w.conn.since_ms, w.conn.continued, w.conn.inflow, w.conn.unsent,
+      w.conn.closed, w.conn.stage, w.conn.since_ms, w.conn.continued, w.conn.unsent,
       w.conn.ending),
-    (w.now, w.read, w.ended, w.stopped, w.handed.map (·.1), w.answered, w.offered, w.taken,
-      w.lastTaken, w.busy, w.asked),
-    (w.given, w.repeated, w.emptied, w.finished, w.out, w.twoPieces, w.twoPulls, w.pulledUnsent,
-      w.stray, w.heartbeat, w.retried, w.answeredStopped, w.pulledStopped))
+    (w.now, w.read, w.ended, w.stopped, w.handed.map (·.1), w.answered, w.asked),
+    (w.given, w.repeated, w.emptied, w.finished, w.out, w.twoPulls, w.pulledUnsent,
+      w.stray, w.heartbeat, w.answeredStopped, w.pulledStopped))
 
 set_option synthInstance.maxSize 256 in
 instance : BEq World := ⟨fun a b => key a == key b⟩
 instance : Hashable World := ⟨fun w => hash (key w)⟩
 
 def perform (w : World) (unsent : Bool) : Action → World
-  | .submit seq request => { w with handed := w.handed ++ [(seq, request, false)] }
-  | .begin seq request => { w with handed := w.handed ++ [(seq, request, true)] }
-  | .piece seq index _ data last =>
-    { w with offered := w.offered ++ [(seq, index, data, last)]
-             twoPieces := w.twoPieces || !w.offered.isEmpty
-             retried := w.retried || w.busy }
+  | .submit seq request => { w with handed := w.handed ++ [(seq, request, streaming request)] }
   | .pull seq index _ _ =>
     { w with asked := w.asked ++ [(seq, index)], twoPulls := w.twoPulls || !w.asked.isEmpty
              pulledUnsent := w.pulledUnsent || unsent
@@ -135,7 +109,6 @@ def perform (w : World) (unsent : Bool) : Action → World
   | .part seq bytes =>
     { w with out := w.out ++ [.part seq bytes], heartbeat := w.heartbeat || bytes == heartbeatChunk }
   | .close => { w with out := w.out ++ [.close] }
-  | .abort .. => w
 
 def tell (w : World) (e : Event) : World :=
   let (conn, actions) := w.conn.step cfg w.now e
@@ -164,13 +137,8 @@ def next (stream : ByteArray) (sizes : List Nat) (w : World) : List (String × W
       else
         let w := { w with answered := w.answered ++ [seq]
                           answeredStopped := w.answeredStopped || (w.stopped && streams) }
-        some ("answered", tell w (if streams then .responded seq (opening request)
-          else .answered seq (.text s!"r{seq}")))
-    let pieces := w.offered.flatMap fun (seq, index, data, last) =>
-      let w := { w with offered := w.offered.filter (· != (seq, index, data, last)) }
-      [("piece taken", tell { w with taken := w.taken ++ [data], lastTaken := last }
-          (.took seq index Response.taken))]
-        ++ (if w.busy then [] else [("piece refused: busy", tell { w with busy := true } (.took seq index busy))])
+        some ("answered", tell w (.answered seq (if streams then opening request
+          else .text s!"r{seq}")))
     let pulls := w.asked.flatMap fun (seq, index) =>
       let w := { w with asked := w.asked.filter (· != (seq, index)) }
       match requestOf w seq with
@@ -194,7 +162,7 @@ def next (stream : ByteArray) (sizes : List Nat) (w : World) : List (String × W
                   [("an event again", tell { w with repeated := true } (.pulled seq index e.response))]
                 else []
               | none => [])
-    reads ++ answers ++ pieces ++ pulls
+    reads ++ answers ++ pulls
       ++ (if w.conn.unsent then [("sent", tell w .sent)] else [])
       ++ (if w.now < 3 then [("tick", tell { w with now := w.now + 1 } .tick)] else [])
       ++ (if w.stopped then [] else [("stop", tell { w with stopped := true } .stop)])
@@ -216,11 +184,6 @@ def writes (w : World) : List Nat :=
     | _ => none
 
 def concat (parts : List ByteArray) : ByteArray := parts.foldl (· ++ ·) .empty
-
-def strictBody (stream : ByteArray) : Option ByteArray :=
-  match Request.read wide stream 0 with
-  | .done incoming _ => some incoming.request.body
-  | _ => none
 
 def isPrefix (a b : ByteArray) : Bool := a.data.toList.isPrefixOf b.data.toList
 
@@ -245,15 +208,9 @@ def chunksSoFar (bytes : ByteArray) : Option ByteArray :=
 def streamSeq (w : World) : Option Nat :=
   (w.handed.find? fun (_, r, s) => s && (r.path == ["dl"] || r.path == ["ev"])).map (·.1)
 
-def properties (stream : ByteArray) : List (Property World) :=
+def properties : List (Property World) :=
   [ .always "responses are written in the order the requests were read, each once" fun w =>
       writes w == List.range (writes w).length,
-    .always "the pieces taken are the strict reader's body, in order, all once the last is" fun w =>
-      match strictBody stream with
-      | some body => isPrefix (concat w.taken) body && (!w.lastTaken || concat w.taken == body)
-      | none => w.taken.isEmpty,
-    .always "one piece at a time, offered again only after the system was busy" fun w =>
-      !w.twoPieces,
     .always "one pull at a time, and none while something written is unsent" fun w =>
       !w.twoPulls && !w.pulledUnsent,
     .always "the bytes of a streamed response are its head and the chunks of the parts given" fun w =>
@@ -293,11 +250,6 @@ def properties (stream : ByteArray) : List (Property World) :=
     .always "no more requests are in flight than the bound" fun w =>
       w.conn.slots.length ≤ cfg.inflight_max ]
 
-def uploadProperties : List (Property World) :=
-  [ .sometimes "the last piece is taken and the request behind is answered" fun w =>
-      w.lastTaken && (writes w).length == 2,
-    .sometimes "a piece is offered again after the system was busy" (·.retried) ]
-
 def streamProperties : List (Property World) :=
   [ .sometimes "a streamed response ends and the request behind it is answered" fun w =>
       w.finished && (writes w).length == 2,
@@ -323,25 +275,19 @@ def closingProperties : List (Property World) :=
       w.ended && !w.stopped && (writes w).length == 1 && w.out.contains .close ]
 
 @[never_extract] def report (stream : ByteArray) (sizes : List Nat) (more : List (Property World)) :=
-  search (model stream sizes) (properties stream ++ more) {} id
+  search (model stream sizes) (properties ++ more) {} id
 
 def checks : IO (List (String × Bool)) := do
-  let length := report lengthUpload [2, 1000] uploadProperties
-  let chunked := report chunkedUpload [2, 1000] uploadProperties
   let down := report download [1000] streamProperties
   let evs := report events [1000] eventProperties
   let closing := report closingEvents [1000] closingProperties
-  for (name, r) in [("length", length), ("chunked", chunked), ("download", down), ("events", evs),
-      ("closing", closing)] do
+  for (name, r) in [("download", down), ("events", evs), ("closing", closing)] do
     match r.failure with
     | some (.violated p t) => IO.eprintln s!"http stream {name}: {p}: {t.labels}"
     | some (.unreached ps) => IO.eprintln s!"http stream {name}: unreached {ps}"
     | some (.deadlock t) => IO.eprintln s!"http stream {name}: deadlock {t.labels}"
     | none => unless r.complete do IO.eprintln s!"http stream {name}: incomplete at {r.states}"
   return [
-    ("http stream: a body framed by its length is handed on in pieces that make it up, one at a "
-      ++ "time, and the request behind it read", length.ok),
-    ("http stream: a chunked body likewise", chunked.ok),
     ("http stream: a streamed response is its head, the chunks of the parts given and its end, "
       ++ "and one that opens after stop is cut short", down.ok),
     ("http stream: a stream of events writes each event given once, keeps open and ends at stop, "

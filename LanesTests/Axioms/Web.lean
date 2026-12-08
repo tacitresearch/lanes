@@ -433,12 +433,6 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Http.Conn.read_streamed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Conn.read_streamed
 
-/-- info: 'Lanes.Http.Conn.respond_opens' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Conn.respond_opens
-
-/-- info: 'Lanes.Http.Conn.respond_ignored' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Conn.respond_ignored
-
 /-- info: 'Lanes.Http.Conn.pulled_part' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Conn.pulled_part
 
@@ -460,20 +454,14 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Http.Conn.step_stop_ending' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Conn.step_stop_ending
 
-/-- info: 'Lanes.Http.Conn.step_responded_ending_events' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Conn.step_responded_ending_events
+/-- info: 'Lanes.Http.Conn.step_answered_ending_events' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Conn.step_answered_ending_events
 
-/-- info: 'Lanes.Http.Conn.step_responded_ending_bytes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Conn.step_responded_ending_bytes
+/-- info: 'Lanes.Http.Conn.step_answered_ending_bytes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Conn.step_answered_ending_bytes
 
 /-- info: 'Lanes.Http.Conn.flushStream_going' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Conn.flushStream_going
-
-/-- info: 'Lanes.Http.Conn.pump_piece' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Conn.pump_piece
-
-/-- info: 'Lanes.Http.Conn.gather_length' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Conn.gather_length
 
 /-- info: 'Lanes.Http.Conn.run_handed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Conn.run_handed
@@ -932,26 +920,11 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Http.Streaming.ask_pull' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Lanes.Http.Streaming.ask_pull
 
-/-- info: 'Lanes.Http.Streaming.ask_piece' depends on axioms: [propext] -/
-#guard_msgs in #print axioms Lanes.Http.Streaming.ask_piece
-
-/-- info: 'Lanes.Http.Streaming.ask_abort' depends on axioms: [propext] -/
-#guard_msgs in #print axioms Lanes.Http.Streaming.ask_abort
-
-/-- info: 'Lanes.Http.Streaming.ask_begin' does not depend on any axioms -/
-#guard_msgs in #print axioms Lanes.Http.Streaming.ask_begin
-
 /-- info: 'Lanes.Http.Streaming.ask_submit' does not depend on any axioms -/
 #guard_msgs in #print axioms Lanes.Http.Streaming.ask_submit
 
 /-- info: 'Lanes.Http.Streaming.event_pull' does not depend on any axioms -/
 #guard_msgs in #print axioms Lanes.Http.Streaming.event_pull
-
-/-- info: 'Lanes.Http.Streaming.event_piece' does not depend on any axioms -/
-#guard_msgs in #print axioms Lanes.Http.Streaming.event_piece
-
-/-- info: 'Lanes.Http.Streaming.event_head' does not depend on any axioms -/
-#guard_msgs in #print axioms Lanes.Http.Streaming.event_head
 
 /-- info: 'Lanes.Http.Streaming.event_whole' does not depend on any axioms -/
 #guard_msgs in #print axioms Lanes.Http.Streaming.event_whole
@@ -964,9 +937,6 @@ import Lanes.Web.Http.WebSocketSessionSound
 
 /-- info: 'Lanes.Http.Streaming.Heads.mem_enter_of' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Lanes.Http.Streaming.Heads.mem_enter_of
-
-/-- info: 'Lanes.Http.Streaming.Heads.after_head' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Streaming.Heads.after_head
 
 -- Lanes.Web.Http.Flash
 /-- info: 'Lanes.Http.Flash.decode_encode' depends on axioms: [propext, Classical.choice, Quot.sound] -/

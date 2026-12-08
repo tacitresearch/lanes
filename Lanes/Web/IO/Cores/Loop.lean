@@ -264,12 +264,8 @@ def front (core : Core) (who : Who) (peer : Option Ip.Addr) :
     Request → (Response → BaseIO Unit) → BaseIO Unit :=
   core.ops.frontOffloaded core.probe peer (core.submit who) core.offloadMetrics
 
-/-- The answer to a piece of a streamed body: the rest of the body is refused. -/
-private def untaken : Response := .text "a streamed body is not taken here\n" 400
-
-/-- Tell the connection `event` and perform each resulting action. Every request, whole or a
-head, enters past the operators' front; pulls go to `Served.pull` and pieces are refused, never
-through the gate. -/
+/-- Tell the connection `event` and perform each resulting action. Every request enters past the
+operators' front; pulls go to `Served.pull`, never through the gate. -/
 private def step (core : Core) (socket : UInt32) (line : Line) (event : Conn.Event) : BaseIO Line := do
   let ⟨conn, use, tls, farewell, out, sent, waiting_ms, readable, hungUp, ended, closing,
        lingerUntil_ms, heads, streamId, peer⟩ := line
@@ -288,16 +284,10 @@ private def step (core : Core) (socket : UInt32) (line : Line) (event : Conn.Eve
       let who : Who := { handle, seq, kind := .whole }
       core.front who peer { request with arrived_ms := ← core.wall_ms.get, peerAddr := peer }
         fun response => core.todo (.answer who response)
-    | .enter seq request =>
-      let who : Who := { handle, seq, kind := .head }
-      core.front who peer { request with arrived_ms := ← core.wall_ms.get, peerAddr := peer }
-        fun response => core.todo (.answer who response)
     | .pull seq index headId head after =>
       let head := { head with arrived_ms := ← core.wall_ms.get, peerAddr := peer }
       let response ← core.served.pull headId head index after
       core.todo (.answer { handle, seq, kind := .pull index } response)
-    | .piece seq index .. => core.todo (.answer { handle, seq, kind := .piece index } untaken)
-    | .abort _ => pure ()
     | .write b => bytes := if bytes.isEmpty then b else bytes ++ b
     | .close => closing := true
   let line : Line ← if bytes.isEmpty then
