@@ -64,6 +64,9 @@ def cmdHandler (config : Config) : CmdHandler CounterDb CounterError Cmd where
   run
     | .increment => incrementTxn config
 
+def spec (config : Config) : App.Spec CounterDb CounterError Cmd where
+  handler := cmdHandler config
+
 abbrev Within (config : Config) (db : CounterDb) : Prop :=
   db.counts.Every fun c => 0 ≤ c.value.toInt ∧ c.value.toInt ≤ config.limit.toInt
 
@@ -115,7 +118,7 @@ edge, pure verified application logic, and a durable database:
 │ Client │ HTML/ │ ┌────────────┐   ┌────────────┐ │ TxnM /│  PostgreSQL  │
 │Browser │◄─────►│ │ Trusted IO │◄─►│ Pure Core  │ │◄─────►│   / SQLite   │
 │ or API │ JSON/ │ │ loop · TLS │   │ (zero IO)  │ │QueryM │ SERIALIZABLE │
-│        │ WS/SSE│ │ gate · SSE │   │Router│ │       │  (retried)   │
+│        │ SSE   │ │ gate · SSE │   │ Router     │ │       │  (retried)   │
 └────────┘       │ │            │   │ HTML·proved│ │       └──────┬───────┘
                  │ └────────────┘   └────────────┘ │              │ outbox
                  └─────────────────────────────────┘              ▼
@@ -129,7 +132,7 @@ edge, pure verified application logic, and a durable database:
   over typed `lanes_data schema` tables (`TableMap`), retried automatically on serialization
   conflict with 1-RTT `DbM.both` pipelining and typed domain aborts (`Db.Outcome`). Because the
   middle column performs no IO and sees serialized database state, `Http.Loopback`, `Find.Typed`,
-  `Check.search`, and Lean's kernel (`db_wp`, `DbM.Store.invariant_sql`) all run the exact code
+  `Check.search`, and Lean's kernel (`db_wp`, `App.Spec.invariant_sql`) all run the exact code
   that serves traffic.
 - **Post-commit effects and stateless live UI:** External side effects (payments, emails, webhooks)
   are written as outbox job rows (`Lanes/Db/Jobs.lean`, `Lanes/Db/Lease.lean`) in the same
@@ -141,8 +144,8 @@ edge, pure verified application logic, and a durable database:
   `Domain.lean` and compose features as typed `QueryM`/`TxnM` modules with mounted
   `Http.SubRouter`s (`Router.mount`, `docs/APP_LAYOUT.md`).
 - **Opt-in infrastructure protocols and clean library layers:** Core production libraries
-  (`LanesLib` → `LanesDb` → `LanesWeb` → `Lanes`) pull in zero verification or test modules.
-  Pure-Lean PostgreSQL wire protocol (unified `Loop` engine, SCRAM-SHA-256, TLS, `LISTEN/NOTIFY`,
+  (`LanesLib` → `LanesRuntime` → `LanesDb` → `LanesWeb` → `Lanes`) pull in zero verification or test modules.
+  Pure-Lean PostgreSQL wire protocol (one `Loop` engine, SCRAM-SHA-256, TLS,
   startup schema & index verification), SQLite, S3 (SigV4), Redis (RESP), OAuth 2.0 / OIDC,
   Argon2id passwords, and the WebSocket protocol library are opt-in — you only link what you import
   (`Lanes/Services/README.md`).
@@ -254,7 +257,7 @@ Dockerfile directly from the dependency, run `lake exe lanes new my-app --dir ..
 
 ### What to import
 
-- `import Lanes` — lean production umbrella (`LanesLib` + `LanesDb` + `LanesWeb`): web framework,
+- `import Lanes` — lean production umbrella (`LanesLib` + `LanesRuntime` + `LanesDb` + `LanesWeb`): web framework,
   `Router`, `Http.Loopback`, HTML templates, typed `DbM` layer (zero verification or test
   code).
 - `import Lanes.Services.Postgres` (or `Sqlite`, `S3`, `Redis`, `Oidc`) — opt-in infrastructure
@@ -271,9 +274,9 @@ order):
 
 | Example | What it shows |
 | --- | --- |
-| `examples/counter` | Minimal starter: `lanes_data schema`, `QueryM`/`TxnM`, one command type run by router, store and proofs, `Check.Service.model` check, `Find.Typed`, `db_wp` & `invariant_sql` proof, `Router` HTML edge with live updates |
+| `examples/counter` | Minimal starter: `lanes_data schema`, `QueryM`/`TxnM`, one command type run by router, store and proofs, `Check.Service.model` check, `Find.Typed`, `db_wp` & `App.Spec.invariant_sql` proof, `Router` HTML edge with live updates |
 | `examples/chat` | Live-updating room: immediate read-your-writes `DbM` transactions, keyset pagination, full-SSR `data-lanes-live` across multiple instances |
-| `examples/payments` | Transactional outbox charging Stripe at most once (`Jobs`, `Keys.onceM` payload mismatch, `onChargeFinished` saga), proved against a payment model |
+| `examples/payments` | Transactional outbox charging Stripe at most once (`Jobs`, `Keys.onceM` payload mismatch, `onEnd` hook), proved against a payment model |
 | `examples/rookery` | Flagship social network: mounted browser HTML + `live.js` timeline & JSON bot API `SubRouter`s, Argon2id, CSRF, rate limits, and proved invariants on PostgreSQL |
 
 Run any example with `lake build && lake test` (or `../../scripts/with-postgres lake test` from

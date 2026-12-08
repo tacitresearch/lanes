@@ -210,9 +210,8 @@ value is never shown. `Environment.describe setup` lists the variables, each wit
   CPUs it is given: a loop a core (`ServerConfig.cores`, or every CPU when `0`), each pinned to
   one CPU. Give two processes on one machine different CPUs (`taskset`, or a container's CPU set).
 - **SQLite** is served on the loops, each attempt on one of the server's offload threads
-  (`ServerConfig.offloadThreads`, 1 by default): give it as many as queries should run at once.
-- The process says which on standard error at its start: `lanes: serving on 8 loops`, and if
-  the store's calls run on offload threads, why.
+  (`ServerConfig.offloadThreads`; at `0`, the default, started as needed up to `max 4 cores`).
+- The process says how many loops on standard error at its start: `lanes: serving on 8 loops`.
 - **Connections**: a `Postgres.Database` opens at most `Pool.Config.max` connections (10 by
   default), split once at start, with no connection moving between holders afterwards:
   - The database's runner holds `Database.Config.runner_max` (1 by default). It is one `Loop`
@@ -222,12 +221,18 @@ value is never shown. `Environment.describe setup` lists the variables, each wit
     `(max - runner_max) % cores` loops one more (`Typed.coreSlice`, adding up to `max` by
     `Typed.slices_sum`).
   - `Database.open` refuses a `runner_max` of 0 or above `max`, and the server refuses to start
-    when `max < runner_max + cores`, saying so (`Typed.sliceProblem`). With `cores := 0` on a
-    machine of many CPUs, raise `max` or set `ServerConfig.cores`.
+    when `max < runner_max + cores`, saying so (`Typed.sliceProblem`). So `max` must be at least
+    `runner_max + cores`: 10 serves at most 9 loops.
+  - What `lanes new` writes opens PostgreSQL at the defaults (`Postgres.App.backend`) and serves
+    a loop on every CPU the process may use (`Cores.count`: on Linux its affinity mask, not a CPU
+    quota). On more than 9 such CPUs it refuses to start. Give the process at most 9 CPUs
+    (`taskset`, `docker run --cpuset-cpus`), or write a `main` that opens the pool with a larger
+    `max` (`Postgres.Pool.new`) or serves fewer loops (`ServerConfig.cores`): `App.run` takes
+    neither.
   - A loop whose slice is busy makes a call wait for it (`waiting_max / cores` calls at most,
     each for `checkout_ms`), even while another loop has a connection idle.
   - Keep `processes × Pool.Config.max` under PostgreSQL's `max_connections` (100 by default),
-    with room for whatever else connects, such as a live listener's connection.
+    with room for whatever else connects.
 - PostgreSQL is reached directly on the loops in the clear or with TLS, at an address or a name
   (refreshed every `Client.Config.resolve_ms` off the loops, sharing one resolver thread per host),
   including multi-host failover and `targetSessionAttrs`.
@@ -299,9 +304,9 @@ The server answers `ServerConfig.ops`'s paths: `/readyz` for the load balancer, 
 log goes to stderr.
 
 The metrics page shows which requests conflict in the database when the store counts its calls.
-Make the counts with `Db.Counts.new`, pass them to `Postgres.Database` as `counts`, and wire
-`ServeOptions.metrics := counts.metrics` so `Http.App.serve` exposes them on `/metrics`.
-The page then holds, for each kind:
+`App.run` counts them. A `main` of its own makes the counts with `Db.Counts.new`, passes them as
+`Database.Config.counts`, and sets `ServeOptions.metrics := counts.metrics`. The page then holds,
+for each kind:
 
 - `lanes_store_calls_total`: calls begun.
 - `lanes_store_attempts_total`: attempts, each a transaction.

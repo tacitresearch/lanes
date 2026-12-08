@@ -39,33 +39,38 @@ An application is a stateless process that keeps nothing it cannot lose.
   or SQLite through the typed store, S3 for objects, Redis, and payment/email services via outbox
   jobs.
 
-A request to a web application takes this path on per-core loops (`Http.App.serve`), as in
-what `lanes new` writes (`examples/counter`) and `examples/rookery` (with its mounted browser and
-API `SubRouter`s, off-core Argon2id extension effect, and live timeline), on PostgreSQL:
+A request to a web application takes this path on per-core loops, as in what `lanes new` writes
+(`examples/counter`) and `examples/rookery`, on PostgreSQL:
 
-1. The server reads it (`Http.Conn`), on the loop of the core its connection was given to
-   (`Http.serve`). One thread accepts, and gives each connection to the core that
-   holds the fewest (`Http.Acceptor`).
-2. The router parses the request into a typed value, enforces body size, CORS, authentication,
-   role authorization, and CSRF rules (`Http.Router.decide`), and produces a route program
-   (`Http.RouteProgram`, a `Db.Program.Of`). The core folds it (`Db.Program.Of.fold`), as
-   `Loopback` and `Check.Service` do: a finished program answers inline; crypto, outbound HTTP, or
-   app extensions offload via `Cores.Place.offloadCancellable`.
-3. The gate admits it, or answers `503` (`Gate.Pending.admit`).
-4. The core starts the store's call for it on the core's `Db.Driver`, under the request's
-   id, recording its continuation in the core's pending table.
-5. The store passes the call's `Moment` (wall clock and seed) and draws fresh row ids lazily via
-   `DbM.freshId` from sequence blocks (memoized per retry in `Lanes/Db/CallFlow.lean`).
+1. One thread accepts, and gives each connection to the core that holds the fewest
+   (`Http.Acceptor`). The connection's protocol state (`Http.Conn`) reads the request whole on
+   that core's loop.
+2. The operators' pages (readiness, liveness, metrics) are answered in front of the gate
+   (`Http.Ops`). The gate admits every other request and arms its deadline, or answers `503`
+   (`Gate.Pending.admit`).
+3. The core's pure step (`Serving.step`, `Lanes/Web/Http/Router/Serving.lean`) takes the admitted
+   request: a live subscription or stream, a refusal by a rate limit (`RateLimitPolicy.forCore`),
+   or the router's decision. The router parses the request into a typed value, enforces body
+   size, CORS, authentication, role authorization, and CSRF rules (`Http.Router.decide`), and
+   gives the route's program (`Http.RouteProgram`, a `Db.Program.Of`).
+4. Each ask of the program is an effect of `Serving.step`, which the core's shell performs
+   (`Lanes/Web/IO/Router/Serve.lean`): a query, live query or transaction runs on the core's
+   `Db.Driver` under the request's id, at the `Moment` the core reads (wall clock and seed);
+   password hashing, outbound HTTP, large random reads, and `Ext` effects run off the core
+   (`Cores.Place.offloadCancellable`). `Http.Loopback` and `Check.Service` fold the same program
+   (`Db.Program.Of.fold`).
+5. The store draws fresh row ids lazily via `DbM.freshId` from sequence blocks (memoized per
+   retry in `Lanes/Db/CallFlow.lean`).
 6. The store runs the `DbM` computation on PostgreSQL at `SERIALIZABLE` (or `SERIALIZABLE READ ONLY`
-   for `QueryM`), on a non-blocking `Postgres.Wire` connection of that core
-   (`Postgres.Database.store`, each attempt a `Postgres.Typed.DbMLiveStage`, compiling `DbM.both` to
-   1-RTT pipelined batches). Read-only queries (`QueryM`) carry no write constructors by type;
-   standalone read-only SQL (`RawQuery`, `Lanes/Db/RawSql.lean`) stays strictly outside `DbM`.
-7. The core hands the store's `Db.Outcome` (`.ok`, `.aborted`, `.failed`, or `.unknown`) back to
-   the program's continuation and hands the rendered response to the gate (`Gate.Pending.receive`).
-   A call that `.failed` or `.aborted` did nothing, and one whose outcome is `.unknown` may have
-   committed: routes distinguish the two (`503` vs `504` by default). If the request's deadline
-   passed first, the gate has answered `504` (`Gate.Pending.expire`), and drops the late answer.
+   for `QueryM`), on a connection of the core's own slice of the pool (`Typed.coreSlice`), each
+   attempt a `Postgres.Typed.DbMLiveStage` that sends `DbM.both` as 1-RTT pipelined batches.
+   Read-only queries (`QueryM`) carry no write constructors by type; standalone read-only SQL
+   (`RawQuery`, `Lanes/Db/RawSql.lean`) stays outside `DbM`.
+7. The store's `Db.Outcome` (`.ok`, `.aborted`, `.failed`, or `.unknown`) resumes the program,
+   and its answer goes to the gate (`Gate.Pending.receive`). A call that `.failed` or `.aborted`
+   did nothing, and one whose outcome is `.unknown` may have committed: routes distinguish the
+   two (`503` vs `504` by default). If the request's deadline passed first, the gate has answered
+   `504` (`Gate.Pending.expire`), the call is cancelled, and the late answer is dropped.
 
 The store tries a transaction again on a conflict, at the same `Moment` and memoized ids. The
 transaction is all the request does, so trying it again repeats nothing.
@@ -74,14 +79,16 @@ The gate's ordered-set implementation (`Gate.Pending`) is proved equivalent to t
 reference (`Lanes/Web/Http/GateSound.lean`), and `Router.decide` policy enforcement (auth, CSRF,
 body limits, CORS, security headers) is proved in `Lanes/Web/Http/RouterSound.lean` and
 `Lanes/Web/Http/CorsSound.lean`. `docs/CLAIMS.md` gives every claim and its premises. A core has
-a gate, a share of the pool and connections of its own, and nothing a request touches leaves its
-thread.
+a gate, a slice of the pool and connections of its own, and nothing a request touches leaves its
+thread but work sent off the core.
 
 Every application is served by one function, `Http.serve` (`Lanes/Web/IO/Cores.lean`), given an
 `Http.App`: `App.serve` (an `Http.Router` over a `Db.Store`) or `App.respond` (a pure
-handler). `App.serveBackend` is the layer under `App.serve`, over per-core
-`Db.Backend` drivers; the server's own tests build drivers by hand for it. `App.serveBackend` performs what the pure `Serving.step` decides for each core (`Lanes/Web/Http/Router/Serving.lean`). `ServerConfig` holds the server options.
-`serve` says on standard error where it serves (`Ops.startNotice`).
+handler). `App.serveBackend` is the layer under `App.serve`, over a per-core `Db.Backend`; the
+server's own tests build backends by hand for it. `App.start` serves an `App.Spec`'s router and
+starts its workers and prune tasks, and `App.run` opens the store `main` chose and calls it.
+`ServerConfig` holds the server options. `serve` says on standard error where it serves
+(`Ops.startNotice`).
 
 A transaction's effects leave after its commit: as jobs, and as what live routes tell their pages.
 
@@ -90,7 +97,7 @@ A transaction's effects leave after its commit: as jobs, and as what live routes
 | Pure code | decides | an application's functions, `DbM` transactions, `Router` endpoints, and protocol steps |
 | Rows | what a transaction writes | jobs, idempotency keys, domain tables (`lanes_data schema`) |
 | In-memory owners | live state of one process | connections, live watches, streams |
-| Adapters | the IO at the edge | the HTTP server, the PostgreSQL/SQLite/Redis/S3 clients, `LISTEN/NOTIFY` |
+| Adapters | the IO at the edge | the HTTP server, the PostgreSQL/SQLite/Redis/S3 clients, the reader of live announcements |
 
 ```
 transaction ── writes, in its commit ──┬── a job ───────► jobs worker ──► outbound adapter
@@ -143,8 +150,8 @@ A store is behind an interface.
   (`Lanes/Runtime/IO/Runner.lean`) for every caller off the cores. Every call runs at the
   `Moment` its caller gives and ends in a `Db.Outcome` (`Lanes/Db/Retry.lean`).
 - `App.serve` serves an `Http.Router` directly on per-core event loops
-  (`Lanes/Web/IO/Router/Serve.lean`, `Lanes/Db/IO/Counts.lean`); `Db.Worker.start` runs a
-  jobs table's lease worker on a store's transactions (`Lanes/Web/IO/Jobs.lean`).
+  (`Lanes/Web/IO/Router/Serve.lean`); `Db.Worker.start` runs a jobs table's lease worker on a
+  store's transactions (`Lanes/Web/IO/Jobs.lean`), off the cores.
 - An application is generic in its store, and only its `main` names one.
 - Its store contract is `DbM.Store.spec` (`Lanes/Db/DbMModel.lean`), proved in
   `Lanes/Db/DbMStoreSound.lean`.
@@ -172,9 +179,9 @@ Several instances share only the database.
 ## The map
 
 Each item is an area of `docs/CLAIMS.md`, in its order: what the piece is, where it lives, and
-the axiom gate that lists its theorems. The codebase is organized into 10 Lake libraries matching
-its directory layers (`Directory == Library == Layer`, `LanesCli/Layers.lean`): production
-`LanesLib`, `LanesDb`, `LanesWeb`, and `Lanes`; verification & testing `LanesModel`, `LanesCheck`,
+the axiom gate that lists its theorems. The Lake libraries match the directory layers
+(`Directory == Library == Layer`, `LanesCli/Layers.lean`): production `LanesLib`, `LanesRuntime`,
+`LanesDb`, `LanesWeb`, and `Lanes`; verification & testing `LanesModel`, `LanesCheck`,
 `LanesProofs`, and `LanesTesting`; and opt-in services `LanesServices` and `LanesSqlite`.
 
 - **Specification model and semantics**: transition specs (`Spec`),
@@ -196,7 +203,7 @@ its directory layers (`Directory == Library == Layer`, `LanesCli/Layers.lean`): 
   (`Rpc.Server`) and an IO shell that only performs. `Lanes/Outside/`, `Lanes/Web/IO/Client.lean`,
   `Lanes/Web/Http/Wire.lean`. Gate: `LanesTests/Axioms/Outside.lean`.
 - **The core and the services**: the lean production core is what `import Lanes` gives (`LanesLib`
-  + `LanesDb` + `LanesWeb`, with zero `LanesModel`, `LanesCheck`, `LanesProofs`, or `LanesTesting`
+  + `LanesRuntime` + `LanesDb` + `LanesWeb`, with zero `LanesModel`, `LanesCheck`, `LanesProofs`, or `LanesTesting`
   code). A service is a universal infrastructure driver, with its model and its oracle when it is
   checked. `Lanes/Services/`, `Lanes/Services/README.md`, `LanesCli/Layers.lean`.
 - **The platform: the environment and signals**: a reader that names its variables reads the
