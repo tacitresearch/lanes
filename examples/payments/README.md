@@ -85,7 +85,8 @@ not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER
   shop's charge workers beside any request through `Web.router` and the payment model, whatever
   crashes, fails, is not answered or commits late (`Shop.charged_at_most_once`, `Shop.route_front`).
   Every order is placed with the charge of its id or not at all (`Shop.charged_preserves`,
-  `Shop.charged_store_always`, `Shop.charged_sql_always`). Replaying `placeOrder` with the same key
+  `Shop.charged_store_always`, `Shop.charged_sql_always`), and the pruner keeps it, deleting placed
+  keys and never a charge row (`Proofs/Prune.lean`: `Shop.pruneTasks_keep`). Replaying `placeOrder` with the same key
   and payload is idempotent (`Shop.placeOrder_idempotent`), reusing a key with a different payload
   aborts with `ShopError.keyPayloadMismatch` (`Shop.placeOrder_payload_mismatch`), and an abort in
   `onChargeFinished` rolls back the enclosing job finish atomically (`Shop.onChargeFinished_atomic`).

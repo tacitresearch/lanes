@@ -11,7 +11,7 @@ module
 namespace Lanes
 
 /--
-Drop namespace prefixes from printed values: `Bank.Msg.credit 1` becomes `credit 1`.
+Drop namespace prefixes from printed values: `Shop.Order.paid 1` becomes `paid 1`.
 Traces are read by people and agents, and the prefixes are noise. Text inside string literals is
 kept as it is.
 -/

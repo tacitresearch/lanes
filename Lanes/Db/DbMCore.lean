@@ -628,17 +628,20 @@ structure ReadSpec (Db β : Type) where
   sql : SqlOp
   decode : SqlResult → Except String β
   eval : Db → β
+  /-- The database refuses the SQL on this state though the schema admits it (a sum past `Int64`). -/
+  fails : Db → Bool := fun _ => false
 
 structure WriteSpec (Db β : Type) where
   sql : SqlOp
   decode : SqlResult → Except String β
   eval : Db → β × Db
 
-/-- On every raw database storing `s`, SQL the schema admits leaves the database as it was and
-decodes to `op.eval s`. -/
+/-- On every raw database storing `s`, SQL the schema admits fails where `op.fails s`, and
+elsewhere leaves the database as it was and decodes to `op.eval s`. -/
 def ReadSpec.Sound {S α : Type} [Tables S] (op : ReadSpec S α) : Prop :=
   ∀ s raw, Tables.Rep s raw → op.sql.valid = true →
-    ∃ res, op.sql.exec raw = .ok (res, raw) ∧ op.decode res = .ok (op.eval s)
+    (op.fails s = true → ∃ e, op.sql.exec raw = .error e) ∧
+    (op.fails s = false → ∃ res, op.sql.exec raw = .ok (res, raw) ∧ op.decode res = .ok (op.eval s))
 
 /-- On every raw database storing `s`, SQL the schema admits decodes to the answer of
 `op.eval s` and leaves a raw database storing its state. -/
@@ -1047,6 +1050,7 @@ def sumWhereOp (t : TableRef Db K V) (w : WhereClause t.codec)
     | .agg (.sum v) => .ok v
     | _ => .error s!"expected SUM aggregate from {t.name}"
   eval db := (t.getMap db).sumWhere w.eval col.get
+  fails db := !fitsInt64 ((t.getMap db).sumExact w.eval col.get)
 
 def minWhereOp (t : TableRef Db K V) (w : WhereClause t.codec)
     (col : ColOf t.codec Int64) : ReadSpec Db (Option Int64) where
@@ -1071,6 +1075,7 @@ def avgWhereOp (t : TableRef Db K V) (w : WhereClause t.codec)
     | .agg (.avg v) => .ok v
     | _ => .error s!"expected AVG aggregate from {t.name}"
   eval db := (t.getMap db).avgWhere w.eval col.get
+  fails db := !fitsInt64 ((t.getMap db).sumExact w.eval col.get)
 
 /-! ### Write operations (`WriteOp`) enforcing primary-key & unique secondary-index constraints -/
 

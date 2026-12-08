@@ -50,8 +50,8 @@ lake exe lanes stats       # trusted-line total
   (still reaching every `sometimes` witness) and a large exact version in `LanesTests/Large.lean` run
   nightly via `lake exe lanesCheck --large` (`.github/workflows/large.yml`), which also measures
   each default bound in `LanesTests/Bounds.lean` (at the bound, past it, and linear up to it).
-  `scripts/bounds.py` fails on any bound no test names. Never use fingerprinted mode for PR checks
-  or move an over-budget check solely to the schedule—shrink the small version instead.
+  `scripts/bounds.py` fails on any bound no test names. Never move an over-budget check solely to
+  the schedule—shrink the small version instead.
 - Test binaries print via `Lanes.Testing.report` (`Lanes/Testing/Run.lean`), exiting `1` on
   failure and `2` when a model check hits a bound (not a pass). Pass `--json` to print one JSON
   object (`lake test -- --json`, `lanes check --json`, `lanes lint --json`). `Report.ok` requires
@@ -111,6 +111,10 @@ Checkouts on the same machine share build outputs via hard links from `.lake/bui
   on a function), or prefix `Effect`, `Typed`, `Raw` (`LanesCli/Twins.lean`). Under `Lanes/`, no
   comment saying `legacy`, `deprecated`, or `kept for`. `LanesCli/twins-baseline.txt` and
   `LanesCli/kept-baseline.txt` hold what was there when the check began; `--fix` only removes.
+- `shapes`: under `Lanes/`, `LanesTests/`, and `examples/`, each shape the cleanup deletes
+  (`LanesCli/Shapes.lean` lists the names, issue #942) occurs, as a whole name in code or
+  comments, no more often across the tree than `LanesCli/shapes-baseline.txt` allows; `--fix`
+  only lowers. The baseline reaches zero before v0.1.
 
 ### What `lanesReach` checks
 

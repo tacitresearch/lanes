@@ -392,6 +392,27 @@ def tests : List (String × Bool) :=
         && !Live.covered [.key "notes" [.int 1]] [.range "notes" [(0, .eq (.int 1))]]),
     ("live wire: eventId round-trips",
       Live.eventId? (Live.eventId 4096 7) == some (4096, 7)),
+    ("live wire: undoing a failed upsert takes back only what it wrote on its handle (#937)",
+      let w2 : Live.Watch := { watch with route := "/other" }
+      let ws (l : List (Nat × Live.Watch × Nat)) : Std.HashMap Nat (Live.Watch × Nat) :=
+        Live.Runner.watchExpiryMap l
+      let st0 := ((({} : Live.StreamTable).createSub 4 1 "h1" "s" 0 100 (ws [(0, watch, 100)])).2.createSub
+        4 2 "h2" "s" 0 100 (ws [(0, watch, 100)])).2
+      let ((_, snap?), st1) := st0.upsertSub 8 60 1 10 "h1" "s" [(0, w2, 90), (5, w2, 90)]
+      -- Meanwhile another request upserts on h2 and the machine queues an event for h1.
+      let st2 := ((st1.upsertSub 8 60 1 10 "h2" "s" [(7, w2, 80)]).2.takeOut (.resync 1)).2
+      let watchesOf (st : Live.StreamTable) (c id : Nat) := (st.active.get? c).bind (·.watches.get? id)
+      match snap? with
+      | some (_, _, undo) =>
+        let back := st2.undoUpsert undo []
+        let sent := st2.undoUpsert undo [0]
+        watchesOf back 1 0 == some (watch, 100) && watchesOf back 1 5 == none
+          && watchesOf back 2 7 == some (w2, 80) && watchesOf back 2 0 == some (watch, 100)
+          && (back.active.get? 1).any (·.pending == { resync := true })
+          && (back.active.get? 1).any (·.expires_s == 100)
+          && watchesOf sent 1 0 == none && watchesOf sent 1 5 == none
+          && back.handles.size == 2
+      | none => false),
     ("live wire: Runner.route percent-encodes path segments and query values",
       Live.Runner.route { method := .get, path := ["a/b", "c d"], query := [("k&1", "v=2#3")] }
         == "/a%2Fb/c%20d?k%261=v%3D2%233"),

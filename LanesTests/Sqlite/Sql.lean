@@ -186,6 +186,32 @@ def tied : IO (List (String × Bool)) := do
   for seed in [0:10] do ok := ok && (← ties seed 60)
   return [("sqlite sql: 600 operations on a table whose non-unique index repeats answer what SqlOp.exec answers, ties ordered by the key", ok)]
 
+def overflow : IO (List (String × Bool)) := do
+  let s ← Session.open ":memory:" 0
+  for sql in Sql.create notes do discard <| s.exec (.statement { sql })
+  let agg (fn : AggFn) : SqlOp := .aggregate { table := notes, limit := 0 } fn 1
+  let agrees (owners : List Int64) : IO Bool := do
+    discard <| s.exec (.statement { sql := "DELETE FROM notes" })
+    let rows : List Row := owners.zipIdx.map fun (o, i) => [.int (Int64.ofNat i), .int o, .text s!"t{i}"]
+    for r in rows do discard <| attemptTxn s (opTxn (.insert notes r))
+    let db := (Db.empty [notes]).setRows notes.name rows
+    [AggFn.sum, .avg].allM fun fn => do
+      let got ← attemptTxn s (opTxn (agg fn))
+      return match (agg fn).exec db with
+        | .ok (r, _) => got == .committed (reprStr r)
+        | .error _ => !(got matches .committed _)
+  let cases : List (List Int64) :=
+    [[Int64.maxValue - 1, 1], [Int64.maxValue, 1], [Int64.maxValue, 1, -1], [Int64.minValue + 1, -1],
+     [Int64.minValue, -1], [Int64.minValue, Int64.maxValue], []]
+  let ok ← cases.allM agrees
+  let exact := Sqlite.Sql.exactSum (-1) 4294967295 == some (-1)
+    && Sqlite.Sql.exactSum 2147483647 4294967295 == some Int64.maxValue
+    && Sqlite.Sql.exactSum 2147483647 4294967296 == none
+    && Sqlite.Sql.exactSum (-2147483648) 0 == some Int64.minValue
+    && Sqlite.Sql.exactSum (-2147483648) (-1) == none
+  return [("sqlite sql: SUM and AVG answer what SqlOp.exec answers at each Int64 bound, and fail one past it (#939)",
+    ok && exact)]
+
 def hygiene : List (String × Bool) :=
   let quoted := Sqlite.Sql.quote "a\"b"
   let tbl : Table := { name := "t\"1", key := 1, columns := [{ name := "k", ty := .int }] }
@@ -294,6 +320,6 @@ def sqlOpAndFkChecks : IO (List (String × Bool)) := do
       !anyStmt.prepare && getStmt.prepare) ]
 
 def live : IO (List (String × Bool)) :=
-  return hygiene ++ (← foreignKeysAndMigrations) ++ (← sqlOpAndFkChecks) ++ (← generated) ++ (← tied) ++ (← busy)
+  return hygiene ++ (← overflow) ++ (← foreignKeysAndMigrations) ++ (← sqlOpAndFkChecks) ++ (← generated) ++ (← tied) ++ (← busy)
 
 end LanesTests.Sqlite.Sql

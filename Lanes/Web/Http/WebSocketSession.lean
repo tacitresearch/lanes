@@ -322,7 +322,7 @@ structure Server where
   wants : Request → Bool
   config : Session.Config := {}
 
-/-- The protocol upgrade handler for per-core WebSocket loops (`Lanes/Web/IO/Router.lean`). -/
+/-- The protocol upgrade handler for per-core WebSocket loops (`Lanes/Web/IO/Router/Serve.lean`). -/
 @[no_expose] def Server.upgrade (ws : Server) : Http.Upgrade where
   wants := ws.wants
   State := Session

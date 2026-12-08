@@ -108,7 +108,7 @@ def onPostgres (r : Run) : IO (Option Measured) := do
   unless errors.isEmpty do throw (IO.userError s!"contention: creates the table: {errors}")
   let counts ← Counts.new
   let pool ← Pool.new cfg { max := r.claimers + r.enqueuers + 2 }
-  let db : Postgres.Database := { pool, source := some (← Typed.Source.new ids), counts := some counts }
+  let db : Postgres.Database := { pool, source := some ⟨ids⟩, counts := some counts }
   let m ← measure (db.store CDb String) counts r
   db.close.block
   return some m

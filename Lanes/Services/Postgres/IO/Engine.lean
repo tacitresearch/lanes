@@ -20,7 +20,7 @@ public import Lanes.Runtime.IO.Socket
 /-!
 Thin IO shell for the unified `Loop`-backed PostgreSQL transport (`Wire`), process-wide `Budget`,
 shared DNS `HostBook`, and single refcounted background `Loop` thread (`BgLoop`) with `IO.Promise`
-bridge (`Session`, `Pool`, `BgListenerHandle`). All pure state transitions live in
+bridge (`Session`, `Pool`). All pure state transitions live in
 `Lanes/Services/Postgres/EngineState.lean`.
 -/
 

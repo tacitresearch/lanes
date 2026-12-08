@@ -212,7 +212,7 @@ def givenTxn : TxnM PgStoreDb String (List Int64) := do
 /-- What eight calls, one after another, are given on a pool of two connections. -/
 def inTurn (cfg : Client.Config) : Async (List (Outcome String (List Int64))) := do
   let pool ← Pool.new cfg { max := 2 }
-  let src ← Typed.Source.new ids
+  let src : Typed.Source := ⟨ids⟩
   (List.range 8).mapM fun _ => Typed.runDbM pool (some src) none "ids" {} 10000 givenTxn
 
 /-- An update of mark 1 to `name`, `code` and a new note, in a transaction of its own that is
@@ -303,7 +303,7 @@ def dbmLive (cfg : Client.Config) : Async (List (String × Bool)) := do
   unless setupOk matches .ok true do
     pool.close
     return [("postgres dbm: schema created", false)]
-  let src ← Typed.Source.new widgetSeq
+  let src : Typed.Source := ⟨widgetSeq⟩
   let w := WidgetDb.widgetsRef
   let wc := WidgetDb.codesRef
   let counts ← Lanes.Db.Counts.new
@@ -444,7 +444,7 @@ def dbmLive (cfg : Client.Config) : Async (List (String × Bool)) := do
     discard <| s.exec (.statement { sql := "DROP SEQUENCE IF EXISTS lanes_widget_small_ids" })
     discard <| s.exec (.statement seqSmall.create)
     return ()
-  let srcSmall ← Typed.Source.new seqSmall
+  let srcSmall : Typed.Source := ⟨seqSmall⟩
   let fiveIdsTxn : TxnM WidgetDb String (List Int64) := do
     let a ← DbM.freshId
     discard <| w.insert { id := a, tag := "s1", score := 1, raw := .empty }
@@ -461,7 +461,7 @@ def dbmLive (cfg : Client.Config) : Async (List (String × Bool)) := do
     (match fiveRes with | .ok xs => xs.length == 5 && xs.eraseDups.length == 5 && xs.all (0 < ·) | _ => false)
     && (match noSrcRes with | .failed why => why.describe.contains "Postgres.Typed.Source" | _ => false)
   -- 7b. Concurrent ID-block allocation: 8 tasks x 10 freshIds on block=4 yields 80 distinct positive IDs
-  let srcConc ← Typed.Source.new { name := "test_widgets_ids_conc", block := 4 }
+  let srcConc : Typed.Source := ⟨{ name := "test_widgets_ids_conc", block := 4 }⟩
   discard <| pool.withSession 10000 fun s => do
     discard <| s.exec (.statement { sql := "DROP SEQUENCE IF EXISTS test_widgets_ids_conc" })
     discard <| s.exec (.statement { sql := "CREATE SEQUENCE test_widgets_ids_conc AS bigint INCREMENT BY 4 MINVALUE 1 NO CYCLE" })

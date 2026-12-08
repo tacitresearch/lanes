@@ -36,6 +36,38 @@ theorem router_requires_auth (config : Config) (s : Web.Settings) (req : Http.Re
   · simp [AuthScheme.authenticate, hbrowser']
   · simp [AuthScheme.authenticate, hapi']
 
+/-- Rookery's router requires a logged-in user on exactly the endpoints named here: logging out,
+a token, the timeline, posting, deleting, following, and their `/api` calls. -/
+theorem router_protected (config : Config) (s : Web.Settings) :
+    ∀ ep ∈ (Web.router config s).endpoints, ep.policy.auth = .required ↔
+      ep.name ∈ ["logout", "token", "timeline", "timeline-live", "post", "delete", "follow",
+        "unfollow", "api-timeline", "api-post", "api-delete", "api-follow", "api-unfollow"] := by
+  simp only [Web.router, Router.mount, Router.empty, List.nil_append, List.mem_append,
+    Web.browserSubRouter, Web.apiSubRouter, SubRouter.mount, List.mem_map]
+  rintro _ (⟨ep, hep, rfl⟩ | ⟨ep, hep, rfl⟩) <;>
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at hep <;>
+    rcases hep with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
+      rfl | rfl <;>
+    simp [Endpoint.static, Endpoint.eff, Endpoint.effAuth, Web.browserActionEndpoint,
+      Web.apiMutationEndpoint, Web.browserPolicy, RoutePolicy.api]
+
+/-- **A request not logged in, matched only by Rookery's protected endpoints, is answered before
+the database or the password work**: `router_requires_auth` with its premise discharged by
+`router_protected`. -/
+theorem router_protected_requires_auth (config : Config) (s : Web.Settings) (req : Http.Request)
+    (hmatch : ∀ ep ∈ (Web.router config s).endpoints, ∀ r,
+      (r = (Web.router config s).normalizeReq req ∨
+        (req.method = .head ∧ r = { (Web.router config s).normalizeReq req with method := .get })) →
+      ep.matchesReq r = true →
+      ep.name ∈ ["logout", "token", "timeline", "timeline-live", "post", "delete", "follow",
+        "unfollow", "api-timeline", "api-post", "api-delete", "api-follow", "api-unfollow"])
+    (hbrowser : (Web.browserAuth s).verify (req.arrived_ms / 1000) req = none)
+    (hapi : (Web.apiAuthScheme s).verify (req.arrived_ms / 1000) req = none) :
+    ((Web.router config s).decide req).isPure = true :=
+  router_requires_auth config s req
+    (fun ep hmem r hr hm => (router_protected config s ep hmem).mpr (hmatch ep hmem r hr hm))
+    hbrowser hapi
+
 /-- Every mutating browser request (any non-`/api` route, including `/signup` and `/login`)
 failing CSRF returns `.pure` (zero DB/crypto/ext effects). -/
 theorem router_enforces_csrf (config : Config) (s : Web.Settings) (req : Http.Request)

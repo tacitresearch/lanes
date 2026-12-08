@@ -385,7 +385,7 @@ def onPostgres : IO (List (String × Bool)) := do
   let otherBlock ← (Typed.prepare cfg [liveQueue.table] [] [{ liveIds with block := 8 }]).block
   let noSequence ← (Typed.prepare cfg [liveQueue.table] [] [{ name := "lanes_no_such_ids" }]).block
   let pool ← Pool.new cfg
-  let src ← Typed.Source.new liveIds
+  let src : Typed.Source := ⟨liveIds⟩
   let db : Database := { pool, source := some src }
   let mut enqueued : List (Db.Outcome String Queue.Enqueued) := []
   for key in ["a", "b", "flaky", "a"] do

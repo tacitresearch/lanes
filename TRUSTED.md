@@ -334,7 +334,9 @@ Trusted of every C file (`native/`):
 `Lanes/Db/IO/Backend.lean`, 52 lines\
 `Lanes/Db/IO/Prune.lean`, 107 lines\
 `Lanes/Runtime/IO/Socket.lean`, 36 lines\
-`Lanes/Web/IO/Router.lean`, 715 lines
+`Lanes/Web/IO/Router/Run.lean`, 183 lines\
+`Lanes/Web/IO/Router/Serve.lean`, 368 lines\
+`Lanes/Web/IO/App.lean`, 195 lines
 
 - **Trusted:** `Http.App.serve` executes the 5 `RouteEff` constructors directly (rather than
   via `RouteEff.lower`, which `Check.Service.Routes` uses): pure `RouteResult` leaves run inline on
@@ -350,7 +352,7 @@ Trusted of every C file (`native/`):
 
 ### Live routes served
 
-`Lanes/Web/IO/Live.lean`, 384 lines\
+`Lanes/Web/IO/Live.lean`, 381 lines\
 `Lanes/Web/IO/live.js`, run by the browser, which `lanes lint` does not count
 
 - **Does:** One dedicated machine thread steps the indexed live machine (`Db.Live.Indexed.step`)
@@ -388,7 +390,7 @@ Trusted of every C file (`native/`):
 
 ### The store in memory
 
-`Lanes/Db/IO/Memory.lean`, 266 lines
+`Lanes/Db/IO/Memory.lean`, 268 lines
 
 - **Trusted:**
   - Each `DbM` transaction, query, live watch, and schema declaration is one `modifyGet` of the one
@@ -620,15 +622,16 @@ bridge (`Session`, `Pool`), and `Env.io`.
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/Core.lean`, 868 lines\
-`Lanes/Services/Postgres/IO/Database.lean`, 165 lines\
-`Lanes/Services/Postgres/IO/App.lean`, 47 lines\
+`Lanes/Services/Postgres/IO/Core.lean`, 843 lines\
+`Lanes/Services/Postgres/IO/Database.lean`, 163 lines\
+`Lanes/Services/Postgres/IO/App.lean`, 45 lines\
 `Lanes/Services/Postgres/IO/Migration.lean`, 52 lines
 
-`IO/Core.lean` is the unified typed-store driver for both `Async` callers (`Pool` on `BgLoop`,
-running `DbM`/`SqlOp` with 1-RTT `DbM.both` pipelining, `prepare`/`migrate`, and `Db.Store`)
-and direct HTTP core loops (`Typed.onCores` using `Postgres.Wire`, sharing the pool's process-wide
-`Budget` and HA multi-host `HostBook`). `IO/Database.lean` is `Postgres.Database`, the store
+`IO/Core.lean` is the unified typed-store driver, `DbMCore`, running `DbM` with 1-RTT `DbM.both`
+pipelining on direct HTTP core loops (`Typed.onCores` using `Postgres.Wire`, sharing the pool's
+process-wide `Budget` and HA multi-host `HostBook`) and, for `Async` callers (`Db.Store`), on the
+`Loop` thread of one `DbMCore.Runner` per pool; raw queries and `prepare`/`migrate` run on
+sessions of `BgLoop`. `IO/Database.lean` is `Postgres.Database`, the store
 `main` chooses. `IO/Migration.lean` runs a migration's SQL from given rows in a transaction it
 rolls back, for the oracle and an application's checks only (`Lanes.Services.Postgres.Testing`).
 
@@ -846,7 +849,7 @@ rolls back, for the oracle and an application's checks only (`Lanes.Services.Pos
 
 `Lanes/Services/Postgres/EngineState.lean`, 631 lines\
 `Lanes/Services/Postgres/CoreState.lean`, 183 lines\
-`Lanes/Web/LiveState.lean`, 458 lines\
+`Lanes/Web/LiveState.lean`, 484 lines\
 `Lanes/Web/CoresTypes.lean`, 140 lines\
 `Lanes/Web/ServerConfig.lean`, 131 lines
 
