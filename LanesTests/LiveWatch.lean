@@ -9,22 +9,35 @@ import Std.Data.HashSet
 
 namespace LanesTests.LiveWatch
 
-open Lanes.Db.Live
+open Lanes.Db Lanes.Db.Live
 
-abbrev Cl := Fin 2
-abbrev Qy := Fin 2
+abbrev Cl := Nat
+abbrev Qy := Nat
 
 inductive Tbl where
   | a
   | b
   deriving DecidableEq, Hashable, Repr
 
-abbrev Server := State Cl Qy Nat Nat (List Tbl) (List Tbl)
+abbrev Server := State
 
-def footprint : Footprint Nat Nat (List Tbl) (List Tbl) where
-  touches w r := w.any r.contains
-  sees v k := k ≤ v
-  atLeast v w := w ≤ v
+def Tbl.name : Tbl → String
+  | .a => "a"
+  | .b => "b"
+
+/-- The version after `n` commits, one after another. -/
+def ver (n : Nat) : Version := { xmin := n, xmax := n }
+
+def rd (ts : List Tbl) : List Span := ts.map (.wholeTable ·.name)
+
+def wr (ts : List Tbl) : List Change := ts.map fun t => { table := t.name, cells := [] }
+
+def touches (w r : List Tbl) : Bool := w.any r.contains
+
+def footprint : Footprint where
+  touches w r := w.any fun c => r.any c.meets
+  sees v k := k.xmax ≤ v.xmax
+  atLeast v w := w.xmax ≤ v.xmax
 
 structure Bounds where
   cfg : Config
@@ -68,12 +81,12 @@ abbrev Db := Nat × Nat
 
 def answer : Qy → Db → Nat × Nat
   | 0, (a, _) => (a, 0)
-  | 1, (a, b) => if b % 2 = 1 then (b, a) else (b, 0)
+  | _, (a, b) => if b % 2 = 1 then (b, a) else (b, 0)
 
 /-- What the query reads: `1` reads `a` only while `b` is odd. -/
 def reads : Qy → Db → List Tbl
   | 0, _ => [.a]
-  | 1, (_, b) => if b % 2 = 1 then [.b, .a] else [.b]
+  | _, (_, b) => if b % 2 = 1 then [.b, .a] else [.b]
 
 structure Fetch where
   q : Qy
@@ -107,7 +120,7 @@ def covers (old new : List Tbl) : Bool := new.all old.contains
 structure World where
   history : List Db := [(0, 0)]
   /-- At its start the server reads the version, as it does after notifications are lost. -/
-  server : Option Server := some { heardSince := some 0 }
+  server : Option Server := some { heardSince := some (ver 0) }
   /-- Notifications on their way, in the order of their commits, as PostgreSQL sends them. -/
   notes : List (Nat × List Tbl) := []
   clients : List Client := [{}, {}]
@@ -169,12 +182,12 @@ def World.client (w : World) (c : Cl) : Client := w.clients.getD c {}
 
 def World.setClient (w : World) (c : Cl) (k : Client) : World := { w with clients := w.clients.set c k }
 
-def slot (c : Cl) (q : Qy) : Nat := 2 * c.val + q.val
+def slot (c : Cl) (q : Qy) : Nat := 2 * c + q
 
 /-- Client 0 watches both queries, client 1 only the first. -/
 def queries : Cl → List Qy
   | 0 => [0, 1]
-  | 1 => [0]
+  | _ => [0]
 
 def World.owes (w : World) (c : Cl) (q : Qy) : Option Nat := w.owed.getD (slot c q) none
 
@@ -206,14 +219,14 @@ def told (w : World) (c : Cl) (q : Qy) : World :=
   if x.inflight = 0 then fetch w c q else w.setClient c (k.set q { x with again := true })
 
 /-- The server's outputs, carried to live clients at once and in order. -/
-def deliver (w : World) (seen : Seen) : Out Cl Qy → World × Seen
+def deliver (w : World) (seen : Seen) : Out → World × Seen
   | .changed c qs => if (w.client c).live then (qs.foldl (fun w q => told w c q) w, seen) else (w, seen)
   | .resync c =>
     if (w.client c).live then ((queries c).foldl (fun w q => told w c q) w, { seen with resynced := true })
     else (w, seen)
   | .refused _ _ | .full _ => (w, seen)
 
-def input (w : World) (x : In Cl Qy Nat Nat (List Tbl) (List Tbl)) (seen : Seen := {}) : World × Seen :=
+def input (w : World) (x : In) (seen : Seen := {}) : World × Seen :=
   match w.server with
   | none => (w, seen)
   | some s =>
@@ -227,7 +240,7 @@ def commit (w : World) (t : Tbl) : World :=
   let db := match t with | .a => (a + 1, b) | .b => (a, b + 1)
   let notes := if w.server.isSome then w.notes ++ [(w.n + 1, [t])] else w.notes
   let w := { w with history := w.history ++ [db], notes }
-  [(0 : Cl), 1].foldl (fun w c => (queries c).foldl (fun w q =>
+  [0, 1].foldl (fun w c => (queries c).foldl (fun w q =>
     match ((w.client c).at q).shown with
     | some (v, _) =>
       if holds w c q && (reads q (w.db v)).contains t && (w.owes c q).isNone then w.setOwed c q (some 0)
@@ -239,9 +252,9 @@ def note (w : World) : World × Seen :=
   | [] => (w, {})
   | (k, ws) :: rest =>
     let late := k < w.n
-    let dirty := w.server.any fun s => s.watches.any fun x => x.dirty && footprint.touches ws x.reads
+    let dirty := w.server.any fun s => s.watches.any fun x => x.dirty && footprint.touches (wr ws) x.reads
     let evicted := w.server.any fun s => bd.cfg.log_max ≤ s.log.length
-    input bd { w with notes := rest, heardUpTo := max w.heardUpTo k } (.commit k ws) { late, coalesced := dirty, evicted }
+    input bd { w with notes := rest, heardUpTo := max w.heardUpTo k } (.commit (ver k) (wr ws)) { late, coalesced := dirty, evicted }
 
 /-- A tick, after a re-check when `re`: what it tells pays what was owed, and only a re-check
 counts towards `interval`. -/
@@ -253,7 +266,7 @@ def tick (w : World) (re : Bool) : World × Seen :=
     let clean := s0.watches.filter (!·.dirty) |>.map fun x => (x.conn, x.query)
     let owedClean := clean.any fun (c, q) => (w.owes c q).isSome && !s.lost
     let outs := (step bd.cfg footprint s .tick).2
-    let names := fun (x : Watch Cl Qy (List Tbl)) => outs.any fun
+    let names := fun (x : Watch) => outs.any fun
       | .resync c => c == x.conn
       | .changed c qs => c == x.conn && qs.contains x.query
       | .refused .. | .full _ => false
@@ -273,7 +286,7 @@ def arrive (w : World) (c : Cl) (i : Nat) : World × Seen :=
   | some f =>
     let x := k.at f.q
     let had := x.shown.map (·.1)
-    let take := accepts footprint had f.v
+    let take := accepts footprint (had.map ver) (ver f.v)
     let x := { x with inflight := x.inflight - 1 }
     let x := if take then { x with shown := some (f.v, answer f.q (w.db f.v)) } else x
     let k := { k.set f.q x with answers := k.answers.eraseIdx i }
@@ -293,7 +306,7 @@ def World.wrote (w : World) (k : Nat) : List Tbl :=
 
 /-- Whether a commit after `v` wrote what the query read at `v`. -/
 def World.stale (w : World) (q : Qy) (v : Nat) : Bool :=
-  (List.range (w.n - v)).any fun i => footprint.touches (w.wrote (v + i + 1)) (reads q (w.db v))
+  (List.range (w.n - v)).any fun i => touches (w.wrote (v + i + 1)) (reads q (w.db v))
 
 /-- The server takes the client's first watch sent, which may come after its connection is gone.
 A watch first held whose client shows a version a later commit touched owes a tell from now. -/
@@ -307,16 +320,16 @@ def up (w : World) (c : Cl) : World × Seen :=
       | none => {}
       | some s =>
         let clean := !(s.watches.any fun x => x.is c q && x.dirty)
-        let hit := s.log.any fun (n, ws) => !footprint.sees v n && footprint.touches ws rs
-        { logged := clean && hit, floored := clean && !hit && missed footprint s rs v
+        let hit := s.log.any fun (n, ws) => !footprint.sees (ver v) n && footprint.touches ws (rd rs)
+        { logged := clean && hit, floored := clean && !hit && missed footprint s (rd rs) (ver v)
           refusedGone := fresh && !s.conns.contains c
           refusedConn := fresh && s.conns.contains c && bd.cfg.watches_per_conn_max ≤ held s c
           refusedAll := fresh && s.conns.contains c && held s c < bd.cfg.watches_per_conn_max
             && bd.cfg.watches_max ≤ s.watches.length }
-    let (w, seen) := input bd (w.setClient c { k with ups := rest }) (.watch c q rs v) seen
+    let (w, seen) := input bd (w.setClient c { k with ups := rest }) (.watch c q (rd rs) (ver v)) seen
     let shows := ((w.client c).at q).shown.map (·.1)
     let missedHeard := (List.range (w.heardUpTo - v)).any fun i =>
-      !w.silent.contains (v + i + 1) && footprint.touches (w.wrote (v + i + 1)) rs
+      !w.silent.contains (v + i + 1) && touches (w.wrote (v + i + 1)) rs
     let marked := w.server.any fun s => s.lost || s.watches.any fun x => x.is c q && x.dirty
     let w := { w with slowMark := w.slowMark || (fresh && holds w c q && missedHeard && !marked) }
     let w := if fresh && holds w c q && (shows.any (w.stale q ·) || (w.owes c q).isSome)
@@ -330,7 +343,7 @@ def openLive (w : World) (c : Cl) : World :=
   let w := (input bd (w.setClient c { k with live := true, opens := k.opens + 1, sent := [none, none] }) (.opened c)).1
   (queries c).foldl (fun w q => told w c q) w
 
-def unheld (w : World) (c : Cl) : World := [(0 : Qy), 1].foldl (fun w q => w.setOwed c q none) w
+def unheld (w : World) (c : Cl) : World := [0, 1].foldl (fun w q => w.setOwed c q none) w
 
 def dropLive (w : World) (c : Cl) : World :=
   let k := w.client c
@@ -358,11 +371,11 @@ def next (w : World) : List (World × Seen) :=
           ++ (List.range w.notes.length).map (fun i =>
             input bd { w with notes := w.notes.eraseIdx i, faults := w.faults + 1, noticed := w.server.isSome,
                               heardUpTo := w.n }
-              (.lost w.n))
+              (.lost (ver w.n)))
           ++ (if w.server.isSome then [noFault (crash w)] else [])
           ++ cls.filterMap fun c => if (w.client c).live then some (noFault (dropLive bd w c)) else none
         else [])
-    ++ (if w.server.isNone then [noFault { w with server := some { heardSince := some w.n }, heardUpTo := w.n }] else [])
+    ++ (if w.server.isNone then [noFault { w with server := some { heardSince := some (ver w.n) }, heardUpTo := w.n }] else [])
     ++ cls.flatMap fun c =>
       let k := w.client c
       (if !k.live && k.opens < bd.opens_max && w.server.isSome then [noFault (openLive bd w c)] else [])
@@ -390,7 +403,7 @@ def resyncsAfterLoss (w : World) : Bool := !w.lostSlow
 /-- A watch the server holds is told within `interval` re-checks of a commit that touched what its
 client shows, or of when it was first watched, if later. -/
 def toldInTime (w : World) : Bool :=
-  [(0 : Cl), 1].all fun c => [(0 : Qy), 1].all fun q =>
+  [0, 1].all fun c => [0, 1].all fun q =>
     !holds w c q || (w.owes c q).all (· < bd.cfg.interval)
 
 /-- A watch held whose client shows the version it last sent, fetches nothing, and was not told of a
@@ -403,7 +416,7 @@ def prompt (w : World) : Bool :=
     | none => true
     | some (v, _) =>
       let current := holds w c q && k.live && !k.ups.any (·.1 == q) && x.inflight = 0
-      let missedOne := s.log.any fun (n, ws) => v < n && footprint.touches ws (reads q (w.db v))
+      let missedOne := s.log.any fun (n, ws) => v < n.xmax && footprint.touches ws (rd (reads q (w.db v)))
       !(current && missedOne) || s.lost
         || s.watches.any fun x => x.is c q && x.dirty
 
@@ -412,7 +425,7 @@ connection, and at most `log_max` commits. -/
 def bounded (w : World) : Bool :=
   w.server.all fun s =>
     s.watches.length ≤ bd.cfg.watches_max && s.log.length ≤ bd.cfg.log_max
-      && [(0 : Cl), 1].all fun c => held s c ≤ bd.cfg.watches_per_conn_max
+      && [0, 1].all fun c => held s c ≤ bd.cfg.watches_per_conn_max
 
 def ok (w : World) : Bool :=
   versionsForward w && resyncsAfterLoss w && markedAtOnce w && noOrphans w && toldInTime bd w && prompt bd w
@@ -445,72 +458,77 @@ def explore (start : World := {}) (levels_max : Nat := 1000000) : Result := Id.r
 def Seen.all (s : Seen) : Bool := s == everySeen
 
 def unitTests : List (String × Bool) :=
+  let watchOf (c q : Nat) (ts : List Tbl) (v : Nat) : In := .watch c q (rd ts) (ver v)
+  let commitOf (cfg : Config) (s : Server) (k : Nat) (ts : List Tbl) : Server :=
+    Lanes.Db.Live.commit cfg footprint s (ver k) (wr ts)
   let one : Server :=
-    { conns := [0, 1], heardSince := some 0, watches := [{ conn := 0, query := 0, reads := [.a], dirty := false }] }
-  let two := (step cfg footprint one (.watch 0 1 [.b] 0)).1
+    { conns := [0, 1], heardSince := some (ver 0), watches := [{ conn := 0, query := 0, reads := rd [.a], dirty := false }] }
+  let two := (step cfg footprint one (watchOf 0 1 [.b] 0)).1
   let dirtyAfter (s : Server) (v : Nat) : Bool :=
-    (step cfg footprint s (.watch 1 1 [.b] v)).1.watches.any fun w => w.conn == 1 && w.dirty
+    (step cfg footprint s (watchOf 1 1 [.b] v)).1.watches.any fun w => w.conn == 1 && w.dirty
   [("live: a connection's watch past watches_per_conn_max is refused, one past watches_max, and one "
       ++ "from a connection not open, or gone",
-      (step { cfg with watches_per_conn_max := 1 } footprint one (.watch 0 1 [.b] 0)).2 == [.refused 0 1]
-        && (step cfg footprint two (.watch 1 0 [.a] 0)).2 == [.refused 1 0]
-        && (step cfg footprint { one with conns := [0] } (.watch 1 0 [.a] 0)).2 == [.refused 1 0]
-        && (step cfg footprint (step cfg footprint one (.gone 1)).1 (.watch 1 0 [.a] 0)).2 == [.refused 1 0]),
+      (step { cfg with watches_per_conn_max := 1 } footprint one (watchOf 0 1 [.b] 0)).2 == [.refused 0 1]
+        && (step cfg footprint two (watchOf 1 0 [.a] 0)).2 == [.refused 1 0]
+        && (step cfg footprint { one with conns := [0] } (watchOf 1 0 [.a] 0)).2 == [.refused 1 0]
+        && (step cfg footprint (step cfg footprint one (.gone 1)).1 (watchOf 1 0 [.a] 0)).2 == [.refused 1 0]),
     ("live: a connection past conns_max is answered full",
       let first : Server := { one with conns := [0] }
       (step { cfg with conns_max := 1 } footprint first (.opened 1)).2 == [.full 1]
         && (step cfg footprint first (.opened 1)).2 == [] && (step cfg footprint first (.opened 0)).2 == []),
     ("live: a watch made again keeps its place and stays dirty, under what it now reads",
-      let s := (step cfg footprint (Lanes.Db.Live.commit cfg footprint two 1 [.a]) (.watch 0 0 [.b] 1)).1
-      s.watches.map (fun w => (w.query, w.reads, w.dirty)) == [(0, [.b], true), (1, [.b], false)]),
+      let s := (step cfg footprint (commitOf cfg two 1 [.a]) (watchOf 0 0 [.b] 1)).1
+      s.watches.map (fun w => (w.query, w.reads, w.dirty)) == [(0, rd [.b], true), (1, rd [.b], false)]),
     ("live: a watch made after a commit it did not see, which wrote what it reads, is dirty at once; "
       ++ "after one it saw, it is not",
-      let heard := Lanes.Db.Live.commit cfg footprint one 3 [.b]
+      let heard := commitOf cfg one 3 [.b]
       dirtyAfter heard 2 && !dirtyAfter heard 3),
     ("live: a commit heard after a watch whose version saw it marks the watch when it wrote what "
       ++ "the watch reads, and a tick tells it; one that wrote something else does not",
-      let watching := (step cfg footprint one (.watch 1 1 [.b] 3)).1
-      let late := Lanes.Db.Live.commit cfg footprint watching 3 [.b]
-      let apart := Lanes.Db.Live.commit cfg footprint watching 3 [.a]
+      let watching := (step cfg footprint one (watchOf 1 1 [.b] 3)).1
+      let late := commitOf cfg watching 3 [.b]
+      let apart := commitOf cfg watching 3 [.a]
       (step cfg footprint late .tick).2 == [.changed 1 [1]]
         && (step cfg footprint apart .tick).2 == [.changed 0 [0]]),
     ("live: a watch whose version is older than the one read after a loss, or than a commit dropped "
       ++ "from the log, is dirty at once; before any version is read, every one is",
       let s := { one with watches := [] }
-      dirtyAfter { s with heardSince := some 4 } 3 && !dirtyAfter { s with heardSince := some 4 } 4
-        && dirtyAfter { s with dropped := some 4 } 3 && !dirtyAfter { s with dropped := some 4 } 4
+      dirtyAfter { s with heardSince := some (ver 4) } 3 && !dirtyAfter { s with heardSince := some (ver 4) } 4
+        && dirtyAfter { s with dropped := some (ver 4) } 3 && !dirtyAfter { s with dropped := some (ver 4) } 4
         && dirtyAfter { s with heardSince := none } 9
-        && (Lanes.Db.Live.commit { cfg with log_max := 1 } footprint
-              (Lanes.Db.Live.commit { cfg with log_max := 1 } footprint s 5 [.a]) 6 [.a]).dropped == some 5),
+        && (commitOf { cfg with log_max := 1 } (commitOf { cfg with log_max := 1 } s 5 [.a]) 6 [.a]).dropped
+          == some (ver 5)),
     ("live: a re-check marks the first recheck_max watches, and a tick tells every marked one, one output a "
       ++ "connection, and moves them to the end in order",
-      let three : Server := { one with watches := [⟨0, 0, [.a], false⟩, ⟨1, 0, [.b], false⟩, ⟨0, 1, [.b], true⟩] }
+      let three : Server := { one with watches := [⟨0, 0, rd [.a], false⟩, ⟨1, 0, rd [.b], false⟩, ⟨0, 1, rd [.b], true⟩] }
       let (s, outs) := step cfg footprint (step cfg footprint three .recheck).1 .tick
       outs == [.changed 0 [0, 1]] && s.watches.map (fun w => (w.conn, w.query, w.dirty))
         == [(1, 0, false), (0, 0, false), (0, 1, false)]),
     ("live: a tick with no re-check tells only the watches a commit marked",
-      let three : Server := { one with watches := [⟨0, 0, [.a], false⟩, ⟨1, 0, [.b], false⟩, ⟨0, 1, [.b], true⟩] }
+      let three : Server := { one with watches := [⟨0, 0, rd [.a], false⟩, ⟨1, 0, rd [.b], false⟩, ⟨0, 1, rd [.b], true⟩] }
       (step cfg footprint three .tick).2 == [.changed 0 [1]]),
     ("live: after notifications are lost, the next tick resyncs every connection, those that watch "
       ++ "after the loss included",
-      let s := (step cfg footprint (step cfg footprint one (.lost 0)).1 (.watch 1 0 [.a] 0)).1
+      let s := (step cfg footprint (step cfg footprint one (.lost (ver 0))).1 (watchOf 1 0 [.a] 0)).1
       (step cfg footprint s .tick).2 == [.resync 0, .resync 1]),
     ("live: the log keeps the last log_max commits, and a connection gone leaves no watch",
-      let s := [1, 2, 3].foldl (fun s k => Lanes.Db.Live.commit { cfg with log_max := 2 } footprint s k [.a]) one
-      s.log.map (·.1) == [2, 3] && (step cfg footprint two (.gone 0)).1.watches.isEmpty),
+      let s := [1, 2, 3].foldl (fun s k => commitOf { cfg with log_max := 2 } s k [.a]) one
+      s.log.map (·.1) == [ver 2, ver 3] && (step cfg footprint two (.gone 0)).1.watches.isEmpty),
     ("live: a client takes a first response, and no response older than the one it shows",
-      accepts footprint none 0 && accepts footprint (some 2) 2 && !accepts footprint (some 2) 1),
+      accepts footprint none (ver 0) && accepts footprint (some (ver 2)) (ver 2)
+        && !accepts footprint (some (ver 2)) (ver 1)),
     ("live: Indexed.step matches the list reference step on every input kind (including unwatch and bucketed commits)",
-      let spec : IndexSpec Nat Nat (List Tbl) (List Tbl) Tbl :=
-        { fp := footprint, readBuckets := id, writeBuckets := id }
-      let trace : List (In Cl Qy Nat Nat (List Tbl) (List Tbl)) :=
-        [.lost 0, .opened 0, .opened 1,
-         .watch 0 0 [.a] 0, .watch 0 1 [.b] 0, .watch 1 0 [.a, .b] 0,
-         .commit 1 [.a], .tick,
-         .watch 0 0 [.b] 1, .unwatch 0 1,
-         .commit 2 [.b], .recheck, .tick,
-         .gone 1, .commit 3 [.a, .b], .tick]
-      let runBoth := trace.foldl (fun (acc : Bool × Server × IndexedState Cl Qy Nat Nat (List Tbl) (List Tbl) Tbl) inp =>
+      let spec : IndexSpec :=
+        { fp := footprint, readBuckets := fun rs => (rs.flatMap Span.buckets).eraseDups
+          writeBuckets := fun ws => (ws.flatMap Change.buckets).eraseDups }
+      let trace : List In :=
+        [.lost (ver 0), .opened 0, .opened 1,
+         watchOf 0 0 [.a] 0, watchOf 0 1 [.b] 0, watchOf 1 0 [.a, .b] 0,
+         .commit (ver 1) (wr [.a]), .tick,
+         watchOf 0 0 [.b] 1, .unwatch 0 1,
+         .commit (ver 2) (wr [.b]), .recheck, .tick,
+         .gone 1, .commit (ver 3) (wr [.a, .b]), .tick]
+      let runBoth := trace.foldl (fun (acc : Bool × Server × IndexedState) inp =>
         let (ok, s, is) := acc
         let (s', os) := step cfg footprint s inp
         let (is', oi) := Indexed.step cfg spec is inp

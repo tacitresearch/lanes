@@ -4,7 +4,7 @@ import Rookery.Web.Auth
 
 namespace Rookery.Web
 
-open Lanes Lanes.Http Lanes.Http
+open Lanes Lanes.Http
 open scoped Lanes.Html
 
 def style : String :=

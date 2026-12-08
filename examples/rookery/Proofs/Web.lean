@@ -5,7 +5,7 @@ import Lanes.Proofs
 
 namespace Rookery
 
-open Lanes Lanes.Db Lanes.Http Lanes.Http
+open Lanes Lanes.Db Lanes.Http
 
 /-- Unauthenticated requests to any protected browser or API route (any route with
 `policy.auth = .required`) return `.pure` (zero DB/crypto/ext effects). -/

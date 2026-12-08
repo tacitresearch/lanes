@@ -6,7 +6,7 @@ import Lanes.Testing
 
 namespace Rookery.Check
 
-open Lanes Lanes.Db Lanes.Http Lanes.Http Rookery
+open Lanes Lanes.Db Lanes.Http Rookery
 
 namespace RouterTests
 

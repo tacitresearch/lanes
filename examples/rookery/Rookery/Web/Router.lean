@@ -4,7 +4,7 @@ import Rookery.Web.Views
 
 namespace Rookery.Web
 
-open Lanes Lanes.Db Lanes.Http Lanes.Http
+open Lanes Lanes.Db Lanes.Http
 open scoped Lanes.Html
 
 abbrev Router :=

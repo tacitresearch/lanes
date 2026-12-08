@@ -96,7 +96,7 @@ theorem increment_aborts_at_limit {m : Moment} {ids : Nat → Int64} {i : Nat} {
   cases hg : db.counts.get "main" <;> simp [hg] at hge <;>
     simp [DbM.run_bind, DbM.liftQuery, DbM.run, hg, Int64.not_lt.mpr hge]
 
-open Lanes.Http Lanes.Http in
+open Lanes.Http in
 /-- **`GET /count` shows what is stored**: run in `Loopback` on any database, the live
 fragment's body is the view of what `readCount` reads from it. -/
 theorem Web.count_shows (config : Config) (origin : String) (db : CounterDb) :
@@ -108,7 +108,7 @@ theorem Web.count_shows (config : Config) (origin : String) (db : CounterDb) :
     Loopback.answer, Loopback.ofSchema]
   cases readCount.runQuery _ db <;> simp [Loopback.evalOffload, Response.html, Response.ofText]
 
-open Lanes.Http Lanes.Http in
+open Lanes.Http in
 /-- **Every state-changing request needs the same origin**: whatever its path, a request of a
 mutating method that fails `sameOrigin origin` is answered without a query or a transaction. -/
 theorem Web.router_enforces_csrf (origin : String) (req : Request)
@@ -126,7 +126,7 @@ theorem Web.router_enforces_csrf (origin : String) (req : Request)
   · simp [Endpoint.eff, Endpoint.stripPrefix, TypedRoute.match?, Web.Routes.count, TypedRoute.get, hne] at hmatch
   · exact .inr ⟨rfl, by simp [AuthScheme.authenticate, defaultCheckCsrf, hbad]⟩
 
-open Lanes.Http Lanes.Http in
+open Lanes.Http in
 /-- **A wrong HTTP method on `/increment` is answered `405 Method Not Allowed`** without running
 any query or transaction. -/
 theorem Web.router_405_on_wrong_method (origin : String) (req : Request)

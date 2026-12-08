@@ -12,7 +12,7 @@ import Lanes.Testing.Unstored
 
 namespace LanesTests.PostgresLiveStore
 
-open Lanes Lanes.Db Lanes.Postgres Lanes.Http Lanes.Http Std.Async LanesTests.PostgresLive
+open Lanes Lanes.Db Lanes.Postgres Lanes.Http Std.Async LanesTests.PostgresLive
 
 lanes_data structure PgNoteRow where
   id : Int64

@@ -475,7 +475,7 @@ structure Pending where
 
 private def addNew (l : List Nat) (q : Nat) : List Nat := if l.contains q then l else l ++ [q]
 
-@[no_expose] def Pending.add (p : Pending) : Db.Live.Out Nat Nat → Pending
+@[no_expose] def Pending.add (p : Pending) : Db.Live.Out → Pending
   | .full _ => { p with full := true }
   | .resync _ => { p with resync := true }
   | .refused _ q => { p with refused := addNew p.refused q }

@@ -10,7 +10,7 @@ import LanesTests.Live
 
 namespace LanesTests.Web
 
-open Lanes Lanes.Db Lanes.Http Lanes.Http Std Std.Async LanesTests.Live
+open Lanes Lanes.Db Lanes.Http Std Std.Async LanesTests.Live
 
 /-- Std has no HTTP client, so this speaks HTTP/1.1 over a TCP socket. -/
 def fetch (port : UInt16) (path : String) (method : String := "GET") (body : String := "")

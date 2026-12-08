@@ -41,15 +41,15 @@ private def liveWatch10kTest : Bool := Id.run do
     watches_max := 20000
     recheck_max := 64
     log_max := 64 }
-  let fp : Db.Live.Footprint Nat Nat Unit Unit := {
+  let fp : Db.Live.Footprint := {
     touches := fun _ _ => true
-    sees := fun v k => k ≤ v
-    atLeast := fun v w => w ≤ v }
-  let watches : List (Db.Live.Watch Nat Nat Unit) :=
-    (List.range 10000).map fun i => { conn := i, query := i, reads := (), dirty := false }
-  let s0 : Db.Live.State Nat Nat Nat Nat Unit Unit :=
-    { conns := List.range 10000, watches, heardSince := some 0, lost := false }
-  let (s1, out1) := Db.Live.step cfg fp s0 (.lost 1)
+    sees := Version.atLeast
+    atLeast := Version.atLeast }
+  let watches : List Db.Live.Watch :=
+    (List.range 10000).map fun i => { conn := i, query := i, reads := [], dirty := false }
+  let s0 : Db.Live.State :=
+    { conns := List.range 10000, watches, heardSince := some (Version.ofCount 0), lost := false }
+  let (s1, out1) := Db.Live.step cfg fp s0 (.lost (Version.ofCount 1))
   let (s2, out2) := Db.Live.step cfg fp s1 .tick
   out1.isEmpty && s1.lost && !s2.lost && out2.length == 10000 && s2.watches.length == 10000
 
