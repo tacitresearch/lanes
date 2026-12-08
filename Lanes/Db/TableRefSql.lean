@@ -640,8 +640,19 @@ def WriteSpec.SqlSoundOn {S K V α : Type} [Tables S] (t : TableRef S K V) (op :
       ∧ (∀ n, raw'.holds n = raw.holds n)
       ∧ (∀ n, n ≠ t.name → raw'.rows n = raw.rows n)
 
+/-- `SqlSound` for a read the database refuses on some states: there its SQL fails. -/
+def ReadSpec.SqlSoundOrFails {S α : Type} (R : S → Db → Prop) (op : ReadSpec S α) : Prop :=
+  ∀ s raw, R s raw →
+    (op.fails s = true → ∃ e, op.sql.exec raw = .error e) ∧
+    (op.fails s = false → ∃ res, op.sql.exec raw = .ok (res, raw) ∧ op.decode res = .ok (op.eval s))
+
 theorem ReadSpec.Sound.of_table {S K V α : Type} [Tables S] (t : TableRef S K V)
-    {op : ReadSpec S α} (h : op.sql.valid = true → op.SqlSound t.Represents) : op.Sound :=
+    {op : ReadSpec S α} (h : op.sql.valid = true → op.SqlSound t.Represents)
+    (hf : ∀ s, op.fails s = false := by intro _; rfl) : op.Sound :=
+  fun s raw hr hv => ⟨fun h1 => by simp [hf s] at h1, fun _ => h hv s raw (t.rep_get s raw hr)⟩
+
+theorem ReadSpec.Sound.of_table_fails {S K V α : Type} [Tables S] (t : TableRef S K V)
+    {op : ReadSpec S α} (h : op.sql.valid = true → op.SqlSoundOrFails t.Represents) : op.Sound :=
   fun s raw hr hv => h hv s raw (t.rep_get s raw hr)
 
 theorem WriteSpec.Sound.of_table {S K V α : Type} [Tables S] (t : TableRef S K V)
@@ -662,10 +673,17 @@ variable {S K V : Type} [Tables S]
 
 private theorem sqlOp_exec_of_valid {o : SqlOp} {raw : Db}
     (hnr : ∀ ts sql ps, o ≠ .rawRead ts sql ps)
-    (hv : o.valid = true) (hh : raw.holds o.table.name = true) :
+    (hv : o.valid = true) (hh : raw.holds o.table.name = true)
+    (hov : o.overflows (raw.rows o.table.name) = false := by rfl) :
     o.exec raw = .ok (o.toResult (o.onRows (raw.rows o.table.name)).1,
       if o.writes then raw.setRows o.table.name (o.onRows (raw.rows o.table.name)).2 else raw) := by
   cases o <;> simp_all [SqlOp.exec, SqlOp.apply, Except.map]
+
+private theorem sqlOp_exec_of_overflows {o : SqlOp} {raw : Db}
+    (hov : o.overflows (raw.rows o.table.name) = true) : ∃ e, o.exec raw = .error e := by
+  unfold SqlOp.exec SqlOp.apply
+  repeat' split
+  all_goals first | exact ⟨_, rfl⟩ | simp_all
 
 private theorem nodup_map_inj {α β : Type} {f : α → β} (hinj : ∀ a b, f a = f b → a = b)
     {l : List α} (hnd : l.Nodup) : (l.map f).Nodup := by
@@ -1346,21 +1364,40 @@ private theorem agg_vals_perm (t : TableRef S K V) (w : WhereClause t.codec)
   rw [hmap] at hf
   exact hf
 
+private theorem agg_overflows_eq (t : TableRef S K V) (w : WhereClause t.codec)
+    (col : ColOf t.codec Int64) (fn : AggFn) {s : S} {raw : Db}
+    (hp : (aggInts { table := t.table, where_ := w.sql, limit := 0 } col.index (raw.rows t.name)).Perm
+      (((t.getMap s).filter w.eval).map col.get))
+    (hfn : ∀ (sc : RichScan) c rows, (SqlOp.aggregate sc fn c).overflows rows =
+      !fitsInt64 ((aggInts sc c rows).foldl (fun acc x => acc + x.toInt) 0)) :
+    (SqlOp.aggregate { table := t.table, where_ := w.sql, limit := 0 } fn col.index).overflows
+        (raw.rows (SqlOp.aggregate { table := t.table, where_ := w.sql, limit := 0 } fn col.index).table.name) =
+      !fitsInt64 ((t.getMap s).sumExact w.eval col.get) := by
+  rw [hfn]
+  have h := foldl_perm (fun (acc : Int) (x : Int64) => acc + x.toInt) (fun _ _ _ => by omega) hp 0
+  rw [List.foldl_map] at h
+  simp only [SqlOp.table, TableMap.sumExact]
+  rw [h]
+
 /-- 9/24: SQL soundness of `TableRef.sumWhereOp`. -/
 theorem sumWhere_sql_sound (t : TableRef S K V) (w : WhereClause t.codec)
     (col : ColOf t.codec Int64)
     (hvalid : (t.sumWhereOp w col).sql.valid = true)
     (henc : col.encode = ColumnOf.toValue := by rfl) :
-    (t.sumWhereOp w col).SqlSound t.Represents := by
+    (t.sumWhereOp w col).SqlSoundOrFails t.Represents := by
   intro s raw hr
   let sc : RichScan := { table := t.table, where_ := w.sql, limit := 0 }
   let vals := (raw.rows t.name |>.filter sc.matches).filterMap fun r =>
     match r.getD col.index .null with | .int i => some i | _ => none
+  have hp := agg_vals_perm t w col henc hr
+  have hov : (t.sumWhereOp w col).sql.overflows (raw.rows (t.sumWhereOp w col).sql.table.name) =
+      (t.sumWhereOp w col).fails s := agg_overflows_eq t w col .sum hp (by intro _ _ _; rfl)
+  refine ⟨fun hf => sqlOp_exec_of_overflows (hov.trans hf), fun hf => ?_⟩
   refine ⟨.agg (.sum (vals.foldl (· + ·) 0)), ?_, ?_⟩
-  · rw [sqlOp_exec_of_valid (by intro _ _ _; simp [sumWhereOp]) hvalid (by simpa [sumWhereOp, SqlOp.table] using hr.holds)]
+  · rw [sqlOp_exec_of_valid (by intro _ _ _; simp [sumWhereOp]) hvalid
+      (by simpa [sumWhereOp, SqlOp.table] using hr.holds) (hov.trans hf)]
     rfl
   · simp only [sumWhereOp, TableMap.sumWhere]
-    have hp := agg_vals_perm t w col henc hr
     have hf := foldl_perm (· + ·) int64_add_right_comm hp 0
     rw [List.foldl_map] at hf
     exact congrArg Except.ok hf
@@ -1408,17 +1445,21 @@ theorem avgWhere_sql_sound (t : TableRef S K V) (w : WhereClause t.codec)
     (col : ColOf t.codec Int64)
     (hvalid : (t.avgWhereOp w col).sql.valid = true)
     (henc : col.encode = ColumnOf.toValue := by rfl) :
-    (t.avgWhereOp w col).SqlSound t.Represents := by
+    (t.avgWhereOp w col).SqlSoundOrFails t.Represents := by
   intro s raw hr
   let sc : RichScan := { table := t.table, where_ := w.sql, limit := 0 }
   let vals := (raw.rows t.name |>.filter sc.matches).filterMap fun r =>
     match r.getD col.index .null with | .int i => some i | _ => none
+  have hp : vals.Perm (((t.getMap s).filter w.eval).map col.get) := agg_vals_perm t w col henc hr
+  have hov : (t.avgWhereOp w col).sql.overflows (raw.rows (t.avgWhereOp w col).sql.table.name) =
+      (t.avgWhereOp w col).fails s := agg_overflows_eq t w col .avg hp (by intro _ _ _; rfl)
+  refine ⟨fun hf => sqlOp_exec_of_overflows (hov.trans hf), fun hf => ?_⟩
   refine ⟨.agg (.avg (if vals.isEmpty then none else some (vals.foldl (· + ·) 0, vals.length))),
     ?_, ?_⟩
-  · rw [sqlOp_exec_of_valid (by intro _ _ _; simp [avgWhereOp]) hvalid (by simpa [avgWhereOp, SqlOp.table] using hr.holds)]
+  · rw [sqlOp_exec_of_valid (by intro _ _ _; simp [avgWhereOp]) hvalid
+      (by simpa [avgWhereOp, SqlOp.table] using hr.holds) (hov.trans hf)]
     rfl
   · simp only [avgWhereOp, TableMap.avgWhere]
-    have hp : vals.Perm (((t.getMap s).filter w.eval).map col.get) := agg_vals_perm t w col henc hr
     have hlen : vals.length = ((t.getMap s).filter w.eval).length := by
       have h := hp.length_eq
       rw [List.length_map] at h

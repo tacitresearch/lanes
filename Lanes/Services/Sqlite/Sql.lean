@@ -348,11 +348,14 @@ private def sqlOpSql (o : SqlOp) (trackLive : Bool := false) : Build String :=
   | .aggregate s fn col => do
     let parts ← richWhereParts s.table "" s.conds s.where_ s.keyset
     let colS := colName s.table col
+    -- SQLite's SUM fails when a running sum in its scan order leaves Int64; the halves summed
+    -- apart give the exact sum below 2^31 matching rows.
+    let halves := s!"COALESCE(SUM({colS} >> 32), 0), COALESCE(SUM({colS} & 4294967295), 0)"
     let sel := match fn with
-      | .sum => s!"COALESCE(SUM({colS}), 0)"
+      | .sum => halves
       | .min => s!"MIN({colS})"
       | .max => s!"MAX({colS})"
-      | .avg => s!"SUM({colS}), COUNT({colS})"
+      | .avg => s!"{halves}, COUNT({colS})"
     return s!"SELECT {sel} FROM {quote s.table.name}{whereClause parts}"
   | .insert t r => do
     let vals ← values r
@@ -407,6 +410,12 @@ private def sqlOpSql (o : SqlOp) (trackLive : Bool := false) : Build String :=
 private def sortByPk (t : Table) (rows : List Row) : List Row :=
   rows.mergeSort fun a b => compareRows (t.keyOf a) (t.keyOf b) != .gt
 
+/-- The sum of the high and low halves of `SqlOp.aggregate`'s SQL, or `none` past `Int64` (where
+`SqlOp.exec` fails with `SqlOp.overflows`). -/
+def exactSum (hi lo : Int64) : Option Int64 :=
+  let s := hi.toInt * 2 ^ 32 + lo.toInt
+  if fitsInt64 s then some (Int64.ofInt s) else none
+
 /-- Decode SQLite rows for `sqlOpStatement o trackLive`, returning `(SqlResult, returnedRows)`. -/
 @[no_expose] def decodeSqlOp (o : SqlOp) (trackLive : Bool) (rows : Array (Array Sqlite.Value)) :
     Option (SqlResult × List Row) :=
@@ -438,8 +447,8 @@ private def sortByPk (t : Table) (rows : List Row) : List Row :=
     match fn, rows.toList with
     | .sum, [row] =>
       match row.toList with
-      | [.int s] => some (.agg (.sum s), [])
-      | [] | [.null] | [.text _] | [.blob _] | _ :: _ :: _ => none
+      | [.int hi, .int lo] => (exactSum hi lo).map fun s => (.agg (.sum s), [])
+      | _ => none
     | .min, [row] | .max, [row] =>
       match row.toList with
       | [.null] => some (.agg (.opt none), [])
@@ -447,8 +456,11 @@ private def sortByPk (t : Table) (rows : List Row) : List Row :=
       | [] | [.text _] | [.blob _] | _ :: _ :: _ => none
     | .avg, [row] =>
       match row.toList with
-      | [.null, .int c] => if c == 0 then some (.agg (.avg none), []) else none
-      | [.int s, .int c] => if 0 < c.toInt then some (.agg (.avg (some (s, c.toInt.toNat))), []) else none
+      | [.int hi, .int lo, .int c] =>
+        if c == 0 then some (.agg (.avg none), [])
+        else if 0 < c.toInt then
+          (exactSum hi lo).map fun s => (.agg (.avg (some (s, c.toInt.toNat))), [])
+        else none
       | _ => none
     | _, _ => none
   | .insert .. | .upsert .. =>

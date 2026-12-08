@@ -198,6 +198,13 @@ def SubLookup.asExcept : SubLookup → Except (Option Nat × Response) (Nat × N
   | .limit => .error (none, SubResponse.toHttpResponse 400 (.err "limit" "watches_per_conn_max"))
   | .ok c count => .ok (c, count)
 
+/-- What one `upsertSub` wrote on connection `c`: each watch id it set, with the entry before and
+the entry it wrote. -/
+structure UpsertUndo where
+  c : Nat
+  touched : List (Nat × Option (Watch × Nat) × Option (Watch × Nat))
+  fallback_s : Nat
+
 inductive AttachOutcome where
   | missing
   | revoked (c : Nat)
@@ -335,7 +342,7 @@ def hydrateStateless (st : StreamTable) (conns_max c : Nat) (sub : StatelessSub)
 `(StatelessSub, expires_s)` snapshot on success for minting a fresh stateless cookie. -/
 def upsertSub (st : StreamTable) (watches_max token_s now now_s : Nat)
     (handle session : String) (verified : List (Nat × Watch × Nat)) :
-    (SubLookup × Option (StatelessSub × Nat)) × StreamTable :=
+    (SubLookup × Option (StatelessSub × Nat × UpsertUndo)) × StreamTable :=
   match st.handles.get? handle with
   | none => ((.missing, none), st)
   | some c =>
@@ -350,8 +357,27 @@ def upsertSub (st : StreamTable) (watches_max token_s now now_s : Nat)
         else
           let expires_s := minExpiry watches' (now_s + token_s)
           let slot' := { slot with lastPulled_ms := now, watches := watches', expires_s }
-          ((.ok c watches'.size, some (statelessSubOf handle watches', expires_s)),
+          let undo : UpsertUndo := {
+            c, fallback_s := now_s + token_s
+            touched := verified.map fun (id, _, _) => (id, slot.watches.get? id, watches'.get? id) }
+          ((.ok c watches'.size, some (statelessSubOf handle watches', expires_s, undo)),
             { st with active := st.active.insert c slot' })
+
+/-- Undo what one `upsertSub` wrote on `u.c`, leaving every other connection as it is: an id in
+`sent` (unwatched in `Db.Live`) is erased, any other id it set goes back to its entry before, and
+an id written since by someone else is left alone. -/
+def undoUpsert (st : StreamTable) (u : UpsertUndo) (sent : List Nat) : StreamTable :=
+  match st.active.get? u.c with
+  | none => st
+  | some slot =>
+    let watches' := u.touched.foldl (init := slot.watches) fun m (id, before, wrote) =>
+      if m.get? id != wrote then m
+      else if id ∈ sent then m.erase id
+      else match before with
+        | some e => m.insert id e
+        | none => m.erase id
+    let slot' := { slot with watches := watches', expires_s := minExpiry watches' u.fallback_s }
+    { st with active := st.active.insert u.c slot' }
 
 /-- Remove watch ids from an existing POST subscription handle, returning the updated
 `(StatelessSub, expires_s)` snapshot on success for minting a fresh stateless cookie. -/

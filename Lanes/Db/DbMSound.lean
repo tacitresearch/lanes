@@ -1254,14 +1254,16 @@ theorem SqlOp.exec_error_of_not_valid {o : SqlOp} (raw : Db) (h : o.valid = fals
 namespace DbM
 
 /-- Whether the store refuses `t` run from `db`: a step it reaches sends SQL the schema does not
-admit (`SqlOp.valid`), which every backend checks before sending. -/
+admit (`SqlOp.valid`), which every backend checks before sending, or a read the database refuses
+on the state it reads (`ReadSpec.fails`). -/
 def refused {eff : Effect} {S E α : Type} [Tables S] :
     DbM eff S E α → Moment → (Nat → Int64) → Nat → S → Bool
   | .pure _, _, _, _, _ => false
   | .abort _, _, _, _, _ => false
   | .moment k, m, ids, i, db => (k m).refused m ids i db
   | .freshIdK _ k, m, ids, i, db => (k (ids i)).refused m ids (i + 1) db
-  | .read op k, m, ids, i, db => !op.sql.valid || (k (op.eval db)).refused m ids i db
+  | .read op k, m, ids, i, db =>
+    !op.sql.valid || op.fails db || (k (op.eval db)).refused m ids i db
   | .write _ op k, m, ids, i, db =>
     !op.sql.valid || (k (op.eval db).1).refused m ids i (op.eval db).2
   | .bothK _ l r k, m, ids, i, db =>
@@ -1294,9 +1296,15 @@ theorem runViaSql_eq_run {eff : Effect} {S E α : Type} [Tables S] (t : DbM eff 
       obtain ⟨e, he⟩ := SqlOp.exec_error_of_not_valid raw hv
       simp [refused, hv, runViaSql, he]
     | true =>
-      obtain ⟨res, hsql, hdec⟩ := op.sound s raw hr hv
-      simp only [refused, hv, run, runViaSql, hsql, hdec, Bool.not_true, Bool.false_or]
-      exact ih (op.eval s) i s raw hr
+      obtain ⟨hfails, hok⟩ := op.sound s raw hr hv
+      cases hf : op.fails s with
+      | true =>
+        obtain ⟨e, he⟩ := hfails hf
+        simp [refused, hv, hf, runViaSql, he]
+      | false =>
+        obtain ⟨res, hsql, hdec⟩ := hok hf
+        simp only [refused, hv, hf, run, runViaSql, hsql, hdec, Bool.not_true, Bool.false_or]
+        exact ih (op.eval s) i s raw hr
   | write hw op k ih =>
     cases hv : op.sql.valid with
     | false =>

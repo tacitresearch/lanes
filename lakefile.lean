@@ -183,6 +183,7 @@ lean_lib LanesProofs where
     .one `Lanes.Web.Http.RouterSound,
     .one `Lanes.Web.Http.GateSound,
     .one `Lanes.Web.Http.LiveWireSound,
+    .one `Lanes.Web.LiveStateSound,
     .one `Lanes.Web.Http.MediaTypeSound,
     .one `Lanes.Web.Http.MultipartSound,
     .one `Lanes.Runtime.OffloadSound,
