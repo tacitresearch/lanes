@@ -6,6 +6,7 @@ module
 
 public import Std.Async
 public import Lanes.Runtime.LoopPlace
+public import Lanes.Runtime.IO.Runner
 public import Lanes.Data.Moment
 public import Lanes.Db.DbMCore
 public import Lanes.Db.Store
@@ -45,6 +46,19 @@ structure EffectBackend (Q : Type → Type u) (Cmd : Type → Type v) (E : Type 
   openCore : LoopPlace → IO State
   driver : State → EffectDriver Q Cmd E
 
+/-- The driver whose queries are `Q'` and commands `Cmd'`, each run as `fq` and `fc` give. -/
+def EffectDriver.map {Q : Type → Type u} {Cmd : Type → Type v} {Q' : Type → Type w}
+    {Cmd' : Type → Type x} {E : Type} (d : EffectDriver Q Cmd E) (fq : {β : Type} → Q' β → Q β)
+    (fc : {R : Type} → Cmd' R → Cmd R) : EffectDriver Q' Cmd' E where
+  query := fun id moment q onDone => d.query id moment (fq q) onDone
+  watchQuery := d.watchQuery.map fun w {_} id moment q onDone => w id moment (fq q) onDone
+  txn := fun id moment c onDone => d.txn id moment (fc c) onDone
+  cancel := d.cancel
+  ready := d.ready
+  tick := d.tick
+  wakeAt := d.wakeAt
+  stop := d.stop
+
 /-- The backend whose commands are `Cmd'`, each run as the command `f` gives. -/
 def EffectBackend.mapCmd {Q : Type → Type u} {Cmd : Type → Type v} {Cmd' : Type → Type w} {E : Type}
     (b : EffectBackend Q Cmd E) (f : {R : Type} → Cmd' R → Cmd R) : EffectBackend Q Cmd' E where
@@ -81,19 +95,39 @@ theorem Offloaded.classify_failed {E A : Type} {ran : Option (Outcome E A)}
     told = .refused ∨ told = .failed ∨ (told = .done () ∧ ran = some (.failed why)) := by
   cases told <;> cases ran <;> simp_all [Offloaded.classify]
 
+/-- A query counted under the kind it is given. -/
+abbrev Kinded (Q : Type → Type u) (β : Type) := String × Q β
+
 /-- A store of the tables `S` whose transactions abort with an `E`: what the memory, PostgreSQL
 and SQLite databases each make (`Database.store`), and what a server and a worker run on. Each
-call is counted under the kind it is given.
-
-`onCores` is an optional per-core fast path (used by Memory and PostgreSQL to run directly on each
-core's event loop). When `none` (such as SQLite), `Store.backend` offloads calls onto the core's
-bounded offload pool automatically. -/
+call runs at the moment its caller gives and is counted under the kind it is given. -/
 structure Store (S E : Type) [Tables S] where
-  txn : {β : Type} → String → TxnM S E β → Async (Outcome E β)
-  query : {β : Type} → String → QueryM S E β → Async (Outcome E β)
-  /-- The answer, the version it was read at, and what it read. -/
-  watch : {β : Type} → String → QueryM S E β → Async (Outcome E (β × Version × List Span))
-  /-- Optional per-core loop driver (`none` falls back to `Store.offloadBackend`). -/
-  onCores : Option (EffectBackend (QueryM S E) (fun R => String × TxnM S E R) E) := none
+  /-- What each core's loop runs the store's calls on; its queries are counted under `query`. -/
+  backend : EffectBackend (QueryM S E) (fun R => String × TxnM S E R) E
+  /-- The database's thread, for every caller off the cores (`Store.txn`). -/
+  runner : Runtime.Runner
+  /-- The store's driver on `runner`'s thread, used by no other. -/
+  onRunner : EffectDriver (Kinded (QueryM S E)) (fun R => String × TxnM S E R) E
+
+namespace Store
+
+variable {S E : Type} [Tables S]
+
+def query {β : Type} (store : Store S E) (kind : String) (moment : Moment) (q : QueryM S E β) :
+    Async (Outcome E β) :=
+  store.runner.submit (.failed .unavailable) fun id => store.onRunner.query id moment (kind, q)
+
+def txn {β : Type} (store : Store S E) (kind : String) (moment : Moment) (t : TxnM S E β) :
+    Async (Outcome E β) :=
+  store.runner.submit (.failed .unavailable) fun id => store.onRunner.txn id moment (kind, t)
+
+/-- The answer, the version it was read at, and what it read. -/
+def watch {β : Type} (store : Store S E) (kind : String) (moment : Moment) (q : QueryM S E β) :
+    Async (Outcome E (β × Version × List Span)) :=
+  match store.onRunner.watchQuery with
+  | some w => store.runner.submit (.failed .unavailable) fun id => w id moment (kind, q)
+  | none => pure (.failed (.refused "this store watches no query"))
+
+end Store
 
 end Lanes.Db

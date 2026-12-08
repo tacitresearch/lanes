@@ -915,7 +915,7 @@ def live : IO (List (String × Bool)) := do
   let mut enqOk := true
   for i in [:totalJobs] do
     let w : MailJob := { recipient := s!"u{i}@example.com", priority := Int64.ofNat i }
-    let res ← ((mem.store _ _).txn "txn" (mailQueue.enqueueM s!"job-{i}" w 0)).block
+    let res ← ((mem.store _ _).txn "txn" (← Moment.read) (mailQueue.enqueueM s!"job-{i}" w 0)).block
     match res with
     | .ok (.added _) => pure ()
     | _ => enqOk := false
@@ -939,7 +939,7 @@ def live : IO (List (String × Bool)) := do
   let elapsed_ms := (← IO.monoMsNow) - t0
   let _ ← IO.wait (← worker.stop.asTask)
   let finalDone ← doneCount.get
-  let remainingDue ← ((mem.store _ _).query "query" (mailQueue.listDueM (E := String) 9999999999999 64)).block
+  let remainingDue ← ((mem.store _ _).query "query" (← Moment.read) (mailQueue.listDueM (E := String) 9999999999999 64)).block
   let noneDue := match remainingDue with
     | .ok [] => true
     | _ => false

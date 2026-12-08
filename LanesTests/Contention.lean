@@ -64,20 +64,20 @@ def measure (store : Store CDb String) (counts : Counts) (r : Run) : IO Measured
     for i in [0:r.jobs_per_enqueuer] do
       repeat
         if ← late then break
-        match ← (store.txn "enqueue" (queue.enqueueM s!"e{e}-{i}" "work" 0)).block with
+        match ← (store.txn "enqueue" (← Moment.read) (queue.enqueueM s!"e{e}-{i}" "work" 0)).block with
         | .ok _ => break
         | .aborted _ | .failed _ | .unknown _ => pure ()
   let finish (j : Job String) : IO Unit := do
     repeat
       if ← late then break
-      match ← (store.txn "finish" (Lease.finishM queue cfg quiet j.id j.lease .ok)).block with
+      match ← (store.txn "finish" (← Moment.read) (Lease.finishM queue cfg quiet j.id j.lease .ok)).block with
       | .ok true => done.modify (· + 1); break
       | .ok false => break
       | .aborted _ | .failed _ | .unknown _ => pure ()
   let claim : IO Unit := do
     repeat
       if (← done.get) ≥ total || (← late) then break
-      match ← (store.txn "claim" (Lease.claimDueM queue cfg quiet r.batch_max)).block with
+      match ← (store.txn "claim" (← Moment.read) (Lease.claimDueM queue cfg quiet r.batch_max)).block with
       | .ok [] => IO.sleep 1
       | .ok jobs => for j in jobs do finish j
       | .aborted _ | .failed _ | .unknown _ => pure ()

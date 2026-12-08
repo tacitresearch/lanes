@@ -364,9 +364,8 @@ def liveIds : Sql.Sequence := { name := "lanes_outbox_ids" }
 def onMemory {S : Type} [Tables S] (mem : Db.Memory.Database)
     (failTxn : String → BaseIO Bool := fun _ => pure false) : Store S String :=
   let store := mem.store S String
-  { store with txn := fun kind t => do
-      if ← failTxn kind then return .failed .conflict
-      store.txn kind t }
+  { store with onRunner := { store.onRunner with txn := fun id moment (kind, t) onDone => do
+      if ← failTxn kind then onDone (.failed .conflict) else store.onRunner.txn id moment (kind, t) onDone } }
 
 def onPostgres : IO (List (String × Bool)) := do
   let some (host, port) ← LanesTests.PostgresLive.server
@@ -392,8 +391,8 @@ def onPostgres : IO (List (String × Bool)) := do
   let db ← Database.open { pool := ← Pool.new cfg, source := some src }
   let mut enqueued : List (Db.Outcome String Queue.Enqueued) := []
   for key in ["a", "b", "flaky", "a"] do
-    enqueued := enqueued ++ [← ((db.store _ _).txn "txn" (liveQueue.enqueueM key key 0)).block]
-  discard <| ((db.store _ _).txn "txn" (liveQueue.enqueueM "sweep" "sweep" 0 (every_ms := 100))).block
+    enqueued := enqueued ++ [← ((db.store _ _).txn "txn" (← Moment.read) (liveQueue.enqueueM key key 0)).block]
+  discard <| ((db.store _ _).txn "txn" (← Moment.read) (liveQueue.enqueueM "sweep" "sweep" 0 (every_ms := 100))).block
   let performed ← IO.mkRef ([] : List (Run × String))
   let deadlines ← IO.mkRef ([] : List Nat)
   let perform (call : Lease.Call String) (deadline_ms : Nat) : Async (Rpc.Reply Bool) := do
@@ -405,7 +404,7 @@ def onPostgres : IO (List (String × Bool)) := do
     (poll_ms := 50)).block
   let mut jobs : List (Job String) := []
   for _ in [0:100] do
-    if let .ok rows ← ((db.store _ _).query "query" (liveRef.scanWhere (E := String) WhereClause.true_ (limit := 100))).block then
+    if let .ok rows ← ((db.store _ _).query "query" (← Moment.read) (liveRef.scanWhere (E := String) WhereClause.true_ (limit := 100))).block then
       let js := rows.filterMap liveQueue.decodeJobRow
       jobs := js.filter (·.every_ms == 0)
       let swept := (← performed.get).any fun (run, work) => work == "sweep" && run.number == 1
@@ -442,7 +441,7 @@ def stopLeavesAttempts : IO (List (String × Bool)) := do
   let mem ← Db.Memory.Database.new
   let .ok () ← mem.declareSchema [liveQueue.table]
     | return [("jobs worker stop: declares schema on memory store", false)]
-  let enq ← ((mem.store _ _).txn "txn" (liveQueue.enqueueM "left" "left" 0)).block
+  let enq ← ((mem.store _ _).txn "txn" (← Moment.read) (liveQueue.enqueueM "left" "left" 0)).block
   let started ← IO.Promise.new
   let release ← IO.mkRef false
   let perform (_ : Lease.Call String) (_ : Nat) : Async (Rpc.Reply Bool) := do
@@ -464,7 +463,7 @@ def stopLeavesAttempts : IO (List (String × Bool)) := do
   (worker.stop).block
   let stop_ms := (← IO.monoMsNow) - t0
   let status : IO (Option Status) := do
-    match ← ((mem.store _ _).query "query" (liveQueue.findM (E := String) "left")).block with
+    match ← ((mem.store _ _).query "query" (← Moment.read) (liveQueue.findM (E := String) "left")).block with
     | .ok (some j) => return some j.status
     | _ => return none
   let atStop ← status
@@ -482,7 +481,7 @@ def finishConflictRetried : IO (List (String × Bool)) := do
   let mem ← Db.Memory.Database.new
   let .ok () ← mem.declareSchema [liveQueue.table]
     | return [("jobs worker conflict: declares schema on memory store", false)]
-  discard <| ((mem.store _ _).txn "txn" (liveQueue.enqueueM "kept" "kept" 0)).block
+  discard <| ((mem.store _ _).txn "txn" (← Moment.read) (liveQueue.enqueueM "kept" "kept" 0)).block
   let attempts ← IO.mkRef 0
   let perform (_ : Lease.Call String) (_ : Nat) : Async (Rpc.Reply Bool) := do
     attempts.modify (· + 1)
@@ -495,7 +494,7 @@ def finishConflictRetried : IO (List (String × Bool)) := do
   let worker ← (Db.Worker.start cfg.jobs (Lease.program liveQueue cfg fun _ => pure ())
     (onMemory mem failFirst) perform (poll_ms := 20)).block
   let status : IO (Option Status) := do
-    match ← ((mem.store _ _).query "query" (liveQueue.findM (E := String) "kept")).block with
+    match ← ((mem.store _ _).query "query" (← Moment.read) (liveQueue.findM (E := String) "kept")).block with
     | .ok (some j) => return some j.status
     | _ => return none
   for _ in [0:150] do
@@ -549,8 +548,8 @@ def onEndAtomicSaga : IO (List (String × Bool)) := do
   let enqueueOrder (orderId work : String) : TxnM SagaDb String Unit := do
     discard <| sagaOrdersRef.upsert { id := orderId, state := "charging" }
     discard <| sagaQueue.enqueueM orderId work 0
-  discard <| ((mem.store _ _).txn "txn" (enqueueOrder "ord-ok" "charge-ok")).block
-  discard <| ((mem.store _ _).txn "txn" (enqueueOrder "ord-abort" "charge-abort")).block
+  discard <| ((mem.store _ _).txn "txn" (← Moment.read) (enqueueOrder "ord-ok" "charge-ok")).block
+  discard <| ((mem.store _ _).txn "txn" (← Moment.read) (enqueueOrder "ord-abort" "charge-abort")).block
   let onEnd : Ending String → TxnM SagaDb String Unit
     | .done job =>
       if job.work == "charge-abort" then
@@ -569,7 +568,7 @@ def onEndAtomicSaga : IO (List (String × Bool)) := do
     IO.sleep 20
   IO.sleep 60
   (worker.stop).block
-  let res ← ((mem.store _ _).query "query" (show QueryM SagaDb String _ from do
+  let res ← ((mem.store _ _).query "query" (← Moment.read) (show QueryM SagaDb String _ from do
     let jOk ← sagaQueue.findM "ord-ok"
     let jAb ← sagaQueue.findM "ord-abort"
     let oOk ← sagaOrdersRef.get "ord-ok"

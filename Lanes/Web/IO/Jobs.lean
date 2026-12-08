@@ -42,22 +42,22 @@ namespace Lanes.Db
 
 open Std Std.Async Lanes.Db.Jobs
 
-/-- What a task's program asks, answered: its transactions and queries on `store`, counted under
-`kind`, and each outside call by `call`, under its deadline. A step that throws is answered
-`unknown`. -/
-def Worker.answer {S E Q A γ : Type} [Tables S] (store : Store S E)
+/-- What a task's program asks, answered: its transactions and queries on `store`, each at the
+moment `moment` reads and counted under `kind`, and each outside call by `call`, under its
+deadline. A step that throws is answered `unknown`. -/
+def Worker.answer {S E Q A γ : Type} [Tables S] (store : Store S E) (moment : IO Moment)
     (call : Q → Nat → Async (Rpc.Reply A)) (kind : String) :
     Program.Ask (QueryM S E) (TxnM S E) NoOp E Q A γ → Async γ
   | .query q => do
-    match ← observing (store.query kind q) with
+    match ← observing (do store.query kind (← moment) q) with
     | .ok o => pure o
     | .error e => pure (.unknown (toString e))
   | .txn t => do
-    match ← observing (store.txn kind t) with
+    match ← observing (do store.txn kind (← moment) t) with
     | .ok o => pure o
     | .error e => pure (.unknown (toString e))
   | .watch q => do
-    match ← observing (store.watch kind q) with
+    match ← observing (do store.watch kind (← moment) q) with
     | .ok o => pure o
     | .error e => pure (.unknown (toString e))
   | .call request deadline_ms => do
@@ -76,11 +76,12 @@ def Lease.Start.kind {W : Type} : Lease.Start W → String
   | .attempt _ => "jobs.finish"
 
 /-- Start a worker of `program` (`Lease.program`) on `store`: a round whenever `Lease.next` allows one, at
-most every `poll_ms` while rounds find nothing, and a task for each start `Lease.follow` gives. -/
+most every `poll_ms` while rounds find nothing, and a task for each start `Lease.follow` gives;
+each call at the moment `moment` reads. -/
 def Worker.start {S E W A : Type} [Tables S] (cfg : Jobs.Config)
     (program : Lease.Start W → Program S E (Lease.Call W) A (Lease.Result W))
-    (store : Store S E) (call : Lease.Call W → Nat → Async (Rpc.Reply A)) (poll_ms : Nat := 1000) :
-    Async Worker := do
+    (store : Store S E) (call : Lease.Call W → Nat → Async (Rpc.Reply A)) (poll_ms : Nat := 1000)
+    (moment : IO Moment := Moment.read) : Async Worker := do
   let stopping ← IO.mkRef false
   let wake ← Lanes.Hint.new
   let inFlight ← IO.mkRef ([] : List (Nat × Lease.Start W))
@@ -99,7 +100,7 @@ def Worker.start {S E W A : Type} [Tables S] (cfg : Jobs.Config)
       for (id, start) in ← ready.modifyGet fun l => (l, []) do
         let work : Async Unit := do
           let followers ← match ← observing ((program start).fold pure fun ask k => do
-              k (← Worker.answer store call start.kind ask)) with
+              k (← Worker.answer store moment call start.kind ask)) with
             | .ok result => pure (Lease.follow result)
             | .error _ => pure []
           ended (some id) followers
