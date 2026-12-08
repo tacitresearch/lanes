@@ -584,7 +584,7 @@ def live : IO (List (String × Bool)) := do
     let pgDb : Lanes.Postgres.Database := {
       pool := ← Lanes.Postgres.Pool.new cfg { max := 2 }
       migrations := [mig]
-      source := some (← Lanes.Postgres.Typed.Source.new seq) }
+      source := some (⟨seq⟩ : Lanes.Postgres.Typed.Source) }
     unless (← (pgDb.prepareSchema ParityItemsDb.schema).block).isEmpty do
       return base ++ [("store parity: PostgreSQL starts", false)]
     let pgTrace ← runScript (fun q => ((pgDb.store _ _).txn "txn" (parityTxn q)).block)

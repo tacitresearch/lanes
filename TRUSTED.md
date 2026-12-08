@@ -620,15 +620,16 @@ bridge (`Session`, `Pool`), and `Env.io`.
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/Core.lean`, 868 lines\
-`Lanes/Services/Postgres/IO/Database.lean`, 165 lines\
-`Lanes/Services/Postgres/IO/App.lean`, 47 lines\
+`Lanes/Services/Postgres/IO/Core.lean`, 843 lines\
+`Lanes/Services/Postgres/IO/Database.lean`, 163 lines\
+`Lanes/Services/Postgres/IO/App.lean`, 45 lines\
 `Lanes/Services/Postgres/IO/Migration.lean`, 52 lines
 
-`IO/Core.lean` is the unified typed-store driver for both `Async` callers (`Pool` on `BgLoop`,
-running `DbM`/`SqlOp` with 1-RTT `DbM.both` pipelining, `prepare`/`migrate`, and `Db.Store`)
-and direct HTTP core loops (`Typed.onCores` using `Postgres.Wire`, sharing the pool's process-wide
-`Budget` and HA multi-host `HostBook`). `IO/Database.lean` is `Postgres.Database`, the store
+`IO/Core.lean` is the unified typed-store driver, `DbMCore`, running `DbM` with 1-RTT `DbM.both`
+pipelining on direct HTTP core loops (`Typed.onCores` using `Postgres.Wire`, sharing the pool's
+process-wide `Budget` and HA multi-host `HostBook`) and, for `Async` callers (`Db.Store`), on the
+`Loop` thread of one `DbMCore.Runner` per pool; raw queries and `prepare`/`migrate` run on
+sessions of `BgLoop`. `IO/Database.lean` is `Postgres.Database`, the store
 `main` chooses. `IO/Migration.lean` runs a migration's SQL from given rows in a transaction it
 rolls back, for the oracle and an application's checks only (`Lanes.Services.Postgres.Testing`).
 

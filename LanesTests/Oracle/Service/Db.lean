@@ -507,7 +507,7 @@ def ids (cfg : Lanes.Postgres.Client.Config) : IO (List (String × Bool)) := do
   (s.close).block
   let pool ← Lanes.Postgres.Pool.new cfg
   let stores ← (List.range 2).mapM fun _ => do
-    let src ← Lanes.Postgres.Typed.Source.new idsSequence
+    let src : Lanes.Postgres.Typed.Source := ⟨idsSequence⟩
     return (Lanes.Postgres.Typed.runDbM pool (some src) none "ids" { attempts_max := 20 } 10000 markTxn).block
   let tasks ← (stores.flatMap fun st => List.replicate 24 st).mapM fun st =>
     IO.asTask st

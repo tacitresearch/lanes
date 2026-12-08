@@ -12,7 +12,7 @@ public import Lanes.Db.Version
 public import Lanes.Db.LiveCodec
 
 /-! One attempt of a `DbM` transaction on a PostgreSQL connection (`Typed.DbMLiveStage`), which
-both drivers in `Lanes/Services/Postgres/IO/Core.lean` run. -/
+the typed store's driver, `DbMCore` in `Lanes/Services/Postgres/IO/Core.lean`, runs. -/
 
 @[expose] public section
 

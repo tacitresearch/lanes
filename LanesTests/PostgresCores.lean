@@ -232,7 +232,7 @@ def live : IO (List (String × Bool)) := do
   let after ← get at_ "count"
   let tally := (← counts.read).get "txn"
   server.stop.block
-  let giving : Database := { pool := ← Pool.new cfg { max := 2 }, source := some (← Typed.Source.new ids) }
+  let giving : Database := { pool := ← Pool.new cfg { max := 2 }, source := some (⟨ids⟩ : Typed.Source) }
   let server ← Http.serve (App.serve (givesRouter givenTxn) (giving.store PgStoreDb String) id)
     { port := 0, cores := 1, offload_max := 0 }
   let at_ := server.port
@@ -240,7 +240,7 @@ def live : IO (List (String × Bool)) := do
   for _ in [0:8] do given := given ++ [(← get at_ "ids").2]
   server.stop.block
   -- A source whose sequence is not there: a call that took an id from it would fail.
-  let missing ← Typed.Source.new { name := "lanes_no_such_ids" }
+  let missing : Typed.Source := ⟨{ name := "lanes_no_such_ids" }⟩
   let noneTxn : TxnM PgStoreDb String (List Int64) := pure []
   let noneDb : Database := { pool := ← Pool.new cfg { max := 2 }, source := some missing }
   let onTasks ← ((noneDb.store _ _).txn "none" noneTxn).block
