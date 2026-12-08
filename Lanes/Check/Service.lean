@@ -87,8 +87,13 @@ structure Faults where
   callUnknowns : Nat := 0
   deriving DecidableEq, Hashable, Repr
 
+def silent (Q A : Type) : Model.Rpc.Server Unit Q A Empty where
+  init := ()
+  receive _ _ := ()
+  answer _ _ _ := none
+
 /-- An application as the model runs it: the program of each start `X`, its database, and the
-outside it calls. -/
+outside it calls: with none named, an outside that answers nothing (`Closed`). -/
 structure App (X S : Type) [Tables S] (E Q A R D OE : Type) where
   task : X → Program S E Q A R
   /-- The tasks a finished task starts. -/
@@ -106,7 +111,7 @@ structure App (X S : Type) [Tables S] (E Q A R D OE : Type) where
   /-- Tasks that may start now, given the database, the time and the starts of those in flight. -/
   recur : S → Nat → List X → List X := fun _ _ _ => []
   tasks_max : Nat := 8
-  outside : Model.Rpc.Server D Q A OE
+  outside : Model.Rpc.Server D Q A OE := by exact Lanes.Check.Service.silent _ _
   /-- The answers the outside may give to call `id` now. -/
   answers : D → Nat → List A := fun _ _ => []
   /-- The events the outside may have now, and the tasks each starts. -/
@@ -118,19 +123,16 @@ structure App (X S : Type) [Tables S] (E Q A R D OE : Type) where
   seed : UInt64 := 0
   faults : Faults := {}
 
-def silent (Q A : Type) : Model.Rpc.Server Unit Q A Empty where
-  init := ()
-  receive _ _ := ()
-  answer _ _ _ := none
+/-- An application that calls nothing outside: its `outside` may be left out. -/
+abbrev Closed (X S : Type) [Tables S] (E R : Type) := App X S E Unit Unit R Unit Empty
 
 /-- Each start a task of one transaction whose outcome is its result: a handler under the
 store's faults alone. -/
 def transactions {S E Q A : Type} [Tables S] (exec : Q → TxnM S E A) (db : S) (todo : List Q)
-    (faults : Faults := {}) : App Q S E Unit Unit (Outcome E A) Unit Empty where
+    (faults : Faults := {}) : Closed Q S E (Outcome E A) where
   task q := .txn (exec q) .done
   db
   todo
-  outside := silent Unit Unit
   faults
 
 structure State (X S A R D : Type) where

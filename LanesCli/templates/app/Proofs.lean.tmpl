@@ -17,12 +17,10 @@ def routes (config : Config) :
 /-- The counter as `Check.Service.model` runs it: each request is a task of what `Web.router`
 decides, answered with the response's status. -/
 def service (config : Config) (origin : String) (requests : List Http.Request)
-    (faults : Service.Faults := {}) :
-    Service.App Http.Request CounterDb CounterError Unit Unit Nat Unit Empty where
+    (faults : Service.Faults := {}) : Service.Closed Http.Request CounterDb CounterError Nat where
   task := (routes config).decide (Web.router origin) (·.status)
   db := CounterDb.empty
   todo := requests
-  outside := Service.silent Unit Unit
   faults
 
 abbrev State := Service.State Http.Request CounterDb Unit Nat Unit
@@ -30,7 +28,7 @@ abbrev State := Service.State Http.Request CounterDb Unit Nat Unit
 def value (s : State) : Int := ((s.db.counts.get "main").map (·.value.toInt)).getD 0
 
 def properties (config : Config) : List (Check.Property State) :=
-  [ .always "every count is within the limit" fun s => decide (Within config s.db),
+  [ (within config).always (·.db),
     .sometimes "the count reaches the limit" fun s => value s == config.limit.toInt,
     .sometimes "an increment at the limit is refused" fun s => s.results.any (·.2 == 422),
     .sometimes "a request from another origin is refused" fun s => s.results.any (·.2 == 403) ]
@@ -97,6 +95,18 @@ theorem increment_aborts_at_limit {m : Moment} {ids : Nat → Int64} {i : Nat} {
     TableRef.get, TableRef.getOp, CounterDb.countsRef_getMap]
   cases hg : db.counts.get "main" <;> simp [hg] at hge <;>
     simp [DbM.run_bind, DbM.liftQuery, DbM.run, hg, Int64.not_lt.mpr hge]
+
+open Lanes.Http Lanes.Http.Effect in
+/-- **`GET /count` shows what is stored**: run in `Effect.Loopback` on any database, the live
+fragment's body is the view of what `readCount` reads from it. -/
+theorem Web.count_shows (config : Config) (origin : String) (db : CounterDb) :
+    let lb := Loopback.ofSchema (Web.router origin) (cmdHandler config).run db
+    (lb.runProgram (Web.serveCount fun view status _ => .html view.render status)).2.body =
+      (Web.renderResult (readCount.runQuery lb.moment db)).1.render.toUTF8 := by
+  intro lb
+  simp only [lb, Web.serveCount, RouteProgram.withLiveQuery, Loopback.runProgram_watch,
+    Loopback.answer, Loopback.ofSchema]
+  cases readCount.runQuery _ db <;> simp [Loopback.evalOffload, Response.html, Response.ofText]
 
 open Lanes.Http Lanes.Http.Effect in
 /-- **Every state-changing request needs the same origin**: whatever its path, a request of a

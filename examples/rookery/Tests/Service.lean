@@ -33,13 +33,12 @@ abbrev St := Service.State Nat RookeryDb Unit Nat Unit
 instance : BEq St := instBEqOfDecidableEq
 
 def app (db : RookeryDb) (now_ms : Nat) (requests : List Http.Request) (faults : Service.Faults) :
-    Service.App Nat RookeryDb RookeryError Unit Unit Nat Unit Empty where
+    Service.Closed Nat RookeryDb RookeryError Nat where
   task i := match requests[i]? with
     | some request => route config settings (runPasswordExt settings salt rfl) (·.status) request
     | none => .done 0
   db
   todo := List.range requests.length
-  outside := Service.silent Unit Unit
   now_ms
   faults
 
@@ -90,9 +89,7 @@ def asAnn (path : String) (fields : List (String × String)) : Http.Request :=
 def anonymous (path : String) (fields : List (String × String)) : Http.Request :=
   webPost path (fields ++ [("csrf", Auth.formToken settings.keys "")]) none (arrived_ms := now_ms)
 
-def valid : Check.Property St :=
-  .always "no window or account is over its bound, and every post and follow names members"
-    fun s => decide (Valid config s.db)
+def valid : List (Check.Property St) := (invariants config).map (·.always (·.db))
 
 def faults : Service.Faults := { crashes := 1, storeFails := 1, storeUnknowns := 1 }
 
@@ -101,10 +98,10 @@ def posts :=
     (Service.model (app seededDb now_ms
       [asAnn "post" [("body", "one")], asAnn "post" [("body", "two")], asAnn "post" [("body", "three")]]
       faults))
-    [ valid,
+    (valid ++ [
       .sometimes "the window is full, and a third post was refused" fun s =>
         idle s && answered s 303 == 3 && s.db.posts.entries.length == 2
-          && (s.db.windows.get "ann").map (·.count) == some 2 ]
+          && (s.db.windows.get "ann").map (·.count) == some 2 ])
     {} Service.Label.kind
 
 def follow :=
@@ -113,11 +110,11 @@ def follow :=
       [anonymous "signup" [("name", "bob"), ("password", "bob password")],
         asAnn "follow" [("name", "bob")]]
       faults))
-    [ valid,
+    (valid ++ [
       .sometimes "ann follows bob, signed up beside her" fun s =>
         (s.db.follows.get ("ann", "bob")).isSome,
       .sometimes "a follow before the sign-up finds no account" fun s =>
-        idle s && (s.db.members.get "bob").isSome && s.db.follows.entries.isEmpty ]
+        idle s && (s.db.members.get "bob").isSome && s.db.follows.entries.isEmpty ])
     {} Service.Label.kind
 
 def failed :=
@@ -126,9 +123,9 @@ def failed :=
       [anonymous "login" [("name", "ann"), ("password", "not the one")],
         anonymous "login" [("name", "ann"), ("password", "nor this one")]]
       faults))
-    [ valid,
+    (valid ++ [
       .sometimes "ann's failed log-ins are at the bound, and she is locked out" fun s =>
-        (s.db.failures.get "ann").any fun r => r.locked && r.failures == 2 ]
+        (s.db.failures.get "ann").any fun r => r.locked && r.failures == 2 ])
     {} Service.Label.kind
 
 def results : List Testing.Result :=

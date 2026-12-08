@@ -370,7 +370,7 @@ def cmdHandler : CmdHandler RookeryDb RookeryError Cmd where
 def spec : App.Spec RookeryDb RookeryError Cmd where
   handler := cmdHandler config
 
-/-! ## Domain invariants (decidable for `Find.Typed` & proved in `Proofs/Domain.lean`) -/
+/-! ## Domain invariants (proved in `Proofs/Domain.lean`, checked part by part as `invariants`) -/
 
 /-- A rate-limit window holds at most `maxPerWindow` posts. -/
 def Window.Within (w : Window) : Prop := w.count.toInt ≤ config.maxPerWindow.toInt
@@ -439,5 +439,12 @@ instance : DecidablePred (Bounded config) :=
 
 instance : DecidablePred (Valid config) :=
   fun _ => inferInstanceAs (Decidable (_ ∧ _))
+
+def invariants : List (Invariant RookeryDb) :=
+  [ { name := "no window holds more than maxPerWindow posts", holds := WindowsWithin config },
+    { name := "no account has more than maxFailures failed log-ins", holds := FailuresBounded config },
+    { name := "every post's author exists in members", holds := PostsForeignKey },
+    { name := "both endpoints of every follow exist in members", holds := FollowsForeignKey },
+    { name := "every member is stored under its own name", holds := MembersKeyed } ]
 
 end Rookery

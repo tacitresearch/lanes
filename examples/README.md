@@ -93,3 +93,22 @@ one exchange to the next, and `lb.atTime now_ms` advances the deterministic cloc
 requests (`LanesTests/Router.lean`).
 A live test of a process uses `Http.Client.fetch port request`, one request on a connection of its
 own, as `examples/rookery/Tests/Live.lean` does.
+
+## Checking and proving an application
+
+- **An invariant once.** Write the `Prop` the proofs are about, then a `Db.Invariant` naming it
+  (`Counter.within`, `Rookery.invariants`). `inv.always (·.db)` is the model checker's property
+  (`Db.Invariant.always_holds`), and `Find.Typed.Problem` takes the invariants themselves.
+- **No outside calls, no outside model.** An application that calls nothing outside is a
+  `Check.Service.Closed`: leave out `outside` (`examples/chat/Tests/Service.lean`).
+- **Requests from the routes.** `TypedRoute.requests` (`Lanes/Testing/Route.lean`) makes every
+  request of a route over small lists of its path values, query values, header lists and bodies,
+  each matched by the route with those values (`TypedRoute.match?_request`).
+- **Results as reports.** `Testing.Result.check`, `.live` and `.dst` take the reports of
+  `Check.search`, `Check.live` and `Check.dstWithRole`.
+- **A response computed from the database.** State the handler's response, run in
+  `Effect.Loopback` on any database, as a function of what its queries read from that database,
+  and prove it by unfolding the handler and `simp` with the lemmas of
+  `Lanes/Web/Http/Router/LoopbackSound.lean` (`Loopback.runProgram_watch` and its kin), with a
+  case on the query's answer:
+  `Counter.Web.count_shows` in `examples/counter/Proofs/Domain.lean`.

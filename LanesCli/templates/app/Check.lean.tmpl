@@ -31,7 +31,7 @@ def candidateDbs : List CounterDb :=
 def searches : List Find.Search :=
   let problem : Find.Typed.Problem CounterDb Unit Count CounterError := {
     handler := fun _ () => (cmdHandler config).run .increment
-    clauses := [{ name := "every count is within the limit", holds := Within config }]
+    invariants := [within config]
     dbs := candidateDbs
     requests := [()]
     kinds := ["increment"]
@@ -45,12 +45,10 @@ def searches : List Find.Search :=
 instance : DecidableEq State := Check.Service.instDecidableEqState
 instance : BEq State := instBEqOfDecidableEq
 
-def increment (origin : String) : Http.Request :=
-  { method := .post, path := ["increment"], headers := [("origin", origin)] }
-
 def modelCheck : Testing.Result :=
-  let requests := [increment testOrigin, increment testOrigin, increment testOrigin,
-    increment "https://evil.example", { method := .get, path := [] }]
+  let origins := List.replicate 3 testOrigin ++ ["https://evil.example"]
+  let requests := Web.Routes.increment.requests [()] [()] (origins.map fun o => [("origin", o)])
+    ++ Web.Routes.home.requests [()] [()]
   let faults : Check.Service.Faults := { crashes := 1, storeFails := 1, storeUnknowns := 1 }
   let report := Check.search (Check.Service.model (service config testOrigin requests faults))
     (properties config) {} Check.Service.Label.kind

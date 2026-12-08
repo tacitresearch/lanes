@@ -144,8 +144,7 @@ def dst (runs : Nat) : Lanes.Testing.Result :=
       places := [.place "k" 0 5, .place "l" 1 7] }
   let report := Check.dstWithRole (Service.model (app f)) (claims ++ [.sometimes "an order is paid" (paid ·)])
     Service.Label.role { runs, maxSteps := 120, firstSeed := 0, swarm := true }
-  .ofBool .check s!"payments (simulated): {f.name}" (report.failure.isNone && report.unreached.isEmpty)
-    (if report.failure.isNone then s!"unreached: {report.unreached}" else "a property failed")
+  .dst s!"payments (simulated): {f.name}" report (report.renderModel (fun _ => "") reprStr)
 
 /-- The theorem `Shop.charged_at_most_once` is of these runs: the requests are tasks of the
 router's. -/

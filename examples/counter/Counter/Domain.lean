@@ -4,7 +4,8 @@ import Lanes
 # Counter domain
 
 Typed schema (`lanes_data schema`), pure `QueryM` / `TxnM` operations with typed domain aborts
-(`CounterError`), the commands the store runs (`Cmd`, `cmdHandler`, `spec`), and the `Within` invariant.
+(`CounterError`), the commands the store runs (`Cmd`, `cmdHandler`, `spec`), and the `Within` invariant, written
+once for the checks (`within`).
 Pure: no IO, no HTTP/HTML, and no theorems.
 -/
 
@@ -61,5 +62,8 @@ def spec (config : Config) : App.Spec CounterDb CounterError Cmd where
 /-- Every count in `CounterDb` is between zero and the limit. -/
 abbrev Within (config : Config) (db : CounterDb) : Prop :=
   db.counts.Every fun c => 0 ≤ c.value.toInt ∧ c.value.toInt ≤ config.limit.toInt
+
+def within (config : Config) : Invariant CounterDb :=
+  { name := "every count is within the limit", holds := Within config }
 
 end Counter
