@@ -577,7 +577,7 @@ def provider (_ : Unit) :=
       ("a replay is refused", fun _ out =>
         out.contains (.accepted 0 0) && out.contains (.refused 0 0 OAuth.Refusal.used.describe)),
       ("a provider that does not answer refuses the sign-in", fun _ out =>
-        out.contains (.refused 0 0 (OAuth.Refusal.token "no answer").describe)),
+        out.contains (.refused 0 0 (OAuth.Refusal.token s!"no answer: {Client.Failure.timedOut}").describe)),
       ("a sign-in whose ticket expires while its code is exchanged is refused", fun _ out =>
         out.contains (.refused 0 0 OAuth.Refusal.expired.describe)) ]
 

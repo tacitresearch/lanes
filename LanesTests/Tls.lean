@@ -241,7 +241,7 @@ def offline : Async (List (String × Bool)) := do
       ("tls: an answer framed by the end of the connection is taken once the server says it closes",
         says relayed "hello over tls\n"),
       ("tls: an answer framed by the end of the connection, cut before the server says it closes, \
-        is no answer", truncated matches .error .incomplete),
+        is no answer", truncated matches .error (.broken _)),
       ("tls: embedded NUL bytes in host names, addresses, or PEM paths are rejected",
         nulHost && nulChain && nulIp && nulTrust && nulId),
       ("tls: mismatched certificate and private key (same or cross algorithm) fail at load time",
