@@ -515,35 +515,6 @@ def testCallFlow : Bool :=
     && ({} : CallFlow.Config).backoffMax_ms == 200
   ok1 && ok2 && okBound && okCap && okExp && okDone && okMemo && okSqlState && okClamp && defaultBounds
 
-def rawTotalQuery : RawQuery LedgerDb String Int64 where
-  tables := [accounts.table.name]
-  sql := "SELECT COALESCE(SUM(balance), 0) FROM accounts WHERE balance >= $1"
-  params := [.int 100]
-  decode rows :=
-    match rows with
-    | [[.int total]] => .ok total
-    | _ => .error "expected single int row"
-  spec db :=
-    .ok ((db.accounts.rows.filter (·.balance ≥ 100)).foldl (fun acc a => acc + a.balance) 0)
-
-def testRawSql : Bool :=
-  let init : LedgerDb := { accounts := sampleMap, entries := {} }
-  let rawInit : Db := LedgerDb.toRawDb init
-  let pureRes := match rawTotalQuery.spec init with
-    | .ok 750 => true
-    | _ => false
-  let opValid := (SqlOp.rawRead ["accounts"] "SELECT 1" []).valid
-    && !(SqlOp.rawRead ["BadTable"] "SELECT 1" []).valid
-    && !(SqlOp.rawRead ["accounts"] "" []).valid
-    && !(SqlOp.rawRead ["accounts"] "SELECT '\x00'" []).valid
-    && !(SqlOp.rawRead ["accounts"] "SELECT $1" [.text "a\x00b"]).valid
-  let opMeta := (SqlOp.rawRead ["accounts"] "SELECT 1" []).table? == none
-    && !(SqlOp.rawRead ["accounts"] "SELECT 1" []).writes
-  let execErr := match SqlOp.exec rawInit (.rawRead ["accounts"] "SELECT 1" []) with
-    | .error _ => true
-    | .ok _ => false
-  pureRes && opValid && opMeta && execErr
-
 /-! ## Typed abort `E` (`TxnM`, `wpResult`, `mapError`, `Runner`) -/
 
 inductive TransferErr where
@@ -955,7 +926,6 @@ def tests : List (String × Bool) :=
     ("DbM.refused: a SUM or AVG is answered at each Int64 bound and refused one past it (#939)", testSumOverflow),
     ("SqlOp & Columns: rich SQL predicates, orderBy, keyset, returning, aggregates, nullable index", testRichSqlOp),
     ("CallFlow: retry/backoff/deadline/takeId/clampUInt32 and attempts_max/backoffMax_ms bounds", testCallFlow),
-    ("RawQuery: standalone read-only SQL escape hatch with mandatory table list and pure spec", testRawSql),
     ("DbM typed abort E: TxnM/wpResult/mapError/Memory.Held.txn roll back cleanly with domain error", testTypedAbort),
     ("DbM audit regressions: unique secondary index parity, DP LIKE, nullable keyset guard, anyOf 512 cap", testAuditRegressions),
     ("Jobs hardening: LawfulJson payload, headroom, attemptsMax, saturating Int64, poison-pill, isolation, prune",

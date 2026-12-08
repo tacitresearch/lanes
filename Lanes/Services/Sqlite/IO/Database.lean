@@ -332,67 +332,6 @@ private def watchQuery {S E α : Type} [Tables S] (db : Database) (moment : Mome
   return liveChecked liveTables <|
     (← db.runDbM true moment q kind []).map fun (a, spans) => (a, Version.ofCount ver, spans)
 
-/-- Execute a standalone read-only `RawQuery` on SQLite under `PRAGMA query_only = ON`. Kept
-outside `DbM` so raw SQL can never be lifted into a writable `TxnM`. -/
-def runRawQuery {S E α : Type} (db : Database) (q : RawQuery S E α)
-    (kind : String := "rawQuery") : Async (Outcome E α) := do
-  let ended (outcome : Outcome E α) : BaseIO (Outcome E α) := do
-    if let some c := db.counts then c.count kind (Tally.ended outcome)
-    return outcome
-  if let some c := db.counts then c.count kind Tally.called
-  let op := q.toSqlOp
-  unless op.valid do return ← ended (.failed (.refused "invalid raw SQL query"))
-  let stmt := Sql.sqlOpStatement op false
-  let mut n := 0
-  while n < db.cfg.attempts_max do
-    let a : Attempt E α ← match ← db.onConnection (fun s => s.withQueryOnly do
-        match Sql.classify (← s.ask (.begin true)) with
-        | .rows _ =>
-          let ans ← s.ask (.statement stmt)
-          match Sql.replySqlOp op false ans with
-          | .error ended =>
-            discard <| s.ask .rollback
-            return ended
-          | .ok (res, _) =>
-            match res with
-            | .rows rs =>
-              match q.decode rs with
-              | .ok v =>
-                let c := Sql.committed v (← s.ask .commit)
-                match c with
-                | .committed _ => return c
-                | .aborted _ | .refused _ | .conflict | .dropped | .unknown | .error _ =>
-                  discard <| s.ask .rollback
-                  return c
-              | .error why =>
-                discard <| s.ask .rollback
-                return .refused why
-            | .row _ | .count _ | .bool _ | .agg _ | .unit =>
-              discard <| s.ask .rollback
-              return .refused "expected rows from rawRead"
-        | .conflict => return .conflict
-        | .dropped => return .dropped
-        | .error code => return .error code) with
-      | some a => pure a
-      | none => pure .dropped
-    if let some c := db.counts then c.count kind (Tally.attempted a)
-    match Retry.next db.cfg.attempts_max n a with
-    | some result => return ← ended result
-    | none =>
-      let jitter ← Random.randomNat 4
-      Std.Async.sleep (.ofNat (Retry.backoff_ms db.cfg.backoff_ms db.cfg.backoffMax_ms n jitter))
-      n := n + 1
-  ended (.failed .unavailable)
-
-/-- Watch a standalone read-only `RawQuery` on SQLite under `PRAGMA query_only = ON`, checking
-its declared `tables` footprint against `liveTables`. -/
-def watchRawQuery {S E α : Type} (db : Database) (q : RawQuery S E α) (liveTables : List String)
-    (kind : String := "watchRaw") : Async (Outcome E (α × Version × List Span)) := do
-  let ver := (← db.live.get).commits
-  let spans := q.tables.map Span.wholeTable
-  return liveChecked liveTables <|
-    (← db.runRawQuery q kind).map fun a => (a, Version.ofCount ver, spans)
-
 /-- Each statement of `sqls`, stopping at the first error. -/
 private def execAll (s : Session) (what : String) (sqls : List (String × Array Value)) : IO (List String) := do
   for (sql, params) in sqls do

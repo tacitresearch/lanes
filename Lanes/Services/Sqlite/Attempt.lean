@@ -172,7 +172,7 @@ def next (query trackLive : Bool) (moment : Moment) :
     | .ok (res, retRows) =>
       match decode res with
       | .ok v =>
-        let spans' := spans ++ SqlOp.spans [] sql
+        let spans' := spans ++ SqlOp.spans sql
         let changes' := if trackLive then changes ++ sql.changes seen.change res retRows else changes
         let seen' := if trackLive then seen.after sql res retRows else seen
         advance query trackLive moment true idIdx seen' changes' spans' (k v)

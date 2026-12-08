@@ -90,17 +90,14 @@ private def SqlWhere.conjuncts? : SqlWhere → Option (List (Nat × SqlCond))
   | .or .. | .not _ => none
 
 /-- Read footprint `Span`s covered by a `SqlOp` (shared by PostgreSQL, SQLite, and Memory drivers).
-Typed reads yield exact `.key`/`.range`/`.wholeTable` spans; `.rawRead` invalidates every declared
-table (or `liveTables` when `tables` is empty). -/
-@[no_expose] def SqlOp.spans (liveTables : List String := []) : SqlOp → List Span
+Reads yield exact `.key`/`.range`/`.wholeTable` spans. -/
+@[no_expose] def SqlOp.spans : SqlOp → List Span
   | .get t k => [.key t.name k]
   | .scan s | .count s =>
     match s.keyset, s.where_.conjuncts? with
     | none, some cs2 => [.range s.table.name (s.conds ++ cs2)]
     | some _, _ | none, none => [.wholeTable s.table.name]
   | .exists_ s | .aggregate s _ _ => [.wholeTable s.table.name]
-  | .rawRead tables _ _ =>
-    (if tables.isEmpty then liveTables else tables).map Span.wholeTable
   | .insert .. | .upsert .. | .update .. | .patch .. | .updateWhere ..
   | .delete .. | .deleteWhere .. => []
 
@@ -146,7 +143,7 @@ def SqlOp.returned (db : Db) : SqlOp → List Row
   | .deleteWhere t conds _ extraWhere =>
     let sc : RichScan := { table := t, conds, where_ := extraWhere }
     (db.rows t.name).filter sc.matches
-  | .get .. | .scan _ | .count _ | .exists_ _ | .aggregate .. | .rawRead ..
+  | .get .. | .scan _ | .count _ | .exists_ _ | .aggregate ..
   | .insert .. | .upsert .. | .update .. => []
 
 /-- The changes one `SqlOp` made (shared by the PostgreSQL, SQLite and memory drivers), from its
@@ -157,7 +154,7 @@ def SqlOp.changes (old : Table → Row → Option Change) (o : SqlOp) (res : Sql
   let before (t : Table) (k : Row) : Change := Change.before t (old t k) k
   if !res.wrote then [] else
   match o with
-  | .get .. | .scan _ | .count _ | .exists_ _ | .aggregate .. | .rawRead .. => []
+  | .get .. | .scan _ | .count _ | .exists_ _ | .aggregate .. => []
   | .insert t r => [Change.ofRow t r]
   | .upsert t r | .update t r _ => [Change.ofRow t r, before t (t.keyOf r)]
   | .patch t k _ _ =>
@@ -185,7 +182,7 @@ def SqlOp.changes (old : Table → Row → Option Change) (o : SqlOp) (res : Sql
   | .insert t r | .upsert t r | .update t r _ =>
     if res.wrote then (Seen.entry t r :: s).take Seen.seen_max else s
   | .patch t _ _ _ | .updateWhere t _ _ _ _ => (returned.map (Seen.entry t) ++ s).take Seen.seen_max
-  | .count _ | .exists_ _ | .aggregate .. | .delete .. | .deleteWhere .. | .rawRead .. => s
+  | .count _ | .exists_ _ | .aggregate .. | .delete .. | .deleteWhere .. => s
 
 /-- `db'` differs from `db` only in rows some change covers: the same tables, and in each the
 same rows no change covers, in the same order. -/

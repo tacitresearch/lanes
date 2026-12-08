@@ -602,21 +602,12 @@ def dbmParity (cfg : Lanes.Postgres.Client.Config) : IO (List (String × Bool)) 
   let readMatch := match rRef, rPg with
     | .ok aRef, .ok aPg => aRef == aPg
     | _, _ => false
-  let rawQ : Lanes.Db.RawQuery Unit String String :=
-    { tables := [items.name]
-      sql := "SELECT SUM(owner)::text FROM lanes_items WHERE owner >= $1"
-      params := [.int 1]
-      decode := fun | [[.text s]] => .ok s | _ => .error "expected 1 cell"
-      spec := fun _ => .ok "27" }
-  let rawPg ← (pg.runRawQuery rawQ "oracle-dbm-raw").block
   pg.close.block
   return [
     ("typed store dbm oracle: write ops (insert, RETURNING update/patch/updateWhere/delete) match DbM.runViaSql",
       writeMatch),
     ("typed store dbm oracle: 1-RTT both read ops (= ANY, count, exists, sum, tuple keyset) match DbM.runViaSql",
-      readMatch),
-    ("typed store dbm oracle: standalone RawQuery runs parameterized read-only SQL",
-      rawPg == .ok "27") ]
+      readMatch) ]
 
 def run (host : String) (tcpPort : UInt16) : IO (List (String × Bool) × List Json) := do
   let cfg := LanesTests.PostgresLive.config host tcpPort "lanes_trust" none
