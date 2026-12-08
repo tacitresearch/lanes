@@ -696,7 +696,7 @@ def testJobsDbM : Bool :=
         | some r => r.status == Jobs.Status.failed.code && r.note == "unreadable job payload"
         | none => false
       | _ => false
-    -- Claim 100, then verify finishWithM rolls back cleanly when onFinish aborts, and commits on ok
+    -- Claim 100, then verify finishWithM rolls back cleanly when onEnd aborts, and commits on ok
     let claimFinishOk := match (mailQueue.claimM (E := String) cfg (fun _ => Pure.pure ()) 100 25).run m ids 0 db1 with
       | .ok (some j100, dbClaimed, _) =>
         let abortHook : Jobs.Ending MailJob → TxnM (LanesTests.Standalone.JobsDb "mail_jobs") String Unit :=

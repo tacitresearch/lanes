@@ -193,7 +193,99 @@ def transactionTests : List (String × Bool) :=
       | .ok (ts, _) => ts == [some 12345, some 12345, some 12345, some 12345]
       | .error _ => false) ]
 
-def pureTasks : List (Unit → List (String × Bool)) := [fun _ => transactionTests]
+/-! ## Endings: what `onEnd` is told -/
+
+def tag : Ending String → String
+  | .done _ => "done"
+  | .failed _ => "failed"
+  | .cancelled _ => "cancelled"
+  | .unreadable _ => "unreadable"
+
+/-- Aborts with the ending's name, so the run's result says which ending it was told of. -/
+def tell (e : Ending String) : TxnM JDb String Unit := DbM.abort (tag e)
+
+def quiet (_ : Ending String) : TxnM JDb String Unit := pure ()
+
+def told {α : Type} (t : TxnM JDb String α) : String :=
+  match runTxn0 t with
+  | .error why => why
+  | .ok _ => "untold"
+
+def natQueue : Queue JDb Nat := { ref := jRef, payload := natPayload }
+
+def endingTests : List (String × Bool) :=
+  let cfg : Jobs.Config := { attempts_max := 2, lease_ms := 100 }
+  let once : Jobs.Config := { attempts_max := 1, lease_ms := 100 }
+  let finish (cfg : Jobs.Config) (v : Verdict) (every_ms : Int64 := 0) : String := told do
+    let _ ← enq 0 "a" "mail a" 0 (every_ms := every_ms)
+    let _ ← queue.claimM cfg quiet 0 0
+    queue.finishWithM cfg tell 0 1 1 v
+  [ ("onEnd: a finish recorded ok is told done", finish cfg .ok == "done"),
+    ("onEnd: a fatal finish is told failed", finish cfg (.fatal "no") == "failed"),
+    ("onEnd: a retry with attempts left is told nothing", finish cfg (.retry "busy") == "untold"),
+    ("onEnd: a retry with no attempts left is told failed", finish once (.retry "busy") == "failed"),
+    ("onEnd: a periodic job's success is told nothing", finish cfg .ok (every_ms := 50) == "untold"),
+    ("onEnd: a claim is told nothing", told (do
+      let _ ← enq 0 "a" "mail a" 0
+      queue.claimM cfg tell 0 0) == "untold"),
+    ("onEnd: a claim of a job with its attempts spent is told failed", told (do
+      let _ ← enq 0 "a" "mail a" 0
+      let _ ← queue.claimM once quiet 0 0
+      queue.claimM once tell 0 200) == "failed"),
+    ("onEnd: a claim of a row whose payload does not read is told unreadable", told (do
+      let _ ← enq 0 "a" "not a number" 0
+      natQueue.claimM cfg (fun e => DbM.abort (match e with
+        | .unreadable _ => "unreadable"
+        | .done _ | .failed _ | .cancelled _ => "readable")) 0 0) == "unreadable"),
+    ("onEnd: a cancel is told cancelled", told (do
+      let _ ← enq 0 "a" "mail a" 0
+      queue.cancelM tell "a") == "cancelled"),
+    ("onEnd: a cancel of a finished job is told nothing", told (do
+      let _ ← enq 0 "a" "mail a" 0
+      let _ ← queue.claimM cfg quiet 0 0
+      let _ ← queue.finishWithM cfg quiet 0 1 1 .ok
+      queue.cancelM tell "a") == "untold") ]
+
+/-! ## A lease worker's configuration is checked when it is built -/
+
+/--
+error: could not synthesize default value for field 'attempt_lt_lease' of 'Lanes.Db.Lease.Config' using tactics
+---
+error: Tactic `decide` proved that the proposition
+  10000 < { lease_ms := 5000 }.lease_ms
+is false
+-/
+#guard_msgs in
+example : Lease.Config Bool := { jobs := { lease_ms := 5000 }, classify := fun _ => .ok }
+
+/-! ## `Lease.record`: which finishes are sent again -/
+
+/-- Answers every transaction of `p` with `o` and counts them, up to `fuel`. -/
+def feed (o : (β : Type) → Outcome String β) :
+    Nat → Program JDb String (Lease.Call String) Bool (Lease.Result String) →
+      Nat × Option (Lease.Result String)
+  | 0, _ => (0, none)
+  | _, .done r => (0, some r)
+  | n + 1, .txn (β := β) _ k => let (c, r) := feed o n (k (o β)); (c + 1, r)
+  | _, .query .. | _, .watch .. | _, .call .. => (0, none)
+
+def recordTests : List (String × Bool) :=
+  let cfg : Lease.Config Bool := { jobs := { lease_ms := 100 }, attempt_ms := 50, classify := fun _ => .ok }
+  let job : Job String :=
+    { id := 0, key := "a", work := "w", due_ms := 0, status := .pending, attempts := 1, lease := 1 }
+  let sent (o : (β : Type) → Outcome String β) :=
+    feed o 10 (Lease.record queue cfg quiet job .ok 3)
+  [ ("record: a refused finish is sent once", sent (fun _ => .failed (.refused "schema")) == (1, some .abandoned)),
+    ("record: a finish the store rejects is sent once", sent (fun _ => .failed (.error "54000")) == (1, some .abandoned)),
+    ("record: an aborted finish is sent once", sent (fun _ => .aborted "no") == (1, some .abandoned)),
+    ("record: a conflicted finish is sent again, up to its tries", sent (fun _ => .failed .conflict) == (3, some .abandoned)),
+    ("record: a finish the store could not serve is sent again", sent (fun _ => .failed .unavailable) == (3, some .abandoned)),
+    ("record: a finish whose commit is unknown is sent again", sent (fun _ => .unknown "lost") == (3, some .abandoned)),
+    ("record: a committed finish ends with its count",
+      Lease.again (E := String) (W := String) (.ok true) == some (.finished true)) ]
+
+def pureTasks : List (Unit → List (String × Bool)) :=
+  [fun _ => transactionTests, fun _ => endingTests, fun _ => recordTests]
 
 /-! ## An attempt over HTTP -/
 
