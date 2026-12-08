@@ -840,11 +840,11 @@ def appServeLive : IO (List (String × Bool)) := do
           let ok ← Effect.RouteEff.verifyPw "secret" h
           let bad ← Effect.RouteEff.verifyPw "wrong" h
           return .text (if ok && !bad then "pw-ok\n" else "pw-bad\n"),
-      Effect.Endpoint.eff "stream" (.get (.seg "stream")) { csrf := false, securityHeaders := true }
+      Effect.Endpoint.effResult "stream" (.get (.seg "stream")) { csrf := false, securityHeaders := true }
         fun () () _ =>
           Effect.RouteEff.streamResp 200 [("content-type", "text/html; charset=utf-8")]
             ["part1-".toUTF8, "part2".toUTF8],
-      Effect.Endpoint.eff "pull" (.get (.seg "pull")) { csrf := false, securityHeaders := true }
+      Effect.Endpoint.effResult "pull" (.get (.seg "pull")) { csrf := false, securityHeaders := true }
         fun () () _ =>
           Effect.RouteEff.streamPullResp 200 [("content-type", "text/html; charset=utf-8")] {
             State := Nat
@@ -853,7 +853,7 @@ def appServeLive : IO (List (String × Bool)) := do
               if n < 3 then
                 .ext (pure s!"c{n}-") fun s => .yield s.toUTF8 (n + 1)
               else .done },
-      Effect.Endpoint.eff "ws" (.get (.seg "ws")) { csrf := false, securityHeaders := false }
+      Effect.Endpoint.effResult "ws" (.get (.seg "ws")) { csrf := false, securityHeaders := false }
         fun () () _ =>
           Effect.RouteEff.wsUpgrade (S := String × Nat) {
             origin := .allowAny
@@ -880,7 +880,7 @@ def appServeLive : IO (List (String × Bool)) := do
   let discSub : Effect.SubRouter (fun α => Unit → α) (fun α => Unit → α) Unit (fun α => IO α) := {
     prefixSegs := ["disc"]
     endpoints := [
-      Effect.Endpoint.eff "ws-disc" (.get (.seg "ws")) { csrf := false, securityHeaders := false }
+      Effect.Endpoint.effResult "ws-disc" (.get (.seg "ws")) { csrf := false, securityHeaders := false }
         fun () () _ =>
           Effect.RouteEff.wsUpgrade (S := Nat) {
             origin := .allowAny

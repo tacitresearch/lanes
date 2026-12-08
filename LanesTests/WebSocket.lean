@@ -41,7 +41,7 @@ def roomEndpoint (greet : Bool) : Http.Effect.WsEndpoint RoomQ RoomQ Unit where
 def roomRouter : Http.Effect.Router RoomQ RoomQ :=
   Http.Effect.Router.empty.mount (U := Unit) {
     endpoints := [
-      Http.Effect.Endpoint.eff "chat" (Http.TypedRoute.get (.seg "chat"))
+      Http.Effect.Endpoint.effResult "chat" (Http.TypedRoute.get (.seg "chat"))
         (policy := { csrf := false, securityHeaders := false })
         fun () () ctx =>
           Http.Effect.RouteEff.wsUpgrade (roomEndpoint (ctx.request.query.contains ("greet", "1")))] }
@@ -353,7 +353,7 @@ def burst : Async Bool := do
   let router : Http.Effect.Router RoomQ (fun α => String × (Unit → α)) :=
     Http.Effect.Router.empty.mount (U := Unit) {
       endpoints := [
-        Http.Effect.Endpoint.eff "burst" (Http.TypedRoute.get (.seg "burst"))
+        Http.Effect.Endpoint.effResult "burst" (Http.TypedRoute.get (.seg "burst"))
           (policy := { csrf := false, securityHeaders := false })
           fun () () _ => Http.Effect.RouteEff.wsUpgrade ep] }
   let backend : Http.Cores.EffectBackend RoomQ (fun α => String × (Unit → α)) String := {
@@ -560,10 +560,10 @@ def storeWs : Async (List (String × Bool)) := do
               | .ok n => return .text (toString n)
               | .aborted e | .unknown e => return .text e 500
               | .failed e => return .text e.describe 500),
-          Http.Effect.Endpoint.eff "ws" (Http.TypedRoute.get (.seg "ws"))
+          Http.Effect.Endpoint.effResult "ws" (Http.TypedRoute.get (.seg "ws"))
             (policy := { csrf := false, securityHeaders := false })
             (fun () () _ =>
-              Http.Effect.RouteEff.ws
+              Http.Effect.RouteEff.wsUpgrade
                 { origin := .allowAny
                   onConnect := pure (some ())
                   onMessage := fun () m =>
@@ -572,7 +572,7 @@ def storeWs : Async (List (String × Bool)) := do
                       ((), [.txn 1 wsHitInc fun
                         | .ok n => [.text s!"count={n}"]
                         | _ => [.text "err"]])
-                    | _ => ((), [.close 1003 "bad"]) } id)] } :
+                    | _ => ((), [.close 1003 "bad"]) })] } :
         Http.Effect.SubRouter (Db.QueryM WsHitDb String) (Db.TxnM WsHitDb String) Unit)
   let running ← Http.serve
     (Http.App.serve router (mem.store WsHitDb String) id
@@ -600,7 +600,7 @@ def storeWs : Async (List (String × Bool)) := do
 def hardRouter (origin : OriginPolicy) : Http.Effect.Router RoomQ RoomQ :=
   Http.Effect.Router.empty.mount (U := Unit) {
     endpoints := [
-      Http.Effect.Endpoint.eff "ws" (Http.TypedRoute.get (.seg "ws"))
+      Http.Effect.Endpoint.effResult "ws" (Http.TypedRoute.get (.seg "ws"))
         (policy := { csrf := false, securityHeaders := false })
         fun () () ctx =>
           let ep : Http.Effect.WsEndpoint RoomQ RoomQ Unit := {
@@ -608,7 +608,7 @@ def hardRouter (origin : OriginPolicy) : Http.Effect.Router RoomQ RoomQ :=
             onConnect := fun () => some ()
             onMessage := fun () m => ((), [.send m]) }
           if ep.checkOrigin ctx.routerOrigin ctx.request then Http.Effect.RouteEff.wsUpgrade ep
-          else .pure (Http.formatError ctx.request 403 "websocket origin forbidden")] }
+          else .pure (.response (Http.formatError ctx.request 403 "websocket origin forbidden"))] }
 
 /-- Live hardening checks: CSWSH Origin enforcement and startup failure without FD leaks. -/
 def hardeningLive : Async (List (String × Bool)) := do
@@ -675,7 +675,7 @@ def hardeningLive : Async (List (String × Bool)) := do
 def callsRouter (gate : Http.GateConfig) : Http.Effect.Router RoomQ RoomQ :=
   Http.Effect.Router.empty.mount (U := Unit) {
     endpoints := [
-      Http.Effect.Endpoint.eff "calls" (Http.TypedRoute.get (.seg "calls"))
+      Http.Effect.Endpoint.effResult "calls" (Http.TypedRoute.get (.seg "calls"))
         (policy := { csrf := false, securityHeaders := false })
         fun () () _ =>
           Http.Effect.RouteEff.wsUpgrade (S := Unit) {
@@ -823,7 +823,7 @@ def routerWsLive : Async (List (String × Bool)) := do
               | .ok n => return Http.Response.text s!"edge={n.toInt}"
               | .aborted e | .unknown e => return Http.Response.text e 500
               | .failed e => return Http.Response.text e.describe 500),
-          Http.Effect.Endpoint.eff "ws" (Http.TypedRoute.get (.seg "ws"))
+          Http.Effect.Endpoint.effResult "ws" (Http.TypedRoute.get (.seg "ws"))
             (policy := { csrf := false, securityHeaders := false })
             (fun () () ctx =>
               let wsEp : Http.Effect.WsEndpoint (Db.QueryM WsHitDb String) (Db.TxnM WsHitDb String) Unit := {
@@ -838,7 +838,7 @@ def routerWsLive : Async (List (String × Bool)) := do
               if wsEp.checkOrigin ctx.routerOrigin ctx.request then
                 Http.Effect.RouteEff.wsUpgrade wsEp
               else
-                .pure (Http.formatError ctx.request 403 "websocket origin forbidden"))] } :
+                .pure (.response (Http.formatError ctx.request 403 "websocket origin forbidden")))] } :
         Http.Effect.SubRouter (Db.QueryM WsHitDb String) (Db.TxnM WsHitDb String) Unit)
   let liveKey := (Auth.Keys.of (.of "router-ws-live-key-0123456789012".toUTF8)).current
   let running ← Http.serve

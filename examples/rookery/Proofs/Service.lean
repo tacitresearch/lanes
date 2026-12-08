@@ -71,11 +71,11 @@ theorem signUp_stores_hash {R : Type} (config : Config) (s : Web.Settings) (salt
         ∀ k row, db'.members.get k = some row → db.members.get k = some row ∨
           ∃ password phc, ctx.request.field? "password" = some password ∧
             s.password.hash salt h password = some phc ∧ row.hash = phc.encode)
-      ((routes config (Web.runPasswordExt s salt h)).task observe (Web.signUp s ctx)) := by
+      ((routes config (Web.runPasswordExt s salt h)).task observe ((Web.signUp s ctx).map .response)) := by
   unfold Web.signUp
   dsimp only
   cases hp : Web.parseCredentials s ctx.request (ctx.auth.map (·.csrfToken)) with
-  | error resp => simp only [Service.Routes.task, Service.Front]
+  | error resp => simp only [Http.Effect.RouteEff.map, Service.Routes.task, Http.Effect.RouteEff.lower, Service.Front]
   | ok creds =>
     obtain ⟨name, password⟩ := creds
     have hfield : ctx.request.field? "password" = some password := by
@@ -86,9 +86,9 @@ theorem signUp_stores_hash {R : Type} (config : Config) (s : Web.Settings) (salt
         · cases hp; assumption
       · cases hp
     cases hh : s.password.hash salt h password with
-    | none => simp only [Service.Routes.task, routes, Web.runPasswordExt, hh, Option.map_none, Service.Front]
+    | none => simp only [Http.Effect.RouteEff.map, Service.Routes.task, Http.Effect.RouteEff.lower, routes, Web.runPasswordExt, hh, Option.map_none, Service.Front]
     | some phc =>
-      simp only [Service.Routes.task, routes, Web.runPasswordExt, hh, Option.map_some, Service.Front]
+      simp only [Http.Effect.RouteEff.map, Service.Routes.task, Http.Effect.RouteEff.lower, routes, Web.runPasswordExt, hh, Option.map_some, Service.Front]
       refine ⟨fun m ids i db r db' i' hrun k row hget => ?_, fun _ => trivial⟩
       refine (signUp_hash config name.val phc.encode _ m ids i i' hrun k row hget).imp_right ?_
       exact fun hrow => ⟨password, phc, hfield, hh, hrow⟩
@@ -102,7 +102,7 @@ theorem logInAgainst_current {R : Type} (config : Config) (s : Web.Settings) (sa
     Service.Front (fun {_} t => ∀ m ids i db r db' i', t.run m ids i db = .ok (r, db', i') →
         (db.members.get name.val).map (·.hash) = stored)
       ((routes config (Web.runPasswordExt s salt h)).task observe
-        (Web.logInAgainst s ctx name password stored)) := by
+        ((Web.logInAgainst s ctx name password stored).map .response)) := by
   refine ⟨fun m ids i db r db' i' hrun => ?_, fun _ => trivial⟩
   have hread := logIn_against config _ name.val _ m ids i i' hrun
   exact hread.trans (check_stored s salt h password stored).1

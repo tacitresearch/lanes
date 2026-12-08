@@ -399,16 +399,16 @@ structure Routes (Q : Type → Type u) (Cmd : Type → Type v) (Ext : Type → T
   query : ∀ {β : Type}, Q β → QueryM S E β
   cmd : ∀ {β : Type}, Cmd β → TxnM S E β
   ext : ∀ {β : Type}, Ext β → β
-  hash : String → String := fun pw => "argon2id$mock$" ++ pw
-  verify : String → String → Bool := fun pw stored => stored == "argon2id$mock$" ++ pw
-  random : Nat → ByteArray := fun n => ByteArray.mk (Array.replicate n 0)
+  hash : String → String := RouteEff.defaultMockHash
+  verify : String → String → Bool := RouteEff.defaultMockVerify
+  random : Nat → ByteArray := RouteEff.defaultMockRandom 0
   /-- The outside call an outbound request is, and its deadline. -/
   http : OutboundHttpReq → Option (OQ × Nat) := fun _ => none
   heard : Model.Rpc.Reply OA → Except String OutboundHttpResp := fun _ => .error "no answer"
   streamMaxChunks : Nat := 100000
   /-- The token a live query's route is given, as the server gives one with no live keys. -/
   mint : String → Version → List Span → LiveToken := fun topic v _ =>
-    { topic, version := v.xmax, versionHeader := some (Live.version v) }
+    { topic, version := v.xmax, versionHeader := some (Db.Live.version v) }
 
 /-- The routes as a server with live keys serves `request` at `now_s`: a live query's token is
 the one the server mints (`Live.Runner.mint`). -/
@@ -417,44 +417,14 @@ def Routes.serving {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type →
     (now_s : Nat) (request : Request) : Routes Q Cmd Ext S E OQ OA :=
   { rt with mint := Live.Runner.mint opts keys now_s request }
 
-/-- What a route is told of its live query: its answer, and a token when it was answered. -/
-def Routes.told {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {S E OQ OA β : Type}
-    [Tables S] (rt : Routes Q Cmd Ext S E OQ OA) (topic : String) :
-    Outcome E (β × Version × List Span) → Outcome E β × Option LiveToken
-  | .ok (a, v, spans) => (.ok a, some (rt.mint topic v spans))
-  | .aborted e => (.aborted e, none)
-  | .failed why => (.failed why, none)
-  | .unknown why => (.unknown why, none)
-
 def Routes.task {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {S E OQ OA R : Type}
-    [Tables S]     (rt : Routes Q Cmd Ext S E OQ OA) (observe : Response → R) :
-    RouteEff Q Cmd Ext E Response → Program S E OQ OA R
-  | .pure resp => .done (observe resp)
-  | .query q k => .query (rt.query q) fun o => task rt observe (k o)
-  | .liveQuery q topic k =>
-    .watch (rt.query q) fun o => task rt observe (k (rt.told topic o).1 (rt.told topic o).2)
-  | .txn c k => .txn (rt.cmd c) fun o => task rt observe (k o)
-  | .hashPassword pw k => task rt observe (k (rt.hash pw))
-  | .verifyPassword pw stored k => task rt observe (k (rt.verify pw stored))
-  | .randomBytes n k => task rt observe (k (rt.random n))
-  | .httpCall req k =>
-    match rt.http req with
-    | some (request, deadline_ms) =>
-      .call request deadline_ms fun reply => task rt observe (k (rt.heard reply))
-    | none => task rt observe (k (.error "no outbound http in this model"))
-  | .stream status headers chunks =>
-    .done (observe { status, headers, body := chunks.foldl (· ++ ·) ByteArray.empty })
-  | .streamPull status headers src =>
-    .done (observe { status, headers, body := src.drain rt.ext rt.streamMaxChunks })
-  | .ws handler post =>
-    .query (rt.query handler.onConnect) fun o =>
-      match wsConnectOutcome post o with
-      | .ok _ => .done (observe (wsAcceptResponse handler post))
-      | .error resp => .done (observe resp)
-  | .ext op k => task rt observe (k (rt.ext op))
+    [Tables S] (rt : Routes Q Cmd Ext S E OQ OA) (observe : Response → R) :
+    RouteEff Q Cmd Ext E (RouteResult Q Cmd Ext E) → Program S E OQ OA R :=
+  RouteEff.lower rt.query rt.cmd rt.ext rt.hash rt.verify rt.random rt.http rt.heard
+    rt.mint rt.streamMaxChunks observe
 
 def Routes.decide {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {S E OQ OA R : Type}
-    [Tables S]     (rt : Routes Q Cmd Ext S E OQ OA) (router : Router Q Cmd Ext E) (observe : Response → R)
+    [Tables S] (rt : Routes Q Cmd Ext S E OQ OA) (router : Router Q Cmd Ext E) (observe : Response → R)
     (request : Request) : Program S E OQ OA R :=
   rt.task observe (router.decide (Router.prepareRequest request))
 

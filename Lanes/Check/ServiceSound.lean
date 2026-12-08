@@ -446,55 +446,53 @@ universe u v
 theorem Routes.task_keeps {Q' : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type}
     {OQ OA : Type} (rt : Routes Q' Cmd Ext S E OQ OA) (observe : Response → R)
     (hcmd : ∀ {β : Type} (c : Cmd β), (rt.cmd c).Preserves I) :
-    ∀ e : RouteEff Q' Cmd Ext E Response, Keeps I (rt.task observe e) := by
+    ∀ e : RouteEff Q' Cmd Ext E (RouteResult Q' Cmd Ext E), Keeps I (rt.task observe e) := by
   intro e
   induction e with
-  | pure _ => trivial
+  | pure r =>
+    cases r with
+    | response _ | stream _ _ _ | streamPull _ _ _ => trivial
+    | ws handler post =>
+      intro o
+      simp only
+      split <;> trivial
   | query _ _ ih => exact fun o => ih o
   | liveQuery _ _ _ ih => exact fun _ => ih _ _
   | txn c _ ih => exact ⟨hcmd c, fun o => ih o⟩
-  | hashPassword _ _ ih => exact ih _
-  | verifyPassword _ _ _ ih => exact ih _
-  | randomBytes _ _ ih => exact ih _
-  | httpCall req _ ih =>
-    simp only [Routes.task]
-    split
-    · exact fun reply => ih _
-    · exact ih _
-  | stream _ _ _ => trivial
-  | streamPull _ _ _ => trivial
-  | ws handler post =>
-    intro o
-    simp only
-    split <;> trivial
-  | ext _ _ ih => exact ih _
+  | offload op _ ih =>
+    cases op with
+    | hashPassword _ | verifyPassword _ _ | randomBytes _ | ext _ => exact ih _
+    | httpCall req =>
+      simp only [Routes.task, RouteEff.lower]
+      split
+      · exact fun reply => ih _
+      · exact ih _
 
 /-- A route's task that maps no outbound request to an outside call is the application's own:
 it calls nothing outside, and each of its transactions is a command of the application. -/
 theorem Routes.task_front {Q' : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type}
     {OQ OA : Type} (rt : Routes Q' Cmd Ext S E OQ OA) (observe : Response → R)
     (hhttp : ∀ req, rt.http req = none) :
-    ∀ e : RouteEff Q' Cmd Ext E Response,
+    ∀ e : RouteEff Q' Cmd Ext E (RouteResult Q' Cmd Ext E),
       Front (fun {β} t => ∃ c : Cmd β, t = rt.cmd c) (rt.task observe e) := by
   intro e
   induction e with
-  | pure _ => trivial
+  | pure r =>
+    cases r with
+    | response _ | stream _ _ _ | streamPull _ _ _ => trivial
+    | ws handler post =>
+      intro o
+      simp only
+      split <;> trivial
   | query _ _ ih => exact fun o => ih o
   | liveQuery _ _ _ ih => exact fun _ => ih _ _
   | txn c _ ih => exact ⟨⟨c, rfl⟩, fun o => ih o⟩
-  | hashPassword _ _ ih => exact ih _
-  | verifyPassword _ _ _ ih => exact ih _
-  | randomBytes _ _ ih => exact ih _
-  | httpCall req _ ih =>
-    simp only [Routes.task, hhttp]
-    exact ih _
-  | stream _ _ _ => trivial
-  | streamPull _ _ _ => trivial
-  | ws handler post =>
-    intro o
-    simp only
-    split <;> trivial
-  | ext _ _ ih => exact ih _
+  | offload op _ ih =>
+    cases op with
+    | hashPassword _ | verifyPassword _ _ | randomBytes _ | ext _ => exact ih _
+    | httpCall req =>
+      simp only [Routes.task, RouteEff.lower, hhttp]
+      exact ih _
 
 /-- Routes as served mint a live query's token as the server does. -/
 theorem Routes.serving_mint {Q' : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type}

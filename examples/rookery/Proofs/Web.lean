@@ -75,9 +75,9 @@ private theorem match?_effAuth_false {Q : Type → Type u} {Cmd : Type → Type 
       cases hp : route.path.parseExact rest with | none => rfl | some _ => simp [hp] at h
 
 private theorem match?_static_false {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type}
-    {E U : Type} (name : String) (req : Http.Request) (h : Static.serve Web.assets req = none) :
+    {E U Env : Type} (name : String) (req : Http.Request) (h : Static.serve Web.assets req = none) :
     (((Http.Endpoint.stripPrefix [] req.path).map fun rest => { req with path := rest }).bind
-      (Effect.Endpoint.static (Q := Q) (Cmd := Cmd) (Ext := Ext) (E := E) (U := U) name Web.assets).match?).isSome = false := by
+      (Effect.Endpoint.static (Q := Q) (Cmd := Cmd) (Ext := Ext) (E := E) (U := U) (Env := Env) name Web.assets).match?).isSome = false := by
   have hs : Http.Endpoint.stripPrefix [] req.path = some req.path := rfl
   simp only [hs, Option.map_some, Option.bind_some, Effect.Endpoint.static, h, Option.map_none, Option.isSome_none]
 

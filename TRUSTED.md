@@ -334,11 +334,14 @@ Trusted of every C file (`native/`):
 `Lanes/Db/IO/Backend.lean`, 52 lines\
 `Lanes/Db/IO/Prune.lean`, 107 lines\
 `Lanes/Runtime/IO/Socket.lean`, 36 lines\
-`Lanes/Web/IO/Router.lean`, 586 lines
+`Lanes/Web/IO/Router.lean`, 531 lines
 
-- **Trusted:** `Http.App.serve` runs pure `RouteEff` branches inline on the core loop, dispatch `.query`, `.liveQuery`, and `.txn` directly to each
-  core's `Db.EffectDriver`, and offload `.hashPassword`, `.verifyPassword`, `.httpCall`, `.ext`,
-  and `.ext`-bearing streaming pulls via `Cores.Place.offloadCancellable`. A socket's correlated
+- **Trusted:** `Http.App.serve` executes the 5 `RouteEff` constructors directly (rather than
+  via `RouteEff.lower`, which `Check.Service.Routes` uses): pure `RouteResult` leaves run inline on
+  the core loop, `.query`, `.liveQuery`, and `.txn` dispatch directly to each core's
+  `Db.EffectDriver`, and `.offload` (`OffloadOp`: password hashing/verification, large CSPRNG
+  reads, pooled `Http.Client.Pool` outbound calls, and `Ext` effects) plus `.ext`-bearing streaming
+  pulls run via `Cores.Place.offloadCancellable`. A socket's correlated
   calls are admitted, completed and expired as `Effect.WsCalls` returns, and a request for a
   socket's route that does not ask to switch is answered `Effect.wsUpgradeRequired`. `Db.Counts` applies
   `Tally` to its references with `modify`, which Lean makes atomic: a store's driver on a core
