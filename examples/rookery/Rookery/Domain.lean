@@ -348,7 +348,7 @@ def apiTxn (at_s : Int64) (n : String) (token seq : Int64) (op : Action) : Rooke
   match op with
   | .timeline cursor? => ActReply.feed <$> DbM.liftQuery (apiTimelineQuery config n token cursor?)
   | _ => do
-    match ← DbM.liftQuery (bearerQuery n token) with
+    match ← bearerQuery n token with
     | none => DbM.abort .badToken
     | some m =>
       if seq < m.lastSeq then DbM.abort .staleSeq

@@ -25,12 +25,12 @@ def HasCharge (run : Jobs.Run) (work : Charge) (db : ShopDb) : Prop :=
     j.id = run.job ∧ j.work = work ∧ j.runs = run.number
 
 private theorem replace_orders_wp {db : ShopDb} {o : Order} {m : Moment}
-    {P : Bool → ShopDb → Prop}
-    (hP : ∀ b m',
+    {P : Unit → ShopDb → Prop}
+    (hP : ∀ m',
       (∀ id o', m'.get id = some o' → ∃ o₀, db.orders.get id = some o₀) →
-      P b { db with orders := m' }) :
-    (ShopDb.ordersRef.replace (E := ShopError) o).wp P m db := by
-  rw [TableRef.wp_replace, ShopDb.ordersRef_getMap, ShopDb.ordersRef_setMap]
+      P () { db with orders := m' }) :
+    (ShopDb.ordersRef.replace_ (E := ShopError) o).wp P m db := by
+  rw [TableRef.wp_replace_, ShopDb.ordersRef_getMap, ShopDb.ordersRef_setMap]
   have hclash : ShopDb.ordersRef.clashes db.orders o = false :=
     TableRef.clashes_eq_false_of_no_unique (t := ShopDb.ordersRef) (by decide) _ _
   have hkey : ShopDb.ordersRef.codec.keyOf o = o.id := rfl
@@ -110,10 +110,7 @@ private theorem onChargeFinished_preserves_all (config : Config) (j : Job Charge
     | some o =>
       dsimp only
       split
-      · show (DbM.bind (ShopDb.ordersRef.replace _) (fun _ => DbM.pure PUnit.unit)).wp _ _ _
-        rw [DbM.wp_bind]
-        refine replace_orders_wp fun _ m' hsub => ?_
-        rw [DbM.wp_pure]
+      · refine replace_orders_wp fun m' hsub => ?_
         exact ⟨hK, fun id o' hg => let ⟨o₀, ho₀⟩ := hsub id o' hg; hC id o₀ ho₀, fun _ _ h => h⟩
       · db_wp; exact ⟨hK, hC, fun _ _ h => h⟩
 
@@ -315,10 +312,8 @@ private theorem webhookTxn_preserves_all (w : Webhook) (m : Moment) (db : ShopDb
     | some o' =>
       dsimp only
       rw [DbM.bind_eq, DbM.wp_bind]
-      show (DbM.bind (ShopDb.ordersRef.replace o') (fun _ => DbM.pure PUnit.unit)).wp _ _ _
-      rw [DbM.wp_bind]
-      refine replace_orders_wp fun _ m' hsub => ?_
-      rw [DbM.wp_pure, DbM.pure_eq, DbM.wp_pure]
+      refine replace_orders_wp fun m' hsub => ?_
+      rw [DbM.pure_eq, DbM.wp_pure]
       exact ⟨hK, fun id ox hg => let ⟨o₀, ho₀⟩ := hsub id ox hg; hC id o₀ ho₀, fun _ _ h => h⟩
 
 /-- A round's claims keep the shop's invariant and every charge. -/
@@ -459,10 +454,7 @@ theorem onChargeFinished_charges (config : Config) (j : Job Charge) (v : Verdict
     | some o =>
       dsimp only
       split
-      · show (DbM.bind (ShopDb.ordersRef.replace _) (fun _ => DbM.pure PUnit.unit)).wp _ _ _
-        rw [DbM.wp_bind]
-        refine replace_orders_wp fun _ m' _ => ?_
-        rw [DbM.wp_pure]
+      · exact replace_orders_wp fun _ _ => rfl
       · rw [DbM.pure_eq, DbM.wp_pure]
 
 /-- Recording a charge finished leaves the charges table as it was. -/

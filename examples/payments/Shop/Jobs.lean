@@ -68,7 +68,7 @@ def onChargeFinished (config : Config) (j : Job Charge) : Verdict → ShopTxn Un
     match ← ShopDb.ordersRef.get j.work.order with
     | some o =>
       if o.stripeChargeId.isNone then
-        discard <| ShopDb.ordersRef.replace
+        ShopDb.ordersRef.replace_
           { o with stripeChargeId := some (Stripe.jobKey config.name j.run) }
     | none => pure ()
   | .retry _ | .fatal _ => pure ()
