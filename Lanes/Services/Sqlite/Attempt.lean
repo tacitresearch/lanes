@@ -6,7 +6,7 @@ module
 
 public import Lanes.Services.Sqlite.Sql
 public import Lanes.Db.DbM
-public import Lanes.Web.Http.Offload
+public import Lanes.Db.Backend
 public import Std.Data.HashMap
 
 /-!
@@ -48,31 +48,21 @@ def Request.prepare : Request → Bool
   | .statement s => s.prepare
   | .begin _ | .commit | .rollback => true
 
-/-- The outcome of a call run off a core's thread, by what the core was told of it and `ran`,
-the outcome it reached if it ran to its end. One whose deadline passed or whose server stopped
-may still run, and commit. -/
-def Offloaded.classify {E A : Type} (ran : Option (Outcome E A)) : Http.Offload.Told Unit → Outcome E A
-  | .done () =>
-    match ran with
-    | some outcome => outcome
-    | none => .unknown "the call ended without its outcome"
-  | .failed => .failed .unavailable
-  | .expired => .unknown "the call's deadline passed while it ran"
-  | .stopped => .unknown "the server stopped while the call ran"
-  | .refused => .failed .unavailable
+/-- The outcome of a call run off a core's thread (`Db.Offloaded.classify`). -/
+abbrev Offloaded.classify {E A : Type} := @Lanes.Db.Offloaded.classify E A
 
 /-- A call run off the core is answered committed only when it ran to its end and committed. -/
 theorem Offloaded.classify_committed {E A : Type} {ran : Option (Outcome E A)}
-    {told : Http.Offload.Told Unit} {a : A} (h : Offloaded.classify ran told = .ok a) :
-    told = .done () ∧ ran = some (.ok a) := by
-  cases told <;> cases ran <;> simp_all [Offloaded.classify]
+    {told : Lanes.Runtime.Offload.Told Unit} {a : A} (h : Offloaded.classify ran told = .ok a) :
+    told = .done () ∧ ran = some (.ok a) :=
+  Lanes.Db.Offloaded.classify_committed h
 
 /-- A call run off the core is answered failed, which says it did not take effect, only when it
 was refused, threw, or ran to its end failed: never while it may still run. -/
 theorem Offloaded.classify_failed {E A : Type} {ran : Option (Outcome E A)}
-    {told : Http.Offload.Told Unit} {why : Failure} (h : Offloaded.classify ran told = .failed why) :
-    told = .refused ∨ told = .failed ∨ (told = .done () ∧ ran = some (.failed why)) := by
-  cases told <;> cases ran <;> simp_all [Offloaded.classify]
+    {told : Lanes.Runtime.Offload.Told Unit} {why : Failure} (h : Offloaded.classify ran told = .failed why) :
+    told = .refused ∨ told = .failed ∨ (told = .done () ∧ ran = some (.failed why)) :=
+  Lanes.Db.Offloaded.classify_failed h
 
 /-- The statements a session keeps once `sql` is prepared: those it kept and `sql`, or `sql` alone
 when `statements_max` are kept already. -/

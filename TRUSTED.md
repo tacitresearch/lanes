@@ -219,10 +219,10 @@ Trusted of every C file (`native/`):
 
 `Lanes/Web/IO/Cores.lean`, 243 lines\
 `Lanes/Web/IO/Cores/LogRing.lean`, 98 lines\
-`Lanes/Web/IO/Cores/Offload.lean`, 168 lines\
+`Lanes/Web/IO/Cores/Offload.lean`, 170 lines\
 `Lanes/Web/IO/Cores/Types.lean`, 87 lines\
 `Lanes/Web/IO/Cores/Acceptor.lean`, 116 lines\
-`Lanes/Web/IO/Cores/Loop.lean`, 992 lines\
+`Lanes/Web/IO/Cores/Loop.lean`, 975 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 130 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 70 lines\
 `native/loop.c`, 1220 lines
@@ -291,7 +291,7 @@ Trusted of every C file (`native/`):
     A read of the socket is fed to the session whole, and the socket is read only when the
     session has nothing to give. Without `tls` nothing of TLS is loaded or called.
   - *The path.* Each core has its own gate, with an equal share of `maxPending`, and its own
-    request ids, a stride of 2^48 apart (`Cores.idSpan`). Each call it starts is the one
+    request ids, a stride of 2^48 apart (`Runtime.idSpan`). Each call it starts is the one
     `Router.decide` returned, and each reply it hands the gate is rendered once for that
     call's id.
   - *Refused.* An input that what stands behind the gate refuses is answered `503`: the gate
@@ -330,11 +330,14 @@ Trusted of every C file (`native/`):
 
 ### Serving with a store
 
-`Lanes/Web/IO/Store.lean`, 44 lines\
-`Lanes/Web/IO/Router.lean`, 585 lines
+`Lanes/Db/IO/Counts.lean`, 44 lines\
+`Lanes/Db/IO/Backend.lean`, 52 lines\
+`Lanes/Db/IO/Prune.lean`, 107 lines\
+`Lanes/Runtime/IO/Socket.lean`, 36 lines\
+`Lanes/Web/IO/Router.lean`, 586 lines
 
 - **Trusted:** `Http.App.serve` runs pure `RouteEff` branches inline on the core loop, dispatch `.query`, `.liveQuery`, and `.txn` directly to each
-  core's `Cores.EffectDriver`, and offload `.hashPassword`, `.verifyPassword`, `.httpCall`, `.ext`,
+  core's `Db.EffectDriver`, and offload `.hashPassword`, `.verifyPassword`, `.httpCall`, `.ext`,
   and `.ext`-bearing streaming pulls via `Cores.Place.offloadCancellable`. A socket's correlated
   calls are admitted, completed and expired as `Effect.WsCalls` returns, and a request for a
   socket's route that does not ask to switch is answered `Effect.wsUpgradeRequired`. `Db.Counts` applies
@@ -355,7 +358,7 @@ Trusted of every C file (`native/`):
   mints an `HttpOnly`, `SameSite=Lax`, `Path=/_lanes/live`-scoped encrypted `StatelessSub` cookie
   so any replica sharing `Auth.Keys` can hydrate `GET /_lanes/live?sub=<handle>` with zero shared
   RAM. Outputs wake the stream's owning core loop immediately via `Shared.wakeStream`. A live query
-  runs on the core's loop by the core's `Cores.EffectDriver.watchQuery`, with the headers of
+  runs on the core's loop by the core's `Db.EffectDriver.watchQuery`, with the headers of
   `docs/LIVE.md`.
 - **Trusted:**
   - The machine's state is on its thread alone, and each input is one step.
@@ -382,7 +385,7 @@ Trusted of every C file (`native/`):
 
 ### The store in memory
 
-`Lanes/Web/IO/Memory.lean`, 253 lines
+`Lanes/Db/IO/Memory.lean`, 266 lines
 
 - **Trusted:**
   - Each `DbM` transaction, query, live watch, and schema declaration is one `modifyGet` of the one
@@ -575,7 +578,7 @@ Trusted of every C file (`native/`):
 
 ### The PostgreSQL client's IO
 
-`Lanes/Services/Postgres/IO/Engine.lean`, 1007 lines
+`Lanes/Services/Postgres/IO/Engine.lean`, 1021 lines
 
 Unified non-blocking `Loop`-backed PostgreSQL transport (`Wire`), process-wide connection
 `Budget`, shared DNS `HostBook`, HA multi-host failover (`targetSessionAttrs`), out-of-band
@@ -614,8 +617,8 @@ bridge (`Session`, `Pool`), and `Env.io`.
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/Core.lean`, 864 lines\
-`Lanes/Services/Postgres/IO/Database.lean`, 155 lines\
+`Lanes/Services/Postgres/IO/Core.lean`, 868 lines\
+`Lanes/Services/Postgres/IO/Database.lean`, 165 lines\
 `Lanes/Services/Postgres/IO/Migration.lean`, 52 lines
 
 `IO/Core.lean` is the unified typed-store driver for both `Async` callers (`Pool` on `BgLoop`,
@@ -690,7 +693,7 @@ rolls back, for the oracle and an application's checks only (`Lanes.Services.Pos
 
 ### SQLite as a store
 
-`Lanes/Services/Sqlite/IO/Database.lean`, 522 lines
+`Lanes/Services/Sqlite/IO/Database.lean`, 494 lines
 
 - **Does:** `Sqlite.Database`, the store an application's `main` gives a server for a `sqlite:`
   URL (`LanesTests/Sqlite/Store.lean` exercises it; what `lanes new` writes refuses it): its connections
@@ -839,7 +842,7 @@ rolls back, for the oracle and an application's checks only (`Lanes.Services.Pos
 `Lanes/Services/Postgres/EngineState.lean`, 631 lines\
 `Lanes/Services/Postgres/CoreState.lean`, 183 lines\
 `Lanes/Web/LiveState.lean`, 458 lines\
-`Lanes/Web/CoresTypes.lean`, 191 lines\
+`Lanes/Web/CoresTypes.lean`, 140 lines\
 `Lanes/Web/ServerConfig.lean`, 131 lines
 
 - **Does:** Pure state structures, step transitions, and configuration types extracted from the
@@ -921,7 +924,7 @@ imports them, and their lines are not counted above. The tests that run against 
 them:
 
 - A fake that accepts what the real service refuses makes a test pass that should fail.
-- A test on the store in memory (`Lanes/Web/IO/Memory.lean`) sees no conflict, failure or lost
+- A test on the store in memory (`Lanes/Db/IO/Memory.lean`) sees no conflict, failure or lost
   answer, as PostgreSQL may give.
 - The fake S3 (`Lanes/Services/S3/Testing.lean`) checks a signature and judges a form with
   Lanes' own functions. So it does not check that those are S3's.

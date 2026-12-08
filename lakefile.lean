@@ -93,17 +93,23 @@ lean_lib LanesLib where
     else #[native, tls, verify, aead, loop]
   moreLinkArgs := if System.Platform.isWindows then #["-lws2_32", "-lcrypt32"] else #[]
 
+/-- Low-level runtime primitives: clock, environment, logging, signals, offload, socket I/O, and loop hooks (`Lanes/Runtime/`). -/
+@[default_target]
+lean_lib LanesRuntime where
+  roots := #[`Lanes.Runtime]
+  globs := #[.submodules `Lanes.Runtime]
+
 /-- Typed database layer: transactions, queries, migrations, jobs, live watches, and store interface (`Lanes/Db/`). -/
 @[default_target]
 lean_lib LanesDb where
   roots := #[`Lanes.Db]
   globs := #[.submodules `Lanes.Db]
 
-/-- HTTP, HTML, auth, live routes, and runtime/web IO (`Lanes/Runtime/`, `Lanes/Web/`), the sole owner of `@/liveScript`. -/
+/-- HTTP, HTML, auth, live routes, and web IO (`Lanes/Web/`), the sole owner of `@/liveScript`. -/
 @[default_target]
 lean_lib LanesWeb where
-  roots := #[`Lanes.Runtime, `Lanes.Web]
-  globs := #[.submodules `Lanes.Runtime, .submodules `Lanes.Web]
+  roots := #[`Lanes.Web]
+  globs := #[.submodules `Lanes.Web]
   needs := #[`@/liveScript]
 
 /-- Unified verification kernel, outside models, and co-located `*Model` modules
@@ -179,7 +185,7 @@ lean_lib LanesProofs where
     .one `Lanes.Web.Http.LiveWireSound,
     .one `Lanes.Web.Http.MediaTypeSound,
     .one `Lanes.Web.Http.MultipartSound,
-    .one `Lanes.Web.Http.OffloadSound,
+    .one `Lanes.Runtime.OffloadSound,
     .one `Lanes.Web.Http.OpsSound,
     .one `Lanes.Web.Http.ReadRequestSound,
     .one `Lanes.Web.Http.RouteSound,

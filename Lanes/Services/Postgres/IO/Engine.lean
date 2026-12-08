@@ -15,7 +15,7 @@ public import Lanes.Lib.Net.IO.Loop
 public import Lanes.Lib.Net.IO.Resolve
 public import Lanes.Lib.Net.IO.Tls
 public import Lanes.Services.Postgres.EngineState
-public import Lanes.Web.IO.Cores
+public import Lanes.Runtime.IO.Socket
 
 /-!
 Thin IO shell for the unified `Loop`-backed PostgreSQL transport (`Wire`), process-wide `Budget`,
@@ -189,7 +189,7 @@ def Cancel.step (close : UInt32 → BaseIO Unit) (c : Cancel) (flags : UInt64) :
     close c.socket
     return none
   if flags &&& 2 != 0 then
-    match ← Cores.flush c.socket c.bytes c.sent with
+    match ← Runtime.Socket.flush c.socket c.bytes c.sent with
     | some (out, sent) =>
       if sent ≥ out.size then
         close c.socket
@@ -210,7 +210,7 @@ def writeRaw (line : Line) (bytes : ByteArray) : BaseIO (Option Line) := do
   let out := line.out
   let line := { line with out := .empty }
   if !line.connected then return some { line with out := out ++ bytes }
-  match ← Cores.push line.socket out line.sent bytes with
+  match ← Runtime.Socket.push line.socket out line.sent bytes with
   | some (out, sent) => return some { line with out, sent }
   | none => return none
 
@@ -374,7 +374,7 @@ def ready (watch : UInt32 → BaseIO Bool) (close : UInt32 → BaseIO Unit) (now
   if flags &&& 2 != 0 && !line.closed then
     let out := line.out
     line := { line with connected := true, out := .empty }
-    match ← Cores.flush line.socket out line.sent with
+    match ← Runtime.Socket.flush line.socket out line.sent with
     | some (out, sent) => line := { line with out, sent }
     | none =>
       let (l, sigs) ← stepEvent line .broken
@@ -498,7 +498,7 @@ private abbrev BgManager := BgManagerOf BgRuntime
 
 private initialize bgManager : Std.Mutex BgManager ← Std.Mutex.new {}
 
-private def awaitPromise {α : Type} (p : IO.Promise α) (fallback : α) : Async α := do
+def awaitPromise {α : Type} (p : IO.Promise α) (fallback : α) : Async α := do
   match ← Net.resolved p with
   | some v => return v
   | none => return fallback
@@ -892,7 +892,10 @@ private structure PoolRuntime where
   rt : BgRuntime
   pid : Nat
 
+private initialize nextPoolId : IO.Ref Nat ← IO.mkRef 0
+
 structure Pool where
+  id : Nat
   cfg : Client.Config
   policy : Lanes.Pool.Config
   state : IO.Ref Lanes.Pool.State
@@ -900,17 +903,26 @@ structure Pool where
   resolvers : ResolverTable
   private closed : IO.Ref Bool
   private bg : Std.Mutex (Option PoolRuntime × Nat)
+  private closeHooks : IO.Ref (Array (BaseIO Unit))
 
 namespace Pool
 
-def new (cfg : Client.Config) (policy : Lanes.Pool.Config := {}) : BaseIO Pool :=
+def new (cfg : Client.Config) (policy : Lanes.Pool.Config := {}) : BaseIO Pool := do
+  let id ← nextPoolId.modifyGet fun n => (n, n + 1)
   return {
-    cfg, policy
+    id, cfg, policy
     state := ← IO.mkRef {}
     budget := ← Budget.new policy.max
     resolvers := ← IO.mkRef (0, {})
     closed := ← IO.mkRef false
-    bg := ← Std.Mutex.new (none, 0) }
+    bg := ← Std.Mutex.new (none, 0)
+    closeHooks := ← IO.mkRef #[] }
+
+/-- Register a cleanup action to run when `p.close` is called. If `p` is already closed, runs
+`hook` immediately. -/
+def onClose (p : Pool) (hook : BaseIO Unit) : BaseIO Unit := do
+  if ← p.closed.get then hook
+  else p.closeHooks.modify (·.push hook)
 
 /-- Total open + opening connections across all HTTP cores and `BgLoop` sharing this pool's budget. -/
 def openConnections (p : Pool) : BaseIO Nat := p.budget.opened
@@ -988,6 +1000,8 @@ def withSession {α : Type} (p : Pool) (deadline_ms : Nat) (work : Session → A
 
 def close (p : Pool) : Async Unit := do
   p.closed.set true
+  let hooks ← p.closeHooks.modifyGet fun hs => (hs, #[])
+  for hook in hooks do hook
   let pr? ← p.bg.atomically do
     let (cur?, _) ← get; return cur?
   if let some pr := pr? then

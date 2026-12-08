@@ -21,7 +21,7 @@ and one more, `other`, for every call of a kind past them. A kind is a name the
 application gives a request (`Program.kind`), never the request. What a driver tells of a call
 changes the tally its kind is counted in and no other (`Tallies.get_count`).
 
-`Tallies.families` (`Lanes/Web/Store.lean`) is the counts as metrics, for the server's metrics
+`Tallies.families` (`Lanes/Db/CountsMetrics.lean`) is the counts as metrics, for the server's metrics
 page.
 -/
 

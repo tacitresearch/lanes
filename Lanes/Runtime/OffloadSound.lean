@@ -4,13 +4,13 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Lanes.Web.Http.Offload
+public import Lanes.Runtime.Offload
 
-/-! Proofs of a core's calls of work run off its thread (`Lanes/Web/Http/Offload.lean`). -/
+/-! Proofs of a core's calls of work run off its thread (`Lanes/Runtime/Offload.lean`). -/
 
 @[expose] public section
 
-namespace Lanes.Http.Offload
+namespace Lanes.Runtime.Offload
 
 /-- A call is taken exactly while the server has not stopped and fewer than `max` run. -/
 theorem take_isSome (stopped : Bool) (max running : Nat) :
@@ -358,4 +358,4 @@ theorem World.begin_waits (max threads others : Nat) (late : Bool) (w : World) {
         · exact .inl m
       · exact .inl m
 
-end Lanes.Http.Offload
+end Lanes.Runtime.Offload

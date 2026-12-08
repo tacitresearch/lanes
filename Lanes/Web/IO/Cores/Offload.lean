@@ -6,7 +6,7 @@ module
 
 public import Lanes.Lib.Net.IO.Loop
 public import Lanes.Lib.TimerQueue
-public import Lanes.Web.Http.Offload
+public import Lanes.Runtime.Offload
 public import Std.Sync.Mutex
 
 /-!
@@ -18,6 +18,8 @@ tracking via `TimerQueue`, and per-call cancellation hooks (`#323`).
 public section
 
 namespace Lanes.Http.Cores
+
+open Lanes.Runtime
 
 /-- A call's work, as an offload thread takes it: run, or skipped with its place given back. -/
 structure Job where

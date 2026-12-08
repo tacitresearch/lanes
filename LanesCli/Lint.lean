@@ -598,6 +598,10 @@ def checkLayers (root : System.FilePath) (files : Array System.FilePath) : IO (L
     | some p =>
       for (line, module, target) in deps do
         if let some q := Layers.home? target then
+          if (path.startsWith "Lanes/Services/Postgres/" || path.startsWith "Lanes/Services/Sqlite/")
+              && (q == .web || q == .ext) then
+            findings := findings ++ [⟨path, line, "layering",
+              s!"`{module}` is in {q.name}; Postgres and SQLite services never import Web or Extensions"⟩]
           unless p.mayImport q do
             findings := findings ++ [⟨path, line, "layering",
               if q == .services then

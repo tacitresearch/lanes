@@ -31,11 +31,11 @@ may then take it twice.
 the application's own key, which is sent as it is at a job's first run and with `:` and the
 run's number at a later one.
 
-## Finished jobs and idempotency keys are pruned by the application
+## Finished jobs and idempotency keys are pruned periodically
 
-Nothing in Lanes deletes a job that ended or an idempotency key: a worker's round claims and
-finishes, and `Keys.onceM` only adds. Both tables grow by a row a job and a row a key until the
-application prunes them.
+A worker's round claims and finishes, and `Keys.onceM` only adds. To bound table growth, run
+`Db.Pruner.start` (`Lanes/Db/IO/Prune.lean`) beside the server with `PruneTask.jobs` and
+`PruneTask.keys` (as `examples/payments/Shop/Serve.lean` does):
 
 - `Queue.pruneTerminalBeforeM ref cutoff_ms` deletes the jobs done, failed or cancelled whose
   `due_ms` is before `cutoff_ms`, and no pending job.
@@ -43,8 +43,8 @@ application prunes them.
   recorded at or after it. A request repeated under a pruned key runs again, so keep keys for
   longer than a client retries.
 
-Each is one transaction and deletes every such row at once. Run them from a schedule of the
-application's own, such as the platform's cron calling a route that runs the two transactions.
+`Db.Pruner.start` is crash-only (holds no durable state in memory) and runs each task in its own
+`SERIALIZABLE` transaction on `interval_ms` with `cutoff_ms = now_ms - retention_ms`.
 
 ## Live features reach every instance through the store
 

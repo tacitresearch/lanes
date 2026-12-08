@@ -11,8 +11,8 @@ public import Lanes.Db.Store
 public import Lanes.Lib.Crypto.Random
 public import Lanes.Lib.Log
 public import Lanes.Runtime.IO.Clock
-public import Lanes.Web.IO.Cores
-public import Lanes.Web.IO.Store
+public import Lanes.Db.Backend
+public import Lanes.Db.IO.Counts
 public import Lanes.Lib.Net.IO.Hint
 
 /-!
@@ -94,6 +94,13 @@ def new (begin : Option (Fin begin_max) := none) (moment : IO Moment := now)
   let held := Held.migrate migrations { state := { db := {}, next := first.val } }
   return { held := ← IO.mkRef { held }, moment, counts, written := ← Hint.new, heard_max, listeners_max
            listeners := ← IO.mkRef #[], nextListener := ← IO.mkRef 0 }
+
+/-- Open an in-memory database with typed `Migration`s, matching `Sqlite.Database.openMigrations`
+and `Postgres.Database.openMigrations`. -/
+def openMigrations (migrations : List Migration) (counts : Option Counts := none)
+    (begin : Option (Fin begin_max) := none) (heard_max : Nat := 1024)
+    (listeners_max : Nat := 64) : IO Database :=
+  new begin now counts migrations heard_max listeners_max
 
 /-- Apply migrations (including typed `Migration.ofOps`) to an existing in-memory database. -/
 def migrate (db : Database) (ms : List Migration) : BaseIO Unit :=
@@ -185,7 +192,7 @@ def store (db : Database) (S E : Type) [Tables S] (liveTables : List String := [
   txn kind t := do db.runTxn t kind liveTables db.counts
   query kind q := do db.runQuery q kind db.counts
   watch kind q := do db.watchQuery q liveTables kind
-  onCores := {
+  onCores := some {
     State := Option Counts
     openCore := fun _ => db.counts.mapM (·.part)
     driver := fun counts => {
@@ -247,6 +254,12 @@ def metrics (db : Database) : BaseIO (List Metrics.Family) :=
   match db.counts with
   | some c => c.metrics
   | none => pure []
+
+/-- Close all active live listeners cleanly, matching `Sqlite.Database.close` and
+`Postgres.Database.close`. -/
+def close (db : Database) : BaseIO Unit := do
+  let ls ← db.listeners.modifyGet fun ls => (ls, #[])
+  for (_, ch) in ls do discard ch.close.toBaseIO
 
 end Database
 

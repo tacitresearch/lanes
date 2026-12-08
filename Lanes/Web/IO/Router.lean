@@ -8,7 +8,8 @@ public import Lanes.Web.Auth.Password
 public import Lanes.Web.Http.Router
 public import Lanes.Web.IO.Client
 public import Lanes.Web.IO.Live
-public import Lanes.Web.IO.Store
+public import Lanes.Db.IO.Counts
+public import Lanes.Db.IO.Backend
 
 /-!
 Serving typed `Effect.Router` on per-core event loops (`Lanes/Web/IO/Cores.lean`):
@@ -296,7 +297,7 @@ def App.serveBackend {Q : Type → Type u} {Cmd : Type → Type v}
       serveDispatch dispatch (config := cfg) (upgrade := upgradeOpt) fun _wakes wakeStream => do
         if let some runner := liveRunner then runner.attachWake wakeStream
         return fun place => do
-          let backendSt ← backend.openCore place
+          let backendSt ← backend.openCore place.toLoopPlace
           let driver := backend.driver backendSt
           let topRl ← IO.mkRef ({} : RateLimit.Table String)
           let subRls ← IO.mkRef ({} : Std.HashMap String (RateLimit.Table String))
@@ -580,6 +581,6 @@ def App.serve {S E : Type} [Db.Tables S] {Cmd : Type → Type v} {Ext : Type →
     (run : {R : Type} → Cmd R → Db.TxnM S E R)
     (kind : {R : Type} → Cmd R → String := fun _ => "txn")
     (opts : EffectOptions Ext := {}) : App :=
-  App.serveBackend router (store.onCores.mapCmd fun c => (kind c, run c)) opts
+  App.serveBackend router (store.backend.mapCmd fun c => (kind c, run c)) opts
 
 end Lanes.Http

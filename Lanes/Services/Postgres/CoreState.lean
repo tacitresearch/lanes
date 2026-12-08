@@ -12,8 +12,8 @@ public import Lanes.Db.Version
 public import Lanes.Services.Postgres.Attempt
 public import Lanes.Services.Postgres.EngineState
 public import Lanes.Services.Postgres.Live
-public import Lanes.Web.Http.Gate
-public import Lanes.Web.Http.LiveWire
+public import Lanes.Runtime.LoopPlace
+public import Lanes.Db.LiveCodec
 
 /-! Pure state types, retry decisions, deadline/cancel/stop planners, and schema DDL builders for
 the typed `DbM` PostgreSQL driver (`Lanes/Services/Postgres/IO/Core.lean`). -/
@@ -22,7 +22,7 @@ the typed `DbM` PostgreSQL driver (`Lanes/Services/Postgres/IO/Core.lean`). -/
 
 namespace Lanes.Postgres.Typed
 
-open Lanes.Db Lanes.Http
+open Lanes.Db Lanes.Runtime
 
 /-- The outcome of a call that ended with no answer to deliver, as its caller is told it. -/
 def unanswered {E α : Type} : Outcome Empty Empty → Outcome E α

@@ -6,24 +6,19 @@ module
 
 public import Std.Async
 public import Lanes.Web.Http.Gate
-public import Lanes.Web.Http.Offload
 public import Lanes.Web.Http.Upgrade
 public import Lanes.Web.ServerConfig
-public import Lanes.Data.Moment
-public import Lanes.Db.DbMCore
-public import Lanes.Db.Store
-public import Lanes.Db.Version
+public import Lanes.Db.Backend
 
-/-! Pure server/core interface types shared across event loops, store drivers, routers, and
-WebSockets: `Running`, generational `ConnHandle`, `Place`, `Dispatch`, `Behind`, `EffectDriver`,
-`EffectBackend`, request-id core partitioning (`idSpan`, `coreOf`), and the store every database
-makes (`Db.Store`). -/
+/-! Pure HTTP server/core interface types (`Running`, generational `ConnHandle`, `Place`,
+`Dispatch`, `Behind`) and re-exports of the HTTP-free per-core backend types (`EffectDriver`,
+`EffectBackend`, `idSpan`, `coreOf`). -/
 
 @[expose] public section
 
 namespace Lanes.Http
 
-open Lanes.Db
+open Lanes.Db Lanes.Runtime
 
 /-- A server that is running on loops. -/
 structure Running where
@@ -102,6 +97,16 @@ structure Place where
   /-- Run work off the core's thread, told on it what became of it; the action returned cancels it. -/
   offloadCancellable : IO Unit → (Offload.Told Unit → BaseIO Unit) → BaseIO (BaseIO Unit)
 
+/-- Project an HTTP core's `Place` to the HTTP-free `Runtime.LoopPlace` used by store backends. -/
+def Place.toLoopPlace (p : Place) : LoopPlace where
+  index := p.index
+  cores := p.cores
+  watch := p.watch
+  close := p.close
+  now_ms := p.now_ms
+  wall_ms := p.wall_ms
+  offloadCancellable := p.offloadCancellable
+
 /-- How an HTTP request enters a core's gate: optional pre-processing and decoding to either an
 immediate response (`.error`) or a typed request value (`.ok`). -/
 structure Dispatch (α : Type) where
@@ -127,65 +132,9 @@ structure Behind (α : Type) where
   /-- Cancel an in-flight request (`id`) when the gate times out (`504`) or stops (`#323`). -/
   cancel : ReqId → BaseIO Unit := fun _ => pure ()
 
-/-- Per-core non-blocking store driver for `Effect.Router Q Cmd Ext E`.
-Made on the core's thread and used by no other. DB `.query`, `.liveQuery`, and `.txn` steps run
-directly on the core's event loop with zero blocking offload hop; `cancel` aborts queued or
-in-flight calls (firing PostgreSQL `CancelRequest` on Gate `504`). -/
-structure EffectDriver (Q : Type → Type u) (Cmd : Type → Type v) (E : Type := String) :
-    Type (max 1 u v) where
-  query : {β : Type} → ReqId → Moment → Q β → (Db.Outcome E β → BaseIO Unit) → BaseIO Unit
-  watchQuery : Option ({β : Type} → ReqId → Moment → Q β →
-    (Db.Outcome E (β × Db.Version × List Db.Span) → BaseIO Unit) → BaseIO Unit) := none
-  txn : {R : Type} → ReqId → Moment → Cmd R → (Db.Outcome E R → BaseIO Unit) → BaseIO Unit
-  cancel : ReqId → BaseIO Unit := fun _ => pure ()
-  ready : UInt32 → UInt64 → BaseIO Unit := fun _ _ => pure ()
-  tick : BaseIO Unit := pure ()
-  wakeAt : BaseIO (Option Nat) := pure none
-  stop : BaseIO Unit := pure ()
-
-/-- Per-core factory attaching an `EffectDriver` directly to an HTTP core's `Place`.
-`State` lives in `Type 0` so `openCore` runs in `IO` even when `Q` or `Cmd` lives in `Type 1`
-(such as `Db.QueryM` and `Db.TxnM`). -/
-structure EffectBackend (Q : Type → Type u) (Cmd : Type → Type v) (E : Type := String) :
-    Type (max 1 u v) where
-  State : Type
-  openCore : Place → IO State
-  driver : State → EffectDriver Q Cmd E
-
-/-- The id the requests of core `index` start from: a request's core is its id's quotient by
-it (`coreOf`). -/
-def idSpan : Nat := 2 ^ 48
-
-def coreOf (id : ReqId) : Nat := id / idSpan
-
-/-- The backend whose commands are `Cmd'`, each run as the command `f` gives. -/
-def EffectBackend.mapCmd {Q : Type → Type u} {Cmd : Type → Type v} {Cmd' : Type → Type w} {E : Type}
-    (b : EffectBackend Q Cmd E) (f : {R : Type} → Cmd' R → Cmd R) : EffectBackend Q Cmd' E where
-  State := b.State
-  openCore := b.openCore
-  driver := fun state =>
-    let d := b.driver state
-    { query := d.query, watchQuery := d.watchQuery
-      txn := fun id moment c onDone => d.txn id moment (f c) onDone
-      cancel := d.cancel, ready := d.ready, tick := d.tick, wakeAt := d.wakeAt, stop := d.stop }
+export Lanes.Db (EffectDriver EffectBackend)
+export Lanes.Runtime (idSpan coreOf)
 
 end Cores
 
 end Lanes.Http
-
-namespace Lanes.Db
-
-open Std.Async
-
-/-- A store of the tables `S` whose transactions abort with an `E`: what the memory, PostgreSQL
-and SQLite databases each make (`Database.store`), and what a server and a worker run on. Each
-call is counted under the kind it is given. -/
-structure Store (S E : Type) [Tables S] where
-  txn : {β : Type} → String → TxnM S E β → Async (Outcome E β)
-  query : {β : Type} → String → QueryM S E β → Async (Outcome E β)
-  /-- The answer, the version it was read at, and what it read. -/
-  watch : {β : Type} → String → QueryM S E β → Async (Outcome E (β × Version × List Span))
-  /-- The same calls on each core's loop (`Http.App.serve`). -/
-  onCores : Http.Cores.EffectBackend (QueryM S E) (fun R => String × TxnM S E R) E
-
-end Lanes.Db

@@ -7,7 +7,7 @@ module
 public import Lanes.Db.Version
 public import Lanes.Services.Postgres.Conn
 public import Lanes.Db.Store
-public import Lanes.Web.Http.LiveWire
+public import Lanes.Db.LiveCodec
 
 /-! # Live routes on PostgreSQL: a read's snapshot as its version, a commit's changes as a row of `table` written in its transaction, and an instance's reader of the rows each snapshot newly sees -/
 
@@ -39,7 +39,7 @@ def changesVersion : String := "v1:"
 /-- The changes as a row carries them: each change, or, past `changes_max`, each table they name
 with no cell known, which every span of the table meets; or, past it still, `unread`. -/
 def changes (cs : List Change) : String :=
-  let full := changesVersion ++ ";".intercalate (cs.map Http.Live.change)
+  let full := changesVersion ++ ";".intercalate (cs.map Db.Live.change)
   let tables := changesVersion ++ ";".intercalate ((cs.map (·.table)).eraseDups)
   if full.utf8ByteSize ≤ changes_max then full
   else if tables.utf8ByteSize ≤ changes_max then tables
@@ -56,7 +56,7 @@ theorem changes_size (cs : List Change) : (changes cs).utf8ByteSize ≤ changes_
 def changes? (row : String) : Option (List Change) :=
   match row.toList with
   | 'v' :: '1' :: ':' :: rest =>
-    ((Http.Live.splitChar (String.ofList rest) ';').filter (!·.isEmpty)).mapM Http.Live.change?
+    ((Db.Live.splitChar (String.ofList rest) ';').filter (!·.isEmpty)).mapM Db.Live.change?
   | _ => none
 
 /-- Sent before `COMMIT` by a transaction whose changes touch a live table: one row of its
@@ -153,14 +153,14 @@ def read (cfg : Config) (r : Reader) : Statement :=
         (SELECT NULL, changes FROM {table} WHERE xid >= $1::xid8 \
         AND NOT pg_visible_in_snapshot(xid, $2::pg_snapshot) LIMIT {cfg.rows_max + 1})) u \
         ORDER BY v NULLS LAST"
-      params := [some (toString v.xmin), some (Http.Live.version v)] }
+      params := [some (toString v.xmin), some (Db.Live.version v)] }
 
 /-- A read's rows as its snapshot and the changes of each row; a row of another form reads as
 `unread`, which tells `lost`. -/
 def rows? (rows : List (List (Option String))) : Option (Version × List String) :=
   match rows with
   | [some v, none] :: rest =>
-    (Http.Live.version? v).map fun v => (v, rest.map fun
+    (Db.Live.version? v).map fun v => (v, rest.map fun
       | [none, some cs] => cs
       | [] | [_] | [some _, _] | [none, none] | _ :: _ :: _ :: _ => unread)
   | [] | [] :: _ | [_] :: _ | [none, _] :: _ | [some _, some _] :: _ | (_ :: _ :: _ :: _) :: _ => none
@@ -168,11 +168,11 @@ def rows? (rows : List (List (Option String))) : Option (Version × List String)
 /-- Let go of the rows `v` saw: every version read after it sees them too. -/
 def prune (v : Version) : Statement :=
   { sql := s!"DELETE FROM {table} WHERE xid < $1::xid8 AND pg_visible_in_snapshot(xid, $2::pg_snapshot)"
-    params := [some (toString v.xmax), some (Http.Live.version v)] }
+    params := [some (toString v.xmax), some (Db.Live.version v)] }
 
 /-- The changes of one read, or past `told_max` bytes their tables. -/
 def told (cfg : Config) (cs : List Change) : List Change :=
-  if (cs.map fun c => (Http.Live.change c).utf8ByteSize).sum ≤ cfg.told_max then cs
+  if (cs.map fun c => (Db.Live.change c).utf8ByteSize).sum ≤ cfg.told_max then cs
   else (cs.map (·.table)).eraseDups.map fun t => { table := t, cells := [] }
 
 /-- What a read that began at `now_ms` heard: at its first, after one that began more than half

@@ -43,16 +43,23 @@ def stripePerform (config : Config) (a : Stripe.Account) (http : Client.Config :
     else
       return .answer (.rejected 400 "idempotency_key_expired")
 
-/-- Start the router and the charge worker (`Shop.worker`) on `store`. -/
+/-- Start the router, the charge worker (`Shop.worker`), and the periodic pruner on `store`. -/
 def start (store : Db.Store ShopDb ShopError) (d : Deployment) : Async Running := do
   let worker ← Db.Worker.start d.config.jobs (Shop.worker d.config) store
     (stripePerform d.config d.stripe d.http) d.poll_ms
+  let pruner ← Db.Pruner.start store [
+    Db.PruneTask.jobs Shop.charges
+      (name := "prune.charges") (retention_ms := d.config.key_ms),
+    Db.PruneTask.keys Shop.placed
+      (name := "prune.placed") (retention_ms := d.config.key_ms)
+  ]
   try
     let server ← Http.serve (Http.App.serve (Web.router d.config d.web) store
       cmdHandler.run ShopCmd.kind) d.server
-    return { port := server.port, stop := do worker.stop; server.stop
-             stopOnSignal := fun drain_ms => do server.stopOnSignal drain_ms; worker.stop }
+    return { port := server.port, stop := do pruner.stop; worker.stop; server.stop
+             stopOnSignal := fun drain_ms => do server.stopOnSignal drain_ms; pruner.stop; worker.stop }
   catch e =>
+    pruner.stop
     worker.stop
     throw e
 

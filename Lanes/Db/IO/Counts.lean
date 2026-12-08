@@ -4,7 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Lanes.Web.Store
+public import Lanes.Db.CountsMetrics
 
 /-! Shared per-core store call counters (`Db.Counts`), exposed on the server's metrics page. -/
 
