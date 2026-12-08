@@ -321,7 +321,7 @@ Trusted of every C file (`native/`):
 
 `Lanes/Db/IO/Counts.lean`, 44 lines\
 `Lanes/Db/IO/Backend.lean`, 64 lines\
-`Lanes/Runtime/IO/Runner.lean`, 166 lines\
+`Lanes/Runtime/IO/Runner.lean`, 204 lines\
 `Lanes/Db/IO/Prune.lean`, 107 lines\
 `Lanes/Runtime/IO/Socket.lean`, 36 lines\
 `Lanes/Web/IO/Router/Run.lean`, 171 lines\
@@ -343,8 +343,10 @@ Trusted of every C file (`native/`):
   driver is used by that thread alone. A call handed to it after `Runner.stop` is answered
   `unavailable`, and calls still queued at the stop are answered `unavailable` unrun. Work it
   offloads runs on a thread of its own, at most `offload_max` at once, and its waiter is told on
-  the runner's thread, once, and not at all once cancelled. A process whose database is not
-  closed does not end, since Lean waits for the runner's thread.
+  the runner's thread, once, and not at all once cancelled. Unless its hooks keep the thread
+  (`DbMCore.hooks`, whose connections the server may write to), the thread ends once nothing
+  has waited for `linger_ms`, and the next call starts another, so a memory or SQLite database
+  left open does not keep its process from ending (Lean waits for every thread at exit).
 - **Trusted:** `App.start` starts each of an `App.Spec`'s workers on `App.Worker.program`, its
   prune tasks on one `Db.Pruner`, and its server on `App.Spec.handler`, and nothing else that
   writes; stopping the server stops them. So every transaction it commits is one of
@@ -610,7 +612,7 @@ shared DNS `HostBook`, HA multi-host failover (`targetSessionAttrs`), out-of-ban
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/Core.lean`, 512 lines\
+`Lanes/Services/Postgres/IO/Core.lean`, 513 lines\
 `Lanes/Services/Postgres/IO/Database.lean`, 196 lines\
 `Lanes/Services/Postgres/IO/App.lean`, 45 lines
 

@@ -249,7 +249,7 @@ def metrics (db : Database) : BaseIO (List Metrics.Family) :=
   | none => pure []
 
 /-- Stop its runner and close all active live listeners, matching `Sqlite.Database.close` and
-`Postgres.Database.close`; a process whose database is not closed does not end. -/
+`Postgres.Database.close`. -/
 def close (db : Database) : BaseIO Unit := do
   db.runner.stop
   let ls ← db.listeners.modifyGet fun ls => (ls, #[])

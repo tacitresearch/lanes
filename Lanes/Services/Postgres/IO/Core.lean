@@ -478,6 +478,7 @@ def hooks (core : DbMCore) : Runtime.Runner.Hooks where
   tick := core.tick
   wakeAt := core.wakeAt
   stop := core.stop
+  keepsThread := true
 
 /-- The core's driver of `QueryM S E`, `watchQuery` and `TxnM S E`, each counted under the kind it
 is given. -/
