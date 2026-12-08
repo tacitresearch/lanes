@@ -39,7 +39,7 @@ def buggy (config : Config) : Request → ShelfTxn Answer
   | r => exec config r
 
 def report (handler : Config → Request → ShelfTxn Answer) :=
-  let app : Service.App (Nat × Request) ShelfDb String Unit Unit (Db.Outcome String Answer) Unit Empty :=
+  let app : Service.Setup (Nat × Request) ShelfDb String Unit Unit (Db.Outcome String Answer) Unit Empty :=
     { Service.transactions (handler { maxFiles := 1 } ·.2) ShelfDb.empty [(1, .begin "alice" 0)] with
       follow := fun x _ => after x.1
       firstId := 0 }

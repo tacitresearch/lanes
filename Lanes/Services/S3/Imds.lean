@@ -115,9 +115,9 @@ private def millis? (s : String) : Option Nat := do
            expires_ms }
 
 /-- What the client gave for a call: the response, or why there is none. -/
-def classify : Except IO.Error (Option Response) → Except String Response
-  | .ok (some r) => .ok r
-  | .ok none => .error "no answer by the deadline"
+def classify : Except IO.Error (Except Client.Failure Response) → Except String Response
+  | .ok (.ok r) => .ok r
+  | .ok (.error why) => .error (toString why)
   | .error _ => .error "the call could not be made"
 
 /-- What the answer to the flow's call makes of it. No answer, or an answer refused, ends it. -/

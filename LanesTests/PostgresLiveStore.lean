@@ -117,7 +117,7 @@ def live : IO (List (String × Bool)) := do
   let many ← within 5000 do return (← heard.get).size ≥ 3
   IO.sleep 300
   let srv ← Http.serve
-    (App.serve router (db.store PgLiveDb String liveTables) id
+    (Site.serve router (db.store PgLiveDb String liveTables) id
       (opts := { live := { keys := [⟨0, Hmac.Key.of LanesTests.LiveServe.key⟩] }
                  announcements := some ann }))
     { port := 0, cores := 1 }
@@ -131,7 +131,7 @@ def live : IO (List (String × Bool)) := do
   let prunePrep ← (dbPrune.prepareSchema PgLiveDb.schema liveTables).block
   unless prunePrep.isEmpty do return [(s!"postgres live store: prune prepareSchema: {prunePrep}", false)]
   let pruneSrv ← Http.serve
-    (App.serve router (dbPrune.store PgLiveDb String liveTables) id
+    (Site.serve router (dbPrune.store PgLiveDb String liveTables) id
       (opts := { live := { keys := [⟨0, Hmac.Key.of LanesTests.LiveServe.key⟩] }
                  announcements := some dbPrune.announcements }))
     { port := 0, cores := 1 }
@@ -414,7 +414,7 @@ def serveMigration : String × String :=
 
 /-- End-to-end PostgreSQL 16 verification of Track F2:
 1. `DbM` `watchQuery` + write `runTxn` announcing to `lanes_announced`.
-2. Real on-loop `App.serve` + `Postgres.Database.store` with `offload_max := 0`
+2. Real on-loop `Site.serve` + `Postgres.Database.store` with `offload_max := 0`
    (zero offload threads for DB `.query`, `.watch`, and `.txn` routes), verifying `.ok`,
    `.aborted` (422), live SSE invalidation on `DbM` write, and Gate `504` `CancelRequest`. -/
 def onLoopRouterAndDbMLive : IO (List (String × Bool)) := do
@@ -459,7 +459,7 @@ def onLoopRouterAndDbMLive : IO (List (String × Bool)) := do
             && sp0 == [.key notes.table.name [.int 1]]
             && cs == [Change.ofRow notes.table [.int 1, .text "dbm-live"], Change.ofKey notes.table [.int 1]]
         | _, _, _ => false
-  -- 2. Real on-loop App.serve + Postgres.Database.store with offload_max := 0
+  -- 2. Real on-loop Site.serve + Postgres.Database.store with offload_max := 0
   let slowTable : Table := { name := "lanes_slow", key := 1, columns := [{ name := "id", ty := .int }] }
   let locker ← Oracle.Service.Wire.connect host port
   discard <| locker.sql s!"CREATE TABLE IF NOT EXISTS {slowTable.name} (id bigint PRIMARY KEY)"
@@ -501,7 +501,7 @@ def onLoopRouterAndDbMLive : IO (List (String × Bool)) := do
   let effRouter : Router (QueryM Schema String) (TxnM Schema String) := { endpoints := sub.mount }
   let liveOpts : Live.Options := { keys := [⟨0, Hmac.Key.of LanesTests.LiveServe.key⟩], recheck_ms := 600000 }
   let srv ← Http.serve
-    (App.serve effRouter (db.store Schema String [notes.table.name]) id
+    (Site.serve effRouter (db.store Schema String [notes.table.name]) id
       (opts := { live := liveOpts, announcements := some db.announcements }))
     { port := 0, cores := 1, offload_max := 0, gate := { requestTimeout_ms := 300 }, poll_ms := 20 }
   let p := srv.port
@@ -536,13 +536,13 @@ def onLoopRouterAndDbMLive : IO (List (String × Bool)) := do
     return [
       ("postgres dbm live: watchQuery captures snapshot/spans and runTxn announces RETURNING changes to lanes_announced",
         dbmLiveOk),
-      ("postgres App.serve: on-loop App.serve runs DbM .query/.txn/.watch with offload_max=0, preserves .aborted (422), and delivers live SSE invalidations",
+      ("postgres Site.serve: on-loop Site.serve runs DbM .query/.txn/.watch with offload_max=0, preserves .aborted (422), and delivers live SSE invalidations",
         rPut.status == 201
           && rGet.status == 200 && String.fromUTF8? rGet.body == some "on-loop-pg"
           && rAbort.status == 422 && String.fromUTF8? rAbort.body == some "aborted:domain-boom"
           && !liveTok.isEmpty
           && sseEvents.any (·.event == some "changed")),
-      (s!"postgres App.serve: Gate 504 timeout cancels a read waiting for a lock via CancelRequest (elapsed={slowElapsed}ms)",
+      (s!"postgres Site.serve: Gate 504 timeout cancels a read waiting for a lock via CancelRequest (elapsed={slowElapsed}ms)",
         (locked matches .rows _) && rSlow.status == 504 && slowElapsed < 3000
           && rAfterCancel.status == 200 && String.fromUTF8? rAfterCancel.body == some "updated-pg") ]
   catch e =>

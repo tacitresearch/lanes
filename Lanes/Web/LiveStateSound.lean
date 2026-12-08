@@ -12,7 +12,7 @@ public import Lanes.Web.LiveState
 
 namespace Lanes.Http.Live.StreamTable
 
-open Runner
+open Shell
 
 theorem undoUpsert_other (st : StreamTable) (u : UpsertUndo) (sent : List Nat) (c : Nat)
     (h : c ≠ u.c) : (st.undoUpsert u sent).active.get? c = st.active.get? c := by

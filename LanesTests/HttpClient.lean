@@ -702,7 +702,7 @@ def fetchAll (config : Client.Config) (ports : List UInt16) (patience_ms : Nat) 
     background do
       let call := (target tcpPort).keyed s!"call-{id}"
       let r ← Client.exchange call config
-      let status := r.map (·.status)
+      let status := r.toOption.map (·.status)
       if (← reported.modifyGet fun acc => let acc := acc.push (id, status); (acc.size, acc))
           == ports.length
       then all.resolve ()
@@ -845,38 +845,38 @@ def poolTest : Async (List (String × Bool)) := do
     client := { timeout_ms := 2000 } }
   let mut kaOk := true
   for _ in [0:5] do
-    match ← pool.exchangeExplained (target kaPort) with
+    match ← pool.exchange (target kaPort) with
     | .ok r => kaOk := kaOk && r.status == 200 && String.fromUTF8? r.body == some "ok"
     | .error _ => kaOk := false
   let reusedCount ← kaAccepts.get
-  let rClose1 ← pool.exchangeExplained (target closePort)
-  let rClose2 ← pool.exchangeExplained (target closePort)
+  let rClose1 ← pool.exchange (target closePort)
+  let rClose2 ← pool.exchange (target closePort)
   let closeCount ← closeAccepts.get
-  let get1 ← pool.exchangeExplained (target dropPort)
+  let get1 ← pool.exchange (target dropPort)
   Async.sleep 40
-  let get2 ← pool.exchangeExplained (target dropPort)
+  let get2 ← pool.exchange (target dropPort)
   Async.sleep 40
   let postCall : Client.Call := { host := "127.0.0.1", port := dropPort, request := { method := .post, path := [] } }
-  let post2 ← pool.exchangeExplained postCall
+  let post2 ← pool.exchange postCall
   let dropCount ← dropAccepts.get
   let idlePool ← Client.Pool.new {
     perHost := { max := 1, waiting_max := 4 }
     idle_ms := 40
     client := { timeout_ms := 2000 } }
-  let _ ← idlePool.exchangeExplained (target kaPort)
+  let _ ← idlePool.exchange (target kaPort)
   let beforeIdle ← kaAccepts.get
   Async.sleep 80
-  let postAfterIdle ← idlePool.exchangeExplained
+  let postAfterIdle ← idlePool.exchange
     { host := "127.0.0.1", port := kaPort, request := { method := .post, path := [] } }
   let afterIdle ← kaAccepts.get
   let fastPool ← Client.Pool.new { client := { timeout_ms := 150 } }
   let t0 ← IO.monoMsNow
-  let timedOut ← fastPool.exchangeExplained (target silentPort)
+  let timedOut ← fastPool.exchange (target silentPort)
   let elapsed := (← IO.monoMsNow) - t0
   pool.close
   idlePool.close
   fastPool.close
-  let afterClose ← pool.exchangeExplained (target kaPort)
+  let afterClose ← pool.exchange (target kaPort)
   kaSrv.close
   closeSrv.close
   dropSrv.close
@@ -887,11 +887,12 @@ def poolTest : Async (List (String × Bool)) := do
     (s!"http client pool: Connection: close discards connection and next call dials fresh (accepts={closeCount})",
       rClose1.isOk && rClose2.isOk && closeCount == 2),
     (s!"http client pool: stale closed socket redials once on GET and never silently retries POST (accepts={dropCount})",
-      get1.isOk && get2.isOk && !post2.isOk && dropCount == 2),
+      get1.isOk && get2.isOk && post2 matches .error .incomplete && dropCount == 2),
     (s!"http client pool: idle TTL expires before send so even POST gets a fresh connection ({beforeIdle} -> {afterIdle})",
       postAfterIdle.isOk && afterIdle == beforeIdle + 1),
     (s!"http client pool: per-call deadline aborts silent server ({elapsed} ms) and close refuses new calls",
-      !timedOut.isOk && 120 ≤ elapsed && elapsed < 1500 && !afterClose.isOk) ]
+      timedOut matches .error .timedOut && 120 ≤ elapsed && elapsed < 1500
+        && afterClose matches .error .poolClosed) ]
 
 inductive TestProxyMode where
   | tunnel (forwardPort : UInt16) (requiredAuth : Option String) (seenTargets : IO.Ref (List String))
@@ -1005,12 +1006,12 @@ def proxyTest : Async (List (String × Bool)) := do
       client := { timeout_ms := 5000, trust, proxy := some goodProxyCfg } }
     let mut pooledOk := true
     for _ in [0:5] do
-      match ← pool.exchangeExplained targetCall with
+      match ← pool.exchange targetCall with
       | .ok r => pooledOk := pooledOk && r.status == 200 && String.fromUTF8? r.body == some "proxied-ok"
       | .error _ => pooledOk := false
     let pooledConnects ← okProxyAccepts.get
     let seen ← seenTargets.get
-    let oneShot ← Client.exchangeExplained targetCall
+    let oneShot ← Client.exchange targetCall
       { timeout_ms := 5000, trust, proxy := some goodProxyCfg }
     let oneShotOk := match oneShot with
       | .ok r => r.status == 200 && String.fromUTF8? r.body == some "proxied-ok"
@@ -1019,42 +1020,38 @@ def proxyTest : Async (List (String × Bool)) := do
     let wrongHostCall : Client.Call := {
       host := "target.example", port := localSrv.port, scheme := .https, request := get [] }
     let wrongHostProxy : Client.Proxy := { host := "127.0.0.1", port := mismatchProxyPort }
-    let wrongHostOneShot ← Client.exchangeExplained wrongHostCall
+    let wrongHostOneShot ← Client.exchange wrongHostCall
       { timeout_ms := 5000, trust, proxy := some wrongHostProxy }
     let wrongHostPool ← Client.Pool.new {
       client := { timeout_ms := 5000, trust, proxy := some wrongHostProxy } }
-    let wrongHostPooled ← wrongHostPool.exchangeExplained wrongHostCall
+    let wrongHostPooled ← wrongHostPool.exchange wrongHostCall
     -- Missing credentials -> proxy replies 407 -> fail closed.
     let noAuthProxy : Client.Proxy := { host := "127.0.0.1", port := okProxyPort }
-    let rej407OneShot ← Client.exchangeExplained targetCall
+    let rej407OneShot ← Client.exchange targetCall
       { timeout_ms := 5000, trust, proxy := some noAuthProxy }
-    let rej407HasCode := match rej407OneShot with
-      | .error e => (e.splitOn "407").length > 1
-      | .ok _ => false
+    let rej407HasCode := rej407OneShot matches .error (.proxyRejected 407)
     let rej407Pool ← Client.Pool.new {
       client := { timeout_ms := 5000, trust, proxy := some noAuthProxy } }
-    let rej407Pooled ← rej407Pool.exchangeExplained targetCall
+    let rej407Pooled ← rej407Pool.exchange targetCall
     -- Proxy replies 502 -> fail closed.
     let badGwProxy : Client.Proxy := { host := "127.0.0.1", port := reject502Port }
-    let rej502OneShot ← Client.exchangeExplained targetCall
+    let rej502OneShot ← Client.exchange targetCall
       { timeout_ms := 5000, trust, proxy := some badGwProxy }
-    let rej502HasCode := match rej502OneShot with
-      | .error e => (e.splitOn "502").length > 1
-      | .ok _ => false
+    let rej502HasCode := rej502OneShot matches .error (.proxyRejected 502)
     let rej502Pool ← Client.Pool.new {
       client := { timeout_ms := 5000, trust, proxy := some badGwProxy } }
-    let rej502Pooled ← rej502Pool.exchangeExplained targetCall
+    let rej502Pooled ← rej502Pool.exchange targetCall
     let acceptsBeforeBypass ← reject502Accepts.get
     -- `noProxy` bypasses the 502 proxy and reaches `localSrv` directly over TLS.
     let bypassProxy : Client.Proxy := {
       host := "127.0.0.1", port := reject502Port, noProxy := ["localhost"] }
     let localCall : Client.Call := {
       host := "localhost", port := localSrv.port, scheme := .https, request := get [] }
-    let bypassOneShot ← Client.exchangeExplained localCall
+    let bypassOneShot ← Client.exchange localCall
       { timeout_ms := 5000, trust, proxy := some bypassProxy }
     let bypassPool ← Client.Pool.new {
       client := { timeout_ms := 5000, trust, proxy := some bypassProxy } }
-    let bypassPooled ← bypassPool.exchangeExplained localCall
+    let bypassPooled ← bypassPool.exchange localCall
     let acceptsAfterBypass ← reject502Accepts.get
     let bypassOk :=
       (match bypassOneShot with
@@ -1102,7 +1099,7 @@ def live : Async (List (String × Bool)) := do
   let mut events : List (Out ⊕ In) := []
   for (id, call) in calls do
     events := events ++ [.inr (.fetch id call), .inl (.call id call)]
-    let resp ← Client.exchange call { timeout_ms := 3000 }
+    let resp := (← Client.exchange call { timeout_ms := 3000 }).toOption
     let status := resp.map (·.status)
     statuses := statuses ++ [(id, status)]
     events := events ++ [.inr (.reply id resp), .inl (.done id status)]

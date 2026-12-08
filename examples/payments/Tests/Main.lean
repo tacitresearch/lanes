@@ -154,7 +154,7 @@ def parity : IO (List (String × Bool)) := do
   let mem ← Db.Memory.Database.new
   let .ok () ← mem.declareSchema ShopDb.schema
     | return [("payments: parity schema declared", false)]
-  let server ← (Http.serve (Http.App.serve (Web.router config settings) (mem.store ShopDb ShopError)
+  let server ← (Http.serve (Http.Site.serve (Web.router config settings) (mem.store ShopDb ShopError)
     cmdHandler.run) { port := 0, cores := 1 })
   let lb := Http.Loopback.ofSchema (Web.router config settings) cmdHandler.run ShopDb.empty
   let apart ← Lanes.Testing.parity lb server.port parityRequests
@@ -207,7 +207,7 @@ def flow (pg : Postgres.Client.Config) (stripe : Fake) :
     | return [("payments on postgres: the shop starts", false)]
   let port := first.running.port
   let askAt (port : UInt16) (r : Request) : Async (Nat × String) := do
-    let answer ← Client.exchange { host := "127.0.0.1", port, request := r } { timeout_ms := 5000 }
+    let answer := (← Client.exchange { host := "127.0.0.1", port, request := r } { timeout_ms := 5000 }).toOption
     return (Lanes.Testing.status answer, Lanes.Testing.text answer)
   let placeAt (port : UInt16) (key : String) (order amount : Nat) : Async (Nat × String) :=
     askAt port { method := .post, path := ["orders"]

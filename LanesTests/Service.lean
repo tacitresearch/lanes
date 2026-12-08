@@ -67,7 +67,7 @@ def counting : Lanes.Model.Rpc.Server Nat Unit Nat Empty where
   receive n _ := n + 1
   answer n _ _ := some n
 
-abbrev CounterApp := Service.App Nat CounterDb String Unit Nat Nat Nat Empty
+abbrev CounterApp := Service.Setup Nat CounterDb String Unit Nat Nat Nat Empty
 abbrev St := Service.State Nat CounterDb Nat Nat Nat
 
 instance : BEq St := instBEqOfDecidableEq

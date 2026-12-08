@@ -63,14 +63,14 @@ structure Seat (X S E Q A R : Type) [Tables S] where
   call : Option Nat
   left : Program S E Q A R
 
-def App.seat (app : App X S E Q A R D OE) (r : Running X S A) : Seat X S E Q A R :=
+def Setup.seat (app : Setup X S E Q A R D OE) (r : Running X S A) : Seat X S E Q A R :=
   ⟨r.start, r.call, app.left r⟩
 
 /-- A proof by tasks. `World` is of the database, the outside and the next call's number; `Task`
 of a task in flight, given those; `Apart` of each two tasks in flight; `Txn` of a transaction
 that may commit, now or late, given the database and the outside. The fields after them are what
 each step of the model must keep; a step of the outside keeps `Txn` of every transaction. -/
-structure Tasks (app : App X S E Q A R D OE) where
+structure Tasks (app : Setup X S E Q A R D OE) where
   World : S → D → Nat → Prop
   Task : S → D → Nat → Seat X S E Q A R → Prop
   Apart : Seat X S E Q A R → Seat X S E Q A R → Prop := fun _ _ => True
@@ -125,7 +125,7 @@ structure Tasks (app : App X S E Q A R D OE) where
 
 namespace Tasks
 
-variable {app : App X S E Q A R D OE} (p : Tasks app)
+variable {app : Setup X S E Q A R D OE} (p : Tasks app)
 
 /-- What the proof gives of a state of the model. -/
 structure Holds (s : State X S A R D) : Prop where
@@ -270,8 +270,8 @@ theorem Holds.stepTask (h : p.Holds s) {i : Nat} {r : Running X S A} {l : Label 
   have hr : r ∈ s.tasks := List.mem_of_getElem? hi
   have hT := h.task r hr
   have hfed := h.fed r hr
-  unfold App.seat at hT
-  unfold App.stepTask at hstep
+  unfold Setup.seat at hT
+  unfold Setup.stepTask at hstep
   split at hstep
   · next result heq =>
     rw [heq] at hT
@@ -279,7 +279,7 @@ theorem Holds.stepTask (h : p.Holds s) {i : Nat} {r : Running X S A} {l : Label 
     obtain ⟨-, rfl⟩ := hstep
     obtain ⟨hys, hpair⟩ := p.done h.world hT
     refine h.swap p hi rfl rfl rfl rfl (fun y hy => ⟨(hys y hy).1, fun z hz hz' => ?_⟩) hpair rfl rfl
-    exact (hys y hy).2 z hz (by simpa [App.seat, heq] using hz')
+    exact (hys y hy).2 z hz (by simpa [Setup.seat, heq] using hz')
   · next β q k heq =>
     rw [heq] at hT
     have hsaw : ∀ (saw : Seen S A) (o : Outcome E β), rest [saw] (app.left r) = k o →
@@ -292,12 +292,12 @@ theorem Holds.stepTask (h : p.Holds s) {i : Nat} {r : Running X S A} {l : Label 
       refine h.replace p hi htasks (by rw [hdb, hout, hcall]; exact h.world)
         (fun z hz => by rw [hdb, hout, hcall]; exact hz) ?_ (fun z _ hz => ?_)
         (Fed.append _ _ hfed hfed') (by rw [hlost, hdb, hout]; exact h.lost) htodo
-      · rw [hdb, hout, hcall]; simpa [App.seat, App.put, hleft] using hT'
-      · simpa [App.seat, App.put, hleft] using hA z (by simpa [App.seat, heq] using hz)
+      · rw [hdb, hout, hcall]; simpa [Setup.seat, Setup.put, hleft] using hT'
+      · simpa [Setup.seat, Setup.put, hleft] using hA z (by simpa [Setup.seat, heq] using hz)
     simp only [List.mem_cons, Prod.mk.injEq] at hstep
     rcases hstep with ⟨-, rfl⟩ | hstep
     · exact hsaw _ _ (by rw [heq]; rfl) (by rw [heq]; trivial) rfl rfl rfl rfl rfl rfl
-    · simp only [App.storeFaults, List.mem_append] at hstep
+    · simp only [Setup.storeFaults, List.mem_append] at hstep
       rcases hstep with hstep | hstep <;> split at hstep <;>
         simp only [List.mem_singleton, Prod.mk.injEq, List.not_mem_nil] at hstep
       · obtain ⟨-, rfl⟩ := hstep
@@ -318,8 +318,8 @@ theorem Holds.stepTask (h : p.Holds s) {i : Nat} {r : Running X S A} {l : Label 
       refine h.replace p hi htasks (by rw [hdb, hout, hcall]; exact h.world)
         (fun z hz => by rw [hdb, hout, hcall]; exact hz) ?_ (fun z _ hz => ?_)
         (Fed.append _ _ hfed hfed') ?_ htodo
-      · rw [hdb, hout, hcall]; simpa [App.seat, App.put, hleft] using hT'
-      · simpa [App.seat, App.put, hleft] using hA z (by simpa [App.seat, heq] using hz)
+      · rw [hdb, hout, hcall]; simpa [Setup.seat, Setup.put, hleft] using hT'
+      · simpa [Setup.seat, Setup.put, hleft] using hA z (by simpa [Setup.seat, heq] using hz)
       · intro r₀ hr₀ β' t k' hleft₀
         rw [hdb, hout]
         rcases hlost with hlost | hlost <;> rw [hlost] at hr₀
@@ -334,7 +334,7 @@ theorem Holds.stepTask (h : p.Holds s) {i : Nat} {r : Running X S A} {l : Label 
     rcases hstep with ⟨-, rfl⟩ | hstep
     · cases hrun : c.run (app.moment s) (ids s.nextId) 0 s.db with
       | error e =>
-        have hcommit : app.commit c s = s := by simp [App.commit, hrun]
+        have hcommit : app.commit c s = s := by simp [Setup.commit, hrun]
         rw [hcommit]
         exact hsaw _ (.aborted e) (fun _ h => by cases h) (by rw [heq]; simp [rest, said, hrun])
           (by rw [heq]; trivial) rfl rfl rfl rfl (.inl rfl) rfl
@@ -343,7 +343,7 @@ theorem Holds.stepTask (h : p.Holds s) {i : Nat} {r : Running X S A} {l : Label 
         have hcommit : app.commit c s =
             { s with db := db', nextId := s.nextId + Int64.ofNat used
                      commits := app.counted c s } := by
-          simp [App.commit, hrun]
+          simp [Setup.commit, hrun]
         rw [hcommit] at hfits ⊢
         have hleft : app.left { r with seen := r.seen ++ [.ran s.db (app.moment s) s.nextId] } = k (.ok a) :=
           (left_saw hfed).trans (by rw [heq]; simp [rest, said, hrun])
@@ -352,9 +352,9 @@ theorem Holds.stepTask (h : p.Holds s) {i : Nat} {r : Running X S A} {l : Label 
         refine h.replace p hi rfl hworld hstable ?_ (fun z hz hz' => ?_)
           (Fed.append _ _ hfed (by show Fed _ (app.left r); rw [heq]; trivial))
           (fun r₀ hr₀ _ t k' hl => hlate t (h.lost r₀ hr₀ t k' hl)) rfl
-        · simpa [App.seat, App.put, hleft] using hT'
-        · simpa [App.seat, App.put, hleft] using hA z hz (by simpa [App.seat, heq] using hz')
-    · simp only [App.storeFaults, List.mem_append] at hstep
+        · simpa [Setup.seat, Setup.put, hleft] using hT'
+        · simpa [Setup.seat, Setup.put, hleft] using hA z hz (by simpa [Setup.seat, heq] using hz')
+    · simp only [Setup.storeFaults, List.mem_append] at hstep
       rcases hstep with hstep | hstep <;> split at hstep <;>
         simp only [List.mem_singleton, Prod.mk.injEq, List.not_mem_nil] at hstep
       · obtain ⟨-, rfl⟩ := hstep
@@ -376,12 +376,12 @@ theorem Holds.stepTask (h : p.Holds s) {i : Nat} {r : Running X S A} {l : Label 
       refine h.replace p hi htasks (by rw [hdb, hout, hcall]; exact h.world)
         (fun z hz => by rw [hdb, hout, hcall]; exact hz) ?_ (fun z _ hz => ?_)
         (Fed.append _ _ hfed hfed') (by rw [hlost, hdb, hout]; exact h.lost) htodo
-      · rw [hdb, hout, hcall]; simpa [App.seat, App.put, hleft] using hT'
-      · simpa [App.seat, App.put, hleft] using hA z (by simpa [App.seat, heq] using hz)
+      · rw [hdb, hout, hcall]; simpa [Setup.seat, Setup.put, hleft] using hT'
+      · simpa [Setup.seat, Setup.put, hleft] using hA z (by simpa [Setup.seat, heq] using hz)
     simp only [List.mem_cons, Prod.mk.injEq] at hstep
     rcases hstep with ⟨-, rfl⟩ | hstep
     · exact hsaw _ _ (by rw [heq]; rfl) (by rw [heq]; trivial) rfl rfl rfl rfl rfl rfl
-    · simp only [App.storeFaults, List.mem_append] at hstep
+    · simp only [Setup.storeFaults, List.mem_append] at hstep
       rcases hstep with hstep | hstep <;> split at hstep <;>
         simp only [List.mem_singleton, Prod.mk.injEq, List.not_mem_nil] at hstep
       · obtain ⟨-, rfl⟩ := hstep
@@ -399,9 +399,9 @@ theorem Holds.stepTask (h : p.Holds s) {i : Nat} {r : Running X S A} {l : Label 
       have heq' : rest r.seen (app.task r.start) = .call request deadline_ms k := heq
       refine h.replace p hi rfl hworld hstable ?_ (fun z _ hz => ?_) hfed
         (fun r₀ hr₀ _ t k' hl => hlate t (h.lost r₀ hr₀ t k' hl)) rfl
-      · simpa [App.seat, App.left, heq'] using hT'
-      · have := hA z (by simpa [App.seat, heq, hcall] using hz)
-        simpa [App.seat, App.left, heq'] using this
+      · simpa [Setup.seat, Setup.left, heq'] using hT'
+      · have := hA z (by simpa [Setup.seat, heq, hcall] using hz)
+        simpa [Setup.seat, Setup.left, heq'] using this
     · next id hcall =>
       rw [hcall] at hT
       simp only [List.mem_append, List.mem_filterMap, Option.map_eq_some_iff, Prod.mk.injEq] at hstep
@@ -413,8 +413,8 @@ theorem Holds.stepTask (h : p.Holds s) {i : Nat} {r : Running X S A} {l : Label 
         refine h.replace p hi rfl hworld hstable ?_ (fun z _ hz => ?_)
           (Fed.append _ _ hfed (by show Fed _ (app.left r); rw [heq]; trivial))
           (fun r₀ hr₀ _ t k' hl => hlate t (h.lost r₀ hr₀ t k' hl)) rfl
-        · simpa [App.seat, App.put, hleft] using hT'
-        · simpa [App.seat, App.put, hleft] using hA z (by simpa [App.seat, heq, hcall] using hz)
+        · simpa [Setup.seat, Setup.put, hleft] using hT'
+        · simpa [Setup.seat, Setup.put, hleft] using hA z (by simpa [Setup.seat, heq, hcall] using hz)
       · split at hstep <;> simp only [List.mem_singleton, Prod.mk.injEq, List.not_mem_nil] at hstep
         obtain ⟨-, rfl⟩ := hstep
         have hleft : app.left { r with seen := r.seen ++ [.replied .unknown], call := none } =
@@ -423,16 +423,16 @@ theorem Holds.stepTask (h : p.Holds s) {i : Nat} {r : Running X S A} {l : Label 
         obtain ⟨hT', hA⟩ := p.unanswered h.world hT
         refine h.replace p hi rfl h.world (fun _ hz => hz) ?_ (fun z _ hz => ?_)
           (Fed.append _ _ hfed (by show Fed _ (app.left r); rw [heq]; trivial)) h.lost rfl
-        · simpa [App.seat, App.put, hleft] using hT'
-        · simpa [App.seat, App.put, hleft] using hA z (by simpa [App.seat, heq, hcall] using hz)
+        · simpa [Setup.seat, Setup.put, hleft] using hT'
+        · simpa [Setup.seat, Setup.put, hleft] using hA z (by simpa [Setup.seat, heq, hcall] using hz)
 
 variable [BEq X] [LawfulBEq X]
 
 theorem Holds.next (h : p.Holds s) {l : Label X A OE} (hstep : (l, s') ∈ app.next s)
     (hfits : p.fits s'.db = true) : p.Holds s' := by
-  simp only [App.next, List.mem_append] at hstep
+  simp only [Setup.next, List.mem_append] at hstep
   rcases hstep with ((((hstep | hstep) | hstep) | hstep) | hstep) | hstep
-  · simp only [App.startSteps, List.mem_append, List.mem_map, Prod.mk.injEq] at hstep
+  · simp only [Setup.startSteps, List.mem_append, List.mem_map, Prod.mk.injEq] at hstep
     rcases hstep with ⟨x, hx, -, rfl⟩ | hstep
     · have hx' : x ∈ app.todo := h.todo x (List.mem_eraseDups.mp hx)
       refine h.add p (xs := [x]) rfl h.world (fun _ hz => hz) (fun y hy => ?_)
@@ -445,15 +445,15 @@ theorem Holds.next (h : p.Holds s) {l : Label X A OE} (hstep : (l, s') ∈ app.n
         (List.pairwise_singleton ..) rfl (fun _ ht => ht) fun _ hy => hy
       obtain rfl := List.mem_singleton.mp hy
       exact p.begin h.world (.inr ⟨_, _, hx⟩)
-  · simp only [App.taskSteps, List.mem_flatMap] at hstep
+  · simp only [Setup.taskSteps, List.mem_flatMap] at hstep
     obtain ⟨⟨r, i⟩, hmem, hstep⟩ := hstep
     exact h.stepTask p (List.mem_zipIdx_iff_getElem?.mp hmem) hstep hfits
-  · unfold App.crashSteps at hstep
+  · unfold Setup.crashSteps at hstep
     split at hstep <;> simp only [List.mem_map, Prod.mk.injEq, List.not_mem_nil] at hstep
     obtain ⟨⟨r, i⟩, hmem, -, rfl⟩ := hstep
     exact h.swap p (xs := []) (List.mem_zipIdx_iff_getElem?.mp hmem) (by simp) rfl rfl rfl
       (fun _ hx => by cases hx) .nil rfl rfl
-  · simp only [App.lateSteps, List.mem_map] at hstep
+  · simp only [Setup.lateSteps, List.mem_map] at hstep
     obtain ⟨⟨r, i⟩, hmem, hstep⟩ := hstep
     have hr : r ∈ s.lost := List.mem_of_getElem? (List.mem_zipIdx_iff_getElem?.mp hmem)
     have hless : ∀ r₀ ∈ s.lost.eraseIdx i, r₀ ∈ s.lost := fun _ hr₀ =>
@@ -468,21 +468,21 @@ theorem Holds.next (h : p.Holds s) {l : Label X A OE} (hstep : (l, s') ∈ app.n
       | error e =>
         have hcommit : app.commit c { s with lost := s.lost.eraseIdx i } =
             { s with lost := s.lost.eraseIdx i } := by
-          simp only [App.commit]; rw [show app.moment { s with lost := s.lost.eraseIdx i } = app.moment s from rfl, hrun]
+          simp only [Setup.commit]; rw [show app.moment { s with lost := s.lost.eraseIdx i } = app.moment s from rfl, hrun]
         rw [hcommit]; exact hsame
       | ok res =>
         obtain ⟨a, db', used⟩ := res
         have hcommit : app.commit c { s with lost := s.lost.eraseIdx i } =
             { s with lost := s.lost.eraseIdx i, db := db', nextId := s.nextId + Int64.ofNat used
                      commits := app.counted c { s with lost := s.lost.eraseIdx i } } := by
-          simp only [App.commit]; rw [show app.moment { s with lost := s.lost.eraseIdx i } = app.moment s from rfl, hrun]
+          simp only [Setup.commit]; rw [show app.moment { s with lost := s.lost.eraseIdx i } = app.moment s from rfl, hrun]
         rw [hcommit] at hfits ⊢
         obtain ⟨hworld, hstable, hlate⟩ := p.commit htxn h.world hrun hfits
         exact { world := hworld, task := fun r₀ hr₀ => hstable _ (h.task r₀ hr₀), apart := h.apart,
                 fed := h.fed, todo := h.todo
                 lost := fun r₀ hr₀ _ t k' hl => hlate t (h.lost r₀ (hless r₀ hr₀) t k' hl) }
     all_goals obtain ⟨-, rfl⟩ := Prod.mk.inj hstep; exact hsame
-  · simp only [App.eventSteps, List.mem_filterMap] at hstep
+  · simp only [Setup.eventSteps, List.mem_filterMap] at hstep
     obtain ⟨⟨e, xs⟩, hmem, hstep⟩ := hstep
     split at hstep
     · obtain ⟨d', hevent, hstep⟩ := Option.map_eq_some_iff.mp hstep
@@ -490,7 +490,7 @@ theorem Holds.next (h : p.Holds s) {l : Label X A OE} (hstep : (l, s') ∈ app.n
       obtain ⟨hworld, hstable, hxs, hpair, hlate⟩ := p.event h.world hmem hevent
       exact h.add p rfl hworld hstable hxs hpair rfl hlate fun _ hy => hy
     · simp at hstep
-  · simp only [App.tickSteps, List.mem_map, Prod.mk.injEq] at hstep
+  · simp only [Setup.tickSteps, List.mem_map, Prod.mk.injEq] at hstep
     obtain ⟨_, -, -, rfl⟩ := hstep
     exact { h with }
 

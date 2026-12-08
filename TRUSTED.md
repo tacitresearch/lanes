@@ -217,19 +217,19 @@ Trusted of every C file (`native/`):
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 251 lines\
+`Lanes/Web/IO/Cores.lean`, 252 lines\
 `Lanes/Web/IO/Cores/LogRing.lean`, 98 lines\
 `Lanes/Web/IO/Cores/Offload.lean`, 170 lines\
-`Lanes/Web/IO/Cores/Types.lean`, 87 lines\
+`Lanes/Web/IO/Cores/Types.lean`, 89 lines\
 `Lanes/Web/IO/Cores/Acceptor.lean`, 116 lines\
 `Lanes/Web/IO/Cores/Loop.lean`, 762 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 130 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 70 lines\
 `native/loop.c`, 1220 lines
 
-- **Does:** `Http.serve` serves an `App` on threads, each on a CPU of its own with a loop over its
-  sockets, and one more that accepts: typed `Router`s (`Http.App.serve`), whose core does what
-  `Serving.step` decides, and pure request handlers (`Http.App.respond`). The C binds non-blocking TCP sockets, their readiness (epoll, kqueue, or
+- **Does:** `Http.serve` serves a `Site` on threads, each on a CPU of its own with a loop over its
+  sockets, and one more that accepts: typed `Router`s (`Http.Site.serve`), whose core does what
+  `Serving.step` decides, and pure request handlers (`Http.Site.respond`). The C binds non-blocking TCP sockets, their readiness (epoll, kqueue, or
   experimental wepoll/IOCP on Windows) and a wake pipe. The Lean does what `Acceptor.next`,
   `Acceptor.decide`, `Acceptor.offered`, `Acceptor.settle`, `Conn.step`, `Gate.Pending.admit`,
   `Gate.Pending.receive`, `Gate.Pending.expire`, `Gate.Pending.stop`, `Router.decide`, `Ops.front`,
@@ -254,14 +254,14 @@ Trusted of every C file (`native/`):
     through the core's pipe, whole (a write of 4 bytes, under `PIPE_BUF`), once. The acceptor
     and the cores are a run of `Acceptor.step`. At each wake, at most `tick_ms` apart, the
     acceptor accepts until none waits, the system gives none or it took `accepts_max`.
-  - *Prepare.* `App.Started.prepare` is applied to every request before
+  - *Prepare.* `Site.Started.prepare` is applied to every request before
     it has an id or reaches what serves the gate, a read included, so what it removes (a
     password, a cookie) never enters the system.
   - *Pulls answered on the core.* A pull of a response that streams is answered by
     `Cores.Served.pull` on the core's thread, under the id its request entered with, and does not
     enter the gate. For a router, `Serving.step` decides each pull, and work a stream's step needs off the
     core is sent off it and its pull answered with nothing until the work wakes the connection.
-    `App.respond`'s `pull` runs on the core's thread, so it must not wait: the application's
+    `Site.respond`'s `pull` runs on the core's thread, so it must not wait: the application's
     obligation, which `BaseIO` does not enforce.
   - *Offload.* Work in IO a core runs off its thread (`Core.offload`, and what serves the gate
     through `Cores.Place.offloadCancellable`) is a job in one queue of the
@@ -323,13 +323,13 @@ Trusted of every C file (`native/`):
 `Lanes/Db/IO/Counts.lean`, 44 lines\
 `Lanes/Db/IO/Backend.lean`, 64 lines\
 `Lanes/Runtime/IO/Runner.lean`, 223 lines\
-`Lanes/Db/IO/Prune.lean`, 107 lines\
+`Lanes/Db/IO/Prune.lean`, 76 lines\
 `Lanes/Runtime/IO/Socket.lean`, 36 lines\
 `Lanes/Web/IO/Router/Run.lean`, 62 lines\
-`Lanes/Web/IO/Router/Serve.lean`, 231 lines\
-`Lanes/Web/IO/App.lean`, 189 lines
+`Lanes/Web/IO/Router/Serve.lean`, 232 lines\
+`Lanes/Web/IO/App.lean`, 198 lines
 
-- **Trusted:** `Http.App.serve` performs what `Serving.step` returns and feeds it what each
+- **Trusted:** `Http.Site.serve` performs what `Serving.step` returns and feeds it what each
   effect gives back, on the core's thread, and only answers each ask: `.query`, `.watch`, and `.txn` on each
   core's `Db.Driver`, a live token minted inline, and the other offloaded operations
   (`OffloadOp.ext` effects) plus `.ext`-bearing streaming pulls via
@@ -354,7 +354,7 @@ Trusted of every C file (`native/`):
 
 ### Live routes served
 
-`Lanes/Web/IO/Live.lean`, 381 lines\
+`Lanes/Web/IO/Live.lean`, 382 lines\
 `Lanes/Web/IO/live.js`, run by the browser, which `lanes lint` does not count
 
 - **Does:** One dedicated machine thread steps the indexed live machine (`Db.Live.Indexed.step`)
@@ -410,7 +410,7 @@ Trusted of every C file (`native/`):
 
 ### The worker of a jobs table
 
-`Lanes/Web/IO/Jobs.lean`, 120 lines
+`Lanes/Web/IO/Jobs.lean`, 123 lines
 
 - **Does:** Performs the steps of a lease worker's programs (`Lanes/Db/Lease.lean`): a ticker
   starts a round when `Lease.next` allows one, and a task for each start `Lease.follow` gives.
@@ -442,7 +442,7 @@ Trusted of every C file (`native/`):
 
 ### The sign-in's IO
 
-`Lanes/Web/IO/SignIn.lean`, 150 lines
+`Lanes/Web/IO/SignIn.lean`, 151 lines
 
 - **Trusted:**
   - It prints no secrets (only a startup warning if a shared `key` is set without `claimUsed`).
@@ -486,7 +486,7 @@ Trusted of every C file (`native/`):
 
 ### The HTTP client adapter's handler
 
-`Lanes/Web/IO/Client.lean`, 445 lines
+`Lanes/Web/IO/Client.lean`, 436 lines
 
 - **Trusted:**
   - Over `https`, `Net.Transport` ends an answer only on the server's `close_notify`, never on
@@ -504,6 +504,9 @@ Trusted of every C file (`native/`):
     `Client` and `Client.Pool` connect TCP to the proxy, perform the bounded `CONNECT` handshake
     (`establishTunnel`), feed any trailing bytes into the TLS session, and verify SNI and the
     server certificate against the target host (`call.host`), never the proxy host.
+  - A call with no response gives as its `Client.Failure` the stage that failed (address,
+    connection, proxy, TLS, sending or reading), or `timedOut` once the deadline has passed;
+    `Client.Pool` gives `noConnection` for a connection it could not open, whatever the stage.
 - **Not tested:** A connection that never opens.
 
 ## Core and platform IO
@@ -523,7 +526,7 @@ Trusted of every C file (`native/`):
     to `Std.Async.DNS.getAddrInfo`, picking via `Net.Address.preferred`.
   - `Net.Transport` wraps a TCP socket with optional OpenSSL `Tls.Session`, checking
     `session.closed` (`close_notify`) on TLS EOF and failing on truncation.
-  - `Pool.Runner` tells `Pool.step` each checkout, opening, failure, hand-back, deadline and its
+  - `Pool.Shell` tells `Pool.step` each checkout, opening, failure, hand-back, deadline and its
     `close`, one at a time, and performs what it answers; it keeps no word of its own on whether
     the pool is closed. It numbers connections and clients from one counter (the premise of
     `Pool.never_again`), reports a connection opened only once it is, and its `close` joins
@@ -614,7 +617,7 @@ shared DNS `HostBook`, HA multi-host failover (`targetSessionAttrs`), out-of-ban
 
 `Lanes/Services/Postgres/IO/Core.lean`, 512 lines\
 `Lanes/Services/Postgres/IO/Database.lean`, 191 lines\
-`Lanes/Services/Postgres/IO/App.lean`, 47 lines
+`Lanes/Services/Postgres/IO/App.lean`, 49 lines
 
 `IO/Core.lean` is the one typed-store driver (`DbMCore`). It runs on HTTP core loops
 (`Typed.onCores`) and on the runner a `Database` starts at `Database.open` and stops at
@@ -695,18 +698,18 @@ the store `main` chooses.
 ### SQLite as a store
 
 `Lanes/Services/Sqlite/IO/Database.lean`, 439 lines\
-`Lanes/Services/Sqlite/IO/App.lean`, 33 lines
+`Lanes/Services/Sqlite/IO/App.lean`, 34 lines
 
 - **Does:** `Sqlite.Database`, the store an application's `main` gives a server for a `sqlite:`
   URL (`LanesTests/Sqlite/Store.lean` exercises it; what `lanes new` writes refuses it): its connections
-  managed by `Lanes.Pool.Runner` (bounded by `checkoutTimeout_ms`), each attempt on a free one off the
+  managed by `Lanes.Pool.Shell` (bounded by `checkoutTimeout_ms`), each attempt on a free one off the
   thread that asked, its start, its calls and its ids. An attempt runs on Lean's managed task
   pool; on a core's loop and on the database's runner an offload thread waits for each call, its
   backoffs included (`Store.Calls.offloaded`), at the `Moment` its caller gives.
 - **Trusted:**
   - A connection is given back in `try/finally` only once its attempt has ended, so no two attempts
     share one. A file's connection whose attempt threw or left a transaction open is returned as
-    not reusable so `Pool.Runner` closes it and opens a fresh one on demand.
+    not reusable so `Pool.Shell` closes it and opens a fresh one on demand.
   - On loops the core's driver is used by the core's thread alone. A call's job runs its
     attempts off the core's thread, tried again only as `Retry.next` says, and writes the outcome
     it reached to a reference of its own before the core is told. The core reads it only when
@@ -833,7 +836,7 @@ the store `main` chooses.
 
 `Lanes/Services/Postgres/EngineState.lean`, 208 lines\
 `Lanes/Services/Postgres/CoreState.lean`, 268 lines\
-`Lanes/Web/LiveState.lean`, 500 lines\
+`Lanes/Web/LiveState.lean`, 501 lines\
 `Lanes/Web/CoresTypes.lean`, 127 lines\
 `Lanes/Web/ServerConfig.lean`, 106 lines
 

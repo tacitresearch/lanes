@@ -1020,7 +1020,7 @@ def liveTests : IO (List (String × Bool)) := Lanes.block do
   let ann := mem.announcements
   let edgeHits ← IO.mkRef 0
   let server ← Http.serve
-    (App.serve appRouter store id
+    (Site.serve appRouter store id
       (opts := { live := { keys := [testKeys.current] }
                  announcements := some ann
                  runExt := runRouterExt edgeHits none }))
@@ -1052,7 +1052,7 @@ def liveTests : IO (List (String × Bool)) := Lanes.block do
     method := .get, path := ["static", "app.css"]
     headers := [("if-none-match", cssAsset.etag)] }
   server.stop
-  -- Regression test for #698: App.Started.prepare runs exactly once per request on core loops.
+  -- Regression test for #698: Site.Started.prepare runs exactly once per request on core loops.
   let prepServer ← Http.serve
     (.respond (fun r => Response.text s!"prep={(r.headers.filter (·.1 == "x-prep")).length}")
       (prepare := fun r => { r with headers := ("x-prep", "1") :: r.headers }))
@@ -1069,7 +1069,7 @@ def liveTests : IO (List (String × Bool)) := Lanes.block do
           claimUsed := fun _ _ => pure true
           secure := false, http := { timeout_ms := 5000 } }
         let oServer ← Http.serve
-          (App.serve appRouter store id
+          (Site.serve appRouter store id
             (opts := { live := { keys := [testKeys.current] }
                        announcements := some ann
                        runExt := runRouterExt edgeHits (some signIn) }))
@@ -1090,7 +1090,7 @@ def liveTests : IO (List (String × Bool)) := Lanes.block do
       allowHeaders := ["content-type", "authorization"] }
   }
   let corsServer ← Http.serve
-    (App.serve corsLiveRouter store id
+    (Site.serve corsLiveRouter store id
       (opts := { live := { keys := [testKeys.current] }
                  announcements := some ann
                  runExt := runRouterExt edgeHits none }))

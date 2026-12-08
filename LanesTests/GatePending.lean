@@ -15,6 +15,7 @@ shows as time, so it is measured, with a wide margin.
 namespace LanesTests.GatePending
 
 open Lanes Lanes.Http
+open Lanes.Runtime (ReqId)
 
 inductive Op where
   | arrive (id : ReqId) (ok : Bool)

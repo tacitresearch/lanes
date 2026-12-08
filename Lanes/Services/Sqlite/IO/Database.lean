@@ -17,9 +17,9 @@ SQLite as the store `main` chooses (`Db.Choice`): `Sqlite.Database`, on a file o
 database in memory (`:memory:`). It decides nothing: what is sent is
 `Lanes/Services/Sqlite/Store.lean`'s and `Lanes/Services/Sqlite/Attempt.lean`'s, whether to try
 again is `Retry.next`'s, which ids a call has is `Ids.Supply`'s, and connection pooling is the
-proved `Lanes.Pool.Runner` (`Lanes/Lib/Net/IO/Pool.lean`).
+proved `Lanes.Pool.Shell` (`Lanes/Lib/Net/IO/Pool.lean`).
 
-- **Pooling & Threads.** Connections are managed by `Lanes.Pool.Runner` with explicit `connections`,
+- **Pooling & Threads.** Connections are managed by `Lanes.Pool.Shell` with explicit `connections`,
   `waiting_max`, and bounded `checkoutTimeout_ms` (no unbounded channel waits, no waiting-counter
   leaks, and no deficit deadlocks when a poisoned connection is discarded). On tasks, blocking
   SQLite work runs on Lean's shared task pool (`IO.asTask`) rather than spawning a `.dedicated` OS
@@ -93,7 +93,7 @@ structure Database where
   cfg : Config
   migrations : List (String × String)
   counts : Option Counts
-  private pool : Lanes.Pool.Runner PooledSession
+  private pool : Lanes.Pool.Shell PooledSession
   private supply : IO.Ref Ids.Supply
   /-- Where `lanes_ids` begins, if it holds no row. -/
   private first : Nat
@@ -120,7 +120,7 @@ def connect (path : String) (cfg : Config) : IO Session := do
   return s
 
 /-- The database at `path`, or one in memory for `:memory:`, validating that it can be opened and
-configuring its `Lanes.Pool.Runner`. Throws on an empty path or when the file cannot be opened.
+configuring its `Lanes.Pool.Shell`. Throws on an empty path or when the file cannot be opened.
 `begin` is where a database in memory begins its ids, drawn at random unless given. -/
 def «open» (path : String) (migrations : List (String × String) := []) (counts : Option Counts := none)
     (cfg : Config := {}) (begin : Option (Fin Memory.begin_max) := none) : IO Database := do
@@ -141,7 +141,7 @@ def «open» (path : String) (migrations : List (String × String) := []) (count
     | .error _ => return none
   let isReusable (ps : PooledSession) : BaseIO Bool :=
     if isMem then pure true else ps.reusable.get
-  let pool ← Lanes.Pool.Runner.new policy openConn isReusable (fun _ => pure ())
+  let pool ← Lanes.Pool.Shell.new policy openConn isReusable (fun _ => pure ())
   let first ← if isMem then
       pure (1 + (← match begin with | some b => pure b | none => Memory.Database.drawBegin).val * Memory.block)
     else pure 1
@@ -159,7 +159,7 @@ def openMigrations (path : String) (migrations : List Migration) (before : Schem
 
 /-- Settle a session after `job` ran on it. A job that threw may leave a transaction open: roll it
 back and mark a file-backed connection non-reusable if rollback does not restore autocommit, so
-`Lanes.Pool.Runner` closes it and dials a fresh replacement automatically. A `:memory:` database
+`Lanes.Pool.Shell` closes it and dials a fresh replacement automatically. A `:memory:` database
 keeps its one connection. -/
 private def finishSession {α : Type} (db : Database) (ps : PooledSession)
     (result : Except IO.Error α) : BaseIO (Option α) := do

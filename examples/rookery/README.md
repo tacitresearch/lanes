@@ -5,7 +5,7 @@ post short messages, follow each other, read a timeline of the accounts they fol
 their own posts; bots post through a JSON API with a token, and may retry a post safely. Posts
 are rate-limited. It is Lanes's flagship application: a stateless web application
 (`lanes_data schema`, typed `DbM` queries and `SERIALIZABLE` transactions, `Router` with
-mounted browser and API sub-routers, on-loop `App.serve`).
+mounted browser and API sub-routers, on-loop `Site.serve`).
 
 ```bash
 cd examples/rookery
@@ -72,7 +72,7 @@ gated in `Proofs/Axioms.lean` with only the three standard Lean axioms:
 - `Tests/Web.lean`: pure `Http.Loopback` tests covering SSR, PRG `303` + `Flash` notices,
   HTMX fragments, live timeline tokens and expiry/idle checks, API Bearer auth, idempotency
   `seq`, keyset pagination, Argon2id rehash, CSRF, and `405`.
-- `Tests/Live.lean`: live HTTP tests on `App.serve` over Memory, SQLite (with `SIGKILL`
+- `Tests/Live.lean`: live HTTP tests on `Site.serve` over Memory, SQLite (with `SIGKILL`
   restart), and PostgreSQL 16 (including v0.1 `/_lanes/live` SSE invalidation, cross-session
   watch-token denial, `SIGKILL` restart persistence, Argon2id cost-change rehash, and 5-failure
   lockout + expiry).

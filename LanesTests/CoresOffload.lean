@@ -58,7 +58,7 @@ def serve (held : IO.Promise Unit) (started : IO.Ref Nat) (offload_max : Nat)
     (calls : Option (IO.Ref (List Q)) := none) (offloadThreads : Nat := 8)
     (gate : Option (IO.Promise Unit) := none) : IO Running := do
   let gate ← gate.getDM IO.Promise.new
-  Http.serve (App.serveBackend arriving (backend (← calls.getDM (IO.mkRef [])) (← IO.Promise.new))
+  Http.serve (Site.serveBackend arriving (backend (← calls.getDM (IO.mkRef [])) (← IO.Promise.new))
       { runExt := arrive held started gate })
     { port := 0, cores, offload_max, offloadThreads, tick_ms, gate := { requestTimeout_ms } }
 

@@ -19,11 +19,11 @@ namespace LanesTests.CoresTls
 open Lanes Lanes.Http Std Std.Async LanesTests.Live LanesTests.TlsServer LanesTests.CoresLive
 
 def serveTls (tls : TlsConfig) : IO Running := do
-  Http.serve (App.serveBackend router (LanesTests.CoresLive.backend (← IO.mkRef []) (← IO.Promise.new)))
+  Http.serve (Site.serveBackend router (LanesTests.CoresLive.backend (← IO.mkRef []) (← IO.Promise.new)))
       { port := 0, cores := 2, tls := some tls }
 
 /-- The answer of the store to `abort`, as `LanesTests.CoresLive.router` gives it. -/
-def unknown (answer : Except String Response) : Bool := says answer 504 "unknown\n"
+def unknown (answer : Except Client.Failure Response) : Bool := says answer 504 "unknown\n"
 
 /-- `n` requests for `abort` in one write, the last of which closes. -/
 def batch (n : Nat) : ByteArray :=

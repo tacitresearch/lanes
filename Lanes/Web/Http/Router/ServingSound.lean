@@ -13,6 +13,8 @@ or a request cancelled is held no more, late answers change nothing, and stoppin
 
 namespace Lanes.Http.Serving
 
+open Lanes.Runtime (ReqId)
+
 variable {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E : Type}
 
 /-- A pull changes nothing the core holds, and is answered once: by a reply, by the live machine,

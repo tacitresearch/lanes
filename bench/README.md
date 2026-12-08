@@ -20,8 +20,8 @@ through the workflow.
 - `std`: `Std.Http.Server` with its default configuration, which closes a connection after 100
   requests (`StdHello.lean`).
 - `std-unlimited`: `std` with no limit of requests per connection.
-- `lanes`: `Lanes.Http.App.respond` answering each request with `hello\n`, on one loop (`LanesHello.lean`).
-- `lanes-handler`: `Http.App.serve` on `Postgres.Database.store` with an empty
+- `lanes`: `Lanes.Http.Site.respond` answering each request with `hello\n`, on one loop (`LanesHello.lean`).
+- `lanes-handler`: `Http.Site.serve` on `Postgres.Database.store` with an empty
   `DbM` transaction (`LanesDb.lean`). It is the path of the database servers with nothing sent to
   PostgreSQL, on loops (`Http.serve`), `CORES` of them.
 - `lanes-par`: `lanes` on `CORES` loops.
@@ -29,7 +29,7 @@ through the workflow.
 The database servers answer each request with one transaction on PostgreSQL at `SERIALIZABLE`.
 `run.sh` runs them when they are named, and starts a PostgreSQL for them.
 
-- `lanes-db-read`: `Http.App.serve`, on loops (`CORES` of them), and one `DbM` `QueryM`
+- `lanes-db-read`: `Http.Site.serve`, on loops (`CORES` of them), and one `DbM` `QueryM`
   `get` of the connection's own row (`LanesDb.lean`).
 - `lanes-db-write`: a `DbM` `TxnM` `get` and `upsert` of the connection's own row.
 - `lanes-db-contend`: `lanes-db-write` with one row for every connection.
@@ -567,7 +567,7 @@ failed at 256, and p99 at 256. Run 46401527432, at commit 83ee55fc5, gave the sa
 
 2026-12-06, commit `19d92b2e98a1` (clean-slate v0.1 stack: unified `Loop` PostgreSQL `Postgres.Wire`,
 prepared statements with `BEGIN` pipelined on the first statement, `DbM`, and `Router` via
-`App.serve`), on a 2-vCPU KVM VM (`Intel(R) Xeon(R) CPU @ 2.30GHz`, Linux 6.18.65,
+`Site.serve`), on a 2-vCPU KVM VM (`Intel(R) Xeon(R) CPU @ 2.30GHz`, Linux 6.18.65,
 PostgreSQL 16.15, Go 1.24.3 with `pgxpool` v5.8.0, Lean `v4.37.0-rc1`). The server is pinned to
 CPU 0 (1 loop), while the load generator and PostgreSQL share CPU 1; `POOL=64`, 3 runs of 3 s
 after a 1 s warm-up, medians, zero errors, zero reconnects, zero rollbacks, and zero disturbed
@@ -606,7 +606,7 @@ Requests a second at 1 / 16 / 64 connections, and per-request costs at 64 connec
   zero conflicts.
 - **Single-core CPU floor:** On 1 core at 64 connections, `lanes-handler` (`Router.decide`
   + empty `DbM` txn dispatch) spends `176.8 µs/req` compared to `39.7 µs/req` for raw `lanes`
-  (`App.respond`), pointing directly to where future single-core `Router` / `DbM` dispatch
+  (`Site.respond`), pointing directly to where future single-core `Router` / `DbM` dispatch
   optimization pays off.
 
 ### v0.1 post-Wave-5 baseline & `SERIALIZABLE` contention (1 server CPU devbox)

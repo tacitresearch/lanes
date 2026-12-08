@@ -48,7 +48,7 @@ partial def evalPullStepIO {Ext : Type → Type} {S : Type}
     let r ← runExt op
     evalPullStepIO runExt (k r)
 
-def mintLiveToken (liveRunner : Option Live.Runner) (req : Request) (topic : String)
+def mintLiveToken (liveRunner : Option Live.Shell) (req : Request) (topic : String)
     (v : Db.Version) (spans : List Db.Span) : BaseIO LiveToken := do
   match liveRunner with
   | none =>
@@ -57,6 +57,6 @@ def mintLiveToken (liveRunner : Option Live.Runner) (req : Request) (topic : Str
     let now_s ← match ← Clock.wallMs.toBaseIO with
       | .ok ms => pure (ms / 1000)
       | .error _ => pure 0
-    return Live.Runner.mint runner.opts runner.keys now_s req topic v spans
+    return Live.Shell.mint runner.opts runner.keys now_s req topic v spans
 
 end Lanes.Http

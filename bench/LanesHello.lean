@@ -4,7 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
 
-/-! `Lanes.Http.serve` of `App.respond` answering each request with `hello\n`:
+/-! `Lanes.Http.serve` of `Site.respond` answering each request with `hello\n`:
 `benchLanes [port] [cores=N]`, on N loops (`ServerConfig.cores`), one by default. -/
 
 open Lanes Lanes.Http

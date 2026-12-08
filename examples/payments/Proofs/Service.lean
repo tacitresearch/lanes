@@ -31,7 +31,7 @@ def service {F R : Type} (config : Config)
     (events : Held → List (Event × List F) := fun _ => []) (faults : Service.Faults := {})
     (maxDeliveries : Nat := 1) (idleRounds : Bool := false)
     (tasks_max : Nat := todo.length + workers * (config.jobs.batch_max + 1)) :
-    Service.App (F ⊕ Lease.Of Charge) ShopDb ShopError (Lease.Call Charge) Stripe.Answer
+    Service.Setup (F ⊕ Lease.Of Charge) ShopDb ShopError (Lease.Call Charge) Stripe.Answer
       (R ⊕ Lease.Result Charge) Held Event :=
   Lease.beside charges front workers config.lease (onChargeFinished config)
     ShopDb.empty (stripe maxDeliveries) answers todo events faults idleRounds tasks_max

@@ -13,6 +13,8 @@ import Std.Data.TreeSet.Lemmas
 
 namespace Lanes.Http.Gate.Pending
 
+open Lanes.Runtime (ReqId)
+
 variable {α : Type}
 
 /-- The set holds the ids of the list, which has no repeats, and as many. -/

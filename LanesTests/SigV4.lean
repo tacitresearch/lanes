@@ -300,14 +300,15 @@ def outcomeTests : List (String × Bool) :=
     ("sigv4 outcome: a source that throws is a call whose source failed",
       source (.error threw) matches .error .sourceFailed),
     ("sigv4 outcome: the client's response is read as the answer",
-      Outcome.ofClient status (.ok (some { status := 204 })) == .answered 204),
-    ("sigv4 outcome: no response by the deadline is a call unanswered",
-      Outcome.ofClient status (.ok none) == .unanswered),
+      Outcome.ofClient status (.ok (.ok { status := 204 })) == .answered 204),
+    ("sigv4 outcome: no response is a call unanswered, with why",
+      Outcome.ofClient status (.ok (.error .timedOut)) == .unanswered .timedOut
+        && Outcome.ofClient status (.ok (.error (.tls "bad"))) == .unanswered (.tls "bad")),
     ("sigv4 outcome: a client that throws is a call whose client failed",
       Outcome.ofClient status (.error threw) == .clientFailed),
     ("sigv4 outcome: only an answered call has an answer",
       (Outcome.answered 7).answer? == some 7
-        && [Outcome.unsigned, .sourceFailed, .clientFailed, .unanswered].all
+        && [Outcome.unsigned, .sourceFailed, .clientFailed, .unanswered .timedOut].all
           (·.answer? == (none : Option Nat))) ]
 
 def tests : List (String × Bool) :=

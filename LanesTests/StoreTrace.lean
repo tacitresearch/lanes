@@ -30,7 +30,7 @@ abbrev St (S E Q A : Type) := Service.State (Call Q) S Unit (Outcome E A) Unit
 
 /-- Each call a task of one transaction, with a failed and an unanswered store call for each. -/
 def app (exec : Q → TxnM S E A) (start : S) (calls : List (Call Q)) :
-    Service.App (Call Q) S E Unit Unit (Outcome E A) Unit Empty :=
+    Service.Setup (Call Q) S E Unit Unit (Outcome E A) Unit Empty :=
   { Service.transactions (exec ·.request) start calls
       { storeFails := calls.length, storeUnknowns := calls.length } with keep := fun _ => false }
 
@@ -43,7 +43,7 @@ def same : Outcome E A → Outcome E A → Bool
 
 section
 
-variable (app : Service.App (Call Q) S E Unit Unit (Outcome E A) Unit Empty)
+variable (app : Service.Setup (Call Q) S E Unit Unit (Outcome E A) Unit Empty)
 
 /-- Whether a task may yet give the reply recorded for its call: it has not ended, no reply is
 recorded, or it ended as recorded. -/

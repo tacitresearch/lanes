@@ -8,7 +8,7 @@ open Lanes Lanes.Db Lanes.Http
 open scoped Lanes.Html
 
 abbrev Router :=
-  Http.Router (QueryM RookeryDb RookeryError) Cmd PasswordExt RookeryError
+  Http.DbRouter RookeryDb Cmd PasswordExt RookeryError
 
 abbrev Eff :=
   RouteProgram (QueryM RookeryDb RookeryError) Cmd PasswordExt RookeryError Http.Response
@@ -195,7 +195,7 @@ def browserActionEndpoint (policy : RoutePolicy) (name : String)
         | .error _ => return unavailable
 
 def browserSubRouter (config : Config) (s : Settings) :
-    SubRouter (QueryM RookeryDb RookeryError) Cmd BrowserUser PasswordExt RookeryError AppEnv :=
+    DbSubRouter RookeryDb Cmd BrowserUser PasswordExt RookeryError AppEnv :=
   let policy (auth : AuthMode := .required) (csrf : Bool := false) := browserPolicy s auth csrf
   { prefixSegs := []
     auth := browserAuth s
@@ -280,7 +280,7 @@ def apiMutationEndpoint (policy : RoutePolicy) (name : String)
       return onApiOutcome encodeActJson out
 
 def apiSubRouter (config : Config) (s : Settings) :
-    SubRouter (QueryM RookeryDb RookeryError) Cmd BotUser PasswordExt RookeryError AppEnv :=
+    DbSubRouter RookeryDb Cmd BotUser PasswordExt RookeryError AppEnv :=
   let apiPol := fun (auth : AuthMode) => RoutePolicy.api (auth := auth) (maxBodyBytes := some s.maxBody_bytes)
   { prefixSegs := ["api"]
     auth := apiAuthScheme s

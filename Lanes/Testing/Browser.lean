@@ -204,7 +204,8 @@ def Browser.once (b : Browser) (method : Method) (path : List String)
         else [("content-type", "application/x-www-form-urlencoded"), ("origin", b.origin)])
   let body := if method == .get then .empty else (encodeForm form).toUTF8
   let r ← try
-      Client.exchange { host := b.host, port := b.port, request := { method, path, query, headers, body } }
+      (·.toOption) <$> Client.exchange
+        { host := b.host, port := b.port, request := { method, path, query, headers, body } }
         { timeout_ms := b.timeout_ms }
     catch _ => pure none
   if let some r := r then b.record r

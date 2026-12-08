@@ -625,7 +625,7 @@ def psqlTests : IO (List (String × Bool)) := do
     (← recorded "lanes-scram-wrong") []
   let rs1 ← IO.mkRef ({} : Db.CallFlow.RetryState)
   let rs2 ← IO.mkRef ({} : Db.CallFlow.RetryState)
-  let mkJob (id : Http.ReqId) (rs : IO.Ref Db.CallFlow.RetryState) : Typed.DbMCore.Job :=
+  let mkJob (id : Runtime.ReqId) (rs : IO.Ref Db.CallFlow.RetryState) : Typed.DbMCore.Job :=
     { reqId := id, call := .counted "q"
       startStep := pure (.done .dropped (pure ()))
       onFinalFailure := fun _ => pure (), rstate := rs }

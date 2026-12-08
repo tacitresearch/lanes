@@ -55,7 +55,7 @@ theorem Uses.keeps {h : CmdHandler S E Cmd} {I : S → Prop} (hpres : CmdPreserv
   | .watch _ _, hu => fun o => Uses.keeps hpres (hu o)
   | .call .., hu => fun reply => Uses.keeps hpres (hu reply)
 
-variable (app : App X S E Q A R D OE)
+variable (app : Setup X S E Q A R D OE)
 
 /-- The database a step leaves is the one it found, or the one a transaction of a task in
 flight, or of one not answered, commits from it. -/
@@ -64,7 +64,7 @@ theorem stepTask_commits {s s' : State X S A R D} {i : Nat} {r : Running X S A} 
     s'.db = s.db ∨ ∃ (β : Type) (c : TxnM S E β) (k : Outcome E β → Program S E Q A R) (a : β)
       (used : Nat), app.left r = .txn c k ∧
         c.run (app.moment s) (ids s.nextId) 0 s.db = .ok (a, s'.db, used) := by
-  unfold App.stepTask at h
+  unfold Setup.stepTask at h
   split at h
   · simp only [List.mem_singleton, Prod.mk.injEq] at h
     obtain ⟨-, rfl⟩ := h; exact .inl rfl
@@ -76,10 +76,10 @@ theorem stepTask_commits {s s' : State X S A R D} {i : Nat} {r : Running X S A} 
     simp only [List.mem_cons, Prod.mk.injEq] at h
     rcases h with ⟨-, rfl⟩ | h
     · cases hrun : c.run (app.moment s) (ids s.nextId) 0 s.db with
-      | error e => exact .inl (by simp [App.commit, App.put, hrun])
+      | error e => exact .inl (by simp [Setup.commit, Setup.put, hrun])
       | ok res =>
         obtain ⟨a, db', used⟩ := res
-        exact .inr ⟨_, c, k, a, used, heq, by simp [App.commit, App.put, hrun]⟩
+        exact .inr ⟨_, c, k, a, used, heq, by simp [Setup.commit, Setup.put, hrun]⟩
     · exact .inl (storeFaults_db (lose := fun s => { s with lost := s.lost ++ [r] }) (fun _ => rfl) h)
   · simp only [List.mem_cons, Prod.mk.injEq] at h
     rcases h with ⟨-, rfl⟩ | h
@@ -100,22 +100,22 @@ theorem next_commits {s s' : State X S A R D} {l : Label X A OE} (h : (l, s') �
     s'.db = s.db ∨ ∃ (r : Running X S A) (β : Type) (c : TxnM S E β)
       (k : Outcome E β → Program S E Q A R) (a : β) (used : Nat) (moment : Moment) (firstId : Int64),
       app.left r = .txn c k ∧ c.run moment (ids firstId) 0 s.db = .ok (a, s'.db, used) := by
-  simp only [App.next, List.mem_append] at h
+  simp only [Setup.next, List.mem_append] at h
   rcases h with ((((h | h) | h) | h) | h) | h
-  · simp only [App.startSteps, List.mem_append, List.mem_map, Prod.mk.injEq] at h
+  · simp only [Setup.startSteps, List.mem_append, List.mem_map, Prod.mk.injEq] at h
     rcases h with ⟨_, -, -, rfl⟩ | h
     · exact .inl rfl
     · split at h <;> simp only [List.mem_map, Prod.mk.injEq, List.not_mem_nil] at h
       obtain ⟨_, -, -, rfl⟩ := h; exact .inl rfl
-  · simp only [App.taskSteps, List.mem_flatMap] at h
+  · simp only [Setup.taskSteps, List.mem_flatMap] at h
     obtain ⟨⟨r, i⟩, -, h⟩ := h
     rcases stepTask_commits app h with hdb | ⟨β, c, k, a, used, heq, hrun⟩
     · exact .inl hdb
     · exact .inr ⟨r, β, c, k, a, used, _, _, heq, hrun⟩
-  · unfold App.crashSteps at h
+  · unfold Setup.crashSteps at h
     split at h <;> simp only [List.mem_map, Prod.mk.injEq, List.not_mem_nil] at h
     obtain ⟨_, -, -, rfl⟩ := h; exact .inl rfl
-  · simp only [App.lateSteps, List.mem_map] at h
+  · simp only [Setup.lateSteps, List.mem_map] at h
     obtain ⟨⟨r, i⟩, -, h⟩ := h
     split at h
     · next c k heq =>
@@ -123,21 +123,21 @@ theorem next_commits {s s' : State X S A R D} {l : Label X A OE} (h : (l, s') �
       cases hrun : c.run (app.moment s) (ids s.nextId) 0 s.db with
       | error e =>
         refine .inl ?_
-        simp only [App.commit]
+        simp only [Setup.commit]
         rw [show app.moment { s with lost := s.lost.eraseIdx i } = app.moment s from rfl, hrun]
       | ok res =>
         obtain ⟨a, db', used⟩ := res
         refine .inr ⟨r, _, c, k, a, used, app.moment s, s.nextId, heq, ?_⟩
-        simp only [App.commit]
+        simp only [Setup.commit]
         rw [show app.moment { s with lost := s.lost.eraseIdx i } = app.moment s from rfl, hrun]
     all_goals obtain ⟨-, rfl⟩ := Prod.mk.inj h; exact .inl rfl
-  · simp only [App.eventSteps, List.mem_filterMap] at h
+  · simp only [Setup.eventSteps, List.mem_filterMap] at h
     obtain ⟨_, -, h⟩ := h
     split at h
     · obtain ⟨_, -, h⟩ := Option.map_eq_some_iff.mp h
       obtain ⟨-, rfl⟩ := Prod.mk.inj h; exact .inl rfl
     · simp at h
-  · simp only [App.tickSteps, List.mem_map, Prod.mk.injEq] at h
+  · simp only [Setup.tickSteps, List.mem_map, Prod.mk.injEq] at h
     obtain ⟨_, -, -, rfl⟩ := h; exact .inl rfl
 
 /-- **The service refines the store.** When every transaction of every task is a command of

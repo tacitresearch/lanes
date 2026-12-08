@@ -67,7 +67,7 @@ def Client.told {R : Type} (k : Client R) (event : String) : Client R :=
   else if event == "full" then { k with conn := none, unsent := k.token.isSome }
   else k
 
-/-- An instance's live machine, as `Live.Runner` runs it: what it heard of the store's
+/-- An instance's live machine, as `Live.Shell` runs it: what it heard of the store's
 announcements, and what waits for each stream's pull. -/
 structure Instance where
   machine : Live.State := {}
@@ -112,7 +112,7 @@ structure Faults where
 
 /-- An application with live routes as the model serves it. -/
 structure Served (X S : Type) [Tables S] (E Q A R D OE : Type) where
-  app : App X S E Q A R D OE
+  app : Setup X S E Q A R D OE
   /-- Each subscriber: the request it fetches, which no other task starts, and its instance. -/
   subs : List (X × Nat)
   instances : Nat := 1
@@ -168,7 +168,7 @@ namespace Served
 variable (lv : Served X S E Q A R D OE)
 
 /-- The application with its subscribers' fetches: one may start at any moment. -/
-def served : App X S E Q A R D OE :=
+def served : Setup X S E Q A R D OE :=
   { lv.app with recur := fun db now_ms inFlight => lv.app.recur db now_ms inFlight ++ lv.subs.map (·.1) }
 
 def sub? (x : X) : Option Nat :=
@@ -295,7 +295,7 @@ def watch (s : State X S A R D) (c : Nat) (k : Client R) : State X S A R D :=
   | none, some conn =>
     State.setClient (State.setInstance s i (·.feed lv.machine (.unwatch conn 0))) c ({ · with unsent := false })
   | some token, conn? =>
-    match Live.Runner.verifySubWatches lv.keys lv.now_s "" (max lv.opts.token_max Live.subToken_max)
+    match Live.Shell.verifySubWatches lv.keys lv.now_s "" (max lv.opts.token_max Live.subToken_max)
         [⟨0, token⟩] with
     | some [(id, w, _)] =>
       match conn? with
@@ -389,7 +389,7 @@ def fairness (lv : Served X S E Q A R D OE) : Fairness (State X S A R D) (Label 
 
 /-- What `x` answers when every query of its program reads `db` at version `n`: none for a
 program that writes or calls outside. -/
-def answerAt (app : App X S E Q A R D OE) (moment : Moment) (db : S) (n : Nat) :
+def answerAt (app : Setup X S E Q A R D OE) (moment : Moment) (db : S) (n : Nat) :
     Program S E Q A R → Option R
   | .done result => some result
   | .query q k => answerAt app moment db n (k (said q db moment 0))

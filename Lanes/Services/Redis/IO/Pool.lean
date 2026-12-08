@@ -8,7 +8,7 @@ public import Lanes.Services.Redis.IO.Client
 public import Lanes.Lib.Net.IO.Pool
 public import Lanes.Data.Rpc
 
-/-! # Redis connection pool (backed by `Lanes.Pool.Runner`) and RPC adapter -/
+/-! # Redis connection pool (backed by `Lanes.Pool.Shell`) and RPC adapter -/
 
 public section
 
@@ -18,7 +18,7 @@ open Std Std.Async
 
 structure Pool where
   cfg : Client.Config
-  runner : Lanes.Pool.Runner Session
+  runner : Lanes.Pool.Shell Session
 
 namespace Pool
 
@@ -27,7 +27,7 @@ def policy (p : Pool) : Lanes.Pool.Config := p.runner.policy
 def state (p : Pool) : IO.Ref Lanes.Pool.State := p.runner.state
 
 def new (cfg : Client.Config) (policy : Lanes.Pool.Config := {}) : BaseIO Pool := do
-  let runner ← Lanes.Pool.Runner.new policy (connect cfg)
+  let runner ← Lanes.Pool.Shell.new policy (connect cfg)
     (fun s => return (← s.conn.get).reusable) (fun s => s.close)
   return { cfg, runner }
 

@@ -94,7 +94,7 @@ def silent (Q A : Type) : Model.Rpc.Server Unit Q A Empty where
 
 /-- An application as the model runs it: the program of each start `X`, its database, and the
 outside it calls: with none named, an outside that answers nothing (`Closed`). -/
-structure App (X S : Type) [Tables S] (E Q A R D OE : Type) where
+structure Setup (X S : Type) [Tables S] (E Q A R D OE : Type) where
   task : X → Program S E Q A R
   /-- The tasks a finished task starts. -/
   follow : X → R → List X := fun _ _ => []
@@ -124,7 +124,7 @@ structure App (X S : Type) [Tables S] (E Q A R D OE : Type) where
   faults : Faults := {}
 
 /-- An application that calls nothing outside: its `outside` may be left out. -/
-abbrev Closed (X S : Type) [Tables S] (E R : Type) := App X S E Unit Unit R Unit Empty
+abbrev Closed (X S : Type) [Tables S] (E R : Type) := Setup X S E Unit Unit R Unit Empty
 
 /-- Each start a task of one transaction whose outcome is its result: a handler under the
 store's faults alone. -/
@@ -203,9 +203,9 @@ def wrote {eff : Effect} {S E α : Type} [Tables S] :
 
 variable {X S E Q A R D OE : Type} [Tables S] [BEq X]
 
-namespace App
+namespace Setup
 
-variable (app : App X S E Q A R D OE)
+variable (app : Setup X S E Q A R D OE)
 
 def init : State X S A R D where
   db := app.db
@@ -356,11 +356,11 @@ def next (s : State X S A R D) : List (Label X A OE × State X S A R D) :=
   app.startSteps s ++ app.taskSteps s ++ crashSteps s ++ app.lateSteps s ++ app.eventSteps s
     ++ app.tickSteps s
 
-end App
+end Setup
 
 /-- The service as the checkers take it (`Check.search`, `Check.live`, `Check.dstWithRole` with
 `Label.role`). -/
-def model (app : App X S E Q A R D OE) : Model (State X S A R D) (Label X A OE) where
+def model (app : Setup X S E Q A R D OE) : Model (State X S A R D) (Label X A OE) where
   init := [app.init]
   next := app.next
 
@@ -374,7 +374,7 @@ inductive Due (X : Type) where
 
 /-- Weak fairness of starts, of each task's steps and of the clock. The faults are not owed, and
 are finitely many (`Faults`). -/
-def fairness (app : App X S E Q A R D OE) : Fairness (State X S A R D) (Label X A OE) (Due X) where
+def fairness (app : Setup X S E Q A R D OE) : Fairness (State X S A R D) (Label X A OE) (Due X) where
   due s :=
     (app.startable s).map .start
       ++ (s.tasks.zipIdx.filter fun (r, i) => !(app.stepTask s i r).isEmpty).map (.run ·.1.start)
@@ -407,11 +407,11 @@ structure Routes (Q : Type → Type u) (Cmd : Type → Type v) (Ext : Type → T
   mint : String → Version → List Span → LiveToken := RouteProgram.defaultMint
 
 /-- The routes as a server with live keys serves `request` at `now_s`: a live query's token is
-the one the server mints (`Live.Runner.mint`). -/
+the one the server mints (`Live.Shell.mint`). -/
 def Routes.serving {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {S E OQ OA : Type}
     [Tables S] (rt : Routes Q Cmd Ext S E OQ OA) (opts : Live.Options) (keys : Auth.Keys)
     (now_s : Nat) (request : Request) : Routes Q Cmd Ext S E OQ OA :=
-  { rt with mint := Live.Runner.mint opts keys now_s request }
+  { rt with mint := Live.Shell.mint opts keys now_s request }
 
 /-- The model's answer to what a route program asks, as a step of a task's program. -/
 def Routes.answer {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {S E OQ OA R γ : Type}

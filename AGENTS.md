@@ -137,7 +137,7 @@ and types (`LanesReach/Graph.lean` has the spec). Theorems are not followed: a p
   `--json` the gate's findings as JSON, and `--fixture` runs the checks' own tests (and those of
   `twins`).
 - `names`: every dotted name a Markdown file writes in backquotes with a capital first
-  (`Http.App.serveBackend`) is a run of consecutive parts of a declaration's or a module's full name.
+  (`Http.Site.serveBackend`) is a run of consecutive parts of a declaration's or a module's full name.
   `lake exe lanesReach --names` reads the files outside the examples against the built modules of
   `Lanes/`, `LanesTests/` and `LanesCli/`; an example's gate reads the example's own files against
   the example and the test kit. A name of an example in a document outside it is written from the

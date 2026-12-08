@@ -108,7 +108,7 @@ def bucket (host : String) (port : UInt16) (run : Nat) : Bucket :=
     endpoint := { host, port, scheme := .http, addressing := .path } }
 
 /-- CreateBucket, which the client does not have. -/
-def createBucket (b : Bucket) : Async (Option Lanes.Http.Response) := do
+def createBucket (b : Bucket) : Async (Except Client.Failure Lanes.Http.Response) := do
   let hash := SigV4.payloadHash .empty
   let request : Request :=
     { method := .put, path := [b.name], headers := [("x-amz-content-sha256", hash)] }
@@ -133,8 +133,10 @@ def script : List Ask :=
 
 def exercise (b : Bucket) : Async (List (String × Bool) × List Json) := do
   let made ← createBucket b
-  let status := made.map fun (r : Lanes.Http.Response) => r.status
-  unless status == some 200 do
+  let status := match made with
+    | .ok r => s!"status {r.status}"
+    | .error why => toString why
+  unless status == "status 200" do
     return ([(s!"s3 on moto: the bucket is made, {status}", false)], [])
   let eventsRef ← IO.mkRef (#[] : Array TraceItem)
   let mut id := 0

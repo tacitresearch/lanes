@@ -9,7 +9,7 @@ public import Lanes.Web.IO.Router.Serve
 
 /-!
 Serving typed `Router` on per-core event loops (`Lanes/Web/IO/Cores.lean`):
-`App.serve` serves a router on a `Db.Store` (`App.serveBackend` on the store's per-core drivers),
+`Site.serve` serves a router on a `Db.Store` (`Site.serveBackend` on the store's per-core drivers),
 performing what `Serving.step` decides.
 -/
 

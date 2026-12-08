@@ -28,7 +28,7 @@ log-ins, and every post and follow names members. Every interleaving of the task
 run, with crashes, store calls failed or not answered that commit late or never, and moves of
 the clock. -/
 theorem valid_service {X R D OE : Type} [BEq X]
-    (app : Service.App X RookeryDb RookeryError Unit Unit R D OE) (config : Config)
+    (app : Service.Setup X RookeryDb RookeryError Unit Unit R D OE) (config : Config)
     (settings : Web.Settings) (ext : ∀ {β : Type}, Web.PasswordExt β → β)
     (hdb : Valid config app.db)
     (htask : ∀ x, ∃ observe request, app.task x = route config settings ext observe request) :
