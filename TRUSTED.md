@@ -321,6 +321,7 @@ Trusted of every C file (`native/`):
 
 `Lanes/Db/IO/Counts.lean`, 44 lines\
 `Lanes/Db/IO/Backend.lean`, 52 lines\
+`Lanes/Runtime/IO/Runner.lean`, 150 lines\
 `Lanes/Db/IO/Prune.lean`, 107 lines\
 `Lanes/Runtime/IO/Socket.lean`, 36 lines\
 `Lanes/Web/IO/Router/Run.lean`, 171 lines\
@@ -336,6 +337,14 @@ Trusted of every C file (`native/`):
   `Tally` to its references with `modify`, which Lean makes atomic: a store's driver on a core
   writes that core's own (`Counts.part`), offloaded callers write one together, and `read` adds
   them.
+- **Trusted:** a store's calls off the HTTP cores (`Db.Store.txn`, `Db.Store.query`,
+  `Db.Store.watch`) run on its database's `Runtime.Runner`: one thread whose loop runs each call
+  handed to it, its driver's hooks, and the readiness of the sockets its driver watches, so the
+  driver is used by that thread alone. A call handed to it after `Runner.stop` is answered
+  `unavailable`, and calls still queued at the stop are answered `unavailable` unrun. Work it
+  offloads runs on a thread of its own, at most `offload_max` at once, and its waiter is told on
+  the runner's thread, once, and not at all once cancelled. A process whose database is not
+  closed does not end, since Lean waits for the runner's thread.
 - **Trusted:** `App.start` starts each of an `App.Spec`'s workers on `App.Worker.program`, its
   prune tasks on one `Db.Pruner`, and its server on `App.Spec.handler`, and nothing else that
   writes; stopping the server stops them. So every transaction it commits is one of
@@ -389,8 +398,7 @@ Trusted of every C file (`native/`):
     result back; a thread that finds it taken waits, so each transaction runs atomically.
   - A store's beginning is drawn from 8 bytes of `IO.getRandomBytes`, below
     `Memory.begin_max`, and drawing fails the start if they cannot be read.
-  - A call's seed is 8 bytes of `IO.getRandomBytes`. A call whose bytes cannot be read is
-    answered unavailable before it is stepped, so it changes nothing and draws no number.
+  - A call runs at the `Moment` its caller gives.
   - A commit that changed something is numbered, and announced with its changes, in the same
     `modifyGet` as its call, so listeners hear commits in their order; a listener more than
     `heard_max` behind hears `lost`. A listener stopped is taken out of the list, which holds
@@ -582,7 +590,7 @@ shared DNS `HostBook`, HA multi-host failover (`targetSessionAttrs`), out-of-ban
 
 - **Trusted:**
   - Every connection runs on the non-blocking `Loop` transport (`Wire`): an HTTP core's, or
-    the one loop thread of a `Database`'s runner (`DbMCore.Runner.start`).
+    the one loop thread of a `Database`'s runner (`Runtime.Runner.start`).
   - A request has `timeout_ms` from its start; on timeout the driver fires a non-blocking
     out-of-band `CancelRequest` (`BackendKeyData`) and tells the connection `deadline`, so the
     request is answered `unknown`. Connecting and authenticating use `connectTimeout_ms`
@@ -608,7 +616,7 @@ shared DNS `HostBook`, HA multi-host failover (`targetSessionAttrs`), out-of-ban
 
 `IO/Core.lean` is the one typed-store driver (`DbMCore`). It runs on HTTP core loops
 (`Typed.onCores`) and on the runner a `Database` starts at `Database.open` and stops at
-`Database.close` (`DbMCore.Runner`). Each holds its own slice of the pool's `max` (`Typed.corePool`,
+`Database.close` (`Runtime.Runner`, with `DbMCore.hooks`). Each holds its own slice of the pool's `max` (`Typed.corePool`,
 `Typed.runnerPool`), and all share the HA multi-host `HostBook`. A job is a `DbM`/`SqlOp` transaction (1-RTT `DbM.both` pipelining) or a pure `Script`
 (`Lanes/Services/Postgres/Script.lean`): migrations, the schema check, the raw read-only query,
 `Database.exec`, and the live poller's read and prune. `IO/Database.lean` is `Postgres.Database`,
@@ -624,13 +632,13 @@ the store `main` chooses.
   - On HTTP core loops, the driver tells `Lanes.Pool.step` each checkout, opening, failure,
     checkin, expiry, and its close (`Pool.Event.close`) at core stop, and opens a connection only
     when `Lanes.Pool.step` says `connect`, so a loop's connections stay within its slice.
-  - A core's driver refuses to open (`Typed.onCores`) and a runner to start
-    (`DbMCore.Runner.start`) when `Typed.sliceProblem` names a problem.
+  - A core's driver refuses to open (`Typed.onCores`) and a database to open
+    (`Postgres.Database.open`) when `Typed.sliceProblem` names a problem.
   - The driver numbers connections and clients from one counter, so no number is used twice
     (the premise of `Pool.never_again`). A connection is reported opened only once it is.
   - A `Script` job sends each request on one connection and is given each reply in order; it
-    ends when the script does or the connection is lost. A runner's call runs at the caller's
-    `Moment` when `Runner.submit` is given one.
+    ends when the script does or the connection is lost. Every `DbM` call runs at the `Moment`
+    its caller gives (`DbMCore.driver`).
   - `BEGIN` goes with the first operation's statement (or `DbM.both` batch) as one request
     (`Request.beginThen` / `Request.batch`). After an error in a batch PostgreSQL skips every
     message up to the `Sync`, so a statement sent with a `BEGIN` that failed is not run.
@@ -690,9 +698,9 @@ the store `main` chooses.
 - **Does:** `Sqlite.Database`, the store an application's `main` gives a server for a `sqlite:`
   URL (`LanesTests/Sqlite/Store.lean` exercises it; what `lanes new` writes refuses it): its connections
   managed by `Lanes.Pool.Runner` (bounded by `checkoutTimeout_ms`), each attempt on a free one off the
-  thread that asked, its start, its calls and its ids. On tasks an attempt runs on Lean's managed task
-  pool; on loops an offload thread of the server waits for each call, its backoffs included
-  (`Cores.Place.offloadCancellable`).
+  thread that asked, its start, its calls and its ids. An attempt runs on Lean's managed task
+  pool; on a core's loop and on the database's runner an offload thread waits for each call, its
+  backoffs included (`Store.Calls.offloaded`), at the `Moment` its caller gives.
 - **Trusted:**
   - A connection is given back in `try/finally` only once its attempt has ended, so no two attempts
     share one. A file's connection whose attempt threw or left a transaction open is returned as

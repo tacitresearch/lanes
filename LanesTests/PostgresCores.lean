@@ -127,7 +127,7 @@ whose pool cannot give the runner and each core a connection refuses to start. -
 def refusals : IO (List (String × Bool)) := do
   let pool ← Pool.new nowhere { max := 3 }
   let db ← Database.open { pool, checkout_ms := 500 }
-  let noSourceRes ← (db.run "ids" givenTxn).block
+  let noSourceRes ← (PostgresLive.run db "ids" givenTxn).block
   db.close.block
   let noSource := match noSourceRes with
     | .failed why => why.describe.contains "Postgres.Typed.Source"
@@ -264,7 +264,7 @@ def live : IO (List (String × Bool)) := do
   let missing : Typed.Source := ⟨{ name := "lanes_no_such_ids" }⟩
   let noneTxn : TxnM PgStoreDb String (List Int64) := pure []
   let noneDb ← Database.open { pool := ← Pool.new cfg { max := 2 }, source := some missing }
-  let onTasks ← ((noneDb.store _ _).txn "none" noneTxn).block
+  let onTasks ← ((noneDb.store _ _).txn "none" (← Moment.read) noneTxn).block
   let server ← Http.serve (App.serve (givesRouter noneTxn) (noneDb.store PgStoreDb String) id)
     { port := 0, cores := 1, offload_max := 0 }
   let at_ := server.port

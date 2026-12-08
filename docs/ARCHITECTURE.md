@@ -138,8 +138,10 @@ A store is behind an interface.
 
 - An application declares its tables with `lanes_data schema` and writes pure `QueryM`/`TxnM`
   computations (`Lanes/Db/DbM.lean`) executed against a `Db.Store` (`Lanes/Db/Backend.lean`),
-  the one interface the memory, PostgreSQL and SQLite databases each make with `Database.store`.
-  Every call ends in a `Db.Outcome` (`Lanes/Db/Retry.lean`).
+  the one interface the memory, PostgreSQL and SQLite databases each make with `Database.store`:
+  a driver for each core's loop, and the same driver on the database's own thread
+  (`Lanes/Runtime/IO/Runner.lean`) for every caller off the cores. Every call runs at the
+  `Moment` its caller gives and ends in a `Db.Outcome` (`Lanes/Db/Retry.lean`).
 - `App.serve` serves an `Effect.Router` directly on per-core event loops
   (`Lanes/Web/IO/Router/Serve.lean`, `Lanes/Db/IO/Counts.lean`); `Db.Worker.start` runs a
   jobs table's lease worker on a store's transactions (`Lanes/Web/IO/Jobs.lean`).

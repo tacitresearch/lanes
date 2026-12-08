@@ -42,7 +42,7 @@ def sequential (seed calls : Nat) : IO (List Event × List String) := do
   let mut wrong : List String := []
   for id in [0:calls + 1] do
     let steps ← if id == calls then pure everything else g.call
-    let outcome ← ((dbStore.store _ _).txn "oracle" (stepsTxn steps)).block
+    let outcome ← ((dbStore.store _ _).txn "oracle" (← Moment.read) (stepsTxn steps)).block
     events := events ++ [.inl { id, request := steps }, .inr { id, outcome }]
     match (stepsTxn steps).run {} (fun i => Int64.ofNat i) 0 db, outcome with
     | .ok (outs, db', _), .ok outs' =>
@@ -62,7 +62,7 @@ def concurrent (seed rounds : Nat) : IO (List Event) := do
       let steps ← g.call
       events.modify (· ++ [.inl { id, request := steps }])
       IO.asTask do
-        let outcome ← ((dbStore.store _ _).txn "oracle" (stepsTxn steps)).block
+        let outcome ← ((dbStore.store _ _).txn "oracle" (← Moment.read) (stepsTxn steps)).block
         events.modify (· ++ [.inr { id, outcome }])
     for t in tasks do discard <| IO.wait t
   events.get

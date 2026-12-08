@@ -73,35 +73,32 @@ def tables : IO (List (String × Bool)) := do
   let store ← Memory.Database.new (begin := some at0)
   let .ok () ← store.declareSchema StoreSchema.schema
     | return [("memory store: schema declares cleanly on fresh store", false)]
-  let added ← ((store.store _ _).txn "add" addTxn).block
-  let read ← ((store.store _ _).query "read" readQuery).block
-  let aborted ← ((store.store _ _).txn "fail" failTxn).block
-  let afterAbort ← ((store.store _ _).query "read" readQuery).block
+  let added ← ((store.store _ _).txn "add" (← Moment.read) addTxn).block
+  let read ← ((store.store _ _).query "read" (← Moment.read) readQuery).block
+  let aborted ← ((store.store _ _).txn "fail" (← Moment.read) failTxn).block
+  let afterAbort ← ((store.store _ _).query "read" (← Moment.read) readQuery).block
+  let at12345 : Moment := { now_ms := 12345 }
+  let nowRead ← ((store.store _ _).query "now" at12345 (DbM.nowMs : QueryM StoreSchema String Int64)).block
+  let nowTxn ← ((store.store _ _).txn "now" at12345 (DbM.nowMs : TxnM StoreSchema String Int64)).block
   let wider := { counts.table with columns := counts.table.columns ++ [{ name := "extra", ty := .int }] }
   let rekeyed := { counts.table with key := 2 }
   let refusedWider ← store.declareSchema [wider]
   let refusedKey ← store.declareSchema [rekeyed]
   let refusedOne ← store.declareSchema [flags.table, wider]
-  let kept ← ((store.store _ _).query "read" readQuery).block
+  let kept ← ((store.store _ _).query "read" (← Moment.read) readQuery).block
   let flagsFresh ← store.declareSchema [flags.table]
   let indexed ← store.declareSchema
     [{ counts.table with indexes := [{ name := "by_value", columns := [1] }] }]
   let other ← Memory.Database.new (begin := some at0)
-  let strayed ← ((other.store _ _).txn "stray" addTxn).block
-  let reads ← IO.mkRef 0
-  let once : IO Moment := do
-    if (← reads.modifyGet fun n => (n, n + 1)) == 0 then throw (IO.userError "no clock")
-    Memory.Database.now
-  let blind ← Memory.Database.new (begin := some at0) (moment := once)
-  discard <| blind.declareSchema StoreSchema.schema
-  let unread ← ((blind.store _ _).txn "add" addTxn).block
-  let afterUnread ← ((blind.store _ _).query "read" readQuery).block
+  let strayed ← ((other.store _ _).txn "stray" (← Moment.read) addTxn).block
   let refused {α : Type} : Except (List String) α → Bool
     | .error problems => !problems.isEmpty
     | .ok _ => false
   return [
     ("memory store: runTxn commits, runQuery reads it, and abort rolls back",
       added == .ok 1 && read == .ok 1 && aborted == .aborted "no" && afterAbort == .ok 1),
+    ("memory store: a query and a transaction run at the moment their caller gives",
+      nowRead == .ok 12345 && nowTxn == .ok 12345),
     ("memory store: a table the store holds with another column or key is refused",
       refused refusedWider && refused refusedKey),
     ("memory store: a refused schema leaves the store unchanged",
@@ -109,16 +106,14 @@ def tables : IO (List (String × Bool)) := do
     ("memory store: a new table is accepted, and an existing table with extra indexes is accepted",
       (flagsFresh matches .ok ()) && (indexed matches .ok ())),
     ("memory store: an operation on an undeclared table fails cleanly",
-      strayed matches .failed _),
-    ("memory store: a call whose moment cannot be read fails unavailable and changes nothing",
-      (unread matches .failed _) && afterUnread == .ok 0) ]
+      strayed matches .failed _) ]
 
 def ids : IO (List (String × Bool)) := do
   let draw2 : TxnM StoreSchema String (List Int64) := do
     let a ← DbM.freshId
     let b ← DbM.freshId
     return [a, b]
-  let draw (db : Memory.Database) := ((db.store _ _).txn "ids" draw2).block
+  let draw (db : Memory.Database) : IO _ := do ((db.store _ _).txn "ids" (← Moment.read) draw2).block
   let first ← draw (← Memory.Database.new (begin := some at0))
   let late ← draw (← Memory.Database.new (begin := some ⟨Memory.begin_max - 1, by decide⟩))
   let drawn ← (List.range 4).mapM fun _ => do draw (← Memory.Database.new)
@@ -177,26 +172,19 @@ def tallyAndWatch : IO (List (String × Bool)) := do
   let store ← Memory.Database.new (begin := some at0) (counts := some countsRef)
   let .ok () ← store.declareSchema StoreSchema.schema
     | return [("memory store tally: schema declares", false)]
-  let rAdd ← ((store.store _ _ [counts.table.name]).txn "add" addTxn).block
-  let rFail ← ((store.store _ _ [counts.table.name]).txn "other" failTxn).block
-  let rRead ← ((store.store _ _).query "other" readQuery).block
-  let rWatch ← ((store.store _ _ [counts.table.name]).watch "other" readQuery).block
+  let rAdd ← ((store.store _ _ [counts.table.name]).txn "add" (← Moment.read) addTxn).block
+  let rFail ← ((store.store _ _ [counts.table.name]).txn "other" (← Moment.read) failTxn).block
+  let rRead ← ((store.store _ _).query "other" (← Moment.read) readQuery).block
+  let rWatch ← ((store.store _ _ [counts.table.name]).watch "other" (← Moment.read) readQuery).block
   let tAdd := (← countsRef.read).get "add"
   let tOther := (← countsRef.read).get "other"
-  -- Moment failure: called == 1, attempts == 0, unavailable == 1
-  let badCounts ← Counts.new
-  let badStore ← Memory.Database.new (begin := some at0)
-    (moment := throw (IO.userError "clock down")) (counts := some badCounts)
-  discard <| badStore.declareSchema StoreSchema.schema
-  let rBad ← ((badStore.store _ _).txn "add" addTxn).block
-  let tBad := (← badCounts.read).get "add"
   -- Typed DbM + Migration.ofOps + RawQuery
   let mig := Migration.ofOps "0001_rows" [.createTable mem_dbm_rows.table]
   let dbmCounts ← Counts.new
   let dbmStore ← Memory.Database.new (begin := some at0) (counts := some dbmCounts) (migrations := [mig])
-  let insRes ← ((dbmStore.store _ _ [mem_dbm_rows.table.name]).txn "ins"
+  let insRes ← ((dbmStore.store _ _ [mem_dbm_rows.table.name]).txn "ins" (← Moment.read)
     (MemDbmSchema.rowsRef.insert (E := String) { name := "k", value := 7 })).block
-  let getRes ← ((dbmStore.store _ _).query "get" (MemDbmSchema.rowsRef.get (E := String) "k")).block
+  let getRes ← ((dbmStore.store _ _).query "get" (← Moment.read) (MemDbmSchema.rowsRef.get (E := String) "k")).block
   let rawQ : RawQuery MemDbmSchema String (Option Int64) :=
     { tables := [mem_dbm_rows.table.name]
       sql := "SELECT value FROM mem_dbm_rows WHERE name = $1"
@@ -210,7 +198,7 @@ def tallyAndWatch : IO (List (String × Bool)) := do
   let liveStore := dbmStore.store MemDbmSchema String [mem_dbm_rows.table.name]
   let writer ← IO.asTask (prio := .dedicated) do
     for i in [1:301] do
-      discard <| (liveStore.txn "set" (MemDbmSchema.rowsRef.upsert (E := String)
+      discard <| (liveStore.txn "set" (← Moment.read) (MemDbmSchema.rowsRef.upsert (E := String)
         { name := "k", value := Int64.ofNat (i + 7) })).block
   let mut watchesAgree := true
   for _ in [0:300] do
@@ -226,8 +214,6 @@ def tallyAndWatch : IO (List (String × Bool)) := do
         && rRead == .ok 1 && (rWatch matches .ok (1, _, _))
         && tAdd.calls == 1 && tAdd.attempts == 1 && tAdd.committed == 1
         && tOther.calls == 3 && tOther.attempts == 3 && tOther.aborted == 1 && tOther.committed == 2),
-    ("memory store: Tally.attempted does not increment when reading moment fails before attempt",
-      (rBad matches .failed _) && tBad.calls == 1 && tBad.attempts == 0 && tBad.unavailable == 1),
     ("memory store: typed DbM runTxn/runQuery/runRawQuery with Migration.ofOps executes and records Tally.attempted",
       insRes == .ok true && getRes == .ok (some { name := "k", value := 7 })
         && rawRes == .ok (some 7)
@@ -258,7 +244,7 @@ private def pruner : IO (List (String × Bool)) := do
   let oldMs := Int64.ofNat (now - 10_000)
   let recentMs := Int64.ofNat (now + 60_000)
   -- Seed one old done job, one old pending job, one old key, and one recent key.
-  let seeded ← (store.txn "seed" (do
+  let seeded ← (store.txn "seed" (← Moment.read) (do
     PruneTestDb.jobsRef.insert_ {
       id := 1, key := "done-old", work := "\"a\"", status := Jobs.Status.done.code
       attempts := 1, due_ms := oldMs, lease := 0 }
@@ -276,7 +262,7 @@ private def pruner : IO (List (String × Bool)) := do
   -- Wait briefly for at least one prune pass, then stop promptly.
   let mut pruned := false
   for _ in [0:40] do
-    let snap ← (store.query "check" (do
+    let snap ← (store.query "check" (← Moment.read) (do
       let j1 ← PruneTestDb.jobsRef.get 1
       let j2 ← PruneTestDb.jobsRef.get 2
       let k1 ← PruneTestDb.keysRef.get "key-old"

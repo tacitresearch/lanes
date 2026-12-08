@@ -94,8 +94,10 @@ def withStore {S E : Type} [Db.Tables S]
   | .error why => fail [s!"not started: {why}"]
   | .ok (.memory, rest) =>
     let mem ← Db.Memory.Database.new (counts := some counts)
-    if let .error ps ← mem.declareSchema schema then return ← fail ps
-    body rest (mem.store S E liveTables) { listen := mem.listen } counts
+    try
+      if let .error ps ← mem.declareSchema schema then return ← fail ps
+      body rest (mem.store S E liveTables) { listen := mem.listen } counts
+    finally mem.close
   | .ok (.sqlite path, rest) =>
     match sqlite with
     | none => fail ["not started: this app does not link SQLite"]

@@ -26,7 +26,8 @@ function of it (`Memory.Held.txn`, `Memory.Held.declare`, `DbM`). It decides not
   (`Memory.Held.declare`), and refuses a program whose calls take more ids than a block.
 - `store` runs typed `DbM` programs directly via `SqlOp` + `decode` with lazy `freshId`, live
   change capture, and `Counts` tallies.
-- Its calls run by its driver on loops, or on offload threads, each core calling the same reference.
+- Its calls run by its driver on each core's loop and on its runner's thread, each calling the
+  same reference, at the moment the caller gives.
 - Its calls are numbered from a beginning drawn at random below `Memory.begin_max`, unless a test
   gives one.
 -/
@@ -56,7 +57,9 @@ and its counts. What it holds ends with its process. -/
 structure Database where
   private mk ::
   private held : IO.Ref Stored
-  private moment : IO Moment
+  /-- The thread of every call off the cores, and the counts it keeps. -/
+  private runner : Runtime.Runner
+  private runnerCounts : Option Counts
   /-- Where the calls of every program started on it are counted, if anywhere. -/
   counts : Option Counts
   /-- Given after each call that committed and changed something, so that a waiter whose own
@@ -72,27 +75,22 @@ structure Database where
 
 namespace Database
 
-/-- The moment of a call: the wall clock and 64 random bits. -/
-def now : IO Moment := do
-  return { now_ms := ← Clock.wallMs, seed := ← Random.randomUInt64 }
-
 /-- A beginning below `begin_max`, from 8 random bytes. -/
 def drawBegin : IO (Fin begin_max) := do
   let n ← Random.randomNat 8
   return ⟨n % begin_max, Nat.mod_lt _ (by decide)⟩
 
 /-- A store that holds the tables the migrations make, as their functions leave them
-(`Memory.Held.migrate`), its calls numbered from `begin`, drawn at random unless given, each at
-the moment `moment` gives. A call whose moment cannot be read is answered `unavailable` and is
-not stepped. -/
-def new (begin : Option (Fin begin_max) := none) (moment : IO Moment := now)
+(`Memory.Held.migrate`), its calls numbered from `begin`, drawn at random unless given. -/
+def new (begin : Option (Fin begin_max) := none)
     (counts : Option Counts := none) (migrations : List Migration := []) (heard_max : Nat := 1024)
     (listeners_max : Nat := 64) : IO Database := do
   let first ← match begin with
     | some b => pure b
     | none => drawBegin
   let held := Held.migrate migrations { state := { db := {}, next := first.val } }
-  return { held := ← IO.mkRef { held }, moment, counts, written := ← Hint.new, heard_max, listeners_max
+  let (runner, runnerCounts) ← Runtime.Runner.start {} (fun _ => counts.mapM (·.part)) fun _ => {}
+  return { held := ← IO.mkRef { held }, runner, runnerCounts, counts, written := ← Hint.new, heard_max, listeners_max
            listeners := ← IO.mkRef #[], nextListener := ← IO.mkRef 0 }
 
 /-- Open an in-memory database with typed `Migration`s, matching `Sqlite.Database.openMigrations`
@@ -100,7 +98,7 @@ and `Postgres.Database.openMigrations`. -/
 def openMigrations (migrations : List Migration) (counts : Option Counts := none)
     (begin : Option (Fin begin_max) := none) (heard_max : Nat := 1024)
     (listeners_max : Nat := 64) : IO Database :=
-  new begin now counts migrations heard_max listeners_max
+  new begin counts migrations heard_max listeners_max
 
 /-- Apply migrations (including typed `Migration.ofOps`) to an existing in-memory database. -/
 def migrate (db : Database) (ms : List Migration) : BaseIO Unit :=
@@ -127,41 +125,32 @@ private def finish {E α : Type} (counts : Option Counts) (kind : String) (attem
     c.count kind (Tally.ended outcome)
   return outcome
 
-private def runQuery (db : Database) {S E α : Type} [Tables S] (q : QueryM S E α) (kind : String)
-    (counts : Option Counts) : BaseIO (Outcome E α) := do
-  let attempt ← match ← db.moment.toBaseIO with
-    | .ok moment => do
-      let st ← db.held.get
-      pure (some (ended ((runDbMTracked false moment (fun _ => 0) q 0 st.held.state.db).map (·.1))))
-    | .error _ => pure none
-  finish counts kind attempt
+private def runQuery (db : Database) {S E α : Type} [Tables S] (moment : Moment) (q : QueryM S E α)
+    (kind : String) (counts : Option Counts) : BaseIO (Outcome E α) := do
+  let st ← db.held.get
+  finish counts kind (some (ended ((runDbMTracked false moment (fun _ => 0) q 0 st.held.state.db).map (·.1))))
 
 /-- One `modifyGet` runs the transaction, takes its ids and keeps what listeners will hear. -/
-private def runTxn (db : Database) {S E α : Type} [Tables S] (t : TxnM S E α) (kind : String)
-    (liveTables : List String) (counts : Option Counts) : BaseIO (Outcome E α) := do
+private def runTxn (db : Database) {S E α : Type} [Tables S] (moment : Moment) (t : TxnM S E α)
+    (kind : String) (liveTables : List String) (counts : Option Counts) : BaseIO (Outcome E α) := do
   let trackChanges := !liveTables.isEmpty || !(← db.listeners.get).isEmpty
-  let (attempt, announced) ← match ← db.moment.toBaseIO with
-    | .ok moment => db.held.modifyGet fun ⟨held, commits, heard, heardHead⟩ =>
-        let (attempt, cs, held) := held.txn trackChanges moment t
-        let filteredCs := announced liveTables cs
-        if filteredCs.isEmpty then ((some attempt, false), ⟨held, commits, heard, heardHead⟩)
-        else
-          let k := commits + 1
-          let (heard, heardHead) := pushHeard heard heardHead db.heard_max (k, filteredCs)
-          ((some attempt, true), ⟨held, k, heard, heardHead⟩)
-    | .error _ => pure (none, false)
-  let outcome ← finish counts kind attempt
+  let (attempt, announced) ← db.held.modifyGet fun ⟨held, commits, heard, heardHead⟩ =>
+    let (attempt, cs, held) := held.txn trackChanges moment t
+    let filteredCs := announced liveTables cs
+    if filteredCs.isEmpty then ((attempt, false), ⟨held, commits, heard, heardHead⟩)
+    else
+      let k := commits + 1
+      let (heard, heardHead) := pushHeard heard heardHead db.heard_max (k, filteredCs)
+      ((attempt, true), ⟨held, k, heard, heardHead⟩)
+  let outcome ← finish counts kind (some attempt)
   db.notifyIf announced
   return outcome
 
-private def watchQuery (db : Database) {S E α : Type} [Tables S] (q : QueryM S E α)
-    (liveTables : List String) (kind : String) : BaseIO (Outcome E (α × Version × List Span)) := do
-  let attempt ← match ← db.moment.toBaseIO with
-    | .ok moment => do
-      let st ← db.held.get
-      pure (some (watched q moment st.held.state.db st.commits))
-    | .error _ => pure none
-  finish db.counts kind attempt (liveChecked liveTables)
+private def watchQuery (db : Database) {S E α : Type} [Tables S] (moment : Moment) (q : QueryM S E α)
+    (liveTables : List String) (kind : String) (counts : Option Counts) :
+    BaseIO (Outcome E (α × Version × List Span)) := do
+  let st ← db.held.get
+  finish counts kind (some (watched q moment st.held.state.db st.commits)) (liveChecked liveTables)
 
 private def rawAttempt {S E α : Type} [FromRawDb S] (q : RawQuery S E α) (db : Db) : Attempt E α :=
   match FromRawDb.fromRaw? (Db := S) with
@@ -190,17 +179,19 @@ def watchRawQuery (db : Database) {S E α : Type} [FromRawDb S] (q : RawQuery S 
 
 /-- The store on `db`, of the tables `S`: a write to one of `liveTables` is announced. Call
 `db.declareSchema` before serving. -/
-def store (db : Database) (S E : Type) [Tables S] (liveTables : List String := []) : Store S E where
-  txn kind t := do db.runTxn t kind liveTables db.counts
-  query kind q := do db.runQuery q kind db.counts
-  watch kind q := do db.watchQuery q liveTables kind
-  onCores := some {
-    State := Option Counts
-    openCore := fun _ => db.counts.mapM (·.part)
-    driver := fun counts => {
-      query := fun _ _ q onDone => do onDone (← db.runQuery q "query" counts)
-      watchQuery := some fun _ _ q onDone => do onDone (← db.watchQuery q liveTables "watch")
-      txn := fun _ _ (kind, t) onDone => do onDone (← db.runTxn t kind liveTables counts) } }
+def store (db : Database) (S E : Type) [Tables S] (liveTables : List String := []) : Store S E :=
+  let driver (counts : Option Counts) :
+      EffectDriver (Kinded (QueryM S E)) (fun R => String × TxnM S E R) E := {
+    query := fun _ moment (kind, q) onDone => do onDone (← db.runQuery moment q kind counts)
+    watchQuery := some fun _ moment (kind, q) onDone => do
+      onDone (← db.watchQuery moment q liveTables kind counts)
+    txn := fun _ moment (kind, t) onDone => do onDone (← db.runTxn moment t kind liveTables counts) }
+  { backend := {
+      State := Option Counts
+      openCore := fun _ => db.counts.mapM (·.part)
+      driver := fun counts => (driver counts).map (fun q => ("query", q)) id }
+    runner := db.runner
+    onRunner := driver db.runnerCounts }
 
 /-- Listen from the commit after `cursor`: tell `hear` each commit kept since, or `lost` when some
 were let go. -/
@@ -257,9 +248,10 @@ def metrics (db : Database) : BaseIO (List Metrics.Family) :=
   | some c => c.metrics
   | none => pure []
 
-/-- Close all active live listeners cleanly, matching `Sqlite.Database.close` and
-`Postgres.Database.close`. -/
+/-- Stop its runner and close all active live listeners, matching `Sqlite.Database.close` and
+`Postgres.Database.close`; a process whose database is not closed does not end. -/
 def close (db : Database) : BaseIO Unit := do
+  db.runner.stop
   let ls ← db.listeners.modifyGet fun ls => (ls, #[])
   for (_, ch) in ls do discard ch.close.toBaseIO
 

@@ -645,7 +645,7 @@ def psqlTests : IO (List (String × Bool)) := do
   let rs1 ← IO.mkRef ({} : Db.CallFlow.RetryState)
   let rs2 ← IO.mkRef ({} : Db.CallFlow.RetryState)
   let mkJob (id : Http.ReqId) (rs : IO.Ref Db.CallFlow.RetryState) : Typed.DbMCore.Job :=
-    { reqId := id, kind := "q", writesLive := false
+    { reqId := id, call := .counted "q"
       startStep := pure (.done .dropped (pure ()))
       onFinalFailure := fun _ => pure (), rstate := rs }
   let j1 := mkJob 10 rs1
