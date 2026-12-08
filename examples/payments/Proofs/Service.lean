@@ -54,7 +54,7 @@ nothing outside — so it satisfies `IsCmd` / `IsRequest` without any extra prem
 theorem route_front {R : Type} (config : Config) (settings : Web.Settings)
     (observe : Http.Response → R) (request : Http.Request) :
     Service.Front (fun {_} t => IsCmd t) (route config settings observe request) :=
-  routes.task_front observe (fun _ => rfl) _
+  routes.task_front observe _
 
 /-- **An order is charged at most once.** In every state `Check.Service.model` reaches of the
 shop's charge workers beside any tasks that commit only the shop's router commands and call nothing

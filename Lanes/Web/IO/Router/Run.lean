@@ -6,9 +6,7 @@ module
 
 public import Lanes.Data.Declare
 public import Lanes.Lib.Environment
-public import Lanes.Web.Auth.Password
 public import Lanes.Web.Http.Router
-public import Lanes.Web.IO.Client
 public import Lanes.Web.IO.Live
 public import Lanes.Db.IO.Counts
 public import Lanes.Db.IO.Backend
@@ -26,12 +24,9 @@ universe u v
 
 /-- Runtime options for serving an `Router Q Cmd Ext E` on per-core event loops.
 DB `.query`, `.watch`, and `.txn` run directly on each core's `Cores.Driver` (zero
-offload hop); only `.hashPassword`, `.verifyPassword`, `.httpCall`, `.ext`, and `.ext`-bearing
-`StreamSource` pulls offload off the core thread. -/
+offload hop); only `.ext` and `.ext`-bearing `StreamSource` pulls offload off the core thread. -/
 structure ServeOptions (Ext : Type → Type := NoExt) where
   runExt : ∀ {β : Type}, Ext β → IO β := fun _ => throw (IO.userError "unhandled external effect")
-  password : Auth.Password := { cost := { ops := 3, mem_kib := 65536 } }
-  httpConfig : Client.Config := {}
   /-- Optional live subscription options (requires `announcements` to enable `/_lanes/live`). -/
   live : Live.Options := {}
   /-- Store commit announcements feeding `/_lanes/live` when `live.keys` is non-empty. -/
@@ -39,54 +34,9 @@ structure ServeOptions (Ext : Type → Type := NoExt) where
   /-- Additional metrics families reported on `/metrics`. -/
   metrics : BaseIO (List Metrics.Family) := pure []
 
-def defaultHttpCall (pool : Client.Pool) (req : OutboundHttpReq) :
-    IO (Except String OutboundHttpResp) := do
-  match Url.parse req.url with
-  | none => return .error s!"invalid url: {req.url}"
-  | some u =>
-    match u.scheme, u.authority with
-    | some s, some a =>
-      let origin := s ++ "://" ++ String.ofList a.chars
-      let trimmed := if u.path.startsWith "/" then (u.path.drop 1).toString else u.path
-      let segs := if trimmed.isEmpty then [] else trimmed.splitOn "/"
-      let query := match u.query with
-        | none => []
-        | some q => parseForm q
-      let httpReq : Request := {
-        method := req.method, path := segs, query, headers := req.headers, body := req.body
-      }
-      match Client.Call.at origin httpReq with
-      | none => return .error s!"unsupported url: {req.url}"
-      | some call =>
-        match ← (pool.exchange call).block with
-        | some resp => return .ok { status := resp.status, headers := resp.headers, body := resp.body }
-        | none => return .error "outbound http call failed"
-    | none, none | none, some _ | some _, none =>
-      return .error s!"relative url not allowed: {req.url}"
-
-def hashPasswordIO (cfg : Auth.Password) (pw : String) : IO String := do
-  let salt ← Random.randomBytes 16
-  if h : salt.size = 16 then
-    match cfg.hash salt h pw with
-    | some phc => return phc.encode
-    | none => throw (IO.userError "password hashing failed")
-  else throw (IO.userError "csprng returned unexpected salt length")
-
-def verifyPasswordIO (cfg : Auth.Password) (pw stored : String) : IO Bool := do
-  match Auth.Stored.read? stored with
-  | none => return false
-  | some st =>
-    match cfg.verify pw st with
-    | .ok | .rehash => return true
-    | .wrong => return false
-
 def execOffloadIO {Ext : Type → Type} {β : Type} (opts : ServeOptions Ext)
-    (httpPool : Client.Pool) (mint : String → Db.Version → List Db.Span → BaseIO LiveToken) :
+    (mint : String → Db.Version → List Db.Span → BaseIO LiveToken) :
     OffloadOp Ext β → IO β
-  | .hashPassword pw => hashPasswordIO opts.password pw
-  | .verifyPassword pw stored => verifyPasswordIO opts.password pw stored
-  | .randomBytes n => Random.randomBytes n.toUSize
-  | .httpCall outReq => defaultHttpCall httpPool outReq
   | .liveToken topic v spans => mint topic v spans
   | .ext op => opts.runExt op
 

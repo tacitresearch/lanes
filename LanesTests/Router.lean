@@ -601,7 +601,7 @@ where
     let (lbRl4, rlOther) := lbRl3.send rlReqOther
     let (_, rlRefilled) := (lbRl4.atTime 12_000).send rlReq1
 
-    -- 6. Router end-to-end: Argon2id + checkDb revocation + mounted SubRouters + AuthZ + RateLimit
+    -- 6. Router end-to-end: checkDb revocation + mounted SubRouters + AuthZ + RateLimit
     let effScenarioOk : Bool :=
       let usersDb : List (String × String × Bool) := []
       let sessionsDb : List (String × String × Bool) := []
@@ -611,7 +611,6 @@ where
       let rLogin : TypedRoute Unit Unit := .post (.seg "login")
       let rFiles : TypedRoute (Unit × List Slug) Unit := .catchAllGet (.seg "files")
       let rStream : TypedRoute Unit Unit := .get (.seg "stream")
-      let rOauth : TypedRoute Unit Unit := .get (.seg "oauth")
       let rSearch : TypedRoute Unit (Option Int64) :=
         (TypedRoute.get (.seg "search")).withQuery (QuerySpec.optInt64 "limit")
       let rAppProfile : TypedRoute Unit Unit := .get (.seg "profile")
@@ -635,8 +634,7 @@ where
             let raw := (ctx.request.text?.getD "").splitOn ":"
             let uname := raw.headD ""
             let pw := raw.getD 1 ""
-            let hashed ← RouteProgram.hashPw pw
-            let _ ← RouteProgram.randBytes 16
+            let hashed := s!"hashed:{pw}"
             let res ← RouteProgram.runTxn (fun (us, ss) =>
               .ok ((), ((uname, hashed, uname == "admin") :: us, ss), 1))
             match res with
@@ -651,8 +649,7 @@ where
             let found ← RouteProgram.runQuery (fun (us, _) => .ok (us.find? (·.1 == uname)))
             match found with
             | .ok (some (_, storedHash, _)) =>
-              let ok ← RouteProgram.verifyPw pw storedHash
-              if !ok then return Response.text "bad password\n" 401
+              if storedHash != s!"hashed:{pw}" then return Response.text "bad password\n" 401
               let tok := s!"tok-{uname}"
               let _ ← RouteProgram.runTxn (fun (us, ss) => .ok ((), (us, (tok, uname, false) :: ss), 1))
               return (Response.text "ok\n" 200).withHeader "set-cookie" s!"sid={uname}:{tok}"
@@ -661,11 +658,6 @@ where
             .done (Response.text ("/" ++ "/".intercalate (slugs.map (·.text))) 200),
           .effResult "stream" rStream (RoutePolicy.api) fun () () _ =>
             RouteProgram.streamResp 200 [("content-type", "text/plain")] ["hello ".toUTF8, "world".toUTF8],
-          .eff "oauth" rOauth (RoutePolicy.api) fun () () _ => do
-            let res ← RouteProgram.fetch { url := "https://idp.example/userinfo" }
-            match res with
-            | .ok r => return Response.text s!"idp:{r.status}" 200
-            | .error e => return Response.text e 502,
           .eff "search" rSearch (RoutePolicy.api) fun () lim _ =>
             .done (Response.text s!"lim={lim.map Path.printInt64 |>.getD "none"}" 200) ] }
       let appSub : SubRouter qFn _ (String × Bool) := {
@@ -726,10 +718,7 @@ where
         router := effRouter
         runQuery := fun _ db q => q db
         runCmd := fun _ _ db c => c db
-        db := initialDb
-        httpMock := fun req =>
-          if req.url == "https://idp.example/userinfo" then .ok { status := 200 }
-          else .error "unexpected url" }
+        db := initialDb }
       let (lb1, rSu1) := lb0.send { method := .post, path := ["signup"], body := "alice:pw1".toUTF8 }
       let (lb2, rSu2) := lb1.send { method := .post, path := ["signup"], body := "admin:pw2".toUTF8 }
       let (lb3, rLiAlice) := lb2.send { method := .post, path := ["login"], body := "alice:pw1".toUTF8 }
@@ -752,9 +741,8 @@ where
       let (lb12, rApi429) := lb11.send {
         method := .post, path := ["api", "items"]
         headers := [("authorization", "Bearer api-key"), ("accept", "application/json")] }
-      -- Stream, outbound HTTP, typed query 400, trailing slash 308, catchAll, 405 + Allow, mounted link
+      -- Stream, typed query 400, trailing slash 308, catchAll, 405 + Allow, mounted link
       let (_, rStr) := lb12.send { method := .get, path := ["stream"] }
-      let (_, rOau) := lb12.send { method := .get, path := ["oauth"] }
       let (_, rQOk) := lb12.send { method := .get, path := ["search"], query := [("limit", "25")] }
       let (_, rQBad) := lb12.send { method := .get, path := ["search"], query := [("limit", "abc")] }
       let (_, r308) := lb12.send { method := .get, path := ["stream", ""], query := [("x", "1")] }
@@ -771,7 +759,6 @@ where
         && rApiOk.status == 201 && rApiOk.header? "access-control-allow-origin" == some "https://client.example"
         && rApi429.status == 429 && rApi429.header? "content-type" == some "application/json"
         && rStr.status == 200 && bodyText rStr == "hello world"
-        && rOau.status == 200 && bodyText rOau == "idp:200"
         && rQOk.status == 200 && bodyText rQOk == "lim=25" && rQBad.status == 400
         && r308.status == 308 && r308.header? "location" == some "/stream?x=1"
         && rFile.status == 200 && bodyText rFile == "/assets/logo.png"

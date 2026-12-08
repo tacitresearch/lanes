@@ -333,8 +333,7 @@ Trusted of every C file (`native/`):
 - **Trusted:** `Http.App.serve` performs what `Serving.step` returns and feeds it what each
   effect gives back, on the core's thread, and only answers each ask: `.query`, `.watch`, and `.txn` on each
   core's `Db.Driver`, a live token minted inline, and the other offloaded operations
-  (`OffloadOp`: password hashing/verification, large CSPRNG reads, pooled `Http.Client.Pool`
-  outbound calls, and `Ext` effects) plus `.ext`-bearing streaming pulls via
+  (`OffloadOp.ext` effects) plus `.ext`-bearing streaming pulls via
   `Cores.Place.offloadCancellable`. `Db.Counts` applies
   `Tally` to its references with `modify`, which Lean makes atomic: a store's driver on a core
   writes that core's own (`Counts.part`), offloaded callers write one together, and `read` adds

@@ -56,7 +56,7 @@ A request to a web application takes this path on per-core loops, as in what `la
 4. Each ask of the program is an effect of `Serving.step`, which the core's shell performs
    (`Lanes/Web/IO/Router/Serve.lean`): a query, live query or transaction runs on the core's
    `Db.Driver` under the request's id, at the `Moment` the core reads (wall clock and seed);
-   password hashing, outbound HTTP, large random reads, and `Ext` effects run off the core
+   `Ext` effects run off the core
    (`Cores.Place.offloadCancellable`). `Http.Loopback` and `Check.Service` fold the same program
    (`Db.Program.Of.fold`).
 5. The store draws fresh row ids lazily via `DbM.freshId` from sequence blocks (memoized per

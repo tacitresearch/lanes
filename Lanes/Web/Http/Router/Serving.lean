@@ -128,14 +128,11 @@ inductive Effect (Q : Type → Type u) (Cmd : Type → Type v) (Ext : Type → T
 
 variable {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E : Type}
 
-/-- Whether `ask` runs off the core: what costs time or blocks; a live token and a few random
-bytes are made on it. -/
+/-- Whether `ask` runs off the core: what costs time or blocks; a live token is made on it. -/
 def offCore {γ : Type} : Ask Q Cmd Ext E γ → Bool
   | .query _ | .txn _ | .watch _ => false
   | .call request _ => nomatch request
   | .offload (.liveToken ..) => false
-  | .offload (.randomBytes n) => 4096 < n
-  | .offload (.hashPassword _) | .offload (.verifyPassword ..) | .offload (.httpCall _)
   | .offload (.ext _) => true
 
 /-- What a program that ended with `result` leaves: its answer, and the stream it opens. -/
