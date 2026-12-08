@@ -15,15 +15,29 @@ namespace LanesTests.Standalone
 
 open Lanes Lanes.Db Lanes.Db.Jobs
 
-abbrev JobsDb (name : String) := OneTable (JobRow.tableCodec name)
+structure JobsDb (_name : String) where
+  jobs : TableMap Int64 JobRow := ∅
+  deriving DecidableEq, Repr, Hashable
 
-def jobsRef (name : String) : TableRef (JobsDb name) Int64 JobRow :=
-  OneTable.ref (JobRow.tableCodec name)
+instance {name : String} : EmptyCollection (JobsDb name) := ⟨⟨∅⟩⟩
+instance {name : String} : Inhabited (JobsDb name) := ⟨⟨∅⟩⟩
+instance {name : String} : Tables (JobsDb name) :=
+  ⟨fun db raw => (JobRow.tableCodec name).Represents db.jobs raw⟩
+
+def jobsRef (name : String) : TableRef (JobsDb name) Int64 JobRow where
+  codec := JobRow.tableCodec name
+  getMap db := db.jobs
+  setMap _ m := { jobs := m }
+  get_set _ _ := rfl
+  set_get _ := rfl
+  set_set _ _ _ := rfl
+  rep_get _ _ h := h
+  rep_set _ _ _ _ _ hm _ _ := hm
 
 theorem jobs_keyIndexed (name : String) : Queue.KeyIndexed (jobsRef name) := by
   intro m v
-  simp only [TableRef.clashes, Table.clashes, jobsRef, OneTable.ref, JobRow.tableCodec,
-    JobRow.tableOf, JobRow.table, byKey, byDue, List.any_map, Table.keyOf, JobRow.toRow, Index.project,
+  simp only [TableRef.clashes, Table.clashes, jobsRef, JobRow.tableCodec,
+    JobRow.table, byKey, byDue, List.any_map, Table.keyOf, JobRow.toRow, Index.project,
     List.any_cons, List.any_nil, Bool.true_and, Bool.false_and, Bool.or_false]
   congr 1; funext kv
   rw [Bool.eq_iff_iff]

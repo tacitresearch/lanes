@@ -43,7 +43,7 @@ private theorem replace_orders_wp {db : ShopDb} {o : Order} {m : Moment}
   rw [TableRef.wp_replace, ShopDb.ordersRef_getMap, ShopDb.ordersRef_setMap]
   have hclash : ShopDb.ordersRef.clashes db.orders o = false :=
     TableRef.clashes_eq_false_of_no_unique (t := ShopDb.ordersRef) (by decide) _ _
-  have hkey : ShopDb.ordersRef.codec.key.keyOf o = o.id := rfl
+  have hkey : ShopDb.ordersRef.codec.keyOf o = o.id := rfl
   rw [hclash, hkey]
   simp only [Bool.false_eq_true, ↓reduceIte]
   apply hP
@@ -74,7 +74,7 @@ private theorem replace_charges_wp {db : ShopDb} {id : Int64} {r' : JobRow} {m :
   rw [TableRef.wp_replace, ShopDb.chargesRef_getMap, ShopDb.chargesRef_setMap]
   split
   · exact hP false db _root_.id _root_.id (fun _ _ _ h => h)
-  · have hkeyCh : ShopDb.chargesRef.codec.key.keyOf r' = id := hkey
+  · have hkeyCh : ShopDb.chargesRef.codec.keyOf r' = id := hkey
     rw [hkeyCh]
     apply hP
     · intro hK k r hget
@@ -355,7 +355,7 @@ private theorem addOrder_preserves_all (now_ms order amount : Int64) (m : Moment
       simp [TableMap.contains, hget]
     have hclash : ShopDb.ordersRef.clashes db.orders { id := order, amount, status := .placed, stripeChargeId := none } = false :=
       TableRef.clashes_eq_false_of_no_unique (t := ShopDb.ordersRef) (by decide) _ _
-    have hkey : ShopDb.ordersRef.codec.key.keyOf { id := order, amount, status := .placed, stripeChargeId := none } = order := rfl
+    have hkey : ShopDb.ordersRef.codec.keyOf { id := order, amount, status := .placed, stripeChargeId := none } = order := rfl
     rw [hclash, hkey]
     simp only [Bool.false_eq_true, ↓reduceIte, TableMap.insert, hnotcon]
     rw [DbM.bind_eq, DbM.wp_bind]
@@ -368,7 +368,7 @@ private theorem addOrder_preserves_all (now_ms order amount : Int64) (m : Moment
           due_ms := now_ms, status := .pending, attempts := 0, lease := 0, every_ms := 0
           created_at_ms := now_ms }
       let rNew : JobRow := charges.encodeJobRow jNew
-      have hkeyCh : ShopDb.chargesRef.codec.key.keyOf rNew = order := rfl
+      have hkeyCh : ShopDb.chargesRef.codec.keyOf rNew = order := rfl
       split
       · simp only [Bool.false_eq_true, ↓reduceIte]
         rw [DbM.bind_eq, DbM.wp_bind, TableRef.wp_scanWhere]

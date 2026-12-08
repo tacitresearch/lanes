@@ -74,8 +74,6 @@ lanes_data schema RookeryDb where
   failures : String => Auth.Rows.AttemptsRow := (Auth.Rows.Failures.tableCodec {})
   sessions : Int64 => Auth.Rows.SessionRow := (Auth.Rows.Sessions.tableCodec {})
 
-deriving instance Hashable for RookeryDb
-
 def postgresMigrations : List (String × String) :=
   [("0001_rookery.sql", RookeryDb.postgresDdl (sequences := [("lanes_ids", 1024)]))]
 

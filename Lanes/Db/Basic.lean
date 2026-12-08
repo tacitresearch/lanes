@@ -73,6 +73,8 @@ structure Table where
   indexes : List Index := []
   /-- Whether writes to this table should be announced for live queries. -/
   live : Bool := false
+  /-- Whether this table is `UNLOGGED` in PostgreSQL (cleared on database crash). -/
+  unlogged : Bool := false
   deriving DecidableEq, Repr, Hashable
 
 /-- The tables of a database. -/

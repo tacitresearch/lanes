@@ -97,36 +97,41 @@ structure IdRow where
   next : Int64
   deriving DecidableEq, Repr
 
-private def idsOf : TableOf IdRow where
+@[no_expose] def idsCodec : TableCodec Int64 IdRow where
   table := idsTable
   toRow r := [.int r.id, .int r.next]
   ofRow
     | [.int id, .int next] => some { id, next }
     | _ => none
   ofRow_toRow _ := rfl
-
-private def idsKey : KeyOf idsOf Int64 where
-  encode i := [.int i]
-  decode
-    | [.int i] => some i
-    | _ => none
-  keyOf r := r.id
-  decode_encode _ := rfl
-  encode_decode {r k} h := by cases r with | nil => cases h | cons v rs => cases v <;> cases rs <;> simp_all
-  encode_keyOf _ := rfl
-
-@[no_expose] def idsCodec : TableCodec Int64 IdRow where
-  of := idsOf
-  key := idsKey
   toRow_of_ofRow {r v} h := by
-    dsimp only [idsOf] at h
     split at h
     · cases h; rfl
     · cases h
+  encodeKey i := [.int i]
+  decodeKey
+    | [.int i] => some i
+    | _ => none
+  keyOf r := r.id
+  decodeKey_encodeKey _ := rfl
+  encodeKey_decodeKey {r k} h := by cases r with | nil => cases h | cons v rs => cases v <;> cases rs <;> simp_all
+  encodeKey_keyOf _ := rfl
 
-abbrev IdsDb := OneTable idsCodec
+structure IdsDb where
+  ids : TableMap Int64 IdRow := ∅
+  deriving DecidableEq, Repr
 
-private def ids : TableRef IdsDb Int64 IdRow := OneTable.ref idsCodec
+instance : Tables IdsDb := ⟨fun db raw => idsCodec.Represents db.ids raw⟩
+
+private def ids : TableRef IdsDb Int64 IdRow where
+  codec := idsCodec
+  getMap db := db.ids
+  setMap _ m := { ids := m }
+  get_set _ _ := rfl
+  set_get _ := rfl
+  set_set _ _ _ := rfl
+  rep_get _ _ h := h
+  rep_set _ _ _ _ _ hm _ _ := hm
 
 /-- Put the first id at `first`, if the table holds no row. -/
 @[no_expose] def seed (first : Nat) : TxnM IdsDb String Unit := do

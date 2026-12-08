@@ -594,6 +594,51 @@ theorem countWhere_updateWhere_le (m : TableMap K V) (q : V → Bool) (f : V →
     (m.updateWhere q f).2.countWhere p ≤ m.countWhere p :=
   length_filter_map_update_le m.entries q f p hpres
 
+/-! ## Decidable table-wide predicates for invariants and model checking -/
+
+/-- Every row value in the table satisfies `P`. -/
+def Every (P : V → Prop) (m : TableMap K V) : Prop :=
+  ∀ kv ∈ m.entries, P kv.2
+
+instance decidableEvery (P : V → Prop) [DecidablePred P] : DecidablePred (Every (K := K) P) :=
+  fun m => inferInstanceAs (Decidable (∀ kv ∈ m.entries, P kv.2))
+
+/-- Every `(key, row)` entry in the table satisfies `P`. -/
+def EveryEntry (P : K → V → Prop) (m : TableMap K V) : Prop :=
+  ∀ kv ∈ m.entries, P kv.1 kv.2
+
+instance decidableEveryEntry (P : K → V → Prop) [∀ k v, Decidable (P k v)] :
+    DecidablePred (EveryEntry P) :=
+  fun m => inferInstanceAs (Decidable (∀ kv ∈ m.entries, P kv.1 kv.2))
+
+@[simp] theorem every_empty (P : V → Prop) : (empty : TableMap K V).Every P :=
+  fun _ h => nomatch h
+
+theorem every_delete [BEq K] {P : V → Prop} {m : TableMap K V} (h : m.Every P) (k : K) :
+    (m.delete k).Every P := fun kv hmem => by
+  simp only [delete, List.mem_filter] at hmem
+  exact h kv hmem.1
+
+theorem every_upsert [BEq K] [LawfulBEq K] {P : V → Prop} {m : TableMap K V}
+    (h : m.Every P) {k : K} {v : V} (hv : P v) :
+    (m.upsert k v).Every P := fun kv hmem => by
+  simp only [upsert, List.mem_cons] at hmem
+  rcases hmem with rfl | hrest
+  · exact hv
+  · exact every_delete h k kv hrest
+
+theorem every_of_get [BEq K] [LawfulBEq K] {P : V → Prop} {m : TableMap K V}
+    (h : ∀ k v, m.get k = some v → P v) : m.Every P := fun ⟨k, v⟩ hmem =>
+  h k v ((get_some_iff_mem m k v).mpr hmem)
+
+theorem get_of_every [BEq K] [LawfulBEq K] {P : V → Prop} {m : TableMap K V}
+    (h : m.Every P) {k : K} {v : V} (hg : m.get k = some v) : P v :=
+  h (k, v) ((get_some_iff_mem m k v).mp hg)
+
+theorem every_iff_get [BEq K] [LawfulBEq K] (P : V → Prop) (m : TableMap K V) :
+    m.Every P ↔ ∀ k v, m.get k = some v → P v :=
+  ⟨fun h _ _ hg => get_of_every h hg, every_of_get⟩
+
 end TableMap
 
 end Lanes.Db

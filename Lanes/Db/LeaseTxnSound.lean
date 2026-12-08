@@ -35,7 +35,7 @@ theorem record_keeps
 
 /-- A worker's task keeps what its claim and its finish preserve (`Service.invariant`). -/
 theorem program_keeps (start : Start W)
-    (layout : JobRow.Layout ref.codec.of)
+    (layout : JobRow.Layout ref.codec)
     (hclaim : ∀ limit,
       (claimDueM (E := E) q ref cfg.jobs limit layout).Preserves I)
     (hfinish : ∀ id lease verdict, (finishM q ref cfg.jobs onFinish id lease verdict).Preserves I) :
@@ -56,7 +56,7 @@ theorem program_keeps (start : Start W)
 section Keeps
 
 variable {W S E : Type} [Tables S] (q : Queue W) [q.payload.Lawful] (ref : TableRef S Int64 JobRow)
-  (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = r.id) (cfg : Jobs.Config)
+  (hkey : ∀ r : JobRow, ref.codec.keyOf r = r.id) (cfg : Jobs.Config)
 
 omit [q.payload.Lawful] in
 theorem nowMs_keeps : q.KeepsM ref (DbM.nowMs : TxnM S E Int64) := by
@@ -121,7 +121,7 @@ theorem claimEachM_has (now_ms : Int64) (m : Moment) (fresh : Nat → Int64) :
         _ _ (q.claimM_has ref hkey cfg id now_ms m fresh i hwell hclaim)
     · exact claimEachM_has now_ms m fresh ids hwell₁ hrest j hj
 
-variable (layout : JobRow.Layout ref.codec.of)
+variable (layout : JobRow.Layout ref.codec)
 
 include hkey in
 theorem claimDueM_keeps (limit : Nat) :
@@ -165,7 +165,7 @@ end Keeps
 section Leases
 
 variable {W S E : Type} [Tables S] (q : Queue W) (ref : TableRef S Int64 JobRow)
-  (hkey : ∀ r : JobRow, ref.codec.key.keyOf r = r.id)
+  (hkey : ∀ r : JobRow, ref.codec.keyOf r = r.id)
   (hclash_same : ∀ m id raw r' v, m.get id = some raw → r'.id = raw.id → r'.key = raw.key →
     ref.clashes (m.update id (fun _ => r')).2 v = ref.clashes m v)
   (cfg : Jobs.Config)
@@ -269,7 +269,7 @@ theorem claimEachM_leases (now_ms : Int64) (m : Moment) (fresh : Nat → Int64) 
     rw [List.length_cons, show B + (ids.length + 1) = B + 1 + ids.length by omega]
     exact hlb₂
 
-variable (layout : JobRow.Layout ref.codec.of)
+variable (layout : JobRow.Layout ref.codec)
 
 /-- A round is the claims of a listing no longer than one scan holds, at the moment's time. -/
 theorem claimDueM_run (limit : Nat) {m : Moment} {fresh : Nat → Int64} {i : Nat} {db db' : S}
@@ -346,7 +346,7 @@ theorem claimEachM_keepsDone (now_ms : Int64) :
     Queue.KeepsDoneM.bind q (q.claimM_keepsDone ref cfg id now_ms) fun _ =>
       Queue.KeepsDoneM.bind q (claimEachM_keepsDone now_ms ids) fun _ => Queue.KeepsDoneM.pure q ref _
 
-variable (layout : JobRow.Layout ref.codec.of)
+variable (layout : JobRow.Layout ref.codec)
 
 /-- **No round records a job done.** -/
 theorem claimDueM_keepsDone (limit : Nat) :

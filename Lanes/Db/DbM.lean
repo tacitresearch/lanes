@@ -33,41 +33,41 @@ def getMany {eff : Effect} {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V
     DbM eff Db E (List V) :=
   .read ⟨t.getManyOp ks, .of_table t (t.getMany_sql_sound ks)⟩ .pure
 
-def countWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec.of) :
+def countWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec) :
     DbM eff Db E Nat :=
   .read ⟨t.countWhereOp w, .of_table t (t.countWhere_sql_sound w)⟩ .pure
 
-def existsWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec.of) :
+def existsWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec) :
     DbM eff Db E Bool :=
   .read ⟨t.existsWhereOp w, .of_table t (t.existsWhere_sql_sound w)⟩ .pure
 
-def scanWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec.of)
-    (order : OrderBy t.codec.of := .pk) (limit : Nat := Scan.limit_max) :
+def scanWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
+    (order : OrderBy t.codec := .pk) (limit : Nat := Scan.limit_max) :
     DbM eff Db E (List V) :=
   .read ⟨t.scanWhereOp w order limit, .of_table t (t.scanWhere_sql_sound w order limit)⟩ .pure
 
-def scanKeyset {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec.of)
-    (order : OrderBy t.codec.of) (after? : Option (KeysetCursor t.codec.of)) (limit : Nat) :
+def scanKeyset {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
+    (order : OrderBy t.codec) (after? : Option (KeysetCursor t.codec)) (limit : Nat) :
     DbM eff Db E (List V) :=
   .read ⟨t.scanKeysetOp w order after? limit, .of_table t (t.scanKeyset_sql_sound w order after? limit)⟩ .pure
 
-def sumWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec.of)
-    (col : ColOf t.codec.of Int64)
+def sumWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
+    (col : ColOf t.codec Int64)
     (henc : col.encode = ColumnOf.toValue := by rfl) : DbM eff Db E Int64 :=
   .read ⟨t.sumWhereOp w col, .of_table t fun hv => t.sumWhere_sql_sound w col hv henc⟩ .pure
 
-def minWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec.of)
-    (col : ColOf t.codec.of Int64)
+def minWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
+    (col : ColOf t.codec Int64)
     (henc : col.encode = ColumnOf.toValue := by rfl) : DbM eff Db E (Option Int64) :=
   .read ⟨t.minWhereOp w col, .of_table t fun hv => t.minWhere_sql_sound w col hv henc⟩ .pure
 
-def maxWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec.of)
-    (col : ColOf t.codec.of Int64)
+def maxWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
+    (col : ColOf t.codec Int64)
     (henc : col.encode = ColumnOf.toValue := by rfl) : DbM eff Db E (Option Int64) :=
   .read ⟨t.maxWhereOp w col, .of_table t fun hv => t.maxWhere_sql_sound w col hv henc⟩ .pure
 
-def avgWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec.of)
-    (col : ColOf t.codec.of Int64)
+def avgWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
+    (col : ColOf t.codec Int64)
     (henc : col.encode = ColumnOf.toValue := by rfl) : DbM eff Db E (Option (Int64 × Nat)) :=
   .read ⟨t.avgWhereOp w col, .of_table t fun hv => t.avgWhere_sql_sound w col hv henc⟩ .pure
 
@@ -90,12 +90,12 @@ def replaceReturning {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v :
 
 /-- Partial-column `UPDATE t SET <sets> WHERE pk = $1`. -/
 def patch {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
-    (sets : SetClause t.codec.of) : TxnM Db E Bool :=
+    (sets : SetClause t.codec) : TxnM Db E Bool :=
   .write rfl ⟨t.patchOp k sets, .of_table t (t.patch_sql_sound k sets)⟩ .pure
 
 /-- Partial-column `UPDATE t SET <sets> WHERE pk = $1 RETURNING *`. -/
 def patchReturning {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
-    (sets : SetClause t.codec.of) : TxnM Db E (Option V) :=
+    (sets : SetClause t.codec) : TxnM Db E (Option V) :=
   .write rfl ⟨t.patchReturningOp k sets, .of_table t (t.patchReturning_sql_sound k sets)⟩ .pure
 
 /-- Derived SQL-executable read-modify-write for an arbitrary Lean function `f : V → V`: executes
@@ -107,7 +107,7 @@ def modify {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K) (f : V
   | none => pure false
   | some v =>
     let v' := f v
-    if t.codec.key.keyOf v' == k then t.replace v' else pure false
+    if t.codec.keyOf v' == k then t.replace v' else pure false
 
 /-- Derived SQL-executable read-modify-write returning the updated row (`get` + `replaceReturning`).
 Returns `none` without writing if `f` changes the row's primary key. -/
@@ -117,20 +117,20 @@ def modifyReturning {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : 
   | none => pure none
   | some v =>
     let v' := f v
-    if t.codec.key.keyOf v' == k then t.replaceReturning v' else pure none
+    if t.codec.keyOf v' == k then t.replaceReturning v' else pure none
 
 /-- Bulk `UPDATE t SET <sets> WHERE <w> RETURNING *` (returned rows sorted deterministically by PK). -/
-def updateWhere {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec.of)
-    (sets : SetClause t.codec.of) : TxnM Db E (List V) :=
+def updateWhere {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
+    (sets : SetClause t.codec) : TxnM Db E (List V) :=
   .write rfl ⟨t.updateWhereOp w sets, .of_table t (t.updateWhere_sql_sound w sets)⟩ .pure
 
-abbrev updateWhereReturning {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec.of)
-    (sets : SetClause t.codec.of) : TxnM Db E (List V) :=
+abbrev updateWhereReturning {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
+    (sets : SetClause t.codec) : TxnM Db E (List V) :=
   t.updateWhere w sets
 
 /-- Bulk `UPDATE t SET <sets> WHERE <w>` returning the number of updated rows. -/
-def updateWhereCount {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec.of)
-    (sets : SetClause t.codec.of) : TxnM Db E Nat :=
+def updateWhereCount {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
+    (sets : SetClause t.codec) : TxnM Db E Nat :=
   .write rfl ⟨t.updateWhereCountOp w sets, .of_table t (t.updateWhereCount_sql_sound w sets)⟩ .pure
 
 def delete {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K) : TxnM Db E Bool :=
@@ -140,16 +140,16 @@ def deleteReturning {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : 
   .write rfl ⟨t.deleteReturningOp k, .of_table t (t.deleteReturning_sql_sound k)⟩ .pure
 
 /-- Bulk `DELETE FROM t WHERE <w> RETURNING *` (returned rows sorted deterministically by PK). -/
-def deleteWhere {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec.of) :
+def deleteWhere {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec) :
     TxnM Db E (List V) :=
   .write rfl ⟨t.deleteWhereOp w, .of_table t (t.deleteWhere_sql_sound w)⟩ .pure
 
-abbrev deleteWhereReturning {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec.of) :
+abbrev deleteWhereReturning {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec) :
     TxnM Db E (List V) :=
   t.deleteWhere w
 
 /-- Bulk `DELETE FROM t WHERE <w>` returning the number of deleted rows. -/
-def deleteWhereCount {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec.of) :
+def deleteWhereCount {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec) :
     TxnM Db E Nat :=
   .write rfl ⟨t.deleteWhereCountOp w, .of_table t (t.deleteWhereCount_sql_sound w)⟩ .pure
 
@@ -157,24 +157,24 @@ end TableRef
 
 /-- A table of a schema holding no rows represents the empty map. -/
 theorem TableCodec.Represents.empty {K V : Type} (c : TableCodec K V) (schema : Schema)
-    (h : schema.any (·.name == c.of.table.name) = true) :
+    (h : schema.any (·.name == c.table.name) = true) :
     c.Represents ∅ (Lanes.Db.Db.empty schema) where
   holds := by simpa [Lanes.Db.Db.holds, Lanes.Db.Db.empty, List.any_map] using h
   keysMatch := fun _ hkv => by cases hkv
   rowsPerm := by
-    have hrows : (Lanes.Db.Db.empty schema).rows c.of.table.name = [] := by
+    have hrows : (Lanes.Db.Db.empty schema).rows c.table.name = [] := by
       simp only [Lanes.Db.Db.rows, Lanes.Db.Db.empty]
       induction schema with
       | nil => rfl
       | cons t rest ih =>
         simp only [List.map_cons, List.lookup_cons, List.any_cons, Bool.or_eq_true] at h ⊢
-        cases hn : c.of.table.name == t.name with
+        cases hn : c.table.name == t.name with
         | true => rfl
         | false =>
           simp only
-          by_cases hrest : rest.any (·.name == c.of.table.name) = true
+          by_cases hrest : rest.any (·.name == c.table.name) = true
           · exact ih hrest
-          · have hnone : (rest.map fun t => (t.name, ([] : List Row))).lookup c.of.table.name = none := by
+          · have hnone : (rest.map fun t => (t.name, ([] : List Row))).lookup c.table.name = none := by
               rw [List.lookup_eq_none_iff]
               intro p hp
               obtain ⟨t', ht', rfl⟩ := List.mem_map.mp hp
@@ -184,33 +184,5 @@ theorem TableCodec.Represents.empty {K V : Type} (c : TableCodec K V) (schema : 
             rw [hnone]; rfl
     rw [hrows]
     exact List.Perm.refl _
-
-/-- One table as a whole database state. -/
-def OneTable {K V : Type} (_c : TableCodec K V) : Type := TableMap K V
-
-namespace OneTable
-
-variable {K V : Type} {c : TableCodec K V}
-
-instance : Tables (OneTable c) := ⟨fun m raw => c.Represents m raw⟩
-instance : EmptyCollection (OneTable c) := ⟨TableMap.empty⟩
-instance : Inhabited (OneTable c) := ⟨TableMap.empty⟩
-instance [DecidableEq K] [DecidableEq V] : DecidableEq (OneTable c) :=
-  inferInstanceAs (DecidableEq (TableMap K V))
-instance [Repr K] [Repr V] : Repr (OneTable c) := inferInstanceAs (Repr (TableMap K V))
-instance [Hashable K] [Hashable V] : Hashable (OneTable c) :=
-  inferInstanceAs (Hashable (TableMap K V))
-
-def ref (c : TableCodec K V) : TableRef (OneTable c) K V where
-  codec := c
-  getMap m := m
-  setMap _ m := m
-  get_set _ _ := rfl
-  set_get _ := rfl
-  set_set _ _ _ := rfl
-  rep_get _ _ h := h
-  rep_set _ _ _ _ _ hm _ _ := hm
-
-end OneTable
 
 end Lanes.Db

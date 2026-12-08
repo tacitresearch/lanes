@@ -730,49 +730,49 @@ theorem wp_getMany {eff : Effect} {E : Type} [BEq K] [LawfulBEq K] (t : TableRef
     (post : List V → Db → Prop) (m : Moment) (db : Db) :
     (t.getMany (eff := eff) (E := E) ks).wp post m db ↔ post ((t.getMap db).getMany ks) db := .rfl
 
-theorem wp_countWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec.of)
+theorem wp_countWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
     (post : Nat → Db → Prop) (m : Moment) (db : Db) :
     (t.countWhere (eff := eff) (E := E) w).wp post m db ↔
       post ((t.getMap db).countWhere w.eval) db := .rfl
 
-theorem wp_existsWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec.of)
+theorem wp_existsWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
     (post : Bool → Db → Prop) (m : Moment) (db : Db) :
     (t.existsWhere (eff := eff) (E := E) w).wp post m db ↔
       post ((t.getMap db).existsWhere w.eval) db := .rfl
 
-theorem wp_scanWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec.of)
-    (order : OrderBy t.codec.of) (limit : Nat)
+theorem wp_scanWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
+    (order : OrderBy t.codec) (limit : Nat)
     (post : List V → Db → Prop) (m : Moment) (db : Db) :
     (t.scanWhere (eff := eff) (E := E) w order limit).wp post m db ↔
       post ((t.getMap db).scanInOrder w.eval order.before limit) db := .rfl
 
-theorem wp_scanKeyset {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec.of)
-    (order : OrderBy t.codec.of) (after? : Option (KeysetCursor t.codec.of)) (limit : Nat)
+theorem wp_scanKeyset {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
+    (order : OrderBy t.codec) (after? : Option (KeysetCursor t.codec)) (limit : Nat)
     (post : List V → Db → Prop) (m : Moment) (db : Db) :
     (t.scanKeyset (eff := eff) (E := E) w order after? limit).wp post m db ↔
       post ((t.getMap db).scanKeyset w.eval order.before after? (fun c v => c.eval v) limit) db := .rfl
 
 
-theorem wp_sumWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec.of)
-    (col : ColOf t.codec.of Int64)
+theorem wp_sumWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
+    (col : ColOf t.codec Int64)
     (henc : col.encode = ColumnOf.toValue) (post : Int64 → Db → Prop) (m : Moment) (db : Db) :
     (t.sumWhere (eff := eff) (E := E) w col henc).wp post m db ↔
       post ((t.getMap db).sumWhere w.eval col.get) db := .rfl
 
-theorem wp_minWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec.of)
-    (col : ColOf t.codec.of Int64)
+theorem wp_minWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
+    (col : ColOf t.codec Int64)
     (henc : col.encode = ColumnOf.toValue) (post : Option Int64 → Db → Prop) (m : Moment) (db : Db) :
     (t.minWhere (eff := eff) (E := E) w col henc).wp post m db ↔
       post ((t.getMap db).minWhere w.eval col.get) db := .rfl
 
-theorem wp_maxWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec.of)
-    (col : ColOf t.codec.of Int64)
+theorem wp_maxWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
+    (col : ColOf t.codec Int64)
     (henc : col.encode = ColumnOf.toValue) (post : Option Int64 → Db → Prop) (m : Moment) (db : Db) :
     (t.maxWhere (eff := eff) (E := E) w col henc).wp post m db ↔
       post ((t.getMap db).maxWhere w.eval col.get) db := .rfl
 
-theorem wp_avgWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec.of)
-    (col : ColOf t.codec.of Int64)
+theorem wp_avgWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
+    (col : ColOf t.codec Int64)
     (henc : col.encode = ColumnOf.toValue) (post : Option (Int64 × Nat) → Db → Prop) (m : Moment) (db : Db) :
     (t.avgWhere (eff := eff) (E := E) w col henc).wp post m db ↔
       post ((t.getMap db).avgWhere w.eval col.get) db := .rfl
@@ -781,8 +781,8 @@ theorem wp_insert {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V)
     (post : Bool → Db → Prop) (m : Moment) (db : Db) :
     (t.insert (E := E) v).wp post m db ↔
       if t.clashes (t.getMap db) v then post false db
-      else post ((t.getMap db).insert (t.codec.key.keyOf v) v).1
-        (t.setMap db ((t.getMap db).insert (t.codec.key.keyOf v) v).2) := by
+      else post ((t.getMap db).insert (t.codec.keyOf v) v).1
+        (t.setMap db ((t.getMap db).insert (t.codec.keyOf v) v).2) := by
   simp only [insert, DbM.wp_write, DbM.wp_pure, insertOp]
   split <;> rfl
 
@@ -790,7 +790,7 @@ theorem wp_upsert {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V)
     (post : Bool → Db → Prop) (m : Moment) (db : Db) :
     (t.upsert (E := E) v).wp post m db ↔
       if t.clashes (t.getMap db) v then post false db
-      else post true (t.setMap db ((t.getMap db).upsert (t.codec.key.keyOf v) v)) := by
+      else post true (t.setMap db ((t.getMap db).upsert (t.codec.keyOf v) v)) := by
   simp only [upsert, DbM.wp_write, DbM.wp_pure, upsertOp]
   split <;> rfl
 
@@ -798,8 +798,8 @@ theorem wp_replace {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V
     (post : Bool → Db → Prop) (m : Moment) (db : Db) :
     (t.replace (E := E) v).wp post m db ↔
       if t.clashes (t.getMap db) v then post false db
-      else post ((t.getMap db).update (t.codec.key.keyOf v) (fun _ => v)).1
-        (t.setMap db ((t.getMap db).update (t.codec.key.keyOf v) (fun _ => v)).2) := by
+      else post ((t.getMap db).update (t.codec.keyOf v) (fun _ => v)).1
+        (t.setMap db ((t.getMap db).update (t.codec.keyOf v) (fun _ => v)).2) := by
   simp only [replace, DbM.wp_write, DbM.wp_pure, replaceOp]
   split <;> rfl
 
@@ -807,34 +807,34 @@ theorem wp_replaceReturning {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K 
     (post : Option V → Db → Prop) (m : Moment) (db : Db) :
     (t.replaceReturning (E := E) v).wp post m db ↔
       if t.clashes (t.getMap db) v then post none db
-      else post ((t.getMap db).updateReturning (t.codec.key.keyOf v) (fun _ => v)).1
-        (t.setMap db ((t.getMap db).updateReturning (t.codec.key.keyOf v) (fun _ => v)).2) := by
+      else post ((t.getMap db).updateReturning (t.codec.keyOf v) (fun _ => v)).1
+        (t.setMap db ((t.getMap db).updateReturning (t.codec.keyOf v) (fun _ => v)).2) := by
   simp only [replaceReturning, DbM.wp_write, DbM.wp_pure, replaceReturningOp]
   split <;> rfl
 
 theorem wp_patch {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
-    (sets : SetClause t.codec.of) (post : Bool → Db → Prop) (m : Moment) (db : Db) :
+    (sets : SetClause t.codec) (post : Bool → Db → Prop) (m : Moment) (db : Db) :
     (t.patch (E := E) k sets).wp post m db ↔
       post (t.patchMap (t.getMap db) k sets).1.isSome
         (t.setMap db (t.patchMap (t.getMap db) k sets).2) := .rfl
 
 theorem wp_patchReturning {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
-    (sets : SetClause t.codec.of) (post : Option V → Db → Prop) (m : Moment) (db : Db) :
+    (sets : SetClause t.codec) (post : Option V → Db → Prop) (m : Moment) (db : Db) :
     (t.patchReturning (E := E) k sets).wp post m db ↔
       post (t.patchMap (t.getMap db) k sets).1
         (t.setMap db (t.patchMap (t.getMap db) k sets).2) := .rfl
 
-theorem wp_updateWhere {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec.of)
-    (sets : SetClause t.codec.of) (post : List V → Db → Prop) (m : Moment) (db : Db) :
+theorem wp_updateWhere {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
+    (sets : SetClause t.codec) (post : List V → Db → Prop) (m : Moment) (db : Db) :
     (t.updateWhere (E := E) w sets).wp post m db ↔
       if t.updateWhereClashes (t.getMap db) w sets then post [] db
-      else post (((t.getMap db).updateWhere w.eval sets.apply).1.mergeSort (OrderBy.pk (t := t.codec.of)).before)
+      else post (((t.getMap db).updateWhere w.eval sets.apply).1.mergeSort (OrderBy.pk (t := t.codec)).before)
         (t.setMap db ((t.getMap db).updateWhere w.eval sets.apply).2) := by
   simp only [updateWhere, DbM.wp_write, DbM.wp_pure, updateWhereOp]
   split <;> rfl
 
-theorem wp_updateWhereCount {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec.of)
-    (sets : SetClause t.codec.of) (post : Nat → Db → Prop) (m : Moment) (db : Db) :
+theorem wp_updateWhereCount {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
+    (sets : SetClause t.codec) (post : Nat → Db → Prop) (m : Moment) (db : Db) :
     (t.updateWhereCount (E := E) w sets).wp post m db ↔
       if t.updateWhereClashes (t.getMap db) w sets then post 0 db
       else post ((t.getMap db).updateWhere w.eval sets.apply).1.length
@@ -854,13 +854,13 @@ theorem wp_deleteReturning {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V
       post ((t.getMap db).deleteReturning k).1
         (t.setMap db ((t.getMap db).deleteReturning k).2) := .rfl
 
-theorem wp_deleteWhere {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec.of)
+theorem wp_deleteWhere {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
     (post : List V → Db → Prop) (m : Moment) (db : Db) :
     (t.deleteWhere (E := E) w).wp post m db ↔
-      post (((t.getMap db).deleteWhere w.eval).1.mergeSort (OrderBy.pk (t := t.codec.of)).before)
+      post (((t.getMap db).deleteWhere w.eval).1.mergeSort (OrderBy.pk (t := t.codec)).before)
         (t.setMap db ((t.getMap db).deleteWhere w.eval).2) := .rfl
 
-theorem wp_deleteWhereCount {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec.of)
+theorem wp_deleteWhereCount {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
     (post : Nat → Db → Prop) (m : Moment) (db : Db) :
     (t.deleteWhereCount (E := E) w).wp post m db ↔
       post ((t.getMap db).deleteWhere w.eval).1.length
@@ -879,52 +879,52 @@ theorem wpTotal_getMany {eff : Effect} {E : Type} [BEq K] [LawfulBEq K] (t : Tab
     (t.getMany (eff := eff) (E := E) ks).wpTotal post m db ↔ post ((t.getMap db).getMany ks) db := .rfl
 
 theorem wpTotal_countWhere {eff : Effect} {E : Type} (t : TableRef Db K V)
-    (w : WhereClause t.codec.of) (post : Nat → Db → Prop) (m : Moment) (db : Db) :
+    (w : WhereClause t.codec) (post : Nat → Db → Prop) (m : Moment) (db : Db) :
     (t.countWhere (eff := eff) (E := E) w).wpTotal post m db ↔
       post ((t.getMap db).countWhere w.eval) db := .rfl
 
 theorem wpTotal_existsWhere {eff : Effect} {E : Type} (t : TableRef Db K V)
-    (w : WhereClause t.codec.of) (post : Bool → Db → Prop) (m : Moment) (db : Db) :
+    (w : WhereClause t.codec) (post : Bool → Db → Prop) (m : Moment) (db : Db) :
     (t.existsWhere (eff := eff) (E := E) w).wpTotal post m db ↔
       post ((t.getMap db).existsWhere w.eval) db := .rfl
 
 theorem wpTotal_scanWhere {eff : Effect} {E : Type} (t : TableRef Db K V)
-    (w : WhereClause t.codec.of) (order : OrderBy t.codec.of) (limit : Nat)
+    (w : WhereClause t.codec) (order : OrderBy t.codec) (limit : Nat)
     (post : List V → Db → Prop) (m : Moment) (db : Db) :
     (t.scanWhere (eff := eff) (E := E) w order limit).wpTotal post m db ↔
       post ((t.getMap db).scanInOrder w.eval order.before limit) db := .rfl
 
 theorem wpTotal_scanKeyset {eff : Effect} {E : Type} (t : TableRef Db K V)
-    (w : WhereClause t.codec.of) (order : OrderBy t.codec.of)
-    (after? : Option (KeysetCursor t.codec.of)) (limit : Nat)
+    (w : WhereClause t.codec) (order : OrderBy t.codec)
+    (after? : Option (KeysetCursor t.codec)) (limit : Nat)
     (post : List V → Db → Prop) (m : Moment) (db : Db) :
     (t.scanKeyset (eff := eff) (E := E) w order after? limit).wpTotal post m db ↔
       post ((t.getMap db).scanKeyset w.eval order.before after? (fun c v => c.eval v) limit) db := .rfl
 
 
 theorem wpTotal_sumWhere {eff : Effect} {E : Type} (t : TableRef Db K V)
-    (w : WhereClause t.codec.of) (col : ColOf t.codec.of Int64)
+    (w : WhereClause t.codec) (col : ColOf t.codec Int64)
     (henc : col.encode = ColumnOf.toValue)
     (post : Int64 → Db → Prop) (m : Moment) (db : Db) :
     (t.sumWhere (eff := eff) (E := E) w col henc).wpTotal post m db ↔
       post ((t.getMap db).sumWhere w.eval col.get) db := .rfl
 
 theorem wpTotal_minWhere {eff : Effect} {E : Type} (t : TableRef Db K V)
-    (w : WhereClause t.codec.of) (col : ColOf t.codec.of Int64)
+    (w : WhereClause t.codec) (col : ColOf t.codec Int64)
     (henc : col.encode = ColumnOf.toValue)
     (post : Option Int64 → Db → Prop) (m : Moment) (db : Db) :
     (t.minWhere (eff := eff) (E := E) w col henc).wpTotal post m db ↔
       post ((t.getMap db).minWhere w.eval col.get) db := .rfl
 
 theorem wpTotal_maxWhere {eff : Effect} {E : Type} (t : TableRef Db K V)
-    (w : WhereClause t.codec.of) (col : ColOf t.codec.of Int64)
+    (w : WhereClause t.codec) (col : ColOf t.codec Int64)
     (henc : col.encode = ColumnOf.toValue)
     (post : Option Int64 → Db → Prop) (m : Moment) (db : Db) :
     (t.maxWhere (eff := eff) (E := E) w col henc).wpTotal post m db ↔
       post ((t.getMap db).maxWhere w.eval col.get) db := .rfl
 
 theorem wpTotal_avgWhere {eff : Effect} {E : Type} (t : TableRef Db K V)
-    (w : WhereClause t.codec.of) (col : ColOf t.codec.of Int64)
+    (w : WhereClause t.codec) (col : ColOf t.codec Int64)
     (henc : col.encode = ColumnOf.toValue)
     (post : Option (Int64 × Nat) → Db → Prop) (m : Moment) (db : Db) :
     (t.avgWhere (eff := eff) (E := E) w col henc).wpTotal post m db ↔
@@ -934,8 +934,8 @@ theorem wpTotal_insert {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v
     (post : Bool → Db → Prop) (m : Moment) (db : Db) :
     (t.insert (E := E) v).wpTotal post m db ↔
       if t.clashes (t.getMap db) v then post false db
-      else post ((t.getMap db).insert (t.codec.key.keyOf v) v).1
-        (t.setMap db ((t.getMap db).insert (t.codec.key.keyOf v) v).2) := by
+      else post ((t.getMap db).insert (t.codec.keyOf v) v).1
+        (t.setMap db ((t.getMap db).insert (t.codec.keyOf v) v).2) := by
   simp only [insert, DbM.wpTotal_write, DbM.wpTotal_pure, insertOp]
   split <;> rfl
 
@@ -943,7 +943,7 @@ theorem wpTotal_upsert {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v
     (post : Bool → Db → Prop) (m : Moment) (db : Db) :
     (t.upsert (E := E) v).wpTotal post m db ↔
       if t.clashes (t.getMap db) v then post false db
-      else post true (t.setMap db ((t.getMap db).upsert (t.codec.key.keyOf v) v)) := by
+      else post true (t.setMap db ((t.getMap db).upsert (t.codec.keyOf v) v)) := by
   simp only [upsert, DbM.wpTotal_write, DbM.wpTotal_pure, upsertOp]
   split <;> rfl
 
@@ -951,8 +951,8 @@ theorem wpTotal_replace {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (
     (post : Bool → Db → Prop) (m : Moment) (db : Db) :
     (t.replace (E := E) v).wpTotal post m db ↔
       if t.clashes (t.getMap db) v then post false db
-      else post ((t.getMap db).update (t.codec.key.keyOf v) (fun _ => v)).1
-        (t.setMap db ((t.getMap db).update (t.codec.key.keyOf v) (fun _ => v)).2) := by
+      else post ((t.getMap db).update (t.codec.keyOf v) (fun _ => v)).1
+        (t.setMap db ((t.getMap db).update (t.codec.keyOf v) (fun _ => v)).2) := by
   simp only [replace, DbM.wpTotal_write, DbM.wpTotal_pure, replaceOp]
   split <;> rfl
 
@@ -960,34 +960,34 @@ theorem wpTotal_replaceReturning {E : Type} [BEq K] [LawfulBEq K] (t : TableRef 
     (post : Option V → Db → Prop) (m : Moment) (db : Db) :
     (t.replaceReturning (E := E) v).wpTotal post m db ↔
       if t.clashes (t.getMap db) v then post none db
-      else post ((t.getMap db).updateReturning (t.codec.key.keyOf v) (fun _ => v)).1
-        (t.setMap db ((t.getMap db).updateReturning (t.codec.key.keyOf v) (fun _ => v)).2) := by
+      else post ((t.getMap db).updateReturning (t.codec.keyOf v) (fun _ => v)).1
+        (t.setMap db ((t.getMap db).updateReturning (t.codec.keyOf v) (fun _ => v)).2) := by
   simp only [replaceReturning, DbM.wpTotal_write, DbM.wpTotal_pure, replaceReturningOp]
   split <;> rfl
 
 theorem wpTotal_patch {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
-    (sets : SetClause t.codec.of) (post : Bool → Db → Prop) (m : Moment) (db : Db) :
+    (sets : SetClause t.codec) (post : Bool → Db → Prop) (m : Moment) (db : Db) :
     (t.patch (E := E) k sets).wpTotal post m db ↔
       post (t.patchMap (t.getMap db) k sets).1.isSome
         (t.setMap db (t.patchMap (t.getMap db) k sets).2) := .rfl
 
 theorem wpTotal_patchReturning {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
-    (sets : SetClause t.codec.of) (post : Option V → Db → Prop) (m : Moment) (db : Db) :
+    (sets : SetClause t.codec) (post : Option V → Db → Prop) (m : Moment) (db : Db) :
     (t.patchReturning (E := E) k sets).wpTotal post m db ↔
       post (t.patchMap (t.getMap db) k sets).1
         (t.setMap db (t.patchMap (t.getMap db) k sets).2) := .rfl
 
-theorem wpTotal_updateWhere {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec.of)
-    (sets : SetClause t.codec.of) (post : List V → Db → Prop) (m : Moment) (db : Db) :
+theorem wpTotal_updateWhere {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
+    (sets : SetClause t.codec) (post : List V → Db → Prop) (m : Moment) (db : Db) :
     (t.updateWhere (E := E) w sets).wpTotal post m db ↔
       if t.updateWhereClashes (t.getMap db) w sets then post [] db
-      else post (((t.getMap db).updateWhere w.eval sets.apply).1.mergeSort (OrderBy.pk (t := t.codec.of)).before)
+      else post (((t.getMap db).updateWhere w.eval sets.apply).1.mergeSort (OrderBy.pk (t := t.codec)).before)
         (t.setMap db ((t.getMap db).updateWhere w.eval sets.apply).2) := by
   simp only [updateWhere, DbM.wpTotal_write, DbM.wpTotal_pure, updateWhereOp]
   split <;> rfl
 
-theorem wpTotal_updateWhereCount {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec.of)
-    (sets : SetClause t.codec.of) (post : Nat → Db → Prop) (m : Moment) (db : Db) :
+theorem wpTotal_updateWhereCount {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
+    (sets : SetClause t.codec) (post : Nat → Db → Prop) (m : Moment) (db : Db) :
     (t.updateWhereCount (E := E) w sets).wpTotal post m db ↔
       if t.updateWhereClashes (t.getMap db) w sets then post 0 db
       else post ((t.getMap db).updateWhere w.eval sets.apply).1.length
@@ -1007,13 +1007,13 @@ theorem wpTotal_deleteReturning {E : Type} [BEq K] [LawfulBEq K] (t : TableRef D
       post ((t.getMap db).deleteReturning k).1
         (t.setMap db ((t.getMap db).deleteReturning k).2) := .rfl
 
-theorem wpTotal_deleteWhere {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec.of)
+theorem wpTotal_deleteWhere {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
     (post : List V → Db → Prop) (m : Moment) (db : Db) :
     (t.deleteWhere (E := E) w).wpTotal post m db ↔
-      post (((t.getMap db).deleteWhere w.eval).1.mergeSort (OrderBy.pk (t := t.codec.of)).before)
+      post (((t.getMap db).deleteWhere w.eval).1.mergeSort (OrderBy.pk (t := t.codec)).before)
         (t.setMap db ((t.getMap db).deleteWhere w.eval).2) := .rfl
 
-theorem wpTotal_deleteWhereCount {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec.of)
+theorem wpTotal_deleteWhereCount {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
     (post : Nat → Db → Prop) (m : Moment) (db : Db) :
     (t.deleteWhereCount (E := E) w).wpTotal post m db ↔
       post ((t.getMap db).deleteWhere w.eval).1.length
@@ -1028,8 +1028,8 @@ theorem wpResult_insert {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (
     (postOk : Bool → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
     (t.insert (E := E) v).wpResult postOk postErr m db ↔
       if t.clashes (t.getMap db) v then postOk false db
-      else postOk ((t.getMap db).insert (t.codec.key.keyOf v) v).1
-        (t.setMap db ((t.getMap db).insert (t.codec.key.keyOf v) v).2) := by
+      else postOk ((t.getMap db).insert (t.codec.keyOf v) v).1
+        (t.setMap db ((t.getMap db).insert (t.codec.keyOf v) v).2) := by
   simp only [insert, DbM.wpResult_write, DbM.wpResult_pure, insertOp]
   split <;> rfl
 
@@ -1037,7 +1037,7 @@ theorem wpResult_upsert {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (
     (postOk : Bool → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
     (t.upsert (E := E) v).wpResult postOk postErr m db ↔
       if t.clashes (t.getMap db) v then postOk false db
-      else postOk true (t.setMap db ((t.getMap db).upsert (t.codec.key.keyOf v) v)) := by
+      else postOk true (t.setMap db ((t.getMap db).upsert (t.codec.keyOf v) v)) := by
   simp only [upsert, DbM.wpResult_write, DbM.wpResult_pure, upsertOp]
   split <;> rfl
 
@@ -1045,13 +1045,13 @@ theorem wpResult_replace {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) 
     (postOk : Bool → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
     (t.replace (E := E) v).wpResult postOk postErr m db ↔
       if t.clashes (t.getMap db) v then postOk false db
-      else postOk ((t.getMap db).update (t.codec.key.keyOf v) (fun _ => v)).1
-        (t.setMap db ((t.getMap db).update (t.codec.key.keyOf v) (fun _ => v)).2) := by
+      else postOk ((t.getMap db).update (t.codec.keyOf v) (fun _ => v)).1
+        (t.setMap db ((t.getMap db).update (t.codec.keyOf v) (fun _ => v)).2) := by
   simp only [replace, DbM.wpResult_write, DbM.wpResult_pure, replaceOp]
   split <;> rfl
 
 theorem wpResult_patch {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
-    (sets : SetClause t.codec.of) (postOk : Bool → Db → Prop) (postErr : E → Prop)
+    (sets : SetClause t.codec) (postOk : Bool → Db → Prop) (postErr : E → Prop)
     (m : Moment) (db : Db) :
     (t.patch (E := E) k sets).wpResult postOk postErr m db ↔
       postOk (t.patchMap (t.getMap db) k sets).1.isSome

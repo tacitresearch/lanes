@@ -196,15 +196,6 @@ lanes_data structure BadColCollision where
   deriving DecidableEq
   table badCols key userId
 
-/-- error: lanes_data: index name `key` is reserved -/
-#guard_msgs in
-lanes_data structure BadReservedKey where
-  id : Int64
-  x : Int64
-  deriving DecidableEq
-  table badReservedKey key id
-    index key on x
-
 /-- error: lanes_data: index name `col` is reserved -/
 #guard_msgs in
 lanes_data structure BadReservedCol where
@@ -242,8 +233,24 @@ example (s : Shape) : fromJson? (toJson s) = .ok s := fromJson?_toJson s
 example (m : Maybe (Slot Nat)) : fromJson? (toJson m) = .ok m := fromJson?_toJson m
 example (io : IndirectOption (Option Nat)) : fromJson? (toJson io) = .ok io := fromJson?_toJson io
 example (t : Ticket) : tickets.ofRow (tickets.toRow t) = some t := tickets.ofRow_toRow t
-example (t : Ticket) : tickets.key.encode (tickets.key.keyOf t) = tickets.table.keyOf (tickets.toRow t) :=
-  tickets.key.encode_keyOf t
+example (t : Ticket) : tickets.encodeKey (tickets.keyOf t) = tickets.table.keyOf (tickets.toRow t) :=
+  tickets.encodeKey_keyOf t
+
+lanes_data structure DurableRow where
+  id : Int64
+  val : String
+  deriving DecidableEq, Repr, Hashable
+  table durableRows key id
+
+lanes_data structure CacheRow where
+  key : String
+  score : Int64
+  deriving DecidableEq, Repr, Hashable
+  unlogged table cacheRows key key
+
+lanes_data schema EphemDb where
+  durable : Int64 => DurableRow := durableRows
+  cache : String => CacheRow := cacheRows
 
 def shapes : List Shape :=
   [ .dot, .circle ⟨-3, 4, some "a/b é"⟩ 7, .path [] true,
@@ -342,14 +349,31 @@ def tests : List (String × Bool) :=
     ("lanes_data: shadowed subtype binders and implicit type params derive cleanly",
       roundTrips (Shadowed.mk "hi" ⟨"ada", rfl⟩)
         && roundTrips (ImplicitBox.mk (42 : Nat))),
-    ("lanes_data: acronym snake_case, Scalar enums, subtype columns, and typed KeyOf/IndexOf",
+    ("lanes_data: acronym snake_case, Scalar enums, subtype columns, and typed TableCodec/IndexOf",
       let t : Ticket := { ticketID := 1, userID := 9, handle := ⟨"ada", rfl⟩, status := .paid }
       tickets.table.columns.map (·.name) == ["ticket_id", "user_id", "handle", "status", "html_parser"]
         && tickets.ofRow (tickets.toRow t) == some t
         && tickets.ofRow [.int 1, .int 9, .text "ADA", .text "paid", .null] == none
         && tickets.ofRow [.int 1, .int 9, .text "ada", .text "bogus", .null] == none
-        && tickets.key.encode 1 == [.int 1]
-        && tickets.byUserKey.encode (9, .paid) == [.int 9, .text "paid"]) ]
+        && tickets.encodeKey 1 == [.int 1]
+        && tickets.byUserKey.encode (9, .paid) == [.int 9, .text "paid"]),
+    ("lanes_data: unlogged table DDL, clearUnlogged, auto-Hashable schema, and TableMap.Every",
+      let s0 : EphemDb :=
+        { durable := (∅ : Db.TableMap Int64 DurableRow).upsert 1 { id := 1, val := "keep" }
+          cache := (∅ : Db.TableMap String CacheRow).upsert "k" { key := "k", score := 7 } }
+      let s1 := s0.clearUnlogged
+      let ddl := EphemDb.postgresDdl
+      let h0 := hash s0
+      let h1 := hash s1
+      durableRows.table.unlogged == false
+        && cacheRows.table.unlogged == true
+        && ddl.contains "CREATE TABLE \"durable_rows\""
+        && ddl.contains "CREATE UNLOGGED TABLE \"cache_rows\""
+        && s1.durable == s0.durable
+        && s1.cache == ∅
+        && h0 != h1
+        && decide (s0.cache.Every fun r => r.score > 0)
+        && !decide (s0.cache.Every fun r => r.score > 10)) ]
 
 namespace ShadowCheck.Lanes
 

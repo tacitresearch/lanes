@@ -15,8 +15,8 @@ theorem preserves {R : Type} (cmd : ChatCmd R) : DbM.Preserves (cmdHandler.run c
     db_wp
     intro hok k l hget
     generalize nextLineId ((ChatDb.linesRef.scanWhereOp WhereClause.true_ lines.col.id.desc 1).eval db) = nextId at hget
-    simp only [ChatDb.linesRef, ChatDb_codec_0, lines.codec, lines.key.keyOf_eq,
-      TableMap.get_insert_snd] at hget
+    simp only [ChatDb.linesRef_getMap, ChatDb.linesRef_setMap, ChatDb.linesRef_codec,
+      ChatDb.linesCodec, lines.keyOf_eq, TableMap.get_insert_snd] at hget
     cases hcon : db.lines.contains nextId
     · simp only [hcon, Bool.false_eq_true, ↓reduceIte] at hget
       cases hkeq : (k == nextId)
@@ -39,8 +39,8 @@ theorem say_visible (line : Line) (m : Moment) (ids : Nat → Int64) (i : Nat)
     db_wp
     intro hok
     generalize nextLineId ((ChatDb.linesRef.scanWhereOp WhereClause.true_ lines.col.id.desc 1).eval db) = nextId at hok ⊢
-    simp only [ChatDb.linesRef, ChatDb_codec_0, lines.codec, lines.key.keyOf_eq,
-      TableMap.insert] at hok ⊢
+    simp only [ChatDb.linesRef_getMap, ChatDb.linesRef_setMap, ChatDb.linesRef_codec,
+      ChatDb.linesCodec, lines.keyOf_eq, TableMap.insert] at hok ⊢
     by_cases hcon : db.lines.contains nextId = true <;> simp [hcon, TableMap.get_upsert] at hok ⊢
   exact DbM.wp_sound _ _ _ _ hwp ids i row db' i' h
 

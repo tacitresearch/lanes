@@ -66,11 +66,11 @@ def firstByKey (t : Table) (rows : List Row) : List Row :=
     if seen.contains (t.keyOf r) then (seen, kept) else (seen.insert (t.keyOf r), r :: kept)).2.reverse
 
 /-- Without the rows that do not read back. -/
-def typed {α : Type} (g : Group) (t : TableOf α) : Group :=
+def typed {K α : Type} (g : Group) (t : TableCodec K α) : Group :=
   { g with cells := g.cells.filter fun c => (t.ofRow c.row).isSome }
 
 /-- The rows of these values. -/
-def ofValues {α : Type} (t : TableOf α) (as : List α) : Group := .sorted t.table (as.map t.toRow)
+def ofValues {K α : Type} (t : TableCodec K α) (as : List α) : Group := .sorted t.table (as.map t.toRow)
 
 /-- Whether two rows may not be in the table together: they have one primary key, or one value
 of a unique index. -/

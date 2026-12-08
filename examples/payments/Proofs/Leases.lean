@@ -14,7 +14,7 @@ open Lanes Lanes.Db Lanes.Db.Jobs Lanes.Check
 theorem charges_keyIndexed : Queue.KeyIndexed ShopDb.chargesRef := by
   intro m v
   simp only [TableRef.clashes, Table.clashes, ShopDb.chargesRef, JobRow.tableCodec,
-    JobRow.tableOf, JobRow.table, byKey, byDue, List.any_map, Table.keyOf, JobRow.toRow, Index.project,
+    JobRow.table, byKey, byDue, List.any_map, Table.keyOf, JobRow.toRow, Index.project,
     List.any_cons, List.any_nil, Bool.true_and, Bool.false_and, Bool.or_false]
   congr 1; funext kv
   rw [Bool.eq_iff_iff]
@@ -44,7 +44,7 @@ theorem addOrder_grew (now_ms order amount : Int64) (m : Moment) (db : ShopDb) :
       simp [TableMap.contains, hget]
     have hclash : ShopDb.ordersRef.clashes db.orders { id := order, amount, status := .placed, stripeChargeId := none } = false :=
       TableRef.clashes_eq_false_of_no_unique (t := ShopDb.ordersRef) (by decide) _ _
-    have hkey : ShopDb.ordersRef.codec.key.keyOf { id := order, amount, status := .placed, stripeChargeId := none } = order := rfl
+    have hkey : ShopDb.ordersRef.codec.keyOf { id := order, amount, status := .placed, stripeChargeId := none } = order := rfl
     rw [hclash, hkey]
     simp only [Bool.false_eq_true, ↓reduceIte, TableMap.insert, hnotcon]
     rw [DbM.bind_eq, DbM.wp_bind]
@@ -56,7 +56,7 @@ theorem addOrder_grew (now_ms order amount : Int64) (m : Moment) (db : ShopDb) :
         { id := order, key := chargeKey order, work := { order, amount, placed_ms := now_ms }
           due_ms := now_ms, status := .pending, attempts := 0, lease := 0, every_ms := 0
           created_at_ms := now_ms }
-      have hkeyCh : ShopDb.chargesRef.codec.key.keyOf (charges.encodeJobRow jNew) = order := rfl
+      have hkeyCh : ShopDb.chargesRef.codec.keyOf (charges.encodeJobRow jNew) = order := rfl
       split
       · simp only [Bool.false_eq_true, ↓reduceIte]
         rw [DbM.bind_eq, DbM.wp_bind, TableRef.wp_scanWhere]

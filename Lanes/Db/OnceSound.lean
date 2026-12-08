@@ -80,7 +80,7 @@ private theorem checkM_run {S E : Type} [Tables S] {eff : Effect} (ref : TableRe
 `(a, db')`, any subsequent `onceM ref key reqHash body' onMismatch'` on `db'` returns `a`
 immediately without running `body'` and without mutating `db'`. -/
 theorem onceM_replay [k.payload.Lawful] {S E : Type} [Tables S] (ref : TableRef S String KeyEntry)
-    (hkey : ∀ e : KeyEntry, ref.codec.key.keyOf e = e.key)
+    (hkey : ∀ e : KeyEntry, ref.codec.keyOf e = e.key)
     (key reqHash : String) (body body' : TxnM S E A) (onMismatch onMismatch' : E)
     (m m' : Moment) (ids ids' : Nat → Int64) (i i' i₂ : Nat) {db db' : S} {a : A}
     (h : (k.onceM ref key reqHash body onMismatch).run m ids i db = .ok (a, db', i')) :
@@ -108,7 +108,7 @@ theorem onceM_replay [k.payload.Lawful] {S E : Type} [Tables S] (ref : TableRef 
       simp only [hbody, recordM, TableRef.insert, TableRef.insertOp, DbM.run] at h
       split at h
       · simp [DbM.run] at h
-      · have hke : ref.codec.key.keyOf
+      · have hke : ref.codec.keyOf
             { key := key, requestHash := reqHash, answer := k.payload.encode a₀,
               created_at_ms := Int64.ofNat m.now_ms } = key := hkey _
         rw [hke] at h
@@ -124,7 +124,7 @@ theorem onceM_replay [k.payload.Lawful] {S E : Type} [Tables S] (ref : TableRef 
 with `(a, db')`, replaying the same `key` with a different `reqHash' ≠ reqHash` aborts with
 `onMismatch'` without running `body'`. -/
 theorem onceM_mismatch {S E : Type} [Tables S] (ref : TableRef S String KeyEntry)
-    (hkey : ∀ e : KeyEntry, ref.codec.key.keyOf e = e.key)
+    (hkey : ∀ e : KeyEntry, ref.codec.keyOf e = e.key)
     (key reqHash reqHash' : String) (hne : reqHash' ≠ reqHash)
     (body body' : TxnM S E A) (onMismatch onMismatch' : E)
     (m m' : Moment) (ids ids' : Nat → Int64) (i i' i₂ : Nat) {db db' : S} {a : A}
@@ -156,7 +156,7 @@ theorem onceM_mismatch {S E : Type} [Tables S] (ref : TableRef S String KeyEntry
       simp only [hbody, recordM, TableRef.insert, TableRef.insertOp, DbM.run] at h
       split at h
       · simp [DbM.run] at h
-      · have hke : ref.codec.key.keyOf
+      · have hke : ref.codec.keyOf
             { key := key, requestHash := reqHash, answer := k.payload.encode a₀,
               created_at_ms := Int64.ofNat m.now_ms } = key := hkey _
         rw [hke] at h
@@ -173,9 +173,9 @@ theorem onceM_mismatch {S E : Type} [Tables S] (ref : TableRef S String KeyEntry
 every key whose `created_at_ms ≥ cutoff_ms`. -/
 theorem pruneBeforeM_preserves_recent {S E : Type} [Tables S] (ref : TableRef S String KeyEntry)
     (cutoff_ms : Int64)
-    (hget : ∀ e, (ref.codec.of.toRow e).getD 3 .null = .int e.created_at_ms)
-    (hset : ∀ e ts, (ref.codec.of.toRow e).set 3 (.int ts) =
-      ref.codec.of.toRow { e with created_at_ms := ts })
+    (hget : ∀ e, (ref.codec.toRow e).getD 3 .null = .int e.created_at_ms)
+    (hset : ∀ e ts, (ref.codec.toRow e).set 3 (.int ts) =
+      ref.codec.toRow { e with created_at_ms := ts })
     (hvalid : 3 < ref.table.columns.length)
     (m : Moment) (ids : Nat → Int64) (i : Nat) {db db' : S} {n : Nat} {i' : Nat}
     {key : String} {entry : KeyEntry}

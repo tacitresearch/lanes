@@ -31,17 +31,31 @@ lanes_data schema PgLiveDb where
   notes : Int64 => PgNoteRow := lanes_notes
   secrets : Int64 => PgSecretRow := lanes_secrets
 
-def notes : TableOf (Int64 × String) where
+def notes : TableCodec Int64 (Int64 × String) where
   table := lanes_notes.table
   toRow p := [.int p.1, .text p.2]
   ofRow | [.int i, .text b] => some (i, b) | _ => none
   ofRow_toRow _ := rfl
+  toRow_of_ofRow {r v} h := by split at h <;> cases h; rfl
+  encodeKey i := [.int i]
+  decodeKey | [.int i] => some i | _ => none
+  keyOf p := p.1
+  decodeKey_encodeKey _ := rfl
+  encodeKey_decodeKey {r k} h := by cases r with | nil => cases h | cons v rs => cases v <;> cases rs <;> simp_all
+  encodeKey_keyOf _ := rfl
 
-def secrets : TableOf (Int64 × String) where
+def secrets : TableCodec Int64 (Int64 × String) where
   table := lanes_secrets.table
   toRow p := [.int p.1, .text p.2]
   ofRow | [.int i, .text b] => some (i, b) | _ => none
   ofRow_toRow _ := rfl
+  toRow_of_ofRow {r v} h := by split at h <;> cases h; rfl
+  encodeKey i := [.int i]
+  decodeKey | [.int i] => some i | _ => none
+  keyOf p := p.1
+  decodeKey_encodeKey _ := rfl
+  encodeKey_decodeKey {r k} h := by cases r with | nil => cases h | cons v rs => cases v <;> cases rs <;> simp_all
+  encodeKey_keyOf _ := rfl
 
 def readQ (id : Int64) : QueryM PgLiveDb String (Option PgNoteRow) :=
   PgLiveDb.notesRef.get id

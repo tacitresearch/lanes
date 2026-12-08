@@ -467,34 +467,28 @@ def ofRow : Row → Option JobRow
     some { id, key, work, due_ms, status, attempts, lease, every_ms, note, created_at_ms, runs }
   | _ => none
 
-def tableOf (name : String) : TableOf JobRow where
+def tableCodec (name : String) : TableCodec Int64 JobRow where
   table := table name
   toRow := toRow
   ofRow := ofRow
   ofRow_toRow _ := rfl
-
-def keyOf (name : String) : KeyOf (tableOf name) Int64 where
-  encode i := [.int i]
-  decode
-    | [.int i] => some i
-    | _ => none
-  keyOf r := r.id
-  decode_encode _ := rfl
-  encode_decode {r k} h := by cases r with | nil => cases h | cons v rs => cases v <;> cases rs <;> simp_all
-  encode_keyOf _ := rfl
-
-def tableCodec (name : String) : TableCodec Int64 JobRow where
-  of := tableOf name
-  key := keyOf name
   toRow_of_ofRow {r j} h := by
-    dsimp only [tableOf, ofRow] at h
+    dsimp only [ofRow] at h
     split at h
     · cases h; rfl
     · cases h
+  encodeKey i := [.int i]
+  decodeKey
+    | [.int i] => some i
+    | _ => none
+  keyOf r := r.id
+  decodeKey_encodeKey _ := rfl
+  encodeKey_decodeKey {r k} h := by cases r with | nil => cases h | cons v rs => cases v <;> cases rs <;> simp_all
+  encodeKey_keyOf _ := rfl
 
 /-- `t` stores a job's key, due time and status in columns 1, 3 and 4, where the queue's filters
 read them. -/
-structure Layout (t : TableOf JobRow) : Prop where
+structure Layout {K : Type} (t : TableCodec K JobRow) : Prop where
   keyGet : ∀ r, (t.toRow r).getD 1 .null = .text r.key
   keySet : ∀ r k, (t.toRow r).set 1 (.text k) = t.toRow { r with key := k }
   keyValid : 1 < t.table.columns.length
@@ -509,15 +503,15 @@ structure Layout (t : TableOf JobRow) : Prop where
 macro "job_layout" : tactic =>
   `(tactic| constructor <;> first | decide | (intros; rfl))
 
-def colKey {t : TableOf JobRow} (layout : Layout t) : ColOf t String :=
+def colKey {K : Type} {t : TableCodec K JobRow} (layout : Layout t) : ColOf t String :=
   ColOf.of t 1 "key" (·.key) (fun r k => { r with key := k })
     layout.keyGet layout.keySet layout.keyValid
 
-def colDueMs {t : TableOf JobRow} (layout : Layout t) : ColOf t Int64 :=
+def colDueMs {K : Type} {t : TableCodec K JobRow} (layout : Layout t) : ColOf t Int64 :=
   ColOf.of t 3 "due_ms" (·.due_ms) (fun r d => { r with due_ms := d })
     layout.dueGet layout.dueSet layout.dueValid
 
-def colStatus {t : TableOf JobRow} (layout : Layout t) : ColOf t Int64 :=
+def colStatus {K : Type} {t : TableCodec K JobRow} (layout : Layout t) : ColOf t Int64 :=
   ColOf.of t 4 "status" (·.status) (fun r s => { r with status := s })
     layout.statusGet layout.statusSet layout.statusValid
 
@@ -575,7 +569,7 @@ def enqueueWithIdM {Db E : Type} [Tables Db] (ref : TableRef Db Int64 JobRow)
     (id : Int64) (key : String) (work : W) (due_ms : Int64)
     (every_ms : Int64 := 0) (created_at_ms : Int64 := 0)
     (onErr : String → E)
-    (layout : JobRow.Layout ref.codec.of := by job_layout) :
+    (layout : JobRow.Layout ref.codec := by job_layout) :
     TxnM Db E Enqueued := do
   let job : Job W :=
     { id, key, work, due_ms, status := .pending, attempts := 0, lease := 0, every_ms, created_at_ms }
@@ -593,7 +587,7 @@ def enqueueWithIdM {Db E : Type} [Tables Db] (ref : TableRef Db Int64 JobRow)
 `DbM.nowMs`. -/
 def enqueueM {Db : Type} [Tables Db] (ref : TableRef Db Int64 JobRow)
     (key : String) (work : W) (due_ms : Int64) (every_ms : Int64 := 0)
-    (layout : JobRow.Layout ref.codec.of := by job_layout) :
+    (layout : JobRow.Layout ref.codec := by job_layout) :
     TxnM Db String Enqueued := do
   let jobId ← DbM.freshId
   let now_ms ← DbM.nowMs
@@ -603,7 +597,7 @@ def enqueueM {Db : Type} [Tables Db] (ref : TableRef Db Int64 JobRow)
 Because `JobRow` keeps `work` as raw text, unreadable poison-pill rows never block listing. -/
 def listDueM {Db E : Type} [Tables Db] {eff : Effect} (_q : Queue W) (ref : TableRef Db Int64 JobRow)
     (now_ms : Int64) (limit : Nat)
-    (layout : JobRow.Layout ref.codec.of := by job_layout) :
+    (layout : JobRow.Layout ref.codec := by job_layout) :
     DbM eff Db E (List Int64) := do
   let colDue := JobRow.colDueMs layout
   let colSt := JobRow.colStatus layout
@@ -681,7 +675,7 @@ def finishWithM {Db E : Type} [Tables Db] (ref : TableRef Db Int64 JobRow) (cfg 
 rows) with `due_ms < cutoff_ms`, leaving every `.pending` job untouched. -/
 def pruneTerminalBeforeM {Db E : Type} [Tables Db] (_q : Queue W) (ref : TableRef Db Int64 JobRow)
     (cutoff_ms : Int64)
-    (layout : JobRow.Layout ref.codec.of := by job_layout) :
+    (layout : JobRow.Layout ref.codec := by job_layout) :
     TxnM Db E Nat :=
   let colDue := JobRow.colDueMs layout
   let colSt := JobRow.colStatus layout
@@ -689,7 +683,7 @@ def pruneTerminalBeforeM {Db E : Type} [Tables Db] (_q : Queue W) (ref : TableRe
 
 /-- Cancel the pending job under `key`, if any. -/
 def cancelM {Db E : Type} [Tables Db] (_q : Queue W) (ref : TableRef Db Int64 JobRow) (key : String)
-    (layout : JobRow.Layout ref.codec.of := by job_layout) :
+    (layout : JobRow.Layout ref.codec := by job_layout) :
     TxnM Db E Bool := do
   match ← ref.scanWhere ((JobRow.colKey layout).eq key) .pk 1 with
   | r :: _ =>
@@ -700,7 +694,7 @@ def cancelM {Db E : Type} [Tables Db] (_q : Queue W) (ref : TableRef Db Int64 Jo
 
 /-- Look up the job under `key`, if any. Works in both `QueryM` and `TxnM`. -/
 def findM {Db E : Type} [Tables Db] {eff : Effect} (ref : TableRef Db Int64 JobRow) (key : String)
-    (layout : JobRow.Layout ref.codec.of := by job_layout) :
+    (layout : JobRow.Layout ref.codec := by job_layout) :
     DbM eff Db E (Option (Job W)) := do
   match ← ref.scanWhere ((JobRow.colKey layout).eq key) .pk 1 with
   | r :: _ => pure (q.decodeJobRow r)
