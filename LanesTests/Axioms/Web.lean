@@ -436,12 +436,6 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Http.Conn.respond_ignored' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Conn.respond_ignored
 
-/-- info: 'Lanes.Http.Conn.respond_upgrading' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Conn.respond_upgrading
-
-/-- info: 'Lanes.Http.Conn.flushSwitch_switch' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Conn.flushSwitch_switch
-
 /-- info: 'Lanes.Http.Conn.pulled_part' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Conn.pulled_part
 
@@ -883,12 +877,6 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Http.Streaming.Heads.lookup_enter' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Streaming.Heads.lookup_enter
 
-/-- info: 'Lanes.Http.Streaming.switches_switch' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Streaming.switches_switch
-
-/-- info: 'Lanes.Http.Streaming.switches_some' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Streaming.switches_some
-
 /-- info: 'Lanes.Http.Streaming.Heads.mem_enter' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Lanes.Http.Streaming.Heads.mem_enter
 
@@ -960,33 +948,6 @@ import Lanes.Web.Http.WebSocketSessionSound
 #guard_msgs in #print axioms Lanes.Http.TypedRoute.disjoint_of_pre
 
 -- Lanes.Web.Http.RouterSound
-/-- info: 'Lanes.Http.Effect.WsCalls.admit_bounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Effect.WsCalls.admit_bounded
-
-/-- info: 'Lanes.Http.Effect.WsCalls.admit_full' depends on axioms: [propext] -/
-#guard_msgs in #print axioms Lanes.Http.Effect.WsCalls.admit_full
-
-/-- info: 'Lanes.Http.Effect.WsCalls.admit_duplicate' depends on axioms: [propext] -/
-#guard_msgs in #print axioms Lanes.Http.Effect.WsCalls.admit_duplicate
-
-/-- info: 'Lanes.Http.Effect.WsCalls.admit_inFlight' depends on axioms: [propext] -/
-#guard_msgs in #print axioms Lanes.Http.Effect.WsCalls.admit_inFlight
-
-/-- info: 'Lanes.Http.Effect.WsCalls.complete_absent' depends on axioms: [propext] -/
-#guard_msgs in #print axioms Lanes.Http.Effect.WsCalls.complete_absent
-
-/-- info: 'Lanes.Http.Effect.WsCalls.complete_once' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Effect.WsCalls.complete_once
-
-/-- info: 'Lanes.Http.Effect.WsCalls.expire_kept' depends on axioms: [propext] -/
-#guard_msgs in #print axioms Lanes.Http.Effect.WsCalls.expire_kept
-
-/-- info: 'Lanes.Http.Effect.WsCalls.expire_due' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Effect.WsCalls.expire_due
-
-/-- info: 'Lanes.Http.Effect.WsCalls.expire_bounded' depends on axioms: [propext] -/
-#guard_msgs in #print axioms Lanes.Http.Effect.WsCalls.expire_bounded
-
 /-- info: 'Lanes.Http.Effect.defaultCheckCsrf_none_origin' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Effect.defaultCheckCsrf_none_origin
 
@@ -1202,9 +1163,6 @@ info: 'Lanes.Http.TrustedProxyConfig.resolveClient_empty_trusted_ignores_xff' de
 #guard_msgs in #print axioms Lanes.Http.Effect.guard_authz
 
 -- Lanes.Web.Http.RouterSound
-/-- info: 'Lanes.Http.Effect.ws_origin_fail_closed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Effect.ws_origin_fail_closed
-
 /-- info: 'Lanes.Http.Effect.Router.decide_requires_auth' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Effect.Router.decide_requires_auth
 

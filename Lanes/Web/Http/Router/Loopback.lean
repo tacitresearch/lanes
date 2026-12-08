@@ -6,7 +6,7 @@ module
 
 public import Lanes.Web.Http.Router.Endpoint
 
-/-! Pure deterministic `Loopback`: route programs folded (`Db.Program.Of.fold`) over fakes, and stateful WebSocket sessions, with zero sockets. -/
+/-! Pure deterministic `Loopback`: route programs folded (`Db.Program.Of.fold`) over fakes, with zero sockets. -/
 
 @[expose] public section
 
@@ -34,24 +34,12 @@ def defaultMint (topic : String) (v : Version) (_spans : List Span) : LiveToken 
 
 end RouteProgram
 
-/-! ## Pure deterministic `Loopback` folding route programs, and stateful WS sessions -/
-
-/-- Pure deterministic WebSocket session state with existential per-connection typed state `State`
-and the socket's correlated DB calls (`WsCalls`). -/
-structure WsSession (Q : Type → Type u) (Cmd : Type → Type v) (E : Type := String) :
-    Type (max 1 u v) where
-  State : Type
-  state : State
-  endpoint : WsEndpoint Q Cmd State E
-  calls : WsCalls := {}
-  sent : List WebSocket.Message := []
-  closed : Option (Nat × String) := none
+/-! ## Pure deterministic `Loopback` folding route programs -/
 
 /-- Unified pure deterministic interpreter for `Router Q Cmd Ext E`, running DB queries and
 transactions (preserving all 4 `Db.Outcome E` outcomes), live queries, password hashing/verification,
-CSPRNG bytes, outbound HTTP mocks, chunked & pull-based streaming, rate-limit buckets, optional
-extension effects `Ext` (defaulting to `Empty.elim` when `Ext = NoExt`), and stateful WebSockets
-with zero sockets. -/
+CSPRNG bytes, outbound HTTP mocks, chunked & pull-based streaming, rate-limit buckets, and optional
+extension effects `Ext` (defaulting to `Empty.elim` when `Ext = NoExt`), with zero sockets. -/
 structure Loopback (Q : Type → Type u) (Cmd : Type → Type v) (Db : Type)
     (Ext : Type → Type := NoExt) (E : Type := String) : Type (max 1 u v) where
   router : Router Q Cmd Ext E
@@ -124,25 +112,19 @@ def runProgram {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Typ
     (lb : Loopback Q Cmd Db Ext E) (p : RouteProgram Q Cmd Ext E α) : Loopback Q Cmd Db Ext E × α :=
   p.fold (fun a lb => (lb, a)) (fun ask k lb => let (lb', g) := lb.answer ask; k g lb') lb
 
-/-- What a terminal result answers, as a program: a stream drained whole, and a WebSocket's
-`onConnect` asked, as `Check.Service` takes it. -/
+/-- What a terminal result answers, as a program: a stream drained whole, as `Check.Service`
+takes it. -/
 def _root_.Lanes.Http.Effect.RouteResult.answer {Q : Type → Type u} {Cmd : Type → Type v}
-    {Ext : Type → Type} {E : Type} (runExt : ∀ {β : Type}, Ext β → β) (streamMaxChunks : Nat)
-    (upgrade : Bool) : RouteResult Q Cmd Ext E → RouteProgram Q Cmd Ext E Response
+    {Ext : Type → Type} {E : Type} (runExt : ∀ {β : Type}, Ext β → β) (streamMaxChunks : Nat) :
+    RouteResult Ext → RouteProgram Q Cmd Ext E Response
   | .response resp => .done resp
   | .stream status headers chunks => .done { status, headers, body := chunks.foldl (· ++ ·) .empty }
   | .streamPull status headers src => .done { status, headers, body := src.drain runExt streamMaxChunks }
-  | .ws handler post =>
-    if !upgrade then .done (wsUpgradeRequired post)
-    else .query handler.onConnect fun o =>
-      match wsConnectOutcome post o with
-      | .ok _ => .done (wsAcceptResponse handler post)
-      | .error resp => .done resp
 
 def execEff {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E Db : Type}
-    (request : Request) (lb : Loopback Q Cmd Db Ext E)
-    (eff : RouteProgram Q Cmd Ext E (RouteResult Q Cmd Ext E)) : Loopback Q Cmd Db Ext E × Response :=
-  lb.runProgram (eff.bind (RouteResult.answer lb.runExt lb.streamMaxChunks (isWsUpgrade request)))
+    (lb : Loopback Q Cmd Db Ext E)
+    (eff : RouteProgram Q Cmd Ext E (RouteResult Ext)) : Loopback Q Cmd Db Ext E × Response :=
+  lb.runProgram (eff.bind (RouteResult.answer lb.runExt lb.streamMaxChunks))
 
 def checkSubRateLimit {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E Db : Type}
     (lb : Loopback Q Cmd Db Ext E) (endpoint : Option (MountedEndpoint Q Cmd Ext E))
@@ -177,85 +159,7 @@ def send {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E 
     let (subLim?, lb) := lb.checkSubRateLimit routed.endpoint req
     match subLim? with
     | some resp => (lb, Cors.applyOpt lb.router.cors req resp)
-    | none => lb.execEff req routed.eff
-
-/-- Run a socket's actions: each correlated `.query`/`.txn` is admitted and completed through
-`WsCalls`, and one not admitted is answered `wsBusy`. -/
-def execWsActions {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E Db : Type}
-    (lb : Loopback Q Cmd Db Ext E) (ws : WsSession Q Cmd E) (actions : List (WsAction Q Cmd E)) :
-    Loopback Q Cmd Db Ext E × WsSession Q Cmd E :=
-  actions.foldl (init := (lb, ws)) fun (lb, ws) act =>
-    let deliver (ws : WsSession Q Cmd E) (calls : WsCalls) (corrId : ReqId)
-        (msgs : List WebSocket.Message) : WsSession Q Cmd E :=
-      let (delivered, calls) := calls.complete corrId
-      { ws with calls, sent := if delivered then ws.sent ++ msgs else ws.sent }
-    match act with
-    | .send m => (lb, { ws with sent := ws.sent ++ [m] })
-    | .close code reason => (lb, { ws with closed := some (code, reason) })
-    | .query corrId q onRes =>
-      match WsCalls.admit ws.endpoint.gate lb.now_ms ws.calls corrId with
-      | (false, _) => (lb, { ws with sent := ws.sent ++ [wsBusy corrId] })
-      | (true, calls) => (lb, deliver ws calls corrId (onRes (lb.runQuery lb.moment lb.db q)))
-    | .txn corrId c onRes =>
-      match WsCalls.admit ws.endpoint.gate lb.now_ms ws.calls corrId with
-      | (false, _) => (lb, { ws with sent := ws.sent ++ [wsBusy corrId] })
-      | (true, calls) =>
-        let ids : Nat → Int64 := fun n => lb.nextId + Int64.ofNat n
-        match lb.runCmd lb.moment ids lb.db c with
-        | .ok (r, db', used) =>
-          ({ lb with db := db', nextId := lb.nextId + Int64.ofNat used },
-            deliver ws calls corrId (onRes (.ok r)))
-        | .aborted e => (lb, deliver ws calls corrId (onRes (.aborted e)))
-        | .failed why => (lb, deliver ws calls corrId (onRes (.failed why)))
-        | .unknown why => (lb, deliver ws calls corrId (onRes (.unknown why)))
-
-/-- Extract a `WsSession` by running the route program up to its terminal `.ws` leaf (running
-`checkDb` queries first), returning `.ok (lb, session)` on accepted `101` upgrade or
-`.error (lb, resp)` on rejection (`401`/`403`/`404`/`405`/`503`/`504`). -/
-def openWsEff {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E Db : Type}
-    (lb : Loopback Q Cmd Db Ext E)
-    (eff : RouteProgram Q Cmd Ext E (RouteResult Q Cmd Ext E)) :
-    Except (Loopback Q Cmd Db Ext E × Response) (Loopback Q Cmd Db Ext E × WsSession Q Cmd E) :=
-  let (lb', res) := lb.runProgram eff
-  match res with
-  | .ws (S := S) handler post =>
-    match wsConnectOutcome post (lb'.runQuery lb'.moment lb'.db handler.onConnect) with
-    | .ok st => .ok (lb'.execWsActions { State := S, state := st, endpoint := handler } (handler.onOpen st))
-    | .error resp => .error (lb', resp)
-  | res@(.response _) | res@(.stream ..) | res@(.streamPull ..) =>
-    .error (lb'.runProgram (RouteResult.answer lb'.runExt lb'.streamMaxChunks false res))
-
-/-- Open a first-class WebSocket session through `router.decide` (enforcing auth, `checkDb`,
-AuthZ, CSWSH origin, and `onConnect`), and run its `onOpen`: `request` is taken to ask to switch
-(`isWsUpgrade`), whatever its headers. -/
-def openWs {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E Db : Type}
-    (lb : Loopback Q Cmd Db Ext E) (request : Request) :
-    Except (Loopback Q Cmd Db Ext E × Response) (Loopback Q Cmd Db Ext E × WsSession Q Cmd E) :=
-  let req := Router.prepareRequest { request with
-    arrived_ms := if request.arrived_ms == 0 then lb.now_ms else request.arrived_ms }
-  lb.openWsEff (lb.router.decide req)
-
-/-- Deliver one `WebSocket.Message` to `ws`, updating its typed state `ws.state` and executing
-every resulting `WsAction`. -/
-def sendWsMessage {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E Db : Type}
-    (lb : Loopback Q Cmd Db Ext E) (ws : WsSession Q Cmd E) (msg : WebSocket.Message) :
-    Loopback Q Cmd Db Ext E × WsSession Q Cmd E :=
-  if ws.closed.isSome then (lb, ws)
-  else
-    let (nextState, actions) := ws.endpoint.onMessage ws.state msg
-    let ws' : WsSession Q Cmd E := { ws with state := nextState }
-    execWsActions lb ws' actions
-
-/-- Close a WebSocket session, invoking `ws.endpoint.onDisconnect` with its final state and
-executing any cleanup actions. -/
-def closeWs {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E Db : Type}
-    (lb : Loopback Q Cmd Db Ext E) (ws : WsSession Q Cmd E) (code : Nat := 1000)
-    (reason : String := "") : Loopback Q Cmd Db Ext E × WsSession Q Cmd E :=
-  if ws.closed.isSome then (lb, ws)
-  else
-    let actions := ws.endpoint.onDisconnect ws.state
-    let (lb', ws') := execWsActions lb { ws with closed := some (code, reason) } actions
-    (lb', ws')
+    | none => lb.execEff routed.eff
 
 /-- Construct a pure `Loopback` directly over a typed `Tables S` schema (`QueryM S E`, `Cmd`),
 eliminating per-app `makeLoopback` boilerplate. -/

@@ -32,7 +32,6 @@ structure EffectOptions (Ext : Type → Type := Effect.NoExt) where
   runExt : ∀ {β : Type}, Ext β → IO β := fun _ => throw (IO.userError "unhandled external effect")
   password : Auth.Password := { cost := { ops := 3, mem_kib := 65536 } }
   httpConfig : Client.Config := {}
-  wsConfig : WebSocket.Session.Config := {}
   /-- Optional live subscription options (requires `announcements` to enable `/_lanes/live`). -/
   live : Live.Options := {}
   /-- Store commit announcements feeding `/_lanes/live` when `live.keys` is non-empty. -/
@@ -157,19 +156,6 @@ def makeStreamPuller {Ext : Type → Type}
     readyRef.set none
     if let some fn ← inflightRef.modifyGet fun c => (c, none) then fn
   return { pull, cancel }
-
-/-- A socket's correlated DB calls on its core: what `Effect.WsCalls` holds of them, and the driver
-call under each correlation id in flight. -/
-structure WsSocket where
-  gate : GateConfig
-  calls : IO.Ref Effect.WsCalls
-  driverIds : IO.Ref (Std.HashMap ReqId ReqId)
-
-structure EffectWsHandlers where
-  onMsg : WebSocket.Message → BaseIO Unit
-  onClose : BaseIO Unit
-  /-- Expire the socket's calls due at this time on the monotonic clock. -/
-  expire : Nat → BaseIO Unit
 
 def mintEffectLiveToken (liveRunner : Option Live.Runner) (req : Request) (topic : String)
     (v : Db.Version) (spans : List Db.Span) : BaseIO Effect.LiveToken := do

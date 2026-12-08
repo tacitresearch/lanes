@@ -601,7 +601,7 @@ where
     let (lbRl4, rlOther) := lbRl3.send rlReqOther
     let (_, rlRefilled) := (lbRl4.atTime 12_000).send rlReq1
 
-    -- 6. Router end-to-end: Argon2id + checkDb revocation + mounted SubRouters + AuthZ + WS + RateLimit
+    -- 6. Router end-to-end: Argon2id + checkDb revocation + mounted SubRouters + AuthZ + RateLimit
     let effScenarioOk : Bool :=
       open Effect in
       let usersDb : List (String × String × Bool) := []
@@ -618,7 +618,6 @@ where
       let rAppProfile : TypedRoute Unit Unit := .get (.seg "profile")
       let rAppAdmin : TypedRoute Unit Unit := .get (.seg "admin")
       let rAppLogout : TypedRoute Unit Unit := .post (.seg "logout")
-      let rAppWs : TypedRoute Unit Unit := .get (.seg "ws")
       let rApiItems : TypedRoute Unit Unit := .post (.seg "items")
       -- Use a small pure query/cmd pair over `initialDb`
       let qFn := fun (α : Type) => (List (String × String × Bool) × List (String × String × Bool)) → Db.Outcome String α
@@ -703,25 +702,7 @@ where
             fun () () _ me => do
               let _ ← RouteProgram.runTxn (fun (us, ss) =>
                 .ok ((), (us, ss.map fun (t, u, rev) => (t, u, rev || t == me.sessionKey)), 0))
-              return Response.text "bye\n" 200,
-          .wsAuth "ws" rAppWs (policy := { auth := .required, csrf := false })
-            fun () () _ me => {
-              subprotocol := some "lanes.v1"
-              origin := .inherit
-              gate := { maxPending := 2, requestTimeout_ms := 1000 }
-              onConnect := fun (_, sess) =>
-                if sess.any (fun (t, _, rev) => t == me.sessionKey && !rev) then
-                  .ok (some s!"ws:{me.user.1}")
-                else .ok none
-              onMessage := fun tag msg =>
-                (tag, match msg with
-                  | .text "count" =>
-                    [.query 10 (fun (us, _) => .ok us.length) fun
-                      | .ok n => [.text s!"{tag}:count={n}"]
-                      | .aborted e | .unknown e => [.text e]
-                      | .failed e => [.text e.describe]]
-                  | .text "ping" => [.send (.text "pong")]
-                  | _ => [.send (.text "echo")]) } ] }
+              return Response.text "bye\n" 200 ] }
       let apiSub : SubRouter qFn _ String := {
         prefixSegs := ["api"]
         auth := {
@@ -759,40 +740,11 @@ where
       let (lb5, rProf) := lb4.send { method := .get, path := ["app", "profile"], headers := [("cookie", aliceCookie)] }
       let (lb6, rAdminDeny) := lb5.send { method := .get, path := ["app", "admin"], headers := [("cookie", aliceCookie)] }
       let (lb7, rAdminOk) := lb6.send { method := .get, path := ["app", "admin"], headers := [("cookie", adminCookie)] }
-      -- WS checks: unauth 401, bad origin 403, valid origin + auth opens session & runs correlated query + WsCalls cap/timeout
-      let (_, wsUnauth) := lb7.send { method := .get, path := ["app", "ws"] }
-      let (_, wsBadOrigin) := lb7.send {
-        method := .get, path := ["app", "ws"]
-        headers := [("cookie", aliceCookie), ("origin", "https://evil.example")] }
-      let wsSessionOk : Bool :=
-        match lb7.openWs {
-          method := .get, path := ["app", "ws"]
-          headers := [("cookie", aliceCookie), ("origin", "https://app.example")] } with
-        | .error _ => false
-        | .ok (lbWs, sess0) =>
-          let (lbWs1, sess1) := lbWs.sendWsMessage sess0 (.text "count")
-          let (lbWs2, sess2) := lbWs1.sendWsMessage sess1 (.text "ping")
-          let gate := sess2.endpoint.gate
-          let (adm1, calls1) := sess2.calls.admit gate lbWs2.now_ms 101
-          let (adm2, calls2) := calls1.admit gate lbWs2.now_ms 102
-          let (adm3Cap, calls3) := calls2.admit gate lbWs2.now_ms 103
-          let (expired, calls4) := calls3.expire (lbWs2.now_ms + 2000)
-          let (lateDelivered, _) := calls4.complete 101
-          let sentOk := match sess2.sent with
-            | [.text s1, .text s2] => s1 == "ws:alice:count=2" && s2 == "pong"
-            | _ => false
-          sentOk
-            && adm1 && adm2 && !adm3Cap
-            && expired.contains 101 && expired.contains 102
-            && !lateDelivered
-      -- Logout revokes session in DB -> subsequent profile AND ws fail with 401
+      -- Logout revokes session in DB -> subsequent profile fails with 401
       let (lb8, rLogout) := lb7.send {
         method := .post, path := ["app", "logout"]
         headers := [("cookie", aliceCookie), ("x-csrf-token", "csrf-tok-alice")] }
       let (lb9, rRevoked) := lb8.send { method := .get, path := ["app", "profile"], headers := [("cookie", aliceCookie)] }
-      let (_, rWsRevoked) := lb9.send {
-        method := .get, path := ["app", "ws"]
-        headers := [("cookie", aliceCookie), ("origin", "https://app.example")] }
       -- API sub-router: JSON 401, CORS, per-sub-router RateLimit 429
       let (lb10, rApiUnauth) := lb9.send { method := .post, path := ["api", "items"] }
       let (lb11, rApiOk) := (lb10.atTime (lb10.now_ms + 2000)).send {
@@ -815,8 +767,7 @@ where
         && rProf.status == 200 && bodyText rProf == "user=alice:n=2:v=5"
         && rProf.header? "x-sub" == some "app"
         && rAdminDeny.status == 403 && rAdminOk.status == 200 && bodyText rAdminOk == "admin=admin"
-        && wsUnauth.status == 401 && wsBadOrigin.status == 403 && wsSessionOk
-        && rLogout.status == 200 && rRevoked.status == 401 && rWsRevoked.status == 401
+        && rLogout.status == 200 && rRevoked.status == 401
         && rApiUnauth.status == 401 && rApiUnauth.header? "content-type" == some "application/json"
         && rApiOk.status == 201 && rApiOk.header? "access-control-allow-origin" == some "https://client.example"
         && rApi429.status == 429 && rApi429.header? "content-type" == some "application/json"
@@ -901,9 +852,9 @@ where
         rl1.status == 200 && rl2.status == 200
           && rl3.status == 429 && rl3.header? "content-type" == some "application/json"
           && rlOther.status == 200 && rlRefilled.status == 200),
-      ("effect router: unified RouteProgram, mounted SubRouters, checkDb revocation, AuthZ, CORS, RateLimit, and first-class WS with Gate.Pending",
+      ("effect router: unified RouteProgram, mounted SubRouters, checkDb revocation, AuthZ, CORS, and RateLimit",
         effScenarioOk),
-      ("effect router: extensible Ext functor, O(1)-RAM StreamSource pull streaming, terminal CORS/security headers, and stateful WsEndpoint with onDisconnect",
+      ("effect router: extensible Ext functor, O(1)-RAM StreamSource pull streaming, and terminal CORS/security headers",
         let effExOk : Bool :=
           let extSub : Effect.SubRouter (fun α => Unit → α) (fun α => Unit → α) Unit (fun α => String → α) := {
             cors := some { origins := .allowList ["https://stream.example"] }
@@ -920,19 +871,7 @@ where
                     step := fun n =>
                       if n < 3 then
                         .ext (fun p => s!"{p}{n};") fun s => .yield s.toUTF8 (n + 1)
-                      else .done },
-              Effect.Endpoint.effResult "ws-state" (.get (.seg "ws-state")) { csrf := false, securityHeaders := false }
-                fun () () _ =>
-                  Effect.RouteProgram.wsUpgrade (S := Nat) {
-                    origin := .allowAny
-                    onConnect := fun () => some 10
-                    onMessage := fun count msg =>
-                      match msg with
-                      | .text "inc" => (count + 1, [.send (.text s!"n={count + 1}")])
-                      | _ => (count, [.send (.text s!"n={count}")])
-                    onDisconnect := fun finalCount =>
-                      [.send (.text s!"bye:{finalCount}")] }
-            ]
+                      else .done } ]
           }
           let extRouter : Effect.Router (fun α => Unit → α) (fun α => Unit → α) (fun α => String → α) :=
             { endpoints := extSub.mount }
@@ -944,24 +883,10 @@ where
             db := () }
           let (_, rExt) := lb.send { method := .get, path := ["ext"] }
           let (_, rPull) := lb.send { method := .get, path := ["pull"], headers := [("origin", "https://stream.example")] }
-          let wsOk := match lb.openWs { method := .get, path := ["ws-state"] } with
-            | .error _ => false
-            | .ok (lb1, s0) =>
-              let (lb2, s1) := lb1.sendWsMessage s0 (.text "inc")
-              let (lb3, s2) := lb2.sendWsMessage s1 (.text "inc")
-              let (_, s3) := lb3.closeWs s2 1000 "done"
-              let msgsOk := match s2.sent with
-                | [.text "n=11", .text "n=12"] => true
-                | _ => false
-              let discOk := match s3.sent with
-                | [.text "n=11", .text "n=12", .text "bye:12"] => true
-                | _ => false
-              msgsOk && discOk
           rExt.status == 200 && bodyText rExt == "redis:ok"
             && rPull.status == 200 && bodyText rPull == "redis0;redis1;redis2;"
             && rPull.header? "access-control-allow-origin" == some "https://stream.example"
             && (rPull.header? "x-content-type-options").isSome
-            && wsOk
         effExOk),
       ("effect router: universe-polymorphic QueryM/TxnM, typed domain abort E (4xx/503/504), finalizeResponse, Form.overrideMethod, and TypedRoute HTML helpers",
         let polyAndParityOk : Bool :=

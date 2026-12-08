@@ -112,7 +112,7 @@ public import Lanes.Web.Http.Stream
 public import Lanes.Web.Http.Streaming
 public import Lanes.Web.Http.TrustedProxy
 public import Lanes.Web.Http.Waiting
-public import Lanes.Web.Http.WebSocketOrigin
+public import Lanes.Web.Http.WebSocketSession
 public import Lanes.Web.Http.Wire
 public import Lanes.Web.Http.WireSpec
 public import Lanes.Web.CoresTypes

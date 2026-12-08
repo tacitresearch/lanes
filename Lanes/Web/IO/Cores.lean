@@ -14,7 +14,7 @@ public import Lanes.Web.IO.Cores.Acceptor
 public import Lanes.Web.IO.Cores.Loop
 
 /-!
-Facade for the per-core HTTP/TLS/WebSocket/SSE server (`serveDispatch`, `serve`, `App`,
+Facade for the per-core HTTP/TLS/SSE server (`serveDispatch`, `serve`, `App`,
 `App.respond`). Composes the auditable shells under `Lanes/Web/IO/Cores/`:
 - `Cores/LogRing.lean` — non-blocking bounded access-log ring flushed on a background thread
 - `Cores/Offload.lean` — bounded FIFO offload pool with lazy workers & per-call cancellation
@@ -61,7 +61,7 @@ and makes what stands behind each core's gate on that core's thread. Cleans up e
 and background thread on startup failure with zero leaks. -/
 def serveDispatch {α : Type} [DecidableEq α] (dispatch : Cores.Dispatch α)
     (setup : (ReqId → BaseIO Unit) → IO (Cores.Place → IO (Cores.Behind α)))
-    (config : ServerConfig := {}) (upgrade : Option Upgrade := none) : IO Running := do
+    (config : ServerConfig := {}) : IO Running := do
   let some bindIp := Ip.parse config.host
     | throw (IO.userError s!"lanes: {config.host} is not an IP address")
   let identity ← config.tls.mapM fun tls => do IO.mkRef (← Tls.Identity.load tls.cert tls.key)
@@ -144,7 +144,7 @@ def serveDispatch {α : Type} [DecidableEq α] (dispatch : Cores.Dispatch α)
     let coreListener := reuseListeners.bind fun (_, ls) => ls[index]?
     threads := threads.push
       (← BaseIO.asTask (prio := .dedicated)
-        (Cores.thread index cores config dispatch upgrade make shared root feed coreListener
+        (Cores.thread index cores config dispatch make shared root feed coreListener
           counts.dealt counts.left config.arrive (wakes[index]!).1 (wakes[index]!).2 held started))
   for started in starts do
     if let some (some e) ← IO.wait started.result? then failure := failure <|> some e

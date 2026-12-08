@@ -322,9 +322,9 @@ predicate `authz : U → Bool` before invoking `run` (whose response is finalize
 def guard {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env : Type}
     (scheme : AuthScheme Q U) (policy : RoutePolicy) (authz : U → Bool)
     (formatErr : Request → Nat → String → Response) (ctx : Ctx U Env)
-    (run : Option (AuthenticatedAs U) → RouteProgram Q Cmd Ext E (RouteResult Q Cmd Ext E))
+    (run : Option (AuthenticatedAs U) → RouteProgram Q Cmd Ext E (RouteResult Ext))
     (touchDb : Option (U → String → Cmd (Option U)) := none) :
-    RouteProgram Q Cmd Ext E (RouteResult Q Cmd Ext E) :=
+    RouteProgram Q Cmd Ext E (RouteResult Ext) :=
   match policy.maxBodyBytes with
   | some limit =>
     if limit < ctx.request.body.size then
@@ -332,11 +332,11 @@ def guard {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E
     else checkAuth
   | none => checkAuth
 where
-  finalize (e : RouteProgram Q Cmd Ext E (RouteResult Q Cmd Ext E)) :
-      RouteProgram Q Cmd Ext E (RouteResult Q Cmd Ext E) :=
+  finalize (e : RouteProgram Q Cmd Ext E (RouteResult Ext)) :
+      RouteProgram Q Cmd Ext E (RouteResult Ext) :=
     e.mapResponse (finalizeResponse scheme policy ctx)
   afterDbCheck (a : AuthenticatedAs U) : Db.Outcome E (Option U) →
-      RouteProgram Q Cmd Ext E (RouteResult Q Cmd Ext E)
+      RouteProgram Q Cmd Ext E (RouteResult Ext)
     | .ok (some verifiedUser) =>
       if authz verifiedUser then finalize (run (some { a with user := verifiedUser }))
       else .done (.response (scheme.onForbidden ctx.request))
@@ -346,7 +346,7 @@ where
       | .any => finalize (run none)
     | .failed _ => .done (.response (formatErr ctx.request 503 "temporary error, please try again"))
     | .unknown _ => .done (.response (formatErr ctx.request 504 "request outcome unknown"))
-  checkAuth : RouteProgram Q Cmd Ext E (RouteResult Q Cmd Ext E) :=
+  checkAuth : RouteProgram Q Cmd Ext E (RouteResult Ext) :=
     match policy.auth, ctx.auth with
     | .required, none => .done (.response (scheme.onUnauthenticated ctx.request))
     | _, auth =>
@@ -364,11 +364,11 @@ where
 /-! ### Guard lemmas needed for `SubRouter.mount` -/
 
 /-- When `policy.maxBodyBytes = some limit` is exceeded, `guard` immediately returns `413`
-without invoking DB, crypto, HTTP, WebSockets, or extension effects. -/
+without invoking DB, crypto, HTTP, or extension effects. -/
 theorem guard_maxBody {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env : Type}
     (scheme : AuthScheme Q U) (policy : RoutePolicy) (authz : U → Bool)
     (formatErr : Request → Nat → String → Response) (ctx : Ctx U Env)
-    (run : Option (AuthenticatedAs U) → RouteProgram Q Cmd Ext E (RouteResult Q Cmd Ext E))
+    (run : Option (AuthenticatedAs U) → RouteProgram Q Cmd Ext E (RouteResult Ext))
     (touchDb : Option (U → String → Cmd (Option U)) := none)
     {limit : Nat} (hlim : policy.maxBodyBytes = some limit) (hbig : limit < ctx.request.body.size) :
     guard scheme policy authz formatErr ctx run touchDb =
@@ -376,11 +376,11 @@ theorem guard_maxBody {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type 
   simp [guard, hlim, hbig]
 
 /-- When `policy.auth = .required` and `ctx.auth = none` (within body limit), `guard` immediately
-returns `scheme.onUnauthenticated` without touching DB, crypto, HTTP, WebSockets, or extensions. -/
+returns `scheme.onUnauthenticated` without touching DB, crypto, HTTP, or extensions. -/
 theorem guard_auth {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env : Type}
     (scheme : AuthScheme Q U) (policy : RoutePolicy) (authz : U → Bool)
     (formatErr : Request → Nat → String → Response) (ctx : Ctx U Env)
-    (run : Option (AuthenticatedAs U) → RouteProgram Q Cmd Ext E (RouteResult Q Cmd Ext E))
+    (run : Option (AuthenticatedAs U) → RouteProgram Q Cmd Ext E (RouteResult Ext))
     (touchDb : Option (U → String → Cmd (Option U)) := none)
     (hauth : policy.auth = .required) (hnone : ctx.auth = none)
     (hbody : ∀ limit, policy.maxBodyBytes = some limit → ctx.request.body.size ≤ limit) :
@@ -397,7 +397,7 @@ after auth check), `guard` immediately returns `scheme.onForbidden`. -/
 theorem guard_csrf {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env : Type}
     (scheme : AuthScheme Q U) (policy : RoutePolicy) (authz : U → Bool)
     (formatErr : Request → Nat → String → Response) (ctx : Ctx U Env)
-    (run : Option (AuthenticatedAs U) → RouteProgram Q Cmd Ext E (RouteResult Q Cmd Ext E))
+    (run : Option (AuthenticatedAs U) → RouteProgram Q Cmd Ext E (RouteResult Ext))
     (touchDb : Option (U → String → Cmd (Option U)) := none)
     (hcsrf : policy.csrf = true) (hmut : ctx.request.method.isMutating = true)
     (hfail : scheme.checkCsrf ctx.request ctx.auth = false)
@@ -426,7 +426,7 @@ the handler. -/
 theorem guard_authz {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env : Type}
     (scheme : AuthScheme Q U) (policy : RoutePolicy) (authz : U → Bool)
     (formatErr : Request → Nat → String → Response) (ctx : Ctx U Env)
-    (run : Option (AuthenticatedAs U) → RouteProgram Q Cmd Ext E (RouteResult Q Cmd Ext E))
+    (run : Option (AuthenticatedAs U) → RouteProgram Q Cmd Ext E (RouteResult Ext))
     (touchDb : Option (U → String → Cmd (Option U)) := none)
     {a : AuthenticatedAs U} (htouch : touchDb = none) (hdb : scheme.checkDb = none) (ha : ctx.auth = some a)
     (hdeny : authz a.user = false)

@@ -22,10 +22,8 @@ public import Lanes.Web.Http.Ops
 public import Lanes.Web.Http.Route
 public import Lanes.Web.Http.Static
 public import Lanes.Web.Http.TrustedProxy
-public import Lanes.Web.Http.WebSocketOrigin
-public import Lanes.Web.Http.WebSocketSession
 
-/-! Route programs (`RouteProgram`), their terminal results, offload operations, live tokens, and WebSocket endpoints. -/
+/-! Route programs (`RouteProgram`), their terminal results, offload operations, and live tokens. -/
 
 @[expose] public section
 
@@ -53,7 +51,7 @@ def _root_.Lanes.Db.Outcome.toResponse {E α : Type} (res : Db.Outcome E α)
   | .failed why => onFailed why
   | .unknown why => onUnknown why
 
-/-! ## Live tokens, outbound HTTP, pull streams, and first-class WebSockets -/
+/-! ## Live tokens, outbound HTTP, and pull streams -/
 
 /-- Live subscription token minted for a route's live query (`OffloadOp.liveToken`). -/
 structure LiveToken where
@@ -156,117 +154,6 @@ def drain {Ext : Type → Type} (runExt : ∀ {β : Type}, Ext β → β) (src :
 
 end StreamSource
 
-/-- An effect produced by a first-class WebSocket endpoint on open, on a message, or on disconnect.
-Every DB call carries an explicit correlation id (`corrId : ReqId`) admitted through `WsCalls`
-and preserves all 4 `Db.Outcome E` outcomes. -/
-inductive WsAction (Q : Type → Type u) (Cmd : Type → Type v) (E : Type := String) :
-    Type (max 1 u v) where
-  | send (msg : WebSocket.Message)
-  | close (code : Nat := 1000) (reason : String := "")
-  | query {β : Type} (corrId : ReqId) (q : Q β) (onResult : Db.Outcome E β → List WebSocket.Message)
-  | txn {R : Type} (corrId : ReqId) (c : Cmd R) (onResult : Db.Outcome E R → List WebSocket.Message)
-
-/-- A socket's correlated DB calls in flight, each with its deadline. `Loopback` and production
-(`Lanes/Web/IO/Router/Serve.lean`) both decide admission, completion and expiry here. -/
-structure WsCalls where
-  /-- `(corrId, deadline_ms)` of each call in flight. -/
-  inFlight : List (ReqId × Nat) := []
-
-def WsCalls.has (calls : WsCalls) (corrId : ReqId) : Bool := calls.inFlight.any (·.1 == corrId)
-
-/-- Admit the call `corrId` at `now_ms`. `false`: `gate.maxPending` calls are in flight, or one
-under `corrId` is; the socket is told `wsBusy corrId`. -/
-def WsCalls.admit (gate : GateConfig) (now_ms : Nat) (calls : WsCalls) (corrId : ReqId) :
-    Bool × WsCalls :=
-  if calls.has corrId || gate.maxPending ≤ calls.inFlight.length then (false, calls)
-  else (true, { inFlight := (corrId, now_ms + gate.requestTimeout_ms) :: calls.inFlight })
-
-/-- The call `corrId` has its result. `false`: it is no longer in flight (it expired), and its
-result is dropped. -/
-def WsCalls.complete (calls : WsCalls) (corrId : ReqId) : Bool × WsCalls :=
-  if calls.has corrId then (true, { inFlight := calls.inFlight.filter (·.1 != corrId) })
-  else (false, calls)
-
-/-- The calls whose deadline has passed at `now_ms`, which are in flight no more. -/
-def WsCalls.expire (now_ms : Nat) (calls : WsCalls) : List ReqId × WsCalls :=
-  let (due, keep) := calls.inFlight.partition (·.2 ≤ now_ms)
-  (due.map (·.1), { inFlight := keep })
-
-/-- What a socket is sent when its call `corrId` is not admitted. -/
-def wsBusy (corrId : ReqId) : WebSocket.Message := .text s!"ws-busy:{corrId}"
-
-/-- First-class typed WebSocket endpoint with per-connection typed state `S` executed inside
-`Router`, inheriting the owning `SubRouter`'s `AuthScheme`, CSWSH `OriginPolicy`, and DB
-pre-upgrade authorization (`onConnect`). Session limits are the server's
-(`EffectOptions.wsConfig`). -/
-structure WsEndpoint (Q : Type → Type u) (Cmd : Type → Type v) (S : Type := String)
-    (E : Type := String) : Type (max 1 u v) where
-  subprotocol : Option String := none
-  /-- Origin policy for browser WebSocket upgrades; `.inherit` uses the owning `SubRouter`'s
-  `auth.origin` and fails closed when unset. -/
-  origin : WebSocket.OriginPolicy := .inherit
-  /-- How many correlated DB calls this socket may have in flight, and how long each may take
-  (`WsCalls`). -/
-  gate : GateConfig := {}
-  /-- DB pre-upgrade authorization hook: `some initState` accepts the upgrade (`101`), `none`
-  refuses with `403`. -/
-  onConnect : Q (Option S)
-  /-- What the socket does once accepted, before any message: subscribe, greet. -/
-  onOpen : S → List (WsAction Q Cmd E) := fun _ => []
-  /-- Pure per-message state transition receiving current state `S` and decoded WS message,
-  returning updated state `S` and emitted `WsAction`s. -/
-  onMessage : S → WebSocket.Message → S × List (WsAction Q Cmd E) := fun s _ => (s, [])
-  /-- Pure disconnect hook invoked when the socket closes, receiving its final state `S`. -/
-  onDisconnect : S → List (WsAction Q Cmd E) := fun _ => []
-
-/-- Convenience constructor for stateless `String`-tagged WebSocket endpoints. -/
-def WsEndpoint.stateless {Q : Type → Type u} {Cmd : Type → Type v} {E : Type}
-    (onConnect : Q (Option String))
-    (onMessage : String → WebSocket.Message → List (WsAction Q Cmd E))
-    (onDisconnect : String → List (WsAction Q Cmd E) := fun _ => [])
-    (subprotocol : Option String := none)
-    (origin : WebSocket.OriginPolicy := .inherit)
-    (gate : GateConfig := {}) : WsEndpoint Q Cmd String E where
-  subprotocol := subprotocol
-  origin := origin
-  gate := gate
-  onConnect := onConnect
-  onMessage s m := (s, onMessage s m)
-  onDisconnect := onDisconnect
-
-/-- Check CSWSH origin policy against the owning sub-router's origin (failing closed when
-`.inherit` resolves with `routerOrigin = none`). -/
-def WsEndpoint.checkOrigin {Q : Type → Type u} {Cmd : Type → Type v} {S E : Type}
-    (ep : WsEndpoint Q Cmd S E) (routerOrigin : Option String) (req : Request) : Bool :=
-  match ep.origin.resolve routerOrigin with
-  | .allowAny => true
-  | .exact orig => req.sameOrigin orig
-  | .inherit => false
-
-/-- Whether `req` asks to switch to WebSocket. Only such a request may be answered `101`. -/
-def isWsUpgrade (req : Request) : Bool :=
-  req.method == .get && (req.header? "upgrade").any (·.toLower == "websocket")
-
-/-- The answer to a request for a WebSocket route that does not ask to switch, in `Loopback` and
-production alike: `onConnect` does not run and no socket is opened. -/
-def wsUpgradeRequired (post : Response → Response) : Response :=
-  post ((Response.text "upgrade required\n" 426).withHeader "upgrade" "websocket")
-
-/-- Shared pure WS `onConnect` outcome classifier used by BOTH `Loopback` and production
-`Lanes/Web/IO/Router/Serve.lean`, guaranteeing identical status/CORS/security/middleware headers. -/
-def wsConnectOutcome {E S : Type} (post : Response → Response) :
-    Db.Outcome E (Option S) → Except Response S
-  | .ok (some st) => .ok st
-  | .ok none | .aborted _ => .error (post (Response.text "ws rejected\n" 403))
-  | .failed _ => .error (post (Response.text "temporary error, please try again\n" 503))
-  | .unknown _ => .error (post (Response.text "request outcome unknown\n" 504))
-
-/-- Shared pure WS `101` accept response builder used by BOTH `Loopback` and production
-`Lanes/Web/IO/Router/Serve.lean`, applying CORS/middleware/finalizer headers uniformly. -/
-def wsAcceptResponse {Q : Type → Type u} {Cmd : Type → Type v} {S E : Type}
-    (handler : WsEndpoint Q Cmd S E) (post : Response → Response) : Response :=
-  post (WebSocket.accept handler.subprotocol)
-
 /-! ## Offload operations, terminal `RouteResult`, and route programs -/
 
 /-- Operations a route hands to the world beside its database: CPU-bound crypto, CSPRNG, outbound
@@ -281,23 +168,19 @@ inductive OffloadOp (Ext : Type → Type := NoExt) : Type → Type 1 where
   | liveToken (topic : String) (version : Version) (spans : List Span) : OffloadOp Ext LiveToken
   | ext {β : Type} (op : Ext β) : OffloadOp Ext β
 
-/-- Terminal result of an HTTP or WebSocket route handler. -/
-inductive RouteResult (Q : Type → Type u) (Cmd : Type → Type v)
-    (Ext : Type → Type := NoExt) (E : Type := String) : Type (max 1 u v) where
+/-- Terminal result of an HTTP route handler. -/
+inductive RouteResult (Ext : Type → Type := NoExt) : Type 1 where
   | response (resp : Response)
   | stream (status : Nat) (headers : List (String × String)) (chunks : List ByteArray)
   | streamPull (status : Nat) (headers : List (String × String)) (source : StreamSource Ext)
-  | ws {S : Type} (handler : WsEndpoint Q Cmd S E) (post : Response → Response := id)
 
-instance {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E : Type} :
-    Coe Response (RouteResult Q Cmd Ext E) where
+instance {Ext : Type → Type} : Coe Response (RouteResult Ext) where
   coe := .response
 
 /-- Apply response post-processing `f` (security headers, flash clearing, middleware, CORS)
-uniformly across `.response`, `.stream`, `.streamPull`, and `.ws`. -/
-def RouteResult.mapResponse {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E : Type}
-    (f : Response → Response) :
-    RouteResult Q Cmd Ext E → RouteResult Q Cmd Ext E
+uniformly across `.response`, `.stream`, and `.streamPull`. -/
+def RouteResult.mapResponse {Ext : Type → Type} (f : Response → Response) :
+    RouteResult Ext → RouteResult Ext
   | .response r => .response (f r)
   | .stream s hs cs =>
     let r := f { status := s, headers := hs, body := ByteArray.empty }
@@ -305,7 +188,6 @@ def RouteResult.mapResponse {Q : Type → Type u} {Cmd : Type → Type v} {Ext :
   | .streamPull s hs src =>
     let r := f { status := s, headers := hs, body := ByteArray.empty }
     .streamPull r.status r.headers src
-  | .ws h post => .ws h (fun r => f (post r))
 
 /-- What a route handler does: a `Db.Program.Of` over the router's queries `Q` and commands `Cmd`,
 whose offloaded operations are `OffloadOp Ext`, and which calls nothing outside. -/
@@ -318,8 +200,8 @@ namespace RouteProgram
 variable {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E : Type}
 
 /-- Apply response post-processing `f` to every terminal `RouteResult` the program produces. -/
-def mapResponse (f : Response → Response) (p : RouteProgram Q Cmd Ext E (RouteResult Q Cmd Ext E)) :
-    RouteProgram Q Cmd Ext E (RouteResult Q Cmd Ext E) :=
+def mapResponse (f : Response → Response) (p : RouteProgram Q Cmd Ext E (RouteResult Ext)) :
+    RouteProgram Q Cmd Ext E (RouteResult Ext) :=
   p.map (·.mapResponse f)
 
 def runQuery {β : Type} (q : Q β) : RouteProgram Q Cmd Ext E (Db.Outcome E β) :=
@@ -354,16 +236,12 @@ def runExt {β : Type} (op : Ext β) : RouteProgram Q Cmd Ext E β :=
   .offload (.ext op) .done
 
 def streamResp (status : Nat) (headers : List (String × String)) (chunks : List ByteArray) :
-    RouteProgram Q Cmd Ext E (RouteResult Q Cmd Ext E) :=
+    RouteProgram Q Cmd Ext E (RouteResult Ext) :=
   .done (.stream status headers chunks)
 
 def streamPullResp (status : Nat) (headers : List (String × String)) (source : StreamSource Ext) :
-    RouteProgram Q Cmd Ext E (RouteResult Q Cmd Ext E) :=
+    RouteProgram Q Cmd Ext E (RouteResult Ext) :=
   .done (.streamPull status headers source)
-
-def wsUpgrade {S : Type} (handler : WsEndpoint Q Cmd S E) :
-    RouteProgram Q Cmd Ext E (RouteResult Q Cmd Ext E) :=
-  .done (.ws handler)
 
 /-- Default `503` / `504` response for infrastructure failures. -/
 def defaultFailedResponse : Response := Response.text "temporary error, please try again\n" 503

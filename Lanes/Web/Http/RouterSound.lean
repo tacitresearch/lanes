@@ -15,10 +15,6 @@ Soundness theorems for `Lanes.Http.Effect.Router`:
   `decide_enforces_authz`),
 - `methodNotAllowed_405` (`405` + `Allow` on unmatched method with matching path),
 - `trailingSlash_redirect_308` (`308` redirect preserving query under `.redirect` policy),
-- `ws_origin_fail_closed` (browser WebSocket upgrades with `.inherit` and unset origin fail closed),
-- `WsCalls.admit_bounded`, `admit_full`, `admit_duplicate`, `complete_absent`, `expire_kept`,
-  `expire_due` (a socket's correlated DB calls are bounded, refused when full, and dropped once
-  expired),
 - `forall_routes` and `forall_routes_auth_pure` proof combinators eliminating positional `rcases`.
 -/
 
@@ -35,91 +31,18 @@ variable {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E 
 namespace RouteProgram
 
 theorem mapResponse_isDone (f : Response → Response)
-    (e : RouteProgram Q Cmd Ext E (RouteResult Q Cmd Ext E)) :
+    (e : RouteProgram Q Cmd Ext E (RouteResult Ext)) :
     (e.mapResponse f).isDone = e.isDone := by
   cases e <;> rfl
 
 end RouteProgram
-
-/-- **CSWSH origin check fails closed**: a WebSocket endpoint with `origin = .inherit` and no
-configured router origin always refuses upgrades before `onConnect` runs. -/
-theorem ws_origin_fail_closed {S : Type} (ep : WsEndpoint Q Cmd S E) (req : Request)
-    (hinh : ep.origin = .inherit) :
-    ep.checkOrigin none req = false := by
-  simp [WsEndpoint.checkOrigin, hinh, WebSocket.OriginPolicy.resolve]
-
-namespace WsCalls
-
-/-- A socket never has more than `gate.maxPending` calls in flight. -/
-theorem admit_bounded (gate : GateConfig) (now_ms : Nat) (calls : WsCalls) (corrId : ReqId)
-    (h : calls.inFlight.length ≤ gate.maxPending) :
-    (WsCalls.admit gate now_ms calls corrId).2.inFlight.length ≤ gate.maxPending := by
-  unfold WsCalls.admit
-  split
-  · exact h
-  · next hc =>
-    simp only [Bool.or_eq_true, decide_eq_true_eq, not_or, Nat.not_le] at hc
-    simp only [List.length_cons]
-    omega
-
-/-- With `gate.maxPending` calls in flight, the next is refused and nothing changes. -/
-theorem admit_full (gate : GateConfig) (now_ms : Nat) (calls : WsCalls) (corrId : ReqId)
-    (h : gate.maxPending ≤ calls.inFlight.length) :
-    WsCalls.admit gate now_ms calls corrId = (false, calls) := by
-  simp [WsCalls.admit, h]
-
-/-- A call under an id already in flight is refused and nothing changes. -/
-theorem admit_duplicate (gate : GateConfig) (now_ms : Nat) (calls : WsCalls) (corrId : ReqId)
-    (h : calls.has corrId = true) : WsCalls.admit gate now_ms calls corrId = (false, calls) := by
-  simp [WsCalls.admit, h]
-
-/-- An admitted call is in flight, due `gate.requestTimeout_ms` after it was admitted. -/
-theorem admit_inFlight (gate : GateConfig) (now_ms : Nat) (calls : WsCalls) (corrId : ReqId)
-    (h : (WsCalls.admit gate now_ms calls corrId).1 = true) :
-    (WsCalls.admit gate now_ms calls corrId).2.inFlight
-      = (corrId, now_ms + gate.requestTimeout_ms) :: calls.inFlight := by
-  unfold WsCalls.admit at h ⊢
-  split
-  · simp_all
-  · rfl
-
-/-- The result of a call not in flight is dropped and nothing changes. -/
-theorem complete_absent (calls : WsCalls) (corrId : ReqId) (h : calls.has corrId = false) :
-    complete calls corrId = (false, calls) := by
-  simp [complete, h]
-
-/-- A call completes once: after its result is delivered it is in flight no more. -/
-theorem complete_once (calls : WsCalls) (corrId : ReqId) :
-    (complete calls corrId).2.has corrId = false := by
-  unfold complete
-  split
-  · simp [has]
-  · next h => simpa using h
-
-/-- Expiry keeps exactly the calls whose deadline has not passed. -/
-theorem expire_kept (now_ms : Nat) (calls : WsCalls) (e : ReqId × Nat) :
-    e ∈ (expire now_ms calls).2.inFlight ↔ e ∈ calls.inFlight ∧ now_ms < e.2 := by
-  simp [expire, List.partition_eq_filter_filter, Nat.not_le]
-
-/-- Expiry names exactly the calls whose deadline has passed. -/
-theorem expire_due (now_ms : Nat) (calls : WsCalls) (corrId : ReqId) :
-    corrId ∈ (expire now_ms calls).1 ↔ ∃ due_ms, (corrId, due_ms) ∈ calls.inFlight ∧ due_ms ≤ now_ms := by
-  simp [expire, List.partition_eq_filter_filter]
-
-/-- Expiry never puts more calls in flight. -/
-theorem expire_bounded (now_ms : Nat) (calls : WsCalls) :
-    (expire now_ms calls).2.inFlight.length ≤ calls.inFlight.length := by
-  simp only [expire, List.partition_eq_filter_filter]
-  exact List.length_filter_le _ _
-
-end WsCalls
 
 namespace Router
 
 /-- Every endpoint returned by `Router.findEndpoint` belongs to `router.endpoints` and
 matched either `router.normalizeReq req` or its `HEAD → GET` fallback. -/
 theorem findEndpoint_mem (router : Router Q Cmd Ext E) (req : Request)
-    {ep : MountedEndpoint Q Cmd Ext E} {eff : RouteProgram Q Cmd Ext E (RouteResult Q Cmd Ext E)}
+    {ep : MountedEndpoint Q Cmd Ext E} {eff : RouteProgram Q Cmd Ext E (RouteResult Ext)}
     (h : router.findEndpoint req = some (ep, eff)) :
     ep ∈ router.endpoints ∧
       (ep.run router.proxy (router.normalizeReq req) = some eff ∨
@@ -155,7 +78,7 @@ theorem findEndpoint_mem (router : Router Q Cmd Ext E) (req : Request)
 immediate `.done (.response resp)`, is preserved by `RouteProgram.mapResponse`, and holds on every
 matched endpoint's effect across all mounted sub-routers, then `P (router.decide req)` holds. -/
 theorem forall_routes (router : Router Q Cmd Ext E) (req : Request)
-    (P : RouteProgram Q Cmd Ext E (RouteResult Q Cmd Ext E) → Prop)
+    (P : RouteProgram Q Cmd Ext E (RouteResult Ext) → Prop)
     (hpure : ∀ resp, P (.done (.response resp)))
     (hmap : ∀ f e, P e → P (e.mapResponse f))
     (hroutes : ∀ ep ∈ router.endpoints, ∀ eff,
@@ -199,9 +122,9 @@ theorem forall_routes (router : Router Q Cmd Ext E) (req : Request)
 /-- **Auth-guard theorem across all mounted sub-routers**: when a non-preflight, non-redirect
 request directly matches a mounted endpoint with `policy.auth = .required` and `verifyOk = false`
 (within `maxBodyBytes`), `router.decide req` returns `.done (.response ...)` without touching DB,
-crypto, HTTP, WebSockets, or extension effects. -/
+crypto, HTTP, or extension effects. -/
 theorem decide_requires_auth (router : Router Q Cmd Ext E) (req : Request)
-    {ep : MountedEndpoint Q Cmd Ext E} {eff : RouteProgram Q Cmd Ext E (RouteResult Q Cmd Ext E)}
+    {ep : MountedEndpoint Q Cmd Ext E} {eff : RouteProgram Q Cmd Ext E (RouteResult Ext)}
     (hf : router.findEndpoint req = some (ep, eff))
     (hdirect : ep.run router.proxy (router.normalizeReq req) = some eff)
     (hauth : ep.policy.auth = .required)
@@ -224,7 +147,7 @@ theorem decide_requires_auth (router : Router Q Cmd Ext E) (req : Request)
 /-- **CSRF enforcement across all mounted sub-routers**: a mutating request failing CSRF on a
 matched mounted endpoint immediately returns `.done (.response (onForbidden))`. -/
 theorem decide_enforces_csrf (router : Router Q Cmd Ext E) (req : Request)
-    {ep : MountedEndpoint Q Cmd Ext E} {eff : RouteProgram Q Cmd Ext E (RouteResult Q Cmd Ext E)}
+    {ep : MountedEndpoint Q Cmd Ext E} {eff : RouteProgram Q Cmd Ext E (RouteResult Ext)}
     (hf : router.findEndpoint req = some (ep, eff))
     (hdirect : ep.run router.proxy (router.normalizeReq req) = some eff)
     (hcsrf : ep.policy.csrf = true)
@@ -250,7 +173,7 @@ theorem decide_enforces_csrf (router : Router Q Cmd Ext E) (req : Request)
 /-- **Body-limit enforcement across all mounted sub-routers**: an oversized request on a matched
 mounted endpoint immediately returns `.done (.response (onTooLarge))` (`413`). -/
 theorem decide_enforces_maxBody (router : Router Q Cmd Ext E) (req : Request)
-    {ep : MountedEndpoint Q Cmd Ext E} {eff : RouteProgram Q Cmd Ext E (RouteResult Q Cmd Ext E)} {limit : Nat}
+    {ep : MountedEndpoint Q Cmd Ext E} {eff : RouteProgram Q Cmd Ext E (RouteResult Ext)} {limit : Nat}
     (hf : router.findEndpoint req = some (ep, eff))
     (hdirect : ep.run router.proxy (router.normalizeReq req) = some eff)
     (hlim : ep.policy.maxBodyBytes = some limit)
@@ -273,7 +196,7 @@ theorem decide_enforces_maxBody (router : Router Q Cmd Ext E) (req : Request)
 role (`authzOk = false` with pure `hasCheckDb = false`), `router.decide req` immediately returns
 `.done (.response (onForbidden))`. -/
 theorem decide_enforces_authz (router : Router Q Cmd Ext E) (req : Request)
-    {ep : MountedEndpoint Q Cmd Ext E} {eff : RouteProgram Q Cmd Ext E (RouteResult Q Cmd Ext E)}
+    {ep : MountedEndpoint Q Cmd Ext E} {eff : RouteProgram Q Cmd Ext E (RouteResult Ext)}
     (hf : router.findEndpoint req = some (ep, eff))
     (hdirect : ep.run router.proxy (router.normalizeReq req) = some eff)
     (hdb : ep.hasCheckDb = false)
@@ -323,7 +246,7 @@ theorem trailingSlash_redirect_308 (router : Router Q Cmd Ext E) (req : Request)
 /-- **Derived `forall_routes` combinator for anonymous-request isolation**: if every endpoint
 capable of matching `req` (directly or via `HEAD → GET`) requires auth, rejects `req`'s
 credentials, and accepts `req`'s body size, then `(router.decide req).isDone = true` (zero
-DB/crypto/HTTP/streaming/WS/extension effects). -/
+DB/crypto/HTTP/streaming/extension effects). -/
 theorem forall_routes_auth_pure (router : Router Q Cmd Ext E) (req : Request)
     (hroutes : ∀ ep ∈ router.endpoints, ∀ r,
       (r = router.normalizeReq req ∨ (req.method = .head ∧ r = { router.normalizeReq req with method := .get })) →
@@ -354,7 +277,7 @@ theorem forall_routes_auth_pure (router : Router Q Cmd Ext E) (req : Request)
 
 /-- **Protected-route isolation (`Router.forall_protected_routes`)**: if every endpoint matching
 `req` (directly or via `HEAD → GET`) requires auth and rejects `req`'s credentials, then
-`(router.decide req).isDone = true` (zero DB/crypto/HTTP/WS/extension effects), regardless of
+`(router.decide req).isDone = true` (zero DB/crypto/HTTP/extension effects), regardless of
 request body size (oversized bodies are already rejected with `413` before auth). -/
 theorem forall_protected_routes (router : Router Q Cmd Ext E) (req : Request)
     (hroutes : ∀ ep ∈ router.endpoints, ∀ r,
@@ -390,7 +313,7 @@ theorem forall_protected_routes (router : Router Q Cmd Ext E) (req : Request)
 /-- **Mutating-route CSRF enforcement (`Router.forall_mutating_routes`)**: for any mutating
 request (`req.method.isMutating = true`), if every endpoint matching `router.normalizeReq req`
 either requires auth and rejects `req`'s credentials, or enforces CSRF (`policy.csrf = true`)
-and fails `csrfOk`, then `(router.decide req).isDone = true` (zero DB/crypto/HTTP/WS/extension
+and fails `csrfOk`, then `(router.decide req).isDone = true` (zero DB/crypto/HTTP/extension
 effects), regardless of body size or auth status. -/
 theorem forall_mutating_routes (router : Router Q Cmd Ext E) (req : Request)
     (hmut : req.method.isMutating = true)
